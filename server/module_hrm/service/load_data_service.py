@@ -13,7 +13,7 @@ from module_hrm.utils.common import dict2list, list_dict2list
 
 class OldDatabase:
     def __init__(self):
-        self.host = "1882q56p71.51mypc.cn"
+        self.host = "localhost"
         self.port = 8723
         self.user = "root"
         self.password = "***REMOVED***"

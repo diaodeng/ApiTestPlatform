@@ -534,7 +534,11 @@ class PosApi:
                 message = f"{message}，服务端更新时间：{updated_at}"
             self._push_status(message)
             self._push_log(message)
-            return {"ok": True, "message": message, "result": result}
+            # 不透传 result：其中 merged_config 是 Pydantic 模型，pywebview 桥对返回值
+            # 做裸 json.dumps，遇到模型对象会抛 TypeError，导致整次调用在前端变成
+            # rejected promise（同步实际成功但前端无感知）。页面刷新由前端调
+            # get_bootstrap 完成，这里只回执 ok/message。
+            return {"ok": True, "message": message}
         except Exception as e:
             logger.exception(e)
             message = f"POS 配置更新失败: {e}"

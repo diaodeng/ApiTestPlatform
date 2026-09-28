@@ -611,7 +611,25 @@ export function posPage(mount) {
   btnSyncCfg.addEventListener("click", async () => {
     const url = (posConfig?.config_sync_url || "").trim();
     if (!url) return toast("请先在设置中填写配置拉取地址", "error");
-    await call("pos", "sync_remote_config", url);
+    // 防重入：同步进行中禁用按钮，避免重复拉取（对齐旧版 _sync_in_progress 语义）
+    if (btnSyncCfg.disabled) return;
+    btnSyncCfg.disabled = true;
+    try {
+      const res = await call("pos", "sync_remote_config", url);
+      if (res.ok) {
+        toast(res.message || "POS 配置已更新", "success");
+        // 同步成功后重新拉取引导数据，刷新页面内存 posConfig，
+        // 设置弹窗与 POS 账号处理弹窗立即反映新配置（无需切页重进）
+        await reload();
+      } else {
+        toast(res.message || "POS 配置更新失败", "error");
+      }
+    } catch (e) {
+      // 桥层异常（如返回值序列化失败、后端异常）不再静默，明确提示失败原因
+      toast("POS 配置更新失败: " + (e && e.message ? e.message : e), "error");
+    } finally {
+      btnSyncCfg.disabled = false;
+    }
   });
   filterInput.addEventListener("input", () => { session.filter = filterInput.value; debounce(renderRows, 200)(); });
 
