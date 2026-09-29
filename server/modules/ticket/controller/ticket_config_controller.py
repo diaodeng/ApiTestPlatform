@@ -33,7 +33,9 @@ ticketConfigController = APIRouter(prefix="/ticket", dependencies=[Depends(Login
     "/similarity/config",
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:similarity:config:list"))],
 )
-async def get_ticket_similarity_config(request: Request, query_db: Session = Depends(get_db)):
+async def get_ticket_similarity_config(
+    request: Request, query_db: AsyncSession = Depends(async_get_db)
+):
     """
     获取工单相似度检索配置接口。
     :param request: 请求对象
@@ -41,7 +43,7 @@ async def get_ticket_similarity_config(request: Request, query_db: Session = Dep
     :return: 当前相似度 Provider、Embedding 和 Qdrant 配置
     """
     try:
-        config = await run_in_threadpool(TicketEmbeddingService.ensure_default_config, query_db)
+        config = await TicketEmbeddingService.ensure_default_config_async(query_db)
         return ResponseUtil.success(data=config)
     except Exception as e:
         query_db.rollback()
@@ -56,7 +58,7 @@ async def get_ticket_similarity_config(request: Request, query_db: Session = Dep
 async def save_ticket_similarity_config(
     request: Request,
     config_object: TicketSimilarityConfigModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -69,8 +71,7 @@ async def save_ticket_similarity_config(
     """
     try:
         data = config_object.model_dump(by_alias=True, exclude_none=False)
-        saved_config = await run_in_threadpool(
-            TicketEmbeddingService.save_similarity_config,
+        saved_config = await TicketEmbeddingService.save_similarity_config_async(
             query_db,
             data,
             current_user_name=current_user.user.user_name if current_user and current_user.user else "system",
@@ -89,7 +90,7 @@ async def save_ticket_similarity_config(
 async def list_ticket_similarity_qdrant_collections(
     request: Request,
     payload: dict = Body(default_factory=dict),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     查询 Qdrant collection 列表接口，用于配置页显示 collection 维度。
@@ -99,13 +100,12 @@ async def list_ticket_similarity_qdrant_collections(
     :return: collection 名称、维度、距离算法和状态
     """
     try:
-        config = await run_in_threadpool(
-            TicketEmbeddingService.build_config_with_qdrant_override,
+        config = await TicketEmbeddingService.build_config_with_qdrant_override_async(
             query_db,
             payload.get("qdrant") if isinstance(payload, dict) else None,
             payload.get("embedding") if isinstance(payload, dict) else None,
         )
-        result = await run_in_threadpool(TicketEmbeddingService.list_qdrant_collections, config)
+        result = await TicketEmbeddingService.list_qdrant_collections_async(config)
         return ResponseUtil.success(data=result)
     except Exception as e:
         logger.exception(e)

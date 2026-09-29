@@ -124,7 +124,7 @@ async def search_ticket_natural_language(
     keyword: str,
     query: TicketQueryModel = Depends(TicketQueryModel.as_query),
     limit: int = 20,
-    embedding_db: Session = Depends(get_db),
+    embedding_db: AsyncSession = Depends(async_get_db),
     query_db: AsyncSession = Depends(async_get_db),
 ):
     """
@@ -140,7 +140,7 @@ async def search_ticket_natural_language(
     """
     try:
         # 先执行自然语言搜索，得到工单ID和分数的映射
-        search_results = await run_in_threadpool(TicketEmbeddingService.search_tickets, embedding_db, keyword, limit)
+        search_results = await TicketEmbeddingService.search_tickets_async(embedding_db, keyword, limit)
         if not search_results:
             return ResponseUtil.success(data=[])
 
@@ -302,10 +302,12 @@ async def delete_ticket(
 @ticketCrudController.get(
     "/{ticket_id:int}/summary", dependencies=[Depends(CheckUserInterfaceAuth("ticket:ticket:query"))]
 )
-async def get_ticket_summary(request: Request, ticket_id: int, query_db: Session = Depends(get_db)):
+async def get_ticket_summary(
+    request: Request, ticket_id: int, query_db: AsyncSession = Depends(async_get_db)
+):
     """获取轻量工单概览，不读取消息、快照、相似工单和提示词。"""
     try:
-        result = await run_in_threadpool(TicketReadService.get_summary, query_db, ticket_id)
+        result = await TicketReadService.get_summary_async(query_db, ticket_id)
         return ResponseUtil.success(data=result) if result else ResponseUtil.failure(msg="工单不存在")
     except Exception as e:
         logger.exception(e)
@@ -315,10 +317,12 @@ async def get_ticket_summary(request: Request, ticket_id: int, query_db: Session
 @ticketCrudController.get(
     "/{ticket_id:int}/edit-detail", dependencies=[Depends(CheckUserInterfaceAuth("ticket:ticket:query"))]
 )
-async def get_ticket_edit_detail(request: Request, ticket_id: int, query_db: Session = Depends(get_db)):
+async def get_ticket_edit_detail(
+    request: Request, ticket_id: int, query_db: AsyncSession = Depends(async_get_db)
+):
     """获取工单编辑回填数据，仅包含编辑表单字段，不读取消息、快照、相似工单和提示词。"""
     try:
-        result = await run_in_threadpool(TicketReadService.get_edit_detail, query_db, ticket_id)
+        result = await TicketReadService.get_edit_detail_async(query_db, ticket_id)
         return ResponseUtil.success(data=result) if result else ResponseUtil.failure(msg="工单不存在")
     except Exception as e:
         logger.exception(e)
@@ -332,11 +336,11 @@ async def get_ticket_similar_tickets(
     request: Request,
     ticket_id: int,
     query: TicketSimilarQueryModel = Depends(TicketSimilarQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """获取相似工单摘要，limit 默认 5、最大 100。"""
     try:
-        result = await run_in_threadpool(TicketReadService.get_similar_tickets, query_db, ticket_id, query.limit)
+        result = await TicketReadService.get_similar_tickets_async(query_db, ticket_id, query.limit)
         return ResponseUtil.success(data=result) if result else ResponseUtil.failure(msg="工单不存在")
     except Exception as e:
         logger.exception(e)
@@ -391,11 +395,11 @@ async def get_ticket_messages_page(
     request: Request,
     ticket_id: int,
     query: TicketMessagesPageQueryModel = Depends(TicketMessagesPageQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """按需获取最近工单消息，limit 默认 20、最大 100。"""
     try:
-        result = await run_in_threadpool(TicketReadService.get_messages_page, query_db, ticket_id, query.limit)
+        result = await TicketReadService.get_messages_page_async(query_db, ticket_id, query.limit)
         return ResponseUtil.success(data=result) if result else ResponseUtil.failure(msg="工单不存在")
     except Exception as e:
         logger.exception(e)
@@ -409,11 +413,11 @@ async def get_ticket_snapshots_page(
     request: Request,
     ticket_id: int,
     query: TicketSnapshotsPageQueryModel = Depends(TicketSnapshotsPageQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """按需获取最近工单 ACR 快照，limit 默认 10、最大 100。"""
     try:
-        result = await run_in_threadpool(TicketReadService.get_snapshots_page, query_db, ticket_id, query.limit)
+        result = await TicketReadService.get_snapshots_page_async(query_db, ticket_id, query.limit)
         return ResponseUtil.success(data=result) if result else ResponseUtil.failure(msg="工单不存在")
     except Exception as e:
         logger.exception(e)

@@ -7,6 +7,7 @@ import json
 import re
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from modules.ticket.dao.ticket_dao import TicketDao
@@ -174,6 +175,25 @@ class TicketSimilarityProfileService:
         """读取工单当前相似检索元数据，供重排和结果解释使用。"""
         profile = TicketDao.get_ticket_similarity_profile(db, ticket.ticket_id)
         signals = TicketDao.list_ticket_similarity_signals(db, ticket.ticket_id)
+        return {
+            "projectId": str(ticket.project_id) if ticket.project_id is not None else None,
+            "moduleId": str(ticket.module_id) if ticket.module_id is not None else None,
+            "version": getattr(ticket, "affected_version_id", None),
+            "environment": getattr(profile, "environment", "") if profile else "",
+            "signals": {"error_code": [], "trace_id": [], "request_id": []},
+            "profileRevision": getattr(profile, "profile_revision", 0) if profile else 0,
+        } | {
+            "signals": {
+                signal_type: [row.signal_value for row in signals if signal_type == row.signal_type]
+                for signal_type in {row.signal_type for row in signals}
+            }
+        }
+
+    @classmethod
+    async def get_metadata_async(cls, db: AsyncSession, ticket: Ticket) -> dict[str, Any]:
+        """读取工单当前相似检索元数据（异步主方法，语义与同步版一致）。"""
+        profile = await TicketDao.get_ticket_similarity_profile_async(db, ticket.ticket_id)
+        signals = await TicketDao.list_ticket_similarity_signals_async(db, ticket.ticket_id)
         return {
             "projectId": str(ticket.project_id) if ticket.project_id is not None else None,
             "moduleId": str(ticket.module_id) if ticket.module_id is not None else None,

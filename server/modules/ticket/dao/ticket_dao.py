@@ -2754,6 +2754,126 @@ class TicketDao:
         return record
 
     @classmethod
+    async def get_embedding_record_async(
+        cls,
+        db: AsyncSession,
+        object_type: str,
+        object_id: int,
+        model: str,
+        version: str,
+        embedding_scope: str = "symptom",
+    ) -> EmbeddingRecord | None:
+        """
+        按对象、用途、模型和版本查询单条向量记录（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param object_type: 对象类型
+        :param object_id: 对象ID
+        :param model: 向量模型
+        :param version: 向量版本
+        :param embedding_scope: 向量用途，默认症状索引
+        :return: 命中的向量记录
+        """
+        stmt = (
+            select(EmbeddingRecord)
+            .where(
+                EmbeddingRecord.object_type == object_type,
+                EmbeddingRecord.object_id == object_id,
+                EmbeddingRecord.embedding_scope == (str(embedding_scope or "symptom").strip() or "symptom"),
+                EmbeddingRecord.embedding_model == model,
+                EmbeddingRecord.embedding_version == version,
+            )
+            .limit(1)
+        )
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    async def get_tickets_by_ids_async(cls, db: AsyncSession, ticket_ids: list[int]) -> list[Ticket]:
+        """
+        根据工单ID列表查询未删除工单（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param ticket_ids: 工单ID列表
+        :return: 工单列表
+        """
+        if not ticket_ids:
+            return []
+        stmt = select(Ticket).where(Ticket.del_flag == "0", Ticket.ticket_id.in_(ticket_ids))
+        return list((await db.execute(stmt)).scalars().all())
+
+    @classmethod
+    async def list_ticket_ids_by_similarity_signals_async(
+        cls, db: AsyncSession, signal_type: str, signal_values: list[str]
+    ) -> dict[int, set[str]]:
+        """
+        按信号类型和值批量查询命中的工单ID（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param signal_type: 信号类型
+        :param signal_values: 信号值列表
+        :return: 工单ID到信号值集合的映射
+        """
+        values = [str(item or "").strip() for item in signal_values if str(item or "").strip()]
+        if not values:
+            return {}
+        stmt = select(TicketSimilaritySignal).where(
+            TicketSimilaritySignal.signal_type == signal_type,
+            TicketSimilaritySignal.signal_value.in_(values),
+        )
+        rows = (await db.execute(stmt)).scalars().all()
+        result: dict[int, set[str]] = {}
+        for row in rows:
+            result.setdefault(int(row.ticket_id), set()).add(str(row.signal_value))
+        return result
+
+    @classmethod
+    async def iter_ticket_embedding_pages_async(
+        cls,
+        db: AsyncSession,
+        model: str,
+        version: str,
+        embedding_scope: str = "symptom",
+        page_size: int = 500,
+        object_ids: list[int] | None = None,
+    ):
+        """
+        按主键游标分页迭代工单向量记录（异步主方法，语义与同步版一致）。
+
+        与同步版相同：每页是独立 LIMIT/OFFSET 查询，页内实体由调用方处理完毕后
+        随局部作用域释放，session 身份映射不随总量增长。
+
+        :param db: 异步数据库会话
+        :param model: 向量模型标识
+        :param version: 向量版本
+        :param embedding_scope: 向量用途
+        :param page_size: 每页记录数，最小 1
+        :param object_ids: 可选工单ID白名单，用于信号预筛后的定向扫描
+        :return: 逐页产出 EmbeddingRecord 列表的异步生成器
+        """
+        filters = [
+            EmbeddingRecord.object_type == "ticket",
+            EmbeddingRecord.embedding_scope == (str(embedding_scope or "symptom").strip() or "symptom"),
+            EmbeddingRecord.embedding_model == model,
+            EmbeddingRecord.embedding_version == version,
+        ]
+        if object_ids:
+            filters.append(EmbeddingRecord.object_id.in_(object_ids))
+        safe_page_size = max(int(page_size or 500), 1)
+        offset = 0
+        while True:
+            stmt = (
+                select(EmbeddingRecord)
+                .where(*filters)
+                .order_by(EmbeddingRecord.id.asc())
+                .offset(offset)
+                .limit(safe_page_size)
+            )
+            page = list((await db.execute(stmt)).scalars().all())
+            if not page:
+                return
+            yield page
+            if len(page) < safe_page_size:
+                return
+            offset += safe_page_size
+
+    @classmethod
     def get_embedding_record(
         cls,
         db: Session,
@@ -3103,3 +3223,29 @@ class TicketDao:
         return (
             db.query(SysUser).filter(SysUser.user_id == user_id, SysUser.del_flag == "0", SysUser.status == "0").first()
         )
+
+    @classmethod
+    async def get_ticket_similarity_profile_async(
+        cls, db: AsyncSession, ticket_id: int
+    ) -> TicketSimilarityProfile | None:
+        """
+        按工单ID读取相似检索画像（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :return: 相似检索画像
+        """
+        stmt = select(TicketSimilarityProfile).where(TicketSimilarityProfile.ticket_id == ticket_id).limit(1)
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    async def list_ticket_similarity_signals_async(
+        cls, db: AsyncSession, ticket_id: int
+    ) -> list[TicketSimilaritySignal]:
+        """
+        读取工单全部精确信号（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :return: 信号列表
+        """
+        stmt = select(TicketSimilaritySignal).where(TicketSimilaritySignal.ticket_id == ticket_id)
+        return list((await db.execute(stmt)).scalars().all())

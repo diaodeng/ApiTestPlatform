@@ -550,3 +550,65 @@ sync 子域（sync_config 入度 22/sync_notify/remote_sync）、log_pull
 （embedding 13 处/log_pull/remote_sync/sync_notify/ai_provider_protocol/
 hrm case_run_utils/metrics collect）；aiomysql×OceanBase 生产连通性待
 dev 冒烟。
+
+## 阶段3c-4 批4（2026-09-30）：工单读取/相似检索与 embedding 查询链
+
+### 批4 边界决策
+
+crud controller 剩余 5 个 threadpool 读接口（summary/edit-detail/similar-tickets/
+messages-page/snapshots-page）依赖 TicketReadService → SimilarityQueryService →
+HybridSimilarity → EmbeddingService 查询链，本批将该链路全量 async 化并收口
+embedding service 的 Qdrant/外部 Embedding httpx 同步外发（12 处）。
+写链路（vectorize/rebuild/批量向量化）保留同步版供 celery 与 sync 域使用。
+
+### 语义差异（async 版与同步版唯一行为差异）
+
+`search_similar_tickets_by_ticket_async`：向量 missing/stale 时**不做补偿刷新**
+（刷新需同步调外部 Embedding/Qdrant 并 commit，事件循环内禁止同步外发），
+返回原状态与提示，前端引导手动重建向量。同步版 bundle 链路保留补偿刷新。
+
+### 改造清单
+
+- DAO（ticket_dao）：get_embedding_record_async / get_tickets_by_ids_async /
+  list_ticket_ids_by_similarity_signals_async / iter_ticket_embedding_pages_async
+  （async 生成器，每页独立 LIMIT/OFFSET，保留内存优化语义）/
+  get_ticket_similarity_profile_async / list_ticket_similarity_signals_async；
+- DAO（ticket_ai_dao）：get_ticket_token_summary_async；
+- TicketEmbeddingService：配置链 4 方法（get_similarity_config/ensure_default_config/
+  save_similarity_config/build_config_with_qdrant_override）_async 化；
+  查询链 11 方法 _async 化（search_tickets/_search_qdrant/_search_embedding/
+  _search_local_hash/_resolve_signal_prescreen_ids/_score_embedding_pages/
+  _build_ticket_search_result/get_ticket_embedding_context/search_tickets_by_vector/
+  search_embedding_records_by_vector/search_qdrant_by_vector）；
+  embed_text_async/_embed_text_openai_compatible_async（外部 Embedding 外发 await 化）；
+  _ensure_qdrant_collection_async/_recreate_qdrant_collection_async/
+  list_qdrant_collections_async/_get_qdrant_collection_summary_async
+  （Qdrant 外发 httpx.AsyncClient 化）；
+- TicketSimilarityProfileService.get_metadata_async；
+- TicketHybridSimilarityService.search_by_vector_async（Qdrant 分支转调
+  search_tickets_by_vector_async，本地分支转调 search_embedding_records_by_vector_async）；
+- TicketReadService：5 读方法 + 3 attach 辅助 + cache key _async 化
+  （summary 链 latestLogPull/latestAiAnalysis 直用批2 已有 get_latest_summary async 版）；
+- Controller：crud 5 读接口 + 自然语言搜索（embedding_db 换 async 会话）+
+  config 3 个 similarity 接口，共 9 接口切 AsyncSession 直 await。
+
+### 防回归与事故
+
+- 脚本生成的 httpx.AsyncClient 替换块缩进错乱（py_compile 能过但结构错误），
+  E2E 前逐块人工复核修正——**脚本批量替换外发 HTTP 调用后必须目检生成的
+  with 块结构**；
+- _get_qdrant_collection_summary_async 首版返回结构与同步版不一致
+  （自造字段 vs _extract_qdrant_vector_info），对照同步版重写对齐；
+- profile service 脚本条件导入漏判（AsyncSession 已在替换文本中出现导致
+  误判已导入）——F821 由 ruff 抓出；
+- async for 生成器调用被 AST 扫描误报为漏 await（async for 语法本身合法）。
+
+### 验证
+
+- pytest 全量 24F/6E，失败集合与基线逐项完全一致；批4 测试零适配
+  （只增 _async 主方法，既有测试全打在同步版上）；
+- ruff 598 条 vs 基线 605：净减 7，零新增；
+- sqlite E2E：similarity/config、summary（含 aiTokenSummary）、edit-detail
+  （含 latestLogPull）、similar-tickets（status=missing 走新链路）、
+  messages/page、snapshots/page 全 200；qdrant/collections 无真实 Qdrant
+  时连接异常被 controller 正常捕获；批3 统计 overview 与批2 列表回归通过。

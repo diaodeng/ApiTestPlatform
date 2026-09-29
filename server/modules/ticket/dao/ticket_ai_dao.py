@@ -513,3 +513,38 @@ class TicketAiDao:
             )
         )
         return int(updated or 0) > 0
+
+    @classmethod
+    async def get_ticket_token_summary_async(cls, db: AsyncSession, ticket_id: int) -> dict[str, int]:
+        """
+        按工单聚合 AI Token 使用量（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :return: Token 汇总字典
+        """
+        stmt = (
+            select(
+                func.coalesce(func.sum(TicketAiAnalysisTask.input_token_count), 0).label("input_token_count"),
+                func.coalesce(func.sum(TicketAiAnalysisTask.output_token_count), 0).label("output_token_count"),
+                func.coalesce(func.sum(TicketAiAnalysisTask.total_token_count), 0).label("total_token_count"),
+                func.count(TicketAiAnalysisTask.task_id).label("task_count"),
+                func.coalesce(
+                    func.sum(
+                        case(
+                            (TicketAiAnalysisTask.status == TicketAiAnalysisStatus.SUCCESS.value, 1),
+                            else_=0,
+                        )
+                    ),
+                    0,
+                ).label("success_task_count"),
+            )
+            .where(TicketAiAnalysisTask.ticket_id == ticket_id)
+        )
+        row = (await db.execute(stmt)).one()
+        return {
+            "input_token_count": int(getattr(row, "input_token_count", 0) or 0),
+            "output_token_count": int(getattr(row, "output_token_count", 0) or 0),
+            "total_token_count": int(getattr(row, "total_token_count", 0) or 0),
+            "task_count": int(getattr(row, "task_count", 0) or 0),
+            "success_task_count": int(getattr(row, "success_task_count", 0) or 0),
+        }

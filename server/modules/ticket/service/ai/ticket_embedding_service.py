@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any
 
 import httpx
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from config.database import SessionLocal
@@ -204,6 +205,87 @@ class TicketEmbeddingService:
         return config
 
     @classmethod
+    async def get_similarity_config_async(cls, query_db: AsyncSession) -> dict[str, Any]:
+        """
+        读取工单相似度配置（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :return: 相似度配置字典
+        """
+        config = json.loads(json.dumps(cls.DEFAULT_CONFIG, ensure_ascii=False))
+        config_info = await ConfigDao.get_config_detail_by_key(query_db, cls.CONFIG_KEY)
+        raw_value = getattr(config_info, "config_value", None)
+        raw_scene_triggers: dict[str, Any] = {}
+        if raw_value:
+            try:
+                parsed = json.loads(raw_value)
+                if isinstance(parsed, dict):
+                    raw_scene_triggers = (
+                        parsed.get("sceneTriggers") if isinstance(parsed.get("sceneTriggers"), dict) else {}
+                    )
+                    config = cls._deep_merge(config, parsed)
+            except Exception as exc:
+                logger.warning(f"工单相似度配置解析失败，使用默认配置: key={cls.CONFIG_KEY}, error={exc}")
+        config["provider"] = cls._normalize_provider(config.get("provider"))
+        config["topK"] = cls._safe_int(config.get("topK"), 20, 1, 100)
+        config["threshold"] = cls._safe_float(config.get("threshold"), 0.05, -1.0, 1.0)
+        config["keywordWeight"] = cls._safe_float(config.get("keywordWeight"), 0.15, 0.0, 1.0)
+        config["vectorWeight"] = cls._safe_float(config.get("vectorWeight"), 0.85, 0.0, 1.0)
+        embedding_config = config.get("embedding") if isinstance(config.get("embedding"), dict) else {}
+        embedding_config["provider"] = cls._normalize_embedding_provider(embedding_config.get("provider"))
+        embedding_config["dimension"] = cls._safe_int(embedding_config.get("dimension"), cls.DIMENSION, 1, 16384)
+        # 0 表示不限制，因此下限放宽到 0；其余值限制在 1000~100000，防止误配过小导致全部文本被截没
+        embedding_config["maxTextChars"] = cls._safe_int(
+            embedding_config.get("maxTextChars"), cls.DEFAULT_MAX_TEXT_CHARS, 0, 100000
+        )
+        request_params = embedding_config.get("requestParams")
+        embedding_config["requestParams"] = dict(request_params) if isinstance(request_params, dict) else {}
+        config["embedding"] = embedding_config
+        qdrant_config = config.get("qdrant") if isinstance(config.get("qdrant"), dict) else {}
+        qdrant_config["timeoutSeconds"] = cls._safe_int(qdrant_config.get("timeoutSeconds"), 15, 1, 120)
+        qdrant_config["createCollection"] = bool(qdrant_config.get("createCollection", True))
+        qdrant_config["recreateCollectionOnDimensionMismatch"] = bool(
+            qdrant_config.get("recreateCollectionOnDimensionMismatch", False)
+        )
+        config["qdrant"] = qdrant_config
+        scene_triggers = config.get("sceneTriggers") if isinstance(config.get("sceneTriggers"), dict) else {}
+        bitable_pull_default = cls.DEFAULT_CONFIG["sceneTriggers"]["bitablePull"]
+        if "bitablePull" not in raw_scene_triggers and "externalSync" in raw_scene_triggers:
+            bitable_pull_default = bool(raw_scene_triggers.get("externalSync"))
+        config["sceneTriggers"] = {
+            key: (
+                bool(bitable_pull_default)
+                if key == "bitablePull" and "bitablePull" not in raw_scene_triggers
+                else bool(scene_triggers.get(key, default_value))
+            )
+            for key, default_value in cls.DEFAULT_CONFIG["sceneTriggers"].items()
+        }
+        return config
+
+    @classmethod
+    async def ensure_default_config_async(cls, query_db: AsyncSession) -> dict[str, Any]:
+        """
+        确保系统中存在相似度默认配置（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :return: 当前配置
+        """
+        config_info = await ConfigDao.get_config_detail_by_key(query_db, cls.CONFIG_KEY)
+        if not config_info:
+            query_db.add(
+                SysConfig(
+                    config_name="工单相似度检索配置",
+                    config_key=cls.CONFIG_KEY,
+                    config_value=json.dumps(cls.DEFAULT_CONFIG, ensure_ascii=False, indent=2),
+                    config_type="Y",
+                    create_by="system",
+                    update_by="system",
+                    remark="配置相似工单检索 Provider、Embedding 和 Qdrant 连接信息",
+                )
+            )
+            await query_db.flush()
+            await query_db.commit()
+        return await cls.get_similarity_config_async(query_db)
+
+    @classmethod
     def ensure_default_config(cls, query_db: Session) -> dict[str, Any]:
         """
         确保系统中存在相似度默认配置，便于后续通过参数管理页面修改。
@@ -272,6 +354,53 @@ class TicketEmbeddingService:
             return cls.get_similarity_config(query_db)
         except Exception:
             query_db.rollback()
+            raise
+
+    @classmethod
+    async def save_similarity_config_async(
+        cls,
+        query_db: AsyncSession,
+        config: dict[str, Any],
+        current_user_name: str = "",
+    ) -> dict[str, Any]:
+        """
+        保存工单相似度配置（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param config: 前端提交的相似度配置
+        :param current_user_name: 当前用户名
+        :return: 保存后的规范化配置
+        """
+        try:
+            normalized = cls._normalize_config_for_save(config)
+            cls._validate_similarity_config(normalized)
+            config_text = json.dumps(normalized, ensure_ascii=False, indent=2)
+            config_info = await ConfigDao.get_config_detail_by_key(query_db, cls.CONFIG_KEY)
+            now = datetime.now()
+            if config_info:
+                config_info.config_name = "工单相似度检索配置"
+                config_info.config_value = config_text
+                config_info.config_type = "Y"
+                config_info.update_by = current_user_name or "system"
+                config_info.update_time = now
+                config_info.remark = "配置相似工单检索 Provider、Embedding、Qdrant 和自动触发场景"
+            else:
+                query_db.add(
+                    SysConfig(
+                        config_name="工单相似度检索配置",
+                        config_key=cls.CONFIG_KEY,
+                        config_value=config_text,
+                        config_type="Y",
+                        create_by=current_user_name or "system",
+                        create_time=now,
+                        update_by=current_user_name or "system",
+                        update_time=now,
+                        remark="配置相似工单检索 Provider、Embedding、Qdrant 和自动触发场景",
+                    )
+                )
+            await query_db.commit()
+            return await cls.get_similarity_config_async(query_db)
+        except Exception:
+            await query_db.rollback()
             raise
 
     @classmethod
@@ -1605,6 +1734,27 @@ class TicketEmbeddingService:
         return cls._normalize_config_for_save(config)
 
     @classmethod
+    async def build_config_with_qdrant_override_async(
+        cls,
+        query_db: AsyncSession,
+        qdrant_override: dict[str, Any] | None = None,
+        embedding_override: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """
+        基于已保存配置叠加页面未保存的 Qdrant/Embedding 配置（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param qdrant_override: 页面当前 Qdrant 表单
+        :param embedding_override: 页面当前 Embedding 表单
+        :return: 合并后的配置
+        """
+        config = await cls.get_similarity_config_async(query_db)
+        if isinstance(qdrant_override, dict):
+            config["qdrant"] = cls._deep_merge(config.get("qdrant") or {}, qdrant_override)
+        if isinstance(embedding_override, dict):
+            config["embedding"] = cls._deep_merge(config.get("embedding") or {}, embedding_override)
+        return cls._normalize_config_for_save(config)
+
+    @classmethod
     def _raise_for_qdrant_status(cls, response: httpx.Response, action: str) -> None:
         """
         检查 Qdrant HTTP 响应，失败时带上响应体，便于从日志判断具体原因。
@@ -1968,3 +2118,688 @@ class TicketEmbeddingService:
             )
             result["missingTicketNos"] = missing_ticket_nos[:100]
             return result
+
+    @classmethod
+    async def search_tickets_async(cls, query_db: AsyncSession, keyword: str, limit: int = 20) -> list[dict]:
+        """
+        使用自然语言进行相似工单检索，严格按配置 Provider 查询，不做降级或关键词混合。
+        :param query_db: 数据库会话
+        :param keyword: 搜索文本
+        :param limit: 返回数量
+        :return: 带 score 的工单列表
+        """
+        safe_limit = min(max(limit or 20, 1), 100)
+        config = await cls.get_similarity_config_async(query_db)
+        if not config.get("enabled", True):
+            return []
+        provider = cls._normalize_provider(config.get("provider"))
+        logger.info(f"工单相似度检索开始: provider={provider}, keywordChars={len(keyword or '')}, limit={safe_limit}")
+        if provider == cls.PROVIDER_QDRANT:
+            scored = await cls._search_qdrant_async(query_db, keyword, safe_limit, config)
+        elif provider == cls.PROVIDER_EMBEDDING:
+            scored = await cls._search_embedding_async(query_db, keyword, safe_limit, config)
+        else:
+            scored = await cls._search_local_hash_async(query_db, keyword, safe_limit, config)
+        return await cls._build_ticket_search_result_async(query_db, scored, safe_limit, config)
+
+
+    @classmethod
+    async def _search_qdrant_async(
+        cls,
+        query_db: AsyncSession,
+        keyword: str,
+        limit: int,
+        config: dict[str, Any],
+    ) -> dict[int, float]:
+        """
+        调用 Qdrant 查询相似工单。
+        :param query_db: 数据库会话
+        :param keyword: 搜索文本
+        :param limit: 返回数量
+        :param config: 相似度配置
+        :return: 工单ID到分数的映射
+        """
+        query_vector = await cls.embed_text_async(keyword, config)
+        qdrant_config = config.get("qdrant") if isinstance(config.get("qdrant"), dict) else {}
+        await cls._ensure_qdrant_collection_async(config, expected_dimension=len(query_vector), allow_recreate=False)
+        url = cls._qdrant_url(qdrant_config, f"/collections/{qdrant_config.get('collection')}/points/search")
+        payload = {
+            "vector": query_vector,
+            "limit": limit,
+            "with_payload": True,
+            "score_threshold": config.get("threshold", 0.05),
+        }
+        async with httpx.AsyncClient(timeout=cls._safe_int(qdrant_config.get("timeoutSeconds"), 15, 1, 120)) as client:
+            response = await client.post(
+                url,
+                headers=cls._qdrant_headers(qdrant_config),
+                json=payload,
+            )
+            cls._raise_for_qdrant_status(response, "查询相似工单")
+        rows = response.json().get("result") or []
+        scored: dict[int, float] = {}
+        for row in rows:
+            payload_data = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+            ticket_id = cls._safe_int(payload_data.get("ticketId") or row.get("id"), 0, 0, 9223372036854775807)
+            if ticket_id > 0:
+                scored[ticket_id] = max(scored.get(ticket_id, 0.0), float(row.get("score") or 0.0))
+        return scored
+
+
+    @classmethod
+    async def _search_embedding_async(
+        cls,
+        query_db: AsyncSession,
+        keyword: str,
+        limit: int,
+        config: dict[str, Any],
+    ) -> dict[int, float]:
+        """
+        使用本地数据库中保存的外部 Embedding 向量计算余弦相似度。
+        :param query_db: 数据库会话
+        :param keyword: 搜索文本
+        :param limit: 返回数量
+        :param config: 相似度配置
+        :return: 工单ID到分数的映射
+        """
+        embedding_config = config.get("embedding") if isinstance(config.get("embedding"), dict) else {}
+        if cls._normalize_embedding_provider(embedding_config.get("provider")) != "openai_compatible":
+            raise ValueError("检索 Provider=embedding 时，embedding.provider 必须配置为 openai_compatible")
+        model = str(embedding_config.get("model") or cls.MODEL)
+        version = str(embedding_config.get("version") or cls.VERSION)
+        vector_config = cls._config_for_vector_provider(config, cls.PROVIDER_EMBEDDING)
+        query_vector = await cls.embed_text_async(keyword, vector_config)
+        return await cls._score_embedding_pages_async(
+            query_db,
+            query_vector,
+            limit,
+            model,
+            version,
+            config,
+            keyword=keyword,
+        )
+
+
+    @classmethod
+    async def _search_local_hash_async(
+        cls,
+        query_db: AsyncSession,
+        keyword: str,
+        limit: int,
+        config: dict[str, Any],
+    ) -> dict[int, float]:
+        """
+        使用本地 JSON 向量记录计算余弦相似度。
+        :param query_db: 数据库会话
+        :param keyword: 搜索文本
+        :param limit: 返回数量
+        :param config: 相似度配置
+        :return: 工单ID到分数的映射
+        """
+        local_config = cls._config_for_vector_provider(config, cls.PROVIDER_LOCAL_HASH)
+        dimension = cls._safe_int(local_config.get("dimension"), cls.DIMENSION, 1, 16384)
+        query_vector = cls._embed_text_local_hash(keyword, dimension)
+        model = cls.MODEL
+        version = cls.VERSION
+        return await cls._score_embedding_pages_async(
+            query_db,
+            query_vector,
+            limit,
+            model,
+            version,
+            config,
+            keyword=keyword,
+        )
+
+
+    @classmethod
+    async def _resolve_signal_prescreen_ids_async(
+        cls,
+        query_db: AsyncSession,
+        keyword: str,
+        config: dict[str, Any],
+    ) -> list[int] | None:
+        """
+        从检索关键词提取精确信号（错误码/Trace ID/Request ID），按信号索引预筛候选工单。
+
+        :param query_db: 数据库会话
+        :param keyword: 原始检索文本
+        :param config: 相似度配置
+        :return: 命中信号的工单ID列表；提取不到信号时返回 None（表示不预筛、全量扫描）
+        """
+        if not config.get("signalPrescreenEnabled", True):
+            return None
+        signal_values = TicketSimilarityProfileService.extract_signal_values(keyword or "")
+        if not signal_values:
+            return None
+        ticket_ids: set[int] = set()
+        for signal_type in ("error_code", "trace_id", "request_id"):
+            values = signal_values.get(signal_type) or []
+            if not values:
+                continue
+            for tid in await TicketDao.list_ticket_ids_by_similarity_signals_async(query_db, signal_type, values):
+                ticket_ids.add(tid)
+        return sorted(ticket_ids) if ticket_ids else None
+
+
+    @classmethod
+    async def _score_embedding_pages_async(
+        cls,
+        query_db: AsyncSession,
+        query_vector: list[float],
+        limit: int,
+        model: str,
+        version: str,
+        config: dict[str, Any],
+        keyword: str = "",
+    ) -> dict[int, float]:
+        """
+        分页扫描向量记录计算余弦相似度，替代 yield_per 全量迭代。
+
+        内存背景：2664 条 × 1024 维向量 JSON 反序列化约 85MB Python 对象，
+        yield_per 模式下已迭代实体累积在 session 身份映射中且 glibc arena
+        不归还，单次检索实测 +45MB、GC 后仍 +31MB 不回落；分页查询每页
+        实体在页处理完毕后即可释放，峰值稳定在页大小级别。
+
+        :param query_db: 数据库会话
+        :param query_vector: 查询向量
+        :param limit: 返回数量
+        :param model: 向量模型标识
+        :param version: 向量版本
+        :param config: 相似度配置
+        :param keyword: 可选原始检索文本，用于提取信号做候选预筛
+        :return: 工单ID到分数的映射
+        """
+        threshold = cls._safe_float(config.get("threshold"), 0.05, -1.0, 1.0)
+        prescreen_ids = await cls._resolve_signal_prescreen_ids_async(query_db, keyword, config)
+        scored: dict[int, float] = {}
+        async for page in TicketDao.iter_ticket_embedding_pages_async(
+            query_db,
+            model,
+            version,
+            embedding_scope=cls.SCOPE_SYMPTOM,
+            page_size=cls.EMBEDDING_SCAN_PAGE_SIZE,
+            object_ids=prescreen_ids,
+        ):
+            for record in page:
+                if not isinstance(record.embedding, list):
+                    continue
+                score = cls._cosine(query_vector, record.embedding)
+                if score > threshold:
+                    scored[record.object_id] = max(scored.get(record.object_id, 0.0), score)
+            # 页处理完毕立即失效页内实体，防止 session 身份映射跨页累积。
+            cls._expire_session_objects(query_db)
+        return dict(sorted(scored.items(), key=lambda item: item[1], reverse=True)[:limit])
+
+
+    @classmethod
+    async def _build_ticket_search_result_async(
+        cls,
+        query_db: AsyncSession,
+        scored: dict[int, float],
+        limit: int,
+        config: dict[str, Any],
+    ) -> list[dict]:
+        """
+        根据分数映射装配工单搜索结果。
+        :param query_db: 数据库会话
+        :param scored: 工单ID到分数的映射
+        :param limit: 返回数量
+        :param config: 相似度配置
+        :return: 搜索结果列表
+        """
+        threshold = cls._safe_float(config.get("threshold"), 0.05, -1.0, 1.0)
+        top_ids = [
+            ticket_id
+            for ticket_id, _score in sorted(scored.items(), key=lambda item: item[1], reverse=True)
+            if _score >= threshold
+        ][:limit]
+        ticket_rows = await TicketDao.get_tickets_by_ids_async(query_db, top_ids)
+        ticket_map = {ticket.ticket_id: ticket for ticket in ticket_rows}
+        result = []
+        for ticket_id in top_ids:
+            ticket = ticket_map.get(ticket_id)
+            if not ticket:
+                continue
+            item = CamelCaseUtil.transform_result(ticket)
+            item["score"] = round(scored[ticket_id], 4)
+            result.append(item)
+        return result
+
+
+    @classmethod
+    async def get_ticket_embedding_context_async(
+        cls,
+        query_db: AsyncSession,
+        ticket: Ticket,
+        config: dict[str, Any] | None = None,
+        embedding_scope: str = SCOPE_SYMPTOM,
+    ) -> dict[str, Any]:
+        """
+        读取当前工单可复用的向量上下文，不触发外部 Embedding。
+        :param query_db: 数据库会话
+        :param ticket: 当前工单
+        :param config: 相似度配置
+        :return: 状态、消息、向量记录和向量身份信息
+        """
+        active_config = config if config is not None else await cls.get_similarity_config_async(query_db)
+        if not active_config.get("enabled", True):
+            return {"status": "disabled", "message": "相似工单检索未启用"}
+        provider = cls._normalize_provider(active_config.get("provider"))
+        vector_config = cls._config_for_vector_provider(active_config, provider)
+        embedding_config = vector_config.get("embedding") if isinstance(vector_config.get("embedding"), dict) else {}
+        model = str(embedding_config.get("model") or cls.MODEL)
+        version = str(embedding_config.get("version") or cls.VERSION)
+        dimension = cls._safe_int(embedding_config.get("dimension"), cls.DIMENSION, 1, 16384)
+        normalized_scope = str(embedding_scope or cls.SCOPE_SYMPTOM).strip() or cls.SCOPE_SYMPTOM
+        rca_map = await TicketDao.list_rca_by_ticket_ids(query_db, [ticket.ticket_id])
+        text = cls.build_ticket_text(
+            ticket,
+            rca=rca_map.get(ticket.ticket_id),
+            config=active_config,
+            scope=normalized_scope,
+        )
+        content_hash = cls._embedding_content_hash(text, {**active_config, "embeddingScope": normalized_scope})
+        record = await TicketDao.get_embedding_record_async(
+            query_db, "ticket", ticket.ticket_id, model, version, embedding_scope=normalized_scope
+        )
+        if not record or not isinstance(record.embedding, list):
+            return {
+                "status": "missing",
+                "message": "当前工单向量未生成，等待自动刷新或手动重建后可查看相似工单。",
+                "provider": provider,
+                "model": model,
+                "version": version,
+                "dimension": dimension,
+                "contentHash": content_hash,
+            }
+        if (
+            str(record.content_hash or "") != content_hash
+            or int(record.embedding_dimension or 0) != dimension
+            or len(record.embedding) != dimension
+        ):
+            return {
+                "status": "stale",
+                "message": "当前工单向量已过期，等待自动刷新或手动重建后可查看相似工单。",
+                "provider": provider,
+                "model": model,
+                "version": version,
+                "dimension": dimension,
+                "contentHash": content_hash,
+                "record": record,
+            }
+        return {
+            "status": "ready",
+            "message": "",
+            "provider": provider,
+            "model": model,
+            "version": version,
+            "dimension": dimension,
+            "contentHash": content_hash,
+            "record": record,
+            "vector": record.embedding,
+            "config": active_config,
+        }
+
+
+    @classmethod
+    async def search_tickets_by_vector_async(
+        cls,
+        query_db: AsyncSession,
+        query_vector: list[float],
+        limit: int,
+        config: dict[str, Any],
+        exclude_ticket_id: int | None = None,
+        use_hybrid: bool = False,
+    ) -> list[dict]:
+        """
+        使用已保存向量查询相似工单，不触发外部 Embedding。
+        :param query_db: 数据库会话
+        :param query_vector: 当前工单已保存向量
+        :param limit: 返回数量
+        :param config: 相似度配置
+        :param exclude_ticket_id: 排除当前工单ID
+        :return: 带 score 的工单列表
+        """
+        provider = cls._normalize_provider(config.get("provider"))
+        safe_limit = min(max(limit or 5, 1), 100)
+        if provider == cls.PROVIDER_QDRANT:
+            scored = await cls.search_qdrant_by_vector_async(query_vector, safe_limit + 1, config)
+        else:
+            scored = await cls.search_embedding_records_by_vector_async(
+                query_db, query_vector, safe_limit + 1, config, provider
+            )
+        if exclude_ticket_id:
+            scored.pop(int(exclude_ticket_id), None)
+        return await cls._build_ticket_search_result_async(query_db, scored, safe_limit, config)
+
+
+    @classmethod
+    async def search_embedding_records_by_vector_async(
+        cls,
+        query_db: AsyncSession,
+        query_vector: list[float],
+        limit: int,
+        config: dict[str, Any],
+        provider: str,
+        embedding_scope: str = SCOPE_SYMPTOM,
+    ) -> dict[int, float]:
+        """
+        使用数据库中保存的向量记录计算相似度。
+        :param query_db: 数据库会话
+        :param query_vector: 查询向量
+        :param limit: 返回数量
+        :param config: 相似度配置
+        :param provider: local_hash 或 embedding
+        :return: 工单ID到分数的映射
+        """
+        vector_config = cls._config_for_vector_provider(config, provider)
+        embedding_config = vector_config.get("embedding") if isinstance(vector_config.get("embedding"), dict) else {}
+        model = str(embedding_config.get("model") or cls.MODEL)
+        version = str(embedding_config.get("version") or cls.VERSION)
+        return await cls._score_embedding_pages_async(
+            query_db,
+            query_vector,
+            limit,
+            model,
+            version,
+            config,
+        )
+
+
+    @classmethod
+    async def search_qdrant_by_vector_async(
+        cls,
+        query_vector: list[float],
+        limit: int,
+        config: dict[str, Any],
+    ) -> dict[int, float]:
+        """
+        使用已保存向量查询 Qdrant，不调用外部 Embedding。
+        :param query_vector: 查询向量
+        :param limit: 返回数量
+        :param config: 相似度配置
+        :return: 工单ID到分数的映射
+        """
+        qdrant_config = config.get("qdrant") if isinstance(config.get("qdrant"), dict) else {}
+        await cls._ensure_qdrant_collection_async(config, expected_dimension=len(query_vector), allow_recreate=False)
+        url = cls._qdrant_url(qdrant_config, f"/collections/{qdrant_config.get('collection')}/points/search")
+        payload = {
+            "vector": query_vector,
+            "limit": limit,
+            "with_payload": True,
+            "score_threshold": config.get("threshold", 0.05),
+        }
+        async with httpx.AsyncClient(timeout=cls._safe_int(qdrant_config.get("timeoutSeconds"), 15, 1, 120)) as client:
+            response = await client.post(
+                url,
+                headers=cls._qdrant_headers(qdrant_config),
+                json=payload,
+            )
+            cls._raise_for_qdrant_status(response, "使用缓存向量查询相似工单")
+        rows = response.json().get("result") or []
+        scored: dict[int, float] = {}
+        for row in rows:
+            payload_data = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+            ticket_id = cls._safe_int(payload_data.get("ticketId") or row.get("id"), 0, 0, 9223372036854775807)
+            if ticket_id > 0:
+                scored[ticket_id] = max(scored.get(ticket_id, 0.0), float(row.get("score") or 0.0))
+        return scored
+
+
+
+    @classmethod
+    async def _ensure_qdrant_collection_async(
+        cls, config: dict[str, Any], expected_dimension: int | None = None, allow_recreate: bool = False
+    ) -> None:
+        """
+        确保 Qdrant collection 存在（异步主方法，语义与同步版一致）。
+        :param config: 相似度配置
+        :param expected_dimension: 本次要写入或查询的实际向量维度
+        :param allow_recreate: 当前调用链是否允许维度不一致时重建 collection
+        :return: 无
+        """
+        qdrant_config = config.get("qdrant") if isinstance(config.get("qdrant"), dict) else {}
+        collection = str(qdrant_config.get("collection") or "").strip()
+        if not collection:
+            raise ValueError("Qdrant collection 未配置")
+        headers = cls._qdrant_headers(qdrant_config)
+        timeout = cls._safe_int(qdrant_config.get("timeoutSeconds"), 15, 1, 120)
+        detail_url = cls._qdrant_url(qdrant_config, f"/collections/{collection}")
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            detail_response = await client.get(detail_url, headers=headers)
+            if detail_response.status_code == 200:
+                collection_dimension = cls._extract_qdrant_vector_size(detail_response.json())
+                logger.info(
+                    f"Qdrant collection检查: collection={collection}, status=exists, "
+                    f"collectionDimension={collection_dimension}, expectedDimension={expected_dimension}, "
+                    f"allowRecreate={allow_recreate}"
+                )
+                if expected_dimension and collection_dimension and collection_dimension != expected_dimension:
+                    if allow_recreate and qdrant_config.get("recreateCollectionOnDimensionMismatch", False):
+                        logger.warning(
+                            f"Qdrant collection 维度不一致，按配置删除并重建: collection={collection}, "
+                            f"collectionDimension={collection_dimension}, vectorDimension={expected_dimension}"
+                        )
+                        await cls._recreate_qdrant_collection_async(
+                            detail_url=detail_url,
+                            headers=headers,
+                            timeout=timeout,
+                            collection=collection,
+                            vector_size=expected_dimension,
+                            distance=qdrant_config.get("distance") or "Cosine",
+                        )
+                        return
+                    raise ValueError(
+                        f"Qdrant collection 向量维度不一致: collection={collection}, "
+                        f"collectionDimension={collection_dimension}, vectorDimension={expected_dimension}。"
+                        f"请确认 Embedding 配置 dimension/model 与既有 collection 一致，"
+                        f"或使用新 collection 后重新重建向量。"
+                    )
+                return
+            if detail_response.status_code != 404 or not qdrant_config.get("createCollection", True):
+                create_collection = qdrant_config.get("createCollection", True)
+                logger.warning(
+                    f"Qdrant collection检查失败且不创建: collection={collection}, "
+                    f"status={detail_response.status_code}, createCollection={create_collection}"
+                )
+                cls._raise_for_qdrant_status(detail_response, f"读取 collection: collection={collection}")
+            embedding_config = config.get("embedding") if isinstance(config.get("embedding"), dict) else {}
+            configured_dimension = embedding_config.get("dimension") if isinstance(embedding_config, dict) else None
+            vector_size = cls._safe_int(expected_dimension or configured_dimension, cls.DIMENSION, 1, 16384)
+            logger.info(
+                f"Qdrant collection不存在，准备创建: collection={collection}, vectorSize={vector_size}, "
+                f"distance={qdrant_config.get('distance') or 'Cosine'}"
+            )
+            create_payload = {"vectors": {"size": vector_size, "distance": qdrant_config.get("distance") or "Cosine"}}
+            create_response = await client.put(detail_url, headers=headers, json=create_payload)
+            cls._raise_for_qdrant_status(create_response, f"创建 collection: collection={collection}")
+            logger.info(f"Qdrant collection创建完成: collection={collection}, vectorSize={vector_size}")
+
+    @classmethod
+    async def _recreate_qdrant_collection_async(
+        cls,
+        detail_url: str,
+        headers: dict[str, str],
+        timeout: int,
+        collection: str,
+        vector_size: int,
+        distance: str = "Cosine",
+    ) -> None:
+        """
+        删除并重建 Qdrant collection（异步主方法，语义与同步版一致）。
+        :param detail_url: collection 详情地址
+        :param headers: 请求头
+        :param timeout: 超时秒数
+        :param collection: collection 名称
+        :param vector_size: 向量维度
+        :param distance: 距离算法
+        :return: 无
+        """
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            delete_response = await client.delete(detail_url, headers=headers)
+            cls._raise_for_qdrant_status(delete_response, f"删除 collection: collection={collection}")
+            create_payload = {"vectors": {"size": vector_size, "distance": distance}}
+            create_response = await client.put(detail_url, headers=headers, json=create_payload)
+            cls._raise_for_qdrant_status(create_response, f"重建 collection: collection={collection}")
+            detail_response = await client.get(detail_url, headers=headers)
+            cls._raise_for_qdrant_status(detail_response, f"确认重建 collection: collection={collection}")
+            logger.info(f"Qdrant collection重建完成: collection={collection}, vectorSize={vector_size}")
+
+    @classmethod
+    async def embed_text_async(
+        cls, text: str, config: dict[str, Any] | None = None, token_usage_out: dict[str, Any] | None = None
+    ) -> list[float]:
+        """
+        将文本转换为向量（异步主方法，语义与同步版 embed_text 一致）。
+        配置本地哈希就只用本地哈希，配置外部接口就只调用外部接口。
+        :param text: 原始文本
+        :param config: 相似度配置
+        :param token_usage_out: 可选输出容器；外部接口调用成功后写入上游 Token 用量
+        :return: 归一化向量
+        """
+        embedding_config = (config or {}).get("embedding") if isinstance((config or {}).get("embedding"), dict) else {}
+        provider = cls._normalize_embedding_provider(embedding_config.get("provider"))
+        if provider == "openai_compatible":
+            try:
+                return await cls._embed_text_openai_compatible_async(text, embedding_config, token_usage_out)
+            except Exception as exc:
+                raise ExternalEmbeddingUnavailableError(
+                    f"外部Embedding生成失败，严格模式不回退本地哈希: provider={provider}, error={exc}"
+                ) from exc
+        dimension = cls._safe_int(embedding_config.get("dimension"), cls.DIMENSION, 1, 16384)
+        return cls._embed_text_local_hash(text, dimension)
+
+    @classmethod
+    async def _embed_text_openai_compatible_async(
+        cls, text: str, embedding_config: dict[str, Any], token_usage_out: dict[str, Any] | None = None
+    ) -> list[float]:
+        """
+        调用兼容 OpenAI /v1/embeddings 的接口生成向量（异步主方法，语义与同步版一致）。
+        :param text: 原始文本
+        :param embedding_config: Embedding 配置
+        :param token_usage_out: 可选输出容器；调用成功后把上游 usage 写入该 dict
+        :return: 向量
+        """
+        endpoint = str(embedding_config.get("endpoint") or "").strip()
+        if not endpoint:
+            raise ValueError("Embedding endpoint 未配置")
+        max_text_chars = cls._safe_int(embedding_config.get("maxTextChars"), cls.DEFAULT_MAX_TEXT_CHARS, 0, 100000)
+        request_text = text
+        if max_text_chars > 0 and len(request_text) > max_text_chars:
+            logger.warning(
+                f"外部Embedding文本超限截断: provider=openai_compatible, model={embedding_config.get('model')}, "
+                f"originalChars={len(request_text)}, maxTextChars={max_text_chars}"
+            )
+            request_text = request_text[:max_text_chars]
+        headers = {"Content-Type": "application/json"}
+        api_key = str(embedding_config.get("apiKey") or "").strip()
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        payload: dict[str, Any] = {"model": embedding_config.get("model"), "input": request_text}
+        request_params = embedding_config.get("requestParams")
+        if isinstance(request_params, dict):
+            payload.update(request_params)
+        dimension = cls._safe_int(embedding_config.get("dimension"), 0, 0, 16384)
+        logger.info(
+            f"外部Embedding请求开始: provider=openai_compatible, model={embedding_config.get('model')}, "
+            f"configuredDimension={dimension}, requestParamKeys={list(payload.keys())}, "
+            f"textChars={len(request_text)}, originalChars={len(text)}, endpoint={endpoint.split('?')[0]}"
+        )
+        async with httpx.AsyncClient(
+            timeout=cls._safe_int(embedding_config.get("timeoutSeconds"), 15, 1, 120)
+        ) as client:
+            response = await client.post(endpoint, headers=headers, json=payload)
+        if response.status_code != 200:
+            logger.error(
+                f"请求embeddings接口异常: endpoint={endpoint.split('?')[0]}, "
+                f"headerKeys={list(headers.keys())}, response={response.text}"
+            )
+        if response.status_code >= 400:
+            try:
+                request = response.request
+            except RuntimeError:
+                request = httpx.Request("POST", endpoint)
+            raise httpx.HTTPStatusError(
+                f"Embedding请求失败: status={response.status_code}, detail={response.text[:1000]}",
+                request=request,
+                response=response,
+            )
+        data = response.json()
+        vector = ((data.get("data") or [{}])[0] or {}).get("embedding")
+        if not isinstance(vector, list):
+            raise ValueError("Embedding 接口未返回 data[0].embedding")
+        result = [float(item) for item in vector]
+        usage = data.get("usage") if isinstance(data, dict) else None
+        if isinstance(token_usage_out, dict) and isinstance(usage, dict):
+            extracted = {key: usage[key] for key in ("prompt_tokens", "total_tokens") if usage.get(key) is not None}
+            if extracted:
+                token_usage_out.update(extracted)
+        logger.info(
+            f"外部Embedding请求完成: provider=openai_compatible, model={embedding_config.get('model')}, "
+            f"dimension={len(result)}, usageKeys={sorted(usage.keys()) if isinstance(usage, dict) else []}"
+        )
+        return result
+
+    @classmethod
+    async def list_qdrant_collections_async(cls, config: dict[str, Any]) -> dict[str, Any]:
+        """
+        查询 Qdrant collection 列表并解析默认向量维度（异步主方法，语义与同步版一致）。
+        :param config: 相似度配置或仅包含 qdrant 的配置
+        :return: collection 列表、当前配置维度和服务地址
+        """
+        qdrant_config = config.get("qdrant") if isinstance(config.get("qdrant"), dict) else config
+        embedding_config = config.get("embedding") if isinstance(config.get("embedding"), dict) else {}
+        url = cls._qdrant_url(qdrant_config, "/collections")
+        headers = cls._qdrant_headers(qdrant_config)
+        timeout = cls._safe_int(qdrant_config.get("timeoutSeconds"), 15, 1, 120)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.get(url, headers=headers)
+            cls._raise_for_qdrant_status(response, "查询 collection 列表")
+            rows = (response.json().get("result") or {}).get("collections") or []
+            collections: list[dict[str, Any]] = []
+            for row in rows:
+                collection_name = str((row or {}).get("name") or "").strip()
+                if not collection_name:
+                    continue
+                summary = await cls._get_qdrant_collection_summary_async(
+                    qdrant_config, collection_name, headers, timeout
+                )
+                collections.append(summary)
+        configured_dimension = cls._safe_int(embedding_config.get("dimension"), 0, 0, 16384)
+        return {
+            "collections": collections,
+            "configuredDimension": configured_dimension or None,
+            "url": str(qdrant_config.get("url") or "").strip(),
+        }
+
+    @classmethod
+    async def _get_qdrant_collection_summary_async(
+        cls,
+        qdrant_config: dict[str, Any],
+        collection_name: str,
+        headers: dict[str, str],
+        timeout: int,
+    ) -> dict[str, Any]:
+        """
+        查询单个 collection 的向量维度摘要（异步主方法，语义与同步版一致）。
+        :param qdrant_config: Qdrant 连接配置
+        :param collection_name: collection 名称
+        :param headers: 请求头
+        :param timeout: 超时秒数
+        :return: collection 名称、维度、距离算法和状态
+        """
+        detail_url = cls._qdrant_url(qdrant_config, f"/collections/{collection_name}")
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            detail_response = await client.get(detail_url, headers=headers)
+        cls._raise_for_qdrant_status(detail_response, f"读取 collection: collection={collection_name}")
+        detail = detail_response.json()
+        vector_info = cls._extract_qdrant_vector_info(detail)
+        status = ((detail.get("result") or {}).get("status") if isinstance(detail, dict) else "") or ""
+        return {
+            "name": collection_name,
+            "dimension": vector_info.get("size"),
+            "distance": vector_info.get("distance"),
+            "status": status,
+            "namedVectors": vector_info.get("namedVectors", False),
+        }
