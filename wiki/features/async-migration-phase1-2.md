@@ -784,3 +784,59 @@ embedding service 的 Qdrant/外部 Embedding httpx 同步外发（12 处）。
 - sqlite E2E：日报 skip/local 全链（totalCount=1 与 sync 版对照一致）、
   群推 skip/全链（0 成功不更新去重、不写锚点）、工单不存在报错；
   never awaited=0。
+
+## 阶段3c-4 批9：工单日志拉取接口层异步化（2026-09-30）
+
+### 改造内容
+
+- TicketLogPullDao 22 个 async：add_record/get_record_by_id/get_record_meta_by_id
+  （defer 列选项一致）/update_record（Core update）/配置行 5 读 3 写（save_config_row
+  归一化 upsert 一致）/门店列表 3（list_store_configs_async 走 AsyncPageUtil 分页，
+  条件逐行对齐含 keyword or_）/项目映射 4；
+- TicketLogPullService 27 个 async：配置链（ensure_param_config_rows_async 注意
+  线程池校准逻辑保留、_get_storage/_get_external_config_dict_async 含旧格式兼容
+  逐分支对齐）、3 组 get/save 配置服务、选项链（vendor-store-options/resolve-env-item/
+  _get_environment_options）、门店导入（分批 commit 语义一致）、项目映射 4、
+  列表链（list/enrich——enrich 走 get_tickets_by_ids_async）、生命周期
+  （create 完整 skip 语义 + queue_record 投递线程池不变/retry/stop）、
+  _add_ticket_event_async（走 TicketDao.add_event）与 _log_chain_step_async；
+- Controller 19 接口直 await（AsyncSession=async_get_db）：external/storage/
+  post-process 配置 6、vendor-store-options、resolve-env-item、store-configs 列表+
+  导入（file.file.read() 改 await file.read()）、项目映射 4、工单内列表+管理列表 2、
+  create×2/retry/stop 4。
+
+### 范围决策
+
+- 后台线程池链（_run_record→_process_submit/_process_download）保留同步：
+  本就运行于专用 ThreadPoolExecutor（maxWorkers 可配），不阻塞事件循环，
+  内部 httpx 外发/流式下载重试/zip 解压/FTP/通知外发均为同步 IO；
+- automation 链（create_log_pull_services 的 pull_source=automation 调用方
+  TicketSyncAutomationService.run_sync_automation）保留同步调用同步版：
+  其上游 sync_external_ticket 大编排未迁移，与 remote_sync/sync/external
+  同属阻塞圈，归阶段5；
+- 未迁移接口（保留 run_in_threadpool）：redownload/reextract/delete/download
+  （文件 IO + FTP + 下载重试）、logs 搜索族（rg 子进程）、prepare（下载+解压）、
+  content/stream（解压流式）、memory-metrics（文件解析）。
+
+### 防回归与事故
+
+- **defer 列 + AsyncPageUtil 的 MissingGreenlet**：E2E 有数据的管理列表 500。
+  根因：AsyncPageUtil.paginate 返回前在会话内 transform_result 遍历 ORM 全部列，
+  defer 的 compressed_content/exception_detail 触发同步懒加载抛 MissingGreenlet。
+  修复：list_log_pull_records_async 不带 defer——同步版的懒加载同样会实际加载
+  大列，不 defer 与同步版执行语义一致。**async 分页 + defer 列组合必须排查
+  序列化路径是否触碰 defer 列**；
+- controller 脚本化替换的教训：正则+偏移量替换在多处碎片化损坏（残留
+  "essage)"），重写为 AST 定位函数行范围 + 括号配对整体替换后一次通过；
+  **多接口改造脚本必须先 AST 解析定位再整块替换，输出必须立即 ast.parse 验证**；
+- upload file.file.read() 是同步阻塞，切 async_db 后改 await file.read()。
+
+### 验证
+
+- pytest 24F/6E 与基线逐项一致（零适配）；ruff 归一化 484=484 条一致；
+- sqlite E2E（sqlite+memory，真实启动 uvicorn）：external/storage/post-process
+  配置 get/put 回读、vendor-store-options、resolve-env-item（分组不存在业务
+  报错）、pvm save/options/by-project、store-configs、create 缺 storeId skip、
+  create 完整入队落库（后台凭证缺失 exception 落库）、管理列表 enrich
+  （修复后 rows=1 全字段）、log-pulls-by-ticket、stop/retry 业务语义；
+  never awaited=0，greenlet 清零。
