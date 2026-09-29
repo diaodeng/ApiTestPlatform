@@ -776,13 +776,19 @@ class TicketAiAnalysisService:
         :param requested_agent_code: 请求指定的 Agent 编码
         :return: Agent 编码
         """
+        agent_model = cls._agent_model()
         requested_code = str(requested_agent_code or "").strip()
         if requested_code:
-            if AgentDao.get_agent_by_code(db, requested_code):
+            # AgentDao 已异步化，本方法处于同步链路（同步 Session），此处内联同步查询避免协程泄漏
+            if db.query(agent_model).filter(
+                agent_model.agent_code == requested_code, agent_model.del_flag == 1
+            ).first():
                 return requested_code
             return ""
         configured_agent_code = cls._get_config_text(db, cls.CONFIG_AGENT_CODE, cls.DEFAULT_AGENT_CODE)
-        if configured_agent_code and AgentDao.get_agent_by_code(db, configured_agent_code):
+        if configured_agent_code and db.query(agent_model).filter(
+            agent_model.agent_code == configured_agent_code, agent_model.del_flag == 1
+        ).first():
             return configured_agent_code
         agent_model = cls._agent_model()
         online_agent = (

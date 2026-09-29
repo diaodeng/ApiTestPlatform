@@ -67,7 +67,7 @@ class ConfigurationTaskService:
     ) -> ConfigurationTaskServiceResult:
         """创建配置任务，要求 Agent 已登记；初始无发布版本。"""
         operator = cls._operator(current_user)
-        agent = AgentDao.get_agent_by_code(db, model.agent_code)
+        agent = AgentDao.get_agent_by_code_sync(db, model.agent_code)
         if not agent:
             return ConfigurationTaskServiceResult(False, "Agent 未登记")
         variables_json = _dumps(model.variables or {})
@@ -112,7 +112,7 @@ class ConfigurationTaskService:
         if model.description is not None:
             values["description"] = model.description
         if model.agent_code is not None and model.agent_code != row.agent_code:
-            agent = AgentDao.get_agent_by_code(db, model.agent_code)
+            agent = AgentDao.get_agent_by_code_sync(db, model.agent_code)
             if not agent:
                 return ConfigurationTaskServiceResult(False, "Agent 未登记")
             values["agent_code"] = model.agent_code

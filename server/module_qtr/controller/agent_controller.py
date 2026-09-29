@@ -8,11 +8,11 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request, WebSocket
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.websockets import WebSocketDisconnect
 
-from config.database import SessionLocal
-from config.get_db import get_db
+from config.database import AsyncSessionLocal, SessionLocal
+from config.get_db import async_get_db
 from module_hrm.entity.vo.agent_vo import AgentModel
 from module_hrm.service.agent_service import AgentService
 from module_hrm.service.desktop_case_service import DesktopCaseService
@@ -381,13 +381,13 @@ def _dispatch_agent_event(agent_code: str, message_data: dict[str, Any]) -> bool
     return True
 
 
-def change_agent_status(current_db, agent):
+async def change_agent_status(current_db, agent):
     try:
-        agent_info = AgentService.get_agent_detail_services_controller(current_db, agent)
+        agent_info = await AgentService.get_agent_detail_services_controller(current_db, agent)
         if agent_info:
             agent_info.status = 1
             agent_info.offline_time = datetime.now()
-            AgentService.edit_agent_services_controller(current_db, agent_info)
+            await AgentService.edit_agent_services_controller(current_db, agent_info)
     except Exception as e:
         logger.error(f"改变agent状态失败:{e}")
 
@@ -521,7 +521,7 @@ class ConnectionManager:
         websocket = current.get("websocket") if current else self.agents.get(agent_code)
         session_id = current.get("session_id") if current else None
         await self.disconnect(agent_code, close_code=1011, session_id=session_id, websocket=websocket)
-        change_agent_status(db, agent_code)
+        await change_agent_status(db, agent_code)
         if websocket is None:
             return
         try:
@@ -554,7 +554,7 @@ class ConnectionManager:
                         continue
                     if now - heart_time > timedelta(seconds=HEARTBEAT_OFFLINE_SECONDS):
                         invalid_agent_key.append(k)
-                current_db = SessionLocal()
+                current_db = AsyncSessionLocal()
                 try:
                     for agent in invalid_agent_key:
                         last_heart_time = (agent_status.get(agent) or {}).get("heart_time")
@@ -579,7 +579,7 @@ class ConnectionManager:
                             logger.info(f"客户端{agent_code}已断开连接，从内存中移除")
                             await self._remove_agent_connection(current_db, agent_code)
                 finally:
-                    current_db.close()
+                    await current_db.close()
             except Exception:
                 pass
 
@@ -633,9 +633,9 @@ async def cleanup_orphan_agent_leases(app):
 
 
 @agentController.get("/bootstrap/pos-config")
-async def get_agent_pos_config(query_db: Session = Depends(get_db)):
+async def get_agent_pos_config(query_db: AsyncSession = Depends(async_get_db)):
     try:
-        payload = AgentBootstrapService.get_pos_config_services(query_db)
+        payload = await AgentBootstrapService.get_pos_config_services(query_db)
         return ResponseUtil.success(data=payload)
     except ValueError as exc:
         logger.warning(exc)
@@ -646,9 +646,9 @@ async def get_agent_pos_config(query_db: Session = Depends(get_db)):
 
 
 @agentController.get("/bootstrap/config/{config_key}")
-async def get_agent_config_by_key(config_key: str, query_db: Session = Depends(get_db)):
+async def get_agent_config_by_key(config_key: str, query_db: AsyncSession = Depends(async_get_db)):
     try:
-        payload = AgentBootstrapService.get_config_services(query_db, config_key)
+        payload = await AgentBootstrapService.get_config_services(query_db, config_key)
         return ResponseUtil.success(data=payload)
     except ValueError as exc:
         logger.warning(exc)
@@ -659,7 +659,7 @@ async def get_agent_config_by_key(config_key: str, query_db: Session = Depends(g
 
 
 @agentController.websocket("/ws/{agent_code}")
-async def websocket_endpoint(agent_code: str, websocket: WebSocket, db: Session = Depends(get_db)):
+async def websocket_endpoint(agent_code: str, websocket: WebSocket, db: AsyncSession = Depends(async_get_db)):
     """
     处理 Agent WebSocket 长连接。
     :param agent_code: Agent 编码，用于路由请求和回传结果
@@ -674,18 +674,18 @@ async def websocket_endpoint(agent_code: str, websocket: WebSocket, db: Session 
     agent_obj.agent_code = snowIdWorker.get_id()
     agent_obj.agent_code = agent_code
     agent_obj.agent_name = agent_code
-    add_agent_result = AgentService.add_agent_services(db, agent_obj)
+    add_agent_result = await AgentService.add_agent_services(db, agent_obj)
     if add_agent_result.is_success:
         logger.info(add_agent_result.message)
     else:
         # logger.warning(add_agent_result.message)
         # logger.info(f'{add_agent_result.message},agent_code:{agent_code}')
-        agent_info = AgentService.get_agent_detail_services(db, agent_code)
+        agent_info = await AgentService.get_agent_detail_services(db, agent_code)
         # logger.info(f'agent_info:{agent_info},agent_code:{agent_code}')
         if agent_info:
             agent_info.status = 2
             agent_info.online_time = datetime.now()
-            AgentService.edit_agent_services(db, agent_info)
+            await AgentService.edit_agent_services(db, agent_info)
             logger.info(f"agent:{agent_code} 状态为：{agent_info.status}")
 
     try:
@@ -872,11 +872,11 @@ async def websocket_endpoint(agent_code: str, websocket: WebSocket, db: Session 
                 session_id=session_id,
                 websocket=websocket,
             )
-            agent_info = AgentService.get_agent_detail_services(db, agent_code)
+            agent_info = await AgentService.get_agent_detail_services(db, agent_code)
             if agent_info:
                 agent_info.status = 1
                 agent_info.offline_time = datetime.now()
-                AgentService.edit_agent_services(db, agent_info)
+                await AgentService.edit_agent_services(db, agent_info)
             logger.info(f"Connection closed for agent: {agent_code}, session_id={session_id}")
 
 

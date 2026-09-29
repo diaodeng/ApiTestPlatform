@@ -54,7 +54,7 @@ class ResourceTransferService:
     @staticmethod
     def _agent_online(db: Session, agent_code: str) -> bool:
         """确认 Agent 已登记、状态在线且存在当前 WebSocket 连接。"""
-        agent = AgentDao.get_agent_by_code(db, agent_code)
+        agent = AgentDao.get_agent_by_code_sync(db, agent_code)
         return bool(agent and agent.status == 2 and agent_code in agents)
 
     @staticmethod

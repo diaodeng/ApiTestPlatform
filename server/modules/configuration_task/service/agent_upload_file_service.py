@@ -38,7 +38,7 @@ class AgentUploadFileService:
         cls, db: Session, query: AgentUploadFileQueryModel
     ) -> AgentUploadFileQueryResult:
         """校验 Agent 在线后转发 file_list 命令，返回受控条目列表。"""
-        agent = AgentDao.get_agent_by_code(db, query.agent_code)
+        agent = AgentDao.get_agent_by_code_sync(db, query.agent_code)
         if not agent or agent.status != 2 or query.agent_code not in agents:
             return AgentUploadFileQueryResult(False, f"Agent {query.agent_code} 未在线，无法浏览上传目录")
         command_result = AgentFileTransferService.send_command(

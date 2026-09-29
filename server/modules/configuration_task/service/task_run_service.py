@@ -154,7 +154,7 @@ class ConfigurationTaskRunService:
             return None, "", "", {}, f"任务当前状态不允许运行：{task.status}"
 
         agent_code = (model.agent_code or task.agent_code or "").strip()
-        agent = AgentDao.get_agent_by_code(db, agent_code)
+        agent = AgentDao.get_agent_by_code_sync(db, agent_code)
         if not agent:
             return None, "", "", {}, "Agent 未登记"
 

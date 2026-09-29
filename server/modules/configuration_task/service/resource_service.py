@@ -71,7 +71,7 @@ class ResourceService:
     ) -> ResourceServiceResult:
         """登记 Agent 本地资源元数据，初始状态固定为 PENDING。"""
         operator, _ = cls._operator_scope(current_user)
-        agent = AgentDao.get_agent_by_code(db, model.agent_code)
+        agent = AgentDao.get_agent_by_code_sync(db, model.agent_code)
         if not agent:
             return ResourceServiceResult(False, "Agent 未登记")
         existing = ResourceDao.get_by_identity(db, model.agent_code, model.object_key, model.version)

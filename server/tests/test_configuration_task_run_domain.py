@@ -43,7 +43,7 @@ def fake_registered_agent(monkeypatch):
         agent_id = 1
         agent_code = "agent-01"
 
-    monkeypatch.setattr(AgentDao, "get_agent_by_code", staticmethod(lambda db, code: _FakeAgent()))
+    monkeypatch.setattr(AgentDao, "get_agent_by_code_sync", staticmethod(lambda db, code: _FakeAgent()))
     yield
 
 

@@ -2788,7 +2788,7 @@ class WebCaseService:
             for run_record in run_records:
                 if int(run_record.status or 0) != CaseRunStatus.running.value:
                     continue
-                agent = cls._resolve_agent(query_db, run_record.agent_id, run_record.agent_code)
+                agent = await cls._resolve_agent(query_db, run_record.agent_id, run_record.agent_code)
                 if agent is None or not agent.agent_code:
                     continue
                 try:
@@ -2828,7 +2828,7 @@ class WebCaseService:
             for session_obj in sessions:
                 if int(session_obj.status or 0) != 2:
                     continue
-                agent = cls._resolve_agent(query_db, session_obj.agent_id, session_obj.agent_code)
+                agent = await cls._resolve_agent(query_db, session_obj.agent_id, session_obj.agent_code)
                 if agent is None or not agent.agent_code:
                     continue
                 try:
@@ -2913,12 +2913,12 @@ class WebCaseService:
             raise exc
 
     @classmethod
-    def _resolve_agent(cls, query_db: Session, agent_id: int | None, agent_code: str | None) -> AgentModel | None:
+    async def _resolve_agent(cls, query_db, agent_id: int | None, agent_code: str | None) -> AgentModel | None:
         try:
             if agent_code:
-                return AgentService.get_agent_detail_services(query_db, agent_code)
+                return await AgentService.get_agent_detail_services(query_db, agent_code)
             if agent_id:
-                return AgentService.agent_detail_services(query_db, agent_id)
+                return await AgentService.agent_detail_services(query_db, agent_id)
         except Exception:
             return None
         return None
@@ -3064,7 +3064,7 @@ class WebCaseService:
         dept_id: int | None,
         user_name: str | None,
     ) -> CrudResponseModel:
-        agent = cls._resolve_agent(query_db, request_model.agent_id, request_model.agent_code)
+        agent = await cls._resolve_agent(query_db, request_model.agent_id, request_model.agent_code)
         if agent is None or not agent.agent_code:
             return CrudResponseModel(is_success=False, message="未找到可用的Agent")
 
@@ -3183,7 +3183,7 @@ class WebCaseService:
         if session_obj is None:
             return CrudResponseModel(is_success=False, message="录制会话不存在")
 
-        agent = cls._resolve_agent(
+        agent = await cls._resolve_agent(
             query_db,
             request_model.agent_id or session_obj.agent_id,
             request_model.agent_code or session_obj.agent_code,
@@ -3233,7 +3233,7 @@ class WebCaseService:
         if not waiting_confirm:
             return CrudResponseModel(is_success=False, message="当前录制会话不处于准备等待确认状态")
 
-        agent = cls._resolve_agent(
+        agent = await cls._resolve_agent(
             query_db,
             request_model.agent_id or session_obj.agent_id,
             request_model.agent_code or session_obj.agent_code,
@@ -3292,7 +3292,7 @@ class WebCaseService:
         if session_obj is None:
             return CrudResponseModel(is_success=False, message="录制会话不存在")
 
-        agent = cls._resolve_agent(
+        agent = await cls._resolve_agent(
             query_db,
             request_model.agent_id or session_obj.agent_id,
             request_model.agent_code or session_obj.agent_code,
@@ -3485,7 +3485,11 @@ class WebCaseService:
         if recording_detail is None or not recording_detail.steps:
             return CrudResponseModel(is_success=False, message="录制会话中没有可回放步骤")
 
-        agent = cls._resolve_agent(query_db, request_model.agent_id or session_obj.agent_id, request_model.agent_code or session_obj.agent_code)
+        agent = await cls._resolve_agent(
+            query_db,
+            request_model.agent_id or session_obj.agent_id,
+            request_model.agent_code or session_obj.agent_code,
+        )
         if agent is None or not agent.agent_code:
             return CrudResponseModel(is_success=False, message="未找到可用的Agent")
 
@@ -3615,7 +3619,7 @@ class WebCaseService:
         if detail is None:
             return CrudResponseModel(is_success=False, message="Web用例不存在")
 
-        agent = cls._resolve_agent(query_db, request_model.agent_id, request_model.agent_code)
+        agent = await cls._resolve_agent(query_db, request_model.agent_id, request_model.agent_code)
         if agent is None or not agent.agent_code:
             return CrudResponseModel(is_success=False, message="未找到可用的Agent")
 
@@ -3855,7 +3859,7 @@ class WebCaseService:
         if int(run_record.status or 0) != CaseRunStatus.running.value:
             return CrudResponseModel(is_success=False, message="当前执行记录不处于可继续状态")
 
-        agent = cls._resolve_agent(
+        agent = await cls._resolve_agent(
             query_db,
             request_model.agent_id or run_record.agent_id,
             request_model.agent_code or run_record.agent_code,
@@ -3956,7 +3960,7 @@ class WebCaseService:
         if require_waiting_confirm and not cls._is_run_waiting_manual_confirm(run_record):
             return CrudResponseModel(is_success=False, message="当前执行记录不处于准备等待确认状态")
 
-        agent = cls._resolve_agent(
+        agent = await cls._resolve_agent(
             query_db,
             request_model.agent_id or run_record.agent_id,
             request_model.agent_code or run_record.agent_code,
