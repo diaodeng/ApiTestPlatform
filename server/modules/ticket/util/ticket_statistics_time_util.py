@@ -31,7 +31,7 @@ class TicketStatisticsTimeUtil:
         :param now: 可选当前时间，单测可注入。
         :return: 配置、默认范围和展示文案。
         """
-        config_info = ConfigDao.get_config_detail_by_key(query_db, cls.CONFIG_KEY)
+        config_info = ConfigDao.get_config_detail_by_key_sync(query_db, cls.CONFIG_KEY)
         if not config_info:
             query_db.add(
                 SysConfig(
@@ -63,7 +63,7 @@ class TicketStatisticsTimeUtil:
         :return: 规范化配置。
         """
         config = dict(cls.DEFAULT_CONFIG)
-        config_info = ConfigDao.get_config_detail_by_key(query_db, cls.CONFIG_KEY)
+        config_info = ConfigDao.get_config_detail_by_key_sync(query_db, cls.CONFIG_KEY)
         raw_value = getattr(config_info, "config_value", None)
         if raw_value:
             try:

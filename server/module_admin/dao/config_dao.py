@@ -2,6 +2,7 @@ from datetime import datetime, time
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from module_admin.entity.do.config_do import SysConfig
 from module_admin.entity.vo.config_vo import ConfigModel, ConfigPageQueryModel
@@ -16,7 +17,7 @@ class ConfigDao:
     @classmethod
     async def get_config_detail_by_key(cls, db: AsyncSession, config_key: str):
         """
-        根据参数键名获取参数配置信息。
+        根据参数键名获取参数配置信息（异步链路）。
         :param db: 异步orm对象
         :param config_key: 参数键名
         :return: 参数配置信息对象，不存在时返回None
@@ -24,6 +25,22 @@ class ConfigDao:
         config_info = (
             await db.execute(select(SysConfig).where(SysConfig.config_key == config_key))
         ).scalars().first()
+
+        return config_info
+
+    @classmethod
+    def get_config_detail_by_key_sync(cls, db: Session, config_key: str):
+        """
+        根据参数键名获取参数配置信息（同步链路，供未迁移域的线程/同步服务过渡使用）。
+        :param db: 同步orm对象
+        :param config_key: 参数键名
+        :return: 参数配置信息对象，不存在时返回None
+        """
+        config_info = (
+            db.query(SysConfig)
+            .filter(SysConfig.config_key == config_key)
+            .first()
+        )
 
         return config_info
 

@@ -53,7 +53,7 @@ class MemorySnapshotConfigService:
     @classmethod
     def _load_config_row(cls, db: Session) -> SysConfig | None:
         """读取配置行，不存在时返回 None。"""
-        return ConfigDao.get_config_detail_by_key(db, MEMORY_SNAPSHOT_CONFIG_KEY)
+        return ConfigDao.get_config_detail_by_key_sync(db, MEMORY_SNAPSHOT_CONFIG_KEY)
 
     @classmethod
     def _row_to_payload(cls, row: SysConfig) -> dict:

@@ -56,7 +56,7 @@ class UnidataConfigService:
     @classmethod
     def _load_config_row(cls, db: Session) -> SysConfig | None:
         """读取配置行，不存在时返回 None。"""
-        return ConfigDao.get_config_detail_by_key(db, UNIDATA_SOURCES_CONFIG_KEY)
+        return ConfigDao.get_config_detail_by_key_sync(db, UNIDATA_SOURCES_CONFIG_KEY)
 
     @classmethod
     def list_sources(cls, db: Session) -> list[UnidataSourceModel]:

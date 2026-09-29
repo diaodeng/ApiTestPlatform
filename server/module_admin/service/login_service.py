@@ -4,13 +4,13 @@ from datetime import datetime, timedelta
 from typing import Optional, Union
 
 from fastapi import Depends, Form, Header, Request
-from fastapi.concurrency import run_in_threadpool
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from config.env import AppConfig, JwtConfig, RedisInitKeyConfig
-from config.get_db import get_db
+from config.get_db import async_get_db
 from exceptions.exception import AuthException, LoginException
 from module_admin.service.api_key_service import ApiKeyService
 from module_admin.dao.dept_dao import DeptDao
@@ -141,7 +141,7 @@ class LoginService:
         return parsed_ids
 
     @classmethod
-    def __get_valid_default_dept_id(cls, query_db: Session, dept_id: Optional[int]) -> Optional[int]:
+    async def __get_valid_default_dept_id(cls, query_db: AsyncSession, dept_id: Optional[int]) -> Optional[int]:
         """
         校验默认部门配置是否有效
         :param query_db: orm对象
@@ -150,13 +150,13 @@ class LoginService:
         """
         if not dept_id:
             return None
-        if DeptDao.get_dept_by_id(query_db, dept_id):
+        if await DeptDao.get_dept_by_id(query_db, dept_id):
             return dept_id
         logger.warning(f"注册默认配置无效，部门不存在或不可用：dept_id={dept_id}")
         return None
 
     @classmethod
-    def __filter_valid_default_role_ids(cls, query_db: Session, role_ids: list[int]) -> list[int]:
+    async def __filter_valid_default_role_ids(cls, query_db: AsyncSession, role_ids: list[int]) -> list[int]:
         """
         过滤有效的默认角色id列表
         :param query_db: orm对象
@@ -165,7 +165,7 @@ class LoginService:
         """
         valid_role_ids = []
         for role_id in role_ids:
-            if RoleDao.get_role_by_id(query_db, role_id):
+            if await RoleDao.get_role_by_id(query_db, role_id):
                 valid_role_ids.append(role_id)
             else:
                 logger.warning(f"注册默认配置无效，角色不存在或不可用：role_id={role_id}")
@@ -182,7 +182,7 @@ class LoginService:
         """
         valid_post_ids = []
         for post_id in post_ids:
-            if await run_in_threadpool(PostDao.get_post_by_id, query_db, post_id):
+            if await PostDao.get_post_by_id(query_db, post_id):
                 valid_post_ids.append(post_id)
             else:
                 logger.warning(f"注册默认配置无效，岗位不存在或不可用：post_id={post_id}")
@@ -205,8 +205,8 @@ class LoginService:
         parsed_post_ids = cls.__parse_positive_int_list(default_post_ids_value, cls.REGISTER_DEFAULT_POST_IDS_KEY)
 
         return {
-            "dept_id": cls.__get_valid_default_dept_id(query_db, parsed_dept_id),
-            "role_ids": cls.__filter_valid_default_role_ids(query_db, parsed_role_ids),
+            "dept_id": await cls.__get_valid_default_dept_id(query_db, parsed_dept_id),
+            "role_ids": await cls.__filter_valid_default_role_ids(query_db, parsed_role_ids),
             "post_ids": await cls.__filter_valid_default_post_ids(query_db, parsed_post_ids),
         }
 
@@ -236,7 +236,7 @@ class LoginService:
             pass
         else:
             await cls.__check_login_captcha(request, login_user)
-        user = login_by_account(query_db, login_user.user_name)
+        user = await login_by_account(query_db, login_user.user_name)
         if not user:
             logger.warning("用户不存在")
             raise LoginException(data="", message="用户不存在")
@@ -447,7 +447,7 @@ class LoginService:
         :return: 当前用户模型对象
         :raise AuthException: 当API Key不合法、已过期或所属用户失效时抛出
         """
-        api_key_info = ApiKeyService.authenticate_api_key_services(
+        api_key_info = await ApiKeyService.authenticate_api_key_services(
             query_db=query_db,
             api_key=api_key,
             request_ip=cls.__get_request_ip(request),
@@ -507,7 +507,7 @@ class LoginService:
         cls,
         request: Request,
         token: Optional[str] = Depends(get_authorization_header),
-        query_db: Session = Depends(get_db),
+        query_db: AsyncSession = Depends(async_get_db),
     ):
         """
         根据token获取当前用户信息
@@ -620,7 +620,7 @@ class LoginService:
                     roleIds=default_assignments.get('role_ids'),
                     postIds=default_assignments.get('post_ids')
                 )
-                result = UserService.add_user_services(query_db, add_user)
+                result = await UserService.add_user_services(query_db, add_user)
                 return result
             else:
                 result = {"is_success": False, "message": '注册程序已关闭，禁止注册'}
@@ -642,7 +642,7 @@ class LoginService:
             f"{RedisInitKeyConfig.SMS_CODE.get('key')}:{user.session_id}")
         if redis_sms_result:
             return SmsCode(**{"is_success": False, "sms_code": '', "session_id": '', "message": '短信验证码仍在有效期内'})
-        is_user = UserDao.get_user_by_name(query_db, user.user_name)
+        is_user = await UserDao.get_user_by_name(query_db, user.user_name)
         if is_user:
             sms_code = str(random.randint(100000, 999999))
             session_id = str(uuid.uuid4())
@@ -668,8 +668,10 @@ class LoginService:
             f"{RedisInitKeyConfig.SMS_CODE.get('key')}:{forget_user.session_id}")
         if forget_user.sms_code == redis_sms_result:
             forget_user.password = PwdUtil.get_password_hash(forget_user.password)
-            forget_user.user_id = UserDao.get_user_by_name(query_db, forget_user.user_name).user_id
-            edit_result = UserService.reset_user_services(query_db, forget_user)
+            forget_user.user_id = (
+                await UserDao.get_user_by_name(query_db, forget_user.user_name)
+            ).user_id
+            edit_result = await UserService.reset_user_services(query_db, forget_user)
             result = edit_result.dict()
         elif not redis_sms_result:
             result = {"is_success": False, "message": '短信验证码已过期'}

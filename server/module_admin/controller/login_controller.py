@@ -5,14 +5,14 @@ from typing import Optional
 from fastapi import APIRouter, Depends
 from fastapi.requests import Request
 from jose import jwt
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.env import AppConfig, JwtConfig, RedisInitKeyConfig
-from config.get_db import get_db
+from config.get_db import async_get_db
 from module_admin.annotation.log_annotation import log_decorator
 from module_admin.entity.vo.common_vo import CrudResponseModel
 from module_admin.entity.vo.login_vo import Token, UserLogin, UserRegister
-from module_admin.entity.vo.user_vo import CrudUserRoleModel, CurrentUserModel, EditUserModel
+from module_admin.entity.vo.user_vo import CurrentUserModel, EditUserModel
 from module_admin.service.login_service import (
     CustomOAuth2PasswordRequestForm,
     LoginException,
@@ -29,7 +29,9 @@ loginController = APIRouter()
 @loginController.post("/login", response_model=Token)
 @log_decorator(title="用户登录", business_type=0, log_type="login")
 async def login(
-    request: Request, form_data: CustomOAuth2PasswordRequestForm = Depends(), query_db: Session = Depends(get_db)
+    request: Request,
+    form_data: CustomOAuth2PasswordRequestForm = Depends(),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     captcha_enabled = (
         True
@@ -110,7 +112,7 @@ async def get_login_user_info(
 async def get_login_user_routers(
     request: Request,
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     try:
         logger.info("获取成功")
@@ -122,7 +124,7 @@ async def get_login_user_routers(
 
 
 @loginController.post("/register", response_model=CrudResponseModel)
-async def register_user(request: Request, user_register: UserRegister, query_db: Session = Depends(get_db)):
+async def register_user(request: Request, user_register: UserRegister, query_db: AsyncSession = Depends(async_get_db)):
     try:
         user_register_result = await LoginService.register_user_services(request, query_db, user_register)
         if user_register_result.is_success:
@@ -137,7 +139,7 @@ async def register_user(request: Request, user_register: UserRegister, query_db:
 
 
 # @loginController.post("/getSmsCode", response_model=SmsCode)
-# async def get_sms_code(request: Request, user: ResetUserModel, query_db: Session = Depends(get_db)):
+# async def get_sms_code(request: Request, user: ResetUserModel, query_db: AsyncSession = Depends(async_get_db)):
 #     try:
 #         sms_result = await LoginService.get_sms_code_services(request, query_db, user)
 #         if sms_result.is_success:
@@ -152,7 +154,8 @@ async def register_user(request: Request, user_register: UserRegister, query_db:
 #
 #
 # @loginController.post("/forgetPwd", response_model=CrudResponseModel)
-# async def forget_user_pwd(request: Request, forget_user: ResetUserModel, query_db: Session = Depends(get_db)):
+# async def forget_user_pwd(request: Request, forget_user: ResetUserModel,
+#                            query_db: AsyncSession = Depends(async_get_db)):
 #     try:
 #         forget_user_result = await LoginService.forget_user_services(request, query_db, forget_user)
 #         if forget_user_result.is_success:

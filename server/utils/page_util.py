@@ -90,6 +90,20 @@ class AsyncPageUtil:
     异步分页工具类：面向 AsyncSession + sqlalchemy 2.0 select 语句。
     """
 
+    @staticmethod
+    def _fetch_rows(execution_result):
+        """
+        根据查询列数选择取行方式：
+        - 单实体/单列查询：scalars 取实体列表（与旧行为一致）；
+        - 多实体查询（如 select(A, B)）：all 取 Row 元组，保留实体配对结构，
+          经 CamelCaseUtil 后还原为 [dict, dict] 列表（与同步版语义一致）。
+        :param execution_result: await db.execute(stmt) 的结果
+        :return: 行数据列表
+        """
+        if len(execution_result.keys()) > 1:
+            return execution_result.all()
+        return execution_result.scalars().all()
+
     @classmethod
     async def paginate(
         cls, db: AsyncSession, stmt: Select, page_num: int, page_size: int, is_page: bool = False
@@ -110,7 +124,7 @@ class AsyncPageUtil:
             # count 复用原语句的 where 条件（去掉 order by 避免无谓排序开销）
             total = (await db.execute(select(func.count()).select_from(stmt.order_by(None).subquery()))).scalar() or 0
             paginated_stmt = stmt.offset((page_num - 1) * page_size).limit(page_size)
-            paginated_data = (await db.execute(paginated_stmt)).scalars().all()
+            paginated_data = cls._fetch_rows(await db.execute(paginated_stmt))
             has_next = True if math.ceil(len(paginated_data) / page_size) > page_num else False
             logger.info("异步分页查询结束")
             result = PageResponseModel(
@@ -121,7 +135,7 @@ class AsyncPageUtil:
                 has_next=has_next,
             )
         else:
-            no_paginated_data = (await db.execute(stmt)).scalars().all()
+            no_paginated_data = cls._fetch_rows(await db.execute(stmt))
             result = CamelCaseUtil.transform_result(no_paginated_data)
 
         return result

@@ -154,7 +154,7 @@ class TicketEmbeddingService:
         :return: 相似度配置字典
         """
         config = json.loads(json.dumps(cls.DEFAULT_CONFIG, ensure_ascii=False))
-        config_info = ConfigDao.get_config_detail_by_key(query_db, cls.CONFIG_KEY)
+        config_info = ConfigDao.get_config_detail_by_key_sync(query_db, cls.CONFIG_KEY)
         raw_value = getattr(config_info, "config_value", None)
         raw_scene_triggers: dict[str, Any] = {}
         if raw_value:
@@ -210,7 +210,7 @@ class TicketEmbeddingService:
         :param query_db: 数据库会话
         :return: 当前配置
         """
-        config_info = ConfigDao.get_config_detail_by_key(query_db, cls.CONFIG_KEY)
+        config_info = ConfigDao.get_config_detail_by_key_sync(query_db, cls.CONFIG_KEY)
         if not config_info:
             query_db.add(
                 SysConfig(
@@ -245,7 +245,7 @@ class TicketEmbeddingService:
             normalized = cls._normalize_config_for_save(config)
             cls._validate_similarity_config(normalized)
             config_text = json.dumps(normalized, ensure_ascii=False, indent=2)
-            config_info = ConfigDao.get_config_detail_by_key(query_db, cls.CONFIG_KEY)
+            config_info = ConfigDao.get_config_detail_by_key_sync(query_db, cls.CONFIG_KEY)
             now = datetime.now()
             if config_info:
                 config_info.config_name = "工单相似度检索配置"

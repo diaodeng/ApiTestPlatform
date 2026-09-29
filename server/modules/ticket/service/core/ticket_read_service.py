@@ -264,7 +264,7 @@ class TicketReadService:
         """
         fingerprint = "default"
         try:
-            config_info = ConfigDao.get_config_detail_by_key(db, TicketEmbeddingService.CONFIG_KEY)
+            config_info = ConfigDao.get_config_detail_by_key_sync(db, TicketEmbeddingService.CONFIG_KEY)
             raw_value = getattr(config_info, "config_value", None)
             # 指纹只取字符串类型的配置原文；非字符串（如 Mock、异常对象）一律回退默认指纹
             if isinstance(raw_value, str) and raw_value.strip():
