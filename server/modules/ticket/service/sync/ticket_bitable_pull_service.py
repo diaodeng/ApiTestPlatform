@@ -2,6 +2,7 @@ import json
 from datetime import datetime, timedelta
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_admin.entity.vo.user_vo import CurrentUserModel
@@ -647,3 +648,70 @@ class TicketBitablePullService:
             return True, "snapshot_not_changed"
         return False, ""
 
+    @classmethod
+    async def preview_bitable_pull_fields_services_async(
+        cls,
+        db: AsyncSession,
+        *,
+        bitable_pull_override: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """预览主动拉取配置对应多维表格中的字段名列表（异步主方法：飞书查询走 async 链）。
+
+        :param db: 异步数据库会话。
+        :param bitable_pull_override: 页面当前临时配置覆盖。
+        :return: 字段名预览结果。
+        """
+        config = await TicketSyncConfigService.load_sync_config(db)
+        pull_config = TicketSyncConfigService.resolve_bitable_runtime_config(
+            config,
+            "bitablePull",
+            TicketSyncConfigService.default_bitable_pull_config(),
+        )
+        if isinstance(bitable_pull_override, dict):
+            nested_override = (
+                bitable_pull_override.get("bitablePull")
+                if isinstance(bitable_pull_override.get("bitablePull"), dict)
+                else bitable_pull_override
+            )
+            pull_config = TicketSyncConfigService.merge_non_empty_runtime_override(pull_config, nested_override)
+        pull_config = TicketSyncConfigService.normalize_bitable_pull_config(
+            pull_config,
+            feishu_auth=config.get("feishuAuth") or TicketSyncConfigService.default_feishu_auth_config(),
+            bitable_common=config.get("bitableCommon") or TicketSyncConfigService.default_bitable_common_config(),
+        )
+        preview_config = {
+            **pull_config,
+            "pageSize": 1,
+            "filterFormula": "",
+            "createdAfter": "",
+        }
+        fields_metadata: list[dict[str, Any]] = []
+        try:
+            fields_metadata = await TicketSyncNotifyService.query_bitable_fields_async(preview_config)
+        except Exception as exc:
+            logger.warning(f"飞书多维表格字段元数据读取失败，回退样例记录推断字段: error={exc}")
+        if fields_metadata:
+            field_names = sorted(
+                [
+                    str(item.get("field_name") or item.get("name") or "").strip()
+                    for item in fields_metadata
+                    if str(item.get("field_name") or item.get("name") or "").strip()
+                ]
+            )
+            return {
+                "recordCount": 0,
+                "fieldNames": field_names,
+                "sampleRecordId": "",
+                "source": "fields",
+            }
+
+        records = await TicketSyncNotifyService.query_bitable_records_async(preview_config)
+        first_record = records[0] if records else {}
+        fields = first_record.get("fields") if isinstance(first_record.get("fields"), dict) else {}
+        field_names = sorted([str(key).strip() for key in fields.keys() if str(key).strip()])
+        return {
+            "recordCount": len(records),
+            "fieldNames": field_names,
+            "sampleRecordId": str(first_record.get("record_id") or first_record.get("recordId") or "").strip(),
+            "source": "sample_record",
+        }

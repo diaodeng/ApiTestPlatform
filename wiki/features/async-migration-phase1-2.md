@@ -673,3 +673,39 @@ embedding service 的 Qdrant/外部 Embedding httpx 同步外发（12 处）。
   （count=1，syncRevision=1，consumer 状态落库）、ack（updated=1，落库
   delivered_revision=1）、pull 去重（ack 后同 revision 不再返回）、
   custom-statistics 两条报错路径、never awaited=0。
+
+## 阶段3c-4 批6：飞书外发核心层与同步页查询接口异步化（2026-09-30）
+
+### 改造内容
+
+- TicketSyncNotifyService 核心层 6 个 async 主方法：_request_feishu_json_async
+  （httpx.AsyncClient，异常语义对齐）、_get_tenant_access_token_async（与同步版
+  共享 _tenant_token_cache）、query_bitable_records_async/iter_bitable_records_async
+  （async 生成器逐页外发 + 分页令牌防环）、query_bitable_fields_async、
+  _hydrate_bitable_record_shared_urls_async/_batch_get_bitable_record_shared_urls_async；
+- TicketBitablePullService.preview_bitable_pull_fields_services_async；
+- TicketBatchReclassificationService.get_uncategorized_ticket_statistics_services_async
+  （select+func.count，条件逐行对齐）；
+- Controller 2 接口直 await：POST /ticket/sync/automation/bitable-pull/fields-preview
+  （真实飞书外发进事件循环）、GET /ticket/sync/auto-category/stats。
+
+### 边界决策
+
+- remote_sync 保留同步：唯一入口 celery 定时任务（SessionLocal），入库编排
+  sync_external_ticket 是同步大编排（后处理/通知/群推），整链迁移超单批边界；
+- 通知发送链（文本/卡片/群推）保留 threadpool，待下批切 _request_feishu_json_async。
+
+### 防回归与事故
+
+- AST 漏 await 扫描新误报模式：`(await cls.x_async(...)).get('data')` ——
+  Await.value 是外层 .get 的 Call，await 藏在其子树。扫描器必须递归收集
+  Await 子树内所有 cls.X 调用，不能只看 Await.value.func 一层；
+- heredoc 追加大段含三引号 docstring 的 Python 代码会被 bash 截断（无报错
+  静默写入半截文件）——大段代码一律用 Write 工具写脚本文件。
+
+### 验证
+
+- pytest 全量 24F/6E 与基线逐项一致（零适配）；ruff 598=598 逐条一致；
+- sqlite E2E：auto-category stats 200（口径正确）；fields-preview 缺凭证/
+  假凭证/回归 3 路径符合预期，假凭证路径验证真实外发贯通飞书服务器
+  （invalid param 转译返回）；never awaited=0。

@@ -221,14 +221,13 @@ async def update_sync_automation_config(
 async def preview_bitable_pull_fields(
     request: Request,
     config_value: dict,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     根据当前主动拉取配置预览多维表格字段列表。
     """
     try:
-        result = await run_in_threadpool(
-            TicketBitablePullService.preview_bitable_pull_fields_services,
+        result = await TicketBitablePullService.preview_bitable_pull_fields_services_async(
             query_db,
             bitable_pull_override=config_value,
         )
@@ -485,7 +484,7 @@ def batch_reclassify_sync_tickets(
 )
 async def get_sync_auto_category_stats(
     request: Request,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     获取工单自动归类统计摘要。
@@ -495,9 +494,7 @@ async def get_sync_auto_category_stats(
     """
     logger.info("/sync/auto-category/stats 请求到达: 仅统计未归类数量，不执行自动归类")
     try:
-        result = await run_in_threadpool(
-            TicketBatchReclassificationService.get_uncategorized_ticket_statistics_services, query_db
-        )
+        result = await TicketBatchReclassificationService.get_uncategorized_ticket_statistics_services_async(query_db)
         return ResponseUtil.success(data=result)
     except Exception as e:
         logger.exception(e)

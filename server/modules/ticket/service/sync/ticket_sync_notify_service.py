@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -3489,3 +3489,317 @@ class TicketSyncNotifyService:
             }
             for row in rows
         ]
+
+    @classmethod
+    async def _request_feishu_json_async(
+        cls,
+        *,
+        method: str,
+        url: str,
+        tenant_access_token: str | None = None,
+        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
+        timeout_sec: int = 30,
+    ) -> dict[str, Any]:
+        """调用飞书开放平台接口并返回 JSON（异步主方法，语义与同步版一致）。
+
+        :param method: HTTP 方法。
+        :param url: 完整请求地址。
+        :param tenant_access_token: 飞书租户访问令牌，可为空。
+        :param params: URL 查询参数。
+        :param json_body: JSON 请求体。
+        :param timeout_sec: 超时秒数。
+        :return: 响应 JSON 字典。
+        """
+        try:
+            headers = {"Content-Type": "application/json; charset=utf-8"}
+            if tenant_access_token:
+                headers["Authorization"] = f"Bearer {tenant_access_token}"
+            async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, read=timeout_sec)) as client:
+                response = await client.request(
+                    method=method.upper(),
+                    url=url,
+                    params=params,
+                    json=json_body,
+                    headers=headers,
+                )
+            if response.status_code != 200:
+                logger.error(
+                    "Request failed with status code: "
+                    f"{response.status_code}, {url} - {json.dumps(response.json(), ensure_ascii=False)}"
+                )
+                response.raise_for_status()
+            data = response.json()
+            if int(data.get("code") or 0) != 0:
+                raise RuntimeError(f"飞书接口调用失败: {data.get('msg') or data}")
+            return data
+        except Exception as e:
+            raise RuntimeError(f"飞书接口调用失败:{e}  {url}") from e
+
+    @classmethod
+    async def _get_tenant_access_token_async(cls, app_id: str, app_secret: str) -> str:
+        """获取飞书租户访问令牌并做内存缓存（异步主方法，缓存与同步版共享）。"""
+        normalized_app_id = str(app_id or "").strip()
+        normalized_secret = str(app_secret or "").strip()
+        if not normalized_app_id or not normalized_secret:
+            raise ValueError("飞书应用 app_id 或 app_secret 未配置")
+
+        cache_item = cls._tenant_token_cache.get(normalized_app_id)
+        now = datetime.now()
+        if cache_item and isinstance(cache_item, dict):
+            expire_at = cache_item.get("expire_at")
+            cached_token = str(cache_item.get("token") or "").strip()
+            if isinstance(expire_at, datetime) and expire_at > now and cached_token:
+                return cached_token
+
+        url = f"{cls.FEISHU_BASE_URL}/auth/v3/tenant_access_token/internal"
+        response_data = await cls._request_feishu_json_async(
+            method="POST",
+            url=url,
+            json_body={
+                "app_id": normalized_app_id,
+                "app_secret": normalized_secret,
+            },
+        )
+        token = str(response_data.get("tenant_access_token") or "").strip()
+        expire = int(response_data.get("expire") or 7200)
+        if not token:
+            raise RuntimeError("飞书 tenant_access_token 为空")
+        cls._tenant_token_cache[normalized_app_id] = {
+            "token": token,
+            "expire_at": now + timedelta(seconds=max(expire - 120, 60)),
+        }
+        return token
+
+    @classmethod
+    async def query_bitable_records_async(cls, config: dict[str, Any]) -> list[dict[str, Any]]:
+        """拉取飞书多维表格记录（异步主方法，语义与同步版一致）。"""
+        return [record async for record in cls.iter_bitable_records_async(config)]
+
+    @classmethod
+    async def iter_bitable_records_async(cls, config: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
+        """分页迭代拉取飞书多维表格记录（异步主方法：逐页 await 外发，保留分页防环逻辑）。"""
+        app_id, app_secret = cls._resolve_feishu_auth(config)
+        app_token = str(config.get("appToken") or "").strip()
+        table_id = str(config.get("tableId") or "").strip()
+        view_id = str(config.get("viewId") or "").strip()
+        filter_formula = cls._normalize_bitable_filter_formula(config.get("filterFormula"))
+        page_size = min(max(int(config.get("pageSize") or 500), 1), 500)
+
+        if not app_id or not app_secret:
+            raise ValueError("飞书应用 appId/appSecret 未配置")
+        if not app_token or not table_id:
+            raise ValueError("多维表格 appToken/tableId 未配置")
+
+        token = await cls._get_tenant_access_token_async(app_id, app_secret)
+        url = f"{cls.FEISHU_BASE_URL}/bitable/v1/apps/{app_token}/tables/{table_id}/records/search"
+        page_token = ""
+        seen_page_tokens: set[str] = set()
+        total_count = 0
+        max_pages = 200
+
+        for page_index in range(max_pages):
+            query_data: dict[str, Any] = {"page_size": page_size, "with_shared_url": "true"}
+            if page_token:
+                query_data["page_token"] = page_token
+                seen_page_tokens.add(page_token)
+            params: dict[str, Any] = {}
+            if view_id:
+                params["view_id"] = view_id
+            if filter_formula:
+                params["filter"] = filter_formula
+            params["with_shared_url"] = True
+            params["view_type"] = "raw"
+            log_params = {**params, **query_data}
+            logger.info(f"飞书多维表格查询参数: {json.dumps(log_params, ensure_ascii=False)}")
+            response_data = (
+                await cls._request_feishu_json_async(
+                    method="POST",
+                    url=url,
+                    tenant_access_token=token,
+                    json_body=params,
+                    params=query_data,
+                ).get("data")
+                or {}
+            )
+            page_records = response_data.get("items")
+            if not isinstance(page_records, list):
+                page_records = []
+            hydrated_records = await cls._hydrate_bitable_record_shared_urls_async(
+                [item for item in page_records if isinstance(item, dict)],
+                config=config,
+                tenant_access_token=token,
+            )
+            total_count += len(hydrated_records)
+            for record in hydrated_records:
+                yield record
+            has_more = bool(response_data.get("has_more"))
+            next_page_token = str(response_data.get("page_token") or "").strip()
+            if not has_more or not next_page_token:
+                break
+            if next_page_token in seen_page_tokens:
+                logger.warning(
+                    f"飞书多维表格分页令牌重复，停止继续拉取避免死循环: "
+                    f"page={page_index + 1}, page_token={next_page_token}, accumulated={total_count}"
+                )
+                break
+            page_token = next_page_token
+            logger.info(
+                f"飞书多维表格分页拉取中: page={page_index + 1}, "
+                f"page_size={page_size}, page_records={len(page_records)}, accumulated={total_count}"
+            )
+        logger.info(f"飞书多维表格拉取完成: records={total_count}, table_id={table_id}, view_id={view_id or '-'}")
+
+    @classmethod
+    async def query_bitable_fields_async(cls, config: dict[str, Any]) -> list[dict[str, Any]]:
+        """拉取飞书多维表格字段元数据（异步主方法，语义与同步版一致）。"""
+        app_id, app_secret = cls._resolve_feishu_auth(config)
+        app_token = str(config.get("appToken") or "").strip()
+        table_id = str(config.get("tableId") or "").strip()
+        view_id = str(config.get("viewId") or "").strip()
+
+        if not app_id or not app_secret:
+            raise ValueError("飞书应用 appId/appSecret 未配置")
+        if not app_token or not table_id:
+            raise ValueError("多维表格 appToken/tableId 未配置")
+
+        token = await cls._get_tenant_access_token_async(app_id, app_secret)
+        url = f"{cls.FEISHU_BASE_URL}/bitable/v1/apps/{app_token}/tables/{table_id}/fields"
+        page_token = ""
+        all_fields: list[dict[str, Any]] = []
+        max_pages = 100
+
+        for page_index in range(max_pages):
+            params: dict[str, Any] = {"page_size": 100}
+            if page_token:
+                params["page_token"] = page_token
+            if view_id:
+                params["view_id"] = view_id
+            logger.info(f"飞书多维表格字段查询参数: {json.dumps(params, ensure_ascii=False)}")
+            response_data = (
+                await cls._request_feishu_json_async(
+                    method="GET",
+                    url=url,
+                    tenant_access_token=token,
+                    params=params,
+                ).get("data")
+                or {}
+            )
+            page_fields = response_data.get("items")
+            if not isinstance(page_fields, list):
+                page_fields = []
+            all_fields.extend([item for item in page_fields if isinstance(item, dict)])
+            has_more = bool(response_data.get("has_more"))
+            page_token = str(response_data.get("page_token") or "").strip()
+            if not has_more or not page_token:
+                break
+            logger.info(f"飞书多维表格字段分页拉取中: page={page_index + 1}, accumulated={len(all_fields)}")
+        logger.info(
+            f"飞书多维表格字段拉取完成: fields={len(all_fields)}, "
+            f"table_id={table_id}, view_id={view_id or '-'}"
+        )
+        return all_fields
+
+    @classmethod
+    async def _hydrate_bitable_record_shared_urls_async(
+        cls,
+        records: list[dict[str, Any]],
+        *,
+        config: dict[str, Any],
+        tenant_access_token: str,
+    ) -> list[dict[str, Any]]:
+        """为搜索结果补齐飞书记录详情链接（异步主方法，语义与同步版一致）。"""
+        if not isinstance(records, list) or not records:
+            return records
+
+        app_token = str(config.get("appToken") or "").strip()
+        table_id = str(config.get("tableId") or "").strip()
+        if not app_token or not table_id or not tenant_access_token:
+            return records
+
+        missing_record_ids: list[str] = []
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            record_id = str(record.get("record_id") or record.get("recordId") or "").strip()
+            shared_url = str(record.get("shared_url") or record.get("sharedUrl") or "").strip()
+            if record_id and not shared_url:
+                missing_record_ids.append(record_id)
+        if not missing_record_ids:
+            return records
+
+        record_url_map = await cls._batch_get_bitable_record_shared_urls_async(
+            config=config,
+            tenant_access_token=tenant_access_token,
+            record_ids=missing_record_ids,
+        )
+        if not record_url_map:
+            return records
+        hydrated: list[dict[str, Any]] = []
+        for record in records:
+            if not isinstance(record, dict):
+                hydrated.append(record)
+                continue
+            record_id = str(record.get("record_id") or record.get("recordId") or "").strip()
+            shared_url = str(record.get("shared_url") or record.get("sharedUrl") or "").strip()
+            if record_id and not shared_url and record_id in record_url_map:
+                record = dict(record)
+                record["shared_url"] = record_url_map[record_id]
+            hydrated.append(record)
+        return hydrated
+
+    @classmethod
+    async def _batch_get_bitable_record_shared_urls_async(
+        cls,
+        *,
+        config: dict[str, Any],
+        tenant_access_token: str,
+        record_ids: list[str],
+    ) -> dict[str, str]:
+        """按 record_id 批量补查飞书记录分享链接（异步主方法，语义与同步版一致）。"""
+        normalized_record_ids = [str(item or "").strip() for item in record_ids if str(item or "").strip()]
+        if not normalized_record_ids:
+            return {}
+
+        app_token = str(config.get("appToken") or "").strip()
+        table_id = str(config.get("tableId") or "").strip()
+        if not app_token or not table_id:
+            return {}
+
+        url = f"{cls.FEISHU_BASE_URL}/bitable/v1/apps/{app_token}/tables/{table_id}/records/batch_get"
+        record_url_map: dict[str, str] = {}
+        batch_size = 100
+        for start_index in range(0, len(normalized_record_ids), batch_size):
+            batch_record_ids = normalized_record_ids[start_index : start_index + batch_size]
+            try:
+                response_data = (
+                    await cls._request_feishu_json_async(
+                        method="POST",
+                        url=url,
+                        tenant_access_token=tenant_access_token,
+                        json_body={
+                            "record_ids": batch_record_ids,
+                            "with_shared_url": True,
+                        },
+                    ).get("data")
+                    or {}
+                )
+                response_records = response_data.get("records")
+                if not isinstance(response_records, list):
+                    response_records = []
+                for item in response_records:
+                    if not isinstance(item, dict):
+                        continue
+                    record_id = str(item.get("record_id") or item.get("recordId") or "").strip()
+                    shared_url = str(item.get("shared_url") or item.get("sharedUrl") or "").strip()
+                    if record_id and shared_url:
+                        record_url_map[record_id] = shared_url
+                logger.info(
+                    f"飞书多维表格批量补查记录链接完成: batch_size={len(batch_record_ids)}, "
+                    f"resolved_count={len(record_url_map)}"
+                )
+            except Exception as exc:
+                logger.warning(
+                    f"飞书多维表格批量补查记录链接失败: batch_size={len(batch_record_ids)}, error={exc}"
+                )
+        return record_url_map
