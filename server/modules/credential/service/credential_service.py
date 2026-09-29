@@ -1,7 +1,7 @@
 import re
 from datetime import datetime
 
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_admin.entity.vo.common_vo import CrudResponseModel
 from module_admin.entity.vo.user_vo import CurrentUserModel
@@ -25,9 +25,9 @@ class CredentialService:
     """凭证聚合根服务，负责密文快照、版本控制和安全审计。"""
 
     @classmethod
-    def get_credential_secret(cls, db: Session, credential_id: int) -> dict | None:
+    async def get_credential_secret(cls, db: AsyncSession, credential_id: int) -> dict | None:
         """获取解密后的凭证明文，仅用于编辑回显。调用方需自行控制权限。"""
-        row = CredentialDao.get_credential(db, credential_id)
+        row = await CredentialDao.get_credential(db, credential_id)
         if not row or not row.secret_cipher_text:
             return None
         try:
@@ -37,18 +37,19 @@ class CredentialService:
             return None
 
     @classmethod
-    def list_credentials(cls, db: Session, keyword: str, enabled: bool | None) -> list[CredentialModel]:
+    async def list_credentials(cls, db: AsyncSession, keyword: str, enabled: bool | None) -> list[CredentialModel]:
         """获取不含明文的凭证列表。"""
-        return [cls.to_model(db, row) for row in CredentialDao.list_credentials(db, keyword, enabled)]
+        rows = await CredentialDao.list_credentials(db, keyword, enabled)
+        return [await cls.to_model(db, row) for row in rows]
 
     @classmethod
-    def get_credential(cls, db: Session, credential_id: int) -> CredentialModel | None:
+    async def get_credential(cls, db: AsyncSession, credential_id: int) -> CredentialModel | None:
         """获取不含明文的凭证详情。"""
-        row = CredentialDao.get_credential(db, credential_id)
-        return cls.to_model(db, row) if row else None
+        row = await CredentialDao.get_credential(db, credential_id)
+        return await cls.to_model(db, row) if row else None
 
     @classmethod
-    def create_credential(cls, db: Session, model: CredentialSaveModel, current_user: CurrentUserModel) -> CrudResponseModel:
+    async def create_credential(cls, db: AsyncSession, model: CredentialSaveModel, current_user: CurrentUserModel) -> CrudResponseModel:
         """创建凭证和认证配置，凭证明文仅在本次请求内存在。"""
         now = datetime.now()
         user_name = current_user.user.user_name
@@ -59,7 +60,7 @@ class CredentialService:
         except ValueError as exc:
             return CrudResponseModel(is_success=False, message=str(exc))
         try:
-            row = CredentialDao.add_credential(
+            row = await CredentialDao.add_credential(
                 db,
                 {
                     "credential_name": model.credential_name.strip(),
@@ -79,19 +80,19 @@ class CredentialService:
                     "remark": model.remark,
                 },
             )
-            CredentialDao.save_auth_config(db, row.credential_id, model.auth_config.model_dump(by_alias=False))
-            CredentialDao.add_operation_log(db, {"credential_id": row.credential_id, "operation_type": "create", "status": "success", "revision": 1, "message": "已创建凭证", "operator": user_name})
-            db.commit()
+            await CredentialDao.save_auth_config(db, row.credential_id, model.auth_config.model_dump(by_alias=False))
+            await CredentialDao.add_operation_log(db, {"credential_id": row.credential_id, "operation_type": "create", "status": "success", "revision": 1, "message": "已创建凭证", "operator": user_name})
+            await db.commit()
             logger.info(f"已创建统一凭证，credential_id={row.credential_id}，credential_name={row.credential_name}")
             return CrudResponseModel(is_success=True, message="新增成功", result={"credentialId": str(row.credential_id)})
         except Exception:
-            db.rollback()
+            await db.rollback()
             raise
 
     @classmethod
-    def update_credential(cls, db: Session, credential_id: int, model: CredentialUpdateModel, current_user: CurrentUserModel) -> CrudResponseModel:
+    async def update_credential(cls, db: AsyncSession, credential_id: int, model: CredentialUpdateModel, current_user: CurrentUserModel) -> CrudResponseModel:
         """乐观锁更新凭证；冲突不会覆盖刷新后的有效凭证。"""
-        current = CredentialDao.get_credential(db, credential_id)
+        current = await CredentialDao.get_credential(db, credential_id)
         if not current:
             return CrudResponseModel(is_success=False, message="凭证不存在")
         now = datetime.now()
@@ -116,22 +117,22 @@ class CredentialService:
             try:
                 cls._validate_step_secret_references(model.auth_config, merged_secret)
             except ValueError as exc:
-                db.rollback()
+                await db.rollback()
                 return CrudResponseModel(is_success=False, message=str(exc))
             values["secret_cipher_text"] = encrypt_secret(merged_secret)
             values["secret_mask"] = mask_secret(merged_secret)
         try:
-            updated = CredentialDao.update_credential(db, credential_id, values, model.expected_revision)
+            updated = await CredentialDao.update_credential(db, credential_id, values, model.expected_revision)
             if not updated:
-                CredentialDao.add_operation_log(db, {"credential_id": credential_id, "operation_type": "update_conflict", "status": "conflict", "revision": model.expected_revision, "message": "凭证已被其他刷新或编辑操作更新", "operator": current_user.user.user_name})
-                db.commit()
+                await CredentialDao.add_operation_log(db, {"credential_id": credential_id, "operation_type": "update_conflict", "status": "conflict", "revision": model.expected_revision, "message": "凭证已被其他刷新或编辑操作更新", "operator": current_user.user.user_name})
+                await db.commit()
                 return CrudResponseModel(is_success=False, message="凭证版本冲突，请刷新页面后重试")
-            CredentialDao.save_auth_config(db, credential_id, model.auth_config.model_dump(by_alias=False))
-            CredentialDao.add_operation_log(db, {"credential_id": credential_id, "operation_type": "update", "status": "success", "revision": model.expected_revision + 1, "message": "已更新凭证", "operator": current_user.user.user_name})
-            db.commit()
+            await CredentialDao.save_auth_config(db, credential_id, model.auth_config.model_dump(by_alias=False))
+            await CredentialDao.add_operation_log(db, {"credential_id": credential_id, "operation_type": "update", "status": "success", "revision": model.expected_revision + 1, "message": "已更新凭证", "operator": current_user.user.user_name})
+            await db.commit()
             return CrudResponseModel(is_success=True, message="修改成功")
         except Exception:
-            db.rollback()
+            await db.rollback()
             raise
 
     @staticmethod
@@ -225,24 +226,26 @@ class CredentialService:
             secret.pop(field, None)
 
     @classmethod
-    def delete_credential(cls, db: Session, credential_id: int, current_user: CurrentUserModel) -> CrudResponseModel:
+    async def delete_credential(
+        cls, db: AsyncSession, credential_id: int, current_user: CurrentUserModel
+    ) -> CrudResponseModel:
         """逻辑删除凭证，已绑定业务在下次解析时会明确失败，避免静默降级。"""
-        row = CredentialDao.get_credential(db, credential_id)
+        row = await CredentialDao.get_credential(db, credential_id)
         if not row:
             return CrudResponseModel(is_success=False, message="凭证不存在")
         try:
-            CredentialDao.update_credential(db, credential_id, {"del_flag": "2", "update_by": current_user.user.user_name, "update_time": datetime.now()})
-            CredentialDao.add_operation_log(db, {"credential_id": credential_id, "operation_type": "delete", "status": "success", "revision": row.revision, "message": "已逻辑删除凭证", "operator": current_user.user.user_name})
-            db.commit()
+            await CredentialDao.update_credential(db, credential_id, {"del_flag": "2", "update_by": current_user.user.user_name, "update_time": datetime.now()})
+            await CredentialDao.add_operation_log(db, {"credential_id": credential_id, "operation_type": "delete", "status": "success", "revision": row.revision, "message": "已逻辑删除凭证", "operator": current_user.user.user_name})
+            await db.commit()
             return CrudResponseModel(is_success=True, message="删除成功")
         except Exception:
-            db.rollback()
+            await db.rollback()
             raise
 
     @classmethod
-    def to_model(cls, db: Session, row) -> CredentialModel:
+    async def to_model(cls, db: AsyncSession, row) -> CredentialModel:
         """将 ORM 凭证转换为安全响应模型。"""
-        config = CredentialDao.get_auth_config(db, row.credential_id)
+        config = await CredentialDao.get_auth_config(db, row.credential_id)
         auth_config = CredentialAuthConfigModel.model_validate(config) if config else CredentialAuthConfigModel()
         auth_config_data = auth_config.model_dump(by_alias=False)
         for key in ("request_template", "login_request_template", "refresh_request_template"):

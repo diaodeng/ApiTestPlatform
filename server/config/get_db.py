@@ -56,6 +56,11 @@ async def init_create_table():
         task_run_do as _configuration_task_task_run_do,  # noqa: F401
         stage_artifact_do as _configuration_task_stage_artifact_do,  # noqa: F401
     )
+    # sys_job 已无业务引用（定时任务迁移到 CeleryJobService），但初始化 SQL 仍导入
+    # sys_job/sys_job_log 初始数据；显式注册模型保证 create_all 能建出该表，否则 seed 报缺表。
+    from module_admin.entity.do import (
+        job_do as _admin_job_do,  # noqa: F401
+    )
 
     Base.metadata.create_all(bind=engine)
     _ensure_large_sys_config_value_column()

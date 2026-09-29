@@ -1440,7 +1440,7 @@ class WebCaseService:
         return runtime_overrides
 
     @classmethod
-    def _resolve_credential_runtime_overrides(
+    async def _resolve_credential_runtime_overrides(
         cls,
         query_db: Session,
         binding_id: str | None,
@@ -1458,7 +1458,7 @@ class WebCaseService:
             return {}
         from modules.credential.service.credential_resolve_service import CredentialResolveService
 
-        storage_state = CredentialResolveService.resolve_playwright_storage_state(
+        storage_state = await CredentialResolveService.resolve_playwright_storage_state(
             query_db, binding_id_value, allow_empty_state=allow_empty_state
         )
         return {"persistContextSeedState": cls._normalize_storage_state_payload(storage_state)}
@@ -2980,7 +2980,7 @@ class WebCaseService:
         )
 
     @classmethod
-    def create_credential_from_recording_services(cls, query_db: Session, recording_id: int, credential_name: str, binding_name: str, target_url: str, sharing_mode: str, current_user) -> CrudResponseModel:
+    async def create_credential_from_recording_services(cls, query_db: Session, recording_id: int, credential_name: str, binding_name: str, target_url: str, sharing_mode: str, current_user) -> CrudResponseModel:
         """将录制完成后 Agent 上报的 storageState 保存为新的统一浏览器凭证和绑定。"""
         session = WebCaseDao.get_recording_session(query_db, recording_id)
         if not session:
@@ -2993,16 +2993,16 @@ class WebCaseService:
         from modules.credential.entity.vo.credential_vo import CredentialBindingSaveModel, CredentialSaveModel
         from modules.credential.service.credential_binding_service import CredentialBindingService
         from modules.credential.service.credential_service import CredentialService
-        credential_result = CredentialService.create_credential(query_db, CredentialSaveModel(credentialName=credential_name, credentialType="browser_storage", authMode="manual", secret={"storageState": final_state}, sharingMode=sharing_mode), current_user)
+        credential_result = await CredentialService.create_credential(query_db, CredentialSaveModel(credentialName=credential_name, credentialType="browser_storage", authMode="manual", secret={"storageState": final_state}, sharingMode=sharing_mode), current_user)
         if not credential_result.is_success:
             return credential_result
-        binding_result = CredentialBindingService.create_binding(query_db, CredentialBindingSaveModel(bindingName=binding_name or credential_name, credentialId=str(credential_result.result["credentialId"]), businessType="web_case", projectionType="playwright_storage", targetUrl=target_url or session.start_url, sharingMode=sharing_mode), current_user)
+        binding_result = await CredentialBindingService.create_binding(query_db, CredentialBindingSaveModel(bindingName=binding_name or credential_name, credentialId=str(credential_result.result["credentialId"]), businessType="web_case", projectionType="playwright_storage", targetUrl=target_url or session.start_url, sharingMode=sharing_mode), current_user)
         if not binding_result.is_success:
             return binding_result
         return CrudResponseModel(is_success=True, message="已从录制状态创建统一凭证和 Web 绑定", result={"credentialId": credential_result.result["credentialId"], "bindingId": binding_result.result["bindingId"]})
 
     @classmethod
-    def writeback_recording_state_services(cls, query_db: Session, recording_id: int, binding_id: str, current_user) -> CrudResponseModel:
+    async def writeback_recording_state_services(cls, query_db: Session, recording_id: int, binding_id: str, current_user) -> CrudResponseModel:
         """把录制会话上报的最终浏览器状态回写到指定的 Web 凭证绑定。
 
         与 create_credential_from_recording_services（保存为新凭证）互补：
@@ -3028,14 +3028,14 @@ class WebCaseService:
             binding_int = int(binding_id)
         except (TypeError, ValueError):
             return CrudResponseModel(is_success=False, message="凭证绑定 ID 不合法")
-        binding = CredentialDao.get_binding(query_db, binding_int)
+        binding = await CredentialDao.get_binding(query_db, binding_int)
         if not binding:
             return CrudResponseModel(is_success=False, message="凭证绑定不存在")
-        credential = CredentialDao.get_credential(query_db, binding.credential_id)
+        credential = await CredentialDao.get_credential(query_db, binding.credential_id)
         if not credential:
             return CrudResponseModel(is_success=False, message="绑定的凭证不存在")
 
-        writeback = CredentialWritebackService.writeback_storage_state(
+        writeback = await CredentialWritebackService.writeback_storage_state(
             query_db,
             binding_int,
             CredentialWritebackModel(
@@ -3074,7 +3074,7 @@ class WebCaseService:
         try:
             # 手动登录时凭证内容允许为空：首次录制/执行还没有浏览器状态，
             # 凭证仅作为目标站点与回写目标的引用，登录后的最终状态由 Agent 上报。
-            profile_runtime_overrides = cls._resolve_credential_runtime_overrides(
+            profile_runtime_overrides = await cls._resolve_credential_runtime_overrides(
                 query_db, credential_binding_id, allow_empty_state=manual_login_enabled
             )
             browser_session_runtime_overrides = {}
@@ -3496,7 +3496,7 @@ class WebCaseService:
         credential_binding_id = str(request_model.credential_binding_id or "").strip()
         state_source_type = "credential" if credential_binding_id else "none"
         try:
-            profile_runtime_overrides = cls._resolve_credential_runtime_overrides(query_db, credential_binding_id)
+            profile_runtime_overrides = await cls._resolve_credential_runtime_overrides(query_db, credential_binding_id)
             browser_session_runtime_overrides = {}
         except ValueError as exc:
             return CrudResponseModel(is_success=False, message=str(exc))
@@ -3627,7 +3627,7 @@ class WebCaseService:
         credential_binding_id = str(request_model.credential_binding_id or "").strip()
         try:
             # 手动登录时凭证内容允许为空：首次执行还没有浏览器状态，登录后由 Agent 上报。
-            profile_runtime_overrides = cls._resolve_credential_runtime_overrides(
+            profile_runtime_overrides = await cls._resolve_credential_runtime_overrides(
                 query_db, credential_binding_id, allow_empty_state=bool(request_model.manual_login_enabled)
             )
             browser_session_runtime_overrides = {}

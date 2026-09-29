@@ -1165,7 +1165,7 @@ class TicketLogPullService:
         if not binding_id:
             raise ValueError("日志拉取外部接口未绑定凭证，请配置 credentialBindingId")
         try:
-            headers = CredentialResolveService.resolve_http_headers(db, binding_id, target_url)
+            headers = CredentialResolveService.resolve_http_headers_sync(db, binding_id, target_url)
         except ValueError as exc:
             raise ValueError(f"日志拉取外部接口凭证不可用：{exc}") from exc
         origin = str(config.get("origin") or "").strip()

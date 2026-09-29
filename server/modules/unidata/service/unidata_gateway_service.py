@@ -43,7 +43,9 @@ class UnidataGatewayService:
                 f"大数据查询数据源 '{source.code}' 未绑定统一凭证，"
                 "请在系统参数 unidata.query.sources 中维护 credentialBindingId"
             )
-        auth_headers = CredentialResolveService.resolve_http_headers(db, source.credential_binding_id, source.base_url)
+        auth_headers = CredentialResolveService.resolve_http_headers_sync(
+            db, source.credential_binding_id, source.base_url
+        )
         timeout_seconds = 600.0 + _HTTP_TIMEOUT_BUFFER_SECONDS
         client = cls._build_client(source.base_url, auth_headers, timeout_seconds=timeout_seconds)
         return client, source

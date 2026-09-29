@@ -4,7 +4,7 @@ from http.cookies import SimpleCookie
 from typing import Any
 
 import httpx
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.credential.dao.credential_dao import CredentialDao
 from modules.credential.entity.vo.credential_vo import (
@@ -41,20 +41,20 @@ class CredentialLoginChainService:
     """
 
     @classmethod
-    def execute_step_chain(
+    async def execute_step_chain(
         cls,
         secret: dict[str, Any],
         login_steps: list[Any],
         otp_type: str = "none",
         otp_code: str | None = None,
-        transport: httpx.BaseTransport | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
         action_label: str = "登录链",
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """执行多步认证链。
 
         参数 secret 为解密后的凭证字段；login_steps 为认证配置中的步骤列表（dict 或已校验模型）。
         返回 (提取到的新凭证 secret, 逐步执行明细)；至少一个已执行步骤写回凭证才算成功，否则抛出异常。
-        transport 参数仅供单测注入 httpx.MockTransport，业务调用不传。
+        transport 参数仅供单测注入 httpx.MockTransport（异步版本），业务调用不传。
         """
         steps = [cls._normalize_step(item) for item in login_steps]
         if not steps:
@@ -68,7 +68,7 @@ class CredentialLoginChainService:
         initial_cookies = secret_cookies(secret)
         initial_cookies.update(additional_header_cookies(secret))
         # 整条链共用一个 Client：步骤间 Set-Cookie 自动进入 Cookie Jar 并在后续请求中携带。
-        with httpx.Client(cookies=initial_cookies, timeout=30, transport=transport) as client:
+        async with httpx.AsyncClient(cookies=initial_cookies, timeout=30, transport=transport) as client:
             for index, step in enumerate(steps, start=1):
                 if not cls._should_execute_step(step, secret, step_variables):
                     logger.info(f"{action_label}第{index}步条件不满足，跳过：{step.name or step.url}")
@@ -86,7 +86,9 @@ class CredentialLoginChainService:
                     continue
                 started_at = time.monotonic()
                 working_secret = cls._prepare_secret_with_otp(secret, otp_type, otp_code)
-                response = cls._execute_step_request(client, index, step, working_secret, step_variables, action_label)
+                response = await cls._execute_step_request(
+                    client, index, step, working_secret, step_variables, action_label
+                )
                 logger.info(
                     f"{action_label}第{index}步响应：status={response.status_code},"
                     f"响应cookies={describe_response_cookies(response)},"
@@ -124,16 +126,16 @@ class CredentialLoginChainService:
         return new_secret, details
 
     @classmethod
-    def test_auth_flow(
-        cls, db: Session, credential_id: int, flow_type: str = "login", otp_code: str | None = None
+    async def test_auth_flow(
+        cls, db: AsyncSession, credential_id: int, flow_type: str = "login", otp_code: str | None = None
     ) -> dict[str, Any]:
         """测试指定凭证的多步登录/刷新链；只执行认证链并返回逐步明细，不写回凭证密文。"""
-        credential = CredentialDao.get_credential(db, credential_id)
+        credential = await CredentialDao.get_credential(db, credential_id)
         if not credential:
             raise ValueError("凭证不存在")
         if not credential.enabled:
             raise ValueError("凭证未启用")
-        steps_config, config = cls._load_chain_config(db, credential, flow_type)
+        steps_config, config = await cls._load_chain_config(db, credential, flow_type)
         if not steps_config:
             required = "login_steps" if flow_type == "login" else "refresh_steps"
             flow_label = "登录" if flow_type == "login" else "刷新"
@@ -141,7 +143,7 @@ class CredentialLoginChainService:
         old_secret = decrypt_secret(credential.secret_cipher_text)
         otp_type = config.otp_type if config else "none"
         action_label = "登录链" if flow_type == "login" else "刷新链"
-        new_secret, details = cls.execute_step_chain(
+        new_secret, details = await cls.execute_step_chain(
             old_secret, steps_config, otp_type, otp_code, action_label=action_label
         )
         updated_fields = [key for key in new_secret if new_secret.get(key) != old_secret.get(key)]
@@ -155,13 +157,13 @@ class CredentialLoginChainService:
         }
 
     @classmethod
-    def _load_chain_config(cls, db: Session, credential, flow_type: str) -> tuple[list[Any], Any]:
+    async def _load_chain_config(cls, db: AsyncSession, credential, flow_type: str) -> tuple[list[Any], Any]:
         """按流程类型读取认证配置中的链配置，并校验凭证认证模式匹配。
 
         login_steps 在 http_login 模式下是主登录链，在 http_refresh 模式下是兜底登录链，
         两种模式都允许测试登录链；refresh_steps 仅 http_refresh 模式使用。
         """
-        config = CredentialDao.get_auth_config(db, credential.credential_id)
+        config = await CredentialDao.get_auth_config(db, credential.credential_id)
         if flow_type == "login":
             if credential.auth_mode not in {"http_login", "http_refresh"}:
                 raise ValueError("仅 HTTP 登录或 HTTP 刷新（兜底登录）模式的凭证支持多步登录链测试")
@@ -241,9 +243,9 @@ class CredentialLoginChainService:
         return working
 
     @classmethod
-    def _execute_step_request(
+    async def _execute_step_request(
         cls,
-        client: httpx.Client,
+        client: httpx.AsyncClient,
         index: int,
         step: CredentialLoginStepModel,
         secret: dict[str, Any],
@@ -287,7 +289,7 @@ class CredentialLoginChainService:
                 kwargs["files"] = {str(key): (None, str(value)) for key, value in body.items()}
         masked_kwargs = json.dumps(mask_request_for_log(kwargs), ensure_ascii=False)
         logger.info(f"{action_label}第{index}步请求：url:{url},method:{step.method},{masked_kwargs}")
-        return client.request(step.method, url, **kwargs)
+        return await client.request(step.method, url, **kwargs)
 
     @classmethod
     def _register_persisted_step_variables(

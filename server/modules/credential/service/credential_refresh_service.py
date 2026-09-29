@@ -3,7 +3,8 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.credential.dao.credential_dao import CredentialDao
 from modules.credential.entity.do.credential_do import AuthCredentialOperationLog
@@ -26,23 +27,23 @@ class CredentialRefreshService:
     """凭证刷新服务：HTTP 刷新可自动执行，浏览器刷新只记录待人工/Agent 执行状态。"""
 
     @classmethod
-    def refresh_credential(
+    async def refresh_credential(
         cls,
-        db: Session,
+        db: AsyncSession,
         credential_id: int,
         expected_revision: int,
         operator: str = "system",
         otp_code: str | None = None,
     ) -> dict[str, Any]:
         """刷新单个凭证；失败不清空旧密文，且使用乐观锁保护新快照。"""
-        credential = CredentialDao.get_credential(db, credential_id)
+        credential = await CredentialDao.get_credential(db, credential_id)
         if not credential or not credential.enabled:
             raise ValueError("凭证不存在或未启用")
         if credential.revision != expected_revision:
             return {"success": False, "message": "凭证版本冲突", "status": "conflict"}
         if credential.auth_mode not in {"http_login", "http_refresh"}:
             return {"success": False, "message": "当前认证方式不能由服务端 HTTP 自动刷新", "status": "manual_required"}
-        config = CredentialDao.get_auth_config(db, credential_id)
+        config = await CredentialDao.get_auth_config(db, credential_id)
         refresh_url = str(getattr(config, "refresh_url", "") or "").strip() if config else ""
         login_url = str(getattr(config, "login_url", "") or "").strip() if config else ""
         login_steps = list(getattr(config, "login_steps", None) or []) if config else []
@@ -54,44 +55,46 @@ class CredentialRefreshService:
         lease_token = ""
         try:
             try:
-                lease_token = CredentialLeaseService.acquire(db, credential_id, "refresh", operator)
+                lease_token = await CredentialLeaseService.acquire(db, credential_id, "refresh", operator)
             except ValueError as exc:
-                CredentialDao.add_operation_log(db, {"credential_id": credential_id, "operation_type": "lease", "status": "conflict", "revision": expected_revision, "message": "凭证已有其他刷新任务持有租约", "operator": operator})
-                db.commit()
+                await CredentialDao.add_operation_log(db, {"credential_id": credential_id, "operation_type": "lease", "status": "conflict", "revision": expected_revision, "message": "凭证已有其他刷新任务持有租约", "operator": operator})
+                await db.commit()
                 return {"success": False, "message": str(exc), "status": "lease_conflict"}
             # 获取租约后再次读取版本，防止等待锁期间其他任务已完成刷新。
-            credential = CredentialDao.get_credential(db, credential_id)
+            credential = await CredentialDao.get_credential(db, credential_id)
             if not credential or credential.revision != expected_revision:
                 return {"success": False, "message": "凭证版本冲突", "status": "conflict"}
             old_secret = decrypt_secret(credential.secret_cipher_text)
             otp_type = config.otp_type if config else "none"
             if credential.auth_mode == "http_refresh":
-                new_secret = cls._execute_http_refresh_with_login_fallback(config, old_secret, otp_type, otp_code, credential_id)
+                new_secret = await cls._execute_http_refresh_with_login_fallback(
+                    config, old_secret, otp_type, otp_code, credential_id
+                )
             else:
-                new_secret = cls._execute_http_login(config, login_steps, old_secret, otp_type, otp_code)
+                new_secret = await cls._execute_http_login(config, login_steps, old_secret, otp_type, otp_code)
             now = datetime.now()
-            updated = CredentialDao.update_credential(db, credential_id, {"secret_cipher_text": encrypt_secret(new_secret), "secret_mask": mask_secret(new_secret), "revision": expected_revision + 1, "last_refresh_time": now, "last_refresh_status": "success", "last_refresh_message": "HTTP 刷新成功", "update_by": operator, "update_time": now}, expected_revision)
+            updated = await CredentialDao.update_credential(db, credential_id, {"secret_cipher_text": encrypt_secret(new_secret), "secret_mask": mask_secret(new_secret), "revision": expected_revision + 1, "last_refresh_time": now, "last_refresh_status": "success", "last_refresh_message": "HTTP 刷新成功", "update_by": operator, "update_time": now}, expected_revision)
             if not updated:
-                CredentialDao.add_operation_log(db, {"credential_id": credential_id, "operation_type": "refresh", "status": "conflict", "revision": expected_revision, "message": "刷新完成但写回版本冲突，旧快照未覆盖", "operator": operator})
-                db.commit()
+                await CredentialDao.add_operation_log(db, {"credential_id": credential_id, "operation_type": "refresh", "status": "conflict", "revision": expected_revision, "message": "刷新完成但写回版本冲突，旧快照未覆盖", "operator": operator})
+                await db.commit()
                 return {"success": False, "message": "刷新写回版本冲突", "status": "conflict"}
-            CredentialDao.add_operation_log(db, {"credential_id": credential_id, "operation_type": "refresh", "status": "success", "revision": expected_revision + 1, "message": "HTTP 刷新并写回成功", "operator": operator})
-            db.commit()
+            await CredentialDao.add_operation_log(db, {"credential_id": credential_id, "operation_type": "refresh", "status": "success", "revision": expected_revision + 1, "message": "HTTP 刷新并写回成功", "operator": operator})
+            await db.commit()
             logger.info(f"凭证 HTTP 刷新成功，credential_id={credential_id}，revision={expected_revision + 1}")
             return {"success": True, "message": "刷新成功", "status": "success"}
         except Exception as exc:
-            CredentialDao.update_credential(db, credential_id, {"last_refresh_status": "failed", "last_refresh_message": str(exc)[:500], "update_time": datetime.now()})
-            CredentialDao.add_operation_log(db, {"credential_id": credential_id, "operation_type": "refresh", "status": "failed", "revision": expected_revision, "message": str(exc)[:1000], "operator": operator})
-            db.commit()
+            await CredentialDao.update_credential(db, credential_id, {"last_refresh_status": "failed", "last_refresh_message": str(exc)[:500], "update_time": datetime.now()})
+            await CredentialDao.add_operation_log(db, {"credential_id": credential_id, "operation_type": "refresh", "status": "failed", "revision": expected_revision, "message": str(exc)[:1000], "operator": operator})
+            await db.commit()
             logger.warning(f"凭证刷新失败且保留旧快照，credential_id={credential_id}，error={exc}")
             return {"success": False, "message": str(exc), "status": "failed"}
         finally:
             if lease_token:
-                CredentialLeaseService.release(db, lease_token)
-                db.commit()
+                await CredentialLeaseService.release(db, lease_token)
+                await db.commit()
 
     @classmethod
-    def refresh_due_credentials(cls, db: Session) -> dict[str, Any]:
+    async def refresh_due_credentials(cls, db: AsyncSession) -> dict[str, Any]:
         """定时任务入口：判断是否到期刷新，手工、浏览器和未到期凭证均明确记录跳过原因。
 
         跳过原因细分为 auto_refresh_off（未开启自动刷新）、not_due（未到间隔）、
@@ -100,12 +103,12 @@ class CredentialRefreshService:
         """
         now = datetime.now()
         summary: dict[str, Any] = {"checked": 0, "refreshed": 0, "failed": 0, "skipped": 0, "skip_reasons": {}}
-        for credential in CredentialDao.list_credentials(db):
+        for credential in await CredentialDao.list_credentials(db):
             summary["checked"] += 1
             if not credential.auto_refresh_enabled:
                 summary["skipped"] += 1
                 summary["skip_reasons"]["auto_refresh_off"] = summary["skip_reasons"].get("auto_refresh_off", 0) + 1
-                cls._log_auto_refresh_off_once(db, credential, now)
+                await cls._log_auto_refresh_off_once(db, credential, now)
                 continue
             interval_due = credential.refresh_interval_sec > 0 and (not credential.last_refresh_time or (now - credential.last_refresh_time).total_seconds() >= credential.refresh_interval_sec)
             expiry_due = bool(credential.expire_time and credential.expire_time <= now + timedelta(minutes=5))
@@ -113,7 +116,9 @@ class CredentialRefreshService:
                 summary["skipped"] += 1
                 summary["skip_reasons"]["not_due"] = summary["skip_reasons"].get("not_due", 0) + 1
                 continue
-            result = cls.refresh_credential(db, credential.credential_id, credential.revision, "credential_scheduler")
+            result = await cls.refresh_credential(
+                db, credential.credential_id, credential.revision, "credential_scheduler"
+            )
             if result["success"]:
                 summary["refreshed"] += 1
             elif result["status"] in {"manual_required", "invalid_config", "lease_conflict"}:
@@ -128,25 +133,22 @@ class CredentialRefreshService:
         return summary
 
     @classmethod
-    def _log_auto_refresh_off_once(cls, db: Session, credential, now: datetime) -> None:
+    async def _log_auto_refresh_off_once(cls, db: AsyncSession, credential, now: datetime) -> None:
         """对开启可刷新模式但未开启自动刷新的凭证，每天最多写一条审计日志提醒。
 
         仅 http_login / http_refresh 模式适用；手工和浏览器模式本身就不支持自动刷新，不记录。
         """
         if credential.auth_mode not in {"http_login", "http_refresh"}:
             return
-        recent = (
-            db.query(AuthCredentialOperationLog.operation_id)
-            .filter(
-                AuthCredentialOperationLog.credential_id == credential.credential_id,
-                AuthCredentialOperationLog.operation_type == "auto_refresh_off",
-                AuthCredentialOperationLog.create_time >= now - timedelta(days=1),
-            )
-            .first()
+        recent_stmt = select(AuthCredentialOperationLog.operation_id).where(
+            AuthCredentialOperationLog.credential_id == credential.credential_id,
+            AuthCredentialOperationLog.operation_type == "auto_refresh_off",
+            AuthCredentialOperationLog.create_time >= now - timedelta(days=1),
         )
+        recent = (await db.execute(recent_stmt)).first()
         if recent:
             return
-        CredentialDao.add_operation_log(
+        await CredentialDao.add_operation_log(
             db,
             {
                 "credential_id": credential.credential_id,
@@ -157,7 +159,7 @@ class CredentialRefreshService:
                 "operator": "credential_scheduler",
             },
         )
-        db.commit()
+        await db.commit()
         logger.warning(
             f"凭证未开启自动刷新已被定时任务跳过，credential_id={credential.credential_id}，credential_name={credential.credential_name}"
         )
@@ -228,7 +230,7 @@ class CredentialRefreshService:
         return assertions if isinstance(assertions, list) else []
 
     @classmethod
-    def _execute_http_request(
+    async def _execute_http_request(
         cls,
         url: str,
         request_config: dict[str, Any],
@@ -274,10 +276,11 @@ class CredentialRefreshService:
         elif body is not None and method not in {"GET", "HEAD"}:
             kwargs["json"] = body
         logger.info(f"{action_label}请求：url:{url},method:{method},{json.dumps(mask_request_for_log(kwargs), ensure_ascii=False)}")
-        return httpx.request(method, url, **kwargs)
+        async with httpx.AsyncClient(timeout=30) as client:
+            return await client.request(method, url, **kwargs)
 
     @classmethod
-    def _execute_http_auth_step(
+    async def _execute_http_auth_step(
         cls,
         url: str,
         request_config: dict[str, Any],
@@ -289,7 +292,7 @@ class CredentialRefreshService:
         action_label: str,
     ) -> dict[str, Any]:
         """执行单次 HTTP 登录或刷新，并在成功后提取新凭证。"""
-        response = cls._execute_http_request(url, request_config, secret, otp_type, otp_code, action_label)
+        response = await cls._execute_http_request(url, request_config, secret, otp_type, otp_code, action_label)
         logger.info(
             f"{action_label}响应状态：{response.status_code},响应cookies：{describe_response_cookies(response)},"
             f"响应头：{mask_request_for_log({'headers': dict(response.headers)})['headers']},"
@@ -305,7 +308,7 @@ class CredentialRefreshService:
         return new_secret
 
     @classmethod
-    def _execute_http_login(
+    async def _execute_http_login(
         cls,
         config,
         login_steps: list[Any],
@@ -315,11 +318,11 @@ class CredentialRefreshService:
     ) -> dict[str, Any]:
         """执行 HTTP 登录：配置了多步登录链时走链式执行，否则走单步登录模板。"""
         if login_steps:
-            new_secret, _ = CredentialLoginChainService.execute_step_chain(
+            new_secret, _ = await CredentialLoginChainService.execute_step_chain(
                 secret, login_steps, otp_type, otp_code, action_label="登录链"
             )
             return new_secret
-        return cls._execute_http_auth_step(
+        return await cls._execute_http_auth_step(
             str(getattr(config, "login_url", "") or "").strip(),
             cls._request_config(config, "http_login"),
             secret,
@@ -331,7 +334,7 @@ class CredentialRefreshService:
         )
 
     @classmethod
-    def _execute_http_refresh(
+    async def _execute_http_refresh(
         cls,
         config,
         refresh_steps: list[Any],
@@ -341,11 +344,11 @@ class CredentialRefreshService:
     ) -> dict[str, Any]:
         """执行 HTTP 刷新：配置了多步刷新链时走链式执行，否则走单步刷新模板。"""
         if refresh_steps:
-            new_secret, _ = CredentialLoginChainService.execute_step_chain(
+            new_secret, _ = await CredentialLoginChainService.execute_step_chain(
                 secret, refresh_steps, otp_type, otp_code, action_label="刷新链"
             )
             return new_secret
-        return cls._execute_http_auth_step(
+        return await cls._execute_http_auth_step(
             str(getattr(config, "refresh_url", "") or "").strip(),
             cls._request_config(config, "http_refresh"),
             secret,
@@ -357,7 +360,7 @@ class CredentialRefreshService:
         )
 
     @classmethod
-    def _execute_http_refresh_with_login_fallback(
+    async def _execute_http_refresh_with_login_fallback(
         cls,
         config,
         secret: dict[str, Any],
@@ -368,7 +371,7 @@ class CredentialRefreshService:
         """先刷新，失败后自动登录兜底，再用登录后的新凭证重试刷新。"""
         refresh_steps = list(getattr(config, "refresh_steps", None) or [])
         try:
-            return cls._execute_http_refresh(config, refresh_steps, secret, otp_type, otp_code)
+            return await cls._execute_http_refresh(config, refresh_steps, secret, otp_type, otp_code)
         except Exception as refresh_exc:
             login_url = str(getattr(config, "login_url", "") or "").strip()
             login_steps = list(getattr(config, "login_steps", None) or [])
@@ -376,10 +379,10 @@ class CredentialRefreshService:
                 raise
             logger.warning(f"HTTP 刷新失败，准备使用登录兜底后重试，credential_id={credential_id}，error={refresh_exc}")
             try:
-                login_secret = cls._execute_http_login(config, login_steps, secret, otp_type, otp_code)
+                login_secret = await cls._execute_http_login(config, login_steps, secret, otp_type, otp_code)
             except Exception as login_exc:
                 raise ValueError(f"HTTP 刷新失败且登录兜底失败：原始刷新失败={refresh_exc}；登录失败={login_exc}") from login_exc
             try:
-                return cls._execute_http_refresh(config, refresh_steps, login_secret, otp_type, otp_code)
+                return await cls._execute_http_refresh(config, refresh_steps, login_secret, otp_type, otp_code)
             except Exception as retry_exc:
                 raise ValueError(f"HTTP 刷新在登录兜底后仍然失败：原始刷新失败={refresh_exc}；登录后重试失败={retry_exc}") from retry_exc

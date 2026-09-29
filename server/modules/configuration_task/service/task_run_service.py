@@ -9,6 +9,7 @@
 - Agent 断开或进程重启导致 `RUNNING` 孤儿时，由恢复扫描任务收敛为 `FAILED`。
 """
 
+import asyncio
 import json
 from dataclasses import dataclass
 from datetime import datetime
@@ -18,6 +19,7 @@ from fastapi.concurrency import run_in_threadpool
 from loguru import logger
 from sqlalchemy.orm import Session
 
+from config.database import AsyncSessionLocal
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_hrm.dao.agent_dao import AgentDao
 from module_hrm.enums.enums import AgentResponseEnum
@@ -46,7 +48,6 @@ from modules.configuration_task.service.evidence_status_service import (
 from modules.configuration_task.service.stage_service import ConfigurationTaskStageService
 from modules.credential.dao.credential_dao import CredentialDao
 from modules.credential.entity.vo.credential_vo import CredentialWritebackModel
-from modules.credential.service.credential_resolve_service import CredentialResolveService
 from modules.credential.service.credential_writeback_service import CredentialWritebackService
 
 # 登录失效启发式特征：失败页 URL / 错误信息命中即提示"疑似登录失效"。
@@ -292,8 +293,6 @@ class ConfigurationTaskRunService:
         内部用 asyncio.run 驱动异步编排；如果调用方已在事件循环内，
         必须直接 await create_run_and_execute，不得使用本方法。
         """
-        import asyncio
-
         return asyncio.run(cls.create_run_and_execute(db, task_id, model, current_user))
 
     @classmethod
@@ -832,6 +831,57 @@ class ConfigurationTaskRunService:
         host = host.lower()
         return host == cookie_domain or host.endswith(f".{cookie_domain}")
 
+    @staticmethod
+    def _read_playwright_storage_state_sync(db: Session, binding_id: int) -> dict[str, Any]:
+        """同步读取浏览器凭证 storageState（CredentialResolveService 已异步化的过渡桥，阶段6删除）。
+
+        语义与 resolve_playwright_storage_state(allow_empty_state=True) 一致：
+        绑定/凭证存在且启用、域名白名单校验、密文解密；未配置 storageState 返回空 dict。
+        """
+
+        binding = CredentialDao.get_binding_sync(db, binding_id)
+        if not binding or not binding.enabled:
+            raise ValueError("凭证绑定不存在或未启用")
+        credential = CredentialDao.get_credential_sync(db, binding.credential_id)
+        if not credential or not credential.enabled:
+            raise ValueError("绑定的凭证不存在或未启用")
+        if credential.expire_time and credential.expire_time <= datetime.now():
+            raise ValueError("凭证已到期，请先刷新或手工更新")
+        if binding.projection_type != "playwright_storage":
+            raise ValueError("凭证绑定未配置为浏览器 storageState 投影")
+        # 域名白名单：绑定未配置时回退认证配置（与异步版 _assert_target_allowed 语义一致）。
+        try:
+            from urllib.parse import urlparse
+
+            host = urlparse(binding.target_url or "").hostname or ""
+        except ValueError:
+            host = ""
+        if host:
+            import fnmatch
+
+            patterns = list(binding.target_host_patterns or [])
+            if not patterns:
+                from modules.credential.entity.do.credential_do import AuthCredentialAuthConfig
+
+                config_row = (
+                    db.query(AuthCredentialAuthConfig)
+                    .filter(AuthCredentialAuthConfig.credential_id == credential.credential_id)
+                    .first()
+                )
+                patterns = list(config_row.target_host_patterns or []) if config_row else []
+            if patterns and not any(
+                fnmatch(host.lower(), str(pattern).lower()) for pattern in patterns
+            ):
+                raise ValueError("目标地址不在凭证绑定允许的域名范围内")
+        from modules.credential.util.credential_secret_util import decrypt_secret
+
+        try:
+            secret = decrypt_secret(credential.secret_cipher_text)
+        except ValueError as exc:
+            raise ValueError("凭证密文无法解密，请重新配置") from exc
+        storage_state = secret.get("storageState") or secret.get("storage_state")
+        return storage_state if isinstance(storage_state, dict) else {}
+
     @classmethod
     def _merge_stage_credential_seed(
         cls,
@@ -884,9 +934,9 @@ class ConfigurationTaskRunService:
                 conflicts.append(f"凭证绑定ID不合法：{binding_id_text}（来源 {source_desc}）")
                 continue
             try:
-                state = CredentialResolveService.resolve_playwright_storage_state(
-                    db, binding_id, allow_empty_state=True
-                )
+                # CredentialResolveService 已异步化；本方法运行在同步线程池段，
+                # 改为内联同步读取（语义一致：绑定/凭证/域名校验 + 解密）。
+                state = cls._read_playwright_storage_state_sync(db, binding_id)
             except Exception as exc:  # noqa: BLE001 凭证解析失败需要反馈给用户
                 return None, f"凭证绑定 {binding_id_text}（来源 {source_desc}）解析失败：{exc}"
             if not isinstance(state, dict):
@@ -946,6 +996,25 @@ class ConfigurationTaskRunService:
             return f"疑似登录失效，请手动登录或更新凭证后重跑。{message}".strip()
         return message
 
+    @staticmethod
+    def _run_writeback_in_fresh_async_session(
+        binding_id: int, model: CredentialWritebackModel, operator: str
+    ) -> dict[str, Any]:
+        """同步桥：在独立事件循环 + 独立异步会话中执行凭证回写。
+
+        事件处理链路是同步 Session；回写服务已异步化，且事件终态已在外层 commit，
+        此处用全新 AsyncSessionLocal 会话避免与外层事务交叉。回写自身含 commit，
+        独立会话保证失败只影响回写、不影响运行终态（外层已捕获异常）。
+        """
+
+        async def _do() -> dict[str, Any]:
+            async with AsyncSessionLocal() as session:
+                return await CredentialWritebackService.writeback_storage_state(
+                    session, binding_id, model, operator
+                )
+
+        return asyncio.run(_do())
+
     @classmethod
     def _writeback_credential_after_finish(
         cls, db: Session, run: ConfigurationTaskRun, payload: dict[str, Any]
@@ -974,7 +1043,7 @@ class ConfigurationTaskRunService:
                 )
                 return
             binding_id = int(binding_id_text)
-            binding = CredentialDao.get_binding(db, binding_id)
+            binding = CredentialDao.get_binding_sync(db, binding_id)
             if not binding:
                 logger.info(f"配置任务运行回写跳过：凭证绑定不存在 binding_id={binding_id}")
                 return
@@ -988,7 +1057,7 @@ class ConfigurationTaskRunService:
                 local_cache_enabled=local_cache_enabled,
             )
             operator = run.update_by or run.create_by or "system"
-            result = CredentialWritebackService.writeback_storage_state(db, binding_id, model, operator)
+            result = cls._run_writeback_in_fresh_async_session(binding_id, model, operator)
             logger.info(
                 f"配置任务运行凭证回写: task_run_id={run.task_run_id}, binding_id={binding_id}, "
                 f"success={result.get('success')}, message={result.get('message')}"

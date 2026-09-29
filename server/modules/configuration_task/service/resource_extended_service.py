@@ -280,10 +280,10 @@ class ResourceExtendedService:
             binding_id = int(binding_id_text)
         except (TypeError, ValueError):
             return "credentialBindingId 不合法", None, None
-        binding = CredentialDao.get_binding(db, binding_id)
+        binding = CredentialDao.get_binding_sync(db, binding_id)
         if not binding or not binding.enabled:
             return "SFTP 凭证绑定不存在或未启用", None, None
-        credential = CredentialDao.get_credential(db, binding.credential_id)
+        credential = CredentialDao.get_credential_sync(db, binding.credential_id)
         if not credential or not credential.enabled:
             return "绑定的凭证不存在或未启用", None, None
         if credential.expire_time and credential.expire_time <= datetime.now():

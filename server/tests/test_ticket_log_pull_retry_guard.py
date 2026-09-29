@@ -60,9 +60,10 @@ def test_build_external_request_headers_wraps_credential_errors(monkeypatch):
     """凭证解析失败时，应透出更明确的日志拉取上下文错误。"""
     from modules.credential.service.credential_resolve_service import CredentialResolveService
 
+    # 日志拉取域走同步变体（resolve_http_headers_sync），mock 目标同步更新。
     monkeypatch.setattr(
         CredentialResolveService,
-        "resolve_http_headers",
+        "resolve_http_headers_sync",
         lambda db, binding_id, target_url: (_ for _ in ()).throw(ValueError("凭证已过期")),
     )
 

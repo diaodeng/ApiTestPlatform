@@ -96,7 +96,7 @@ class TicketRemoteSyncService:
         binding_id = str(remote_sync.get("credentialBindingId") or "").strip()
         if not binding_id:
             raise ValueError("远端工单同步未绑定凭证，请配置 remoteSync.credentialBindingId")
-        result.update(CredentialResolveService.resolve_http_headers(db, binding_id, target_url))
+        result.update(CredentialResolveService.resolve_http_headers_sync(db, binding_id, target_url))
         origin = str(remote_sync.get("origin") or "").strip()
         if origin:
             result["Origin"] = origin

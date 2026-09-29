@@ -144,3 +144,86 @@ module_admin 简单子域横向铺开，沿用岗位试点模式：
 **验证**：ruff 新增告警 0；全量 pytest 与基线逐项一致（25F/556P/11E 均存量）；
 sqlite E2E：注册→登录→getInfo + dict/config/notice 增查全链路正常（响应结构、
 分页 total、redis 缓存刷新均正确）。
+
+## 阶段3b（2026-09-29，commit 6c2b62b0 / 3cc3706b）
+
+admin 深度域（user/role/dept/menu）+ 鉴权链收口：
+
+- **user/role/dept/menu DAO**：全量 select 风格；`get_user_by_id` 等
+  全局热路径保持双态（`isinstance(db, AsyncSession)` 分流）；
+- **user_service**：`user_detail_services` 的过渡期独立会话删除，直接复用
+  `query_db`（此时已切 AsyncSession）；注册/找回密码链路全 await 化，
+  `__filter_valid_default_post_ids` 改 async 后补上遗漏的 await（协程对象
+  曾被塞进 AddUserModel 导致写入协程 repr）；
+- **login_service.get_current_user 切 async_get_db**：全局鉴权依赖链完整
+  异步化，请求生命周期内不再有线程池 DB 调用；
+- **AsyncPageUtil 多实体分流**：`select(SysUser, SysDept)` 双实体分页此前
+  用 `scalars()` 丢第二实体（user/list 报 KeyError），改为按列数分流，
+  双实体走 `all()` 保留 Row 配对（CamelCaseUtil 后为 [user, dept] 列表）。
+
+**验证**：ruff 新增 0；pytest 与基线一致；E2E user/role/dept/menu 全链路 200。
+
+## 阶段3c-1（2026-09-29，commit b5b6eb9b）
+
+Agent 域（module_qtr + module_hrm 的 agent 链路）：
+
+- **AgentDao** 全量异步化 + `get_agent_by_id/get_agent_by_code` 双态；
+- **qtr agent_controller**：3 个 DB 接口 + WebSocket 端点切 `async_get_db`，
+  心跳循环改 `AsyncSessionLocal` + `await close()`；
+- **双态不足的场景**：configuration_task、ticket AI 分析、case_data_handler
+  等**同步域**调用 `async def` 只能拿到协程 → 拆显式同步变体
+  `get_agent_by_code_sync` / `agent_detail_services_sync` 等 6 处调用点 +
+  测试 mock 目标同步更新（mock 旧方法会静默绕过、真查询撞无表错误）。
+
+**验证**：ruff 新增 0；pytest 与基线一致；E2E Agent 增查正常。
+
+## 阶段3c-2（2026-09-29，本次）
+
+credential 域（统一凭证）全链路异步化，含 httpx → AsyncClient：
+
+- **CredentialDao**：全量异步化；`get_credential/get_binding` 保留同步变体
+  （`*_sync`，供未迁移域过渡，阶段6删除）；`update_credential` 乐观锁用
+  `result.rowcount == 1` 判定；
+- **8 个 service**：credential（快照/版本/脱敏）、binding、audit、lease
+  （`with_for_update` 改 `select(...).with_for_update()` + delete 语句化）、
+  resolve（HTTP Header / Playwright storageState 投影）、writeback、refresh、
+  login_chain 全部 async；
+- **httpx 异步化**：refresh 的单次请求 `httpx.request(...)` →
+  `async with httpx.AsyncClient(...)`；login_chain 的多步认证链
+  `httpx.Client(...)` → `async with httpx.AsyncClient(...)`，Cookie Jar
+  跨步骤延续语义不变（步骤间 Set-Cookie 自动进入后续请求）；
+- **credential_controller**：15 个接口全部去除 `run_in_threadpool`，
+  直接 `await` + `Depends(async_get_db)`；
+- **外部同步调用点适配**（3 类模式）：
+  1. 未迁移 async 方法内的调用（web_case 录制凭证三方法、runtime overrides）→
+     方法本身改 async，调用链 await 化；
+  2. 纯同步线程池段（configuration_task 的 `_prepare_run`/事件处理、
+     resource_extended 的 SFTP 凭证解析、ticket 日志拉取/远端同步、unidata
+     网关）→ 切 `*_sync` 显式同步变体；`_merge_stage_credential_seed` 因
+     resolve 无同步版，内联了过渡桥 `_read_playwright_storage_state_sync`；
+  3. 定时任务线程（scheduler_maintenance 的凭证刷新）→ 整段
+     `asyncio.run(refresh_due_credentials(AsyncSessionLocal 会话))`，
+     回写桥 `_run_writeback_in_fresh_async_session` 用独立异步会话（外层
+     事务已 commit，避免会话交叉）；
+- **测试**：login_chain/refresh 测试 mock 全部改 async（`async def` 替身 +
+  `asyncio.run` 包裹）；httpx 请求替身改为捕获 `AsyncClient.request` 的
+  `_FakeAsyncClient`（带 `__init__(self, *args, **kwargs)` 接收 timeout）；
+  调度测试补建 `configuration_task_credential_mapping` 表并更新 mock 目标
+  为 `get_agent_by_code_sync`；日志拉取重试守卫测试 mock 改 `resolve_http_headers_sync`。
+
+**配套修复（E2E 暴露的存量问题）**：
+
+- `config/get_db.init_create_table` 显式导入 `module_admin.entity.do.job_do`：
+  SysJob/SysJobLog 模型已无业务引用（定时任务迁移 CeleryJobService），不在
+  app 导入链上 → create_all 建不出 sys_job，而初始化 SQL 仍导入其数据 →
+  seed 报"缺少目标表"；显式注册后 seed 正常（14 表 415 条）；
+- `credential_do` 自增主键加 `BigInteger().with_variant(Integer, "sqlite")`：
+  sqlite 的 BIGINT 主键不是 rowid alias、无法自增（MySQL 不受影响），凭证
+  创建在 sqlite E2E 环境报 NOT NULL 失败；5 个自增主键统一走 `BigIntPK`。
+
+**验证**：ruff 新增 0（总量 530，较基线 554 净减 24）；pytest 全量
+557P/25F/17E 与基线一致（基线 26F/556P，差异为本批修复的
+`ticket_log_pull_retry_guard`/`configuration_task_schedule` 用例）；sqlite
+E2E：登录 → 凭证创建（自增主键生效）→ 详情/审计日志/租约查询 → 更新
+（乐观锁 revision+1）→ 版本冲突拒绝（旧 revision 被拒）→ 绑定创建（业务
+类型校验生效）→ 逻辑删除，全链路 200，协程泄漏告警 0。

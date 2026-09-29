@@ -11,7 +11,11 @@ from config.database import Base
 from module_hrm.dao.agent_dao import AgentDao
 from modules.configuration_task.entity.do.resource_object_do import ResourceObject
 from modules.configuration_task.entity.do.stage_artifact_do import ConfigurationTaskStage, TaskRunStage
-from modules.configuration_task.entity.do.task_do import ConfigurationTask, ConfigurationTaskVersion
+from modules.configuration_task.entity.do.task_do import (
+    ConfigurationTask,
+    ConfigurationTaskCredentialMapping,
+    ConfigurationTaskVersion,
+)
 from modules.configuration_task.entity.do.task_run_do import ConfigurationTaskRun
 from modules.configuration_task.entity.vo.task_vo import TaskScheduleModel
 from modules.configuration_task.service.task_schedule_service import (
@@ -29,7 +33,8 @@ def fake_registered_agent(monkeypatch):
         agent_id = 1
         agent_code = "agent-01"
 
-    monkeypatch.setattr(AgentDao, "get_agent_by_code", staticmethod(lambda db, code: _FakeAgent()))
+    # task_run_service 迁移后调用同步变体 get_agent_by_code_sync，mock 目标同步更新。
+    monkeypatch.setattr(AgentDao, "get_agent_by_code_sync", staticmethod(lambda db, code: _FakeAgent()))
     yield
 
 
@@ -49,6 +54,7 @@ def db_session():
             ConfigurationTaskRun.__table__,
             ResourceObject.__table__,
             ConfigurationTaskStage.__table__,
+            ConfigurationTaskCredentialMapping.__table__,
             TaskRunStage.__table__,
         ],
     )

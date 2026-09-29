@@ -1,7 +1,6 @@
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from config.get_db import get_db
@@ -17,19 +16,19 @@ from module_hrm.entity.vo.web_case_vo import (
     WebCaseDetailModel,
     WebCasePageQueryModel,
     WebCaseRunCancelRequestModel,
-    WebCaseRunStopRequestModel,
-    WebCaseRunRecordPageQueryModel,
     WebCaseRunContinueRequestModel,
+    WebCaseRunRecordPageQueryModel,
     WebCaseRunRequestModel,
+    WebCaseRunStopRequestModel,
     WebRecordingApplyRequestModel,
     WebRecordingCancelRequestModel,
-    WebRecordingCreateCredentialRequestModel,
     WebRecordingContinueRequestModel,
+    WebRecordingCreateCredentialRequestModel,
     WebRecordingReplayRequestModel,
-    WebRecordingStepDeleteRequestModel,
     WebRecordingSaveCaseRequestModel,
     WebRecordingSessionPageQueryModel,
     WebRecordingStartRequestModel,
+    WebRecordingStepDeleteRequestModel,
     WebRecordingStopRequestModel,
 )
 from module_hrm.service.web_case_service import WebCaseService
@@ -580,7 +579,7 @@ async def stop_recording(
 @log_decorator(title="录制状态保存统一凭证", business_type=1)
 async def create_credential_from_recording(request: Request, recording_id: int, data: WebRecordingCreateCredentialRequestModel, query_db: Session = Depends(get_db), current_user: CurrentUserModel = Depends(LoginService.get_current_user)):
     """将手工登录后的录制最终状态保存为统一浏览器凭证。"""
-    result = await run_in_threadpool(WebCaseService.create_credential_from_recording_services, query_db, recording_id, data.credential_name, data.binding_name or data.credential_name, data.target_url or "", data.sharing_mode, current_user)
+    result = await WebCaseService.create_credential_from_recording_services(query_db, recording_id, data.credential_name, data.binding_name or data.credential_name, data.target_url or "", data.sharing_mode, current_user)
     return ResponseUtil.success(msg=result.message, data=result.result) if result.is_success else ResponseUtil.failure(msg=result.message)
 
 
@@ -597,8 +596,7 @@ async def writeback_recording_state(
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """将录制最终浏览器状态回写到指定 Web 凭证绑定（要求绑定开启允许回写）。"""
-    result = await run_in_threadpool(
-        WebCaseService.writeback_recording_state_services,
+    result = await WebCaseService.writeback_recording_state_services(
         query_db,
         recording_id,
         binding_id,

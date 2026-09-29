@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 from datetime import time as datetime_time
 from typing import Any
 
-from config.database import SessionLocal
+from config.database import AsyncSessionLocal, SessionLocal
 from module_hrm.entity.vo.report_vo import ReportDelModel
 from module_hrm.service.report_service import ReportService
 from module_task.celery_job_models import CeleryPeriodicTask
@@ -430,8 +430,10 @@ def refresh_credentials(*args, **kwargs):
     task_id = int(kwargs.pop("_task_id", 0) or 0)
     if task_id and is_task_stop_requested(task_id):
         raise TaskStopRequestedError("任务已手动终止")
-    with SessionLocal() as db:
-        result = CredentialRefreshService.refresh_due_credentials(db)
+    # 凭证刷新链路已异步化：使用异步会话工厂，在独立事件循环中整段执行
+    # （含 HTTP 登录/刷新与租约互斥），与定时任务线程模型保持一致。
+    with AsyncSessionLocal() as db:
+        result = asyncio.run(CredentialRefreshService.refresh_due_credentials(db))
     logger.info(
         f"统一凭证刷新任务执行完成 | checked={result['checked']} refreshed={result['refreshed']} "
         f"skipped={result['skipped']} failed={result['failed']}"

@@ -4,13 +4,17 @@ from sqlalchemy import JSON, BigInteger, Boolean, Column, DateTime, ForeignKey, 
 
 from config.database import Base
 
+# sqlite 不支持 BIGINT 自增主键（不会成为 rowid alias）；with_variant 仅在 sqlite 方言
+# 降级为 INTEGER 使自增生效，MySQL 下仍是 BIGINT，不影响线上。
+BigIntPK = BigInteger().with_variant(Integer, "sqlite")
+
 
 class AuthCredential(Base):
     """凭证聚合根，密文快照是平台内凭证内容的唯一事实源。"""
 
     __tablename__ = "auth_credential"
 
-    credential_id = Column(BigInteger, primary_key=True, autoincrement=True, comment="凭证主键")
+    credential_id = Column(BigIntPK, primary_key=True, autoincrement=True, comment="凭证主键")
     credential_name = Column(String(128, collation="utf8_general_ci"), nullable=False, comment="凭证名称")
     credential_type = Column(String(32, collation="utf8_general_ci"), nullable=False, comment="凭证类型")
     auth_mode = Column(String(32, collation="utf8_general_ci"), nullable=False, default="manual", comment="认证或刷新方式")
@@ -38,7 +42,7 @@ class AuthCredentialAuthConfig(Base):
 
     __tablename__ = "auth_credential_auth_config"
 
-    auth_config_id = Column(BigInteger, primary_key=True, autoincrement=True, comment="认证配置主键")
+    auth_config_id = Column(BigIntPK, primary_key=True, autoincrement=True, comment="认证配置主键")
     credential_id = Column(BigInteger, ForeignKey("auth_credential.credential_id", ondelete="CASCADE"), nullable=False, unique=True, comment="凭证主键")
     login_url = Column(String(1000, collation="utf8_general_ci"), nullable=False, default="", comment="HTTP登录地址")
     refresh_url = Column(String(1000, collation="utf8_general_ci"), nullable=False, default="", comment="HTTP刷新地址")
@@ -66,7 +70,7 @@ class AuthCredentialBinding(Base):
 
     __tablename__ = "auth_credential_binding"
 
-    binding_id = Column(BigInteger, primary_key=True, autoincrement=True, comment="绑定主键")
+    binding_id = Column(BigIntPK, primary_key=True, autoincrement=True, comment="绑定主键")
     binding_name = Column(String(128, collation="utf8_general_ci"), nullable=False, comment="绑定名称")
     credential_id = Column(BigInteger, ForeignKey("auth_credential.credential_id", ondelete="CASCADE"), nullable=False, index=True, comment="凭证主键")
     business_type = Column(String(32, collation="utf8_general_ci"), nullable=False, comment="业务类型")
@@ -89,7 +93,7 @@ class AuthCredentialOperationLog(Base):
 
     __tablename__ = "auth_credential_operation_log"
 
-    operation_id = Column(BigInteger, primary_key=True, autoincrement=True, comment="操作日志主键")
+    operation_id = Column(BigIntPK, primary_key=True, autoincrement=True, comment="操作日志主键")
     credential_id = Column(BigInteger, nullable=False, index=True, comment="凭证主键")
     binding_id = Column(BigInteger, nullable=True, index=True, comment="绑定主键")
     operation_type = Column(String(32, collation="utf8_general_ci"), nullable=False, comment="操作类型")
@@ -105,7 +109,7 @@ class AuthCredentialLease(Base):
 
     __tablename__ = "auth_credential_lease"
 
-    lease_id = Column(BigInteger, primary_key=True, autoincrement=True, comment="租约主键")
+    lease_id = Column(BigIntPK, primary_key=True, autoincrement=True, comment="租约主键")
     credential_id = Column(BigInteger, nullable=False, index=True, comment="凭证主键")
     lease_token = Column(String(64, collation="utf8_general_ci"), nullable=False, unique=True, comment="租约令牌")
     lease_type = Column(String(32, collation="utf8_general_ci"), nullable=False, comment="租约类型")
