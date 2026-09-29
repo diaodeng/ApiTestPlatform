@@ -330,3 +330,72 @@ mock 替身 async 化、`httpx.BaseTransport` → `httpx.AsyncBaseTransport`、
 
 阶段4 剩余部分随域迁移收口：ticket 域 httpx（pull/remote_sync/sync_notify/
 embedding/analysis）、ai_provider_protocol、hrm case_run_utils、metrics collect。
+
+## 阶段3c-4 批1（2026-09-29，commit a9ef4795）
+
+ticket 域整体迁移第一批：issue / version / release 核心 CRUD 子域。
+
+ticket 域规模先做了盘点：76 service / 12 DAO / 10 controller / 151 处
+run_in_threadpool / 测试 441 处调用点。按"依赖闭合、风险可控"切割批次，
+批1 选取三个互相耦合最紧的核心子域先行。
+
+### DAO 层
+
+- `ticket_issue_dao`：17 方法全 async + `_sync` 变体（供未迁移域过渡，阶段6删除）；
+  分页切 `AsyncPageUtil.paginate`；更新改语句式 `update(TicketIssue).where(...).values(**data)`；
+- `ticket_version_dao`：8 方法全 async + `_sync` 变体；
+- `ticket_dao`：精选 3 方法（`get_ticket_by_no`/`list_tickets_by_nos`/`add_event`）
+  async + `_sync` 变体，其余方法不动。
+
+### Service 层
+
+- `ticket_issue_service` 全 async（19 方法）：`create_issue_from_ticket` 补
+  `await`；`generate_issue_no`/`fill_issue_data_from_ticket` 保持同步（纯函数，
+  误 async 化会导致 issue_no 落库 coroutine）；
+- `ticket_relation_service` 3 方法 async 化；
+- `ticket_version_service` 全 async；`list_version_services` 改全量取回后内存分页
+  （原 query 切片语义等价）；
+- `ticket_release_service`：batch_update_release_fields/get_version_statistics/
+  list_statistics_tickets/add_release_events async 化。
+
+### 未迁移域调用点切换（关键防回归）
+
+DAO 主方法 async 化后，同步代码直调会拿到 coroutine（运行期 bug，不是测试问题）。
+15 个未迁移 service 共 35 处调用点统一切到 `_sync` 变体：
+ticket_service(16)、ai_analysis(5)、embedding/light_ai/similarity_case/comment_core/
+message_sync/import_service/log_pull/bitable_pull/manual_automation/remote_sync/
+sync_group_push/sync_post_process/sync_service。
+5 个测试文件打桩目标同步改名（manual_automation/sync_mapping_boundary×3/
+ai_reply_resend/ai_task_cancel）。
+
+### Controller 层
+
+issue(15 接口)/version(6)/release(2) 全部去 `run_in_threadpool` 直调 await，
+`get_db` → `async_get_db`；`export_issue_tickets` 保留 threadpool
+（TicketExportService 属批2）。
+
+### 测试
+
+- `test_ticket_issue_service` 12 用例转 pytest-asyncio：aiosqlite 不代理
+  create_collation，用 creator 注入预注册 collation 的原生 sqlite3 连接 +
+  StaticPool；精选建表 4 张规避 hrm_module 复合主键 autoincrement 的
+  sqlite CompileError；顺带修复存量失败 test_issue_create（原文件缺 db_session 参数）；
+- `test_ticket_version_service` 6 用例、`test_ticket_release_service` 2 用例转 async。
+
+### 验证
+
+- pytest 全量 24F vs HEAD 真基线 25F：唯一差异为顺带修复的
+  test_issue_create_normalizes_blank_optional_integer_fields，无新增失败；
+  （注意：早期 /tmp/baseline_25f.txt 是旧分支基线含 agent 系列，已废弃，
+  以 HEAD 现测为准）；
+- ruff concise 606 条 vs 基线 611：5 条全为减项
+  （2 F821 为批1重写顺带修复、1 I001 + 2 F401 测试清理），零新增；
+- sqlite E2E 16 项：issue 列表/详情/创建/更新、version 列表/options/创建/更新、
+  release 登记/历史/批量维护/统计，全 200；versionId 等 BIGINT 以字符串回传；
+  协程泄漏 0。
+
+### 遗留
+
+批2+：ticket_service（2781 行）及 read/export/import、sync 子域
+（sync_config 入度 22）、stats、log_pull（5467 行）、AI 子域
+（embedding 1970/analysis 5059）及域内 httpx 收口。
