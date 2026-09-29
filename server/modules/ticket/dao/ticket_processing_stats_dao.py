@@ -2,10 +2,11 @@ from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from modules.ticket.dao.ticket_dao import _resolve_module_ids_by_codes
+from modules.ticket.dao.ticket_dao import _resolve_module_ids_by_codes, _resolve_module_ids_by_codes_async
 from modules.ticket.entity.do.ticket_do import Ticket
 
 
@@ -222,3 +223,163 @@ class TicketProcessingStatsDao:
         :return: 提交时间。
         """
         return ticket.submit_time
+
+    @classmethod
+    async def _build_scope_filters_async(
+        cls,
+        db: AsyncSession,
+        *,
+        project_ids: list[int] | None = None,
+        module_ids: list[int] | None = None,
+        module_codes: list[str] | None = None,
+        automation_scope_module_ids: list[int] | None = None,
+        automation_scope_module_name_includes: list[str] | None = None,
+        issue_type_ids: list[str] | None = None,
+        problem_pattern_codes: list[str] | None = None,
+    ) -> list[Any]:
+        """构造统计共用的过滤条件（异步版：业务码解析走 async helper）。"""
+        filters: list[Any] = [Ticket.del_flag == "0"]
+        if project_ids:
+            filters.append(Ticket.project_id.in_(project_ids))
+        if module_ids:
+            filters.append(Ticket.module_id.in_(module_ids))
+        if module_codes:
+            matched_module_ids = await _resolve_module_ids_by_codes_async(db, module_codes, project_ids or None)
+            filters.append(Ticket.module_id.in_(matched_module_ids) if matched_module_ids else Ticket.ticket_id == -1)
+        if automation_scope_module_ids is not None or automation_scope_module_name_includes is not None:
+            scope_conditions = []
+            if automation_scope_module_ids:
+                scope_conditions.append(Ticket.module_id.in_(automation_scope_module_ids))
+            for keyword in automation_scope_module_name_includes or []:
+                text = str(keyword or "").strip()
+                if text:
+                    scope_conditions.append(func.lower(Ticket.module_name).like(f"%{text.casefold()}%"))
+            filters.append(or_(*scope_conditions) if scope_conditions else Ticket.ticket_id == -1)
+        if issue_type_ids:
+            filters.append(Ticket.issue_type_id.in_(issue_type_ids))
+        if problem_pattern_codes:
+            filters.append(Ticket.problem_pattern_code.in_(problem_pattern_codes))
+        return filters
+
+    @classmethod
+    def _metric_columns(cls, submit_time_expr) -> list[Any]:
+        """统计轻量字段列集合（同步与异步查询共用，保证行结构一致）。"""
+        return [
+            Ticket.ticket_id.label("ticket_id"),
+            submit_time_expr.label("submit_time"),
+            Ticket.create_time.label("create_time"),
+            Ticket.first_response_at.label("first_response_at"),
+            Ticket.processed_at.label("processed_at"),
+            Ticket.resolved_at.label("resolved_at"),
+            Ticket.closed_at.label("closed_at"),
+            Ticket.project_id.label("project_id"),
+            Ticket.module_id.label("module_id"),
+            Ticket.module_name.label("module_name"),
+            Ticket.issue_type_id.label("issue_type_id"),
+            Ticket.issue_type_name.label("issue_type_name"),
+            Ticket.is_problem.label("is_problem"),
+            Ticket.status.label("status"),
+            Ticket.source.label("source"),
+            Ticket.root_cause_type.label("root_cause_type"),
+            Ticket.solution_type.label("solution_type"),
+            Ticket.resolution_code.label("resolution_code"),
+            Ticket.internal_priority.label("internal_priority"),
+        ]
+
+    @classmethod
+    async def list_metric_tickets_async(
+        cls,
+        db: AsyncSession,
+        *,
+        begin_time: datetime | None,
+        end_time: datetime | None,
+        project_ids: list[int] | None = None,
+        module_ids: list[int] | None = None,
+        module_codes: list[str] | None = None,
+        automation_scope_module_ids: list[int] | None = None,
+        automation_scope_module_name_includes: list[str] | None = None,
+        issue_type_ids: list[str] | None = None,
+        problem_pattern_codes: list[str] | None = None,
+    ):
+        """
+        查询处理统计需要扫描的工单集合（异步主方法，yield_per 流式）。
+        :param db: 异步数据库会话。
+        :param begin_time: 统计开始时间。
+        :param end_time: 统计结束时间。
+        :return: 轻量字段行异步迭代器。
+        """
+        submit_time_expr = Ticket.submit_time
+        filters = await cls._build_scope_filters_async(
+            db,
+            project_ids=project_ids,
+            module_ids=module_ids,
+            module_codes=module_codes,
+            automation_scope_module_ids=automation_scope_module_ids,
+            automation_scope_module_name_includes=automation_scope_module_name_includes,
+            issue_type_ids=issue_type_ids,
+            problem_pattern_codes=problem_pattern_codes,
+        )
+        if begin_time or end_time:
+            time_filters = []
+            for column in (
+                submit_time_expr,
+                Ticket.first_response_at,
+                Ticket.processed_at,
+                Ticket.resolved_at,
+                Ticket.closed_at,
+            ):
+                column_filters = []
+                if begin_time:
+                    column_filters.append(column >= begin_time)
+                if end_time:
+                    column_filters.append(column <= end_time)
+                time_filters.append(and_(*column_filters))
+            filters.append(or_(*time_filters))
+        stmt = (
+            select(*cls._metric_columns(submit_time_expr))
+            .where(and_(*filters))
+            .order_by(submit_time_expr.asc(), Ticket.ticket_id.asc())
+        )
+        result = await db.execute(stmt)
+        return result.yield_per(1000)
+
+    @classmethod
+    async def list_trend_tickets_async(
+        cls,
+        db: AsyncSession,
+        *,
+        end_time: datetime | None,
+        project_ids: list[int] | None = None,
+        module_ids: list[int] | None = None,
+        module_codes: list[str] | None = None,
+        automation_scope_module_ids: list[int] | None = None,
+        automation_scope_module_name_includes: list[str] | None = None,
+        issue_type_ids: list[str] | None = None,
+        problem_pattern_codes: list[str] | None = None,
+    ) -> list[Any]:
+        """
+        查询趋势统计所需的工单集合（异步主方法），保留周期前已提交的工单用于存量计算。
+        :param db: 异步数据库会话。
+        :param end_time: 趋势结束时间。
+        :return: 轻量字段行列表。
+        """
+        submit_time_expr = Ticket.submit_time
+        filters = await cls._build_scope_filters_async(
+            db,
+            project_ids=project_ids,
+            module_ids=module_ids,
+            module_codes=module_codes,
+            automation_scope_module_ids=automation_scope_module_ids,
+            automation_scope_module_name_includes=automation_scope_module_name_includes,
+            issue_type_ids=issue_type_ids,
+            problem_pattern_codes=problem_pattern_codes,
+        )
+        if end_time:
+            filters.append(submit_time_expr <= end_time)
+        stmt = (
+            select(*cls._metric_columns(submit_time_expr))
+            .where(and_(*filters))
+            .order_by(submit_time_expr.asc(), Ticket.ticket_id.asc())
+        )
+        result = await db.execute(stmt)
+        return list(result.yield_per(1000))

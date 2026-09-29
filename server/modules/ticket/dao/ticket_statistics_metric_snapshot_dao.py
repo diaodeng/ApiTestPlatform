@@ -4,6 +4,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from modules.ticket.entity.do.ticket_do import TicketStatisticsMetricSnapshot
@@ -47,3 +49,33 @@ class TicketStatisticsMetricSnapshotDao:
         if issue_type_ids:
             query = query.filter(TicketStatisticsMetricSnapshot.issue_type_id.in_(issue_type_ids))
         return query.order_by(TicketStatisticsMetricSnapshot.snapshot_key.asc(), TicketStatisticsMetricSnapshot.metric_code.asc()).all()
+
+    @classmethod
+    async def list_between_async(
+        cls, db: AsyncSession, snapshot_type: str, begin_key: str | None, end_key: str | None,
+        metric_codes: list[str] | None = None, project_ids: list[int] | None = None,
+        module_ids: list[int] | None = None, issue_type_ids: list[str] | None = None, snapshot_scope: str = "all",
+    ) -> list[TicketStatisticsMetricSnapshot]:
+        """读取指定范围、维度和指标的快照行（异步主方法，过滤语义与同步版一致）。"""
+        conditions = [
+            TicketStatisticsMetricSnapshot.snapshot_type == snapshot_type,
+            TicketStatisticsMetricSnapshot.snapshot_scope == snapshot_scope,
+        ]
+        if begin_key:
+            conditions.append(TicketStatisticsMetricSnapshot.snapshot_key >= begin_key)
+        if end_key:
+            conditions.append(TicketStatisticsMetricSnapshot.snapshot_key <= end_key)
+        if metric_codes:
+            conditions.append(TicketStatisticsMetricSnapshot.metric_code.in_(metric_codes))
+        if project_ids:
+            conditions.append(TicketStatisticsMetricSnapshot.project_id.in_(project_ids))
+        if module_ids:
+            conditions.append(TicketStatisticsMetricSnapshot.module_id.in_(module_ids))
+        if issue_type_ids:
+            conditions.append(TicketStatisticsMetricSnapshot.issue_type_id.in_(issue_type_ids))
+        stmt = select(TicketStatisticsMetricSnapshot).where(*conditions).order_by(
+            TicketStatisticsMetricSnapshot.snapshot_key.asc(),
+            TicketStatisticsMetricSnapshot.metric_code.asc(),
+        )
+        rows = (await db.execute(stmt)).scalars().all()
+        return list(rows)

@@ -527,6 +527,25 @@ def _resolve_module_ids_by_codes(
     return [row[0] for row in query.distinct().all() if row[0]]
 
 
+async def _resolve_module_ids_by_codes_async(
+    db: AsyncSession,
+    module_codes: list[str],
+    project_ids: list[int] | None = None,
+) -> list[int]:
+    """根据模块业务码解析模块ID列表（异步版，供统计链路 async 查询使用）。"""
+    normalized_codes = [str(item or "").strip() for item in module_codes if str(item or "").strip()]
+    if not normalized_codes:
+        return []
+    stmt = select(HrmModule.module_id).where(
+        HrmModule.status == QtrDataStatusEnum.normal.value,
+        HrmModule.module_code.in_(normalized_codes),
+    )
+    if project_ids:
+        stmt = stmt.where(HrmModule.project_id.in_(project_ids))
+    rows = (await db.execute(stmt.distinct())).all()
+    return [row[0] for row in rows if row[0]]
+
+
 class TicketDao:
     @classmethod
     def get_module_code_by_id(cls, db: Session, module_id: int | None) -> str:
@@ -577,6 +596,43 @@ class TicketDao:
             .filter(HrmModule.status == QtrDataStatusEnum.normal.value)
             .all()
         )
+        for module_id, module_name, module_code in module_rows:
+            normalized_name = str(module_name or "").strip().casefold()
+            normalized_code = str(module_code or "").strip().casefold()
+            if normalized_code in module_codes or (
+                normalized_name and any(keyword in normalized_name for keyword in keywords)
+            ):
+                resolved_ids.add(int(module_id))
+        return sorted(resolved_ids)
+
+    @classmethod
+    async def resolve_module_ids_by_scope_async(
+        cls,
+        db: AsyncSession,
+        *,
+        module_ids: list[int] | None,
+        module_codes: list[str] | None,
+        module_name_includes: list[str] | None,
+    ) -> list[int]:
+        """按精确模块 ID、Code 与名称关键字解析统计可用模块 ID（异步主方法，语义与同步版一致）。"""
+        resolved_ids: set[int] = set()
+        for item in module_ids or []:
+            try:
+                module_id = int(item)
+            except (TypeError, ValueError):
+                continue
+            if module_id > 0:
+                resolved_ids.add(module_id)
+        module_codes = {str(item or "").strip().casefold() for item in (module_codes or []) if str(item or "").strip()}
+        keywords = [
+            str(item or "").strip().casefold() for item in (module_name_includes or []) if str(item or "").strip()
+        ]
+        if not module_codes and not keywords:
+            return sorted(resolved_ids)
+        stmt = select(HrmModule.module_id, HrmModule.module_name, HrmModule.module_code).where(
+            HrmModule.status == QtrDataStatusEnum.normal.value
+        )
+        module_rows = (await db.execute(stmt)).all()
         for module_id, module_name, module_code in module_rows:
             normalized_name = str(module_name or "").strip().casefold()
             normalized_code = str(module_code or "").strip().casefold()

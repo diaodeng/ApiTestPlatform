@@ -657,7 +657,7 @@ def _run_business_week_snapshot_single(period_start_time: str | None) -> dict[st
     :return: 快照执行结果摘要。
     """
     with SessionLocal() as db:
-        config = TicketStatisticsTimeUtil.get_config(db)
+        config = TicketStatisticsTimeUtil.get_config_sync(db)
         start_time = _parse_business_week_start(period_start_time, config)
         logger.info(f"工单业务周统计快照任务开始执行 | period_start_time={start_time or 'previous_completed'}")
         result = TicketStatisticsSnapshotService.build_business_week_snapshot(db, start_time, config)
@@ -678,7 +678,7 @@ def _run_business_week_snapshot_range(task_id: int, begin_time: str, end_time: s
     :return: 范围执行汇总。
     """
     with SessionLocal() as db:
-        config = TicketStatisticsTimeUtil.get_config(db)
+        config = TicketStatisticsTimeUtil.get_config_sync(db)
     current = _parse_business_week_start(begin_time, config)
     end = _parse_business_week_start(end_time, config)
     if current is None or end is None:

@@ -282,18 +282,18 @@ async def get_ticket_stat_classification_options(request: Request, query_db: Asy
     "/statistics/time-config",
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:statistics:list"))],
 )
-async def get_ticket_statistics_time_config(request: Request, query_db: Session = Depends(get_db)):
+async def get_ticket_statistics_time_config(request: Request, query_db: AsyncSession = Depends(async_get_db)):
     """
     获取工单统计页默认时间配置接口。
     :param request: 请求对象
-    :param query_db: 数据库会话
+    :param query_db: 异步数据库会话
     :return: 规范化配置、默认时间范围和展示文案
     """
     try:
-        config = await run_in_threadpool(TicketStatisticsTimeUtil.ensure_default_config, query_db)
+        config = await TicketStatisticsTimeUtil.ensure_default_config(query_db)
         return ResponseUtil.success(data=config)
     except Exception as e:
-        query_db.rollback()
+        await query_db.rollback()
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))
 
@@ -305,18 +305,17 @@ async def get_ticket_statistics_time_config(request: Request, query_db: Session 
 async def get_ticket_statistics(
     request: Request,
     query: TicketStatisticsQueryModel = Depends(TicketStatisticsQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     获取工单统计接口，时间范围按工单提交时间统计。
     :param request: 请求对象
     :param query: 提交时间范围、项目ID、模块ID和模块业务码筛选参数
-    :param query_db: 数据库会话
+    :param query_db: 异步数据库会话
     :return: 总量、平均处理耗时、状态分布、分类分布和人员处理量
     """
     try:
-        statistics = await run_in_threadpool(
-            TicketProcessingStatsService.get_statistics,
+        statistics = await TicketProcessingStatsService.get_statistics_async(
             query_db,
             query.begin_time,
             query.end_time,
@@ -341,18 +340,17 @@ async def get_ticket_statistics(
 async def get_ticket_statistics_trend(
     request: Request,
     query: TicketStatisticsQueryModel = Depends(TicketStatisticsQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     获取工单趋势统计接口，新增和存量按工单提交时间归属趋势桶。
     :param request: 请求对象
     :param query: 提交时间范围、项目、模块、粒度和细分问题筛选参数
-    :param query_db: 数据库会话
+    :param query_db: 异步数据库会话
     :return: 按天、周或月分桶的新增、关闭、存量和分类趋势
     """
     try:
-        statistics = await run_in_threadpool(
-            TicketProcessingStatsService.get_statistics_trend,
+        statistics = await TicketProcessingStatsService.get_statistics_trend_async(
             query_db,
             query.begin_time,
             query.end_time,
@@ -377,10 +375,10 @@ async def get_ticket_statistics_trend(
     "/statistics/metric-definitions",
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:statistics:list"))],
 )
-async def get_ticket_statistics_metric_definitions(request: Request, query_db: Session = Depends(get_db)):
+async def get_ticket_statistics_metric_definitions(request: Request, query_db: AsyncSession = Depends(async_get_db)):
     """获取可配置趋势指标定义和允许使用的字段。"""
     try:
-        data = await run_in_threadpool(TicketCustomMetricService.get_definitions, query_db)
+        data = await TicketCustomMetricService.get_definitions_async(query_db)
         return ResponseUtil.success(data=data)
     except Exception as e:
         logger.exception(e)

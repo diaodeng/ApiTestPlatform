@@ -7,6 +7,7 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
@@ -40,6 +41,19 @@ class TicketCustomMetricService:
             "definitionRevision": cls.definition_revision(config.get("customTrendMetrics", [])),
         }
 
+    @classmethod
+    async def get_definitions_async(cls, db: AsyncSession) -> dict[str, Any]:
+        """返回前端配置和展示所需的字段白名单及启用指标（异步主方法，语义与同步版一致）。"""
+        config = await TicketSyncConfigService.load_sync_config(db)
+        configured_fields = config.get("statisticFieldKeys") or list(cls.FIELD_REGISTRY)
+        return {
+            "availableFields": [
+                {"key": key, **value} for key, value in cls.FIELD_REGISTRY.items() if key in configured_fields
+            ],
+            "metrics": [item for item in config.get("customTrendMetrics", []) if item.get("enabled")],
+            "definitionRevision": cls.definition_revision(config.get("customTrendMetrics", [])),
+        }
+
     @staticmethod
     def definition_revision(metrics: Any) -> str:
         """生成定义内容版本，用于识别需补跑快照的配置变更。"""
@@ -50,6 +64,18 @@ class TicketCustomMetricService:
     def selected_metrics(cls, db: Session, metric_codes: list[str] | None = None) -> list[dict[str, Any]]:
         """读取已启用且被本次请求选择的指标。"""
         metrics = cls.get_definitions(db)["metrics"]
+        if metric_codes is None:
+            return metrics
+        allowed = set(metric_codes)
+        return [item for item in metrics if item.get("metricCode") in allowed]
+
+    @classmethod
+    async def selected_metrics_async(
+        cls, db: AsyncSession, metric_codes: list[str] | None = None
+    ) -> list[dict[str, Any]]:
+        """读取已启用且被本次请求选择的指标（异步主方法，语义与同步版一致）。"""
+        definitions = await cls.get_definitions_async(db)
+        metrics = definitions["metrics"]
         if metric_codes is None:
             return metrics
         allowed = set(metric_codes)
@@ -84,6 +110,40 @@ class TicketCustomMetricService:
             for group in metric.get("groups", []):
                 group_code = str(group["groupCode"])
                 metric_rows.append({"groupCode": group_code, "groupLabel": str(group.get("label") or group_code), "countsByBucket": {bucket: aggregate.get((bucket, metric["metricCode"], group_code), 0) for bucket in {key[0] for key in aggregate}}})
+            result.append({"metricCode": metric["metricCode"], "label": metric["label"], "groups": metric_rows})
+        return result
+
+    @classmethod
+    async def build_realtime_series_async(
+        cls, db: AsyncSession, rows: list[Any], bucket_getter: Any, metric_codes: list[str] | None
+    ) -> list[dict[str, Any]]:
+        """按提交时间桶聚合被选择的自定义指标（异步主方法，语义与同步版一致）。"""
+        metrics = await cls.selected_metrics_async(db, metric_codes)
+        aggregate: dict[tuple[str, str, str], int] = defaultdict(int)
+        labels: dict[tuple[str, str], tuple[str, str]] = {}
+        for ticket in rows:
+            bucket = bucket_getter(ticket)
+            if not bucket:
+                continue
+            for metric in metrics:
+                for group in cls.evaluate_ticket(ticket, metric):
+                    aggregate[(str(bucket), metric["metricCode"], group["groupCode"])] += 1
+                    labels[(metric["metricCode"], group["groupCode"])] = (metric["label"], group["groupLabel"])
+        result = []
+        for metric in metrics:
+            metric_rows = []
+            for group in metric.get("groups", []):
+                group_code = str(group["groupCode"])
+                metric_rows.append(
+                    {
+                        "groupCode": group_code,
+                        "groupLabel": str(group.get("label") or group_code),
+                        "countsByBucket": {
+                            bucket: aggregate.get((bucket, metric["metricCode"], group_code), 0)
+                            for bucket in {key[0] for key in aggregate}
+                        },
+                    }
+                )
             result.append({"metricCode": metric["metricCode"], "label": metric["label"], "groups": metric_rows})
         return result
 

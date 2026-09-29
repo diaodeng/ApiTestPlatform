@@ -3,6 +3,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from modules.ticket.dao.ticket_dao import TicketDao
@@ -246,6 +247,28 @@ class TicketAutomationScopeService:
         )
 
     @classmethod
+    async def resolve_statistics_scope_async(
+        cls,
+        db: AsyncSession,
+        config: dict[str, Any] | None,
+    ) -> TicketAutomationStatisticsScope | None:
+        """将配置转换为统计查询条件（异步主方法，语义与同步版一致）。"""
+        scope = cls.normalize_config((config or {}).get(cls.CONFIG_KEY))
+        if not scope["enabled"] or not scope["applyToStatisticsDefault"]:
+            return None
+        if not scope["moduleIds"] and not scope["moduleCodes"] and not scope["moduleNameIncludes"]:
+            return None
+        return TicketAutomationStatisticsScope(
+            module_ids=await TicketDao.resolve_module_ids_by_scope_async(
+                db,
+                module_ids=scope["moduleIds"],
+                module_codes=scope["moduleCodes"],
+                module_name_includes=scope["moduleNameIncludes"],
+            ),
+            module_name_includes=scope["moduleNameIncludes"],
+        )
+
+    @classmethod
     def attach_audit_data(
         cls,
         extra_data: dict[str, Any] | None,
@@ -279,6 +302,25 @@ class TicketAutomationScopeService:
         if not scope["enabled"] or not scope["applyToStatisticsDefault"]:
             return None
         return TicketDao.resolve_module_ids_by_scope(
+            db,
+            module_ids=scope["moduleIds"],
+            module_codes=scope["moduleCodes"],
+            module_name_includes=scope["moduleNameIncludes"],
+        )
+
+    @classmethod
+    async def resolve_statistics_scope_module_ids_async(
+        cls,
+        db: AsyncSession,
+        config: dict[str, Any] | None,
+    ) -> list[int] | None:
+        """
+        将关注范围配置解析为统计查询可使用的系统模块 ID（异步主方法，语义与同步版一致）。
+        """
+        scope = cls.normalize_config((config or {}).get(cls.CONFIG_KEY))
+        if not scope["enabled"] or not scope["applyToStatisticsDefault"]:
+            return None
+        return await TicketDao.resolve_module_ids_by_scope_async(
             db,
             module_ids=scope["moduleIds"],
             module_codes=scope["moduleCodes"],

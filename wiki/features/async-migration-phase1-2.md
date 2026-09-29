@@ -480,3 +480,73 @@ sync 子域（sync_config 入度 22/sync_notify/remote_sync）、stats 子域
 AI 子域（embedding 1970/analysis 5059）、httpx 收口（embedding 13 处/
 log_pull/remote_sync/sync_notify/ai_provider_protocol/hrm case_run_utils/
 metrics collect）；aiomysql×OceanBase 生产连通性待 dev 冒烟。
+
+## 阶段3c-4 批3（2026-09-30）：工单统计（stats）域全链路
+
+### 批3 边界决策
+
+stats 域（TicketProcessingStatsService 2282 行 / TicketCustomMetricService /
+TicketStatisticsTimeUtil / 4 个统计 DAO）以 CPU-bound 内存聚合为主，依赖闭包
+收敛（不依赖 AI/embedding/sync 编排域），celery 快照任务可继续走同步变体。
+反向双态模式：**sync 为主的方法追加 `_async` 后缀主方法**（原同步版保留给
+celery 与未迁移域），与批1/2 的 `_sync` 后缀方向相反。
+
+### DAO 层
+
+- ticket_processing_stats_dao：`_build_scope_filters_async`（module_codes 走
+  await helper）、`_metric_columns` 共用 19 列集合、
+  `list_metric_tickets_async`/`list_trend_tickets_async`（yield_per(1000) 流式）；
+- ticket_dao：新增模块级 `_resolve_module_ids_by_codes_async` 与类方法
+  `resolve_module_ids_by_scope_async`（casefold 匹配）；
+- ticket_statistics_daily_dao / period_snapshot_dao / metric_snapshot_dao：
+  各补 `list_between_async`（条件列表 + select + order_by）。
+
+### Service 层
+
+- TicketProcessingStatsService：8 个 `_async` 主方法（resolve_automation_
+  statistics_scope / get_statistics / get_statistics_trend / get_snapshot_
+  statistics / get_snapshot_trend / get_business_week_snapshot_statistics /
+  get_business_week_snapshot_trend / get_snapshot_custom_metrics），
+  内部 await 化、scope 换 async 版、注解 AsyncSession；
+- TicketCustomMetricService：get_definitions/selected_metrics/
+  build_realtime_series 三方法 `_async` 化；
+- TicketStatisticsTimeUtil：ensure_default_config/get_config async 化 +
+  `_sync` 变体（celery scheduler_maintenance 2 处切 get_config_sync）；
+- TicketAutomationScopeService：新增 resolve_statistics_scope_async /
+  resolve_statistics_scope_module_ids_async。
+
+### Controller 层（config controller 4 接口直 await）
+
+get_ticket_statistics_time_config / get_ticket_statistics（overview）/
+get_ticket_statistics_trend / get_ticket_statistics_metric_definitions
+换 `AsyncSession = Depends(async_get_db)`，删除 run_in_threadpool 兜底。
+原有 threadpool 版本注释"statistics 3 个保留 threadpool（批3 域）"作废。
+
+### 防回归与事故
+
+- 脚本迁移 async 方法树时丢失 @classmethod 装饰器（8 个 _async 方法全部
+  缺失）：E2E 抓出 overview/trend 500（'AsyncSession' object has no
+  attribute 'resolve_automation_statistics_scope_async'——cls 错位拿到的
+  是 query_db），补齐装饰器后恢复；**方法论：脚本复制方法必须显式搬运
+  装饰器，验证必须包含真实 HTTP 调用**；
+- E501 折行：async 块内从同步版复制的超长行需逐一折行；同步/异步孪生
+  行（无 await 的纯计算行）逐字相同，替换脚本按出现次数断言（expected=2）；
+- ruff 归一化对比（strip 行号+长度）区分真新增与行号平移。
+
+### 验证
+
+- pytest 全量 24F/6E，失败集合与 HEAD 基线逐项完全一致（diff 为空）；
+- ruff 596 条 vs 基线 605：净减 9（PS service 同步版 9 处存量 E501 顺带
+  折行），零新增；
+- sqlite E2E（sqlite+memory）：登录、统计 time-config/overview/trend/
+  metric-definitions 全 200；注入 3 张工单后 overview total=3、trend
+  day 粒度 7 桶、business_week 模式 200、工单详情（双会话链路）200；
+  工单列表回归 200。
+
+### 遗留（批4+）
+
+sync 子域（sync_config 入度 22/sync_notify/remote_sync）、log_pull
+（5467 行）、AI 子域（embedding 1970/analysis 5059）、httpx 收口
+（embedding 13 处/log_pull/remote_sync/sync_notify/ai_provider_protocol/
+hrm case_run_utils/metrics collect）；aiomysql×OceanBase 生产连通性待
+dev 冒烟。
