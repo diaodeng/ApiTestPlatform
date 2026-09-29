@@ -31,7 +31,7 @@ class TicketSyncNotificationJobService:
         :param email: 可选邮箱。
         :return: 统计结果。
         """
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         person_config = TicketSyncConfigService.resolve_bitable_runtime_config(
             config,
             "personReminder",
@@ -66,7 +66,7 @@ class TicketSyncNotificationJobService:
         :param person_config_override: 定时任务传入的人员催办配置覆盖项，非空字段优先于全局参数配置。
         :return: 执行结果摘要。
         """
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         person_config = TicketSyncConfigService.resolve_bitable_runtime_config(
             config,
             "personReminder",
@@ -111,7 +111,7 @@ class TicketSyncNotificationJobService:
         :param end_time: 可选统计结束时间。
         :return: 执行结果摘要。
         """
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         summary_config = TicketSyncConfigService.resolve_bitable_runtime_config(
             config,
             "summaryReport",

@@ -399,3 +399,84 @@ issue(15 接口)/version(6)/release(2) 全部去 `run_in_threadpool` 直调 awai
 批2+：ticket_service（2781 行）及 read/export/import、sync 子域
 （sync_config 入度 22）、stats、log_pull（5467 行）、AI 子域
 （embedding 1970/analysis 5059）及域内 httpx 收口。
+
+## 阶段3c-4 批2（2026-09-29）：ticket_service 编排域 + 工单 CRUD 全链路
+
+### 边界决策（批2核心）
+
+ticket_service 是跨子域编排中心：create/update/change_status/add_comment 等
+编排方法调用 translate（在 commit 前写执行记录）、sync_local_comment_outbound
+（commit 前含外发 HTTP）、upsert_draft（依赖同会话事务）等 sync 子服务，
+这些依赖共享同步 Session 的事务原子性，无法用 AsyncSession 传参替换。
+批2 边界收敛为：**纯 DAO 直连方法 async 化，跨子域重编排方法退回同步域**，
+待批3 子域迁移后再收口。
+
+### DAO 层（ticket_dao）
+
+41 方法 async + `_sync` 变体：实体 CRUD、状态历史、指派历史、消息、快照、
+时间线、工作流状态/流转、RCA、知识库、统计（get_ticket_statistics/
+get_statistics_trend）、用户 options、相似案例、get_ticket_list（select 全
+重写 + AsyncPageUtil）。补建 get_ticket_list_sync 手动分页变体（2.0 select
++ 同步 Session，export 链路用，语义与 PageUtil.paginate 一致）。
+
+### Service 层
+
+- ticket_service：30 方法 async（列表/详情/翻译/删除/指派/评论列表/事件/
+  时间线/工作流 CRUD/知识库 CRUD/统计/options 等）；11 编排方法保持同步
+  （create/update/change_status/add_comment/add_message/独立会话方法等）；
+- 详情接口拆双链路：get_ticket_detail_services（async 主链路）+
+  get_ticket_messages_bundle_sync（消息/快照/相似推荐 bundle，同步域）；
+- 薄只读子服务 async 化 4 文件：ticket_sync_config_service
+  （load_sync_config/get_ticket_stat_classification_options/ensure_param_config_rows）、
+  ticket_log_pull_dao+service（latest 记录/摘要 map）、ticket_ai_dao+
+  analysis_service（latest 任务/摘要 map/_attach_task_version_labels）、
+  module_common_prompt_dao+ticket_prompt_service（resolve_prompt_layers）；
+- ticket_version_service 补 4 个 _sync 变体（resolve_project_name/
+  resolve_or_create_candidate/assign_detected_ticket_version/
+  validate_ticket_version_ids），create_ticket 同步链路依赖；
+- ticket_import_service：import_excel async 化（现有工单号查询/落库 await 化）。
+
+### Controller 层
+
+- crud controller：30 接口依赖分拣——12 个直 await 接口换
+  `AsyncSession = Depends(async_get_db)`；16 个保留 threadpool 同步域
+  （ReadService/EmbeddingService/编排方法/similarity_case_status）；
+  search_ticket_natural_language 与 get_ticket_detail 采用**双会话模式**
+  （async 主链路 + 同步域 bundle 经 threadpool）；
+- config controller：11 接口直 await（workflow 5/stat options/knowledge 5），
+  similarity 4 个、statistics 3 个保留 threadpool（批3 域）；
+- update_ticket_similarity_case_status 的取工单改 get_ticket_by_id_sync
+  （该接口整体同步域）。
+
+### 防回归与事故
+
+- 同步方法内直调 async 主方法拿到 coroutine：AST 全项目扫描清理 10 处
+  （auto_ai_condition/comment_core/ticket_service/_add_message/log_pull/
+  sync_config/group_push/log_service/ai_analysis×3 等）；
+- ensure_param_config_rows_sync 缺 @classmethod（TypeError missing db）——
+  修复后 AST 排查全部 _sync 变体装饰器齐全；
+- E2E 发现 2 处 async 方法体内漏 await（get_workflow_services 的
+  list_workflow_status、create_snapshot 的 get_next_snapshot_version、
+  list_comment_services 的 list_comments）——已建 AST 扫描脚本方法论；
+- 测试适配 12 文件：打桩名切 _sync（load_sync_config_sync 24 处/
+  get_ticket_by_id_sync 等）、pytest-asyncio 转换、monkeypatch async 方法
+  用 async 函数、select 语句直接 compile（无 .statement 属性）。
+
+### 验证
+
+- pytest 全量 24F/6E 与 HEAD 真基线逐项一致（失败集合完全相同，含
+  post_async 6E 存量 sqlite 建表污染）；
+- ruff 605 条 vs 基线 606：净减 1（module_common_prompt_dao E501 顺带
+  折行修复），零新增（E501/I001/F401 全部处理）；
+- sqlite E2E（sqlite+memory）：登录、列表、创建（含版本服务同步链路）、
+  详情（双会话 bundle）、评论增/列、事件、时间线、消息、options×3、
+  workflow config、stat options、time-config、knowledge list、删除——全 200；
+  BIGINT 以字符串回传；协程泄漏 0。
+
+### 遗留（批3+）
+
+sync 子域（sync_config 入度 22/sync_notify/remote_sync）、stats 子域
+（TicketProcessingStatsService/CustomMetric）、log_pull（5467 行）、
+AI 子域（embedding 1970/analysis 5059）、httpx 收口（embedding 13 处/
+log_pull/remote_sync/sync_notify/ai_provider_protocol/hrm case_run_utils/
+metrics collect）；aiomysql×OceanBase 生产连通性待 dev 冒烟。

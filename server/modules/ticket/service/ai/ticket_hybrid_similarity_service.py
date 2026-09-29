@@ -67,7 +67,7 @@ class TicketHybridSimilarityService:
                 continue
             candidate_meta = TicketSimilarityProfileService.get_metadata(db, candidate)
             exact_score, reasons, conflicts = cls._compare_metadata(source_meta, candidate_meta)
-            case = TicketDao.get_ticket_similarity_case(db, ticket_id)
+            case = TicketDao.get_ticket_similarity_case_sync(db, ticket_id)
             case_status = str(case.case_status if case else "none")
             case_quality = 1.0 if case_status == "verified" else 0.45 if case_status == "draft" else 0.0
             keyword_score = cls._keyword_score(source_ticket, candidate)

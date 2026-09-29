@@ -26,7 +26,7 @@ class TicketSimilarityQueryService:
         :param limit: 返回数量
         :return: 相似工单列表、向量状态和提示信息
         """
-        ticket = TicketDao.get_ticket_by_id(query_db, ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
         if not ticket:
             return {
                 "similarTickets": [],
@@ -45,7 +45,7 @@ class TicketSimilarityQueryService:
             similar_message = embedding_context.get("message") or ""
             if similar_status in {"missing", "stale"}:
                 # 详情页要尽量给出可用相似工单；缓存不可用时按当前配置同步生成查询向量。
-                rca_map = TicketDao.list_rca_by_ticket_ids(query_db, [ticket.ticket_id])
+                rca_map = TicketDao.list_rca_by_ticket_ids_sync(query_db, [ticket.ticket_id])
                 refreshed_record = TicketEmbeddingService.vectorize_ticket(
                     query_db,
                     ticket,
@@ -71,7 +71,7 @@ class TicketSimilarityQueryService:
                         embedding_scopes=(TicketEmbeddingService.SCOPE_SYMPTOM,),
                         match_type="symptom",
                     )
-                    case = TicketDao.get_ticket_similarity_case(query_db, ticket_id)
+                    case = TicketDao.get_ticket_similarity_case_sync(query_db, ticket_id)
                     if case and case.case_status in {"draft", "verified"}:
                         case_scopes = (
                             (TicketEmbeddingService.SCOPE_CASE_VERIFIED,)

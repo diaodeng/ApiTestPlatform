@@ -7,6 +7,8 @@ from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_admin.entity.do.config_do import SysConfig
@@ -1796,7 +1798,30 @@ class TicketSyncConfigService:
     # --- migrated from TicketSyncService.ensure_param_config_rows ---
 
     @classmethod
-    def ensure_param_config_rows(cls, db: Session) -> None:
+    async def ensure_param_config_rows(cls, db: AsyncSession) -> None:
+        """懒初始化同步配置行；AsyncSession 版本供异步链路使用。"""
+        now = datetime.now()
+        existing = (await db.execute(select(SysConfig).where(SysConfig.config_key == cls.CONFIG_KEY))).scalars().first()
+        if existing:
+            return
+        db.add(
+            SysConfig(
+                config_name="工单同步自动化配置",
+                config_key=cls.CONFIG_KEY,
+                config_value=SyncUtil.json_dumps(cls.default_sync_config()),
+                config_type="Y",
+                create_by="system",
+                update_by="system",
+                create_time=now,
+                update_time=now,
+                remark="外部工单同步、内网拉取、规则识别和自动化链路配置 JSON",
+            )
+        )
+        await db.flush()
+
+    @classmethod
+    def ensure_param_config_rows_sync(cls, db: Session) -> None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         now = datetime.now()
         existing = db.query(SysConfig).filter(SysConfig.config_key == cls.CONFIG_KEY).first()
         if existing:
@@ -1819,8 +1844,19 @@ class TicketSyncConfigService:
     # --- migrated from TicketSyncService._load_sync_config ---
 
     @classmethod
-    def load_sync_config(cls, db: Session) -> dict[str, Any]:
-        cls.ensure_param_config_rows(db)
+    async def load_sync_config(cls, db: AsyncSession) -> dict[str, Any]:
+        """读取同步配置（异步主方法）；未迁移调用方请使用 load_sync_config_sync。"""
+        await cls.ensure_param_config_rows(db)
+        row = (await db.execute(select(SysConfig).where(SysConfig.config_key == cls.CONFIG_KEY))).scalars().first()
+        config = SyncUtil.json_loads(getattr(row, "config_value", None), cls.default_sync_config())
+        if not isinstance(config, dict):
+            return cls.default_sync_config()
+        return cls.normalize_sync_config(config)
+
+    @classmethod
+    def load_sync_config_sync(cls, db: Session) -> dict[str, Any]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        cls.ensure_param_config_rows_sync(db)
         row = db.query(SysConfig).filter(SysConfig.config_key == cls.CONFIG_KEY).first()
         config = SyncUtil.json_loads(getattr(row, "config_value", None), cls.default_sync_config())
         if not isinstance(config, dict):
@@ -1831,7 +1867,7 @@ class TicketSyncConfigService:
 
     @classmethod
     def get_sync_automation_config_services(cls, db: Session) -> dict[str, Any]:
-        config_value = cls.load_sync_config(db)
+        config_value = cls.load_sync_config_sync(db)
         config_value["externalSyncRequiredFields"] = cls.derive_required_fields_from_external_field_model(
             config_value.get("externalFieldModel")
         )
@@ -1843,13 +1879,19 @@ class TicketSyncConfigService:
     # --- migrated from TicketSyncService.get_ticket_stat_classification_options ---
 
     @classmethod
-    def get_ticket_stat_classification_options(cls, db: Session) -> dict[str, Any]:
+    async def get_ticket_stat_classification_options(cls, db: AsyncSession) -> dict[str, Any]:
         """
-        获取工单分类统计枚举选项。
+        获取工单分类统计枚举选项（异步主方法）。
         :param db: 数据库会话
         :return: 工单分类统计枚举配置
         """
-        config = cls.load_sync_config(db)
+        config = await cls.load_sync_config(db)
+        return cls.normalize_stat_classification_config(config.get("statClassification"))
+
+    @classmethod
+    def get_ticket_stat_classification_options_sync(cls, db: Session) -> dict[str, Any]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        config = cls.load_sync_config_sync(db)
         return cls.normalize_stat_classification_config(config.get("statClassification"))
 
     # --- migrated from TicketSyncService.update_sync_automation_config_services ---

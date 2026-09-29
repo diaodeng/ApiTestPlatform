@@ -57,7 +57,7 @@ class TicketManualCreatePostProcessService:
         :param need_log_pull: 表单勾选的自动拉日志开关。
         :return: (有效自动化模型, 决策审计字典)。
         """
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         auto_config = config.get("automationConfig") if isinstance(config.get("automationConfig"), dict) else {}
         translate_config = config.get("translateConfig") if isinstance(config.get("translateConfig"), dict) else {}
         log_pull_defaults = config.get("logPullDefaults") if isinstance(config.get("logPullDefaults"), dict) else {}

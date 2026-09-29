@@ -63,11 +63,11 @@ def test_messages_page_returns_latest_limit_and_has_more(monkeypatch):
     ticket = SimpleNamespace(ticket_id=1)
     rows = [SimpleNamespace(id=index, ticket_id=1, role="user", content=f"m-{index}") for index in range(1, 5)]
     monkeypatch.setattr(
-        "modules.ticket.service.core.ticket_read_service.TicketDao.get_ticket_by_id",
+        "modules.ticket.service.core.ticket_read_service.TicketDao.get_ticket_by_id_sync",
         lambda db, tid: ticket,
     )
     monkeypatch.setattr(
-        "modules.ticket.service.core.ticket_read_service.TicketDao.list_messages",
+        "modules.ticket.service.core.ticket_read_service.TicketDao.list_messages_sync",
         lambda db, tid, limit: rows[-limit:],
     )
 
@@ -86,11 +86,11 @@ def test_snapshots_page_keeps_latest_first(monkeypatch):
         for index, version in ((4, 4), (3, 3), (2, 2), (1, 1))
     ]
     monkeypatch.setattr(
-        "modules.ticket.service.core.ticket_read_service.TicketDao.get_ticket_by_id",
+        "modules.ticket.service.core.ticket_read_service.TicketDao.get_ticket_by_id_sync",
         lambda db, tid: ticket,
     )
     monkeypatch.setattr(
-        "modules.ticket.service.core.ticket_read_service.TicketDao.list_snapshots",
+        "modules.ticket.service.core.ticket_read_service.TicketDao.list_snapshots_sync",
         lambda db, tid, limit: rows[: limit + 1],
     )
 

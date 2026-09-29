@@ -1,7 +1,8 @@
+import math
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -29,7 +30,8 @@ from modules.ticket.entity.do.ticket_do import (
 from modules.ticket.entity.do.ticket_log_pull_do import TicketLogPullRecord
 from modules.ticket.entity.vo.ticket_vo import KnowledgeArticleQueryModel, TicketQueryModel
 from modules.ticket.util.ticket_statistics_time_util import TicketStatisticsTimeUtil
-from utils.page_util import PageUtil
+from utils.common_util import CamelCaseUtil
+from utils.page_util import AsyncPageUtil, PageResponseModel
 
 
 def _build_automation_scope_filter(
@@ -589,13 +591,19 @@ class TicketDao:
     """
 
     @classmethod
-    def get_ticket_by_id(cls, db: Session, ticket_id: int) -> Ticket | None:
+    async def get_ticket_by_id(cls, db: AsyncSession, ticket_id: int) -> Ticket | None:
         """
         根据工单ID获取未删除工单。
         :param db: 数据库会话
         :param ticket_id: 工单ID
         :return: 工单对象
         """
+        stmt = select(Ticket).where(Ticket.ticket_id == ticket_id, Ticket.del_flag == "0")
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    def get_ticket_by_id_sync(cls, db: Session, ticket_id: int) -> Ticket | None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         return db.query(Ticket).filter(Ticket.ticket_id == ticket_id, Ticket.del_flag == "0").first()
 
     @classmethod
@@ -615,13 +623,21 @@ class TicketDao:
         return db.query(Ticket).filter(Ticket.ticket_no == ticket_no, Ticket.del_flag == "0").first()
 
     @classmethod
-    def get_existing_ticket_nos(cls, db: Session, ticket_nos: list[str]) -> set[str]:
+    async def get_existing_ticket_nos(cls, db: AsyncSession, ticket_nos: list[str]) -> set[str]:
         """
         批量查询已存在的工单编号。
         :param db: 数据库会话
         :param ticket_nos: 工单编号列表
         :return: 已存在工单编号集合
         """
+        if not ticket_nos:
+            return set()
+        rows = (await db.execute(select(Ticket.ticket_no).where(Ticket.ticket_no.in_(ticket_nos)))).all()
+        return {row[0] for row in rows}
+
+    @classmethod
+    def get_existing_ticket_nos_sync(cls, db: Session, ticket_nos: list[str]) -> set[str]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         if not ticket_nos:
             return set()
         rows = db.query(Ticket.ticket_no).filter(Ticket.ticket_no.in_(ticket_nos)).all()
@@ -648,7 +664,7 @@ class TicketDao:
         return db.query(Ticket).filter(Ticket.del_flag == "0", Ticket.ticket_no.in_(ticket_nos)).all()
 
     @classmethod
-    def get_ticket_list(cls, db: Session, query: TicketQueryModel):
+    async def get_ticket_list(cls, db: AsyncSession, query: TicketQueryModel):
         """
         根据查询条件分页获取工单列表。
         :param db: 数据库会话
@@ -696,9 +712,9 @@ class TicketDao:
         latest_ai_status = _latest_ai_status_expr(Ticket.ticket_id)
         # 列表提交时间已完成主表回填，筛选和排序只使用可索引的 submit_time。
         submit_time_expr = Ticket.submit_time
-        ticket_query = (
-            db.query(Ticket)
-            .filter(
+        ticket_stmt = (
+            select(Ticket)
+            .where(
                 Ticket.del_flag == "0",
                 Ticket.ticket_no.like(f"%{ticket_no}%") if ticket_no else True,
                 Ticket.title.like(f"%{query.title}%") if query.title else True,
@@ -747,8 +763,8 @@ class TicketDao:
                 Ticket.fixed_version_id == query.fixed_version_id if query.fixed_version_id else True,
                 Ticket.released_version_id == query.released_version_id if query.released_version_id else True,
             )
-            .filter(_build_ticket_process_statuses_filter(latest_log_status, latest_ai_status, process_status_values))
-            .filter(
+            .where(_build_ticket_process_statuses_filter(latest_log_status, latest_ai_status, process_status_values))
+            .where(
                 or_(
                     Ticket.title.like(f"%{query.keyword}%"),
                     Ticket.description.like(f"%{query.keyword}%"),
@@ -760,7 +776,138 @@ class TicketDao:
             )
             .order_by(*_build_ticket_order_by(query, submit_time_expr, latest_log_status, latest_ai_status))
         )
-        return PageUtil.paginate(ticket_query, query.page_num, query.page_size, query.is_page)
+        return await AsyncPageUtil.paginate(db, ticket_stmt, query.page_num, query.page_size, query.is_page)
+
+    @classmethod
+    def get_ticket_list_sync(cls, db: Session, query: TicketQueryModel):
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        begin_time = _date_start(query.begin_time)
+        end_time = _date_end(query.end_time)
+        submit_begin_time = _date_start(query.submit_begin_time)
+        submit_end_time = _date_end(query.submit_end_time)
+        processed_begin_time = _date_start(query.processed_begin_time)
+        processed_end_time = _date_end(query.processed_end_time)
+        ticket_no = str(query.ticket_no or "").strip()
+        status_values = _normalize_text_list(query.statuses) or _normalize_text_list(query.status)
+        process_status_values = _normalize_text_list(query.process_statuses) or _normalize_text_list(
+            query.process_status
+        )
+        project_ids = _normalize_int_list(query.project_ids) or _normalize_int_list(query.project_id)
+        module_ids = _normalize_int_list(query.module_ids) or _normalize_int_list(query.module_id)
+        module_codes = _normalize_text_list(query.module_codes) or _normalize_text_list(query.module_code)
+        issue_type_ids = _normalize_text_list(query.issue_type_ids) or _normalize_text_list(query.issue_type_id)
+        is_problem_values = _normalize_bool_list(query.is_problems)
+        if not is_problem_values and query.is_problem is not None:
+            is_problem_values = [query.is_problem]
+        root_cause_types = _normalize_text_list(query.root_cause_types) or _normalize_text_list(query.root_cause_type)
+        solution_types = _normalize_text_list(query.solution_types) or _normalize_text_list(query.solution_type)
+        resolution_codes = _normalize_text_list(query.resolution_codes) or _normalize_text_list(query.resolution_code)
+        problem_pattern_codes = _normalize_text_list(query.problem_pattern_codes) or _normalize_text_list(
+            query.problem_pattern_code
+        )
+        internal_priorities = _normalize_text_list(query.internal_priorities) or _normalize_text_list(
+            query.internal_priority
+        )
+        current_assignee_ids = _normalize_int_list(query.current_assignee_ids) or _normalize_int_list(
+            query.current_assignee_id
+        )
+        first_line_assignee_ids = _normalize_int_list(query.first_line_assignee_ids) or _normalize_int_list(
+            query.first_line_assignee_id
+        )
+        internal_owner_ids = _normalize_int_list(query.internal_owner_ids) or _normalize_int_list(
+            query.internal_owner_id
+        )
+        ticket_ids = _normalize_int_list(query.ticket_ids)
+        latest_log_status = _latest_log_pull_status_expr(Ticket.ticket_id)
+        latest_ai_status = _latest_ai_status_expr(Ticket.ticket_id)
+        # 列表提交时间已完成主表回填，筛选和排序只使用可索引的 submit_time。
+        submit_time_expr = Ticket.submit_time
+        ticket_stmt = (
+            select(Ticket)
+            .where(
+                Ticket.del_flag == "0",
+                Ticket.ticket_no.like(f"%{ticket_no}%") if ticket_no else True,
+                Ticket.title.like(f"%{query.title}%") if query.title else True,
+                Ticket.status.in_(status_values) if status_values else True,
+                Ticket.project_id.in_(project_ids) if project_ids else True,
+                Ticket.module_id.in_(module_ids) if module_ids else True,
+                Ticket.module_code.in_(module_codes) if module_codes else True,
+                Ticket.category_id == query.category_id if query.category_id else True,
+                Ticket.issue_type_id.in_(issue_type_ids) if issue_type_ids else True,
+                Ticket.issue_type_name.like(f"%{query.issue_type_name}%") if query.issue_type_name else True,
+                Ticket.is_problem.in_(is_problem_values) if is_problem_values else True,
+                Ticket.root_cause_type.in_(root_cause_types) if root_cause_types else True,
+                Ticket.solution_type.in_(solution_types) if solution_types else True,
+                Ticket.resolution_code.in_(resolution_codes) if resolution_codes else True,
+                Ticket.resolution_name.like(f"%{query.resolution_name}%") if query.resolution_name else True,
+                Ticket.problem_pattern_code.in_(problem_pattern_codes) if problem_pattern_codes else True,
+                Ticket.problem_pattern_name.like(f"%{query.problem_pattern_name}%")
+                if query.problem_pattern_name
+                else True,
+                Ticket.customer_priority == query.customer_priority if query.customer_priority else True,
+                Ticket.internal_priority.in_(internal_priorities) if internal_priorities else True,
+                Ticket.source == query.source if query.source else True,
+                Ticket.current_assignee_id.in_(current_assignee_ids) if current_assignee_ids else True,
+                Ticket.current_assignee_name.like(f"%{query.current_assignee_name}%")
+                if query.current_assignee_name
+                else True,
+                Ticket.first_line_assignee_id.in_(first_line_assignee_ids) if first_line_assignee_ids else True,
+                Ticket.first_line_assignee_name.like(f"%{query.first_line_assignee_name}%")
+                if query.first_line_assignee_name
+                else True,
+                Ticket.internal_owner_id.in_(internal_owner_ids) if internal_owner_ids else True,
+                Ticket.internal_owner_name.like(f"%{query.internal_owner_name}%")
+                if query.internal_owner_name
+                else True,
+                Ticket.reporter_id == query.reporter_id if query.reporter_id else True,
+                Ticket.ticket_id.in_(ticket_ids) if ticket_ids else True,
+                Ticket.create_time >= begin_time if begin_time else True,
+                Ticket.create_time <= end_time if end_time else True,
+                submit_time_expr >= submit_begin_time if submit_begin_time else True,
+                submit_time_expr <= submit_end_time if submit_end_time else True,
+                _build_processing_conclusion_filter(query.processing_conclusion_status),
+                Ticket.processed_at >= processed_begin_time if processed_begin_time else True,
+                Ticket.processed_at <= processed_end_time if processed_end_time else True,
+                Ticket.affected_version_id == query.affected_version_id if query.affected_version_id else True,
+                Ticket.planned_fix_version_id == query.planned_fix_version_id if query.planned_fix_version_id else True,
+                Ticket.fixed_version_id == query.fixed_version_id if query.fixed_version_id else True,
+                Ticket.released_version_id == query.released_version_id if query.released_version_id else True,
+            )
+            .where(_build_ticket_process_statuses_filter(latest_log_status, latest_ai_status, process_status_values))
+            .where(
+                or_(
+                    Ticket.title.like(f"%{query.keyword}%"),
+                    Ticket.description.like(f"%{query.keyword}%"),
+                    Ticket.root_cause.like(f"%{query.keyword}%"),
+                    Ticket.solution.like(f"%{query.keyword}%"),
+                )
+                if query.keyword
+                else True
+            )
+            .order_by(*_build_ticket_order_by(query, submit_time_expr, latest_log_status, latest_ai_status))
+        )
+        # 同步链路手动分页：语义与 PageUtil.paginate 保持一致（is_page=False 返回全部行）。
+        if not query.is_page:
+            rows = db.execute(ticket_stmt).scalars().all()
+            return CamelCaseUtil.transform_result(rows)
+        total = db.execute(select(func.count()).select_from(ticket_stmt.order_by(None).subquery())).scalar() or 0
+        page_rows = (
+            db.execute(
+                ticket_stmt.limit(query.page_size).offset((query.page_num - 1) * query.page_size)
+            )
+            .scalars()
+            .all()
+        )
+        result = PageResponseModel(
+            rows=CamelCaseUtil.transform_result(page_rows),
+            page_num=query.page_num,
+            page_size=query.page_size,
+            has_next=total > query.page_num * query.page_size,
+            total=total,
+            pages=math.ceil(total / query.page_size),
+        )
+        result.page_current = query.page_num
+        return result
 
     @classmethod
     def get_tickets_for_sync(
@@ -841,13 +988,20 @@ class TicketDao:
         return result
 
     @classmethod
-    def add_ticket(cls, db: Session, ticket: Ticket) -> Ticket:
+    async def add_ticket(cls, db: AsyncSession, ticket: Ticket) -> Ticket:
         """
         新增工单。
         :param db: 数据库会话
         :param ticket: 工单对象
         :return: 新增后的工单对象
         """
+        db.add(ticket)
+        await db.flush()
+        return ticket
+
+    @classmethod
+    def add_ticket_sync(cls, db: Session, ticket: Ticket) -> Ticket:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         db.add(ticket)
         db.flush()
         return ticket
@@ -865,7 +1019,7 @@ class TicketDao:
         return db.query(Ticket).filter(Ticket.del_flag == "0", Ticket.ticket_id.in_(ticket_ids)).all()
 
     @classmethod
-    def update_ticket(cls, db: Session, ticket_id: int, data: dict) -> None:
+    async def update_ticket(cls, db: AsyncSession, ticket_id: int, data: dict) -> None:
         """
         更新工单字段。
         :param db: 数据库会话
@@ -873,10 +1027,15 @@ class TicketDao:
         :param data: 待更新字段
         :return: 无
         """
+        await db.execute(update(Ticket).where(Ticket.ticket_id == ticket_id).values(**data))
+
+    @classmethod
+    def update_ticket_sync(cls, db: Session, ticket_id: int, data: dict) -> None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         db.query(Ticket).filter(Ticket.ticket_id == ticket_id).update(data)
 
     @classmethod
-    def delete_ticket(cls, db: Session, ticket_id: int, data: dict) -> None:
+    async def delete_ticket(cls, db: AsyncSession, ticket_id: int, data: dict) -> None:
         """
         软删除工单。
         :param db: 数据库会话
@@ -884,10 +1043,15 @@ class TicketDao:
         :param data: 删除标记和审计字段
         :return: 无
         """
+        await db.execute(update(Ticket).where(Ticket.ticket_id == ticket_id).values(**data))
+
+    @classmethod
+    def delete_ticket_sync(cls, db: Session, ticket_id: int, data: dict) -> None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         db.query(Ticket).filter(Ticket.ticket_id == ticket_id).update(data)
 
     @classmethod
-    def add_status_history(cls, db: Session, history: TicketStatusHistory) -> TicketStatusHistory:
+    async def add_status_history(cls, db: AsyncSession, history: TicketStatusHistory) -> TicketStatusHistory:
         """
         新增状态历史。
         :param db: 数据库会话
@@ -895,11 +1059,18 @@ class TicketDao:
         :return: 状态历史对象
         """
         db.add(history)
+        await db.flush()
+        return history
+
+    @classmethod
+    def add_status_history_sync(cls, db: Session, history: TicketStatusHistory) -> TicketStatusHistory:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        db.add(history)
         db.flush()
         return history
 
     @classmethod
-    def close_open_status_history(cls, db: Session, ticket_id: int, ended_at: datetime) -> None:
+    async def close_open_status_history(cls, db: AsyncSession, ticket_id: int, ended_at: datetime) -> None:
         """
         关闭当前未结束的状态历史并写入停留时长。
         :param db: 数据库会话
@@ -907,6 +1078,20 @@ class TicketDao:
         :param ended_at: 结束时间
         :return: 无
         """
+        stmt = (
+            select(TicketStatusHistory)
+            .where(TicketStatusHistory.ticket_id == ticket_id, TicketStatusHistory.ended_at.is_(None))
+            .order_by(TicketStatusHistory.started_at.desc())
+            .limit(1)
+        )
+        current = (await db.execute(stmt)).scalars().first()
+        if current:
+            current.ended_at = ended_at
+            current.duration_seconds = max(int((ended_at - current.started_at).total_seconds()), 0)
+
+    @classmethod
+    def close_open_status_history_sync(cls, db: Session, ticket_id: int, ended_at: datetime) -> None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         current = (
             db.query(TicketStatusHistory)
             .filter(TicketStatusHistory.ticket_id == ticket_id, TicketStatusHistory.ended_at.is_(None))
@@ -918,7 +1103,7 @@ class TicketDao:
             current.duration_seconds = max(int((ended_at - current.started_at).total_seconds()), 0)
 
     @classmethod
-    def add_assign_history(cls, db: Session, history: TicketAssignHistory) -> TicketAssignHistory:
+    async def add_assign_history(cls, db: AsyncSession, history: TicketAssignHistory) -> TicketAssignHistory:
         """
         新增指派历史。
         :param db: 数据库会话
@@ -926,11 +1111,18 @@ class TicketDao:
         :return: 指派历史对象
         """
         db.add(history)
+        await db.flush()
+        return history
+
+    @classmethod
+    def add_assign_history_sync(cls, db: Session, history: TicketAssignHistory) -> TicketAssignHistory:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        db.add(history)
         db.flush()
         return history
 
     @classmethod
-    def add_comment(cls, db: Session, comment: TicketComment) -> TicketComment:
+    async def add_comment(cls, db: AsyncSession, comment: TicketComment) -> TicketComment:
         """
         新增评论。
         :param db: 数据库会话
@@ -940,17 +1132,36 @@ class TicketDao:
         if comment.attachments is not None:
             comment.attachments = _json_safe_value(comment.attachments)
         db.add(comment)
+        await db.flush()
+        return comment
+
+    @classmethod
+    def add_comment_sync(cls, db: Session, comment: TicketComment) -> TicketComment:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        if comment.attachments is not None:
+            comment.attachments = _json_safe_value(comment.attachments)
+        db.add(comment)
         db.flush()
         return comment
 
     @classmethod
-    def list_comments(cls, db: Session, ticket_id: int) -> list[TicketComment]:
+    async def list_comments(cls, db: AsyncSession, ticket_id: int) -> list[TicketComment]:
         """
         查询工单评论列表。
         :param db: 数据库会话
         :param ticket_id: 工单ID
         :return: 按创建时间升序排列的评论列表
         """
+        stmt = (
+            select(TicketComment)
+            .where(TicketComment.ticket_id == ticket_id)
+            .order_by(TicketComment.create_time.asc(), TicketComment.id.asc())
+        )
+        return list((await db.execute(stmt)).scalars().all())
+
+    @classmethod
+    def list_comments_sync(cls, db: Session, ticket_id: int) -> list[TicketComment]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         return (
             db.query(TicketComment)
             .filter(TicketComment.ticket_id == ticket_id)
@@ -1050,7 +1261,7 @@ class TicketDao:
         ).update(data)
 
     @classmethod
-    def add_message(cls, db: Session, message: TicketMessage) -> TicketMessage:
+    async def add_message(cls, db: AsyncSession, message: TicketMessage) -> TicketMessage:
         """
         新增工单消息。
         :param db: 数据库会话
@@ -1060,11 +1271,20 @@ class TicketDao:
         if message.attachments is not None:
             message.attachments = _json_safe_value(message.attachments)
         db.add(message)
+        await db.flush()
+        return message
+
+    @classmethod
+    def add_message_sync(cls, db: Session, message: TicketMessage) -> TicketMessage:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        if message.attachments is not None:
+            message.attachments = _json_safe_value(message.attachments)
+        db.add(message)
         db.flush()
         return message
 
     @classmethod
-    def list_messages(cls, db: Session, ticket_id: int, limit: int | None = None) -> list[TicketMessage]:
+    async def list_messages(cls, db: AsyncSession, ticket_id: int, limit: int | None = None) -> list[TicketMessage]:
         """
         查询工单消息流。
         :param db: 数据库会话
@@ -1072,6 +1292,25 @@ class TicketDao:
         :param limit: 返回最近消息数量；为空时返回全部
         :return: 消息列表
         """
+        if limit:
+            recent_stmt = (
+                select(TicketMessage)
+                .where(TicketMessage.ticket_id == ticket_id)
+                .order_by(TicketMessage.create_time.desc(), TicketMessage.id.desc())
+                .limit(limit)
+            )
+            recent = list((await db.execute(recent_stmt)).scalars().all())
+            return list(reversed(recent))
+        stmt = (
+            select(TicketMessage)
+            .where(TicketMessage.ticket_id == ticket_id)
+            .order_by(TicketMessage.create_time.asc(), TicketMessage.id.asc())
+        )
+        return list((await db.execute(stmt)).scalars().all())
+
+    @classmethod
+    def list_messages_sync(cls, db: Session, ticket_id: int, limit: int | None = None) -> list[TicketMessage]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         query = (
             db.query(TicketMessage)
             .filter(TicketMessage.ticket_id == ticket_id)
@@ -1087,7 +1326,7 @@ class TicketDao:
         )
 
     @classmethod
-    def add_snapshot(cls, db: Session, snapshot: TicketSnapshot) -> TicketSnapshot:
+    async def add_snapshot(cls, db: AsyncSession, snapshot: TicketSnapshot) -> TicketSnapshot:
         """
         新增工单 ACR 快照。
         :param db: 数据库会话
@@ -1097,24 +1336,40 @@ class TicketDao:
         if snapshot.structured_data is not None:
             snapshot.structured_data = _json_safe_value(snapshot.structured_data)
         db.add(snapshot)
+        await db.flush()
+        return snapshot
+
+    @classmethod
+    def add_snapshot_sync(cls, db: Session, snapshot: TicketSnapshot) -> TicketSnapshot:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        if snapshot.structured_data is not None:
+            snapshot.structured_data = _json_safe_value(snapshot.structured_data)
+        db.add(snapshot)
         db.flush()
         return snapshot
 
     @classmethod
-    def get_next_snapshot_version(cls, db: Session, ticket_id: int) -> int:
+    async def get_next_snapshot_version(cls, db: AsyncSession, ticket_id: int) -> int:
         """
         获取工单下一个快照版本号。
         :param db: 数据库会话
         :param ticket_id: 工单ID
         :return: 下一个版本号
         """
+        stmt = select(func.max(TicketSnapshot.version)).where(TicketSnapshot.ticket_id == ticket_id)
+        latest_version = (await db.execute(stmt)).scalar() or 0
+        return int(latest_version) + 1
+
+    @classmethod
+    def get_next_snapshot_version_sync(cls, db: Session, ticket_id: int) -> int:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         latest_version = (
             db.query(func.max(TicketSnapshot.version)).filter(TicketSnapshot.ticket_id == ticket_id).scalar() or 0
         )
         return int(latest_version) + 1
 
     @classmethod
-    def list_snapshots(cls, db: Session, ticket_id: int, limit: int | None = None) -> list[TicketSnapshot]:
+    async def list_snapshots(cls, db: AsyncSession, ticket_id: int, limit: int | None = None) -> list[TicketSnapshot]:
         """
         查询工单快照列表。
         :param db: 数据库会话
@@ -1122,6 +1377,18 @@ class TicketDao:
         :param limit: 返回最近快照数量；为空时返回全部
         :return: 快照列表
         """
+        stmt = (
+            select(TicketSnapshot)
+            .where(TicketSnapshot.ticket_id == ticket_id)
+            .order_by(TicketSnapshot.version.desc(), TicketSnapshot.create_time.desc())
+        )
+        if limit:
+            stmt = stmt.limit(limit)
+        return list((await db.execute(stmt)).scalars().all())
+
+    @classmethod
+    def list_snapshots_sync(cls, db: Session, ticket_id: int, limit: int | None = None) -> list[TicketSnapshot]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         query = (
             db.query(TicketSnapshot)
             .filter(TicketSnapshot.ticket_id == ticket_id)
@@ -1170,7 +1437,7 @@ class TicketDao:
         return event
 
     @classmethod
-    def get_timeline(cls, db: Session, ticket_id: int, include_comments: bool = True) -> dict:
+    async def get_timeline(cls, db: AsyncSession, ticket_id: int, include_comments: bool = True) -> dict:
         """
         获取工单时间线相关数据。
         :param db: 数据库会话
@@ -1178,6 +1445,27 @@ class TicketDao:
         :param include_comments: 是否包含评论；前端历史页按需独立拉取评论时传 False
         :return: 状态历史、指派历史、评论、事件和 RCA
         """
+        async def _all(model, *order_by):
+            """按工单ID查询实体全量并按给定列排序。"""
+            stmt = select(model).where(model.ticket_id == ticket_id).order_by(*order_by)
+            return list((await db.execute(stmt)).scalars().all())
+
+        rca_stmt = select(TicketRca).where(TicketRca.ticket_id == ticket_id)
+        result = {
+            "status_history": await _all(TicketStatusHistory, TicketStatusHistory.started_at.asc()),
+            "assign_history": await _all(TicketAssignHistory, TicketAssignHistory.assigned_at.asc()),
+            "events": await _all(TicketEvent, TicketEvent.create_time.asc()),
+            "messages": await _all(TicketMessage, TicketMessage.create_time.asc(), TicketMessage.id.asc()),
+            "snapshots": await _all(TicketSnapshot, TicketSnapshot.version.desc(), TicketSnapshot.create_time.desc()),
+            "rca": (await db.execute(rca_stmt)).scalars().first(),
+        }
+        if include_comments:
+            result["comments"] = await cls.list_comments(db, ticket_id)
+        return result
+
+    @classmethod
+    def get_timeline_sync(cls, db: Session, ticket_id: int, include_comments: bool = True) -> dict:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         result = {
             "status_history": db.query(TicketStatusHistory)
             .filter(TicketStatusHistory.ticket_id == ticket_id)
@@ -1202,11 +1490,11 @@ class TicketDao:
             "rca": db.query(TicketRca).filter(TicketRca.ticket_id == ticket_id).first(),
         }
         if include_comments:
-            result["comments"] = cls.list_comments(db, ticket_id)
+            result["comments"] = cls.list_comments_sync(db, ticket_id)
         return result
 
     @classmethod
-    def get_transition(cls, db: Session, from_status: str, to_status: str) -> WorkflowTransition | None:
+    async def get_transition(cls, db: AsyncSession, from_status: str, to_status: str) -> WorkflowTransition | None:
         """
         查询状态流转配置。
         :param db: 数据库会话
@@ -1214,6 +1502,14 @@ class TicketDao:
         :param to_status: 目标状态
         :return: 流转配置
         """
+        stmt = select(WorkflowTransition).where(
+            WorkflowTransition.from_status == from_status, WorkflowTransition.to_status == to_status
+        )
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    def get_transition_sync(cls, db: Session, from_status: str, to_status: str) -> WorkflowTransition | None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         return (
             db.query(WorkflowTransition)
             .filter(WorkflowTransition.from_status == from_status, WorkflowTransition.to_status == to_status)
@@ -1221,36 +1517,54 @@ class TicketDao:
         )
 
     @classmethod
-    def list_workflow_status(cls, db: Session) -> list[WorkflowStatus]:
+    async def list_workflow_status(cls, db: AsyncSession) -> list[WorkflowStatus]:
         """
         查询工作流状态列表。
         :param db: 数据库会话
         :return: 状态列表
         """
+        stmt = select(WorkflowStatus).order_by(WorkflowStatus.order_num.asc(), WorkflowStatus.create_time.asc())
+        return list((await db.execute(stmt)).scalars().all())
+
+    @classmethod
+    def list_workflow_status_sync(cls, db: Session) -> list[WorkflowStatus]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         return db.query(WorkflowStatus).order_by(WorkflowStatus.order_num.asc(), WorkflowStatus.create_time.asc()).all()
 
     @classmethod
-    def get_workflow_status_by_id(cls, db: Session, status_id: int) -> WorkflowStatus | None:
+    async def get_workflow_status_by_id(cls, db: AsyncSession, status_id: int) -> WorkflowStatus | None:
         """
         根据ID查询工作流状态。
         :param db: 数据库会话
         :param status_id: 状态ID
         :return: 状态对象
         """
+        stmt = select(WorkflowStatus).where(WorkflowStatus.id == status_id)
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    def get_workflow_status_by_id_sync(cls, db: Session, status_id: int) -> WorkflowStatus | None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         return db.query(WorkflowStatus).filter(WorkflowStatus.id == status_id).first()
 
     @classmethod
-    def get_workflow_status_by_code(cls, db: Session, code: str) -> WorkflowStatus | None:
+    async def get_workflow_status_by_code(cls, db: AsyncSession, code: str) -> WorkflowStatus | None:
         """
         根据编码查询工作流状态。
         :param db: 数据库会话
         :param code: 状态编码
         :return: 状态对象
         """
+        stmt = select(WorkflowStatus).where(WorkflowStatus.code == code)
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    def get_workflow_status_by_code_sync(cls, db: Session, code: str) -> WorkflowStatus | None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         return db.query(WorkflowStatus).filter(WorkflowStatus.code == code).first()
 
     @classmethod
-    def add_workflow_status(cls, db: Session, status: WorkflowStatus) -> WorkflowStatus:
+    async def add_workflow_status(cls, db: AsyncSession, status: WorkflowStatus) -> WorkflowStatus:
         """
         新增工作流状态。
         :param db: 数据库会话
@@ -1258,11 +1572,18 @@ class TicketDao:
         :return: 状态对象
         """
         db.add(status)
+        await db.flush()
+        return status
+
+    @classmethod
+    def add_workflow_status_sync(cls, db: Session, status: WorkflowStatus) -> WorkflowStatus:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        db.add(status)
         db.flush()
         return status
 
     @classmethod
-    def update_workflow_status(cls, db: Session, status_id: int, data: dict) -> None:
+    async def update_workflow_status(cls, db: AsyncSession, status_id: int, data: dict) -> None:
         """
         更新工作流状态。
         :param db: 数据库会话
@@ -1270,39 +1591,61 @@ class TicketDao:
         :param data: 更新字段
         :return: 无
         """
+        await db.execute(update(WorkflowStatus).where(WorkflowStatus.id == status_id).values(**data))
+
+    @classmethod
+    def update_workflow_status_sync(cls, db: Session, status_id: int, data: dict) -> None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         db.query(WorkflowStatus).filter(WorkflowStatus.id == status_id).update(data)
 
     @classmethod
-    def delete_workflow_status(cls, db: Session, status_id: int) -> None:
+    async def delete_workflow_status(cls, db: AsyncSession, status_id: int) -> None:
         """
         删除工作流状态。
         :param db: 数据库会话
         :param status_id: 状态ID
         :return: 无
         """
+        await db.execute(delete(WorkflowStatus).where(WorkflowStatus.id == status_id))
+
+    @classmethod
+    def delete_workflow_status_sync(cls, db: Session, status_id: int) -> None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         db.query(WorkflowStatus).filter(WorkflowStatus.id == status_id).delete()
 
     @classmethod
-    def list_workflow_transition(cls, db: Session) -> list[WorkflowTransition]:
+    async def list_workflow_transition(cls, db: AsyncSession) -> list[WorkflowTransition]:
         """
         查询工作流流转列表。
         :param db: 数据库会话
         :return: 流转列表
         """
+        stmt = select(WorkflowTransition).order_by(WorkflowTransition.create_time.asc())
+        return list((await db.execute(stmt)).scalars().all())
+
+    @classmethod
+    def list_workflow_transition_sync(cls, db: Session) -> list[WorkflowTransition]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         return db.query(WorkflowTransition).order_by(WorkflowTransition.create_time.asc()).all()
 
     @classmethod
-    def get_workflow_transition_by_id(cls, db: Session, transition_id: int) -> WorkflowTransition | None:
+    async def get_workflow_transition_by_id(cls, db: AsyncSession, transition_id: int) -> WorkflowTransition | None:
         """
         根据ID查询工作流流转规则。
         :param db: 数据库会话
         :param transition_id: 流转ID
         :return: 流转规则对象
         """
+        stmt = select(WorkflowTransition).where(WorkflowTransition.id == transition_id)
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    def get_workflow_transition_by_id_sync(cls, db: Session, transition_id: int) -> WorkflowTransition | None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         return db.query(WorkflowTransition).filter(WorkflowTransition.id == transition_id).first()
 
     @classmethod
-    def add_workflow_transition(cls, db: Session, transition: WorkflowTransition) -> WorkflowTransition:
+    async def add_workflow_transition(cls, db: AsyncSession, transition: WorkflowTransition) -> WorkflowTransition:
         """
         新增工作流流转规则。
         :param db: 数据库会话
@@ -1310,11 +1653,18 @@ class TicketDao:
         :return: 流转规则对象
         """
         db.add(transition)
+        await db.flush()
+        return transition
+
+    @classmethod
+    def add_workflow_transition_sync(cls, db: Session, transition: WorkflowTransition) -> WorkflowTransition:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        db.add(transition)
         db.flush()
         return transition
 
     @classmethod
-    def update_workflow_transition(cls, db: Session, transition_id: int, data: dict) -> None:
+    async def update_workflow_transition(cls, db: AsyncSession, transition_id: int, data: dict) -> None:
         """
         更新工作流流转规则。
         :param db: 数据库会话
@@ -1322,26 +1672,70 @@ class TicketDao:
         :param data: 更新字段
         :return: 无
         """
+        await db.execute(update(WorkflowTransition).where(WorkflowTransition.id == transition_id).values(**data))
+
+    @classmethod
+    def update_workflow_transition_sync(cls, db: Session, transition_id: int, data: dict) -> None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         db.query(WorkflowTransition).filter(WorkflowTransition.id == transition_id).update(data)
 
     @classmethod
-    def delete_workflow_transition(cls, db: Session, transition_id: int) -> None:
+    async def delete_workflow_transition(cls, db: AsyncSession, transition_id: int) -> None:
         """
         删除工作流流转规则。
         :param db: 数据库会话
         :param transition_id: 流转ID
         :return: 无
         """
+        await db.execute(delete(WorkflowTransition).where(WorkflowTransition.id == transition_id))
+
+    @classmethod
+    def delete_workflow_transition_sync(cls, db: Session, transition_id: int) -> None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         db.query(WorkflowTransition).filter(WorkflowTransition.id == transition_id).delete()
 
     @classmethod
-    def count_status_usage(cls, db: Session, status_code: str) -> int:
+    async def count_status_usage(cls, db: AsyncSession, status_code: str) -> int:
         """
         统计状态编码在工单、状态历史和流转规则中的引用次数。
         :param db: 数据库会话
         :param status_code: 状态编码
         :return: 引用次数
         """
+        ticket_count = (
+            (await db.execute(select(func.count(Ticket.ticket_id)).where(Ticket.status == status_code))).scalar() or 0
+        )
+        history_count = (
+            (
+                await db.execute(
+                    select(func.count(TicketStatusHistory.id)).where(
+                        or_(
+                            TicketStatusHistory.from_status == status_code,
+                            TicketStatusHistory.to_status == status_code,
+                        )
+                    )
+                )
+            ).scalar()
+            or 0
+        )
+        transition_count = (
+            (
+                await db.execute(
+                    select(func.count(WorkflowTransition.id)).where(
+                        or_(
+                            WorkflowTransition.from_status == status_code,
+                            WorkflowTransition.to_status == status_code,
+                        )
+                    )
+                )
+            ).scalar()
+            or 0
+        )
+        return ticket_count + history_count + transition_count
+
+    @classmethod
+    def count_status_usage_sync(cls, db: Session, status_code: str) -> int:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         ticket_count = db.query(func.count(Ticket.ticket_id)).filter(Ticket.status == status_code).scalar() or 0
         history_count = (
             db.query(func.count(TicketStatusHistory.id))
@@ -1368,13 +1762,33 @@ class TicketDao:
         return ticket_count + history_count + transition_count
 
     @classmethod
-    def upsert_rca(cls, db: Session, rca: TicketRca) -> TicketRca:
+    async def upsert_rca(cls, db: AsyncSession, rca: TicketRca) -> TicketRca:
         """
         新增或更新工单 RCA。
         :param db: 数据库会话
         :param rca: RCA 对象
         :return: RCA 对象
         """
+        stmt = select(TicketRca).where(TicketRca.ticket_id == rca.ticket_id)
+        existing = (await db.execute(stmt)).scalars().first()
+        if not existing:
+            db.add(rca)
+            await db.flush()
+            return rca
+        for column in TicketRca.__table__.columns:
+            key = column.name
+            if key in {"id", "ticket_id", "create_time"}:
+                continue
+            value = getattr(rca, key)
+            if value is not None:
+                setattr(existing, key, value)
+        existing.update_time = datetime.now()
+        await db.flush()
+        return existing
+
+    @classmethod
+    def upsert_rca_sync(cls, db: Session, rca: TicketRca) -> TicketRca:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         existing = db.query(TicketRca).filter(TicketRca.ticket_id == rca.ticket_id).first()
         if not existing:
             db.add(rca)
@@ -1392,7 +1806,7 @@ class TicketDao:
         return existing
 
     @classmethod
-    def add_knowledge(cls, db: Session, article: KnowledgeArticle) -> KnowledgeArticle:
+    async def add_knowledge(cls, db: AsyncSession, article: KnowledgeArticle) -> KnowledgeArticle:
         """
         新增知识库文章。
         :param db: 数据库会话
@@ -1400,17 +1814,32 @@ class TicketDao:
         :return: 文章对象
         """
         db.add(article)
+        await db.flush()
+        return article
+
+    @classmethod
+    def add_knowledge_sync(cls, db: Session, article: KnowledgeArticle) -> KnowledgeArticle:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        db.add(article)
         db.flush()
         return article
 
     @classmethod
-    def get_knowledge(cls, db: Session, article_id: int) -> KnowledgeArticle | None:
+    async def get_knowledge(cls, db: AsyncSession, article_id: int) -> KnowledgeArticle | None:
         """
         根据文章ID获取知识库文章。
         :param db: 数据库会话
         :param article_id: 文章ID
         :return: 文章对象
         """
+        stmt = select(KnowledgeArticle).where(
+            KnowledgeArticle.article_id == article_id, KnowledgeArticle.del_flag == "0"
+        )
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    def get_knowledge_sync(cls, db: Session, article_id: int) -> KnowledgeArticle | None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         return (
             db.query(KnowledgeArticle)
             .filter(KnowledgeArticle.article_id == article_id, KnowledgeArticle.del_flag == "0")
@@ -1418,7 +1847,7 @@ class TicketDao:
         )
 
     @classmethod
-    def update_knowledge(cls, db: Session, article_id: int, data: dict) -> None:
+    async def update_knowledge(cls, db: AsyncSession, article_id: int, data: dict) -> None:
         """
         更新知识库文章。
         :param db: 数据库会话
@@ -1426,24 +1855,29 @@ class TicketDao:
         :param data: 更新字段
         :return: 无
         """
+        await db.execute(update(KnowledgeArticle).where(KnowledgeArticle.article_id == article_id).values(**data))
+
+    @classmethod
+    def update_knowledge_sync(cls, db: Session, article_id: int, data: dict) -> None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         db.query(KnowledgeArticle).filter(KnowledgeArticle.article_id == article_id).update(data)
 
     @classmethod
-    def get_knowledge_list(cls, db: Session, query: KnowledgeArticleQueryModel):
+    async def get_knowledge_list(cls, db: AsyncSession, query: KnowledgeArticleQueryModel):
         """
         分页查询知识库文章。
         :param db: 数据库会话
         :param query: 查询参数
         :return: 分页结果或列表
         """
-        article_query = (
-            db.query(KnowledgeArticle)
-            .filter(
+        article_stmt = (
+            select(KnowledgeArticle)
+            .where(
                 KnowledgeArticle.del_flag == "0",
                 KnowledgeArticle.title.like(f"%{query.title}%") if query.title else True,
                 KnowledgeArticle.category == query.category if query.category else True,
             )
-            .filter(
+            .where(
                 or_(
                     KnowledgeArticle.title.like(f"%{query.keyword}%"),
                     KnowledgeArticle.content.like(f"%{query.keyword}%"),
@@ -1453,12 +1887,12 @@ class TicketDao:
             )
             .order_by(KnowledgeArticle.update_time.desc(), KnowledgeArticle.create_time.desc())
         )
-        return PageUtil.paginate(article_query, query.page_num, query.page_size, query.is_page)
+        return await AsyncPageUtil.paginate(db, article_stmt, query.page_num, query.page_size, query.is_page)
 
     @classmethod
-    def get_ticket_statistics(
+    async def get_ticket_statistics(
         cls,
-        db: Session,
+        db: AsyncSession,
         begin_time: datetime | None,
         end_time: datetime | None,
         project_ids: list[int] | None = None,
@@ -1481,6 +1915,168 @@ class TicketDao:
         :param issue_type_ids: 工单类型编码多选过滤
         :return: 统计结果
         """
+        filters = [Ticket.del_flag == "0"]
+        submit_time_expr = Ticket.submit_time
+        if begin_time:
+            filters.append(submit_time_expr >= begin_time)
+        if end_time:
+            filters.append(submit_time_expr <= end_time)
+        if project_ids:
+            filters.append(Ticket.project_id.in_(project_ids))
+        if module_ids:
+            filters.append(Ticket.module_id.in_(module_ids))
+        if module_codes:
+            filters.append(Ticket.module_code.in_(module_codes))
+        if automation_scope_module_ids is not None or automation_scope_module_name_includes is not None:
+            filters.append(
+                _build_automation_scope_filter(
+                    automation_scope_module_ids,
+                    automation_scope_module_name_includes,
+                )
+            )
+        if issue_type_ids:
+            filters.append(Ticket.issue_type_id.in_(issue_type_ids))
+
+        base_filter = and_(*filters)
+
+        async def _rows(*columns, group_by, join_ticket=None):
+            """执行一列或多列 + 计数的分组聚合查询。"""
+            stmt = select(*columns, func.count(Ticket.ticket_id))
+            if join_ticket:
+                stmt = stmt.join(Ticket, Ticket.ticket_id == join_ticket)
+            stmt = stmt.where(base_filter).group_by(*group_by)
+            return (await db.execute(stmt)).all()
+
+        total = (
+            (await db.execute(select(func.count(Ticket.ticket_id)).where(base_filter))).scalar() or 0
+        )
+        status_rows = await _rows(Ticket.status, group_by=(Ticket.status,))
+        category_rows = await _rows(Ticket.category_name, group_by=(Ticket.category_name,))
+        issue_type_rows = await _rows(
+            Ticket.issue_type_id, Ticket.issue_type_name, group_by=(Ticket.issue_type_id, Ticket.issue_type_name)
+        )
+        root_cause_type_rows = await _rows(Ticket.root_cause_type, group_by=(Ticket.root_cause_type,))
+        solution_type_rows = await _rows(Ticket.solution_type, group_by=(Ticket.solution_type,))
+        resolution_rows = await _rows(
+            Ticket.resolution_code, Ticket.resolution_name, group_by=(Ticket.resolution_code, Ticket.resolution_name)
+        )
+        problem_pattern_rows = await _rows(
+            Ticket.problem_pattern_code,
+            Ticket.problem_pattern_name,
+            group_by=(Ticket.problem_pattern_code, Ticket.problem_pattern_name),
+        )
+        module_rows = await _rows(Ticket.module_name, group_by=(Ticket.module_name,))
+        source_rows = await _rows(Ticket.source, group_by=(Ticket.source,))
+        priority_rows = await _rows(Ticket.internal_priority, group_by=(Ticket.internal_priority,))
+        assignee_rows = await _rows(
+            Ticket.current_assignee_id,
+            Ticket.current_assignee_name,
+            group_by=(Ticket.current_assignee_id, Ticket.current_assignee_name),
+        )
+        root_cause_rows = await _rows(
+            TicketRca.root_cause_category,
+            group_by=(TicketRca.root_cause_category,),
+            join_ticket=TicketRca.ticket_id,
+        )
+        transition_filters = []
+        if begin_time:
+            transition_filters.append(TicketStatusHistory.create_time >= begin_time)
+        if end_time:
+            transition_filters.append(TicketStatusHistory.create_time <= end_time)
+        if project_ids:
+            transition_filters.append(Ticket.project_id.in_(project_ids))
+        if module_ids:
+            transition_filters.append(Ticket.module_id.in_(module_ids))
+        if module_codes:
+            transition_filters.append(Ticket.module_code.in_(module_codes))
+        if issue_type_ids:
+            transition_filters.append(Ticket.issue_type_id.in_(issue_type_ids))
+        transition_rows = (
+            (
+                await db.execute(
+                    select(
+                        TicketStatusHistory.from_status,
+                        TicketStatusHistory.to_status,
+                        func.count(TicketStatusHistory.id),
+                    )
+                    .join(Ticket, Ticket.ticket_id == TicketStatusHistory.ticket_id)
+                    .where(Ticket.del_flag == "0", *transition_filters)
+                    .group_by(TicketStatusHistory.from_status, TicketStatusHistory.to_status)
+                )
+            ).all()
+        )
+        avg_process_seconds = (
+            (
+                await db.execute(
+                    select(func.avg(Ticket.total_process_seconds)).where(
+                        base_filter, Ticket.total_process_seconds > 0
+                    )
+                )
+            ).scalar()
+            or 0
+        )
+
+        return {
+            "total": total,
+            "avg_process_seconds": int(avg_process_seconds),
+            "status_counts": [{"status": row[0], "count": row[1]} for row in status_rows],
+            "category_counts": [{"category": row[0] or "未分类", "count": row[1]} for row in category_rows],
+            "issue_type_counts": [
+                {
+                    "issue_type_id": row[0] or "",
+                    "issue_type_name": row[1] or row[0] or "未填写",
+                    "count": row[2],
+                }
+                for row in issue_type_rows
+            ],
+            "module_counts": [{"module": row[0] or "未填写", "count": row[1]} for row in module_rows],
+            "source_counts": [{"source": row[0] or "未填写", "count": row[1]} for row in source_rows],
+            "priority_counts": [{"priority": row[0] or "未填写", "count": row[1]} for row in priority_rows],
+            "root_cause_counts": [{"root_cause": row[0] or "未填写", "count": row[1]} for row in root_cause_rows],
+            "root_cause_type_counts": [
+                {"root_cause_type": row[0] or "未填写", "count": row[1]} for row in root_cause_type_rows
+            ],
+            "solution_type_counts": [
+                {"solution_type": row[0] or "未填写", "count": row[1]} for row in solution_type_rows
+            ],
+            "resolution_counts": [
+                {
+                    "resolution_code": row[0] or "",
+                    "resolution_name": row[1] or row[0] or "未填写",
+                    "count": row[2],
+                }
+                for row in resolution_rows
+            ],
+            "problem_pattern_counts": [
+                {
+                    "problem_pattern_code": row[0] or "",
+                    "problem_pattern_name": row[1] or row[0] or "未填写",
+                    "count": row[2],
+                }
+                for row in problem_pattern_rows
+            ],
+            "transition_counts": [
+                {"from_status": row[0] or "创建", "to_status": row[1], "count": row[2]} for row in transition_rows
+            ],
+            "assignee_counts": [
+                {"user_id": row[0], "user_name": row[1] or "未指派", "count": row[2]} for row in assignee_rows
+            ],
+        }
+
+    @classmethod
+    def get_ticket_statistics_sync(
+        cls,
+        db: Session,
+        begin_time: datetime | None,
+        end_time: datetime | None,
+        project_ids: list[int] | None = None,
+        module_ids: list[int] | None = None,
+        module_codes: list[str] | None = None,
+        automation_scope_module_ids: list[int] | None = None,
+        automation_scope_module_name_includes: list[str] | None = None,
+        issue_type_ids: list[str] | None = None,
+    ) -> dict:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         filters = [Ticket.del_flag == "0"]
         submit_time_expr = Ticket.submit_time
         if begin_time:
@@ -1651,9 +2247,9 @@ class TicketDao:
         }
 
     @classmethod
-    def get_statistics_trend(
+    async def get_statistics_trend(
         cls,
-        db: Session,
+        db: AsyncSession,
         begin_time: datetime | None,
         end_time: datetime | None,
         project_ids: list[int] | None = None,
@@ -1714,7 +2310,15 @@ class TicketDao:
         if end_time:
             filters.append(submit_time_expr <= end_time)
 
-        rows = db.query(Ticket).filter(and_(*filters)).order_by(submit_time_expr.asc(), Ticket.ticket_id.asc()).all()
+        rows = list(
+            (
+                await db.execute(
+                    select(Ticket)
+                    .where(and_(*filters))
+                    .order_by(submit_time_expr.asc(), Ticket.ticket_id.asc())
+                )
+            ).scalars().all()
+        )
         submit_time_map = {ticket.ticket_id: ticket.submit_time for ticket in rows}
         bucket_map: dict[date, dict[str, Any]] = {}
         event_times = [
@@ -1755,6 +2359,162 @@ class TicketDao:
             :param value: 事件时间
             :return: 趋势桶
             """
+            if not isinstance(value, datetime):
+                return None
+            if begin_time and value < begin_time:
+                return None
+            if end_time and value > end_time:
+                return None
+            return bucket_map.get(
+                cls._trend_bucket_start(value, normalized_granularity, normalized_week_bucket_mode, week_bucket_config)
+            )
+
+        for ticket in rows:
+            create_bucket = get_bucket_for_time(submit_time_map.get(ticket.ticket_id))
+            if create_bucket:
+                create_bucket["new_count"] += 1
+                cls._increase_counter(
+                    create_bucket["module_counts"],
+                    str(ticket.module_name or "未填写").strip() or "未填写",
+                )
+                cls._increase_counter(
+                    create_bucket["issue_type_counts"],
+                    str(ticket.issue_type_name or ticket.issue_type_id or "未填写").strip() or "未填写",
+                )
+                cls._increase_counter(
+                    create_bucket["root_cause_type_counts"],
+                    str(ticket.root_cause_type or "未填写").strip() or "未填写",
+                )
+                cls._increase_counter(
+                    create_bucket["resolution_counts"],
+                    str(ticket.resolution_name or ticket.resolution_code or "未填写").strip() or "未填写",
+                )
+                cls._increase_counter(
+                    create_bucket["problem_pattern_counts"],
+                    str(ticket.problem_pattern_name or ticket.problem_pattern_code or "未填写").strip() or "未填写",
+                )
+            closed_bucket = get_bucket_for_time(getattr(ticket, "closed_at", None))
+            if closed_bucket:
+                closed_bucket["closed_count"] += 1
+            resolved_bucket = get_bucket_for_time(getattr(ticket, "resolved_at", None))
+            if resolved_bucket:
+                resolved_bucket["resolved_count"] += 1
+
+        series = []
+        for bucket_date in sorted(bucket_map):
+            bucket = bucket_map[bucket_date]
+            next_bucket = _next_bucket_start(bucket_date, normalized_granularity)
+            next_bucket_time = cls._trend_next_bucket_boundary(
+                next_bucket, normalized_granularity, normalized_week_bucket_mode, week_bucket_config
+            )
+            backlog_count = sum(
+                1
+                for ticket in rows
+                if isinstance(submit_time_map.get(ticket.ticket_id), datetime)
+                and submit_time_map[ticket.ticket_id] < next_bucket_time
+                and (not isinstance(ticket.closed_at, datetime) or ticket.closed_at >= next_bucket_time)
+            )
+            series.append(
+                {
+                    **bucket,
+                    "net_increase": bucket["new_count"] - bucket["closed_count"],
+                    "open_backlog": backlog_count,
+                    "module_counts": cls._counter_to_rows(bucket["module_counts"], "name"),
+                    "issue_type_counts": cls._counter_to_rows(bucket["issue_type_counts"], "name"),
+                    "root_cause_type_counts": cls._counter_to_rows(bucket["root_cause_type_counts"], "name"),
+                    "resolution_counts": cls._counter_to_rows(bucket["resolution_counts"], "name"),
+                    "problem_pattern_counts": cls._counter_to_rows(bucket["problem_pattern_counts"], "name"),
+                }
+            )
+        return {
+            "granularity": normalized_granularity,
+            "series": series,
+        }
+
+    @classmethod
+    def get_statistics_trend_sync(
+        cls,
+        db: Session,
+        begin_time: datetime | None,
+        end_time: datetime | None,
+        project_ids: list[int] | None = None,
+        module_ids: list[int] | None = None,
+        module_codes: list[str] | None = None,
+        automation_scope_module_ids: list[int] | None = None,
+        automation_scope_module_name_includes: list[str] | None = None,
+        granularity: str | None = "week",
+        problem_pattern_codes: list[str] | None = None,
+        issue_type_ids: list[str] | None = None,
+        week_bucket_mode: str | None = "calendar_week",
+        week_bucket_config: dict[str, Any] | None = None,
+    ) -> dict:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        normalized_granularity = _normalize_granularity(granularity)
+        normalized_week_bucket_mode = (
+            str(week_bucket_mode or "calendar_week").strip().lower()
+            if normalized_granularity == "week"
+            else "calendar_week"
+        )
+        if normalized_week_bucket_mode not in {"calendar_week", "business_week"}:
+            normalized_week_bucket_mode = "calendar_week"
+        filters = [Ticket.del_flag == "0"]
+        if project_ids:
+            filters.append(Ticket.project_id.in_(project_ids))
+        if module_ids:
+            filters.append(Ticket.module_id.in_(module_ids))
+        if module_codes:
+            filters.append(Ticket.module_code.in_(module_codes))
+        if automation_scope_module_ids is not None or automation_scope_module_name_includes is not None:
+            filters.append(
+                _build_automation_scope_filter(
+                    automation_scope_module_ids,
+                    automation_scope_module_name_includes,
+                )
+            )
+        if issue_type_ids:
+            filters.append(Ticket.issue_type_id.in_(issue_type_ids))
+        if problem_pattern_codes:
+            filters.append(Ticket.problem_pattern_code.in_(problem_pattern_codes))
+        submit_time_expr = Ticket.submit_time
+        if end_time:
+            filters.append(submit_time_expr <= end_time)
+
+        rows = db.query(Ticket).filter(and_(*filters)).order_by(submit_time_expr.asc(), Ticket.ticket_id.asc()).all()
+        submit_time_map = {ticket.ticket_id: ticket.submit_time for ticket in rows}
+        bucket_map = {}
+        event_times = [
+            item
+            for ticket in rows
+            for item in (submit_time_map.get(ticket.ticket_id), ticket.closed_at, ticket.resolved_at)
+            if isinstance(item, datetime)
+        ]
+        if not event_times:
+            return {"granularity": normalized_granularity, "series": []}
+        start_time = begin_time or min(event_times)
+        finish_time = end_time or max(event_times)
+        start_bucket = cls._trend_bucket_start(
+            start_time, normalized_granularity, normalized_week_bucket_mode, week_bucket_config
+        )
+        finish_bucket = cls._trend_bucket_start(
+            finish_time, normalized_granularity, normalized_week_bucket_mode, week_bucket_config
+        )
+        current_bucket = start_bucket
+        while current_bucket <= finish_bucket:
+            bucket_map[current_bucket] = {
+                "bucket": cls._trend_bucket_label(current_bucket, normalized_granularity, normalized_week_bucket_mode),
+                "bucket_start": current_bucket.isoformat(),
+                "new_count": 0,
+                "closed_count": 0,
+                "resolved_count": 0,
+                "module_counts": {},
+                "issue_type_counts": {},
+                "root_cause_type_counts": {},
+                "resolution_counts": {},
+                "problem_pattern_counts": {},
+            }
+            current_bucket = _next_bucket_start(current_bucket, normalized_granularity)
+
+        def get_bucket_for_time(value):
             if not isinstance(value, datetime):
                 return None
             if begin_time and value < begin_time:
@@ -2106,14 +2866,20 @@ class TicketDao:
         return result
 
     @classmethod
-    def get_ticket_similarity_case(cls, db: Session, ticket_id: int) -> TicketSimilarityCase | None:
+    async def get_ticket_similarity_case(cls, db: AsyncSession, ticket_id: int) -> TicketSimilarityCase | None:
         """按工单ID读取相似处理案例。"""
+        stmt = select(TicketSimilarityCase).where(TicketSimilarityCase.ticket_id == ticket_id)
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    def get_ticket_similarity_case_sync(cls, db: Session, ticket_id: int) -> TicketSimilarityCase | None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         return db.query(TicketSimilarityCase).filter(TicketSimilarityCase.ticket_id == ticket_id).first()
 
     @classmethod
     def upsert_ticket_similarity_case(cls, db: Session, case: TicketSimilarityCase) -> TicketSimilarityCase:
         """新增或更新相似处理案例，保留人工确认状态。"""
-        existing = cls.get_ticket_similarity_case(db, case.ticket_id)
+        existing = cls.get_ticket_similarity_case_sync(db, case.ticket_id)
         if not existing:
             db.add(case)
             db.flush()
@@ -2173,13 +2939,21 @@ class TicketDao:
         return int(query.scalar() or 0)
 
     @classmethod
-    def list_rca_by_ticket_ids(cls, db: Session, ticket_ids: list[int]) -> dict[int, TicketRca]:
+    async def list_rca_by_ticket_ids(cls, db: AsyncSession, ticket_ids: list[int]) -> dict[int, TicketRca]:
         """
         批量查询工单 RCA 并按工单ID映射。
         :param db: 数据库会话
         :param ticket_ids: 工单ID列表
         :return: 工单ID到 RCA 的映射
         """
+        if not ticket_ids:
+            return {}
+        rows = (await db.execute(select(TicketRca).where(TicketRca.ticket_id.in_(ticket_ids)))).scalars().all()
+        return {row.ticket_id: row for row in rows}
+
+    @classmethod
+    def list_rca_by_ticket_ids_sync(cls, db: Session, ticket_ids: list[int]) -> dict[int, TicketRca]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         if not ticket_ids:
             return {}
         rows = db.query(TicketRca).filter(TicketRca.ticket_id.in_(ticket_ids)).all()
@@ -2216,7 +2990,9 @@ class TicketDao:
         )
 
     @classmethod
-    def get_user_options(cls, db: Session, keyword: str | None = None, limit: int = 20) -> list[SysUser]:
+    async def get_user_options(
+        cls, db: AsyncSession, keyword: str | None = None, limit: int = 20
+    ) -> list[SysUser]:
         """
         查询可用于工单指派的用户选项。
         :param db: 数据库会话
@@ -2224,6 +3000,21 @@ class TicketDao:
         :param limit: 返回数量限制
         :return: 用户列表
         """
+        stmt = select(SysUser).where(SysUser.del_flag == "0", SysUser.status == "0")
+        if keyword:
+            stmt = stmt.where(
+                or_(
+                    SysUser.user_name.like(f"%{keyword}%"),
+                    SysUser.nick_name.like(f"%{keyword}%"),
+                    SysUser.phonenumber.like(f"%{keyword}%"),
+                )
+            )
+        stmt = stmt.order_by(SysUser.user_id.asc()).limit(limit)
+        return list((await db.execute(stmt)).scalars().all())
+
+    @classmethod
+    def get_user_options_sync(cls, db: Session, keyword: str | None = None, limit: int = 20) -> list[SysUser]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         query = db.query(SysUser).filter(SysUser.del_flag == "0", SysUser.status == "0")
         if keyword:
             query = query.filter(
@@ -2236,13 +3027,21 @@ class TicketDao:
         return query.order_by(SysUser.user_id.asc()).limit(limit).all()
 
     @classmethod
-    def get_user_by_id(cls, db: Session, user_id: int | None) -> SysUser | None:
+    async def get_user_by_id(cls, db: AsyncSession, user_id: int | None) -> SysUser | None:
         """
         根据用户ID查询有效用户。
         :param db: 数据库会话
         :param user_id: 用户ID
         :return: 用户对象
         """
+        if not user_id:
+            return None
+        stmt = select(SysUser).where(SysUser.user_id == user_id, SysUser.del_flag == "0", SysUser.status == "0")
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    def get_user_by_id_sync(cls, db: Session, user_id: int | None) -> SysUser | None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         if not user_id:
             return None
         return (

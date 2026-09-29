@@ -574,7 +574,7 @@ class TicketLightAiTestService:
         content = str(ticket.description or "").strip()
         comments = TicketAutoClassificationService.build_ticket_comment_context(db, ticket_id=ticket.ticket_id)
         current_fields = TicketAutoClassificationService.build_ticket_stat_current_fields(ticket)
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         stat_options = config.get("statClassification") if isinstance(config.get("statClassification"), dict) else {}
         if isinstance(stat_options.get("problemPatterns"), list):
             stat_options = dict(stat_options)

@@ -400,7 +400,7 @@ class TicketSyncGroupPushService:
                     )
             if acquire_lock or clear_lock or mark_sent_once or message_refs:
                 refreshed_extra_data = cls.attach_meta(extra_data, meta)
-                TicketDao.update_ticket(
+                TicketDao.update_ticket_sync(
                     db,
                     ticket.ticket_id,
                     {
@@ -410,7 +410,7 @@ class TicketSyncGroupPushService:
                     },
                 )
                 db.commit()
-                ticket = TicketDao.get_ticket_by_id(db, ticket.ticket_id) or ticket
+                ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
             else:
                 db.rollback()
             return True, ticket, meta, "updated"
@@ -445,7 +445,7 @@ class TicketSyncGroupPushService:
             TicketAiAnalysisStatus.CANCELED.value,
         }
 
-        latest_task = TicketAiDao.get_latest_task_by_ticket_id(db, ticket_id)
+        latest_task = TicketAiDao.get_latest_task_by_ticket_id_sync(db, ticket_id)
         latest_status = str(getattr(latest_task, "status", "") or "").strip().lower()
         if latest_status in cls.AI_PENDING_TASK_STATUSES:
             return True, latest_status
@@ -482,7 +482,7 @@ class TicketSyncGroupPushService:
         """
         extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
         extra_data = cls.attach_meta(extra_data, meta)
-        TicketDao.update_ticket(
+        TicketDao.update_ticket_sync(
             db,
             ticket.ticket_id,
             {
@@ -492,7 +492,7 @@ class TicketSyncGroupPushService:
             },
         )
         db.commit()
-        return TicketDao.get_ticket_by_id(db, ticket.ticket_id) or ticket
+        return TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
 
     @classmethod
     def send_auto_group_message_once(
@@ -689,7 +689,7 @@ class TicketSyncGroupPushService:
             meta=meta,
             update_by=update_by,
         )
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         scope_decision = TicketAutomationScopeService.evaluate_ticket(db, config, ticket)
         if not scope_decision.eligible:
             logger.info(
@@ -750,7 +750,7 @@ class TicketSyncGroupPushService:
         :return: 无
         """
         try:
-            ticket = TicketDao.get_ticket_by_id(db, ticket_id)
+            ticket = TicketDao.get_ticket_by_id_sync(db, ticket_id)
             if not ticket:
                 return
             extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
@@ -787,7 +787,7 @@ class TicketSyncGroupPushService:
             )
             meta = cls._apply_ai_terminal_status_to_automation_step(meta, normalized_status)
             ticket = cls.persist_sync_meta(db, ticket=ticket, meta=meta, update_by="system")
-            config = TicketSyncConfigService.load_sync_config(db)
+            config = TicketSyncConfigService.load_sync_config_sync(db)
             scope_decision = TicketAutomationScopeService.evaluate_ticket(db, config, ticket)
             group_config = config.get("groupPush") if isinstance(config.get("groupPush"), dict) else {}
             follow_up_config = (
@@ -983,7 +983,7 @@ class TicketSyncGroupPushService:
         """
         if not str(sync_scene or "").strip():
             sync_scene = cls.resolve_sync_scene_from_meta(meta)
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         scope_decision = TicketAutomationScopeService.evaluate_ticket(db, config, ticket)
         if not scope_decision.eligible:
             reason = f"自动化范围不匹配: {scope_decision.reason}"
@@ -1158,7 +1158,7 @@ class TicketSyncGroupPushService:
             )
 
         # 回帖凭证与工单信息推送一致：从群推送配置解析应用凭证。
-        full_config = TicketSyncConfigService.load_sync_config(db)
+        full_config = TicketSyncConfigService.load_sync_config_sync(db)
         push_config = full_config.get("groupPush") if isinstance(full_config.get("groupPush"), dict) else {}
         app_id, app_secret = TicketSyncNotifyService.resolve_feishu_auth(push_config)
         if not app_id or not app_secret:
@@ -1305,7 +1305,7 @@ class TicketSyncGroupPushService:
         if not auto_push_condition:
             return False, None
 
-        workflow_status = TicketDao.get_workflow_status_by_code(db, str(ticket.status or "").strip())
+        workflow_status = TicketDao.get_workflow_status_by_code_sync(db, str(ticket.status or "").strip())
         status_name = str(getattr(workflow_status, "name", "") or "").strip()
         ticket_fields = _ticket_to_condition_fields(ticket, status_name=status_name)
         try:
@@ -1353,7 +1353,7 @@ class TicketSyncGroupPushService:
         ticket = TicketDao.get_ticket_by_no_sync(db, ticket_no)
         if not ticket:
             raise ValueError(f"工单不存在: {ticket_no}")
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         group_config = config.get("groupPush") if isinstance(config.get("groupPush"), dict) else {}
         extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
         meta = cls.build_meta(extra_data)

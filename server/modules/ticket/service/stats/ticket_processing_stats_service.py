@@ -90,7 +90,7 @@ class TicketProcessingStatsService:
         """读取统计默认关注范围；关闭开关时不访问配置。"""
         if not automation_scope_only:
             return None
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         return TicketAutomationScopeService.resolve_statistics_scope(db, config)
 
     @classmethod
@@ -110,7 +110,7 @@ class TicketProcessingStatsService:
         """
         if not automation_scope_only:
             return requested_module_ids
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         scope_module_ids = TicketAutomationScopeService.resolve_statistics_scope_module_ids(db, config)
         if scope_module_ids is None:
             return requested_module_ids
@@ -185,7 +185,7 @@ class TicketProcessingStatsService:
             )
             return _camelize(snapshot)
         base_statistics = _camelize(
-            TicketDao.get_ticket_statistics(
+            TicketDao.get_ticket_statistics_sync(
                 db=query_db,
                 begin_time=start,
                 end_time=finish,
@@ -197,7 +197,7 @@ class TicketProcessingStatsService:
                 issue_type_ids=issue_type_id_values,
             )
         )
-        stat_options = TicketSyncConfigService.get_ticket_stat_classification_options(query_db)
+        stat_options = TicketSyncConfigService.get_ticket_stat_classification_options_sync(query_db)
         base_statistics = cls.normalize_overview_count_rows(base_statistics, stat_options)
         rows = TicketProcessingStatsDao.list_metric_tickets(
             query_db,
@@ -500,7 +500,7 @@ class TicketProcessingStatsService:
             )
             return _camelize(snapshot_trend)
         base_trend = _camelize(
-            TicketDao.get_statistics_trend(
+            TicketDao.get_statistics_trend_sync(
                 db=query_db,
                 begin_time=start,
                 end_time=finish,

@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import case, func, or_
+from sqlalchemy import case, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, defer
 
 from modules.ticket.entity.do.ticket_do import TicketAiAnalysisTask, TicketAiRepoMapping
@@ -165,13 +166,44 @@ class TicketAiDao:
         return PageUtil.paginate(task_query, query.page_num, query.page_size, query.is_page)
 
     @classmethod
-    def list_latest_tasks_by_ticket_ids(cls, db: Session, ticket_ids: list[int]) -> dict[int, TicketAiAnalysisTask]:
+    async def list_latest_tasks_by_ticket_ids(
+        cls, db: AsyncSession, ticket_ids: list[int]
+    ) -> dict[int, TicketAiAnalysisTask]:
         """
-        查询多个工单最新一条 AI 分析任务。
+        查询多个工单最新一条 AI 分析任务（异步主方法）。
         :param db: 数据库会话
         :param ticket_ids: 工单ID列表
         :return: 以工单ID为键的最新任务映射
         """
+        ticket_id_list = [ticket_id for ticket_id in ticket_ids if ticket_id]
+        if not ticket_id_list:
+            return {}
+        rows = list(
+            (
+                await db.execute(
+                    select(TicketAiAnalysisTask)
+                    .options(
+                        defer(TicketAiAnalysisTask.prompt_text),
+                        defer(TicketAiAnalysisTask.raw_output),
+                        defer(TicketAiAnalysisTask.analysis_context),
+                    )
+                    .where(TicketAiAnalysisTask.ticket_id.in_(ticket_id_list))
+                    .order_by(TicketAiAnalysisTask.create_time.desc(), TicketAiAnalysisTask.task_id.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        task_map: dict[int, TicketAiAnalysisTask] = {}
+        for row in rows:
+            task_map.setdefault(row.ticket_id, row)
+        return task_map
+
+    @classmethod
+    def list_latest_tasks_by_ticket_ids_sync(
+        cls, db: Session, ticket_ids: list[int]
+    ) -> dict[int, TicketAiAnalysisTask]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         ticket_id_list = [ticket_id for ticket_id in ticket_ids if ticket_id]
         if not ticket_id_list:
             return {}
@@ -192,13 +224,23 @@ class TicketAiDao:
         return task_map
 
     @classmethod
-    def get_latest_task_by_ticket_id(cls, db: Session, ticket_id: int) -> TicketAiAnalysisTask | None:
+    async def get_latest_task_by_ticket_id(cls, db: AsyncSession, ticket_id: int) -> TicketAiAnalysisTask | None:
         """
-        查询单个工单最新 AI 分析任务。
+        查询单个工单最新 AI 分析任务（异步主方法）。
         :param db: 数据库会话
         :param ticket_id: 工单ID
         :return: 最新任务
         """
+        stmt = (
+            select(TicketAiAnalysisTask)
+            .where(TicketAiAnalysisTask.ticket_id == ticket_id)
+            .order_by(TicketAiAnalysisTask.create_time.desc(), TicketAiAnalysisTask.task_id.desc())
+        )
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    def get_latest_task_by_ticket_id_sync(cls, db: Session, ticket_id: int) -> TicketAiAnalysisTask | None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         return (
             db.query(TicketAiAnalysisTask)
             .filter(TicketAiAnalysisTask.ticket_id == ticket_id)

@@ -4,7 +4,8 @@ from collections.abc import Iterable
 from datetime import date, datetime
 
 from loguru import logger
-from sqlalchemy import Date, cast, func, or_
+from sqlalchemy import Date, cast, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, defer
 
 from module_admin.entity.do.config_do import SysConfig
@@ -334,15 +335,43 @@ class TicketLogPullDao:
         return PageUtil.paginate(record_query, query.page_num, query.page_size, query.is_page)
 
     @classmethod
-    def list_latest_records_by_ticket_ids(
-        cls, db: Session, ticket_ids: Iterable[int]
+    async def list_latest_records_by_ticket_ids(
+        cls, db: AsyncSession, ticket_ids: Iterable[int]
     ) -> dict[int, TicketLogPullRecord]:
         """
-        查询工单最新一条日志拉取记录。
+        查询工单最新一条日志拉取记录（异步主方法）。
         :param db: 数据库会话
         :param ticket_ids: 工单ID集合
         :return: 以工单ID为键的最新记录映射
         """
+        ticket_id_list = [ticket_id for ticket_id in ticket_ids if ticket_id]
+        if not ticket_id_list:
+            return {}
+        rows = list(
+            (
+                await db.execute(
+                    select(TicketLogPullRecord)
+                    .options(
+                        defer(TicketLogPullRecord.compressed_content),
+                        defer(TicketLogPullRecord.exception_detail),
+                    )
+                    .where(TicketLogPullRecord.ticket_id.in_(ticket_id_list))
+                    .order_by(TicketLogPullRecord.create_time.desc(), TicketLogPullRecord.id.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        record_map: dict[int, TicketLogPullRecord] = {}
+        for row in rows:
+            record_map.setdefault(row.ticket_id, row)
+        return record_map
+
+    @classmethod
+    def list_latest_records_by_ticket_ids_sync(
+        cls, db: Session, ticket_ids: Iterable[int]
+    ) -> dict[int, TicketLogPullRecord]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         ticket_id_list = [ticket_id for ticket_id in ticket_ids if ticket_id]
         if not ticket_id_list:
             return {}

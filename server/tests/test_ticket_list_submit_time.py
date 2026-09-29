@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime
 
 from sqlalchemy.dialects import mysql
@@ -8,7 +9,7 @@ from modules.ticket.entity.do.ticket_do import Ticket, TicketAiAnalysisTask
 from modules.ticket.entity.do.ticket_log_pull_do import TicketLogPullRecord
 from modules.ticket.entity.vo.ticket_vo import TicketQueryModel
 from modules.ticket.service.core.ticket_service import TicketService
-from utils.page_util import PageUtil
+from utils.page_util import AsyncPageUtil
 
 
 def _index_columns(model) -> dict[str, list[str]]:
@@ -20,27 +21,29 @@ def test_ticket_list_query_uses_submit_time_without_json_fallback(monkeypatch):
     """工单列表提交时间筛选和排序只能使用主表 submit_time。"""
     captured_query = None
 
-    def capture_paginate(query, page_num, page_size, is_page):
+    async def capture_paginate(db, query, page_num, page_size, is_page):
         nonlocal captured_query
         captured_query = query
         return query
 
-    monkeypatch.setattr(PageUtil, "paginate", staticmethod(capture_paginate))
+    monkeypatch.setattr(AsyncPageUtil, "paginate", staticmethod(capture_paginate))
     session = Session()
     try:
-        TicketDao.get_ticket_list(
-            session,
-            TicketQueryModel(
-                submit_begin_time=datetime(2026, 8, 1),
-                submit_end_time=datetime(2026, 8, 31, 23, 59, 59),
-                sort_field="submitTime",
-                sort_order="desc",
-            ),
+        asyncio.run(
+            TicketDao.get_ticket_list(
+                session,
+                TicketQueryModel(
+                    submit_begin_time=datetime(2026, 8, 1),
+                    submit_end_time=datetime(2026, 8, 31, 23, 59, 59),
+                    sort_field="submitTime",
+                    sort_order="desc",
+                ),
+            )
         )
     finally:
         session.close()
 
-    sql = str(captured_query.statement.compile(dialect=mysql.dialect(), compile_kwargs={"literal_binds": True}))
+    sql = str(captured_query.compile(dialect=mysql.dialect(), compile_kwargs={"literal_binds": True}))
 
     assert "ticket.submit_time" in sql
     assert "JSON_EXTRACT" not in sql

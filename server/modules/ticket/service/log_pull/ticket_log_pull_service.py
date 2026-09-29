@@ -25,6 +25,7 @@ from urllib.parse import urlparse
 
 import httpx
 from openpyxl import Workbook, load_workbook
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from config.database import SessionLocal
@@ -1368,7 +1369,7 @@ class TicketLogPullService:
         :param version_key: 版本号。
         :return: 版本中心ID，失败返回空。
         """
-        ticket = TicketDao.get_ticket_by_id(query_db, ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
         if not ticket:
             return None
         normalized_version_key = normalize_ticket_version_key(version_key)
@@ -1397,7 +1398,7 @@ class TicketLogPullService:
         :param record_id: 日志拉取记录ID
         :return: 可用版本中心ID，未命中返回空。
         """
-        ticket = TicketDao.get_ticket_by_id(query_db, ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
         if not ticket:
             return None
         if ticket.affected_version_id:
@@ -1468,7 +1469,7 @@ class TicketLogPullService:
         """
         if not ticket_id:
             return
-        ticket = TicketDao.get_ticket_by_id(query_db, ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
         if not ticket:
             return
         TicketNotifyService.send_ticket_notification(
@@ -1526,7 +1527,7 @@ class TicketLogPullService:
         notify_config = cls._extract_record_notify_config(record)
         if not notify_config:
             return
-        ticket = TicketDao.get_ticket_by_id(query_db, record.ticket_id) if record.ticket_id else None
+        ticket = TicketDao.get_ticket_by_id_sync(query_db, record.ticket_id) if record.ticket_id else None
         TicketNotifyService.send_ticket_notification(
             query_db,
             ticket,
@@ -2004,7 +2005,7 @@ class TicketLogPullService:
         :return: 创建结果
         """
         resolved_ticket_id = ticket_id if ticket_id is not None else payload.ticket_id
-        ticket = TicketDao.get_ticket_by_id(query_db, resolved_ticket_id) if resolved_ticket_id else None
+        ticket = TicketDao.get_ticket_by_id_sync(query_db, resolved_ticket_id) if resolved_ticket_id else None
         if resolved_ticket_id and not ticket:
             cls._log_chain_step(
                 query_db,
@@ -2388,14 +2389,14 @@ class TicketLogPullService:
             gc.collect()
 
     @classmethod
-    def get_latest_summary_map(cls, query_db: Session, ticket_ids: list[int]) -> dict[int, dict[str, Any]]:
+    async def get_latest_summary_map(cls, query_db: AsyncSession, ticket_ids: list[int]) -> dict[int, dict[str, Any]]:
         """
-        查询多个工单的最新日志拉取摘要。
+        查询多个工单的最新日志拉取摘要（异步主方法）。
         :param query_db: 数据库会话
         :param ticket_ids: 工单ID列表
         :return: 以工单ID为键的摘要映射
         """
-        latest_map = TicketLogPullDao.list_latest_records_by_ticket_ids(query_db, ticket_ids)
+        latest_map = await TicketLogPullDao.list_latest_records_by_ticket_ids(query_db, ticket_ids)
         return {
             ticket_id: TicketLogPullSummaryModel.model_validate(cls._to_record_summary(record)).model_dump(
                 by_alias=True
@@ -2404,14 +2405,31 @@ class TicketLogPullService:
         }
 
     @classmethod
-    def get_latest_summary(cls, query_db: Session, ticket_id: int) -> dict[str, Any] | None:
+    def get_latest_summary_map_sync(cls, query_db: Session, ticket_ids: list[int]) -> dict[int, dict[str, Any]]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        latest_map = TicketLogPullDao.list_latest_records_by_ticket_ids_sync(query_db, ticket_ids)
+        return {
+            ticket_id: TicketLogPullSummaryModel.model_validate(cls._to_record_summary(record)).model_dump(
+                by_alias=True
+            )
+            for ticket_id, record in latest_map.items()
+        }
+
+    @classmethod
+    async def get_latest_summary(cls, query_db: AsyncSession, ticket_id: int) -> dict[str, Any] | None:
         """
-        查询单个工单的最新日志拉取摘要。
+        查询单个工单的最新日志拉取摘要（异步主方法）。
         :param query_db: 数据库会话
         :param ticket_id: 工单ID
         :return: 最新摘要
         """
-        summary_map = cls.get_latest_summary_map(query_db, [ticket_id])
+        summary_map = await cls.get_latest_summary_map(query_db, [ticket_id])
+        return summary_map.get(ticket_id)
+
+    @classmethod
+    def get_latest_summary_sync(cls, query_db: Session, ticket_id: int) -> dict[str, Any] | None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        summary_map = cls.get_latest_summary_map_sync(query_db, [ticket_id])
         return summary_map.get(ticket_id)
 
     @classmethod
@@ -2710,7 +2728,7 @@ class TicketLogPullService:
         """
         if not record.ticket_id or record.status not in cls.ACTIVE_STATUSES or not cls.is_auto_created_record(record):
             return False
-        ticket = TicketDao.get_ticket_by_id(db, record.ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(db, record.ticket_id)
         if not ticket:
             return False
         stop_context = TicketSyncConfigService.match_auto_log_pull_stop_condition(ticket.status, config)
@@ -2749,7 +2767,7 @@ class TicketLogPullService:
         }
         try:
             now = datetime.now()
-            sync_config = TicketSyncConfigService.load_sync_config(db)
+            sync_config = TicketSyncConfigService.load_sync_config_sync(db)
             created_records = TicketLogPullDao.list_created_records(db, 100)
             for record in created_records:
                 if cls.cancel_record_if_stop_condition_hit(db, record, config=sync_config):
@@ -3321,7 +3339,7 @@ class TicketLogPullService:
                 reason=reason,
             )
             return {"status": "skipped", "reason": reason, "recordId": str(record.id)}
-        ticket = TicketDao.get_ticket_by_id(db, record.ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(db, record.ticket_id)
         if not ticket:
             reason = "工单不存在"
             logger.warning(f"日志拉取记录[{record_id}] 自动AI触发失败，工单不存在")
@@ -3429,7 +3447,7 @@ class TicketLogPullService:
         if not version_id:
             version_id = cls.ensure_ticket_version_id_from_log(db, record.ticket_id, record.id)
             if version_id:
-                ticket = TicketDao.get_ticket_by_id(db, record.ticket_id) or ticket
+                ticket = TicketDao.get_ticket_by_id_sync(db, record.ticket_id) or ticket
                 logger.info(
                     f"日志拉取记录[{record_id}] 自动AI触发前已从日志回填发生版本 | "
                     f"ticket_id={record.ticket_id}, version_id={version_id}"
@@ -3881,7 +3899,7 @@ class TicketLogPullService:
         """
         config = cls._get_storage_config_dict(db)
         storage_mode = str(record.storage_mode or config.get("mode") or "local").strip().lower()
-        ticket = TicketDao.get_ticket_by_id(db, record.ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(db, record.ticket_id)
         ticket_no = getattr(ticket, "ticket_no", None) or str(record.ticket_id)
         relative_path = PurePosixPath(
             "ticket-log-pulls",

@@ -3,6 +3,7 @@ from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_hrm.entity.do.project_do import HrmProject
@@ -329,6 +330,94 @@ class TicketVersionService:
                 raise ValueError(f"版本[{version.version_key}]不属于当前项目")
 
     @classmethod
+    def resolve_project_name_sync(cls, db: Session, project_id: int, fallback: str = "") -> str:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        fallback_name = str(fallback or "").strip()
+        if fallback_name:
+            return fallback_name
+        stmt = select(HrmProject).where(HrmProject.project_id == project_id, HrmProject.del_flag == "0")
+        project = db.execute(stmt).scalars().first()
+        return str(project.project_name if project else "").strip()
+
+    @classmethod
+    def resolve_or_create_candidate_sync(
+        cls,
+        db: Session,
+        *,
+        project_id: int | None,
+        project_name: str = "",
+        version_key: str | None,
+        source: str,
+        ticket_id: int | None = None,
+    ) -> TicketVersion | None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        normalized_key = normalize_ticket_version_key(version_key)
+        if not project_id or not normalized_key:
+            return None
+        existing = TicketVersionDao.get_version_by_project_and_key_sync(db, project_id, normalized_key)
+        if existing:
+            return existing
+        now = datetime.now()
+        return TicketVersionDao.add_version_sync(
+            db,
+            TicketVersion(
+                project_id=project_id,
+                project_name=cls.resolve_project_name_sync(db, project_id, project_name),
+                version_key=normalized_key,
+                version_name=normalized_key,
+                lifecycle_status="discovered",
+                source=source,
+                raw_version=str(version_key or "").strip(),
+                first_ticket_id=ticket_id,
+                first_detected_at=now,
+                enabled=True,
+                create_by="system",
+                update_by="system",
+                create_time=now,
+                update_time=now,
+            ),
+        )
+
+    @classmethod
+    def assign_detected_ticket_version_sync(
+        cls,
+        db: Session,
+        ticket: Ticket,
+        *,
+        version_type: str,
+        version_key: str | None,
+        source: str,
+    ) -> TicketVersion | None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        version_id_field = cls.VERSION_ID_FIELDS.get(version_type)
+        if not version_id_field:
+            raise ValueError(f"不支持的工单版本类型：{version_type}")
+        version = cls.resolve_or_create_candidate_sync(
+            db,
+            project_id=ticket.project_id,
+            project_name=ticket.merchant_name,
+            version_key=version_key,
+            source=source,
+            ticket_id=ticket.ticket_id,
+        )
+        if version:
+            setattr(ticket, version_id_field, version.version_id)
+        return version
+
+    @classmethod
+    def validate_ticket_version_ids_sync(cls, db: Session, ticket: Ticket) -> None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        if not ticket.project_id:
+            return
+        for version_id_field in cls.VERSION_ID_FIELDS.values():
+            existing_id = getattr(ticket, version_id_field, None)
+            version = TicketVersionDao.get_version_by_id_sync(db, existing_id) if existing_id else None
+            if not version:
+                setattr(ticket, version_id_field, None)
+            elif version.project_id != ticket.project_id:
+                raise ValueError(f"版本[{version.version_key}]不属于当前项目")
+
+    @classmethod
     async def attach_ticket_version_labels(cls, db: AsyncSession, items: list[dict[str, Any]]) -> None:
         """为接口返回补充版本展示名称，展示值不落库也不参与关联。"""
         version_ids: set[int] = set()
@@ -345,6 +434,43 @@ class TicketVersionService:
             return
         stmt = select(TicketVersion).where(TicketVersion.version_id.in_(version_ids))
         versions = (await db.execute(stmt)).scalars().all()
+        version_map = {version.version_id: version for version in versions}
+        response_fields = {
+            "affected_version_id": ("affectedVersionId", "affectedVersion"),
+            "planned_fix_version_id": ("plannedFixVersionId", "plannedFixVersion"),
+            "fixed_version_id": ("fixedVersionId", "fixedVersion"),
+            "released_version_id": ("releasedVersionId", "releasedVersion"),
+        }
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            for id_field, (camel_id_field, response_field) in response_fields.items():
+                raw_version_id = item.get(id_field) or item.get(camel_id_field)
+                version_id = int(raw_version_id) if raw_version_id else None
+                version = version_map.get(version_id)
+                if version_id:
+                    item[camel_id_field] = str(version_id)
+                item[response_field] = version.version_name if version else ""
+            affected_raw_id = item.get("affected_version_id") or item.get("affectedVersionId")
+            affected_version = version_map.get(int(affected_raw_id)) if affected_raw_id else None
+            item["versionKey"] = affected_version.version_key if affected_version else ""
+
+    @classmethod
+    def attach_ticket_version_labels_sync(cls, db: Session, items: list[dict[str, Any]]) -> None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        version_ids: set[int] = set()
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            for field in cls.VERSION_ID_FIELDS.values():
+                parts = field.split("_")
+                camel_field = parts[0] + "".join(part.title() for part in parts[1:])
+                version_id = item.get(field) or item.get(camel_field)
+                if version_id:
+                    version_ids.add(int(version_id))
+        if not version_ids:
+            return
+        versions = db.query(TicketVersion).filter(TicketVersion.version_id.in_(version_ids)).all()
         version_map = {version.version_id: version for version in versions}
         response_fields = {
             "affected_version_id": ("affectedVersionId", "affectedVersion"),

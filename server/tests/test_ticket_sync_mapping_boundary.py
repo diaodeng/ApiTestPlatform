@@ -400,7 +400,7 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             ),
             patch.object(
                 TicketDao,
-                "get_ticket_by_id",
+                "get_ticket_by_id_sync",
                 return_value=SimpleNamespace(affected_version_id=202),
             ),
         ):
@@ -1064,7 +1064,7 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
         )
         with patch.object(
             TicketDao,
-            "get_workflow_status_by_code",
+            "get_workflow_status_by_code_sync",
             return_value=SimpleNamespace(name="2. 1.5线处理"),
         ):
             skipped, reason = TicketSyncGroupPushService.should_skip_auto_group_push_by_condition(
@@ -1513,7 +1513,7 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             return [{"field_name": "工单号"}, {"field_name": "描述"}]
 
         with (
-            patch.object(TicketSyncConfigService, "load_sync_config", return_value=config),
+            patch.object(TicketSyncConfigService, "load_sync_config_sync", return_value=config),
             patch.object(TicketSyncNotifyService, "query_bitable_fields", side_effect=fake_query_fields),
             patch.object(TicketSyncNotifyService, "query_bitable_records") as query_records,
         ):
@@ -1549,7 +1549,7 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             return [{"record_id": "rec_001", "fields": {"工单号": "T-001", "描述": "支付失败"}}]
 
         with (
-            patch.object(TicketSyncConfigService, "load_sync_config", return_value=config),
+            patch.object(TicketSyncConfigService, "load_sync_config_sync", return_value=config),
             patch.object(TicketSyncNotifyService, "query_bitable_fields", side_effect=RuntimeError("no scope")),
             patch.object(TicketSyncNotifyService, "query_bitable_records", side_effect=fake_query_records),
         ):
@@ -1716,7 +1716,7 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
         )
 
         with (
-            patch.object(TicketSyncConfigService, "load_sync_config", return_value=config),
+            patch.object(TicketSyncConfigService, "load_sync_config_sync", return_value=config),
             patch.object(TicketSyncConfigService, "iter_bitable_pull_records", return_value=[]),
         ):
             result = TicketBitablePullService.run_bitable_pull_services(
@@ -1747,7 +1747,7 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
         )
 
         with (
-            patch.object(TicketSyncConfigService, "load_sync_config", return_value=config),
+            patch.object(TicketSyncConfigService, "load_sync_config_sync", return_value=config),
             patch.object(TicketSyncConfigService, "iter_bitable_pull_records", return_value=[]),
         ):
             result = TicketBitablePullService.run_bitable_pull_services(
@@ -1801,7 +1801,7 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
         )
 
         with (
-            patch.object(TicketSyncConfigService, "load_sync_config", return_value=config),
+            patch.object(TicketSyncConfigService, "load_sync_config_sync", return_value=config),
             patch.object(TicketSyncConfigService, "iter_bitable_pull_records", return_value=[record]),
             patch.object(
                 TicketBitablePullService,
@@ -1883,7 +1883,7 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
         with (
             patch.object(
                 TicketSyncConfigService,
-                "load_sync_config",
+                "load_sync_config_sync",
                 return_value=TicketSyncConfigService.normalize_sync_config(config),
             ),
             patch.object(TicketSyncConfigService, "iter_bitable_pull_records", return_value=[record]),
@@ -1946,7 +1946,7 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
         with (
             patch.object(
                 TicketSyncConfigService,
-                "load_sync_config",
+                "load_sync_config_sync",
                 return_value={
                     **TicketSyncConfigService.default_sync_config(),
                     "autoTranslateOnSync": False,
@@ -1988,7 +1988,9 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.add_status_history"),
             patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.add_message"),
             patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.add_event_sync"),
-            patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.get_ticket_by_id") as get_ticket_by_id,
+            patch(
+                "modules.ticket.service.sync.ticket_sync_service.TicketDao.get_ticket_by_id_sync"
+            ) as get_ticket_by_id,
             patch(
                 "modules.ticket.service.sync.ticket_sync_service.TicketService.get_ticket_detail_services",
                 return_value={"ticketId": 1, "extraData": {}},
@@ -2388,7 +2390,7 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
         }
 
         with (
-            patch.object(TicketSyncConfigService, "load_sync_config", return_value=config),
+            patch.object(TicketSyncConfigService, "load_sync_config_sync", return_value=config),
             patch.object(TicketMessageSyncService, "_match_ticket_by_message_context", return_value=ticket),
             patch.object(
                 TicketSyncNotifyService,

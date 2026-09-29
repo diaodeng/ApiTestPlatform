@@ -32,7 +32,7 @@ class TicketCustomMetricService:
     @classmethod
     def get_definitions(cls, db: Session) -> dict[str, Any]:
         """返回前端配置和展示所需的字段白名单及启用指标。"""
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         configured_fields = config.get("statisticFieldKeys") or list(cls.FIELD_REGISTRY)
         return {
             "availableFields": [{"key": key, **value} for key, value in cls.FIELD_REGISTRY.items() if key in configured_fields],

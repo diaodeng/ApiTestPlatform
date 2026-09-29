@@ -111,7 +111,7 @@ class TicketBatchReclassificationService:
                     "categoryName": existing_category,
                     "meta": category_meta,
                 }
-            config = TicketSyncConfigService.load_sync_config(db)
+            config = TicketSyncConfigService.load_sync_config_sync(db)
             ai_config = config.get("aiClassification") if isinstance(config.get("aiClassification"), dict) else {}
             stat_options = (
                 config.get("statClassification") if isinstance(config.get("statClassification"), dict) else {}
@@ -167,7 +167,7 @@ class TicketBatchReclassificationService:
 
         update_by = str(current_user_name or "").strip() or "system"
         try:
-            TicketDao.update_ticket(
+            TicketDao.update_ticket_sync(
                 db,
                 ticket.ticket_id,
                 {
@@ -178,7 +178,7 @@ class TicketBatchReclassificationService:
                 },
             )
             db.commit()
-            ticket = TicketDao.get_ticket_by_id(db, ticket.ticket_id) or ticket
+            ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
             logger.info(
                 f"工单自动分类完成: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
                 f"category={normalized_category}, strategy={category_meta.get('strategy') or normalized_strategy}, "
@@ -251,7 +251,7 @@ class TicketBatchReclassificationService:
         strategy = str(getattr(request, "strategy", "ai") or "ai").strip().lower()
         if strategy not in {"ai", "regex", "external_mapping"}:
             strategy = "ai"
-        sync_config = TicketSyncConfigService.load_sync_config(db) if strategy == "external_mapping" else {}
+        sync_config = TicketSyncConfigService.load_sync_config_sync(db) if strategy == "external_mapping" else {}
         ai_prompt_code = str(getattr(request, "ai_prompt_code", "") or "").strip() or None
         regex_rules = getattr(request, "regex_rules", None)
         only_uncategorized = bool(getattr(request, "only_uncategorized", False))
@@ -347,7 +347,7 @@ class TicketBatchReclassificationService:
                                 "sourceValue": match.source_value, "operator": match.operator,
                                 "matchedAt": SyncUtil.now_iso(),
                             }
-                            TicketDao.update_ticket(db, ticket.ticket_id, {
+                            TicketDao.update_ticket_sync(db, ticket.ticket_id, {
                                 "issue_type_id": match.issue_type_id, "issue_type_name": match.issue_type_name,
                                 "classification_source": "external_mapping", "classification_rule_id": match.rule_id,
                                 "classification_updated_at": datetime.now(), "extra_data": audit,

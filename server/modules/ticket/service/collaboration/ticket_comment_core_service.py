@@ -46,7 +46,7 @@ class TicketCommentCoreService:
         :param create_time: 创建时间
         :return: 消息对象
         """
-        return TicketDao.add_message(
+        return TicketDao.add_message_sync(
             query_db,
             TicketMessage(
                 ticket_id=ticket_id,
@@ -174,7 +174,7 @@ class TicketCommentCoreService:
             if hash_existing and str(hash_existing.content or "").strip() == normalized_content:
                 return hash_existing, "skipped"
 
-        comment = TicketDao.add_comment(
+        comment = TicketDao.add_comment_sync(
             query_db,
             TicketComment(
                 ticket_id=ticket_id,
@@ -185,7 +185,7 @@ class TicketCommentCoreService:
                 **source_payload,
             ),
         )
-        cls.add_message(
+        cls.add_message_sync(
             query_db,
             ticket_id=ticket_id,
             role="user",

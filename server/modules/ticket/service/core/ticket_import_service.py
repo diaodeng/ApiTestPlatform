@@ -232,7 +232,7 @@ class TicketImportService:
             rows.append((row_index, row_data))
 
         incoming_nos = [cls._cell_text(row.get("工单号")) for _idx, row in rows if cls._cell_text(row.get("工单号"))]
-        existing_nos = TicketDao.get_existing_ticket_nos(query_db, incoming_nos)
+        existing_nos = await TicketDao.get_existing_ticket_nos(query_db, incoming_nos)
         seen_nos: set[str] = set()
         duplicate_nos = set(existing_nos)
         failed_rows = []
@@ -271,7 +271,7 @@ class TicketImportService:
                 status = cls._normalize_status(row.get("状态"))
                 if not processed_at and cls._row_has_rca_conclusion(row):
                     processed_at = resolved_at or closed_at or create_time
-                ticket = TicketDao.add_ticket(
+                ticket = await TicketDao.add_ticket(
                     query_db,
                     Ticket(
                         ticket_no=ticket_no,
@@ -321,7 +321,7 @@ class TicketImportService:
                             version_key=version_key,
                             source="excel",
                         )
-                TicketDao.add_status_history(
+                await TicketDao.add_status_history(
                     query_db,
                     TicketStatusHistory(
                         ticket_id=ticket.ticket_id,
@@ -482,7 +482,7 @@ class TicketImportService:
         )
         if not has_rca:
             return
-        TicketDao.upsert_rca(
+        TicketDao.upsert_rca_sync(
             query_db,
             TicketRca(
                 ticket_id=ticket.ticket_id,

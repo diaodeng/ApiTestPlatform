@@ -85,7 +85,7 @@ class TicketBitablePullService:
         :param bitable_pull_override: 页面当前临时配置覆盖。
         :return: 字段名预览结果。
         """
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         pull_config = TicketSyncConfigService.resolve_bitable_runtime_config(
             config,
             "bitablePull",
@@ -158,7 +158,7 @@ class TicketBitablePullService:
         :param bitable_pull_override: 任务级覆盖配置。
         :return: 执行结果摘要。
         """
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         pull_config = TicketSyncConfigService.resolve_bitable_runtime_config(
             config,
             "bitablePull",

@@ -18,6 +18,7 @@ from typing import Any
 
 import httpx
 from dotenv import dotenv_values
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -762,7 +763,7 @@ class TicketAiAnalysisService:
         for record in candidate_records:
             version_id = TicketLogPullService.ensure_ticket_version_id_from_log(db, ticket.ticket_id, record.id)
             if version_id:
-                refreshed_ticket = TicketDao.get_ticket_by_id(db, ticket.ticket_id)
+                refreshed_ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id)
                 if refreshed_ticket:
                     ticket.affected_version_id = refreshed_ticket.affected_version_id
                 return version_id, record
@@ -1729,10 +1730,10 @@ class TicketAiAnalysisService:
         :return: 上下文字典
         """
         ticket_payload = CamelCaseUtil.transform_result(ticket)
-        timeline_payload = TicketDao.get_timeline(db, ticket.ticket_id)
-        latest_log_summary = TicketLogPullService.get_latest_summary(db, ticket.ticket_id)
-        messages_payload = CamelCaseUtil.transform_result(TicketDao.list_messages(db, ticket.ticket_id, 80))
-        snapshots_payload = CamelCaseUtil.transform_result(TicketDao.list_snapshots(db, ticket.ticket_id, 10))
+        timeline_payload = TicketDao.get_timeline_sync(db, ticket.ticket_id)
+        latest_log_summary = TicketLogPullService.get_latest_summary_sync(db, ticket.ticket_id)
+        messages_payload = CamelCaseUtil.transform_result(TicketDao.list_messages_sync(db, ticket.ticket_id, 80))
+        snapshots_payload = CamelCaseUtil.transform_result(TicketDao.list_snapshots_sync(db, ticket.ticket_id, 10))
         search_text = " ".join(
             str(item)
             for item in [
@@ -2739,7 +2740,7 @@ class TicketAiAnalysisService:
         :return: RCA 对象
         """
         now = datetime.now()
-        return TicketDao.upsert_rca(
+        return TicketDao.upsert_rca_sync(
             db,
             TicketRca(
                 ticket_id=ticket.ticket_id,
@@ -2792,7 +2793,7 @@ class TicketAiAnalysisService:
         :return: 无
         """
         now = datetime.now()
-        TicketDao.update_ticket(
+        TicketDao.update_ticket_sync(
             db,
             ticket.ticket_id,
             {
@@ -2801,7 +2802,7 @@ class TicketAiAnalysisService:
                 "update_time": now,
             },
         )
-        ai_message = TicketDao.add_message(
+        ai_message = TicketDao.add_message_sync(
             db,
             TicketMessage(
                 ticket_id=ticket.ticket_id,
@@ -2818,11 +2819,11 @@ class TicketAiAnalysisService:
         )
         rca = cls._create_rca_from_result(db, ticket, result_payload, current_user)
         TicketSimilarityCaseService.upsert_draft(db, ticket, rca=rca, source="ai")
-        TicketDao.add_snapshot(
+        TicketDao.add_snapshot_sync(
             db,
             TicketSnapshot(
                 ticket_id=ticket.ticket_id,
-                version=TicketDao.get_next_snapshot_version(db, ticket.ticket_id),
+                version=TicketDao.get_next_snapshot_version_sync(db, ticket.ticket_id),
                 summary=str(result_payload.get("analysis_summary") or ""),
                 root_cause=str(result_payload.get("root_cause") or ""),
                 solution=str(result_payload.get("fix_suggestion") or ""),
@@ -2995,7 +2996,7 @@ class TicketAiAnalysisService:
         :param current_user: 当前登录用户
         :return: 创建结果
         """
-        ticket = TicketDao.get_ticket_by_id(db, ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(db, ticket_id)
         if not ticket:
             return CrudResponseModel(is_success=False, message="工单不存在")
         version_id, log_record = cls._ensure_version_id_for_analysis(db, ticket, request)
@@ -3014,7 +3015,7 @@ class TicketAiAnalysisService:
             return CrudResponseModel(is_success=False, message="未找到可用的项目版本仓库映射，请先维护映射配置")
         version_key = cls._get_version_key(db, version_id)
         context_payload = cls._build_context_payload(db, ticket, mapping, log_record, request)
-        prompt_layers = TicketPromptService.resolve_prompt_layers(db, ticket)
+        prompt_layers = TicketPromptService.resolve_prompt_layers_sync(db, ticket)
         selected_prompt_templates = AiPromptTemplateService.get_prompt_template_texts_by_codes(
             db, request.prompt_template_codes
         )
@@ -3228,7 +3229,7 @@ class TicketAiAnalysisService:
             # 协同消息链路已提前写入 question 消息（skip_question_message=True），此处不再重复。
             extra_instruction_text = str(request.extra_instruction or "").strip()
             if not request.skip_question_message and extra_instruction_text:
-                TicketDao.add_message(
+                TicketDao.add_message_sync(
                     db,
                     TicketMessage(
                         ticket_id=ticket.ticket_id,
@@ -3305,7 +3306,7 @@ class TicketAiAnalysisService:
         task = TicketAiDao.get_task_by_id(db, task_id)
         if not task or task.ticket_id != ticket_id:
             return CrudResponseModel(is_success=False, message="AI分析任务不存在")
-        ticket = TicketDao.get_ticket_by_id(db, ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(db, ticket_id)
         if not ticket:
             return CrudResponseModel(is_success=False, message="AI分析任务不存在")
         if task.status == TicketAiAnalysisStatus.PENDING_RECOVERY.value:
@@ -3758,8 +3759,42 @@ class TicketAiAnalysisService:
         return cls._attach_task_version_labels(db, [CamelCaseUtil.transform_result(row) for row in result])
 
     @staticmethod
-    def _attach_task_version_labels(db: Session, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """按任务版本中心ID补充展示字段，不将版本文本写回任务表。"""
+    async def _attach_task_version_labels(db, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """按任务版本中心ID补充展示字段，不将版本文本写回任务表（异步主方法）。"""
+        version_ids = {int(item["versionId"]) for item in items if item.get("versionId")}
+        if version_ids:
+            rows = (
+                (await db.execute(select(TicketVersion).where(TicketVersion.version_id.in_(version_ids))))
+                .scalars()
+                .all()
+            )
+            version_map = {version.version_id: version for version in rows}
+        else:
+            version_map = {}
+        for item in items:
+            version_id = int(item["versionId"]) if item.get("versionId") else None
+            version = version_map.get(version_id)
+            for field_name in (
+                "taskId",
+                "ticketId",
+                "projectId",
+                "mappingId",
+                "auditExecutionId",
+                "sourceLogPullRecordId",
+                "submittedById",
+            ):
+                if item.get(field_name) not in (None, ""):
+                    item[field_name] = str(item[field_name])
+            version = version_map.get(version_id)
+            if version_id:
+                item["versionId"] = str(version_id)
+            item["versionKey"] = version.version_key if version else ""
+            item["versionName"] = version.version_name if version else ""
+        return items
+
+    @staticmethod
+    def _attach_task_version_labels_sync(db: Session, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         version_ids = {int(item["versionId"]) for item in items if item.get("versionId")}
         version_map = (
             {
@@ -3791,30 +3826,46 @@ class TicketAiAnalysisService:
         return items
 
     @classmethod
-    def get_latest_summary_map(cls, db: Session, ticket_ids: list[int]) -> dict[int, dict[str, Any]]:
+    async def get_latest_summary_map(cls, db, ticket_ids: list[int]) -> dict[int, dict[str, Any]]:
         """
-        查询多个工单的最新 AI 分析摘要。
+        查询多个工单的最新 AI 分析摘要（异步主方法）。
         :param db: 数据库会话
         :param ticket_ids: 工单ID列表
         :return: 以工单ID为键的摘要映射
         """
-        latest_map = TicketAiDao.list_latest_tasks_by_ticket_ids(db, ticket_ids)
+        latest_map = await TicketAiDao.list_latest_tasks_by_ticket_ids(db, ticket_ids)
         summary_map = {ticket_id: cls._serialize_task_summary(task) for ticket_id, task in latest_map.items()}
-        cls._attach_task_version_labels(db, list(summary_map.values()))
+        await cls._attach_task_version_labels(db, list(summary_map.values()))
         return summary_map
 
     @classmethod
-    def get_latest_summary(cls, db: Session, ticket_id: int) -> dict[str, Any] | None:
+    def get_latest_summary_map_sync(cls, db: Session, ticket_ids: list[int]) -> dict[int, dict[str, Any]]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        latest_map = TicketAiDao.list_latest_tasks_by_ticket_ids_sync(db, ticket_ids)
+        summary_map = {ticket_id: cls._serialize_task_summary(task) for ticket_id, task in latest_map.items()}
+        cls._attach_task_version_labels_sync(db, list(summary_map.values()))
+        return summary_map
+
+    @classmethod
+    async def get_latest_summary(cls, db, ticket_id: int) -> dict[str, Any] | None:
         """
-        查询单个工单的最新 AI 分析摘要。
+        查询单个工单的最新 AI 分析摘要（异步主方法）。
         :param db: 数据库会话
         :param ticket_id: 工单ID
         :return: 摘要信息
         """
-        task = TicketAiDao.get_latest_task_by_ticket_id(db, ticket_id)
+        task = await TicketAiDao.get_latest_task_by_ticket_id(db, ticket_id)
         if not task:
             return None
-        return cls._attach_task_version_labels(db, [cls._serialize_task_summary(task)])[0]
+        return (await cls._attach_task_version_labels(db, [cls._serialize_task_summary(task)]))[0]
+
+    @classmethod
+    def get_latest_summary_sync(cls, db: Session, ticket_id: int) -> dict[str, Any] | None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        task = TicketAiDao.get_latest_task_by_ticket_id_sync(db, ticket_id)
+        if not task:
+            return None
+        return cls._attach_task_version_labels_sync(db, [cls._serialize_task_summary(task)])[0]
 
     @classmethod
     def _serialize_task_summary(cls, task: TicketAiAnalysisTask) -> dict[str, Any]:
@@ -4313,7 +4364,7 @@ class TicketAiAnalysisService:
             )
             return
         cls._log_task_step(task_id, "LOAD", "读取工单记录", ticket_id=getattr(task, "ticket_id", None))
-        ticket = TicketDao.get_ticket_by_id(db, task.ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(db, task.ticket_id)
         if not ticket:
             cls._log_task_step(task_id, "FAIL", "工单不存在或已删除", ticket_id=task.ticket_id)
             cls._mark_task_status(
@@ -4556,7 +4607,7 @@ class TicketAiAnalysisService:
 
         ticket_payload = cls._json_safe_value(CamelCaseUtil.transform_result(ticket))
         timeline_payload = cls._json_safe_value(
-            CamelCaseUtil.transform_result(TicketDao.get_timeline(db, ticket.ticket_id))
+            CamelCaseUtil.transform_result(TicketDao.get_timeline_sync(db, ticket.ticket_id))
         )
         raw_stdout = ""
         raw_stderr = ""
@@ -4990,7 +5041,7 @@ class TicketAiAnalysisService:
         task = TicketAiDao.get_task_by_id(db, task_id)
         if not task or task.ticket_id != ticket_id:
             return CrudResponseModel(is_success=False, message="AI分析任务不存在")
-        ticket = TicketDao.get_ticket_by_id(db, ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(db, ticket_id)
         if not ticket:
             return CrudResponseModel(is_success=False, message="工单不存在或已删除")
         if task.status not in cls.REPLY_RESEND_ALLOWED_STATUSES:
@@ -5003,7 +5054,7 @@ class TicketAiAnalysisService:
                 is_success=False,
                 message="该任务结果已回帖过，无需补发；如需再次通知请重新提交分析",
             )
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         group_config = config.get("groupPush") if isinstance(config.get("groupPush"), dict) else {}
         raw_follow_up = (
             group_config.get("aiResultFollowUp")

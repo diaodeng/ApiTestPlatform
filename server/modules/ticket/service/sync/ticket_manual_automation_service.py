@@ -180,7 +180,7 @@ class TicketManualAutomationService:
         :param db: 数据库会话。
         :return: 完整同步配置和已归一化的飞书主动拉取配置。
         """
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         pull_config = TicketSyncConfigService.resolve_bitable_runtime_config(
             config,
             "bitablePull",

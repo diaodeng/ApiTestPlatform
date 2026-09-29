@@ -205,7 +205,7 @@ class TicketSyncPostProcessService:
         if not ticket:
             logger.warning(f"外部工单同步延后后处理跳过: 未找到工单 ticket_no={sync_object.ticket_no}")
             return
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         automation = sync_object.automation
         update_data: dict[str, Any] = {}
         extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
@@ -378,15 +378,15 @@ class TicketSyncPostProcessService:
             update_data["update_by"] = _user_name(current_user)
             update_data["update_time"] = datetime.now()
             try:
-                TicketDao.update_ticket(db, ticket.ticket_id, update_data)
+                TicketDao.update_ticket_sync(db, ticket.ticket_id, update_data)
                 db.commit()
-                ticket = TicketDao.get_ticket_by_id(db, ticket.ticket_id) or ticket
+                ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
             except Exception as exc:
                 db.rollback()
                 logger.warning(f"外部工单同步延后更新工单失败: ticket_no={sync_object.ticket_no}, error={exc}")
 
         try:
-            ticket = TicketDao.get_ticket_by_id(db, ticket.ticket_id) or ticket
+            ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
             meta = TicketSyncPayloadService.build_meta(ticket.extra_data if isinstance(ticket.extra_data, dict) else {})
             previous_status = str(meta.get("sourceStatusBefore") or "").strip()
             source_type, enabled_by_scene, force_reclassify, classify_reason = (
@@ -448,7 +448,7 @@ class TicketSyncPostProcessService:
             logger.info(
                 f"外部工单同步延后自动化跳过: ticket_no={sync_object.ticket_no}, reason={scope_decision.reason}"
             )
-        ticket = TicketDao.get_ticket_by_id(db, ticket.ticket_id) or ticket
+        ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
         if not scope_allowed:
             logger.info(
                 f"外部工单同步延后向量刷新跳过: ticket_no={sync_object.ticket_no}, "
@@ -471,7 +471,7 @@ class TicketSyncPostProcessService:
                     f"外部工单同步延后向量刷新失败: ticket_no={sync_object.ticket_no}, "
                     f"scene={sync_scene}, error={exc}"
                 )
-                ticket = TicketDao.get_ticket_by_id(db, ticket.ticket_id) or ticket
+                ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
         try:
             TicketSyncGroupPushService.finalize_publish_state_after_post_process(
                 db,

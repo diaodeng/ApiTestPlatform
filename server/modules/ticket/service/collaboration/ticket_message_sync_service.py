@@ -693,7 +693,7 @@ class TicketMessageSyncService:
         :param content_segments: 评论正文片段，用于恢复多维表格 @ 人员样式
         :return: 写回结果摘要
         """
-        sync_config = TicketSyncConfigService.load_sync_config(db)
+        sync_config = TicketSyncConfigService.load_sync_config_sync(db)
         message_config = sync_config.get("messageSync") if isinstance(sync_config.get("messageSync"), dict) else {}
         bitable_config = TicketSyncConfigService.resolve_bitable_runtime_config(
             sync_config,
@@ -792,7 +792,7 @@ class TicketMessageSyncService:
         :param attachments: 评论附件或引用信息
         :return: 出站同步结果摘要
         """
-        sync_config = TicketSyncConfigService.load_sync_config(db)
+        sync_config = TicketSyncConfigService.load_sync_config_sync(db)
         message_config = sync_config.get("messageSync") if isinstance(sync_config.get("messageSync"), dict) else {}
         if not bool(message_config.get("enabled")):
             return {"skipped": True, "reason": "message_sync_disabled"}
@@ -857,7 +857,7 @@ class TicketMessageSyncService:
         if not message:
             return {"skipped": True, "reason": "empty_message"}
 
-        sync_config = TicketSyncConfigService.load_sync_config(db)
+        sync_config = TicketSyncConfigService.load_sync_config_sync(db)
         message_config = sync_config.get("messageSync") if isinstance(sync_config.get("messageSync"), dict) else {}
         channel_enabled = bool(message_config.get("feishuWsEnabled")) if inbound_channel == "ws" else bool(
             message_config.get("feishuEventEnabled")

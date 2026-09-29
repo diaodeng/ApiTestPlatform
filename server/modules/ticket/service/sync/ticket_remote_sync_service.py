@@ -310,7 +310,7 @@ class TicketRemoteSyncService:
         :param external_sync_handler: 外部同步入库处理函数，默认复用 TicketSyncService.sync_external_ticket。
         :return: 同步汇总结果。
         """
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         remote_sync = dict(config.get("remoteSync") or TicketSyncConfigService.default_remote_sync_config())
         if remote_sync_override:
             override_remote_sync = (

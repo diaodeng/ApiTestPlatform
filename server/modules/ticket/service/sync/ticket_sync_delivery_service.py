@@ -161,7 +161,7 @@ class TicketSyncDeliveryService:
                 message="已返回给消费者，等待成功回执确认",
             )
             extra_data = TicketSyncPayloadService.attach_meta(extra_data, meta)
-            TicketDao.update_ticket(
+            TicketDao.update_ticket_sync(
                 db,
                 ticket.ticket_id,
                 {
@@ -211,7 +211,7 @@ class TicketSyncDeliveryService:
         updated = 0
         try:
             for item in request.items:
-                ticket = TicketDao.get_ticket_by_id(db, item.ticket_id)
+                ticket = TicketDao.get_ticket_by_id_sync(db, item.ticket_id)
                 if not ticket:
                     continue
                 extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
@@ -226,7 +226,7 @@ class TicketSyncDeliveryService:
                     detail=item.detail,
                 )
                 extra_data = TicketSyncPayloadService.attach_meta(extra_data, meta)
-                TicketDao.update_ticket(
+                TicketDao.update_ticket_sync(
                     db,
                     ticket.ticket_id,
                     {

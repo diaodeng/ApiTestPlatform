@@ -1647,7 +1647,7 @@ class LogService:
         :param ticket_id: 工单ID
         :return: 日志拉取记录
         """
-        rows = TicketLogPullDao.list_latest_records_by_ticket_ids(db, [ticket_id])
+        rows = TicketLogPullDao.list_latest_records_by_ticket_ids_sync(db, [ticket_id])
         return rows.get(ticket_id)
 
     @classmethod

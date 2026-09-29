@@ -104,7 +104,7 @@ def test_trigger_auto_ai_with_overrides_reuses_manual_record(monkeypatch):
 
     monkeypatch.setattr(TicketLogPullDao, "get_record_meta_by_id", lambda db, record_id: record)
     monkeypatch.setattr(
-        "modules.ticket.service.log_pull.ticket_log_pull_service.TicketDao.get_ticket_by_id",
+        "modules.ticket.service.log_pull.ticket_log_pull_service.TicketDao.get_ticket_by_id_sync",
         lambda db, ticket_id: ticket,
     )
     monkeypatch.setattr(TicketLogPullService, "_extract_record_notify_config", lambda record: {})
@@ -177,7 +177,7 @@ def test_auto_ai_submit_failure_records_reason_in_event_and_notification(monkeyp
 
     monkeypatch.setattr(TicketLogPullDao, "get_record_meta_by_id", lambda db, record_id: record)
     monkeypatch.setattr(
-        "modules.ticket.service.log_pull.ticket_log_pull_service.TicketDao.get_ticket_by_id",
+        "modules.ticket.service.log_pull.ticket_log_pull_service.TicketDao.get_ticket_by_id_sync",
         lambda db, ticket_id: ticket,
     )
     monkeypatch.setattr(TicketLogPullService, "_extract_record_notify_config", lambda record: {})
@@ -251,7 +251,7 @@ def test_auto_ai_condition_allows_failed_task_retry(monkeypatch):
         lambda db, ticket_id: None,
     )
     monkeypatch.setattr(
-        "modules.ticket.service.ai.ticket_auto_ai_analysis_condition_service.TicketAiDao.get_latest_task_by_ticket_id",
+        "modules.ticket.service.ai.ticket_auto_ai_analysis_condition_service.TicketAiDao.get_latest_task_by_ticket_id_sync",
         lambda db, ticket_id: SimpleNamespace(task_id=9002, status="failed"),
     )
     assert TicketAutoAiAnalysisConditionService.check_conditions(
@@ -265,7 +265,7 @@ def test_auto_ai_condition_skips_active_task(monkeypatch):
     """已有创建中或运行中的任务时，不重复提交自动分析。"""
     ticket = SimpleNamespace(ticket_id=1001, status="pending")
     monkeypatch.setattr(
-        "modules.ticket.service.ai.ticket_auto_ai_analysis_condition_service.TicketAiDao.get_latest_task_by_ticket_id",
+        "modules.ticket.service.ai.ticket_auto_ai_analysis_condition_service.TicketAiDao.get_latest_task_by_ticket_id_sync",
         lambda db, ticket_id: SimpleNamespace(task_id=9003, status="running"),
     )
 
@@ -398,7 +398,7 @@ def test_create_log_pull_services_persists_automation_snapshot(monkeypatch):
     monkeypatch.setattr(TicketLogPullService, "_log_chain_step", lambda *args, **kwargs: None)
     monkeypatch.setattr(TicketLogPullService, "queue_record", lambda record_id: None)
     monkeypatch.setattr(
-        "modules.ticket.service.log_pull.ticket_log_pull_service.TicketDao.get_ticket_by_id",
+        "modules.ticket.service.log_pull.ticket_log_pull_service.TicketDao.get_ticket_by_id_sync",
         lambda query_db, ticket_id: SimpleNamespace(ticket_id=ticket_id),
     )
 

@@ -96,7 +96,7 @@ class TicketCustomStatisticsService:
         send: bool = True,
     ) -> list[dict[str, Any]]:
         """读取配置并执行指定方案；未指定时执行全部启用方案。"""
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         configured_profiles = config.get("customStatisticsProfiles")
         profiles = configured_profiles if isinstance(configured_profiles, list) else []
         selected_codes = {str(code).strip() for code in profile_codes or [] if str(code).strip()}

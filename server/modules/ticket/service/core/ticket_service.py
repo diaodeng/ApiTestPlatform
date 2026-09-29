@@ -2,6 +2,8 @@ import hashlib
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from config.database import SessionLocal
@@ -393,7 +395,7 @@ class TicketService:
         return ",".join(expanded) if expanded else None
 
     @classmethod
-    def _build_ticket_list_filter_query(cls, query_db: Session, query: TicketQueryModel) -> TicketQueryModel:
+    async def _build_ticket_list_filter_query(cls, query_db: AsyncSession, query: TicketQueryModel) -> TicketQueryModel:
         """
         构建工单列表实际查询参数，补齐统计枚举筛选的编码和显示名兼容值。
         :param query_db: 数据库会话
@@ -405,7 +407,7 @@ class TicketService:
             for value in (query.root_cause_types, query.root_cause_type, query.solution_types, query.solution_type)
         ):
             return query
-        stat_config = TicketSyncConfigService.get_ticket_stat_classification_options(query_db)
+        stat_config = await TicketSyncConfigService.get_ticket_stat_classification_options(query_db)
         root_cause_options = (
             stat_config.get("rootCauseTypes") if isinstance(stat_config.get("rootCauseTypes"), list) else []
         )
@@ -421,7 +423,7 @@ class TicketService:
         return query.model_copy(update={key: value for key, value in update_data.items() if value is not None})
 
     @classmethod
-    def init_default_workflow(cls, query_db: Session) -> None:
+    async def init_default_workflow(cls, query_db: AsyncSession) -> None:
         """
         初始化默认工单工作流状态和流转配置。
         :param query_db: 数据库会话
@@ -442,7 +444,8 @@ class TicketService:
             (TicketStatus.USER_MISOPERATION.value, "用户误操作", False, True, 12),
             (TicketStatus.DUPLICATED.value, "重复工单", False, True, 13),
         ]
-        existing_status_codes = {row.code for row in query_db.query(WorkflowStatus).all()}
+        status_rows = await query_db.execute(select(WorkflowStatus))
+        existing_status_codes = {row.code for row in status_rows.scalars().all()}
         for code, name, is_start, is_end, order_num in default_statuses:
             if code not in existing_status_codes:
                 query_db.add(
@@ -468,7 +471,8 @@ class TicketService:
             (TicketStatus.PROCESSING.value, TicketStatus.USER_MISOPERATION.value, True, False),
             (TicketStatus.PROCESSING.value, TicketStatus.DUPLICATED.value, True, False),
         ]
-        existing_transitions = {(row.from_status, row.to_status) for row in query_db.query(WorkflowTransition).all()}
+        transition_rows = await query_db.execute(select(WorkflowTransition))
+        existing_transitions = {(row.from_status, row.to_status) for row in transition_rows.scalars().all()}
         for from_status, to_status, need_comment, need_resolution in default_transitions:
             if (from_status, to_status) not in existing_transitions:
                 query_db.add(
@@ -523,7 +527,7 @@ class TicketService:
         return item
 
     @classmethod
-    def _attach_issue_summary(cls, query_db: Session, items: list[dict[str, Any]]) -> None:
+    async def _attach_issue_summary(cls, query_db: AsyncSession, items: list[dict[str, Any]]) -> None:
         """
         为工单列表或详情补充归属问题实例摘要字段。
         :param query_db: 数据库会话
@@ -537,7 +541,7 @@ class TicketService:
             issue_id = item.get("issueId") or item.get("issue_id")
             if issue_id and issue_id not in issue_ids:
                 issue_ids.append(issue_id)
-        issue_map = TicketIssueDao.list_issue_summary_by_ids(query_db, issue_ids)
+        issue_map = await TicketIssueDao.list_issue_summary_by_ids(query_db, issue_ids)
         for item in items:
             if not isinstance(item, dict):
                 continue
@@ -553,22 +557,19 @@ class TicketService:
                 item["issueTitle"] = item.get("issueTitle") or ""
 
     @classmethod
-    def _attach_relation_codes(cls, query_db: Session, item: dict[str, Any]) -> dict[str, Any]:
+    async def _attach_relation_codes(cls, query_db: AsyncSession, item: dict[str, Any]) -> dict[str, Any]:
         """
         根据项目/模块ID补充业务码，供外部同步链路传递。
         """
         project_id = item.get("projectId") or item.get("project_id")
         if project_id is not None:
             try:
-                project = (
-                    query_db.query(HrmProject)
-                    .filter(
-                        HrmProject.project_id == int(project_id),
-                        HrmProject.status == QtrDataStatusEnum.normal.value,
-                        HrmProject.del_flag == "0",
-                    )
-                    .first()
+                project_stmt = select(HrmProject).where(
+                    HrmProject.project_id == int(project_id),
+                    HrmProject.status == QtrDataStatusEnum.normal.value,
+                    HrmProject.del_flag == "0",
                 )
+                project = (await query_db.execute(project_stmt)).scalars().first()
                 if project:
                     item["projectCode"] = str(getattr(project, "project_code", "") or "").strip()
             except Exception:
@@ -577,14 +578,11 @@ class TicketService:
         module_id = item.get("moduleId") or item.get("module_id")
         if module_id is not None:
             try:
-                module = (
-                    query_db.query(HrmModule)
-                    .filter(
-                        HrmModule.module_id == int(module_id),
-                        HrmModule.status == QtrDataStatusEnum.normal.value,
-                    )
-                    .first()
+                module_stmt = select(HrmModule).where(
+                    HrmModule.module_id == int(module_id),
+                    HrmModule.status == QtrDataStatusEnum.normal.value,
                 )
+                module = (await query_db.execute(module_stmt)).scalars().first()
                 if module:
                     item["moduleCode"] = str(getattr(module, "module_code", "") or "").strip()
             except Exception:
@@ -606,15 +604,12 @@ class TicketService:
         if not project_id:
             return False, "所属项目不能为空", {}
 
-        project = (
-            query_db.query(HrmProject)
-            .filter(
-                HrmProject.project_id == project_id,
-                HrmProject.status == QtrDataStatusEnum.normal.value,
-                HrmProject.del_flag == "0",
-            )
-            .first()
+        project_stmt = select(HrmProject).where(
+            HrmProject.project_id == project_id,
+            HrmProject.status == QtrDataStatusEnum.normal.value,
+            HrmProject.del_flag == "0",
         )
+        project = query_db.execute(project_stmt).scalars().first()
         if not project:
             return False, "所属项目不存在或已停用", {}
 
@@ -626,15 +621,12 @@ class TicketService:
         }
 
         if module_id:
-            module = (
-                query_db.query(HrmModule)
-                .filter(
-                    HrmModule.module_id == module_id,
-                    HrmModule.status == QtrDataStatusEnum.normal.value,
-                    HrmModule.project_id == project.project_id,
-                )
-                .first()
+            module_stmt = select(HrmModule).where(
+                HrmModule.module_id == module_id,
+                HrmModule.status == QtrDataStatusEnum.normal.value,
+                HrmModule.project_id == project.project_id,
             )
+            module = query_db.execute(module_stmt).scalars().first()
             if not module:
                 return False, "所属模块不存在、已停用或不属于当前项目", {}
             relation_fields["module_id"] = module.module_id
@@ -655,7 +647,7 @@ class TicketService:
         """
         if str(target_assignee_name or "").strip():
             return str(target_assignee_name).strip()
-        user = TicketDao.get_user_by_id(query_db, target_assignee_id)
+        user = TicketDao.get_user_by_id_sync(query_db, target_assignee_id)
         if not user:
             return ""
         return user.nick_name or user.user_name or ""
@@ -748,9 +740,9 @@ class TicketService:
         }
 
     @classmethod
-    def create_snapshot(
+    async def create_snapshot(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         ticket_id: int,
         snapshot_object: TicketSnapshotModel | None = None,
         current_user: CurrentUserModel | None = None,
@@ -770,7 +762,7 @@ class TicketService:
         :param structured_data: 结构化快照数据
         :return: 操作结果
         """
-        ticket = TicketDao.get_ticket_by_id(query_db, ticket_id)
+        ticket = await TicketDao.get_ticket_by_id(query_db, ticket_id)
         if not ticket:
             return CrudResponseModel(is_success=False, message="工单不存在")
         now = datetime.now()
@@ -786,11 +778,12 @@ class TicketService:
             explicit.pop("ticket_id", None)
             explicit.pop("version", None)
             data.update(explicit)
-        snapshot = TicketDao.add_snapshot(
+        next_version = await TicketDao.get_next_snapshot_version(query_db, ticket_id)
+        snapshot = await TicketDao.add_snapshot(
             query_db,
             TicketSnapshot(
                 ticket_id=ticket_id,
-                version=TicketDao.get_next_snapshot_version(query_db, ticket_id),
+                version=next_version,
                 summary=data.get("summary"),
                 root_cause=data.get("root_cause"),
                 solution=data.get("solution"),
@@ -813,7 +806,7 @@ class TicketService:
             update_data["root_cause"] = data.get("root_cause")
         if data.get("solution"):
             update_data["solution"] = data.get("solution")
-        TicketDao.update_ticket(query_db, ticket_id, update_data)
+        await TicketDao.update_ticket(query_db, ticket_id, update_data)
         cls._add_message(
             query_db,
             ticket_id=ticket_id,
@@ -826,6 +819,106 @@ class TicketService:
             create_time=now,
         )
         TicketDao.add_event_sync(
+            query_db,
+            TicketEvent(
+                ticket_id=ticket_id,
+                event_type=TicketEventType.RCA.value,
+                operator_id=_user_id(current_user) if current_user else None,
+                operator_name=_user_name(current_user) if current_user else "system",
+                content=f"ACR快照 V{snapshot.version} 已生成",
+                event_data={
+                    "snapshot_id": snapshot.id,
+                    "version": snapshot.version,
+                    "source_type": snapshot.source_type,
+                },
+                create_time=now,
+            ),
+        )
+        return CrudResponseModel(
+            is_success=True,
+            message="快照生成成功",
+            result=CamelCaseUtil.transform_result(snapshot),
+        )
+
+    @classmethod
+    def create_snapshot_sync(
+        cls,
+        query_db: Session,
+        ticket_id: int,
+        snapshot_object: TicketSnapshotModel | None = None,
+        current_user: CurrentUserModel | None = None,
+        *,
+        source_type: str = "manual",
+        source_id: int | None = None,
+        structured_data: dict[str, Any] | None = None,
+    ) -> CrudResponseModel:
+        """
+        创建工单 ACR 快照（同步链路变体，供未迁移域过渡使用，阶段6删除）。
+        :param query_db: 数据库会话
+        :param ticket_id: 工单ID
+        :param snapshot_object: 快照参数；为空时从工单当前态生成
+        :param current_user: 当前登录用户
+        :param source_type: 快照来源
+        :param source_id: 来源对象ID
+        :param structured_data: 结构化快照数据
+        :return: 操作结果
+        """
+        ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
+        if not ticket:
+            return CrudResponseModel(is_success=False, message="工单不存在")
+        now = datetime.now()
+        data = cls._build_snapshot_payload_from_ticket(
+            ticket,
+            source_type=source_type,
+            source_id=source_id,
+            structured_data=structured_data,
+        )
+        if snapshot_object:
+            explicit = snapshot_object.model_dump(by_alias=False, exclude_none=True)
+            explicit.pop("id", None)
+            explicit.pop("ticket_id", None)
+            explicit.pop("version", None)
+            data.update(explicit)
+        snapshot = TicketDao.add_snapshot_sync(
+            query_db,
+            TicketSnapshot(
+                ticket_id=ticket_id,
+                version=TicketDao.get_next_snapshot_version_sync(query_db, ticket_id),
+                summary=data.get("summary"),
+                root_cause=data.get("root_cause"),
+                solution=data.get("solution"),
+                prevention=data.get("prevention"),
+                risk=data.get("risk"),
+                owner=data.get("owner") or "",
+                source_type=data.get("source_type") or source_type,
+                source_id=data.get("source_id") or source_id,
+                structured_data=data.get("structured_data"),
+                created_by_id=_user_id(current_user) if current_user else None,
+                created_by_name=_user_name(current_user) if current_user else "system",
+                create_time=now,
+            ),
+        )
+        update_data: dict[str, Any] = {
+            "update_by": _user_name(current_user) if current_user else "system",
+            "update_time": now,
+        }
+        if data.get("root_cause"):
+            update_data["root_cause"] = data.get("root_cause")
+        if data.get("solution"):
+            update_data["solution"] = data.get("solution")
+        TicketDao.update_ticket_sync(query_db, ticket_id, update_data)
+        cls._add_message(
+            query_db,
+            ticket_id=ticket_id,
+            role="system",
+            message_type="snapshot",
+            content=f"ACR快照 V{snapshot.version} 已生成",
+            current_user=current_user,
+            reference_type="snapshot",
+            reference_id=snapshot.id,
+            create_time=now,
+        )
+        TicketDao.add_event_sync_sync(
             query_db,
             TicketEvent(
                 ticket_id=ticket_id,
@@ -887,7 +980,7 @@ class TicketService:
 
         if assignee_changed:
             assign_reason = f"状态流转到 {target_status} 后自动切换处理人"
-            TicketDao.add_assign_history(
+            TicketDao.add_assign_history_sync(
                 query_db,
                 TicketAssignHistory(
                     ticket_id=ticket_id,
@@ -1035,17 +1128,17 @@ class TicketService:
             data["update_time"] = now
             TicketProcessingMetricService.apply_create_fields(data, now=now)
             ticket = Ticket(**data)
-            TicketVersionService.validate_ticket_version_ids(query_db, ticket)
-            ticket = TicketDao.add_ticket(query_db, ticket)
+            TicketVersionService.validate_ticket_version_ids_sync(query_db, ticket)
+            ticket = TicketDao.add_ticket_sync(query_db, ticket)
             if not ticket.affected_version_id and detected_version_key:
-                TicketVersionService.assign_detected_ticket_version(
+                TicketVersionService.assign_detected_ticket_version_sync(
                     query_db,
                     ticket,
                     version_type="affected",
                     version_key=detected_version_key,
                     source="manual",
                 )
-            TicketDao.add_status_history(
+            TicketDao.add_status_history_sync(
                 query_db,
                 TicketStatusHistory(
                     ticket_id=ticket.ticket_id,
@@ -1101,73 +1194,66 @@ class TicketService:
                 logger.warning(f"工单[{ticket.ticket_id}]手动创建后处理分发失败: {exc}")
             result = CamelCaseUtil.transform_result(ticket)
             cls._decorate_ticket_item(result)
-            TicketVersionService.attach_ticket_version_labels(query_db, [result])
+            TicketVersionService.attach_ticket_version_labels_sync(query_db, [result])
             return CrudResponseModel(is_success=True, message="新增成功", result=result)
         except Exception:
             query_db.rollback()
             raise
 
     @classmethod
-    def get_ticket_list_services(cls, query_db: Session, query: TicketQueryModel):
+    async def get_ticket_list_services(cls, query_db: AsyncSession, query: TicketQueryModel):
         """
         获取工单列表。
         :param query_db: 数据库会话
         :param query: 查询参数
         :return: 分页结果或列表
         """
-        query = cls._build_ticket_list_filter_query(query_db, query)
-        result = TicketDao.get_ticket_list(query_db, query)
+        query = await cls._build_ticket_list_filter_query(query_db, query)
+        result = await TicketDao.get_ticket_list(query_db, query)
         if query.is_page:
             rows = result.rows or []
             ticket_ids = [item.get("ticketId") for item in rows if isinstance(item, dict) and item.get("ticketId")]
-            summary_map = TicketLogPullService.get_latest_summary_map(query_db, ticket_ids)
-            ai_summary_map = TicketAiAnalysisService.get_latest_summary_map(query_db, ticket_ids)
+            summary_map = await TicketLogPullService.get_latest_summary_map(query_db, ticket_ids)
+            ai_summary_map = await TicketAiAnalysisService.get_latest_summary_map(query_db, ticket_ids)
             for item in rows:
                 if isinstance(item, dict):
                     cls._decorate_ticket_item(item)
                     item["latestLogPull"] = summary_map.get(item.get("ticketId"))
                     item["latestAiAnalysis"] = ai_summary_map.get(item.get("ticketId"))
-            TicketVersionService.attach_ticket_version_labels(query_db, rows)
-            cls._attach_issue_summary(query_db, rows)
+            await TicketVersionService.attach_ticket_version_labels(query_db, rows)
+            await cls._attach_issue_summary(query_db, rows)
             return result
         ticket_ids = [item.get("ticketId") for item in result if isinstance(item, dict) and item.get("ticketId")]
-        summary_map = TicketLogPullService.get_latest_summary_map(query_db, ticket_ids)
-        ai_summary_map = TicketAiAnalysisService.get_latest_summary_map(query_db, ticket_ids)
+        summary_map = await TicketLogPullService.get_latest_summary_map(query_db, ticket_ids)
+        ai_summary_map = await TicketAiAnalysisService.get_latest_summary_map(query_db, ticket_ids)
         for item in result:
             if isinstance(item, dict):
                 cls._decorate_ticket_item(item)
                 item["latestLogPull"] = summary_map.get(item.get("ticketId"))
                 item["latestAiAnalysis"] = ai_summary_map.get(item.get("ticketId"))
-        TicketVersionService.attach_ticket_version_labels(query_db, result)
-        cls._attach_issue_summary(query_db, result)
+        await TicketVersionService.attach_ticket_version_labels(query_db, result)
+        await cls._attach_issue_summary(query_db, result)
         return result
 
     @classmethod
-    def get_ticket_detail_services(cls, query_db: Session, ticket_id: int) -> dict | None:
+    async def get_ticket_detail_services(cls, query_db: AsyncSession, ticket_id: int) -> dict | None:
         """
         获取工单详情。
         :param query_db: 数据库会话
         :param ticket_id: 工单ID
         :return: 工单详情
         """
-        ticket = TicketDao.get_ticket_by_id(query_db, ticket_id)
+        ticket = await TicketDao.get_ticket_by_id(query_db, ticket_id)
         if not ticket:
             return None
         result = CamelCaseUtil.transform_result(ticket)
         cls._decorate_ticket_item(result)
-        TicketVersionService.attach_ticket_version_labels(query_db, [result])
-        cls._attach_issue_summary(query_db, [result])
-        cls._attach_relation_codes(query_db, result)
-        result["latestLogPull"] = TicketLogPullService.get_latest_summary(query_db, ticket_id)
-        result["latestAiAnalysis"] = TicketAiAnalysisService.get_latest_summary(query_db, ticket_id)
-        message_bundle = cls.get_messages_services(query_db, ticket_id) or {}
-        result["messages"] = message_bundle.get("messages") or []
-        result["snapshots"] = message_bundle.get("snapshots") or []
-        result["latestSnapshot"] = message_bundle.get("latestSnapshot")
-        result["similarTickets"] = message_bundle.get("similarTickets") or []
-        result["similarEmbeddingStatus"] = message_bundle.get("similarEmbeddingStatus") or "disabled"
-        result["similarEmbeddingMessage"] = message_bundle.get("similarEmbeddingMessage") or ""
-        result["aiPromptLayers"] = TicketPromptService.resolve_prompt_layers(query_db, ticket)
+        await TicketVersionService.attach_ticket_version_labels(query_db, [result])
+        await cls._attach_issue_summary(query_db, [result])
+        await cls._attach_relation_codes(query_db, result)
+        result["latestLogPull"] = await TicketLogPullService.get_latest_summary(query_db, ticket_id)
+        result["latestAiAnalysis"] = await TicketAiAnalysisService.get_latest_summary(query_db, ticket_id)
+        result["aiPromptLayers"] = await TicketPromptService.resolve_prompt_layers(query_db, ticket)
         return result
 
     @classmethod
@@ -1181,7 +1267,7 @@ class TicketService:
         :param current_user: 当前登录用户
         :return: 操作结果
         """
-        ticket = TicketDao.get_ticket_by_id(query_db, ticket_object.ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_object.ticket_id)
         if not ticket:
             return CrudResponseModel(is_success=False, message="工单不存在")
         try:
@@ -1268,11 +1354,11 @@ class TicketService:
                 data["problem_pattern_verified_by"] = _user_name(current_user)
                 data["problem_pattern_verified_at"] = data["update_time"]
             data["ticket_no"] = ticket_no
-            TicketDao.update_ticket(query_db, ticket.ticket_id, data)
-            refreshed_ticket = TicketDao.get_ticket_by_id(query_db, ticket.ticket_id) or ticket
-            TicketVersionService.validate_ticket_version_ids(query_db, refreshed_ticket)
+            TicketDao.update_ticket_sync(query_db, ticket.ticket_id, data)
+            refreshed_ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket.ticket_id) or ticket
+            TicketVersionService.validate_ticket_version_ids_sync(query_db, refreshed_ticket)
             if not refreshed_ticket.affected_version_id and detected_version_key:
-                TicketVersionService.assign_detected_ticket_version(
+                TicketVersionService.assign_detected_ticket_version_sync(
                     query_db,
                     refreshed_ticket,
                     version_type="affected",
@@ -1301,8 +1387,8 @@ class TicketService:
             raise
 
     @classmethod
-    def translate_ticket_description_services(
-        cls, query_db: Session, ticket_id: int, current_user: CurrentUserModel
+    async def translate_ticket_description_services(
+        cls, query_db: AsyncSession, ticket_id: int, current_user: CurrentUserModel
     ) -> CrudResponseModel:
         """
         手动翻译工单描述，并将原文与译文分别保存到扩展字段。
@@ -1311,7 +1397,7 @@ class TicketService:
         :param current_user: 当前登录用户
         :return: 翻译结果和刷新后的工单详情
         """
-        ticket = TicketDao.get_ticket_by_id(query_db, ticket_id)
+        ticket = await TicketDao.get_ticket_by_id(query_db, ticket_id)
         if not ticket:
             return CrudResponseModel(is_success=False, message="工单不存在")
         original_description = _resolve_ticket_original_description(ticket)
@@ -1346,7 +1432,7 @@ class TicketService:
                 extra_data["ai_translation_provider_code"] = translation_meta.get("provider_code")
             if translation_meta.get("prompt_code"):
                 extra_data["ai_translation_prompt_code"] = translation_meta.get("prompt_code")
-            TicketDao.update_ticket(
+            await TicketDao.update_ticket(
                 query_db,
                 ticket.ticket_id,
                 {
@@ -1371,14 +1457,16 @@ class TicketService:
                 ),
             )
             query_db.commit()
-            detail = cls.get_ticket_detail_services(query_db, ticket.ticket_id)
+            detail = await cls.get_ticket_detail_services(query_db, ticket.ticket_id)
             return CrudResponseModel(is_success=True, message="翻译成功", result=detail)
         except Exception:
             query_db.rollback()
             raise
 
     @classmethod
-    def delete_ticket(cls, query_db: Session, ticket_id: int, current_user: CurrentUserModel) -> CrudResponseModel:
+    async def delete_ticket(
+        cls, query_db: AsyncSession, ticket_id: int, current_user: CurrentUserModel
+    ) -> CrudResponseModel:
         """
         软删除工单并写入删除事件。
         :param query_db: 数据库会话
@@ -1386,12 +1474,12 @@ class TicketService:
         :param current_user: 当前登录用户
         :return: 操作结果
         """
-        ticket = TicketDao.get_ticket_by_id(query_db, ticket_id)
+        ticket = await TicketDao.get_ticket_by_id(query_db, ticket_id)
         if not ticket:
             return CrudResponseModel(is_success=False, message="工单不存在")
         try:
             now = datetime.now()
-            TicketDao.delete_ticket(
+            await TicketDao.delete_ticket(
                 query_db,
                 ticket_id,
                 {"del_flag": "2", "update_by": _user_name(current_user), "update_time": now},
@@ -1415,8 +1503,8 @@ class TicketService:
             raise
 
     @classmethod
-    def assign_ticket(
-        cls, query_db: Session, ticket_id: int, assign_object: TicketAssignModel, current_user: CurrentUserModel
+    async def assign_ticket(
+        cls, query_db: AsyncSession, ticket_id: int, assign_object: TicketAssignModel, current_user: CurrentUserModel
     ) -> CrudResponseModel:
         """
         指派工单处理人并记录指派历史和事件。
@@ -1426,12 +1514,12 @@ class TicketService:
         :param current_user: 当前登录用户
         :return: 操作结果
         """
-        ticket = TicketDao.get_ticket_by_id(query_db, ticket_id)
+        ticket = await TicketDao.get_ticket_by_id(query_db, ticket_id)
         if not ticket:
             return CrudResponseModel(is_success=False, message="工单不存在")
         try:
             now = datetime.now()
-            TicketDao.add_assign_history(
+            await TicketDao.add_assign_history(
                 query_db,
                 TicketAssignHistory(
                     ticket_id=ticket_id,
@@ -1455,7 +1543,7 @@ class TicketService:
                 update_data["started_at"] = now
             if not ticket.first_response_at:
                 update_data["first_response_at"] = now
-            TicketDao.update_ticket(query_db, ticket_id, update_data)
+            await TicketDao.update_ticket(query_db, ticket_id, update_data)
             TicketDao.add_event_sync(
                 query_db,
                 TicketEvent(
@@ -1491,13 +1579,13 @@ class TicketService:
         :param current_user: 当前登录用户
         :return: 操作结果
         """
-        ticket = TicketDao.get_ticket_by_id(query_db, ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
         if not ticket:
             return CrudResponseModel(is_success=False, message="工单不存在")
         if ticket.status == status_object.to_status:
             return CrudResponseModel(is_success=False, message="目标状态与当前状态一致")
 
-        transition = TicketDao.get_transition(query_db, ticket.status, status_object.to_status)
+        transition = TicketDao.get_transition_sync(query_db, ticket.status, status_object.to_status)
         if not transition:
             message = f"不允许从 {ticket.status} 流转到 {status_object.to_status}"
             return CrudResponseModel(is_success=False, message=message)
@@ -1508,8 +1596,8 @@ class TicketService:
 
         try:
             now = datetime.now()
-            TicketDao.close_open_status_history(query_db, ticket_id, now)
-            TicketDao.add_status_history(
+            TicketDao.close_open_status_history_sync(query_db, ticket_id, now)
+            TicketDao.add_status_history_sync(
                 query_db,
                 TicketStatusHistory(
                     ticket_id=ticket_id,
@@ -1581,7 +1669,7 @@ class TicketService:
                 now=now,
                 update_data=update_data,
             )
-            TicketDao.update_ticket(query_db, ticket_id, update_data)
+            TicketDao.update_ticket_sync(query_db, ticket_id, update_data)
             TicketDao.add_event_sync(
                 query_db,
                 TicketEvent(
@@ -1613,7 +1701,7 @@ class TicketService:
                 ),
             )
             if _is_end_status(status_object.to_status):
-                cls.create_snapshot(
+                cls.create_snapshot_sync(
                     query_db,
                     ticket_id,
                     current_user=current_user,
@@ -1631,7 +1719,7 @@ class TicketService:
                     logger.warning(f"工单[{ticket_id}]关闭后自动提炼知识库失败: {exc}")
             query_db.commit()
             try:
-                sync_config = TicketSyncConfigService.load_sync_config(query_db)
+                sync_config = TicketSyncConfigService.load_sync_config_sync(query_db)
                 TicketLogPullService.cancel_auto_created_active_records_by_ticket_status(
                     query_db,
                     ticket_id=ticket_id,
@@ -1679,7 +1767,7 @@ class TicketService:
         :return: 无。
         """
         try:
-            config = TicketSyncConfigService.load_sync_config(query_db)
+            config = TicketSyncConfigService.load_sync_config_sync(query_db)
             ai_config = config.get("aiClassification") if isinstance(config.get("aiClassification"), dict) else {}
             if not bool(ai_config.get("enabled")) or not bool(ai_config.get("runOnStatusChange")):
                 logger.info(
@@ -1705,7 +1793,7 @@ class TicketService:
                     f"trigger_statuses={','.join(trigger_statuses)}"
                 )
                 return
-            ticket = TicketDao.get_ticket_by_id(query_db, ticket_id)
+            ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
             if not ticket:
                 logger.info(f"工单[{ticket_id}]状态变更AI分类跳过: reason=工单不存在")
                 return
@@ -1750,10 +1838,10 @@ class TicketService:
         :param current_user: 当前登录用户
         :return: 操作结果
         """
-        if not TicketDao.get_ticket_by_id(query_db, ticket_id):
+        if not TicketDao.get_ticket_by_id_sync(query_db, ticket_id):
             return CrudResponseModel(is_success=False, message="工单不存在")
         try:
-            comment = TicketDao.add_comment(
+            comment = TicketDao.add_comment_sync(
                 query_db,
                 TicketComment(
                     ticket_id=ticket_id,
@@ -1798,7 +1886,7 @@ class TicketService:
             )
             outbound_summary = {"skipped": True, "reason": "not_attempted"}
             try:
-                ticket = TicketDao.get_ticket_by_id(query_db, ticket_id)
+                ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
                 if ticket:
                     outbound_summary = TicketMessageSyncService.sync_local_comment_outbound(
                         query_db,
@@ -1824,16 +1912,17 @@ class TicketService:
             raise
 
     @classmethod
-    def list_comment_services(cls, query_db: Session, ticket_id: int) -> list | None:
+    async def list_comment_services(cls, query_db: AsyncSession, ticket_id: int) -> list | None:
         """
         获取工单评论列表。
         :param query_db: 数据库会话
         :param ticket_id: 工单ID
         :return: 评论列表；工单不存在时返回 None
         """
-        if not TicketDao.get_ticket_by_id(query_db, ticket_id):
+        if not await TicketDao.get_ticket_by_id(query_db, ticket_id):
             return None
-        return CamelCaseUtil.transform_result(TicketDao.list_comments(query_db, ticket_id))
+        comments = await TicketDao.list_comments(query_db, ticket_id)
+        return CamelCaseUtil.transform_result(comments)
 
     @classmethod
     def upsert_synced_comment(
@@ -1890,8 +1979,12 @@ class TicketService:
         )
 
     @classmethod
-    def add_event(
-        cls, query_db: Session, ticket_id: int, event_object: TicketEventCreateModel, current_user: CurrentUserModel
+    async def add_event(
+        cls,
+        query_db: AsyncSession,
+        ticket_id: int,
+        event_object: TicketEventCreateModel,
+        current_user: CurrentUserModel,
     ) -> CrudResponseModel:
         """
         新增工单结构化事件，用于排查过程、复现步骤、日志分析、修复和验证记录。
@@ -1901,7 +1994,7 @@ class TicketService:
         :param current_user: 当前登录用户
         :return: 操作结果
         """
-        ticket = TicketDao.get_ticket_by_id(query_db, ticket_id)
+        ticket = await TicketDao.get_ticket_by_id(query_db, ticket_id)
         if not ticket:
             return CrudResponseModel(is_success=False, message="工单不存在")
         try:
@@ -1916,7 +2009,7 @@ class TicketService:
                 now=now,
             )
             if len(update_data) > 2:
-                TicketDao.update_ticket(query_db, ticket_id, update_data)
+                await TicketDao.update_ticket(query_db, ticket_id, update_data)
             event = TicketDao.add_event_sync(
                 query_db,
                 TicketEvent(
@@ -1953,17 +2046,39 @@ class TicketService:
             raise
 
     @classmethod
-    def get_timeline_services(cls, query_db: Session, ticket_id: int) -> dict | None:
+    async def get_timeline_services(cls, query_db: AsyncSession, ticket_id: int) -> dict | None:
         """
         获取工单完整生命周期时间线。
         :param query_db: 数据库会话
         :param ticket_id: 工单ID
         :return: 时间线数据
         """
-        if not TicketDao.get_ticket_by_id(query_db, ticket_id):
+        if not await TicketDao.get_ticket_by_id(query_db, ticket_id):
             return None
-        timeline = TicketDao.get_timeline(query_db, ticket_id, include_comments=False)
+        timeline = await TicketDao.get_timeline(query_db, ticket_id, include_comments=False)
         return {key: CamelCaseUtil.transform_result(value) for key, value in timeline.items()}
+
+    @classmethod
+    def get_ticket_messages_bundle_sync(cls, query_db: Session, ticket_id: int) -> dict:
+        """
+        组装详情页协同消息、ACR快照和相似工单推荐（同步域，供详情接口经线程池调用）。
+        :param query_db: 数据库会话
+        :param ticket_id: 工单ID
+        :return: bundle 字典；工单不存在时返回空 bundle
+        """
+        ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
+        if not ticket:
+            return {}
+        similarity_result = TicketSimilarityQueryService.search_similar_tickets_by_ticket(query_db, ticket_id, limit=5)
+        snapshots = TicketDao.list_snapshots_sync(query_db, ticket_id)
+        return {
+            "messages": CamelCaseUtil.transform_result(TicketDao.list_messages_sync(query_db, ticket_id)),
+            "snapshots": CamelCaseUtil.transform_result(snapshots),
+            "latestSnapshot": CamelCaseUtil.transform_result(snapshots[0]) if snapshots else None,
+            "similarTickets": similarity_result.get("similarTickets") or [],
+            "similarEmbeddingStatus": similarity_result.get("similarEmbeddingStatus") or "disabled",
+            "similarEmbeddingMessage": similarity_result.get("similarEmbeddingMessage") or "",
+        }
 
     @classmethod
     def get_messages_services(cls, query_db: Session, ticket_id: int) -> dict | None:
@@ -1973,13 +2088,13 @@ class TicketService:
         :param ticket_id: 工单ID
         :return: 消息流、快照、最新快照和相似工单
         """
-        ticket = TicketDao.get_ticket_by_id(query_db, ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
         if not ticket:
             return None
         similarity_result = TicketSimilarityQueryService.search_similar_tickets_by_ticket(query_db, ticket_id, limit=5)
-        snapshots = TicketDao.list_snapshots(query_db, ticket_id)
+        snapshots = TicketDao.list_snapshots_sync(query_db, ticket_id)
         return {
-            "messages": CamelCaseUtil.transform_result(TicketDao.list_messages(query_db, ticket_id)),
+            "messages": CamelCaseUtil.transform_result(TicketDao.list_messages_sync(query_db, ticket_id)),
             "snapshots": CamelCaseUtil.transform_result(snapshots),
             "latestSnapshot": CamelCaseUtil.transform_result(snapshots[0]) if snapshots else None,
             "similarTickets": similarity_result.get("similarTickets") or [],
@@ -2005,7 +2120,7 @@ class TicketService:
         :param current_user: 当前登录用户
         :return: 操作结果
         """
-        ticket = TicketDao.get_ticket_by_id(query_db, ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
         if not ticket:
             return CrudResponseModel(is_success=False, message="工单不存在")
         content = str(message_object.content or "").strip()
@@ -2104,15 +2219,15 @@ class TicketService:
         :param current_user: 当前登录用户
         :return: 操作结果
         """
-        ticket = TicketDao.get_ticket_by_id(query_db, ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
         if not ticket:
             return CrudResponseModel(is_success=False, message="工单不存在")
-        existing_articles = (
-            query_db.query(KnowledgeArticle)
-            .filter(KnowledgeArticle.del_flag == "0")
+        article_stmt = (
+            select(KnowledgeArticle)
+            .where(KnowledgeArticle.del_flag == "0")
             .order_by(KnowledgeArticle.update_time.desc(), KnowledgeArticle.create_time.desc())
-            .all()
         )
+        existing_articles = list((query_db.execute(article_stmt)).scalars().all())
         for article in existing_articles:
             related_ids = article.related_ticket_ids or []
             if isinstance(related_ids, dict):
@@ -2123,7 +2238,7 @@ class TicketService:
                     message="知识库案例已存在",
                     result=CamelCaseUtil.transform_result(article),
                 )
-        timeline = TicketDao.get_timeline(query_db, ticket_id)
+        timeline = TicketDao.get_timeline_sync(query_db, ticket_id)
         rca = timeline.get("rca")
         messages = timeline.get("messages") or []
         events = timeline.get("events") or []
@@ -2229,7 +2344,7 @@ class TicketService:
             }
             if item
         ]
-        article = TicketDao.add_knowledge(
+        article = TicketDao.add_knowledge_sync(
             query_db,
             KnowledgeArticle(
                 title=article_title,
@@ -2277,7 +2392,7 @@ class TicketService:
         :param current_user: 当前登录用户
         :return: 操作结果
         """
-        ticket = TicketDao.get_ticket_by_id(query_db, ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
         if not ticket:
             return CrudResponseModel(is_success=False, message="工单不存在")
         try:
@@ -2286,7 +2401,7 @@ class TicketService:
             data["ticket_id"] = ticket_id
             data["created_by_id"] = data.get("created_by_id") or _user_id(current_user)
             data["created_by_name"] = data.get("created_by_name") or _user_name(current_user)
-            rca = TicketDao.upsert_rca(query_db, TicketRca(**data))
+            rca = TicketDao.upsert_rca_sync(query_db, TicketRca(**data))
             ticket_update: dict[str, Any] = {"update_by": _user_name(current_user), "update_time": datetime.now()}
             if rca.root_cause_detail:
                 ticket_update["root_cause"] = rca.root_cause_detail
@@ -2296,7 +2411,7 @@ class TicketService:
                 ticket_update["solution"] = rca.fix_solution
             if not ticket.processed_at and TicketProcessingMetricService.rca_has_conclusion(data):
                 ticket_update["processed_at"] = ticket_update["update_time"]
-            TicketDao.update_ticket(query_db, ticket_id, ticket_update)
+            TicketDao.update_ticket_sync(query_db, ticket_id, ticket_update)
             TicketDao.add_event_sync(
                 query_db,
                 TicketEvent(
@@ -2308,7 +2423,7 @@ class TicketService:
                     event_data={"rca_id": rca.id, "root_cause_category": rca.root_cause_category},
                 ),
             )
-            cls.create_snapshot(
+            cls.create_snapshot_sync(
                 query_db,
                 ticket_id,
                 TicketSnapshotModel(
@@ -2332,14 +2447,14 @@ class TicketService:
             raise
 
     @classmethod
-    def get_workflow_services(cls, query_db: Session) -> dict:
+    async def get_workflow_services(cls, query_db: AsyncSession) -> dict:
         """
         获取工单工作流状态和流转配置。
         :param query_db: 数据库会话
         :return: 工作流配置
         """
         transition_rows = []
-        for transition in TicketDao.list_workflow_transition(query_db):
+        for transition in await TicketDao.list_workflow_transition(query_db):
             item = CamelCaseUtil.transform_result(transition)
             extension = _parse_transition_extension(transition.allowed_roles)
             item["allowedRoles"] = extension["allowed_roles"]
@@ -2348,13 +2463,16 @@ class TicketService:
             item["notifyEnabled"] = extension["notify_enabled"]
             item["notifyRemark"] = extension["notify_remark"]
             transition_rows.append(item)
+        statuses = await TicketDao.list_workflow_status(query_db)
         return {
-            "statuses": CamelCaseUtil.transform_result(TicketDao.list_workflow_status(query_db)),
+            "statuses": CamelCaseUtil.transform_result(statuses),
             "transitions": transition_rows,
         }
 
     @classmethod
-    def save_workflow_status(cls, query_db: Session, status_object: WorkflowStatusModel) -> CrudResponseModel:
+    async def save_workflow_status(
+        cls, query_db: AsyncSession, status_object: WorkflowStatusModel
+    ) -> CrudResponseModel:
         """
         新增或更新工作流状态节点。
         :param query_db: 数据库会话
@@ -2364,16 +2482,16 @@ class TicketService:
         try:
             data = _dump_model(status_object)
             status_id = data.pop("id", None)
-            same_code = TicketDao.get_workflow_status_by_code(query_db, status_object.code)
+            same_code = await TicketDao.get_workflow_status_by_code(query_db, status_object.code)
             if same_code and same_code.id != status_id:
                 return CrudResponseModel(is_success=False, message="状态编码已存在")
             if status_id:
-                if not TicketDao.get_workflow_status_by_id(query_db, status_id):
+                if not await TicketDao.get_workflow_status_by_id(query_db, status_id):
                     return CrudResponseModel(is_success=False, message="状态节点不存在")
-                TicketDao.update_workflow_status(query_db, status_id, data)
+                await TicketDao.update_workflow_status(query_db, status_id, data)
                 query_db.commit()
                 return CrudResponseModel(is_success=True, message="状态节点更新成功")
-            status = TicketDao.add_workflow_status(query_db, WorkflowStatus(**data))
+            status = await TicketDao.add_workflow_status(query_db, WorkflowStatus(**data))
             query_db.commit()
             return CrudResponseModel(
                 is_success=True,
@@ -2385,20 +2503,20 @@ class TicketService:
             raise
 
     @classmethod
-    def delete_workflow_status(cls, query_db: Session, status_id: int) -> CrudResponseModel:
+    async def delete_workflow_status(cls, query_db: AsyncSession, status_id: int) -> CrudResponseModel:
         """
         删除工作流状态节点，已被工单、历史或流转规则引用时禁止删除。
         :param query_db: 数据库会话
         :param status_id: 状态ID
         :return: 操作结果
         """
-        status = TicketDao.get_workflow_status_by_id(query_db, status_id)
+        status = await TicketDao.get_workflow_status_by_id(query_db, status_id)
         if not status:
             return CrudResponseModel(is_success=False, message="状态节点不存在")
-        if TicketDao.count_status_usage(query_db, status.code) > 0:
+        if await TicketDao.count_status_usage(query_db, status.code) > 0:
             return CrudResponseModel(is_success=False, message="状态已被工单、历史或流转规则引用，不能删除")
         try:
-            TicketDao.delete_workflow_status(query_db, status_id)
+            await TicketDao.delete_workflow_status(query_db, status_id)
             query_db.commit()
             return CrudResponseModel(is_success=True, message="状态节点删除成功")
         except Exception:
@@ -2406,9 +2524,9 @@ class TicketService:
             raise
 
     @classmethod
-    def save_workflow_transition(
+    async def save_workflow_transition(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         transition_object: WorkflowTransitionModel,
     ) -> CrudResponseModel:
         """
@@ -2419,9 +2537,9 @@ class TicketService:
         """
         if transition_object.from_status == transition_object.to_status:
             return CrudResponseModel(is_success=False, message="原状态和目标状态不能相同")
-        if not TicketDao.get_workflow_status_by_code(query_db, transition_object.from_status):
+        if not await TicketDao.get_workflow_status_by_code(query_db, transition_object.from_status):
             return CrudResponseModel(is_success=False, message="原状态不存在")
-        if not TicketDao.get_workflow_status_by_code(query_db, transition_object.to_status):
+        if not await TicketDao.get_workflow_status_by_code(query_db, transition_object.to_status):
             return CrudResponseModel(is_success=False, message="目标状态不存在")
 
         try:
@@ -2433,18 +2551,18 @@ class TicketService:
                 "need_resolution": transition_object.need_resolution,
             }
             transition_id = transition_object.id
-            same_transition = TicketDao.get_transition(
+            same_transition = await TicketDao.get_transition(
                 query_db, transition_object.from_status, transition_object.to_status
             )
             if same_transition and same_transition.id != transition_id:
                 return CrudResponseModel(is_success=False, message="该流转规则已存在")
             if transition_id:
-                if not TicketDao.get_workflow_transition_by_id(query_db, transition_id):
+                if not await TicketDao.get_workflow_transition_by_id(query_db, transition_id):
                     return CrudResponseModel(is_success=False, message="流转规则不存在")
-                TicketDao.update_workflow_transition(query_db, transition_id, data)
+                await TicketDao.update_workflow_transition(query_db, transition_id, data)
                 query_db.commit()
                 return CrudResponseModel(is_success=True, message="流转规则更新成功")
-            transition = TicketDao.add_workflow_transition(query_db, WorkflowTransition(**data))
+            transition = await TicketDao.add_workflow_transition(query_db, WorkflowTransition(**data))
             query_db.commit()
             return CrudResponseModel(
                 is_success=True,
@@ -2456,17 +2574,17 @@ class TicketService:
             raise
 
     @classmethod
-    def delete_workflow_transition(cls, query_db: Session, transition_id: int) -> CrudResponseModel:
+    async def delete_workflow_transition(cls, query_db: AsyncSession, transition_id: int) -> CrudResponseModel:
         """
         删除工作流流转规则。
         :param query_db: 数据库会话
         :param transition_id: 流转规则ID
         :return: 操作结果
         """
-        if not TicketDao.get_workflow_transition_by_id(query_db, transition_id):
+        if not await TicketDao.get_workflow_transition_by_id(query_db, transition_id):
             return CrudResponseModel(is_success=False, message="流转规则不存在")
         try:
-            TicketDao.delete_workflow_transition(query_db, transition_id)
+            await TicketDao.delete_workflow_transition(query_db, transition_id)
             query_db.commit()
             return CrudResponseModel(is_success=True, message="流转规则删除成功")
         except Exception:
@@ -2474,7 +2592,9 @@ class TicketService:
             raise
 
     @classmethod
-    def get_user_options_services(cls, query_db: Session, keyword: str | None = None, limit: int = 20) -> list[dict]:
+    async def get_user_options_services(
+        cls, query_db: AsyncSession, keyword: str | None = None, limit: int = 20
+    ) -> list[dict]:
         """
         获取工单指派用户选项。
         :param query_db: 数据库会话
@@ -2483,7 +2603,7 @@ class TicketService:
         :return: 用户选项列表
         """
         safe_limit = min(max(limit or 20, 1), 100)
-        users = TicketDao.get_user_options(query_db, keyword, safe_limit)
+        users = await TicketDao.get_user_options(query_db, keyword, safe_limit)
         return [
             {
                 "userId": user.user_id,
@@ -2496,21 +2616,21 @@ class TicketService:
         ]
 
     @classmethod
-    def get_project_options_services(cls, query_db: Session) -> list[dict[str, Any]]:
+    async def get_project_options_services(cls, query_db: AsyncSession) -> list[dict[str, Any]]:
         """
         获取工单可选测试项目列表。
         :param query_db: 数据库会话
         :return: 项目选项列表
         """
-        projects = (
-            query_db.query(HrmProject)
-            .filter(
+        project_stmt = (
+            select(HrmProject)
+            .where(
                 HrmProject.status == QtrDataStatusEnum.normal.value,
                 HrmProject.del_flag == "0",
             )
             .order_by(HrmProject.order_num.asc(), HrmProject.create_time.desc())
-            .all()
         )
+        projects = list((await query_db.execute(project_stmt)).scalars().all())
         return [
             {
                 "projectId": project.project_id,
@@ -2521,7 +2641,9 @@ class TicketService:
         ]
 
     @classmethod
-    def get_module_options_services(cls, query_db: Session, project_id: int | None = None) -> list[dict[str, Any]]:
+    async def get_module_options_services(
+        cls, query_db: AsyncSession, project_id: int | None = None
+    ) -> list[dict[str, Any]]:
         """
         获取工单可选测试模块列表。
 
@@ -2533,10 +2655,11 @@ class TicketService:
         :param project_id: 目标项目ID；为空时返回全部有效模块
         :return: 模块选项列表
         """
-        query = query_db.query(HrmModule).filter(HrmModule.status == QtrDataStatusEnum.normal.value)
+        module_stmt = select(HrmModule).where(HrmModule.status == QtrDataStatusEnum.normal.value)
         if project_id:
-            query = query.filter(HrmModule.project_id == project_id)
-        modules = query.order_by(HrmModule.sort.asc(), HrmModule.create_time.desc()).all()
+            module_stmt = module_stmt.where(HrmModule.project_id == project_id)
+        module_stmt = module_stmt.order_by(HrmModule.sort.asc(), HrmModule.create_time.desc())
+        modules = list((await query_db.execute(module_stmt)).scalars().all())
         seen_module_ids: set[int] = set()
         unique_modules = []
         for module in modules:
@@ -2564,7 +2687,7 @@ class TicketService:
 
         # 从同步配置 moduleMappings 中提取额外的 moduleCode
         try:
-            config = TicketSyncConfigService.load_sync_config(query_db)
+            config = await TicketSyncConfigService.load_sync_config(query_db)
             for mapping in config.get("moduleMappings") or []:
                 if not isinstance(mapping, dict):
                     continue
@@ -2586,8 +2709,8 @@ class TicketService:
         return result
 
     @classmethod
-    def create_knowledge(
-        cls, query_db: Session, article_object: KnowledgeArticleModel, current_user: CurrentUserModel
+    async def create_knowledge(
+        cls, query_db: AsyncSession, article_object: KnowledgeArticleModel, current_user: CurrentUserModel
     ) -> CrudResponseModel:
         """
         创建知识库文章。
@@ -2601,7 +2724,7 @@ class TicketService:
             data.pop("article_id", None)
             data["created_by_id"] = data.get("created_by_id") or _user_id(current_user)
             data["created_by_name"] = data.get("created_by_name") or _user_name(current_user)
-            article = TicketDao.add_knowledge(query_db, KnowledgeArticle(**data))
+            article = await TicketDao.add_knowledge(query_db, KnowledgeArticle(**data))
             query_db.commit()
             return CrudResponseModel(
                 is_success=True,
@@ -2613,29 +2736,29 @@ class TicketService:
             raise
 
     @classmethod
-    def get_knowledge_list_services(cls, query_db: Session, query: KnowledgeArticleQueryModel):
+    async def get_knowledge_list_services(cls, query_db: AsyncSession, query: KnowledgeArticleQueryModel):
         """
         获取知识库文章列表。
         :param query_db: 数据库会话
         :param query: 查询参数
         :return: 分页结果或列表
         """
-        return TicketDao.get_knowledge_list(query_db, query)
+        return await TicketDao.get_knowledge_list(query_db, query)
 
     @classmethod
-    def get_knowledge_detail_services(cls, query_db: Session, article_id: int) -> dict | None:
+    async def get_knowledge_detail_services(cls, query_db: AsyncSession, article_id: int) -> dict | None:
         """
         获取知识库文章详情。
         :param query_db: 数据库会话
         :param article_id: 文章ID
         :return: 文章详情
         """
-        article = TicketDao.get_knowledge(query_db, article_id)
+        article = await TicketDao.get_knowledge(query_db, article_id)
         return CamelCaseUtil.transform_result(article) if article else None
 
     @classmethod
-    def update_knowledge(
-        cls, query_db: Session, article_object: KnowledgeArticleModel, current_user: CurrentUserModel
+    async def update_knowledge(
+        cls, query_db: AsyncSession, article_object: KnowledgeArticleModel, current_user: CurrentUserModel
     ) -> CrudResponseModel:
         """
         更新知识库文章。
@@ -2644,13 +2767,13 @@ class TicketService:
         :param current_user: 当前登录用户
         :return: 操作结果
         """
-        if not article_object.article_id or not TicketDao.get_knowledge(query_db, article_object.article_id):
+        if not article_object.article_id or not await TicketDao.get_knowledge(query_db, article_object.article_id):
             return CrudResponseModel(is_success=False, message="知识库文章不存在")
         try:
             data = _dump_model(article_object)
             data.pop("article_id", None)
             data["update_time"] = datetime.now()
-            TicketDao.update_knowledge(query_db, article_object.article_id, data)
+            await TicketDao.update_knowledge(query_db, article_object.article_id, data)
             query_db.commit()
             return CrudResponseModel(is_success=True, message="更新成功")
         except Exception:
@@ -2658,7 +2781,9 @@ class TicketService:
             raise
 
     @classmethod
-    def delete_knowledge(cls, query_db: Session, article_id: int, current_user: CurrentUserModel) -> CrudResponseModel:
+    async def delete_knowledge(
+        cls, query_db: AsyncSession, article_id: int, current_user: CurrentUserModel
+    ) -> CrudResponseModel:
         """
         软删除知识库文章。
         :param query_db: 数据库会话
@@ -2666,10 +2791,10 @@ class TicketService:
         :param current_user: 当前登录用户
         :return: 操作结果
         """
-        if not TicketDao.get_knowledge(query_db, article_id):
+        if not await TicketDao.get_knowledge(query_db, article_id):
             return CrudResponseModel(is_success=False, message="知识库文章不存在")
         try:
-            TicketDao.update_knowledge(
+            await TicketDao.update_knowledge(
                 query_db,
                 article_id,
                 {
@@ -2685,9 +2810,9 @@ class TicketService:
             raise
 
     @classmethod
-    def get_statistics_services(
+    async def get_statistics_services(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         begin_time=None,
         end_time=None,
         project_ids: Any = None,
@@ -2704,7 +2829,7 @@ class TicketService:
         :param module_codes: 模块业务码多选过滤
         :return: 统计结果
         """
-        statistics = TicketDao.get_ticket_statistics(
+        statistics = await TicketDao.get_ticket_statistics(
             query_db,
             _date_start(begin_time),
             _date_end(end_time),
@@ -2715,9 +2840,9 @@ class TicketService:
         return _camelize(statistics)
 
     @classmethod
-    def get_statistics_trend_services(
+    async def get_statistics_trend_services(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         begin_time=None,
         end_time=None,
         project_ids: Any = None,
@@ -2738,7 +2863,7 @@ class TicketService:
         :param problem_pattern_codes: 细分问题类型编码多选过滤
         :return: 趋势统计结果
         """
-        statistics = TicketDao.get_statistics_trend(
+        statistics = await TicketDao.get_statistics_trend(
             query_db,
             _date_start(begin_time),
             _date_end(end_time),
@@ -2757,7 +2882,7 @@ class TicketService:
         current_user: CurrentUserModel,
     ):
         """
-        在线程池中使用独立数据库会话创建工单，避免同步 AI、日志拉取等保存链路阻塞 FastAPI 事件循环。
+        在线程池中使用独立同步数据库会话创建工单，AI、日志拉取等保存链路尚未异步化，整体留在同步域。
         :param ticket_object: 新增工单请求体，包含标题、描述、项目、模块和自动化配置。
         :param current_user: 当前登录用户，用于写入创建人、更新人和审计字段。
         :return: 工单创建服务返回结果。
@@ -2772,7 +2897,7 @@ class TicketService:
         current_user: CurrentUserModel,
     ):
         """
-        在线程池中使用独立数据库会话更新工单，避免同步翻译等耗时保存链路阻塞其他接口。
+        在线程池中使用独立同步数据库会话更新工单，翻译等耗时链路尚未异步化，整体留在同步域。
         :param ticket_object: 编辑工单请求体，包含工单ID、基础字段、人员、标签和自动化配置。
         :param current_user: 当前登录用户，用于写入更新人和事件操作者。
         :return: 工单更新服务返回结果。

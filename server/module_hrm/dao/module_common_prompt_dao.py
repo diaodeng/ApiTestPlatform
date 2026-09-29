@@ -1,4 +1,5 @@
-from sqlalchemy import distinct, func
+from sqlalchemy import distinct, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_hrm.entity.do.module_common_prompt_do import HrmModuleCommonPrompt
@@ -25,8 +26,22 @@ class ModuleCommonPromptDao:
         )
 
     @classmethod
-    def get_by_code(cls, db: Session, module_code: str, *, enabled_only: bool = False, include_deleted: bool = False):
-        """按模块编码查询提示词。"""
+    async def get_by_code(
+        cls, db: AsyncSession, module_code: str, *, enabled_only: bool = False, include_deleted: bool = False
+    ):
+        """按模块编码查询提示词（异步主方法）。"""
+        stmt = select(HrmModuleCommonPrompt).where(HrmModuleCommonPrompt.module_code == module_code)
+        if not include_deleted:
+            stmt = stmt.where(HrmModuleCommonPrompt.del_flag == "0")
+        if enabled_only:
+            stmt = stmt.where(HrmModuleCommonPrompt.enabled.is_(True))
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    def get_by_code_sync(
+        cls, db: Session, module_code: str, *, enabled_only: bool = False, include_deleted: bool = False
+    ):
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         query = db.query(HrmModuleCommonPrompt).filter(HrmModuleCommonPrompt.module_code == module_code)
         if not include_deleted:
             query = query.filter(HrmModuleCommonPrompt.del_flag == "0")
@@ -69,7 +84,11 @@ class ModuleCommonPromptDao:
                 func.count(HrmModule.module_id).label("module_count"),
                 func.count(distinct(HrmModule.project_id)).label("project_count"),
             )
-            .filter(HrmModule.module_code.isnot(None), HrmModule.module_code != "", HrmModule.status == QtrDataStatusEnum.normal.value)
+            .filter(
+                HrmModule.module_code.isnot(None),
+                HrmModule.module_code != "",
+                HrmModule.status == QtrDataStatusEnum.normal.value,
+            )
             .group_by(HrmModule.module_code)
             .order_by(HrmModule.module_code.asc())
         )

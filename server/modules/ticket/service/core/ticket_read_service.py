@@ -83,7 +83,7 @@ class TicketReadService:
     @classmethod
     def _attach_issue(cls, db: Session, data: dict[str, Any], ticket: Ticket) -> None:
         """组装当前工单的 Issue 摘要，未归因时保留空字段。"""
-        issue = TicketIssueDao.get_issue_by_id(db, ticket.issue_id)
+        issue = TicketIssueDao.get_issue_by_id_sync(db, ticket.issue_id)
         if not issue:
             data.setdefault("issueNo", "")
             data.setdefault("issueTitle", "")
@@ -106,7 +106,7 @@ class TicketReadService:
     @classmethod
     def _attach_similarity_case(cls, db: Session, data: dict[str, Any], ticket_id: int) -> None:
         """组装当前工单自身的相似处理案例摘要，供详情页展示案例状态和人工确认入口。"""
-        case = TicketDao.get_ticket_similarity_case(db, ticket_id)
+        case = TicketDao.get_ticket_similarity_case_sync(db, ticket_id)
         if not case:
             data["similarityCase"] = {"caseStatus": "none"}
             return
@@ -132,22 +132,22 @@ class TicketReadService:
     @classmethod
     def get_summary(cls, db: Session, ticket_id: int) -> TicketSummaryModel | None:
         """查询轻量工单概览，并返回当前三层 AI 提示词摘要。"""
-        ticket = TicketDao.get_ticket_by_id(db, ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(db, ticket_id)
         if not ticket:
             logger.info(f"工单概览未查询到工单 | ticket_id={ticket_id}")
             return None
         data = CamelCaseUtil.transform_result(ticket)
         data["projectName"] = str(data.get("projectName") or data.get("merchantName") or "").strip()
         data["merchantName"] = data.get("merchantName") or data["projectName"]
-        TicketVersionService.attach_ticket_version_labels(db, [data])
+        TicketVersionService.attach_ticket_version_labels_sync(db, [data])
         cls._attach_issue(db, data, ticket)
         cls._attach_relation_codes(db, data, ticket)
         cls._attach_similarity_case(db, data, ticket_id)
         # 仅读取已有摘要表中的最新一条，不触发日志、AI、向量或提示词计算。
-        data["latestLogPull"] = TicketLogPullService.get_latest_summary(db, ticket_id)
-        data["latestAiAnalysis"] = TicketAiAnalysisService.get_latest_summary(db, ticket_id)
+        data["latestLogPull"] = TicketLogPullService.get_latest_summary_sync(db, ticket_id)
+        data["latestAiAnalysis"] = TicketAiAnalysisService.get_latest_summary_sync(db, ticket_id)
         data["aiTokenSummary"] = TicketAiDao.get_ticket_token_summary(db, ticket_id)
-        data["aiPromptLayers"] = TicketPromptService.resolve_prompt_layers(db, ticket)
+        data["aiPromptLayers"] = TicketPromptService.resolve_prompt_layers_sync(db, ticket)
         for key in (
             "ticketId",
             "projectId",
@@ -173,7 +173,7 @@ class TicketReadService:
         :param ticket_id: 工单ID
         :return: 工单编辑回填模型
         """
-        ticket = TicketDao.get_ticket_by_id(db, ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(db, ticket_id)
         if not ticket:
             logger.info(f"工单编辑详情未查询到工单 | ticket_id={ticket_id}")
             return None
@@ -191,10 +191,10 @@ class TicketReadService:
             origin_description = description.split("【AI翻译】", 1)[0].strip()
         data["originalDescription"] = origin_description or description
         data["aiTranslation"] = extra_data.get("ai_translation") or ""
-        TicketVersionService.attach_ticket_version_labels(db, [data])
+        TicketVersionService.attach_ticket_version_labels_sync(db, [data])
         cls._attach_relation_codes(db, data, ticket)
         # 最近一次日志拉取摘要：单条摘要表查询，供日志拉取记录页预填兜底使用
-        data["latestLogPull"] = TicketLogPullService.get_latest_summary(db, ticket_id)
+        data["latestLogPull"] = TicketLogPullService.get_latest_summary_sync(db, ticket_id)
         # 主键与关联 ID 统一转字符串，避免前端 Number 精度失真；更新模型负责解析回整数
         for key in (
             "ticketId",
@@ -276,7 +276,7 @@ class TicketReadService:
     @classmethod
     def get_similar_tickets(cls, db: Session, ticket_id: int, limit: int) -> TicketSimilarResponseModel | None:
         """查询相似工单并使用白名单字段投影，先查缓存，未命中再执行完整相似链路。"""
-        if not TicketDao.get_ticket_by_id(db, ticket_id):
+        if not TicketDao.get_ticket_by_id_sync(db, ticket_id):
             logger.info(f"相似工单未查询到源工单 | ticket_id={ticket_id}")
             return None
         cache_key = cls._build_similar_cache_key(db, ticket_id, limit)
@@ -306,9 +306,9 @@ class TicketReadService:
     @classmethod
     def get_messages_page(cls, db: Session, ticket_id: int, limit: int) -> TicketMessagesPageResponseModel | None:
         """按需查询最近消息，保留旧消息接口的完整返回契约。"""
-        if not TicketDao.get_ticket_by_id(db, ticket_id):
+        if not TicketDao.get_ticket_by_id_sync(db, ticket_id):
             return None
-        rows = TicketDao.list_messages(db, ticket_id, limit=limit + 1)
+        rows = TicketDao.list_messages_sync(db, ticket_id, limit=limit + 1)
         has_more = len(rows) > limit
         items = rows[-limit:] if has_more else rows
         logger.info(
@@ -323,9 +323,9 @@ class TicketReadService:
     @classmethod
     def get_snapshots_page(cls, db: Session, ticket_id: int, limit: int) -> TicketSnapshotsPageResponseModel | None:
         """按需查询最近 ACR 快照，返回最新版本优先。"""
-        if not TicketDao.get_ticket_by_id(db, ticket_id):
+        if not TicketDao.get_ticket_by_id_sync(db, ticket_id):
             return None
-        rows = TicketDao.list_snapshots(db, ticket_id, limit=limit + 1)
+        rows = TicketDao.list_snapshots_sync(db, ticket_id, limit=limit + 1)
         has_more = len(rows) > limit
         items = rows[:limit]
         logger.info(

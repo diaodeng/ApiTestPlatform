@@ -71,7 +71,7 @@ class TicketSimilarityCaseService:
         if not payload["rootCause"] and not payload["solution"]:
             logger.info(f"跳过相似案例草稿: ticket_id={ticket.ticket_id}, reason=缺少根因和解决方案")
             return None
-        existing = TicketDao.get_ticket_similarity_case(db, ticket.ticket_id)
+        existing = TicketDao.get_ticket_similarity_case_sync(db, ticket.ticket_id)
         text = cls.build_case_text(payload, ticket)
         content_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
         status = existing.case_status if existing and existing.case_status == "verified" else "draft"
@@ -113,7 +113,7 @@ class TicketSimilarityCaseService:
         normalized = str(status or "").strip().lower()
         if normalized not in {"draft", "verified", "rejected"}:
             raise ValueError("案例状态只支持 draft、verified 或 rejected")
-        case = TicketDao.get_ticket_similarity_case(db, ticket.ticket_id) or cls.upsert_draft(db, ticket)
+        case = TicketDao.get_ticket_similarity_case_sync(db, ticket.ticket_id) or cls.upsert_draft(db, ticket)
         if not case:
             raise ValueError("当前工单缺少可沉淀的根因或解决方案")
         if normalized == "verified" and not (
@@ -184,8 +184,8 @@ class TicketSimilarityCaseService:
         """使用独立会话生成案例向量，避免外部 Embedding 阻塞业务事务。"""
         del trace_id
         with SessionLocal() as db:
-            ticket = TicketDao.get_ticket_by_id(db, ticket_id)
-            case = TicketDao.get_ticket_similarity_case(db, ticket_id)
+            ticket = TicketDao.get_ticket_by_id_sync(db, ticket_id)
+            case = TicketDao.get_ticket_similarity_case_sync(db, ticket_id)
             if not ticket or not case or (case_status and case.case_status != case_status):
                 logger.info(
                     f"跳过相似案例异步索引: ticket_id={ticket_id}, reason=案例不存在或状态已变化"
@@ -197,7 +197,7 @@ class TicketSimilarityCaseService:
                 logger.info(f"相似案例异步索引完成: ticket_id={ticket_id}, status={case.case_status}")
             except Exception as exc:
                 db.rollback()
-                failed_case = TicketDao.get_ticket_similarity_case(db, ticket_id)
+                failed_case = TicketDao.get_ticket_similarity_case_sync(db, ticket_id)
                 if failed_case:
                     failed_case.last_index_status = "failed"
                     failed_case.last_index_error = str(exc)[:2000]
@@ -222,7 +222,7 @@ class TicketSimilarityCaseService:
             if case.case_status == "verified"
             else TicketEmbeddingService.SCOPE_CASE_DRAFT
         )
-        rca = TicketDao.list_rca_by_ticket_ids(db, [ticket.ticket_id]).get(ticket.ticket_id)
+        rca = TicketDao.list_rca_by_ticket_ids_sync(db, [ticket.ticket_id]).get(ticket.ticket_id)
         TicketEmbeddingService.vectorize_ticket(
             db,
             ticket,

@@ -672,7 +672,7 @@ class TicketEmbeddingService:
         :return: 成功写入向量数量
         """
         active_config = config or cls.get_similarity_config(query_db)
-        rca_map = TicketDao.list_rca_by_ticket_ids(query_db, [ticket.ticket_id for ticket in tickets])
+        rca_map = TicketDao.list_rca_by_ticket_ids_sync(query_db, [ticket.ticket_id for ticket in tickets])
         count = 0
         for ticket in tickets:
             cls.vectorize_ticket(
@@ -775,7 +775,7 @@ class TicketEmbeddingService:
                 f"工单向量重建批次开始: offset={current_offset}, batchSize={len(batch)}, "
                 f"processed={processed}, failed={failed}"
             )
-            rca_map = TicketDao.list_rca_by_ticket_ids(query_db, [ticket.ticket_id for ticket in batch])
+            rca_map = TicketDao.list_rca_by_ticket_ids_sync(query_db, [ticket.ticket_id for ticket in batch])
             for ticket in batch:
                 try:
                     record = cls.vectorize_ticket(
@@ -940,7 +940,7 @@ class TicketEmbeddingService:
         version = str(embedding_config.get("version") or cls.VERSION)
         dimension = cls._safe_int(embedding_config.get("dimension"), cls.DIMENSION, 1, 16384)
         normalized_scope = str(embedding_scope or cls.SCOPE_SYMPTOM).strip() or cls.SCOPE_SYMPTOM
-        rca_map = TicketDao.list_rca_by_ticket_ids(query_db, [ticket.ticket_id])
+        rca_map = TicketDao.list_rca_by_ticket_ids_sync(query_db, [ticket.ticket_id])
         text = cls.build_ticket_text(
             ticket,
             rca=rca_map.get(ticket.ticket_id),

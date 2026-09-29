@@ -59,7 +59,7 @@ class TicketAutoClassificationService:
                 f"reason=当前场景入参未启用且未强制重归类, source_type={source_type}"
             )
             return ticket, {"skipped": True, "skipReason": "当前场景未启用AI分类统计"}
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         if not cls.should_run_ai_classification_for_scene(config, source_type) and not force_reclassify:
             logger.info(
                 f"工单AI分类统计跳过: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
@@ -207,9 +207,9 @@ class TicketAutoClassificationService:
             if getattr(ticket, "problem_pattern_verified", None) is None:
                 update_data["problem_pattern_verified"] = False
 
-        TicketDao.update_ticket(db, ticket.ticket_id, update_data)
+        TicketDao.update_ticket_sync(db, ticket.ticket_id, update_data)
         db.commit()
-        ticket = TicketDao.get_ticket_by_id(db, ticket.ticket_id) or ticket
+        ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
         logger.info(
             f"工单AI分类统计回填完成: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
             f"category={result_payload.get('categoryName') or '-'}, "
