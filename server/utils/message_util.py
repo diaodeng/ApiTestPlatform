@@ -144,6 +144,31 @@ class FeiShuHandler:
             logger.error("==============飞书推送异常===========")
             logger.error(e, exc_info=True)
 
+    async def push_async(self, content):
+        """异步推送变体：与 push 语义一致，供事件循环链路直接 await 使用（同步 push 留给未迁移域，阶段6删除）。"""
+        if not self.config.push:
+            logger.info(f"飞书推送配置关闭，不推送：push=={self.config.push}")
+            return
+
+        # 没配置参数则直接返回
+        if not self._token or not self._secret_key:
+            logger.info(f"没有飞书推送配置，不推送：token=={self._token}; secret_key=={self._secret_key}")
+            return
+        try:
+            headers = {"content_type": "application/json"}
+            json_str = self.content_text(content)
+            logger.info("飞书机器人发送的内容：{}".format(json_str))  # noqa: UP032
+            if self._token.startswith("https:"):
+                url = self._token
+            else:
+                url = f"https://open.feishu.cn/open-apis/bot/v2/hook/{self._token}"
+            async with httpx.AsyncClient(verify=False) as client:
+                res = await client.post(url=url, headers=headers, content=json.dumps(json_str))
+            logger.info(f"飞书推送结果 {res.status_code}：{res.text}")
+        except Exception as e:
+            logger.error("==============飞书推送异常===========")
+            logger.error(e, exc_info=True)
+
     def upload_image(self):
         pass
 

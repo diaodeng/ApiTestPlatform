@@ -247,8 +247,8 @@ xmlns="http://www.w3.org/TR/REC-html40">
                 f"报告文件：{report_payload.get('fileName')}\n"
                 f"大小：{report_payload.get('fileSize')} 字节"
             )
-            # push 内部会调用 content_text 组装卡片，这里传纯文本。
-            robot.push(content)
+            # push_async 内部会调用 content_text 组装卡片，这里传纯文本。
+            await robot.push_async(content)
             logger.info(f"配置任务报告飞书通知已推送: task_run_id={task_run_id}")
         except Exception as exc:
             logger.warning(f"配置任务报告飞书通知推送失败（不影响归档）: task_run_id={task_run_id}, error={exc}")

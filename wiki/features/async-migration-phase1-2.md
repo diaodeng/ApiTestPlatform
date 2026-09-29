@@ -266,3 +266,67 @@ pytest 全量 25F/557P/17E 与基线逐项一致；sqlite E2E：Agent 登记 →
 版本草稿 → 发布（指针回写）→ 运行执行（Agent 离线正确落 FAILED 终态）→ 阶段
 快照查询 → 定时配置读写 → 版本复制 → 凭证映射保存 → 报告生成归档（Word 文件
 落盘 + 产物登记）→ 产物列表，全链路 200，协程泄漏 0。
+
+## 阶段4（2026-09-29，本次）
+
+httpx 同步调用收口（第一批）：unidata 整域 + utils 层飞书推送。
+
+先全量扫描了 server 下全部 `httpx.Client` / `httpx.post/get/...` 调用点（11 个文件），
+按"是否在事件循环链路上"划分边界：
+
+- **本批迁移**（事件循环可达）：unidata 整域 4 个 service + controller、
+  message_util.FeiShuHandler（加 push_async 变体）、report_service 飞书推送 await 化；
+- **留在同步域**（调用方在 run_in_threadpool / Celery 线程 / 专用采集线程，
+  单点改 async 会破坏整链，随各域迁移一并收口）：ticket 域（embedding 13 处、
+  analysis 网关、log_pull 外部提交/查询、remote_sync 拉取/回写、sync_notify 飞书
+  开放平台）、module_admin 的 ai_provider_protocol、module_hrm 的 case_run_utils
+  （quickjs 注入回调）、utils/metrics/collect（指标推送线程）。
+
+### unidata 域改动
+
+- `unidata_gateway_service`：`httpx.Client` → `httpx.AsyncClient`，
+  `build_source_client` 改 async 并直接 await
+  `CredentialResolveService.resolve_http_headers`（不再走 _sync 过渡变体），
+  全部请求方法 `_request_json/_request_with_network_guard/list_*/execute_query/
+  probe_engine/get_table_detail` async 化，`client.close()` → `await client.aclose()`；
+  网络异常转译、分页保护、600s+30s 长超时语义全部不变；
+- `unidata_config_service`：ConfigDao 切异步版 `get_config_detail_by_key`，
+  懒初始化 `db.commit()/db.refresh()` await 化；
+- `unidata_query_service`/`unidata_engine_service`：编排方法全 async，
+  engine 探测缓存（进程内 TTL + threading.Lock）语义不变；
+- `unidata_controller`：6 接口去 run_in_threadpool，`get_db` → `async_get_db` 直接 await；
+- `resolve_http_headers_sync` 的 unidata 调用方清零（剩余调用方仅 ticket 域）。
+
+### utils 层改动
+
+- `message_util.FeiShuHandler` 新增 `push_async`（AsyncClient，语义与 push 一致）；
+  同步 `push` 保留给未迁移域（ticket_notify/ticket_sync_notify/hrm runner），
+  阶段6 统一删除；
+- `configuration_task/report_service._notify_feishu` 改 await `push_async`，
+  配置任务报告链路的飞书推送不再阻塞事件循环。
+
+**显式不做**：`utils/feishu.py` 为死代码（仅 scheduler_promo.py 注释引用），
+列入阶段6清理清单。
+
+### 测试
+
+`test_unidata_query_service.py` 13 用例全部转 pytest-asyncio：桩客户端 aclose 化、
+mock 替身 async 化、`httpx.BaseTransport` → `httpx.AsyncBaseTransport`、
+`handle_request` → `handle_async_request`；纯函数用例（strip_highlight 等）保持同步。
+
+### 验证
+
+- pytest 全量 25F/557P/17E 与基线逐项一致（diff 为空）；
+- ruff concise 输出 611 条与基线逐条一致（0 增量）；
+- sqlite E2E（真实起服 + 登录 + 建凭证/绑定 + 写 sys_config）：
+  /unidata/sources（首次懒初始化）→ engines → databases → tables →
+  table-columns → query 6 接口全 200；engines/query 走完整链
+  （config 读取 → 凭证投影 → AsyncClient → 不可达地址 ConnectError →
+  友好转译），错误文案与迁移前一致；协程泄漏 0；
+  E2E 首轮发现并修复 `list_sources` 懒初始化 `db.commit()/db.refresh()` 漏 await
+  （单测桩覆盖不到，真实会话才暴露）。
+
+### 遗留
+
+阶段4 剩余部分随域迁移收口：ticket 域 httpx（pull/remote_sync/sync_notify/
+embedding/analysis）、ai_provider_protocol、hrm case_run_utils、metrics collect。

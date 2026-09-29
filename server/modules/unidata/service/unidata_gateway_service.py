@@ -29,21 +29,21 @@ class UnidataGatewayService:
     """Unidata OpenAPI 调用网关。"""
 
     @classmethod
-    def build_source_client(cls, db, source_code: str) -> tuple[httpx.Client, object]:
+    async def build_source_client(cls, db, source_code: str) -> tuple[httpx.AsyncClient, object]:
         """按数据源编码解析凭证并构造带鉴权的 HTTP 客户端，供各业务服务共享。
 
         :param db: 数据库会话
         :param source_code: 数据源编码
-        :return: (httpx 客户端, 数据源模型)
+        :return: (httpx 异步客户端, 数据源模型)
         :raises ValueError: 数据源未配置、凭证未绑定、凭证不可用或域名不在白名单时抛出明确错误
         """
-        source = UnidataConfigService.get_enabled_source(db, source_code)
+        source = await UnidataConfigService.get_enabled_source(db, source_code)
         if not source.credential_binding_id:
             raise ValueError(
                 f"大数据查询数据源 '{source.code}' 未绑定统一凭证，"
                 "请在系统参数 unidata.query.sources 中维护 credentialBindingId"
             )
-        auth_headers = CredentialResolveService.resolve_http_headers_sync(
+        auth_headers = await CredentialResolveService.resolve_http_headers(
             db, source.credential_binding_id, source.base_url
         )
         timeout_seconds = 600.0 + _HTTP_TIMEOUT_BUFFER_SECONDS
@@ -51,7 +51,7 @@ class UnidataGatewayService:
         return client, source
 
     @classmethod
-    def _build_client(cls, base_url: str, auth_headers: dict[str, str], timeout_seconds: float) -> httpx.Client:
+    def _build_client(cls, base_url: str, auth_headers: dict[str, str], timeout_seconds: float) -> httpx.AsyncClient:
         """构造带鉴权头的 HTTP 客户端。
 
         timeout_seconds 是读超时（覆盖 SQL 执行的长耗时）；连接建立单独用短超时，
@@ -63,21 +63,21 @@ class UnidataGatewayService:
             write=_HTTP_TIMEOUT_BUFFER_SECONDS,
             pool=_HTTP_TIMEOUT_BUFFER_SECONDS,
         )
-        return httpx.Client(
+        return httpx.AsyncClient(
             base_url=base_url,
             headers=auth_headers,
             timeout=timeout,
         )
 
     @classmethod
-    def _request_json(cls, client: httpx.Client, method: str, path: str, **kwargs) -> dict:
+    async def _request_json(cls, client: httpx.AsyncClient, method: str, path: str, **kwargs) -> dict:
         """执行请求并把 Unidata 统一响应转译为业务结果。
 
         Unidata 业务失败会以 HTTP 502 + code=UPSTREAM_BAD_RESPONSE 返回，
         真实原因在 message 中（如权限不足、仅支持单条 SELECT），此处转译为
         带 cause 的 ValueError，由上层控制器转成友好错误。
         """
-        response = cls._request_with_network_guard(client, method, path, **kwargs)
+        response = await cls._request_with_network_guard(client, method, path, **kwargs)
         if response.status_code != 200:
             message = cls._extract_error_message(response)
             logger.warning(
@@ -92,14 +92,14 @@ class UnidataGatewayService:
         return payload
 
     @staticmethod
-    def _request_with_network_guard(client: httpx.Client, method: str, path: str, **kwargs):
+    async def _request_with_network_guard(client: httpx.AsyncClient, method: str, path: str, **kwargs):
         """执行请求并把网络层异常（连接失败/DNS/超时）翻译为带指引的业务错误。
 
         部署服务器与 Unidata 网关不在同一网络区域时会抛 httpx.ConnectError 等，
         不翻译的话控制器会返回 500，运维无法从提示定位是网络不通。
         """
         try:
-            return client.request(method, path, **kwargs)
+            return await client.request(method, path, **kwargs)
         except httpx.HTTPError as exc:
             request_url = ""
             try:
@@ -124,11 +124,11 @@ class UnidataGatewayService:
         return response.text[:300]
 
     @classmethod
-    def list_database_permissions(cls, client: httpx.Client, workbench_code: str) -> list[dict]:
+    async def list_database_permissions(cls, client: httpx.AsyncClient, workbench_code: str) -> list[dict]:
         """分页拉取当前账号的表权限清单（原始行，含 dbName/tableName/authType）。"""
         rows: list[dict] = []
         for page in range(1, _MAX_PAGES + 1):
-            payload = cls._request_json(client, "GET", "/api/v1/assets/table-privileges/my", params={
+            payload = await cls._request_json(client, "GET", "/api/v1/assets/table-privileges/my", params={
                 "workbenchCode": workbench_code,
                 "pageNo": page,
                 "pageSize": _PAGE_SIZE_LIMIT,
@@ -140,7 +140,7 @@ class UnidataGatewayService:
         return rows
 
     @classmethod
-    def list_databases(cls, client: httpx.Client, workbench_code: str, keyword: str = "") -> list[dict]:
+    async def list_databases(cls, client: httpx.AsyncClient, workbench_code: str, keyword: str = "") -> list[dict]:
         """分页拉取全量正式元数据库清单（不做权限过滤，仅供目录展示）。"""
         rows: list[dict] = []
         for page in range(1, _MAX_PAGES + 1):
@@ -151,7 +151,7 @@ class UnidataGatewayService:
             }
             if keyword:
                 params["keyword"] = keyword
-            payload = cls._request_json(client, "GET", "/api/v1/assets/databases", params=params)
+            payload = await cls._request_json(client, "GET", "/api/v1/assets/databases", params=params)
             page_rows = extract_payload_rows(payload)
             rows.extend(row for row in page_rows if isinstance(row, dict))
             if len(page_rows) < _PAGE_SIZE_LIMIT:
@@ -159,9 +159,9 @@ class UnidataGatewayService:
         return rows
 
     @classmethod
-    def list_tables_by_database(
+    async def list_tables_by_database(
         cls,
-        client: httpx.Client,
+        client: httpx.AsyncClient,
         workbench_code: str,
         db_name: str,
         max_rows: int = 1000,
@@ -180,7 +180,7 @@ class UnidataGatewayService:
                 "pageNo": page,
                 "pageSize": _PAGE_SIZE_LIMIT,
             }
-            payload = cls._request_json(client, "GET", "/api/v1/assets/tables", params=params)
+            payload = await cls._request_json(client, "GET", "/api/v1/assets/tables", params=params)
             page_rows = extract_payload_rows(payload)
             if not page_rows:
                 break
@@ -196,9 +196,9 @@ class UnidataGatewayService:
         return collected
 
     @classmethod
-    def execute_query(
+    async def execute_query(
         cls,
-        client: httpx.Client,
+        client: httpx.AsyncClient,
         workbench_code: str,
         sql: str,
         max_rows: int,
@@ -209,7 +209,7 @@ class UnidataGatewayService:
         body: dict = {"sql": sql, "maxRows": max_rows, "timeoutSeconds": timeout_seconds}
         if engine:
             body["engine"] = engine
-        payload = cls._request_json(
+        payload = await cls._request_json(
             client,
             "POST",
             "/api/v1/assets/query/execute",
@@ -222,7 +222,7 @@ class UnidataGatewayService:
         return data
 
     @classmethod
-    def probe_engine(cls, client: httpx.Client, workbench_code: str, engine: str) -> tuple[bool, str]:
+    async def probe_engine(cls, client: httpx.AsyncClient, workbench_code: str, engine: str) -> tuple[bool, str]:
         """用最小查询（SELECT 1）探测指定引擎是否真正可用。
 
         :param client: 已带鉴权的 HTTP 客户端
@@ -231,15 +231,15 @@ class UnidataGatewayService:
         :return: (是否可用, 不可用原因)
         """
         try:
-            cls.execute_query(client, workbench_code, "SELECT 1", 1, _PROBE_TIMEOUT_SECONDS, engine)
+            await cls.execute_query(client, workbench_code, "SELECT 1", 1, _PROBE_TIMEOUT_SECONDS, engine)
             return True, ""
         except ValueError as exc:
             return False, str(exc)
 
     @classmethod
-    def get_table_detail(cls, client: httpx.Client, workbench_code: str, table_full_name: str) -> dict:
+    async def get_table_detail(cls, client: httpx.AsyncClient, workbench_code: str, table_full_name: str) -> dict:
         """获取表详情（含字段清单 fields，字段含 name/type/comment）。"""
-        payload = cls._request_json(
+        payload = await cls._request_json(
             client,
             "GET",
             "/api/v1/assets/table-detail",
