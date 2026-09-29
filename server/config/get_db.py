@@ -1,38 +1,8 @@
-from collections.abc import Callable
-from typing import Any
-
-from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import text
-from sqlalchemy.orm import Session
 
-from config.database import DATABASE_BACKEND, Base, SessionLocal, engine
+from config.database import DATABASE_BACKEND, AsyncSessionLocal, Base, SessionLocal, engine
 from scripts.seed_sqlite_from_init_sql import auto_seed_current_sqlite_if_needed
 from utils.log_util import logger
-
-
-class AsyncSessionProxy:
-    """把同步 SQLAlchemy Session 包装成可在 async 环境下调用的代理类。"""
-
-    def __init__(self, sync_session: Session):
-        self._sync_session = sync_session
-
-    def __getattr__(self, item: str) -> Callable[..., Any]:
-        """拦截方法调用，自动转成 run_in_threadpool。"""
-        attr = getattr(self._sync_session, item)
-
-        if callable(attr):
-
-            async def async_attr(*args, **kwargs):
-                return await run_in_threadpool(attr, *args, **kwargs)
-
-            return async_attr
-        return attr
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, exc_type, exc_val, exc_tb):
-        await run_in_threadpool(self._sync_session.close)
 
 
 def get_db_pro():
@@ -50,10 +20,18 @@ def get_db_pro():
         current_db.close()
 
 
-async def async_get_db_pro():
-    sync_session = SessionLocal()
-    async with AsyncSessionProxy(sync_session) as session:
-        yield session
+async def async_get_db():
+    """
+    异步数据库会话依赖：供 async 接口使用，事务语义与 get_db_pro 完全一致：
+    正常路径 commit、异常路径 rollback、最终关闭连接。
+    """
+    async with AsyncSessionLocal() as session:
+        try:
+            yield session
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
 
 
 async def init_create_table():

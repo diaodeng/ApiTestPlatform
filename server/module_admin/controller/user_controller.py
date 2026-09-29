@@ -104,7 +104,7 @@ async def edit_system_user(request: Request,
     try:
         edit_user.update_by = current_user.user.user_name
         edit_user.update_time = datetime.now()
-        edit_user_result = UserService.edit_user_services(query_db, edit_user)
+        edit_user_result = await UserService.edit_user_services(query_db, edit_user)
         if edit_user_result.is_success:
             logger.info(edit_user_result.message)
             return ResponseUtil.success(msg=edit_user_result.message)
@@ -150,7 +150,7 @@ async def reset_system_user_pwd(request: Request,
         edit_user.update_by = current_user.user.user_name
         edit_user.update_time = datetime.now()
         edit_user.type = 'pwd'
-        edit_user_result = UserService.edit_user_services(query_db, edit_user)
+        edit_user_result = await UserService.edit_user_services(query_db, edit_user)
         if edit_user_result.is_success:
             logger.info(edit_user_result.message)
             return ResponseUtil.success(msg=edit_user_result.message)
@@ -172,7 +172,7 @@ async def change_system_user_status(request: Request,
         edit_user.update_by = current_user.user.user_name
         edit_user.update_time = datetime.now()
         edit_user.type = 'status'
-        edit_user_result = UserService.edit_user_services(query_db, edit_user)
+        edit_user_result = await UserService.edit_user_services(query_db, edit_user)
         if edit_user_result.is_success:
             logger.info(edit_user_result.message)
             return ResponseUtil.success(msg=edit_user_result.message)
@@ -208,7 +208,7 @@ async def query_detail_system_user(request: Request,
                                    query_db: Session = Depends(get_db),
                                    current_user: CurrentUserModel = Depends(LoginService.get_current_user)):
     try:
-        detail_user_result = UserService.user_detail_services(query_db, user_id)
+        detail_user_result = await UserService.user_detail_services(query_db, user_id)
         logger.info(f'获取user_id为{user_id}的信息成功')
         return ResponseUtil.success(model_content=detail_user_result)
     except Exception as e:
@@ -240,7 +240,7 @@ async def change_system_user_profile_avatar(request: Request,
             updateTime=datetime.now(),
             type='avatar'
         )
-        edit_user_result = UserService.edit_user_services(query_db, edit_user)
+        edit_user_result = await UserService.edit_user_services(query_db, edit_user)
         if edit_user_result.is_success:
             logger.info(edit_user_result.message)
             return ResponseUtil.success(dict_content={'imgUrl': edit_user.avatar}, msg=edit_user_result.message)
@@ -266,7 +266,7 @@ async def change_system_user_profile_info(request: Request,
         edit_user.update_by = current_user.user.user_name
         edit_user.update_time = datetime.now()
         print(edit_user.model_dump())
-        edit_user_result = UserService.edit_user_services(query_db, edit_user)
+        edit_user_result = await UserService.edit_user_services(query_db, edit_user)
         if edit_user_result.is_success:
             logger.info(edit_user_result.message)
             return ResponseUtil.success(msg=edit_user_result.message)

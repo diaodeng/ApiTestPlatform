@@ -1,0 +1,94 @@
+---
+title: 异步化改造（阶段1+2：基础设施与岗位试点）
+type: feature
+source_type: code
+created: 2026-09-29
+updated: 2026-09-29
+related_files:
+  - server/config/database.py
+  - server/config/get_db.py
+  - server/utils/async_io_util.py
+  - server/utils/page_util.py
+  - server/module_admin/dao/post_dao.py
+  - server/module_admin/service/post_service.py
+  - server/module_admin/controller/post_controler.py
+  - server/tests/test_post_async.py
+---
+
+# 异步化改造（阶段1+2：基础设施与岗位试点）
+
+## 背景
+
+平台原有后端基于同步 SQLAlchemy（pymysql/sqlite3）+ 同步 httpx 构建，FastAPI 路由虽多为
+`async def`，但内部直接调用同步 service/DAO，事件循环长期被数据库 IO 阻塞。本次改造目标：
+
+1. MySQL 驱动切换为异步驱动（aiomysql，兼容 OceanBase MySQL 模式）；
+2. httpx 同步调用改异步；
+3. 所有阻塞性 IO 改异步；
+4. 接口全链路 `async + await`，不在入口使用 `run_in_threadpool` 兜底。
+
+改造在 `feature/async-stack` 分支进行，分六个阶段推进（0 基线 / 1 基础设施 /
+2 试点 / 3 按域铺开 / 4 httpx / 5 后台与 Celery / 6 清理）。
+
+## 阶段1：双引擎基础设施
+
+`server/config/database.py` 采用**双引擎策略**：
+
+- 同步引擎 `engine`/`SessionLocal` 保留：供 Celery worker、启动期 DDL（`_ensure_*` 系列）、
+  脚本与未改造域使用；
+- 新增异步引擎 `async_engine`（`mysql+aiomysql://` 或 `sqlite+aiosqlite://`）与
+  `AsyncSessionLocal`（`async_sessionmaker`，`expire_on_commit=False` 防止响应序列化时
+  MissingGreenlet）；
+- SQLite 后端时两个引擎都注册 `utf8_general_ci` 排序规则与 `PRAGMA foreign_keys`；
+  异步引擎的监听器挂在 `sync_engine` 上（SQLAlchemy 2.0 约束），协程操作经适配层
+  `run_async` 执行。
+
+`server/config/get_db.py`：
+
+- 新增 `async_get_db` 异步依赖，事务语义与 `get_db_pro` 完全一致（成功 commit /
+  异常 rollback / finally close）；
+- 删除从未被引用的 `AsyncSessionProxy` 假异步包装（按 AGENTS.md 禁止 shim 规则）。
+
+`server/utils/async_io_util.py`（新增）：`run_blocking`（`asyncio.to_thread` 包装
+paramiko/py7zr/openpyxl/quickjs/bcrypt/psutil 等阻塞库）、`is_async_callable`、
+`read_file`/`write_file`/`read_bytes` 异步文件工具。
+
+`server/utils/page_util.py`：新增 `AsyncPageUtil.paginate`（面向 `AsyncSession` +
+`select` 语句，count 复用 where 子查询）；原同步 `PageUtil.paginate` 保留供未改造域使用。
+
+## 阶段2：岗位（Post）域试点
+
+以 module_admin 的岗位管理作为首个完整改造样板，三层全部异步化：
+
+- **DAO**（`post_dao.py`）：`db.query()` 全部改 `select()+await db.execute()` 风格，
+  增删改用 `insert/update/delete` 语句；
+- **Service**（`post_service.py`）：方法签名 `async def`，内部 `await` DAO；
+- **Controller**（`post_controler.py`）：`Depends(get_db)` 换 `Depends(async_get_db)`，
+  session 类型换 `AsyncSession`。
+
+关联调用点迁移（过渡策略）：
+
+- `login_service.__filter_valid_default_post_ids`：改 async 并通过
+  `run_in_threadpool` 桥接（该链路的 query_db 仍为同步 Session，不与请求事务交叉）；
+- `user_service.user_detail_services` / `edit_user_services`：改 async。posts 为只读
+  下拉数据，通过**独立异步会话**（`AsyncSessionLocal`）查询，避免同步 Session 混用
+  异步 DAO；其余 UserDao 同步调用保持在当前协程（与改造前行为一致，待 user 域
+  整体异步化后消除）；
+- `login_controller` 登录成功后更新最后登录时间改 `await edit_user_services`；
+- `user_controller` 的 detail/edit 接口补 `await`。
+
+## 验证结论（2026-09-29）
+
+- `tests/test_post_async.py`（新增 6 用例）：async_get_db 事务语义、PostDao CRUD、
+  PostService 业务规则、AsyncPageUtil 分页，全部通过；
+- 全量回归：25 failed / 556 passed / 11 errors，与基线完全一致（均为存量失败）；
+- E2E（sqlite + memory cache）：注册→登录→getInfo 全链路正常；
+- aiomysql 与 OceanBase 的生产连通性验证待阶段3在 dev 环境执行。
+
+## 后续阶段（未实施）
+
+- 阶段3：module_admin 其余子域 → module_qtr → credential → configuration_task →
+  module_hrm → ticket → unidata 按域铺开；
+- 阶段4：httpx.Client → AsyncClient（14 个文件）；
+- 阶段5：后台线程/Celery 桥接收口、27 处 SessionLocal 直接使用点审计；
+- 阶段6：全局清理（`session.query` 残留 grep、删除过渡 run_in_threadpool）。

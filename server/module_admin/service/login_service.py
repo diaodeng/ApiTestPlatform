@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from typing import Optional, Union
 
 from fastapi import Depends, Form, Header, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
 from sqlalchemy.orm import Session
@@ -172,16 +173,16 @@ class LoginService:
         return valid_role_ids
 
     @classmethod
-    def __filter_valid_default_post_ids(cls, query_db: Session, post_ids: list[int]) -> list[int]:
+    async def __filter_valid_default_post_ids(cls, query_db: Session, post_ids: list[int]) -> list[int]:
         """
-        过滤有效的默认岗位id列表
+        过滤有效的默认岗位id列表（岗位 DAO 已异步化，此处通过线程池调用避免阻塞事件循环）
         :param query_db: orm对象
         :param post_ids: 默认岗位id列表
         :return: 有效岗位id列表
         """
         valid_post_ids = []
         for post_id in post_ids:
-            if PostDao.get_post_by_id(query_db, post_id):
+            if await run_in_threadpool(PostDao.get_post_by_id, query_db, post_id):
                 valid_post_ids.append(post_id)
             else:
                 logger.warning(f"注册默认配置无效，岗位不存在或不可用：post_id={post_id}")
@@ -206,7 +207,7 @@ class LoginService:
         return {
             "dept_id": cls.__get_valid_default_dept_id(query_db, parsed_dept_id),
             "role_ids": cls.__filter_valid_default_role_ids(query_db, parsed_role_ids),
-            "post_ids": cls.__filter_valid_default_post_ids(query_db, parsed_post_ids),
+            "post_ids": await cls.__filter_valid_default_post_ids(query_db, parsed_post_ids),
         }
 
     @classmethod

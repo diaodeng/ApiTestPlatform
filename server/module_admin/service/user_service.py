@@ -97,9 +97,9 @@ class UserService:
         return CrudResponseModel(**result)
 
     @classmethod
-    def edit_user_services(cls, query_db: Session, page_object: EditUserModel):
+    async def edit_user_services(cls, query_db: Session, page_object: EditUserModel):
         """
-        编辑用户信息service
+        编辑用户信息service（已异步化：内部用户详情查询走异步链路）
         :param query_db: orm对象
         :param page_object: 编辑用户对象
         :return: 编辑用户校验结果
@@ -111,7 +111,7 @@ class UserService:
             del edit_user['role']
         if page_object.type == 'status' or page_object.type == 'avatar' or page_object.type == 'pwd':
             del edit_user['type']
-        user_info = cls.user_detail_services(query_db, edit_user.get('user_id'))
+        user_info = await cls.user_detail_services(query_db, edit_user.get('user_id'))
         if user_info:
             if (page_object.type != 'status'
                     and page_object.type != 'avatar'
@@ -170,14 +170,20 @@ class UserService:
         return CrudResponseModel(**result)
 
     @classmethod
-    def user_detail_services(cls, query_db: Session, user_id: Union[int, str]):
+    async def user_detail_services(cls, query_db: Session, user_id: Union[int, str]):
         """
-        获取用户详细信息service
+        获取用户详细信息service（过渡态异步化）
+        posts 为只读下拉数据，与请求事务无关，改用独立异步会话查询；
+        roles/UserDao 同步调用保持在当前协程执行（与改造前行为一致，
+        跨线程共享同步 Session 存在事务状态风险），待 user 域整体异步化后消除。
         :param query_db: orm对象
         :param user_id: 用户id
         :return: 用户id对应的信息
         """
-        posts = PostService.get_post_list_services(query_db, PostPageQueryModel(**{}), is_page=False)
+        from config.database import AsyncSessionLocal
+
+        async with AsyncSessionLocal() as async_db:
+            posts = await PostService.get_post_list_services(async_db, PostPageQueryModel(**{}), is_page=False)
         roles = RoleService.get_role_select_option_services(query_db)
         if user_id != '':
             query_user = UserDao.get_user_detail_by_id(query_db, user_id=user_id)

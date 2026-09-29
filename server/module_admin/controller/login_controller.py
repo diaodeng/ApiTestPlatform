@@ -75,7 +75,7 @@ async def login(
                 access_token,
                 ex=timedelta(minutes=JwtConfig.jwt_redis_expire_minutes),
             )
-        UserService.edit_user_services(
+        await UserService.edit_user_services(
             query_db, EditUserModel(userId=result[0].user_id, loginDate=datetime.now(), type="status")
         )
         logger.info("登录成功")
