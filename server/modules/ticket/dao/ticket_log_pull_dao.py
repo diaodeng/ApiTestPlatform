@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from datetime import date, datetime
 
 from loguru import logger
-from sqlalchemy import Date, cast, func, or_, select
+from sqlalchemy import Date, cast, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, defer
 
@@ -20,7 +20,7 @@ from modules.ticket.entity.vo.ticket_log_pull_vo import (
     TicketLogPullQueryModel,
     TicketLogPullStoreConfigQueryModel,
 )
-from utils.page_util import PageUtil
+from utils.page_util import AsyncPageUtil, PageUtil
 
 
 class TicketLogPullDao:
@@ -918,3 +918,456 @@ class TicketLogPullDao:
             query = query.filter(TicketLogPullStoreConfig.environment == resolved_environment)
         row = query.first()
         return row is not None
+
+
+    # ------------------------------------------------------------------
+    # 批9 异步化：接口层直 await 链路所需的异步 DAO 方法（语义与同步版一致）
+    # ------------------------------------------------------------------
+
+    @classmethod
+    async def add_record_async(cls, db: AsyncSession, record: TicketLogPullRecord) -> TicketLogPullRecord:
+        """
+        新增日志拉取记录（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param record: 日志拉取记录对象
+        :return: 保存后的记录
+        """
+        db.add(record)
+        await db.flush()
+        return record
+
+    @classmethod
+    async def get_record_by_id_async(cls, db: AsyncSession, record_id: int) -> TicketLogPullRecord | None:
+        """
+        根据记录ID查询日志拉取记录（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param record_id: 记录ID
+        :return: 记录对象
+        """
+        stmt = select(TicketLogPullRecord).where(TicketLogPullRecord.id == record_id)
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    async def get_record_meta_by_id_async(cls, db: AsyncSession, record_id: int) -> TicketLogPullRecord | None:
+        """
+        根据记录ID查询日志拉取记录（轻量版，异步主方法，语义与同步版一致）。
+
+        与 get_record_by_id_async 的差异：defer 压缩正文和异常堆栈两个长文本列，
+        避免把最多兆级的 compressed_content 拉进内存。
+
+        :param db: 异步数据库会话
+        :param record_id: 记录ID
+        :return: 记录对象（大列为延迟加载）
+        """
+        stmt = (
+            select(TicketLogPullRecord)
+            .options(
+                defer(TicketLogPullRecord.compressed_content),
+                defer(TicketLogPullRecord.exception_detail),
+            )
+            .where(TicketLogPullRecord.id == record_id)
+        )
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    async def update_record_async(cls, db: AsyncSession, record_id: int, data: dict) -> None:
+        """
+        更新日志拉取记录字段（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param record_id: 记录ID
+        :param data: 待更新字段
+        :return: 无
+        """
+        await db.execute(update(TicketLogPullRecord).where(TicketLogPullRecord.id == record_id).values(**data))
+
+    @classmethod
+    async def get_config_row_async(cls, db: AsyncSession, config_key: str) -> SysConfig | None:
+        """
+        按参数键获取系统参数记录（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param config_key: 参数键名
+        :return: 系统参数记录
+        """
+        stmt = select(SysConfig).where(SysConfig.config_key == config_key)
+        config_row = (await db.execute(stmt)).scalars().first()
+        logger.info(f"获取到的外部配置：{config_key}:{config_row.config_value if config_row else None}")
+        return config_row
+
+    @classmethod
+    async def get_storage_config_row_async(cls, db: AsyncSession) -> SysConfig | None:
+        """
+        获取日志拉取存储配置记录（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :return: 系统参数记录
+        """
+        return await cls.get_config_row_async(db, cls.CONFIG_KEY)
+
+    @classmethod
+    async def get_external_config_row_async(cls, db: AsyncSession) -> SysConfig | None:
+        """
+        获取日志拉取外部接口配置记录（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :return: 系统参数记录
+        """
+        return await cls.get_config_row_async(db, cls.EXTERNAL_CONFIG_KEY)
+
+    @classmethod
+    async def get_param_example_config_row_async(cls, db: AsyncSession) -> SysConfig | None:
+        """
+        获取日志拉取参数示例配置记录（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :return: 系统参数记录
+        """
+        return await cls.get_config_row_async(db, cls.PARAM_EXAMPLE_CONFIG_KEY)
+
+    @classmethod
+    async def get_vendor_config_row_async(cls, db: AsyncSession) -> SysConfig | None:
+        """
+        获取日志拉取商家参数配置记录（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :return: 系统参数记录
+        """
+        return await cls.get_config_row_async(db, cls.VENDOR_CONFIG_KEY)
+
+    @classmethod
+    async def save_config_row_async(
+        cls,
+        db: AsyncSession,
+        *,
+        config_key: str,
+        config_name: str,
+        config_value: str,
+        user_name: str,
+        remark: str,
+    ) -> None:
+        """
+        新增或更新指定系统参数配置（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param config_key: 参数键名
+        :param config_name: 参数名称
+        :param config_value: 参数值
+        :param user_name: 当前操作用户名
+        :param remark: 配置备注
+        :return: 无
+        """
+        existing = await cls.get_config_row_async(db, config_key)
+        now = datetime.now()
+        if existing:
+            existing.config_name = existing.config_name or config_name
+            existing.config_value = config_value
+            existing.update_by = user_name
+            existing.update_time = now
+            existing.remark = remark
+            await db.flush()
+            return
+        db.add(
+            SysConfig(
+                config_name=config_name,
+                config_key=config_key,
+                config_value=config_value,
+                config_type="N",
+                create_by=user_name,
+                update_by=user_name,
+                create_time=now,
+                update_time=now,
+                remark=remark,
+            )
+        )
+        await db.flush()
+
+    @classmethod
+    async def save_storage_config_row_async(
+        cls,
+        db: AsyncSession,
+        *,
+        config_value: str,
+        user_name: str,
+        remark: str = "工单日志拉取存储与轮询配置",
+    ) -> None:
+        """
+        新增或更新日志拉取存储配置（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param config_value: JSON配置值
+        :param user_name: 当前操作用户名
+        :param remark: 配置备注
+        :return: 无
+        """
+        await cls.save_config_row_async(
+            db,
+            config_key=cls.CONFIG_KEY,
+            config_name=cls.CONFIG_NAME,
+            config_value=config_value,
+            user_name=user_name,
+            remark=remark,
+        )
+
+    @classmethod
+    async def save_external_config_row_async(
+        cls,
+        db: AsyncSession,
+        *,
+        config_value: str,
+        user_name: str,
+        remark: str = "工单日志拉取外部地址、Cookie 和请求头配置",
+    ) -> None:
+        """
+        新增或更新日志拉取外部接口配置（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param config_value: JSON配置值
+        :param user_name: 当前操作用户名
+        :param remark: 配置备注
+        :return: 无
+        """
+        await cls.save_config_row_async(
+            db,
+            config_key=cls.EXTERNAL_CONFIG_KEY,
+            config_name=cls.EXTERNAL_CONFIG_NAME,
+            config_value=config_value,
+            user_name=user_name,
+            remark=remark,
+        )
+
+    @classmethod
+    async def list_store_configs_async(cls, db: AsyncSession, query: TicketLogPullStoreConfigQueryModel):
+        """
+        分页查询门店配置（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param query: 查询参数，environment 传入时按环境精确匹配，未传时返回全部环境
+        :return: 分页结果
+        """
+        keyword = str(query.keyword or "").strip()
+        conditions = []
+        if keyword:
+            conditions.extend(
+                [
+                    TicketLogPullStoreConfig.group_no.like(f"%{keyword}%"),
+                    TicketLogPullStoreConfig.vender_no.like(f"%{keyword}%"),
+                    TicketLogPullStoreConfig.org_no.like(f"%{keyword}%"),
+                    TicketLogPullStoreConfig.sap_org_no.like(f"%{keyword}%"),
+                    TicketLogPullStoreConfig.org_name.like(f"%{keyword}%"),
+                    TicketLogPullStoreConfig.platform_no.like(f"%{keyword}%"),
+                    TicketLogPullStoreConfig.company_no.like(f"%{keyword}%"),
+                ]
+            )
+        # 环境过滤：传值精确匹配；未传不过滤，返回全部环境的门店。
+        environment = str(query.environment or "").strip()
+        stmt = (
+            select(TicketLogPullStoreConfig)
+            .where(
+                TicketLogPullStoreConfig.environment == environment if environment else True,
+                TicketLogPullStoreConfig.group_no == query.group_no if query.group_no else True,
+                TicketLogPullStoreConfig.vender_no == query.vender_no if query.vender_no else True,
+                TicketLogPullStoreConfig.org_no == query.org_no if query.org_no else True,
+                TicketLogPullStoreConfig.sap_org_no == query.sap_org_no if query.sap_org_no else True,
+            )
+            .order_by(TicketLogPullStoreConfig.modifid.desc(), TicketLogPullStoreConfig.id.desc())
+        )
+        if conditions:
+            stmt = stmt.where(or_(*conditions))
+        return await AsyncPageUtil.paginate(db, stmt, query.page_num, query.page_size, query.is_page)
+
+    @classmethod
+    async def list_all_store_configs_async(cls, db: AsyncSession) -> list[TicketLogPullStoreConfig]:
+        """
+        查询全部门店配置（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :return: 配置列表
+        """
+        stmt = select(TicketLogPullStoreConfig).order_by(
+            TicketLogPullStoreConfig.modifid.desc(), TicketLogPullStoreConfig.id.desc()
+        )
+        return list((await db.execute(stmt)).scalars().all())
+
+    @classmethod
+    async def list_store_configs_by_vender_no_async(
+        cls, db: AsyncSession, vender_no: str, environment: str | None = None
+    ) -> list[TicketLogPullStoreConfig]:
+        """
+        按商户编号和环境查询门店配置（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param vender_no: 商户编号
+        :param environment: 环境分组 key，传入时只返回该环境的门店
+        :return: 当前商户（及环境）下的门店配置列表
+        """
+        resolved_vender_no = str(vender_no or "").strip()
+        if not resolved_vender_no:
+            return []
+        stmt = select(TicketLogPullStoreConfig).where(
+            TicketLogPullStoreConfig.vender_no == resolved_vender_no
+        )
+        resolved_environment = str(environment or "").strip()
+        if resolved_environment:
+            stmt = stmt.where(TicketLogPullStoreConfig.environment == resolved_environment)
+        stmt = stmt.order_by(TicketLogPullStoreConfig.org_name.asc(), TicketLogPullStoreConfig.id.asc())
+        return list((await db.execute(stmt)).scalars().all())
+
+    @classmethod
+    async def delete_store_configs_by_environment_async(cls, db: AsyncSession, environment: str) -> int:
+        """
+        删除指定环境的门店配置（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param environment: 环境分组 key
+        :return: 受影响行数
+        """
+        resolved_environment = str(environment or "").strip()
+        result = await db.execute(
+            delete(TicketLogPullStoreConfig).where(TicketLogPullStoreConfig.environment == resolved_environment)
+        )
+        return result.rowcount or 0
+
+    @classmethod
+    async def list_project_vendor_maps_async(
+        cls, db: AsyncSession, query: TicketLogPullProjectVendorMapQueryModel
+    ):
+        """
+        查询项目商家映射（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param query: 查询参数
+        :return: 列表或分页结果
+        """
+        keyword = str(query.keyword or "").strip()
+        stmt = select(TicketLogPullProjectVendorMap).where(
+            TicketLogPullProjectVendorMap.project_id == query.project_id if query.project_id else True
+        )
+        if keyword:
+            stmt = stmt.where(
+                or_(
+                    TicketLogPullProjectVendorMap.project_name.like(f"%{keyword}%"),
+                    TicketLogPullProjectVendorMap.vender_no.like(f"%{keyword}%"),
+                )
+            )
+        stmt = stmt.order_by(
+            TicketLogPullProjectVendorMap.modifid.desc(), TicketLogPullProjectVendorMap.id.desc()
+        )
+        return await AsyncPageUtil.paginate(db, stmt, query.page_num, query.page_size, query.is_page)
+
+    @classmethod
+    async def list_all_project_vendor_maps_async(cls, db: AsyncSession) -> list[TicketLogPullProjectVendorMap]:
+        """
+        查询全部项目商家映射（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :return: 映射列表
+        """
+        stmt = select(TicketLogPullProjectVendorMap).order_by(
+            TicketLogPullProjectVendorMap.modifid.desc(), TicketLogPullProjectVendorMap.id.desc()
+        )
+        return list((await db.execute(stmt)).scalars().all())
+
+    @classmethod
+    async def get_project_vendor_map_by_project_id_async(
+        cls, db: AsyncSession, project_id: int
+    ) -> TicketLogPullProjectVendorMap | None:
+        """
+        根据项目ID获取商家映射（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param project_id: 项目ID
+        :return: 映射对象
+        """
+        stmt = select(TicketLogPullProjectVendorMap).where(
+            TicketLogPullProjectVendorMap.project_id == project_id
+        )
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    async def save_project_vendor_map_async(
+        cls, db: AsyncSession, project_vendor_map: TicketLogPullProjectVendorMap
+    ) -> TicketLogPullProjectVendorMap:
+        """
+        新增或更新项目商家映射（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param project_vendor_map: 映射对象
+        :return: 保存后的对象
+        """
+        existing = await cls.get_project_vendor_map_by_project_id_async(db, project_vendor_map.project_id)
+        if existing:
+            existing.project_name = project_vendor_map.project_name
+            existing.vender_no = project_vendor_map.vender_no
+            existing.modifid = project_vendor_map.modifid
+            await db.flush()
+            return existing
+        db.add(project_vendor_map)
+        await db.flush()
+        return project_vendor_map
+
+
+    @classmethod
+    async def list_ticket_records_async(cls, db: AsyncSession, query: TicketLogPullQueryModel):
+        """
+        分页查询指定工单的日志拉取记录（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param query: 查询参数
+        :return: 分页结果
+        """
+        conditions = [
+            TicketLogPullRecord.ticket_id == query.ticket_id,
+            TicketLogPullRecord.status == query.status if query.status else True,
+        ]
+        stmt = (
+            select(TicketLogPullRecord)
+            .options(
+                defer(TicketLogPullRecord.compressed_content),
+                defer(TicketLogPullRecord.exception_detail),
+            )
+            .where(*conditions)
+            .order_by(TicketLogPullRecord.create_time.desc(), TicketLogPullRecord.id.desc())
+        )
+        return await AsyncPageUtil.paginate(db, stmt, query.page_num, query.page_size, query.is_page)
+
+    @classmethod
+    async def list_log_pull_records_async(cls, db: AsyncSession, query: TicketLogPullQueryModel):
+        """
+        分页查询日志拉取管理记录（异步主方法，语义与同步版一致）。
+
+        注意：不带 defer 选项。AsyncPageUtil.paginate 返回前会在会话内做
+        CamelCaseUtil.transform_result（遍历 ORM 全部列），带 defer 会在
+        序列化时触发同步懒加载并抛 MissingGreenlet；同步版的懒加载同样会
+        实际加载大列，因此不 defer 与同步版执行语义一致。
+        :param db: 异步数据库会话
+        :param query: 查询参数
+        :return: 分页结果或列表
+        """
+        keyword = str(query.keyword or "").strip()
+        ticket_no = str(query.ticket_no or "").strip()
+        modify_time = query.modify_time
+        if isinstance(modify_time, str):
+            modify_time = modify_time.strip() or None
+            if modify_time:
+                modify_time = date.fromisoformat(modify_time)
+        search_texts = [text for text in (keyword, ticket_no) if text]
+        search_filters = []
+        for text in search_texts:
+            search_filters.extend(
+                [
+                    TicketLogPullRecord.status_desc.like(f"%{text}%"),
+                    TicketLogPullRecord.error_message.like(f"%{text}%"),
+                    TicketLogPullRecord.content_summary.like(f"%{text}%"),
+                    TicketLogPullRecord.storage_path.like(f"%{text}%"),
+                    TicketLogPullRecord.command_result_url.like(f"%{text}%"),
+                    TicketLogPullRecord.external_serial_number.like(f"%{text}%"),
+                    Ticket.ticket_no.like(f"%{text}%"),
+                    Ticket.title.like(f"%{text}%"),
+                    Ticket.merchant_name.like(f"%{text}%"),
+                ]
+            )
+
+        stmt = (
+            select(TicketLogPullRecord)
+            .outerjoin(Ticket, Ticket.ticket_id == TicketLogPullRecord.ticket_id)
+            .where(
+                TicketLogPullRecord.ticket_id == query.ticket_id if query.ticket_id is not None else True,
+                TicketLogPullRecord.status == query.status if query.status else True,
+                TicketLogPullRecord.environment == query.environment
+                if query.environment
+                else True,
+                TicketLogPullRecord.vendor_id == query.vendor_id if query.vendor_id is not None else True,
+                TicketLogPullRecord.store_id == query.store_id if query.store_id is not None else True,
+                TicketLogPullRecord.pos_no == query.pos_no if query.pos_no is not None else True,
+                cast(TicketLogPullRecord.command_content["modifyTime"].as_string(), Date) == modify_time
+                if modify_time
+                else True,
+            )
+            .order_by(TicketLogPullRecord.create_time.desc(), TicketLogPullRecord.id.desc())
+        )
+        if search_filters:
+            stmt = stmt.where(or_(*search_filters))
+        return await AsyncPageUtil.paginate(db, stmt, query.page_num, query.page_size, query.is_page)
