@@ -87,11 +87,41 @@ paramiko/py7zr/openpyxl/quickjs/bcrypt/psutil 等阻塞库）、`is_async_callab
 
 ## 后续阶段（未实施）
 
-- 阶段3b：user/role/dept/menu 深度域异步化（含 data_scope 切面）；
 - 阶段3c：module_qtr → credential → configuration_task → module_hrm → ticket → unidata 按域铺开；
 - 阶段4：httpx.Client → AsyncClient（14 个文件）；
 - 阶段5：后台线程/Celery 桥接收口、27 处 SessionLocal 直接使用点审计；
-- 阶段6：全局清理（`session.query` 残留 grep、删除过渡 run_in_threadpool）。
+- 阶段6：全局清理（`session.query` 残留 grep、删除过渡 run_in_threadpool 与双态方法）。
+
+## 阶段3b（2026-09-29，commit 6c2b62b0）
+
+module_admin 深度域横向铺开 + 全局鉴权链收口：
+
+- **user/role/dept/menu/api_key 五域**：DAO（select 风格）→ service（全方法 async）→
+  controller（`async_get_db`）三层完成。`user_dao` 的 `get_user_by_id/get_user_by_name`、
+  `role_dao` 的 `get_role_by_id`、`dept_dao` 的 `get_dept_by_id`、`login_dao` 的
+  `login_by_account` 保留**会话双态**（异步分支 + 原 query 同步分支）——它们被
+  未迁移域同步链路引用，全部域收口后删除（阶段 6）；
+- **鉴权链收口**：`LoginService.get_current_user` 的 `Depends` 切 `async_get_db`——
+  全部接口的 JWT/API Key 鉴权不再阻塞事件循环；register/forget 密码链全 await 化，
+  移除上一批的 `run_in_threadpool` 桥接；
+- **GetDataScope 数据权限切面**：`__call__` 改 async + `async_get_db`，
+  `in_(db.query(...))` 改 `in_(select(...))` 表达式（惰性执行，会话类型无关）；
+- **AsyncPageUtil 多实体支持**：`_fetch_rows` 按查询列数分流——单实体走
+  `scalars()`（旧行为），`select(A, B)` 双实体走 `all()` 保留 Row 配对，
+  修复 `user/list` 的 (SysUser, SysDept) 联查结构；
+- **共享 DAO 跨域兼容**：`ConfigDao.get_config_detail_by_key` 拆出
+  `get_config_detail_by_key_sync` 显式同步变体，metrics 线程、ticket、unidata、
+  ai_config 等未迁移域的 11 处同步调用点切换，消除协程泄漏
+  （`test_memory_metrics` 的 mock 目标同步更新）。
+
+**验证**：ruff 新增 0（总量 57 < 基线 66，顺手修复存量）；pytest 全量
+556P/25F 与基线逐项一致；sqlite E2E：登录→鉴权→user/role/dept/menu/dict
+增查 13 个接口全部 200，协程泄漏告警 0。
+
+**教训记录**：迁移过程中两次脚本事故（heredoc 三引号截断产生字面 `\n` 损坏、
+一次误用 `git checkout --` 丢失 user_service 改动），均从 git 恢复后用
+脚本文件 + 容错断言方式重做；多实体分页语义（Row 双实体 → [dict, dict]）
+通过与同步版 `CamelCaseUtil.transform_result` 行为逐行比对确认。
 
 ## 阶段3a（2026-09-29，commit ec2a9b6f）
 
