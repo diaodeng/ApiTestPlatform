@@ -15,7 +15,7 @@ related_files:
   - server/tests/test_post_async.py
 ---
 
-# 异步化改造（阶段1+2：基础设施与岗位试点）
+# 异步化改造（阶段1+2+3a：基础设施、岗位试点与 admin 简单子域）
 
 ## 背景
 
@@ -87,8 +87,30 @@ paramiko/py7zr/openpyxl/quickjs/bcrypt/psutil 等阻塞库）、`is_async_callab
 
 ## 后续阶段（未实施）
 
-- 阶段3：module_admin 其余子域 → module_qtr → credential → configuration_task →
-  module_hrm → ticket → unidata 按域铺开；
+- 阶段3b：user/role/dept/menu 深度域异步化（含 data_scope 切面）；
+- 阶段3c：module_qtr → credential → configuration_task → module_hrm → ticket → unidata 按域铺开；
 - 阶段4：httpx.Client → AsyncClient（14 个文件）；
 - 阶段5：后台线程/Celery 桥接收口、27 处 SessionLocal 直接使用点审计；
 - 阶段6：全局清理（`session.query` 残留 grep、删除过渡 run_in_threadpool）。
+
+## 阶段3a（2026-09-29，commit ec2a9b6f）
+
+module_admin 简单子域横向铺开，沿用岗位试点模式：
+
+- **dict/config/notice/log 四个子域**：DAO（select 风格）→ service（全方法 async）→
+  controller（`async_get_db`）三层完成；dict/config 的 redis 缓存刷新链一并 await 化；
+  `get_redis.py` 启动期缓存初始化改用 `AsyncSessionLocal` 独立异步会话；
+- **log_decorator（全局日志装饰器）**：落库调用 await 化；`log_service` 的两个
+  add 方法做**会话类型自适应**——同步域的请求经装饰器传入同步 Session 时，
+  通过独立同步会话 + `asyncio.to_thread` 落库（日志是独立事务，不跨线程共享
+  请求会话）；
+- **UserDao.get_user_by_id 双态化**（全局鉴权热路径，被 `LoginService.get_current_user`
+  依赖链使用）：AsyncSession 走 select 异步实现（`_get_user_by_id_async`），同步
+  Session 保留原 query 语义（`_get_user_by_id_sync`）——已迁移域与未迁移域的
+  接口均可正常鉴权；
+- ai_provider/api_key 域的密码校验点改用新增的轻量 `get_user_basic_by_id`
+  （同步直查 SysUser 单表），不触碰双态入口。
+
+**验证**：ruff 新增告警 0；全量 pytest 与基线逐项一致（25F/556P/11E 均存量）；
+sqlite E2E：注册→登录→getInfo + dict/config/notice 增查全链路正常（响应结构、
+分页 total、redis 缓存刷新均正确）。
