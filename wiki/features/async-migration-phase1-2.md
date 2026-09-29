@@ -749,3 +749,38 @@ embedding service 的 Qdrant/外部 Embedding httpx 同步外发（12 处）。
 - sqlite E2E 8 项：preview/run 参数校验、未启用/凭证缺失/推送缺失三 skip、
   local 统计（含阈值语义）、推送配置不存在分支、假凭证用户查询捕获+发送抛错
   与 sync 版对照一致；never awaited=0。
+
+## 阶段3c-4 批8：工单日报与群消息推送全链异步化（2026-09-30）
+
+### 改造内容
+
+- TicketGroupPushAnchorDao：insert_anchors_async（去重一致，提交归调用方）/
+  trim_anchors_by_ticket_id_async（Core delete）；
+- TicketSyncNotifyService 8 个 async：_resolve_ticket_person_email_async、
+  _resolve_group_mention_open_ids_async（feishu 缓存一致）、
+  send_group_message_for_ticket_async（skip/降级逐字对齐）、
+  _collect_ticket_summary 三方法（local select 化/bitable 走批6 链）、
+  _build_summary_ai_text_async（同步 DAO+httpx 统一桥接，桥接内独立同步
+  会话读 ORM）、run_ticket_summary_report_async；
+- 门面：GroupPush send_group_push_by_ticket_no_services_async（锚点/状态/
+  元数据回写 async，事务边界一致）+ NotificationJob run_summary_report_services_async；
+- Controller 2 接口直 await：notify/summary/run、notify/group/send-by-ticket。
+  **通知域手动接口全部直 await 完成**。
+
+### 防回归与事故
+
+- group_push 门面类尾插桩：文件尾是模块级函数（_ticket_to_condition_fields），
+  追加脚本必须锚定"类尾+模块级 def"边界插入，不能无脑 append；
+- async 版 _resolve_group_route_targets 首版用位置参数传 group_config——
+  该方法 keyword-only（* 后），E2E 500 TypeError 抓出；
+- get_ticket_by_no_async 名字写错（实际是 get_ticket_by_no）——E2E 抓出，
+  DAO 方法名不能靠记忆推断，写前必须 grep 确认；
+- AI 解读桥接模式：ORM 对象（provider）在同步会话读取后直接传给 _call_model_api
+  （线程池内同步 httpx），对象生命周期在桥接闭包内闭合，无跨会话问题。
+
+### 验证
+
+- pytest 24F/6E 与基线逐项一致（零适配）；ruff 598=598（修 I001+E501）；
+- sqlite E2E：日报 skip/local 全链（totalCount=1 与 sync 版对照一致）、
+  群推 skip/全链（0 成功不更新去重、不写锚点）、工单不存在报错；
+  never awaited=0。

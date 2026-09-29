@@ -353,7 +353,7 @@ async def run_sync_person_reminder(
 async def run_sync_summary_report(
     request: Request,
     query_object: TicketSyncSummaryRunModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     手动执行工单汇总统计通知。
@@ -363,7 +363,7 @@ async def run_sync_summary_report(
     :return: 执行结果摘要。
     """
     try:
-        result = await run_in_threadpool(TicketSyncNotificationJobService.run_summary_report_services,
+        result = await TicketSyncNotificationJobService.run_summary_report_services_async(
             query_db,
             trigger_source="manual",
             start_time=query_object.start_time,
@@ -417,7 +417,7 @@ async def run_custom_statistics(
 async def send_sync_group_push_by_ticket(
     request: Request,
     query_object: TicketSyncGroupPushSendModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -430,7 +430,7 @@ async def send_sync_group_push_by_ticket(
     """
     logger.info(f"/sync/notify/group/send-by-ticket 请求参数： {query_object.model_dump_json()}")
     try:
-        result = await run_in_threadpool(TicketSyncGroupPushService.send_group_push_by_ticket_no_services,
+        result = await TicketSyncGroupPushService.send_group_push_by_ticket_no_services_async(
             query_db,
             ticket_no=query_object.ticket_no,
             push_ids=query_object.push_ids,

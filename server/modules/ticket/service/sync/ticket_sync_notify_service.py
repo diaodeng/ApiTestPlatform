@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from config.database import SessionLocal
 from module_admin.dao.ai_provider_dao import AiProviderDao
 from module_admin.entity.do.user_do import SysUser
 from module_admin.service.ai_prompt_template_service import AiPromptTemplateService
@@ -4648,4 +4649,646 @@ class TicketSyncNotifyService:
             "skippedPrivateCount": skipped_private_count,
             "statSummary": summary,
             "personResults": person_results,
+        }
+
+    @classmethod
+    async def _resolve_ticket_person_email_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket: Ticket,
+        person_role: str,
+        person_name: str,
+    ) -> str:
+        """解析工单人员邮箱（异步主方法：原始载荷提取为纯内存，兜底用户查询走 async）。"""
+        extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
+        raw_payload = extra_data.get("raw_payload") if isinstance(extra_data.get("raw_payload"), dict) else {}
+        external_mapping = (
+            extra_data.get("external_field_mapping")
+            if isinstance(extra_data.get("external_field_mapping"), dict)
+            else {}
+        )
+        role = str(person_role or "").strip().lower()
+        candidate_keys: list[str]
+        if role in {"reporter", "first_line", "first_line_assignee"}:
+            candidate_keys = [
+                "reporterEmail",
+                "reporter_email",
+                "firstLineAssigneeEmail",
+                "first_line_assignee_email",
+                "reporterMail",
+                "reporter_mail",
+                "reporterName",
+                "reporter_name",
+                "firstLineAssigneeName",
+                "first_line_assignee_name",
+                "reporter",
+            ]
+        elif role in {"internal_owner", "internalOwner"}:
+            candidate_keys = [
+                "internalOwnerEmail",
+                "internal_owner_email",
+                "internalOwnerName",
+                "internal_owner_name",
+                "internalOwner",
+                "internal_owner",
+            ]
+        else:
+            candidate_keys = [
+                "currentAssigneeEmail",
+                "current_assignee_email",
+                "ticketAssigneeEmail",
+                "ticket_assignee_email",
+                "assigneeEmail",
+                "assignee_email",
+                "currentAssigneeName",
+                "current_assignee_name",
+                "assigneeName",
+                "assignee_name",
+                "assignee",
+            ]
+        direct_email, direct_key = cls._extract_email_from_payload_with_source(raw_payload, candidate_keys)
+        if direct_email:
+            logger.info(
+                f"群推送人员邮箱解析: ticket_no={ticket.ticket_no}, role={role or '-'}, "
+                f"name={person_name or '-'}, source=raw_payload, key={direct_key or '-'}, "
+                f"email={cls._mask_email_for_log(direct_email)}"
+            )
+            return direct_email
+        mapping_email, mapping_key = cls._extract_email_from_payload_with_source(external_mapping, candidate_keys)
+        if mapping_email:
+            logger.info(
+                f"群推送人员邮箱解析: ticket_no={ticket.ticket_no}, role={role or '-'}, "
+                f"name={person_name or '-'}, source=external_field_mapping, key={mapping_key or '-'}, "
+                f"email={cls._mask_email_for_log(mapping_email)}"
+            )
+            return mapping_email
+        # 从 raw_payload.fields（多维表格原始字段）中按姓名匹配人员对象提取邮箱
+        raw_fields = raw_payload.get("fields") if isinstance(raw_payload.get("fields"), dict) else {}
+        if raw_fields and person_name:
+            fields_email = cls._extract_email_from_raw_fields_by_name(raw_fields, person_name)
+            if fields_email:
+                logger.info(
+                    f"群推送人员邮箱解析: ticket_no={ticket.ticket_no}, role={role or '-'}, "
+                    f"name={person_name or '-'}, source=raw_payload_fields_by_name, key=-, "
+                    f"email={cls._mask_email_for_log(fields_email)}"
+                )
+                return fields_email
+        user = await cls._resolve_sys_user_by_name_async(db, person_name)
+        user_email = cls._normalize_email(getattr(user, "email", "")) if user else ""
+        if user_email:
+            logger.info(
+                f"群推送人员邮箱解析: ticket_no={ticket.ticket_no}, role={role or '-'}, "
+                f"name={person_name or '-'}, source=sys_user_by_name, key=-, "
+                f"email={cls._mask_email_for_log(user_email)}"
+            )
+            return user_email
+        logger.info(
+            f"群推送人员邮箱解析为空: ticket_no={ticket.ticket_no}, role={role or '-'}, "
+            f"name={person_name or '-'}, candidate_keys={candidate_keys}"
+        )
+        return ""
+
+    @classmethod
+    async def _resolve_group_mention_open_ids_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket: Ticket,
+        app_id: str,
+        app_secret: str,
+    ) -> tuple[list[str], list[dict[str, Any]]]:
+        """解析工单提单人与当前处理人的飞书 open_id 列表（异步主方法，语义与同步版一致）。"""
+        if not app_id or not app_secret:
+            return [], []
+        mention_candidates: list[dict[str, Any]] = []
+        reporter_name = str(ticket.reporter_name or "").strip()
+        if reporter_name:
+            mention_candidates.append({"role": "reporter", "name": reporter_name})
+        first_line_name = str(getattr(ticket, "first_line_assignee_name", "") or "").strip()
+        if first_line_name and first_line_name != reporter_name:
+            mention_candidates.append({"role": "first_line", "name": first_line_name})
+        assignee_name = str(ticket.current_assignee_name or "").strip()
+        if assignee_name:
+            mention_candidates.append({"role": "assignee", "name": assignee_name})
+        internal_owner_name = str(getattr(ticket, "internal_owner_name", "") or "").strip()
+        if internal_owner_name:
+            mention_candidates.append({"role": "internal_owner", "name": internal_owner_name})
+        if not mention_candidates:
+            return [], []
+
+        open_ids: list[str] = []
+        detail_rows: list[dict[str, Any]] = []
+        feishu_user_cache: dict[str, dict[str, Any] | None] = {}
+        for candidate in mention_candidates:
+            role = str(candidate.get("role") or "").strip()
+            name = str(candidate.get("name") or "").strip()
+            email = await cls._resolve_ticket_person_email_async(
+                db,
+                ticket=ticket,
+                person_role=role,
+                person_name=name,
+            )
+            open_id = ""
+            feishu_user = None
+            if email:
+                if email not in feishu_user_cache:
+                    feishu_user_cache[email] = await cls.query_feishu_user_by_email_async(
+                        app_id=app_id,
+                        app_secret=app_secret,
+                        email=email,
+                    )
+                feishu_user = feishu_user_cache.get(email)
+                open_id = str((feishu_user or {}).get("openId") or "").strip()
+            if open_id:
+                open_ids.append(open_id)
+            detail_rows.append(
+                {
+                    "role": role,
+                    "name": name,
+                    "email": email or None,
+                    "openId": open_id or None,
+                }
+            )
+        return open_ids, detail_rows
+
+    @classmethod
+    async def send_group_message_for_ticket_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket: Ticket,
+        group_config: dict[str, Any],
+        scene: str,
+        manual_trigger: bool = False,
+        override_push_ids: list[int] | None = None,
+        override_chat_ids: list[str] | None = None,
+        override_template: str | None = None,
+        sync_summary: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """按工单发送群消息通知（异步主方法：飞书外发走 async 链，推送渠道经桥接）。"""
+        enabled = bool(group_config.get("enabled"))
+        if not enabled:
+            logger.info(f"群推送跳过: enabled=false, scene={scene}, ticket_no={ticket.ticket_no}")
+            return {"skipped": True, "skipReason": "群推送开关未启用", "scene": scene}
+
+        if not manual_trigger:
+            # 场景开关拦截必须打工单号：AI 终态等异步回调链路只有这里的日志可定位跳过原因。
+            if scene == "external_sync" and not bool(group_config.get("sendAfterExternalSync")):
+                logger.info(
+                    f"群推送跳过: sendAfterExternalSync=false, scene={scene}, ticket_no={ticket.ticket_no}"
+                )
+                return {"skipped": True, "skipReason": "外部同步后群推送未启用", "scene": scene}
+            if scene == "remote_pull" and not bool(group_config.get("sendAfterRemotePull")):
+                logger.info(
+                    f"群推送跳过: sendAfterRemotePull=false, scene={scene}, ticket_no={ticket.ticket_no}"
+                )
+                return {"skipped": True, "skipReason": "远端拉取后群推送未启用", "scene": scene}
+        send_mode = cls._normalize_send_mode(group_config.get("sendMode"))
+        app_id, app_secret = cls._resolve_feishu_auth(group_config)
+        ticket_priority = cls._resolve_priority_from_ticket(ticket)
+        push_ids, chat_ids, route_info = cls._resolve_group_route_targets(
+            group_config=group_config,
+            ticket_priority=ticket_priority,
+            override_push_ids=override_push_ids,
+            override_chat_ids=override_chat_ids,
+        )
+        require_push_channel = send_mode in {cls.SEND_MODE_PUSH_CONFIG, cls.SEND_MODE_HYBRID}
+        require_feishu_app = send_mode in {cls.SEND_MODE_FEISHU_APP, cls.SEND_MODE_HYBRID}
+        enable_push_channel = require_push_channel and bool(push_ids)
+        enable_feishu_app = require_feishu_app and bool(chat_ids and app_id and app_secret)
+        if send_mode == cls.SEND_MODE_PUSH_CONFIG and not enable_push_channel:
+            logger.info(f"群推送跳过: send_mode={send_mode}, pushIds 为空, ticket_no={ticket.ticket_no}")
+            return {"skipped": True, "skipReason": "未配置群推送渠道", "scene": scene}
+        if send_mode == cls.SEND_MODE_FEISHU_APP and not chat_ids:
+            logger.info(f"群推送跳过: send_mode={send_mode}, appChatIds 为空, ticket_no={ticket.ticket_no}")
+            return {"skipped": True, "skipReason": "未配置群 chat_id", "scene": scene}
+        if send_mode == cls.SEND_MODE_FEISHU_APP and (not app_id or not app_secret):
+            logger.info(f"群推送跳过: send_mode={send_mode}, 飞书凭证缺失, ticket_no={ticket.ticket_no}")
+            return {"skipped": True, "skipReason": "飞书应用凭证未配置", "scene": scene}
+        if send_mode == cls.SEND_MODE_HYBRID and not (enable_push_channel or enable_feishu_app):
+            logger.info(f"群推送跳过: send_mode={send_mode}, 渠道均不可用, ticket_no={ticket.ticket_no}")
+            return {"skipped": True, "skipReason": "未配置可用的群推送渠道", "scene": scene}
+        if send_mode == cls.SEND_MODE_HYBRID and not enable_push_channel:
+            logger.warning(f"群推送降级: ticket_no={ticket.ticket_no}, send_mode=hybrid, pushIds 为空，仅应用身份发送")
+        if send_mode == cls.SEND_MODE_HYBRID and not enable_feishu_app:
+            logger.warning(
+                f"群推送降级: ticket_no={ticket.ticket_no}, send_mode=hybrid, 应用 chat_id/凭证不可用，仅推送配置发送"
+            )
+
+        message_template = str(override_template or "").strip()
+        if not message_template:
+            manual_template = str(group_config.get("manualTemplate") or "").strip()
+            default_template = str(group_config.get("template") or "").strip()
+            message_template = manual_template if manual_trigger and manual_template else default_template
+
+        template_variables = cls._build_group_ticket_variables(ticket, sync_summary=sync_summary)
+        mention_open_ids, mention_targets = await cls._resolve_group_mention_open_ids_async(
+            db,
+            ticket=ticket,
+            app_id=app_id,
+            app_secret=app_secret,
+        )
+        template_variables.update(cls._build_group_mention_template_variables(mention_targets))
+        content = cls._render_template(message_template, template_variables, cls.DEFAULT_GROUP_TEMPLATE)
+        content_has_explicit_mentions = "<at user_id=" in content
+        logger.info(
+            f"群推送消息内容: ticket_no={ticket.ticket_no}, scene={scene}, "
+            f"send_mode={send_mode}, push_ids={push_ids}, chat_ids={chat_ids}, "
+            f"mention_targets={mention_targets}, content={content}"
+        )
+        push_success_count = 0
+        if enable_push_channel:
+            push_success_count = await cls._send_push_messages_async(
+                db,
+                push_ids=push_ids,
+                content=content,
+                at_user_ids=None if content_has_explicit_mentions else mention_open_ids or None,
+            )
+        app_success_count = 0
+        feishu_message_refs: list[dict[str, Any]] = []
+        if enable_feishu_app:
+            feishu_message_refs = await cls._send_feishu_text_messages_with_details_async(
+                app_id=app_id,
+                app_secret=app_secret,
+                receive_id_type="chat_id",
+                receive_ids=chat_ids,
+                content=content,
+                mention_open_ids=None if content_has_explicit_mentions else mention_open_ids,
+            )
+            app_success_count = len(feishu_message_refs)
+        logger.info(
+            f"群推送发送完成: ticket_no={ticket.ticket_no}, scene={scene}, "
+            f"ticket_priority={ticket_priority or '-'}, push_success_count={push_success_count}, "
+            f"app_success_count={app_success_count}, send_mode={send_mode}, "
+            f"mention_count={len(mention_open_ids)}"
+        )
+        return {
+            "skipped": False,
+            "scene": scene,
+            "ticketNo": ticket.ticket_no,
+            "ticketPriority": ticket_priority or None,
+            "sendMode": send_mode,
+            "routeInfo": route_info,
+            "pushCount": len(push_ids),
+            "pushSuccessCount": push_success_count,
+            "chatCount": len(chat_ids),
+            "chatSuccessCount": app_success_count,
+            "feishuMessageRefs": feishu_message_refs,
+            "mentionOpenIds": mention_open_ids,
+            "mentionTargets": mention_targets,
+            "templateVariables": template_variables,
+        }
+
+    @classmethod
+    async def _collect_ticket_summary_from_local_async(
+        cls,
+        db: AsyncSession,
+        *,
+        start_time: datetime,
+        end_time: datetime,
+        time_field: str,
+        include_closed: bool,
+    ) -> dict[str, Any]:
+        """使用本地工单数据统计状态/分类/优先级（异步主方法，过滤条件与同步版一致）。"""
+        normalized_time_field = cls._resolve_summary_time_field(time_field)
+        time_column = getattr(Ticket, normalized_time_field, Ticket.create_time)
+        stmt = select(Ticket).where(Ticket.del_flag == "0", time_column >= start_time, time_column <= end_time)
+        if not include_closed:
+            stmt = stmt.where(~Ticket.status.in_(["CLOSED", "closed", "已关闭"]))
+        rows = (await db.execute(stmt)).scalars().all()
+
+        status_counter: dict[str, int] = {}
+        category_counter: dict[str, int] = {}
+        priority_counter: dict[str, int] = {}
+        for row in rows:
+            status_value = str(getattr(row, "status", "") or "").strip() or "未知状态"
+            category_value = str(getattr(row, "category_name", "") or "").strip() or "未分类"
+            priority_value = cls._resolve_priority_from_ticket(row) or "未知优先级"
+            status_counter[status_value] = status_counter.get(status_value, 0) + 1
+            category_counter[category_value] = category_counter.get(category_value, 0) + 1
+            priority_counter[priority_value] = priority_counter.get(priority_value, 0) + 1
+
+        return {
+            "dataSource": cls.SUMMARY_DATA_SOURCE_LOCAL,
+            "timeField": normalized_time_field,
+            "startTime": start_time.strftime("%Y-%m-%d %H:%M:%S"),
+            "endTime": end_time.strftime("%Y-%m-%d %H:%M:%S"),
+            "totalCount": len(rows),
+            "sourceRecordCount": len(rows),
+            "skippedNoTimeCount": 0,
+            "skippedOutOfRangeCount": 0,
+            "skippedClosedCount": 0,
+            "statusCounter": status_counter,
+            "categoryCounter": category_counter,
+            "priorityCounter": priority_counter,
+        }
+
+    @classmethod
+    async def _collect_ticket_summary_from_bitable_async(
+        cls,
+        *,
+        config: dict[str, Any],
+        start_time: datetime,
+        end_time: datetime,
+        include_closed: bool,
+    ) -> dict[str, Any]:
+        """使用飞书多维表格数据统计状态/分类/优先级（异步主方法，查询走 async 链）。"""
+        status_field = str(config.get("statusField") or "状态").strip() or "状态"
+        category_field = str(config.get("categoryField") or "分类").strip() or "分类"
+        priority_field = str(config.get("priorityField") or "优先级").strip() or "优先级"
+        time_field = cls._resolve_bitable_summary_time_field(config.get("bitableTimeField"))
+        records = await cls.query_bitable_records_async(config)
+
+        status_counter: dict[str, int] = {}
+        category_counter: dict[str, int] = {}
+        priority_counter: dict[str, int] = {}
+        skipped_no_time = 0
+        skipped_out_of_range = 0
+        skipped_closed = 0
+        included_count = 0
+
+        for record in records:
+            fields = record.get("fields") if isinstance(record.get("fields"), dict) else {}
+            record_time = cls._extract_record_time(record, time_field)
+            if not record_time:
+                skipped_no_time += 1
+                continue
+            if record_time < start_time or record_time > end_time:
+                skipped_out_of_range += 1
+                continue
+
+            status_value = cls._normalize_summary_counter_label(fields.get(status_field)) or "未知状态"
+            if not include_closed and cls._is_closed_status_value(status_value):
+                skipped_closed += 1
+                continue
+            category_value = cls._normalize_summary_counter_label(fields.get(category_field)) or "未分类"
+            priority_value = (
+                cls._normalize_priority(cls._normalize_summary_counter_label(fields.get(priority_field)))
+                or "未知优先级"
+            )
+            status_counter[status_value] = status_counter.get(status_value, 0) + 1
+            category_counter[category_value] = category_counter.get(category_value, 0) + 1
+            priority_counter[priority_value] = priority_counter.get(priority_value, 0) + 1
+            included_count += 1
+
+        return {
+            "dataSource": cls.SUMMARY_DATA_SOURCE_BITABLE,
+            "timeField": time_field or "created_time",
+            "startTime": start_time.strftime("%Y-%m-%d %H:%M:%S"),
+            "endTime": end_time.strftime("%Y-%m-%d %H:%M:%S"),
+            "totalCount": included_count,
+            "sourceRecordCount": len(records),
+            "skippedNoTimeCount": skipped_no_time,
+            "skippedOutOfRangeCount": skipped_out_of_range,
+            "skippedClosedCount": skipped_closed,
+            "statusCounter": status_counter,
+            "categoryCounter": category_counter,
+            "priorityCounter": priority_counter,
+        }
+
+    @classmethod
+    async def _collect_ticket_summary_async(
+        cls,
+        db: AsyncSession,
+        *,
+        config: dict[str, Any],
+        start_time: datetime,
+        end_time: datetime,
+        time_field: str,
+        include_closed: bool,
+    ) -> dict[str, Any]:
+        """在指定时间窗口内统计工单状态/分类/优先级数量（异步主方法，按数据源分派）。"""
+        data_source = cls._normalize_summary_data_source(config.get("dataSource"))
+        if data_source == cls.SUMMARY_DATA_SOURCE_BITABLE:
+            return await cls._collect_ticket_summary_from_bitable_async(
+                config=config,
+                start_time=start_time,
+                end_time=end_time,
+                include_closed=include_closed,
+            )
+        return await cls._collect_ticket_summary_from_local_async(
+            db,
+            start_time=start_time,
+            end_time=end_time,
+            time_field=time_field,
+            include_closed=include_closed,
+        )
+
+    @classmethod
+    async def _build_summary_ai_text_async(
+        cls,
+        db: AsyncSession,
+        *,
+        config: dict[str, Any],
+        summary: dict[str, Any],
+    ) -> tuple[str, dict[str, Any]]:
+        """调用轻量 AI 生成汇总统计解读（异步主方法：DAO 查询与模型调用经 run_in_threadpool 桥接）。
+
+        AI Provider/Prompt 的同步 DAO 与 _call_model_api（同步 httpx）尚未迁移，
+        且其依赖的 ORM 对象需在同步会话中读取——统一桥接到线程池执行。
+        """
+        if not bool(config.get("aiEnabled")):
+            return "", {"skipped": True, "skipReason": "aiEnabled=false"}
+        provider_code = str(config.get("aiProviderCode") or "").strip()
+        prompt_code = str(config.get("aiPromptCode") or "").strip()
+        if not provider_code or not prompt_code:
+            return "", {
+                "skipped": True,
+                "skipReason": "未配置 aiProviderCode 或 aiPromptCode",
+                "providerCode": provider_code,
+                "promptCode": prompt_code,
+            }
+
+        def _resolve_provider_and_prompt():
+            with SessionLocal() as sync_db:
+                provider = AiProviderDao.get_ai_provider_by_code(sync_db, provider_code)
+                if not provider or not bool(getattr(provider, "enabled", True)):
+                    return None, None, "Provider不存在或已停用"
+                prompt_templates = AiPromptTemplateService.get_prompt_template_texts_by_codes(sync_db, [prompt_code])
+                if not prompt_templates:
+                    return None, None, "提示词模板不存在或未启用"
+                return provider, prompt_templates[0], ""
+
+        provider, prompt_template, resolve_error = await run_in_threadpool(_resolve_provider_and_prompt)
+        if resolve_error:
+            return "", {
+                "skipped": True,
+                "skipReason": resolve_error,
+                "providerCode": provider_code,
+                "promptCode": prompt_code,
+            }
+        system_prompt = AiPromptTemplateService.render_prompt_text(
+            prompt_template.get("promptContent") or "",
+            {
+                "start_time": summary.get("startTime"),
+                "end_time": summary.get("endTime"),
+                "total_count": summary.get("totalCount"),
+                "data_source": summary.get("dataSource"),
+                "summary_json": json.dumps(summary or {}, ensure_ascii=False, default=str),
+            },
+        )
+        user_prompt = cls._build_summary_ai_user_prompt(summary)
+        try:
+            ai_text = await run_in_threadpool(
+                TicketLightAiService._call_model_api,
+                provider=provider,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                temperature=0.2,
+            )
+            return str(ai_text or "").strip(), {
+                "skipped": False,
+                "providerCode": provider_code,
+                "promptCode": prompt_code,
+            }
+        except Exception as exc:
+            logger.warning(f"工单汇总AI解读失败: provider={provider_code}, prompt={prompt_code}, error={exc}")
+            return "", {
+                "skipped": True,
+                "providerCode": provider_code,
+                "promptCode": prompt_code,
+                "error": str(exc),
+            }
+
+    @classmethod
+    async def run_ticket_summary_report_async(
+        cls,
+        db: AsyncSession,
+        *,
+        config: dict[str, Any],
+        trigger_source: str,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
+    ) -> dict[str, Any]:
+        """执行工单汇总统计通知（异步主方法：统计与飞书外发走 async 链，AI 解读经桥接）。"""
+        if not bool(config.get("enabled")):
+            logger.info(f"工单汇总通知跳过: enabled=false, trigger={trigger_source}")
+            return {"triggerSource": trigger_source, "skipped": True, "skipReason": "汇总通知开关未启用"}
+
+        data_source = cls._normalize_summary_data_source(config.get("dataSource"))
+        config_errors = cls._validate_summary_report_config(config)
+        if config_errors:
+            skip_reason = "；".join(config_errors)
+            logger.warning(
+                f"工单汇总通知跳过: trigger={trigger_source}, data_source={data_source}, reason={skip_reason}"
+            )
+            return {
+                "triggerSource": trigger_source,
+                "skipped": True,
+                "skipReason": skip_reason,
+                "configErrors": config_errors,
+                "dataSource": data_source,
+            }
+
+        time_field = cls._resolve_summary_time_field(config.get("timeField"))
+        include_closed = bool(config.get("includeClosed", True))
+        now = datetime.now()
+        resolved_end_time = end_time
+        if resolved_end_time is None:
+            resolved_end_time = cls._parse_datetime_value(config.get("endTime"))
+        if resolved_end_time is None:
+            end_delay_minutes = max(cls._safe_int(config.get("endDelayMinutes")) or 0, 0)
+            resolved_end_time = now - timedelta(minutes=end_delay_minutes)
+
+        resolved_start_time = start_time
+        if resolved_start_time is None:
+            resolved_start_time = cls._parse_datetime_value(config.get("startTime"))
+        if resolved_start_time is None:
+            window_minutes = max(cls._safe_int(config.get("windowMinutes")) or 60, 1)
+            resolved_start_time = resolved_end_time - timedelta(minutes=window_minutes)
+
+        if resolved_start_time > resolved_end_time:
+            resolved_start_time, resolved_end_time = resolved_end_time, resolved_start_time
+
+        summary = await cls._collect_ticket_summary_async(
+            db,
+            config=config,
+            start_time=resolved_start_time,
+            end_time=resolved_end_time,
+            time_field=time_field,
+            include_closed=include_closed,
+        )
+        ai_summary_text, ai_summary_meta = await cls._build_summary_ai_text_async(db, config=config, summary=summary)
+        if ai_summary_text:
+            ai_summary = ai_summary_text
+        elif str(ai_summary_meta.get("error") or "").strip():
+            ai_summary = f"AI处理失败：{ai_summary_meta.get('error')}"
+        elif str(ai_summary_meta.get("skipReason") or "").strip():
+            ai_summary = f"未启用AI处理：{ai_summary_meta.get('skipReason')}"
+        else:
+            ai_summary = "未启用AI处理"
+
+        message_template = str(config.get("messageTemplate") or "").strip() or cls.DEFAULT_SUMMARY_TEMPLATE
+        variables = {
+            "data_source": summary.get("dataSource"),
+            "start_time": summary.get("startTime"),
+            "end_time": summary.get("endTime"),
+            "time_field": summary.get("timeField"),
+            "total_count": summary.get("totalCount"),
+            "status_summary": cls._build_counter_markdown(summary.get("statusCounter") or {}),
+            "category_summary": cls._build_counter_markdown(summary.get("categoryCounter") or {}),
+            "priority_summary": cls._build_counter_markdown(summary.get("priorityCounter") or {}),
+            "ai_summary": ai_summary,
+            "now_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        content = cls._render_template(message_template, variables, cls.DEFAULT_SUMMARY_TEMPLATE)
+
+        send_mode = cls._normalize_send_mode(config.get("sendMode"))
+        push_ids = cls._normalize_push_ids(config.get("pushIds"))
+        chat_ids = cls._normalize_chat_ids(config.get("appChatIds"))
+        app_id, app_secret = cls._resolve_feishu_auth(config)
+        require_push_channel = send_mode in {cls.SEND_MODE_PUSH_CONFIG, cls.SEND_MODE_HYBRID}
+        require_feishu_app = send_mode in {cls.SEND_MODE_FEISHU_APP, cls.SEND_MODE_HYBRID}
+        enable_push_channel = require_push_channel and bool(push_ids)
+        enable_feishu_app = require_feishu_app and bool(chat_ids and app_id and app_secret)
+        if send_mode == cls.SEND_MODE_PUSH_CONFIG and not enable_push_channel:
+            logger.info(f"工单汇总通知跳过: send_mode={send_mode}, pushIds 为空")
+            return {"triggerSource": trigger_source, "skipped": True, "skipReason": "未配置汇总推送渠道"}
+        if send_mode == cls.SEND_MODE_FEISHU_APP and not chat_ids:
+            logger.info(f"工单汇总通知跳过: send_mode={send_mode}, appChatIds 为空")
+            return {"triggerSource": trigger_source, "skipped": True, "skipReason": "未配置汇总群 chat_id"}
+        if send_mode == cls.SEND_MODE_FEISHU_APP and (not app_id or not app_secret):
+            logger.info(f"工单汇总通知跳过: send_mode={send_mode}, 飞书凭证缺失")
+            return {"triggerSource": trigger_source, "skipped": True, "skipReason": "飞书应用凭证未配置"}
+        if send_mode == cls.SEND_MODE_HYBRID and not (enable_push_channel or enable_feishu_app):
+            logger.info(f"工单汇总通知跳过: send_mode={send_mode}, 推送与应用配置都不可用")
+            return {"triggerSource": trigger_source, "skipped": True, "skipReason": "未配置可用的汇总发送渠道"}
+        if send_mode == cls.SEND_MODE_HYBRID and not enable_push_channel:
+            logger.warning("工单汇总通知降级: send_mode=hybrid, pushIds 为空，仅应用身份发送")
+        if send_mode == cls.SEND_MODE_HYBRID and not enable_feishu_app:
+            logger.warning("工单汇总通知降级: send_mode=hybrid, 应用 chat_id/凭证不可用，仅推送配置发送")
+
+        push_success_count = 0
+        if enable_push_channel:
+            push_success_count = await cls._send_push_messages_async(
+                db, push_ids=push_ids, content=content, at_user_ids=None
+            )
+        chat_success_count = 0
+        if enable_feishu_app:
+            chat_success_count = await cls._send_feishu_text_messages_async(
+                app_id=app_id,
+                app_secret=app_secret,
+                receive_id_type="chat_id",
+                receive_ids=chat_ids,
+                content=content,
+            )
+
+        logger.info(
+            f"工单汇总通知发送完成: trigger={trigger_source}, send_mode={send_mode}, "
+            f"data_source={summary.get('dataSource')}, push_success_count={push_success_count}, "
+            f"chat_success_count={chat_success_count}, total_count={summary.get('totalCount')}, "
+            f"time_field={summary.get('timeField')}, ai_enabled={bool(config.get('aiEnabled'))}"
+        )
+        return {
+            "triggerSource": trigger_source,
+            "skipped": False,
+            "sendMode": send_mode,
+            "pushCount": len(push_ids),
+            "pushSuccessCount": push_success_count,
+            "chatCount": len(chat_ids),
+            "chatSuccessCount": chat_success_count,
+            "statSummary": summary,
+            "messageVariables": variables,
+            "aiSummaryMeta": ai_summary_meta,
         }

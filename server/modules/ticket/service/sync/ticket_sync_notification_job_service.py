@@ -189,3 +189,30 @@ class TicketSyncNotificationJobService:
             email=email,
             is_all=is_all,
         )
+
+    @classmethod
+    async def run_summary_report_services_async(
+        cls,
+        db: AsyncSession,
+        *,
+        trigger_source: str,
+        start_time: Any | None = None,
+        end_time: Any | None = None,
+    ) -> dict[str, Any]:
+        """执行工单汇总统计通知（异步主方法：统计与飞书外发走 async 链，AI 解读经桥接）。"""
+        config = await TicketSyncConfigService.load_sync_config(db)
+        summary_config = TicketSyncConfigService.resolve_bitable_runtime_config(
+            config,
+            "summaryReport",
+            TicketSyncConfigService.default_summary_report_config(),
+        )
+        summary_config["statisticsMode"] = str(summary_config.get("statisticsMode") or "snapshot").strip().lower()
+        parsed_start_time = TicketSyncNotifyService.parse_datetime_value(start_time)
+        parsed_end_time = TicketSyncNotifyService.parse_datetime_value(end_time)
+        return await TicketSyncNotifyService.run_ticket_summary_report_async(
+            db,
+            config=summary_config,
+            trigger_source=trigger_source,
+            start_time=parsed_start_time,
+            end_time=parsed_end_time,
+        )

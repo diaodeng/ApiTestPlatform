@@ -1562,6 +1562,96 @@ class TicketSyncGroupPushService:
         return ticket, meta, True
 
 
+    @classmethod
+    async def send_group_push_by_ticket_no_services_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket_no: str,
+        push_ids: list[int] | None = None,
+        message_template: str | None = None,
+        force_push: bool = False,
+        update_by: str = "system",
+    ) -> dict[str, Any]:
+        """手动按工单号发送群消息（异步主方法：消息发送走 async 链，锚点与状态回写走 async DAO）。"""
+        ticket = await TicketDao.get_ticket_by_no(db, ticket_no)
+        if not ticket:
+            raise ValueError(f"工单不存在: {ticket_no}")
+        config = await TicketSyncConfigService.load_sync_config(db)
+        group_config = config.get("groupPush") if isinstance(config.get("groupPush"), dict) else {}
+        extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
+        meta = cls.build_meta(extra_data)
+        already_sent = cls.is_group_push_sent_once(meta)
+        force_push_enabled = bool(force_push)
+        manual_scene = "manual_force" if force_push_enabled else "manual"
+        if already_sent and not force_push_enabled:
+            logger.info(
+                f"手动群推送跳过: ticket_no={ticket.ticket_no}, scene={manual_scene}, "
+                f"reason=工单已发送过群推送且未开启强制推送"
+            )
+            return {
+                "skipped": True,
+                "skipReason": "工单已发送过群推送，未开启强制推送",
+                "scene": manual_scene,
+                "ticketNo": ticket.ticket_no,
+                "alreadySent": True,
+                "forcePush": False,
+                "groupPushSentOnceUpdated": False,
+            }
+        sync_summary = cls.extract_sync_summary(ticket.extra_data) or {}
+        logger.info(
+            f"手动群推送触发: ticket_no={ticket.ticket_no}, scene={manual_scene}, "
+            f"force_push={force_push_enabled}, already_sent={already_sent}"
+        )
+        result = await TicketSyncNotifyService.send_group_message_for_ticket_async(
+            db,
+            ticket=ticket,
+            group_config=group_config,
+            scene=manual_scene,
+            manual_trigger=True,
+            override_push_ids=push_ids,
+            override_template=message_template,
+            sync_summary=sync_summary,
+        )
+        push_success_count = int(result.get("pushSuccessCount") or 0)
+        app_success_count = int(result.get("chatSuccessCount") or 0)
+        group_push_state_updated = False
+        if not bool(result.get("skipped")) and (push_success_count > 0 or app_success_count > 0):
+            meta = cls.mark_group_push_sent_once(
+                meta,
+                scene=manual_scene,
+                revision=int(meta.get("revision") or 0),
+            )
+            # 锚点写独立表，不进 sync_state JSON；与去重状态同事务提交。
+            message_refs = (
+                result.get("feishuMessageRefs") if isinstance(result.get("feishuMessageRefs"), list) else None
+            )
+            if message_refs:
+                await TicketGroupPushAnchorDao.insert_anchors_async(db, ticket.ticket_id, message_refs)
+            ticket = await cls.persist_sync_meta_async(
+                db,
+                ticket=ticket,
+                meta=meta,
+                update_by=str(update_by or "system"),
+            )
+            group_push_state_updated = True
+            logger.info(
+                f"手动群推送已更新去重状态: ticket_no={ticket.ticket_no}, scene={manual_scene}, "
+                f"push_success_count={push_success_count}, app_success_count={app_success_count}"
+            )
+        elif not bool(result.get("skipped")):
+            logger.warning(
+                f"手动群推送未产生成功发送，不更新去重状态: ticket_no={ticket.ticket_no}, scene={manual_scene}, "
+                f"push_success_count={push_success_count}, app_success_count={app_success_count}"
+            )
+        return {
+            **result,
+            "ticketNo": ticket.ticket_no,
+            "alreadySent": already_sent,
+            "forcePush": force_push_enabled,
+            "groupPushSentOnceUpdated": group_push_state_updated,
+        }
+
 
 def _ticket_to_condition_fields(ticket: Ticket, *, status_name: str = "") -> dict:
     """
