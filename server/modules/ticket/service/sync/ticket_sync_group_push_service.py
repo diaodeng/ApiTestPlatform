@@ -5,6 +5,7 @@
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_admin.entity.vo.user_vo import CurrentUserModel
@@ -1443,6 +1444,123 @@ class TicketSyncGroupPushService:
         if config_key:
             return bool(group_config.get(config_key, False))
         return False
+
+    @classmethod
+    async def can_recover_publish_state_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket: Ticket,
+        meta: dict[str, Any],
+    ) -> tuple[bool, str]:
+        """判断未发布同步数据是否可恢复为可发布状态（异步版：AI 任务查询走 async DAO）。"""
+        if cls.is_publish_ready(meta):
+            return False, "already_ready"
+        sync_state = meta.get("sync_state") if isinstance(meta.get("sync_state"), dict) else {}
+        publish_status = str(sync_state.get("publish_status") or "").strip()
+        if publish_status != cls.PUBLISH_STATUS_PROCESSING_AI:
+            return False, f"publish_status_not_recoverable:{publish_status or '-'}"
+        ai_pending, ai_status = await cls.resolve_ai_pending_state_async(db, ticket_id=ticket.ticket_id, meta=meta)
+        if ai_pending:
+            return False, f"ai_still_pending:{ai_status or '-'}"
+        return True, f"ai_not_pending:{ai_status or '-'}"
+
+    @classmethod
+    async def resolve_ai_pending_state_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket_id: int,
+        meta: dict[str, Any],
+    ) -> tuple[bool, str]:
+        """判断工单是否仍处于 AI 处理中状态（异步版：最近任务查询走 async DAO）。"""
+        sync_state = meta.get("sync_state") if isinstance(meta.get("sync_state"), dict) else {}
+        automation = sync_state.get("automation") if isinstance(sync_state.get("automation"), dict) else {}
+        steps = automation.get("steps") if isinstance(automation.get("steps"), dict) else {}
+        ai_step = steps.get("ai_analysis") if isinstance(steps.get("ai_analysis"), dict) else {}
+        ai_step_status = str(ai_step.get("status") or "").strip().lower()
+        ai_task_status = str(sync_state.get("ai_task_status") or "").strip().lower()
+        ai_terminal_statuses = {
+            TicketAiAnalysisStatus.SUCCESS.value,
+            TicketAiAnalysisStatus.FAILED.value,
+            TicketAiAnalysisStatus.CANCELED.value,
+        }
+
+        latest_task = await TicketAiDao.get_latest_task_by_ticket_id(db, ticket_id)
+        latest_status = str(getattr(latest_task, "status", "") or "").strip().lower()
+        if latest_status in cls.AI_PENDING_TASK_STATUSES:
+            return True, latest_status
+        if latest_status in ai_terminal_statuses:
+            return False, latest_status
+        if ai_task_status in ai_terminal_statuses:
+            return False, ai_task_status
+        if ai_task_status in cls.AI_PENDING_TASK_STATUSES:
+            return True, ai_task_status
+        if ai_step_status in cls.AI_PENDING_AUTOMATION_STATUSES:
+            return True, ai_task_status or ai_step_status
+        if latest_status:
+            return False, latest_status
+        if ai_task_status:
+            return False, ai_task_status
+        return False, ai_step_status
+
+    @classmethod
+    async def persist_sync_meta_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket: Ticket,
+        meta: dict[str, Any],
+        update_by: str,
+    ) -> Ticket:
+        """将同步元数据回写到工单并提交（异步版：更新与回读走 async DAO）。"""
+        extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
+        extra_data = cls.attach_meta(extra_data, meta)
+        await TicketDao.update_ticket(
+            db,
+            ticket.ticket_id,
+            {
+                "extra_data": extra_data,
+                "update_by": update_by,
+                "update_time": datetime.now(),
+            },
+        )
+        await db.commit()
+        return await TicketDao.get_ticket_by_id(db, ticket.ticket_id) or ticket
+
+    @classmethod
+    async def ensure_publish_ready_for_pull_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket: Ticket,
+        current_user: CurrentUserModel,
+    ) -> tuple[Ticket, dict[str, Any], bool]:
+        """拉取前自愈同步发布状态，避免服务重启后 processing_ai 长期卡住（异步版）。"""
+        extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
+        meta = cls.build_meta(extra_data)
+        recoverable, recover_reason = await cls.can_recover_publish_state_async(db, ticket=ticket, meta=meta)
+        if not recoverable:
+            return ticket, meta, False
+        logger.warning(
+            f"工单同步发布状态自愈: ticket_no={ticket.ticket_no}, "
+            f"revision={meta.get('revision')}, reason={recover_reason}"
+        )
+        meta = cls.set_publish_state(
+            meta,
+            ready=True,
+            status=cls.PUBLISH_STATUS_READY,
+            reason="拉取前检测到无活动AI任务，自动恢复发布状态",
+            ai_task_status=str((meta.get("sync_state") or {}).get("ai_task_status") or "").strip(),
+        )
+        ticket = await cls.persist_sync_meta_async(
+            db,
+            ticket=ticket,
+            meta=meta,
+            update_by=_user_name(current_user),
+        )
+        return ticket, meta, True
+
 
 
 def _ticket_to_condition_fields(ticket: Ticket, *, status_name: str = "") -> dict:

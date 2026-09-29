@@ -3,9 +3,10 @@ import json
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from config.get_db import get_db
+from config.get_db import async_get_db, get_db
 from context.request_context import get_current_trace_id
 from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
 from module_admin.entity.vo.user_vo import CurrentUserModel
@@ -131,14 +132,14 @@ async def sync_external_ticket(
 async def pull_pending_sync_tickets(
     request: Request,
     query: TicketSyncPullQueryModel = Depends(),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
     内网系统拉取未同步或更新后的工单数据。
     """
     try:
-        result = await run_in_threadpool(TicketSyncDeliveryService.pull_pending_tickets, query_db, query, current_user)
+        result = await TicketSyncDeliveryService.pull_pending_tickets(query_db, query, current_user)
         return ResponseUtil.success(data=result)
     except Exception as e:
         logger.exception(e)
@@ -149,15 +150,14 @@ async def pull_pending_sync_tickets(
 async def ack_sync_tickets(
     request: Request,
     ack_object: TicketSyncAckRequestModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
     内网系统回执本次拉取数据的交付状态。
     """
     try:
-        result = await run_in_threadpool(
-            TicketSyncDeliveryService.ack_sync_delivery,
+        result = await TicketSyncDeliveryService.ack_sync_delivery(
             query_db,
             ack_object,
             current_user,
@@ -174,15 +174,13 @@ async def ack_sync_tickets(
     "/sync/automation",
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:sync:config:list"))],
 )
-async def get_sync_automation_config(request: Request, query_db: Session = Depends(get_db)):
+async def get_sync_automation_config(request: Request, query_db: AsyncSession = Depends(async_get_db)):
     """
     获取工单同步自动化配置。
     """
     try:
         return ResponseUtil.success(
-            data=await run_in_threadpool(
-                TicketSyncConfigService.get_sync_automation_config_services, query_db
-            )
+            data=await TicketSyncConfigService.get_sync_automation_config_services_async(query_db)
         )
     except Exception as e:
         logger.exception(e)
@@ -196,14 +194,14 @@ async def get_sync_automation_config(request: Request, query_db: Session = Depen
 async def update_sync_automation_config(
     request: Request,
     config_value: dict,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
     保存工单同步自动化配置。
     """
     try:
-        result = await run_in_threadpool(TicketSyncConfigService.update_sync_automation_config_services,
+        result = await TicketSyncConfigService.update_sync_automation_config_services_async(
             query_db,
             config_value,
             current_user.user.user_name,
@@ -276,7 +274,7 @@ async def run_manual_ticket_automation(
     "/sync/notify/push-options",
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:sync:config:list"))],
 )
-async def get_sync_notify_push_options(request: Request, query_db: Session = Depends(get_db)):
+async def get_sync_notify_push_options(request: Request, query_db: AsyncSession = Depends(async_get_db)):
     """
     获取工单通知可用推送配置选项。
     :param request: 请求对象。
@@ -285,9 +283,7 @@ async def get_sync_notify_push_options(request: Request, query_db: Session = Dep
     """
     try:
         return ResponseUtil.success(
-            data=await run_in_threadpool(
-                TicketSyncConfigService.get_sync_notify_push_options_services, query_db
-            )
+            data=await TicketSyncConfigService.get_sync_notify_push_options_services_async(query_db)
         )
     except Exception as e:
         logger.exception(e)

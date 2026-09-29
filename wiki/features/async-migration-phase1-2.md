@@ -612,3 +612,64 @@ embedding service 的 Qdrant/外部 Embedding httpx 同步外发（12 处）。
   （含 latestLogPull）、similar-tickets（status=missing 走新链路）、
   messages/page、snapshots/page 全 200；qdrant/collections 无真实 Qdrant
   时连接异常被 controller 正常捕获；批3 统计 overview 与批2 列表回归通过。
+
+## 阶段3c-4 批5：工单同步配置与交付链异步化（2026-09-30）
+
+### 边界决策
+
+- 通知链（preview/run person overdue、ticket summary report）、群推手动发送、
+  batch reclassify（AI 分类链 httpx.Client 同步外发）、外同步推送、bitable
+  preview/manual-run 均含同步外发（飞书 _request_feishu_json / MessageHandler
+  httpx / AI provider httpx），**保留同步域由 threadpool 兜底**，阶段5后随
+  Celery 桥接改造再迁移；
+- 本批只迁移纯 DB 编排：同步自动化配置 get/put、推送选项、待交付拉取、
+  交付回执、自定义统计执行（send 走 run_in_threadpool 桥接）。
+
+### 改造内容
+
+- TicketSyncGroupPushService：can_recover_publish_state_async /
+  resolve_ai_pending_state_async / persist_sync_meta_async /
+  ensure_publish_ready_for_pull_async（AI 任务查询与工单回写走 async DAO）；
+- TicketDao.get_tickets_for_sync_async（分页扫描逐页 await，跳过逻辑逐行对齐同步版）；
+- TicketSyncDeliveryService.pull_pending_tickets / ack_sync_delivery async 化；
+  **顺带修复批2遗留 coroutine 泄漏**：pull 内 get_ticket_detail_services 拿到
+  coroutine 后被 `or transform_result(ticket)` 短路吞掉（`or` 只判 falsy 不触发
+  await，后续 item["syncRevision"] 会 TypeError）；
+- TicketSyncConfigService：get_sync_automation_config_services_async /
+  update_sync_automation_config_services_async / get_sync_notify_push_options_services_async；
+- TicketSyncNotifyService.list_push_options_async；PushDao.get_by_id_async /
+  list_allow_push_async（备用，语义对齐同步 get）；
+- TicketCustomStatisticsService.run_profiles_async / run_profile_async：
+  通知发送链（send_result → send_configured_notification 含飞书与 MessageHandler
+  同步外发）经 run_in_threadpool 桥接，查询聚合走 async DAO；
+- TicketCustomStatisticsDao.list_tickets_async（db.stream + yield_per(500) 流式）；
+- Controller 5 接口切 AsyncSession 直 await：GET/PUT /ticket/sync/automation、
+  GET /ticket/sync/notify/push-options、GET /ticket/sync/pending、POST /ticket/sync/ack。
+
+### 启动链泄漏修复（E2E 发现）
+
+- server.py lifespan 内 `TicketService.init_default_workflow(db)`（批1-2 已 async 化）
+  用同步 Session 直调——协程从未执行且 MethodError 不报错（RuntimeWarning 被
+  日志吞掉），**全新部署默认工作流不会初始化**；改为 AsyncSessionLocal + await，
+  并补齐 async 版尾部的 `await query_db.commit()`（原为同步 commit）；
+- 其余 3 个 ensure（log_pull/ai_analysis/prompt_template）仍是同步 DB 方法，
+  继续走同步 Session 不动。
+
+### 防回归与事故
+
+- E2E "泄漏 1 条" 排查路径：grep never awaited → 定位 server.py:108 →
+  核对方法 async 化状态 → 修复后重启复查清零——**启动链不在 pytest 覆盖内，
+  每批 E2E 必须查 never awaited 且要求清零**；
+- ensure_publish_ready_for_pull 链内部 3 个同步 DAO（get_latest_task_by_ticket_id_sync
+  / update_ticket_sync / get_ticket_by_id_sync）在 AsyncSession 上不可用——
+  async 化外层编排时必须下钻一层检查内层 DB 依赖，不能只看方法体本身。
+
+### 验证
+
+- pytest 全量 24F/6E，失败集合与 HEAD 基线（stash 现测重建）逐项完全一致；
+  批5 测试零适配；
+- ruff 598=598 归一化零新增（修复 I001×2 + F401 + C416）；
+- sqlite E2E 10 项：automation get/put/回读、push-options、pending pull
+  （count=1，syncRevision=1，consumer 状态落库）、ack（updated=1，落库
+  delivered_revision=1）、pull 去重（ack 后同 revision 不再返回）、
+  custom-statistics 两条报错路径、never awaited=0。

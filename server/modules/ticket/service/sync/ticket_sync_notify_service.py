@@ -7,7 +7,8 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
-from sqlalchemy import or_
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_admin.dao.ai_provider_dao import AiProviderDao
@@ -3467,3 +3468,24 @@ class TicketSyncNotifyService:
             "messageVariables": variables,
             "aiSummaryMeta": ai_summary_meta,
         }
+
+    @classmethod
+    async def list_push_options_async(cls, db: AsyncSession) -> list[dict[str, Any]]:
+        """
+        查询可用推送配置下拉选项（异步主方法，语义与同步版一致）。
+
+        :param db: 异步数据库会话。
+        :return: 推送配置选项。
+        """
+        stmt = select(PushTarget).where(PushTarget.allow_push == 1).order_by(PushTarget.create_time.desc())
+        rows = (await db.execute(stmt)).scalars().all()
+        return [
+            {
+                "pushId": row.push_id,
+                "name": row.name,
+                "type": row.type,
+                "allowPush": row.allow_push,
+                "label": f"{row.name}（{row.push_id}）",
+            }
+            for row in rows
+        ]

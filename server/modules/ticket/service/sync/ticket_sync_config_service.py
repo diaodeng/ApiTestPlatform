@@ -1952,3 +1952,73 @@ class TicketSyncConfigService:
         :return: 推送配置列表。
         """
         return TicketSyncNotifyService.list_push_options(db)
+
+    # --- 批5：异步主方法（供 controller 事件循环直 await；同步版保留给 celery 与未迁移域）---
+
+    @classmethod
+    async def get_sync_automation_config_services_async(cls, db: AsyncSession) -> dict[str, Any]:
+        """读取工单同步自动化配置（异步主方法，语义与同步版一致）。"""
+        config_value = await cls.load_sync_config(db)
+        config_value["externalSyncRequiredFields"] = cls.derive_required_fields_from_external_field_model(
+            config_value.get("externalFieldModel")
+        )
+        return {
+            "configKey": cls.CONFIG_KEY,
+            "configValue": config_value,
+        }
+
+    @classmethod
+    async def update_sync_automation_config_services_async(
+        cls,
+        db: AsyncSession,
+        config_value: dict[str, Any],
+        current_user_name: str,
+    ) -> CrudResponseModel:
+        """
+        保存工单同步自动化配置（异步主方法，语义与同步版一致）。
+
+        :param db: 异步数据库会话。
+        :param config_value: 前端提交的完整同步配置。
+        :param current_user_name: 当前用户名。
+        :return: 保存结果。
+        """
+        try:
+            merged = cls.normalize_sync_config(config_value)
+            now = datetime.now()
+            stmt = select(SysConfig).where(SysConfig.config_key == cls.CONFIG_KEY).limit(1)
+            row = (await db.execute(stmt)).scalars().first()
+            if row:
+                row.config_name = "工单同步自动化配置"
+                row.config_value = SyncUtil.json_dumps(merged)
+                row.config_type = "Y"
+                row.update_by = current_user_name
+                row.update_time = now
+            else:
+                db.add(
+                    SysConfig(
+                        config_name="工单同步自动化配置",
+                        config_key=cls.CONFIG_KEY,
+                        config_value=SyncUtil.json_dumps(merged),
+                        config_type="Y",
+                        create_by=current_user_name,
+                        update_by=current_user_name,
+                        create_time=now,
+                        update_time=now,
+                        remark="外部工单同步、内网拉取、规则识别和自动化链路配置 JSON",
+                    )
+                )
+            await db.commit()
+            return CrudResponseModel(is_success=True, message="保存成功", result=merged)
+        except Exception as exc:
+            await db.rollback()
+            raise exc
+
+    @classmethod
+    async def get_sync_notify_push_options_services_async(cls, db: AsyncSession) -> list[dict[str, Any]]:
+        """
+        查询通知相关可选推送配置（异步主方法，语义与同步版一致）。
+
+        :param db: 异步数据库会话。
+        :return: 推送配置列表。
+        """
+        return await TicketSyncNotifyService.list_push_options_async(db)

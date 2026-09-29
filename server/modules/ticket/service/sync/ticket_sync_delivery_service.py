@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_hrm.entity.vo.common_vo import CrudResponseModel
@@ -121,9 +121,9 @@ class TicketSyncDeliveryService:
         return meta
 
     @classmethod
-    def pull_pending_tickets(
+    async def pull_pending_tickets(
         cls,
-        db: Session,
+        db: AsyncSession,
         query: TicketSyncPullQueryModel,
         current_user: CurrentUserModel,
     ) -> dict[str, Any]:
@@ -134,7 +134,7 @@ class TicketSyncDeliveryService:
         :param current_user: 当前用户。
         :return: 本批次拉取结果。
         """
-        rows = TicketDao.get_tickets_for_sync(
+        rows = await TicketDao.get_tickets_for_sync_async(
             db,
             consumer=query.consumer,
             limit=query.limit,
@@ -143,7 +143,7 @@ class TicketSyncDeliveryService:
         batch_id = f"{query.consumer}-{datetime.now().strftime('%Y%m%d%H%M%S')}"
         payload_rows: list[dict[str, Any]] = []
         for ticket in rows:
-            ticket, meta, _ = TicketSyncGroupPushService.ensure_publish_ready_for_pull(
+            ticket, meta, _ = await TicketSyncGroupPushService.ensure_publish_ready_for_pull_async(
                 db,
                 ticket=ticket,
                 current_user=current_user,
@@ -161,7 +161,7 @@ class TicketSyncDeliveryService:
                 message="已返回给消费者，等待成功回执确认",
             )
             extra_data = TicketSyncPayloadService.attach_meta(extra_data, meta)
-            TicketDao.update_ticket_sync(
+            await TicketDao.update_ticket(
                 db,
                 ticket.ticket_id,
                 {
@@ -170,8 +170,9 @@ class TicketSyncDeliveryService:
                     "update_time": datetime.now(),
                 },
             )
-            item = TicketService.get_ticket_detail_services(db, ticket.ticket_id) or CamelCaseUtil.transform_result(
-                ticket
+            item = (
+                await TicketService.get_ticket_detail_services(db, ticket.ticket_id)
+                or CamelCaseUtil.transform_result(ticket)
             )
             item["syncRevision"] = revision
             sync_summary = cls.extract_sync_summary(extra_data)
@@ -186,7 +187,7 @@ class TicketSyncDeliveryService:
             if isinstance(sync_summary, dict) and sync_summary.get("externalCreateTime"):
                 item["externalCreateTime"] = sync_summary.get("externalCreateTime")
             payload_rows.append(item)
-        db.commit()
+        await db.commit()
         return {
             "consumer": query.consumer,
             "batchId": batch_id,
@@ -195,9 +196,9 @@ class TicketSyncDeliveryService:
         }
 
     @classmethod
-    def ack_sync_delivery(
+    async def ack_sync_delivery(
         cls,
-        db: Session,
+        db: AsyncSession,
         request: TicketSyncAckRequestModel,
         current_user: CurrentUserModel,
     ) -> CrudResponseModel:
@@ -211,7 +212,7 @@ class TicketSyncDeliveryService:
         updated = 0
         try:
             for item in request.items:
-                ticket = TicketDao.get_ticket_by_id_sync(db, item.ticket_id)
+                ticket = await TicketDao.get_ticket_by_id(db, item.ticket_id)
                 if not ticket:
                     continue
                 extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
@@ -226,7 +227,7 @@ class TicketSyncDeliveryService:
                     detail=item.detail,
                 )
                 extra_data = TicketSyncPayloadService.attach_meta(extra_data, meta)
-                TicketDao.update_ticket_sync(
+                await TicketDao.update_ticket(
                     db,
                     ticket.ticket_id,
                     {
@@ -236,8 +237,8 @@ class TicketSyncDeliveryService:
                     },
                 )
                 updated += 1
-            db.commit()
+            await db.commit()
             return CrudResponseModel(is_success=True, message="同步回执已更新", result={"updated": updated})
         except Exception:
-            db.rollback()
+            await db.rollback()
             raise

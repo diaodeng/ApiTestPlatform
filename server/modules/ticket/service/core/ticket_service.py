@@ -484,7 +484,7 @@ class TicketService:
                         need_resolution=need_resolution,
                     )
                 )
-        query_db.commit()
+        await query_db.commit()
 
     @staticmethod
     def _extract_version_key_from_text(text: str | None) -> str:
