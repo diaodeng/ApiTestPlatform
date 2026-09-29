@@ -3,7 +3,8 @@
 import json
 from datetime import datetime
 
-from sqlalchemy.orm import Session
+from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.configuration_task.entity.do.task_do import (
     ConfigurationTask,
@@ -17,164 +18,171 @@ class ConfigurationTaskDao:
     """配置任务定义数据访问。"""
 
     @classmethod
-    def get_task(cls, db: Session, task_id: int) -> ConfigurationTask | None:
+    async def get_task(cls, db: AsyncSession, task_id: int) -> ConfigurationTask | None:
         """按任务 ID 查询任务实体。"""
-        return db.query(ConfigurationTask).filter(ConfigurationTask.task_id == task_id).first()
+        stmt = select(ConfigurationTask).where(ConfigurationTask.task_id == task_id)
+        return (await db.execute(stmt)).scalars().first()
 
     @classmethod
-    def list_tasks(cls, db: Session, keyword: str = "", limit: int = 50) -> list[ConfigurationTask]:
+    async def list_tasks(cls, db: AsyncSession, keyword: str = "", limit: int = 50) -> list[ConfigurationTask]:
         """按关键词查询任务列表，倒序返回。"""
-        query = db.query(ConfigurationTask)
+        stmt = select(ConfigurationTask)
         if keyword:
-            query = query.filter(ConfigurationTask.task_name.like(f"%{keyword}%"))
-        return query.order_by(ConfigurationTask.create_time.desc()).limit(limit).all()
+            stmt = stmt.where(ConfigurationTask.task_name.like(f"%{keyword}%"))
+        stmt = stmt.order_by(ConfigurationTask.create_time.desc()).limit(limit)
+        return (await db.execute(stmt)).scalars().all()
 
     @classmethod
-    def add_task(cls, db: Session, values: dict) -> ConfigurationTask:
+    async def add_task(cls, db: AsyncSession, values: dict) -> ConfigurationTask:
         """新增任务实体并刷新数据库状态。"""
         row = ConfigurationTask(**values)
         db.add(row)
-        db.flush()
+        await db.flush()
         return row
 
     @classmethod
-    def update_task(cls, db: Session, task_id: int, values: dict) -> bool:
+    async def update_task(cls, db: AsyncSession, task_id: int, values: dict) -> bool:
         """按任务 ID 更新任务实体。"""
         update_values = {**values, "update_time": datetime.now()}
-        return (
-            db.query(ConfigurationTask).filter(ConfigurationTask.task_id == task_id).update(update_values) == 1
-        )
+        stmt = update(ConfigurationTask).where(ConfigurationTask.task_id == task_id).values(**update_values)
+        return (await db.execute(stmt)).rowcount == 1
 
 
 class ConfigurationTaskVersionDao:
     """配置任务版本数据访问。"""
 
     @classmethod
-    def get_version(cls, db: Session, version_id: int) -> ConfigurationTaskVersion | None:
+    async def get_version(cls, db: AsyncSession, version_id: int) -> ConfigurationTaskVersion | None:
         """按版本 ID 查询版本实体。"""
-        return db.query(ConfigurationTaskVersion).filter(ConfigurationTaskVersion.version_id == version_id).first()
+        stmt = select(ConfigurationTaskVersion).where(ConfigurationTaskVersion.version_id == version_id)
+        return (await db.execute(stmt)).scalars().first()
 
     @classmethod
-    def get_by_task_and_no(cls, db: Session, task_id: int, version_no: int) -> ConfigurationTaskVersion | None:
+    async def get_by_task_and_no(
+        cls, db: AsyncSession, task_id: int, version_no: int
+    ) -> ConfigurationTaskVersion | None:
         """按任务和版本号精确查询版本。"""
-        return (
-            db.query(ConfigurationTaskVersion)
-            .filter(ConfigurationTaskVersion.task_id == task_id, ConfigurationTaskVersion.version_no == version_no)
-            .first()
+        stmt = select(ConfigurationTaskVersion).where(
+            ConfigurationTaskVersion.task_id == task_id, ConfigurationTaskVersion.version_no == version_no
         )
+        return (await db.execute(stmt)).scalars().first()
 
     @classmethod
-    def list_versions(cls, db: Session, task_id: int, limit: int = 50) -> list[ConfigurationTaskVersion]:
+    async def list_versions(cls, db: AsyncSession, task_id: int, limit: int = 50) -> list[ConfigurationTaskVersion]:
         """按任务查询版本列表，版本号倒序。"""
-        return (
-            db.query(ConfigurationTaskVersion)
-            .filter(ConfigurationTaskVersion.task_id == task_id)
+        stmt = (
+            select(ConfigurationTaskVersion)
+            .where(ConfigurationTaskVersion.task_id == task_id)
             .order_by(ConfigurationTaskVersion.version_no.desc())
             .limit(limit)
-            .all()
         )
+        return (await db.execute(stmt)).scalars().all()
 
     @classmethod
-    def get_max_version_no(cls, db: Session, task_id: int) -> int:
+    async def get_max_version_no(cls, db: AsyncSession, task_id: int) -> int:
         """查询任务当前最大版本号，无版本时返回 0。"""
-        max_no = (
-            db.query(ConfigurationTaskVersion)
-            .filter(ConfigurationTaskVersion.task_id == task_id)
+        stmt = (
+            select(ConfigurationTaskVersion)
+            .where(ConfigurationTaskVersion.task_id == task_id)
             .order_by(ConfigurationTaskVersion.version_no.desc())
-            .first()
         )
+        max_no = (await db.execute(stmt)).scalars().first()
         return int(max_no.version_no) if max_no else 0
 
     @classmethod
-    def add_version(cls, db: Session, values: dict) -> ConfigurationTaskVersion:
+    async def add_version(cls, db: AsyncSession, values: dict) -> ConfigurationTaskVersion:
         """新增版本实体并刷新数据库状态。"""
         row = ConfigurationTaskVersion(**values)
         db.add(row)
-        db.flush()
+        await db.flush()
         return row
 
     @classmethod
-    def update_version(cls, db: Session, version_id: int, values: dict) -> bool:
+    async def update_version(cls, db: AsyncSession, version_id: int, values: dict) -> bool:
         """按版本 ID 更新版本实体。"""
         update_values = {**values, "update_time": datetime.now()}
-        return (
-            db.query(ConfigurationTaskVersion)
-            .filter(ConfigurationTaskVersion.version_id == version_id)
-            .update(update_values)
-            == 1
+        stmt = (
+            update(ConfigurationTaskVersion)
+            .where(ConfigurationTaskVersion.version_id == version_id)
+            .values(**update_values)
         )
+        return (await db.execute(stmt)).rowcount == 1
 
     @classmethod
-    def delete_version(cls, db: Session, version_id: int) -> bool:
+    async def delete_version(cls, db: AsyncSession, version_id: int) -> bool:
         """按版本 ID 物理删除版本实体；仅服务层确认无运行引用的草稿可调用。"""
-        return (
-            db.query(ConfigurationTaskVersion).filter(ConfigurationTaskVersion.version_id == version_id).delete() == 1
+        result = await db.execute(
+            delete(ConfigurationTaskVersion).where(ConfigurationTaskVersion.version_id == version_id)
         )
+        return result.rowcount == 1
 
 
 class ConfigurationTaskRunDao:
     """配置任务运行数据访问。"""
 
     @classmethod
-    def count_runs_by_version(cls, db: Session, version_id: int) -> int:
+    async def count_runs_by_version(cls, db: AsyncSession, version_id: int) -> int:
         """统计引用指定版本的运行记录数，用于撤销发布/删除前置校验。"""
-        return (
-            db.query(ConfigurationTaskRun).filter(ConfigurationTaskRun.task_version_id == version_id).count()
-        )
+        stmt = select(ConfigurationTaskRun).where(ConfigurationTaskRun.task_version_id == version_id)
+        return len((await db.execute(stmt)).scalars().all())
 
     @classmethod
-    def get_active_by_agent(cls, db: Session, agent_code: str) -> ConfigurationTaskRun | None:
+    async def get_active_by_agent(cls, db: AsyncSession, agent_code: str) -> ConfigurationTaskRun | None:
         """查询 Agent 当前未完成的运行，用于同 Agent 并发租约限制。"""
-        return (
-            db.query(ConfigurationTaskRun)
-            .filter(
+        stmt = (
+            select(ConfigurationTaskRun)
+            .where(
                 ConfigurationTaskRun.agent_code == agent_code,
                 ConfigurationTaskRun.status == "RUNNING",
             )
             .order_by(ConfigurationTaskRun.create_time.desc())
-            .first()
         )
+        return (await db.execute(stmt)).scalars().first()
 
     @classmethod
-    def get_run(cls, db: Session, task_run_id: int) -> ConfigurationTaskRun | None:
+    async def get_run(cls, db: AsyncSession, task_run_id: int) -> ConfigurationTaskRun | None:
         """按运行 ID 查询运行实体。"""
-        return db.query(ConfigurationTaskRun).filter(ConfigurationTaskRun.task_run_id == task_run_id).first()
+        stmt = select(ConfigurationTaskRun).where(ConfigurationTaskRun.task_run_id == task_run_id)
+        return (await db.execute(stmt)).scalars().first()
 
     @classmethod
-    def list_runs(
+    async def list_runs(
         cls,
-        db: Session,
+        db: AsyncSession,
         task_id: int | None = None,
         agent_code: str | None = None,
         status: str | None = None,
         limit: int = 50,
     ) -> list[ConfigurationTaskRun]:
         """按任务、Agent 和状态查询运行列表，创建时间倒序。"""
-        query = db.query(ConfigurationTaskRun)
+        stmt = select(ConfigurationTaskRun)
         if task_id:
-            query = query.filter(ConfigurationTaskRun.task_id == task_id)
+            stmt = stmt.where(ConfigurationTaskRun.task_id == task_id)
         if agent_code:
-            query = query.filter(ConfigurationTaskRun.agent_code == agent_code)
+            stmt = stmt.where(ConfigurationTaskRun.agent_code == agent_code)
         if status:
-            query = query.filter(ConfigurationTaskRun.status == status)
-        return query.order_by(ConfigurationTaskRun.create_time.desc()).limit(limit).all()
+            stmt = stmt.where(ConfigurationTaskRun.status == status)
+        stmt = stmt.order_by(ConfigurationTaskRun.create_time.desc()).limit(limit)
+        return (await db.execute(stmt)).scalars().all()
 
     @classmethod
-    def add_run(cls, db: Session, values: dict) -> ConfigurationTaskRun:
+    async def add_run(cls, db: AsyncSession, values: dict) -> ConfigurationTaskRun:
         """新增运行实体并刷新数据库状态。"""
         row = ConfigurationTaskRun(**values)
         db.add(row)
-        db.flush()
+        await db.flush()
         return row
 
     @classmethod
-    def update_run(cls, db: Session, task_run_id: int, values: dict) -> bool:
+    async def update_run(cls, db: AsyncSession, task_run_id: int, values: dict) -> bool:
         """按运行 ID 更新运行实体。"""
         update_values = {**values, "update_time": datetime.now()}
-        return (
-            db.query(ConfigurationTaskRun).filter(ConfigurationTaskRun.task_run_id == task_run_id).update(update_values)
-            == 1
+        stmt = (
+            update(ConfigurationTaskRun)
+            .where(ConfigurationTaskRun.task_run_id == task_run_id)
+            .values(**update_values)
         )
+        return (await db.execute(stmt)).rowcount == 1
 
 
 def load_json_object(raw: str | None) -> dict:
@@ -203,28 +211,29 @@ class ConfigurationTaskCredentialMappingDao:
     """任务系统凭证映射数据访问。"""
 
     @classmethod
-    def list_by_task(cls, db: Session, task_id: int) -> list[ConfigurationTaskCredentialMapping]:
+    async def list_by_task(cls, db: AsyncSession, task_id: int) -> list[ConfigurationTaskCredentialMapping]:
         """查询任务的全部映射，按 system_key 排序。"""
-        return (
-            db.query(ConfigurationTaskCredentialMapping)
-            .filter(ConfigurationTaskCredentialMapping.task_id == task_id)
+        stmt = (
+            select(ConfigurationTaskCredentialMapping)
+            .where(ConfigurationTaskCredentialMapping.task_id == task_id)
             .order_by(ConfigurationTaskCredentialMapping.system_key.asc())
-            .all()
         )
+        return (await db.execute(stmt)).scalars().all()
 
     @classmethod
-    def delete_by_task(cls, db: Session, task_id: int) -> int:
+    async def delete_by_task(cls, db: AsyncSession, task_id: int) -> int:
         """删除任务的全部映射（批量替换式保存的前置清理）。"""
-        return (
-            db.query(ConfigurationTaskCredentialMapping)
-            .filter(ConfigurationTaskCredentialMapping.task_id == task_id)
-            .delete()
+        result = await db.execute(
+            delete(ConfigurationTaskCredentialMapping).where(ConfigurationTaskCredentialMapping.task_id == task_id)
         )
+        return result.rowcount
 
     @classmethod
-    def add_mappings(cls, db: Session, values_list: list[dict]) -> list[ConfigurationTaskCredentialMapping]:
+    async def add_mappings(
+        cls, db: AsyncSession, values_list: list[dict]
+    ) -> list[ConfigurationTaskCredentialMapping]:
         """批量新增映射实体。"""
         rows = [ConfigurationTaskCredentialMapping(**values) for values in values_list]
         db.add_all(rows)
-        db.flush()
+        await db.flush()
         return rows

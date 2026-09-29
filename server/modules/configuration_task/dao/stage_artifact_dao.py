@@ -3,7 +3,8 @@
 import json
 from datetime import datetime
 
-from sqlalchemy.orm import Session
+from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.configuration_task.entity.do.stage_artifact_do import (
     ConfigurationTaskStage,
@@ -27,107 +28,106 @@ class ConfigurationTaskStageDao:
     """版本阶段与运行阶段数据访问。"""
 
     @classmethod
-    def list_version_stages(cls, db: Session, version_id: int) -> list[ConfigurationTaskStage]:
+    async def list_version_stages(cls, db: AsyncSession, version_id: int) -> list[ConfigurationTaskStage]:
         """按版本查询阶段定义，阶段顺序升序。"""
-        return (
-            db.query(ConfigurationTaskStage)
-            .filter(ConfigurationTaskStage.version_id == version_id)
+        stmt = (
+            select(ConfigurationTaskStage)
+            .where(ConfigurationTaskStage.version_id == version_id)
             .order_by(ConfigurationTaskStage.stage_order.asc())
-            .all()
         )
+        return (await db.execute(stmt)).scalars().all()
 
     @classmethod
-    def replace_version_stages(cls, db: Session, version_id: int, stages: list[dict]) -> list[ConfigurationTaskStage]:
+    async def replace_version_stages(
+        cls, db: AsyncSession, version_id: int, stages: list[dict]
+    ) -> list[ConfigurationTaskStage]:
         """删除并重建版本阶段定义；仅在版本草稿阶段由服务层调用。"""
-        db.query(ConfigurationTaskStage).filter(ConfigurationTaskStage.version_id == version_id).delete()
+        await cls.delete_version_stages(db, version_id)
         rows = [ConfigurationTaskStage(**stage) for stage in stages]
         db.add_all(rows)
-        db.flush()
+        await db.flush()
         return rows
 
     @classmethod
-    def delete_version_stages(cls, db: Session, version_id: int) -> None:
+    async def delete_version_stages(cls, db: AsyncSession, version_id: int) -> None:
         """按版本删除阶段定义。"""
-        db.query(ConfigurationTaskStage).filter(ConfigurationTaskStage.version_id == version_id).delete()
+        await db.execute(delete(ConfigurationTaskStage).where(ConfigurationTaskStage.version_id == version_id))
 
     @classmethod
-    def list_run_stages(cls, db: Session, task_run_id: int) -> list[TaskRunStage]:
+    async def list_run_stages(cls, db: AsyncSession, task_run_id: int) -> list[TaskRunStage]:
         """按运行查询阶段实例，阶段顺序升序。"""
-        return (
-            db.query(TaskRunStage)
-            .filter(TaskRunStage.task_run_id == task_run_id)
+        stmt = (
+            select(TaskRunStage)
+            .where(TaskRunStage.task_run_id == task_run_id)
             .order_by(TaskRunStage.stage_order.asc())
-            .all()
         )
+        return (await db.execute(stmt)).scalars().all()
 
     @classmethod
-    def get_run_stage(cls, db: Session, run_stage_id: int) -> TaskRunStage | None:
+    async def get_run_stage(cls, db: AsyncSession, run_stage_id: int) -> TaskRunStage | None:
         """按运行阶段 ID 查询实体。"""
-        return db.query(TaskRunStage).filter(TaskRunStage.run_stage_id == run_stage_id).first()
+        stmt = select(TaskRunStage).where(TaskRunStage.run_stage_id == run_stage_id)
+        return (await db.execute(stmt)).scalars().first()
 
     @classmethod
-    def get_run_stage_by_run_and_key(cls, db: Session, task_run_id: int, stage_key: str) -> TaskRunStage | None:
+    async def get_run_stage_by_run_and_key(
+        cls, db: AsyncSession, task_run_id: int, stage_key: str
+    ) -> TaskRunStage | None:
         """按运行和阶段标识查询实体。"""
-        return (
-            db.query(TaskRunStage)
-            .filter(TaskRunStage.task_run_id == task_run_id, TaskRunStage.stage_key == stage_key)
-            .first()
+        stmt = select(TaskRunStage).where(
+            TaskRunStage.task_run_id == task_run_id, TaskRunStage.stage_key == stage_key
         )
+        return (await db.execute(stmt)).scalars().first()
 
     @classmethod
-    def add_run_stages(cls, db: Session, stages: list[dict]) -> list[TaskRunStage]:
+    async def add_run_stages(cls, db: AsyncSession, stages: list[dict]) -> list[TaskRunStage]:
         """批量写入运行阶段快照。"""
         rows = [TaskRunStage(**stage) for stage in stages]
         db.add_all(rows)
-        db.flush()
+        await db.flush()
         return rows
 
     @classmethod
-    def update_run_stage(cls, db: Session, run_stage_id: int, values: dict) -> bool:
+    async def update_run_stage(cls, db: AsyncSession, run_stage_id: int, values: dict) -> bool:
         """按运行阶段 ID 更新实体。"""
         update_values = {**values, "update_time": datetime.now()}
-        return (
-            db.query(TaskRunStage).filter(TaskRunStage.run_stage_id == run_stage_id).update(update_values) == 1
-        )
+        stmt = update(TaskRunStage).where(TaskRunStage.run_stage_id == run_stage_id).values(**update_values)
+        return (await db.execute(stmt)).rowcount == 1
 
 
 class TaskArtifactDao:
     """运行产物数据访问。"""
 
     @classmethod
-    def add_artifact(cls, db: Session, values: dict) -> TaskArtifact:
+    async def add_artifact(cls, db: AsyncSession, values: dict) -> TaskArtifact:
         """新增产物引用并刷新数据库状态。"""
         row = TaskArtifact(**values)
         db.add(row)
-        db.flush()
+        await db.flush()
         return row
 
     @classmethod
-    def list_artifacts(cls, db: Session, task_run_id: int) -> list[TaskArtifact]:
+    async def list_artifacts(cls, db: AsyncSession, task_run_id: int) -> list[TaskArtifact]:
         """按运行查询产物列表，创建时间升序。"""
-        return (
-            db.query(TaskArtifact)
-            .filter(TaskArtifact.task_run_id == task_run_id)
+        stmt = (
+            select(TaskArtifact)
+            .where(TaskArtifact.task_run_id == task_run_id)
             .order_by(TaskArtifact.create_time.asc())
-            .all()
         )
+        return (await db.execute(stmt)).scalars().all()
 
     @classmethod
-    def list_artifacts_by_resource(
-        cls, db: Session, resource_id: int, limit: int = 200
+    async def list_artifacts_by_resource(
+        cls, db: AsyncSession, resource_id: int, limit: int = 200
     ) -> list[TaskArtifact]:
         """按资源查询引用它的产物，用于删除引用保护。"""
-        return (
-            db.query(TaskArtifact)
-            .filter(TaskArtifact.resource_id == resource_id)
-            .limit(limit)
-            .all()
-        )
+        stmt = select(TaskArtifact).where(TaskArtifact.resource_id == resource_id).limit(limit)
+        return (await db.execute(stmt)).scalars().all()
 
     @classmethod
-    def get_artifact_by_evidence_identity(
+    async def get_artifact_by_evidence_identity(
         cls,
-        db: Session,
+        db: AsyncSession,
         task_run_id: int,
         run_stage_id: int | None,
         step_id: str,
@@ -136,7 +136,7 @@ class TaskArtifactDao:
         sha256: str,
     ) -> TaskArtifact | None:
         """按运行阶段、稳定步骤、证据键、序号和摘要查询产物引用。"""
-        query = db.query(TaskArtifact).filter(
+        stmt = select(TaskArtifact).where(
             TaskArtifact.task_run_id == task_run_id,
             TaskArtifact.step_id == (step_id or ""),
             TaskArtifact.evidence_key == (evidence_key or ""),
@@ -144,12 +144,13 @@ class TaskArtifactDao:
             TaskArtifact.sha256 == (sha256 or ""),
         )
         if run_stage_id is None:
-            query = query.filter(TaskArtifact.run_stage_id.is_(None))
+            stmt = stmt.where(TaskArtifact.run_stage_id.is_(None))
         else:
-            query = query.filter(TaskArtifact.run_stage_id == run_stage_id)
-        return query.first()
+            stmt = stmt.where(TaskArtifact.run_stage_id == run_stage_id)
+        return (await db.execute(stmt)).scalars().first()
 
     @classmethod
-    def get_artifact(cls, db: Session, artifact_id: int) -> TaskArtifact | None:
+    async def get_artifact(cls, db: AsyncSession, artifact_id: int) -> TaskArtifact | None:
         """按产物 ID 查询实体。"""
-        return db.query(TaskArtifact).filter(TaskArtifact.artifact_id == artifact_id).first()
+        stmt = select(TaskArtifact).where(TaskArtifact.artifact_id == artifact_id)
+        return (await db.execute(stmt)).scalars().first()

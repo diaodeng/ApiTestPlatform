@@ -227,3 +227,42 @@ credential 域（统一凭证）全链路异步化，含 httpx → AsyncClient�
 E2E：登录 → 凭证创建（自增主键生效）→ 详情/审计日志/租约查询 → 更新
 （乐观锁 revision+1）→ 版本冲突拒绝（旧 revision 被拒）→ 绑定创建（业务
 类型校验生效）→ 逻辑删除，全链路 200，协程泄漏告警 0。
+
+## 阶段3c-3（2026-09-29，本次）
+
+configuration_task 域全链路异步化（本域为最大单一域：5 DAO + 15 service + 3 controller）：
+
+- **5 个 DAO**（task/stage_artifact/resource/resource_transfer/artifact_access_audit）：
+  全量 select 风格 + async；`db.query(...).update()` → `update(...).values()` 语句化，
+  `delete()` 语句化，`count` 改全量取回后 len（sqlite/aiosqlite 下行为一致）；
+- **15 个 service 全 async**：task、task_run（1338 行核心）、stage、task_schedule、
+  task_maintenance、evidence_status、artifact、artifact_access、resource、
+  resource_extended、resource_transfer、report、version_lifecycle、
+  credential_mapping、agent_upload_file；
+- **过渡桥删除**（阶段3c-2 留下的 3 处全部还原为直接 await）：
+  `_read_playwright_storage_state_sync` 删除 → 直接 await
+  `CredentialResolveService.resolve_playwright_storage_state`；
+  `_run_writeback_in_fresh_async_session` 删除 → 事件处理链路本身 async 后直接
+  await 回写服务；resource_extended 的 `get_binding_sync/get_credential_sync`
+  → await 异步主方法；
+- **run_in_threadpool 清零**：3 个 controller 43 处调用全部转直接 await；
+  task_run_service 的 `_prepare_run/_finalize_*/_prepare_stop` 从"线程池同步段"
+  改为事件循环内 async 方法；`execute_run_sync` 删除（定时任务统一 asyncio.run 驱动）；
+- **Agent 事件链异步化**：`_dispatch_agent_event` 改 async，配置任务域事件
+  （web_run_* / web_run_artifact）走独立 `AsyncSessionLocal` 会话，未命中配置任务
+  运行时回退 Web 用例链路（同步域保持同步会话）；两处 WS 循环调用点 await 化；
+- **定时任务**：trigger/cleanup/recover 3 个任务改 `AsyncSessionLocal + asyncio.run`；
+- **报告服务**：`_generate_report_sync`（独立同步会话）→ async `_generate_report`
+  （AsyncSessionLocal），飞书通知改 async 方法（内部同步推送，阶段4 收口）；
+- **配套修复**：task_controller `_result_response` 对无 `result` 属性的
+  ScheduledRunResult 容错（存量 bug，HEAD 同样 500，E2E 暴露）。
+
+**测试**：7 个测试文件（69 用例）全部转 pytest-asyncio 风格——fixture 换
+aiosqlite 异步引擎、数据准备 helper async 化、断言链路 `_A` 异步包装、
+mock 全部 async 替身（含 `AgentFileTransferService.send_command_async`）。
+
+**验证**：ruff 535 vs 基线 530（+5 全部为 credential 测试存量 E501，源码 0 增量）；
+pytest 全量 25F/557P/17E 与基线逐项一致；sqlite E2E：Agent 登记 → 任务创建 →
+版本草稿 → 发布（指针回写）→ 运行执行（Agent 离线正确落 FAILED 终态）→ 阶段
+快照查询 → 定时配置读写 → 版本复制 → 凭证映射保存 → 报告生成归档（Word 文件
+落盘 + 产物登记）→ 产物列表，全链路 200，协程泄漏 0。

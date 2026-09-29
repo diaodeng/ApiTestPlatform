@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from loguru import logger
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_hrm.dao.agent_dao import AgentDao
 from module_qtr.service.agent_file_transfer_service import AgentFileTransferService
@@ -34,14 +34,14 @@ class AgentUploadFileService:
     """转发受控上传目录列表查询，路径逃逸等校验由 Agent 侧负责。"""
 
     @classmethod
-    def list_agent_upload_files(
-        cls, db: Session, query: AgentUploadFileQueryModel
+    async def list_agent_upload_files(
+        cls, db: AsyncSession, query: AgentUploadFileQueryModel
     ) -> AgentUploadFileQueryResult:
         """校验 Agent 在线后转发 file_list 命令，返回受控条目列表。"""
-        agent = AgentDao.get_agent_by_code_sync(db, query.agent_code)
+        agent = await AgentDao.get_agent_by_code(db, query.agent_code)
         if not agent or agent.status != 2 or query.agent_code not in agents:
             return AgentUploadFileQueryResult(False, f"Agent {query.agent_code} 未在线，无法浏览上传目录")
-        command_result = AgentFileTransferService.send_command(
+        command_result = await AgentFileTransferService.send_command_async(
             query.agent_code,
             "file_list",
             {"prefix": query.prefix},

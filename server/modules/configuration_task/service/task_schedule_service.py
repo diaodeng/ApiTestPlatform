@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from loguru import logger
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_hrm.service.web_case_service import WebCaseService
@@ -54,10 +54,10 @@ class ConfigurationTaskScheduleService:
     """配置任务定时触发运行。"""
 
     @classmethod
-    def get_schedule(cls, db: Session, task_id: int) -> TaskScheduleModel:
+    async def get_schedule(cls, db: AsyncSession, task_id: int) -> TaskScheduleModel:
         """读取任务定时配置（保存在任务 remark 之前的专用 JSON 字段：variables_json 外的 schedule_json 不存在，
         首期把调度配置存放在任务扩展 JSON：remark 前缀 `@schedule:` 内）。"""
-        task = ConfigurationTaskDao.get_task(db, task_id)
+        task = await ConfigurationTaskDao.get_task(db, task_id)
         if not task:
             return TaskScheduleModel()
         schedule_data = cls._extract_schedule_json(task.remark or "")
@@ -70,16 +70,16 @@ class ConfigurationTaskScheduleService:
             return TaskScheduleModel()
 
     @classmethod
-    def save_schedule(
+    async def save_schedule(
         cls,
-        db: Session,
+        db: AsyncSession,
         task_id: int,
         model: TaskScheduleModel,
         current_user: CurrentUserModel,
     ) -> ScheduledRunResult:
         """保存任务定时配置；启用时校验版本/Agent 可用。"""
         operator = current_user.user.user_name if current_user.user else "system"
-        task = ConfigurationTaskDao.get_task(db, task_id)
+        task = await ConfigurationTaskDao.get_task(db, task_id)
         if not task:
             return ScheduledRunResult(False, "任务不存在")
         if model.enabled:
@@ -87,7 +87,7 @@ class ConfigurationTaskScheduleService:
                 return ScheduledRunResult(False, "启用定时必须填写 cron 表达式")
             version_no = model.version_no
             if version_no:
-                version = ConfigurationTaskVersionDao.get_by_task_and_no(db, task_id, version_no)
+                version = await ConfigurationTaskVersionDao.get_by_task_and_no(db, task_id, version_no)
                 if not version or version.status != "PUBLISHED":
                     return ScheduledRunResult(False, f"版本 {version_no} 不存在或未发布")
             elif not task.current_version_id:
@@ -99,28 +99,28 @@ class ConfigurationTaskScheduleService:
         base_remark = cls._strip_schedule_json(task.remark or "")
         schedule_json = json.dumps(model.model_dump(by_alias=False), ensure_ascii=False, separators=(",", ":"))
         new_remark = f"@schedule:{schedule_json}" + (f"\n{base_remark}" if base_remark else "")
-        ConfigurationTaskDao.update_task(
+        await ConfigurationTaskDao.update_task(
             db,
             task_id,
             {"remark": new_remark, "update_by": operator},
         )
-        db.commit()
+        await db.commit()
         logger.info(
             f"保存任务定时配置: task_id={task_id}, enabled={model.enabled}, cron={model.cron}, operator={operator}"
         )
         return ScheduledRunResult(True, "定时配置已保存")
 
     @classmethod
-    def trigger_scheduled_run(cls, db: Session, task_id: int, **kwargs) -> dict[str, Any]:
-        """定时任务入口：创建一次运行并同步执行；返回摘要 dict 供任务日志。
+    async def trigger_scheduled_run(cls, db: AsyncSession, task_id: int, **kwargs) -> dict[str, Any]:
+        """定时任务入口：创建一次运行并执行；返回摘要 dict 供任务日志。
 
-        该方法由定时任务线程调用（无运行中的事件循环），直接复用同步编排；
+        本方法为 async；定时任务线程通过 asyncio.run 驱动（见 scheduler_configuration），
         agent_code/version_no 可由任务参数覆盖调度配置。
         """
-        task = ConfigurationTaskDao.get_task(db, task_id)
+        task = await ConfigurationTaskDao.get_task(db, task_id)
         if not task:
             return {"is_success": False, "message": "任务不存在"}
-        schedule = cls.get_schedule(db, task_id)
+        schedule = await cls.get_schedule(db, task_id)
         if not schedule.enabled:
             return {"is_success": False, "message": "任务定时触发未启用，跳过"}
 
@@ -133,7 +133,7 @@ class ConfigurationTaskScheduleService:
             versionNo=int(version_no) if version_no else None,
             triggerType="scheduled",
         )
-        result = ConfigurationTaskRunService.execute_run_sync(db, task_id, model, fake_user)
+        result = await ConfigurationTaskRunService.create_run_and_execute(db, task_id, model, fake_user)
         result_payload = result.result.model_dump(by_alias=True) if result.result else {}
         summary = {
             "is_success": result.is_success,
@@ -174,9 +174,9 @@ class ConfigurationTaskTemplateService:
     """录制会话到任务版本草稿的转换。"""
 
     @classmethod
-    def convert_recording_to_version(
+    async def convert_recording_to_version(
         cls,
-        db: Session,
+        db: AsyncSession,
         model: RecordingToTemplateModel,
         current_user: CurrentUserModel,
     ) -> Any:
@@ -195,7 +195,7 @@ class ConfigurationTaskTemplateService:
         except (TypeError, ValueError):
             return cls._fail("任务或录制 ID 不合法")
 
-        task = ConfigurationTaskDao.get_task(db, task_id)
+        task = await ConfigurationTaskDao.get_task(db, task_id)
         if not task:
             return cls._fail("任务不存在")
         detail = WebCaseService.recording_detail_services(db, recording_id)
@@ -231,7 +231,7 @@ class ConfigurationTaskTemplateService:
             steps=steps,
             inputBindings={},
         )
-        result = ConfigurationTaskService.create_version(db, task_id, version_model, current_user)
+        result = await ConfigurationTaskService.create_version(db, task_id, version_model, current_user)
         if not result.is_success:
             return result
         logger.info(

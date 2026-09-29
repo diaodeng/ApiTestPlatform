@@ -10,14 +10,14 @@ from module_hrm.entity.vo.report_vo import ReportDelModel
 from module_hrm.service.report_service import ReportService
 from module_task.celery_job_models import CeleryPeriodicTask
 from module_task.runtime_control import TaskStopRequestedError, is_task_stop_requested
+from modules.credential.service.credential_refresh_service import CredentialRefreshService
+from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from modules.ticket.service.stats.ticket_custom_statistics_service import TicketCustomStatisticsService
 from modules.ticket.service.stats.ticket_statistics_snapshot_service import TicketStatisticsSnapshotService
 from modules.ticket.service.stats.ticket_topic_stats_service import TicketTopicStatsService
-from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from modules.ticket.service.sync.ticket_bitable_pull_service import TicketBitablePullService
 from modules.ticket.service.sync.ticket_remote_sync_service import TicketRemoteSyncService
 from modules.ticket.service.sync.ticket_sync_notification_job_service import TicketSyncNotificationJobService
-from modules.credential.service.credential_refresh_service import CredentialRefreshService
 from modules.ticket.util.ticket_statistics_time_util import TicketStatisticsTimeUtil
 from utils.log_util import logger
 
@@ -942,9 +942,14 @@ def cleanup_configuration_task_resources(*args, **kwargs):
         raise TaskStopRequestedError("任务已手动终止")
     limit = int(kwargs.get("limit") or 200)
     try:
-        with SessionLocal() as db:
-            resource_result = ConfigurationTaskMaintenanceService.cleanup_expired_resources(db, limit=limit)
-            transfer_result = ConfigurationTaskMaintenanceService.cleanup_expired_transfers(db, limit=limit)
+        # 维护服务已异步化：独立异步会话 + asyncio.run 整段驱动。
+        with AsyncSessionLocal() as db:
+            resource_result = asyncio.run(
+                ConfigurationTaskMaintenanceService.cleanup_expired_resources(db, limit=limit)
+            )
+            transfer_result = asyncio.run(
+                ConfigurationTaskMaintenanceService.cleanup_expired_transfers(db, limit=limit)
+            )
     except Exception as exc:
         logger.exception(f"配置任务资源过期清理任务执行失败: error={exc}")
         raise
@@ -973,8 +978,11 @@ def recover_configuration_task_runs(*args, **kwargs):
         raise TaskStopRequestedError("任务已手动终止")
     timeout_minutes = int(kwargs.get("timeout_minutes") or 60)
     try:
-        with SessionLocal() as db:
-            result = ConfigurationTaskRunService.recover_orphan_running(db, timeout_minutes=timeout_minutes)
+        # 运行恢复已异步化：独立异步会话 + asyncio.run 整段驱动。
+        with AsyncSessionLocal() as db:
+            result = asyncio.run(
+                ConfigurationTaskRunService.recover_orphan_running(db, timeout_minutes=timeout_minutes)
+            )
     except Exception as exc:
         logger.exception(f"配置任务运行恢复任务执行失败: error={exc}")
         raise

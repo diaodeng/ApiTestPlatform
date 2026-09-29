@@ -5,7 +5,7 @@ from datetime import datetime
 
 from loguru import logger
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_hrm.dao.agent_dao import AgentDao
@@ -38,12 +38,12 @@ class ResourceService:
         return (user.user_name if user else "system", bool(user and getattr(user, "admin", False)))
 
     @classmethod
-    def list_resources(
-        cls, db: Session, query: ResourceQueryModel, current_user: CurrentUserModel
+    async def list_resources(
+        cls, db: AsyncSession, query: ResourceQueryModel, current_user: CurrentUserModel
     ) -> list[ResourceDetailModel]:
         """按用户范围查询资源，并将 BIGINT resource_id 序列化为字符串。"""
         operator, is_admin = cls._operator_scope(current_user)
-        rows = ResourceDao.list_resources(
+        rows = await ResourceDao.list_resources(
             db,
             resource_id=query.resource_id,
             agent_code=query.agent_code,
@@ -56,32 +56,34 @@ class ResourceService:
         return [cls.to_detail_model(row) for row in rows]
 
     @classmethod
-    def get_resource(cls, db: Session, resource_id: int, current_user: CurrentUserModel) -> ResourceDetailModel | None:
+    async def get_resource(
+        cls, db: AsyncSession, resource_id: int, current_user: CurrentUserModel
+    ) -> ResourceDetailModel | None:
         """按用户范围查询资源详情，不返回 Agent 绝对路径或传输内容。"""
         operator, is_admin = cls._operator_scope(current_user)
-        row = ResourceDao.get_visible_resource(db, resource_id, operator, is_admin)
+        row = await ResourceDao.get_visible_resource(db, resource_id, operator, is_admin)
         return cls.to_detail_model(row) if row else None
 
     @classmethod
-    def create_resource(
+    async def create_resource(
         cls,
-        db: Session,
+        db: AsyncSession,
         model: ResourceCreateModel,
         current_user: CurrentUserModel,
     ) -> ResourceServiceResult:
         """登记 Agent 本地资源元数据，初始状态固定为 PENDING。"""
         operator, _ = cls._operator_scope(current_user)
-        agent = AgentDao.get_agent_by_code_sync(db, model.agent_code)
+        agent = await AgentDao.get_agent_by_code(db, model.agent_code)
         if not agent:
             return ResourceServiceResult(False, "Agent 未登记")
-        existing = ResourceDao.get_by_identity(db, model.agent_code, model.object_key, model.version)
+        existing = await ResourceDao.get_by_identity(db, model.agent_code, model.object_key, model.version)
         if existing and existing.status != "DELETED":
             logger.info(f"资源登记幂等命中，resource_id={existing.resource_id}，agent_code={model.agent_code}")
             return ResourceServiceResult(True, "资源已存在", cls.to_detail_model(existing))
 
         now = datetime.now()
         try:
-            row = ResourceDao.add_resource(
+            row = await ResourceDao.add_resource(
                 db,
                 {
                     "provider_type": model.provider_type,
@@ -105,10 +107,10 @@ class ResourceService:
                     "remark": model.remark,
                 },
             )
-            db.commit()
+            await db.commit()
         except IntegrityError:
-            db.rollback()
-            existing = ResourceDao.get_by_identity(db, model.agent_code, model.object_key, model.version)
+            await db.rollback()
+            existing = await ResourceDao.get_by_identity(db, model.agent_code, model.object_key, model.version)
             if existing and existing.status != "DELETED":
                 logger.info(f"资源并发登记命中唯一身份，resource_id={existing.resource_id}")
                 return ResourceServiceResult(True, "资源已存在", cls.to_detail_model(existing))
@@ -120,22 +122,22 @@ class ResourceService:
         return ResourceServiceResult(True, "资源登记成功", cls.to_detail_model(row))
 
     @classmethod
-    def mark_ready(
+    async def mark_ready(
         cls,
-        db: Session,
+        db: AsyncSession,
         resource_id: int,
         model: ResourceReadyModel,
         current_user: CurrentUserModel,
     ) -> ResourceServiceResult:
         """确认 Agent 侧资源大小和 SHA-256，匹配后才转为 READY。"""
         operator, is_admin = cls._operator_scope(current_user)
-        row = ResourceDao.get_visible_resource(db, resource_id, operator, is_admin)
+        row = await ResourceDao.get_visible_resource(db, resource_id, operator, is_admin)
         if not row:
             return ResourceServiceResult(False, "资源不存在")
         if row.status in {"DELETED", "DELETING", "EXPIRED"}:
             return ResourceServiceResult(False, f"资源当前状态不允许 ready：{row.status}")
         if row.expires_at and row.expires_at <= datetime.now():
-            ResourceDao.update_resource(
+            await ResourceDao.update_resource(
                 db,
                 resource_id,
                 {
@@ -144,11 +146,11 @@ class ResourceService:
                     "audit_message": "资源已过期",
                 },
             )
-            db.commit()
+            await db.commit()
             logger.warning(f"资源 ready 被拒绝，资源已过期，resource_id={resource_id}")
             return ResourceServiceResult(False, "资源已过期")
         if model.file_size != row.file_size or model.sha256 != row.sha256:
-            ResourceDao.update_resource(
+            await ResourceDao.update_resource(
                 db,
                 resource_id,
                 {
@@ -160,7 +162,7 @@ class ResourceService:
                     "update_by": operator,
                 },
             )
-            db.commit()
+            await db.commit()
             logger.warning(f"资源 ready 校验失败，resource_id={resource_id}，status=FAILED")
             return ResourceServiceResult(False, "资源大小或 SHA-256 校验失败")
 

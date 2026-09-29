@@ -1,6 +1,5 @@
-from types import SimpleNamespace
-
 import asyncio
+from types import SimpleNamespace
 
 import httpx
 

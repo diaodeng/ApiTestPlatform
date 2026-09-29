@@ -9,20 +9,16 @@
 运行环境：sqlite 内存库，不依赖外部 MySQL。
 """
 
-import asyncio
 
-import pytest
 import pytest_asyncio
-from fastapi import FastAPI
-from httpx import ASGITransport, AsyncClient
 from sqlalchemy import insert
-
-from config.database import Base
-from module_admin.entity.do.post_do import SysPost
 
 # 测试用独立异步引擎：sqlite 内存 + StaticPool 保证同连接可见
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
+
+from config.database import Base
+from module_admin.entity.do.post_do import SysPost
 
 TEST_ENGINE = create_async_engine(
     "sqlite+aiosqlite:///:memory:",

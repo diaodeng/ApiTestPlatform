@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from loguru import logger
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_qtr.service.agent_file_transfer_service import AgentFileTransferService
@@ -64,9 +64,9 @@ class ResourceExtendedService:
     # ---------- SFTP 上传 ----------
 
     @classmethod
-    def upload_sftp_resource(
+    async def upload_sftp_resource(
         cls,
-        db: Session,
+        db: AsyncSession,
         model: ResourceSftpCreateModel,
         upload: ResourceSftpUploadModel,
         current_user: CurrentUserModel,
@@ -82,7 +82,7 @@ class ResourceExtendedService:
             return ResourceExtendedResult(False, "文件正文必须是合法 Base64")
         sha256 = hashlib.sha256(content).hexdigest()
 
-        binding, credential, secret = cls._resolve_sftp_credential(db, model.credential_binding_id)
+        binding, credential, secret = await cls._resolve_sftp_credential(db, model.credential_binding_id)
         if isinstance(binding, str):
             return ResourceExtendedResult(False, binding)
 
@@ -97,12 +97,12 @@ class ResourceExtendedService:
             return ResourceExtendedResult(False, exc.args[0] if exc.args else "SFTP 上传失败")
 
         # 远端已写入，登记资源；唯一身份冲突回查返回已有资源。
-        existing = ResourceDao.get_by_identity(db, model.agent_code, object_key, model.version)
+        existing = await ResourceDao.get_by_identity(db, model.agent_code, object_key, model.version)
         if existing:
             return ResourceExtendedResult(True, "资源已存在", cls._detail(db, existing))
         now = datetime.now()
         try:
-            row = ResourceDao.add_resource(
+            row = await ResourceDao.add_resource(
                 db,
                 {
                     "provider_type": "sftp",
@@ -126,18 +126,18 @@ class ResourceExtendedService:
                     "remark": model.remark or "",
                 },
             )
-            db.commit()
+            await db.commit()
             # 审计绑定 ID 写入独立可解析字段：重用 audit_message 拼接会被自然语言破坏，
             # 这里在提交后把绑定 ID 追加到 remark 之外的 audit 摘要里（格式受控）。
-            ResourceDao.update_resource(
+            await ResourceDao.update_resource(
                 db,
                 row.resource_id,
                 {"audit_message": f"SFTP_UPLOAD|bindingId={binding.binding_id}|operator={operator}"},
             )
-            db.commit()
+            await db.commit()
         except Exception:
-            db.rollback()
-            existing = ResourceDao.get_by_identity(db, model.agent_code, object_key, model.version)
+            await db.rollback()
+            existing = await ResourceDao.get_by_identity(db, model.agent_code, object_key, model.version)
             if existing:
                 return ResourceExtendedResult(True, "资源已存在", cls._detail(db, existing))
             raise
@@ -150,9 +150,9 @@ class ResourceExtendedService:
     # ---------- 下载回传 ----------
 
     @classmethod
-    def download_resource(
+    async def download_resource(
         cls,
-        db: Session,
+        db: AsyncSession,
         resource_id: int,
         current_user: CurrentUserModel,
     ) -> ResourceExtendedResult:
@@ -162,7 +162,7 @@ class ResourceExtendedService:
         内容（同样走本服务 `_load_agent_resource_content` 的同步实现）。
         """
         operator, is_admin = cls._operator_scope(current_user)
-        row = ResourceDao.get_visible_resource(db, resource_id, operator, is_admin)
+        row = await ResourceDao.get_visible_resource(db, resource_id, operator, is_admin)
         if not row:
             return ResourceExtendedResult(False, "资源不存在")
         if row.status not in {"READY"}:
@@ -170,7 +170,7 @@ class ResourceExtendedService:
         if row.expires_at and row.expires_at <= datetime.now():
             return ResourceExtendedResult(False, "资源已过期")
         try:
-            content = cls.read_resource_content(db, row, operator)
+            content = await cls.read_resource_content(db, row, operator)
         except ResourceDownloadError as exc:
             return ResourceExtendedResult(False, exc.args[0] if exc.args else "资源读取失败")
 
@@ -192,22 +192,22 @@ class ResourceExtendedService:
     # ---------- 删除与引用保护 ----------
 
     @classmethod
-    def delete_resource(
+    async def delete_resource(
         cls,
-        db: Session,
+        db: AsyncSession,
         resource_id: int,
         model: ResourceDeleteModel,
         current_user: CurrentUserModel,
     ) -> ResourceExtendedResult:
         """删除资源：带引用保护，DELETING → DELETED 状态机，按 Provider 清理文件。"""
         operator, is_admin = cls._operator_scope(current_user)
-        row = ResourceDao.get_visible_resource(db, resource_id, operator, is_admin)
+        row = await ResourceDao.get_visible_resource(db, resource_id, operator, is_admin)
         if not row:
             return ResourceExtendedResult(False, "资源不存在")
         if row.status in {"DELETING", "DELETED"}:
             return ResourceExtendedResult(False, f"资源正在删除或已删除：{row.status}")
 
-        references = TaskArtifactDao.list_artifacts_by_resource(db, resource_id, limit=MAX_REFERENCE_CHECK + 1)
+        references = await TaskArtifactDao.list_artifacts_by_resource(db, resource_id, limit=MAX_REFERENCE_CHECK + 1)
         if references and not model.force:
             return ResourceExtendedResult(
                 False,
@@ -217,7 +217,7 @@ class ResourceExtendedService:
             return ResourceExtendedResult(False, "强制删除被引用资源需要管理员权限")
 
         # 先置 DELETING 再清理文件，最后 DELETED；文件清理失败保留 DELETING 供重试。
-        ResourceDao.update_resource(
+        await ResourceDao.update_resource(
             db,
             resource_id,
             {
@@ -227,12 +227,12 @@ class ResourceExtendedService:
                 "update_by": operator,
             },
         )
-        db.commit()
+        await db.commit()
 
-        file_error = cls._delete_provider_file(db, row)
+        file_error = await cls._delete_provider_file(db, row)
         now = datetime.now()
         if file_error:
-            ResourceDao.update_resource(
+            await ResourceDao.update_resource(
                 db,
                 resource_id,
                 {
@@ -241,11 +241,11 @@ class ResourceExtendedService:
                     "update_by": operator,
                 },
             )
-            db.commit()
+            await db.commit()
             logger.warning(f"资源删除时远端文件清理失败: resource_id={resource_id}, error={file_error}")
             return ResourceExtendedResult(False, f"资源已标记删除但远端文件清理失败：{file_error}")
 
-        ResourceDao.update_resource(
+        await ResourceDao.update_resource(
             db,
             resource_id,
             {
@@ -258,12 +258,13 @@ class ResourceExtendedService:
                 "update_by": operator,
             },
         )
-        db.commit()
+        await db.commit()
         logger.warning(
             f"资源已删除: resource_id={resource_id}, operator={operator}, force={model.force}, "
             f"references={len(references)}"
         )
-        return ResourceExtendedResult(True, "资源删除完成", cls._detail(db, ResourceDao.get_resource(db, resource_id)))
+        refreshed = await ResourceDao.get_resource(db, resource_id)
+        return ResourceExtendedResult(True, "资源删除完成", cls._detail(db, refreshed))
 
     # ---------- 内部工具 ----------
 
@@ -274,16 +275,16 @@ class ResourceExtendedService:
         return (user.user_name if user else "system", bool(user and getattr(user, "admin", False)))
 
     @staticmethod
-    def _resolve_sftp_credential(db: Session, binding_id_text: str):
+    async def _resolve_sftp_credential(db: AsyncSession, binding_id_text: str):
         """解析 SFTP 凭证绑定；返回 (binding, credential, secret) 或错误文本。"""
         try:
             binding_id = int(binding_id_text)
         except (TypeError, ValueError):
             return "credentialBindingId 不合法", None, None
-        binding = CredentialDao.get_binding_sync(db, binding_id)
+        binding = await CredentialDao.get_binding(db, binding_id)
         if not binding or not binding.enabled:
             return "SFTP 凭证绑定不存在或未启用", None, None
-        credential = CredentialDao.get_credential_sync(db, binding.credential_id)
+        credential = await CredentialDao.get_credential(db, binding.credential_id)
         if not credential or not credential.enabled:
             return "绑定的凭证不存在或未启用", None, None
         if credential.expire_time and credential.expire_time <= datetime.now():
@@ -312,13 +313,13 @@ class ResourceExtendedService:
         return ""
 
     @classmethod
-    def read_resource_content(cls, db: Session, row: ResourceObject, operator: str) -> bytes:
+    async def read_resource_content(cls, db: AsyncSession, row: ResourceObject, operator: str) -> bytes:
         """按资源执行侧读取正文，供资源下载和产物受控访问共同使用。"""
         if row.provider_type == "sftp":
             binding_id = cls._extract_binding_id(row)
             if not binding_id:
                 raise ResourceDownloadError("SFTP_BINDING_MISSING", "资源缺少 SFTP 凭证绑定信息")
-            binding, _credential, secret = cls._resolve_sftp_credential(db, binding_id)
+            binding, _credential, secret = await cls._resolve_sftp_credential(db, binding_id)
             if isinstance(binding, str):
                 raise ResourceDownloadError("SFTP_CREDENTIAL_INVALID", binding)
             try:
@@ -333,7 +334,7 @@ class ResourceExtendedService:
                 raise ResourceDownloadError("SFTP_READ_FAILED", "SFTP 资源读取失败") from exc
         if row.provider_execution_side == "server":
             return cls._read_server_report(row)
-        return cls._read_agent_resource(row, operator)
+        return await cls._read_agent_resource(row, operator)
 
     @classmethod
     def _read_server_report(cls, row: ResourceObject) -> bytes:
@@ -355,12 +356,12 @@ class ResourceExtendedService:
             raise ResourceDownloadError("REPORT_READ_FAILED", "服务端报告读取失败") from exc
 
     @classmethod
-    def _read_agent_resource(cls, row: ResourceObject, operator: str) -> bytes:
+    async def _read_agent_resource(cls, row: ResourceObject, operator: str) -> bytes:
         """通过 Agent 受控 file_read 读取正文，并携带登记摘要进行二次校验。"""
         parts = (row.object_key or "").split("/")
         if len(parts) != 2 or parts[0] != "resources" or not parts[1]:
             raise ResourceDownloadError("OBJECT_KEY_INVALID", "Agent 资源定位键不合法")
-        command_result = AgentFileTransferService.send_command(
+        command_result = await AgentFileTransferService.send_command_async(
             row.agent_code,
             "file_read",
             {
@@ -384,13 +385,13 @@ class ResourceExtendedService:
         return content
 
     @classmethod
-    def _delete_provider_file(cls, db: Session, row: ResourceObject) -> str:
+    async def _delete_provider_file(cls, db: AsyncSession, row: ResourceObject) -> str:
         """按 Provider 清理远端文件；返回错误文本或空串。"""
         if row.provider_type == "sftp":
             binding_id = cls._extract_binding_id(row)
             if not binding_id:
                 return "缺少 SFTP 凭证绑定信息"
-            binding, _credential, secret = cls._resolve_sftp_credential(db, binding_id)
+            binding, _credential, secret = await cls._resolve_sftp_credential(db, binding_id)
             if isinstance(binding, str):
                 return binding
             try:
@@ -403,7 +404,7 @@ class ResourceExtendedService:
         parts = (row.object_key or "").split("/")
         if len(parts) != 2 or parts[0] != "resources" or not parts[1]:
             return "Agent 资源定位键不合法"
-        command_result = AgentFileTransferService.send_command(
+        command_result = await AgentFileTransferService.send_command_async(
             row.agent_code,
             "file_delete",
             {"resource_id": parts[1]},
@@ -414,7 +415,7 @@ class ResourceExtendedService:
         return ""
 
     @staticmethod
-    def _detail(db: Session, row: ResourceObject | None) -> ResourceDetailModel | None:
+    def _detail(db: AsyncSession, row: ResourceObject | None) -> ResourceDetailModel | None:
         """复用资源服务详情转换。"""
         from modules.configuration_task.service.resource_service import ResourceService
 
