@@ -402,7 +402,7 @@ class LoginService:
             logger.warning("用户token已失效，请重新登录")
             raise AuthException(data="", message="用户token已失效，请重新登录")
 
-        query_user = UserDao.get_user_by_id(query_db, user_id=token_data.user_id)
+        query_user = await UserDao.get_user_by_id(query_db, user_id=token_data.user_id)
         if query_user.get("user_basic_info") is None:
             logger.warning("用户token不合法")
             raise AuthException(data="", message="用户token不合法")
@@ -452,7 +452,7 @@ class LoginService:
             api_key=api_key,
             request_ip=cls.__get_request_ip(request),
         )
-        query_user = UserDao.get_user_by_id(query_db, user_id=api_key_info.user_id)
+        query_user = await UserDao.get_user_by_id(query_db, user_id=api_key_info.user_id)
         if query_user.get("user_basic_info") is None:
             logger.warning("API Key所属用户不存在或已停用")
             raise AuthException(data="", message="API Key所属用户不存在或已停用")
@@ -530,7 +530,7 @@ class LoginService:
         :param query_db: orm对象
         :return: 当前用户路由信息对象
         """
-        query_user = UserDao.get_user_by_id(query_db, user_id=user_id)
+        query_user = await UserDao.get_user_by_id(query_db, user_id=user_id)
         user_router_menu = sorted([row for row in query_user.get('user_menu_info') if row.menu_type in ['M', 'C']],
                                   key=lambda x: x.order_num)
         user_router = cls.__generate_user_router_menu(0, user_router_menu)

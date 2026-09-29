@@ -191,7 +191,7 @@ class ApiKeyService:
         if (page_object.user_name or "").strip() != current_user.user.user_name:
             return CrudResponseModel(is_success=False, message="账号校验失败")
 
-        user_info = UserDao.get_user_by_id(query_db, current_user.user.user_id).get("user_basic_info")
+        user_info = UserDao.get_user_basic_by_id(query_db, current_user.user.user_id)
         if not user_info or not PwdUtil.verify_password(page_object.password, user_info.password):
             return CrudResponseModel(is_success=False, message="账号或密码不正确")
 

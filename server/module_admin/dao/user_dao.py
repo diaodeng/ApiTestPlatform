@@ -1,6 +1,7 @@
 from datetime import datetime, time
 
-from sqlalchemy import and_, desc, func, or_
+from sqlalchemy import and_, desc, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_admin.entity.do.dept_do import SysDept
@@ -24,6 +25,20 @@ class UserDao:
     """
     用户管理模块数据库操作层
     """
+
+    @classmethod
+    def get_user_basic_by_id(cls, db: Session, user_id: int):
+        """
+        根据user_id获取用户基本信息（同步轻量查询，供密码校验等简单场景）
+        :param db: 同步orm对象
+        :param user_id: 用户id
+        :return: 用户基本信息对象，不存在时返回None
+        """
+        query_user_info = db.query(SysUser) \
+            .filter(SysUser.status == 0, SysUser.del_flag == 0, SysUser.user_id == user_id) \
+            .distinct().first()
+
+        return query_user_info
 
     @classmethod
     def get_user_by_name(cls, db: Session, user_name: str):
@@ -55,10 +70,22 @@ class UserDao:
         return query_user_info
 
     @classmethod
-    def get_user_by_id(cls, db: Session, user_id: int):
+    async def get_user_by_id(cls, db: Session, user_id: int):
         """
-        根据user_id获取用户信息
-        :param db: orm对象
+        根据user_id获取用户信息（全局鉴权热路径，会话类型自适应）
+        :param db: orm对象（同步 Session 或 AsyncSession）
+        :param user_id: 用户id
+        :return: 当前user_id的用户信息对象
+        """
+        if isinstance(db, AsyncSession):
+            return await cls._get_user_by_id_async(db, user_id)
+        return cls._get_user_by_id_sync(db, user_id)
+
+    @classmethod
+    def _get_user_by_id_sync(cls, db: Session, user_id: int):
+        """
+        同步会话实现：保持原 query 语义。
+        :param db: 同步orm对象
         :param user_id: 用户id
         :return: 当前user_id的用户信息对象
         """
@@ -88,11 +115,109 @@ class UserDao:
             query_user_menu_info = db.query(SysMenu).select_from(SysUser) \
                 .filter(SysUser.status == 0, SysUser.del_flag == 0, SysUser.user_id == user_id) \
                 .outerjoin(SysUserRole, SysUser.user_id == SysUserRole.user_id) \
-                .outerjoin(SysRole, and_(SysUserRole.role_id == SysRole.role_id, SysRole.status == 0, SysRole.del_flag == 0)) \
+                .outerjoin(
+                    SysRole, and_(SysUserRole.role_id == SysRole.role_id, SysRole.status == 0, SysRole.del_flag == 0)
+                ) \
                 .outerjoin(SysRoleMenu, SysRole.role_id == SysRoleMenu.role_id) \
                 .join(SysMenu, and_(SysRoleMenu.menu_id == SysMenu.menu_id, SysMenu.status == 0)) \
                 .order_by(SysMenu.order_num) \
                 .distinct().all()
+
+        results = {
+            'user_basic_info': query_user_basic_info,
+            'user_dept_info': query_user_dept_info,
+            'user_role_info': query_user_role_info,
+            'user_post_info': query_user_post_info,
+            'user_menu_info': query_user_menu_info
+        }
+
+        return results
+
+    @classmethod
+    async def _get_user_by_id_async(cls, db: AsyncSession, user_id: int):
+        """
+        异步会话实现：select 语句等价改写，语义与同步版一致。
+        :param db: 异步orm对象
+        :param user_id: 用户id
+        :return: 当前user_id的用户信息对象
+        """
+        user_cond = (SysUser.status == 0, SysUser.del_flag == 0, SysUser.user_id == user_id)
+
+        query_user_basic_info = (
+            (await db.execute(select(SysUser).where(*user_cond).distinct())).scalars().first()
+        )
+        query_user_dept_info = (
+            (
+                await db.execute(
+                    select(SysDept)
+                    .select_from(SysUser)
+                    .where(*user_cond)
+                    .join(
+                        SysDept, and_(SysUser.dept_id == SysDept.dept_id, SysDept.status == 0, SysDept.del_flag == 0)
+                    )
+                    .distinct()
+                )
+            )
+            .scalars()
+            .first()
+        )
+        query_user_role_info = (
+            (
+                await db.execute(
+                    select(SysRole)
+                    .select_from(SysUser)
+                    .where(*user_cond)
+                    .outerjoin(SysUserRole, SysUser.user_id == SysUserRole.user_id)
+                    .join(
+                        SysRole,
+                        and_(SysUserRole.role_id == SysRole.role_id, SysRole.status == 0, SysRole.del_flag == 0),
+                    )
+                    .distinct()
+                )
+            )
+            .scalars()
+            .all()
+        )
+        query_user_post_info = (
+            (
+                await db.execute(
+                    select(SysPost)
+                    .select_from(SysUser)
+                    .where(*user_cond)
+                    .outerjoin(SysUserPost, SysUser.user_id == SysUserPost.user_id)
+                    .join(SysPost, and_(SysUserPost.post_id == SysPost.post_id, SysPost.status == 0))
+                    .distinct()
+                )
+            )
+            .scalars()
+            .all()
+        )
+        role_id_list = [item.role_id for item in query_user_role_info]
+        if 1 in role_id_list:
+            query_user_menu_info = (
+                (await db.execute(select(SysMenu).where(SysMenu.status == 0).distinct())).scalars().all()
+            )
+        else:
+            query_user_menu_info = (
+                (
+                    await db.execute(
+                        select(SysMenu)
+                        .select_from(SysUser)
+                        .where(*user_cond)
+                        .outerjoin(SysUserRole, SysUser.user_id == SysUserRole.user_id)
+                        .outerjoin(
+                            SysRole,
+                            and_(SysUserRole.role_id == SysRole.role_id, SysRole.status == 0, SysRole.del_flag == 0),
+                        )
+                        .outerjoin(SysRoleMenu, SysRole.role_id == SysRoleMenu.role_id)
+                        .join(SysMenu, and_(SysRoleMenu.menu_id == SysMenu.menu_id, SysMenu.status == 0))
+                        .order_by(SysMenu.order_num)
+                        .distinct()
+                    )
+                )
+                .scalars()
+                .all()
+            )
 
         results = {
             'user_basic_info': query_user_basic_info,
@@ -132,7 +257,9 @@ class UserDao:
         query_user_menu_info = db.query(SysMenu).select_from(SysUser) \
             .filter(SysUser.del_flag == 0, SysUser.user_id == user_id) \
             .outerjoin(SysUserRole, SysUser.user_id == SysUserRole.user_id) \
-            .outerjoin(SysRole, and_(SysUserRole.role_id == SysRole.role_id, SysRole.status == 0, SysRole.del_flag == 0)) \
+            .outerjoin(
+                SysRole, and_(SysUserRole.role_id == SysRole.role_id, SysRole.status == 0, SysRole.del_flag == 0)
+            ) \
             .outerjoin(SysRoleMenu, SysRole.role_id == SysRoleMenu.role_id) \
             .join(SysMenu, and_(SysRoleMenu.menu_id == SysMenu.menu_id, SysMenu.status == 0)) \
             .distinct().all()

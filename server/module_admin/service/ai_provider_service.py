@@ -371,7 +371,7 @@ class AiProviderService:
         if not provider:
             logger.warning(f"查看Provider密钥被拒绝: provider_id={provider_id}, 原因=Provider不存在")
             return CrudResponseModel(is_success=False, message="Provider不存在")
-        user_info = UserDao.get_user_by_id(query_db, current_user.user.user_id).get("user_basic_info")
+        user_info = UserDao.get_user_basic_by_id(query_db, current_user.user.user_id)
         if not user_info or not PwdUtil.verify_password(password, user_info.password):
             logger.warning(
                 f"查看Provider密钥被拒绝: provider_id={provider_id}, "
