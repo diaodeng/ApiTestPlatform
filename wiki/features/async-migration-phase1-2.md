@@ -709,3 +709,43 @@ embedding service 的 Qdrant/外部 Embedding httpx 同步外发（12 处）。
 - sqlite E2E：auto-category stats 200（口径正确）；fields-preview 缺凭证/
   假凭证/回归 3 路径符合预期，假凭证路径验证真实外发贯通飞书服务器
   （invalid param 转译返回）；never awaited=0。
+
+## 阶段3c-4 批7：人员催办通知全链异步化（2026-09-30）
+
+### 改造内容
+
+- TicketSyncNotifyService 15 个 async 主方法，覆盖人员催办四层：
+  helper（_resolve_target_user/_resolve_sys_user_by_name 三字段 or 匹配/
+  _resolve_ticket_detail_url_by_ticket_no 缓存语义/_send_push_messages——
+  推送配置走 async DAO，MessageHandler 同步外发经 run_in_threadpool 桥接）、
+  发送（card/text/text_with_details 含 message_id 防御层/thread_reply）、
+  用户查询（email/open_id，异常捕获返回 None）、collect（bitable 分支走批6
+  async 查询链、local 分支 select 化、detail_url 回退）、门面（preview/run，
+  skip 与降级分支逐字对齐同步版）；
+- TicketSyncNotificationJobService 门面 2 个 async；
+- Controller 2 接口直 await：POST /sync/notify/person/preview、
+  POST /sync/notify/person/run。Celery 定时任务继续用同步版。
+
+### 边界决策
+
+- run_ticket_summary_report 树（_collect_ticket_summary）留批8；
+- 群推手动发送维持 threadpool。
+
+### 防回归与事故
+
+- **脚本复制孪生方法时 skipReason 串行**：async 版 if 分支顺序与 sync 版
+  错位（"人员催办开关未启用"错位到 sendMode 校验），对照 sync 版逐字修正——
+  脚本生成的门面方法必须与 sync 版逐分支 diff；
+- _resolve_sys_user_by_name_async 首版只匹配 user_name，sync 版是
+  user_name/nick_name/email 三字段 or——已修正；
+- E2E 假凭证下 send 抛 RuntimeError 500：与 sync 版同配置对照抛同样异常，
+  确认既有语义——**语义对照法：async 版行为存疑时用 sync 版同配置直接跑一遍**；
+- thresholdMinutes=0 被保存链归一化为 30（既有行为），E2E 造超时数据需按
+  30 分钟阈值拨回 update_time。
+
+### 验证
+
+- pytest 24F/6E 与基线逐项一致（零适配）；ruff 598=598（修 1 处 E501）；
+- sqlite E2E 8 项：preview/run 参数校验、未启用/凭证缺失/推送缺失三 skip、
+  local 统计（含阈值语义）、推送配置不存在分支、假凭证用户查询捕获+发送抛错
+  与 sync 版对照一致；never awaited=0。

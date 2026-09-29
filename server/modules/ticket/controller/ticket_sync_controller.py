@@ -296,7 +296,7 @@ async def get_sync_notify_push_options(request: Request, query_db: AsyncSession 
 async def preview_sync_person_reminder(
     request: Request,
     query_object: TicketSyncPersonReminderPreviewModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     按用户ID或邮箱预览工单催办统计。
@@ -306,7 +306,7 @@ async def preview_sync_person_reminder(
     :return: 人维度超时统计结果。
     """
     try:
-        result = await run_in_threadpool(TicketSyncNotificationJobService.preview_person_reminder_services,
+        result = await TicketSyncNotificationJobService.preview_person_reminder_services_async(
             query_db,
             user_id=query_object.user_id,
             email=query_object.email,
@@ -324,7 +324,7 @@ async def preview_sync_person_reminder(
 async def run_sync_person_reminder(
     request: Request,
     query_object: TicketSyncPersonReminderRunModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     手动执行工单人维度催办通知。
@@ -334,7 +334,7 @@ async def run_sync_person_reminder(
     :return: 执行结果摘要。
     """
     try:
-        result = await run_in_threadpool(TicketSyncNotificationJobService.run_person_reminder_services,
+        result = await TicketSyncNotificationJobService.run_person_reminder_services_async(
             query_db,
             trigger_source="manual",
             user_id=query_object.user_id,
