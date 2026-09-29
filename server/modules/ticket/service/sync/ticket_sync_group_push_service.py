@@ -1350,7 +1350,7 @@ class TicketSyncGroupPushService:
         :param update_by: 推送状态更新人。
         :return: 发送结果。
         """
-        ticket = TicketDao.get_ticket_by_no(db, ticket_no)
+        ticket = TicketDao.get_ticket_by_no_sync(db, ticket_no)
         if not ticket:
             raise ValueError(f"工单不存在: {ticket_no}")
         config = TicketSyncConfigService.load_sync_config(db)

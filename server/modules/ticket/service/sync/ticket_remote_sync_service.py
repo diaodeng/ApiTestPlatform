@@ -427,7 +427,7 @@ class TicketRemoteSyncService:
             # automation 保持 None，与外部推送/多维表格拉取一致走"场景开关"分支：
             # 翻译、自动识别、自动拉日志、自动 AI 是否执行由 ticket.sync.automation 的
             # remote_pull 场景开关决定；双环境部署下内网通常保持关闭，自动化结果随 pending 从公网同步。
-            local_ticket = TicketDao.get_ticket_by_no(db, upsert_model.ticket_no)
+            local_ticket = TicketDao.get_ticket_by_no_sync(db, upsert_model.ticket_no)
             should_apply_remote, apply_reason = cls.should_apply_remote_sync_item(
                 local_ticket=local_ticket,
                 remote_sync_revision=sync_revision,

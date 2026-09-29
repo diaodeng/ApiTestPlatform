@@ -201,7 +201,7 @@ class TicketSyncPostProcessService:
         :param sync_scene: 同步触发场景。
         :return: 无。
         """
-        ticket = TicketDao.get_ticket_by_no(db, sync_object.ticket_no)
+        ticket = TicketDao.get_ticket_by_no_sync(db, sync_object.ticket_no)
         if not ticket:
             logger.warning(f"外部工单同步延后后处理跳过: 未找到工单 ticket_no={sync_object.ticket_no}")
             return

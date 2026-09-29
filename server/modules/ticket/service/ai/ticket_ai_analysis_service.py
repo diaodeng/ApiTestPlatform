@@ -2839,7 +2839,7 @@ class TicketAiAnalysisService:
                 create_time=now,
             ),
         )
-        TicketDao.add_event(
+        TicketDao.add_event_sync(
             db,
             TicketEvent(
                 ticket_id=ticket.ticket_id,
@@ -3242,7 +3242,7 @@ class TicketAiAnalysisService:
                         create_time=now,
                     ),
                 )
-            TicketDao.add_event(
+            TicketDao.add_event_sync(
                 db,
                 TicketEvent(
                     ticket_id=ticket.ticket_id,
@@ -3416,7 +3416,7 @@ class TicketAiAnalysisService:
         try:
             if update_data:
                 TicketAiDao.update_task(db, task_id, update_data)
-            TicketDao.add_event(
+            TicketDao.add_event_sync(
                 db,
                 TicketEvent(
                     ticket_id=ticket_id,
@@ -3503,7 +3503,7 @@ class TicketAiAnalysisService:
             status="canceled",
             error_message=f"任务由 {cls._user_name(current_user)} 手动取消",
         )
-        TicketDao.add_event(
+        TicketDao.add_event_sync(
             db,
             TicketEvent(
                 ticket_id=ticket_id,
@@ -5029,7 +5029,7 @@ class TicketAiAnalysisService:
             sync_scene=TicketSyncGroupPushService.resolve_sync_scene_from_meta(meta),
         )
         operator = cls._user_name(current_user) if current_user else "system"
-        TicketDao.add_event(
+        TicketDao.add_event_sync(
             db,
             TicketEvent(
                 ticket_id=ticket_id,

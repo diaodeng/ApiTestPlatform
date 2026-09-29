@@ -579,7 +579,7 @@ class TicketMessageSyncService:
                     return ticket
         ticket_no = cls._extract_ticket_no_from_text(text)
         if ticket_no:
-            return TicketDao.get_ticket_by_no(db, ticket_no)
+            return TicketDao.get_ticket_by_no_sync(db, ticket_no)
         return None
 
     @classmethod

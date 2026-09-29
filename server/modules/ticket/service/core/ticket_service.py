@@ -825,7 +825,7 @@ class TicketService:
             reference_id=snapshot.id,
             create_time=now,
         )
-        TicketDao.add_event(
+        TicketDao.add_event_sync(
             query_db,
             TicketEvent(
                 ticket_id=ticket_id,
@@ -905,7 +905,7 @@ class TicketService:
             update_data["current_assignee_name"] = target_assignee_name
             if not ticket.first_response_at:
                 update_data["first_response_at"] = now
-            TicketDao.add_event(
+            TicketDao.add_event_sync(
                 query_db,
                 TicketEvent(
                     ticket_id=ticket_id,
@@ -925,7 +925,7 @@ class TicketService:
             )
 
         if transition_extension.get("notify_enabled") and (target_assignee_id or target_assignee_name):
-            TicketDao.add_event(
+            TicketDao.add_event_sync(
                 query_db,
                 TicketEvent(
                     ticket_id=ticket_id,
@@ -1014,7 +1014,7 @@ class TicketService:
                 return CrudResponseModel(is_success=False, message=message)
             if not str(data.get("ticket_no") or "").strip():
                 return CrudResponseModel(is_success=False, message="工单号不能为空")
-            if TicketDao.get_ticket_by_no(query_db, str(data["ticket_no"]).strip()):
+            if TicketDao.get_ticket_by_no_sync(query_db, str(data["ticket_no"]).strip()):
                 return CrudResponseModel(is_success=False, message="工单号已存在")
             if need_log_pull or log_pull_config:
                 if not log_pull_config:
@@ -1057,7 +1057,7 @@ class TicketService:
                     comment="工单创建",
                 ),
             )
-            TicketDao.add_event(
+            TicketDao.add_event_sync(
                 query_db,
                 TicketEvent(
                     ticket_id=ticket.ticket_id,
@@ -1246,7 +1246,7 @@ class TicketService:
             ticket_no = str(data.get("ticket_no") or ticket.ticket_no or "").strip()
             if not ticket_no:
                 return CrudResponseModel(is_success=False, message="工单号不能为空")
-            existing = TicketDao.get_ticket_by_no(query_db, ticket_no)
+            existing = TicketDao.get_ticket_by_no_sync(query_db, ticket_no)
             if existing and existing.ticket_id != ticket.ticket_id:
                 return CrudResponseModel(is_success=False, message="工单号已存在")
             data.update(relation_fields)
@@ -1283,7 +1283,7 @@ class TicketService:
                 TicketEmbeddingService.vectorize_ticket_for_scene(query_db, refreshed_ticket, "manualUpdate")
             except Exception as exc:
                 logger.warning(f"工单[{ticket.ticket_id}]手动更新后向量刷新失败: {exc}")
-            TicketDao.add_event(
+            TicketDao.add_event_sync(
                 query_db,
                 TicketEvent(
                     ticket_id=ticket.ticket_id,
@@ -1356,7 +1356,7 @@ class TicketService:
                     "update_time": datetime.now(),
                 },
             )
-            TicketDao.add_event(
+            TicketDao.add_event_sync(
                 query_db,
                 TicketEvent(
                     ticket_id=ticket.ticket_id,
@@ -1396,7 +1396,7 @@ class TicketService:
                 ticket_id,
                 {"del_flag": "2", "update_by": _user_name(current_user), "update_time": now},
             )
-            TicketDao.add_event(
+            TicketDao.add_event_sync(
                 query_db,
                 TicketEvent(
                     ticket_id=ticket_id,
@@ -1456,7 +1456,7 @@ class TicketService:
             if not ticket.first_response_at:
                 update_data["first_response_at"] = now
             TicketDao.update_ticket(query_db, ticket_id, update_data)
-            TicketDao.add_event(
+            TicketDao.add_event_sync(
                 query_db,
                 TicketEvent(
                     ticket_id=ticket_id,
@@ -1582,7 +1582,7 @@ class TicketService:
                 update_data=update_data,
             )
             TicketDao.update_ticket(query_db, ticket_id, update_data)
-            TicketDao.add_event(
+            TicketDao.add_event_sync(
                 query_db,
                 TicketEvent(
                     ticket_id=ticket_id,
@@ -1781,7 +1781,7 @@ class TicketService:
                 reference_id=comment.id,
                 create_time=comment.create_time,
             )
-            TicketDao.add_event(
+            TicketDao.add_event_sync(
                 query_db,
                 TicketEvent(
                     ticket_id=ticket_id,
@@ -1917,7 +1917,7 @@ class TicketService:
             )
             if len(update_data) > 2:
                 TicketDao.update_ticket(query_db, ticket_id, update_data)
-            event = TicketDao.add_event(
+            event = TicketDao.add_event_sync(
                 query_db,
                 TicketEvent(
                     ticket_id=ticket_id,
@@ -2023,7 +2023,7 @@ class TicketService:
                 attachments=message_object.attachments,
                 create_time=now,
             )
-            TicketDao.add_event(
+            TicketDao.add_event_sync(
                 query_db,
                 TicketEvent(
                     ticket_id=ticket_id,
@@ -2244,7 +2244,7 @@ class TicketService:
                 update_time=datetime.now(),
             ),
         )
-        TicketDao.add_event(
+        TicketDao.add_event_sync(
             query_db,
             TicketEvent(
                 ticket_id=ticket_id,
@@ -2297,7 +2297,7 @@ class TicketService:
             if not ticket.processed_at and TicketProcessingMetricService.rca_has_conclusion(data):
                 ticket_update["processed_at"] = ticket_update["update_time"]
             TicketDao.update_ticket(query_db, ticket_id, ticket_update)
-            TicketDao.add_event(
+            TicketDao.add_event_sync(
                 query_db,
                 TicketEvent(
                     ticket_id=ticket_id,

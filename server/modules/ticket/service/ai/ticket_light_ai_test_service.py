@@ -256,7 +256,7 @@ class TicketLightAiTestService:
         normalized_no = str(ticket_no or "").strip()
         if not normalized_no:
             raise ValueError("工单编号不能为空")
-        ticket = TicketDao.get_ticket_by_no(db, normalized_no)
+        ticket = TicketDao.get_ticket_by_no_sync(db, normalized_no)
         if not ticket:
             raise ValueError(f"工单不存在: {normalized_no}")
         return ticket

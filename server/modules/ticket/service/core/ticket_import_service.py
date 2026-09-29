@@ -334,7 +334,7 @@ class TicketImportService:
                         create_time=create_time,
                     ),
                 )
-                TicketDao.add_event(
+                TicketDao.add_event_sync(
                     query_db,
                     TicketEvent(
                         ticket_id=ticket.ticket_id,

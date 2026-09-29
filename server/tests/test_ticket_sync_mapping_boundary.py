@@ -1819,7 +1819,7 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
                 return_value=SimpleNamespace(is_success=True),
             ) as sync_external,
             patch(
-                "modules.ticket.service.sync.ticket_bitable_pull_service.TicketDao.get_ticket_by_no",
+                "modules.ticket.service.sync.ticket_bitable_pull_service.TicketDao.get_ticket_by_no_sync",
                 return_value=existing_ticket,
             ),
         ):
@@ -1983,11 +1983,11 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             ),
             patch.object(TicketLightAiService, "is_translation_enabled", return_value=True),
             patch.object(TicketLightAiService, "extract_ticket_sync_fields", return_value=({}, {"skipped": True})),
-            patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.get_ticket_by_no", return_value=None),
+            patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.get_ticket_by_no_sync", return_value=None),
             patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.add_ticket") as add_ticket,
             patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.add_status_history"),
             patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.add_message"),
-            patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.add_event"),
+            patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.add_event_sync"),
             patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.get_ticket_by_id") as get_ticket_by_id,
             patch(
                 "modules.ticket.service.sync.ticket_sync_service.TicketService.get_ticket_detail_services",

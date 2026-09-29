@@ -153,7 +153,7 @@ class TicketManualAutomationService:
         :param current_user: 当前操作用户。
         :return: 执行结果摘要。
         """
-        ticket = TicketDao.get_ticket_by_no(db, ticket_no)
+        ticket = TicketDao.get_ticket_by_no_sync(db, ticket_no)
         if not ticket:
             raise ValueError(f"数据库中未找到工单号为 {ticket_no} 的工单")
 

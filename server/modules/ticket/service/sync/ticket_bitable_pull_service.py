@@ -360,7 +360,7 @@ class TicketBitablePullService:
                     "automation": automation_model,
                 }
             )
-            existing_ticket = TicketDao.get_ticket_by_no(db, sync_object.ticket_no)
+            existing_ticket = TicketDao.get_ticket_by_no_sync(db, sync_object.ticket_no)
             should_skip, skip_reason = (
                 (False, "")
                 if force_sync

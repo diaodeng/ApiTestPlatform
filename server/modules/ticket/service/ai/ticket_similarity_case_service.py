@@ -154,7 +154,7 @@ class TicketSimilarityCaseService:
     ) -> TicketSimilarityCase:
         """更新案例状态并写入人工操作事件，保持控制器只负责协议适配。"""
         case = cls.update_status(db, ticket, status, operator_name, remark)
-        TicketDao.add_event(
+        TicketDao.add_event_sync(
             db,
             TicketEvent(
                 ticket_id=ticket.ticket_id,

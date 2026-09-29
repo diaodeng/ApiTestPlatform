@@ -1,11 +1,12 @@
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
 
 from config.database import Base
-from modules.ticket.entity.do.ticket_do import Ticket
+from modules.ticket.entity.do.ticket_do import Ticket, TicketEvent, TicketIssue, TicketRelation
 from modules.ticket.entity.vo.ticket_issue_vo import (
     TicketIssueBatchBindModel,
     TicketIssueBindByTicketNoModel,
@@ -21,20 +22,33 @@ from modules.ticket.service.issue.ticket_relation_service import TicketRelationS
 
 
 @pytest.fixture()
-def db_session():
-    """创建隔离的内存数据库会话。"""
-    engine = create_engine("sqlite:///:memory:", future=True)
-    Base.metadata.create_all(engine)
-    SessionLocal = sessionmaker(bind=engine)
-    session = SessionLocal()
+async def db_session():
+    """创建隔离的内存异步数据库会话；先在原始连接注册 MySQL 排序规则别名再建引擎复用。"""
+    raw_conn = sqlite3.connect(":memory:", check_same_thread=False)
+    raw_conn.create_collation(
+        "utf8_general_ci",
+        lambda left, right: (left > right) - (left < right),
+    )
+    engine = create_async_engine(
+        "sqlite+aiosqlite://",
+        future=True,
+        poolclass=StaticPool,
+        creator=lambda: raw_conn,
+    )
+
+    tables = [Ticket.__table__, TicketIssue.__table__, TicketRelation.__table__, TicketEvent.__table__]
+    async with engine.begin() as conn:
+        await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=tables))
+    session_factory = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
+    session = session_factory()
     try:
         yield session
     finally:
-        session.close()
-        engine.dispose()
+        await session.close()
+        await engine.dispose()
 
 
-def add_ticket(db_session, ticket_no: str, title: str, *, del_flag: str = "0") -> Ticket:
+async def add_ticket(db_session, ticket_no: str, title: str, *, del_flag: str = "0") -> Ticket:
     """写入测试工单。"""
     ticket = Ticket(
         ticket_no=ticket_no,
@@ -52,7 +66,7 @@ def add_ticket(db_session, ticket_no: str, title: str, *, del_flag: str = "0") -
         del_flag=del_flag,
     )
     db_session.add(ticket)
-    db_session.commit()
+    await db_session.commit()
     return ticket
 
 
@@ -63,7 +77,7 @@ def current_user():
 
 
 
-def test_issue_create_normalizes_blank_optional_integer_fields():
+async def test_issue_create_normalizes_blank_optional_integer_fields(db_session):
     """问题实例新增表单的空整数值应归一化为空值。"""
     model = TicketIssueCreateModel(title="测试问题", ownerId="", projectId="", moduleId="")
 
@@ -72,16 +86,16 @@ def test_issue_create_normalizes_blank_optional_integer_fields():
     assert model.module_id is None
 
     """创建 Issue 后绑定当前工单，应写入主归因字段并刷新影响数量。"""
-    ticket = add_ticket(db_session, "T-1", "支付失败")
+    ticket = await add_ticket(db_session, "T-1", "支付失败")
 
-    result = TicketIssueService.create_issue_and_bind(
+    result = await TicketIssueService.create_issue_and_bind(
         db_session,
         ticket.ticket_id,
         TicketIssueCreateAndBindModel(title="支付失败真实问题"),
         current_user(),
     )
 
-    db_session.refresh(ticket)
+    await db_session.refresh(ticket)
     assert result.is_success is True
     assert ticket.issue_id is not None
     assert ticket.issue_relation_type == "manual"
@@ -89,11 +103,11 @@ def test_issue_create_normalizes_blank_optional_integer_fields():
     assert result.result["issue"]["affectedTicketCount"] == 1
 
 
-def test_bind_from_similar_reuses_existing_issue(db_session):
+async def test_bind_from_similar_reuses_existing_issue(db_session):
     """相似工单已有 Issue 时，当前工单应复用该 Issue。"""
-    source = add_ticket(db_session, "T-2", "会员支付超时")
-    similar = add_ticket(db_session, "T-3", "同类支付超时")
-    create_result = TicketIssueService.create_issue_and_bind(
+    source = await add_ticket(db_session, "T-2", "会员支付超时")
+    similar = await add_ticket(db_session, "T-3", "同类支付超时")
+    create_result = await TicketIssueService.create_issue_and_bind(
         db_session,
         similar.ticket_id,
         TicketIssueCreateAndBindModel(title="支付超时问题"),
@@ -101,43 +115,43 @@ def test_bind_from_similar_reuses_existing_issue(db_session):
     )
     issue_id = create_result.result["issue"]["issueId"]
 
-    bind_result = TicketIssueService.bind_from_similar(
+    bind_result = await TicketIssueService.bind_from_similar(
         db_session,
         source.ticket_id,
         TicketIssueSimilarBindModel(similarTicketId=similar.ticket_id, confidence=0.88),
         current_user(),
     )
 
-    db_session.refresh(source)
+    await db_session.refresh(source)
     assert bind_result.is_success is True
     assert source.issue_id == issue_id
     assert bind_result.result["issue"]["affectedTicketCount"] == 2
 
 
-def test_bind_from_similar_creates_issue_for_both_tickets(db_session):
+async def test_bind_from_similar_creates_issue_for_both_tickets(db_session):
     """相似工单没有 Issue 时，应先创建 Issue 并绑定两张工单。"""
-    source = add_ticket(db_session, "T-4", "券核销失败")
-    similar = add_ticket(db_session, "T-5", "券核销报错")
+    source = await add_ticket(db_session, "T-4", "券核销失败")
+    similar = await add_ticket(db_session, "T-5", "券核销报错")
 
-    result = TicketIssueService.bind_from_similar(
+    result = await TicketIssueService.bind_from_similar(
         db_session,
         source.ticket_id,
         TicketIssueSimilarBindModel(similarTicketId=similar.ticket_id, confidence=0.9),
         current_user(),
     )
 
-    db_session.refresh(source)
-    db_session.refresh(similar)
+    await db_session.refresh(source)
+    await db_session.refresh(similar)
     assert result.is_success is True
     assert source.issue_id == similar.issue_id
     assert similar.issue_relation_type == "primary"
     assert result.result["issue"]["affectedTicketCount"] == 2
 
 
-def test_unbind_refreshes_count_and_does_not_delete_issue(db_session):
+async def test_unbind_refreshes_count_and_does_not_delete_issue(db_session):
     """解绑工单只刷新数量，不删除 Issue。"""
-    ticket = add_ticket(db_session, "T-6", "库存同步异常")
-    bind_result = TicketIssueService.create_issue_and_bind(
+    ticket = await add_ticket(db_session, "T-6", "库存同步异常")
+    bind_result = await TicketIssueService.create_issue_and_bind(
         db_session,
         ticket.ticket_id,
         TicketIssueCreateAndBindModel(title="库存同步问题"),
@@ -145,9 +159,9 @@ def test_unbind_refreshes_count_and_does_not_delete_issue(db_session):
     )
     issue_id = bind_result.result["issue"]["issueId"]
 
-    unbind_result = TicketIssueService.unbind_ticket_issue(db_session, ticket.ticket_id, current_user())
-    issue_detail = TicketIssueService.get_issue_detail_services(db_session, issue_id)
-    db_session.refresh(ticket)
+    unbind_result = await TicketIssueService.unbind_ticket_issue(db_session, ticket.ticket_id, current_user())
+    issue_detail = await TicketIssueService.get_issue_detail_services(db_session, issue_id)
+    await db_session.refresh(ticket)
 
     assert unbind_result.is_success is True
     assert ticket.issue_id is None
@@ -155,10 +169,10 @@ def test_unbind_refreshes_count_and_does_not_delete_issue(db_session):
     assert issue_detail["affectedTicketCount"] == 0
 
 
-def test_repeated_bind_same_issue_is_idempotent(db_session):
+async def test_repeated_bind_same_issue_is_idempotent(db_session):
     """同一工单重复绑定同一 Issue 应幂等成功，不重复计数。"""
-    ticket = add_ticket(db_session, "T-7", "打印失败")
-    bind_result = TicketIssueService.create_issue_and_bind(
+    ticket = await add_ticket(db_session, "T-7", "打印失败")
+    bind_result = await TicketIssueService.create_issue_and_bind(
         db_session,
         ticket.ticket_id,
         TicketIssueCreateAndBindModel(title="打印问题"),
@@ -166,7 +180,7 @@ def test_repeated_bind_same_issue_is_idempotent(db_session):
     )
     issue_id = bind_result.result["issue"]["issueId"]
 
-    second_result = TicketIssueService.bind_ticket_to_issue(
+    second_result = await TicketIssueService.bind_ticket_to_issue(
         db_session,
         ticket.ticket_id,
         TicketIssueBindModel(issueId=issue_id),
@@ -177,20 +191,20 @@ def test_repeated_bind_same_issue_is_idempotent(db_session):
     assert second_result.result["issue"]["affectedTicketCount"] == 1
 
 
-def test_relation_does_not_change_primary_issue(db_session):
+async def test_relation_does_not_change_primary_issue(db_session):
     """补充关系创建、确认、删除不影响工单主归因。"""
-    source = add_ticket(db_session, "T-8", "登录异常")
-    target = add_ticket(db_session, "T-9", "登录失败")
-    relation_result = TicketRelationService.create_relation(
+    source = await add_ticket(db_session, "T-8", "登录异常")
+    target = await add_ticket(db_session, "T-9", "登录失败")
+    relation_result = await TicketRelationService.create_relation(
         db_session,
         TicketRelationCreateModel(sourceTicketId=source.ticket_id, targetTicketId=target.ticket_id),
         current_user(),
     )
 
-    TicketRelationService.confirm_relation(db_session, relation_result.result["relationId"], current_user())
-    TicketRelationService.delete_relation(db_session, relation_result.result["relationId"], current_user())
-    db_session.refresh(source)
-    db_session.refresh(target)
+    await TicketRelationService.confirm_relation(db_session, relation_result.result["relationId"], current_user())
+    await TicketRelationService.delete_relation(db_session, relation_result.result["relationId"], current_user())
+    await db_session.refresh(source)
+    await db_session.refresh(target)
 
     assert source.issue_id is None
     assert target.issue_id is None
@@ -198,11 +212,11 @@ def test_relation_does_not_change_primary_issue(db_session):
 
 
 
-def test_search_and_bind_ticket_by_no_returns_business_numbers(db_session):
+async def test_search_and_bind_ticket_by_no_returns_business_numbers(db_session):
     """问题详情应支持按工单号搜索并绑定，首张工单返回业务工单号。"""
-    first = add_ticket(db_session, "T-12", "支付失败")
-    second = add_ticket(db_session, "T-13", "支付超时")
-    create_result = TicketIssueService.create_issue_and_bind(
+    first = await add_ticket(db_session, "T-12", "支付失败")
+    second = await add_ticket(db_session, "T-13", "支付超时")
+    create_result = await TicketIssueService.create_issue_and_bind(
         db_session,
         first.ticket_id,
         TicketIssueCreateAndBindModel(title="支付链路问题"),
@@ -210,33 +224,33 @@ def test_search_and_bind_ticket_by_no_returns_business_numbers(db_session):
     )
     issue_id = create_result.result["issue"]["issueId"]
 
-    options = TicketIssueService.search_tickets_for_issue(
+    options = await TicketIssueService.search_tickets_for_issue(
         db_session,
         TicketIssueTicketOptionQueryModel(keyword="T-13"),
     )
     assert [row["ticketNo"] for row in options] == ["T-13"]
 
-    bind_result = TicketIssueService.bind_ticket_by_no(
+    bind_result = await TicketIssueService.bind_ticket_by_no(
         db_session,
         issue_id,
         TicketIssueBindByTicketNoModel(ticketNo="T-13"),
         current_user(),
     )
-    detail = TicketIssueService.get_issue_detail_services(db_session, issue_id)
+    detail = await TicketIssueService.get_issue_detail_services(db_session, issue_id)
 
     assert bind_result.is_success is True
     assert detail["firstTicketNo"] == "T-12"
     assert {row["ticketNo"] for row in detail["tickets"]} == {"T-12", "T-13"}
-    db_session.refresh(second)
+    await db_session.refresh(second)
     assert second.issue_id == issue_id
 
 
-def test_batch_bind_tickets_to_existing_issue(db_session):
+async def test_batch_bind_tickets_to_existing_issue(db_session):
     """批量关联多个未归因工单应一次成功并刷新影响工单数。"""
-    target = add_ticket(db_session, "T-14", "目标问题")
-    ticket_a = add_ticket(db_session, "T-15", "同类问题A")
-    ticket_b = add_ticket(db_session, "T-16", "同类问题B")
-    create_result = TicketIssueService.create_issue_and_bind(
+    target = await add_ticket(db_session, "T-14", "目标问题")
+    ticket_a = await add_ticket(db_session, "T-15", "同类问题A")
+    ticket_b = await add_ticket(db_session, "T-16", "同类问题B")
+    create_result = await TicketIssueService.create_issue_and_bind(
         db_session,
         target.ticket_id,
         TicketIssueCreateAndBindModel(title="目标 Issue"),
@@ -244,7 +258,7 @@ def test_batch_bind_tickets_to_existing_issue(db_session):
     )
     issue_id = create_result.result["issue"]["issueId"]
 
-    result = TicketIssueService.batch_bind_tickets_to_issue(
+    result = await TicketIssueService.batch_bind_tickets_to_issue(
         db_session,
         TicketIssueBatchBindModel(ticketNos=[ticket_a.ticket_no, ticket_b.ticket_no], issueId=issue_id),
         current_user(),
@@ -253,24 +267,24 @@ def test_batch_bind_tickets_to_existing_issue(db_session):
     assert result.is_success is True
     assert result.result["successCount"] == 2
     assert result.result["issue"]["affectedTicketCount"] == 3
-    db_session.refresh(ticket_a)
-    db_session.refresh(ticket_b)
+    await db_session.refresh(ticket_a)
+    await db_session.refresh(ticket_b)
     assert ticket_a.issue_id == issue_id
     assert ticket_b.issue_id == issue_id
 
 
-def test_batch_bind_rejects_existing_issue_conflict_without_partial_update(db_session):
+async def test_batch_bind_rejects_existing_issue_conflict_without_partial_update(db_session):
     """批量关联遇到其他 Issue 时默认整体拒绝，不得留下部分绑定。"""
-    source = add_ticket(db_session, "T-17", "已有问题")
-    pending = add_ticket(db_session, "T-18", "待关联问题")
-    target = add_ticket(db_session, "T-19", "目标问题")
-    source_result = TicketIssueService.create_issue_and_bind(
+    source = await add_ticket(db_session, "T-17", "已有问题")
+    pending = await add_ticket(db_session, "T-18", "待关联问题")
+    target = await add_ticket(db_session, "T-19", "目标问题")
+    source_result = await TicketIssueService.create_issue_and_bind(
         db_session,
         source.ticket_id,
         TicketIssueCreateAndBindModel(title="旧 Issue"),
         current_user(),
     )
-    target_result = TicketIssueService.create_issue_and_bind(
+    target_result = await TicketIssueService.create_issue_and_bind(
         db_session,
         target.ticket_id,
         TicketIssueCreateAndBindModel(title="新 Issue"),
@@ -279,7 +293,7 @@ def test_batch_bind_rejects_existing_issue_conflict_without_partial_update(db_se
     old_issue_id = source_result.result["issue"]["issueId"]
     target_issue_id = target_result.result["issue"]["issueId"]
 
-    result = TicketIssueService.batch_bind_tickets_to_issue(
+    result = await TicketIssueService.batch_bind_tickets_to_issue(
         db_session,
         TicketIssueBatchBindModel(ticketNos=[source.ticket_no, pending.ticket_no], issueId=target_issue_id),
         current_user(),
@@ -288,23 +302,23 @@ def test_batch_bind_rejects_existing_issue_conflict_without_partial_update(db_se
     assert result.is_success is False
     assert result.result["successCount"] == 0
     assert source.ticket_no in {row["ticketNo"] for row in result.result["conflicts"]}
-    db_session.refresh(source)
-    db_session.refresh(pending)
+    await db_session.refresh(source)
+    await db_session.refresh(pending)
     assert source.issue_id == old_issue_id
     assert pending.issue_id is None
 
 
-def test_batch_bind_allow_reassign_refreshes_old_issue(db_session):
+async def test_batch_bind_allow_reassign_refreshes_old_issue(db_session):
     """显式允许重新归因时应转移工单并刷新旧、新 Issue 数量。"""
-    source = add_ticket(db_session, "T-20", "待转移问题")
-    target = add_ticket(db_session, "T-21", "目标问题")
-    old_result = TicketIssueService.create_issue_and_bind(
+    source = await add_ticket(db_session, "T-20", "待转移问题")
+    target = await add_ticket(db_session, "T-21", "目标问题")
+    old_result = await TicketIssueService.create_issue_and_bind(
         db_session,
         source.ticket_id,
         TicketIssueCreateAndBindModel(title="旧问题"),
         current_user(),
     )
-    target_result = TicketIssueService.create_issue_and_bind(
+    target_result = await TicketIssueService.create_issue_and_bind(
         db_session,
         target.ticket_id,
         TicketIssueCreateAndBindModel(title="目标问题"),
@@ -313,7 +327,7 @@ def test_batch_bind_allow_reassign_refreshes_old_issue(db_session):
     old_issue_id = old_result.result["issue"]["issueId"]
     target_issue_id = target_result.result["issue"]["issueId"]
 
-    result = TicketIssueService.batch_bind_tickets_to_issue(
+    result = await TicketIssueService.batch_bind_tickets_to_issue(
         db_session,
         TicketIssueBatchBindModel(
             ticketNos=[source.ticket_no],
@@ -324,19 +338,19 @@ def test_batch_bind_allow_reassign_refreshes_old_issue(db_session):
     )
 
     assert result.is_success is True
-    db_session.refresh(source)
+    await db_session.refresh(source)
     assert source.issue_id == target_issue_id
-    old_detail = TicketIssueService.get_issue_detail_services(db_session, old_issue_id)
-    new_detail = TicketIssueService.get_issue_detail_services(db_session, target_issue_id)
+    old_detail = await TicketIssueService.get_issue_detail_services(db_session, old_issue_id)
+    new_detail = await TicketIssueService.get_issue_detail_services(db_session, target_issue_id)
     assert old_detail["affectedTicketCount"] == 0
     assert new_detail["affectedTicketCount"] == 2
 
 
-def test_batch_bind_rejects_cross_project_ticket(db_session):
+async def test_batch_bind_rejects_cross_project_ticket(db_session):
     """批量关联默认拒绝工单和 Issue 项目不一致。"""
-    ticket = add_ticket(db_session, "T-22", "跨项目问题")
-    target = add_ticket(db_session, "T-23", "目标问题")
-    target_result = TicketIssueService.create_issue_and_bind(
+    ticket = await add_ticket(db_session, "T-22", "跨项目问题")
+    target = await add_ticket(db_session, "T-23", "目标问题")
+    target_result = await TicketIssueService.create_issue_and_bind(
         db_session,
         target.ticket_id,
         TicketIssueCreateAndBindModel(title="项目A问题"),
@@ -344,9 +358,9 @@ def test_batch_bind_rejects_cross_project_ticket(db_session):
     )
     issue_id = target_result.result["issue"]["issueId"]
     ticket.project_id = 2
-    db_session.commit()
+    await db_session.commit()
 
-    result = TicketIssueService.batch_bind_tickets_to_issue(
+    result = await TicketIssueService.batch_bind_tickets_to_issue(
         db_session,
         TicketIssueBatchBindModel(ticketNos=[ticket.ticket_no], issueId=issue_id),
         current_user(),
@@ -354,30 +368,30 @@ def test_batch_bind_rejects_cross_project_ticket(db_session):
 
     assert result.is_success is False
     assert result.result["projectConflicts"][0]["ticketNo"] == "T-22"
-    db_session.refresh(ticket)
+    await db_session.refresh(ticket)
     assert ticket.issue_id is None
 
 
-def test_soft_deleted_ticket_not_counted(db_session):
+async def test_soft_deleted_ticket_not_counted(db_session):
     """软删除工单不计入 Issue 影响数量。"""
-    active = add_ticket(db_session, "T-10", "活动工单")
-    deleted = add_ticket(db_session, "T-11", "删除工单")
-    bind_result = TicketIssueService.create_issue_and_bind(
+    active = await add_ticket(db_session, "T-10", "活动工单")
+    deleted = await add_ticket(db_session, "T-11", "删除工单")
+    bind_result = await TicketIssueService.create_issue_and_bind(
         db_session,
         active.ticket_id,
         TicketIssueCreateAndBindModel(title="计数问题"),
         current_user(),
     )
     issue_id = bind_result.result["issue"]["issueId"]
-    TicketIssueService.bind_ticket_to_issue(
+    await TicketIssueService.bind_ticket_to_issue(
         db_session,
         deleted.ticket_id,
         TicketIssueBindModel(issueId=issue_id),
         current_user(),
     )
     deleted.del_flag = "2"
-    db_session.commit()
+    await db_session.commit()
 
-    count = TicketIssueService.refresh_affected_ticket_count(db_session, issue_id, current_user())
+    count = await TicketIssueService.refresh_affected_ticket_count(db_session, issue_id, current_user())
 
     assert count == 1

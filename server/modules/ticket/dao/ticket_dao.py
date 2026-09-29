@@ -2,6 +2,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_admin.entity.do.user_do import SysUser
@@ -598,13 +599,19 @@ class TicketDao:
         return db.query(Ticket).filter(Ticket.ticket_id == ticket_id, Ticket.del_flag == "0").first()
 
     @classmethod
-    def get_ticket_by_no(cls, db: Session, ticket_no: str) -> Ticket | None:
+    async def get_ticket_by_no(cls, db: AsyncSession, ticket_no: str) -> Ticket | None:
         """
         根据工单编号获取未删除工单。
         :param db: 数据库会话
         :param ticket_no: 工单编号
         :return: 工单对象
         """
+        stmt = select(Ticket).where(Ticket.ticket_no == ticket_no, Ticket.del_flag == "0")
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    def get_ticket_by_no_sync(cls, db: Session, ticket_no: str) -> Ticket | None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         return db.query(Ticket).filter(Ticket.ticket_no == ticket_no, Ticket.del_flag == "0").first()
 
     @classmethod
@@ -621,13 +628,21 @@ class TicketDao:
         return {row[0] for row in rows}
 
     @classmethod
-    def list_tickets_by_nos(cls, db: Session, ticket_nos: list[str]) -> list[Ticket]:
+    async def list_tickets_by_nos(cls, db: AsyncSession, ticket_nos: list[str]) -> list[Ticket]:
         """
         按工单编号批量查询未删除工单，用于手工重建等面向业务编号的入口。
         :param db: 数据库会话
         :param ticket_nos: 工单编号列表
         :return: 未删除工单列表
         """
+        if not ticket_nos:
+            return []
+        stmt = select(Ticket).where(Ticket.del_flag == "0", Ticket.ticket_no.in_(ticket_nos))
+        return list((await db.execute(stmt)).scalars().all())
+
+    @classmethod
+    def list_tickets_by_nos_sync(cls, db: Session, ticket_nos: list[str]) -> list[Ticket]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         if not ticket_nos:
             return []
         return db.query(Ticket).filter(Ticket.del_flag == "0", Ticket.ticket_no.in_(ticket_nos)).all()
@@ -1132,13 +1147,22 @@ class TicketDao:
         )
 
     @classmethod
-    def add_event(cls, db: Session, event: TicketEvent) -> TicketEvent:
+    async def add_event(cls, db: AsyncSession, event: TicketEvent) -> TicketEvent:
         """
         新增工单事件。
         :param db: 数据库会话
         :param event: 事件对象
         :return: 事件对象
         """
+        if event.event_data is not None:
+            event.event_data = _json_safe_value(event.event_data)
+        db.add(event)
+        await db.flush()
+        return event
+
+    @classmethod
+    def add_event_sync(cls, db: Session, event: TicketEvent) -> TicketEvent:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         if event.event_data is not None:
             event.event_data = _json_safe_value(event.event_data)
         db.add(event)

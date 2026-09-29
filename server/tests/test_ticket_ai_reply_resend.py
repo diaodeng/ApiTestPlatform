@@ -44,7 +44,7 @@ class TestResendResultReplyServices(unittest.TestCase):
             patch(f"{AI_SERVICE_MODULE}.TicketAiDao.get_task_by_id", return_value=task),
             patch(f"{AI_SERVICE_MODULE}.TicketDao.get_ticket_by_id", return_value=ticket),
             patch(f"{AI_SERVICE_MODULE}.TicketAiDao.is_result_replied", return_value=is_replied),
-            patch(f"{AI_SERVICE_MODULE}.TicketDao.add_event"),
+            patch(f"{AI_SERVICE_MODULE}.TicketDao.add_event_sync"),
             patch(f"{SYNC_CONFIG_SERVICE_MODULE}.TicketSyncConfigService.load_sync_config", return_value={}),
             patch(
                 f"{GROUP_PUSH_SERVICE_MODULE}.TicketSyncGroupPushService.build_meta",

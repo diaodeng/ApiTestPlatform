@@ -703,7 +703,7 @@ class TicketEmbeddingService:
             if normalized_no and normalized_no not in normalized_nos:
                 normalized_nos.append(normalized_no)
         if normalized_nos:
-            tickets = TicketDao.list_tickets_by_nos(query_db, normalized_nos)
+            tickets = TicketDao.list_tickets_by_nos_sync(query_db, normalized_nos)
             ticket_id_list = [int(ticket.ticket_id) for ticket in tickets if ticket.ticket_id]
             found_nos = {str(ticket.ticket_no or "").strip() for ticket in tickets}
             missing_nos = [ticket_no for ticket_no in normalized_nos if ticket_no not in found_nos]

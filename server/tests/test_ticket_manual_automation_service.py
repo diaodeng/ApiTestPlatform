@@ -117,7 +117,7 @@ class TicketManualAutomationServiceTests(unittest.TestCase):
 
         with (
             patch(
-                "modules.ticket.service.sync.ticket_manual_automation_service.TicketDao.get_ticket_by_no",
+                "modules.ticket.service.sync.ticket_manual_automation_service.TicketDao.get_ticket_by_no_sync",
                 return_value=ticket,
             ),
             patch(

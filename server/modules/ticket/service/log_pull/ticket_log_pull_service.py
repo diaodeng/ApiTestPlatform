@@ -5274,7 +5274,7 @@ class TicketLogPullService:
         """
         if not ticket_id:
             return
-        TicketDao.add_event(
+        TicketDao.add_event_sync(
             db,
             TicketEvent(
                 ticket_id=ticket_id,

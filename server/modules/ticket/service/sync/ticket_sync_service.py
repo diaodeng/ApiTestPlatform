@@ -74,7 +74,7 @@ class TicketSyncService:
         :param defer_post_process: 是否延后执行AI、自动化和群推送，开启后先快速入库返回。
         :return: 同步结果。
         """
-        ticket = TicketDao.get_ticket_by_no(db, sync_object.ticket_no)
+        ticket = TicketDao.get_ticket_by_no_sync(db, sync_object.ticket_no)
         config = TicketSyncConfigService.load_sync_config(db)
         automation = sync_object.automation
         if sync_scene in ("external_sync", "bitable_pull"):
@@ -393,7 +393,7 @@ class TicketSyncService:
                     version_key=detected_version_key,
                     source=sync_scene,
                 )
-            TicketDao.add_event(
+            TicketDao.add_event_sync(
                 db,
                 TicketEvent(
                     ticket_id=ticket.ticket_id,

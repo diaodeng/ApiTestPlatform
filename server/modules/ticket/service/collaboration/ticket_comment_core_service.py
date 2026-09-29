@@ -208,7 +208,7 @@ class TicketCommentCoreService:
             reference_id=comment.id,
             create_time=comment.create_time,
         )
-        TicketDao.add_event(
+        TicketDao.add_event_sync(
             query_db,
             TicketEvent(
                 ticket_id=ticket_id,
