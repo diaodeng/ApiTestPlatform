@@ -425,15 +425,15 @@ def ticket_summary_report(
 
 
 @register_job("module_task.scheduler_maintenance.refresh_credentials")
-def refresh_credentials(*args, **kwargs):
+async def refresh_credentials(*args, **kwargs):
     """统一凭证定时刷新任务，仅刷新已开启自动刷新的 HTTP 凭证。"""
     task_id = int(kwargs.pop("_task_id", 0) or 0)
     if task_id and is_task_stop_requested(task_id):
         raise TaskStopRequestedError("任务已手动终止")
-    # 凭证刷新链路已异步化：使用异步会话工厂，在独立事件循环中整段执行
-    # （含 HTTP 登录/刷新与租约互斥），与定时任务线程模型保持一致。
-    with AsyncSessionLocal() as db:
-        result = asyncio.run(CredentialRefreshService.refresh_due_credentials(db))
+    # 凭证刷新链路已异步化：任务注册为协程，由 _execute_job_function 统一 asyncio.run 驱动；
+    # 异步会话必须在同一事件循环内创建和使用，不允许同步 with 持有 AsyncSession。
+    async with AsyncSessionLocal() as db:
+        result = await CredentialRefreshService.refresh_due_credentials(db)
     logger.info(
         f"统一凭证刷新任务执行完成 | checked={result['checked']} refreshed={result['refreshed']} "
         f"skipped={result['skipped']} failed={result['failed']}"
@@ -926,7 +926,7 @@ def scan_pending_recovery_ai_tasks(*args, **kwargs):
 
 
 @register_job("module_task.scheduler_maintenance.cleanup_configuration_task_resources")
-def cleanup_configuration_task_resources(*args, **kwargs):
+async def cleanup_configuration_task_resources(*args, **kwargs):
     """配置任务资源与传输过期清理任务。
 
     周期执行：把超过保留期的资源收敛为 EXPIRED、超过 TTL 的活动传输收敛为
@@ -942,14 +942,10 @@ def cleanup_configuration_task_resources(*args, **kwargs):
         raise TaskStopRequestedError("任务已手动终止")
     limit = int(kwargs.get("limit") or 200)
     try:
-        # 维护服务已异步化：独立异步会话 + asyncio.run 整段驱动。
-        with AsyncSessionLocal() as db:
-            resource_result = asyncio.run(
-                ConfigurationTaskMaintenanceService.cleanup_expired_resources(db, limit=limit)
-            )
-            transfer_result = asyncio.run(
-                ConfigurationTaskMaintenanceService.cleanup_expired_transfers(db, limit=limit)
-            )
+        # 维护服务已异步化：任务注册为协程，由 _execute_job_function 统一 asyncio.run 驱动。
+        async with AsyncSessionLocal() as db:
+            resource_result = await ConfigurationTaskMaintenanceService.cleanup_expired_resources(db, limit=limit)
+            transfer_result = await ConfigurationTaskMaintenanceService.cleanup_expired_transfers(db, limit=limit)
     except Exception as exc:
         logger.exception(f"配置任务资源过期清理任务执行失败: error={exc}")
         raise
@@ -962,7 +958,7 @@ def cleanup_configuration_task_resources(*args, **kwargs):
 
 
 @register_job("module_task.scheduler_maintenance.recover_configuration_task_runs")
-def recover_configuration_task_runs(*args, **kwargs):
+async def recover_configuration_task_runs(*args, **kwargs):
     """配置任务运行孤儿恢复任务。
 
     周期执行：把超过阈值仍无进展的 RUNNING 运行收敛为 FAILED（服务重启或
@@ -978,11 +974,9 @@ def recover_configuration_task_runs(*args, **kwargs):
         raise TaskStopRequestedError("任务已手动终止")
     timeout_minutes = int(kwargs.get("timeout_minutes") or 60)
     try:
-        # 运行恢复已异步化：独立异步会话 + asyncio.run 整段驱动。
-        with AsyncSessionLocal() as db:
-            result = asyncio.run(
-                ConfigurationTaskRunService.recover_orphan_running(db, timeout_minutes=timeout_minutes)
-            )
+        # 运行恢复已异步化：任务注册为协程，由 _execute_job_function 统一 asyncio.run 驱动。
+        async with AsyncSessionLocal() as db:
+            result = await ConfigurationTaskRunService.recover_orphan_running(db, timeout_minutes=timeout_minutes)
     except Exception as exc:
         logger.exception(f"配置任务运行恢复任务执行失败: error={exc}")
         raise

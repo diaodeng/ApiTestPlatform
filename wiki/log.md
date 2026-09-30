@@ -1,3 +1,12 @@
+## [2026-09-30] FIX | prod 两处异步化遗留异常：定时任务会话误用与手动翻译会话穿透
+
+- 背景：.env.prod 暴露两个异步化改造遗留问题。①凭证刷新定时任务 `with AsyncSessionLocal()` 同步持有异步会话，`AsyncSession` 无同步 `__enter__`，任务一触发即 AttributeError；排查确认同款破损写法共 4 处（refresh_credentials、cleanup_configuration_task_resources、recover_configuration_task_runs、trigger_configuration_task_run），其余 3 处属未到期潜伏故障。②手动翻译接口 async 服务把 AsyncSession 传入同步轻量 AI 翻译链路，`load_section` 内 `db.query(SysConfig)` 崩溃；且同步 commit/rollback 在 AsyncSession 上返回未 await 的 coroutine（静默无效）。影响面确认：轻量 AI 其余调用方全部在同步域传同步会话，仅手动翻译一个入口破损。
+- 实现：①4 个任务函数改 `async def` 协程注册——执行器 `_execute_job_function` 本就兼容 awaitable（自动 asyncio.run），`async with AsyncSessionLocal()` + await 使异步会话生命周期落在同一事件循环；顺带清理不再使用的 asyncio 导入。②手动翻译对齐 `create/update_ticket_with_independent_session` 既有惯例：对外 async 签名不变，内部 `run_in_threadpool` + 独立同步会话走 `get_ticket_by_id_sync`/同步翻译/`update_ticket_sync`/add_event_sync/commit/`get_ticket_detail_services_sync` 完整事务；副作用收益是同步模型 HTTP 调用移出事件循环不再阻塞其他请求。
+- 踩坑：AsyncSession 同步调 commit/rollback/flush 返回 coroutine 不报错但静默不生效（实测确认），比 `with __enter__` 直接崩溃更隐蔽；排查此类问题不能只看异常点，要按"异步会话被同步 API 触碰"全链路扫。
+- 验证：4 任务键注册且 iscoroutinefunction=True；stub 服务经真实 `_execute_job_function` 驱动跑通（异步会话 SELECT 1 成功）；手动翻译真实工单端到端成功（AI 调用、描述替换含【AI翻译】标记、原文保留、extra_data 落库确认）；ruff 通过（仅剩 1 个既有 E501，stash 验证无关）；test_configuration_task_schedule 6 passed、mapping_boundary -k config 5 passed、1 个既有失败 stash 复跑确认与本次无关。
+- 风险：4 个定时任务待下次真实调度周期完整确认；async 方法内裸 commit（工单服务约 20 处）依赖 async_get_db 兜底 commit 才未暴露，属阶段6清理范围建议后续统一排查。
+- 文档：changelog/2026-09-30-prod-async-session-misuse-fixes.md。
+
 ## [2026-09-30] FIX | 登录密码校验告警修复：移除 passlib 改用 bcrypt 直连
 
 - 背景：登录/改密等首次触发密码校验时持续打印 passlib "(trapped) error reading bcrypt version" 告警堆栈（登录功能正常，属噪音日志）。根因：passlib 1.7.4（2020 年后停更）读取 `bcrypt.__about__.__version__`，该属性在 bcrypt 4.1+ 已移除，项目固定 bcrypt==4.1.2 必然触发；passlib 捕获后按回退逻辑继续工作，故结果正确。

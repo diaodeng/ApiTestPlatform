@@ -235,6 +235,37 @@ class AgentApi:
             logger.exception(f"关闭 Agent 服务失败: {e}")
         self._unregister_install_listener()
 
+    def try_auto_connect_on_startup(self) -> None:
+        """
+        应用启动时的自动连接入口（auto_connect 配置开启时生效）。
+
+        实现过程：读取本地 Agent 配置，逐项校验自动连接的前置条件
+        （配置读取成功、开关开启、已选择服务器），任一不满足只记录日志并跳过，
+        绝不抛异常阻断窗口启动；条件满足时复用 start() 的完整连接链路
+        （MAC 解析 + 配置读取在后台线程执行，不阻塞 UI 线程）。
+        由 run_app 在 Bridge 装配完成后、webview.start 之前调用；
+        此阶段 event_bus 尚未绑定窗口，状态推送会被静默丢弃，属预期行为，
+        前端打开 Agent 页时会通过 get_state 拉到实时状态。
+        """
+        try:
+            config = AgentConfig.read_config()
+        except Exception as e:
+            logger.error(f"自动连接跳过：读取 Agent 配置失败: {e}")
+            return
+
+        self.config = config
+        if not config.auto_connect:
+            logger.info("自动连接未开启（agent_config.json: auto_connect=false），跳过自动连接")
+            return
+        if not (config.current_server or "").strip():
+            logger.warning("自动连接跳过：auto_connect 已开启但未选择服务器（current_server 为空）")
+            return
+
+        logger.info(f"自动连接已开启，启动时自动连接服务器: {config.current_server}")
+        result = self.start()
+        if not result.get("ok"):
+            logger.warning(f"自动连接发起失败: {result.get('message')}")
+
     # ===== 后台任务 =====
 
     def _connect_prepare_worker(self):

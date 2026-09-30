@@ -5,6 +5,7 @@ title: 更新历史
 > 本文档为历史变更记录月度总结，按时间倒序排列。
 
 ## 2026-09-30
+- 客户端 Agent 启动自动连接：client_new 新增 `auto_connect` 配置（默认关闭）与「连接设置」弹窗开关，开启后客户端启动即自动连接所选服务器，无人值守远程机覆盖更新重启后无需有人点页面；新增 `--agent-auto-connect on|off` 命令行参数（不打开界面直接改写开关后退出，结果落日志），支持远程终端运维链路：杀旧进程 → 覆盖文件（保留 storage/）→ 计划任务启动 → 日志确认自动连接。详见：[客户端Agent启动自动连接与命令行开关](2026-09-30-client-agent-auto-connect.md)，用户说明：[Agent连接使用说明](../client/agent.md)。
 - 下线 AI Provider 本机 CLI 原生遥测：CLI 自身 OTEL SDK 的批量导出会在可观测平台按 POST 拆成多行 trace 并重复计数 Token（任务粒度上报已由 Agent 侧任务级 span 承担）；删除 Provider 的"CLI原生遥测"开关（前端表单项、后端 VO/实体/服务、数据库列清理脚本 `server/sql/20260922_ai_provider_drop_observability_cli.sql`），client_new 移除 Codex `[otel]` 托管段写入与 Claude Code OTEL 环境注入，改为重试旧工作区时自动清除残留遥测配置；任务级上报超时 5s 放宽到 15s。详见：[CLI原生遥测下线](2026-09-30-cli-native-telemetry-offline.md)，用户说明：[AI Provider 管理说明](../ai_provider_management.md)。
 
 ## 2026-09-23

@@ -68,6 +68,56 @@ def _install_global_exception_handlers():
         logger.warning(f"启用 faulthandler 失败: {e}")
 
 
+def _handle_agent_auto_connect_arg(argv: list[str]) -> bool:
+    """
+    处理 --agent-auto-connect 命令行参数（终端远程运维入口）。
+
+    使用场景：无人值守远程机只能通过远程终端执行命令，无法操作图形界面，
+    用本参数直接改写 agent_config.json 的 auto_connect 开关后退出，
+    下次应用启动时即按开关决定是否自动连接服务器。示例：
+
+        QTRClientNew.exe --agent-auto-connect on    # 开启启动自动连接
+        QTRClientNew.exe --agent-auto-connect off   # 关闭启动自动连接
+        QTRClientNew.exe --agent-auto-connect       # 查看当前开关状态
+
+    实现过程：只读写配置文件、不加载 UI 与业务模块，执行完立即退出；
+    其余命令行参数（--mitm-helper 等）不受影响。
+
+    :param argv: 命令行参数列表
+    :return: True 表示参数已被消费（调用方应直接退出进程），False 继续正常启动
+    """
+    if "--agent-auto-connect" not in argv:
+        return False
+
+    # 日志先于业务模块启用：开关写入结果要落到 logs/ 供远程终端回查
+    from utils.logger import logger
+
+    index = argv.index("--agent-auto-connect")
+    value = argv[index + 1].strip().lower() if index + 1 < len(argv) else ""
+
+    try:
+        from server.config import AgentConfig
+
+        config = AgentConfig.read_config()
+        if value in {"on", "1", "true"}:
+            config.auto_connect = True
+            AgentConfig.save_config(config)
+            logger.info(f"--agent-auto-connect on：启动自动连接已开启，服务器: {config.current_server or '(未选择)'}")
+        elif value in {"off", "0", "false"}:
+            config.auto_connect = False
+            AgentConfig.save_config(config)
+            logger.info("--agent-auto-connect off：启动自动连接已关闭")
+        else:
+            logger.info(
+                f"当前启动自动连接状态: {'on' if config.auto_connect else 'off'}"
+                f"（用法: --agent-auto-connect on|off，不带参数为查看）"
+            )
+    except Exception as e:
+        logger.error(f"处理 --agent-auto-connect 失败: {e}")
+        print(f"处理 --agent-auto-connect 失败: {e}", file=sys.stderr)
+    return True
+
+
 if __name__ == "__main__":
     if "--mitm-helper" in sys.argv:
         # helper 子进程同样需要先激活插件目录（mitmproxy 已拆为 proxy 插件）；
@@ -81,6 +131,10 @@ if __name__ == "__main__":
         from services.mitmproxy_service.helper_process import main as mitm_helper_main
 
         mitm_helper_main()
+        sys.exit(0)
+
+    # --agent-auto-connect 仅改写配置后退出，不进入 UI 启动流程
+    if _handle_agent_auto_connect_arg(sys.argv):
         sys.exit(0)
 
     from utils.logger import logger

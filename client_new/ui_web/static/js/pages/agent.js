@@ -207,6 +207,7 @@ export function agentPage(mount) {
     };
     const body = el(
       "div", { class: "form-grid" },
+      el("label", { class: "sub", text: "启动时自动连接服务器" }), checkbox("", !!config.auto_connect, (e) => (config.auto_connect = e.target.checked)),
       el("label", { class: "sub", text: "连接失败后自动重试" }), checkbox("", config.retry, (e) => (config.retry = e.target.checked)),
       el("label", { class: "sub", text: "重试次数" }), inputs.retry_times,
       el("label", { class: "sub", text: "重试间隔(秒)" }), inputs.retry_interval,
