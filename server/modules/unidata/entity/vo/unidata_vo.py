@@ -61,7 +61,10 @@ class UnidataTableQueryModel(UnidataBaseModel):
     db_name: str = Field(min_length=1, max_length=128, description="精确库名")
     keyword: str = Field(default="", max_length=128, description="表名/中文名过滤关键字（可选）")
     page_no: int = Field(default=1, ge=1)
-    page_size: int = Field(default=20, ge=1, le=100)
+    # 注意：此分页是对网关内存收集结果的本地分页（网关内部固定按 100/页调用 Unidata 并最多收集
+    # 1000 行），并非把 pageSize 透传给 Unidata，因此上限对齐网关收集上限 1000，
+    # 以支持前端一次加载 200 条的分块展示；收紧到 100 会导致前端展开库节点时校验 500。
+    page_size: int = Field(default=20, ge=1, le=1000)
 
 
 class UnidataTableModel(UnidataBaseModel):
