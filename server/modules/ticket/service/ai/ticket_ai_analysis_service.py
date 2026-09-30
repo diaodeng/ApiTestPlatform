@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 from dotenv import dotenv_values
 from sqlalchemy import func, select, update
+from sqlalchemy import inspect as sqlalchemy_inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -3835,16 +3836,18 @@ class TicketAiAnalysisService:
         将分析任务转换为摘要字典。
 
         大字段（promptText/rawOutput/analysisContext）由 DAO 层 defer 延迟加载，
-        摘要场景不需要这些内容，这里显式置空，避免 transform_result 逐行访问
-        属性时触发 SQLAlchemy 按需回表，把大文本重新拉进内存。
+        这里只序列化已加载的列，未加载的列显式置 None。既避免摘要场景把大文本
+        拉进内存，也避免在异步链路（AsyncSession/aiomysql）下访问延迟列触发
+        同步懒加载抛 MissingGreenlet（批9 结论）。
 
         :param task: 任务对象（大列为延迟加载）
-        :return: 不包含大字段的摘要字典
+        :return: 不包含大字段内容的摘要字典
         """
-        item = CamelCaseUtil.transform_result(task)
-        # 摘要只保留轻量元数据，防止访问延迟列触发回表加载。
-        for heavy_key in ("promptText", "rawOutput", "analysisContext"):
-            item.pop(heavy_key, None)
+        # 跳过未加载列：getattr 触发懒加载是同步 IO，异步会话中直接抛 MissingGreenlet。
+        unloaded = sqlalchemy_inspect(task).unloaded
+        item = CamelCaseUtil.transform_result(
+            {c.name: getattr(task, c.name) for c in task.__table__.columns if c.name not in unloaded}
+        )
         result_payload = item.get("analysisResult") if isinstance(item, dict) else None
         if not isinstance(result_payload, dict):
             result_payload = {}

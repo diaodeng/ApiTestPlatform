@@ -447,9 +447,9 @@ class TicketSyncService:
             )
 
         if defer_post_process:
-            result = TicketService.get_ticket_detail_services(db, ticket.ticket_id) or CamelCaseUtil.transform_result(
-                ticket
-            )
+            result = TicketService.get_ticket_detail_services_sync(
+                db, ticket.ticket_id
+            ) or CamelCaseUtil.transform_result(ticket)
             result["syncSummary"] = TicketSyncDeliveryService.extract_sync_summary(result.get("extraData"))
             result["syncDeferred"] = True
             if step_reason_summary:
@@ -553,7 +553,7 @@ class TicketSyncService:
                 f"工单同步发布状态收敛失败: ticket_no={sync_object.ticket_no}, scene={sync_scene}, error={exc}"
             )
 
-        result = TicketService.get_ticket_detail_services(db, ticket.ticket_id) or CamelCaseUtil.transform_result(
+        result = TicketService.get_ticket_detail_services_sync(db, ticket.ticket_id) or CamelCaseUtil.transform_result(
             ticket
         )
         result["syncSummary"] = TicketSyncDeliveryService.extract_sync_summary(result.get("extraData"))

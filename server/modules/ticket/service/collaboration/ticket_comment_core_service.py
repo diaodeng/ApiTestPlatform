@@ -233,7 +233,7 @@ class TicketCommentCoreService:
                 **source_payload,
             ),
         )
-        cls.add_message_sync(
+        cls.add_message(
             query_db,
             ticket_id=ticket_id,
             role="user",

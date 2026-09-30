@@ -591,6 +591,75 @@ class TicketService:
         return item
 
     @classmethod
+    def _attach_issue_summary_sync(cls, query_db: Session, items: list[dict[str, Any]]) -> None:
+        """
+        为工单列表或详情补充归属问题实例摘要字段（同步链路变体，流程与异步版逐行对齐）。
+        :param query_db: 数据库会话
+        :param items: 工单字典列表
+        :return: 无
+        """
+        issue_ids = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            issue_id = item.get("issueId") or item.get("issue_id")
+            if issue_id and issue_id not in issue_ids:
+                issue_ids.append(issue_id)
+        issue_map = TicketIssueDao.list_issue_summary_by_ids_sync(query_db, issue_ids)
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            issue = issue_map.get(item.get("issueId") or item.get("issue_id"))
+            if issue:
+                item["issueNo"] = issue.issue_no
+                item["issueTitle"] = issue.title
+                item["issueStatus"] = issue.status
+                item["issueAffectedTicketCount"] = issue.affected_ticket_count
+                item["issue"] = CamelCaseUtil.transform_result(issue)
+            else:
+                item["issueNo"] = item.get("issueNo") or ""
+                item["issueTitle"] = item.get("issueTitle") or ""
+
+    @classmethod
+    def _attach_relation_codes_sync(cls, query_db: Session, item: dict[str, Any]) -> dict[str, Any]:
+        """
+        根据项目/模块ID补充业务码，供外部同步链路传递（同步链路变体，流程与异步版逐行对齐）。
+        """
+        project_id = item.get("projectId") or item.get("project_id")
+        if project_id is not None:
+            try:
+                project = (
+                    query_db.query(HrmProject)
+                    .filter(
+                        HrmProject.project_id == int(project_id),
+                        HrmProject.status == QtrDataStatusEnum.normal.value,
+                        HrmProject.del_flag == "0",
+                    )
+                    .first()
+                )
+                if project:
+                    item["projectCode"] = str(getattr(project, "project_code", "") or "").strip()
+            except Exception:
+                pass
+
+        module_id = item.get("moduleId") or item.get("module_id")
+        if module_id is not None:
+            try:
+                module = (
+                    query_db.query(HrmModule)
+                    .filter(
+                        HrmModule.module_id == int(module_id),
+                        HrmModule.status == QtrDataStatusEnum.normal.value,
+                    )
+                    .first()
+                )
+                if module:
+                    item["moduleCode"] = str(getattr(module, "module_code", "") or "").strip()
+            except Exception:
+                pass
+        return item
+
+    @classmethod
     def _resolve_ticket_relation_fields(
         cls, query_db: Session, data: dict[str, Any]
     ) -> tuple[bool, str, dict[str, Any]]:
@@ -1256,6 +1325,30 @@ class TicketService:
         result["latestLogPull"] = await TicketLogPullService.get_latest_summary(query_db, ticket_id)
         result["latestAiAnalysis"] = await TicketAiAnalysisService.get_latest_summary(query_db, ticket_id)
         result["aiPromptLayers"] = await TicketPromptService.resolve_prompt_layers(query_db, ticket)
+        return result
+
+    @classmethod
+    def get_ticket_detail_services_sync(cls, query_db: Session, ticket_id: int) -> dict | None:
+        """
+        获取工单详情（同步链路变体，供未迁移的同步域如外部工单同步使用）。
+
+        流程与异步主方法逐行对齐；协同消息、快照和相似推荐 bundle 未包含，
+        与异步主方法保持一致（该部分由详情接口另行经线程池组装）。
+        :param query_db: 数据库会话
+        :param ticket_id: 工单ID
+        :return: 工单详情
+        """
+        ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
+        if not ticket:
+            return None
+        result = CamelCaseUtil.transform_result(ticket)
+        cls._decorate_ticket_item(result)
+        TicketVersionService.attach_ticket_version_labels_sync(query_db, [result])
+        cls._attach_issue_summary_sync(query_db, [result])
+        cls._attach_relation_codes_sync(query_db, result)
+        result["latestLogPull"] = TicketLogPullService.get_latest_summary_sync(query_db, ticket_id)
+        result["latestAiAnalysis"] = TicketAiAnalysisService.get_latest_summary_sync(query_db, ticket_id)
+        result["aiPromptLayers"] = TicketPromptService.resolve_prompt_layers_sync(query_db, ticket)
         return result
 
     @classmethod
