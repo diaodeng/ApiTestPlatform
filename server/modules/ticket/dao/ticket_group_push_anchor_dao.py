@@ -210,3 +210,38 @@ class TicketGroupPushAnchorDao:
             )
         )
         return int(result.rowcount or 0)
+
+    @classmethod
+    async def list_anchors_by_ticket_id_async(
+        cls, db: AsyncSession, ticket_id: int, limit: int = 20
+    ) -> list[TicketGroupPushAnchor]:
+        """查询工单的群消息锚点（异步主方法，排序与上限语义与同步版一致）。"""
+        if not ticket_id:
+            return []
+        rows = await db.execute(
+            select(TicketGroupPushAnchor)
+            .where(TicketGroupPushAnchor.ticket_id == ticket_id)
+            .order_by(TicketGroupPushAnchor.create_time.asc(), TicketGroupPushAnchor.id.asc())
+            .limit(limit)
+        )
+        return list(rows.scalars().all())
+
+    @classmethod
+    async def match_ticket_ids_by_message_values_async(cls, db: AsyncSession, values: list[str]) -> list[int]:
+        """按飞书消息上下文值匹配锚点所属工单（异步主方法，匹配与排序语义与同步版一致）。"""
+        normalized = [str(item or "").strip() for item in values if str(item or "").strip()]
+        if not normalized:
+            return []
+        rows = await db.execute(
+            select(TicketGroupPushAnchor.ticket_id)
+            .where(
+                or_(
+                    TicketGroupPushAnchor.message_id.in_(normalized),
+                    TicketGroupPushAnchor.root_id.in_(normalized),
+                    TicketGroupPushAnchor.thread_id.in_(normalized),
+                )
+            )
+            .order_by(TicketGroupPushAnchor.create_time.desc())
+            .distinct()
+        )
+        return [int(row[0]) for row in rows.all()]

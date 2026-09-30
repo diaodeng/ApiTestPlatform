@@ -3572,6 +3572,78 @@ class TicketSyncNotifyService:
         return token
 
     @classmethod
+    async def resolve_feishu_auth_async(cls, config: dict[str, Any]) -> tuple[str, str]:
+        """公开解析飞书应用凭证（异步命名对齐版；解析为纯函数，内部复用同步实现）。"""
+        return cls._resolve_feishu_auth(config)
+
+    @classmethod
+    async def update_bitable_record_fields_async(
+        cls,
+        *,
+        config: dict[str, Any],
+        record_id: str,
+        fields: dict[str, Any],
+    ) -> dict[str, Any]:
+        """更新飞书多维表格指定记录字段（异步主方法，校验与 URL 语义与同步版一致）。"""
+        app_id, app_secret = cls._resolve_feishu_auth(config)
+        app_token = str(config.get("appToken") or "").strip()
+        table_id = str(config.get("tableId") or "").strip()
+        normalized_record_id = str(record_id or "").strip()
+        if not app_id or not app_secret:
+            raise ValueError("飞书应用 appId/appSecret 未配置")
+        if not app_token or not table_id:
+            raise ValueError("多维表格 appToken/tableId 未配置")
+        if not normalized_record_id:
+            raise ValueError("多维表格 record_id 不能为空")
+        if not isinstance(fields, dict) or not fields:
+            raise ValueError("多维表格更新字段不能为空")
+        token = await cls._get_tenant_access_token_async(app_id, app_secret)
+        url = (
+            f"{cls.FEISHU_BASE_URL}/bitable/v1/apps/{app_token}/tables/"
+            f"{table_id}/records/{normalized_record_id}"
+        )
+        return await cls._request_feishu_json_async(
+            method="PUT",
+            url=url,
+            tenant_access_token=token,
+            json_body={"fields": fields},
+        )
+
+    @classmethod
+    async def get_bitable_record_fields_async(
+        cls,
+        *,
+        config: dict[str, Any],
+        record_id: str,
+    ) -> dict[str, Any]:
+        """查询飞书多维表格指定记录字段（异步主方法，解析语义与同步版一致）。"""
+        app_id, app_secret = cls._resolve_feishu_auth(config)
+        app_token = str(config.get("appToken") or "").strip()
+        table_id = str(config.get("tableId") or "").strip()
+        normalized_record_id = str(record_id or "").strip()
+        if not app_id or not app_secret:
+            raise ValueError("飞书应用 appId/appSecret 未配置")
+        if not app_token or not table_id:
+            raise ValueError("多维表格 appToken/tableId 未配置")
+        if not normalized_record_id:
+            raise ValueError("多维表格 record_id 不能为空")
+        token = await cls._get_tenant_access_token_async(app_id, app_secret)
+        url = (
+            f"{cls.FEISHU_BASE_URL}/bitable/v1/apps/{app_token}/tables/"
+            f"{table_id}/records/{normalized_record_id}"
+        )
+        response_data = await cls._request_feishu_json_async(
+            method="GET",
+            url=url,
+            tenant_access_token=token,
+            params={"with_shared_url": "true"},
+        )
+        data = response_data.get("data") if isinstance(response_data.get("data"), dict) else {}
+        record = data.get("record") if isinstance(data.get("record"), dict) else data
+        fields = record.get("fields") if isinstance(record.get("fields"), dict) else {}
+        return fields
+
+    @classmethod
     async def query_bitable_records_async(cls, config: dict[str, Any]) -> list[dict[str, Any]]:
         """拉取飞书多维表格记录（异步主方法，语义与同步版一致）。"""
         return [record async for record in cls.iter_bitable_records_async(config)]

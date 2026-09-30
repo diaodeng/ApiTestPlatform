@@ -4,6 +4,8 @@ import re
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from modules.ticket.dao.ticket_dao import TicketDao
@@ -449,6 +451,42 @@ class TicketMessageSyncService:
         return event_name
 
     @classmethod
+    async def _resolve_sender_display_name_async(
+        cls,
+        *,
+        sync_config: dict[str, Any],
+        event: dict[str, Any],
+        sender_open_id: str,
+    ) -> str:
+        """将飞书消息发送人解析为可读用户名（异步主方法；配置解析纯函数直通，外发走 async 版）。"""
+        event_name = cls._extract_sender_name(event)
+        if not sender_open_id:
+            return event_name
+
+        feishu_auth = sync_config.get("feishuAuth") if isinstance(sync_config.get("feishuAuth"), dict) else {}
+        group_config = sync_config.get("groupPush") if isinstance(sync_config.get("groupPush"), dict) else {}
+        bitable_config = TicketSyncConfigService.resolve_bitable_runtime_config(
+            sync_config,
+            "bitablePull",
+            TicketSyncConfigService.default_bitable_pull_config(),
+        )
+        app_id, app_secret = TicketSyncNotifyService.resolve_feishu_auth(
+            {**bitable_config, **group_config, **feishu_auth}
+        )
+        if not app_id or not app_secret:
+            return event_name
+
+        feishu_user = await TicketSyncNotifyService.query_feishu_user_by_open_id_async(
+            app_id=app_id,
+            app_secret=app_secret,
+            open_id=sender_open_id,
+        )
+        resolved_name = str((feishu_user or {}).get("name") or "").strip()
+        if resolved_name:
+            return resolved_name
+        return event_name
+
+    @classmethod
     def _extract_message_text(cls, message: dict[str, Any]) -> str:
         """
         从飞书 text/post 消息中提取纯文本内容。
@@ -580,6 +618,54 @@ class TicketMessageSyncService:
         ticket_no = cls._extract_ticket_no_from_text(text)
         if ticket_no:
             return TicketDao.get_ticket_by_no_sync(db, ticket_no)
+        return None
+
+    @classmethod
+    async def _match_ticket_by_message_context_async(
+        cls,
+        db: AsyncSession,
+        *,
+        chat_id: str,
+        root_id: str,
+        thread_id: str,
+        text: str,
+    ) -> Ticket | None:
+        """根据飞书消息上下文匹配本地工单（异步主方法，锚点索引与防跨群误匹配语义与同步版一致）。"""
+        candidates = []
+        if root_id:
+            candidates.append(root_id)
+        if thread_id:
+            candidates.append(thread_id)
+        if candidates:
+            candidate_set = {str(item).strip() for item in candidates if item}
+            matched_ticket_ids = await TicketGroupPushAnchorDao.match_ticket_ids_by_message_values_async(
+                db, candidates
+            )
+            for matched_ticket_id in matched_ticket_ids:
+                ticket = (
+                    await db.execute(
+                        select(Ticket).where(Ticket.ticket_id == matched_ticket_id, Ticket.del_flag == "0")
+                    )
+                ).scalars().first()
+                if not ticket:
+                    continue
+                # 逐锚点校验：命中值（messageId/rootId/threadId）匹配且群一致才认定归属，
+                # 防止跨群消息 ID 撞库误匹配；语义与拆表前逐 ref 匹配一致。
+                for anchor in await TicketGroupPushAnchorDao.list_anchors_by_ticket_id_async(db, matched_ticket_id):
+                    anchor_values = {
+                        str(anchor.message_id or "").strip(),
+                        str(anchor.root_id or "").strip(),
+                        str(anchor.thread_id or "").strip(),
+                    }
+                    if not (anchor_values & candidate_set):
+                        continue
+                    anchor_chat_id = str(anchor.chat_id or "").strip()
+                    if anchor_chat_id and chat_id and anchor_chat_id != chat_id:
+                        continue
+                    return ticket
+        ticket_no = cls._extract_ticket_no_from_text(text)
+        if ticket_no:
+            return await TicketDao.get_ticket_by_no(db, ticket_no)
         return None
 
     @classmethod
@@ -772,6 +858,86 @@ class TicketMessageSyncService:
         return str(anchor.root_id or anchor.message_id or "").strip()
 
     @classmethod
+    async def _resolve_feishu_reply_anchor_async(cls, db: AsyncSession, ticket: Ticket) -> str:
+        """从工单群推送锚点表解析可回复的飞书消息 ID（异步主方法，取最新一条语义与同步版一致）。"""
+        anchors = await TicketGroupPushAnchorDao.list_anchors_by_ticket_id_async(db, ticket.ticket_id, limit=1)
+        if not anchors:
+            return ""
+        anchor = anchors[-1]
+        return str(anchor.root_id or anchor.message_id or "").strip()
+
+    @classmethod
+    async def append_comment_to_bitable_step_reason_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket: Ticket,
+        content: str,
+        user_name: str,
+        created_at: datetime | None,
+        content_segments: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """将评论追加写回飞书多维表格排查过程字段（异步主方法，去重/合并/外发语义与同步版逐行对齐）。"""
+        sync_config = await TicketSyncConfigService.load_sync_config(db)
+        message_config = sync_config.get("messageSync") if isinstance(sync_config.get("messageSync"), dict) else {}
+        bitable_config = TicketSyncConfigService.resolve_bitable_runtime_config(
+            sync_config,
+            "bitablePull",
+            TicketSyncConfigService.default_bitable_pull_config(),
+        )
+        record_id = cls._resolve_bitable_record_id(ticket)
+        field_name = str(message_config.get("bitableStepReasonField") or "stepReason").strip() or "stepReason"
+        if not record_id:
+            return {"skipped": True, "reason": "missing_bitable_record_id"}
+        if not bool(bitable_config.get("appToken")) or not bool(bitable_config.get("tableId")):
+            return {"skipped": True, "reason": "missing_bitable_config"}
+        try:
+            current_fields = await TicketSyncNotifyService.get_bitable_record_fields_async(
+                config=bitable_config,
+                record_id=record_id,
+            )
+            old_text = FeishuBitableUtil.normalize_record_scalar(
+                current_fields.get(field_name),
+                join_separator="\n",
+            )
+            append_line = cls._format_step_reason_line(
+                config=message_config,
+                user_name=user_name,
+                content=content,
+                created_at=created_at,
+            )
+            if append_line and append_line in old_text:
+                return {"skipped": True, "reason": "line_already_exists", "recordId": record_id}
+            if content_segments:
+                append_segments = cls._build_step_reason_segments(
+                    line_text=append_line,
+                    content=content,
+                    content_segments=content_segments,
+                )
+                merged_segments: list[dict[str, Any]] = []
+                if old_text:
+                    merged_segments.append({"type": "text", "text": f"{old_text.rstrip()}\n"})
+                merged_segments.extend(append_segments)
+                new_text = cls._build_bitable_text_value_from_segments(merged_segments)
+            else:
+                new_text = f"{old_text.rstrip()}\n{append_line}".strip() if old_text else append_line
+            await TicketSyncNotifyService.update_bitable_record_fields_async(
+                config=bitable_config,
+                record_id=record_id,
+                fields={field_name: new_text},
+            )
+            logger.info(
+                f"飞书评论已写回多维表格: ticket_no={ticket.ticket_no}, record_id={record_id}, field={field_name}"
+            )
+            return {"skipped": False, "recordId": record_id, "field": field_name}
+        except Exception as exc:
+            logger.warning(
+                f"飞书评论写回多维表格失败: ticket_no={ticket.ticket_no}, "
+                f"record_id={record_id}, error={exc}"
+            )
+            return {"skipped": True, "reason": str(exc), "recordId": record_id}
+
+    @classmethod
     def sync_local_comment_outbound(
         cls,
         db: Session,
@@ -958,6 +1124,139 @@ class TicketMessageSyncService:
             )
 
         db.commit()
+        return {
+            "skipped": False,
+            "ticketId": ticket.ticket_id,
+            "ticketNo": ticket.ticket_no,
+            "messageId": message_id,
+            "commentAction": comment_action,
+            "commentId": comment_id,
+            "bitableSync": bitable_result,
+        }
+
+    @classmethod
+    async def handle_feishu_message_event_async(
+        cls,
+        db: AsyncSession,
+        payload: dict[str, Any],
+        inbound_channel: str = "webhook",
+    ) -> dict[str, Any]:
+        """
+        处理飞书消息事件（异步主方法，配置门禁/锚点匹配/评论落库/多维表格回写语义与同步版逐行对齐）。
+        :param db: 异步数据库会话
+        :param payload: 飞书事件订阅请求体
+        :param inbound_channel: 入站通道，webhook 表示公网回调，ws 表示 SDK 长连接
+        :return: 处理结果摘要
+        """
+        if "challenge" in payload:
+            return {"challenge": payload.get("challenge")}
+        header = payload.get("header") if isinstance(payload.get("header"), dict) else {}
+        event = payload.get("event") if isinstance(payload.get("event"), dict) else {}
+        message = event.get("message") if isinstance(event.get("message"), dict) else {}
+        if not message:
+            return {"skipped": True, "reason": "empty_message"}
+
+        sync_config = await TicketSyncConfigService.load_sync_config(db)
+        message_config = sync_config.get("messageSync") if isinstance(sync_config.get("messageSync"), dict) else {}
+        channel_enabled = bool(message_config.get("feishuWsEnabled")) if inbound_channel == "ws" else bool(
+            message_config.get("feishuEventEnabled")
+        )
+        if not bool(message_config.get("enabled")) or not channel_enabled:
+            return {"skipped": True, "reason": "message_sync_disabled"}
+
+        chat_id = str(message.get("chat_id") or message.get("chatId") or "").strip()
+        raw_allowed_chat_ids = message_config.get("allowedChatIds")
+        allowed_chat_ids = raw_allowed_chat_ids if isinstance(raw_allowed_chat_ids, list) else []
+        if allowed_chat_ids and chat_id not in allowed_chat_ids:
+            return {"skipped": True, "reason": "chat_not_allowed", "chatId": chat_id}
+
+        sender_open_id = cls._extract_sender_open_id(event)
+        raw_ignored_open_ids = message_config.get("ignoreBotOpenIds")
+        ignored_open_ids = raw_ignored_open_ids if isinstance(raw_ignored_open_ids, list) else []
+        if sender_open_id and sender_open_id in ignored_open_ids:
+            return {"skipped": True, "reason": "sender_ignored", "senderOpenId": sender_open_id}
+
+        message_id = str(message.get("message_id") or message.get("messageId") or "").strip()
+        root_id = str(message.get("root_id") or message.get("rootId") or "").strip()
+        thread_id = str(message.get("thread_id") or message.get("threadId") or "").strip()
+        parent_id = str(message.get("parent_id") or message.get("parentId") or "").strip()
+        text_bundle = cls._extract_message_text_bundle(message)
+        text = str(text_bundle.get("text") or "").strip()
+        if not message_id or not text:
+            return {"skipped": True, "reason": "empty_message_id_or_text"}
+
+        ticket = await cls._match_ticket_by_message_context_async(
+            db,
+            chat_id=chat_id,
+            root_id=root_id,
+            thread_id=thread_id,
+            text=text,
+        )
+        if not ticket:
+            return {"skipped": True, "reason": "ticket_not_matched", "messageId": message_id}
+
+        comment_action = "skipped"
+        comment_id = None
+        external_created_at = cls._parse_datetime_value(
+            message.get("create_time")
+            or message.get("createTime")
+            or header.get("create_time")
+            or header.get("createTime")
+        )
+        sender_display_name = ""
+        if bool(message_config.get("syncFeishuCommentToTicket", True)):
+            sender_display_name = await cls._resolve_sender_display_name_async(
+                sync_config=sync_config,
+                event=event,
+                sender_open_id=sender_open_id,
+            )
+            comment, comment_action = await TicketCommentCoreService.upsert_synced_comment_async(
+                db,
+                ticket_id=ticket.ticket_id,
+                content=text,
+                user_name=sender_display_name,
+                source_type=cls.SOURCE_TYPE_FEISHU_THREAD,
+                source_system="feishu_im",
+                source_record_id=message_id,
+                source_field="thread_message",
+                source_segment_key=cls._build_feishu_source_segment_key(message_id),
+                source_segment_index=0,
+                source_content_hash=cls._text_sha256(text),
+                external_created_at=external_created_at,
+                attachments={
+                    "chat_id": chat_id,
+                    "message_id": message_id,
+                    "root_id": root_id,
+                    "thread_id": thread_id,
+                    "parent_id": parent_id,
+                    "sender_open_id": sender_open_id,
+                    "event_id": header.get("event_id") or header.get("eventId"),
+                    "mentions": text_bundle.get("mentions") or [],
+                    "content_segments": text_bundle.get("segments") or [],
+                    "raw_content_text": text_bundle.get("rawText") or "",
+                },
+                is_internal=False,
+            )
+            comment_id = getattr(comment, "id", None) if comment else None
+
+        bitable_result = {"skipped": True, "reason": "syncFeishuCommentToBitable=false"}
+        if bool(message_config.get("syncFeishuCommentToBitable")) and comment_action in {"created", "updated"}:
+            if not sender_display_name:
+                sender_display_name = await cls._resolve_sender_display_name_async(
+                    sync_config=sync_config,
+                    event=event,
+                    sender_open_id=sender_open_id,
+                )
+            bitable_result = await cls.append_comment_to_bitable_step_reason_async(
+                db,
+                ticket=ticket,
+                content=text,
+                user_name=sender_display_name,
+                created_at=external_created_at,
+                content_segments=text_bundle.get("segments") or [],
+            )
+
+        await db.commit()
         return {
             "skipped": False,
             "ticketId": ticket.ticket_id,

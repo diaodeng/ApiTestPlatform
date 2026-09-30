@@ -1365,6 +1365,71 @@ class TicketDao:
         db.query(TicketComment).filter(TicketComment.id == comment_id).update(data)
 
     @classmethod
+    async def get_comment_by_source_segment_key_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket_id: int,
+        source_segment_key: str,
+    ) -> TicketComment | None:
+        """根据外部评论分段幂等键查询评论（异步主方法，语义与同步版一致）。"""
+        normalized_key = str(source_segment_key or "").strip()
+        if not normalized_key:
+            return None
+        stmt = select(TicketComment).where(
+            TicketComment.ticket_id == ticket_id,
+            TicketComment.source_segment_key == normalized_key,
+        )
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    async def get_comment_by_source_content_hash_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket_id: int,
+        source_content_hash: str,
+    ) -> TicketComment | None:
+        """根据外部评论内容哈希查询评论（异步主方法，语义与同步版一致）。"""
+        normalized_hash = str(source_content_hash or "").strip()
+        if not normalized_hash:
+            return None
+        stmt = select(TicketComment).where(
+            TicketComment.ticket_id == ticket_id,
+            TicketComment.source_content_hash == normalized_hash,
+        )
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    async def update_comment_async(cls, db: AsyncSession, comment_id: int, data: dict[str, Any]) -> None:
+        """更新评论字段（异步主方法，语义与同步版一致）。"""
+        if "attachments" in data and data["attachments"] is not None:
+            data["attachments"] = _json_safe_value(data["attachments"])
+        await db.execute(update(TicketComment).where(TicketComment.id == comment_id).values(**data))
+
+    @classmethod
+    async def update_message_by_reference_async(
+        cls,
+        db: AsyncSession,
+        *,
+        reference_type: str,
+        reference_id: int,
+        data: dict[str, Any],
+    ) -> None:
+        """按来源对象更新消息流内容（异步主方法，语义与同步版一致）。"""
+        safe_data = dict(data)
+        if "attachments" in safe_data and safe_data["attachments"] is not None:
+            safe_data["attachments"] = _json_safe_value(safe_data["attachments"])
+        await db.execute(
+            update(TicketMessage)
+            .where(
+                TicketMessage.reference_type == reference_type,
+                TicketMessage.reference_id == reference_id,
+            )
+            .values(**safe_data)
+        )
+
+    @classmethod
     def update_message_by_reference(
         cls,
         db: Session,
