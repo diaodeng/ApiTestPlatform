@@ -1066,3 +1066,98 @@ sync_notify 域实现事件循环零线程桥接：
   拒绝+created→canceled 真实取消（直调验证）→resend 无锚点 skip 语义
   正确；幂等 create 同参数 outcome=created（新指纹因任务ID参与计算，
   与 sync 版行为一致）；never awaited=0、greenlet=0（修复后）。
+
+## 批13：轻量AI测试工作台全链异步化（light_ai_test 17方法 + 5接口直await）
+
+**提交**：8fe415ca（8 文件 +325/-129）。
+
+### 范围决策（盘点→归属验证）
+
+- **改造面**：light_ai_test 工作台 5 个 controller 接口（options/tickets/
+  context/prompt-content/run）——这是用户实时交互链路，run_in_threadpool
+  桥接是本批唯一真实阻塞点；service 17 个方法全部 `_async` 化（run_test
+  五类任务链 sync_extract/classification/translate/title_summary/knowledge、
+  _require_ticket/_resolve_provider/_resolve_prompt_content/_call_model、
+  审计读写 _write/_finish_test_execution_record）；
+- **保留同步**：auto_classification（L112 主分类链、L126 批量重新分类）、
+  light_ai sync_notify（L3303）、topic_stats——调用宿主全部是 celery 任务/
+  后台线程链（方法论㊴归属验证逐处确认），待阶段5 Celery 桥接审计统一
+  处理；_read_origin_description 纯内存操作保持同步。
+
+### 改造内容
+
+- **service**（ticket_light_ai_test_service.py 整文件重写）：
+  - 模型调用切换 `_call_model_async` → `generate_text_with_usage_async`
+    （批10 协议层异步版）；
+  - 审计读写改 `async with AsyncSessionLocal() as audit_db` 独立会话，
+    替代 sync 版 SessionLocal 闭包，审计失败不影响测试执行语义保持；
+  - Provider 解析走 `get_ai_provider_by_code_async`、提示词走
+    `texts_by_codes_async`、工单查询走 `get_ticket_by_no_async`；
+  - sync_extract/classification 链走 `build_ticket_comment_context_async`
+    （auto_classification 新增 async 版）+ `load_sync_config` async 版；
+- **controller**：5 接口 AsyncSession + async_get_db 直 await，零
+  run_in_threadpool；
+- **DAO/Service 缺口补齐**：ticket_dao.search_tickets_by_keyword_async
+  （or_ 七字段 like，不带 defer，注释批9 方法论㉜）、
+  ai_prompt_template_dao.get_prompt_template_options_async、
+  ai_prompt_template_service.get_prompt_template_options_services_async、
+  ai_task_execution_service.add/update _async（逐行对齐 sync 版：
+  add 校验 task_type/task_name 非空+normalize+commit；update 不存在返回
+  失败+空值回退原值+七字段 strip or None）。
+
+### E2E 揪出的 1 个真缺陷（修复）+ 数据坑
+
+1. **knowledge 测试链 timeline 契约不匹配**（HEAD 既存坏链暴露）：
+   sync 版 `_run_knowledge_test` 调 `get_timeline_services`——该方法批2
+   已迁 async（HEAD sync 版未 await，传协程进 `_build_knowledge_context`
+   本身就是坏的），await 后真跑又暴露第二层：它返回 HTTP 响应形状的
+   transform dict，而 `_build_knowledge_context` 契约是 ORM 属性访问。
+   生产链口径（`generate_ticket_knowledge_case` ← `get_timeline_sync`）
+   确认后改为直接 `await TicketDao.get_timeline(db, ticket_id,
+   include_comments=False)`（ORM 实体版），与生产上下文构建完全一致；
+2. **假 Provider 数据坑**（E2E 测试数据问题，非代码缺陷）：手工 INSERT
+   的 provider_level 空串触发 AiProviderOptionModel int 校验 500（options
+   接口复测时发现）；JSON 列空串导致 JSONDecodeError。均按真实取值
+   修正（provider_level=0、supported_usages/`["ticket_light_text"]`、
+   supported_executors/`["direct_http"]`、api_key_cipher_text 用
+   ApiKeyUtil.encrypt_api_key 生成合法密文）。
+
+### E2E 分支覆盖
+
+- options：5 任务类型+Provider+模板结构正确（数据修正后）；
+- tickets：关键字搜索命中 INC-B13-001；
+- context：存在工单返回 currentFields；prompt-content：空编码拒绝；
+- run 语义分支：不存在工单/不存在 Provider/坏任务类型→ ValueError
+  正确转译；translate + knowledge 完整链→触达 HTTP 层，假地址
+  127.0.0.1:1 连接失败正确转译 `All connection attempts failed`，
+  elapsedMs≈2100 反映真实耗时（能力校验拒绝→密钥解密失败→协议
+  不支持→连接失败四层递进全部验证）；
+- 审计表确认：sys_ai_task_execution 记录经 AsyncSessionLocal 独立会话
+  写入成功（task_type=ticket_translate_test/ticket_knowledge_extract_test、
+  status=failed、error_message 转译文本、request_payload 含 systemPrompt/
+  userPrompt）；日志 never awaited=0、greenlet=0。
+
+### 方法论
+
+- ㊾ 测试链与生产链共用上下文构建时，数据形状必须对齐生产链而非
+  HTTP 响应：`get_timeline_services` 是 HTTP 响应形状（transform dict），
+  DAO `get_timeline` 是 ORM 实体形状——`_build_knowledge_context` 按
+  属性访问取值，测试链应取后者。判断依据：顺着生产调用方
+  （generate_ticket_knowledge_case ← ticket_service L2248）看它喂的
+  是 `get_timeline_sync`（ORM 版）；
+- ㊿ E2E 改代码后必须确认进程加载了新代码：无 --reload 的 uvicorn
+  不会热更新，重跑请求验证"修复无效"前先核对启动时间戳/重启进程，
+  避免误判修复方案本身有问题；
+- ㊿A 假 Provider 造数五要素：JSON 列写合法 JSON 字符串（'[]'/'{}'/
+  '["usage"]'）、provider_level 写 int、api_key_cipher_text 用应用加密
+  函数生成、api_protocol 取协议层实际支持的分支名（openai_chat_
+  completions 而非 openai_chat）、base_url 用不可达端口触发连接层。
+
+### 验证
+
+- AST 扫描：同步函数调用 async-only DAO = 0（283 个 async-only 方法）；
+- pytest 失败集与批12 基线 IDENTICAL（30 项）；ruff 归一化 diff=0
+  IDENTICAL（注意：归一化 sed 表达式要与基线文件生成时完全一致，
+  否则出现伪 diff）；
+- sqlite E2E（真实启动 9099）全分支通过如上，knowledge 修复后
+  systemPrompt 正常构建、审计落库正确。
