@@ -1386,3 +1386,51 @@ RCA 深链创建的快照落库 `source_type='manual'` 而非 'rca'：`TicketSna
   - never awaited=0。
 - 剩余风险：出站同步改为 commit 后执行，若外发成功但进程恰在响应前崩溃，
   sync 版会回滚整单而 async 版评论已落库——语义差异极小且方向更安全（评论不丢）。
+
+## 批17：hrm 通用提示词域全链异步化 + 相似案例状态接口直 await（b17，commit af735a09）
+
+### 改造范围
+
+- ModuleCommonPromptDao 8 方法 async 化（反向双态，sync 变体保留给
+  `get_prompt_text` 工单分析链规划能力——当前无调用方但属规划内功能）。
+  分页 count 改 `select(func.count()).select_from(stmt.subquery())` 子查询；
+  update/soft_delete 改 `update()` 构造 + `result.rowcount` 对齐返回值。
+- ModuleCommonPromptService 6 方法 `_async`（`_build_model_async` 是 async 版——
+  内部要 await 计数 DAO，列表页逐行构建会连环 await）；IntegrityError 捕获
+  与"恢复已删除配置"分支语义逐行对齐；`db.refresh` 补 await。
+- controller 7 接口换 `AsyncSession + async_get_db` 直 await，去
+  starlette `run_in_threadpool`（此前用了 starlette 而非 fastapi 的同名函数，行为相同）。
+- TicketSimilarityCaseService +`update_status_async`/`update_status_with_event_async`
+  （verified 校验/rejected 记名/AI_RECOMMENDED 事件语义对齐）；
+  crud controller 的 `similarity-case/status` 接口直 await，去 3 处
+  run_in_threadpool 中转（含 `await run_in_threadpool(query_db.commit)` 这种
+  纯 I/O 也被线程池包一层的极端双跳写法）。
+
+### 范围决策：剩余线程池桥的分拣结论（重要）
+
+对全仓 controller 剩余 42 处 run_in_threadpool 逐一分拣：
+
+- **合法线程池终态（保留，不再迁移）**：
+  - log_pull 14 桥：rg 子进程搜索、zip/tar 递归解压、httpx 流式下载、
+    内存指标 NDJSON 流——CPU/子进程/流式重活，线程池是正确归宿；
+  - 导出 2 桥（工单导出/问题实例导出）：openpyxl 生成 Excel 同步重活；
+  - 详情 bundle 桥（get_ticket_messages_bundle_sync）：相似查询的补偿刷新
+    需要同步外发 Embedding/Qdrant（批4 语义），整体留同步域；
+  - 工单 create/edit 2 桥：`*_with_independent_session` 深链含
+    change_ticket_status 同域（事务内 AI 外发），阶段5 随大编排一起评估。
+- **阶段5 范围（sync_external_ticket 大编排）**：sync_controller 5 桥、
+  webhook 飞书事件深链（handle_feishu_message_event）、knowledge 提炼桥。
+
+### 验证
+
+- ruff：**净消除 3 项**（common_prompt controller/service 的 I001 与 service
+  E501 属基线旧账，本批重写顺带修掉），零新增。
+- pytest 全量：失败集 30 项 IDENTICAL（24F/6E/569P）。
+- AST 扫描：新增 15 个 async 方法调用点 await 全覆盖。
+- sqlite E2E：
+  - common_prompt 8 步全生命周期：新增 200 → 分页 rows 顶层（PageResponseModel
+    展平，无 data 包装）→ 详情 200 → options 200 → 修改 200（update_time 变化）→
+    重复编码 601 → 删除 200 → 删后详情 601；
+  - 案例状态接口：verified 确认 200，落库 reusable=1/verified_by=admin，
+    AI_RECOMMENDED 事件写入确认；
+  - never awaited=0。
