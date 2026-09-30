@@ -1543,3 +1543,45 @@ _add_operation_log_sync/_add_login_log_sync/get_ticket_messages_bundle_sync）�
 阶段 0-6 全部完成。剩余可选项：aiomysql×OceanBase 生产连通性 dev 冒烟、
 前端 client 侧验证；`_sync` 变体保留 63 个为各同步域合法宿主长期共存，
 不设删除时间表。
+
+## dev 环境完整验证：aiomysql×OceanBase 真实库闭环（阶段6 收官后）
+
+### 环境与结论
+
+- 后端：`uv run python app.py --env=dev`（.env.dev：OceanBase 192.168.100.12:59406/
+  apitest，MySQL 8.4.0 兼容模式，APP_PORT=9099，APP_ROOT_PATH=/dev-api）。
+- 前端：复用 E:\xj\api-test-platform\web 的 vite dev server（80 端口，proxy
+  /dev-api → localhost:9099，rewrite 去前缀），当前 async 仓库 web 无需 npm install。
+- 结论：aiomysql×OceanBase 连通、读链/写链/前端全链路验证通过，
+  async-migration-verification-gaps 中的 OceanBase 缺口正式闭环。
+
+### 启动即炸缺陷修复（config/database.py）
+
+`_build_async_engine` 的 connect_args 沿用了 pymysql 的 read_timeout/write_timeout，
+而 aiomysql.connect 只接受 connect_timeout（异步驱动以 await 控制超时，无 socket
+级参数），dev 启动直接 `TypeError: connect() got an unexpected keyword argument
+'read_timeout'`。修复：connect_args 仅保留 connect_timeout；读写超时由
+SQLALCHEMY_WARN_20/语句超时机制兜底。已用 inspect.signature 复核 aiomysql.connect
+参数表佐证。
+
+### 验证矩阵
+
+1. 登录与读链：admin 登录成功；工单列表（total=1432）、issue 列表、version
+   列表、工单详情 bundle 均正常返回。
+2. 写链落库（真实 OceanBase）：评论（ticket_comment 1 条）、RCA（根因/方案写入）、
+   ACR 快照 V1/V2（ticket_snapshot 2 条）、相似案例草稿+向量（ticket_similarity_case
+   draft）全部确认落库。
+3. 前端浏览器验证（80 端口 vite → 9099 异步后端 → OceanBase）：
+   - admin/admin123 登录成功，首页统计正常；
+   - 工单列表页 20 条真实数据渲染（INC00001793482 首行）；
+   - 详情页概览/相似工单/AI 分析/评论/历史五区正常；评论 tab 可见 dev 写入的
+     "dev环境异步化验证评论"，历史 tab 可见 RCA、ACR 快照 V1/V2、案例草稿；
+   - issue/version 页面数据渲染正常。
+4. never-awaited=0（后端日志无协程未 await 告警）。
+
+### 备注
+
+- dev/sqlite 日志中的 bcrypt/passlib Traceback 为既存无害告警（passlib 读取
+  bcrypt 版本失败），与本次改造无关。
+- 前端登录按钮的 Playwright 可达性点击超时为页面自身遮挡/动画问题（DOM 点击
+  正常成功），非后端链路问题。

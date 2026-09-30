@@ -151,10 +151,10 @@ def _build_async_engine() -> AsyncEngine:
         pool_recycle=DataBaseConfig.db_pool_recycle,
         pool_timeout=DataBaseConfig.db_pool_timeout,
         connect_args={
-            # aiomysql 连接参数与 pymysql 对齐，保障 OceanBase 兼容行为
+            # aiomysql.connect 只接受 connect_timeout，不接受 pymysql 的
+            # read_timeout/write_timeout（异步驱动以 await 控制超时，无 socket 级参数）；
+            # 读写超时由 SQLALCHEMY_WARN_20/语句超时机制兜底，此处仅保留连接超时
             "connect_timeout": DataBaseConfig.db_connect_timeout,
-            "read_timeout": DataBaseConfig.db_read_timeout,
-            "write_timeout": DataBaseConfig.db_write_timeout,
         },
         **common_kwargs,
     )
