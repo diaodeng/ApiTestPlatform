@@ -1,4 +1,3 @@
-import asyncio
 import json
 import time
 from datetime import date, datetime, timedelta
@@ -197,7 +196,9 @@ def cleanup_test_reports(
         }
     )
     with SessionLocal() as db:
-        result = asyncio.run(ReportService.delete_reports(db, cleanup_model))
+        # 删除逻辑为纯同步 DB 操作，直接走同步变体；不再经 asyncio.run 包装，
+        # 避免临时事件循环与异步连接池的循环亲和问题（同凭证刷新任务 10-01 修复）。
+        result = ReportService.delete_reports_sync(db, cleanup_model)
     deleted_count = int((result.result or {}).get("deletedCount") or 0) if isinstance(result.result, dict) else 0
     logger.info(
         "测试报告清理任务执行完成 | deleted_count={}, report_ids={}, begin_time={}, end_time={}, user_id={}",

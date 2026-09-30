@@ -242,7 +242,7 @@ def _execute_job_function(task_key: str, args: list, kwargs: dict):
 
     :param task_key: 注册任务键。
     :param args: 位置参数。
-    :param kwargs: 关键字参数。
+    :param kwargs: 位置参数关键字部分。
     :return: 任务执行返回值。
     """
     func = JOB_REGISTRY.get(task_key)
@@ -251,7 +251,20 @@ def _execute_job_function(task_key: str, args: list, kwargs: dict):
 
     result = func(*args, **kwargs)
     if inspect.isawaitable(result):
-        return asyncio.run(result)
+        # asyncio.run 每次调用都会新建一个临时事件循环并在结束后销毁，而异步
+        # 引擎的连接池是引擎级、跨任务长驻的：上一个任务循环里建立的 aiomysql
+        # 连接归还池中后，本次任务在新循环里取到旧连接，pool_pre_ping 发 ping
+        # 时底层 Future 仍绑定在已销毁的旧循环上，抛
+        # "RuntimeError: Task got Future attached to a different loop"
+        # （2026-10-01 06:28 凭证刷新定时任务必现）。因此在每次临时循环执行前
+        # 先销毁异步连接池，让本循环使用全新连接；定时任务频次低，建连开销可接受。
+        async def _run_with_fresh_pool():
+            from config.database import async_engine
+
+            await async_engine.dispose()
+            return await result
+
+        return asyncio.run(_run_with_fresh_pool())
     return result
 
 

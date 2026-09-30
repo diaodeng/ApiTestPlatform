@@ -137,10 +137,35 @@ sqlalchemy.exc.MissingGreenlet: greenlet_spawn has not been called; can't call a
 
 - `server/modules/ticket/service/ai/ticket_ai_analysis_service.py` — `_build_worker_runtime_config_context` async 化并按会话分派；同步调用点内联同步实现。
 
+## 追加修复四（2026-10-01 06:28 报错，定时任务事件循环亲和缺陷）
+
+凭证自动刷新定时任务（`refresh_credentials`）执行报 `RuntimeError: Task got Future attached to a different loop`，任务状态 failed（任务ID 2000009）。
+
+该问题与工单域此前六处崩溃无关，属于异步化改造的另一独立缺陷：
+
+- 根因：异步注册任务由执行器 `_execute_job_function` 统一 `asyncio.run(result)` 驱动，而 `asyncio.run` **每次调用都新建临时事件循环并在结束后销毁**；异步引擎的连接池（`pool_pre_ping=True`）是**引擎级、跨任务长驻**的。上一个任务循环建立的 aiomysql 连接归还池中后，下一次任务在新循环里从池中取到旧连接，pre_ping 发 ping 时底层 Future 仍绑定在已销毁的旧循环上，抛出上述错误。定时任务每次换循环 × 连接池跨循环存活 = 必现。
+- 修复（方案1，执行器统一处理）：`_execute_job_function` 对 async 任务改为先 `await async_engine.dispose()` 销毁异步连接池再执行任务协程，让每个临时循环都使用全新连接。改动集中在执行器一处，三个 async 注册任务（凭证刷新、配置任务资源清理、运行恢复）全部覆盖；dispose 幂等可重复执行，定时任务频次低下建连开销可接受。
+- 顺带修复：测试报告清理任务（`cleanup_test_reports`）此前是同步会话 `SessionLocal()` 传给 async 方法 `ReportService.delete_reports` 再 `asyncio.run` 包装——asyncio 协程内持同步 Session 且同样有循环亲和隐患。新增 `ReportService.delete_reports_sync` 同步变体（实际删除逻辑 `_collect_cleanup_report_ids_sync`/`_delete_sync` 本就是纯同步 DB 操作，异步版只是 run_in_threadpool 包装），任务函数退回纯同步调用链，不再经过协程。
+
+## 验证结果（追加修复四）
+
+- 执行器路径验证：async 注册任务经 `_execute_job_function` 完整执行并返回结果，连续两轮执行验证 dispose 幂等；同步任务路径行为不变。
+- 对照实验：跨 `asyncio.run` 循环复用引擎时，dispose 前取旧连接异常（症状因驱动而异，aiomysql 为 different loop）、dispose 后连续多轮正常。
+- ruff：改动文件零错误（`scheduler_maintenance.py` 剩余 1 个 E501 为基线已有）。
+- pytest：`report/celery/scheduler` 相关用例修复前后失败集合一致（3 个失败均为 `test_python_assert_ast` 存量，与本次无关）。
+- 未执行：生产 mysql+aiomysql 实测（需发版后观察凭证刷新定时任务下次执行日志）。
+
+## 涉及文件（追加修复四）
+
+- `server/module_task/celery_tasks.py` — `_execute_job_function` async 任务统一 dispose 后执行。
+- `server/module_hrm/service/report_service.py` — 新增 `delete_reports_sync` 同步变体。
+- `server/module_task/scheduler_maintenance.py` — 报告清理任务改用同步变体，移除无用 asyncio 导入。
+
 ## 注意事项
 
 - 后续异步化改造中新增带 `defer` 的异步 DAO 查询时，序列化必须避免全列遍历工具（`CamelCaseUtil.transform_result` 直接收 ORM 对象的用法），要么显式逐字段取值，要么先过滤未加载列。
 - 批9 结论重申：异步链路中 `defer` + 会话内全列 transform = MissingGreenlet。
 - 异步会话中禁止 `expire_all()`：会把调用方已载入的全部实体置为过期，后续属性访问触发同步刷新崩溃。需要逐页/逐批释放实体时用 `expunge` 只摘除自己产出的对象。
 - 同步/异步双链路共用的工具方法内禁止无条件调用同步 DAO：必须按会话类型分派（`isinstance(db, AsyncSession)`）或拆成两个方法。`AsyncSession` 没有 `.query`/`.execute` 同步语义，传给同步 DAO 要么 AttributeError 要么隐性阻塞。
-- 回归防线 `server/tests/test_no_defer_in_async_dao.py` 拦截 defer 类；expire_all 与会话分派类目前靠本记录与代码注释约束，新增会话级清理或共享工具方法前先确认会话的共享范围。
+- 定时任务事件循环铁律：`asyncio.run` 每次新建临时循环，禁止在临时循环内使用跨循环存活的资源（异步连接池）；async 注册任务统一由执行器在执行前 dispose 异步引擎连接池。定时任务里的业务逻辑若本质是同步 DB 操作，直接写同步任务函数，不要为包装成 async 而引入协程。
+- 回归防线 `server/tests/test_no_defer_in_async_dao.py` 拦截 defer 类；expire_all、会话分派、循环亲和类目前靠本记录与代码注释约束，新增会话级清理、共享工具方法或定时任务前先对照本记录铁律。
