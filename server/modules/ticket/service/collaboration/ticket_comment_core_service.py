@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from modules.ticket.dao.ticket_dao import TicketDao
@@ -47,6 +48,53 @@ class TicketCommentCoreService:
         :return: 消息对象
         """
         return TicketDao.add_message_sync(
+            query_db,
+            TicketMessage(
+                ticket_id=ticket_id,
+                role=role,
+                message_type=message_type,
+                content=str(content or "").strip(),
+                attachments=attachments,
+                reference_type=reference_type,
+                reference_id=reference_id,
+                created_by_id=created_by_id,
+                created_by_name=created_by_name or "system",
+                create_time=create_time or datetime.now(),
+            ),
+        )
+
+    @classmethod
+    async def add_message_async(
+        cls,
+        query_db: AsyncSession,
+        *,
+        ticket_id: int,
+        role: str,
+        message_type: str,
+        content: str,
+        created_by_id: int | None = None,
+        created_by_name: str = "",
+        attachments: dict[str, Any] | list[dict[str, Any]] | None = None,
+        reference_type: str | None = None,
+        reference_id: int | None = None,
+        create_time: datetime | None = None,
+    ) -> TicketMessage:
+        """
+        新增工单消息流记录（异步主方法，流程与同步版逐行对齐）。
+        :param query_db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :param role: 消息角色
+        :param message_type: 消息类型
+        :param content: 消息正文
+        :param created_by_id: 创建人ID
+        :param created_by_name: 创建人名称
+        :param attachments: 附件或引用信息
+        :param reference_type: 关联对象类型
+        :param reference_id: 关联对象ID
+        :param create_time: 创建时间
+        :return: 消息对象
+        """
+        return await TicketDao.add_message(
             query_db,
             TicketMessage(
                 ticket_id=ticket_id,

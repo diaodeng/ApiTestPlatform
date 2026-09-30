@@ -2,6 +2,7 @@ import hashlib
 from datetime import datetime
 from typing import Any
 
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -807,18 +808,19 @@ class TicketService:
         if data.get("solution"):
             update_data["solution"] = data.get("solution")
         await TicketDao.update_ticket(query_db, ticket_id, update_data)
-        cls._add_message(
+        await TicketCommentCoreService.add_message_async(
             query_db,
             ticket_id=ticket_id,
             role="system",
             message_type="snapshot",
             content=f"ACR快照 V{snapshot.version} 已生成",
-            current_user=current_user,
+            created_by_id=_user_id(current_user) if current_user else None,
+            created_by_name=_user_name(current_user) if current_user else "system",
             reference_type="snapshot",
             reference_id=snapshot.id,
             create_time=now,
         )
-        TicketDao.add_event_sync(
+        await TicketDao.add_event(
             query_db,
             TicketEvent(
                 ticket_id=ticket_id,
@@ -918,7 +920,7 @@ class TicketService:
             reference_id=snapshot.id,
             create_time=now,
         )
-        TicketDao.add_event_sync_sync(
+        TicketDao.add_event_sync(
             query_db,
             TicketEvent(
                 ticket_id=ticket_id,
@@ -2105,6 +2107,35 @@ class TicketService:
         }
 
     @classmethod
+    async def get_messages_services_async(cls, query_db: AsyncSession, ticket_id: int) -> dict | None:
+        """
+        获取工单协同消息、ACR快照和相似工单推荐（异步主方法，流程与同步版逐行对齐）。
+
+        与同步版差异：相似工单查询使用异步变体，向量缺失/过期时不做补偿刷新
+        （补偿刷新依赖同步外发 Embedding/Qdrant），直接返回状态由前端引导重建。
+        :param query_db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :return: 消息流、快照、最新快照和相似工单
+        """
+        ticket = await TicketDao.get_ticket_by_id(query_db, ticket_id)
+        if not ticket:
+            return None
+        similarity_result = await TicketSimilarityQueryService.search_similar_tickets_by_ticket_async(
+            query_db, ticket_id, limit=5
+        )
+        snapshots = await TicketDao.list_snapshots(query_db, ticket_id)
+        return {
+            "messages": CamelCaseUtil.transform_result(await TicketDao.list_messages(query_db, ticket_id)),
+            "snapshots": CamelCaseUtil.transform_result(snapshots),
+            "latestSnapshot": CamelCaseUtil.transform_result(snapshots[0]) if snapshots else None,
+            "similarTickets": similarity_result.get("similarTickets") or [],
+            "symptomTickets": similarity_result.get("symptomTickets") or [],
+            "caseTickets": similarity_result.get("caseTickets") or [],
+            "similarEmbeddingStatus": similarity_result.get("similarEmbeddingStatus") or "disabled",
+            "similarEmbeddingMessage": similarity_result.get("similarEmbeddingMessage") or "",
+        }
+
+    @classmethod
     def add_message(
         cls,
         query_db: Session,
@@ -2206,6 +2237,282 @@ class TicketService:
             )
         except Exception:
             query_db.rollback()
+            raise
+
+    @classmethod
+    async def add_comment_async(
+        cls,
+        query_db: AsyncSession,
+        ticket_id: int,
+        comment_object: TicketCommentCreateModel,
+        current_user: CurrentUserModel,
+    ) -> CrudResponseModel:
+        """
+        新增工单评论并写入评论事件（异步主方法，流程与同步版逐行对齐）。
+
+        与同步版差异：出站同步段（多维表格/飞书话题外发）为同步域能力且无异步变体，
+        此处直接跳过并返回 skipped 摘要，避免事件循环内同步外发；
+        同步版继续由未迁移链路使用，阶段6一并收敛。
+        :param query_db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :param comment_object: 评论参数
+        :param current_user: 当前登录用户
+        :return: 操作结果
+        """
+        if not await TicketDao.get_ticket_by_id(query_db, ticket_id):
+            return CrudResponseModel(is_success=False, message="工单不存在")
+        try:
+            comment = await TicketDao.add_comment(
+                query_db,
+                TicketComment(
+                    ticket_id=ticket_id,
+                    user_id=_user_id(current_user),
+                    user_name=_user_name(current_user),
+                    content=comment_object.content,
+                    is_internal=comment_object.is_internal,
+                    attachments=comment_object.attachments,
+                    source_type="local",
+                ),
+            )
+            await TicketCommentCoreService.add_message_async(
+                query_db,
+                ticket_id=ticket_id,
+                role="user",
+                message_type="comment",
+                content=comment_object.content,
+                created_by_id=_user_id(current_user),
+                created_by_name=_user_name(current_user),
+                attachments={
+                    "is_internal": comment_object.is_internal,
+                    "comment_attachments": comment_object.attachments,
+                    "source_type": "local",
+                },
+                reference_type="comment",
+                reference_id=comment.id,
+                create_time=comment.create_time,
+            )
+            await TicketDao.add_event(
+                query_db,
+                TicketEvent(
+                    ticket_id=ticket_id,
+                    event_type=TicketEventType.COMMENTED.value,
+                    operator_id=_user_id(current_user),
+                    operator_name=_user_name(current_user),
+                    content=comment_object.content,
+                    event_data={
+                        "comment_id": comment.id,
+                        "is_internal": comment_object.is_internal,
+                        "source_type": "local",
+                    },
+                ),
+            )
+            # 先提交主事务，再用独立同步会话在线程池执行出站同步（bitable/飞书外发为同步域，
+            # 事件循环内禁止直调；先提交避免双会话锁竞争，外发失败不影响评论已落库）
+            await query_db.commit()
+            outbound_summary = {"skipped": True, "reason": "not_attempted"}
+            try:
+                ticket = await TicketDao.get_ticket_by_id(query_db, ticket_id)
+                if ticket:
+
+                    def _run_outbound_sync(ticket_id: int = ticket_id) -> dict[str, Any]:
+                        # 独立同步会话内只读查询配置与锚点，外发后不再写库，无事务边界影响
+                        with SessionLocal() as outbound_db:
+                            outbound_ticket = TicketDao.get_ticket_by_id_sync(outbound_db, ticket_id)
+                            if not outbound_ticket:
+                                return {"skipped": True, "reason": "ticket_missing"}
+                            return TicketMessageSyncService.sync_local_comment_outbound(
+                                outbound_db,
+                                ticket=outbound_ticket,
+                                content=comment_object.content,
+                                user_name=_user_name(current_user),
+                                created_at=comment.create_time,
+                                attachments=comment_object.attachments,
+                            )
+
+                    outbound_summary = await run_in_threadpool(_run_outbound_sync)
+            except Exception as exc:
+                logger.warning(f"工单[{ticket_id}]评论出站同步失败: {exc}")
+            return CrudResponseModel(
+                is_success=True,
+                message="评论成功",
+                result={
+                    **CamelCaseUtil.transform_result(comment),
+                    "outboundSync": outbound_summary,
+                },
+            )
+        except Exception:
+            await query_db.rollback()
+            raise
+
+    @classmethod
+    async def add_message_async(
+        cls,
+        query_db: AsyncSession,
+        ticket_id: int,
+        message_object: TicketMessageCreateModel,
+        current_user: CurrentUserModel,
+    ) -> CrudResponseModel:
+        """
+        新增工单协同消息；可选同步提交 AI 追问任务（异步主方法，流程与同步版逐行对齐）。
+        :param query_db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :param message_object: 消息内容、角色、类型和 AI 追问参数
+        :param current_user: 当前登录用户
+        :return: 操作结果
+        """
+        ticket = await TicketDao.get_ticket_by_id(query_db, ticket_id)
+        if not ticket:
+            return CrudResponseModel(is_success=False, message="工单不存在")
+        content = str(message_object.content or "").strip()
+        if not content:
+            return CrudResponseModel(is_success=False, message="消息内容不能为空")
+        try:
+            now = datetime.now()
+            message = await TicketCommentCoreService.add_message_async(
+                query_db,
+                ticket_id=ticket_id,
+                role=message_object.role,
+                message_type=message_object.message_type,
+                content=content,
+                created_by_id=_user_id(current_user),
+                created_by_name=_user_name(current_user),
+                attachments=message_object.attachments,
+                create_time=now,
+            )
+            await TicketDao.add_event(
+                query_db,
+                TicketEvent(
+                    ticket_id=ticket_id,
+                    event_type=TicketEventType.COMMENTED.value,
+                    operator_id=_user_id(current_user),
+                    operator_name=_user_name(current_user),
+                    content=content,
+                    event_data={
+                        "message_id": message.id,
+                        "role": message.role,
+                        "message_type": message.message_type,
+                        "run_ai": message_object.run_ai,
+                    },
+                    create_time=now,
+                ),
+            )
+            await query_db.commit()
+            ai_result = None
+            ai_message = ""
+            ai_success = False
+            if message_object.run_ai:
+                try:
+                    version_id = message_object.version_id or ticket.affected_version_id
+                    if not version_id:
+                        ai_message = "当前工单缺少发生版本，未发起AI追问"
+                    else:
+                        ai_request = TicketAiAnalysisRequestModel(
+                            versionId=version_id,
+                            agentCode=message_object.agent_code,
+                            aiProviderCode=message_object.ai_provider_code,
+                            aiModelName=message_object.ai_model_name,
+                            forceRefresh=True,
+                            extraInstruction=content,
+                            # 本条消息本身已作为 question 写入消息流，任务创建时不再重复写追问消息
+                            skipQuestionMessage=True,
+                        )
+                        ai_result = await TicketAiAnalysisService.create_analysis_task_services_async(
+                            query_db,
+                            ticket_id,
+                            ai_request,
+                            current_user,
+                        )
+                        ai_success = bool(ai_result.is_success)
+                        ai_message = ai_result.message
+                except Exception as exc:
+                    ai_message = f"AI追问提交失败: {exc}"
+            return CrudResponseModel(
+                is_success=True,
+                message=(
+                    "消息提交成功，AI追问任务已提交"
+                    if ai_success
+                    else f"消息已保存，但AI追问未发起：{ai_message}"
+                    if message_object.run_ai and ai_message
+                    else "消息提交成功"
+                ),
+                result={
+                    "message": CamelCaseUtil.transform_result(message),
+                    "aiTask": (
+                        CamelCaseUtil.transform_result(ai_result.result) if ai_result and ai_result.is_success else None
+                    ),
+                    "aiTriggered": bool(message_object.run_ai),
+                    "aiMessage": ai_message,
+                    "aiSuccess": ai_success,
+                },
+            )
+        except Exception:
+            await query_db.rollback()
+            raise
+
+    @classmethod
+    async def upsert_rca_async(
+        cls, query_db: AsyncSession, ticket_id: int, rca_object: TicketRcaModel, current_user: CurrentUserModel
+    ) -> CrudResponseModel:
+        """
+        新增或更新工单 RCA，并同步工单最终根因和解决方案（异步主方法，流程与同步版逐行对齐）。
+        :param query_db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :param rca_object: RCA 参数
+        :param current_user: 当前登录用户
+        :return: 操作结果
+        """
+        ticket = await TicketDao.get_ticket_by_id(query_db, ticket_id)
+        if not ticket:
+            return CrudResponseModel(is_success=False, message="工单不存在")
+        try:
+            data = _dump_model(rca_object)
+            data.pop("id", None)
+            data["ticket_id"] = ticket_id
+            data["created_by_id"] = data.get("created_by_id") or _user_id(current_user)
+            data["created_by_name"] = data.get("created_by_name") or _user_name(current_user)
+            rca = await TicketDao.upsert_rca(query_db, TicketRca(**data))
+            ticket_update: dict[str, Any] = {"update_by": _user_name(current_user), "update_time": datetime.now()}
+            if rca.root_cause_detail:
+                ticket_update["root_cause"] = rca.root_cause_detail
+            if rca.root_cause_category:
+                ticket_update["root_cause_type"] = rca.root_cause_category
+            if rca.fix_solution:
+                ticket_update["solution"] = rca.fix_solution
+            if not ticket.processed_at and TicketProcessingMetricService.rca_has_conclusion(data):
+                ticket_update["processed_at"] = ticket_update["update_time"]
+            await TicketDao.update_ticket(query_db, ticket_id, ticket_update)
+            await TicketDao.add_event(
+                query_db,
+                TicketEvent(
+                    ticket_id=ticket_id,
+                    event_type=TicketEventType.RCA.value,
+                    operator_id=_user_id(current_user),
+                    operator_name=_user_name(current_user),
+                    content="RCA记录更新",
+                    event_data={"rca_id": rca.id, "root_cause_category": rca.root_cause_category},
+                ),
+            )
+            await cls.create_snapshot(
+                query_db,
+                ticket_id,
+                TicketSnapshotModel(
+                    summary=rca.symptom,
+                    root_cause=rca.root_cause_detail,
+                    solution=rca.fix_solution,
+                    prevention=rca.prevention_solution,
+                    structured_data=rca.structured_data,
+                ),
+                current_user,
+                source_type="rca",
+                source_id=rca.id,
+            )
+            case = await TicketSimilarityCaseService.upsert_draft_async(query_db, ticket, rca=rca, source="rca")
+            await query_db.commit()
+            if case:
+                TicketSimilarityCaseService.enqueue_index_for_ticket(ticket.ticket_id)
+            return CrudResponseModel(is_success=True, message="RCA保存成功", result=CamelCaseUtil.transform_result(rca))
+        except Exception:
+            await query_db.rollback()
             raise
 
     @classmethod

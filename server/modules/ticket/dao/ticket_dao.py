@@ -3153,6 +3153,36 @@ class TicketDao:
         return existing
 
     @classmethod
+    async def upsert_ticket_similarity_case_async(
+        cls, db: AsyncSession, case: TicketSimilarityCase
+    ) -> TicketSimilarityCase:
+        """新增或更新相似处理案例（异步主方法，流程与同步版逐行对齐）。"""
+        existing = await cls.get_ticket_similarity_case(db, case.ticket_id)
+        if not existing:
+            db.add(case)
+            await db.flush()
+            return case
+        for key in (
+            "case_status",
+            "case_source",
+            "case_revision",
+            "content_hash",
+            "root_cause_summary",
+            "solution_summary",
+            "evidence_summary",
+            "investigation_summary",
+            "verify_summary",
+            "reusable",
+            "last_index_status",
+            "last_index_error",
+            "last_indexed_at",
+        ):
+            setattr(existing, key, getattr(case, key))
+        existing.updated_at = datetime.now()
+        await db.flush()
+        return existing
+
+    @classmethod
     def list_tickets_for_embedding(
         cls, db: Session, *, offset: int = 0, limit: int = 100, ticket_ids: list[int] | None = None
     ) -> list[Ticket]:

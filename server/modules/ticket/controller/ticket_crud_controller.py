@@ -526,7 +526,7 @@ async def add_ticket_comment(
     request: Request,
     ticket_id: int,
     comment_object: TicketCommentCreateModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -539,7 +539,7 @@ async def add_ticket_comment(
     :return: 评论结果
     """
     try:
-        result = await run_in_threadpool(TicketService.add_comment, query_db, ticket_id, comment_object, current_user)
+        result = await TicketService.add_comment_async(query_db, ticket_id, comment_object, current_user)
         return ResponseUtil.success(data=result) if result.is_success else ResponseUtil.failure(msg=result.message)
     except Exception as e:
         logger.exception(e)
@@ -620,7 +620,7 @@ async def upsert_ticket_rca(
     request: Request,
     ticket_id: int,
     rca_object: TicketRcaModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -633,7 +633,7 @@ async def upsert_ticket_rca(
     :return: RCA 保存结果
     """
     try:
-        result = await run_in_threadpool(TicketService.upsert_rca, query_db, ticket_id, rca_object, current_user)
+        result = await TicketService.upsert_rca_async(query_db, ticket_id, rca_object, current_user)
         return ResponseUtil.success(data=result) if result.is_success else ResponseUtil.failure(msg=result.message)
     except Exception as e:
         logger.exception(e)
@@ -643,7 +643,7 @@ async def upsert_ticket_rca(
 @ticketCrudController.get(
     "/{ticket_id:int}/messages", dependencies=[Depends(CheckUserInterfaceAuth("ticket:message:list"))]
 )
-async def get_ticket_messages(request: Request, ticket_id: int, query_db: Session = Depends(get_db)):
+async def get_ticket_messages(request: Request, ticket_id: int, query_db: AsyncSession = Depends(async_get_db)):
     """
     获取工单协同消息接口。
     :param request: 请求对象
@@ -652,7 +652,7 @@ async def get_ticket_messages(request: Request, ticket_id: int, query_db: Sessio
     :return: 工单消息流、ACR快照和相似工单推荐
     """
     try:
-        result = await run_in_threadpool(TicketService.get_messages_services, query_db, ticket_id)
+        result = await TicketService.get_messages_services_async(query_db, ticket_id)
         return ResponseUtil.success(data=result) if result else ResponseUtil.failure(msg="工单不存在")
     except Exception as e:
         logger.exception(e)
@@ -666,7 +666,7 @@ async def add_ticket_message(
     request: Request,
     ticket_id: int,
     message_object: TicketMessageCreateModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -679,7 +679,7 @@ async def add_ticket_message(
     :return: 消息保存结果及可选 AI 任务结果
     """
     try:
-        result = await run_in_threadpool(TicketService.add_message, query_db, ticket_id, message_object, current_user)
+        result = await TicketService.add_message_async(query_db, ticket_id, message_object, current_user)
         if result.is_success:
             return ResponseUtil.success(data=result, msg=result.message)
         return ResponseUtil.failure(msg=result.message)
@@ -695,7 +695,7 @@ async def add_ticket_snapshot(
     request: Request,
     ticket_id: int,
     snapshot_object: TicketSnapshotModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -708,9 +708,7 @@ async def add_ticket_snapshot(
     :return: 快照保存结果
     """
     try:
-        result = await run_in_threadpool(
-            TicketService.create_snapshot, query_db, ticket_id, snapshot_object, current_user
-        )
+        result = await TicketService.create_snapshot(query_db, ticket_id, snapshot_object, current_user)
         if result.is_success:
             return ResponseUtil.success(data=result, msg=result.message)
         return ResponseUtil.failure(msg=result.message)

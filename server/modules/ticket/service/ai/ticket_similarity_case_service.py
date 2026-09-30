@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from config.database import SessionLocal
@@ -99,6 +100,49 @@ class TicketSimilarityCaseService:
             last_index_status="pending",
         )
         saved = TicketDao.upsert_ticket_similarity_case(db, case)
+        logger.info(
+            f"相似案例草稿已更新: ticket_id={ticket.ticket_id}, status={saved.case_status}, "
+            f"revision={saved.case_revision}"
+        )
+        return saved
+
+    @classmethod
+    async def upsert_draft_async(
+        cls, db: AsyncSession, ticket: Ticket, rca: TicketRca | None = None, source: str = "ai"
+    ) -> TicketSimilarityCase | None:
+        """结论形成后创建或更新草稿案例（异步主方法，流程与同步版逐行对齐）；信息不足时不创建。"""
+        payload = cls.build_case_payload(ticket, rca)
+        if not payload["rootCause"] and not payload["solution"]:
+            logger.info(f"跳过相似案例草稿: ticket_id={ticket.ticket_id}, reason=缺少根因和解决方案")
+            return None
+        existing = await TicketDao.get_ticket_similarity_case(db, ticket.ticket_id)
+        text = cls.build_case_text(payload, ticket)
+        content_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        status = existing.case_status if existing and existing.case_status == "verified" else "draft"
+        if existing and existing.case_status == "verified" and existing.content_hash != content_hash:
+            status = "draft"
+        revision = (
+            (int(existing.case_revision or 0) + 1)
+            if existing and existing.content_hash != content_hash
+            else int(existing.case_revision or 1)
+            if existing
+            else 1
+        )
+        case = TicketSimilarityCase(
+            ticket_id=ticket.ticket_id,
+            case_status=status,
+            case_source=source,
+            case_revision=revision,
+            content_hash=content_hash,
+            root_cause_summary=payload["rootCause"],
+            solution_summary=payload["solution"],
+            evidence_summary=payload["evidence"],
+            investigation_summary=payload["investigation"],
+            verify_summary=payload["verify"],
+            reusable=status == "verified",
+            last_index_status="pending",
+        )
+        saved = await TicketDao.upsert_ticket_similarity_case_async(db, case)
         logger.info(
             f"相似案例草稿已更新: ticket_id={ticket.ticket_id}, status={saved.case_status}, "
             f"revision={saved.case_revision}"
