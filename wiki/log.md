@@ -1,3 +1,11 @@
+## [2026-09-30] FIX | 登录密码校验告警修复：移除 passlib 改用 bcrypt 直连
+
+- 背景：登录/改密等首次触发密码校验时持续打印 passlib "(trapped) error reading bcrypt version" 告警堆栈（登录功能正常，属噪音日志）。根因：passlib 1.7.4（2020 年后停更）读取 `bcrypt.__about__.__version__`，该属性在 bcrypt 4.1+ 已移除，项目固定 bcrypt==4.1.2 必然触发；passlib 捕获后按回退逻辑继续工作，故结果正确。
+- 实现：pwd_util.py 弃用 CryptContext，直接用 bcrypt.checkpw/hashpw，PwdUtil 两公开方法签名语义不变，6 处调用方零改动；pyproject 移除 passlib[bcrypt]==1.7.4，uv sync 剪除依赖。存量 $2a$ 与新生成 $2b$ 哈希互认，存量密码无需迁移；默认轮次同为 12，超 72 字节截断语义不变（实测确认）。
+- 验证：存量 $2a$ 哈希 admin123 校验 True/错误密码 False；新哈希 $2b$ 轮次 12 闭环 True；passlib 已卸载（ImportError）；ruff 通过。
+- 风险：无功能风险；后续若升级 bcrypt>=5.0，超长密码由截断改为报错（上游更严语义）。
+- 文档：changelog/2026-09-30-passlib-bcrypt-compat-fix.md。
+
 ## [2026-09-22] FEATURE | 配置任务阶段三：失败策略 + 登录失效检测 + 历史记录重跑
 
 - 背景：失败后只能整体重来的语义过严；凭证失效导致失败时用户不知道原因、也不知道失败后该怎么办。阶段三确认方向：重试用关联凭证（更新靠回写）；失败继续/停止由用户自担依赖判断；"执行中人工介入"因 Agent 为单次平铺执行（run_case）且无阶段级命令消费端而暂不具备条件，当前闭环为失败（带失效提示）→ 手动登录/更新凭证映射 → 重跑（最新登录态生效）。
