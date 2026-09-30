@@ -1434,3 +1434,68 @@ RCA 深链创建的快照落库 `source_type='manual'` 而非 'rca'：`TicketSna
   - 案例状态接口：verified 确认 200，落库 reusable=1/verified_by=admin，
     AI_RECOMMENDED 事件写入确认；
   - never awaited=0。
+
+## 阶段5：飞书消息 webhook 入站链全异步化 + sync_external_ticket 大编排保留定论（b18，commit cfa50c7d）
+
+### 范围决策（本阶段核心产出）
+
+**sync_external_ticket 大编排整体保留同步域**，理由链完整可复核：
+
+- 事务边界内含 5 处 AI 外发（字段提取、标题摘要、描述翻译、AI 分类、自动化内
+  相似检索），AI 模型调用与 DB 事务纠缠（批3方法论①）；拆解需把提交点重排为
+  "先落库后补 AI"，但补 AI 失败路径的状态语义（publishState/extractState/
+  automationSnapshot 三方一致性）重构风险大于收益；
+- run_sync_automation 下游牵动通知外发（TicketNotifyService→MessageHandler）、
+  日志拉取创建（TicketLogPullService）、向量刷新、群推送 finalize——每条支线
+  又是独立编排；
+- Celery 降级桥（dispatch_deferred_sync_post_process_task 无 worker 时回退
+  本地线程）与 celery worker 侧任务（celery_tasks.py:714）必须保持同步会话；
+  async 化 worker 侧无意义，宿主同步则编排同步。
+- 整链 30+ 方法迁移需跨 8 个文件，与上述结构性收益不匹配。定论：**该链是
+  sync 域合法终态**，接口层已由 run_in_threadpool 托管不阻塞事件循环。
+
+**SessionLocal 直用点分拣**（全仓 38 处）：
+
+- 合法保留：celery 任务体、后台专用线程（采集线程回调、websocket 线程、
+  hook 执行器）、独立会话回填（审计/日志落库 run_blocking 桥）、批次脚本；
+- 已有双态：日志落库 service（会话类型自适应）、批16 评论出站同步。
+
+### 改造范围（webhook 入站链）
+
+飞书消息事件回调是独立入口（`/ticket/webhook/feishu/message`），不在大编排
+事务内，全链干净可迁移：
+
+- ticket_group_push_anchor_dao：+`list_anchors_by_ticket_id_async`/
+  `match_ticket_ids_by_message_values_async`（锚点索引匹配）。
+- ticket_dao：+`get_comment_by_source_segment_key_async`/
+  `get_comment_by_source_content_hash_async`/`update_comment_async`/
+  `update_message_by_reference_async`。
+- ticket_sync_notify_service：+`update/get_bitable_record_fields_async`
+  （走批6 `_request_feishu_json_async` + 共享租户 token 缓存）+
+  `resolve_feishu_auth_async`（命名对齐）。
+- ticket_comment_core_service：+`upsert_synced_comment_async`——本批最重的
+  方法，分段幂等键查重/内容哈希跨来源去重/覆盖更新+消息流引用回填/新建+
+  external_comment 消息+事件，四分支语义逐行对齐。
+- ticket_message_sync_service：+`handle_feishu_message_event_async` 主流程
+  （配置门禁/chat 白名单/机器人忽略/锚点匹配）+ 4 个 async helper
+  （_match 锚点索引+防跨群、_resolve_sender 飞书用户外发、_reply_anchor、
+  append_comment_to_bitable 多维表格回写）。
+- ticket_controller（webhook）：回调接口换 `async_get_db` 直 await。
+
+### 验证
+
+- ruff 相对批17 IDENTICAL（零新增零消除）。
+- pytest 失败集 30 项 IDENTICAL。
+- await 全链覆盖扫描：15 个新方法调用点零遗漏。
+- sqlite E2E webhook 七分支：
+  1. challenge 握手直通（原样返回）；
+  2. 空消息体 → empty_message；
+  3. messageSync 未启用 → message_sync_disabled；
+  4. 启用后锚点不命中 → ticket_not_matched；
+  5. 文本含工单号命中 → commentAction=created，comment/message/event 三表落库确认
+    （user_name 走飞书用户解析失败兜底"飞书用户"，source_type=feishu_thread）；
+  6. 同 message_id 幂等重放 → commentAction=skipped（commentId 不变）；
+  7. never awaited=0。
+- 注：多维表格回写分支在 E2E 中因 syncFeishuCommentToBitable 未配置而 skipped，
+  其 async 外发层语义与同步版逐行对齐（假凭证行为由批6 E2E 已验证的同层
+  _request_feishu_json_async 保证）。
