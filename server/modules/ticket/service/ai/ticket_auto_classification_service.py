@@ -1,6 +1,8 @@
-from datetime import datetime
+﻿from datetime import datetime
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from modules.ticket.dao.ticket_dao import TicketDao
@@ -219,20 +221,40 @@ class TicketAutoClassificationService:
             f"solution_type={result_payload.get('solutionType') or '-'}, "
             f"problem_pattern={result_payload.get('problemPatternName') or '-'}"
         )
-        return ticket, {
-            "skipped": False,
-            "categoryName": result_payload.get("categoryName"),
-            "issueTypeName": result_payload.get("issueTypeName"),
-            "isProblem": result_payload.get("isProblem"),
-            "rootCauseType": result_payload.get("rootCauseType"),
-            "solutionType": result_payload.get("solutionType"),
-            "resolutionName": result_payload.get("resolutionName"),
-            "problemPatternName": result_payload.get("problemPatternName"),
-            "meta": meta,
-        }
+    @classmethod
+    async def build_ticket_comment_context_async(
+        cls, db: AsyncSession, *, ticket_id: int, limit: int = 30
+    ) -> list[str]:
+        """
+        构建 AI 分类统计使用的评论上下文（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :param limit: 最多取最近评论数量
+        :return: 按时间升序排列的评论文本
+        """
+        stmt = (
+            select(TicketComment)
+            .where(TicketComment.ticket_id == ticket_id)
+            .order_by(TicketComment.create_time.desc(), TicketComment.id.desc())
+            .limit(max(int(limit or 30), 1))
+        )
+        rows = list((await db.execute(stmt)).scalars().all())
+        comment_lines: list[str] = []
+        for comment in reversed(rows):
+            content = str(getattr(comment, "content", "") or "").strip()
+            if not content:
+                continue
+            created_at = getattr(comment, "create_time", None)
+            created_text = created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(created_at, datetime) else ""
+            user_text = str(getattr(comment, "user_name", "") or "").strip() or "未知人员"
+            prefix_parts = [item for item in (created_text, user_text) if item]
+            prefix = " ".join(prefix_parts)
+            comment_lines.append(f"{prefix}：{content}" if prefix else content)
+        return comment_lines
 
     @classmethod
     def build_ticket_stat_current_fields(cls, ticket: Ticket) -> dict[str, Any]:
+
         """
         构建 AI 分类统计需要的当前工单字段。
         :param ticket: 工单对象

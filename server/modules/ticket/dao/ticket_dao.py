@@ -1,4 +1,4 @@
-import math
+﻿import math
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
@@ -3236,6 +3236,39 @@ class TicketDao:
             .limit(limit)
             .all()
         )
+
+    @classmethod
+    async def search_tickets_by_keyword_async(
+        cls, db: AsyncSession, keyword: str, limit: int = 20
+    ) -> list[Ticket]:
+        """
+        按自然语言关键字匹配工单文本字段（异步主方法，语义与同步版一致）。
+        不带 defer：async 会话属性访问触发懒加载会抛 MissingGreenlet（批9 方法论㉜）。
+        :param db: 异步数据库会话
+        :param keyword: 搜索文本
+        :param limit: 返回数量
+        :return: 工单列表
+        """
+        if not keyword:
+            return []
+        stmt = (
+            select(Ticket)
+            .where(Ticket.del_flag == "0")
+            .where(
+                or_(
+                    Ticket.ticket_no.like(f"%{keyword}%"),
+                    Ticket.title.like(f"%{keyword}%"),
+                    Ticket.description.like(f"%{keyword}%"),
+                    Ticket.module_name.like(f"%{keyword}%"),
+                    Ticket.category_name.like(f"%{keyword}%"),
+                    Ticket.root_cause.like(f"%{keyword}%"),
+                    Ticket.solution.like(f"%{keyword}%"),
+                )
+            )
+            .order_by(Ticket.update_time.desc(), Ticket.create_time.desc())
+            .limit(limit)
+        )
+        return list((await db.execute(stmt)).scalars().all())
 
     @classmethod
     async def get_user_options(

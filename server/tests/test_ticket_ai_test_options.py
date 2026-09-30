@@ -1,4 +1,5 @@
-"""轻量AI测试工作台选项接口回归测试。"""
+"""轻量AI测试工作台选项接口回归测试（批13 async 化后改测 _async 主方法）。"""
+import asyncio
 import unittest
 from types import SimpleNamespace
 
@@ -11,7 +12,7 @@ def _fake_query_db():
 
 
 class _ListOptionsStub:
-    """把 options 依赖的方法替换为返回桩数据的上下文管理器。"""
+    """把 options 依赖的方法替换为返回桩数据的异步上下文管理器。"""
 
     def __init__(self, providers, models, templates):
         self.providers = providers
@@ -23,18 +24,22 @@ class _ListOptionsStub:
         from module_admin.service.ai_provider_model_catalog_service import AiProviderModelCatalogService
         from module_admin.service.ai_provider_service import AiProviderService
 
-        self._orig_provider = AiProviderService.get_ai_provider_options_services
-        self._orig_models = AiProviderModelCatalogService.list_model_options_by_provider_code
-        self._orig_templates = AiPromptTemplateService.get_prompt_template_options_services
-        AiProviderService.get_ai_provider_options_services = classmethod(
-            lambda cls, db, usage=None, executor=None: self.providers
-        )
-        AiProviderModelCatalogService.list_model_options_by_provider_code = classmethod(
-            lambda cls, db, provider_code: self.models.get(provider_code, [])
-        )
-        AiPromptTemplateService.get_prompt_template_options_services = classmethod(
-            lambda cls, db, enabled_only=True: self.templates
-        )
+        self._orig_provider = AiProviderService.get_ai_provider_options_services_async
+        self._orig_models = AiProviderModelCatalogService.list_model_options_by_provider_code_async
+        self._orig_templates = AiPromptTemplateService.get_prompt_template_options_services_async
+
+        async def _provider(cls, db, usage=None, executor=None):
+            return self.providers
+
+        async def _models(cls, db, provider_code):
+            return self.models.get(provider_code, [])
+
+        async def _templates(cls, db, enabled_only=True):
+            return self.templates
+
+        AiProviderService.get_ai_provider_options_services_async = classmethod(_provider)
+        AiProviderModelCatalogService.list_model_options_by_provider_code_async = classmethod(_models)
+        AiPromptTemplateService.get_prompt_template_options_services_async = classmethod(_templates)
         return self
 
     def __exit__(self, *args):
@@ -42,14 +47,14 @@ class _ListOptionsStub:
         from module_admin.service.ai_provider_model_catalog_service import AiProviderModelCatalogService
         from module_admin.service.ai_provider_service import AiProviderService
 
-        AiProviderService.get_ai_provider_options_services = self._orig_provider
-        AiProviderModelCatalogService.list_model_options_by_provider_code = self._orig_models
-        AiPromptTemplateService.get_prompt_template_options_services = self._orig_templates
+        AiProviderService.get_ai_provider_options_services_async = self._orig_provider
+        AiProviderModelCatalogService.list_model_options_by_provider_code_async = self._orig_models
+        AiPromptTemplateService.get_prompt_template_options_services_async = self._orig_templates
         return False
 
 
 class TicketAiTestOptionsTests(unittest.TestCase):
-    """get_test_options 结构回归测试。"""
+    """get_test_options_async 结构回归测试。"""
 
     def test_get_test_options_builds_template_task_type_mapping(self):
         """模板选项应携带任务类型归属映射，且不因遍历字典解包错误而崩溃。
@@ -72,7 +77,7 @@ class TicketAiTestOptionsTests(unittest.TestCase):
         templates.append(SimpleNamespace(template_code="ticket_analysis_append_default", template_name="非默认模板"))
 
         with _ListOptionsStub(providers, models, templates):
-            result = TicketLightAiTestService.get_test_options(_fake_query_db())
+            result = asyncio.run(TicketLightAiTestService.get_test_options_async(_fake_query_db()))
 
         self.assertEqual(len(result["taskTypes"]), 5)
         self.assertEqual(result["providers"][0]["providerCode"], "openai_com")

@@ -1,4 +1,4 @@
-from sqlalchemy import select
+﻿from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -87,6 +87,29 @@ class AiPromptTemplateDao:
         if template_categories:
             query = query.filter(SysAiPromptTemplate.template_category.in_(template_categories))
         return query.order_by(SysAiPromptTemplate.sort.asc(), SysAiPromptTemplate.template_id.desc()).all()
+
+    @classmethod
+    async def get_prompt_template_options_async(
+        cls,
+        db: AsyncSession,
+        *,
+        enabled_only: bool = True,
+        template_categories: list[str] | None = None,
+    ):
+        """
+        获取 AI 提示词模板下拉选项（异步主方法，语义与同步版一致）。
+        :param db: 异步orm对象
+        :param enabled_only: 是否仅返回启用中的模板
+        :param template_categories: 可选分类列表
+        :return: 模板列表
+        """
+        stmt = select(SysAiPromptTemplate).where(SysAiPromptTemplate.del_flag == "0")
+        if enabled_only:
+            stmt = stmt.where(SysAiPromptTemplate.enabled.is_(True))
+        if template_categories:
+            stmt = stmt.where(SysAiPromptTemplate.template_category.in_(template_categories))
+        stmt = stmt.order_by(SysAiPromptTemplate.sort.asc(), SysAiPromptTemplate.template_id.desc())
+        return list((await db.execute(stmt)).scalars().all())
 
     @classmethod
     def add_prompt_template_dao(cls, db: Session, prompt_template_data: dict):

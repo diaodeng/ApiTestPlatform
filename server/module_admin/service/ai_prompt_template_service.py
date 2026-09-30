@@ -1,4 +1,4 @@
-import json
+﻿import json
 from datetime import datetime
 from typing import Any
 
@@ -245,6 +245,27 @@ class AiPromptTemplateService:
         """
         categories = [item.strip() for item in str(template_category or "").split(",") if item.strip()]
         templates = AiPromptTemplateDao.get_prompt_template_options(
+            query_db, enabled_only=enabled_only, template_categories=categories or None
+        )
+        return [AiPromptTemplateOptionModel.model_validate(item) for item in templates]
+
+    @classmethod
+    async def get_prompt_template_options_services_async(
+        cls,
+        query_db: AsyncSession,
+        *,
+        template_category: str | None = None,
+        enabled_only: bool = True,
+    ) -> list[AiPromptTemplateOptionModel]:
+        """
+        获取 AI 提示词模板下拉选项（异步主方法，语义与同步版一致）。
+        :param query_db: 异步orm对象
+        :param template_category: 模板分类，支持逗号分隔
+        :param enabled_only: 是否仅返回启用中的模板
+        :return: 模板选项列表
+        """
+        categories = [item.strip() for item in str(template_category or "").split(",") if item.strip()]
+        templates = await AiPromptTemplateDao.get_prompt_template_options_async(
             query_db, enabled_only=enabled_only, template_categories=categories or None
         )
         return [AiPromptTemplateOptionModel.model_validate(item) for item in templates]

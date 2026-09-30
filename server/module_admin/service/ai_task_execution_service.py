@@ -1,6 +1,7 @@
-from datetime import datetime
+﻿from datetime import datetime
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_admin.dao.ai_task_execution_dao import AiTaskExecutionDao
@@ -164,6 +165,92 @@ class AiTaskExecutionService:
             )
         except Exception as exc:
             query_db.rollback()
+            raise exc
+
+    @classmethod
+    async def add_ai_task_execution_services_async(
+        cls,
+        query_db: AsyncSession,
+        execution_data: dict[str, Any],
+    ) -> CrudResponseModel:
+        """
+        新增 AI 任务执行审计记录（异步主方法，语义与同步版一致）。
+        :param query_db: 异步orm对象
+        :param execution_data: 需要保存的执行信息
+        :return: 新增结果
+        """
+        task_type = str(execution_data.get("task_type") or "").strip()
+        task_name = str(execution_data.get("task_name") or "").strip()
+        if not task_type:
+            return CrudResponseModel(is_success=False, message="任务类型不能为空")
+        if not task_name:
+            return CrudResponseModel(is_success=False, message="任务名称不能为空")
+        now = datetime.now()
+        data = dict(execution_data)
+        data["task_type"] = task_type
+        data["task_name"] = task_name
+        data["source_type"] = str(data.get("source_type") or "").strip() or None
+        data["source_ref"] = str(data.get("source_ref") or "").strip() or None
+        data["provider_code"] = str(data.get("provider_code") or "").strip() or None
+        data["prompt_code"] = str(data.get("prompt_code") or "").strip() or None
+        data["model_name"] = str(data.get("model_name") or "").strip() or None
+        data["base_url"] = str(data.get("base_url") or "").strip() or None
+        data["status"] = str(data.get("status") or "pending").strip() or "pending"
+        data["error_message"] = str(data.get("error_message") or "").strip() or None
+        data["created_by_name"] = str(data.get("created_by_name") or "").strip() or None
+        data["create_time"] = data.get("create_time") or now
+        data["update_time"] = data.get("update_time") or now
+        try:
+            db_execution = await AiTaskExecutionDao.add_ai_task_execution_dao_async(query_db, data)
+            await query_db.commit()
+            return CrudResponseModel(
+                is_success=True,
+                message="新增成功",
+                result=cls.build_ai_task_execution_model(db_execution),
+            )
+        except Exception as exc:
+            await query_db.rollback()
+            raise exc
+
+    @classmethod
+    async def update_ai_task_execution_services_async(
+        cls,
+        query_db: AsyncSession,
+        execution_id: int,
+        execution_data: dict[str, Any],
+    ) -> CrudResponseModel:
+        """
+        更新 AI 任务执行审计记录（异步主方法，语义与同步版一致）。
+        :param query_db: 异步orm对象
+        :param execution_id: 执行ID
+        :param execution_data: 更新字段
+        :return: 更新结果
+        """
+        execution_info = await AiTaskExecutionDao.get_ai_task_execution_by_id_async(query_db, execution_id)
+        if not execution_info:
+            return CrudResponseModel(is_success=False, message="审计记录不存在")
+        update_data = dict(execution_data)
+        if "task_type" in update_data:
+            update_data["task_type"] = str(update_data.get("task_type") or "").strip() or execution_info.task_type
+        if "task_name" in update_data:
+            update_data["task_name"] = str(update_data.get("task_name") or "").strip() or execution_info.task_name
+        for key in ("source_type", "source_ref", "provider_code", "prompt_code", "model_name", "base_url", "status"):
+            if key in update_data:
+                update_data[key] = str(update_data.get(key) or "").strip() or None
+        if "error_message" in update_data:
+            update_data["error_message"] = str(update_data.get("error_message") or "").strip() or None
+        update_data["update_time"] = datetime.now()
+        try:
+            await AiTaskExecutionDao.edit_ai_task_execution_dao_async(query_db, execution_id, update_data)
+            await query_db.commit()
+            updated_execution = await AiTaskExecutionDao.get_ai_task_execution_by_id_async(query_db, execution_id)
+            return CrudResponseModel(
+                is_success=True,
+                message="修改成功",
+                result=cls.build_ai_task_execution_model(updated_execution) if updated_execution else None,
+            )
+        except Exception as exc:
+            await query_db.rollback()
             raise exc
 
     @classmethod
