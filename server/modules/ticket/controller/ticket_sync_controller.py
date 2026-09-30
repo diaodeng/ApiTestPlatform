@@ -391,12 +391,11 @@ async def get_custom_statistics_definitions(request: Request):
 async def run_custom_statistics(
     request: Request,
     query_object: TicketCustomStatisticsRunModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """手动执行配置化实时统计，可选择仅预览不发送。"""
     try:
-        result = await run_in_threadpool(
-            TicketCustomStatisticsService.run_profiles,
+        result = await TicketCustomStatisticsService.run_profiles_async(
             query_db,
             trigger_source="manual",
             profile_codes=query_object.profile_codes,

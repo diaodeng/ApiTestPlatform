@@ -904,3 +904,57 @@ embedding service 的 Qdrant/外部 Embedding httpx 同步外发（12 处）。
   601/正确密码回明文→preview/test/refresh 假地址 ConnectError 友好转译→
   delete model item→delete provider→list 复空，19 步全通过；
   never awaited=0，greenlet=0，3 条 ERROR 均为假地址预期 ConnectError 日志。
+
+## 批11：AI 解读与通知外发桥接拆除（sync_notify 域零线程桥接）
+
+### 改造内容
+
+批8 遗留的两类线程池桥（AI 解读桥、MessageHandler 推送桥）在本批全部拆除，
+sync_notify 域实现事件循环零线程桥接：
+
+- **AiPromptTemplateDao**（+1）：get_prompt_template_by_code_async；
+- **AiPromptTemplateService**（+1）：get_prompt_template_texts_by_codes_async
+  （逐模板查库走 async DAO，归一化与排序语义复用）；
+- **TicketLightAiService**（+1）：_call_model_api_async（走批10
+  generate_text_with_usage_async，能力校验 require_provider_eligibility 复用）；
+- **MessageHandler**（+1）：push_async（飞书机器人渠道走批4
+  FeiShuHandler.push_async，payload 解析与 @ 覆盖语义一致）；
+- **TicketSyncNotifyService**（+1）：send_configured_notification_async 门面
+  （推送渠道走 _send_push_messages_async，飞书应用渠道走批6/7 的卡片/文本 async）；
+  4 处桥接点去桥：_send_push_messages_async（MessageHandler.push→push_async）、
+  _build_summary_ai_text_async（拆 _resolve_provider_and_prompt 闭包桥改直 await
+  provider/prompt 查询 + _call_model_api_async）、催办 docstring 更新、
+  run_in_threadpool 与 SessionLocal 死导入移除；
+- **TicketStatisticsNotificationService**（+1）：send_result_async 走
+  send_configured_notification_async；custom_statistics run_profiles_async 内
+  L373 桥拆除；ticket_sync_controller 的 custom-statistics/run 接口从
+  threadpool(同步 run_profiles) 切到直 await run_profiles_async。
+
+### 范围决策
+
+- scheduler_maintenance.py L472 的 run_profiles 同步调用在 celery 调度同步函数内
+  （合法保留）；sync_controller 剩余 4 处 run_in_threadpool（load_sync_config、
+  deferred_dispatch 等）属于未迁移大编排链路，归阶段5；
+- MessageHandler/TestResultPushHandler 其余同步 push 调用方
+  （ticket_notify_service L233、message_util L253）宿主均为同步函数，保留同步版。
+
+### 防回归与事故
+
+- 脚本重跑幂等：append 前按方法名做 SKIP 判断，避免锚点已变时二次追加或断言失败；
+- BOM 陷阱：ticket_light_ai_service.py 带 UTF-8 BOM，读写必须 utf-8-sig，
+  否则 ast.parse 报 U+FEFF invalid non-printable character；
+- 直调验证脚本必须带 DB_TYPE=sqlite 环境变量，否则走 aiomysql 引擎
+  报 read_timeout 连接错误（与代码无关的环境误判）。
+
+### 验证
+
+- AST 扫描：批11 全部 async 方法体内无同步方法裸调用；sync_notify 中
+  run_in_threadpool 实际调用清零；ruff 归一化 471=471 一致；
+  pytest 失败集与批10 基线逐项 IDENTICAL（30 项）；
+- sqlite E2E（sqlite+memory，真实启动）：custom-statistics/definitions、
+  run 无方案业务报错、注入方案后 send=false 预览走 run_profiles_async 直 await、
+  send=true 假飞书凭证报"飞书接口调用失败: invalid param"（async 外发链贯通、
+  错误转译一致）；summary/run 配置 summaryReport 启用 AI（假 provider 地址）
+  后 AI 解读直 await 链捕获 ConnectError 转"工单汇总AI解读失败"告警且通知链
+  正常完成；直调三分支（provider 不存在/aiEnabled=false/未配置 provider）skip
+  语义与同步版一致；never awaited=0、greenlet=0。

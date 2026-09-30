@@ -1,3 +1,5 @@
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_admin.entity.do.ai_prompt_template_do import SysAiPromptTemplate
@@ -129,3 +131,19 @@ class AiPromptTemplateDao:
             .filter(SysAiPromptTemplate.template_id == template_id, SysAiPromptTemplate.del_flag == "0")
             .update(update_data)
         )
+
+
+    @classmethod
+    async def get_prompt_template_by_code_async(cls, db: AsyncSession, template_code: str):
+        """
+        根据模板编码获取详情（异步主方法，语义与同步版一致）。
+        :param db: 异步orm对象
+        :param template_code: 模板编码
+        :return: 提示词模板数据库对象，不存在时返回None
+        """
+        stmt = (
+            select(SysAiPromptTemplate)
+            .where(SysAiPromptTemplate.template_code == template_code, SysAiPromptTemplate.del_flag == "0")
+            .limit(1)
+        )
+        return (await db.execute(stmt)).scalars().first()

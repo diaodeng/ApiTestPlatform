@@ -10,7 +10,6 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
-from starlette.concurrency import run_in_threadpool
 
 from modules.ticket.dao.ticket_custom_statistics_dao import TicketCustomStatisticsDao
 from modules.ticket.entity.do.ticket_do import Ticket
@@ -339,8 +338,8 @@ class TicketCustomStatisticsService:
     ) -> list[dict[str, Any]]:
         """读取配置并执行指定方案（异步主方法）；未指定时执行全部启用方案。
 
-        通知发送链（TicketStatisticsNotificationService.send_result）内部含飞书应用与
-        MessageHandler 同步外发，阶段5前不允许在事件循环内直呼，统一经 run_in_threadpool 桥接。
+        通知发送链（TicketStatisticsNotificationService.send_result_async）已全链 async，
+        飞书应用与推送渠道外发直 await，事件循环零线程桥接。
         """
         config = await TicketSyncConfigService.load_sync_config(db)
         configured_profiles = config.get("customStatisticsProfiles")
@@ -370,8 +369,7 @@ class TicketCustomStatisticsService:
             response = result.to_response()
             notification = cls.resolve_notification_config(profile["notification"], config.get("feishuAuth"))
             if send and notification.get("enabled"):
-                response["notification"] = await run_in_threadpool(
-                    TicketStatisticsNotificationService.send_result,
+                response["notification"] = await TicketStatisticsNotificationService.send_result_async(
                     db,
                     notification=notification,
                     result=response,

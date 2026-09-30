@@ -10,9 +10,7 @@ import httpx
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
-from starlette.concurrency import run_in_threadpool
 
-from config.database import SessionLocal
 from module_admin.dao.ai_provider_dao import AiProviderDao
 from module_admin.entity.do.user_do import SysUser
 from module_admin.service.ai_prompt_template_service import AiPromptTemplateService
@@ -3872,11 +3870,7 @@ class TicketSyncNotifyService:
         content: str,
         at_user_ids: list[str] | None = None,
     ) -> int:
-        """按推送配置发送消息（异步主方法：配置查询走 async DAO，渠道外发保持同步 MessageHandler）。
-
-        MessageHandler.push 内部为同步 HTTP 外发且无异步实现，事件循环内必须经
-        run_in_threadpool 桥接，避免阻塞其他请求。
-        """
+        """按推送配置发送消息（异步主方法：配置查询走 async DAO，飞书机器人渠道走 push_async）。"""
         success_count = 0
         for push_id in push_ids:
             try:
@@ -3884,11 +3878,9 @@ class TicketSyncNotifyService:
                 if not push_row:
                     logger.warning(f"推送配置不存在，已跳过: push_id={push_id}")
                     continue
-                await run_in_threadpool(
-                    lambda row=push_row: MessageHandler(PushModel.model_validate(row), {}).push(
-                        content=content,
-                        at_user_ids=at_user_ids,
-                    )
+                await MessageHandler(PushModel.model_validate(push_row), {}).push_async(
+                    content=content,
+                    at_user_ids=at_user_ids,
                 )
                 success_count += 1
             except Exception as exc:
@@ -4510,7 +4502,7 @@ class TicketSyncNotifyService:
         email: str | None = None,
         is_all: bool = False,
     ) -> dict[str, Any]:
-        """执行按人催办通知（异步主方法：飞书外发走 async 链，推送渠道经 run_in_threadpool 桥接）。"""
+        """执行按人催办通知（异步主方法：飞书外发与推送渠道均走 async 链，事件循环零线程桥接）。"""
         if not bool(config.get("enabled")):
             logger.info(f"人员催办通知跳过: enabled=false, trigger={trigger_source}")
             return {"triggerSource": trigger_source, "skipped": True, "skipReason": "人员催办开关未启用"}
@@ -5083,11 +5075,7 @@ class TicketSyncNotifyService:
         config: dict[str, Any],
         summary: dict[str, Any],
     ) -> tuple[str, dict[str, Any]]:
-        """调用轻量 AI 生成汇总统计解读（异步主方法：DAO 查询与模型调用经 run_in_threadpool 桥接）。
-
-        AI Provider/Prompt 的同步 DAO 与 _call_model_api（同步 httpx）尚未迁移，
-        且其依赖的 ORM 对象需在同步会话中读取——统一桥接到线程池执行。
-        """
+        """调用轻量 AI 生成汇总统计解读（异步主方法：批10/批11 后 DAO、提示词与模型调用全链直 await）。"""
         if not bool(config.get("aiEnabled")):
             return "", {"skipped": True, "skipReason": "aiEnabled=false"}
         provider_code = str(config.get("aiProviderCode") or "").strip()
@@ -5100,24 +5088,23 @@ class TicketSyncNotifyService:
                 "promptCode": prompt_code,
             }
 
-        def _resolve_provider_and_prompt():
-            with SessionLocal() as sync_db:
-                provider = AiProviderDao.get_ai_provider_by_code(sync_db, provider_code)
-                if not provider or not bool(getattr(provider, "enabled", True)):
-                    return None, None, "Provider不存在或已停用"
-                prompt_templates = AiPromptTemplateService.get_prompt_template_texts_by_codes(sync_db, [prompt_code])
-                if not prompt_templates:
-                    return None, None, "提示词模板不存在或未启用"
-                return provider, prompt_templates[0], ""
-
-        provider, prompt_template, resolve_error = await run_in_threadpool(_resolve_provider_and_prompt)
-        if resolve_error:
+        provider = await AiProviderDao.get_ai_provider_by_code_async(db, provider_code)
+        if not provider or not bool(getattr(provider, "enabled", True)):
             return "", {
                 "skipped": True,
-                "skipReason": resolve_error,
+                "skipReason": "Provider不存在或已停用",
                 "providerCode": provider_code,
                 "promptCode": prompt_code,
             }
+        prompt_templates = await AiPromptTemplateService.get_prompt_template_texts_by_codes_async(db, [prompt_code])
+        if not prompt_templates:
+            return "", {
+                "skipped": True,
+                "skipReason": "提示词模板不存在或未启用",
+                "providerCode": provider_code,
+                "promptCode": prompt_code,
+            }
+        prompt_template = prompt_templates[0]
         system_prompt = AiPromptTemplateService.render_prompt_text(
             prompt_template.get("promptContent") or "",
             {
@@ -5130,8 +5117,7 @@ class TicketSyncNotifyService:
         )
         user_prompt = cls._build_summary_ai_user_prompt(summary)
         try:
-            ai_text = await run_in_threadpool(
-                TicketLightAiService._call_model_api,
+            ai_text, _ = await TicketLightAiService._call_model_api_async(
                 provider=provider,
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
@@ -5291,4 +5277,68 @@ class TicketSyncNotifyService:
             "statSummary": summary,
             "messageVariables": variables,
             "aiSummaryMeta": ai_summary_meta,
+        }
+
+
+    @classmethod
+    async def send_configured_notification_async(
+        cls,
+        db: AsyncSession,
+        *,
+        config: dict[str, Any],
+        content: str,
+        feishu_card: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """
+        按通用渠道配置发送文本或飞书卡片通知（异步主方法，语义与同步版一致：
+        推送渠道走 MessageHandler.push_async，飞书应用渠道走批6/7 async 链）。
+        :param db: 异步数据库会话。
+        :param config: 包含 sendMode、pushIds、appChatIds、appId、appSecret 的通知配置。
+        :param content: 推送配置和飞书文本消息使用的正文。
+        :param feishu_card: 可选飞书交互卡片，传入后飞书应用渠道发送卡片。
+        :return: 各渠道发送结果摘要。
+        """
+        send_mode = cls._normalize_send_mode(config.get("sendMode"))
+        push_ids = cls._normalize_push_ids(config.get("pushIds"))
+        chat_ids = cls._normalize_chat_ids(config.get("appChatIds"))
+        app_id, app_secret = cls._resolve_feishu_auth(config)
+        enable_push = send_mode in {cls.SEND_MODE_PUSH_CONFIG, cls.SEND_MODE_HYBRID} and bool(push_ids)
+        enable_feishu = (
+            send_mode in {cls.SEND_MODE_FEISHU_APP, cls.SEND_MODE_HYBRID}
+            and bool(chat_ids and app_id and app_secret)
+        )
+        if not enable_push and not enable_feishu:
+            reason = "未配置可用通知渠道"
+            logger.info(f"通用通知跳过: send_mode={send_mode}, reason={reason}")
+            return {"skipped": True, "skipReason": reason, "sendMode": send_mode}
+
+        push_success_count = (
+            await cls._send_push_messages_async(db, push_ids=push_ids, content=content) if enable_push else 0
+        )
+        if enable_feishu:
+            chat_success_count = (
+                await cls.send_feishu_card_messages_async(
+                    app_id=app_id,
+                    app_secret=app_secret,
+                    chat_ids=chat_ids,
+                    card=feishu_card,
+                )
+                if isinstance(feishu_card, dict)
+                else await cls._send_feishu_text_messages_async(
+                    app_id=app_id,
+                    app_secret=app_secret,
+                    receive_id_type="chat_id",
+                    receive_ids=chat_ids,
+                    content=content,
+                )
+            )
+        else:
+            chat_success_count = 0
+        return {
+            "skipped": False,
+            "sendMode": send_mode,
+            "pushCount": len(push_ids),
+            "pushSuccessCount": push_success_count,
+            "chatCount": len(chat_ids),
+            "chatSuccessCount": chat_success_count,
         }
