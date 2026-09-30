@@ -1311,3 +1311,78 @@ sync_notify 域实现事件循环零线程桥接：
   掩码标记）→修改（不带密码保留旧密码）→重名拒绝 601→启停→
   runtime→快照配置 get+put→列表复核→删除→删后查 601）全部通过；
   never awaited=0。
+
+## 批16：工单协同写链路异步化（评论/消息/RCA 直 await）+ 修复快照接口 500 与事件写入坏链（b16，commit bcc5a292）
+
+### 改造范围
+
+深链分拣结论：`change_ticket_status` / `create_knowledge_from_ticket` / `export_tickets`
+按批3方法论①保留同步域——事务边界内含 AI 分类外发、知识提炼外发、通知链路。
+本批改造面收敛为三条短写链 + 一条读链：
+
+- ticket_dao：+`upsert_ticket_similarity_case_async`（对齐 sync 版：查重→add 或
+  13 字段属性覆盖→flush，保留人工确认状态语义）。
+- TicketCommentCoreService：+`add_message_async`（复用 `TicketDao.add_message`，
+  签名与 sync 版逐参对齐）。
+- TicketSimilarityCaseService：+`upsert_draft_async`（查重/SHA256 哈希/revision
+  递增/verified 保护语义逐行对齐；`build_case_payload`/`build_case_text` 为纯函数直接复用）。
+- TicketService：
+  - +`add_comment_async`：评论落库→消息流→事件→commit；出站同步（bitable/飞书话题）
+    与 sync 版不同，改为 **主事务 commit 后用独立同步会话（SessionLocal）+ run_in_threadpool
+    执行**——外发函数 `sync_local_comment_outbound` 对 DB 只读，独立会话无事务边界影响；
+    先提交再外发避免 sqlite 双会话锁竞争；外发异常仅告警不影响评论已落库（与 sync 版
+    吞异常语义一致）。
+  - +`add_message_async`：消息流→事件→commit→可选 AI 追问走
+    `create_analysis_task_services_async`（该 async 版内部自带 commit，与 sync 版语义一致）。
+  - +`upsert_rca_async`：RCA upsert→工单根因/方案回写→processed_at 判定→事件→
+    `create_snapshot`（async 版）→`upsert_draft_async`→commit→线程池索引投递
+    （`enqueue_index_for_ticket` 线程池合法保留）。
+  - +`get_messages_services_async`：读链直 await；相似工单查询用异步变体
+    `search_similar_tickets_by_ticket_async`（向量 missing/stale 时不补偿刷新，
+    返回状态由前端引导重建，与批15 确立的异步链路语义一致）。
+- controller（ticket_crud_controller）：comments POST / messages GET+POST / rca PUT /
+  snapshots POST 五接口换 `AsyncSession + async_get_db` 直 await，去 run_in_threadpool 双跳。
+
+### 顺手修复的既存缺陷（非本批引入，E2E 暴露）
+
+1. **快照接口 100% 500**：`add_ticket_snapshot` 用 `run_in_threadpool(TicketService.create_snapshot, ...)`
+   调用的是 async 函数——线程池内调用只返回协程对象，`.is_success` 必炸 AttributeError。
+   修复：换 AsyncSession 依赖直 await。教训：async 函数绝不能作为 run_in_threadpool 目标，
+   这类错误静态检查不报、调用即坏。
+2. **事件写入坏链**：`create_snapshot_sync` 内调用 `TicketDao.add_event_sync_sync`——
+   DAO 无此方法（批2 大批量迁移时多打一个后缀），change_ticket_status 深链与 sync 版
+   upsert_rca 经此路径时必炸 AttributeError。修复：改为 `add_event_sync`。
+   教训：`xxx_sync_sync` 双后缀名是迁移期 sed 事故特征，可用
+   `grep -oE "\.(add|update|upsert|list|get)_[a-z_]*_sync_sync"` 做全仓排查。
+3. **async 版 create_snapshot 内部误用**：async 版对 AsyncSession 调同步
+   `_add_message`/`add_event_sync`（sync flush 在 AsyncSession 上会炸或静默丢数据）。
+   修复：改 `TicketCommentCoreService.add_message_async` + `TicketDao.add_event` 并补 await。
+   该方法此前无调用方（死代码），本批 upsert_rca_async 让它复活前必须先修。
+
+### 既存语义说明（不改动，记录备查）
+
+RCA 深链创建的快照落库 `source_type='manual'` 而非 'rca'：`TicketSnapshotModel.source_type`
+默认值是 `"manual"`（非 None），`exclude_none=True` 不剔除，`data.update(explicit)` 覆盖了
+传入的 `source_type="rca"`。sync 版 `create_snapshot_sync` 行为完全相同（既存语义），
+按"迁移保留业务语义"原则不改，避免本批混入行为变更。
+
+### 验证
+
+- ruff 归一化对比批15 基线：IDENTICAL（零新增；注意基线需 `sort -u` 去重，
+  concise 输出含 `Found N errors` 统计行需过滤）。
+- pytest 全量：失败集 30 项与批15 基线逐项 IDENTICAL（24F/6E/569P）。
+- AST 扫描：新增 7 个 async 方法全部调用点 await 覆盖。
+- sqlite E2E（五接口实测）：
+  - GET messages 200：异步读链正常，相似查询返回 stale 状态与引导提示（不补偿刷新）；
+  - POST comments 200：评论落库+消息流+事件；outboundSync 返回
+    `{"skipped": true, "reason": "message_sync_disabled"}`——出站链真实执行了配置检查
+    （sqlite 种子库未启用消息同步），不再是硬编码 skip；
+  - POST messages 200：消息落库+事件，run_ai=false 不触发 AI；
+  - PUT rca 200：RCA upsert+工单回写（root_cause_type/processed_at）+事件+快照 V1+
+    案例草稿（draft/rca/revision=1/last_index_status=ready）；
+  - POST snapshots 200（修复验证）：快照 V2 生成。
+  - GET messages 复查：messages=4（评论/消息/快照V1/快照V2 消息流）、snapshots=2、
+    latestSnapshot 正确。
+  - never awaited=0。
+- 剩余风险：出站同步改为 commit 后执行，若外发成功但进程恰在响应前崩溃，
+  sync 版会回滚整单而 async 版评论已落库——语义差异极小且方向更安全（评论不丢）。
