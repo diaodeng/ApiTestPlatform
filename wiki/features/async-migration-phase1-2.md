@@ -958,3 +958,111 @@ sync_notify 域实现事件循环零线程桥接：
   后 AI 解读直 await 链捕获 ConnectError 转"工单汇总AI解读失败"告警且通知链
   正常完成；直调三分支（provider 不存在/aiEnabled=false/未配置 provider）skip
   语义与同步版一致；never awaited=0、greenlet=0。
+
+## 批12：工单 AI 分析全链异步化（ticket_ai_analysis_service 5110行深水区）
+
+### 改造内容
+
+**DAO 层（+21 async）**
+
+- ticket_ai_dao.py +16：repo-mapping CRUD（get/add+flush/update Core
+  update/delete/get_repo_mapping_by_project_and_version_id）、任务读写
+  （get_task_by_id/add_task/update_task/list_ticket_tasks_async 走
+  AsyncPageUtil.paginate 不带 defer（批9 方法论㉜））、幂等三查
+  （get_successful_task_by_request_fingerprint/get_active_task_by_request_fingerprint/
+  get_last_successful_task_by_ticket）、build_repo_mapping_stmt_async（返回
+  select stmt 供 service 手动分页）、is_result_replied_async；
+- module_admin/dao/ai_task_execution_dao.py +3：get_by_id/add+flush/edit
+  （Core update where del_flag=='0'）；
+- ticket_log_pull_dao.py +1：get_latest_success_record_by_ticket_id_async
+  （不带 defer）。
+
+**Service 层（ticket_ai_analysis_service 32 个 async）**
+
+- create/retry/cancel/resend 四个生命周期入口 _async 版：
+  create 与 sync 版逐行对齐（顺序：ticket→version→mapping→version_key→
+  context→prompt_layers→templates→forceRefresh/selectedCodes→provider 段→
+  agent_code 覆盖→extraInstruction→promptLayers→schema_payload→
+  workspace_root/task_id/workspace_dir→第一次 snapshot→_build_prompt→
+  fingerprint（含 schema_payload/request/task_id）→requestFingerprint→
+  force_refresh 包裹的幂等块（成功指纹/活跃任务）→agent 校验→第二次
+  snapshot+requestFingerprint→audit→task 构建→try/commit/queue_task/
+  IntegrityError 兜底）；
+- 查改入口 4 个：list_repo_mapping_services_async（decorate 改收
+  (rows, version_map) 两参数版——嵌套同步函数内不能 await，异步查询提到
+  外层）、save/delete_repo_mapping_services_async、get_task_list_services_async
+  （顺带修复 sync 版直接调 async _attach_task_version_labels 的既有协程泄漏）；
+- 辅助 17 个：_get_config_text/int_async、_resolve_workspace_root/project_name/
+  mapping/log_pull_record_async、_ensure_version_id_for_analysis_async（版本
+  回填链）、_resolve/validate_agent_connected_async、_resolve_log_analysis_
+  options_async、_resolve_ai_provider_async、_build_context_payload_async、
+  _resolve_task_attempt_no_async（AsyncSessionLocal 独立会话查审计）、
+  _record_reuse_event_async、_ensure_task_execution_record_async、
+  _mark_task_status_async、_update_execution_record_async、
+  _mark_repo_default_if_needed_async（Core update）；
+- resend 闭包桥接保留：群推送主编排 send_ai_result_thread_reply 仍是同步域，
+  经 run_in_threadpool 闭包（内用 SessionLocal 独立同步会话重查工单），
+  阶段5 迁移后拆除。
+
+**Controller（ticket_ai_controller 9 接口全切）**
+
+- 9 接口（repo-mapping list/add/edit/delete + task list + create/retry/
+  cancel/resend）全部 AsyncSession+async_get_db 直 await service _async
+  方法，零 run_in_threadpool。
+
+### E2E 揪出的 4 个真缺陷（均已修复）
+
+1. **_build_context_payload_async 三处臆造**：返回结构写成扁平
+   ticketId/ticketNo/... 自创形态（sync 版是 ticket/timeline/messages/...
+   嵌套）、search_text 漏 root_cause/solution、访问不存在的 ticket.priority
+   属性（ORM 是 customer_priority/internal_priority）。E2E create 直接
+   AttributeError 暴露。按 sync 版 L1715-1878 逐行重写；
+2. **批9 expire_all 优化的组合缺陷**：_score_embedding_pages_async 每页
+   expire_all() 清空会话身份映射（内存优化），把 create 链早前加载的
+   ticket/mapping 一并过期；同步会话可透明重查未暴露，异步会话后续
+   transform_result 属性访问触发 MissingGreenlet。修法：search 完成后
+   await db.refresh(ticket/mapping) 显式刷新（不动批9 优化本身）；
+3. **requested_model_name UnboundLocalError**：定义在 if selected_provider_
+   code 块内，审计段在块外引用——sync 版同样带此隐藏缺陷（真实请求总带
+   provider 未暴露）。两版同步修复：初始化提到 if 块外；
+4. **后台线程链调用 async-only DAO**：_get_version_key 与 sync save_repo_
+   mapping 调 TicketVersionDao.get_version_by_id——该方法已只有 async 版
+   （ticket_version_dao 是早期迁移文件），同步 Session 传入返回协程，
+   后台线程跑任务报 "'coroutine' object has no attribute 'version_key'"。
+   改调 get_version_by_id_sync 修复，并用 AST 审计脚本确认全文件再无
+   同步函数调用 async-only DAO 的残留。
+
+### 同步版保留决策（归属验证）
+
+- sync create 的两个 service 调用方均合法：TicketService.add_message
+  （controller run_in_threadpool 桥接的同步方法）、log_pull _process_download
+  链（ThreadPoolExecutor(max_workers=2) 后台线程池，批9 方法论㉞）；
+- _process_task/_run_task 后台线程链整体保留同步，httpx L908 归属该链不动；
+- E2E 中 HEAD sync 版对照还发现既有 bug：sync save_repo_mapping_services
+  已无任何调用方但内部调 async-only DAO，本身是死代码（阶段6 清理）。
+
+### 方法论
+
+- ㊺ AST 调用归属审计脚本化：解析 service 文件收集"DAO 方法名→
+  async/sync 实现"，再遍历每个同步函数体的 XDao.yyy(db) 调用，
+  报告 async-only 命中——比逐处人眼排查可靠，批13+ 继续用；
+- ㊻ E2E 报错栈要追到底层帧：MissingGreenlet 表面看是 transform_result
+  问题，解析日志 ANSI 后定位业务帧才发现根因在 search_tickets_async 的
+  expire_all（跨批组合缺陷）；
+- ㊼ 状态机时序敏感分支用直调验证：cancel created→canceled 在假 Agent
+  场景下任务 1 秒内进 FAILED，HTTP 时序赶不上，把任务置回 created 后
+  直调 async 方法验证（等价状态机分支）。
+
+### 验证
+
+- AST 扫描：批12 六文件 async 方法体内 _async 后缀调用漏 await = 0；
+  同步函数调用 async-only DAO = 0（修复后）；ruff 归一化与 HEAD diff = 0；
+- pytest 失败集与 HEAD 基线逐项 IDENTICAL（30 项：24F+6E）；
+- sqlite E2E（真实启动 9099）：repo-mapping 新增/编辑（默认互斥 async
+  链）/分页列表（decorate 两参数版，versionName 回填正确）/删除全通；
+  create 六分支（无 Agent、Agent 不存在、Provider 不存在、Agent 在线
+  完整链任务创建成功、版本缺失、映射缺失）语义与 sync 版一致；任务
+  后台执行→失败（假 Agent 离线判定正确）→retry 重提交→cancel 终态
+  拒绝+created→canceled 真实取消（直调验证）→resend 无锚点 skip 语义
+  正确；幂等 create 同参数 outcome=created（新指纹因任务ID参与计算，
+  与 sync 版行为一致）；never awaited=0、greenlet=0（修复后）。

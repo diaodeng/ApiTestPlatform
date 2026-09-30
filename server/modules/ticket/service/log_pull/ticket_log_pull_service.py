@@ -6464,3 +6464,145 @@ class TicketLogPullService:
             message="已请求停止任务",
             result={"recordId": record_id, "status": TicketLogPullStatus.CANCELLED.value},
         )
+
+    @classmethod
+    async def get_log_pull_content_services_async(
+        cls, query_db: AsyncSession, record_id: int, query: TicketLogPullContentQueryModel | None = None
+    ) -> TicketLogPullContentModel | None:
+        """
+        获取日志拉取记录中的解压文本内容（异步主方法，stored 分支语义与同步版一致）。
+
+        同步版的 archive 分支依赖文件系统解压与实时截取，AI 分析上下文只使用
+        入库正文（stored）；查询模型对非法 view_mode 的校验（仅 stored/archive）
+        与同步版一致，传 original 会抛 ValueError 由调用方兜底。
+        :param query_db: 异步数据库会话
+        :param record_id: 日志拉取记录ID
+        :param query: 查看日志时的时间范围参数
+        :return: 日志文本内容
+        """
+        record = await TicketLogPullDao.get_record_by_id_async(query_db, record_id)
+        if not record:
+            return None
+        text = cls._decompress_text(record.compressed_content)
+        view_mode = str(getattr(query, "view_mode", "stored") or "stored").strip().lower()
+        if view_mode not in {"stored", "archive"}:
+            raise ValueError("查看模式仅支持 stored 或 archive")
+        return TicketLogPullContentModel(
+            record_id=record.id,
+            view_begin_time=record.log_begin_time,
+            view_end_time=record.log_end_time,
+            view_source="stored",
+            content_summary=record.content_summary,
+            text=text,
+            content_char_count=record.content_char_count or len(text),
+            content_truncated=bool(record.content_truncated),
+            matched_entry_count=record.matched_entry_count or 0,
+            archive_entry_count=record.archive_entry_count or 0,
+            storage_path=record.storage_path,
+            command_result_url=record.command_result_url,
+        )
+
+    @classmethod
+    async def _update_ticket_version_id_async(
+        cls, query_db: AsyncSession, ticket_id: int, version_key: str
+    ) -> int | None:
+        """
+        将日志中的版本文本解析为工单发生版本ID（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :param version_key: 版本号
+        :return: 版本中心ID，失败返回空
+        """
+        ticket = await TicketDao.get_ticket_by_id(query_db, ticket_id)
+        if not ticket:
+            return None
+        normalized_version_key = normalize_ticket_version_key(version_key)
+        if not normalized_version_key:
+            return None
+        if ticket.affected_version_id:
+            return ticket.affected_version_id
+        ticket.update_by = "system"
+        ticket.update_time = datetime.now()
+        version = await TicketVersionService.assign_detected_ticket_version(
+            query_db,
+            ticket,
+            version_type="affected",
+            version_key=normalized_version_key,
+            source="log_extract",
+        )
+        await query_db.commit()
+        return version.version_id if version else None
+
+    @classmethod
+    async def _extract_version_key_from_text_with_session_async(
+        cls, db: AsyncSession, text: str | None
+    ) -> str:
+        """
+        从日志文本中按存储配置的版本提取正则提取版本号（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param text: 日志文本
+        :return: 版本号，失败返回空字符串
+        """
+        if not text:
+            return ""
+        patterns = (await cls.get_storage_config_dict_async(db)).get("versionExtractPatterns")
+        return extract_version_key_by_patterns(text, patterns)
+
+    @classmethod
+    async def ensure_ticket_version_id_from_log_async(
+        cls, query_db: AsyncSession, ticket_id: int, record_id: int
+    ) -> int | None:
+        """
+        日志拉取成功后确保工单具备发生版本ID，缺失时从日志正文提取并回填（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :param record_id: 日志拉取记录ID
+        :return: 可用版本中心ID，未命中返回空
+        """
+        ticket = await TicketDao.get_ticket_by_id(query_db, ticket_id)
+        if not ticket:
+            return None
+        if ticket.affected_version_id:
+            return ticket.affected_version_id
+
+        log_text = ""
+        try:
+            log_content_model = await cls.get_log_pull_content_services_async(query_db, record_id)
+            log_text = log_content_model.text if log_content_model else ""
+        except Exception as exc:
+            logger.warning(f"日志拉取记录[{record_id}] 提取版本号前读取日志失败: {exc}")
+        version_key = await cls._extract_version_key_from_text_with_session_async(query_db, log_text)
+        if not version_key:
+            await cls._log_chain_step_async(
+                query_db,
+                ticket_id=ticket_id,
+                record_id=record_id,
+                step="version-backfill",
+                status="skipped",
+                reason="未从日志中提取到版本号",
+            )
+            return None
+        try:
+            version_id = await cls._update_ticket_version_id_async(query_db, ticket_id, version_key)
+            await cls._log_chain_step_async(
+                query_db,
+                ticket_id=ticket_id,
+                record_id=record_id,
+                step="version-backfill",
+                status="success" if version_id else "failed",
+                reason="已从日志提取并回填版本中心ID" if version_id else "版本中心记录创建失败",
+                detail={"versionId": version_id},
+            )
+        except Exception as exc:
+            await query_db.rollback()
+            logger.warning(f"日志拉取记录[{record_id}] 回填工单版本号失败: {exc}")
+            await cls._log_chain_step_async(
+                query_db,
+                ticket_id=ticket_id,
+                record_id=record_id,
+                step="version-backfill",
+                status="failed",
+                reason=str(exc),
+            )
+            return None
+        return version_id

@@ -1371,3 +1371,28 @@ class TicketLogPullDao:
         if search_filters:
             stmt = stmt.where(or_(*search_filters))
         return await AsyncPageUtil.paginate(db, stmt, query.page_num, query.page_size, query.is_page)
+
+
+    @classmethod
+    async def get_latest_success_record_by_ticket_id_async(
+        cls, db: AsyncSession, ticket_id: int
+    ) -> TicketLogPullRecord | None:
+        """
+        查询指定工单最近一条成功的日志拉取记录（异步主方法，语义与同步版一致）。
+
+        注意：不带 defer 选项（批9 结论：AsyncPageUtil/异步序列化路径触碰
+        defer 列会抛 MissingGreenlet；同步懒加载本就实际加载大列）。
+        :param db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :return: 成功的日志拉取记录，未命中返回 None
+        """
+        stmt = (
+            select(TicketLogPullRecord)
+            .where(
+                TicketLogPullRecord.ticket_id == ticket_id,
+                TicketLogPullRecord.status == "success",
+            )
+            .order_by(TicketLogPullRecord.create_time.desc(), TicketLogPullRecord.id.desc())
+            .limit(1)
+        )
+        return (await db.execute(stmt)).scalars().first()
