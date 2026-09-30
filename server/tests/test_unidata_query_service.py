@@ -2,7 +2,12 @@
 import pytest
 from pydantic import ValidationError
 
-from modules.unidata.entity.vo.unidata_vo import UnidataQueryRequestModel, UnidataQueryResultModel, UnidataSourceModel
+from modules.unidata.entity.vo.unidata_vo import (
+    UnidataQueryRequestModel,
+    UnidataQueryResultModel,
+    UnidataSourceModel,
+    UnidataTableQueryModel,
+)
 from modules.unidata.service.unidata_config_service import UnidataConfigService
 from modules.unidata.service.unidata_engine_service import UnidataEngineService
 from modules.unidata.service.unidata_gateway_service import UnidataGatewayService
@@ -130,6 +135,16 @@ async def test_execute_query_normalizes_result(monkeypatch):
 def test_query_request_rejects_blank_sql():
     with pytest.raises(ValidationError):
         UnidataQueryRequestModel(sql="   ")
+
+
+def test_table_query_accepts_frontend_chunk_page_size():
+    """回归：前端按 200 条分块加载库下表，page_size 上限放宽到 1000（网关收集上限），
+    不应再触发依赖解析阶段的 Pydantic 校验 500。"""
+    model = UnidataTableQueryModel(dbName="dmall_bpcs", pageNo=1, pageSize=200)
+    assert model.page_size == 200
+    with pytest.raises(ValidationError):
+        UnidataTableQueryModel(dbName="dmall_bpcs", pageNo=1, pageSize=1001)
+
 
 
 async def test_engine_service_probes_candidates_and_uses_cache(monkeypatch):
