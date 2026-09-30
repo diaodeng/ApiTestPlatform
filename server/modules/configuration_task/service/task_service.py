@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from loguru import logger
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_hrm.dao.agent_dao import AgentDao
@@ -59,22 +59,22 @@ class ConfigurationTaskService:
         return user.user_name if user else "system"
 
     @classmethod
-    def create_task(
+    async def create_task(
         cls,
-        db: Session,
+        db: AsyncSession,
         model: ConfigurationTaskCreateModel,
         current_user: CurrentUserModel,
     ) -> ConfigurationTaskServiceResult:
         """创建配置任务，要求 Agent 已登记；初始无发布版本。"""
         operator = cls._operator(current_user)
-        agent = AgentDao.get_agent_by_code(db, model.agent_code)
+        agent = await AgentDao.get_agent_by_code(db, model.agent_code)
         if not agent:
             return ConfigurationTaskServiceResult(False, "Agent 未登记")
         variables_json = _dumps(model.variables or {})
         if len(variables_json.encode("utf-8")) > TASK_VARIABLES_MAX_BYTES:
             return ConfigurationTaskServiceResult(False, "variables 超过大小限制")
         now = datetime.now()
-        row = ConfigurationTaskDao.add_task(
+        row = await ConfigurationTaskDao.add_task(
             db,
             {
                 "task_name": model.task_name,
@@ -89,21 +89,21 @@ class ConfigurationTaskService:
                 "remark": model.remark or "",
             },
         )
-        db.commit()
+        await db.commit()
         logger.info(f"创建配置任务，task_id={row.task_id}，agent_code={row.agent_code}，operator={operator}")
         return ConfigurationTaskServiceResult(True, "任务创建成功", cls.to_task_model(row))
 
     @classmethod
-    def update_task(
+    async def update_task(
         cls,
-        db: Session,
+        db: AsyncSession,
         task_id: int,
         model: ConfigurationTaskUpdateModel,
         current_user: CurrentUserModel,
     ) -> ConfigurationTaskServiceResult:
         """更新任务基础信息；不改变已发布版本。"""
         operator = cls._operator(current_user)
-        row = ConfigurationTaskDao.get_task(db, task_id)
+        row = await ConfigurationTaskDao.get_task(db, task_id)
         if not row:
             return ConfigurationTaskServiceResult(False, "任务不存在")
         values: dict = {}
@@ -112,7 +112,7 @@ class ConfigurationTaskService:
         if model.description is not None:
             values["description"] = model.description
         if model.agent_code is not None and model.agent_code != row.agent_code:
-            agent = AgentDao.get_agent_by_code(db, model.agent_code)
+            agent = await AgentDao.get_agent_by_code(db, model.agent_code)
             if not agent:
                 return ConfigurationTaskServiceResult(False, "Agent 未登记")
             values["agent_code"] = model.agent_code
@@ -128,35 +128,37 @@ class ConfigurationTaskService:
         if not values:
             return ConfigurationTaskServiceResult(True, "无变更", cls.to_task_model(row))
         values["update_by"] = operator
-        ConfigurationTaskDao.update_task(db, task_id, values)
-        db.commit()
+        await ConfigurationTaskDao.update_task(db, task_id, values)
+        await db.commit()
         logger.info(f"更新配置任务，task_id={task_id}，operator={operator}，fields={sorted(values)}")
-        refreshed = ConfigurationTaskDao.get_task(db, task_id)
+        refreshed = await ConfigurationTaskDao.get_task(db, task_id)
         return ConfigurationTaskServiceResult(True, "任务更新成功", cls.to_task_model(refreshed))
 
     @classmethod
-    def get_task(cls, db: Session, task_id: int) -> ConfigurationTaskDetailModel | None:
+    async def get_task(cls, db: AsyncSession, task_id: int) -> ConfigurationTaskDetailModel | None:
         """查询任务详情。"""
-        row = ConfigurationTaskDao.get_task(db, task_id)
+        row = await ConfigurationTaskDao.get_task(db, task_id)
         return cls.to_task_model(row) if row else None
 
     @classmethod
-    def list_tasks(cls, db: Session, keyword: str = "", limit: int = 50) -> list[ConfigurationTaskDetailModel]:
+    async def list_tasks(
+        cls, db: AsyncSession, keyword: str = "", limit: int = 50
+    ) -> list[ConfigurationTaskDetailModel]:
         """查询任务列表。"""
-        rows = ConfigurationTaskDao.list_tasks(db, keyword=keyword, limit=limit)
+        rows = await ConfigurationTaskDao.list_tasks(db, keyword=keyword, limit=limit)
         return [cls.to_task_model(row) for row in rows]
 
     @classmethod
-    def create_version(
+    async def create_version(
         cls,
-        db: Session,
+        db: AsyncSession,
         task_id: int,
         model: TaskVersionCreateModel,
         current_user: CurrentUserModel,
     ) -> ConfigurationTaskServiceResult:
         """创建版本草稿；不校验资源 READY，发布时统一校验。"""
         operator = cls._operator(current_user)
-        task = ConfigurationTaskDao.get_task(db, task_id)
+        task = await ConfigurationTaskDao.get_task(db, task_id)
         if not task:
             return ConfigurationTaskServiceResult(False, "任务不存在")
         steps_json = _dumps(ensure_step_ids(model.steps or []))
@@ -168,9 +170,9 @@ class ConfigurationTaskService:
         variables_json = _dumps(model.variables or {})
         if len(variables_json.encode("utf-8")) > TASK_VARIABLES_MAX_BYTES:
             return ConfigurationTaskServiceResult(False, "variables 超过大小限制")
-        version_no = ConfigurationTaskVersionDao.get_max_version_no(db, task_id) + 1
+        version_no = await ConfigurationTaskVersionDao.get_max_version_no(db, task_id) + 1
         now = datetime.now()
-        row = ConfigurationTaskVersionDao.add_version(
+        row = await ConfigurationTaskVersionDao.add_version(
             db,
             {
                 "task_id": task_id,
@@ -189,21 +191,21 @@ class ConfigurationTaskService:
                 "update_time": now,
             },
         )
-        db.commit()
+        await db.commit()
         logger.info(f"创建任务版本草稿，task_id={task_id}，version_no={version_no}，operator={operator}")
         return ConfigurationTaskServiceResult(True, "版本草稿创建成功", cls.to_version_model(row))
 
     @classmethod
-    def update_version(
+    async def update_version(
         cls,
-        db: Session,
+        db: AsyncSession,
         version_id: int,
         model: TaskVersionUpdateModel,
         current_user: CurrentUserModel,
     ) -> ConfigurationTaskServiceResult:
         """更新版本草稿；已发布版本不允许修改，保持快照不可变。"""
         operator = cls._operator(current_user)
-        row = ConfigurationTaskVersionDao.get_version(db, version_id)
+        row = await ConfigurationTaskVersionDao.get_version(db, version_id)
         if not row:
             return ConfigurationTaskServiceResult(False, "版本不存在")
         if row.status != "DRAFT":
@@ -243,22 +245,22 @@ class ConfigurationTaskService:
         if not values:
             return ConfigurationTaskServiceResult(True, "无变更", cls.to_version_model(row))
         values["update_by"] = operator
-        ConfigurationTaskVersionDao.update_version(db, version_id, values)
-        db.commit()
+        await ConfigurationTaskVersionDao.update_version(db, version_id, values)
+        await db.commit()
         logger.info(f"更新任务版本草稿，version_id={version_id}，operator={operator}，fields={sorted(values)}")
-        refreshed = ConfigurationTaskVersionDao.get_version(db, version_id)
+        refreshed = await ConfigurationTaskVersionDao.get_version(db, version_id)
         return ConfigurationTaskServiceResult(True, "版本草稿更新成功", cls.to_version_model(refreshed))
 
     @classmethod
-    def publish_version(
+    async def publish_version(
         cls,
-        db: Session,
+        db: AsyncSession,
         version_id: int,
         current_user: CurrentUserModel,
     ) -> ConfigurationTaskServiceResult:
         """发布版本：校验步骤、绑定资源 READY 且归属正确，成功后成为任务当前版本。"""
         operator = cls._operator(current_user)
-        row = ConfigurationTaskVersionDao.get_version(db, version_id)
+        row = await ConfigurationTaskVersionDao.get_version(db, version_id)
         if not row:
             return ConfigurationTaskServiceResult(False, "版本不存在")
         if row.status not in {"DRAFT", "PUBLISHED"}:
@@ -267,12 +269,12 @@ class ConfigurationTaskService:
         enabled_steps = [step for step in steps if isinstance(step, dict) and step.get("enabled", True)]
         if not enabled_steps:
             return ConfigurationTaskServiceResult(False, "发布失败：版本必须包含至少一个启用的步骤")
-        stage_error = ConfigurationTaskStageService.validate_version_stages_for_publish(db, version_id)
+        stage_error = await ConfigurationTaskStageService.validate_version_stages_for_publish(db, version_id)
         if stage_error:
             return ConfigurationTaskServiceResult(False, f"发布失败：{stage_error}")
         if steps != load_json_list(row.steps_json):
-            ConfigurationTaskVersionDao.update_version(db, version_id, {"steps_json": _dumps(steps)})
-            row = ConfigurationTaskVersionDao.get_version(db, version_id)
+            await ConfigurationTaskVersionDao.update_version(db, version_id, {"steps_json": _dumps(steps)})
+            row = await ConfigurationTaskVersionDao.get_version(db, version_id)
         bindings = load_json_object(row.input_bindings_json)
         for file_key, resource_ids in bindings.items():
             for resource_id_text in resource_ids:
@@ -280,10 +282,10 @@ class ConfigurationTaskService:
                     resource_id_int = int(resource_id_text)
                 except (TypeError, ValueError):
                     return ConfigurationTaskServiceResult(False, f"fileKey {file_key} 的资源ID不合法")
-                resource = ResourceDao.get_resource(db, resource_id_int)
+                resource = await ResourceDao.get_resource(db, resource_id_int)
                 if not resource:
                     return ConfigurationTaskServiceResult(False, f"fileKey {file_key} 绑定的资源不存在")
-                task_for_resource = ConfigurationTaskDao.get_task(db, row.task_id)
+                task_for_resource = await ConfigurationTaskDao.get_task(db, row.task_id)
                 if not task_for_resource or resource.agent_code != task_for_resource.agent_code:
                     return ConfigurationTaskServiceResult(False, f"fileKey {file_key} 绑定的资源不属于执行Agent")
                 if resource.status != "READY":
@@ -292,7 +294,7 @@ class ConfigurationTaskService:
                         f"fileKey {file_key} 绑定的资源未就绪：{resource.status}",
                     )
         now = datetime.now()
-        ConfigurationTaskVersionDao.update_version(
+        await ConfigurationTaskVersionDao.update_version(
             db,
             version_id,
             {
@@ -302,9 +304,9 @@ class ConfigurationTaskService:
                 "update_by": operator,
             },
         )
-        task = ConfigurationTaskDao.get_task(db, row.task_id)
+        task = await ConfigurationTaskDao.get_task(db, row.task_id)
         if task:
-            ConfigurationTaskDao.update_task(
+            await ConfigurationTaskDao.update_task(
                 db,
                 row.task_id,
                 {
@@ -313,24 +315,24 @@ class ConfigurationTaskService:
                     "update_by": operator,
                 },
             )
-        db.commit()
+        await db.commit()
         logger.info(
             f"发布任务版本，version_id={version_id}，task_id={row.task_id}，version_no={row.version_no}，"
             f"operator={operator}"
         )
-        refreshed = ConfigurationTaskVersionDao.get_version(db, version_id)
+        refreshed = await ConfigurationTaskVersionDao.get_version(db, version_id)
         return ConfigurationTaskServiceResult(True, "版本发布成功", cls.to_version_model(refreshed))
 
     @classmethod
-    def list_versions(cls, db: Session, task_id: int, limit: int = 50) -> list[TaskVersionDetailModel]:
+    async def list_versions(cls, db: AsyncSession, task_id: int, limit: int = 50) -> list[TaskVersionDetailModel]:
         """查询任务版本列表。"""
-        rows = ConfigurationTaskVersionDao.list_versions(db, task_id, limit=limit)
+        rows = await ConfigurationTaskVersionDao.list_versions(db, task_id, limit=limit)
         return [cls.to_version_model(row) for row in rows]
 
     @classmethod
-    def get_version(cls, db: Session, version_id: int) -> TaskVersionDetailModel | None:
+    async def get_version(cls, db: AsyncSession, version_id: int) -> TaskVersionDetailModel | None:
         """查询版本详情。"""
-        row = ConfigurationTaskVersionDao.get_version(db, version_id)
+        row = await ConfigurationTaskVersionDao.get_version(db, version_id)
         return cls.to_version_model(row) if row else None
 
     @staticmethod

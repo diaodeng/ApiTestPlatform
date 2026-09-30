@@ -1,12 +1,23 @@
 """配置任务运行产物受控访问与 metadata-only 状态测试。"""
 
+
 import hashlib
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine
+import pytest_asyncio
+
+
+async def _async_fail(message):
+    return pytest.fail(message)
+
+
+from sqlalchemy.ext.asyncio import (
+    async_sessionmaker,
+    create_async_engine,
+)
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -25,6 +36,72 @@ from modules.configuration_task.service.artifact_access_service import (
 from modules.configuration_task.service.artifact_service import ConfigurationTaskArtifactService
 from modules.configuration_task.service.resource_extended_service import ResourceExtendedService
 
+
+def _async_return(value):
+    """把常量包成协程，供 async mock 使用。"""
+
+    async def _inner():
+        return value
+
+    return _inner()
+
+
+async def _q_all(db, model):
+    """异步查询模型全部行（测试断言辅助）。"""
+    from sqlalchemy import select
+
+    result = await db.execute(select(model))
+    return result.scalars().all()
+
+
+class _A:
+    """同步查询链的异步替身：_A(db_session, Model).filter(...).one() 等。"""
+
+    def __init__(self, db, model):
+        self._db = db
+        self._model = model
+
+    async def all(self):
+        return await _q_all(self._db, self._model)
+
+    async def count(self):
+        return len(await self.all())
+
+    async def one(self):
+        return (await self.all())[0]
+
+    async def first(self):
+        rows = await self.all()
+        return rows[0] if rows else None
+
+    async def get(self, pk):
+        return await self._db.get(self._model, pk)
+
+    def filter(self, *conds):
+        async def _filtered():
+            from sqlalchemy import select
+
+            stmt = select(self._model)
+            for cond in conds:
+                stmt = stmt.where(cond)
+            result = await self._db.execute(stmt)
+            return result.scalars().all()
+
+        self._filtered = _filtered
+        return self
+
+    def __getattr__(self, name):
+        # delete() 等其余链式调用按全表/过滤结果执行
+        if name == "delete":
+            async def _delete():
+                rows = await (self._filtered() if hasattr(self, "_filtered") else _q_all(self._db, self._model))
+                for row in rows:
+                    await self._db.delete(row)
+                await self._db.commit()
+                return len(rows)
+
+            return _delete
+        raise AttributeError(name)
 TASK_ID = 810000000000001
 RUN_ID = 810000000000002
 ARTIFACT_ID = 810000000000003
@@ -33,27 +110,31 @@ CONTENT = b"artifact-content"
 CONTENT_SHA256 = hashlib.sha256(CONTENT).hexdigest()
 
 
-@pytest.fixture
-def db_session():
+@pytest_asyncio.fixture
+async def db_session():
     """创建产物访问测试所需的 SQLite 会话。"""
-    engine = create_engine(
-        "sqlite+pysqlite:///:memory:",
+    engine = create_async_engine(
+        "sqlite+aiosqlite:///:memory:",
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    Base.metadata.create_all(
-        bind=engine,
-        tables=[
+    async with engine.begin() as conn:
+        await conn.run_sync(
+            lambda sync_conn: Base.metadata.create_all(
+                sync_conn,
+                tables=[
             ConfigurationTask.__table__,
             ConfigurationTaskRun.__table__,
             ResourceObject.__table__,
             TaskArtifact.__table__,
             ConfigurationTaskArtifactAccessAudit.__table__,
         ],
-    )
-    with Session(engine) as session:
+            )
+        )
+    maker = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
+    async with maker() as session:
         yield session
-    engine.dispose()
+    await engine.dispose()
 
 
 def _current_user(name: str, admin: bool = False):
@@ -61,7 +142,7 @@ def _current_user(name: str, admin: bool = False):
     return SimpleNamespace(user=SimpleNamespace(user_name=name, admin=admin))
 
 
-def _seed_artifact(
+async def _seed_artifact(
     db: Session,
     *,
     task_owner: str = "task-owner",
@@ -156,7 +237,7 @@ def _seed_artifact(
             create_time=now,
         )
     )
-    db.commit()
+    await db.commit()
 
 
 def _patch_read_content(monkeypatch, content: bytes = CONTENT):
@@ -164,64 +245,64 @@ def _patch_read_content(monkeypatch, content: bytes = CONTENT):
     monkeypatch.setattr(
         ResourceExtendedService,
         "read_resource_content",
-        staticmethod(lambda db, row, operator: content),
+        staticmethod(lambda db, row, operator: _async_return(content)),
     )
 
 
-def test_artifact_access_allows_task_run_artifact_and_admin_owners(db_session, monkeypatch):
+async def test_artifact_access_allows_task_run_artifact_and_admin_owners(db_session, monkeypatch):
     """任务、运行、产物和资源任一归属者以及管理员均可访问。"""
-    _seed_artifact(db_session)
+    await _seed_artifact(db_session)
     _patch_read_content(monkeypatch)
 
     for operator in ("task-owner", "run-owner", "artifact-owner", "resource-owner"):
-        result = ConfigurationTaskArtifactAccessService.access_artifact(
+        result = await ConfigurationTaskArtifactAccessService.access_artifact(
             db_session, ARTIFACT_ID, _current_user(operator), "download"
         )
         assert result.is_success is True
         assert result.result is not None
         assert result.result.disposition == "attachment"
 
-    admin_result = ConfigurationTaskArtifactAccessService.access_artifact(
+    admin_result = await ConfigurationTaskArtifactAccessService.access_artifact(
         db_session, ARTIFACT_ID, _current_user("admin", admin=True), "download"
     )
     assert admin_result.is_success is True
-    assert db_session.query(ConfigurationTaskArtifactAccessAudit).count() == 5
+    assert await _A(db_session, ConfigurationTaskArtifactAccessAudit).count() == 5
 
 
-def test_artifact_access_denies_unrelated_user_and_records_audit(db_session, monkeypatch):
+async def test_artifact_access_denies_unrelated_user_and_records_audit(db_session, monkeypatch):
     """无关用户不能仅凭 artifact_id 读取正文，失败也要写审计。"""
-    _seed_artifact(db_session)
+    await _seed_artifact(db_session)
     _patch_read_content(monkeypatch)
 
-    result = ConfigurationTaskArtifactAccessService.access_artifact(
+    result = await ConfigurationTaskArtifactAccessService.access_artifact(
         db_session, ARTIFACT_ID, _current_user("unrelated"), "preview"
     )
 
     assert result.is_success is False
     assert result.error_code == "ACCESS_DENIED"
     assert result.result is None
-    audit = db_session.query(ConfigurationTaskArtifactAccessAudit).one()
+    audit = await _A(db_session, ConfigurationTaskArtifactAccessAudit).one()
     assert audit.action == "preview"
     assert audit.success is False
     assert audit.error_code == "ACCESS_DENIED"
     assert "unrelated" == audit.operator
 
 
-def test_artifact_access_unknown_artifact_records_failure_audit(db_session):
+async def test_artifact_access_unknown_artifact_records_failure_audit(db_session):
     """未知产物返回稳定错误码，并保留可追踪的失败审计。"""
-    result = ConfigurationTaskArtifactAccessService.access_artifact(
+    result = await ConfigurationTaskArtifactAccessService.access_artifact(
         db_session, 899999999999999, _current_user("tester"), "download"
     )
 
     assert result.is_success is False
     assert result.error_code == "ARTIFACT_NOT_FOUND"
-    audit = db_session.query(ConfigurationTaskArtifactAccessAudit).one()
+    audit = await _A(db_session, ConfigurationTaskArtifactAccessAudit).one()
     assert audit.artifact_id == 899999999999999
     assert audit.task_run_id is None
     assert audit.resource_id is None
 
 
-def test_artifact_access_rejects_missing_run_and_resource(db_session):
+async def test_artifact_access_rejects_missing_run_and_resource(db_session):
     """运行不存在或资源不存在时不能继续读取 Provider。"""
     now = datetime.now()
     db_session.add(
@@ -255,14 +336,14 @@ def test_artifact_access_rejects_missing_run_and_resource(db_session):
             create_time=now,
         )
     )
-    db_session.commit()
+    await db_session.commit()
 
-    missing_run = ConfigurationTaskArtifactAccessService.access_artifact(
+    missing_run = await ConfigurationTaskArtifactAccessService.access_artifact(
         db_session, ARTIFACT_ID, _current_user("owner"), "download"
     )
     assert missing_run.error_code == "RUN_NOT_FOUND"
 
-    db_session.query(TaskArtifact).delete()
+    await _A(db_session, TaskArtifact).delete()
     db_session.add(
         ConfigurationTaskRun(
             task_run_id=RUN_ID,
@@ -297,15 +378,15 @@ def test_artifact_access_rejects_missing_run_and_resource(db_session):
             create_time=now,
         )
     )
-    db_session.commit()
+    await db_session.commit()
 
-    missing_resource = ConfigurationTaskArtifactAccessService.access_artifact(
+    missing_resource = await ConfigurationTaskArtifactAccessService.access_artifact(
         db_session, ARTIFACT_ID, _current_user("owner"), "download"
     )
     assert missing_resource.error_code == "RESOURCE_NOT_FOUND"
 
 
-def test_artifact_access_rejects_inconsistent_metadata(db_session):
+async def test_artifact_access_rejects_inconsistent_metadata(db_session):
     """产物和资源的大小、摘要、MIME、Agent、定位键不一致均拒绝。"""
     mismatch_cases = (
         ("file_size", "SIZE_MISMATCH"),
@@ -315,19 +396,19 @@ def test_artifact_access_rejects_inconsistent_metadata(db_session):
         ("object_key", "METADATA_MISMATCH"),
     )
     for index, (field, expected_code) in enumerate(mismatch_cases, start=1):
-        db_session.rollback()
-        db_session.query(TaskArtifact).delete()
-        db_session.query(ResourceObject).delete()
-        db_session.query(ConfigurationTaskRun).delete()
-        db_session.query(ConfigurationTask).delete()
-        db_session.commit()
-        _seed_artifact(
+        await db_session.rollback()
+        await _A(db_session, TaskArtifact).delete()
+        await _A(db_session, ResourceObject).delete()
+        await _A(db_session, ConfigurationTaskRun).delete()
+        await _A(db_session, ConfigurationTask).delete()
+        await db_session.commit()
+        await _seed_artifact(
             db_session,
             artifact_id=ARTIFACT_ID + index,
             run_id=RUN_ID + index,
             resource_id=RESOURCE_ID + index,
         )
-        artifact = db_session.get(TaskArtifact, ARTIFACT_ID + index)
+        artifact = await db_session.get(TaskArtifact, ARTIFACT_ID + index)
         if field == "file_size":
             artifact.file_size += 1
         elif field == "sha256":
@@ -338,26 +419,26 @@ def test_artifact_access_rejects_inconsistent_metadata(db_session):
             artifact.agent_code = "agent-other"
         else:
             artifact.object_key = "resources/other"
-        db_session.commit()
+        await db_session.commit()
 
-        result = ConfigurationTaskArtifactAccessService.access_artifact(
+        result = await ConfigurationTaskArtifactAccessService.access_artifact(
             db_session, ARTIFACT_ID + index, _current_user("task-owner"), "download"
         )
         assert result.error_code == expected_code
 
 
-def test_preview_requires_safe_mime_and_download_sanitizes_file_name(db_session, monkeypatch):
+async def test_preview_requires_safe_mime_and_download_sanitizes_file_name(db_session, monkeypatch):
     """预览只允许安全 MIME，下载文件名不得携带路径或控制字符。"""
-    _seed_artifact(db_session, mime_type="application/pdf", file_name="../report<>.pdf")
+    await _seed_artifact(db_session, mime_type="application/pdf", file_name="../report<>.pdf")
     _patch_read_content(monkeypatch)
 
-    preview = ConfigurationTaskArtifactAccessService.access_artifact(
+    preview = await ConfigurationTaskArtifactAccessService.access_artifact(
         db_session, ARTIFACT_ID, _current_user("task-owner"), "preview"
     )
     assert preview.is_success is False
     assert preview.error_code == "PREVIEW_UNSUPPORTED"
 
-    download = ConfigurationTaskArtifactAccessService.access_artifact(
+    download = await ConfigurationTaskArtifactAccessService.access_artifact(
         db_session, ARTIFACT_ID, _current_user("task-owner"), "download"
     )
     assert download.is_success is True
@@ -366,42 +447,42 @@ def test_preview_requires_safe_mime_and_download_sanitizes_file_name(db_session,
     assert download.result.disposition == "attachment"
 
 
-def test_artifact_access_rejects_unavailable_expired_and_read_checksum_mismatch(
+async def test_artifact_access_rejects_unavailable_expired_and_read_checksum_mismatch(
     db_session, monkeypatch
 ):
     """不可用、过期和读取后摘要不一致均拒绝正文。"""
-    _seed_artifact(db_session, resource_status="FAILED", availability_status="AGENT_OFFLINE")
-    unavailable = ConfigurationTaskArtifactAccessService.access_artifact(
+    await _seed_artifact(db_session, resource_status="FAILED", availability_status="AGENT_OFFLINE")
+    unavailable = await ConfigurationTaskArtifactAccessService.access_artifact(
         db_session, ARTIFACT_ID, _current_user("task-owner"), "download"
     )
     assert unavailable.error_code == "ARTIFACT_UNAVAILABLE"
 
-    db_session.query(TaskArtifact).delete()
-    db_session.query(ResourceObject).delete()
-    db_session.query(ConfigurationTaskRun).delete()
-    db_session.query(ConfigurationTask).delete()
-    db_session.commit()
-    _seed_artifact(db_session, expires_at=datetime.now() - timedelta(minutes=1))
-    expired = ConfigurationTaskArtifactAccessService.access_artifact(
+    await _A(db_session, TaskArtifact).delete()
+    await _A(db_session, ResourceObject).delete()
+    await _A(db_session, ConfigurationTaskRun).delete()
+    await _A(db_session, ConfigurationTask).delete()
+    await db_session.commit()
+    await _seed_artifact(db_session, expires_at=datetime.now() - timedelta(minutes=1))
+    expired = await ConfigurationTaskArtifactAccessService.access_artifact(
         db_session, ARTIFACT_ID, _current_user("task-owner"), "download"
     )
     assert expired.error_code == "RESOURCE_EXPIRED"
 
-    db_session.query(TaskArtifact).delete()
-    db_session.query(ResourceObject).delete()
-    db_session.query(ConfigurationTaskRun).delete()
-    db_session.query(ConfigurationTask).delete()
-    db_session.commit()
-    _seed_artifact(db_session)
+    await _A(db_session, TaskArtifact).delete()
+    await _A(db_session, ResourceObject).delete()
+    await _A(db_session, ConfigurationTaskRun).delete()
+    await _A(db_session, ConfigurationTask).delete()
+    await db_session.commit()
+    await _seed_artifact(db_session)
     _patch_read_content(monkeypatch, b"tampered")
-    mismatch = ConfigurationTaskArtifactAccessService.access_artifact(
+    mismatch = await ConfigurationTaskArtifactAccessService.access_artifact(
         db_session, ARTIFACT_ID, _current_user("task-owner"), "download"
     )
     assert mismatch.error_code == "CHECKSUM_MISMATCH"
     assert mismatch.result is None
 
 
-def test_report_provider_reads_fixed_directory_without_agent(monkeypatch, db_session, tmp_path: Path):
+async def test_report_provider_reads_fixed_directory_without_agent(monkeypatch, db_session, tmp_path: Path):
     """服务端报告只能从固定目录读取，不应调用 Agent。"""
     import modules.configuration_task.service.resource_extended_service as resource_module
 
@@ -412,9 +493,9 @@ def test_report_provider_reads_fixed_directory_without_agent(monkeypatch, db_ses
     monkeypatch.setattr(
         resource_module.AgentFileTransferService,
         "send_command",
-        staticmethod(lambda *args, **kwargs: pytest.fail("服务端报告不应调用 Agent")),
+        staticmethod(lambda *args, **kwargs: _async_fail("服务端报告不应调用 Agent")),
     )
-    _seed_artifact(
+    await _seed_artifact(
         db_session,
         provider_type="report",
         provider_execution_side="server",
@@ -422,7 +503,7 @@ def test_report_provider_reads_fixed_directory_without_agent(monkeypatch, db_ses
         file_name="report.doc",
     )
 
-    result = ConfigurationTaskArtifactAccessService.access_artifact(
+    result = await ConfigurationTaskArtifactAccessService.access_artifact(
         db_session, ARTIFACT_ID, _current_user("task-owner"), "download"
     )
     assert result.is_success is True
@@ -430,7 +511,7 @@ def test_report_provider_reads_fixed_directory_without_agent(monkeypatch, db_ses
     assert result.result.content == CONTENT
 
 
-def test_sftp_provider_is_selected_before_server_side_report(monkeypatch, db_session):
+async def test_sftp_provider_is_selected_before_server_side_report(monkeypatch, db_session):
     """SFTP 虽然在服务端执行，也必须走 SFTP Provider 而不是报告目录。"""
     import modules.configuration_task.service.resource_extended_service as resource_module
 
@@ -459,31 +540,31 @@ def test_sftp_provider_is_selected_before_server_side_report(monkeypatch, db_ses
     monkeypatch.setattr(
         ResourceExtendedService,
         "_resolve_sftp_credential",
-        staticmethod(lambda db, binding_id: (SimpleNamespace(binding_id=88), None, {})),
+        staticmethod(lambda db, binding_id: _async_return((SimpleNamespace(binding_id=88), None, {}))),
     )
-    _seed_artifact(
+    await _seed_artifact(
         db_session,
         provider_type="sftp",
         provider_execution_side="server",
         object_key="inputs/demo.txt",
         file_name="demo.txt",
     )
-    resource = db_session.get(ResourceObject, RESOURCE_ID)
+    resource = await db_session.get(ResourceObject, RESOURCE_ID)
     resource.audit_message = "SFTP_UPLOAD|bindingId=88|operator=task-owner"
-    db_session.commit()
+    await db_session.commit()
 
-    result = ConfigurationTaskArtifactAccessService.access_artifact(
+    result = await ConfigurationTaskArtifactAccessService.access_artifact(
         db_session, ARTIFACT_ID, _current_user("task-owner"), "download"
     )
     assert result.is_success is True
     assert ("download", "inputs/demo.txt") in calls
 
 
-def test_agent_provider_sends_expected_size_and_sha256(monkeypatch, db_session):
+async def test_agent_provider_sends_expected_size_and_sha256(monkeypatch, db_session):
     """Agent file_read 使用受控本地 ID，并携带 expected size/hash。"""
     calls = []
 
-    def fake_send_command(agent_code, command, payload, **kwargs):
+    async def fake_send_command(agent_code, command, payload, **kwargs):
         calls.append((agent_code, command, payload, kwargs))
         return SimpleNamespace(
             success=True,
@@ -493,12 +574,12 @@ def test_agent_provider_sends_expected_size_and_sha256(monkeypatch, db_session):
         )
 
     monkeypatch.setattr(
-        "module_qtr.service.agent_file_transfer_service.AgentFileTransferService.send_command",
+        "module_qtr.service.agent_file_transfer_service.AgentFileTransferService.send_command_async",
         staticmethod(fake_send_command),
     )
-    _seed_artifact(db_session)
+    await _seed_artifact(db_session)
 
-    result = ConfigurationTaskArtifactAccessService.access_artifact(
+    result = await ConfigurationTaskArtifactAccessService.access_artifact(
         db_session, ARTIFACT_ID, _current_user("task-owner"), "download"
     )
     assert result.is_success is True
@@ -520,13 +601,13 @@ def test_agent_provider_sends_expected_size_and_sha256(monkeypatch, db_session):
         ("SIZE_MISMATCH", "CHECKSUM_MISMATCH"),
     ],
 )
-def test_metadata_only_file_stat_failure_states(
+async def test_metadata_only_file_stat_failure_states(
     db_session, monkeypatch, error_code: str, expected_availability: str
 ):
     """metadata-only file_stat 失败时资源不可 READY，产物保留明确不可用状态。"""
     calls = []
 
-    def fake_send_command(agent_code, command, payload, **kwargs):
+    async def fake_send_command(agent_code, command, payload, **kwargs):
         calls.append((agent_code, command, payload, kwargs))
         return SimpleNamespace(
             success=False,
@@ -536,7 +617,7 @@ def test_metadata_only_file_stat_failure_states(
         )
 
     monkeypatch.setattr(
-        "modules.configuration_task.service.artifact_service.AgentFileTransferService.send_command",
+        "modules.configuration_task.service.artifact_service.AgentFileTransferService.send_command_async",
         staticmethod(fake_send_command),
     )
     now = datetime.now()
@@ -554,7 +635,7 @@ def test_metadata_only_file_stat_failure_states(
             update_time=now,
         )
     )
-    db_session.commit()
+    await db_session.commit()
     model = AgentStepScreenshotModel(
         taskRunId=str(RUN_ID),
         artifactType="step_screenshot",
@@ -567,7 +648,7 @@ def test_metadata_only_file_stat_failure_states(
         sha256=CONTENT_SHA256,
     )
 
-    result = ConfigurationTaskArtifactService.register_agent_screenshot(
+    result = await ConfigurationTaskArtifactService.register_agent_screenshot(
         db_session, model, _current_user("owner")
     )
 
@@ -576,18 +657,18 @@ def test_metadata_only_file_stat_failure_states(
     assert calls[0][2]["resource_id"] == "agent-local-demo"
     assert calls[0][2]["expected_size"] == len(CONTENT)
     assert calls[0][2]["expected_sha256"] == CONTENT_SHA256
-    resource = db_session.query(ResourceObject).one()
-    artifact = db_session.query(TaskArtifact).one()
+    resource = await _A(db_session, ResourceObject).one()
+    artifact = await _A(db_session, TaskArtifact).one()
     assert resource.status == "FAILED"
     assert resource.error_code == error_code
     assert artifact.availability_status == expected_availability
 
 
-def test_metadata_only_file_stat_success_marks_ready_and_online(db_session, monkeypatch):
+async def test_metadata_only_file_stat_success_marks_ready_and_online(db_session, monkeypatch):
     """file_stat 返回真实匹配摘要时才允许 READY/ONLINE。"""
     calls = []
 
-    def fake_send_command(agent_code, command, payload, **kwargs):
+    async def fake_send_command(agent_code, command, payload, **kwargs):
         calls.append((agent_code, command, payload, kwargs))
         return SimpleNamespace(
             success=True,
@@ -597,7 +678,7 @@ def test_metadata_only_file_stat_success_marks_ready_and_online(db_session, monk
         )
 
     monkeypatch.setattr(
-        "modules.configuration_task.service.artifact_service.AgentFileTransferService.send_command",
+        "modules.configuration_task.service.artifact_service.AgentFileTransferService.send_command_async",
         staticmethod(fake_send_command),
     )
     now = datetime.now()
@@ -615,7 +696,7 @@ def test_metadata_only_file_stat_success_marks_ready_and_online(db_session, monk
             update_time=now,
         )
     )
-    db_session.commit()
+    await db_session.commit()
     model = AgentStepScreenshotModel(
         taskRunId=str(RUN_ID),
         artifactType="step_screenshot",
@@ -628,13 +709,13 @@ def test_metadata_only_file_stat_success_marks_ready_and_online(db_session, monk
         sha256=CONTENT_SHA256,
     )
 
-    result = ConfigurationTaskArtifactService.register_agent_screenshot(
+    result = await ConfigurationTaskArtifactService.register_agent_screenshot(
         db_session, model, _current_user("owner")
     )
 
     assert result.is_success is True
     assert calls[0][1] == "file_stat"
-    resource = db_session.query(ResourceObject).one()
-    artifact = db_session.query(TaskArtifact).one()
+    resource = await _A(db_session, ResourceObject).one()
+    artifact = await _A(db_session, TaskArtifact).one()
     assert resource.status == "READY"
     assert artifact.availability_status == "ONLINE"

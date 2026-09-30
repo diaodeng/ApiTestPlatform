@@ -2,6 +2,7 @@ import json
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_admin.dao.config_dao import ConfigDao
@@ -24,14 +25,41 @@ class TicketStatisticsTimeUtil:
     }
 
     @classmethod
-    def ensure_default_config(cls, query_db: Session, now: datetime | None = None) -> dict[str, Any]:
+    async def ensure_default_config(cls, query_db: AsyncSession, now: datetime | None = None) -> dict[str, Any]:
         """
-        确保统计时间配置存在，并返回当前默认时间范围。
-        :param query_db: 数据库会话。
+        确保统计时间配置存在，并返回当前默认时间范围（异步主方法）。
+        :param query_db: 异步数据库会话。
         :param now: 可选当前时间，单测可注入。
         :return: 配置、默认范围和展示文案。
         """
-        config_info = ConfigDao.get_config_detail_by_key(query_db, cls.CONFIG_KEY)
+        config_info = await ConfigDao.get_config_detail_by_key(query_db, cls.CONFIG_KEY)
+        if not config_info:
+            query_db.add(
+                SysConfig(
+                    config_name="工单统计默认时间配置",
+                    config_key=cls.CONFIG_KEY,
+                    config_value=json.dumps(cls.DEFAULT_CONFIG, ensure_ascii=False, indent=2),
+                    config_type="Y",
+                    create_by="system",
+                    update_by="system",
+                    remark="配置工单统计页默认时间范围和周趋势分桶口径",
+                )
+            )
+            await query_db.flush()
+            await query_db.commit()
+        config = await cls.get_config(query_db)
+        default_range = cls.get_default_range(config, now=now)
+        return {
+            "config": config,
+            "defaultRange": default_range,
+            "rangeLabel": cls.get_range_label(config, default_range),
+            "snapshotBusinessWeekSupported": True,
+        }
+
+    @classmethod
+    def ensure_default_config_sync(cls, query_db: Session, now: datetime | None = None) -> dict[str, Any]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        config_info = ConfigDao.get_config_detail_by_key_sync(query_db, cls.CONFIG_KEY)
         if not config_info:
             query_db.add(
                 SysConfig(
@@ -46,7 +74,7 @@ class TicketStatisticsTimeUtil:
             )
             query_db.flush()
             query_db.commit()
-        config = cls.get_config(query_db)
+        config = cls.get_config_sync(query_db)
         default_range = cls.get_default_range(config, now=now)
         return {
             "config": config,
@@ -56,14 +84,29 @@ class TicketStatisticsTimeUtil:
         }
 
     @classmethod
-    def get_config(cls, query_db: Session) -> dict[str, Any]:
+    async def get_config(cls, query_db: AsyncSession) -> dict[str, Any]:
         """
-        读取并规范化统计时间配置。
-        :param query_db: 数据库会话。
+        读取并规范化统计时间配置（异步主方法）。
+        :param query_db: 异步数据库会话。
         :return: 规范化配置。
         """
         config = dict(cls.DEFAULT_CONFIG)
-        config_info = ConfigDao.get_config_detail_by_key(query_db, cls.CONFIG_KEY)
+        config_info = await ConfigDao.get_config_detail_by_key(query_db, cls.CONFIG_KEY)
+        raw_value = getattr(config_info, "config_value", None)
+        if raw_value:
+            try:
+                parsed = json.loads(raw_value)
+                if isinstance(parsed, dict):
+                    config.update(parsed)
+            except Exception:
+                pass
+        return cls.normalize_config(config)
+
+    @classmethod
+    def get_config_sync(cls, query_db: Session) -> dict[str, Any]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        config = dict(cls.DEFAULT_CONFIG)
+        config_info = ConfigDao.get_config_detail_by_key_sync(query_db, cls.CONFIG_KEY)
         raw_value = getattr(config_info, "config_value", None)
         if raw_value:
             try:

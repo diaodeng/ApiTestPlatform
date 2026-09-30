@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 
 import httpx
@@ -65,12 +66,12 @@ def test_login_chain_extracts_ticket_and_persists_set_cookie():
             {"Set-Cookie": "UYBFEWAEE=new-session-value; Domain=erp.example.test; Path=/; HttpOnly"},
         )
 
-    new_secret, details = CredentialLoginChainService.execute_step_chain(
+    new_secret, details = asyncio.run(CredentialLoginChainService.execute_step_chain(
         _erp_style_secret(),
         _erp_style_steps(),
         otp_type="totp",
         transport=httpx.MockTransport(handler),
-    )
+    ))
 
     # 第一步 form、第二步 multipart（boundary 由 httpx 自动生成）
     assert captured_requests[0].headers["content-type"] == "application/x-www-form-urlencoded"
@@ -108,9 +109,9 @@ def test_login_chain_carries_step1_set_cookie_into_step2_request():
             "persistOutputs": True,
         },
     ]
-    new_secret, _ = CredentialLoginChainService.execute_step_chain(
+    new_secret, _ = asyncio.run(CredentialLoginChainService.execute_step_chain(
         {"headerName": "Cookie", "headerValue": ""}, steps, transport=httpx.MockTransport(handler)
-    )
+    ))
     assert new_secret["headerValue"] == "FINAL=yes"
 
 
@@ -139,11 +140,11 @@ def test_login_chain_supports_regex_transform():
             "persistOutputs": True,
         },
     ]
-    CredentialLoginChainService.execute_step_chain(
+    asyncio.run(CredentialLoginChainService.execute_step_chain(
         {"headerName": "Cookie", "headerValue": ""},
         steps,
         transport=httpx.MockTransport(handler),
-    )
+    ))
 
 
 def test_login_chain_fails_at_step_and_reports_step_index():
@@ -160,9 +161,9 @@ def test_login_chain_fails_at_step_and_reports_step_index():
     steps[1]["successAssertions"] = [{"source": "json:code", "operator": "equals", "expected": "success"}]
 
     with pytest.raises(ValueError) as exc_info:
-        CredentialLoginChainService.execute_step_chain(
+        asyncio.run(CredentialLoginChainService.execute_step_chain(
             _erp_style_secret(), steps, otp_type="totp", transport=httpx.MockTransport(handler)
-        )
+        ))
     assert "登录链第2步" in str(exc_info.value)
     assert calls == ["/doLogin", "/doOtp"]
 
@@ -171,12 +172,12 @@ def test_login_chain_fails_when_transient_variable_missing():
     """第一步响应中没有可提取的 ticket 时立即终止，不允许后续步骤带着空值请求。"""
     steps = _erp_style_steps()
     with pytest.raises(ValueError) as exc_info:
-        CredentialLoginChainService.execute_step_chain(
+        asyncio.run(CredentialLoginChainService.execute_step_chain(
             _erp_style_secret(),
             steps,
             otp_type="totp",
             transport=httpx.MockTransport(lambda request: _json_response({"code": "success", "result": "home"})),
-        )
+        ))
     assert "未能提取变量 ticket" in str(exc_info.value)
 
 
@@ -191,11 +192,11 @@ def test_login_chain_requires_persist_outputs_step():
         },
     ]
     with pytest.raises(ValueError) as exc_info:
-        CredentialLoginChainService.execute_step_chain(
+        asyncio.run(CredentialLoginChainService.execute_step_chain(
             {},
             steps,
             transport=httpx.MockTransport(lambda request: _json_response({"result": "t-1"})),
-        )
+        ))
     assert "没有任何步骤提取到新凭证" in str(exc_info.value)
 
 
@@ -215,9 +216,9 @@ def test_login_chain_rejects_reference_to_later_step_output():
         },
     ]
     with pytest.raises(ValueError) as exc_info:
-        CredentialLoginChainService.execute_step_chain(
+        asyncio.run(CredentialLoginChainService.execute_step_chain(
             {}, steps, transport=httpx.MockTransport(lambda request: _json_response({}))
-        )
+        ))
     assert "不存在的变量" in str(exc_info.value)
 
 
@@ -285,11 +286,11 @@ def test_login_chain_skips_step_when_condition_not_met():
             "persistOutputs": True,
         },
     ]
-    new_secret, details = CredentialLoginChainService.execute_step_chain(
+    new_secret, details = asyncio.run(CredentialLoginChainService.execute_step_chain(
         {"headerName": "Cookie", "headerValue": ""},
         steps,
         transport=httpx.MockTransport(handler),
-    )
+    ))
     assert new_secret["headerValue"] == "UYBFEWAEE=direct-session"
     assert details[1]["skipped"] is True
     assert requests == ["/doLogin"]
@@ -324,11 +325,11 @@ def test_login_chain_executes_conditional_step_when_challenge_present():
             "persistOutputs": True,
         },
     ]
-    new_secret, details = CredentialLoginChainService.execute_step_chain(
+    new_secret, details = asyncio.run(CredentialLoginChainService.execute_step_chain(
         {"headerName": "Cookie", "headerValue": ""},
         steps,
         transport=httpx.MockTransport(handler),
-    )
+    ))
     assert new_secret["headerValue"] == "UYBFEWAEE=otp-session"
     assert requests == ["/doLogin", "/doOtp"]
     assert details[1]["skipped"] is False
@@ -361,11 +362,11 @@ def test_login_chain_supports_semantic_step_id_reference():
             "persistOutputs": True,
         },
     ]
-    CredentialLoginChainService.execute_step_chain(
+    asyncio.run(CredentialLoginChainService.execute_step_chain(
         {"headerName": "Cookie", "headerValue": ""},
         steps,
         transport=httpx.MockTransport(handler),
-    )
+    ))
     assert "ticket=abc-123" in requests[1]
 
 
@@ -394,11 +395,11 @@ def test_login_chain_fails_when_referencing_skipped_step_output():
         },
     ]
     with pytest.raises(ValueError) as exc_info:
-        CredentialLoginChainService.execute_step_chain(
+        asyncio.run(CredentialLoginChainService.execute_step_chain(
             {"headerName": "Cookie", "headerValue": ""},
             steps,
             transport=httpx.MockTransport(handler),
-        )
+        ))
     assert "被条件跳过" in str(exc_info.value)
 
 
@@ -469,18 +470,31 @@ def test_refresh_credential_http_login_uses_login_chain(monkeypatch):
     chain_calls = []
     update_payloads = []
 
-    monkeypatch.setattr(CredentialDao, "get_credential", lambda db, credential_id: credential)
-    monkeypatch.setattr(CredentialDao, "get_auth_config", lambda db, credential_id: config)
-    monkeypatch.setattr(
-        CredentialLeaseService, "acquire", lambda db, credential_id, operation_type, operator: "lease-token"
-    )
-    monkeypatch.setattr(CredentialLeaseService, "release", lambda db, lease_token: None)
-    def fake_update_credential(db, credential_id, values, expected_revision=None):
+    async def fake_get_credential(db, credential_id):
+        return credential
+
+    async def fake_get_auth_config(db, credential_id):
+        return config
+
+    async def fake_acquire(db, credential_id, operation_type, operator):
+        return "lease-token"
+
+    async def fake_release(db, lease_token):
+        return None
+
+    async def fake_update_credential(db, credential_id, values, expected_revision=None):
         update_payloads.append(values)
         return True
 
-    monkeypatch.setattr(CredentialDao, "update_credential", fake_update_credential)
-    monkeypatch.setattr(CredentialDao, "add_operation_log", lambda db, values: None)
+    async def fake_add_operation_log(db, values):
+        return None
+
+    monkeypatch.setattr(CredentialDao, "get_credential", staticmethod(fake_get_credential))
+    monkeypatch.setattr(CredentialDao, "get_auth_config", staticmethod(fake_get_auth_config))
+    monkeypatch.setattr(CredentialLeaseService, "acquire", staticmethod(fake_acquire))
+    monkeypatch.setattr(CredentialLeaseService, "release", staticmethod(fake_release))
+    monkeypatch.setattr(CredentialDao, "update_credential", staticmethod(fake_update_credential))
+    monkeypatch.setattr(CredentialDao, "add_operation_log", staticmethod(fake_add_operation_log))
     monkeypatch.setattr(
         "modules.credential.service.credential_refresh_service.decrypt_secret", lambda cipher_text: old_secret
     )
@@ -491,7 +505,7 @@ def test_refresh_credential_http_login_uses_login_chain(monkeypatch):
         "modules.credential.service.credential_refresh_service.mask_secret", lambda secret: "masked"
     )
 
-    def fake_execute_step_chain(
+    async def fake_execute_step_chain(
         secret, login_steps, otp_type="none", otp_code=None, transport=None, action_label="登录链"
     ):
         chain_calls.append({"otp_type": otp_type, "otp_code": otp_code, "step_count": len(login_steps)})
@@ -500,10 +514,10 @@ def test_refresh_credential_http_login_uses_login_chain(monkeypatch):
     monkeypatch.setattr(CredentialLoginChainService, "execute_step_chain", staticmethod(fake_execute_step_chain))
 
     class FakeDb:
-        def commit(self):
+        async def commit(self):
             pass
 
-    result = CredentialRefreshService.refresh_credential(FakeDb(), 5, 3, "operator-a")
+    result = asyncio.run(CredentialRefreshService.refresh_credential(FakeDb(), 5, 3, "operator-a"))
 
     assert result == {"success": True, "message": "刷新成功", "status": "success"}
     assert chain_calls == [{"otp_type": "totp", "otp_code": None, "step_count": 2}]
@@ -543,7 +557,7 @@ def test_refresh_fallback_executes_login_chain(monkeypatch):
     calls = {'auth_step': 0, 'chain': []}
     final_secret = {'headerName': 'Cookie', 'headerValue': 'SESSION=final'}
 
-    def fake_execute_http_auth_step(url, request_config, secret, otp_type, otp_code, assertions, mapping, action_label):
+    async def fake_execute_http_auth_step(url, request_config, secret, otp_type, otp_code, assertions, mapping, action_label):
         assert url == refresh_url
         calls['auth_step'] += 1
         if calls['auth_step'] == 1:
@@ -552,7 +566,7 @@ def test_refresh_fallback_executes_login_chain(monkeypatch):
         assert secret == chain_secret
         return final_secret
 
-    def fake_execute_step_chain(secret, steps, otp_type='none', otp_code=None, transport=None, action_label='登录链'):
+    async def fake_execute_step_chain(secret, steps, otp_type='none', otp_code=None, transport=None, action_label='登录链'):
         calls['chain'].append(
             {'otp_type': otp_type, 'step_count': len(steps), 'action_label': action_label}
         )
@@ -561,9 +575,9 @@ def test_refresh_fallback_executes_login_chain(monkeypatch):
     monkeypatch.setattr(CredentialRefreshService, '_execute_http_auth_step', fake_execute_http_auth_step)
     monkeypatch.setattr(CredentialLoginChainService, 'execute_step_chain', staticmethod(fake_execute_step_chain))
 
-    result = CredentialRefreshService._execute_http_refresh_with_login_fallback(
+    result = asyncio.run(CredentialRefreshService._execute_http_refresh_with_login_fallback(
         config, old_secret, 'totp', None, 9
-    )
+    ))
 
     assert result == final_secret
     assert calls['auth_step'] == 2
@@ -587,19 +601,25 @@ def test_auth_flow_login_branch_allows_http_refresh_fallback(monkeypatch):
         ],
         otp_type='none',
     )
-    monkeypatch.setattr(CredentialDao, 'get_credential', lambda db, credential_id: credential)
-    monkeypatch.setattr(CredentialDao, 'get_auth_config', lambda db, credential_id: config)
+    async def fake_get_credential(db, credential_id):
+        return credential
+
+    async def fake_get_auth_config(db, credential_id):
+        return config
+
+    monkeypatch.setattr(CredentialDao, 'get_credential', staticmethod(fake_get_credential))
+    monkeypatch.setattr(CredentialDao, 'get_auth_config', staticmethod(fake_get_auth_config))
     monkeypatch.setattr(
         'modules.credential.service.credential_login_chain_service.decrypt_secret',
         lambda cipher_text: {'headerName': 'Cookie', 'headerValue': ''},
     )
 
-    def fake_execute_step_chain(secret, steps, otp_type='none', otp_code=None, transport=None, action_label='登录链'):
+    async def fake_execute_step_chain(secret, steps, otp_type='none', otp_code=None, transport=None, action_label='登录链'):
         return {'headerName': 'Cookie', 'headerValue': 'SESSION=new'}, [{'index': 1, 'skipped': False}]
 
     monkeypatch.setattr(CredentialLoginChainService, 'execute_step_chain', staticmethod(fake_execute_step_chain))
 
-    result = CredentialLoginChainService.test_auth_flow(None, 7, 'login')
+    result = asyncio.run(CredentialLoginChainService.test_auth_flow(None, 7, 'login'))
 
     assert result['success'] is True
     assert result['flowType'] == 'login'
@@ -629,9 +649,9 @@ def test_login_chain_injects_primary_and_additional_headers():
         "headerValue": "raw-token",
         "headers": {"X-Tenant": "prod"},
     }
-    CredentialLoginChainService.execute_step_chain(
+    asyncio.run(CredentialLoginChainService.execute_step_chain(
         secret, steps, transport=httpx.MockTransport(handler)
-    )
+    ))
     assert captured[0]["authorization"] == "raw-token"
     assert captured[0]["x-tenant"] == "prod"
     assert captured[0]["x-step"] == "custom"
@@ -660,9 +680,9 @@ def test_login_chain_token_header_uses_value_prefix_and_cookie_header_goes_to_ja
         "token": "tok-123",
         "headers": {"Cookie": "CSRF=abc; locale=zh"},
     }
-    CredentialLoginChainService.execute_step_chain(
+    asyncio.run(CredentialLoginChainService.execute_step_chain(
         secret, steps, transport=httpx.MockTransport(handler)
-    )
+    ))
     assert captured[0]["authorization"] == "Bearer tok-123"
     cookie_header = captured[0]["cookie"]
     assert "CSRF=abc" in cookie_header
@@ -694,9 +714,9 @@ def test_login_chain_explicit_cookie_header_in_step_is_merged_into_jar():
             "persistOutputs": True,
         },
     ]
-    CredentialLoginChainService.execute_step_chain(
+    asyncio.run(CredentialLoginChainService.execute_step_chain(
         {}, steps, transport=httpx.MockTransport(handler)
-    )
+    ))
     # 第一步：显式 Cookie 值进入 Jar 发出；第二步：Jar 同时含服务端下发的会话 Cookie
     assert "manual=keep" in captured[0]["cookie"]
     assert "SESSION=from-server" in captured[1]["cookie"]
@@ -829,7 +849,10 @@ def test_update_credential_returns_failure_for_invalid_step_reference(monkeypatc
 
     from modules.credential.service.credential_service import CredentialService
 
-    monkeypatch.setattr(CredentialDao, "get_credential", lambda db, credential_id: credential)
+    async def fake_get_credential(db, credential_id):
+        return credential
+
+    monkeypatch.setattr(CredentialDao, "get_credential", staticmethod(fake_get_credential))
     monkeypatch.setattr(
         "modules.credential.service.credential_service.decrypt_secret", fake_decrypt
     )
@@ -855,10 +878,10 @@ def test_update_credential_returns_failure_for_invalid_step_reference(monkeypatc
     )
 
     class FakeDb:
-        def rollback(self):
+        async def rollback(self):
             pass
 
-    result = CredentialService.update_credential(FakeDb(), 5, model, SimpleNamespace(user=SimpleNamespace(user_name="op")))
+    result = asyncio.run(CredentialService.update_credential(FakeDb(), 5, model, SimpleNamespace(user=SimpleNamespace(user_name="op"))))
     assert result.is_success is False
     assert "登录链步骤 2" in result.message
     assert "otp" in result.message

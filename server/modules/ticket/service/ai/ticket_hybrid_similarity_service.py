@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from modules.ticket.dao.ticket_dao import TicketDao
@@ -67,7 +68,7 @@ class TicketHybridSimilarityService:
                 continue
             candidate_meta = TicketSimilarityProfileService.get_metadata(db, candidate)
             exact_score, reasons, conflicts = cls._compare_metadata(source_meta, candidate_meta)
-            case = TicketDao.get_ticket_similarity_case(db, ticket_id)
+            case = TicketDao.get_ticket_similarity_case_sync(db, ticket_id)
             case_status = str(case.case_status if case else "none")
             case_quality = 1.0 if case_status == "verified" else 0.45 if case_status == "draft" else 0.0
             keyword_score = cls._keyword_score(source_ticket, candidate)
@@ -161,3 +162,87 @@ class TicketHybridSimilarityService:
             if left is not None and right is not None:
                 values.append(1.0 if left == right else 0.0)
         return sum(values) / len(values) if values else 0.0
+
+    @classmethod
+    async def search_by_vector_async(
+        cls,
+        db: AsyncSession,
+        source_ticket: Ticket,
+        vector: list[float],
+        limit: int,
+        config: dict[str, Any],
+        *,
+        embedding_scopes: tuple[str, ...] | None = None,
+        match_type: str = "symptom",
+        include_exact_signal_candidates: bool = True,
+    ) -> list[dict[str, Any]]:
+        """按指定向量用途查询候选并执行可解释重排（异步主方法，语义与同步版一致）。"""
+        candidate_limit = min(max(int(limit or 5) * 5, 10), 100)
+        scopes = embedding_scopes or (TicketEmbeddingService.SCOPE_SYMPTOM,)
+        provider = TicketEmbeddingService._normalize_provider(config.get("provider"))
+        if provider == TicketEmbeddingService.PROVIDER_QDRANT:
+            if match_type == "case":
+                return []
+            return await TicketEmbeddingService.search_tickets_by_vector_async(
+                db, vector, limit, config, exclude_ticket_id=source_ticket.ticket_id
+            )
+        scored: dict[int, float] = {}
+        for scope in scopes:
+            scope_scored = await TicketEmbeddingService.search_embedding_records_by_vector_async(
+                db, vector, candidate_limit, config, provider, embedding_scope=scope
+            )
+            for ticket_id, score in scope_scored.items():
+                scored[ticket_id] = max(scored.get(ticket_id, 0.0), score)
+        source_meta = await TicketSimilarityProfileService.get_metadata_async(db, source_ticket)
+        if include_exact_signal_candidates:
+            source_signals = source_meta.get("signals") if isinstance(source_meta.get("signals"), dict) else {}
+            # 每种信号类型的命中候选都必须进入候选池，不能只保留最后一种信号的查询结果
+            for signal_type in ("trace_id", "request_id", "error_code"):
+                signal_hits = await TicketDao.list_ticket_ids_by_similarity_signals_async(
+                    db, signal_type, list(source_signals.get(signal_type) or [])
+                )
+                for ticket_id in signal_hits:
+                    if ticket_id != source_ticket.ticket_id:
+                        scored.setdefault(ticket_id, 0.0)
+        # 排除当前工单自身：自向量余弦相似度恒为 1.0，不排除会占据相似结果首位。
+        scored.pop(int(source_ticket.ticket_id), None)
+        ticket_map = {
+            row.ticket_id: row for row in await TicketDao.get_tickets_by_ids_async(db, list(scored.keys()))
+        }
+        result: list[dict[str, Any]] = []
+        for ticket_id, semantic_score in scored.items():
+            candidate = ticket_map.get(ticket_id)
+            if not candidate:
+                continue
+            candidate_meta = await TicketSimilarityProfileService.get_metadata_async(db, candidate)
+            exact_score, reasons, conflicts = cls._compare_metadata(source_meta, candidate_meta)
+            case = await TicketDao.get_ticket_similarity_case(db, ticket_id)
+            case_status = str(case.case_status if case else "none")
+            case_quality = 1.0 if case_status == "verified" else 0.45 if case_status == "draft" else 0.0
+            keyword_score = cls._keyword_score(source_ticket, candidate)
+            context_score = cls._context_score(source_ticket, candidate)
+            final_score = (
+                float(config.get("vectorWeight", 0.85)) * float(semantic_score)
+                + float(config.get("keywordWeight", 0.15)) * keyword_score
+                + 0.20 * exact_score
+                + 0.10 * context_score
+                + 0.05 * case_quality
+                - 0.10 * len(conflicts)
+            )
+            result.append(
+                {
+                    **CamelCaseUtil.transform_result(candidate),
+                    "ticketId": ticket_id,
+                    "score": round(max(min(final_score, 1.0), -1.0), 4),
+                    "semanticScore": round(float(semantic_score), 4),
+                    "keywordScore": round(keyword_score, 4),
+                    "exactSignalScore": round(exact_score, 4),
+                    "contextScore": round(context_score, 4),
+                    "caseStatus": case_status,
+                    "matchType": match_type,
+                    "matchReasons": reasons,
+                    "conflicts": conflicts,
+                }
+            )
+        result.sort(key=lambda item: (item["score"], item["semanticScore"]), reverse=True)
+        return result[:limit]

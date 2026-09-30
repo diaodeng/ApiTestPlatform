@@ -1,14 +1,13 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_hrm.entity.vo.common_vo import CrudResponseModel
 from modules.ticket.dao.ticket_dao import TicketDao
 from modules.ticket.dao.ticket_issue_dao import TicketIssueDao
 from modules.ticket.entity.do.ticket_do import Ticket, TicketEvent, TicketIssue, TicketRelation
-from modules.ticket.enums.ticket_enums import TicketEventType
 from modules.ticket.entity.vo.ticket_issue_vo import (
     TicketIssueBatchBindModel,
     TicketIssueBindByTicketNoModel,
@@ -21,6 +20,7 @@ from modules.ticket.entity.vo.ticket_issue_vo import (
     TicketIssueUpdateModel,
     dump_model,
 )
+from modules.ticket.enums.ticket_enums import TicketEventType
 from modules.ticket.service.core.ticket_service import TicketService
 from modules.ticket.service.core.ticket_version_service import TicketVersionService
 from modules.ticket.util.ticket_common_util import user_id, user_name
@@ -34,19 +34,19 @@ class TicketIssueService:
     """
 
     @classmethod
-    def get_issue_list_services(cls, query_db: Session, query: TicketIssueQueryModel):
+    async def get_issue_list_services(cls, query_db: AsyncSession, query: TicketIssueQueryModel):
         """
         查询问题实例列表。
         :param query_db: 数据库会话
         :param query: 查询条件
         :return: 分页结果或列表
         """
-        return TicketIssueDao.get_issue_list(query_db, query)
+        return await TicketIssueDao.get_issue_list(query_db, query)
 
     @classmethod
-    def search_tickets_for_issue(
+    async def search_tickets_for_issue(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         query: TicketIssueTicketOptionQueryModel,
     ) -> list[dict[str, Any]]:
         """
@@ -55,7 +55,7 @@ class TicketIssueService:
         :param query: 工单号/标题搜索条件
         :return: 轻量工单候选列表
         """
-        tickets = TicketIssueDao.search_tickets_for_issue(
+        tickets = await TicketIssueDao.search_tickets_for_issue(
             query_db,
             query.keyword,
             project_id=query.project_id,
@@ -64,7 +64,7 @@ class TicketIssueService:
         )
         rows = CamelCaseUtil.transform_result(tickets)
         issue_ids = [row.get("issueId") for row in rows if isinstance(row, dict) and row.get("issueId")]
-        issue_map = TicketIssueDao.list_issue_summary_by_ids(query_db, issue_ids)
+        issue_map = await TicketIssueDao.list_issue_summary_by_ids(query_db, issue_ids)
         result: list[dict[str, Any]] = []
         for row in rows:
             if not isinstance(row, dict):
@@ -89,34 +89,34 @@ class TicketIssueService:
         return result
 
     @classmethod
-    def get_issue_detail_services(cls, query_db: Session, issue_id: int) -> dict[str, Any] | None:
+    async def get_issue_detail_services(cls, query_db: AsyncSession, issue_id: int) -> dict[str, Any] | None:
         """
         查询问题实例详情，并附带已绑定工单列表。
         :param query_db: 数据库会话
         :param issue_id: 问题实例ID
         :return: Issue 详情
         """
-        issue = TicketIssueDao.get_issue_by_id(query_db, issue_id)
+        issue = await TicketIssueDao.get_issue_by_id(query_db, issue_id)
         if not issue:
             return None
         result = CamelCaseUtil.transform_result(issue)
         result["firstTicketId"] = str(issue.first_ticket_id) if issue.first_ticket_id else None
-        first_ticket = TicketIssueDao.get_ticket_by_id(query_db, issue.first_ticket_id)
+        first_ticket = await TicketIssueDao.get_ticket_by_id(query_db, issue.first_ticket_id)
         result["firstTicketNo"] = first_ticket.ticket_no if first_ticket else ""
-        tickets = TicketIssueDao.list_tickets_by_issue_id(query_db, issue_id)
+        tickets = await TicketIssueDao.list_tickets_by_issue_id(query_db, issue_id)
         ticket_rows = CamelCaseUtil.transform_result(tickets)
         # 复用工单装饰逻辑：为绑定工单补充 ticketUrl 同步摘要兜底等字段，保证前端外部链接与详情页展示一致。
         for ticket_row in ticket_rows:
             if isinstance(ticket_row, dict):
                 TicketService._decorate_ticket_item(ticket_row)
-        TicketVersionService.attach_ticket_version_labels(query_db, ticket_rows)
+        await TicketVersionService.attach_ticket_version_labels(query_db, ticket_rows)
         result["tickets"] = ticket_rows
 
         # 补充关系只展示当前 Issue 下工单之间的关系，避免把无关工单混入详情页。
         ticket_map = {row["ticketId"]: row for row in ticket_rows if row.get("ticketId")}
         relations = []
         related_ticket_ids = [row["ticketId"] for row in ticket_rows if row.get("ticketId")]
-        for relation in TicketIssueDao.list_relations_by_ticket_ids(query_db, related_ticket_ids):
+        for relation in await TicketIssueDao.list_relations_by_ticket_ids(query_db, related_ticket_ids):
             relation_row = CamelCaseUtil.transform_result(relation)
             source_ticket = ticket_map.get(relation_row.get("sourceTicketId")) or {}
             target_ticket = ticket_map.get(relation_row.get("targetTicketId")) or {}
@@ -129,9 +129,9 @@ class TicketIssueService:
         return result
 
     @classmethod
-    def create_issue(
+    async def create_issue(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         issue_object: TicketIssueCreateModel,
         current_user: CurrentUserModel | None,
     ) -> CrudResponseModel:
@@ -143,21 +143,21 @@ class TicketIssueService:
         :return: 操作结果
         """
         try:
-            issue = cls.create_issue_entity(query_db, issue_object, current_user)
-            query_db.commit()
+            issue = await cls.create_issue_entity(query_db, issue_object, current_user)
+            await query_db.commit()
             return CrudResponseModel(
                 is_success=True,
                 message="问题实例创建成功",
                 result=CamelCaseUtil.transform_result(issue),
             )
         except Exception:
-            query_db.rollback()
+            await query_db.rollback()
             raise
 
     @classmethod
-    def update_issue(
+    async def update_issue(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         issue_object: TicketIssueUpdateModel,
         current_user: CurrentUserModel | None,
     ) -> CrudResponseModel:
@@ -168,7 +168,7 @@ class TicketIssueService:
         :param current_user: 当前用户
         :return: 操作结果
         """
-        issue = TicketIssueDao.get_issue_by_id(query_db, issue_object.issue_id)
+        issue = await TicketIssueDao.get_issue_by_id(query_db, issue_object.issue_id)
         if not issue:
             return CrudResponseModel(is_success=False, message="问题实例不存在")
         try:
@@ -180,17 +180,17 @@ class TicketIssueService:
             data.pop("affected_ticket_count", None)
             data["update_by"] = user_name(current_user)
             data["update_time"] = datetime.now()
-            TicketIssueDao.update_issue(query_db, issue.issue_id, data)
-            query_db.commit()
+            await TicketIssueDao.update_issue(query_db, issue.issue_id, data)
+            await query_db.commit()
             return CrudResponseModel(is_success=True, message="问题实例更新成功")
         except Exception:
-            query_db.rollback()
+            await query_db.rollback()
             raise
 
     @classmethod
-    def bind_ticket_to_issue(
+    async def bind_ticket_to_issue(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         ticket_id: int,
         bind_object: TicketIssueBindModel,
         current_user: CurrentUserModel | None,
@@ -203,8 +203,8 @@ class TicketIssueService:
         :param current_user: 当前用户
         :return: 操作结果
         """
-        ticket = TicketIssueDao.get_ticket_by_id(query_db, ticket_id)
-        issue = TicketIssueDao.get_issue_by_id(query_db, bind_object.issue_id)
+        ticket = await TicketIssueDao.get_ticket_by_id(query_db, ticket_id)
+        issue = await TicketIssueDao.get_issue_by_id(query_db, bind_object.issue_id)
         if not ticket:
             return CrudResponseModel(is_success=False, message="工单不存在")
         if not issue:
@@ -213,7 +213,7 @@ class TicketIssueService:
             return CrudResponseModel(is_success=False, message="工单与问题实例不属于同一项目")
         try:
             previous_issue_id = ticket.issue_id
-            cls.apply_ticket_issue_binding(
+            await cls.apply_ticket_issue_binding(
                 query_db,
                 ticket=ticket,
                 issue=issue,
@@ -222,23 +222,23 @@ class TicketIssueService:
                 current_user=current_user,
                 remark=bind_object.remark,
             )
-            cls.refresh_affected_ticket_count(query_db, issue.issue_id, current_user)
+            await cls.refresh_affected_ticket_count(query_db, issue.issue_id, current_user)
             if previous_issue_id and previous_issue_id != issue.issue_id:
-                cls.refresh_affected_ticket_count(query_db, previous_issue_id, current_user)
-            query_db.commit()
+                await cls.refresh_affected_ticket_count(query_db, previous_issue_id, current_user)
+            await query_db.commit()
             return CrudResponseModel(
                 is_success=True,
                 message="工单归因绑定成功",
-                result=cls.build_ticket_issue_result(query_db, ticket_id),
+                result=await cls.build_ticket_issue_result(query_db, ticket_id),
             )
         except Exception:
-            query_db.rollback()
+            await query_db.rollback()
             raise
 
     @classmethod
-    def bind_ticket_by_no(
+    async def bind_ticket_by_no(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         issue_id: int,
         bind_object: TicketIssueBindByTicketNoModel,
         current_user: CurrentUserModel | None,
@@ -251,15 +251,15 @@ class TicketIssueService:
         :param current_user: 当前用户
         :return: 操作结果
         """
-        issue = TicketIssueDao.get_issue_by_id(query_db, issue_id)
+        issue = await TicketIssueDao.get_issue_by_id(query_db, issue_id)
         if not issue:
             return CrudResponseModel(is_success=False, message="问题实例不存在")
-        ticket = TicketDao.get_ticket_by_no(query_db, bind_object.ticket_no)
+        ticket = await TicketDao.get_ticket_by_no(query_db, bind_object.ticket_no)
         if not ticket:
             return CrudResponseModel(is_success=False, message="工单不存在")
         if issue.project_id and ticket.project_id and issue.project_id != ticket.project_id:
             return CrudResponseModel(is_success=False, message="工单与问题实例不属于同一项目")
-        return cls.bind_ticket_to_issue(
+        return await cls.bind_ticket_to_issue(
             query_db,
             ticket.ticket_id,
             TicketIssueBindModel(
@@ -272,9 +272,9 @@ class TicketIssueService:
         )
 
     @classmethod
-    def batch_bind_tickets_to_issue(
+    async def batch_bind_tickets_to_issue(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         bind_object: TicketIssueBatchBindModel,
         current_user: CurrentUserModel | None,
     ) -> CrudResponseModel:
@@ -285,7 +285,7 @@ class TicketIssueService:
         :param current_user: 当前用户
         :return: 批量处理结果
         """
-        issue = TicketIssueDao.get_issue_by_id(query_db, bind_object.issue_id)
+        issue = await TicketIssueDao.get_issue_by_id(query_db, bind_object.issue_id)
         total = len(bind_object.ticket_nos)
         if not issue:
             return CrudResponseModel(
@@ -294,7 +294,7 @@ class TicketIssueService:
                 result={"total": total, "successCount": 0, "failedCount": total},
             )
 
-        tickets = TicketDao.list_tickets_by_nos(query_db, bind_object.ticket_nos)
+        tickets = await TicketDao.list_tickets_by_nos(query_db, bind_object.ticket_nos)
         ticket_map = {str(ticket.ticket_no).strip(): ticket for ticket in tickets}
         missing_ticket_nos = [ticket_no for ticket_no in bind_object.ticket_nos if ticket_no not in ticket_map]
         conflicts: list[dict[str, Any]] = []
@@ -312,7 +312,7 @@ class TicketIssueService:
                     }
                 )
             if ticket.issue_id and ticket.issue_id != issue.issue_id and not bind_object.allow_reassign:
-                old_issue = TicketIssueDao.get_issue_by_id(query_db, ticket.issue_id)
+                old_issue = await TicketIssueDao.get_issue_by_id(query_db, ticket.issue_id)
                 conflicts.append(
                     {
                         "ticketNo": ticket.ticket_no,
@@ -353,7 +353,7 @@ class TicketIssueService:
                 ticket = ticket_map[ticket_no]
                 if ticket.issue_id:
                     changed_issue_ids.add(ticket.issue_id)
-                cls.apply_ticket_issue_binding(
+                await cls.apply_ticket_issue_binding(
                     query_db,
                     ticket=ticket,
                     issue=issue,
@@ -364,10 +364,10 @@ class TicketIssueService:
                 )
                 updated_ticket_nos.append(ticket.ticket_no)
             for changed_issue_id in changed_issue_ids:
-                cls.refresh_affected_ticket_count(query_db, changed_issue_id, current_user)
-            query_db.commit()
+                await cls.refresh_affected_ticket_count(query_db, changed_issue_id, current_user)
+            await query_db.commit()
         except Exception:
-            query_db.rollback()
+            await query_db.rollback()
             raise
 
         result.update(
@@ -376,7 +376,7 @@ class TicketIssueService:
                 "failedCount": 0,
                 "updatedTicketNos": updated_ticket_nos,
                 "issue": CamelCaseUtil.transform_result(
-                    TicketIssueDao.get_issue_by_id(query_db, issue.issue_id)
+                    await TicketIssueDao.get_issue_by_id(query_db, issue.issue_id)
                 ),
             }
         )
@@ -387,9 +387,9 @@ class TicketIssueService:
         )
 
     @classmethod
-    def create_issue_and_bind(
+    async def create_issue_and_bind(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         ticket_id: int,
         issue_object: TicketIssueCreateAndBindModel,
         current_user: CurrentUserModel | None,
@@ -402,18 +402,18 @@ class TicketIssueService:
         :param current_user: 当前用户
         :return: 操作结果
         """
-        ticket = TicketIssueDao.get_ticket_by_id(query_db, ticket_id)
+        ticket = await TicketIssueDao.get_ticket_by_id(query_db, ticket_id)
         if not ticket:
             return CrudResponseModel(is_success=False, message="工单不存在")
         try:
-            issue = cls.create_issue_entity(
+            issue = await cls.create_issue_entity(
                 query_db,
                 issue_object,
                 current_user,
                 source_ticket=ticket,
                 first_ticket_id=ticket.ticket_id,
             )
-            cls.apply_ticket_issue_binding(
+            await cls.apply_ticket_issue_binding(
                 query_db,
                 ticket=ticket,
                 issue=issue,
@@ -421,21 +421,21 @@ class TicketIssueService:
                 confirmed=issue_object.confirmed,
                 current_user=current_user,
             )
-            cls.refresh_affected_ticket_count(query_db, issue.issue_id, current_user)
-            query_db.commit()
+            await cls.refresh_affected_ticket_count(query_db, issue.issue_id, current_user)
+            await query_db.commit()
             return CrudResponseModel(
                 is_success=True,
                 message="问题实例创建并绑定成功",
-                result=cls.build_ticket_issue_result(query_db, ticket_id),
+                result=await cls.build_ticket_issue_result(query_db, ticket_id),
             )
         except Exception:
-            query_db.rollback()
+            await query_db.rollback()
             raise
 
     @classmethod
-    def bind_from_similar(
+    async def bind_from_similar(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         ticket_id: int,
         bind_object: TicketIssueSimilarBindModel,
         current_user: CurrentUserModel | None,
@@ -448,8 +448,8 @@ class TicketIssueService:
         :param current_user: 当前用户
         :return: 操作结果
         """
-        ticket = TicketIssueDao.get_ticket_by_id(query_db, ticket_id)
-        similar_ticket = TicketIssueDao.get_ticket_by_id(query_db, bind_object.similar_ticket_id)
+        ticket = await TicketIssueDao.get_ticket_by_id(query_db, ticket_id)
+        similar_ticket = await TicketIssueDao.get_ticket_by_id(query_db, bind_object.similar_ticket_id)
         if not ticket:
             return CrudResponseModel(is_success=False, message="当前工单不存在")
         if not similar_ticket:
@@ -461,10 +461,10 @@ class TicketIssueService:
 
         try:
             changed_issue_ids = {ticket.issue_id, similar_ticket.issue_id}
-            issue = TicketIssueDao.get_issue_by_id(query_db, similar_ticket.issue_id)
+            issue = await TicketIssueDao.get_issue_by_id(query_db, similar_ticket.issue_id)
             if not issue:
-                issue = cls.create_issue_from_ticket(query_db, similar_ticket, current_user)
-                cls.apply_ticket_issue_binding(
+                issue = await cls.create_issue_from_ticket(query_db, similar_ticket, current_user)
+                await cls.apply_ticket_issue_binding(
                     query_db,
                     ticket=similar_ticket,
                     issue=issue,
@@ -472,7 +472,7 @@ class TicketIssueService:
                     confirmed=True,
                     current_user=current_user,
                 )
-            cls.apply_ticket_issue_binding(
+            await cls.apply_ticket_issue_binding(
                 query_db,
                 ticket=ticket,
                 issue=issue,
@@ -481,25 +481,25 @@ class TicketIssueService:
                 current_user=current_user,
                 remark=bind_object.remark,
             )
-            cls.upsert_similarity_relation(query_db, ticket, similar_ticket, bind_object, current_user)
+            await cls.upsert_similarity_relation(query_db, ticket, similar_ticket, bind_object, current_user)
             changed_issue_ids.add(issue.issue_id)
             for issue_id in changed_issue_ids:
                 if issue_id:
-                    cls.refresh_affected_ticket_count(query_db, issue_id, current_user)
-            query_db.commit()
+                    await cls.refresh_affected_ticket_count(query_db, issue_id, current_user)
+            await query_db.commit()
             return CrudResponseModel(
                 is_success=True,
                 message="相似工单归因确认成功",
-                result=cls.build_ticket_issue_result(query_db, ticket_id),
+                result=await cls.build_ticket_issue_result(query_db, ticket_id),
             )
         except Exception:
-            query_db.rollback()
+            await query_db.rollback()
             raise
 
     @classmethod
-    def unbind_ticket_issue(
+    async def unbind_ticket_issue(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         ticket_id: int,
         current_user: CurrentUserModel | None,
     ) -> CrudResponseModel:
@@ -510,15 +510,17 @@ class TicketIssueService:
         :param current_user: 当前用户
         :return: 操作结果
         """
-        ticket = TicketIssueDao.get_ticket_by_id(query_db, ticket_id)
+        ticket = await TicketIssueDao.get_ticket_by_id(query_db, ticket_id)
         if not ticket:
             return CrudResponseModel(is_success=False, message="工单不存在")
         previous_issue_id = ticket.issue_id
         if not previous_issue_id:
             return CrudResponseModel(is_success=True, message="工单未绑定问题实例")
         try:
-            TicketIssueDao.update_ticket_issue(query_db, ticket.ticket_id, None, "", False, user_name(current_user))
-            TicketDao.add_event(
+            await TicketIssueDao.update_ticket_issue(
+                query_db, ticket.ticket_id, None, "", False, user_name(current_user)
+            )
+            await TicketDao.add_event(
                 query_db,
                 TicketEvent(
                     ticket_id=ticket.ticket_id,
@@ -533,17 +535,17 @@ class TicketIssueService:
                     create_time=datetime.now(),
                 ),
             )
-            cls.refresh_affected_ticket_count(query_db, previous_issue_id, current_user)
-            query_db.commit()
+            await cls.refresh_affected_ticket_count(query_db, previous_issue_id, current_user)
+            await query_db.commit()
             return CrudResponseModel(is_success=True, message="工单归因解除成功")
         except Exception:
-            query_db.rollback()
+            await query_db.rollback()
             raise
 
     @classmethod
-    def create_issue_entity(
+    async def create_issue_entity(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         issue_object: TicketIssueCreateModel,
         current_user: CurrentUserModel | None,
         *,
@@ -574,12 +576,12 @@ class TicketIssueService:
         cls.fill_issue_data_from_ticket(data, source_ticket)
         data["create_by"] = user_name(current_user)
         data["update_by"] = user_name(current_user)
-        return TicketIssueDao.add_issue(query_db, TicketIssue(**data))
+        return await TicketIssueDao.add_issue(query_db, TicketIssue(**data))
 
     @classmethod
-    def create_issue_from_ticket(
+    async def create_issue_from_ticket(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         ticket: Ticket,
         current_user: CurrentUserModel | None,
     ) -> TicketIssue:
@@ -595,12 +597,12 @@ class TicketIssueService:
             summary=ticket.root_cause or ticket.description,
             status="open",
         )
-        return cls.create_issue_entity(query_db, issue_object, current_user, source_ticket=ticket)
+        return await cls.create_issue_entity(query_db, issue_object, current_user, source_ticket=ticket)
 
     @classmethod
-    def apply_ticket_issue_binding(
+    async def apply_ticket_issue_binding(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         *,
         ticket: Ticket,
         issue: TicketIssue,
@@ -626,7 +628,7 @@ class TicketIssueService:
         ):
             return
         previous_issue_id = ticket.issue_id
-        TicketIssueDao.update_ticket_issue(
+        await TicketIssueDao.update_ticket_issue(
             query_db,
             ticket.ticket_id,
             issue.issue_id,
@@ -637,7 +639,7 @@ class TicketIssueService:
         ticket.issue_id = issue.issue_id
         ticket.issue_relation_type = relation_type
         ticket.issue_confirmed = confirmed
-        TicketDao.add_event(
+        await TicketDao.add_event(
             query_db,
             TicketEvent(
                 ticket_id=ticket.ticket_id,
@@ -658,9 +660,9 @@ class TicketIssueService:
         )
 
     @classmethod
-    def refresh_affected_ticket_count(
+    async def refresh_affected_ticket_count(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         issue_id: int,
         current_user: CurrentUserModel | None,
     ) -> int:
@@ -671,8 +673,8 @@ class TicketIssueService:
         :param current_user: 当前用户
         :return: 最新数量
         """
-        count = TicketIssueDao.count_tickets_by_issue_id(query_db, issue_id)
-        TicketIssueDao.update_issue(
+        count = await TicketIssueDao.count_tickets_by_issue_id(query_db, issue_id)
+        await TicketIssueDao.update_issue(
             query_db,
             issue_id,
             {
@@ -684,15 +686,15 @@ class TicketIssueService:
         return count
 
     @classmethod
-    def build_ticket_issue_result(cls, query_db: Session, ticket_id: int) -> dict[str, Any]:
+    async def build_ticket_issue_result(cls, query_db: AsyncSession, ticket_id: int) -> dict[str, Any]:
         """
         构造绑定操作返回结果。
         :param query_db: 数据库会话
         :param ticket_id: 工单ID
         :return: 当前工单与 Issue 摘要
         """
-        ticket = TicketIssueDao.get_ticket_by_id(query_db, ticket_id)
-        issue = TicketIssueDao.get_issue_by_id(query_db, ticket.issue_id if ticket else None)
+        ticket = await TicketIssueDao.get_ticket_by_id(query_db, ticket_id)
+        issue = await TicketIssueDao.get_issue_by_id(query_db, ticket.issue_id if ticket else None)
         return {
             "ticket": CamelCaseUtil.transform_result(ticket) if ticket else None,
             "issue": CamelCaseUtil.transform_result(issue) if issue else None,
@@ -721,9 +723,9 @@ class TicketIssueService:
         data["owner_name"] = data.get("owner_name") or ticket.internal_owner_name or ticket.current_assignee_name or ""
 
     @classmethod
-    def upsert_similarity_relation(
+    async def upsert_similarity_relation(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         ticket: Ticket,
         similar_ticket: Ticket,
         bind_object: TicketIssueSimilarBindModel,
@@ -739,7 +741,9 @@ class TicketIssueService:
         :return: 无
         """
         relation_type = bind_object.relation_type or "similar"
-        existing = TicketIssueDao.get_relation(query_db, ticket.ticket_id, similar_ticket.ticket_id, relation_type)
+        existing = await TicketIssueDao.get_relation(
+            query_db, ticket.ticket_id, similar_ticket.ticket_id, relation_type
+        )
         data = {
             "confidence": bind_object.confidence,
             "source": "manual",
@@ -749,7 +753,7 @@ class TicketIssueService:
             "update_time": datetime.now(),
         }
         if existing:
-            TicketIssueDao.update_relation(query_db, existing.relation_id, data)
+            await TicketIssueDao.update_relation(query_db, existing.relation_id, data)
             return
         data.update(
             {
@@ -759,7 +763,7 @@ class TicketIssueService:
                 "create_by": user_name(current_user),
             }
         )
-        TicketIssueDao.add_relation(query_db, TicketRelation(**data))
+        await TicketIssueDao.add_relation(query_db, TicketRelation(**data))
 
     @staticmethod
     def generate_issue_no() -> str:

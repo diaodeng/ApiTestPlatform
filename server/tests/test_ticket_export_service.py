@@ -22,17 +22,17 @@ def test_export_selected_tickets_uses_ticket_query_aliases(monkeypatch):
     )
     monkeypatch.setattr(
         TicketDao,
-        "get_ticket_list",
+        "get_ticket_list_sync",
         staticmethod(lambda _query_db, query: captured_queries.append(query) or []),
     )
     monkeypatch.setattr(
         TicketLogPullService,
-        "get_latest_summary_map",
+        "get_latest_summary_map_sync",
         staticmethod(lambda _query_db, _ticket_ids: {}),
     )
     monkeypatch.setattr(
         TicketAiAnalysisService,
-        "get_latest_summary_map",
+        "get_latest_summary_map_sync",
         staticmethod(lambda _query_db, _ticket_ids: {}),
     )
     monkeypatch.setattr(

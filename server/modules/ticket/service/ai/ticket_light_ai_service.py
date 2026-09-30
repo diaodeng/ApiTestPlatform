@@ -2026,3 +2026,45 @@ class TicketLightAiService:
             "translated_text": translated_text,
             "token_usage": token_usage,
         }
+
+
+    @classmethod
+    async def _call_model_api_async(
+        cls,
+        *,
+        provider,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.2,
+        timeout_sec: int | None = None,
+        model_name: str | None = None,
+    ) -> tuple[str, dict[str, Any] | None]:
+        """
+        调用具备工单轻量AI能力的Provider文本生成接口，并透出 Token 用量（异步主方法，
+        语义与同步版一致：走批10 httpx.AsyncClient 协议层，事件循环内零线程桥接）。
+        :param provider: Provider数据库对象
+        :param system_prompt: 系统提示词
+        :param user_prompt: 用户提示词
+        :param temperature: 温度参数
+        :param timeout_sec: 超时时间
+        :param model_name: 可选覆盖模型名称，为空时使用Provider默认模型
+        :return: (模型回复文本, Token用量字典)，上游未返回用量时用量为 None
+        """
+        AiProviderCapabilityService.require_provider_eligibility(
+            provider,
+            usage="ticket_light_text",
+            executor="direct_http",
+        )
+        generation_result = await AiProviderProtocolService.generate_text_with_usage_async(
+            provider=provider,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            temperature=temperature,
+            timeout_sec=timeout_sec or cls.DEFAULT_TIMEOUT_SEC,
+            model_name=model_name,
+        )
+        content = generation_result.text
+        logger.debug(f"调用AI返回结果：{content}")
+        if not str(content or "").strip():
+            raise ValueError("AI接口未返回可解析的内容")
+        return str(content).strip(), generation_result.token_usage

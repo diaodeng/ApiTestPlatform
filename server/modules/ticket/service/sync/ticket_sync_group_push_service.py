@@ -5,6 +5,7 @@
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_admin.entity.vo.user_vo import CurrentUserModel
@@ -400,7 +401,7 @@ class TicketSyncGroupPushService:
                     )
             if acquire_lock or clear_lock or mark_sent_once or message_refs:
                 refreshed_extra_data = cls.attach_meta(extra_data, meta)
-                TicketDao.update_ticket(
+                TicketDao.update_ticket_sync(
                     db,
                     ticket.ticket_id,
                     {
@@ -410,7 +411,7 @@ class TicketSyncGroupPushService:
                     },
                 )
                 db.commit()
-                ticket = TicketDao.get_ticket_by_id(db, ticket.ticket_id) or ticket
+                ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
             else:
                 db.rollback()
             return True, ticket, meta, "updated"
@@ -445,7 +446,7 @@ class TicketSyncGroupPushService:
             TicketAiAnalysisStatus.CANCELED.value,
         }
 
-        latest_task = TicketAiDao.get_latest_task_by_ticket_id(db, ticket_id)
+        latest_task = TicketAiDao.get_latest_task_by_ticket_id_sync(db, ticket_id)
         latest_status = str(getattr(latest_task, "status", "") or "").strip().lower()
         if latest_status in cls.AI_PENDING_TASK_STATUSES:
             return True, latest_status
@@ -482,7 +483,7 @@ class TicketSyncGroupPushService:
         """
         extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
         extra_data = cls.attach_meta(extra_data, meta)
-        TicketDao.update_ticket(
+        TicketDao.update_ticket_sync(
             db,
             ticket.ticket_id,
             {
@@ -492,7 +493,7 @@ class TicketSyncGroupPushService:
             },
         )
         db.commit()
-        return TicketDao.get_ticket_by_id(db, ticket.ticket_id) or ticket
+        return TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
 
     @classmethod
     def send_auto_group_message_once(
@@ -689,7 +690,7 @@ class TicketSyncGroupPushService:
             meta=meta,
             update_by=update_by,
         )
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         scope_decision = TicketAutomationScopeService.evaluate_ticket(db, config, ticket)
         if not scope_decision.eligible:
             logger.info(
@@ -750,7 +751,7 @@ class TicketSyncGroupPushService:
         :return: 无
         """
         try:
-            ticket = TicketDao.get_ticket_by_id(db, ticket_id)
+            ticket = TicketDao.get_ticket_by_id_sync(db, ticket_id)
             if not ticket:
                 return
             extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
@@ -787,7 +788,7 @@ class TicketSyncGroupPushService:
             )
             meta = cls._apply_ai_terminal_status_to_automation_step(meta, normalized_status)
             ticket = cls.persist_sync_meta(db, ticket=ticket, meta=meta, update_by="system")
-            config = TicketSyncConfigService.load_sync_config(db)
+            config = TicketSyncConfigService.load_sync_config_sync(db)
             scope_decision = TicketAutomationScopeService.evaluate_ticket(db, config, ticket)
             group_config = config.get("groupPush") if isinstance(config.get("groupPush"), dict) else {}
             follow_up_config = (
@@ -983,7 +984,7 @@ class TicketSyncGroupPushService:
         """
         if not str(sync_scene or "").strip():
             sync_scene = cls.resolve_sync_scene_from_meta(meta)
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         scope_decision = TicketAutomationScopeService.evaluate_ticket(db, config, ticket)
         if not scope_decision.eligible:
             reason = f"自动化范围不匹配: {scope_decision.reason}"
@@ -1158,7 +1159,7 @@ class TicketSyncGroupPushService:
             )
 
         # 回帖凭证与工单信息推送一致：从群推送配置解析应用凭证。
-        full_config = TicketSyncConfigService.load_sync_config(db)
+        full_config = TicketSyncConfigService.load_sync_config_sync(db)
         push_config = full_config.get("groupPush") if isinstance(full_config.get("groupPush"), dict) else {}
         app_id, app_secret = TicketSyncNotifyService.resolve_feishu_auth(push_config)
         if not app_id or not app_secret:
@@ -1305,7 +1306,7 @@ class TicketSyncGroupPushService:
         if not auto_push_condition:
             return False, None
 
-        workflow_status = TicketDao.get_workflow_status_by_code(db, str(ticket.status or "").strip())
+        workflow_status = TicketDao.get_workflow_status_by_code_sync(db, str(ticket.status or "").strip())
         status_name = str(getattr(workflow_status, "name", "") or "").strip()
         ticket_fields = _ticket_to_condition_fields(ticket, status_name=status_name)
         try:
@@ -1350,10 +1351,10 @@ class TicketSyncGroupPushService:
         :param update_by: 推送状态更新人。
         :return: 发送结果。
         """
-        ticket = TicketDao.get_ticket_by_no(db, ticket_no)
+        ticket = TicketDao.get_ticket_by_no_sync(db, ticket_no)
         if not ticket:
             raise ValueError(f"工单不存在: {ticket_no}")
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         group_config = config.get("groupPush") if isinstance(config.get("groupPush"), dict) else {}
         extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
         meta = cls.build_meta(extra_data)
@@ -1443,6 +1444,213 @@ class TicketSyncGroupPushService:
         if config_key:
             return bool(group_config.get(config_key, False))
         return False
+
+    @classmethod
+    async def can_recover_publish_state_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket: Ticket,
+        meta: dict[str, Any],
+    ) -> tuple[bool, str]:
+        """判断未发布同步数据是否可恢复为可发布状态（异步版：AI 任务查询走 async DAO）。"""
+        if cls.is_publish_ready(meta):
+            return False, "already_ready"
+        sync_state = meta.get("sync_state") if isinstance(meta.get("sync_state"), dict) else {}
+        publish_status = str(sync_state.get("publish_status") or "").strip()
+        if publish_status != cls.PUBLISH_STATUS_PROCESSING_AI:
+            return False, f"publish_status_not_recoverable:{publish_status or '-'}"
+        ai_pending, ai_status = await cls.resolve_ai_pending_state_async(db, ticket_id=ticket.ticket_id, meta=meta)
+        if ai_pending:
+            return False, f"ai_still_pending:{ai_status or '-'}"
+        return True, f"ai_not_pending:{ai_status or '-'}"
+
+    @classmethod
+    async def resolve_ai_pending_state_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket_id: int,
+        meta: dict[str, Any],
+    ) -> tuple[bool, str]:
+        """判断工单是否仍处于 AI 处理中状态（异步版：最近任务查询走 async DAO）。"""
+        sync_state = meta.get("sync_state") if isinstance(meta.get("sync_state"), dict) else {}
+        automation = sync_state.get("automation") if isinstance(sync_state.get("automation"), dict) else {}
+        steps = automation.get("steps") if isinstance(automation.get("steps"), dict) else {}
+        ai_step = steps.get("ai_analysis") if isinstance(steps.get("ai_analysis"), dict) else {}
+        ai_step_status = str(ai_step.get("status") or "").strip().lower()
+        ai_task_status = str(sync_state.get("ai_task_status") or "").strip().lower()
+        ai_terminal_statuses = {
+            TicketAiAnalysisStatus.SUCCESS.value,
+            TicketAiAnalysisStatus.FAILED.value,
+            TicketAiAnalysisStatus.CANCELED.value,
+        }
+
+        latest_task = await TicketAiDao.get_latest_task_by_ticket_id(db, ticket_id)
+        latest_status = str(getattr(latest_task, "status", "") or "").strip().lower()
+        if latest_status in cls.AI_PENDING_TASK_STATUSES:
+            return True, latest_status
+        if latest_status in ai_terminal_statuses:
+            return False, latest_status
+        if ai_task_status in ai_terminal_statuses:
+            return False, ai_task_status
+        if ai_task_status in cls.AI_PENDING_TASK_STATUSES:
+            return True, ai_task_status
+        if ai_step_status in cls.AI_PENDING_AUTOMATION_STATUSES:
+            return True, ai_task_status or ai_step_status
+        if latest_status:
+            return False, latest_status
+        if ai_task_status:
+            return False, ai_task_status
+        return False, ai_step_status
+
+    @classmethod
+    async def persist_sync_meta_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket: Ticket,
+        meta: dict[str, Any],
+        update_by: str,
+    ) -> Ticket:
+        """将同步元数据回写到工单并提交（异步版：更新与回读走 async DAO）。"""
+        extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
+        extra_data = cls.attach_meta(extra_data, meta)
+        await TicketDao.update_ticket(
+            db,
+            ticket.ticket_id,
+            {
+                "extra_data": extra_data,
+                "update_by": update_by,
+                "update_time": datetime.now(),
+            },
+        )
+        await db.commit()
+        return await TicketDao.get_ticket_by_id(db, ticket.ticket_id) or ticket
+
+    @classmethod
+    async def ensure_publish_ready_for_pull_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket: Ticket,
+        current_user: CurrentUserModel,
+    ) -> tuple[Ticket, dict[str, Any], bool]:
+        """拉取前自愈同步发布状态，避免服务重启后 processing_ai 长期卡住（异步版）。"""
+        extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
+        meta = cls.build_meta(extra_data)
+        recoverable, recover_reason = await cls.can_recover_publish_state_async(db, ticket=ticket, meta=meta)
+        if not recoverable:
+            return ticket, meta, False
+        logger.warning(
+            f"工单同步发布状态自愈: ticket_no={ticket.ticket_no}, "
+            f"revision={meta.get('revision')}, reason={recover_reason}"
+        )
+        meta = cls.set_publish_state(
+            meta,
+            ready=True,
+            status=cls.PUBLISH_STATUS_READY,
+            reason="拉取前检测到无活动AI任务，自动恢复发布状态",
+            ai_task_status=str((meta.get("sync_state") or {}).get("ai_task_status") or "").strip(),
+        )
+        ticket = await cls.persist_sync_meta_async(
+            db,
+            ticket=ticket,
+            meta=meta,
+            update_by=_user_name(current_user),
+        )
+        return ticket, meta, True
+
+
+    @classmethod
+    async def send_group_push_by_ticket_no_services_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket_no: str,
+        push_ids: list[int] | None = None,
+        message_template: str | None = None,
+        force_push: bool = False,
+        update_by: str = "system",
+    ) -> dict[str, Any]:
+        """手动按工单号发送群消息（异步主方法：消息发送走 async 链，锚点与状态回写走 async DAO）。"""
+        ticket = await TicketDao.get_ticket_by_no(db, ticket_no)
+        if not ticket:
+            raise ValueError(f"工单不存在: {ticket_no}")
+        config = await TicketSyncConfigService.load_sync_config(db)
+        group_config = config.get("groupPush") if isinstance(config.get("groupPush"), dict) else {}
+        extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
+        meta = cls.build_meta(extra_data)
+        already_sent = cls.is_group_push_sent_once(meta)
+        force_push_enabled = bool(force_push)
+        manual_scene = "manual_force" if force_push_enabled else "manual"
+        if already_sent and not force_push_enabled:
+            logger.info(
+                f"手动群推送跳过: ticket_no={ticket.ticket_no}, scene={manual_scene}, "
+                f"reason=工单已发送过群推送且未开启强制推送"
+            )
+            return {
+                "skipped": True,
+                "skipReason": "工单已发送过群推送，未开启强制推送",
+                "scene": manual_scene,
+                "ticketNo": ticket.ticket_no,
+                "alreadySent": True,
+                "forcePush": False,
+                "groupPushSentOnceUpdated": False,
+            }
+        sync_summary = cls.extract_sync_summary(ticket.extra_data) or {}
+        logger.info(
+            f"手动群推送触发: ticket_no={ticket.ticket_no}, scene={manual_scene}, "
+            f"force_push={force_push_enabled}, already_sent={already_sent}"
+        )
+        result = await TicketSyncNotifyService.send_group_message_for_ticket_async(
+            db,
+            ticket=ticket,
+            group_config=group_config,
+            scene=manual_scene,
+            manual_trigger=True,
+            override_push_ids=push_ids,
+            override_template=message_template,
+            sync_summary=sync_summary,
+        )
+        push_success_count = int(result.get("pushSuccessCount") or 0)
+        app_success_count = int(result.get("chatSuccessCount") or 0)
+        group_push_state_updated = False
+        if not bool(result.get("skipped")) and (push_success_count > 0 or app_success_count > 0):
+            meta = cls.mark_group_push_sent_once(
+                meta,
+                scene=manual_scene,
+                revision=int(meta.get("revision") or 0),
+            )
+            # 锚点写独立表，不进 sync_state JSON；与去重状态同事务提交。
+            message_refs = (
+                result.get("feishuMessageRefs") if isinstance(result.get("feishuMessageRefs"), list) else None
+            )
+            if message_refs:
+                await TicketGroupPushAnchorDao.insert_anchors_async(db, ticket.ticket_id, message_refs)
+            ticket = await cls.persist_sync_meta_async(
+                db,
+                ticket=ticket,
+                meta=meta,
+                update_by=str(update_by or "system"),
+            )
+            group_push_state_updated = True
+            logger.info(
+                f"手动群推送已更新去重状态: ticket_no={ticket.ticket_no}, scene={manual_scene}, "
+                f"push_success_count={push_success_count}, app_success_count={app_success_count}"
+            )
+        elif not bool(result.get("skipped")):
+            logger.warning(
+                f"手动群推送未产生成功发送，不更新去重状态: ticket_no={ticket.ticket_no}, scene={manual_scene}, "
+                f"push_success_count={push_success_count}, app_success_count={app_success_count}"
+            )
+        return {
+            **result,
+            "ticketNo": ticket.ticket_no,
+            "alreadySent": already_sent,
+            "forcePush": force_push_enabled,
+            "groupPushSentOnceUpdated": group_push_state_updated,
+        }
 
 
 def _ticket_to_condition_fields(ticket: Ticket, *, status_name: str = "") -> dict:

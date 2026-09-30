@@ -126,7 +126,8 @@ class TicketStatisticsSnapshotService:
         :param config: 业务周配置；为空时读取系统参数。
         :return: 写入摘要。
         """
-        active_config = TicketStatisticsTimeUtil.normalize_config(config or TicketStatisticsTimeUtil.get_config(db))
+        fallback_config = TicketStatisticsTimeUtil.get_config_sync(db)
+        active_config = TicketStatisticsTimeUtil.normalize_config(config or fallback_config)
         if isinstance(period_start_time, datetime):
             start_time = period_start_time.replace(microsecond=0)
         else:

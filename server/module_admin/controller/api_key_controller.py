@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.get_db import get_db
+from config.get_db import async_get_db
 from module_admin.annotation.log_annotation import log_decorator
 from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
 from module_admin.entity.vo.api_key_vo import ApiKeyPageQueryModel, CreateApiKeyModel, ViewApiKeyModel
@@ -34,7 +34,7 @@ def _check_api_key_manage_access(current_user: CurrentUserModel):
 async def get_api_key_list(
     request: Request,
     api_key_page_query: ApiKeyPageQueryModel = Depends(ApiKeyPageQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -50,7 +50,7 @@ async def get_api_key_list(
         return deny_response
 
     try:
-        api_key_list = ApiKeyService.get_api_key_list_services(query_db, current_user, api_key_page_query)
+        api_key_list = await ApiKeyService.get_api_key_list_services(query_db, current_user, api_key_page_query)
         logger.info("获取成功")
         return ResponseUtil.success(model_content=api_key_list)
     except Exception as exc:
@@ -89,7 +89,7 @@ async def get_api_key_permission_options(
 async def add_api_key(
     request: Request,
     add_api_key_model: CreateApiKeyModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -105,7 +105,7 @@ async def add_api_key(
         return deny_response
 
     try:
-        add_result = ApiKeyService.add_api_key_services(query_db, current_user, add_api_key_model)
+        add_result = await ApiKeyService.add_api_key_services(query_db, current_user, add_api_key_model)
         if add_result.is_success:
             logger.info(add_result.message)
             return ResponseUtil.success(msg=add_result.message, data=add_result.result)
@@ -120,7 +120,7 @@ async def add_api_key(
 async def get_api_key_detail(
     request: Request,
     api_key_id: int,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -136,7 +136,7 @@ async def get_api_key_detail(
         return deny_response
 
     try:
-        api_key_detail = ApiKeyService.get_api_key_detail_services(query_db, current_user, api_key_id)
+        api_key_detail = await ApiKeyService.get_api_key_detail_services(query_db, current_user, api_key_id)
         if not api_key_detail:
             logger.warning(f"API Key不存在，api_key_id={api_key_id}")
             return ResponseUtil.failure(msg="API Key不存在")
@@ -152,7 +152,7 @@ async def view_api_key(
     request: Request,
     api_key_id: int,
     view_api_key_model: ViewApiKeyModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -169,7 +169,7 @@ async def view_api_key(
         return deny_response
 
     try:
-        view_result = ApiKeyService.view_api_key_services(query_db, current_user, api_key_id, view_api_key_model)
+        view_result = await ApiKeyService.view_api_key_services(query_db, current_user, api_key_id, view_api_key_model)
         if view_result.is_success:
             logger.info(view_result.message)
             return ResponseUtil.success(msg=view_result.message, data=view_result.result)
@@ -188,7 +188,7 @@ async def view_api_key(
 async def expire_api_key(
     request: Request,
     api_key_id: int,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -204,7 +204,7 @@ async def expire_api_key(
         return deny_response
 
     try:
-        expire_result = ApiKeyService.expire_api_key_services(query_db, current_user, api_key_id)
+        expire_result = await ApiKeyService.expire_api_key_services(query_db, current_user, api_key_id)
         if expire_result.is_success:
             logger.info(expire_result.message)
             return ResponseUtil.success(msg=expire_result.message)
@@ -220,7 +220,7 @@ async def expire_api_key(
 async def delete_api_key(
     request: Request,
     api_key_id: int,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -236,7 +236,7 @@ async def delete_api_key(
         return deny_response
 
     try:
-        delete_result = ApiKeyService.delete_api_key_services(query_db, current_user, api_key_id)
+        delete_result = await ApiKeyService.delete_api_key_services(query_db, current_user, api_key_id)
         if delete_result.is_success:
             logger.info(delete_result.message)
             return ResponseUtil.success(msg=delete_result.message)

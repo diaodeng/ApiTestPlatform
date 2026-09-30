@@ -1,8 +1,9 @@
 from fastapi import Depends
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func, or_
 
-from config.get_db import get_db
+from config.get_db import async_get_db
 from module_admin.entity.do.dept_do import SysDept
 from module_admin.entity.do.role_do import SysRoleDept
 from module_admin.entity.vo.common_vo import DataScopeExpr
@@ -27,9 +28,9 @@ class GetDataScope:
         self.user_field = user_alias
         self.dept_field = dept_alias
 
-    def __call__(
+    async def __call__(
         self,
-        db: Session = Depends(get_db),
+        db: AsyncSession = Depends(async_get_db),
         current_user=Depends(LoginService.get_current_user),
     ) -> DataScopeExpr:
         user = current_user.user
@@ -57,7 +58,7 @@ class GetDataScope:
         # 2：自定义部门
         if scope == 2 and has_dept:
             return getattr(model, self.dept_field).in_(
-                db.query(SysRoleDept.dept_id).filter(
+                select(SysRoleDept.dept_id).where(
                     SysRoleDept.role_id == min_role.role_id
                 )
             )
@@ -69,7 +70,7 @@ class GetDataScope:
         # 4：本部门及子部门
         if scope == 4 and has_dept:
             return getattr(model, self.dept_field).in_(
-                db.query(SysDept.dept_id).filter(
+                select(SysDept.dept_id).where(
                     or_(
                         SysDept.dept_id == dept_id,
                         func.find_in_set(dept_id, SysDept.ancestors),

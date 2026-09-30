@@ -134,7 +134,7 @@ class TicketAiRecoveryService:
             error_message=failure_message,
         )
         db.commit()
-        ticket = TicketDao.get_ticket_by_id(db, task.ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(db, task.ticket_id)
         if not ticket:
             logger.warning(f"AI分析任务[{task_id}] 恢复超时置败，但工单不存在: ticket_id={task.ticket_id}")
             return

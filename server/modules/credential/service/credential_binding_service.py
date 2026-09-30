@@ -1,36 +1,52 @@
 from datetime import datetime
 
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_admin.entity.vo.common_vo import CrudResponseModel
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from modules.credential.dao.credential_dao import CredentialDao
-from modules.credential.entity.vo.credential_vo import CredentialBindingModel, CredentialBindingSaveModel, CredentialOptionModel
+from modules.credential.entity.vo.credential_vo import (
+    CredentialBindingModel,
+    CredentialBindingSaveModel,
+    CredentialOptionModel,
+)
 
 
 class CredentialBindingService:
-    """业务凭证绑定服务，业务侧只保存 binding_id，不保存凭证内容。"""
+    """业务凭证绑定服务（异步），业务侧只保存 binding_id，不保存凭证内容。"""
 
     @classmethod
-    def list_bindings(cls, db: Session, business_type: str | None = None) -> list[CredentialBindingModel]:
+    async def list_bindings(cls, db: AsyncSession, business_type: str | None = None) -> list[CredentialBindingModel]:
         """获取绑定清单及其对应凭证的非敏感摘要。"""
-        return [cls.to_model(db, row) for row in CredentialDao.list_bindings(db, business_type)]
+        rows = await CredentialDao.list_bindings(db, business_type)
+        return [await cls.to_model(db, row) for row in rows]
 
     @classmethod
-    def list_options(cls, db: Session, business_type: str) -> list[CredentialOptionModel]:
+    async def list_options(cls, db: AsyncSession, business_type: str) -> list[CredentialOptionModel]:
         """返回业务配置可选择的已启用绑定。"""
         result = []
-        for binding in CredentialDao.list_bindings(db, business_type):
-            credential = CredentialDao.get_credential(db, binding.credential_id)
+        for binding in await CredentialDao.list_bindings(db, business_type):
+            credential = await CredentialDao.get_credential(db, binding.credential_id)
             if credential and credential.enabled and binding.enabled:
-                result.append(CredentialOptionModel(bindingId=str(binding.binding_id), bindingName=binding.binding_name, credentialName=credential.credential_name, credentialType=credential.credential_type, projectionType=binding.projection_type, businessType=binding.business_type))
+                result.append(
+                    CredentialOptionModel(
+                        bindingId=str(binding.binding_id),
+                        bindingName=binding.binding_name,
+                        credentialName=credential.credential_name,
+                        credentialType=credential.credential_type,
+                        projectionType=binding.projection_type,
+                        businessType=binding.business_type,
+                    )
+                )
         return result
 
     @classmethod
-    def create_binding(cls, db: Session, model: CredentialBindingSaveModel, current_user: CurrentUserModel) -> CrudResponseModel:
+    async def create_binding(
+        cls, db: AsyncSession, model: CredentialBindingSaveModel, current_user: CurrentUserModel
+    ) -> CrudResponseModel:
         """创建绑定并校验被引用凭证存在。"""
         credential_id = int(model.credential_id)
-        credential = CredentialDao.get_credential(db, credential_id)
+        credential = await CredentialDao.get_credential(db, credential_id)
         if not credential:
             return CrudResponseModel(is_success=False, message="绑定的凭证不存在")
         validation_error = cls.validate_binding(model, credential)
@@ -38,50 +54,93 @@ class CredentialBindingService:
             return CrudResponseModel(is_success=False, message=validation_error)
         now = datetime.now()
         try:
-            row = CredentialDao.add_binding(db, {**model.model_dump(by_alias=False, exclude={"credential_id"}), "credential_id": credential_id, "create_by": current_user.user.user_name, "create_time": now, "update_by": current_user.user.user_name, "update_time": now})
-            db.commit()
+            row = await CredentialDao.add_binding(
+                db,
+                {
+                    **model.model_dump(by_alias=False, exclude={"credential_id"}),
+                    "credential_id": credential_id,
+                    "create_by": current_user.user.user_name,
+                    "create_time": now,
+                    "update_by": current_user.user.user_name,
+                    "update_time": now,
+                },
+            )
+            await db.commit()
             return CrudResponseModel(is_success=True, message="新增成功", result={"bindingId": str(row.binding_id)})
         except Exception:
-            db.rollback()
+            await db.rollback()
             raise
 
     @classmethod
-    def update_binding(cls, db: Session, binding_id: int, model: CredentialBindingSaveModel, current_user: CurrentUserModel) -> CrudResponseModel:
+    async def update_binding(
+        cls, db: AsyncSession, binding_id: int, model: CredentialBindingSaveModel, current_user: CurrentUserModel
+    ) -> CrudResponseModel:
         """更新业务绑定。"""
-        credential = CredentialDao.get_credential(db, int(model.credential_id))
+        credential = await CredentialDao.get_credential(db, int(model.credential_id))
         if not credential:
             return CrudResponseModel(is_success=False, message="绑定的凭证不存在")
         validation_error = cls.validate_binding(model, credential)
         if validation_error:
             return CrudResponseModel(is_success=False, message=validation_error)
         try:
-            updated = CredentialDao.update_binding(db, binding_id, {**model.model_dump(by_alias=False, exclude={"credential_id"}), "credential_id": int(model.credential_id), "update_by": current_user.user.user_name, "update_time": datetime.now()})
+            updated = await CredentialDao.update_binding(
+                db,
+                binding_id,
+                {
+                    **model.model_dump(by_alias=False, exclude={"credential_id"}),
+                    "credential_id": int(model.credential_id),
+                    "update_by": current_user.user.user_name,
+                    "update_time": datetime.now(),
+                },
+            )
             if not updated:
                 return CrudResponseModel(is_success=False, message="凭证绑定不存在")
-            db.commit()
+            await db.commit()
             return CrudResponseModel(is_success=True, message="修改成功")
         except Exception:
-            db.rollback()
+            await db.rollback()
             raise
 
     @classmethod
-    def delete_binding(cls, db: Session, binding_id: int, current_user: CurrentUserModel) -> CrudResponseModel:
+    async def delete_binding(
+        cls, db: AsyncSession, binding_id: int, current_user: CurrentUserModel
+    ) -> CrudResponseModel:
         """逻辑删除业务绑定。"""
         try:
-            updated = CredentialDao.update_binding(db, binding_id, {"del_flag": "2", "update_by": current_user.user.user_name, "update_time": datetime.now()})
+            updated = await CredentialDao.update_binding(
+                db,
+                binding_id,
+                {"del_flag": "2", "update_by": current_user.user.user_name, "update_time": datetime.now()},
+            )
             if not updated:
                 return CrudResponseModel(is_success=False, message="凭证绑定不存在")
-            db.commit()
+            await db.commit()
             return CrudResponseModel(is_success=True, message="删除成功")
         except Exception:
-            db.rollback()
+            await db.rollback()
             raise
 
     @classmethod
-    def to_model(cls, db: Session, binding) -> CredentialBindingModel:
+    async def to_model(cls, db: AsyncSession, binding) -> CredentialBindingModel:
         """组合绑定和凭证非敏感摘要。"""
-        credential = CredentialDao.get_credential(db, binding.credential_id)
-        return CredentialBindingModel(bindingId=str(binding.binding_id), bindingName=binding.binding_name, credentialId=str(binding.credential_id), businessType=binding.business_type, projectionType=binding.projection_type, targetUrl=binding.target_url, targetHostPatterns=binding.target_host_patterns or [], sharingMode=binding.sharing_mode, writebackEnabled=binding.writeback_enabled, enabled=binding.enabled, remark=binding.remark, credentialName=credential.credential_name if credential else "已删除凭证", credentialType=credential.credential_type if credential else "", createTime=binding.create_time, updateTime=binding.update_time)
+        credential = await CredentialDao.get_credential(db, binding.credential_id)
+        return CredentialBindingModel(
+            bindingId=str(binding.binding_id),
+            bindingName=binding.binding_name,
+            credentialId=str(binding.credential_id),
+            businessType=binding.business_type,
+            projectionType=binding.projection_type,
+            targetUrl=binding.target_url,
+            targetHostPatterns=binding.target_host_patterns or [],
+            sharingMode=binding.sharing_mode,
+            writebackEnabled=binding.writeback_enabled,
+            enabled=binding.enabled,
+            remark=binding.remark,
+            credentialName=credential.credential_name if credential else "已删除凭证",
+            credentialType=credential.credential_type if credential else "",
+            createTime=binding.create_time,
+            updateTime=binding.update_time,
+        )
 
     @staticmethod
     def validate_binding(model: CredentialBindingSaveModel, credential) -> str | None:

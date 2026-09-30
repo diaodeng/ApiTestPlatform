@@ -445,7 +445,7 @@ class TicketEmbeddingServiceTests(unittest.TestCase):
         with (
             patch.object(TicketEmbeddingService, "_embed_text_openai_compatible") as embed_mock,
             patch(
-                "modules.ticket.service.ai.ticket_similarity_query_service.TicketDao.get_ticket_by_id",
+                "modules.ticket.service.ai.ticket_similarity_query_service.TicketDao.get_ticket_by_id_sync",
                 return_value=ticket,
             ),
             patch.object(TicketEmbeddingService, "get_similarity_config", return_value=config),
@@ -482,7 +482,7 @@ class TicketEmbeddingServiceTests(unittest.TestCase):
         config = {"provider": "embedding", "threshold": 0}
         with (
             patch(
-                "modules.ticket.service.ai.ticket_similarity_query_service.TicketDao.get_ticket_by_id",
+                "modules.ticket.service.ai.ticket_similarity_query_service.TicketDao.get_ticket_by_id_sync",
                 return_value=ticket,
             ),
             patch.object(TicketEmbeddingService, "get_similarity_config", return_value=config),
@@ -492,7 +492,7 @@ class TicketEmbeddingServiceTests(unittest.TestCase):
                 return_value={"status": "missing", "message": "当前工单向量未生成"},
             ),
             patch(
-                "modules.ticket.service.ai.ticket_similarity_query_service.TicketDao.list_rca_by_ticket_ids",
+                "modules.ticket.service.ai.ticket_similarity_query_service.TicketDao.list_rca_by_ticket_ids_sync",
                 return_value={},
             ),
             patch.object(TicketEmbeddingService, "vectorize_ticket", return_value=record) as vectorize_mock,
@@ -621,7 +621,7 @@ class TicketHybridSimilarityServiceTests(unittest.TestCase):
                 return_value=[source_ticket, candidate],
             ),
             patch(
-                "modules.ticket.service.ai.ticket_hybrid_similarity_service.TicketDao.get_ticket_similarity_case",
+                "modules.ticket.service.ai.ticket_hybrid_similarity_service.TicketDao.get_ticket_similarity_case_sync",
                 return_value=None,
             ),
             patch(

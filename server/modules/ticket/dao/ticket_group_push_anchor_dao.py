@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import or_
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from modules.ticket.entity.do.ticket_group_push_anchor_do import TicketGroupPushAnchor
@@ -154,3 +155,93 @@ class TicketGroupPushAnchorDao:
             .all()
         )
         return [int(row[0]) for row in rows]
+
+    @classmethod
+    async def insert_anchors_async(cls, db: AsyncSession, ticket_id: int, message_refs: list[dict] | None) -> int:
+        """批量写入工单群消息锚点（异步主方法，去重与上限裁剪语义与同步版一致）。"""
+        if not ticket_id or not isinstance(message_refs, list):
+            return 0
+        normalized: list[dict] = []
+        seen_message_ids: set[str] = set()
+        for item in message_refs:
+            if not isinstance(item, dict):
+                continue
+            fields = cls._normalize_ref(item)
+            if not fields or fields["message_id"] in seen_message_ids:
+                continue
+            seen_message_ids.add(fields["message_id"])
+            normalized.append(fields)
+        if not normalized:
+            return 0
+        existing_rows = await db.execute(
+            select(TicketGroupPushAnchor.message_id).where(TicketGroupPushAnchor.ticket_id == ticket_id)
+        )
+        existing_ids = {str(row[0]) for row in existing_rows.all()}
+        inserted = 0
+        now = datetime.now()
+        for fields in normalized:
+            if fields["message_id"] in existing_ids:
+                continue
+            db.add(TicketGroupPushAnchor(ticket_id=ticket_id, create_time=now, **fields))
+            existing_ids.add(fields["message_id"])
+            inserted += 1
+        if inserted:
+            await cls.trim_anchors_by_ticket_id_async(db, ticket_id)
+        return inserted
+
+    @classmethod
+    async def trim_anchors_by_ticket_id_async(cls, db: AsyncSession, ticket_id: int) -> int:
+        """裁剪工单锚点至保留上限（异步主方法，保留最新语义与同步版一致）。"""
+        keep_rows = await db.execute(
+            select(TicketGroupPushAnchor.id)
+            .where(TicketGroupPushAnchor.ticket_id == ticket_id)
+            .order_by(TicketGroupPushAnchor.create_time.desc(), TicketGroupPushAnchor.id.desc())
+            .limit(cls.MAX_ANCHORS_PER_TICKET)
+        )
+        keep_ids = [row[0] for row in keep_rows.all()]
+        if not keep_ids:
+            return 0
+        result = await db.execute(
+            TicketGroupPushAnchor.__table__
+            .delete()
+            .where(
+                TicketGroupPushAnchor.ticket_id == ticket_id,
+                TicketGroupPushAnchor.id.notin_(keep_ids),
+            )
+        )
+        return int(result.rowcount or 0)
+
+    @classmethod
+    async def list_anchors_by_ticket_id_async(
+        cls, db: AsyncSession, ticket_id: int, limit: int = 20
+    ) -> list[TicketGroupPushAnchor]:
+        """查询工单的群消息锚点（异步主方法，排序与上限语义与同步版一致）。"""
+        if not ticket_id:
+            return []
+        rows = await db.execute(
+            select(TicketGroupPushAnchor)
+            .where(TicketGroupPushAnchor.ticket_id == ticket_id)
+            .order_by(TicketGroupPushAnchor.create_time.asc(), TicketGroupPushAnchor.id.asc())
+            .limit(limit)
+        )
+        return list(rows.scalars().all())
+
+    @classmethod
+    async def match_ticket_ids_by_message_values_async(cls, db: AsyncSession, values: list[str]) -> list[int]:
+        """按飞书消息上下文值匹配锚点所属工单（异步主方法，匹配与排序语义与同步版一致）。"""
+        normalized = [str(item or "").strip() for item in values if str(item or "").strip()]
+        if not normalized:
+            return []
+        rows = await db.execute(
+            select(TicketGroupPushAnchor.ticket_id)
+            .where(
+                or_(
+                    TicketGroupPushAnchor.message_id.in_(normalized),
+                    TicketGroupPushAnchor.root_id.in_(normalized),
+                    TicketGroupPushAnchor.thread_id.in_(normalized),
+                )
+            )
+            .order_by(TicketGroupPushAnchor.create_time.desc())
+            .distinct()
+        )
+        return [int(row[0]) for row in rows.all()]

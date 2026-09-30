@@ -14,7 +14,7 @@
 from datetime import datetime
 
 from loguru import logger
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.configuration_task.dao.stage_artifact_dao import ConfigurationTaskStageDao
 from modules.configuration_task.dao.task_dao import (
@@ -39,12 +39,12 @@ class ConfigurationTaskVersionLifecycleService:
         return current_user.user.user_name if current_user and current_user.user else "system"
 
     @staticmethod
-    def _repoint_current_version(db, task_id: int, excluded_version_id: int, operator: str) -> None:
+    async def _repoint_current_version(db, task_id: int, excluded_version_id: int, operator: str) -> None:
         """任务当前发布版本指针回退：指向 version_no 最大的其他已发布版本，无则置空。
 
         废弃/撤销发布后调用；excluded_version_id 是刚被废弃或撤销的版本。
         """
-        versions = ConfigurationTaskVersionDao.list_versions(db, task_id, limit=200)
+        versions = await ConfigurationTaskVersionDao.list_versions(db, task_id, limit=200)
         fallback = next(
             (
                 row
@@ -60,22 +60,22 @@ class ConfigurationTaskVersionLifecycleService:
             }
         else:
             values = {"current_version_id": None, "current_version_no": None}
-        ConfigurationTaskDao.update_task(db, task_id, {**values, "update_by": operator})
+        await ConfigurationTaskDao.update_task(db, task_id, {**values, "update_by": operator})
         logger.info(
             f"任务当前版本指针回退: task_id={task_id}, "
             f"current_version_id={values['current_version_id']}, operator={operator}"
         )
 
     @classmethod
-    def copy_version(cls, db: Session, version_id: int, current_user) -> ConfigurationTaskServiceResult:
+    async def copy_version(cls, db: AsyncSession, version_id: int, current_user) -> ConfigurationTaskServiceResult:
         """复制任意版本为新草稿：步骤/绑定/变量原样保留（stepId 不变），阶段切分一并复制。"""
         operator = cls._operator(current_user)
-        row = ConfigurationTaskVersionDao.get_version(db, version_id)
+        row = await ConfigurationTaskVersionDao.get_version(db, version_id)
         if not row:
             return ConfigurationTaskServiceResult(False, "版本不存在")
-        version_no = ConfigurationTaskVersionDao.get_max_version_no(db, row.task_id) + 1
+        version_no = await ConfigurationTaskVersionDao.get_max_version_no(db, row.task_id) + 1
         now = datetime.now()
-        new_row = ConfigurationTaskVersionDao.add_version(
+        new_row = await ConfigurationTaskVersionDao.add_version(
             db,
             {
                 "task_id": row.task_id,
@@ -97,9 +97,9 @@ class ConfigurationTaskVersionLifecycleService:
             },
         )
         # 阶段切分一并复制：stepId 未变，step_ids_json 可直接沿用原值。
-        stage_rows = ConfigurationTaskStageDao.list_version_stages(db, version_id)
+        stage_rows = await ConfigurationTaskStageDao.list_version_stages(db, version_id)
         if stage_rows:
-            ConfigurationTaskStageDao.replace_version_stages(
+            await ConfigurationTaskStageDao.replace_version_stages(
                 db,
                 new_row.version_id,
                 [
@@ -116,12 +116,12 @@ class ConfigurationTaskVersionLifecycleService:
                     for stage in stage_rows
                 ],
             )
-        db.commit()
+        await db.commit()
         logger.info(
             f"复制任务版本为新草稿: source_version_id={version_id}, "
             f"new_version_id={new_row.version_id}, version_no={version_no}, operator={operator}"
         )
-        refreshed = ConfigurationTaskVersionDao.get_version(db, new_row.version_id)
+        refreshed = await ConfigurationTaskVersionDao.get_version(db, new_row.version_id)
         return ConfigurationTaskServiceResult(
             True,
             f"已复制为新草稿 v{version_no}",
@@ -129,28 +129,28 @@ class ConfigurationTaskVersionLifecycleService:
         )
 
     @classmethod
-    def delete_version(cls, db: Session, version_id: int, current_user) -> ConfigurationTaskServiceResult:
+    async def delete_version(cls, db: AsyncSession, version_id: int, current_user) -> ConfigurationTaskServiceResult:
         """删除草稿版本：仅草稿可删除，且不允许存在运行记录引用。"""
         operator = cls._operator(current_user)
-        row = ConfigurationTaskVersionDao.get_version(db, version_id)
+        row = await ConfigurationTaskVersionDao.get_version(db, version_id)
         if not row:
             return ConfigurationTaskServiceResult(False, "版本不存在")
         if row.status != "DRAFT":
             return ConfigurationTaskServiceResult(False, f"仅草稿版本可删除，当前状态：{row.status}")
-        run_count = ConfigurationTaskRunDao.count_runs_by_version(db, version_id)
+        run_count = await ConfigurationTaskRunDao.count_runs_by_version(db, version_id)
         if run_count > 0:
             return ConfigurationTaskServiceResult(False, f"版本存在 {run_count} 条运行记录，不能删除")
-        task = ConfigurationTaskDao.get_task(db, row.task_id)
+        task = await ConfigurationTaskDao.get_task(db, row.task_id)
         if task and task.current_version_id == row.version_id:
             # 草稿正常不会成为当前版本，此处为防御性清理。
-            ConfigurationTaskDao.update_task(
+            await ConfigurationTaskDao.update_task(
                 db,
                 row.task_id,
                 {"current_version_id": None, "current_version_no": None, "update_by": operator},
             )
-        ConfigurationTaskStageDao.delete_version_stages(db, version_id)
-        ConfigurationTaskVersionDao.delete_version(db, version_id)
-        db.commit()
+        await ConfigurationTaskStageDao.delete_version_stages(db, version_id)
+        await ConfigurationTaskVersionDao.delete_version(db, version_id)
+        await db.commit()
         logger.info(
             f"删除任务版本草稿: version_id={version_id}, task_id={row.task_id}, "
             f"version_no={row.version_no}, operator={operator}"
@@ -158,28 +158,28 @@ class ConfigurationTaskVersionLifecycleService:
         return ConfigurationTaskServiceResult(True, f"草稿 v{row.version_no} 已删除")
 
     @classmethod
-    def deprecate_version(cls, db: Session, version_id: int, current_user) -> ConfigurationTaskServiceResult:
+    async def deprecate_version(cls, db: AsyncSession, version_id: int, current_user) -> ConfigurationTaskServiceResult:
         """废弃已发布版本：不可再发起运行，保留记录供追溯，可复制派生新草稿。"""
         operator = cls._operator(current_user)
-        row = ConfigurationTaskVersionDao.get_version(db, version_id)
+        row = await ConfigurationTaskVersionDao.get_version(db, version_id)
         if not row:
             return ConfigurationTaskServiceResult(False, "版本不存在")
         if row.status != "PUBLISHED":
             return ConfigurationTaskServiceResult(False, f"仅已发布版本可废弃，当前状态：{row.status}")
-        ConfigurationTaskVersionDao.update_version(
+        await ConfigurationTaskVersionDao.update_version(
             db,
             version_id,
             {"status": "DEPRECATED", "update_by": operator},
         )
-        task = ConfigurationTaskDao.get_task(db, row.task_id)
+        task = await ConfigurationTaskDao.get_task(db, row.task_id)
         if task and task.current_version_id == row.version_id:
-            cls._repoint_current_version(db, row.task_id, row.version_id, operator)
-        db.commit()
+            await cls._repoint_current_version(db, row.task_id, row.version_id, operator)
+        await db.commit()
         logger.info(
             f"废弃任务版本: version_id={version_id}, task_id={row.task_id}, "
             f"version_no={row.version_no}, operator={operator}"
         )
-        refreshed = ConfigurationTaskVersionDao.get_version(db, version_id)
+        refreshed = await ConfigurationTaskVersionDao.get_version(db, version_id)
         return ConfigurationTaskServiceResult(
             True,
             f"版本 v{row.version_no} 已废弃",
@@ -187,21 +187,21 @@ class ConfigurationTaskVersionLifecycleService:
         )
 
     @classmethod
-    def unpublish_version(cls, db: Session, version_id: int, current_user) -> ConfigurationTaskServiceResult:
+    async def unpublish_version(cls, db: AsyncSession, version_id: int, current_user) -> ConfigurationTaskServiceResult:
         """撤销发布：回退为草稿以便编辑；仅允许从未运行过的版本。"""
         operator = cls._operator(current_user)
-        row = ConfigurationTaskVersionDao.get_version(db, version_id)
+        row = await ConfigurationTaskVersionDao.get_version(db, version_id)
         if not row:
             return ConfigurationTaskServiceResult(False, "版本不存在")
         if row.status != "PUBLISHED":
             return ConfigurationTaskServiceResult(False, f"仅已发布版本可撤销发布，当前状态：{row.status}")
-        run_count = ConfigurationTaskRunDao.count_runs_by_version(db, version_id)
+        run_count = await ConfigurationTaskRunDao.count_runs_by_version(db, version_id)
         if run_count > 0:
             return ConfigurationTaskServiceResult(
                 False,
                 f"版本已有 {run_count} 条运行记录，不能撤销发布；请改用废弃后复制新草稿",
             )
-        ConfigurationTaskVersionDao.update_version(
+        await ConfigurationTaskVersionDao.update_version(
             db,
             version_id,
             {
@@ -211,15 +211,15 @@ class ConfigurationTaskVersionLifecycleService:
                 "update_by": operator,
             },
         )
-        task = ConfigurationTaskDao.get_task(db, row.task_id)
+        task = await ConfigurationTaskDao.get_task(db, row.task_id)
         if task and task.current_version_id == row.version_id:
-            cls._repoint_current_version(db, row.task_id, row.version_id, operator)
-        db.commit()
+            await cls._repoint_current_version(db, row.task_id, row.version_id, operator)
+        await db.commit()
         logger.info(
             f"撤销任务版本发布: version_id={version_id}, task_id={row.task_id}, "
             f"version_no={row.version_no}, operator={operator}"
         )
-        refreshed = ConfigurationTaskVersionDao.get_version(db, version_id)
+        refreshed = await ConfigurationTaskVersionDao.get_version(db, version_id)
         return ConfigurationTaskServiceResult(
             True,
             f"版本 v{row.version_no} 已撤销发布，可继续编辑",

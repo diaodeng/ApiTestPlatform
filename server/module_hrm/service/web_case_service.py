@@ -1440,7 +1440,7 @@ class WebCaseService:
         return runtime_overrides
 
     @classmethod
-    def _resolve_credential_runtime_overrides(
+    async def _resolve_credential_runtime_overrides(
         cls,
         query_db: Session,
         binding_id: str | None,
@@ -1458,7 +1458,7 @@ class WebCaseService:
             return {}
         from modules.credential.service.credential_resolve_service import CredentialResolveService
 
-        storage_state = CredentialResolveService.resolve_playwright_storage_state(
+        storage_state = await CredentialResolveService.resolve_playwright_storage_state(
             query_db, binding_id_value, allow_empty_state=allow_empty_state
         )
         return {"persistContextSeedState": cls._normalize_storage_state_payload(storage_state)}
@@ -2788,7 +2788,7 @@ class WebCaseService:
             for run_record in run_records:
                 if int(run_record.status or 0) != CaseRunStatus.running.value:
                     continue
-                agent = cls._resolve_agent(query_db, run_record.agent_id, run_record.agent_code)
+                agent = await cls._resolve_agent(query_db, run_record.agent_id, run_record.agent_code)
                 if agent is None or not agent.agent_code:
                     continue
                 try:
@@ -2828,7 +2828,7 @@ class WebCaseService:
             for session_obj in sessions:
                 if int(session_obj.status or 0) != 2:
                     continue
-                agent = cls._resolve_agent(query_db, session_obj.agent_id, session_obj.agent_code)
+                agent = await cls._resolve_agent(query_db, session_obj.agent_id, session_obj.agent_code)
                 if agent is None or not agent.agent_code:
                     continue
                 try:
@@ -2913,12 +2913,12 @@ class WebCaseService:
             raise exc
 
     @classmethod
-    def _resolve_agent(cls, query_db: Session, agent_id: int | None, agent_code: str | None) -> AgentModel | None:
+    async def _resolve_agent(cls, query_db, agent_id: int | None, agent_code: str | None) -> AgentModel | None:
         try:
             if agent_code:
-                return AgentService.get_agent_detail_services(query_db, agent_code)
+                return await AgentService.get_agent_detail_services(query_db, agent_code)
             if agent_id:
-                return AgentService.agent_detail_services(query_db, agent_id)
+                return await AgentService.agent_detail_services(query_db, agent_id)
         except Exception:
             return None
         return None
@@ -2980,7 +2980,7 @@ class WebCaseService:
         )
 
     @classmethod
-    def create_credential_from_recording_services(cls, query_db: Session, recording_id: int, credential_name: str, binding_name: str, target_url: str, sharing_mode: str, current_user) -> CrudResponseModel:
+    async def create_credential_from_recording_services(cls, query_db: Session, recording_id: int, credential_name: str, binding_name: str, target_url: str, sharing_mode: str, current_user) -> CrudResponseModel:
         """将录制完成后 Agent 上报的 storageState 保存为新的统一浏览器凭证和绑定。"""
         session = WebCaseDao.get_recording_session(query_db, recording_id)
         if not session:
@@ -2993,16 +2993,16 @@ class WebCaseService:
         from modules.credential.entity.vo.credential_vo import CredentialBindingSaveModel, CredentialSaveModel
         from modules.credential.service.credential_binding_service import CredentialBindingService
         from modules.credential.service.credential_service import CredentialService
-        credential_result = CredentialService.create_credential(query_db, CredentialSaveModel(credentialName=credential_name, credentialType="browser_storage", authMode="manual", secret={"storageState": final_state}, sharingMode=sharing_mode), current_user)
+        credential_result = await CredentialService.create_credential(query_db, CredentialSaveModel(credentialName=credential_name, credentialType="browser_storage", authMode="manual", secret={"storageState": final_state}, sharingMode=sharing_mode), current_user)
         if not credential_result.is_success:
             return credential_result
-        binding_result = CredentialBindingService.create_binding(query_db, CredentialBindingSaveModel(bindingName=binding_name or credential_name, credentialId=str(credential_result.result["credentialId"]), businessType="web_case", projectionType="playwright_storage", targetUrl=target_url or session.start_url, sharingMode=sharing_mode), current_user)
+        binding_result = await CredentialBindingService.create_binding(query_db, CredentialBindingSaveModel(bindingName=binding_name or credential_name, credentialId=str(credential_result.result["credentialId"]), businessType="web_case", projectionType="playwright_storage", targetUrl=target_url or session.start_url, sharingMode=sharing_mode), current_user)
         if not binding_result.is_success:
             return binding_result
         return CrudResponseModel(is_success=True, message="已从录制状态创建统一凭证和 Web 绑定", result={"credentialId": credential_result.result["credentialId"], "bindingId": binding_result.result["bindingId"]})
 
     @classmethod
-    def writeback_recording_state_services(cls, query_db: Session, recording_id: int, binding_id: str, current_user) -> CrudResponseModel:
+    async def writeback_recording_state_services(cls, query_db: Session, recording_id: int, binding_id: str, current_user) -> CrudResponseModel:
         """把录制会话上报的最终浏览器状态回写到指定的 Web 凭证绑定。
 
         与 create_credential_from_recording_services（保存为新凭证）互补：
@@ -3028,14 +3028,14 @@ class WebCaseService:
             binding_int = int(binding_id)
         except (TypeError, ValueError):
             return CrudResponseModel(is_success=False, message="凭证绑定 ID 不合法")
-        binding = CredentialDao.get_binding(query_db, binding_int)
+        binding = await CredentialDao.get_binding(query_db, binding_int)
         if not binding:
             return CrudResponseModel(is_success=False, message="凭证绑定不存在")
-        credential = CredentialDao.get_credential(query_db, binding.credential_id)
+        credential = await CredentialDao.get_credential(query_db, binding.credential_id)
         if not credential:
             return CrudResponseModel(is_success=False, message="绑定的凭证不存在")
 
-        writeback = CredentialWritebackService.writeback_storage_state(
+        writeback = await CredentialWritebackService.writeback_storage_state(
             query_db,
             binding_int,
             CredentialWritebackModel(
@@ -3064,7 +3064,7 @@ class WebCaseService:
         dept_id: int | None,
         user_name: str | None,
     ) -> CrudResponseModel:
-        agent = cls._resolve_agent(query_db, request_model.agent_id, request_model.agent_code)
+        agent = await cls._resolve_agent(query_db, request_model.agent_id, request_model.agent_code)
         if agent is None or not agent.agent_code:
             return CrudResponseModel(is_success=False, message="未找到可用的Agent")
 
@@ -3074,7 +3074,7 @@ class WebCaseService:
         try:
             # 手动登录时凭证内容允许为空：首次录制/执行还没有浏览器状态，
             # 凭证仅作为目标站点与回写目标的引用，登录后的最终状态由 Agent 上报。
-            profile_runtime_overrides = cls._resolve_credential_runtime_overrides(
+            profile_runtime_overrides = await cls._resolve_credential_runtime_overrides(
                 query_db, credential_binding_id, allow_empty_state=manual_login_enabled
             )
             browser_session_runtime_overrides = {}
@@ -3183,7 +3183,7 @@ class WebCaseService:
         if session_obj is None:
             return CrudResponseModel(is_success=False, message="录制会话不存在")
 
-        agent = cls._resolve_agent(
+        agent = await cls._resolve_agent(
             query_db,
             request_model.agent_id or session_obj.agent_id,
             request_model.agent_code or session_obj.agent_code,
@@ -3233,7 +3233,7 @@ class WebCaseService:
         if not waiting_confirm:
             return CrudResponseModel(is_success=False, message="当前录制会话不处于准备等待确认状态")
 
-        agent = cls._resolve_agent(
+        agent = await cls._resolve_agent(
             query_db,
             request_model.agent_id or session_obj.agent_id,
             request_model.agent_code or session_obj.agent_code,
@@ -3292,7 +3292,7 @@ class WebCaseService:
         if session_obj is None:
             return CrudResponseModel(is_success=False, message="录制会话不存在")
 
-        agent = cls._resolve_agent(
+        agent = await cls._resolve_agent(
             query_db,
             request_model.agent_id or session_obj.agent_id,
             request_model.agent_code or session_obj.agent_code,
@@ -3485,14 +3485,18 @@ class WebCaseService:
         if recording_detail is None or not recording_detail.steps:
             return CrudResponseModel(is_success=False, message="录制会话中没有可回放步骤")
 
-        agent = cls._resolve_agent(query_db, request_model.agent_id or session_obj.agent_id, request_model.agent_code or session_obj.agent_code)
+        agent = await cls._resolve_agent(
+            query_db,
+            request_model.agent_id or session_obj.agent_id,
+            request_model.agent_code or session_obj.agent_code,
+        )
         if agent is None or not agent.agent_code:
             return CrudResponseModel(is_success=False, message="未找到可用的Agent")
 
         credential_binding_id = str(request_model.credential_binding_id or "").strip()
         state_source_type = "credential" if credential_binding_id else "none"
         try:
-            profile_runtime_overrides = cls._resolve_credential_runtime_overrides(query_db, credential_binding_id)
+            profile_runtime_overrides = await cls._resolve_credential_runtime_overrides(query_db, credential_binding_id)
             browser_session_runtime_overrides = {}
         except ValueError as exc:
             return CrudResponseModel(is_success=False, message=str(exc))
@@ -3615,7 +3619,7 @@ class WebCaseService:
         if detail is None:
             return CrudResponseModel(is_success=False, message="Web用例不存在")
 
-        agent = cls._resolve_agent(query_db, request_model.agent_id, request_model.agent_code)
+        agent = await cls._resolve_agent(query_db, request_model.agent_id, request_model.agent_code)
         if agent is None or not agent.agent_code:
             return CrudResponseModel(is_success=False, message="未找到可用的Agent")
 
@@ -3623,7 +3627,7 @@ class WebCaseService:
         credential_binding_id = str(request_model.credential_binding_id or "").strip()
         try:
             # 手动登录时凭证内容允许为空：首次执行还没有浏览器状态，登录后由 Agent 上报。
-            profile_runtime_overrides = cls._resolve_credential_runtime_overrides(
+            profile_runtime_overrides = await cls._resolve_credential_runtime_overrides(
                 query_db, credential_binding_id, allow_empty_state=bool(request_model.manual_login_enabled)
             )
             browser_session_runtime_overrides = {}
@@ -3855,7 +3859,7 @@ class WebCaseService:
         if int(run_record.status or 0) != CaseRunStatus.running.value:
             return CrudResponseModel(is_success=False, message="当前执行记录不处于可继续状态")
 
-        agent = cls._resolve_agent(
+        agent = await cls._resolve_agent(
             query_db,
             request_model.agent_id or run_record.agent_id,
             request_model.agent_code or run_record.agent_code,
@@ -3956,7 +3960,7 @@ class WebCaseService:
         if require_waiting_confirm and not cls._is_run_waiting_manual_confirm(run_record):
             return CrudResponseModel(is_success=False, message="当前执行记录不处于准备等待确认状态")
 
-        agent = cls._resolve_agent(
+        agent = await cls._resolve_agent(
             query_db,
             request_model.agent_id or run_record.agent_id,
             request_model.agent_code or run_record.agent_code,

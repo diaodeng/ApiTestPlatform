@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 
 import httpx
@@ -15,6 +16,25 @@ from modules.credential.util.credential_http_util import (
     secret_cookies,
     validate_response_success_assertions,
 )
+
+
+class _FakeAsyncClient:
+    """测试替身：捕获 AsyncClient.request 调用参数，返回固定响应。"""
+
+    last_captured: dict = {}
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+    async def request(self, method, url, **kwargs):
+        _FakeAsyncClient.last_captured = {"method": method, "url": url, "kwargs": kwargs}
+        return _response({"ok": True})
 
 
 def _response(payload=None, headers=None):
@@ -244,16 +264,15 @@ def test_response_assertion_model_rejects_invalid_source_and_in_expected_value()
 def test_execute_http_request_carries_existing_cookie_and_renders_template(monkeypatch):
     captured = {}
 
-    def fake_request(method, url, **kwargs):
-        captured.update(method=method, url=url, kwargs=kwargs)
-        return _response({"ok": True})
-
-    monkeypatch.setattr("modules.credential.service.credential_refresh_service.httpx.request", fake_request)
-    CredentialRefreshService._execute_http_request(
+    monkeypatch.setattr(
+        "modules.credential.service.credential_refresh_service.httpx.AsyncClient", _FakeAsyncClient
+    )
+    asyncio.run(CredentialRefreshService._execute_http_request(
         "https://example.test/refresh",
         {"method": "POST", "body": {"user": "${secret.username}"}},
         {"username": "alice", "cookies": {"SESSION": "session-value"}},
-    )
+    ))
+    captured.update(_FakeAsyncClient.last_captured)
 
     assert captured["method"] == "POST"
     assert captured["kwargs"]["cookies"] == {"SESSION": "session-value"}
@@ -263,16 +282,15 @@ def test_execute_http_request_carries_existing_cookie_and_renders_template(monke
 def test_execute_http_request_renders_cookie_from_http_header_secret(monkeypatch):
     captured = {}
 
-    def fake_request(method, url, **kwargs):
-        captured.update(method=method, url=url, kwargs=kwargs)
-        return _response({"ok": True})
-
-    monkeypatch.setattr("modules.credential.service.credential_refresh_service.httpx.request", fake_request)
-    CredentialRefreshService._execute_http_request(
+    monkeypatch.setattr(
+        "modules.credential.service.credential_refresh_service.httpx.AsyncClient", _FakeAsyncClient
+    )
+    asyncio.run(CredentialRefreshService._execute_http_request(
         "https://example.test/refresh",
         {"method": "POST", "headers": {"cookie": "${secret.cookie}"}},
         {"headerName": "cookie", "headerValue": "SESSION=session-value"},
-    )
+    ))
+    captured.update(_FakeAsyncClient.last_captured)
 
     assert captured["kwargs"]["headers"]["cookie"] == "SESSION=session-value"
 
@@ -280,16 +298,15 @@ def test_execute_http_request_renders_cookie_from_http_header_secret(monkeypatch
 def test_execute_http_request_renders_header_value_template(monkeypatch):
     captured = {}
 
-    def fake_request(method, url, **kwargs):
-        captured.update(method=method, url=url, kwargs=kwargs)
-        return _response({"ok": True})
-
-    monkeypatch.setattr("modules.credential.service.credential_refresh_service.httpx.request", fake_request)
-    CredentialRefreshService._execute_http_request(
+    monkeypatch.setattr(
+        "modules.credential.service.credential_refresh_service.httpx.AsyncClient", _FakeAsyncClient
+    )
+    asyncio.run(CredentialRefreshService._execute_http_request(
         "https://example.test/refresh",
         {"method": "POST", "headers": {"X-Refresh-Key": "${secret.headerValue}"}},
         {"headerName": "X-API-Key", "headerValue": "api-key-value"},
-    )
+    ))
+    captured.update(_FakeAsyncClient.last_captured)
 
     assert captured["kwargs"]["headers"]["X-Refresh-Key"] == "api-key-value"
 
@@ -364,7 +381,7 @@ def test_execute_http_refresh_with_login_fallback_retries_refresh_with_login_sec
     final_secret = {'headerName': 'Cookie', 'headerValue': 'SESSION=final', 'cookies': {'SESSION': 'final'}}
     calls = []
 
-    def fake_execute_http_auth_step(url, request_config, secret, otp_type, otp_code, assertions, mapping, action_label):
+    async def fake_execute_http_auth_step(url, request_config, secret, otp_type, otp_code, assertions, mapping, action_label):
         calls.append({
             'url': url,
             'request_config': request_config,
@@ -388,7 +405,7 @@ def test_execute_http_refresh_with_login_fallback_retries_refresh_with_login_sec
         fake_execute_http_auth_step,
     )
 
-    result = CredentialRefreshService._execute_http_refresh_with_login_fallback(
+    result = asyncio.run(CredentialRefreshService._execute_http_refresh_with_login_fallback(
         SimpleNamespace(
             refresh_url=refresh_url,
             login_url=login_url,
@@ -407,7 +424,7 @@ def test_execute_http_refresh_with_login_fallback_retries_refresh_with_login_sec
         'none',
         None,
         5,
-    )
+    ))
 
     assert result == final_secret
     assert [item['url'] for item in calls] == [refresh_url, login_url, refresh_url]
@@ -438,16 +455,19 @@ def test_refresh_credential_http_refresh_uses_login_fallback_helper(monkeypatch)
     operation_logs = []
     commits = []
 
-    monkeypatch.setattr(CredentialDao, 'get_credential', lambda db, credential_id: credential)
-    monkeypatch.setattr(CredentialDao, 'get_auth_config', lambda db, credential_id: config)
+    async def fake_get_credential(db, credential_id):
+        return credential
 
-    def fake_acquire(db, credential_id, operation_type, operator):
+    async def fake_get_auth_config(db, credential_id):
+        return config
+
+    async def fake_acquire(db, credential_id, operation_type, operator):
         return 'lease-token'
 
-    def fake_release(db, lease_token):
+    async def fake_release(db, lease_token):
         commits.append('release')
 
-    def fake_update_credential(db, credential_id, values, expected_revision=None):
+    async def fake_update_credential(db, credential_id, values, expected_revision=None):
         update_payloads.append(
             {
                 'credential_id': credential_id,
@@ -457,13 +477,16 @@ def test_refresh_credential_http_refresh_uses_login_fallback_helper(monkeypatch)
         )
         return True
 
-    def fake_add_operation_log(db, values):
+    async def fake_add_operation_log(db, values):
         operation_logs.append(values)
+
+    monkeypatch.setattr(CredentialDao, 'get_credential', staticmethod(fake_get_credential))
+    monkeypatch.setattr(CredentialDao, 'get_auth_config', staticmethod(fake_get_auth_config))
 
     monkeypatch.setattr(CredentialLeaseService, 'acquire', fake_acquire)
     monkeypatch.setattr(CredentialLeaseService, 'release', fake_release)
-    monkeypatch.setattr(CredentialDao, 'update_credential', fake_update_credential)
-    monkeypatch.setattr(CredentialDao, 'add_operation_log', fake_add_operation_log)
+    monkeypatch.setattr(CredentialDao, 'update_credential', staticmethod(fake_update_credential))
+    monkeypatch.setattr(CredentialDao, 'add_operation_log', staticmethod(fake_add_operation_log))
 
     def fake_decrypt_secret(cipher_text):
         return old_secret
@@ -478,7 +501,7 @@ def test_refresh_credential_http_refresh_uses_login_fallback_helper(monkeypatch)
     monkeypatch.setattr('modules.credential.service.credential_refresh_service.encrypt_secret', fake_encrypt_secret)
     monkeypatch.setattr('modules.credential.service.credential_refresh_service.mask_secret', fake_mask_secret)
 
-    def fake_refresh_with_login_fallback(
+    async def fake_refresh_with_login_fallback(
         config_obj,
         secret,
         otp_type,
@@ -503,10 +526,10 @@ def test_refresh_credential_http_refresh_uses_login_fallback_helper(monkeypatch)
     )
 
     class FakeDb:
-        def commit(self):
+        async def commit(self):
             commits.append('commit')
 
-    result = CredentialRefreshService.refresh_credential(FakeDb(), 5, 7, 'operator-a')
+    result = asyncio.run(CredentialRefreshService.refresh_credential(FakeDb(), 5, 7, 'operator-a'))
 
     assert result == {'success': True, 'message': '刷新成功', 'status': 'success'}
     assert refresh_calls == [

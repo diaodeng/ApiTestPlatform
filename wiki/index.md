@@ -53,6 +53,7 @@ updated: 2026-09-21
 - [新版客户端服务模块](entities/services/new-client-services.md)
 - [门店配置任务域设计](entities/services/configuration-task-domain.md)
 - [门店配置运行取证与证据包实施方案](features/configuration-task-evidence-collection-plan.md)
+- [异步化改造（阶段1+2：基础设施与岗位试点）](features/async-migration-phase1-2.md)
 
 ## 流程
 

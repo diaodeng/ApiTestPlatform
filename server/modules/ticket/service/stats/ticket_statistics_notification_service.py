@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_hrm.utils.parser import parse_string
@@ -96,3 +97,27 @@ class TicketStatisticsNotificationService:
             "header": {"title": {"tag": "plain_text", "content": str(title or "工单统计")}},
             "elements": [{"tag": "div", "text": {"tag": "lark_md", "content": content}}],
         }
+
+
+    @classmethod
+    async def send_result_async(
+        cls,
+        db: AsyncSession,
+        *,
+        notification: dict[str, Any],
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
+        """按方案通知配置发送实时统计结果（异步主方法：统一通知通道走 send_configured_notification_async）。"""
+        variables = cls.build_template_variables(result)
+        content = cls.render_template(notification.get("messageTemplate"), variables)
+        card = (
+            cls.build_feishu_card(variables["profile_label"], content)
+            if notification.get("messageFormat") == "feishu_card"
+            else None
+        )
+        return await TicketSyncNotifyService.send_configured_notification_async(
+            db,
+            config=notification,
+            content=content,
+            feishu_card=card,
+        )

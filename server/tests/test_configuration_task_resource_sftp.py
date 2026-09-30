@@ -5,9 +5,8 @@ import hashlib
 from datetime import datetime
 from types import SimpleNamespace
 
-import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session
+import pytest_asyncio
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
 from config.database import Base
@@ -26,25 +25,37 @@ from modules.configuration_task.util.sftp_provider import (
     validate_object_key,
 )
 
+
+def _async_return(value):
+    """把常量包成协程，供 async mock 使用（pytest-asyncio 事件循环内 await）。"""
+
+    async def _inner():
+        return value
+
+    return _inner()
+
 RESOURCE_ID = 600000000000001
 SHA256 = "d" * 64
 
 
-@pytest.fixture
-def db_session():
+@pytest_asyncio.fixture
+async def db_session():
     """创建 SFTP 资源测试所需的 SQLite 会话。"""
-    engine = create_engine(
-        "sqlite+pysqlite:///:memory:",
+    engine = create_async_engine(
+        "sqlite+aiosqlite:///:memory:",
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    Base.metadata.create_all(
-        bind=engine,
-        tables=[ResourceObject.__table__, TaskArtifact.__table__],
-    )
-    with Session(engine) as session:
+    async with engine.begin() as conn:
+        await conn.run_sync(
+            lambda sync_conn: Base.metadata.create_all(
+                sync_conn, tables=[ResourceObject.__table__, TaskArtifact.__table__]
+            )
+        )
+    maker = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
+    async with maker() as session:
         yield session
-    engine.dispose()
+    await engine.dispose()
 
 
 def _current_user(admin=False):
@@ -52,7 +63,7 @@ def _current_user(admin=False):
     return SimpleNamespace(user=SimpleNamespace(user_name="tester", admin=admin))
 
 
-def _sftp_resource(db, audit_message="SFTP_UPLOAD|bindingId=88|operator=tester", status="READY"):
+async def _sftp_resource(db, audit_message="SFTP_UPLOAD|bindingId=88|operator=tester", status="READY"):
     """写入一个 SFTP 资源实体。"""
     now = datetime.now()
     row = ResourceObject(
@@ -75,11 +86,11 @@ def _sftp_resource(db, audit_message="SFTP_UPLOAD|bindingId=88|operator=tester",
         audit_message=audit_message,
     )
     db.add(row)
-    db.commit()
+    await db.commit()
     return row
 
 
-def test_validate_object_key_rejects_traversal_and_absolute():
+async def test_validate_object_key_rejects_traversal_and_absolute():
     """SFTP object key 拒绝绝对路径、路径穿越和反斜杠。"""
     assert validate_object_key("inputs/demo.txt") == "inputs/demo.txt"
     assert validate_object_key("inputs\\demo.txt") == "inputs/demo.txt"
@@ -92,7 +103,7 @@ def test_validate_object_key_rejects_traversal_and_absolute():
             validate_object_key(bad)
 
 
-def test_sftp_provider_upload_uses_part_and_rename(monkeypatch):
+async def test_sftp_provider_upload_uses_part_and_rename(monkeypatch):
     """SFTP 上传先写 .part 再 rename，失败清理临时对象。"""
 
     calls = []
@@ -143,12 +154,12 @@ def test_sftp_provider_upload_uses_part_and_rename(monkeypatch):
     assert not rename_call[2].endswith(".part")
 
 
-def test_download_sftp_resource_verifies_sha256(db_session, monkeypatch):
+async def test_download_sftp_resource_verifies_sha256(db_session, monkeypatch):
     """SFTP 下载回传需校验 SHA-256；摘要一致才允许返回。"""
     content = b"hello world"
-    row = _sftp_resource(db_session)
+    row = await _sftp_resource(db_session)
     row.sha256 = hashlib.sha256(content).hexdigest()
-    db_session.commit()
+    await db_session.commit()
 
     class FakeProvider:
         def __init__(self, config):
@@ -174,28 +185,30 @@ def test_download_sftp_resource_verifies_sha256(db_session, monkeypatch):
     monkeypatch.setattr(
         ResourceExtendedService,
         "_resolve_sftp_credential",
-        staticmethod(lambda db, binding_id: (SimpleNamespace(binding_id=88), None, {})),
+        staticmethod(
+            lambda db, binding_id: _async_return((SimpleNamespace(binding_id=88), None, {}))
+        ),
     )
-    result = ResourceExtendedService.download_resource(db_session, RESOURCE_ID, _current_user())
+    result = await ResourceExtendedService.download_resource(db_session, RESOURCE_ID, _current_user())
     assert result.is_success is True
     payload = result.result.model_dump(by_alias=True)
     assert payload["sha256"] == hashlib.sha256(content).hexdigest()
     assert base64.b64decode(payload["data"]) == content
 
 
-def test_download_rejects_status_not_ready(db_session):
+async def test_download_rejects_status_not_ready(db_session):
     """非 READY 资源拒绝下载。"""
-    _sftp_resource(db_session, status="PENDING")
-    result = ResourceExtendedService.download_resource(db_session, RESOURCE_ID, _current_user())
+    await _sftp_resource(db_session, status="PENDING")
+    result = await ResourceExtendedService.download_resource(db_session, RESOURCE_ID, _current_user())
     assert result.is_success is False
     assert "不允许下载" in result.message
 
 
-def test_delete_resource_blocked_by_artifact_reference(db_session):
+async def test_delete_resource_blocked_by_artifact_reference(db_session):
     """被产物引用的资源默认拒绝删除；管理员 force 可删除。"""
-    _sftp_resource(db_session)
+    await _sftp_resource(db_session)
     now = datetime.now()
-    TaskArtifactDao.add_artifact(
+    await TaskArtifactDao.add_artifact(
         db_session,
         {
             "task_run_id": 1,
@@ -211,107 +224,99 @@ def test_delete_resource_blocked_by_artifact_reference(db_session):
             "create_time": now,
         },
     )
-    db_session.commit()
+    await db_session.commit()
     # 非强制：拒绝。
-    blocked = ResourceExtendedService.delete_resource(
+    blocked = await ResourceExtendedService.delete_resource(
         db_session, RESOURCE_ID, ResourceDeleteModel(force=False), _current_user()
     )
     assert blocked.is_success is False
     assert "引用" in blocked.message
     # 非管理员强制：拒绝。
-    denied = ResourceExtendedService.delete_resource(
+    denied = await ResourceExtendedService.delete_resource(
         db_session, RESOURCE_ID, ResourceDeleteModel(force=True), _current_user(admin=False)
     )
     assert denied.is_success is False
     assert "管理员" in denied.message
 
 
-def test_delete_resource_marks_deleting_then_deleted(db_session, monkeypatch):
+async def test_delete_resource_marks_deleting_then_deleted(db_session, monkeypatch):
     """删除流程：DELETING → 清理远端文件 → DELETED；清理失败保留 DELETING。"""
-    _sftp_resource(db_session)
+    await _sftp_resource(db_session)
     # 未被引用：直接删除成功。
-    monkeypatch.setattr(
-        ResourceExtendedService, "_delete_provider_file", classmethod(lambda cls, db, row: "")
-    )
-    result = ResourceExtendedService.delete_resource(
+    async def _fake_delete_ok(cls, db, row):
+        return ""
+
+    monkeypatch.setattr(ResourceExtendedService, "_delete_provider_file", classmethod(_fake_delete_ok))
+    result = await ResourceExtendedService.delete_resource(
         db_session, RESOURCE_ID, ResourceDeleteModel(reason="测试删除"), _current_user(admin=True)
     )
     assert result.is_success is True
     assert result.result.model_dump(by_alias=True)["status"] == "DELETED"
 
 
-def test_delete_provider_file_failure_keeps_deleting(db_session, monkeypatch):
+async def test_delete_provider_file_failure_keeps_deleting(db_session, monkeypatch):
     """远端文件清理失败时资源保留在 DELETING，等待重试。"""
-    _sftp_resource(db_session)
+    await _sftp_resource(db_session)
     monkeypatch.setattr(
         ResourceExtendedService,
         "_delete_provider_file",
-        classmethod(lambda cls, db, row: "SFTP 连接失败，请检查凭证与网络"),
+        classmethod(lambda cls, db, row: _async_return("SFTP 连接失败，请检查凭证与网络")),
     )
-    result = ResourceExtendedService.delete_resource(
+    result = await ResourceExtendedService.delete_resource(
         db_session, RESOURCE_ID, ResourceDeleteModel(), _current_user(admin=True)
     )
     assert result.is_success is False
     assert "远端文件清理失败" in result.message
-    assert db_session.get(ResourceObject, RESOURCE_ID).status == "DELETING"
+    row_after = await db_session.get(ResourceObject, RESOURCE_ID)
+    assert row_after.status == "DELETING"
 
 
-def test_agent_resource_download_via_file_read(db_session, monkeypatch):
+async def test_agent_resource_download_via_file_read(db_session, monkeypatch):
     """agent_local 资源下载回传走 Agent file_read 命令并校验摘要。"""
-    row = _sftp_resource(db_session)
+    row = await _sftp_resource(db_session)
     row.provider_type = "agent_local"
     row.provider_execution_side = "agent"
     row.object_key = "resources/agent-local-demo"
     row.sha256 = hashlib.sha256(b"agent-content").hexdigest()
-    db_session.commit()
+    await db_session.commit()
 
     content_b64 = base64.b64encode(b"agent-content").decode("ascii")
 
-    def fake_send_command(agent_code, command, payload, **kwargs):
+    async def fake_send_command(agent_code, command, payload, **kwargs):
         assert command == "file_read"
         return SimpleNamespace(success=True, data={"data": content_b64}, error_code="", error_message="")
 
 
     monkeypatch.setattr(
-        "module_qtr.service.agent_file_transfer_service.AgentFileTransferService.send_command",
+        "module_qtr.service.agent_file_transfer_service.AgentFileTransferService.send_command_async",
         staticmethod(fake_send_command),
     )
-    result = ResourceExtendedService.download_resource(db_session, RESOURCE_ID, _current_user())
+    result = await ResourceExtendedService.download_resource(db_session, RESOURCE_ID, _current_user())
     assert result.is_success is True
     payload = result.result.model_dump(by_alias=True)
     assert base64.b64decode(payload["data"]) == b"agent-content"
 
 
-def test_agent_resource_download_sha_mismatch_rejected(db_session):
+async def test_agent_resource_download_sha_mismatch_rejected(db_session, monkeypatch):
     """Agent 返回内容与登记摘要不一致时拒绝回传。"""
-    _sftp_resource(db_session)
-    row = db_session.get(ResourceObject, RESOURCE_ID)
+    await _sftp_resource(db_session)
+    row = await db_session.get(ResourceObject, RESOURCE_ID)
     row.provider_type = "agent_local"
     row.provider_execution_side = "agent"
     row.object_key = "resources/agent-local-demo"
-    db_session.commit()
+    await db_session.commit()
 
     bad_b64 = base64.b64encode(b"tampered").decode("ascii")
 
-    monkeypatch_send = SimpleNamespace(
-        send_command=staticmethod(
-            lambda *args, **kwargs: SimpleNamespace(
-                success=True, data={"data": bad_b64}, error_code="", error_message=""
-            )
-        )
-    )
-    monkeypatch_send.send_command.__func__.__qualname__ = "send_command"
+    async def _fake_send(agent_code, command, payload, **kwargs):
+        return SimpleNamespace(success=True, data={"data": bad_b64}, error_code="", error_message="")
+
     from module_qtr.service import agent_file_transfer_service as transfer_module
 
-    original = transfer_module.AgentFileTransferService.send_command
-    transfer_module.AgentFileTransferService.send_command = staticmethod(
-        lambda *args, **kwargs: SimpleNamespace(
-            success=True, data={"data": bad_b64}, error_code="", error_message=""
-        )
+    monkeypatch.setattr(
+        transfer_module.AgentFileTransferService, "send_command_async", staticmethod(_fake_send)
     )
-    try:
-        result = ResourceExtendedService.download_resource(db_session, RESOURCE_ID, _current_user())
-        assert result.is_success is False
-        assert "校验失败" in result.message
-    finally:
-        transfer_module.AgentFileTransferService.send_command = original
+    result = await ResourceExtendedService.download_resource(db_session, RESOURCE_ID, _current_user())
+    assert result.is_success is False
+    assert "校验失败" in result.message
+    # monkeypatch 自动还原 send_command_async，无需手动恢复

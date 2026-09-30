@@ -1,9 +1,9 @@
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.get_db import get_db
+from config.get_db import async_get_db
 from module_admin.annotation.log_annotation import log_decorator
 from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
 from module_admin.service.login_service import CurrentUserModel, LoginService
@@ -26,11 +26,11 @@ agentController = APIRouter(prefix="/qtr/agent", dependencies=[Depends(LoginServ
 async def get_qtr_agent_list(
     request: Request,
     query: AgentQueryModel = Depends(AgentQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     # data_scope_sql = Depends(GetDataScope('QtrAgent', user_alias='manager'))
 ):
     try:
-        query_result = AgentService.get_agent_list_services(query_db, query)
+        query_result = await AgentService.get_agent_list_services(query_db, query)
         if query.is_page:
             return ResponseUtil.success(model_content=query_result)
         else:
@@ -45,7 +45,7 @@ async def get_qtr_agent_list(
 async def add_qtr_agent(
     request: Request,
     add_agent: AgentModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     try:
@@ -56,7 +56,7 @@ async def add_qtr_agent(
         add_agent.update_by = current_user.user.user_name
         add_agent.dept_id = current_user.user.dept_id
         add_agent.agent_id = snowIdWorker.get_id()
-        add_agent_result = AgentService.add_agent_services(query_db, add_agent)
+        add_agent_result = await AgentService.add_agent_services(query_db, add_agent)
         if add_agent_result.is_success:
             logger.info(add_agent_result.message)
             return ResponseUtil.success(data=add_agent_result)
@@ -73,13 +73,13 @@ async def add_qtr_agent(
 async def edit_qtr_agent(
     request: Request,
     edit_agent: AgentModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     try:
         edit_agent.update_by = current_user.user.user_name
         edit_agent.update_time = datetime.now()
-        edit_agent_result = AgentService.edit_agent_services(query_db, edit_agent)
+        edit_agent_result = await AgentService.edit_agent_services(query_db, edit_agent)
         if edit_agent_result.is_success:
             logger.info(edit_agent_result.message)
             return ResponseUtil.success(msg=edit_agent_result.message)
@@ -96,13 +96,13 @@ async def edit_qtr_agent(
 async def delete_qtr_agent(
     request: Request,
     agent_delete_obj: DeleteAgentModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     try:
         agent_delete_obj.update_by = current_user.user.user_name
         agent_delete_obj.update_time = datetime.now()
-        delete_agent_result = AgentService.delete_agent_services(query_db, agent_delete_obj)
+        delete_agent_result = await AgentService.delete_agent_services(query_db, agent_delete_obj)
         if delete_agent_result.is_success:
             logger.info(delete_agent_result.message)
             return ResponseUtil.success(msg=delete_agent_result.message)
@@ -119,9 +119,11 @@ async def delete_qtr_agent(
     response_model=DebugTalkModel,
     dependencies=[Depends(CheckUserInterfaceAuth(["qtr:agent:detail", "qtr:agent:edit"], False))],
 )
-async def query_detail_system_debugtalk(request: Request, agent_id: int, query_db: Session = Depends(get_db)):
+async def query_detail_system_debugtalk(
+    request: Request, agent_id: int, query_db: AsyncSession = Depends(async_get_db)
+):
     try:
-        detail_agent_result = AgentService.agent_detail_services(query_db, agent_id)
+        detail_agent_result = await AgentService.agent_detail_services(query_db, agent_id)
         logger.info(f"获取agent_id为{agent_id}的信息成功")
         return ResponseUtil.success(data=detail_agent_result)
     except Exception as e:

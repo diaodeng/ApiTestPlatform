@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from modules.ticket.dao.ticket_custom_statistics_dao import TicketCustomStatisticsDao
@@ -96,7 +97,7 @@ class TicketCustomStatisticsService:
         send: bool = True,
     ) -> list[dict[str, Any]]:
         """读取配置并执行指定方案；未指定时执行全部启用方案。"""
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         configured_profiles = config.get("customStatisticsProfiles")
         profiles = configured_profiles if isinstance(configured_profiles, list) else []
         selected_codes = {str(code).strip() for code in profile_codes or [] if str(code).strip()}
@@ -323,3 +324,93 @@ class TicketCustomStatisticsService:
     def format_time(value: datetime) -> str:
         """格式化通知和接口使用的时间文本。"""
         return value.strftime("%Y-%m-%d %H:%M:%S")
+
+    @classmethod
+    async def run_profiles_async(
+        cls,
+        db: AsyncSession,
+        *,
+        trigger_source: str,
+        profile_codes: list[str] | None = None,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
+        send: bool = True,
+    ) -> list[dict[str, Any]]:
+        """读取配置并执行指定方案（异步主方法）；未指定时执行全部启用方案。
+
+        通知发送链（TicketStatisticsNotificationService.send_result_async）已全链 async，
+        飞书应用与推送渠道外发直 await，事件循环零线程桥接。
+        """
+        config = await TicketSyncConfigService.load_sync_config(db)
+        configured_profiles = config.get("customStatisticsProfiles")
+        profiles = configured_profiles if isinstance(configured_profiles, list) else []
+        selected_codes = {str(code).strip() for code in profile_codes or [] if str(code).strip()}
+        available_codes = {str(profile.get("profileCode") or "") for profile in profiles}
+        missing_codes = selected_codes - available_codes
+        if missing_codes:
+            raise ValueError(f"统计方案不存在: {', '.join(sorted(missing_codes))}")
+
+        selected_profiles = [
+            profile
+            for profile in profiles
+            if bool(profile.get("enabled")) and (not selected_codes or profile.get("profileCode") in selected_codes)
+        ]
+        if not selected_profiles:
+            raise ValueError("没有可执行的启用统计方案")
+
+        executions: list[dict[str, Any]] = []
+        for profile in selected_profiles:
+            result = await cls.run_profile_async(
+                db,
+                profile=profile,
+                start_time=start_time,
+                end_time=end_time,
+            )
+            response = result.to_response()
+            notification = cls.resolve_notification_config(profile["notification"], config.get("feishuAuth"))
+            if send and notification.get("enabled"):
+                response["notification"] = await TicketStatisticsNotificationService.send_result_async(
+                    db,
+                    notification=notification,
+                    result=response,
+                )
+            else:
+                response["notification"] = {
+                    "skipped": True,
+                    "skipReason": "本次执行未发送通知" if not send else "统计方案通知未启用",
+                }
+            logger.info(
+                f"自定义工单统计执行完成: trigger={trigger_source}, profile={result.profile_code}, "
+                f"total={result.total_count}, groups={len(result.groups)}, send={send}"
+            )
+            executions.append(response)
+        return executions
+
+    @classmethod
+    async def run_profile_async(
+        cls,
+        db: AsyncSession,
+        *,
+        profile: dict[str, Any],
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
+    ) -> TicketCustomStatisticsResult:
+        """按一条统计方案查询当前工单并在内存中聚合（异步主方法，查询走 async DAO）。"""
+        resolved_start, resolved_end = cls.resolve_time_range(
+            profile["timeRange"],
+            start_time=start_time,
+            end_time=end_time,
+        )
+        tickets = await TicketCustomStatisticsDao.list_tickets_async(
+            db,
+            time_field=profile["timeField"],
+            start_time=resolved_start,
+            end_time=resolved_end,
+            scope=profile["scope"],
+        )
+        return cls.aggregate_tickets(
+            profile=profile,
+            tickets=tickets,
+            start_time=resolved_start,
+            end_time=resolved_end,
+        )

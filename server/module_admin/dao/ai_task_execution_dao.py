@@ -1,3 +1,5 @@
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_admin.entity.do.ai_task_execution_do import SysAiTaskExecution
@@ -86,4 +88,54 @@ class AiTaskExecutionDao:
             db.query(SysAiTaskExecution)
             .filter(SysAiTaskExecution.execution_id == execution_id, SysAiTaskExecution.del_flag == "0")
             .update(execution_data)
+        )
+
+
+    # ------------------------------------------------------------------
+    # 批12 异步化：审计记录异步变体（同步版供后台执行链继续使用，阶段6删除）
+    # ------------------------------------------------------------------
+
+    @classmethod
+    async def get_ai_task_execution_by_id_async(cls, db: AsyncSession, execution_id: int):
+        """
+        根据执行ID获取审计记录（异步主方法，语义与同步版一致）。
+        :param db: 异步orm对象
+        :param execution_id: 执行ID
+        :return: 审计记录或None
+        """
+        stmt = (
+            select(SysAiTaskExecution)
+            .where(SysAiTaskExecution.execution_id == execution_id, SysAiTaskExecution.del_flag == "0")
+            .limit(1)
+        )
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    async def add_ai_task_execution_dao_async(cls, db: AsyncSession, execution_data: dict):
+        """
+        新增审计记录（异步主方法，语义与同步版一致：add + flush）。
+        :param db: 异步orm对象
+        :param execution_data: 需要写入数据库的字典
+        :return: 新增后的数据库对象
+        """
+        db_execution = SysAiTaskExecution(**execution_data)
+        db.add(db_execution)
+        await db.flush()
+        return db_execution
+
+    @classmethod
+    async def edit_ai_task_execution_dao_async(
+        cls, db: AsyncSession, execution_id: int, execution_data: dict
+    ) -> None:
+        """
+        更新审计记录（异步主方法，语义与同步版一致）。
+        :param db: 异步orm对象
+        :param execution_id: 执行ID
+        :param execution_data: 更新字段字典
+        :return: 无
+        """
+        await db.execute(
+            update(SysAiTaskExecution)
+            .where(SysAiTaskExecution.execution_id == execution_id, SysAiTaskExecution.del_flag == "0")
+            .values(execution_data)
         )

@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 from loguru import logger
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from modules.configuration_task.dao.artifact_access_audit_dao import (
@@ -61,9 +61,9 @@ class ConfigurationTaskArtifactAccessService:
     """按 artifact_id 提供预览和下载，禁止以 resource_id 或 object_key 授权。"""
 
     @classmethod
-    def access_artifact(
+    async def access_artifact(
         cls,
-        db: Session,
+        db: AsyncSession,
         artifact_id: int,
         current_user: CurrentUserModel,
         action: str,
@@ -73,30 +73,30 @@ class ConfigurationTaskArtifactAccessService:
         if action not in {"preview", "download"}:
             return ArtifactAccessResult(False, "产物访问动作不支持", error_code="ACTION_INVALID")
 
-        artifact = TaskArtifactDao.get_artifact(db, artifact_id)
+        artifact = await TaskArtifactDao.get_artifact(db, artifact_id)
         if not artifact:
             result = ArtifactAccessResult(False, "产物不存在", error_code="ARTIFACT_NOT_FOUND")
-            cls._audit(db, artifact_id, None, None, action, operator, result)
+            await cls._audit(db, artifact_id, None, None, action, operator, result)
             return result
-        run = ConfigurationTaskRunDao.get_run(db, artifact.task_run_id)
-        task = ConfigurationTaskDao.get_task(db, run.task_id) if run else None
-        resource = ResourceDao.get_resource(db, artifact.resource_id)
+        run = await ConfigurationTaskRunDao.get_run(db, artifact.task_run_id)
+        task = await ConfigurationTaskDao.get_task(db, run.task_id) if run else None
+        resource = await ResourceDao.get_resource(db, artifact.resource_id)
         if not run or not task:
             result = ArtifactAccessResult(False, "产物所属运行不存在", error_code="RUN_NOT_FOUND")
-            cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
+            await cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
             return result
         if not cls._can_access(operator, is_admin, task, run, artifact, resource):
             result = ArtifactAccessResult(False, "无权访问该运行产物", error_code="ACCESS_DENIED")
-            cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
+            await cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
             return result
         if not resource or resource.resource_id != artifact.resource_id:
             result = ArtifactAccessResult(False, "产物资源不存在", error_code="RESOURCE_NOT_FOUND")
-            cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
+            await cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
             return result
         consistency_error = cls._validate_consistency(artifact, resource)
         if consistency_error:
             result = ArtifactAccessResult(False, consistency_error[1], error_code=consistency_error[0])
-            cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
+            await cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
             return result
         if action == "preview" and artifact.mime_type not in SAFE_PREVIEW_MIME_TYPES:
             result = ArtifactAccessResult(
@@ -104,22 +104,22 @@ class ConfigurationTaskArtifactAccessService:
                 "该 MIME 类型不支持在线预览，请使用下载",
                 error_code="PREVIEW_UNSUPPORTED",
             )
-            cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
+            await cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
             return result
         if artifact.availability_status != "ONLINE" or resource.status != "READY":
             result = ArtifactAccessResult(False, "产物当前不可取回", error_code="ARTIFACT_UNAVAILABLE")
-            cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
+            await cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
             return result
         if resource.expires_at and resource.expires_at <= datetime.now():
             result = ArtifactAccessResult(False, "产物资源已过期", error_code="RESOURCE_EXPIRED")
-            cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
+            await cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
             return result
 
         try:
-            content = cls._read_content(db, resource, operator)
+            content = await cls._read_content(db, resource, operator)
         except ResourceDownloadError as exc:
             result = ArtifactAccessResult(False, str(exc), error_code=exc.code)
-            cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
+            await cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
             return result
         actual_sha256 = hashlib.sha256(content).hexdigest()
         if len(content) != artifact.file_size or actual_sha256 != artifact.sha256:
@@ -128,7 +128,7 @@ class ConfigurationTaskArtifactAccessService:
                 "文件校验失败，正文与产物登记摘要不一致",
                 error_code="CHECKSUM_MISMATCH",
             )
-            cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
+            await cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
             return result
         file_name = cls._safe_file_name(artifact.original_file_name, artifact.artifact_id)
         result = ArtifactAccessResult(
@@ -144,26 +144,26 @@ class ConfigurationTaskArtifactAccessService:
                 disposition="inline" if action == "preview" else "attachment",
             ),
         )
-        cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
+        await cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
         logger.info(f"配置任务产物访问成功: artifact_id={artifact_id}, action={action}, operator={operator}")
         return result
 
     @classmethod
-    def list_artifacts(
+    async def list_artifacts(
         cls,
-        db: Session,
+        db: AsyncSession,
         task_run_id: int,
         current_user: CurrentUserModel,
     ) -> tuple[bool, str, list[ArtifactModel]]:
         """按任务/运行归属查询产物，避免仅凭 taskRunId 泄露元数据。"""
         operator, is_admin = cls._operator_scope(current_user)
-        run = ConfigurationTaskRunDao.get_run(db, task_run_id)
-        task = ConfigurationTaskDao.get_task(db, run.task_id) if run else None
+        run = await ConfigurationTaskRunDao.get_run(db, task_run_id)
+        task = await ConfigurationTaskDao.get_task(db, run.task_id) if run else None
         if not run or not task:
             return False, "运行记录不存在", []
         if not cls._can_access(operator, is_admin, task, run, None, None):
             return False, "无权查询该运行产物", []
-        rows = TaskArtifactDao.list_artifacts(db, task_run_id)
+        rows = await TaskArtifactDao.list_artifacts(db, task_run_id)
         return True, "产物查询成功", [ConfigurationTaskArtifactService.to_artifact_model(row) for row in rows]
 
     @staticmethod
@@ -202,9 +202,9 @@ class ConfigurationTaskArtifactAccessService:
         return None
 
     @staticmethod
-    def _read_content(db: Session, resource: ResourceObject, operator: str) -> bytes:
+    async def _read_content(db: AsyncSession, resource: ResourceObject, operator: str) -> bytes:
         """按资源执行侧分流读取正文，不向调用方暴露本地路径。"""
-        return ResourceExtendedService.read_resource_content(db, resource, operator)
+        return await ResourceExtendedService.read_resource_content(db, resource, operator)
 
     @staticmethod
     def _safe_file_name(file_name: str, artifact_id: int) -> str:
@@ -214,8 +214,8 @@ class ConfigurationTaskArtifactAccessService:
         return name[:180] or f"artifact-{artifact_id}"
 
     @staticmethod
-    def _audit(
-        db: Session,
+    async def _audit(
+        db: AsyncSession,
         artifact_id: int,
         task_run_id: int | None,
         resource_id: int | None,
@@ -225,7 +225,7 @@ class ConfigurationTaskArtifactAccessService:
     ) -> None:
         """写入脱敏访问审计，失败不覆盖原始访问结果。"""
         try:
-            ConfigurationTaskArtifactAccessAuditDao.add_audit(
+            await ConfigurationTaskArtifactAccessAuditDao.add_audit(
                 db,
                 {
                     "artifact_id": artifact_id,
@@ -238,8 +238,8 @@ class ConfigurationTaskArtifactAccessService:
                     "audit_message": result.message[:500],
                 },
             )
-            db.commit()
+            await db.commit()
         except Exception as exc:
-            db.rollback()
+            await db.rollback()
             logger.warning(f"产物访问审计写入失败: artifact_id={artifact_id}, action={action}, error={exc}")
 

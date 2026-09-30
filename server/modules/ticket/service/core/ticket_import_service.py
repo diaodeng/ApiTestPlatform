@@ -4,6 +4,8 @@ from typing import Any
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_admin.entity.vo.user_vo import CurrentUserModel
@@ -232,7 +234,7 @@ class TicketImportService:
             rows.append((row_index, row_data))
 
         incoming_nos = [cls._cell_text(row.get("工单号")) for _idx, row in rows if cls._cell_text(row.get("工单号"))]
-        existing_nos = TicketDao.get_existing_ticket_nos(query_db, incoming_nos)
+        existing_nos = await TicketDao.get_existing_ticket_nos(query_db, incoming_nos)
         seen_nos: set[str] = set()
         duplicate_nos = set(existing_nos)
         failed_rows = []
@@ -250,7 +252,7 @@ class TicketImportService:
                 if not title:
                     failed_rows.append({"row": row_index, "reason": "标题不能为空"})
                     continue
-                relation_result = cls._resolve_import_relation_fields(query_db, row)
+                relation_result = await cls._resolve_import_relation_fields(query_db, row)
                 if relation_result["message"]:
                     failed_rows.append({"row": row_index, "reason": relation_result["message"]})
                     continue
@@ -271,7 +273,7 @@ class TicketImportService:
                 status = cls._normalize_status(row.get("状态"))
                 if not processed_at and cls._row_has_rca_conclusion(row):
                     processed_at = resolved_at or closed_at or create_time
-                ticket = TicketDao.add_ticket(
+                ticket = await TicketDao.add_ticket(
                     query_db,
                     Ticket(
                         ticket_no=ticket_no,
@@ -314,14 +316,14 @@ class TicketImportService:
                     ("released", released_version),
                 ):
                     if version_key:
-                        TicketVersionService.assign_detected_ticket_version(
+                        await TicketVersionService.assign_detected_ticket_version(
                             query_db,
                             ticket,
                             version_type=version_type,
                             version_key=version_key,
                             source="excel",
                         )
-                TicketDao.add_status_history(
+                await TicketDao.add_status_history(
                     query_db,
                     TicketStatusHistory(
                         ticket_id=ticket.ticket_id,
@@ -334,7 +336,7 @@ class TicketImportService:
                         create_time=create_time,
                     ),
                 )
-                TicketDao.add_event(
+                await TicketDao.add_event(
                     query_db,
                     TicketEvent(
                         ticket_id=ticket.ticket_id,
@@ -346,11 +348,13 @@ class TicketImportService:
                         create_time=create_time,
                     ),
                 )
-                cls._save_rca(query_db, ticket, row, current_user, create_time)
+                await cls._save_rca_async(query_db, ticket, row, current_user, create_time)
                 imported_tickets.append(ticket)
 
-            embedding_count = TicketEmbeddingService.vectorize_tickets_for_scene(query_db, imported_tickets, "import")
-            query_db.commit()
+            embedding_count = await TicketEmbeddingService.vectorize_tickets_for_scene_async(
+                query_db, imported_tickets, "import"
+            )
+            await query_db.commit()
             return {
                 "totalRows": len(rows),
                 "importedCount": len(imported_tickets),
@@ -361,7 +365,7 @@ class TicketImportService:
                 "embeddingCount": embedding_count,
             }
         except Exception:
-            query_db.rollback()
+            await query_db.rollback()
             raise
 
     @classmethod
@@ -381,10 +385,10 @@ class TicketImportService:
         return header_map
 
     @classmethod
-    def _resolve_import_relation_fields(cls, query_db: Session, row: dict[str, Any]) -> dict[str, Any]:
+    async def _resolve_import_relation_fields(cls, query_db: AsyncSession, row: dict[str, Any]) -> dict[str, Any]:
         """
         解析导入行中的测试项目和模块，并回填为工单关联字段。
-        :param query_db: 数据库会话
+        :param query_db: 异步数据库会话
         :param row: 导入行数据
         :return: 解析结果，包含项目模块ID、名称和失败信息
         """
@@ -399,15 +403,16 @@ class TicketImportService:
                 "module_name": "",
             }
 
-        project = (
-            query_db.query(HrmProject)
-            .filter(
+        project_stmt = (
+            select(HrmProject)
+            .where(
                 HrmProject.project_name == project_name,
                 HrmProject.status == QtrDataStatusEnum.normal.value,
                 HrmProject.del_flag == "0",
             )
-            .first()
+            .limit(1)
         )
+        project = (await query_db.execute(project_stmt)).scalars().first()
         if not project:
             return {
                 "message": f"所属项目不存在或已停用：{project_name}",
@@ -420,15 +425,16 @@ class TicketImportService:
         module_id = None
         resolved_module_name = ""
         if module_name:
-            module = (
-                query_db.query(HrmModule)
-                .filter(
+            module_stmt = (
+                select(HrmModule)
+                .where(
                     HrmModule.module_name == module_name,
                     HrmModule.status == QtrDataStatusEnum.normal.value,
                     HrmModule.project_id == project.project_id,
                 )
-                .first()
+                .limit(1)
             )
+            module = (await query_db.execute(module_stmt)).scalars().first()
             if not module:
                 return {
                     "message": f"所属模块不存在、已停用或不属于项目：{module_name}",
@@ -459,17 +465,17 @@ class TicketImportService:
         return {header: row[index] if index < len(row) else None for header, index in header_map.items()}
 
     @classmethod
-    def _save_rca(
+    async def _save_rca_async(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         ticket: Ticket,
         row: dict[str, Any],
         current_user: CurrentUserModel,
         create_time: datetime,
     ) -> None:
         """
-        保存导入行中的 RCA 字段。
-        :param query_db: 数据库会话
+        保存导入行中的 RCA 字段（异步主方法，语义与同步版 _save_rca 一致）。
+        :param query_db: 异步数据库会话
         :param ticket: 工单对象
         :param row: 导入行数据
         :param current_user: 当前登录用户
@@ -482,7 +488,7 @@ class TicketImportService:
         )
         if not has_rca:
             return
-        TicketDao.upsert_rca(
+        await TicketDao.upsert_rca(
             query_db,
             TicketRca(
                 ticket_id=ticket.ticket_id,

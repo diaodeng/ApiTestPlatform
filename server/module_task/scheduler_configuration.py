@@ -10,7 +10,9 @@
     - cron 由调度器驱动，本任务只负责执行一次运行。
 """
 
-from config.database import SessionLocal
+import asyncio
+
+from config.database import AsyncSessionLocal
 from module_task.runtime_control import TaskStopRequestedError, is_task_stop_requested
 from utils.log_util import logger
 
@@ -44,8 +46,11 @@ def trigger_configuration_task_run(*args, **kwargs):
     if kwargs.get("version_no") or kwargs.get("versionNo"):
         overrides["version_no"] = int(kwargs.get("version_no") or kwargs.get("versionNo"))
 
-    with SessionLocal() as db:
-        result = ConfigurationTaskScheduleService.trigger_scheduled_run(db, task_id, **overrides)
+    # 配置任务链路已异步化：独立异步会话 + asyncio.run 整段驱动（定时任务线程无事件循环）。
+    with AsyncSessionLocal() as db:
+        result = asyncio.run(
+            ConfigurationTaskScheduleService.trigger_scheduled_run(db, task_id, **overrides)
+        )
     if not result.get("is_success"):
         logger.warning(f"定时触发配置任务运行失败: task_id={task_id}, message={result.get('message')}")
     return result

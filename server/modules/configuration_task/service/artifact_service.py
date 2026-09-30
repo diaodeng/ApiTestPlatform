@@ -16,7 +16,7 @@ from typing import Any
 
 from loguru import logger
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_qtr.service.agent_file_transfer_service import AgentFileTransferService
 from modules.configuration_task.dao.resource_dao import ResourceDao
@@ -62,9 +62,9 @@ class ConfigurationTaskArtifactService:
     """产物登记与查询。"""
 
     @classmethod
-    def register_agent_screenshot(
+    async def register_agent_screenshot(
         cls,
-        db: Session,
+        db: AsyncSession,
         model: AgentStepScreenshotModel,
         current_user,
     ) -> ArtifactServiceResult:
@@ -75,7 +75,7 @@ class ConfigurationTaskArtifactService:
             task_run_id = int(model.task_run_id)
         except (TypeError, ValueError):
             return ArtifactServiceResult(False, "taskRunId 不合法")
-        run = ConfigurationTaskRunDao.get_run(db, task_run_id)
+        run = await ConfigurationTaskRunDao.get_run(db, task_run_id)
         if not run:
             return ArtifactServiceResult(False, "运行记录不存在")
         if model.agent_code and model.agent_code != run.agent_code:
@@ -95,7 +95,7 @@ class ConfigurationTaskArtifactService:
 
         run_stage_id = None
         if model.stage_key:
-            stage = ConfigurationTaskStageDao.get_run_stage_by_run_and_key(
+            stage = await ConfigurationTaskStageDao.get_run_stage_by_run_and_key(
                 db, task_run_id, model.stage_key
             )
             if not stage:
@@ -146,8 +146,8 @@ class ConfigurationTaskArtifactService:
             sha256 = model.sha256.lower()
             size = model.file_size
             agent_code = model.agent_code or run.agent_code
-            resource_probe = cls._probe_agent_resource(agent_code, object_key, size, sha256)
-        existing_resource = ResourceDao.get_by_identity(db, agent_code, object_key, 1)
+            resource_probe = await cls._probe_agent_resource(agent_code, object_key, size, sha256)
+        existing_resource = await ResourceDao.get_by_identity(db, agent_code, object_key, 1)
         if existing_resource:
             if existing_resource.sha256 != sha256 or existing_resource.file_size != size:
                 return ArtifactServiceResult(False, "资源元数据与已有资源不一致")
@@ -156,7 +156,7 @@ class ConfigurationTaskArtifactService:
                 resource_status, resource_error_code, resource_error_message = cls._resource_state_from_probe(
                     resource_probe
                 )
-                ResourceDao.update_resource(
+                await ResourceDao.update_resource(
                     db,
                     resource.resource_id,
                     {
@@ -168,14 +168,14 @@ class ConfigurationTaskArtifactService:
                         "update_by": operator,
                     },
                 )
-                db.flush()
+                await db.flush()
         else:
             now = datetime.now()
             resource_status, resource_error_code, resource_error_message = cls._resource_state_from_probe(
                 resource_probe
             )
             try:
-                resource = ResourceDao.add_resource(
+                resource = await ResourceDao.add_resource(
                     db,
                     {
                         "provider_type": model.provider_type or "agent_local",
@@ -201,11 +201,11 @@ class ConfigurationTaskArtifactService:
                     },
                 )
             except Exception as exc:
-                db.rollback()
+                await db.rollback()
                 logger.warning(
                     f"产物资源登记冲突，回查已有记录: task_run_id={task_run_id}, error={exc}"
                 )
-                resource = ResourceDao.get_by_identity(db, agent_code, object_key, 1)
+                resource = await ResourceDao.get_by_identity(db, agent_code, object_key, 1)
                 if not resource:
                     return ArtifactServiceResult(False, "产物资源登记失败")
 
@@ -213,7 +213,7 @@ class ConfigurationTaskArtifactService:
 
         step_id = model.step_id or f"step-{model.step_index}"
         evidence_key = model.evidence_key or (step_id if data_text is None else "")
-        existing_artifact = TaskArtifactDao.get_artifact_by_evidence_identity(
+        existing_artifact = await TaskArtifactDao.get_artifact_by_evidence_identity(
             db,
             task_run_id,
             run_stage_id,
@@ -223,12 +223,12 @@ class ConfigurationTaskArtifactService:
             sha256,
         )
         if existing_artifact:
-            db.rollback()
-            ConfigurationTaskEvidenceStatusService.refresh_run_and_stages(db, task_run_id)
+            await db.rollback()
+            await ConfigurationTaskEvidenceStatusService.refresh_run_and_stages(db, task_run_id)
             return ArtifactServiceResult(True, "产物已登记", cls.to_artifact_model(existing_artifact))
 
         try:
-            artifact = TaskArtifactDao.add_artifact(
+            artifact = await TaskArtifactDao.add_artifact(
                 db,
                 {
                     "task_run_id": task_run_id,
@@ -255,12 +255,12 @@ class ConfigurationTaskArtifactService:
                     "create_time": datetime.now(),
                 },
             )
-            db.commit()
+            await db.commit()
         except IntegrityError as exc:
             # 并发请求可能同时通过插入前查询，唯一键由数据库完成最终裁决；
             # 回滚后按同一引用身份回查，向调用方返回已提交的记录而不重复创建。
-            db.rollback()
-            existing_artifact = TaskArtifactDao.get_artifact_by_evidence_identity(
+            await db.rollback()
+            existing_artifact = await TaskArtifactDao.get_artifact_by_evidence_identity(
                 db,
                 task_run_id,
                 run_stage_id,
@@ -275,7 +275,7 @@ class ConfigurationTaskArtifactService:
                     f"run_stage_id={run_stage_id}, step_id={step_id}, error={exc}"
                 )
                 return ArtifactServiceResult(False, "产物引用登记冲突")
-            ConfigurationTaskEvidenceStatusService.refresh_run_and_stages(db, task_run_id)
+            await ConfigurationTaskEvidenceStatusService.refresh_run_and_stages(db, task_run_id)
             return ArtifactServiceResult(
                 True,
                 "产物已登记",
@@ -288,7 +288,7 @@ class ConfigurationTaskArtifactService:
         return ArtifactServiceResult(True, "产物登记成功", cls.to_artifact_model(artifact))
 
     @staticmethod
-    def _probe_agent_resource(
+    async def _probe_agent_resource(
         agent_code: str,
         object_key: str,
         expected_size: int,
@@ -297,7 +297,7 @@ class ConfigurationTaskArtifactService:
         """登记 metadata-only 产物前探测 Agent 本地文件，不读取文件正文。"""
         parts = object_key.split("/")
         agent_resource_id = parts[1] if len(parts) == 2 else ""
-        command_result = AgentFileTransferService.send_command(
+        command_result = await AgentFileTransferService.send_command_async(
             agent_code,
             "file_stat",
             {
@@ -333,15 +333,15 @@ class ConfigurationTaskArtifactService:
         return status, error_code, error_message
 
     @classmethod
-    def register_report_artifact(
+    async def register_report_artifact(
         cls,
-        db: Session,
+        db: AsyncSession,
         task_run_id: int,
         resource: ResourceObject,
         operator: str,
     ) -> Any:
         """报告生成后登记产物引用。"""
-        artifact = TaskArtifactDao.add_artifact(
+        artifact = await TaskArtifactDao.add_artifact(
             db,
             {
                 "task_run_id": task_run_id,
@@ -366,13 +366,13 @@ class ConfigurationTaskArtifactService:
                 "create_time": datetime.now(),
             },
         )
-        db.commit()
+        await db.commit()
         return artifact
 
     @classmethod
-    def list_artifacts(cls, db: Session, task_run_id: int) -> list[ArtifactModel]:
+    async def list_artifacts(cls, db: AsyncSession, task_run_id: int) -> list[ArtifactModel]:
         """查询运行产物列表。"""
-        rows = TaskArtifactDao.list_artifacts(db, task_run_id)
+        rows = await TaskArtifactDao.list_artifacts(db, task_run_id)
         return [cls.to_artifact_model(row) for row in rows]
 
     @staticmethod

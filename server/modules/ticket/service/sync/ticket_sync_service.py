@@ -74,8 +74,8 @@ class TicketSyncService:
         :param defer_post_process: 是否延后执行AI、自动化和群推送，开启后先快速入库返回。
         :return: 同步结果。
         """
-        ticket = TicketDao.get_ticket_by_no(db, sync_object.ticket_no)
-        config = TicketSyncConfigService.load_sync_config(db)
+        ticket = TicketDao.get_ticket_by_no_sync(db, sync_object.ticket_no)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         automation = sync_object.automation
         if sync_scene in ("external_sync", "bitable_pull"):
             sync_object = TicketExternalBitableEmailService.enrich_person_emails(config, sync_object, ticket)
@@ -354,8 +354,8 @@ class TicketSyncService:
             created = ticket is None
             if created:
                 ticket = Ticket(**payload)
-                ticket = TicketDao.add_ticket(db, ticket)
-                TicketDao.add_status_history(
+                ticket = TicketDao.add_ticket_sync(db, ticket)
+                TicketDao.add_status_history_sync(
                     db,
                     TicketStatusHistory(
                         ticket_id=ticket.ticket_id,
@@ -367,7 +367,7 @@ class TicketSyncService:
                         comment="外部同步创建工单",
                     ),
                 )
-                TicketDao.add_message(
+                TicketDao.add_message_sync(
                     db,
                     TicketMessage(
                         ticket_id=ticket.ticket_id,
@@ -382,8 +382,8 @@ class TicketSyncService:
                     ),
                 )
             else:
-                TicketDao.update_ticket(db, ticket.ticket_id, payload)
-                ticket = TicketDao.get_ticket_by_id(db, ticket.ticket_id) or ticket
+                TicketDao.update_ticket_sync(db, ticket.ticket_id, payload)
+                ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
             TicketVersionService.validate_ticket_version_ids(db, ticket)
             if not ticket.affected_version_id and detected_version_key:
                 TicketVersionService.assign_detected_ticket_version(
@@ -393,7 +393,7 @@ class TicketSyncService:
                     version_key=detected_version_key,
                     source=sync_scene,
                 )
-            TicketDao.add_event(
+            TicketDao.add_event_sync(
                 db,
                 TicketEvent(
                     ticket_id=ticket.ticket_id,
@@ -419,7 +419,7 @@ class TicketSyncService:
 
         step_reason_summary = None
         try:
-            ticket = TicketDao.get_ticket_by_id(db, ticket.ticket_id) or ticket
+            ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
             if sync_scene == "remote_pull":
                 step_reason_summary = TicketSyncCommentService.sync_remote_payload_comments(
                     db,
@@ -462,7 +462,7 @@ class TicketSyncService:
 
         category_summary = None
         try:
-            ticket = TicketDao.get_ticket_by_id(db, ticket.ticket_id) or ticket
+            ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
             source_type, enabled_by_scene, force_reclassify, classify_reason = (
                 TicketSyncPostProcessService.resolve_ai_classification_scene_for_sync_status(
                     config,
@@ -537,11 +537,11 @@ class TicketSyncService:
                     f"外部工单同步向量刷新失败: ticket_no={sync_object.ticket_no}, "
                     f"scene={sync_scene}, error={exc}"
                 )
-                ticket = TicketDao.get_ticket_by_id(db, ticket.ticket_id) or ticket
+                ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
 
         group_push_summary = None
         try:
-            ticket = TicketDao.get_ticket_by_id(db, ticket.ticket_id) or ticket
+            ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
             ticket, _, group_push_summary = TicketSyncGroupPushService.finalize_publish_state_after_post_process(
                 db,
                 ticket=ticket,

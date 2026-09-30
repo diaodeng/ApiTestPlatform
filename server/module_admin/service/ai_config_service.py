@@ -125,7 +125,7 @@ class AiConfigService:
         :param remark: 参数说明
         :return: 配置项模型
         """
-        config_info = ConfigDao.get_config_detail_by_key(db, config_key)
+        config_info = ConfigDao.get_config_detail_by_key_sync(db, config_key)
         current_value = getattr(config_info, "config_value", None)
         return AiConfigSummaryItemModel(
             field_name=next(item["field_name"] for item in cls.CONFIG_DEFS if item["config_key"] == config_key),
@@ -145,7 +145,7 @@ class AiConfigService:
         :param default_value: 默认值
         :return: 参数值
         """
-        config_info = ConfigDao.get_config_detail_by_key(db, config_key)
+        config_info = ConfigDao.get_config_detail_by_key_sync(db, config_key)
         if not config_info:
             return default_value
         value = getattr(config_info, "config_value", None)
@@ -190,7 +190,7 @@ class AiConfigService:
         :return: 无
         """
         now = datetime.now()
-        config_info = ConfigDao.get_config_detail_by_key(db, config_key)
+        config_info = ConfigDao.get_config_detail_by_key_sync(db, config_key)
         value_text = "" if config_value is None else str(config_value)
         if config_info:
             ConfigDao.edit_config_dao(

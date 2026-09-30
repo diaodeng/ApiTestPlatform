@@ -472,8 +472,10 @@ class ForwardRulesHandler:
     @classmethod
     def transform(cls, db, run_info: CaseRunModel):
         if run_info.forward_config.agent_id:
-            run_info.forward_config.agent_code = AgentService.agent_detail_services(db,
-                                                                                    run_info.forward_config.agent_id).agent_code
+            # runner 域仍为同步链路（同步 Session），Agent 查询使用同步变体避免协程泄漏
+            run_info.forward_config.agent_code = AgentService.agent_detail_services_sync(
+                db, run_info.forward_config.agent_id
+            ).agent_code
         if run_info.forward_config.forward_rule_ids:
             run_info.forward_config.forward_rules = ForwardRulesService.get_forward_rules_for_run(db,
                                                                                                   run_info.forward_config.forward_rule_ids)

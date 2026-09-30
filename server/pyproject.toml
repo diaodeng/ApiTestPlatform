@@ -6,6 +6,8 @@ readme = "README.md"
 target-version = "py310"  # 目标版本，ruff语法检测使用
 requires-python = ">=3.10"  # 打包进入资源提示，最低版本要求  .python-version中是运行时版本切换（uv使用相关），这三个应该一致
 dependencies = [
+    "aiomysql==0.2.0",
+    "aiosqlite==0.20.0",
     "bcrypt==4.1.2",
     "celery==5.4.0",
     "datetime==5.4",
@@ -38,10 +40,14 @@ dev = [
     "ruff>=0.15.0",
     "pip==26.0.1",
     "pytest>=9.1.1",
+    "pytest-asyncio>=0.24.0",
 ]
 
 [tool.uv]
 index-url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
 
 [tool.ruff]
 line-length = 120
