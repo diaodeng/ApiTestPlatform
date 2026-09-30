@@ -1263,3 +1263,51 @@ sync_notify 域实现事件循环零线程桥接：
 - pytest 失败集与批13 基线 IDENTICAL（30 项）；ruff 归一化 IDENTICAL
   （再次踩 ㊿B 归一化模式不一致伪 diff，本次 sed 与基线生成对齐后通过）；
 - sqlite E2E 如上全分支通过，never awaited=0。
+
+## 批15：metrics 采集配置全链直 await + hrm 用例 hook 脚本线程池化（quickjs 不再阻塞事件循环）
+
+**提交**：ec8c5c08（5 文件 +312/-82）。
+
+### 范围决策（盘点→归属验证）
+
+- **改造面一（metrics 域）**：controller 8 接口全部是 `async def` +
+  `run_in_threadpool` 桥（低效模式：事件循环与线程池各跑一遍）——
+  换 `async_get_db` 直 await；
+- **改造面二（hrm runner hook 链）**：`run_test`/`for_debug` 是 async
+  接口，TestRunner 主体（HTTP/WebSocket）已走 AsyncClient，但 hook
+  脚本执行（`exec_js` 的 quickjs.Context、`exec_python` 的 compile/exec、
+  用户 debugtalk 函数）是同步阻塞且直接运行在事件循环内——用例脚本
+  中 `while(true)` 即可卡死整进程。10 个 hook 链方法 async 化，解释器
+  执行经 `run_in_threadpool` 下放线程池；
+- **合法保留**：`PushDataToServer(threading.Thread)` 采集推送线程、
+  case 索引线程池、websocket 专用线程桥（`start_loop`/`send`/`receive`
+  的 `run_coroutine_threadsafe` 跨线程调度模式）。
+
+### 改造内容
+
+- **metrics DAO** +5 async（list/get/add/update/delete profiles，
+  select 化）；
+- **metrics config service** +6 _async（list/get/create/update/
+  update_status/delete；`record_push_result` 同步版保留——采集线程
+  回调 `_on_push_result` 用 SessionLocal 短事务调用，属后台线程域）；
+- **memory_snapshot service** +3（_load_config_row_async/get_config_
+  async/update_config_async，ConfigDao async 版已存在）；
+- **metrics controller** 8 接口直 await（`describe_runtime` 纯内存读
+  改同步直调，不再进线程池）；
+- **case_runner**：`__sys_case_hook`/`__custom_case_hook`/`__exec_hook_
+  script`（case 级 3 个）+ `exec_hook_script`/`sys_step_hook`/`custom_
+  step_hook`/`teststep_setup_handler`/`teststep_tearndown_handler`/
+  `before_teststep_handler`/`after_teststep_handler`（step 级 7 个）
+  全部 async 化；quickjs/exec/debugtalk 调用包 `run_in_threadpool`；
+  run() 内调用点全部补 await。
+
+### 验证
+
+- AST 审计：sync 方法内直调 async 方法 = 0（websocket 跨线程桥 4 处
+  为既有合法模式）；pytest 失败集与批14 基线 IDENTICAL（30 项）；
+- ruff 全量归一化净减 1（case_runner I001 顺手 --fix），无新增（
+  metrics controller 的 E501 为既有超长行长度的平移）；
+- sqlite E2E：metrics 8 接口 12 步全分支（空列表→新增→详情（密码
+  掩码标记）→修改（不带密码保留旧密码）→重名拒绝 601→启停→
+  runtime→快照配置 get+put→列表复核→删除→删后查 601）全部通过；
+  never awaited=0。
