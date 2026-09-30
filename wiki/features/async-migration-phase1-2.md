@@ -1499,3 +1499,47 @@ RCA 深链创建的快照落库 `source_type='manual'` 而非 'rca'：`TicketSna
 - 注：多维表格回写分支在 E2E 中因 syncFeishuCommentToBitable 未配置而 skipped，
   其 async 外发层语义与同步版逐行对齐（假凭证行为由批6 E2E 已验证的同层
   _request_feishu_json_async 保证）。
+
+## 阶段6：全局清理——零调用 _sync 变体与死代码删除（b19）
+
+### 清理范围
+
+- **删除 38 个零调用 `_sync` 变体**：ticket_dao 17（workflow 12/knowledge 2/
+  delete_ticket/get_tickets_for_sync/get_existing_ticket_nos/get_user_options）、
+  ticket_issue_dao 12、ticket_version_dao 6、agent_dao+agent_service 2、
+  save_repo_mapping_services 1（async 版为唯一主方法）。
+- **删除 utils/feishu.py 整文件**（105 行）：唯一引用是 scheduler_promo.py 里
+  注释掉的 import，属零引用死代码。
+- 净减 554 行。
+
+### 盘点定论
+
+107 个 `_sync` 定义 → **63 个有调用方保留**（宿主为同步域大编排/Celery 任务/
+后台专用线程/独立会话回填，均为批17/阶段5 确立的合法终态）+ 44 个零调用
+（本次删 38 个确凿项；其余 6 个是统计脚本对私有 helper 与间接引用的误报，
+人工复核有调用方：_run_outbound_sync/_delete_sync/_collect_cleanup_report_ids_sync/
+_add_operation_log_sync/_add_login_log_sync/get_ticket_messages_bundle_sync）。
+
+### 清理方法论
+
+1. 零调用判定必须三重复核：全仓 grep（含 tests/scripts/module_task）+
+   私有 helper 误报排除（脚本按"定义行即声明"过滤会误杀 run_in_threadpool
+   间接引用的私有 helper）+ 间接调用排查（run_blocking/run_in_threadpool
+   传函数引用不出现 `name(` 形式）。
+2. AST 删除法：定位方法行范围（含 @classmethod 装饰器与上方注释），从后
+   往前删避免行号漂移，删后 `ast.parse` 自证合法。
+3. 同名方法跨文件统计会互相污染（by_name 聚合把其他文件同名定义当调用），
+   按 (文件, 方法) 对逐个验证。
+
+### 验证
+
+- ruff 相对阶段5 IDENTICAL（零新增）。
+- pytest 失败集 30 项 IDENTICAL（24F/6E/569P）。
+- E2E 冒烟 6 项：工单列表/issue 列表/version 列表/AI 仓库映射/工单详情
+  （bundle 保留域）/webhook challenge（阶段5 链回归），never-awaited=0。
+
+### 项目收尾状态
+
+阶段 0-6 全部完成。剩余可选项：aiomysql×OceanBase 生产连通性 dev 冒烟、
+前端 client 侧验证；`_sync` 变体保留 63 个为各同步域合法宿主长期共存，
+不设删除时间表。
