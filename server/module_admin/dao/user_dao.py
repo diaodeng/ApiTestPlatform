@@ -223,6 +223,22 @@ class UserDao:
 
         return query_user_info
 
+
+    @classmethod
+    async def get_user_basic_by_id_async(cls, db: AsyncSession, user_id: int):
+        """
+        根据user_id获取用户基本信息（异步主方法，供密码校验等简单场景，语义与同步版一致）。
+        :param db: 异步orm对象
+        :param user_id: 用户id
+        :return: 用户基本信息对象，不存在时返回None
+        """
+        stmt = (
+            select(SysUser)
+            .where(SysUser.status == 0, SysUser.del_flag == 0, SysUser.user_id == user_id)
+            .limit(1)
+        )
+        return (await db.execute(stmt)).scalars().first()
+
     @classmethod
     async def get_user_by_info(cls, db: AsyncSession, user: UserModel):
         """

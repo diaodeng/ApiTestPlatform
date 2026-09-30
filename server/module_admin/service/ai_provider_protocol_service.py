@@ -559,3 +559,247 @@ class AiProviderProtocolService:
             "completion_tokens": filtered.get("eval_count"),
             "total_tokens": filtered.get("total_tokens"),
         }
+
+
+    # ------------------------------------------------------------------
+    # 批10 异步化：异步主方法（语义与同步版一致），httpx.Client → AsyncClient 收口
+    # ------------------------------------------------------------------
+
+    @classmethod
+    async def _request_async(
+        cls,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str],
+        timeout_sec: int | None = None,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        """
+        执行Provider HTTP请求并转换上游错误（异步主方法，语义与同步版一致）。
+        :param method: HTTP方法
+        :param url: 完整请求地址
+        :param headers: 请求头
+        :param timeout_sec: 超时时间秒数
+        :param kwargs: HTTP客户端其他参数
+        :return: 成功响应
+        """
+        masked_headers = cls._mask_headers(headers)
+        body_summary = cls._format_request_body(**kwargs)
+        timeout = timeout_sec or cls.DEFAULT_TIMEOUT_SEC
+        logger.info(
+            "AI model request: method=" + str(method) + " url=" + str(url) + " timeout=" + str(timeout) + "s"
+            + " headers=" + str(masked_headers) + " body=" + body_summary
+        )
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+            try:
+                response = await client.request(method, url, headers=headers, **kwargs)
+                response.raise_for_status()
+                logger.info(
+                    "AI model success: method=" + str(method) + " url=" + str(url)
+                    + " status=" + str(response.status_code) + " size=" + str(len(response.content)) + "bytes"
+                )
+                return response
+            except httpx.HTTPStatusError as exc:
+                logger.error(
+                    "AI model HTTP error: method=" + str(method) + " url=" + str(url)
+                    + " status=" + str(exc.response.status_code)
+                    + " body=" + cls._truncate_text(exc.response.text[:200])
+                )
+                raise
+            except httpx.TimeoutException as exc:
+                logger.error(
+                    "AI model timeout: method=" + str(method) + " url=" + str(url)
+                    + " timeout=" + str(timeout) + "s reason=" + str(exc)
+                )
+                raise
+            except Exception as exc:
+                logger.error(
+                    "AI model exception: method=" + str(method) + " url=" + str(url)
+                    + " type=" + type(exc).__name__ + " reason=" + str(exc)
+                )
+                raise
+
+    @classmethod
+    async def discover_models_async(cls, provider, api_key: str | None = None) -> list[dict[str, str]]:
+        """
+        调用Provider的模型目录接口并标准化为模型标识列表（异步主方法，语义与同步版一致）。
+        :param provider: Provider对象或包含连接字段的草稿模型
+        :param api_key: 可选明文密钥，草稿预览时优先使用
+        :return: 标准化后的模型目录
+        """
+        protocol = cls._get_protocol(provider)
+        if protocol in {"openai_chat_completions", "openai_responses"}:
+            url = cls._build_openai_url(provider, "models")
+            response = await cls._request_async("GET", url, headers=cls._build_headers(provider, api_key))
+            return cls._parse_openai_models(response.json())
+        if protocol == "anthropic_messages":
+            url = f"{cls._get_anthropic_base_url(provider)}/v1/models"
+            response = await cls._request_async("GET", url, headers=cls._build_headers(provider, api_key))
+            return cls._parse_openai_models(response.json())
+        if protocol == "ollama_chat":
+            url = f"{cls._get_ollama_base_url(provider)}/api/tags"
+            response = await cls._request_async("GET", url, headers=cls._build_headers(provider, api_key))
+            payload = response.json()
+            return [
+                {"model_id": str(item.get("name") or "").strip(), "display_name": str(item.get("name") or "").strip()}
+                for item in payload.get("models", [])
+                if isinstance(item, dict) and str(item.get("name") or "").strip()
+            ]
+        raise ValueError(f"协议{protocol}不支持自动拉取模型目录")
+
+    @classmethod
+    async def generate_text_async(
+        cls,
+        *,
+        provider,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.2,
+        timeout_sec: int | None = None,
+        api_key: str | None = None,
+        model_name: str | None = None,
+    ) -> str:
+        """
+        使用Provider声明的协议生成文本，仅返回文本（异步主方法，语义与同步版一致）。
+        :param provider: 已保存Provider对象
+        :param system_prompt: 系统提示词
+        :param user_prompt: 用户提示词
+        :param temperature: 生成温度
+        :param timeout_sec: 超时时间秒数
+        :param api_key: 可选明文密钥，仅用于未保存草稿测试
+        :param model_name: 可选覆盖模型名称，为空时使用Provider默认模型
+        :return: 解析后的模型文本
+        """
+        result = await cls.generate_text_with_usage_async(
+            provider=provider,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            temperature=temperature,
+            timeout_sec=timeout_sec,
+            api_key=api_key,
+            model_name=model_name,
+        )
+        return result.text
+
+    @classmethod
+    async def generate_text_with_usage_async(
+        cls,
+        *,
+        provider,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.2,
+        timeout_sec: int | None = None,
+        api_key: str | None = None,
+        model_name: str | None = None,
+    ) -> TextGenerationResult:
+        """
+        使用Provider声明的协议生成文本并透出上游 Token 用量（异步主方法，分支与同步版一致）。
+        :param provider: 已保存Provider对象
+        :param system_prompt: 系统提示词
+        :param user_prompt: 用户提示词
+        :param temperature: 生成温度
+        :param timeout_sec: 超时时间秒数
+        :param api_key: 可选明文密钥，仅用于未保存草稿测试
+        :param model_name: 可选覆盖模型名称，为空时使用Provider默认模型
+        :return: 文本与 Token 用量结果对象
+        """
+        protocol = cls._get_protocol(provider)
+        model = (model_name or "").strip() or str(getattr(provider, "default_model", "") or "").strip()
+        if not model:
+            raise ValueError("Provider默认模型不能为空")
+        headers = cls._build_headers(provider, api_key)
+        if protocol == "openai_chat_completions":
+            payload = {
+                "model": model,
+                "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+                "temperature": temperature,
+            }
+            response = await cls._request_async(
+                "POST",
+                cls._build_openai_url(provider, "chat/completions"),
+                headers=headers,
+                json=payload,
+                timeout_sec=timeout_sec,
+            )
+            response_payload = response.json()
+            return TextGenerationResult(
+                text=cls._extract_openai_text(response_payload),
+                token_usage=cls._extract_openai_usage(response_payload),
+            )
+        if protocol == "openai_responses":
+            payload = {
+                "model": model,
+                "input": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+                "temperature": temperature,
+            }
+            response = await cls._request_async(
+                "POST",
+                cls._build_openai_url(provider, "responses"),
+                headers=headers,
+                json=payload,
+                timeout_sec=timeout_sec,
+            )
+            response_payload = response.json()
+            return TextGenerationResult(
+                text=cls._extract_openai_text(response_payload),
+                token_usage=cls._extract_openai_usage(response_payload),
+            )
+        if protocol == "azure_openai_chat":
+            payload = {
+                "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+                "temperature": temperature,
+            }
+            response = await cls._request_async(
+                "POST",
+                cls._build_azure_url(provider),
+                headers=headers,
+                json=payload,
+                timeout_sec=timeout_sec,
+            )
+            response_payload = response.json()
+            return TextGenerationResult(
+                text=cls._extract_openai_text(response_payload),
+                token_usage=cls._extract_openai_usage(response_payload),
+            )
+        if protocol == "anthropic_messages":
+            payload = {
+                "model": model,
+                "max_tokens": cls._get_connection_config(provider).get("maxTokens", 4096),
+                "system": system_prompt,
+                "messages": [{"role": "user", "content": user_prompt}],
+                "temperature": temperature,
+            }
+            response = await cls._request_async(
+                "POST",
+                f"{cls._get_anthropic_base_url(provider)}/v1/messages",
+                headers=headers,
+                json=payload,
+                timeout_sec=timeout_sec,
+            )
+            response_payload = response.json()
+            return TextGenerationResult(
+                text=cls._extract_anthropic_text(response_payload),
+                token_usage=cls._extract_anthropic_usage(response_payload),
+            )
+        if protocol == "ollama_chat":
+            payload = {
+                "model": model,
+                "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+                "stream": False,
+                "options": {"temperature": temperature},
+            }
+            response = await cls._request_async(
+                "POST",
+                f"{cls._get_ollama_base_url(provider)}/api/chat",
+                headers=headers,
+                json=payload,
+                timeout_sec=timeout_sec,
+            )
+            response_payload = response.json()
+            return TextGenerationResult(
+                text=str((response_payload.get("message") or {}).get("content") or "").strip(),
+                token_usage=cls._extract_ollama_usage(response_payload),
+            )
+        raise ValueError(f"协议{protocol}暂不支持服务端直连文本生成")

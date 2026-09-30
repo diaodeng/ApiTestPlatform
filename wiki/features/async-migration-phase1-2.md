@@ -840,3 +840,67 @@ embedding service 的 Qdrant/外部 Embedding httpx 同步外发（12 处）。
   create 完整入队落库（后台凭证缺失 exception 落库）、管理列表 enrich
   （修复后 rows=1 全字段）、log-pulls-by-ticket、stop/retry 业务语义；
   never awaited=0，greenlet 清零。
+
+## 批10：AI Provider 管理域（module_admin）反向双态
+
+### 改造内容
+
+批8 曾将 AI 解读链路桥接到线程池，其依赖的 `AiProviderProtocolService`（httpx.Client）
+与 AiProvider DAO 均为同步。本批在管理域完成反向双态，为后续 ticket 域 AI 链路
+（light_ai/topic_stats/analysis）去桥接铺路：
+
+- **AiProviderDao**（+7）：get_ai_provider_by_id/_by_code/_list/_options/add/edit/delete
+  async 变体；列表用手动分页（rows 执行后 `select(func.count()).select_from(stmt.order_by(None).subquery())`）；
+- **AiProviderModelDao**（+8）：list_provider_models/all/enabled_by_provider_code、
+  get_provider_model_by_id、add、toggle、delete（`await db.delete(row)`）、
+  replace_remote_models（保留 manual 项、remote 禁用语义一致）；
+- **AiProviderProtocolService**（+4）：_request_async（httpx.AsyncClient，日志打点
+  `[request_id] AI model ...` 与异常语义逐行对齐）、discover_models_async（openai/
+  anthropic/ollama 三协议）、generate_text_async、generate_text_with_usage_async
+  （openai_chat_completions/openai_responses/azure_openai_chat/anthropic_messages/
+  ollama_chat 五协议分支 payload 与提取逐行对齐）；
+- **AiProviderConnectionService**（+3）：build_draft_provider_async（草稿对象+
+  已存密钥回读）、preview_models_async、test_connection_async；
+- **AiProviderModelCatalogService**（+7）：list/all/options_by_code/refresh
+  （discover→replace→commit）/add/toggle/delete_manual；
+- **AiProviderService**（+7）：list/detail/options/add/update/view_secret/delete；
+  build_ai_provider_model、_validate_observability、_build_observability_secret_data、
+  _normalize_dict_config、AiProviderCapabilityService（纯内存）直接复用；
+- **UserDao**（+1）：get_user_basic_by_id_async（view_secret 密码校验依赖）；
+- **ai_provider_controller**（16 接口全部切换 AsyncSession+async_get_db，直 await；
+  metadata 接口无 DB 不动）。**同步直调阻塞事件循环的 7 个接口（list/options/
+  detail/secret/view/add/update/delete）在本批一并修复**——此前它们连
+  run_in_threadpool 都没有。
+
+### 范围决策
+
+- ticket 域同步调用方（light_ai ×6、light_ai_test ×2、topic_stats ×3、
+  analysis ×3、sync_notify ×2，经 AST 归属验证全部位于同步函数体内）保留同步版；
+  其上游大编排未迁移，归阶段5 批次；
+- AiPromptTemplateService.get_prompt_template_texts_by_codes 的调用方
+  （sync_notify L5108 桥接闭包内）仍是同步会话，本批不动。
+
+### 防回归与事故
+
+- controller 脚本化改造二次翻车：批9 验证过的"AST 定位+括号配对整体替换"模式
+  在本批新增 run_in_threadpool 双形式（直接调用/threadpool 包裹）混合场景下，
+  列偏移写回逻辑出错（col_offset 按字符 vs 字节混用、段行数变化后未重算），
+  半行残留污染文件。**脚本重试两次失败后果断放弃脚本，改为整体手写目标文件**
+  ——16 接口机械变换手写一次通过且无残留；改造类脚本在"多种替换形式+行内
+  中文注释"场景下性价比低于直接重写；
+- 脚本锚点必须先断言文件尾（本批三服务尾部形态各异：`raise`/`db.commit()`/
+  `raise exc`），避免 append 到错误位置。
+
+### 验证
+
+- AST 漏 await 扫描：批10 全部 async 方法体内无同步方法裸调用；ticket 域同步
+  调用归属验证全部位于同步函数（合法保留）；
+- pytest 24F/6E 与 HEAD 基线逐项 IDENTICAL（30 项；另 2 个收集错误
+  test_extract_fix/test_controller 为预存在，stash 双侧确认）；ruff 归一化
+  474=474 条一致（修 3 处签名 E501）；
+- sqlite E2E（sqlite+memory，真实启动）：登录（种子密码 admin123）、list/options/
+  metadata、add→detail→model-catalog 空查→add manual model→list→toggle→
+  options-by-code（禁用后为空，语义正确）→update 改名/改级→secret view 错误密码
+  601/正确密码回明文→preview/test/refresh 假地址 ConnectError 友好转译→
+  delete model item→delete provider→list 复空，19 步全通过；
+  never awaited=0，greenlet=0，3 条 ERROR 均为假地址预期 ConnectError 日志。
