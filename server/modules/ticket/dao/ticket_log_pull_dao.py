@@ -1294,6 +1294,11 @@ class TicketLogPullDao:
     async def list_ticket_records_async(cls, db: AsyncSession, query: TicketLogPullQueryModel):
         """
         分页查询指定工单的日志拉取记录（异步主方法，语义与同步版一致）。
+
+        注意：不带 defer 选项。AsyncPageUtil.paginate 返回前会在会话内做
+        CamelCaseUtil.transform_result（遍历 ORM 全部列），带 defer 会在
+        序列化时触发同步懒加载并抛 MissingGreenlet（批9 结论）；同步版的
+        懒加载同样会实际加载大列，因此不 defer 与同步版执行语义一致。
         :param db: 异步数据库会话
         :param query: 查询参数
         :return: 分页结果
@@ -1304,10 +1309,6 @@ class TicketLogPullDao:
         ]
         stmt = (
             select(TicketLogPullRecord)
-            .options(
-                defer(TicketLogPullRecord.compressed_content),
-                defer(TicketLogPullRecord.exception_detail),
-            )
             .where(*conditions)
             .order_by(TicketLogPullRecord.create_time.desc(), TicketLogPullRecord.id.desc())
         )

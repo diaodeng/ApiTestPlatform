@@ -65,14 +65,31 @@ sqlalchemy.exc.MissingGreenlet: greenlet_spawn has not been called; can't call a
 - `server/modules/ticket/dao/ticket_issue_dao.py` — 修复三：新增 `list_issue_summary_by_ids_sync`。
 - `server/modules/ticket/service/sync/ticket_sync_service.py` — 修复三：两处详情调用切到同步变体。
 
+## 追加修复（同日 17:51）：日志拉取列表接口同类崩溃
+
+工单日志拉取记录列表接口 `GET /ticket/log/pull/list`（按工单查询）报同类 `MissingGreenlet`，SQL 为 `SELECT ticket_log_pull_record.exception_detail ...`。
+
+根因与修复一完全相同：`TicketLogPullDao.list_ticket_records_async` 对 `compressed_content`、`exception_detail` 两个大列做了 defer，而 `AsyncPageUtil.paginate` 在会话内用 `CamelCaseUtil.transform_result` 全列遍历，触碰被 defer 的列触发同步懒加载崩溃。
+
+处理：
+
+- `list_ticket_records_async` 去掉 defer（照同文件 `list_log_pull_records_async` 已注释的批9 结论），与同步版执行语义一致。
+- AST 全仓扫描确认含 defer 的异步方法共 4 处，逐一核判下游：
+  - `TicketAiDao.list_latest_tasks_by_ticket_ids` — 已由修复一修好（序列化过滤未加载列）；
+  - `TicketLogPullDao.list_latest_records_by_ticket_ids` — 安全，下游 `_to_record_summary` 显式逐字段取值；
+  - `TicketLogPullDao.get_record_meta_by_id_async` — 安全，retry/stop 链路只读元数据字段，不触碰延迟列；
+  - `TicketLogPullDao.list_ticket_records_async` — 本次炸点，已修。
+- 新增回归防线测试 `server/tests/test_no_defer_in_async_dao.py`：AST 扫描断言异步方法体内不新增 defer 调用（白名单三个有意保留且下游安全的存量方法），防止后续批次第五次踩雷。
+
 ## 验证结果
 
 - 异步链路复现验证：sqlite+aiosqlite 内存库中，defer 列 + `_serialize_task_summary` 序列化正常，defer 列值为 None、摘要字段提取正确；反证修复前写法（直接 `transform_result(task)`）在同一环境必抛 `MissingGreenlet`。
 - 修复二端到端：内存库中 `upsert_synced_comment` 新建评论并成功写入 `external_comment` 消息流记录。
 - 修复三端到端：`get_ticket_detail_services_sync` 走完整装饰链返回真实 dict（非 coroutine），装饰键齐全。
+- 追加修复端到端：内存库中 `list_ticket_records_async` 异步分页（含大字段记录）正常返回全列数据，无懒加载崩溃；回归防线测试通过。
 - ruff：改动文件零错误；`modules/ticket/ + utils/common_util.py` 范围错误数与基线完全一致（43 个，均为存量）。
-- pytest：`test_ticket_sync_mapping_boundary.py` 修复前后失败集合逐项一致（13 个存量失败，与本次改动无关）；`test_ticket_export_service.py` 3 通过；`test_ticket_list_stat_filter.py`、`test_ticket_list_submit_time.py`、`test_ticket_read_service.py` 共 10 通过；`test_ticket_ai_token_usage.py` 1 个失败为基线已有。
-- 未执行：生产环境 mysql 实测（需发版后观察工单列表页与多维表格拉取定时任务日志）。
+- pytest：`test_ticket_sync_mapping_boundary.py` 修复前后失败集合逐项一致（13 个存量失败，与本次改动无关）；`test_ticket_export_service.py` 3 通过；`test_ticket_list_stat_filter.py`、`test_ticket_list_submit_time.py`、`test_ticket_read_service.py` 共 10 通过；`test_ticket_ai_token_usage.py` 1 个失败为基线已有；`test_no_defer_in_async_dao.py` 通过。
+- 未执行：生产环境 mysql 实测（需发版后观察工单列表页、日志拉取列表页与多维表格拉取定时任务日志）。
 
 ## 注意事项
 
