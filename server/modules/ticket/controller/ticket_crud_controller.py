@@ -355,18 +355,16 @@ async def update_ticket_similarity_case_status(
     request: Request,
     ticket_id: int,
     payload: TicketSimilarityCaseStatusModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """更新相似处理案例状态并记录人工确认。"""
     try:
-        # 相似案例域仍在同步链路，这里取工单也走同步变体，避免 AsyncSession 混用。
-        ticket = await run_in_threadpool(TicketDao.get_ticket_by_id_sync, query_db, ticket_id)
+        ticket = await TicketDao.get_ticket_by_id(query_db, ticket_id)
         if not ticket:
             return ResponseUtil.failure(msg="工单不存在")
         operator_name = current_user.user.user_name if current_user and current_user.user else "system"
-        case = await run_in_threadpool(
-            TicketSimilarityCaseService.update_status_with_event,
+        case = await TicketSimilarityCaseService.update_status_with_event_async(
             query_db,
             ticket,
             payload.status,
@@ -374,7 +372,7 @@ async def update_ticket_similarity_case_status(
             current_user.user.user_id if current_user and current_user.user else None,
             payload.remark or "",
         )
-        await run_in_threadpool(query_db.commit)
+        await query_db.commit()
         if case.case_status in {"draft", "verified"}:
             TicketSimilarityCaseService.enqueue_index_for_ticket(ticket.ticket_id, case.case_status)
         # 案例状态变化会改变 case 相似结果，失效该工单的相似结果缓存
@@ -383,7 +381,7 @@ async def update_ticket_similarity_case_status(
             data={"ticketId": str(ticket_id), "caseStatus": case.case_status}, msg="案例状态更新成功"
         )
     except Exception as exc:
-        query_db.rollback()
+        await query_db.rollback()
         logger.exception(exc)
         return ResponseUtil.error(msg=str(exc))
 

@@ -150,6 +150,71 @@ class TicketSimilarityCaseService:
         return saved
 
     @classmethod
+    async def update_status_async(
+        cls, db: AsyncSession, ticket: Ticket, status: str, operator_name: str, remark: str = ""
+    ) -> TicketSimilarityCase:
+        """更新案例状态（异步主方法，流程与同步版逐行对齐）；verified 需要根因、方案、证据或验证信息完整。"""
+        normalized = str(status or "").strip().lower()
+        if normalized not in {"draft", "verified", "rejected"}:
+            raise ValueError("案例状态只支持 draft、verified 或 rejected")
+        case = await TicketDao.get_ticket_similarity_case(db, ticket.ticket_id) or await cls.upsert_draft_async(
+            db, ticket
+        )
+        if not case:
+            raise ValueError("当前工单缺少可沉淀的根因或解决方案")
+        if normalized == "verified" and not (
+            case.root_cause_summary and case.solution_summary and (case.evidence_summary or case.verify_summary)
+        ):
+            raise ValueError("案例确认需要根因、解决方案以及证据或验证方式")
+        now = datetime.now()
+        case.case_status = normalized
+        case.reusable = normalized == "verified"
+        case.last_index_status = "pending"
+        case.last_index_error = None
+        if normalized == "verified":
+            case.verified_by = operator_name or "system"
+            case.verified_at = now
+            case.rejected_by = None
+            case.rejected_at = None
+            case.reject_reason = None
+        elif normalized == "rejected":
+            case.reusable = False
+            case.rejected_by = operator_name or "system"
+            case.rejected_at = now
+            case.reject_reason = remark[:2000]
+        await db.flush()
+        logger.info(
+            f"相似案例状态更新: ticket_id={ticket.ticket_id}, status={normalized}, operator={operator_name or 'system'}"
+        )
+        return case
+
+    @classmethod
+    async def update_status_with_event_async(
+        cls,
+        db: AsyncSession,
+        ticket: Ticket,
+        status: str,
+        operator_name: str,
+        operator_id: int | None = None,
+        remark: str = "",
+    ) -> TicketSimilarityCase:
+        """更新案例状态并写入人工操作事件（异步主方法，流程与同步版逐行对齐），保持控制器只负责协议适配。"""
+        case = await cls.update_status_async(db, ticket, status, operator_name, remark)
+        await TicketDao.add_event(
+            db,
+            TicketEvent(
+                ticket_id=ticket.ticket_id,
+                event_type=TicketEventType.AI_RECOMMENDED.value,
+                operator_id=operator_id,
+                operator_name=operator_name,
+                content=f"相似案例状态更新为 {case.case_status}",
+                event_data={"caseStatus": case.case_status, "remark": remark},
+            ),
+        )
+        await db.flush()
+        return case
+
+    @classmethod
     def update_status(
         cls, db: Session, ticket: Ticket, status: str, operator_name: str, remark: str = ""
     ) -> TicketSimilarityCase:
