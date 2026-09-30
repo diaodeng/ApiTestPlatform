@@ -242,6 +242,17 @@ class ToggleProviderModelCatalogItemRequest(BaseModel):
     enabled: bool = Field(description="是否启用")
 
 
+class UpdateProviderModelCapabilityRequest(BaseModel):
+    """更新模型目录项能力覆盖配置请求。"""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    capability_overrides: dict[str, Any] | None = Field(
+        default=None,
+        description="模型级能力覆盖（wire_protocol/context_window/max_output_tokens/reasoning_effort/thinking_required），空表示清空",
+    )
+
+
 class ProviderModelOptionModel(BaseModel):
     """使用方页面的模型下拉选项模型。"""
 

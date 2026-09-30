@@ -10,6 +10,7 @@ from module_admin.entity.vo.ai_provider_vo import (
     ProviderModelOptionModel,
 )
 from module_admin.service.ai_provider_protocol_service import AiProviderProtocolService
+from module_admin.service.ai_provider_capability_service import AiProviderCapabilityService
 from utils.log_util import logger
 
 
@@ -260,6 +261,38 @@ class AiProviderModelCatalogService:
         await db.commit()
         model = await AiProviderModelDao.get_provider_model_by_id_async(db, provider_id, model_id)
         return AiProviderModelCatalogItemModel.model_validate(model)
+
+    @classmethod
+    async def update_model_capability_async(
+        cls,
+        db: AsyncSession,
+        provider_id: int,
+        model_id: str,
+        capability_overrides: dict | None,
+    ) -> AiProviderModelCatalogItemModel:
+        """
+        更新模型目录项的能力覆盖配置（异步主方法）。
+        :param db: 异步数据库会话
+        :param provider_id: Provider主键
+        :param model_id: 模型标识
+        :param capability_overrides: 能力覆盖字典，None/空表示清空覆盖
+        :return: 更新后的模型目录项
+        :raises ValueError: Provider/模型不存在或配置非法时抛出
+        """
+        if not await AiProviderDao.get_ai_provider_by_id_async(db, provider_id):
+            raise ValueError("Provider不存在")
+        AiProviderCapabilityService.validate_runtime_config(capability_overrides=capability_overrides)
+        row = await AiProviderModelDao.update_provider_model_capability_async(
+            db, provider_id, model_id, capability_overrides or None
+        )
+        if row is None:
+            raise ValueError(f"模型[{model_id}]不存在")
+        await db.commit()
+        logger.info(
+            f"AI模型目录能力覆盖已更新: provider_id={provider_id}, model={model_id}, "
+            f"capability_overrides={capability_overrides or None}"
+        )
+        return AiProviderModelCatalogItemModel.model_validate(row)
 
     @classmethod
     async def delete_manual_model_async(cls, db: AsyncSession, provider_id: int, model_id: str) -> None:

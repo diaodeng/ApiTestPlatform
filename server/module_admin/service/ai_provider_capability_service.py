@@ -145,6 +145,60 @@ class AiProviderCapabilityService:
         return usages, executors
 
     @classmethod
+    def validate_runtime_config(
+        cls,
+        connection_config: dict | None = None,
+        capability_overrides: dict | None = None,
+    ) -> None:
+        """
+        校验 Provider 运行时配置（connection_config）与模型能力覆盖
+        （capability_overrides）的结构与取值，供 Provider/模型保存前调用。
+        :param connection_config: Provider 的协议连接扩展配置
+        :param capability_overrides: 模型级能力覆盖配置
+        :raises ValueError: 配置结构或取值非法时抛出
+        """
+        from utils.ticket_ai_runtime_config_util import (
+            REASONING_EFFORT_VALUES,
+            RUNTIME_CONFIG_KEYS,
+            WIRE_PROTOCOL_VALUES,
+        )
+
+        allowed_keys = (*RUNTIME_CONFIG_KEYS, "thinking_required")
+        for source_name, source in (
+            ("connectionConfig", connection_config),
+            ("capabilityOverrides", capability_overrides),
+        ):
+            if source is None:
+                continue
+            if not isinstance(source, dict):
+                raise ValueError(f"{source_name} 必须是对象结构")
+            unknown_keys = [str(key) for key in source if key not in allowed_keys]
+            if unknown_keys:
+                raise ValueError(
+                    f"{source_name} 存在不支持的配置项：{','.join(unknown_keys)}，"
+                    f"支持：{','.join(allowed_keys)}"
+                )
+            wire_protocol = source.get("wire_protocol")
+            if wire_protocol not in (None, "") and str(wire_protocol) not in WIRE_PROTOCOL_VALUES:
+                raise ValueError(f"{source_name}.wire_protocol 取值不支持：{wire_protocol}")
+            reasoning_effort = source.get("reasoning_effort")
+            if reasoning_effort not in (None, "") and str(reasoning_effort).lower() not in REASONING_EFFORT_VALUES:
+                raise ValueError(f"{source_name}.reasoning_effort 取值不支持：{reasoning_effort}")
+            for int_key in ("context_window", "max_output_tokens"):
+                int_value = source.get(int_key)
+                if int_value in (None, ""):
+                    continue
+                try:
+                    parsed_int = int(str(int_value).strip())
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"{source_name}.{int_key} 必须是正整数") from exc
+                if parsed_int <= 0:
+                    raise ValueError(f"{source_name}.{int_key} 必须是正整数")
+            thinking_required = source.get("thinking_required")
+            if thinking_required not in (None, "") and not isinstance(thinking_required, bool):
+                raise ValueError(f"{source_name}.thinking_required 必须是布尔值")
+
+    @classmethod
     def is_provider_eligible(cls, provider, usage: str | None = None, executor: str | None = None) -> bool:
         """
         判断一个已启用Provider是否满足指定业务用途和执行器。

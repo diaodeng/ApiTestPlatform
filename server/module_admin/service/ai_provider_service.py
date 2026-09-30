@@ -220,6 +220,13 @@ class AiProviderService:
             )
         except ValueError as exc:
             return CrudResponseModel(is_success=False, message=str(exc))
+        # 运行时配置（wire协议/上下文/思考档位）结构校验：新增与编辑共用。
+        try:
+            AiProviderCapabilityService.validate_runtime_config(
+                connection_config=cls._normalize_dict_config(page_object.connection_config, "connectionConfig"),
+            )
+        except ValueError as exc:
+            return CrudResponseModel(is_success=False, message=str(exc))
         if AiProviderDao.get_ai_provider_by_code(query_db, provider_code):
             return CrudResponseModel(is_success=False, message="Provider编码已存在")
         try:
@@ -300,6 +307,12 @@ class AiProviderService:
                 api_protocol=api_protocol,
                 supported_usages=page_object.supported_usages,
                 supported_executors=page_object.supported_executors,
+            )
+        except ValueError as exc:
+            return CrudResponseModel(is_success=False, message=str(exc))
+        try:
+            AiProviderCapabilityService.validate_runtime_config(
+                connection_config=cls._normalize_dict_config(page_object.connection_config, "connectionConfig"),
             )
         except ValueError as exc:
             return CrudResponseModel(is_success=False, message=str(exc))
@@ -618,6 +631,12 @@ class AiProviderService:
                 api_protocol=api_protocol,
                 supported_usages=page_object.supported_usages,
                 supported_executors=page_object.supported_executors,
+            )
+        except ValueError as exc:
+            return CrudResponseModel(is_success=False, message=str(exc))
+        try:
+            AiProviderCapabilityService.validate_runtime_config(
+                connection_config=cls._normalize_dict_config(page_object.connection_config, "connectionConfig"),
             )
         except ValueError as exc:
             return CrudResponseModel(is_success=False, message=str(exc))

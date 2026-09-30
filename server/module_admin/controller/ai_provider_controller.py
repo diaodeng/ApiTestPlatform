@@ -12,6 +12,7 @@ from module_admin.entity.vo.ai_provider_vo import (
     TestAiProviderConnectionRequest,
     ToggleProviderModelCatalogItemRequest,
     UpdateAiProviderModel,
+    UpdateProviderModelCapabilityRequest,
     ViewAiProviderSecretModel,
 )
 from module_admin.service.ai_provider_capability_service import AiProviderCapabilityService
@@ -241,6 +242,38 @@ async def toggle_ai_provider_model_catalog_item(
             provider_id,
             model_id,
             toggle_object.enabled,
+        )
+        return ResponseUtil.success(data=model)
+    except Exception as exc:
+        return ResponseUtil.error(msg=str(exc))
+
+
+@aiProviderController.put(
+    "/{provider_id}/model-catalog/items/{model_id}/capability",
+    dependencies=[Depends(CheckUserInterfaceAuth("system:aiprovider:edit"))],
+)
+async def update_ai_provider_model_capability(
+    request: Request,
+    provider_id: int,
+    model_id: str,
+    capability_object: UpdateProviderModelCapabilityRequest,
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """
+    更新模型目录项的能力覆盖配置（wire协议/上下文窗口/思考档位等）。
+    :param request: 请求对象
+    :param provider_id: Provider主键
+    :param model_id: 模型标识
+    :param capability_object: 能力覆盖请求
+    :param query_db: 异步数据库会话
+    :return: 更新后的模型目录项
+    """
+    try:
+        model = await AiProviderModelCatalogService.update_model_capability_async(
+            query_db,
+            provider_id,
+            model_id,
+            capability_object.capability_overrides,
         )
         return ResponseUtil.success(data=model)
     except Exception as exc:
