@@ -1061,7 +1061,6 @@ class TicketAiAnalysisService:
         provider,
         observability_config: dict[str, Any] | None = None,
         session_id: str | None = None,
-        traceparent: str | None = None,
         observability_trace: dict[str, str] | None = None,
         user_id: str | None = None,
     ) -> dict[str, str]:
@@ -1070,9 +1069,8 @@ class TicketAiAnalysisService:
         Codex 使用 OPENAI_API_KEY，Claude Code 使用 ANTHROPIC_API_KEY，
         同时保留对方 key 的兼容性。
         :param provider: Provider数据库对象
-        :param observability_config: 可观测上报配置，非空且Provider开启CLI遥测时注入OTEL变量
+        :param observability_config: 可观测上报配置，非空时注入OTEL变量（供Agent任务span上报）
         :param session_id: 可观测会话ID，用于Agent任务span与平台Sessions聚合
-        :param traceparent: W3C trace上下文，Claude Code -p 模式会读取并挂接到任务trace
         :param observability_trace: 任务级trace上下文（trace_id/span_id），下发供Agent任务span复用
         :return: 环境变量覆盖项
         """
@@ -1107,11 +1105,11 @@ class TicketAiAnalysisService:
         provider_name = str(getattr(provider, "provider_name", "") or "").strip()
         if provider_code:
             env_overrides["AI_PROVIDER_CODE"] = provider_code
-        # 可观测环境注入分两层：
-        # 1) 主开关开启即下发基础 OTLP 配置——任务级 span 由 Agent 侧直连平台上报
-        #    （服务端与可观测平台可能网络隔离，Agent 机器天然可达，CLI 遥测同样从 Agent 上报）；
-        # 2) CLI 原生遥测开关额外下发 CLI 专属开关与 TRACEPARENT——Codex 走任务级
-        #    config.toml [otel]（客户端按 CODEX_OTEL_ENABLED 写入），Claude 走环境变量。
+        # 可观测环境注入：主开关开启即下发基础 OTLP 配置——任务级 span 由 Agent
+        # 侧直连平台上报（服务端与可观测平台可能网络隔离，Agent 机器天然可达）。
+        # CLI 原生遥测（CODEX_OTEL_ENABLED/CLAUDE_CODE_ENABLE_TELEMETRY/
+        # TRACEPARENT 等）已下线：CLI SDK 批量导出会在平台拆出多行并重复计数 token，
+        # 任务粒度统一由 Agent 任务span承担。
         if observability_config and provider is not None and bool(
             getattr(provider, "observability_enabled", False)
         ):
@@ -1133,19 +1131,6 @@ class TicketAiAnalysisService:
                 if observability_trace:
                     env_overrides["OTEL_TRACE_ID"] = str(observability_trace.get("trace_id") or "")
                     env_overrides["OTEL_SPAN_ID"] = str(observability_trace.get("span_id") or "")
-                if bool(getattr(provider, "observability_cli_enabled", False)):
-                    env_overrides.update(
-                        {
-                            "OTEL_TRACES_EXPORTER": "otlp",
-                            "OTEL_METRICS_EXPORTER": "otlp",
-                            "OTEL_LOGS_EXPORTER": "otlp",
-                            "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
-                            "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA": "1",
-                            "CODEX_OTEL_ENABLED": "1",
-                        }
-                    )
-                    if traceparent:
-                        env_overrides["TRACEPARENT"] = traceparent
         if provider_name:
             env_overrides["AI_PROVIDER_NAME"] = provider_name
         platform_code = str(getattr(provider, "platform_code", "") or "").strip()
@@ -4443,13 +4428,10 @@ class TicketAiAnalysisService:
         except Exception as obs_exc:
             logger.warning(f"AI分析任务[{task_id}] 可观测配置解析失败，跳过上报: {obs_exc}")
             observability_config = None
-        # 可观测链路上下文：任务级 traceId/spanId 同时用于服务端任务span与CLI的TRACEPARENT，
-        # 使 Claude Code 的原生span挂接到同一trace；Codex 不支持traceparent，靠session.id关联。
+        # 可观测链路上下文：任务级 traceId/spanId 供 Agent 侧任务span上报复用。
         observability_trace: dict[str, str] | None = None
         observability_session_id: str | None = None
         if observability_config:
-            # 任务级 trace 上下文始终生成：Agent 侧上报任务span需要（服务端可能与平台网络隔离），
-            # CLI 原生遥测开启时 TRACEPARENT 也复用同一 trace，使 CLI span 挂接到任务链路。
             observability_session_id = f"ticket-ai-task-{task_id}"
             observability_trace = {
                 "trace_id": secrets.token_hex(16),
@@ -4460,11 +4442,6 @@ class TicketAiAnalysisService:
                 selected_provider,
                 observability_config=observability_config,
                 session_id=observability_session_id,
-                traceparent=(
-                    f'00-{observability_trace["trace_id"]}-{observability_trace["span_id"]}-01'
-                    if observability_trace
-                    else None
-                ),
                 observability_trace=observability_trace,
                 user_id=str(getattr(task, "submitted_by_name", None) or "") or None,
             )

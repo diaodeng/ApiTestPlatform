@@ -363,12 +363,12 @@ class TicketAiAnalysisService:
         overrides = provider_env_overrides or {}
         has_provider_keys = bool(overrides.get("OPENAI_BASE_URL") or overrides.get("OPENAI_API_KEY"))
         TicketAiCodexConfigService.copy_task_home_files(source_home, codex_home)
+        # CLI 原生遥测已下线：清除历史工作区遗留的 [otel] 托管块，
+        # 避免旧任务重试时凭残留 OTLP 配置继续向平台上报
+        TicketAiCodexConfigService.remove_otel_config(codex_home)
         cls._trust_codex_workspace(codex_home, workspace_dir)
         if has_provider_keys:
             cls._patch_codex_config_for_provider(codex_home, overrides)
-        # 可观测 CLI 原生遥测：由服务端 providerEnv 显式下发开关后写入任务级 [otel] 段
-        if str(overrides.get("CODEX_OTEL_ENABLED") or "").strip() == "1":
-            TicketAiCodexConfigService.apply_otel_config(codex_home, overrides)
         return codex_home
 
     @staticmethod
@@ -738,29 +738,37 @@ class TicketAiAnalysisService:
             env_lines.append(f"ANTHROPIC_API_KEY={api_key}")
         if base_url:
             env_lines.append(f"ANTHROPIC_BASE_URL={base_url}")
-        # 可观测遥测变量：透传 OTEL/CLAUDE_CODE 开关与 TRACEPARENT，供 Claude Code 原生上报
-        for otel_key in (
-            "OTEL_EXPORTER_OTLP_ENDPOINT",
-            "OTEL_EXPORTER_OTLP_PROTOCOL",
-            "OTEL_EXPORTER_OTLP_HEADERS",
-            "OTEL_SERVICE_NAME",
-            "OTEL_TRACES_EXPORTER",
-            "OTEL_METRICS_EXPORTER",
-            "OTEL_LOGS_EXPORTER",
-            "OTEL_SESSION_ID",
-            "CLAUDE_CODE_ENABLE_TELEMETRY",
-            "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA",
-            "TRACEPARENT",
-        ):
-            otel_value = str(overrides.get(otel_key) or "").strip()
-            if otel_value:
-                env_lines.append(f"{otel_key}={otel_value}")
+        # CLI 原生遥测已下线：OTEL_*/TRACEPARENT 等变量不再写入 Claude Code 进程
+        # 环境（.env 只保留 API 连接信息）；任务级上报由 Agent 任务span直连平台。
         if env_lines:
             env_file = workspace_dir / ".env"
             try:
                 existing_lines: list[str] = []
                 if env_file.exists():
                     existing_lines = env_file.read_text(encoding="utf-8").splitlines()
+                # CLI 原生遥测已下线：清除历史任务遗留的遥测变量，
+                # 避免旧工作区凭残留 CLAUDE_CODE_ENABLE_TELEMETRY/OTEL_* 继续上报
+                legacy_telemetry_keys = {
+                    "OTEL_EXPORTER_OTLP_ENDPOINT",
+                    "OTEL_EXPORTER_OTLP_PROTOCOL",
+                    "OTEL_EXPORTER_OTLP_HEADERS",
+                    "OTEL_SERVICE_NAME",
+                    "OTEL_TRACES_EXPORTER",
+                    "OTEL_METRICS_EXPORTER",
+                    "OTEL_LOGS_EXPORTER",
+                    "OTEL_SESSION_ID",
+                    "OTEL_USER_ID",
+                    "OTEL_TRACE_ID",
+                    "OTEL_SPAN_ID",
+                    "CLAUDE_CODE_ENABLE_TELEMETRY",
+                    "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA",
+                    "TRACEPARENT",
+                }
+                existing_lines = [
+                    line
+                    for line in existing_lines
+                    if line.split("=", 1)[0].strip() not in legacy_telemetry_keys
+                ]
                 # 同一工作区重试或切换 Provider 时必须覆盖旧值，不能只追加缺失键。
                 # 否则 Claude Code 会继续读取上一次任务的 API 地址和密钥。
                 override_map = {
@@ -801,7 +809,7 @@ class TicketAiAnalysisService:
         """
         if provider_type == "claude":
             # Claude Code: 进程环境变量 + 服务端下发的 Provider 覆盖项
-            # （OTEL 遥测开关、TRACEPARENT 等必须进入真实进程环境才能生效）
+            # （OTEL_* 覆盖项供 Agent 任务span上报读取，进入进程环境无副作用）
             env_values = dict(os.environ)
             for key, value in (provider_env_overrides or {}).items():
                 if key and value not in (None, ""):

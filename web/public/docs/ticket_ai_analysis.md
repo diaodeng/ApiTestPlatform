@@ -37,7 +37,7 @@
 
 ## 可观测上报
 
-如果当前 Provider 在 AI Provider 管理中开启了"可观测上报"，每次分析完成后会把任务级调用（完整提示词、分析结果、Token 用量、耗时、成功/失败）上报到可观测平台，可在平台 Traces 页按 `service.name` 筛选查看；开启"CLI 原生遥测"后还能看到本机 Codex / Claude Code 的细粒度执行链路。配置方法与注意事项见 [AI Provider 管理说明](ai_provider_management.md) 的"可观测上报（OTLP）"章节。上报为旁路能力，平台不可达不影响分析任务。
+如果当前 Provider 在 AI Provider 管理中开启了"可观测上报"，每次分析完成后会把任务级调用（完整提示词、分析结果、Token 用量、耗时、成功/失败）上报到可观测平台，可在平台 Traces 页按 `service.name` 筛选查看。配置方法与注意事项见 [AI Provider 管理说明](ai_provider_management.md) 的"可观测上报（OTLP）"章节。上报为旁路能力，平台不可达不影响分析任务。
 
 ## 服务重启与断连恢复
 

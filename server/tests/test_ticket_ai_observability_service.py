@@ -15,7 +15,6 @@ def build_provider(**overrides):
         "observability_auth_type": "bearer",
         "observability_api_key_cipher_text": ApiKeyUtil.encrypt_api_key("obs-key-123"),
         "observability_service_name": "",
-        "observability_cli_enabled": False,
         "provider_code": "obs-provider",
         "platform_code": "custom",
         "api_key_cipher_text": ApiKeyUtil.encrypt_api_key("provider-key"),
@@ -79,7 +78,7 @@ class TicketAiObservabilityServiceTests(unittest.TestCase):
     def test_env_base_otel_injected_when_enabled_without_cli(self) -> None:
         """主开关开启（CLI 关闭）应下发基础 OTLP + session/trace，供 Agent 任务span上报。"""
         result = TicketAiAnalysisService._build_provider_env_overrides(
-            build_provider(observability_cli_enabled=False),
+            build_provider(),
             observability_config=build_obs_config(),
             session_id="ticket-ai-task-1001",
             user_id="jiqing.shi",
@@ -91,25 +90,10 @@ class TicketAiObservabilityServiceTests(unittest.TestCase):
         self.assertEqual(result["OTEL_TRACE_ID"], "a" * 32)
         self.assertEqual(result["OTEL_SPAN_ID"], "b" * 16)
         self.assertEqual(result["OTEL_USER_ID"], "jiqing.shi")
-        # CLI 关闭时不下发 CLI 专属开关与 TRACEPARENT
+        # CLI 原生遥测已下线：任何情况下都不下发 CLI 专属开关与 TRACEPARENT
         self.assertNotIn("CLAUDE_CODE_ENABLE_TELEMETRY", result)
         self.assertNotIn("CODEX_OTEL_ENABLED", result)
         self.assertNotIn("TRACEPARENT", result)
-
-    def test_env_cli_vars_injected_when_cli_enabled(self) -> None:
-        """CLI 原生遥测开启时应追加 CLI 专属开关与 TRACEPARENT。"""
-        result = TicketAiAnalysisService._build_provider_env_overrides(
-            build_provider(observability_cli_enabled=True),
-            observability_config=build_obs_config(),
-            session_id="ticket-ai-task-1001",
-            traceparent=f"00-{'a' * 32}-{'b' * 16}-01",
-            observability_trace={"trace_id": "a" * 32, "span_id": "b" * 16},
-        )
-        self.assertEqual(result["CLAUDE_CODE_ENABLE_TELEMETRY"], "1")
-        self.assertEqual(result["CLAUDE_CODE_ENHANCED_TELEMETRY_BETA"], "1")
-        self.assertEqual(result["CODEX_OTEL_ENABLED"], "1")
-        self.assertEqual(result["OTEL_TRACES_EXPORTER"], "otlp")
-        self.assertEqual(result["TRACEPARENT"], f"00-{'a' * 32}-{'b' * 16}-01")
 
     def test_env_otel_skipped_when_disabled(self) -> None:
         """可观测未启用时不注入任何 OTEL 变量。"""

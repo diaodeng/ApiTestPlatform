@@ -82,9 +82,7 @@ class AiProviderService:
                 "observability_endpoint": endpoint or None,
                 "observability_auth_type": auth_type,
                 "observability_service_name": service_name or None,
-                "observability_cli_enabled": False,
             }
-        cli_enabled = bool(getattr(page_object, "observability_cli_enabled", False))
         if not endpoint:
             raise ValueError("启用可观测上报时必须填写OTLP端点")
         if auth_type not in ("bearer", "basic"):
@@ -96,7 +94,6 @@ class AiProviderService:
             "observability_endpoint": endpoint,
             "observability_auth_type": auth_type,
             "observability_service_name": service_name or None,
-            "observability_cli_enabled": cli_enabled,
         }
 
     @classmethod

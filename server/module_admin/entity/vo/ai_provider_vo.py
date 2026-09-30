@@ -42,7 +42,6 @@ class AiProviderBaseModel(BaseModel):
     observability_api_key: str | None = Field(default=None, description="可观测鉴权密钥明文，仅创建或更新时提交")
     observability_api_key_prefix: str | None = Field(default=None, description="可观测密钥掩码前缀")
     observability_service_name: str | None = Field(default=None, description="OTLP service.name，留空使用默认值")
-    observability_cli_enabled: bool = Field(default=False, description="是否向本地AI CLI注入原生遥测配置")
     has_observability_secret: bool | None = Field(default=False, description="是否已配置可观测密钥")
     remark: str | None = Field(default=None, description="备注")
     has_secret: bool | None = Field(default=False, description="是否已配置密钥")
@@ -80,7 +79,6 @@ class AiProviderBaseModel(BaseModel):
         self.observability_api_key = str(self.observability_api_key or "").strip() or None
         self.observability_api_key_prefix = str(self.observability_api_key_prefix or "").strip() or None
         self.observability_service_name = str(self.observability_service_name or "").strip() or None
-        self.observability_cli_enabled = bool(self.observability_cli_enabled)
         return self
 
 

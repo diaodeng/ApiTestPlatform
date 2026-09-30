@@ -49,7 +49,6 @@ def test_observability_disabled_preserves_config() -> None:
         observability_endpoint="https://observe.example/observe",
         observability_auth_type="basic",
         observability_service_name="custom-name",
-        observability_cli_enabled=True,
         observability_api_key="",
     )
     result = AiProviderService._validate_observability(page_object, has_stored_secret=True)
@@ -57,8 +56,6 @@ def test_observability_disabled_preserves_config() -> None:
     assert result["observability_endpoint"] == "https://observe.example/observe"
     assert result["observability_auth_type"] == "basic"
     assert result["observability_service_name"] == "custom-name"
-    # 总开关关闭时，CLI 遥测子开关必须一并停用
-    assert result["observability_cli_enabled"] is False
 
 
 if __name__ == "__main__":

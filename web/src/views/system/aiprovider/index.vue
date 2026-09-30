@@ -250,14 +250,6 @@
                 <el-input v-model="form.observabilityServiceName" placeholder="留空使用 ticket-ai-analysis" clearable />
               </el-form-item>
             </el-col>
-            <el-col :span="24">
-              <el-form-item label="CLI原生遥测" prop="observabilityCliEnabled">
-                <div class="observability-switch-line">
-                  <el-switch v-model="form.observabilityCliEnabled" inline-prompt active-text="开启" inactive-text="关闭" />
-                  <span class="observability-tip">开启后，本机 Codex/Claude CLI 的执行细节（工具调用、模型请求）也会上报；关闭时仅上报任务级数据</span>
-                </div>
-              </el-form-item>
-            </el-col>
           </template>
           <el-col :span="24">
             <el-form-item label="Provider密钥" prop="apiKey">
@@ -470,7 +462,6 @@ function resetForm() {
     observabilityAuthType: 'bearer',
     observabilityApiKey: '',
     observabilityServiceName: '',
-    observabilityCliEnabled: false,
     hasObservabilitySecret: false,
     remark: ''
   }

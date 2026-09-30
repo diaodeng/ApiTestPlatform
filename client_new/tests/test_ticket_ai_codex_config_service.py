@@ -82,55 +82,39 @@ class TicketAiCodexConfigServiceTests(unittest.TestCase):
                 '{"task": true}\n',
             )
 
-
-    def test_apply_otel_config_writes_and_refreshes_managed_block(self) -> None:
-        """apply_otel_config 应写入合法 [otel] 段，且刷新时整体替换旧块。"""
+    def test_remove_otel_config_strips_legacy_managed_block(self) -> None:
+        """历史 [otel] 托管块应被整体清除，其余配置保持不变。"""
         import tomllib
 
         with tempfile.TemporaryDirectory() as temp_dir:
             codex_home = Path(temp_dir)
-            (codex_home / "config.toml").write_text('model = "gpt-test"\n', encoding="utf-8")
-            overrides = {
-                "OTEL_EXPORTER_OTLP_ENDPOINT": "https://observe.example/observe",
-                "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer key-1",
-                "OTEL_SERVICE_NAME": "ticket-ai-analysis",
-                "OTEL_SESSION_ID": "ticket-ai-task-1001",
-            }
+            (codex_home / "config.toml").write_text(
+                'model = "gpt-test"\n'
+                + "# --- ticket-ai otel begin (managed) ---\n"
+                + "[otel]\n"
+                + 'trace_exporter = { otlp-http = { endpoint = "https://old.example/observe/v1/traces" } }\n'
+                + "# --- ticket-ai otel end (managed) ---\n",
+                encoding="utf-8",
+            )
 
-            TicketAiCodexConfigService.apply_otel_config(codex_home, overrides)
+            TicketAiCodexConfigService.remove_otel_config(codex_home)
 
-            config_file = codex_home / "config.toml"
-            data = tomllib.loads(config_file.read_text(encoding="utf-8"))
-            trace_exporter = data["otel"]["trace_exporter"]["otlp-http"]
-            self.assertEqual(trace_exporter["endpoint"], "https://observe.example/observe/v1/traces")
-            self.assertEqual(trace_exporter["protocol"], "binary")
-            self.assertEqual(trace_exporter["headers"]["Authorization"], "Bearer key-1")
-            self.assertEqual(data["otel"]["span_attributes"]["session.id"], "ticket-ai-task-1001")
+            data = tomllib.loads((codex_home / "config.toml").read_text(encoding="utf-8"))
+            self.assertEqual(data["model"], "gpt-test")
+            self.assertNotIn("otel", data)
 
-            # 刷新场景：换端点/密钥后旧值必须被整体替换
-            overrides_v2 = {
-                "OTEL_EXPORTER_OTLP_ENDPOINT": "https://new.example/observe",
-                "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer key-2",
-                "OTEL_SERVICE_NAME": "ticket-ai-analysis",
-            }
-            TicketAiCodexConfigService.apply_otel_config(codex_home, overrides_v2)
-            data_v2 = tomllib.loads(config_file.read_text(encoding="utf-8"))
-            trace_exporter_v2 = data_v2["otel"]["trace_exporter"]["otlp-http"]
-            self.assertEqual(trace_exporter_v2["endpoint"], "https://new.example/observe/v1/traces")
-            self.assertEqual(trace_exporter_v2["headers"]["Authorization"], "Bearer key-2")
-            self.assertNotIn("span_attributes", data_v2["otel"])
-            # 原有配置不能被破坏
-            self.assertEqual(data_v2["model"], "gpt-test")
-
-    def test_apply_otel_config_skips_without_endpoint(self) -> None:
-        """未下发 OTEL 端点时不应改动 config.toml。"""
+    def test_remove_otel_config_skips_without_block(self) -> None:
+        """config.toml 不存在或无托管块时不应改动文件。"""
         with tempfile.TemporaryDirectory() as temp_dir:
             codex_home = Path(temp_dir)
+            # config.toml 不存在：不创建、不报错
+            TicketAiCodexConfigService.remove_otel_config(codex_home)
+            self.assertFalse((codex_home / "config.toml").exists())
+
+            # 无托管块：内容原样保留
             (codex_home / "config.toml").write_text('model = "gpt-test"\n', encoding="utf-8")
             before = (codex_home / "config.toml").read_text(encoding="utf-8")
-
-            TicketAiCodexConfigService.apply_otel_config(codex_home, {})
-
+            TicketAiCodexConfigService.remove_otel_config(codex_home)
             self.assertEqual((codex_home / "config.toml").read_text(encoding="utf-8"), before)
 
 

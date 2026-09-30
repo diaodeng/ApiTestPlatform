@@ -592,12 +592,6 @@ def _ensure_ai_provider_observability_columns():
             "OTLP service.name",
             "AFTER observability_api_key_cipher_text",
         ),
-        (
-            "observability_cli_enabled",
-            "TINYINT(1) NOT NULL DEFAULT 0",
-            "是否向本地AI CLI注入原生遥测配置",
-            "AFTER observability_service_name",
-        ),
     ]
 
     try:

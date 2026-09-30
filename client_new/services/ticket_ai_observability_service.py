@@ -25,7 +25,10 @@ class TicketAiObservabilityService:
     - Sessions 页签按 span 属性 session.id 聚合
     """
 
-    REQUEST_TIMEOUT_SECONDS = 5.0
+    # 公网网关常有"请求已摄取但响应慢/超时"（CodeReview 项目在同款平台实测）：
+    # 5s 会把已被平台摄取的 span 当超时丢掉——单发不重试意味着整条任务在平台
+    # 不可见。放宽到 15s；同步上报位于任务收尾路径，15s 是可接受的最坏阻塞。
+    REQUEST_TIMEOUT_SECONDS = 15.0
     # 单个属性值的最大字符数，防止超长 prompt/结果拖垮上报和平台存储
     MAX_ATTRIBUTE_CHARS = 20000
     SPAN_NAME = "ticket_ai_analysis"
