@@ -2,9 +2,10 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from config.get_db import get_db
+from config.get_db import async_get_db, get_db
 from module_admin.annotation.log_annotation import log_decorator
 from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
 from module_admin.entity.vo.user_vo import CurrentUserModel
@@ -45,7 +46,9 @@ ticketCrudController = APIRouter(prefix="/ticket", dependencies=[Depends(LoginSe
 
 @ticketCrudController.get("/list", dependencies=[Depends(CheckUserInterfaceAuth("ticket:ticket:list"))])
 async def get_ticket_list(
-    request: Request, query: TicketQueryModel = Depends(TicketQueryModel.as_query), query_db: Session = Depends(get_db)
+    request: Request,
+    query: TicketQueryModel = Depends(TicketQueryModel.as_query),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     获取工单列表接口。
@@ -55,7 +58,7 @@ async def get_ticket_list(
     :return: 工单分页列表
     """
     try:
-        query_result = await run_in_threadpool(TicketService.get_ticket_list_services, query_db, query)
+        query_result = await TicketService.get_ticket_list_services(query_db, query)
         if query.is_page:
             return ResponseUtil.success(model_content=query_result)
         return ResponseUtil.success(data=query_result)
@@ -91,14 +94,14 @@ async def download_ticket_import_template(request: Request):
 async def import_ticket_excel(
     request: Request,
     file: UploadFile = File(...),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
     导入工单 Excel 接口。
     :param request: 请求对象
     :param file: 飞书多维表格导出的 Excel 文件或系统导入模板文件
-    :param query_db: 数据库会话
+    :param query_db: 异步数据库会话
     :param current_user: 当前登录用户，用于写入导入审计信息
     :return: 导入汇总，包含重复工单号和失败行
     """
@@ -121,7 +124,8 @@ async def search_ticket_natural_language(
     keyword: str,
     query: TicketQueryModel = Depends(TicketQueryModel.as_query),
     limit: int = 20,
-    query_db: Session = Depends(get_db),
+    embedding_db: AsyncSession = Depends(async_get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     自然语言搜索工单接口，支持其他过滤条件。
@@ -130,12 +134,13 @@ async def search_ticket_natural_language(
     :param keyword: 自然语言搜索文本
     :param query: 工单查询条件，支持工单状态、项目、商家、模块、优先级等筛选
     :param limit: 返回数量限制
-    :param query_db: 数据库会话
+    :param embedding_db: 同步数据库会话，供未异步化的向量检索域使用
+    :param query_db: 异步数据库会话，供工单列表查询使用
     :return: 按相关性排序的工单列表，包含过滤条件和相似度分数
     """
     try:
         # 先执行自然语言搜索，得到工单ID和分数的映射
-        search_results = await run_in_threadpool(TicketEmbeddingService.search_tickets, query_db, keyword, limit)
+        search_results = await TicketEmbeddingService.search_tickets_async(embedding_db, keyword, limit)
         if not search_results:
             return ResponseUtil.success(data=[])
 
@@ -155,7 +160,7 @@ async def search_ticket_natural_language(
         query.sort_field = None
         query.sort_order = None
         query.is_page = False
-        query_result = await run_in_threadpool(TicketService.get_ticket_list_services, query_db, query)
+        query_result = await TicketService.get_ticket_list_services(query_db, query)
 
         rows = (
             query_result
@@ -247,7 +252,7 @@ async def edit_ticket(
 async def translate_ticket_description(
     request: Request,
     ticket_id: int,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -259,9 +264,7 @@ async def translate_ticket_description(
     :return: 翻译后的工单详情
     """
     try:
-        result = await run_in_threadpool(
-            TicketService.translate_ticket_description_services, query_db, ticket_id, current_user
-        )
+        result = await TicketService.translate_ticket_description_services(query_db, ticket_id, current_user)
         if result.is_success:
             return ResponseUtil.success(data=result.result, msg=result.message)
         return ResponseUtil.failure(msg=result.message)
@@ -275,7 +278,7 @@ async def translate_ticket_description(
 async def delete_ticket(
     request: Request,
     ticket_id: int,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -287,7 +290,7 @@ async def delete_ticket(
     :return: 删除结果
     """
     try:
-        result = await run_in_threadpool(TicketService.delete_ticket, query_db, ticket_id, current_user)
+        result = await TicketService.delete_ticket(query_db, ticket_id, current_user)
         if result.is_success:
             return ResponseUtil.success(msg=result.message)
         return ResponseUtil.failure(msg=result.message)
@@ -299,10 +302,12 @@ async def delete_ticket(
 @ticketCrudController.get(
     "/{ticket_id:int}/summary", dependencies=[Depends(CheckUserInterfaceAuth("ticket:ticket:query"))]
 )
-async def get_ticket_summary(request: Request, ticket_id: int, query_db: Session = Depends(get_db)):
+async def get_ticket_summary(
+    request: Request, ticket_id: int, query_db: AsyncSession = Depends(async_get_db)
+):
     """获取轻量工单概览，不读取消息、快照、相似工单和提示词。"""
     try:
-        result = await run_in_threadpool(TicketReadService.get_summary, query_db, ticket_id)
+        result = await TicketReadService.get_summary_async(query_db, ticket_id)
         return ResponseUtil.success(data=result) if result else ResponseUtil.failure(msg="工单不存在")
     except Exception as e:
         logger.exception(e)
@@ -312,10 +317,12 @@ async def get_ticket_summary(request: Request, ticket_id: int, query_db: Session
 @ticketCrudController.get(
     "/{ticket_id:int}/edit-detail", dependencies=[Depends(CheckUserInterfaceAuth("ticket:ticket:query"))]
 )
-async def get_ticket_edit_detail(request: Request, ticket_id: int, query_db: Session = Depends(get_db)):
+async def get_ticket_edit_detail(
+    request: Request, ticket_id: int, query_db: AsyncSession = Depends(async_get_db)
+):
     """获取工单编辑回填数据，仅包含编辑表单字段，不读取消息、快照、相似工单和提示词。"""
     try:
-        result = await run_in_threadpool(TicketReadService.get_edit_detail, query_db, ticket_id)
+        result = await TicketReadService.get_edit_detail_async(query_db, ticket_id)
         return ResponseUtil.success(data=result) if result else ResponseUtil.failure(msg="工单不存在")
     except Exception as e:
         logger.exception(e)
@@ -329,11 +336,11 @@ async def get_ticket_similar_tickets(
     request: Request,
     ticket_id: int,
     query: TicketSimilarQueryModel = Depends(TicketSimilarQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """获取相似工单摘要，limit 默认 5、最大 100。"""
     try:
-        result = await run_in_threadpool(TicketReadService.get_similar_tickets, query_db, ticket_id, query.limit)
+        result = await TicketReadService.get_similar_tickets_async(query_db, ticket_id, query.limit)
         return ResponseUtil.success(data=result) if result else ResponseUtil.failure(msg="工单不存在")
     except Exception as e:
         logger.exception(e)
@@ -348,17 +355,16 @@ async def update_ticket_similarity_case_status(
     request: Request,
     ticket_id: int,
     payload: TicketSimilarityCaseStatusModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """更新相似处理案例状态并记录人工确认。"""
     try:
-        ticket = await run_in_threadpool(TicketDao.get_ticket_by_id, query_db, ticket_id)
+        ticket = await TicketDao.get_ticket_by_id(query_db, ticket_id)
         if not ticket:
             return ResponseUtil.failure(msg="工单不存在")
         operator_name = current_user.user.user_name if current_user and current_user.user else "system"
-        case = await run_in_threadpool(
-            TicketSimilarityCaseService.update_status_with_event,
+        case = await TicketSimilarityCaseService.update_status_with_event_async(
             query_db,
             ticket,
             payload.status,
@@ -366,7 +372,7 @@ async def update_ticket_similarity_case_status(
             current_user.user.user_id if current_user and current_user.user else None,
             payload.remark or "",
         )
-        await run_in_threadpool(query_db.commit)
+        await query_db.commit()
         if case.case_status in {"draft", "verified"}:
             TicketSimilarityCaseService.enqueue_index_for_ticket(ticket.ticket_id, case.case_status)
         # 案例状态变化会改变 case 相似结果，失效该工单的相似结果缓存
@@ -375,7 +381,7 @@ async def update_ticket_similarity_case_status(
             data={"ticketId": str(ticket_id), "caseStatus": case.case_status}, msg="案例状态更新成功"
         )
     except Exception as exc:
-        query_db.rollback()
+        await query_db.rollback()
         logger.exception(exc)
         return ResponseUtil.error(msg=str(exc))
 
@@ -387,11 +393,11 @@ async def get_ticket_messages_page(
     request: Request,
     ticket_id: int,
     query: TicketMessagesPageQueryModel = Depends(TicketMessagesPageQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """按需获取最近工单消息，limit 默认 20、最大 100。"""
     try:
-        result = await run_in_threadpool(TicketReadService.get_messages_page, query_db, ticket_id, query.limit)
+        result = await TicketReadService.get_messages_page_async(query_db, ticket_id, query.limit)
         return ResponseUtil.success(data=result) if result else ResponseUtil.failure(msg="工单不存在")
     except Exception as e:
         logger.exception(e)
@@ -405,11 +411,11 @@ async def get_ticket_snapshots_page(
     request: Request,
     ticket_id: int,
     query: TicketSnapshotsPageQueryModel = Depends(TicketSnapshotsPageQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """按需获取最近工单 ACR 快照，limit 默认 10、最大 100。"""
     try:
-        result = await run_in_threadpool(TicketReadService.get_snapshots_page, query_db, ticket_id, query.limit)
+        result = await TicketReadService.get_snapshots_page_async(query_db, ticket_id, query.limit)
         return ResponseUtil.success(data=result) if result else ResponseUtil.failure(msg="工单不存在")
     except Exception as e:
         logger.exception(e)
@@ -417,17 +423,33 @@ async def get_ticket_snapshots_page(
 
 
 @ticketCrudController.get("/{ticket_id:int}", dependencies=[Depends(CheckUserInterfaceAuth("ticket:ticket:query"))])
-async def get_ticket_detail(request: Request, ticket_id: int, query_db: Session = Depends(get_db)):
+async def get_ticket_detail(
+    request: Request,
+    ticket_id: int,
+    query_db: AsyncSession = Depends(async_get_db),
+    sync_db: Session = Depends(get_db),
+):
     """
     获取工单详情接口。
+    主链路走异步会话；协同消息、快照和相似推荐 bundle 依赖未迁移的同步域，经线程池执行。
     :param request: 请求对象
     :param ticket_id: 工单ID
-    :param query_db: 数据库会话
+    :param query_db: 异步数据库会话
+    :param sync_db: 同步数据库会话
     :return: 工单详情
     """
     try:
-        result = await run_in_threadpool(TicketService.get_ticket_detail_services, query_db, ticket_id)
-        return ResponseUtil.success(data=result) if result else ResponseUtil.failure(msg="工单不存在")
+        result = await TicketService.get_ticket_detail_services(query_db, ticket_id)
+        if not result:
+            return ResponseUtil.failure(msg="工单不存在")
+        bundle = await run_in_threadpool(TicketService.get_ticket_messages_bundle_sync, sync_db, ticket_id)
+        result["messages"] = bundle.get("messages") or []
+        result["snapshots"] = bundle.get("snapshots") or []
+        result["latestSnapshot"] = bundle.get("latestSnapshot")
+        result["similarTickets"] = bundle.get("similarTickets") or []
+        result["similarEmbeddingStatus"] = bundle.get("similarEmbeddingStatus") or "disabled"
+        result["similarEmbeddingMessage"] = bundle.get("similarEmbeddingMessage") or ""
+        return ResponseUtil.success(data=result)
     except Exception as e:
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))
@@ -441,7 +463,7 @@ async def assign_ticket(
     request: Request,
     ticket_id: int,
     assign_object: TicketAssignModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -454,7 +476,7 @@ async def assign_ticket(
     :return: 指派结果
     """
     try:
-        result = await run_in_threadpool(TicketService.assign_ticket, query_db, ticket_id, assign_object, current_user)
+        result = await TicketService.assign_ticket(query_db, ticket_id, assign_object, current_user)
         if result.is_success:
             return ResponseUtil.success(msg=result.message)
         return ResponseUtil.failure(msg=result.message)
@@ -502,7 +524,7 @@ async def add_ticket_comment(
     request: Request,
     ticket_id: int,
     comment_object: TicketCommentCreateModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -515,7 +537,7 @@ async def add_ticket_comment(
     :return: 评论结果
     """
     try:
-        result = await run_in_threadpool(TicketService.add_comment, query_db, ticket_id, comment_object, current_user)
+        result = await TicketService.add_comment_async(query_db, ticket_id, comment_object, current_user)
         return ResponseUtil.success(data=result) if result.is_success else ResponseUtil.failure(msg=result.message)
     except Exception as e:
         logger.exception(e)
@@ -525,7 +547,7 @@ async def add_ticket_comment(
 @ticketCrudController.get(
     "/{ticket_id:int}/comments", dependencies=[Depends(CheckUserInterfaceAuth("ticket:ticket:timeline"))]
 )
-async def list_ticket_comments(request: Request, ticket_id: int, query_db: Session = Depends(get_db)):
+async def list_ticket_comments(request: Request, ticket_id: int, query_db: AsyncSession = Depends(async_get_db)):
     """
     查询工单评论列表接口。
     :param request: 请求对象
@@ -534,7 +556,7 @@ async def list_ticket_comments(request: Request, ticket_id: int, query_db: Sessi
     :return: 工单评论列表
     """
     try:
-        result = await run_in_threadpool(TicketService.list_comment_services, query_db, ticket_id)
+        result = await TicketService.list_comment_services(query_db, ticket_id)
         return ResponseUtil.success(data=result) if result is not None else ResponseUtil.failure(msg="工单不存在")
     except Exception as e:
         logger.exception(e)
@@ -549,7 +571,7 @@ async def add_ticket_event(
     request: Request,
     ticket_id: int,
     event_object: TicketEventCreateModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -562,7 +584,7 @@ async def add_ticket_event(
     :return: 事件记录结果
     """
     try:
-        result = await run_in_threadpool(TicketService.add_event, query_db, ticket_id, event_object, current_user)
+        result = await TicketService.add_event(query_db, ticket_id, event_object, current_user)
         return ResponseUtil.success(data=result) if result.is_success else ResponseUtil.failure(msg=result.message)
     except Exception as e:
         logger.exception(e)
@@ -572,7 +594,7 @@ async def add_ticket_event(
 @ticketCrudController.get(
     "/{ticket_id:int}/timeline", dependencies=[Depends(CheckUserInterfaceAuth("ticket:ticket:timeline"))]
 )
-async def get_ticket_timeline(request: Request, ticket_id: int, query_db: Session = Depends(get_db)):
+async def get_ticket_timeline(request: Request, ticket_id: int, query_db: AsyncSession = Depends(async_get_db)):
     """
     获取工单时间线接口。
     :param request: 请求对象
@@ -581,7 +603,7 @@ async def get_ticket_timeline(request: Request, ticket_id: int, query_db: Sessio
     :return: 状态历史、指派历史、事件和 RCA
     """
     try:
-        result = await run_in_threadpool(TicketService.get_timeline_services, query_db, ticket_id)
+        result = await TicketService.get_timeline_services(query_db, ticket_id)
         return ResponseUtil.success(data=result) if result else ResponseUtil.failure(msg="工单不存在")
     except Exception as e:
         logger.exception(e)
@@ -596,7 +618,7 @@ async def upsert_ticket_rca(
     request: Request,
     ticket_id: int,
     rca_object: TicketRcaModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -609,7 +631,7 @@ async def upsert_ticket_rca(
     :return: RCA 保存结果
     """
     try:
-        result = await run_in_threadpool(TicketService.upsert_rca, query_db, ticket_id, rca_object, current_user)
+        result = await TicketService.upsert_rca_async(query_db, ticket_id, rca_object, current_user)
         return ResponseUtil.success(data=result) if result.is_success else ResponseUtil.failure(msg=result.message)
     except Exception as e:
         logger.exception(e)
@@ -619,7 +641,7 @@ async def upsert_ticket_rca(
 @ticketCrudController.get(
     "/{ticket_id:int}/messages", dependencies=[Depends(CheckUserInterfaceAuth("ticket:message:list"))]
 )
-async def get_ticket_messages(request: Request, ticket_id: int, query_db: Session = Depends(get_db)):
+async def get_ticket_messages(request: Request, ticket_id: int, query_db: AsyncSession = Depends(async_get_db)):
     """
     获取工单协同消息接口。
     :param request: 请求对象
@@ -628,7 +650,7 @@ async def get_ticket_messages(request: Request, ticket_id: int, query_db: Sessio
     :return: 工单消息流、ACR快照和相似工单推荐
     """
     try:
-        result = await run_in_threadpool(TicketService.get_messages_services, query_db, ticket_id)
+        result = await TicketService.get_messages_services_async(query_db, ticket_id)
         return ResponseUtil.success(data=result) if result else ResponseUtil.failure(msg="工单不存在")
     except Exception as e:
         logger.exception(e)
@@ -642,7 +664,7 @@ async def add_ticket_message(
     request: Request,
     ticket_id: int,
     message_object: TicketMessageCreateModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -655,7 +677,7 @@ async def add_ticket_message(
     :return: 消息保存结果及可选 AI 任务结果
     """
     try:
-        result = await run_in_threadpool(TicketService.add_message, query_db, ticket_id, message_object, current_user)
+        result = await TicketService.add_message_async(query_db, ticket_id, message_object, current_user)
         if result.is_success:
             return ResponseUtil.success(data=result, msg=result.message)
         return ResponseUtil.failure(msg=result.message)
@@ -671,7 +693,7 @@ async def add_ticket_snapshot(
     request: Request,
     ticket_id: int,
     snapshot_object: TicketSnapshotModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -684,9 +706,7 @@ async def add_ticket_snapshot(
     :return: 快照保存结果
     """
     try:
-        result = await run_in_threadpool(
-            TicketService.create_snapshot, query_db, ticket_id, snapshot_object, current_user
-        )
+        result = await TicketService.create_snapshot(query_db, ticket_id, snapshot_object, current_user)
         if result.is_success:
             return ResponseUtil.success(data=result, msg=result.message)
         return ResponseUtil.failure(msg=result.message)
@@ -732,7 +752,7 @@ async def extract_ticket_knowledge(
 async def get_ticket_user_options(
     request: Request,
     query: TicketUserOptionQueryModel = Depends(TicketUserOptionQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     获取工单指派用户选择器选项接口。
@@ -743,7 +763,7 @@ async def get_ticket_user_options(
     """
     try:
         return ResponseUtil.success(
-            data=await run_in_threadpool(TicketService.get_user_options_services, query_db, query.keyword, query.limit)
+            data=await TicketService.get_user_options_services(query_db, query.keyword, query.limit)
         )
     except Exception as e:
         logger.exception(e)
@@ -751,7 +771,7 @@ async def get_ticket_user_options(
 
 
 @ticketCrudController.get("/projects/options", dependencies=[Depends(CheckUserInterfaceAuth("ticket:ticket:list"))])
-async def get_ticket_project_options(request: Request, query_db: Session = Depends(get_db)):
+async def get_ticket_project_options(request: Request, query_db: AsyncSession = Depends(async_get_db)):
     """
     获取工单可选测试项目列表接口。
     :param request: 请求对象
@@ -759,7 +779,7 @@ async def get_ticket_project_options(request: Request, query_db: Session = Depen
     :return: 项目选项列表
     """
     try:
-        return ResponseUtil.success(data=await run_in_threadpool(TicketService.get_project_options_services, query_db))
+        return ResponseUtil.success(data=await TicketService.get_project_options_services(query_db))
     except Exception as e:
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))
@@ -769,7 +789,7 @@ async def get_ticket_project_options(request: Request, query_db: Session = Depen
 async def get_ticket_module_options(
     request: Request,
     projectId: int | None = None,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     获取工单可选测试模块列表接口。
@@ -780,7 +800,7 @@ async def get_ticket_module_options(
     """
     try:
         return ResponseUtil.success(
-            data=await run_in_threadpool(TicketService.get_module_options_services, query_db, projectId)
+            data=await TicketService.get_module_options_services(query_db, projectId)
         )
     except Exception as e:
         logger.exception(e)

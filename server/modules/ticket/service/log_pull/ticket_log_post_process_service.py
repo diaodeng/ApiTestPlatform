@@ -123,7 +123,7 @@ class TicketLogPostProcessService:
         :param version_patterns: 版本提取正则列表；None 或全部非法时回退默认正则
         :return: 提取到的版本号，未命中返回空字符串
         """
-        ticket = TicketDao.get_ticket_by_id(db, ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(db, ticket_id)
         if not ticket:
             return ""
         if ticket.affected_version_id:

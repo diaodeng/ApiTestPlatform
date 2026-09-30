@@ -3,6 +3,7 @@ from collections.abc import Iterable
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from modules.ticket.dao.ticket_dao import (
@@ -90,7 +91,7 @@ class TicketProcessingStatsService:
         """读取统计默认关注范围；关闭开关时不访问配置。"""
         if not automation_scope_only:
             return None
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         return TicketAutomationScopeService.resolve_statistics_scope(db, config)
 
     @classmethod
@@ -110,7 +111,7 @@ class TicketProcessingStatsService:
         """
         if not automation_scope_only:
             return requested_module_ids
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         scope_module_ids = TicketAutomationScopeService.resolve_statistics_scope_module_ids(db, config)
         if scope_module_ids is None:
             return requested_module_ids
@@ -185,7 +186,7 @@ class TicketProcessingStatsService:
             )
             return _camelize(snapshot)
         base_statistics = _camelize(
-            TicketDao.get_ticket_statistics(
+            TicketDao.get_ticket_statistics_sync(
                 db=query_db,
                 begin_time=start,
                 end_time=finish,
@@ -197,7 +198,7 @@ class TicketProcessingStatsService:
                 issue_type_ids=issue_type_id_values,
             )
         )
-        stat_options = TicketSyncConfigService.get_ticket_stat_classification_options(query_db)
+        stat_options = TicketSyncConfigService.get_ticket_stat_classification_options_sync(query_db)
         base_statistics = cls.normalize_overview_count_rows(base_statistics, stat_options)
         rows = TicketProcessingStatsDao.list_metric_tickets(
             query_db,
@@ -468,7 +469,7 @@ class TicketProcessingStatsService:
         automation_scope_module_ids = automation_scope.module_ids if automation_scope else None
         automation_scope_module_name_includes = automation_scope.module_name_includes if automation_scope else None
         normalized_mode = str(statistics_mode or "realtime").strip().lower()
-        time_config = TicketStatisticsTimeUtil.get_config(query_db)
+        time_config = TicketStatisticsTimeUtil.get_config_sync(query_db)
         if normalized_mode == "snapshot":
             if normalized_granularity == "week" and normalized_week_bucket_mode == "business_week":
                 return _camelize(
@@ -500,7 +501,7 @@ class TicketProcessingStatsService:
             )
             return _camelize(snapshot_trend)
         base_trend = _camelize(
-            TicketDao.get_statistics_trend(
+            TicketDao.get_statistics_trend_sync(
                 db=query_db,
                 begin_time=start,
                 end_time=finish,
@@ -542,7 +543,12 @@ class TicketProcessingStatsService:
             rows,
             lambda ticket: (
                 cls.bucket_label(
-                    cls.bucket_start(TicketProcessingStatsDao.resolve_submit_time(ticket), normalized_granularity, normalized_week_bucket_mode, time_config),
+                    cls.bucket_start(
+                        TicketProcessingStatsDao.resolve_submit_time(ticket),
+                        normalized_granularity,
+                        normalized_week_bucket_mode,
+                        time_config,
+                    ),
                     normalized_granularity,
                     normalized_week_bucket_mode,
                 )
@@ -790,7 +796,21 @@ class TicketProcessingStatsService:
                 round(bucket["processed_in_new_count"] / bucket["new_count"], 4) if bucket["new_count"] else 0
             )
             bucket["net_increase"] = bucket["new_count"] - bucket["closed_count"]
-        return {"granularity": granularity, "series": series, "custom_metrics": cls.get_snapshot_custom_metrics(query_db, "daily", begin_date.isoformat() if begin_date else None, end_date.isoformat() if end_date else None, metric_codes, project_ids, module_ids, issue_type_ids, series)}
+        return {
+            "granularity": granularity,
+            "series": series,
+            "custom_metrics": cls.get_snapshot_custom_metrics(
+                query_db,
+                "daily",
+                begin_date.isoformat() if begin_date else None,
+                end_date.isoformat() if end_date else None,
+                metric_codes,
+                project_ids,
+                module_ids,
+                issue_type_ids,
+                series,
+            ),
+        }
 
     @classmethod
     def get_business_week_snapshot_statistics(
@@ -989,24 +1009,85 @@ class TicketProcessingStatsService:
                     "problem_pattern_counts": [],
                 }
             )
-        return {"granularity": "week", "series": series, "custom_metrics": cls.get_snapshot_custom_metrics(query_db, "business_week", begin_time.date().isoformat() if begin_time else None, end_time.date().isoformat() if end_time else None, metric_codes, project_ids, module_ids, issue_type_ids, series)}
+        return {
+            "granularity": "week",
+            "series": series,
+            "custom_metrics": cls.get_snapshot_custom_metrics(
+                query_db,
+                "business_week",
+                begin_time.date().isoformat() if begin_time else None,
+                end_time.date().isoformat() if end_time else None,
+                metric_codes,
+                project_ids,
+                module_ids,
+                issue_type_ids,
+                series,
+            ),
+        }
 
     @classmethod
-    def get_snapshot_custom_metrics(cls, query_db: Session, snapshot_type: str, begin_key: str | None, end_key: str | None, metric_codes: list[str] | None, project_ids: list[int] | None, module_ids: list[int] | None, issue_type_ids: list[str] | None, series: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def get_snapshot_custom_metrics(
+        cls,
+        query_db: Session,
+        snapshot_type: str,
+        begin_key: str | None,
+        end_key: str | None,
+        metric_codes: list[str] | None,
+        project_ids: list[int] | None,
+        module_ids: list[int] | None,
+        issue_type_ids: list[str] | None,
+        series: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
         """按已返回的时间桶将通用指标快照转换为前端趋势结构。"""
         if metric_codes == []:
             return []
         use_leaf = bool(project_ids or module_ids or issue_type_ids)
-        rows = TicketStatisticsMetricSnapshotDao.list_between(query_db, snapshot_type, begin_key, end_key, metric_codes, project_ids if use_leaf else None, module_ids if use_leaf else None, issue_type_ids if use_leaf else None, "leaf" if use_leaf else "all")
-        definitions = {item["metricCode"]: item for item in TicketCustomMetricService.selected_metrics(query_db, metric_codes)}
+        rows = TicketStatisticsMetricSnapshotDao.list_between(
+            query_db,
+            snapshot_type,
+            begin_key,
+            end_key,
+            metric_codes,
+            project_ids if use_leaf else None,
+            module_ids if use_leaf else None,
+            issue_type_ids if use_leaf else None,
+            "leaf" if use_leaf else "all",
+        )
+        selected = TicketCustomMetricService.selected_metrics(query_db, metric_codes)
+        definitions = {item["metricCode"]: item for item in selected}
         bucket_maps: dict[tuple[str, str], dict[str, int]] = {}
         labels: dict[tuple[str, str], str] = {}
         for row in rows:
-            bucket = next((item.get("bucket") for item in series if str(item.get("bucketStart") or item.get("bucket_start") or "") == row.snapshot_key or str(item.get("bucket") or "").startswith(row.snapshot_key)), row.snapshot_key)
+            bucket = next(
+                (
+                    item.get("bucket")
+                    for item in series
+                    if str(item.get("bucketStart") or item.get("bucket_start") or "") == row.snapshot_key
+                    or str(item.get("bucket") or "").startswith(row.snapshot_key)
+                ),
+                row.snapshot_key,
+            )
             key = (row.metric_code, row.group_code)
-            bucket_maps.setdefault(key, {})[str(bucket)] = bucket_maps.setdefault(key, {}).get(str(bucket), 0) + int(row.count or 0)
+            bucket_maps.setdefault(key, {})[str(bucket)] = (
+                bucket_maps.setdefault(key, {}).get(str(bucket), 0) + int(row.count or 0)
+            )
             labels[key] = row.group_label
-        return [{"metricCode": code, "label": definition.get("label") or code, "groups": [{"groupCode": group.get("groupCode"), "groupLabel": labels.get((code, str(group.get("groupCode"))), group.get("label") or group.get("groupCode")), "countsByBucket": bucket_maps.get((code, str(group.get("groupCode"))), {})} for group in definition.get("groups", [])]} for code, definition in definitions.items()]
+        result_metrics = []
+        for code, definition in definitions.items():
+            groups = []
+            for group in definition.get("groups", []):
+                group_code = str(group.get("groupCode"))
+                groups.append(
+                    {
+                        "groupCode": group.get("groupCode"),
+                        "groupLabel": labels.get((code, group_code), group.get("label") or group_code),
+                        "countsByBucket": bucket_maps.get((code, group_code), {}),
+                    }
+                )
+            result_metrics.append(
+                {"metricCode": code, "label": definition.get("label") or code, "groups": groups}
+            )
+        return result_metrics
 
     @staticmethod
     def _weighted_snapshot_seconds(rows: list[Any], field_name: str, weight_field_name: str) -> int:
@@ -1573,3 +1654,814 @@ class TicketProcessingStatsService:
         if not cls.time_in_range(value, begin_time, end_time):
             return None
         return bucket_map.get(cls.bucket_start(value, granularity, week_bucket_mode, week_bucket_config))
+
+
+    # --- 批3：异步主方法（供 controller 事件循环直 await；同步版保留给 celery 与未迁移域）---
+
+    @classmethod
+    async def resolve_automation_statistics_scope_async(
+        cls,
+        db: AsyncSession,
+        automation_scope_only: bool,
+    ):
+        """读取统计默认关注范围；关闭开关时不访问配置。"""
+        if not automation_scope_only:
+            return None
+        config = await TicketSyncConfigService.load_sync_config(db)
+        return await TicketAutomationScopeService.resolve_statistics_scope_async(db, config)
+
+    @classmethod
+    async def get_statistics_async(
+        cls,
+        query_db: AsyncSession,
+        begin_time=None,
+        end_time=None,
+        project_ids: Any = None,
+        module_ids: Any = None,
+        module_codes: Any = None,
+        issue_type_ids: Any = None,
+        statistics_mode: str | None = "realtime",
+        week_bucket_mode: str | None = "calendar_week",
+        automation_scope_only: bool = True,
+    ) -> dict:
+        """
+        获取处理口径 overview 统计。
+        :param query_db: 数据库会话。
+        :param begin_time: 开始时间。
+        :param end_time: 结束时间。
+        :param project_ids: 项目ID多选。
+        :param module_ids: 模块ID多选。
+        :param module_codes: 模块业务码多选。
+        :param issue_type_ids: 工单类型编码多选。
+        :param week_bucket_mode: 周趋势分桶模式，快照 overview 在业务周下读取周期快照。
+        :param automation_scope_only: 是否仅统计自动化关注范围内的模块。
+        :return: 小驼峰统计结果。
+        """
+        start = _date_start(begin_time)
+        finish = _date_end(end_time)
+        project_id_values = _normalize_int_list(project_ids)
+        module_id_values = _normalize_int_list(module_ids)
+        module_code_values = _normalize_text_list(module_codes)
+        issue_type_id_values = _normalize_text_list(issue_type_ids)
+        automation_scope = await cls.resolve_automation_statistics_scope_async(query_db, automation_scope_only)
+        automation_scope_module_ids = automation_scope.module_ids if automation_scope else None
+        automation_scope_module_name_includes = automation_scope.module_name_includes if automation_scope else None
+        normalized_mode = str(statistics_mode or "realtime").strip().lower()
+        normalized_week_bucket_mode = cls.normalize_week_bucket_mode(week_bucket_mode)
+        if normalized_mode == "snapshot":
+            if normalized_week_bucket_mode == "business_week":
+                snapshot = await cls.get_business_week_snapshot_statistics_async(
+                    query_db,
+                    start,
+                    finish,
+                    project_id_values,
+                    module_id_values,
+                    module_code_values,
+                    issue_type_id_values,
+                    automation_scope_module_ids,
+                    automation_scope_module_name_includes,
+                )
+                return _camelize(snapshot)
+            snapshot = await cls.get_snapshot_statistics_async(
+                query_db,
+                start,
+                finish,
+                project_id_values,
+                module_id_values,
+                module_code_values,
+                issue_type_id_values,
+                automation_scope_module_ids,
+                automation_scope_module_name_includes,
+            )
+            return _camelize(snapshot)
+        base_statistics = _camelize(
+            await TicketDao.get_ticket_statistics(
+                db=query_db,
+                begin_time=start,
+                end_time=finish,
+                project_ids=project_id_values,
+                module_ids=module_id_values,
+                module_codes=module_code_values,
+                automation_scope_module_ids=automation_scope_module_ids,
+                automation_scope_module_name_includes=automation_scope_module_name_includes,
+                issue_type_ids=issue_type_id_values,
+            )
+        )
+        stat_options = await TicketSyncConfigService.get_ticket_stat_classification_options(query_db)
+        base_statistics = cls.normalize_overview_count_rows(base_statistics, stat_options)
+        rows = await TicketProcessingStatsDao.list_metric_tickets_async(
+            query_db,
+            begin_time=start,
+            end_time=finish,
+            project_ids=project_id_values,
+            module_ids=module_id_values,
+            module_codes=module_code_values,
+            automation_scope_module_ids=automation_scope_module_ids,
+            automation_scope_module_name_includes=automation_scope_module_name_includes,
+            issue_type_ids=issue_type_id_values,
+        )
+        metrics = cls.build_overview_metrics(rows, start, finish)
+        result = {**base_statistics, **_camelize(metrics)}
+        del rows, metrics
+        gc.collect()
+        return result
+
+    @classmethod
+    async def get_statistics_trend_async(
+        cls,
+        query_db: AsyncSession,
+        begin_time=None,
+        end_time=None,
+        project_ids: Any = None,
+        module_ids: Any = None,
+        module_codes: Any = None,
+        granularity: str | None = "week",
+        issue_type_ids: Any = None,
+        problem_pattern_codes: Any = None,
+        statistics_mode: str | None = "realtime",
+        week_bucket_mode: str | None = "calendar_week",
+        metric_codes: Any = None,
+        automation_scope_only: bool = True,
+    ) -> dict:
+        """
+        获取处理口径趋势统计。
+        :param query_db: 数据库会话。
+        :param begin_time: 开始时间。
+        :param end_time: 结束时间。
+        :param project_ids: 项目ID多选。
+        :param module_ids: 模块ID多选。
+        :param module_codes: 模块业务码多选。
+        :param granularity: day/week/month。
+        :param issue_type_ids: 工单类型编码多选。
+        :param problem_pattern_codes: 细分问题编码多选。
+        :param week_bucket_mode: 周趋势分桶模式。
+        :param automation_scope_only: 是否仅统计自动化关注范围内的模块。
+        :return: 小驼峰趋势结果。
+        """
+        start = _date_start(begin_time)
+        finish = _date_end(end_time)
+        normalized_granularity = _normalize_granularity(granularity)
+        normalized_week_bucket_mode = cls.normalize_week_bucket_mode(week_bucket_mode)
+        project_id_values = _normalize_int_list(project_ids)
+        module_id_values = _normalize_int_list(module_ids)
+        module_code_values = _normalize_text_list(module_codes)
+        issue_type_id_values = _normalize_text_list(issue_type_ids)
+        problem_pattern_code_values = _normalize_text_list(problem_pattern_codes)
+        metric_code_values = _normalize_text_list(metric_codes)
+        automation_scope = await cls.resolve_automation_statistics_scope_async(query_db, automation_scope_only)
+        automation_scope_module_ids = automation_scope.module_ids if automation_scope else None
+        automation_scope_module_name_includes = automation_scope.module_name_includes if automation_scope else None
+        normalized_mode = str(statistics_mode or "realtime").strip().lower()
+        time_config = await TicketStatisticsTimeUtil.get_config(query_db)
+        if normalized_mode == "snapshot":
+            if normalized_granularity == "week" and normalized_week_bucket_mode == "business_week":
+                return _camelize(
+                    await cls.get_business_week_snapshot_trend_async(
+                        query_db,
+                        start,
+                        finish,
+                        project_id_values,
+                        module_id_values,
+                        module_code_values,
+                        issue_type_id_values,
+                        metric_code_values,
+                        automation_scope_module_ids,
+                        automation_scope_module_name_includes,
+                    )
+                )
+            snapshot_trend = await cls.get_snapshot_trend_async(
+                query_db,
+                start,
+                finish,
+                normalized_granularity,
+                project_id_values,
+                module_id_values,
+                module_code_values,
+                issue_type_id_values,
+                metric_code_values,
+                automation_scope_module_ids,
+                automation_scope_module_name_includes,
+            )
+            return _camelize(snapshot_trend)
+        base_trend = _camelize(
+            await TicketDao.get_statistics_trend(
+                db=query_db,
+                begin_time=start,
+                end_time=finish,
+                project_ids=project_id_values,
+                module_ids=module_id_values,
+                module_codes=module_code_values,
+                automation_scope_module_ids=automation_scope_module_ids,
+                automation_scope_module_name_includes=automation_scope_module_name_includes,
+                granularity=normalized_granularity,
+                problem_pattern_codes=problem_pattern_code_values,
+                issue_type_ids=issue_type_id_values,
+                week_bucket_mode=normalized_week_bucket_mode,
+                week_bucket_config=time_config,
+            )
+        )
+        rows = await TicketProcessingStatsDao.list_trend_tickets_async(
+            query_db,
+            end_time=finish,
+            project_ids=project_id_values,
+            module_ids=module_id_values,
+            module_codes=module_code_values,
+            automation_scope_module_ids=automation_scope_module_ids,
+            automation_scope_module_name_includes=automation_scope_module_name_includes,
+            issue_type_ids=issue_type_id_values,
+            problem_pattern_codes=problem_pattern_code_values,
+        )
+        processing_trend = _camelize(
+            cls.build_trend_metrics(
+                rows,
+                start,
+                finish,
+                normalized_granularity,
+                week_bucket_mode=normalized_week_bucket_mode,
+                week_bucket_config=time_config,
+            )
+        )
+        custom_metrics = await TicketCustomMetricService.build_realtime_series_async(
+            query_db,
+            rows,
+            lambda ticket: (
+                cls.bucket_label(
+                    cls.bucket_start(
+                        TicketProcessingStatsDao.resolve_submit_time(ticket),
+                        normalized_granularity,
+                        normalized_week_bucket_mode,
+                        time_config,
+                    ),
+                    normalized_granularity,
+                    normalized_week_bucket_mode,
+                )
+                if cls.time_in_range(TicketProcessingStatsDao.resolve_submit_time(ticket), start, finish)
+                else None
+            ),
+            metric_code_values,
+        )
+        rows.clear()
+        gc.collect()
+        result = cls.merge_trend_series(base_trend, processing_trend, normalized_granularity)
+        result["customMetrics"] = custom_metrics
+        return result
+
+    @classmethod
+    async def get_snapshot_statistics_async(
+        cls,
+        query_db: AsyncSession,
+        begin_time: datetime | None,
+        end_time: datetime | None,
+        project_ids: list[int] | None = None,
+        module_ids: list[int] | None = None,
+        module_codes: list[str] | None = None,
+        issue_type_ids: list[str] | None = None,
+        automation_scope_module_ids: list[int] | None = None,
+        automation_scope_module_name_includes: list[str] | None = None,
+    ) -> dict:
+        """
+        获取每日快照口径的 overview 统计。
+        :param query_db: 数据库会话。
+        :param begin_time: 开始时间。
+        :param end_time: 结束时间。
+        :param project_ids: 项目ID过滤。
+        :param module_ids: 模块ID过滤。
+        :param module_codes: 模块业务码过滤。
+        :param issue_type_ids: 工单类型编码过滤。
+        :param automation_scope_module_ids: 自动化关注范围已解析的模块 ID。
+        :param automation_scope_module_name_includes: 自动化关注范围模块名称关键字。
+        :return: snake_case 统计结果。
+        """
+        begin_date = begin_time.date() if isinstance(begin_time, datetime) else None
+        end_date = end_time.date() if isinstance(end_time, datetime) else None
+        use_leaf_scope = bool(
+            project_ids
+            or module_ids
+            or module_codes
+            or issue_type_ids
+            or automation_scope_module_ids is not None
+            or automation_scope_module_name_includes is not None
+        )
+        rows = await TicketStatisticsDailyDao.list_between_async(
+            query_db,
+            begin_date,
+            end_date,
+            snapshot_scope="leaf" if use_leaf_scope else "all",
+            project_ids=project_ids if use_leaf_scope else None,
+            module_ids=module_ids if use_leaf_scope else None,
+            module_codes=module_codes if use_leaf_scope else None,
+            issue_type_ids=issue_type_ids if use_leaf_scope else None,
+            automation_scope_module_ids=automation_scope_module_ids if use_leaf_scope else None,
+            automation_scope_module_name_includes=automation_scope_module_name_includes if use_leaf_scope else None,
+        )
+        leaf_rows = rows if use_leaf_scope else await TicketStatisticsDailyDao.list_between_async(
+            query_db,
+            begin_date,
+            end_date,
+            snapshot_scope="leaf",
+        )
+        if not rows:
+            return {
+                "total": 0,
+                "submitted_count": 0,
+                "first_responded_count": 0,
+                "processed_count": 0,
+                "processed_in_new_count": 0,
+                "process_rate": 0,
+                "resolved_count": 0,
+                "closed_count": 0,
+                "unprocessed_count": 0,
+                "processed_status_counts": [],
+                "avg_first_response_seconds": 0,
+                "avg_first_process_seconds": 0,
+                "avg_resolve_seconds": 0,
+                "avg_close_seconds": 0,
+            }
+        latest_rows = cls._latest_snapshot_rows(rows)
+        latest_leaf_rows = cls._latest_snapshot_rows(leaf_rows)
+        submitted_count = sum(int(row.submitted_count or 0) for row in rows)
+        first_responded_count = sum(int(row.first_responded_count or 0) for row in rows)
+        processed_count = sum(int(row.processed_count or 0) for row in rows)
+        processed_in_new_count = sum(int(row.processed_in_new_count or 0) for row in rows)
+        resolved_count = sum(int(row.resolved_count or 0) for row in rows)
+        closed_count = sum(int(row.closed_count or 0) for row in rows)
+        total_count = sum(int(row.total_count or 0) for row in latest_rows)
+        unprocessed_backlog = sum(int(row.unprocessed_backlog or 0) for row in latest_rows)
+        return {
+            "total": total_count,
+            "submitted_count": submitted_count,
+            "first_responded_count": first_responded_count,
+            "processed_count": processed_count,
+            "processed_in_new_count": processed_in_new_count,
+            "process_rate": round(processed_in_new_count / submitted_count, 4) if submitted_count else 0,
+            "resolved_count": resolved_count,
+            "closed_count": closed_count,
+            "unprocessed_count": unprocessed_backlog,
+            "processed_status_counts": [
+                {"status": "processed", "label": "已处理", "count": processed_in_new_count},
+                {"status": "unprocessed", "label": "未处理", "count": unprocessed_backlog},
+            ],
+            "avg_first_response_seconds": cls._weighted_snapshot_seconds(
+                rows, "avg_first_response_seconds", "first_responded_count"
+            ),
+            "avg_first_process_seconds": cls._weighted_snapshot_seconds(
+                rows, "avg_first_process_seconds", "processed_count"
+            ),
+            "avg_resolve_seconds": cls._weighted_snapshot_seconds(rows, "avg_resolve_seconds", "resolved_count"),
+            "avg_close_seconds": cls._weighted_snapshot_seconds(rows, "avg_close_seconds", "closed_count"),
+            "module_counts": cls._snapshot_count_rows(latest_leaf_rows, "module_name", "module"),
+            "issue_type_counts": cls._snapshot_code_name_rows(latest_leaf_rows, "issue_type_id", "issue_type_name"),
+        }
+
+    @classmethod
+    async def get_snapshot_trend_async(
+        cls,
+        query_db: AsyncSession,
+        begin_time: datetime | None,
+        end_time: datetime | None,
+        granularity: str,
+        project_ids: list[int] | None = None,
+        module_ids: list[int] | None = None,
+        module_codes: list[str] | None = None,
+        issue_type_ids: list[str] | None = None,
+        metric_codes: list[str] | None = None,
+        automation_scope_module_ids: list[int] | None = None,
+        automation_scope_module_name_includes: list[str] | None = None,
+    ) -> dict:
+        """
+        获取每日快照口径的趋势统计。
+        :param query_db: 数据库会话。
+        :param begin_time: 开始时间。
+        :param end_time: 结束时间。
+        :param granularity: 趋势粒度。
+        :param project_ids: 项目ID过滤。
+        :param module_ids: 模块ID过滤。
+        :param module_codes: 模块业务码过滤。
+        :param issue_type_ids: 工单类型编码过滤。
+        :param automation_scope_module_ids: 自动化关注范围已解析的模块 ID。
+        :param automation_scope_module_name_includes: 自动化关注范围模块名称关键字。
+        :return: snake_case 趋势结果。
+        """
+        begin_date = begin_time.date() if isinstance(begin_time, datetime) else None
+        end_date = end_time.date() if isinstance(end_time, datetime) else None
+        use_leaf_scope = bool(
+            project_ids
+            or module_ids
+            or module_codes
+            or issue_type_ids
+            or automation_scope_module_ids is not None
+            or automation_scope_module_name_includes is not None
+        )
+        rows = await TicketStatisticsDailyDao.list_between_async(
+            query_db,
+            begin_date,
+            end_date,
+            snapshot_scope="leaf" if use_leaf_scope else "all",
+            project_ids=project_ids if use_leaf_scope else None,
+            module_ids=module_ids if use_leaf_scope else None,
+            module_codes=module_codes if use_leaf_scope else None,
+            issue_type_ids=issue_type_ids if use_leaf_scope else None,
+            automation_scope_module_ids=automation_scope_module_ids if use_leaf_scope else None,
+            automation_scope_module_name_includes=automation_scope_module_name_includes if use_leaf_scope else None,
+        )
+        leaf_rows = rows if use_leaf_scope else await TicketStatisticsDailyDao.list_between_async(
+            query_db,
+            begin_date,
+            end_date,
+            snapshot_scope="leaf",
+        )
+        if not rows:
+            return {"granularity": granularity, "series": []}
+        bucket_map: dict[str, dict[str, Any]] = {}
+        bucket_rows: dict[str, list[Any]] = {}
+        bucket_leaf_rows: dict[str, list[Any]] = {}
+        for row in rows:
+            bucket_date = _bucket_start(datetime.combine(row.statistics_date, time.min), granularity)
+            bucket_key = _bucket_label(bucket_date, granularity)
+            bucket = bucket_map.setdefault(
+                bucket_key,
+                {
+                    "bucket": bucket_key,
+                    "new_count": 0,
+                    "first_responded_count": 0,
+                    "processed_count": 0,
+                    "processed_in_new_count": 0,
+                    "resolved_count": 0,
+                    "closed_count": 0,
+                    "unprocessed_backlog": 0,
+                    "open_backlog": 0,
+                    "avg_first_response_seconds": 0,
+                    "avg_first_process_seconds": 0,
+                    "module_counts": [],
+                    "issue_type_counts": [],
+                    "problem_pattern_counts": [],
+                },
+            )
+            bucket_rows.setdefault(bucket_key, []).append(row)
+            bucket["new_count"] += int(row.submitted_count or 0)
+            bucket["first_responded_count"] += int(row.first_responded_count or 0)
+            bucket["processed_count"] += int(row.processed_count or 0)
+            bucket["processed_in_new_count"] += int(row.processed_in_new_count or 0)
+            bucket["resolved_count"] += int(row.resolved_count or 0)
+            bucket["closed_count"] += int(row.closed_count or 0)
+        for row in leaf_rows:
+            bucket_date = _bucket_start(datetime.combine(row.statistics_date, time.min), granularity)
+            bucket_key = _bucket_label(bucket_date, granularity)
+            bucket_leaf_rows.setdefault(bucket_key, []).append(row)
+        series = list(bucket_map.values())
+        for bucket in series:
+            bucket_key = str(bucket.get("bucket") or "")
+            rows_in_bucket = bucket_rows.get(bucket_key, [])
+            leaf_rows_in_bucket = bucket_leaf_rows.get(bucket_key, [])
+            latest_rows = cls._latest_snapshot_rows(rows_in_bucket)
+            latest_leaf_rows = cls._latest_snapshot_rows(leaf_rows_in_bucket)
+            bucket["unprocessed_backlog"] = sum(int(row.unprocessed_backlog or 0) for row in latest_rows)
+            bucket["open_backlog"] = sum(int(row.open_backlog or 0) for row in latest_rows)
+            bucket["avg_first_response_seconds"] = cls._weighted_snapshot_seconds(
+                rows_in_bucket, "avg_first_response_seconds", "first_responded_count"
+            )
+            bucket["avg_first_process_seconds"] = cls._weighted_snapshot_seconds(
+                rows_in_bucket, "avg_first_process_seconds", "processed_count"
+            )
+            bucket["module_counts"] = cls._snapshot_count_rows(latest_leaf_rows, "module_name", "name")
+            bucket["issue_type_counts"] = cls._snapshot_count_rows(latest_leaf_rows, "issue_type_name", "name")
+            bucket["process_rate"] = (
+                round(bucket["processed_in_new_count"] / bucket["new_count"], 4) if bucket["new_count"] else 0
+            )
+            bucket["net_increase"] = bucket["new_count"] - bucket["closed_count"]
+        return {
+            "granularity": granularity,
+            "series": series,
+            "custom_metrics": await cls.get_snapshot_custom_metrics_async(
+                query_db,
+                "daily",
+                begin_date.isoformat() if begin_date else None,
+                end_date.isoformat() if end_date else None,
+                metric_codes,
+                project_ids,
+                module_ids,
+                issue_type_ids,
+                series,
+            ),
+        }
+
+    @classmethod
+    async def get_business_week_snapshot_statistics_async(
+        cls,
+        query_db: AsyncSession,
+        begin_time: datetime | None,
+        end_time: datetime | None,
+        project_ids: list[int] | None = None,
+        module_ids: list[int] | None = None,
+        module_codes: list[str] | None = None,
+        issue_type_ids: list[str] | None = None,
+        automation_scope_module_ids: list[int] | None = None,
+        automation_scope_module_name_includes: list[str] | None = None,
+    ) -> dict:
+        """
+        获取业务周周期快照口径的 overview 统计。
+        :param query_db: 数据库会话。
+        :param begin_time: 开始时间。
+        :param end_time: 结束时间。
+        :param project_ids: 项目ID过滤。
+        :param module_ids: 模块ID过滤。
+        :param module_codes: 模块业务码过滤。
+        :param issue_type_ids: 工单类型编码过滤。
+        :param automation_scope_module_ids: 自动化关注范围已解析的模块 ID。
+        :param automation_scope_module_name_includes: 自动化关注范围模块名称关键字。
+        :return: snake_case 统计结果。
+        """
+        use_leaf_scope = bool(
+            project_ids
+            or module_ids
+            or module_codes
+            or issue_type_ids
+            or automation_scope_module_ids is not None
+            or automation_scope_module_name_includes is not None
+        )
+        rows = await TicketStatisticsPeriodSnapshotDao.list_between_async(
+            query_db,
+            begin_time,
+            end_time,
+            period_type=TicketStatisticsPeriodSnapshotDao.PERIOD_TYPE_BUSINESS_WEEK,
+            snapshot_scope="leaf" if use_leaf_scope else "all",
+            project_ids=project_ids if use_leaf_scope else None,
+            module_ids=module_ids if use_leaf_scope else None,
+            module_codes=module_codes if use_leaf_scope else None,
+            issue_type_ids=issue_type_ids if use_leaf_scope else None,
+            automation_scope_module_ids=automation_scope_module_ids if use_leaf_scope else None,
+            automation_scope_module_name_includes=automation_scope_module_name_includes if use_leaf_scope else None,
+        )
+        leaf_rows = rows if use_leaf_scope else await TicketStatisticsPeriodSnapshotDao.list_between_async(
+            query_db,
+            begin_time,
+            end_time,
+            period_type=TicketStatisticsPeriodSnapshotDao.PERIOD_TYPE_BUSINESS_WEEK,
+            snapshot_scope="leaf",
+        )
+        if not rows:
+            return {
+                "total": 0,
+                "submitted_count": 0,
+                "first_responded_count": 0,
+                "processed_count": 0,
+                "processed_in_new_count": 0,
+                "process_rate": 0,
+                "resolved_count": 0,
+                "closed_count": 0,
+                "unprocessed_count": 0,
+                "processed_status_counts": [],
+                "avg_first_response_seconds": 0,
+                "avg_first_process_seconds": 0,
+                "avg_resolve_seconds": 0,
+                "avg_close_seconds": 0,
+                "module_counts": [],
+                "issue_type_counts": [],
+            }
+        latest_rows = cls._latest_period_snapshot_rows(rows)
+        latest_leaf_rows = cls._latest_period_snapshot_rows(leaf_rows)
+        submitted_count = sum(int(row.submitted_count or 0) for row in rows)
+        first_responded_count = sum(int(row.first_responded_count or 0) for row in rows)
+        processed_count = sum(int(row.processed_count or 0) for row in rows)
+        processed_in_new_count = sum(int(row.processed_in_new_count or 0) for row in rows)
+        resolved_count = sum(int(row.resolved_count or 0) for row in rows)
+        closed_count = sum(int(row.closed_count or 0) for row in rows)
+        total_count = sum(int(row.total_count or 0) for row in latest_rows)
+        unprocessed_backlog = sum(int(row.unprocessed_backlog or 0) for row in latest_rows)
+        return {
+            "total": total_count,
+            "submitted_count": submitted_count,
+            "first_responded_count": first_responded_count,
+            "processed_count": processed_count,
+            "processed_in_new_count": processed_in_new_count,
+            "process_rate": round(processed_in_new_count / submitted_count, 4) if submitted_count else 0,
+            "resolved_count": resolved_count,
+            "closed_count": closed_count,
+            "unprocessed_count": unprocessed_backlog,
+            "processed_status_counts": [
+                {"status": "processed", "label": "已处理", "count": processed_in_new_count},
+                {"status": "unprocessed", "label": "未处理", "count": unprocessed_backlog},
+            ],
+            "avg_first_response_seconds": cls._weighted_snapshot_seconds(
+                rows, "avg_first_response_seconds", "first_responded_count"
+            ),
+            "avg_first_process_seconds": cls._weighted_snapshot_seconds(
+                rows, "avg_first_process_seconds", "processed_count"
+            ),
+            "avg_resolve_seconds": cls._weighted_snapshot_seconds(rows, "avg_resolve_seconds", "resolved_count"),
+            "avg_close_seconds": cls._weighted_snapshot_seconds(rows, "avg_close_seconds", "closed_count"),
+            "module_counts": cls._snapshot_count_rows(latest_leaf_rows, "module_name", "module"),
+            "issue_type_counts": cls._snapshot_code_name_rows(latest_leaf_rows, "issue_type_id", "issue_type_name"),
+        }
+
+    @classmethod
+    async def get_business_week_snapshot_trend_async(
+        cls,
+        query_db: AsyncSession,
+        begin_time: datetime | None,
+        end_time: datetime | None,
+        project_ids: list[int] | None = None,
+        module_ids: list[int] | None = None,
+        module_codes: list[str] | None = None,
+        issue_type_ids: list[str] | None = None,
+        metric_codes: list[str] | None = None,
+        automation_scope_module_ids: list[int] | None = None,
+        automation_scope_module_name_includes: list[str] | None = None,
+    ) -> dict:
+        """
+        获取业务周周期快照口径的趋势统计。
+        :param query_db: 数据库会话。
+        :param begin_time: 开始时间。
+        :param end_time: 结束时间。
+        :param project_ids: 项目ID过滤。
+        :param module_ids: 模块ID过滤。
+        :param module_codes: 模块业务码过滤。
+        :param issue_type_ids: 工单类型编码过滤。
+        :param automation_scope_module_ids: 自动化关注范围已解析的模块 ID。
+        :param automation_scope_module_name_includes: 自动化关注范围模块名称关键字。
+        :return: snake_case 趋势结果。
+        """
+        use_leaf_scope = bool(
+            project_ids
+            or module_ids
+            or module_codes
+            or issue_type_ids
+            or automation_scope_module_ids is not None
+            or automation_scope_module_name_includes is not None
+        )
+        rows = await TicketStatisticsPeriodSnapshotDao.list_between_async(
+            query_db,
+            begin_time,
+            end_time,
+            period_type=TicketStatisticsPeriodSnapshotDao.PERIOD_TYPE_BUSINESS_WEEK,
+            snapshot_scope="leaf" if use_leaf_scope else "all",
+            project_ids=project_ids if use_leaf_scope else None,
+            module_ids=module_ids if use_leaf_scope else None,
+            module_codes=module_codes if use_leaf_scope else None,
+            issue_type_ids=issue_type_ids if use_leaf_scope else None,
+            automation_scope_module_ids=automation_scope_module_ids if use_leaf_scope else None,
+            automation_scope_module_name_includes=automation_scope_module_name_includes if use_leaf_scope else None,
+        )
+        leaf_rows = rows if use_leaf_scope else await TicketStatisticsPeriodSnapshotDao.list_between_async(
+            query_db,
+            begin_time,
+            end_time,
+            period_type=TicketStatisticsPeriodSnapshotDao.PERIOD_TYPE_BUSINESS_WEEK,
+            snapshot_scope="leaf",
+        )
+        if not rows:
+            return {"granularity": "week", "series": []}
+        leaf_rows_by_start: dict[datetime, list[Any]] = {}
+        for row in leaf_rows:
+            leaf_rows_by_start.setdefault(row.period_start_time, []).append(row)
+        series: list[dict[str, Any]] = []
+        for row in rows:
+            bucket_key = row.period_start_time.date().isoformat()
+            leaf_rows_in_bucket = leaf_rows_by_start.get(row.period_start_time, [])
+            new_count = int(row.submitted_count or 0)
+            processed_in_new_count = int(row.processed_in_new_count or 0)
+            closed_count = int(row.closed_count or 0)
+            series.append(
+                {
+                    "bucket": f"{bucket_key}业务周",
+                    "bucket_start": bucket_key,
+                    "new_count": new_count,
+                    "first_responded_count": int(row.first_responded_count or 0),
+                    "processed_count": int(row.processed_count or 0),
+                    "processed_in_new_count": processed_in_new_count,
+                    "process_rate": round(processed_in_new_count / new_count, 4) if new_count else 0,
+                    "resolved_count": int(row.resolved_count or 0),
+                    "closed_count": closed_count,
+                    "net_increase": new_count - closed_count,
+                    "unprocessed_backlog": int(row.unprocessed_backlog or 0),
+                    "open_backlog": int(row.open_backlog or 0),
+                    "avg_first_response_seconds": int(row.avg_first_response_seconds or 0),
+                    "avg_first_process_seconds": int(row.avg_first_process_seconds or 0),
+                    "module_counts": cls._snapshot_count_rows(leaf_rows_in_bucket, "module_name", "name"),
+                    "issue_type_counts": cls._snapshot_count_rows(leaf_rows_in_bucket, "issue_type_name", "name"),
+                    "problem_pattern_counts": [],
+                }
+            )
+        return {
+            "granularity": "week",
+            "series": series,
+            "custom_metrics": await cls.get_snapshot_custom_metrics_async(
+                query_db,
+                "business_week",
+                begin_time.date().isoformat() if begin_time else None,
+                end_time.date().isoformat() if end_time else None,
+                metric_codes,
+                project_ids,
+                module_ids,
+                issue_type_ids,
+                series,
+            ),
+        }
+
+    @classmethod
+    async def get_snapshot_custom_metrics_async(
+        cls,
+        query_db: AsyncSession,
+        snapshot_type: str,
+        begin_key: str | None,
+        end_key: str | None,
+        metric_codes: list[str] | None,
+        project_ids: list[int] | None,
+        module_ids: list[int] | None,
+        issue_type_ids: list[str] | None,
+        series: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """按已返回的时间桶将通用指标快照转换为前端趋势结构。"""
+        if metric_codes == []:
+            return []
+        use_leaf = bool(project_ids or module_ids or issue_type_ids)
+        rows = await TicketStatisticsMetricSnapshotDao.list_between_async(
+            query_db,
+            snapshot_type,
+            begin_key,
+            end_key,
+            metric_codes,
+            project_ids if use_leaf else None,
+            module_ids if use_leaf else None,
+            issue_type_ids if use_leaf else None,
+            "leaf" if use_leaf else "all",
+        )
+        selected = await TicketCustomMetricService.selected_metrics_async(query_db, metric_codes)
+        definitions = {item["metricCode"]: item for item in selected}
+        bucket_maps: dict[tuple[str, str], dict[str, int]] = {}
+        labels: dict[tuple[str, str], str] = {}
+        for row in rows:
+            bucket = next(
+                (
+                    item.get("bucket")
+                    for item in series
+                    if str(item.get("bucketStart") or item.get("bucket_start") or "") == row.snapshot_key
+                    or str(item.get("bucket") or "").startswith(row.snapshot_key)
+                ),
+                row.snapshot_key,
+            )
+            key = (row.metric_code, row.group_code)
+            bucket_maps.setdefault(key, {})[str(bucket)] = (
+                bucket_maps.setdefault(key, {}).get(str(bucket), 0) + int(row.count or 0)
+            )
+            labels[key] = row.group_label
+        result_metrics = []
+        for code, definition in definitions.items():
+            groups = []
+            for group in definition.get("groups", []):
+                group_code = str(group.get("groupCode"))
+                groups.append(
+                    {
+                        "groupCode": group.get("groupCode"),
+                        "groupLabel": labels.get((code, group_code), group.get("label") or group_code),
+                        "countsByBucket": bucket_maps.get((code, group_code), {}),
+                    }
+                )
+            result_metrics.append(
+                {"metricCode": code, "label": definition.get("label") or code, "groups": groups}
+            )
+        return result_metrics
+
+    @staticmethod
+    def _weighted_snapshot_seconds(rows: list[Any], field_name: str, weight_field_name: str) -> int:
+        """
+        按事件数量加权计算快照耗时。
+        :param rows: 快照行列表。
+        :param field_name: 字段名。
+        :param weight_field_name: 权重字段名。
+        :return: 平均秒数。
+        """
+        total_weight = 0
+        total_seconds = 0
+        for row in rows:
+            seconds = int(getattr(row, field_name, 0) or 0)
+            weight = int(getattr(row, weight_field_name, 0) or 0)
+            if seconds <= 0 or weight <= 0:
+                continue
+            total_weight += weight
+            total_seconds += seconds * weight
+        return int(total_seconds / total_weight) if total_weight else 0
+
+    @staticmethod
+    def _latest_snapshot_rows(rows: list[Any]) -> list[Any]:
+        """
+        获取快照集合中最后日期的所有维度行。
+        :param rows: 快照行列表。
+        :return: 最后日期对应的行列表。
+        """
+        if not rows:
+            return []
+        latest_date = max(row.statistics_date for row in rows)
+        return [row for row in rows if row.statistics_date == latest_date]
+
+    @staticmethod
+    def _latest_period_snapshot_rows(rows: list[Any]) -> list[Any]:
+        """
+        获取周期快照集合中最后周期的所有维度行。
+        :param rows: 周期快照行列表。
+        :return: 最后周期对应的行列表。
+        """
+        if not rows:
+            return []
+        latest_start_time = max(row.period_start_time for row in rows)
+        return [row for row in rows if row.period_start_time == latest_start_time]

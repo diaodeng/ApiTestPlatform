@@ -18,10 +18,13 @@ from typing import Any
 
 import httpx
 from dotenv import dotenv_values
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
-from config.database import SessionLocal
+from config.database import AsyncSessionLocal, SessionLocal
 from config.env import AppConfig
 from module_admin.dao.ai_provider_dao import AiProviderDao
 from module_admin.dao.ai_provider_model_dao import AiProviderModelDao
@@ -676,8 +679,8 @@ class TicketAiAnalysisService:
 
     @classmethod
     def _get_version_key(cls, db: Session, version_id: int | None) -> str:
-        """按版本中心ID读取版本标识，仅用于 AI 提示词和结果展示。"""
-        version = TicketVersionDao.get_version_by_id(db, version_id) if version_id else None
+        """按版本中心ID读取版本标识，仅用于 AI 提示词和结果展示（同步链路走 sync DAO）。"""
+        version = TicketVersionDao.get_version_by_id_sync(db, version_id) if version_id else None
         return version.version_key if version else ""
 
     @classmethod
@@ -762,7 +765,7 @@ class TicketAiAnalysisService:
         for record in candidate_records:
             version_id = TicketLogPullService.ensure_ticket_version_id_from_log(db, ticket.ticket_id, record.id)
             if version_id:
-                refreshed_ticket = TicketDao.get_ticket_by_id(db, ticket.ticket_id)
+                refreshed_ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id)
                 if refreshed_ticket:
                     ticket.affected_version_id = refreshed_ticket.affected_version_id
                 return version_id, record
@@ -776,13 +779,19 @@ class TicketAiAnalysisService:
         :param requested_agent_code: 请求指定的 Agent 编码
         :return: Agent 编码
         """
+        agent_model = cls._agent_model()
         requested_code = str(requested_agent_code or "").strip()
         if requested_code:
-            if AgentDao.get_agent_by_code(db, requested_code):
+            # AgentDao 已异步化，本方法处于同步链路（同步 Session），此处内联同步查询避免协程泄漏
+            if db.query(agent_model).filter(
+                agent_model.agent_code == requested_code, agent_model.del_flag == 1
+            ).first():
                 return requested_code
             return ""
         configured_agent_code = cls._get_config_text(db, cls.CONFIG_AGENT_CODE, cls.DEFAULT_AGENT_CODE)
-        if configured_agent_code and AgentDao.get_agent_by_code(db, configured_agent_code):
+        if configured_agent_code and db.query(agent_model).filter(
+            agent_model.agent_code == configured_agent_code, agent_model.del_flag == 1
+        ).first():
             return configured_agent_code
         agent_model = cls._agent_model()
         online_agent = (
@@ -1723,10 +1732,10 @@ class TicketAiAnalysisService:
         :return: 上下文字典
         """
         ticket_payload = CamelCaseUtil.transform_result(ticket)
-        timeline_payload = TicketDao.get_timeline(db, ticket.ticket_id)
-        latest_log_summary = TicketLogPullService.get_latest_summary(db, ticket.ticket_id)
-        messages_payload = CamelCaseUtil.transform_result(TicketDao.list_messages(db, ticket.ticket_id, 80))
-        snapshots_payload = CamelCaseUtil.transform_result(TicketDao.list_snapshots(db, ticket.ticket_id, 10))
+        timeline_payload = TicketDao.get_timeline_sync(db, ticket.ticket_id)
+        latest_log_summary = TicketLogPullService.get_latest_summary_sync(db, ticket.ticket_id)
+        messages_payload = CamelCaseUtil.transform_result(TicketDao.list_messages_sync(db, ticket.ticket_id, 80))
+        snapshots_payload = CamelCaseUtil.transform_result(TicketDao.list_snapshots_sync(db, ticket.ticket_id, 10))
         search_text = " ".join(
             str(item)
             for item in [
@@ -2733,7 +2742,7 @@ class TicketAiAnalysisService:
         :return: RCA 对象
         """
         now = datetime.now()
-        return TicketDao.upsert_rca(
+        return TicketDao.upsert_rca_sync(
             db,
             TicketRca(
                 ticket_id=ticket.ticket_id,
@@ -2786,7 +2795,7 @@ class TicketAiAnalysisService:
         :return: 无
         """
         now = datetime.now()
-        TicketDao.update_ticket(
+        TicketDao.update_ticket_sync(
             db,
             ticket.ticket_id,
             {
@@ -2795,7 +2804,7 @@ class TicketAiAnalysisService:
                 "update_time": now,
             },
         )
-        ai_message = TicketDao.add_message(
+        ai_message = TicketDao.add_message_sync(
             db,
             TicketMessage(
                 ticket_id=ticket.ticket_id,
@@ -2812,11 +2821,11 @@ class TicketAiAnalysisService:
         )
         rca = cls._create_rca_from_result(db, ticket, result_payload, current_user)
         TicketSimilarityCaseService.upsert_draft(db, ticket, rca=rca, source="ai")
-        TicketDao.add_snapshot(
+        TicketDao.add_snapshot_sync(
             db,
             TicketSnapshot(
                 ticket_id=ticket.ticket_id,
-                version=TicketDao.get_next_snapshot_version(db, ticket.ticket_id),
+                version=TicketDao.get_next_snapshot_version_sync(db, ticket.ticket_id),
                 summary=str(result_payload.get("analysis_summary") or ""),
                 root_cause=str(result_payload.get("root_cause") or ""),
                 solution=str(result_payload.get("fix_suggestion") or ""),
@@ -2833,7 +2842,7 @@ class TicketAiAnalysisService:
                 create_time=now,
             ),
         )
-        TicketDao.add_event(
+        TicketDao.add_event_sync(
             db,
             TicketEvent(
                 ticket_id=ticket.ticket_id,
@@ -2989,7 +2998,7 @@ class TicketAiAnalysisService:
         :param current_user: 当前登录用户
         :return: 创建结果
         """
-        ticket = TicketDao.get_ticket_by_id(db, ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(db, ticket_id)
         if not ticket:
             return CrudResponseModel(is_success=False, message="工单不存在")
         version_id, log_record = cls._ensure_version_id_for_analysis(db, ticket, request)
@@ -3008,7 +3017,7 @@ class TicketAiAnalysisService:
             return CrudResponseModel(is_success=False, message="未找到可用的项目版本仓库映射，请先维护映射配置")
         version_key = cls._get_version_key(db, version_id)
         context_payload = cls._build_context_payload(db, ticket, mapping, log_record, request)
-        prompt_layers = TicketPromptService.resolve_prompt_layers(db, ticket)
+        prompt_layers = TicketPromptService.resolve_prompt_layers_sync(db, ticket)
         selected_prompt_templates = AiPromptTemplateService.get_prompt_template_texts_by_codes(
             db, request.prompt_template_codes
         )
@@ -3020,6 +3029,7 @@ class TicketAiAnalysisService:
         selected_provider = None
         selected_provider_code = str(request.ai_provider_code or "").strip()
         selected_executor = None
+        requested_model_name = ""
         if selected_provider_code:
             selected_provider = cls._resolve_ai_provider(db, selected_provider_code)
             if not selected_provider:
@@ -3222,7 +3232,7 @@ class TicketAiAnalysisService:
             # 协同消息链路已提前写入 question 消息（skip_question_message=True），此处不再重复。
             extra_instruction_text = str(request.extra_instruction or "").strip()
             if not request.skip_question_message and extra_instruction_text:
-                TicketDao.add_message(
+                TicketDao.add_message_sync(
                     db,
                     TicketMessage(
                         ticket_id=ticket.ticket_id,
@@ -3236,7 +3246,7 @@ class TicketAiAnalysisService:
                         create_time=now,
                     ),
                 )
-            TicketDao.add_event(
+            TicketDao.add_event_sync(
                 db,
                 TicketEvent(
                     ticket_id=ticket.ticket_id,
@@ -3299,7 +3309,7 @@ class TicketAiAnalysisService:
         task = TicketAiDao.get_task_by_id(db, task_id)
         if not task or task.ticket_id != ticket_id:
             return CrudResponseModel(is_success=False, message="AI分析任务不存在")
-        ticket = TicketDao.get_ticket_by_id(db, ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(db, ticket_id)
         if not ticket:
             return CrudResponseModel(is_success=False, message="AI分析任务不存在")
         if task.status == TicketAiAnalysisStatus.PENDING_RECOVERY.value:
@@ -3410,7 +3420,7 @@ class TicketAiAnalysisService:
         try:
             if update_data:
                 TicketAiDao.update_task(db, task_id, update_data)
-            TicketDao.add_event(
+            TicketDao.add_event_sync(
                 db,
                 TicketEvent(
                     ticket_id=ticket_id,
@@ -3497,7 +3507,7 @@ class TicketAiAnalysisService:
             status="canceled",
             error_message=f"任务由 {cls._user_name(current_user)} 手动取消",
         )
-        TicketDao.add_event(
+        TicketDao.add_event_sync(
             db,
             TicketEvent(
                 ticket_id=ticket_id,
@@ -3605,6 +3615,32 @@ class TicketAiAnalysisService:
         )
 
     @classmethod
+    async def _mark_repo_default_if_needed_async(
+        cls, db: AsyncSession, mapping: TicketAiRepoMapping, exclude_mapping_id: int | None = None
+    ) -> None:
+        """
+        若映射被设置为默认，则清理同项目下其他默认项（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param mapping: 仓库映射对象
+        :param exclude_mapping_id: 需要排除的映射ID
+        :return: 无
+        """
+        if not mapping.is_default:
+            return
+        filters = [
+            TicketAiRepoMapping.project_id == mapping.project_id,
+            TicketAiRepoMapping.is_default.is_(True),
+        ]
+        if exclude_mapping_id:
+            filters.append(TicketAiRepoMapping.mapping_id != exclude_mapping_id)
+        # Core update：仅清默认标记，不触发 ORM 级联加载。
+        await db.execute(
+            update(TicketAiRepoMapping)
+            .where(*filters)
+            .values(is_default=False, update_time=datetime.now())
+        )
+
+    @classmethod
     def list_repo_mapping_services(cls, db: Session, query: TicketAiRepoMappingQueryModel):
         """
         查询工单 AI 仓库映射列表。
@@ -3662,58 +3698,6 @@ class TicketAiAnalysisService:
             )
         return decorate(mapping_query.all())
 
-    @classmethod
-    def save_repo_mapping_services(
-        cls,
-        db: Session,
-        mapping_object: TicketAiRepoMappingCreateModel | TicketAiRepoMappingUpdateModel,
-        current_user: CurrentUserModel,
-    ) -> CrudResponseModel:
-        """
-        保存工单 AI 仓库映射。
-        :param db: 数据库会话
-        :param mapping_object: 映射参数
-        :param current_user: 当前登录用户
-        :return: 保存结果
-        """
-        now = datetime.now()
-        payload = mapping_object.model_dump(exclude_none=True, by_alias=False)
-        version = (
-            TicketVersionDao.get_version_by_id(db, int(payload["version_id"])) if payload.get("version_id") else None
-        )
-        if not version:
-            return CrudResponseModel(is_success=False, message="请选择版本中心中的有效版本")
-        payload["version_id"] = version.version_id
-        payload["project_id"] = version.project_id
-        payload["project_name"] = version.project_name
-        payload["worker_command"] = payload.get("worker_command") or cls._get_config_text(
-            db, cls.CONFIG_WORKER_COMMAND, cls.DEFAULT_WORKER_COMMAND
-        )
-        payload["create_by"] = payload.get("create_by") or cls._user_name(current_user)
-        payload["update_by"] = cls._user_name(current_user)
-        payload["update_time"] = now
-        try:
-            if "mapping_id" in payload and payload["mapping_id"]:
-                mapping = TicketAiDao.get_repo_mapping_by_id(db, int(payload["mapping_id"]))
-                if not mapping:
-                    return CrudResponseModel(is_success=False, message="仓库映射不存在")
-                payload.pop("mapping_id", None)
-                mapping.is_default = bool(payload.get("is_default"))
-                if mapping.is_default:
-                    cls._mark_repo_default_if_needed(db, mapping, mapping.mapping_id)
-                TicketAiDao.update_repo_mapping(db, mapping.mapping_id, payload)
-                db.commit()
-                return CrudResponseModel(is_success=True, message="更新成功")
-            payload["create_time"] = now
-            mapping = TicketAiRepoMapping(**payload)
-            TicketAiDao.add_repo_mapping(db, mapping)
-            if mapping.is_default:
-                cls._mark_repo_default_if_needed(db, mapping, mapping.mapping_id)
-            db.commit()
-            return CrudResponseModel(is_success=True, message="新增成功")
-        except Exception:
-            db.rollback()
-            raise
 
     @classmethod
     def delete_repo_mapping_services(cls, db: Session, mapping_id: int) -> CrudResponseModel:
@@ -3752,8 +3736,42 @@ class TicketAiAnalysisService:
         return cls._attach_task_version_labels(db, [CamelCaseUtil.transform_result(row) for row in result])
 
     @staticmethod
-    def _attach_task_version_labels(db: Session, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """按任务版本中心ID补充展示字段，不将版本文本写回任务表。"""
+    async def _attach_task_version_labels(db, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """按任务版本中心ID补充展示字段，不将版本文本写回任务表（异步主方法）。"""
+        version_ids = {int(item["versionId"]) for item in items if item.get("versionId")}
+        if version_ids:
+            rows = (
+                (await db.execute(select(TicketVersion).where(TicketVersion.version_id.in_(version_ids))))
+                .scalars()
+                .all()
+            )
+            version_map = {version.version_id: version for version in rows}
+        else:
+            version_map = {}
+        for item in items:
+            version_id = int(item["versionId"]) if item.get("versionId") else None
+            version = version_map.get(version_id)
+            for field_name in (
+                "taskId",
+                "ticketId",
+                "projectId",
+                "mappingId",
+                "auditExecutionId",
+                "sourceLogPullRecordId",
+                "submittedById",
+            ):
+                if item.get(field_name) not in (None, ""):
+                    item[field_name] = str(item[field_name])
+            version = version_map.get(version_id)
+            if version_id:
+                item["versionId"] = str(version_id)
+            item["versionKey"] = version.version_key if version else ""
+            item["versionName"] = version.version_name if version else ""
+        return items
+
+    @staticmethod
+    def _attach_task_version_labels_sync(db: Session, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         version_ids = {int(item["versionId"]) for item in items if item.get("versionId")}
         version_map = (
             {
@@ -3785,30 +3803,46 @@ class TicketAiAnalysisService:
         return items
 
     @classmethod
-    def get_latest_summary_map(cls, db: Session, ticket_ids: list[int]) -> dict[int, dict[str, Any]]:
+    async def get_latest_summary_map(cls, db, ticket_ids: list[int]) -> dict[int, dict[str, Any]]:
         """
-        查询多个工单的最新 AI 分析摘要。
+        查询多个工单的最新 AI 分析摘要（异步主方法）。
         :param db: 数据库会话
         :param ticket_ids: 工单ID列表
         :return: 以工单ID为键的摘要映射
         """
-        latest_map = TicketAiDao.list_latest_tasks_by_ticket_ids(db, ticket_ids)
+        latest_map = await TicketAiDao.list_latest_tasks_by_ticket_ids(db, ticket_ids)
         summary_map = {ticket_id: cls._serialize_task_summary(task) for ticket_id, task in latest_map.items()}
-        cls._attach_task_version_labels(db, list(summary_map.values()))
+        await cls._attach_task_version_labels(db, list(summary_map.values()))
         return summary_map
 
     @classmethod
-    def get_latest_summary(cls, db: Session, ticket_id: int) -> dict[str, Any] | None:
+    def get_latest_summary_map_sync(cls, db: Session, ticket_ids: list[int]) -> dict[int, dict[str, Any]]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        latest_map = TicketAiDao.list_latest_tasks_by_ticket_ids_sync(db, ticket_ids)
+        summary_map = {ticket_id: cls._serialize_task_summary(task) for ticket_id, task in latest_map.items()}
+        cls._attach_task_version_labels_sync(db, list(summary_map.values()))
+        return summary_map
+
+    @classmethod
+    async def get_latest_summary(cls, db, ticket_id: int) -> dict[str, Any] | None:
         """
-        查询单个工单的最新 AI 分析摘要。
+        查询单个工单的最新 AI 分析摘要（异步主方法）。
         :param db: 数据库会话
         :param ticket_id: 工单ID
         :return: 摘要信息
         """
-        task = TicketAiDao.get_latest_task_by_ticket_id(db, ticket_id)
+        task = await TicketAiDao.get_latest_task_by_ticket_id(db, ticket_id)
         if not task:
             return None
-        return cls._attach_task_version_labels(db, [cls._serialize_task_summary(task)])[0]
+        return (await cls._attach_task_version_labels(db, [cls._serialize_task_summary(task)]))[0]
+
+    @classmethod
+    def get_latest_summary_sync(cls, db: Session, ticket_id: int) -> dict[str, Any] | None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        task = TicketAiDao.get_latest_task_by_ticket_id_sync(db, ticket_id)
+        if not task:
+            return None
+        return cls._attach_task_version_labels_sync(db, [cls._serialize_task_summary(task)])[0]
 
     @classmethod
     def _serialize_task_summary(cls, task: TicketAiAnalysisTask) -> dict[str, Any]:
@@ -4307,7 +4341,7 @@ class TicketAiAnalysisService:
             )
             return
         cls._log_task_step(task_id, "LOAD", "读取工单记录", ticket_id=getattr(task, "ticket_id", None))
-        ticket = TicketDao.get_ticket_by_id(db, task.ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(db, task.ticket_id)
         if not ticket:
             cls._log_task_step(task_id, "FAIL", "工单不存在或已删除", ticket_id=task.ticket_id)
             cls._mark_task_status(
@@ -4550,7 +4584,7 @@ class TicketAiAnalysisService:
 
         ticket_payload = cls._json_safe_value(CamelCaseUtil.transform_result(ticket))
         timeline_payload = cls._json_safe_value(
-            CamelCaseUtil.transform_result(TicketDao.get_timeline(db, ticket.ticket_id))
+            CamelCaseUtil.transform_result(TicketDao.get_timeline_sync(db, ticket.ticket_id))
         )
         raw_stdout = ""
         raw_stderr = ""
@@ -4984,7 +5018,7 @@ class TicketAiAnalysisService:
         task = TicketAiDao.get_task_by_id(db, task_id)
         if not task or task.ticket_id != ticket_id:
             return CrudResponseModel(is_success=False, message="AI分析任务不存在")
-        ticket = TicketDao.get_ticket_by_id(db, ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(db, ticket_id)
         if not ticket:
             return CrudResponseModel(is_success=False, message="工单不存在或已删除")
         if task.status not in cls.REPLY_RESEND_ALLOWED_STATUSES:
@@ -4997,7 +5031,7 @@ class TicketAiAnalysisService:
                 is_success=False,
                 message="该任务结果已回帖过，无需补发；如需再次通知请重新提交分析",
             )
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         group_config = config.get("groupPush") if isinstance(config.get("groupPush"), dict) else {}
         raw_follow_up = (
             group_config.get("aiResultFollowUp")
@@ -5023,7 +5057,7 @@ class TicketAiAnalysisService:
             sync_scene=TicketSyncGroupPushService.resolve_sync_scene_from_meta(meta),
         )
         operator = cls._user_name(current_user) if current_user else "system"
-        TicketDao.add_event(
+        TicketDao.add_event_sync(
             db,
             TicketEvent(
                 ticket_id=ticket_id,
@@ -5039,6 +5073,1465 @@ class TicketAiAnalysisService:
             ),
         )
         db.commit()
+        if bool(result.get("skipped")):
+            return CrudResponseModel(
+                is_success=False,
+                message=f"回帖未发送: {result.get('skipReason') or '-'}",
+            )
+        success_count = int(result.get("successCount") or 0)
+        if success_count <= 0:
+            return CrudResponseModel(is_success=False, message="回帖发送失败，请检查群锚点与飞书凭证后重试")
+        return CrudResponseModel(
+            is_success=True,
+            message=f"回帖已补发到 {success_count} 个群",
+        )
+
+
+    # ------------------------------------------------------------------
+    # 批12 异步化：接口层异步主方法（语义与同步版逐行对照）。
+    # 后台执行链（_run_task→_process_task，专用 ThreadPoolExecutor）保留同步版。
+    # ------------------------------------------------------------------
+
+    @classmethod
+    async def _get_config_text_async(cls, db: AsyncSession, config_key: str, default: str) -> str:
+        """
+        获取系统参数文本值（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param config_key: 参数键名
+        :param default: 默认值
+        :return: 参数值
+        """
+        stmt = select(SysConfig).where(SysConfig.config_key == config_key).limit(1)
+        config_row = (await db.execute(stmt)).scalars().first()
+        if not config_row or config_row.config_value in (None, ""):
+            return default
+        return str(config_row.config_value).strip()
+
+    @classmethod
+    async def _get_config_int_async(cls, db: AsyncSession, config_key: str, default: int) -> int:
+        """
+        获取系统参数整数值（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param config_key: 参数键名
+        :param default: 默认值
+        :return: 整数值
+        """
+        raw_value = await cls._get_config_text_async(db, config_key, "")
+        if not raw_value:
+            return default
+        try:
+            return int(raw_value)
+        except Exception:
+            return default
+
+    @classmethod
+    async def _resolve_workspace_root_async(cls, db: AsyncSession) -> Path:
+        """
+        解析 AI 分析工作区根目录（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :return: 工作区根目录
+        """
+        raw_root = await cls._get_config_text_async(db, cls.CONFIG_WORKSPACE_ROOT, str(cls.DEFAULT_WORKSPACE_ROOT))
+        root = Path(raw_root).expanduser()
+        if not root.is_absolute():
+            root = Path(__file__).resolve().parents[4] / root
+        return root.resolve()
+
+    @classmethod
+    async def _resolve_project_name_async(cls, db: AsyncSession, project_id: int | None) -> str:
+        """
+        根据项目ID获取项目名称（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param project_id: 项目ID
+        :return: 项目名称
+        """
+        if not project_id:
+            return ""
+        stmt = (
+            select(HrmProject)
+            .where(
+                HrmProject.project_id == project_id,
+                HrmProject.status == QtrDataStatusEnum.normal.value,
+                HrmProject.del_flag == "0",
+            )
+            .limit(1)
+        )
+        project = (await db.execute(stmt)).scalars().first()
+        return getattr(project, "project_name", "") or ""
+
+    @classmethod
+    async def _get_version_key_async(cls, db: AsyncSession, version_id: int | None) -> str:
+        """按版本中心ID读取版本标识（异步主方法，语义与同步版一致）。"""
+        version = await TicketVersionDao.get_version_by_id(db, version_id) if version_id else None
+        return version.version_key if version else ""
+
+    @classmethod
+    async def _resolve_mapping_async(
+        cls,
+        db: AsyncSession,
+        ticket: Ticket,
+        request: TicketAiAnalysisRequestModel | None = None,
+    ) -> TicketAiRepoMapping | None:
+        """
+        解析 AI 仓库映射（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param ticket: 工单对象
+        :param request: AI分析请求对象
+        :return: 仓库映射对象
+        """
+        version_id = cls._resolve_version_id(ticket, request)
+        if not version_id:
+            return None
+        if request and request.mapping_id:
+            mapping = await TicketAiDao.get_repo_mapping_by_id_async(db, request.mapping_id)
+            if (
+                mapping
+                and mapping.enabled
+                and mapping.project_id == ticket.project_id
+                and (mapping.version_id == version_id)
+            ):
+                return mapping
+        if ticket.project_id:
+            return await TicketAiDao.get_repo_mapping_by_project_and_version_id_async(
+                db, ticket.project_id, version_id
+            )
+        return None
+
+    @classmethod
+    async def _resolve_log_pull_record_async(
+        cls, db: AsyncSession, ticket_id: int, record_id: int | None = None
+    ) -> TicketLogPullRecord | None:
+        """
+        解析用于 AI 分析的日志拉取记录（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :param record_id: 指定日志记录ID
+        :return: 日志拉取记录对象
+        """
+        if record_id:
+            record = await TicketLogPullDao.get_record_by_id_async(db, record_id)
+            if not record or record.ticket_id != ticket_id or record.status != "success":
+                return None
+            return record
+        # AI 分析只使用已完成下载的日志，避免“最新”记录仍在拉取或已经失败时下发无效日志。
+        return await TicketLogPullDao.get_latest_success_record_by_ticket_id_async(db, ticket_id)
+
+    @classmethod
+    async def _ensure_version_id_for_analysis_async(
+        cls,
+        db: AsyncSession,
+        ticket: Ticket,
+        request: TicketAiAnalysisRequestModel | None = None,
+    ) -> tuple[int | None, TicketLogPullRecord | None]:
+        """
+        解析 AI 分析版本中心ID，缺失时尝试从日志拉取记录提取并回填（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param ticket: 工单对象
+        :param request: AI分析请求对象
+        :return: 版本中心ID与用于分析的日志记录
+        """
+        selected_log_record = await cls._resolve_log_pull_record_async(
+            db,
+            ticket.ticket_id,
+            request.log_pull_record_id if request else None,
+        )
+        version_id = cls._resolve_version_id(ticket, request)
+        if version_id:
+            return version_id, selected_log_record
+
+        candidate_records: list[TicketLogPullRecord] = []
+        if selected_log_record:
+            candidate_records.append(selected_log_record)
+        latest_success_record = await TicketLogPullDao.get_latest_success_record_by_ticket_id_async(
+            db, ticket.ticket_id
+        )
+        if latest_success_record and all(record.id != latest_success_record.id for record in candidate_records):
+            candidate_records.append(latest_success_record)
+
+        for record in candidate_records:
+            version_id = await TicketLogPullService.ensure_ticket_version_id_from_log_async(
+                db, ticket.ticket_id, record.id
+            )
+            if version_id:
+                refreshed_ticket = await TicketDao.get_ticket_by_id(db, ticket.ticket_id)
+                if refreshed_ticket:
+                    ticket.affected_version_id = refreshed_ticket.affected_version_id
+                return version_id, record
+        return None, selected_log_record or latest_success_record
+
+    @classmethod
+    async def _resolve_agent_code_async(cls, db: AsyncSession, requested_agent_code: str | None = None) -> str:
+        """
+        解析 AI 分析任务使用的 Agent 编码（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param requested_agent_code: 请求指定的 Agent 编码
+        :return: Agent 编码
+        """
+        agent_model = cls._agent_model()
+        requested_code = str(requested_agent_code or "").strip()
+        if requested_code:
+            agent = await AgentDao.get_agent_by_code(db, requested_code)
+            return requested_code if agent else ""
+        configured_agent_code = await cls._get_config_text_async(db, cls.CONFIG_AGENT_CODE, cls.DEFAULT_AGENT_CODE)
+        if configured_agent_code and await AgentDao.get_agent_by_code(db, configured_agent_code):
+            return configured_agent_code
+        online_agent = (
+            await db.execute(
+                select(agent_model.agent_code)
+                .where(
+                    agent_model.del_flag == 1,
+                    agent_model.status == 2,
+                    agent_model.agent_code.isnot(None),
+                    agent_model.agent_code != "",
+                )
+                .order_by(agent_model.agent_id)
+                .limit(1)
+            )
+        ).first()
+        if online_agent and online_agent[0]:
+            return str(online_agent[0]).strip()
+        return ""
+
+    @classmethod
+    async def _validate_agent_connected_async(
+        cls, db: AsyncSession, requested_agent_code: str | None = None
+    ) -> tuple[bool, str, str]:
+        """
+        校验 Agent 是否可用并返回解析后的编码（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param requested_agent_code: 请求指定的 Agent 编码
+        :return: (是否可用, 错误信息, 解析后的编码)
+        """
+        resolved_code = await cls._resolve_agent_code_async(db, requested_agent_code)
+        if resolved_code:
+            agent = await AgentDao.get_agent_by_code(db, resolved_code)
+            if agent:
+                return True, "", resolved_code
+            return False, "Agent配置不存在或已删除", ""
+        return False, "没有可用的在线 Agent，请检查 Agent 连接或系统参数配置", ""
+
+    @classmethod
+    async def _resolve_log_analysis_options_async(
+        cls,
+        db: AsyncSession,
+        request: TicketAiAnalysisRequestModel | None = None,
+    ) -> dict[str, str]:
+        """
+        解析 AI 日志分析选项，手动请求优先，系统配置兜底（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param request: AI分析请求对象
+        :return: 日志分析选项
+        """
+        configured_mode = await cls._get_config_text_async(
+            db, cls.CONFIG_LOG_ANALYSIS_MODE, cls.DEFAULT_LOG_ANALYSIS_MODE
+        )
+        configured_strategy = await cls._get_config_text_async(
+            db,
+            cls.CONFIG_LOG_WINDOW_MISSING_STRATEGY,
+            cls.DEFAULT_LOG_WINDOW_MISSING_STRATEGY,
+        )
+        return {
+            "mode": cls._normalize_log_analysis_mode(
+                request.log_analysis_mode if request and request.log_analysis_mode else configured_mode
+            ),
+            "windowMissingStrategy": cls._normalize_log_window_missing_strategy(
+                request.log_window_missing_strategy
+                if request and request.log_window_missing_strategy
+                else configured_strategy
+            ),
+        }
+
+    @classmethod
+    async def _resolve_ai_provider_async(cls, db: AsyncSession, provider_code: str | None = None):
+        """
+        解析 AI Provider 配置（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param provider_code: Provider编码
+        :return: Provider数据库对象或None
+        """
+        normalized_code = str(provider_code or "").strip()
+        if not normalized_code:
+            return None
+        return await AiProviderDao.get_ai_provider_by_code_async(db, normalized_code)
+
+    @classmethod
+    async def _build_context_payload_async(
+        cls,
+        db: AsyncSession,
+        ticket: Ticket,
+        mapping: TicketAiRepoMapping,
+        log_record: TicketLogPullRecord | None,
+        request: TicketAiAnalysisRequestModel | None = None,
+    ) -> dict[str, Any]:
+        """
+        构建 AI 分析上下文载荷（异步主方法，与同步版逐行对齐（嵌套结构））。
+        :param db: 异步数据库会话
+        :param ticket: 工单对象
+        :param mapping: 仓库映射
+        :param log_record: 日志拉取记录
+        :param request: AI分析请求对象
+        :return: 上下文载荷字典
+        """
+        ticket_payload = CamelCaseUtil.transform_result(ticket)
+        timeline_payload = await TicketDao.get_timeline(db, ticket.ticket_id)
+        latest_log_summary = await TicketLogPullService.get_latest_summary(db, ticket.ticket_id)
+        messages_rows = await TicketDao.list_messages(db, ticket.ticket_id, 80)
+        snapshots_rows = await TicketDao.list_snapshots(db, ticket.ticket_id, 10)
+        messages_payload = CamelCaseUtil.transform_result(messages_rows)
+        snapshots_payload = CamelCaseUtil.transform_result(snapshots_rows)
+        search_text = " ".join(
+            str(item)
+            for item in [
+                ticket.title,
+                ticket.description,
+                ticket.root_cause,
+                ticket.solution,
+                ticket.module_name,
+                ticket.category_name,
+            ]
+            if item
+        )
+        similar_tickets = [
+            item
+            for item in await TicketEmbeddingService.search_tickets_async(db, search_text, 6)
+            if item.get("ticketId") != ticket.ticket_id
+        ][:5]
+        # 相似度检索的分页扫描会 expire_all() 清空会话身份映射（批9 内存优化），
+        # 工单与映射实体被置为过期；同步会话可透明重查，异步会话属性访问会触发
+        # MissingGreenlet，因此这里显式刷新后续仍要序列化的两个实体。
+        await db.refresh(ticket)
+        await db.refresh(mapping)
+        log_content_payload: dict[str, Any] | None = None
+        source_log_view_mode = "stored"
+        source_log_record_id: int | None = None
+        log_options = await cls._resolve_log_analysis_options_async(db, request)
+        request_begin_time, request_end_time = cls._resolve_request_log_time_range(request)
+        has_request_time_window = bool(request_begin_time or request_end_time)
+        if log_record:
+            source_log_record_id = log_record.id
+            try:
+                log_query = TicketLogPullContentQueryModel(view_mode="stored")
+                if has_request_time_window and log_options["windowMissingStrategy"] == "server_extract":
+                    log_query = TicketLogPullContentQueryModel(
+                        view_mode="original",
+                        log_begin_time=request_begin_time,
+                        log_end_time=request_end_time,
+                    )
+                log_content_model = await TicketLogPullService.get_log_pull_content_services_async(
+                    db, log_record.id, log_query
+                )
+                if log_content_model:
+                    log_text = cls._decode_log_text(log_content_model.text)
+                    should_agent_extract_window = bool(
+                        has_request_time_window
+                        and log_options["windowMissingStrategy"] == "agent_extract"
+                        and not log_text.strip()
+                    )
+                    log_content_payload = {
+                        "recordId": log_content_model.record_id,
+                        "viewBeginTime": log_content_model.view_begin_time,
+                        "viewEndTime": log_content_model.view_end_time,
+                        "viewSource": log_content_model.view_source,
+                        "wholeArchiveMode": should_agent_extract_window
+                        or not bool(log_content_model.view_begin_time or log_content_model.view_end_time),
+                        "contentSummary": log_content_model.content_summary,
+                        "matchedEntryCount": log_content_model.matched_entry_count,
+                        "archiveEntryCount": log_content_model.archive_entry_count,
+                        "storagePath": log_content_model.storage_path,
+                        "commandResultUrl": log_content_model.command_result_url,
+                        "text": cls._truncate_middle(log_text, cls.DEFAULT_CONTEXT_LOG_MAX_CHARS),
+                        "textTruncatedForAi": len(log_text) > cls.DEFAULT_CONTEXT_LOG_MAX_CHARS,
+                        "textOriginalCharCount": len(log_text),
+                        "analysisMode": log_options["mode"],
+                        "windowMissingStrategy": log_options["windowMissingStrategy"],
+                        "requestedBeginTime": request_begin_time,
+                        "requestedEndTime": request_end_time,
+                        "serverExtractedForAi": bool(
+                            has_request_time_window and log_options["windowMissingStrategy"] == "server_extract"
+                        ),
+                        "agentShouldExtractWindow": should_agent_extract_window,
+                    }
+                    source_log_view_mode = str(log_content_model.view_source or "stored")
+                elif has_request_time_window:
+                    log_content_payload = {
+                        "recordId": log_record.id,
+                        "viewBeginTime": None,
+                        "viewEndTime": None,
+                        "viewSource": "agent_extract",
+                        "wholeArchiveMode": True,
+                        "contentSummary": "数据库无已截取正文，AI 分析将由 Agent 按时间窗口从整包日志截取。",
+                        "matchedEntryCount": 0,
+                        "archiveEntryCount": getattr(log_record, "archive_entry_count", 0) or 0,
+                        "storagePath": getattr(log_record, "storage_path", "") or "",
+                        "commandResultUrl": getattr(log_record, "command_result_url", "") or "",
+                        "text": "",
+                        "textTruncatedForAi": False,
+                        "textOriginalCharCount": 0,
+                        "analysisMode": log_options["mode"],
+                        "windowMissingStrategy": log_options["windowMissingStrategy"],
+                        "requestedBeginTime": request_begin_time,
+                        "requestedEndTime": request_end_time,
+                        "agentShouldExtractWindow": True,
+                    }
+                    source_log_view_mode = "agent_extract"
+            except Exception as exc:
+                logger.warning(f"获取工单日志上下文失败: {exc}")
+                if has_request_time_window:
+                    log_content_payload = {
+                        "recordId": log_record.id,
+                        "viewBeginTime": None,
+                        "viewEndTime": None,
+                        "viewSource": "agent_extract_fallback",
+                        "wholeArchiveMode": True,
+                        "contentSummary": "服务端截取日志失败，AI 分析将降级为 Agent 按时间窗口从整包日志截取。",
+                        "matchedEntryCount": 0,
+                        "archiveEntryCount": getattr(log_record, "archive_entry_count", 0) or 0,
+                        "storagePath": getattr(log_record, "storage_path", "") or "",
+                        "commandResultUrl": getattr(log_record, "command_result_url", "") or "",
+                        "text": "",
+                        "textTruncatedForAi": False,
+                        "textOriginalCharCount": 0,
+                        "analysisMode": log_options["mode"],
+                        "windowMissingStrategy": log_options["windowMissingStrategy"],
+                        "requestedBeginTime": request_begin_time,
+                        "requestedEndTime": request_end_time,
+                        "agentShouldExtractWindow": True,
+                    }
+                    source_log_view_mode = "agent_extract_fallback"
+        elif has_request_time_window:
+            log_content_payload = {
+                "recordId": None,
+                "viewBeginTime": None,
+                "viewEndTime": None,
+                "viewSource": "missing",
+                "wholeArchiveMode": False,
+                "contentSummary": "本次 AI 分析指定了日志时间窗口，但未关联日志拉取记录。",
+                "matchedEntryCount": 0,
+                "archiveEntryCount": 0,
+                "storagePath": "",
+                "commandResultUrl": "",
+                "text": "",
+                "textTruncatedForAi": False,
+                "textOriginalCharCount": 0,
+                "analysisMode": log_options["mode"],
+                "windowMissingStrategy": log_options["windowMissingStrategy"],
+                "requestedBeginTime": request_begin_time,
+                "requestedEndTime": request_end_time,
+            }
+        return {
+            "ticket": ticket_payload,
+            "timeline": cls._json_safe_value(CamelCaseUtil.transform_result(timeline_payload)),
+            "messages": cls._json_safe_value(messages_payload),
+            "snapshots": cls._json_safe_value(snapshots_payload),
+            "latestSnapshot": cls._json_safe_value(snapshots_payload[0]) if snapshots_payload else None,
+            "similarTickets": cls._json_safe_value(similar_tickets),
+            "latestLogPull": cls._json_safe_value(latest_log_summary),
+            "sourceLogPull": cls._json_safe_value(log_content_payload),
+            "mapping": cls._json_safe_value(CamelCaseUtil.transform_result(mapping)),
+            "sourceLogPullRecordId": source_log_record_id,
+            "sourceLogViewMode": source_log_view_mode,
+            "logAnalysisMode": log_options["mode"],
+            "logWindowMissingStrategy": log_options["windowMissingStrategy"],
+            "logRequestedBeginTime": request_begin_time,
+            "logRequestedEndTime": request_end_time,
+        }
+
+    @classmethod
+    async def _resolve_task_attempt_no_async(cls, task: TicketAiAnalysisTask) -> int:
+        """
+        解析任务当前已有的调用尝试序号（异步主方法，语义与同步版一致）。
+        首次创建的任务没有 attempt_of_task_id 记录，序号视为 1。
+        :param task: AI 分析任务
+        :return: 当前尝试次数
+        """
+        audit_execution_id = getattr(task, "audit_execution_id", None)
+        if not audit_execution_id:
+            return 1
+        try:
+            async with AsyncSessionLocal() as audit_db:
+                execution = await AiTaskExecutionDao.get_ai_task_execution_by_id_async(
+                    audit_db, int(audit_execution_id)
+                )
+                payload = getattr(execution, "request_payload", None) if execution else None
+                if isinstance(payload, str):
+                    payload = cls._loads(payload, {})
+                if isinstance(payload, dict) and payload.get("attempt_of_task_id"):
+                    return int(payload.get("attempt_no") or 1)
+        except Exception as exc:
+            logger.warning(f"解析任务尝试序号失败，按首次重试处理: task_id={task.task_id}, error={exc}")
+        return 1
+
+    @classmethod
+    async def _record_reuse_event_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket: Ticket,
+        reused_task: TicketAiAnalysisTask,
+        request_fingerprint: str,
+        current_user: CurrentUserModel,
+    ) -> None:
+        """
+        记录一次“复用历史成功结果”事件（异步主方法，语义与同步版一致）。
+        写失败只告警不影响幂等返回。
+        :param db: 异步数据库会话
+        :param ticket: 工单对象
+        :param reused_task: 被复用的历史成功任务
+        :param request_fingerprint: 本次请求指纹
+        :param current_user: 当前登录用户
+        :return: 无
+        """
+        try:
+            await AiTaskExecutionDao.add_ai_task_execution_dao_async(
+                db,
+                cls._build_execution_payload(
+                    task_type="ticket_ai_analysis",
+                    task_name="工单AI分析",
+                    source_type="ticket",
+                    source_id=ticket.ticket_id,
+                    source_ref=ticket.ticket_no or str(ticket.ticket_id),
+                    request_payload={
+                        "task_id": reused_task.task_id,
+                        "ticket_id": ticket.ticket_id,
+                        "request_fingerprint": request_fingerprint,
+                        "reused_from_task_id": reused_task.task_id,
+                        "reused_from_audit_execution_id": getattr(reused_task, "audit_execution_id", None),
+                        "usage_state": "not_called",
+                    },
+                    status="reused",
+                    created_by_id=cls._user_id(current_user),
+                    created_by_name=cls._user_name(current_user),
+                ),
+            )
+            await db.commit()
+        except Exception as exc:
+            await db.rollback()
+            logger.warning(f"记录复用事件审计失败（不影响结果返回）: task_id={reused_task.task_id}, error={exc}")
+
+    @classmethod
+    async def _ensure_task_execution_record_async(
+        cls,
+        db: AsyncSession,
+        task: TicketAiAnalysisTask,
+        ticket: Ticket | None = None,
+    ) -> int | None:
+        """
+        为工单 AI 任务补齐审计记录，并回写审计ID（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param task: AI任务
+        :param ticket: 工单对象
+        :return: 审计ID
+        """
+        if getattr(task, "audit_execution_id", None):
+            return int(task.audit_execution_id)
+
+        context_payload = (
+            task.analysis_context if isinstance(task.analysis_context, dict) else cls._loads(task.analysis_context, {})
+        )
+        provider_code = str((context_payload or {}).get("selectedAiProviderCode") or "").strip() or None
+        selected_provider = (
+            await AiProviderDao.get_ai_provider_by_code_async(db, provider_code) if provider_code else None
+        )
+        model_name = str((context_payload or {}).get("selectedWorkerModel") or "").strip() or None
+        if not model_name and selected_provider and str(selected_provider.default_model or "").strip():
+            model_name = str(selected_provider.default_model).strip()
+
+        execution = await AiTaskExecutionDao.add_ai_task_execution_dao_async(
+            db,
+            cls._build_execution_payload(
+                task_type="ticket_ai_analysis",
+                task_name="工单AI分析",
+                source_type="ticket",
+                source_id=int(getattr(ticket, "ticket_id", None) or task.ticket_id),
+                source_ref=str(getattr(ticket, "ticket_no", "") or getattr(task, "ticket_id", "") or ""),
+                provider_code=provider_code,
+                model_name=model_name,
+                base_url=(str(getattr(selected_provider, "base_url", "") or "").strip() or None),
+                request_payload={
+                    "task_id": task.task_id,
+                    "ticket_id": task.ticket_id,
+                    "version_id": task.version_id,
+                    "agent_code": (context_payload or {}).get("selectedAgentCode"),
+                },
+                status="pending",
+                created_by_id=getattr(task, "submitted_by_id", None),
+                created_by_name=getattr(task, "submitted_by_name", None),
+            ),
+        )
+        await TicketAiDao.update_task_async(
+            db,
+            task.task_id,
+            {
+                "audit_execution_id": execution.execution_id,
+                "update_time": datetime.now(),
+            },
+        )
+        task.audit_execution_id = execution.execution_id
+        return int(execution.execution_id)
+
+    @classmethod
+    async def _mark_task_status_async(cls, db: AsyncSession, task_id: int, **fields: Any) -> None:
+        """
+        落库任务状态与附加字段（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param task_id: 任务主键
+        :param fields: 状态与附加字段
+        :return: 无
+        """
+        await TicketAiDao.update_task_async(db, task_id, fields)
+
+    @classmethod
+    async def _update_execution_record_async(
+        cls,
+        db: AsyncSession,
+        execution_id: int | None,
+        *,
+        status: str | None = None,
+        response_payload: dict[str, Any] | None = None,
+        response_text: str | None = None,
+        token_usage: dict[str, Any] | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        """
+        更新审计执行记录（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param execution_id: 审计记录ID
+        :param status: 执行状态
+        :param response_payload: 响应载荷
+        :param response_text: 响应文本
+        :param token_usage: Token用量
+        :param error_message: 错误信息
+        :return: 无
+        """
+        if not execution_id:
+            return
+        update_data: dict[str, Any] = {}
+        if status is not None:
+            update_data["status"] = status
+        if response_payload is not None:
+            update_data["request_payload"] = cls._compact_execution_payload(
+                cls._json_safe_value(response_payload)
+            )
+        if response_text is not None:
+            update_data["response_text"] = cls._truncate_execution_text(response_text)
+        if token_usage is not None:
+            update_data["token_usage"] = cls._json_safe_value(token_usage)
+        if error_message is not None:
+            update_data["error_message"] = cls._truncate_execution_text(error_message)
+        if not update_data:
+            return
+        await AiTaskExecutionDao.edit_ai_task_execution_dao_async(db, int(execution_id), update_data)
+
+    @classmethod
+    async def list_repo_mapping_services_async(cls, db: AsyncSession, query: TicketAiRepoMappingQueryModel):
+        """
+        查询工单 AI 仓库映射列表（异步主方法，语义与同步版一致：保持 ORM 实体分页）。
+        :param db: 异步数据库会话
+        :param query: 查询参数
+        :return: 分页结果或列表
+        """
+        stmt = await TicketAiDao.build_repo_mapping_stmt_async(query)
+
+        def decorate(
+            rows: list[TicketAiRepoMapping], version_map: dict[int, TicketVersion]
+        ) -> list[TicketAiRepoMappingResponseModel]:
+            items = [TicketAiRepoMappingListItem(mapping=row, version=version_map.get(row.version_id)) for row in rows]
+            return [
+                TicketAiRepoMappingResponseModel(
+                    mapping_id=item.mapping.mapping_id,
+                    project_id=item.mapping.project_id,
+                    project_name=item.mapping.project_name,
+                    version_id=item.mapping.version_id,
+                    repo_url=item.mapping.repo_url,
+                    branch_name=item.mapping.branch_name,
+                    local_repo_path=item.mapping.local_repo_path,
+                    workspace_root=item.mapping.workspace_root,
+                    worker_command=item.mapping.worker_command,
+                    is_default=item.mapping.is_default,
+                    enabled=item.mapping.enabled,
+                    remark=item.mapping.remark,
+                    extra_data=item.mapping.extra_data,
+                    create_by=item.mapping.create_by,
+                    update_by=item.mapping.update_by,
+                    create_time=item.mapping.create_time,
+                    update_time=item.mapping.update_time,
+                    version_name=item.version.version_name if item.version else "",
+                )
+                for item in items
+            ]
+
+        # 先取当前页（或全量）实体，再按实体上的版本ID批量查版本中心
+        if query.is_page:
+            total = (
+                await db.execute(select(func.count()).select_from(stmt.order_by(None).subquery()))
+            ).scalar() or 0
+            rows = (
+                (await db.execute(stmt.offset((query.page_num - 1) * query.page_size).limit(query.page_size)))
+                .scalars()
+                .all()
+            )
+        else:
+            rows = (await db.execute(stmt)).scalars().all()
+        version_ids = {row.version_id for row in rows if row.version_id}
+        version_map: dict[int, TicketVersion] = {}
+        if version_ids:
+            version_rows = (
+                (await db.execute(select(TicketVersion).where(TicketVersion.version_id.in_(version_ids))))
+                .scalars()
+                .all()
+            )
+            version_map = {version.version_id: version for version in version_rows}
+        if query.is_page:
+            return PageResponseModel(
+                rows=decorate(rows, version_map),
+                page_num=query.page_num,
+                page_size=query.page_size,
+                total=total,
+                has_next=total > query.page_num * query.page_size,
+            )
+        return decorate(rows, version_map)
+
+    @classmethod
+    async def save_repo_mapping_services_async(
+        cls,
+        db: AsyncSession,
+        mapping_object: TicketAiRepoMappingCreateModel | TicketAiRepoMappingUpdateModel,
+        current_user: CurrentUserModel,
+    ) -> CrudResponseModel:
+        """
+        保存工单 AI 仓库映射（异步主方法，校验与分支语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param mapping_object: 映射参数
+        :param current_user: 当前登录用户
+        :return: 保存结果
+        """
+        now = datetime.now()
+        payload = mapping_object.model_dump(exclude_none=True, by_alias=False)
+        version = (
+            await TicketVersionDao.get_version_by_id(db, int(payload["version_id"]))
+            if payload.get("version_id")
+            else None
+        )
+        if not version:
+            return CrudResponseModel(is_success=False, message="请选择版本中心中的有效版本")
+        payload["version_id"] = version.version_id
+        payload["project_id"] = version.project_id
+        payload["project_name"] = version.project_name
+        payload["worker_command"] = payload.get("worker_command") or await cls._get_config_text_async(
+            db, cls.CONFIG_WORKER_COMMAND, cls.DEFAULT_WORKER_COMMAND
+        )
+        payload["create_by"] = payload.get("create_by") or cls._user_name(current_user)
+        payload["update_by"] = cls._user_name(current_user)
+        payload["update_time"] = now
+        try:
+            if "mapping_id" in payload and payload["mapping_id"]:
+                mapping = await TicketAiDao.get_repo_mapping_by_id_async(db, int(payload["mapping_id"]))
+                if not mapping:
+                    return CrudResponseModel(is_success=False, message="仓库映射不存在")
+                payload.pop("mapping_id", None)
+                mapping.is_default = bool(payload.get("is_default"))
+                if mapping.is_default:
+                    await cls._mark_repo_default_if_needed_async(db, mapping, mapping.mapping_id)
+                await TicketAiDao.update_repo_mapping_async(db, mapping.mapping_id, payload)
+                await db.commit()
+                return CrudResponseModel(is_success=True, message="更新成功")
+            payload["create_time"] = now
+            mapping = TicketAiRepoMapping(**payload)
+            await TicketAiDao.add_repo_mapping_async(db, mapping)
+            if mapping.is_default:
+                await cls._mark_repo_default_if_needed_async(db, mapping, mapping.mapping_id)
+            await db.commit()
+            return CrudResponseModel(is_success=True, message="新增成功")
+        except Exception:
+            await db.rollback()
+            raise
+
+    @classmethod
+    async def delete_repo_mapping_services_async(cls, db: AsyncSession, mapping_id: int) -> CrudResponseModel:
+        """
+        删除工单 AI 仓库映射（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param mapping_id: 映射主键
+        :return: 删除结果
+        """
+        mapping = await TicketAiDao.get_repo_mapping_by_id_async(db, mapping_id)
+        if not mapping:
+            return CrudResponseModel(is_success=False, message="仓库映射不存在")
+        await TicketAiDao.delete_repo_mapping_async(db, mapping_id)
+        await db.commit()
+        return CrudResponseModel(is_success=True, message="删除成功")
+
+    @classmethod
+    async def get_task_list_services_async(
+        cls, db: AsyncSession, ticket_id: int, query: TicketAiAnalysisTaskQueryModel
+    ):
+        """
+        查询工单 AI 分析任务列表（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :param query: 查询参数
+        :return: 分页结果或列表
+        """
+        result = await TicketAiDao.list_ticket_tasks_async(db, ticket_id, query)
+        if query.is_page:
+            # AsyncPageUtil.paginate 的 rows 已是 CamelCase dict，直接补充版本标签。
+            result.rows = await cls._attach_task_version_labels(db, list(result.rows))
+            return result
+        return await cls._attach_task_version_labels(db, list(result))
+
+
+
+    # ------------------------------------------------------------------
+    # 批12 异步化：create/retry/cancel/resend 入口（语义与同步版逐行对照）
+    # ------------------------------------------------------------------
+
+    @classmethod
+    async def create_analysis_task_services_async(
+        cls,
+        db: AsyncSession,
+        ticket_id: int,
+        request: TicketAiAnalysisRequestModel,
+        current_user: CurrentUserModel,
+    ) -> CrudResponseModel:
+        """
+        创建工单 AI 分析任务（异步主方法，流程与同步版逐行对齐）。
+        :param db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :param request: AI分析提交参数
+        :param current_user: 当前登录用户
+        :return: 创建结果
+        """
+        ticket = await TicketDao.get_ticket_by_id(db, ticket_id)
+        if not ticket:
+            return CrudResponseModel(is_success=False, message="工单不存在")
+        version_id, log_record = await cls._ensure_version_id_for_analysis_async(db, ticket, request)
+        if request.log_pull_record_id and not log_record:
+            return CrudResponseModel(
+                is_success=False,
+                message="选择的日志记录不存在、不属于当前工单，或尚未下载成功",
+            )
+        if not version_id:
+            return CrudResponseModel(
+                is_success=False,
+                message="未获取到版本中心记录，请先选择版本或确认日志中包含版本号",
+            )
+        mapping = await cls._resolve_mapping_async(db, ticket, request)
+        if not mapping:
+            return CrudResponseModel(is_success=False, message="未找到可用的项目版本仓库映射，请先维护映射配置")
+        version_key = await cls._get_version_key_async(db, version_id)
+        context_payload = await cls._build_context_payload_async(db, ticket, mapping, log_record, request)
+        prompt_layers = await TicketPromptService.resolve_prompt_layers(db, ticket)
+        selected_prompt_templates = await AiPromptTemplateService.get_prompt_template_texts_by_codes_async(
+            db, request.prompt_template_codes
+        )
+        context_payload["forceRefresh"] = bool(request.force_refresh)
+        if request.prompt_template_codes:
+            context_payload["selectedPromptTemplateCodes"] = request.prompt_template_codes
+        if selected_prompt_templates:
+            context_payload["selectedPromptTemplates"] = selected_prompt_templates
+        selected_provider = None
+        selected_provider_code = str(request.ai_provider_code or "").strip()
+        selected_executor = None
+        requested_model_name = ""
+        if selected_provider_code:
+            selected_provider = await cls._resolve_ai_provider_async(db, selected_provider_code)
+            if not selected_provider:
+                return CrudResponseModel(is_success=False, message="未找到可用的AI Provider配置")
+            selected_executor = cls._resolve_executor(selected_provider, request.executor)
+            try:
+                AiProviderCapabilityService.require_provider_eligibility(
+                    selected_provider,
+                    usage="ticket_analysis_worker",
+                    executor=selected_executor,
+                )
+            except ValueError as exc:
+                return CrudResponseModel(is_success=False, message=str(exc))
+            context_payload["selectedAiProviderCode"] = selected_provider.provider_code
+            context_payload["selectedAiProviderName"] = selected_provider.provider_name
+            context_payload["selectedAiProviderPlatform"] = selected_provider.platform_code
+            context_payload["selectedAiProviderProtocol"] = selected_provider.api_protocol
+            requested_model_name = str(request.ai_model_name or "").strip()
+            if requested_model_name:
+                selected_model = await AiProviderModelDao.get_provider_model_by_id_async(
+                    db, selected_provider.provider_id, requested_model_name
+                )
+                if not selected_model or not bool(selected_model.enabled):
+                    return CrudResponseModel(
+                        is_success=False,
+                        message=f"模型[{requested_model_name}]不属于当前Provider的启用模型目录",
+                    )
+            context_payload["selectedWorkerModel"] = requested_model_name or selected_provider.default_model
+            context_payload["selectedExecutor"] = selected_executor
+            # 判断是否需要 resume
+            resume_from_workspace_path: str | None = None
+            if request.resume and selected_provider_code:
+                last_task = await TicketAiDao.get_last_successful_task_by_ticket_async(db, ticket.ticket_id)
+                if last_task:
+                    last_ctx = last_task.analysis_context or {}
+                    last_provider = str(last_ctx.get("selectedAiProviderCode") or "").strip()
+                    last_provider_protocol = str(last_ctx.get("selectedAiProviderProtocol") or "").strip()
+                    current_provider_protocol = str(selected_provider.api_protocol or "").strip().lower()
+                    if last_provider == selected_provider_code and last_provider_protocol == current_provider_protocol:
+                        last_ws = str(getattr(last_task, "workspace_path", "") or "").strip()
+                        if last_ws:
+                            resume_from_workspace_path = last_ws
+                            logger.info(
+                                f"工单 AI 分析 resume: ticket_id={ticket.ticket_id}, "
+                                f"provider={selected_provider_code}, protocol={current_provider_protocol}, "
+                                f"from={resume_from_workspace_path}"
+                            )
+            if not request.agent_code and str(selected_provider.preferred_agent_code or "").strip():
+                provider_agent_code = str(selected_provider.preferred_agent_code).strip()
+                context_payload["selectedAgentCode"] = (
+                    provider_agent_code if await AgentDao.get_agent_by_code(db, provider_agent_code) else ""
+                )
+        if request.agent_code:
+            context_payload["selectedAgentCode"] = request.agent_code
+        if str(request.extra_instruction or "").strip():
+            context_payload["extraInstruction"] = str(request.extra_instruction).strip()
+        context_payload["promptLayers"] = prompt_layers
+        schema_payload = cls._build_result_schema(ticket, mapping, version_key)
+        workspace_root = await cls._resolve_workspace_root_async(db)
+        task_id = snowIdWorker.get_id()
+        workspace_dir = workspace_root / f"ticket_{ticket.ticket_id}" / f"task_{task_id}"
+        task_context_payload = cls._build_task_context_snapshot(context_payload, request)
+
+        prompt_template = cls._build_prompt(
+            "{workspace_path}",
+            mapping,
+            ticket,
+            version_key=version_key,
+            prompt_layers=prompt_layers,
+            prompt_templates=selected_prompt_templates,
+            extra_instruction=request.extra_instruction or "",
+            log_analysis_mode=str(context_payload.get("logAnalysisMode") or "digest"),
+            source_logs_path="{source_logs_path}",
+        )
+        # 最终提示词包含系统约束和用户选择，必须以最终文本参与指纹计算。
+        request_fingerprint = cls._build_analysis_request_fingerprint(
+            ticket=ticket,
+            mapping=mapping,
+            version_key=version_key,
+            context_payload=context_payload,
+            prompt_template=prompt_template,
+            schema_payload=schema_payload,
+            request=request,
+            task_id=task_id,
+        )
+        task_context_payload["requestFingerprint"] = request_fingerprint
+
+        if not request.force_refresh:
+            successful_task = await TicketAiDao.get_successful_task_by_request_fingerprint_async(
+                db, request_fingerprint
+            )
+            if successful_task:
+                logger.info(
+                    f"工单 AI 分析命中成功指纹，复用历史结果: ticket_id={ticket_id}, "
+                    f"request_fingerprint={request_fingerprint}, task_id={successful_task.task_id}"
+                )
+                await cls._record_reuse_event_async(
+                    db,
+                    ticket=ticket,
+                    reused_task=successful_task,
+                    request_fingerprint=request_fingerprint,
+                    current_user=current_user,
+                )
+                return CrudResponseModel(
+                    is_success=True,
+                    message="AI分析请求已命中，直接返回历史成功结果",
+                    result=CamelCaseUtil.transform_result(successful_task),
+                    outcome="reused",
+                )
+            active_task = await TicketAiDao.get_active_task_by_request_fingerprint_async(db, request_fingerprint)
+            if active_task:
+                logger.info(
+                    f"工单 AI 分析命中执行中的请求，复用任务: ticket_id={ticket_id}, "
+                    f"request_fingerprint={request_fingerprint}, task_id={active_task.task_id}"
+                )
+                return CrudResponseModel(
+                    is_success=True,
+                    message="相同AI分析请求已在执行中，直接返回原任务",
+                    result=CamelCaseUtil.transform_result(active_task),
+                    outcome="attached",
+                )
+
+        # 幂等命中不需要 Agent 在线；只有确实要创建新任务时才校验连接状态。
+        agent_available, agent_error_message, resolved_agent_code = await cls._validate_agent_connected_async(
+            db, str(context_payload.get("selectedAgentCode") or "").strip()
+        )
+        if not agent_available:
+            return CrudResponseModel(is_success=False, message=agent_error_message)
+        context_payload["selectedAgentCode"] = resolved_agent_code
+        task_context_payload = cls._build_task_context_snapshot(context_payload, request)
+        task_context_payload["requestFingerprint"] = request_fingerprint
+
+        now = datetime.now()
+        audit_execution = await AiTaskExecutionDao.add_ai_task_execution_dao_async(
+            db,
+            cls._build_execution_payload(
+                task_type="ticket_ai_analysis",
+                task_name="工单AI分析",
+                source_type="ticket",
+                source_id=ticket.ticket_id,
+                source_ref=ticket.ticket_no or str(ticket.ticket_id),
+                provider_code=(
+                    selected_provider.provider_code if selected_provider else (selected_provider_code or None)
+                ),
+                model_name=requested_model_name or (selected_provider.default_model if selected_provider else None),
+                base_url=(str(selected_provider.base_url or "").strip() or None) if selected_provider else None,
+                request_payload={
+                    "task_id": task_id,
+                    "ticket_id": ticket.ticket_id,
+                    "version_id": version_id,
+                    "mapping_id": mapping.mapping_id,
+                    "agent_code": context_payload.get("selectedAgentCode"),
+                    "source_log_pull_record_id": context_payload.get("sourceLogPullRecordId"),
+                    "prompt_template_codes": list(request.prompt_template_codes or []),
+                },
+                status="pending",
+                created_by_id=cls._user_id(current_user),
+                created_by_name=cls._user_name(current_user),
+            ),
+        )
+        task = TicketAiAnalysisTask(
+            task_id=task_id,
+            ticket_id=ticket.ticket_id,
+            project_id=ticket.project_id,
+            mapping_id=mapping.mapping_id,
+            version_id=version_id,
+            project_name=await cls._resolve_project_name_async(db, ticket.project_id),
+            repo_url=mapping.repo_url,
+            branch_name=mapping.branch_name,
+            local_repo_path=mapping.local_repo_path,
+            workspace_root=str(workspace_root),
+            workspace_path=str(workspace_dir),
+            prompt_path=str(workspace_dir / "prompt.txt"),
+            result_path=str(workspace_dir / "result.json"),
+            command_line="",
+            status=TicketAiAnalysisStatus.CREATED.value,
+            status_desc="待执行",
+            error_message=None,
+            prompt_text=prompt_template,
+            raw_output="",
+            analysis_result=None,
+            analysis_context=task_context_payload,
+            audit_execution_id=audit_execution.execution_id,
+            source_log_pull_record_id=context_payload.get("sourceLogPullRecordId"),
+            source_log_view_mode=str(context_payload.get("sourceLogViewMode") or "stored"),
+            request_fingerprint=request_fingerprint,
+            success_fingerprint=None,
+            # 新任务即为活跃任务：直接占活跃锁，同指纹并发创建由唯一索引兜底。
+            active_lock=request_fingerprint,
+            submitted_by_id=cls._user_id(current_user),
+            submitted_by_name=cls._user_name(current_user),
+            create_by=cls._user_name(current_user),  # type: ignore[arg-type]
+            update_by=cls._user_name(current_user),  # type: ignore[arg-type]
+            create_time=now,
+            update_time=now,
+        )
+        try:
+            await cls._mark_repo_default_if_needed_async(db, mapping)
+            await TicketAiDao.add_task_async(db, task)
+            # 实际创建新任务时，把用户本次分析的重点说明（追问内容）写入消息流，
+            # 供 AI 分析记录区完整展示“我的追问 → AI分析”链路。
+            # 协同消息链路已提前写入 question 消息（skip_question_message=True），此处不再重复。
+            extra_instruction_text = str(request.extra_instruction or "").strip()
+            if not request.skip_question_message and extra_instruction_text:
+                await TicketDao.add_message(
+                    db,
+                    TicketMessage(
+                        ticket_id=ticket.ticket_id,
+                        role="user",
+                        message_type="question",
+                        content=extra_instruction_text,
+                        reference_type="ai_analysis",
+                        reference_id=task.task_id,
+                        created_by_id=cls._user_id(current_user),
+                        created_by_name=cls._user_name(current_user) or "system",
+                        create_time=now,
+                    ),
+                )
+            await TicketDao.add_event(
+                db,
+                TicketEvent(
+                    ticket_id=ticket.ticket_id,
+                    event_type=TicketEventType.ANALYSIS.value,
+                    operator_id=cls._user_id(current_user),
+                    operator_name=cls._user_name(current_user),
+                    content="提交AI分析任务",
+                    event_data={
+                        "task_id": task.task_id,
+                        "mapping_id": mapping.mapping_id,
+                        "version_id": version_id,
+                        "repo_url": mapping.repo_url,
+                        "branch_name": mapping.branch_name,
+                        "agent_code": request.agent_code or None,
+                        "ai_provider_code": selected_provider.provider_code if selected_provider else None,
+                    },
+                    create_time=now,
+                ),
+            )
+            await db.commit()
+            cls.queue_task(task.task_id)
+            result = CamelCaseUtil.transform_result(task)
+            return CrudResponseModel(is_success=True, message="AI分析任务已提交", result=result, outcome="created")
+        except IntegrityError:
+            # 并发提交同一指纹：活跃锁唯一索引冲突。回滚后按幂等语义返回原活跃任务。
+            await db.rollback()
+            active_task = await TicketAiDao.get_active_task_by_request_fingerprint_async(db, request_fingerprint)
+            if active_task:
+                logger.info(
+                    f"工单 AI 分析并发提交命中活跃锁，复用原任务: request_fingerprint={request_fingerprint}, "
+                    f"task_id={active_task.task_id}"
+                )
+                return CrudResponseModel(
+                    is_success=True,
+                    message="相同AI分析请求已在执行中，直接返回原任务",
+                    result=CamelCaseUtil.transform_result(active_task),
+                    outcome="attached",
+                )
+            raise
+        except Exception:
+            await db.rollback()
+            raise
+
+    @classmethod
+    async def retry_analysis_task_services_async(
+        cls,
+        db: AsyncSession,
+        ticket_id: int,
+        task_id: int,
+        current_user: CurrentUserModel,
+    ) -> CrudResponseModel:
+        """
+        重新提交指定任务ID的 AI 分析任务（异步主方法，校验分支与同步版一致）。
+        :param db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :param task_id: 任务ID
+        :param current_user: 当前登录用户
+        :return: 重试结果
+        """
+        task = await TicketAiDao.get_task_by_id_async(db, task_id)
+        if not task or task.ticket_id != ticket_id:
+            return CrudResponseModel(is_success=False, message="AI分析任务不存在")
+        ticket = await TicketDao.get_ticket_by_id(db, ticket_id)
+        if not ticket:
+            return CrudResponseModel(is_success=False, message="AI分析任务不存在")
+        if task.status == TicketAiAnalysisStatus.PENDING_RECOVERY.value:
+            # 恢复等待中的任务不允许重试：补交结果随时可能到达并自动写回，
+            # 重新派发会与客户端仍在执行的 Worker 冲突；需要立即重跑请先取消。
+            return CrudResponseModel(
+                is_success=False,
+                message="任务正在等待 Agent 补交结果自动恢复，请稍候；如需立即重新执行请先取消任务",
+                result=CamelCaseUtil.transform_result(task),
+            )
+        if task.status == TicketAiAnalysisStatus.SUCCESS.value and task.analysis_result:
+            await cls._record_reuse_event_async(
+                db,
+                ticket=ticket,
+                reused_task=task,
+                request_fingerprint=str(getattr(task, "request_fingerprint", "") or ""),
+                current_user=current_user,
+            )
+            return CrudResponseModel(
+                is_success=True,
+                message="AI分析任务已完成，直接返回历史结果",
+                result=CamelCaseUtil.transform_result(task),
+                outcome="reused",
+            )
+        request_fingerprint = str(getattr(task, "request_fingerprint", "") or "").strip()
+        if request_fingerprint:
+            successful_task = await TicketAiDao.get_successful_task_by_request_fingerprint_async(
+                db, request_fingerprint
+            )
+            if successful_task and successful_task.task_id != task.task_id:
+                logger.info(
+                    f"工单 AI 分析重试命中成功指纹，复用历史结果: ticket_id={ticket_id}, "
+                    f"request_fingerprint={request_fingerprint}, task_id={successful_task.task_id}"
+                )
+                await cls._record_reuse_event_async(
+                    db,
+                    ticket=ticket,
+                    reused_task=successful_task,
+                    request_fingerprint=request_fingerprint,
+                    current_user=current_user,
+                )
+                return CrudResponseModel(
+                    is_success=True,
+                    message="AI分析请求已命中，直接返回历史成功结果",
+                    result=CamelCaseUtil.transform_result(successful_task),
+                    outcome="reused",
+                )
+            active_task = await TicketAiDao.get_active_task_by_request_fingerprint_async(db, request_fingerprint)
+            if active_task and active_task.task_id != task.task_id:
+                return CrudResponseModel(
+                    is_success=True,
+                    message="相同AI分析请求已在执行中，直接返回原任务",
+                    result=CamelCaseUtil.transform_result(active_task),
+                    outcome="attached",
+                )
+        with cls._executor_lock:
+            if task_id in cls._active_task_ids:
+                return CrudResponseModel(is_success=False, message="当前AI分析任务正在执行中，请稍后重试")
+        now = datetime.now()
+        update_data: dict[str, Any] = {
+            "update_by": cls._user_name(current_user),
+            "update_time": now,
+        }
+        if task.status in (TicketAiAnalysisStatus.FAILED.value, TicketAiAnalysisStatus.CANCELED.value):
+            # 重试=一次新的真实调用尝试：新建独立审计记录并关联到任务，
+            # 原审计记录保持终态不可变，历次尝试的 token 与失败原因各自可追溯。
+            prior_audit_id = getattr(task, "audit_execution_id", None)
+            prior_attempt_no = await cls._resolve_task_attempt_no_async(task)
+            new_audit_execution = await AiTaskExecutionDao.add_ai_task_execution_dao_async(
+                db,
+                cls._build_execution_payload(
+                    task_type="ticket_ai_analysis",
+                    task_name="工单AI分析",
+                    source_type="ticket",
+                    source_id=task.ticket_id,
+                    # 来源引用与首次创建保持同一口径：优先业务工单号，工单号缺失时才回退系统ID，
+                    # 避免重试审计的来源引用从 INC 编号变成纯数字 ticket_id。
+                    source_ref=str(getattr(ticket, "ticket_no", "") or task.ticket_id),
+                    provider_code=cls._resolve_task_provider_code(task),
+                    model_name=cls._resolve_task_model_name(task),
+                    request_payload={
+                        "task_id": task.task_id,
+                        "ticket_id": task.ticket_id,
+                        "version_id": task.version_id,
+                        "mapping_id": task.mapping_id,
+                        "request_fingerprint": request_fingerprint or None,
+                        "attempt_of_task_id": task.task_id,
+                        "attempt_no": prior_attempt_no + 1,
+                        "attempt_source": "retry",
+                        "prior_audit_execution_id": prior_audit_id,
+                    },
+                    status="pending",
+                    created_by_id=cls._user_id(current_user),
+                    created_by_name=cls._user_name(current_user),
+                ),
+            )
+            update_data.update(
+                {
+                    "status": TicketAiAnalysisStatus.CREATED.value,
+                    "status_desc": "待重试",
+                    "error_message": None,
+                    "started_at": None,
+                    "finished_at": None,
+                    "success_fingerprint": None,
+                    "audit_execution_id": int(new_audit_execution.execution_id),
+                }
+            )
+        try:
+            if update_data:
+                await TicketAiDao.update_task_async(db, task_id, update_data)
+            await TicketDao.add_event(
+                db,
+                TicketEvent(
+                    ticket_id=ticket_id,
+                    event_type=TicketEventType.ANALYSIS.value,
+                    operator_id=cls._user_id(current_user),
+                    operator_name=cls._user_name(current_user),
+                    content="重试AI分析任务",
+                    event_data={
+                        "task_id": task.task_id,
+                        "origin_status": task.status,
+                        "version_id": task.version_id,
+                        "repo_url": task.repo_url,
+                        "branch_name": task.branch_name,
+                    },
+                    create_time=now,
+                ),
+            )
+            await db.commit()
+            cls.queue_task(task_id)
+            refreshed = await TicketAiDao.get_task_by_id_async(db, task_id)
+            return CrudResponseModel(
+                is_success=True,
+                message="AI分析任务已重新提交",
+                result=CamelCaseUtil.transform_result(refreshed or task),
+                outcome="retried",
+            )
+        except Exception:
+            await db.rollback()
+            raise
+
+    @classmethod
+    async def cancel_analysis_task_services_async(
+        cls,
+        db: AsyncSession,
+        ticket_id: int,
+        task_id: int,
+        current_user: CurrentUserModel,
+    ) -> CrudResponseModel:
+        """
+        协作式取消指定 AI 分析任务（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :param task_id: 任务ID
+        :param current_user: 当前登录用户
+        :return: 取消结果
+        """
+        task = await TicketAiDao.get_task_by_id_async(db, task_id)
+        if not task or task.ticket_id != ticket_id:
+            return CrudResponseModel(is_success=False, message="AI分析任务不存在")
+        if task.status not in (
+            TicketAiAnalysisStatus.CREATED.value,
+            TicketAiAnalysisStatus.RUNNING.value,
+            TicketAiAnalysisStatus.PENDING_RECOVERY.value,
+        ):
+            return CrudResponseModel(
+                is_success=True,
+                message="任务已结束，无需取消",
+                result=CamelCaseUtil.transform_result(task),
+            )
+        now = datetime.now()
+        notify_agent_code = str((task.analysis_context or {}).get("selectedAgentCode") or "").strip() if isinstance(
+            task.analysis_context, dict
+        ) else ""
+        if not notify_agent_code:
+            notify_agent_code = await cls._resolve_agent_code_async(db, None)
+        await cls._mark_task_status_async(
+            db,
+            task_id,
+            status=TicketAiAnalysisStatus.CANCELED.value,
+            status_desc="用户取消",
+            error_message=f"任务由 {cls._user_name(current_user)} 手动取消",
+            finished_at=now,
+            command_line=task.command_line or "",
+        )
+        audit_execution_id = getattr(task, "audit_execution_id", None)
+        await cls._update_execution_record_async(
+            db,
+            audit_execution_id,
+            status="canceled",
+            error_message=f"任务由 {cls._user_name(current_user)} 手动取消",
+        )
+        await TicketDao.add_event(
+            db,
+            TicketEvent(
+                ticket_id=ticket_id,
+                event_type=TicketEventType.ANALYSIS.value,
+                operator_id=cls._user_id(current_user),
+                operator_name=cls._user_name(current_user),
+                content="取消AI分析任务",
+                event_data={
+                    "task_id": task.task_id,
+                    "origin_status": task.status,
+                    "version_id": task.version_id,
+                },
+                create_time=now,
+            ),
+        )
+        await db.commit()
+        logger.info(
+            f"工单 AI 分析任务已取消: task_id={task_id}, ticket_id={ticket_id}, operator={cls._user_name(current_user)}"
+        )
+        # 执行中的任务向 Agent 发送取消通知（协作式：Agent 尽力停止 Worker，
+        # 通知失败不影响取消结果，Worker 迟到结果会被服务端丢弃写回）。
+        if task.status == TicketAiAnalysisStatus.RUNNING.value and notify_agent_code:
+            cls._notify_agent_task_canceled(notify_agent_code, task_id)
+        refreshed = await TicketAiDao.get_task_by_id_async(db, task_id)
+        return CrudResponseModel(
+            is_success=True,
+            message="AI分析任务已取消",
+            result=CamelCaseUtil.transform_result(refreshed or task),
+        )
+
+    @classmethod
+    async def resend_result_reply_services_async(
+        cls,
+        db: AsyncSession,
+        ticket_id: int,
+        task_id: int,
+        current_user: CurrentUserModel,
+    ) -> CrudResponseModel:
+        """
+        手动补发 AI 分析结果回帖到工单群话题（异步主方法）。
+
+        补发视为明确手动意图：跳过回帖总开关与 sendOn 时机匹配、跳过工单级幂等，
+        但保留任务级幂等（已回帖过的任务拒绝重复补发）与无锚点策略判定。
+        群推送主编排（send_ai_result_thread_reply）依赖未迁移的同步域，
+        该段经 run_in_threadpool 桥接（阶段5 迁移后拆除）。
+        :param db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :param task_id: AI任务ID
+        :param current_user: 当前登录用户
+        :return: 补发结果
+        """
+        from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+        from modules.ticket.service.sync.ticket_sync_group_push_service import TicketSyncGroupPushService
+
+        task = await TicketAiDao.get_task_by_id_async(db, task_id)
+        if not task or task.ticket_id != ticket_id:
+            return CrudResponseModel(is_success=False, message="AI分析任务不存在")
+        ticket = await TicketDao.get_ticket_by_id(db, ticket_id)
+        if not ticket:
+            return CrudResponseModel(is_success=False, message="工单不存在或已删除")
+        if task.status not in cls.REPLY_RESEND_ALLOWED_STATUSES:
+            return CrudResponseModel(
+                is_success=False,
+                message=f"任务状态为 {task.status}，仅分析成功或失败的任务支持补发回帖",
+            )
+        if await TicketAiDao.is_result_replied_async(db, task_id):
+            return CrudResponseModel(
+                is_success=False,
+                message="该任务结果已回帖过，无需补发；如需再次通知请重新提交分析",
+            )
+        config = await TicketSyncConfigService.load_sync_config(db)
+        group_config = config.get("groupPush") if isinstance(config.get("groupPush"), dict) else {}
+        raw_follow_up = (
+            group_config.get("aiResultFollowUp")
+            if isinstance(group_config.get("aiResultFollowUp"), dict)
+            else {}
+        )
+        # 手动补发为明确意图：强制 enabled+sendOn=always（终态非取消即匹配），
+        # 保留 replyInThread/template/noAnchorStrategy 等形式配置跟随当前全局配置。
+        follow_up_config = {**raw_follow_up, "enabled": True, "sendOn": "always"}
+        meta = TicketSyncGroupPushService.build_meta(
+            ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
+        )
+        sync_scene = TicketSyncGroupPushService.resolve_sync_scene_from_meta(meta)
+
+        def _send_via_sync_chain():
+            # 群推送主编排仍为同步域（send_auto_group_message_once 依赖同步飞书外发），
+            # 经线程池执行；桥接闭包内用独立同步会话重查工单，避免跨会话共享 ORM。
+            with SessionLocal() as bridge_db:
+                bridge_ticket = TicketDao.get_ticket_by_id_sync(bridge_db, ticket_id)
+                if not bridge_ticket:
+                    return {"skipped": True, "skipReason": "工单不存在或已删除"}
+                result, _, _ = TicketSyncGroupPushService.send_ai_result_thread_reply(
+                    bridge_db,
+                    ticket=bridge_ticket,
+                    meta=meta,
+                    follow_up_config=follow_up_config,
+                    ai_task_status=str(task.status or ""),
+                    ai_task_id=task_id,
+                    ai_result_payload=task.analysis_result if isinstance(task.analysis_result, dict) else None,
+                    ai_error_message=str(getattr(task, "error_message", "") or ""),
+                    override="on",
+                    sync_scene=sync_scene,
+                )
+                return result
+
+        result = await run_in_threadpool(_send_via_sync_chain)
+        operator = cls._user_name(current_user) if current_user else "system"
+        await TicketDao.add_event(
+            db,
+            TicketEvent(
+                ticket_id=ticket_id,
+                event_type=TicketEventType.AI_ANALYZED.value,
+                operator_id=cls._user_id(current_user) if current_user else None,
+                operator_name=operator,
+                content=(
+                    f"手动补发AI结果回帖: task_id={task_id}, "
+                    f"{'成功' if result.get('successCount') else '未成功'}"
+                    + (f", 原因={result.get('skipReason')}" if result.get("skipped") else "")
+                ),
+                create_time=datetime.now(),
+            ),
+        )
+        await db.commit()
         if bool(result.get("skipped")):
             return CrudResponseModel(
                 is_success=False,

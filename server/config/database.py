@@ -5,6 +5,7 @@ from urllib.parse import quote_plus
 
 from sqlalchemy import MetaData, create_engine, event
 from sqlalchemy.engine import Engine
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -47,7 +48,24 @@ def _build_database_url() -> str:
     )
 
 
+def _build_async_database_url() -> str:
+    """
+    构建异步驱动连接串：MySQL 使用 aiomysql，SQLite 使用 aiosqlite。
+    :return: 异步 SQLAlchemy 连接串
+    """
+    if DATABASE_BACKEND == "sqlite":
+        sqlite_path = _resolve_sqlite_path(DataBaseConfig.db_sqlite_path)
+        if sqlite_path == ":memory:":
+            return "sqlite+aiosqlite:///:memory:"
+        return f"sqlite+aiosqlite:///{sqlite_path}"
+    return (
+        f"mysql+aiomysql://{DataBaseConfig.db_username}:{quote_plus(DataBaseConfig.db_password)}@"
+        f"{DataBaseConfig.db_host}:{DataBaseConfig.db_port}/{DataBaseConfig.db_database}"
+    )
+
+
 SQLALCHEMY_DATABASE_URL = _build_database_url()
+SQLALCHEMY_ASYNC_DATABASE_URL = _build_async_database_url()
 
 
 def _build_engine() -> Engine:
@@ -102,6 +120,59 @@ def _sqlite_utf8_general_ci(value1: str | None, value2: str | None) -> int:
 engine = _build_engine()
 
 
+def _build_async_engine() -> AsyncEngine:
+    common_kwargs = {
+        "echo": DataBaseConfig.db_echo,
+        "pool_pre_ping": True,
+    }
+
+    if DATABASE_BACKEND == "sqlite":
+        connect_args = {
+            "check_same_thread": False,
+            "timeout": DataBaseConfig.db_connect_timeout,
+        }
+        if SQLALCHEMY_ASYNC_DATABASE_URL.endswith(":memory:"):
+            return create_async_engine(
+                SQLALCHEMY_ASYNC_DATABASE_URL,
+                connect_args=connect_args,
+                poolclass=StaticPool,
+                **common_kwargs,
+            )
+        return create_async_engine(
+            SQLALCHEMY_ASYNC_DATABASE_URL,
+            connect_args=connect_args,
+            **common_kwargs,
+        )
+
+    return create_async_engine(
+        SQLALCHEMY_ASYNC_DATABASE_URL,
+        max_overflow=DataBaseConfig.db_max_overflow,
+        pool_size=DataBaseConfig.db_pool_size,
+        pool_recycle=DataBaseConfig.db_pool_recycle,
+        pool_timeout=DataBaseConfig.db_pool_timeout,
+        connect_args={
+            # aiomysql.connect 只接受 connect_timeout，不接受 pymysql 的
+            # read_timeout/write_timeout（异步驱动以 await 控制超时，无 socket 级参数）；
+            # 读写超时由 SQLALCHEMY_WARN_20/语句超时机制兜底，此处仅保留连接超时
+            "connect_timeout": DataBaseConfig.db_connect_timeout,
+        },
+        **common_kwargs,
+    )
+
+
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+# 异步引擎：MySQL 走 aiomysql（OceanBase MySQL 兼容模式协议一致），SQLite 走 aiosqlite。
+# 会话工厂 expire_on_commit=False 避免 commit 后序列化响应时触发隐式 IO（MissingGreenlet）。
+# 事务边界由 async_get_db 统一控制，语义与同步 get_db_pro 保持一致。
+async_engine = _build_async_engine()
+AsyncSessionLocal = async_sessionmaker(
+    autocommit=False,
+    autoflush=False,
+    bind=async_engine,
+    expire_on_commit=False,
+)
+
 if DATABASE_BACKEND == "sqlite":
     @event.listens_for(engine, "connect")
     def _register_sqlite_compatibility(dbapi_connection, connection_record):  # type: ignore[unused-ignore]
@@ -111,8 +182,21 @@ if DATABASE_BACKEND == "sqlite":
         cursor.execute("PRAGMA foreign_keys = ON")
         cursor.close()
 
+    # 异步引擎同样需要注册排序规则与外键约束：
+    # SQLAlchemy 2.0 要求监听器挂在 sync_engine 上且为同步函数，
+    # 协程操作通过适配层的 run_async 完成（create_collation 是原生同步 API，
+    # 需包一层 async 闭包在驱动事件循环里执行）。
+    @event.listens_for(async_engine.sync_engine, "connect")
+    def _register_async_sqlite_compatibility(dbapi_connection, connection_record):  # type: ignore[unused-ignore]
+        del connection_record
 
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+        async def _setup(raw_connection):
+            raw_connection._conn.create_collation("utf8_general_ci", _sqlite_utf8_general_ci)
+
+        dbapi_connection.run_async(_setup)
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys = ON")
+        cursor.close()
 
 my_metadata = MetaData()
 

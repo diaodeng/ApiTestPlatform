@@ -400,7 +400,7 @@ def test_memory_snapshot_config_service_roundtrip(tmp_path, monkeypatch):
         return fake_row if fake_row._saved else None
 
     monkeypatch.setattr(
-        "modules.metrics.service.memory_snapshot_config_service.ConfigDao.get_config_detail_by_key",
+        "modules.metrics.service.memory_snapshot_config_service.ConfigDao.get_config_detail_by_key_sync",
         classmethod(lambda cls, db, key: fake_get_config(db, key)),
     )
 

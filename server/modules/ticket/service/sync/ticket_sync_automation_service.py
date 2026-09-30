@@ -582,10 +582,10 @@ class TicketSyncAutomationService:
         :param sync_scene: 同步场景，automation 为 None 时从 automationConfig 读取。
         :return: 自动化执行摘要。
         """
-        ticket = TicketDao.get_ticket_by_id(db, ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(db, ticket_id)
         if not ticket:
             return {}
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         automation = sync_object.automation
         notification_config = (
             config.get("automationNotification")
@@ -626,9 +626,9 @@ class TicketSyncAutomationService:
         # 自动化执行时固化通知配置，避免后台日志/AI任务读取到后续修改后的配置。
         ticket_automation["notifyConfig"] = notification_config
         extra_data["ticket_automation"] = ticket_automation
-        TicketDao.update_ticket(db, ticket_id, {"extra_data": extra_data})
+        TicketDao.update_ticket_sync(db, ticket_id, {"extra_data": extra_data})
         db.flush()
-        ticket = TicketDao.get_ticket_by_id(db, ticket_id) or ticket
+        ticket = TicketDao.get_ticket_by_id_sync(db, ticket_id) or ticket
         meta = TicketSyncPayloadService.build_meta(extra_data)
         safe_detected = cls._json_safe_detected(detected)
         summary: dict[str, Any] = {"detected": safe_detected}
@@ -672,8 +672,8 @@ class TicketSyncAutomationService:
                         "update_time": datetime.now(),
                     }
                 )
-                TicketDao.update_ticket(db, ticket_id, update_data)
-                ticket = TicketDao.get_ticket_by_id(db, ticket_id)
+                TicketDao.update_ticket_sync(db, ticket_id, update_data)
+                ticket = TicketDao.get_ticket_by_id_sync(db, ticket_id)
 
             # 相似检索文本与入库向量同构：使用 build_ticket_text（symptom scope），
             # 不再复用 collect_text（其含 raw_payload 全量 JSON 和工单号，超长会击穿
@@ -1059,10 +1059,10 @@ class TicketSyncAutomationService:
                 stage="automation",
             )
         finally:
-            ticket = TicketDao.get_ticket_by_id(db, ticket_id)
+            ticket = TicketDao.get_ticket_by_id_sync(db, ticket_id)
             extra_data = dict(ticket.extra_data or {}) if ticket and isinstance(ticket.extra_data, dict) else {}
             extra_data = TicketSyncPayloadService.attach_meta(extra_data, meta)
-            TicketDao.update_ticket(
+            TicketDao.update_ticket_sync(
                 db,
                 ticket_id,
                 {

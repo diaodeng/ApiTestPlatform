@@ -3,9 +3,10 @@ import json
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from config.get_db import get_db
+from config.get_db import async_get_db, get_db
 from context.request_context import get_current_trace_id
 from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
 from module_admin.entity.vo.user_vo import CurrentUserModel
@@ -131,14 +132,14 @@ async def sync_external_ticket(
 async def pull_pending_sync_tickets(
     request: Request,
     query: TicketSyncPullQueryModel = Depends(),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
     内网系统拉取未同步或更新后的工单数据。
     """
     try:
-        result = await run_in_threadpool(TicketSyncDeliveryService.pull_pending_tickets, query_db, query, current_user)
+        result = await TicketSyncDeliveryService.pull_pending_tickets(query_db, query, current_user)
         return ResponseUtil.success(data=result)
     except Exception as e:
         logger.exception(e)
@@ -149,15 +150,14 @@ async def pull_pending_sync_tickets(
 async def ack_sync_tickets(
     request: Request,
     ack_object: TicketSyncAckRequestModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
     内网系统回执本次拉取数据的交付状态。
     """
     try:
-        result = await run_in_threadpool(
-            TicketSyncDeliveryService.ack_sync_delivery,
+        result = await TicketSyncDeliveryService.ack_sync_delivery(
             query_db,
             ack_object,
             current_user,
@@ -174,15 +174,13 @@ async def ack_sync_tickets(
     "/sync/automation",
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:sync:config:list"))],
 )
-async def get_sync_automation_config(request: Request, query_db: Session = Depends(get_db)):
+async def get_sync_automation_config(request: Request, query_db: AsyncSession = Depends(async_get_db)):
     """
     获取工单同步自动化配置。
     """
     try:
         return ResponseUtil.success(
-            data=await run_in_threadpool(
-                TicketSyncConfigService.get_sync_automation_config_services, query_db
-            )
+            data=await TicketSyncConfigService.get_sync_automation_config_services_async(query_db)
         )
     except Exception as e:
         logger.exception(e)
@@ -196,14 +194,14 @@ async def get_sync_automation_config(request: Request, query_db: Session = Depen
 async def update_sync_automation_config(
     request: Request,
     config_value: dict,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
     保存工单同步自动化配置。
     """
     try:
-        result = await run_in_threadpool(TicketSyncConfigService.update_sync_automation_config_services,
+        result = await TicketSyncConfigService.update_sync_automation_config_services_async(
             query_db,
             config_value,
             current_user.user.user_name,
@@ -223,14 +221,13 @@ async def update_sync_automation_config(
 async def preview_bitable_pull_fields(
     request: Request,
     config_value: dict,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     根据当前主动拉取配置预览多维表格字段列表。
     """
     try:
-        result = await run_in_threadpool(
-            TicketBitablePullService.preview_bitable_pull_fields_services,
+        result = await TicketBitablePullService.preview_bitable_pull_fields_services_async(
             query_db,
             bitable_pull_override=config_value,
         )
@@ -276,7 +273,7 @@ async def run_manual_ticket_automation(
     "/sync/notify/push-options",
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:sync:config:list"))],
 )
-async def get_sync_notify_push_options(request: Request, query_db: Session = Depends(get_db)):
+async def get_sync_notify_push_options(request: Request, query_db: AsyncSession = Depends(async_get_db)):
     """
     获取工单通知可用推送配置选项。
     :param request: 请求对象。
@@ -285,9 +282,7 @@ async def get_sync_notify_push_options(request: Request, query_db: Session = Dep
     """
     try:
         return ResponseUtil.success(
-            data=await run_in_threadpool(
-                TicketSyncConfigService.get_sync_notify_push_options_services, query_db
-            )
+            data=await TicketSyncConfigService.get_sync_notify_push_options_services_async(query_db)
         )
     except Exception as e:
         logger.exception(e)
@@ -301,7 +296,7 @@ async def get_sync_notify_push_options(request: Request, query_db: Session = Dep
 async def preview_sync_person_reminder(
     request: Request,
     query_object: TicketSyncPersonReminderPreviewModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     按用户ID或邮箱预览工单催办统计。
@@ -311,7 +306,7 @@ async def preview_sync_person_reminder(
     :return: 人维度超时统计结果。
     """
     try:
-        result = await run_in_threadpool(TicketSyncNotificationJobService.preview_person_reminder_services,
+        result = await TicketSyncNotificationJobService.preview_person_reminder_services_async(
             query_db,
             user_id=query_object.user_id,
             email=query_object.email,
@@ -329,7 +324,7 @@ async def preview_sync_person_reminder(
 async def run_sync_person_reminder(
     request: Request,
     query_object: TicketSyncPersonReminderRunModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     手动执行工单人维度催办通知。
@@ -339,7 +334,7 @@ async def run_sync_person_reminder(
     :return: 执行结果摘要。
     """
     try:
-        result = await run_in_threadpool(TicketSyncNotificationJobService.run_person_reminder_services,
+        result = await TicketSyncNotificationJobService.run_person_reminder_services_async(
             query_db,
             trigger_source="manual",
             user_id=query_object.user_id,
@@ -358,7 +353,7 @@ async def run_sync_person_reminder(
 async def run_sync_summary_report(
     request: Request,
     query_object: TicketSyncSummaryRunModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     手动执行工单汇总统计通知。
@@ -368,7 +363,7 @@ async def run_sync_summary_report(
     :return: 执行结果摘要。
     """
     try:
-        result = await run_in_threadpool(TicketSyncNotificationJobService.run_summary_report_services,
+        result = await TicketSyncNotificationJobService.run_summary_report_services_async(
             query_db,
             trigger_source="manual",
             start_time=query_object.start_time,
@@ -396,12 +391,11 @@ async def get_custom_statistics_definitions(request: Request):
 async def run_custom_statistics(
     request: Request,
     query_object: TicketCustomStatisticsRunModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """手动执行配置化实时统计，可选择仅预览不发送。"""
     try:
-        result = await run_in_threadpool(
-            TicketCustomStatisticsService.run_profiles,
+        result = await TicketCustomStatisticsService.run_profiles_async(
             query_db,
             trigger_source="manual",
             profile_codes=query_object.profile_codes,
@@ -422,7 +416,7 @@ async def run_custom_statistics(
 async def send_sync_group_push_by_ticket(
     request: Request,
     query_object: TicketSyncGroupPushSendModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -435,7 +429,7 @@ async def send_sync_group_push_by_ticket(
     """
     logger.info(f"/sync/notify/group/send-by-ticket 请求参数： {query_object.model_dump_json()}")
     try:
-        result = await run_in_threadpool(TicketSyncGroupPushService.send_group_push_by_ticket_no_services,
+        result = await TicketSyncGroupPushService.send_group_push_by_ticket_no_services_async(
             query_db,
             ticket_no=query_object.ticket_no,
             push_ids=query_object.push_ids,
@@ -489,7 +483,7 @@ def batch_reclassify_sync_tickets(
 )
 async def get_sync_auto_category_stats(
     request: Request,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     获取工单自动归类统计摘要。
@@ -499,9 +493,7 @@ async def get_sync_auto_category_stats(
     """
     logger.info("/sync/auto-category/stats 请求到达: 仅统计未归类数量，不执行自动归类")
     try:
-        result = await run_in_threadpool(
-            TicketBatchReclassificationService.get_uncategorized_ticket_statistics_services, query_db
-        )
+        result = await TicketBatchReclassificationService.get_uncategorized_ticket_statistics_services_async(query_db)
         return ResponseUtil.success(data=result)
     except Exception as e:
         logger.exception(e)

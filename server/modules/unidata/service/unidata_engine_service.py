@@ -10,7 +10,7 @@ Supported values: starrocks / kyuubi），属协议约定而非业务硬编码�
 import threading
 import time
 
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.unidata.entity.vo.unidata_vo import UnidataEngineStatusModel
 from modules.unidata.service.unidata_gateway_service import UnidataGatewayService
@@ -30,8 +30,8 @@ class UnidataEngineService:
     _lock = threading.Lock()
 
     @classmethod
-    def list_engine_statuses(
-        cls, db: Session, source_code: str, refresh: bool = False
+    async def list_engine_statuses(
+        cls, db: AsyncSession, source_code: str, refresh: bool = False
     ) -> list[UnidataEngineStatusModel]:
         """探测数据源各候选引擎的可用性（带缓存）。
 
@@ -40,18 +40,18 @@ class UnidataEngineService:
         :param refresh: True 时跳过缓存强制重新探测
         :return: 各引擎可用性状态列表（顺序与候选引擎一致）
         """
-        client, source = UnidataGatewayService.build_source_client(db, source_code)
+        client, source = await UnidataGatewayService.build_source_client(db, source_code)
         try:
             statuses = [
-                cls._get_status(client, source.code, source.workbench_code, engine, refresh)
+                await cls._get_status(client, source.code, source.workbench_code, engine, refresh)
                 for engine in CANDIDATE_ENGINES
             ]
         finally:
-            client.close()
+            await client.aclose()
         return statuses
 
     @classmethod
-    def _get_status(
+    async def _get_status(
         cls, client, source_code: str, workbench_code: str, engine: str, refresh: bool
     ) -> UnidataEngineStatusModel:
         """读取单个引擎的探测状态：优先取未过期缓存，否则真实探测后写回。"""
@@ -61,7 +61,7 @@ class UnidataEngineService:
             cached = cls._cache.get(key)
             if cached and not refresh and cached[0] > now:
                 return cached[1]
-        available, message = UnidataGatewayService.probe_engine(client, workbench_code, engine)
+        available, message = await UnidataGatewayService.probe_engine(client, workbench_code, engine)
         status = UnidataEngineStatusModel(engine=engine, available=available, message=message)
         with cls._lock:
             cls._cache[key] = (now + _CACHE_TTL_SECONDS, status)

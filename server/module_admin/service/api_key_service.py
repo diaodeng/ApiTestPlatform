@@ -1,10 +1,9 @@
 import json
 from datetime import datetime
 
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.permission.registry import get_all_menus
-from config.database import SessionLocal
 from module_admin.dao.api_key_dao import ApiKeyDao
 from module_admin.dao.user_dao import UserDao
 from module_admin.entity.vo.api_key_vo import (
@@ -29,20 +28,20 @@ class ApiKeyService:
     """
 
     @classmethod
-    def get_api_key_list_services(
+    async def get_api_key_list_services(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         current_user: CurrentUserModel,
         query_object: ApiKeyPageQueryModel,
     ) -> PageResponseModel:
         """
         获取当前登录用户的API Key分页列表
-        :param query_db: orm对象
+        :param query_db: 异步orm对象
         :param current_user: 当前登录用户对象
         :param query_object: API Key分页查询对象
         :return: API Key分页响应对象
         """
-        query_result = ApiKeyDao.get_api_key_list(query_db, current_user.user.user_id, query_object)
+        query_result = await ApiKeyDao.get_api_key_list(query_db, current_user.user.user_id, query_object)
         rows = [cls.build_api_key_model(api_key).model_dump(by_alias=True) for api_key in query_result["rows"]]
         return PageResponseModel(
             rows=rows,
@@ -53,20 +52,20 @@ class ApiKeyService:
         )
 
     @classmethod
-    def get_api_key_detail_services(
+    async def get_api_key_detail_services(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         current_user: CurrentUserModel,
         api_key_id: int,
     ) -> ApiKeyModel | None:
         """
         获取当前登录用户指定API Key的详情
-        :param query_db: orm对象
+        :param query_db: 异步orm对象
         :param current_user: 当前登录用户对象
         :param api_key_id: API Key主键
         :return: API Key详情模型，不存在时返回None
         """
-        api_key_info = ApiKeyDao.get_api_key_by_id(query_db, api_key_id, current_user.user.user_id)
+        api_key_info = await ApiKeyDao.get_api_key_by_id(query_db, api_key_id, current_user.user.user_id)
         if not api_key_info:
             return None
         return cls.build_api_key_model(api_key_info)
@@ -106,15 +105,15 @@ class ApiKeyService:
         return sorted(options.values(), key=lambda item: (item.parent_name or "", item.name, item.perm))
 
     @classmethod
-    def add_api_key_services(
+    async def add_api_key_services(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         current_user: CurrentUserModel,
         page_object: CreateApiKeyModel,
     ) -> CrudResponseModel:
         """
         新增当前登录用户的API Key
-        :param query_db: orm对象
+        :param query_db: 异步orm对象
         :param current_user: 当前登录用户对象
         :param page_object: 新增API Key请求对象
         :return: 新增结果，成功时result中返回API Key明文
@@ -134,7 +133,7 @@ class ApiKeyService:
         key_code, raw_api_key = ApiKeyUtil.generate_api_key()
         now = datetime.now()
         try:
-            db_api_key = ApiKeyDao.add_api_key_dao(
+            db_api_key = await ApiKeyDao.add_api_key_dao(
                 query_db,
                 {
                     "user_id": current_user.user.user_id,
@@ -154,7 +153,7 @@ class ApiKeyService:
                     "remark": page_object.remark,
                 },
             )
-            query_db.commit()
+            await query_db.commit()
             return CrudResponseModel(
                 is_success=True,
                 message="新增成功",
@@ -165,33 +164,33 @@ class ApiKeyService:
                 ),
             )
         except Exception as exc:
-            query_db.rollback()
+            await query_db.rollback()
             raise exc
 
     @classmethod
-    def view_api_key_services(
+    async def view_api_key_services(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         current_user: CurrentUserModel,
         api_key_id: int,
         page_object: ViewApiKeyModel,
     ) -> CrudResponseModel:
         """
         校验当前账号密码后查看指定API Key明文
-        :param query_db: orm对象
+        :param query_db: 异步orm对象
         :param current_user: 当前登录用户对象
         :param api_key_id: API Key主键
         :param page_object: 查看API Key请求对象
         :return: 查看结果，成功时result中返回API Key明文
         """
-        api_key_info = ApiKeyDao.get_api_key_by_id(query_db, api_key_id, current_user.user.user_id)
+        api_key_info = await ApiKeyDao.get_api_key_by_id(query_db, api_key_id, current_user.user.user_id)
         if not api_key_info:
             return CrudResponseModel(is_success=False, message="API Key不存在")
 
         if (page_object.user_name or "").strip() != current_user.user.user_name:
             return CrudResponseModel(is_success=False, message="账号校验失败")
 
-        user_info = UserDao.get_user_by_id(query_db, current_user.user.user_id).get("user_basic_info")
+        user_info = UserDao.get_user_basic_by_id(query_db, current_user.user.user_id)
         if not user_info or not PwdUtil.verify_password(page_object.password, user_info.password):
             return CrudResponseModel(is_success=False, message="账号或密码不正确")
 
@@ -211,20 +210,20 @@ class ApiKeyService:
         )
 
     @classmethod
-    def expire_api_key_services(
+    async def expire_api_key_services(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         current_user: CurrentUserModel,
         api_key_id: int,
     ) -> CrudResponseModel:
         """
         手动过期当前登录用户指定的API Key
-        :param query_db: orm对象
+        :param query_db: 异步orm对象
         :param current_user: 当前登录用户对象
         :param api_key_id: API Key主键
         :return: 手动过期操作结果
         """
-        api_key_info = ApiKeyDao.get_api_key_by_id(query_db, api_key_id, current_user.user.user_id)
+        api_key_info = await ApiKeyDao.get_api_key_by_id(query_db, api_key_id, current_user.user.user_id)
         if not api_key_info:
             return CrudResponseModel(is_success=False, message="API Key不存在")
 
@@ -233,7 +232,7 @@ class ApiKeyService:
             return CrudResponseModel(is_success=False, message="API Key已失效")
 
         try:
-            ApiKeyDao.edit_api_key_dao(
+            await ApiKeyDao.edit_api_key_dao(
                 query_db,
                 api_key_id,
                 {
@@ -242,32 +241,32 @@ class ApiKeyService:
                     "update_time": datetime.now(),
                 },
             )
-            query_db.commit()
+            await query_db.commit()
             return CrudResponseModel(is_success=True, message="操作成功")
         except Exception as exc:
-            query_db.rollback()
+            await query_db.rollback()
             raise exc
 
     @classmethod
-    def delete_api_key_services(
+    async def delete_api_key_services(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         current_user: CurrentUserModel,
         api_key_id: int,
     ) -> CrudResponseModel:
         """
         删除当前登录用户指定的API Key
-        :param query_db: orm对象
+        :param query_db: 异步orm对象
         :param current_user: 当前登录用户对象
         :param api_key_id: API Key主键
         :return: 删除操作结果
         """
-        api_key_info = ApiKeyDao.get_api_key_by_id(query_db, api_key_id, current_user.user.user_id)
+        api_key_info = await ApiKeyDao.get_api_key_by_id(query_db, api_key_id, current_user.user.user_id)
         if not api_key_info:
             return CrudResponseModel(is_success=False, message="API Key不存在")
 
         try:
-            ApiKeyDao.delete_api_key_dao(
+            await ApiKeyDao.delete_api_key_dao(
                 query_db,
                 api_key_id,
                 {
@@ -275,16 +274,16 @@ class ApiKeyService:
                     "update_time": datetime.now(),
                 },
             )
-            query_db.commit()
+            await query_db.commit()
             return CrudResponseModel(is_success=True, message="删除成功")
         except Exception as exc:
-            query_db.rollback()
+            await query_db.rollback()
             raise exc
 
     @classmethod
-    def authenticate_api_key_services(
+    async def authenticate_api_key_services(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         api_key: str,
         request_ip: str | None = None,
     ):
@@ -303,7 +302,7 @@ class ApiKeyService:
         except ValueError as exc:
             raise AuthException(data="", message="API Key不合法") from exc
 
-        api_key_info = ApiKeyDao.get_api_key_by_key_code(query_db, key_code)
+        api_key_info = await ApiKeyDao.get_api_key_by_key_code(query_db, key_code)
         if not api_key_info or not ApiKeyUtil.verify_api_key(api_key, api_key_info.key_hash):
             raise AuthException(data="", message="API Key不合法")
 
@@ -312,33 +311,33 @@ class ApiKeyService:
             error_message = "API Key已失效" if expire_reason == "manual" else "API Key已过期"
             raise AuthException(data="", message=error_message)
 
-        cls.update_api_key_usage_audit(api_key_info.api_key_id, request_ip)
+        await cls.update_api_key_usage_audit(api_key_info.api_key_id, request_ip)
         return api_key_info
 
     @classmethod
-    def update_api_key_usage_audit(cls, api_key_id: int, request_ip: str | None = None) -> None:
+    async def update_api_key_usage_audit(cls, api_key_id: int, request_ip: str | None = None) -> None:
         """
         更新API Key最后使用审计信息，失败时只记录日志，不影响鉴权和业务接口。
+        使用独立异步会话：审计写库不与请求事务耦合。
         :param api_key_id: API Key主键
         :param request_ip: 当前请求IP
         :return: 无
         """
-        audit_db = SessionLocal()
+        from config.database import AsyncSessionLocal
+
         try:
-            ApiKeyDao.edit_api_key_dao(
-                audit_db,
-                api_key_id,
-                {
-                    "last_used_ip": request_ip or "",
-                    "last_used_time": datetime.now(),
-                },
-            )
-            audit_db.commit()
+            async with AsyncSessionLocal() as audit_db:
+                await ApiKeyDao.edit_api_key_dao(
+                    audit_db,
+                    api_key_id,
+                    {
+                        "last_used_ip": request_ip or "",
+                        "last_used_time": datetime.now(),
+                    },
+                )
+                await audit_db.commit()
         except Exception as exc:
-            audit_db.rollback()
             logger.warning(f"API Key最后使用审计更新失败，已忽略: api_key_id={api_key_id}, error={exc}")
-        finally:
-            audit_db.close()
 
     @classmethod
     def build_api_key_model(cls, api_key_info) -> ApiKeyModel:

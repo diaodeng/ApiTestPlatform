@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_hrm.dao.module_common_prompt_dao import ModuleCommonPromptDao
@@ -75,7 +77,9 @@ class TicketPromptService:
         )
 
     @classmethod
-    def _resolve_module_common_prompt(cls, db: Session, module: HrmModule | None) -> tuple[dict[str, Any], str]:
+    async def _resolve_module_common_prompt(
+        cls, db: AsyncSession, module: HrmModule | None
+    ) -> tuple[dict[str, Any], str]:
         """
         按当前模块编码解析跨项目通用说明。
         :return: 通用说明层和对应提示词正文。
@@ -97,7 +101,7 @@ class TicketPromptService:
             )
             return empty_layer, ""
         empty_layer["moduleCode"] = module_code
-        common_prompt = ModuleCommonPromptDao.get_by_code(db, module_code, enabled_only=True)
+        common_prompt = await ModuleCommonPromptDao.get_by_code(db, module_code, enabled_only=True)
         if not common_prompt:
             empty_layer["reason"] = "模块编码未配置启用的通用说明"
             logger.info(f"工单AI提示词未命中模块通用说明: module_code={module_code}")
@@ -113,9 +117,9 @@ class TicketPromptService:
         return layer, prompt_text
 
     @classmethod
-    def resolve_prompt_layers(cls, db: Session, ticket: Ticket) -> dict[str, Any]:
+    async def resolve_prompt_layers(cls, db: AsyncSession, ticket: Ticket) -> dict[str, Any]:
         """
-        解析工单对应的项目、模块通用和项目模块三层提示词。
+        解析工单对应的项目、模块通用和项目模块三层提示词（异步主方法）。
         :param db: 数据库会话
         :param ticket: 工单对象
         :return: 提示词分层数据
@@ -123,28 +127,22 @@ class TicketPromptService:
         project = None
         module = None
         if ticket.project_id:
-            project = (
-                db.query(HrmProject)
-                .filter(
-                    HrmProject.project_id == ticket.project_id,
-                    HrmProject.status == QtrDataStatusEnum.normal.value,
-                    HrmProject.del_flag == "0",
-                )
-                .first()
+            project_stmt = select(HrmProject).where(
+                HrmProject.project_id == ticket.project_id,
+                HrmProject.status == QtrDataStatusEnum.normal.value,
+                HrmProject.del_flag == "0",
             )
+            project = (await db.execute(project_stmt)).scalars().first()
         if ticket.module_id:
-            module = (
-                db.query(HrmModule)
-                .filter(
-                    HrmModule.module_id == ticket.module_id,
-                    HrmModule.status == QtrDataStatusEnum.normal.value,
-                    HrmModule.project_id == ticket.project_id,
-                )
-                .first()
+            module_stmt = select(HrmModule).where(
+                HrmModule.module_id == ticket.module_id,
+                HrmModule.status == QtrDataStatusEnum.normal.value,
+                HrmModule.project_id == ticket.project_id,
             )
+            module = (await db.execute(module_stmt)).scalars().first()
 
         project_prompt = cls._resolve_project_prompt(project)
-        module_common_layer, module_common_prompt = cls._resolve_module_common_prompt(db, module)
+        module_common_layer, module_common_prompt = await cls._resolve_module_common_prompt(db, module)
         module_project_prompt = cls._resolve_module_project_prompt(module)
         project_layer = {
             "projectId": cls._serialize_id(getattr(project, "project_id", None)),
@@ -173,3 +171,91 @@ class TicketPromptService:
             "defaultPromptText": default_prompt,
             "hasDefaultPrompt": bool(default_prompt.strip()),
         }
+
+    @classmethod
+    def resolve_prompt_layers_sync(cls, db: Session, ticket: Ticket) -> dict[str, Any]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        project = None
+        module = None
+        if ticket.project_id:
+            project = (
+                db.query(HrmProject)
+                .filter(
+                    HrmProject.project_id == ticket.project_id,
+                    HrmProject.status == QtrDataStatusEnum.normal.value,
+                    HrmProject.del_flag == "0",
+                )
+                .first()
+            )
+        if ticket.module_id:
+            module = (
+                db.query(HrmModule)
+                .filter(
+                    HrmModule.module_id == ticket.module_id,
+                    HrmModule.status == QtrDataStatusEnum.normal.value,
+                    HrmModule.project_id == ticket.project_id,
+                )
+                .first()
+            )
+
+        project_prompt = cls._resolve_project_prompt(project)
+        module_common_layer, module_common_prompt = cls._resolve_module_common_prompt_sync(db, module)
+        module_project_prompt = cls._resolve_module_project_prompt(module)
+        project_layer = {
+            "projectId": cls._serialize_id(getattr(project, "project_id", None)),
+            "projectName": getattr(project, "project_name", "") or "",
+            "promptText": project_prompt,
+            "matched": bool(project_prompt),
+        }
+        module_project_layer = {
+            "moduleId": cls._serialize_id(getattr(module, "module_id", None)),
+            "projectId": cls._serialize_id(getattr(module, "project_id", None)),
+            "moduleCode": str(getattr(module, "module_code", "") or "").strip(),
+            "moduleName": getattr(module, "module_name", "") or "",
+            "promptText": module_project_prompt,
+            "matched": bool(module_project_prompt),
+        }
+        if not module:
+            module_project_layer["reason"] = "项目模块不存在或关联不匹配"
+        default_prompt = cls._join_text(
+            [project_prompt, module_common_prompt, module_project_prompt],
+            separator="\n\n",
+        )
+        return {
+            "project": project_layer,
+            "moduleCommon": module_common_layer,
+            "moduleProject": module_project_layer,
+            "defaultPromptText": default_prompt,
+            "hasDefaultPrompt": bool(default_prompt.strip()),
+        }
+
+    @classmethod
+    def _resolve_module_common_prompt_sync(cls, db: Session, module: HrmModule | None) -> tuple[dict[str, Any], str]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        empty_layer: dict[str, Any] = {
+            "promptId": None,
+            "moduleCode": str(getattr(module, "module_code", "") or "").strip(),
+            "promptText": "",
+            "matched": False,
+        }
+        if not module:
+            empty_layer["reason"] = "项目模块不存在或关联不匹配"
+            return empty_layer, ""
+        module_code = str(module.module_code or "").strip()
+        if not module_code:
+            empty_layer["reason"] = "项目模块未配置模块编码"
+            return empty_layer, ""
+        empty_layer["moduleCode"] = module_code
+        common_prompt = ModuleCommonPromptDao.get_by_code_sync(db, module_code, enabled_only=True)
+        if not common_prompt:
+            empty_layer["reason"] = "模块编码未配置启用的通用说明"
+            return empty_layer, ""
+        prompt_text = cls._build_prompt_block("模块通用说明", [common_prompt.prompt_content])
+        layer = {
+            "promptId": cls._serialize_id(common_prompt.prompt_id),
+            "moduleCode": module_code,
+            "promptText": prompt_text,
+            "matched": True,
+            "updatedAt": common_prompt.update_time.isoformat() if common_prompt.update_time else None,
+        }
+        return layer, prompt_text

@@ -680,12 +680,12 @@ class DesktopCaseService:
             raise exc
 
     @classmethod
-    def _resolve_agent(cls, query_db: Session, agent_id: int | None, agent_code: str | None) -> AgentModel | None:
+    async def _resolve_agent(cls, query_db, agent_id: int | None, agent_code: str | None) -> AgentModel | None:
         try:
             if agent_code:
-                return AgentService.get_agent_detail_services(query_db, agent_code)
+                return await AgentService.get_agent_detail_services(query_db, agent_code)
             if agent_id:
-                return AgentService.agent_detail_services(query_db, agent_id)
+                return await AgentService.agent_detail_services(query_db, agent_id)
         except Exception:
             return None
         return None
@@ -833,7 +833,7 @@ class DesktopCaseService:
         dept_id: int | None,
         user_name: str | None,
     ) -> CrudResponseModel:
-        agent = cls._resolve_agent(query_db, request_model.agent_id, request_model.agent_code)
+        agent = await cls._resolve_agent(query_db, request_model.agent_id, request_model.agent_code)
         if agent is None or not agent.agent_code:
             return CrudResponseModel(is_success=False, message="未找到可用的Agent")
 
@@ -907,7 +907,7 @@ class DesktopCaseService:
         if session_obj is None:
             return CrudResponseModel(is_success=False, message="录制会话不存在")
 
-        agent = cls._resolve_agent(
+        agent = await cls._resolve_agent(
             query_db,
             request_model.agent_id or session_obj.agent_id,
             request_model.agent_code or session_obj.agent_code,
@@ -1462,7 +1462,11 @@ class DesktopCaseService:
         if recording_detail is None or not recording_detail.steps:
             return CrudResponseModel(is_success=False, message="录制会话中没有可回放步骤")
 
-        agent = cls._resolve_agent(query_db, request_model.agent_id or session_obj.agent_id, request_model.agent_code or session_obj.agent_code)
+        agent = await cls._resolve_agent(
+            query_db,
+            request_model.agent_id or session_obj.agent_id,
+            request_model.agent_code or session_obj.agent_code,
+        )
         if agent is None or not agent.agent_code:
             return CrudResponseModel(is_success=False, message="未找到可用的Agent")
 
@@ -1546,7 +1550,7 @@ class DesktopCaseService:
         if detail is None:
             return CrudResponseModel(is_success=False, message="桌面用例不存在")
 
-        agent = cls._resolve_agent(query_db, request_model.agent_id, request_model.agent_code)
+        agent = await cls._resolve_agent(query_db, request_model.agent_id, request_model.agent_code)
         if agent is None or not agent.agent_code:
             return CrudResponseModel(is_success=False, message="未找到可用的Agent")
 

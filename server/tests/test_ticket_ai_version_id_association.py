@@ -80,7 +80,7 @@ def test_task_labels_are_derived_from_version_center(db_session):
     db_session.add(_version(102, "release/1.0.1"))
     db_session.commit()
 
-    items = TicketAiAnalysisService._attach_task_version_labels(db_session, [{"versionId": 102}])
+    items = TicketAiAnalysisService._attach_task_version_labels_sync(db_session, [{"versionId": 102}])
 
     assert items == [{"versionId": "102", "versionKey": "release/1.0.1", "versionName": "release/1.0.1"}]
 

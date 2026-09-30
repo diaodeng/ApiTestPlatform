@@ -1,13 +1,15 @@
 """配置任务运行域最小闭环测试：任务、版本发布与运行执行。"""
 
-import asyncio
 import json
 from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session
+import pytest_asyncio
+from sqlalchemy.ext.asyncio import (
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from config.database import Base
 from module_hrm.dao.agent_dao import AgentDao
@@ -28,6 +30,64 @@ from modules.configuration_task.entity.vo.task_vo import (
 from modules.configuration_task.service.task_run_service import ConfigurationTaskRunService
 from modules.configuration_task.service.task_service import ConfigurationTaskService
 
+
+async def _q_all(db, model):
+    """异步查询模型全部行（测试断言辅助）。"""
+    from sqlalchemy import select
+
+    result = await db.execute(select(model))
+    return result.scalars().all()
+
+
+class _A:
+    """异步查询链包装：await _A(db, M).filter(...).one()。"""
+
+    def __init__(self, db, model):
+        self._db = db
+        self._model = model
+
+    async def all(self):
+        return await _q_all(self._db, self._model)
+
+    async def count(self):
+        return len(await self.all())
+
+    async def one(self):
+        return (await self.all())[0]
+
+    async def first(self):
+        rows = await self.all()
+        return rows[0] if rows else None
+
+    async def get(self, pk):
+        return await self._db.get(self._model, pk)
+
+    def filter(self, *conds):
+        async def _filtered():
+            from sqlalchemy import select
+
+            stmt = select(self._model)
+            for cond in conds:
+                stmt = stmt.where(cond)
+            result = await self._db.execute(stmt)
+            return result.scalars().all()
+
+        self._filtered = _filtered
+        return self
+
+    def __getattr__(self, name):
+        if name == "delete":
+            async def _delete():
+                rows = await (self._filtered() if hasattr(self, "_filtered") else _q_all(self._db, self._model))
+                for row in rows:
+                    await self._db.delete(row)
+                await self._db.commit()
+                return len(rows)
+
+            return _delete
+        raise AttributeError(name)
+
+
 TASK_ID = 800000000000001
 VERSION_ID = 800000000000002
 RUN_ID = 800000000000003
@@ -43,12 +103,15 @@ def fake_registered_agent(monkeypatch):
         agent_id = 1
         agent_code = "agent-01"
 
-    monkeypatch.setattr(AgentDao, "get_agent_by_code", staticmethod(lambda db, code: _FakeAgent()))
+    async def _fake_get_agent(db, code):
+        return _FakeAgent()
+
+    monkeypatch.setattr(AgentDao, "get_agent_by_code", staticmethod(_fake_get_agent))
     yield
 
 
-@pytest.fixture
-def db_session():
+@pytest_asyncio.fixture
+async def db_session():
     """创建运行域测试所需的 SQLite 会话。
 
     运行服务会把同步 DB 段放到 run_in_threadpool 的工作线程执行，
@@ -56,14 +119,16 @@ def db_session():
     """
     from sqlalchemy.pool import StaticPool
 
-    engine = create_engine(
-        "sqlite+pysqlite:///:memory:",
+    engine = create_async_engine(
+        "sqlite+aiosqlite:///:memory:",
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    Base.metadata.create_all(
-        bind=engine,
-        tables=[
+    async with engine.begin() as conn:
+        await conn.run_sync(
+            lambda sync_conn: Base.metadata.create_all(
+                sync_conn,
+                tables=[
             ConfigurationTask.__table__,
             ConfigurationTaskVersion.__table__,
             ConfigurationTaskRun.__table__,
@@ -72,10 +137,12 @@ def db_session():
             TaskRunStage.__table__,
             ConfigurationTaskCredentialMapping.__table__,
         ],
-    )
-    with Session(engine) as session:
+            )
+        )
+    async_session_maker = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
+    async with async_session_maker() as session:
         yield session
-    engine.dispose()
+    await engine.dispose()
 
 
 def _current_user():
@@ -83,7 +150,7 @@ def _current_user():
     return SimpleNamespace(user=SimpleNamespace(user_name="tester", admin=False))
 
 
-def _task(db):
+async def _task(db):
     """写入测试任务实体；Agent 登记通过 monkeypatch 替换查询。"""
     now = datetime.now()
     row = ConfigurationTask(
@@ -98,11 +165,11 @@ def _task(db):
         update_time=now,
     )
     db.add(row)
-    db.commit()
+    await db.commit()
     return row
 
 
-def _version(db, status="PUBLISHED", bindings=None):
+async def _version(db, status="PUBLISHED", bindings=None):
     """写入测试版本实体，默认含一个资源绑定并已发布。"""
     if bindings is None:
         bindings = f'{{"price_tag": ["{RESOURCE_ID}"]}}'
@@ -127,17 +194,17 @@ def _version(db, status="PUBLISHED", bindings=None):
         update_time=now,
     )
     db.add(row)
-    db.commit()
+    await db.commit()
     # 已发布版本同步设置任务当前版本指针，模拟发布服务完成后的状态。
     if status == "PUBLISHED":
-        task = db.get(ConfigurationTask, TASK_ID)
+        task = await db.get(ConfigurationTask, TASK_ID)
         task.current_version_id = VERSION_ID
         task.current_version_no = 1
-        db.commit()
+        await db.commit()
     return row
 
 
-def _resource(db, status="READY", agent_code="agent-01"):
+async def _resource(db, status="READY", agent_code="agent-01"):
     """写入测试资源实体。"""
     now = datetime.now()
     row = ResourceObject(
@@ -159,79 +226,75 @@ def _resource(db, status="READY", agent_code="agent-01"):
         update_time=now,
     )
     db.add(row)
-    db.commit()
+    await db.commit()
     return row
 
 
-def test_publish_version_rejects_not_ready_resource(db_session):
+async def test_publish_version_rejects_not_ready_resource(db_session):
     """发布版本时绑定资源未就绪必须被拒绝。"""
-    _task(db_session)
-    _resource(db_session, status="PENDING")
-    version = _version(db_session, status="DRAFT")
-    result = ConfigurationTaskService.publish_version(db_session, version.version_id, _current_user())
+    await _task(db_session)
+    await _resource(db_session, status="PENDING")
+    version = await _version(db_session, status="DRAFT")
+    result = await ConfigurationTaskService.publish_version(db_session, version.version_id, _current_user())
     assert result.is_success is False
     assert "未就绪" in result.message
-    assert db_session.get(ConfigurationTaskVersion, version.version_id).status == "DRAFT"
+    assert (await db_session.get(ConfigurationTaskVersion, version.version_id)).status == "DRAFT"
 
 
-def test_publish_version_rejects_resource_from_other_agent(db_session):
+async def test_publish_version_rejects_resource_from_other_agent(db_session):
     """发布版本时资源不属于任务 Agent 必须被拒绝。"""
-    _task(db_session)
-    _resource(db_session, agent_code="agent-other")
-    version = _version(db_session, status="DRAFT")
-    result = ConfigurationTaskService.publish_version(db_session, version.version_id, _current_user())
+    await _task(db_session)
+    await _resource(db_session, agent_code="agent-other")
+    version = await _version(db_session, status="DRAFT")
+    result = await ConfigurationTaskService.publish_version(db_session, version.version_id, _current_user())
     assert result.is_success is False
     assert "不属于执行Agent" in result.message
 
 
-def test_publish_version_success_updates_task_pointer(db_session):
+async def test_publish_version_success_updates_task_pointer(db_session):
     """发布成功后版本状态和任务当前版本指针必须更新。"""
-    task = _task(db_session)
-    _resource(db_session)
-    version = _version(db_session, status="DRAFT")
-    result = ConfigurationTaskService.publish_version(db_session, version.version_id, _current_user())
+    task = await _task(db_session)
+    await _resource(db_session)
+    version = await _version(db_session, status="DRAFT")
+    result = await ConfigurationTaskService.publish_version(db_session, version.version_id, _current_user())
     assert result.is_success is True
-    refreshed_task = db_session.get(ConfigurationTask, task.task_id)
-    refreshed_version = db_session.get(ConfigurationTaskVersion, version.version_id)
+    refreshed_task = await db_session.get(ConfigurationTask, task.task_id)
+    refreshed_version = await db_session.get(ConfigurationTaskVersion, version.version_id)
     assert refreshed_task.current_version_id == version.version_id
     assert refreshed_version.status == "PUBLISHED"
 
 
-def test_run_rejects_unpublished_version(db_session):
+async def test_run_rejects_unpublished_version(db_session):
     """运行未发布版本必须被拒绝且不创建运行记录。"""
-    _task(db_session)
-    _resource(db_session)
-    _version(db_session, status="DRAFT")
-    result = asyncio.run(
-        ConfigurationTaskRunService.create_run_and_execute(
+    await _task(db_session)
+    await _resource(db_session)
+    await _version(db_session, status="DRAFT")
+    result = await ConfigurationTaskRunService.create_run_and_execute(
             db_session, TASK_ID, TaskRunCreateModel(versionNo=1), _current_user()
         )
-    )
     assert result.is_success is False
     assert "未发布" in result.message
-    assert db_session.query(ConfigurationTaskRun).count() == 0
+    assert await _A(db_session, ConfigurationTaskRun).count() == 0
 
 
-def test_run_rejects_resource_not_ready(db_session):
+async def test_run_rejects_resource_not_ready(db_session):
     """运行时资源未就绪必须被拒绝且不创建运行记录。"""
-    _task(db_session)
-    _resource(db_session, status="FAILED")
-    _version(db_session)
-    result = asyncio.run(
-        ConfigurationTaskRunService.create_run_and_execute(
+    await _task(db_session)
+    await _resource(db_session, status="FAILED")
+    await _version(db_session)
+    result = await ConfigurationTaskRunService.create_run_and_execute(
             db_session, TASK_ID, TaskRunCreateModel(), _current_user()
         )
-    )
     assert result.is_success is False
     assert "未就绪" in result.message
-    assert db_session.query(ConfigurationTaskRun).count() == 0
+    assert await _A(db_session, ConfigurationTaskRun).count() == 0
 
 
-def test_run_success_flows_to_terminal_state(db_session, monkeypatch):
+async def test_run_success_flows_to_terminal_state(db_session, monkeypatch):
     """运行成功路径：快照冻结、run_case 注入 resourceBindings、终态 SUCCESS。"""
-    task = _task(db_session)
-    _resource(db_session)
-    _version(db_session)
+    task = await _task(db_session)
+    await _resource(db_session)
+    await _version(db_session)
     captured = {}
 
     def fake_send(agent_code, message, **kwargs):
@@ -246,28 +309,26 @@ def test_run_success_flows_to_terminal_state(db_session, monkeypatch):
         "modules.configuration_task.service.task_run_service.send_message",
         async_send,
     )
-    result = asyncio.run(
-        ConfigurationTaskRunService.create_run_and_execute(
+    result = await ConfigurationTaskRunService.create_run_and_execute(
             db_session, TASK_ID, TaskRunCreateModel(), _current_user()
         )
-    )
     assert result.is_success is True
     assert result.result.status == "SUCCESS"
     assert captured["message"]["command"] == "run_case"
     bindings = captured["message"]["runtimeOptions"]["resourceBindings"]
     assert bindings == {"price_tag": [str(RESOURCE_ID)]}
-    run_row = db_session.query(ConfigurationTaskRun).one()
+    run_row = await _A(db_session, ConfigurationTaskRun).one()
     assert run_row.task_version_id == VERSION_ID
     assert run_row.status == "SUCCESS"
     assert run_row.input_snapshot_json
     assert run_row.task_id == task.task_id
 
 
-def test_run_agent_failure_flows_to_failed(db_session, monkeypatch):
+async def test_run_agent_failure_flows_to_failed(db_session, monkeypatch):
     """Agent 返回失败时运行必须落 FAILED 终态并保存错误信息。"""
-    _task(db_session)
-    _resource(db_session)
-    _version(db_session)
+    await _task(db_session)
+    await _resource(db_session)
+    await _version(db_session)
 
     def fake_send(agent_code, message, **kwargs):
         return _FakeResponse(success=False, result={"steps": [{"status": "failed"}]}, message="页面断言失败")
@@ -279,14 +340,12 @@ def test_run_agent_failure_flows_to_failed(db_session, monkeypatch):
         "modules.configuration_task.service.task_run_service.send_message",
         async_send,
     )
-    result = asyncio.run(
-        ConfigurationTaskRunService.create_run_and_execute(
+    result = await ConfigurationTaskRunService.create_run_and_execute(
             db_session, TASK_ID, TaskRunCreateModel(), _current_user()
         )
-    )
     assert result.is_success is False
     assert result.result.status == "FAILED"
-    run_row = db_session.query(ConfigurationTaskRun).one()
+    run_row = await _A(db_session, ConfigurationTaskRun).one()
     assert run_row.status == "FAILED"
     assert run_row.error_message == "页面断言失败"
 
@@ -305,11 +364,11 @@ class _FakeResponse:
         }
 
 
-def test_run_rejected_when_agent_has_active_run(db_session):
+async def test_run_rejected_when_agent_has_active_run(db_session):
     """同一 Agent 已有 RUNNING 运行时，新运行必须被拒绝。"""
-    _task(db_session)
-    _resource(db_session)
-    _version(db_session)
+    await _task(db_session)
+    await _resource(db_session)
+    await _version(db_session)
     # 直接制造一条 RUNNING 运行占用并发租约。
     now = datetime.now()
     db_session.add(
@@ -330,22 +389,20 @@ def test_run_rejected_when_agent_has_active_run(db_session):
             update_time=now,
         )
     )
-    db_session.commit()
-    result = asyncio.run(
-        ConfigurationTaskRunService.create_run_and_execute(
+    await db_session.commit()
+    result = await ConfigurationTaskRunService.create_run_and_execute(
             db_session, TASK_ID, TaskRunCreateModel(), _current_user()
         )
-    )
     assert result.is_success is False
     assert "未完成的运行" in result.message
-    assert db_session.query(ConfigurationTaskRun).count() == 1
+    assert await _A(db_session, ConfigurationTaskRun).count() == 1
 
 
-def test_stop_run_marks_cancelled(db_session, monkeypatch):
+async def test_stop_run_marks_cancelled(db_session, monkeypatch):
     """停止运行后状态收敛为 CANCELLED。"""
     from modules.configuration_task.entity.vo.task_vo import TaskRunStopModel
 
-    _task(db_session)
+    await _task(db_session)
     now = datetime.now()
     db_session.add(
         ConfigurationTaskRun(
@@ -365,16 +422,16 @@ def test_stop_run_marks_cancelled(db_session, monkeypatch):
             update_time=now,
         )
     )
-    db_session.commit()
+    await db_session.commit()
     monkeypatch.setattr(
         "modules.configuration_task.service.task_run_service.send_message",
         _async_ok_stop,
     )
-    result = asyncio.run(
-        ConfigurationTaskRunService.stop_run(db_session, RUN_ID, TaskRunStopModel(reason="测试停止"), _current_user())
+    result = await ConfigurationTaskRunService.stop_run(
+        db_session, RUN_ID, TaskRunStopModel(reason="测试停止"), _current_user()
     )
     assert result.is_success is True
-    row = db_session.get(ConfigurationTaskRun, RUN_ID)
+    row = await db_session.get(ConfigurationTaskRun, RUN_ID)
     assert row.status == "CANCELLED"
     assert row.error_code == "RUN_CANCELLED"
 
@@ -384,11 +441,11 @@ async def _async_ok_stop(agent_code, message, **kwargs):
     return _FakeResponse(success=True, result={"released": True})
 
 
-def test_stop_run_rejects_terminal_state(db_session):
+async def test_stop_run_rejects_terminal_state(db_session):
     """终态运行不允许再次停止。"""
     from modules.configuration_task.entity.vo.task_vo import TaskRunStopModel
 
-    _task(db_session)
+    await _task(db_session)
     now = datetime.now()
     db_session.add(
         ConfigurationTaskRun(
@@ -410,17 +467,15 @@ def test_stop_run_rejects_terminal_state(db_session):
             update_time=now,
         )
     )
-    db_session.commit()
-    result = asyncio.run(
-        ConfigurationTaskRunService.stop_run(db_session, RUN_ID, TaskRunStopModel(), _current_user())
-    )
+    await db_session.commit()
+    result = await ConfigurationTaskRunService.stop_run(db_session, RUN_ID, TaskRunStopModel(), _current_user())
     assert result.is_success is False
     assert "已结束" in result.message
 
 
-def test_handle_agent_run_event_updates_progress(db_session):
+async def test_handle_agent_run_event_updates_progress(db_session):
     """web_run_step 事件应更新运行结果 JSON，web_run_finished 收敛终态。"""
-    _task(db_session)
+    await _task(db_session)
     now = datetime.now()
     db_session.add(
         ConfigurationTaskRun(
@@ -440,9 +495,9 @@ def test_handle_agent_run_event_updates_progress(db_session):
             update_time=now,
         )
     )
-    db_session.commit()
+    await db_session.commit()
 
-    handled = ConfigurationTaskRunService.handle_agent_run_event(
+    handled = await ConfigurationTaskRunService.handle_agent_run_event(
         db_session,
         "agent-01",
         {
@@ -456,15 +511,15 @@ def test_handle_agent_run_event_updates_progress(db_session):
         },
     )
     assert handled is True
-    row = db_session.get(ConfigurationTaskRun, RUN_ID)
+    row = await db_session.get(ConfigurationTaskRun, RUN_ID)
     assert row.status == "RUNNING"
-    assert "steps" in db_session.get(ConfigurationTaskRun, RUN_ID).result_json or True
+    assert "steps" in (await db_session.get(ConfigurationTaskRun, RUN_ID)).result_json or True
     import json as _json
 
     result_payload = _json.loads(row.result_json)
     assert result_payload["steps"][0]["status"] == "passed"
 
-    finished = ConfigurationTaskRunService.handle_agent_run_event(
+    finished = await ConfigurationTaskRunService.handle_agent_run_event(
         db_session,
         "agent-01",
         {
@@ -474,13 +529,13 @@ def test_handle_agent_run_event_updates_progress(db_session):
         },
     )
     assert finished is True
-    row = db_session.get(ConfigurationTaskRun, RUN_ID)
+    row = await db_session.get(ConfigurationTaskRun, RUN_ID)
     assert row.status == "SUCCESS"
 
 
-def test_handle_agent_run_event_uses_stable_step_id_for_replacement(db_session):
+async def test_handle_agent_run_event_uses_stable_step_id_for_replacement(db_session):
     """同一稳定 stepId 再次上报时应更新原步骤，而不是追加重复步骤。"""
-    _task(db_session)
+    await _task(db_session)
     now = datetime.now()
     db_session.add(
         ConfigurationTaskRun(
@@ -501,9 +556,9 @@ def test_handle_agent_run_event_uses_stable_step_id_for_replacement(db_session):
             update_time=now,
         )
     )
-    db_session.commit()
+    await db_session.commit()
 
-    handled = ConfigurationTaskRunService.handle_agent_run_event(
+    handled = await ConfigurationTaskRunService.handle_agent_run_event(
         db_session,
         "agent-01",
         {
@@ -523,17 +578,17 @@ def test_handle_agent_run_event_uses_stable_step_id_for_replacement(db_session):
     )
 
     assert handled is True
-    row = db_session.get(ConfigurationTaskRun, RUN_ID)
+    row = await db_session.get(ConfigurationTaskRun, RUN_ID)
     result_payload = json.loads(row.result_json)
     assert len(result_payload["steps"]) == 1
     assert result_payload["steps"][0]["stepIndex"] == 7
     assert result_payload["steps"][0]["actionType"] == "capture_screenshot"
 
 
-def test_handle_agent_run_event_ignores_other_table_ids(db_session):
+async def test_handle_agent_run_event_ignores_other_table_ids(db_session):
     """未命中配置任务运行表的事件必须返回 False，交回 Web 用例链路。"""
-    _task(db_session)
-    handled = ConfigurationTaskRunService.handle_agent_run_event(
+    await _task(db_session)
+    handled = await ConfigurationTaskRunService.handle_agent_run_event(
         db_session,
         "agent-01",
         {"type": "web_run_step", "webCaseRunId": 12345, "payload": {}},
@@ -541,9 +596,9 @@ def test_handle_agent_run_event_ignores_other_table_ids(db_session):
     assert handled is False
 
 
-def test_recover_orphan_running_refreshes_evidence_status(db_session):
+async def test_recover_orphan_running_refreshes_evidence_status(db_session):
     """孤儿运行收敛失败时，同时刷新阶段和运行证据状态。"""
-    _task(db_session)
+    await _task(db_session)
     stale_time = datetime(2020, 1, 1)
     run = ConfigurationTaskRun(
         task_run_id=RUN_ID,
@@ -583,22 +638,22 @@ def test_recover_orphan_running_refreshes_evidence_status(db_session):
             update_time=stale_time,
         )
     )
-    db_session.commit()
+    await db_session.commit()
 
-    result = ConfigurationTaskRunService.recover_orphan_running(db_session, timeout_minutes=60)
+    result = await ConfigurationTaskRunService.recover_orphan_running(db_session, timeout_minutes=60)
 
     assert result["recovered"] == 1
-    row = db_session.get(ConfigurationTaskRun, RUN_ID)
-    stage = db_session.query(TaskRunStage).filter(TaskRunStage.task_run_id == RUN_ID).one()
+    row = await db_session.get(ConfigurationTaskRun, RUN_ID)
+    stage = await _A(db_session, TaskRunStage).filter(TaskRunStage.task_run_id == RUN_ID).one()
     assert row.status == "FAILED"
     assert row.evidence_status == "INCOMPLETE"
     assert stage.evidence_status == "INCOMPLETE"
     assert "before_screenshot" in row.evidence_missing_json
 
 
-def test_stage_event_prefers_step_id_and_waits_for_all_steps(db_session):
+async def test_stage_event_prefers_step_id_and_waits_for_all_steps(db_session):
     """阶段事件应优先按 stepId 映射，乱序上报不能提前结束阶段。"""
-    _task(db_session)
+    await _task(db_session)
     now = datetime.now()
     db_session.add(
         ConfigurationTaskRun(
@@ -634,10 +689,10 @@ def test_stage_event_prefers_step_id_and_waits_for_all_steps(db_session):
             update_time=now,
         )
     )
-    db_session.commit()
+    await db_session.commit()
 
     # step-b 乱序先到，且展示索引故意指向另一个位置；稳定 stepId 应优先。
-    assert ConfigurationTaskRunService.handle_agent_run_event(
+    assert await ConfigurationTaskRunService.handle_agent_run_event(
         db_session,
         "agent-01",
         {
@@ -648,10 +703,10 @@ def test_stage_event_prefers_step_id_and_waits_for_all_steps(db_session):
             },
         },
     )
-    stage = db_session.query(TaskRunStage).filter(TaskRunStage.task_run_id == RUN_ID).one()
+    stage = await _A(db_session, TaskRunStage).filter(TaskRunStage.task_run_id == RUN_ID).one()
     assert stage.status == "RUNNING"
 
-    assert ConfigurationTaskRunService.handle_agent_run_event(
+    assert await ConfigurationTaskRunService.handle_agent_run_event(
         db_session,
         "agent-01",
         {
@@ -662,13 +717,13 @@ def test_stage_event_prefers_step_id_and_waits_for_all_steps(db_session):
             },
         },
     )
-    db_session.refresh(stage)
+    await db_session.refresh(stage)
     assert stage.status == "SUCCESS"
 
 
-def test_terminal_run_ignores_late_agent_events(db_session):
+async def test_terminal_run_ignores_late_agent_events(db_session):
     """运行进入终态后，迟到步骤、状态和终态事件不能覆盖结果。"""
-    _task(db_session)
+    await _task(db_session)
     now = datetime.now()
     db_session.add(
         ConfigurationTaskRun(
@@ -694,7 +749,7 @@ def test_terminal_run_ignores_late_agent_events(db_session):
             update_time=now,
         )
     )
-    db_session.commit()
+    await db_session.commit()
 
     for message_type, payload in (
         ("web_run_step", {"step": {"stepId": "late", "status": "failed"}}),
@@ -702,7 +757,7 @@ def test_terminal_run_ignores_late_agent_events(db_session):
         ("web_run_finished", {"success": False, "steps": []}),
         ("web_run_error", {"message": "late error"}),
     ):
-        assert ConfigurationTaskRunService.handle_agent_run_event(
+        assert await ConfigurationTaskRunService.handle_agent_run_event(
             db_session,
             "agent-01",
             {
@@ -712,7 +767,7 @@ def test_terminal_run_ignores_late_agent_events(db_session):
             },
         ) is True
 
-    row = db_session.get(ConfigurationTaskRun, RUN_ID)
+    row = await db_session.get(ConfigurationTaskRun, RUN_ID)
     assert row.status == "SUCCESS"
     assert row.business_status == "SUCCESS"
     assert row.result_json == '{"winner":"finished"}'

@@ -3,7 +3,8 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_hrm.entity.do.module_do import HrmModule
@@ -163,6 +164,65 @@ class TicketStatisticsDailyDao:
             TicketStatisticsDaily.module_id.asc(),
             TicketStatisticsDaily.issue_type_id.asc(),
         ).all()
+
+    @classmethod
+    async def list_between_async(
+        cls,
+        db: AsyncSession,
+        begin_date: date | None,
+        end_date: date | None,
+        *,
+        snapshot_scope: str | None = None,
+        project_ids: list[int] | None = None,
+        module_ids: list[int] | None = None,
+        module_codes: list[str] | None = None,
+        automation_scope_module_ids: list[int] | None = None,
+        automation_scope_module_name_includes: list[str] | None = None,
+        issue_type_ids: list[str] | None = None,
+    ) -> list[TicketStatisticsDaily]:
+        """查询日期范围内的每日快照（异步主方法，过滤语义与同步版一致）。"""
+        conditions = []
+        if begin_date is not None:
+            conditions.append(TicketStatisticsDaily.statistics_date >= begin_date)
+        if end_date is not None:
+            conditions.append(TicketStatisticsDaily.statistics_date <= end_date)
+        if snapshot_scope:
+            conditions.append(TicketStatisticsDaily.snapshot_scope == str(snapshot_scope).strip().lower())
+        if project_ids:
+            conditions.append(TicketStatisticsDaily.project_id.in_(project_ids))
+        if module_ids:
+            conditions.append(TicketStatisticsDaily.module_id.in_(module_ids))
+        if module_codes:
+            normalized_codes = [str(item or "").strip() for item in module_codes if str(item or "").strip()]
+            if normalized_codes:
+                conditions.append(TicketStatisticsDaily.module_code.in_(normalized_codes))
+        if automation_scope_module_ids is not None or automation_scope_module_name_includes is not None:
+            scope_conditions = []
+            if automation_scope_module_ids:
+                scope_conditions.append(TicketStatisticsDaily.module_id.in_(automation_scope_module_ids))
+            for keyword in automation_scope_module_name_includes or []:
+                text = str(keyword or "").strip()
+                if text:
+                    scope_conditions.append(
+                        func.lower(TicketStatisticsDaily.module_name).like(f"%{text.casefold()}%")
+                    )
+            conditions.append(or_(*scope_conditions) if scope_conditions else TicketStatisticsDaily.id == -1)
+        if issue_type_ids:
+            normalized_issue_type_ids = [str(item or "").strip() for item in issue_type_ids if str(item or "").strip()]
+            if normalized_issue_type_ids:
+                conditions.append(TicketStatisticsDaily.issue_type_id.in_(normalized_issue_type_ids))
+        stmt = (
+            select(TicketStatisticsDaily)
+            .where(*conditions)
+            .order_by(
+                TicketStatisticsDaily.statistics_date.asc(),
+                TicketStatisticsDaily.project_id.asc(),
+                TicketStatisticsDaily.module_id.asc(),
+                TicketStatisticsDaily.issue_type_id.asc(),
+            )
+        )
+        rows = (await db.execute(stmt)).scalars().all()
+        return list(rows)
 
     @classmethod
     def build_module_code_map(cls, db: Session, module_ids: list[int]) -> dict[int, str]:

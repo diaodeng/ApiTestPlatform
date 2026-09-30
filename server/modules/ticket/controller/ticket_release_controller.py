@@ -1,8 +1,7 @@
 from fastapi import APIRouter, Depends, Request
-from fastapi.concurrency import run_in_threadpool
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.get_db import get_db
+from config.get_db import async_get_db
 from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_admin.service.login_service import LoginService
@@ -24,7 +23,7 @@ ticketReleaseController = APIRouter(prefix="/ticket", dependencies=[Depends(Logi
 async def batch_update_ticket_release_fields(
     request: Request,
     payload: TicketReleaseBatchUpdateModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -36,12 +35,7 @@ async def batch_update_ticket_release_fields(
     :return: 批量维护结果
     """
     try:
-        result = await run_in_threadpool(
-            TicketReleaseService.batch_update_release_fields,
-            query_db,
-            payload,
-            current_user,
-        )
+        result = await TicketReleaseService.batch_update_release_fields(query_db, payload, current_user)
         if result.is_success:
             return ResponseUtil.success(data=result.result, msg=result.message)
         return ResponseUtil.failure(data=result.result, msg=result.message)
@@ -57,7 +51,7 @@ async def batch_update_ticket_release_fields(
 async def get_ticket_version_statistics(
     request: Request,
     query: TicketVersionStatisticsQueryModel = Depends(TicketVersionStatisticsQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     获取工单版本统计。
@@ -67,11 +61,7 @@ async def get_ticket_version_statistics(
     :return: 版本统计结果
     """
     try:
-        statistics = await run_in_threadpool(
-            TicketReleaseService.get_version_statistics,
-            query_db,
-            query,
-        )
+        statistics = await TicketReleaseService.get_version_statistics(query_db, query)
         return ResponseUtil.success(data=statistics)
     except Exception as exc:
         logger.exception(exc)

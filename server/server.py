@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from common.permission.sync import sync_registered_menus
-from config.database import SessionLocal
+from config.database import AsyncSessionLocal, SessionLocal
 from config.env import AppConfig
 from config.get_db import init_create_table
 from config.get_redis import RedisUtil
@@ -104,8 +104,12 @@ async def lifespan(app: FastAPI):
         register_unidata_permission_defs()
         register_configuration_task_permission_defs()
         sync_registered_menus(app)
+        # 默认工作流初始化：init_default_workflow 已异步化（批1-2），事件循环内必须用
+        # AsyncSession + await 调用，同步 Session 直调会拿到从未执行的协程（存量泄漏已修）；
+        # 其余 3 个 ensure 仍是同步 DB 方法，继续走同步 Session。
+        async with AsyncSessionLocal() as async_db:
+            await TicketService.init_default_workflow(async_db)
         with SessionLocal() as db:
-            TicketService.init_default_workflow(db)
             TicketLogPullService.ensure_param_config_rows(db)
             TicketAiAnalysisService.ensure_param_config_rows(db)
             AiPromptTemplateService.ensure_default_prompt_templates(db)

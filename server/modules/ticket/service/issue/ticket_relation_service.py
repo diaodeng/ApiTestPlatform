@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_hrm.entity.vo.common_vo import CrudResponseModel
@@ -17,9 +17,9 @@ class TicketRelationService:
     """
 
     @classmethod
-    def create_relation(
+    async def create_relation(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         relation_object: TicketRelationCreateModel,
         current_user: CurrentUserModel | None,
     ) -> CrudResponseModel:
@@ -30,13 +30,13 @@ class TicketRelationService:
         :param current_user: 当前用户
         :return: 操作结果
         """
-        source_ticket = TicketIssueDao.get_ticket_by_id(query_db, relation_object.source_ticket_id)
-        target_ticket = TicketIssueDao.get_ticket_by_id(query_db, relation_object.target_ticket_id)
+        source_ticket = await TicketIssueDao.get_ticket_by_id(query_db, relation_object.source_ticket_id)
+        target_ticket = await TicketIssueDao.get_ticket_by_id(query_db, relation_object.target_ticket_id)
         if not source_ticket or not target_ticket:
             return CrudResponseModel(is_success=False, message="源工单或目标工单不存在")
 
         operator = user_name(current_user)
-        existing = TicketIssueDao.get_relation(
+        existing = await TicketIssueDao.get_relation(
             query_db,
             relation_object.source_ticket_id,
             relation_object.target_ticket_id,
@@ -48,9 +48,9 @@ class TicketRelationService:
             if existing:
                 data["update_by"] = operator
                 data["update_time"] = now
-                TicketIssueDao.update_relation(query_db, existing.relation_id, data)
-                query_db.commit()
-                query_db.refresh(existing)
+                await TicketIssueDao.update_relation(query_db, existing.relation_id, data)
+                await query_db.commit()
+                await query_db.refresh(existing)
                 return CrudResponseModel(
                     is_success=True,
                     message="关系更新成功",
@@ -58,21 +58,21 @@ class TicketRelationService:
                 )
             data["create_by"] = operator
             data["update_by"] = operator
-            relation = TicketIssueDao.add_relation(query_db, TicketRelation(**data))
-            query_db.commit()
+            relation = await TicketIssueDao.add_relation(query_db, TicketRelation(**data))
+            await query_db.commit()
             return CrudResponseModel(
                 is_success=True,
                 message="关系创建成功",
                 result=CamelCaseUtil.transform_result(relation),
             )
         except Exception:
-            query_db.rollback()
+            await query_db.rollback()
             raise
 
     @classmethod
-    def confirm_relation(
+    async def confirm_relation(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         relation_id: int,
         current_user: CurrentUserModel | None,
     ) -> CrudResponseModel:
@@ -83,11 +83,11 @@ class TicketRelationService:
         :param current_user: 当前用户
         :return: 操作结果
         """
-        relation = TicketIssueDao.get_relation_by_id(query_db, relation_id)
+        relation = await TicketIssueDao.get_relation_by_id(query_db, relation_id)
         if not relation:
             return CrudResponseModel(is_success=False, message="工单关系不存在")
         try:
-            TicketIssueDao.update_relation(
+            await TicketIssueDao.update_relation(
                 query_db,
                 relation_id,
                 {
@@ -96,16 +96,16 @@ class TicketRelationService:
                     "update_time": datetime.now(),
                 },
             )
-            query_db.commit()
+            await query_db.commit()
             return CrudResponseModel(is_success=True, message="关系确认成功")
         except Exception:
-            query_db.rollback()
+            await query_db.rollback()
             raise
 
     @classmethod
-    def delete_relation(
+    async def delete_relation(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         relation_id: int,
         current_user: CurrentUserModel | None,
     ) -> CrudResponseModel:
@@ -116,11 +116,11 @@ class TicketRelationService:
         :param current_user: 当前用户
         :return: 操作结果
         """
-        relation = TicketIssueDao.get_relation_by_id(query_db, relation_id)
+        relation = await TicketIssueDao.get_relation_by_id(query_db, relation_id)
         if not relation:
             return CrudResponseModel(is_success=False, message="工单关系不存在")
         try:
-            TicketIssueDao.update_relation(
+            await TicketIssueDao.update_relation(
                 query_db,
                 relation_id,
                 {
@@ -129,8 +129,8 @@ class TicketRelationService:
                     "update_time": datetime.now(),
                 },
             )
-            query_db.commit()
+            await query_db.commit()
             return CrudResponseModel(is_success=True, message="关系删除成功")
         except Exception:
-            query_db.rollback()
+            await query_db.rollback()
             raise

@@ -2,7 +2,8 @@ from collections import Counter
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_hrm.entity.vo.common_vo import CrudResponseModel
@@ -84,9 +85,9 @@ class TicketReleaseService:
     """
 
     @classmethod
-    def batch_update_release_fields(
+    async def batch_update_release_fields(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         payload: TicketReleaseBatchUpdateModel,
         current_user: CurrentUserModel,
     ) -> CrudResponseModel:
@@ -98,7 +99,8 @@ class TicketReleaseService:
         :return: 批量处理结果
         """
         now = datetime.now()
-        tickets = query_db.query(Ticket).filter(Ticket.del_flag == "0", Ticket.ticket_id.in_(payload.ticket_ids)).all()
+        stmt = select(Ticket).where(Ticket.del_flag == "0", Ticket.ticket_id.in_(payload.ticket_ids))
+        tickets = list((await query_db.execute(stmt)).scalars().all())
         ticket_map = {int(ticket.ticket_id): ticket for ticket in tickets}
         missing_ticket_ids = [ticket_id for ticket_id in payload.ticket_ids if ticket_id not in ticket_map]
         released_at = payload.released_at or (now if payload.mark_released else None)
@@ -122,7 +124,7 @@ class TicketReleaseService:
         for ticket in tickets:
             for field_name, field_value in update_fields.items():
                 setattr(ticket, field_name, field_value)
-            TicketVersionService.validate_ticket_version_ids(query_db, ticket)
+            await TicketVersionService.validate_ticket_version_ids(query_db, ticket)
             updated_ids.append(int(ticket.ticket_id))
             cls.add_release_events(
                 query_db,
@@ -132,7 +134,7 @@ class TicketReleaseService:
                 verified_at=verified_at,
                 current_user=current_user,
             )
-        query_db.commit()
+        await query_db.commit()
         return CrudResponseModel(
             is_success=True,
             message=f"已维护 {len(updated_ids)} 张工单",
@@ -146,7 +148,7 @@ class TicketReleaseService:
     @classmethod
     def add_release_events(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         *,
         ticket: Ticket,
         payload: TicketReleaseBatchUpdateModel,
@@ -198,9 +200,9 @@ class TicketReleaseService:
             )
 
     @classmethod
-    def get_version_statistics(
+    async def get_version_statistics(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         query: TicketVersionStatisticsQueryModel,
     ) -> dict[str, Any]:
         """
@@ -209,7 +211,7 @@ class TicketReleaseService:
         :param query: 版本统计筛选条件
         :return: 发生版本和修复/发版版本统计
         """
-        tickets = cls.list_statistics_tickets(query_db, query)
+        tickets = await cls.list_statistics_tickets(query_db, query)
         version_ids = {
             int(version_id)
             for ticket in tickets
@@ -221,7 +223,7 @@ class TicketReleaseService:
             )
             if version_id
         }
-        version_name_map = TicketVersionService.get_version_name_map(query_db, version_ids)
+        version_name_map = await TicketVersionService.get_version_name_map(query_db, version_ids)
         if query.version_keyword:
             keyword = str(query.version_keyword).lower()
             tickets = [
@@ -260,9 +262,9 @@ class TicketReleaseService:
         }
 
     @classmethod
-    def list_statistics_tickets(
+    async def list_statistics_tickets(
         cls,
-        query_db: Session,
+        query_db: AsyncSession,
         query: TicketVersionStatisticsQueryModel,
     ) -> list[Ticket]:
         """
@@ -284,34 +286,39 @@ class TicketReleaseService:
         solution_types = _normalize_text_list(query.solution_types)
         resolution_codes = _normalize_text_list(query.resolution_codes)
         problem_pattern_codes = _normalize_text_list(query.problem_pattern_codes)
-        ticket_query = query_db.query(Ticket).filter(Ticket.del_flag == "0")
+        conditions = [Ticket.del_flag == "0"]
         if create_begin_time:
-            ticket_query = ticket_query.filter(Ticket.create_time >= create_begin_time)
+            conditions.append(Ticket.create_time >= create_begin_time)
         if create_end_time:
-            ticket_query = ticket_query.filter(Ticket.create_time <= create_end_time)
+            conditions.append(Ticket.create_time <= create_end_time)
         if submit_begin_time:
-            ticket_query = ticket_query.filter(Ticket.submit_time >= submit_begin_time)
+            conditions.append(Ticket.submit_time >= submit_begin_time)
         if submit_end_time:
-            ticket_query = ticket_query.filter(Ticket.submit_time <= submit_end_time)
+            conditions.append(Ticket.submit_time <= submit_end_time)
         if processed_begin_time:
-            ticket_query = ticket_query.filter(Ticket.processed_at >= processed_begin_time)
+            conditions.append(Ticket.processed_at >= processed_begin_time)
         if processed_end_time:
-            ticket_query = ticket_query.filter(Ticket.processed_at <= processed_end_time)
+            conditions.append(Ticket.processed_at <= processed_end_time)
         if project_ids:
-            ticket_query = ticket_query.filter(Ticket.project_id.in_(project_ids))
+            conditions.append(Ticket.project_id.in_(project_ids))
         if module_ids:
-            ticket_query = ticket_query.filter(Ticket.module_id.in_(module_ids))
+            conditions.append(Ticket.module_id.in_(module_ids))
         if issue_type_ids:
-            ticket_query = ticket_query.filter(Ticket.issue_type_id.in_(issue_type_ids))
+            conditions.append(Ticket.issue_type_id.in_(issue_type_ids))
         if root_cause_types:
-            ticket_query = ticket_query.filter(Ticket.root_cause_type.in_(root_cause_types))
+            conditions.append(Ticket.root_cause_type.in_(root_cause_types))
         if solution_types:
-            ticket_query = ticket_query.filter(Ticket.solution_type.in_(solution_types))
+            conditions.append(Ticket.solution_type.in_(solution_types))
         if resolution_codes:
-            ticket_query = ticket_query.filter(Ticket.resolution_code.in_(resolution_codes))
+            conditions.append(Ticket.resolution_code.in_(resolution_codes))
         if problem_pattern_codes:
-            ticket_query = ticket_query.filter(Ticket.problem_pattern_code.in_(problem_pattern_codes))
-        return ticket_query.order_by(Ticket.update_time.desc(), Ticket.ticket_id.desc()).all()
+            conditions.append(Ticket.problem_pattern_code.in_(problem_pattern_codes))
+        stmt = (
+            select(Ticket)
+            .where(*conditions)
+            .order_by(Ticket.update_time.desc(), Ticket.ticket_id.desc())
+        )
+        return list((await query_db.execute(stmt)).scalars().all())
 
     @classmethod
     def build_version_rows(

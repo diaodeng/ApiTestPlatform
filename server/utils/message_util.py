@@ -144,6 +144,31 @@ class FeiShuHandler:
             logger.error("==============飞书推送异常===========")
             logger.error(e, exc_info=True)
 
+    async def push_async(self, content):
+        """异步推送变体：与 push 语义一致，供事件循环链路直接 await 使用（同步 push 留给未迁移域，阶段6删除）。"""
+        if not self.config.push:
+            logger.info(f"飞书推送配置关闭，不推送：push=={self.config.push}")
+            return
+
+        # 没配置参数则直接返回
+        if not self._token or not self._secret_key:
+            logger.info(f"没有飞书推送配置，不推送：token=={self._token}; secret_key=={self._secret_key}")
+            return
+        try:
+            headers = {"content_type": "application/json"}
+            json_str = self.content_text(content)
+            logger.info("飞书机器人发送的内容：{}".format(json_str))  # noqa: UP032
+            if self._token.startswith("https:"):
+                url = self._token
+            else:
+                url = f"https://open.feishu.cn/open-apis/bot/v2/hook/{self._token}"
+            async with httpx.AsyncClient(verify=False) as client:
+                res = await client.post(url=url, headers=headers, content=json.dumps(json_str))
+            logger.info(f"飞书推送结果 {res.status_code}：{res.text}")
+        except Exception as e:
+            logger.error("==============飞书推送异常===========")
+            logger.error(e, exc_info=True)
+
     def upload_image(self):
         pass
 
@@ -174,6 +199,27 @@ class MessageHandler:
             if isinstance(at_user_ids, list):
                 feishu_push_config.at_user_id = [str(item).strip() for item in at_user_ids if str(item).strip()]
             FeiShuHandler(feishu_push_config).push(
+                self._push_content_parse(content) if content else self._push_content_parse(feishu_push_config.content)
+            )
+        else:
+            logger.warning(f"暂不支持推送类型：{self.push_info.type}")
+
+
+    async def push_async(self, content=None, at_reminder: int = None, at_user_ids: list[str] | None = None):
+        """
+        按推送配置发送消息（异步主方法，语义与 push 一致：飞书机器人渠道走
+        FeiShuHandler.push_async，事件循环内零线程桥接）。
+        :param content: 自定义消息内容；为空时使用推送配置中的默认模板内容。
+        :param at_reminder: @提醒策略，默认沿用推送配置。
+        :param at_user_ids: 运行时指定的飞书用户ID列表，优先覆盖配置中的 at_user_id。
+        :return: 无。
+        """
+        if self.push_info.type == PushTypeEnum.feishu_bot.value:
+            feishu_push_config = FeishuRobotModel(**self.push_info.config_content or {})
+            feishu_push_config.at_reminder = at_reminder
+            if isinstance(at_user_ids, list):
+                feishu_push_config.at_user_id = [str(item).strip() for item in at_user_ids if str(item).strip()]
+            await FeiShuHandler(feishu_push_config).push_async(
                 self._push_content_parse(content) if content else self._push_content_parse(feishu_push_config.content)
             )
         else:

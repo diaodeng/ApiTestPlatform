@@ -22,7 +22,7 @@
 import json
 from datetime import datetime
 
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_admin.dao.config_dao import ConfigDao
 from module_admin.entity.do.config_do import SysConfig
@@ -37,7 +37,7 @@ class UnidataConfigService:
     """大数据查询数据源配置的业务服务。"""
 
     @classmethod
-    def _seed_config_row(cls, db: Session) -> SysConfig:
+    def _seed_config_row(cls, db: AsyncSession) -> SysConfig:
         """构造一条空的默认配置行（未提交），由调用方决定是否落库。"""
         now = datetime.now()
         payload = {"sources": []}
@@ -54,23 +54,23 @@ class UnidataConfigService:
         )
 
     @classmethod
-    def _load_config_row(cls, db: Session) -> SysConfig | None:
+    async def _load_config_row(cls, db: AsyncSession) -> SysConfig | None:
         """读取配置行，不存在时返回 None。"""
-        return ConfigDao.get_config_detail_by_key(db, UNIDATA_SOURCES_CONFIG_KEY)
+        return await ConfigDao.get_config_detail_by_key(db, UNIDATA_SOURCES_CONFIG_KEY)
 
     @classmethod
-    def list_sources(cls, db: Session) -> list[UnidataSourceModel]:
+    async def list_sources(cls, db: AsyncSession) -> list[UnidataSourceModel]:
         """读取全部已配置数据源；配置行不存在时懒初始化一条空配置。
 
         :param db: 数据库会话
         :return: 数据源模型列表（解析失败的条目跳过并记录告警，不做静默兜底掩盖配置错误）
         """
-        row = cls._load_config_row(db)
+        row = await cls._load_config_row(db)
         if row is None:
             row = cls._seed_config_row(db)
             db.add(row)
-            db.commit()
-            db.refresh(row)
+            await db.commit()
+            await db.refresh(row)
             logger.info(f"已初始化大数据查询数据源默认配置: key={UNIDATA_SOURCES_CONFIG_KEY}")
         try:
             parsed = json.loads(row.config_value or "")
@@ -90,18 +90,18 @@ class UnidataConfigService:
         return result
 
     @classmethod
-    def list_enabled_source_options(cls, db: Session) -> list[dict]:
+    async def list_enabled_source_options(cls, db: AsyncSession) -> list[dict]:
         """返回启用数据源的下拉选项（仅 code/name/defaultEngine）。"""
         return [
             {"code": source.code, "name": source.name, "defaultEngine": source.default_engine}
-            for source in cls.list_sources(db)
+            for source in await cls.list_sources(db)
             if source.enabled
         ]
 
     @classmethod
-    def get_enabled_source(cls, db: Session, source_code: str) -> UnidataSourceModel:
+    async def get_enabled_source(cls, db: AsyncSession, source_code: str) -> UnidataSourceModel:
         """按编码取启用的数据源；未配置或停用时报明确错误。"""
-        for source in cls.list_sources(db):
+        for source in await cls.list_sources(db):
             if source.code == source_code:
                 if not source.enabled:
                     raise ValueError(f"大数据查询数据源 '{source_code}' 已停用，请在参数设置中启用后再试")

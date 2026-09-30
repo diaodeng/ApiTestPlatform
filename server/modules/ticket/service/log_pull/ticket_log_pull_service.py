@@ -25,6 +25,7 @@ from urllib.parse import urlparse
 
 import httpx
 from openpyxl import Workbook, load_workbook
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from config.database import SessionLocal
@@ -1165,7 +1166,7 @@ class TicketLogPullService:
         if not binding_id:
             raise ValueError("日志拉取外部接口未绑定凭证，请配置 credentialBindingId")
         try:
-            headers = CredentialResolveService.resolve_http_headers(db, binding_id, target_url)
+            headers = CredentialResolveService.resolve_http_headers_sync(db, binding_id, target_url)
         except ValueError as exc:
             raise ValueError(f"日志拉取外部接口凭证不可用：{exc}") from exc
         origin = str(config.get("origin") or "").strip()
@@ -1368,7 +1369,7 @@ class TicketLogPullService:
         :param version_key: 版本号。
         :return: 版本中心ID，失败返回空。
         """
-        ticket = TicketDao.get_ticket_by_id(query_db, ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
         if not ticket:
             return None
         normalized_version_key = normalize_ticket_version_key(version_key)
@@ -1397,7 +1398,7 @@ class TicketLogPullService:
         :param record_id: 日志拉取记录ID
         :return: 可用版本中心ID，未命中返回空。
         """
-        ticket = TicketDao.get_ticket_by_id(query_db, ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
         if not ticket:
             return None
         if ticket.affected_version_id:
@@ -1468,7 +1469,7 @@ class TicketLogPullService:
         """
         if not ticket_id:
             return
-        ticket = TicketDao.get_ticket_by_id(query_db, ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
         if not ticket:
             return
         TicketNotifyService.send_ticket_notification(
@@ -1526,7 +1527,7 @@ class TicketLogPullService:
         notify_config = cls._extract_record_notify_config(record)
         if not notify_config:
             return
-        ticket = TicketDao.get_ticket_by_id(query_db, record.ticket_id) if record.ticket_id else None
+        ticket = TicketDao.get_ticket_by_id_sync(query_db, record.ticket_id) if record.ticket_id else None
         TicketNotifyService.send_ticket_notification(
             query_db,
             ticket,
@@ -2004,7 +2005,7 @@ class TicketLogPullService:
         :return: 创建结果
         """
         resolved_ticket_id = ticket_id if ticket_id is not None else payload.ticket_id
-        ticket = TicketDao.get_ticket_by_id(query_db, resolved_ticket_id) if resolved_ticket_id else None
+        ticket = TicketDao.get_ticket_by_id_sync(query_db, resolved_ticket_id) if resolved_ticket_id else None
         if resolved_ticket_id and not ticket:
             cls._log_chain_step(
                 query_db,
@@ -2388,14 +2389,14 @@ class TicketLogPullService:
             gc.collect()
 
     @classmethod
-    def get_latest_summary_map(cls, query_db: Session, ticket_ids: list[int]) -> dict[int, dict[str, Any]]:
+    async def get_latest_summary_map(cls, query_db: AsyncSession, ticket_ids: list[int]) -> dict[int, dict[str, Any]]:
         """
-        查询多个工单的最新日志拉取摘要。
+        查询多个工单的最新日志拉取摘要（异步主方法）。
         :param query_db: 数据库会话
         :param ticket_ids: 工单ID列表
         :return: 以工单ID为键的摘要映射
         """
-        latest_map = TicketLogPullDao.list_latest_records_by_ticket_ids(query_db, ticket_ids)
+        latest_map = await TicketLogPullDao.list_latest_records_by_ticket_ids(query_db, ticket_ids)
         return {
             ticket_id: TicketLogPullSummaryModel.model_validate(cls._to_record_summary(record)).model_dump(
                 by_alias=True
@@ -2404,14 +2405,31 @@ class TicketLogPullService:
         }
 
     @classmethod
-    def get_latest_summary(cls, query_db: Session, ticket_id: int) -> dict[str, Any] | None:
+    def get_latest_summary_map_sync(cls, query_db: Session, ticket_ids: list[int]) -> dict[int, dict[str, Any]]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        latest_map = TicketLogPullDao.list_latest_records_by_ticket_ids_sync(query_db, ticket_ids)
+        return {
+            ticket_id: TicketLogPullSummaryModel.model_validate(cls._to_record_summary(record)).model_dump(
+                by_alias=True
+            )
+            for ticket_id, record in latest_map.items()
+        }
+
+    @classmethod
+    async def get_latest_summary(cls, query_db: AsyncSession, ticket_id: int) -> dict[str, Any] | None:
         """
-        查询单个工单的最新日志拉取摘要。
+        查询单个工单的最新日志拉取摘要（异步主方法）。
         :param query_db: 数据库会话
         :param ticket_id: 工单ID
         :return: 最新摘要
         """
-        summary_map = cls.get_latest_summary_map(query_db, [ticket_id])
+        summary_map = await cls.get_latest_summary_map(query_db, [ticket_id])
+        return summary_map.get(ticket_id)
+
+    @classmethod
+    def get_latest_summary_sync(cls, query_db: Session, ticket_id: int) -> dict[str, Any] | None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        summary_map = cls.get_latest_summary_map_sync(query_db, [ticket_id])
         return summary_map.get(ticket_id)
 
     @classmethod
@@ -2710,7 +2728,7 @@ class TicketLogPullService:
         """
         if not record.ticket_id or record.status not in cls.ACTIVE_STATUSES or not cls.is_auto_created_record(record):
             return False
-        ticket = TicketDao.get_ticket_by_id(db, record.ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(db, record.ticket_id)
         if not ticket:
             return False
         stop_context = TicketSyncConfigService.match_auto_log_pull_stop_condition(ticket.status, config)
@@ -2749,7 +2767,7 @@ class TicketLogPullService:
         }
         try:
             now = datetime.now()
-            sync_config = TicketSyncConfigService.load_sync_config(db)
+            sync_config = TicketSyncConfigService.load_sync_config_sync(db)
             created_records = TicketLogPullDao.list_created_records(db, 100)
             for record in created_records:
                 if cls.cancel_record_if_stop_condition_hit(db, record, config=sync_config):
@@ -3321,7 +3339,7 @@ class TicketLogPullService:
                 reason=reason,
             )
             return {"status": "skipped", "reason": reason, "recordId": str(record.id)}
-        ticket = TicketDao.get_ticket_by_id(db, record.ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(db, record.ticket_id)
         if not ticket:
             reason = "工单不存在"
             logger.warning(f"日志拉取记录[{record_id}] 自动AI触发失败，工单不存在")
@@ -3429,7 +3447,7 @@ class TicketLogPullService:
         if not version_id:
             version_id = cls.ensure_ticket_version_id_from_log(db, record.ticket_id, record.id)
             if version_id:
-                ticket = TicketDao.get_ticket_by_id(db, record.ticket_id) or ticket
+                ticket = TicketDao.get_ticket_by_id_sync(db, record.ticket_id) or ticket
                 logger.info(
                     f"日志拉取记录[{record_id}] 自动AI触发前已从日志回填发生版本 | "
                     f"ticket_id={record.ticket_id}, version_id={version_id}"
@@ -3881,7 +3899,7 @@ class TicketLogPullService:
         """
         config = cls._get_storage_config_dict(db)
         storage_mode = str(record.storage_mode or config.get("mode") or "local").strip().lower()
-        ticket = TicketDao.get_ticket_by_id(db, record.ticket_id)
+        ticket = TicketDao.get_ticket_by_id_sync(db, record.ticket_id)
         ticket_no = getattr(ticket, "ticket_no", None) or str(record.ticket_id)
         relative_path = PurePosixPath(
             "ticket-log-pulls",
@@ -5274,7 +5292,7 @@ class TicketLogPullService:
         """
         if not ticket_id:
             return
-        TicketDao.add_event(
+        TicketDao.add_event_sync(
             db,
             TicketEvent(
                 ticket_id=ticket_id,
@@ -5465,3 +5483,1126 @@ class TicketLogPullService:
                     ftp.close()
                 except Exception:
                     pass
+
+
+    # ------------------------------------------------------------------
+    # 批9 异步化：配置/选项链 async 方法（语义与同步版逐行对照）
+    # ------------------------------------------------------------------
+
+    @classmethod
+    async def _add_ticket_event_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket_id: int | None,
+        operator_id: int | None,
+        operator_name: str,
+        content: str,
+        event_data: dict[str, Any] | None,
+    ) -> None:
+        """
+        追加工单日志分析事件（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :param operator_id: 操作人ID
+        :param operator_name: 操作人名称
+        :param content: 事件说明
+        :param event_data: 结构化数据
+        :return: 无
+        """
+        if not ticket_id:
+            return
+        await TicketDao.add_event(
+            db,
+            TicketEvent(
+                ticket_id=ticket_id,
+                event_type=TicketEventType.LOG_ANALYSIS.value,
+                operator_id=operator_id,
+                operator_name=operator_name,
+                content=content,
+                event_data=event_data,
+                create_time=datetime.now(),
+            ),
+        )
+
+    @classmethod
+    async def _log_chain_step_async(
+        cls,
+        query_db: AsyncSession,
+        *,
+        ticket_id: int | None,
+        record_id: int | None,
+        step: str,
+        status: str,
+        reason: str = "",
+        detail: dict[str, Any] | None = None,
+        operator_name: str = "system",
+    ) -> None:
+        """
+        记录日志拉取链路步骤日志（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :param record_id: 日志拉取记录ID
+        :param step: 当前步骤
+        :param status: 步骤状态
+        :param reason: 说明或跳过原因
+        :param detail: 结构化详情
+        :param operator_name: 操作人名称
+        :return: 无
+        """
+        payload = {
+            "record_id": record_id,
+            "step": step,
+            "status": status,
+            "reason": reason,
+            "detail": detail or {},
+        }
+        logger.info("日志拉取步骤: {}", payload)
+        if ticket_id:
+            await cls._add_ticket_event_async(
+                query_db,
+                ticket_id=ticket_id,
+                operator_id=None,
+                operator_name=operator_name,
+                content=f"{step}:{status}",
+                event_data=payload,
+            )
+
+    @classmethod
+    async def ensure_param_config_rows_async(cls, query_db: AsyncSession) -> None:
+        """
+        初始化日志拉取相关系统参数（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :return: 无
+        """
+        if not await TicketLogPullDao.get_storage_config_row_async(query_db):
+            payload = cls._default_storage_config()
+            payload.pop("effectiveLocalDirectory", None)
+            await TicketLogPullDao.save_storage_config_row_async(
+                query_db,
+                config_value=cls._json_dumps(payload),
+                user_name="system",
+            )
+        # 每次初始化后按当前存储配置校准线程池并发数，覆盖默认值与历史配置。
+        # 注意：这里直接读取存储行并归一化，不能复用 _get_storage_config_dict_async，
+        # 否则其内部会再次调用 ensure_param_config_rows_async 导致无限递归。
+        storage_row = await TicketLogPullDao.get_storage_config_row_async(query_db)
+        storage_payload = cls._json_loads(getattr(storage_row, "config_value", None), {})
+        max_workers = cls._normalize_storage_config(storage_payload).get("maxWorkers", 2)
+        cls.apply_executor_max_workers(max_workers)
+        if not await TicketLogPullDao.get_external_config_row_async(query_db):
+            await TicketLogPullDao.save_external_config_row_async(
+                query_db,
+                config_value=cls._json_dumps(cls._default_external_config()),
+                user_name="system",
+            )
+        if not await TicketLogPullDao.get_param_example_config_row_async(query_db):
+            await TicketLogPullDao.save_config_row_async(
+                query_db,
+                config_key=TicketLogPullDao.PARAM_EXAMPLE_CONFIG_KEY,
+                config_name=TicketLogPullDao.PARAM_EXAMPLE_CONFIG_NAME,
+                config_value=cls._json_dumps(cls._default_parameter_examples()),
+                user_name="system",
+                remark="工单日志拉取 modifyTime/path 参数示例配置",
+            )
+        if not await TicketLogPullDao.get_vendor_config_row_async(query_db):
+            await TicketLogPullDao.save_config_row_async(
+                query_db,
+                config_key=TicketLogPullDao.VENDOR_CONFIG_KEY,
+                config_name=TicketLogPullDao.VENDOR_CONFIG_NAME,
+                config_value="[]",
+                user_name="system",
+                remark='工单日志拉取商家配置，格式：[{"venderNo": "商户编号", "vendorName": "商家名称"}]',
+            )
+
+    @classmethod
+    async def _get_storage_config_dict_async(cls, db: AsyncSession) -> dict[str, Any]:
+        """
+        读取日志拉取存储配置字典（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :return: 配置字典
+        """
+        await cls.ensure_param_config_rows_async(db)
+        config_row = await TicketLogPullDao.get_storage_config_row_async(db)
+        payload = cls._json_loads(getattr(config_row, "config_value", None), {})
+        return cls._normalize_storage_config(payload)
+
+    @classmethod
+    async def get_storage_config_dict_async(cls, db: AsyncSession) -> dict[str, Any]:
+        """
+        读取日志拉取存储配置字典，供日志查看、搜索等子服务复用运行保护阈值（异步主方法）。
+        :param db: 异步数据库会话
+        :return: 标准化后的日志拉取存储配置
+        """
+        return await cls._get_storage_config_dict_async(db)
+
+    @classmethod
+    async def _get_external_config_dict_async(
+        cls, db: AsyncSession, environment: str | None = None
+    ) -> dict[str, Any]:
+        """
+        读取日志拉取外部接口配置字典（异步主方法，语义与同步版一致）。
+
+        支持 group:item 格式和旧单环境 key 格式，解析规则与同步版一致。
+        :param db: 异步数据库会话
+        :param environment: 环境标识，空值会直接报错，避免历史记录误用默认环境
+        :return: 指定 environment 的外部接口配置（单环境dict）
+        """
+        await cls.ensure_param_config_rows_async(db)
+        config_row = await TicketLogPullDao.get_external_config_row_async(db)
+        payload = cls._json_loads(getattr(config_row, "config_value", None), {})
+        normalized = cls._normalize_external_config(payload)
+        env_key = str(environment or "").strip()
+        if not env_key:
+            raise ValueError("日志拉取记录未保存环境信息，无法重新拉取")
+
+        # 尝试 group:item 格式拆分
+        if ":" in env_key:
+            group_key, item_key = env_key.split(":", 1)
+            group_config = normalized.get(group_key)
+            if not isinstance(group_config, dict):
+                raise ValueError(
+                    f"日志拉取环境分组 '{group_key}' 不存在，"
+                    f"当前可用分组：{', '.join(str(k) for k in normalized.keys()) or '无'}"
+                )
+            items = group_config.get("items") if isinstance(group_config.get("items"), dict) else {}
+            item_config = items.get(item_key)
+            if not isinstance(item_config, dict):
+                available_items = ", ".join(str(k) for k in items.keys()) or "无"
+                raise ValueError(
+                    f"日志拉取子环境 '{item_key}' 在分组 '{group_key}' 中不存在，"
+                    f"当前可用子环境：{available_items}"
+                )
+            return dict(item_config)
+
+        # 旧格式兼容：直接 key 匹配
+        if env_key in normalized:
+            group_config = normalized.get(env_key)
+            if not isinstance(group_config, dict):
+                raise ValueError(f"日志拉取环境 '{env_key}' 配置无效")
+            # 如果该分组配置包含 items，使用 defaultItem 或第一个子环境
+            items = group_config.get("items") if isinstance(group_config.get("items"), dict) else {}
+            if items:
+                # 是分组格式，取 defaultItem 或第一个子环境
+                default_item = str(group_config.get("defaultItem") or "").strip()
+                if default_item and default_item in items:
+                    return dict(items[default_item])
+                first_key = next(iter(items.keys()))
+                return dict(items[first_key])
+            # 旧单环境配置（已升级但直接key匹配到了分组），item没有items字段时应直接返回该分组
+            # 这种情况在升级后的格式中不存在，但作为兼容兜底
+            return dict(group_config)
+
+        # 旧格式兼容：直接 key 在旧多环境格式中查找（未升级前的配置）
+        # 遍历所有分组及其子环境查找匹配
+        for group_config in normalized.values():
+            if not isinstance(group_config, dict):
+                continue
+            items = group_config.get("items") if isinstance(group_config.get("items"), dict) else {}
+            for item_key, item_config in items.items():
+                if item_key == env_key and isinstance(item_config, dict):
+                    return dict(item_config)
+
+        available_envs = ", ".join(str(key) for key in normalized.keys()) or "无"
+        raise ValueError(
+            f"日志拉取环境 '{env_key}' 不存在，请检查 ticket.logPull.external 配置，"
+            f"当前可用环境：{available_envs}"
+        )
+
+    @classmethod
+    async def get_storage_config_services_async(cls, query_db: AsyncSession) -> TicketLogPullStorageConfigModel:
+        """
+        获取日志拉取存储配置（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :return: 存储配置模型
+        """
+        return TicketLogPullStorageConfigModel.model_validate(await cls._get_storage_config_dict_async(query_db))
+
+    @classmethod
+    async def get_external_config_services_async(cls, query_db: AsyncSession) -> dict[str, Any]:
+        """返回分组格式的日志拉取外部接口配置（异步主方法，语义与同步版一致）。"""
+        await cls.ensure_param_config_rows_async(query_db)
+        config_row = await TicketLogPullDao.get_external_config_row_async(query_db)
+        payload = cls._json_loads(getattr(config_row, "config_value", None), {})
+        return {"groups": cls._normalize_external_config(payload)}
+
+    @classmethod
+    async def save_external_config_services_async(
+        cls, query_db: AsyncSession, config: dict[str, Any], current_user: CurrentUserModel
+    ) -> CrudResponseModel:
+        """保存日志拉取外部接口配置（异步主方法，语义与同步版一致，归一化时移除旧内联认证 Header）。"""
+        raw_groups = config.get("groups") if isinstance(config, dict) else {}
+        normalized = cls._normalize_external_config(raw_groups)
+        try:
+            await TicketLogPullDao.save_external_config_row_async(
+                query_db, config_value=cls._json_dumps(normalized), user_name=current_user.user.user_name
+            )
+            await query_db.commit()
+            return CrudResponseModel(is_success=True, message="日志拉取外部接口配置已保存")
+        except Exception:
+            await query_db.rollback()
+            raise
+
+    @classmethod
+    async def save_storage_config_services_async(
+        cls, query_db: AsyncSession, config_model: TicketLogPullStorageConfigModel, current_user: CurrentUserModel
+    ) -> CrudResponseModel:
+        """
+        保存日志拉取存储配置（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param config_model: 存储配置模型
+        :param current_user: 当前登录用户
+        :return: 保存结果
+        """
+        payload = cls._normalize_storage_config(config_model.model_dump(by_alias=True))
+        payload.pop("effectiveLocalDirectory", None)
+        try:
+            await TicketLogPullDao.save_storage_config_row_async(
+                query_db,
+                config_value=cls._json_dumps(payload),
+                user_name=cls._user_name(current_user),
+            )
+            await query_db.commit()
+            # 并发数属于运行态资源，保存后立即按最新配置调整线程池。
+            cls.apply_executor_max_workers(payload.get("maxWorkers", 2))
+            return CrudResponseModel(is_success=True, message="日志拉取存储配置已保存")
+        except Exception:
+            await query_db.rollback()
+            raise
+
+    @classmethod
+    async def get_post_process_config_services_async(
+        cls, query_db: AsyncSession
+    ) -> TicketLogPullPostProcessConfigModel:
+        """
+        获取日志下载完成后处理配置（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :return: 日志后处理配置模型
+        """
+        storage_config = await cls._get_storage_config_dict_async(query_db)
+        return TicketLogPullPostProcessConfigModel.model_validate(
+            {
+                "postDownloadExtractEnabled": storage_config.get("postDownloadExtractEnabled"),
+                "postDownloadVersionExtractEnabled": storage_config.get("postDownloadVersionExtractEnabled"),
+                "postDownloadIndexEnabled": storage_config.get("postDownloadIndexEnabled"),
+                "versionExtractPatterns": storage_config.get("versionExtractPatterns"),
+            }
+        )
+
+    @classmethod
+    async def save_post_process_config_services_async(
+        cls, query_db: AsyncSession, config_model: TicketLogPullPostProcessConfigModel, current_user: CurrentUserModel
+    ) -> CrudResponseModel:
+        """
+        保存日志下载完成后处理配置（异步主方法，语义与同步版一致）。
+
+        只覆盖后处理开关与版本提取正则，并保留存储目录、FTP 和资源保护参数。
+        :param query_db: 异步数据库会话
+        :param config_model: 日志后处理配置模型
+        :param current_user: 当前登录用户
+        :return: 保存结果
+        """
+        current_config = await cls._get_storage_config_dict_async(query_db)
+        post_process_payload = config_model.model_dump(by_alias=True)
+        # 版本提取正则允许显式清空（回退默认正则），需从当前配置中剔除旧值避免被合并回来。
+        if "versionExtractPatterns" in post_process_payload:
+            current_config.pop("versionExtractPatterns", None)
+        payload = cls._normalize_storage_config({**current_config, **post_process_payload})
+        payload.pop("effectiveLocalDirectory", None)
+        try:
+            await TicketLogPullDao.save_storage_config_row_async(
+                query_db,
+                config_value=cls._json_dumps(payload),
+                user_name=cls._user_name(current_user),
+            )
+            await query_db.commit()
+            return CrudResponseModel(is_success=True, message="日志拉取后处理配置已保存")
+        except Exception:
+            await query_db.rollback()
+            raise
+
+    @classmethod
+    async def _get_environment_options_async(cls, db: AsyncSession) -> list[TicketLogPullEnvironmentOptionModel]:
+        """
+        获取所有可用环境分组选项列表（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :return: 环境分组选项列表
+        """
+        await cls.ensure_param_config_rows_async(db)
+        config_row = await TicketLogPullDao.get_external_config_row_async(db)
+        payload = cls._json_loads(getattr(config_row, "config_value", None), {})
+        normalized = cls._normalize_external_config(payload)
+        options: list[TicketLogPullEnvironmentOptionModel] = []
+        for group_key, group_config in normalized.items():
+            label = str(group_config.get("label") or group_key)
+            options.append(TicketLogPullEnvironmentOptionModel(key=group_key, label=label))
+        return options
+
+    @classmethod
+    async def get_vendor_store_options_services_async(
+        cls, query_db: AsyncSession, vender_no: str | None = None, environment: str | None = None
+    ) -> TicketLogPullVendorStoreOptionsModel:
+        """
+        获取日志拉取页面使用的商家及按需加载的门店选项（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param vender_no: 可选商户编号，传入后只查询该商户的门店
+        :param environment: 可选环境分组 key，传入后门店只返回该环境的配置
+        :return: 商家/门店联动配置
+        """
+        await cls.ensure_param_config_rows_async(query_db)
+        vendor_config_row = await TicketLogPullDao.get_vendor_config_row_async(query_db)
+        raw_vendors = cls._json_loads(getattr(vendor_config_row, "config_value", None), [])
+        vendors = cls._normalize_vendor_options(raw_vendors)
+        config_row = await TicketLogPullDao.get_param_example_config_row_async(query_db)
+        raw_examples = cls._json_loads(getattr(config_row, "config_value", None), [])
+        resolved_vender_no = str(vender_no or "").strip()
+        stores = (
+            cls._build_store_options(
+                await TicketLogPullDao.list_store_configs_by_vender_no_async(
+                    query_db, resolved_vender_no, environment=environment
+                )
+            )
+            if resolved_vender_no
+            else []
+        )
+        return TicketLogPullVendorStoreOptionsModel(
+            environments=await cls._get_environment_options_async(query_db),
+            vendors=vendors,
+            stores=stores,
+            parameter_examples=cls._normalize_parameter_examples(raw_examples),
+        )
+
+    @classmethod
+    async def resolve_env_item_services_async(
+        cls, db: AsyncSession, group_key: str, vender_no: str
+    ) -> list[TicketLogPullEnvResolveResultModel]:
+        """
+        根据环境分组和商家编号，解析出所有匹配的子环境列表（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param group_key: 环境分组 key，如 "uat"
+        :param vender_no: 商家编号
+        :return: 匹配到的子环境列表，可能为空
+        """
+        await cls.ensure_param_config_rows_async(db)
+        config_row = await TicketLogPullDao.get_external_config_row_async(db)
+        payload = cls._json_loads(getattr(config_row, "config_value", None), {})
+        normalized = cls._normalize_external_config(payload)
+        resolved_group_key = str(group_key or "").strip()
+        resolved_vender_no = str(vender_no or "").strip()
+        if not resolved_group_key:
+            raise ValueError("环境分组 key 不能为空")
+        if not resolved_vender_no:
+            raise ValueError("商家编号不能为空")
+        group_config = normalized.get(resolved_group_key)
+        if not isinstance(group_config, dict):
+            raise ValueError(f"环境分组 '{resolved_group_key}' 不存在，请检查 ticket.logPull.external 配置")
+        items = group_config.get("items") if isinstance(group_config.get("items"), dict) else {}
+        results: list[TicketLogPullEnvResolveResultModel] = []
+        for item_key, item_config in items.items():
+            if not isinstance(item_config, dict):
+                continue
+            vendor_filter = item_config.get("vendorFilter")
+            if isinstance(vendor_filter, list) and (
+                "*" in vendor_filter or resolved_vender_no in vendor_filter
+            ):
+                results.append(
+                    TicketLogPullEnvResolveResultModel(
+                        group_key=resolved_group_key,
+                        group_label=str(group_config.get("label") or resolved_group_key),
+                        item_key=str(item_key),
+                        item_label=str(item_config.get("label") or item_key),
+                        credential_binding_id=str(item_config.get("credentialBindingId") or "").strip(),
+                    )
+                )
+        return results
+
+
+    @classmethod
+    async def get_store_config_list_services_async(
+        cls, query_db: AsyncSession, query: TicketLogPullStoreConfigQueryModel
+    ):
+        """
+        查询门店配置列表（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param query: 查询参数
+        :return: 分页结果
+        """
+        result = await TicketLogPullDao.list_store_configs_async(query_db, query)
+        if query.is_page:
+            result.rows = [CamelCaseUtil.transform_result(row) for row in result.rows]
+            return result
+        return [CamelCaseUtil.transform_result(row) for row in result]
+
+    @classmethod
+    async def import_store_config_services_async(
+        cls,
+        query_db: AsyncSession,
+        file_content: bytes,
+        import_mode: str,
+        current_user: CurrentUserModel,
+        environment: str | None = None,
+    ) -> CrudResponseModel:
+        """
+        导入门店配置（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param file_content: Excel 文件内容
+        :param import_mode: 导入方式，incremental 或 overwrite
+        :param current_user: 当前登录用户
+        :param environment: 环境分组 key，本次导入的门店归属该环境
+        :return: 导入结果
+        """
+        resolved_environment = str(environment or "").strip()
+        if not resolved_environment:
+            return CrudResponseModel(is_success=False, message="导入门店配置必须选择环境")
+        workbook = load_workbook(filename=BytesIO(file_content), data_only=True)
+        sheet = workbook.active
+        header_map = cls._build_store_header_map([cell.value for cell in sheet[1]])
+        rows: list[tuple[int, dict[str, Any]]] = []
+        for row_index, row in enumerate(sheet.iter_rows(min_row=2, values_only=True), 2):
+            row_data = cls._read_store_row(row, header_map)
+            if not any(value not in (None, "") for value in row_data.values()):
+                continue
+            rows.append((row_index, row_data))
+
+        normalized_mode = str(import_mode or "incremental").strip().lower()
+        if normalized_mode not in {"incremental", "overwrite"}:
+            return CrudResponseModel(is_success=False, message="导入方式仅支持 incremental 或 overwrite")
+
+        try:
+            existing_store_map: dict[tuple[str, str, str, str], TicketLogPullStoreConfig] = {}
+            if normalized_mode == "overwrite":
+                # 覆盖导入只清空所选环境的旧数据，其他环境配置保持不变。
+                deleted_count = await TicketLogPullDao.delete_store_configs_by_environment_async(
+                    query_db, resolved_environment
+                )
+                await query_db.commit()
+                logger.info(
+                    f"门店配置导入-覆盖模式：清空环境 {resolved_environment} 旧数据 {deleted_count} 条"
+                )
+            else:
+                # 先把已有配置放入内存，避免逐行查库和重复 flush。
+                for store in await TicketLogPullDao.list_all_store_configs_async(query_db):
+                    match_key = cls._build_store_config_match_key(store)
+                    if any(match_key):
+                        existing_store_map[match_key] = store
+
+            summary = {
+                "totalRows": len(rows),
+                "insertedCount": 0,
+                "updatedCount": 0,
+                "failedRows": [],
+                "importMode": normalized_mode,
+                "environment": resolved_environment,
+            }
+            now = datetime.now()
+            # 每 BATCH_SIZE 条提交一次，避免单次事务过大导致超时
+            BATCH_SIZE = 100
+            for batch_start in range(0, len(rows), BATCH_SIZE):
+                batch = rows[batch_start:batch_start + BATCH_SIZE]
+                for row_index, row in batch:
+                    try:
+                        store = cls._build_store_config_entity(row, now, environment=resolved_environment)
+                        match_key = cls._build_store_config_match_key(store)
+                        if not any(match_key):
+                            raise ValueError("vender_no/org_no/sap_org_no 至少需要填写一个")
+
+                        existing = existing_store_map.get(match_key)
+                        if existing:
+                            for field in (
+                                "environment",
+                                "group_no",
+                                "vender_no",
+                                "region_no",
+                                "org_no",
+                                "org_name",
+                                "sap_org_no",
+                                "platform_no",
+                                "parent_org_no",
+                                "perm_node_id",
+                                "org_type",
+                                "company_no",
+                                "city_no",
+                                "biz_type_no",
+                                "status",
+                                "created",
+                                "modifid",
+                                "open_date",
+                                "language_desc",
+                            ):
+                                setattr(existing, field, getattr(store, field))
+                            summary["updatedCount"] += 1
+                        else:
+                            query_db.add(store)
+                            existing_store_map[match_key] = store
+                            summary["insertedCount"] += 1
+
+                    except Exception as exc:
+                        summary["failedRows"].append({"row": row_index, "reason": str(exc)})
+                        logger.warning(
+                            f"门店配置导入-第 {row_index} 行失败：{exc}"
+                        )
+                # 每批结束后提交一次，避免 session 膨胀和单次 commit 超时
+                await query_db.commit()
+                logger.info(
+                    f"门店配置导入-已提交批次 batch_start={batch_start}，"
+                    f"当前累计 新增={summary['insertedCount']} "
+                    f"更新={summary['updatedCount']} "
+                    f"失败={len(summary['failedRows'])}"
+                )
+            return CrudResponseModel(is_success=True, message="门店配置导入完成", result=summary)
+        except Exception:
+            await query_db.rollback()
+            raise
+
+    @classmethod
+    async def get_project_vendor_map_list_services_async(
+        cls, query_db: AsyncSession, query: TicketLogPullProjectVendorMapQueryModel
+    ):
+        """
+        查询项目商家映射列表（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param query: 查询参数
+        :return: 分页结果
+        """
+        result = await TicketLogPullDao.list_project_vendor_maps_async(query_db, query)
+        if query.is_page:
+            result.rows = [CamelCaseUtil.transform_result(row) for row in result.rows]
+            return result
+        return [CamelCaseUtil.transform_result(row) for row in result]
+
+    @classmethod
+    async def get_project_vendor_map_options_services_async(cls, query_db: AsyncSession) -> list[dict[str, Any]]:
+        """
+        获取全部项目商家映射选项（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :return: 映射列表
+        """
+        rows = await TicketLogPullDao.list_all_project_vendor_maps_async(query_db)
+        return [CamelCaseUtil.transform_result(row) for row in rows]
+
+    @classmethod
+    async def get_project_vendor_map_by_project_services_async(
+        cls, query_db: AsyncSession, project_id: int
+    ) -> TicketLogPullProjectVendorMapModel | None:
+        """
+        根据项目ID获取商家映射（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param project_id: 项目ID
+        :return: 映射信息
+        """
+        row = await TicketLogPullDao.get_project_vendor_map_by_project_id_async(query_db, project_id)
+        return TicketLogPullProjectVendorMapModel.model_validate(row) if row else None
+
+    @classmethod
+    async def save_project_vendor_map_services_async(
+        cls,
+        query_db: AsyncSession,
+        payload: TicketLogPullProjectVendorMapUpsertModel,
+        current_user: CurrentUserModel,
+    ) -> CrudResponseModel:
+        """
+        保存项目商家映射（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param payload: 保存参数
+        :param current_user: 当前登录用户
+        :return: 保存结果
+        """
+        now = datetime.now()
+        try:
+            saved = await TicketLogPullDao.save_project_vendor_map_async(
+                query_db,
+                TicketLogPullProjectVendorMap(
+                    project_id=int(payload.project_id),
+                    project_name=str(payload.project_name or "").strip(),
+                    vender_no=str(payload.vender_no or "").strip(),
+                    created=now,
+                    modifid=now,
+                ),
+            )
+            await query_db.commit()
+            await cls._log_chain_step_async(
+                query_db,
+                ticket_id=None,
+                record_id=int(saved.id),
+                step="project-vendor-map",
+                status="saved",
+                reason="项目商家映射已保存",
+                detail={
+                    "projectId": saved.project_id,
+                    "venderNo": saved.vender_no,
+                    "user": cls._user_name(current_user),
+                },
+            )
+            return CrudResponseModel(
+                is_success=True,
+                message="项目商家映射已保存",
+                result=CamelCaseUtil.transform_result(saved),
+            )
+        except Exception:
+            await query_db.rollback()
+            raise
+
+    @classmethod
+    async def _enrich_record_list_items_async(
+        cls, db: AsyncSession, rows: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """
+        为日志拉取列表补充工单信息（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param rows: 日志拉取记录列表
+        :return: 补充后的列表
+        """
+        if not rows:
+            return []
+        ticket_ids = [item.get("ticketId") for item in rows if item.get("ticketId")]
+        tickets = await TicketDao.get_tickets_by_ids_async(db, ticket_ids)
+        ticket_map = {ticket.ticket_id: ticket for ticket in tickets}
+        enriched_rows: list[dict[str, Any]] = []
+        for item in rows:
+            payload = dict(item or {})
+            ticket_id = payload.get("ticketId")
+            ticket = ticket_map.get(ticket_id)
+            if ticket:
+                payload["ticketNo"] = ticket.ticket_no
+                payload["ticketTitle"] = ticket.title
+                payload["projectName"] = ticket.merchant_name
+                payload["moduleName"] = ticket.module_name
+            enriched_rows.append(cls._to_record_list_item(payload))
+        return enriched_rows
+
+    @classmethod
+    async def list_log_pull_records_services_async(cls, query_db: AsyncSession, query: TicketLogPullQueryModel):
+        """
+        查询工单日志拉取记录列表（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param query: 查询参数
+        :return: 分页结果
+        """
+        result = await TicketLogPullDao.list_ticket_records_async(query_db, query)
+        if query.is_page:
+            result.rows = [cls._to_record_list_item(row) for row in result.rows]
+            return result
+        return [cls._to_record_list_item(row) for row in result]
+
+    @classmethod
+    async def list_log_pull_management_records_services_async(
+        cls, query_db: AsyncSession, query: TicketLogPullQueryModel
+    ):
+        """
+        查询日志拉取管理页记录（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param query: 查询参数
+        :return: 分页结果或列表
+        """
+        result = await TicketLogPullDao.list_log_pull_records_async(query_db, query)
+        if query.is_page:
+            result.rows = await cls._enrich_record_list_items_async(query_db, result.rows)
+            return result
+        return await cls._enrich_record_list_items_async(query_db, result)
+
+    @classmethod
+    async def create_log_pull_services_async(
+        cls,
+        query_db: AsyncSession,
+        ticket_id: int | None,
+        payload: TicketLogPullCreateModel,
+        current_user: CurrentUserModel,
+        *,
+        pull_source: str = "manual",
+        pull_source_scene: str | None = None,
+    ) -> CrudResponseModel:
+        """
+        创建日志拉取记录并触发后台执行（异步主方法，语义与同步版一致）。
+
+        后台执行仍通过 queue_record 投递到专用线程池，与本异步链路解耦。
+        :param query_db: 异步数据库会话
+        :param ticket_id: 工单ID，允许为空表示独立管理记录
+        :param payload: 日志拉取参数
+        :param current_user: 当前登录用户
+        :param pull_source: 拉取来源，manual 人工创建（默认），automation 自动化链路创建
+        :param pull_source_scene: 自动拉取触发场景（external_sync/remote_pull/bitable_pull/manual_create）
+        :return: 创建结果
+        """
+        resolved_ticket_id = ticket_id if ticket_id is not None else payload.ticket_id
+        ticket = await TicketDao.get_ticket_by_id(query_db, resolved_ticket_id) if resolved_ticket_id else None
+        if resolved_ticket_id and not ticket:
+            await cls._log_chain_step_async(
+                query_db,
+                ticket_id=resolved_ticket_id,
+                record_id=None,
+                step="create-log-pull",
+                status="skipped",
+                reason="工单不存在",
+            )
+            return CrudResponseModel(is_success=False, message="工单不存在")
+
+        storage_config = await cls._get_storage_config_dict_async(query_db)
+        storage_mode = str(payload.storage_mode or storage_config.get("mode") or "local").strip().lower()
+        if storage_mode not in {"local", "ftp"}:
+            storage_mode = "local"
+        now = datetime.now()
+        command_content = cls._build_command_content(payload)
+        log_begin_time, log_end_time = cls._resolve_log_time_range(payload)
+        has_explicit_range = cls._has_explicit_log_time_range(payload)
+        if has_explicit_range and (not log_begin_time or not log_end_time):
+            await cls._log_chain_step_async(
+                query_db,
+                ticket_id=resolved_ticket_id,
+                record_id=None,
+                step="create-log-pull",
+                status="skipped",
+                reason="日志时间范围填写不完整",
+            )
+            return CrudResponseModel(is_success=False, message="日志时间范围填写不完整")
+        if log_begin_time and log_end_time and log_begin_time > log_end_time:
+            await cls._log_chain_step_async(
+                query_db,
+                ticket_id=resolved_ticket_id,
+                record_id=None,
+                step="create-log-pull",
+                status="skipped",
+                reason="日志开始时间不能晚于结束时间",
+            )
+            return CrudResponseModel(is_success=False, message="日志开始时间不能晚于结束时间")
+
+        # 校验门店：store_id 不能为空，否则传给外部接口必然失败
+        resolved_store_id = str(payload.store_id or "").strip()
+        if not resolved_store_id:
+            await cls._log_chain_step_async(
+                query_db,
+                ticket_id=resolved_ticket_id,
+                record_id=None,
+                step="create-log-pull",
+                status="skipped",
+                reason="门店（storeId）不能为空，请输入正确的 org_no",
+            )
+            return CrudResponseModel(is_success=False, message="门店（storeId）不能为空，请输入正确的 org_no")
+
+        try:
+            record = await TicketLogPullDao.add_record_async(
+                query_db,
+                TicketLogPullRecord(
+                    ticket_id=resolved_ticket_id,
+                    environment=str(payload.environment or "").strip() or None,
+                    vendor_id=payload.vendor_id,
+                    store_id=payload.store_id,
+                    pos_no=payload.pos_no,
+                    command_type=1,
+                    command_data_type=payload.command_data_type,
+                    command_content=command_content,
+                    log_begin_time=log_begin_time if has_explicit_range else None,
+                    log_end_time=log_end_time if has_explicit_range else None,
+                    storage_mode=storage_mode,
+                    status=TicketLogPullStatus.CREATED.value,
+                    status_desc="已创建，等待后台执行",
+                    pull_source=str(pull_source or "manual").strip() or "manual",
+                    pull_source_scene=str(pull_source_scene or "").strip() or None,
+                    is_error=False,
+                    create_by=cls._user_name(current_user),
+                    update_by=cls._user_name(current_user),
+                    create_time=now,
+                    update_time=now,
+                ),
+            )
+            await cls._add_ticket_event_async(
+                query_db,
+                ticket_id=resolved_ticket_id,
+                operator_id=cls._user_id(current_user),
+                operator_name=cls._user_name(current_user),
+                content="提交日志拉取申请",
+                event_data={
+                    "record_id": record.id,
+                    "vendor_id": payload.vendor_id,
+                    "store_id": payload.store_id,
+                    "pos_no": payload.pos_no,
+                    "command_data_type": payload.command_data_type,
+                    "storage_mode": storage_mode,
+                    "log_begin_time": log_begin_time,
+                    "log_end_time": log_end_time,
+                    "auto_ai_enabled": bool(payload.auto_ai_enabled),
+                    "ai_agent_code": str(payload.ai_agent_code or "").strip() or None,
+                    "ai_provider_code": str(payload.ai_provider_code or "").strip() or None,
+                },
+            )
+            await cls._log_chain_step_async(
+                query_db,
+                ticket_id=resolved_ticket_id,
+                record_id=record.id,
+                step="create-log-pull",
+                status="created",
+                reason="日志拉取记录已创建，等待后台执行",
+                detail={
+                    "vendorId": payload.vendor_id,
+                    "storeId": payload.store_id,
+                    "posNo": payload.pos_no,
+                    "commandDataType": payload.command_data_type,
+                },
+            )
+            await query_db.commit()
+            cls.queue_record(record.id)
+            await cls._log_chain_step_async(
+                query_db,
+                ticket_id=resolved_ticket_id,
+                record_id=record.id,
+                step="create-log-pull",
+                status="queued",
+                reason="后台任务已入队",
+            )
+            return CrudResponseModel(
+                is_success=True,
+                message="日志拉取任务已提交",
+                result=CamelCaseUtil.transform_result(record),
+            )
+        except Exception:
+            await query_db.rollback()
+            raise
+
+    @classmethod
+    async def retry_log_pull_services_async(
+        cls, query_db: AsyncSession, record_id: int, current_user: CurrentUserModel
+    ) -> CrudResponseModel:
+        """
+        基于原记录重新提交日志拉取任务（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param record_id: 原日志拉取记录ID
+        :param current_user: 当前登录用户
+        :return: 重新提交结果
+        """
+        record = await TicketLogPullDao.get_record_meta_by_id_async(query_db, record_id)
+        if not record:
+            await cls._log_chain_step_async(
+                query_db,
+                ticket_id=None,
+                record_id=record_id,
+                step="retry-log-pull",
+                status="skipped",
+                reason="日志拉取记录不存在",
+            )
+            return CrudResponseModel(is_success=False, message="日志拉取记录不存在")
+        if record.status in cls.ACTIVE_STATUSES:
+            await cls._log_chain_step_async(
+                query_db,
+                ticket_id=record.ticket_id,
+                record_id=record.id,
+                step="retry-log-pull",
+                status="skipped",
+                reason="当前日志拉取任务仍在执行中",
+            )
+            return CrudResponseModel(is_success=False, message="当前日志拉取任务仍在执行中，暂不能重新拉取")
+        payload = cls._build_retry_payload(record)
+        if not payload:
+            await cls._log_chain_step_async(
+                query_db,
+                ticket_id=record.ticket_id,
+                record_id=record.id,
+                step="retry-log-pull",
+                status="skipped",
+                reason="当前记录缺少可重新拉取的原始参数",
+            )
+            return CrudResponseModel(is_success=False, message="当前记录缺少可重新拉取的原始参数")
+        if not str(payload.environment or "").strip():
+            await cls._log_chain_step_async(
+                query_db,
+                ticket_id=record.ticket_id,
+                record_id=record.id,
+                step="retry-log-pull",
+                status="skipped",
+                reason="当前记录缺少环境信息，无法重新拉取",
+            )
+            return CrudResponseModel(is_success=False, message="当前记录缺少环境信息，无法重新拉取")
+        await cls._log_chain_step_async(
+            query_db,
+            ticket_id=record.ticket_id,
+            record_id=record.id,
+            step="retry-log-pull",
+            status="requested",
+            reason="重新拉取已重新提交",
+        )
+        return await cls.create_log_pull_services_async(query_db, record.ticket_id, payload, current_user)
+
+    @classmethod
+    async def stop_log_pull_services_async(
+        cls, db: AsyncSession, record_id: int, current_user: CurrentUserModel
+    ) -> CrudResponseModel:
+        """
+        停止指定的日志拉取记录（异步主方法，语义与同步版一致）。
+
+        协作式取消：在下次检查点生效，保留已有进度。
+        :param db: 异步数据库会话
+        :param record_id: 记录ID
+        :param current_user: 当前登录用户
+        :return: 操作结果
+        """
+        record = await TicketLogPullDao.get_record_meta_by_id_async(db, record_id)
+        if not record:
+            return CrudResponseModel(is_success=False, message="日志拉取记录不存在")
+        if record.status not in cls.ACTIVE_STATUSES:
+            return CrudResponseModel(is_success=False, message=f"当前状态({record.status})不允许停止")
+        now = datetime.now()
+        await TicketLogPullDao.update_record_async(
+            db,
+            record_id,
+            {
+                "status": TicketLogPullStatus.CANCELLED.value,
+                "status_desc": "已标记停止",
+                "is_error": False,
+                "update_by": cls._user_name(current_user),
+                "update_time": now,
+            },
+        )
+        await cls._add_ticket_event_async(
+            db,
+            ticket_id=record.ticket_id,
+            operator_id=cls._user_id(current_user),
+            operator_name=cls._user_name(current_user),
+            content="日志拉取任务已停止",
+            event_data={"record_id": record.id, "status": record.status, "stopped_at": now.isoformat()},
+        )
+        await db.commit()
+        return CrudResponseModel(
+            is_success=True,
+            message="已请求停止任务",
+            result={"recordId": record_id, "status": TicketLogPullStatus.CANCELLED.value},
+        )
+
+    @classmethod
+    async def get_log_pull_content_services_async(
+        cls, query_db: AsyncSession, record_id: int, query: TicketLogPullContentQueryModel | None = None
+    ) -> TicketLogPullContentModel | None:
+        """
+        获取日志拉取记录中的解压文本内容（异步主方法，stored 分支语义与同步版一致）。
+
+        同步版的 archive 分支依赖文件系统解压与实时截取，AI 分析上下文只使用
+        入库正文（stored）；查询模型对非法 view_mode 的校验（仅 stored/archive）
+        与同步版一致，传 original 会抛 ValueError 由调用方兜底。
+        :param query_db: 异步数据库会话
+        :param record_id: 日志拉取记录ID
+        :param query: 查看日志时的时间范围参数
+        :return: 日志文本内容
+        """
+        record = await TicketLogPullDao.get_record_by_id_async(query_db, record_id)
+        if not record:
+            return None
+        text = cls._decompress_text(record.compressed_content)
+        view_mode = str(getattr(query, "view_mode", "stored") or "stored").strip().lower()
+        if view_mode not in {"stored", "archive"}:
+            raise ValueError("查看模式仅支持 stored 或 archive")
+        return TicketLogPullContentModel(
+            record_id=record.id,
+            view_begin_time=record.log_begin_time,
+            view_end_time=record.log_end_time,
+            view_source="stored",
+            content_summary=record.content_summary,
+            text=text,
+            content_char_count=record.content_char_count or len(text),
+            content_truncated=bool(record.content_truncated),
+            matched_entry_count=record.matched_entry_count or 0,
+            archive_entry_count=record.archive_entry_count or 0,
+            storage_path=record.storage_path,
+            command_result_url=record.command_result_url,
+        )
+
+    @classmethod
+    async def _update_ticket_version_id_async(
+        cls, query_db: AsyncSession, ticket_id: int, version_key: str
+    ) -> int | None:
+        """
+        将日志中的版本文本解析为工单发生版本ID（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :param version_key: 版本号
+        :return: 版本中心ID，失败返回空
+        """
+        ticket = await TicketDao.get_ticket_by_id(query_db, ticket_id)
+        if not ticket:
+            return None
+        normalized_version_key = normalize_ticket_version_key(version_key)
+        if not normalized_version_key:
+            return None
+        if ticket.affected_version_id:
+            return ticket.affected_version_id
+        ticket.update_by = "system"
+        ticket.update_time = datetime.now()
+        version = await TicketVersionService.assign_detected_ticket_version(
+            query_db,
+            ticket,
+            version_type="affected",
+            version_key=normalized_version_key,
+            source="log_extract",
+        )
+        await query_db.commit()
+        return version.version_id if version else None
+
+    @classmethod
+    async def _extract_version_key_from_text_with_session_async(
+        cls, db: AsyncSession, text: str | None
+    ) -> str:
+        """
+        从日志文本中按存储配置的版本提取正则提取版本号（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param text: 日志文本
+        :return: 版本号，失败返回空字符串
+        """
+        if not text:
+            return ""
+        patterns = (await cls.get_storage_config_dict_async(db)).get("versionExtractPatterns")
+        return extract_version_key_by_patterns(text, patterns)
+
+    @classmethod
+    async def ensure_ticket_version_id_from_log_async(
+        cls, query_db: AsyncSession, ticket_id: int, record_id: int
+    ) -> int | None:
+        """
+        日志拉取成功后确保工单具备发生版本ID，缺失时从日志正文提取并回填（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :param record_id: 日志拉取记录ID
+        :return: 可用版本中心ID，未命中返回空
+        """
+        ticket = await TicketDao.get_ticket_by_id(query_db, ticket_id)
+        if not ticket:
+            return None
+        if ticket.affected_version_id:
+            return ticket.affected_version_id
+
+        log_text = ""
+        try:
+            log_content_model = await cls.get_log_pull_content_services_async(query_db, record_id)
+            log_text = log_content_model.text if log_content_model else ""
+        except Exception as exc:
+            logger.warning(f"日志拉取记录[{record_id}] 提取版本号前读取日志失败: {exc}")
+        version_key = await cls._extract_version_key_from_text_with_session_async(query_db, log_text)
+        if not version_key:
+            await cls._log_chain_step_async(
+                query_db,
+                ticket_id=ticket_id,
+                record_id=record_id,
+                step="version-backfill",
+                status="skipped",
+                reason="未从日志中提取到版本号",
+            )
+            return None
+        try:
+            version_id = await cls._update_ticket_version_id_async(query_db, ticket_id, version_key)
+            await cls._log_chain_step_async(
+                query_db,
+                ticket_id=ticket_id,
+                record_id=record_id,
+                step="version-backfill",
+                status="success" if version_id else "failed",
+                reason="已从日志提取并回填版本中心ID" if version_id else "版本中心记录创建失败",
+                detail={"versionId": version_id},
+            )
+        except Exception as exc:
+            await query_db.rollback()
+            logger.warning(f"日志拉取记录[{record_id}] 回填工单版本号失败: {exc}")
+            await cls._log_chain_step_async(
+                query_db,
+                ticket_id=ticket_id,
+                record_id=record_id,
+                step="version-backfill",
+                status="failed",
+                reason=str(exc),
+            )
+            return None
+        return version_id

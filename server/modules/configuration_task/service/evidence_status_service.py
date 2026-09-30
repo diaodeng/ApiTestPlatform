@@ -6,7 +6,7 @@ from typing import Any
 
 from loguru import logger
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.configuration_task.dao.stage_artifact_dao import (
     ConfigurationTaskStageDao,
@@ -42,9 +42,9 @@ class ConfigurationTaskEvidenceStatusService:
     """按运行阶段快照、证据策略和产物引用重算证据状态。"""
 
     @classmethod
-    def refresh_stage_status(
+    async def refresh_stage_status(
         cls,
-        db: Session,
+        db: AsyncSession,
         run_stage_id: int,
         *,
         artifacts: list[Any] | None = None,
@@ -53,13 +53,13 @@ class ConfigurationTaskEvidenceStatusService:
         commit: bool = True,
     ) -> EvidenceStatusResult:
         """重算单个运行阶段状态，不改变阶段业务状态。"""
-        stage = ConfigurationTaskStageDao.get_run_stage(db, run_stage_id)
+        stage = await ConfigurationTaskStageDao.get_run_stage(db, run_stage_id)
         if not stage:
             return EvidenceStatusResult("NOT_REQUIRED", [])
         if artifacts is None:
-            artifacts = TaskArtifactDao.list_artifacts(db, stage.task_run_id)
+            artifacts = await TaskArtifactDao.list_artifacts(db, stage.task_run_id)
         result = cls._calculate_stage_status(stage, artifacts, run_params or {}, run_status)
-        ConfigurationTaskStageDao.update_run_stage(
+        await ConfigurationTaskStageDao.update_run_stage(
             db,
             stage.run_stage_id,
             {
@@ -68,25 +68,25 @@ class ConfigurationTaskEvidenceStatusService:
             },
         )
         if commit:
-            db.commit()
+            await db.commit()
         return result
 
     @classmethod
-    def refresh_run_and_stages(
+    async def refresh_run_and_stages(
         cls,
-        db: Session,
+        db: AsyncSession,
         task_run_id: int,
         *,
         commit: bool = True,
     ) -> EvidenceStatusResult:
         """重算运行及其全部阶段的证据状态。"""
-        run = ConfigurationTaskRunDao.get_run(db, task_run_id)
+        run = await ConfigurationTaskRunDao.get_run(db, task_run_id)
         if not run:
             return EvidenceStatusResult("NOT_REQUIRED", [])
-        stages = ConfigurationTaskStageDao.list_run_stages(db, task_run_id)
+        stages = await ConfigurationTaskStageDao.list_run_stages(db, task_run_id)
         if not stages:
             result = EvidenceStatusResult("NOT_REQUIRED", [])
-            ConfigurationTaskRunDao.update_run(
+            await ConfigurationTaskRunDao.update_run(
                 db,
                 task_run_id,
                 {
@@ -95,11 +95,11 @@ class ConfigurationTaskEvidenceStatusService:
                 },
             )
             if commit:
-                db.commit()
+                await db.commit()
             return result
         try:
-            with db.begin_nested():
-                artifacts = TaskArtifactDao.list_artifacts(db, task_run_id)
+            async with db.begin_nested():
+                artifacts = await TaskArtifactDao.list_artifacts(db, task_run_id)
         except SQLAlchemyError as exc:
             # 兼容尚未执行证据迁移的旧数据库：业务终态不能因证据表缺失而失败。
             artifacts = []
@@ -120,7 +120,7 @@ class ConfigurationTaskEvidenceStatusService:
                 stage_run_status = "SUCCESS"
             result = cls._calculate_stage_status(stage, artifacts, run_params, stage_run_status)
             stage_results.append(result)
-            ConfigurationTaskStageDao.update_run_stage(
+            await ConfigurationTaskStageDao.update_run_stage(
                 db,
                 stage.run_stage_id,
                 {
@@ -129,7 +129,7 @@ class ConfigurationTaskEvidenceStatusService:
                 },
             )
         result = cls._aggregate_run_status(run.status, stage_results)
-        ConfigurationTaskRunDao.update_run(
+        await ConfigurationTaskRunDao.update_run(
             db,
             task_run_id,
             {
@@ -138,7 +138,7 @@ class ConfigurationTaskEvidenceStatusService:
             },
         )
         if commit:
-            db.commit()
+            await db.commit()
         logger.debug(
             f"重算配置任务证据状态: task_run_id={task_run_id}, "
             f"status={result.status}, missing={len(result.missing)}"

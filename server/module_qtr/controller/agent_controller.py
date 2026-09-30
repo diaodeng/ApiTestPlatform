@@ -8,11 +8,11 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request, WebSocket
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.websockets import WebSocketDisconnect
 
-from config.database import SessionLocal
-from config.get_db import get_db
+from config.database import AsyncSessionLocal, SessionLocal
+from config.get_db import async_get_db
 from module_hrm.entity.vo.agent_vo import AgentModel
 from module_hrm.service.agent_service import AgentService
 from module_hrm.service.desktop_case_service import DesktopCaseService
@@ -260,7 +260,75 @@ def _summarize_message(message: Any) -> str:
     return json.dumps(_sanitize_log_value(message or {}), ensure_ascii=False)
 
 
-def _dispatch_agent_event(agent_code: str, message_data: dict[str, Any]) -> bool:
+async def _dispatch_configuration_task_event(
+    agent_code: str, message_type: str, message_data: dict[str, Any]
+) -> None:
+    """配置任务域事件处理（web_run_* / web_run_artifact），独立异步会话。
+
+    - web_run_artifact：截图 Base64 转存为 Agent 本地资源 + 产物引用；
+    - web_run_step/status/finished/error：先按 ID+Agent 归属尝试配置任务运行表，
+      未命中（或运行表无此 ID）时不再回退 Web 用例链路——运行 ID 在两表间本就
+      可能冲突，归属判断由 handle_agent_run_event 的返回值决定是否继续。
+    """
+    async with AsyncSessionLocal() as event_db:
+        try:
+            if message_type == "web_run_artifact":
+                payload = message_data.get("payload") or {}
+                raw_run_id = (
+                    message_data.get("webCaseRunId")
+                    or message_data.get("web_case_run_id")
+                    or payload.get("webCaseRunId")
+                    or payload.get("web_case_run_id")
+                )
+                if not raw_run_id:
+                    return
+                run = await ConfigurationTaskRunDao.get_run(event_db, int(raw_run_id))
+                if not run or run.agent_code != agent_code:
+                    # 不属于配置任务运行的产物事件，忽略即可（Web 用例无此事件类型）。
+                    return
+                model = AgentStepScreenshotModel(
+                    taskRunId=str(raw_run_id),
+                    stageKey=str(payload.get("stageKey") or payload.get("stage_key") or ""),
+                    stepId=str(payload.get("stepId") or payload.get("step_id") or ""),
+                    stepIndex=int(payload.get("stepIndex") or payload.get("step_index") or 0),
+                    stepName=str(payload.get("stepName") or payload.get("step_name") or ""),
+                    artifactType=payload.get("artifactType") or "step_screenshot",
+                    evidenceType=payload.get("evidenceType") or payload.get("evidence_type"),
+                    evidenceKey=str(payload.get("evidenceKey") or payload.get("evidence_key") or ""),
+                    sequenceNo=int(payload.get("sequenceNo") or payload.get("sequence_no") or 1),
+                    fileName=payload.get("fileName") or payload.get("file_name") or "screenshot.png",
+                    mimeType=payload.get("mimeType") or payload.get("mime_type") or "image/png",
+                    objectKey=payload.get("objectKey") or payload.get("object_key") or "",
+                    providerType=payload.get("providerType") or payload.get("provider_type") or "agent_local",
+                    agentCode=payload.get("agentCode") or payload.get("agent_code") or agent_code,
+                    fileSize=payload.get("fileSize") or payload.get("file_size"),
+                    sha256=str(payload.get("sha256") or ""),
+                    capturedAt=payload.get("capturedAt") or payload.get("captured_at"),
+                    maskApplied=bool(payload.get("maskApplied") or payload.get("mask_applied")),
+                    data=(str(payload.get("data")) if payload.get("data") else None),
+                )
+                result = await ConfigurationTaskArtifactService.register_agent_screenshot(event_db, model, None)
+                if not result.is_success:
+                    logger.warning(f"产物事件登记失败: task_run_id={raw_run_id}, message={result.message}")
+                return
+            # 配置任务运行与 Web 用例运行共用 web_run_* 事件；按 ID+Agent 归属
+            # 尝试配置任务运行表，未命中抛出标记异常后回退 Web 用例链路。
+            handled = await ConfigurationTaskRunService.handle_agent_run_event(
+                event_db, agent_code, message_data
+            )
+            if not handled:
+                # 不属于配置任务运行：回退 Web 用例链路（同步域，独立同步会话）。
+                sync_db = SessionLocal()
+                try:
+                    WebCaseService.handle_agent_run_event(sync_db, agent_code, message_data)
+                finally:
+                    sync_db.close()
+        except Exception as exc:
+            await event_db.rollback()
+            logger.warning(f"配置任务事件处理异常（已忽略）: agent={agent_code}, type={message_type}, error={exc}")
+
+
+async def _dispatch_agent_event(agent_code: str, message_data: dict[str, Any]) -> bool:
     """
     分发 Agent 事件到对应业务处理器（使用短生命周期数据库会话）。
 
@@ -296,69 +364,18 @@ def _dispatch_agent_event(agent_code: str, message_data: dict[str, Any]) -> bool
     if message_type not in known_types:
         return False
 
+    # 配置任务域（web_run_* / web_run_artifact）已异步化：使用独立异步会话在事件循环内完成；
+    # 其余事件（录制/桌面录制）仍走同步域，保留同步会话，避免未迁移链路拿协程。
+    if message_type == "web_run_artifact" or message_type in (
+        "web_run_step", "web_run_status", "web_run_finished", "web_run_error"
+    ):
+        await _dispatch_configuration_task_event(agent_code, message_type, message_data)
+        return True
+
     event_db = SessionLocal()
     try:
         if message_type in ("record_event", "record_status", "record_finished", "record_error"):
             WebCaseService.handle_agent_recording_event(event_db, agent_code, message_data)
-            return True
-        if message_type == "web_run_artifact":
-            # 配置任务产物事件：截图 Base64 转存为 Agent 本地资源 + 产物引用。
-            try:
-                payload = message_data.get("payload") or {}
-                raw_run_id = (
-                    message_data.get("webCaseRunId")
-                    or message_data.get("web_case_run_id")
-                    or payload.get("webCaseRunId")
-                    or payload.get("web_case_run_id")
-                )
-                if not raw_run_id:
-                    return True
-                run = ConfigurationTaskRunDao.get_run(event_db, int(raw_run_id))
-                if not run or run.agent_code != agent_code:
-                    # 不属于配置任务运行的产物事件，忽略即可（Web 用例无此事件类型）。
-                    return True
-                model = AgentStepScreenshotModel(
-                    taskRunId=str(raw_run_id),
-                    stageKey=str(payload.get("stageKey") or payload.get("stage_key") or ""),
-                    stepId=str(payload.get("stepId") or payload.get("step_id") or ""),
-                    stepIndex=int(payload.get("stepIndex") or payload.get("step_index") or 0),
-                    stepName=str(payload.get("stepName") or payload.get("step_name") or ""),
-                    artifactType=payload.get("artifactType") or "step_screenshot",
-                    evidenceType=payload.get("evidenceType") or payload.get("evidence_type"),
-                    evidenceKey=str(payload.get("evidenceKey") or payload.get("evidence_key") or ""),
-                    sequenceNo=int(payload.get("sequenceNo") or payload.get("sequence_no") or 1),
-                    fileName=payload.get("fileName") or payload.get("file_name") or "screenshot.png",
-                    mimeType=payload.get("mimeType") or payload.get("mime_type") or "image/png",
-                    objectKey=payload.get("objectKey") or payload.get("object_key") or "",
-                    providerType=payload.get("providerType") or payload.get("provider_type") or "agent_local",
-                    agentCode=payload.get("agentCode") or payload.get("agent_code") or agent_code,
-                    fileSize=payload.get("fileSize") or payload.get("file_size"),
-                    sha256=str(payload.get("sha256") or ""),
-                    capturedAt=payload.get("capturedAt") or payload.get("captured_at"),
-                    maskApplied=bool(payload.get("maskApplied") or payload.get("mask_applied")),
-                    data=(str(payload.get("data")) if payload.get("data") else None),
-                )
-                result = ConfigurationTaskArtifactService.register_agent_screenshot(event_db, model, None)
-                if not result.is_success:
-                    logger.warning(f"产物事件登记失败: task_run_id={raw_run_id}, message={result.message}")
-                return True
-            except Exception as artifact_exc:
-                event_db.rollback()
-                logger.warning(f"处理产物事件异常（已忽略）: agent={agent_code}, error={artifact_exc}")
-                return True
-        if message_type in ("web_run_step", "web_run_status", "web_run_finished", "web_run_error"):
-            # 配置任务运行与 Web 用例运行共用 web_run_* 事件；先按 ID+Agent 归属
-            # 尝试配置任务运行表，未命中再走 Web 用例链路，保持既有语义不变。
-            try:
-                if ConfigurationTaskRunService.handle_agent_run_event(event_db, agent_code, message_data):
-                    return True
-            except Exception as config_exc:
-                event_db.rollback()
-                logger.warning(
-                    f"配置任务运行事件处理未命中或异常，回退 Web 用例链路: agent={agent_code}, "
-                    f"type={message_type}, error={config_exc}"
-                )
-            WebCaseService.handle_agent_run_event(event_db, agent_code, message_data)
             return True
         if message_type in ("ai_analysis_step", "ai_analysis_status", "ai_analysis_finished", "ai_analysis_error"):
             logger.info(
@@ -381,13 +398,13 @@ def _dispatch_agent_event(agent_code: str, message_data: dict[str, Any]) -> bool
     return True
 
 
-def change_agent_status(current_db, agent):
+async def change_agent_status(current_db, agent):
     try:
-        agent_info = AgentService.get_agent_detail_services_controller(current_db, agent)
+        agent_info = await AgentService.get_agent_detail_services_controller(current_db, agent)
         if agent_info:
             agent_info.status = 1
             agent_info.offline_time = datetime.now()
-            AgentService.edit_agent_services_controller(current_db, agent_info)
+            await AgentService.edit_agent_services_controller(current_db, agent_info)
     except Exception as e:
         logger.error(f"改变agent状态失败:{e}")
 
@@ -521,7 +538,7 @@ class ConnectionManager:
         websocket = current.get("websocket") if current else self.agents.get(agent_code)
         session_id = current.get("session_id") if current else None
         await self.disconnect(agent_code, close_code=1011, session_id=session_id, websocket=websocket)
-        change_agent_status(db, agent_code)
+        await change_agent_status(db, agent_code)
         if websocket is None:
             return
         try:
@@ -554,7 +571,7 @@ class ConnectionManager:
                         continue
                     if now - heart_time > timedelta(seconds=HEARTBEAT_OFFLINE_SECONDS):
                         invalid_agent_key.append(k)
-                current_db = SessionLocal()
+                current_db = AsyncSessionLocal()
                 try:
                     for agent in invalid_agent_key:
                         last_heart_time = (agent_status.get(agent) or {}).get("heart_time")
@@ -579,7 +596,7 @@ class ConnectionManager:
                             logger.info(f"客户端{agent_code}已断开连接，从内存中移除")
                             await self._remove_agent_connection(current_db, agent_code)
                 finally:
-                    current_db.close()
+                    await current_db.close()
             except Exception:
                 pass
 
@@ -633,9 +650,9 @@ async def cleanup_orphan_agent_leases(app):
 
 
 @agentController.get("/bootstrap/pos-config")
-async def get_agent_pos_config(query_db: Session = Depends(get_db)):
+async def get_agent_pos_config(query_db: AsyncSession = Depends(async_get_db)):
     try:
-        payload = AgentBootstrapService.get_pos_config_services(query_db)
+        payload = await AgentBootstrapService.get_pos_config_services(query_db)
         return ResponseUtil.success(data=payload)
     except ValueError as exc:
         logger.warning(exc)
@@ -646,9 +663,9 @@ async def get_agent_pos_config(query_db: Session = Depends(get_db)):
 
 
 @agentController.get("/bootstrap/config/{config_key}")
-async def get_agent_config_by_key(config_key: str, query_db: Session = Depends(get_db)):
+async def get_agent_config_by_key(config_key: str, query_db: AsyncSession = Depends(async_get_db)):
     try:
-        payload = AgentBootstrapService.get_config_services(query_db, config_key)
+        payload = await AgentBootstrapService.get_config_services(query_db, config_key)
         return ResponseUtil.success(data=payload)
     except ValueError as exc:
         logger.warning(exc)
@@ -659,7 +676,7 @@ async def get_agent_config_by_key(config_key: str, query_db: Session = Depends(g
 
 
 @agentController.websocket("/ws/{agent_code}")
-async def websocket_endpoint(agent_code: str, websocket: WebSocket, db: Session = Depends(get_db)):
+async def websocket_endpoint(agent_code: str, websocket: WebSocket, db: AsyncSession = Depends(async_get_db)):
     """
     处理 Agent WebSocket 长连接。
     :param agent_code: Agent 编码，用于路由请求和回传结果
@@ -674,18 +691,18 @@ async def websocket_endpoint(agent_code: str, websocket: WebSocket, db: Session 
     agent_obj.agent_code = snowIdWorker.get_id()
     agent_obj.agent_code = agent_code
     agent_obj.agent_name = agent_code
-    add_agent_result = AgentService.add_agent_services(db, agent_obj)
+    add_agent_result = await AgentService.add_agent_services(db, agent_obj)
     if add_agent_result.is_success:
         logger.info(add_agent_result.message)
     else:
         # logger.warning(add_agent_result.message)
         # logger.info(f'{add_agent_result.message},agent_code:{agent_code}')
-        agent_info = AgentService.get_agent_detail_services(db, agent_code)
+        agent_info = await AgentService.get_agent_detail_services(db, agent_code)
         # logger.info(f'agent_info:{agent_info},agent_code:{agent_code}')
         if agent_info:
             agent_info.status = 2
             agent_info.online_time = datetime.now()
-            AgentService.edit_agent_services(db, agent_info)
+            await AgentService.edit_agent_services(db, agent_info)
             logger.info(f"agent:{agent_code} 状态为：{agent_info.status}")
 
     try:
@@ -707,7 +724,7 @@ async def websocket_endpoint(agent_code: str, websocket: WebSocket, db: Session 
             logger.debug(f"收到消息：{_summarize_message(message_data)}")
             if message_data.get("type") in ("ping", "pong"):
                 agent_status[agent_code]["heart_status"] = True
-            elif _dispatch_agent_event(agent_code, message_data):
+            elif await _dispatch_agent_event(agent_code, message_data):
                 continue
             # 检查消息类型是否为分片
             elif message_data.get("type") == "response_chunk":
@@ -831,7 +848,7 @@ async def websocket_endpoint(agent_code: str, websocket: WebSocket, db: Session 
                             current_event["chunks"].get(i, "") for i in range(current_event["total"])
                         )
                         event_data = decompress_str_to_dict(complete_message)
-                        if not _dispatch_agent_event(agent_code, event_data):
+                        if not await _dispatch_agent_event(agent_code, event_data):
                             logger.warning(f"收到未知事件分片类型: {event_data.get('type')}")
                     finally:
                         event_chunks.pop(chunk_id, None)
@@ -872,11 +889,11 @@ async def websocket_endpoint(agent_code: str, websocket: WebSocket, db: Session 
                 session_id=session_id,
                 websocket=websocket,
             )
-            agent_info = AgentService.get_agent_detail_services(db, agent_code)
+            agent_info = await AgentService.get_agent_detail_services(db, agent_code)
             if agent_info:
                 agent_info.status = 1
                 agent_info.offline_time = datetime.now()
-                AgentService.edit_agent_services(db, agent_info)
+                await AgentService.edit_agent_services(db, agent_info)
             logger.info(f"Connection closed for agent: {agent_code}, session_id={session_id}")
 
 

@@ -10,7 +10,7 @@
 from datetime import datetime
 
 from loguru import logger
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.configuration_task.dao.task_dao import (
     ConfigurationTaskCredentialMappingDao,
@@ -32,9 +32,9 @@ class ConfigurationTaskCredentialMappingService:
         return current_user.user.user_name if current_user and current_user.user else "system"
 
     @classmethod
-    def list_mappings(cls, db: Session, task_id: int) -> list[TaskCredentialMappingModel]:
+    async def list_mappings(cls, db: AsyncSession, task_id: int) -> list[TaskCredentialMappingModel]:
         """查询任务的全部映射。"""
-        rows = ConfigurationTaskCredentialMappingDao.list_by_task(db, task_id)
+        rows = await ConfigurationTaskCredentialMappingDao.list_by_task(db, task_id)
         return [
             TaskCredentialMappingModel(
                 system_key=row.system_key,
@@ -45,16 +45,16 @@ class ConfigurationTaskCredentialMappingService:
         ]
 
     @classmethod
-    def save_mappings(
+    async def save_mappings(
         cls,
-        db: Session,
+        db: AsyncSession,
         task_id: int,
         model: TaskCredentialMappingSaveModel,
         current_user,
     ) -> ConfigurationTaskServiceResult:
         """批量替换式保存映射：整表重建，校验 system_key 唯一与绑定格式。"""
         operator = cls._operator(current_user)
-        task = ConfigurationTaskDao.get_task(db, task_id)
+        task = await ConfigurationTaskDao.get_task(db, task_id)
         if not task:
             return ConfigurationTaskServiceResult(False, "任务不存在")
 
@@ -83,11 +83,11 @@ class ConfigurationTaskCredentialMappingService:
                     "update_time": now,
                 }
             )
-        ConfigurationTaskCredentialMappingDao.delete_by_task(db, task_id)
+        await ConfigurationTaskCredentialMappingDao.delete_by_task(db, task_id)
         if rows:
-            ConfigurationTaskCredentialMappingDao.add_mappings(db, rows)
-        db.commit()
+            await ConfigurationTaskCredentialMappingDao.add_mappings(db, rows)
+        await db.commit()
         logger.info(
             f"保存任务系统凭证映射: task_id={task_id}, count={len(rows)}, operator={operator}"
         )
-        return ConfigurationTaskServiceResult(True, "凭证映射已保存", cls.list_mappings(db, task_id))
+        return ConfigurationTaskServiceResult(True, "凭证映射已保存", await cls.list_mappings(db, task_id))

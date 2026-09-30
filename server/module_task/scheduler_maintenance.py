@@ -5,19 +5,19 @@ from datetime import date, datetime, timedelta
 from datetime import time as datetime_time
 from typing import Any
 
-from config.database import SessionLocal
+from config.database import AsyncSessionLocal, SessionLocal
 from module_hrm.entity.vo.report_vo import ReportDelModel
 from module_hrm.service.report_service import ReportService
 from module_task.celery_job_models import CeleryPeriodicTask
 from module_task.runtime_control import TaskStopRequestedError, is_task_stop_requested
+from modules.credential.service.credential_refresh_service import CredentialRefreshService
+from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from modules.ticket.service.stats.ticket_custom_statistics_service import TicketCustomStatisticsService
 from modules.ticket.service.stats.ticket_statistics_snapshot_service import TicketStatisticsSnapshotService
 from modules.ticket.service.stats.ticket_topic_stats_service import TicketTopicStatsService
-from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from modules.ticket.service.sync.ticket_bitable_pull_service import TicketBitablePullService
 from modules.ticket.service.sync.ticket_remote_sync_service import TicketRemoteSyncService
 from modules.ticket.service.sync.ticket_sync_notification_job_service import TicketSyncNotificationJobService
-from modules.credential.service.credential_refresh_service import CredentialRefreshService
 from modules.ticket.util.ticket_statistics_time_util import TicketStatisticsTimeUtil
 from utils.log_util import logger
 
@@ -430,8 +430,10 @@ def refresh_credentials(*args, **kwargs):
     task_id = int(kwargs.pop("_task_id", 0) or 0)
     if task_id and is_task_stop_requested(task_id):
         raise TaskStopRequestedError("任务已手动终止")
-    with SessionLocal() as db:
-        result = CredentialRefreshService.refresh_due_credentials(db)
+    # 凭证刷新链路已异步化：使用异步会话工厂，在独立事件循环中整段执行
+    # （含 HTTP 登录/刷新与租约互斥），与定时任务线程模型保持一致。
+    with AsyncSessionLocal() as db:
+        result = asyncio.run(CredentialRefreshService.refresh_due_credentials(db))
     logger.info(
         f"统一凭证刷新任务执行完成 | checked={result['checked']} refreshed={result['refreshed']} "
         f"skipped={result['skipped']} failed={result['failed']}"
@@ -655,7 +657,7 @@ def _run_business_week_snapshot_single(period_start_time: str | None) -> dict[st
     :return: 快照执行结果摘要。
     """
     with SessionLocal() as db:
-        config = TicketStatisticsTimeUtil.get_config(db)
+        config = TicketStatisticsTimeUtil.get_config_sync(db)
         start_time = _parse_business_week_start(period_start_time, config)
         logger.info(f"工单业务周统计快照任务开始执行 | period_start_time={start_time or 'previous_completed'}")
         result = TicketStatisticsSnapshotService.build_business_week_snapshot(db, start_time, config)
@@ -676,7 +678,7 @@ def _run_business_week_snapshot_range(task_id: int, begin_time: str, end_time: s
     :return: 范围执行汇总。
     """
     with SessionLocal() as db:
-        config = TicketStatisticsTimeUtil.get_config(db)
+        config = TicketStatisticsTimeUtil.get_config_sync(db)
     current = _parse_business_week_start(begin_time, config)
     end = _parse_business_week_start(end_time, config)
     if current is None or end is None:
@@ -940,9 +942,14 @@ def cleanup_configuration_task_resources(*args, **kwargs):
         raise TaskStopRequestedError("任务已手动终止")
     limit = int(kwargs.get("limit") or 200)
     try:
-        with SessionLocal() as db:
-            resource_result = ConfigurationTaskMaintenanceService.cleanup_expired_resources(db, limit=limit)
-            transfer_result = ConfigurationTaskMaintenanceService.cleanup_expired_transfers(db, limit=limit)
+        # 维护服务已异步化：独立异步会话 + asyncio.run 整段驱动。
+        with AsyncSessionLocal() as db:
+            resource_result = asyncio.run(
+                ConfigurationTaskMaintenanceService.cleanup_expired_resources(db, limit=limit)
+            )
+            transfer_result = asyncio.run(
+                ConfigurationTaskMaintenanceService.cleanup_expired_transfers(db, limit=limit)
+            )
     except Exception as exc:
         logger.exception(f"配置任务资源过期清理任务执行失败: error={exc}")
         raise
@@ -971,8 +978,11 @@ def recover_configuration_task_runs(*args, **kwargs):
         raise TaskStopRequestedError("任务已手动终止")
     timeout_minutes = int(kwargs.get("timeout_minutes") or 60)
     try:
-        with SessionLocal() as db:
-            result = ConfigurationTaskRunService.recover_orphan_running(db, timeout_minutes=timeout_minutes)
+        # 运行恢复已异步化：独立异步会话 + asyncio.run 整段驱动。
+        with AsyncSessionLocal() as db:
+            result = asyncio.run(
+                ConfigurationTaskRunService.recover_orphan_running(db, timeout_minutes=timeout_minutes)
+            )
     except Exception as exc:
         logger.exception(f"配置任务运行恢复任务执行失败: error={exc}")
         raise

@@ -1,9 +1,8 @@
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, Request
-from fastapi.concurrency import run_in_threadpool
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.get_db import get_db
+from config.get_db import async_get_db
 from context.request_context import get_current_trace_id
 from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
 from module_admin.entity.vo.user_vo import CurrentUserModel
@@ -32,7 +31,9 @@ ticketConfigController = APIRouter(prefix="/ticket", dependencies=[Depends(Login
     "/similarity/config",
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:similarity:config:list"))],
 )
-async def get_ticket_similarity_config(request: Request, query_db: Session = Depends(get_db)):
+async def get_ticket_similarity_config(
+    request: Request, query_db: AsyncSession = Depends(async_get_db)
+):
     """
     获取工单相似度检索配置接口。
     :param request: 请求对象
@@ -40,7 +41,7 @@ async def get_ticket_similarity_config(request: Request, query_db: Session = Dep
     :return: 当前相似度 Provider、Embedding 和 Qdrant 配置
     """
     try:
-        config = await run_in_threadpool(TicketEmbeddingService.ensure_default_config, query_db)
+        config = await TicketEmbeddingService.ensure_default_config_async(query_db)
         return ResponseUtil.success(data=config)
     except Exception as e:
         query_db.rollback()
@@ -55,7 +56,7 @@ async def get_ticket_similarity_config(request: Request, query_db: Session = Dep
 async def save_ticket_similarity_config(
     request: Request,
     config_object: TicketSimilarityConfigModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -68,8 +69,7 @@ async def save_ticket_similarity_config(
     """
     try:
         data = config_object.model_dump(by_alias=True, exclude_none=False)
-        saved_config = await run_in_threadpool(
-            TicketEmbeddingService.save_similarity_config,
+        saved_config = await TicketEmbeddingService.save_similarity_config_async(
             query_db,
             data,
             current_user_name=current_user.user.user_name if current_user and current_user.user else "system",
@@ -88,7 +88,7 @@ async def save_ticket_similarity_config(
 async def list_ticket_similarity_qdrant_collections(
     request: Request,
     payload: dict = Body(default_factory=dict),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     查询 Qdrant collection 列表接口，用于配置页显示 collection 维度。
@@ -98,13 +98,12 @@ async def list_ticket_similarity_qdrant_collections(
     :return: collection 名称、维度、距离算法和状态
     """
     try:
-        config = await run_in_threadpool(
-            TicketEmbeddingService.build_config_with_qdrant_override,
+        config = await TicketEmbeddingService.build_config_with_qdrant_override_async(
             query_db,
             payload.get("qdrant") if isinstance(payload, dict) else None,
             payload.get("embedding") if isinstance(payload, dict) else None,
         )
-        result = await run_in_threadpool(TicketEmbeddingService.list_qdrant_collections, config)
+        result = await TicketEmbeddingService.list_qdrant_collections_async(config)
         return ResponseUtil.success(data=result)
     except Exception as e:
         logger.exception(e)
@@ -119,20 +118,22 @@ async def rebuild_ticket_similarity_embeddings(
     request: Request,
     background_tasks: BackgroundTasks,
     rebuild_object: TicketEmbeddingRebuildRequestModel,
-    query_db: Session = Depends(get_db),
 ):
     """
     重建工单相似度向量接口。
     :param request: 请求对象
     :param background_tasks: FastAPI 后台任务容器
     :param rebuild_object: 重建范围、批大小和 Provider 参数
-    :param query_db: 数据库会话
     :return: 后台提交结果或同步重建摘要
     """
     try:
         if rebuild_object.run_in_background:
             trace_id = get_current_trace_id()
-            background_tasks.add_task(TicketEmbeddingService.rebuild_with_independent_session, rebuild_object, trace_id)
+            # 后台任务为 async def 形态：响应返回后由事件循环 await 执行，
+            # 长时间重建不再阻塞事件循环（服务使用独立异步会话，无需请求会话）
+            background_tasks.add_task(
+                TicketEmbeddingService.rebuild_with_independent_session_async, rebuild_object, trace_id
+            )
             return ResponseUtil.success(
                 data={
                     "mode": "background",
@@ -145,7 +146,7 @@ async def rebuild_ticket_similarity_embeddings(
                 },
                 msg="工单向量重建任务已提交后台执行",
             )
-        result = await run_in_threadpool(TicketEmbeddingService.rebuild_result_with_independent_session, rebuild_object)
+        result = await TicketEmbeddingService.rebuild_result_with_independent_session_async(rebuild_object)
         return ResponseUtil.success(data=result, msg="工单向量重建完成")
     except Exception as e:
         logger.exception(e)
@@ -154,7 +155,7 @@ async def rebuild_ticket_similarity_embeddings(
     "/workflow/config",
     dependencies=[Depends(CheckUserInterfaceAuth(["ticket:workflow:list", "ticket:ticket:status"], False))],
 )
-async def get_ticket_workflow(request: Request, query_db: Session = Depends(get_db)):
+async def get_ticket_workflow(request: Request, query_db: AsyncSession = Depends(async_get_db)):
     """
     获取工单工作流配置接口。
     :param request: 请求对象
@@ -162,7 +163,7 @@ async def get_ticket_workflow(request: Request, query_db: Session = Depends(get_
     :return: 状态列表和流转配置
     """
     try:
-        return ResponseUtil.success(data=await run_in_threadpool(TicketService.get_workflow_services, query_db))
+        return ResponseUtil.success(data=await TicketService.get_workflow_services(query_db))
     except Exception as e:
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))
@@ -172,7 +173,7 @@ async def get_ticket_workflow(request: Request, query_db: Session = Depends(get_
 async def save_workflow_status(
     request: Request,
     status_object: WorkflowStatusModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     保存工作流状态节点接口。
@@ -182,7 +183,7 @@ async def save_workflow_status(
     :return: 保存结果
     """
     try:
-        result = await run_in_threadpool(TicketService.save_workflow_status, query_db, status_object)
+        result = await TicketService.save_workflow_status(query_db, status_object)
         if result.is_success:
             return ResponseUtil.success(data=result, msg=result.message)
         return ResponseUtil.failure(msg=result.message)
@@ -194,7 +195,7 @@ async def save_workflow_status(
 @ticketConfigController.delete(
     "/workflow/status/{status_id}", dependencies=[Depends(CheckUserInterfaceAuth("ticket:workflow:remove"))]
 )
-async def delete_workflow_status(request: Request, status_id: int, query_db: Session = Depends(get_db)):
+async def delete_workflow_status(request: Request, status_id: int, query_db: AsyncSession = Depends(async_get_db)):
     """
     删除工作流状态节点接口。
     :param request: 请求对象
@@ -203,7 +204,7 @@ async def delete_workflow_status(request: Request, status_id: int, query_db: Ses
     :return: 删除结果；已被工单、历史或流转规则引用时会拒绝删除
     """
     try:
-        result = await run_in_threadpool(TicketService.delete_workflow_status, query_db, status_id)
+        result = await TicketService.delete_workflow_status(query_db, status_id)
         if result.is_success:
             return ResponseUtil.success(msg=result.message)
         return ResponseUtil.failure(msg=result.message)
@@ -217,7 +218,7 @@ async def delete_workflow_status(request: Request, status_id: int, query_db: Ses
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:workflow:edit"))],
 )
 async def save_workflow_transition(
-    request: Request, transition_object: WorkflowTransitionModel, query_db: Session = Depends(get_db)
+    request: Request, transition_object: WorkflowTransitionModel, query_db: AsyncSession = Depends(async_get_db)
 ):
     """
     保存工作流流转规则接口。
@@ -227,7 +228,7 @@ async def save_workflow_transition(
     :return: 保存结果
     """
     try:
-        result = await run_in_threadpool(TicketService.save_workflow_transition, query_db, transition_object)
+        result = await TicketService.save_workflow_transition(query_db, transition_object)
         if result.is_success:
             return ResponseUtil.success(data=result, msg=result.message)
         return ResponseUtil.failure(msg=result.message)
@@ -239,7 +240,9 @@ async def save_workflow_transition(
 @ticketConfigController.delete(
     "/workflow/transition/{transition_id}", dependencies=[Depends(CheckUserInterfaceAuth("ticket:workflow:remove"))]
 )
-async def delete_workflow_transition(request: Request, transition_id: int, query_db: Session = Depends(get_db)):
+async def delete_workflow_transition(
+    request: Request, transition_id: int, query_db: AsyncSession = Depends(async_get_db)
+):
     """
     删除工作流流转规则接口。
     :param request: 请求对象
@@ -248,7 +251,7 @@ async def delete_workflow_transition(request: Request, transition_id: int, query
     :return: 删除结果
     """
     try:
-        result = await run_in_threadpool(TicketService.delete_workflow_transition, query_db, transition_id)
+        result = await TicketService.delete_workflow_transition(query_db, transition_id)
         if result.is_success:
             return ResponseUtil.success(msg=result.message)
         return ResponseUtil.failure(msg=result.message)
@@ -259,7 +262,7 @@ async def delete_workflow_transition(request: Request, transition_id: int, query
     "/stat-classification/options",
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:ticket:list"))],
 )
-async def get_ticket_stat_classification_options(request: Request, query_db: Session = Depends(get_db)):
+async def get_ticket_stat_classification_options(request: Request, query_db: AsyncSession = Depends(async_get_db)):
     """
     获取工单分类统计枚举选项接口。
     :param request: 请求对象
@@ -268,9 +271,7 @@ async def get_ticket_stat_classification_options(request: Request, query_db: Ses
     """
     try:
         return ResponseUtil.success(
-            data=await run_in_threadpool(
-                TicketSyncConfigService.get_ticket_stat_classification_options, query_db
-            )
+            data=await TicketSyncConfigService.get_ticket_stat_classification_options(query_db)
         )
     except Exception as e:
         logger.exception(e)
@@ -281,18 +282,18 @@ async def get_ticket_stat_classification_options(request: Request, query_db: Ses
     "/statistics/time-config",
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:statistics:list"))],
 )
-async def get_ticket_statistics_time_config(request: Request, query_db: Session = Depends(get_db)):
+async def get_ticket_statistics_time_config(request: Request, query_db: AsyncSession = Depends(async_get_db)):
     """
     获取工单统计页默认时间配置接口。
     :param request: 请求对象
-    :param query_db: 数据库会话
+    :param query_db: 异步数据库会话
     :return: 规范化配置、默认时间范围和展示文案
     """
     try:
-        config = await run_in_threadpool(TicketStatisticsTimeUtil.ensure_default_config, query_db)
+        config = await TicketStatisticsTimeUtil.ensure_default_config(query_db)
         return ResponseUtil.success(data=config)
     except Exception as e:
-        query_db.rollback()
+        await query_db.rollback()
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))
 
@@ -304,18 +305,17 @@ async def get_ticket_statistics_time_config(request: Request, query_db: Session 
 async def get_ticket_statistics(
     request: Request,
     query: TicketStatisticsQueryModel = Depends(TicketStatisticsQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     获取工单统计接口，时间范围按工单提交时间统计。
     :param request: 请求对象
     :param query: 提交时间范围、项目ID、模块ID和模块业务码筛选参数
-    :param query_db: 数据库会话
+    :param query_db: 异步数据库会话
     :return: 总量、平均处理耗时、状态分布、分类分布和人员处理量
     """
     try:
-        statistics = await run_in_threadpool(
-            TicketProcessingStatsService.get_statistics,
+        statistics = await TicketProcessingStatsService.get_statistics_async(
             query_db,
             query.begin_time,
             query.end_time,
@@ -340,18 +340,17 @@ async def get_ticket_statistics(
 async def get_ticket_statistics_trend(
     request: Request,
     query: TicketStatisticsQueryModel = Depends(TicketStatisticsQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     获取工单趋势统计接口，新增和存量按工单提交时间归属趋势桶。
     :param request: 请求对象
     :param query: 提交时间范围、项目、模块、粒度和细分问题筛选参数
-    :param query_db: 数据库会话
+    :param query_db: 异步数据库会话
     :return: 按天、周或月分桶的新增、关闭、存量和分类趋势
     """
     try:
-        statistics = await run_in_threadpool(
-            TicketProcessingStatsService.get_statistics_trend,
+        statistics = await TicketProcessingStatsService.get_statistics_trend_async(
             query_db,
             query.begin_time,
             query.end_time,
@@ -376,10 +375,10 @@ async def get_ticket_statistics_trend(
     "/statistics/metric-definitions",
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:statistics:list"))],
 )
-async def get_ticket_statistics_metric_definitions(request: Request, query_db: Session = Depends(get_db)):
+async def get_ticket_statistics_metric_definitions(request: Request, query_db: AsyncSession = Depends(async_get_db)):
     """获取可配置趋势指标定义和允许使用的字段。"""
     try:
-        data = await run_in_threadpool(TicketCustomMetricService.get_definitions, query_db)
+        data = await TicketCustomMetricService.get_definitions_async(query_db)
         return ResponseUtil.success(data=data)
     except Exception as e:
         logger.exception(e)
@@ -388,7 +387,7 @@ async def get_ticket_statistics_metric_definitions(request: Request, query_db: S
 async def get_knowledge_list(
     request: Request,
     query: KnowledgeArticleQueryModel = Depends(KnowledgeArticleQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     获取知识库文章列表接口。
@@ -398,7 +397,7 @@ async def get_knowledge_list(
     :return: 知识库文章分页列表
     """
     try:
-        query_result = await run_in_threadpool(TicketService.get_knowledge_list_services, query_db, query)
+        query_result = await TicketService.get_knowledge_list_services(query_db, query)
         if query.is_page:
             return ResponseUtil.success(model_content=query_result)
         return ResponseUtil.success(data=query_result)
@@ -411,7 +410,7 @@ async def get_knowledge_list(
 async def add_knowledge(
     request: Request,
     article_object: KnowledgeArticleModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -423,7 +422,7 @@ async def add_knowledge(
     :return: 新增结果
     """
     try:
-        result = await run_in_threadpool(TicketService.create_knowledge, query_db, article_object, current_user)
+        result = await TicketService.create_knowledge(query_db, article_object, current_user)
         return ResponseUtil.success(data=result) if result.is_success else ResponseUtil.failure(msg=result.message)
     except Exception as e:
         logger.exception(e)
@@ -434,7 +433,7 @@ async def add_knowledge(
 async def edit_knowledge(
     request: Request,
     article_object: KnowledgeArticleModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -446,7 +445,7 @@ async def edit_knowledge(
     :return: 编辑结果
     """
     try:
-        result = await run_in_threadpool(TicketService.update_knowledge, query_db, article_object, current_user)
+        result = await TicketService.update_knowledge(query_db, article_object, current_user)
         if result.is_success:
             return ResponseUtil.success(msg=result.message)
         return ResponseUtil.failure(msg=result.message)
@@ -459,7 +458,7 @@ async def edit_knowledge(
     "/knowledge/{article_id}",
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:knowledge:query"))],
 )
-async def get_knowledge_detail(request: Request, article_id: int, query_db: Session = Depends(get_db)):
+async def get_knowledge_detail(request: Request, article_id: int, query_db: AsyncSession = Depends(async_get_db)):
     """
     获取知识库文章详情接口。
     :param request: 请求对象
@@ -468,7 +467,7 @@ async def get_knowledge_detail(request: Request, article_id: int, query_db: Sess
     :return: 文章详情
     """
     try:
-        result = await run_in_threadpool(TicketService.get_knowledge_detail_services, query_db, article_id)
+        result = await TicketService.get_knowledge_detail_services(query_db, article_id)
         return ResponseUtil.success(data=result) if result else ResponseUtil.failure(msg="知识库文章不存在")
     except Exception as e:
         logger.exception(e)
@@ -481,7 +480,7 @@ async def get_knowledge_detail(request: Request, article_id: int, query_db: Sess
 async def delete_knowledge(
     request: Request,
     article_id: int,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -493,7 +492,7 @@ async def delete_knowledge(
     :return: 删除结果
     """
     try:
-        result = await run_in_threadpool(TicketService.delete_knowledge, query_db, article_id, current_user)
+        result = await TicketService.delete_knowledge(query_db, article_id, current_user)
         if result.is_success:
             return ResponseUtil.success(msg=result.message)
         return ResponseUtil.failure(msg=result.message)
