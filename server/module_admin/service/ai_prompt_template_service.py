@@ -1,7 +1,8 @@
-import json
+﻿import json
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_admin.dao.ai_prompt_template_dao import AiPromptTemplateDao
@@ -249,6 +250,27 @@ class AiPromptTemplateService:
         return [AiPromptTemplateOptionModel.model_validate(item) for item in templates]
 
     @classmethod
+    async def get_prompt_template_options_services_async(
+        cls,
+        query_db: AsyncSession,
+        *,
+        template_category: str | None = None,
+        enabled_only: bool = True,
+    ) -> list[AiPromptTemplateOptionModel]:
+        """
+        获取 AI 提示词模板下拉选项（异步主方法，语义与同步版一致）。
+        :param query_db: 异步orm对象
+        :param template_category: 模板分类，支持逗号分隔
+        :param enabled_only: 是否仅返回启用中的模板
+        :return: 模板选项列表
+        """
+        categories = [item.strip() for item in str(template_category or "").split(",") if item.strip()]
+        templates = await AiPromptTemplateDao.get_prompt_template_options_async(
+            query_db, enabled_only=enabled_only, template_categories=categories or None
+        )
+        return [AiPromptTemplateOptionModel.model_validate(item) for item in templates]
+
+    @classmethod
     def get_prompt_template_texts_by_codes(
         cls, query_db: Session, template_codes: list[str] | None
     ) -> list[dict[str, Any]]:
@@ -438,3 +460,38 @@ class AiPromptTemplateService:
         except Exception as exc:
             query_db.rollback()
             raise exc
+
+
+    @classmethod
+    async def get_prompt_template_texts_by_codes_async(
+        cls, query_db: AsyncSession, template_codes: list[str] | None
+    ) -> list[dict[str, Any]]:
+        """
+        按模板编码批量获取提示词内容，保持输入顺序并去重（异步主方法，语义与同步版一致）。
+        :param query_db: 异步orm对象
+        :param template_codes: 模板编码列表
+        :return: 模板内容列表
+        """
+        normalized_codes: list[str] = []
+        for item in template_codes or []:
+            template_code = str(item or "").strip()
+            if template_code and template_code not in normalized_codes:
+                normalized_codes.append(template_code)
+        if not normalized_codes:
+            return []
+        templates = []
+        for template_code in normalized_codes:
+            template = await AiPromptTemplateDao.get_prompt_template_by_code_async(query_db, template_code)
+            if not template or not bool(getattr(template, "enabled", True)):
+                continue
+            templates.append(
+                {
+                    "templateCode": template.template_code,
+                    "templateName": template.template_name,
+                    "templateCategory": template.template_category,
+                    "providerCode": template.provider_code,
+                    "modelName": template.model_name,
+                    "promptContent": template.prompt_content,
+                }
+            )
+        return templates

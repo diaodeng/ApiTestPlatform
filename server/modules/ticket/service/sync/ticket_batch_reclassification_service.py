@@ -8,7 +8,8 @@ from types import SimpleNamespace
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import or_
+from sqlalchemy import func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_admin.entity.vo.user_vo import CurrentUserModel
@@ -111,7 +112,7 @@ class TicketBatchReclassificationService:
                     "categoryName": existing_category,
                     "meta": category_meta,
                 }
-            config = TicketSyncConfigService.load_sync_config(db)
+            config = TicketSyncConfigService.load_sync_config_sync(db)
             ai_config = config.get("aiClassification") if isinstance(config.get("aiClassification"), dict) else {}
             stat_options = (
                 config.get("statClassification") if isinstance(config.get("statClassification"), dict) else {}
@@ -167,7 +168,7 @@ class TicketBatchReclassificationService:
 
         update_by = str(current_user_name or "").strip() or "system"
         try:
-            TicketDao.update_ticket(
+            TicketDao.update_ticket_sync(
                 db,
                 ticket.ticket_id,
                 {
@@ -178,7 +179,7 @@ class TicketBatchReclassificationService:
                 },
             )
             db.commit()
-            ticket = TicketDao.get_ticket_by_id(db, ticket.ticket_id) or ticket
+            ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
             logger.info(
                 f"工单自动分类完成: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
                 f"category={normalized_category}, strategy={category_meta.get('strategy') or normalized_strategy}, "
@@ -251,7 +252,7 @@ class TicketBatchReclassificationService:
         strategy = str(getattr(request, "strategy", "ai") or "ai").strip().lower()
         if strategy not in {"ai", "regex", "external_mapping"}:
             strategy = "ai"
-        sync_config = TicketSyncConfigService.load_sync_config(db) if strategy == "external_mapping" else {}
+        sync_config = TicketSyncConfigService.load_sync_config_sync(db) if strategy == "external_mapping" else {}
         ai_prompt_code = str(getattr(request, "ai_prompt_code", "") or "").strip() or None
         regex_rules = getattr(request, "regex_rules", None)
         only_uncategorized = bool(getattr(request, "only_uncategorized", False))
@@ -347,7 +348,7 @@ class TicketBatchReclassificationService:
                                 "sourceValue": match.source_value, "operator": match.operator,
                                 "matchedAt": SyncUtil.now_iso(),
                             }
-                            TicketDao.update_ticket(db, ticket.ticket_id, {
+                            TicketDao.update_ticket_sync(db, ticket.ticket_id, {
                                 "issue_type_id": match.issue_type_id, "issue_type_name": match.issue_type_name,
                                 "classification_source": "external_mapping", "classification_rule_id": match.rule_id,
                                 "classification_updated_at": datetime.now(), "extra_data": audit,
@@ -447,6 +448,38 @@ class TicketBatchReclassificationService:
             )
             .count()
         )
+        categorized_count = max(total_count - uncategorized_count, 0)
+        uncategorized_ratio = round((uncategorized_count / total_count) * 100, 2) if total_count else 0
+        logger.info(
+            f"工单未归类统计完成: total_count={total_count}, categorized_count={categorized_count}, "
+            f"uncategorized_count={uncategorized_count}, uncategorized_ratio={uncategorized_ratio}"
+        )
+        return {
+            "totalCount": total_count,
+            "categorizedCount": categorized_count,
+            "uncategorizedCount": uncategorized_count,
+            "uncategorizedRatio": uncategorized_ratio,
+        }
+
+    @classmethod
+    async def get_uncategorized_ticket_statistics_services_async(cls, db: AsyncSession) -> dict[str, Any]:
+        """统计当前工单中未归类数量（异步主方法，过滤条件与同步版逐行对齐）。"""
+        logger.info("工单未归类统计开始: 仅执行统计查询，不触发自动归类")
+        total_stmt = select(func.count(Ticket.ticket_id)).where(Ticket.del_flag == "0")
+        total_count = (await db.execute(total_stmt)).scalar_one()
+        uncategorized_stmt = select(func.count(Ticket.ticket_id)).where(
+            Ticket.del_flag == "0",
+            Ticket.is_problem.is_(None),
+            or_(
+                Ticket.category_name.is_(None),
+                Ticket.category_name == "",
+            ),
+            or_(
+                Ticket.issue_type_name.is_(None),
+                Ticket.issue_type_name == "",
+            ),
+        )
+        uncategorized_count = (await db.execute(uncategorized_stmt)).scalar_one()
         categorized_count = max(total_count - uncategorized_count, 0)
         uncategorized_ratio = round((uncategorized_count / total_count) * 100, 2) if total_count else 0
         logger.info(

@@ -1,8 +1,7 @@
 from fastapi import APIRouter, Depends, Request
-from fastapi.concurrency import run_in_threadpool
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.get_db import get_db
+from config.get_db import async_get_db
 from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_admin.service.login_service import LoginService
@@ -25,11 +24,11 @@ ticketVersionController = APIRouter(prefix="/ticket", dependencies=[Depends(Logi
 async def list_ticket_versions(
     request: Request,
     query: TicketVersionQueryModel = Depends(TicketVersionQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """分页查询项目版本中心。"""
     try:
-        result = await run_in_threadpool(TicketVersionService.list_version_services, query_db, query)
+        result = await TicketVersionService.list_version_services(query_db, query)
         return ResponseUtil.success(model_content=result) if query.is_page else ResponseUtil.success(data=result)
     except Exception as exc:
         logger.exception(exc)
@@ -40,15 +39,12 @@ async def list_ticket_versions(
 async def list_ticket_version_options(
     request: Request,
     query: TicketVersionOptionsQueryModel = Depends(TicketVersionOptionsQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """按项目返回统一版本选项。"""
     try:
-        result = await run_in_threadpool(
-            TicketVersionService.list_version_options,
-            query_db,
-            query.project_id,
-            query.include_discovered,
+        result = await TicketVersionService.list_version_options(
+            query_db, query.project_id, query.include_discovered
         )
         return ResponseUtil.success(data=result)
     except Exception as exc:
@@ -60,12 +56,12 @@ async def list_ticket_version_options(
 async def add_ticket_version(
     request: Request,
     payload: TicketVersionCreateModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """创建人工维护的项目版本。"""
     try:
-        result = await run_in_threadpool(TicketVersionService.create_version, query_db, payload, current_user)
+        result = await TicketVersionService.create_version(query_db, payload, current_user)
         return (
             ResponseUtil.success(data=result.result, msg=result.message)
             if result.is_success
@@ -80,12 +76,12 @@ async def add_ticket_version(
 async def edit_ticket_version(
     request: Request,
     payload: TicketVersionUpdateModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """更新项目版本维护信息。"""
     try:
-        result = await run_in_threadpool(TicketVersionService.update_version, query_db, payload, current_user)
+        result = await TicketVersionService.update_version(query_db, payload, current_user)
         return (
             ResponseUtil.success(msg=result.message) if result.is_success else ResponseUtil.failure(msg=result.message)
         )
@@ -97,10 +93,12 @@ async def edit_ticket_version(
 @ticketVersionController.get(
     "/versions/{version_id:int}/releases", dependencies=[Depends(CheckUserInterfaceAuth("ticket:version:list"))]
 )
-async def list_ticket_version_releases(request: Request, version_id: int, query_db: Session = Depends(get_db)):
+async def list_ticket_version_releases(
+    request: Request, version_id: int, query_db: AsyncSession = Depends(async_get_db)
+):
     """查询指定版本的发布历史。"""
     try:
-        result = await run_in_threadpool(TicketVersionService.list_release_services, query_db, version_id)
+        result = await TicketVersionService.list_release_services(query_db, version_id)
         return ResponseUtil.success(data=result)
     except Exception as exc:
         logger.exception(exc)
@@ -113,12 +111,12 @@ async def list_ticket_version_releases(request: Request, version_id: int, query_
 async def add_ticket_version_release(
     request: Request,
     payload: TicketVersionReleaseCreateModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """登记版本发布事实。"""
     try:
-        result = await run_in_threadpool(TicketVersionService.save_release, query_db, payload, current_user)
+        result = await TicketVersionService.save_release(query_db, payload, current_user)
         return (
             ResponseUtil.success(msg=result.message) if result.is_success else ResponseUtil.failure(msg=result.message)
         )
@@ -133,12 +131,12 @@ async def add_ticket_version_release(
 async def edit_ticket_version_release(
     request: Request,
     payload: TicketVersionReleaseUpdateModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """更新版本发布事实。"""
     try:
-        result = await run_in_threadpool(TicketVersionService.save_release, query_db, payload, current_user)
+        result = await TicketVersionService.save_release(query_db, payload, current_user)
         return (
             ResponseUtil.success(msg=result.message) if result.is_success else ResponseUtil.failure(msg=result.message)
         )

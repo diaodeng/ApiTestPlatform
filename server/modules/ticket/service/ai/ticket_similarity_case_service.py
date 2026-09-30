@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from config.database import SessionLocal
@@ -71,7 +72,7 @@ class TicketSimilarityCaseService:
         if not payload["rootCause"] and not payload["solution"]:
             logger.info(f"跳过相似案例草稿: ticket_id={ticket.ticket_id}, reason=缺少根因和解决方案")
             return None
-        existing = TicketDao.get_ticket_similarity_case(db, ticket.ticket_id)
+        existing = TicketDao.get_ticket_similarity_case_sync(db, ticket.ticket_id)
         text = cls.build_case_text(payload, ticket)
         content_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
         status = existing.case_status if existing and existing.case_status == "verified" else "draft"
@@ -106,6 +107,114 @@ class TicketSimilarityCaseService:
         return saved
 
     @classmethod
+    async def upsert_draft_async(
+        cls, db: AsyncSession, ticket: Ticket, rca: TicketRca | None = None, source: str = "ai"
+    ) -> TicketSimilarityCase | None:
+        """结论形成后创建或更新草稿案例（异步主方法，流程与同步版逐行对齐）；信息不足时不创建。"""
+        payload = cls.build_case_payload(ticket, rca)
+        if not payload["rootCause"] and not payload["solution"]:
+            logger.info(f"跳过相似案例草稿: ticket_id={ticket.ticket_id}, reason=缺少根因和解决方案")
+            return None
+        existing = await TicketDao.get_ticket_similarity_case(db, ticket.ticket_id)
+        text = cls.build_case_text(payload, ticket)
+        content_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        status = existing.case_status if existing and existing.case_status == "verified" else "draft"
+        if existing and existing.case_status == "verified" and existing.content_hash != content_hash:
+            status = "draft"
+        revision = (
+            (int(existing.case_revision or 0) + 1)
+            if existing and existing.content_hash != content_hash
+            else int(existing.case_revision or 1)
+            if existing
+            else 1
+        )
+        case = TicketSimilarityCase(
+            ticket_id=ticket.ticket_id,
+            case_status=status,
+            case_source=source,
+            case_revision=revision,
+            content_hash=content_hash,
+            root_cause_summary=payload["rootCause"],
+            solution_summary=payload["solution"],
+            evidence_summary=payload["evidence"],
+            investigation_summary=payload["investigation"],
+            verify_summary=payload["verify"],
+            reusable=status == "verified",
+            last_index_status="pending",
+        )
+        saved = await TicketDao.upsert_ticket_similarity_case_async(db, case)
+        logger.info(
+            f"相似案例草稿已更新: ticket_id={ticket.ticket_id}, status={saved.case_status}, "
+            f"revision={saved.case_revision}"
+        )
+        return saved
+
+    @classmethod
+    async def update_status_async(
+        cls, db: AsyncSession, ticket: Ticket, status: str, operator_name: str, remark: str = ""
+    ) -> TicketSimilarityCase:
+        """更新案例状态（异步主方法，流程与同步版逐行对齐）；verified 需要根因、方案、证据或验证信息完整。"""
+        normalized = str(status or "").strip().lower()
+        if normalized not in {"draft", "verified", "rejected"}:
+            raise ValueError("案例状态只支持 draft、verified 或 rejected")
+        case = await TicketDao.get_ticket_similarity_case(db, ticket.ticket_id) or await cls.upsert_draft_async(
+            db, ticket
+        )
+        if not case:
+            raise ValueError("当前工单缺少可沉淀的根因或解决方案")
+        if normalized == "verified" and not (
+            case.root_cause_summary and case.solution_summary and (case.evidence_summary or case.verify_summary)
+        ):
+            raise ValueError("案例确认需要根因、解决方案以及证据或验证方式")
+        now = datetime.now()
+        case.case_status = normalized
+        case.reusable = normalized == "verified"
+        case.last_index_status = "pending"
+        case.last_index_error = None
+        if normalized == "verified":
+            case.verified_by = operator_name or "system"
+            case.verified_at = now
+            case.rejected_by = None
+            case.rejected_at = None
+            case.reject_reason = None
+        elif normalized == "rejected":
+            case.reusable = False
+            case.rejected_by = operator_name or "system"
+            case.rejected_at = now
+            case.reject_reason = remark[:2000]
+        await db.flush()
+        logger.info(
+            f"相似案例状态更新: ticket_id={ticket.ticket_id}, status={normalized}, operator={operator_name or 'system'}"
+        )
+        return case
+
+    @classmethod
+    async def update_status_with_event_async(
+        cls,
+        db: AsyncSession,
+        ticket: Ticket,
+        status: str,
+        operator_name: str,
+        operator_id: int | None = None,
+        remark: str = "",
+    ) -> TicketSimilarityCase:
+        """更新案例状态并写入人工操作事件（异步主方法，流程与同步版逐行对齐），保持控制器只负责协议适配。"""
+        case = await cls.update_status_async(db, ticket, status, operator_name, remark)
+        await TicketDao.add_event(
+            db,
+            TicketEvent(
+                ticket_id=ticket.ticket_id,
+                event_type=TicketEventType.AI_RECOMMENDED.value,
+                operator_id=operator_id,
+                operator_name=operator_name,
+                content=f"相似案例状态更新为 {case.case_status}",
+                event_data={"caseStatus": case.case_status, "remark": remark},
+            ),
+        )
+        await db.flush()
+        return case
+
+    @classmethod
     def update_status(
         cls, db: Session, ticket: Ticket, status: str, operator_name: str, remark: str = ""
     ) -> TicketSimilarityCase:
@@ -113,7 +222,7 @@ class TicketSimilarityCaseService:
         normalized = str(status or "").strip().lower()
         if normalized not in {"draft", "verified", "rejected"}:
             raise ValueError("案例状态只支持 draft、verified 或 rejected")
-        case = TicketDao.get_ticket_similarity_case(db, ticket.ticket_id) or cls.upsert_draft(db, ticket)
+        case = TicketDao.get_ticket_similarity_case_sync(db, ticket.ticket_id) or cls.upsert_draft(db, ticket)
         if not case:
             raise ValueError("当前工单缺少可沉淀的根因或解决方案")
         if normalized == "verified" and not (
@@ -154,7 +263,7 @@ class TicketSimilarityCaseService:
     ) -> TicketSimilarityCase:
         """更新案例状态并写入人工操作事件，保持控制器只负责协议适配。"""
         case = cls.update_status(db, ticket, status, operator_name, remark)
-        TicketDao.add_event(
+        TicketDao.add_event_sync(
             db,
             TicketEvent(
                 ticket_id=ticket.ticket_id,
@@ -184,8 +293,8 @@ class TicketSimilarityCaseService:
         """使用独立会话生成案例向量，避免外部 Embedding 阻塞业务事务。"""
         del trace_id
         with SessionLocal() as db:
-            ticket = TicketDao.get_ticket_by_id(db, ticket_id)
-            case = TicketDao.get_ticket_similarity_case(db, ticket_id)
+            ticket = TicketDao.get_ticket_by_id_sync(db, ticket_id)
+            case = TicketDao.get_ticket_similarity_case_sync(db, ticket_id)
             if not ticket or not case or (case_status and case.case_status != case_status):
                 logger.info(
                     f"跳过相似案例异步索引: ticket_id={ticket_id}, reason=案例不存在或状态已变化"
@@ -197,7 +306,7 @@ class TicketSimilarityCaseService:
                 logger.info(f"相似案例异步索引完成: ticket_id={ticket_id}, status={case.case_status}")
             except Exception as exc:
                 db.rollback()
-                failed_case = TicketDao.get_ticket_similarity_case(db, ticket_id)
+                failed_case = TicketDao.get_ticket_similarity_case_sync(db, ticket_id)
                 if failed_case:
                     failed_case.last_index_status = "failed"
                     failed_case.last_index_error = str(exc)[:2000]
@@ -222,7 +331,7 @@ class TicketSimilarityCaseService:
             if case.case_status == "verified"
             else TicketEmbeddingService.SCOPE_CASE_DRAFT
         )
-        rca = TicketDao.list_rca_by_ticket_ids(db, [ticket.ticket_id]).get(ticket.ticket_id)
+        rca = TicketDao.list_rca_by_ticket_ids_sync(db, [ticket.ticket_id]).get(ticket.ticket_id)
         TicketEmbeddingService.vectorize_ticket(
             db,
             ticket,

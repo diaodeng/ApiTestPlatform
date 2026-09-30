@@ -80,7 +80,7 @@ class TicketAutoAiAnalysisConditionService:
                     {"analysisMode": "not_successful", "successfulTaskId": getattr(successful_task, "task_id", None)},
                 )
 
-        latest_task = TicketAiDao.get_latest_task_by_ticket_id(db, ticket.ticket_id)
+        latest_task = TicketAiDao.get_latest_task_by_ticket_id_sync(db, ticket.ticket_id)
         # pending_recovery（连接中断等待补交）同样视为活动任务：
         # 恢复期间补交结果随时可能到达，此时自动触发新分析会造成并发同工单分析。
         active_statuses = {

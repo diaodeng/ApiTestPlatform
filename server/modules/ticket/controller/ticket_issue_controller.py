@@ -2,9 +2,10 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.concurrency import run_in_threadpool
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from config.get_db import get_db
+from config.get_db import async_get_db, get_db
 from module_admin.annotation.log_annotation import log_decorator
 from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
 from module_admin.entity.vo.user_vo import CurrentUserModel
@@ -35,7 +36,7 @@ ticketIssueController = APIRouter(prefix="/ticket", dependencies=[Depends(LoginS
 async def get_ticket_issue_list(
     request: Request,
     query: TicketIssueQueryModel = Depends(TicketIssueQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     查询问题实例列表接口。
@@ -45,7 +46,7 @@ async def get_ticket_issue_list(
     :return: 问题实例分页列表
     """
     try:
-        query_result = await run_in_threadpool(TicketIssueService.get_issue_list_services, query_db, query)
+        query_result = await TicketIssueService.get_issue_list_services(query_db, query)
         if query.is_page:
             return ResponseUtil.success(model_content=query_result)
         return ResponseUtil.success(data=query_result)
@@ -61,7 +62,7 @@ async def get_ticket_issue_list(
 async def get_ticket_issue_ticket_options(
     request: Request,
     query: TicketIssueTicketOptionQueryModel = Depends(TicketIssueTicketOptionQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     查询问题实例绑定工单的轻量选择器选项。
@@ -71,7 +72,7 @@ async def get_ticket_issue_ticket_options(
     :return: 工单选项列表
     """
     try:
-        result = await run_in_threadpool(TicketIssueService.search_tickets_for_issue, query_db, query)
+        result = await TicketIssueService.search_tickets_for_issue(query_db, query)
         return ResponseUtil.success(data=result)
     except Exception as e:
         logger.exception(e)
@@ -86,7 +87,7 @@ async def get_ticket_issue_ticket_options(
 async def batch_bind_ticket_issues(
     request: Request,
     bind_object: TicketIssueBatchBindModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -98,12 +99,7 @@ async def batch_bind_ticket_issues(
     :return: 批量绑定结果
     """
     try:
-        result = await run_in_threadpool(
-            TicketIssueService.batch_bind_tickets_to_issue,
-            query_db,
-            bind_object,
-            current_user,
-        )
+        result = await TicketIssueService.batch_bind_tickets_to_issue(query_db, bind_object, current_user)
         if result.is_success:
             return ResponseUtil.success(data=result.result, msg=result.message)
         return ResponseUtil.failure(data=result.result, msg=result.message)
@@ -116,7 +112,7 @@ async def batch_bind_ticket_issues(
     "/issues/{issue_id:int}",
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:issue:query"))],
 )
-async def get_ticket_issue_detail(request: Request, issue_id: int, query_db: Session = Depends(get_db)):
+async def get_ticket_issue_detail(request: Request, issue_id: int, query_db: AsyncSession = Depends(async_get_db)):
     """
     查询问题实例详情接口。
     :param request: 请求对象
@@ -125,7 +121,7 @@ async def get_ticket_issue_detail(request: Request, issue_id: int, query_db: Ses
     :return: 问题实例详情和绑定工单列表
     """
     try:
-        result = await run_in_threadpool(TicketIssueService.get_issue_detail_services, query_db, issue_id)
+        result = await TicketIssueService.get_issue_detail_services(query_db, issue_id)
         return ResponseUtil.success(data=result) if result else ResponseUtil.failure(msg="问题实例不存在")
     except Exception as e:
         logger.exception(e)
@@ -137,7 +133,7 @@ async def get_ticket_issue_detail(request: Request, issue_id: int, query_db: Ses
 async def add_ticket_issue(
     request: Request,
     issue_object: TicketIssueCreateModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -149,7 +145,7 @@ async def add_ticket_issue(
     :return: 创建结果
     """
     try:
-        result = await run_in_threadpool(TicketIssueService.create_issue, query_db, issue_object, current_user)
+        result = await TicketIssueService.create_issue(query_db, issue_object, current_user)
         if result.is_success:
             return ResponseUtil.success(data=result.result, msg=result.message)
         return ResponseUtil.failure(msg=result.message)
@@ -163,7 +159,7 @@ async def add_ticket_issue(
 async def edit_ticket_issue(
     request: Request,
     issue_object: TicketIssueUpdateModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -175,7 +171,7 @@ async def edit_ticket_issue(
     :return: 编辑结果
     """
     try:
-        result = await run_in_threadpool(TicketIssueService.update_issue, query_db, issue_object, current_user)
+        result = await TicketIssueService.update_issue(query_db, issue_object, current_user)
         if result.is_success:
             return ResponseUtil.success(msg=result.message)
         return ResponseUtil.failure(msg=result.message)
@@ -193,7 +189,7 @@ async def bind_ticket_issue_by_no(
     request: Request,
     issue_id: int,
     bind_object: TicketIssueBindByTicketNoModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -206,13 +202,7 @@ async def bind_ticket_issue_by_no(
     :return: 绑定结果
     """
     try:
-        result = await run_in_threadpool(
-            TicketIssueService.bind_ticket_by_no,
-            query_db,
-            issue_id,
-            bind_object,
-            current_user,
-        )
+        result = await TicketIssueService.bind_ticket_by_no(query_db, issue_id, bind_object, current_user)
         if result.is_success:
             return ResponseUtil.success(data=result.result, msg=result.message)
         return ResponseUtil.failure(msg=result.message)
@@ -230,7 +220,7 @@ async def bind_ticket_issue(
     request: Request,
     ticket_id: int,
     bind_object: TicketIssueBindModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -243,9 +233,7 @@ async def bind_ticket_issue(
     :return: 绑定结果
     """
     try:
-        result = await run_in_threadpool(
-            TicketIssueService.bind_ticket_to_issue, query_db, ticket_id, bind_object, current_user
-        )
+        result = await TicketIssueService.bind_ticket_to_issue(query_db, ticket_id, bind_object, current_user)
         if result.is_success:
             return ResponseUtil.success(data=result.result, msg=result.message)
         return ResponseUtil.failure(msg=result.message)
@@ -263,7 +251,7 @@ async def create_ticket_issue_and_bind(
     request: Request,
     ticket_id: int,
     issue_object: TicketIssueCreateAndBindModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -276,9 +264,7 @@ async def create_ticket_issue_and_bind(
     :return: 绑定结果
     """
     try:
-        result = await run_in_threadpool(
-            TicketIssueService.create_issue_and_bind, query_db, ticket_id, issue_object, current_user
-        )
+        result = await TicketIssueService.create_issue_and_bind(query_db, ticket_id, issue_object, current_user)
         if result.is_success:
             return ResponseUtil.success(data=result.result, msg=result.message)
         return ResponseUtil.failure(msg=result.message)
@@ -296,7 +282,7 @@ async def bind_ticket_issue_from_similar(
     request: Request,
     ticket_id: int,
     bind_object: TicketIssueSimilarBindModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -309,9 +295,7 @@ async def bind_ticket_issue_from_similar(
     :return: 绑定结果
     """
     try:
-        result = await run_in_threadpool(
-            TicketIssueService.bind_from_similar, query_db, ticket_id, bind_object, current_user
-        )
+        result = await TicketIssueService.bind_from_similar(query_db, ticket_id, bind_object, current_user)
         if result.is_success:
             return ResponseUtil.success(data=result.result, msg=result.message)
         return ResponseUtil.failure(msg=result.message)
@@ -328,7 +312,7 @@ async def bind_ticket_issue_from_similar(
 async def unbind_ticket_issue(
     request: Request,
     ticket_id: int,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -340,7 +324,7 @@ async def unbind_ticket_issue(
     :return: 解绑结果
     """
     try:
-        result = await run_in_threadpool(TicketIssueService.unbind_ticket_issue, query_db, ticket_id, current_user)
+        result = await TicketIssueService.unbind_ticket_issue(query_db, ticket_id, current_user)
         if result.is_success:
             return ResponseUtil.success(msg=result.message)
         return ResponseUtil.failure(msg=result.message)
@@ -354,7 +338,7 @@ async def unbind_ticket_issue(
 async def add_ticket_relation(
     request: Request,
     relation_object: TicketRelationCreateModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -366,7 +350,7 @@ async def add_ticket_relation(
     :return: 创建结果
     """
     try:
-        result = await run_in_threadpool(TicketRelationService.create_relation, query_db, relation_object, current_user)
+        result = await TicketRelationService.create_relation(query_db, relation_object, current_user)
         if result.is_success:
             return ResponseUtil.success(data=result.result, msg=result.message)
         return ResponseUtil.failure(msg=result.message)
@@ -383,7 +367,7 @@ async def add_ticket_relation(
 async def confirm_ticket_relation(
     request: Request,
     relation_id: int,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -395,7 +379,7 @@ async def confirm_ticket_relation(
     :return: 确认结果
     """
     try:
-        result = await run_in_threadpool(TicketRelationService.confirm_relation, query_db, relation_id, current_user)
+        result = await TicketRelationService.confirm_relation(query_db, relation_id, current_user)
         if result.is_success:
             return ResponseUtil.success(msg=result.message)
         return ResponseUtil.failure(msg=result.message)
@@ -412,7 +396,7 @@ async def confirm_ticket_relation(
 async def delete_ticket_relation(
     request: Request,
     relation_id: int,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -424,7 +408,7 @@ async def delete_ticket_relation(
     :return: 删除结果
     """
     try:
-        result = await run_in_threadpool(TicketRelationService.delete_relation, query_db, relation_id, current_user)
+        result = await TicketRelationService.delete_relation(query_db, relation_id, current_user)
         if result.is_success:
             return ResponseUtil.success(msg=result.message)
         return ResponseUtil.failure(msg=result.message)

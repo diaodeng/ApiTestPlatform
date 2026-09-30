@@ -2,9 +2,9 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends
 from fastapi.requests import Request
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.get_db import get_db
+from config.get_db import async_get_db
 from module_admin.annotation.log_annotation import log_decorator
 from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
 from module_admin.entity.vo.dict_vo import (
@@ -29,13 +29,15 @@ dictController = APIRouter(prefix='/system/dict', dependencies=[Depends(LoginSer
                     response_model=PageResponseModel,
                     dependencies=[Depends(CheckUserInterfaceAuth('system:dict:list'))])
 async def get_system_dict_type_list(request: Request,
-                                    dict_type_page_query: DictTypePageQueryModel = Depends(DictTypePageQueryModel.as_query),
-                                    query_db: Session = Depends(get_db)):
+                                    dict_type_page_query: DictTypePageQueryModel = Depends(
+                                        DictTypePageQueryModel.as_query
+                                    ),
+                                    query_db: AsyncSession = Depends(async_get_db)):
     try:
         # 获取分页数据
-        dict_type_page_query_result = DictTypeService.get_dict_type_list_services(query_db,
-                                                                                  dict_type_page_query,
-                                                                                  is_page=True)
+        dict_type_page_query_result = await DictTypeService.get_dict_type_list_services(query_db,
+                                                                                          dict_type_page_query,
+                                                                                          is_page=True)
         logger.info('获取成功')
         return ResponseUtil.success(model_content=dict_type_page_query_result)
     except Exception as e:
@@ -47,7 +49,7 @@ async def get_system_dict_type_list(request: Request,
 @log_decorator(title='字典管理', business_type=1)
 async def add_system_dict_type(request: Request,
                                add_dict_type: DictTypeModel,
-                               query_db: Session = Depends(get_db),
+                               query_db: AsyncSession = Depends(async_get_db),
                                current_user: CurrentUserModel = Depends(LoginService.get_current_user)):
     try:
         add_dict_type.create_by = current_user.user.user_name
@@ -68,7 +70,7 @@ async def add_system_dict_type(request: Request,
 @log_decorator(title='字典管理', business_type=2)
 async def edit_system_dict_type(request: Request,
                                 edit_dict_type: DictTypeModel,
-                                query_db: Session = Depends(get_db),
+                                query_db: AsyncSession = Depends(async_get_db),
                                 current_user: CurrentUserModel = Depends(LoginService.get_current_user)):
     try:
         edit_dict_type.update_by = current_user.user.user_name
@@ -87,7 +89,7 @@ async def edit_system_dict_type(request: Request,
 
 @dictController.delete("/type/refreshCache", dependencies=[Depends(CheckUserInterfaceAuth('system:dict:remove'))])
 @log_decorator(title='字典管理', business_type=2)
-async def refresh_system_dict(request: Request, query_db: Session = Depends(get_db)):
+async def refresh_system_dict(request: Request, query_db: AsyncSession = Depends(async_get_db)):
     try:
         refresh_dict_result = await DictTypeService.refresh_sys_dict_services(request, query_db)
         if refresh_dict_result.is_success:
@@ -103,7 +105,7 @@ async def refresh_system_dict(request: Request, query_db: Session = Depends(get_
 
 @dictController.delete("/type/{dict_ids}", dependencies=[Depends(CheckUserInterfaceAuth('system:dict:remove'))])
 @log_decorator(title='字典管理', business_type=3)
-async def delete_system_dict_type(request: Request, dict_ids: str, query_db: Session = Depends(get_db)):
+async def delete_system_dict_type(request: Request, dict_ids: str, query_db: AsyncSession = Depends(async_get_db)):
     try:
         delete_dict_type = DeleteDictTypeModel(dictIds=dict_ids)
         delete_dict_type_result = await DictTypeService.delete_dict_type_services(request, query_db, delete_dict_type)
@@ -119,11 +121,11 @@ async def delete_system_dict_type(request: Request, dict_ids: str, query_db: Ses
 
 
 @dictController.get("/type/optionselect", response_model=list[DictTypeModel])
-async def query_system_dict_type_options(request: Request, query_db: Session = Depends(get_db)):
+async def query_system_dict_type_options(request: Request, query_db: AsyncSession = Depends(async_get_db)):
     try:
-        dict_type_query_result = DictTypeService.get_dict_type_list_services(query_db,
-                                                                             DictTypePageQueryModel(**{}),
-                                                                             is_page=False)
+        dict_type_query_result = await DictTypeService.get_dict_type_list_services(query_db,
+                                                                                   DictTypePageQueryModel(**{}),
+                                                                                   is_page=False)
         logger.info('获取成功')
         return ResponseUtil.success(data=dict_type_query_result)
     except Exception as e:
@@ -134,9 +136,9 @@ async def query_system_dict_type_options(request: Request, query_db: Session = D
 @dictController.get("/type/{dict_id}",
                     response_model=DictTypeModel,
                     dependencies=[Depends(CheckUserInterfaceAuth('system:dict:query'))])
-async def query_detail_system_dict_type(request: Request, dict_id: int, query_db: Session = Depends(get_db)):
+async def query_detail_system_dict_type(request: Request, dict_id: int, query_db: AsyncSession = Depends(async_get_db)):
     try:
-        dict_type_detail_result = DictTypeService.dict_type_detail_services(query_db, dict_id)
+        dict_type_detail_result = await DictTypeService.dict_type_detail_services(query_db, dict_id)
         logger.info(f'获取dict_id为{dict_id}的信息成功')
         return ResponseUtil.success(data=dict_type_detail_result)
     except Exception as e:
@@ -147,13 +149,15 @@ async def query_detail_system_dict_type(request: Request, dict_id: int, query_db
 @dictController.post("/type/export", dependencies=[Depends(CheckUserInterfaceAuth('system:dict:export'))])
 @log_decorator(title='字典管理', business_type=5)
 async def export_system_dict_type_list(request: Request,
-                                       dict_type_page_query: DictTypePageQueryModel = Depends(DictTypePageQueryModel.as_form),
-                                       query_db: Session = Depends(get_db)):
+                                       dict_type_page_query: DictTypePageQueryModel = Depends(
+                                           DictTypePageQueryModel.as_form
+                                       ),
+                                       query_db: AsyncSession = Depends(async_get_db)):
     try:
         # 获取全量数据
-        dict_type_query_result = DictTypeService.get_dict_type_list_services(query_db,
-                                                                             dict_type_page_query,
-                                                                             is_page=False)
+        dict_type_query_result = await DictTypeService.get_dict_type_list_services(query_db,
+                                                                                   dict_type_page_query,
+                                                                                   is_page=False)
         dict_type_export_result = DictTypeService.export_dict_type_list_services(dict_type_query_result)
         logger.info('导出成功')
         return ResponseUtil.streaming(data=bytes2file_response(dict_type_export_result))
@@ -163,7 +167,7 @@ async def export_system_dict_type_list(request: Request,
 
 
 @dictController.get("/data/type/{dict_type}")
-async def query_system_dict_type_data(request: Request, dict_type: str, query_db: Session = Depends(get_db)):
+async def query_system_dict_type_data(request: Request, dict_type: str, query_db: AsyncSession = Depends(async_get_db)):
     try:
         # 获取全量数据
         dict_data_query_result = await DictDataService.query_dict_data_list_from_cache_services(request.app.state.redis,
@@ -179,13 +183,15 @@ async def query_system_dict_type_data(request: Request, dict_type: str, query_db
                     response_model=PageResponseModel,
                     dependencies=[Depends(CheckUserInterfaceAuth('system:dict:list'))])
 async def get_system_dict_data_list(request: Request,
-                                    dict_data_page_query: DictDataPageQueryModel = Depends(DictDataPageQueryModel.as_query),
-                                    query_db: Session = Depends(get_db)):
+                                    dict_data_page_query: DictDataPageQueryModel = Depends(
+                                        DictDataPageQueryModel.as_query
+                                    ),
+                                    query_db: AsyncSession = Depends(async_get_db)):
     try:
         # 获取分页数据
-        dict_data_page_query_result = DictDataService.get_dict_data_list_services(query_db,
-                                                                                  dict_data_page_query,
-                                                                                  is_page=True)
+        dict_data_page_query_result = await DictDataService.get_dict_data_list_services(query_db,
+                                                                                        dict_data_page_query,
+                                                                                        is_page=True)
         logger.info('获取成功')
         return ResponseUtil.success(model_content=dict_data_page_query_result)
     except Exception as e:
@@ -197,7 +203,7 @@ async def get_system_dict_data_list(request: Request,
 @log_decorator(title='字典管理', business_type=1)
 async def add_system_dict_data(request: Request,
                                add_dict_data: DictDataModel,
-                               query_db: Session = Depends(get_db),
+                               query_db: AsyncSession = Depends(async_get_db),
                                current_user: CurrentUserModel = Depends(LoginService.get_current_user)):
     try:
         add_dict_data.create_by = current_user.user.user_name
@@ -218,7 +224,7 @@ async def add_system_dict_data(request: Request,
 @log_decorator(title='字典管理', business_type=2)
 async def edit_system_dict_data(request: Request,
                                 edit_dict_data: DictDataModel,
-                                query_db: Session = Depends(get_db),
+                                query_db: AsyncSession = Depends(async_get_db),
                                 current_user: CurrentUserModel = Depends(LoginService.get_current_user)):
     try:
         edit_dict_data.update_by = current_user.user.user_name
@@ -237,7 +243,7 @@ async def edit_system_dict_data(request: Request,
 
 @dictController.delete("/data/{dict_codes}", dependencies=[Depends(CheckUserInterfaceAuth('system:dict:remove'))])
 @log_decorator(title='字典管理', business_type=3)
-async def delete_system_dict_data(request: Request, dict_codes: str, query_db: Session = Depends(get_db)):
+async def delete_system_dict_data(request: Request, dict_codes: str, query_db: AsyncSession = Depends(async_get_db)):
     try:
         delete_dict_data = DeleteDictDataModel(dictCodes=dict_codes)
         delete_dict_data_result = await DictDataService.delete_dict_data_services(request, query_db, delete_dict_data)
@@ -255,9 +261,11 @@ async def delete_system_dict_data(request: Request, dict_codes: str, query_db: S
 @dictController.get("/data/{dict_code}",
                     response_model=DictDataModel,
                     dependencies=[Depends(CheckUserInterfaceAuth('system:dict:query'))])
-async def query_detail_system_dict_data(request: Request, dict_code: int, query_db: Session = Depends(get_db)):
+async def query_detail_system_dict_data(request: Request,
+                                             dict_code: int,
+                                             query_db: AsyncSession = Depends(async_get_db)):
     try:
-        detail_dict_data_result = DictDataService.dict_data_detail_services(query_db, dict_code)
+        detail_dict_data_result = await DictDataService.dict_data_detail_services(query_db, dict_code)
         logger.info(f'获取dict_code为{dict_code}的信息成功')
         return ResponseUtil.success(data=detail_dict_data_result)
     except Exception as e:
@@ -268,13 +276,15 @@ async def query_detail_system_dict_data(request: Request, dict_code: int, query_
 @dictController.post("/data/export", dependencies=[Depends(CheckUserInterfaceAuth('system:dict:export'))])
 @log_decorator(title='字典管理', business_type=5)
 async def export_system_dict_data_list(request: Request,
-                                       dict_data_page_query: DictDataPageQueryModel = Depends(DictDataPageQueryModel.as_form),
-                                       query_db: Session = Depends(get_db)):
+                                       dict_data_page_query: DictDataPageQueryModel = Depends(
+                                           DictDataPageQueryModel.as_form
+                                       ),
+                                       query_db: AsyncSession = Depends(async_get_db)):
     try:
         # 获取全量数据
-        dict_data_query_result = DictDataService.get_dict_data_list_services(query_db,
-                                                                             dict_data_page_query,
-                                                                             is_page=False)
+        dict_data_query_result = await DictDataService.get_dict_data_list_services(query_db,
+                                                                                   dict_data_page_query,
+                                                                                   is_page=False)
         dict_data_export_result = DictDataService.export_dict_data_list_services(dict_data_query_result)
         logger.info('导出成功')
         return ResponseUtil.streaming(data=bytes2file_response(dict_data_export_result))

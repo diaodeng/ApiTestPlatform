@@ -87,7 +87,7 @@ class TicketAutomationScopeServiceTests(unittest.TestCase):
         """统计默认关注范围应与用户显式选择的模块取交集，避免扩大查询范围。"""
         with (
             patch(
-                "modules.ticket.service.stats.ticket_processing_stats_service.TicketSyncConfigService.load_sync_config",
+                "modules.ticket.service.stats.ticket_processing_stats_service.TicketSyncConfigService.load_sync_config_sync",
                 return_value={"automationScope": {"enabled": True}},
             ),
             patch.object(
@@ -107,7 +107,7 @@ class TicketAutomationScopeServiceTests(unittest.TestCase):
     def test_statistics_all_data_switch_does_not_apply_scope(self):
         """统计选择全部数据时不得读取或叠加自动化关注范围。"""
         with patch(
-            "modules.ticket.service.stats.ticket_processing_stats_service.TicketSyncConfigService.load_sync_config"
+            "modules.ticket.service.stats.ticket_processing_stats_service.TicketSyncConfigService.load_sync_config_sync"
         ) as load_config:
             result = TicketProcessingStatsService.merge_automation_scope_module_ids(
                 SimpleNamespace(),
@@ -131,7 +131,7 @@ class TicketAutomationScopeServiceTests(unittest.TestCase):
             patch.object(TicketSyncGroupPushService, "resolve_ai_pending_state", return_value=(False, "")),
             patch.object(TicketSyncGroupPushService, "persist_sync_meta", return_value=ticket),
             patch(
-                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config",
+                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config_sync",
                 return_value={
                     "automationScope": {
                         "enabled": True,

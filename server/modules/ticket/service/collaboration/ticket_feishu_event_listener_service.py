@@ -84,7 +84,7 @@ class TicketFeishuEventListenerService:
                 return {"skipped": True, "reason": "already_running"}
 
         with SessionLocal() as db:
-            sync_config = TicketSyncConfigService.load_sync_config(db)
+            sync_config = TicketSyncConfigService.load_sync_config_sync(db)
         message_config = sync_config.get("messageSync") if isinstance(sync_config.get("messageSync"), dict) else {}
         if not bool(message_config.get("enabled")) or not bool(message_config.get("feishuWsEnabled")):
             logger.info("飞书长连接监听未启动: 评论同步或长连接开关未启用")

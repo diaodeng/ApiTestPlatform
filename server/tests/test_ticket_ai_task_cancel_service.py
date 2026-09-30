@@ -37,7 +37,7 @@ class CancelAnalysisTaskTests(unittest.TestCase):
             "modules.ticket.service.ai.ticket_ai_analysis_service.TicketAiDao.get_task_by_id",
             return_value=task,
         ), patch(
-            "modules.ticket.service.ai.ticket_ai_analysis_service.TicketDao.add_event"
+            "modules.ticket.service.ai.ticket_ai_analysis_service.TicketDao.add_event_sync"
         ), patch(
             "modules.ticket.service.ai.ticket_ai_analysis_service.TicketAiDao.update_task"
         ), patch.object(

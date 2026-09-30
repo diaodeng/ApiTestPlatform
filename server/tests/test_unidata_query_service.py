@@ -12,20 +12,23 @@ from modules.unidata.util.unidata_format_util import extract_payload_rows, resol
 
 def _patch_build_client(monkeypatch, source=None):
     """统一打桩网关的客户端构造，避免单测触发真实凭证解析。"""
+    async def _fake_build(cls, db, code):
+        return _FakeClient(), source or _fake_source()
+
     monkeypatch.setattr(
         UnidataGatewayService,
         "build_source_client",
-        classmethod(lambda cls, db, code: (_FakeClient(), source or _fake_source())),
+        classmethod(_fake_build),
     )
 
 
 class _FakeClient:
-    """替代 httpx.Client 的最小桩：仅提供 close 行为。"""
+    """替代 httpx.AsyncClient 的最小桩：仅提供 aclose 行为。"""
 
     def __init__(self):
         self.closed = False
 
-    def close(self):
+    async def aclose(self):
         self.closed = True
 
 
@@ -60,17 +63,20 @@ def test_extract_payload_rows_supports_common_pagination_fields():
     assert extract_payload_rows(None) == []
 
 
-def test_build_client_rejects_missing_credential_binding(monkeypatch):
+async def test_build_client_rejects_missing_credential_binding(monkeypatch):
+    async def _fake_source_loader(cls, db, code):
+        return _fake_source(credential_binding_id="")
+
     monkeypatch.setattr(
         UnidataConfigService,
         "get_enabled_source",
-        classmethod(lambda cls, db, code: _fake_source(credential_binding_id="")),
+        classmethod(_fake_source_loader),
     )
     with pytest.raises(ValueError, match="未绑定统一凭证"):
-        UnidataGatewayService.build_source_client(db=None, source_code="uat")
+        await UnidataGatewayService.build_source_client(db=None, source_code="uat")
 
 
-def test_list_databases_merges_privileges_and_sorts_stable_first(monkeypatch):
+async def test_list_databases_merges_privileges_and_sorts_stable_first(monkeypatch):
     privilege_rows = [
         {"dbName": "gray06_cpos_df", "tableName": "*", "authType": "RW"},
         {"dbName": "dmall_order", "tableName": "wm_order", "authType": "R"},
@@ -79,13 +85,17 @@ def test_list_databases_merges_privileges_and_sorts_stable_first(monkeypatch):
         {"dbName": "<span style='color:red' >dim_dm</span>", "tableName": "*", "authType": "R"},
         {"dbName": "", "tableName": "*", "authType": "R"},
     ]
+
+    async def _fake_permissions(cls, client, wb):
+        return privilege_rows
+
     _patch_build_client(monkeypatch)
     monkeypatch.setattr(
         UnidataGatewayService,
         "list_database_permissions",
-        classmethod(lambda cls, client, wb: privilege_rows),
+        classmethod(_fake_permissions),
     )
-    result = UnidataQueryService.list_databases(db=None, source_code="uat")
+    result = await UnidataQueryService.list_databases(db=None, source_code="uat")
     names = [item.name for item in result]
     assert names == ["dim_dm", "dmall_order", "gray06_cpos_df"]
     dmall = result[1]
@@ -93,10 +103,10 @@ def test_list_databases_merges_privileges_and_sorts_stable_first(monkeypatch):
     assert result[2].layer == "gray06" and result[2].auth_types == ["RW"]
 
 
-def test_execute_query_normalizes_result(monkeypatch):
+async def test_execute_query_normalizes_result(monkeypatch):
     captured = {}
 
-    def fake_execute(cls, client, workbench_code, sql, max_rows, timeout_seconds, engine):
+    async def fake_execute(cls, client, workbench_code, sql, max_rows, timeout_seconds, engine):
         captured.update({"sql": sql, "maxRows": max_rows, "engine": engine, "workbench": workbench_code})
         return {
             "sqlType": "SELECT",
@@ -110,7 +120,7 @@ def test_execute_query_normalizes_result(monkeypatch):
     _patch_build_client(monkeypatch)
     monkeypatch.setattr(UnidataGatewayService, "execute_query", classmethod(fake_execute))
     model = UnidataQueryRequestModel(sql="select 1", max_rows=50)
-    result = UnidataQueryService.execute_query(db=None, source_code="uat", model=model)
+    result = await UnidataQueryService.execute_query(db=None, source_code="uat", model=model)
     assert isinstance(result, UnidataQueryResultModel)
     assert captured["engine"] == "kyuubi" and captured["maxRows"] == 50 and captured["workbench"] == "ddw_trade"
     assert [column.name for column in result.columns] == ["id", "pin"]
@@ -122,20 +132,20 @@ def test_query_request_rejects_blank_sql():
         UnidataQueryRequestModel(sql="   ")
 
 
-def test_engine_service_probes_candidates_and_uses_cache(monkeypatch):
+async def test_engine_service_probes_candidates_and_uses_cache(monkeypatch):
     """探测应覆盖全部候选引擎；缓存有效期内第二次调用不再真实探测。"""
     UnidataEngineService.reset_cache()
     probe_calls = []
 
-    def fake_probe(cls, client, workbench_code, engine):
+    async def fake_probe(cls, client, workbench_code, engine):
         probe_calls.append(engine)
         # kyuubi 可用，starrocks 未配置（模拟 UAT 现状）
         return (True, "") if engine == "kyuubi" else (False, "Unidata 业务失败：当前公司未配置可用的StarRocks资源")
 
     _patch_build_client(monkeypatch)
     monkeypatch.setattr(UnidataGatewayService, "probe_engine", classmethod(fake_probe))
-    first = UnidataEngineService.list_engine_statuses(db=None, source_code="uat")
-    second = UnidataEngineService.list_engine_statuses(db=None, source_code="uat")
+    first = await UnidataEngineService.list_engine_statuses(db=None, source_code="uat")
+    second = await UnidataEngineService.list_engine_statuses(db=None, source_code="uat")
     UnidataEngineService.reset_cache()
     assert [item.engine for item in first] == ["kyuubi", "starrocks"]
     assert first[0].available is True and first[1].available is False
@@ -144,26 +154,26 @@ def test_engine_service_probes_candidates_and_uses_cache(monkeypatch):
     assert first == second
 
 
-def test_engine_service_refresh_forces_reprobe(monkeypatch):
+async def test_engine_service_refresh_forces_reprobe(monkeypatch):
     """refresh=True 应跳过缓存强制重新探测。"""
     UnidataEngineService.reset_cache()
     probe_calls = []
 
-    def fake_probe(cls, client, workbench_code, engine):
+    async def fake_probe(cls, client, workbench_code, engine):
         probe_calls.append(engine)
         return True, ""
 
     _patch_build_client(monkeypatch)
     monkeypatch.setattr(UnidataGatewayService, "probe_engine", classmethod(fake_probe))
-    UnidataEngineService.list_engine_statuses(db=None, source_code="uat")
-    UnidataEngineService.list_engine_statuses(db=None, source_code="uat", refresh=True)
+    await UnidataEngineService.list_engine_statuses(db=None, source_code="uat")
+    await UnidataEngineService.list_engine_statuses(db=None, source_code="uat", refresh=True)
     UnidataEngineService.reset_cache()
     assert probe_calls == ["kyuubi", "starrocks", "kyuubi", "starrocks"]
 
 
-def test_list_columns_parses_table_detail(monkeypatch):
+async def test_list_columns_parses_table_detail(monkeypatch):
     """表字段清单应从 table-detail 的 fields 解析出名称/类型/备注。"""
-    def fake_detail(cls, client, workbench_code, table_full_name):
+    async def fake_detail(cls, client, workbench_code, table_full_name):
         assert table_full_name == "dim_dm.dim_supplier"
         return {"fields": [
             {"name": "vender_id", "type": "bigint", "comment": "商家id"},
@@ -172,34 +182,34 @@ def test_list_columns_parses_table_detail(monkeypatch):
 
     _patch_build_client(monkeypatch)
     monkeypatch.setattr(UnidataGatewayService, "get_table_detail", classmethod(fake_detail))
-    result = UnidataQueryService.list_columns(db=None, source_code="uat", table_full_name="dim_dm.dim_supplier")
+    result = await UnidataQueryService.list_columns(db=None, source_code="uat", table_full_name="dim_dm.dim_supplier")
     assert [column.name for column in result] == ["vender_id", "pin"]
     assert result[0].type == "bigint" and result[0].comment == "商家id"
     assert result[1].comment == ""
 
 
-def test_list_columns_rejects_invalid_full_name():
+async def test_list_columns_rejects_invalid_full_name():
     with pytest.raises(ValueError, match="db.table"):
-        UnidataQueryService.list_columns(db=None, source_code="uat", table_full_name="dim_supplier")
+        await UnidataQueryService.list_columns(db=None, source_code="uat", table_full_name="dim_supplier")
 
 
-def test_gateway_translates_network_error():
+async def test_gateway_translates_network_error():
     """部署服务器连不上 Unidata 网关时应转为带指引的业务错误，而不是裸 500。"""
     import httpx
 
-    class _BrokenTransport(httpx.BaseTransport):
-        def handle_request(self, inner_request):
+    class _BrokenTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, inner_request):
             raise httpx.ConnectError("connection refused", request=inner_request)
 
-    client = httpx.Client(transport=_BrokenTransport(), base_url="https://uatopen-d.rta-os.com")
+    client = httpx.AsyncClient(transport=_BrokenTransport(), base_url="https://uatopen-d.rta-os.com")
     try:
         with pytest.raises(ValueError, match="无法访问 Unidata 网关"):
-            UnidataGatewayService.list_database_permissions(client, "ddw_trade")
+            await UnidataGatewayService.list_database_permissions(client, "ddw_trade")
     finally:
-        client.close()
+        await client.aclose()
 
 
-def test_gateway_translates_upstream_error():
+async def test_gateway_translates_upstream_error():
     import httpx
 
     request = httpx.Request("GET", "https://uatopen-d.rta-os.com/api/v1/assets/databases")
@@ -214,13 +224,13 @@ def test_gateway_translates_upstream_error():
         request=request,
     )
 
-    class _StubTransport(httpx.BaseTransport):
-        def handle_request(self, request):
+    class _StubTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, inner_request):
             return response
 
-    client = httpx.Client(transport=_StubTransport(), base_url="https://uatopen-d.rta-os.com")
+    client = httpx.AsyncClient(transport=_StubTransport(), base_url="https://uatopen-d.rta-os.com")
     try:
         with pytest.raises(ValueError, match="当前用户无权限"):
-            UnidataGatewayService.list_database_permissions(client, "ddw_trade")
+            await UnidataGatewayService.list_database_permissions(client, "ddw_trade")
     finally:
-        client.close()
+        await client.aclose()

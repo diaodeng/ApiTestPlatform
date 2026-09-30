@@ -1,3 +1,5 @@
+﻿from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_admin.entity.do.ai_prompt_template_do import SysAiPromptTemplate
@@ -87,6 +89,29 @@ class AiPromptTemplateDao:
         return query.order_by(SysAiPromptTemplate.sort.asc(), SysAiPromptTemplate.template_id.desc()).all()
 
     @classmethod
+    async def get_prompt_template_options_async(
+        cls,
+        db: AsyncSession,
+        *,
+        enabled_only: bool = True,
+        template_categories: list[str] | None = None,
+    ):
+        """
+        获取 AI 提示词模板下拉选项（异步主方法，语义与同步版一致）。
+        :param db: 异步orm对象
+        :param enabled_only: 是否仅返回启用中的模板
+        :param template_categories: 可选分类列表
+        :return: 模板列表
+        """
+        stmt = select(SysAiPromptTemplate).where(SysAiPromptTemplate.del_flag == "0")
+        if enabled_only:
+            stmt = stmt.where(SysAiPromptTemplate.enabled.is_(True))
+        if template_categories:
+            stmt = stmt.where(SysAiPromptTemplate.template_category.in_(template_categories))
+        stmt = stmt.order_by(SysAiPromptTemplate.sort.asc(), SysAiPromptTemplate.template_id.desc())
+        return list((await db.execute(stmt)).scalars().all())
+
+    @classmethod
     def add_prompt_template_dao(cls, db: Session, prompt_template_data: dict):
         """
         新增 AI 提示词模板数据库记录。
@@ -129,3 +154,19 @@ class AiPromptTemplateDao:
             .filter(SysAiPromptTemplate.template_id == template_id, SysAiPromptTemplate.del_flag == "0")
             .update(update_data)
         )
+
+
+    @classmethod
+    async def get_prompt_template_by_code_async(cls, db: AsyncSession, template_code: str):
+        """
+        根据模板编码获取详情（异步主方法，语义与同步版一致）。
+        :param db: 异步orm对象
+        :param template_code: 模板编码
+        :return: 提示词模板数据库对象，不存在时返回None
+        """
+        stmt = (
+            select(SysAiPromptTemplate)
+            .where(SysAiPromptTemplate.template_code == template_code, SysAiPromptTemplate.del_flag == "0")
+            .limit(1)
+        )
+        return (await db.execute(stmt)).scalars().first()

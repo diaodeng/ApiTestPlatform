@@ -1,6 +1,8 @@
-from datetime import datetime
+﻿from datetime import datetime
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from modules.ticket.dao.ticket_dao import TicketDao
@@ -59,7 +61,7 @@ class TicketAutoClassificationService:
                 f"reason=当前场景入参未启用且未强制重归类, source_type={source_type}"
             )
             return ticket, {"skipped": True, "skipReason": "当前场景未启用AI分类统计"}
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         if not cls.should_run_ai_classification_for_scene(config, source_type) and not force_reclassify:
             logger.info(
                 f"工单AI分类统计跳过: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
@@ -207,9 +209,9 @@ class TicketAutoClassificationService:
             if getattr(ticket, "problem_pattern_verified", None) is None:
                 update_data["problem_pattern_verified"] = False
 
-        TicketDao.update_ticket(db, ticket.ticket_id, update_data)
+        TicketDao.update_ticket_sync(db, ticket.ticket_id, update_data)
         db.commit()
-        ticket = TicketDao.get_ticket_by_id(db, ticket.ticket_id) or ticket
+        ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
         logger.info(
             f"工单AI分类统计回填完成: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
             f"category={result_payload.get('categoryName') or '-'}, "
@@ -219,20 +221,40 @@ class TicketAutoClassificationService:
             f"solution_type={result_payload.get('solutionType') or '-'}, "
             f"problem_pattern={result_payload.get('problemPatternName') or '-'}"
         )
-        return ticket, {
-            "skipped": False,
-            "categoryName": result_payload.get("categoryName"),
-            "issueTypeName": result_payload.get("issueTypeName"),
-            "isProblem": result_payload.get("isProblem"),
-            "rootCauseType": result_payload.get("rootCauseType"),
-            "solutionType": result_payload.get("solutionType"),
-            "resolutionName": result_payload.get("resolutionName"),
-            "problemPatternName": result_payload.get("problemPatternName"),
-            "meta": meta,
-        }
+    @classmethod
+    async def build_ticket_comment_context_async(
+        cls, db: AsyncSession, *, ticket_id: int, limit: int = 30
+    ) -> list[str]:
+        """
+        构建 AI 分类统计使用的评论上下文（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :param limit: 最多取最近评论数量
+        :return: 按时间升序排列的评论文本
+        """
+        stmt = (
+            select(TicketComment)
+            .where(TicketComment.ticket_id == ticket_id)
+            .order_by(TicketComment.create_time.desc(), TicketComment.id.desc())
+            .limit(max(int(limit or 30), 1))
+        )
+        rows = list((await db.execute(stmt)).scalars().all())
+        comment_lines: list[str] = []
+        for comment in reversed(rows):
+            content = str(getattr(comment, "content", "") or "").strip()
+            if not content:
+                continue
+            created_at = getattr(comment, "create_time", None)
+            created_text = created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(created_at, datetime) else ""
+            user_text = str(getattr(comment, "user_name", "") or "").strip() or "未知人员"
+            prefix_parts = [item for item in (created_text, user_text) if item]
+            prefix = " ".join(prefix_parts)
+            comment_lines.append(f"{prefix}：{content}" if prefix else content)
+        return comment_lines
 
     @classmethod
     def build_ticket_stat_current_fields(cls, ticket: Ticket) -> dict[str, Any]:
+
         """
         构建 AI 分类统计需要的当前工单字段。
         :param ticket: 工单对象

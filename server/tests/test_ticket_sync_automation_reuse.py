@@ -60,11 +60,12 @@ def _build_current_user():
 
 def _patch_common_dependencies(monkeypatch, ticket):
     """为同步自动化测试统一打桩公共依赖。"""
-    monkeypatch.setattr(TicketDao, "get_ticket_by_id", lambda db, ticket_id: ticket)
+    monkeypatch.setattr(TicketDao, "get_ticket_by_id_sync", lambda db, ticket_id: ticket)
     monkeypatch.setattr(TicketDao, "update_ticket", lambda *args, **kwargs: None)
+    monkeypatch.setattr(TicketDao, "update_ticket_sync", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         TicketSyncConfigService,
-        "load_sync_config",
+        "load_sync_config_sync",
         lambda db: {"automationNotification": {}, "logPullDefaults": {}},
     )
     monkeypatch.setattr(TicketSyncPayloadService, "build_meta", lambda extra_data: {})
@@ -184,7 +185,7 @@ def test_run_sync_automation_reuse_passes_auto_ai_overrides(monkeypatch):
     _patch_common_dependencies(monkeypatch, ticket)
     monkeypatch.setattr(
         TicketSyncConfigService,
-        "load_sync_config",
+        "load_sync_config_sync",
         lambda db: {
             "automationNotification": {},
             "logPullDefaults": {

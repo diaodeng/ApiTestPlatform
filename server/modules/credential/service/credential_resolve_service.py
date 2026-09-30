@@ -3,6 +3,7 @@ from http.cookies import SimpleCookie
 from typing import Any
 from urllib.parse import urlparse
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from modules.credential.dao.credential_dao import CredentialDao
@@ -14,13 +15,15 @@ class CredentialResolveService:
     """凭证读取与投影服务；业务只能通过绑定取得 HTTP Header 或 Playwright storageState。"""
 
     @classmethod
-    def resolve_http_headers(cls, db: Session, binding_id: int | str, target_url: str | None = None) -> dict[str, str]:
+    async def resolve_http_headers(
+        cls, db: AsyncSession, binding_id: int | str, target_url: str | None = None
+    ) -> dict[str, str]:
         """按绑定解析 HTTP 请求头，支持 Header、API Key、Token 及浏览器 Session 投影 Cookie。"""
-        binding, credential, secret = cls._resolve_binding_secret(db, binding_id, "http")
+        binding, credential, secret = await cls._resolve_binding_secret(db, binding_id, "http")
         if binding.projection_type not in {"http_header", "http_cookie"}:
             raise ValueError("凭证绑定未配置为 HTTP 投影")
         effective_url = target_url or binding.target_url
-        cls._assert_target_allowed(db, binding, credential, effective_url)
+        await cls._assert_target_allowed(db, binding, credential, effective_url)
         headers = cls._extract_headers(secret)
         if binding.projection_type == "http_cookie":
             cookie_value = cls._build_cookie_header(secret, effective_url)
@@ -31,9 +34,77 @@ class CredentialResolveService:
         return headers
 
     @classmethod
-    def resolve_playwright_storage_state(
+    def resolve_http_headers_sync(
+        cls, db: Session, binding_id: int | str, target_url: str | None = None
+    ) -> dict[str, str]:
+        """同步链路变体（供 ticket/unidata 等未迁移域过渡使用，阶段6删除）。
+
+        语义与 resolve_http_headers 一致：绑定/凭证校验、域名白名单、解密与投影。
+        """
+
+        binding, credential, secret = cls._resolve_binding_secret_sync(db, binding_id, "http")
+        if binding.projection_type not in {"http_header", "http_cookie"}:
+            raise ValueError("凭证绑定未配置为 HTTP 投影")
+        effective_url = target_url or binding.target_url
+        cls._assert_target_allowed_sync(db, binding, credential, effective_url)
+        headers = cls._extract_headers(secret)
+        if binding.projection_type == "http_cookie":
+            cookie_value = cls._build_cookie_header(secret, effective_url)
+            if not cookie_value:
+                raise ValueError("凭证中没有可投影到目标地址的 Cookie")
+            headers["Cookie"] = cookie_value
+        target_host = urlparse(effective_url).netloc if effective_url else "-"
+        logger.info(
+            f"已解析 HTTP 凭证绑定，binding_id={binding.binding_id}，"
+            f"credential_id={credential.credential_id}，target={target_host}"
+        )
+        return headers
+
+    @classmethod
+    def _resolve_binding_secret_sync(cls, db: Session, binding_id: int | str, channel: str):
+        """同步链路变体：读取有效绑定与凭证（阶段6删除）。"""
+        try:
+            parsed_binding_id = int(binding_id)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("credentialBindingId 必须是整数") from exc
+        binding = CredentialDao.get_binding_sync(db, parsed_binding_id)
+        if not binding or not binding.enabled:
+            raise ValueError("凭证绑定不存在或未启用")
+        credential = CredentialDao.get_credential_sync(db, binding.credential_id)
+        if not credential or not credential.enabled:
+            raise ValueError("绑定的凭证不存在或未启用")
+        if credential.expire_time and credential.expire_time <= __import__("datetime").datetime.now():
+            raise ValueError("凭证已到期，请先刷新或手工更新")
+        try:
+            secret = decrypt_secret(credential.secret_cipher_text)
+        except ValueError as exc:
+            logger.warning(f"凭证解密失败，credential_id={credential.credential_id}，channel={channel}")
+            raise ValueError("凭证密文无法解密，请重新配置") from exc
+        return binding, credential, secret
+
+    @classmethod
+    def _assert_target_allowed_sync(cls, db: Session, binding, credential, target_url: str) -> None:
+        """同步链路变体：校验域名白名单（阶段6删除）。"""
+        patterns = binding.target_host_patterns or []
+        if not patterns:
+            from modules.credential.entity.do.credential_do import AuthCredentialAuthConfig
+
+            config = (
+                db.query(AuthCredentialAuthConfig)
+                .filter(AuthCredentialAuthConfig.credential_id == credential.credential_id)
+                .first()
+            )
+            patterns = config.target_host_patterns if config else []
+        if not patterns:
+            return
+        host = urlparse(target_url).hostname or ""
+        if not host or not any(fnmatch(host.lower(), str(pattern).lower()) for pattern in patterns):
+            raise ValueError("目标地址不在凭证绑定允许的域名范围内")
+
+    @classmethod
+    async def resolve_playwright_storage_state(
         cls,
-        db: Session,
+        db: AsyncSession,
         binding_id: int | str,
         target_url: str | None = None,
         *,
@@ -44,10 +115,10 @@ class CredentialResolveService:
         :param allow_empty_state: 为 True 时凭证未配置 storageState 不再报错，
             返回空 dict；用于手动登录链路（凭证可能尚未产生浏览器状态）。
         """
-        binding, credential, secret = cls._resolve_binding_secret(db, binding_id, "browser")
+        binding, credential, secret = await cls._resolve_binding_secret(db, binding_id, "browser")
         if binding.projection_type != "playwright_storage":
             raise ValueError("凭证绑定未配置为浏览器 storageState 投影")
-        cls._assert_target_allowed(db, binding, credential, target_url or binding.target_url)
+        await cls._assert_target_allowed(db, binding, credential, target_url or binding.target_url)
         storage_state = secret.get("storageState") or secret.get("storage_state")
         if not isinstance(storage_state, dict):
             if allow_empty_state:
@@ -59,16 +130,16 @@ class CredentialResolveService:
         return storage_state
 
     @classmethod
-    def _resolve_binding_secret(cls, db: Session, binding_id: int | str, channel: str):
+    async def _resolve_binding_secret(cls, db: AsyncSession, binding_id: int | str, channel: str):
         """读取有效绑定与凭证，所有失败均明确抛出而不是退回旧配置。"""
         try:
             parsed_binding_id = int(binding_id)
         except (TypeError, ValueError) as exc:
             raise ValueError("credentialBindingId 必须是整数") from exc
-        binding = CredentialDao.get_binding(db, parsed_binding_id)
+        binding = await CredentialDao.get_binding(db, parsed_binding_id)
         if not binding or not binding.enabled:
             raise ValueError("凭证绑定不存在或未启用")
-        credential = CredentialDao.get_credential(db, binding.credential_id)
+        credential = await CredentialDao.get_credential(db, binding.credential_id)
         if not credential or not credential.enabled:
             raise ValueError("绑定的凭证不存在或未启用")
         if credential.expire_time and credential.expire_time <= __import__("datetime").datetime.now():
@@ -129,11 +200,11 @@ class CredentialResolveService:
         return "; ".join(f"{name}={value}" for name, value in pairs_by_name.items())
 
     @classmethod
-    def _assert_target_allowed(cls, db: Session, binding, credential, target_url: str) -> None:
+    async def _assert_target_allowed(cls, db: AsyncSession, binding, credential, target_url: str) -> None:
         """校验绑定或认证配置配置的域名范围，避免凭证被投影到非预期站点。"""
         patterns = binding.target_host_patterns or []
         if not patterns:
-            config = CredentialDao.get_auth_config(db, credential.credential_id)
+            config = await CredentialDao.get_auth_config(db, credential.credential_id)
             patterns = config.target_host_patterns if config else []
         if not patterns:
             return

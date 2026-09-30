@@ -1,9 +1,11 @@
+import sqlite3
 from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine, event
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
 
 from config.database import Base
 from modules.ticket.entity.do.ticket_do import Ticket, TicketVersion, TicketVersionRelease
@@ -19,27 +21,29 @@ from modules.ticket.service.core.ticket_version_service import TicketVersionServ
 
 
 @pytest.fixture()
-def db_session():
-    """创建版本中心服务使用的内存数据库会话。"""
-    engine = create_engine("sqlite:///:memory:", future=True)
-
-    @event.listens_for(engine, "connect")
-    def register_utf8_general_ci(dbapi_connection, connection_record):
-        """SQLite 测试环境注册 MySQL 排序规则别名。"""
-        _ = connection_record
-        dbapi_connection.create_collation(
-            "utf8_general_ci",
-            lambda left, right: (left > right) - (left < right),
-        )
+async def db_session():
+    """创建版本中心服务使用的内存异步数据库会话。"""
+    raw_conn = sqlite3.connect(":memory:", check_same_thread=False)
+    raw_conn.create_collation(
+        "utf8_general_ci",
+        lambda left, right: (left > right) - (left < right),
+    )
+    engine = create_async_engine(
+        "sqlite+aiosqlite://",
+        future=True,
+        poolclass=StaticPool,
+        creator=lambda: raw_conn,
+    )
 
     tables = [Ticket.__table__, TicketVersion.__table__, TicketVersionRelease.__table__]
-    Base.metadata.create_all(engine, tables=tables)
-    session = sessionmaker(bind=engine)()
+    async with engine.begin() as conn:
+        await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=tables))
+    session = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)()
     try:
         yield session
     finally:
-        session.close()
-        Base.metadata.drop_all(engine, tables=list(reversed(tables)))
+        await session.close()
+        await engine.dispose()
 
 
 def _current_user():
@@ -61,30 +65,34 @@ def _ticket() -> Ticket:
     )
 
 
-def test_assign_detected_ticket_version_creates_discovered_candidate(db_session, monkeypatch):
+async def test_assign_detected_ticket_version_creates_discovered_candidate(db_session, monkeypatch):
     """工单自动发现版本时应创建待确认版本且只回写关联ID。"""
     ticket = _ticket()
     db_session.add(ticket)
-    db_session.flush()
-    monkeypatch.setattr(TicketVersionService, "resolve_project_name", lambda *args, **kwargs: "测试项目")
+    await db_session.flush()
 
-    TicketVersionService.assign_detected_ticket_version(
+    async def _fake_project_name(*args, **kwargs):
+        return "测试项目"
+
+    monkeypatch.setattr(TicketVersionService, "resolve_project_name", _fake_project_name)
+
+    await TicketVersionService.assign_detected_ticket_version(
         db_session,
         ticket,
         version_type="affected",
         version_key="release/2.1.3",
         source="log_extract",
     )
-    db_session.commit()
+    await db_session.commit()
 
-    version = db_session.query(TicketVersion).one()
+    version = (await db_session.execute(select(TicketVersion))).scalars().one()
     assert version.version_key == "release/2.1.3"
     assert version.lifecycle_status == "discovered"
     assert version.source == "log_extract"
     assert ticket.affected_version_id == version.version_id
 
 
-def test_save_release_does_not_close_ticket(db_session):
+async def test_save_release_does_not_close_ticket(db_session):
     """登记已发布事实不能直接改变关联工单状态。"""
     ticket = _ticket()
     version = TicketVersion(
@@ -99,22 +107,25 @@ def test_save_release_does_not_close_ticket(db_session):
     )
     ticket.affected_version_id = version.version_id
     db_session.add_all([ticket, version])
-    db_session.commit()
+    await db_session.commit()
     payload = TicketVersionReleaseCreateModel(
         versionId=version.version_id,
         environment="production",
         releaseStatus="released",
     )
 
-    result = TicketVersionService.save_release(db_session, payload, _current_user())
+    result = await TicketVersionService.save_release(db_session, payload, _current_user())
 
     assert result.is_success is True
-    assert db_session.query(TicketVersionRelease).one().released_at is not None
-    updated_ticket = db_session.query(Ticket).filter(Ticket.ticket_id == ticket.ticket_id).one()
+    release = (await db_session.execute(select(TicketVersionRelease))).scalars().one()
+    assert release.released_at is not None
+    updated_ticket = (
+        (await db_session.execute(select(Ticket).where(Ticket.ticket_id == ticket.ticket_id))).scalars().one()
+    )
     assert updated_ticket.status == TicketStatus.PROCESSING.value
 
 
-def test_list_version_services_uses_orm_entity_before_response_serialization(db_session):
+async def test_list_version_services_uses_orm_entity_before_response_serialization(db_session):
     """版本分页应使用 ORM 实体完成业务编排，再输出 Pydantic 响应模型。"""
     version = TicketVersion(
         version_id=3001,
@@ -135,9 +146,9 @@ def test_list_version_services_uses_orm_entity_before_response_serialization(db_
         release_by="tester",
     )
     db_session.add_all([version, release])
-    db_session.commit()
+    await db_session.commit()
 
-    result = TicketVersionService.list_version_services(
+    result = await TicketVersionService.list_version_services(
         db_session,
         TicketVersionQueryModel(projectId=10, pageNum=1, pageSize=10, isPage=True),
     )

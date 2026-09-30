@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
-from sqlalchemy import or_
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_admin.dao.ai_provider_dao import AiProviderDao
@@ -3466,4 +3467,1950 @@ class TicketSyncNotifyService:
             "statSummary": summary,
             "messageVariables": variables,
             "aiSummaryMeta": ai_summary_meta,
+        }
+
+    @classmethod
+    async def list_push_options_async(cls, db: AsyncSession) -> list[dict[str, Any]]:
+        """
+        查询可用推送配置下拉选项（异步主方法，语义与同步版一致）。
+
+        :param db: 异步数据库会话。
+        :return: 推送配置选项。
+        """
+        stmt = select(PushTarget).where(PushTarget.allow_push == 1).order_by(PushTarget.create_time.desc())
+        rows = (await db.execute(stmt)).scalars().all()
+        return [
+            {
+                "pushId": row.push_id,
+                "name": row.name,
+                "type": row.type,
+                "allowPush": row.allow_push,
+                "label": f"{row.name}（{row.push_id}）",
+            }
+            for row in rows
+        ]
+
+    @classmethod
+    async def _request_feishu_json_async(
+        cls,
+        *,
+        method: str,
+        url: str,
+        tenant_access_token: str | None = None,
+        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
+        timeout_sec: int = 30,
+    ) -> dict[str, Any]:
+        """调用飞书开放平台接口并返回 JSON（异步主方法，语义与同步版一致）。
+
+        :param method: HTTP 方法。
+        :param url: 完整请求地址。
+        :param tenant_access_token: 飞书租户访问令牌，可为空。
+        :param params: URL 查询参数。
+        :param json_body: JSON 请求体。
+        :param timeout_sec: 超时秒数。
+        :return: 响应 JSON 字典。
+        """
+        try:
+            headers = {"Content-Type": "application/json; charset=utf-8"}
+            if tenant_access_token:
+                headers["Authorization"] = f"Bearer {tenant_access_token}"
+            async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, read=timeout_sec)) as client:
+                response = await client.request(
+                    method=method.upper(),
+                    url=url,
+                    params=params,
+                    json=json_body,
+                    headers=headers,
+                )
+            if response.status_code != 200:
+                logger.error(
+                    "Request failed with status code: "
+                    f"{response.status_code}, {url} - {json.dumps(response.json(), ensure_ascii=False)}"
+                )
+                response.raise_for_status()
+            data = response.json()
+            if int(data.get("code") or 0) != 0:
+                raise RuntimeError(f"飞书接口调用失败: {data.get('msg') or data}")
+            return data
+        except Exception as e:
+            raise RuntimeError(f"飞书接口调用失败:{e}  {url}") from e
+
+    @classmethod
+    async def _get_tenant_access_token_async(cls, app_id: str, app_secret: str) -> str:
+        """获取飞书租户访问令牌并做内存缓存（异步主方法，缓存与同步版共享）。"""
+        normalized_app_id = str(app_id or "").strip()
+        normalized_secret = str(app_secret or "").strip()
+        if not normalized_app_id or not normalized_secret:
+            raise ValueError("飞书应用 app_id 或 app_secret 未配置")
+
+        cache_item = cls._tenant_token_cache.get(normalized_app_id)
+        now = datetime.now()
+        if cache_item and isinstance(cache_item, dict):
+            expire_at = cache_item.get("expire_at")
+            cached_token = str(cache_item.get("token") or "").strip()
+            if isinstance(expire_at, datetime) and expire_at > now and cached_token:
+                return cached_token
+
+        url = f"{cls.FEISHU_BASE_URL}/auth/v3/tenant_access_token/internal"
+        response_data = await cls._request_feishu_json_async(
+            method="POST",
+            url=url,
+            json_body={
+                "app_id": normalized_app_id,
+                "app_secret": normalized_secret,
+            },
+        )
+        token = str(response_data.get("tenant_access_token") or "").strip()
+        expire = int(response_data.get("expire") or 7200)
+        if not token:
+            raise RuntimeError("飞书 tenant_access_token 为空")
+        cls._tenant_token_cache[normalized_app_id] = {
+            "token": token,
+            "expire_at": now + timedelta(seconds=max(expire - 120, 60)),
+        }
+        return token
+
+    @classmethod
+    async def resolve_feishu_auth_async(cls, config: dict[str, Any]) -> tuple[str, str]:
+        """公开解析飞书应用凭证（异步命名对齐版；解析为纯函数，内部复用同步实现）。"""
+        return cls._resolve_feishu_auth(config)
+
+    @classmethod
+    async def update_bitable_record_fields_async(
+        cls,
+        *,
+        config: dict[str, Any],
+        record_id: str,
+        fields: dict[str, Any],
+    ) -> dict[str, Any]:
+        """更新飞书多维表格指定记录字段（异步主方法，校验与 URL 语义与同步版一致）。"""
+        app_id, app_secret = cls._resolve_feishu_auth(config)
+        app_token = str(config.get("appToken") or "").strip()
+        table_id = str(config.get("tableId") or "").strip()
+        normalized_record_id = str(record_id or "").strip()
+        if not app_id or not app_secret:
+            raise ValueError("飞书应用 appId/appSecret 未配置")
+        if not app_token or not table_id:
+            raise ValueError("多维表格 appToken/tableId 未配置")
+        if not normalized_record_id:
+            raise ValueError("多维表格 record_id 不能为空")
+        if not isinstance(fields, dict) or not fields:
+            raise ValueError("多维表格更新字段不能为空")
+        token = await cls._get_tenant_access_token_async(app_id, app_secret)
+        url = (
+            f"{cls.FEISHU_BASE_URL}/bitable/v1/apps/{app_token}/tables/"
+            f"{table_id}/records/{normalized_record_id}"
+        )
+        return await cls._request_feishu_json_async(
+            method="PUT",
+            url=url,
+            tenant_access_token=token,
+            json_body={"fields": fields},
+        )
+
+    @classmethod
+    async def get_bitable_record_fields_async(
+        cls,
+        *,
+        config: dict[str, Any],
+        record_id: str,
+    ) -> dict[str, Any]:
+        """查询飞书多维表格指定记录字段（异步主方法，解析语义与同步版一致）。"""
+        app_id, app_secret = cls._resolve_feishu_auth(config)
+        app_token = str(config.get("appToken") or "").strip()
+        table_id = str(config.get("tableId") or "").strip()
+        normalized_record_id = str(record_id or "").strip()
+        if not app_id or not app_secret:
+            raise ValueError("飞书应用 appId/appSecret 未配置")
+        if not app_token or not table_id:
+            raise ValueError("多维表格 appToken/tableId 未配置")
+        if not normalized_record_id:
+            raise ValueError("多维表格 record_id 不能为空")
+        token = await cls._get_tenant_access_token_async(app_id, app_secret)
+        url = (
+            f"{cls.FEISHU_BASE_URL}/bitable/v1/apps/{app_token}/tables/"
+            f"{table_id}/records/{normalized_record_id}"
+        )
+        response_data = await cls._request_feishu_json_async(
+            method="GET",
+            url=url,
+            tenant_access_token=token,
+            params={"with_shared_url": "true"},
+        )
+        data = response_data.get("data") if isinstance(response_data.get("data"), dict) else {}
+        record = data.get("record") if isinstance(data.get("record"), dict) else data
+        fields = record.get("fields") if isinstance(record.get("fields"), dict) else {}
+        return fields
+
+    @classmethod
+    async def query_bitable_records_async(cls, config: dict[str, Any]) -> list[dict[str, Any]]:
+        """拉取飞书多维表格记录（异步主方法，语义与同步版一致）。"""
+        return [record async for record in cls.iter_bitable_records_async(config)]
+
+    @classmethod
+    async def iter_bitable_records_async(cls, config: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
+        """分页迭代拉取飞书多维表格记录（异步主方法：逐页 await 外发，保留分页防环逻辑）。"""
+        app_id, app_secret = cls._resolve_feishu_auth(config)
+        app_token = str(config.get("appToken") or "").strip()
+        table_id = str(config.get("tableId") or "").strip()
+        view_id = str(config.get("viewId") or "").strip()
+        filter_formula = cls._normalize_bitable_filter_formula(config.get("filterFormula"))
+        page_size = min(max(int(config.get("pageSize") or 500), 1), 500)
+
+        if not app_id or not app_secret:
+            raise ValueError("飞书应用 appId/appSecret 未配置")
+        if not app_token or not table_id:
+            raise ValueError("多维表格 appToken/tableId 未配置")
+
+        token = await cls._get_tenant_access_token_async(app_id, app_secret)
+        url = f"{cls.FEISHU_BASE_URL}/bitable/v1/apps/{app_token}/tables/{table_id}/records/search"
+        page_token = ""
+        seen_page_tokens: set[str] = set()
+        total_count = 0
+        max_pages = 200
+
+        for page_index in range(max_pages):
+            query_data: dict[str, Any] = {"page_size": page_size, "with_shared_url": "true"}
+            if page_token:
+                query_data["page_token"] = page_token
+                seen_page_tokens.add(page_token)
+            params: dict[str, Any] = {}
+            if view_id:
+                params["view_id"] = view_id
+            if filter_formula:
+                params["filter"] = filter_formula
+            params["with_shared_url"] = True
+            params["view_type"] = "raw"
+            log_params = {**params, **query_data}
+            logger.info(f"飞书多维表格查询参数: {json.dumps(log_params, ensure_ascii=False)}")
+            response_data = (
+                await cls._request_feishu_json_async(
+                    method="POST",
+                    url=url,
+                    tenant_access_token=token,
+                    json_body=params,
+                    params=query_data,
+                ).get("data")
+                or {}
+            )
+            page_records = response_data.get("items")
+            if not isinstance(page_records, list):
+                page_records = []
+            hydrated_records = await cls._hydrate_bitable_record_shared_urls_async(
+                [item for item in page_records if isinstance(item, dict)],
+                config=config,
+                tenant_access_token=token,
+            )
+            total_count += len(hydrated_records)
+            for record in hydrated_records:
+                yield record
+            has_more = bool(response_data.get("has_more"))
+            next_page_token = str(response_data.get("page_token") or "").strip()
+            if not has_more or not next_page_token:
+                break
+            if next_page_token in seen_page_tokens:
+                logger.warning(
+                    f"飞书多维表格分页令牌重复，停止继续拉取避免死循环: "
+                    f"page={page_index + 1}, page_token={next_page_token}, accumulated={total_count}"
+                )
+                break
+            page_token = next_page_token
+            logger.info(
+                f"飞书多维表格分页拉取中: page={page_index + 1}, "
+                f"page_size={page_size}, page_records={len(page_records)}, accumulated={total_count}"
+            )
+        logger.info(f"飞书多维表格拉取完成: records={total_count}, table_id={table_id}, view_id={view_id or '-'}")
+
+    @classmethod
+    async def query_bitable_fields_async(cls, config: dict[str, Any]) -> list[dict[str, Any]]:
+        """拉取飞书多维表格字段元数据（异步主方法，语义与同步版一致）。"""
+        app_id, app_secret = cls._resolve_feishu_auth(config)
+        app_token = str(config.get("appToken") or "").strip()
+        table_id = str(config.get("tableId") or "").strip()
+        view_id = str(config.get("viewId") or "").strip()
+
+        if not app_id or not app_secret:
+            raise ValueError("飞书应用 appId/appSecret 未配置")
+        if not app_token or not table_id:
+            raise ValueError("多维表格 appToken/tableId 未配置")
+
+        token = await cls._get_tenant_access_token_async(app_id, app_secret)
+        url = f"{cls.FEISHU_BASE_URL}/bitable/v1/apps/{app_token}/tables/{table_id}/fields"
+        page_token = ""
+        all_fields: list[dict[str, Any]] = []
+        max_pages = 100
+
+        for page_index in range(max_pages):
+            params: dict[str, Any] = {"page_size": 100}
+            if page_token:
+                params["page_token"] = page_token
+            if view_id:
+                params["view_id"] = view_id
+            logger.info(f"飞书多维表格字段查询参数: {json.dumps(params, ensure_ascii=False)}")
+            response_data = (
+                await cls._request_feishu_json_async(
+                    method="GET",
+                    url=url,
+                    tenant_access_token=token,
+                    params=params,
+                ).get("data")
+                or {}
+            )
+            page_fields = response_data.get("items")
+            if not isinstance(page_fields, list):
+                page_fields = []
+            all_fields.extend([item for item in page_fields if isinstance(item, dict)])
+            has_more = bool(response_data.get("has_more"))
+            page_token = str(response_data.get("page_token") or "").strip()
+            if not has_more or not page_token:
+                break
+            logger.info(f"飞书多维表格字段分页拉取中: page={page_index + 1}, accumulated={len(all_fields)}")
+        logger.info(
+            f"飞书多维表格字段拉取完成: fields={len(all_fields)}, "
+            f"table_id={table_id}, view_id={view_id or '-'}"
+        )
+        return all_fields
+
+    @classmethod
+    async def _hydrate_bitable_record_shared_urls_async(
+        cls,
+        records: list[dict[str, Any]],
+        *,
+        config: dict[str, Any],
+        tenant_access_token: str,
+    ) -> list[dict[str, Any]]:
+        """为搜索结果补齐飞书记录详情链接（异步主方法，语义与同步版一致）。"""
+        if not isinstance(records, list) or not records:
+            return records
+
+        app_token = str(config.get("appToken") or "").strip()
+        table_id = str(config.get("tableId") or "").strip()
+        if not app_token or not table_id or not tenant_access_token:
+            return records
+
+        missing_record_ids: list[str] = []
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            record_id = str(record.get("record_id") or record.get("recordId") or "").strip()
+            shared_url = str(record.get("shared_url") or record.get("sharedUrl") or "").strip()
+            if record_id and not shared_url:
+                missing_record_ids.append(record_id)
+        if not missing_record_ids:
+            return records
+
+        record_url_map = await cls._batch_get_bitable_record_shared_urls_async(
+            config=config,
+            tenant_access_token=tenant_access_token,
+            record_ids=missing_record_ids,
+        )
+        if not record_url_map:
+            return records
+        hydrated: list[dict[str, Any]] = []
+        for record in records:
+            if not isinstance(record, dict):
+                hydrated.append(record)
+                continue
+            record_id = str(record.get("record_id") or record.get("recordId") or "").strip()
+            shared_url = str(record.get("shared_url") or record.get("sharedUrl") or "").strip()
+            if record_id and not shared_url and record_id in record_url_map:
+                record = dict(record)
+                record["shared_url"] = record_url_map[record_id]
+            hydrated.append(record)
+        return hydrated
+
+    @classmethod
+    async def _batch_get_bitable_record_shared_urls_async(
+        cls,
+        *,
+        config: dict[str, Any],
+        tenant_access_token: str,
+        record_ids: list[str],
+    ) -> dict[str, str]:
+        """按 record_id 批量补查飞书记录分享链接（异步主方法，语义与同步版一致）。"""
+        normalized_record_ids = [str(item or "").strip() for item in record_ids if str(item or "").strip()]
+        if not normalized_record_ids:
+            return {}
+
+        app_token = str(config.get("appToken") or "").strip()
+        table_id = str(config.get("tableId") or "").strip()
+        if not app_token or not table_id:
+            return {}
+
+        url = f"{cls.FEISHU_BASE_URL}/bitable/v1/apps/{app_token}/tables/{table_id}/records/batch_get"
+        record_url_map: dict[str, str] = {}
+        batch_size = 100
+        for start_index in range(0, len(normalized_record_ids), batch_size):
+            batch_record_ids = normalized_record_ids[start_index : start_index + batch_size]
+            try:
+                response_data = (
+                    await cls._request_feishu_json_async(
+                        method="POST",
+                        url=url,
+                        tenant_access_token=tenant_access_token,
+                        json_body={
+                            "record_ids": batch_record_ids,
+                            "with_shared_url": True,
+                        },
+                    ).get("data")
+                    or {}
+                )
+                response_records = response_data.get("records")
+                if not isinstance(response_records, list):
+                    response_records = []
+                for item in response_records:
+                    if not isinstance(item, dict):
+                        continue
+                    record_id = str(item.get("record_id") or item.get("recordId") or "").strip()
+                    shared_url = str(item.get("shared_url") or item.get("sharedUrl") or "").strip()
+                    if record_id and shared_url:
+                        record_url_map[record_id] = shared_url
+                logger.info(
+                    f"飞书多维表格批量补查记录链接完成: batch_size={len(batch_record_ids)}, "
+                    f"resolved_count={len(record_url_map)}"
+                )
+            except Exception as exc:
+                logger.warning(
+                    f"飞书多维表格批量补查记录链接失败: batch_size={len(batch_record_ids)}, error={exc}"
+                )
+        return record_url_map
+
+    @classmethod
+    async def _resolve_target_user_async(cls, db: AsyncSession, user_id: int | None, email: str | None):
+        """根据用户ID或邮箱解析系统用户（异步主方法，语义与同步版一致）。"""
+        if user_id:
+            stmt = select(SysUser).where(
+                SysUser.user_id == user_id, SysUser.del_flag == "0", SysUser.status == "0"
+            ).limit(1)
+            user = (await db.execute(stmt)).scalars().first()
+            if user:
+                return user
+        normalized_email = cls._normalize_email(email)
+        if normalized_email:
+            stmt = select(SysUser).where(
+                SysUser.email == normalized_email,
+                SysUser.del_flag == "0",
+                SysUser.status == "0",
+            ).limit(1)
+            return (await db.execute(stmt)).scalars().first()
+        return None
+
+    @classmethod
+    async def _resolve_sys_user_by_name_async(cls, db: AsyncSession, person_name: str):
+        """根据姓名在系统用户中匹配账号（异步主方法，语义与同步版一致）。"""
+        normalized_name = str(person_name or "").strip()
+        if not normalized_name:
+            return None
+        stmt = select(SysUser).where(
+            SysUser.del_flag == "0",
+            SysUser.status == "0",
+            or_(
+                SysUser.user_name == normalized_name,
+                SysUser.nick_name == normalized_name,
+                SysUser.email == normalized_name,
+            ),
+        ).limit(1)
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    async def _resolve_ticket_detail_url_by_ticket_no_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket_no: str,
+        ticket_url_cache: dict[str, str],
+    ) -> str:
+        """按工单号解析工单详情 URL（异步主方法，缓存语义与同步版一致）。"""
+        normalized_ticket_no = str(ticket_no or "").strip()
+        if not normalized_ticket_no:
+            return ""
+        if normalized_ticket_no in ticket_url_cache:
+            return ticket_url_cache[normalized_ticket_no]
+        stmt = select(Ticket).where(Ticket.ticket_no == normalized_ticket_no, Ticket.del_flag == "0").limit(1)
+        ticket_row = (await db.execute(stmt)).scalars().first()
+        detail_url = str(getattr(ticket_row, "ticket_url", "") or "").strip() if ticket_row else ""
+        ticket_url_cache[normalized_ticket_no] = detail_url
+        return detail_url
+
+    @classmethod
+    async def _send_push_messages_async(
+        cls,
+        db: AsyncSession,
+        *,
+        push_ids: list[int],
+        content: str,
+        at_user_ids: list[str] | None = None,
+    ) -> int:
+        """按推送配置发送消息（异步主方法：配置查询走 async DAO，飞书机器人渠道走 push_async）。"""
+        success_count = 0
+        for push_id in push_ids:
+            try:
+                push_row = await PushDao.get_by_id_async(db, int(push_id))
+                if not push_row:
+                    logger.warning(f"推送配置不存在，已跳过: push_id={push_id}")
+                    continue
+                await MessageHandler(PushModel.model_validate(push_row), {}).push_async(
+                    content=content,
+                    at_user_ids=at_user_ids,
+                )
+                success_count += 1
+            except Exception as exc:
+                logger.warning(f"推送发送失败: push_id={push_id}, error={exc}")
+        return success_count
+
+    @classmethod
+    async def query_feishu_user_by_email_async(
+        cls, *, app_id: str, app_secret: str, email: str
+    ) -> dict[str, Any] | None:
+        """根据邮箱查询飞书用户信息（异步主方法，语义与同步版一致）。"""
+        normalized_email = cls._normalize_email(email)
+        if not normalized_email:
+            return None
+        try:
+            token = await cls._get_tenant_access_token_async(app_id, app_secret)
+            batch_url = f"{cls.FEISHU_BASE_URL}/contact/v3/users/batch_get_id"
+            batch_data = (
+                await cls._request_feishu_json_async(
+                    method="POST",
+                    url=batch_url,
+                    tenant_access_token=token,
+                    params={"user_id_type": "open_id"},
+                    json_body={"emails": [normalized_email]},
+                ).get("data")
+                or {}
+            )
+            user_list = batch_data.get("user_list") if isinstance(batch_data.get("user_list"), list) else []
+            if not user_list:
+                return {"email": normalized_email}
+            first_user = user_list[0] if isinstance(user_list[0], dict) else {}
+            open_id = str(first_user.get("user_id") or first_user.get("open_id") or "").strip()
+            if not open_id:
+                return {"email": normalized_email}
+            user_detail_url = f"{cls.FEISHU_BASE_URL}/contact/v3/users/{open_id}"
+            user_detail_data = (
+                await cls._request_feishu_json_async(
+                    method="GET",
+                    url=user_detail_url,
+                    tenant_access_token=token,
+                    params={"user_id_type": "open_id"},
+                ).get("data")
+                or {}
+            )
+            user_payload = user_detail_data.get("user") if isinstance(user_detail_data.get("user"), dict) else {}
+            return {
+                "openId": open_id,
+                "name": str(user_payload.get("name") or first_user.get("name") or "").strip(),
+                "email": str(user_payload.get("email") or normalized_email).strip(),
+            }
+        except Exception as exc:
+            logger.warning(f"飞书用户查询失败，email={normalized_email}, error={exc}")
+            return None
+
+    @classmethod
+    async def query_feishu_user_by_open_id_async(
+        cls, *, app_id: str, app_secret: str, open_id: str
+    ) -> dict[str, Any] | None:
+        """根据 open_id 查询飞书用户信息（异步主方法，语义与同步版一致）。"""
+        normalized_open_id = str(open_id or "").strip()
+        if not normalized_open_id:
+            return None
+        try:
+            token = await cls._get_tenant_access_token_async(app_id, app_secret)
+            user_detail_url = f"{cls.FEISHU_BASE_URL}/contact/v3/users/{normalized_open_id}"
+            user_detail_data = (
+                await cls._request_feishu_json_async(
+                    method="GET",
+                    url=user_detail_url,
+                    tenant_access_token=token,
+                    params={"user_id_type": "open_id"},
+                ).get("data")
+                or {}
+            )
+            user_payload = user_detail_data.get("user") if isinstance(user_detail_data.get("user"), dict) else {}
+            display_name = str(
+                user_payload.get("name")
+                or user_payload.get("nickname")
+                or user_payload.get("en_name")
+                or user_payload.get("email")
+                or ""
+            ).strip()
+            return {
+                "openId": normalized_open_id,
+                "name": display_name,
+                "email": str(user_payload.get("email") or "").strip(),
+            }
+        except Exception as exc:
+            logger.warning(f"飞书用户查询失败，open_id={normalized_open_id}, error={exc}")
+            return None
+
+    @classmethod
+    async def send_feishu_card_messages_async(
+        cls,
+        *,
+        app_id: str,
+        app_secret: str,
+        chat_ids: list[str],
+        card: dict[str, Any],
+    ) -> int:
+        """以飞书应用身份向多个群发送交互卡片（异步主方法，语义与同步版一致）。"""
+        normalized_ids = cls._normalize_chat_ids(chat_ids)
+        if not normalized_ids:
+            return 0
+        token = await cls._get_tenant_access_token_async(app_id, app_secret)
+        success_count = 0
+        for chat_id in normalized_ids:
+            try:
+                await cls._request_feishu_json_async(
+                    method="POST",
+                    url=f"{cls.FEISHU_BASE_URL}/im/v1/messages",
+                    tenant_access_token=token,
+                    params={"receive_id_type": "chat_id"},
+                    json_body={
+                        "receive_id": chat_id,
+                        "msg_type": "interactive",
+                        "content": json.dumps(card, ensure_ascii=False),
+                    },
+                )
+                success_count += 1
+            except Exception as exc:
+                logger.warning(f"飞书应用卡片发送失败: chat_id={chat_id}, error={exc}")
+        return success_count
+
+    @classmethod
+    async def _send_feishu_text_messages_async(
+        cls,
+        *,
+        app_id: str,
+        app_secret: str,
+        receive_id_type: str,
+        receive_ids: list[str],
+        content: str,
+        mention_open_ids: list[str] | None = None,
+    ) -> int:
+        """通过飞书应用身份发送文本消息（异步主方法，返回发送成功条数）。"""
+        sent_messages = await cls._send_feishu_text_messages_with_details_async(
+            app_id=app_id,
+            app_secret=app_secret,
+            receive_id_type=receive_id_type,
+            receive_ids=receive_ids,
+            content=content,
+            mention_open_ids=mention_open_ids,
+        )
+        return len(sent_messages)
+
+    @classmethod
+    async def _send_feishu_text_messages_with_details_async(
+        cls,
+        *,
+        app_id: str,
+        app_secret: str,
+        receive_id_type: str,
+        receive_ids: list[str],
+        content: str,
+        mention_open_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """通过飞书应用身份发送文本消息并返回飞书消息明细（异步主方法，语义与同步版一致）。"""
+        normalized_ids = [str(item or "").strip() for item in receive_ids if str(item or "").strip()]
+        if not normalized_ids:
+            return []
+        mention_text = ""
+        message_text = str(content or "").strip()
+        if receive_id_type == "chat_id" and isinstance(mention_open_ids, list) and "<at user_id=" not in message_text:
+            mention_text = cls._build_feishu_at_tags(mention_open_ids)
+        if mention_text:
+            message_text = f"{mention_text}\n{message_text}" if message_text else mention_text
+        token = await cls._get_tenant_access_token_async(app_id, app_secret)
+        sent_messages: list[dict[str, Any]] = []
+        for receive_id in normalized_ids:
+            try:
+                url = f"{cls.FEISHU_BASE_URL}/im/v1/messages"
+                response_data = await cls._request_feishu_json_async(
+                    method="POST",
+                    url=url,
+                    tenant_access_token=token,
+                    params={"receive_id_type": receive_id_type},
+                    json_body={
+                        "receive_id": receive_id,
+                        "msg_type": "text",
+                        "content": json.dumps({"text": message_text}, ensure_ascii=False),
+                    },
+                )
+                message_data = response_data.get("data") if isinstance(response_data.get("data"), dict) else {}
+                message_id = str(message_data.get("message_id") or message_data.get("messageId") or "").strip()
+                if not message_id:
+                    # 发送成功但响应缺失 message_id 属于异常：消息无法回帖定位，不计入成功数。
+                    logger.error(
+                        f"飞书应用消息发送成功但响应缺失 message_id，不计入成功: "
+                        f"receive_id_type={receive_id_type}, receive_id={receive_id}, "
+                        f"response={json.dumps(response_data, ensure_ascii=False)[:500]}"
+                    )
+                    continue
+                sent_messages.append(
+                    {
+                        "receiveId": receive_id,
+                        "receiveIdType": receive_id_type,
+                        "messageId": message_id,
+                        "rootId": str(message_data.get("root_id") or message_data.get("rootId") or message_id).strip(),
+                        "threadId": str(message_data.get("thread_id") or message_data.get("threadId") or "").strip(),
+                        "chatId": str(message_data.get("chat_id") or message_data.get("chatId") or "").strip(),
+                    }
+                )
+            except Exception as exc:
+                logger.warning(
+                    f"飞书应用消息发送失败: receive_id_type={receive_id_type}, receive_id={receive_id}, error={exc}"
+                )
+        return sent_messages
+
+    @classmethod
+    async def send_feishu_thread_reply_async(
+        cls,
+        *,
+        app_id: str,
+        app_secret: str,
+        message_id: str,
+        content: str,
+        reply_in_thread: bool = True,
+        card: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """通过飞书应用身份回复指定消息或话题（异步主方法，语义与同步版一致）。"""
+        normalized_message_id = str(message_id or "").strip()
+        message_text = str(content or "").strip()
+        if not normalized_message_id:
+            raise ValueError("飞书回复 message_id 不能为空")
+        use_card = isinstance(card, dict) and bool(card)
+        if not use_card and not message_text:
+            raise ValueError("飞书回复内容不能为空")
+        token = await cls._get_tenant_access_token_async(app_id, app_secret)
+        url = f"{cls.FEISHU_BASE_URL}/im/v1/messages/{normalized_message_id}/reply"
+        if use_card:
+            reply_content = json.dumps(card, ensure_ascii=False)
+            reply_msg_type = "interactive"
+        else:
+            reply_content = json.dumps({"text": message_text}, ensure_ascii=False)
+            reply_msg_type = "text"
+        response_data = await cls._request_feishu_json_async(
+            method="POST",
+            url=url,
+            tenant_access_token=token,
+            json_body={
+                "msg_type": reply_msg_type,
+                "content": reply_content,
+                "reply_in_thread": bool(reply_in_thread),
+            },
+        )
+        message_data = response_data.get("data") if isinstance(response_data.get("data"), dict) else {}
+        return {
+            "messageId": str(message_data.get("message_id") or message_data.get("messageId") or "").strip(),
+            "rootId": str(message_data.get("root_id") or message_data.get("rootId") or "").strip(),
+            "threadId": str(message_data.get("thread_id") or message_data.get("threadId") or "").strip(),
+            "chatId": str(message_data.get("chat_id") or message_data.get("chatId") or "").strip(),
+        }
+
+    @classmethod
+    async def _resolve_bitable_reminder_detail_url_async(
+        cls,
+        db: AsyncSession,
+        *,
+        config: dict[str, Any],
+        ticket_no: str,
+        record_id: str,
+        record_url: str,
+        ticket_url_cache: dict[str, str],
+    ) -> str:
+        """解析多维表格催办明细的详情 URL（异步主方法，优先本地工单 URL，缺失回退飞书记录 URL）。"""
+        detail_url = await cls._resolve_ticket_detail_url_by_ticket_no_async(
+            db,
+            ticket_no=ticket_no,
+            ticket_url_cache=ticket_url_cache,
+        )
+        if detail_url:
+            return detail_url
+        fallback_url = cls.get_bitable_record_url(config, record_id, record_url=record_url)
+        if fallback_url:
+            logger.info(f"催办详情链接使用飞书多维表格记录兜底: ticket_no={ticket_no or '-'}, record_id={record_id}")
+        return fallback_url
+
+    @classmethod
+    async def _collect_person_overdue_data_async(
+        cls,
+        db: AsyncSession,
+        *,
+        config: dict[str, Any],
+        user_id: int | None = None,
+        email: str | None = None,
+        all: bool = False,
+    ) -> dict[str, Any]:
+        """统计按人聚合的超时记录（异步主方法：飞书分支走 async 查询链，本地分支走 async DAO）。"""
+        data_source = cls._normalize_person_data_source(config.get("dataSource"))
+        if data_source == cls.PERSON_DATA_SOURCE_LOCAL:
+            return await cls._collect_person_overdue_data_from_local_async(
+                db, config=config, user_id=user_id, email=email
+            )
+
+        person_field = str(config.get("personField") or "").strip()
+        time_field = str(config.get("timeField") or "").strip()
+        threshold_minutes = max(int(config.get("thresholdMinutes") or 30), 1)
+        if not person_field:
+            raise ValueError("人员字段(personField)未配置")
+        if not time_field:
+            raise ValueError("时间字段(timeField)未配置")
+
+        target_user = await cls._resolve_target_user_async(db, user_id=user_id, email=email)
+        if not all and not target_user:
+            raise ValueError("未指定用户")
+
+        records = await cls.query_bitable_records_async(config)
+        now = datetime.now()
+
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        skipped_no_person = 0
+        skipped_no_time = 0
+        skipped_not_overdue = 0
+        overdue_rows = 0
+        ticket_url_cache: dict[str, str] = {}
+
+        for record in records:
+            fields = record.get("fields") if isinstance(record.get("fields"), dict) else {}
+            person_emails = cls._extract_person_names(fields.get(person_field))
+
+            if not person_emails:
+                skipped_no_person += 1
+                continue
+
+            if not all and target_user and target_user.email not in person_emails:
+                skipped_no_person += 1
+                continue
+            created_at = cls._extract_record_time(record, time_field)
+            if not created_at:
+                skipped_no_time += 1
+                continue
+            overdue_minutes = int((now - created_at).total_seconds() // 60)
+            if overdue_minutes < threshold_minutes:
+                skipped_not_overdue += 1
+                continue
+            record_id = str(record.get("record_id") or record.get("recordId") or "").strip()
+            record_url = str(
+                record.get("record_url")
+                or record.get("recordUrl")
+                or record.get("shared_url")
+                or record.get("sharedUrl")
+                or ""
+            ).strip()
+            ticket_no = (
+                fields.get("ticketNo")
+                or fields.get("ticket_no")
+                or fields.get("(IT)SNow工单号_TICKET_NO")
+                or fields.get("工单号")
+                or fields.get("ticketId")
+                or fields.get("ticket_id")
+                or ""
+            )
+
+            ticket_no = cls._collect_value_from_fields(ticket_no)
+            detail_url = await cls._resolve_bitable_reminder_detail_url_async(
+                db,
+                config=config,
+                ticket_no=ticket_no,
+                record_id=record_id,
+                record_url=record_url,
+                ticket_url_cache=ticket_url_cache,
+            )
+            row_payload = {
+                "detailUrl": detail_url,
+                "recordId": record_id,
+                "recordUrl": record_url,
+                "ticketNo": ticket_no,
+                "title": str(
+                    fields.get("title")
+                    or fields.get("标题")
+                    or fields.get("ticketNo")
+                    or fields.get("ticket_no")
+                    or "-"
+                ).strip(),
+                "createdAt": created_at.strftime("%Y-%m-%d %H:%M:%S"),
+                "overdueMinutes": overdue_minutes,
+                "fields": fields,
+            }
+            for person_email in person_emails:
+                grouped.setdefault(person_email, []).append(row_payload)
+                overdue_rows += 1
+
+        feishu_user_cache: dict[str, dict[str, Any] | None] = {}
+        app_id, app_secret = cls._resolve_feishu_auth(config)
+        people: list[dict[str, Any]] = []
+        for person_email, person_rows in grouped.items():
+            if not all and target_user and person_email != target_user.email:
+                continue
+            feishu_user = None
+            if app_id and app_secret:
+                if person_email not in feishu_user_cache:
+                    feishu_user_cache[person_email] = await cls.query_feishu_user_by_email_async(
+                        app_id=app_id,
+                        app_secret=app_secret,
+                        email=person_email,
+                    )
+                feishu_user = feishu_user_cache.get(person_email)
+            people.append(
+                {
+                    "email": person_email,
+                    "feishuUser": feishu_user,
+                    "overdueCount": len(person_rows),
+                    "rows": sorted(person_rows, key=lambda item: item.get("overdueMinutes", 0), reverse=True),
+                }
+            )
+            logger.info(f"催办人： {person_email}, IDS: {[i.get('ticketNo', '') for i in person_rows]}")
+
+        people.sort(key=lambda item: item.get("overdueCount") or 0, reverse=True)
+        return {
+            "dataSource": data_source,
+            "thresholdMinutes": threshold_minutes,
+            "totalRecordCount": len(records),
+            "overdueRecordCount": overdue_rows,
+            "skippedNoPersonCount": skipped_no_person,
+            "skippedNoTimeCount": skipped_no_time,
+            "skippedNotOverdueCount": skipped_not_overdue,
+            "personCount": len(people),
+            "people": people,
+        }
+
+    @classmethod
+    async def _collect_person_overdue_data_from_local_async(
+        cls,
+        db: AsyncSession,
+        *,
+        config: dict[str, Any],
+        user_id: int | None = None,
+        email: str | None = None,
+    ) -> dict[str, Any]:
+        """基于本地工单数据统计按人聚合的超时记录（异步主方法：工单全量与用户查询走 async DAO）。"""
+        threshold_minutes = max(int(config.get("thresholdMinutes") or 30), 1)
+        time_field = cls._resolve_local_person_time_field(config.get("timeField"))
+        include_closed = bool(config.get("includeClosed", False))
+        closed_status_values = {"closed", "已关闭", "done", "已完成", "resolved", "已解决"}
+        target_user = await cls._resolve_target_user_async(db, user_id=user_id, email=email)
+        target_email = cls._normalize_email(email or getattr(target_user, "email", ""))
+        target_user_id = int(target_user.user_id) if target_user else (user_id or None)
+        now = datetime.now()
+
+        rows = (await db.execute(select(Ticket).where(Ticket.del_flag == "0"))).scalars().all()
+        grouped: dict[str, dict[str, Any]] = {}
+        skipped_no_person = 0
+        skipped_no_time = 0
+        skipped_not_overdue = 0
+        overdue_rows = 0
+
+        user_by_id_cache: dict[int, Any] = {}
+        feishu_user_cache: dict[str, dict[str, Any] | None] = {}
+        app_id, app_secret = cls._resolve_feishu_auth(config)
+
+        for row in rows:
+            row_status = str(getattr(row, "status", "") or "").strip()
+            if not include_closed and row_status.lower() in closed_status_values:
+                continue
+            row_user_id = cls._safe_int(getattr(row, "current_assignee_id", None))
+            row_person_name = str(getattr(row, "current_assignee_name", "") or "").strip()
+            resolved_user = None
+            if row_user_id:
+                if row_user_id not in user_by_id_cache:
+                    stmt = select(SysUser).where(
+                        SysUser.user_id == row_user_id, SysUser.del_flag == "0", SysUser.status == "0"
+                    ).limit(1)
+                    user_by_id_cache[row_user_id] = (await db.execute(stmt)).scalars().first()
+                resolved_user = user_by_id_cache.get(row_user_id)
+            if not row_person_name and resolved_user:
+                row_person_name = str(
+                    getattr(resolved_user, "nick_name", "") or getattr(resolved_user, "user_name", "") or ""
+                ).strip()
+            if not row_person_name:
+                skipped_no_person += 1
+                continue
+
+            row_time = cls._parse_datetime_value(getattr(row, time_field, None))
+            if not row_time:
+                skipped_no_time += 1
+                continue
+            overdue_minutes = int((now - row_time).total_seconds() // 60)
+            if overdue_minutes < threshold_minutes:
+                skipped_not_overdue += 1
+                continue
+
+            group_key = f"id:{row_user_id}" if row_user_id else f"name:{row_person_name}"
+            if group_key not in grouped:
+                grouped[group_key] = {
+                    "personName": row_person_name,
+                    "userId": row_user_id,
+                    "userName": getattr(resolved_user, "user_name", None) if resolved_user else None,
+                    "nickName": getattr(resolved_user, "nick_name", None) if resolved_user else None,
+                    "email": (
+                        cls._normalize_email(getattr(resolved_user, "email", "")) or None if resolved_user else None
+                    ),
+                    "rows": [],
+                }
+            grouped[group_key]["rows"].append(
+                {
+                    "recordId": str(getattr(row, "ticket_no", "") or getattr(row, "ticket_id", "") or "").strip(),
+                    "ticketNo": str(getattr(row, "ticket_no", "") or "").strip(),
+                    "detailUrl": str(getattr(row, "ticket_url", "") or "").strip(),
+                    "title": str(getattr(row, "title", "") or "-").strip(),
+                    "createdAt": row_time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "overdueMinutes": overdue_minutes,
+                    "fields": {
+                        "ticketNo": getattr(row, "ticket_no", None),
+                        "status": getattr(row, "status", None),
+                        "assigneeName": row_person_name,
+                    },
+                }
+            )
+            overdue_rows += 1
+
+        people: list[dict[str, Any]] = []
+        active_row_count = (
+            sum(len(item.get("rows") or []) for item in grouped.values())
+            + skipped_not_overdue
+            + skipped_no_person
+            + skipped_no_time
+        )
+        for item in grouped.values():
+            person_name = str(item.get("personName") or "").strip()
+            user_id_value = cls._safe_int(item.get("userId"))
+            user = None
+            if user_id_value:
+                if user_id_value not in user_by_id_cache:
+                    stmt = select(SysUser).where(
+                        SysUser.user_id == user_id_value, SysUser.del_flag == "0", SysUser.status == "0"
+                    ).limit(1)
+                    user_by_id_cache[user_id_value] = (await db.execute(stmt)).scalars().first()
+                user = user_by_id_cache.get(user_id_value)
+            if not user and person_name:
+                user = await cls._resolve_sys_user_by_name_async(db, person_name)
+            user_id_value = int(user.user_id) if user else user_id_value
+            if target_user_id and user_id_value != target_user_id:
+                continue
+
+            user_email = cls._normalize_email(getattr(user, "email", "") if user else item.get("email"))
+            if target_email and user_email != target_email:
+                continue
+
+            feishu_user = None
+            if user_email and app_id and app_secret:
+                if user_email not in feishu_user_cache:
+                    feishu_user_cache[user_email] = await cls.query_feishu_user_by_email_async(
+                        app_id=app_id,
+                        app_secret=app_secret,
+                        email=user_email,
+                    )
+                feishu_user = feishu_user_cache.get(user_email)
+
+            person_rows = item.get("rows") if isinstance(item.get("rows"), list) else []
+            people.append(
+                {
+                    "personName": person_name or "-",
+                    "userId": user_id_value,
+                    "userName": getattr(user, "user_name", None) if user else item.get("userName"),
+                    "nickName": getattr(user, "nick_name", None) if user else item.get("nickName"),
+                    "email": user_email or None,
+                    "feishuUser": feishu_user,
+                    "overdueCount": len(person_rows),
+                    "rows": sorted(person_rows, key=lambda row_item: row_item.get("overdueMinutes", 0), reverse=True),
+                }
+            )
+
+        people.sort(key=lambda item: item.get("overdueCount") or 0, reverse=True)
+        return {
+            "dataSource": cls.PERSON_DATA_SOURCE_LOCAL,
+            "timeField": time_field,
+            "thresholdMinutes": threshold_minutes,
+            "totalRecordCount": active_row_count if not include_closed else len(rows),
+            "overdueRecordCount": overdue_rows,
+            "skippedNoPersonCount": skipped_no_person,
+            "skippedNoTimeCount": skipped_no_time,
+            "skippedNotOverdueCount": skipped_not_overdue,
+            "personCount": len(people),
+            "people": people,
+        }
+
+    @classmethod
+    async def preview_person_overdue_statistics_async(
+        cls,
+        db: AsyncSession,
+        *,
+        config: dict[str, Any],
+        user_id: int | None = None,
+        email: str | None = None,
+    ) -> dict[str, Any]:
+        """预览按人聚合的催办统计（异步主方法：数据收集走 async 链）。"""
+        logger.info(
+            f"开始预览人员催办统计: user_id={user_id or '-'}, email={email or '-'}, "
+            f"enabled={bool(config.get('enabled'))}, "
+            f"data_source={cls._normalize_person_data_source(config.get('dataSource'))}"
+        )
+        config_errors = cls._validate_person_reminder_config(config)
+        if config_errors:
+            skip_reason = "；".join(config_errors)
+            logger.warning(
+                f"人员催办统计预览跳过: user_id={user_id or '-'}, email={email or '-'}, reason={skip_reason}"
+            )
+            return cls._build_person_reminder_skipped_result(
+                config=config,
+                skip_reason=skip_reason,
+                config_errors=config_errors,
+            )
+        result = await cls._collect_person_overdue_data_async(db, config=config, user_id=user_id, email=email)
+        logger.info(
+            f"人员催办统计完成: person_count={result.get('personCount')}, "
+            f"overdue_record_count={result.get('overdueRecordCount')}"
+        )
+        return result
+
+    @classmethod
+    async def run_person_overdue_reminder_async(
+        cls,
+        db: AsyncSession,
+        *,
+        config: dict[str, Any],
+        trigger_source: str,
+        user_id: int | None = None,
+        email: str | None = None,
+        is_all: bool = False,
+    ) -> dict[str, Any]:
+        """执行按人催办通知（异步主方法：飞书外发与推送渠道均走 async 链，事件循环零线程桥接）。"""
+        if not bool(config.get("enabled")):
+            logger.info(f"人员催办通知跳过: enabled=false, trigger={trigger_source}")
+            return {"triggerSource": trigger_source, "skipped": True, "skipReason": "人员催办开关未启用"}
+        logger.info(
+            "人员催办通知开始执行: "
+            f"trigger={trigger_source}, data_source={cls._normalize_person_data_source(config.get('dataSource'))}, "
+            f"user_id={user_id or '-'}, email={email or '-'}"
+        )
+
+        send_mode = cls._normalize_send_mode(config.get("sendMode"))
+        push_ids = cls._normalize_push_ids(config.get("pushIds"))
+        app_id, app_secret = cls._resolve_feishu_auth(config)
+        require_push_channel = send_mode in {cls.SEND_MODE_PUSH_CONFIG, cls.SEND_MODE_HYBRID}
+        require_feishu_app = send_mode in {cls.SEND_MODE_FEISHU_APP, cls.SEND_MODE_HYBRID}
+        enable_push_channel = require_push_channel and bool(push_ids)
+        enable_feishu_app = require_feishu_app and bool(app_id and app_secret)
+        if send_mode == cls.SEND_MODE_PUSH_CONFIG and not enable_push_channel:
+            logger.info(f"人员催办通知跳过: send_mode={send_mode}, pushIds 为空, trigger={trigger_source}")
+            return {"triggerSource": trigger_source, "skipped": True, "skipReason": "未配置催办推送渠道"}
+        if send_mode == cls.SEND_MODE_FEISHU_APP and not enable_feishu_app:
+            logger.info(f"人员催办通知跳过: send_mode={send_mode}, 飞书凭证缺失, trigger={trigger_source}")
+            return {"triggerSource": trigger_source, "skipped": True, "skipReason": "飞书应用凭证未配置"}
+        if send_mode == cls.SEND_MODE_HYBRID and not (enable_push_channel or enable_feishu_app):
+            logger.info(f"人员催办通知跳过: send_mode={send_mode}, 推送与应用配置都不可用, trigger={trigger_source}")
+            return {"triggerSource": trigger_source, "skipped": True, "skipReason": "未配置可用的催办发送渠道"}
+        if send_mode == cls.SEND_MODE_HYBRID and not enable_push_channel:
+            logger.warning(
+                f"人员催办通知降级: send_mode=hybrid, pushIds 为空，仅使用飞书应用发送, trigger={trigger_source}"
+            )
+        if send_mode == cls.SEND_MODE_HYBRID and not enable_feishu_app:
+            logger.warning(
+                f"人员催办通知降级: send_mode=hybrid, 飞书凭证缺失，仅使用推送配置发送, trigger={trigger_source}"
+            )
+
+        config_errors = cls._validate_person_reminder_config(config)
+        if config_errors:
+            skip_reason = "；".join(config_errors)
+            logger.warning(
+                f"人员催办通知跳过: trigger={trigger_source}, user_id={user_id or '-'}, "
+                f"email={email or '-'}, reason={skip_reason}"
+            )
+            return cls._build_person_reminder_skipped_result(
+                config=config,
+                skip_reason=skip_reason,
+                config_errors=config_errors,
+                trigger_source=trigger_source,
+            )
+
+        summary = await cls._collect_person_overdue_data_async(
+            db, config=config, user_id=user_id, email=email, all=is_all
+        )
+        message_template = str(config.get("messageTemplate") or "").strip() or cls.DEFAULT_PERSON_TEMPLATE
+        rows_markdown_template = str(config.get("rowsMarkdownTemplate") or "").strip()
+        max_rows_per_person = max(int(config.get("maxRowsPerPerson") or 20), 1)
+
+        sent_people = 0
+        sent_push_count = 0
+        sent_private_count = 0
+        skipped_people = 0
+        skipped_private_count = 0
+        person_results: list[dict[str, Any]] = []
+        for person in summary.get("people") or []:
+            overdue_count = int(person.get("overdueCount") or 0)
+            if overdue_count <= 0:
+                skipped_people += 1
+                continue
+            rows = person.get("rows") if isinstance(person.get("rows"), list) else []
+            rows_markdown = cls._build_rows_markdown_with_template(
+                rows,
+                max_rows_per_person,
+                rows_markdown_template,
+            )
+            variables = {
+                "person_name": person.get("personName") or "-",
+                "threshold_minutes": summary.get("thresholdMinutes") or 0,
+                "overdue_count": overdue_count,
+                "rows_markdown": rows_markdown,
+                "now_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "email": person.get("email") or "-",
+            }
+            content = cls._render_template(message_template, variables, cls.DEFAULT_PERSON_TEMPLATE)
+            feishu_user = person.get("feishuUser") if isinstance(person.get("feishuUser"), dict) else {}
+            open_id = str(feishu_user.get("openId") or "").strip()
+            at_user_ids = [open_id] if open_id else None
+            push_success_count = 0
+            if enable_push_channel:
+                push_success_count = await cls._send_push_messages_async(
+                    db,
+                    push_ids=push_ids,
+                    content=content,
+                    at_user_ids=at_user_ids,
+                )
+            private_success_count = 0
+            person_email = cls._normalize_email(person.get("email"))
+            if enable_feishu_app:
+                logger.info(f"推送：{person_email}   --  {content}")
+
+                if person_email:
+                    private_success_count = await cls._send_feishu_text_messages_async(
+                        app_id=app_id,
+                        app_secret=app_secret,
+                        receive_id_type="email",
+                        receive_ids=[person_email],
+                        content=content,
+                    )
+                else:
+                    skipped_private_count += 1
+            sent_people += 1
+            sent_push_count += push_success_count
+            sent_private_count += private_success_count
+            person_results.append(
+                {
+                    "personName": person.get("personName"),
+                    "email": person.get("email"),
+                    "overdueCount": overdue_count,
+                    "pushSuccessCount": push_success_count,
+                    "privateSuccessCount": private_success_count,
+                    "atOpenId": open_id or None,
+                }
+            )
+            logger.info(
+                f"人员催办发送完成: person={person.get('personName')}, overdue={overdue_count}, "
+                f"push_success={push_success_count}, private_success={private_success_count}, "
+                f"send_mode={send_mode}, trigger={trigger_source}"
+            )
+
+        return {
+            "triggerSource": trigger_source,
+            "skipped": False,
+            "sendMode": send_mode,
+            "personCount": summary.get("personCount"),
+            "sentPeople": sent_people,
+            "sentPushCount": sent_push_count,
+            "sentPrivateCount": sent_private_count,
+            "skippedPeople": skipped_people,
+            "skippedPrivateCount": skipped_private_count,
+            "statSummary": summary,
+            "personResults": person_results,
+        }
+
+    @classmethod
+    async def _resolve_ticket_person_email_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket: Ticket,
+        person_role: str,
+        person_name: str,
+    ) -> str:
+        """解析工单人员邮箱（异步主方法：原始载荷提取为纯内存，兜底用户查询走 async）。"""
+        extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
+        raw_payload = extra_data.get("raw_payload") if isinstance(extra_data.get("raw_payload"), dict) else {}
+        external_mapping = (
+            extra_data.get("external_field_mapping")
+            if isinstance(extra_data.get("external_field_mapping"), dict)
+            else {}
+        )
+        role = str(person_role or "").strip().lower()
+        candidate_keys: list[str]
+        if role in {"reporter", "first_line", "first_line_assignee"}:
+            candidate_keys = [
+                "reporterEmail",
+                "reporter_email",
+                "firstLineAssigneeEmail",
+                "first_line_assignee_email",
+                "reporterMail",
+                "reporter_mail",
+                "reporterName",
+                "reporter_name",
+                "firstLineAssigneeName",
+                "first_line_assignee_name",
+                "reporter",
+            ]
+        elif role in {"internal_owner", "internalOwner"}:
+            candidate_keys = [
+                "internalOwnerEmail",
+                "internal_owner_email",
+                "internalOwnerName",
+                "internal_owner_name",
+                "internalOwner",
+                "internal_owner",
+            ]
+        else:
+            candidate_keys = [
+                "currentAssigneeEmail",
+                "current_assignee_email",
+                "ticketAssigneeEmail",
+                "ticket_assignee_email",
+                "assigneeEmail",
+                "assignee_email",
+                "currentAssigneeName",
+                "current_assignee_name",
+                "assigneeName",
+                "assignee_name",
+                "assignee",
+            ]
+        direct_email, direct_key = cls._extract_email_from_payload_with_source(raw_payload, candidate_keys)
+        if direct_email:
+            logger.info(
+                f"群推送人员邮箱解析: ticket_no={ticket.ticket_no}, role={role or '-'}, "
+                f"name={person_name or '-'}, source=raw_payload, key={direct_key or '-'}, "
+                f"email={cls._mask_email_for_log(direct_email)}"
+            )
+            return direct_email
+        mapping_email, mapping_key = cls._extract_email_from_payload_with_source(external_mapping, candidate_keys)
+        if mapping_email:
+            logger.info(
+                f"群推送人员邮箱解析: ticket_no={ticket.ticket_no}, role={role or '-'}, "
+                f"name={person_name or '-'}, source=external_field_mapping, key={mapping_key or '-'}, "
+                f"email={cls._mask_email_for_log(mapping_email)}"
+            )
+            return mapping_email
+        # 从 raw_payload.fields（多维表格原始字段）中按姓名匹配人员对象提取邮箱
+        raw_fields = raw_payload.get("fields") if isinstance(raw_payload.get("fields"), dict) else {}
+        if raw_fields and person_name:
+            fields_email = cls._extract_email_from_raw_fields_by_name(raw_fields, person_name)
+            if fields_email:
+                logger.info(
+                    f"群推送人员邮箱解析: ticket_no={ticket.ticket_no}, role={role or '-'}, "
+                    f"name={person_name or '-'}, source=raw_payload_fields_by_name, key=-, "
+                    f"email={cls._mask_email_for_log(fields_email)}"
+                )
+                return fields_email
+        user = await cls._resolve_sys_user_by_name_async(db, person_name)
+        user_email = cls._normalize_email(getattr(user, "email", "")) if user else ""
+        if user_email:
+            logger.info(
+                f"群推送人员邮箱解析: ticket_no={ticket.ticket_no}, role={role or '-'}, "
+                f"name={person_name or '-'}, source=sys_user_by_name, key=-, "
+                f"email={cls._mask_email_for_log(user_email)}"
+            )
+            return user_email
+        logger.info(
+            f"群推送人员邮箱解析为空: ticket_no={ticket.ticket_no}, role={role or '-'}, "
+            f"name={person_name or '-'}, candidate_keys={candidate_keys}"
+        )
+        return ""
+
+    @classmethod
+    async def _resolve_group_mention_open_ids_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket: Ticket,
+        app_id: str,
+        app_secret: str,
+    ) -> tuple[list[str], list[dict[str, Any]]]:
+        """解析工单提单人与当前处理人的飞书 open_id 列表（异步主方法，语义与同步版一致）。"""
+        if not app_id or not app_secret:
+            return [], []
+        mention_candidates: list[dict[str, Any]] = []
+        reporter_name = str(ticket.reporter_name or "").strip()
+        if reporter_name:
+            mention_candidates.append({"role": "reporter", "name": reporter_name})
+        first_line_name = str(getattr(ticket, "first_line_assignee_name", "") or "").strip()
+        if first_line_name and first_line_name != reporter_name:
+            mention_candidates.append({"role": "first_line", "name": first_line_name})
+        assignee_name = str(ticket.current_assignee_name or "").strip()
+        if assignee_name:
+            mention_candidates.append({"role": "assignee", "name": assignee_name})
+        internal_owner_name = str(getattr(ticket, "internal_owner_name", "") or "").strip()
+        if internal_owner_name:
+            mention_candidates.append({"role": "internal_owner", "name": internal_owner_name})
+        if not mention_candidates:
+            return [], []
+
+        open_ids: list[str] = []
+        detail_rows: list[dict[str, Any]] = []
+        feishu_user_cache: dict[str, dict[str, Any] | None] = {}
+        for candidate in mention_candidates:
+            role = str(candidate.get("role") or "").strip()
+            name = str(candidate.get("name") or "").strip()
+            email = await cls._resolve_ticket_person_email_async(
+                db,
+                ticket=ticket,
+                person_role=role,
+                person_name=name,
+            )
+            open_id = ""
+            feishu_user = None
+            if email:
+                if email not in feishu_user_cache:
+                    feishu_user_cache[email] = await cls.query_feishu_user_by_email_async(
+                        app_id=app_id,
+                        app_secret=app_secret,
+                        email=email,
+                    )
+                feishu_user = feishu_user_cache.get(email)
+                open_id = str((feishu_user or {}).get("openId") or "").strip()
+            if open_id:
+                open_ids.append(open_id)
+            detail_rows.append(
+                {
+                    "role": role,
+                    "name": name,
+                    "email": email or None,
+                    "openId": open_id or None,
+                }
+            )
+        return open_ids, detail_rows
+
+    @classmethod
+    async def send_group_message_for_ticket_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket: Ticket,
+        group_config: dict[str, Any],
+        scene: str,
+        manual_trigger: bool = False,
+        override_push_ids: list[int] | None = None,
+        override_chat_ids: list[str] | None = None,
+        override_template: str | None = None,
+        sync_summary: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """按工单发送群消息通知（异步主方法：飞书外发走 async 链，推送渠道经桥接）。"""
+        enabled = bool(group_config.get("enabled"))
+        if not enabled:
+            logger.info(f"群推送跳过: enabled=false, scene={scene}, ticket_no={ticket.ticket_no}")
+            return {"skipped": True, "skipReason": "群推送开关未启用", "scene": scene}
+
+        if not manual_trigger:
+            # 场景开关拦截必须打工单号：AI 终态等异步回调链路只有这里的日志可定位跳过原因。
+            if scene == "external_sync" and not bool(group_config.get("sendAfterExternalSync")):
+                logger.info(
+                    f"群推送跳过: sendAfterExternalSync=false, scene={scene}, ticket_no={ticket.ticket_no}"
+                )
+                return {"skipped": True, "skipReason": "外部同步后群推送未启用", "scene": scene}
+            if scene == "remote_pull" and not bool(group_config.get("sendAfterRemotePull")):
+                logger.info(
+                    f"群推送跳过: sendAfterRemotePull=false, scene={scene}, ticket_no={ticket.ticket_no}"
+                )
+                return {"skipped": True, "skipReason": "远端拉取后群推送未启用", "scene": scene}
+        send_mode = cls._normalize_send_mode(group_config.get("sendMode"))
+        app_id, app_secret = cls._resolve_feishu_auth(group_config)
+        ticket_priority = cls._resolve_priority_from_ticket(ticket)
+        push_ids, chat_ids, route_info = cls._resolve_group_route_targets(
+            group_config=group_config,
+            ticket_priority=ticket_priority,
+            override_push_ids=override_push_ids,
+            override_chat_ids=override_chat_ids,
+        )
+        require_push_channel = send_mode in {cls.SEND_MODE_PUSH_CONFIG, cls.SEND_MODE_HYBRID}
+        require_feishu_app = send_mode in {cls.SEND_MODE_FEISHU_APP, cls.SEND_MODE_HYBRID}
+        enable_push_channel = require_push_channel and bool(push_ids)
+        enable_feishu_app = require_feishu_app and bool(chat_ids and app_id and app_secret)
+        if send_mode == cls.SEND_MODE_PUSH_CONFIG and not enable_push_channel:
+            logger.info(f"群推送跳过: send_mode={send_mode}, pushIds 为空, ticket_no={ticket.ticket_no}")
+            return {"skipped": True, "skipReason": "未配置群推送渠道", "scene": scene}
+        if send_mode == cls.SEND_MODE_FEISHU_APP and not chat_ids:
+            logger.info(f"群推送跳过: send_mode={send_mode}, appChatIds 为空, ticket_no={ticket.ticket_no}")
+            return {"skipped": True, "skipReason": "未配置群 chat_id", "scene": scene}
+        if send_mode == cls.SEND_MODE_FEISHU_APP and (not app_id or not app_secret):
+            logger.info(f"群推送跳过: send_mode={send_mode}, 飞书凭证缺失, ticket_no={ticket.ticket_no}")
+            return {"skipped": True, "skipReason": "飞书应用凭证未配置", "scene": scene}
+        if send_mode == cls.SEND_MODE_HYBRID and not (enable_push_channel or enable_feishu_app):
+            logger.info(f"群推送跳过: send_mode={send_mode}, 渠道均不可用, ticket_no={ticket.ticket_no}")
+            return {"skipped": True, "skipReason": "未配置可用的群推送渠道", "scene": scene}
+        if send_mode == cls.SEND_MODE_HYBRID and not enable_push_channel:
+            logger.warning(f"群推送降级: ticket_no={ticket.ticket_no}, send_mode=hybrid, pushIds 为空，仅应用身份发送")
+        if send_mode == cls.SEND_MODE_HYBRID and not enable_feishu_app:
+            logger.warning(
+                f"群推送降级: ticket_no={ticket.ticket_no}, send_mode=hybrid, 应用 chat_id/凭证不可用，仅推送配置发送"
+            )
+
+        message_template = str(override_template or "").strip()
+        if not message_template:
+            manual_template = str(group_config.get("manualTemplate") or "").strip()
+            default_template = str(group_config.get("template") or "").strip()
+            message_template = manual_template if manual_trigger and manual_template else default_template
+
+        template_variables = cls._build_group_ticket_variables(ticket, sync_summary=sync_summary)
+        mention_open_ids, mention_targets = await cls._resolve_group_mention_open_ids_async(
+            db,
+            ticket=ticket,
+            app_id=app_id,
+            app_secret=app_secret,
+        )
+        template_variables.update(cls._build_group_mention_template_variables(mention_targets))
+        content = cls._render_template(message_template, template_variables, cls.DEFAULT_GROUP_TEMPLATE)
+        content_has_explicit_mentions = "<at user_id=" in content
+        logger.info(
+            f"群推送消息内容: ticket_no={ticket.ticket_no}, scene={scene}, "
+            f"send_mode={send_mode}, push_ids={push_ids}, chat_ids={chat_ids}, "
+            f"mention_targets={mention_targets}, content={content}"
+        )
+        push_success_count = 0
+        if enable_push_channel:
+            push_success_count = await cls._send_push_messages_async(
+                db,
+                push_ids=push_ids,
+                content=content,
+                at_user_ids=None if content_has_explicit_mentions else mention_open_ids or None,
+            )
+        app_success_count = 0
+        feishu_message_refs: list[dict[str, Any]] = []
+        if enable_feishu_app:
+            feishu_message_refs = await cls._send_feishu_text_messages_with_details_async(
+                app_id=app_id,
+                app_secret=app_secret,
+                receive_id_type="chat_id",
+                receive_ids=chat_ids,
+                content=content,
+                mention_open_ids=None if content_has_explicit_mentions else mention_open_ids,
+            )
+            app_success_count = len(feishu_message_refs)
+        logger.info(
+            f"群推送发送完成: ticket_no={ticket.ticket_no}, scene={scene}, "
+            f"ticket_priority={ticket_priority or '-'}, push_success_count={push_success_count}, "
+            f"app_success_count={app_success_count}, send_mode={send_mode}, "
+            f"mention_count={len(mention_open_ids)}"
+        )
+        return {
+            "skipped": False,
+            "scene": scene,
+            "ticketNo": ticket.ticket_no,
+            "ticketPriority": ticket_priority or None,
+            "sendMode": send_mode,
+            "routeInfo": route_info,
+            "pushCount": len(push_ids),
+            "pushSuccessCount": push_success_count,
+            "chatCount": len(chat_ids),
+            "chatSuccessCount": app_success_count,
+            "feishuMessageRefs": feishu_message_refs,
+            "mentionOpenIds": mention_open_ids,
+            "mentionTargets": mention_targets,
+            "templateVariables": template_variables,
+        }
+
+    @classmethod
+    async def _collect_ticket_summary_from_local_async(
+        cls,
+        db: AsyncSession,
+        *,
+        start_time: datetime,
+        end_time: datetime,
+        time_field: str,
+        include_closed: bool,
+    ) -> dict[str, Any]:
+        """使用本地工单数据统计状态/分类/优先级（异步主方法，过滤条件与同步版一致）。"""
+        normalized_time_field = cls._resolve_summary_time_field(time_field)
+        time_column = getattr(Ticket, normalized_time_field, Ticket.create_time)
+        stmt = select(Ticket).where(Ticket.del_flag == "0", time_column >= start_time, time_column <= end_time)
+        if not include_closed:
+            stmt = stmt.where(~Ticket.status.in_(["CLOSED", "closed", "已关闭"]))
+        rows = (await db.execute(stmt)).scalars().all()
+
+        status_counter: dict[str, int] = {}
+        category_counter: dict[str, int] = {}
+        priority_counter: dict[str, int] = {}
+        for row in rows:
+            status_value = str(getattr(row, "status", "") or "").strip() or "未知状态"
+            category_value = str(getattr(row, "category_name", "") or "").strip() or "未分类"
+            priority_value = cls._resolve_priority_from_ticket(row) or "未知优先级"
+            status_counter[status_value] = status_counter.get(status_value, 0) + 1
+            category_counter[category_value] = category_counter.get(category_value, 0) + 1
+            priority_counter[priority_value] = priority_counter.get(priority_value, 0) + 1
+
+        return {
+            "dataSource": cls.SUMMARY_DATA_SOURCE_LOCAL,
+            "timeField": normalized_time_field,
+            "startTime": start_time.strftime("%Y-%m-%d %H:%M:%S"),
+            "endTime": end_time.strftime("%Y-%m-%d %H:%M:%S"),
+            "totalCount": len(rows),
+            "sourceRecordCount": len(rows),
+            "skippedNoTimeCount": 0,
+            "skippedOutOfRangeCount": 0,
+            "skippedClosedCount": 0,
+            "statusCounter": status_counter,
+            "categoryCounter": category_counter,
+            "priorityCounter": priority_counter,
+        }
+
+    @classmethod
+    async def _collect_ticket_summary_from_bitable_async(
+        cls,
+        *,
+        config: dict[str, Any],
+        start_time: datetime,
+        end_time: datetime,
+        include_closed: bool,
+    ) -> dict[str, Any]:
+        """使用飞书多维表格数据统计状态/分类/优先级（异步主方法，查询走 async 链）。"""
+        status_field = str(config.get("statusField") or "状态").strip() or "状态"
+        category_field = str(config.get("categoryField") or "分类").strip() or "分类"
+        priority_field = str(config.get("priorityField") or "优先级").strip() or "优先级"
+        time_field = cls._resolve_bitable_summary_time_field(config.get("bitableTimeField"))
+        records = await cls.query_bitable_records_async(config)
+
+        status_counter: dict[str, int] = {}
+        category_counter: dict[str, int] = {}
+        priority_counter: dict[str, int] = {}
+        skipped_no_time = 0
+        skipped_out_of_range = 0
+        skipped_closed = 0
+        included_count = 0
+
+        for record in records:
+            fields = record.get("fields") if isinstance(record.get("fields"), dict) else {}
+            record_time = cls._extract_record_time(record, time_field)
+            if not record_time:
+                skipped_no_time += 1
+                continue
+            if record_time < start_time or record_time > end_time:
+                skipped_out_of_range += 1
+                continue
+
+            status_value = cls._normalize_summary_counter_label(fields.get(status_field)) or "未知状态"
+            if not include_closed and cls._is_closed_status_value(status_value):
+                skipped_closed += 1
+                continue
+            category_value = cls._normalize_summary_counter_label(fields.get(category_field)) or "未分类"
+            priority_value = (
+                cls._normalize_priority(cls._normalize_summary_counter_label(fields.get(priority_field)))
+                or "未知优先级"
+            )
+            status_counter[status_value] = status_counter.get(status_value, 0) + 1
+            category_counter[category_value] = category_counter.get(category_value, 0) + 1
+            priority_counter[priority_value] = priority_counter.get(priority_value, 0) + 1
+            included_count += 1
+
+        return {
+            "dataSource": cls.SUMMARY_DATA_SOURCE_BITABLE,
+            "timeField": time_field or "created_time",
+            "startTime": start_time.strftime("%Y-%m-%d %H:%M:%S"),
+            "endTime": end_time.strftime("%Y-%m-%d %H:%M:%S"),
+            "totalCount": included_count,
+            "sourceRecordCount": len(records),
+            "skippedNoTimeCount": skipped_no_time,
+            "skippedOutOfRangeCount": skipped_out_of_range,
+            "skippedClosedCount": skipped_closed,
+            "statusCounter": status_counter,
+            "categoryCounter": category_counter,
+            "priorityCounter": priority_counter,
+        }
+
+    @classmethod
+    async def _collect_ticket_summary_async(
+        cls,
+        db: AsyncSession,
+        *,
+        config: dict[str, Any],
+        start_time: datetime,
+        end_time: datetime,
+        time_field: str,
+        include_closed: bool,
+    ) -> dict[str, Any]:
+        """在指定时间窗口内统计工单状态/分类/优先级数量（异步主方法，按数据源分派）。"""
+        data_source = cls._normalize_summary_data_source(config.get("dataSource"))
+        if data_source == cls.SUMMARY_DATA_SOURCE_BITABLE:
+            return await cls._collect_ticket_summary_from_bitable_async(
+                config=config,
+                start_time=start_time,
+                end_time=end_time,
+                include_closed=include_closed,
+            )
+        return await cls._collect_ticket_summary_from_local_async(
+            db,
+            start_time=start_time,
+            end_time=end_time,
+            time_field=time_field,
+            include_closed=include_closed,
+        )
+
+    @classmethod
+    async def _build_summary_ai_text_async(
+        cls,
+        db: AsyncSession,
+        *,
+        config: dict[str, Any],
+        summary: dict[str, Any],
+    ) -> tuple[str, dict[str, Any]]:
+        """调用轻量 AI 生成汇总统计解读（异步主方法：批10/批11 后 DAO、提示词与模型调用全链直 await）。"""
+        if not bool(config.get("aiEnabled")):
+            return "", {"skipped": True, "skipReason": "aiEnabled=false"}
+        provider_code = str(config.get("aiProviderCode") or "").strip()
+        prompt_code = str(config.get("aiPromptCode") or "").strip()
+        if not provider_code or not prompt_code:
+            return "", {
+                "skipped": True,
+                "skipReason": "未配置 aiProviderCode 或 aiPromptCode",
+                "providerCode": provider_code,
+                "promptCode": prompt_code,
+            }
+
+        provider = await AiProviderDao.get_ai_provider_by_code_async(db, provider_code)
+        if not provider or not bool(getattr(provider, "enabled", True)):
+            return "", {
+                "skipped": True,
+                "skipReason": "Provider不存在或已停用",
+                "providerCode": provider_code,
+                "promptCode": prompt_code,
+            }
+        prompt_templates = await AiPromptTemplateService.get_prompt_template_texts_by_codes_async(db, [prompt_code])
+        if not prompt_templates:
+            return "", {
+                "skipped": True,
+                "skipReason": "提示词模板不存在或未启用",
+                "providerCode": provider_code,
+                "promptCode": prompt_code,
+            }
+        prompt_template = prompt_templates[0]
+        system_prompt = AiPromptTemplateService.render_prompt_text(
+            prompt_template.get("promptContent") or "",
+            {
+                "start_time": summary.get("startTime"),
+                "end_time": summary.get("endTime"),
+                "total_count": summary.get("totalCount"),
+                "data_source": summary.get("dataSource"),
+                "summary_json": json.dumps(summary or {}, ensure_ascii=False, default=str),
+            },
+        )
+        user_prompt = cls._build_summary_ai_user_prompt(summary)
+        try:
+            ai_text, _ = await TicketLightAiService._call_model_api_async(
+                provider=provider,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                temperature=0.2,
+            )
+            return str(ai_text or "").strip(), {
+                "skipped": False,
+                "providerCode": provider_code,
+                "promptCode": prompt_code,
+            }
+        except Exception as exc:
+            logger.warning(f"工单汇总AI解读失败: provider={provider_code}, prompt={prompt_code}, error={exc}")
+            return "", {
+                "skipped": True,
+                "providerCode": provider_code,
+                "promptCode": prompt_code,
+                "error": str(exc),
+            }
+
+    @classmethod
+    async def run_ticket_summary_report_async(
+        cls,
+        db: AsyncSession,
+        *,
+        config: dict[str, Any],
+        trigger_source: str,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
+    ) -> dict[str, Any]:
+        """执行工单汇总统计通知（异步主方法：统计与飞书外发走 async 链，AI 解读经桥接）。"""
+        if not bool(config.get("enabled")):
+            logger.info(f"工单汇总通知跳过: enabled=false, trigger={trigger_source}")
+            return {"triggerSource": trigger_source, "skipped": True, "skipReason": "汇总通知开关未启用"}
+
+        data_source = cls._normalize_summary_data_source(config.get("dataSource"))
+        config_errors = cls._validate_summary_report_config(config)
+        if config_errors:
+            skip_reason = "；".join(config_errors)
+            logger.warning(
+                f"工单汇总通知跳过: trigger={trigger_source}, data_source={data_source}, reason={skip_reason}"
+            )
+            return {
+                "triggerSource": trigger_source,
+                "skipped": True,
+                "skipReason": skip_reason,
+                "configErrors": config_errors,
+                "dataSource": data_source,
+            }
+
+        time_field = cls._resolve_summary_time_field(config.get("timeField"))
+        include_closed = bool(config.get("includeClosed", True))
+        now = datetime.now()
+        resolved_end_time = end_time
+        if resolved_end_time is None:
+            resolved_end_time = cls._parse_datetime_value(config.get("endTime"))
+        if resolved_end_time is None:
+            end_delay_minutes = max(cls._safe_int(config.get("endDelayMinutes")) or 0, 0)
+            resolved_end_time = now - timedelta(minutes=end_delay_minutes)
+
+        resolved_start_time = start_time
+        if resolved_start_time is None:
+            resolved_start_time = cls._parse_datetime_value(config.get("startTime"))
+        if resolved_start_time is None:
+            window_minutes = max(cls._safe_int(config.get("windowMinutes")) or 60, 1)
+            resolved_start_time = resolved_end_time - timedelta(minutes=window_minutes)
+
+        if resolved_start_time > resolved_end_time:
+            resolved_start_time, resolved_end_time = resolved_end_time, resolved_start_time
+
+        summary = await cls._collect_ticket_summary_async(
+            db,
+            config=config,
+            start_time=resolved_start_time,
+            end_time=resolved_end_time,
+            time_field=time_field,
+            include_closed=include_closed,
+        )
+        ai_summary_text, ai_summary_meta = await cls._build_summary_ai_text_async(db, config=config, summary=summary)
+        if ai_summary_text:
+            ai_summary = ai_summary_text
+        elif str(ai_summary_meta.get("error") or "").strip():
+            ai_summary = f"AI处理失败：{ai_summary_meta.get('error')}"
+        elif str(ai_summary_meta.get("skipReason") or "").strip():
+            ai_summary = f"未启用AI处理：{ai_summary_meta.get('skipReason')}"
+        else:
+            ai_summary = "未启用AI处理"
+
+        message_template = str(config.get("messageTemplate") or "").strip() or cls.DEFAULT_SUMMARY_TEMPLATE
+        variables = {
+            "data_source": summary.get("dataSource"),
+            "start_time": summary.get("startTime"),
+            "end_time": summary.get("endTime"),
+            "time_field": summary.get("timeField"),
+            "total_count": summary.get("totalCount"),
+            "status_summary": cls._build_counter_markdown(summary.get("statusCounter") or {}),
+            "category_summary": cls._build_counter_markdown(summary.get("categoryCounter") or {}),
+            "priority_summary": cls._build_counter_markdown(summary.get("priorityCounter") or {}),
+            "ai_summary": ai_summary,
+            "now_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        content = cls._render_template(message_template, variables, cls.DEFAULT_SUMMARY_TEMPLATE)
+
+        send_mode = cls._normalize_send_mode(config.get("sendMode"))
+        push_ids = cls._normalize_push_ids(config.get("pushIds"))
+        chat_ids = cls._normalize_chat_ids(config.get("appChatIds"))
+        app_id, app_secret = cls._resolve_feishu_auth(config)
+        require_push_channel = send_mode in {cls.SEND_MODE_PUSH_CONFIG, cls.SEND_MODE_HYBRID}
+        require_feishu_app = send_mode in {cls.SEND_MODE_FEISHU_APP, cls.SEND_MODE_HYBRID}
+        enable_push_channel = require_push_channel and bool(push_ids)
+        enable_feishu_app = require_feishu_app and bool(chat_ids and app_id and app_secret)
+        if send_mode == cls.SEND_MODE_PUSH_CONFIG and not enable_push_channel:
+            logger.info(f"工单汇总通知跳过: send_mode={send_mode}, pushIds 为空")
+            return {"triggerSource": trigger_source, "skipped": True, "skipReason": "未配置汇总推送渠道"}
+        if send_mode == cls.SEND_MODE_FEISHU_APP and not chat_ids:
+            logger.info(f"工单汇总通知跳过: send_mode={send_mode}, appChatIds 为空")
+            return {"triggerSource": trigger_source, "skipped": True, "skipReason": "未配置汇总群 chat_id"}
+        if send_mode == cls.SEND_MODE_FEISHU_APP and (not app_id or not app_secret):
+            logger.info(f"工单汇总通知跳过: send_mode={send_mode}, 飞书凭证缺失")
+            return {"triggerSource": trigger_source, "skipped": True, "skipReason": "飞书应用凭证未配置"}
+        if send_mode == cls.SEND_MODE_HYBRID and not (enable_push_channel or enable_feishu_app):
+            logger.info(f"工单汇总通知跳过: send_mode={send_mode}, 推送与应用配置都不可用")
+            return {"triggerSource": trigger_source, "skipped": True, "skipReason": "未配置可用的汇总发送渠道"}
+        if send_mode == cls.SEND_MODE_HYBRID and not enable_push_channel:
+            logger.warning("工单汇总通知降级: send_mode=hybrid, pushIds 为空，仅应用身份发送")
+        if send_mode == cls.SEND_MODE_HYBRID and not enable_feishu_app:
+            logger.warning("工单汇总通知降级: send_mode=hybrid, 应用 chat_id/凭证不可用，仅推送配置发送")
+
+        push_success_count = 0
+        if enable_push_channel:
+            push_success_count = await cls._send_push_messages_async(
+                db, push_ids=push_ids, content=content, at_user_ids=None
+            )
+        chat_success_count = 0
+        if enable_feishu_app:
+            chat_success_count = await cls._send_feishu_text_messages_async(
+                app_id=app_id,
+                app_secret=app_secret,
+                receive_id_type="chat_id",
+                receive_ids=chat_ids,
+                content=content,
+            )
+
+        logger.info(
+            f"工单汇总通知发送完成: trigger={trigger_source}, send_mode={send_mode}, "
+            f"data_source={summary.get('dataSource')}, push_success_count={push_success_count}, "
+            f"chat_success_count={chat_success_count}, total_count={summary.get('totalCount')}, "
+            f"time_field={summary.get('timeField')}, ai_enabled={bool(config.get('aiEnabled'))}"
+        )
+        return {
+            "triggerSource": trigger_source,
+            "skipped": False,
+            "sendMode": send_mode,
+            "pushCount": len(push_ids),
+            "pushSuccessCount": push_success_count,
+            "chatCount": len(chat_ids),
+            "chatSuccessCount": chat_success_count,
+            "statSummary": summary,
+            "messageVariables": variables,
+            "aiSummaryMeta": ai_summary_meta,
+        }
+
+
+    @classmethod
+    async def send_configured_notification_async(
+        cls,
+        db: AsyncSession,
+        *,
+        config: dict[str, Any],
+        content: str,
+        feishu_card: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """
+        按通用渠道配置发送文本或飞书卡片通知（异步主方法，语义与同步版一致：
+        推送渠道走 MessageHandler.push_async，飞书应用渠道走批6/7 async 链）。
+        :param db: 异步数据库会话。
+        :param config: 包含 sendMode、pushIds、appChatIds、appId、appSecret 的通知配置。
+        :param content: 推送配置和飞书文本消息使用的正文。
+        :param feishu_card: 可选飞书交互卡片，传入后飞书应用渠道发送卡片。
+        :return: 各渠道发送结果摘要。
+        """
+        send_mode = cls._normalize_send_mode(config.get("sendMode"))
+        push_ids = cls._normalize_push_ids(config.get("pushIds"))
+        chat_ids = cls._normalize_chat_ids(config.get("appChatIds"))
+        app_id, app_secret = cls._resolve_feishu_auth(config)
+        enable_push = send_mode in {cls.SEND_MODE_PUSH_CONFIG, cls.SEND_MODE_HYBRID} and bool(push_ids)
+        enable_feishu = (
+            send_mode in {cls.SEND_MODE_FEISHU_APP, cls.SEND_MODE_HYBRID}
+            and bool(chat_ids and app_id and app_secret)
+        )
+        if not enable_push and not enable_feishu:
+            reason = "未配置可用通知渠道"
+            logger.info(f"通用通知跳过: send_mode={send_mode}, reason={reason}")
+            return {"skipped": True, "skipReason": reason, "sendMode": send_mode}
+
+        push_success_count = (
+            await cls._send_push_messages_async(db, push_ids=push_ids, content=content) if enable_push else 0
+        )
+        if enable_feishu:
+            chat_success_count = (
+                await cls.send_feishu_card_messages_async(
+                    app_id=app_id,
+                    app_secret=app_secret,
+                    chat_ids=chat_ids,
+                    card=feishu_card,
+                )
+                if isinstance(feishu_card, dict)
+                else await cls._send_feishu_text_messages_async(
+                    app_id=app_id,
+                    app_secret=app_secret,
+                    receive_id_type="chat_id",
+                    receive_ids=chat_ids,
+                    content=content,
+                )
+            )
+        else:
+            chat_success_count = 0
+        return {
+            "skipped": False,
+            "sendMode": send_mode,
+            "pushCount": len(push_ids),
+            "pushSuccessCount": push_success_count,
+            "chatCount": len(chat_ids),
+            "chatSuccessCount": chat_success_count,
         }

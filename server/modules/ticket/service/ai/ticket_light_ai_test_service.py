@@ -1,18 +1,19 @@
 """
-工单轻量 AI 手动测试服务。
+工单轻量 AI 手动测试服务（异步主链路）。
 
 供测试工作台对信息提取、分类统计、翻译、标题总结和知识提炼做试运行：
 - 复用生产链路的提示词渲染与结果归一化逻辑，保证测试结论对生产行为有参考性；
 - 不读取生产场景开关、不读写提取缓存、不回写工单业务字段；
-- 审计记录 task_type 统一追加 `_test` 后缀，与生产调用区分。
+- 审计记录 task_type 统一追加 `_test` 后缀，与生产调用区分；
+- 审计写入经独立 AsyncSessionLocal 会话（与请求会话解耦，失败不影响测试执行）。
 """
 import json
 import time
 from typing import Any
 
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.database import SessionLocal
+from config.database import AsyncSessionLocal
 from module_admin.dao.ai_provider_dao import AiProviderDao
 from module_admin.service.ai_prompt_template_service import AiPromptTemplateService
 from module_admin.service.ai_provider_capability_service import AiProviderCapabilityService
@@ -71,16 +72,16 @@ TEST_TASK_TYPE_SUFFIX = "_test"
 
 
 class TicketLightAiTestService:
-    """工单轻量 AI 手动测试编排服务。"""
+    """工单轻量 AI 手动测试编排服务（异步主方法）。"""
 
     @classmethod
-    def get_test_options(cls, db: Session) -> dict[str, Any]:
+    async def get_test_options_async(cls, db: AsyncSession) -> dict[str, Any]:
         """
         获取测试工作台选项：任务类型、Provider、模型目录和提示词模板。
-        :param db: 数据库会话
+        :param db: 异步数据库会话
         :return: 选项字典
         """
-        provider_options = AiProviderService.get_ai_provider_options_services(
+        provider_options = await AiProviderService.get_ai_provider_options_services_async(
             db,
             usage="ticket_light_text",
             executor="direct_http",
@@ -98,7 +99,9 @@ class TicketLightAiTestService:
                     "defaultModel": str(getattr(option, "default_model", "") or "").strip(),
                 }
             )
-            model_options = AiProviderModelCatalogService.list_model_options_by_provider_code(db, provider_code)
+            model_options = await AiProviderModelCatalogService.list_model_options_by_provider_code_async(
+                db, provider_code
+            )
             provider_models[provider_code] = [
                 {
                     "modelId": str(getattr(item, "model_id", "") or ""),
@@ -106,7 +109,9 @@ class TicketLightAiTestService:
                 }
                 for item in model_options
             ]
-        prompt_templates = AiPromptTemplateService.get_prompt_template_options_services(db, enabled_only=True)
+        prompt_templates = await AiPromptTemplateService.get_prompt_template_options_services_async(
+            db, enabled_only=True
+        )
         default_codes = set(TASK_DEFAULT_PROMPT_CODES.values())
         templates: list[dict[str, Any]] = []
         for item in prompt_templates:
@@ -134,10 +139,10 @@ class TicketLightAiTestService:
         }
 
     @classmethod
-    def search_tickets(cls, db: Session, keyword: str, limit: int = 20) -> list[dict[str, Any]]:
+    async def search_tickets_async(cls, db: AsyncSession, keyword: str, limit: int = 20) -> list[dict[str, Any]]:
         """
         按工单号或标题关键字搜索工单，供测试工作台选择。
-        :param db: 数据库会话
+        :param db: 异步数据库会话
         :param keyword: 搜索关键字
         :param limit: 返回数量上限
         :return: 工单摘要列表
@@ -145,7 +150,9 @@ class TicketLightAiTestService:
         normalized_keyword = str(keyword or "").strip()
         if not normalized_keyword:
             return []
-        rows = TicketDao.search_tickets_by_keyword(db, normalized_keyword, limit=min(max(limit, 1), 50))
+        rows = await TicketDao.search_tickets_by_keyword_async(
+            db, normalized_keyword, limit=min(max(limit, 1), 50)
+        )
         return [
             {
                 "ticketId": str(row.ticket_id),
@@ -158,17 +165,17 @@ class TicketLightAiTestService:
         ]
 
     @classmethod
-    def get_prompt_template_content(cls, db: Session, template_code: str) -> dict[str, Any]:
+    async def get_prompt_template_content_async(cls, db: AsyncSession, template_code: str) -> dict[str, Any]:
         """
         获取提示词模板内容，供前端选择模板后回填编辑区。
-        :param db: 数据库会话
+        :param db: 异步数据库会话
         :param template_code: 模板编码
         :return: (模板编码, 模板名称, 提示词内容)
         """
         normalized_code = str(template_code or "").strip()
         if not normalized_code:
             raise ValueError("模板编码不能为空")
-        templates = AiPromptTemplateService.get_prompt_template_texts_by_codes(db, [normalized_code])
+        templates = await AiPromptTemplateService.get_prompt_template_texts_by_codes_async(db, [normalized_code])
         if not templates:
             raise ValueError(f"提示词模板不存在或已停用: {normalized_code}")
         template = templates[0]
@@ -179,14 +186,14 @@ class TicketLightAiTestService:
         }
 
     @classmethod
-    def get_ticket_test_context(cls, db: Session, ticket_no: str) -> dict[str, Any]:
+    async def get_ticket_test_context_async(cls, db: AsyncSession, ticket_no: str) -> dict[str, Any]:
         """
         获取工单测试上下文（标题、描述、原始入参和当前字段），供前端回填与展示。
-        :param db: 数据库会话
+        :param db: 异步数据库会话
         :param ticket_no: 工单编号
         :return: 测试上下文字典
         """
-        ticket = cls._require_ticket(db, ticket_no)
+        ticket = await cls._require_ticket_async(db, ticket_no)
         raw_payload = ticket.extra_data.get("raw_payload") if isinstance(ticket.extra_data, dict) else None
         return {
             "ticketId": str(ticket.ticket_id),
@@ -209,32 +216,34 @@ class TicketLightAiTestService:
         return str(extra_data.get("origin_description") or "").strip()
 
     @classmethod
-    def run_test(cls, db: Session, run_object: TicketAiTestRunModel, current_user_name: str) -> dict[str, Any]:
+    async def run_test_async(
+        cls, db: AsyncSession, run_object: TicketAiTestRunModel, current_user_name: str
+    ) -> dict[str, Any]:
         """
         执行一次轻量 AI 测试。
-        :param db: 数据库会话
+        :param db: 异步数据库会话
         :param run_object: 测试请求
         :param current_user_name: 当前用户名
         :return: 测试结果字典
         """
-        ticket = cls._require_ticket(db, run_object.ticket_no)
-        provider = cls._resolve_provider(db, run_object.provider_code)
+        ticket = await cls._require_ticket_async(db, run_object.ticket_no)
+        provider = await cls._resolve_provider_async(db, run_object.provider_code)
         prompt_code = str(run_object.prompt_code or "").strip() or TASK_DEFAULT_PROMPT_CODES.get(
             run_object.task_type, ""
         )
-        prompt_content = cls._resolve_prompt_content(db, prompt_code, run_object.prompt_override)
+        prompt_content = await cls._resolve_prompt_content_async(db, prompt_code, run_object.prompt_override)
         dispatchers = {
-            "sync_extract": cls._run_sync_extract_test,
-            "classification": cls._run_classification_test,
-            "translate": cls._run_translate_test,
-            "title_summary": cls._run_title_summary_test,
-            "knowledge": cls._run_knowledge_test,
+            "sync_extract": cls._run_sync_extract_test_async,
+            "classification": cls._run_classification_test_async,
+            "translate": cls._run_translate_test_async,
+            "title_summary": cls._run_title_summary_test_async,
+            "knowledge": cls._run_knowledge_test_async,
         }
         dispatcher = dispatchers.get(run_object.task_type)
         if not dispatcher:
             raise ValueError(f"不支持的任务类型: {run_object.task_type}")
         started_ms = time.monotonic() * 1000
-        result = dispatcher(
+        result = await dispatcher(
             db,
             ticket=ticket,
             provider=provider,
@@ -246,40 +255,42 @@ class TicketLightAiTestService:
         return result
 
     @classmethod
-    def _require_ticket(cls, db: Session, ticket_no: str) -> Ticket:
+    async def _require_ticket_async(cls, db: AsyncSession, ticket_no: str) -> Ticket:
         """
         按工单号查询工单，不存在时抛出异常。
-        :param db: 数据库会话
+        :param db: 异步数据库会话
         :param ticket_no: 工单编号
         :return: 工单对象
         """
         normalized_no = str(ticket_no or "").strip()
         if not normalized_no:
             raise ValueError("工单编号不能为空")
-        ticket = TicketDao.get_ticket_by_no(db, normalized_no)
+        ticket = await TicketDao.get_ticket_by_no(db, normalized_no)
         if not ticket:
             raise ValueError(f"工单不存在: {normalized_no}")
         return ticket
 
     @classmethod
-    def _resolve_provider(cls, db: Session, provider_code: str):
+    async def _resolve_provider_async(cls, db: AsyncSession, provider_code: str):
         """
         校验并返回启用的 Provider 对象。
-        :param db: 数据库会话
+        :param db: 异步数据库会话
         :param provider_code: Provider 编码
         :return: Provider 数据库对象
         """
         normalized_code = str(provider_code or "").strip()
-        provider = AiProviderDao.get_ai_provider_by_code(db, normalized_code)
+        provider = await AiProviderDao.get_ai_provider_by_code_async(db, normalized_code)
         if not provider or not bool(getattr(provider, "enabled", True)):
             raise ValueError(f"Provider不存在或已停用: {normalized_code}")
         return provider
 
     @classmethod
-    def _resolve_prompt_content(cls, db: Session, prompt_code: str, prompt_override: str) -> dict[str, Any]:
+    async def _resolve_prompt_content_async(
+        cls, db: AsyncSession, prompt_code: str, prompt_override: str
+    ) -> dict[str, Any]:
         """
         解析提示词内容：有临时编辑内容时使用编辑值，否则使用模板原文。
-        :param db: 数据库会话
+        :param db: 异步数据库会话
         :param prompt_code: 提示词模板编码
         :param prompt_override: 临时编辑内容
         :return: (提示词文本, 来源标记, 编码)
@@ -290,13 +301,13 @@ class TicketLightAiTestService:
         normalized_code = str(prompt_code or "").strip()
         if not normalized_code:
             raise ValueError("未指定提示词模板编码")
-        templates = AiPromptTemplateService.get_prompt_template_texts_by_codes(db, [normalized_code])
+        templates = await AiPromptTemplateService.get_prompt_template_texts_by_codes_async(db, [normalized_code])
         if not templates:
             raise ValueError(f"提示词模板不存在或已停用: {normalized_code}")
         return {"content": str(templates[0].get("promptContent") or ""), "source": "template", "code": normalized_code}
 
     @classmethod
-    def _call_model(
+    async def _call_model_async(
         cls,
         *,
         provider,
@@ -310,7 +321,7 @@ class TicketLightAiTestService:
         current_user_name: str,
     ) -> tuple[str, dict[str, Any], int | None]:
         """
-        调用模型并写入测试审计记录。
+        调用模型并写入测试审计记录（异步主方法，走批10 httpx.AsyncClient 协议层）。
         :param provider: Provider 对象
         :param system_prompt: 系统提示词
         :param user_prompt: 用户提示词
@@ -322,7 +333,7 @@ class TicketLightAiTestService:
         :param current_user_name: 当前用户名
         :return: (模型输出, 错误信息, Token 用量)
         """
-        execution_id = cls._write_test_execution_record(
+        execution_id = await cls._write_test_execution_record_async(
             task_type=f"{task_type}{TEST_TASK_TYPE_SUFFIX}",
             task_name=task_name,
             source_ref=source_ref,
@@ -337,7 +348,7 @@ class TicketLightAiTestService:
                 usage="ticket_light_text",
                 executor="direct_http",
             )
-            generation = AiProviderProtocolService.generate_text_with_usage(
+            generation = await AiProviderProtocolService.generate_text_with_usage_async(
                 provider=provider,
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
@@ -348,7 +359,7 @@ class TicketLightAiTestService:
             if not content:
                 raise ValueError("AI接口未返回可解析的内容")
             if execution_id:
-                cls._finish_test_execution_record(
+                await cls._finish_test_execution_record_async(
                     execution_id,
                     status="success",
                     response_text=content,
@@ -357,11 +368,11 @@ class TicketLightAiTestService:
             return content, "", generation.token_usage
         except Exception as exc:
             if execution_id:
-                cls._finish_test_execution_record(execution_id, status="failed", error_message=str(exc))
+                await cls._finish_test_execution_record_async(execution_id, status="failed", error_message=str(exc))
             return "", str(exc), None
 
     @classmethod
-    def _write_test_execution_record(
+    async def _write_test_execution_record_async(
         cls,
         *,
         task_type: str,
@@ -373,7 +384,7 @@ class TicketLightAiTestService:
         current_user_name: str,
     ) -> int | None:
         """
-        写入测试审计记录，失败不影响测试执行。
+        写入测试审计记录（异步独立会话），失败不影响测试执行。
         :param task_type: 任务类型
         :param task_name: 任务名称
         :param source_ref: 工单编号
@@ -384,8 +395,8 @@ class TicketLightAiTestService:
         :return: 审计ID
         """
         try:
-            with SessionLocal() as audit_db:
-                result = AiTaskExecutionService.add_ai_task_execution_services(
+            async with AsyncSessionLocal() as audit_db:
+                result = await AiTaskExecutionService.add_ai_task_execution_services_async(
                     audit_db,
                     TicketLightAiService._build_execution_payload(
                         task_type=task_type,
@@ -408,7 +419,7 @@ class TicketLightAiTestService:
         return None
 
     @classmethod
-    def _finish_test_execution_record(
+    async def _finish_test_execution_record_async(
         cls,
         execution_id: int,
         *,
@@ -418,7 +429,7 @@ class TicketLightAiTestService:
         error_message: str | None = None,
     ) -> None:
         """
-        更新测试审计记录终态。
+        更新测试审计记录终态（异步独立会话）。
         :param execution_id: 审计ID
         :param status: 终态状态
         :param response_text: 原始输出
@@ -427,8 +438,8 @@ class TicketLightAiTestService:
         :return: 无
         """
         try:
-            with SessionLocal() as audit_db:
-                AiTaskExecutionService.update_ai_task_execution_services(
+            async with AsyncSessionLocal() as audit_db:
+                await AiTaskExecutionService.update_ai_task_execution_services_async(
                     audit_db,
                     execution_id,
                     {
@@ -442,9 +453,9 @@ class TicketLightAiTestService:
             logger.warning(f"轻量AI测试审计记录[{execution_id}]更新失败: {exc}")
 
     @classmethod
-    def _run_sync_extract_test(
+    async def _run_sync_extract_test_async(
         cls,
-        db: Session,
+        db: AsyncSession,
         *,
         ticket: Ticket,
         provider,
@@ -478,7 +489,7 @@ class TicketLightAiTestService:
             },
         )
         user_prompt = TicketLightAiService._build_sync_extract_prompt(title_text, content, raw_payload)
-        raw_text, error_message, token_usage = cls._call_model(
+        raw_text, error_message, token_usage = await cls._call_model_async(
             provider=provider,
             system_prompt=system_prompt,
             user_prompt=user_prompt,
@@ -557,9 +568,9 @@ class TicketLightAiTestService:
         return result
 
     @classmethod
-    def _run_classification_test(
+    async def _run_classification_test_async(
         cls,
-        db: Session,
+        db: AsyncSession,
         *,
         ticket: Ticket,
         provider,
@@ -572,9 +583,11 @@ class TicketLightAiTestService:
         """
         title_text = str(ticket.title or "").strip()
         content = str(ticket.description or "").strip()
-        comments = TicketAutoClassificationService.build_ticket_comment_context(db, ticket_id=ticket.ticket_id)
+        comments = await TicketAutoClassificationService.build_ticket_comment_context_async(
+            db, ticket_id=ticket.ticket_id
+        )
         current_fields = TicketAutoClassificationService.build_ticket_stat_current_fields(ticket)
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = await TicketSyncConfigService.load_sync_config(db)
         stat_options = config.get("statClassification") if isinstance(config.get("statClassification"), dict) else {}
         if isinstance(stat_options.get("problemPatterns"), list):
             stat_options = dict(stat_options)
@@ -599,7 +612,7 @@ class TicketLightAiTestService:
             current_fields=current_fields,
             stat_options=stat_options,
         )
-        raw_text, error_message, token_usage = cls._call_model(
+        raw_text, error_message, token_usage = await cls._call_model_async(
             provider=provider,
             system_prompt=system_prompt,
             user_prompt=user_prompt,
@@ -647,9 +660,9 @@ class TicketLightAiTestService:
         return result
 
     @classmethod
-    def _run_translate_test(
+    async def _run_translate_test_async(
         cls,
-        db: Session,
+        db: AsyncSession,
         *,
         ticket: Ticket,
         provider,
@@ -665,7 +678,7 @@ class TicketLightAiTestService:
             {"content": origin_text},
         )
         user_prompt = TicketLightAiService._build_translation_prompt(title_text, origin_text)
-        raw_text, error_message, token_usage = cls._call_model(
+        raw_text, error_message, token_usage = await cls._call_model_async(
             provider=provider,
             system_prompt=system_prompt,
             user_prompt=user_prompt,
@@ -701,9 +714,9 @@ class TicketLightAiTestService:
         }
 
     @classmethod
-    def _run_title_summary_test(
+    async def _run_title_summary_test_async(
         cls,
-        db: Session,
+        db: AsyncSession,
         *,
         ticket: Ticket,
         provider,
@@ -718,7 +731,7 @@ class TicketLightAiTestService:
             {"content": content},
         )
         user_prompt = TicketLightAiService._build_title_summary_prompt(content)
-        raw_text, error_message, token_usage = cls._call_model(
+        raw_text, error_message, token_usage = await cls._call_model_async(
             provider=provider,
             system_prompt=system_prompt,
             user_prompt=user_prompt,
@@ -754,9 +767,9 @@ class TicketLightAiTestService:
         }
 
     @classmethod
-    def _run_knowledge_test(
+    async def _run_knowledge_test_async(
         cls,
-        db: Session,
+        db: AsyncSession,
         *,
         ticket: Ticket,
         provider,
@@ -765,16 +778,16 @@ class TicketLightAiTestService:
         current_user_name: str,
     ) -> dict[str, Any]:
         """执行知识提炼测试：上下文按生产口径从工单时间线构建。"""
-        from modules.ticket.service.core.ticket_service import TicketService
-
-        timeline = TicketService.get_timeline_services(db, ticket.ticket_id) or {}
+        # 生产链（generate_ticket_knowledge_case）传入的是 DAO get_timeline 的 ORM 实体版，
+        # _build_knowledge_context 内部按属性访问取值，因此这里同样取 ORM 版而非 HTTP 响应的 transform 版
+        timeline = await TicketDao.get_timeline(db, ticket.ticket_id, include_comments=False) or {}
         context_text = TicketLightAiService._build_knowledge_context(ticket, timeline)
         system_prompt = AiPromptTemplateService.render_prompt_text(
             prompt_content["content"],
             {"content": context_text},
         )
         user_prompt = "请严格只输出JSON对象，不要输出Markdown、代码块或额外解释。"
-        raw_text, error_message, token_usage = cls._call_model(
+        raw_text, error_message, token_usage = await cls._call_model_async(
             provider=provider,
             system_prompt=system_prompt,
             user_prompt=user_prompt,

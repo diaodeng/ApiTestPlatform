@@ -1,3 +1,5 @@
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -117,3 +119,24 @@ class PushDao:
         return await run_in_threadpool(query_obj.all)
 
 
+
+    @classmethod
+    async def get_by_id_async(cls, query_db: AsyncSession, push_id: int) -> PushTarget | None:
+        """
+        按主键查询推送配置（异步主方法，语义与同步版 get 一致）。
+        :param query_db: 异步数据库会话
+        :param push_id: 推送配置ID
+        :return: 推送配置实体
+        """
+        stmt = select(PushTarget).where(PushTarget.push_id == push_id).limit(1)
+        return (await query_db.execute(stmt)).scalars().first()
+
+    @classmethod
+    async def list_allow_push_async(cls, query_db: AsyncSession) -> list[PushTarget]:
+        """
+        查询允许推送的配置列表（异步主方法，语义与 sync 域 list_push_options 内联查询一致）。
+        :param query_db: 异步数据库会话
+        :return: 推送配置实体列表，按创建时间倒序
+        """
+        stmt = select(PushTarget).where(PushTarget.allow_push == 1).order_by(PushTarget.create_time.desc())
+        return list((await query_db.execute(stmt)).scalars().all())

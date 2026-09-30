@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import jmespath
 import websockets
+from fastapi.concurrency import run_in_threadpool
 
 from exceptions.exception import AgentForwardError
 from module_hrm.entity.vo.case_vo import CaseRunModel, ForwardRulesForRunModel, ProjectDebugtalkInfoModel
@@ -50,7 +51,6 @@ from module_hrm.utils.parser import parse_function_set_default_params
 from module_hrm.utils.util import compress_text, replace_variables
 from module_qtr.service.agent_service import AgentResponse, AgentResponseWebSocket, HandleResponse, send_message
 from utils.log_util import logger
-
 
 
 class Response:
@@ -129,33 +129,35 @@ class CaseRunner:
                                                self.case_data.config.variables
                                                )
 
-    def __exec_hook_script(self, hooks_info: HooksModel, is_before=True):
+    async def __exec_hook_script(self, hooks_info: HooksModel, is_before=True):
         """
-        执行测试步骤中的自定义回调脚本
+        执行测试步骤中的自定义回调脚本（async：quickjs/exec 解释器为同步阻塞，移入线程池执行）
         """
         if hooks_info.code_info.code_type != CodeTypeEnum.js.value:
             hooks_info.code_info.code_content = self.__parse_in_case(hooks_info.code_info.code_content)
-        case_run_utils.exec_hook_script(hooks_info,
-                                        self.logger,
-                                        self.handler,
-                                        self.case_data,
-                                         self.run_info.global_vars,
-                                         self.case_data.config.variables,
-                                         None,
-                                         result_obj=self.case_data.config.result,
-                                         is_before=is_before,
-                                         data_type=DataType.case.value
-                                         )
+        await run_in_threadpool(
+            case_run_utils.exec_hook_script,
+            hooks_info,
+            self.logger,
+            self.handler,
+            self.case_data,
+            self.run_info.global_vars,
+            self.case_data.config.variables,
+            None,
+            result_obj=self.case_data.config.result,
+            is_before=is_before,
+            data_type=DataType.case.value,
+        )
 
-    def __sys_case_hook(self, hook_name: str):
+    async def __sys_case_hook(self, hook_name: str):
         """
-        测试步骤的系统回调
+        测试步骤的系统回调（async：用户自定义 debugtalk 函数可能含同步阻塞，移入线程池执行）
         """
         before_test = self.debugtalk_func_map.get(hook_name, None)
         if before_test:
             try:
                 self.logger.info(f"开始处理{hook_name}")
-                before_test(self.case_data)
+                await run_in_threadpool(before_test, self.case_data)
                 self.logger.info(f"{hook_name}处理完成")
                 self.logger.debug(f"{hook_name}处理完成:{self.case_data.model_dump_json(by_alias=True)}")
             except Exception as e:
@@ -175,7 +177,7 @@ class CaseRunner:
                 )
                 raise TestFailError(f"{hook_name}处理失败") from e
 
-    def __custom_case_hook(self, hooks_info: HooksModel, hook_name: str = "case_setup", is_before=True):
+    async def __custom_case_hook(self, hooks_info: HooksModel, hook_name: str = "case_setup", is_before=True):
         try:
             if hooks_info.functions:
                 for setup_hook in hooks_info.functions:
@@ -185,7 +187,7 @@ class CaseRunner:
                     parse_function_set_default_params(hook, var, self.debugtalk_func_map, (self.case_data,))
                     self.logger.info(f"{hook_name}处理完成")
                     self.logger.debug(f"{hook_name}处理完成:{self.case_data.model_dump_json(by_alias=True)}")
-            self.__exec_hook_script(hooks_info, is_before=is_before)
+            await self.__exec_hook_script(hooks_info, is_before=is_before)
         except Exception as setupre:
             self.logger.error(f"{hook_name} error：{setupre}")
             self.logger.exception(setupre)
@@ -202,18 +204,18 @@ class CaseRunner:
                 ),
             )
 
-    def __before_case(self):
+    async def __before_case(self):
         # 处理before_test, 执行开始测试之前的回调
-        self.__sys_case_hook("before_case_test")
+        await self.__sys_case_hook("before_case_test")
 
-    def __case_setup(self):
-        self.__custom_case_hook(self.case_data.config.setup_hooks)
+    async def __case_setup(self):
+        await self.__custom_case_hook(self.case_data.config.setup_hooks)
 
-    def __after_case(self):
-        self.__sys_case_hook("after_case_test")
+    async def __after_case(self):
+        await self.__sys_case_hook("after_case_test")
 
-    def __case_teardown(self):
-        self.__custom_case_hook(self.case_data.config.teardown_hooks, "case_teardown", is_before=False)
+    async def __case_teardown(self):
+        await self.__custom_case_hook(self.case_data.config.teardown_hooks, "case_teardown", is_before=False)
 
     def __close_handler(self):
         self.logger.removeHandler(self.handler)
@@ -231,8 +233,8 @@ class CaseRunner:
         self.case_data.config.result.start_time_iso = start_time.astimezone(timezone(timedelta(hours=8))).strftime(
             "%Y-%m-%d %H:%M:%S")
 
-        self.__before_case()
-        self.__case_setup()
+        await self.__before_case()
+        await self.__case_setup()
 
         self.case_data.teststeps = [step for step in self.case_data.teststeps if step.enable]
         new_steps = []
@@ -349,8 +351,8 @@ class CaseRunner:
 
         self.case_data.config.result.duration = case_total_time
 
-        self.__after_case()
-        self.__case_teardown()
+        await self.__after_case()
+        await self.__case_teardown()
 
         for index, step_data in enumerate(self.case_data.teststeps):
             if index >= len(self.case_data.teststeps) - 1:
@@ -468,23 +470,25 @@ class RequestRunner:
                                                    )
         return new_data
 
-    def exec_hook_script(self, hooks_info: HooksModel, is_before=True):
+    async def exec_hook_script(self, hooks_info: HooksModel, is_before=True):
         """
-        执行测试步骤中的自定义回调脚本
+        执行测试步骤中的自定义回调脚本（async：quickjs/exec 解释器为同步阻塞，移入线程池执行）
         """
-        case_run_utils.exec_hook_script(hooks_info,
-                                        self.logger,
-                                        self.case_runner.handler,
-                                        self.step_data,
-                                         self.case_runner.run_info.global_vars,
-                                         self.case_runner.case_data.config.variables,
-                                         self.step_data.result.logs,
-                                         result_obj=self.step_data.result,
-                                         is_before=is_before,
-                                         data_type="step"
-                                         )
+        await run_in_threadpool(
+            case_run_utils.exec_hook_script,
+            hooks_info,
+            self.logger,
+            self.case_runner.handler,
+            self.step_data,
+            self.case_runner.run_info.global_vars,
+            self.case_runner.case_data.config.variables,
+            self.step_data.result.logs,
+            result_obj=self.step_data.result,
+            is_before=is_before,
+            data_type="step",
+        )
 
-    def sys_step_hook(self, hook_name: str, log_store: StepLogs, is_after_step: bool = False):
+    async def sys_step_hook(self, hook_name: str, log_store: StepLogs, is_after_step: bool = False):
         """
         执行测试步骤系统回调。
 
@@ -495,7 +499,7 @@ class RequestRunner:
         before_teststep: Callable = self.debugtalk_func_map.get(hook_name, None)
         if before_teststep:
             try:
-                before_teststep(self.step_data)
+                await run_in_threadpool(before_teststep, self.step_data)
                 # self.parse_data_in_step(self.step_data)
                 self.logger.debug(f"系统{hook_name}回调之后的数据：{self.step_data.model_dump_json(by_alias=True)}")
             except AssertionError as ae:
@@ -520,7 +524,7 @@ class RequestRunner:
                 )
                 raise TestFailError(f"{hook_name}函数执行失败: {e}") from e
 
-    def custom_step_hook(self,
+    async def custom_step_hook(self,
                          hooks_info: HooksModel,
                          log_store: StepLogs,
                          hook_name: str = "test_step_setup",
@@ -540,7 +544,7 @@ class RequestRunner:
                         f"自定义{hook_name}回调之后的数据：{self.step_data.model_dump_json(by_alias=True)}")
             if hooks_info.code_info.code_type != CodeTypeEnum.js.value:
                 hooks_info.code_info.code_content = self.parse_data_in_step(hooks_info.code_info.code_content)
-            self.exec_hook_script(hooks_info, is_before=not is_after_step)
+            await self.exec_hook_script(hooks_info, is_before=not is_after_step)
         except Exception as setupre:
             if is_after_step:
                 log_store.after_response += self.case_runner.handler.get_log()
@@ -595,22 +599,22 @@ class RequestRunner:
                 self.step_data.request.req_json = json.loads(old_json)
         self.logger.debug("替换请求信息中的变量替换完成")
 
-    def before_teststep_handler(self):
+    async def before_teststep_handler(self):
         # 请求前的回调
-        self.sys_step_hook("before_test_step", self.step_data.result.logs)
+        await self.sys_step_hook("before_test_step", self.step_data.result.logs)
 
-    def after_teststep_handler(self):
+    async def after_teststep_handler(self):
         # 响应回调
-        self.sys_step_hook("after_test_step",
+        await self.sys_step_hook("after_test_step",
                            self.step_data.result.logs,
                            is_after_step=True)
 
-    def teststep_setup_handler(self):
-        self.custom_step_hook(self.step_data.setup_hooks,
+    async def teststep_setup_handler(self):
+        await self.custom_step_hook(self.step_data.setup_hooks,
                               self.step_data.result.logs)
 
-    def teststep_tearndown_handler(self):
-        self.custom_step_hook(self.step_data.teardown_hooks,
+    async def teststep_tearndown_handler(self):
+        await self.custom_step_hook(self.step_data.teardown_hooks,
                               self.step_data.result.logs,
                               "test_step_tearndown",
                               is_after_step=True)
@@ -699,10 +703,10 @@ class RequestRunner:
             self.parse_request_data(not_found_exception=False)
 
             # 系统回调
-            self.before_teststep_handler()
+            await self.before_teststep_handler()
 
             # 自定义回调
-            self.teststep_setup_handler()
+            await self.teststep_setup_handler()
 
             self.parse_request_data()
 
@@ -711,9 +715,9 @@ class RequestRunner:
 
             await self.request()
 
-            self.after_teststep_handler()
+            await self.after_teststep_handler()
 
-            self.teststep_tearndown_handler()
+            await self.teststep_tearndown_handler()
 
             self.response = Response(self.step_data.result.response, self.step_data.request)
 

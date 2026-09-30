@@ -19,10 +19,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi.concurrency import run_in_threadpool
 from loguru import logger
 
-from config.database import SessionLocal
+from config.database import AsyncSessionLocal
 from modules.configuration_task.dao.resource_dao import ResourceDao
 from modules.configuration_task.dao.stage_artifact_dao import (
     ConfigurationTaskStageDao,
@@ -64,29 +63,30 @@ class ConfigurationTaskReportService:
         current_user,
         notify_feishu: bool = False,
     ) -> ReportServiceResult:
-        """生成运行报告并登记为产物；DB 段与文件写入均在线程池执行。"""
+        """生成运行报告并登记为产物；DB 段在事件循环内 await 完成。
+
+        报告是后台归档动作：使用独立 AsyncSessionLocal 会话，与请求事务解耦；
+        文件写入保留在本地磁盘（快操作），飞书通知已异步化。
+        """
         user = getattr(current_user, "user", None)
         operator = user.user_name if user else "system"
-        report_payload = await run_in_threadpool(
-            cls._generate_report_sync, task_run_id, operator
-        )
+        report_payload = await cls._generate_report(task_run_id, operator)
         if isinstance(report_payload, str):
             return ReportServiceResult(False, report_payload)
         if notify_feishu:
-            await run_in_threadpool(cls._notify_feishu_sync, task_run_id, report_payload)
+            await cls._notify_feishu(task_run_id, report_payload)
         return ReportServiceResult(True, "报告归档成功", report_payload)
 
     @classmethod
-    def _generate_report_sync(cls, task_run_id: int, operator: str):
-        """同步生成报告：读取运行/阶段/产物数据，写 Word 兼容文件并登记资源+产物。"""
-        db = SessionLocal()
-        try:
-            run = ConfigurationTaskRunDao.get_run(db, task_run_id)
+    async def _generate_report(cls, task_run_id: int, operator: str):
+        """异步生成报告：读取运行/阶段/产物数据，写 Word 兼容文件并登记资源+产物。"""
+        async with AsyncSessionLocal() as db:
+            run = await ConfigurationTaskRunDao.get_run(db, task_run_id)
             if not run:
                 return "运行记录不存在"
-            task = ConfigurationTaskDao.get_task(db, run.task_id)
-            stages = ConfigurationTaskStageDao.list_run_stages(db, task_run_id)
-            artifacts = TaskArtifactDao.list_artifacts(db, task_run_id)
+            task = await ConfigurationTaskDao.get_task(db, run.task_id)
+            stages = await ConfigurationTaskStageDao.list_run_stages(db, task_run_id)
+            artifacts = await TaskArtifactDao.list_artifacts(db, task_run_id)
 
             report_html = cls._build_report_html(
                 task_name=task.task_name if task else str(run.task_id),
@@ -106,13 +106,13 @@ class ConfigurationTaskReportService:
             if not report_path.exists():
                 report_path.write_bytes(content)
 
-            existing = ResourceDao.get_by_identity(db, "server", object_key, 1)
+            existing = await ResourceDao.get_by_identity(db, "server", object_key, 1)
             if existing:
                 resource = existing
             else:
                 now = datetime.now()
                 try:
-                    resource = ResourceDao.add_resource(
+                    resource = await ResourceDao.add_resource(
                         db,
                         {
                             "provider_type": "report",
@@ -135,15 +135,15 @@ class ConfigurationTaskReportService:
                             "remark": f"report_path={report_path.name}",
                         },
                     )
-                    db.commit()
+                    await db.commit()
                 except Exception as exc:
-                    db.rollback()
+                    await db.rollback()
                     logger.warning(f"报告资源登记冲突，回查已有记录: task_run_id={task_run_id}, error={exc}")
-                    resource = ResourceDao.get_by_identity(db, "server", object_key, 1)
+                    resource = await ResourceDao.get_by_identity(db, "server", object_key, 1)
                     if not resource:
                         return "报告资源登记失败"
 
-            artifact = ConfigurationTaskArtifactService.register_report_artifact(
+            artifact = await ConfigurationTaskArtifactService.register_report_artifact(
                 db, task_run_id, resource, operator
             )
             logger.info(
@@ -157,8 +157,6 @@ class ConfigurationTaskReportService:
                 "fileSize": size,
                 "sha256": sha256,
             }
-        finally:
-            db.close()
 
     @classmethod
     def _build_report_html(
@@ -229,7 +227,7 @@ xmlns="http://www.w3.org/TR/REC-html40">
     # ---------- 飞书通知 ----------
 
     @classmethod
-    def _notify_feishu_sync(cls, task_run_id: int, report_payload: dict[str, Any]) -> None:
+    async def _notify_feishu(cls, task_run_id: int, report_payload: dict[str, Any]) -> None:
         """推送报告完成通知到飞书机器人；失败只记日志。"""
         try:
             from config.env import FeishuBotConfig
@@ -249,8 +247,8 @@ xmlns="http://www.w3.org/TR/REC-html40">
                 f"报告文件：{report_payload.get('fileName')}\n"
                 f"大小：{report_payload.get('fileSize')} 字节"
             )
-            # push 内部会调用 content_text 组装卡片，这里传纯文本。
-            robot.push(content)
+            # push_async 内部会调用 content_text 组装卡片，这里传纯文本。
+            await robot.push_async(content)
             logger.info(f"配置任务报告飞书通知已推送: task_run_id={task_run_id}")
         except Exception as exc:
             logger.warning(f"配置任务报告飞书通知推送失败（不影响归档）: task_run_id={task_run_id}, error={exc}")

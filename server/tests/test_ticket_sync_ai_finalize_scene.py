@@ -171,13 +171,13 @@ class TestFinalizeSyncAfterAiSceneResolution(unittest.TestCase):
         ticket = self._build_ticket("bitable_pull")
         with (
             patch(
-                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketDao.get_ticket_by_id",
+                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketDao.get_ticket_by_id_sync",
                 return_value=ticket,
             ),
             patch.object(TicketSyncGroupPushService, "persist_sync_meta", return_value=ticket),
             patch.object(TicketSyncGroupPushService, "resolve_ai_pending_state", return_value=(False, "success")),
             patch(
-                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config",
+                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config_sync",
                 return_value={
                     "automationScope": {"enabled": True, "moduleNameIncludes": ["POS"]},
                     "groupPush": {
@@ -207,13 +207,13 @@ class TestFinalizeSyncAfterAiSceneResolution(unittest.TestCase):
         ticket = self._build_ticket(None)
         with (
             patch(
-                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketDao.get_ticket_by_id",
+                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketDao.get_ticket_by_id_sync",
                 return_value=ticket,
             ),
             patch.object(TicketSyncGroupPushService, "persist_sync_meta", return_value=ticket),
             patch.object(TicketSyncGroupPushService, "resolve_ai_pending_state", return_value=(False, "success")),
             patch(
-                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config",
+                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config_sync",
                 return_value={
                     "automationScope": {"enabled": True, "moduleNameIncludes": ["POS"]},
                     "groupPush": {
@@ -243,13 +243,13 @@ class TestFinalizeSyncAfterAiSceneResolution(unittest.TestCase):
         ticket = self._build_ticket("bitable_pull")
         with (
             patch(
-                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketDao.get_ticket_by_id",
+                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketDao.get_ticket_by_id_sync",
                 return_value=ticket,
             ),
             patch.object(TicketSyncGroupPushService, "persist_sync_meta", return_value=ticket),
             patch.object(TicketSyncGroupPushService, "resolve_ai_pending_state", return_value=(False, "success")),
             patch(
-                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config",
+                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config_sync",
                 return_value={
                     "automationScope": {"enabled": True, "moduleNameIncludes": ["POS"]},
                     "groupPush": {"enabled": True, "sendAfterExternalSync": True},

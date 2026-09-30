@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from modules.ticket.dao.ticket_dao import TicketDao
@@ -46,7 +47,54 @@ class TicketCommentCoreService:
         :param create_time: 创建时间
         :return: 消息对象
         """
-        return TicketDao.add_message(
+        return TicketDao.add_message_sync(
+            query_db,
+            TicketMessage(
+                ticket_id=ticket_id,
+                role=role,
+                message_type=message_type,
+                content=str(content or "").strip(),
+                attachments=attachments,
+                reference_type=reference_type,
+                reference_id=reference_id,
+                created_by_id=created_by_id,
+                created_by_name=created_by_name or "system",
+                create_time=create_time or datetime.now(),
+            ),
+        )
+
+    @classmethod
+    async def add_message_async(
+        cls,
+        query_db: AsyncSession,
+        *,
+        ticket_id: int,
+        role: str,
+        message_type: str,
+        content: str,
+        created_by_id: int | None = None,
+        created_by_name: str = "",
+        attachments: dict[str, Any] | list[dict[str, Any]] | None = None,
+        reference_type: str | None = None,
+        reference_id: int | None = None,
+        create_time: datetime | None = None,
+    ) -> TicketMessage:
+        """
+        新增工单消息流记录（异步主方法，流程与同步版逐行对齐）。
+        :param query_db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :param role: 消息角色
+        :param message_type: 消息类型
+        :param content: 消息正文
+        :param created_by_id: 创建人ID
+        :param created_by_name: 创建人名称
+        :param attachments: 附件或引用信息
+        :param reference_type: 关联对象类型
+        :param reference_id: 关联对象ID
+        :param create_time: 创建时间
+        :return: 消息对象
+        """
+        return await TicketDao.add_message(
             query_db,
             TicketMessage(
                 ticket_id=ticket_id,
@@ -174,7 +222,7 @@ class TicketCommentCoreService:
             if hash_existing and str(hash_existing.content or "").strip() == normalized_content:
                 return hash_existing, "skipped"
 
-        comment = TicketDao.add_comment(
+        comment = TicketDao.add_comment_sync(
             query_db,
             TicketComment(
                 ticket_id=ticket_id,
@@ -185,7 +233,7 @@ class TicketCommentCoreService:
                 **source_payload,
             ),
         )
-        cls.add_message(
+        cls.add_message_sync(
             query_db,
             ticket_id=ticket_id,
             role="user",
@@ -208,7 +256,156 @@ class TicketCommentCoreService:
             reference_id=comment.id,
             create_time=comment.create_time,
         )
-        TicketDao.add_event(
+        TicketDao.add_event_sync(
+            query_db,
+            TicketEvent(
+                ticket_id=ticket_id,
+                event_type=TicketEventType.COMMENTED.value,
+                operator_id=None,
+                operator_name=str(user_name or "").strip() or "外部同步",
+                content=normalized_content,
+                event_data={
+                    "comment_id": comment.id,
+                    "is_internal": bool(is_internal),
+                    "source_type": source_payload["source_type"],
+                    "source_record_id": source_payload["source_record_id"],
+                    "source_segment_key": normalized_key,
+                },
+                create_time=comment.create_time,
+            ),
+        )
+        return comment, "created"
+
+    @classmethod
+    async def upsert_synced_comment_async(
+        cls,
+        query_db: AsyncSession,
+        *,
+        ticket_id: int,
+        content: str,
+        user_name: str,
+        source_type: str,
+        source_system: str,
+        source_record_id: str,
+        source_field: str,
+        source_segment_key: str,
+        source_segment_index: int,
+        source_content_hash: str,
+        external_created_at: datetime | None = None,
+        attachments: dict[str, Any] | list[dict[str, Any]] | None = None,
+        is_internal: bool = False,
+    ) -> tuple[TicketComment | None, str]:
+        """按外部分段幂等键新增或更新同步评论（异步主方法，幂等与覆盖语义与同步版逐行对齐）。"""
+        normalized_content = str(content or "").strip()
+        normalized_key = str(source_segment_key or "").strip()
+        if not normalized_content or not normalized_key:
+            return None, "skipped"
+        existing = await TicketDao.get_comment_by_source_segment_key_async(
+            query_db,
+            ticket_id=ticket_id,
+            source_segment_key=normalized_key,
+        )
+        now = datetime.now()
+        source_payload = {
+            "source_type": str(source_type or "external").strip() or "external",
+            "source_system": str(source_system or "").strip(),
+            "source_record_id": str(source_record_id or "").strip(),
+            "source_field": str(source_field or "").strip(),
+            "source_segment_key": normalized_key,
+            "source_segment_index": int(source_segment_index or 0),
+            "source_content_hash": str(source_content_hash or "").strip(),
+            "external_created_at": external_created_at,
+            "attachments": attachments,
+            "is_internal": bool(is_internal),
+        }
+        if existing:
+            if (
+                str(existing.source_content_hash or "") == source_payload["source_content_hash"]
+                and str(existing.content or "").strip() == normalized_content
+                and (existing.attachments or None) == (attachments or None)
+            ):
+                return existing, "skipped"
+            await TicketDao.update_comment_async(
+                query_db,
+                existing.id,
+                {
+                    "user_name": str(user_name or "").strip() or existing.user_name or "外部同步",
+                    "content": normalized_content,
+                    **source_payload,
+                },
+            )
+            await TicketDao.update_message_by_reference_async(
+                query_db,
+                reference_type="comment",
+                reference_id=existing.id,
+                data={
+                    "content": normalized_content,
+                    "attachments": {
+                        "is_internal": bool(is_internal),
+                        "source_type": source_payload["source_type"],
+                        "source_system": source_payload["source_system"],
+                        "source_record_id": source_payload["source_record_id"],
+                        "source_field": source_payload["source_field"],
+                        "source_segment_key": normalized_key,
+                        "source_segment_index": source_payload["source_segment_index"],
+                        "source_content_hash": source_payload["source_content_hash"],
+                        "comment_attachments": attachments,
+                    },
+                    "created_by_name": str(user_name or "").strip() or existing.user_name or "外部同步",
+                },
+            )
+            await query_db.flush()
+            refreshed = await TicketDao.get_comment_by_source_segment_key_async(
+                query_db,
+                ticket_id=ticket_id,
+                source_segment_key=normalized_key,
+            )
+            return refreshed or existing, "updated"
+
+        if source_payload["source_content_hash"]:
+            hash_existing = await TicketDao.get_comment_by_source_content_hash_async(
+                query_db,
+                ticket_id=ticket_id,
+                source_content_hash=source_payload["source_content_hash"],
+            )
+            if hash_existing and str(hash_existing.content or "").strip() == normalized_content:
+                return hash_existing, "skipped"
+
+        comment = await TicketDao.add_comment(
+            query_db,
+            TicketComment(
+                ticket_id=ticket_id,
+                user_id=None,
+                user_name=str(user_name or "").strip() or "外部同步",
+                content=normalized_content,
+                create_time=external_created_at or now,
+                **source_payload,
+            ),
+        )
+        await cls.add_message_async(
+            query_db,
+            ticket_id=ticket_id,
+            role="user",
+            message_type="external_comment",
+            content=normalized_content,
+            created_by_id=None,
+            created_by_name=str(user_name or "").strip() or "外部同步",
+            attachments={
+                "is_internal": bool(is_internal),
+                "source_type": source_payload["source_type"],
+                "source_system": source_payload["source_system"],
+                "source_record_id": source_payload["source_record_id"],
+                "source_field": source_payload["source_field"],
+                "source_segment_key": normalized_key,
+                "source_segment_index": source_payload["source_segment_index"],
+                "source_content_hash": source_payload["source_content_hash"],
+                "comment_attachments": attachments,
+            },
+            reference_type="comment",
+            reference_id=comment.id,
+            create_time=comment.create_time,
+        )
+        await TicketDao.add_event(
             query_db,
             TicketEvent(
                 ticket_id=ticket_id,

@@ -92,6 +92,14 @@ AI 分析执行过程中，如果 Agent 与服务端的连接中断（例如客�
 
 Codex 使用 `workspace-write` 沙箱和自动审批参数运行，适用于后台分析任务；这不等同于关闭操作系统 UAC，也不应改成 `dangerously-bypass-approvals-and-sandbox`。
 
+### Claude Code 执行器的任务级配置隔离（2026-09-29 起）
+
+Claude 执行器运行时会通过 `CLAUDE_CONFIG_DIR` 指向任务工作区内的 `.claude_home/` 目录，不再读取用户主目录下的 `~/.claude/` 配置。原因：用户级 `settings.json` 若由桌面代理类工具托管（`env` 块强制写入 `ANTHROPIC_BASE_URL` 指向本机代理端口），其优先级高于任务工作区 `.env` 和进程环境变量，会导致 Worker 连接被拒（`Connection refused`）。API 地址与密钥由服务端下发并写入任务 `.env` 与进程环境，与用户级配置无关。
+
+同时，Claude Code 期望 `ANTHROPIC_BASE_URL` 为根地址（它会自行追加 `/v1/messages`）；服务端下发的 OpenAI 风格地址若带 `/v1` 后缀，Agent 会自动去掉，避免拼出 `/v1/v1/messages` 而得到 404（该 404 会被 Claude Code 伪装成"模型不存在"）。
+
+自动补救重试的会话延续也已适配：跨工作区 resume 时复制 `.claude_home/`、把会话归档目录重命名为当前工作区对应的 slug，并显式携带 `--resume <会话ID>`（`-p` 模式下该参数必须带会话 ID）。
+
 ## 常见问题
 
 ### 任务显示失败，但日志中有分析内容
@@ -117,6 +125,14 @@ Codex 使用 `workspace-write` 沙箱和自动审批参数运行，适用于后�
 - `workerExitCode`：本地进程退出码，仅作为辅助信息。
 
 如果 Worker 同时出现本地诊断告警和 Provider 致命异常，Provider 致命异常作为主错误保存，本地告警只保留在 Agent 诊断日志中。
+
+### Claude 执行器报 "API Error: Connection refused"
+
+Worker 实际连接的不是配置的 AI 网关，而是本机代理端口。2026-09-29 之前，用户主目录 `~/.claude/settings.json` 中托管的 `env` 强制项会覆盖任务级 API 地址（优先级高于 `.env` 与进程环境变量），导致该错误。现已通过任务级 `CLAUDE_CONFIG_DIR` 隔离修复；若仍出现，检查运行 Agent 的账户主目录下是否存在该文件并包含 `ANTHROPIC_BASE_URL` 指向 `127.0.0.1` 的配置。
+
+### Claude 执行器报 "selected model may not exist"，但同一模型用其他工具正常
+
+Claude Code 把所有非 2xx 的 `/v1/messages` 404 都报告成"模型不存在"。最常见原因是 API 地址带了 `/v1` 后缀（拼成 `/v1/v1/messages`）。2026-09-29 起 Agent 会自动归一化；如手动排查，可在 `worker.stderr.txt` 中确认实际请求 URL，或用根地址（不带 `/v1`）重试。
 
 ### 结果结构轻微偏差的自动清洗
 

@@ -6,7 +6,7 @@ from redis import asyncio as aioredis
 from redis.exceptions import AuthenticationError, RedisError, TimeoutError
 
 from config.cache_backend import MemoryRedis
-from config.database import SessionLocal
+from config.database import AsyncSessionLocal
 from config.env import RedisConfig
 from module_admin.service.config_service import ConfigService
 from module_admin.service.dict_service import DictDataService
@@ -78,11 +78,8 @@ class RedisUtil:
         :param redis: 缓存对象
         :return:
         """
-        session = SessionLocal()
-        try:
+        async with AsyncSessionLocal() as session:
             await DictDataService.init_cache_sys_dict_services(session, redis)
-        finally:
-            session.close()
 
     @classmethod
     async def init_sys_config(cls, redis):
@@ -91,8 +88,5 @@ class RedisUtil:
         :param redis: 缓存对象
         :return:
         """
-        session = SessionLocal()
-        try:
+        async with AsyncSessionLocal() as session:
             await ConfigService.init_cache_sys_config_services(session, redis)
-        finally:
-            session.close()

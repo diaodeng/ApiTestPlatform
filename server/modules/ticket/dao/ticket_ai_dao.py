@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import case, func, or_
+from sqlalchemy import case, delete, func, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, defer
 
 from modules.ticket.entity.do.ticket_do import TicketAiAnalysisTask, TicketAiRepoMapping
 from modules.ticket.entity.vo.ticket_vo import TicketAiAnalysisTaskQueryModel, TicketAiRepoMappingQueryModel
 from modules.ticket.enums.ticket_enums import TicketAiAnalysisStatus
-from utils.page_util import PageUtil
+from utils.page_util import AsyncPageUtil, PageUtil
 
 
 class TicketAiDao:
@@ -165,13 +166,44 @@ class TicketAiDao:
         return PageUtil.paginate(task_query, query.page_num, query.page_size, query.is_page)
 
     @classmethod
-    def list_latest_tasks_by_ticket_ids(cls, db: Session, ticket_ids: list[int]) -> dict[int, TicketAiAnalysisTask]:
+    async def list_latest_tasks_by_ticket_ids(
+        cls, db: AsyncSession, ticket_ids: list[int]
+    ) -> dict[int, TicketAiAnalysisTask]:
         """
-        查询多个工单最新一条 AI 分析任务。
+        查询多个工单最新一条 AI 分析任务（异步主方法）。
         :param db: 数据库会话
         :param ticket_ids: 工单ID列表
         :return: 以工单ID为键的最新任务映射
         """
+        ticket_id_list = [ticket_id for ticket_id in ticket_ids if ticket_id]
+        if not ticket_id_list:
+            return {}
+        rows = list(
+            (
+                await db.execute(
+                    select(TicketAiAnalysisTask)
+                    .options(
+                        defer(TicketAiAnalysisTask.prompt_text),
+                        defer(TicketAiAnalysisTask.raw_output),
+                        defer(TicketAiAnalysisTask.analysis_context),
+                    )
+                    .where(TicketAiAnalysisTask.ticket_id.in_(ticket_id_list))
+                    .order_by(TicketAiAnalysisTask.create_time.desc(), TicketAiAnalysisTask.task_id.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        task_map: dict[int, TicketAiAnalysisTask] = {}
+        for row in rows:
+            task_map.setdefault(row.ticket_id, row)
+        return task_map
+
+    @classmethod
+    def list_latest_tasks_by_ticket_ids_sync(
+        cls, db: Session, ticket_ids: list[int]
+    ) -> dict[int, TicketAiAnalysisTask]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         ticket_id_list = [ticket_id for ticket_id in ticket_ids if ticket_id]
         if not ticket_id_list:
             return {}
@@ -192,13 +224,23 @@ class TicketAiDao:
         return task_map
 
     @classmethod
-    def get_latest_task_by_ticket_id(cls, db: Session, ticket_id: int) -> TicketAiAnalysisTask | None:
+    async def get_latest_task_by_ticket_id(cls, db: AsyncSession, ticket_id: int) -> TicketAiAnalysisTask | None:
         """
-        查询单个工单最新 AI 分析任务。
+        查询单个工单最新 AI 分析任务（异步主方法）。
         :param db: 数据库会话
         :param ticket_id: 工单ID
         :return: 最新任务
         """
+        stmt = (
+            select(TicketAiAnalysisTask)
+            .where(TicketAiAnalysisTask.ticket_id == ticket_id)
+            .order_by(TicketAiAnalysisTask.create_time.desc(), TicketAiAnalysisTask.task_id.desc())
+        )
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    def get_latest_task_by_ticket_id_sync(cls, db: Session, ticket_id: int) -> TicketAiAnalysisTask | None:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         return (
             db.query(TicketAiAnalysisTask)
             .filter(TicketAiAnalysisTask.ticket_id == ticket_id)
@@ -471,3 +513,294 @@ class TicketAiDao:
             )
         )
         return int(updated or 0) > 0
+
+    @classmethod
+    async def get_ticket_token_summary_async(cls, db: AsyncSession, ticket_id: int) -> dict[str, int]:
+        """
+        按工单聚合 AI Token 使用量（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :return: Token 汇总字典
+        """
+        stmt = (
+            select(
+                func.coalesce(func.sum(TicketAiAnalysisTask.input_token_count), 0).label("input_token_count"),
+                func.coalesce(func.sum(TicketAiAnalysisTask.output_token_count), 0).label("output_token_count"),
+                func.coalesce(func.sum(TicketAiAnalysisTask.total_token_count), 0).label("total_token_count"),
+                func.count(TicketAiAnalysisTask.task_id).label("task_count"),
+                func.coalesce(
+                    func.sum(
+                        case(
+                            (TicketAiAnalysisTask.status == TicketAiAnalysisStatus.SUCCESS.value, 1),
+                            else_=0,
+                        )
+                    ),
+                    0,
+                ).label("success_task_count"),
+            )
+            .where(TicketAiAnalysisTask.ticket_id == ticket_id)
+        )
+        row = (await db.execute(stmt)).one()
+        return {
+            "input_token_count": int(getattr(row, "input_token_count", 0) or 0),
+            "output_token_count": int(getattr(row, "output_token_count", 0) or 0),
+            "total_token_count": int(getattr(row, "total_token_count", 0) or 0),
+            "task_count": int(getattr(row, "task_count", 0) or 0),
+            "success_task_count": int(getattr(row, "success_task_count", 0) or 0),
+        }
+
+
+    # ------------------------------------------------------------------
+    # 批12 异步化：接口层异步变体（后台执行链继续使用同步版，阶段6删除同步分支）
+    # ------------------------------------------------------------------
+
+    @classmethod
+    async def get_repo_mapping_by_id_async(cls, db: AsyncSession, mapping_id: int) -> TicketAiRepoMapping | None:
+        """
+        根据主键查询仓库映射（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param mapping_id: 映射主键
+        :return: 映射对象，不存在返回 None
+        """
+        stmt = select(TicketAiRepoMapping).where(TicketAiRepoMapping.mapping_id == mapping_id).limit(1)
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    async def get_repo_mapping_by_project_and_version_id_async(
+        cls, db: AsyncSession, project_id: int, version_id: int | None
+    ) -> TicketAiRepoMapping | None:
+        """根据项目和版本中心ID查询启用的仓库映射（异步主方法，语义与同步版一致）。"""
+        if not version_id:
+            return None
+        stmt = (
+            select(TicketAiRepoMapping)
+            .where(
+                TicketAiRepoMapping.project_id == project_id,
+                TicketAiRepoMapping.version_id == version_id,
+                TicketAiRepoMapping.enabled.is_(True),
+            )
+            .order_by(TicketAiRepoMapping.is_default.desc(), TicketAiRepoMapping.update_time.desc())
+            .limit(1)
+        )
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    async def add_repo_mapping_async(cls, db: AsyncSession, mapping: TicketAiRepoMapping) -> TicketAiRepoMapping:
+        """
+        新增仓库映射（异步主方法，语义与同步版一致：add + flush）。
+        :param db: 异步数据库会话
+        :param mapping: 映射对象
+        :return: 保存后的映射对象
+        """
+        db.add(mapping)
+        await db.flush()
+        return mapping
+
+    @classmethod
+    async def update_repo_mapping_async(cls, db: AsyncSession, mapping_id: int, data: dict) -> None:
+        """
+        更新仓库映射（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param mapping_id: 映射主键
+        :param data: 更新字段字典
+        :return: 无
+        """
+        await db.execute(
+            update(TicketAiRepoMapping).where(TicketAiRepoMapping.mapping_id == mapping_id).values(data)
+        )
+
+    @classmethod
+    async def delete_repo_mapping_async(cls, db: AsyncSession, mapping_id: int) -> None:
+        """
+        删除仓库映射（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param mapping_id: 映射主键
+        :return: 无
+        """
+        await db.execute(delete(TicketAiRepoMapping).where(TicketAiRepoMapping.mapping_id == mapping_id))
+
+    @classmethod
+    async def get_task_by_id_async(cls, db: AsyncSession, task_id: int) -> TicketAiAnalysisTask | None:
+        """
+        根据任务ID查询分析任务（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param task_id: 任务主键
+        :return: 任务对象，不存在返回 None
+        """
+        stmt = select(TicketAiAnalysisTask).where(TicketAiAnalysisTask.task_id == task_id).limit(1)
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    async def add_task_async(cls, db: AsyncSession, task: TicketAiAnalysisTask) -> TicketAiAnalysisTask:
+        """
+        新增分析任务（异步主方法，语义与同步版一致：add + flush）。
+        :param db: 异步数据库会话
+        :param task: 任务对象
+        :return: 保存后的任务对象
+        """
+        db.add(task)
+        await db.flush()
+        return task
+
+    @classmethod
+    async def update_task_async(cls, db: AsyncSession, task_id: int, data: dict) -> None:
+        """
+        更新分析任务（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param task_id: 任务主键
+        :param data: 更新字段字典
+        :return: 无
+        """
+        await db.execute(
+            update(TicketAiAnalysisTask).where(TicketAiAnalysisTask.task_id == task_id).values(data)
+        )
+
+    @classmethod
+    async def list_ticket_tasks_async(
+        cls, db: AsyncSession, ticket_id: int, query: TicketAiAnalysisTaskQueryModel
+    ):
+        """
+        分页查询工单 AI 分析任务（异步主方法，语义与同步版一致）。
+
+        注意：不带 defer 选项。AsyncPageUtil.paginate 返回前会在会话内做
+        CamelCaseUtil.transform_result（遍历 ORM 全部列），带 defer 会触发
+        同步懒加载抛 MissingGreenlet（批9 结论）；同步版的懒加载同样会实际
+        加载大列，因此不 defer 与同步版执行语义一致。
+        :param db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :param query: 查询参数
+        :return: 分页结果或列表
+        """
+        conditions = [TicketAiAnalysisTask.ticket_id == ticket_id]
+        if query.status:
+            conditions.append(TicketAiAnalysisTask.status == query.status)
+        if query.version_id:
+            conditions.append(TicketAiAnalysisTask.version_id == query.version_id)
+        stmt = (
+            select(TicketAiAnalysisTask)
+            .where(*conditions)
+            .order_by(TicketAiAnalysisTask.create_time.desc(), TicketAiAnalysisTask.task_id.desc())
+        )
+        return await AsyncPageUtil.paginate(db, stmt, query.page_num, query.page_size, query.is_page)
+
+    @classmethod
+    async def get_last_successful_task_by_ticket_async(
+        cls, db: AsyncSession, ticket_id: int
+    ) -> TicketAiAnalysisTask | None:
+        """
+        查询工单最近一次成功的 AI 分析任务（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param ticket_id: 工单ID
+        :return: 最近成功的任务，无成功记录时返回 None
+        """
+        stmt = (
+            select(TicketAiAnalysisTask)
+            .where(
+                TicketAiAnalysisTask.ticket_id == ticket_id,
+                TicketAiAnalysisTask.status == TicketAiAnalysisStatus.SUCCESS.value,
+            )
+            .order_by(TicketAiAnalysisTask.create_time.desc(), TicketAiAnalysisTask.task_id.desc())
+            .limit(1)
+        )
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    async def get_successful_task_by_request_fingerprint_async(
+        cls, db: AsyncSession, request_fingerprint: str
+    ) -> TicketAiAnalysisTask | None:
+        """
+        按分析请求指纹查询已经成功的任务（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param request_fingerprint: 分析请求指纹
+        :return: 唯一成功任务，无匹配时返回 None
+        """
+        fingerprint = str(request_fingerprint or "").strip()
+        if not fingerprint:
+            return None
+        stmt = (
+            select(TicketAiAnalysisTask)
+            .where(
+                TicketAiAnalysisTask.request_fingerprint == fingerprint,
+                TicketAiAnalysisTask.status == TicketAiAnalysisStatus.SUCCESS.value,
+                TicketAiAnalysisTask.success_fingerprint == fingerprint,
+            )
+            .order_by(TicketAiAnalysisTask.finished_at.desc(), TicketAiAnalysisTask.task_id.desc())
+            .limit(1)
+        )
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    async def get_active_task_by_request_fingerprint_async(
+        cls, db: AsyncSession, request_fingerprint: str
+    ) -> TicketAiAnalysisTask | None:
+        """
+        查询同一分析请求当前正在执行或等待执行的任务（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param request_fingerprint: 分析请求指纹
+        :return: 活跃任务，无匹配时返回 None
+        """
+        fingerprint = str(request_fingerprint or "").strip()
+        if not fingerprint:
+            return None
+        stmt = (
+            select(TicketAiAnalysisTask)
+            .where(
+                TicketAiAnalysisTask.request_fingerprint == fingerprint,
+                TicketAiAnalysisTask.status.in_(
+                    (TicketAiAnalysisStatus.CREATED.value, TicketAiAnalysisStatus.RUNNING.value)
+                ),
+            )
+            .order_by(TicketAiAnalysisTask.create_time.asc(), TicketAiAnalysisTask.task_id.asc())
+            .limit(1)
+        )
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    async def build_repo_mapping_stmt_async(cls, query: TicketAiRepoMappingQueryModel):
+        """
+        构建仓库映射 select 语句（异步主方法配套，保持 ORM 实体供服务层完成版本编排）。
+        :param query: 查询参数
+        :return: sqlalchemy select 语句
+        """
+        conditions = []
+        if query.project_id:
+            conditions.append(TicketAiRepoMapping.project_id == query.project_id)
+        if query.version_id:
+            conditions.append(TicketAiRepoMapping.version_id == query.version_id)
+        if query.enabled is not None:
+            conditions.append(TicketAiRepoMapping.enabled == query.enabled)
+        if query.keyword:
+            like_keyword = f"%{query.keyword}%"
+            conditions.append(
+                or_(
+                    TicketAiRepoMapping.project_name.like(like_keyword),
+                    TicketAiRepoMapping.repo_url.like(like_keyword),
+                    TicketAiRepoMapping.branch_name.like(like_keyword),
+                )
+            )
+        return (
+            select(TicketAiRepoMapping)
+            .where(*conditions)
+            .order_by(
+                TicketAiRepoMapping.is_default.desc(),
+                TicketAiRepoMapping.project_id.asc(),
+                TicketAiRepoMapping.version_id.asc(),
+                TicketAiRepoMapping.update_time.desc(),
+            )
+        )
+
+    @classmethod
+    async def is_result_replied_async(cls, db: AsyncSession, task_id: int | None) -> bool:
+        """
+        判断 AI 分析任务的结果是否已回帖到工单群话题（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param task_id: AI任务ID
+        :return: 是否已回帖
+        """
+        if not task_id:
+            return False
+        stmt = select(TicketAiAnalysisTask.result_replied_at).where(TicketAiAnalysisTask.task_id == task_id).limit(1)
+        row = (await db.execute(stmt)).first()
+        if not row:
+            return False
+        return row[0] is not None

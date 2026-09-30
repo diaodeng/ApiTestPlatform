@@ -189,7 +189,7 @@ class TestSendAiResultThreadReply(unittest.TestCase):
         anchors = anchors or []
         with (
             patch(
-                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config",
+                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config_sync",
                 return_value={"groupPush": {"appId": "app", "appSecret": "secret"}},
             ),
             patch.object(TicketSyncNotifyService, "resolve_feishu_auth", return_value=("app", "secret")),
@@ -267,7 +267,7 @@ class TestSendAiResultThreadReply(unittest.TestCase):
         """oncePerTicket 开启且该工单回帖过：工单级幂等跳过。"""
         with (
             patch(
-                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config",
+                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config_sync",
                 return_value={"groupPush": {"appId": "app", "appSecret": "secret"}},
             ),
             patch.object(TicketSyncNotifyService, "resolve_feishu_auth", return_value=("app", "secret")),
@@ -292,7 +292,7 @@ class TestSendAiResultThreadReply(unittest.TestCase):
         """抢占式占坑失败（并发已被处理）：跳过发送。"""
         with (
             patch(
-                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config",
+                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config_sync",
                 return_value={"groupPush": {"appId": "app", "appSecret": "secret"}},
             ),
             patch.object(TicketSyncNotifyService, "resolve_feishu_auth", return_value=("app", "secret")),
@@ -329,7 +329,7 @@ class TestSendAiResultThreadReply(unittest.TestCase):
         ):
             with (
                 patch(
-                    "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config",
+                    "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config_sync",
                     return_value={"groupPush": {"appId": "app", "appSecret": "secret"}},
                 ),
                 patch.object(TicketSyncNotifyService, "resolve_feishu_auth", return_value=("app", "secret")),
@@ -393,7 +393,7 @@ class TestSendAiResultReplyNoAnchorStrategy(unittest.TestCase):
                 return_value=(push_result or (True, ticket, meta, "")),
             ) as send_push,
             patch(
-                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config",
+                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config_sync",
                 return_value={"groupPush": {"appId": "app", "appSecret": "secret"}},
             ),
             patch.object(TicketSyncNotifyService, "resolve_feishu_auth", return_value=("app", "secret")),
@@ -507,7 +507,7 @@ class TestSendGroupMessageForAiReply(unittest.TestCase):
         auto_result = auto_result or {"skipped": False, "pushSuccessCount": 1, "chatSuccessCount": 1}
         with (
             patch(
-                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config",
+                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config_sync",
                 return_value=config,
             ),
             patch(
@@ -653,7 +653,7 @@ class TestAiResultReplyMessageStyle(unittest.TestCase):
     def _run(self, follow_up_config):
         with (
             patch(
-                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config",
+                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config_sync",
                 return_value={"groupPush": {"appId": "app", "appSecret": "secret"}},
             ),
             patch.object(TicketSyncNotifyService, "resolve_feishu_auth", return_value=("app", "secret")),

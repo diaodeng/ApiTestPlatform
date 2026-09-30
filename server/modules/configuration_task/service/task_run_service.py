@@ -14,9 +14,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from fastapi.concurrency import run_in_threadpool
 from loguru import logger
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_hrm.dao.agent_dao import AgentDao
@@ -132,35 +131,33 @@ class ConfigurationTaskRunService:
         return user.user_name if user else "system"
 
     @classmethod
-    def _prepare_run(
+    async def _prepare_run(
         cls,
-        db: Session,
+        db: AsyncSession,
         task_id: int,
         model: TaskRunCreateModel,
         operator: str,
     ) -> tuple[Any, str, str, dict[str, Any], str]:
-        """同步执行运行前置段：校验任务、Agent、版本，冻结快照并创建运行记录和 run_case 消息。
+        """运行前置段：校验任务、Agent、版本，冻结快照并创建运行记录和 run_case 消息。
 
-        供事件循环通过 run_in_threadpool 调用，避免同步 DB 操作阻塞异步接口。
-        注意：commit 后 ORM 属性会过期并触发懒加载查询，因此本方法在线程池内
-        一并构造 run_case 消息并返回普通 Python 值（run_id/agent_code/message），
-        事件循环侧不得直接访问 ORM 属性。
+        全程在事件循环内以 await 完成（DAO 已异步化）；commit 后 ORM 属性会过期，
+        因此方法内 refresh 回读并构造 run_case 消息（普通值），调用方不再触碰 ORM。
         :return: (运行实体, agent_code, run_id, run_case 消息, 错误文本)；成功时错误文本为空串。
         """
-        task = ConfigurationTaskDao.get_task(db, task_id)
+        task = await ConfigurationTaskDao.get_task(db, task_id)
         if not task:
             return None, "", "", {}, "任务不存在"
         if task.status != "ACTIVE":
             return None, "", "", {}, f"任务当前状态不允许运行：{task.status}"
 
         agent_code = (model.agent_code or task.agent_code or "").strip()
-        agent = AgentDao.get_agent_by_code(db, agent_code)
+        agent = await AgentDao.get_agent_by_code(db, agent_code)
         if not agent:
             return None, "", "", {}, "Agent 未登记"
 
         # 同一 Agent 并发租约：已有未完成运行时拒绝新运行，避免多个浏览器
         # 会话在同一 Agent 上互相抢占页面和登录态。
-        active_run = ConfigurationTaskRunDao.get_active_by_agent(db, agent_code)
+        active_run = await ConfigurationTaskRunDao.get_active_by_agent(db, agent_code)
         if active_run:
             return (
                 None,
@@ -170,22 +167,22 @@ class ConfigurationTaskRunService:
                 f"Agent {agent_code} 存在未完成的运行 {active_run.task_run_id}，请先等待完成或取消",
             )
 
-        version = cls._resolve_version(db, task, model.version_no)
+        version = await cls._resolve_version(db, task, model.version_no)
         if isinstance(version, str):
             return None, "", "", {}, version
         if version.status != "PUBLISHED":
             return None, "", "", {}, f"版本 {version.version_no} 未发布，不能运行"
 
-        input_snapshot = cls._build_input_snapshot(db, version)
+        input_snapshot = await cls._build_input_snapshot(db, version)
         snapshot_error = cls._validate_input_snapshot(task, version, input_snapshot)
         if snapshot_error:
             return None, "", "", {}, snapshot_error
 
         # 阶段化凭证初始化：收集阶段声明的目标系统 → 查任务系统凭证映射 →
         # 合并各系统凭证登录态（按域合并，同域冲突拒绝），作为浏览器初始化 seed。
-        stage_definitions = ConfigurationTaskStageDao.list_version_stages(db, version.version_id)
-        mapping_rows = ConfigurationTaskCredentialMappingDao.list_by_task(db, task_id)
-        merged_seed, seed_error = cls._merge_stage_credential_seed(
+        stage_definitions = await ConfigurationTaskStageDao.list_version_stages(db, version.version_id)
+        mapping_rows = await ConfigurationTaskCredentialMappingDao.list_by_task(db, task_id)
+        merged_seed, seed_error = await cls._merge_stage_credential_seed(
             db, version, stage_definitions, mapping_rows
         )
         if seed_error:
@@ -229,7 +226,7 @@ class ConfigurationTaskRunService:
         if merged_seed:
             # 阶段引用的系统凭证登录态合并结果（可能含多系统多域 cookies/origins）。
             run_params["persistContextSeedState"] = merged_seed
-        run = ConfigurationTaskRunDao.add_run(
+        run = await ConfigurationTaskRunDao.add_run(
             db,
             {
                 "task_id": task_id,
@@ -250,19 +247,18 @@ class ConfigurationTaskRunService:
                 "update_time": now,
             },
         )
-        db.commit()
-        # commit 后属性已过期，refresh 回读一次并在线程池内完成消息构造，
-        # 后续事件循环只使用普通值，不再触碰 ORM 属性。
-        db.refresh(run)
+        await db.commit()
+        # commit 后属性已过期，refresh 回读一次完成消息构造，后续只用普通值。
+        await db.refresh(run)
         # 阶段快照：运行创建时从版本阶段复制；WRITE 阶段创建即挂起审批。
         # 放在 run_case 消息构造之前，保证事件处理时阶段已存在。
-        ConfigurationTaskStageService.snapshot_run_stages(db, run, version)
+        await ConfigurationTaskStageService.snapshot_run_stages(db, run, version)
         run_params["evidencePlan"] = _build_evidence_plan(
             load_json_list(version.steps_json),
-            ConfigurationTaskStageService.list_run_stage_entities(db, run.task_run_id),
+            await ConfigurationTaskStageService.list_run_stage_entities(db, run.task_run_id),
         )
-        ConfigurationTaskRunDao.update_run(db, run.task_run_id, {"run_params_json": _dumps(run_params)})
-        db.commit()
+        await ConfigurationTaskRunDao.update_run(db, run.task_run_id, {"run_params_json": _dumps(run_params)})
+        await db.commit()
         message = cls._build_run_case_message(
             run,
             task,
@@ -280,40 +276,21 @@ class ConfigurationTaskRunService:
         return run, agent_code, run_id, message, ""
 
     @classmethod
-    def execute_run_sync(
-        cls,
-        db: Session,
-        task_id: int,
-        model: TaskRunCreateModel,
-        current_user: CurrentUserModel,
-    ) -> TaskRunServiceResult:
-        """同步执行入口：供定时任务线程（无事件循环）调用。
-
-        内部用 asyncio.run 驱动异步编排；如果调用方已在事件循环内，
-        必须直接 await create_run_and_execute，不得使用本方法。
-        """
-        import asyncio
-
-        return asyncio.run(cls.create_run_and_execute(db, task_id, model, current_user))
-
-    @classmethod
     async def create_run_and_execute(
         cls,
-        db: Session,
+        db: AsyncSession,
         task_id: int,
         model: TaskRunCreateModel,
         current_user: CurrentUserModel,
     ) -> TaskRunServiceResult:
-        """创建运行实例并同步执行：冻结版本快照后下发 run_case。
+        """创建运行实例并执行：冻结版本快照后下发 run_case。
 
-        异步边界约定：事件循环内只做 await 和普通值操作；所有提交 SQL 的
-        同步段（前置校验/建记录、成功终态、失败终态）通过 run_in_threadpool
-        放到线程池执行；Agent 等待段本身是 Future 异步等待，不阻塞事件循环。
-        手动登录场景先发 prepare_run_case 等待登录完成，再发 run_case 续跑。
+        全链路 async：前置段（校验/建记录）、Agent 等待、终态落库均在事件循环
+        内 await 完成，不再经过线程池。手动登录场景先发 prepare_run_case
+        等待登录完成，再发 run_case 续跑。
         """
         operator = cls._operator(current_user)
-        run, agent_code, run_id, message, prepare_error = await run_in_threadpool(
-            cls._prepare_run,
+        run, agent_code, run_id, message, prepare_error = await cls._prepare_run(
             db,
             task_id,
             model,
@@ -348,20 +325,15 @@ class ConfigurationTaskRunService:
                 )
         except Exception as exc:
             logger.exception(f"配置任务运行下发异常，task_run_id={run_id}，error={exc}")
-            return await run_in_threadpool(
-                cls._finalize_failure, db, run, "AGENT_SEND_ERROR", str(exc), operator
-            )
+            return await cls._finalize_failure(db, run, "AGENT_SEND_ERROR", str(exc), operator)
 
         if response.status_code != AgentResponseEnum.SUCCESS.value:
-            return await run_in_threadpool(
-                cls._finalize_failure, db, run, "AGENT_SEND_FAILED", response.message, operator
-            )
+            return await cls._finalize_failure(db, run, "AGENT_SEND_FAILED", response.message, operator)
 
         success, response_result, failure_message = WebCaseService._extract_webui_run_response(response)
         if success:
-            return await run_in_threadpool(cls._finalize_success, db, run, response_result, operator)
-        return await run_in_threadpool(
-            cls._finalize_failure,
+            return await cls._finalize_success(db, run, response_result, operator)
+        return await cls._finalize_failure(
             db,
             run,
             "EXECUTION_FAILED",
@@ -371,23 +343,23 @@ class ConfigurationTaskRunService:
         )
 
     @classmethod
-    def _resolve_version(cls, db: Session, task: ConfigurationTask, version_no: int | None):
+    async def _resolve_version(cls, db: AsyncSession, task: ConfigurationTask, version_no: int | None):
         """按版本号或任务当前版本解析执行版本；未发布当前版本时返回错误文本。"""
         if version_no:
-            version = ConfigurationTaskVersionDao.get_by_task_and_no(db, task.task_id, version_no)
+            version = await ConfigurationTaskVersionDao.get_by_task_and_no(db, task.task_id, version_no)
             if not version:
                 return f"版本 {version_no} 不存在"
             return version
         current_version_id = task.current_version_id
         if not current_version_id:
             return "任务没有已发布的版本"
-        version = ConfigurationTaskVersionDao.get_version(db, int(current_version_id))
+        version = await ConfigurationTaskVersionDao.get_version(db, int(current_version_id))
         if not version:
             return "任务当前版本不存在"
         return version
 
     @classmethod
-    def _build_input_snapshot(cls, db: Session, version: ConfigurationTaskVersion) -> dict[str, Any]:
+    async def _build_input_snapshot(cls, db: AsyncSession, version: ConfigurationTaskVersion) -> dict[str, Any]:
         """把版本输入绑定复制为资源快照，记录资源元数据摘要。"""
         snapshot: dict[str, Any] = {}
         bindings = load_json_object(version.input_bindings_json)
@@ -398,7 +370,7 @@ class ConfigurationTaskRunService:
                     resource_id_int = int(resource_id_text)
                 except (TypeError, ValueError):
                     continue
-                resource = ResourceDao.get_resource(db, resource_id_int)
+                resource = await ResourceDao.get_resource(db, resource_id_int)
                 if not resource:
                     entries.append({"resourceId": resource_id_text, "status": "MISSING"})
                     continue
@@ -515,21 +487,17 @@ class ConfigurationTaskRunService:
         }
 
     @classmethod
-    def _finalize_success(
+    async def _finalize_success(
         cls,
-        db: Session,
+        db: AsyncSession,
         run: ConfigurationTaskRun,
         response_result: dict[str, Any],
         operator: str,
     ) -> TaskRunServiceResult:
-        """运行成功终态落库并返回响应模型。
-
-        同步 DB 段，供事件循环通过 run_in_threadpool 调用；只在调用线程内
-        访问 ORM 属性，返回的 TaskRunServiceResult 为普通值对象。
-        """
+        """运行成功终态落库并返回响应模型（事件循环内 await 完成）。"""
         now = datetime.now()
         duration_ms = int((now - (run.started_at or now)).total_seconds() * 1000)
-        ConfigurationTaskRunDao.update_run(
+        await ConfigurationTaskRunDao.update_run(
             db,
             run.task_run_id,
             {
@@ -543,31 +511,27 @@ class ConfigurationTaskRunService:
                 "update_by": operator,
             },
         )
-        ConfigurationTaskEvidenceStatusService.refresh_run_and_stages(
+        await ConfigurationTaskEvidenceStatusService.refresh_run_and_stages(
             db,
             run.task_run_id,
             commit=False,
         )
-        db.commit()
-        refreshed = ConfigurationTaskRunDao.get_run(db, run.task_run_id)
+        await db.commit()
+        refreshed = await ConfigurationTaskRunDao.get_run(db, run.task_run_id)
         logger.info(f"配置任务运行成功，task_run_id={run.task_run_id}，duration_ms={duration_ms}")
         return TaskRunServiceResult(True, "运行成功", cls.to_run_model(refreshed))
 
     @classmethod
-    def _finalize_failure(
+    async def _finalize_failure(
         cls,
-        db: Session,
+        db: AsyncSession,
         run: ConfigurationTaskRun,
         error_code: str,
         error_message: str,
         operator: str,
         response_result: dict[str, Any] | None = None,
     ) -> TaskRunServiceResult:
-        """运行失败终态落库并返回响应模型；错误消息截断保存。
-
-        同步 DB 段，供事件循环通过 run_in_threadpool 调用；线程内完成
-        update + commit + 重查，返回值为普通结果对象。
-        """
+        """运行失败终态落库并返回响应模型；错误消息截断保存。"""
         now = datetime.now()
         duration_ms = int((now - (run.started_at or now)).total_seconds() * 1000)
         safe_message = (error_message or "运行失败")[:2000]
@@ -582,14 +546,14 @@ class ConfigurationTaskRunService:
         }
         if response_result:
             update_values["result_json"] = _dumps(response_result)
-        ConfigurationTaskRunDao.update_run(db, run.task_run_id, update_values)
-        ConfigurationTaskEvidenceStatusService.refresh_run_and_stages(
+        await ConfigurationTaskRunDao.update_run(db, run.task_run_id, update_values)
+        await ConfigurationTaskEvidenceStatusService.refresh_run_and_stages(
             db,
             run.task_run_id,
             commit=False,
         )
-        db.commit()
-        refreshed = ConfigurationTaskRunDao.get_run(db, run.task_run_id)
+        await db.commit()
+        refreshed = await ConfigurationTaskRunDao.get_run(db, run.task_run_id)
         logger.warning(
             f"配置任务运行失败，task_run_id={run.task_run_id}，error_code={error_code}，message={safe_message[:200]}"
         )
@@ -598,7 +562,7 @@ class ConfigurationTaskRunService:
     @classmethod
     async def stop_run(
         cls,
-        db: Session,
+        db: AsyncSession,
         task_run_id: int,
         model: TaskRunStopModel,
         current_user: CurrentUserModel,
@@ -608,9 +572,7 @@ class ConfigurationTaskRunService:
         Agent 未连接或已结束时同样收敛本地状态，保证取消操作幂等。
         """
         operator = cls._operator(current_user)
-        run, agent_code, stop_error = await run_in_threadpool(
-            cls._prepare_stop, db, task_run_id, operator
-        )
+        run, agent_code, stop_error = await cls._prepare_stop(db, task_run_id, operator)
         if stop_error:
             return TaskRunServiceResult(False, stop_error)
 
@@ -628,22 +590,20 @@ class ConfigurationTaskRunService:
             )
         except Exception as exc:
             logger.warning(f"停止配置任务运行时下发失败，将直接收敛本地状态: task_run_id={task_run_id}, error={exc}")
-            return await run_in_threadpool(
-                cls._finalize_cancelled, db, run, reason, operator
-            )
+            return await cls._finalize_cancelled(db, run, reason, operator)
         if response.status_code != AgentResponseEnum.SUCCESS.value:
             # Agent 拒绝或会话已变化：运行可能已结束，本地仍收敛为 CANCELLED 保持幂等。
             logger.warning(
                 f"停止配置任务运行 Agent 返回失败，仍收敛本地状态: task_run_id={task_run_id}, "
                 f"message={response.message}"
             )
-        return await run_in_threadpool(cls._finalize_cancelled, db, run, reason, operator)
+        return await cls._finalize_cancelled(db, run, reason, operator)
 
     @classmethod
-    def _prepare_stop(cls, db: Session, task_run_id: int, operator: str):
-        """同步查询待停止运行并校验状态；返回 (运行实体, agent_code, 错误文本)。"""
+    async def _prepare_stop(cls, db: AsyncSession, task_run_id: int, operator: str):
+        """查询待停止运行并校验状态；返回 (运行实体, agent_code, 错误文本)。"""
         del operator
-        run = ConfigurationTaskRunDao.get_run(db, task_run_id)
+        run = await ConfigurationTaskRunDao.get_run(db, task_run_id)
         if not run:
             return None, "", "运行记录不存在"
         if run.status in RUN_TERMINAL_STATUSES:
@@ -651,9 +611,9 @@ class ConfigurationTaskRunService:
         return run, run.agent_code, ""
 
     @classmethod
-    def _finalize_cancelled(
+    async def _finalize_cancelled(
         cls,
-        db: Session,
+        db: AsyncSession,
         run: ConfigurationTaskRun,
         reason: str,
         operator: str,
@@ -661,7 +621,7 @@ class ConfigurationTaskRunService:
         """取消终态落库；状态不回退已完成的运行。"""
         now = datetime.now()
         duration_ms = int((now - (run.started_at or now)).total_seconds() * 1000)
-        ConfigurationTaskRunDao.update_run(
+        await ConfigurationTaskRunDao.update_run(
             db,
             run.task_run_id,
             {
@@ -674,18 +634,18 @@ class ConfigurationTaskRunService:
                 "update_by": operator,
             },
         )
-        ConfigurationTaskEvidenceStatusService.refresh_run_and_stages(
+        await ConfigurationTaskEvidenceStatusService.refresh_run_and_stages(
             db,
             run.task_run_id,
             commit=False,
         )
-        db.commit()
-        refreshed = ConfigurationTaskRunDao.get_run(db, run.task_run_id)
+        await db.commit()
+        refreshed = await ConfigurationTaskRunDao.get_run(db, run.task_run_id)
         logger.warning(f"配置任务运行已取消: task_run_id={run.task_run_id}, operator={operator}, reason={reason}")
         return TaskRunServiceResult(True, "运行已取消", cls.to_run_model(refreshed))
 
     @classmethod
-    def _advance_stage_by_step(cls, db: Session, task_run_id: int, step_payload: dict[str, Any]) -> None:
+    async def _advance_stage_by_step(cls, db: AsyncSession, task_run_id: int, step_payload: dict[str, Any]) -> None:
         """按稳定步骤身份推进阶段，并依据阶段内全部步骤结果判定终态。
 
         新事件优先使用 stepId；旧 Agent 只提供展示用 stepIndex 时，先按当前
@@ -693,7 +653,7 @@ class ConfigurationTaskRunService:
         所有步骤都已成功/跳过时成功，单个步骤的重复或乱序事件不能提前结束阶段。
         """
         try:
-            stage_rows = ConfigurationTaskStageDao.list_run_stages(db, task_run_id)
+            stage_rows = await ConfigurationTaskStageDao.list_run_stages(db, task_run_id)
             if not stage_rows:
                 return
             step_id = str(step_payload.get("stepId") or step_payload.get("step_id") or "").strip()
@@ -745,7 +705,7 @@ class ConfigurationTaskRunService:
                     str(step_payload.get("errorMessage") or "步骤执行失败"),
                     str(step_payload.get("pageUrl") or ""),
                 )
-                ConfigurationTaskStageService.mark_stage_finished(
+                await ConfigurationTaskStageService.mark_stage_finished(
                     db,
                     target.run_stage_id,
                     False,
@@ -756,12 +716,12 @@ class ConfigurationTaskRunService:
                 return
             if status not in {"passed", "success", "succeeded", "skipped"}:
                 if target.status != "RUNNING":
-                    ConfigurationTaskStageService.mark_stage_running(db, target.run_stage_id)
+                    await ConfigurationTaskStageService.mark_stage_running(db, target.run_stage_id)
                 return
 
             stage_step_ids = [str(item) for item in load_json_list(target.step_ids_json) if item]
             stage_indexes = [int(item) for item in load_json_list(target.step_range_json)]
-            run = ConfigurationTaskRunDao.get_run(db, task_run_id)
+            run = await ConfigurationTaskRunDao.get_run(db, task_run_id)
             result_payload = load_json_object(run.result_json if run else "")
             recorded_steps = result_payload.get("steps") if isinstance(result_payload, dict) else []
             if not isinstance(recorded_steps, list):
@@ -790,7 +750,7 @@ class ConfigurationTaskRunService:
                 expected_steps = [("", item) for item in stage_indexes]
             if not expected_steps:
                 if target.status != "RUNNING":
-                    ConfigurationTaskStageService.mark_stage_running(db, target.run_stage_id)
+                    await ConfigurationTaskStageService.mark_stage_running(db, target.run_stage_id)
                 return
 
             all_finished = True
@@ -801,7 +761,7 @@ class ConfigurationTaskRunService:
                 latest = matches[-1] if matches else None
                 latest_status = str((latest or {}).get("status") or "").strip().lower()
                 if latest_status in {"failed", "failure", "error"}:
-                    ConfigurationTaskStageService.mark_stage_finished(
+                    await ConfigurationTaskStageService.mark_stage_finished(
                         db,
                         target.run_stage_id,
                         False,
@@ -814,14 +774,14 @@ class ConfigurationTaskRunService:
                     all_finished = False
                     break
             if all_finished:
-                ConfigurationTaskStageService.mark_stage_finished(
+                await ConfigurationTaskStageService.mark_stage_finished(
                     db,
                     target.run_stage_id,
                     True,
                     {"lastStep": step_payload},
                 )
             elif target.status != "RUNNING":
-                ConfigurationTaskStageService.mark_stage_running(db, target.run_stage_id)
+                await ConfigurationTaskStageService.mark_stage_running(db, target.run_stage_id)
         except Exception as exc:
             logger.warning(f"步骤阶段映射失败（不影响事件处理）: task_run_id={task_run_id}, error={exc}")
 
@@ -833,9 +793,9 @@ class ConfigurationTaskRunService:
         return host == cookie_domain or host.endswith(f".{cookie_domain}")
 
     @classmethod
-    def _merge_stage_credential_seed(
+    async def _merge_stage_credential_seed(
         cls,
-        db: Session,
+        db: AsyncSession,
         version: ConfigurationTaskVersion,
         stage_definitions: list,
         mapping_rows: list,
@@ -884,7 +844,7 @@ class ConfigurationTaskRunService:
                 conflicts.append(f"凭证绑定ID不合法：{binding_id_text}（来源 {source_desc}）")
                 continue
             try:
-                state = CredentialResolveService.resolve_playwright_storage_state(
+                state = await CredentialResolveService.resolve_playwright_storage_state(
                     db, binding_id, allow_empty_state=True
                 )
             except Exception as exc:  # noqa: BLE001 凭证解析失败需要反馈给用户
@@ -947,8 +907,8 @@ class ConfigurationTaskRunService:
         return message
 
     @classmethod
-    def _writeback_credential_after_finish(
-        cls, db: Session, run: ConfigurationTaskRun, payload: dict[str, Any]
+    async def _writeback_credential_after_finish(
+        cls, db: AsyncSession, run: ConfigurationTaskRun, payload: dict[str, Any]
     ) -> None:
         """运行结束后按开关回写最终浏览器状态到版本绑定的统一凭证。
 
@@ -974,7 +934,7 @@ class ConfigurationTaskRunService:
                 )
                 return
             binding_id = int(binding_id_text)
-            binding = CredentialDao.get_binding(db, binding_id)
+            binding = await CredentialDao.get_binding(db, binding_id)
             if not binding:
                 logger.info(f"配置任务运行回写跳过：凭证绑定不存在 binding_id={binding_id}")
                 return
@@ -988,7 +948,7 @@ class ConfigurationTaskRunService:
                 local_cache_enabled=local_cache_enabled,
             )
             operator = run.update_by or run.create_by or "system"
-            result = CredentialWritebackService.writeback_storage_state(db, binding_id, model, operator)
+            result = await CredentialWritebackService.writeback_storage_state(db, binding_id, model, operator)
             logger.info(
                 f"配置任务运行凭证回写: task_run_id={run.task_run_id}, binding_id={binding_id}, "
                 f"success={result.get('success')}, message={result.get('message')}"
@@ -997,7 +957,7 @@ class ConfigurationTaskRunService:
             logger.warning(f"配置任务运行凭证回写异常: task_run_id={run.task_run_id}, error={exc}")
 
     @classmethod
-    def handle_agent_run_event(cls, db: Session, agent_code: str, message_data: dict[str, Any]) -> bool:
+    async def handle_agent_run_event(cls, db: AsyncSession, agent_code: str, message_data: dict[str, Any]) -> bool:
         """处理配置任务运行的实时事件（web_run_step/status/error/finished）。
 
         Agent 事件按 webCaseRunId 上报；该 ID 在配置任务运行与 Web 用例运行之间
@@ -1018,7 +978,7 @@ class ConfigurationTaskRunService:
             run_id_int = int(raw_run_id)
         except (TypeError, ValueError):
             return False
-        run = ConfigurationTaskRunDao.get_run(db, run_id_int)
+        run = await ConfigurationTaskRunDao.get_run(db, run_id_int)
         if not run or run.agent_code != agent_code:
             return False
         if run.status in RUN_TERMINAL_STATUSES:
@@ -1075,19 +1035,19 @@ class ConfigurationTaskRunService:
                     steps.append(step_payload)
                 result_payload["steps"] = steps
                 # 步骤进度映射到运行阶段：步骤完成时推进所属阶段状态。
-                cls._advance_stage_by_step(db, run_id_int, step_payload)
+                await cls._advance_stage_by_step(db, run_id_int, step_payload)
             update_values["result_json"] = _dumps(result_payload)
             update_values["update_time"] = now
-            ConfigurationTaskRunDao.update_run(db, run_id_int, update_values)
-            db.commit()
+            await ConfigurationTaskRunDao.update_run(db, run_id_int, update_values)
+            await db.commit()
             return True
 
         if message_type == "web_run_status":
             _attach_common()
             update_values["result_json"] = _dumps(result_payload)
             update_values["update_time"] = now
-            ConfigurationTaskRunDao.update_run(db, run_id_int, update_values)
-            db.commit()
+            await ConfigurationTaskRunDao.update_run(db, run_id_int, update_values)
+            await db.commit()
             return True
 
         if message_type in ("web_run_error", "web_run_finished"):
@@ -1134,24 +1094,24 @@ class ConfigurationTaskRunService:
             started_at = run.started_at or now
             update_values["duration_ms"] = max(0, int((now - started_at).total_seconds() * 1000))
             update_values["update_by"] = run.update_by or run.create_by
-            ConfigurationTaskRunDao.update_run(db, run_id_int, update_values)
-            ConfigurationTaskEvidenceStatusService.refresh_run_and_stages(
+            await ConfigurationTaskRunDao.update_run(db, run_id_int, update_values)
+            await ConfigurationTaskEvidenceStatusService.refresh_run_and_stages(
                 db,
                 run_id_int,
                 commit=False,
             )
-            db.commit()
+            await db.commit()
             logger.info(
                 f"配置任务运行收到事件终态: task_run_id={run_id_int}, type={message_type}, status={final_status}"
             )
             # 执行结束后的凭证回写（开关开启且绑定满足回写条件时生效）。
             if load_json_object(run.run_params_json).get("writebackCredentialEnabled"):
-                cls._writeback_credential_after_finish(db, run, payload)
+                await cls._writeback_credential_after_finish(db, run, payload)
             return True
         return False
 
     @classmethod
-    def recover_orphan_running(cls, db: Session, timeout_minutes: int = 60) -> dict[str, int]:
+    async def recover_orphan_running(cls, db: AsyncSession, timeout_minutes: int = 60) -> dict[str, int]:
         """收敛重启或断线遗留的 RUNNING 孤儿运行。
 
         服务重启后异步等待段丢失，超过阈值仍无进展的 RUNNING 记录收敛为
@@ -1159,7 +1119,7 @@ class ConfigurationTaskRunService:
         :return: {scanned, recovered} 摘要。
         """
         timeout_minutes = max(int(timeout_minutes or 0), 1)
-        rows = ConfigurationTaskRunDao.list_runs(db, status="RUNNING", limit=200)
+        rows = await ConfigurationTaskRunDao.list_runs(db, status="RUNNING", limit=200)
         now = datetime.now()
         recovered = 0
         for run in rows:
@@ -1167,7 +1127,7 @@ class ConfigurationTaskRunService:
             if (now - last_progress).total_seconds() < timeout_minutes * 60:
                 continue
             duration_ms = int((now - (run.started_at or now)).total_seconds() * 1000)
-            ConfigurationTaskRunDao.update_run(
+            await ConfigurationTaskRunDao.update_run(
                 db,
                 run.task_run_id,
                 {
@@ -1180,9 +1140,9 @@ class ConfigurationTaskRunService:
                     "update_by": "system",
                 },
             )
-            for stage in ConfigurationTaskStageDao.list_run_stages(db, run.task_run_id):
+            for stage in await ConfigurationTaskStageDao.list_run_stages(db, run.task_run_id):
                 if stage.status == "RUNNING":
-                    ConfigurationTaskStageDao.update_run_stage(
+                    await ConfigurationTaskStageDao.update_run_stage(
                         db,
                         stage.run_stage_id,
                         {
@@ -1193,7 +1153,7 @@ class ConfigurationTaskRunService:
                         },
                     )
                 elif stage.status in {"PENDING", "WAITING_APPROVAL"}:
-                    ConfigurationTaskStageDao.update_run_stage(
+                    await ConfigurationTaskStageDao.update_run_stage(
                         db,
                         stage.run_stage_id,
                         {
@@ -1202,29 +1162,29 @@ class ConfigurationTaskRunService:
                             "error_message": "运行中断，阶段未执行",
                         },
                     )
-            ConfigurationTaskEvidenceStatusService.refresh_run_and_stages(
+            await ConfigurationTaskEvidenceStatusService.refresh_run_and_stages(
                 db,
                 run.task_run_id,
                 commit=False,
             )
             recovered += 1
         if recovered:
-            db.commit()
+            await db.commit()
             logger.warning(
                 f"配置任务运行孤儿恢复完成: recovered={recovered}, timeout_minutes={timeout_minutes}"
             )
         return {"scanned": len(rows), "recovered": recovered}
 
     @classmethod
-    def get_run(cls, db: Session, task_run_id: int) -> TaskRunDetailModel | None:
+    async def get_run(cls, db: AsyncSession, task_run_id: int) -> TaskRunDetailModel | None:
         """查询运行详情。"""
-        row = ConfigurationTaskRunDao.get_run(db, task_run_id)
+        row = await ConfigurationTaskRunDao.get_run(db, task_run_id)
         return cls.to_run_model(row) if row else None
 
     @classmethod
-    def list_runs(
+    async def list_runs(
         cls,
-        db: Session,
+        db: AsyncSession,
         task_id: str | None = None,
         agent_code: str | None = None,
         status: str | None = None,
@@ -1232,7 +1192,7 @@ class ConfigurationTaskRunService:
     ) -> list[TaskRunDetailModel]:
         """查询运行列表，条件为空时按未传处理。"""
         task_id_int = int(task_id) if task_id else None
-        rows = ConfigurationTaskRunDao.list_runs(
+        rows = await ConfigurationTaskRunDao.list_runs(
             db,
             task_id=task_id_int,
             agent_code=(agent_code or "").strip() or None,

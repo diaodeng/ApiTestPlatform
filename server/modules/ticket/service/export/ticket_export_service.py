@@ -194,14 +194,14 @@ class TicketExportService:
             }
         )
         query = TicketService._build_ticket_list_filter_query(query_db, query)
-        result = TicketDao.get_ticket_list(query_db, query)
+        result = TicketDao.get_ticket_list_sync(query_db, query)
         rows = cls._extract_ticket_rows(result)
         cls._check_export_row_limit(rows)
 
         # 复用列表装饰逻辑
         all_ids = [item.get("ticketId") for item in rows if isinstance(item, dict) and item.get("ticketId")]
-        summary_map = TicketLogPullService.get_latest_summary_map(query_db, all_ids)
-        ai_summary_map = TicketAiAnalysisService.get_latest_summary_map(query_db, all_ids)
+        summary_map = TicketLogPullService.get_latest_summary_map_sync(query_db, all_ids)
+        ai_summary_map = TicketAiAnalysisService.get_latest_summary_map_sync(query_db, all_ids)
         for item in rows:
             if isinstance(item, dict):
                 TicketService._decorate_ticket_item(item)
@@ -228,13 +228,13 @@ class TicketExportService:
             update={"page_num": 1, "page_size": MAX_EXPORT_ROWS + 1, "is_page": True}
         )
         export_query = TicketService._build_ticket_list_filter_query(query_db, export_query)
-        result = TicketDao.get_ticket_list(query_db, export_query)
+        result = TicketDao.get_ticket_list_sync(query_db, export_query)
         rows = cls._extract_ticket_rows(result)
         cls._check_export_row_limit(rows)
 
         all_ids = [item.get("ticketId") for item in rows if isinstance(item, dict) and item.get("ticketId")]
-        summary_map = TicketLogPullService.get_latest_summary_map(query_db, all_ids)
-        ai_summary_map = TicketAiAnalysisService.get_latest_summary_map(query_db, all_ids)
+        summary_map = TicketLogPullService.get_latest_summary_map_sync(query_db, all_ids)
+        ai_summary_map = TicketAiAnalysisService.get_latest_summary_map_sync(query_db, all_ids)
         for item in rows:
             if isinstance(item, dict):
                 TicketService._decorate_ticket_item(item)
@@ -359,8 +359,8 @@ class TicketExportService:
 
         # 装饰工单字段
         if ticket_ids_for_decorate:
-            summary_map = TicketLogPullService.get_latest_summary_map(query_db, ticket_ids_for_decorate)
-            ai_summary_map = TicketAiAnalysisService.get_latest_summary_map(query_db, ticket_ids_for_decorate)
+            summary_map = TicketLogPullService.get_latest_summary_map_sync(query_db, ticket_ids_for_decorate)
+            ai_summary_map = TicketAiAnalysisService.get_latest_summary_map_sync(query_db, ticket_ids_for_decorate)
             for item in rows:
                 tid = item.get("ticketId")
                 if tid and isinstance(item, dict):

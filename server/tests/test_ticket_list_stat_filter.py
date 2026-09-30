@@ -1,3 +1,5 @@
+import asyncio
+
 from modules.ticket.entity.vo.ticket_vo import TicketQueryModel
 from modules.ticket.service.ai.ticket_light_ai_service import TicketLightAiService
 from modules.ticket.service.core.ticket_service import TicketService
@@ -39,16 +41,21 @@ def test_light_ai_classification_uses_stat_option_value_for_root_and_solution():
     assert result["resolutionName"] == "已修复"
 
 
+async def _async_stat_options(_query_db=None):
+    """异步打桩：直接返回与同步打桩相同的枚举配置。"""
+    return _stat_options()
+
+
 def test_ticket_list_filter_expands_stat_values_to_labels(monkeypatch):
     """工单列表筛选应把编码扩展为编码和中文标签，兼容历史中文入库数据。"""
     monkeypatch.setattr(
         TicketSyncConfigService,
         "get_ticket_stat_classification_options",
-        staticmethod(lambda query_db: _stat_options()),
+        staticmethod(_async_stat_options),
     )
     query = TicketQueryModel(rootCauseTypes="code_defect", solutionTypes="code_fix")
 
-    expanded_query = TicketService._build_ticket_list_filter_query(None, query)
+    expanded_query = asyncio.run(TicketService._build_ticket_list_filter_query(None, query))
 
     assert expanded_query.root_cause_types == "code_defect,代码缺陷"
     assert expanded_query.solution_types == "code_fix,代码修复"

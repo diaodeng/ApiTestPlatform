@@ -5,10 +5,11 @@ from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFil
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from sqlalchemy.exc import DataError, IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
-from config.get_db import get_db
+from config.get_db import async_get_db, get_db
 from module_admin.annotation.log_annotation import log_decorator
 from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
 from module_admin.entity.vo.user_vo import CurrentUserModel
@@ -46,10 +47,10 @@ ticketLogPullController = APIRouter(prefix="/ticket", dependencies=[Depends(Logi
     "/log-pull/external-config",
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:logpull:config"))],
 )
-async def get_ticket_log_pull_external_config(request: Request, query_db: Session = Depends(get_db)):
+async def get_ticket_log_pull_external_config(request: Request, query_db: AsyncSession = Depends(async_get_db)):
     """获取日志拉取外部环境配置，不包含任何凭证明文。"""
     return ResponseUtil.success(
-        data=await run_in_threadpool(TicketLogPullService.get_external_config_services, query_db)
+        data=await TicketLogPullService.get_external_config_services_async(query_db)
     )
 
 
@@ -60,12 +61,12 @@ async def get_ticket_log_pull_external_config(request: Request, query_db: Sessio
 async def save_ticket_log_pull_external_config(
     request: Request,
     config: TicketLogPullExternalConfigModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """保存日志拉取外部环境配置（分组格式，兼容旧 environments 入参）。"""
-    result = await run_in_threadpool(
-        TicketLogPullService.save_external_config_services, query_db, config.model_dump(by_alias=True), current_user
+    result = await TicketLogPullService.save_external_config_services_async(
+        query_db, config.model_dump(by_alias=True), current_user
     )
     return (
         ResponseUtil.success(msg=result.message)
@@ -114,7 +115,7 @@ def _report_ticket_log_prepare_download_progress(
     "/log-pull/storage-config",
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:logpull:config"))],
 )
-async def get_ticket_log_pull_storage_config(request: Request, query_db: Session = Depends(get_db)):
+async def get_ticket_log_pull_storage_config(request: Request, query_db: AsyncSession = Depends(async_get_db)):
     """
     获取工单日志拉取存储配置接口。
     :param request: 请求对象
@@ -123,9 +124,7 @@ async def get_ticket_log_pull_storage_config(request: Request, query_db: Session
     """
     try:
         return ResponseUtil.success(
-            data=await run_in_threadpool(
-                TicketLogPullService.get_storage_config_services, query_db
-            )
+            data=await TicketLogPullService.get_storage_config_services_async(query_db)
         )
     except Exception as e:
         logger.exception(e)
@@ -140,7 +139,7 @@ async def get_ticket_log_pull_vendor_store_options(
     request: Request,
     vender_no: str | None = None,
     environment: str | None = None,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     获取日志拉取页面商家/门店联动选项接口。
@@ -151,11 +150,8 @@ async def get_ticket_log_pull_vendor_store_options(
     :return: 脱敏后的商家与门店选项
     """
     try:
-        result = await run_in_threadpool(
-            TicketLogPullService.get_vendor_store_options_services,
-            query_db,
-            vender_no=vender_no,
-            environment=environment,
+        result = await TicketLogPullService.get_vendor_store_options_services_async(
+            query_db, vender_no=vender_no, environment=environment
         )
         return ResponseUtil.success(data=result.model_dump(by_alias=True))
     except Exception as e:
@@ -171,7 +167,7 @@ async def resolve_ticket_log_pull_env_item(
     request: Request,
     group_key: str | None = None,
     vender_no: str | None = None,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     根据环境分组和商家编号，解析出匹配的子环境列表。
@@ -182,8 +178,8 @@ async def resolve_ticket_log_pull_env_item(
     :return: 匹配到的子环境列表
     """
     try:
-        result = await run_in_threadpool(
-            TicketLogPullService.resolve_env_item_services, query_db, group_key=group_key, vender_no=vender_no
+        result = await TicketLogPullService.resolve_env_item_services_async(
+            query_db, group_key=group_key, vender_no=vender_no
         )
         return ResponseUtil.success(data=[r.model_dump(by_alias=True) for r in result])
     except Exception as e:
@@ -198,7 +194,7 @@ async def resolve_ticket_log_pull_env_item(
 async def save_ticket_log_pull_storage_config(
     request: Request,
     config_object: TicketLogPullStorageConfigModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -210,12 +206,7 @@ async def save_ticket_log_pull_storage_config(
     :return: 保存结果
     """
     try:
-        result = await run_in_threadpool(
-            TicketLogPullService.save_storage_config_services,
-            query_db,
-            config_object,
-            current_user,
-        )
+        result = await TicketLogPullService.save_storage_config_services_async(query_db, config_object, current_user)
         if result.is_success:
             return ResponseUtil.success(msg=result.message)
         return ResponseUtil.failure(msg=result.message)
@@ -228,7 +219,7 @@ async def save_ticket_log_pull_storage_config(
     "/log-pull/post-process-config",
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:sync:config:list"))],
 )
-async def get_ticket_log_pull_post_process_config(request: Request, query_db: Session = Depends(get_db)):
+async def get_ticket_log_pull_post_process_config(request: Request, query_db: AsyncSession = Depends(async_get_db)):
     """
     获取工单同步公共配置中的日志拉取后处理开关接口。
     :param request: 请求对象
@@ -236,7 +227,7 @@ async def get_ticket_log_pull_post_process_config(request: Request, query_db: Se
     :return: 日志下载完成后的解压、版本提取和索引配置
     """
     try:
-        result = await run_in_threadpool(TicketLogPullService.get_post_process_config_services, query_db)
+        result = await TicketLogPullService.get_post_process_config_services_async(query_db)
         return ResponseUtil.success(data=result)
     except Exception as e:
         logger.exception(e)
@@ -250,7 +241,7 @@ async def get_ticket_log_pull_post_process_config(request: Request, query_db: Se
 async def save_ticket_log_pull_post_process_config(
     request: Request,
     config_object: TicketLogPullPostProcessConfigModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -262,11 +253,8 @@ async def save_ticket_log_pull_post_process_config(
     :return: 保存结果
     """
     try:
-        result = await run_in_threadpool(
-            TicketLogPullService.save_post_process_config_services,
-            query_db,
-            config_object,
-            current_user,
+        result = await TicketLogPullService.save_post_process_config_services_async(
+            query_db, config_object, current_user
         )
         if result.is_success:
             return ResponseUtil.success(msg=result.message)
@@ -695,7 +683,7 @@ async def download_ticket_log_pull_store_config_template(request: Request):
 async def get_ticket_log_pull_store_configs(
     request: Request,
     query: TicketLogPullStoreConfigQueryModel = Depends(TicketLogPullStoreConfigQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     查询门店配置列表接口。
@@ -706,9 +694,7 @@ async def get_ticket_log_pull_store_configs(
     """
     try:
         return ResponseUtil.success(
-            data=await run_in_threadpool(
-                TicketLogPullService.get_store_config_list_services, query_db, query
-            )
+            data=await TicketLogPullService.get_store_config_list_services_async(query_db, query)
         )
     except Exception as e:
         logger.exception(e)
@@ -725,7 +711,7 @@ async def import_ticket_log_pull_store_configs(
     file: UploadFile = File(...),
     import_mode: str = Form(default="incremental"),
     environment: str = Form(default=""),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -741,13 +727,9 @@ async def import_ticket_log_pull_store_configs(
     try:
         if not file.filename.lower().endswith(".xlsx"):
             return ResponseUtil.failure(msg="仅支持 xlsx 文件")
-        result = await run_in_threadpool(
-            TicketLogPullService.import_store_config_services,
-            query_db,
-            file.file.read(),
-            import_mode,
-            current_user,
-            environment,
+        file_content = await file.read()
+        result = await TicketLogPullService.import_store_config_services_async(
+            query_db, file_content, import_mode, current_user, environment
         )
         return (
             ResponseUtil.success(data=result.result, msg=result.message)
@@ -766,7 +748,7 @@ async def import_ticket_log_pull_store_configs(
 async def get_ticket_log_pull_project_vendor_maps(
     request: Request,
     query: TicketLogPullProjectVendorMapQueryModel = Depends(TicketLogPullProjectVendorMapQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     查询项目商家映射列表接口。
@@ -777,8 +759,8 @@ async def get_ticket_log_pull_project_vendor_maps(
     """
     try:
         return ResponseUtil.success(
-            data=await run_in_threadpool(
-                TicketLogPullService.get_project_vendor_map_list_services, query_db, query
+            data=await TicketLogPullService.get_project_vendor_map_list_services_async(
+                query_db, query
             )
         )
     except Exception as e:
@@ -790,7 +772,9 @@ async def get_ticket_log_pull_project_vendor_maps(
     "/log-pull/project-vendor-maps/options",
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:logpull:query"))],
 )
-async def get_ticket_log_pull_project_vendor_map_options(request: Request, query_db: Session = Depends(get_db)):
+async def get_ticket_log_pull_project_vendor_map_options(
+    request: Request, query_db: AsyncSession = Depends(async_get_db)
+):
     """
     获取全部项目商家映射选项接口。
     :param request: 请求对象
@@ -799,9 +783,7 @@ async def get_ticket_log_pull_project_vendor_map_options(request: Request, query
     """
     try:
         return ResponseUtil.success(
-            data=await run_in_threadpool(
-                TicketLogPullService.get_project_vendor_map_options_services, query_db
-            )
+            data=await TicketLogPullService.get_project_vendor_map_options_services_async(query_db)
         )
     except Exception as e:
         logger.exception(e)
@@ -815,7 +797,7 @@ async def get_ticket_log_pull_project_vendor_map_options(request: Request, query
 async def get_ticket_log_pull_project_vendor_map_by_project(
     request: Request,
     project_id: int,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     根据项目ID获取项目商家映射接口。
@@ -825,9 +807,7 @@ async def get_ticket_log_pull_project_vendor_map_by_project(
     :return: 映射信息
     """
     try:
-        result = await run_in_threadpool(
-            TicketLogPullService.get_project_vendor_map_by_project_services, query_db, project_id
-        )
+        result = await TicketLogPullService.get_project_vendor_map_by_project_services_async(query_db, project_id)
         return ResponseUtil.success(data=result) if result else ResponseUtil.failure(msg="映射不存在")
     except Exception as e:
         logger.exception(e)
@@ -842,7 +822,7 @@ async def get_ticket_log_pull_project_vendor_map_by_project(
 async def save_ticket_log_pull_project_vendor_map(
     request: Request,
     config_object: TicketLogPullProjectVendorMapUpsertModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -854,8 +834,8 @@ async def save_ticket_log_pull_project_vendor_map(
     :return: 保存结果
     """
     try:
-        result = await run_in_threadpool(
-            TicketLogPullService.save_project_vendor_map_services, query_db, config_object, current_user
+        result = await TicketLogPullService.save_project_vendor_map_services_async(
+            query_db, config_object, current_user
         )
         return (
             ResponseUtil.success(data=result.result, msg=result.message)
@@ -917,7 +897,7 @@ async def download_ticket_log_pull(
 async def get_ticket_log_pull_list(
     request: Request,
     query: TicketLogPullQueryModel = Depends(TicketLogPullQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     获取工单日志拉取记录列表接口。
@@ -928,7 +908,7 @@ async def get_ticket_log_pull_list(
     :return: 日志拉取记录分页列表
     """
     try:
-        result = await run_in_threadpool(TicketLogPullService.list_log_pull_records_services, query_db, query)
+        result = await TicketLogPullService.list_log_pull_records_services_async(query_db, query)
         if query.is_page:
             return ResponseUtil.success(model_content=result)
         return ResponseUtil.success(data=result)
@@ -944,7 +924,7 @@ async def get_ticket_log_pull_list(
 async def get_ticket_log_pull_manage_list(
     request: Request,
     query: TicketLogPullQueryModel = Depends(TicketLogPullQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     获取日志拉取管理列表接口。
@@ -954,11 +934,7 @@ async def get_ticket_log_pull_manage_list(
     :return: 日志拉取分页列表
     """
     try:
-        result = await run_in_threadpool(
-            TicketLogPullService.list_log_pull_management_records_services,
-            query_db,
-            query,
-        )
+        result = await TicketLogPullService.list_log_pull_management_records_services_async(query_db, query)
         if query.is_page:
             return ResponseUtil.success(model_content=result)
         return ResponseUtil.success(data=result)
@@ -975,7 +951,7 @@ async def create_ticket_log_pull(
     request: Request,
     ticket_id: int,
     create_object: TicketLogPullCreateModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -988,8 +964,8 @@ async def create_ticket_log_pull(
     :return: 创建结果
     """
     try:
-        result = await run_in_threadpool(
-            TicketLogPullService.create_log_pull_services, query_db, ticket_id, create_object, current_user
+        result = await TicketLogPullService.create_log_pull_services_async(
+            query_db, ticket_id, create_object, current_user
         )
         return ResponseUtil.success(data=result) if result.is_success else ResponseUtil.failure(msg=result.message)
     except (DataError, IntegrityError) as e:
@@ -1008,7 +984,7 @@ async def create_ticket_log_pull(
 async def retry_ticket_log_pull(
     request: Request,
     record_id: int,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -1020,12 +996,7 @@ async def retry_ticket_log_pull(
     :return: 重新提交结果
     """
     try:
-        result = await run_in_threadpool(
-            TicketLogPullService.retry_log_pull_services,
-            query_db,
-            record_id,
-            current_user,
-        )
+        result = await TicketLogPullService.retry_log_pull_services_async(query_db, record_id, current_user)
         return ResponseUtil.success(data=result) if result.is_success else ResponseUtil.failure(msg=result.message)
     except Exception as e:
         logger.exception(e)
@@ -1039,7 +1010,7 @@ async def retry_ticket_log_pull(
 async def stop_ticket_log_pull(
     request: Request,
     record_id: int,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -1051,12 +1022,7 @@ async def stop_ticket_log_pull(
     :return: 停止结果
     """
     try:
-        result = await run_in_threadpool(
-            TicketLogPullService.stop_log_pull_services,
-            query_db,
-            record_id,
-            current_user,
-        )
+        result = await TicketLogPullService.stop_log_pull_services_async(query_db, record_id, current_user)
         return ResponseUtil.success(data=result) if result.is_success else ResponseUtil.failure(msg=result.message)
     except Exception as e:
         logger.exception(e)
@@ -1158,7 +1124,7 @@ async def delete_ticket_log_pull(
 async def create_ticket_log_pull_manage(
     request: Request,
     create_object: TicketLogPullCreateModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -1170,12 +1136,8 @@ async def create_ticket_log_pull_manage(
     :return: 创建结果
     """
     try:
-        result = await run_in_threadpool(
-            TicketLogPullService.create_log_pull_services,
-            query_db,
-            create_object.ticket_id,
-            create_object,
-            current_user,
+        result = await TicketLogPullService.create_log_pull_services_async(
+            query_db, create_object.ticket_id, create_object, current_user
         )
         return ResponseUtil.success(data=result) if result.is_success else ResponseUtil.failure(msg=result.message)
     except (DataError, IntegrityError) as e:

@@ -1,8 +1,7 @@
 from fastapi import APIRouter, Depends, Request
-from fastapi.concurrency import run_in_threadpool
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.get_db import get_db
+from config.get_db import async_get_db
 from module_admin.annotation.log_annotation import log_decorator
 from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
 from module_admin.entity.vo.user_vo import CurrentUserModel
@@ -28,17 +27,17 @@ ticketAiController = APIRouter(prefix="/ticket", dependencies=[Depends(LoginServ
 async def get_ticket_ai_repo_mappings(
     request: Request,
     query: TicketAiRepoMappingQueryModel = Depends(TicketAiRepoMappingQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     获取工单 AI 仓库映射列表接口。
     :param request: 请求对象
     :param query: 项目、版本、启用状态和关键字筛选参数
-    :param query_db: 数据库会话
+    :param query_db: 异步数据库会话
     :return: AI 仓库映射分页列表
     """
     try:
-        result = await run_in_threadpool(TicketAiAnalysisService.list_repo_mapping_services, query_db, query)
+        result = await TicketAiAnalysisService.list_repo_mapping_services_async(query_db, query)
         if query.is_page:
             return ResponseUtil.success(model_content=result)
         return ResponseUtil.success(data=result)
@@ -52,20 +51,20 @@ async def get_ticket_ai_repo_mappings(
 async def add_ticket_ai_repo_mapping(
     request: Request,
     mapping_object: TicketAiRepoMappingCreateModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
     新增工单 AI 仓库映射接口。
     :param request: 请求对象
     :param mapping_object: 项目、版本、仓库地址、分支和工作区配置
-    :param query_db: 数据库会话
+    :param query_db: 异步数据库会话
     :param current_user: 当前登录用户
     :return: 新增结果
     """
     try:
-        result = await run_in_threadpool(
-            TicketAiAnalysisService.save_repo_mapping_services, query_db, mapping_object, current_user
+        result = await TicketAiAnalysisService.save_repo_mapping_services_async(
+            query_db, mapping_object, current_user
         )
         return ResponseUtil.success(data=result) if result.is_success else ResponseUtil.failure(msg=result.message)
     except Exception as e:
@@ -78,20 +77,20 @@ async def add_ticket_ai_repo_mapping(
 async def edit_ticket_ai_repo_mapping(
     request: Request,
     mapping_object: TicketAiRepoMappingUpdateModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
     编辑工单 AI 仓库映射接口。
     :param request: 请求对象
     :param mapping_object: 映射ID及仓库配置
-    :param query_db: 数据库会话
+    :param query_db: 异步数据库会话
     :param current_user: 当前登录用户
     :return: 编辑结果
     """
     try:
-        result = await run_in_threadpool(
-            TicketAiAnalysisService.save_repo_mapping_services, query_db, mapping_object, current_user
+        result = await TicketAiAnalysisService.save_repo_mapping_services_async(
+            query_db, mapping_object, current_user
         )
         return ResponseUtil.success(data=result) if result.is_success else ResponseUtil.failure(msg=result.message)
     except Exception as e:
@@ -107,17 +106,17 @@ async def edit_ticket_ai_repo_mapping(
 async def delete_ticket_ai_repo_mapping(
     request: Request,
     mapping_id: int,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     删除工单 AI 仓库映射接口。
     :param request: 请求对象
     :param mapping_id: 映射ID
-    :param query_db: 数据库会话
+    :param query_db: 异步数据库会话
     :return: 删除结果
     """
     try:
-        result = await run_in_threadpool(TicketAiAnalysisService.delete_repo_mapping_services, query_db, mapping_id)
+        result = await TicketAiAnalysisService.delete_repo_mapping_services_async(query_db, mapping_id)
         if result.is_success:
             return ResponseUtil.success(msg=result.message)
         return ResponseUtil.failure(msg=result.message)
@@ -134,18 +133,18 @@ async def get_ticket_ai_analysis_tasks(
     request: Request,
     ticket_id: int,
     query: TicketAiAnalysisTaskQueryModel = Depends(TicketAiAnalysisTaskQueryModel.as_query),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     获取工单 AI 分析任务列表接口。
     :param request: 请求对象
     :param ticket_id: 工单ID
     :param query: 状态、版本和分页参数
-    :param query_db: 数据库会话
+    :param query_db: 异步数据库会话
     :return: AI 分析任务分页列表
     """
     try:
-        result = await run_in_threadpool(TicketAiAnalysisService.get_task_list_services, query_db, ticket_id, query)
+        result = await TicketAiAnalysisService.get_task_list_services_async(query_db, ticket_id, query)
         if query.is_page:
             return ResponseUtil.success(model_content=result)
         return ResponseUtil.success(data=result)
@@ -163,7 +162,7 @@ async def retry_ticket_ai_analysis_task(
     request: Request,
     ticket_id: int,
     task_id: int,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -171,13 +170,13 @@ async def retry_ticket_ai_analysis_task(
     :param request: 请求对象
     :param ticket_id: 工单ID
     :param task_id: AI 分析任务ID
-    :param query_db: 数据库会话
+    :param query_db: 异步数据库会话
     :param current_user: 当前登录用户
     :return: 重试结果
     """
     try:
-        result = await run_in_threadpool(
-            TicketAiAnalysisService.retry_analysis_task_services, query_db, ticket_id, task_id, current_user
+        result = await TicketAiAnalysisService.retry_analysis_task_services_async(
+            query_db, ticket_id, task_id, current_user
         )
         return ResponseUtil.success(data=result) if result.is_success else ResponseUtil.failure(msg=result.message)
     except Exception as e:
@@ -194,7 +193,7 @@ async def cancel_ticket_ai_analysis_task(
     request: Request,
     ticket_id: int,
     task_id: int,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -205,13 +204,13 @@ async def cancel_ticket_ai_analysis_task(
     :param request: 请求对象
     :param ticket_id: 工单ID
     :param task_id: AI 分析任务ID
-    :param query_db: 数据库会话
+    :param query_db: 异步数据库会话
     :param current_user: 当前登录用户
     :return: 取消结果
     """
     try:
-        result = await run_in_threadpool(
-            TicketAiAnalysisService.cancel_analysis_task_services, query_db, ticket_id, task_id, current_user
+        result = await TicketAiAnalysisService.cancel_analysis_task_services_async(
+            query_db, ticket_id, task_id, current_user
         )
         return ResponseUtil.success(data=result) if result.is_success else ResponseUtil.failure(msg=result.message)
     except Exception as e:
@@ -228,7 +227,7 @@ async def resend_ticket_ai_result_reply(
     request: Request,
     ticket_id: int,
     task_id: int,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -239,13 +238,13 @@ async def resend_ticket_ai_result_reply(
     :param request: 请求对象
     :param ticket_id: 工单ID
     :param task_id: AI 分析任务ID
-    :param query_db: 数据库会话
+    :param query_db: 异步数据库会话
     :param current_user: 当前登录用户
     :return: 补发结果
     """
     try:
-        result = await run_in_threadpool(
-            TicketAiAnalysisService.resend_result_reply_services, query_db, ticket_id, task_id, current_user
+        result = await TicketAiAnalysisService.resend_result_reply_services_async(
+            query_db, ticket_id, task_id, current_user
         )
         return ResponseUtil.success(data=result) if result.is_success else ResponseUtil.failure(msg=result.message)
     except Exception as e:
@@ -262,7 +261,7 @@ async def create_ticket_ai_analysis(
     request: Request,
     ticket_id: int,
     analysis_object: TicketAiAnalysisRequestModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
@@ -270,12 +269,12 @@ async def create_ticket_ai_analysis(
     :param request: 请求对象
     :param ticket_id: 工单ID
     :param analysis_object: 仓库映射、版本、日志记录、额外说明和 Agent 选择参数
-    :param query_db: 数据库会话
+    :param query_db: 异步数据库会话
     :param current_user: 当前登录用户
     :return: 创建结果
     """
     try:
-        result = await run_in_threadpool(TicketAiAnalysisService.create_analysis_task_services,
+        result = await TicketAiAnalysisService.create_analysis_task_services_async(
             query_db, ticket_id, analysis_object, current_user
         )
         return ResponseUtil.success(data=result) if result.is_success else ResponseUtil.failure(msg=result.message)

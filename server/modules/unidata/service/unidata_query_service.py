@@ -1,7 +1,7 @@
 """大数据查询业务编排服务：数据源解析 -> 统一凭证投影 -> Unidata 网关调用 -> 结果归一。"""
 import time
 
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.unidata.entity.vo.unidata_vo import (
     UnidataColumnModel,
@@ -21,18 +21,18 @@ class UnidataQueryService:
     """大数据查询页面的后端编排入口。"""
 
     @classmethod
-    def list_source_options(cls, db: Session) -> list[dict]:
+    async def list_source_options(cls, db: AsyncSession) -> list[dict]:
         """数据源下拉选项。"""
-        return UnidataConfigService.list_enabled_source_options(db)
+        return await UnidataConfigService.list_enabled_source_options(db)
 
     @classmethod
-    def list_databases(cls, db: Session, source_code: str) -> list[UnidataDatabaseModel]:
+    async def list_databases(cls, db: AsyncSession, source_code: str) -> list[UnidataDatabaseModel]:
         """权限驱动的库清单：以当前账号表权限去重得到可用库，并附分层与授权信息。"""
-        client, source = UnidataGatewayService.build_source_client(db, source_code)
+        client, source = await UnidataGatewayService.build_source_client(db, source_code)
         try:
-            permission_rows = UnidataGatewayService.list_database_permissions(client, source.workbench_code)
+            permission_rows = await UnidataGatewayService.list_database_permissions(client, source.workbench_code)
         finally:
-            client.close()
+            await client.aclose()
         databases: dict[str, UnidataDatabaseModel] = {}
         for row in permission_rows:
             name = strip_highlight(row.get("dbName") or row.get("databaseName"))
@@ -52,16 +52,20 @@ class UnidataQueryService:
         return result
 
     @classmethod
-    def list_tables(cls, db: Session, source_code: str, db_name: str, keyword: str, page_no: int, page_size: int):
+    async def list_tables(
+        cls, db: AsyncSession, source_code: str, db_name: str, keyword: str, page_no: int, page_size: int
+    ):
         """枚举指定库下的表（精确匹配库名，支持表名/中文名过滤与分页）。"""
         normalized_db_name = strip_highlight(db_name)
         if not normalized_db_name:
             raise ValueError("库名不能为空")
-        client, source = UnidataGatewayService.build_source_client(db, source_code)
+        client, source = await UnidataGatewayService.build_source_client(db, source_code)
         try:
-            raw_rows = UnidataGatewayService.list_tables_by_database(client, source.workbench_code, normalized_db_name)
+            raw_rows = await UnidataGatewayService.list_tables_by_database(
+                client, source.workbench_code, normalized_db_name
+            )
         finally:
-            client.close()
+            await client.aclose()
         filtered_keyword = strip_highlight(keyword).lower()
         tables: list[UnidataTableModel] = []
         for row in raw_rows:
@@ -88,16 +92,16 @@ class UnidataQueryService:
         return {"total": total, "rows": page_rows}
 
     @classmethod
-    def list_columns(cls, db: Session, source_code: str, table_full_name: str) -> list[UnidataColumnModel]:
+    async def list_columns(cls, db: AsyncSession, source_code: str, table_full_name: str) -> list[UnidataColumnModel]:
         """获取表的字段清单（字段名/类型/备注），供左侧树展开表节点使用。"""
         normalized_table = strip_highlight(table_full_name)
         if "." not in normalized_table:
             raise ValueError(f"表全名格式错误：'{normalized_table}'，应为 db.table 格式")
-        client, source = UnidataGatewayService.build_source_client(db, source_code)
+        client, source = await UnidataGatewayService.build_source_client(db, source_code)
         try:
-            detail = UnidataGatewayService.get_table_detail(client, source.workbench_code, normalized_table)
+            detail = await UnidataGatewayService.get_table_detail(client, source.workbench_code, normalized_table)
         finally:
-            client.close()
+            await client.aclose()
         fields = detail.get("fields") if isinstance(detail, dict) else None
         columns = [
             UnidataColumnModel(
@@ -112,13 +116,15 @@ class UnidataQueryService:
         return columns
 
     @classmethod
-    def execute_query(cls, db: Session, source_code: str, model: UnidataQueryRequestModel) -> UnidataQueryResultModel:
+    async def execute_query(
+        cls, db: AsyncSession, source_code: str, model: UnidataQueryRequestModel
+    ) -> UnidataQueryResultModel:
         """执行只读 SQL 并归一结果（列、行、行数、截断标记、耗时）。"""
-        client, source = UnidataGatewayService.build_source_client(db, source_code)
+        client, source = await UnidataGatewayService.build_source_client(db, source_code)
         engine = model.engine or source.default_engine
         started_at = time.monotonic()
         try:
-            data = UnidataGatewayService.execute_query(
+            data = await UnidataGatewayService.execute_query(
                 client,
                 source.workbench_code,
                 model.sql,
@@ -127,7 +133,7 @@ class UnidataQueryService:
                 engine,
             )
         finally:
-            client.close()
+            await client.aclose()
         columns = [
             UnidataQueryColumnModel(name=str(item.get("name") or ""), type=str(item.get("type") or ""))
             for item in (data.get("columns") or [])

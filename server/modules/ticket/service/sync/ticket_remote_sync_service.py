@@ -96,7 +96,7 @@ class TicketRemoteSyncService:
         binding_id = str(remote_sync.get("credentialBindingId") or "").strip()
         if not binding_id:
             raise ValueError("远端工单同步未绑定凭证，请配置 remoteSync.credentialBindingId")
-        result.update(CredentialResolveService.resolve_http_headers(db, binding_id, target_url))
+        result.update(CredentialResolveService.resolve_http_headers_sync(db, binding_id, target_url))
         origin = str(remote_sync.get("origin") or "").strip()
         if origin:
             result["Origin"] = origin
@@ -310,7 +310,7 @@ class TicketRemoteSyncService:
         :param external_sync_handler: 外部同步入库处理函数，默认复用 TicketSyncService.sync_external_ticket。
         :return: 同步汇总结果。
         """
-        config = TicketSyncConfigService.load_sync_config(db)
+        config = TicketSyncConfigService.load_sync_config_sync(db)
         remote_sync = dict(config.get("remoteSync") or TicketSyncConfigService.default_remote_sync_config())
         if remote_sync_override:
             override_remote_sync = (
@@ -427,7 +427,7 @@ class TicketRemoteSyncService:
             # automation 保持 None，与外部推送/多维表格拉取一致走"场景开关"分支：
             # 翻译、自动识别、自动拉日志、自动 AI 是否执行由 ticket.sync.automation 的
             # remote_pull 场景开关决定；双环境部署下内网通常保持关闭，自动化结果随 pending 从公网同步。
-            local_ticket = TicketDao.get_ticket_by_no(db, upsert_model.ticket_no)
+            local_ticket = TicketDao.get_ticket_by_no_sync(db, upsert_model.ticket_no)
             should_apply_remote, apply_reason = cls.should_apply_remote_sync_item(
                 local_ticket=local_ticket,
                 remote_sync_revision=sync_revision,

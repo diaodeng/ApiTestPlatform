@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any
 
 from loguru import logger
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from modules.configuration_task.dao.stage_artifact_dao import (
@@ -72,9 +72,9 @@ class ConfigurationTaskStageService:
     # ---------- 版本阶段切分 ----------
 
     @classmethod
-    def save_version_stages(
+    async def save_version_stages(
         cls,
-        db: Session,
+        db: AsyncSession,
         version: ConfigurationTaskVersion,
         rules: list[StageSplitRuleModel],
         operator: str,
@@ -143,10 +143,10 @@ class ConfigurationTaskStageService:
         if not covered_indexes:
             return StageServiceResult(False, "阶段未覆盖任何步骤")
 
-        rows = ConfigurationTaskStageDao.replace_version_stages(db, version.version_id, stage_rows)
+        rows = await ConfigurationTaskStageDao.replace_version_stages(db, version.version_id, stage_rows)
         if steps != load_json_list(version.steps_json):
             version.steps_json = _dumps(steps)
-        db.commit()
+        await db.commit()
         logger.info(
             f"保存版本阶段切分: version_id={version.version_id}, stages={len(rows)}, "
             f"covered_steps={len(covered_indexes)}, operator={operator}"
@@ -154,14 +154,14 @@ class ConfigurationTaskStageService:
         return StageServiceResult(True, "阶段保存成功", [cls.to_stage_def_model(row) for row in rows])
 
     @classmethod
-    def validate_version_stages_for_publish(cls, db: Session, version_id: int) -> str:
+    async def validate_version_stages_for_publish(cls, db: AsyncSession, version_id: int) -> str:
         """发布前校验阶段引用和证据策略，拒绝无法映射的旧索引。"""
-        version = ConfigurationTaskVersionDao.get_version(db, version_id)
+        version = await ConfigurationTaskVersionDao.get_version(db, version_id)
         if not version:
             return "版本不存在"
         steps = ensure_step_ids(load_json_list(version.steps_json))
         id_to_index = step_id_map(steps)
-        definitions = ConfigurationTaskStageDao.list_version_stages(db, version_id)
+        definitions = await ConfigurationTaskStageDao.list_version_stages(db, version_id)
         if not definitions:
             return ""
         covered: set[int] = set()
@@ -241,14 +241,14 @@ class ConfigurationTaskStageService:
     # ---------- 运行阶段快照 ----------
 
     @classmethod
-    def snapshot_run_stages(
+    async def snapshot_run_stages(
         cls,
-        db: Session,
+        db: AsyncSession,
         run: ConfigurationTaskRun,
         version: ConfigurationTaskVersion,
     ) -> list:
         """运行创建时从版本阶段复制快照；未声明阶段时生成单一全量阶段。"""
-        definitions = ConfigurationTaskStageDao.list_version_stages(db, version.version_id)
+        definitions = await ConfigurationTaskStageDao.list_version_stages(db, version.version_id)
         steps = ensure_step_ids(load_json_list(getattr(version, "steps_json", "[]")))
         all_step_ids = [str(step.get("stepId") or "") for step in steps if isinstance(step, dict)]
         now = datetime.now()
@@ -295,17 +295,17 @@ class ConfigurationTaskStageService:
                 }
                 for definition in definitions
             ]
-        return ConfigurationTaskStageDao.add_run_stages(db, snapshots)
+        return await ConfigurationTaskStageDao.add_run_stages(db, snapshots)
 
     @classmethod
-    def list_run_stage_entities(cls, db: Session, task_run_id: int) -> list:
+    async def list_run_stage_entities(cls, db: AsyncSession, task_run_id: int) -> list:
         """返回运行阶段 ORM 快照，供运行消息和证据状态服务编排使用。"""
-        return ConfigurationTaskStageDao.list_run_stages(db, task_run_id)
+        return await ConfigurationTaskStageDao.list_run_stages(db, task_run_id)
 
     @classmethod
-    def list_run_stages(cls, db: Session, task_run_id: int) -> list[TaskRunStageModel]:
+    async def list_run_stages(cls, db: AsyncSession, task_run_id: int) -> list[TaskRunStageModel]:
         """查询运行阶段列表。"""
-        rows = ConfigurationTaskStageDao.list_run_stages(db, task_run_id)
+        rows = await ConfigurationTaskStageDao.list_run_stages(db, task_run_id)
         return [cls.to_run_stage_model(row) for row in rows]
 
     @classmethod
@@ -338,16 +338,16 @@ class ConfigurationTaskStageService:
     # ---------- 审批闸门 ----------
 
     @classmethod
-    def approve_stage(
+    async def approve_stage(
         cls,
-        db: Session,
+        db: AsyncSession,
         run_stage_id: int,
         model: StageApproveModel,
         current_user: CurrentUserModel,
     ) -> StageServiceResult:
         """审批 WRITE 阶段：通过后置 PENDING 等待执行，拒绝则阶段与运行收敛 FAILED/CANCELLED。"""
         operator = cls._operator(current_user)
-        row = ConfigurationTaskStageDao.get_run_stage(db, run_stage_id)
+        row = await ConfigurationTaskStageDao.get_run_stage(db, run_stage_id)
         if not row:
             return StageServiceResult(False, "运行阶段不存在")
         if row.mode != "WRITE":
@@ -357,7 +357,7 @@ class ConfigurationTaskStageService:
 
         now = datetime.now()
         if not model.approved:
-            ConfigurationTaskStageDao.update_run_stage(
+            await ConfigurationTaskStageDao.update_run_stage(
                 db,
                 run_stage_id,
                 {
@@ -368,7 +368,7 @@ class ConfigurationTaskStageService:
                     "approved_at": now,
                 },
             )
-            ConfigurationTaskRunDao.update_run(
+            await ConfigurationTaskRunDao.update_run(
                 db,
                 row.task_run_id,
                 {
@@ -379,13 +379,13 @@ class ConfigurationTaskStageService:
                     "update_by": operator,
                 },
             )
-            db.commit()
+            await db.commit()
             logger.warning(
                 f"WRITE 阶段审批被拒绝: run_stage_id={run_stage_id}, task_run_id={row.task_run_id}, operator={operator}"
             )
             return StageServiceResult(False, "阶段审批被拒绝，运行已取消")
 
-        ConfigurationTaskStageDao.update_run_stage(
+        await ConfigurationTaskStageDao.update_run_stage(
             db,
             run_stage_id,
             {
@@ -396,29 +396,29 @@ class ConfigurationTaskStageService:
                 "error_message": "",
             },
         )
-        db.commit()
+        await db.commit()
         logger.info(
             f"WRITE 阶段审批通过: run_stage_id={run_stage_id}, task_run_id={row.task_run_id}, operator={operator}"
         )
-        refreshed = ConfigurationTaskStageDao.get_run_stage(db, run_stage_id)
+        refreshed = await ConfigurationTaskStageDao.get_run_stage(db, run_stage_id)
         return StageServiceResult(True, "审批通过，阶段等待执行", cls.to_run_stage_model(refreshed))
 
     # ---------- 阶段执行推进 ----------
 
     @classmethod
-    def mark_stage_running(cls, db: Session, run_stage_id: int) -> None:
+    async def mark_stage_running(cls, db: AsyncSession, run_stage_id: int) -> None:
         """阶段开始执行。"""
-        ConfigurationTaskStageDao.update_run_stage(
+        await ConfigurationTaskStageDao.update_run_stage(
             db,
             run_stage_id,
             {"status": "RUNNING", "started_at": datetime.now()},
         )
-        db.commit()
+        await db.commit()
 
     @classmethod
-    def mark_stage_finished(
+    async def mark_stage_finished(
         cls,
-        db: Session,
+        db: AsyncSession,
         run_stage_id: int,
         success: bool,
         result: dict[str, Any] | None,
@@ -426,7 +426,7 @@ class ConfigurationTaskStageService:
         error_message: str = "",
     ) -> None:
         """阶段终态落库；失败时把同一运行的后续阶段全部跳过。"""
-        row = ConfigurationTaskStageDao.get_run_stage(db, run_stage_id)
+        row = await ConfigurationTaskStageDao.get_run_stage(db, run_stage_id)
         if not row:
             logger.warning(f"阶段终态更新失败，运行阶段不存在: run_stage_id={run_stage_id}")
             return
@@ -438,7 +438,7 @@ class ConfigurationTaskStageService:
             return
 
         now = datetime.now()
-        ConfigurationTaskStageDao.update_run_stage(
+        await ConfigurationTaskStageDao.update_run_stage(
             db,
             run_stage_id,
             {
@@ -450,9 +450,9 @@ class ConfigurationTaskStageService:
             },
         )
         if not success:
-            for later in ConfigurationTaskStageDao.list_run_stages(db, row.task_run_id):
+            for later in await ConfigurationTaskStageDao.list_run_stages(db, row.task_run_id):
                 if later.stage_order > row.stage_order and later.status in {"PENDING", "WAITING_APPROVAL"}:
-                    ConfigurationTaskStageDao.update_run_stage(
+                    await ConfigurationTaskStageDao.update_run_stage(
                         db,
                         later.run_stage_id,
                         {
@@ -464,28 +464,28 @@ class ConfigurationTaskStageService:
 
         # 阶段终态与证据状态在同一事务中刷新，避免阶段已经结束但
         # 运行详情仍显示旧的 PENDING/NOT_REQUIRED 证据状态。
-        ConfigurationTaskEvidenceStatusService.refresh_run_and_stages(
+        await ConfigurationTaskEvidenceStatusService.refresh_run_and_stages(
             db,
             row.task_run_id,
             commit=False,
         )
-        db.commit()
+        await db.commit()
 
     @classmethod
-    def retry_stage(
+    async def retry_stage(
         cls,
-        db: Session,
+        db: AsyncSession,
         run_stage_id: int,
         current_user: CurrentUserModel,
     ) -> StageServiceResult:
         """重试失败阶段：仅 FAILED 阶段可重试，重试后回到等待执行状态。"""
         operator = cls._operator(current_user)
-        row = ConfigurationTaskStageDao.get_run_stage(db, run_stage_id)
+        row = await ConfigurationTaskStageDao.get_run_stage(db, run_stage_id)
         if not row:
             return StageServiceResult(False, "运行阶段不存在")
         if row.status != "FAILED":
             return StageServiceResult(False, f"只有失败阶段允许重试：{row.status}")
-        run = ConfigurationTaskRunDao.get_run(db, row.task_run_id)
+        run = await ConfigurationTaskRunDao.get_run(db, row.task_run_id)
         if not run:
             return StageServiceResult(False, "所属运行不存在")
         if run.status in {"SUCCESS", "FAILED", "CANCELLED"}:
@@ -503,7 +503,7 @@ class ConfigurationTaskStageService:
         }
         if row.mode == "WRITE":
             # WRITE 重试必须重新走审批闸门，不允许复用上一轮审批结果。
-            ConfigurationTaskStageDao.update_run_stage(
+            await ConfigurationTaskStageDao.update_run_stage(
                 db,
                 run_stage_id,
                 {
@@ -514,7 +514,7 @@ class ConfigurationTaskStageService:
                 },
             )
         else:
-            ConfigurationTaskStageDao.update_run_stage(
+            await ConfigurationTaskStageDao.update_run_stage(
                 db,
                 run_stage_id,
                 {
@@ -522,7 +522,7 @@ class ConfigurationTaskStageService:
                     "status": "PENDING",
                 },
             )
-        db.commit()
+        await db.commit()
         logger.info(f"阶段重试已受理: run_stage_id={run_stage_id}, operator={operator}")
-        refreshed = ConfigurationTaskStageDao.get_run_stage(db, run_stage_id)
+        refreshed = await ConfigurationTaskStageDao.get_run_stage(db, run_stage_id)
         return StageServiceResult(True, "阶段已重置，等待执行", cls.to_run_stage_model(refreshed))

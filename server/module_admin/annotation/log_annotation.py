@@ -129,8 +129,7 @@ def log_decorator(title: str, business_type: int, log_type: str | None = "operat
             if inspect.isawaitable(result):
                 result = await result
             # 获取请求耗时
-            cost_time = float(time.time() - start_time) * 100
-            # 判断请求是否来自api文档
+            cost_time = float(time.time() - start_time) * 100            # 判断请求是否来自api文档
             request_from_swagger = (
                 request.headers.get("referer").endswith("docs") if request.headers.get("referer") else False
             )
@@ -173,7 +172,7 @@ def log_decorator(title: str, business_type: int, log_type: str | None = "operat
                     login_log["status"] = str(status)
                     login_log["msg"] = result_dict.get("msg")
 
-                    LoginLogService.add_login_log_services(query_db, LogininforModel(**login_log))
+                    await LoginLogService.add_login_log_services(query_db, LogininforModel(**login_log))
             else:
                 current_user = await LoginService.get_current_user(request, token, query_db)
                 oper_name = current_user.user.user_name
@@ -196,7 +195,7 @@ def log_decorator(title: str, business_type: int, log_type: str | None = "operat
                     operTime=oper_time,
                     costTime=int(cost_time),
                 )
-                OperationLogService.add_operation_log_services(query_db, operation_log)
+                await OperationLogService.add_operation_log_services(query_db, operation_log)
 
             return result
 
