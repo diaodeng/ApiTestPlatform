@@ -12,6 +12,7 @@ from dataclasses import asdict
 from datetime import datetime
 
 from loguru import logger
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_admin.dao.config_dao import ConfigDao
@@ -145,3 +146,74 @@ class MemorySnapshotConfigService:
         if row is None:
             return load_memory_snapshot_config()
         return config_from_payload(cls._row_to_payload(row))
+
+    @classmethod
+    async def _load_config_row_async(cls, db: AsyncSession) -> SysConfig | None:
+        """读取配置行，不存在时返回 None（异步主方法，语义与同步版一致）。"""
+        return await ConfigDao.get_config_detail_by_key(db, MEMORY_SNAPSHOT_CONFIG_KEY)
+
+    @classmethod
+    async def get_config_async(cls, db: AsyncSession) -> dict:
+        """
+        读取诊断快照配置，不存在时自动初始化默认行（异步主方法，语义与同步版一致）。
+
+        :param db: 异步数据库会话
+        :return: 响应 payload（camelCase 字段 + 更新时间/操作人）
+        """
+        row = await cls._load_config_row_async(db)
+        if row is None:
+            row = cls._seed_config_row(db)
+            db.add(row)
+            await db.commit()
+            await db.refresh(row)
+            logger.info(f"初始化内存诊断快照默认配置: key={MEMORY_SNAPSHOT_CONFIG_KEY}")
+        parsed = cls._row_to_payload(row)
+        payload = config_from_payload(parsed)
+        return {
+            "enabled": payload.enabled,
+            "rssThresholdMb": payload.rss_threshold_mb,
+            "topLines": payload.top_lines,
+            "cooldownSeconds": payload.cooldown_seconds,
+            "updateTime": row.update_time,
+            "updateBy": row.update_by,
+        }
+
+    @classmethod
+    async def update_config_async(cls, db: AsyncSession, payload: dict, operator: str) -> dict:
+        """
+        保存诊断快照配置（不存在时初始化），返回保存后的生效值（异步主方法，语义与同步版一致）。
+
+        :param db: 异步数据库会话
+        :param payload: 页面提交的字段（enabled/rssThresholdMb/topLines/cooldownSeconds）
+        :param operator: 操作人
+        :return: 保存后的响应 payload
+        """
+        # 先经 config_from_payload 校验并钳制范围，落库与生效使用同一份值。
+        validated = config_from_payload(payload)
+        store_payload = {
+            "enabled": validated.enabled,
+            "rssThresholdMb": validated.rss_threshold_mb,
+            "topLines": validated.top_lines,
+            "cooldownSeconds": validated.cooldown_seconds,
+        }
+        row = await cls._load_config_row_async(db)
+        if row is None:
+            row = cls._seed_config_row(db)
+            db.add(row)
+        row.config_value = json.dumps(store_payload, ensure_ascii=False)
+        row.update_by = operator
+        row.update_time = datetime.now()
+        await db.commit()
+        await db.refresh(row)
+        logger.info(
+            f"修改内存诊断快照配置: enabled={validated.enabled}, thresholdMb={validated.rss_threshold_mb}, "
+            f"topLines={validated.top_lines}, cooldownSeconds={validated.cooldown_seconds}, operator={operator}"
+        )
+        return {
+            "enabled": validated.enabled,
+            "rssThresholdMb": validated.rss_threshold_mb,
+            "topLines": validated.top_lines,
+            "cooldownSeconds": validated.cooldown_seconds,
+            "updateTime": row.update_time,
+            "updateBy": row.update_by,
+        }

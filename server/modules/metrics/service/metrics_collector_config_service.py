@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from loguru import logger
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from modules.metrics.dao.metrics_collector_dao import MetricsCollectorDao
@@ -206,3 +207,118 @@ class MetricsCollectorConfigService:
     def decrypt_profile_password(cls, row: MetricsCollectorProfile) -> str:
         """解密指定配置的认证密码，供采集线程推送时使用。"""
         return decrypt_password(row.auth_password_cipher)
+
+    @classmethod
+    async def list_collectors_async(cls, db: AsyncSession) -> list[dict]:
+        """查询全部采集服务配置（异步主方法，语义与同步版一致）。"""
+        return [cls.to_response(row) for row in await MetricsCollectorDao.list_profiles_async(db)]
+
+    @classmethod
+    async def get_collector_async(cls, db: AsyncSession, profile_id: int) -> dict | None:
+        """查询单个采集服务配置（异步主方法，语义与同步版一致）。"""
+        row = await MetricsCollectorDao.get_profile_async(db, profile_id)
+        return cls.to_response(row) if row else None
+
+    @classmethod
+    async def create_collector_async(
+        cls, db: AsyncSession, model: MetricsCollectorSaveModel, operator: str
+    ) -> ServiceResult:
+        """新增采集服务，密码明文加密后落库（异步主方法，语义与同步版一致）。"""
+        name = model.profile_name.strip()
+        if not name:
+            return ServiceResult(False, "采集服务名称不能为空")
+        for row in await MetricsCollectorDao.list_profiles_async(db):
+            if row.profile_name == name:
+                return ServiceResult(False, f"采集服务名称已存在: {name}")
+        values = {
+            "profile_name": name,
+            "enabled": model.enabled,
+            "push_url": model.push_url.strip(),
+            "auth_user": model.auth_user.strip(),
+            "auth_password_cipher": encrypt_password(model.auth_password) if model.auth_password else "",
+            "job_label": model.job_label.strip() or "QTR",
+            "instance_label": model.instance_label.strip() or "TEST_ENV",
+            "machine_label": model.machine_label.strip(),
+            "interval_seconds": model.interval_seconds,
+            "batch_size": model.batch_size,
+            "timeout_seconds": model.timeout_seconds,
+            "extended_enabled": model.extended_enabled,
+            "revision": 1,
+            "create_by": operator,
+            "update_by": operator,
+            "remark": model.remark or "",
+        }
+        row = await MetricsCollectorDao.add_profile_async(db, values)
+        await db.commit()
+        logger.info(f"新增采集服务: id={row.profile_id}, name={name}, enabled={model.enabled}, operator={operator}")
+        return ServiceResult(True, "新增成功", {"profileId": row.profile_id})
+
+    @classmethod
+    async def update_collector_async(
+        cls, db: AsyncSession, profile_id: int, model: MetricsCollectorSaveModel, operator: str
+    ) -> ServiceResult:
+        """修改采集服务；revision 自增触发采集线程热生效，未填密码时保留旧密码（异步主方法，语义与同步版一致）。"""
+        row = await MetricsCollectorDao.get_profile_async(db, profile_id)
+        if not row:
+            return ServiceResult(False, "采集服务不存在")
+        name = model.profile_name.strip()
+        if not name:
+            return ServiceResult(False, "采集服务名称不能为空")
+        for other in await MetricsCollectorDao.list_profiles_async(db):
+            if other.profile_id != profile_id and other.profile_name == name:
+                return ServiceResult(False, f"采集服务名称已存在: {name}")
+        values = {
+            "profile_name": name,
+            "enabled": model.enabled,
+            "push_url": model.push_url.strip(),
+            "auth_user": model.auth_user.strip(),
+            "job_label": model.job_label.strip() or "QTR",
+            "instance_label": model.instance_label.strip() or "TEST_ENV",
+            "machine_label": model.machine_label.strip(),
+            "interval_seconds": model.interval_seconds,
+            "batch_size": model.batch_size,
+            "timeout_seconds": model.timeout_seconds,
+            "extended_enabled": model.extended_enabled,
+            "revision": row.revision + 1,
+            "update_by": operator,
+            "remark": model.remark or "",
+        }
+        if model.auth_password:
+            values["auth_password_cipher"] = encrypt_password(model.auth_password)
+        await MetricsCollectorDao.update_profile_async(db, profile_id, values)
+        await db.commit()
+        logger.info(
+            f"修改采集服务: id={profile_id}, name={name}, enabled={model.enabled}, "
+            f"password_changed={bool(model.auth_password)}, operator={operator}"
+        )
+        return ServiceResult(True, "修改成功")
+
+    @classmethod
+    async def update_collector_status_async(
+        cls, db: AsyncSession, profile_id: int, enabled: bool, operator: str
+    ) -> ServiceResult:
+        """启停采集服务；仅切换 enabled 并自增 revision，其他配置保持不变（异步主方法，语义与同步版一致）。"""
+        row = await MetricsCollectorDao.get_profile_async(db, profile_id)
+        if not row:
+            return ServiceResult(False, "采集服务不存在")
+        if bool(row.enabled) == enabled:
+            return ServiceResult(True, "状态未变化")
+        await MetricsCollectorDao.update_profile_async(
+            db,
+            profile_id,
+            {"enabled": enabled, "revision": row.revision + 1, "update_by": operator},
+        )
+        await db.commit()
+        logger.info(f"切换采集服务状态: id={profile_id}, name={row.profile_name}, enabled={enabled}, operator={operator}")
+        return ServiceResult(True, "启停成功" if enabled else "停止成功")
+
+    @classmethod
+    async def delete_collector_async(cls, db: AsyncSession, profile_id: int, operator: str) -> ServiceResult:
+        """删除采集服务；运行中的线程会因配置消失在下一轮轮询中自动停止（异步主方法，语义与同步版一致）。"""
+        row = await MetricsCollectorDao.get_profile_async(db, profile_id)
+        if not row:
+            return ServiceResult(False, "采集服务不存在")
+        await MetricsCollectorDao.delete_profile_async(db, profile_id)
+        await db.commit()
+        logger.info(f"删除采集服务: id={profile_id}, name={row.profile_name}, operator={operator}")
+        return ServiceResult(True, "删除成功")
