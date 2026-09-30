@@ -706,16 +706,22 @@ class TicketAiAnalysisService:
     ) -> Path | None:
         """
         为指定 Provider 准备独立的配置目录。
-        - codex: 复制 CODEX_HOME 到 .ai_home/
-        - claude: 无需额外配置（Claude Code 自动管理 .claude/），仅写 .env
+        - codex: 复制 CODEX_HOME 到 .codex_home/
+        - claude: 创建任务级 .claude_home/ 并通过 CLAUDE_CONFIG_DIR 指向它，
+          隔离用户级 ~/.claude/settings.json。该文件若由桌面代理类工具托管，
+          会强制注入 ANTHROPIC_BASE_URL 指向本机代理端口，其优先级高于任务
+          工作区 .env 与进程环境变量，导致 Worker 连接被拒（Connection refused）。
+          鉴权与端点改由 .env（_prepare_claude_env 写入）+ 进程环境变量下发。
         :param workspace_dir: 任务工作区
         :param provider_type: Provider 类型
         :param provider_env_overrides: 环境变量覆盖项
-        :return: 配置目录路径（claude 时返回 None）
+        :return: 配置目录路径（claude 为任务级 .claude_home/，codex 为 .codex_home/）
         """
         if provider_type == "claude":
             cls._prepare_claude_env(workspace_dir, provider_env_overrides)
-            return None
+            claude_home = workspace_dir / ".claude_home"
+            claude_home.mkdir(parents=True, exist_ok=True)
+            return claude_home
         return cls._prepare_codex_home(workspace_dir, provider_env_overrides)
 
     @classmethod
@@ -734,10 +740,16 @@ class TicketAiAnalysisService:
         env_lines: list[str] = []
         api_key = str(overrides.get("ANTHROPIC_API_KEY") or overrides.get("OPENAI_API_KEY") or "").strip()
         base_url = str(overrides.get("ANTHROPIC_BASE_URL") or overrides.get("OPENAI_BASE_URL") or "").strip()
+        # Claude Code 会在 BASE_URL 后自行追加 /v1/messages；服务端下发的地址是
+        # OpenAI 风格（带 /v1 后缀），直接使用会拼出 /v1/v1/messages 返回 404，
+        # 并被 Claude Code 伪装成"模型不存在"。这里统一归一化为根地址。
+        normalized_base_url = base_url.rstrip("/")
+        if normalized_base_url.endswith("/v1"):
+            normalized_base_url = normalized_base_url[: -len("/v1")]
         if api_key:
             env_lines.append(f"ANTHROPIC_API_KEY={api_key}")
-        if base_url:
-            env_lines.append(f"ANTHROPIC_BASE_URL={base_url}")
+        if normalized_base_url:
+            env_lines.append(f"ANTHROPIC_BASE_URL={normalized_base_url}")
         # 可观测遥测变量：透传 OTEL/CLAUDE_CODE 开关与 TRACEPARENT，供 Claude Code 原生上报
         for otel_key in (
             "OTEL_EXPORTER_OTLP_ENDPOINT",
@@ -794,7 +806,7 @@ class TicketAiAnalysisService:
     ) -> dict[str, str]:
         """
         加载 Worker 执行环境变量。
-        :param ai_home: 配置目录（codex），claude 时为 None
+        :param ai_home: 任务级配置目录（codex 为 .codex_home/，claude 为 .claude_home/）
         :param provider_type: Provider 类型
         :param provider_env_overrides: Provider 环境变量覆盖项（claude 时需并入进程环境）
         :return: 环境变量字典
@@ -806,6 +818,17 @@ class TicketAiAnalysisService:
             for key, value in (provider_env_overrides or {}).items():
                 if key and value not in (None, ""):
                     env_values[str(key)] = str(value)
+            # BASE_URL 归一化：Claude Code 自行追加 /v1/messages，服务端下发的
+            # OpenAI 风格地址（带 /v1）会拼出 /v1/v1/messages 而 404。
+            claude_base_url = str(env_values.get("ANTHROPIC_BASE_URL") or "").strip().rstrip("/")
+            if claude_base_url.endswith("/v1"):
+                env_values["ANTHROPIC_BASE_URL"] = claude_base_url[: -len("/v1")]
+            # 指向任务级配置目录，隔离用户级 ~/.claude/settings.json 中可能
+            # 托管的 env 强制项（如 ANTHROPIC_BASE_URL 指向本机代理端口）。
+            # Claude Code 对 settings.json env 的取值优先级高于外部环境变量，
+            # 只有把配置目录整个换掉才能避免被覆盖。
+            if ai_home is not None:
+                env_values["CLAUDE_CONFIG_DIR"] = str(ai_home)
             return env_values
         # Codex: 读取隔离配置目录
         env_values = cls._load_codex_env(ai_home) if ai_home else {}
@@ -970,7 +993,7 @@ class TicketAiAnalysisService:
         实现过程：
         1. 保留首次执行产物：把首次 result.json/stdout/stderr 转存为
            result.attempt1.json 等文件，避免被重试覆盖后丢失现场；
-        2. resume 同一会话（codex 复制 .ai_home / claude 复制 .claude），
+        2. resume 同一会话（codex 复制 .codex_home / claude 复制 .claude_home），
            以纠错指令（要求重新输出合法 JSON、转义字符串内双引号）为 prompt
            再执行一轮 Worker（仅一轮，不递归）；
         3. 重新解析重试结果：成功则合并两轮 token 用量后返回成功响应，
@@ -1748,8 +1771,11 @@ class TicketAiAnalysisService:
     ) -> tuple[bool, str | list[str]]:
         """
         Resume 时将上一次任务的会话数据复制到当前工作区。
-        - codex: 复制 .ai_home/ 目录
-        - claude: 复制 .claude/ 目录
+        - codex: 复制 .codex_home/ 目录
+        - claude: 复制 .claude_home/ 目录（CLAUDE_CONFIG_DIR，含 projects/ 会话历史），
+          并把 projects/<旧工作区slug> 重命名为当前工作区 slug（Claude Code 按
+          cwd 路径 slug 归档会话，目录名不变则新工作区下找不到会话）；
+          最后返回显式 --resume <session-id>（-p 模式下 --resume 必须带会话 ID）。
         :param workspace_dir: 当前任务工作区
         :param provider_type: Provider 类型
         :param resume_from_workspace: 上次任务的 workspace 路径
@@ -1769,17 +1795,38 @@ class TicketAiAnalysisService:
 
         try:
             if provider_type == "claude":
-                # 复制 .claude/ 目录到当前 workspace
-                src_claude = source_ws / ".claude"
-                dst_claude = workspace_dir / ".claude"
-                if src_claude.exists() and not dst_claude.exists():
-                    shutil.copytree(src_claude, dst_claude)
-                    logger.info(f"已复制 Claude 会话: {src_claude} → {dst_claude}")
-                return True, [str(resume_flag)]
+                # Claude 会话历史保存在 CLAUDE_CONFIG_DIR 的 projects/<cwd-slug>/ 下
+                # （cwd 为任务工作区，slug 由路径转换而来），而非工作区下的 .claude/。
+                src_home = source_ws / ".claude_home"
+                dst_home = workspace_dir / ".claude_home"
+                if not src_home.exists():
+                    logger.warning(f"Resume 源工作区无 Claude 会话配置目录: {src_home}")
+                    return False, []
+                if not dst_home.exists():
+                    shutil.copytree(src_home, dst_home)
+                    logger.info(f"已复制 Claude 会话配置目录: {src_home} → {dst_home}")
+                # 把源工作区 slug 目录改名为当前工作区 slug，Claude Code 才能在
+                # 新 cwd 下检索到该会话；会话内容无需改写。
+                src_slug = cls._claude_project_slug(source_ws)
+                dst_slug = cls._claude_project_slug(workspace_dir)
+                src_project_dir = dst_home / "projects" / src_slug
+                dst_project_dir = dst_home / "projects" / dst_slug
+                if src_project_dir.exists() and src_slug != dst_slug:
+                    if dst_project_dir.exists():
+                        shutil.rmtree(src_project_dir, ignore_errors=True)
+                    else:
+                        src_project_dir.rename(dst_project_dir)
+                        logger.info(f"已重命名 Claude 会话 slug 目录: {src_slug} → {dst_slug}")
+                # -p 模式下 --resume 必须显式携带会话 ID；取该项目下最近的会话文件。
+                session_id = cls._find_latest_claude_session_id(dst_project_dir)
+                if not session_id:
+                    logger.warning(f"未在 {dst_project_dir} 找到可 resume 的 Claude 会话")
+                    return False, []
+                return True, [str(resume_flag), session_id]
             else:
-                # codex: 复制 .ai_home/ 目录
-                src_home = source_ws / ".ai_home"
-                dst_home = workspace_dir / ".ai_home"
+                # codex: 复制 .codex_home/ 目录
+                src_home = source_ws / ".codex_home"
+                dst_home = workspace_dir / ".codex_home"
                 if src_home.exists() and not dst_home.exists():
                     shutil.copytree(src_home, dst_home)
                     logger.info(f"已复制 Codex 会话: {src_home} → {dst_home}")
@@ -1787,6 +1834,35 @@ class TicketAiAnalysisService:
         except Exception as exc:
             logger.warning(f"复制 Resume 会话失败: provider={provider_type}, error={exc}")
             return False, []
+
+    @staticmethod
+    def _claude_project_slug(workspace_path: Path) -> str:
+        """
+        将工作区绝对路径转换为 Claude Code 的 projects 归档目录 slug。
+        规则与 Claude Code 一致：路径分隔符与冒号统一替换为 -。
+        :param workspace_path: 工作区绝对路径
+        :return: slug 目录名
+        """
+        normalized = str(workspace_path.resolve())
+        return re.sub(r"[^A-Za-z0-9]", "-", normalized)
+
+    @staticmethod
+    def _find_latest_claude_session_id(project_dir: Path) -> str | None:
+        """
+        在 Claude projects 归档目录中查找最近修改的会话文件对应的会话 ID。
+        :param project_dir: .claude_home/projects/<slug>/ 目录
+        :return: 会话 ID（文件名去掉 .jsonl），找不到时返回 None
+        """
+        if not project_dir.exists():
+            return None
+        session_files = sorted(
+            (f for f in project_dir.glob("*.jsonl") if f.is_file()),
+            key=lambda f: f.stat().st_mtime,
+            reverse=True,
+        )
+        if not session_files:
+            return None
+        return session_files[0].stem
 
     @staticmethod
     def _build_hidden_subprocess_kwargs() -> dict[str, Any]:
