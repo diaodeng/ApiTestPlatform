@@ -1161,3 +1161,105 @@ sync_notify 域实现事件循环零线程桥接：
   否则出现伪 diff）；
 - sqlite E2E（真实启动 9099）全分支通过如上，knowledge 修复后
   systemPrompt 正常构建、审计落库正确。
+
+## 批14：embedding 写链路与 Excel 导入全链异步化（rebuild 两模式去阻塞 + 修复批2既存 import 坏链）
+
+**提交**：b69b5bac（6 文件 +735/-32）。
+
+### 范围决策（盘点→归属验证）
+
+- **改造面**：rebuild 接口（`/ticket/similarity/rebuild`）——前端在用
+  （web/src config.js/ticket.js 两处）；run_in_background=True（默认）走
+  FastAPI BackgroundTasks，原同步函数在**事件循环内**执行，长时间重建
+  期间整进程所有请求被阻塞，是本批真实阻塞点；import_excel 接口链
+  （批2 async 化时 controller 未换会话，实锤坏链，见下）；
+- **保留同步**：case 索引链（`_index_executor` 专用 ThreadPoolExecutor，
+  批9 方法论㉞）、`update_ticket`/`create_knowledge_from_ticket`
+  （controller run_in_threadpool 桥接）、sync 大编排
+  （ticket_sync_service/ticket_sync_post_process_service，阶段5 边界）；
+- similarity_query sync 版补偿刷新（missing/stale 时同步 vectorize）
+  走 threadpool 同步域合法（批4 已定语义：async 版不补偿）。
+
+### 修复批2 既存坏链（import_excel）
+
+- **根因**：批2 把 `import_excel` 改成 async 方法（内部 `await
+  TicketDao.add_ticket` 等已 await 化），但 controller 注入没换——仍是
+  `query_db: Session = Depends(get_db)`，同步 Session 传给 async DAO 的
+  `await db.execute(...)` 必然 `TypeError: object
+  ChunkedIteratorResult can't be used in 'await' expression`——该接口
+  自批2 起线上必挂（sqlite 直测实锤）；
+- **修复**：controller 换 `async_get_db`；service 内部遗留同步点全部
+  async 化：`_resolve_import_relation_fields`（query_db.query → select
+  化 await execute）、`_save_rca_async`（upsert_rca_sync → upsert_rca）、
+  版本关联 `assign_detected_ticket_version` await 化（async 版已存在，
+  sync 版调用是批2漏改）、`add_event_sync → add_event`、
+  `vectorize_tickets_for_scene → _async`、commit/rollback await 化；
+- **教训**：方法 async 化时必须同步审计 controller 的会话注入类型——
+  async 方法签名注解 AsyncSession 不拦运行期，注入 Session 只在真实
+  请求时炸（pytest 打桩遮蔽，E2E 未覆盖该接口所以漏到批14 才发现）。
+
+### embedding service async 方法群（10 个，反向双态）
+
+- `vectorize_ticket_async`：与 sync 版逐行对齐（profile upsert →
+  get_metadata → 内容哈希 → 幂等跳过判定 → embed_text_async → 审计
+  写入 → upsert_embedding_record → Qdrant 同步判定）；
+- `vectorize_tickets_async`/`vectorize_ticket_for_scene_async`/
+  `vectorize_tickets_for_scene_async`：批量与场景开关包装；
+- `rebuild_ticket_embeddings_async`：分批循环逐行对齐（外部失败熔断
+  abort 语义、幂等跳过计数、Qdrant 缓存同步计数全保留）；
+- `rebuild_with_independent_session_async`（后台入口，async def 供
+  BackgroundTasks 事件循环 await）/`rebuild_result_with_independent_
+  session_async`（前台直 await 入口）——均 AsyncSessionLocal 独立会话；
+- `_write_embedding_execution_record_async`：审计走 AsyncSessionLocal
+  独立会话 + add_ai_task_execution_services_async；
+- `_upsert_qdrant_ticket_async`：httpx.AsyncClient 外发；
+- DAO 缺口 4 方法（upsert_embedding_record/upsert_ticket_similarity_
+  profile/list+count_tickets_for_embedding 的 _async）、profile service
+  补 `upsert_profile_async`。
+
+### E2E 分支覆盖
+
+- rebuild 前台模式：local_hash 1 工单 processed=1、idempotentSkipped=1
+  （内容哈希幂等跳过判定正确）、qdrantSynced=False；
+- rebuild 后台模式：mode=background 响应后事件循环 await 执行完成，
+  trace_id 串联日志（rebuild_with_independent_session_async → 重建
+  结束）；
+- rebuild 外部 Embedding 模式：假地址触发 `外部Embedding生成失败，
+  严格模式不回退本地哈希` 熔断（abortReason 语义正确），失败路径无
+  审计记录（token_usage 为空不落审计=既有语义）；假 embeddings 服务
+  成功路径 + 直调验证审计写入成功（status=success、token_usage 落库）；
+- import 接口（坏链修复验证）：2 行导入→1 成功 1 重复号跳过；
+  工单+RCA+2 条版本关联+128 维向量记录（quality_status=ready）+
+  相似画像全部落库；embeddingCount=1（场景开关命中）。
+
+### 已知边界（sqlite 环境特有）
+
+- sqlite 下重建主会话持写锁未提交时，审计独立会话 INSERT 触发
+  `database is locked`，被设计内的 try/except 兜住只记告警不影响主
+  流程；MySQL（生产）行级锁不同表无此冲突，属 sqlite 环境特有限制，
+  不作代码处理。
+
+### 方法论
+
+- ㊿C 方法 async 化时必须同步审计 controller 会话注入——async 方法
+  的 AsyncSession 注解是装饰不拦截运行期，同步 Session 传入只在真实
+  请求炸且 pytest 打桩遮蔽；判断方法：grep controller 的 Depends 注入
+  与 service await 调用链交叉核对；
+- ㊿D FastAPI BackgroundTasks 加同步函数 = 事件循环内阻塞执行（响应
+  已返回但仍占循环）——长任务必须 async def 化或改线程池；"后台"
+  不等于不阻塞，要看任务函数的执行载体；
+- ㊿E DAO 方法名带不带 _async 后缀不统一（早期迁移 list_rca_by_ticket_ids
+  是 async 无后缀，批13 后统一加后缀）——脚本迁移前先 grep 确认
+  async 版真实名称，不能按命名规律推断（批8 方法论㉚的变体）；
+- ㊿F sqlite 并发写锁：主会话写事务未提交时独立会话 INSERT 报
+  database is locked——E2E 验证独立会话写入需避开主会话持锁窗口或
+  直调验证，MySQL 无此限制。
+
+### 验证
+
+- AST 双向扫描：async 方法体内 _async 调用漏 await=1（async for 语法
+  既有误报，批4 方法论⑬）；同步函数调 async-only DAO=0（310 个
+  async-only 方法）；
+- pytest 失败集与批13 基线 IDENTICAL（30 项）；ruff 归一化 IDENTICAL
+  （再次踩 ㊿B 归一化模式不一致伪 diff，本次 sed 与基线生成对齐后通过）；
+- sqlite E2E 如上全分支通过，never awaited=0。
