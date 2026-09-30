@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import asyncio
 import hashlib
@@ -3698,60 +3698,6 @@ class TicketAiAnalysisService:
             )
         return decorate(mapping_query.all())
 
-    @classmethod
-    def save_repo_mapping_services(
-        cls,
-        db: Session,
-        mapping_object: TicketAiRepoMappingCreateModel | TicketAiRepoMappingUpdateModel,
-        current_user: CurrentUserModel,
-    ) -> CrudResponseModel:
-        """
-        保存工单 AI 仓库映射。
-        :param db: 数据库会话
-        :param mapping_object: 映射参数
-        :param current_user: 当前登录用户
-        :return: 保存结果
-        """
-        now = datetime.now()
-        payload = mapping_object.model_dump(exclude_none=True, by_alias=False)
-        version = (
-            TicketVersionDao.get_version_by_id_sync(db, int(payload["version_id"]))
-            if payload.get("version_id")
-            else None
-        )
-        if not version:
-            return CrudResponseModel(is_success=False, message="请选择版本中心中的有效版本")
-        payload["version_id"] = version.version_id
-        payload["project_id"] = version.project_id
-        payload["project_name"] = version.project_name
-        payload["worker_command"] = payload.get("worker_command") or cls._get_config_text(
-            db, cls.CONFIG_WORKER_COMMAND, cls.DEFAULT_WORKER_COMMAND
-        )
-        payload["create_by"] = payload.get("create_by") or cls._user_name(current_user)
-        payload["update_by"] = cls._user_name(current_user)
-        payload["update_time"] = now
-        try:
-            if "mapping_id" in payload and payload["mapping_id"]:
-                mapping = TicketAiDao.get_repo_mapping_by_id(db, int(payload["mapping_id"]))
-                if not mapping:
-                    return CrudResponseModel(is_success=False, message="仓库映射不存在")
-                payload.pop("mapping_id", None)
-                mapping.is_default = bool(payload.get("is_default"))
-                if mapping.is_default:
-                    cls._mark_repo_default_if_needed(db, mapping, mapping.mapping_id)
-                TicketAiDao.update_repo_mapping(db, mapping.mapping_id, payload)
-                db.commit()
-                return CrudResponseModel(is_success=True, message="更新成功")
-            payload["create_time"] = now
-            mapping = TicketAiRepoMapping(**payload)
-            TicketAiDao.add_repo_mapping(db, mapping)
-            if mapping.is_default:
-                cls._mark_repo_default_if_needed(db, mapping, mapping.mapping_id)
-            db.commit()
-            return CrudResponseModel(is_success=True, message="新增成功")
-        except Exception:
-            db.rollback()
-            raise
 
     @classmethod
     def delete_repo_mapping_services(cls, db: Session, mapping_id: int) -> CrudResponseModel:

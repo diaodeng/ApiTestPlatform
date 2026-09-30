@@ -188,20 +188,6 @@ class AgentService:
 
         return result
 
-    @classmethod
-    def get_agent_detail_services_sync(cls, query_db, agent_code: str) -> AgentModel:
-        """
-        获取Agent详细信息service（同步链路，供未迁移域过渡使用）
-        :param query_db: 同步orm对象
-        :param agent_code: AgentCode
-        :return: AgentCode对应的信息
-        """
-        from module_hrm.entity.do.agent_do import QtrAgent
-
-        agent = query_db.query(QtrAgent).filter(QtrAgent.agent_code == agent_code, QtrAgent.del_flag == 1).first()
-        result = AgentModel(**CamelCaseUtil.transform_result(agent))
-
-        return result
 
     @classmethod
     async def get_agent_detail_services_controller(cls, query_db: AsyncSession, agent_code: str) -> AgentModel:

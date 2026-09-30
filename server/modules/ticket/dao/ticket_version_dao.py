@@ -79,31 +79,6 @@ class TicketVersionDao:
         )
         return (await db.execute(stmt)).scalars().all()
 
-    @classmethod
-    def build_version_query_sync(cls, db: Session, query: TicketVersionQueryModel):
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        keyword = str(query.keyword or "").strip()
-        return (
-            db.query(TicketVersion)
-            .filter(
-                TicketVersion.project_id == query.project_id if query.project_id else True,
-                TicketVersion.lifecycle_status == query.lifecycle_status if query.lifecycle_status else True,
-                TicketVersion.enabled == query.enabled if query.enabled is not None else True,
-                or_(
-                    TicketVersion.version_key.like(f"%{keyword}%"),
-                    TicketVersion.version_name.like(f"%{keyword}%"),
-                    TicketVersion.project_name.like(f"%{keyword}%"),
-                )
-                if keyword
-                else True,
-            )
-            .order_by(
-                TicketVersion.project_id.asc(),
-                TicketVersion.lifecycle_status.asc(),
-                TicketVersion.planned_release_at.desc(),
-                TicketVersion.version_key.desc(),
-            )
-        )
 
     @classmethod
     async def add_version(cls, db: AsyncSession, version: TicketVersion) -> TicketVersion:
@@ -124,10 +99,6 @@ class TicketVersionDao:
         """更新项目版本。"""
         await db.execute(update(TicketVersion).where(TicketVersion.version_id == version_id).values(**data))
 
-    @classmethod
-    def update_version_sync(cls, db: Session, version_id: int, data: dict) -> None:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        db.query(TicketVersion).filter(TicketVersion.version_id == version_id).update(data)
 
     @classmethod
     async def list_releases(cls, db: AsyncSession, version_id: int) -> list[TicketVersionRelease]:
@@ -139,15 +110,6 @@ class TicketVersionDao:
         )
         return list((await db.execute(stmt)).scalars().all())
 
-    @classmethod
-    def list_releases_sync(cls, db: Session, version_id: int) -> list[TicketVersionRelease]:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        return (
-            db.query(TicketVersionRelease)
-            .filter(TicketVersionRelease.version_id == version_id)
-            .order_by(TicketVersionRelease.released_at.desc(), TicketVersionRelease.update_time.desc())
-            .all()
-        )
 
     @classmethod
     async def get_release_by_id(cls, db: AsyncSession, release_id: int) -> TicketVersionRelease | None:
@@ -158,10 +120,6 @@ class TicketVersionDao:
             .first()
         )
 
-    @classmethod
-    def get_release_by_id_sync(cls, db: Session, release_id: int) -> TicketVersionRelease | None:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        return db.query(TicketVersionRelease).filter(TicketVersionRelease.release_id == release_id).first()
 
     @classmethod
     async def add_release(cls, db: AsyncSession, release: TicketVersionRelease) -> TicketVersionRelease:
@@ -170,12 +128,6 @@ class TicketVersionDao:
         await db.flush()
         return release
 
-    @classmethod
-    def add_release_sync(cls, db: Session, release: TicketVersionRelease) -> TicketVersionRelease:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        db.add(release)
-        db.flush()
-        return release
 
     @classmethod
     async def update_release(cls, db: AsyncSession, release_id: int, data: dict) -> None:
@@ -183,7 +135,3 @@ class TicketVersionDao:
         stmt = update(TicketVersionRelease).where(TicketVersionRelease.release_id == release_id).values(**data)
         await db.execute(stmt)
 
-    @classmethod
-    def update_release_sync(cls, db: Session, release_id: int, data: dict) -> None:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        db.query(TicketVersionRelease).filter(TicketVersionRelease.release_id == release_id).update(data)

@@ -1,4 +1,4 @@
-﻿import math
+import math
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
@@ -691,13 +691,6 @@ class TicketDao:
         rows = (await db.execute(select(Ticket.ticket_no).where(Ticket.ticket_no.in_(ticket_nos)))).all()
         return {row[0] for row in rows}
 
-    @classmethod
-    def get_existing_ticket_nos_sync(cls, db: Session, ticket_nos: list[str]) -> set[str]:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        if not ticket_nos:
-            return set()
-        rows = db.query(Ticket.ticket_no).filter(Ticket.ticket_no.in_(ticket_nos)).all()
-        return {row[0] for row in rows}
 
     @classmethod
     async def list_tickets_by_nos(cls, db: AsyncSession, ticket_nos: list[str]) -> list[Ticket]:
@@ -965,83 +958,6 @@ class TicketDao:
         result.page_current = query.page_num
         return result
 
-    @classmethod
-    def get_tickets_for_sync(
-        cls,
-        db: Session,
-        *,
-        consumer: str,
-        limit: int = 50,
-        include_closed: bool = True,
-    ) -> list[Ticket]:
-        """
-        按消费者拉取未同步或存在新版本的工单。
-        :param db: 数据库会话
-        :param consumer: 消费者标识
-        :param limit: 最大返回条数
-        :param include_closed: 是否包含结束状态工单
-        :return: 待同步工单列表
-        """
-        safe_limit = min(max(int(limit or 50), 1), 200)
-        query = db.query(Ticket).filter(Ticket.del_flag == "0")
-        if not include_closed:
-            query = query.filter(
-                ~Ticket.status.in_(
-                    [
-                        "closed",
-                        "rejected",
-                        "non_problem",
-                        "design_as_expected",
-                        "user_misoperation",
-                        "duplicated",
-                    ]
-                )
-            )
-        result: list[Ticket] = []
-        consumer_key = str(consumer or "").strip()
-        pulled_retry_seconds = 30 * 60
-        now = datetime.now()
-        scan_offset = 0
-        scan_limit = max(safe_limit * 4, 200)
-        ordered_query = query.order_by(Ticket.update_time.asc(), Ticket.create_time.asc())
-        while len(result) < safe_limit:
-            rows = ordered_query.offset(scan_offset).limit(scan_limit).all()
-            if not rows:
-                break
-            scan_offset += len(rows)
-            for ticket in rows:
-                extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
-                sync_meta = extra_data.get("external_sync") if isinstance(extra_data.get("external_sync"), dict) else {}
-                state = sync_meta.get("sync_state") if isinstance(sync_meta.get("sync_state"), dict) else {}
-                publish_status = str(state.get("publish_status") or "").strip()
-                if not bool(state.get("publish_ready", True)) and publish_status != "processing_ai":
-                    continue
-                consumers = state.get("consumers") if isinstance(state.get("consumers"), dict) else {}
-                consumer_state = consumers.get(consumer_key) if isinstance(consumers.get(consumer_key), dict) else {}
-                current_revision = int(sync_meta.get("revision") or 0)
-                delivered_revision = int(consumer_state.get("delivered_revision") or 0)
-                consumer_status = str(consumer_state.get("status") or "").strip().lower()
-                last_revision = int(consumer_state.get("last_revision") or 0)
-                last_pulled_at = _parse_sync_time(consumer_state.get("delivered_at") or state.get("last_pulled_at"))
-                pulled_active = (
-                    consumer_status == "pulled"
-                    and last_revision == current_revision
-                    and last_pulled_at is not None
-                    and (now - last_pulled_at).total_seconds() < pulled_retry_seconds
-                )
-                pulled_expired = (
-                    consumer_status == "pulled"
-                    and last_revision == current_revision
-                    and (last_pulled_at is None or (now - last_pulled_at).total_seconds() >= pulled_retry_seconds)
-                )
-                should_return_ticket = (delivered_revision < current_revision and not pulled_active) or pulled_expired
-                if current_revision > 0 and should_return_ticket:
-                    result.append(ticket)
-                if len(result) >= safe_limit:
-                    break
-            if len(rows) < scan_limit:
-                break
-        return result
 
     @classmethod
     async def get_tickets_for_sync_async(
@@ -1173,10 +1089,6 @@ class TicketDao:
         """
         await db.execute(update(Ticket).where(Ticket.ticket_id == ticket_id).values(**data))
 
-    @classmethod
-    def delete_ticket_sync(cls, db: Session, ticket_id: int, data: dict) -> None:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        db.query(Ticket).filter(Ticket.ticket_id == ticket_id).update(data)
 
     @classmethod
     async def add_status_history(cls, db: AsyncSession, history: TicketStatusHistory) -> TicketStatusHistory:
@@ -1719,10 +1631,6 @@ class TicketDao:
         stmt = select(WorkflowStatus).order_by(WorkflowStatus.order_num.asc(), WorkflowStatus.create_time.asc())
         return list((await db.execute(stmt)).scalars().all())
 
-    @classmethod
-    def list_workflow_status_sync(cls, db: Session) -> list[WorkflowStatus]:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        return db.query(WorkflowStatus).order_by(WorkflowStatus.order_num.asc(), WorkflowStatus.create_time.asc()).all()
 
     @classmethod
     async def get_workflow_status_by_id(cls, db: AsyncSession, status_id: int) -> WorkflowStatus | None:
@@ -1735,10 +1643,6 @@ class TicketDao:
         stmt = select(WorkflowStatus).where(WorkflowStatus.id == status_id)
         return (await db.execute(stmt)).scalars().first()
 
-    @classmethod
-    def get_workflow_status_by_id_sync(cls, db: Session, status_id: int) -> WorkflowStatus | None:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        return db.query(WorkflowStatus).filter(WorkflowStatus.id == status_id).first()
 
     @classmethod
     async def get_workflow_status_by_code(cls, db: AsyncSession, code: str) -> WorkflowStatus | None:
@@ -1768,12 +1672,6 @@ class TicketDao:
         await db.flush()
         return status
 
-    @classmethod
-    def add_workflow_status_sync(cls, db: Session, status: WorkflowStatus) -> WorkflowStatus:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        db.add(status)
-        db.flush()
-        return status
 
     @classmethod
     async def update_workflow_status(cls, db: AsyncSession, status_id: int, data: dict) -> None:
@@ -1786,10 +1684,6 @@ class TicketDao:
         """
         await db.execute(update(WorkflowStatus).where(WorkflowStatus.id == status_id).values(**data))
 
-    @classmethod
-    def update_workflow_status_sync(cls, db: Session, status_id: int, data: dict) -> None:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        db.query(WorkflowStatus).filter(WorkflowStatus.id == status_id).update(data)
 
     @classmethod
     async def delete_workflow_status(cls, db: AsyncSession, status_id: int) -> None:
@@ -1801,10 +1695,6 @@ class TicketDao:
         """
         await db.execute(delete(WorkflowStatus).where(WorkflowStatus.id == status_id))
 
-    @classmethod
-    def delete_workflow_status_sync(cls, db: Session, status_id: int) -> None:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        db.query(WorkflowStatus).filter(WorkflowStatus.id == status_id).delete()
 
     @classmethod
     async def list_workflow_transition(cls, db: AsyncSession) -> list[WorkflowTransition]:
@@ -1816,10 +1706,6 @@ class TicketDao:
         stmt = select(WorkflowTransition).order_by(WorkflowTransition.create_time.asc())
         return list((await db.execute(stmt)).scalars().all())
 
-    @classmethod
-    def list_workflow_transition_sync(cls, db: Session) -> list[WorkflowTransition]:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        return db.query(WorkflowTransition).order_by(WorkflowTransition.create_time.asc()).all()
 
     @classmethod
     async def get_workflow_transition_by_id(cls, db: AsyncSession, transition_id: int) -> WorkflowTransition | None:
@@ -1832,10 +1718,6 @@ class TicketDao:
         stmt = select(WorkflowTransition).where(WorkflowTransition.id == transition_id)
         return (await db.execute(stmt)).scalars().first()
 
-    @classmethod
-    def get_workflow_transition_by_id_sync(cls, db: Session, transition_id: int) -> WorkflowTransition | None:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        return db.query(WorkflowTransition).filter(WorkflowTransition.id == transition_id).first()
 
     @classmethod
     async def add_workflow_transition(cls, db: AsyncSession, transition: WorkflowTransition) -> WorkflowTransition:
@@ -1849,12 +1731,6 @@ class TicketDao:
         await db.flush()
         return transition
 
-    @classmethod
-    def add_workflow_transition_sync(cls, db: Session, transition: WorkflowTransition) -> WorkflowTransition:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        db.add(transition)
-        db.flush()
-        return transition
 
     @classmethod
     async def update_workflow_transition(cls, db: AsyncSession, transition_id: int, data: dict) -> None:
@@ -1867,10 +1743,6 @@ class TicketDao:
         """
         await db.execute(update(WorkflowTransition).where(WorkflowTransition.id == transition_id).values(**data))
 
-    @classmethod
-    def update_workflow_transition_sync(cls, db: Session, transition_id: int, data: dict) -> None:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        db.query(WorkflowTransition).filter(WorkflowTransition.id == transition_id).update(data)
 
     @classmethod
     async def delete_workflow_transition(cls, db: AsyncSession, transition_id: int) -> None:
@@ -1882,10 +1754,6 @@ class TicketDao:
         """
         await db.execute(delete(WorkflowTransition).where(WorkflowTransition.id == transition_id))
 
-    @classmethod
-    def delete_workflow_transition_sync(cls, db: Session, transition_id: int) -> None:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        db.query(WorkflowTransition).filter(WorkflowTransition.id == transition_id).delete()
 
     @classmethod
     async def count_status_usage(cls, db: AsyncSession, status_code: str) -> int:
@@ -1926,33 +1794,6 @@ class TicketDao:
         )
         return ticket_count + history_count + transition_count
 
-    @classmethod
-    def count_status_usage_sync(cls, db: Session, status_code: str) -> int:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        ticket_count = db.query(func.count(Ticket.ticket_id)).filter(Ticket.status == status_code).scalar() or 0
-        history_count = (
-            db.query(func.count(TicketStatusHistory.id))
-            .filter(
-                or_(
-                    TicketStatusHistory.from_status == status_code,
-                    TicketStatusHistory.to_status == status_code,
-                )
-            )
-            .scalar()
-            or 0
-        )
-        transition_count = (
-            db.query(func.count(WorkflowTransition.id))
-            .filter(
-                or_(
-                    WorkflowTransition.from_status == status_code,
-                    WorkflowTransition.to_status == status_code,
-                )
-            )
-            .scalar()
-            or 0
-        )
-        return ticket_count + history_count + transition_count
 
     @classmethod
     async def upsert_rca(cls, db: AsyncSession, rca: TicketRca) -> TicketRca:
@@ -2030,14 +1871,6 @@ class TicketDao:
         )
         return (await db.execute(stmt)).scalars().first()
 
-    @classmethod
-    def get_knowledge_sync(cls, db: Session, article_id: int) -> KnowledgeArticle | None:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        return (
-            db.query(KnowledgeArticle)
-            .filter(KnowledgeArticle.article_id == article_id, KnowledgeArticle.del_flag == "0")
-            .first()
-        )
 
     @classmethod
     async def update_knowledge(cls, db: AsyncSession, article_id: int, data: dict) -> None:
@@ -2050,10 +1883,6 @@ class TicketDao:
         """
         await db.execute(update(KnowledgeArticle).where(KnowledgeArticle.article_id == article_id).values(**data))
 
-    @classmethod
-    def update_knowledge_sync(cls, db: Session, article_id: int, data: dict) -> None:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        db.query(KnowledgeArticle).filter(KnowledgeArticle.article_id == article_id).update(data)
 
     @classmethod
     async def get_knowledge_list(cls, db: AsyncSession, query: KnowledgeArticleQueryModel):
@@ -3388,19 +3217,6 @@ class TicketDao:
         stmt = stmt.order_by(SysUser.user_id.asc()).limit(limit)
         return list((await db.execute(stmt)).scalars().all())
 
-    @classmethod
-    def get_user_options_sync(cls, db: Session, keyword: str | None = None, limit: int = 20) -> list[SysUser]:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        query = db.query(SysUser).filter(SysUser.del_flag == "0", SysUser.status == "0")
-        if keyword:
-            query = query.filter(
-                or_(
-                    SysUser.user_name.like(f"%{keyword}%"),
-                    SysUser.nick_name.like(f"%{keyword}%"),
-                    SysUser.phonenumber.like(f"%{keyword}%"),
-                )
-            )
-        return query.order_by(SysUser.user_id.asc()).limit(limit).all()
 
     @classmethod
     async def get_user_by_id(cls, db: AsyncSession, user_id: int | None) -> SysUser | None:

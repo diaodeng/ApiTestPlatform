@@ -1,6 +1,5 @@
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session
 
 from module_admin.entity.vo.common_vo import DataScopeExpr
 from module_hrm.entity.do.agent_do import QtrAgent
@@ -45,15 +44,6 @@ class AgentDao:
 
         return db.query(QtrAgent).filter(QtrAgent.agent_code == agent_code, QtrAgent.del_flag == 1).first()
 
-    @classmethod
-    def get_agent_by_code_sync(cls, db: Session, agent_code: str):
-        """
-        根据agent_code获取在用Agent信息（同步链路，供未迁移域过渡使用，阶段6删除）。
-        :param db: 同步orm对象
-        :param agent_code: AgentCode
-        :return: 在用Agent信息对象
-        """
-        return db.query(QtrAgent).filter(QtrAgent.agent_code == agent_code, QtrAgent.del_flag == 1).first()
 
     @classmethod
     async def get_agent_by_id_controller(cls, db: AsyncSession, agent_id: int):

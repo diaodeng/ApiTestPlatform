@@ -49,13 +49,6 @@ class TicketIssueDao:
         stmt = select(TicketIssue).where(TicketIssue.issue_no == normalized_no, TicketIssue.del_flag == "0")
         return (await db.execute(stmt)).scalars().first()
 
-    @classmethod
-    def get_issue_by_no_sync(cls, db: Session, issue_no: str) -> TicketIssue | None:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        normalized_no = str(issue_no or "").strip()
-        if not normalized_no:
-            return None
-        return db.query(TicketIssue).filter(TicketIssue.issue_no == normalized_no, TicketIssue.del_flag == "0").first()
 
     @classmethod
     async def get_issue_list(cls, db: AsyncSession, query: TicketIssueQueryModel):
@@ -107,12 +100,6 @@ class TicketIssueDao:
         await db.flush()
         return issue
 
-    @classmethod
-    def add_issue_sync(cls, db: Session, issue: TicketIssue) -> TicketIssue:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        db.add(issue)
-        db.flush()
-        return issue
 
     @classmethod
     async def update_issue(cls, db: AsyncSession, issue_id: int, data: dict[str, Any]) -> None:
@@ -126,11 +113,6 @@ class TicketIssueDao:
         await db.execute(update(TicketIssue).where(TicketIssue.issue_id == issue_id).values(**data))
         await db.flush()
 
-    @classmethod
-    def update_issue_sync(cls, db: Session, issue_id: int, data: dict[str, Any]) -> None:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        db.query(TicketIssue).filter(TicketIssue.issue_id == issue_id).update(data)
-        db.flush()
 
     @classmethod
     async def get_ticket_by_id(cls, db: AsyncSession, ticket_id: int | None) -> Ticket | None:
@@ -188,32 +170,6 @@ class TicketIssueDao:
         stmt = stmt.order_by(Ticket.update_time.desc(), Ticket.ticket_id.desc()).limit(safe_limit)
         return list((await db.execute(stmt)).scalars().all())
 
-    @classmethod
-    def search_tickets_for_issue_sync(
-        cls,
-        db: Session,
-        keyword: str | None,
-        project_id: int | None = None,
-        module_id: int | None = None,
-        limit: int = 20,
-    ) -> list[Ticket]:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        normalized_keyword = str(keyword or "").strip()
-        if not normalized_keyword:
-            return []
-        safe_limit = min(max(int(limit or 20), 1), 20)
-        query = db.query(Ticket).filter(
-            Ticket.del_flag == "0",
-            or_(
-                Ticket.ticket_no.like(f"%{normalized_keyword}%"),
-                Ticket.title.like(f"%{normalized_keyword}%"),
-            ),
-        )
-        if project_id:
-            query = query.filter(Ticket.project_id == project_id)
-        if module_id:
-            query = query.filter(Ticket.module_id == module_id)
-        return query.order_by(Ticket.update_time.desc(), Ticket.ticket_id.desc()).limit(safe_limit).all()
 
     @classmethod
     async def list_tickets_by_issue_id(cls, db: AsyncSession, issue_id: int | None) -> list[Ticket]:
@@ -257,17 +213,6 @@ class TicketIssueDao:
         stmt = select(func.count(Ticket.ticket_id)).where(Ticket.issue_id == issue_id, Ticket.del_flag == "0")
         return int((await db.execute(stmt)).scalar() or 0)
 
-    @classmethod
-    def count_tickets_by_issue_id_sync(cls, db: Session, issue_id: int | None) -> int:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        if not issue_id:
-            return 0
-        return int(
-            db.query(func.count(Ticket.ticket_id))
-            .filter(Ticket.issue_id == issue_id, Ticket.del_flag == "0")
-            .scalar()
-            or 0
-        )
 
     @classmethod
     async def update_ticket_issue(
@@ -304,27 +249,6 @@ class TicketIssueDao:
         )
         await db.flush()
 
-    @classmethod
-    def update_ticket_issue_sync(
-        cls,
-        db: Session,
-        ticket_id: int,
-        issue_id: int | None,
-        relation_type: str | None,
-        confirmed: bool,
-        update_by: str,
-    ) -> None:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        db.query(Ticket).filter(Ticket.ticket_id == ticket_id).update(
-            {
-                "issue_id": issue_id,
-                "issue_relation_type": relation_type or "",
-                "issue_confirmed": bool(confirmed),
-                "update_by": update_by,
-                "update_time": datetime.now(),
-            }
-        )
-        db.flush()
 
     @classmethod
     async def list_issue_summary_by_ids(cls, db: AsyncSession, issue_ids: list[int]) -> dict[int, TicketIssue]:
@@ -341,14 +265,6 @@ class TicketIssueDao:
         rows = (await db.execute(stmt)).scalars().all()
         return {row.issue_id: row for row in rows}
 
-    @classmethod
-    def list_issue_summary_by_ids_sync(cls, db: Session, issue_ids: list[int]) -> dict[int, TicketIssue]:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        normalized_ids = [int(item) for item in issue_ids if item]
-        if not normalized_ids:
-            return {}
-        rows = db.query(TicketIssue).filter(TicketIssue.del_flag == "0", TicketIssue.issue_id.in_(normalized_ids)).all()
-        return {row.issue_id: row for row in rows}
 
     @classmethod
     async def get_relation(
@@ -374,25 +290,6 @@ class TicketIssueDao:
         )
         return (await db.execute(stmt)).scalars().first()
 
-    @classmethod
-    def get_relation_sync(
-        cls,
-        db: Session,
-        source_ticket_id: int,
-        target_ticket_id: int,
-        relation_type: str,
-    ) -> TicketRelation | None:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        return (
-            db.query(TicketRelation)
-            .filter(
-                TicketRelation.source_ticket_id == source_ticket_id,
-                TicketRelation.target_ticket_id == target_ticket_id,
-                TicketRelation.relation_type == relation_type,
-                TicketRelation.del_flag == "0",
-            )
-            .first()
-        )
 
     @classmethod
     async def get_relation_by_id(cls, db: AsyncSession, relation_id: int | None) -> TicketRelation | None:
@@ -409,16 +306,6 @@ class TicketIssueDao:
         )
         return (await db.execute(stmt)).scalars().first()
 
-    @classmethod
-    def get_relation_by_id_sync(cls, db: Session, relation_id: int | None) -> TicketRelation | None:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        if not relation_id:
-            return None
-        return (
-            db.query(TicketRelation)
-            .filter(TicketRelation.relation_id == relation_id, TicketRelation.del_flag == "0")
-            .first()
-        )
 
     @classmethod
     async def add_relation(cls, db: AsyncSession, relation: TicketRelation) -> TicketRelation:
@@ -432,12 +319,6 @@ class TicketIssueDao:
         await db.flush()
         return relation
 
-    @classmethod
-    def add_relation_sync(cls, db: Session, relation: TicketRelation) -> TicketRelation:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        db.add(relation)
-        db.flush()
-        return relation
 
     @classmethod
     async def update_relation(cls, db: AsyncSession, relation_id: int, data: dict[str, Any]) -> None:
@@ -451,11 +332,6 @@ class TicketIssueDao:
         await db.execute(update(TicketRelation).where(TicketRelation.relation_id == relation_id).values(**data))
         await db.flush()
 
-    @classmethod
-    def update_relation_sync(cls, db: Session, relation_id: int, data: dict[str, Any]) -> None:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        db.query(TicketRelation).filter(TicketRelation.relation_id == relation_id).update(data)
-        db.flush()
 
     @classmethod
     async def list_relations_by_ticket_ids(cls, db: AsyncSession, ticket_ids: list[int]) -> list[TicketRelation]:
@@ -516,12 +392,3 @@ class TicketIssueDao:
             return []
         return await cls.list_relations_by_ticket_ids(db, ticket_ids)
 
-    @classmethod
-    def list_issue_related_relations_sync(cls, db: Session, issue_id: int | None) -> list[TicketRelation]:
-        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        if not issue_id:
-            return []
-        ticket_ids = [row.ticket_id for row in cls.list_tickets_by_issue_id_sync(db, issue_id) if row.ticket_id]
-        if not ticket_ids:
-            return []
-        return cls.list_relations_by_ticket_ids_sync(db, ticket_ids)
