@@ -1,10 +1,8 @@
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, Request
-from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session
 
-from config.get_db import async_get_db, get_db
+from config.get_db import async_get_db
 from context.request_context import get_current_trace_id
 from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
 from module_admin.entity.vo.user_vo import CurrentUserModel
@@ -120,20 +118,22 @@ async def rebuild_ticket_similarity_embeddings(
     request: Request,
     background_tasks: BackgroundTasks,
     rebuild_object: TicketEmbeddingRebuildRequestModel,
-    query_db: Session = Depends(get_db),
 ):
     """
     重建工单相似度向量接口。
     :param request: 请求对象
     :param background_tasks: FastAPI 后台任务容器
     :param rebuild_object: 重建范围、批大小和 Provider 参数
-    :param query_db: 数据库会话
     :return: 后台提交结果或同步重建摘要
     """
     try:
         if rebuild_object.run_in_background:
             trace_id = get_current_trace_id()
-            background_tasks.add_task(TicketEmbeddingService.rebuild_with_independent_session, rebuild_object, trace_id)
+            # 后台任务为 async def 形态：响应返回后由事件循环 await 执行，
+            # 长时间重建不再阻塞事件循环（服务使用独立异步会话，无需请求会话）
+            background_tasks.add_task(
+                TicketEmbeddingService.rebuild_with_independent_session_async, rebuild_object, trace_id
+            )
             return ResponseUtil.success(
                 data={
                     "mode": "background",
@@ -146,7 +146,7 @@ async def rebuild_ticket_similarity_embeddings(
                 },
                 msg="工单向量重建任务已提交后台执行",
             )
-        result = await run_in_threadpool(TicketEmbeddingService.rebuild_result_with_independent_session, rebuild_object)
+        result = await TicketEmbeddingService.rebuild_result_with_independent_session_async(rebuild_object)
         return ResponseUtil.success(data=result, msg="工单向量重建完成")
     except Exception as e:
         logger.exception(e)

@@ -94,14 +94,14 @@ async def download_ticket_import_template(request: Request):
 async def import_ticket_excel(
     request: Request,
     file: UploadFile = File(...),
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
     导入工单 Excel 接口。
     :param request: 请求对象
     :param file: 飞书多维表格导出的 Excel 文件或系统导入模板文件
-    :param query_db: 数据库会话
+    :param query_db: 异步数据库会话
     :param current_user: 当前登录用户，用于写入导入审计信息
     :return: 导入汇总，包含重复工单号和失败行
     """

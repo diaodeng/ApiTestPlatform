@@ -9,7 +9,7 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from config.database import SessionLocal
+from config.database import AsyncSessionLocal, SessionLocal
 from context.request_context import trace_context
 from module_admin.dao.config_dao import ConfigDao
 from module_admin.entity.do.config_do import SysConfig
@@ -2803,3 +2803,552 @@ class TicketEmbeddingService:
             "status": status,
             "namedVectors": vector_info.get("namedVectors", False),
         }
+
+    @classmethod
+    async def _write_embedding_execution_record_async(
+        cls,
+        *,
+        ticket: Ticket,
+        embedding_config: dict[str, Any],
+        model: str,
+        text_chars: int,
+        token_usage: dict[str, Any],
+    ) -> None:
+        """
+        将外部 Embedding 调用写入 AI 审计执行记录（异步主方法，语义与同步版一致）。
+        审计写入使用独立异步会话，写入失败只记录告警，不影响向量化主流程。
+        :param ticket: 工单对象
+        :param embedding_config: Embedding 配置（含 endpoint/model）
+        :param model: 实际使用的模型标识
+        :param text_chars: 送入向量化的文本长度
+        :param token_usage: 上游返回的 Token 用量
+        :return: 无
+        """
+        try:
+            from module_admin.service.ai_task_execution_service import AiTaskExecutionService
+
+            endpoint = str(embedding_config.get("endpoint") or "").strip()
+            execution_data = {
+                "task_type": "ticket_embedding",
+                "task_name": "工单向量化Embedding",
+                "source_type": "ticket",
+                "source_id": ticket.ticket_id,
+                "source_ref": getattr(ticket, "ticket_no", None),
+                "provider_code": "openai_compatible",
+                "model_name": model,
+                "base_url": endpoint.split("?")[0] if endpoint else None,
+                "status": "success",
+                "request_payload": {
+                    "model": model,
+                    "textChars": text_chars,
+                    "configuredDimension": embedding_config.get("dimension"),
+                },
+                "response_payload": {"vectorDimension": embedding_config.get("dimension") or None},
+                "token_usage": token_usage,
+            }
+            async with AsyncSessionLocal() as audit_db:
+                result = await AiTaskExecutionService.add_ai_task_execution_services_async(audit_db, execution_data)
+                if result.is_success:
+                    logger.info(
+                        f"外部Embedding审计记录已写入: ticket_id={ticket.ticket_id}, "
+                        f"model={model}, tokenUsage={token_usage}"
+                    )
+        except Exception as exc:
+            logger.warning(
+                f"外部Embedding审计记录写入失败: ticket_id={getattr(ticket, 'ticket_id', '-') or '-'}, error={exc}"
+            )
+
+    @classmethod
+    async def vectorize_ticket_for_scene_async(
+        cls,
+        query_db: AsyncSession,
+        ticket: Ticket,
+        scene: str,
+        *,
+        rca: TicketRca | None = None,
+        config: dict[str, Any] | None = None,
+    ) -> bool:
+        """
+        按场景配置刷新单个工单向量（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param ticket: 工单对象
+        :param scene: 场景编码
+        :param rca: 可选 RCA 对象
+        :param config: 相似度配置
+        :return: 实际执行返回 True，未命中场景开关返回 False
+        """
+        active_config = config or await cls.get_similarity_config_async(query_db)
+        if not cls.should_vectorize_for_scene(active_config, scene):
+            logger.info(
+                f"跳过工单场景向量刷新: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
+                f"scene={scene}, reason=相似工单配置未启用或场景开关关闭"
+            )
+            return False
+        await cls.vectorize_ticket_async(query_db, ticket, rca=rca, config=active_config)
+        # 工单内容变化会改变相似结果，向量刷新成功后失效该工单的相似结果缓存
+        TicketSimilarResultCacheService.invalidate_ticket(ticket.ticket_id)
+        logger.info(f"工单场景向量刷新完成: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, scene={scene}")
+        return True
+
+    @classmethod
+    async def vectorize_tickets_for_scene_async(
+        cls,
+        query_db: AsyncSession,
+        tickets: list[Ticket],
+        scene: str,
+        *,
+        config: dict[str, Any] | None = None,
+    ) -> int:
+        """
+        按场景配置批量刷新工单向量（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param tickets: 工单对象列表
+        :param scene: 场景编码
+        :param config: 相似度配置
+        :return: 实际刷新数量
+        """
+        active_config = config or await cls.get_similarity_config_async(query_db)
+        if not cls.should_vectorize_for_scene(active_config, scene):
+            logger.info(
+                f"跳过工单批量场景向量刷新: scene={scene}, count={len(tickets)}, "
+                f"reason=相似工单配置未启用或场景开关关闭"
+            )
+            return 0
+        return await cls.vectorize_tickets_async(query_db, tickets, config=active_config)
+
+    @classmethod
+    async def vectorize_ticket_async(
+        cls,
+        query_db: AsyncSession,
+        ticket: Ticket,
+        *,
+        rca: TicketRca | None = None,
+        config: dict[str, Any] | None = None,
+        sync_qdrant: bool | None = None,
+        force_rebuild: bool = False,
+        embedding_scope: str = SCOPE_SYMPTOM,
+    ) -> EmbeddingRecord:
+        """
+        为单个工单生成或更新向量记录，并按配置同步外部向量库（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param ticket: 工单对象
+        :param rca: 可选 RCA 对象
+        :param config: 相似度配置
+        :param sync_qdrant: 是否同步写入 Qdrant，None 表示由配置决定
+        :param force_rebuild: 是否强制重新生成向量，默认按内容哈希幂等跳过
+        :param embedding_scope: 向量用途，默认症状索引
+        :return: 向量记录
+        """
+        active_config = config or await cls.get_similarity_config_async(query_db)
+        vector_provider = cls._normalize_provider(active_config.get("provider"))
+        vector_config = cls._config_for_vector_provider(active_config, vector_provider)
+        normalized_scope = str(embedding_scope or cls.SCOPE_SYMPTOM).strip() or cls.SCOPE_SYMPTOM
+        if normalized_scope not in {cls.SCOPE_SYMPTOM, *cls.CASE_SCOPES}:
+            raise ValueError(f"不支持的工单向量用途: {normalized_scope}")
+        text = cls.build_ticket_text(ticket, rca=rca, config=active_config, scope=normalized_scope)
+        metadata_snapshot: dict[str, Any] = {}
+        try:
+            await TicketSimilarityProfileService.upsert_profile_async(query_db, ticket, source="vectorize")
+            metadata_snapshot = await TicketSimilarityProfileService.get_metadata_async(query_db, ticket)
+        except Exception as exc:
+            logger.warning(f"工单相似画像更新失败，继续向量化: ticket_id={ticket.ticket_id}, error={exc}")
+        embedding_config = vector_config.get("embedding") if isinstance(vector_config.get("embedding"), dict) else {}
+        model = str(embedding_config.get("model") or cls.MODEL)
+        version = str(embedding_config.get("version") or cls.VERSION)
+        configured_dimension = cls._safe_int(embedding_config.get("dimension"), cls.DIMENSION, 1, 16384)
+        content_hash = cls._embedding_content_hash(text, {**active_config, "embeddingScope": normalized_scope})
+        should_sync_qdrant = vector_provider == cls.PROVIDER_QDRANT
+        if sync_qdrant is not None and bool(sync_qdrant) != should_sync_qdrant:
+            logger.info(
+                f"忽略手动Qdrant同步覆盖: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
+                f"provider={vector_provider}, requestedSyncQdrant={sync_qdrant}, "
+                f"effectiveSyncQdrant={should_sync_qdrant}"
+            )
+        logger.info(
+            f"工单向量生成开始: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
+            f"provider={vector_provider}, embeddingProvider={embedding_config.get('provider')}, "
+            f"model={embedding_config.get('model')}, "
+            f"configuredDimension={embedding_config.get('dimension')}, shouldSyncQdrant={should_sync_qdrant}, "
+            f"textChars={len(text)}"
+        )
+        existing_record = await TicketDao.get_embedding_record_async(
+            query_db, "ticket", ticket.ticket_id, model, version, embedding_scope=normalized_scope
+        )
+        if cls._can_reuse_embedding_record(existing_record, content_hash, configured_dimension, force_rebuild):
+            logger.info(
+                f"跳过外部Embedding请求: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
+                f"reason=内容哈希、模型版本和维度未变化, contentHash={content_hash[:12]}, "
+                f"vectorDimension={existing_record.embedding_dimension}"
+            )
+            existing_record._embedding_reused = True
+            existing_record._qdrant_synced_from_cache = False
+            if should_sync_qdrant:
+                await cls._upsert_qdrant_ticket_async(
+                    active_config,
+                    ticket,
+                    existing_record.embedding,
+                    text,
+                    model,
+                    version,
+                    content_hash,
+                    reused=True,
+                )
+                existing_record._qdrant_synced_from_cache = True
+            return existing_record
+        if existing_record and force_rebuild:
+            logger.info(
+                f"强制重建向量: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, reason=forceRebuild=true"
+            )
+        elif existing_record:
+            logger.info(
+                f"需要重新生成向量: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
+                f"oldHash={str(existing_record.content_hash or '')[:12]}, newHash={content_hash[:12]}, "
+                f"oldDimension={existing_record.embedding_dimension}, configuredDimension={configured_dimension}"
+            )
+        embedding_token_usage: dict[str, Any] = {}
+        vector = await cls.embed_text_async(text, vector_config, token_usage_out=embedding_token_usage)
+        logger.info(
+            f"工单向量生成完成: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
+            f"vectorDimension={len(vector)}, contentHash={content_hash[:12]}, "
+            f"tokenUsage={embedding_token_usage or '-'}"
+        )
+        # 外部 Embedding 调用写入审计执行记录；本地哈希无外部请求（用量为空）不落审计。
+        if embedding_token_usage:
+            await cls._write_embedding_execution_record_async(
+                ticket=ticket,
+                embedding_config=vector_config.get("embedding")
+                if isinstance(vector_config.get("embedding"), dict)
+                else {},
+                model=model,
+                text_chars=len(text),
+                token_usage=embedding_token_usage,
+            )
+        record = EmbeddingRecord(
+            object_type="ticket",
+            object_id=ticket.ticket_id,
+            embedding_scope=normalized_scope,
+            embedding_model=model,
+            embedding_version=version,
+            embedding_dimension=len(vector),
+            embedding=vector,
+            content_hash=content_hash,
+            metadata_snapshot=metadata_snapshot,
+            # quality_status 为非空列；upsert 更新分支直接用新对象属性覆盖旧行，
+            # ORM 的 Python 侧 default 只对 INSERT 生效，必须显式赋值，否则 UPDATE 写入 NULL 触发 1048。
+            quality_status="ready",
+            source_revision=metadata_snapshot.get("profileRevision"),
+            create_time=datetime.now(),
+        )
+        saved_record = await TicketDao.upsert_embedding_record_async(query_db, record)
+        if should_sync_qdrant:
+            await cls._upsert_qdrant_ticket_async(active_config, ticket, vector, text, model, version, content_hash)
+        else:
+            logger.info(
+                f"跳过Qdrant写入: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
+                f"reason=当前配置未要求同步Qdrant"
+            )
+        saved_record._embedding_reused = False
+        saved_record._qdrant_synced_from_cache = False
+        return saved_record
+
+    @classmethod
+    async def vectorize_tickets_async(
+        cls,
+        query_db: AsyncSession,
+        tickets: list[Ticket],
+        *,
+        config: dict[str, Any] | None = None,
+        sync_qdrant: bool | None = None,
+        force_rebuild: bool = False,
+    ) -> int:
+        """
+        批量生成工单向量（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param tickets: 工单对象列表
+        :param config: 相似度配置
+        :param sync_qdrant: 是否同步写入 Qdrant
+        :param force_rebuild: 是否强制重新生成向量
+        :return: 成功写入向量数量
+        """
+        active_config = config or await cls.get_similarity_config_async(query_db)
+        rca_map = await TicketDao.list_rca_by_ticket_ids(query_db, [ticket.ticket_id for ticket in tickets])
+        count = 0
+        for ticket in tickets:
+            await cls.vectorize_ticket_async(
+                query_db,
+                ticket,
+                rca=rca_map.get(ticket.ticket_id),
+                config=active_config,
+                sync_qdrant=sync_qdrant,
+                force_rebuild=force_rebuild,
+            )
+            count += 1
+        return count
+
+    @classmethod
+    async def resolve_ticket_ids_for_rebuild_async(
+        cls, query_db: AsyncSession, ticket_nos: list[str] | None, ticket_ids: list[int] | None = None
+    ) -> tuple[list[int] | None, list[str]]:
+        """
+        解析手动重建范围，优先使用业务工单号 ticketNo 映射系统工单ID（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param ticket_nos: 指定重建的工单号列表
+        :param ticket_ids: 兼容旧入口传入的系统工单ID列表
+        :return: 解析后的系统工单ID列表和未命中的工单号列表
+        """
+        normalized_nos: list[str] = []
+        for ticket_no in ticket_nos or []:
+            normalized_no = str(ticket_no or "").strip()
+            if normalized_no and normalized_no not in normalized_nos:
+                normalized_nos.append(normalized_no)
+        if normalized_nos:
+            tickets = await TicketDao.list_tickets_by_nos(query_db, normalized_nos)
+            ticket_id_list = [int(ticket.ticket_id) for ticket in tickets if ticket.ticket_id]
+            found_nos = {str(ticket.ticket_no or "").strip() for ticket in tickets}
+            missing_nos = [ticket_no for ticket_no in normalized_nos if ticket_no not in found_nos]
+            return ticket_id_list or [], missing_nos
+        return ticket_ids, []
+
+    @classmethod
+    async def rebuild_ticket_embeddings_async(
+        cls,
+        query_db: AsyncSession,
+        *,
+        ticket_ids: list[int] | None = None,
+        page_size: int = 100,
+        provider: str | None = None,
+        include_qdrant: bool | None = None,
+        force_rebuild: bool = False,
+    ) -> dict[str, Any]:
+        """
+        批量重建历史工单向量，文本范围包含标题、描述、AI 摘要和 RCA（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param ticket_ids: 可选指定工单ID列表
+        :param page_size: 每批处理数量
+        :param provider: 指定 Provider，传空则读取配置
+        :param include_qdrant: 是否同步 Qdrant，传空则由配置决定
+        :param force_rebuild: 是否强制重新生成向量
+        :return: 重建结果摘要
+        """
+        active_config = await cls.ensure_default_config_async(query_db)
+        if provider:
+            active_config["provider"] = cls._normalize_provider(provider)
+        safe_page_size = min(max(int(page_size or 100), 1), 500)
+        total = await TicketDao.count_tickets_for_embedding_async(query_db, ticket_ids)
+        embedding_config = active_config.get("embedding") if isinstance(active_config.get("embedding"), dict) else {}
+        qdrant_config = active_config.get("qdrant") if isinstance(active_config.get("qdrant"), dict) else {}
+        qdrant_synced = active_config.get("provider") == cls.PROVIDER_QDRANT
+        if include_qdrant is not None and bool(include_qdrant) != qdrant_synced:
+            logger.info(
+                f"忽略手动Qdrant同步覆盖: provider={active_config.get('provider')}, "
+                f"requestedIncludeQdrant={include_qdrant}, effectiveQdrantSynced={qdrant_synced}"
+            )
+        logger.info(
+            f"工单向量重建开始: total={total}, specifiedTicketIds={bool(ticket_ids)}, "
+            f"pageSize={safe_page_size}, provider={active_config.get('provider')}, "
+            f"embeddingProvider={embedding_config.get('provider')}, model={embedding_config.get('model')}, "
+            f"configuredDimension={embedding_config.get('dimension')}, includeQdrant={include_qdrant}, "
+            f"qdrantSynced={qdrant_synced}, qdrantCollection={qdrant_config.get('collection')}, "
+            f"recreateOnDimensionMismatch={qdrant_config.get('recreateCollectionOnDimensionMismatch')}, "
+            f"forceRebuild={force_rebuild}"
+        )
+        processed = 0
+        failed = 0
+        failed_items: list[dict[str, Any]] = []
+        skipped = 0
+        idempotent_skipped = 0
+        qdrant_synced_from_cache = 0
+        abort_reason: str | None = None
+        offset = 0
+        while processed + failed < total and not abort_reason:
+            current_offset = offset if not ticket_ids else processed + failed
+            batch = await TicketDao.list_tickets_for_embedding_async(
+                query_db,
+                offset=current_offset,
+                limit=safe_page_size,
+                ticket_ids=ticket_ids,
+            )
+            if not batch:
+                break
+            logger.info(
+                f"工单向量重建批次开始: offset={current_offset}, batchSize={len(batch)}, "
+                f"processed={processed}, failed={failed}"
+            )
+            rca_map = await TicketDao.list_rca_by_ticket_ids(query_db, [ticket.ticket_id for ticket in batch])
+            for ticket in batch:
+                try:
+                    record = await cls.vectorize_ticket_async(
+                        query_db,
+                        ticket,
+                        rca=rca_map.get(ticket.ticket_id),
+                        config=active_config,
+                        sync_qdrant=include_qdrant,
+                        force_rebuild=force_rebuild,
+                    )
+                    if getattr(record, "_embedding_reused", False):
+                        idempotent_skipped += 1
+                        if getattr(record, "_qdrant_synced_from_cache", False):
+                            qdrant_synced_from_cache += 1
+                    processed += 1
+                except ExternalEmbeddingUnavailableError as exc:
+                    failed += 1
+                    abort_reason = str(exc)
+                    failed_items.append({"ticketId": ticket.ticket_id, "ticketNo": ticket.ticket_no, "error": str(exc)})
+                    logger.error(
+                        f"外部Embedding异常，停止本次重建后续外部请求: ticket_id={ticket.ticket_id}, "
+                        f"ticket_no={ticket.ticket_no}, processed={processed}, failed={failed}, error={exc}"
+                    )
+                    break
+                except Exception as exc:
+                    failed += 1
+                    failed_items.append({"ticketId": ticket.ticket_id, "ticketNo": ticket.ticket_no, "error": str(exc)})
+                    logger.warning(
+                        f"工单向量重建失败: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, error={exc}"
+                    )
+            await query_db.commit()
+            logger.info(
+                f"工单向量重建批次结束: offset={current_offset}, processed={processed}, failed={failed}, "
+                f"abort={bool(abort_reason)}"
+            )
+            offset += safe_page_size
+        if abort_reason:
+            skipped = max(total - processed - failed, 0)
+            logger.warning(
+                f"工单向量重建提前停止: processed={processed}, failed={failed}, skipped={skipped}, "
+                f"reason={abort_reason}"
+            )
+        logger.info(
+            f"工单向量重建结束: total={total}, processed={processed}, failed={failed}, skipped={skipped}, "
+            f"provider={active_config.get('provider')}, qdrantSynced={qdrant_synced}"
+        )
+        return {
+            "total": total,
+            "processed": processed,
+            "failed": failed,
+            "skipped": skipped,
+            "idempotentSkipped": idempotent_skipped,
+            "qdrantSyncedFromCache": qdrant_synced_from_cache,
+            "abortReason": abort_reason,
+            "failedItems": failed_items[:20],
+            "provider": active_config.get("provider"),
+            "qdrantSynced": qdrant_synced,
+        }
+
+    @classmethod
+    async def rebuild_with_independent_session_async(
+        cls,
+        payload,
+        trace_id: str | None = None,
+    ) -> None:
+        """
+        在后台任务中使用独立数据库会话重建工单向量（异步主方法，语义与同步版一致）。
+        async def 形态供 FastAPI BackgroundTasks 在响应返回后于事件循环内 await 执行，
+        不再阻塞事件循环。
+        :param payload: 工单向量重建请求参数
+        :param trace_id: 日志追踪ID，用于串联提交请求与后台重建过程
+        :return: 无
+        """
+        if trace_id:
+            with trace_context(trace_id):
+                await cls.rebuild_with_independent_session_async(payload)
+            return
+
+        async with AsyncSessionLocal() as db:
+            ticket_ids, missing_ticket_nos = await cls.resolve_ticket_ids_for_rebuild_async(
+                db, getattr(payload, "ticket_nos", None), getattr(payload, "ticket_ids", None)
+            )
+            result = await cls.rebuild_ticket_embeddings_async(
+                db,
+                ticket_ids=ticket_ids,
+                page_size=payload.page_size,
+                provider=payload.provider,
+                include_qdrant=payload.include_qdrant,
+                force_rebuild=payload.force_rebuild,
+            )
+            result["missingTicketNos"] = missing_ticket_nos[:100]
+            logger.info(f"工单向量后台重建完成: result={result}")
+
+    @classmethod
+    async def rebuild_result_with_independent_session_async(cls, payload) -> dict:
+        """
+        在请求链路中直 await 重建工单向量并返回结果（异步主方法，语义与同步版一致）。
+        使用独立数据库会话，替代原先 run_in_threadpool + 同步会话的桥接。
+        :param payload: 工单向量重建请求参数
+        :return: 重建结果摘要
+        """
+        async with AsyncSessionLocal() as db:
+            ticket_ids, missing_ticket_nos = await cls.resolve_ticket_ids_for_rebuild_async(
+                db, getattr(payload, "ticket_nos", None), getattr(payload, "ticket_ids", None)
+            )
+            result = await cls.rebuild_ticket_embeddings_async(
+                db,
+                ticket_ids=ticket_ids,
+                page_size=payload.page_size,
+                provider=payload.provider,
+                include_qdrant=payload.include_qdrant,
+                force_rebuild=payload.force_rebuild,
+            )
+            result["missingTicketNos"] = missing_ticket_nos[:100]
+            return result
+
+    @classmethod
+    async def _upsert_qdrant_ticket_async(
+        cls,
+        config: dict[str, Any],
+        ticket: Ticket,
+        vector: list[float],
+        text: str,
+        model: str,
+        version: str,
+        content_hash: str,
+        reused: bool = False,
+    ) -> None:
+        """
+        将单个工单向量写入 Qdrant（异步主方法，语义与同步版一致）。
+        :param config: 相似度配置
+        :param ticket: 工单对象
+        :param vector: 向量
+        :param text: 入库文本
+        :param model: Embedding 模型
+        :param version: Embedding 版本
+        :param content_hash: 与本地向量记录一致的内容哈希
+        :param reused: 是否复用已有向量写入 Qdrant
+        :return: 无
+        """
+        qdrant_config = config.get("qdrant") if isinstance(config.get("qdrant"), dict) else {}
+        logger.info(
+            f"Qdrant写入开始: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
+            f"collection={qdrant_config.get('collection')}, vectorDimension={len(vector)}, "
+            f"model={model}, version={version}, reused={reused}"
+        )
+        await cls._ensure_qdrant_collection_async(config, expected_dimension=len(vector), allow_recreate=True)
+        url = cls._qdrant_url(qdrant_config, f"/collections/{qdrant_config.get('collection')}/points")
+        payload = {
+            "points": [
+                {
+                    "id": int(ticket.ticket_id),
+                    "vector": vector,
+                    "payload": {
+                        "objectType": "ticket",
+                        "ticketId": int(ticket.ticket_id),
+                        "ticketNo": ticket.ticket_no,
+                        "title": ticket.title,
+                        "moduleName": ticket.module_name,
+                        "categoryName": ticket.category_name,
+                        "model": model,
+                        "version": version,
+                        "contentHash": content_hash,
+                        "updateTime": datetime.now().isoformat(),
+                    },
+                }
+            ]
+        }
+        async with httpx.AsyncClient(
+            timeout=cls._safe_int(qdrant_config.get("timeoutSeconds"), 15, 1, 120)
+        ) as client:
+            response = await client.put(url, headers=cls._qdrant_headers(qdrant_config), json=payload)
+        cls._raise_for_qdrant_status(response, f"写入工单向量: ticket_id={ticket.ticket_id}")
+        logger.info(
+            f"Qdrant写入完成: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
+            f"collection={qdrant_config.get('collection')}, vectorDimension={len(vector)}, reused={reused}"
+        )

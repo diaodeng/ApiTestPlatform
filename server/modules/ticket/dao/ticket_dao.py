@@ -3354,3 +3354,99 @@ class TicketDao:
         """
         stmt = select(TicketSimilaritySignal).where(TicketSimilaritySignal.ticket_id == ticket_id)
         return list((await db.execute(stmt)).scalars().all())
+
+    @classmethod
+    async def upsert_ticket_similarity_profile_async(
+        cls, db: AsyncSession, profile: TicketSimilarityProfile
+    ) -> TicketSimilarityProfile:
+        """
+        新增或更新工单相似检索画像（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param profile: 画像实体
+        :return: 保存后的画像实体
+        """
+        existing = await cls.get_ticket_similarity_profile_async(db, profile.ticket_id)
+        if not existing:
+            db.add(profile)
+            await db.flush()
+            return profile
+        for key in (
+            "environment",
+            "normalized_version_key",
+            "extraction_source",
+            "extraction_confidence",
+            "profile_revision",
+            "content_hash",
+        ):
+            setattr(existing, key, getattr(profile, key))
+        existing.updated_at = datetime.now()
+        await db.flush()
+        return existing
+
+    @classmethod
+    async def upsert_embedding_record_async(cls, db: AsyncSession, record: EmbeddingRecord) -> EmbeddingRecord:
+        """
+        新增或更新对象向量记录（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param record: 向量记录对象
+        :return: 保存后的向量记录
+        """
+        stmt = select(EmbeddingRecord).where(
+            EmbeddingRecord.object_type == record.object_type,
+            EmbeddingRecord.object_id == record.object_id,
+            EmbeddingRecord.embedding_scope == record.embedding_scope,
+            EmbeddingRecord.embedding_model == record.embedding_model,
+            EmbeddingRecord.embedding_version == record.embedding_version,
+        )
+        existing = (await db.execute(stmt)).scalars().first()
+        if existing:
+            existing.embedding_scope = record.embedding_scope
+            existing.embedding_dimension = record.embedding_dimension
+            existing.embedding = record.embedding
+            existing.content_hash = record.content_hash
+            existing.metadata_snapshot = record.metadata_snapshot
+            existing.quality_status = record.quality_status
+            existing.source_revision = record.source_revision
+            existing.verified_at = record.verified_at
+            existing.verified_by = record.verified_by
+            existing.create_time = datetime.now()
+            await db.flush()
+            return existing
+        db.add(record)
+        await db.flush()
+        return record
+
+    @classmethod
+    async def list_tickets_for_embedding_async(
+        cls, db: AsyncSession, *, offset: int = 0, limit: int = 100, ticket_ids: list[int] | None = None
+    ) -> list[Ticket]:
+        """
+        分页查询需要重建向量的有效工单（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param offset: 分页偏移量
+        :param limit: 返回数量
+        :param ticket_ids: 可选的指定工单ID列表
+        :return: 工单列表
+        """
+        stmt = select(Ticket).where(Ticket.del_flag == "0")
+        if ticket_ids is not None:
+            if not ticket_ids:
+                return []
+            stmt = stmt.where(Ticket.ticket_id.in_(ticket_ids))
+        stmt = stmt.order_by(Ticket.update_time.desc(), Ticket.create_time.desc()).offset(offset).limit(limit)
+        return list((await db.execute(stmt)).scalars().all())
+
+    @classmethod
+    async def count_tickets_for_embedding_async(cls, db: AsyncSession, ticket_ids: list[int] | None = None) -> int:
+        """
+        统计需要重建向量的有效工单数量（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param ticket_ids: 可选的指定工单ID列表
+        :return: 工单数量
+        """
+        stmt = select(func.count(Ticket.ticket_id)).where(Ticket.del_flag == "0")
+        if ticket_ids is not None:
+            if not ticket_ids:
+                return 0
+            stmt = stmt.where(Ticket.ticket_id.in_(ticket_ids))
+        return int((await db.execute(stmt)).scalar() or 0)

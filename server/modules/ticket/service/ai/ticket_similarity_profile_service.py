@@ -171,6 +171,58 @@ class TicketSimilarityProfileService:
         return saved
 
     @classmethod
+    async def upsert_profile_async(
+        cls, db: AsyncSession, ticket: Ticket, source: str = "rule"
+    ) -> TicketSimilarityProfile:
+        """提取并幂等更新工单画像及精确信号（异步主方法，语义与同步版一致）；失败不阻塞主工单流程。"""
+        environment, version_value, signals = cls._extract_values(ticket)
+        payload = {"environment": environment, "version": version_value, "signals": sorted(signals)}
+        content_hash = hashlib.sha256(
+            json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        existing = await TicketDao.get_ticket_similarity_profile_async(db, ticket.ticket_id)
+        revision = (
+            (int(existing.profile_revision or 0) + 1)
+            if existing and existing.content_hash != content_hash
+            else int(existing.profile_revision or 1)
+            if existing
+            else 1
+        )
+        profile = TicketSimilarityProfile(
+            ticket_id=ticket.ticket_id,
+            environment=environment,
+            normalized_version_key=version_value,
+            extraction_source=source,
+            extraction_confidence=1.0 if environment or version_value or signals else None,
+            profile_revision=revision,
+            content_hash=content_hash,
+        )
+        saved = await TicketDao.upsert_ticket_similarity_profile_async(db, profile)
+        old_signals = {
+            (row.signal_type, row.signal_value): row
+            for row in await TicketDao.list_ticket_similarity_signals_async(db, ticket.ticket_id)
+        }
+        current_keys = {(signal_type, value) for signal_type, value, _raw in signals}
+        for key, row in old_signals.items():
+            if key not in current_keys:
+                await db.delete(row)
+        for signal_type, value, raw_value in signals:
+            row = old_signals.get((signal_type, value)) or TicketSimilaritySignal(
+                ticket_id=ticket.ticket_id, signal_type=signal_type, signal_value=value
+            )
+            row.raw_value = raw_value
+            row.source = source
+            row.confidence = 1.0
+            if not row.signal_id:
+                db.add(row)
+        await db.flush()
+        logger.info(
+            f"工单相似画像更新完成: ticket_id={ticket.ticket_id}, profileRevision={saved.profile_revision}, "
+            f"environment={environment or '-'}, version={version_value or '-'}, signalCount={len(signals)}"
+        )
+        return saved
+
+    @classmethod
     def get_metadata(cls, db: Session, ticket: Ticket) -> dict[str, Any]:
         """读取工单当前相似检索元数据，供重排和结果解释使用。"""
         profile = TicketDao.get_ticket_similarity_profile(db, ticket.ticket_id)
