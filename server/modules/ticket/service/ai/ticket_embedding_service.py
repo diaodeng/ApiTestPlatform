@@ -2327,9 +2327,28 @@ class TicketEmbeddingService:
                 score = cls._cosine(query_vector, record.embedding)
                 if score > threshold:
                     scored[record.object_id] = max(scored.get(record.object_id, 0.0), score)
-            # 页处理完毕立即失效页内实体，防止 session 身份映射跨页累积。
-            cls._expire_session_objects(query_db)
+            # 页处理完毕立即把页内向量实体移出会话身份映射，防止跨页累积。
+            # 注意：异步链路不能 expire_all()——那会把调用方（如 AI 分析上下文
+            # 构建）已载入的工单/映射/日志记录等实体一并置为过期，后续属性访问
+            # 触发同步刷新直接抛 MissingGreenlet（2026-09-30 prod 第五次复现）；
+            # expunge 只摘除本页向量记录，与逐页释放的内存目标一致。
+            cls._expunge_page_records_async(query_db, page)
         return dict(sorted(scored.items(), key=lambda item: item[1], reverse=True)[:limit])
+
+    @staticmethod
+    def _expunge_page_records_async(query_db: AsyncSession, page: list) -> None:
+        """
+        将页内向量记录移出异步会话身份映射，异常时静默跳过（测试中可能是 mock 会话）。
+
+        :param query_db: 异步数据库会话
+        :param page: 页内向量的记录列表
+        :return: 无
+        """
+        try:
+            for record in page:
+                query_db.expunge(record)
+        except Exception:
+            pass
 
 
     @classmethod

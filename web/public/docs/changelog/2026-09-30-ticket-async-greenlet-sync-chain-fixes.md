@@ -91,7 +91,32 @@ sqlalchemy.exc.MissingGreenlet: greenlet_spawn has not been called; can't call a
 - pytest：`test_ticket_sync_mapping_boundary.py` 修复前后失败集合逐项一致（13 个存量失败，与本次改动无关）；`test_ticket_export_service.py` 3 通过；`test_ticket_list_stat_filter.py`、`test_ticket_list_submit_time.py`、`test_ticket_read_service.py` 共 10 通过；`test_ticket_ai_token_usage.py` 1 个失败为基线已有；`test_no_defer_in_async_dao.py` 通过。
 - 未执行：生产环境 mysql 实测（需发版后观察工单列表页、日志拉取列表页与多维表格拉取定时任务日志）。
 
+## 追加修复二（同日 18:05）：AI 分析提交接口同类崩溃（expire_all 形态）
+
+手动创建工单 AI 分析任务接口 `create_analysis_task_services_async` 报同类 `MissingGreenlet`，但形态不同：SQL 是对 `ticket_log_pull_record` 的**整行重查**（非延迟列回表）。
+
+根因：批9 内存优化让向量相似度检索的分页扫描在每页处理完后调用 `expire_all()` 清空会话身份映射（防止 2664 条 × 1024 维向量对象跨页累积，约 85MB）。`expire_all()` 是会话级操作，把调用方 `_build_context_payload_async` 已载入的 `log_record`（日志拉取记录实体）也一并置为过期；该方法只显式 refresh 了 `ticket` 与 `mapping` 两个实体，随后访问 `log_record.id` 触发同步属性刷新，在异步会话中炸 `MissingGreenlet`。日志记录实体的过期还可能来自方法链中其他 commit（如日志版本号回填）。
+
+处理：
+
+- 异步向量扫描 `_scan_embedding_pages_async` 的页内清理从 `expire_all()` 改为 `expunge` 页内向量记录：向量记录扫描完即弃，逐页移出会话身份映射与原内存目标一致，且不再波及调用方已载入的其他实体。同步链路 `_scan_embedding_pages` 保持 `expire_all()` 不变（同步会话可透明重查）。
+- `_build_context_payload_async` 补 `log_record` 防御刷新（refresh 失败静默跳过，记录被删除时按缺省值降级），防御方法链中任何 commit 导致的实体过期。
+
+## 验证结果（追加修复二）
+
+- 端到端对比：异步会话中 `expire_all()` 后访问实体属性复现 `MissingGreenlet`；改 expunge 后同场景实体属性正常可读。
+- 完整路径验证：真实向量分页迭代器扫描（含 expunge）后，调用方已载入的日志记录实体属性可正常访问。
+- `tests/test_ticket_embedding_service.py` 34 个用例全部通过（与基线一致，无新增失败）。
+- ruff：改动文件零错误。
+
+## 涉及文件（追加修复二）
+
+- `server/modules/ticket/service/ai/ticket_embedding_service.py` — 异步向量扫描页内清理改 expunge。
+- `server/modules/ticket/service/ai/ticket_ai_analysis_service.py` — `_build_context_payload_async` 补 log_record 防御刷新。
+
 ## 注意事项
 
 - 后续异步化改造中新增带 `defer` 的异步 DAO 查询时，序列化必须避免全列遍历工具（`CamelCaseUtil.transform_result` 直接收 ORM 对象的用法），要么显式逐字段取值，要么先过滤未加载列。
 - 批9 结论重申：异步链路中 `defer` + 会话内全列 transform = MissingGreenlet。
+- 异步会话中禁止 `expire_all()`：会把调用方已载入的全部实体置为过期，后续属性访问触发同步刷新崩溃。需要逐页/逐批释放实体时用 `expunge` 只摘除自己产出的对象。
+- 回归防线 `server/tests/test_no_defer_in_async_dao.py` 拦截 defer 类；expire_all 类目前靠本记录与代码注释约束，新增会话级清理逻辑前先确认会话的共享范围。

@@ -5376,11 +5376,19 @@ class TicketAiAnalysisService:
             for item in await TicketEmbeddingService.search_tickets_async(db, search_text, 6)
             if item.get("ticketId") != ticket.ticket_id
         ][:5]
-        # 相似度检索的分页扫描会 expire_all() 清空会话身份映射（批9 内存优化），
-        # 工单与映射实体被置为过期；同步会话可透明重查，异步会话属性访问会触发
-        # MissingGreenlet，因此这里显式刷新后续仍要序列化的两个实体。
+        # 相似度检索的分页扫描曾用 expire_all() 清空会话身份映射（批9 内存优化，
+        # 异步链路已改为只 expunge 页内向量记录），但这里仍保留防御刷新：
+        # 方法链中任何 commit（如日志版本回填）都会让已载入实体过期，异步会话
+        # 属性访问触发同步刷新直接抛 MissingGreenlet。
         await db.refresh(ticket)
         await db.refresh(mapping)
+        if log_record is not None:
+            try:
+                await db.refresh(log_record)
+            except Exception:
+                # 记录在扫描间隙被删除时不阻断主流程，下方 log_record 分支会按
+                # 属性缺省值降级。
+                pass
         log_content_payload: dict[str, Any] | None = None
         source_log_view_mode = "stored"
         source_log_record_id: int | None = None
