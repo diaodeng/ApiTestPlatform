@@ -114,9 +114,33 @@ sqlalchemy.exc.MissingGreenlet: greenlet_spawn has not been called; can't call a
 - `server/modules/ticket/service/ai/ticket_embedding_service.py` — 异步向量扫描页内清理改 expunge。
 - `server/modules/ticket/service/ai/ticket_ai_analysis_service.py` — `_build_context_payload_async` 补 log_record 防御刷新。
 
+## 追加修复三（2026-10-01 01:00）：AI 分析提交接口同步 DAO 收到异步会话
+
+手动创建工单 AI 分析任务接口（与追加修复二同接口）报 `'AsyncSession' object has no attribute 'query'`。
+
+根因：`_build_worker_runtime_config_context` 是同步/异步两条任务启动链路共用的方法，内部无条件调用同步 DAO `AiProviderModelDao.get_provider_model_by_id`（`db.query(...)`）。异步链路传入的是 AsyncSession，`.query` 属性不存在直接 AttributeError。这是批2"同步 DAO 加 `_async` 变体、调用方分拣"改造的漏网点——共享工具方法没有按会话类型分派。
+
+处理：
+
+- `_build_worker_runtime_config_context` 改为 async 方法，内部按 `isinstance(db, AsyncSession)` 分派：异步会话走 `get_provider_model_by_id_async`，同步会话走原同步 DAO。
+- 同步链路调用点（`create_analysis_task_services`，后台线程同步域）：不引入 async 依赖，改为内联同步实现（`get_provider_model_by_id` + `build_worker_runtime_config`），行为与原方法完全一致。
+- 异步链路调用点（`create_analysis_task_services_async`）：加 `await`。
+- 全仓扫描确认 `_build_worker_runtime_config_context` 仅这两个调用点；`AiProviderCapabilityService` 的两个方法（`resolve_preferred_executor`/`require_provider_eligibility`）为纯内存逻辑，无会话访问，安全。
+
+## 验证结果（追加修复三）
+
+- 同步 DAO 真库验证：`get_provider_model_by_id` 在同步 sqlite 会话正常返回模型行与 overrides。
+- 异步分派验证：AsyncSession 实例分派走 `get_provider_model_by_id_async`（stub 断言），配置合并结果正确；空模型名短路路径返回空 dict。
+- ruff 零错误；`test_ticket_ai_token_usage`（1 失败为基线已有）、`test_ticket_export_service`、`test_no_defer_in_async_dao`、`test_ticket_embedding_service` 共 46 通过。
+
+## 涉及文件（追加修复三）
+
+- `server/modules/ticket/service/ai/ticket_ai_analysis_service.py` — `_build_worker_runtime_config_context` async 化并按会话分派；同步调用点内联同步实现。
+
 ## 注意事项
 
 - 后续异步化改造中新增带 `defer` 的异步 DAO 查询时，序列化必须避免全列遍历工具（`CamelCaseUtil.transform_result` 直接收 ORM 对象的用法），要么显式逐字段取值，要么先过滤未加载列。
 - 批9 结论重申：异步链路中 `defer` + 会话内全列 transform = MissingGreenlet。
 - 异步会话中禁止 `expire_all()`：会把调用方已载入的全部实体置为过期，后续属性访问触发同步刷新崩溃。需要逐页/逐批释放实体时用 `expunge` 只摘除自己产出的对象。
-- 回归防线 `server/tests/test_no_defer_in_async_dao.py` 拦截 defer 类；expire_all 类目前靠本记录与代码注释约束，新增会话级清理逻辑前先确认会话的共享范围。
+- 同步/异步双链路共用的工具方法内禁止无条件调用同步 DAO：必须按会话类型分派（`isinstance(db, AsyncSession)`）或拆成两个方法。`AsyncSession` 没有 `.query`/`.execute` 同步语义，传给同步 DAO 要么 AttributeError 要么隐性阻塞。
+- 回归防线 `server/tests/test_no_defer_in_async_dao.py` 拦截 defer 类；expire_all 与会话分派类目前靠本记录与代码注释约束，新增会话级清理或共享工具方法前先确认会话的共享范围。

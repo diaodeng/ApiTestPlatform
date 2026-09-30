@@ -1029,7 +1029,7 @@ class TicketAiAnalysisService:
         return AiProviderDao.get_ai_provider_by_code(db, normalized_code)
 
     @staticmethod
-    def _build_worker_runtime_config_context(
+    async def _build_worker_runtime_config_context(
         selected_provider,
         requested_model_name: str,
         db: Session | AsyncSession,
@@ -1037,8 +1037,10 @@ class TicketAiAnalysisService:
         """
         合并 Provider 级与模型级运行时配置（wire 协议/上下文窗口/思考档位）。
 
-        模型级 capability_overrides 需按编码查询模型目录行获取；异步/同步两条
-        任务启动链路共用本方法，保证 context 快照结构一致。
+        模型级 capability_overrides 需按编码查询模型目录行获取；按会话类型
+        分派同步/异步 DAO（异步会话传给同步 db.query 会抛 AttributeError，
+        2026-10-01 prod 第六次复现），同步/异步两条任务启动链路共用本方法，
+        保证 context 快照结构一致。
         :param selected_provider: 已解析的 Provider 数据库对象
         :param requested_model_name: 用户显式选择的模型名（可为空）
         :param db: 数据库会话（同步或异步，用于查询模型目录）
@@ -1046,9 +1048,14 @@ class TicketAiAnalysisService:
         """
         model_overrides = None
         if requested_model_name:
-            model_row = AiProviderModelDao.get_provider_model_by_id(
-                db, getattr(selected_provider, "provider_id", 0), requested_model_name
-            )
+            if isinstance(db, AsyncSession):
+                model_row = await AiProviderModelDao.get_provider_model_by_id_async(
+                    db, getattr(selected_provider, "provider_id", 0), requested_model_name
+                )
+            else:
+                model_row = AiProviderModelDao.get_provider_model_by_id(
+                    db, getattr(selected_provider, "provider_id", 0), requested_model_name
+                )
             if model_row is not None:
                 model_overrides = getattr(model_row, "capability_overrides", None)
         return build_worker_runtime_config(
@@ -3075,9 +3082,19 @@ class TicketAiAnalysisService:
                     )
             context_payload["selectedWorkerModel"] = requested_model_name or selected_provider.default_model
             context_payload["selectedExecutor"] = selected_executor
-            # 合并 Provider/模型级运行时配置，随 context 下发 Agent（同步链路）。
-            runtime_config = cls._build_worker_runtime_config_context(
-                selected_provider, requested_model_name, db
+            # 合并 Provider/模型级运行时配置，随 context 下发 Agent（同步链路，
+            # 本方法为同步后台线程链路，运行时配置合并保持同步实现）。
+            model_overrides = None
+            if requested_model_name:
+                model_row = AiProviderModelDao.get_provider_model_by_id(
+                    db, getattr(selected_provider, "provider_id", 0), requested_model_name
+                )
+                if model_row is not None:
+                    model_overrides = getattr(model_row, "capability_overrides", None)
+            runtime_config = build_worker_runtime_config(
+                getattr(selected_provider, "connection_config", None),
+                model_overrides,
+                str(getattr(selected_provider, "api_protocol", "") or ""),
             )
             if runtime_config:
                 context_payload["workerRuntimeConfig"] = runtime_config
@@ -5991,7 +6008,7 @@ class TicketAiAnalysisService:
             context_payload["selectedWorkerModel"] = requested_model_name or selected_provider.default_model
             context_payload["selectedExecutor"] = selected_executor
             # 合并 Provider/模型级运行时配置，随 context 下发 Agent（异步链路）。
-            runtime_config = cls._build_worker_runtime_config_context(
+            runtime_config = await cls._build_worker_runtime_config_context(
                 selected_provider, requested_model_name, db
             )
             if runtime_config:
