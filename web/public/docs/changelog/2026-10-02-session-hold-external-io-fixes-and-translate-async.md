@@ -69,3 +69,16 @@
   3. 触发异常 → `{异常信息}（record_id=…）`
 - 提交失败分支（detail=提交返回的真实 message）与 log_pull 阶段五处通知（detail 均含真实 error）盘点后无需修改。
 - 验证：ruff 通过；模板渲染前后对比确认 reason 输出真实原因；全量测试失败集合与基线一致（24 个存量，0 新增）。
+
+## 追加修复（同日 23:10）：日志提取版本号未回写工单（coroutine 逃逸，INC00002057941）
+
+- 现象：INC00002057941 拉取成功后日志里明确打出"版本提取成功 version_key=1.1.6.8"，但 1 秒后自动 AI 又报"工单缺少发生版本"，最终版本只能由用户手动选择设置。
+- 根因：同步链路（Celery 日志拉取后处理）调用了 **async 版** `TicketVersionService.assign_detected_ticket_version` 且未 `await`——Python 不会报错，只是创建一个从未执行的 coroutine，`setattr(ticket, "affected_version_id", ...)` 从未发生，版本回写**静默失效**。这正是批2 期间总结过的"coroutine 逃逸"回归模式在版本域的残留。
+- 日志证据链：22:12:50 提取成功（但 assign 是 coroutine 未执行）→ 22:12:51 `version-backfill:skipped`（重查工单仍无版本，且 `storageMode=local` 下 `compressed_content=None`，从入库正文提取也拿不到）→ 22:14:50 第二次拉取同样"提取成功"（同因）→ 22:25 用户手动设置版本。
+- 修复（7 处同步域调用改调 `_sync` 版 + 补 1 个同步方法）：
+  - `ticket_log_post_process_service.py`：`assign_detected_ticket_version` → `_sync`；`get_version_name_map` → 新增 `get_version_name_map_sync`（原调用在"已有版本"分支返回空字符串假象）。
+  - `ticket_log_pull_service.py` `_update_ticket_version_id`：`assign_detected_ticket_version` → `_sync`（此路径返回值还会被取 `.version_id`，理论上有 AttributeError 风险）。
+  - `ticket_sync_service.py` `sync_external_ticket`：`validate_ticket_version_ids` / `assign_detected_ticket_version` → `_sync`（外部同步主链路的版本校验与回写同样静默失效）。
+  - `ticket_export_service.py`：`attach_ticket_version_labels` → `_sync` ×3（导出文件版本标签列会缺失）。
+- 验证：ruff 通过；正则扫描确认 4 个文件无残留非同步调用；全量测试失败集合与基线一致（24 存量，0 新增）。
+- 教训：批量 async 化时同步变体必须配套存在，同步调用方必须显式改调 `_sync` 版；"未 await 的 coroutine 被赋值给变量/丢弃"在运行期零报错，只能靠 AST 扫描或行为比对发现。

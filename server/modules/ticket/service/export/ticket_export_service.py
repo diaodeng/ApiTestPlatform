@@ -207,7 +207,8 @@ class TicketExportService:
                 TicketService._decorate_ticket_item(item)
                 item["latestLogPull"] = summary_map.get(item.get("ticketId"))
                 item["latestAiAnalysis"] = ai_summary_map.get(item.get("ticketId"))
-        TicketVersionService.attach_ticket_version_labels(query_db, rows)
+        # 本方法为同步实现，必须调用同步版；误调 async 版会返回未 await 的 coroutine，版本标签静默缺失。
+        TicketVersionService.attach_ticket_version_labels_sync(query_db, rows)
         TicketService._attach_issue_summary(query_db, rows)
         return rows
 
@@ -240,7 +241,8 @@ class TicketExportService:
                 TicketService._decorate_ticket_item(item)
                 item["latestLogPull"] = summary_map.get(item.get("ticketId"))
                 item["latestAiAnalysis"] = ai_summary_map.get(item.get("ticketId"))
-        TicketVersionService.attach_ticket_version_labels(query_db, rows)
+        # 同步实现必须调同步版，async 版不 await 会静默失效。
+        TicketVersionService.attach_ticket_version_labels_sync(query_db, rows)
         TicketService._attach_issue_summary(query_db, rows)
         return rows
 
@@ -367,7 +369,8 @@ class TicketExportService:
                     TicketService._decorate_ticket_item(item)
                     item["latestLogPull"] = summary_map.get(tid)
                     item["latestAiAnalysis"] = ai_summary_map.get(tid)
-            TicketVersionService.attach_ticket_version_labels(query_db, rows)
+            # 同步实现必须调同步版，async 版不 await 会静默失效。
+            TicketVersionService.attach_ticket_version_labels_sync(query_db, rows)
 
         return rows
 

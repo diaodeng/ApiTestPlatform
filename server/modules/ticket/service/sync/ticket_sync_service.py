@@ -384,9 +384,11 @@ class TicketSyncService:
             else:
                 TicketDao.update_ticket_sync(db, ticket.ticket_id, payload)
                 ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
-            TicketVersionService.validate_ticket_version_ids(db, ticket)
+            # 本方法为同步实现（sync_external_ticket 大编排），必须调用同步版；
+            # 误调 async 版会返回未 await 的 coroutine，版本校验与回写静默失效。
+            TicketVersionService.validate_ticket_version_ids_sync(db, ticket)
             if not ticket.affected_version_id and detected_version_key:
-                TicketVersionService.assign_detected_ticket_version(
+                TicketVersionService.assign_detected_ticket_version_sync(
                     db,
                     ticket,
                     version_type="affected",

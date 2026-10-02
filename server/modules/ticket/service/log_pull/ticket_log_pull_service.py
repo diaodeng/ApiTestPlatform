@@ -1379,7 +1379,9 @@ class TicketLogPullService:
             return ticket.affected_version_id
         ticket.update_by = "system"
         ticket.update_time = datetime.now()
-        version = TicketVersionService.assign_detected_ticket_version(
+        # 本方法为同步实现，必须调用同步版 assign；误调 async 版会返回
+        # 未 await 的 coroutine，版本回写静默失效且后续 version.version_id 抛 AttributeError。
+        version = TicketVersionService.assign_detected_ticket_version_sync(
             query_db,
             ticket,
             version_type="affected",
