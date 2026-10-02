@@ -82,3 +82,12 @@
   - `ticket_export_service.py`：`attach_ticket_version_labels` → `_sync` ×3（导出文件版本标签列会缺失）。
 - 验证：ruff 通过；正则扫描确认 4 个文件无残留非同步调用；全量测试失败集合与基线一致（24 存量，0 新增）。
 - 教训：批量 async 化时同步变体必须配套存在，同步调用方必须显式改调 `_sync` 版；"未 await 的 coroutine 被赋值给变量/丢弃"在运行期零报错，只能靠 AST 扫描或行为比对发现。
+
+## 热修（同日 23:30）：相似工单检索 config 漏传导致手动提交分析报错
+
+- 现象：发布本日修复后，手动提交 AI 分析报 `TypeError: _build_ticket_search_result_async() missing 1 required positional argument: 'config'`。
+- 根因：本次"检索拆分短会话"改造中，`_search_scored_ids_async` 内部读取了相似度配置 `config`，但拆分后 `search_tickets_async` 调装配方法 `_build_ticket_search_result_async(query_db, scored, safe_limit)` 时漏传第四参 `config`（装配阶段用它做阈值过滤）。行为验证脚本当时 mock 掉了装配方法，没暴露签名不匹配。
+- 修复：`_search_scored_ids_async` 返回值改为 `(scored, config)` 元组，`search_tickets_async` 将同一份配置透传给装配阶段（保证评分与阈值过滤使用一致配置）；未启用相似度时返回 `({}, config)`，装配阶段自然返回空列表。
+- 影响：AI 分析提交与自然语言搜索两个入口的相似工单检索在拆分后一直处于报错状态（发布即触发）。
+- 验证：ruff 通过；mock 行为验证 config 正确透传；向量相关 41 用例通过；全量测试失败集合与基线一致（0 新增）。
+- 教训：拆方法时若把"读配置"移入新方法，其返回值必须把配置一并带出；行为验证脚本只验证了调用顺序、没有验证真实签名与参数流转，应至少跑一次不 mock 装配阶段的集成路径。
