@@ -3435,7 +3435,7 @@ class TicketLogPullService:
                 ticket.ticket_id,
                 status="failed",
                 message="日志拉取后自动AI已启用，但未配置Provider或Agent，已跳过分析",
-                detail=f"record_id={record_id}",
+                detail=f"{reason}（record_id={record_id}），请在工单自动化配置中补充 Provider 与 Agent",
                 notify_config=record_notify_config,
             )
             return {
@@ -3468,7 +3468,7 @@ class TicketLogPullService:
                 ticket.ticket_id,
                 status="failed",
                 message="日志拉取成功但未从日志中解析到版本中心记录，后续AI分析已跳过",
-                detail=f"record_id={record_id}",
+                detail=f"{reason}（record_id={record_id}），请确认日志中包含版本号或先在工单上维护发生版本",
                 notify_config=record_notify_config,
             )
             return {
@@ -3572,7 +3572,7 @@ class TicketLogPullService:
                 record.ticket_id,
                 status="failed",
                 message="日志拉取后自动AI分析触发异常",
-                detail=f"record_id={record_id}, error={exc}",
+                detail=f"{failure_reason}（record_id={record_id}）",
                 notify_config=record_notify_config,
             )
             return {

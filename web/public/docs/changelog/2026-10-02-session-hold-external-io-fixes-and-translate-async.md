@@ -58,3 +58,14 @@
 - 相关测试：defer 防线、取消服务、向量服务、SFTP 资源、工单读取/同步等 100+ 用例通过。
 - 全量测试：与改动前基线逐条对比，24 个失败全部为存量失败（`test_python_assert_ast` 5 个、`test_ticket_sync_mapping_boundary` 12 个等），**0 个新增失败**。
 - 行为验证脚本：SFTP 三操作线程池化后参数透传正确；取消通知循环内/无循环/离线三分支正确；检索拆分后评分阶段用短会话、装配阶段用请求会话且顺序正确。
+
+## 追加修复（同日 22:30）：自动 AI 分析失败群通知不显示真实原因
+
+- 现象：日志拉取成功但自动 AI 分析被跳过/失败时，飞书群通知的"原因"字段只显示 `record_id=2056664303631360` 这类占位符，真实原因（如"工单缺少发生版本"）只能去翻服务端日志。
+- 根因：通知模板 `${reason}` 取自 `detail` 参数（`ticket_notify_service.build_template_variables` 的 `"reason": str(detail or message or "-")`），而 `_trigger_auto_ai_analysis` 三处通知调用传的 `detail` 是 `record_id=...` 占位文本；同时用户自定义模板（`【${status_label}】${stage_label}…原因：${reason}…标题…`）不含 `${message}`，message 里的详细描述被丢弃。
+- 修复（`ticket_log_pull_service.py` 三处 `detail`）：
+  1. 未配置 Provider/Agent 跳过 → `未填写Provider或Agent（record_id=…），请在工单自动化配置中补充 Provider 与 Agent`
+  2. 缺少发生版本跳过 → `工单缺少发生版本（record_id=…），请确认日志中包含版本号或先在工单上维护发生版本`
+  3. 触发异常 → `{异常信息}（record_id=…）`
+- 提交失败分支（detail=提交返回的真实 message）与 log_pull 阶段五处通知（detail 均含真实 error）盘点后无需修改。
+- 验证：ruff 通过；模板渲染前后对比确认 reason 输出真实原因；全量测试失败集合与基线一致（24 个存量，0 新增）。
