@@ -1,7 +1,8 @@
 """资源扩展服务：SFTP 上传、下载回传、删除与引用保护。
 
-所有方法均为同步实现；异步调用方（Controller）必须通过 run_in_threadpool 包裹。
-SFTP 文件正文不进入资源记录或日志；下载回传响应只含 Base64 与元数据。
+方法为异步实现；SFTP 属 paramiko 同步网络 IO，内部统一经 run_in_threadpool
+执行，禁止直接运行在事件循环上。SFTP 文件正文不进入资源记录或日志；
+下载回传响应只含 Base64 与元数据。
 """
 
 import base64
@@ -12,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from fastapi.concurrency import run_in_threadpool
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -88,8 +90,8 @@ class ResourceExtendedService:
 
         object_key = model.object_key
         try:
-            with SftpProvider(resolve_sftp_config(secret)) as provider:
-                provider.upload(object_key, content)
+            # paramiko 是同步网络 IO，必须丢进线程池执行，否则会冻结整个事件循环。
+            await run_in_threadpool(cls._sftp_transfer, secret, "upload", object_key, content)
         except SftpProviderError as exc:
             logger.warning(
                 f"SFTP 资源上传失败: objectKey={object_key}, code={exc.code}, operator={operator}"
@@ -323,8 +325,8 @@ class ResourceExtendedService:
             if isinstance(binding, str):
                 raise ResourceDownloadError("SFTP_CREDENTIAL_INVALID", binding)
             try:
-                with SftpProvider(resolve_sftp_config(secret)) as provider:
-                    return provider.download(row.object_key)
+                # paramiko 是同步网络 IO，必须丢进线程池执行，否则会冻结整个事件循环。
+                return await run_in_threadpool(cls._sftp_transfer, secret, "download", row.object_key)
             except SftpProviderError as exc:
                 raise ResourceDownloadError(
                     exc.code or "SFTP_READ_FAILED",
@@ -395,8 +397,8 @@ class ResourceExtendedService:
             if isinstance(binding, str):
                 return binding
             try:
-                with SftpProvider(resolve_sftp_config(secret)) as provider:
-                    provider.delete(row.object_key)
+                # paramiko 是同步网络 IO，必须丢进线程池执行，否则会冻结整个事件循环。
+                await run_in_threadpool(cls._sftp_transfer, secret, "delete", row.object_key)
             except SftpProviderError as exc:
                 return exc.args[0] if exc.args else "SFTP 删除失败"
             return ""
@@ -413,6 +415,27 @@ class ResourceExtendedService:
         if not command_result.success:
             return command_result.error_message or "Agent 资源删除失败"
         return ""
+
+    @staticmethod
+    def _sftp_transfer(secret: str, action: str, object_key: str, content: bytes | None = None) -> bytes | None:
+        """线程池内执行的同步 SFTP 操作。
+
+        :param secret: 已解密的 SFTP 凭证
+        :param action: 操作类型，upload / download / delete
+        :param object_key: 远端对象定位键
+        :param content: upload 时的文件正文；download 返回正文，其余动作返回 None
+        :return: download 返回文件正文，其余返回 None
+        """
+        with SftpProvider(resolve_sftp_config(secret)) as provider:
+            if action == "upload":
+                provider.upload(object_key, content or b"")
+                return None
+            if action == "download":
+                return provider.download(object_key)
+            if action == "delete":
+                provider.delete(object_key)
+                return None
+            raise ValueError(f"不支持的 SFTP 操作类型: {action}")
 
     @staticmethod
     def _detail(db: AsyncSession, row: ResourceObject | None) -> ResourceDetailModel | None:

@@ -3585,8 +3585,10 @@ class TicketAiAnalysisService:
         """
         向 Agent 发送任务取消通知（fire-and-forget，不等待响应）。
 
-        直接经 WebSocket 发送 request_chunk 消息，不走通用 send_message 的
-        Future 等待通道——取消通知无需响应，Agent 收到后注册取消标记即可。
+        同步入口，双形态兼容：有运行中的事件循环时调度后台任务发送（异步取消
+        链路），无循环时用临时循环同步发送（后台线程域）。直接经 WebSocket 发送
+        request_chunk 消息，不走通用 send_message 的 Future 等待通道——取消通知
+        无需响应，Agent 收到后注册取消标记即可。
         Agent 离线或发送失败时仅告警：取消已在服务端生效，Worker 迟到结果
         会被"回传后重读状态"逻辑丢弃。
         :param agent_code: Agent 编码
@@ -3628,7 +3630,17 @@ class TicketAiAnalysisService:
                 for chunk_message in chunks_payload:
                     await websocket.send_text(json.dumps(chunk_message))
 
-            asyncio.run(_send())
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is not None:
+                # 已在事件循环内（异步取消链路）：调度后台任务发送，不阻塞当前请求。
+                # 禁止用 asyncio.run——运行中的循环上它必抛 RuntimeError，导致通知静默失败。
+                loop.create_task(_send())
+            else:
+                # 无运行中的事件循环（同步域/后台线程）：临时循环内完成发送。
+                asyncio.run(_send())
             logger.info(f"任务取消通知已发送到 Agent: task_id={task_id}, agent={agent_code}")
         except Exception as exc:
             logger.warning(

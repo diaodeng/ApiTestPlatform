@@ -2123,24 +2123,45 @@ class TicketEmbeddingService:
     async def search_tickets_async(cls, query_db: AsyncSession, keyword: str, limit: int = 20) -> list[dict]:
         """
         使用自然语言进行相似工单检索，严格按配置 Provider 查询，不做降级或关键词混合。
-        :param query_db: 数据库会话
+
+        会话占用说明：Embedding 外部接口与 Qdrant 检索是长耗时外部 IO（可达数分钟），
+        不能夹在请求会话中间执行——请求会话自首次查询起就 checkout 连接直到关闭，
+        夹着外部 IO 会让连接被攥住整个外部调用时长，大并发下耗尽连接池。
+        因此检索分段执行：先用独立短会话完成"读配置 + 打向量 + 相似度评分"，
+        释放短会话后再用调用方会话装配工单结果。
+        :param query_db: 数据库会话（仅用于最终的结果装配，不跨越外部 IO）
         :param keyword: 搜索文本
         :param limit: 返回数量
         :return: 带 score 的工单列表
         """
         safe_limit = min(max(limit or 20, 1), 100)
-        config = await cls.get_similarity_config_async(query_db)
+        # 阶段一：独立短会话内完成配置读取与外部向量检索，结束后立即归还连接。
+        async with AsyncSessionLocal() as search_db:
+            scored = await cls._search_scored_ids_async(search_db, keyword, safe_limit)
+        # 阶段二：外部 IO 已结束，用调用方会话装配结果（纯查库，不触碰外部服务）。
+        return await cls._build_ticket_search_result_async(query_db, scored, safe_limit)
+
+    @classmethod
+    async def _search_scored_ids_async(cls, search_db: AsyncSession, keyword: str, safe_limit: int) -> dict[int, float]:
+        """
+        在给定会话内执行相似度评分（读配置 + 外部 Embedding/Qdrant + 页扫描）。
+
+        仅由 search_tickets_async 在独立短会话内调用；调用方负责会话生命周期。
+        :param search_db: 独立短会话
+        :param keyword: 搜索文本
+        :param safe_limit: 返回数量（已收敛）
+        :return: 工单ID到分数的映射
+        """
+        config = await cls.get_similarity_config_async(search_db)
         if not config.get("enabled", True):
-            return []
+            return {}
         provider = cls._normalize_provider(config.get("provider"))
         logger.info(f"工单相似度检索开始: provider={provider}, keywordChars={len(keyword or '')}, limit={safe_limit}")
         if provider == cls.PROVIDER_QDRANT:
-            scored = await cls._search_qdrant_async(query_db, keyword, safe_limit, config)
-        elif provider == cls.PROVIDER_EMBEDDING:
-            scored = await cls._search_embedding_async(query_db, keyword, safe_limit, config)
-        else:
-            scored = await cls._search_local_hash_async(query_db, keyword, safe_limit, config)
-        return await cls._build_ticket_search_result_async(query_db, scored, safe_limit, config)
+            return await cls._search_qdrant_async(search_db, keyword, safe_limit, config)
+        if provider == cls.PROVIDER_EMBEDDING:
+            return await cls._search_embedding_async(search_db, keyword, safe_limit, config)
+        return await cls._search_local_hash_async(search_db, keyword, safe_limit, config)
 
 
     @classmethod

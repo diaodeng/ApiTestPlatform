@@ -1487,96 +1487,80 @@ class TicketService:
     ) -> CrudResponseModel:
         """
         手动翻译工单描述，并将原文与译文分别保存到扩展字段。
-        实现说明：轻量 AI 翻译链路（配置读取、Provider 查询、模型 HTTP 调用）仍为同步实现，
-        不能传入 AsyncSession（同步 query/commit 在异步会话上不可用，且同步 HTTP 调用会阻塞事件循环），
-        因此与 create/update_ticket_with_independent_session 一致：在线程池中用独立同步会话
-        完成读取工单、翻译、保存和事件的整段事务。
-        :param query_db: 数据库会话，仅用于探测请求级会话可用性，业务不使用
-        :param ticket_id: 工单ID
-        :param current_user: 当前登录用户
-        :return: 翻译结果和刷新后的工单详情
-        """
-        _ = query_db
-        return await run_in_threadpool(
-            cls._translate_ticket_description_with_independent_session, ticket_id, current_user
-        )
 
-    @classmethod
-    def _translate_ticket_description_with_independent_session(
-        cls, ticket_id: int, current_user: CurrentUserModel
-    ) -> CrudResponseModel:
-        """
-        在独立同步数据库会话中执行手动翻译的完整事务。
+        实现说明：轻量 AI 翻译链路已异步化（translate_ticket_description_async），
+        本接口直 await 完成读取工单、翻译、保存和事件的整段事务，不再线程池桥接，
+        LLM 调用期间不占用请求会话以外的线程资源。
+        :param query_db: 异步数据库会话
         :param ticket_id: 工单ID
         :param current_user: 当前登录用户
         :return: 翻译结果和刷新后的工单详情
         """
-        with SessionLocal() as query_db:
-            ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
-            if not ticket:
-                return CrudResponseModel(is_success=False, message="工单不存在")
-            original_description = _resolve_ticket_original_description(ticket)
-            if not original_description:
-                return CrudResponseModel(is_success=False, message="当前工单描述为空，无法翻译")
-            try:
-                translated_description, translation_meta = TicketLightAiService.translate_ticket_description(
-                    query_db,
-                    title=str(ticket.title or "").strip(),
-                    content=original_description,
-                    source_type="ticket_manual_translate",
-                    source_id=ticket.ticket_id,
-                    source_ref=ticket.ticket_no,
-                    current_user_name=_user_name(current_user),
+        ticket = await TicketDao.get_ticket_by_id(query_db, ticket_id)
+        if not ticket:
+            return CrudResponseModel(is_success=False, message="工单不存在")
+        original_description = _resolve_ticket_original_description(ticket)
+        if not original_description:
+            return CrudResponseModel(is_success=False, message="当前工单描述为空，无法翻译")
+        try:
+            translated_description, translation_meta = await TicketLightAiService.translate_ticket_description_async(
+                query_db,
+                title=str(ticket.title or "").strip(),
+                content=original_description,
+                source_type="ticket_manual_translate",
+                source_id=ticket.ticket_id,
+                source_ref=ticket.ticket_no,
+                current_user_name=_user_name(current_user),
+            )
+            translated_text = str(translation_meta.get("translated_text") or "").strip()
+            if not translated_text:
+                message = str(translation_meta.get("error") or "").strip()
+                missing_translate_config = (
+                    translation_meta.get("skipped")
+                    or not translation_meta.get("provider_code")
+                    or not translation_meta.get("prompt_code")
                 )
-                translated_text = str(translation_meta.get("translated_text") or "").strip()
-                if not translated_text:
-                    message = str(translation_meta.get("error") or "").strip()
-                    missing_translate_config = (
-                        translation_meta.get("skipped")
-                        or not translation_meta.get("provider_code")
-                        or not translation_meta.get("prompt_code")
-                    )
-                    if missing_translate_config:
-                        message = "未获取到自动翻译配置或翻译总开关未开启，请先配置翻译 Provider、提示词并开启翻译"
-                    return CrudResponseModel(is_success=False, message=message or "翻译未生成有效内容")
-                extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
-                extra_data["origin_description"] = original_description
-                extra_data["ai_translation"] = translated_text
-                extra_data["ai_translation_source_hash"] = _text_sha256(original_description)
-                if translation_meta.get("provider_code"):
-                    extra_data["ai_translation_provider_code"] = translation_meta.get("provider_code")
-                if translation_meta.get("prompt_code"):
-                    extra_data["ai_translation_prompt_code"] = translation_meta.get("prompt_code")
-                TicketDao.update_ticket_sync(
-                    query_db,
-                    ticket.ticket_id,
-                    {
-                        "description": translated_description,
-                        "extra_data": extra_data,
-                        "update_by": _user_name(current_user),
-                        "update_time": datetime.now(),
+                if missing_translate_config:
+                    message = "未获取到自动翻译配置或翻译总开关未开启，请先配置翻译 Provider、提示词并开启翻译"
+                return CrudResponseModel(is_success=False, message=message or "翻译未生成有效内容")
+            extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
+            extra_data["origin_description"] = original_description
+            extra_data["ai_translation"] = translated_text
+            extra_data["ai_translation_source_hash"] = _text_sha256(original_description)
+            if translation_meta.get("provider_code"):
+                extra_data["ai_translation_provider_code"] = translation_meta.get("provider_code")
+            if translation_meta.get("prompt_code"):
+                extra_data["ai_translation_prompt_code"] = translation_meta.get("prompt_code")
+            await TicketDao.update_ticket(
+                query_db,
+                ticket.ticket_id,
+                {
+                    "description": translated_description,
+                    "extra_data": extra_data,
+                    "update_by": _user_name(current_user),
+                    "update_time": datetime.now(),
+                },
+            )
+            await TicketDao.add_event(
+                query_db,
+                TicketEvent(
+                    ticket_id=ticket.ticket_id,
+                    event_type=TicketEventType.TICKET_UPDATED.value,
+                    operator_id=_user_id(current_user),
+                    operator_name=_user_name(current_user),
+                    content="手动翻译工单描述",
+                    event_data={
+                        "provider_code": translation_meta.get("provider_code") or "",
+                        "prompt_code": translation_meta.get("prompt_code") or "",
                     },
-                )
-                TicketDao.add_event_sync(
-                    query_db,
-                    TicketEvent(
-                        ticket_id=ticket.ticket_id,
-                        event_type=TicketEventType.TICKET_UPDATED.value,
-                        operator_id=_user_id(current_user),
-                        operator_name=_user_name(current_user),
-                        content="手动翻译工单描述",
-                        event_data={
-                            "provider_code": translation_meta.get("provider_code") or "",
-                            "prompt_code": translation_meta.get("prompt_code") or "",
-                        },
-                    ),
-                )
-                query_db.commit()
-                detail = cls.get_ticket_detail_services_sync(query_db, ticket.ticket_id)
-                return CrudResponseModel(is_success=True, message="翻译成功", result=detail)
-            except Exception:
-                query_db.rollback()
-                raise
+                ),
+            )
+            await query_db.commit()
+            detail = await cls.get_ticket_detail_services(query_db, ticket.ticket_id)
+            return CrudResponseModel(is_success=True, message="翻译成功", result=detail)
+        except Exception:
+            await query_db.rollback()
+            raise
 
     @classmethod
     async def delete_ticket(
