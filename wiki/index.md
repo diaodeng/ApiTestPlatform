@@ -18,6 +18,7 @@ updated: 2026-09-21
 - [双客户端架构](concepts/desktop-client-architecture.md)
 - [模块全景图](concepts/module-landscape.md)
 - [工单项目版本中心](concepts/ticket-version-center.md)
+- [移动端App架构](concepts/mobile-app-architecture.md)
 
 ## 实体
 

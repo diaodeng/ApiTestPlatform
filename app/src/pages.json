@@ -1,0 +1,36 @@
+{
+  "pages": [
+    {
+      "path": "pages/ticket/list",
+      "style": {
+        "navigationBarTitleText": "工单",
+        "enablePullDownRefresh": false
+      }
+    },
+    {
+      "path": "pages/ticket/detail",
+      "style": {
+        "navigationBarTitleText": "工单详情"
+      }
+    },
+    {
+      "path": "pages/mine/mine",
+      "style": {
+        "navigationBarTitleText": "我的"
+      }
+    },
+    {
+      "path": "pages/login/login",
+      "style": {
+        "navigationBarTitleText": "登录",
+        "navigationStyle": "custom"
+      }
+    }
+  ],
+  "globalStyle": {
+    "navigationBarTextStyle": "white",
+    "navigationBarTitleText": "API测试平台",
+    "navigationBarBackgroundColor": "#409eff",
+    "backgroundColor": "#F5F6FA"
+  }
+}
