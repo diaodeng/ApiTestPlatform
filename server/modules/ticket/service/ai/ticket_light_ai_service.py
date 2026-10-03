@@ -732,12 +732,8 @@ class TicketLightAiService:
         messages = timeline.get("messages") or []
         events = timeline.get("events") or []
         ai_payload = ticket.ai_analysis if isinstance(ticket.ai_analysis, dict) else {}
-        origin_description = (
-            str(ticket.extra_data.get("origin_description") or "").strip()
-            if isinstance(ticket.extra_data, dict)
-            else ""
-        )
-        description = origin_description or str(getattr(ticket, "description", "") or "").strip()
+        # 口径约定（2026-10-03 起）：description 即原文
+        description = str(getattr(ticket, "description", "") or "").strip()
         current_root_cause = (
             getattr(ticket, "root_cause", None)
             or getattr(rca, "root_cause_detail", None)
@@ -940,16 +936,13 @@ class TicketLightAiService:
             return {}, {"provider_code": "", "prompt_code": "", "skipped": True}
         provider_code, model_name, prompt_code = cls._resolve_task_settings(db, "knowledgeConfig")
         context_text = cls._build_knowledge_context(ticket, timeline)
-        extra_data = getattr(ticket, "extra_data", None)
-        origin_description = (
-            str(extra_data.get("origin_description") or "").strip() if isinstance(extra_data, dict) else ""
-        )
+        # 口径约定（2026-10-03 起）：description 即原文，不再读 extra_data.origin_description
         request_payload = {
             "ticketNo": getattr(ticket, "ticket_no", None),
             "title": getattr(ticket, "title", None),
             "versionKey": getattr(ticket, "version_key", None),
             "contextText": context_text,
-            "originDescription": origin_description,
+            "originDescription": str(getattr(ticket, "description", "") or "").strip(),
         }
         if not provider_code or not prompt_code:
             execution_id = cls._write_execution_record(
@@ -2014,14 +2007,9 @@ class TicketLightAiService:
                 "error": str(exc),
             }
 
-        combined_text = "\n\n".join(
-            [
-                origin_text,
-                "【AI翻译】",
-                translated_text,
-            ]
-        )
-        return combined_text, {
+        # 口径约定：description 只存原始内容，译文独立存 extra_data.ai_translation；
+        # 双语拼接（原文+【AI翻译】+译文）由向量化链路在构建索引文本时自建，不落库。
+        return translated_text, {
             "provider_code": provider_code,
             "prompt_code": prompt_code,
             "translated_text": translated_text,
@@ -2249,20 +2237,14 @@ class TicketLightAiService:
                 "error": str(exc),
             }
 
-        combined_text = "\n\n".join(
-            [
-                origin_text,
-                "【AI翻译】",
-                translated_text,
-            ]
-        )
-        return combined_text, {
+        # 口径约定：description 只存原始内容，译文独立存 extra_data.ai_translation；
+        # 双语拼接（原文+【AI翻译】+译文）由向量化链路在构建索引文本时自建，不落库。
+        return translated_text, {
             "provider_code": provider_code,
             "prompt_code": prompt_code,
             "translated_text": translated_text,
             "token_usage": token_usage,
         }
-
 
     @classmethod
     async def _call_model_api_async(

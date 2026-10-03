@@ -328,7 +328,8 @@ class TicketSyncService:
             payload["extra_data"] = extra_data
         if should_translate and origin_description and str(translation_meta.get("translated_text") or "").strip():
             extra_data = dict(payload.get("extra_data") or {}) if isinstance(payload.get("extra_data"), dict) else {}
-            extra_data["origin_description"] = origin_description
+            # 口径约定（2026-10-03 起）：description 只存原文，origin_description 停写；
+            # 译文独立存 ai_translation，source_hash 是后处理链路查重依据。
             extra_data["ai_translation"] = str(translation_meta.get("translated_text") or "").strip()
             extra_data["ai_translation_source_hash"] = SyncUtil.text_sha256(origin_description)
             if translation_meta.get("provider_code"):

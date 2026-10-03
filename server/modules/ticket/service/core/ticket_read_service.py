@@ -185,13 +185,8 @@ class TicketReadService:
         data["projectName"] = project_name
         data["merchantName"] = data.get("merchantName") or project_name
         extra_data = data.get("extraData") or {}
-        description = str(data.get("description") or "").strip()
-        origin_description = str(
-            extra_data.get("origin_description") or extra_data.get("original_description") or ""
-        ).strip()
-        if not origin_description and "【AI翻译】" in description:
-            origin_description = description.split("【AI翻译】", 1)[0].strip()
-        data["originalDescription"] = origin_description or description
+        # 口径约定（2026-10-03 起）：description 即原文，译文独立存 ai_translation
+        data["originalDescription"] = str(data.get("description") or "").strip()
         data["aiTranslation"] = extra_data.get("ai_translation") or ""
         TicketVersionService.attach_ticket_version_labels_sync(db, [data])
         cls._attach_relation_codes(db, data, ticket)
@@ -459,13 +454,8 @@ class TicketReadService:
         data["projectName"] = project_name
         data["merchantName"] = data.get("merchantName") or project_name
         extra_data = data.get("extraData") or {}
-        description = str(data.get("description") or "").strip()
-        origin_description = str(
-            extra_data.get("origin_description") or extra_data.get("original_description") or ""
-        ).strip()
-        if not origin_description and "【AI翻译】" in description:
-            origin_description = description.split("【AI翻译】", 1)[0].strip()
-        data["originalDescription"] = origin_description or description
+        # 口径约定（2026-10-03 起）：description 即原文，译文独立存 ai_translation
+        data["originalDescription"] = str(data.get("description") or "").strip()
         data["aiTranslation"] = extra_data.get("ai_translation") or ""
         await TicketVersionService.attach_ticket_version_labels(db, [data])
         await cls._attach_relation_codes_async(db, data, ticket)

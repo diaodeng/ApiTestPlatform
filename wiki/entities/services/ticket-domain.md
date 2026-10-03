@@ -248,7 +248,7 @@ graph TD
 - 该任务支持通过定时任务参数补充分类和状态关键词：`couponKeywords/stampKeywords/memberKeywords/promoKeywords/closedKeywords/conclusionKeywords`，传入后会与代码内置默认关键词合并，不传则继续使用默认关键词口径。
 - 工单详情页 AI分析 Tab 承载 AI 分析相关消息和用户追问：用户追问固定以 `role=user/message_type=question/run_ai=true` 提交，页面不再暴露角色、类型和发起AI开关；版本、Agent、Provider、模型和分析上下文 JSON 仍可在紧凑配置区查看和编辑。普通人工沟通统一进入评论 Tab，评论保留独立接口、内部评论、时间线和外部同步语义，不触发 AI 分析；列表详情弹窗与独立详情页均使用统一的 AI分析和评论展示组件，任务历史在具备父级任务弹窗的详情入口打开。
 - 工单详情弹窗顶部基础信息表格不再直接承载“描述”，描述改为表格下方独立整行并自动展示全部内容；顶部表格灰色标签列禁止换行，避免长描述或标签换行撑高基础信息行。
-- 工单描述翻译使用 `ticket.sync.automation.translateConfig` 的总开关、场景开关、Provider 和提示词：详情页优先用 `extra_data.origin_description` 展示原文，用 `extra_data.ai_translation` 在描述下方单独展示译文；手动翻译入口会在缺少翻译总开关、Provider 或提示词时直接提示，不写入空译文。
+- 工单描述翻译使用 `ticket.sync.automation.translateConfig` 的总开关、场景开关、Provider 和提示词：2026-10-03 起口径收敛——`description` 只存原始内容，译文独立存 `extra_data.ai_translation`，查重唯一依据是 `extra_data.ai_translation_source_hash`；不再拼接"原文+【AI翻译】+译文"进 description（旧拼接会被同步回写覆盖且污染向量哈希），`extra_data.origin_description` 已停写并完成存量清理。双语索引文本由相似工单向量化链路按 extra_data 自建。详情页用 `originalDescription`/`aiTranslation` 两字段分别展示原文与译文；手动翻译入口会在缺少翻译总开关、Provider 或提示词时直接提示，不写入空译文。
 - 自动群推送条件中的 `status` 是工作流状态编码，`status_name` 是按编码查询到的工作流状态显示名。中文状态表达式必须使用 `status_name`；状态配置不存在时该字段为空字符串。
 - 工单详情页描述与翻译支持独立展开/收起，默认展开，收起时保留一行内容预览；评论已从历史页二级 tab 提升为详情页一级 tab，并通过 `GET /ticket/{ticket_id}/comments` 在点击评论时按需加载。
 - 前端时间线接口调用 `TicketDao.get_timeline(..., include_comments=False)`，不再为历史页捎带评论；DAO 默认仍保留评论，供 AI 分析和知识提炼内部上下文复用。

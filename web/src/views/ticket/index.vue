@@ -2524,10 +2524,7 @@
           form.value.logPullConfig.notifyConfig || form.value.logPullConfig.notify_config
         );
         form.value.description =
-          ticketData.originalDescription ||
-          ticketData.extraData?.originDescription ||
-          ticketData.description ||
-          '';
+          ticketData.originalDescription || ticketData.description || '';
         form.value.autoTranslate =
           ticketData.extraData?.manualAutomation?.autoTranslate ??
           ticketData.extraData?.manual_automation?.auto_translate ??

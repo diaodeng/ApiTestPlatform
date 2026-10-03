@@ -573,6 +573,17 @@ class TicketEmbeddingService:
             if isinstance(ticket.tags, list)
             else "",
         }
+        # 口径约定（2026-10-03 起）：description 只存原始内容，译文独立存 extra_data.ai_translation。
+        # 双语索引文本在此自建（原文+\n\n+【AI翻译】+\n\n+译文），与旧拼接格式字节级一致，
+        # 使 description 被外部回写覆盖后哈希保持稳定，避免向量无谓过期重算。
+        if "description" in field_map and field_map.get("description"):
+            extra_data = getattr(ticket, "extra_data", None)
+            extra_data = extra_data if isinstance(extra_data, dict) else {}
+            translated = str(extra_data.get("ai_translation") or "").strip()
+            if translated:
+                field_map["description"] = (
+                    str(field_map["description"]).strip() + "\n\n【AI翻译】\n\n" + translated
+                )
         text = "\n".join(str(field_map[key]) for key in fields if key in field_map and field_map[key])
         return cls._shrink_text_within_budget(text, max_text_chars)
 

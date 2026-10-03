@@ -155,33 +155,15 @@ def _text_sha256(value: Any) -> str:
     return hashlib.sha256(str(value or "").strip().encode("utf-8")).hexdigest()
 
 
-def _extract_ticket_origin_description(extra_data: Any) -> str:
-    """
-    从工单扩展信息中提取原始描述。
-    :param extra_data: 工单扩展字段
-    :return: 原始描述
-    """
-    if not isinstance(extra_data, dict):
-        return ""
-    return str(extra_data.get("origin_description") or "").strip()
-
-
 def _resolve_ticket_original_description(ticket: Ticket) -> str:
     """
-    解析工单原始描述，优先使用扩展字段中保存的原文。
+    获取工单原始描述。
+    口径约定（2026-10-03 起）：description 只存原始内容，直接取字段；
+    译文独立存 extra_data.ai_translation，不再需要任何拼接/拆分兼容。
     :param ticket: 工单对象
     :return: 工单原始描述
     """
-    extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
-    origin_description = str(
-        extra_data.get("origin_description") or extra_data.get("original_description") or ""
-    ).strip()
-    if origin_description:
-        return origin_description
-    description = str(ticket.description or "").strip()
-    if "【AI翻译】" in description:
-        return description.split("【AI翻译】", 1)[0].strip()
-    return description
+    return str(ticket.description or "").strip()
 
 
 def _extract_ticket_sync_summary(extra_data: Any) -> dict[str, Any] | None:
@@ -514,13 +496,8 @@ class TicketService:
         if isinstance(sync_summary, dict) and sync_summary.get("externalCreateTime"):
             item["externalCreateTime"] = sync_summary.get("externalCreateTime")
         item["processingConclusionStatus"] = "processed" if item.get("processedAt") else "unprocessed"
-        origin_description = str(
-            (extra_data or {}).get("origin_description") or (extra_data or {}).get("original_description") or ""
-        ).strip()
-        description = str(item.get("description") or "").strip()
-        if not origin_description and "【AI翻译】" in description:
-            origin_description = description.split("【AI翻译】", 1)[0].strip()
-        item["originalDescription"] = origin_description or description
+        # 口径约定（2026-10-03 起）：description 即原文，译文独立存 ai_translation
+        item["originalDescription"] = str(item.get("description") or "").strip()
         item["aiTranslation"] = (extra_data or {}).get("ai_translation") or ""
         item["aiTranslationProviderCode"] = (extra_data or {}).get("ai_translation_provider_code") or ""
         item["aiTranslationPromptCode"] = (extra_data or {}).get("ai_translation_prompt_code") or ""
@@ -1164,9 +1141,11 @@ class TicketService:
                 if translation_meta.get("skipped"):
                     data["description"] = original_description
                 elif str(translation_meta.get("translated_text") or "").strip():
-                    data["description"] = translated_description
-                    extra_data["origin_description"] = original_description
+                    # 口径约定（2026-10-03 起）：description 只存原始内容，
+                    # 译文仅写入 extra_data.ai_translation，不再拼接进 description。
+                    # source_hash 是后处理链路"已有成功翻译则跳过"查重的唯一依据。
                     extra_data["ai_translation"] = str(translation_meta.get("translated_text") or "").strip()
+                    extra_data["ai_translation_source_hash"] = _text_sha256(original_description)
                     if translation_meta.get("provider_code"):
                         extra_data["ai_translation_provider_code"] = translation_meta.get("provider_code")
                     if translation_meta.get("prompt_code"):
@@ -1375,10 +1354,8 @@ class TicketService:
             data.pop("issue_title", None)
             auto_translate = _extract_ticket_manual_automation_config(data)
             need_log_pull, log_pull_config = _extract_ticket_automation_config(data)
-            ticket_extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
-            original_description = str(
-                data.get("description") or ticket_extra_data.get("origin_description") or ""
-            ).strip()
+            # 口径约定（2026-10-03 起）：description 只存原文，编辑时原样取字段
+            original_description = str(data.get("description") or ticket.description or "").strip()
             detected_version_key = cls._extract_version_key_from_text(
                 "\n".join([str(data.get("title") or ticket.title or "").strip(), original_description]).strip()
             )
@@ -1412,9 +1389,11 @@ class TicketService:
                 if translation_meta.get("skipped"):
                     data["description"] = original_description
                 elif str(translation_meta.get("translated_text") or "").strip():
-                    data["description"] = translated_description
-                    extra_data["origin_description"] = original_description
+                    # 口径约定（2026-10-03 起）：description 只存原始内容，
+                    # 译文仅写入 extra_data.ai_translation，不再拼接进 description。
+                    # source_hash 是后处理链路"已有成功翻译则跳过"查重的唯一依据。
                     extra_data["ai_translation"] = str(translation_meta.get("translated_text") or "").strip()
+                    extra_data["ai_translation_source_hash"] = _text_sha256(original_description)
                     if translation_meta.get("provider_code"):
                         extra_data["ai_translation_provider_code"] = translation_meta.get("provider_code")
                     if translation_meta.get("prompt_code"):
@@ -1499,11 +1478,12 @@ class TicketService:
         ticket = await TicketDao.get_ticket_by_id(query_db, ticket_id)
         if not ticket:
             return CrudResponseModel(is_success=False, message="工单不存在")
+        # description 已收敛为纯原文，直接取字段；兼容函数保留一版待迁移确认后删除
         original_description = _resolve_ticket_original_description(ticket)
         if not original_description:
             return CrudResponseModel(is_success=False, message="当前工单描述为空，无法翻译")
         try:
-            translated_description, translation_meta = await TicketLightAiService.translate_ticket_description_async(
+            translated_text, translation_meta = await TicketLightAiService.translate_ticket_description_async(
                 query_db,
                 title=str(ticket.title or "").strip(),
                 content=original_description,
@@ -1524,18 +1504,18 @@ class TicketService:
                     message = "未获取到自动翻译配置或翻译总开关未开启，请先配置翻译 Provider、提示词并开启翻译"
                 return CrudResponseModel(is_success=False, message=message or "翻译未生成有效内容")
             extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
-            extra_data["origin_description"] = original_description
             extra_data["ai_translation"] = translated_text
             extra_data["ai_translation_source_hash"] = _text_sha256(original_description)
             if translation_meta.get("provider_code"):
                 extra_data["ai_translation_provider_code"] = translation_meta.get("provider_code")
             if translation_meta.get("prompt_code"):
                 extra_data["ai_translation_prompt_code"] = translation_meta.get("prompt_code")
+            # 口径约定（2026-10-03 起）：description 只存原始内容，译文独立存放；
+            # 双语索引文本由向量化链路按 extra_data 自建，这里不再回写 description。
             await TicketDao.update_ticket(
                 query_db,
                 ticket.ticket_id,
                 {
-                    "description": translated_description,
                     "extra_data": extra_data,
                     "update_by": _user_name(current_user),
                     "update_time": datetime.now(),
@@ -2665,7 +2645,8 @@ class TicketService:
             f"- {item.create_time:%Y-%m-%d %H:%M:%S} [{item.role}/{item.message_type}] {item.content}"
             for item in messages[-20:]
         ]
-        origin_description = _extract_ticket_origin_description(ticket.extra_data) or ticket.description or ""
+        # 口径约定（2026-10-03 起）：description 即原文
+        origin_description = ticket.description or ""
         symptom = (
             ai_case_data.get("symptom")
             or getattr(rca, "symptom", None)

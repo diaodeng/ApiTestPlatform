@@ -264,20 +264,13 @@
   const { aiAnalysisRules, projectVendorMapRules } = toRefs(data);
 
   const detailTitle = computed(() => `工单详情：${detail.value.title || ''}`);
+  // 口径约定（2026-10-03 起）：description 即原始描述，译文在 aiTranslation 独立展示
   const detailOriginalDescription = computed(() => {
-    const originalText = String(
-      detail.value.originalDescription ||
-        detail.value.extraData?.originDescription ||
-        detail.value.extraData?.origin_description ||
-        ''
-    ).trim();
+    const originalText = String(detail.value.originalDescription || '').trim();
     if (originalText) {
       return originalText;
     }
-    const description = String(detail.value.description || '').trim();
-    return description.includes('【AI翻译】')
-      ? description.split('【AI翻译】')[0].trim()
-      : description;
+    return String(detail.value.description || '').trim();
   });
   const detailAiTranslation = computed(() => {
     const raw = String(
@@ -286,15 +279,7 @@
         detail.value.extraData?.ai_translation ||
         ''
     ).trim();
-    if (!raw) return '';
-    // 移除可能混入的【AI翻译】标记，确保只展示纯译文
-    if (raw.startsWith('【AI翻译】')) {
-      return raw.slice('【AI翻译】'.length).trim();
-    }
-    const markerIndex = raw.indexOf('【AI翻译】');
-    if (markerIndex >= 0) {
-      return raw.slice(markerIndex + '【AI翻译】'.length).trim();
-    }
+    // 口径约定（2026-10-03 起）：ai_translation 存的就是纯译文，直接展示
     return raw;
   });
 
