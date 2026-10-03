@@ -43,7 +43,7 @@ def test_ticket_read_summary_includes_ai_token_summary(monkeypatch):
     """工单轻量概览应挂载 AI Token 汇总。"""
     ticket = SimpleNamespace(ticket_id=1)
     monkeypatch.setattr(
-        'modules.ticket.service.core.ticket_read_service.TicketDao.get_ticket_by_id',
+        'modules.ticket.service.core.ticket_read_service.TicketDao.get_ticket_by_id_sync',
         lambda db, ticket_id: ticket,
     )
     monkeypatch.setattr(
@@ -51,7 +51,7 @@ def test_ticket_read_summary_includes_ai_token_summary(monkeypatch):
         lambda obj: {"ticketId": 1, "projectName": "示例项目", "merchantName": "示例项目"},
     )
     monkeypatch.setattr(
-        'modules.ticket.service.core.ticket_read_service.TicketVersionService.attach_ticket_version_labels',
+        'modules.ticket.service.core.ticket_read_service.TicketVersionService.attach_ticket_version_labels_sync',
         lambda db, rows: None,
     )
     monkeypatch.setattr(
@@ -62,12 +62,18 @@ def test_ticket_read_summary_includes_ai_token_summary(monkeypatch):
         'modules.ticket.service.core.ticket_read_service.TicketReadService._attach_relation_codes',
         lambda db, data, current_ticket: None,
     )
+    # 相似案例摘要走 db.query，Mock 会话无 query 能力，mock 到服务层跳过
     monkeypatch.setattr(
-        'modules.ticket.service.core.ticket_read_service.TicketLogPullService.get_latest_summary',
+        'modules.ticket.service.core.ticket_read_service.TicketReadService._attach_similarity_case',
+        lambda db, data, ticket_id: None,
+    )
+    # 概览链路已切同步变体方法（get_latest_summary_sync），mock 目标同步更名
+    monkeypatch.setattr(
+        'modules.ticket.service.core.ticket_read_service.TicketLogPullService.get_latest_summary_sync',
         lambda db, ticket_id: None,
     )
     monkeypatch.setattr(
-        'modules.ticket.service.core.ticket_read_service.TicketAiAnalysisService.get_latest_summary',
+        'modules.ticket.service.core.ticket_read_service.TicketAiAnalysisService.get_latest_summary_sync',
         lambda db, ticket_id: None,
     )
     monkeypatch.setattr(
@@ -81,7 +87,7 @@ def test_ticket_read_summary_includes_ai_token_summary(monkeypatch):
         },
     )
     monkeypatch.setattr(
-        'modules.ticket.service.core.ticket_read_service.TicketPromptService.resolve_prompt_layers',
+        'modules.ticket.service.core.ticket_read_service.TicketPromptService.resolve_prompt_layers_sync',
         lambda db, current_ticket: {},
     )
 

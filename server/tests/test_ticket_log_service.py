@@ -83,12 +83,26 @@ class TicketLogServiceTests(unittest.TestCase):
         )
 
     def test_parse_rg_line_marks_configured_line_limit(self):
-        """解析达到单行字节上限的 rg 输出时应标记内容截断。"""
-        hit = LogService._parse_rg_line("app.log:3:abcdefghijk", max_line_bytes=10)
+        """解析带 rg --max-columns-preview 截断后缀的输出行时应标记内容截断。
+
+        业务已改为依赖 rg --max-columns-preview 的后缀判定截断，
+        Python 侧不再按 max_line_bytes 二次截断（该参数仅保留兼容调用方）。
+        """
+        omitted_suffix = "[... omitted end of long line]"
+        hit = LogService._parse_rg_line(f"app.log:3:abcdefghij {omitted_suffix}")
 
         self.assertIsNotNone(hit)
         self.assertTrue(hit.content_truncated)
+        # 清洗后仅保留 rg 实际输出的预览内容
         self.assertEqual((hit.file, hit.line, hit.content), ("app.log", 3, "abcdefghij"))
+
+    def test_parse_rg_line_keeps_normal_line_untruncated(self):
+        """普通 rg 输出行不应被标记为截断。"""
+        hit = LogService._parse_rg_line("app.log:3:abcdefghijk")
+
+        self.assertIsNotNone(hit)
+        self.assertFalse(hit.content_truncated)
+        self.assertEqual((hit.file, hit.line, hit.content), ("app.log", 3, "abcdefghijk"))
 
     def test_native_rg_keeps_truncated_match_and_dynamic_limit(self):
         """最终 rg 输出截断时仍应保留命中行，并遵守动态返回条数。"""
@@ -167,23 +181,46 @@ class TicketLogServiceTests(unittest.TestCase):
         self.assertTrue(current_context.has_prev)
         self.assertEqual((current_context.prev_file, current_context.prev_line), (old_file, 1))
 
-    def test_context_rebuilds_stale_encoding_index_for_utf8_log(self):
-        """上下文读取遇到缓存编码与 UTF-8 文件不一致时，应重建索引并返回正常中文。"""
+    def test_detect_file_encoding_prefers_cached_index_encoding(self):
+        """行索引已缓存编码时，探测应直接复用缓存值，不再重复读文件样本。
+
+        业务（72054440 起）为避免重复探测引入了"缓存优先"：_detect_file_encoding
+        先读行索引里的 encoding 字段，命中即返回。因此缓存编码与文件实际编码
+        不一致时不会触发重建——缓存有效性由 size/mtime_ns/encoding_version 把关。
+        """
         with tempfile.TemporaryDirectory() as temp_dir:
             log_path = Path(temp_dir) / "pos.log"
             log_path.write_text("第一行\n處理成功\n", encoding="utf-8")
             index_meta = LogService._ensure_line_index(log_path)
+            self.assertEqual(index_meta["encoding"], "utf-8")
+
             index_path = LogService._line_index_path(log_path)
             index_lines = index_path.read_text(encoding="utf-8").splitlines()
             index_meta["encoding"] = "gb18030"
             index_lines[0] = json.dumps(index_meta, ensure_ascii=False)
             index_path.write_text("\n".join(index_lines) + "\n", encoding="utf-8")
 
+            cached = LogService._detect_file_encoding(log_path)
+
+        self.assertEqual(cached, "gb18030")
+
+    def test_ensure_line_index_rebuilds_when_index_meta_invalid(self):
+        """行索引元数据非法（JSON 损坏）时应重建索引，编码按文件实际探测回填。"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            log_path = Path(temp_dir) / "pos.log"
+            log_path.write_text("第一行\n處理成功\n", encoding="utf-8")
+            LogService._ensure_line_index(log_path)
+            index_path = LogService._line_index_path(log_path)
+            # 破坏索引首行元数据，模拟异常写入
+            index_path.write_text("not-a-json\n0\n6\n", encoding="utf-8")
+
+            meta = LogService._ensure_line_index(log_path)
             lines = LogService._read_lines_by_index(log_path, 2, 2)
             rebuilt_meta = json.loads(index_path.read_text(encoding="utf-8").splitlines()[0])
 
-        self.assertEqual([(item[0], item[1].rstrip("\r\n")) for item in lines], [(2, "處理成功")])
+        self.assertEqual(meta["encoding"], "utf-8")
         self.assertEqual(rebuilt_meta["encoding"], "utf-8")
+        self.assertEqual([(item[0], item[1].rstrip("\r\n")) for item in lines], [(2, "處理成功")])
 
     def test_detect_file_encoding_accepts_utf8_sample_with_trailing_partial_character(self):
         """UTF-8 样本在中文字符中间截断时，仍应识别为 UTF-8。"""

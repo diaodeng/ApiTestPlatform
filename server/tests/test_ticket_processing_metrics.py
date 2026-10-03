@@ -68,7 +68,8 @@ def test_event_deployed_marks_release_fields():
 
     assert update_data["processed_at"] == now
     assert update_data["released_at"] == now
-    assert update_data["released_version"] == "release/2.1.4"
+    # 业务只落 released_version_id（版本中心ID），releasedVersion 文本仅作为事件内容保留
+    assert update_data.get("released_version_id") is None
 
 
 def test_processing_stats_overview_metrics():
@@ -358,6 +359,15 @@ def test_business_week_snapshot_trend_builds_period_bucket(monkeypatch):
         return leaf_rows if kwargs.get("snapshot_scope") == "leaf" else all_rows
 
     monkeypatch.setattr(TicketStatisticsPeriodSnapshotDao, "list_between", fake_list_between)
+    # 趋势结果尾部会附带通用指标快照（custom_metrics），同样走 query_db，需一并 mock 为空
+    monkeypatch.setattr(
+        "modules.ticket.service.stats.ticket_processing_stats_service.TicketStatisticsMetricSnapshotDao.list_between",
+        lambda *args, **kwargs: [],
+    )
+    monkeypatch.setattr(
+        "modules.ticket.service.stats.ticket_processing_stats_service.TicketCustomMetricService.selected_metrics",
+        lambda *args, **kwargs: [],
+    )
 
     result = TicketProcessingStatsService.get_business_week_snapshot_trend(
         query_db=SimpleNamespace(),
@@ -372,6 +382,7 @@ def test_business_week_snapshot_trend_builds_period_bucket(monkeypatch):
     assert row["process_rate"] == 0.5
     assert row["module_counts"] == [{"name": "POS", "count": 4}]
     assert row["issue_type_counts"] == [{"name": "缺陷", "count": 4}]
+    assert result["custom_metrics"] == []
 
 
 def test_business_week_snapshot_overview_uses_latest_backlog(monkeypatch):
@@ -454,8 +465,14 @@ def test_snapshot_business_week_trend_no_longer_returns_not_supported_warning(mo
         "get_business_week_snapshot_trend",
         lambda *args, **kwargs: {"granularity": "week", "series": []},
     )
+    # 业务当前走 get_config_sync（get_config 已是异步变体），配置读取不依赖真实库
     monkeypatch.setattr(
-        "modules.ticket.service.stats.ticket_processing_stats_service.TicketStatisticsTimeUtil.get_config",
+        "modules.ticket.service.stats.ticket_processing_stats_service.TicketStatisticsTimeUtil.get_config_sync",
+        lambda db: {},
+    )
+    # automation_scope_only 默认开启，会读取同步配置；mock 掉避免访问真实库
+    monkeypatch.setattr(
+        "modules.ticket.service.stats.ticket_processing_stats_service.TicketSyncConfigService.load_sync_config_sync",
         lambda db: {},
     )
 
