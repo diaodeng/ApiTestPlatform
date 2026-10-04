@@ -16,31 +16,118 @@
       </view>
     </view>
 
-    <!-- 状态筛选横滑条 -->
-    <scroll-view class="filter-bar" scroll-x :show-scrollbar="false">
-      <view
-        v-for="item in statusFilters"
-        :key="item.value"
-        class="filter-item"
-        :class="{ active: item.value === activeStatus }"
-        @click="onStatusChange(item.value)"
-      >
-        <text>{{ item.label }}</text>
+    <!-- 筛选/排序操作条：状态多选、进度多选、排序设置 -->
+    <view class="filter-actions">
+      <view class="action-chip" :class="{ active: selectedStatuses.length }" @click="statusPickerVisible = true">
+        <text>状态{{ selectedStatuses.length ? `(${selectedStatuses.length})` : '' }}</text>
+        <text class="chip-arrow">▾</text>
       </view>
-    </scroll-view>
+      <view class="action-chip" :class="{ active: selectedProcessStatuses.length }" @click="processPickerVisible = true">
+        <text>日志/AI{{ selectedProcessStatuses.length ? `(${selectedProcessStatuses.length})` : '' }}</text>
+        <text class="chip-arrow">▾</text>
+      </view>
+      <view class="action-chip" :class="{ active: sortChanged }" @click="openSortPicker">
+        <text>{{ sortChipText }}</text>
+        <text class="chip-arrow">▾</text>
+      </view>
+    </view>
 
-    <!-- 日志/AI 处理状态筛选横滑条 -->
-    <scroll-view class="filter-bar process-filter" scroll-x :show-scrollbar="false">
-      <view
-        v-for="item in processStatusFilters"
-        :key="item.value"
-        class="filter-item"
-        :class="{ active: item.value === activeProcessStatus }"
-        @click="onProcessStatusChange(item.value)"
-      >
-        <text>{{ item.label }}</text>
+    <!-- 工单状态多选弹层 -->
+    <view v-if="statusPickerVisible" class="popup-mask" @click="statusPickerVisible = false">
+      <view class="picker-body" @click.stop>
+        <view class="picker-head">
+          <text class="picker-title">工单状态（可多选）</text>
+          <text class="picker-clear" @click="selectedStatuses = []">清空</text>
+        </view>
+        <view class="picker-options">
+          <view
+            v-for="option in statusFilters"
+            :key="option.value"
+            class="picker-option"
+            :class="{ selected: option.value && selectedStatuses.includes(option.value) }"
+            @click="toggleMultiValue(selectedStatuses, option.value)"
+          >
+            <text>{{ option.label }}</text>
+          </view>
+        </view>
+        <view class="popup-actions">
+          <button class="popup-btn" @click="statusPickerVisible = false">取消</button>
+          <button class="popup-btn primary" @click="applyStatusFilter">确定</button>
+        </view>
       </view>
-    </scroll-view>
+    </view>
+
+    <!-- 日志/AI 进度多选弹层 -->
+    <view v-if="processPickerVisible" class="popup-mask" @click="processPickerVisible = false">
+      <view class="picker-body" @click.stop>
+        <view class="picker-head">
+          <text class="picker-title">日志/AI 进度（可多选）</text>
+          <text class="picker-clear" @click="selectedProcessStatuses = []">清空</text>
+        </view>
+        <view class="picker-options">
+          <view
+            v-for="option in processStatusFilters"
+            :key="option.value"
+            class="picker-option"
+            :class="{ selected: option.value && selectedProcessStatuses.includes(option.value) }"
+            @click="toggleMultiValue(selectedProcessStatuses, option.value)"
+          >
+            <text>{{ option.label }}</text>
+          </view>
+        </view>
+        <view class="popup-actions">
+          <button class="popup-btn" @click="processPickerVisible = false">取消</button>
+          <button class="popup-btn primary" @click="applyProcessFilter">确定</button>
+        </view>
+      </view>
+    </view>
+
+    <!-- 排序设置弹层 -->
+    <view v-if="sortPickerVisible" class="popup-mask" @click="sortPickerVisible = false">
+      <view class="picker-body" @click.stop>
+        <view class="picker-head">
+          <text class="picker-title">排序设置</text>
+          <text class="picker-clear" @click="resetSort">恢复默认</text>
+        </view>
+        <view class="form-item">
+          <text class="form-label">排序字段</text>
+          <view class="picker-options">
+            <view
+              v-for="option in SORT_FIELD_OPTIONS"
+              :key="option.value"
+              class="picker-option"
+              :class="{ selected: draftSortField === option.value }"
+              @click="draftSortField = option.value"
+            >
+              <text>{{ option.label }}</text>
+            </view>
+          </view>
+        </view>
+        <view class="form-item">
+          <text class="form-label">排序方式</text>
+          <view class="picker-options">
+            <view
+              class="picker-option"
+              :class="{ selected: draftSortOrder === 'desc' }"
+              @click="draftSortOrder = 'desc'"
+            >
+              <text>降序（最新在前）</text>
+            </view>
+            <view
+              class="picker-option"
+              :class="{ selected: draftSortOrder === 'asc' }"
+              @click="draftSortOrder = 'asc'"
+            >
+              <text>升序（最早在前）</text>
+            </view>
+          </view>
+        </view>
+        <view class="popup-actions">
+          <button class="popup-btn" @click="sortPickerVisible = false">取消</button>
+          <button class="popup-btn primary" @click="applySort">确定</button>
+        </view>
+      </view>
+    </view>
 
     <!-- 工单列表：滚动到底自动加载下一页 -->
     <scroll-view
@@ -107,10 +194,10 @@
  * 功能：
  * - 下拉刷新 / 上拉分页（后端 pageNum/pageSize 分页，rows + total 结构）
  * - 顶部关键字搜索（匹配编号、标题、描述等，防抖 500ms）
- * - 工单状态横滑筛选：优先使用后端 /ticket/workflow/config 动态状态（含外部同步状态，
- *   解决 dev_done 等编码直接显示的问题），加载失败回退本地默认枚举
- * - 日志/AI 处理状态横滑筛选（processStatuses，逗号拼接传后端）
- * - 卡片右上角状态标签 + 右下角日志/AI 进度标签
+ * - 工单状态 / 日志AI进度 多选筛选：底部弹层多选，确定后按逗号拼接传后端
+ *   （statuses / processStatuses 参数）；状态选项优先用后端 workflow 动态配置
+ * - 排序设置：排序字段 + 升降序，默认提交时间降序（与 web 端一致）
+ * - 点击卡片进入详情页
  * 数据接口：GET /ticket/list、GET /ticket/workflow/config
  */
 import { ref, computed } from 'vue'
@@ -129,23 +216,43 @@ import { isLoggedIn, getServerUrl } from '../../utils/storage'
 
 const PAGE_SIZE = 20
 
+// 排序字段选项（label 供展示，value 为后端 sort_map 白名单键）
+const SORT_FIELD_OPTIONS = [
+  { label: '提交时间', value: 'submitTime' },
+  { label: '创建时间', value: 'createTime' },
+  { label: '更新时间', value: 'updateTime' },
+  { label: '内部优先级', value: 'internalPriority' },
+  { label: '当前处理人', value: 'currentAssigneeName' },
+  { label: '解决时间', value: 'resolvedAt' },
+  { label: '关闭时间', value: 'closedAt' },
+  { label: '处理总耗时', value: 'totalProcessSeconds' }
+]
+
 // 动态状态选项（workflow 配置），null 表示尚未加载、使用默认枚举
 const workflowStatusOptions = ref(null)
 // workflow 配置是否已尝试加载过（含失败，防重复请求）
 const workflowLoaded = ref(false)
 
-// 筛选条选项：全部 + 动态状态（或默认枚举）
-const statusFilters = computed(() => {
-  const options = workflowStatusOptions.value || TICKET_STATUS_OPTIONS
-  return [{ label: '全部', value: '' }, ...options]
-})
+// 状态筛选条选项（弹层内使用，含「全部」语义由空选集表达，故不额外加全部项）
+const statusFilters = computed(() => workflowStatusOptions.value || TICKET_STATUS_OPTIONS)
 
-// 日志/AI 处理状态筛选选项：全部 + 14 个处理状态
-const processStatusFilters = [{ label: '全部进度', value: '' }, ...TICKET_PROCESS_STATUS_OPTIONS]
+// 日志/AI 处理状态筛选选项
+const processStatusFilters = TICKET_PROCESS_STATUS_OPTIONS
 
 const keyword = ref('')
-const activeStatus = ref('')
-const activeProcessStatus = ref('')
+// 多选筛选：已确定生效的值集合（弹层草稿另存，确定才应用）
+const selectedStatuses = ref([])
+const selectedProcessStatuses = ref([])
+// 弹层可见性
+const statusPickerVisible = ref(false)
+const processPickerVisible = ref(false)
+const sortPickerVisible = ref(false)
+// 排序：生效值 + 弹层草稿值
+const sortField = ref('submitTime')
+const sortOrder = ref('desc')
+const draftSortField = ref('submitTime')
+const draftSortOrder = ref('desc')
+
 const ticketList = ref([])
 const pageNum = ref(1)
 const total = ref(0)
@@ -155,11 +262,34 @@ const finished = ref(false) // 是否已加载完全部
 const errorText = ref('')
 
 const emptyText = computed(() => errorText.value || '暂无工单')
+/** 排序是否偏离默认（用于筛选条高亮） */
+const sortChanged = computed(() => sortField.value !== 'submitTime' || sortOrder.value !== 'desc')
+/** 排序 chip 文案：字段 + 方向 */
+const sortChipText = computed(() => {
+  const field = SORT_FIELD_OPTIONS.find((item) => item.value === sortField.value)
+  return `${field ? field.label : sortField.value}${sortOrder.value === 'asc' ? '↑' : '↓'}`
+})
 const loadMoreText = computed(() => {
   if (loading.value) return '加载中…'
   if (finished.value) return ticketList.value.length ? '— 没有更多了 —' : ''
   return '上拉加载更多'
 })
+
+/**
+ * 多选切换：值存在则移除，不存在则追加。
+ * 模板中传入的 selectedStatuses 已被自动解包为普通数组，直接操作该数组即可。
+ * @param {string[]} list 解包后的响应式数组
+ * @param {string} value 选项值（空值选项不处理）
+ */
+function toggleMultiValue(list, value) {
+  if (!value || !Array.isArray(list)) return
+  const index = list.indexOf(value)
+  if (index >= 0) {
+    list.splice(index, 1)
+  } else {
+    list.push(value)
+  }
+}
 
 /** 状态编码转中文标签：优先动态 workflow 配置，未命中回退默认枚举，再回退原值 */
 function statusLabel(value) {
@@ -251,13 +381,13 @@ async function fetchList({ reset = false } = {}) {
     const query = {
       pageNum: pageNum.value,
       pageSize: PAGE_SIZE,
-      // 后端默认按提交时间倒序
-      sortField: 'submitTime',
-      sortOrder: 'desc'
+      sortField: sortField.value,
+      sortOrder: sortOrder.value
     }
     if (keyword.value.trim()) query.keyword = keyword.value.trim()
-    if (activeStatus.value) query.status = activeStatus.value
-    if (activeProcessStatus.value) query.processStatuses = activeProcessStatus.value
+    // 多选筛选按后端约定逗号拼接（statuses / processStatuses）
+    if (selectedStatuses.value.length) query.statuses = selectedStatuses.value.join(',')
+    if (selectedProcessStatuses.value.length) query.processStatuses = selectedProcessStatuses.value.join(',')
     const result = await listTicket(query)
     const rows = result.rows || []
     total.value = result.total || 0
@@ -299,18 +429,37 @@ function onSearch() {
   fetchList({ reset: true })
 }
 
-/** 切换状态筛选 */
-function onStatusChange(value) {
-  if (activeStatus.value === value) return
-  activeStatus.value = value
+/** 应用工单状态多选筛选（弹层确定） */
+function applyStatusFilter() {
+  statusPickerVisible.value = false
   fetchList({ reset: true })
 }
 
-/** 切换日志/AI 处理状态筛选 */
-function onProcessStatusChange(value) {
-  if (activeProcessStatus.value === value) return
-  activeProcessStatus.value = value
+/** 应用日志/AI 进度多选筛选（弹层确定） */
+function applyProcessFilter() {
+  processPickerVisible.value = false
   fetchList({ reset: true })
+}
+
+/** 应用排序设置（弹层确定） */
+function applySort() {
+  sortField.value = draftSortField.value
+  sortOrder.value = draftSortOrder.value
+  sortPickerVisible.value = false
+  fetchList({ reset: true })
+}
+
+/** 恢复默认排序（提交时间降序） */
+function resetSort() {
+  draftSortField.value = 'submitTime'
+  draftSortOrder.value = 'desc'
+}
+
+/** 打开排序弹层时同步草稿值为当前生效值 */
+function openSortPicker() {
+  draftSortField.value = sortField.value
+  draftSortOrder.value = sortOrder.value
+  sortPickerVisible.value = true
 }
 
 /** 下拉刷新 */
@@ -384,28 +533,108 @@ onShow(() => {
 .input-placeholder {
   color: #c0c4cc;
 }
-.filter-bar {
-  white-space: nowrap;
+/* 筛选/排序操作条 */
+.filter-actions {
+  display: flex;
+  align-items: center;
+  padding: 14rpx 24rpx;
   background-color: #ffffff;
-  padding: 12rpx 16rpx 16rpx;
   border-bottom: 1rpx solid #ebeef5;
 }
-.process-filter {
-  padding: 8rpx 16rpx 14rpx;
-  border-bottom: 1rpx solid #ebeef5;
-}
-.filter-item {
-  display: inline-block;
-  padding: 8rpx 28rpx;
-  margin-right: 16rpx;
-  border-radius: 32rpx;
+.action-chip {
+  display: flex;
+  align-items: center;
+  padding: 10rpx 22rpx;
+  margin-right: 18rpx;
+  border-radius: 30rpx;
   background-color: #f0f2f5;
   font-size: 26rpx;
   color: #606266;
 }
-.filter-item.active {
+.action-chip.active {
+  background-color: #ecf5ff;
+  color: #409eff;
+  font-weight: 500;
+}
+.chip-arrow {
+  margin-left: 8rpx;
+  font-size: 20rpx;
+}
+/* 多选/排序弹层 */
+.popup-mask {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: flex-end;
+  z-index: 999;
+}
+.picker-body {
+  width: 100%;
+  max-height: 75vh;
+  overflow-y: auto;
+  background-color: #ffffff;
+  border-radius: 24rpx 24rpx 0 0;
+  padding: 32rpx 32rpx calc(32rpx + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+}
+.picker-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 24rpx;
+}
+.picker-title {
+  font-size: 32rpx;
+  font-weight: 600;
+  color: #303133;
+}
+.picker-clear {
+  font-size: 26rpx;
+  color: #909399;
+}
+.picker-options {
+  display: flex;
+  flex-wrap: wrap;
+}
+.picker-option {
+  padding: 12rpx 24rpx;
+  margin: 0 16rpx 16rpx 0;
+  border-radius: 8rpx;
+  background-color: #f0f2f5;
+  font-size: 26rpx;
+  color: #606266;
+}
+.picker-option.selected {
   background-color: #409eff;
   color: #ffffff;
+}
+.popup-actions {
+  display: flex;
+  margin-top: 20rpx;
+}
+.popup-btn {
+  flex: 1;
+  margin: 0 12rpx;
+  height: 80rpx;
+  line-height: 80rpx;
+  border-radius: 12rpx;
+  font-size: 28rpx;
+  background-color: #f0f2f5;
+  color: #303133;
+}
+.popup-btn.primary {
+  background-color: #409eff;
+  color: #ffffff;
+}
+.form-item {
+  margin-bottom: 24rpx;
+}
+.form-label {
+  display: block;
+  font-size: 26rpx;
+  color: #606266;
+  margin-bottom: 12rpx;
 }
 .ticket-scroll {
   flex: 1;

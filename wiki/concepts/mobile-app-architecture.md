@@ -47,12 +47,13 @@ app/src
   **实测成功响应令牌字段为 `token`**（`response_model=Token` 声明的 `access_token` 并未出现在响应体），App 端已做双字段兼容。
 - 验证码：`GET /captchaImage`，返回顶层扁平 `{ code, msg, captchaEnabled, img, uuid }`，`img` 是 **base64 的 SVG**（不是 GIF），渲染用 `data:image/svg+xml;base64,`。
 - token 传递：`Authorization: Bearer <jwt>`；后端 `__resolve_auth_credential` 按 scheme 分流 jwt/api_key。
-- 列表：`GET /ticket/list`，camelCase 查询参数（`pageNum/pageSize/status/keyword/processStatuses/sortField/sortOrder`），返回 `{ code, msg, rows, pageNum, pageSize, total, hasNext }`；`processStatuses` 为日志/AI 处理状态（逗号分隔多值，App 单选传单值）。
+- 列表：`GET /ticket/list`，camelCase 查询参数（`pageNum/pageSize/statuses/keyword/processStatuses/sortField/sortOrder`），返回 `{ code, msg, rows, pageNum, pageSize, total, hasNext }`；`statuses` / `processStatuses` 为逗号分隔多值；`sortField` 走后端 `_ticket_sort_expression_map` 白名单（App 侧提供 8 个常用字段），非法值后端回退 submitTime；`sortOrder` 取 `asc/desc`。
 - **工单状态动态化**：`GET /ticket/workflow/config` 返回 `{ statuses: [{code,name,orderNum}], transitions }`，App 列表筛选与状态标签优先用动态配置，失败回退本地默认枚举；未映射编码（如外部同步的 `dev_done`、`10.xxx`）兜底显示原值。
 - **详情提速**：主数据走轻量概览 `GET /ticket/{id}/summary`（只读摘要表，不触发日志/AI/向量/相似度计算，实测亚秒级；web 端同款方案），替代全量 bundle `GET /ticket/{id}`（会同步外呼 embedding，慢环境分钟级甚至 500）。协同消息暂无独立轻量接口，"消息" Tab 首次进入才调全量接口兜底。
 - 日志拉取：记录列表 `GET /ticket/log-pulls-by-ticket?ticketId=`；发起 `POST /ticket/{id}/log-pulls`（`TicketLogPullCreateModel`：vendorId/storeId/posNo 必填，environment/commandDataType/modifyTime/path/autoAiEnabled 可选）。
 - AI 分析：任务列表 `GET /ticket/{id}/ai-analysis/tasks`；发起 `POST /ticket/{id}/ai-analysis`（全可选，App 默认 `logAnalysisMode=hybrid`，支持 extraInstruction/forceRefresh）。
 - 评论：`GET/POST /ticket/{id}/comments`（`content` + `isInternal`）。
+- **描述译文口径**：`summary` 接口 `description` 即原文，译文在 `aiTranslation` 字段（存 `extra_data.ai_translation`）；手动翻译触发 `POST /ticket/{id}/translate-description`（同步翻译并回写，需 `ticket:ticket:edit` 权限）。
 - BIGINT 主键（`ticketId` 等）以字符串传递，禁止 `Number()` 转换（当前实测值尚未超出 2^53，但按项目约定执行）。
 
 ## 关键设计决策
@@ -61,6 +62,7 @@ app/src
 2. **401 双通道兜底**：HTTP 401 与业务码 `code=401` 都走 `redirectToLogin`（清凭证 + reLaunch 登录页），并用 `isRedirectingLogin` 防重复跳转。
 3. **明文 HTTP 支持**：Android 已声明 `INTERNET` 权限；iOS Plist 配置 `NSAllowsArbitraryLoads=true`，内网 `http://` 地址可用。
 4. **超时口径**：登录 90 秒、详情 120 秒（后端 bundle 中相似工单查询在向量 missing/stale 时会**同步外呼 embedding 刷新**，慢环境下耗时可达分钟级），其余默认 30 秒。
+5. **列表筛选交互**：状态/进度均为底部弹层多选（确定才应用，草稿态与生效态分离），多值逗号拼接传 `statuses`/`processStatuses`；排序弹层字段+升降序，默认提交时间降序。
 
 ## 构建与运行
 

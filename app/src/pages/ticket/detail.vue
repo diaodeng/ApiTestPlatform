@@ -45,10 +45,38 @@
         </view>
       </view>
 
-      <!-- 描述卡片 -->
+      <!-- 描述卡片：原文/译文双 Tab + 翻译按钮 + 可收起 -->
       <view class="section-card">
-        <text class="section-title">问题描述</text>
-        <text class="desc-text">{{ ticket.description || '（无描述）' }}</text>
+        <view class="desc-head">
+          <view class="desc-tabs">
+            <view
+              class="desc-tab"
+              :class="{ active: descTab === 'original' }"
+              @click="descTab = 'original'"
+            >
+              <text>原文</text>
+            </view>
+            <view
+              class="desc-tab"
+              :class="{ active: descTab === 'translation' }"
+              @click="descTab = 'translation'"
+            >
+              <text>译文{{ ticket.aiTranslation ? '' : '（无）' }}</text>
+            </view>
+          </view>
+          <view class="desc-actions">
+            <text class="desc-action-btn" :class="{ translating: translating }" @click="handleTranslate">
+              {{ translating ? '翻译中…' : '翻译' }}
+            </text>
+            <text class="desc-action-btn" @click="descCollapsed = !descCollapsed">
+              {{ descCollapsed ? '展开' : '收起' }}
+            </text>
+          </view>
+        </view>
+        <text v-if="!descCollapsed" class="desc-text">
+          {{ descTab === 'original' ? (ticket.description || '（无描述）') : (ticket.aiTranslation || '暂无译文，点击右上角“翻译”生成') }}
+        </text>
+        <text v-else class="desc-collapsed-tip">内容已收起</text>
       </view>
 
       <!-- Tab：评论 / 协同消息 / 日志拉取 / AI分析 -->
@@ -391,7 +419,8 @@ import {
   listTicketLogPulls,
   addTicketLogPull,
   listTicketAiAnalysisTasks,
-  addTicketAiAnalysis
+  addTicketAiAnalysis,
+  translateTicketDescription
 } from '../../api/ticket'
 import {
   TICKET_STATUS_OPTIONS,
@@ -409,6 +438,11 @@ const aiTasks = ref([])
 const loading = ref(false)
 const submitting = ref(false)
 const activeTab = ref('comments')
+
+// 描述区块状态：原文/译文 Tab、收起标记、翻译进行中
+const descTab = ref('original')
+const descCollapsed = ref(false)
+const translating = ref(false)
 
 // Tab 定义
 const tabs = [
@@ -601,6 +635,28 @@ function openCommentInput() {
   commentContent.value = ''
   commentInternal.value = false
   commentPopupVisible.value = true
+}
+
+/**
+ * 手动翻译工单描述。
+ * 后端同步翻译并回写译文；成功后刷新 summary 拿最新 aiTranslation，自动切到译文 Tab。
+ */
+async function handleTranslate() {
+  if (translating.value) return
+  translating.value = true
+  try {
+    await translateTicketDescription(ticketId.value)
+    // 翻译成功后重新拉概览拿译文（只刷数据不重置 Tab 状态）
+    const result = await getTicketSummary(ticketId.value)
+    ticket.value = result.data || result
+    descTab.value = 'translation'
+    descCollapsed.value = false
+    uni.showToast({ title: '翻译完成', icon: 'success' })
+  } catch (e) {
+    uni.showToast({ title: e.message || '翻译失败', icon: 'none' })
+  } finally {
+    translating.value = false
+  }
 }
 
 /** 提交评论 */
@@ -853,6 +909,46 @@ async function submitAiAnalysis() {
   font-size: 28rpx;
   font-weight: 600;
   color: #303133;
+}
+/* 描述区块：Tab 头 + 操作按钮 */
+.desc-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.desc-tabs {
+  display: flex;
+}
+.desc-tab {
+  padding: 8rpx 24rpx;
+  font-size: 26rpx;
+  color: #606266;
+  border-radius: 8rpx;
+  margin-right: 12rpx;
+  background-color: #f0f2f5;
+}
+.desc-tab.active {
+  background-color: #ecf5ff;
+  color: #409eff;
+  font-weight: 600;
+}
+.desc-actions {
+  display: flex;
+  align-items: center;
+}
+.desc-action-btn {
+  font-size: 24rpx;
+  color: #409eff;
+  padding: 8rpx 16rpx;
+}
+.desc-action-btn.translating {
+  color: #909399;
+}
+.desc-collapsed-tip {
+  display: block;
+  margin-top: 8rpx;
+  font-size: 24rpx;
+  color: #c0c4cc;
 }
 .desc-text {
   display: block;

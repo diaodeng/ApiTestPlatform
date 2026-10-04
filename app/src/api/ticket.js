@@ -127,3 +127,13 @@ export function listTicketAiAnalysisTasks(ticketId, query = {}) {
 export function addTicketAiAnalysis(ticketId, data = {}) {
   return post(`/ticket/${ticketId}/ai-analysis`, data)
 }
+
+/**
+ * 手动触发工单描述翻译。
+ * 后端同步调用翻译服务并回写 extra_data.ai_translation，需要 ticket:ticket:edit 权限。
+ * @param {number|string} ticketId 工单ID
+ * @returns {Promise<object>} 统一响应体
+ */
+export function translateTicketDescription(ticketId) {
+  return post(`/ticket/${ticketId}/translate-description`)
+}
