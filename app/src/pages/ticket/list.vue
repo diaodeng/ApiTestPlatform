@@ -29,6 +29,19 @@
       </view>
     </scroll-view>
 
+    <!-- 日志/AI 处理状态筛选横滑条 -->
+    <scroll-view class="filter-bar process-filter" scroll-x :show-scrollbar="false">
+      <view
+        v-for="item in processStatusFilters"
+        :key="item.value"
+        class="filter-item"
+        :class="{ active: item.value === activeProcessStatus }"
+        @click="onProcessStatusChange(item.value)"
+      >
+        <text>{{ item.label }}</text>
+      </view>
+    </scroll-view>
+
     <!-- 工单列表：滚动到底自动加载下一页 -->
     <scroll-view
       class="ticket-scroll"
@@ -64,7 +77,16 @@
         </view>
         <view class="card-bottom card-sub">
           <text class="meta-text">提交：{{ formatTime(ticket.submitTime) }}</text>
-          <text class="meta-text">{{ ticket.merchantName || '' }}</text>
+          <view class="meta-right">
+            <text class="meta-text">{{ ticket.merchantName || '' }}</text>
+            <view
+              v-if="ticket.processStatus"
+              class="status-tag process-tag"
+              :class="`tag-${processColorType(ticket.processStatus)}`"
+            >
+              <text>{{ processLabel(ticket.processStatus) }}</text>
+            </view>
+          </view>
         </view>
       </view>
 
@@ -85,28 +107,45 @@
  * 功能：
  * - 下拉刷新 / 上拉分页（后端 pageNum/pageSize 分页，rows + total 结构）
  * - 顶部关键字搜索（匹配编号、标题、描述等，防抖 500ms）
- * - 状态横滑筛选（全部 + 13 个工单状态，与 web 端 constants 保持一致）
- * - 点击卡片进入详情页
- * 数据接口：GET /ticket/list（camelCase 查询参数）
+ * - 工单状态横滑筛选：优先使用后端 /ticket/workflow/config 动态状态（含外部同步状态，
+ *   解决 dev_done 等编码直接显示的问题），加载失败回退本地默认枚举
+ * - 日志/AI 处理状态横滑筛选（processStatuses，逗号拼接传后端）
+ * - 卡片右上角状态标签 + 右下角日志/AI 进度标签
+ * 数据接口：GET /ticket/list、GET /ticket/workflow/config
  */
 import { ref, computed } from 'vue'
 import { onShow, onPullDownRefresh } from '@dcloudio/uni-app'
-import { listTicket } from '../../api/ticket'
+import { listTicket, getTicketWorkflow } from '../../api/ticket'
 import {
   TICKET_STATUS_OPTIONS,
+  TICKET_PROCESS_STATUS_OPTIONS,
   getTicketStatusLabel,
   getTicketStatusColorType,
+  getProcessStatusLabel,
+  getProcessStatusColorType,
   getPriorityColor
 } from '../../constants'
 import { isLoggedIn, getServerUrl } from '../../utils/storage'
 
 const PAGE_SIZE = 20
 
-// 筛选条选项：全部 + 后端各状态
-const statusFilters = [{ label: '全部', value: '' }, ...TICKET_STATUS_OPTIONS]
+// 动态状态选项（workflow 配置），null 表示尚未加载、使用默认枚举
+const workflowStatusOptions = ref(null)
+// workflow 配置是否已尝试加载过（含失败，防重复请求）
+const workflowLoaded = ref(false)
+
+// 筛选条选项：全部 + 动态状态（或默认枚举）
+const statusFilters = computed(() => {
+  const options = workflowStatusOptions.value || TICKET_STATUS_OPTIONS
+  return [{ label: '全部', value: '' }, ...options]
+})
+
+// 日志/AI 处理状态筛选选项：全部 + 14 个处理状态
+const processStatusFilters = [{ label: '全部进度', value: '' }, ...TICKET_PROCESS_STATUS_OPTIONS]
 
 const keyword = ref('')
 const activeStatus = ref('')
+const activeProcessStatus = ref('')
 const ticketList = ref([])
 const pageNum = ref(1)
 const total = ref(0)
@@ -122,13 +161,31 @@ const loadMoreText = computed(() => {
   return '上拉加载更多'
 })
 
-/** 状态编码转中文标签 */
+/** 状态编码转中文标签：优先动态 workflow 配置，未命中回退默认枚举，再回退原值 */
 function statusLabel(value) {
+  const dynamic = workflowStatusOptions.value
+  if (dynamic) {
+    const found = dynamic.find((item) => item.value === value)
+    if (found) return found.label
+  }
   return getTicketStatusLabel(value)
 }
-/** 状态编码转标签配色类名 */
+/** 状态编码转标签配色类名：先动态配置，回退默认映射 */
 function statusColorType(value) {
+  const dynamic = workflowStatusOptions.value
+  if (dynamic) {
+    const found = dynamic.find((item) => item.value === value)
+    if (found && found.type) return found.type
+  }
   return getTicketStatusColorType(value)
+}
+/** 处理状态编码转中文标签 */
+function processLabel(value) {
+  return getProcessStatusLabel(value)
+}
+/** 处理状态编码转配色类名 */
+function processColorType(value) {
+  return getProcessStatusColorType(value)
 }
 /** 优先级取色 */
 function priorityColor(value) {
@@ -141,6 +198,36 @@ function formatTime(value) {
   if (Number.isNaN(date.getTime())) return String(value)
   const pad = (n) => String(n).padStart(2, '0')
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+/**
+ * 加载工作流动态状态配置。
+ * 成功后把后端状态节点归一化为 { label, value, type } 列表（对齐 web 端 normalizeWorkflowStatusOptions）；
+ * 失败（权限不足/接口异常）保持 null，继续用本地默认枚举兜底。
+ */
+async function loadWorkflowStatus() {
+  try {
+    const result = await getTicketWorkflow()
+    const statuses = result.data && result.data.statuses ? result.data.statuses : []
+    const options = statuses
+      .map((item) => {
+        const value = String(item.code || '').trim()
+        if (!value) return null
+        const fallback = TICKET_STATUS_OPTIONS.find((option) => option.value === value)
+        return {
+          label: String(item.name || (fallback && fallback.label) || value).trim(),
+          value,
+          type: (fallback && fallback.type) || 'info',
+          orderNum: Number(item.orderNum != null ? item.orderNum : item.order_num || 0)
+        }
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.orderNum - b.orderNum)
+    workflowStatusOptions.value = options.length ? options : null
+  } catch (e) {
+    console.warn('[list] 工作流配置加载失败，使用默认状态枚举', e)
+    workflowStatusOptions.value = null
+  }
 }
 
 /**
@@ -170,6 +257,7 @@ async function fetchList({ reset = false } = {}) {
     }
     if (keyword.value.trim()) query.keyword = keyword.value.trim()
     if (activeStatus.value) query.status = activeStatus.value
+    if (activeProcessStatus.value) query.processStatuses = activeProcessStatus.value
     const result = await listTicket(query)
     const rows = result.rows || []
     total.value = result.total || 0
@@ -218,6 +306,13 @@ function onStatusChange(value) {
   fetchList({ reset: true })
 }
 
+/** 切换日志/AI 处理状态筛选 */
+function onProcessStatusChange(value) {
+  if (activeProcessStatus.value === value) return
+  activeProcessStatus.value = value
+  fetchList({ reset: true })
+}
+
 /** 下拉刷新 */
 function onRefresh() {
   refreshing.value = true
@@ -242,6 +337,11 @@ onShow(() => {
   if (!isLoggedIn()) {
     uni.reLaunch({ url: '/pages/login/login' })
     return
+  }
+  // 动态状态配置只拉一次（失败不重试，回退默认枚举）
+  if (workflowStatusOptions.value === null && !workflowLoaded.value) {
+    workflowLoaded.value = true
+    loadWorkflowStatus()
   }
   if (ticketList.value.length === 0 && !loading.value) {
     fetchList({ reset: true })
@@ -288,6 +388,10 @@ onShow(() => {
   white-space: nowrap;
   background-color: #ffffff;
   padding: 12rpx 16rpx 16rpx;
+  border-bottom: 1rpx solid #ebeef5;
+}
+.process-filter {
+  padding: 8rpx 16rpx 14rpx;
   border-bottom: 1rpx solid #ebeef5;
 }
 .filter-item {
@@ -367,6 +471,15 @@ onShow(() => {
 }
 .card-sub {
   margin-top: 10rpx;
+}
+.meta-right {
+  display: flex;
+  align-items: center;
+}
+.process-tag {
+  margin-left: 12rpx;
+  font-size: 20rpx;
+  padding: 2rpx 12rpx;
 }
 .meta-left {
   display: flex;

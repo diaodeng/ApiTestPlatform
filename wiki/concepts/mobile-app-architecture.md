@@ -47,8 +47,12 @@ app/src
   **实测成功响应令牌字段为 `token`**（`response_model=Token` 声明的 `access_token` 并未出现在响应体），App 端已做双字段兼容。
 - 验证码：`GET /captchaImage`，返回顶层扁平 `{ code, msg, captchaEnabled, img, uuid }`，`img` 是 **base64 的 SVG**（不是 GIF），渲染用 `data:image/svg+xml;base64,`。
 - token 传递：`Authorization: Bearer <jwt>`；后端 `__resolve_auth_credential` 按 scheme 分流 jwt/api_key。
-- 列表：`GET /ticket/list`，camelCase 查询参数（`pageNum/pageSize/status/keyword/sortField/sortOrder`），返回 `{ code, msg, rows, pageNum, pageSize, total, hasNext }`。
-- 详情：`GET /ticket/{id}`，返回 `data` 内含基本信息 + `messages/snapshots/latestSnapshot/similarTickets`。
+- 列表：`GET /ticket/list`，camelCase 查询参数（`pageNum/pageSize/status/keyword/processStatuses/sortField/sortOrder`），返回 `{ code, msg, rows, pageNum, pageSize, total, hasNext }`；`processStatuses` 为日志/AI 处理状态（逗号分隔多值，App 单选传单值）。
+- **工单状态动态化**：`GET /ticket/workflow/config` 返回 `{ statuses: [{code,name,orderNum}], transitions }`，App 列表筛选与状态标签优先用动态配置，失败回退本地默认枚举；未映射编码（如外部同步的 `dev_done`、`10.xxx`）兜底显示原值。
+- **详情提速**：主数据走轻量概览 `GET /ticket/{id}/summary`（只读摘要表，不触发日志/AI/向量/相似度计算，实测亚秒级；web 端同款方案），替代全量 bundle `GET /ticket/{id}`（会同步外呼 embedding，慢环境分钟级甚至 500）。协同消息暂无独立轻量接口，"消息" Tab 首次进入才调全量接口兜底。
+- 日志拉取：记录列表 `GET /ticket/log-pulls-by-ticket?ticketId=`；发起 `POST /ticket/{id}/log-pulls`（`TicketLogPullCreateModel`：vendorId/storeId/posNo 必填，environment/commandDataType/modifyTime/path/autoAiEnabled 可选）。
+- AI 分析：任务列表 `GET /ticket/{id}/ai-analysis/tasks`；发起 `POST /ticket/{id}/ai-analysis`（全可选，App 默认 `logAnalysisMode=hybrid`，支持 extraInstruction/forceRefresh）。
+- 评论：`GET/POST /ticket/{id}/comments`（`content` + `isInternal`）。
 - BIGINT 主键（`ticketId` 等）以字符串传递，禁止 `Number()` 转换（当前实测值尚未超出 2^53，但按项目约定执行）。
 
 ## 关键设计决策
@@ -65,14 +69,24 @@ cd app
 npm install
 npm run dev:h5      # H5 开发调试（浏览器移动模拟）
 npm run build:h5    # H5 构建
-npm run build:app   # App 打包（需 HBuilderX 云打包或本地原生工程）
+npm run dev:app     # App 平台开发构建（生成 dist/dev/app）
+npm run build:app   # App 平台构建（生成 dist/build/app）
+npm run build:app-android / build:app-ios   # 指定子平台
 ```
+
+**出 APK/IPA 包的完整流程**（CLI 只负责产出 JS bundle，不直接生成安装包）：
+
+1. `npm run build:app` 生成 `dist/build/app` 目录。
+2. 用 HBuilderX 「文件 → 导入 → 从本地目录导入」选择 `app/dist/build/app`。
+3. HBuilderX 中「发行 → 原生 App-云打包」（需 DCloud 账号 + 证书/公共测试证书），或「运行 → 运行到手机」真机调试。
+4. 打包配置（应用名、版本、Android 权限、iOS ATS）已在 `src/manifest.json` 维护，构建时自动带入。
 
 H5 本地联调注意：后端 CORS 白名单需包含 dev server 来源（`server/.env.dev` 的 `APP_ORIGINS` 已追加 `http://localhost:5173` 与 `http://127.0.0.1:5173`）。
 
 ## 已知问题与后续规划
 
-- **详情接口在 dev 环境可能极慢或 500**：根因在后端 `get_ticket_messages_bundle_sync` → `TicketSimilarityQueryService.search_similar_tickets_by_ticket`，向量缺失时同步外呼 embedding 刷新；同步会话（`get_db`）在外部超时后连接失效触发 `PendingRollbackError`。属于后端既有问题，与 App 无关，web 端同样受影响。
+- **详情页消息 Tab 在慢环境可能超时**：协同消息无独立轻量接口，走全量 bundle 兜底（懒加载，不影响首屏）；根治需后端提供消息分页轻量接口（web 已有 `/ticket/{id}/messages/page`，App 待接入）。
+- **详情 bundle 同步外呼问题（后端既有）**：`get_ticket_messages_bundle_sync` → `TicketSimilarityQueryService` 向量缺失时同步外呼 embedding 刷新；同步会话（`get_db`）在外部超时后连接失效触发 `PendingRollbackError` 500。属于后端问题，web 端同样受影响。
 - V1.5 规划：用例执行触发 + 轮询进度 + 日志查看（执行为异步任务，App 轮询即可）。
 - V2 规划：报告列表 + uCharts 图表。
 - 推送：unipush 2.0（厂商通道）；版本更新：Android 应用内 APK 走自家 server 下载（勿用 Gitee 私有仓库，有 404 前科）。

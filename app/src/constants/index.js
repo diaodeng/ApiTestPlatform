@@ -27,7 +27,8 @@ export const MSG_NO_SERVER = '请先在“我的”页设置服务器地址'
 // 登录页路由路径（401 兜底跳转用）
 export const ROUTE_LOGIN = '/pages/login/login'
 
-// 工单状态选项（与 web 端 web/src/views/ticket/constants.js 保持一致）
+// 工单状态选项（默认枚举，与 web 端 web/src/views/ticket/constants.js 保持一致；
+// 运行时会用 GET /ticket/workflow/config 的动态状态配置覆盖/合并，未映射的编码直接显示原值）
 export const TICKET_STATUS_OPTIONS = [
   { label: '待受理', value: 'pending' },
   { label: '处理中', value: 'processing' },
@@ -46,6 +47,60 @@ export const TICKET_STATUS_OPTIONS = [
 
 // 内部优先级选项
 export const PRIORITY_OPTIONS = ['P0', 'P1', 'P2', 'P3', 'P4']
+
+// 日志/AI 处理状态选项（与 web 端 ticketProcessStatusOptions 保持一致，用于列表筛选与标签文案）
+export const TICKET_PROCESS_STATUS_OPTIONS = [
+  { label: '未拉取', value: 'no_log_pull' },
+  { label: '日志待执行', value: 'log_pull_created' },
+  { label: '日志拉取中', value: 'log_pull_running' },
+  { label: '提交申请中', value: 'log_pull_submitting' },
+  { label: '轮询处理中', value: 'log_pull_polling' },
+  { label: '下载中', value: 'log_pull_downloading' },
+  { label: '解析中', value: 'log_pull_processing' },
+  { label: '日志拉取成功', value: 'log_pull_success' },
+  { label: '拉取失败', value: 'log_pull_failed' },
+  { label: 'AI未分析', value: 'ai_not_analyzed' },
+  { label: 'AI分析中', value: 'ai_running' },
+  { label: 'AI恢复中', value: 'ai_pending_recovery' },
+  { label: 'AI分析完成', value: 'ai_success' },
+  { label: 'AI分析失败', value: 'ai_failed' }
+]
+
+/**
+ * 根据日志/AI 处理状态编码取中文标签。
+ * @param {string} value 处理状态编码
+ * @returns {string} 中文标签，未知时返回原值
+ */
+export function getProcessStatusLabel(value) {
+  const found = TICKET_PROCESS_STATUS_OPTIONS.find((item) => item.value === value)
+  return found ? found.label : value || '-'
+}
+
+/**
+ * 根据处理状态编码取展示配色类型。
+ * 拉取/AI 进行中为 warning、成功为 success、失败为 danger、未拉取为 info。
+ * @param {string} value 处理状态编码
+ * @returns {string} info / warning / success / danger
+ */
+export function getProcessStatusColorType(value) {
+  const mapping = {
+    no_log_pull: 'info',
+    log_pull_created: 'warning',
+    log_pull_running: 'warning',
+    log_pull_submitting: 'warning',
+    log_pull_polling: 'warning',
+    log_pull_downloading: 'warning',
+    log_pull_processing: 'primary',
+    log_pull_success: 'success',
+    log_pull_failed: 'danger',
+    ai_not_analyzed: 'info',
+    ai_running: 'warning',
+    ai_pending_recovery: 'warning',
+    ai_success: 'success',
+    ai_failed: 'danger'
+  }
+  return mapping[value] || 'info'
+}
 
 /**
  * 根据工单状态编码取中文标签。

@@ -1,25 +1,34 @@
 ---
-title: 2026-10-03 移动端App第一版（工单查看与处理）
+title: 2026-10-03/04 移动端App第一版（工单查看与处理）
 type: changelog
 created: 2026-10-03
-updated: 2026-10-03
+updated: 2026-10-04
 ---
 
-# 2026-10-03 移动端 App 第一版
+# 2026-10-03/04 移动端 App 第一版
 
 ## 变更概述
 
 新增 `app/` 目录：基于 uni-app（Vue3 + Vite）的移动端应用，一套代码支持 Android / iOS（后续可编译小程序/H5）。第一版实现工单查看与处理闭环。
 
-## 新增内容
+## 10-04 增量：列表筛选增强 + 详情提速 + 日志拉取/AI
+
+- 列表新增第二条「日志/AI 进度」筛选条（`processStatuses`，14 个处理状态，与 web 端枚举一致），卡片右下角新增进度标签。
+- 工单状态筛选与状态标签改为**动态工作流配置**（`GET /ticket/workflow/config`）：修复外部同步状态（如 `dev_done`、`10. 返回 DFI 工单`）在卡片右上角直接显示编码的问题；配置加载失败回退本地默认枚举。
+- 详情页首屏改用 web 端同款轻量概览接口 `GET /ticket/{id}/summary`（实测亚秒级，替代会同步外呼 embedding 的全量 bundle 接口），打开速度对齐 web 优化后水平。
+- 详情页新增「日志拉取」「AI分析」两个 Tab：记录/任务列表 + 发起入口（`POST /ticket/{id}/log-pulls`、`POST /ticket/{id}/ai-analysis`），对齐 web 端基本操作能力。
+- 已知限制：协同消息暂无轻量接口，「消息」Tab 首次进入走全量接口兜底（懒加载不影响首屏），待接入 web 已有的 `/ticket/{id}/messages/page` 分页接口。
+
+## 10-03 初版内容
 
 - `app/` uni-app 工程骨架（官方 Vue3 preset）。
 - 服务器地址运行时可配（存本地 storage，登录页与"我的"页可修改，修改后强制重新登录）。
 - 登录：OAuth2 密码表单对接 `POST /login`，支持验证码分支（`captchaEnabled` 动态判断）；登录超时放宽到 90 秒。
-- 工单列表：关键字搜索（500ms 防抖）、状态横滑筛选（全部+13 状态）、下拉刷新、上拉分页（每页 20 条）。
+- 工单列表：关键字搜索（500ms 防抖）、状态横滑筛选、下拉刷新、上拉分页（每页 20 条）。
 - 工单详情：基本信息、描述、评论/协同消息 Tab；评论、状态流转、转派三个操作弹层。
 - 我的页：用户信息展示、服务器地址修改、关于、退出登录。
 - 统一请求封装：Bearer token 自动携带、统一响应解析、HTTP 401 与业务 401 双通道跳登录页。
+- `package.json` 补 App 平台构建脚本（`build:app` 等，preset 默认未包含）。
 
 ## 后端配合变更
 
@@ -32,9 +41,10 @@ updated: 2026-10-03
 
 ## 已知问题（后端既有，非 App 引入）
 
-- 工单详情接口在向量缺失场景会同步外呼 embedding 刷新（`search_similar_tickets_by_ticket` 内 `vectorize_ticket`），慢环境下耗时分钟级甚至同步会话超时 500；web 端同样受影响，待后端异步化治理。
+- 工单详情全量接口在向量缺失场景会同步外呼 embedding 刷新（`search_similar_tickets_by_ticket` 内 `vectorize_ticket`），慢环境下耗时分钟级甚至同步会话超时 500；web 端同样受影响，待后端异步化治理。App 详情首屏已改用轻量 summary 接口规避。
 
 ## 文档
 
 - 设计文档：`wiki/concepts/mobile-app-architecture.md`
 - 用户说明：`web/public/docs/mobile_app.md`
+
