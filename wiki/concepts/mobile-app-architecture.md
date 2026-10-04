@@ -49,12 +49,14 @@ app/src
 - token 传递：`Authorization: Bearer <jwt>`；后端 `__resolve_auth_credential` 按 scheme 分流 jwt/api_key。
 - 列表：`GET /ticket/list`，camelCase 查询参数（`pageNum/pageSize/statuses/keyword/processStatuses/sortField/sortOrder`），返回 `{ code, msg, rows, pageNum, pageSize, total, hasNext }`；`statuses` / `processStatuses` 为逗号分隔多值；`sortField` 走后端 `_ticket_sort_expression_map` 白名单（App 侧提供 8 个常用字段），非法值后端回退 submitTime；`sortOrder` 取 `asc/desc`。
 - **工单状态动态化**：`GET /ticket/workflow/config` 返回 `{ statuses: [{code,name,orderNum}], transitions }`，App 列表筛选与状态标签优先用动态配置，失败回退本地默认枚举；未映射编码（如外部同步的 `dev_done`、`10.xxx`）兜底显示原值。
-- **详情提速**：主数据走轻量概览 `GET /ticket/{id}/summary`（只读摘要表，不触发日志/AI/向量/相似度计算，实测亚秒级；web 端同款方案），替代全量 bundle `GET /ticket/{id}`（会同步外呼 embedding，慢环境分钟级甚至 500）。协同消息暂无独立轻量接口，"消息" Tab 首次进入才调全量接口兜底。
+- **详情提速**：主数据走轻量概览 `GET /ticket/{id}/summary`（只读摘要表，不触发日志/AI/向量/相似度计算，实测亚秒级；web 端同款方案），替代全量 bundle `GET /ticket/{id}`（会同步外呼 embedding，慢环境分钟级甚至 500）。协同消息用 web 端同款分页接口 `GET /ticket/{id}/messages/page?limit=20`（只查消息表，亚秒级；响应含 `items`/`hasMore`），**全量 bundle 接口在 App 中已无调用方**（10-04 增量五前消息 Tab 曾走它兜底，实测 41s vs 分页 0.38s）。
 - 日志拉取：记录列表 `GET /ticket/log-pulls-by-ticket?ticketId=`；发起 `POST /ticket/{id}/log-pulls`（`TicketLogPullCreateModel`：vendorId/storeId/posNo 必填，environment/commandDataType/modifyTime/path/autoAiEnabled 可选）。
 - AI 分析：任务列表 `GET /ticket/{id}/ai-analysis/tasks`；发起 `POST /ticket/{id}/ai-analysis`（全可选，App 默认 `logAnalysisMode=hybrid`，支持 extraInstruction/forceRefresh）。
 - 评论：`GET/POST /ticket/{id}/comments`（`content` + `isInternal`）。
 - **描述译文口径**：`summary` 接口 `description` 即原文，译文在 `aiTranslation` 字段（存 `extra_data.ai_translation`）；手动翻译触发 `POST /ticket/{id}/translate-description`（同步翻译并回写，需 `ticket:ticket:edit` 权限）。**注意**：`get_summary_async` 原先漏提取译文（顶层 `aiTranslation` 恒 null），2026-10-04 已补齐（与 `get_edit_detail_async` 同口径，一并回填 `originalDescription`）；App 端仍保留三级兜底链 `aiTranslation → extraData.aiTranslation → extraData.ai_translation`（与 web 端一致），兼容未升级后端。
 - **飞书详情跳转**：链接解析顺序与 web 端 `resolveTicketUrl` 一致：顶层 `ticketUrl/ticket_url/url` → `syncSummary.ticketUrl/sourceRecordUrl`（含下划线变体）→ `extraData.externalSync.source.*`；App 端 `plus.runtime.openURL` 打开，H5 `window.open`，不支持环境降级为复制链接；无链接时按钮隐藏。
+- **详情状态标签**：详情页与列表页共用 `GET /ticket/workflow/config` 动态状态配置（同一归一化逻辑 `loadWorkflowStatus`），保证右上角状态文案/配色与列表卡片一致；失败回退本地默认枚举。
+- **日志拉取回填**：发起弹窗回填链对齐 web `applyTicketDetailLogPullPrefill`：`externalSync.source` → `extraData.logPullHints/log_pull_hints` → `latestLogPull`；vendorId 兜底走 `GET /ticket/log-pull/project-vendor-maps/options` 按 `projectId` 匹配 `venderNo`。`storeId` 只接受 org_no 空间值，`log_pull_hints.sourceStoreCode`（store_code 空间）绝不回填提交字段。
 - BIGINT 主键（`ticketId` 等）以字符串传递，禁止 `Number()` 转换（当前实测值尚未超出 2^53，但按项目约定执行）。
 
 ## 关键设计决策

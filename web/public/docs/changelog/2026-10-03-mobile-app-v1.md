@@ -30,6 +30,16 @@ updated: 2026-10-04
 - **修复 App 一直显示「译文（无）」**：根因在后端轻量概览接口 `get_summary_async` 未从 `extraData` 提取译文（编辑详情接口有、概览漏了），顶层 `aiTranslation` 恒为 null，web 端靠自身 `extraData` 兜底链显示正常、App 读取顶层字段所以看不到。修复后概览与编辑详情口径一致（`originalDescription` + `aiTranslation` 一并回填）；App 端同时补齐与 web 相同的三级兜底链（`aiTranslation → extraData.aiTranslation → extraData.ai_translation`），连未升级的旧后端也能显示译文。
 - 详情页描述区右上角新增**「飞书详情」按钮**（仅该工单有外部飞书记录时显示），跳转链接解析顺序与 web 端 `resolveTicketUrl` 完全一致（顶层 `ticketUrl` → `syncSummary` → `extraData.externalSync.source`）；App 端走 `plus.runtime.openURL` 调系统浏览器，H5 端新窗口打开，无链接时隐藏。
 
+## 10-04 增量四：日志拉取回填 + 详情状态标签一致性
+
+- 详情页「发起日志拉取」弹窗补齐**参数自动回填**（此前 App 只预填修改日期为今天，其余每次手填）：回填优先级对齐 web 端 `applyTicketDetailLogPullPrefill`——同步来源 `externalSync.source` → `extraData.log_pull_hints` → 概览 `latestLogPull`；vendorId 无命中时再按工单项目查商家映射兜底（新增 `GET /ticket/log-pull/project-vendor-maps/options` 调用）。`storeId` 只接受 org_no 空间回填值，`log_pull_hints.sourceStoreCode`（store_code 空间）仅展示绝不回填提交字段，规则与 web 一致。有值才覆盖，不会清掉用户已填内容。
+- **修复详情页右上角状态与列表不一致**：详情页状态标签原先只用本地静态枚举，外部同步状态（如 `dev_done`、`10. 返回 DFI 工單`）回退显示编码原文；现改为与列表页同源——同样加载 `GET /ticket/workflow/config` 动态配置后显示平台状态名称（实测 `dev_done` → 「5. 产研处理完毕」、DFI 编码 → 原名称），配置加载失败仍回退本地枚举。
+
+## 10-04 增量五：消息 Tab 提速 + Tab 加载提示
+
+- **修复消息 Tab 打开慢**（实测从 41 秒级降到 0.3 秒级）：此前「消息」Tab 走全量详情接口 `GET /ticket/{id}` 兜底取消息，该接口会连带加载向量相似度等重逻辑（向量缺失/过期时同步外呼 embedding，慢环境分钟级甚至 500）；现改用 web 端同款轻量分页接口 `GET /ticket/{id}/messages/page?limit=20`（只查消息表，实测亚秒级），响应含 `hasMore`，超出 20 条时页面提示「仅显示最近 20 条」。全量详情接口在 App 中已无调用方。
+- 四个 Tab（评论/消息/日志拉取/AI分析）内容区均增加**「加载中…」提示**（此前无提示，点击后长时间空白，用户无法区分加载中与无数据）。
+
 ## 10-03 初版内容
 
 - `app/` uni-app 工程骨架（官方 Vue3 preset）。

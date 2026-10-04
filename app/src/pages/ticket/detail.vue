@@ -99,66 +99,89 @@
 
       <!-- 评论 Tab -->
       <view v-if="activeTab === 'comments'" class="tab-content">
-        <view v-for="(item, index) in comments" :key="index" class="comment-item">
-          <view class="comment-head">
-            <text class="comment-user">{{ item.userName || item.createBy || '匿名' }}</text>
-            <text class="comment-time">{{ formatTime(item.createTime) }}</text>
+        <view v-if="tabLoading.comments" class="tab-loading-box">
+          <text class="tab-loading-text">加载中…</text>
+        </view>
+        <template v-else>
+          <view v-for="(item, index) in comments" :key="index" class="comment-item">
+            <view class="comment-head">
+              <text class="comment-user">{{ item.userName || item.createBy || '匿名' }}</text>
+              <text class="comment-time">{{ formatTime(item.createTime) }}</text>
+            </view>
+            <text class="comment-content">{{ item.content }}</text>
           </view>
-          <text class="comment-content">{{ item.content }}</text>
-        </view>
-        <view v-if="comments.length === 0" class="empty-box">
-          <text class="empty-text">暂无评论</text>
-        </view>
+          <view v-if="comments.length === 0" class="empty-box">
+            <text class="empty-text">暂无评论</text>
+          </view>
+        </template>
       </view>
 
       <!-- 协同消息 Tab -->
       <view v-else-if="activeTab === 'messages'" class="tab-content">
-        <view v-for="(item, index) in messages" :key="index" class="comment-item">
-          <view class="comment-head">
-            <text class="comment-user">{{ messageRoleLabel(item.role) }}</text>
-            <text class="comment-time">{{ formatTime(item.createTime) }}</text>
+        <view v-if="tabLoading.messages" class="tab-loading-box">
+          <text class="tab-loading-text">加载中…</text>
+        </view>
+        <template v-else>
+          <view v-for="(item, index) in messages" :key="index" class="comment-item">
+            <view class="comment-head">
+              <text class="comment-user">{{ messageRoleLabel(item.role) }}</text>
+              <text class="comment-time">{{ formatTime(item.createTime) }}</text>
+            </view>
+            <text class="comment-content">{{ item.content }}</text>
           </view>
-          <text class="comment-content">{{ item.content }}</text>
-        </view>
-        <view v-if="messages.length === 0" class="empty-box">
-          <text class="empty-text">暂无协同消息</text>
-        </view>
+          <view v-if="messages.length === 0" class="empty-box">
+            <text class="empty-text">暂无协同消息</text>
+          </view>
+          <view v-else-if="messagesHasMore" class="empty-box">
+            <text class="empty-text">仅显示最近 20 条</text>
+          </view>
+        </template>
       </view>
 
       <!-- 日志拉取 Tab -->
       <view v-else-if="activeTab === 'logpull'" class="tab-content">
-        <view v-for="item in logPulls" :key="item.id" class="record-item">
-          <view class="comment-head">
-            <text class="comment-user">{{ item.vendorId }} / {{ item.storeId }} / POS{{ item.posNo }}</text>
-            <view class="status-tag" :class="`tag-${logPullColorType(item.status)}`">
-              <text>{{ item.statusDesc || item.status }}</text>
+        <view v-if="tabLoading.logpull" class="tab-loading-box">
+          <text class="tab-loading-text">加载中…</text>
+        </view>
+        <template v-else>
+          <view v-for="item in logPulls" :key="item.id" class="record-item">
+            <view class="comment-head">
+              <text class="comment-user">{{ item.vendorId }} / {{ item.storeId }} / POS{{ item.posNo }}</text>
+              <view class="status-tag" :class="`tag-${logPullColorType(item.status)}`">
+                <text>{{ item.statusDesc || item.status }}</text>
+              </view>
             </view>
+            <text class="record-meta">数据类型：{{ item.commandDataType === 2 ? 'DB' : '日志' }} · {{ formatTime(item.createTime) }}</text>
+            <text v-if="item.errorMessage" class="record-error">{{ item.errorMessage }}</text>
           </view>
-          <text class="record-meta">数据类型：{{ item.commandDataType === 2 ? 'DB' : '日志' }} · {{ formatTime(item.createTime) }}</text>
-          <text v-if="item.errorMessage" class="record-error">{{ item.errorMessage }}</text>
-        </view>
-        <view v-if="logPulls.length === 0" class="empty-box">
-          <text class="empty-text">暂无日志拉取记录</text>
-        </view>
-        <button class="tab-action-btn" @click="openLogPullPopup">发起日志拉取</button>
+          <view v-if="logPulls.length === 0" class="empty-box">
+            <text class="empty-text">暂无日志拉取记录</text>
+          </view>
+          <button class="tab-action-btn" @click="openLogPullPopup">发起日志拉取</button>
+        </template>
       </view>
 
       <!-- AI 分析 Tab -->
       <view v-else-if="activeTab === 'ai'" class="tab-content">
-        <view v-for="item in aiTasks" :key="item.id" class="record-item">
-          <view class="comment-head">
-            <text class="comment-user">{{ item.executor || item.agentCode || 'AI分析' }}</text>
-            <view class="status-tag" :class="`tag-${aiTaskColorType(item.status)}`">
-              <text>{{ item.statusDesc || item.status }}</text>
+        <view v-if="tabLoading.ai" class="tab-loading-box">
+          <text class="tab-loading-text">加载中…</text>
+        </view>
+        <template v-else>
+          <view v-for="item in aiTasks" :key="item.id" class="record-item">
+            <view class="comment-head">
+              <text class="comment-user">{{ item.executor || item.agentCode || 'AI分析' }}</text>
+              <view class="status-tag" :class="`tag-${aiTaskColorType(item.status)}`">
+                <text>{{ item.statusDesc || item.status }}</text>
+              </view>
             </view>
+            <text class="record-meta">{{ formatTime(item.createTime) }}</text>
+            <text v-if="item.errorMessage" class="record-error">{{ item.errorMessage }}</text>
           </view>
-          <text class="record-meta">{{ formatTime(item.createTime) }}</text>
-          <text v-if="item.errorMessage" class="record-error">{{ item.errorMessage }}</text>
-        </view>
-        <view v-if="aiTasks.length === 0" class="empty-box">
-          <text class="empty-text">暂无 AI 分析任务</text>
-        </view>
-        <button class="tab-action-btn" @click="openAiPopup">发起 AI 分析</button>
+          <view v-if="aiTasks.length === 0" class="empty-box">
+            <text class="empty-text">暂无 AI 分析任务</text>
+          </view>
+          <button class="tab-action-btn" @click="openAiPopup">发起 AI 分析</button>
+        </template>
       </view>
 
       <!-- 底部占位，避免操作栏遮挡内容 -->
@@ -416,7 +439,7 @@ import { ref, computed } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
 import {
   getTicketSummary,
-  getTicketDetail,
+  getTicketMessagesPage,
   getTicketComments,
   addTicketComment,
   changeTicketStatus,
@@ -425,7 +448,10 @@ import {
   addTicketLogPull,
   listTicketAiAnalysisTasks,
   addTicketAiAnalysis,
-  translateTicketDescription
+  translateTicketDescription,
+  getTicketWorkflow,
+  listProjectVendorMapOptions,
+  pickFirstFilled
 } from '../../api/ticket'
 import {
   TICKET_STATUS_OPTIONS,
@@ -443,6 +469,9 @@ const aiTasks = ref([])
 const loading = ref(false)
 const submitting = ref(false)
 const activeTab = ref('comments')
+
+// 工作流动态状态选项（与列表页同源）：[{ label, value, type }]，null 表示未加载/加载失败
+const workflowStatusOptions = ref(null)
 
 // 描述区块状态：原文/译文 Tab、收起标记、翻译进行中
 const descTab = ref('original')
@@ -515,6 +544,10 @@ const tabs = [
 
 // Tab 是否已加载过（懒加载，切到才请求）
 const tabLoaded = ref({ comments: false, messages: false, logpull: false, ai: false })
+// Tab 数据加载中标记（内容区显示加载提示，逐 Tab 独立）
+const tabLoading = ref({ comments: false, messages: false, logpull: false, ai: false })
+// 协同消息是否还有更早记录（messages/page 接口 hasMore 返回）
+const messagesHasMore = ref(false)
 
 // 状态流转弹层状态
 const statusPopupVisible = ref(false)
@@ -549,10 +582,12 @@ const logPullForm = ref({
 const aiPopupVisible = ref(false)
 const aiForm = ref({ extraInstruction: '', forceRefresh: false })
 
-/** 页面加载：从路由参数取工单ID，先拉轻量概览 */
+/** 页面加载：从路由参数取工单ID，先拉轻量概览；状态标签配置并行加载 */
 onLoad((options) => {
   ticketId.value = options.ticketId || ''
   fetchSummary()
+  // 状态文案/配色与列表页共用同一 workflow 配置，失败静默回退本地枚举
+  loadWorkflowStatus()
 })
 
 /**
@@ -601,56 +636,112 @@ function switchTab(key) {
 
 /** 拉取评论列表 */
 async function fetchComments() {
+  tabLoading.value.comments = true
   try {
     const result = await getTicketComments(ticketId.value)
     const data = result.data
     comments.value = Array.isArray(data) ? data : data && data.rows ? data.rows : []
   } catch (e) {
     console.warn('[detail] 评论加载失败', e)
+  } finally {
+    tabLoading.value.comments = false
   }
 }
 
 /**
- * 拉取协同消息。
- * 消息暂无独立轻量接口，走全量详情接口兜底（仅在该 Tab 首次进入时调用一次，
- * 慢环境由 120 秒超时兜底，不影响详情首屏）。
+ * 拉取协同消息（web 端同款轻量分页接口，只查消息表，亚秒级返回）。
+ * 仅在该 Tab 首次进入时调用一次；加载中在 Tab 内容区显示提示。
  */
 async function fetchMessages() {
+  tabLoading.value.messages = true
   try {
-    const result = await getTicketDetail(ticketId.value)
-    const data = result.data || result
-    messages.value = data.messages || []
+    const result = await getTicketMessagesPage(ticketId.value, 20)
+    const data = result.data || {}
+    messages.value = data.items || []
+    messagesHasMore.value = !!data.hasMore
   } catch (e) {
     console.warn('[detail] 协同消息加载失败', e)
+    uni.showToast({ title: e.message || '消息加载失败', icon: 'none' })
+  } finally {
+    tabLoading.value.messages = false
   }
 }
 
 /** 拉取日志拉取记录列表 */
 async function fetchLogPulls() {
+  tabLoading.value.logpull = true
   try {
     const result = await listTicketLogPulls(ticketId.value, { pageNum: 1, pageSize: 20 })
     logPulls.value = result.rows || []
   } catch (e) {
     console.warn('[detail] 日志拉取记录加载失败', e)
+  } finally {
+    tabLoading.value.logpull = false
   }
 }
 
 /** 拉取 AI 分析任务列表 */
 async function fetchAiTasks() {
+  tabLoading.value.ai = true
   try {
     const result = await listTicketAiAnalysisTasks(ticketId.value, { pageNum: 1, pageSize: 20 })
     aiTasks.value = result.rows || []
   } catch (e) {
     console.warn('[detail] AI 任务加载失败', e)
+  } finally {
+    tabLoading.value.ai = false
   }
 }
 
-/** 状态标签 */
+/**
+ * 加载工作流动态状态配置（与列表页 loadWorkflowStatus 同一归一化逻辑）。
+ * 详情页右上角状态标签与列表共用同一数据源，保证两边文案/配色一致；
+ * 失败时保持 null，回退本地默认枚举。
+ */
+async function loadWorkflowStatus() {
+  try {
+    const result = await getTicketWorkflow()
+    const statuses = result.data && result.data.statuses ? result.data.statuses : []
+    const options = statuses
+      .map((item) => {
+        const value = String(item.code || '').trim()
+        if (!value) return null
+        const fallback = TICKET_STATUS_OPTIONS.find((option) => option.value === value)
+        return {
+          label: String(item.name || (fallback && fallback.label) || value).trim(),
+          value,
+          type: (fallback && fallback.type) || 'info',
+          orderNum: Number(item.orderNum != null ? item.orderNum : item.order_num || 0)
+        }
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.orderNum - b.orderNum)
+    workflowStatusOptions.value = options.length ? options : null
+  } catch (e) {
+    console.warn('[detail] 工作流配置加载失败，使用默认状态枚举', e)
+    workflowStatusOptions.value = null
+  }
+}
+
+/**
+ * 状态编码转中文标签：优先动态 workflow 配置（与列表页同源），
+ * 未命中回退默认枚举，仍无则显示原值兜底。
+ */
 function statusLabel(value) {
+  const dynamic = workflowStatusOptions.value
+  if (dynamic) {
+    const found = dynamic.find((item) => item.value === value)
+    if (found) return found.label
+  }
   return getTicketStatusLabel(value)
 }
-/** 状态配色类名 */
+/** 状态配色类名：先动态配置，回退默认映射 */
 function statusColorType(value) {
+  const dynamic = workflowStatusOptions.value
+  if (dynamic) {
+    const found = dynamic.find((item) => item.value === value)
+    if (found && found.type) return found.type
+  }
   return getTicketStatusColorType(value)
 }
 /** 优先级取色 */
@@ -793,12 +884,78 @@ async function submitAssign() {
   }
 }
 
-/** 打开日志拉取弹层并预填修改日期为今天 */
-function openLogPullPopup() {
+/**
+ * 打开日志拉取弹层并回填参数（回填优先级对齐 web 端 applyTicketDetailLogPullPrefill）：
+ * 1. 全量详情扩展上下文 externalSync.source / extraData.log_pull_hints
+ * 2. 概览 latestLogPull（最近一次拉取记录）
+ * 3. vendorId 兜底：项目商家映射（GET /ticket/log-pull/project-vendor-maps/options）
+ * 修改日期无回填来源时默认今天；projectId 为 BIGINT，字符串传递不做 Number 转换。
+ */
+async function openLogPullPopup() {
   const now = new Date()
   const pad = (n) => String(n).padStart(2, '0')
   logPullForm.value.modifyTime = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
   logPullPopupVisible.value = true
+  await applyLogPullPrefill()
+}
+
+/**
+ * 按来源优先级回填日志拉取表单。
+ * storeId 只接受 org_no 空间的值；log_pull_hints.sourceStoreCode 是 store_code 空间
+ * （仅展示映射关系），绝不回填进 storeId 提交字段（web 端同规则）。
+ * @returns {Promise<void>}
+ */
+async function applyLogPullPrefill() {
+  const detail = ticket.value || {}
+  const extraData = detail.extraData || detail.extra_data || {}
+  const externalSync = extraData.externalSync || extraData.external_sync || {}
+  const source = externalSync.source || {}
+  const logPullHints = extraData.logPullHints || extraData.log_pull_hints || {}
+  const latestLogPull = detail.latestLogPull || detail.latest_log_pull || {}
+
+  const form = logPullForm.value
+  const vendorId = pickFirstFilled([
+    source.vendorId, source.vendor_id,
+    logPullHints.vendorId, logPullHints.vendor_id,
+    latestLogPull.vendorId, latestLogPull.vendor_id
+  ])
+  const storeId = pickFirstFilled([
+    source.storeId, source.store_id,
+    logPullHints.storeId, logPullHints.store_id,
+    latestLogPull.storeId, latestLogPull.store_id
+  ])
+  const posNo = pickFirstFilled([
+    source.posNo, source.pos_no, source.posId, source.pos_id, source.scoNo, source.sco_no,
+    logPullHints.posNo, logPullHints.pos_no,
+    latestLogPull.posNo, latestLogPull.pos_no
+  ])
+  const modifyTime = pickFirstFilled([
+    source.modifyTime, source.modify_time, source.logDate, source.log_date,
+    logPullHints.modifyTime, logPullHints.modify_time,
+    latestLogPull.modifyTime, latestLogPull.modify_time
+  ])
+
+  // 有值才覆盖，避免把用户已填内容清掉；modifyTime 截到日期（YYYY-MM-DD）
+  if (vendorId !== undefined) form.vendorId = String(vendorId).trim()
+  if (storeId !== undefined) form.storeId = String(storeId).trim()
+  if (posNo !== undefined && Number(posNo) > 0) form.posNo = String(posNo).trim()
+  if (modifyTime !== undefined) form.modifyTime = String(modifyTime).trim().slice(0, 10)
+
+  // 各来源都未取到 vendorId 时，按工单项目查商家映射兜底（web 端 applyProjectVendorMapping 同款）
+  if (vendorId === undefined && !String(form.vendorId).trim()) {
+    try {
+      const mapResult = await listProjectVendorMapOptions()
+      const options = Array.isArray(mapResult.data) ? mapResult.data : []
+      const projectId = Number(detail.projectId)
+      if (projectId) {
+        const mapping = options.find((item) => Number(item.projectId) === projectId)
+        const venderNo = String((mapping && mapping.venderNo) || '').trim()
+        if (venderNo) form.vendorId = venderNo
+      }
+    } catch (e) {
+      console.warn('[detail] 项目商家映射加载失败，跳过 vendor 兜底', e)
+    }
+  }
 }
 
 /** 提交日志拉取申请 */
@@ -1106,6 +1263,16 @@ async function submitAiAnalysis() {
   justify-content: center;
 }
 .empty-text {
+  font-size: 26rpx;
+  color: #909399;
+}
+/* Tab 内容区加载中提示（消息/评论/日志拉取/AI 共用） */
+.tab-loading-box {
+  padding: 80rpx 0;
+  display: flex;
+  justify-content: center;
+}
+.tab-loading-text {
   font-size: 26rpx;
   color: #909399;
 }

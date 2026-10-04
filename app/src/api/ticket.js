@@ -77,6 +77,31 @@ export function getTicketWorkflow() {
 }
 
 /**
+ * 从对象中按候选键顺序取第一个非空值（空串视为空）。
+ * 兼容 camelCase / snake_case 双键名的取值场景。
+ * @param {Array<*>} candidates 候选值列表
+ * @returns {*|undefined} 第一个非空值，全部为空时返回 undefined
+ */
+export function pickFirstFilled(candidates = []) {
+  for (const candidate of candidates) {
+    if (candidate === null || candidate === undefined) continue
+    if (typeof candidate === 'string' && !candidate.trim()) continue
+    return candidate
+  }
+  return undefined
+}
+
+/**
+ * 按需查询工单最近协同消息（web 端同款轻量分页接口，只查消息表，亚秒级返回）。
+ * @param {number|string} ticketId 工单ID
+ * @param {number} [limit=20] 返回最近消息数量，最大 100
+ * @returns {Promise<object>} 统一响应体，data: { items, limit, hasMore }
+ */
+export function getTicketMessagesPage(ticketId, limit = 20) {
+  return get(`/ticket/${ticketId}/messages/page`, { limit })
+}
+
+/**
  * 查询工单轻量概览（web 端同款提速接口，不触发日志/AI/向量重逻辑）。
  * data 含基本信息 + latestLogPull / latestAiAnalysis / aiTokenSummary 等摘要。
  * @param {number|string} ticketId 工单ID
@@ -136,4 +161,13 @@ export function addTicketAiAnalysis(ticketId, data = {}) {
  */
 export function translateTicketDescription(ticketId) {
   return post(`/ticket/${ticketId}/translate-description`)
+}
+
+/**
+ * 查询项目商家映射选项（项目 → 日志拉取 vendorId）。
+ * 用于发起日志拉取时按工单所属项目预填商家编号（web 端同款兜底）。
+ * @returns {Promise<object>} 统一响应体，data: [{ projectId, venderNo, ... }]
+ */
+export function listProjectVendorMapOptions() {
+  return get('/ticket/log-pull/project-vendor-maps/options')
 }
