@@ -61,10 +61,15 @@
               :class="{ active: descTab === 'translation' }"
               @click="descTab = 'translation'"
             >
-              <text>译文{{ ticket.aiTranslation ? '' : '（无）' }}</text>
+              <text>译文{{ aiTranslationText ? '' : '（无）' }}</text>
             </view>
           </view>
           <view class="desc-actions">
+            <text
+              v-if="externalTicketUrl"
+              class="desc-action-btn"
+              @click="openExternalTicket"
+            >飞书详情</text>
             <text class="desc-action-btn" :class="{ translating: translating }" @click="handleTranslate">
               {{ translating ? '翻译中…' : '翻译' }}
             </text>
@@ -74,7 +79,7 @@
           </view>
         </view>
         <text v-if="!descCollapsed" class="desc-text">
-          {{ descTab === 'original' ? (ticket.description || '（无描述）') : (ticket.aiTranslation || '暂无译文，点击右上角“翻译”生成') }}
+          {{ descTab === 'original' ? (ticket.description || '（无描述）') : (aiTranslationText || '暂无译文，点击右上角“翻译”生成') }}
         </text>
         <text v-else class="desc-collapsed-tip">内容已收起</text>
       </view>
@@ -407,7 +412,7 @@
  * - 评论、状态流转、转派三个底部操作
  * 注意：工单ID为后端 BIGINT，路由参数保持字符串传递，不做 Number() 转换。
  */
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
 import {
   getTicketSummary,
@@ -443,6 +448,62 @@ const activeTab = ref('comments')
 const descTab = ref('original')
 const descCollapsed = ref(false)
 const translating = ref(false)
+
+/**
+ * 译文取值（与 web 端兜底链一致）。
+ * 优先取顶层 aiTranslation（2026-10-03 后 summary/edit-detail 均已回填），
+ * 旧后端未回填时从 extraData 的驼峰/下划线两处兜底，保证 App 连旧服务也能看到译文。
+ */
+const aiTranslationText = computed(() => {
+  const t = ticket.value || {}
+  const extra = t.extraData || t.extra_data || {}
+  return String(t.aiTranslation || extra.aiTranslation || extra.ai_translation || '').trim()
+})
+
+/**
+ * 外部工单（飞书）详情链接，解析顺序与 web 端 resolveTicketDetailUrl 一致：
+ * 顶层 ticketUrl/url → syncSummary → extraData.externalSync.source。
+ */
+const externalTicketUrl = computed(() => {
+  const t = ticket.value || {}
+  const syncSummary = t.syncSummary || t.sync_summary || {}
+  const extra = t.extraData || t.extra_data || {}
+  const externalSync = extra.externalSync || extra.external_sync || {}
+  const source = externalSync.source || {}
+  return String(
+    t.ticketUrl ||
+      t.ticket_url ||
+      t.url ||
+      syncSummary.ticketUrl ||
+      syncSummary.ticket_url ||
+      syncSummary.sourceRecordUrl ||
+      syncSummary.source_record_url ||
+      source.ticketUrl ||
+      source.ticket_url ||
+      source.recordUrl ||
+      source.record_url ||
+      ''
+  ).trim()
+})
+
+/** 打开外部工单详情：App 用 plus.runtime，H5 新窗口，小程序不支持则提示 */
+function openExternalTicket() {
+  const url = externalTicketUrl.value
+  if (!url) return
+  // #ifdef H5
+  window.open(url, '_blank')
+  // #endif
+  // #ifndef H5
+  if (typeof plus !== 'undefined' && plus.runtime) {
+    plus.runtime.openURL(url)
+  } else {
+    uni.setClipboardData({
+      data: url,
+      success: () => uni.showToast({ title: '链接已复制', icon: 'none' })
+    })
+  }
+  // #endif
+}
 
 // Tab 定义
 const tabs = [
@@ -639,7 +700,7 @@ function openCommentInput() {
 
 /**
  * 手动翻译工单描述。
- * 后端同步翻译并回写译文；成功后刷新 summary 拿最新 aiTranslation，自动切到译文 Tab。
+ * 后端同步翻译并回写译文；成功后刷新 summary 拿最新译文，自动切到译文 Tab。
  */
 async function handleTranslate() {
   if (translating.value) return

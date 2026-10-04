@@ -23,7 +23,12 @@ updated: 2026-10-04
 
 - 列表「状态」「日志/AI」筛选从横滑单选条改为**底部弹层多选**（草稿态与生效态分离，确定才应用），生效时按钮显示已选数量并高亮；多值按逗号拼接传 `statuses` / `processStatuses`。
 - 列表新增**排序设置弹层**：排序字段（提交/创建/更新时间、内部优先级、当前处理人、解决/关闭时间、处理总耗时，均为后端白名单字段）+ 升降序，默认提交时间降序；支持「恢复默认」。
-- 详情页描述改为**「原文 / 译文」双 Tab**（译文取 summary 的 `aiTranslation`），无译文时可在译文 Tab 一键「翻译」（`POST /ticket/{id}/translate-description`，完成后自动切到译文并刷新）；描述区支持「收起/展开」，长内容不再顶开整页。
+- 详情页描述改为**「原文 / 译文」双 Tab**，无译文时可在译文 Tab 一键「翻译」（`POST /ticket/{id}/translate-description`，完成后自动切到译文并刷新）；描述区支持「收起/展开」，长内容不再顶开整页。
+
+## 10-04 增量三：译文缺失修复 + 飞书详情跳转
+
+- **修复 App 一直显示「译文（无）」**：根因在后端轻量概览接口 `get_summary_async` 未从 `extraData` 提取译文（编辑详情接口有、概览漏了），顶层 `aiTranslation` 恒为 null，web 端靠自身 `extraData` 兜底链显示正常、App 读取顶层字段所以看不到。修复后概览与编辑详情口径一致（`originalDescription` + `aiTranslation` 一并回填）；App 端同时补齐与 web 相同的三级兜底链（`aiTranslation → extraData.aiTranslation → extraData.ai_translation`），连未升级的旧后端也能显示译文。
+- 详情页描述区右上角新增**「飞书详情」按钮**（仅该工单有外部飞书记录时显示），跳转链接解析顺序与 web 端 `resolveTicketUrl` 完全一致（顶层 `ticketUrl` → `syncSummary` → `extraData.externalSync.source`）；App 端走 `plus.runtime.openURL` 调系统浏览器，H5 端新窗口打开，无链接时隐藏。
 
 ## 10-03 初版内容
 
@@ -39,6 +44,7 @@ updated: 2026-10-04
 ## 后端配合变更
 
 - `server/.env.dev`：`APP_ORIGINS` 追加 `http://localhost:5173`、`http://127.0.0.1:5173`（H5 dev 联调跨域白名单）。
+- `server/modules/ticket/service/core/ticket_read_service.py`：`get_summary_async` 补齐 `originalDescription` / `aiTranslation` 提取（10-04 增量三，与 `get_edit_detail_async` 口径一致）。
 
 ## 实测发现的接口口径（App 已适配）
 

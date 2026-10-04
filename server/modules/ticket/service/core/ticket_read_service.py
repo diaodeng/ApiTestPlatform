@@ -417,6 +417,10 @@ class TicketReadService:
         data = CamelCaseUtil.transform_result(ticket)
         data["projectName"] = str(data.get("projectName") or data.get("merchantName") or "").strip()
         data["merchantName"] = data.get("merchantName") or data["projectName"]
+        extra_data = data.get("extraData") or {}
+        # 口径约定（2026-10-03 起）：description 即原文，译文独立存 ai_translation；与编辑详情口径一致
+        data["originalDescription"] = str(data.get("description") or "").strip()
+        data["aiTranslation"] = extra_data.get("ai_translation") or ""
         await TicketVersionService.attach_ticket_version_labels(db, [data])
         await cls._attach_issue_async(db, data, ticket)
         await cls._attach_relation_codes_async(db, data, ticket)

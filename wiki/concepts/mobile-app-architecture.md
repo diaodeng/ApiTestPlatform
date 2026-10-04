@@ -53,7 +53,8 @@ app/src
 - 日志拉取：记录列表 `GET /ticket/log-pulls-by-ticket?ticketId=`；发起 `POST /ticket/{id}/log-pulls`（`TicketLogPullCreateModel`：vendorId/storeId/posNo 必填，environment/commandDataType/modifyTime/path/autoAiEnabled 可选）。
 - AI 分析：任务列表 `GET /ticket/{id}/ai-analysis/tasks`；发起 `POST /ticket/{id}/ai-analysis`（全可选，App 默认 `logAnalysisMode=hybrid`，支持 extraInstruction/forceRefresh）。
 - 评论：`GET/POST /ticket/{id}/comments`（`content` + `isInternal`）。
-- **描述译文口径**：`summary` 接口 `description` 即原文，译文在 `aiTranslation` 字段（存 `extra_data.ai_translation`）；手动翻译触发 `POST /ticket/{id}/translate-description`（同步翻译并回写，需 `ticket:ticket:edit` 权限）。
+- **描述译文口径**：`summary` 接口 `description` 即原文，译文在 `aiTranslation` 字段（存 `extra_data.ai_translation`）；手动翻译触发 `POST /ticket/{id}/translate-description`（同步翻译并回写，需 `ticket:ticket:edit` 权限）。**注意**：`get_summary_async` 原先漏提取译文（顶层 `aiTranslation` 恒 null），2026-10-04 已补齐（与 `get_edit_detail_async` 同口径，一并回填 `originalDescription`）；App 端仍保留三级兜底链 `aiTranslation → extraData.aiTranslation → extraData.ai_translation`（与 web 端一致），兼容未升级后端。
+- **飞书详情跳转**：链接解析顺序与 web 端 `resolveTicketUrl` 一致：顶层 `ticketUrl/ticket_url/url` → `syncSummary.ticketUrl/sourceRecordUrl`（含下划线变体）→ `extraData.externalSync.source.*`；App 端 `plus.runtime.openURL` 打开，H5 `window.open`，不支持环境降级为复制链接；无链接时按钮隐藏。
 - BIGINT 主键（`ticketId` 等）以字符串传递，禁止 `Number()` 转换（当前实测值尚未超出 2^53，但按项目约定执行）。
 
 ## 关键设计决策
