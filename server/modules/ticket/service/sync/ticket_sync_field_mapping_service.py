@@ -842,7 +842,8 @@ class TicketSyncFieldMappingService:
                 .first()
             )
             if user:
-                return user.user_id, user.user_name or user.nick_name or mapped_user_name
+                # 显示名统一昵称优先：user_name 是登录名（如 panda），nick_name 才是对外展示名（如 熊杰）。
+                return user.user_id, user.nick_name or user.user_name or mapped_user_name
         if mapped_email:
             user = (
                 db.query(SysUser)
@@ -854,7 +855,7 @@ class TicketSyncFieldMappingService:
                 .first()
             )
             if user:
-                return user.user_id, user.user_name or user.nick_name or mapped_user_name
+                return user.user_id, user.nick_name or user.user_name or mapped_user_name
         if mapped_user_name:
             user = (
                 db.query(SysUser)
@@ -866,7 +867,7 @@ class TicketSyncFieldMappingService:
                 .first()
             )
             if user:
-                return user.user_id, user.user_name or user.nick_name or mapped_user_name
+                return user.user_id, user.nick_name or user.user_name or mapped_user_name
         if source_text:
             user = (
                 db.query(SysUser)
@@ -882,7 +883,7 @@ class TicketSyncFieldMappingService:
                 .first()
             )
             if user:
-                return user.user_id, user.user_name or user.nick_name or source_text
+                return user.user_id, user.nick_name or user.user_name or source_text
         return None, mapped_user_name or source_text
 
     @classmethod
@@ -953,13 +954,14 @@ class TicketSyncFieldMappingService:
                 .first()
             )
             if user:
-                return user.user_id, user.user_name or user.nick_name or mapped_user_name
+                # 显示名统一昵称优先：user_name 是登录名（如 panda），nick_name 才是对外展示名（如 熊杰）。
+                return user.user_id, user.nick_name or user.user_name or mapped_user_name
 
         lookup_email = mapped_email or str(person_email or "").strip()
         if lookup_email:
             user = cls.resolve_sys_user_by_email(db, lookup_email)
             if user:
-                return user.user_id, user.user_name or user.nick_name or mapped_user_name
+                return user.user_id, user.nick_name or user.user_name or mapped_user_name
 
         if matched_mapping and mapped_user_name:
             user = (
@@ -972,7 +974,7 @@ class TicketSyncFieldMappingService:
                 .first()
             )
             if user:
-                return user.user_id, user.user_name or user.nick_name or mapped_user_name
+                return user.user_id, user.nick_name or user.user_name or mapped_user_name
 
         return None, mapped_user_name or source_text
 
@@ -1006,7 +1008,8 @@ class TicketSyncFieldMappingService:
                 .first()
             )
             if user:
-                return user.user_id, user.user_name or user.nick_name or normalized_name
+                # 显示名统一昵称优先：user_name 是登录名（如 panda），nick_name 才是对外展示名（如 熊杰）。
+                return user.user_id, user.nick_name or user.user_name or normalized_name
         if normalized_name:
             user = (
                 db.query(SysUser)
@@ -1022,7 +1025,7 @@ class TicketSyncFieldMappingService:
                 .first()
             )
             if user:
-                return user.user_id, user.user_name or user.nick_name or normalized_name
+                return user.user_id, user.nick_name or user.user_name or normalized_name
         return None, normalized_name or normalized_email
 
     @classmethod

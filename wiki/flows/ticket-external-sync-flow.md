@@ -24,7 +24,7 @@ entry_points:
     path: /ticket/sync/automation/manual-run
     trigger: 按工单号手动模拟多维表格拉取或重放本地工单快照自动化
 created: 2026-05-31
-updated: 2026-09-07
+updated: 2026-10-05
 ---
 
 # 工单外部同步与内网拉取流程
@@ -90,6 +90,8 @@ sequenceDiagram
 | 5.1.12 | 主动拉取识别飞书长文本富文本片段数组，按片段顺序拼接并保留 `"\n"` 为真实换行；空文本片段自然忽略，不再把换行或空片段 JSON 化为普通文本，保证描述格式和 `stepReason` 评论日期行分割不丢失。 |
 | 5.1.13 | 2026-07-21 起，主动拉取人员字段转换会记录 `飞书多维表格主动拉取人员字段映射` 日志，展示 `reporterName/reporterEmail/currentAssignee/internalOwner` 等目标字段对应的多维源字段和脱敏邮箱；群推送 @ 解析会记录邮箱来源，并在候选姓名与邮箱查询到的飞书用户名不一致时输出 `群推送人员邮箱疑似错配`。2026-07-26 起，群推送邮箱解析新增从 `raw_payload.fields` 中按姓名匹配飞书人员对象提取邮箱的兜底层级，解决 bitable_pull 场景下 email 未映射到 external_field_mapping 且系统无对应用户时 @mention 为空的问题。 |
 | 6 | 内网消费方调用 `GET /ticket/sync/pending` 时，控制器直接调用 `TicketSyncDeliveryService.pull_pending_tickets`，优先拿到 `external_sync.revision > consumers.{consumer}.delivered_revision` 且 `publish_ready=true` 的工单；若候选工单卡在 `processing_ai` 但没有活动 AI 任务，会先自动恢复发布状态再返回。 |
+| 5.1.14 | 2026-10-05 起，外部人员（报告人/当前处理人/内部负责人）经映射或邮箱匹配到本地用户后，显示名统一取 `nick_name or user_name`（昵称优先，登录名如 panda 仅作兜底），三处解析函数（`resolve_assignee_by_external_value`/`resolve_external_person_by_mapping_or_email`/`resolve_remote_assignee_by_email_or_name`）共 9 个返回点保持一致；未命中本地用户时保留外部原始文本。 |
+| 5.1.15 | 2026-10-05 起，`TicketExternalBitableEmailService.enrich_person_emails` 的幂等跳过条件从"同 recordId 已成功"升级为"同 recordId 且人员未变化"：`detect_person_change` 对比本次载荷（raw_payload 驼峰/下划线双键 + external_field_mapping）与存量工单映射快照的 `reporterName/currentAssigneeName/internalOwner` 姓名，姓名一致且本次载荷显式携带邮箱时再比邮箱；本次载荷无该人员信号时跳过该键判断，避免误触发重查。判定跳过时 `reuse_existing_emails` 把存量已补齐邮箱回填到本次载荷，保证重复拉取 `detect_fields` 邮箱匹配与首次入库同口径（修复同人员重复拉取显示名在昵称/登录名间漂移，如生产 INC00002081089 显示 panda 与 INC00002076832 显示 熊杰 的差异）；检测到人员变化时重新查询多维表格补齐新邮箱，处理人 ID 与显示名一起切换到新人员（修复"ID 是旧人、显示名是新人"错位）。 |
 | 7 | 内网将远端 pending 工单转换为本地入库模型时，会优先读取 `moduleName/module_name`，并兼容 `ticketModle/ticketModel/ticket_model` 与 `extraData.external_field_mapping.ticketModle`，避免模块文本在跨环境二次同步时丢失。 |
 | 7.1 | 远端拉取入库不会复用公网项目/模块/用户 ID，但已有本地工单会同步远端最新项目/模块文本并清空旧本地 ID；状态会使用内网本地 `statusMappings` 映射远端状态文本，并通过 `assigneeMappings`、邮箱或姓名解析当前处理人、报告人和内部负责人；未命中时保留远端文本。 |
 | 7.1.1 | 远端拉取链路由 `TicketRemoteSyncService` 和 `remoteSync.enabled` 控制，不会再次查询公网飞书多维表格；公网补齐后的邮箱会随 pending payload 带到内网，内网只做本地人员解析。该服务负责远端请求头构造、pending payload 转 `TicketExternalSyncUpsertModel`、本地 revision/time 跳过判断和 ack 回写，定时任务不再通过 `TicketSyncService` 转发。 |
