@@ -43,6 +43,8 @@ updated: 2026-10-04
 ## 10-05 增量六：日志拉取命中提示 + 拉取参数展示 + AI 详情与高级参数
 
 - 发起日志拉取弹窗对齐 web 端门店匹配体验：新增**环境选择**（PROD/UAT，门店配置按环境隔离）与**门店下拉选项**（`GET /ticket/log-pull/vendor-store-options` 按 vender_no+environment 联动，显示门店名/org_no/SAP 编号，最多渲染 50 条）；回填或输入的 storeId 按 org_no 空间精确匹配选项，命中显示**绿色描边 +「已匹配门店 xxx」提示**，未命中显示**橙色描边 + 告警**，未命中提交时弹窗二次确认（对齐 web 提交规则）；merchantId 输入变化即重新联动加载。
+- **商家字段改为下拉选择**：弹窗打开即加载商家列表（同接口 vendors），选项显示「编号 - 名称」（对齐 web `buildVendorOptionLabel`），带搜索框（按编号/名称过滤），也可直接手输编号；选中后联动加载该商家门店。
+- 门店下拉选项 label 对齐 web 格式「门店名称 [org_no] (SAP编号)」，并增加关键字搜索框（按名称/org_no/SAP 过滤，无关键字取前 50 条）。
 - 日志拉取记录列表的 meta 行由创建时间改为**拉取参数**（按时间显示 `时间 YYYY-MM-DD`、按路径显示 `路径 xxx`，对齐 web `formatLogPullParameter`），创建时间不再展示。
 - AI 分析 Tab：点击任务记录打开**任务详情弹层**（任务ID/状态/Agent/版本/提交与完成时间/Token 用量/仓库分支 + 提示词、原始输出、分析结果三个可滚动区块；数据来自列表行自带的明细列，无额外请求）。
 - 发起 AI 分析弹窗新增可收起的**高级参数区**：日志分析模式（hybrid/existing）、执行器 Provider 点选（`GET /system/aiprovider/options?usage=ticket_analysis_worker`）+ Agent 点选（`GET /qtr/agent/list?isPage=false`）+ 模型名称；选 Provider 自动带出其绑定 Agent（preferredAgentCode）与默认模型；高级参数仅在填写时携带，留空不覆盖平台默认解析链。

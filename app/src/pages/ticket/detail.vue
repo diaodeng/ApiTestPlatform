@@ -318,7 +318,7 @@
           </view>
         </view>
         <view class="form-item">
-          <text class="form-label">商家 vendorId（必填）</text>
+          <text class="form-label">商家（必填，可搜索选择或手输编号）</text>
           <input
             :value="logPullForm.vendorId"
             class="popup-input"
@@ -327,9 +327,27 @@
             placeholder-class="input-placeholder"
             @input="onVendorInputChange($event.detail.value)"
           />
+          <!-- 商家下拉选项：编号 - 名称（点击选中后联动加载门店） -->
+          <view v-if="logPullVendorOptions.length" class="store-options vendor-options">
+            <input
+              v-model="vendorFilterKeyword"
+              class="popup-input option-filter-input"
+              placeholder="搜索商家编号/名称"
+              placeholder-class="input-placeholder"
+            />
+            <view
+              v-for="item in filteredVendorOptions"
+              :key="item.venderNo"
+              class="store-option"
+              :class="{ selected: item.venderNo === String(logPullForm.vendorId).trim() }"
+              @click="onVendorOptionSelect(item)"
+            >
+              <text>{{ item.label }}</text>
+            </view>
+          </view>
         </view>
         <view class="form-item">
-          <text class="form-label">门店 storeId（必填，门店 org_no）</text>
+          <text class="form-label">门店（必填，门店 org_no，可搜索选择或手输）</text>
           <input
             :value="logPullForm.storeId"
             class="popup-input"
@@ -341,16 +359,22 @@
             placeholder-class="input-placeholder"
             @input="onStoreInputChange($event.detail.value)"
           />
-          <!-- 门店下拉选项（按当前商家+环境联动，命中项高亮） -->
+          <!-- 门店下拉选项：名称 [org_no] (sap)（按当前商家+环境联动，支持关键字过滤） -->
           <view v-if="logPullStoreOptions.length" class="store-options">
+            <input
+              v-model="storeFilterKeyword"
+              class="popup-input option-filter-input"
+              placeholder="搜索门店名称/org_no/sap"
+              placeholder-class="input-placeholder"
+            />
             <view
-              v-for="item in logPullStoreOptions.slice(0, 50)"
+              v-for="item in filteredStoreOptions"
               :key="item.storeId"
               class="store-option"
-              :class="{ selected: String(item.storeId) === String(logPullForm.storeId) }"
+              :class="{ selected: String(item.storeId) === String(logPullForm.storeId).trim() }"
               @click="onStoreInputChange(String(item.storeId))"
             >
-              <text>{{ item.storeName || item.storeId }} [{{ item.storeId }}]<template v-if="item.sapOrgNo"> ({{ item.sapOrgNo }})</template></text>
+              <text>{{ formatStoreOptionLabel(item) }}</text>
             </view>
           </view>
           <view v-if="storeHint" class="store-hint" :class="storeHint.type === 'info' ? 'hint-info' : 'hint-warning'">
@@ -972,6 +996,20 @@ function formatPullParam(row) {
   return modifyTime ? `时间 ${modifyTime}` : '-'
 }
 
+/**
+ * 门店下拉选项 label（对齐 web buildStoreOptionLabel）：
+ * 「门店名称 [org_no] (sap_org_no)」，缺失部分跳过。
+ */
+function formatStoreOptionLabel(store) {
+  if (!store) return '-'
+  const name = String(store.storeName || '').trim()
+  const orgNo = String(store.storeCode || store.storeId || '').trim()
+  const sapOrgNo = String(store.sapOrgNo || '').trim()
+  return [name, orgNo ? `[${orgNo}]` : '', sapOrgNo ? `(${sapOrgNo})` : '']
+    .filter(Boolean)
+    .join(' ')
+}
+
 /** 打开评论弹层 */
 function openCommentInput() {
   commentContent.value = ''
@@ -1088,7 +1126,11 @@ async function openLogPullPopup() {
   logPullForm.value.modifyTime = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
   logPullStoreOptions.value = []
   logPullStoreMatchState.value = 'empty'
+  vendorFilterKeyword.value = ''
+  storeFilterKeyword.value = ''
   logPullPopupVisible.value = true
+  // 商家列表并行加载（弹窗打开即拉，命中选项后下拉展示「编号 - 名称」）
+  loadLogPullVendorOptions()
   await applyLogPullPrefill()
   await loadLogPullStoreOptions()
 }
@@ -1122,6 +1164,64 @@ async function loadLogPullStoreOptions() {
   }
 }
 
+/** 商家下拉展示选项：label =「venderNo - 名称」（对齐 web buildVendorOptionLabel） */
+const logPullVendorOptions = ref([])
+const logPullVendorLoading = ref(false)
+/** 商家下拉关键字过滤 */
+const vendorFilterKeyword = ref('')
+/** 门店下拉关键字过滤 */
+const storeFilterKeyword = ref('')
+
+/**
+ * 拉取商家列表（不带 vender_no 调接口拿全量 vendors，一次加载缓存复用）。
+ * 失败静默：下拉为空时用户仍可手输编号。
+ */
+async function loadLogPullVendorOptions() {
+  if (logPullVendorOptions.value.length || logPullVendorLoading.value) return
+  logPullVendorLoading.value = true
+  try {
+    const result = await getLogPullVendorStoreOptions('', '')
+    const data = result.data || {}
+    const vendors = Array.isArray(data.vendors) ? data.vendors : []
+    logPullVendorOptions.value = vendors.map((item) => {
+      const no = String(item.venderNo || '').trim()
+      const name = String(item.vendorName || '').trim()
+      return { venderNo: no, vendorName: name, label: [no, name].filter(Boolean).join(' - ') }
+    })
+  } catch (e) {
+    console.warn('[detail] 商家选项加载失败，可手输编号', e)
+    logPullVendorOptions.value = []
+  } finally {
+    logPullVendorLoading.value = false
+  }
+}
+
+/** 商家下拉按关键字过滤（编号或名称），关键字为空返回全量 */
+const filteredVendorOptions = computed(() => {
+  const kw = String(vendorFilterKeyword.value || '').trim().toLowerCase()
+  if (!kw) return logPullVendorOptions.value
+  return logPullVendorOptions.value.filter(
+    (item) =>
+      item.venderNo.toLowerCase().includes(kw) || item.vendorName.toLowerCase().includes(kw)
+  )
+})
+
+/** 门店下拉按关键字过滤（名称/org_no/sap），关键字为空取前 50 条 */
+const filteredStoreOptions = computed(() => {
+  const kw = String(storeFilterKeyword.value || '').trim().toLowerCase()
+  let rows = logPullStoreOptions.value
+  if (kw) {
+    rows = rows.filter(
+      (item) =>
+        String(item.storeName || '').toLowerCase().includes(kw) ||
+        String(item.storeCode || '').toLowerCase().includes(kw) ||
+        String(item.storeId || '').toLowerCase().includes(kw) ||
+        String(item.sapOrgNo || '').toLowerCase().includes(kw)
+    )
+  }
+  return rows.slice(0, 50)
+})
+
 /** 根据当前表单 storeId 与门店选项计算命中状态（匹配只按 org_no 空间，对齐 web） */
 function evaluateStoreMatchState() {
   const storeId = String(logPullForm.value.storeId || '').trim()
@@ -1154,8 +1254,16 @@ function onStoreInputChange(value) {
 /** 商家编号输入变化：重置门店选项与命中状态，重新联动加载 */
 function onVendorInputChange() {
   logPullStoreOptions.value = []
+  storeFilterKeyword.value = ''
   logPullStoreMatchState.value = 'empty'
   loadLogPullStoreOptions()
+}
+
+/** 选中商家下拉项：回填编号并联动加载门店 */
+function onVendorOptionSelect(option) {
+  logPullForm.value.vendorId = option.venderNo
+  vendorFilterKeyword.value = ''
+  onVendorInputChange()
 }
 
 /** 环境切换：重置门店选项后按新环境重新加载（门店配置按环境隔离） */
@@ -1709,6 +1817,19 @@ function formatAiJson(value) {
   overflow-y: auto;
   border: 1rpx solid #ebeef5;
   border-radius: 8rpx;
+}
+/* 商家下拉略高一些（12 家全量展示） */
+.store-options.vendor-options {
+  max-height: 400rpx;
+}
+/* 下拉内搜索框 */
+.option-filter-input {
+  margin: 0;
+  border: none;
+  border-bottom: 1rpx solid #ebeef5;
+  border-radius: 0;
+  background-color: #fafafa;
+  font-size: 24rpx;
 }
 .store-option {
   padding: 14rpx 20rpx;
