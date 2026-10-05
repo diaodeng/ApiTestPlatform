@@ -429,7 +429,7 @@
       </view>
     </view>
 
-    <!-- 发起 AI 分析弹层 -->
+    <!-- 发起 AI 分析弹层（键盘避让由页面 softinputMode=adjustResize 的视口缩放原生完成） -->
     <view v-if="aiPopupVisible" class="popup-mask" @click="aiPopupVisible = false">
       <view class="popup-body" @click.stop>
         <text class="popup-title">发起 AI 分析</text>
@@ -567,7 +567,7 @@
  * 注意：工单ID为后端 BIGINT，路由参数保持字符串传递，不做 Number() 转换。
  */
 import { ref, computed } from 'vue'
-import { onLoad } from '@dcloudio/uni-app'
+import { onLoad, onUnload } from '@dcloudio/uni-app'
 import {
   getTicketSummary,
   getTicketMessagesPage,

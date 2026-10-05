@@ -11,7 +11,9 @@
       <text class="ss-trigger-arrow" :class="{ 'ss-trigger-arrow-open': visible }">▾</text>
     </view>
 
-    <!-- 展开态：底部弹层（搜索框 + 选项列表），点击遮罩收起 -->
+    <!-- 展开态：底部弹层（搜索框 + 选项列表），点击遮罩收起。
+         键盘避让由宿主页面的 softinputMode=adjustResize 原生完成（键盘弹出时视口整体缩小，
+         fixed 面板自然落在键盘上方），组件自身不做任何位移，两种键盘时序下行为一致 -->
     <view v-if="visible" class="ss-mask" @click="close">
       <view class="ss-panel" @click.stop>
         <view class="ss-panel-header">
@@ -124,7 +126,7 @@ export default {
     }
   },
   methods: {
-    /** 点击收起态展开弹层（禁用时忽略）；每次展开清空上次关键字并聚焦搜索框 */
+    /** 点击收起态展开弹层（禁用时忽略）；每次展开清空上次关键字并聚焦搜索框（键盘避让由页面级 mask padding 完成） */
     toggleVisible() {
       if (this.disabled) return
       this.visible = true
@@ -142,7 +144,8 @@ export default {
     onSelect(item) {
       this.emitValue(item.value)
       this.close()
-    },    /** 手输创建：把关键字作为值提交（allow-create 语义） */
+    },
+    /** 手输创建：把关键字作为值提交（allow-create 语义） */
     onCreate() {
       this.emitValue(this.trimmedKeyword)
       this.close()

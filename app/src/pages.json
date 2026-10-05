@@ -10,7 +10,10 @@
     {
       "path": "pages/ticket/detail",
       "style": {
-        "navigationBarTitleText": "工单详情"
+        "navigationBarTitleText": "工单详情",
+        "app-plus": {
+          "softinputMode": "adjustResize"
+        }
       }
     },
     {

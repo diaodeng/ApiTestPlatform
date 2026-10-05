@@ -25,6 +25,8 @@ App 工单详情「发起日志拉取」中，商家与门店此前是「值输�
   - 原「平铺点选标签 + 手填输入框」两块合并为一个组件，label 回显「编码 - 名称」，弹层内按编码/名称搜索；
   - `allow-create` 保留手填编码能力（选项加载失败或填平台新编码场景不受影响）；
   - Provider 选中后自动带出绑定 Agent 与默认模型的联动（`onAiProviderChange`）保持不变；手填编码不在选项中时不清空已带出的 Agent/模型。
+- 键盘避让统一改为原生方案：工单详情页 `pages.json` 配置 `softinputMode: adjustResize`，键盘弹出时 webview 视口整体缩小，弹层（文档流 body 与 fixed 面板）自然落在键盘上方，先开键盘/后开键盘两种时序行为一致；此前尝试的页面级键盘监听 + mask padding、组件内 translateY 位移方案在部分时序下互相叠加（面板顶出屏幕/被键盘遮挡），已全部移除，页面与组件均不做 JS 层键盘补偿，输入框恢复默认 adjust-position。
+- 页面弹层键盘避让（detail.vue）：全部弹层（状态流转/转派/评论/日志拉取/AI 分析）内输入框关闭 `adjust-position`，页面在 `onLoad` 统一监听键盘高度，键盘弹出时给弹层 mask（fixed 铺满、底部对齐）加 `padding-bottom` 把内容区底边抬到键盘顶沿，body `max-height` 放开为 mask 内容区高度、超高时在 body 内部滚动；键盘收起回落，`onUnload` 注销监听。mask 的 padding 不影响 searchable-select 搜索弹层的 fixed 视口定位。
 
 ## 交互对齐说明
 
