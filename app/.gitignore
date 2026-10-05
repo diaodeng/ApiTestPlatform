@@ -18,6 +18,7 @@ src/androidPrivacy.json
 
 # Editor directories and files
 .idea
+.hbuilderx
 *.suo
 *.ntvs*
 *.njsproj

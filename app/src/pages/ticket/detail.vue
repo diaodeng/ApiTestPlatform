@@ -318,65 +318,34 @@
           </view>
         </view>
         <view class="form-item">
-          <text class="form-label">商家（必填，可搜索选择或手输编号）</text>
-          <input
-            :value="logPullForm.vendorId"
-            class="popup-input"
-            type="number"
-            placeholder="外部接口 venderNo，如 8"
-            placeholder-class="input-placeholder"
-            @input="onVendorInputChange($event.detail.value)"
+          <text class="form-label">商家（必填，点击搜索选择或手输编号）</text>
+          <!-- 商家搜索选择：label 回显「编号 - 名称」，弹层内搜索过滤，allow-create 支持手输编号 -->
+          <searchable-select
+            v-model="logPullForm.vendorId"
+            :options="vendorSelectOptions"
+            placeholder="点击选择商家或手输编号"
+            panel-title="选择商家"
+            search-placeholder="搜索商家编号/名称"
+            allow-create
+            empty-text="未找到商家，可直接手输编号"
+            @change="onVendorChange"
           />
-          <!-- 商家下拉选项：编号 - 名称（点击选中后联动加载门店） -->
-          <view v-if="logPullVendorOptions.length" class="store-options vendor-options">
-            <input
-              v-model="vendorFilterKeyword"
-              class="popup-input option-filter-input"
-              placeholder="搜索商家编号/名称"
-              placeholder-class="input-placeholder"
-            />
-            <view
-              v-for="item in filteredVendorOptions"
-              :key="item.venderNo"
-              class="store-option"
-              :class="{ selected: item.venderNo === String(logPullForm.vendorId).trim() }"
-              @click="onVendorOptionSelect(item)"
-            >
-              <text>{{ item.label }}</text>
-            </view>
-          </view>
         </view>
         <view class="form-item">
-          <text class="form-label">门店（必填，门店 org_no，可搜索选择或手输）</text>
-          <input
-            :value="logPullForm.storeId"
-            class="popup-input"
-            :class="{
-              'input-matched': logPullStoreMatchState === 'matched',
-              'input-unmatched': logPullStoreMatchState === 'unmatched'
-            }"
-            placeholder="如 550944"
-            placeholder-class="input-placeholder"
-            @input="onStoreInputChange($event.detail.value)"
+          <text class="form-label">门店（必填，门店 org_no，点击搜索选择或手输）</text>
+          <!-- 门店搜索选择：label 回显「名称 [org_no] (sap)」，未选商家时禁用；描边透传命中状态 -->
+          <searchable-select
+            v-model="logPullForm.storeId"
+            :options="storeSelectOptions"
+            :disabled="!String(logPullForm.vendorId).trim()"
+            :placeholder="String(logPullForm.vendorId).trim() ? '点击选择门店或手输 org_no' : '请先选择商家'"
+            panel-title="选择门店"
+            search-placeholder="搜索门店名称/org_no/sap"
+            allow-create
+            :trigger-class="logPullStoreMatchState === 'matched' ? 'ss-trigger-matched' : logPullStoreMatchState === 'unmatched' ? 'ss-trigger-unmatched' : ''"
+            empty-text="未找到门店，可直接手输 org_no"
+            @change="onStoreChange"
           />
-          <!-- 门店下拉选项：名称 [org_no] (sap)（按当前商家+环境联动，支持关键字过滤） -->
-          <view v-if="logPullStoreOptions.length" class="store-options">
-            <input
-              v-model="storeFilterKeyword"
-              class="popup-input option-filter-input"
-              placeholder="搜索门店名称/org_no/sap"
-              placeholder-class="input-placeholder"
-            />
-            <view
-              v-for="item in filteredStoreOptions"
-              :key="item.storeId"
-              class="store-option"
-              :class="{ selected: String(item.storeId) === String(logPullForm.storeId).trim() }"
-              @click="onStoreInputChange(String(item.storeId))"
-            >
-              <text>{{ formatStoreOptionLabel(item) }}</text>
-            </view>
-          </view>
           <view v-if="storeHint" class="store-hint" :class="storeHint.type === 'info' ? 'hint-info' : 'hint-warning'">
             <text>{{ storeHint.text }}</text>
           </view>
@@ -504,43 +473,29 @@
           </view>
           <view class="form-item">
             <text class="form-label">执行器 Provider（可选）</text>
-            <view v-if="!aiProviderOptions.length" class="popup-tip-line">选项加载中或加载失败，可手填编码</view>
-            <view class="option-row wrap">
-              <view
-                v-for="p in aiProviderOptions"
-                :key="p.providerCode"
-                class="status-option"
-                :class="{ selected: aiForm.aiProviderCode === p.providerCode }"
-                @click="onAiProviderChange(p.providerCode)"
-              >
-                <text>{{ p.providerName || p.providerCode }}</text>
-              </view>
-            </view>
-            <input
+            <!-- Provider 搜索选择：label 回显「编码 - 名称」，弹层内搜索过滤，allow-create 支持手填编码 -->
+            <searchable-select
               v-model="aiForm.aiProviderCode"
-              class="popup-input small-gap"
-              placeholder="Provider 编码（可手填，如 deepseek_self）"
-              placeholder-class="input-placeholder"
+              :options="aiProviderSelectOptions"
+              placeholder="点击选择 Provider 或手填编码"
+              panel-title="选择执行器 Provider"
+              search-placeholder="搜索 Provider 编码/名称"
+              allow-create
+              empty-text="未找到 Provider，可直接手填编码"
+              @change="onAiProviderChange"
             />
           </view>
           <view class="form-item">
             <text class="form-label">Agent（可选，选 Provider 后自动带出绑定 Agent）</text>
-            <view v-if="aiAgentOptions.length" class="option-row wrap">
-              <view
-                v-for="a in aiAgentOptions"
-                :key="a.agentCode"
-                class="status-option"
-                :class="{ selected: aiForm.agentCode === a.agentCode }"
-                @click="aiForm.agentCode = a.agentCode"
-              >
-                <text>{{ a.agentName || a.agentCode }}</text>
-              </view>
-            </view>
-            <input
+            <!-- Agent 搜索选择：label 回显「编码 - 名称」，allow-create 支持手填编码 -->
+            <searchable-select
               v-model="aiForm.agentCode"
-              class="popup-input small-gap"
-              placeholder="Agent 编码（可手填）"
-              placeholder-class="input-placeholder"
+              :options="aiAgentSelectOptions"
+              placeholder="点击选择 Agent 或手填编码"
+              panel-title="选择 Agent"
+              search-placeholder="搜索 Agent 编码/名称"
+              allow-create
+              empty-text="未找到 Agent，可直接手填编码"
             />
           </view>
           <view class="form-item">
@@ -777,6 +732,24 @@ const aiForm = ref({
 const aiProviderOptions = ref([])
 const aiAgentOptions = ref([])
 const aiAdvancedVisible = ref(false)
+
+/** Provider 搜索选择组件选项（value=编码，label=「编码 - 名称」，无名时回退编码） */
+const aiProviderSelectOptions = computed(() =>
+  aiProviderOptions.value.map((item) => {
+    const code = String(item.providerCode || '').trim()
+    const name = String(item.providerName || '').trim()
+    return { value: code, label: [code, name].filter(Boolean).join(' - ') }
+  })
+)
+
+/** Agent 搜索选择组件选项（value=编码，label=「编码 - 名称」，无名时回退编码） */
+const aiAgentSelectOptions = computed(() =>
+  aiAgentOptions.value.map((item) => {
+    const code = String(item.agentCode || '').trim()
+    const name = String(item.agentName || '').trim()
+    return { value: code, label: [code, name].filter(Boolean).join(' - ') }
+  })
+)
 // AI 任务详情弹层
 const aiDetailVisible = ref(false)
 const aiDetailTask = ref(null)
@@ -997,7 +970,7 @@ function formatPullParam(row) {
 }
 
 /**
- * 门店下拉选项 label（对齐 web buildStoreOptionLabel）：
+ * 门店搜索选择选项 label（对齐 web buildStoreOptionLabel）：
  * 「门店名称 [org_no] (sap_org_no)」，缺失部分跳过。
  */
 function formatStoreOptionLabel(store) {
@@ -1009,6 +982,19 @@ function formatStoreOptionLabel(store) {
     .filter(Boolean)
     .join(' ')
 }
+
+/** 商家搜索选择组件选项（value=编号，label=「编号 - 名称」） */
+const vendorSelectOptions = computed(() =>
+  logPullVendorOptions.value.map((item) => ({ value: item.venderNo, label: item.label }))
+)
+
+/** 门店搜索选择组件选项（value=org_no，label=「名称 [org_no] (sap)」） */
+const storeSelectOptions = computed(() =>
+  logPullStoreOptions.value.map((item) => ({
+    value: String(item.storeId || '').trim(),
+    label: formatStoreOptionLabel(item)
+  }))
+)
 
 /** 打开评论弹层 */
 function openCommentInput() {
@@ -1126,8 +1112,6 @@ async function openLogPullPopup() {
   logPullForm.value.modifyTime = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
   logPullStoreOptions.value = []
   logPullStoreMatchState.value = 'empty'
-  vendorFilterKeyword.value = ''
-  storeFilterKeyword.value = ''
   logPullPopupVisible.value = true
   // 商家列表并行加载（弹窗打开即拉，命中选项后下拉展示「编号 - 名称」）
   loadLogPullVendorOptions()
@@ -1164,17 +1148,13 @@ async function loadLogPullStoreOptions() {
   }
 }
 
-/** 商家下拉展示选项：label =「venderNo - 名称」（对齐 web buildVendorOptionLabel） */
+/** 商家搜索选择选项（label =「venderNo - 名称」，对齐 web buildVendorOptionLabel） */
 const logPullVendorOptions = ref([])
 const logPullVendorLoading = ref(false)
-/** 商家下拉关键字过滤 */
-const vendorFilterKeyword = ref('')
-/** 门店下拉关键字过滤 */
-const storeFilterKeyword = ref('')
 
 /**
  * 拉取商家列表（不带 vender_no 调接口拿全量 vendors，一次加载缓存复用）。
- * 失败静默：下拉为空时用户仍可手输编号。
+ * 失败静默：选项为空时用户仍可通过 allow-create 手输编号。
  */
 async function loadLogPullVendorOptions() {
   if (logPullVendorOptions.value.length || logPullVendorLoading.value) return
@@ -1195,32 +1175,6 @@ async function loadLogPullVendorOptions() {
     logPullVendorLoading.value = false
   }
 }
-
-/** 商家下拉按关键字过滤（编号或名称），关键字为空返回全量 */
-const filteredVendorOptions = computed(() => {
-  const kw = String(vendorFilterKeyword.value || '').trim().toLowerCase()
-  if (!kw) return logPullVendorOptions.value
-  return logPullVendorOptions.value.filter(
-    (item) =>
-      item.venderNo.toLowerCase().includes(kw) || item.vendorName.toLowerCase().includes(kw)
-  )
-})
-
-/** 门店下拉按关键字过滤（名称/org_no/sap），关键字为空取前 50 条 */
-const filteredStoreOptions = computed(() => {
-  const kw = String(storeFilterKeyword.value || '').trim().toLowerCase()
-  let rows = logPullStoreOptions.value
-  if (kw) {
-    rows = rows.filter(
-      (item) =>
-        String(item.storeName || '').toLowerCase().includes(kw) ||
-        String(item.storeCode || '').toLowerCase().includes(kw) ||
-        String(item.storeId || '').toLowerCase().includes(kw) ||
-        String(item.sapOrgNo || '').toLowerCase().includes(kw)
-    )
-  }
-  return rows.slice(0, 50)
-})
 
 /** 根据当前表单 storeId 与门店选项计算命中状态（匹配只按 org_no 空间，对齐 web） */
 function evaluateStoreMatchState() {
@@ -1243,27 +1197,19 @@ function evaluateStoreMatchState() {
 }
 
 /**
- * 门店输入变化（用户手输或选项选择）时重算命中状态。
- * 选项中存在精确匹配时归一为选项的 storeId（org_no 空间），对齐 web syncStoreSelection。
+ * 商家值变化（搜索选择或手输）：
+ * v-model 已先写回 vendorId，这里负责联动语义——清空门店选项与命中状态后按新商家重新加载。
+ * 组件只在值真正变化时 emit change，展开/收起不会误触发。
  */
-function onStoreInputChange(value) {
-  logPullForm.value.storeId = value
-  evaluateStoreMatchState()
-}
-
-/** 商家编号输入变化：重置门店选项与命中状态，重新联动加载 */
-function onVendorInputChange() {
+function onVendorChange() {
   logPullStoreOptions.value = []
-  storeFilterKeyword.value = ''
   logPullStoreMatchState.value = 'empty'
   loadLogPullStoreOptions()
 }
 
-/** 选中商家下拉项：回填编号并联动加载门店 */
-function onVendorOptionSelect(option) {
-  logPullForm.value.vendorId = option.venderNo
-  vendorFilterKeyword.value = ''
-  onVendorInputChange()
+/** 门店值变化（搜索选择或手输）：v-model 已写回 storeId，统一重算命中状态 */
+function onStoreChange() {
+  evaluateStoreMatchState()
 }
 
 /** 环境切换：重置门店选项后按新环境重新加载（门店配置按环境隔离） */
@@ -1460,9 +1406,12 @@ async function toggleAiAdvanced() {
   }
 }
 
-/** Provider 变更：联动回填其绑定 Agent 与默认模型（对齐 web applyAiAnalysisProviderAgent） */
-function onAiProviderChange(providerCode) {
-  aiForm.value.aiProviderCode = providerCode
+/**
+ * Provider 变更（搜索选择或手填）：联动回填其绑定 Agent 与默认模型（对齐 web applyAiAnalysisProviderAgent）。
+ * v-model 已写回 aiProviderCode，此处只负责联动语义；手填编码不在选项中时查不到绑定项，保持原值不清空。
+ */
+function onAiProviderChange() {
+  const providerCode = String(aiForm.value.aiProviderCode || '').trim()
   const provider = aiProviderOptions.value.find((item) => item.providerCode === providerCode)
   const boundAgent = String((provider && provider.preferredAgentCode) || '').trim()
   if (boundAgent) aiForm.value.agentCode = boundAgent
@@ -1803,44 +1752,12 @@ function formatAiJson(value) {
 .popup-body.wide {
   max-height: 90vh;
 }
-/* 门店输入命中/未命中状态描边（对齐 web 命中提示的视觉语义） */
-.popup-input.input-matched {
+/* 门店/商家搜索选择触发框命中状态描边（透传给 searchable-select 的 trigger-class） */
+.ss-trigger-matched {
   border-color: #67c23a;
 }
-.popup-input.input-unmatched {
+.ss-trigger-unmatched {
   border-color: #e6a23c;
-}
-/* 门店下拉选项列表（联动选项，命中高亮） */
-.store-options {
-  margin-top: 12rpx;
-  max-height: 320rpx;
-  overflow-y: auto;
-  border: 1rpx solid #ebeef5;
-  border-radius: 8rpx;
-}
-/* 商家下拉略高一些（12 家全量展示） */
-.store-options.vendor-options {
-  max-height: 400rpx;
-}
-/* 下拉内搜索框 */
-.option-filter-input {
-  margin: 0;
-  border: none;
-  border-bottom: 1rpx solid #ebeef5;
-  border-radius: 0;
-  background-color: #fafafa;
-  font-size: 24rpx;
-}
-.store-option {
-  padding: 14rpx 20rpx;
-  font-size: 24rpx;
-  color: #606266;
-  border-bottom: 1rpx solid #f5f7fa;
-}
-.store-option.selected {
-  background-color: #ecf5ff;
-  color: #409eff;
-  font-weight: 600;
 }
 /* 门店命中/未命中提示行 */
 .store-hint {
@@ -1856,10 +1773,6 @@ function formatAiJson(value) {
 .hint-warning {
   background-color: #fdf6ec;
   color: #e6a23c;
-}
-/* 高级参数手填输入框与上方选项区的间距 */
-.popup-input.small-gap {
-  margin-top: 12rpx;
 }
 /* AI 任务详情字段区 */
 .detail-grid {
