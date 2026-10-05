@@ -40,6 +40,13 @@ updated: 2026-10-04
 - **修复消息 Tab 打开慢**（实测从 41 秒级降到 0.3 秒级）：此前「消息」Tab 走全量详情接口 `GET /ticket/{id}` 兜底取消息，该接口会连带加载向量相似度等重逻辑（向量缺失/过期时同步外呼 embedding，慢环境分钟级甚至 500）；现改用 web 端同款轻量分页接口 `GET /ticket/{id}/messages/page?limit=20`（只查消息表，实测亚秒级），响应含 `hasMore`，超出 20 条时页面提示「仅显示最近 20 条」。全量详情接口在 App 中已无调用方。
 - 四个 Tab（评论/消息/日志拉取/AI分析）内容区均增加**「加载中…」提示**（此前无提示，点击后长时间空白，用户无法区分加载中与无数据）。
 
+## 10-05 增量六：日志拉取命中提示 + 拉取参数展示 + AI 详情与高级参数
+
+- 发起日志拉取弹窗对齐 web 端门店匹配体验：新增**环境选择**（PROD/UAT，门店配置按环境隔离）与**门店下拉选项**（`GET /ticket/log-pull/vendor-store-options` 按 vender_no+environment 联动，显示门店名/org_no/SAP 编号，最多渲染 50 条）；回填或输入的 storeId 按 org_no 空间精确匹配选项，命中显示**绿色描边 +「已匹配门店 xxx」提示**，未命中显示**橙色描边 + 告警**，未命中提交时弹窗二次确认（对齐 web 提交规则）；merchantId 输入变化即重新联动加载。
+- 日志拉取记录列表的 meta 行由创建时间改为**拉取参数**（按时间显示 `时间 YYYY-MM-DD`、按路径显示 `路径 xxx`，对齐 web `formatLogPullParameter`），创建时间不再展示。
+- AI 分析 Tab：点击任务记录打开**任务详情弹层**（任务ID/状态/Agent/版本/提交与完成时间/Token 用量/仓库分支 + 提示词、原始输出、分析结果三个可滚动区块；数据来自列表行自带的明细列，无额外请求）。
+- 发起 AI 分析弹窗新增可收起的**高级参数区**：日志分析模式（hybrid/existing）、执行器 Provider 点选（`GET /system/aiprovider/options?usage=ticket_analysis_worker`）+ Agent 点选（`GET /qtr/agent/list?isPage=false`）+ 模型名称；选 Provider 自动带出其绑定 Agent（preferredAgentCode）与默认模型；高级参数仅在填写时携带，留空不覆盖平台默认解析链。
+
 ## 10-03 初版内容
 
 - `app/` uni-app 工程骨架（官方 Vue3 preset）。

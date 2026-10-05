@@ -171,3 +171,32 @@ export function translateTicketDescription(ticketId) {
 export function listProjectVendorMapOptions() {
   return get('/ticket/log-pull/project-vendor-maps/options')
 }
+
+/**
+ * 查询日志拉取商家/门店联动选项。
+ * @param {string} venderNo 商户编号（必传时只返回该商户门店）
+ * @param {string} [environment] 环境分组 key（如 PROD），传入后只返回该环境门店
+ * @returns {Promise<object>} data: { environments, vendors, stores, parameterExamples }
+ *   store 行含 storeId(org_no)/storeCode/sapOrgNo/storeName
+ */
+export function getLogPullVendorStoreOptions(venderNo, environment) {
+  const query = { vender_no: venderNo }
+  if (environment) query.environment = environment
+  return get('/ticket/log-pull/vendor-store-options', query)
+}
+
+/**
+ * 查询 AI Provider 选项（工单分析执行器用途）。
+ * @returns {Promise<object>} data: [{ providerCode, providerName, preferredAgentCode, defaultModel, ... }]
+ */
+export function listAiProviderOptions() {
+  return get('/system/aiprovider/options', { usage: 'ticket_analysis_worker' })
+}
+
+/**
+ * 查询 Agent 列表（qtr 平台）。
+ * @returns {Promise<object>} rows: [{ agentCode, agentName, ... }]
+ */
+export function listAgentAll() {
+  return get('/qtr/agent/list', { isPage: false })
+}

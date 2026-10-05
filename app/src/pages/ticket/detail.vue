@@ -151,7 +151,9 @@
                 <text>{{ item.statusDesc || item.status }}</text>
               </view>
             </view>
-            <text class="record-meta">数据类型：{{ item.commandDataType === 2 ? 'DB' : '日志' }} · {{ formatTime(item.createTime) }}</text>
+            <text class="record-meta">
+              数据类型：{{ item.commandDataType === 2 ? 'DB' : '日志' }} · 拉取参数：{{ formatPullParam(item) }}
+            </text>
             <text v-if="item.errorMessage" class="record-error">{{ item.errorMessage }}</text>
           </view>
           <view v-if="logPulls.length === 0" class="empty-box">
@@ -167,14 +169,19 @@
           <text class="tab-loading-text">加载中…</text>
         </view>
         <template v-else>
-          <view v-for="item in aiTasks" :key="item.id" class="record-item">
+          <view
+            v-for="item in aiTasks"
+            :key="item.id"
+            class="record-item clickable"
+            @click="openAiTaskDetail(item)"
+          >
             <view class="comment-head">
               <text class="comment-user">{{ item.executor || item.agentCode || 'AI分析' }}</text>
               <view class="status-tag" :class="`tag-${aiTaskColorType(item.status)}`">
                 <text>{{ item.statusDesc || item.status }}</text>
               </view>
             </view>
-            <text class="record-meta">{{ formatTime(item.createTime) }}</text>
+            <text class="record-meta">{{ formatTime(item.createTime) }} · 点击查看详情</text>
             <text v-if="item.errorMessage" class="record-error">{{ item.errorMessage }}</text>
           </view>
           <view v-if="aiTasks.length === 0" class="empty-box">
@@ -297,23 +304,58 @@
       <view class="popup-body" @click.stop>
         <text class="popup-title">发起日志拉取</text>
         <view class="form-item">
+          <text class="form-label">环境</text>
+          <view class="option-row">
+            <view
+              v-for="env in ['PROD', 'UAT']"
+              :key="env"
+              class="status-option"
+              :class="{ selected: logPullForm.environment === env }"
+              @click="onEnvironmentChange(env)"
+            >
+              <text>{{ env }}</text>
+            </view>
+          </view>
+        </view>
+        <view class="form-item">
           <text class="form-label">商家 vendorId（必填）</text>
           <input
-            v-model="logPullForm.vendorId"
+            :value="logPullForm.vendorId"
             class="popup-input"
             type="number"
             placeholder="外部接口 venderNo，如 8"
             placeholder-class="input-placeholder"
+            @input="onVendorInputChange($event.detail.value)"
           />
         </view>
         <view class="form-item">
           <text class="form-label">门店 storeId（必填，门店 org_no）</text>
           <input
-            v-model="logPullForm.storeId"
+            :value="logPullForm.storeId"
             class="popup-input"
+            :class="{
+              'input-matched': logPullStoreMatchState === 'matched',
+              'input-unmatched': logPullStoreMatchState === 'unmatched'
+            }"
             placeholder="如 550944"
             placeholder-class="input-placeholder"
+            @input="onStoreInputChange($event.detail.value)"
           />
+          <!-- 门店下拉选项（按当前商家+环境联动，命中项高亮） -->
+          <view v-if="logPullStoreOptions.length" class="store-options">
+            <view
+              v-for="item in logPullStoreOptions.slice(0, 50)"
+              :key="item.storeId"
+              class="store-option"
+              :class="{ selected: String(item.storeId) === String(logPullForm.storeId) }"
+              @click="onStoreInputChange(String(item.storeId))"
+            >
+              <text>{{ item.storeName || item.storeId }} [{{ item.storeId }}]<template v-if="item.sapOrgNo"> ({{ item.sapOrgNo }})</template></text>
+            </view>
+          </view>
+          <view v-if="storeHint" class="store-hint" :class="storeHint.type === 'info' ? 'hint-info' : 'hint-warning'">
+            <text>{{ storeHint.text }}</text>
+          </view>
         </view>
         <view class="form-item">
           <text class="form-label">POS 编号 posNo（必填）</text>
@@ -414,9 +456,119 @@
           </view>
           <text class="check-label">强制重新分析（忽略缓存结果）</text>
         </view>
+        <!-- 高级参数（默认收起）：Provider/Agent/模型 与 日志分析模式 -->
+        <view class="popup-check-row" @click="toggleAiAdvanced">
+          <view class="check-box" :class="{ checked: aiAdvancedVisible }">
+            <text v-if="aiAdvancedVisible" class="check-mark">✓</text>
+          </view>
+          <text class="check-label">高级参数（执行器 / Provider / Agent / 模型 / 分析模式）</text>
+        </view>
+        <template v-if="aiAdvancedVisible">
+          <view class="form-item">
+            <text class="form-label">日志分析模式</text>
+            <view class="option-row">
+              <view
+                v-for="mode in [{ label: '混合（推荐）', value: 'hybrid' }, { label: '仅已有日志', value: 'existing' }]"
+                :key="mode.value"
+                class="status-option"
+                :class="{ selected: aiForm.logAnalysisMode === mode.value }"
+                @click="aiForm.logAnalysisMode = mode.value"
+              >
+                <text>{{ mode.label }}</text>
+              </view>
+            </view>
+          </view>
+          <view class="form-item">
+            <text class="form-label">执行器 Provider（可选）</text>
+            <view v-if="!aiProviderOptions.length" class="popup-tip-line">选项加载中或加载失败，可手填编码</view>
+            <view class="option-row wrap">
+              <view
+                v-for="p in aiProviderOptions"
+                :key="p.providerCode"
+                class="status-option"
+                :class="{ selected: aiForm.aiProviderCode === p.providerCode }"
+                @click="onAiProviderChange(p.providerCode)"
+              >
+                <text>{{ p.providerName || p.providerCode }}</text>
+              </view>
+            </view>
+            <input
+              v-model="aiForm.aiProviderCode"
+              class="popup-input small-gap"
+              placeholder="Provider 编码（可手填，如 deepseek_self）"
+              placeholder-class="input-placeholder"
+            />
+          </view>
+          <view class="form-item">
+            <text class="form-label">Agent（可选，选 Provider 后自动带出绑定 Agent）</text>
+            <view v-if="aiAgentOptions.length" class="option-row wrap">
+              <view
+                v-for="a in aiAgentOptions"
+                :key="a.agentCode"
+                class="status-option"
+                :class="{ selected: aiForm.agentCode === a.agentCode }"
+                @click="aiForm.agentCode = a.agentCode"
+              >
+                <text>{{ a.agentName || a.agentCode }}</text>
+              </view>
+            </view>
+            <input
+              v-model="aiForm.agentCode"
+              class="popup-input small-gap"
+              placeholder="Agent 编码（可手填）"
+              placeholder-class="input-placeholder"
+            />
+          </view>
+          <view class="form-item">
+            <text class="form-label">模型名称（可选，选 Provider 后默认带出）</text>
+            <input
+              v-model="aiForm.aiModelName"
+              class="popup-input"
+              placeholder="如 deepseek-v4-flash"
+              placeholder-class="input-placeholder"
+            />
+          </view>
+        </template>
         <view class="popup-actions">
           <button class="popup-btn" @click="aiPopupVisible = false">取消</button>
           <button class="popup-btn primary" :disabled="submitting" @click="submitAiAnalysis">提交分析</button>
+        </view>
+      </view>
+    </view>
+
+    <!-- AI 任务详情弹层 -->
+    <view v-if="aiDetailVisible" class="popup-mask" @click="aiDetailVisible = false">
+      <view class="popup-body wide" @click.stop>
+        <text class="popup-title">AI 任务详情</text>
+        <template v-if="aiDetailTask">
+          <view class="detail-grid">
+            <view class="detail-row"><text class="detail-label">任务ID</text><text class="detail-value">{{ aiDetailTask.taskId || '-' }}</text></view>
+            <view class="detail-row"><text class="detail-label">状态</text><text class="detail-value">{{ aiDetailTask.statusDesc || aiDetailTask.status || '-' }}</text></view>
+            <view class="detail-row"><text class="detail-label">Agent</text><text class="detail-value">{{ aiDetailTask.agentCode || '-' }}</text></view>
+            <view class="detail-row"><text class="detail-label">版本</text><text class="detail-value">{{ aiDetailTask.versionKey || aiDetailTask.versionName || '-' }}</text></view>
+            <view class="detail-row"><text class="detail-label">提交时间</text><text class="detail-value">{{ formatTime(aiDetailTask.createTime) }}</text></view>
+            <view class="detail-row"><text class="detail-label">完成时间</text><text class="detail-value">{{ formatTime(aiDetailTask.finishedAt || aiDetailTask.updateTime) }}</text></view>
+            <view class="detail-row"><text class="detail-label">Token（入/出/总）</text><text class="detail-value">{{ aiDetailTask.inputTokenCount ?? '-' }} / {{ aiDetailTask.outputTokenCount ?? '-' }} / {{ aiDetailTask.totalTokenCount ?? '-' }}</text></view>
+            <view class="detail-row"><text class="detail-label">仓库</text><text class="detail-value">{{ aiDetailTask.repoUrl || '-' }}{{ aiDetailTask.branchName ? ' @' + aiDetailTask.branchName : '' }}</text></view>
+          </view>
+          <view v-if="aiDetailTask.errorMessage" class="store-hint hint-warning">
+            <text>{{ aiDetailTask.errorMessage }}</text>
+          </view>
+          <view class="ai-detail-section">
+            <text class="ai-detail-sec-title">提示词</text>
+            <scroll-view class="ai-detail-scroll" scroll-y><text class="ai-detail-pre">{{ aiDetailTask.promptText || '（无）' }}</text></scroll-view>
+          </view>
+          <view class="ai-detail-section">
+            <text class="ai-detail-sec-title">原始输出</text>
+            <scroll-view class="ai-detail-scroll" scroll-y><text class="ai-detail-pre">{{ aiDetailTask.rawOutput || '（无）' }}</text></scroll-view>
+          </view>
+          <view class="ai-detail-section">
+            <text class="ai-detail-sec-title">分析结果</text>
+            <scroll-view class="ai-detail-scroll" scroll-y><text class="ai-detail-pre">{{ formatAiJson(aiDetailTask.analysisResult) }}</text></scroll-view>
+          </view>
+        </template>
+        <view class="popup-actions">
+          <button class="popup-btn" @click="aiDetailVisible = false">关闭</button>
         </view>
       </view>
     </view>
@@ -451,6 +603,9 @@ import {
   translateTicketDescription,
   getTicketWorkflow,
   listProjectVendorMapOptions,
+  getLogPullVendorStoreOptions,
+  listAiProviderOptions,
+  listAgentAll,
   pickFirstFilled
 } from '../../api/ticket'
 import {
@@ -568,6 +723,7 @@ const commentInternal = ref(false)
 // 日志拉取弹层状态
 const logPullPopupVisible = ref(false)
 const logPullForm = ref({
+  environment: 'PROD',
   vendorId: '',
   storeId: '',
   posNo: '',
@@ -577,10 +733,29 @@ const logPullForm = ref({
   path: '',
   autoAiEnabled: false
 })
+// 门店联动选项与命中状态（对齐 web LogPullConfigFields 的匹配提示体验）
+const logPullStoreOptions = ref([])
+const logPullStoreLoading = ref(false)
+// storeId 是否命中当前商家门店配置：matched=命中 / unmatched=未命中（提交需确认）/ empty=未填
+const logPullStoreMatchState = ref('empty')
 
 // AI 弹层状态
 const aiPopupVisible = ref(false)
-const aiForm = ref({ extraInstruction: '', forceRefresh: false })
+const aiForm = ref({
+  extraInstruction: '',
+  forceRefresh: false,
+  logAnalysisMode: 'hybrid',
+  agentCode: '',
+  aiProviderCode: '',
+  aiModelName: ''
+})
+// AI 高级参数选项（Provider/Agent），展开高级区时才加载
+const aiProviderOptions = ref([])
+const aiAgentOptions = ref([])
+const aiAdvancedVisible = ref(false)
+// AI 任务详情弹层
+const aiDetailVisible = ref(false)
+const aiDetailTask = ref(null)
 
 /** 页面加载：从路由参数取工单ID，先拉轻量概览；状态标签配置并行加载 */
 onLoad((options) => {
@@ -782,6 +957,21 @@ function formatTime(value) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
+/**
+ * 日志拉取记录的拉取参数展示（对齐 web formatLogPullParameter）：
+ * 按路径显示 path，按时间显示 modifyTime；都缺失时显示 -。
+ */
+function formatPullParam(row) {
+  if (!row) return '-'
+  const pullMethod = row.pullMethod || (String(row.path || '').trim() ? 'path' : 'time')
+  if (pullMethod === 'path') {
+    const path = String(row.path || '').trim()
+    return path ? `路径 ${path}` : '-'
+  }
+  const modifyTime = String(row.modifyTime || '').trim()
+  return modifyTime ? `时间 ${modifyTime}` : '-'
+}
+
 /** 打开评论弹层 */
 function openCommentInput() {
   commentContent.value = ''
@@ -889,15 +1079,116 @@ async function submitAssign() {
  * 1. 全量详情扩展上下文 externalSync.source / extraData.log_pull_hints
  * 2. 概览 latestLogPull（最近一次拉取记录）
  * 3. vendorId 兜底：项目商家映射（GET /ticket/log-pull/project-vendor-maps/options）
+ * 回填完成后按 vendorId+环境 加载门店选项并计算命中状态（对齐 web 的命中提示体验）。
  * 修改日期无回填来源时默认今天；projectId 为 BIGINT，字符串传递不做 Number 转换。
  */
 async function openLogPullPopup() {
   const now = new Date()
   const pad = (n) => String(n).padStart(2, '0')
   logPullForm.value.modifyTime = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+  logPullStoreOptions.value = []
+  logPullStoreMatchState.value = 'empty'
   logPullPopupVisible.value = true
   await applyLogPullPrefill()
+  await loadLogPullStoreOptions()
 }
+
+/**
+ * 加载当前商家在当前环境下的门店选项，并计算回填 storeId 的命中状态。
+ * storeId 命中选项（org_no/storeCode 精确匹配）→ matched；
+ * 选项已加载但未命中 → unmatched（提交时二次确认，对齐 web 提交规则）；
+ * 未填 → empty。选项加载失败视为 unmatched（与 web 口径一致）。
+ * @returns {Promise<void>}
+ */
+async function loadLogPullStoreOptions() {
+  const form = logPullForm.value
+  const venderNo = String(form.vendorId || '').trim()
+  if (!venderNo) {
+    logPullStoreOptions.value = []
+    logPullStoreMatchState.value = 'empty'
+    return
+  }
+  logPullStoreLoading.value = true
+  try {
+    const result = await getLogPullVendorStoreOptions(venderNo, String(form.environment || '').trim())
+    const data = result.data || {}
+    logPullStoreOptions.value = Array.isArray(data.stores) ? data.stores : []
+  } catch (e) {
+    console.warn('[detail] 门店选项加载失败', e)
+    logPullStoreOptions.value = []
+  } finally {
+    logPullStoreLoading.value = false
+    evaluateStoreMatchState()
+  }
+}
+
+/** 根据当前表单 storeId 与门店选项计算命中状态（匹配只按 org_no 空间，对齐 web） */
+function evaluateStoreMatchState() {
+  const storeId = String(logPullForm.value.storeId || '').trim()
+  if (!storeId) {
+    logPullStoreMatchState.value = 'empty'
+    return
+  }
+  const options = logPullStoreOptions.value
+  if (!options.length) {
+    logPullStoreMatchState.value = 'unmatched'
+    return
+  }
+  const matched = options.some(
+    (item) =>
+      String(item.storeId || '').trim() === storeId ||
+      String(item.storeCode || '').trim() === storeId
+  )
+  logPullStoreMatchState.value = matched ? 'matched' : 'unmatched'
+}
+
+/**
+ * 门店输入变化（用户手输或选项选择）时重算命中状态。
+ * 选项中存在精确匹配时归一为选项的 storeId（org_no 空间），对齐 web syncStoreSelection。
+ */
+function onStoreInputChange(value) {
+  logPullForm.value.storeId = value
+  evaluateStoreMatchState()
+}
+
+/** 商家编号输入变化：重置门店选项与命中状态，重新联动加载 */
+function onVendorInputChange() {
+  logPullStoreOptions.value = []
+  logPullStoreMatchState.value = 'empty'
+  loadLogPullStoreOptions()
+}
+
+/** 环境切换：重置门店选项后按新环境重新加载（门店配置按环境隔离） */
+function onEnvironmentChange(env) {
+  logPullForm.value.environment = env
+  logPullStoreOptions.value = []
+  logPullStoreMatchState.value = 'empty'
+  loadLogPullStoreOptions()
+}
+
+/** 门店命中提示文案（对齐 web storeHintMessage 的核心语义） */
+const storeHint = computed(() => {
+  const state = logPullStoreMatchState.value
+  const storeId = String(logPullForm.value.storeId || '').trim()
+  if (state === 'matched') {
+    const hit = logPullStoreOptions.value.find(
+      (item) =>
+        String(item.storeId || '').trim() === storeId ||
+        String(item.storeCode || '').trim() === storeId
+    )
+    const name = String((hit && hit.storeName) || '').trim()
+    return { type: 'info', text: name ? `已匹配门店 ${name}（org_no=${hit.storeId}）` : `已匹配门店 org_no=${storeId}` }
+  }
+  if (state === 'unmatched') {
+    return {
+      type: 'warning',
+      text: logPullStoreOptions.value.length
+        ? `门店 "${storeId}" 未匹配到当前商家门店配置，请确认 org_no 是否正确（提交时会二次确认）`
+        : '当前商家的门店配置未加载或为空，请确认 org_no 是否正确（提交时会二次确认）'
+    }
+  }
+  return null
+})
 
 /**
  * 按来源优先级回填日志拉取表单。
@@ -981,10 +1272,28 @@ async function submitLogPull() {
     uni.showToast({ title: 'path 不能为空', icon: 'none' })
     return
   }
+  // 门店未命中商家配置时二次确认（对齐 web 提交规则：放行手输新店，拦住误填/串店编码）
+  if (logPullStoreMatchState.value === 'unmatched') {
+    uni.showModal({
+      title: '门店未匹配',
+      content: `门店 "${String(form.storeId).trim()}" 未匹配到当前商家门店配置，确认按 org_no 直接提交？`,
+      success: (res) => {
+        if (res.confirm) doSubmitLogPull()
+      }
+    })
+    return
+  }
+  doSubmitLogPull()
+}
+
+/** 校验通过后实际提交（环境值随 payload 一并提交） */
+async function doSubmitLogPull() {
+  const form = logPullForm.value
   submitting.value = true
   try {
-    // 后端 TicketLogPullCreateModel（camelCase）
+    // 后端 TicketLogPullCreateModel（camelCase）；environment 为 "KEY" 或 "KEY:item"
     const payload = {
+      environment: String(form.environment || '').trim() || undefined,
       vendorId: Number(form.vendorId),
       storeId: String(form.storeId).trim(),
       posNo: Number(form.posNo),
@@ -1010,23 +1319,65 @@ async function submitLogPull() {
   }
 }
 
-/** 打开发起 AI 弹层 */
+/** 打开发起 AI 弹层（默认收起高级参数，展开时才拉 Provider/Agent 选项） */
 function openAiPopup() {
-  aiForm.value = { extraInstruction: '', forceRefresh: false }
+  aiForm.value = {
+    extraInstruction: '',
+    forceRefresh: false,
+    logAnalysisMode: 'hybrid',
+    agentCode: '',
+    aiProviderCode: '',
+    aiModelName: ''
+  }
+  aiAdvancedVisible.value = false
   aiPopupVisible.value = true
 }
 
-/** 提交 AI 分析任务 */
+/** 展开/收起 AI 高级参数区；首次展开时加载 Provider 与 Agent 选项 */
+async function toggleAiAdvanced() {
+  aiAdvancedVisible.value = !aiAdvancedVisible.value
+  if (aiAdvancedVisible.value && !aiProviderOptions.value.length) {
+    try {
+      const [providerResult, agentResult] = await Promise.all([
+        listAiProviderOptions().catch(() => null),
+        listAgentAll().catch(() => null)
+      ])
+      aiProviderOptions.value = Array.isArray(providerResult && providerResult.data)
+        ? providerResult.data
+        : []
+      aiAgentOptions.value = agentResult && Array.isArray(agentResult.rows) ? agentResult.rows : []
+    } catch (e) {
+      console.warn('[detail] AI 高级参数选项加载失败', e)
+    }
+  }
+}
+
+/** Provider 变更：联动回填其绑定 Agent 与默认模型（对齐 web applyAiAnalysisProviderAgent） */
+function onAiProviderChange(providerCode) {
+  aiForm.value.aiProviderCode = providerCode
+  const provider = aiProviderOptions.value.find((item) => item.providerCode === providerCode)
+  const boundAgent = String((provider && provider.preferredAgentCode) || '').trim()
+  if (boundAgent) aiForm.value.agentCode = boundAgent
+  const defaultModel = String((provider && provider.defaultModel) || '').trim()
+  aiForm.value.aiModelName = defaultModel
+}
+
+/** 提交 AI 分析任务（基础参数 + 可选高级参数，字段对齐 web payload） */
 async function submitAiAnalysis() {
   submitting.value = true
   try {
+    const form = aiForm.value
     const payload = {
-      forceRefresh: aiForm.value.forceRefresh,
-      logAnalysisMode: 'hybrid'
+      forceRefresh: form.forceRefresh,
+      logAnalysisMode: form.logAnalysisMode || 'hybrid'
     }
-    if (aiForm.value.extraInstruction.trim()) {
-      payload.extraInstruction = aiForm.value.extraInstruction.trim()
+    if (form.extraInstruction.trim()) {
+      payload.extraInstruction = form.extraInstruction.trim()
     }
+    // 高级参数仅在填写时携带，空值不覆盖平台默认解析链
+    if (String(form.agentCode).trim()) payload.agentCode = String(form.agentCode).trim()
+    if (String(form.aiProviderCode).trim()) payload.aiProviderCode = String(form.aiProviderCode).trim()
+    if (String(form.aiModelName).trim()) payload.aiModelName = String(form.aiModelName).trim()
     await addTicketAiAnalysis(ticketId.value, payload)
     uni.showToast({ title: 'AI 分析任务已提交', icon: 'success' })
     aiPopupVisible.value = false
@@ -1037,6 +1388,24 @@ async function submitAiAnalysis() {
     uni.showToast({ title: e.message || '提交失败', icon: 'none' })
   } finally {
     submitting.value = false
+  }
+}
+
+/** 打开 AI 任务详情弹层（行数据已含 promptText/rawOutput 等大列，直接展示） */
+function openAiTaskDetail(task) {
+  if (!task) return
+  aiDetailTask.value = task
+  aiDetailVisible.value = true
+}
+
+/** 分析结果 JSON/对象格式化为可读文本 */
+function formatAiJson(value) {
+  if (value === null || value === undefined || value === '') return '（无）'
+  if (typeof value === 'string') return value
+  try {
+    return JSON.stringify(value, null, 2)
+  } catch (e) {
+    return String(value)
   }
 }
 </script>
@@ -1321,6 +1690,103 @@ async function submitAiAnalysis() {
   background-color: #ffffff;
   border-radius: 24rpx 24rpx 0 0;
   padding: 32rpx 32rpx calc(32rpx + env(safe-area-inset-bottom));
+}
+/* AI 任务详情等宽内容弹层 */
+.popup-body.wide {
+  max-height: 90vh;
+}
+/* 门店输入命中/未命中状态描边（对齐 web 命中提示的视觉语义） */
+.popup-input.input-matched {
+  border-color: #67c23a;
+}
+.popup-input.input-unmatched {
+  border-color: #e6a23c;
+}
+/* 门店下拉选项列表（联动选项，命中高亮） */
+.store-options {
+  margin-top: 12rpx;
+  max-height: 320rpx;
+  overflow-y: auto;
+  border: 1rpx solid #ebeef5;
+  border-radius: 8rpx;
+}
+.store-option {
+  padding: 14rpx 20rpx;
+  font-size: 24rpx;
+  color: #606266;
+  border-bottom: 1rpx solid #f5f7fa;
+}
+.store-option.selected {
+  background-color: #ecf5ff;
+  color: #409eff;
+  font-weight: 600;
+}
+/* 门店命中/未命中提示行 */
+.store-hint {
+  margin-top: 12rpx;
+  padding: 12rpx 16rpx;
+  border-radius: 8rpx;
+  font-size: 24rpx;
+}
+.hint-info {
+  background-color: #f0f9eb;
+  color: #67c23a;
+}
+.hint-warning {
+  background-color: #fdf6ec;
+  color: #e6a23c;
+}
+/* 高级参数手填输入框与上方选项区的间距 */
+.popup-input.small-gap {
+  margin-top: 12rpx;
+}
+/* AI 任务详情字段区 */
+.detail-grid {
+  margin-bottom: 20rpx;
+}
+.detail-row {
+  display: flex;
+  padding: 8rpx 0;
+  font-size: 24rpx;
+}
+.detail-label {
+  width: 220rpx;
+  color: #909399;
+  flex-shrink: 0;
+}
+.detail-value {
+  flex: 1;
+  color: #303133;
+  word-break: break-all;
+}
+/* AI 详情三个大文本区块（提示词/原始输出/分析结果） */
+.ai-detail-section {
+  margin-bottom: 20rpx;
+}
+.ai-detail-sec-title {
+  display: block;
+  font-size: 26rpx;
+  font-weight: 600;
+  color: #303133;
+  margin-bottom: 8rpx;
+}
+.ai-detail-scroll {
+  max-height: 300rpx;
+  border: 1rpx solid #ebeef5;
+  border-radius: 8rpx;
+  background-color: #fafafa;
+}
+.ai-detail-pre {
+  display: block;
+  padding: 12rpx 16rpx;
+  font-size: 22rpx;
+  color: #606266;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+/* 可点击记录行（AI 任务列表） */
+.record-item.clickable {
+  opacity: 1;
 }
 .popup-title {
   display: block;
