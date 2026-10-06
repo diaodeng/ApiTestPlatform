@@ -58,7 +58,8 @@ async def get_my_2fa_status(
             enforced=enforced,
             grace_remaining_days=grace_remaining,
         )
-        return ResponseUtil.success(model_content=status)
+        # 用 data= 包装：字段在响应的 data 键下且保持 camelCase（与前端 res.data 读取对齐）
+        return ResponseUtil.success(data=status)
     except Exception as e:
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))
@@ -91,14 +92,14 @@ async def setup_2fa(
         if setup_data.method == TWO_FA_METHOD_TOTP:
             secret, otpauth_uri = await Login2FAService.generate_totp_setup(redis, user_name)
             result = TwoFaSetupResultModel(method=setup_data.method, otpauth_uri=otpauth_uri, secret=secret)
-            return ResponseUtil.success(model_content=result)
+            return ResponseUtil.success(data=result)
         # 邮箱渠道：绑定目标取请求传入或用户资料邮箱
         target = (setup_data.target or '').strip() or (current_user.user.email or '').strip()
         if not target:
             return ResponseUtil.failure(msg='请先填写绑定邮箱')
         await Login2FAService.send_email_code(redis, 'bind', user_id, target, purpose='bind')
         result = TwoFaSetupResultModel(method=setup_data.method, target_masked=Login2FAService.mask_target(target))
-        return ResponseUtil.success(model_content=result, msg='验证码已发送')
+        return ResponseUtil.success(data=result, msg='验证码已发送')
     except Exception as e:
         from exceptions.exception import LoginException
         if isinstance(e, LoginException):

@@ -20,7 +20,8 @@ async def get_2fa_config(request: Request):
     """
     try:
         config = await Login2FAService.get_2fa_config(request.app.state.redis)
-        return ResponseUtil.success(model_content=config)
+        # 用 data= 包装：字段在响应的 data 键下且保持 camelCase；model_content= 会平铺到顶层，前端 res.data 读不到
+        return ResponseUtil.success(data=config)
     except Exception as e:
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))
