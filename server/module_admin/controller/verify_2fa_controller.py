@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.env import RedisInitKeyConfig
+from config.env import AppConfig, RedisInitKeyConfig
 from config.get_db import async_get_db
 from module_admin.entity.vo.user_2fa_vo import (
     TWO_FA_METHOD_EMAIL,
@@ -64,14 +64,21 @@ async def verify_2fa_login(
             await Login2FAService.record_verify_error(redis, user_id)
             return ResponseUtil.failure(msg='验证码不正确')
         await Login2FAService.clear_verify_error(redis, user_id)
-        # 中间态token替换为正式token（同一session_id，保证原token失效）
+        # 中间态token替换为正式token：按 app_same_time_login 写入对应 Redis 键，
+        # 与登录接口的写入逻辑保持一致（False 时键为 access_token:{user_id}）
         access_token = LoginService.issue_formal_token_after_2fa(user_id=user_id, session_id=session_id)
-        await redis.delete(f"{RedisInitKeyConfig.ACCESS_TOKEN.get('key')}:{session_id}")
-        await redis.set(
-            f"{RedisInitKeyConfig.ACCESS_TOKEN.get('key')}:{session_id}",
-            access_token,
-            ex=LoginService.formal_token_ttl(),
-        )
+        if AppConfig.app_same_time_login:
+            await redis.set(
+                f"{RedisInitKeyConfig.ACCESS_TOKEN.get('key')}:{session_id}",
+                access_token,
+                ex=LoginService.formal_token_ttl(),
+            )
+        else:
+            await redis.set(
+                f"{RedisInitKeyConfig.ACCESS_TOKEN.get('key')}:{user_id}",
+                access_token,
+                ex=LoginService.formal_token_ttl(),
+            )
         logger.info(f'二次认证通过，user_id={user_id}')
         return ResponseUtil.success(msg='验证成功', dict_content={'token': access_token})
     except Exception as e:
