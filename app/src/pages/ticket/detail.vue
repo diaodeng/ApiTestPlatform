@@ -9,12 +9,12 @@
       <!-- 基本信息卡片 -->
       <view class="section-card">
         <view class="card-top">
-          <text class="ticket-no">{{ ticket.ticketNo }}</text>
+          <text class="ticket-no" selectable>{{ ticket.ticketNo }}</text>
           <view class="status-tag" :class="`tag-${statusColorType(ticket.status)}`">
             <text>{{ statusLabel(ticket.status) }}</text>
           </view>
         </view>
-        <text class="ticket-title">{{ ticket.title }}</text>
+        <text class="ticket-title" selectable>{{ ticket.title }}</text>
         <view class="info-grid">
           <view class="info-item">
             <text class="info-label">内部优先级</text>
@@ -73,12 +73,13 @@
             <text class="desc-action-btn" :class="{ translating: translating }" @click="handleTranslate">
               {{ translating ? '翻译中…' : '翻译' }}
             </text>
+            <text class="desc-action-btn" @click="copyDescription">复制</text>
             <text class="desc-action-btn" @click="descCollapsed = !descCollapsed">
               {{ descCollapsed ? '展开' : '收起' }}
             </text>
           </view>
         </view>
-        <text v-if="!descCollapsed" class="desc-text">
+        <text v-if="!descCollapsed" class="desc-text" selectable>
           {{ descTab === 'original' ? (ticket.description || '（无描述）') : (aiTranslationText || '暂无译文，点击右上角“翻译”生成') }}
         </text>
         <text v-else class="desc-collapsed-tip">内容已收起</text>
@@ -108,7 +109,7 @@
               <text class="comment-user">{{ item.userName || item.createBy || '匿名' }}</text>
               <text class="comment-time">{{ formatTime(item.createTime) }}</text>
             </view>
-            <text class="comment-content">{{ item.content }}</text>
+            <text class="comment-content" selectable>{{ item.content }}</text>
           </view>
           <view v-if="comments.length === 0" class="empty-box">
             <text class="empty-text">暂无评论</text>
@@ -127,7 +128,7 @@
               <text class="comment-user">{{ messageRoleLabel(item.role) }}</text>
               <text class="comment-time">{{ formatTime(item.createTime) }}</text>
             </view>
-            <text class="comment-content">{{ item.content }}</text>
+            <text class="comment-content" selectable>{{ item.content }}</text>
           </view>
           <view v-if="messages.length === 0" class="empty-box">
             <text class="empty-text">暂无协同消息</text>
@@ -151,10 +152,10 @@
                 <text>{{ item.statusDesc || item.status }}</text>
               </view>
             </view>
-            <text class="record-meta">
+            <text class="record-meta" selectable>
               数据类型：{{ item.commandDataType === 2 ? 'DB' : '日志' }} · 拉取参数：{{ formatPullParam(item) }}
             </text>
-            <text v-if="item.errorMessage" class="record-error">{{ item.errorMessage }}</text>
+            <text v-if="item.errorMessage" class="record-error" selectable>{{ item.errorMessage }}</text>
           </view>
           <view v-if="logPulls.length === 0" class="empty-box">
             <text class="empty-text">暂无日志拉取记录</text>
@@ -181,8 +182,8 @@
                 <text>{{ item.statusDesc || item.status }}</text>
               </view>
             </view>
-            <text class="record-meta">{{ formatTime(item.createTime) }} · 点击查看详情</text>
-            <text v-if="item.errorMessage" class="record-error">{{ item.errorMessage }}</text>
+            <text class="record-meta" selectable>{{ formatTime(item.createTime) }} · 点击查看详情</text>
+            <text v-if="item.errorMessage" class="record-error" selectable>{{ item.errorMessage }}</text>
           </view>
           <view v-if="aiTasks.length === 0" class="empty-box">
             <text class="empty-text">暂无 AI 分析任务</text>
@@ -366,14 +367,14 @@
             <view
               class="status-option"
               :class="{ selected: logPullForm.commandDataType === 1 }"
-              @click="logPullForm.commandDataType = 1"
+              @click="onDataTypeChange(1)"
             >
               <text>日志</text>
             </view>
             <view
               class="status-option"
               :class="{ selected: logPullForm.commandDataType === 2 }"
-              @click="logPullForm.commandDataType = 2"
+              @click="onDataTypeChange(2)"
             >
               <text>DB</text>
             </view>
@@ -415,6 +416,20 @@
             placeholder="如 /home/log/app.log"
             placeholder-class="input-placeholder"
           />
+          <!-- 参数示例（平台配置，与 web 端同源）：按路径时展示，点击选择后把示例值填入 path -->
+          <template v-if="pathParameterOptions.length">
+            <text class="form-label param-example-label">参数示例</text>
+            <searchable-select
+              v-model="selectedParamExample"
+              :options="pathParameterOptions"
+              placeholder="选择示例填入 path"
+              panel-title="选择参数示例"
+              search-placeholder="搜索示例名称/值"
+              :allow-create="false"
+              empty-text="无匹配示例"
+              @change="onParamExampleChange"
+            />
+          </template>
         </view>
         <view class="popup-check-row" @click="logPullForm.autoAiEnabled = !logPullForm.autoAiEnabled">
           <view class="check-box" :class="{ checked: logPullForm.autoAiEnabled }">
@@ -554,16 +569,25 @@
             <text>{{ aiDetailTask.errorMessage }}</text>
           </view>
           <view class="ai-detail-section">
-            <text class="ai-detail-sec-title">提示词</text>
-            <scroll-view class="ai-detail-scroll" scroll-y><text class="ai-detail-pre">{{ aiDetailTask.promptText || '（无）' }}</text></scroll-view>
+            <view class="ai-detail-sec-head">
+              <text class="ai-detail-sec-title">提示词</text>
+              <text class="ai-detail-copy-btn" @click="copyText(aiDetailTask.promptText)">复制</text>
+            </view>
+            <scroll-view class="ai-detail-scroll" scroll-y><text class="ai-detail-pre" selectable>{{ aiDetailTask.promptText || '（无）' }}</text></scroll-view>
           </view>
           <view class="ai-detail-section">
-            <text class="ai-detail-sec-title">原始输出</text>
-            <scroll-view class="ai-detail-scroll" scroll-y><text class="ai-detail-pre">{{ aiDetailTask.rawOutput || '（无）' }}</text></scroll-view>
+            <view class="ai-detail-sec-head">
+              <text class="ai-detail-sec-title">原始输出</text>
+              <text class="ai-detail-copy-btn" @click="copyText(aiDetailTask.rawOutput)">复制</text>
+            </view>
+            <scroll-view class="ai-detail-scroll" scroll-y><text class="ai-detail-pre" selectable>{{ aiDetailTask.rawOutput || '（无）' }}</text></scroll-view>
           </view>
           <view class="ai-detail-section">
-            <text class="ai-detail-sec-title">分析结果</text>
-            <scroll-view class="ai-detail-scroll" scroll-y><text class="ai-detail-pre">{{ formatAiJson(aiDetailTask.analysisResult) }}</text></scroll-view>
+            <view class="ai-detail-sec-head">
+              <text class="ai-detail-sec-title">分析结果</text>
+              <text class="ai-detail-copy-btn" @click="copyText(formatAiJson(aiDetailTask.analysisResult))">复制</text>
+            </view>
+            <scroll-view class="ai-detail-scroll" scroll-y><text class="ai-detail-pre" selectable>{{ formatAiJson(aiDetailTask.analysisResult) }}</text></scroll-view>
           </view>
         </template>
         <view class="popup-actions">
@@ -738,6 +762,43 @@ const logPullStoreOptions = ref([])
 const logPullStoreLoading = ref(false)
 // storeId 是否命中当前商家门店配置：matched=命中 / unmatched=未命中（提交需确认）/ empty=未填
 const logPullStoreMatchState = ref('empty')
+
+// 参数示例（平台配置 ticket.logPull.parameterExamples，web 端同源）：按路径拉取时提供示例一键填入 path
+const logPullParameterExamples = ref([])
+// 当前选中的参数示例（仅作选择器回显状态，path 值以输入框实际内容为准）
+const selectedParamExample = ref('')
+
+/**
+ * 参数示例下拉选项：label =「name：value」（与 web 端拼接一致，name 缺失时直接展示 value），
+ * 空 value 的配置项过滤掉。
+ */
+const pathParameterOptions = computed(() =>
+  logPullParameterExamples.value
+    .map((item) => {
+      const value = String((item && item.value) || '').trim()
+      const name = String((item && (item.name || item.label)) || '').trim()
+      return value ? { value, label: name ? `${name}：${value}` : value } : null
+    })
+    .filter(Boolean)
+)
+
+/**
+ * 选择参数示例：把示例值填入 path 输入框（语义与 web 端 handleParameterExampleChange 一致，
+ * 会覆盖 path 当前值，因此仅作为快捷填充入口）。
+ */
+function onParamExampleChange(value) {
+  const example = String(value || '').trim()
+  if (example) logPullForm.value.path = example
+}
+
+/**
+ * 切换数据类型：清空参数示例选中态（对齐 web 端 watch commandDataType 的行为，
+ * 已填入 path 的值保留不动，避免误清用户输入）。
+ */
+function onDataTypeChange(type) {
+  logPullForm.value.commandDataType = type
+  selectedParamExample.value = ''
+}
 
 // AI 弹层状态
 const aiPopupVisible = ref(false)
@@ -1084,6 +1145,43 @@ async function handleTranslate() {
   }
 }
 
+/**
+ * 复制文本到剪贴板（AI 详情三大区块等复用的通用方法）。
+ * 各端（App/H5/小程序）uni.setClipboardData 成功后默认自动弹「内容已复制」系统提示
+ * （框架 showToast 默认 true），这里不再叠加自定义 toast，避免双重提示；
+ * 仅失败与空文本两条分支给出反馈，便于从日志/提示判断执行了什么。
+ */
+function copyText(value) {
+  const text = String(value ?? '').trim()
+  if (!text) {
+    uni.showToast({ title: '暂无内容可复制', icon: 'none' })
+    return
+  }
+  uni.setClipboardData({
+    data: text,
+    fail: (e) => {
+      console.warn('[detail] 复制到剪贴板失败', e)
+      uni.showToast({ title: '复制失败，请重试', icon: 'none' })
+    }
+  })
+}
+
+/**
+ * 复制描述区块当前 Tab 的内容：原文 Tab 复制工单描述，译文 Tab 复制 AI 译文。
+ * 内容为空时提示原因（暂无描述/暂无译文），不把占位文案复制进剪贴板。
+ */
+function copyDescription() {
+  const isOriginal = descTab.value === 'original'
+  const text = isOriginal
+    ? String((ticket.value && ticket.value.description) || '').trim()
+    : aiTranslationText.value
+  if (!text) {
+    uni.showToast({ title: isOriginal ? '暂无描述' : '暂无译文', icon: 'none' })
+    return
+  }
+  copyText(text)
+}
+
 /** 提交评论 */
 async function submitComment() {
   submitting.value = true
@@ -1171,6 +1269,7 @@ async function openLogPullPopup() {
   logPullForm.value.modifyTime = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
   logPullStoreOptions.value = []
   logPullStoreMatchState.value = 'empty'
+  selectedParamExample.value = ''
   logPullPopupVisible.value = true
   // 商家列表并行加载（弹窗打开即拉，命中选项后下拉展示「编号 - 名称」）
   loadLogPullVendorOptions()
@@ -1227,9 +1326,12 @@ async function loadLogPullVendorOptions() {
       const name = String(item.vendorName || '').trim()
       return { venderNo: no, vendorName: name, label: [no, name].filter(Boolean).join(' - ') }
     })
+    // 同一响应顺带返回平台配置的参数示例（modifyTime/path 示例），供按路径拉取时快捷填入
+    logPullParameterExamples.value = Array.isArray(data.parameterExamples) ? data.parameterExamples : []
   } catch (e) {
     console.warn('[detail] 商家选项加载失败，可手输编号', e)
     logPullVendorOptions.value = []
+    logPullParameterExamples.value = []
   } finally {
     logPullVendorLoading.value = false
   }
@@ -1902,16 +2004,26 @@ function formatAiJson(value) {
   color: #303133;
   word-break: break-all;
 }
-/* AI 详情三个大文本区块（提示词/原始输出/分析结果） */
+/* AI 详情三个大文本区块（提示词/原始输出/分析结果）：标题行与复制按钮 */
 .ai-detail-section {
   margin-bottom: 20rpx;
+}
+.ai-detail-sec-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8rpx;
 }
 .ai-detail-sec-title {
   display: block;
   font-size: 26rpx;
   font-weight: 600;
   color: #303133;
-  margin-bottom: 8rpx;
+}
+.ai-detail-copy-btn {
+  font-size: 24rpx;
+  color: #409eff;
+  padding: 4rpx 12rpx;
 }
 .ai-detail-scroll {
   max-height: 300rpx;
@@ -2031,6 +2143,10 @@ function formatAiJson(value) {
   font-size: 26rpx;
   color: #606266;
   margin-bottom: 10rpx;
+}
+/* 指定路径 form-item 内第二个小标题（参数示例选择器）与上方输入框的间距 */
+.param-example-label {
+  margin-top: 20rpx;
 }
 .popup-input {
   height: 80rpx;

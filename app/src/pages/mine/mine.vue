@@ -7,7 +7,7 @@
       </view>
       <view class="user-info">
         <text class="user-name">{{ userName || '未登录' }}</text>
-        <text class="user-server">服务器：{{ serverUrl || '未设置' }}</text>
+        <text class="user-server" selectable>服务器：{{ serverUrl || '未设置' }}</text>
       </view>
     </view>
 
@@ -27,7 +27,7 @@
       </view>
       <view class="menu-item">
         <text class="menu-label">当前服务</text>
-        <text class="menu-value">{{ serverUrl || '未设置' }}</text>
+        <text class="menu-value" selectable>{{ serverUrl || '未设置' }}</text>
       </view>
     </view>
 

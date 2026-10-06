@@ -1,3 +1,21 @@
+## [2026-10-06] FEATURE | App 日志拉取按路径参数示例选择（对齐 web）
+
+- 背景：web 端「发起日志拉取」按路径时提供「参数示例」下拉（平台配置 ticket.logPull.parameterExamples，随 vendor-store-options 接口 data.parameterExamples 返回，元素 {name, value}），选中填入 path；App 端缺失，仅手输框。
+- 实现：detail.vue 发起日志拉取弹层——loadLogPullVendorOptions 顺带保存 parameterExamples（同一次响应、同缓存，零额外请求）；拉取方式=按路径且示例非空时在 path 下展示「参数示例」searchable-select（复用既有组件，allow-create=false 对齐 web 无手输语义，label=「name：value」）；选中经 onParamExampleChange 填入 path（覆盖语义同 web）；onDataTypeChange(1/2) 切数据类型时清示例选中态、保留 path（对齐 web watch commandDataType）；openLogPullPopup 打开时重置选中态避免 prefill 后回显不符。
+- 口径：示例为空/接口失败不显示选择器（同 web parameterExampleOptions.length 条件）；选中态仅回显用，path 以输入框为准，手改 path 后选择器仍显示上次选中（web 同行为）。
+- 验证：npm run build:app 通过，产物确认 parameterExamples 提取与「选择参数示例」面板已编译；真机选择交互待人工验收。
+- 风险：无后端改动；searchable-select maxCount=50 渲染上限，示例超 50 条超出不展示（组件既有行为）。
+- 文档：用户说明 mobile_app.md「发起日志拉取」已同步，更新记录 updates/2026-10-06-app-log-pull-path-parameter-examples.md。
+
+## [2026-10-06] FEATURE | App 文本长按选择复制与关键内容一键复制
+
+- 背景：App（uni-app）各页面文本均以默认 `<text>` 渲染，`selectable` 默认 false 且全工程未开启过，也无任何 `@longpress` 处理，长按文本无任何反应，工单编号/描述/评论/AI 结果等无法选择复制。
+- 方案（用户确认方案 A：原生选择 + 一键复制组合）：①内容型文本加 uni-app 官方 `selectable` 属性——detail.vue 10 处（工单编号/标题/描述原文译文/评论/协同消息/日志拉取参数与错误/AI 任务错误/AI 详情提示词·原始输出·分析结果）、mine.vue 2 处（服务器地址）、settings.vue 2 处（服务地址/账号），零 JS 逻辑；②长段落补「复制」按钮走 `uni.setClipboardData`——描述区按当前 Tab（原文/译文）复制（copyDescription，空内容提示不复制占位文案）、AI 详情三大区块标题行加复制按钮，共用 copyText（成功提示依赖框架自带 toast，App/H5 `showToast` 默认 true 已源码确认，不叠加自定义 toast；失败 warn+提示）。
+- 两端落地确认：H5 端为组件 prop（`userSelect || selectable` 均生效，uni-h5 源码）；App-vue 编译为 `uni-text[selectable]{cursor:auto;-webkit-user-select:text;user-select:text}` 框架样式（dist 产物 app.css 确认），长按走 WebView 原生选择菜单。手势无冲突：内容文本块均无 @click；AI 任务列表行整行 @click 与长按选择是不同手势互不触发。
+- 验证：`npm run build:app` 通过；产物 app-service.js 确认 selectable 落入 vnode、4 个复制按钮 onClick 接线、setClipboardData 2 处（新增 copyText + 原有链接复制兜底）。真机长按交互待发版后人工验收（本机无 Android/iOS 运行环境）。
+- 风险：iOS 个别版本长按选择菜单 UI 有差异（复制按钮为整块复制兜底）；后续发微信小程序端需给 text 补 `user-select` 属性。
+- 文档：用户说明 `web/public/docs/mobile_app.md`（新增「文本选择与复制」章节），更新记录 `web/public/docs/updates/2026-10-06-app-text-select-copy.md`。
+
 ## [2026-10-03] FIX | 工单描述翻译存储口径收敛：description 只存原文，向量化自建双语索引
 
 - 背景：工单详情页频繁提示"当前工单向量已过期"。取证 INC00002071800（2026-10-02）：首拍翻译把"原文+【AI翻译】+译文"拼接（492 字符）写入 description 并生成向量（hash 6d2f17724969，textChars=607），5 分钟后外部同步回写用表格纯原文（278 字符）覆盖 description，向量瞬间过期，当拍尾部重算（393 字符）才自愈。根因是 description 存在两个写入方、两种语义：翻译链路视其为"双语展示字段"，同步回写视其为"表格原文镜像"；向量化直读该漂移字段导致哈希不稳定。生产数据画像：3129 有效工单，164 条含拼接标记、2231 条 extra_data 已有 origin_description、2069 条曾被回写覆盖为纯原文。

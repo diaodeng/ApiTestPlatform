@@ -17,8 +17,8 @@
           <text class="server-name">{{ item.name }}</text>
           <text v-if="item.url === currentUrl" class="current-tag">当前</text>
         </view>
-        <text class="server-url">{{ item.url }}</text>
-        <text class="server-user">账号：{{ entryUser(item) }}</text>
+        <text class="server-url" selectable>{{ item.url }}</text>
+        <text class="server-user" selectable>账号：{{ entryUser(item) }}</text>
       </view>
       <text
         v-if="item.url !== currentUrl"
