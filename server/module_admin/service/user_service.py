@@ -6,6 +6,7 @@ from openpyxl import load_workbook
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_admin.dao.user_dao import UserDao
+from module_admin.entity.do.user_do import SysUser, SysUserRole
 from module_admin.entity.vo.common_vo import CrudResponseModel, DataScopeExpr
 from module_admin.entity.vo.user_vo import (
     AddUserModel,
@@ -37,6 +38,48 @@ class UserService:
     用户管理模块服务层
     """
 
+    # 超级管理员角色ID（系统内置，见 sql/apitest.sql 种子数据）
+    SUPER_ADMIN_ROLE_ID = 1
+
+    @classmethod
+    async def get_enabled_super_admin_ids(cls, query_db: AsyncSession) -> set[int]:
+        """
+        获取持有超管角色且处于启用状态的用户ID集合
+        :param query_db: 异步orm对象
+        :return: 用户ID集合
+        """
+        from sqlalchemy import select
+        rows = (
+            await query_db.execute(
+                select(SysUser.user_id)
+                .join(SysUserRole, SysUser.user_id == SysUserRole.user_id)
+                .where(
+                    SysUserRole.role_id == cls.SUPER_ADMIN_ROLE_ID,
+                    SysUser.status == '0',
+                    SysUser.del_flag == '0',
+                )
+            )
+        ).scalars().all()
+        return set(rows)
+
+    @classmethod
+    async def check_super_admin_not_removed(
+        cls, query_db: AsyncSession, losing_user_ids: set[int]
+    ) -> str | None:
+        """
+        校验本次操作是否会把最后一个启用的超管移除（删除用户/取消超管角色/停用用户前的防呆）
+        :param query_db: 异步orm对象
+        :param losing_user_ids: 本次操作后将不再持有超管角色的用户ID集合
+        :return: 拦截提示文案，允许操作时返回None
+        """
+        if not losing_user_ids:
+            return None
+        current_super_admins = await cls.get_enabled_super_admin_ids(query_db)
+        remaining = current_super_admins - losing_user_ids
+        if not remaining:
+            return '系统必须保留至少一个启用状态的超级管理员账号，本次操作被拒绝'
+        return None
+
     @classmethod
     async def get_user_list_services(cls,
                                      query_db: AsyncSession,
@@ -52,6 +95,8 @@ class UserService:
         :return: 用户列表信息对象
         """
         query_result = await UserDao.get_user_list(query_db, query_object, data_scope_sql, is_page)
+        # 批量补充 admin 标识（依据是否持有超管角色），前端据此展示"设为/取消管理员"快捷操作
+        super_admin_ids = await cls.get_enabled_super_admin_ids(query_db)
         if is_page:
             # AsyncPageUtil 已将 rows 转为 camelCase 字典，此处补充用户关联的部门信息：
             # get_user_list 查询为 (SysUser, SysDept) 双实体，经 AsyncPageUtil 的 scalars 处理后
@@ -60,7 +105,8 @@ class UserService:
                 **{
                     **query_result.model_dump(by_alias=True),
                     'rows': [
-                        {**row[0], 'dept': row[1]} if isinstance(row, list) and len(row) == 2 else row for row in query_result.rows
+                        {**row[0], 'dept': row[1], 'admin': row[0].get('userId') in super_admin_ids}
+                        if isinstance(row, list) and len(row) == 2 else row for row in query_result.rows
                     ]
                 }
             )
@@ -68,7 +114,8 @@ class UserService:
             user_list_result = []
             if query_result:
                 user_list_result = [
-                    {**row[0], 'dept': row[1]} if isinstance(row, list) and len(row) == 2 else row for row in query_result
+                    {**row[0], 'dept': row[1], 'admin': row[0].get('userId') in super_admin_ids}
+                    if isinstance(row, list) and len(row) == 2 else row for row in query_result
                 ]
 
         return user_list_result
@@ -128,6 +175,22 @@ class UserService:
                 if user:
                     result = {'is_success': False, 'message': '用户名已存在'}
                     return CrudResponseModel(**result)
+            # 最后一个超管防呆：角色被改写（type非status/avatar/pwd时角色全量重建）或状态改为停用时校验
+            if page_object.type not in ('status', 'avatar', 'pwd'):
+                old_role_ids = {row.role_id for row in (user_info.data.role or [])}
+                new_role_ids = set(page_object.role_ids or [])
+                if cls.SUPER_ADMIN_ROLE_ID in old_role_ids and cls.SUPER_ADMIN_ROLE_ID not in new_role_ids:
+                    block_msg = await cls.check_super_admin_not_removed(query_db, {page_object.user_id})
+                    if block_msg:
+                        result = {'is_success': False, 'message': block_msg}
+                        return CrudResponseModel(**result)
+            elif page_object.type == 'status' and page_object.status == '1':
+                old_role_ids = {row.role_id for row in (user_info.data.role or [])}
+                if cls.SUPER_ADMIN_ROLE_ID in old_role_ids:
+                    block_msg = await cls.check_super_admin_not_removed(query_db, {page_object.user_id})
+                    if block_msg:
+                        result = {'is_success': False, 'message': block_msg}
+                        return CrudResponseModel(**result)
             try:
                 await UserDao.edit_user_dao(query_db, edit_user)
                 if page_object.type != 'status' and page_object.type != 'avatar':
@@ -163,6 +226,11 @@ class UserService:
         """
         if page_object.user_ids.split(','):
             user_id_list = page_object.user_ids.split(',')
+            # 最后一个超管防呆：本次删除的用户中若包含全部启用超管则拦截
+            block_msg = await cls.check_super_admin_not_removed(query_db, {int(uid) for uid in user_id_list})
+            if block_msg:
+                result = {'is_success': False, 'message': block_msg}
+                return CrudResponseModel(**result)
             try:
                 for user_id in user_id_list:
                     user_id_dict = {'userId': user_id, 
@@ -486,6 +554,11 @@ class UserService:
                 await query_db.rollback()
                 raise e
         elif page_object.user_id and not page_object.role_ids:
+            # 最后一个超管防呆：该分支为清空用户角色，若用户当前是超管则校验
+            block_msg = await cls.check_super_admin_not_removed(query_db, {page_object.user_id})
+            if block_msg:
+                result = {'is_success': False, 'message': block_msg}
+                return CrudResponseModel(**result)
             try:
                 await UserDao.delete_user_role_by_user_and_role_dao(query_db, UserRoleModel(userId=page_object.user_id))
                 await query_db.commit()

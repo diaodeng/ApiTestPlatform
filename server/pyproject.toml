@@ -7,6 +7,7 @@ target-version = "py310"  # 目标版本，ruff语法检测使用
 requires-python = ">=3.10"  # 打包进入资源提示，最低版本要求  .python-version中是运行时版本切换（uv使用相关），这三个应该一致
 dependencies = [
     "aiomysql==0.2.0",
+    "aiosmtplib==3.0.2",
     "aiosqlite==0.20.0",
     "bcrypt==4.1.2",
     "celery==5.4.0",
@@ -23,6 +24,7 @@ dependencies = [
     "psutil==5.9.7",
     "pydantic==2.7.1",
     "pymysql==1.1.0",
+    "pyotp==2.9.0",
     "python-jose[cryptography]==3.3.0",
     "quickjs>=1.19.4",
     "redis==5.0.1",

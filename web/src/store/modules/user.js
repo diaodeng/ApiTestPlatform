@@ -1,5 +1,5 @@
 import { login, logout, getInfo } from '@/api/login'
-import { getToken, setToken, removeToken } from '@/utils/auth'
+import { getToken, setToken, removeToken, set2FAPendingToken, remove2FAPendingToken } from '@/utils/auth'
 import defAva from '@/assets/images/profile-dmall.png'
 
 const useUserStore = defineStore(
@@ -15,6 +15,9 @@ const useUserStore = defineStore(
     }),
     actions: {
       // 登录
+      // 返回结构区分两种结果：
+      // 1. 需要二次认证：res.requires2fa=true，token为中间态token（存入独立Cookie），调用方应跳转验证页
+      // 2. 正常登录：token为正式token（存入Admin-Token），调用方进入系统
       login(userInfo) {
         const username = userInfo.username.trim()
         const password = userInfo.password
@@ -22,9 +25,18 @@ const useUserStore = defineStore(
         const uuid = userInfo.uuid
         return new Promise((resolve, reject) => {
           login(username, password, code, uuid).then(res => {
+            if (res.requires2fa) {
+              // 二次认证中间态：仅存独立Cookie供验证页使用，不写入正式token
+              set2FAPendingToken(res.token)
+              this.token = ''
+              removeToken()
+              resolve(res)
+              return
+            }
+            remove2FAPendingToken()
             setToken(res.token)
             this.token = res.token
-            resolve()
+            resolve(res)
           }).catch(error => {
             reject(error)
           })
@@ -60,6 +72,7 @@ const useUserStore = defineStore(
             this.roles = []
             this.permissions = []
             removeToken()
+            remove2FAPendingToken()
             resolve()
           }).catch(error => {
             reject(error)

@@ -61,6 +61,10 @@ async def init_create_table():
     from module_admin.entity.do import (
         job_do as _admin_job_do,  # noqa: F401
     )
+    # 二次认证绑定表：显式注册模型保证 create_all 能建出 sys_user_2fa。
+    from module_admin.entity.do import (
+        user_2fa_do as _admin_user_2fa_do,  # noqa: F401
+    )
 
     Base.metadata.create_all(bind=engine)
     _ensure_large_sys_config_value_column()

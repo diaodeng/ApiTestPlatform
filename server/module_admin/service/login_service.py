@@ -71,6 +71,13 @@ class LoginService:
     REGISTER_DEFAULT_ROLE_IDS_KEY = "sys.account.registerDefaultRoleIds"
     REGISTER_DEFAULT_POST_IDS_KEY = "sys.account.registerDefaultPostIds"
 
+    # 二次认证中间态标记（JWT payload 中的 stage 字段值）
+    TWO_FA_PENDING_STAGE = "2fa_pending"
+    # 二次认证中间态token有效期（分钟）
+    TWO_FA_PENDING_EXPIRE_MINUTES = 5
+    # 中间态下允许访问的接口路径前缀（二次验证与退出）
+    TWO_FA_PENDING_ALLOWED_PREFIXES = ("/verify/2fa", "/logout")
+
     @classmethod
     async def __get_sys_config_value(cls, request: Request, config_key: str) -> Optional[str]:
         """
@@ -318,6 +325,82 @@ class LoginService:
         return encoded_jwt
 
     @classmethod
+    def create_pending_2fa_token(cls, user_id: int, user_name: str, session_id: str) -> str:
+        """
+        创建二次认证中间态token：密码校验通过但未完成二次认证时签发
+        :param user_id: 用户ID
+        :param user_name: 用户账号
+        :param session_id: 会话ID（与最终正式token一致，便于替换）
+        :return: 中间态JWT字符串
+        """
+        return cls.create_access_token(
+            data={
+                "user_id": str(user_id),
+                "user_name": user_name,
+                "session_id": session_id,
+                "stage": cls.TWO_FA_PENDING_STAGE,
+            },
+            expires_delta=timedelta(minutes=cls.TWO_FA_PENDING_EXPIRE_MINUTES),
+        )
+
+    @classmethod
+    def extract_bearer_token(cls, request: Request) -> str | None:
+        """
+        从请求头提取Bearer token明文
+        :param request: Request对象
+        :return: token字符串，未携带时返回None
+        """
+        raw = (request.headers.get("Authorization") or "").strip()
+        if raw.lower().startswith("bearer "):
+            return raw[7:].strip()
+        if raw.count(".") == 2:
+            return raw
+        return None
+
+    @classmethod
+    def parse_pending_2fa_token(cls, token: str | None) -> dict | None:
+        """
+        解析并校验二次认证中间态token
+        :param token: JWT字符串
+        :return: payload字典（含user_id/session_id），非中间态或非法时返回None
+        """
+        if not token:
+            return None
+        try:
+            payload = jwt.decode(token, JwtConfig.jwt_secret_key, algorithms=[JwtConfig.jwt_algorithm])
+        except JWTError:
+            return None
+        if payload.get("stage") != cls.TWO_FA_PENDING_STAGE:
+            return None
+        if payload.get("user_id") is None or payload.get("session_id") is None:
+            return None
+        return payload
+
+    @classmethod
+    def issue_formal_token_after_2fa(cls, user_id: int, session_id: str) -> str:
+        """
+        二次认证通过后签发正式token（不含stage标记）
+        :param user_id: 用户ID
+        :param session_id: 会话ID
+        :return: 正式JWT字符串
+        """
+        return cls.create_access_token(
+            data={
+                "user_id": str(user_id),
+                "session_id": session_id,
+            },
+            expires_delta=timedelta(minutes=JwtConfig.jwt_expire_minutes),
+        )
+
+    @classmethod
+    def formal_token_ttl(cls) -> timedelta:
+        """
+        获取正式token在Redis中的有效期
+        :return: 有效期对象
+        """
+        return timedelta(minutes=JwtConfig.jwt_redis_expire_minutes)
+
+    @classmethod
     def __get_request_ip(cls, request: Request) -> str | None:
         """
         获取当前请求的客户端IP
@@ -401,6 +484,17 @@ class LoginService:
         except JWTError:
             logger.warning("用户token已失效，请重新登录")
             raise AuthException(data="", message="用户token已失效，请重新登录")
+
+        # 二次认证中间态拦截：pending token 仅允许访问二次验证与退出接口，
+        # 其余业务接口一律拒绝，防止中间态越权访问（覆盖所有依赖注入点）。
+        if payload.get("stage") == cls.TWO_FA_PENDING_STAGE:
+            request_path = request.url.path
+            app_root = AppConfig.app_root_path or ''
+            if app_root and request_path.startswith(app_root):
+                request_path = request_path[len(app_root):] or '/'
+            if not any(request_path == p or request_path.startswith(p + '/') for p in cls.TWO_FA_PENDING_ALLOWED_PREFIXES):
+                logger.warning(f"二次认证未完成，拒绝访问业务接口：{request_path}")
+                raise AuthException(data="", message="请先完成二次认证")
 
         query_user = await UserDao.get_user_by_id(query_db, user_id=token_data.user_id)
         if query_user.get("user_basic_info") is None:

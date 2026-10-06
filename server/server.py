@@ -29,9 +29,12 @@ from module_admin.controller.notice_controller import noticeController
 from module_admin.controller.online_controller import onlineController
 from module_admin.controller.post_controler import postController
 from module_admin.controller.role_controller import roleController
+from module_admin.controller.security_2fa_controller import security2faController
 from module_admin.controller.server_controller import serverController
+from module_admin.controller.user_2fa_controller import user2faController
 from module_admin.controller.user_config_controller import userConfigController
 from module_admin.controller.user_controller import userController
+from module_admin.controller.verify_2fa_controller import verify2faController
 from module_admin.perms import register as register_admin_permission_defs
 from module_admin.service.ai_prompt_template_service import AiPromptTemplateService
 from module_hrm.controller.agent_controller import agentController as agentManagerController
@@ -158,6 +161,9 @@ handle_exception(app)
 # 加载路由列表
 controller_list = [
     {"router": loginController, "tags": ["登录模块"]},
+    {"router": verify2faController, "tags": ["二次认证"]},
+    {"router": user2faController, "tags": ["二次认证"]},
+    {"router": security2faController, "tags": ["系统管理-二次认证配置"]},
     {"router": captchaController, "tags": ["验证码模块"]},
     {"router": userController, "tags": ["系统管理-用户管理"]},
     {"router": userConfigController, "tags": ["系统管理-用户配置"]},

@@ -43,6 +43,11 @@ export const constantRoutes = [
     hidden: true,
   },
   {
+    path: '/verify2fa',
+    component: () => import('@/views/verify2fa'),
+    hidden: true,
+  },
+  {
     path: '/register',
     component: () => import('@/views/register'),
     hidden: true,

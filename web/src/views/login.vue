@@ -129,7 +129,7 @@ function handleLogin() {
         Cookies.remove("rememberMe");
       }
       // 调用action的登录方法
-      userStore.login(loginForm.value).then(() => {
+      userStore.login(loginForm.value).then(res => {
         const query = route.query;
         const otherQueryParams = Object.keys(query).reduce((acc, cur) => {
           if (cur !== "redirect") {
@@ -137,6 +137,11 @@ function handleLogin() {
           }
           return acc;
         }, {});
+        // 需要二次认证：携带原redirect跳转验证页，验证通过后回跳
+        if (res && res.requires2fa) {
+          router.push({path: "/verify2fa", query: {...otherQueryParams, redirect: redirect.value || "/"}});
+          return;
+        }
         router.push({path: redirect.value || "/", query: otherQueryParams});
       }).catch(() => {
         loading.value = false;
