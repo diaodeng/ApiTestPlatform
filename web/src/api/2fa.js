@@ -32,7 +32,7 @@ export function resend2FALoginCode() {
 // 查询当前用户二次认证状态与可用渠道
 export function getMy2FAStatus() {
   return request({
-    url: '/profile/2fa/status',
+    url: '/account/2fa/status',
     method: 'get'
   })
 }
@@ -40,7 +40,7 @@ export function getMy2FAStatus() {
 // 开始绑定二次认证（TOTP返回二维码素材；邮箱发送验证码）
 export function setup2FA(data) {
   return request({
-    url: '/profile/2fa/setup',
+    url: '/account/2fa/setup',
     method: 'post',
     data: data
   })
@@ -49,7 +49,7 @@ export function setup2FA(data) {
 // 确认绑定二次认证（提交验证码），返回一次性恢复码
 export function confirm2FA(data) {
   return request({
-    url: '/profile/2fa/confirm',
+    url: '/account/2fa/confirm',
     method: 'post',
     data: data
   })
@@ -58,7 +58,7 @@ export function confirm2FA(data) {
 // 关闭二次认证（必须携带当前渠道验证码）
 export function disable2FA(data) {
   return request({
-    url: '/profile/2fa/disable',
+    url: '/account/2fa/disable',
     method: 'post',
     data: data
   })
@@ -67,7 +67,7 @@ export function disable2FA(data) {
 // 重新生成恢复码（需当前渠道验证码）
 export function regenerate2FARecoveryCodes(data) {
   return request({
-    url: '/profile/2fa/recovery/regenerate',
+    url: '/account/2fa/recovery/regenerate',
     method: 'post',
     data: data
   })

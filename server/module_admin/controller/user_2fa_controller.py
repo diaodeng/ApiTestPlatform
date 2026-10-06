@@ -16,7 +16,9 @@ from module_admin.service.login_service import LoginService
 from utils.log_util import logger
 from utils.response_util import ResponseUtil
 
-user2faController = APIRouter(prefix='/profile/2fa')
+# 注意：前缀不能用 /profile——上传静态目录以 /profile 挂载（sub_applications/staticfiles.py），
+# 且 Mount 先于路由注册，/profile/xxx 会被静态文件服务吞掉返回 404，故用户侧接口使用 /account/2fa
+user2faController = APIRouter(prefix='/account/2fa')
 
 
 @user2faController.get('/status', response_model=None)

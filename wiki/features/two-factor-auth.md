@@ -96,7 +96,7 @@ POST /login（账密+图形验证码校验通过）
 
 ## 5. 接口设计
 
-统一前缀：用户端 `/verify/2fa`、`/profile/2fa`；管理员端 `/system/2faConfig`。契约全部 Pydantic 模型。
+统一前缀：用户端 `/verify/2fa`、`/account/2fa`；管理员端 `/system/2faConfig`。契约全部 Pydantic 模型。
 
 ### 5.1 登录态接口（免鉴权依赖或中间态）
 
@@ -110,11 +110,11 @@ POST /login（账密+图形验证码校验通过）
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/profile/2fa/status` | 登录即可 | 当前绑定状态 + 管理员允许渠道 + 是否强制 |
-| POST | `/profile/2fa/setup` | 登录即可 | 开始绑定：method → TOTP 返回 secret+URI；邮箱返回"已发送" |
-| POST | `/profile/2fa/confirm` | 登录即可 | 提交验证码完成绑定，返回恢复码 |
-| POST | `/profile/2fa/disable` | 登录即可 | 关闭：必须带当前渠道验证码 |
-| POST | `/profile/2fa/recovery/regenerate` | 登录即可 | 重新生成恢复码（需当前渠道验证码） |
+| GET | `/account/2fa/status` | 登录即可 | 当前绑定状态 + 管理员允许渠道 + 是否强制 |
+| POST | `/account/2fa/setup` | 登录即可 | 开始绑定：method → TOTP 返回 secret+URI；邮箱返回"已发送" |
+| POST | `/account/2fa/confirm` | 登录即可 | 提交验证码完成绑定，返回恢复码 |
+| POST | `/account/2fa/disable` | 登录即可 | 关闭：必须带当前渠道验证码 |
+| POST | `/account/2fa/recovery/regenerate` | 登录即可 | 重新生成恢复码（需当前渠道验证码） |
 
 ### 5.3 管理员端
 
@@ -142,7 +142,7 @@ server/
     dao/user_2fa_dao.py                     # 数据访问
     service/login_2fa_service.py            # 核心：需求判定/发码/验码/绑定/解绑状态机
     controller/verify_2fa_controller.py     # /verify/2fa*（登录链路）
-    controller/user_2fa_controller.py       # /profile/2fa*（用户自助）
+    controller/user_2fa_controller.py       # /account/2fa*（用户自助；/profile 前缀被上传静态目录占用）
     controller/security_2fa_controller.py   # /system/2fa*（管理员配置）
   sql/20261006_user_2fa.sql                 # 增量迁移（可选：启动已自动建表+补种子，脚本仅供运维参考）
 ```
