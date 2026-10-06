@@ -7,7 +7,7 @@
  * - 登录接口本身通过 skipAuth / raw 标记控制特殊行为
  */
 import { RESPONSE_CODE, MSG_NO_SERVER, ROUTE_LOGIN } from '../constants'
-import { getServerUrl, getToken, clearAuth } from './storage'
+import { getServerUrl, getToken, getPendingToken, clearAuth } from './storage'
 
 /** 防止 401 跳转重复触发 */
 let isRedirectingLogin = false
@@ -99,7 +99,9 @@ export function request(options) {
 
     const header = { 'Content-Type': 'application/json;charset=utf-8' }
     if (!skipAuth) {
-      const token = getToken()
+      // 携带 token：正式登录态优先；二次认证流程中正式 token 尚未签发，
+      // 回退携带中间态 token（仅可访问 /verify/2fa* 与 /logout，由后端拦截校验）
+      const token = getToken() || getPendingToken()
       if (token) header['Authorization'] = `Bearer ${token}`
     }
 

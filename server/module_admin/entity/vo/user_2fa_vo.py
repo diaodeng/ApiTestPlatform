@@ -152,6 +152,8 @@ class TwoFaVerifyLoginModel(BaseModel):
 
     method: str
     code: str
+    # 为 true 时按恢复码校验（一次性消费）；恢复码与渠道验证码格式无法可靠区分，需显式标志
+    recovery: Optional[bool] = False
 
 
 class TwoFaLoginChallengeModel(BaseModel):

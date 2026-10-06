@@ -95,10 +95,26 @@ export function isLoggedIn() {
   return !!getToken()
 }
 
+/** 读取二次认证中间态令牌（仅可用于 /verify/2fa* 与 /logout） */
+export function getPendingToken() {
+  return getStorageString(STORAGE_KEYS.PENDING_TOKEN)
+}
+
+/** 保存二次认证中间态令牌（登录响应 requires2fa=true 时写入） */
+export function setPendingToken(token) {
+  setStorageString(STORAGE_KEYS.PENDING_TOKEN, token || '')
+}
+
+/** 删除二次认证中间态令牌（验证成功换取正式令牌或返回登录页时调用） */
+export function removePendingToken() {
+  removeStorage(STORAGE_KEYS.PENDING_TOKEN)
+}
+
 /** 退出登录：清空令牌与用户信息（保留服务器地址与服务列表） */
 export function clearAuth() {
   removeStorage(STORAGE_KEYS.TOKEN)
   removeStorage(STORAGE_KEYS.USER_INFO)
+  removeStorage(STORAGE_KEYS.PENDING_TOKEN)
 }
 
 // ===== 多服务列表管理 =====

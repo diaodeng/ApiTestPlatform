@@ -162,7 +162,8 @@ function handleVerify() {
       return;
     }
     loading.value = true;
-    verify2FALogin({method: method, code: verifyForm.value.code.trim()}).then(res => {
+    // recovery 标志显式声明恢复码校验路径（恢复码与渠道验证码格式无法可靠区分）
+    verify2FALogin({method: method, code: verifyForm.value.code.trim(), recovery: useRecovery.value}).then(res => {
       // 后端返回正式token；前端存储由请求侧完成：这里通过返回的token触发setToken
       loading.value = false;
       const token = res.token;

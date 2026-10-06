@@ -9,6 +9,8 @@ export const STORAGE_KEYS = {
   SERVER_URL: 'app_server_url',
   /** 登录令牌 */
   TOKEN: 'app_token',
+  /** 二次认证中间态令牌（仅可访问 /verify/2fa* 与 /logout，验证通过后替换为正式令牌） */
+  PENDING_TOKEN: 'app_pending_token',
   /** 登录用户信息（JSON 字符串） */
   USER_INFO: 'app_user_info',
   /** 服务列表（JSON 字符串，数组：[{ name, url, token, userInfo, savedAt }]） */

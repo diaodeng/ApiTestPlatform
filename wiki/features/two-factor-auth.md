@@ -162,8 +162,11 @@ server/
 | `web/src/views/system/2faConfig/index.vue` | 管理员配置页：总开关/强制/超管强制/允许渠道/宽限期/SMTP，联动显隐（遵循 AGENTS.md 配置联动规范） |
 | `web/src/views/system/user/profile/security.vue` + `index.vue` | 个人中心新增"安全设置" Tab：状态卡、绑定向导（二维码/输码/恢复码弹窗）、关闭验证弹窗 |
 | `web/src/views/system/user/index.vue` | 用户行操作加"设为管理员/取消管理员"（调现有角色接口，含最后超管防呆提示）；列表加 2FA 状态列 |
+| `app/`（移动端） | `pages/login/verify-2fa.vue` 二次验证页 + `pages.json` 注册；`api/auth.js` 增加挑战/验证/重发接口；`utils/storage.js` 中间态令牌独立键（`app_pending_token`）并纳入 `clearAuth`；`utils/request.js` 正式 token 缺失时回退携带中间态；登录页 `requires2fa=true` 分支跳验证页 |
 
 二维码渲染：`qrcode` npm 包（前端仅渲染 otpauth URI，不含敏感信息存储）。
+
+**恢复码校验协议**（2026-10-06 修正）：恢复码与渠道验证码格式无法可靠区分，登录验证接口增加显式 `recovery: bool` 标志；旧实现依赖 `R-` 前缀或渠道不匹配兜底，Web 端恢复码登录在渠道匹配时会误走 TOTP 校验导致失败，已修复。
 
 ## 8. 安全要点
 

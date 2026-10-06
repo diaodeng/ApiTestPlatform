@@ -82,6 +82,39 @@ export function getUserInfo(options = {}) {
   return request({ url: '/getInfo', ...options })
 }
 
+// ===== 二次认证（2FA）登录验证 =====
+// 后端接口：server/module_admin/controller/verify_2fa_controller.py
+// 调用这些接口时 request 封装会回退携带中间态令牌（storage.getPendingToken），
+// 后端仅允许中间态令牌访问 /verify/2fa* 与 /logout。
+
+/**
+ * 获取登录二次验证挑战信息。
+ * @returns {Promise<object>} data：{ boundMethod, targetMasked, allowedMethods, enforced }
+ */
+export function get2FAChallenge() {
+  return request({ url: '/verify/2fa/challenge', method: 'GET' })
+}
+
+/**
+ * 提交登录二次验证。通过后响应顶层携带正式 token（dict_content 平铺）。
+ * @param {object} param0 验证参数
+ * @param {string} param0.method 认证渠道（totp/email，恢复码时传已绑定渠道）
+ * @param {string} param0.code 验证码或恢复码
+ * @param {boolean} [param0.recovery] 为 true 时按恢复码校验（一次性消费）
+ * @returns {Promise<object>} 统一响应体，token 字段为换取的正式 JWT
+ */
+export function verify2FALogin({ method, code, recovery = false }) {
+  return request({ url: '/verify/2fa', method: 'POST', data: { method, code, recovery } })
+}
+
+/**
+ * 重发登录验证码（仅邮箱渠道，后端 60 秒节流）。
+ * @returns {Promise<object>} 统一响应体
+ */
+export function resend2FACode() {
+  return request({ url: '/verify/2fa/resend', method: 'POST' })
+}
+
 /**
  * 退出登录（后端记录登出日志）。失败不抛出，以本地清理为准。
  * @returns {Promise<void>}

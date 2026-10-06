@@ -46,10 +46,10 @@ async def verify_2fa_login(
         user_2fa = await Login2FAService.get_bound_2fa(query_db, user_id)
         method = verify_data.method.strip().lower()
         verified = False
-        if verify_data.code.strip().upper().startswith('R-') or (
+        if verify_data.recovery or verify_data.code.strip().upper().startswith('R-') or (
                 not user_2fa or user_2fa.method != method
         ):
-            # 恢复码路径：R- 前缀或渠道不匹配时按恢复码处理
+            # 恢复码路径：显式 recovery 标志、R- 前缀或渠道不匹配时按恢复码处理
             verified = await Login2FAService.verify_recovery_code(query_db, user_id, verify_data.code)
             if not verified:
                 await Login2FAService.record_verify_error(redis, user_id)

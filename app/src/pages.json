@@ -35,6 +35,13 @@
         "navigationBarTitleText": "登录",
         "navigationStyle": "custom"
       }
+    },
+    {
+      "path": "pages/login/verify-2fa",
+      "style": {
+        "navigationBarTitleText": "二次身份验证",
+        "navigationStyle": "custom"
+      }
     }
   ],
   "globalStyle": {

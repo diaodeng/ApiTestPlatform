@@ -100,6 +100,7 @@ import {
   getServerUrl,
   setServerUrl,
   setToken,
+  setPendingToken,
   setUserInfo,
   saveServerEntry,
   getServerList,
@@ -207,6 +208,13 @@ async function handleLogin() {
       code: captchaCode.value.trim(),
       uuid: captchaUuid.value
     })
+    // 二次认证：登录响应携带 requires2fa=true 时，token 为中间态令牌（仅可访问二次验证接口）。
+    // 保存到独立存储键后跳转验证页，验证通过换取正式令牌再进入系统。
+    if (result.requires2fa) {
+      setPendingToken(result.access_token)
+      uni.navigateTo({ url: '/pages/login/verify-2fa' })
+      return
+    }
     // 保存令牌
     setToken(result.access_token)
     // 拉取并保存用户信息（用户名、权限等），同步快照到服务列表条目
