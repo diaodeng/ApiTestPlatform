@@ -37,6 +37,7 @@ from module_admin.controller.user_controller import userController
 from module_admin.controller.verify_2fa_controller import verify2faController
 from module_admin.perms import register as register_admin_permission_defs
 from module_admin.service.ai_prompt_template_service import AiPromptTemplateService
+from module_admin.service.login_2fa_service import Login2FAService
 from module_hrm.controller.agent_controller import agentController as agentManagerController
 from module_hrm.controller.api_controler import hrmApiController
 from module_hrm.controller.case_controler import caseController
@@ -116,6 +117,8 @@ async def lifespan(app: FastAPI):
             TicketLogPullService.ensure_param_config_rows(db)
             TicketAiAnalysisService.ensure_param_config_rows(db)
             AiPromptTemplateService.ensure_default_prompt_templates(db)
+            # 二次认证系统参数默认值自动补齐（幂等，按 config_key 判重），无需手动执行种子SQL
+            Login2FAService.ensure_param_config_rows(db)
             db.commit()
         TicketLogPullService.resume_pending_records()
         TicketAiAnalysisService.resume_pending_tasks()

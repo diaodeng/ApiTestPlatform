@@ -144,11 +144,12 @@ server/
     controller/verify_2fa_controller.py     # /verify/2fa*（登录链路）
     controller/user_2fa_controller.py       # /profile/2fa*（用户自助）
     controller/security_2fa_controller.py   # /system/2fa*（管理员配置）
-  sql/20261006_user_2fa.sql                 # 增量迁移
+  sql/20261006_user_2fa.sql                 # 增量迁移（可选：启动已自动建表+补种子，脚本仅供运维参考）
 ```
 
 - `LoginService.get_current_user` 内 JWT 分支增加中间态拦截：payload 含 `stage == '2fa_pending'` 时，仅放行 `/verify/2fa` 前缀与 `/logout`，其余抛 `AuthException('请先完成二次认证')`。API Key 路径不受影响。
 - 宽限期判定：`2faEnforcedAt + gracePeriodDays` 未到期时，强制对象可直登；到期后登录直接 401 拦截并提示"必须在个人中心完成 2FA 绑定"。为避免每次登录查库开销，强制时间存 Redis。
+- **默认配置自动补齐**（2026-10-06 修正）：`Login2FAService.ensure_param_config_rows` 在 lifespan 中随其他域的 ensure 一起调用（Redis 缓存初始化前），按 `config_key` 判重幂等插入 7 条默认参数；插入不指定 `config_id`（自增分配），避免与既有业务库已占用的主键段冲突（首次实现曾写死 config_id=11-17 导致 Duplicate entry，已修复）。`save_2fa_config` 同样改为按 `config_key` 更新/插入、不写死主键。
 
 ## 7. 前端改动
 

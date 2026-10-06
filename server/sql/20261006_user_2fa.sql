@@ -1,7 +1,11 @@
 -- 二次认证（2FA/MFA）功能一期：用户 2FA 绑定表 + 管理员级系统配置种子
 -- 设计文档：wiki/features/two-factor-auth.md
--- 执行方式：手动执行（与既有增量脚本一致）；MySQL DDL 会隐式提交。
--- 未执行本脚本时 MySQL 环境需手动建表；SQLite 开发库由启动时 create_all 自动建表、种子由本脚本同款 insert 在 apitest.sql 中提供。
+-- 【本脚本已不再需要手动执行】：
+--   1) sys_user_2fa 表：后端启动时 create_all 自动建表（见 config/get_db.py）；
+--   2) sys_config 默认参数：启动时 Login2FAService.ensure_param_config_rows 自动补齐（幂等，按 config_key 判重，
+--      插入不指定 config_id，由自增主键分配，不会与既有主键段冲突）。
+-- 本脚本仅保留供运维参考或需要显式初始化的场景；注意其中的 insert 带固定 config_id（11-17），
+-- 仅适用于严格按 apitest.sql 全新初始化的库，已有业务库请勿执行该 insert 段。
 
 -- ----------------------------
 -- 1、用户二次认证绑定表（一行一用户）

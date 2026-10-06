@@ -26,9 +26,10 @@
 
 ## 数据库变更
 
-- 新表 `sys_user_2fa`（用户绑定记录）；
-- `sys_config` 新增配置键 `sys.security.2faEnabled` / `2faEnforced` / `2faEnforcedForAdmin` / `2faAllowedMethods` / `2faGracePeriodDays` / `2faEnforcedAt` / `2faEmailSender`（config_id 11-17）；
-- MySQL 环境请执行增量脚本 `server/sql/20261006_user_2fa.sql`；SQLite 开发库启动时自动建表与种子。
+- 新表 `sys_user_2fa`（用户绑定记录）：后端启动时自动建表；
+- `sys_config` 新增 7 个配置键：`sys.security.2faEnabled` / `2faEnforced` / `2faEnforcedForAdmin` / `2faAllowedMethods` / `2faGracePeriodDays` / `2faEnforcedAt` / `2faEmailSender`；
+- **默认参数无需手动执行 SQL**：服务启动时自动按配置键判重补齐默认值（幂等，不与既有数据冲突）；
+- 增量脚本 `server/sql/20261006_user_2fa.sql` 仅供运维参考，已有业务库请勿执行其中的固定 config_id insert 段（全新初始化的库可整库使用 apitest.sql）。
 
 ## 使用说明
 

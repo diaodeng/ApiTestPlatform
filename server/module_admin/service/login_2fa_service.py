@@ -177,47 +177,48 @@ class Login2FAService:
         enforced_before = (await cls.__get_config_value(redis, TWO_FA_CONFIG_KEY_ENFORCED) or '').strip() == 'true'
         enforce_turned_on = config.enforced and not enforced_before
 
-        # config_id 与种子数据对齐：11-17；不存在时插入
+        # 以 config_key 为唯一标识做更新或插入；插入不指定 config_id，
+        # 由自增主键分配，避免与既有业务库中已占用的主键段冲突
         items = [
             (
-                11, '安全二次认证-全局开关', TWO_FA_CONFIG_KEY_ENABLED,
+                '安全二次认证-全局开关', TWO_FA_CONFIG_KEY_ENABLED,
                 __to_str(config.global_enabled),
                 '二次认证全局总开关（true开启，false关闭），关闭时所有用户不可使用二次认证',
             ),
             (
-                12, '安全二次认证-强制所有用户', TWO_FA_CONFIG_KEY_ENFORCED,
+                '安全二次认证-强制所有用户', TWO_FA_CONFIG_KEY_ENFORCED,
                 __to_str(config.enforced),
                 '强制所有用户启用二次认证（true开启），需 2faEnabled 为 true 才生效',
             ),
             (
-                13, '安全二次认证-强制管理员', TWO_FA_CONFIG_KEY_ENFORCED_FOR_ADMIN,
+                '安全二次认证-强制管理员', TWO_FA_CONFIG_KEY_ENFORCED_FOR_ADMIN,
                 __to_str(config.enforced_for_admin),
                 '强制持有超级管理员角色的账号启用二次认证（true开启），不受宽限期限制',
             ),
             (
-                14, '安全二次认证-允许渠道', TWO_FA_CONFIG_KEY_ALLOWED_METHODS,
+                '安全二次认证-允许渠道', TWO_FA_CONFIG_KEY_ALLOWED_METHODS,
                 ','.join(config.allowed_methods or []),
                 '允许用户选择的二次认证渠道，逗号分隔（totp动态口令、email邮箱验证码）',
             ),
             (
-                15, '安全二次认证-绑定宽限期天数', TWO_FA_CONFIG_KEY_GRACE_PERIOD_DAYS,
+                '安全二次认证-绑定宽限期天数', TWO_FA_CONFIG_KEY_GRACE_PERIOD_DAYS,
                 str(config.grace_period_days if config.grace_period_days is not None else 3),
                 '强制模式生效后允许用户暂不绑定的宽限期天数',
             ),
             (
-                16, '安全二次认证-强制生效时间', TWO_FA_CONFIG_KEY_ENFORCED_AT,
+                '安全二次认证-强制生效时间', TWO_FA_CONFIG_KEY_ENFORCED_AT,
                 datetime.now().isoformat() if enforce_turned_on else '',
                 '强制开关最近一次开启的时间戳（ISO格式，由后端自动维护）',
             ),
             (
-                17, '安全二次认证-邮件发信配置', 'sys.security.2faEmailSender',
+                '安全二次认证-邮件发信配置', 'sys.security.2faEmailSender',
                 sender_payload or '',
                 '邮箱验证码渠道 SMTP 发信配置 JSON，password 由后端加密存储',
             ),
         ]
         with SessionLocal() as sync_db:
             from module_admin.entity.do.config_do import SysConfig
-            for config_id, config_name, config_key, config_value, remark in items:
+            for config_name, config_key, config_value, remark in items:
                 if config_value is None:
                     continue
                 row = sync_db.query(SysConfig).filter(SysConfig.config_key == config_key).first()
@@ -226,7 +227,6 @@ class Login2FAService:
                     row.update_time = datetime.now()
                 else:
                     sync_db.add(SysConfig(
-                        config_id=config_id,
                         config_name=config_name,
                         config_key=config_key,
                         config_value=config_value,
@@ -238,10 +238,58 @@ class Login2FAService:
             sync_db.commit()
         # 刷新系统参数缓存，保证所有 worker 立即生效
         keys = [
-            f"{RedisInitKeyConfig.SYS_CONFIG.get('key')}:{item[2]}" for item in items
+            f"{RedisInitKeyConfig.SYS_CONFIG.get('key')}:{item[1]}" for item in items
         ]
         if keys:
             await redis.delete(*keys)
+
+    @classmethod
+    def ensure_param_config_rows(cls, db) -> None:
+        """
+        启动时自动补齐二次认证的系统参数默认值（幂等：按 config_key 判重）
+        参照工单域 ensure_param_config_rows 模式；插入不指定 config_id，由自增主键分配，
+        避免与既有业务库中已占用的主键段冲突。
+        :param db: 同步数据库会话（由 lifespan 在 Redis 缓存初始化前调用）
+        """
+        from module_admin.entity.do.config_do import SysConfig
+
+        defaults = [
+            (TWO_FA_CONFIG_KEY_ENABLED, '安全二次认证-全局开关', 'false',
+             '二次认证全局总开关（true开启，false关闭），关闭时所有用户不可使用二次认证'),
+            (TWO_FA_CONFIG_KEY_ENFORCED, '安全二次认证-强制所有用户', 'false',
+             '强制所有用户启用二次认证（true开启），需 2faEnabled 为 true 才生效'),
+            (TWO_FA_CONFIG_KEY_ENFORCED_FOR_ADMIN, '安全二次认证-强制管理员', 'false',
+             '强制持有超级管理员角色的账号启用二次认证（true开启），不受宽限期限制'),
+            (TWO_FA_CONFIG_KEY_ALLOWED_METHODS, '安全二次认证-允许渠道', 'totp',
+             '允许用户选择的二次认证渠道，逗号分隔（totp动态口令、email邮箱验证码）'),
+            (TWO_FA_CONFIG_KEY_GRACE_PERIOD_DAYS, '安全二次认证-绑定宽限期天数', '3',
+             '强制模式生效后允许用户暂不绑定的宽限期天数'),
+            (TWO_FA_CONFIG_KEY_ENFORCED_AT, '安全二次认证-强制生效时间', '',
+             '强制开关最近一次开启的时间戳（ISO格式，由后端自动维护）'),
+            ('sys.security.2faEmailSender', '安全二次认证-邮件发信配置', '',
+             '邮箱验证码渠道 SMTP 发信配置 JSON，password 由后端加密存储'),
+        ]
+        now = datetime.now()
+        inserted = 0
+        for config_key, config_name, config_value, remark in defaults:
+            existing = db.query(SysConfig).filter(SysConfig.config_key == config_key).first()
+            if existing:
+                continue
+            db.add(SysConfig(
+                config_name=config_name,
+                config_key=config_key,
+                config_value=config_value,
+                config_type='Y',
+                create_by='system',
+                update_by='system',
+                create_time=now,
+                update_time=now,
+                remark=remark,
+            ))
+            inserted += 1
+        db.flush()
+        if inserted:
+            logger.info(f'二次认证系统参数默认值已自动补齐，新增 {inserted} 条')
 
     @classmethod
     async def is_2fa_enabled(cls, redis) -> bool:
