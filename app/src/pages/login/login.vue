@@ -1,5 +1,13 @@
 <template>
   <view class="login-page">
+    <!-- 顶部返回栏：仅从设置页（服务管理）进入时显示，取消登录回设置页并恢复原服务 -->
+    <view v-if="canBack" class="nav-back-bar">
+      <view class="nav-back-btn" @click="handleCancel">
+        <text class="nav-back-arrow">‹</text>
+        <text class="nav-back-text">返回</text>
+      </view>
+    </view>
+
     <view class="login-header">
       <text class="login-title">API 测试平台</text>
       <text class="login-subtitle">工单移动端</text>
@@ -78,7 +86,12 @@
  * 流程：
  * 1. onShow 时读取本地已保存的服务器地址与用户名，减少重复输入；
  * 2. 预请求 /captchaImage 判断系统是否开启验证码，开启则展示验证码图（点击刷新）；
- * 3. 登录按 OAuth2 表单提交，成功后保存 token + 用户信息，跳转工单列表。
+ * 3. 登录按 OAuth2 表单提交，成功后保存 token + 用户信息，并同步快照到
+ *    设置页服务列表中对应服务条目（多服务切换免重复登录的基础），跳转工单列表。
+ * 可取消能力：
+ * - 从设置页（服务管理）进入时页面栈有上一页，顶部显示「返回」按钮，
+ *   App 物理返回键/手势同样可退出；取消时恢复进入前的服务为当前服务；
+ * - 启动分发/401 兜底进入时无上一页，不显示返回（必须完成登录才能使用）。
  */
 import { ref } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
@@ -87,7 +100,10 @@ import {
   getServerUrl,
   setServerUrl,
   setToken,
-  setUserInfo
+  setUserInfo,
+  saveServerEntry,
+  getServerList,
+  switchServer
 } from '../../utils/storage'
 
 const serverUrl = ref('')
@@ -99,8 +115,22 @@ const captchaImg = ref('')
 const captchaUuid = ref('')
 const loading = ref(false)
 
-/** 页面显示时初始化：带回已存地址、用户名，并探测验证码开关 */
+/** 页面栈是否有上一页（设置页进入 = true，启动分发/401 兜底 = false） */
+const canBack = ref(false)
+
+/** 进入登录页前的激活服务地址（取消登录时恢复用；启动兜底进入时为空） */
+let previousServerUrl = ''
+
+/**
+ * 页面显示时初始化：
+ * - 记录进入前的激活服务地址（仅第一次进入时记录，取消恢复用它）；
+ * - 带回已存地址、用户名，并探测验证码开关。
+ */
 onShow(async () => {
+  canBack.value = getCurrentPages().length > 1
+  if (!previousServerUrl) {
+    previousServerUrl = getServerUrl()
+  }
   serverUrl.value = getServerUrl()
   try {
     const captcha = await getCaptcha()
@@ -115,6 +145,21 @@ onShow(async () => {
     console.warn('[login] 验证码探测失败', e)
   }
 })
+
+/**
+ * 取消登录（返回按钮/物理返回键）：
+ * 把激活服务恢复为进入前的服务（新增未登录的服务仅保留在列表中，不影响原服务），
+ * 再返回上一页（设置页）。
+ */
+function handleCancel() {
+  if (previousServerUrl) {
+    const exists = getServerList().some((item) => item.url === previousServerUrl)
+    if (exists) {
+      switchServer(previousServerUrl)
+    }
+  }
+  uni.navigateBack()
+}
 
 /** 刷新验证码图 */
 async function loadCaptcha() {
@@ -164,13 +209,17 @@ async function handleLogin() {
     })
     // 保存令牌
     setToken(result.access_token)
-    // 拉取并保存用户信息（用户名、权限等）
+    // 拉取并保存用户信息（用户名、权限等），同步快照到服务列表条目
     try {
       const info = await getUserInfo()
-      setUserInfo(info.user || info.data || {})
+      const user = info.user || info.data || {}
+      setUserInfo(user)
+      // 服务列表快照：该服务的登录态与账号信息，供设置页切换服务时免登录复用
+      saveServerEntry({ url, token: result.access_token, userInfo: user })
     } catch (e) {
-      // 用户信息拉取失败不阻塞登录
+      // 用户信息拉取失败不阻塞登录；token 先落到单值键，服务快照仍记录 token
       console.warn('[login] 用户信息获取失败', e)
+      saveServerEntry({ url, token: result.access_token })
     }
     uni.reLaunch({ url: '/pages/ticket/list' })
   } catch (e) {
@@ -191,8 +240,28 @@ async function handleLogin() {
   padding: 0 60rpx;
   background-color: #f5f6fa;
 }
+/* 顶部返回栏（仅服务管理场景进入时显示） */
+.nav-back-bar {
+  margin: 0 -60rpx;
+  padding: calc(var(--status-bar-height, 0px) + 12rpx) 20rpx 12rpx;
+}
+.nav-back-btn {
+  display: flex;
+  align-items: center;
+  padding: 12rpx 20rpx 12rpx 0;
+}
+.nav-back-arrow {
+  font-size: 48rpx;
+  color: #606266;
+  line-height: 1;
+  margin-right: 6rpx;
+}
+.nav-back-text {
+  font-size: 28rpx;
+  color: #606266;
+}
 .login-header {
-  margin-top: 160rpx;
+  margin-top: 120rpx;
   margin-bottom: 80rpx;
   display: flex;
   flex-direction: column;

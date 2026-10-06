@@ -2,7 +2,7 @@
 title: 移动端 App 架构
 type: concept
 created: 2026-10-03
-updated: 2026-10-03
+updated: 2026-10-06
 ---
 
 # 移动端 App 架构（uni-app）
@@ -25,21 +25,34 @@ updated: 2026-10-03
 ```
 app/src
 ├── App.vue              # onLaunch 启动分发（未设置服务器地址或未登录 → 登录页）
-├── pages.json           # 页面注册（无 tabBar，列表页为首页）
+├── pages.json           # 页面注册（无 tabBar，列表页为首页；列表页 custom 自绘导航）
 ├── manifest.json        # 应用名/版本/Android 权限/iOS ATS 例外
-├── constants/index.js   # 存储键、响应码、工单状态枚举（与 web 端 constants.js 对齐）
+├── constants/index.js   # 存储键、响应码、路由常量、工单状态枚举（与 web 端 constants.js 对齐）
+├── components
+│   ├── page-header/page-header.vue   # 顶部导航头：左菜单按钮（下拉菜单）+ 标题 + 右头像
+│   └── searchable-select/searchable-select.vue  # 弹层式搜索选择（easycom）
 ├── utils
-│   ├── storage.js       # uni storage 封装 + 业务语义化（getServerUrl/setToken/clearAuth 等）
-│   └── request.js       # 请求封装：基址拼接、Bearer 头、{code,msg,data|rows,total} 解析、401 → reLaunch 登录页
+│   ├── storage.js       # uni storage 封装 + 业务语义化（getServerUrl/setToken/clearAuth 等 + 多服务列表管理）
+│   └── request.js       # 请求封装：基址拼接、Bearer 头、{code,msg,data|rows,total} 解析、401 → reLaunch 登录页（错误带 isAuthError 标记）
 ├── api
 │   ├── auth.js          # /captchaImage、/login（OAuth2 表单）、/getInfo、/logout
 │   └── ticket.js        # /ticket/list、/ticket/{id}、assign、status、comments
 └── pages
-    ├── login/login.vue  # 登录页（含服务器地址设置 + 验证码分支）
-    ├── ticket/list.vue  # 工单列表（关键字搜索防抖 + 状态横滑筛选 + 下拉刷新 + 上拉分页）
+    ├── login/login.vue  # 登录页（含服务器地址设置 + 验证码分支；登录成功快照服务条目）
+    ├── ticket/list.vue  # 工单列表（page-header 导航头 + 搜索防抖 + 状态多选筛选 + 下拉刷新 + 上拉分页）
     ├── ticket/detail.vue# 工单详情（信息卡 + 描述 + 评论/协同消息 Tab + 评论/流转/转派弹层）
-    └── mine/mine.vue    # 我的（用户信息、服务器地址修改、关于、退出登录）
+    ├── mine/mine.vue    # 个人中心（账号信息、切换账号、关于、退出登录）
+    └── settings/settings.vue # 设置（多服务管理：添加/切换/删除服务）
 ```
+
+## 多服务管理与免登录切换（2026-10-06）
+
+- **存储模型**：新增 `app_server_list` 键保存服务数组，条目 `{ name, url, token, userInfo, savedAt }`；当前激活服务双写冗余到原单值键（`app_server_url`/`app_token`/`app_user_info`），request/login 既有读取路径零改动。
+- **写入时机**：登录成功（`login.vue`）把 token+用户信息快照 `saveServerEntry` 到对应服务条目（地址已存在则更新快照，不存在则追加并按名称去重、缺省名取 host）。
+- **切换**（设置页）：`switchServer` 写入目标服务快照 → `GET /getInfo` 实测凭证（`silent401 + baseUrl` 指向目标服务，失败不清当前会话）：200 免登录进工单列表；401 弹窗「去登录/取消」（取消恢复原服务）；网络不通自动恢复原服务。token 有效期不做本地推算，以后端会话实测为准。
+- **登录页可取消**：设置页跳登录走 `navigateTo` 保留页面栈，登录页顶部「返回」按钮 + 物理返回键可退出（`getCurrentPages().length > 1` 判断），取消时恢复进入前的激活服务；启动分发/401 兜底进入时无上一页，保持强登录语义。
+- **删除**：删除当前服务时 `removeServerEntry` 自动把激活关系切到剩余第一项（无剩余则清空单值键）。
+- **入口**：工单列表 `navigationStyle: custom`，自绘 `page-header`（左菜单按钮下拉「工单管理/设置」+ 右头像进个人中心）；`--status-bar-height` 适配状态栏。原「我的」页服务器地址编辑已移除（语义由设置页多服务管理替代），「我的」改造为个人中心（账号信息/切换账号/关于/退出）。
 
 ## 与后端的对接契约（实测口径）
 
@@ -61,7 +74,7 @@ app/src
 
 ## 关键设计决策
 
-1. **服务器地址运行时可配**：存本地 storage（`app_server_url`），登录页与"我的"页均可修改；修改地址后强制清凭证重新登录（基址变更后旧环境 token 无意义）。
+1. **服务器地址运行时可配 + 多服务快照**：服务列表存本地 storage（`app_server_list`），登录页与设置页均可设置；登录成功自动快照凭证到服务条目，切换服务实测 token 后免登录或跳登录（2026-10-06 起，原「修改地址强制清凭证重登」语义由多服务管理替代）。
 2. **401 双通道兜底**：HTTP 401 与业务码 `code=401` 都走 `redirectToLogin`（清凭证 + reLaunch 登录页），并用 `isRedirectingLogin` 防重复跳转。
 3. **明文 HTTP 支持**：Android 已声明 `INTERNET` 权限；iOS Plist 配置 `NSAllowsArbitraryLoads=true`，内网 `http://` 地址可用。
 4. **超时口径**：登录 90 秒、详情 120 秒（后端 bundle 中相似工单查询在向量 missing/stale 时会**同步外呼 embedding 刷新**，慢环境下耗时可达分钟级），其余默认 30 秒。

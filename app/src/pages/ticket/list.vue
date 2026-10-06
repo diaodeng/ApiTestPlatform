@@ -1,5 +1,13 @@
 <template>
   <view class="list-page">
+    <!-- 顶部导航头：左菜单（工单管理/设置）+ 标题 + 右头像（个人中心） -->
+    <page-header
+      title="工单管理"
+      :menu-items="headerMenuItems"
+      @menu-select="onHeaderMenuSelect"
+      @avatar-click="goMine"
+    />
+
     <!-- 搜索栏（原生 input 实现，避免引入 uni-ui 依赖） -->
     <view class="search-bar">
       <view class="search-box">
@@ -192,6 +200,8 @@
 /**
  * 工单列表页。
  * 功能：
+ * - 顶部自绘导航头（page-header 组件）：左侧菜单按钮展开「工单管理/设置」菜单，
+ *   右侧头像进个人中心；替代系统导航栏
  * - 下拉刷新 / 上拉分页（后端 pageNum/pageSize 分页，rows + total 结构）
  * - 顶部关键字搜索（匹配编号、标题、描述等，防抖 500ms）
  * - 工单状态 / 日志AI进度 多选筛选：底部弹层多选，确定后按逗号拼接传后端
@@ -210,11 +220,19 @@ import {
   getTicketStatusColorType,
   getProcessStatusLabel,
   getProcessStatusColorType,
-  getPriorityColor
+  getPriorityColor,
+  ROUTE_MINE,
+  ROUTE_SETTINGS
 } from '../../constants'
 import { isLoggedIn, getServerUrl } from '../../utils/storage'
 
 const PAGE_SIZE = 20
+
+// 顶部菜单项（page-header 菜单按钮展开后显示）
+const headerMenuItems = [
+  { key: 'ticket', label: '工单管理' },
+  { key: 'settings', label: '设置' }
+]
 
 // 排序字段选项（label 供展示，value 为后端 sort_map 白名单键）
 const SORT_FIELD_OPTIONS = [
@@ -480,6 +498,22 @@ function goDetail(ticket) {
   })
 }
 
+/**
+ * 顶部菜单项点击。
+ * 工单管理为本页（收起菜单即可）；设置跳设置页管理服务。
+ * @param {string} key 菜单项 key
+ */
+function onHeaderMenuSelect(key) {
+  if (key === 'settings') {
+    uni.navigateTo({ url: ROUTE_SETTINGS })
+  }
+}
+
+/** 顶部头像点击：进个人中心 */
+function goMine() {
+  uni.navigateTo({ url: ROUTE_MINE })
+}
+
 // 每次显示页面时未加载过则加载（从详情返回时如果列表已有数据不重复请求）
 onShow(() => {
   // 未登录直接跳登录页（App.vue 已处理主链路，这里兜底）
@@ -505,6 +539,7 @@ onShow(() => {
   height: 100vh;
   background-color: #f5f6fa;
 }
+/* 自绘导航头下方内容自然排布；H5 端补偿状态栏高度由组件内处理 */
 .search-bar {
   padding: 16rpx 24rpx;
   background-color: #ffffff;

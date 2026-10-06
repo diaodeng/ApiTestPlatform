@@ -11,11 +11,30 @@
       </view>
     </view>
 
-    <!-- 设置组 -->
+    <!-- 账号信息组 -->
     <view class="menu-group">
-      <view class="menu-item" @click="editServerUrl">
-        <text class="menu-label">服务器地址</text>
+      <view class="menu-item">
+        <text class="menu-label">用户名</text>
+        <text class="menu-value">{{ userName || '-' }}</text>
+      </view>
+      <view class="menu-item">
+        <text class="menu-label">用户昵称</text>
+        <text class="menu-value">{{ userNickName || '-' }}</text>
+      </view>
+      <view class="menu-item">
+        <text class="menu-label">所属部门</text>
+        <text class="menu-value">{{ deptName || '-' }}</text>
+      </view>
+      <view class="menu-item">
+        <text class="menu-label">当前服务</text>
         <text class="menu-value">{{ serverUrl || '未设置' }}</text>
+      </view>
+    </view>
+
+    <!-- 操作组：切换账号 / 关于 -->
+    <view class="menu-group">
+      <view class="menu-item" @click="handleSwitchAccount">
+        <text class="menu-label">切换账号</text>
         <text class="menu-arrow">›</text>
       </view>
       <view class="menu-item" @click="showAbout">
@@ -27,34 +46,19 @@
 
     <!-- 退出登录 -->
     <button v-if="isLoggedInNow" class="logout-btn" @click="handleLogout">退出登录</button>
-
-    <!-- 服务器地址编辑弹层 -->
-    <view v-if="editVisible" class="popup-mask" @click="editVisible = false">
-      <view class="popup-body" @click.stop>
-        <text class="popup-title">服务器地址</text>
-        <input
-          v-model="editUrl"
-          class="popup-input"
-          placeholder="如 http://192.168.1.10:8000"
-          placeholder-class="input-placeholder"
-        />
-        <text class="popup-tip">修改后需重新登录才能生效</text>
-        <view class="popup-actions">
-          <button class="popup-btn" @click="editVisible = false">取消</button>
-          <button class="popup-btn primary" @click="saveServerUrl">保存</button>
-        </view>
-      </view>
-    </view>
   </view>
 </template>
 
 <script setup>
 /**
- * “我的”页。
+ * 个人中心页（顶部头像入口）。
  * 功能：
- * - 展示当前登录用户与服务器地址
- * - 修改服务器地址（修改后强制重新登录，保证请求基址一致性）
- * - 退出登录（调后端 /logout 记录日志 + 清本地凭证，回登录页）
+ * - 展示账号相关信息：用户名、昵称、所属部门、当前服务；
+ * - 切换账号：清当前凭证回登录页（服务与凭证仍保留在设置页服务列表中，
+ *   登录成功后会更新对应服务的快照）；
+ * - 退出登录：调后端 /logout 记录日志 + 清本地凭证，回登录页；
+ * - 关于弹窗。
+ * 服务的添加/切换/删除已迁移至「设置」页（工单列表左上角菜单进入）。
  */
 import { ref, computed } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
@@ -62,74 +66,52 @@ import { logout as logoutApi } from '../../api/auth'
 import {
   getUserInfo as readStoredUser,
   getServerUrl,
-  setServerUrl,
   isLoggedIn,
   clearAuth
 } from '../../utils/storage'
 
 const userName = ref('')
+const userNickName = ref('')
+const deptName = ref('')
 const serverUrl = ref('')
 const isLoggedInNow = ref(false)
-
-// 编辑弹层状态
-const editVisible = ref(false)
-const editUrl = ref('')
 
 /** 头像取用户名首字符 */
 const avatarChar = computed(() => (userName.value ? userName.value.charAt(0).toUpperCase() : '?'))
 
+/** 页面每次显示时刷新账号与服务信息 */
 onShow(() => {
   const info = readStoredUser()
   userName.value = info ? info.userName || info.username || '' : ''
+  userNickName.value = info ? info.nickName || info.nickname || '' : ''
+  deptName.value = info && info.dept ? info.dept.deptName || '' : ''
   serverUrl.value = getServerUrl()
   isLoggedInNow.value = isLoggedIn()
 })
 
-/** 打开服务器地址编辑弹层 */
-function editServerUrl() {
-  editUrl.value = serverUrl.value
-  editVisible.value = true
-}
-
-/** 保存服务器地址；地址变更时清凭证要求重新登录 */
-function saveServerUrl() {
-  const url = editUrl.value.trim()
-  if (!url) {
-    uni.showToast({ title: '地址不能为空', icon: 'none' })
-    return
-  }
-  if (!/^https?:\/\//.test(url)) {
-    uni.showToast({ title: '地址需以 http:// 或 https:// 开头', icon: 'none' })
-    return
-  }
-  const changed = url.replace(/\/+$/, '') !== serverUrl.value
-  setServerUrl(url)
-  serverUrl.value = url.replace(/\/+$/, '')
-  editVisible.value = false
-  if (changed && isLoggedInNow.value) {
-    // 基址变更后旧 token 对应的是旧环境，强制重新登录
-    clearAuth()
-    isLoggedInNow.value = false
-    userName.value = ''
-    uni.showModal({
-      title: '提示',
-      content: '服务器地址已变更，请重新登录',
-      showCancel: false,
-      success: () => {
-        uni.reLaunch({ url: '/pages/login/login' })
-      }
-    })
-  } else {
-    uni.showToast({ title: '已保存', icon: 'success' })
-  }
-}
-
 /** 关于弹窗 */
 function showAbout() {
   uni.showModal({
-    title: 'API 测试平台移动端',
+    title: 'QTRMobile 移动端',
     content: '工单查看与处理 v1.0.0\n后续支持：用例执行、报告查看',
     showCancel: false
+  })
+}
+
+/**
+ * 切换账号：清当前凭证（服务列表中各服务凭证快照保留）后回登录页。
+ * 登录页可输入其他账号；登录成功后凭证会快照到当前服务条目。
+ */
+function handleSwitchAccount() {
+  uni.showModal({
+    title: '切换账号',
+    content: '将退出当前账号并返回登录页，确定继续吗？',
+    success: (res) => {
+      if (!res.confirm) return
+      clearAuth()
+      isLoggedInNow.value = false
+      uni.reLaunch({ url: '/pages/login/login' })
+    }
   })
 }
 
@@ -235,63 +217,5 @@ function handleLogout() {
   background-color: #ffffff;
   color: #f56c6c;
   font-size: 30rpx;
-}
-/* 弹层 */
-.popup-mask {
-  position: fixed;
-  inset: 0;
-  background-color: rgba(0, 0, 0, 0.5);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 999;
-}
-.popup-body {
-  width: 600rpx;
-  background-color: #ffffff;
-  border-radius: 24rpx;
-  padding: 40rpx 32rpx 32rpx;
-}
-.popup-title {
-  display: block;
-  font-size: 32rpx;
-  font-weight: 600;
-  color: #303133;
-  margin-bottom: 24rpx;
-  text-align: center;
-}
-.popup-input {
-  height: 84rpx;
-  padding: 0 20rpx;
-  background-color: #f5f6fa;
-  border-radius: 12rpx;
-  font-size: 28rpx;
-}
-.popup-tip {
-  display: block;
-  margin-top: 14rpx;
-  font-size: 24rpx;
-  color: #e6a23c;
-}
-.popup-actions {
-  display: flex;
-  margin-top: 32rpx;
-}
-.popup-btn {
-  flex: 1;
-  margin: 0 12rpx;
-  height: 80rpx;
-  line-height: 80rpx;
-  border-radius: 12rpx;
-  font-size: 28rpx;
-  background-color: #f0f2f5;
-  color: #303133;
-}
-.popup-btn.primary {
-  background-color: #409eff;
-  color: #ffffff;
-}
-.input-placeholder {
-  color: #c0c4cc;
 }
 </style>

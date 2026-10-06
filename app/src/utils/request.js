@@ -28,6 +28,19 @@ function redirectToLogin() {
 }
 
 /**
+ * 构造带 isAuthError 标记的错误对象。
+ * 401（HTTP 或业务码）统一打标，设置页探测目标服务 token 是否有效时据此区分
+ * 「凭证失效」与「地址不通」两类失败。
+ * @param {string} message 错误文案
+ * @returns {Error} 带 isAuthError=true 的错误
+ */
+function createAuthError(message) {
+  const error = new Error(message)
+  error.isAuthError = true
+  return error
+}
+
+/**
  * 将参数对象拼接为查询字符串（自动过滤空值，值做 encodeURIComponent）。
  * @param {object} params 参数对象
  * @returns {string} 查询串，形如 a=1&b=2，可能为空字符串
@@ -50,6 +63,10 @@ function buildQuery(params) {
  * @param {object} [options.data] 请求体（POST/PUT）或查询参数（GET，自动拼接）
  * @param {boolean} [options.skipAuth] 为 true 时不携带 token（登录、验证码接口）
  * @param {boolean} [options.raw] 为 true 时不解析统一响应结构，直接返回 uni.request 的 res.data（登录接口需要读完整结构）
+ * @param {boolean} [options.silent401] 为 true 时 401 不触发全局清凭证+跳登录（只 reject 带
+ *   isAuthError 标记的错误），供切换服务后的凭证探测等场景使用，避免误清当前会话
+ * @param {string} [options.baseUrl] 显式指定请求基址（优先于本地存储的服务器地址），
+ *   供设置页探测目标服务凭证、登录页预探测目标服务验证码等场景使用
  * @param {number} [options.timeout] 超时毫秒数，默认 30000
  * @returns {Promise<any>} raw=true 时返回原始 data；否则返回统一结构的 data 字段值
  */
@@ -60,18 +77,21 @@ export function request(options) {
     data = {},
     skipAuth = false,
     raw = false,
+    silent401 = false,
+    baseUrl = '',
     timeout = 30000
   } = options
 
   return new Promise((resolve, reject) => {
-    const baseUrl = getServerUrl()
-    if (!baseUrl) {
+    // 显式 baseUrl 优先（探测/登录预检场景指向目标服务），否则取当前激活服务地址
+    const baseUrlResolved = (baseUrl || getServerUrl()).replace(/\/+$/, '')
+    if (!baseUrlResolved) {
       uni.showToast({ title: MSG_NO_SERVER, icon: 'none' })
       return reject(new Error(MSG_NO_SERVER))
     }
 
     // GET 请求将 data 拼接到 URL 查询串
-    let fullUrl = `${baseUrl}${url}`
+    let fullUrl = `${baseUrlResolved}${url}`
     if (method.toUpperCase() === 'GET' && data && Object.keys(data).length) {
       const query = buildQuery(data)
       if (query) fullUrl += `?${query}`
@@ -92,10 +112,13 @@ export function request(options) {
       sslVerify: false,
       success: (res) => {
         const statusCode = res.statusCode
-        // HTTP 401：会话失效
+        // HTTP 401：会话失效；silent401 时只上报错误不清会话（探测场景）
         if (statusCode === 401) {
+          if (silent401) {
+            return reject(createAuthError('登录已失效'))
+          }
           redirectToLogin()
-          return reject(new Error('登录已失效'))
+          return reject(createAuthError('登录已失效'))
         }
         // 非 2xx：直接报 HTTP 层错误
         if (statusCode < 200 || statusCode >= 300) {
@@ -113,8 +136,11 @@ export function request(options) {
           return resolve(body)
         }
         if (body.code === RESPONSE_CODE.UNAUTHORIZED) {
+          if (silent401) {
+            return reject(createAuthError(body.msg || '登录已失效'))
+          }
           redirectToLogin()
-          return reject(new Error(body.msg || '登录已失效'))
+          return reject(createAuthError(body.msg || '登录已失效'))
         }
         uni.showToast({ title: body.msg || '操作失败', icon: 'none' })
         reject(new Error(body.msg || '操作失败'))

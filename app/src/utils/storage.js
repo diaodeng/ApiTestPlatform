@@ -95,8 +95,134 @@ export function isLoggedIn() {
   return !!getToken()
 }
 
-/** 退出登录：清空令牌与用户信息（保留服务器地址） */
+/** 退出登录：清空令牌与用户信息（保留服务器地址与服务列表） */
 export function clearAuth() {
   removeStorage(STORAGE_KEYS.TOKEN)
   removeStorage(STORAGE_KEYS.USER_INFO)
+}
+
+// ===== 多服务列表管理 =====
+// 服务列表条目结构：{ name, url, token, userInfo, savedAt }
+// - name/url：用户在设置页添加的服务标识与地址；
+// - token/userInfo：该服务下登录成功时快照的凭证与用户信息；
+// - savedAt：添加/更新时间戳，仅作展示参考。
+// 当前激活服务的 url 与其 token/userInfo 同时冗余写入
+// SERVER_URL / TOKEN / USER_INFO 三个单值键，保证 request/login 等既有读取路径零改动。
+
+/**
+ * 读取服务列表。
+ * @returns {Array<{name: string, url: string, token: string, userInfo: object, savedAt: number}>} 列表，无则返回空数组
+ */
+export function getServerList() {
+  const list = getStorageObject(STORAGE_KEYS.SERVER_LIST)
+  return Array.isArray(list) ? list : []
+}
+
+/**
+ * 保存服务列表。
+ * @param {Array} list 服务列表数组
+ */
+export function setServerList(list) {
+  setStorageObject(STORAGE_KEYS.SERVER_LIST, Array.isArray(list) ? list : [])
+}
+
+/**
+ * 按地址（忽略尾部斜杠差异）查找服务条目。
+ * @param {string} url 服务地址
+ * @returns {object|null} 命中的条目，未命中返回 null
+ */
+export function findServerByUrl(url) {
+  const target = String(url || '').replace(/\/+$/, '')
+  if (!target) return null
+  return getServerList().find((item) => item.url === target) || null
+}
+
+/**
+ * 保存（新增或更新）服务条目。
+ * 地址已存在时更新该条目的名称与当前凭证快照，否则追加新条目并按名称去重。
+ * @param {object} entry { name, url, token?, userInfo? }
+ * @returns {object} 保存后的完整条目
+ */
+export function saveServerEntry({ name, url, token = '', userInfo = null }) {
+  const normalizedUrl = String(url || '').trim().replace(/\/+$/, '')
+  const list = getServerList()
+  let entry = list.find((item) => item.url === normalizedUrl)
+  if (entry) {
+    // 地址已存在：更新名称与凭证快照
+    if (name) entry.name = name
+    if (token) entry.token = token
+    if (userInfo) entry.userInfo = userInfo
+    entry.savedAt = Date.now()
+  } else {
+    // 新增：名称为空时取地址主机部分，重名时追加序号
+    let finalName = String(name || '').trim()
+    if (!finalName) {
+      try {
+        finalName = new URL(normalizedUrl).host
+      } catch (e) {
+        finalName = normalizedUrl
+      }
+    }
+    if (list.some((item) => item.name === finalName)) {
+      let seq = 2
+      while (list.some((item) => item.name === `${finalName}${seq}`)) seq += 1
+      finalName = `${finalName}${seq}`
+    }
+    entry = { name: finalName, url: normalizedUrl, token: token || '', userInfo: userInfo || null, savedAt: Date.now() }
+    list.push(entry)
+  }
+  setServerList(list)
+  return entry
+}
+
+/**
+ * 删除服务条目。
+ * 若删除的是当前激活服务：激活关系切回剩余列表的第一项（可能为空），
+ * 其凭证一并写入单值键（切过去时 token 未过期即可直接使用）。
+ * @param {string} url 要删除的服务地址
+ * @returns {boolean} 是否发生删除
+ */
+export function removeServerEntry(url) {
+  const target = String(url || '').replace(/\/+$/, '')
+  const list = getServerList()
+  const index = list.findIndex((item) => item.url === target)
+  if (index < 0) return false
+  const removedIsCurrent = target === getServerUrl()
+  list.splice(index, 1)
+  setServerList(list)
+  if (removedIsCurrent) {
+    const next = list[0] || null
+    applyServerEntry(next)
+  }
+  return true
+}
+
+/**
+ * 将服务条目应用为当前激活服务（切换/删除后的联动核心）。
+ * 把条目的 url/token/userInfo 写入单值键，条目为空时清空凭证类单值键。
+ * @param {object|null} entry 服务条目，null 表示无任何服务
+ */
+export function applyServerEntry(entry) {
+  if (!entry) {
+    removeStorage(STORAGE_KEYS.SERVER_URL)
+    removeStorage(STORAGE_KEYS.TOKEN)
+    removeStorage(STORAGE_KEYS.USER_INFO)
+    return
+  }
+  setServerUrl(entry.url)
+  setToken(entry.token || '')
+  setUserInfo(entry.userInfo || {})
+}
+
+/**
+ * 切换激活服务（按地址）。
+ * 条目存在时写入单值键并返回 true；未命中返回 false（由调用方提示）。
+ * @param {string} url 目标服务地址
+ * @returns {boolean} 是否切换成功
+ */
+export function switchServer(url) {
+  const entry = findServerByUrl(url)
+  if (!entry) return false
+  applyServerEntry(entry)
+  return true
 }

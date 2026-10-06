@@ -6,7 +6,7 @@
  * - GET  /getInfo      当前登录用户信息
  * - POST /logout       退出登录
  */
-import { request, get } from '../utils/request'
+import { request } from '../utils/request'
 
 /**
  * 获取图形验证码。
@@ -73,10 +73,13 @@ export function login({ username, password, code = '', uuid = '' }) {
 
 /**
  * 获取当前登录用户信息。
+ * @param {object} [options] 附加请求配置
+ * @param {boolean} [options.silent401] 为 true 时 401 不触发全局清凭证+跳登录
+ *   （仅 reject 带 isAuthError 标记的错误），供设置页探测服务凭证有效性使用
  * @returns {Promise<object>} 统一响应体，user 字段为用户信息（含 userId / userName / permissions 等）
  */
-export function getUserInfo() {
-  return get('/getInfo')
+export function getUserInfo(options = {}) {
+  return request({ url: '/getInfo', ...options })
 }
 
 /**

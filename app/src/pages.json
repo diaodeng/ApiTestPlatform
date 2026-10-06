@@ -4,6 +4,7 @@
       "path": "pages/ticket/list",
       "style": {
         "navigationBarTitleText": "工单",
+        "navigationStyle": "custom",
         "enablePullDownRefresh": false
       }
     },
@@ -19,7 +20,13 @@
     {
       "path": "pages/mine/mine",
       "style": {
-        "navigationBarTitleText": "我的"
+        "navigationBarTitleText": "个人中心"
+      }
+    },
+    {
+      "path": "pages/settings/settings",
+      "style": {
+        "navigationBarTitleText": "设置"
       }
     },
     {

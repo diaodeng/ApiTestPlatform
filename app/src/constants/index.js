@@ -10,7 +10,9 @@ export const STORAGE_KEYS = {
   /** 登录令牌 */
   TOKEN: 'app_token',
   /** 登录用户信息（JSON 字符串） */
-  USER_INFO: 'app_user_info'
+  USER_INFO: 'app_user_info',
+  /** 服务列表（JSON 字符串，数组：[{ name, url, token, userInfo, savedAt }]） */
+  SERVER_LIST: 'app_server_list'
 }
 
 // 后端统一响应码
@@ -22,10 +24,16 @@ export const RESPONSE_CODE = {
 }
 
 // 未设置服务器地址时的提示文案
-export const MSG_NO_SERVER = '请先在“我的”页设置服务器地址'
+export const MSG_NO_SERVER = '请先在“设置”中添加服务'
 
 // 登录页路由路径（401 兜底跳转用）
 export const ROUTE_LOGIN = '/pages/login/login'
+
+// 个人中心页路由路径（工单列表顶部头像入口）
+export const ROUTE_MINE = '/pages/mine/mine'
+
+// 设置页路由路径（工单列表顶部菜单入口，含服务管理）
+export const ROUTE_SETTINGS = '/pages/settings/settings'
 
 // 工单状态选项（默认枚举，与 web 端 web/src/views/ticket/constants.js 保持一致；
 // 运行时会用 GET /ticket/workflow/config 的动态状态配置覆盖/合并，未映射的编码直接显示原值）
