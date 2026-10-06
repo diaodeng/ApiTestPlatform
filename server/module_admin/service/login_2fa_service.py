@@ -236,12 +236,11 @@ class Login2FAService:
                         remark=remark,
                     ))
             sync_db.commit()
-        # 刷新系统参数缓存，保证所有 worker 立即生效
-        keys = [
-            f"{RedisInitKeyConfig.SYS_CONFIG.get('key')}:{item[1]}" for item in items
-        ]
-        if keys:
-            await redis.delete(*keys)
+        # 以新值直接覆盖 Redis 缓存键（与启动时 init_cache_sys_config_services 的键值语义一致）。
+        # 不能只删除键：读路径仅查缓存，删除后读取得到 None 会被当作默认关闭值，
+        # 且直接写值对多 worker 部署也即时生效。
+        for _, config_key, config_value, _ in items:
+            await redis.set(f"{RedisInitKeyConfig.SYS_CONFIG.get('key')}:{config_key}", config_value)
 
     @classmethod
     def ensure_param_config_rows(cls, db) -> None:
@@ -438,12 +437,30 @@ class Login2FAService:
     async def get_user_2fa_page_list(cls, query_db, query_object, is_page: bool = True):
         """
         分页查询用户二次认证绑定列表（管理员端）
+        DAO 联表分页返回的每行是 [用户字典, 绑定字典] 数组结构（未绑定时第二元素无有效字段），
+        此处展平为单一对象并剔除敏感字段（secretEnc/recoveryCodesEnc 不出接口）。
         :param query_db: 异步orm对象
         :param query_object: 查询参数对象
         :param is_page: 是否分页
-        :return: 分页数据对象
+        :return: 分页数据对象（rows 为扁平的用户绑定信息列表）
         """
-        return await User2faDao.get_user_2fa_page_list(query_db, query_object, is_page)
+        page_result = await User2faDao.get_user_2fa_page_list(query_db, query_object, is_page)
+        if is_page and hasattr(page_result, 'rows'):
+            flat_rows = []
+            for row in page_result.rows:
+                if isinstance(row, list) and len(row) == 2:
+                    user_dict, fa = row[0] or {}, row[1]
+                    merged = dict(user_dict)
+                    if isinstance(fa, dict) and fa.get('method'):
+                        # 仅合并展示所需字段，密钥密文与恢复码哈希不下发
+                        for key in ('method', 'target', 'status', 'createTime'):
+                            if key in fa:
+                                merged[key] = fa[key]
+                    flat_rows.append(merged)
+                else:
+                    flat_rows.append(row)
+            page_result.rows = flat_rows
+        return page_result
 
     @classmethod
     async def admin_reset_user_2fa(cls, user_id: int) -> None:
