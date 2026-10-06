@@ -435,6 +435,21 @@
         <text class="popup-title">发起 AI 分析</text>
         <view class="popup-tip-line">不填高级选项时后端按默认配置执行（Provider/Agent 取平台默认）</view>
         <view class="form-item">
+          <text class="form-label">分析日志（默认使用最新成功日志）</text>
+          <!-- 分析日志搜索选择：value=记录ID，不选择时提交不带 logPullRecordId，后端用最新成功日志 -->
+          <searchable-select
+            v-model="aiForm.logPullRecordId"
+            :options="aiLogPullSelectOptions"
+            placeholder="默认使用最新成功日志"
+            panel-title="选择分析日志"
+            search-placeholder="搜索记录ID/时间/门店"
+            :allow-create="false"
+            empty-text="该工单暂无拉取成功的日志"
+            @change="onAiLogPullChange"
+          />
+          <view class="popup-tip-line">选择后本次分析只使用指定日志；不选择则使用最新成功日志。</view>
+        </view>
+        <view class="form-item">
           <text class="form-label">额外说明（可选）</text>
           <textarea
             v-model="aiForm.extraInstruction"
@@ -487,7 +502,7 @@
           </view>
           <view class="form-item">
             <text class="form-label">Agent（可选，选 Provider 后自动带出绑定 Agent）</text>
-            <!-- Agent 搜索选择：label 回显「编码 - 名称」，allow-create 支持手填编码 -->
+            <!-- Agent 搜索选择：label 回显「名称 [编码]」，allow-create 支持手填编码 -->
             <searchable-select
               v-model="aiForm.agentCode"
               :options="aiAgentSelectOptions"
@@ -499,12 +514,17 @@
             />
           </view>
           <view class="form-item">
-            <text class="form-label">模型名称（可选，选 Provider 后默认带出）</text>
-            <input
+            <text class="form-label">模型（可选，选 Provider 后显示启用模型列表）</text>
+            <!-- 模型搜索选择：选项来自所选 Provider 的启用模型目录；未选 Provider 时占位提示 -->
+            <searchable-select
               v-model="aiForm.aiModelName"
-              class="popup-input"
-              placeholder="如 deepseek-v4-flash"
-              placeholder-class="input-placeholder"
+              :options="aiModelSelectOptions"
+              :placeholder="String(aiForm.aiProviderCode).trim() ? '留空使用 Provider 默认模型' : '请先选择 Provider'"
+              panel-title="选择模型"
+              search-placeholder="搜索模型名称"
+              :allow-create="false"
+              :disabled="!String(aiForm.aiProviderCode).trim()"
+              empty-text="该 Provider 暂无启用模型，可留空使用默认模型"
             />
           </view>
         </template>
@@ -585,6 +605,7 @@ import {
   getLogPullVendorStoreOptions,
   listAiProviderOptions,
   listAgentAll,
+  listAiProviderModelOptions,
   pickFirstFilled
 } from '../../api/ticket'
 import {
@@ -726,29 +747,67 @@ const aiForm = ref({
   logAnalysisMode: 'hybrid',
   agentCode: '',
   aiProviderCode: '',
-  aiModelName: ''
+  aiModelName: '',
+  logPullRecordId: ''
 })
-// AI 高级参数选项（Provider/Agent），展开高级区时才加载
+// AI 高级参数选项（Provider/Agent/模型），展开高级区时才加载
 const aiProviderOptions = ref([])
 const aiAgentOptions = ref([])
 const aiAdvancedVisible = ref(false)
+/** 模型下拉选项：选择 Provider 后按编码拉取启用模型（对齐 web useAiProviderModelOptions） */
+const aiModelOptions = ref([])
+/** 分析日志下拉选项：当前工单拉取成功的日志记录，默认选最新一条（对齐 web loadAiAnalysisLogPullOptions） */
+const aiLogPullOptions = ref([])
+const aiLogPullLoading = ref(false)
 
-/** Provider 搜索选择组件选项（value=编码，label=「编码 - 名称」，无名时回退编码） */
+/** Provider 搜索选择组件选项（value=编码，label=「编码 - 名称 - 默认模型」，对齐 web formatProviderOption） */
 const aiProviderSelectOptions = computed(() =>
   aiProviderOptions.value.map((item) => {
     const code = String(item.providerCode || '').trim()
     const name = String(item.providerName || '').trim()
-    return { value: code, label: [code, name].filter(Boolean).join(' - ') }
+    const defaultModel = String(item.defaultModel || '').trim()
+    return {
+      value: code,
+      label: [code, name, defaultModel ? `- ${defaultModel}` : ''].filter(Boolean).join(' - ')
+    }
   })
 )
 
-/** Agent 搜索选择组件选项（value=编码，label=「编码 - 名称」，无名时回退编码） */
+/** Agent 搜索选择组件选项（value=编码，label=「名称 [编码]」，对齐 web 模板写法） */
 const aiAgentSelectOptions = computed(() =>
   aiAgentOptions.value.map((item) => {
     const code = String(item.agentCode || '').trim()
     const name = String(item.agentName || '').trim()
-    return { value: code, label: [code, name].filter(Boolean).join(' - ') }
+    return { value: code, label: `${name || code} [${code}]` }
   })
+)
+
+/** 模型搜索选择组件选项（value=modelId，label=显示名或 modelId） */
+const aiModelSelectOptions = computed(() =>
+  aiModelOptions.value.map((item) => ({
+    value: String(item.modelId || '').trim(),
+    label: String(item.displayName || item.modelId || '').trim()
+  }))
+)
+
+/**
+ * 分析日志下拉选项 label：#记录ID · 时间 · 门店/POS（对齐 web formatAiAnalysisLogPullOption）。
+ * id 为 BIGINT，字符串拼接展示不做 Number 转换。
+ */
+function formatAiLogPullOption(record) {
+  if (!record) return '-'
+  const timeText = record.modifyTime || record.finishedAt || record.createTime || '无时间'
+  const posText = record.posNo ? `POS${record.posNo}` : ''
+  const locationText = [record.storeId, posText].filter(Boolean).join(' / ')
+  return `#${record.id} · ${timeText}${locationText ? ` · ${locationText}` : ''}`
+}
+
+/** 分析日志搜索选择组件选项（value=记录ID 字符串） */
+const aiLogPullSelectOptions = computed(() =>
+  aiLogPullOptions.value.map((item) => ({
+    value: String(item.id),
+    label: formatAiLogPullOption(item)
+  }))
 )
 // AI 任务详情弹层
 const aiDetailVisible = ref(false)
@@ -1373,7 +1432,7 @@ async function doSubmitLogPull() {
   }
 }
 
-/** 打开发起 AI 弹层（默认收起高级参数，展开时才拉 Provider/Agent 选项） */
+/** 打开发起 AI 弹层（默认收起高级参数，展开时才拉 Provider/Agent 选项；日志选项弹层打开即拉） */
 function openAiPopup() {
   aiForm.value = {
     extraInstruction: '',
@@ -1381,10 +1440,38 @@ function openAiPopup() {
     logAnalysisMode: 'hybrid',
     agentCode: '',
     aiProviderCode: '',
-    aiModelName: ''
+    aiModelName: '',
+    logPullRecordId: ''
   }
+  aiModelOptions.value = []
+  aiLogPullOptions.value = []
   aiAdvancedVisible.value = false
   aiPopupVisible.value = true
+  loadAiLogPullOptions()
+}
+
+/**
+ * 加载当前工单拉取成功的日志记录（供「分析日志」下拉选择）。
+ * 默认选中最新一条成功记录（rows 已按 create_time 倒序）；失败静默，选项为空时提交不带 logPullRecordId，
+ * 后端按默认口径使用最新成功日志（对齐 web loadAiAnalysisLogPullOptions）。
+ */
+async function loadAiLogPullOptions() {
+  if (!ticketId.value) return
+  aiLogPullLoading.value = true
+  try {
+    const result = await listTicketLogPulls(ticketId.value, { pageNum: 1, pageSize: 100, status: 'success' })
+    const rows = result.rows || []
+    aiLogPullOptions.value = rows
+    const selected = String(aiForm.value.logPullRecordId || '')
+    if (!rows.some((item) => String(item.id) === selected)) {
+      aiForm.value.logPullRecordId = rows.length ? String(rows[0].id) : ''
+    }
+  } catch (e) {
+    console.warn('[detail] 分析日志选项加载失败', e)
+    aiLogPullOptions.value = []
+  } finally {
+    aiLogPullLoading.value = false
+  }
 }
 
 /** 展开/收起 AI 高级参数区；首次展开时加载 Provider 与 Agent 选项 */
@@ -1399,7 +1486,13 @@ async function toggleAiAdvanced() {
       aiProviderOptions.value = Array.isArray(providerResult && providerResult.data)
         ? providerResult.data
         : []
-      aiAgentOptions.value = agentResult && Array.isArray(agentResult.rows) ? agentResult.rows : []
+      // isPage=false 时 /qtr/agent/list 的列表在响应 data 字段（web 端同款），rows 仅分页模式使用
+      aiAgentOptions.value =
+        agentResult && Array.isArray(agentResult.data)
+          ? agentResult.data
+          : agentResult && Array.isArray(agentResult.rows)
+            ? agentResult.rows
+            : []
     } catch (e) {
       console.warn('[detail] AI 高级参数选项加载失败', e)
     }
@@ -1407,17 +1500,29 @@ async function toggleAiAdvanced() {
 }
 
 /**
- * Provider 变更（搜索选择或手填）：联动回填其绑定 Agent 与默认模型（对齐 web applyAiAnalysisProviderAgent）。
- * v-model 已写回 aiProviderCode，此处只负责联动语义；手填编码不在选项中时查不到绑定项，保持原值不清空。
+ * Provider 变更（搜索选择或手填）：联动回填其绑定 Agent，并拉取该 Provider 启用模型列表。
+ * 模型值清空后由后端按 Provider 默认模型解析（对齐 web handleAiAnalysisProviderChange）；手填编码不在
+ * 选项中时查不到绑定项，保持 Agent 原值不清空。
  */
-function onAiProviderChange() {
+async function onAiProviderChange() {
   const providerCode = String(aiForm.value.aiProviderCode || '').trim()
   const provider = aiProviderOptions.value.find((item) => item.providerCode === providerCode)
   const boundAgent = String((provider && provider.preferredAgentCode) || '').trim()
   if (boundAgent) aiForm.value.agentCode = boundAgent
-  const defaultModel = String((provider && provider.defaultModel) || '').trim()
-  aiForm.value.aiModelName = defaultModel
+  aiForm.value.aiModelName = ''
+  aiModelOptions.value = []
+  if (!providerCode) return
+  try {
+    const result = await listAiProviderModelOptions(providerCode)
+    aiModelOptions.value = Array.isArray(result.data) ? result.data : []
+  } catch (e) {
+    console.warn('[detail] Provider 模型列表加载失败', e)
+    aiModelOptions.value = []
+  }
 }
+
+/** 分析日志值变化（选择或清除）：v-model 已写回，空值表示不指定、后端用最新成功日志 */
+function onAiLogPullChange() {}
 
 /** 提交 AI 分析任务（基础参数 + 可选高级参数，字段对齐 web payload） */
 async function submitAiAnalysis() {
@@ -1435,6 +1540,10 @@ async function submitAiAnalysis() {
     if (String(form.agentCode).trim()) payload.agentCode = String(form.agentCode).trim()
     if (String(form.aiProviderCode).trim()) payload.aiProviderCode = String(form.aiProviderCode).trim()
     if (String(form.aiModelName).trim()) payload.aiModelName = String(form.aiModelName).trim()
+    // 分析日志：默认不携带（后端用最新成功日志），用户明确选择后按指定记录分析
+    if (String(form.logPullRecordId || '').trim()) {
+      payload.logPullRecordId = Number(form.logPullRecordId)
+    }
     await addTicketAiAnalysis(ticketId.value, payload)
     uni.showToast({ title: 'AI 分析任务已提交', icon: 'success' })
     aiPopupVisible.value = false

@@ -195,8 +195,18 @@ export function listAiProviderOptions() {
 
 /**
  * 查询 Agent 列表（qtr 平台）。
- * @returns {Promise<object>} rows: [{ agentCode, agentName, ... }]
+ * isPage=false 时数据在响应 data 字段（web 端 useOptions 同款读取方式）。
+ * @returns {Promise<object>} data: [{ agentCode, agentName, ... }]
  */
 export function listAgentAll() {
   return get('/qtr/agent/list', { isPage: false })
+}
+
+/**
+ * 按 Provider 编码查询已启用模型下拉选项（工单分析选模型用）。
+ * @param {string} providerCode Provider 编码
+ * @returns {Promise<object>} data: [{ modelId, displayName }]
+ */
+export function listAiProviderModelOptions(providerCode) {
+  return get(`/system/aiprovider/options/${providerCode}/models`)
 }
