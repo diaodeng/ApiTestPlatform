@@ -196,8 +196,13 @@ async function handleVerify() {
     try {
       const info = await getUserInfo()
       const user = info.user || info.data || {}
-      setUserInfo(user)
-      saveServerEntry({ url, token, userInfo: user })
+      // permissions 是 /getInfo 顶层字段（不在 user 内），并入快照供前端按钮级权限显隐
+      const userWithPerms = {
+        ...user,
+        permissions: Array.isArray(info.permissions) ? info.permissions : []
+      }
+      setUserInfo(userWithPerms)
+      saveServerEntry({ url, token, userInfo: userWithPerms })
     } catch (e) {
       console.warn('[verify2fa] 用户信息获取失败', e)
       saveServerEntry({ url, token })

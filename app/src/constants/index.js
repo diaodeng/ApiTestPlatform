@@ -37,6 +37,92 @@ export const ROUTE_MINE = '/pages/mine/mine'
 // 设置页路由路径（工单列表顶部菜单入口，含服务管理）
 export const ROUTE_SETTINGS = '/pages/settings/settings'
 
+// 定时任务管理页路由路径（工单列表顶部菜单入口）
+export const ROUTE_JOB_LIST = '/pages/job/list'
+
+// 定时任务执行日志页路由路径（任务列表页跳转，可携带 taskId/taskName）
+export const ROUTE_JOB_LOG = '/pages/job/log'
+
+// 工单同步手动操作页路由路径（工单列表顶部菜单入口）
+export const ROUTE_SYNCOPS = '/pages/syncops/index'
+
+// 定时任务最近一次执行状态选项（lastStatus 取值，与后端执行日志状态一致）
+export const JOB_STATUS_OPTIONS = [
+  { label: '成功', value: 'success' },
+  { label: '失败', value: 'failed' },
+  { label: '运行中', value: 'running' },
+  { label: '已跳过', value: 'skipped' }
+]
+
+// 定时任务触发方式选项（执行日志 triggerType 取值）
+export const JOB_TRIGGER_TYPE_OPTIONS = [
+  { label: '定时调度', value: 'scheduler' },
+  { label: '手动触发', value: 'manual' },
+  { label: '一次性', value: 'once' }
+]
+
+// 定时任务调度类型选项（scheduleType 取值）
+export const JOB_SCHEDULE_TYPE_OPTIONS = [
+  { label: 'cron 表达式', value: 'crontab' },
+  { label: '固定间隔', value: 'interval' },
+  { label: '一次性', value: 'one_off' }
+]
+
+/**
+ * 根据任务最近执行状态编码取中文标签。
+ * @param {string} value 状态编码
+ * @returns {string} 中文标签，未知时返回原值
+ */
+export function getJobStatusLabel(value) {
+  const found = JOB_STATUS_OPTIONS.find((item) => item.value === value)
+  return found ? found.label : value || '-'
+}
+
+/**
+ * 根据任务最近执行状态编码取展示配色类型。
+ * @param {string} value 状态编码
+ * @returns {string} success / danger / warning / info
+ */
+export function getJobStatusColorType(value) {
+  const mapping = {
+    success: 'success',
+    failed: 'danger',
+    running: 'warning',
+    skipped: 'info'
+  }
+  return mapping[value] || 'info'
+}
+
+/**
+ * 根据触发方式编码取中文标签。
+ * @param {string} value 触发方式编码
+ * @returns {string} 中文标签，未知时返回原值
+ */
+export function getJobTriggerTypeLabel(value) {
+  const found = JOB_TRIGGER_TYPE_OPTIONS.find((item) => item.value === value)
+  return found ? found.label : value || '-'
+}
+
+/**
+ * 根据任务调度配置生成可读的调度描述。
+ * @param {object} job 任务对象（含 scheduleType/cronExpression/intervalEvery/intervalPeriod/oneOffEta）
+ * @returns {string} 调度描述文本
+ */
+export function getJobScheduleDesc(job = {}) {
+  if (job.scheduleType === 'crontab') {
+    return job.cronExpression || '-'
+  }
+  if (job.scheduleType === 'interval') {
+    const periodMap = { seconds: '秒', minutes: '分钟', hours: '小时', days: '天' }
+    const unit = periodMap[job.intervalPeriod] || job.intervalPeriod || ''
+    return `每 ${job.intervalEvery ?? '-'} ${unit}`
+  }
+  if (job.scheduleType === 'one_off') {
+    return `一次性：${job.oneOffEta || '-'}`
+  }
+  return '-'
+}
+
 // 工单状态选项（默认枚举，与 web 端 web/src/views/ticket/constants.js 保持一致；
 // 运行时会用 GET /ticket/workflow/config 的动态状态配置覆盖/合并，未映射的编码直接显示原值）
 export const TICKET_STATUS_OPTIONS = [

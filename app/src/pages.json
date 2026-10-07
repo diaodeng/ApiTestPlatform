@@ -1,4 +1,10 @@
 {
+  "easycom": {
+    "autoscan": true,
+    "custom": {
+      "^sync-(.*)": "@/components/syncops/sync-$1.vue"
+    }
+  },
   "pages": [
     {
       "path": "pages/ticket/list",
@@ -27,6 +33,26 @@
       "path": "pages/settings/settings",
       "style": {
         "navigationBarTitleText": "设置"
+      }
+    },
+    {
+      "path": "pages/job/list",
+      "style": {
+        "navigationBarTitleText": "定时任务",
+        "enablePullDownRefresh": true
+      }
+    },
+    {
+      "path": "pages/job/log",
+      "style": {
+        "navigationBarTitleText": "执行日志",
+        "enablePullDownRefresh": true
+      }
+    },
+    {
+      "path": "pages/syncops/index",
+      "style": {
+        "navigationBarTitleText": "同步操作"
       }
     },
     {

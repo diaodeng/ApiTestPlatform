@@ -238,9 +238,14 @@ async function handleLogin() {
     try {
       const info = await getUserInfo()
       const user = info.user || info.data || {}
-      setUserInfo(user)
+      // permissions 是 /getInfo 顶层字段（不在 user 内），并入快照供前端按钮级权限显隐
+      const userWithPerms = {
+        ...user,
+        permissions: Array.isArray(info.permissions) ? info.permissions : []
+      }
+      setUserInfo(userWithPerms)
       // 服务列表快照：该服务的登录态与账号信息，供设置页切换服务时免登录复用
-      saveServerEntry({ url, token: result.access_token, userInfo: user })
+      saveServerEntry({ url, token: result.access_token, userInfo: userWithPerms })
     } catch (e) {
       // 用户信息拉取失败不阻塞登录；token 先落到单值键，服务快照仍记录 token
       console.warn('[login] 用户信息获取失败', e)

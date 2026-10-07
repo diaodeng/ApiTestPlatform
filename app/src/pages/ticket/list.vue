@@ -222,17 +222,28 @@ import {
   getProcessStatusColorType,
   getPriorityColor,
   ROUTE_MINE,
-  ROUTE_SETTINGS
+  ROUTE_SETTINGS,
+  ROUTE_JOB_LIST,
+  ROUTE_SYNCOPS
 } from '../../constants'
 import { isLoggedIn, getServerUrl } from '../../utils/storage'
+import { hasPermi } from '../../utils/permission'
 
 const PAGE_SIZE = 20
 
-// 顶部菜单项（page-header 菜单按钮展开后显示）
-const headerMenuItems = [
-  { key: 'ticket', label: '工单管理' },
-  { key: 'settings', label: '设置' }
-]
+// 顶部菜单项（page-header 菜单按钮展开后显示）。
+// 按登录用户权限过滤；权限快照缺失时全部展示，由后端 403 兜底（见 utils/permission.js）。
+const headerMenuItems = ref([])
+
+/** 依据权限重建顶部菜单项（onShow 时调用，登录/切服后自动生效） */
+function rebuildHeaderMenu() {
+  headerMenuItems.value = [
+    { key: 'ticket', label: '工单管理', visible: true },
+    { key: 'job', label: '定时任务', visible: hasPermi('monitor:job:list') },
+    { key: 'syncops', label: '同步操作', visible: hasPermi('ticket:sync:config:list') },
+    { key: 'settings', label: '设置', visible: true }
+  ].filter((item) => item.visible)
+}
 
 // 排序字段选项（label 供展示，value 为后端 sort_map 白名单键）
 const SORT_FIELD_OPTIONS = [
@@ -500,12 +511,16 @@ function goDetail(ticket) {
 
 /**
  * 顶部菜单项点击。
- * 工单管理为本页（收起菜单即可）；设置跳设置页管理服务。
+ * 工单管理为本页（收起菜单即可）；定时任务/同步操作/设置分别跳对应页面。
  * @param {string} key 菜单项 key
  */
 function onHeaderMenuSelect(key) {
   if (key === 'settings') {
     uni.navigateTo({ url: ROUTE_SETTINGS })
+  } else if (key === 'job') {
+    uni.navigateTo({ url: ROUTE_JOB_LIST })
+  } else if (key === 'syncops') {
+    uni.navigateTo({ url: ROUTE_SYNCOPS })
   }
 }
 
@@ -521,6 +536,8 @@ onShow(() => {
     uni.reLaunch({ url: '/pages/login/login' })
     return
   }
+  // 重建顶部菜单（登录/切服后权限变化时自动生效）
+  rebuildHeaderMenu()
   // 动态状态配置只拉一次（失败不重试，回退默认枚举）
   if (workflowStatusOptions.value === null && !workflowLoaded.value) {
     workflowLoaded.value = true
