@@ -537,16 +537,9 @@ class TicketSyncGroupPushService:
                 meta,
             )
 
-        if not cls.is_publish_ready(meta):
-            logger.info(
-                f"自动群推送跳过: ticket_no={ticket.ticket_no}, scene={scene}, "
-                f"reason=同步数据未发布就绪"
-            )
-            return (
-                {"skipped": True, "skipReason": "同步数据未发布就绪", "scene": scene},
-                ticket,
-                meta,
-            )
+        # 2026-10-07 起不再检查 publish_ready：工单基础信息推送只依赖推送条件，
+        # AI 处理中（publish_status=processing_ai）不再阻塞推送；
+        # publish_ready 闸门保留给内网 pending 拉取（交付时序）使用。
         if cls.is_group_push_sent_once(meta):
             logger.info(
                 f"自动群推送跳过: ticket_no={ticket.ticket_no}, scene={scene}, "
@@ -649,7 +642,10 @@ class TicketSyncGroupPushService:
         update_by: str,
     ) -> tuple[Ticket, dict[str, Any], dict[str, Any] | None]:
         """
-        根据 AI 状态收敛发布状态，并按需触发自动群推送。
+        收敛同步发布状态，并按需触发自动群推送。
+        2026-10-07 起工单基础信息自动群推送与 AI/日志拉取状态解耦：
+        AI 处理中时发布状态照旧置为 processing_ai（内网 pending 拉取仍要求
+        加工完成后再交付），但群推送不再等待 AI 终态，满足推送条件即推送。
         :param db: 数据库会话
         :param ticket: 工单对象
         :param sync_scene: 触发场景
@@ -674,22 +670,21 @@ class TicketSyncGroupPushService:
                 meta=meta,
                 update_by=update_by,
             )
-            return ticket, meta, {"skipped": True, "skipReason": "AI分析处理中，暂不推送", "scene": sync_scene}
-
-        reason = "AI分析已结束，允许对外发布" if ai_task_status else "后处理完成，允许对外发布"
-        meta = cls.set_publish_state(
-            meta,
-            ready=True,
-            status=cls.PUBLISH_STATUS_READY,
-            reason=reason,
-            ai_task_status=ai_task_status,
-        )
-        ticket = cls.persist_sync_meta(
-            db,
-            ticket=ticket,
-            meta=meta,
-            update_by=update_by,
-        )
+        else:
+            reason = "AI分析已结束，允许对外发布" if ai_task_status else "后处理完成，允许对外发布"
+            meta = cls.set_publish_state(
+                meta,
+                ready=True,
+                status=cls.PUBLISH_STATUS_READY,
+                reason=reason,
+                ai_task_status=ai_task_status,
+            )
+            ticket = cls.persist_sync_meta(
+                db,
+                ticket=ticket,
+                meta=meta,
+                update_by=update_by,
+            )
         config = TicketSyncConfigService.load_sync_config_sync(db)
         scope_decision = TicketAutomationScopeService.evaluate_ticket(db, config, ticket)
         if not scope_decision.eligible:
@@ -1005,12 +1000,8 @@ class TicketSyncGroupPushService:
                 f"AI结果回帖补发群消息跳过: ticket_no={ticket.ticket_no}, scene={sync_scene}, reason={reason}"
             )
             return False, ticket, meta, reason
-        if not cls.is_publish_ready(meta):
-            reason = "同步数据未发布就绪"
-            logger.info(
-                f"AI结果回帖补发群消息跳过: ticket_no={ticket.ticket_no}, scene={sync_scene}, reason={reason}"
-            )
-            return False, ticket, meta, reason
+        # 2026-10-07 起与 send_auto_group_message_once 对齐：不再检查 publish_ready，
+        # 补发判定只保留范围/场景/条件/去重/并发锁。
         result, ticket, meta = cls.send_auto_group_message_once(
             db,
             ticket=ticket,

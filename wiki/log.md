@@ -1,3 +1,12 @@
+## [2026-10-07] FIX | 工单基础信息群推送与 AI/日志状态解耦 + 日志拉取失败收敛
+
+- 触发：生产工单 INC00002088727（bitable_pull，revision=2）未发工单基础信息群消息。根因链：自动化创建日志拉取成功时把 `ai_analysis` 步骤标记 queued（via=log_pull_auto_ai，等拉取成功后提交 AI）→ 拉取轮询外部平台超时失败，失败路径不收敛，AI 任务从未创建 → `resolve_ai_pending_state` 把 queued 判为"AI 处理中"，`publish_status=processing_ai` → 自动群推送被 `publish_ready` 闸门（`send_auto_group_message_once` 内"同步数据未发布就绪"分支）无限期拦截，pending 拉取自愈走同一判定同样被拒，内网拉取一并阻塞。
+- 改造一（解耦，核心）：`finalize_publish_state_after_post_process` 在 AI pending 时不再提前 return，`publish_ready` 只保留给内网 pending 拉取；`send_auto_group_message_once`/`send_group_message_for_ai_reply` 删除 publish 就绪检查。入库满足条件（范围/场景/条件表达式）即推送，AI 终态补发对新工单变 no-op、对历史卡住工单仍有效；AI 终态回调多一次自然重试，回帖锚点更早建立。
+- 改造二（收敛）：新增 `TicketLogPullAiConvergenceService.converge_after_pull_failure`，在 `_fail_record`（覆盖轮询超时/外部失败/内容超限/重启清理 5 个调用方）与 `_process_submit`/`_process_download` 异常兜底接入；四重前置条件（automation 来源+autoAI 快照、queued+log_pull_auto_ai 标记、无活动 AI 任务、无其他存活自动化拉取）全部满足才把 `log_pull`/`ai_analysis` 置 failed 并恢复发布状态。手动拉取失败绝不收敛，AI 任务在跑绝不收敛（防止并发手动/自动拉取互相误伤）；不取消进行中拉取、不降级触发无日志 AI。
+- 结构：`mark_automation_step`+`_json_safe_value` 从 `TicketSyncAutomationService` 下沉到新增 `modules/ticket/util/sync_state_util.py`（log_pull 收敛链路需复用，而自动化服务模块级依赖 log_pull 服务，反向导入成环）；automation_service 22 处调用点同步更新，无旧入口残留。
+- 验证：新增 `tests/test_ticket_sync_group_push_decouple.py` 14 用例全过；存量 `test_ticket_sync_automation_reuse.py`（3 处 monkeypatch）、`test_ticket_sync_ai_extract_safety.py`（1 处直调，揪出 `_json_safe_value` 漏拷 datetime 分支）引用同步更新；工单域全量子集 549 passed/0 failed（test_post_async 6 个组合运行 sqlalchemy error 为存量基线，单跑通过）；改动文件 ruff 全过。
+- 遗留：存量卡住工单需手动提交 AI 分析解卡补推（不添加运行时自愈，遵用户要求）；文档 `web/public/docs/ticket-sync-automation.md`（发布状态/自动 AI/排障 Q6）与 changelog 已同步。
+
 ## [2026-10-06] FEATURE | App 日志拉取按路径参数示例选择（对齐 web）
 
 - 背景：web 端「发起日志拉取」按路径时提供「参数示例」下拉（平台配置 ticket.logPull.parameterExamples，随 vendor-store-options 接口 data.parameterExamples 返回，元素 {name, value}），选中填入 path；App 端缺失，仅手输框。

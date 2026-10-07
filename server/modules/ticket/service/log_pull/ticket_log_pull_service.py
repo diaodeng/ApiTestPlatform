@@ -66,6 +66,7 @@ from modules.ticket.enums.ticket_enums import (
 from modules.ticket.service.ai.ticket_auto_ai_analysis_condition_service import TicketAutoAiAnalysisConditionService
 from modules.ticket.service.core.ticket_version_service import TicketVersionService
 from modules.ticket.service.log_pull.ticket_log_post_process_service import TicketLogPostProcessService
+from modules.ticket.service.log_pull.ticket_log_pull_ai_convergence_service import TicketLogPullAiConvergenceService
 from modules.ticket.service.notification.ticket_notify_service import TicketNotifyService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.util.ticket_common_util import normalize_ticket_version_key
@@ -2973,6 +2974,7 @@ class TicketLogPullService:
                 )
             except Exception:
                 db.rollback()
+            cls._maybe_converge_auto_ai_after_failure(db, record_id, str(exc) or exc.__class__.__name__)
 
     @classmethod
     def _probe_external_status(cls, db: Session, record: TicketLogPullRecord) -> str:
@@ -3289,6 +3291,7 @@ class TicketLogPullService:
                 message="日志拉取流程执行异常",
                 detail=f"record_id={record.id}, error={error_message}",
             )
+            cls._maybe_converge_auto_ai_after_failure(db, record_id, error_message)
         finally:
             if temp_file_path and temp_file_path.exists():
                 try:
@@ -5065,6 +5068,38 @@ class TicketLogPullService:
             finished_at=datetime.now(),
             update_by="system",
         )
+        cls._maybe_converge_auto_ai_after_failure(db, record_id, error_message or status_desc)
+
+    @classmethod
+    def _maybe_converge_auto_ai_after_failure(cls, db: Session, record_id: int, failure_desc: str) -> None:
+        """
+        日志拉取失败终态后尝试收敛自动化 ai_analysis 排队标记。
+
+        自动 AI 只在拉取成功后才真正创建任务，失败路径若不收敛，工单
+        ai_analysis 步骤会永久停在 queued，发布状态卡在 processing_ai，
+        内网拉取与自动群推送被无限期阻塞。是否收敛由
+        TicketLogPullAiConvergenceService 的四重前置条件判定
+        （自动化来源+自动AI快照、queued 排队标记、无活动 AI 任务、
+        无其他进行中的自动化拉取），任何条件不满足直接跳过；
+        收敛自身异常只记日志，绝不影响拉取主链路。
+
+        :param db: 数据库会话
+        :param record_id: 到达失败/异常终态的记录ID
+        :param failure_desc: 失败原因描述
+        :return: 无
+        """
+        try:
+            record = TicketLogPullDao.get_record_meta_by_id(db, record_id)
+            if not record:
+                return
+            TicketLogPullAiConvergenceService.converge_after_pull_failure(
+                db,
+                record,
+                failure_desc=failure_desc,
+            )
+        except Exception as exc:
+            db.rollback()
+            logger.warning(f"日志拉取失败后自动AI步骤收敛异常: record_id={record_id}, error={exc}")
 
     @classmethod
     def _exception_record(

@@ -4,6 +4,7 @@ from datetime import datetime
 from modules.ticket.service.ai.ticket_light_ai_service import TicketLightAiService
 from modules.ticket.service.sync.ticket_sync_automation_service import TicketSyncAutomationService
 from modules.ticket.service.sync.ticket_sync_field_mapping_service import ModuleMappingResult
+from modules.ticket.util.sync_state_util import SyncStateUtil
 from modules.ticket.util.ticket_store_resolution_util import TicketStoreResolutionUtil
 
 
@@ -177,7 +178,7 @@ def test_module_mapping_result_is_json_safe_for_automation_detail():
 def test_automation_step_detail_converts_datetime_to_json_value():
     """自动化步骤审计中的时间对象必须转换后才能写入 JSON 扩展字段。"""
     meta: dict = {}
-    TicketSyncAutomationService.mark_automation_step(
+    SyncStateUtil.mark_automation_step(
         meta,
         step="log_pull",
         status="submitted",
