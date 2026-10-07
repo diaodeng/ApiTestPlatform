@@ -328,6 +328,7 @@ import {
   ROUTE_MINE,
   ROUTE_SETTINGS,
   ROUTE_JOB_LIST,
+  ROUTE_QTR_JOB_LIST,
   ROUTE_SYNCOPS,
   ROUTE_CASE_INDEX
 } from '../../constants'
@@ -345,6 +346,8 @@ function rebuildHeaderMenu() {
   headerMenuItems.value = [
     { key: 'ticket', label: '工单管理', visible: true },
     { key: 'job', label: '定时任务', visible: hasPermi('monitor:job:list') },
+    // QTR 业务任务与系统级定时任务共用页面（scope=qtr），权限码不同（qtr:job:*）
+    { key: 'qtrjob', label: 'QTR任务', visible: hasPermi('qtr:job:list') },
     { key: 'syncops', label: '同步操作', visible: hasPermi('ticket:sync:config:list') },
     {
       key: 'case',
@@ -804,6 +807,8 @@ function onHeaderMenuSelect(key) {
     uni.navigateTo({ url: ROUTE_SETTINGS })
   } else if (key === 'job') {
     uni.navigateTo({ url: ROUTE_JOB_LIST })
+  } else if (key === 'qtrjob') {
+    uni.navigateTo({ url: ROUTE_QTR_JOB_LIST })
   } else if (key === 'syncops') {
     uni.navigateTo({ url: ROUTE_SYNCOPS })
   } else if (key === 'case') {

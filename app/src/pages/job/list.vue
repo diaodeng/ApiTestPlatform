@@ -190,19 +190,26 @@
 
 <script setup>
 /**
- * 定时任务管理页（系统级 monitor job，移动端裁剪版）。
+ * 定时任务管理页（移动端裁剪版，双作用域复用）。
+ * 作用域由页面参数 scope 决定：
+ * - scope=sys（默认）：系统级定时任务 /monitor/job/*（web 端「系统监控-定时任务」同源）；
+ * - scope=qtr：QTR 业务任务 /qtr/job/*（web 端「QTR-定时任务管理」同源，
+ *   仅 owner_type=qtr 且叠加数据权限过滤，仅能看到本人/本部门的任务）。
+ * 两个作用域接口形态一致（后端共用同一套 camelCase VO），页面模板与交互完全复用，
+ * 仅 API 模块与部分文案按作用域切换。
  * 功能范围：
  * - 任务列表分页浏览（任务名/注册键搜索、启用状态与调度类型筛选）；
- * - 启用/停用（switch 开关 + 二次确认，停用会中断该任务的定时调度）；
+ * - 启用/停用（二次确认，停用会中断该任务的定时调度；sys 需 monitor:job:changeStatus，
+ *   qtr 需 qtr:job:edit 权限）；
  * - 立即执行一次（手动触发一次调度）；
  * - 运行中任务查看（实时快照，未开始的可取消、运行中的可终止）；
  * - 执行日志跳转（按任务过滤）与任务详情弹层。
  * 刻意不做（移动端低风险边界）：任务新增/编辑/删除、日志删除/清空/导出，
- * 这些留在 web 端「系统监控-定时任务」完成。
- * 接口：app/src/api/job.js（/monitor/job/*）。
+ * 这些留在 web 端完成。
+ * 接口：app/src/api/job.js（/monitor/job/*）、app/src/api/qtrJob.js（/qtr/job/*）。
  */
 import { ref, computed } from 'vue'
-import { onShow, onPullDownRefresh, onReachBottom } from '@dcloudio/uni-app'
+import { onLoad, onShow, onPullDownRefresh, onReachBottom } from '@dcloudio/uni-app'
 import {
   listJob,
   changeJobStatus,
@@ -212,6 +219,14 @@ import {
   terminateRunningJob
 } from '../../api/job'
 import {
+  listQtrJob,
+  changeQtrJobStatus,
+  runQtrJob,
+  listQtrRunningJobs,
+  cancelQtrRunningJob,
+  terminateQtrRunningJob
+} from '../../api/qtrJob'
+import {
   JOB_SCHEDULE_TYPE_OPTIONS,
   getJobStatusLabel,
   getJobStatusColorType,
@@ -219,6 +234,22 @@ import {
 } from '../../constants'
 
 const PAGE_SIZE = 20
+
+/** 页面作用域：sys=系统级定时任务（默认）；qtr=QTR 业务任务 */
+const scope = ref('sys')
+
+/**
+ * 当前作用域的任务接口集合（onLoad 时按 scope 装配，页面加载后不再变化）。
+ * 两套 API 函数签名完全对齐，调用方无需感知作用域差异。
+ */
+let jobApi = {
+  listJob,
+  changeJobStatus,
+  runJob,
+  listRunningJobs,
+  cancelRunningJob,
+  terminateRunningJob
+}
 
 // 启用状态筛选选项（null=全部）
 const ENABLED_FILTER_OPTIONS = [
@@ -265,12 +296,13 @@ const scheduleTypeFilterText = computed(() => {
   return found ? found.label : '调度类型'
 })
 
-/** 空态文案：区分"无任务"与"无匹配结果" */
-const emptyText = computed(() =>
-  keyword.value || enabledFilter.value !== null || scheduleTypeFilter.value
+/** 空态文案：区分"无任务"与"无匹配结果"（按作用域区分任务类型名称） */
+const emptyText = computed(() => {
+  const empty = scope.value === 'qtr' ? '暂无QTR任务' : '暂无定时任务'
+  return keyword.value || enabledFilter.value !== null || scheduleTypeFilter.value
     ? '没有符合条件的任务'
-    : '暂无定时任务'
-)
+    : empty
+})
 
 /** 加载更多文案 */
 const loadMoreText = computed(() => {
@@ -340,7 +372,7 @@ async function fetchList({ reset = false } = {}) {
     if (keyword.value.trim()) query.taskName = keyword.value.trim()
     if (enabledFilter.value !== null) query.enabled = enabledFilter.value
     if (scheduleTypeFilter.value) query.scheduleType = scheduleTypeFilter.value
-    const res = await listJob(query)
+    const res = await jobApi.listJob(query)
     const rows = res.rows || []
     total.value = Number(res.total || 0)
     jobList.value = reset ? rows : jobList.value.concat(rows)
@@ -405,7 +437,7 @@ function onToggleEnabled(job) {
         job.enabled = !nextEnabled
         return
       }
-      changeJobStatus(job.taskId, nextEnabled)
+      jobApi.changeJobStatus(job.taskId, nextEnabled)
         .then(() => {
           uni.showToast({ title: `${actionText}成功`, icon: 'success' })
           job.enabled = nextEnabled
@@ -428,7 +460,7 @@ function onRunOnce(job) {
     success: (res) => {
       if (!res.confirm) return
       uni.showLoading({ title: '提交中', mask: true })
-      runJob(job.taskId)
+      jobApi.runJob(job.taskId)
         .then(() => {
           uni.hideLoading()
           uni.showToast({ title: '已提交执行', icon: 'success' })
@@ -443,12 +475,13 @@ function onRunOnce(job) {
 }
 
 /**
- * 跳转执行日志页（携带任务过滤条件）。
+ * 跳转执行日志页（携带任务过滤条件与作用域参数）。
  * @param {object} job 任务对象
  */
 function goLog(job) {
+  const scopePart = scope.value === 'qtr' ? '&scope=qtr' : ''
   uni.navigateTo({
-    url: `/pages/job/log?taskId=${job.taskId}&taskName=${encodeURIComponent(job.taskName || '')}`
+    url: `/pages/job/log?taskId=${job.taskId}&taskName=${encodeURIComponent(job.taskName || '')}${scopePart}`
   })
 }
 
@@ -471,7 +504,7 @@ function openRunningPopup() {
 async function loadRunningJobs() {
   runningLoading.value = true
   try {
-    const res = await listRunningJobs()
+    const res = await jobApi.listRunningJobs()
     const items = Array.isArray(res.data) ? res.data : []
     runningJobs.value = items
     runningCount.value = items.length
@@ -492,7 +525,7 @@ function confirmCancelRunning(item) {
     content: `确定取消「${item.taskName || item.taskKey}」的待执行计划吗？`,
     success: (res) => {
       if (!res.confirm) return
-      cancelRunningJob(item.celeryTaskId).then(() => {
+      jobApi.cancelRunningJob(item.celeryTaskId).then(() => {
         uni.showToast({ title: '已取消', icon: 'success' })
         loadRunningJobs()
       })
@@ -510,13 +543,30 @@ function confirmTerminateRunning(item) {
     content: `确定终止「${item.taskName || item.taskKey}」吗？正在执行的任务将被中断。`,
     success: (res) => {
       if (!res.confirm) return
-      terminateRunningJob(item.celeryTaskId).then(() => {
+      jobApi.terminateRunningJob(item.celeryTaskId).then(() => {
         uni.showToast({ title: '已提交终止', icon: 'success' })
         loadRunningJobs()
       })
     }
   })
 }
+
+// 页面加载：解析作用域参数（?scope=qtr 进入 QTR 业务任务管理）
+onLoad((options) => {
+  if (options && options.scope === 'qtr') {
+    scope.value = 'qtr'
+    jobApi = {
+      listJob: listQtrJob,
+      changeJobStatus: changeQtrJobStatus,
+      runJob: runQtrJob,
+      listRunningJobs: listQtrRunningJobs,
+      cancelRunningJob: cancelQtrRunningJob,
+      terminateRunningJob: terminateQtrRunningJob
+    }
+    // 共用页面按作用域动态修正导航栏标题
+    uni.setNavigationBarTitle({ title: 'QTR任务' })
+  }
+})
 
 // 页面显示时刷新（从日志页返回时最近状态可能已变化）
 onShow(() => {

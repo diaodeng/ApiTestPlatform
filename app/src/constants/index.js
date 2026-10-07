@@ -43,6 +43,10 @@ export const ROUTE_JOB_LIST = '/pages/job/list'
 // 定时任务执行日志页路由路径（任务列表页跳转，可携带 taskId/taskName）
 export const ROUTE_JOB_LOG = '/pages/job/log'
 
+// QTR 定时任务管理页路由路径（工单列表顶部菜单入口；scope=qtr 复用定时任务页面，
+// 接口走 /qtr/job/*，仅 owner_type=qtr 且数据权限内可见的任务）
+export const ROUTE_QTR_JOB_LIST = '/pages/job/list?scope=qtr'
+
 // 工单同步手动操作页路由路径（工单列表顶部菜单入口）
 export const ROUTE_SYNCOPS = '/pages/syncops/index'
 

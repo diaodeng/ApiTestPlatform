@@ -2805,3 +2805,12 @@ updated: 2026-08-25
 - 处理：回退 page-meta；链式穿透改由弹层内部滚动器自身承担——`.tfv-scroll :deep(.uni-scroll-view) { overscroll-behavior: contain }`，只作用于弹层滚动器、不碰页面样式。touchmove 拦截与 scroll-view 定高（`flex:1; height:0`）两层修复保留。
 - 教训：uni-app page-meta 的 page-style 是单向应用、删除样式不可靠，不要用它做「开时锁、关时还原」的临时锁定。
 - 验证：build:h5 通过；产物确认 uni-page-meta 已移除、两条 CSS 规则正确；弹层滚动用户已确认恢复，页面滚动恢复待复测。
+
+## [2026-10-08] FEATURE | App 新增 QTR 定时任务管理（共用页面双作用域复用）
+
+- 背景：App 已有系统级定时任务管理（/monitor/job/*，owner_type=sys），QTR 业务定时任务（owner_type=qtr）无移动端入口；后端 /qtr/job/* 早已存在（web 端「QTR-定时任务管理」同源，链路 qtrJob_controller → module_hrm/service/job_service.py（OWNER_TYPE=qtr 门面）→ CeleryJobService 共用实现），纯前端接入即可。
+- 方案：与系统级任务共用页面 + `scope=qtr` 页面参数——两个作用域后端共用同一套 camelCase VO（module_task/celery_job_vo.py）接口形态一致，页面 onLoad 解析 scope 后装配对应 API 集（函数签名一一同构），模板/交互零改动复用；goLog 透传 scope，uni.setNavigationBarTitle 动态改标题「QTR任务/执行日志」。差异三点：数据范围（全部端点 GetDataScope(owner_user_id/owner_dept_id) 过滤 + 仅 owner_type=qtr）、权限码（列表/日志 qtr:job:list、详情与运行中快照 qtr:job:query、启停 qtr:job:edit 与系统级 changeStatus 不同、执行与取消/终止 qtr:job:run）、菜单入口按 qtr:job:list 显隐。
+- 改动：新增 app/src/api/qtrJob.js（8 个接口封装）；pages/job/list.vue 与 log.vue 双作用域改造（调用点收敛 jobApi.*/logApi，默认 scope=sys 行为不变）；constants 新增 ROUTE_QTR_JOB_LIST；ticket/list.vue 菜单加「QTR任务」项（hasPermi('qtr:job:list')）。无后端改动。
+- 验证：npm run build:h5 通过；grep 自查无残留裸 API 调用；权限码/请求体字段对照 qtrJob_controller.py 与 celery_job_vo.py 核对。未做真机联调（需测试账号绑定 qtr:job:* 权限后回归）。
+- 风险：QTR 任务数据权限过滤为服务端行为，App 不提示，用户看不到他人任务需以角色数据权限口径解释；裁剪范围与系统级一致（任务增删改/日志清理/worker-check 留 web 端）。
+- 文档：用户说明 web/public/docs/mobile_app.md（菜单六项/QTR 任务章节/FAQ/版本范围）、更新记录 web/public/docs/updates/2026-10-08-app-qtr-job-management.md、wiki concepts/mobile-app-architecture.md 已同步。

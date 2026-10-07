@@ -9,7 +9,7 @@ updated: 2026-10-08
 
 ## 定位
 
-`app/` 目录是基于 uni-app（Vue3 + Vite）的移动端应用，一套代码编译 Android / iOS 原生 App（后续可扩展编译微信/飞书小程序与 H5）。第一版覆盖工单查看与处理，2026-10-07 起新增定时任务管理与工单同步手动操作两类运维值班能力，后续规划用例执行、报告查看。
+`app/` 目录是基于 uni-app（Vue3 + Vite）的移动端应用，一套代码编译 Android / iOS 原生 App（后续可扩展编译微信/飞书小程序与 H5）。第一版覆盖工单查看与处理，2026-10-07 起新增定时任务管理与工单同步手动操作两类运维值班能力，2026-10-08 起定时任务管理扩展为双作用域（系统级 sys + QTR 业务任务），后续规划用例执行、报告查看。
 
 ## 技术选型
 
@@ -57,6 +57,7 @@ app/src
 │   ├── auth.js          # /captchaImage、/login（OAuth2 表单）、/getInfo、/logout
 │   ├── ticket.js        # /ticket/list、/ticket/{id}、assign、status、comments、日志拉取、AI、相似工单、日志查看等
 │   ├── job.js           # /monitor/job/*（2026-10-07）：list/{id}/changeStatus/run/running/cancel/terminate、/monitor/jobLog/list
+│   ├── qtrJob.js        # /qtr/job/*（2026-10-08）：与 job.js 函数签名一一同构（list/{id}/changeStatus/run/running/cancel/terminate、/qtr/jobLog/list），供 job 页面 scope=qtr 作用域装配
 │   ├── syncOps.js       # /ticket/sync/* 手动操作（2026-10-07）：催办、汇总、自定义统计、发群、补跑、自动分类、aiprompt 选项
 │   └── case.js          # 用例执行（2026-10-07 一期）：hrm/case/list(type=3)、qtr/suite/list、hrm/runner/test|runHistoryList|runHistory/{id}、hrm/report/list|errorSummary、hrm/env/all、hrm/project/list
 └── pages
@@ -64,8 +65,8 @@ app/src
     ├── ticket/list.vue  # 工单列表（page-header 导航头 + 关键字搜索 + 横向滚动筛选条：状态/日志AI/优先级/时间/排序 + 更多筛选抽屉
     │                    #   + 下拉刷新 + 上拉分页；菜单按权限过滤）
     ├── ticket/detail.vue# 工单详情（信息卡 + 全部字段查看弹层 + 描述 + 评论/协同消息 Tab + 评论/流转/转派弹层）
-    ├── job/list.vue     # 定时任务管理（2026-10-07）：筛选/启停（确认）/执行一次/详情/运行中弹层（取消/终止）
-    ├── job/log.vue      # 任务执行日志（2026-10-07）：状态/触发方式筛选，行展开详情（异常堆栈/Celery ID 可复制）
+    ├── job/list.vue     # 定时任务管理（2026-10-07；2026-10-08 起双作用域复用）：筛选/启停（确认）/执行一次/详情/运行中弹层（取消/终止）；?scope=qtr 切换为 QTR 业务任务（API 集按作用域装配，标题/空态文案区分）
+    ├── job/log.vue      # 任务执行日志（2026-10-07；scope=qtr 复用）：状态/触发方式筛选，行展开详情（异常堆栈/Celery ID 可复制）
     ├── syncops/index.vue# 同步操作主页（2026-10-07）：6 张折叠卡片，v-show 保活 + active 懒加载
     ├── case/index.vue   # 用例执行主页（2026-10-07 一期）：三 Tab（API用例/测试套件/报告），独立分页搜索；报告 Tab status=9 时每 3 秒静默轮询
     ├── case/report.vue  # 执行明细页（2026-10-07 一期）：reportId（报告摘要+errorSummary）/runId（用例历史）双模式
@@ -84,7 +85,7 @@ app/src
 - **编辑**（2026-10-07）：`updateServerEntry` 支持改名/改地址。仅改名不影响登录态（名称去重校验）；改地址时新旧地址登录态互不通用，凭证快照清空，当前服务改地址同步单值键并引导重新登录（可取消留在列表）；地址/名称与列表其他条目冲突时拒绝保存。
 - **登录页返回健壮化**（2026-10-07）：`handleCancel` 在页面栈无可退页面时兜底（已登录回工单列表），避免 `navigateBack` 无页可退表现为退出应用；「切换账号」从个人中心改为 `navigateTo` 进入且不再提前清凭证，取消返回时个人中心保持原登录态。
 - **删除**：删除当前服务时 `removeServerEntry` 自动把激活关系切到剩余第一项（无剩余则清空单值键）。
-- **入口**：工单列表 `navigationStyle: custom`，自绘 `page-header`（左菜单按钮下拉「工单管理/定时任务/同步操作/设置」，定时任务与同步操作按权限过滤显示 + 右头像进个人中心）；`--status-bar-height` 适配状态栏。原「我的」页服务器地址编辑已移除（语义由设置页多服务管理替代），「我的」改造为个人中心（账号信息/切换账号/关于/退出）。
+- **入口**：工单列表 `navigationStyle: custom`，自绘 `page-header`（左菜单按钮下拉六项：「工单管理/定时任务/QTR任务/同步操作/用例执行/设置」，定时任务按 `monitor:job:list`、QTR任务按 `qtr:job:list`、同步操作按 `ticket:sync:config:list`、用例执行按任一 hrm 相关权限过滤显示，onShow 时重建以覆盖切服后的权限变化 + 右头像进个人中心）；`--status-bar-height` 适配状态栏。原「我的」页服务器地址编辑已移除（语义由设置页多服务管理替代），「我的」改造为个人中心（账号信息/切换账号/关于/退出）。
 
 ## 与后端的对接契约（实测口径）
 
@@ -107,6 +108,7 @@ app/src
 - **日志查看**（2026-10-07）：「日志拉取」Tab 记录行「查看日志」→ `log-viewer-dialog` 弹窗（v-if 挂载即执行），链路对齐 web `LogViewerDialog` 核心：① 准备 `POST /ticket/logs/prepare`（body camelCase，超时 180s；先查 `GET /ticket/logs/prepare-progress`，后端已有准备任务在执行则轮询等待其完成，避免并发重复解压），轮询 1s 仅展示进度、成败以 prepare 返回为准；② 文件列表 `GET /ticket/logs/files`；③ 搜索 `POST /ticket/logs/search`（keywords 多关键字任一命中 / contextBefore=5 / contextAfter=5 / limit=200 / withContext=true 内联带出上下文，可按文件收敛范围）；④ 命中展开上下文（无内联时 `GET /ticket/logs/context` 按 10/10 补拉，snake_case 查询参数）；⑤ 异常摘要 `POST /ticket/logs/errors`（items 计数 + samples 样例）。移动端差异：不做内存曲线/高亮/列宽拖拽。权限：`ticket:logpull:query`（与日志拉取记录查询同权）。
 - **日志拉取回填**：发起弹窗回填链对齐 web `applyTicketDetailLogPullPrefill`：`externalSync.source` → `extraData.logPullHints/log_pull_hints` → `latestLogPull`；vendorId 兜底走 `GET /ticket/log-pull/project-vendor-maps/options` 按 `projectId` 匹配 `venderNo`。`storeId` 只接受 org_no 空间值，`log_pull_hints.sourceStoreCode`（store_code 空间）绝不回填提交字段。
 - **定时任务管理**（2026-10-07）：复用系统级 `/monitor/job/*`（web 端「系统监控-定时任务」同源，工单同步的调度任务都是 owner_type=sys 在这里管理；不选 `/qtr/job/*`，那是 QTR 业务任务且带数据权限过滤）。列表 `GET /monitor/job/list`（camelCase 查询 taskName/enabled/scheduleType/pageNum/pageSize，分页 `{rows,total}`）；启停 `PUT /monitor/job/changeStatus`（body `{taskId,enabled}`）、执行一次 `PUT /monitor/job/run`（`{taskId}`），均 `monitor:job:changeStatus` 权限；运行中快照 `GET /monitor/job/running` 返回 `runtimeState(active/reserved/scheduled)`，未开始可 `PUT running/cancel`、运行中可 `PUT running/terminate`（body `{celeryTaskId}`）；执行日志 `GET /monitor/jobLog/list`（status: success/failed/running/skipped，triggerType: scheduler/manual/once）。App 范围裁剪：只读+启停+执行一次+日志，不做任务增删改与日志清理（web 端完成）。
+- **QTR 定时任务管理**（2026-10-08）：复用 QTR 业务任务接口 `/qtr/job/*`（web 端「QTR-定时任务管理」同源，后端链路 `qtrJob_controller → module_hrm/service/job_service.py（OWNER_TYPE=qtr 门面）→ CeleryJobService 共用实现`），与系统级定时任务页面/交互完全同构，采用**共用页面 + `scope=qtr` 参数**复用（onLoad 装配 API 集，goLog 透传 scope，`uni.setNavigationBarTitle` 动态改标题）。差异三点：① 数据范围——全部端点经 `GetDataScope(owner_user_id/owner_dept_id)` 过滤且仅 owner_type=qtr，普通用户仅见本人/本部门任务；② 权限码——列表/日志 `qtr:job:list`、详情与运行中快照 `qtr:job:query`、**启停 `qtr:job:edit`**（与系统级 changeStatus 不同）、执行一次与取消/终止 `qtr:job:run`；③ 菜单入口「QTR任务」按 `qtr:job:list` 显隐。范围裁剪与系统级一致：不做任务增删改、日志清理与 worker-check（web 端完成）。
 - **同步手动操作**（2026-10-07）：web 端同步配置页「操作」页签的移动端版，接口全在 `/ticket/sync/*`。按人催办 `POST notify/person/preview|run`（`{userId,email}` 至少其一，全空=全量执行需确认；预览返回 `people[].rows[]` 明细，执行返回 `personResults[]`，sendMode 枚举 push_config/feishu_app/hybrid）；汇总统计 `POST notify/summary/run`（`{startTime,endTime}` 可选成对）；自定义统计 `POST custom-statistics/run`（`profileCodes` 空为全部启用方案、时间范围可选成对、`send=false` 仅统计；方案列表读 `GET /ticket/sync/automation` 配置的 `customStatisticsProfiles`，读取失败降级直执）；手动发群 `POST notify/group/send-by-ticket`（`{ticketNo,forcePush}`，响应含 `alreadySent/groupPushSentOnceUpdated`）；补跑 `POST automation/manual-run`（`{ticketNo,source:bitable|database}`）；自动分类 `GET auto-category/stats` + `POST auto-category/reclassify`（strategy 枚举 ai/regex/external_mapping，`regexRules` 为 JSON 数组，全量+强制组合二次确认）；AI 提示词选项 `GET /system/aiprompt/options?template_category=translate,knowledge,classification,analysis,common&enabled_only=true`。执行类权限 `ticket:sync:config:edit`，读/预览类 `ticket:sync:config:list`（aiprompt 选项需 `system:aiprompt:list`）；无权限 HTTP 200 + 业务码 403，request 封装统一 toast。
 - **前端权限显隐**（2026-10-07）：`utils/permission.js` 的 `hasPermi(perm)` 读登录快照 userInfo.permissions（`/getInfo` 顶层字段，登录/2FA 成功时并入快照与服务条目）；快照无该字段（旧版本登录）视为未知放行展示；工单列表顶部菜单按 `monitor:job:list` / `ticket:sync:config:list` 过滤「定时任务」「同步操作」入口，onShow 时重建以覆盖切换服务后的权限变化。
 - **用例执行一期**（2026-10-07）：API 用例 + 测试套件执行与结果查看（服务端执行链路，app 纯 HTTP 可闭环；Web/桌面用例执行依赖在线桌面 Agent 与长阻塞请求，编辑器为桌面级重交互，均留 web 端）。契约：`GET /hrm/case/list` **必传 type=3**；`POST /hrm/runner/test`（ids 数组 + runType 1用例/4套件 + env 必填 + isAsync=true 固定异步 + logLevel=20，响应 data 只有文本消息**不返回 reportId**，本次报告靠报告列表倒序识别）；报告 `GET /hrm/report/list`（status 9=执行中，终态 1=成功 2=失败，app 每 3 秒静默轮询）；明细 `GET /hrm/runner/runHistoryList`（**reportId/runId 必须至少传一**，单用例执行 runId=caseId）；结果 `GET /hrm/runner/runHistory/{detailId}` → `data.request.teststeps[]`（snake_case，response/logs 为对象或 gzip+base64 压缩串，经 utils/run-data.js 解压；断言失败在 `result.error_events[]`，条目 camelCase）。执行弹窗环境必填（`hrm/env/all`，需 `hrm:env:list`）；权限 `hrm:case:run`/`qtr:suite:list`/`hrm:report:list`/`hrm:history:list|detail`/`hrm:project:list`，菜单入口任一权限即显示。
@@ -146,8 +148,8 @@ H5 本地联调注意：后端 CORS 白名单需包含 dev server 来源（`serv
 - **详情页消息 Tab 慢的问题已根治**（2026-10-04 增量五）：已改走 web 端同款分页接口 `GET /ticket/{id}/messages/page`，全量 bundle 兜底路径已删除。
 - **详情 bundle 同步外呼问题（后端既有）**：`get_ticket_messages_bundle_sync` → `TicketSimilarityQueryService` 向量缺失时同步外呼 embedding 刷新；同步会话（`get_db`）在外部超时后连接失效触发 `PendingRollbackError` 500。属于后端问题，web 端同样受影响。
 - **日志查看的移动端裁剪**（2026-10-07）：上下文行数固定（搜索内联 5/5、补拉 10/10）、无内存曲线/高亮/列宽等重交互；完整深分析仍以网页端日志查看器为准。
-- V1.5 规划：用例执行触发 + 轮询进度（日志查看、定时任务管理、同步手动操作、用例执行一期已于 2026-10-07 落地）。
+- V1.5 规划：用例执行触发 + 轮询进度（日志查看、定时任务管理、同步手动操作、用例执行一期已于 2026-10-07 落地；QTR 定时任务管理（双作用域复用）已于 2026-10-08 落地）。
 - 用例执行二期（规划）：Web 用例/桌面用例执行触发（依赖在线 Agent；Web 用例有 run/{id} 3 秒进度轮询可复用，桌面执行接口同步阻塞到 Agent 跑完需处理长超时）、执行记录截图预览、报告导出。
 - V2 规划：报告列表 + uCharts 图表。
-- 权限依赖：定时任务菜单需角色绑定 `monitor:job:*`（系统监控-定时任务），同步操作需 `ticket:sync:config:list/edit`，用例执行需 `hrm:case:run`、`hrm:case:list`、`qtr:suite:list`、`hrm:report:list`、`hrm:history:list/detail`、`hrm:env:list`、`hrm:project:list`（角色绑定需管理员在角色管理手动勾选）；App 端菜单/按钮仅做显隐（快照无 permissions 字段时全展示），实际拦截由后端 403 兜底。
+- 权限依赖：定时任务菜单需角色绑定 `monitor:job:*`（系统监控-定时任务），QTR任务菜单需 `qtr:job:*`（QTR-定时任务管理，注意启停是 edit、执行是 run），同步操作需 `ticket:sync:config:list/edit`，用例执行需 `hrm:case:run`、`hrm:case:list`、`qtr:suite:list`、`hrm:report:list`、`hrm:history:list/detail`、`hrm:env:list`、`hrm:project:list`（角色绑定需管理员在角色管理手动勾选）；App 端菜单/按钮仅做显隐（快照无 permissions 字段时全展示），实际拦截由后端 403 兜底。
 - 推送：unipush 2.0（厂商通道）；版本更新：Android 应用内 APK 走自家 server 下载（勿用 Gitee 私有仓库，有 404 前科）。

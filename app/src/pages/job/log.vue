@@ -133,7 +133,9 @@
 
 <script setup>
 /**
- * 定时任务执行日志页（/monitor/jobLog/list，移动端只读裁剪版）。
+ * 定时任务执行日志页（移动端只读裁剪版，双作用域复用）。
+ * 作用域由页面参数 scope 决定：scope=sys（默认）走 /monitor/jobLog/list；
+ * scope=qtr 走 /qtr/jobLog/list（QTR 业务任务日志，仅本人/本部门可见）。
  * 功能范围：
  * - 执行日志分页浏览（任务名搜索、执行状态与触发方式筛选）；
  * - 支持从任务列表页携带 taskId 进入（只看该任务的日志）；
@@ -144,6 +146,7 @@
 import { ref, computed } from 'vue'
 import { onLoad, onPullDownRefresh, onReachBottom } from '@dcloudio/uni-app'
 import { listJobLog } from '../../api/job'
+import { listQtrJobLog } from '../../api/qtrJob'
 import {
   JOB_STATUS_OPTIONS,
   JOB_TRIGGER_TYPE_OPTIONS,
@@ -153,6 +156,15 @@ import {
 } from '../../constants'
 
 const PAGE_SIZE = 20
+
+/** 页面作用域：sys=系统级定时任务（默认）；qtr=QTR 业务任务 */
+const scope = ref('sys')
+
+/**
+ * 当前作用域的日志接口（onLoad 时按 scope 装配，页面加载后不再变化）。
+ * 两套 API 函数签名一致，调用方无需感知作用域差异。
+ */
+let logApi = listJobLog
 
 /** 日志列表与分页状态 */
 const logList = ref([])
@@ -268,7 +280,7 @@ async function fetchList({ reset = false } = {}) {
     if (keyword.value.trim()) query.taskName = keyword.value.trim()
     if (statusFilter.value) query.status = statusFilter.value
     if (triggerFilter.value) query.triggerType = triggerFilter.value
-    const res = await listJobLog(query)
+    const res = await logApi(query)
     const rows = res.rows || []
     total.value = Number(res.total || 0)
     logList.value = reset ? rows : logList.value.concat(rows)
@@ -306,13 +318,19 @@ function applyTriggerFilter() {
   fetchList({ reset: true })
 }
 
-// 页面加载：解析任务列表页带入的过滤参数
+// 页面加载：解析任务列表页带入的过滤参数与作用域参数
 onLoad((options) => {
   if (options && options.taskId) {
     taskId.value = options.taskId
   }
   if (options && options.taskName) {
     keyword.value = decodeURIComponent(options.taskName)
+  }
+  if (options && options.scope === 'qtr') {
+    scope.value = 'qtr'
+    logApi = listQtrJobLog
+    // 共用页面按作用域动态修正导航栏标题
+    uni.setNavigationBarTitle({ title: 'QTR执行日志' })
   }
   fetchList({ reset: true })
 })
