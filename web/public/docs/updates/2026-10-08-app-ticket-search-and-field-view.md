@@ -61,3 +61,14 @@
 - 根因二：详情页是页面级原生滚动（列表页为 100vh + 内部 scroll-view，故列表弹层从未暴露此问题），遮罩空白区滑动直接滚动下方页面。修复：遮罩加 `@touchmove.stop.prevent` 拦截，内容区加 `@touchmove.stop` 隔离（不影响内部 scroll-view 滚动）。
 - ~~兜底：详情页模板首节点加 `<page-meta :page-style="fieldViewerVisible ? 'overflow:hidden;' : ''" />` 锁页面滚动~~ **已回退**：真机验证发现 page-meta 关闭弹层后样式不还原（page-style 置空串不清除已应用样式），导致详情页永久无法滚动。链式穿透改由弹层内部滚动器自行阻断：`.tfv-scroll :deep(.uni-scroll-view) { overscroll-behavior: contain; }`——只作用于弹层滚动器、不触碰页面样式，无「关不掉」类回归风险。
 - 验证：`npm run build:h5` 重新构建通过，`uni-page-meta` 已从详情页包移除，定高与 overscroll-behavior 两条 CSS 规则确认编译正确；弹层可正常滚动（用户已确认），关闭弹层后详情页滚动恢复待用户复测。
+
+## 同类修复（定时任务详情弹层，2026-10-08 晚）
+
+用户复测后反馈：定时任务管理页的任务详情弹层存在同类问题——弹层内滑动实际滚动下方任务列表。
+
+- 根因：任务详情弹层沿用 `picker-body`（`max-height: 75vh; overflow-y: auto` 的普通 view），内容超长时普通 view 的内部滚动不可靠，手势落到页面级滚动（该页为页面级原生滚动）；其余短内容弹层则因无内部滚动，滑动直接带动页面。
+- 修复（`app/src/pages/job/list.vue`，与工单「全部字段」弹层同模式）：
+  - 任务详情弹层：body 加 `detail-body`（固定 80vh + 纵向 flex），键值对列表包进 `<scroll-view scroll-y>`，`.detail-scroll { flex: 1; height: 0; }` 定高 + `:deep(.uni-scroll-view) { overscroll-behavior: contain; }` 阻断链式穿透；
+  - 全部 4 个弹层（启用状态/调度类型/运行中/任务详情）：遮罩加 `@touchmove.stop.prevent`、内容区加 `@touchmove.stop`，滑动不再带动下方页面。
+- 验证：`build:h5` 通过；产物抽查确认 `.detail-scroll` 两条 CSS 规则与 8 个 `onTouchmove` 处理器（4 遮罩 + 4 内容区）均编译到位；真机手感待用户复测。
+- 备注：工单详情页 AI 任务详情弹层的三个大文本区块已用 `max-height` 定高滚动区（该场景可用），其弹层 body 本身若内容超长仍可能有轻微链式穿透，暂未接到反馈、未改动；如复测遇到可按同模式处理。

@@ -2814,3 +2814,11 @@ updated: 2026-08-25
 - 验证：npm run build:h5 通过；grep 自查无残留裸 API 调用；权限码/请求体字段对照 qtrJob_controller.py 与 celery_job_vo.py 核对。未做真机联调（需测试账号绑定 qtr:job:* 权限后回归）。
 - 风险：QTR 任务数据权限过滤为服务端行为，App 不提示，用户看不到他人任务需以角色数据权限口径解释；裁剪范围与系统级一致（任务增删改/日志清理/worker-check 留 web 端）。
 - 文档：用户说明 web/public/docs/mobile_app.md（菜单六项/QTR 任务章节/FAQ/版本范围）、更新记录 web/public/docs/updates/2026-10-08-app-qtr-job-management.md、wiki concepts/mobile-app-architecture.md 已同步。
+
+## [2026-10-08] FIX | 定时任务详情弹层滑动穿透（同「全部字段」模式修复）
+
+- 现象：任务详情弹层内滑动实际滚动下方任务列表页。
+- 根因：`picker-body`（普通 view + max-height/overflow-y:auto）内容超长时内部滚动不可靠，页面为页面级原生滚动，手势直接落页面滚动；短内容弹层则因无滚动区同样带动页面。
+- 修复（app/src/pages/job/list.vue）：详情弹层 body 改 `detail-body`（80vh 定高 flex 列）+ 键值列表包 `scroll-view`（`flex:1; height:0` 定高）+ `:deep(.uni-scroll-view){overscroll-behavior:contain}` 阻断链式穿透；4 个弹层统一遮罩 `@touchmove.stop.prevent` + 内容区 `@touchmove.stop`。与 ticket-field-viewer 同一修复模式，可复用。
+- 验证：build:h5 通过；产物确认 2 条 CSS 规则 + 8 个 onTouchmove 处理器编译到位；待真机复测。
+- 备注：同类隐患排查——工单详情 AI 任务详情弹层内部区块已有 max-height 定高滚动，body 链式穿透暂未反馈，遇反馈按同模式处理。

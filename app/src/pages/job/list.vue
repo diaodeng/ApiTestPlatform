@@ -32,8 +32,8 @@
     </view>
 
     <!-- 启用状态筛选弹层（单选） -->
-    <view v-if="enabledPickerVisible" class="popup-mask" @click="enabledPickerVisible = false">
-      <view class="picker-body" @click.stop>
+    <view v-if="enabledPickerVisible" class="popup-mask" @click="enabledPickerVisible = false" @touchmove.stop.prevent>
+      <view class="picker-body" @click.stop @touchmove.stop>
         <view class="picker-head">
           <text class="picker-title">启用状态</text>
           <text class="picker-clear" @click="resetEnabledFilter">重置</text>
@@ -57,8 +57,8 @@
     </view>
 
     <!-- 调度类型筛选弹层（单选） -->
-    <view v-if="schedulePickerVisible" class="popup-mask" @click="schedulePickerVisible = false">
-      <view class="picker-body" @click.stop>
+    <view v-if="schedulePickerVisible" class="popup-mask" @click="schedulePickerVisible = false" @touchmove.stop.prevent>
+      <view class="picker-body" @click.stop @touchmove.stop>
         <view class="picker-head">
           <text class="picker-title">调度类型</text>
           <text class="picker-clear" @click="draftScheduleType = ''">重置</text>
@@ -82,8 +82,8 @@
     </view>
 
     <!-- 运行中任务弹层：实时快照，支持取消/终止 -->
-    <view v-if="runningVisible" class="popup-mask" @click="runningVisible = false">
-      <view class="picker-body" @click.stop>
+    <view v-if="runningVisible" class="popup-mask" @click="runningVisible = false" @touchmove.stop.prevent>
+      <view class="picker-body" @click.stop @touchmove.stop>
         <view class="picker-head">
           <text class="picker-title">运行中任务</text>
           <text class="picker-clear" @click="loadRunningJobs">刷新</text>
@@ -112,14 +112,15 @@
       </view>
     </view>
 
-    <!-- 任务详情弹层 -->
-    <view v-if="detailVisible" class="popup-mask" @click="detailVisible = false">
-      <view class="picker-body" @click.stop>
+    <!-- 任务详情弹层：内容较长，内部 scroll-view 定高滚动；遮罩/内容区拦截 touchmove 防止穿透滚动下方列表页 -->
+    <view v-if="detailVisible" class="popup-mask" @click="detailVisible = false" @touchmove.stop.prevent>
+      <view class="picker-body detail-body" @click.stop @touchmove.stop>
         <view class="picker-head">
           <text class="picker-title">任务详情</text>
           <text class="picker-clear" @click="detailVisible = false">关闭</text>
         </view>
-        <view v-if="detailJob" class="detail-list">
+        <scroll-view v-if="detailJob" class="detail-scroll" scroll-y>
+          <view class="detail-list">
           <view class="detail-row"><text class="detail-label">任务名称</text><text class="detail-value">{{ detailJob.taskName || '-' }}</text></view>
           <view class="detail-row"><text class="detail-label">任务注册键</text><text class="detail-value" selectable>{{ detailJob.taskKey || '-' }}</text></view>
           <view class="detail-row"><text class="detail-label">调度类型</text><text class="detail-value">{{ scheduleTypeLabel(detailJob.scheduleType) }}</text></view>
@@ -137,7 +138,8 @@
           <view class="detail-row"><text class="detail-label">累计执行</text><text class="detail-value">{{ detailJob.runCount ?? 0 }} 次</text></view>
           <view v-if="detailJob.remark" class="detail-row"><text class="detail-label">备注</text><text class="detail-value">{{ detailJob.remark }}</text></view>
           <view class="detail-row"><text class="detail-label">创建</text><text class="detail-value">{{ detailJob.createBy || '-' }} · {{ formatTime(detailJob.createTime) }}</text></view>
-        </view>
+          </view>
+        </scroll-view>
       </view>
     </view>
 
@@ -667,6 +669,21 @@ onReachBottom(() => {
   border-radius: 24rpx 24rpx 0 0;
   padding: 32rpx 32rpx calc(32rpx + env(safe-area-inset-bottom));
   box-sizing: border-box;
+}
+/* 任务详情弹层专用：固定高度 + 纵向 flex，内部 scroll-view 定高滚动（与工单全部字段弹层同模式） */
+.detail-body {
+  height: 80vh;
+  display: flex;
+  flex-direction: column;
+  overflow-y: hidden;
+}
+/* 滚动区 flex:1 + height:0 定高；overscroll-behavior 阻断滚动到顶/底后链式带动下方页面 */
+.detail-scroll {
+  flex: 1;
+  height: 0;
+}
+.detail-scroll :deep(.uni-scroll-view) {
+  overscroll-behavior: contain;
 }
 .picker-head {
   display: flex;
