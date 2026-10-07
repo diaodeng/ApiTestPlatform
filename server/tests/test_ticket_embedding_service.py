@@ -1,11 +1,13 @@
+import asyncio
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
 from modules.ticket.entity.vo.ticket_vo import TicketEmbeddingRebuildRequestModel
 from modules.ticket.service.ai.ticket_embedding_service import ExternalEmbeddingUnavailableError, TicketEmbeddingService
+from modules.ticket.service.ai.ticket_hybrid_similarity_service import TicketHybridSimilarityService
 from modules.ticket.service.ai.ticket_similarity_query_service import TicketSimilarityQueryService
 
 
@@ -438,74 +440,97 @@ class TicketEmbeddingServiceTests(unittest.TestCase):
 
         embed_mock.assert_not_called()
 
-    def test_similarity_query_service_uses_cached_vector_context(self):
-        """按工单查相似工单应复用缓存向量上下文，不应调用外部 Embedding。"""
+    def test_similarity_query_service_async_uses_cached_vector_context(self):
+        """按工单查相似工单（异步链路）应复用缓存向量上下文，不应调用外部 Embedding。"""
         ticket = type("Ticket", (), {"ticket_id": 1})()
         config = {"provider": "embedding", "threshold": 0}
-        with (
-            patch.object(TicketEmbeddingService, "_embed_text_openai_compatible") as embed_mock,
-            patch(
-                "modules.ticket.service.ai.ticket_similarity_query_service.TicketDao.get_ticket_by_id_sync",
-                return_value=ticket,
-            ),
-            patch.object(TicketEmbeddingService, "get_similarity_config", return_value=config),
-            patch.object(
-                TicketEmbeddingService,
-                "get_ticket_embedding_context",
-                return_value={"status": "ready", "message": "", "vector": [1.0, 0.0, 0.0]},
-            ),
-            patch.object(
-                TicketEmbeddingService,
-                "search_tickets_by_vector",
-                return_value=[{"ticketId": 2, "score": 0.9}],
-            ) as search_mock,
-        ):
-            result = TicketSimilarityQueryService.search_similar_tickets_by_ticket(object(), 1, limit=5)
 
-        embed_mock.assert_not_called()
-        search_mock.assert_called_once()
+        async def scenario() -> dict:
+            with (
+                patch.object(TicketEmbeddingService, "_embed_text_openai_compatible_async") as embed_mock,
+                patch(
+                    "modules.ticket.service.ai.ticket_similarity_query_service.TicketDao.get_ticket_by_id",
+                    new=AsyncMock(return_value=ticket),
+                ),
+                patch.object(
+                    TicketEmbeddingService, "get_similarity_config_async", new=AsyncMock(return_value=config)
+                ),
+                patch.object(
+                    TicketEmbeddingService,
+                    "get_ticket_embedding_context_async",
+                    new=AsyncMock(return_value={"status": "ready", "message": "", "vector": [1.0, 0.0, 0.0]}),
+                ),
+                patch(
+                    "modules.ticket.service.ai.ticket_similarity_query_service.TicketDao.get_ticket_similarity_case",
+                    new=AsyncMock(return_value=None),
+                ),
+                patch.object(
+                    TicketHybridSimilarityService,
+                    "search_by_vector_async",
+                    new=AsyncMock(return_value=[{"ticketId": 2, "score": 0.9}]),
+                ) as search_mock,
+            ):
+                result = await TicketSimilarityQueryService.search_similar_tickets_by_ticket_async(
+                    object(), 1, limit=5
+                )
+                embed_mock.assert_not_called()
+                search_mock.assert_called_once()
+                return result
+
+        result = asyncio.run(scenario())
+
         self.assertEqual(result["similarEmbeddingStatus"], "ready")
         self.assertEqual(result["similarTickets"], [{"ticketId": 2, "score": 0.9}])
 
-    def test_similarity_query_service_refreshes_missing_vector(self):
-        """当前工单向量缺失时，详情相似查询应刷新向量后再检索。"""
+    def test_similarity_query_service_async_refreshes_missing_vector(self):
+        """当前工单向量缺失/过期时，异步相似查询应补偿刷新向量后再检索。"""
         ticket = type("Ticket", (), {"ticket_id": 1})()
-        record = type("Record", (), {"embedding": [1.0, 0.0, 0.0]})()
-        query_db = type(
-            "QueryDb",
-            (),
-            {
-                "commit": lambda self: None,
-                "rollback": lambda self: None,
-            },
-        )()
         config = {"provider": "embedding", "threshold": 0}
-        with (
-            patch(
-                "modules.ticket.service.ai.ticket_similarity_query_service.TicketDao.get_ticket_by_id_sync",
-                return_value=ticket,
-            ),
-            patch.object(TicketEmbeddingService, "get_similarity_config", return_value=config),
-            patch.object(
-                TicketEmbeddingService,
-                "get_ticket_embedding_context",
-                return_value={"status": "missing", "message": "当前工单向量未生成"},
-            ),
-            patch(
-                "modules.ticket.service.ai.ticket_similarity_query_service.TicketDao.list_rca_by_ticket_ids_sync",
-                return_value={},
-            ),
-            patch.object(TicketEmbeddingService, "vectorize_ticket", return_value=record) as vectorize_mock,
-            patch.object(
-                TicketEmbeddingService,
-                "search_tickets_by_vector",
-                return_value=[{"ticketId": 2, "score": 0.9}],
-            ) as search_mock,
-        ):
-            result = TicketSimilarityQueryService.search_similar_tickets_by_ticket(query_db, 1, limit=5)
+        contexts = [
+            {"status": "missing", "message": "当前工单向量未生成"},
+            {"status": "ready", "message": "", "vector": [1.0, 0.0, 0.0]},
+        ]
 
-        vectorize_mock.assert_called_once_with(query_db, ticket, rca=None, config=config)
-        search_mock.assert_called_once()
+        async def scenario() -> dict:
+            context_mock = AsyncMock(side_effect=contexts)
+            refresh_mock = AsyncMock(return_value={"refreshed": True, "status": "ready", "message": ""})
+            with (
+                patch(
+                    "modules.ticket.service.ai.ticket_similarity_query_service.TicketDao.get_ticket_by_id",
+                    new=AsyncMock(return_value=ticket),
+                ),
+                patch.object(
+                    TicketEmbeddingService, "get_similarity_config_async", new=AsyncMock(return_value=config)
+                ),
+                patch.object(
+                    TicketEmbeddingService,
+                    "get_ticket_embedding_context_async",
+                    new=context_mock,
+                ),
+                patch(
+                    "modules.ticket.service.ai.ticket_similarity_query_service.TicketVectorRefreshService.refresh_ticket_vector_async",
+                    new=refresh_mock,
+                ),
+                patch(
+                    "modules.ticket.service.ai.ticket_similarity_query_service.TicketDao.get_ticket_similarity_case",
+                    new=AsyncMock(return_value=None),
+                ),
+                patch.object(
+                    TicketHybridSimilarityService,
+                    "search_by_vector_async",
+                    new=AsyncMock(return_value=[{"ticketId": 2, "score": 0.9}]),
+                ) as search_mock,
+            ):
+                result = await TicketSimilarityQueryService.search_similar_tickets_by_ticket_async(
+                    object(), 1, limit=5
+                )
+                context_mock.assert_awaited()
+                assert context_mock.await_count == 2
+                search_mock.assert_called_once()
+                return result
+
+        result = asyncio.run(scenario())
+
         self.assertEqual(result["similarEmbeddingStatus"], "ready")
         self.assertEqual(result["similarEmbeddingMessage"], "当前工单向量已刷新后完成相似工单查询。")
         self.assertEqual(result["similarTickets"], [{"ticketId": 2, "score": 0.9}])

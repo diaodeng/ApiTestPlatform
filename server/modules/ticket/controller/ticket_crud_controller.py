@@ -446,9 +446,6 @@ async def get_ticket_detail(
         result["messages"] = bundle.get("messages") or []
         result["snapshots"] = bundle.get("snapshots") or []
         result["latestSnapshot"] = bundle.get("latestSnapshot")
-        result["similarTickets"] = bundle.get("similarTickets") or []
-        result["similarEmbeddingStatus"] = bundle.get("similarEmbeddingStatus") or "disabled"
-        result["similarEmbeddingMessage"] = bundle.get("similarEmbeddingMessage") or ""
         return ResponseUtil.success(data=result)
     except Exception as e:
         logger.exception(e)

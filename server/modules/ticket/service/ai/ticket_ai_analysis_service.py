@@ -71,6 +71,7 @@ from modules.ticket.service.ai.ticket_ai_observability_service import TicketAiOb
 from modules.ticket.service.ai.ticket_embedding_service import TicketEmbeddingService
 from modules.ticket.service.ai.ticket_prompt_service import TicketPromptService
 from modules.ticket.service.ai.ticket_similarity_case_service import TicketSimilarityCaseService
+from modules.ticket.service.ai.ticket_vector_refresh_service import TicketVectorRefreshService
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from modules.ticket.service.notification.ticket_notify_service import TicketNotifyService
 from modules.ticket.util.ticket_ai_result_schema_util import TicketAiResultSchemaUtil
@@ -4327,6 +4328,9 @@ class TicketAiAnalysisService:
 
         cls._log_task_step(task_id, "DONE", "迟到结果恢复写回完成")
         TicketSimilarityCaseService.enqueue_index_for_ticket(ticket.ticket_id)
+        # AI 摘要参与向量文本（aiSummary 字段），分析结果提交后刷新 symptom 向量，
+        # 避免向量哈希过期导致相似工单不可用；幂等刷新走后台独立会话，失败只告警。
+        TicketVectorRefreshService.submit_ticket_vector_refresh(ticket.ticket_id, source="ai_analysis_recovery")
 
     @classmethod
     def _finalize_sync_publish_after_ai(
@@ -4947,6 +4951,9 @@ class TicketAiAnalysisService:
             )
             db.commit()
             TicketSimilarityCaseService.enqueue_index_for_ticket(ticket.ticket_id)
+            # AI 摘要参与向量文本（aiSummary 字段），分析结果提交后刷新 symptom 向量，
+            # 避免向量哈希过期导致相似工单不可用；幂等刷新走后台独立会话，失败只告警。
+            TicketVectorRefreshService.submit_ticket_vector_refresh(ticket.ticket_id, source="ai_analysis")
             cls._finalize_sync_publish_after_ai(
                 db,
                 ticket_id=ticket.ticket_id,

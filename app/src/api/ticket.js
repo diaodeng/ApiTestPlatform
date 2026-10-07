@@ -18,16 +18,6 @@ export function listTicket(query = {}) {
 }
 
 /**
- * 查询工单详情（含协同消息、快照、相似工单）。
- * 详情接口后端 bundle 逻辑较重，慢库环境下耗时显著，超时单独放宽到 120 秒。
- * @param {number|string} ticketId 工单ID（后端 BIGINT，保持字符串传递防精度丢失）
- * @returns {Promise<object>} 统一响应体，data 为详情
- */
-export function getTicketDetail(ticketId) {
-  return request({ url: `/ticket/${ticketId}`, method: 'GET', timeout: 120000 })
-}
-
-/**
  * 转派工单。
  * @param {number|string} ticketId 工单ID
  * @param {object} data { toUserId?, toUserName?, reason? }

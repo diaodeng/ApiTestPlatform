@@ -10,6 +10,7 @@ from module_hrm.service.report_service import ReportService
 from module_task.celery_job_models import CeleryPeriodicTask
 from module_task.runtime_control import TaskStopRequestedError, is_task_stop_requested
 from modules.credential.service.credential_refresh_service import CredentialRefreshService
+from modules.ticket.service.ai.ticket_embedding_service import TicketEmbeddingService
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from modules.ticket.service.stats.ticket_custom_statistics_service import TicketCustomStatisticsService
 from modules.ticket.service.stats.ticket_statistics_snapshot_service import TicketStatisticsSnapshotService
@@ -985,4 +986,50 @@ async def recover_configuration_task_runs(*args, **kwargs):
         logger.info(
             f"配置任务运行恢复任务完成 | scanned={result.get('scanned', 0)} recovered={result.get('recovered', 0)}"
         )
+    return result
+
+
+@register_job("module_task.scheduler_maintenance.rebuild_ticket_similarity_embeddings")
+def rebuild_ticket_similarity_embeddings(*args, **kwargs):
+    """工单相似度向量兜底重建定时任务。
+
+    建议每日低峰执行：全量扫描有效工单，按内容哈希幂等重建过期/缺失向量。
+    内容未变化的工单直接复用已有向量，不产生外部 Embedding 调用；兜底收敛
+    AI 分析、手动翻译、手动保存等链路漏刷的向量，以及相似度配置变更
+    （字段范围/模型/维度/文本预算调整）导致的全量过期。
+
+    :param kwargs: pageSize 每批处理数量（1-500，默认 200）；
+        forceRebuild 是否强制重建全部向量（默认 False，仅重建哈希变化/缺失的工单）。
+    :return: 重建结果摘要。
+    """
+    start_time = time.time()
+    logger.info(f"任务module_task.scheduler_maintenance.rebuild_ticket_similarity_embeddings开始执行:{start_time}")
+    task_id = int(kwargs.pop("_task_id", 0) or 0)
+    if task_id and is_task_stop_requested(task_id):
+        raise TaskStopRequestedError("任务已手动终止")
+    raw_page_size = kwargs.pop("pageSize", None) or kwargs.pop("page_size", None) or 200
+    try:
+        page_size = min(max(int(raw_page_size), 1), 500)
+    except (TypeError, ValueError):
+        page_size = 200
+    raw_force_rebuild = kwargs.pop("forceRebuild", None)
+    if raw_force_rebuild is None:
+        raw_force_rebuild = kwargs.pop("force_rebuild", False)
+    force_rebuild = bool(raw_force_rebuild)
+    # 重建为纯同步 DB + 外部 Embedding 调用，直接使用同步会话执行；
+    # 内部按页提交，单工单失败只记入 failedItems 不中断整体。
+    with SessionLocal() as db:
+        result = TicketEmbeddingService.rebuild_ticket_embeddings(
+            db, page_size=page_size, force_rebuild=force_rebuild
+        )
+    logger.info(
+        f"工单相似度向量兜底重建任务执行完成 | total={result.get('total')} processed={result.get('processed')} "
+        f"failed={result.get('failed')} skipped={result.get('skipped')} "
+        f"idempotentSkipped={result.get('idempotentSkipped')} forceRebuild={force_rebuild} "
+        f"abortReason={result.get('abortReason') or '-'}"
+    )
+    logger.info(
+        f"任务module_task.scheduler_maintenance.rebuild_ticket_similarity_embeddings"
+        f"执行耗时：{time.time() - start_time}"
+    )
     return result

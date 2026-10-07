@@ -2766,3 +2766,10 @@ updated: 2026-08-25
 - 验证：运行时准备实跑通过（pip 26.2.1）；真实冒烟——内置运行时经清华源 --target 安装 playwright==1.62.0（cp314 wheel 含传递依赖），模块校验无缺失；单测与 ruff 通过；QTRClientNewPortable 全量打包通过，确认 `_internal/runtime/python/python.exe` 打入。`.gitignore` 新增 `client_new/runtime/`（脚本可重建）。
 - 风险：单文件版 onefile 解压时间略增；传递依赖小版本未逐个锁定；杀毒软件拦截 runtime/python 时 Pip 安装失败（可回退其他安装方式）。
 - 文档：`web/public/docs/client/plugins.md`（新增方式二 Pip 安装 + FAQ）、更新记录 `2026-09-13-client-new-plugin-pip-install.md`、history.md 已更新。
+## [2026-10-07] FIX | 相似工单向量过期无法自愈，补全自动刷新机制
+
+- 背景：生产 3321 条有效工单中 316 条向量过期、125 条从未生成，详情页长期提示"当前工单向量已过期"且无任何自愈路径。根因叠加：2026-09-30 异步化改造（阶段3c-4批4）切相似查询到异步链路时移除了补偿刷新（当时 vectorize_ticket_async 未落地），异步零件后补齐却没接回，而唯一的同步补偿链路（详情 bundle）已无前端调用方成为死代码；AI 分析完成写 analysis_summary、手动翻译写 ai_translation 均改变向量文本但落库后不刷向量（自动分析工单入库后必然过期）；手动保存反而在事务内联同步调外部 Embedding 拖慢保存。
+- 方案：新增 `TicketVectorRefreshService`（线程池+独立会话，与案例索引同模式）统一"内容变更提交后刷新向量"：查询补偿（异步链路 missing/stale 时 await vectorize_ticket_async 后查询，失败回落提示下次重试）、AI 分析两处落库 commit 后投递后台刷新、手动翻译 commit 后内联异步刷新、手动保存 commit 后按 manualUpdate 场景投递后台刷新。删除死代码：bundle 相似部分、同步版 search_similar_tickets_by_ticket/get_ticket_embedding_context/get_similar_tickets/get_messages_services、前端无引用 getTicket/getTicketDetail。缓存修正：missing/stale/error 不写相似结果缓存（原代码与注释矛盾，会挡住补偿重试）。新增每日兜底定时任务 `rebuild_ticket_similarity_embeddings`（全量哈希幂等）。
+- 验证：pytest tests/ -k "ticket" 441 通过（补偿/缓存测试移植到异步链路）；ruff 592 与基线一致零新增；全库 grep 无被删方法残留引用；生产只读扫描确认 316 stale 样例全部为"工单内容晚于向量"，根因链路成立。
+- 风险：查询补偿把外部 Embedding 调用引入 stale 工单首次打开路径（正常百毫秒级，外部服务故障时有 catch 兜底回落提示，不可接受可降级为投任务）；后台线程刷新在进程重启时丢失，由每日兜底任务与下次查询补偿收敛；每日兜底任务需在定时任务管理页面手动配置后才生效。
+- 文档：用户说明 `web/public/docs/ticket_similarity.md`（新增"向量自动刷新"章节）、更新记录 `web/public/docs/changelog/2026-10-07-ticket-similar-vector-auto-refresh.md`、wiki `flows/ticket-similarity-case-flow.md` 与 `entities/services/ticket-domain.md` 已同步。

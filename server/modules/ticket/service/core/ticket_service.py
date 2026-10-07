@@ -54,6 +54,7 @@ from modules.ticket.service.ai.ticket_light_ai_service import TicketLightAiServi
 from modules.ticket.service.ai.ticket_prompt_service import TicketPromptService
 from modules.ticket.service.ai.ticket_similarity_case_service import TicketSimilarityCaseService
 from modules.ticket.service.ai.ticket_similarity_query_service import TicketSimilarityQueryService
+from modules.ticket.service.ai.ticket_vector_refresh_service import TicketVectorRefreshService
 from modules.ticket.service.collaboration.ticket_comment_core_service import TicketCommentCoreService
 from modules.ticket.service.collaboration.ticket_message_sync_service import TicketMessageSyncService
 from modules.ticket.service.core.ticket_processing_metric_service import TicketProcessingMetricService
@@ -1439,10 +1440,6 @@ class TicketService:
                     version_key=detected_version_key,
                     source="manual",
                 )
-            try:
-                TicketEmbeddingService.vectorize_ticket_for_scene(query_db, refreshed_ticket, "manualUpdate")
-            except Exception as exc:
-                logger.warning(f"工单[{ticket.ticket_id}]手动更新后向量刷新失败: {exc}")
             TicketDao.add_event_sync(
                 query_db,
                 TicketEvent(
@@ -1455,6 +1452,11 @@ class TicketService:
                 ),
             )
             query_db.commit()
+            # 向量刷新移出保存事务：原先内联同步调用外部 Embedding 会拖慢保存接口。
+            # 提交后按 manualUpdate 场景投递后台刷新（独立会话、哈希幂等，内容未变零外部调用）。
+            TicketVectorRefreshService.submit_ticket_vector_refresh(
+                ticket.ticket_id, scene="manualUpdate", source="manual_update"
+            )
             return CrudResponseModel(is_success=True, message="更新成功")
         except Exception:
             query_db.rollback()
@@ -1536,6 +1538,11 @@ class TicketService:
                 ),
             )
             await query_db.commit()
+            # 译文参与向量文本（双语索引拼接 ai_translation），翻译提交后刷新 symptom 向量，
+            # 避免向量哈希过期导致相似工单不可用；翻译接口本身是慢接口，内联 await 刷新可接受。
+            await TicketVectorRefreshService.refresh_ticket_vector_async(
+                query_db, ticket.ticket_id, source="manual_translation"
+            )
             detail = await cls.get_ticket_detail_services(query_db, ticket.ticket_id)
             return CrudResponseModel(is_success=True, message="翻译成功", result=detail)
         except Exception:
@@ -2140,7 +2147,11 @@ class TicketService:
     @classmethod
     def get_ticket_messages_bundle_sync(cls, query_db: Session, ticket_id: int) -> dict:
         """
-        组装详情页协同消息、ACR快照和相似工单推荐（同步域，供详情接口经线程池调用）。
+        组装详情页协同消息和ACR快照（同步域，供详情接口经线程池调用）。
+
+        说明：相似工单推荐已迁移到 /ticket/{id}/similar-tickets 接口（异步链路，
+        向量缺失/过期时由该链路补偿刷新）。bundle 不再承载相似工单查询，
+        避免保留第二条会触发外部 Embedding 的补偿路径。
         :param query_db: 数据库会话
         :param ticket_id: 工单ID
         :return: bundle 字典；工单不存在时返回空 bundle
@@ -2148,48 +2159,19 @@ class TicketService:
         ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
         if not ticket:
             return {}
-        similarity_result = TicketSimilarityQueryService.search_similar_tickets_by_ticket(query_db, ticket_id, limit=5)
         snapshots = TicketDao.list_snapshots_sync(query_db, ticket_id)
         return {
             "messages": CamelCaseUtil.transform_result(TicketDao.list_messages_sync(query_db, ticket_id)),
             "snapshots": CamelCaseUtil.transform_result(snapshots),
             "latestSnapshot": CamelCaseUtil.transform_result(snapshots[0]) if snapshots else None,
-            "similarTickets": similarity_result.get("similarTickets") or [],
-            "similarEmbeddingStatus": similarity_result.get("similarEmbeddingStatus") or "disabled",
-            "similarEmbeddingMessage": similarity_result.get("similarEmbeddingMessage") or "",
-        }
-
-    @classmethod
-    def get_messages_services(cls, query_db: Session, ticket_id: int) -> dict | None:
-        """
-        获取工单协同消息、ACR快照和相似工单推荐。
-        :param query_db: 数据库会话
-        :param ticket_id: 工单ID
-        :return: 消息流、快照、最新快照和相似工单
-        """
-        ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
-        if not ticket:
-            return None
-        similarity_result = TicketSimilarityQueryService.search_similar_tickets_by_ticket(query_db, ticket_id, limit=5)
-        snapshots = TicketDao.list_snapshots_sync(query_db, ticket_id)
-        return {
-            "messages": CamelCaseUtil.transform_result(TicketDao.list_messages_sync(query_db, ticket_id)),
-            "snapshots": CamelCaseUtil.transform_result(snapshots),
-            "latestSnapshot": CamelCaseUtil.transform_result(snapshots[0]) if snapshots else None,
-            "similarTickets": similarity_result.get("similarTickets") or [],
-            "symptomTickets": similarity_result.get("symptomTickets") or [],
-            "caseTickets": similarity_result.get("caseTickets") or [],
-            "similarEmbeddingStatus": similarity_result.get("similarEmbeddingStatus") or "disabled",
-            "similarEmbeddingMessage": similarity_result.get("similarEmbeddingMessage") or "",
         }
 
     @classmethod
     async def get_messages_services_async(cls, query_db: AsyncSession, ticket_id: int) -> dict | None:
         """
-        获取工单协同消息、ACR快照和相似工单推荐（异步主方法，流程与同步版逐行对齐）。
+        获取工单协同消息、ACR快照和相似工单推荐（异步主方法）。
 
-        与同步版差异：相似工单查询使用异步变体，向量缺失/过期时不做补偿刷新
-        （补偿刷新依赖同步外发 Embedding/Qdrant），直接返回状态由前端引导重建。
+        相似工单查询走异步链路：向量缺失/过期时由该链路在异步域内补偿刷新后查询。
         :param query_db: 异步数据库会话
         :param ticket_id: 工单ID
         :return: 消息流、快照、最新快照和相似工单
