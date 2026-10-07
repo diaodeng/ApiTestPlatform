@@ -2773,3 +2773,11 @@ updated: 2026-08-25
 - 验证：pytest tests/ -k "ticket" 441 通过（补偿/缓存测试移植到异步链路）；ruff 592 与基线一致零新增；全库 grep 无被删方法残留引用；生产只读扫描确认 316 stale 样例全部为"工单内容晚于向量"，根因链路成立。
 - 风险：查询补偿把外部 Embedding 调用引入 stale 工单首次打开路径（正常百毫秒级，外部服务故障时有 catch 兜底回落提示，不可接受可降级为投任务）；后台线程刷新在进程重启时丢失，由每日兜底任务与下次查询补偿收敛；每日兜底任务需在定时任务管理页面手动配置后才生效。
 - 文档：用户说明 `web/public/docs/ticket_similarity.md`（新增"向量自动刷新"章节）、更新记录 `web/public/docs/changelog/2026-10-07-ticket-similar-vector-auto-refresh.md`、wiki `flows/ticket-similarity-case-flow.md` 与 `entities/services/ticket-domain.md` 已同步。
+
+## [2026-10-08] FEATURE | App 工单列表多维搜索与详情页全部字段查看
+
+- 背景：App 工单列表只有关键字+状态/日志AI+排序，无法按外部工单号/人员/模块Code/优先级/项目/时间范围筛选；外部工单号本质是 `ticket_no`（外部同步工单直接用外部编号作 ticket_no），后端 `ticketNo` 模糊查询早已支持但 App 未暴露，且 `keyword` 原不匹配工单编号（placeholder 与行为不符）；详情页字段常显已合适但其余字段（分类/版本/审计等）无处可看。
+- 方案：搜索区采用「搜索框 + 横向滚动筛选条 + 更多筛选抽屉」三段式（行数恒定不换行，高频一触直达、低频收抽屉）。后端：`keyword` or_ 链加入 `ticket_no`（异步/同步两处；原 4 个 LIKE OR 本就无法走索引已按行扫描，追加短文本列边际成本可忽略，无性能问题）；`TicketQueryModel` 新增 `reporter_name` 模糊（提单人此前仅 `reporter_id` 精确，与 current_assignee_name/internal_owner_name 对齐）；`TicketSummaryModel` 补齐 `categoryId/categoryName/tags/firstResponseAt/totalProcessSeconds/createBy/createTime/updateBy/updateTime`（service ID 字符串化列表加 `categoryId`，否则 int 直接校验 str 会 ValidationError；顺带修复 web 端 TicketDetailWithList 读 `totalProcessSeconds` 恒 undefined）。App：新增 `ticket-filter-drawer`（外部工单号/项目/模块Code/三类人员，人员语义=选项命中按 ID 精确、搜不到手输姓名按姓名模糊，users/options 403 自动降级；选项首次打开加载一次失败不阻断）与 `ticket-field-viewer`（复用已加载 summary 零额外请求，五组渲染/空值默认隐藏/长文本展开/外链跳转）；list.vue 筛选条改 scroll-x + 行尾「筛选」角标入口，新增优先级弹层与提交时间范围弹层（快捷区间+自定义起止日期）。
+- 验证：改动 4 个后端文件 ruff 通过（modules/ticket 存量 36 告警均在未改动文件）；`TicketSummaryModel` model_validate/camelCase 序列化实测通过；app `npm run build:h5` 构建通过。未执行真机人工回归与带库列表接口回归。
+- 风险：人员选项接口权限未放宽（`ticket:ticket:assign|workflow:edit`），无权限账号走姓名模糊降级，需 ID 精确普及可后续放宽到 `ticket:ticket:query`；keyword 行为变化对 web 端同步生效（关键字可命中工单编号，预期增强）；接口均为向后兼容扩展。
+- 文档：用户说明 `web/public/docs/mobile_app.md`（工单列表/详情章节 + 人员权限 FAQ + V1 范围）、更新记录 `web/public/docs/updates/2026-10-08-app-ticket-search-and-field-view.md`、wiki `concepts/mobile-app-architecture.md` 与 `entities/services/ticket-domain.md` 已同步。

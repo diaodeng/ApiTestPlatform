@@ -43,6 +43,11 @@
             <text class="info-value">{{ formatTime(ticket.submitTime) }}</text>
           </view>
         </view>
+        <!-- 全部字段入口：打开字段查看弹层（summary 全量字段分组展示，不影响常显内容） -->
+        <view class="info-more-btn" @click="fieldViewerVisible = true">
+          <text>查看全部字段</text>
+          <text class="info-more-arrow">▸</text>
+        </view>
       </view>
 
       <!-- 描述卡片：原文/译文双 Tab + 翻译按钮 + 可收起 -->
@@ -622,6 +627,14 @@
       :record="logViewerRecord"
       @close="logViewerVisible = false"
     />
+
+    <!-- 全部字段查看弹层：summary 全量字段分组展示（数据复用已加载的 ticket，零额外请求） -->
+    <ticket-field-viewer
+      :visible="fieldViewerVisible"
+      :ticket="ticket"
+      :workflow-status-options="workflowStatusOptions"
+      @close="fieldViewerVisible = false"
+    />
   </view>
 </template>
 
@@ -637,6 +650,8 @@
  * - AI 分析 Tab：任务列表 + 发起分析（POST /ticket/{id}/ai-analysis）
  * - 相似工单 Tab：内容相似 + 处理案例相似（GET /ticket/{id}/similar-tickets），
  *   只读展示，点击候选跳转对应工单详情（ticket-similar-panel 组件）
+ * - 「查看全部字段」弹层（ticket-field-viewer 组件）：summary 全量字段按分组展示，
+ *   空值默认隐藏、可切换；长文本展开收起；外部链接可跳转
  * - 评论、状态流转、转派三个底部操作
  * 注意：工单ID为后端 BIGINT，路由参数保持字符串传递，不做 Number() 转换。
  */
@@ -741,6 +756,8 @@ const similarityCase = computed(() => {
 
 // 日志查看弹层状态（record 为被查看的日志拉取记录行）
 const logViewerVisible = ref(false)
+// 「全部字段」查看弹层可见性（数据复用已加载的 ticket 概览）
+const fieldViewerVisible = ref(false)
 const logViewerRecord = ref(null)
 
 // 状态流转弹层状态
@@ -1799,6 +1816,21 @@ function formatAiJson(value) {
   margin-top: 4rpx;
   font-size: 26rpx;
   color: #303133;
+}
+/* 「查看全部字段」入口：基本信息卡底部整行按钮 */
+.info-more-btn {
+  margin-top: 20rpx;
+  padding: 14rpx 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-top: 1rpx solid #f0f2f5;
+  font-size: 26rpx;
+  color: #409eff;
+}
+.info-more-arrow {
+  margin-left: 8rpx;
+  font-size: 22rpx;
 }
 .section-title {
   font-size: 28rpx;

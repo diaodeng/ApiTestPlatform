@@ -2,7 +2,7 @@
 title: 移动端 App 架构
 type: concept
 created: 2026-10-03
-updated: 2026-10-07
+updated: 2026-10-08
 ---
 
 # 移动端 App 架构（uni-app）
@@ -32,6 +32,8 @@ app/src
 ├── components
 │   ├── page-header/page-header.vue   # 顶部导航头：左菜单按钮（下拉菜单）+ 标题 + 右头像
 │   ├── searchable-select/searchable-select.vue  # 弹层式搜索选择（easycom）
+│   ├── ticket-filter-drawer/ticket-filter-drawer.vue  # 列表「更多筛选」抽屉（2026-10-08）：外部工单号/项目/模块Code/人员（ID精确+姓名模糊降级）
+│   ├── ticket-field-viewer/ticket-field-viewer.vue  # 详情「全部字段」弹层（2026-10-08）：summary 全量字段分组展示，空值默认隐藏
 │   ├── ticket-similar-panel/ticket-similar-panel.vue  # 相似工单面板（2026-10-07）：内容相似+案例相似只读展示，候选点击跳转详情
 │   ├── log-viewer-dialog/log-viewer-dialog.vue        # 日志查看弹窗（2026-10-07）：准备/进度轮询/关键字搜索/上下文/异常摘要
 │   └── syncops/                      # 同步手动操作面板（2026-10-07，easycom 规则 ^sync-(.*) 自动注册）
@@ -59,8 +61,9 @@ app/src
 │   └── case.js          # 用例执行（2026-10-07 一期）：hrm/case/list(type=3)、qtr/suite/list、hrm/runner/test|runHistoryList|runHistory/{id}、hrm/report/list|errorSummary、hrm/env/all、hrm/project/list
 └── pages
     ├── login/login.vue  # 登录页（含服务器地址设置 + 验证码分支；登录成功快照服务条目 + permissions 并入快照）
-    ├── ticket/list.vue  # 工单列表（page-header 导航头 + 搜索防抖 + 状态多选筛选 + 下拉刷新 + 上拉分页；菜单按权限过滤）
-    ├── ticket/detail.vue# 工单详情（信息卡 + 描述 + 评论/协同消息 Tab + 评论/流转/转派弹层）
+    ├── ticket/list.vue  # 工单列表（page-header 导航头 + 关键字搜索 + 横向滚动筛选条：状态/日志AI/优先级/时间/排序 + 更多筛选抽屉
+    │                    #   + 下拉刷新 + 上拉分页；菜单按权限过滤）
+    ├── ticket/detail.vue# 工单详情（信息卡 + 全部字段查看弹层 + 描述 + 评论/协同消息 Tab + 评论/流转/转派弹层）
     ├── job/list.vue     # 定时任务管理（2026-10-07）：筛选/启停（确认）/执行一次/详情/运行中弹层（取消/终止）
     ├── job/log.vue      # 任务执行日志（2026-10-07）：状态/触发方式筛选，行展开详情（异常堆栈/Celery ID 可复制）
     ├── syncops/index.vue# 同步操作主页（2026-10-07）：6 张折叠卡片，v-show 保活 + active 懒加载
@@ -98,6 +101,8 @@ app/src
 - **描述译文口径**：`summary` 接口 `description` 即原文，译文在 `aiTranslation` 字段（存 `extra_data.ai_translation`）；手动翻译触发 `POST /ticket/{id}/translate-description`（同步翻译并回写，需 `ticket:ticket:edit` 权限）。**注意**：`get_summary_async` 原先漏提取译文（顶层 `aiTranslation` 恒 null），2026-10-04 已补齐（与 `get_edit_detail_async` 同口径，一并回填 `originalDescription`）；App 端仍保留三级兜底链 `aiTranslation → extraData.aiTranslation → extraData.ai_translation`（与 web 端一致），兼容未升级后端。
 - **飞书详情跳转**：链接解析顺序与 web 端 `resolveTicketUrl` 一致：顶层 `ticketUrl/ticket_url/url` → `syncSummary.ticketUrl/sourceRecordUrl`（含下划线变体）→ `extraData.externalSync.source.*`；App 端 `plus.runtime.openURL` 打开，H5 `window.open`，不支持环境降级为复制链接；无链接时按钮隐藏。
 - **详情状态标签**：详情页与列表页共用 `GET /ticket/workflow/config` 动态状态配置（同一归一化逻辑 `loadWorkflowStatus`），保证右上角状态文案/配色与列表卡片一致；失败回退本地默认枚举。
+- **列表多维筛选**（2026-10-08）：布局为「搜索框 + 横向滚动筛选条 + 更多筛选抽屉」三段式（筛选项增多不换行）。筛选条 chips：状态/日志AI（既有）+ 优先级（`internalPriorities` 多选）+ 时间（`submitBeginTime/submitEndTime`，快捷区间今天/近7天/近30天/本月 + 自定义起止日期，begin 补 00:00:00、end 补 23:59:59）+ 排序（既有）；行尾「筛选」入口（角标=抽屉内已生效条件数）打开 `ticket-filter-drawer` 抽屉：外部工单号（`ticketNo` 模糊，外部同步工单的 ticket_no 即外部编号）、项目（`projectIds`，`/ticket/projects/options`）、模块Code（`moduleCodes`，`/ticket/modules/options` 按 moduleCode 去重派生）、当前处理人/提单人/内部负责人（`/ticket/users/options` 选项命中传 ID 精确 `currentAssigneeId/reporterId/internalOwnerId`，搜不到手输姓名传 `currentAssigneeName/reporterName/internalOwnerName` 模糊；users/options 需 `ticket:ticket:assign|ticket:workflow:edit` 权限，403 降级为纯手输姓名模糊）。选项接口首次打开抽屉加载一次，失败 console.warn 降级不阻断。`keyword` 后端已纳入 `ticket_no` 匹配（`ticket_dao.py` 两处 or_ 链），placeholder 与行为一致。
+- **详情全部字段**（2026-10-08）：基本信息卡底部「查看全部字段」入口打开 `ticket-field-viewer` 半屏弹层，数据复用已加载的 summary 对象（零额外请求），按基础/人员/时间/处理结论/根因方案五组渲染；空值默认隐藏可切换、长文本 3 行截断展开、外链行点击跳转、全字段长按复制。summary 接口已补齐 `categoryId/categoryName/tags/firstResponseAt/totalProcessSeconds/createBy/createTime/updateBy/updateTime`（`TicketSummaryModel` + service ID 字符串化列表加 `categoryId`；web 端 `TicketDetailWithList` 读 `totalProcessSeconds` 恒 undefined 的潜在 bug 顺带修复）。
 - **相似工单**（2026-10-07）：详情页第 5 个 Tab「相似工单」，懒加载 `GET /ticket/{id}/similar-tickets?limit=5`（web 端同接口），响应 `data: { status, message, items, symptomTickets, caseTickets }`（status 为向量链路状态 ready/pending/missing/stale/error，message 非空展示提示条但不隐藏候选）；条目为后端白名单投影（`TicketSimilarItemModel`，ticketId 已字符串化）。当前工单案例摘要直接读 summary 附带的 `similarityCase`。面板只读：案例确认/驳回/归入同一问题等写操作仍留在 web 端；候选点击 `uni.navigateTo` 跳 `/pages/ticket/detail?ticketId=`（字符串拼接），有外部链接时展示「飞书详情」。
 - **日志查看**（2026-10-07）：「日志拉取」Tab 记录行「查看日志」→ `log-viewer-dialog` 弹窗（v-if 挂载即执行），链路对齐 web `LogViewerDialog` 核心：① 准备 `POST /ticket/logs/prepare`（body camelCase，超时 180s；先查 `GET /ticket/logs/prepare-progress`，后端已有准备任务在执行则轮询等待其完成，避免并发重复解压），轮询 1s 仅展示进度、成败以 prepare 返回为准；② 文件列表 `GET /ticket/logs/files`；③ 搜索 `POST /ticket/logs/search`（keywords 多关键字任一命中 / contextBefore=5 / contextAfter=5 / limit=200 / withContext=true 内联带出上下文，可按文件收敛范围）；④ 命中展开上下文（无内联时 `GET /ticket/logs/context` 按 10/10 补拉，snake_case 查询参数）；⑤ 异常摘要 `POST /ticket/logs/errors`（items 计数 + samples 样例）。移动端差异：不做内存曲线/高亮/列宽拖拽。权限：`ticket:logpull:query`（与日志拉取记录查询同权）。
 - **日志拉取回填**：发起弹窗回填链对齐 web `applyTicketDetailLogPullPrefill`：`externalSync.source` → `extraData.logPullHints/log_pull_hints` → `latestLogPull`；vendorId 兜底走 `GET /ticket/log-pull/project-vendor-maps/options` 按 `projectId` 匹配 `venderNo`。`storeId` 只接受 org_no 空间值，`log_pull_hints.sourceStoreCode`（store_code 空间）绝不回填提交字段。
@@ -113,7 +118,7 @@ app/src
 2. **401 双通道兜底**：HTTP 401 与业务码 `code=401` 都走 `redirectToLogin`（清凭证 + reLaunch 登录页），并用 `isRedirectingLogin` 防重复跳转。
 3. **明文 HTTP 支持**：Android 已声明 `INTERNET` 权限；iOS Plist 配置 `NSAllowsArbitraryLoads=true`，内网 `http://` 地址可用。
 4. **超时口径**：登录 90 秒、详情 120 秒（后端 bundle 中相似工单查询在向量 missing/stale 时会**同步外呼 embedding 刷新**，慢环境下耗时可达分钟级）、日志查看准备 180 秒（可能先远程下载再解压）/日志搜索与异常摘要 60 秒（后端搜索自身有 30 秒资源保护上限），其余默认 30 秒。
-5. **列表筛选交互**：状态/进度均为底部弹层多选（确定才应用，草稿态与生效态分离），多值逗号拼接传 `statuses`/`processStatuses`；排序弹层字段+升降序，默认提交时间降序。
+5. **列表筛选交互**：多选均为底部弹层（确定才应用，草稿态与生效态分离），多值逗号拼接传后端；2026-10-08 起布局为「搜索框 + 横向滚动筛选条（高频筛选）+ 更多筛选抽屉（低频筛选）」三段式，筛选条行数恒定不随筛选项增多换行，抽屉入口以角标汇总已生效条件数；人员筛选语义为「选项命中按 ID 精确、手输姓名按姓名模糊」双轨。
 
 ## 构建与运行
 

@@ -24,19 +24,36 @@
       </view>
     </view>
 
-    <!-- 筛选/排序操作条：状态多选、进度多选、排序设置 -->
-    <view class="filter-actions">
-      <view class="action-chip" :class="{ active: selectedStatuses.length }" @click="statusPickerVisible = true">
-        <text>状态{{ selectedStatuses.length ? `(${selectedStatuses.length})` : '' }}</text>
-        <text class="chip-arrow">▾</text>
-      </view>
-      <view class="action-chip" :class="{ active: selectedProcessStatuses.length }" @click="processPickerVisible = true">
-        <text>日志/AI{{ selectedProcessStatuses.length ? `(${selectedProcessStatuses.length})` : '' }}</text>
-        <text class="chip-arrow">▾</text>
-      </view>
-      <view class="action-chip" :class="{ active: sortChanged }" @click="openSortPicker">
-        <text>{{ sortChipText }}</text>
-        <text class="chip-arrow">▾</text>
+    <!-- 筛选/排序操作条：横向滚动，行尾固定「更多筛选」入口；筛选项增多不换行 -->
+    <view class="filter-bar">
+      <scroll-view class="filter-scroll" scroll-x :show-scrollbar="false">
+        <view class="filter-scroll-inner">
+          <view class="action-chip" :class="{ active: selectedStatuses.length }" @click="statusPickerVisible = true">
+            <text>状态{{ selectedStatuses.length ? `(${selectedStatuses.length})` : '' }}</text>
+            <text class="chip-arrow">▾</text>
+          </view>
+          <view class="action-chip" :class="{ active: selectedProcessStatuses.length }" @click="processPickerVisible = true">
+            <text>日志/AI{{ selectedProcessStatuses.length ? `(${selectedProcessStatuses.length})` : '' }}</text>
+            <text class="chip-arrow">▾</text>
+          </view>
+          <view class="action-chip" :class="{ active: selectedPriorities.length }" @click="priorityPickerVisible = true">
+            <text>优先级{{ selectedPriorities.length ? `(${selectedPriorities.length})` : '' }}</text>
+            <text class="chip-arrow">▾</text>
+          </view>
+          <view class="action-chip" :class="{ active: submitBeginDate || submitEndDate }" @click="openTimePicker">
+            <text>{{ timeChipText }}</text>
+            <text class="chip-arrow">▾</text>
+          </view>
+          <view class="action-chip" :class="{ active: sortChanged }" @click="openSortPicker">
+            <text>{{ sortChipText }}</text>
+            <text class="chip-arrow">▾</text>
+          </view>
+        </view>
+      </scroll-view>
+      <!-- 更多筛选入口：角标显示抽屉内已生效条件数 -->
+      <view class="action-chip filter-entry" :class="{ active: drawerFilterCount > 0 }" @click="drawerVisible = true">
+        <text>筛选{{ drawerFilterCount ? `·${drawerFilterCount}` : '' }}</text>
+        <text class="chip-arrow">▸</text>
       </view>
     </view>
 
@@ -137,6 +154,87 @@
       </view>
     </view>
 
+    <!-- 内部优先级多选弹层 -->
+    <view v-if="priorityPickerVisible" class="popup-mask" @click="priorityPickerVisible = false">
+      <view class="picker-body" @click.stop>
+        <view class="picker-head">
+          <text class="picker-title">内部优先级（可多选）</text>
+          <text class="picker-clear" @click="selectedPriorities = []">清空</text>
+        </view>
+        <view class="picker-options">
+          <view
+            v-for="option in priorityFilters"
+            :key="option.value"
+            class="picker-option"
+            :class="{ selected: selectedPriorities.includes(option.value) }"
+            @click="toggleMultiValue(selectedPriorities, option.value)"
+          >
+            <text>{{ option.label }}</text>
+          </view>
+        </view>
+        <view class="popup-actions">
+          <button class="popup-btn" @click="priorityPickerVisible = false">取消</button>
+          <button class="popup-btn primary" @click="applyPriorityFilter">确定</button>
+        </view>
+      </view>
+    </view>
+
+    <!-- 提交时间范围弹层：快捷选项 + 自定义起止日期 -->
+    <view v-if="timePickerVisible" class="popup-mask" @click="timePickerVisible = false">
+      <view class="picker-body" @click.stop>
+        <view class="picker-head">
+          <text class="picker-title">提交时间范围</text>
+          <text class="picker-clear" @click="clearTimeRange">清空</text>
+        </view>
+        <view class="form-item">
+          <text class="form-label">快捷选择</text>
+          <view class="picker-options">
+            <view
+              v-for="option in TIME_QUICK_OPTIONS"
+              :key="option.key"
+              class="picker-option"
+              :class="{ selected: isQuickRangeSelected(option) }"
+              @click="applyQuickRange(option)"
+            >
+              <text>{{ option.label }}</text>
+            </view>
+          </view>
+        </view>
+        <view class="form-item">
+          <text class="form-label">自定义</text>
+          <view class="time-range-row">
+            <picker mode="date" :value="submitBeginDate" @change="onBeginDateChange">
+              <view class="time-picker-box">
+                <text :class="submitBeginDate ? 'time-value' : 'time-placeholder'">
+                  {{ submitBeginDate || '开始日期' }}
+                </text>
+              </view>
+            </picker>
+            <text class="time-range-sep">至</text>
+            <picker mode="date" :value="submitEndDate" @change="onEndDateChange">
+              <view class="time-picker-box">
+                <text :class="submitEndDate ? 'time-value' : 'time-placeholder'">
+                  {{ submitEndDate || '结束日期' }}
+                </text>
+              </view>
+            </picker>
+          </view>
+        </view>
+        <view class="popup-actions">
+          <button class="popup-btn" @click="timePickerVisible = false">取消</button>
+          <button class="popup-btn primary" @click="applyTimeFilter">确定</button>
+        </view>
+      </view>
+    </view>
+
+    <!-- 更多筛选抽屉：外部工单号/项目/模块Code/人员（低频筛选统一收口） -->
+    <ticket-filter-drawer
+      :visible="drawerVisible"
+      :initial="appliedFilters"
+      @apply="onDrawerApply"
+      @close="drawerVisible = false"
+    />
+
     <!-- 工单列表：滚动到底自动加载下一页 -->
     <scroll-view
       class="ticket-scroll"
@@ -203,12 +301,17 @@
  * - 顶部自绘导航头（page-header 组件）：左侧菜单按钮展开「工单管理/设置」菜单，
  *   右侧头像进个人中心；替代系统导航栏
  * - 下拉刷新 / 上拉分页（后端 pageNum/pageSize 分页，rows + total 结构）
- * - 顶部关键字搜索（匹配编号、标题、描述等，防抖 500ms）
- * - 工单状态 / 日志AI进度 多选筛选：底部弹层多选，确定后按逗号拼接传后端
- *   （statuses / processStatuses 参数）；状态选项优先用后端 workflow 动态配置
+ * - 顶部关键字搜索（匹配工单编号/标题/描述/根因/方案，软键盘搜索键触发）
+ * - 筛选操作条：横向滚动 chips（状态/日志AI/优先级/提交时间/排序）+ 行尾「更多筛选」入口，
+ *   筛选项增多时横向滑动、不换行；入口角标显示抽屉内已生效条件数
+ * - 多选筛选底部弹层：工单状态（优先用后端 workflow 动态配置）、日志AI进度、内部优先级，
+ *   确定后按逗号拼接传后端（statuses / processStatuses / internalPriorities）
+ * - 提交时间范围：快捷区间（今天/近7天/近30天/本月）+ 自定义起止日期（submitBeginTime/submitEndTime）
+ * - 更多筛选抽屉（ticket-filter-drawer 组件）：外部工单号（ticketNo 模糊）、项目（projectIds）、
+ *   模块Code（moduleCodes）、当前处理人/提单人/内部负责人（选项命中按ID精确查询，手输姓名按姓名模糊查询）
  * - 排序设置：排序字段 + 升降序，默认提交时间降序（与 web 端一致）
  * - 点击卡片进入详情页
- * 数据接口：GET /ticket/list、GET /ticket/workflow/config
+ * 数据接口：GET /ticket/list、GET /ticket/workflow/config（选项接口见筛选抽屉组件）
  */
 import { ref, computed } from 'vue'
 import { onShow, onPullDownRefresh } from '@dcloudio/uni-app'
@@ -216,6 +319,7 @@ import { listTicket, getTicketWorkflow } from '../../api/ticket'
 import {
   TICKET_STATUS_OPTIONS,
   TICKET_PROCESS_STATUS_OPTIONS,
+  PRIORITY_OPTIONS,
   getTicketStatusLabel,
   getTicketStatusColorType,
   getProcessStatusLabel,
@@ -275,19 +379,46 @@ const statusFilters = computed(() => workflowStatusOptions.value || TICKET_STATU
 // 日志/AI 处理状态筛选选项
 const processStatusFilters = TICKET_PROCESS_STATUS_OPTIONS
 
+// 内部优先级筛选选项（复用全局 PRIORITY_OPTIONS 常量，P0-P4）
+const priorityFilters = PRIORITY_OPTIONS.map((value) => ({ label: value, value }))
+
+// 提交时间快捷选项：key 用于回显命中态，days/month 标记计算规则
+const TIME_QUICK_OPTIONS = [
+  { key: 'today', label: '今天' },
+  { key: 'week', label: '近7天' },
+  { key: 'month30', label: '近30天' },
+  { key: 'thisMonth', label: '本月' }
+]
+
 const keyword = ref('')
 // 多选筛选：已确定生效的值集合（弹层草稿另存，确定才应用）
 const selectedStatuses = ref([])
 const selectedProcessStatuses = ref([])
+const selectedPriorities = ref([])
 // 弹层可见性
 const statusPickerVisible = ref(false)
 const processPickerVisible = ref(false)
+const priorityPickerVisible = ref(false)
+const timePickerVisible = ref(false)
 const sortPickerVisible = ref(false)
 // 排序：生效值 + 弹层草稿值
 const sortField = ref('submitTime')
 const sortOrder = ref('desc')
 const draftSortField = ref('submitTime')
 const draftSortOrder = ref('desc')
+// 提交时间范围（YYYY-MM-DD，空串表示不限）
+const submitBeginDate = ref('')
+const submitEndDate = ref('')
+// 更多筛选抽屉：可见性 + 已生效筛选（抽屉点查询才应用）
+const drawerVisible = ref(false)
+const appliedFilters = ref({
+  ticketNo: '',
+  projectIds: [],
+  moduleCodes: [],
+  assignee: null,
+  reporter: null,
+  internalOwner: null
+})
 
 const ticketList = ref([])
 const pageNum = ref(1)
@@ -310,6 +441,53 @@ const loadMoreText = computed(() => {
   if (finished.value) return ticketList.value.length ? '— 没有更多了 —' : ''
   return '上拉加载更多'
 })
+/** 更多筛选抽屉已生效条件数（用于入口角标） */
+const drawerFilterCount = computed(() => {
+  const filters = appliedFilters.value
+  let count = 0
+  if (String(filters.ticketNo || '').trim()) count += 1
+  count += (filters.projectIds || []).length
+  count += (filters.moduleCodes || []).length
+  if (filters.assignee) count += 1
+  if (filters.reporter) count += 1
+  if (filters.internalOwner) count += 1
+  return count
+})
+/** 时间筛选 chip 文案：未选显示「时间」，已选显示 MM-DD~MM-DD */
+const timeChipText = computed(() => {
+  if (!submitBeginDate.value && !submitEndDate.value) return '时间'
+  return `${shortDate(submitBeginDate.value) || '…'}~${shortDate(submitEndDate.value) || '…'}`
+})
+
+/** 日期补零：YYYY-MM-DD 生成 */
+function pad2(n) {
+  return String(n).padStart(2, '0')
+}
+/** Date 转本地 YYYY-MM-DD 字符串 */
+function toDateStr(date) {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
+}
+/** YYYY-MM-DD 转 MM-DD（用于 chip 摘要，异常值原样返回） */
+function shortDate(value) {
+  if (!value) return ''
+  const matched = String(value).match(/^\d{4}-(\d{2}-\d{2})$/)
+  return matched ? matched[1] : String(value)
+}
+/** 今天（本地时区）YYYY-MM-DD */
+function todayStr() {
+  return toDateStr(new Date())
+}
+/** N 天前的 YYYY-MM-DD（含今天为第 0 天） */
+function daysAgoStr(days) {
+  const date = new Date()
+  date.setDate(date.getDate() - days)
+  return toDateStr(date)
+}
+/** 本月第一天 YYYY-MM-DD */
+function monthStartStr() {
+  const now = new Date()
+  return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-01`
+}
 
 /**
  * 多选切换：值存在则移除，不存在则追加。
@@ -421,9 +599,31 @@ async function fetchList({ reset = false } = {}) {
       sortOrder: sortOrder.value
     }
     if (keyword.value.trim()) query.keyword = keyword.value.trim()
-    // 多选筛选按后端约定逗号拼接（statuses / processStatuses）
+    // 多选筛选按后端约定逗号拼接（statuses / processStatuses / internalPriorities 等）
     if (selectedStatuses.value.length) query.statuses = selectedStatuses.value.join(',')
     if (selectedProcessStatuses.value.length) query.processStatuses = selectedProcessStatuses.value.join(',')
+    if (selectedPriorities.value.length) query.internalPriorities = selectedPriorities.value.join(',')
+    // 提交时间范围：日期补全为整天（后端 submit_begin_time/submit_end_time 为 datetime）
+    if (submitBeginDate.value) query.submitBeginTime = `${submitBeginDate.value} 00:00:00`
+    if (submitEndDate.value) query.submitEndTime = `${submitEndDate.value} 23:59:59`
+    // 更多筛选（抽屉）：外部工单号 / 项目 / 模块Code / 人员
+    const filters = appliedFilters.value
+    if (String(filters.ticketNo || '').trim()) query.ticketNo = String(filters.ticketNo).trim()
+    if (filters.projectIds && filters.projectIds.length) query.projectIds = filters.projectIds.join(',')
+    if (filters.moduleCodes && filters.moduleCodes.length) query.moduleCodes = filters.moduleCodes.join(',')
+    // 人员：选项命中按 ID 精确查询，手输姓名按姓名模糊查询（与抽屉组件解析结果保持一致）
+    if (filters.assignee) {
+      if (filters.assignee.value) query.currentAssigneeId = filters.assignee.value
+      else if (filters.assignee.text) query.currentAssigneeName = filters.assignee.text
+    }
+    if (filters.reporter) {
+      if (filters.reporter.value) query.reporterId = filters.reporter.value
+      else if (filters.reporter.text) query.reporterName = filters.reporter.text
+    }
+    if (filters.internalOwner) {
+      if (filters.internalOwner.value) query.internalOwnerId = filters.internalOwner.value
+      else if (filters.internalOwner.text) query.internalOwnerName = filters.internalOwner.text
+    }
     const result = await listTicket(query)
     const rows = result.rows || []
     total.value = result.total || 0
@@ -474,6 +674,84 @@ function applyStatusFilter() {
 /** 应用日志/AI 进度多选筛选（弹层确定） */
 function applyProcessFilter() {
   processPickerVisible.value = false
+  fetchList({ reset: true })
+}
+
+/** 应用内部优先级多选筛选（弹层确定） */
+function applyPriorityFilter() {
+  priorityPickerVisible.value = false
+  fetchList({ reset: true })
+}
+
+/** 打开提交时间范围弹层 */
+function openTimePicker() {
+  timePickerVisible.value = true
+}
+
+/** 清空提交时间范围（弹层内清空按钮，立即生效于草稿） */
+function clearTimeRange() {
+  submitBeginDate.value = ''
+  submitEndDate.value = ''
+}
+
+/** 判断快捷选项是否与当前草稿区间完全一致（用于高亮） */
+function isQuickRangeSelected(option) {
+  const range = quickRangeDates(option)
+  return !!range && range.begin === submitBeginDate.value && range.end === submitEndDate.value
+}
+
+/** 计算快捷选项对应区间：不在枚举内的 key 返回 null */
+function quickRangeDates(option) {
+  const today = todayStr()
+  switch (option.key) {
+    case 'today':
+      return { begin: today, end: today }
+    case 'week':
+      return { begin: daysAgoStr(6), end: today }
+    case 'month30':
+      return { begin: daysAgoStr(29), end: today }
+    case 'thisMonth':
+      return { begin: monthStartStr(), end: today }
+    default:
+      return null
+  }
+}
+
+/** 应用快捷时间区间：填充起止日期草稿（点确定才查询） */
+function applyQuickRange(option) {
+  const range = quickRangeDates(option)
+  if (!range) return
+  submitBeginDate.value = range.begin
+  submitEndDate.value = range.end
+}
+
+/** 开始日期选择回调（picker 返回 e.detail.value = YYYY-MM-DD） */
+function onBeginDateChange(e) {
+  submitBeginDate.value = e.detail.value || ''
+}
+
+/** 结束日期选择回调 */
+function onEndDateChange(e) {
+  submitEndDate.value = e.detail.value || ''
+}
+
+/** 应用提交时间范围（弹层确定） */
+function applyTimeFilter() {
+  timePickerVisible.value = false
+  fetchList({ reset: true })
+}
+
+/** 应用更多筛选抽屉：保存已生效筛选并重新查询 */
+function onDrawerApply(payload) {
+  appliedFilters.value = {
+    ticketNo: payload.ticketNo || '',
+    projectIds: payload.projectIds || [],
+    moduleCodes: payload.moduleCodes || [],
+    assignee: payload.assignee || null,
+    reporter: payload.reporter || null,
+    internalOwner: payload.internalOwner || null
+  }
+  drawerVisible.value = false
   fetchList({ reset: true })
 }
 
@@ -594,17 +872,26 @@ onShow(() => {
 .input-placeholder {
   color: #c0c4cc;
 }
-/* 筛选/排序操作条 */
-.filter-actions {
+/* 筛选/排序操作条：横向滚动区 + 行尾固定「更多筛选」入口，筛选项增多不换行 */
+.filter-bar {
   display: flex;
   align-items: center;
   padding: 14rpx 24rpx;
   background-color: #ffffff;
   border-bottom: 1rpx solid #ebeef5;
 }
-.action-chip {
-  display: flex;
+.filter-scroll {
+  flex: 1;
+  white-space: nowrap;
+}
+.filter-scroll-inner {
+  display: inline-flex;
   align-items: center;
+}
+.action-chip {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
   padding: 10rpx 22rpx;
   margin-right: 18rpx;
   border-radius: 30rpx;
@@ -617,9 +904,39 @@ onShow(() => {
   color: #409eff;
   font-weight: 500;
 }
+/* 行尾固定筛选入口：不参与横向滚动 */
+.filter-entry {
+  margin-right: 0;
+}
 .chip-arrow {
   margin-left: 8rpx;
   font-size: 20rpx;
+}
+/* 时间范围弹层：起止日期选择行 */
+.time-range-row {
+  display: flex;
+  align-items: center;
+}
+.time-picker-box {
+  min-width: 200rpx;
+  height: 76rpx;
+  padding: 0 20rpx;
+  display: flex;
+  align-items: center;
+  background-color: #f5f6fa;
+  border-radius: 12rpx;
+  font-size: 26rpx;
+}
+.time-value {
+  color: #303133;
+}
+.time-placeholder {
+  color: #c0c4cc;
+}
+.time-range-sep {
+  margin: 0 16rpx;
+  font-size: 26rpx;
+  color: #909399;
 }
 /* 多选/排序弹层 */
 .popup-mask {

@@ -799,6 +799,7 @@ class TicketDao:
                 if query.internal_owner_name
                 else True,
                 Ticket.reporter_id == query.reporter_id if query.reporter_id else True,
+                Ticket.reporter_name.like(f"%{query.reporter_name}%") if query.reporter_name else True,
                 Ticket.ticket_id.in_(ticket_ids) if ticket_ids else True,
                 Ticket.create_time >= begin_time if begin_time else True,
                 Ticket.create_time <= end_time if end_time else True,
@@ -815,6 +816,8 @@ class TicketDao:
             .where(_build_ticket_process_statuses_filter(latest_log_status, latest_ai_status, process_status_values))
             .where(
                 or_(
+                    # 关键字同时命中工单编号（含外部工单号，外部同步工单的 ticket_no 即外部编号）
+                    Ticket.ticket_no.like(f"%{query.keyword}%"),
                     Ticket.title.like(f"%{query.keyword}%"),
                     Ticket.description.like(f"%{query.keyword}%"),
                     Ticket.root_cause.like(f"%{query.keyword}%"),
@@ -909,6 +912,7 @@ class TicketDao:
                 if query.internal_owner_name
                 else True,
                 Ticket.reporter_id == query.reporter_id if query.reporter_id else True,
+                Ticket.reporter_name.like(f"%{query.reporter_name}%") if query.reporter_name else True,
                 Ticket.ticket_id.in_(ticket_ids) if ticket_ids else True,
                 Ticket.create_time >= begin_time if begin_time else True,
                 Ticket.create_time <= end_time if end_time else True,
@@ -925,6 +929,8 @@ class TicketDao:
             .where(_build_ticket_process_statuses_filter(latest_log_status, latest_ai_status, process_status_values))
             .where(
                 or_(
+                    # 关键字同时命中工单编号（含外部工单号，外部同步工单的 ticket_no 即外部编号）
+                    Ticket.ticket_no.like(f"%{query.keyword}%"),
                     Ticket.title.like(f"%{query.keyword}%"),
                     Ticket.description.like(f"%{query.keyword}%"),
                     Ticket.root_cause.like(f"%{query.keyword}%"),

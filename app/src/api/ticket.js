@@ -9,12 +9,46 @@ import { get, post, request } from '../utils/request'
 /**
  * 分页查询工单列表。
  * @param {object} query 查询条件（camelCase），常用：
- *   pageNum / pageSize / status / processStatus / internalPriority /
- *   keyword / currentAssigneeName / sortField / sortOrder
+ *   pageNum / pageSize / status(es) / processStatus(es) / internalPriorities /
+ *   projectIds / moduleCodes / ticketNo（外部工单号，模糊） /
+ *   currentAssigneeId 或 currentAssigneeName（下拉命中按ID精确，否则按姓名模糊）/
+ *   reporterId 或 reporterName / internalOwnerId 或 internalOwnerName /
+ *   submitBeginTime / submitEndTime（提交时间范围）/
+ *   keyword（匹配工单编号、标题、描述、根因、方案）/ sortField / sortOrder
  * @returns {Promise<object>} { code, msg, rows, total }
  */
 export function listTicket(query = {}) {
   return get('/ticket/list', query)
+}
+
+/**
+ * 查询人员选项（当前处理人/提单人/内部负责人筛选下拉数据源）。
+ * 后端按用户名/昵称/手机号模糊匹配 keyword。
+ * 注意：接口要求 ticket:ticket:assign 或 ticket:workflow:edit 权限；
+ * 无权限调用会 403，调用方应捕获并降级为手输姓名模糊搜索（allow-create 语义）。
+ * @param {string} [keyword] 搜索关键字
+ * @param {number} [limit=100] 返回条数，上限 100
+ * @returns {Promise<object>} data: [{ userId, userName, nickName, phonenumber, label }]
+ */
+export function listTicketUserOptions(keyword = '', limit = 100) {
+  return get('/ticket/users/options', { keyword, limit })
+}
+
+/**
+ * 查询项目选项（列表筛选下拉数据源，数据源为 hrm_project 表）。
+ * @returns {Promise<object>} data: [{ projectId, projectName, label }]
+ */
+export function listTicketProjectOptions() {
+  return get('/ticket/projects/options')
+}
+
+/**
+ * 查询模块选项（列表筛选下拉数据源，可选按项目过滤）。
+ * 行含模块ID、名称、业务码 moduleCode；模块Code筛选项由前端按 moduleCode 去重派生。
+ * @returns {Promise<object>} data: [{ moduleId, moduleName, moduleCode, ... }]
+ */
+export function listTicketModuleOptions() {
+  return get('/ticket/modules/options')
 }
 
 /**
