@@ -52,3 +52,12 @@
 - 人员选项接口权限未放宽（保持 `ticket:ticket:assign|ticket:workflow:edit`）：无权限账号在 App 走姓名模糊降级，如需 ID 精确筛选普及，可后续把权限放宽到 `ticket:ticket:query`（后端一行改动，本次未动）。
 - keyword 行为变化对 web 端同样生效：关键字现在也能命中工单编号（含外部工单号），属预期增强；自然语言搜索接口（`/ticket/search/natural-language`）不受影响。
 - `GET /ticket/list` 与 summary 响应均为向后兼容扩展（新增可选参数/字段），旧版 App/web 不受影响。
+
+## 修复记录（同日）
+
+**「查看全部字段」弹层无法向上滑动、手势穿透滚动下方详情页**：
+
+- 根因一（核心）：`.tfv-scroll`（scroll-view）用裸 `flex: 1` 撑高，flex 子项默认 `min-height: auto` 会被内容顶开，scroll-view 自身不产生内部滚动，滑动落到页面级滚动。修复：`flex: 1; height: 0;` 强制定高（详情页内工作正常的 `ai-detail-scroll` 用 `max-height` 定高模式，同原理）。
+- 根因二：详情页是页面级原生滚动（列表页为 100vh + 内部 scroll-view，故列表弹层从未暴露此问题），遮罩空白区滑动直接滚动下方页面。修复：遮罩加 `@touchmove.stop.prevent` 拦截，内容区加 `@touchmove.stop` 隔离（不影响内部 scroll-view 滚动）。
+- ~~兜底：详情页模板首节点加 `<page-meta :page-style="fieldViewerVisible ? 'overflow:hidden;' : ''" />` 锁页面滚动~~ **已回退**：真机验证发现 page-meta 关闭弹层后样式不还原（page-style 置空串不清除已应用样式），导致详情页永久无法滚动。链式穿透改由弹层内部滚动器自行阻断：`.tfv-scroll :deep(.uni-scroll-view) { overscroll-behavior: contain; }`——只作用于弹层滚动器、不触碰页面样式，无「关不掉」类回归风险。
+- 验证：`npm run build:h5` 重新构建通过，`uni-page-meta` 已从详情页包移除，定高与 overscroll-behavior 两条 CSS 规则确认编译正确；弹层可正常滚动（用户已确认），关闭弹层后详情页滚动恢复待用户复测。

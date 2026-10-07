@@ -2781,3 +2781,18 @@ updated: 2026-08-25
 - 验证：改动 4 个后端文件 ruff 通过（modules/ticket 存量 36 告警均在未改动文件）；`TicketSummaryModel` model_validate/camelCase 序列化实测通过；app `npm run build:h5` 构建通过。未执行真机人工回归与带库列表接口回归。
 - 风险：人员选项接口权限未放宽（`ticket:ticket:assign|workflow:edit`），无权限账号走姓名模糊降级，需 ID 精确普及可后续放宽到 `ticket:ticket:query`；keyword 行为变化对 web 端同步生效（关键字可命中工单编号，预期增强）；接口均为向后兼容扩展。
 - 文档：用户说明 `web/public/docs/mobile_app.md`（工单列表/详情章节 + 人员权限 FAQ + V1 范围）、更新记录 `web/public/docs/updates/2026-10-08-app-ticket-search-and-field-view.md`、wiki `concepts/mobile-app-architecture.md` 与 `entities/services/ticket-domain.md` 已同步。
+
+## [2026-10-08] FIX | App「查看全部字段」弹层滚动失效与穿透
+
+- 现象：弹层内容无法向上滑动，手势实际滚动下方详情页。
+- 根因：① `.tfv-scroll`（scroll-view）裸 `flex: 1`，flex 子项 `min-height: auto` 被内容撑开，自身不产生内部滚动；② 详情页为页面级原生滚动（列表页 100vh+内部 scroll-view 所以从未暴露），遮罩空白区滑动直接滚页面。
+- 修复：scroll-view 改 `flex:1; height:0` 定高；遮罩 `@touchmove.stop.prevent` + 内容区 `@touchmove.stop` 隔离；详情页模板首节点加 `<page-meta :page-style="fieldViewerVisible ? 'overflow:hidden' : ''">` 锁页面滚动（覆盖滚动到顶/底的链式穿透）。
+- 验证：`npm run build:h5` 通过，uni-page-meta 已编入详情页包；真机手感待确认。记录见 `web/public/docs/updates/2026-10-08-app-ticket-search-and-field-view.md` 修复记录。
+
+## [2026-10-08] FIX | page-meta 页面滚动锁关闭后不还原，导致详情页无法滚动（回退）
+
+- 现象：「查看全部字段」弹层关闭后详情页永久无法滚动；未打开过弹层则正常。
+- 根因：上一修复用 `<page-meta :page-style="fieldViewerVisible ? 'overflow:hidden' : ''">` 锁页面滚动，但 uni-app page-meta 的 page-style 置空串不会清除已应用的 overflow:hidden，弹层一开页面就锁死。
+- 处理：回退 page-meta；链式穿透改由弹层内部滚动器自身承担——`.tfv-scroll :deep(.uni-scroll-view) { overscroll-behavior: contain }`，只作用于弹层滚动器、不碰页面样式。touchmove 拦截与 scroll-view 定高（`flex:1; height:0`）两层修复保留。
+- 教训：uni-app page-meta 的 page-style 是单向应用、删除样式不可靠，不要用它做「开时锁、关时还原」的临时锁定。
+- 验证：build:h5 通过；产物确认 uni-page-meta 已移除、两条 CSS 规则正确；弹层滚动用户已确认恢复，页面滚动恢复待复测。

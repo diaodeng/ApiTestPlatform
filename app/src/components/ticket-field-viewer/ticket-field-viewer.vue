@@ -1,7 +1,9 @@
 <template>
   <!-- 全部字段弹层：按分组展示工单概览接口返回的全部字段，空值默认隐藏可切换 -->
-  <view v-if="visible" class="tfv-mask" @click="$emit('close')">
-    <view class="tfv-body" @click.stop>
+  <!-- 遮罩 @touchmove.stop.prevent 拦截空白区滑动，防止穿透滚动下方详情页（详情页为页面级原生滚动） -->
+  <view v-if="visible" class="tfv-mask" @click="$emit('close')" @touchmove.stop.prevent>
+    <!-- 内容区 @touchmove.stop 隔离遮罩的 prevent，保证内部 scroll-view 自身可正常滚动 -->
+    <view class="tfv-body" @click.stop @touchmove.stop>
       <view class="tfv-head">
         <text class="tfv-title">全部字段</text>
         <view class="tfv-head-actions">
@@ -306,8 +308,17 @@ export default {
   font-size: 26rpx;
   color: #909399;
 }
+/* 滚动区：必须定高才会内部滚动。裸 flex:1 时 flex 子项的 min-height:auto 会被内容撑开，
+   scroll-view 自身不产生滚动、手势穿透到页面级滚动；height:0 + flex:1 让它严格占据剩余空间 */
 .tfv-scroll {
   flex: 1;
+  height: 0;
+}
+/* 阻断滚动到顶/底后的链式穿透（overscroll chaining 带动下方页面滚动）：
+   只作用于弹层内部滚动器自身，不触碰页面样式，避免 page-meta 页面锁「关不掉」类回归。
+   uni-app scroll-view 的实际滚动容器是组件内部 .uni-scroll-view 元素，需 :deep 命中 */
+.tfv-scroll :deep(.uni-scroll-view) {
+  overscroll-behavior: contain;
 }
 .tfv-scroll-padding {
   height: 20rpx;
