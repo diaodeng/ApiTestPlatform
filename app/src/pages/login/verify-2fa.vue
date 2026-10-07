@@ -51,7 +51,7 @@
         <text class="action-link" @click="toggleRecovery">
           {{ useRecovery ? '使用验证码验证' : '使用恢复码验证' }}
         </text>
-        <text class="action-link" @click="backToLogin">返回重新登录</text>
+        <text class="action-link" @click="backToLogin">取消并返回</text>
       </view>
     </view>
 
@@ -79,7 +79,9 @@ import {
   setToken,
   setUserInfo,
   removePendingToken,
-  saveServerEntry
+  saveServerEntry,
+  switchServer,
+  getToken
 } from '../../utils/storage'
 
 const challenge = ref({ boundMethod: null, targetMasked: null, allowedMethods: [], enforced: false })
@@ -88,6 +90,9 @@ const code = ref('')
 const useRecovery = ref(false)
 const loading = ref(false)
 const resendCooldown = ref(0)
+/** 登录尝试开始前是否已有会话（切换账号场景=true，由登录页通过 URL 参数传入）：
+ * 决定取消验证时是否恢复原账号会话 */
+const restoreSession = ref(false)
 let resendTimer = null
 
 const methodLabels = { totp: '动态口令', email: '邮箱验证码', sms: '短信', feishu: '飞书', wechat: '微信' }
@@ -147,8 +152,18 @@ function toggleRecovery() {
 
 function backToLogin() {
   removePendingToken()
-  // 清空页面栈回登录页，避免返回键回到验证页残留中间态
-  uni.reLaunch({ url: '/pages/login/login' })
+  // 取消二次验证：仅当登录尝试开始前已有会话（切换账号场景）时，
+  // 恢复当前服务条目快照的登录态回到原账号；退出登录/首次登录/401 兜底场景
+  // 本就无会话（或用户已明确退出），留在登录页。
+  if (restoreSession.value) {
+    switchServer(getServerUrl())
+  }
+  // 清空页面栈（reLaunch），避免返回键回到验证页残留中间态
+  if (getToken()) {
+    uni.reLaunch({ url: '/pages/ticket/list' })
+  } else {
+    uni.reLaunch({ url: '/pages/login/login' })
+  }
 }
 
 /**
@@ -217,7 +232,9 @@ async function handleResend() {
   }
 }
 
-onLoad(() => {
+onLoad((options) => {
+  // restore=1 表示登录尝试开始前已有会话（切换账号场景），取消验证时恢复原账号
+  restoreSession.value = options && options.restore === '1'
   loadChallenge()
 })
 

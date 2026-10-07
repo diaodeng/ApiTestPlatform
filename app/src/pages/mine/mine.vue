@@ -54,11 +54,11 @@
  * 个人中心页（顶部头像入口）。
  * 功能：
  * - 展示账号相关信息：用户名、昵称、所属部门、当前服务；
- * - 切换账号：清当前凭证回登录页（服务与凭证仍保留在设置页服务列表中，
- *   登录成功后会更新对应服务的快照）；
+ * - 切换账号：跳登录页登录其他账号（navigateTo 保留页面栈，可取消返回），
+ *   登录成功后会更新对应服务的凭证快照；
  * - 退出登录：调后端 /logout 记录日志 + 清本地凭证，回登录页；
  * - 关于弹窗。
- * 服务的添加/切换/删除已迁移至「设置」页（工单列表左上角菜单进入）。
+ * 服务的添加/切换/删除/编辑已迁移至「设置」页（工单列表左上角菜单进入）。
  */
 import { ref, computed } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
@@ -99,18 +99,17 @@ function showAbout() {
 }
 
 /**
- * 切换账号：清当前凭证（服务列表中各服务凭证快照保留）后回登录页。
- * 登录页可输入其他账号；登录成功后凭证会快照到当前服务条目。
+ * 切换账号：跳转登录页登录其他账号（navigateTo 保留页面栈）。
+ * 不提前清凭证：取消登录返回时个人中心保持原登录态不变；
+ * 登录成功后新账号凭证会覆盖当前服务条目的快照，完成切换。
  */
 function handleSwitchAccount() {
   uni.showModal({
     title: '切换账号',
-    content: '将退出当前账号并返回登录页，确定继续吗？',
+    content: '将前往登录页登录其他账号，取消登录可返回本页且当前登录状态不变，确定继续吗？',
     success: (res) => {
       if (!res.confirm) return
-      clearAuth()
-      isLoggedInNow.value = false
-      uni.reLaunch({ url: '/pages/login/login' })
+      uni.navigateTo({ url: '/pages/login/login' })
     }
   })
 }

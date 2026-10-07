@@ -20,24 +20,27 @@
         <text class="server-url" selectable>{{ item.url }}</text>
         <text class="server-user" selectable>账号：{{ entryUser(item) }}</text>
       </view>
-      <text
-        v-if="item.url !== currentUrl"
-        class="server-delete"
-        @click.stop="handleDelete(item)"
-      >删除</text>
+      <view class="server-actions">
+        <text class="server-edit" @click.stop="openEdit(item)">编辑</text>
+        <text
+          v-if="item.url !== currentUrl"
+          class="server-delete"
+          @click.stop="handleDelete(item)"
+        >删除</text>
+      </view>
     </view>
 
     <!-- 添加服务按钮 -->
     <button class="add-btn" @click="openAdd">＋ 添加服务</button>
 
     <view class="section-tip">
-      <text class="tip-text">提示：每个服务独立保存登录凭证；切换服务时若已保存的登录状态未过期则无需重新登录，未登录或已过期的服务会引导登录，可随时取消返回。</text>
+      <text class="tip-text">提示：每个服务独立保存登录凭证；切换服务时若已保存的登录状态未过期则无需重新登录，未登录或已过期的服务会引导登录，可随时取消返回。编辑服务地址后原登录状态失效，需重新登录。</text>
     </view>
 
     <!-- 添加/编辑服务弹层 -->
-    <view v-if="addVisible" class="popup-mask" @click="addVisible = false">
+    <view v-if="popupVisible" class="popup-mask" @click="popupVisible = false">
       <view class="popup-body" @click.stop>
-        <text class="popup-title">添加服务</text>
+        <text class="popup-title">{{ isEditMode ? '编辑服务' : '添加服务' }}</text>
         <view class="form-item">
           <text class="form-label">服务名称（可选，便于识别）</text>
           <input
@@ -56,10 +59,10 @@
             placeholder-class="input-placeholder"
           />
         </view>
-        <text class="popup-tip">新服务添加后需登录一次；此后切换无需重复登录（登录态未过期时）。登录页可返回或取消，取消不影响原服务。</text>
+        <text class="popup-tip">{{ popupTip }}</text>
         <view class="popup-actions">
-          <button class="popup-btn" @click="addVisible = false">取消</button>
-          <button class="popup-btn primary" @click="confirmAdd">保存</button>
+          <button class="popup-btn" @click="popupVisible = false">取消</button>
+          <button class="popup-btn primary" @click="confirmSave">保存</button>
         </view>
       </view>
     </view>
@@ -74,6 +77,8 @@
  * - 添加服务（名称可选、地址必填）：新地址直接切换过去并跳登录页完成登录，
  *   登录成功后该服务的凭证（token + 用户信息）会随服务一起保存；
  *   跳登录页走 navigateTo（保留页面栈），登录页可返回/取消，取消后恢复原服务；
+ * - 编辑服务：修改名称或地址。仅改名不影响登录状态；改地址后该服务凭证清空
+ *   （新旧地址的登录态互不通用），当前服务改地址会同步单值键并引导重新登录；
  * - 切换服务：点击任意服务卡片即切换为当前服务；
  *   切换后自动探测已存凭证是否有效（GET /getInfo，silent401 + 目标基址）：
  *   有效 → 直接回工单列表（免登录）；失效（401）→ 弹窗可选「去登录」或「取消」，
@@ -83,12 +88,13 @@
  *   同步维护「当前服务地址」与各服务凭证快照，保证工单链路请求基址正确。
  * 数据接口：GET /getInfo（token 有效性探测，失败不清当前会话）。
  */
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
 import { getUserInfo as getUserInfoApi } from '../../api/auth'
 import {
   getServerList,
   saveServerEntry,
+  updateServerEntry,
   removeServerEntry,
   switchServer,
   getServerUrl
@@ -100,10 +106,27 @@ const serverList = ref([])
 /** 当前激活服务地址 */
 const currentUrl = ref('')
 
-// 添加服务弹层状态
-const addVisible = ref(false)
+// 添加/编辑服务弹层状态
+const popupVisible = ref(false)
+/** 编辑模式时记录原服务地址（条目标识），空值表示添加模式 */
+const editingUrl = ref('')
 const formName = ref('')
 const formUrl = ref('')
+
+/** 是否编辑模式 */
+const isEditMode = computed(() => !!editingUrl.value)
+
+/** 弹层提示文案：按模式与地址是否被修改动态生成 */
+const popupTip = computed(() => {
+  if (!isEditMode.value) {
+    return '新服务添加后需登录一次；此后切换无需重复登录（登录态未过期时）。登录页可返回或取消，取消不影响原服务。'
+  }
+  const changedUrl = formUrl.value.trim().replace(/\/+$/, '') !== editingUrl.value
+  if (changedUrl) {
+    return '修改服务地址后，该服务已保存的登录状态将失效，需要重新登录。'
+  }
+  return '仅修改名称不影响已保存的登录状态。'
+})
 
 /** 页面每次显示时刷新列表与当前地址（登录成功返回后快照已更新） */
 onShow(() => {
@@ -123,19 +146,30 @@ function entryUser(entry) {
 
 /** 打开添加服务弹层并清空表单 */
 function openAdd() {
+  editingUrl.value = ''
   formName.value = ''
   formUrl.value = ''
-  addVisible.value = true
+  popupVisible.value = true
 }
 
 /**
- * 保存新服务：
- * - 地址合法性校验（http/https 开头）；
- * - 新地址：保存条目 → 切换为当前服务 → navigateTo 跳登录页完成首次登录
- *   （保留页面栈，登录页可返回/取消，取消后登录页负责恢复原服务）；
- * - 已存在地址：提示可直接在列表中点击切换。
+ * 打开编辑服务弹层并预填当前信息。
+ * @param {object} item 目标服务条目
  */
-function confirmAdd() {
+function openEdit(item) {
+  editingUrl.value = item.url
+  formName.value = item.name
+  formUrl.value = item.url
+  popupVisible.value = true
+}
+
+/**
+ * 保存（添加或编辑）：
+ * - 添加模式：地址合法性校验 → 新地址保存条目并切换为当前服务 → 跳登录页完成首次登录；
+ * - 编辑模式：地址/名称冲突校验 → 改地址时该服务凭证清空（需重新登录），
+ *   编辑的是当前服务且改了地址 → 单值键同步后引导重新登录（可取消留在列表）。
+ */
+function confirmSave() {
   const url = formUrl.value.trim()
   if (!url) {
     uni.showToast({ title: '请输入服务器地址', icon: 'none' })
@@ -145,10 +179,14 @@ function confirmAdd() {
     uni.showToast({ title: '地址需以 http:// 或 https:// 开头', icon: 'none' })
     return
   }
+  if (isEditMode.value) {
+    confirmEdit(url)
+    return
+  }
   const normalized = url.replace(/\/+$/, '')
   const exists = serverList.value.some((item) => item.url === normalized)
   saveServerEntry({ name: formName.value.trim(), url: normalized })
-  addVisible.value = false
+  popupVisible.value = false
   if (exists) {
     // 地址已在列表：不重复走首次登录，直接激活（token 有效即可用）
     switchServer(normalized)
@@ -163,6 +201,48 @@ function confirmAdd() {
   setTimeout(() => {
     uni.navigateTo({ url: ROUTE_LOGIN })
   }, 400)
+}
+
+/**
+ * 保存编辑：处理冲突校验、凭证清空与当前服务联动，成功后关闭弹层并刷新列表。
+ * @param {string} url 表单中的服务地址（已 trim）
+ */
+function confirmEdit(url) {
+  const oldUrl = editingUrl.value
+  const target = serverList.value.find((item) => item.url === oldUrl)
+  const hadToken = !!(target && target.token)
+  const result = updateServerEntry(oldUrl, { name: formName.value, url })
+  if (!result.ok) {
+    const reasonText = {
+      url_conflict: '该地址已存在于服务列表',
+      name_conflict: '该名称已被其他服务使用',
+      invalid_url: '地址需以 http:// 或 https:// 开头',
+      not_found: '服务条目不存在，请刷新列表'
+    }[result.reason] || '保存失败，请重试'
+    uni.showToast({ title: reasonText, icon: 'none' })
+    return
+  }
+  popupVisible.value = false
+  refreshList()
+  if (!result.urlChanged) {
+    uni.showToast({ title: '已保存', icon: 'success' })
+    return
+  }
+  // 地址变更：凭证已清空。当前服务且原已登录 → 引导立即重新登录（可取消留在列表）
+  if (result.wasCurrent && hadToken) {
+    uni.showModal({
+      title: '已保存',
+      content: `服务地址已修改，需要重新登录「${result.entry.name}」，是否现在前往登录？`,
+      confirmText: '去登录',
+      success: (res) => {
+        if (res.confirm) {
+          uni.navigateTo({ url: ROUTE_LOGIN })
+        }
+      }
+    })
+  } else {
+    uni.showToast({ title: '已保存，该服务需重新登录', icon: 'none' })
+  }
 }
 
 /**
@@ -349,8 +429,19 @@ function refreshList() {
   font-size: 24rpx;
   color: #67c23a;
 }
-.server-delete {
+/* 卡片操作区：编辑 + 删除（删除仅非当前服务显示） */
+.server-actions {
   margin-left: 20rpx;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+.server-edit {
+  font-size: 26rpx;
+  color: #409eff;
+  padding: 10rpx 0 10rpx 20rpx;
+}
+.server-delete {
   font-size: 26rpx;
   color: #f56c6c;
   padding: 10rpx 0 10rpx 20rpx;

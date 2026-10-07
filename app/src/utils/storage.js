@@ -231,6 +231,60 @@ export function applyServerEntry(entry) {
 }
 
 /**
+ * 编辑服务条目（改名/改地址）。
+ * 规则：
+ * - 改名：列表内名称去重校验，重复时拒绝；
+ * - 改地址：新旧地址的登录凭证互不通用，凭证快照清空（调用前应由界面确认），
+ *   新地址与列表中其他条目重复时拒绝；若编辑的是当前激活服务，单值键同步更新
+ *   （地址变更时 token/userInfo 一并清空，需重新登录）。
+ * @param {string} oldUrl 原服务地址（条目标识）
+ * @param {object} changes 待修改字段 { name?, url? }
+ * @returns {object} 结果 { ok, reason?, entry?, urlChanged?, wasCurrent? }
+ *   reason: 'not_found' | 'url_conflict' | 'name_conflict' | 'invalid_url'
+ */
+export function updateServerEntry(oldUrl, { name, url } = {}) {
+  const target = String(oldUrl || '').replace(/\/+$/, '')
+  const list = getServerList()
+  const entry = list.find((item) => item.url === target)
+  if (!entry) {
+    return { ok: false, reason: 'not_found' }
+  }
+  const newUrl = String(url || '').trim().replace(/\/+$/, '')
+  if (url !== undefined && !/^https?:\/\//.test(newUrl)) {
+    return { ok: false, reason: 'invalid_url' }
+  }
+  const urlChanged = url !== undefined && newUrl !== entry.url
+  if (urlChanged && list.some((item) => item !== entry && item.url === newUrl)) {
+    return { ok: false, reason: 'url_conflict' }
+  }
+  const newName = String(name || '').trim()
+  if (name !== undefined && newName && newName !== entry.name) {
+    if (list.some((item) => item !== entry && item.name === newName)) {
+      return { ok: false, reason: 'name_conflict' }
+    }
+    entry.name = newName
+  }
+  const wasCurrent = entry.url === getServerUrl()
+  if (urlChanged) {
+    // 地址变更：旧地址的登录态对新地址无效，清空凭证快照，需重新登录
+    entry.url = newUrl
+    entry.token = ''
+    entry.userInfo = null
+  }
+  entry.savedAt = Date.now()
+  setServerList(list)
+  if (wasCurrent) {
+    // 当前激活服务的变更同步到单值键，保证工单链路请求基址正确
+    setServerUrl(entry.url)
+    if (urlChanged) {
+      setToken('')
+      setUserInfo({})
+    }
+  }
+  return { ok: true, entry, urlChanged, wasCurrent }
+}
+
+/**
  * 切换激活服务（按地址）。
  * 条目存在时写入单值键并返回 true；未命中返回 false（由调用方提示）。
  * @param {string} url 目标服务地址

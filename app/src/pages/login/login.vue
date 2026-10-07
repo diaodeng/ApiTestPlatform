@@ -101,9 +101,11 @@ import {
   setServerUrl,
   setToken,
   setPendingToken,
+  removePendingToken,
   setUserInfo,
   saveServerEntry,
   getServerList,
+  getToken,
   switchServer
 } from '../../utils/storage'
 
@@ -150,16 +152,24 @@ onShow(async () => {
 /**
  * 取消登录（返回按钮/物理返回键）：
  * 把激活服务恢复为进入前的服务（新增未登录的服务仅保留在列表中，不影响原服务），
- * 再返回上一页（设置页）。
+ * 再返回上一页（设置页/个人中心）。
+ * 页面栈异常（无可退页面）时兜底：已登录回工单列表，未登录留在登录页，
+ * 避免 navigateBack 无页可退表现为退出应用。
  */
 function handleCancel() {
+  // 清理可能残留的中间态令牌（二次验证页物理返回键回退时不会主动清理）
+  removePendingToken()
   if (previousServerUrl) {
     const exists = getServerList().some((item) => item.url === previousServerUrl)
     if (exists) {
       switchServer(previousServerUrl)
     }
   }
-  uni.navigateBack()
+  if (getCurrentPages().length > 1) {
+    uni.navigateBack()
+  } else if (getToken()) {
+    uni.reLaunch({ url: '/pages/ticket/list' })
+  }
 }
 
 /** 刷新验证码图 */
@@ -209,13 +219,20 @@ async function handleLogin() {
       uuid: captchaUuid.value
     })
     // 二次认证：登录响应携带 requires2fa=true 时，token 为中间态令牌（仅可访问二次验证接口）。
-    // 保存到独立存储键后跳转验证页，验证通过换取正式令牌再进入系统。
+    // 必须先清当前正式登录态：切换账号场景下旧账号 token 仍在，请求封装"正式优先"会把
+    // 旧 token 带给二次验证接口，后端解析不到中间态标记直接判会话过期（Web 端同款处理）。
+    // 服务条目快照不受影响；restore 参数告知验证页取消时是否恢复原会话
+    // （切换账号=恢复原账号；退出登录/首次登录/401兜底=无会话可恢复，留在登录页）。
     if (result.requires2fa) {
+      const hadSession = !!getToken()
+      setToken('')
+      setUserInfo({})
       setPendingToken(result.access_token)
-      uni.navigateTo({ url: '/pages/login/verify-2fa' })
+      uni.navigateTo({ url: `/pages/login/verify-2fa?restore=${hadSession ? 1 : 0}` })
       return
     }
-    // 保存令牌
+    // 保存令牌（清除可能残留的中间态令牌，与 Web 端登录成功路径一致）
+    removePendingToken()
     setToken(result.access_token)
     // 拉取并保存用户信息（用户名、权限等），同步快照到服务列表条目
     try {
