@@ -2,7 +2,7 @@
 title: 移动端 App 架构
 type: concept
 created: 2026-10-03
-updated: 2026-10-06
+updated: 2026-10-07
 ---
 
 # 移动端 App 架构（uni-app）
@@ -30,10 +30,14 @@ app/src
 ├── constants/index.js   # 存储键、响应码、路由常量、工单状态枚举（与 web 端 constants.js 对齐）
 ├── components
 │   ├── page-header/page-header.vue   # 顶部导航头：左菜单按钮（下拉菜单）+ 标题 + 右头像
-│   └── searchable-select/searchable-select.vue  # 弹层式搜索选择（easycom）
+│   ├── searchable-select/searchable-select.vue  # 弹层式搜索选择（easycom）
+│   ├── ticket-similar-panel/ticket-similar-panel.vue  # 相似工单面板（2026-10-07）：内容相似+案例相似只读展示，候选点击跳转详情
+│   └── log-viewer-dialog/log-viewer-dialog.vue        # 日志查看弹窗（2026-10-07）：准备/进度轮询/关键字搜索/上下文/异常摘要
 ├── utils
 │   ├── storage.js       # uni storage 封装 + 业务语义化（getServerUrl/setToken/clearAuth 等 + 多服务列表管理）
-│   └── request.js       # 请求封装：基址拼接、Bearer 头、{code,msg,data|rows,total} 解析、401 → reLaunch 登录页（错误带 isAuthError 标记）
+│   ├── request.js       # 请求封装：基址拼接、Bearer 头、{code,msg,data|rows,total} 解析、401 → reLaunch 登录页（错误带 isAuthError 标记）
+│   ├── ticket-link.js   # 外部（飞书）链接解析 resolveExternalTicketUrl + 打开 openExternalUrl（详情页与相似面板共用，2026-10-07）
+│   └── clipboard.js     # copyText 统一复制（空文本/失败提示，成功沿用框架默认 toast；2026-10-07 抽取共用）
 ├── api
 │   ├── auth.js          # /captchaImage、/login（OAuth2 表单）、/getInfo、/logout
 │   └── ticket.js        # /ticket/list、/ticket/{id}、assign、status、comments
@@ -72,6 +76,8 @@ app/src
 - **描述译文口径**：`summary` 接口 `description` 即原文，译文在 `aiTranslation` 字段（存 `extra_data.ai_translation`）；手动翻译触发 `POST /ticket/{id}/translate-description`（同步翻译并回写，需 `ticket:ticket:edit` 权限）。**注意**：`get_summary_async` 原先漏提取译文（顶层 `aiTranslation` 恒 null），2026-10-04 已补齐（与 `get_edit_detail_async` 同口径，一并回填 `originalDescription`）；App 端仍保留三级兜底链 `aiTranslation → extraData.aiTranslation → extraData.ai_translation`（与 web 端一致），兼容未升级后端。
 - **飞书详情跳转**：链接解析顺序与 web 端 `resolveTicketUrl` 一致：顶层 `ticketUrl/ticket_url/url` → `syncSummary.ticketUrl/sourceRecordUrl`（含下划线变体）→ `extraData.externalSync.source.*`；App 端 `plus.runtime.openURL` 打开，H5 `window.open`，不支持环境降级为复制链接；无链接时按钮隐藏。
 - **详情状态标签**：详情页与列表页共用 `GET /ticket/workflow/config` 动态状态配置（同一归一化逻辑 `loadWorkflowStatus`），保证右上角状态文案/配色与列表卡片一致；失败回退本地默认枚举。
+- **相似工单**（2026-10-07）：详情页第 5 个 Tab「相似工单」，懒加载 `GET /ticket/{id}/similar-tickets?limit=5`（web 端同接口），响应 `data: { status, message, items, symptomTickets, caseTickets }`（status 为向量链路状态 ready/pending/missing/stale/error，message 非空展示提示条但不隐藏候选）；条目为后端白名单投影（`TicketSimilarItemModel`，ticketId 已字符串化）。当前工单案例摘要直接读 summary 附带的 `similarityCase`。面板只读：案例确认/驳回/归入同一问题等写操作仍留在 web 端；候选点击 `uni.navigateTo` 跳 `/pages/ticket/detail?ticketId=`（字符串拼接），有外部链接时展示「飞书详情」。
+- **日志查看**（2026-10-07）：「日志拉取」Tab 记录行「查看日志」→ `log-viewer-dialog` 弹窗（v-if 挂载即执行），链路对齐 web `LogViewerDialog` 核心：① 准备 `POST /ticket/logs/prepare`（body camelCase，超时 180s；先查 `GET /ticket/logs/prepare-progress`，后端已有准备任务在执行则轮询等待其完成，避免并发重复解压），轮询 1s 仅展示进度、成败以 prepare 返回为准；② 文件列表 `GET /ticket/logs/files`；③ 搜索 `POST /ticket/logs/search`（keywords 多关键字任一命中 / contextBefore=5 / contextAfter=5 / limit=200 / withContext=true 内联带出上下文，可按文件收敛范围）；④ 命中展开上下文（无内联时 `GET /ticket/logs/context` 按 10/10 补拉，snake_case 查询参数）；⑤ 异常摘要 `POST /ticket/logs/errors`（items 计数 + samples 样例）。移动端差异：不做内存曲线/高亮/列宽拖拽。权限：`ticket:logpull:query`（与日志拉取记录查询同权）。
 - **日志拉取回填**：发起弹窗回填链对齐 web `applyTicketDetailLogPullPrefill`：`externalSync.source` → `extraData.logPullHints/log_pull_hints` → `latestLogPull`；vendorId 兜底走 `GET /ticket/log-pull/project-vendor-maps/options` 按 `projectId` 匹配 `venderNo`。`storeId` 只接受 org_no 空间值，`log_pull_hints.sourceStoreCode`（store_code 空间）绝不回填提交字段。
 - BIGINT 主键（`ticketId` 等）以字符串传递，禁止 `Number()` 转换（当前实测值尚未超出 2^53，但按项目约定执行）。
 
@@ -80,7 +86,7 @@ app/src
 1. **服务器地址运行时可配 + 多服务快照**：服务列表存本地 storage（`app_server_list`），登录页与设置页均可设置；登录成功自动快照凭证到服务条目，切换服务实测 token 后免登录或跳登录（2026-10-06 起，原「修改地址强制清凭证重登」语义由多服务管理替代）。
 2. **401 双通道兜底**：HTTP 401 与业务码 `code=401` 都走 `redirectToLogin`（清凭证 + reLaunch 登录页），并用 `isRedirectingLogin` 防重复跳转。
 3. **明文 HTTP 支持**：Android 已声明 `INTERNET` 权限；iOS Plist 配置 `NSAllowsArbitraryLoads=true`，内网 `http://` 地址可用。
-4. **超时口径**：登录 90 秒、详情 120 秒（后端 bundle 中相似工单查询在向量 missing/stale 时会**同步外呼 embedding 刷新**，慢环境下耗时可达分钟级），其余默认 30 秒。
+4. **超时口径**：登录 90 秒、详情 120 秒（后端 bundle 中相似工单查询在向量 missing/stale 时会**同步外呼 embedding 刷新**，慢环境下耗时可达分钟级）、日志查看准备 180 秒（可能先远程下载再解压）/日志搜索与异常摘要 60 秒（后端搜索自身有 30 秒资源保护上限），其余默认 30 秒。
 5. **列表筛选交互**：状态/进度均为底部弹层多选（确定才应用，草稿态与生效态分离），多值逗号拼接传 `statuses`/`processStatuses`；排序弹层字段+升降序，默认提交时间降序。
 
 ## 构建与运行
@@ -106,8 +112,9 @@ H5 本地联调注意：后端 CORS 白名单需包含 dev server 来源（`serv
 
 ## 已知问题与后续规划
 
-- **详情页消息 Tab 在慢环境可能超时**：协同消息无独立轻量接口，走全量 bundle 兜底（懒加载，不影响首屏）；根治需后端提供消息分页轻量接口（web 已有 `/ticket/{id}/messages/page`，App 待接入）。
+- **详情页消息 Tab 慢的问题已根治**（2026-10-04 增量五）：已改走 web 端同款分页接口 `GET /ticket/{id}/messages/page`，全量 bundle 兜底路径已删除。
 - **详情 bundle 同步外呼问题（后端既有）**：`get_ticket_messages_bundle_sync` → `TicketSimilarityQueryService` 向量缺失时同步外呼 embedding 刷新；同步会话（`get_db`）在外部超时后连接失效触发 `PendingRollbackError` 500。属于后端问题，web 端同样受影响。
-- V1.5 规划：用例执行触发 + 轮询进度 + 日志查看（执行为异步任务，App 轮询即可）。
+- **日志查看的移动端裁剪**（2026-10-07）：上下文行数固定（搜索内联 5/5、补拉 10/10）、无内存曲线/高亮/列宽等重交互；完整深分析仍以网页端日志查看器为准。
+- V1.5 规划：用例执行触发 + 轮询进度（日志查看已于 2026-10-07 落地）。
 - V2 规划：报告列表 + uCharts 图表。
 - 推送：unipush 2.0（厂商通道）；版本更新：Android 应用内 APK 走自家 server 下载（勿用 Gitee 私有仓库，有 404 前科）。

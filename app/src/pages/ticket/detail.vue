@@ -156,6 +156,10 @@
               数据类型：{{ item.commandDataType === 2 ? 'DB' : '日志' }} · 拉取参数：{{ formatPullParam(item) }}
             </text>
             <text v-if="item.errorMessage" class="record-error" selectable>{{ item.errorMessage }}</text>
+            <!-- 高频主操作：查看日志（点击后按记录准备并搜索日志，对齐 web 查看日志能力） -->
+            <view class="record-actions">
+              <text class="record-action-btn" @click="openLogViewer(item)">查看日志</text>
+            </view>
           </view>
           <view v-if="logPulls.length === 0" class="empty-box">
             <text class="empty-text">暂无日志拉取记录</text>
@@ -190,6 +194,21 @@
           </view>
           <button class="tab-action-btn" @click="openAiPopup">发起 AI 分析</button>
         </template>
+      </view>
+
+      <!-- 相似工单 Tab：内容相似 + 处理案例相似，点击候选跳转对应工单详情 -->
+      <view v-else-if="activeTab === 'similar'" class="tab-content">
+        <view v-if="tabLoading.similar" class="tab-loading-box">
+          <text class="tab-loading-text">加载中…</text>
+        </view>
+        <ticket-similar-panel
+          v-else
+          :symptom-tickets="similarTickets.symptomTickets"
+          :case-tickets="similarTickets.caseTickets"
+          :similarity-case="similarityCase"
+          :similar-status="similarTickets.status"
+          :similar-message="similarTickets.message"
+        />
       </view>
 
       <!-- 底部占位，避免操作栏遮挡内容 -->
@@ -595,6 +614,14 @@
         </view>
       </view>
     </view>
+
+    <!-- 日志查看弹层：按拉取记录准备/搜索/异常摘要（独立组件，打开时自动执行准备流程） -->
+    <log-viewer-dialog
+      v-if="logViewerVisible"
+      :ticket-id="ticketId"
+      :record="logViewerRecord"
+      @close="logViewerVisible = false"
+    />
   </view>
 </template>
 
@@ -605,8 +632,11 @@
  * （不触发消息快照相似度提示词加载），替代原全量 bundle 接口（含同步外呼 embedding，慢环境分钟级）。
  * 功能：
  * - 基本信息、描述、评论（评论接口）/ 协同消息（由 summary 附带的最新摘要不展开，消息走轻量拉取）
- * - 日志拉取 Tab：记录列表 + 发起拉取（POST /ticket/{id}/log-pulls）
+ * - 日志拉取 Tab：记录列表 + 发起拉取（POST /ticket/{id}/log-pulls）+ 查看日志
+ *   （log-viewer-dialog 组件：准备/进度轮询/关键字搜索/上下文/异常摘要，对齐 web LogViewerDialog 核心链路）
  * - AI 分析 Tab：任务列表 + 发起分析（POST /ticket/{id}/ai-analysis）
+ * - 相似工单 Tab：内容相似 + 处理案例相似（GET /ticket/{id}/similar-tickets），
+ *   只读展示，点击候选跳转对应工单详情（ticket-similar-panel 组件）
  * - 评论、状态流转、转派三个底部操作
  * 注意：工单ID为后端 BIGINT，路由参数保持字符串传递，不做 Number() 转换。
  */
@@ -630,8 +660,11 @@ import {
   listAiProviderOptions,
   listAgentAll,
   listAiProviderModelOptions,
+  getTicketSimilarTickets,
   pickFirstFilled
 } from '../../api/ticket'
+import { resolveExternalTicketUrl, openExternalUrl } from '../../utils/ticket-link'
+import { copyText } from '../../utils/clipboard'
 import {
   TICKET_STATUS_OPTIONS,
   getTicketStatusLabel,
@@ -669,64 +702,46 @@ const aiTranslationText = computed(() => {
 })
 
 /**
- * 外部工单（飞书）详情链接，解析顺序与 web 端 resolveTicketDetailUrl 一致：
- * 顶层 ticketUrl/url → syncSummary → extraData.externalSync.source。
+ * 外部工单（飞书）详情链接：解析逻辑统一在 utils/ticket-link（与 web 端 resolveTicketDetailUrl 顺序一致）。
  */
-const externalTicketUrl = computed(() => {
-  const t = ticket.value || {}
-  const syncSummary = t.syncSummary || t.sync_summary || {}
-  const extra = t.extraData || t.extra_data || {}
-  const externalSync = extra.externalSync || extra.external_sync || {}
-  const source = externalSync.source || {}
-  return String(
-    t.ticketUrl ||
-      t.ticket_url ||
-      t.url ||
-      syncSummary.ticketUrl ||
-      syncSummary.ticket_url ||
-      syncSummary.sourceRecordUrl ||
-      syncSummary.source_record_url ||
-      source.ticketUrl ||
-      source.ticket_url ||
-      source.recordUrl ||
-      source.record_url ||
-      ''
-  ).trim()
-})
+const externalTicketUrl = computed(() => resolveExternalTicketUrl(ticket.value))
 
 /** 打开外部工单详情：App 用 plus.runtime，H5 新窗口，小程序不支持则提示 */
 function openExternalTicket() {
-  const url = externalTicketUrl.value
-  if (!url) return
-  // #ifdef H5
-  window.open(url, '_blank')
-  // #endif
-  // #ifndef H5
-  if (typeof plus !== 'undefined' && plus.runtime) {
-    plus.runtime.openURL(url)
-  } else {
-    uni.setClipboardData({
-      data: url,
-      success: () => uni.showToast({ title: '链接已复制', icon: 'none' })
-    })
-  }
-  // #endif
+  openExternalUrl(externalTicketUrl.value)
 }
 
-// Tab 定义
+// Tab 定义（相似工单为只读查看 Tab，写操作请到 web 端）
 const tabs = [
   { key: 'comments', label: '评论' },
   { key: 'messages', label: '消息' },
   { key: 'logpull', label: '日志拉取' },
-  { key: 'ai', label: 'AI分析' }
+  { key: 'ai', label: 'AI分析' },
+  { key: 'similar', label: '相似工单' }
 ]
 
 // Tab 是否已加载过（懒加载，切到才请求）
-const tabLoaded = ref({ comments: false, messages: false, logpull: false, ai: false })
+const tabLoaded = ref({ comments: false, messages: false, logpull: false, ai: false, similar: false })
 // Tab 数据加载中标记（内容区显示加载提示，逐 Tab 独立）
-const tabLoading = ref({ comments: false, messages: false, logpull: false, ai: false })
+const tabLoading = ref({ comments: false, messages: false, logpull: false, ai: false, similar: false })
 // 协同消息是否还有更早记录（messages/page 接口 hasMore 返回）
 const messagesHasMore = ref(false)
+
+// 相似工单数据（similar-tickets 接口返回：状态/向量提示/两类候选）
+const similarTickets = ref({ status: 'idle', message: '', symptomTickets: [], caseTickets: [] })
+
+/**
+ * 当前工单自身的相似处理案例摘要（summary 接口已附带）；
+ * caseStatus 为 none 表示尚未形成案例，面板内不展示该区块。
+ */
+const similarityCase = computed(() => {
+  const t = ticket.value || {}
+  return t.similarityCase || t.similarity_case || null
+})
+
+// 日志查看弹层状态（record 为被查看的日志拉取记录行）
+const logViewerVisible = ref(false)
+const logViewerRecord = ref(null)
 
 // 状态流转弹层状态
 const statusPopupVisible = ref(false)
@@ -897,6 +912,7 @@ async function fetchSummary() {
     tabLoaded.value.messages = false
     tabLoaded.value.logpull = false
     tabLoaded.value.ai = false
+    tabLoaded.value.similar = false
     // 默认 Tab：评论
     loadTabData('comments')
   } catch (e) {
@@ -917,6 +933,7 @@ function loadTabData(key) {
   else if (key === 'messages') fetchMessages()
   else if (key === 'logpull') fetchLogPulls()
   else if (key === 'ai') fetchAiTasks()
+  else if (key === 'similar') fetchSimilarTickets()
 }
 
 /** 切换 Tab（懒加载对应数据） */
@@ -983,6 +1000,49 @@ async function fetchAiTasks() {
   } finally {
     tabLoading.value.ai = false
   }
+}
+
+/**
+ * 拉取相似工单（web 端同款接口，limit=5 与 web 详情默认一致）。
+ * status/message 为向量链路状态（ready/pending/missing/stale/error 等），
+ * message 非空时面板以提示条展示但不隐藏已召回候选（与 web 口径一致）。
+ */
+async function fetchSimilarTickets() {
+  tabLoading.value.similar = true
+  try {
+    const result = await getTicketSimilarTickets(ticketId.value, 5)
+    const data = result.data || {}
+    similarTickets.value = {
+      status: String(data.status || 'ready'),
+      message: String(data.message || ''),
+      symptomTickets: Array.isArray(data.symptomTickets) ? data.symptomTickets : [],
+      caseTickets: Array.isArray(data.caseTickets) ? data.caseTickets : []
+    }
+  } catch (e) {
+    console.warn('[detail] 相似工单加载失败', e)
+    similarTickets.value = {
+      status: 'failed',
+      message: e.message || '相似工单加载失败',
+      symptomTickets: [],
+      caseTickets: []
+    }
+  } finally {
+    tabLoading.value.similar = false
+  }
+}
+
+/**
+ * 打开日志查看弹层（按记录维度准备并搜索该次拉取的日志）。
+ * 仅成功落盘的记录可查看；其他状态点击后由准备接口返回具体失败原因。
+ * @param {object} item 日志拉取记录行
+ */
+function openLogViewer(item) {
+  if (!item || !item.id) {
+    uni.showToast({ title: '当前记录缺少记录ID，无法查看日志', icon: 'none' })
+    return
+  }
+  logViewerRecord.value = item
+  logViewerVisible.value = true
 }
 
 /**
@@ -1146,28 +1206,8 @@ async function handleTranslate() {
 }
 
 /**
- * 复制文本到剪贴板（AI 详情三大区块等复用的通用方法）。
- * 各端（App/H5/小程序）uni.setClipboardData 成功后默认自动弹「内容已复制」系统提示
- * （框架 showToast 默认 true），这里不再叠加自定义 toast，避免双重提示；
- * 仅失败与空文本两条分支给出反馈，便于从日志/提示判断执行了什么。
- */
-function copyText(value) {
-  const text = String(value ?? '').trim()
-  if (!text) {
-    uni.showToast({ title: '暂无内容可复制', icon: 'none' })
-    return
-  }
-  uni.setClipboardData({
-    data: text,
-    fail: (e) => {
-      console.warn('[detail] 复制到剪贴板失败', e)
-      uni.showToast({ title: '复制失败，请重试', icon: 'none' })
-    }
-  })
-}
-
-/**
- * 复制描述区块当前 Tab 的内容：原文 Tab 复制工单描述，译文 Tab 复制 AI 译文。
+ * 复制描述区块当前 Tab 的内容（剪贴板能力统一在 utils/clipboard，AI 详情区块与日志查看等场景共用）：
+ * 原文 Tab 复制工单描述，译文 Tab 复制 AI 译文。
  * 内容为空时提示原因（暂无描述/暂无译文），不把占位文案复制进剪贴板。
  */
 function copyDescription() {
@@ -1884,6 +1924,16 @@ function formatAiJson(value) {
   font-size: 22rpx;
   color: #f56c6c;
   word-break: break-all;
+}
+/* 日志拉取记录行操作区：查看日志等高频操作入口 */
+.record-actions {
+  display: flex;
+  margin-top: 8rpx;
+}
+.record-action-btn {
+  font-size: 24rpx;
+  color: #409eff;
+  padding: 4rpx 16rpx 4rpx 0;
 }
 .tab-action-btn {
   margin-top: 24rpx;

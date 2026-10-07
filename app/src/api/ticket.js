@@ -122,6 +122,83 @@ export function listTicketLogPulls(ticketId, query = {}) {
 }
 
 /**
+ * 查询工单相似工单（web 端同款接口，内容相似 + 处理案例相似一次返回）。
+ * 响应 data: { status, message, items, symptomTickets, caseTickets }，
+ * symptomTickets/caseTickets 条目含 ticketId(字符串)/ticketNo/title/score/status/moduleName/
+ * matchReasons/conflicts/ticketUrl/caseStatus/rootCause 等投影字段。
+ * @param {number|string} ticketId 工单ID（后端 BIGINT，保持字符串传递防精度丢失）
+ * @param {number} [limit=5] 返回候选数量，最大 100
+ * @returns {Promise<object>} 统一响应体
+ */
+export function getTicketSimilarTickets(ticketId, limit = 5) {
+  return get(`/ticket/${ticketId}/similar-tickets`, { limit })
+}
+
+/**
+ * 准备工单日志查看目录（解压已下载的日志压缩包；未下载时后端先远程下载再解压，耗时较长）。
+ * 后端 TicketLogPrepareRequestModel（alias to_camel，camelCase 可解析）。
+ * @param {number|string} ticketId 工单ID
+ * @param {number|string} recordId 日志拉取记录ID
+ * @returns {Promise<object>} 统一响应体，data: { prepared, fileCount, message, ... }
+ */
+export function prepareTicketLogs(ticketId, recordId) {
+  return request({ url: '/ticket/logs/prepare', method: 'POST', data: { ticketId, recordId }, timeout: 180000 })
+}
+
+/**
+ * 查询工单日志准备阶段的远程下载进度（GET 查询参数为后端显式声明的 snake_case）。
+ * data: { stage, downloading, percentage, downloaded, total, source, message }。
+ * @param {number|string} ticketId 工单ID
+ * @param {number|string} recordId 日志拉取记录ID
+ * @returns {Promise<object>} 统一响应体
+ */
+export function getTicketLogPrepareProgress(ticketId, recordId) {
+  return get('/ticket/logs/prepare-progress', { ticket_id: ticketId, record_id: recordId })
+}
+
+/**
+ * 查询工单已准备日志文件列表（GET 查询参数为 snake_case）。
+ * data: [{ file, size, modifiedAt }]
+ * @param {number|string} ticketId 工单ID
+ * @param {number|string} recordId 日志拉取记录ID
+ * @returns {Promise<object>} 统一响应体
+ */
+export function listTicketLogFiles(ticketId, recordId) {
+  return get('/ticket/logs/files', { ticket_id: ticketId, record_id: recordId })
+}
+
+/**
+ * 搜索工单日志关键字（POST body camelCase，后端 TicketLogSearchRequestModel 可解析）。
+ * data: { ticketId, recordId, keywords, keyword?, searchMode, file?, contextBefore, contextAfter, limit, withContext }
+ * 响应 data 为命中列表：[{ file, line, content, contentTruncated, matchedKeywords, context }]
+ * @param {object} data 搜索请求
+ * @returns {Promise<object>} 统一响应体
+ */
+export function searchTicketLogs(data) {
+  return request({ url: '/ticket/logs/search', method: 'POST', data, timeout: 60000 })
+}
+
+/**
+ * 获取日志命中上下文（GET 查询参数为 snake_case）。
+ * data: { file, line, start, end, hasPrev, hasNext, totalLines, lines: [{ file, line, content }] }
+ * @param {object} params { ticket_id, record_id, file, line, before, after }
+ * @returns {Promise<object>} 统一响应体
+ */
+export function getTicketLogContext(params) {
+  return get('/ticket/logs/context', params)
+}
+
+/**
+ * 提取工单日志异常摘要（POST body camelCase）。
+ * data: { ticketId, total, items: {异常内容: 次数}, samples: [命中项] }
+ * @param {object} data { ticketId, recordId, limit }
+ * @returns {Promise<object>} 统一响应体
+ */
+export function getTicketLogErrors(data) {
+  return request({ url: '/ticket/logs/errors', method: 'POST', data, timeout: 60000 })
+}
+
+/**
  * 提交工单日志拉取申请。
  * @param {number|string} ticketId 工单ID
  * @param {object} data 后端 TicketLogPullCreateModel（camelCase）：vendorId/storeId/posNo 必填，
