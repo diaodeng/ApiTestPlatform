@@ -224,7 +224,8 @@ import {
   ROUTE_MINE,
   ROUTE_SETTINGS,
   ROUTE_JOB_LIST,
-  ROUTE_SYNCOPS
+  ROUTE_SYNCOPS,
+  ROUTE_CASE_INDEX
 } from '../../constants'
 import { isLoggedIn, getServerUrl } from '../../utils/storage'
 import { hasPermi } from '../../utils/permission'
@@ -241,6 +242,12 @@ function rebuildHeaderMenu() {
     { key: 'ticket', label: '工单管理', visible: true },
     { key: 'job', label: '定时任务', visible: hasPermi('monitor:job:list') },
     { key: 'syncops', label: '同步操作', visible: hasPermi('ticket:sync:config:list') },
+    {
+      key: 'case',
+      label: '用例执行',
+      // 列表/报告/执行任一权限即可进入（页面内按能力降级），权限未知时由后端 403 兜底
+      visible: hasPermi('hrm:case:run') || hasPermi('hrm:report:list') || hasPermi('hrm:history:list')
+    },
     { key: 'settings', label: '设置', visible: true }
   ].filter((item) => item.visible)
 }
@@ -511,7 +518,7 @@ function goDetail(ticket) {
 
 /**
  * 顶部菜单项点击。
- * 工单管理为本页（收起菜单即可）；定时任务/同步操作/设置分别跳对应页面。
+ * 工单管理为本页（收起菜单即可）；定时任务/同步操作/用例执行/设置分别跳对应页面。
  * @param {string} key 菜单项 key
  */
 function onHeaderMenuSelect(key) {
@@ -521,6 +528,8 @@ function onHeaderMenuSelect(key) {
     uni.navigateTo({ url: ROUTE_JOB_LIST })
   } else if (key === 'syncops') {
     uni.navigateTo({ url: ROUTE_SYNCOPS })
+  } else if (key === 'case') {
+    uni.navigateTo({ url: ROUTE_CASE_INDEX })
   }
 }
 

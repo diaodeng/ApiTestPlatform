@@ -1,0 +1,769 @@
+<template>
+  <view class="case-page">
+    <!-- 顶部 Tab：API用例 / 测试套件 / 报告 -->
+    <view class="tab-bar">
+      <view
+        v-for="tab in TABS"
+        :key="tab.key"
+        class="tab-item"
+        :class="{ active: activeTab === tab.key }"
+        @click="switchTab(tab.key)"
+      >
+        <text>{{ tab.label }}</text>
+      </view>
+    </view>
+
+    <!-- 搜索栏（当前 Tab） -->
+    <view class="search-bar">
+      <view class="search-box">
+        <text class="search-icon">🔍</text>
+        <input
+          v-model="currentSearch"
+          class="search-input"
+          confirm-type="search"
+          :placeholder="searchPlaceholder"
+          placeholder-class="input-placeholder"
+          @confirm="onSearch"
+        />
+        <text v-if="currentSearch" class="search-clear" @click="onClearSearch">✕</text>
+      </view>
+      <view v-if="activeTab === 'case'" class="project-chip" :class="{ active: !!projectFilter }" @click="openProjectPicker">
+        <text>{{ projectFilterName || '项目' }}</text>
+        <text class="chip-arrow">▾</text>
+      </view>
+    </view>
+
+    <!-- 项目筛选弹层（仅用例 Tab） -->
+    <view v-if="projectPickerVisible" class="popup-mask" @click="projectPickerVisible = false">
+      <view class="picker-body" @click.stop>
+        <view class="picker-head">
+          <text class="picker-title">所属项目</text>
+          <text class="picker-clear" @click="applyProjectFilter(null)">全部</text>
+        </view>
+        <view v-if="projectLoading" class="picker-tip"><text>加载中...</text></view>
+        <scroll-view v-else scroll-y class="picker-scroll">
+          <view
+            v-for="project in projectOptions"
+            :key="project.projectId"
+            class="picker-option-line"
+            :class="{ selected: projectFilter === project.projectId }"
+            @click="applyProjectFilter(project)"
+          >
+            <text>{{ project.projectName || project.projectId }}</text>
+          </view>
+        </scroll-view>
+      </view>
+    </view>
+
+    <!-- 列表区 -->
+    <view>
+      <!-- API 用例卡片 -->
+      <template v-if="activeTab === 'case'">
+        <view v-for="item in caseState.rows" :key="item.caseId" class="item-card">
+          <view class="card-top">
+            <text class="item-name">{{ item.caseName || `用例${item.caseId}` }}</text>
+            <view class="status-tag" :class="`tag-${statusColor(item.status, CASE_STATUS_OPTIONS)}`">
+              <text>{{ statusLabel(item.status, CASE_STATUS_OPTIONS) }}</text>
+            </view>
+          </view>
+          <view class="card-meta">
+            <text class="meta-text">{{ item.projectName || '未分项目' }} · {{ item.moduleName || '未分模块' }}</text>
+          </view>
+          <view class="card-meta">
+            <text class="meta-text">更新：{{ formatTime(item.updateTime || item.createTime) }}</text>
+            <text class="meta-text">{{ item.createBy || '' }}</text>
+          </view>
+          <view class="card-actions">
+            <text class="action-btn" @click="openRun(item, 1)">执行</text>
+            <text class="action-btn" @click="goHistory(item)">执行历史</text>
+          </view>
+        </view>
+      </template>
+
+      <!-- 测试套件卡片 -->
+      <template v-else-if="activeTab === 'suite'">
+        <view v-for="item in suiteState.rows" :key="item.suiteId" class="item-card">
+          <view class="card-top">
+            <text class="item-name">{{ item.suiteName || `套件${item.suiteId}` }}</text>
+            <view class="status-tag" :class="`tag-${statusColor(item.status, SUITE_STATUS_OPTIONS)}`">
+              <text>{{ statusLabel(item.status, SUITE_STATUS_OPTIONS) }}</text>
+            </view>
+          </view>
+          <view v-if="item.simpleDesc" class="card-meta">
+            <text class="meta-text">{{ item.simpleDesc }}</text>
+          </view>
+          <view class="card-meta">
+            <text class="meta-text">排序：{{ item.orderNum ?? '-' }}</text>
+            <text class="meta-text">更新：{{ formatTime(item.updateTime || item.createTime) }}</text>
+          </view>
+          <view class="card-actions">
+            <text class="action-btn" @click="openRun(item, 4)">执行</text>
+          </view>
+        </view>
+      </template>
+
+      <!-- 报告卡片 -->
+      <template v-else>
+        <view v-for="item in reportState.rows" :key="item.reportId" class="item-card" @click="goReport(item)">
+          <view class="card-top">
+            <text class="item-name">{{ item.reportName || `报告${item.reportId}` }}</text>
+            <view class="status-tag" :class="`tag-${statusColor(item.status, CASE_RUN_STATUS_OPTIONS)}`">
+              <text>{{ statusLabel(item.status, CASE_RUN_STATUS_OPTIONS) }}</text>
+            </view>
+          </view>
+          <view class="card-meta">
+            <text class="meta-text">用例 {{ item.total ?? 0 }} · 成功 {{ item.success ?? 0 }}</text>
+            <text class="meta-text">{{ formatDuration(item.testDuration) }}</text>
+          </view>
+          <view class="card-meta">
+            <text class="meta-text">{{ formatTime(item.startAt || item.createTime) }}</text>
+            <text class="meta-text">{{ item.createBy || '' }}</text>
+          </view>
+          <view v-if="hasRunning" class="card-meta">
+            <text class="meta-text running-hint">有执行中的报告，列表每 3 秒自动刷新</text>
+          </view>
+        </view>
+      </template>
+
+      <!-- 空态 / 加载态 / 没有更多 -->
+      <view v-if="!currentLoading && currentRows.length === 0" class="empty-box">
+        <text class="empty-text">{{ currentEmptyText }}</text>
+      </view>
+      <view v-else class="load-more-box">
+        <text class="load-more-text">{{ loadMoreText }}</text>
+      </view>
+    </view>
+
+    <!-- 执行弹窗（用例/套件共用，runType 区分） -->
+    <case-run-dialog
+      v-model:visible="runVisible"
+      :target="runTarget"
+      @submitted="onRunSubmitted"
+    />
+  </view>
+</template>
+
+<script setup>
+/**
+ * 用例执行主页（一期：API 用例 + 测试套件执行、报告查看入口）。
+ * 结构：
+ * - 三 Tab：API用例（type=3 列表）/ 测试套件 / 报告列表，各 Tab 独立分页与搜索状态，
+ *   首次切换时加载，收起不丢数据；下拉刷新/触底翻页作用于当前 Tab；
+ * - 执行：行内「执行」打开共用执行弹窗（case-run-dialog，固定异步提交），
+ *   提交成功自动切到「报告」Tab（本次报告需在报告中识别，后端不返回 reportId）；
+ * - 报告 Tab：status=9（执行中）的记录存在时每 3 秒静默刷新，终态停止；
+ *   点卡片进入报告执行明细页（pages/case/report）；
+ * - 用例行内「执行历史」：按 runId=caseId 查该用例的历史明细（单用例执行 runId=caseId）。
+ * 权限：hrm:case:list / qtr:suite:list / hrm:report:list / hrm:case:run / hrm:env:list。
+ * 不做（移动端裁剪）：用例编辑、套件内容配置、报告导出、同步执行等待。
+ */
+import { ref, computed, reactive, onUnmounted } from 'vue'
+import { onShow, onHide, onPullDownRefresh, onReachBottom } from '@dcloudio/uni-app'
+import { listCase, listSuite, listReport, listProjectOptions } from '../../api/case'
+import {
+  CASE_STATUS_OPTIONS,
+  SUITE_STATUS_OPTIONS,
+  CASE_RUN_STATUS_OPTIONS,
+  getCaseRunStatusColor,
+  getCaseRunStatusLabel,
+  ROUTE_CASE_REPORT
+} from '../../constants'
+
+const PAGE_SIZE = 15
+
+/** Tab 定义 */
+const TABS = [
+  { key: 'case', label: 'API用例' },
+  { key: 'suite', label: '测试套件' },
+  { key: 'report', label: '报告' }
+]
+
+/**
+ * 创建单个 Tab 的分页状态。
+ * 必须用 reactive 包裹：列表数据在异步回调里整体赋值，
+ * 普通对象的变化不会触发模板重渲染（表现为"一直加载中"、切 Tab 才刷新）。
+ * @returns {object} 响应式分页状态对象
+ */
+function createState() {
+  return reactive({ rows: [], pageNum: 1, total: 0, loading: false, loaded: false, search: '' })
+}
+
+const activeTab = ref('case')
+const caseState = createState()
+const suiteState = createState()
+const reportState = createState()
+
+/** 项目筛选（仅用例 Tab） */
+const projectPickerVisible = ref(false)
+const projectLoading = ref(false)
+const projectOptions = ref([])
+const projectFilter = ref(null)
+
+/** 执行弹窗状态 */
+const runVisible = ref(false)
+const runTarget = ref({ runType: 1, ids: [], name: '' })
+
+/** 报告轮询定时器 */
+const reportPollTimer = ref(null)
+
+/** 当前 Tab 状态对象 */
+const currentState = computed(() => {
+  if (activeTab.value === 'case') return caseState
+  if (activeTab.value === 'suite') return suiteState
+  return reportState
+})
+
+/** 当前 Tab 搜索词（代理到当前状态，切换 Tab 自然切换输入框内容） */
+const currentSearch = computed({
+  get: () => currentState.value.search,
+  set: (value) => {
+    currentState.value.search = value
+  }
+})
+
+/** 当前 Tab 行数据 */
+const currentRows = computed(() => currentState.value.rows)
+
+/** 当前 Tab 加载中 */
+const currentLoading = computed(() => currentState.value.loading)
+
+/** 搜索框占位文案 */
+const searchPlaceholder = computed(() => {
+  if (activeTab.value === 'case') return '搜索用例名称'
+  if (activeTab.value === 'suite') return '搜索套件名称'
+  return '搜索报告名称'
+})
+
+/** 当前 Tab 空态文案 */
+const currentEmptyText = computed(() => {
+  if (currentState.value.search || (activeTab.value === 'case' && projectFilter.value)) {
+    return '没有符合条件的数据'
+  }
+  if (activeTab.value === 'case') return '暂无用例'
+  if (activeTab.value === 'suite') return '暂无套件'
+  return '暂无执行报告'
+})
+
+/** 加载更多文案 */
+const loadMoreText = computed(() => {
+  const state = currentState.value
+  if (state.loading) return '加载中...'
+  if (state.rows.length >= state.total && state.total > 0) return '没有更多了'
+  return '上拉加载更多'
+})
+
+/** 报告列表是否存在执行中记录（驱动轮询提示） */
+const hasRunning = computed(() => reportState.rows.some((item) => Number(item.status) === 9))
+
+/** 项目筛选 chip 展示名 */
+const projectFilterName = computed(() => {
+  if (!projectFilter.value) return ''
+  const found = projectOptions.value.find((item) => item.projectId === projectFilter.value)
+  return found ? found.projectName || found.projectId : ''
+})
+
+/**
+ * 格式化时间显示（datetime 字符串截取到分钟）。
+ * @param {string} value 时间字符串
+ * @returns {string} 可读文本，空值返回 '-'
+ */
+function formatTime(value) {
+  if (!value) return '-'
+  return String(value).replace('T', ' ').slice(0, 16)
+}
+
+/**
+ * 格式化执行耗时（秒，报告 testDuration）。
+ * @param {number} seconds 耗时秒
+ * @returns {string} 可读文本
+ */
+function formatDuration(seconds) {
+  if (seconds == null) return ''
+  const value = Number(seconds)
+  if (!Number.isFinite(value)) return ''
+  if (value < 60) return `${Math.round(value * 10) / 10}s`
+  return `${Math.floor(value / 60)}m${Math.round(value % 60)}s`
+}
+
+/** 状态标签文案（透传 constants，供模板使用） */
+function statusLabel(value, options) {
+  return getCaseRunStatusLabel(value, options)
+}
+
+/** 状态标签配色（透传 constants，供模板使用） */
+function statusColor(value, options) {
+  return getCaseRunStatusColor(value, options)
+}
+
+/**
+ * 切换 Tab（首次进入时加载数据，切走时停止报告轮询）。
+ * @param {string} key Tab 标识
+ */
+function switchTab(key) {
+  if (activeTab.value === key) return
+  activeTab.value = key
+  stopReportPoll()
+  if (key === 'case' && !caseState.loaded) fetchCases({ reset: true })
+  if (key === 'suite' && !suiteState.loaded) fetchSuites({ reset: true })
+  if (key === 'report' && !reportState.loaded) fetchReports({ reset: true })
+}
+
+/** 搜索确认：当前 Tab 回到第一页重查 */
+function onSearch() {
+  fetchCurrent({ reset: true })
+}
+
+/** 清空搜索词并重查 */
+function onClearSearch() {
+  currentState.value.search = ''
+  fetchCurrent({ reset: true })
+}
+
+/** 按当前 Tab 分发查询 */
+function fetchCurrent({ reset = false } = {}) {
+  if (activeTab.value === 'case') fetchCases({ reset })
+  else if (activeTab.value === 'suite') fetchSuites({ reset })
+  else fetchReports({ reset })
+}
+
+/**
+ * 分页查询用例列表。
+ * @param {object} [options] { reset: 回到第一页 }
+ */
+async function fetchCases({ reset = false } = {}) {
+  const state = caseState
+  if (state.loading) return
+  if (reset) state.pageNum = 1
+  state.loading = true
+  try {
+    const query = { pageNum: state.pageNum, pageSize: PAGE_SIZE }
+    if (state.search.trim()) query.caseName = state.search.trim()
+    if (projectFilter.value) query.projectId = projectFilter.value
+    const res = await listCase(query)
+    const rows = res.rows || []
+    state.total = Number(res.total || 0)
+    state.rows = reset ? rows : state.rows.concat(rows)
+    state.pageNum += 1
+    state.loaded = true
+  } catch (error) {
+    if (reset) state.rows = []
+  } finally {
+    state.loading = false
+  }
+}
+
+/**
+ * 分页查询套件列表。
+ * @param {object} [options] { reset: 回到第一页 }
+ */
+async function fetchSuites({ reset = false } = {}) {
+  const state = suiteState
+  if (state.loading) return
+  if (reset) state.pageNum = 1
+  state.loading = true
+  try {
+    const query = { pageNum: state.pageNum, pageSize: PAGE_SIZE }
+    if (state.search.trim()) query.suiteName = state.search.trim()
+    const res = await listSuite(query)
+    const rows = res.rows || []
+    state.total = Number(res.total || 0)
+    state.rows = reset ? rows : state.rows.concat(rows)
+    state.pageNum += 1
+    state.loaded = true
+  } catch (error) {
+    if (reset) state.rows = []
+  } finally {
+    state.loading = false
+  }
+}
+
+/**
+ * 分页查询报告列表（存在执行中记录时安排下一轮静默刷新）。
+ * @param {object} [options] { reset: 回到第一页, silent: 静默刷新（不置 loading） }
+ */
+async function fetchReports({ reset = false, silent = false } = {}) {
+  const state = reportState
+  if (state.loading) return
+  if (reset) state.pageNum = 1
+  if (!silent) state.loading = true
+  try {
+    const query = { pageNum: state.pageNum, pageSize: PAGE_SIZE }
+    if (state.search.trim()) query.reportName = state.search.trim()
+    const res = await listReport(query)
+    const rows = res.rows || []
+    state.total = Number(res.total || 0)
+    state.rows = reset ? rows : state.rows.concat(rows)
+    state.pageNum += 1
+    state.loaded = true
+  } catch (error) {
+    if (reset) state.rows = []
+  } finally {
+    state.loading = false
+    scheduleReportPoll()
+  }
+}
+
+/**
+ * 安排报告轮询：当前在报告 Tab 且存在执行中记录时，3 秒后静默刷新第一页。
+ * 终态（1/2/8 等）不存在时自然不再安排。
+ */
+function scheduleReportPoll() {
+  stopReportPoll()
+  if (activeTab.value !== 'report' || !hasRunning.value) return
+  reportPollTimer.value = setTimeout(() => {
+    fetchReports({ reset: true, silent: true })
+  }, 3000)
+}
+
+/** 停止报告轮询定时器 */
+function stopReportPoll() {
+  if (reportPollTimer.value) {
+    clearTimeout(reportPollTimer.value)
+    reportPollTimer.value = null
+  }
+}
+
+/**
+ * 打开项目筛选弹层（首次打开拉取项目选项）。
+ */
+async function openProjectPicker() {
+  projectPickerVisible.value = true
+  if (projectOptions.value.length === 0 && !projectLoading.value) {
+    projectLoading.value = true
+    try {
+      const res = await listProjectOptions()
+      projectOptions.value = Array.isArray(res.data) ? res.data : []
+    } catch (error) {
+      projectOptions.value = []
+    } finally {
+      projectLoading.value = false
+    }
+  }
+}
+
+/**
+ * 应用项目筛选（传 null 表示全部）。
+ * @param {object|null} project 项目选项
+ */
+function applyProjectFilter(project) {
+  projectFilter.value = project ? project.projectId : null
+  projectPickerVisible.value = false
+  fetchCases({ reset: true })
+}
+
+/**
+ * 打开执行弹窗。
+ * @param {object} item 用例或套件行
+ * @param {number} runType 1=用例 4=套件
+ */
+function openRun(item, runType) {
+  runTarget.value = {
+    runType,
+    ids: runType === 4 ? [item.suiteId] : [item.caseId],
+    name: (runType === 4 ? item.suiteName : item.caseName) || ''
+  }
+  runVisible.value = true
+}
+
+/** 执行提交成功：切到报告 Tab 刷新（本次报告按时间倒序出现在最前） */
+function onRunSubmitted() {
+  activeTab.value = 'report'
+  stopReportPoll()
+  fetchReports({ reset: true })
+}
+
+/**
+ * 进入用例执行历史（按 runId=caseId 查询明细，单用例执行时 runId=caseId）。
+ * @param {object} item 用例行
+ */
+function goHistory(item) {
+  uni.navigateTo({
+    url: `${ROUTE_CASE_REPORT}?runId=${item.caseId}&name=${encodeURIComponent(item.caseName || '')}`
+  })
+}
+
+/**
+ * 进入报告执行明细。
+ * @param {object} item 报告行
+ */
+function goReport(item) {
+  if (Number(item.status) === 9) {
+    uni.showToast({ title: '报告执行中，请稍后点击', icon: 'none' })
+    return
+  }
+  const query = `reportId=${item.reportId}&name=${encodeURIComponent(item.reportName || '')}`
+    + `&status=${item.status ?? ''}&total=${item.total ?? ''}&success=${item.success ?? ''}`
+    + `&startAt=${encodeURIComponent(formatTime(item.startAt || item.createTime))}&duration=${encodeURIComponent(formatDuration(item.testDuration))}`
+  uni.navigateTo({ url: `${ROUTE_CASE_REPORT}?${query}` })
+}
+
+// 页面显示：首次进入加载当前 Tab（switchTab 只处理切换场景）；已加载的报告 Tab 静默刷新
+onShow(() => {
+  if (activeTab.value === 'case' && !caseState.loaded) {
+    fetchCases({ reset: true })
+  } else if (activeTab.value === 'suite' && !suiteState.loaded) {
+    fetchSuites({ reset: true })
+  } else if (activeTab.value === 'report' && !reportState.loaded) {
+    fetchReports({ reset: true })
+  } else if (activeTab.value === 'report' && reportState.loaded) {
+    fetchReports({ reset: true, silent: true })
+  }
+})
+
+// 页面隐藏：停止轮询
+onHide(() => {
+  stopReportPoll()
+})
+
+// 组件卸载兜底清理
+onUnmounted(() => {
+  stopReportPoll()
+})
+
+// 原生下拉刷新当前 Tab
+onPullDownRefresh(() => {
+  Promise.resolve(fetchCurrent({ reset: true })).finally(() => uni.stopPullDownRefresh())
+})
+
+// 触底加载当前 Tab 下一页
+onReachBottom(() => {
+  const state = currentState.value
+  if (state.rows.length >= state.total && state.total > 0) return
+  fetchCurrent()
+})
+</script>
+
+<style scoped>
+.case-page {
+  min-height: 100vh;
+  background-color: #f5f6fa;
+  padding-bottom: 40rpx;
+}
+/* Tab 栏 */
+.tab-bar {
+  display: flex;
+  background-color: #ffffff;
+  border-bottom: 1rpx solid #ebeef5;
+}
+.tab-item {
+  flex: 1;
+  text-align: center;
+  padding: 24rpx 0;
+  font-size: 28rpx;
+  color: #606266;
+  border-bottom: 4rpx solid transparent;
+}
+.tab-item.active {
+  color: #409eff;
+  font-weight: 600;
+  border-bottom-color: #409eff;
+}
+/* 搜索与筛选 */
+.search-bar {
+  display: flex;
+  align-items: center;
+  padding: 16rpx 24rpx;
+  background-color: #ffffff;
+}
+.search-box {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  height: 72rpx;
+  padding: 0 24rpx;
+  background-color: #f0f2f5;
+  border-radius: 36rpx;
+}
+.search-icon {
+  font-size: 26rpx;
+  margin-right: 12rpx;
+}
+.search-input {
+  flex: 1;
+  font-size: 28rpx;
+}
+.search-clear {
+  padding: 0 8rpx;
+  font-size: 28rpx;
+  color: #909399;
+}
+.project-chip {
+  margin-left: 16rpx;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  padding: 10rpx 22rpx;
+  border-radius: 30rpx;
+  background-color: #f0f2f5;
+  font-size: 26rpx;
+  color: #606266;
+}
+.project-chip.active {
+  background-color: #ecf5ff;
+  color: #409eff;
+}
+.chip-arrow {
+  margin-left: 8rpx;
+  font-size: 20rpx;
+}
+.input-placeholder {
+  color: #c0c4cc;
+}
+/* 项目筛选弹层 */
+.popup-mask {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: flex-end;
+  z-index: 999;
+}
+.picker-body {
+  width: 100%;
+  max-height: 70vh;
+  background-color: #ffffff;
+  border-radius: 24rpx 24rpx 0 0;
+  padding: 32rpx 32rpx calc(32rpx + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+.picker-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 20rpx;
+}
+.picker-title {
+  font-size: 32rpx;
+  font-weight: 600;
+  color: #303133;
+}
+.picker-clear {
+  font-size: 26rpx;
+  color: #909399;
+}
+.picker-tip {
+  padding: 30rpx 0;
+  text-align: center;
+  font-size: 26rpx;
+  color: #909399;
+}
+.picker-scroll {
+  max-height: 50vh;
+}
+.picker-option-line {
+  padding: 22rpx 8rpx;
+  border-bottom: 1rpx solid #f0f2f5;
+  font-size: 28rpx;
+  color: #303133;
+}
+.picker-option-line.selected {
+  color: #409eff;
+  font-weight: 600;
+}
+/* 卡片 */
+.item-card {
+  margin: 20rpx 24rpx 0;
+  padding: 24rpx;
+  background-color: #ffffff;
+  border-radius: 16rpx;
+}
+.card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.item-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 30rpx;
+  font-weight: 600;
+  color: #303133;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12rpx;
+}
+.meta-text {
+  font-size: 26rpx;
+  color: #909399;
+}
+.running-hint {
+  color: #409eff;
+  font-size: 24rpx;
+}
+.status-tag {
+  padding: 4rpx 16rpx;
+  border-radius: 8rpx;
+  font-size: 22rpx;
+  flex-shrink: 0;
+  margin-left: 12rpx;
+}
+.tag-success {
+  background-color: #f0f9eb;
+  color: #67c23a;
+}
+.tag-danger {
+  background-color: #fef0f0;
+  color: #f56c6c;
+}
+.tag-warning {
+  background-color: #fdf6ec;
+  color: #e6a23c;
+}
+.tag-info {
+  background-color: #f0f2f5;
+  color: #909399;
+}
+.tag-primary {
+  background-color: #ecf5ff;
+  color: #409eff;
+}
+.tag-running {
+  background-color: #ecf5ff;
+  color: #409eff;
+}
+.card-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 18rpx;
+  padding-top: 18rpx;
+  border-top: 1rpx solid #f0f2f5;
+}
+.action-btn {
+  padding: 8rpx 28rpx;
+  margin-left: 16rpx;
+  border-radius: 30rpx;
+  background-color: #ecf5ff;
+  font-size: 26rpx;
+  color: #409eff;
+}
+.action-btn:first-child {
+  margin-left: 0;
+}
+.empty-box {
+  padding: 120rpx 0;
+  display: flex;
+  justify-content: center;
+}
+.empty-text {
+  font-size: 28rpx;
+  color: #909399;
+}
+.load-more-box {
+  padding: 24rpx 0;
+  display: flex;
+  justify-content: center;
+}
+.load-more-text {
+  font-size: 24rpx;
+  color: #c0c4cc;
+}
+</style>

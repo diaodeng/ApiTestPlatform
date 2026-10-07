@@ -1,0 +1,192 @@
+/**
+ * 用例执行结果数据归一化工具。
+ * 后端 runHistory 详情里 teststeps[].result 的 response/logs 可能是两种形态：
+ * 1. 对象：直接使用（response: {status_code, body, text, ...}；logs: {before_request, after_response, error}）；
+ * 2. 字符串：gzip 压缩 + base64 编码的 JSON（与 web 端 decompressText 同链路：atob → pako.inflate → JSON.parse）。
+ * App 端运行时（App 平台 v8）没有 atob，因此自带 base64 解码实现。
+ * 注意：teststeps 内部字段为 snake_case（后端 TestCase 结构），error_events 条目字段为 camelCase，
+ * 读取时统一做双键兼容。
+ */
+import { inflate } from 'pako'
+
+/** 标准 base64 字符表 */
+const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+/**
+ * base64 解码为二进制串（替代运行时缺失的 atob，纯 JS 实现，各端一致）。
+ * @param {string} input base64 文本
+ * @returns {string} 每字符一个字节的二进制串
+ */
+function base64Decode(input) {
+  const clean = String(input || '').replace(/[^A-Za-z0-9+/]/g, '')
+  let output = ''
+  let bits = 0
+  let acc = 0
+  for (let i = 0; i < clean.length; i += 1) {
+    const value = B64_CHARS.indexOf(clean.charAt(i))
+    if (value < 0) continue
+    acc = (acc << 6) | value
+    bits += 6
+    if (bits >= 8) {
+      bits -= 8
+      output += String.fromCharCode((acc >> bits) & 0xff)
+    }
+  }
+  return output
+}
+
+/**
+ * UTF-8 手工解码（字节序列 → 字符串）。
+ * pako 3.x 的 inflate 不再支持 {to:'string'} 选项（返回 Uint8Array），
+ * App 端运行时不保证有 TextDecoder，因此自带纯 JS 解码，各端行为一致。
+ * @param {Uint8Array} bytes 字节序列
+ * @returns {string} 解码文本
+ */
+function utf8Decode(bytes) {
+  let out = ''
+  let i = 0
+  while (i < bytes.length) {
+    const b = bytes[i]
+    if (b < 0x80) {
+      out += String.fromCharCode(b)
+      i += 1
+    } else if (b < 0xe0) {
+      out += String.fromCharCode(((b & 0x1f) << 6) | (bytes[i + 1] & 0x3f))
+      i += 2
+    } else if (b < 0xf0) {
+      out += String.fromCharCode(((b & 0x0f) << 12) | ((bytes[i + 1] & 0x3f) << 6) | (bytes[i + 2] & 0x3f))
+      i += 3
+    } else {
+      const codePoint = ((b & 0x07) << 18) | ((bytes[i + 1] & 0x3f) << 12) | ((bytes[i + 2] & 0x3f) << 6) | (bytes[i + 3] & 0x3f)
+      const offset = codePoint - 0x10000
+      out += String.fromCharCode(0xd800 + (offset >> 10), 0xdc00 + (offset & 0x3ff))
+      i += 4
+    }
+  }
+  return out
+}
+
+/**
+ * gzip + base64 文本解压（web 端 decompressText 同链路；pako 3.x 返回字节序列，需手工 utf8 解码）。
+ * @param {string} compressedText 压缩文本
+ * @returns {string} 解压后的文本，失败返回空串
+ */
+export function decompressRunText(compressedText) {
+  try {
+    const binData = new Uint8Array(base64Decode(compressedText).split('').map((ch) => ch.charCodeAt(0)))
+    return utf8Decode(inflate(binData))
+  } catch (error) {
+    console.error('[run-data] 解压失败', error)
+    return ''
+  }
+}
+
+/**
+ * 从对象中按候选键取第一个非空值（空串视为空，兼容 snake_case/camelCase 双键）。
+ * @param {object} source 数据对象
+ * @param {Array<string>} keys 候选键列表
+ * @returns {*} 第一个非空值，全部为空返回 undefined
+ */
+function pickValue(source, keys) {
+  if (!source || typeof source !== 'object') return undefined
+  for (const key of keys) {
+    const value = source[key]
+    if (value === null || value === undefined) continue
+    if (typeof value === 'string' && !value.trim()) continue
+    return value
+  }
+  return undefined
+}
+
+/**
+ * 归一化步骤响应：返回 { statusCode, body, text }；对象直接取，字符串先解压再 JSON.parse。
+ * @param {*} response 原始 response（对象或压缩字符串）
+ * @returns {object|null} { statusCode, body, text, raw }，无法解析返回 null
+ */
+export function normalizeStepResponse(response) {
+  if (response === null || response === undefined || response === '') return null
+  let data = response
+  if (typeof data === 'string') {
+    const text = decompressRunText(data)
+    if (!text) return null
+    try {
+      data = JSON.parse(text)
+    } catch (error) {
+      // 解压成功但不是 JSON：当作纯文本展示
+      return { statusCode: '', body: text, text: '', raw: null }
+    }
+  }
+  if (typeof data !== 'object') return null
+  return {
+    statusCode: pickValue(data, ['status_code', 'statusCode']) ?? '',
+    body: pickValue(data, ['body']) ?? '',
+    text: pickValue(data, ['text']) ?? '',
+    raw: data
+  }
+}
+
+/**
+ * 归一化步骤日志：返回 { before, after, error }；对象直接取，字符串先解压再 JSON.parse。
+ * @param {*} logs 原始 logs（对象或压缩字符串）
+ * @returns {object|null} { before, after, error }，无法解析返回 null
+ */
+export function normalizeStepLogs(logs) {
+  if (logs === null || logs === undefined || logs === '') return null
+  let data = logs
+  if (typeof data === 'string') {
+    const text = decompressRunText(data)
+    if (!text) return null
+    try {
+      data = JSON.parse(text)
+    } catch (error) {
+      return { before: text, after: '', error: '' }
+    }
+  }
+  if (typeof data !== 'object') return null
+  return {
+    before: pickValue(data, ['before_request', 'beforeRequest']) ?? '',
+    after: pickValue(data, ['after_response', 'afterResponse']) ?? '',
+    error: pickValue(data, ['error']) ?? ''
+  }
+}
+
+/**
+ * 归一化步骤错误事件列表（断言失败/执行异常），键名做 snake/camel 双兼容。
+ * @param {*} events 原始 error_events
+ * @returns {Array<object>} [{ errorType, checkKey, assertName, expected, actual, message }]
+ */
+export function normalizeStepErrors(events) {
+  const list = Array.isArray(events) ? events : []
+  return list.map((item) => ({
+    errorType: pickValue(item, ['errorType', 'error_type']) || '',
+    checkKey: pickValue(item, ['checkKey', 'check_key']) || '',
+    assertName: pickValue(item, ['assertName', 'assert_name']) || '',
+    expected: pickValue(item, ['expectedValue', 'expected_value']) ?? '',
+    actual: pickValue(item, ['actualValue', 'actual_value']) ?? '',
+    message: pickValue(item, ['errorMessage', 'error_message']) || ''
+  }))
+}
+
+/**
+ * 步骤展示模型：name/stepType/enable/status/success/duration + 归一化后的 response/logs/errors。
+ * @param {object} step teststeps 数组项（snake_case）
+ * @returns {object} 展示模型
+ */
+export function normalizeStep(step) {
+  const result = (step && step.result) || {}
+  const response = normalizeStepResponse(pickValue(result, ['response']))
+  const logs = normalizeStepLogs(pickValue(result, ['logs']))
+  return {
+    name: pickValue(step, ['name']) || '未命名步骤',
+    stepType: pickValue(step, ['step_type', 'stepType']) ?? '',
+    enable: step?.enable !== false,
+    method: pickValue(step?.request || {}, ['method']) || '',
+    url: pickValue(step?.request || {}, ['url']) || '',
+    status: pickValue(result, ['status']) ?? null,
+    success: pickValue(result, ['success']) ?? null,
+    duration: pickValue(result, ['duration']) ?? null,
+    response,
+    logs,
+    errors: normalizeStepErrors(pickValue(result, ['error_events', 'errorEvents']) || [])
+  }
+}

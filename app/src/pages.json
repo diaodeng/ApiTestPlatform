@@ -2,7 +2,8 @@
   "easycom": {
     "autoscan": true,
     "custom": {
-      "^sync-(.*)": "@/components/syncops/sync-$1.vue"
+      "^sync-(.*)": "@/components/syncops/sync-$1.vue",
+      "^case-(.*)": "@/components/caseops/case-$1.vue"
     }
   },
   "pages": [
@@ -53,6 +54,24 @@
       "path": "pages/syncops/index",
       "style": {
         "navigationBarTitleText": "同步操作"
+      }
+    },
+    {
+      "path": "pages/case/index",
+      "style": {
+        "navigationBarTitleText": "用例执行"
+      }
+    },
+    {
+      "path": "pages/case/report",
+      "style": {
+        "navigationBarTitleText": "执行明细"
+      }
+    },
+    {
+      "path": "pages/case/run-detail",
+      "style": {
+        "navigationBarTitleText": "执行结果"
       }
     },
     {

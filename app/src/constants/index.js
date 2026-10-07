@@ -46,6 +46,85 @@ export const ROUTE_JOB_LOG = '/pages/job/log'
 // 工单同步手动操作页路由路径（工单列表顶部菜单入口）
 export const ROUTE_SYNCOPS = '/pages/syncops/index'
 
+// 用例执行主页路由路径（工单列表顶部菜单入口，含用例/套件/报告三 Tab）
+export const ROUTE_CASE_INDEX = '/pages/case/index'
+
+// 报告执行明细页路由路径（可携带 reportId 或 runId 两种模式）
+export const ROUTE_CASE_REPORT = '/pages/case/report'
+
+// 执行结果详情页路由路径（携带 detailId）
+export const ROUTE_CASE_RUN_DETAIL = '/pages/case/run-detail'
+
+// 用例/报告执行状态枚举（后端 CaseRunStatus，报告与执行明细共用）
+export const CASE_RUN_STATUS_OPTIONS = [
+  { label: '成功', value: 1, color: 'success' },
+  { label: '失败', value: 2, color: 'danger' },
+  { label: '跳过', value: 3, color: 'info' },
+  { label: '取消', value: 4, color: 'info' },
+  { label: '标记失败', value: 5, color: 'warning' },
+  { label: '标记成功', value: 6, color: 'primary' },
+  { label: '警告', value: 7, color: 'warning' },
+  { label: '错误', value: 8, color: 'danger' },
+  { label: '执行中', value: 9, color: 'running' }
+]
+
+// 用例列表状态枚举（字典 qtr_case_status：位标记）
+export const CASE_STATUS_OPTIONS = [
+  { label: '停用', value: 1, color: 'danger' },
+  { label: '正常', value: 2, color: 'success' },
+  { label: '跳过', value: 4, color: 'info' },
+  { label: '标记失败', value: 8, color: 'warning' },
+  { label: '标记通过', value: 16, color: 'primary' }
+]
+
+// 套件状态枚举（字典 qtr_data_status）
+export const SUITE_STATUS_OPTIONS = [
+  { label: '停用', value: 1, color: 'danger' },
+  { label: '正常', value: 2, color: 'success' }
+]
+
+// 执行步骤类型枚举（后端 TstepTypeEnum）
+export const STEP_TYPE_OPTIONS = [
+  { label: 'HTTP', value: 1 },
+  { label: 'WebSocket', value: 2 },
+  { label: 'Web UI', value: 3 },
+  { label: '步骤组', value: 4 },
+  { label: '桌面 UI', value: 5 },
+  { label: 'AI 分析', value: 6 }
+]
+
+/**
+ * 根据执行状态值取中文标签。
+ * @param {number|string} value 状态值
+ * @param {Array<{value:number,label:string}>} [options] 枚举集，默认执行状态枚举
+ * @returns {string} 中文标签，未知返回原值
+ */
+export function getCaseRunStatusLabel(value, options = CASE_RUN_STATUS_OPTIONS) {
+  const found = options.find((item) => item.value === Number(value))
+  return found ? found.label : value ?? '-'
+}
+
+/**
+ * 根据执行状态值取展示配色类型。
+ * @param {number|string} value 状态值
+ * @param {Array<{value:number,color:string}>} [options] 枚举集，默认执行状态枚举
+ * @returns {string} success / danger / warning / info / primary / running
+ */
+export function getCaseRunStatusColor(value, options = CASE_RUN_STATUS_OPTIONS) {
+  const found = options.find((item) => item.value === Number(value))
+  return found ? found.color : 'info'
+}
+
+/**
+ * 根据步骤类型编码取中文标签。
+ * @param {number|string} value 步骤类型值
+ * @returns {string} 中文标签，未知返回原值
+ */
+export function getStepTypeLabel(value) {
+  const found = STEP_TYPE_OPTIONS.find((item) => item.value === Number(value))
+  return found ? found.label : value ?? '-'
+}
+
 // 定时任务最近一次执行状态选项（lastStatus 取值，与后端执行日志状态一致）
 export const JOB_STATUS_OPTIONS = [
   { label: '成功', value: 'success' },

@@ -41,17 +41,22 @@ app/src
 │       ├── sync-group-push.vue         # 手动发群消息：工单号+forcePush（去重提示/强制确认）
 │       ├── sync-manual-automation.vue  # 补跑自动化：bitable（查表重放入库）/ database（本地快照重放后处理）
 │       └── sync-auto-category.vue      # 自动分类：未归类统计 + 批量重归类（ai/regex/external_mapping）
+│   └── caseops/                      # 用例执行面板（2026-10-07 一期，easycom 规则 ^case-(.*) 自动注册）
+│       └── case-run-dialog.vue         # 执行弹窗：环境必填（hrm/env/all）+报告名+次数/并发，固定异步提交
 ├── utils
 │   ├── storage.js       # uni storage 封装 + 业务语义化（getServerUrl/setToken/clearAuth 等 + 多服务列表管理）
 │   ├── request.js       # 请求封装：基址拼接、Bearer 头、{code,msg,data|rows,total} 解析、401 → reLaunch 登录页（错误带 isAuthError 标记）
 │   ├── permission.js    # hasPermi 权限显隐（2026-10-07）：读登录快照 permissions 数组；快照无该字段视为未知放行，后端 403 兜底
 │   ├── ticket-link.js   # 外部（飞书）链接解析 resolveExternalTicketUrl + 打开 openExternalUrl（详情页与相似面板共用，2026-10-07）
+│   ├── run-data.js      # 执行结果归一化（2026-10-07 一期）：自带 base64 解码（App v8 无 atob）+ pako inflate，
+│   │                    # 解压 step.result.response/logs 的 gzip+base64 压缩串；normalizeStep 兼容 snake/camel 双键
 │   └── clipboard.js     # copyText 统一复制（空文本/失败提示，成功沿用框架默认 toast；2026-10-07 抽取共用）
 ├── api
 │   ├── auth.js          # /captchaImage、/login（OAuth2 表单）、/getInfo、/logout
 │   ├── ticket.js        # /ticket/list、/ticket/{id}、assign、status、comments、日志拉取、AI、相似工单、日志查看等
 │   ├── job.js           # /monitor/job/*（2026-10-07）：list/{id}/changeStatus/run/running/cancel/terminate、/monitor/jobLog/list
-│   └── syncOps.js       # /ticket/sync/* 手动操作（2026-10-07）：催办、汇总、自定义统计、发群、补跑、自动分类、aiprompt 选项
+│   ├── syncOps.js       # /ticket/sync/* 手动操作（2026-10-07）：催办、汇总、自定义统计、发群、补跑、自动分类、aiprompt 选项
+│   └── case.js          # 用例执行（2026-10-07 一期）：hrm/case/list(type=3)、qtr/suite/list、hrm/runner/test|runHistoryList|runHistory/{id}、hrm/report/list|errorSummary、hrm/env/all、hrm/project/list
 └── pages
     ├── login/login.vue  # 登录页（含服务器地址设置 + 验证码分支；登录成功快照服务条目 + permissions 并入快照）
     ├── ticket/list.vue  # 工单列表（page-header 导航头 + 搜索防抖 + 状态多选筛选 + 下拉刷新 + 上拉分页；菜单按权限过滤）
@@ -59,6 +64,9 @@ app/src
     ├── job/list.vue     # 定时任务管理（2026-10-07）：筛选/启停（确认）/执行一次/详情/运行中弹层（取消/终止）
     ├── job/log.vue      # 任务执行日志（2026-10-07）：状态/触发方式筛选，行展开详情（异常堆栈/Celery ID 可复制）
     ├── syncops/index.vue# 同步操作主页（2026-10-07）：6 张折叠卡片，v-show 保活 + active 懒加载
+    ├── case/index.vue   # 用例执行主页（2026-10-07 一期）：三 Tab（API用例/测试套件/报告），独立分页搜索；报告 Tab status=9 时每 3 秒静默轮询
+    ├── case/report.vue  # 执行明细页（2026-10-07 一期）：reportId（报告摘要+errorSummary）/runId（用例历史）双模式
+    ├── case/run-detail.vue # 结果详情（2026-10-07 一期）：teststeps 只读渲染，断言/异常对照 + 响应/日志（压缩串自动解压）
     ├── mine/mine.vue    # 个人中心（账号信息、切换账号、关于、退出登录）
     ├── login/verify-2fa.vue # 登录二次验证页（动态口令/邮箱验证码/恢复码；成功快照并入 permissions）
     └── settings/settings.vue # 设置（多服务管理：添加/编辑/切换/删除服务）
@@ -96,6 +104,7 @@ app/src
 - **定时任务管理**（2026-10-07）：复用系统级 `/monitor/job/*`（web 端「系统监控-定时任务」同源，工单同步的调度任务都是 owner_type=sys 在这里管理；不选 `/qtr/job/*`，那是 QTR 业务任务且带数据权限过滤）。列表 `GET /monitor/job/list`（camelCase 查询 taskName/enabled/scheduleType/pageNum/pageSize，分页 `{rows,total}`）；启停 `PUT /monitor/job/changeStatus`（body `{taskId,enabled}`）、执行一次 `PUT /monitor/job/run`（`{taskId}`），均 `monitor:job:changeStatus` 权限；运行中快照 `GET /monitor/job/running` 返回 `runtimeState(active/reserved/scheduled)`，未开始可 `PUT running/cancel`、运行中可 `PUT running/terminate`（body `{celeryTaskId}`）；执行日志 `GET /monitor/jobLog/list`（status: success/failed/running/skipped，triggerType: scheduler/manual/once）。App 范围裁剪：只读+启停+执行一次+日志，不做任务增删改与日志清理（web 端完成）。
 - **同步手动操作**（2026-10-07）：web 端同步配置页「操作」页签的移动端版，接口全在 `/ticket/sync/*`。按人催办 `POST notify/person/preview|run`（`{userId,email}` 至少其一，全空=全量执行需确认；预览返回 `people[].rows[]` 明细，执行返回 `personResults[]`，sendMode 枚举 push_config/feishu_app/hybrid）；汇总统计 `POST notify/summary/run`（`{startTime,endTime}` 可选成对）；自定义统计 `POST custom-statistics/run`（`profileCodes` 空为全部启用方案、时间范围可选成对、`send=false` 仅统计；方案列表读 `GET /ticket/sync/automation` 配置的 `customStatisticsProfiles`，读取失败降级直执）；手动发群 `POST notify/group/send-by-ticket`（`{ticketNo,forcePush}`，响应含 `alreadySent/groupPushSentOnceUpdated`）；补跑 `POST automation/manual-run`（`{ticketNo,source:bitable|database}`）；自动分类 `GET auto-category/stats` + `POST auto-category/reclassify`（strategy 枚举 ai/regex/external_mapping，`regexRules` 为 JSON 数组，全量+强制组合二次确认）；AI 提示词选项 `GET /system/aiprompt/options?template_category=translate,knowledge,classification,analysis,common&enabled_only=true`。执行类权限 `ticket:sync:config:edit`，读/预览类 `ticket:sync:config:list`（aiprompt 选项需 `system:aiprompt:list`）；无权限 HTTP 200 + 业务码 403，request 封装统一 toast。
 - **前端权限显隐**（2026-10-07）：`utils/permission.js` 的 `hasPermi(perm)` 读登录快照 userInfo.permissions（`/getInfo` 顶层字段，登录/2FA 成功时并入快照与服务条目）；快照无该字段（旧版本登录）视为未知放行展示；工单列表顶部菜单按 `monitor:job:list` / `ticket:sync:config:list` 过滤「定时任务」「同步操作」入口，onShow 时重建以覆盖切换服务后的权限变化。
+- **用例执行一期**（2026-10-07）：API 用例 + 测试套件执行与结果查看（服务端执行链路，app 纯 HTTP 可闭环；Web/桌面用例执行依赖在线桌面 Agent 与长阻塞请求，编辑器为桌面级重交互，均留 web 端）。契约：`GET /hrm/case/list` **必传 type=3**；`POST /hrm/runner/test`（ids 数组 + runType 1用例/4套件 + env 必填 + isAsync=true 固定异步 + logLevel=20，响应 data 只有文本消息**不返回 reportId**，本次报告靠报告列表倒序识别）；报告 `GET /hrm/report/list`（status 9=执行中，终态 1=成功 2=失败，app 每 3 秒静默轮询）；明细 `GET /hrm/runner/runHistoryList`（**reportId/runId 必须至少传一**，单用例执行 runId=caseId）；结果 `GET /hrm/runner/runHistory/{detailId}` → `data.request.teststeps[]`（snake_case，response/logs 为对象或 gzip+base64 压缩串，经 utils/run-data.js 解压；断言失败在 `result.error_events[]`，条目 camelCase）。执行弹窗环境必填（`hrm/env/all`，需 `hrm:env:list`）；权限 `hrm:case:run`/`qtr:suite:list`/`hrm:report:list`/`hrm:history:list|detail`/`hrm:project:list`，菜单入口任一权限即显示。
 - BIGINT 主键（`ticketId` 等）以字符串传递，禁止 `Number()` 转换（当前实测值尚未超出 2^53，但按项目约定执行）。
 
 ## 关键设计决策
@@ -132,7 +141,8 @@ H5 本地联调注意：后端 CORS 白名单需包含 dev server 来源（`serv
 - **详情页消息 Tab 慢的问题已根治**（2026-10-04 增量五）：已改走 web 端同款分页接口 `GET /ticket/{id}/messages/page`，全量 bundle 兜底路径已删除。
 - **详情 bundle 同步外呼问题（后端既有）**：`get_ticket_messages_bundle_sync` → `TicketSimilarityQueryService` 向量缺失时同步外呼 embedding 刷新；同步会话（`get_db`）在外部超时后连接失效触发 `PendingRollbackError` 500。属于后端问题，web 端同样受影响。
 - **日志查看的移动端裁剪**（2026-10-07）：上下文行数固定（搜索内联 5/5、补拉 10/10）、无内存曲线/高亮/列宽等重交互；完整深分析仍以网页端日志查看器为准。
-- V1.5 规划：用例执行触发 + 轮询进度（日志查看、定时任务管理、同步手动操作已于 2026-10-07 落地）。
+- V1.5 规划：用例执行触发 + 轮询进度（日志查看、定时任务管理、同步手动操作、用例执行一期已于 2026-10-07 落地）。
+- 用例执行二期（规划）：Web 用例/桌面用例执行触发（依赖在线 Agent；Web 用例有 run/{id} 3 秒进度轮询可复用，桌面执行接口同步阻塞到 Agent 跑完需处理长超时）、执行记录截图预览、报告导出。
 - V2 规划：报告列表 + uCharts 图表。
-- 权限依赖：定时任务菜单需角色绑定 `monitor:job:*`（系统监控-定时任务），同步操作需 `ticket:sync:config:list/edit`（角色绑定需管理员在角色管理手动勾选）；App 端菜单/按钮仅做显隐（快照无 permissions 字段时全展示），实际拦截由后端 403 兜底。
+- 权限依赖：定时任务菜单需角色绑定 `monitor:job:*`（系统监控-定时任务），同步操作需 `ticket:sync:config:list/edit`，用例执行需 `hrm:case:run`、`hrm:case:list`、`qtr:suite:list`、`hrm:report:list`、`hrm:history:list/detail`、`hrm:env:list`、`hrm:project:list`（角色绑定需管理员在角色管理手动勾选）；App 端菜单/按钮仅做显隐（快照无 permissions 字段时全展示），实际拦截由后端 403 兜底。
 - 推送：unipush 2.0（厂商通道）；版本更新：Android 应用内 APK 走自家 server 下载（勿用 Gitee 私有仓库，有 404 前科）。
