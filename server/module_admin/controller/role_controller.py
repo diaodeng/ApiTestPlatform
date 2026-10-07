@@ -29,7 +29,7 @@ async def get_system_role_dept_tree(request: Request,
                                     query_db: AsyncSession = Depends(async_get_db),
                                     data_scope_sql: DataScopeExpr = Depends(GetDataScope(SysDept))):
     try:
-        dept_query_result = DeptService.get_dept_tree_services(query_db, DeptModel(**{}), data_scope_sql)
+        dept_query_result = await DeptService.get_dept_tree_services(query_db, DeptModel(**{}), data_scope_sql)
         role_dept_query_result = await RoleService.get_role_dept_tree_services(query_db, role_id)
         role_dept_query_result.depts = dept_query_result
         logger.info('获取成功')
@@ -232,7 +232,7 @@ async def add_system_role_user(request: Request,
                                add_role_user: CrudUserRoleModel = Depends(CrudUserRoleModel.as_query),
                                query_db: AsyncSession = Depends(async_get_db)):
     try:
-        add_role_user_result = UserService.add_user_role_services(query_db, add_role_user)
+        add_role_user_result = await UserService.add_user_role_services(query_db, add_role_user)
         if add_role_user_result.is_success:
             logger.info(add_role_user_result.message)
             return ResponseUtil.success(msg=add_role_user_result.message)
@@ -250,7 +250,7 @@ async def cancel_system_role_user(request: Request,
                                   cancel_user_role: CrudUserRoleModel,
                                   query_db: AsyncSession = Depends(async_get_db)):
     try:
-        cancel_user_role_result = UserService.delete_user_role_services(query_db, cancel_user_role)
+        cancel_user_role_result = await UserService.delete_user_role_services(query_db, cancel_user_role)
         if cancel_user_role_result.is_success:
             logger.info(cancel_user_role_result.message)
             return ResponseUtil.success(msg=cancel_user_role_result.message)
@@ -268,7 +268,7 @@ async def batch_cancel_system_role_user(request: Request,
                                         batch_cancel_user_role: CrudUserRoleModel = Depends(CrudUserRoleModel.as_query),
                                         query_db: AsyncSession = Depends(async_get_db)):
     try:
-        batch_cancel_user_role_result = UserService.delete_user_role_services(query_db, batch_cancel_user_role)
+        batch_cancel_user_role_result = await UserService.delete_user_role_services(query_db, batch_cancel_user_role)
         if batch_cancel_user_role_result.is_success:
             logger.info(batch_cancel_user_role_result.message)
             return ResponseUtil.success(msg=batch_cancel_user_role_result.message)

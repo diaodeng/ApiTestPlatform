@@ -45,7 +45,7 @@ async def get_system_dept_tree(request: Request,
                                query_db: AsyncSession = Depends(async_get_db),
                                data_scope_sql: DataScopeExpr = Depends(GetDataScope(SysDept))):
     try:
-        dept_query_result = DeptService.get_dept_tree_services(query_db, DeptModel(**{}), data_scope_sql)
+        dept_query_result = await DeptService.get_dept_tree_services(query_db, DeptModel(**{}), data_scope_sql)
         logger.info('获取成功')
         return ResponseUtil.success(data=dept_query_result)
     except Exception as e:

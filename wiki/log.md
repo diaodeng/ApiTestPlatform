@@ -1,3 +1,12 @@
+## [2026-10-08] FIX | 用户/角色管理 deptTree 接口协程未 await 修复
+
+- 触发：Web 端进入系统管理→用户管理报 `[TypeError("'coroutine' object is not iterable"), TypeError('vars() argument must have __dict__ attribute')]`，部门树加载失败。根因：异步化阶段3b（6c2b62b0）把 `DeptService.get_dept_tree_services` 改为 async，但 `user_controller.py:48` 与 `role_controller.py:32` 两处调用漏加 `await`，协程对象直接进 `ResponseUtil.success` 的 `jsonable_encoder` 序列化崩溃。
+- 排查扩展：全量扫描控制器层 service 调用未带 `await` 的点，同批异步化另漏 3 处（`role_controller.py:235` `add_user_role_services`、`:253`/`:271` `delete_user_role_services`，运行时会以 `'coroutine' object has no attribute 'is_success'` 形式暴露）；`post_controler.py:113` `export_post_list_services` 为同步方法，排除误报。
+- 修复：5 处全部补 `await`，零其他逻辑改动，接口契约无变化。
+- 验证：修复后复扫无遗漏；两文件 `ast.parse` 通过；ruff 无新增问题（`user_controller.py` F811 函数重定义为存量，stash 对比 HEAD 确认）；起服浏览器回归未执行（本地无运行环境），建议部署后回归用户管理页部门树与角色管理-分配用户弹窗。
+- 教训：分域异步化改造时须对被改 async service 的全部调用点做静态核对，漏 `await` 的协程对象往往到序列化边界才报错，报错信息与真实根因相距甚远。
+- 文档：`web/public/docs/updates/2026-10-08-system-user-role-dept-tree-await-fix.md`。
+
 ## [2026-10-07] FIX | 工单基础信息群推送与 AI/日志状态解耦 + 日志拉取失败收敛
 
 - 触发：生产工单 INC00002088727（bitable_pull，revision=2）未发工单基础信息群消息。根因链：自动化创建日志拉取成功时把 `ai_analysis` 步骤标记 queued（via=log_pull_auto_ai，等拉取成功后提交 AI）→ 拉取轮询外部平台超时失败，失败路径不收敛，AI 任务从未创建 → `resolve_ai_pending_state` 把 queued 判为"AI 处理中"，`publish_status=processing_ai` → 自动群推送被 `publish_ready` 闸门（`send_auto_group_message_once` 内"同步数据未发布就绪"分支）无限期拦截，pending 拉取自愈走同一判定同样被拒，内网拉取一并阻塞。
