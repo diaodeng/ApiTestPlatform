@@ -1048,12 +1048,36 @@
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
+                  <el-form-item label="圈人规则">
+                    <div class="mention-rule-block">
+                      <div class="mention-rule-block__desc">
+                        配置"满足什么条件圈什么人"：按从上到下取第一条命中的规则，规则内先解析推送人员、
+                        解析为空时用兜底人员；未配置或全部未命中时保持默认行为（圈提单人/1线/当前处理人/内部负责人）。
+                        模板中用 <code>${'{'}mention_at{'}'}</code> 引用规则圈中的人员。
+                      </div>
+                      <el-form-item label="命中策略" label-width="90px">
+                        <el-radio-group v-model="form.groupPush.mentionRuleHitStrategy">
+                          <el-radio value="first">第一条命中（互斥分工，推荐）</el-radio>
+                          <el-radio value="all">所有命中并集（重叠场景同时 @ 多人）</el-radio>
+                        </el-radio-group>
+                      </el-form-item>
+                      <MentionRuleEditor
+                        v-model="form.groupPush.mentionRules"
+                        targets-title="推送人员（可空，空则用兜底）"
+                        fallbacks-title="兜底人员（推送人员解析为空时启用）"
+                        empty-text="未配置圈人规则：默认圈定工单四类角色（提单人/1线/当前处理人/内部负责人）。"
+                        :field-options="mentionFieldOptions"
+                      />
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
                   <el-form-item label="自动推送模板">
                     <el-input
                       v-model="form.groupPush.template"
                       type="textarea"
                       :rows="5"
-                      placeholder="可用变量：${ticket_no} ${ticket_title} ${project_name} ${module_name} ${ticket_status} ${assignee_name} ${ticket_url} ${sync_source_record_url} ${description} ${report_at} ${reporter_at} ${assignee_at} ${mention_at}"
+                      placeholder="可用变量：${ticket_no} ${ticket_title} ${project_name} ${module_name} ${ticket_status} ${assignee_name} ${ticket_url} ${sync_source_record_url} ${description} ${report_at} ${reporter_at} ${assignee_at} ${mention_at} ${mention_rule_name} ${mention_names}"
                     />
                   </el-form-item>
                 </el-col>
@@ -2533,6 +2557,39 @@
                       :max="10080"
                       style="width: 100%"
                     />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="收件人圈定">
+                    <el-radio-group v-model="form.personReminder.circleMode">
+                      <el-radio value="person">按数据人员字段</el-radio>
+                      <el-radio value="rule">按条件圈人规则</el-radio>
+                    </el-radio-group>
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-form-item label="固定收件人">
+                    <el-input
+                      v-model="personReceiversText"
+                      placeholder="邮箱或姓名，多个用英文逗号分隔；非空时催办清单整单直发这些人（优先级高于圈人规则）"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col v-if="form.personReminder.circleMode === 'rule'" :span="24">
+                  <el-form-item label="催办圈人规则">
+                    <div class="mention-rule-block">
+                      <div class="mention-rule-block__desc">
+                        逐条超时工单按从上到下取第一条命中的规则，发给规则解析出的收件人（按邮箱私聊/推送 @）；
+                        规则未命中或解析不出人的工单不发送。第一期仅支持本地数据源（本地时间字段 + 阈值圈定范围）。
+                      </div>
+                      <MentionRuleEditor
+                        v-model="form.personReminder.receiverRules"
+                        targets-title="收件人（可空，空则用兜底）"
+                        fallbacks-title="兜底收件人（收件人解析为空时启用）"
+                        empty-text="未配置催办规则：保持默认行为，按数据中的人员字段聚合后发给该人。"
+                        :field-options="mentionFieldOptions"
+                      />
+                    </div>
                   </el-form-item>
                 </el-col>
                 <el-col v-if="form.personReminder.dataSource === 'bitable'" :xs="24" :md="12">
@@ -4521,6 +4578,28 @@
   import { useSyncConfig } from './hooks/useSyncConfig';
   import { useLogPullExternalConfig } from './hooks/useLogPullExternalConfig';
   import { useLogPullStorageConfig } from './hooks/useLogPullStorageConfig';
+  import MentionRuleEditor from './components/MentionRuleEditor.vue';
+
+  /** 圈人规则"工单字段"目标的常用候选（下拉可自由输入其他 Ticket 字段名）。 */
+  /** 固定收件人文本双向绑定：与 form.personReminder.receivers 数组互转（逗号分隔）。 */
+  const personReceiversText = computed({
+    get: () => (form.personReminder?.receivers || []).join(','),
+    set: (text) => {
+      form.personReminder.receivers = String(text || '')
+        .split(/[,，]/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+    },
+  });
+
+  const mentionFieldOptions = [
+    { label: '内部负责人（internal_owner_name）', value: 'internal_owner_name' },
+    { label: '当前处理人（current_assignee_name）', value: 'current_assignee_name' },
+    { label: '1线人员（first_line_assignee_name）', value: 'first_line_assignee_name' },
+    { label: '提单人（reporter_name）', value: 'reporter_name' },
+    { label: '模块名称（module_name）', value: 'module_name' },
+    { label: '分类名称（category_name）', value: 'category_name' },
+  ];
 
   const { proxy } = getCurrentInstance();
 
@@ -5568,6 +5647,16 @@
     border-radius: 10px;
     padding: 10px;
     background: var(--el-fill-color-blank);
+  }
+
+  .mention-rule-block {
+    width: 100%;
+  }
+
+  .mention-rule-block__desc {
+    color: var(--el-text-color-secondary);
+    margin-bottom: 10px;
+    line-height: 1.5;
   }
 
   .mapping-section {

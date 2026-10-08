@@ -18,6 +18,7 @@ from modules.ticket.entity.vo.ticket_vo import (
     TicketManualAutomationRunModel,
     TicketSyncAckRequestModel,
     TicketSyncGroupPushSendModel,
+    TicketSyncMentionRulePreviewModel,
     TicketSyncPersonReminderPreviewModel,
     TicketSyncPersonReminderRunModel,
     TicketSyncPullQueryModel,
@@ -339,6 +340,36 @@ async def run_sync_person_reminder(
             trigger_source="manual",
             user_id=query_object.user_id,
             email=query_object.email,
+        )
+        return ResponseUtil.success(data=result)
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketSyncController.post(
+    "/sync/notify/mention-rule/preview",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:sync:config:list"))],
+)
+async def preview_sync_mention_rule(
+    request: Request,
+    query_object: TicketSyncMentionRulePreviewModel,
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """
+    按工单号预览圈人规则解析结果（不发送任何消息）。
+
+    :param request: 请求对象。
+    :param query_object: 预览参数：ticketNo + scene（group_push 群推送圈人 / person_reminder 催办收件人）。
+    :param query_db: 数据库会话。
+    :return: 命中规则、目标解析明细、最终收件人邮箱/姓名、是否回退现状行为。
+    """
+    logger.info(f"/sync/notify/mention-rule/preview 请求参数： {query_object.model_dump_json()}")
+    try:
+        result = await TicketSyncNotificationJobService.preview_mention_rule_services_async(
+            query_db,
+            ticket_no=query_object.ticket_no,
+            scene=query_object.scene,
         )
         return ResponseUtil.success(data=result)
     except Exception as e:

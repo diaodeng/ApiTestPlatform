@@ -1354,6 +1354,111 @@ class TicketSyncNotifyService:
         return open_ids, detail_rows
 
     @classmethod
+    def _resolve_group_mention_by_rules_or_legacy(
+        cls,
+        db: Session,
+        *,
+        ticket: Ticket,
+        group_config: dict[str, Any],
+        app_id: str,
+        app_secret: str,
+    ) -> tuple[list[str], list[dict[str, Any]]]:
+        """
+        群消息圈人统一入口（同步版）：优先走圈人规则，未命中回退四角色解析。
+
+        规则启用条件：groupConfig.mentionRules 非空。命中规则且解析出人员时，
+        返回规则圈中的人员（role 标记为 rule:规则名）；否则回退现有四角色链路，
+        保证 mentionRules 为空或解析失败时行为与历史完全一致。
+
+        :param db: 数据库会话。
+        :param ticket: 工单对象。
+        :param group_config: 群推送配置。
+        :param app_id: 飞书应用 appId。
+        :param app_secret: 飞书应用 appSecret。
+        :return: (open_id 列表, 解析明细列表)。
+        """
+        from modules.ticket.service.sync.ticket_group_mention_rule_service import TicketGroupMentionRuleService
+
+        mention_rules = group_config.get("mentionRules") if isinstance(group_config.get("mentionRules"), list) else []
+        if not mention_rules:
+            return cls._resolve_group_mention_open_ids(
+                db,
+                ticket=ticket,
+                app_id=app_id,
+                app_secret=app_secret,
+            )
+        hit_strategy = TicketGroupMentionRuleService.normalize_hit_strategy(group_config.get("mentionRuleHitStrategy"))
+        open_ids, mention_targets, rule_name = TicketGroupMentionRuleService.resolve_group_mention_by_rules(
+            db,
+            ticket=ticket,
+            rules=mention_rules,
+            hit_strategy=hit_strategy,
+            app_id=app_id,
+            app_secret=app_secret,
+        )
+        if open_ids or mention_targets:
+            logger.info(
+                f"群推送圈人规则命中: ticket_no={ticket.ticket_no}, rule={rule_name or '-'}, "
+                f"strategy={hit_strategy}, open_id_count={len(open_ids)}"
+            )
+            return open_ids, mention_targets
+        logger.info(
+            f"群推送圈人规则未解析出人员，回退四角色: ticket_no={ticket.ticket_no}, rule={rule_name or '-'}"
+        )
+        return cls._resolve_group_mention_open_ids(
+            db,
+            ticket=ticket,
+            app_id=app_id,
+            app_secret=app_secret,
+        )
+
+    @classmethod
+    async def _resolve_group_mention_by_rules_or_legacy_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket: Ticket,
+        group_config: dict[str, Any],
+        app_id: str,
+        app_secret: str,
+    ) -> tuple[list[str], list[dict[str, Any]]]:
+        """群消息圈人统一入口（异步版）：逻辑与同步版一致。"""
+        from modules.ticket.service.sync.ticket_group_mention_rule_service import TicketGroupMentionRuleService
+
+        mention_rules = group_config.get("mentionRules") if isinstance(group_config.get("mentionRules"), list) else []
+        if not mention_rules:
+            return await cls._resolve_group_mention_open_ids_async(
+                db,
+                ticket=ticket,
+                app_id=app_id,
+                app_secret=app_secret,
+            )
+        hit_strategy = TicketGroupMentionRuleService.normalize_hit_strategy(group_config.get("mentionRuleHitStrategy"))
+        open_ids, mention_targets, rule_name = await TicketGroupMentionRuleService.resolve_group_mention_by_rules_async(
+            db,
+            ticket=ticket,
+            rules=mention_rules,
+            hit_strategy=hit_strategy,
+            app_id=app_id,
+            app_secret=app_secret,
+        )
+        if open_ids or mention_targets:
+            logger.info(
+                f"群推送圈人规则命中: ticket_no={ticket.ticket_no}, rule={rule_name or '-'}, "
+                f"strategy={hit_strategy}, open_id_count={len(open_ids)}"
+            )
+            return open_ids, mention_targets
+        logger.info(
+            f"群推送圈人规则未解析出人员，回退四角色: ticket_no={ticket.ticket_no}, rule={rule_name or '-'}"
+        )
+        return await cls._resolve_group_mention_open_ids_async(
+            db,
+            ticket=ticket,
+            app_id=app_id,
+            app_secret=app_secret,
+        )
+
+    @classmethod
     def _build_group_mention_template_variables(cls, mention_targets: list[dict[str, Any]]) -> dict[str, Any]:
         """
         构建模板可直接引用的飞书 @ 变量。
@@ -1392,6 +1497,18 @@ class TicketSyncNotifyService:
         assignee_at = cls._build_feishu_at_tags([assignee_open_id]) if assignee_open_id else ""
         internal_owner_at = cls._build_feishu_at_tags([internal_owner_open_id]) if internal_owner_open_id else ""
         mention_at = cls._build_feishu_at_tags(mention_open_ids)
+        # 圈人规则附加信息：命中规则名与人员姓名列表（四角色链路下均为空字符串）。
+        rule_names: list[str] = []
+        mention_names: list[str] = []
+        for item in mention_targets or []:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "").strip()
+            if role.startswith("rule:") and role[5:].strip() and role[5:].strip() not in rule_names:
+                rule_names.append(role[5:].strip())
+            name = str(item.get("name") or "").strip()
+            if name and name not in mention_names:
+                mention_names.append(name)
         return {
             "report_at": reporter_at,
             "reporter_at": reporter_at,
@@ -1404,6 +1521,8 @@ class TicketSyncNotifyService:
             "mention_all_at": mention_at,
             "mention_open_ids": mention_open_ids,
             "mention_targets": mention_targets,
+            "mention_rule_name": "、".join(rule_names),
+            "mention_names": "、".join(mention_names),
         }
 
     @classmethod
@@ -2268,6 +2387,300 @@ class TicketSyncNotifyService:
         return result
 
     @classmethod
+    def _send_person_reminder_to_receivers(
+        cls,
+        db: Session,
+        *,
+        config: dict[str, Any],
+        trigger_source: str,
+        receivers: list[str],
+        message_template: str,
+        rows_markdown_template: str,
+        max_rows_per_person: int,
+        summary: dict[str, Any],
+        send_mode: str,
+        push_ids: list[int],
+        enable_push_channel: bool,
+        enable_feishu_app: bool,
+        app_id: str,
+        app_secret: str,
+    ) -> dict[str, Any]:
+        """
+        固定收件人直发模式（催办）：把超时清单整单发给 receivers 中的每个收件人。
+
+        收件人支持邮箱或姓名（姓名经系统用户表解析邮箱）；数据范围仍由
+        现有过滤配置决定（bitable=filterFormula，local=阈值+关闭态过滤）。
+        发送渠道复用现有逻辑：推送渠道 @ 收件人、飞书应用私聊收件人邮箱。
+
+        :param db: 数据库会话。
+        :param config: 人员催办配置。
+        :param trigger_source: 触发来源。
+        :param receivers: 固定收件人列表（邮箱或姓名）。
+        :return: 执行结果摘要。
+        """
+        flat_rows = cls._collect_person_overdue_flat_rows_from_local(db, config=config)
+        overdue_count = len(flat_rows)
+        rows_markdown = cls._build_rows_markdown_with_template(
+            flat_rows,
+            max_rows_per_person,
+            rows_markdown_template,
+        )
+        sent_people = 0
+        sent_push_count = 0
+        sent_private_count = 0
+        person_results: list[dict[str, Any]] = []
+        for receiver in receivers:
+            # 收件人解析：邮箱直接可用；姓名查系统用户表换邮箱。
+            email = cls._extract_email_from_value(receiver)
+            display_name = receiver if not email else receiver
+            if not email:
+                user = cls._resolve_sys_user_by_name(db, receiver)
+                email = cls._normalize_email(getattr(user, "email", "")) if user else ""
+                display_name = (
+                    str(getattr(user, "nick_name", "") or getattr(user, "user_name", "") or receiver)
+                    if user
+                    else receiver
+                )
+            variables = {
+                "person_name": display_name,
+                "threshold_minutes": summary.get("thresholdMinutes") or 0,
+                "overdue_count": overdue_count,
+                "rows_markdown": rows_markdown,
+                "now_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "email": email or "-",
+            }
+            content = cls._render_template(message_template, variables, cls.DEFAULT_PERSON_TEMPLATE)
+            open_id = ""
+            if email and app_id and app_secret:
+                feishu_user = cls.query_feishu_user_by_email(app_id=app_id, app_secret=app_secret, email=email)
+                open_id = str((feishu_user or {}).get("openId") or "").strip()
+            at_user_ids = [open_id] if open_id else None
+            push_success_count = 0
+            if enable_push_channel:
+                push_success_count = cls._send_push_messages(
+                    db,
+                    push_ids=push_ids,
+                    content=content,
+                    at_user_ids=at_user_ids,
+                )
+            private_success_count = 0
+            if enable_feishu_app:
+                if email:
+                    private_success_count = cls._send_feishu_text_messages(
+                        app_id=app_id,
+                        app_secret=app_secret,
+                        receive_id_type="email",
+                        receive_ids=[email],
+                        content=content,
+                    )
+                else:
+                    logger.warning(
+                        f"固定收件人催办私聊跳过（未解析到邮箱）: receiver={receiver}, trigger={trigger_source}"
+                    )
+            sent_people += 1
+            sent_push_count += push_success_count
+            sent_private_count += private_success_count
+            person_results.append(
+                {
+                    "personName": display_name,
+                    "email": email or None,
+                    "overdueCount": overdue_count,
+                    "pushSuccessCount": push_success_count,
+                    "privateSuccessCount": private_success_count,
+                    "atOpenId": open_id or None,
+                }
+            )
+            logger.info(
+                f"固定收件人催办发送完成: receiver={display_name}, overdue={overdue_count}, "
+                f"push_success={push_success_count}, private_success={private_success_count}, trigger={trigger_source}"
+            )
+        return {
+            "triggerSource": trigger_source,
+            "skipped": False,
+            "sendMode": send_mode,
+            "circleMode": "receivers",
+            "personCount": len(receivers),
+            "sentPeople": sent_people,
+            "sentPushCount": sent_push_count,
+            "sentPrivateCount": sent_private_count,
+            "skippedPeople": 0,
+            "skippedPrivateCount": 0,
+            "statSummary": summary,
+            "personResults": person_results,
+        }
+
+    @classmethod
+    def _send_person_reminder_by_receiver_rules(
+        cls,
+        db: Session,
+        *,
+        config: dict[str, Any],
+        trigger_source: str,
+        receiver_rules: list[dict[str, Any]],
+        message_template: str,
+        rows_markdown_template: str,
+        max_rows_per_person: int,
+        summary: dict[str, Any],
+        send_mode: str,
+        push_ids: list[int],
+        enable_push_channel: bool,
+        enable_feishu_app: bool,
+        app_id: str,
+        app_secret: str,
+    ) -> dict[str, Any]:
+        """
+        圈人规则模式（催办）：逐条超时工单求值规则（第一条命中），
+        按"规则解析出的收件人邮箱"聚合其名下工单清单后，复用现有发送渠道发送。
+
+        规则未命中的工单（含无规则可命中）不发送；规则解析结果为空的工单记日志跳过。
+        第一期仅支持 local 数据源（flat 收集器基于本地工单表）。
+
+        :param db: 数据库会话。
+        :param config: 人员催办配置。
+        :param trigger_source: 触发来源。
+        :param receiver_rules: 归一化收件人规则列表。
+        :return: 执行结果摘要。
+        """
+        from modules.ticket.service.sync.ticket_group_mention_rule_service import TicketGroupMentionRuleService
+
+        flat_rows = cls._collect_person_overdue_flat_rows_from_local(db, config=config)
+        grouped: dict[str, dict[str, Any]] = {}
+        skipped_no_rule = 0
+        skipped_no_receiver = 0
+        for row in flat_rows:
+            ticket = row.get("ticket")
+            resolution = TicketGroupMentionRuleService.resolve_rule_receivers_from_ticket(
+                db,
+                ticket=ticket,
+                rules=receiver_rules,
+                hit_strategy=TicketGroupMentionRuleService.HIT_STRATEGY_FIRST,
+            )
+            if not resolution.get("hit"):
+                skipped_no_rule += 1
+                continue
+            emails = resolution.get("emails") or []
+            names = resolution.get("names") or []
+            if not emails and not names:
+                logger.warning(
+                    f"催办圈人规则未解析出收件人，工单跳过: ticket_no={row.get('ticketNo')}, "
+                    f"rule={resolution.get('ruleName') or '-'}"
+                )
+                skipped_no_receiver += 1
+                continue
+            row_payload = {k: v for k, v in row.items() if k != "ticket"}
+            # 以邮箱为主键聚合；仅有姓名（未解析到邮箱）时按姓名键聚合，发送时再尝试解析。
+            if emails:
+                group_key = f"email:{emails[0]}"
+            else:
+                group_key = f"name:{names[0]}"
+            entry = grouped.setdefault(
+                group_key,
+                {
+                    "emails": [],
+                    "names": [],
+                    "ruleName": resolution.get("ruleName") or "",
+                    "rows": [],
+                },
+            )
+            for email in emails:
+                if email not in entry["emails"]:
+                    entry["emails"].append(email)
+            for name in names:
+                if name not in entry["names"]:
+                    entry["names"].append(name)
+            entry["rows"].append(row_payload)
+
+        sent_people = 0
+        sent_push_count = 0
+        sent_private_count = 0
+        skipped_private_count = 0
+        person_results: list[dict[str, Any]] = []
+        for entry in grouped.values():
+            rows = entry.get("rows") or []
+            overdue_count = len(rows)
+            rows_markdown = cls._build_rows_markdown_with_template(
+                rows,
+                max_rows_per_person,
+                rows_markdown_template,
+            )
+            display_name = entry.get("names", [None])[0] if entry.get("names") else (entry.get("emails") or ["-"])[0]
+            variables = {
+                "person_name": display_name or "-",
+                "threshold_minutes": summary.get("thresholdMinutes") or 0,
+                "overdue_count": overdue_count,
+                "rows_markdown": rows_markdown,
+                "now_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "email": (entry.get("emails") or ["-"])[0] if entry.get("emails") else "-",
+            }
+            content = cls._render_template(message_template, variables, cls.DEFAULT_PERSON_TEMPLATE)
+            # 发送目标：规则解析出的每个邮箱（私聊按邮箱、推送渠道 @ 对应 open_id）。
+            open_ids: list[str] = []
+            for email in entry.get("emails") or []:
+                if app_id and app_secret:
+                    feishu_user = cls.query_feishu_user_by_email(app_id=app_id, app_secret=app_secret, email=email)
+                    open_id = str((feishu_user or {}).get("openId") or "").strip()
+                    if open_id:
+                        open_ids.append(open_id)
+            push_success_count = 0
+            if enable_push_channel:
+                push_success_count = cls._send_push_messages(
+                    db,
+                    push_ids=push_ids,
+                    content=content,
+                    at_user_ids=open_ids or None,
+                )
+            private_success_count = 0
+            if enable_feishu_app:
+                if entry.get("emails"):
+                    private_success_count = cls._send_feishu_text_messages(
+                        app_id=app_id,
+                        app_secret=app_secret,
+                        receive_id_type="email",
+                        receive_ids=entry.get("emails") or [],
+                        content=content,
+                    )
+                else:
+                    skipped_private_count += 1
+            sent_people += 1
+            sent_push_count += push_success_count
+            sent_private_count += private_success_count
+            person_results.append(
+                {
+                    "personName": display_name,
+                    "email": (entry.get("emails") or [None])[0],
+                    "ruleName": entry.get("ruleName") or "",
+                    "overdueCount": overdue_count,
+                    "pushSuccessCount": push_success_count,
+                    "privateSuccessCount": private_success_count,
+                    "atOpenIds": open_ids or None,
+                }
+            )
+            logger.info(
+                f"催办圈人规则发送完成: receiver={display_name}, rule={entry.get('ruleName') or '-'}, "
+                f"overdue={overdue_count}, push_success={push_success_count}, "
+                f"private_success={private_success_count}, trigger={trigger_source}"
+            )
+        logger.info(
+            f"催办圈人规则模式执行完成: trigger={trigger_source}, overdue_rows={len(flat_rows)}, "
+            f"receiver_groups={len(grouped)}, skipped_no_rule={skipped_no_rule}, "
+            f"skipped_no_receiver={skipped_no_receiver}"
+        )
+        return {
+            "triggerSource": trigger_source,
+            "skipped": False,
+            "sendMode": send_mode,
+            "circleMode": "rule",
+            "personCount": len(grouped),
+            "sentPeople": sent_people,
+            "sentPushCount": sent_push_count,
+            "sentPrivateCount": sent_private_count,
+            "skippedPeople": skipped_no_rule + skipped_no_receiver,
+            "skippedPrivateCount": skipped_private_count,
+            "statSummary": summary,
+            "personResults": person_results,
+        }
+
+    @classmethod
     def _collect_value_from_fields(cls, field_data):
         if isinstance(field_data, dict):
             return field_data.get("value", [])[0].get("text", "")
@@ -2598,6 +3011,55 @@ class TicketSyncNotifyService:
         }
 
     @classmethod
+    def _collect_person_overdue_flat_rows_from_local(
+        cls,
+        db: Session,
+        *,
+        config: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        """
+        收集本地超时工单的平铺清单（不按人聚合），供催办圈人规则 / 固定收件人模式使用。
+
+        过滤口径与 _collect_person_overdue_data_from_local 一致：
+        阈值（thresholdMinutes）、本地时间字段（timeField）、是否包含关闭态（includeClosed）。
+        每行附带 ticket ORM 对象，供规则条件表达式求值。
+
+        :param db: 数据库会话。
+        :param config: 人员催办配置。
+        :return: 平铺行列表，每行含 ticket 对象与展示字段。
+        """
+        threshold_minutes = max(int(config.get("thresholdMinutes") or 30), 1)
+        time_field = cls._resolve_local_person_time_field(config.get("timeField"))
+        include_closed = bool(config.get("includeClosed", False))
+        closed_status_values = {"closed", "已关闭", "done", "已完成", "resolved", "已解决"}
+        now = datetime.now()
+
+        rows = db.query(Ticket).filter(Ticket.del_flag == "0").all()
+        flat_rows: list[dict[str, Any]] = []
+        for row in rows:
+            row_status = str(getattr(row, "status", "") or "").strip()
+            if not include_closed and row_status.lower() in closed_status_values:
+                continue
+            row_time = cls._parse_datetime_value(getattr(row, time_field, None))
+            if not row_time:
+                continue
+            overdue_minutes = int((now - row_time).total_seconds() // 60)
+            if overdue_minutes < threshold_minutes:
+                continue
+            flat_rows.append(
+                {
+                    "ticket": row,
+                    "ticketNo": str(getattr(row, "ticket_no", "") or "").strip(),
+                    "detailUrl": str(getattr(row, "ticket_url", "") or "").strip(),
+                    "title": str(getattr(row, "title", "") or "-").strip(),
+                    "createdAt": row_time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "overdueMinutes": overdue_minutes,
+                }
+            )
+        flat_rows.sort(key=lambda item: item.get("overdueMinutes", 0), reverse=True)
+        return flat_rows
+
+    @classmethod
     def preview_person_overdue_statistics(
         cls,
         db: Session,
@@ -2712,6 +3174,48 @@ class TicketSyncNotifyService:
         message_template = str(config.get("messageTemplate") or "").strip() or cls.DEFAULT_PERSON_TEMPLATE
         rows_markdown_template = str(config.get("rowsMarkdownTemplate") or "").strip()
         max_rows_per_person = max(int(config.get("maxRowsPerPerson") or 20), 1)
+
+        # 固定收件人直发模式：receivers 非空时催办清单整单发给这些收件人，不再按数据中的人员圈定。
+        direct_receivers = config.get("receivers") if isinstance(config.get("receivers"), list) else []
+        if direct_receivers:
+            return cls._send_person_reminder_to_receivers(
+                db,
+                config=config,
+                trigger_source=trigger_source,
+                receivers=direct_receivers,
+                message_template=message_template,
+                rows_markdown_template=rows_markdown_template,
+                max_rows_per_person=max_rows_per_person,
+                summary=summary,
+                send_mode=send_mode,
+                push_ids=push_ids,
+                enable_push_channel=enable_push_channel,
+                enable_feishu_app=enable_feishu_app,
+                app_id=app_id,
+                app_secret=app_secret,
+            )
+
+        # 圈人规则模式：逐条超时工单求值 receiverRules（第一条命中），
+        # 按"规则解析出的收件人"聚合其名下工单后发送；规则未覆盖的工单回退按人聚合结果。
+        circle_mode = str(config.get("circleMode") or "person").strip().lower()
+        receiver_rules = config.get("receiverRules") if isinstance(config.get("receiverRules"), list) else []
+        if circle_mode == "rule" and receiver_rules:
+            return cls._send_person_reminder_by_receiver_rules(
+                db,
+                config=config,
+                trigger_source=trigger_source,
+                receiver_rules=receiver_rules,
+                message_template=message_template,
+                rows_markdown_template=rows_markdown_template,
+                max_rows_per_person=max_rows_per_person,
+                summary=summary,
+                send_mode=send_mode,
+                push_ids=push_ids,
+                enable_push_channel=enable_push_channel,
+                enable_feishu_app=enable_feishu_app,
+                app_id=app_id,
+                app_secret=app_secret,
+            )
 
         sent_people = 0
         sent_push_count = 0
@@ -3005,9 +3509,12 @@ class TicketSyncNotifyService:
             message_template = manual_template if manual_trigger and manual_template else default_template
 
         template_variables = cls._build_group_ticket_variables(ticket, sync_summary=sync_summary)
-        mention_open_ids, mention_targets = cls._resolve_group_mention_open_ids(
+        # 圈人规则优先：配置了 mentionRules 且命中规则并解析出人员时，按规则 @ 人；
+        # 未配置、未命中或规则解析为空时，回退四角色解析的现有行为。
+        mention_open_ids, mention_targets = cls._resolve_group_mention_by_rules_or_legacy(
             db,
             ticket=ticket,
+            group_config=group_config,
             app_id=app_id,
             app_secret=app_secret,
         )
@@ -4531,6 +5038,54 @@ class TicketSyncNotifyService:
         }
 
     @classmethod
+    async def _collect_person_overdue_flat_rows_from_local_async(
+        cls,
+        db: AsyncSession,
+        *,
+        config: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        """
+        收集本地超时工单的平铺清单（异步主方法，语义与同步版一致）。
+
+        过滤口径与 _collect_person_overdue_data_from_local_async 一致，
+        工单全量查询走 async 链，每行附带 ticket ORM 对象供规则条件求值。
+
+        :param db: 异步数据库会话。
+        :param config: 人员催办配置。
+        :return: 平铺行列表。
+        """
+        threshold_minutes = max(int(config.get("thresholdMinutes") or 30), 1)
+        time_field = cls._resolve_local_person_time_field(config.get("timeField"))
+        include_closed = bool(config.get("includeClosed", False))
+        closed_status_values = {"closed", "已关闭", "done", "已完成", "resolved", "已解决"}
+        now = datetime.now()
+
+        rows = (await db.execute(select(Ticket).where(Ticket.del_flag == "0"))).scalars().all()
+        flat_rows: list[dict[str, Any]] = []
+        for row in rows:
+            row_status = str(getattr(row, "status", "") or "").strip()
+            if not include_closed and row_status.lower() in closed_status_values:
+                continue
+            row_time = cls._parse_datetime_value(getattr(row, time_field, None))
+            if not row_time:
+                continue
+            overdue_minutes = int((now - row_time).total_seconds() // 60)
+            if overdue_minutes < threshold_minutes:
+                continue
+            flat_rows.append(
+                {
+                    "ticket": row,
+                    "ticketNo": str(getattr(row, "ticket_no", "") or "").strip(),
+                    "detailUrl": str(getattr(row, "ticket_url", "") or "").strip(),
+                    "title": str(getattr(row, "title", "") or "-").strip(),
+                    "createdAt": row_time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "overdueMinutes": overdue_minutes,
+                }
+            )
+        flat_rows.sort(key=lambda item: item.get("overdueMinutes", 0), reverse=True)
+        return flat_rows
+
+    @classmethod
     async def preview_person_overdue_statistics_async(
         cls,
         db: AsyncSession,
@@ -4630,6 +5185,51 @@ class TicketSyncNotifyService:
         rows_markdown_template = str(config.get("rowsMarkdownTemplate") or "").strip()
         max_rows_per_person = max(int(config.get("maxRowsPerPerson") or 20), 1)
 
+        # 固定收件人直发模式（异步链）：超时清单走 async 收集，飞书外发走 async 链。
+        direct_receivers = config.get("receivers") if isinstance(config.get("receivers"), list) else []
+        if direct_receivers:
+            flat_rows = await cls._collect_person_overdue_flat_rows_from_local_async(db, config=config)
+            return await cls._send_person_reminder_to_receivers_async(
+                db,
+                config=config,
+                trigger_source=trigger_source,
+                receivers=direct_receivers,
+                message_template=message_template,
+                rows_markdown_template=rows_markdown_template,
+                max_rows_per_person=max_rows_per_person,
+                summary=summary,
+                send_mode=send_mode,
+                push_ids=push_ids,
+                enable_push_channel=enable_push_channel,
+                enable_feishu_app=enable_feishu_app,
+                app_id=app_id,
+                app_secret=app_secret,
+                flat_rows=flat_rows,
+            )
+
+        # 圈人规则模式（异步链）：逻辑与同步版一致，超时清单与规则求值走 async 链。
+        circle_mode = str(config.get("circleMode") or "person").strip().lower()
+        receiver_rules = config.get("receiverRules") if isinstance(config.get("receiverRules"), list) else []
+        if circle_mode == "rule" and receiver_rules:
+            flat_rows = await cls._collect_person_overdue_flat_rows_from_local_async(db, config=config)
+            return await cls._send_person_reminder_by_receiver_rules_async(
+                db,
+                config=config,
+                trigger_source=trigger_source,
+                receiver_rules=receiver_rules,
+                message_template=message_template,
+                rows_markdown_template=rows_markdown_template,
+                max_rows_per_person=max_rows_per_person,
+                summary=summary,
+                send_mode=send_mode,
+                push_ids=push_ids,
+                enable_push_channel=enable_push_channel,
+                enable_feishu_app=enable_feishu_app,
+                app_id=app_id,
+                app_secret=app_secret,
+                flat_rows=flat_rows,
+            )
+
         sent_people = 0
         sent_push_count = 0
         sent_private_count = 0
@@ -4710,6 +5310,287 @@ class TicketSyncNotifyService:
             "sentPushCount": sent_push_count,
             "sentPrivateCount": sent_private_count,
             "skippedPeople": skipped_people,
+            "skippedPrivateCount": skipped_private_count,
+            "statSummary": summary,
+            "personResults": person_results,
+        }
+
+    @classmethod
+    async def _send_person_reminder_to_receivers_async(
+        cls,
+        db: AsyncSession,
+        *,
+        config: dict[str, Any],
+        trigger_source: str,
+        receivers: list[str],
+        message_template: str,
+        rows_markdown_template: str,
+        max_rows_per_person: int,
+        summary: dict[str, Any],
+        send_mode: str,
+        push_ids: list[int],
+        enable_push_channel: bool,
+        enable_feishu_app: bool,
+        app_id: str,
+        app_secret: str,
+        flat_rows: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """
+        固定收件人直发模式（异步主方法，语义与同步版一致）。
+
+        :param db: 异步数据库会话（推送渠道经 async DAO 查询）。
+        :param flat_rows: 已收集的超时平铺清单（调用方经 async 收集器取得）。
+        :return: 执行结果摘要。
+        """
+        overdue_count = len(flat_rows)
+        rows_markdown = cls._build_rows_markdown_with_template(
+            flat_rows,
+            max_rows_per_person,
+            rows_markdown_template,
+        )
+        sent_people = 0
+        sent_push_count = 0
+        sent_private_count = 0
+        person_results: list[dict[str, Any]] = []
+        for receiver in receivers:
+            # 收件人解析：邮箱直接可用；姓名走 async 用户查询换邮箱。
+            email = cls._extract_email_from_value(receiver)
+            display_name = receiver
+            if not email:
+                user = await cls._resolve_sys_user_by_name_async(db, receiver)
+                email = cls._normalize_email(getattr(user, "email", "")) if user else ""
+                display_name = (
+                    str(getattr(user, "nick_name", "") or getattr(user, "user_name", "") or receiver)
+                    if user
+                    else receiver
+                )
+            variables = {
+                "person_name": display_name,
+                "threshold_minutes": summary.get("thresholdMinutes") or 0,
+                "overdue_count": overdue_count,
+                "rows_markdown": rows_markdown,
+                "now_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "email": email or "-",
+            }
+            content = cls._render_template(message_template, variables, cls.DEFAULT_PERSON_TEMPLATE)
+            open_id = ""
+            if email and app_id and app_secret:
+                feishu_user = await cls.query_feishu_user_by_email_async(
+                    app_id=app_id, app_secret=app_secret, email=email
+                )
+                open_id = str((feishu_user or {}).get("openId") or "").strip()
+            at_user_ids = [open_id] if open_id else None
+            push_success_count = 0
+            if enable_push_channel:
+                push_success_count = await cls._send_push_messages_async(
+                    db,
+                    push_ids=push_ids,
+                    content=content,
+                    at_user_ids=at_user_ids,
+                )
+            private_success_count = 0
+            if enable_feishu_app:
+                if email:
+                    private_success_count = await cls._send_feishu_text_messages_async(
+                        app_id=app_id,
+                        app_secret=app_secret,
+                        receive_id_type="email",
+                        receive_ids=[email],
+                        content=content,
+                    )
+                else:
+                    logger.warning(
+                        f"固定收件人催办私聊跳过（未解析到邮箱）: receiver={receiver}, trigger={trigger_source}"
+                    )
+            sent_people += 1
+            sent_push_count += push_success_count
+            sent_private_count += private_success_count
+            person_results.append(
+                {
+                    "personName": display_name,
+                    "email": email or None,
+                    "overdueCount": overdue_count,
+                    "pushSuccessCount": push_success_count,
+                    "privateSuccessCount": private_success_count,
+                    "atOpenId": open_id or None,
+                }
+            )
+            logger.info(
+                f"固定收件人催办发送完成: receiver={display_name}, overdue={overdue_count}, "
+                f"push_success={push_success_count}, private_success={private_success_count}, trigger={trigger_source}"
+            )
+        return {
+            "triggerSource": trigger_source,
+            "skipped": False,
+            "sendMode": send_mode,
+            "circleMode": "receivers",
+            "personCount": len(receivers),
+            "sentPeople": sent_people,
+            "sentPushCount": sent_push_count,
+            "sentPrivateCount": sent_private_count,
+            "skippedPeople": 0,
+            "skippedPrivateCount": 0,
+            "statSummary": summary,
+            "personResults": person_results,
+        }
+
+    @classmethod
+    async def _send_person_reminder_by_receiver_rules_async(
+        cls,
+        db: AsyncSession,
+        *,
+        config: dict[str, Any],
+        trigger_source: str,
+        receiver_rules: list[dict[str, Any]],
+        message_template: str,
+        rows_markdown_template: str,
+        max_rows_per_person: int,
+        summary: dict[str, Any],
+        send_mode: str,
+        push_ids: list[int],
+        enable_push_channel: bool,
+        enable_feishu_app: bool,
+        app_id: str,
+        app_secret: str,
+        flat_rows: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """
+        圈人规则模式（异步主方法，语义与同步版一致）。
+
+        :param db: 异步数据库会话。
+        :param flat_rows: 已收集的超时平铺清单（调用方经 async 收集器取得）。
+        :return: 执行结果摘要。
+        """
+        from modules.ticket.service.sync.ticket_group_mention_rule_service import TicketGroupMentionRuleService
+
+        grouped: dict[str, dict[str, Any]] = {}
+        skipped_no_rule = 0
+        skipped_no_receiver = 0
+        for row in flat_rows:
+            ticket = row.get("ticket")
+            resolution = await TicketGroupMentionRuleService.resolve_rule_receivers_from_ticket_async(
+                db,
+                ticket=ticket,
+                rules=receiver_rules,
+                hit_strategy=TicketGroupMentionRuleService.HIT_STRATEGY_FIRST,
+            )
+            if not resolution.get("hit"):
+                skipped_no_rule += 1
+                continue
+            emails = resolution.get("emails") or []
+            names = resolution.get("names") or []
+            if not emails and not names:
+                logger.warning(
+                    f"催办圈人规则未解析出收件人，工单跳过: ticket_no={row.get('ticketNo')}, "
+                    f"rule={resolution.get('ruleName') or '-'}"
+                )
+                skipped_no_receiver += 1
+                continue
+            row_payload = {k: v for k, v in row.items() if k != "ticket"}
+            group_key = f"email:{emails[0]}" if emails else f"name:{names[0]}"
+            entry = grouped.setdefault(
+                group_key,
+                {
+                    "emails": [],
+                    "names": [],
+                    "ruleName": resolution.get("ruleName") or "",
+                    "rows": [],
+                },
+            )
+            for email in emails:
+                if email not in entry["emails"]:
+                    entry["emails"].append(email)
+            for name in names:
+                if name not in entry["names"]:
+                    entry["names"].append(name)
+            entry["rows"].append(row_payload)
+
+        sent_people = 0
+        sent_push_count = 0
+        sent_private_count = 0
+        skipped_private_count = 0
+        person_results: list[dict[str, Any]] = []
+        for entry in grouped.values():
+            rows = entry.get("rows") or []
+            overdue_count = len(rows)
+            rows_markdown = cls._build_rows_markdown_with_template(
+                rows,
+                max_rows_per_person,
+                rows_markdown_template,
+            )
+            display_name = entry.get("names", [None])[0] if entry.get("names") else (entry.get("emails") or ["-"])[0]
+            variables = {
+                "person_name": display_name or "-",
+                "threshold_minutes": summary.get("thresholdMinutes") or 0,
+                "overdue_count": overdue_count,
+                "rows_markdown": rows_markdown,
+                "now_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "email": (entry.get("emails") or ["-"])[0] if entry.get("emails") else "-",
+            }
+            content = cls._render_template(message_template, variables, cls.DEFAULT_PERSON_TEMPLATE)
+            open_ids: list[str] = []
+            for email in entry.get("emails") or []:
+                if app_id and app_secret:
+                    feishu_user = await cls.query_feishu_user_by_email_async(
+                        app_id=app_id, app_secret=app_secret, email=email
+                    )
+                    open_id = str((feishu_user or {}).get("openId") or "").strip()
+                    if open_id:
+                        open_ids.append(open_id)
+            push_success_count = 0
+            if enable_push_channel:
+                push_success_count = await cls._send_push_messages_async(
+                    db,
+                    push_ids=push_ids,
+                    content=content,
+                    at_user_ids=open_ids or None,
+                )
+            private_success_count = 0
+            if enable_feishu_app:
+                if entry.get("emails"):
+                    private_success_count = await cls._send_feishu_text_messages_async(
+                        app_id=app_id,
+                        app_secret=app_secret,
+                        receive_id_type="email",
+                        receive_ids=entry.get("emails") or [],
+                        content=content,
+                    )
+                else:
+                    skipped_private_count += 1
+            sent_people += 1
+            sent_push_count += push_success_count
+            sent_private_count += private_success_count
+            person_results.append(
+                {
+                    "personName": display_name,
+                    "email": (entry.get("emails") or [None])[0],
+                    "ruleName": entry.get("ruleName") or "",
+                    "overdueCount": overdue_count,
+                    "pushSuccessCount": push_success_count,
+                    "privateSuccessCount": private_success_count,
+                    "atOpenIds": open_ids or None,
+                }
+            )
+            logger.info(
+                f"催办圈人规则发送完成: receiver={display_name}, rule={entry.get('ruleName') or '-'}, "
+                f"overdue={overdue_count}, push_success={push_success_count}, "
+                f"private_success={private_success_count}, trigger={trigger_source}"
+            )
+        logger.info(
+            f"催办圈人规则模式执行完成: trigger={trigger_source}, overdue_rows={len(flat_rows)}, "
+            f"receiver_groups={len(grouped)}, skipped_no_rule={skipped_no_rule}, "
+            f"skipped_no_receiver={skipped_no_receiver}"
+        )
+        return {
+            "triggerSource": trigger_source,
+            "skipped": False,
+            "sendMode": send_mode,
+            "circleMode": "rule",
+            "personCount": len(grouped),
+            "sentPeople": sent_people,
+            "sentPushCount": sent_push_count,
+            "sentPrivateCount": sent_private_count,
+            "skippedPeople": skipped_no_rule + skipped_no_receiver,
             "skippedPrivateCount": skipped_private_count,
             "statSummary": summary,
             "personResults": person_results,
@@ -4947,9 +5828,11 @@ class TicketSyncNotifyService:
             message_template = manual_template if manual_trigger and manual_template else default_template
 
         template_variables = cls._build_group_ticket_variables(ticket, sync_summary=sync_summary)
-        mention_open_ids, mention_targets = await cls._resolve_group_mention_open_ids_async(
+        # 圈人规则优先（异步链）：逻辑与同步版一致，规则未命中回退四角色解析。
+        mention_open_ids, mention_targets = await cls._resolve_group_mention_by_rules_or_legacy_async(
             db,
             ticket=ticket,
+            group_config=group_config,
             app_id=app_id,
             app_secret=app_secret,
         )

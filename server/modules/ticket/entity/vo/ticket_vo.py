@@ -862,6 +862,35 @@ class TicketSyncGroupPushSendModel(BaseModel):
         return self
 
 
+class TicketSyncMentionRulePreviewModel(BaseModel):
+    """
+    圈人规则预览请求模型：按工单号预览圈人规则解析结果，不发送任何消息。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    ticket_no: str = Field(description="工单号")
+    scene: str = Field(
+        default="group_push",
+        description="预览场景：group_push=群推送圈人规则（mentionRules）；person_reminder=催办收件人规则（receiverRules）",
+    )
+
+    @model_validator(mode="after")
+    def validate_mention_rule_preview_request(self):
+        """
+        校验预览请求参数。
+        :return: 当前模型。
+        """
+        self.ticket_no = str(self.ticket_no or "").strip()
+        if not self.ticket_no:
+            raise ValueError("ticketNo 不能为空")
+        scene = str(self.scene or "").strip().lower()
+        if scene not in {"group_push", "person_reminder"}:
+            raise ValueError("scene 仅支持 group_push / person_reminder")
+        self.scene = scene
+        return self
+
+
 class TicketSyncSummaryRunModel(BaseModel):
     """
     工单汇总统计通知手动执行请求模型。

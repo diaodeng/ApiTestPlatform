@@ -94,6 +94,11 @@ def _build_person_reminder_config_override(kwargs: dict[str, Any]) -> dict[str, 
         "timeField": ("timeField", "time_field", "timeFieldName", "time_field_name"),
         "dataSource": ("dataSource", "data_source"),
         "pageSize": ("pageSize", "page_size"),
+        # 固定收件人覆盖：非空时催办清单整单直发这些收件人（邮箱或姓名，支持列表或逗号分隔），
+        # 优先级高于全局 circleMode/receiverRules；姓名需能命中系统用户表。
+        "receivers": ("receivers", "receiver", "receiverEmails", "receiver_emails"),
+        # 收件人圈定模式覆盖：person=按数据人员字段聚合；rule=按 receiverRules 条件圈收件人。
+        "circleMode": ("circleMode", "circle_mode"),
     }
     override: dict[str, Any] = {}
     for target_key, aliases in field_aliases.items():
@@ -103,6 +108,18 @@ def _build_person_reminder_config_override(kwargs: dict[str, Any]) -> dict[str, 
                 if value is not None and str(value).strip() != "":
                     override[target_key] = value
                 break
+    # receivers 允许以列表形式写入任务 kwargs（JSON），列表直接透传。
+    raw_receivers = kwargs.pop("receivers", None)
+    if raw_receivers is None:
+        raw_receivers = kwargs.pop("receiver", None)
+    if raw_receivers is not None:
+        override["receivers"] = raw_receivers
+    # receiverRules 允许整组规则覆盖（列表结构原样透传，由 normalize 阶段校验）。
+    raw_rules = kwargs.pop("receiverRules", None)
+    if raw_rules is None:
+        raw_rules = kwargs.pop("receiver_rules", None)
+    if raw_rules is not None:
+        override["receiverRules"] = raw_rules
     return override
 
 

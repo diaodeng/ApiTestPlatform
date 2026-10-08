@@ -3,6 +3,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from modules.ticket.service.sync.ticket_group_mention_rule_service import TicketGroupMentionRuleService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
 from utils.log_util import logger
@@ -15,6 +16,49 @@ class TicketSyncNotificationJobService:
     该服务只负责读取同步自动化配置并编排人员催办、汇总统计等通知任务；
     具体飞书、多维表格、本地统计和推送发送逻辑仍由 TicketSyncNotifyService 承接。
     """
+
+    @classmethod
+    def _normalize_person_override(
+        cls,
+        person_config: dict[str, Any],
+        override: dict[str, Any],
+        trigger_source: str,
+    ) -> dict[str, Any]:
+        """
+        合并任务级覆盖配置并归一化圈人相关键。
+
+        覆盖值来自定时任务 kwargs，receivers/receiverRules 可能为原始字符串或列表，
+        需在合并后统一归一化，保证运行代码拿到的是规范结构。
+
+        :param person_config: 全局归一化后的催办配置。
+        :param override: 任务级覆盖项（非空字段优先）。
+        :param trigger_source: 触发来源（用于日志）。
+        :return: 合并并归一化后的配置。
+        """
+        normalized_override = {
+            str(key): value
+            for key, value in override.items()
+            if value is not None and str(value).strip() != ""
+        }
+        if not normalized_override:
+            return person_config
+        merged = {**person_config, **normalized_override}
+        if "receivers" in normalized_override:
+            merged["receivers"] = TicketGroupMentionRuleService.normalize_receivers(
+                normalized_override["receivers"]
+            )
+        if "receiverRules" in normalized_override:
+            merged["receiverRules"] = TicketGroupMentionRuleService.normalize_rules(
+                normalized_override["receiverRules"]
+            )
+        if "circleMode" in normalized_override:
+            mode = str(normalized_override["circleMode"] or "").strip().lower()
+            merged["circleMode"] = mode if mode in {"person", "rule"} else "person"
+        logger.info(
+            f"人员催办使用任务级配置覆盖: trigger={trigger_source}, "
+            f"override_keys={list(normalized_override.keys())}"
+        )
+        return merged
 
     @classmethod
     def preview_person_reminder_services(
@@ -74,17 +118,7 @@ class TicketSyncNotificationJobService:
             TicketSyncConfigService.default_person_reminder_config(),
         )
         if isinstance(person_config_override, dict):
-            normalized_override = {
-                str(key): value
-                for key, value in person_config_override.items()
-                if value is not None and str(value).strip() != ""
-            }
-            if normalized_override:
-                person_config = {**person_config, **normalized_override}
-                logger.info(
-                    f"人员催办使用任务级配置覆盖: trigger={trigger_source}, "
-                    f"override_keys={list(normalized_override.keys())}"
-                )
+            person_config = cls._normalize_person_override(person_config, person_config_override, trigger_source)
         return TicketSyncNotifyService.run_person_overdue_reminder(
             db,
             config=person_config,
@@ -170,17 +204,7 @@ class TicketSyncNotificationJobService:
             TicketSyncConfigService.default_person_reminder_config(),
         )
         if isinstance(person_config_override, dict):
-            normalized_override = {
-                str(key): value
-                for key, value in person_config_override.items()
-                if value is not None and str(value).strip() != ""
-            }
-            if normalized_override:
-                person_config = {**person_config, **normalized_override}
-                logger.info(
-                    f"人员催办使用任务级配置覆盖: trigger={trigger_source}, "
-                    f"override_keys={list(normalized_override.keys())}"
-                )
+            person_config = cls._normalize_person_override(person_config, person_config_override, trigger_source)
         return await TicketSyncNotifyService.run_person_overdue_reminder_async(
             db,
             config=person_config,
@@ -216,3 +240,67 @@ class TicketSyncNotificationJobService:
             start_time=parsed_start_time,
             end_time=parsed_end_time,
         )
+
+    @classmethod
+    async def preview_mention_rule_services_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket_no: str,
+        scene: str = "group_push",
+    ) -> dict[str, Any]:
+        """
+        预览圈人规则解析结果（不发送）。
+
+        按 scene 二选一：
+        - group_push：对 groupPush.mentionRules 求值（群推送 @ 谁）；
+        - person_reminder：对 personReminder.receiverRules 求值（催办发给谁）。
+
+        :param db: 异步数据库会话。
+        :param ticket_no: 工单号。
+        :param scene: 预览场景 group_push / person_reminder。
+        :return: 预览结果（命中规则、目标解析明细、最终收件人、是否回退现状）。
+        """
+        from modules.ticket.dao.ticket_dao import TicketDao
+        from modules.ticket.service.sync.ticket_group_mention_rule_service import TicketGroupMentionRuleService
+
+        ticket = await TicketDao.get_ticket_by_no(db, ticket_no)
+        if not ticket:
+            raise ValueError(f"工单不存在: {ticket_no}")
+        config = await TicketSyncConfigService.load_sync_config(db)
+        workflow_status = await TicketDao.get_workflow_status_by_code(db, str(ticket.status or "").strip())
+        status_name = str(getattr(workflow_status, "name", "") or "").strip()
+
+        if scene == "person_reminder":
+            person_config = TicketSyncConfigService.resolve_bitable_runtime_config(
+                config,
+                "personReminder",
+                TicketSyncConfigService.default_person_reminder_config(),
+            )
+            rules = person_config.get("receiverRules") if isinstance(person_config.get("receiverRules"), list) else []
+            preview = TicketGroupMentionRuleService.build_preview(
+                db,
+                ticket=ticket,
+                rules=rules,
+                hit_strategy=TicketGroupMentionRuleService.HIT_STRATEGY_FIRST,
+                status_name=status_name,
+            )
+            preview["circleMode"] = str(person_config.get("circleMode") or "person")
+            preview["receivers"] = person_config.get("receivers") or []
+            preview["dataSource"] = person_config.get("dataSource") or "bitable"
+            preview["ruleConfigured"] = bool(rules)
+            return preview
+
+        group_config = config.get("groupPush") if isinstance(config.get("groupPush"), dict) else {}
+        rules = group_config.get("mentionRules") if isinstance(group_config.get("mentionRules"), list) else []
+        preview = TicketGroupMentionRuleService.build_preview(
+            db,
+            ticket=ticket,
+            rules=rules,
+            hit_strategy=TicketGroupMentionRuleService.normalize_hit_strategy(
+                group_config.get("mentionRuleHitStrategy")
+            ),
+            status_name=status_name,
+        )
+        preview["ruleConfigured"] = bool(rules)
+        return preview
