@@ -25,7 +25,10 @@
         :placeholder="conditionPlaceholder"
         class="mention-rule-editor__condition"
       />
-      <div class="mention-rule-editor__hint">条件留空表示匹配所有工单（作为兜底规则时请放在列表最后）。</div>
+      <div class="mention-rule-editor__hint-row">
+        <span class="mention-rule-editor__hint">条件留空表示匹配所有工单（作为兜底规则时请放在列表最后）。</span>
+        <slot name="condition-help" />
+      </div>
       <target-list-editor
         v-model="rule.targets"
         :title="targetsTitle"
@@ -130,8 +133,15 @@
     margin-bottom: 4px;
   }
 
-  .mention-rule-editor__hint {
+  .mention-rule-editor__hint-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
     margin-bottom: 8px;
+  }
+
+  .mention-rule-editor__hint {
     font-size: 12px;
     color: var(--el-text-color-secondary);
   }

@@ -1067,12 +1067,243 @@
                         fallbacks-title="兜底人员（推送人员解析为空时启用）"
                         empty-text="未配置圈人规则：默认圈定工单四类角色（提单人/1线/当前处理人/内部负责人）。"
                         :field-options="mentionFieldOptions"
-                      />
+                      >
+                        <template #condition-help>
+                          <PromptButton placement="top" width="700" button-text="可用字段">
+                            <div class="condition-help-popover">
+                              <div class="condition-help-subtitle" style="margin-top: 0">常用字段</div>
+                              <table class="condition-help-table">
+                                <thead>
+                                  <tr>
+                                    <th>字段名</th>
+                                    <th>含义</th>
+                                    <th>示例取值</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  <tr>
+                                    <td><code>internal_priority</code></td>
+                                    <td>内部优先级</td>
+                                    <td>P0 / P1 / P2 / P3 / P4</td>
+                                  </tr>
+                                  <tr>
+                                    <td><code>customer_priority</code></td>
+                                    <td>客户优先级</td>
+                                    <td>P1 / P2 ...</td>
+                                  </tr>
+                                  <tr>
+                                    <td><code>severity</code></td>
+                                    <td>严重等级</td>
+                                    <td>S1 / S2 / S3 / S4</td>
+                                  </tr>
+                                  <tr>
+                                    <td><code>status_name</code></td>
+                                    <td>工作流状态显示名</td>
+                                    <td>3. 待产研处理 / 5. 已关闭</td>
+                                  </tr>
+                                  <tr>
+                                    <td><code>module_name</code></td>
+                                    <td>系统模块名称</td>
+                                    <td>POS / SCO</td>
+                                  </tr>
+                                  <tr>
+                                    <td><code>category_name</code></td>
+                                    <td>问题分类名称</td>
+                                    <td>软件问题 / 硬件问题</td>
+                                  </tr>
+                                  <tr>
+                                    <td><code>merchant_name</code></td>
+                                    <td>项目（商家）名称</td>
+                                    <td>示例项目</td>
+                                  </tr>
+                                  <tr>
+                                    <td><code>internal_owner_name</code></td>
+                                    <td>内部负责人姓名（判断是否已有归属）</td>
+                                    <td>张三（配合 has() 使用）</td>
+                                  </tr>
+                                  <tr>
+                                    <td><code>current_assignee_name</code></td>
+                                    <td>当前处理人姓名</td>
+                                    <td>配合 has() 使用</td>
+                                  </tr>
+                                  <tr>
+                                    <td><code>source</code></td>
+                                    <td>工单来源</td>
+                                    <td>external_sync / manual_create ...</td>
+                                  </tr>
+                                  <tr>
+                                    <td><code>is_problem</code></td>
+                                    <td>是否为问题（AI 分类结果）</td>
+                                    <td>true / false / null</td>
+                                  </tr>
+                                  <tr>
+                                    <td><code>root_cause_type</code></td>
+                                    <td>根因类型</td>
+                                    <td>配合 has() / in 使用</td>
+                                  </tr>
+                                </tbody>
+                              </table>
+                              <div class="condition-help-subtitle">语法速查</div>
+                              <table class="condition-help-table">
+                                <thead>
+                                  <tr>
+                                    <th>写法</th>
+                                    <th>说明</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  <tr>
+                                    <td><code>internal_priority in ['P0','P1']</code></td>
+                                    <td>成员判断（最常用）</td>
+                                  </tr>
+                                  <tr>
+                                    <td><code>module_name == 'POS'</code></td>
+                                    <td>等值判断</td>
+                                  </tr>
+                                  <tr>
+                                    <td><code>has(internal_owner_name)</code></td>
+                                    <td>字段有值（非 None 非空串）</td>
+                                  </tr>
+                                  <tr>
+                                    <td><code>and / or / not</code> + 括号</td>
+                                    <td>逻辑组合</td>
+                                  </tr>
+                                  <tr>
+                                    <td>条件留空</td>
+                                    <td>匹配所有工单（兜底规则放列表最后）</td>
+                                  </tr>
+                                </tbody>
+                              </table>
+                              <div class="condition-help-note">
+                                完整字段列表与"推送条件"共用同一套字段集，可参考上方「推送条件」的可用字段表。
+                              </div>
+                            </div>
+                          </PromptButton>
+                        </template>
+                      </MentionRuleEditor>
                     </div>
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
-                  <el-form-item label="自动推送模板">
+                  <el-form-item prop="template">
+                    <template #label>
+                      自动推送模板
+                      <PromptButton placement="top" width="700" button-text="可用变量">
+                        <div class="condition-help-popover">
+                          <div class="condition-help-title">模板变量说明</div>
+                          <table class="condition-help-table">
+                            <thead>
+                              <tr>
+                                <th>变量</th>
+                                <th>含义</th>
+                                <th>示例 / 说明</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <tr>
+                                <td><code>${ticket_no}</code></td>
+                                <td>工单号</td>
+                                <td>INC0000123456</td>
+                              </tr>
+                              <tr>
+                                <td><code>${ticket_title}</code></td>
+                                <td>工单标题</td>
+                                <td>收银台无法结账</td>
+                              </tr>
+                              <tr>
+                                <td><code>${project_name}</code></td>
+                                <td>项目（商家）名称</td>
+                                <td>取自 merchant_name</td>
+                              </tr>
+                              <tr>
+                                <td><code>${module_name}</code></td>
+                                <td>系统模块名称</td>
+                                <td>POS / SCO</td>
+                              </tr>
+                              <tr>
+                                <td><code>${ticket_status}</code></td>
+                                <td>工单状态编码</td>
+                                <td>2 / 3 / 5（显示名无直接变量）</td>
+                              </tr>
+                              <tr>
+                                <td><code>${reporter_at}</code> / <code>${report_at}</code></td>
+                                <td>@ 提单人</td>
+                                <td>飞书 &lt;at&gt; 标签，按工单提单人解析</td>
+                              </tr>
+                              <tr>
+                                <td><code>${first_line_at}</code></td>
+                                <td>@ 1线人员</td>
+                                <td>1线为空时回退提单人</td>
+                              </tr>
+                              <tr>
+                                <td><code>${assignee_at}</code> / <code>${current_assignee_at}</code></td>
+                                <td>@ 当前处理人</td>
+                                <td>处理人为空时回退内部负责人</td>
+                              </tr>
+                              <tr>
+                                <td><code>${internal_owner_at}</code></td>
+                                <td>@ 内部负责人</td>
+                                <td>按工单内部负责人字段解析</td>
+                              </tr>
+                              <tr>
+                                <td><code>${mention_at}</code> / <code>${mention_all_at}</code></td>
+                                <td>@ 全部圈中人员</td>
+                                <td>配置圈人规则后=规则圈中的人；未配置=四类角色合集</td>
+                              </tr>
+                              <tr>
+                                <td><code>${mention_rule_name}</code></td>
+                                <td>命中的圈人规则名</td>
+                                <td>未配置规则或未命中时为空</td>
+                              </tr>
+                              <tr>
+                                <td><code>${mention_names}</code></td>
+                                <td>圈中人员姓名列表</td>
+                                <td>顿号拼接，如"张三、李四"；可写"已通知：${'{'}mention_names{'}'}"</td>
+                              </tr>
+                              <tr>
+                                <td><code>${ticket_url}</code></td>
+                                <td>工单详情链接</td>
+                                <td>优先本地 URL，缺失回退同步来源记录链接</td>
+                              </tr>
+                              <tr>
+                                <td><code>${description}</code></td>
+                                <td>工单描述</td>
+                                <td>超 200 字自动截断</td>
+                              </tr>
+                              <tr>
+                                <td><code>${store_info}</code> / <code>${store_id}</code> / <code>${store_name}</code></td>
+                                <td>门店信息</td>
+                                <td>取自同步提取结果</td>
+                              </tr>
+                              <tr>
+                                <td><code>${customer_priority}</code> / <code>${internal_priority}</code></td>
+                                <td>客户/内部优先级</td>
+                                <td>P1 / P2 ...</td>
+                              </tr>
+                              <tr>
+                                <td><code>${sync_source_system}</code> / <code>${sync_revision}</code> / <code>${sync_status}</code></td>
+                                <td>同步来源系统 / 修订号 / 状态</td>
+                                <td>取自同步元数据</td>
+                              </tr>
+                              <tr>
+                                <td><code>${sync_source_record_url}</code></td>
+                                <td>同步来源记录链接</td>
+                                <td>外部系统记录 URL</td>
+                              </tr>
+                              <tr>
+                                <td><code>${update_time}</code></td>
+                                <td>消息生成时间</td>
+                                <td>yyyy-MM-dd HH:mm:ss</td>
+                              </tr>
+                            </tbody>
+                          </table>
+                          <div class="condition-help-note">
+                            模板里不写任何 @ 变量（*_at / mention_at）时，消息发送会自动 @ 全部圈中人员；
+                            写了 @ 变量则只 @ 变量对应的人。规则只决定圈谁，不影响是否发送与发到哪个群。
+                          </div>
+                        </div>
+                      </PromptButton>
+                    </template>
                     <el-input
                       v-model="form.groupPush.template"
                       type="textarea"

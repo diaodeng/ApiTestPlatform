@@ -4,17 +4,20 @@
       {{ title }}
       <el-tooltip placement="top">
         <template #content>
-          固定人员：填写飞书邮箱（推荐，直接按邮箱推送/圈人）或姓名（需能匹配系统用户）。<br />
+          固定人员：填飞书邮箱（推荐，直接按邮箱推送/圈人）或姓名（需能匹配系统用户，多个用逗号分隔）。<br />
           工单字段：从工单字段取人（如 internal_owner_name），字段为空时走兜底。
         </template>
         <el-icon class="target-list-editor__help"><QuestionFilled /></el-icon>
       </el-tooltip>
     </div>
     <div v-for="(target, targetIndex) in targets" :key="`target-${targetIndex}`" class="target-list-editor__row">
-      <el-select v-model="target.type" class="target-list-editor__type">
-        <el-option label="固定人员" value="fixed" />
-        <el-option label="工单字段" value="field" />
-      </el-select>
+      <div class="target-list-editor__row-head">
+        <el-select v-model="target.type" class="target-list-editor__type">
+          <el-option label="固定人员" value="fixed" />
+          <el-option label="工单字段" value="field" />
+        </el-select>
+        <el-button type="danger" link icon="Delete" @click="removeTarget(targetIndex)" />
+      </div>
       <el-select
         v-if="target.type === 'field'"
         v-model="target.value"
@@ -22,20 +25,18 @@
         filterable
         allow-create
         default-first-option
-        placeholder="选择或输入工单字段名"
+        placeholder="选择或输入工单字段名，如 internal_owner_name"
         class="target-list-editor__value"
       >
         <el-option v-for="opt in fieldOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
       </el-select>
       <el-input
         v-else
-        v-model="valueText"
-        placeholder="邮箱或姓名，多个用英文逗号分隔"
-        class="target-list-editor__value"
         :model-value="targetsText(target)"
+        placeholder="填飞书邮箱或姓名，多个用逗号分隔，如 a@company.com,b@company.com"
+        class="target-list-editor__value"
         @update:model-value="(text) => onValueText(target, text)"
       />
-      <el-button type="danger" link icon="Delete" @click="removeTarget(targetIndex)" />
     </div>
     <el-button link type="primary" icon="Plus" @click="addTarget">{{ addText }}</el-button>
   </div>
@@ -106,19 +107,33 @@
     cursor: help;
   }
 
+  /* 纵向布局：类型行 + 值行，避免类型选择器挤压后面的输入框。 */
   .target-list-editor__row {
     display: flex;
-    gap: 8px;
-    align-items: center;
-    margin-bottom: 6px;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 8px;
+    padding-bottom: 8px;
+    border-bottom: 1px dashed var(--el-border-color-lighter);
   }
 
-  .target-list-editor__type {
-    width: 130px;
-    flex-shrink: 0;
+  .target-list-editor__row:last-of-type {
+    border-bottom: none;
+    margin-bottom: 4px;
+  }
+
+  .target-list-editor__row-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  /* 类型选择器固定小宽度，保持紧凑。 */
+  .target-list-editor__row :deep(.target-list-editor__type) {
+    width: 110px;
   }
 
   .target-list-editor__value {
-    flex: 1;
+    width: 100%;
   }
 </style>
