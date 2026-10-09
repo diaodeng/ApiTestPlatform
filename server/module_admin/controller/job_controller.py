@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.requests import Request
 from sqlalchemy.orm import Session
 
@@ -65,12 +65,12 @@ async def get_system_task_key_options(request: Request):
 
 
 @jobController.get("/job/taskDoc", dependencies=[Depends(CheckUserInterfaceAuth("monitor:job:query"))])
-async def get_system_task_doc(request: Request, task_key: str):
+async def get_system_task_doc(request: Request, task_key: str = Query(alias="taskKey")):
     """
     获取系统任务使用说明（任务函数 docstring 的 Markdown 原文）。
 
     :param request: FastAPI 请求对象。
-    :param task_key: 任务注册键。
+    :param task_key: 任务注册键，查询串参数名为 taskKey（驼峰，与前端约定一致）。
     :return: TaskDocModel 使用说明。
     """
     try:
