@@ -7,7 +7,7 @@
  * - 外部链接跳转
  * - 自然语言搜索
  */
-import { ref } from 'vue'
+import { ref, nextTick } from 'vue'
 import { listTicket, searchTicketNaturalLanguage } from '@/api/ticket/ticket'
 import { getCurrentUserConfig, saveCurrentUserConfig } from '@/api/system/userConfig'
 import { resolveTicketDetailUrl } from '../constants'
@@ -101,6 +101,13 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
     'internalPriorities', 'sources', 'reporterNames', 'processingConclusionStatus',
     'currentAssigneeIds', 'firstLineAssigneeIds', 'internalOwnerIds'
   ]
+  /**
+   * 项目联动抑制标记（ref 保证页面解构后仍能响应式读到最新值）：
+   * 应用默认筛选配置期间置 true，页面的 watch(projectIds) 据此跳过
+   * "清空 moduleIds/moduleCodes"（清空会吞掉配置回填的模块条件）；
+   * 联动的模块选项重载仍由页面 watch 内执行（按新 projectIds 收敛候选）。
+   */
+  const suppressProjectLinkage = ref(false)
 
   /**
    * 从 queryParams 中提取白名单内字段，归一化为可保存结构（数组空选存空数组）。
@@ -147,10 +154,13 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
   /**
    * 加载用户默认筛选配置并应用（页面初始化时在 getList 之前调用）。
    * 配置不存在或加载失败时保持内置默认（全部为空），不阻塞列表加载。
+   * 注意：应用 projectIds 会触发页面上的项目联动 watch（清空模块条件并重载模块选项），
+   * 因此这里通过 suppressProjectLinkage 标记跳过清空，模块选项仍随新项目范围重载。
    * @returns {Promise<void>}
    */
   function loadTicketFilterConfig() {
     if (standaloneDetailMode?.value) return Promise.resolve()
+    suppressProjectLinkage.value = true
     return getCurrentUserConfig(FILTER_CONFIG_TYPE, FILTER_CONFIG_KEY).then(response => {
       applyFilterConfigValue(response.data?.configValue)
       // 配置中含筛选条件时默认展开更多筛选区，保证用户能看到已生效条件
@@ -159,7 +169,10 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
         'sources', 'reporterNames', 'currentAssigneeIds', 'firstLineAssigneeIds', 'internalOwnerIds']
         .some(key => Array.isArray(queryParams.value[key]) ? queryParams.value[key].length : !!queryParams.value[key])
       if (hasMore) showMoreSearchFilters.value = true
-    }).catch(() => { /* 配置缺失/接口异常按内置默认处理 */ })
+    }).catch(() => { /* 配置缺失/接口异常按内置默认处理 */ }).finally(() => {
+      // 等项目联动 watch（flush 后触发）跑完再恢复联动，避免恢复过早导致 moduleCodes 被清空
+      nextTick(() => { suppressProjectLinkage.value = false })
+    })
   }
 
   /**
@@ -394,7 +407,7 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
     normalizeTicketColumnKeys, loadTicketColumnConfig, saveTicketColumnConfig,
     resetTicketColumnConfig, isTicketColumnVisible,
     // filter config（默认筛选配置：加载/保存）
-    loadTicketFilterConfig, saveTicketFilterConfig,
+    loadTicketFilterConfig, saveTicketFilterConfig, suppressProjectLinkage,
     // query
     normalizeQueryList, joinQueryList, buildTicketListQueryParams, getList,
     toElementSortOrder, normalizeTicketSortOrder, handleTicketSortChange,

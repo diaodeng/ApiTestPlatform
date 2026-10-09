@@ -42,9 +42,17 @@
 - **默认配置含排序**：collectFilterConfigValue 增加 sortField/sortOrder（与 web 同名键，两端互通），applyFilterConfigValue 回填排序。
 - 技术细节：原独立排序弹层删除（sortPickerVisible/draftSort 草稿态清理）；抽屉组件新增 `sortFieldOptions` prop（选项口径仍由页面持有）、`save-default` 事件、apply 载荷带 sortField/sortOrder。
 
+## 同日补充：web 端默认 moduleCodes 回填失效修复
+
+用户反馈：web 端设置了含模块（moduleCodes）的默认筛选后刷新页面，接口能取到配置与列表数据，但页面筛选条件没有回填，导致筛选不生效（App 端正常）。
+
+- **根因**：`web/src/views/ticket/index.vue` 存在「项目→模块」联动 `watch(projectIds, deep)`，回填配置中的 projectIds 时被触发，无条件执行 `moduleIds = []; moduleCodes = []`，把刚回填的模块条件清空；App 端无该联动 watch 所以不受影响。
+- **修复**：hook（useTicketList.js）新增 `suppressProjectLinkage` 抑制标记（`ref(false)`，保证页面解构后仍响应式读到最新值），`loadTicketFilterConfig` 应用配置期间置 true，页面 watch 据此跳过「清空模块条件」，模块选项仍按新项目范围重载；`finally` 中等 `nextTick`（联动 watch flush 完成后）再恢复 false。
+- 首版该标记误用普通 `let` 布尔，页面解构拿到的是值快照，`.value` 恒为 undefined、抑制不生效，已改为 `ref` 根治。
+
 ## 验证结果
 
-- web `npm run build:prod` 构建通过（✓ built in 46s）；
+- web `npm run build:prod` 构建通过（首版 ✓ built in 46s；ref 修复后 ✓ built in 50s）；
 - app `npm run build:h5` 构建通过；
 - 后端零改动（接口与存储均为既有能力）；
 - 未做双端真机/浏览器联调实测：建议实际验证一轮「web 保存 → App 打开生效」「App 保存 → web 打开生效」闭环。

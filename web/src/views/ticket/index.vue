@@ -1801,6 +1801,7 @@
     isTicketColumnVisible,
     loadTicketFilterConfig,
     saveTicketFilterConfig,
+    suppressProjectLinkage,
     getList,
     handleTicketSortChange,
     resolveTicketDetailUrl,
@@ -2855,8 +2856,12 @@
   watch(
     () => queryParams.value.projectIds,
     (value) => {
-      queryParams.value.moduleIds = [];
-      queryParams.value.moduleCodes = [];
+      // 应用默认筛选配置期间不清空模块条件（清空会吞掉配置回填的 moduleIds/moduleCodes），
+      // 模块选项仍按新项目范围重载；有效性校验由 loadTicketFilterConfig 收尾时统一处理
+      if (!suppressProjectLinkage.value) {
+        queryParams.value.moduleIds = [];
+        queryParams.value.moduleCodes = [];
+      }
       loadQueryModuleOptions(value);
     },
     { deep: true }
