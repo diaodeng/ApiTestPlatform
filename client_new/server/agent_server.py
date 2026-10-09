@@ -20,6 +20,7 @@ from services.agent_file_service import (
     AgentFileService,
 )
 from services.desktop_test_service import DesktopTestService
+from services.host_manage_service import HostManageService
 from services.ticket_ai_analysis_service import TicketAiAnalysisService
 from services.web_test_service import WebTestService
 from utils.common import compress_dict_to_str, decompress_str_to_dict, get_client_root_dir
@@ -231,6 +232,16 @@ class RequestByInput:
             res_data["request_id"] = request_id
             res_data["request_type"] = request_type
             return res_data, client_status
+        elif request_type == RequestTypeEnum.hosts_manage.value:
+            # Host 管理：list=返回本机 hosts 原始文本；apply=本机增量合并写入（见 host_manage_service）
+            try:
+                res_data = await HostManageService.handle_request(message_data_dict)
+            except Exception as e:
+                logger.exception(e)
+                res_data = {"success": False, "message": f"Host 管理执行异常：{e}"}
+            res_data["request_id"] = request_id
+            res_data["request_type"] = request_type
+            return res_data, client_status
         else:
             res_data = {
                 "request_id": request_id,
@@ -396,6 +407,9 @@ class WebSocketClient:
             self._start_proactive_heartbeat()
             # 连接建立后先补交断连期间未送达的响应，再进入正常消息循环。
             await self._flush_pending_responses()
+            # Host 增量恢复：上线即从服务端拉取本 Agent 的启用条目并本机应用（后台任务，
+            # 失败只记日志，不影响连接与消息循环）
+            asyncio.create_task(HostManageService.pull_and_recover_from_server(self.uri))
             self.retry_num = 0
             async with httpx.AsyncClient(verify=False) as http_client:
                 while self.running:
@@ -880,6 +894,8 @@ class RequestTypeEnum(Enum):
     desktopui = 5
     ai_analysis = 6
     file_resource = FILE_RESOURCE_REQUEST_TYPE
+    # hosts 文件管理：服务端系统设置-Host管理下发（list=读快照 / apply=增量应用）
+    hosts_manage = 8
 
 
 # 根据枚举值获取枚举名称

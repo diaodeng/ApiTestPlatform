@@ -21,6 +21,7 @@ from module_admin.controller.common_controller import commonController
 from module_admin.controller.config_controller import configController
 from module_admin.controller.dept_controller import deptController
 from module_admin.controller.dict_controller import dictController
+from module_admin.controller.host_manage_controller import hostAgentBootstrapController, hostManageController
 from module_admin.controller.job_controller import jobController
 from module_admin.controller.log_controller import logController
 from module_admin.controller.login_controller import loginController
@@ -37,6 +38,7 @@ from module_admin.controller.user_controller import userController
 from module_admin.controller.verify_2fa_controller import verify2faController
 from module_admin.perms import register as register_admin_permission_defs
 from module_admin.service.ai_prompt_template_service import AiPromptTemplateService
+from module_admin.service.host_manage_recover_service import schedule_server_recover
 from module_admin.service.login_2fa_service import Login2FAService
 from module_hrm.controller.agent_controller import agentController as agentManagerController
 from module_hrm.controller.api_controler import hrmApiController
@@ -126,6 +128,8 @@ async def lifespan(app: FastAPI):
         await RedisUtil.init_sys_dict(app.state.redis)
         await RedisUtil.init_sys_config(app.state.redis)
         await startup_handler(app)
+        # Host 管理：服务端启动后后台增量恢复本机 hosts（create_task 派发，不阻塞启动）
+        schedule_server_recover()
         TicketFeishuEventListenerService.start_from_config()
         MetricsCollectorRuntimeService.start(role="api")
         logger.info(f"{AppConfig.app_name}启动成功")
@@ -183,6 +187,8 @@ controller_list = [
     {"router": apiKeyController, "tags": ["系统管理-API Key管理"]},
     {"router": credentialController, "tags": ["系统管理-统一凭证管理"]},
     {"router": noticeController, "tags": ["系统管理-通知公告管理"]},
+    {"router": hostManageController, "tags": ["系统管理-Host管理"]},
+    {"router": hostAgentBootstrapController, "tags": ["系统管理-Host管理"]},
     {"router": logController, "tags": ["系统管理-日志管理"]},
     {"router": onlineController, "tags": ["系统监控-在线用户"]},
     {"router": jobController, "tags": ["系统监控-定时任务"]},

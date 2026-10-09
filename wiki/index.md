@@ -57,6 +57,7 @@ updated: 2026-09-21
 - [异步化改造（阶段1+2：基础设施与岗位试点）](features/async-migration-phase1-2.md)
 - [二次认证（2FA/MFA）功能设计](features/two-factor-auth.md)
 - [定时任务使用说明内置化（问号帮助）](features/job-task-doc-help.md)
+- [Host 管理功能设计（系统设置）](features/host-manage.md)
 
 ## 流程
 

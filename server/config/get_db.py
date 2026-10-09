@@ -40,6 +40,21 @@ async def init_create_table():
     """
     logger.info("初始化数据库连接...")
     # 资源领域模型在 server.py 导入链中加载；这里保留显式导入，兼容直接调用初始化函数的场景。
+    # Host 管理配置表：显式注册模型保证 create_all 能建出 sys_host_entry。
+    from module_admin.entity.do import (
+        host_manage_do as _admin_host_manage_do,  # noqa: F401
+    )
+
+    # sys_job 已无业务引用（定时任务迁移到 CeleryJobService），但初始化 SQL 仍导入
+    # sys_job/sys_job_log 初始数据；显式注册模型保证 create_all 能建出该表，否则 seed 报缺表。
+    from module_admin.entity.do import (
+        job_do as _admin_job_do,  # noqa: F401
+    )
+
+    # 二次认证绑定表：显式注册模型保证 create_all 能建出 sys_user_2fa。
+    from module_admin.entity.do import (
+        user_2fa_do as _admin_user_2fa_do,  # noqa: F401
+    )
     from modules.configuration_task.entity.do import (
         artifact_access_audit_do as _configuration_task_artifact_access_audit_do,  # noqa: F401
     )
@@ -50,20 +65,13 @@ async def init_create_table():
         resource_transfer_do as _configuration_task_resource_transfer_do,  # noqa: F401
     )
     from modules.configuration_task.entity.do import (
+        stage_artifact_do as _configuration_task_stage_artifact_do,  # noqa: F401
+    )
+    from modules.configuration_task.entity.do import (
         task_do as _configuration_task_task_do,  # noqa: F401
     )
     from modules.configuration_task.entity.do import (
         task_run_do as _configuration_task_task_run_do,  # noqa: F401
-        stage_artifact_do as _configuration_task_stage_artifact_do,  # noqa: F401
-    )
-    # sys_job 已无业务引用（定时任务迁移到 CeleryJobService），但初始化 SQL 仍导入
-    # sys_job/sys_job_log 初始数据；显式注册模型保证 create_all 能建出该表，否则 seed 报缺表。
-    from module_admin.entity.do import (
-        job_do as _admin_job_do,  # noqa: F401
-    )
-    # 二次认证绑定表：显式注册模型保证 create_all 能建出 sys_user_2fa。
-    from module_admin.entity.do import (
-        user_2fa_do as _admin_user_2fa_do,  # noqa: F401
     )
 
     Base.metadata.create_all(bind=engine)
