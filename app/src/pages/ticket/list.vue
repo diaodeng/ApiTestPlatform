@@ -24,7 +24,7 @@
       </view>
     </view>
 
-    <!-- 筛选/排序操作条：横向滚动，行尾固定「更多筛选」入口；筛选项增多不换行 -->
+    <!-- 筛选操作条：横向滚动，行尾固定「更多筛选」入口（排序与存默认已收进抽屉，行内不再拥挤） -->
     <view class="filter-bar">
       <scroll-view class="filter-scroll" scroll-x :show-scrollbar="false">
         <view class="filter-scroll-inner">
@@ -44,20 +44,12 @@
             <text>{{ timeChipText }}</text>
             <text class="chip-arrow">▾</text>
           </view>
-          <view class="action-chip" :class="{ active: sortChanged }" @click="openSortPicker">
-            <text>{{ sortChipText }}</text>
-            <text class="chip-arrow">▾</text>
-          </view>
         </view>
       </scroll-view>
-      <!-- 更多筛选入口：角标显示抽屉内已生效条件数 -->
-      <view class="action-chip filter-entry" :class="{ active: drawerFilterCount > 0 }" @click="drawerVisible = true">
+      <!-- 更多筛选入口：角标显示抽屉内已生效条件数；排序设置与存默认已收进抽屉 -->
+      <view class="action-chip filter-entry" :class="{ active: drawerFilterCount > 0 || sortChanged }" @click="drawerVisible = true">
         <text>筛选{{ drawerFilterCount ? `·${drawerFilterCount}` : '' }}</text>
         <text class="chip-arrow">▸</text>
-      </view>
-      <!-- 保存默认筛选入口：把当前筛选条件存为打开页面时的默认（按账号生效，web/App 共用） -->
-      <view class="action-chip filter-entry" @click="saveTicketFilterConfig">
-        <text>存默认</text>
       </view>
     </view>
 
@@ -107,53 +99,6 @@
         <view class="popup-actions">
           <button class="popup-btn" @click="processPickerVisible = false">取消</button>
           <button class="popup-btn primary" @click="applyProcessFilter">确定</button>
-        </view>
-      </view>
-    </view>
-
-    <!-- 排序设置弹层 -->
-    <view v-if="sortPickerVisible" class="popup-mask" @click="sortPickerVisible = false">
-      <view class="picker-body" @click.stop>
-        <view class="picker-head">
-          <text class="picker-title">排序设置</text>
-          <text class="picker-clear" @click="resetSort">恢复默认</text>
-        </view>
-        <view class="form-item">
-          <text class="form-label">排序字段</text>
-          <view class="picker-options">
-            <view
-              v-for="option in SORT_FIELD_OPTIONS"
-              :key="option.value"
-              class="picker-option"
-              :class="{ selected: draftSortField === option.value }"
-              @click="draftSortField = option.value"
-            >
-              <text>{{ option.label }}</text>
-            </view>
-          </view>
-        </view>
-        <view class="form-item">
-          <text class="form-label">排序方式</text>
-          <view class="picker-options">
-            <view
-              class="picker-option"
-              :class="{ selected: draftSortOrder === 'desc' }"
-              @click="draftSortOrder = 'desc'"
-            >
-              <text>降序（最新在前）</text>
-            </view>
-            <view
-              class="picker-option"
-              :class="{ selected: draftSortOrder === 'asc' }"
-              @click="draftSortOrder = 'asc'"
-            >
-              <text>升序（最早在前）</text>
-            </view>
-          </view>
-        </view>
-        <view class="popup-actions">
-          <button class="popup-btn" @click="sortPickerVisible = false">取消</button>
-          <button class="popup-btn primary" @click="applySort">确定</button>
         </view>
       </view>
     </view>
@@ -231,11 +176,13 @@
       </view>
     </view>
 
-    <!-- 更多筛选抽屉：外部工单号/项目/模块Code/人员（低频筛选统一收口） -->
+    <!-- 更多筛选抽屉：外部工单号/项目/模块Code/人员/排序（低频筛选统一收口） -->
     <ticket-filter-drawer
       :visible="drawerVisible"
       :initial="appliedFilters"
+      :sort-field-options="SORT_FIELD_OPTIONS"
       @apply="onDrawerApply"
+      @save-default="onSaveDefault"
       @close="drawerVisible = false"
     />
 
@@ -408,16 +355,13 @@ const statusPickerVisible = ref(false)
 const processPickerVisible = ref(false)
 const priorityPickerVisible = ref(false)
 const timePickerVisible = ref(false)
-const sortPickerVisible = ref(false)
-// 排序：生效值 + 弹层草稿值
+// 排序：生效值（设置入口在更多筛选抽屉内，点查询才应用）
 const sortField = ref('submitTime')
 const sortOrder = ref('desc')
-const draftSortField = ref('submitTime')
-const draftSortOrder = ref('desc')
 // 提交时间范围（YYYY-MM-DD，空串表示不限）
 const submitBeginDate = ref('')
 const submitEndDate = ref('')
-// 更多筛选抽屉：可见性 + 已生效筛选（抽屉点查询才应用）
+// 更多筛选抽屉：可见性 + 已生效筛选（抽屉点查询才应用；含排序设置）
 const drawerVisible = ref(false)
 const appliedFilters = ref({
   ticketNo: '',
@@ -425,7 +369,9 @@ const appliedFilters = ref({
   moduleCodes: [],
   assignee: null,
   reporter: null,
-  internalOwner: null
+  internalOwner: null,
+  sortField: 'submitTime',
+  sortOrder: 'desc'
 })
 
 // === 默认筛选配置（sys_user_config：ticket/ticket_list_filters，web/App 共用同一配置） ===
@@ -450,7 +396,10 @@ function collectFilterConfigValue() {
       reporter: appliedFilters.value.reporter,
       internalOwner: appliedFilters.value.internalOwner
     },
-    submitTimeRange: [submitBeginDate.value || '', submitEndDate.value || '']
+    submitTimeRange: [submitBeginDate.value || '', submitEndDate.value || ''],
+    // 排序随默认配置保存（web 端 sortField/sortOrder 同名键，两端互通）
+    sortField: sortField.value,
+    sortOrder: sortOrder.value
   }
 }
 
@@ -470,11 +419,20 @@ function applyFilterConfigValue(configValue) {
     moduleCodes: Array.isArray(filters.moduleCodes) ? [...filters.moduleCodes] : [],
     assignee: filters.assignee && typeof filters.assignee === 'object' ? filters.assignee : null,
     reporter: filters.reporter && typeof filters.reporter === 'object' ? filters.reporter : null,
-    internalOwner: filters.internalOwner && typeof filters.internalOwner === 'object' ? filters.internalOwner : null
+    internalOwner: filters.internalOwner && typeof filters.internalOwner === 'object' ? filters.internalOwner : null,
+    sortField: sortField.value,
+    sortOrder: sortOrder.value
   }
   if (Array.isArray(configValue.submitTimeRange) && configValue.submitTimeRange.length === 2) {
     submitBeginDate.value = configValue.submitTimeRange[0] || ''
     submitEndDate.value = configValue.submitTimeRange[1] || ''
+  }
+  // 排序回填（web 端保存的同名键；非法值保持默认）
+  if (typeof configValue.sortField === 'string' && configValue.sortField.trim()) {
+    sortField.value = configValue.sortField.trim()
+  }
+  if (configValue.sortOrder === 'asc' || configValue.sortOrder === 'desc') {
+    sortOrder.value = configValue.sortOrder
   }
 }
 
@@ -527,13 +485,8 @@ const finished = ref(false) // 是否已加载完全部
 const errorText = ref('')
 
 const emptyText = computed(() => errorText.value || '暂无工单')
-/** 排序是否偏离默认（用于筛选条高亮） */
+/** 排序是否偏离默认（用于筛选入口高亮；排序设置在更多筛选抽屉内） */
 const sortChanged = computed(() => sortField.value !== 'submitTime' || sortOrder.value !== 'desc')
-/** 排序 chip 文案：字段 + 方向 */
-const sortChipText = computed(() => {
-  const field = SORT_FIELD_OPTIONS.find((item) => item.value === sortField.value)
-  return `${field ? field.label : sortField.value}${sortOrder.value === 'asc' ? '↑' : '↓'}`
-})
 const loadMoreText = computed(() => {
   if (loading.value) return '加载中…'
   if (finished.value) return ticketList.value.length ? '— 没有更多了 —' : ''
@@ -839,7 +792,7 @@ function applyTimeFilter() {
   fetchList({ reset: true })
 }
 
-/** 应用更多筛选抽屉：保存已生效筛选并重新查询 */
+/** 应用更多筛选抽屉：保存已生效筛选（含排序设置）并重新查询 */
 function onDrawerApply(payload) {
   appliedFilters.value = {
     ticketNo: payload.ticketNo || '',
@@ -847,31 +800,26 @@ function onDrawerApply(payload) {
     moduleCodes: payload.moduleCodes || [],
     assignee: payload.assignee || null,
     reporter: payload.reporter || null,
-    internalOwner: payload.internalOwner || null
+    internalOwner: payload.internalOwner || null,
+    // 排序随抽屉一起应用（非法值由抽屉组件兜底回默认）
+    sortField: payload.sortField || 'submitTime',
+    sortOrder: payload.sortOrder === 'asc' ? 'asc' : 'desc'
   }
+  // 同步排序生效值（fetchList 从 sortField/sortOrder 读取）
+  sortField.value = appliedFilters.value.sortField
+  sortOrder.value = appliedFilters.value.sortOrder
   drawerVisible.value = false
   fetchList({ reset: true })
 }
 
-/** 应用排序设置（弹层确定） */
-function applySort() {
-  sortField.value = draftSortField.value
-  sortOrder.value = draftSortOrder.value
-  sortPickerVisible.value = false
-  fetchList({ reset: true })
-}
-
-/** 恢复默认排序（提交时间降序） */
-function resetSort() {
-  draftSortField.value = 'submitTime'
-  draftSortOrder.value = 'desc'
-}
-
-/** 打开排序弹层时同步草稿值为当前生效值 */
-function openSortPicker() {
-  draftSortField.value = sortField.value
-  draftSortOrder.value = sortOrder.value
-  sortPickerVisible.value = true
+/**
+ * 保存默认筛选（抽屉「存默认」按钮触发）：先应用当前抽屉条件，再走二次确认保存。
+ * @param {object} payload 抽屉提交的筛选载荷（与 onDrawerApply 同构）
+ */
+function onSaveDefault(payload) {
+  // 抽屉内点存默认时先把草稿同步为生效值（含排序），保存内容与页面展示一致
+  onDrawerApply(payload)
+  saveTicketFilterConfig()
 }
 
 /** 下拉刷新 */

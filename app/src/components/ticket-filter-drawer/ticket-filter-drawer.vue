@@ -97,9 +97,41 @@
         <text v-if="userLoadFailed" class="tfd-hint">
           人员选项接口无权限或加载失败，已降级：直接输入姓名将按姓名模糊查询
         </text>
+
+        <!-- 排序设置：从筛选条挪入抽屉（字段 + 方向点选），节省筛选条行内空间 -->
+        <view class="tfd-item">
+          <view class="tfd-label-row">
+            <text class="tfd-label">排序</text>
+            <text class="tfd-clear" @click="resetSortDraft">恢复默认排序</text>
+          </view>
+          <view class="tfd-options">
+            <view
+              v-for="option in sortFieldOptions"
+              :key="`sf${option.value}`"
+              class="tfd-option"
+              :class="{ selected: draftSortField === option.value }"
+              @click="draftSortField = option.value"
+            >
+              <text>{{ option.label }}</text>
+            </view>
+          </view>
+          <view class="tfd-options">
+            <view
+              v-for="dir in sortDirectionOptions"
+              :key="`sd${dir.value}`"
+              class="tfd-option"
+              :class="{ selected: draftSortOrder === dir.value }"
+              @click="draftSortOrder = dir.value"
+            >
+              <text>{{ dir.label }}</text>
+            </view>
+          </view>
+        </view>
       </scroll-view>
 
       <view class="tfd-actions">
+        <!-- 保存默认筛选：把当前全部筛选+排序存为打开列表时的默认（按账号生效，web/App 共用） -->
+        <button class="tfd-btn" @click="$emit('save-default')">存默认</button>
         <button class="tfd-btn" @click="onReset">重置</button>
         <button class="tfd-btn primary" @click="onApply">查询</button>
       </view>
@@ -120,10 +152,12 @@
  *   加载失败不阻断使用：人员降级为手输姓名模糊，项目/模块提示重试
  * Props:
  * - visible {boolean} 弹层可见性
- * - initial {object} 已生效筛选（回填草稿）：{ ticketNo, projectIds, moduleCodes, assignee, reporter, internalOwner }
+ * - initial {object} 已生效筛选（回填草稿）：{ ticketNo, projectIds, moduleCodes, assignee, reporter, internalOwner,
+ *   sortField, sortOrder }
  *   人员结构：{ value, label }（ID 精确）或 { text }（姓名模糊）或 null
  * Events:
- * - apply(payload) 点击查询：与 initial 同构的筛选载荷
+ * - apply(payload) 点击查询：与 initial 同构的筛选载荷，另带 sortField/sortOrder
+ * - save-default 点击「存默认」（父级负责确认与保存）
  * - close 点击遮罩/收起
  */
 import { listTicketUserOptions, listTicketProjectOptions, listTicketModuleOptions } from '../../api/ticket'
@@ -132,9 +166,11 @@ export default {
   name: 'TicketFilterDrawer',
   props: {
     visible: { type: Boolean, default: false },
-    initial: { type: Object, default: () => ({}) }
+    initial: { type: Object, default: () => ({}) },
+    // 排序字段选项（label/value），由父级传入以保持选项口径单一
+    sortFieldOptions: { type: Array, default: () => [] }
   },
-  emits: ['apply', 'close'],
+  emits: ['apply', 'save-default', 'close'],
   data() {
     return {
       // 草稿值：打开抽屉时从 initial 同步，点查询才提交
@@ -144,6 +180,14 @@ export default {
       draftAssignee: '',
       draftReporter: '',
       draftInternalOwner: '',
+      // 排序草稿
+      draftSortField: 'submitTime',
+      draftSortOrder: 'desc',
+      // 排序方向选项
+      sortDirectionOptions: [
+        { label: '升序', value: 'asc' },
+        { label: '降序', value: 'desc' }
+      ],
       // 选项数据（首次打开加载一次）
       userOptions: [],
       projectOptions: [],
@@ -176,6 +220,17 @@ export default {
       this.draftAssignee = this.personDraftValue(init.assignee)
       this.draftReporter = this.personDraftValue(init.reporter)
       this.draftInternalOwner = this.personDraftValue(init.internalOwner)
+      // 排序草稿：非法值回退默认（提交时间降序）
+      const sortField = String(init.sortField || 'submitTime')
+      this.draftSortField = this.sortFieldOptions.some((option) => option.value === sortField)
+        ? sortField
+        : 'submitTime'
+      this.draftSortOrder = init.sortOrder === 'asc' ? 'asc' : 'desc'
+    },
+    /** 排序草稿恢复默认（提交时间降序），点查询才生效 */
+    resetSortDraft() {
+      this.draftSortField = 'submitTime'
+      this.draftSortOrder = 'desc'
     },
     /** 人员筛选回显值：ID 精确取 value，姓名模糊取 text，空取空串 */
     personDraftValue(person) {
@@ -265,7 +320,7 @@ export default {
       }
       return { text: value }
     },
-    /** 提交筛选：规范化载荷后交给父级查询 */
+    /** 提交筛选：规范化载荷后交给父级查询（含排序设置） */
     onApply() {
       this.$emit('apply', {
         ticketNo: this.draftTicketNo.trim(),
@@ -273,10 +328,12 @@ export default {
         moduleCodes: [...this.draftModuleCodes],
         assignee: this.resolvePerson(this.draftAssignee),
         reporter: this.resolvePerson(this.draftReporter),
-        internalOwner: this.resolvePerson(this.draftInternalOwner)
+        internalOwner: this.resolvePerson(this.draftInternalOwner),
+        sortField: this.draftSortField,
+        sortOrder: this.draftSortOrder
       })
     },
-    /** 重置草稿并立即以空筛选提交（父级清空后重新查询） */
+    /** 重置草稿并立即以空筛选+默认排序提交（父级清空后重新查询） */
     onReset() {
       this.draftTicketNo = ''
       this.draftProjectIds = []
@@ -284,6 +341,7 @@ export default {
       this.draftAssignee = ''
       this.draftReporter = ''
       this.draftInternalOwner = ''
+      this.resetSortDraft()
       this.onApply()
     }
   }

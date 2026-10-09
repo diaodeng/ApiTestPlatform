@@ -29,8 +29,18 @@
 - `web/src/views/ticket/hooks/useTicketList.js`（+loadTicketFilterConfig/saveTicketFilterConfig/字段白名单）
 - `web/src/views/ticket/index.vue`（存为默认筛选按钮 + 二次确认 + 初始化先应用配置再查询）
 - `app/src/api/userConfig.js`（新增）
-- `app/src/pages/ticket/list.vue`（存默认 chip + 加载应用/保存 + onShow 初始化改造）
+- `app/src/pages/ticket/list.vue`（存默认入口 + 加载应用/保存 + onShow 初始化改造）
+- `app/src/components/ticket-filter-drawer/ticket-filter-drawer.vue`（同日五轮：新增排序设置区与「存默认」按钮）
 - `web/public/docs/mobile_app.md`（App 使用说明补「存默认」）
+
+## 同日五轮：App 筛选条瘦身（排序/存默认挪入抽屉）
+
+用户反馈筛选条一行放不下（状态/日志AI/优先级/时间/排序/筛选/存默认 7 个 chip）：
+
+- **排序设置挪入「更多筛选」抽屉**：字段点选 + 方向点选，点「查询」才生效（与抽屉其他条件一致）；偏离默认时「筛选」入口高亮；抽屉右上角可一键恢复默认排序。筛选条只剩 状态/日志AI/优先级/时间/筛选 5 个 chip。
+- **「存默认」挪到抽屉底部**：与「重置」「查询」并列；点击时先应用抽屉草稿（含排序）再走二次确认保存，保证保存内容与用户在抽屉里看到的完全一致。
+- **默认配置含排序**：collectFilterConfigValue 增加 sortField/sortOrder（与 web 同名键，两端互通），applyFilterConfigValue 回填排序。
+- 技术细节：原独立排序弹层删除（sortPickerVisible/draftSort 草稿态清理）；抽屉组件新增 `sortFieldOptions` prop（选项口径仍由页面持有）、`save-default` 事件、apply 载荷带 sortField/sortOrder。
 
 ## 验证结果
 
