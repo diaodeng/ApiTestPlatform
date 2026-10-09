@@ -192,12 +192,12 @@
 
 <script setup>
 /**
- * 定时任务管理页（移动端裁剪版，双作用域复用）。
- * 作用域由页面参数 scope 决定：
+ * 定时任务管理面板（宿主页 pages/index/index 的模块面板之一，移动端裁剪版，双作用域复用）。
+ * 作用域由 scope 属性决定（宿主按菜单面板 key 传入）：
  * - scope=sys（默认）：系统级定时任务 /monitor/job/*（web 端「系统监控-定时任务」同源）；
  * - scope=qtr：QTR 业务任务 /qtr/job/*（web 端「QTR-定时任务管理」同源，
  *   仅 owner_type=qtr 且叠加数据权限过滤，仅能看到本人/本部门的任务）。
- * 两个作用域接口形态一致（后端共用同一套 camelCase VO），页面模板与交互完全复用，
+ * 两个作用域接口形态一致（后端共用同一套 camelCase VO），模板与交互完全复用，
  * 仅 API 模块与部分文案按作用域切换。
  * 功能范围：
  * - 任务列表分页浏览（任务名/注册键搜索、启用状态与调度类型筛选）；
@@ -205,13 +205,13 @@
  *   qtr 需 qtr:job:edit 权限）；
  * - 立即执行一次（手动触发一次调度）；
  * - 运行中任务查看（实时快照，未开始的可取消、运行中的可终止）；
- * - 执行日志跳转（按任务过滤）与任务详情弹层。
+ * - 执行日志跳转（navigateTo pages/job/log，独立页面栈）与任务详情弹层。
+ * 生命周期约定：作为面板组件由宿主懒加载——宿主首次切换到本面板时调用一次 init()。
  * 刻意不做（移动端低风险边界）：任务新增/编辑/删除、日志删除/清空/导出，
  * 这些留在 web 端完成。
  * 接口：app/src/api/job.js（/monitor/job/*）、app/src/api/qtrJob.js（/qtr/job/*）。
  */
 import { ref, computed } from 'vue'
-import { onLoad, onShow, onPullDownRefresh, onReachBottom } from '@dcloudio/uni-app'
 import {
   listJob,
   changeJobStatus,
@@ -236,6 +236,11 @@ import {
 } from '../../constants'
 
 const PAGE_SIZE = 20
+
+// 面板作用域属性：sys=系统级定时任务（默认）；qtr=QTR 业务任务（宿主按面板 key 传入）
+const props = defineProps({
+  scope: { type: String, default: 'sys' }
+})
 
 /** 页面作用域：sys=系统级定时任务（默认）；qtr=QTR 业务任务 */
 const scope = ref('sys')
@@ -553,9 +558,9 @@ function confirmTerminateRunning(item) {
   })
 }
 
-// 页面加载：解析作用域参数（?scope=qtr 进入 QTR 业务任务管理）
-onLoad((options) => {
-  if (options && options.scope === 'qtr') {
+// 面板初始化（宿主首次激活本面板时调用一次）：按作用域装配接口并拉取首屏
+function init() {
+  if (props.scope === 'qtr' && scope.value !== 'qtr') {
     scope.value = 'qtr'
     jobApi = {
       listJob: listQtrJob,
@@ -565,30 +570,28 @@ onLoad((options) => {
       cancelRunningJob: cancelQtrRunningJob,
       terminateRunningJob: terminateQtrRunningJob
     }
-    // 共用页面按作用域动态修正导航栏标题
-    uni.setNavigationBarTitle({ title: 'QTR任务' })
   }
-})
-
-// 页面显示时刷新（从日志页返回时最近状态可能已变化）
-onShow(() => {
   fetchList({ reset: true })
-})
+}
 
-// 原生页下拉刷新
-onPullDownRefresh(() => {
-  fetchList({ reset: true }).finally(() => uni.stopPullDownRefresh())
-})
+/** 面板下拉刷新（宿主下拉事件转发） */
+function refresh() {
+  return Promise.resolve(fetchList({ reset: true }))
+}
 
-// 页面滚动到底加载下一页
-onReachBottom(() => {
+/** 面板触底加载下一页（宿主触底事件转发） */
+function loadMore() {
   onLoadMore()
-})
+}
+
+/** 供宿主调用的面板能力 */
+defineExpose({ init, refresh, loadMore })
 </script>
 
 <style scoped>
 .job-page {
-  min-height: 100vh;
+  /* 面板高度由宿主内容区约束；内容超出走页面级滚动（宿主页滚动容器） */
+  min-height: 100%;
   background-color: #f5f6fa;
   padding-bottom: 40rpx;
 }

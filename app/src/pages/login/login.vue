@@ -168,7 +168,7 @@ function handleCancel() {
   if (getCurrentPages().length > 1) {
     uni.navigateBack()
   } else if (getToken()) {
-    uni.reLaunch({ url: '/pages/ticket/list' })
+    uni.reLaunch({ url: '/pages/index/index' })
   }
 }
 
@@ -251,7 +251,7 @@ async function handleLogin() {
       console.warn('[login] 用户信息获取失败', e)
       saveServerEntry({ url, token: result.access_token })
     }
-    uni.reLaunch({ url: '/pages/ticket/list' })
+    uni.reLaunch({ url: '/pages/index/index' })
   } catch (e) {
     uni.showToast({ title: e.message || '登录失败', icon: 'none' })
     // 登录失败后刷新验证码，避免旧验证码已消费

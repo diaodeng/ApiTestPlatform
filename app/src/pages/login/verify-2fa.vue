@@ -160,7 +160,7 @@ function backToLogin() {
   }
   // 清空页面栈（reLaunch），避免返回键回到验证页残留中间态
   if (getToken()) {
-    uni.reLaunch({ url: '/pages/ticket/list' })
+    uni.reLaunch({ url: '/pages/index/index' })
   } else {
     uni.reLaunch({ url: '/pages/login/login' })
   }
@@ -209,7 +209,7 @@ async function handleVerify() {
     }
     uni.showToast({ title: '验证成功', icon: 'success' })
     setTimeout(() => {
-      uni.reLaunch({ url: '/pages/ticket/list' })
+      uni.reLaunch({ url: '/pages/index/index' })
     }, 500)
   } catch (e) {
     uni.showToast({ title: e.message || '验证失败', icon: 'none' })

@@ -3,14 +3,17 @@
     "autoscan": true,
     "custom": {
       "^sync-(.*)": "@/components/syncops/sync-$1.vue",
-      "^case-(.*)": "@/components/caseops/case-$1.vue"
+      "^case-(.*)": "@/components/caseops/case-$1.vue",
+      "^panel-(.*)": "@/components/home/panel-$1.vue",
+      "^home-panel$": "@/components/home/home-panel.vue",
+      "^page-header$": "@/components/page-header/page-header.vue"
     }
   },
   "pages": [
     {
-      "path": "pages/ticket/list",
+      "path": "pages/index/index",
       "style": {
-        "navigationBarTitleText": "工单",
+        "navigationBarTitleText": "API测试平台",
         "navigationStyle": "custom",
         "enablePullDownRefresh": false
       }
@@ -31,35 +34,10 @@
       }
     },
     {
-      "path": "pages/settings/settings",
-      "style": {
-        "navigationBarTitleText": "设置"
-      }
-    },
-    {
-      "path": "pages/job/list",
-      "style": {
-        "navigationBarTitleText": "定时任务",
-        "enablePullDownRefresh": true
-      }
-    },
-    {
       "path": "pages/job/log",
       "style": {
         "navigationBarTitleText": "执行日志",
         "enablePullDownRefresh": true
-      }
-    },
-    {
-      "path": "pages/syncops/index",
-      "style": {
-        "navigationBarTitleText": "同步操作"
-      }
-    },
-    {
-      "path": "pages/case/index",
-      "style": {
-        "navigationBarTitleText": "用例执行"
       }
     },
     {

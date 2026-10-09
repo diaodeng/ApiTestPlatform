@@ -14,7 +14,9 @@ export const STORAGE_KEYS = {
   /** 登录用户信息（JSON 字符串） */
   USER_INFO: 'app_user_info',
   /** 服务列表（JSON 字符串，数组：[{ name, url, token, userInfo, savedAt }]） */
-  SERVER_LIST: 'app_server_list'
+  SERVER_LIST: 'app_server_list',
+  /** 宿主页默认面板 key（云端 sys_user_config 的本地缓存，按账号语义但跨服务共享一份） */
+  APP_DEFAULT_PAGE: 'app_default_page'
 }
 
 // 后端统一响应码
@@ -31,26 +33,50 @@ export const MSG_NO_SERVER = '请先在“设置”中添加服务'
 // 登录页路由路径（401 兜底跳转用）
 export const ROUTE_LOGIN = '/pages/login/login'
 
-// 个人中心页路由路径（工单列表顶部头像入口）
+// 宿主页面路由路径（登录成功/切换服务后的落地页，含固定头部与模块面板切换）
+export const ROUTE_HOME = '/pages/index/index'
+
+// 宿主页模块面板定义（菜单顺序即展示顺序；label 同时用于头部菜单与个人中心默认页下拉）。
+// admin 固定显示全部；权限过滤在 home-panels.js 中按 hasPermi 处理。
+export const HOME_PANELS = [
+  { key: 'ticket', label: '工单管理' },
+  { key: 'job', label: '定时任务' },
+  { key: 'qtrjob', label: 'QTR任务' },
+  { key: 'syncops', label: '同步操作' },
+  { key: 'case', label: '用例执行' },
+  { key: 'settings', label: '设置' }
+]
+
+/**
+ * 按 key 取面板定义。
+ * @param {string} key 面板 key
+ * @returns {object|undefined} 面板定义，未命中返回 undefined
+ */
+export function getHomePanel(key) {
+  return HOME_PANELS.find((item) => item.key === key)
+}
+
+// 默认页面配置（sys_user_config 的 configType/configKey，web 与 App 共用一张表但仅 App 读写）
+export const APP_DEFAULT_PAGE_CONFIG_TYPE = 'app'
+export const APP_DEFAULT_PAGE_CONFIG_KEY = 'default_page'
+
+// 个人中心页路由路径（宿主页顶部头像入口）
 export const ROUTE_MINE = '/pages/mine/mine'
 
-// 设置页路由路径（工单列表顶部菜单入口，含服务管理）
-export const ROUTE_SETTINGS = '/pages/settings/settings'
-
-// 定时任务管理页路由路径（工单列表顶部菜单入口）
+// 定时任务管理页路由路径（旧独立页面入口，页面已迁入宿主面板；保留常量防外部脚本引用）
 export const ROUTE_JOB_LIST = '/pages/job/list'
 
-// 定时任务执行日志页路由路径（任务列表页跳转，可携带 taskId/taskName）
+// 定时任务执行日志页路由路径（任务列表面板跳转，可携带 taskId/taskName）
 export const ROUTE_JOB_LOG = '/pages/job/log'
 
-// QTR 定时任务管理页路由路径（工单列表顶部菜单入口；scope=qtr 复用定时任务页面，
+// QTR 定时任务管理页路由路径（scope=qtr 复用定时任务页面，
 // 接口走 /qtr/job/*，仅 owner_type=qtr 且数据权限内可见的任务）
 export const ROUTE_QTR_JOB_LIST = '/pages/job/list?scope=qtr'
 
-// 工单同步手动操作页路由路径（工单列表顶部菜单入口）
+// 工单同步手动操作页路由路径（旧独立页面入口，页面已迁入宿主面板）
 export const ROUTE_SYNCOPS = '/pages/syncops/index'
 
-// 用例执行主页路由路径（工单列表顶部菜单入口，含用例/套件/报告三 Tab）
+// 用例执行主页路由路径（旧独立页面入口，页面已迁入宿主面板）
 export const ROUTE_CASE_INDEX = '/pages/case/index'
 
 // 报告执行明细页路由路径（可携带 reportId 或 runId 两种模式）

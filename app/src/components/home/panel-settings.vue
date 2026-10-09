@@ -71,7 +71,7 @@
 
 <script setup>
 /**
- * 设置页：服务管理。
+ * 设置面板：服务管理（宿主页 pages/index/index 的模块面板之一）。
  * 功能：
  * - 服务列表展示（名称/地址/已存账号），当前服务高亮「当前」标记；
  * - 添加服务（名称可选、地址必填）：新地址直接切换过去并跳登录页完成登录，
@@ -81,15 +81,16 @@
  *   （新旧地址的登录态互不通用），当前服务改地址会同步单值键并引导重新登录；
  * - 切换服务：点击任意服务卡片即切换为当前服务；
  *   切换后自动探测已存凭证是否有效（GET /getInfo，silent401 + 目标基址）：
- *   有效 → 直接回工单列表（免登录）；失效（401）→ 弹窗可选「去登录」或「取消」，
- *   取消则恢复进入前的服务；地址不可达 → 提示网络失败，停留在设置页；
+ *   有效 → 直接切回工单管理面板（免登录）；失效（401）→ 弹窗可选「去登录」或「取消」，
+ *   取消则恢复进入前的服务；地址不可达 → 提示网络失败，停留在设置面板；
  *   尚未登录过的服务 → 询问是否去登录，可取消（取消则恢复原服务）；
  * - 删除服务：非当前服务可删，删当前服务时自动切到剩余第一项；
  *   同步维护「当前服务地址」与各服务凭证快照，保证工单链路请求基址正确。
+ * 生命周期约定：作为面板组件由宿主懒加载；面板每次被激活时宿主调用 reload()
+ * 刷新服务列表（对应旧页面 onShow 语义：登录成功返回后快照已更新）。
  * 数据接口：GET /getInfo（token 有效性探测，失败不清当前会话）。
  */
 import { ref, computed } from 'vue'
-import { onShow } from '@dcloudio/uni-app'
 import { getUserInfo as getUserInfoApi } from '../../api/auth'
 import {
   getServerList,
@@ -128,11 +129,11 @@ const popupTip = computed(() => {
   return '仅修改名称不影响已保存的登录状态。'
 })
 
-/** 页面每次显示时刷新列表与当前地址（登录成功返回后快照已更新） */
-onShow(() => {
+/** 页面每次显示时刷新列表与当前地址（登录成功返回后快照已更新）→ 改造为面板激活时宿主调用 reload() */
+function reload() {
   serverList.value = getServerList()
   currentUrl.value = getServerUrl()
-})
+}
 
 /**
  * 服务条目的账号展示文案：取已快照的用户名，未登录过显示「未登录」。
@@ -301,12 +302,10 @@ async function handleSwitch(item) {
   try {
     // silent401 + 显式目标基址：探测目标服务凭证，401 不触发全局清会话跳登录
     await getUserInfoApi({ silent401: true, baseUrl: item.url })
-    // token 未过期：免登录直接进入工单列表
+    // token 未过期：免登录直接切回工单管理面板
     uni.hideLoading()
     uni.showToast({ title: `已切换到 ${item.name}`, icon: 'none' })
-    setTimeout(() => {
-      uni.reLaunch({ url: '/pages/ticket/list' })
-    }, 600)
+    emit('switched')
   } catch (e) {
     uni.hideLoading()
     if (e && e.isAuthError) {
@@ -355,11 +354,18 @@ function refreshList() {
   serverList.value = getServerList()
   currentUrl.value = getServerUrl()
 }
+
+// 切换服务成功事件：宿主收到后切回工单管理面板
+const emit = defineEmits(['switched'])
+
+/** 供宿主调用的面板能力 */
+defineExpose({ reload })
 </script>
 
 <style scoped>
 .settings-page {
-  min-height: 100vh;
+  /* 面板高度由宿主内容区约束；内容超出走页面级滚动（宿主页滚动容器） */
+  min-height: 100%;
   background-color: #f5f6fa;
   padding: 24rpx 24rpx calc(60rpx + env(safe-area-inset-bottom));
   box-sizing: border-box;

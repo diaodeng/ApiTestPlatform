@@ -2,7 +2,7 @@
 title: 移动端 App 架构
 type: concept
 created: 2026-10-03
-updated: 2026-10-08
+updated: 2026-10-09
 ---
 
 # 移动端 App 架构（uni-app）
@@ -24,12 +24,20 @@ updated: 2026-10-08
 
 ```
 app/src
-├── App.vue              # onLaunch 启动分发（未设置服务器地址或未登录 → 登录页）
-├── pages.json           # 页面注册（无 tabBar，列表页为首页；列表页 custom 自绘导航；easycom 自定义 sync-* 规则）
+├── App.vue              # onLaunch 启动分发（未设置服务器地址或未登录 → 登录页；已登录落宿主页）
+├── pages.json           # 页面注册（宿主页 pages/index/index 为首页 + 详情类子页；无 tabBar；
+│                        # easycom 自定义 sync-*/case-*/panel-*/home-panel/page-header 规则）
 ├── manifest.json        # 应用名/版本/Android 权限/iOS ATS 例外
-├── constants/index.js   # 存储键、响应码、路由常量、工单状态枚举（与 web 端 constants.js 对齐）、
+├── constants/index.js   # 存储键、响应码、路由常量、HOME_PANELS 面板定义、工单状态枚举（与 web 端 constants.js 对齐）、
 │                        # job 状态/触发方式/调度类型枚举与 getJobScheduleDesc（2026-10-07）
 ├── components
+│   ├── home/                          # 宿主页模块面板（2026-10-09 单容器架构）
+│   │   ├── home-panel.vue             # 面板包装：v-show 切换 + everActivated 懒挂载 + scroll/fill 两种滚动形态
+│   │   ├── panel-ticket.vue           # 工单管理面板（原 pages/ticket/list.vue 迁入，fill 形态自理滚动）
+│   │   ├── panel-job.vue              # 定时任务面板（原 pages/job/list.vue 迁入，scope prop 双作用域）
+│   │   ├── panel-syncops.vue          # 同步操作面板（原 pages/syncops/index.vue 迁入）
+│   │   ├── panel-case.vue             # 用例执行面板（原 pages/case/index.vue 迁入）
+│   │   └── panel-settings.vue         # 设置面板（原 pages/settings/settings.vue 迁入，switched 事件上报）
 │   ├── page-header/page-header.vue   # 顶部导航头：左菜单按钮（下拉菜单）+ 标题 + 右头像
 │   ├── searchable-select/searchable-select.vue  # 弹层式搜索选择（easycom）
 │   ├── ticket-filter-drawer/ticket-filter-drawer.vue  # 列表「更多筛选」抽屉（2026-10-08）：外部工单号/项目/模块Code/人员（ID精确+姓名模糊降级）
@@ -49,6 +57,8 @@ app/src
 │   ├── storage.js       # uni storage 封装 + 业务语义化（getServerUrl/setToken/clearAuth 等 + 多服务列表管理）
 │   ├── request.js       # 请求封装：基址拼接、Bearer 头、{code,msg,data|rows,total} 解析、401 → reLaunch 登录页（错误带 isAuthError 标记）
 │   ├── permission.js    # hasPermi 权限显隐（2026-10-07）：读登录快照 permissions 数组；快照无该字段视为未知放行，后端 403 兜底
+│   ├── home-panels.js   # 宿主页面板清单装配（2026-10-09）：buildVisiblePanels 按 hasPermi 过滤 HOME_PANELS
+│   ├── default-page.js  # 默认页面偏好（2026-10-09）：云端 sys_user_config(app/default_page) + 本地缓存读写
 │   ├── ticket-link.js   # 外部（飞书）链接解析 resolveExternalTicketUrl + 打开 openExternalUrl（详情页与相似面板共用，2026-10-07）
 │   ├── run-data.js      # 执行结果归一化（2026-10-07 一期）：自带 base64 解码（App v8 无 atob）+ pako inflate，
 │   │                    # 解压 step.result.response/logs 的 gzip+base64 压缩串；normalizeStep 兼容 snake/camel 双键
@@ -61,20 +71,29 @@ app/src
 │   ├── syncOps.js       # /ticket/sync/* 手动操作（2026-10-07）：催办、汇总、自定义统计、发群、补跑、自动分类、aiprompt 选项
 │   └── case.js          # 用例执行（2026-10-07 一期）：hrm/case/list(type=3)、qtr/suite/list、hrm/runner/test|runHistoryList|runHistory/{id}、hrm/report/list|errorSummary、hrm/env/all、hrm/project/list
 └── pages
+    ├── index/index.vue # 宿主页（2026-10-09 起为应用首页）：page-header 固定 + 六面板 v-show 原地切换 + 默认页面落地
     ├── login/login.vue  # 登录页（含服务器地址设置 + 验证码分支；登录成功快照服务条目 + permissions 并入快照）
-    ├── ticket/list.vue  # 工单列表（page-header 导航头 + 关键字搜索 + 横向滚动筛选条：状态/日志AI/优先级/时间/排序 + 更多筛选抽屉
-    │                    #   + 下拉刷新 + 上拉分页；菜单按权限过滤）
     ├── ticket/detail.vue# 工单详情（信息卡 + 全部字段查看弹层 + 描述 + 评论/协同消息 Tab + 评论/流转/转派弹层）
-    ├── job/list.vue     # 定时任务管理（2026-10-07；2026-10-08 起双作用域复用）：筛选/启停（确认）/执行一次/详情/运行中弹层（取消/终止）；?scope=qtr 切换为 QTR 业务任务（API 集按作用域装配，标题/空态文案区分）
     ├── job/log.vue      # 任务执行日志（2026-10-07；scope=qtr 复用）：状态/触发方式筛选，行展开详情（异常堆栈/Celery ID 可复制）
-    ├── syncops/index.vue# 同步操作主页（2026-10-07）：6 张折叠卡片，v-show 保活 + active 懒加载
-    ├── case/index.vue   # 用例执行主页（2026-10-07 一期）：三 Tab（API用例/测试套件/报告），独立分页搜索；报告 Tab status=9 时每 3 秒静默轮询
     ├── case/report.vue  # 执行明细页（2026-10-07 一期）：reportId（报告摘要+errorSummary）/runId（用例历史）双模式
     ├── case/run-detail.vue # 结果详情（2026-10-07 一期）：teststeps 只读渲染，断言/异常对照 + 响应/日志（压缩串自动解压）
-    ├── mine/mine.vue    # 个人中心（账号信息、切换账号、关于、退出登录）
+    ├── mine/mine.vue    # 个人中心（账号信息、默认页面设置、切换账号、关于、退出登录）
     ├── login/verify-2fa.vue # 登录二次验证页（动态口令/邮箱验证码/恢复码；成功快照并入 permissions）
-    └── settings/settings.vue # 设置（多服务管理：添加/编辑/切换/删除服务）
+    └──（旧主页面 pages/ticket/list、pages/job/list、pages/syncops/index、pages/case/index、
+        pages/settings/settings 已于 2026-10-09 迁入 components/home/ 面板并删除）
 ```
+
+## 宿主页单容器架构（2026-10-09 改造）
+
+App 导航由「工单列表首页 + navigateTo 页面覆盖」改造为**宿主页单容器**架构：
+
+- **宿主页 `pages/index/index.vue`** 是登录后的唯一主界面（pages.json 首页）。顶部 `page-header` 固定不重建（左菜单/标题/右头像），点击左侧菜单在内容区原地切换模块面板，仅标题变化；头部菜单按钮与头像入口在切换中保持不变。
+- **六个模块面板**（`components/home/panel-*.vue`，由旧独立页面迁入）：panel-ticket（工单管理）、panel-job（定时任务，`scope` prop 区分 sys/qtr 双作用域）、panel-syncops（同步操作）、panel-case（用例执行）、panel-settings（设置）。旧独立页面文件与对应 pages.json 注册已删除（保留的独立页面：登录/2FA、工单详情、执行日志、执行明细、执行结果、个人中心——均为 navigateTo 子页面栈）。
+- **懒挂载与状态保持**：`components/home/home-panel.vue` 包装组件以 v-show 切换 + `everActivated` 懒挂载（首次激活才渲染插槽），激活过的面板永久保持挂载，切换不丢筛选/列表状态；宿主在首次激活后 `await nextTick()` 再调用面板暴露的 `init()` 拉首屏数据（**同步调用拿不到刚挂载的 ref，init 会落空——实测教训**）。面板可选实现 `init()/refresh()/loadMore()/reload()` 供宿主调用。
+- **两种滚动形态**：`variant="fill"`（工单面板，面板内部自带 scroll-view 自理滚动/下拉/触底）与默认 `scroll`（定时任务/用例执行等，宿主 scroll-view 承担滚动，下拉刷新与触底事件转发给当前面板的 `refresh()/loadMore()`）。同步操作/设置为纯内容面板，无数据初始化。
+- **默认页面**：个人中心「默认页面」下拉设置（`utils/default-page.js`），存云端 `sys_user_config`（configType=`app`、configKey=`default_page`，configValue `{panelKey,label}`，复用 `/system/user-config/current` 通用接口零后端改动），本地 `app_default_page` 键缓存加速；宿主 onShow 时云端读取（失败回退本地缓存）后落到对应面板。选择面板与权限无关（记忆值），无权限面板由宿主回退到第一个可见面板。
+- **面板清单装配**：`utils/home-panels.js` 的 `buildVisiblePanels()` 按权限过滤 `HOME_PANELS` 常量（工单管理/设置恒可见；定时任务 `monitor:job:list`、QTR任务 `qtr:job:list`、同步操作 `ticket:sync:config:list`、用例执行任一 hrm 权限），onShow 时重建以响应登录/切服后的权限变化。
+- **设置面板切换服务成功**不再 reLaunch 整页，emit `switched` 事件由宿主切回工单面板并触发 `refresh()`（按新服务重新拉取）。
 
 ## 多服务管理与免登录切换（2026-10-06）
 

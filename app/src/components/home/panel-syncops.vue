@@ -93,7 +93,8 @@
 
 <script setup>
 /**
- * 工单同步手动操作主页（web 端同步配置页「操作」页签的移动端版）。
+ * 工单同步手动操作面板（宿主页 pages/index/index 的模块面板之一；
+ * web 端同步配置页「操作」页签的移动端版）。
  * 结构：
  * - 六张可折叠操作卡片，每张卡片对应一个独立面板组件（components/syncops/ 下 sync-* 前缀，
  *   经 pages.json 自定义 easycom 规则自动注册）；
@@ -101,6 +102,7 @@
  *   首次展开时才拉取下拉数据源（同步配置、AI 提示词选项等），避免进页就发请求。
  * 权限：读/预览类 ticket:sync:config:list；执行类 ticket:sync:config:edit；
  * 无权限时由后端 403 统一提示。
+ * 生命周期约定：纯静态卡片结构，无数据初始化诉求，宿主懒加载渲染即可（无 init 方法）。
  */
 import { ref } from 'vue'
 
@@ -127,7 +129,8 @@ function isOpen(key) {
 
 <style scoped>
 .syncops-page {
-  min-height: 100vh;
+  /* 面板高度由宿主内容区约束；内容超出走页面级滚动（宿主页滚动容器） */
+  min-height: 100%;
   background-color: #f5f6fa;
   padding: 20rpx 24rpx 60rpx;
   box-sizing: border-box;

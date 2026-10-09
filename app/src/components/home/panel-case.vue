@@ -262,20 +262,21 @@
 
 <script setup>
 /**
- * 用例执行主页（一期：API 用例 + 测试套件执行、报告查看入口）。
+ * 用例执行面板（宿主页 pages/index/index 的模块面板之一；一期：API 用例 + 测试套件执行、报告查看入口）。
  * 结构：
  * - 三 Tab：API用例（type=3 列表）/ 测试套件 / 报告列表，各 Tab 独立分页与搜索状态，
  *   首次切换时加载，收起不丢数据；下拉刷新/触底翻页作用于当前 Tab；
  * - 执行：行内「执行」打开共用执行弹窗（case-run-dialog，固定异步提交），
  *   提交成功自动切到「报告」Tab（本次报告需在报告中识别，后端不返回 reportId）；
  * - 报告 Tab：status=9（执行中）的记录存在时每 3 秒静默刷新，终态停止；
- *   点卡片进入报告执行明细页（pages/case/report）；
+ *   点卡片进入报告执行明细页（pages/case/report，独立页面栈）；
  * - 用例行内「执行历史」：按 runId=caseId 查该用例的历史明细（单用例执行 runId=caseId）。
  * 权限：hrm:case:list / qtr:suite:list / hrm:report:list / hrm:case:run / hrm:env:list。
+ * 生命周期约定：作为面板组件由宿主懒加载——宿主首次切换到本面板时调用一次 init()
+ * 加载当前 Tab；面板隐藏时停止报告轮询（对应旧独立页面的 onHide 语义）。
  * 不做（移动端裁剪）：用例编辑、套件内容配置、报告导出、同步执行等待。
  */
-import { ref, computed, reactive, onUnmounted } from 'vue'
-import { onShow, onHide, onPullDownRefresh, onReachBottom } from '@dcloudio/uni-app'
+import { ref, computed, reactive, watch, onUnmounted } from 'vue'
 import { listCase, listSuite, listReport, listProjectOptions, listModuleOptions } from '../../api/case'
 import {
   CASE_STATUS_OPTIONS,
@@ -726,8 +727,8 @@ function goReport(item) {
   uni.navigateTo({ url: `${ROUTE_CASE_REPORT}?${query}` })
 }
 
-// 页面显示：首次进入加载当前 Tab（switchTab 只处理切换场景）；已加载的报告 Tab 静默刷新
-onShow(() => {
+// 面板初始化（宿主首次激活本面板时调用一次）：加载当前 Tab 首屏
+function init() {
   if (activeTab.value === 'case' && !caseState.loaded) {
     fetchCases({ reset: true })
   } else if (activeTab.value === 'suite' && !suiteState.loaded) {
@@ -737,34 +738,45 @@ onShow(() => {
   } else if (activeTab.value === 'report' && reportState.loaded) {
     fetchReports({ reset: true, silent: true })
   }
-})
+}
 
-// 页面隐藏：停止轮询
-onHide(() => {
-  stopReportPoll()
+/** 面板下拉刷新（宿主下拉事件转发）：刷新当前 Tab */
+function refresh() {
+  return Promise.resolve(fetchCurrent({ reset: true }))
+}
+
+/** 面板触底加载下一页（宿主触底事件转发）：加载当前 Tab 下一页 */
+function loadMore() {
+  const state = currentState.value
+  if (state.rows.length >= state.total && state.total > 0) return
+  fetchCurrent()
+}
+
+// 面板激活状态由宿主传入：切走时停止报告轮询（对应旧页面 onHide 语义）
+const props = defineProps({
+  /** 当前面板是否激活（宿主控制；未传入时视为始终激活） */
+  active: { type: Boolean, default: true }
 })
+watch(
+  () => props.active,
+  (val) => {
+    if (!val) stopReportPoll()
+  }
+)
 
 // 组件卸载兜底清理
 onUnmounted(() => {
   stopReportPoll()
 })
 
-// 原生下拉刷新当前 Tab
-onPullDownRefresh(() => {
-  Promise.resolve(fetchCurrent({ reset: true })).finally(() => uni.stopPullDownRefresh())
-})
-
-// 触底加载当前 Tab 下一页
-onReachBottom(() => {
-  const state = currentState.value
-  if (state.rows.length >= state.total && state.total > 0) return
-  fetchCurrent()
-})
+/** 供宿主调用的面板能力 */
+defineExpose({ init, refresh, loadMore })
 </script>
 
 <style scoped>
 .case-page {
-  min-height: 100vh;
+  /* 面板高度由宿主内容区约束；内容超出走页面级滚动（宿主页滚动容器） */
+  min-height: 100%;
   background-color: #f5f6fa;
   padding-bottom: 40rpx;
 }

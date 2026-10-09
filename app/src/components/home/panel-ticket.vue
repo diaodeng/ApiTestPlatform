@@ -1,13 +1,5 @@
 <template>
   <view class="list-page">
-    <!-- 顶部导航头：左菜单（工单管理/设置）+ 标题 + 右头像（个人中心） -->
-    <page-header
-      title="工单管理"
-      :menu-items="headerMenuItems"
-      @menu-select="onHeaderMenuSelect"
-      @avatar-click="goMine"
-    />
-
     <!-- 搜索栏（原生 input 实现，避免引入 uni-ui 依赖） -->
     <view class="search-bar">
       <view class="search-box">
@@ -247,10 +239,8 @@
 
 <script setup>
 /**
- * 工单列表页。
+ * 工单管理面板（宿主页 pages/index/index 的模块面板之一）。
  * 功能：
- * - 顶部自绘导航头（page-header 组件）：左侧菜单按钮展开「工单管理/设置」菜单，
- *   右侧头像进个人中心；替代系统导航栏
  * - 下拉刷新 / 上拉分页（后端 pageNum/pageSize 分页，rows + total 结构）
  * - 顶部关键字搜索（匹配工单编号/标题/描述/根因/方案，软键盘搜索键触发）
  * - 筛选操作条：横向滚动 chips（状态/日志AI/优先级/提交时间/排序）+ 行尾「更多筛选」入口，
@@ -261,11 +251,12 @@
  * - 更多筛选抽屉（ticket-filter-drawer 组件）：外部工单号（ticketNo 模糊）、项目（projectIds）、
  *   模块Code（moduleCodes）、当前处理人/提单人/内部负责人（选项命中按ID精确查询，手输姓名按姓名模糊查询）
  * - 排序设置：排序字段 + 升降序，默认提交时间降序（与 web 端一致）
- * - 点击卡片进入详情页
+ * - 点击卡片进入详情页（navigateTo pages/ticket/detail，独立页面栈）
+ * 生命周期约定：作为面板组件由宿主懒加载——宿主首次切换到本面板时调用一次 init()，
+ * 内部完成默认筛选配置加载与首屏列表拉取；与旧独立页面的 onShow 首次加载语义对齐。
  * 数据接口：GET /ticket/list、GET /ticket/workflow/config（选项接口见筛选抽屉组件）
  */
 import { ref, computed } from 'vue'
-import { onShow, onPullDownRefresh } from '@dcloudio/uni-app'
 import { listTicket, getTicketWorkflow } from '../../api/ticket'
 import { getCurrentUserConfig, saveCurrentUserConfig } from '../../api/userConfig'
 import {
@@ -276,40 +267,11 @@ import {
   getTicketStatusColorType,
   getProcessStatusLabel,
   getProcessStatusColorType,
-  getPriorityColor,
-  ROUTE_MINE,
-  ROUTE_SETTINGS,
-  ROUTE_JOB_LIST,
-  ROUTE_QTR_JOB_LIST,
-  ROUTE_SYNCOPS,
-  ROUTE_CASE_INDEX
+  getPriorityColor
 } from '../../constants'
-import { isLoggedIn, getServerUrl } from '../../utils/storage'
-import { hasPermi } from '../../utils/permission'
+import { getServerUrl } from '../../utils/storage'
 
 const PAGE_SIZE = 20
-
-// 顶部菜单项（page-header 菜单按钮展开后显示）。
-// 按登录用户权限过滤；权限快照缺失时全部展示，由后端 403 兜底（见 utils/permission.js）。
-const headerMenuItems = ref([])
-
-/** 依据权限重建顶部菜单项（onShow 时调用，登录/切服后自动生效） */
-function rebuildHeaderMenu() {
-  headerMenuItems.value = [
-    { key: 'ticket', label: '工单管理', visible: true },
-    { key: 'job', label: '定时任务', visible: hasPermi('monitor:job:list') },
-    // QTR 业务任务与系统级定时任务共用页面（scope=qtr），权限码不同（qtr:job:*）
-    { key: 'qtrjob', label: 'QTR任务', visible: hasPermi('qtr:job:list') },
-    { key: 'syncops', label: '同步操作', visible: hasPermi('ticket:sync:config:list') },
-    {
-      key: 'case',
-      label: '用例执行',
-      // 列表/报告/执行任一权限即可进入（页面内按能力降级），权限未知时由后端 403 兜底
-      visible: hasPermi('hrm:case:run') || hasPermi('hrm:report:list') || hasPermi('hrm:history:list')
-    },
-    { key: 'settings', label: '设置', visible: true }
-  ].filter((item) => item.visible)
-}
 
 // 排序字段选项（label 供展示，value 为后端 sort_map 白名单键）
 const SORT_FIELD_OPTIONS = [
@@ -840,60 +802,48 @@ function goDetail(ticket) {
   })
 }
 
-/**
- * 顶部菜单项点击。
- * 工单管理为本页（收起菜单即可）；定时任务/同步操作/用例执行/设置分别跳对应页面。
- * @param {string} key 菜单项 key
- */
-function onHeaderMenuSelect(key) {
-  if (key === 'settings') {
-    uni.navigateTo({ url: ROUTE_SETTINGS })
-  } else if (key === 'job') {
-    uni.navigateTo({ url: ROUTE_JOB_LIST })
-  } else if (key === 'qtrjob') {
-    uni.navigateTo({ url: ROUTE_QTR_JOB_LIST })
-  } else if (key === 'syncops') {
-    uni.navigateTo({ url: ROUTE_SYNCOPS })
-  } else if (key === 'case') {
-    uni.navigateTo({ url: ROUTE_CASE_INDEX })
-  }
-}
-
-/** 顶部头像点击：进个人中心 */
-function goMine() {
-  uni.navigateTo({ url: ROUTE_MINE })
-}
-
-// 默认筛选配置加载标记：仅首次进入加载一次（应用后按配置拉首屏列表）
+// 默认筛选配置加载标记：仅首次 init 加载一次（应用后按配置拉首屏列表）
 let filterConfigLoaded = false
+// 首屏是否已拉取（init 重复调用时避免重复请求）
+let firstListLoaded = false
 
-// 每次显示页面时未加载过则加载（从详情返回时如果列表已有数据不重复请求）
-onShow(() => {
-  // 未登录直接跳登录页（App.vue 已处理主链路，这里兜底）
-  if (!isLoggedIn()) {
-    uni.reLaunch({ url: '/pages/login/login' })
-    return
-  }
-  // 重建顶部菜单（登录/切服后权限变化时自动生效）
-  rebuildHeaderMenu()
+/**
+ * 面板初始化（宿主首次激活本面板时调用一次）。
+ * 先应用用户默认筛选配置（失败/缺失用内置默认），再拉首屏列表。
+ */
+function init() {
+  if (firstListLoaded) return
+  firstListLoaded = true
+  const firstLoad = filterConfigLoaded ? Promise.resolve() : loadTicketFilterConfig().finally(() => { filterConfigLoaded = true })
+  firstLoad.then(() => fetchList({ reset: true }))
   // 动态状态配置只拉一次（失败不重试，回退默认枚举）
   if (workflowStatusOptions.value === null && !workflowLoaded.value) {
     workflowLoaded.value = true
     loadWorkflowStatus()
   }
-  if (ticketList.value.length === 0 && !loading.value) {
-    // 首次进入：先应用用户默认筛选配置（失败/缺失用内置默认），再拉首屏列表
-    const firstLoad = filterConfigLoaded ? Promise.resolve() : loadTicketFilterConfig().finally(() => { filterConfigLoaded = true })
-    firstLoad.then(() => fetchList({ reset: true }))
-  }
-})
+}
+
+/** 面板下拉刷新（宿主 scroll 面板事件；本面板为 fill 形态，供语义完整保留） */
+function refresh() {
+  return Promise.resolve(fetchList({ reset: true }))
+}
+
+/** 面板触底加载下一页（本面板为 fill 形态自带 scroll-view，保留空实现语义） */
+function loadMore() {
+  fetchList()
+}
+
+/** 供宿主调用的面板能力 */
+defineExpose({ init, refresh, loadMore })
 </script>
 
 <style scoped>
 .list-page {
   display: flex;
   flex-direction: column;
-  height: 100vh;
+  /* 面板高度由宿主内容区约束（宿主 flex column + flex:1），不再占用整屏 100vh */
+  flex: 1;
+  min-height: 0;
   background-color: #f5f6fa;
 }
 /* 自绘导航头下方内容自然排布；H5 端补偿状态栏高度由组件内处理 */

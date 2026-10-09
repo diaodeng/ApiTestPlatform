@@ -31,6 +31,43 @@
       </view>
     </view>
 
+    <!-- 默认页面设置组：登录后进入宿主页时默认打开的面板 -->
+    <view class="menu-group">
+      <view class="menu-item" @click="openDefaultPagePicker">
+        <text class="menu-label">默认页面</text>
+        <view class="default-page-right">
+          <text class="menu-value">{{ defaultPageLabel }}</text>
+          <text class="menu-arrow">›</text>
+        </view>
+      </view>
+      <view class="menu-item-tip">
+        <text class="tip-text">设置登录后默认打开的页面；在顶部菜单切换页面时头部与右侧入口保持不变。</text>
+      </view>
+    </view>
+
+    <!-- 默认页面选择弹层（下拉单选，保存到云端按账号生效） -->
+    <view v-if="defaultPickerVisible" class="popup-mask" @click="defaultPickerVisible = false">
+      <view class="picker-body" @click.stop>
+        <view class="picker-head">
+          <text class="picker-title">默认页面</text>
+          <text class="picker-clear" @click="resetDefaultPage">恢复默认</text>
+        </view>
+        <view
+          v-for="option in defaultPageOptions"
+          :key="option.key"
+          class="picker-option-line"
+          :class="{ selected: option.key === defaultPageKey }"
+          @click="pickDefaultPage(option.key)"
+        >
+          <text>{{ option.label }}</text>
+          <text v-if="option.key === defaultPageKey" class="picker-check">✓</text>
+        </view>
+        <view class="popup-actions">
+          <button class="popup-btn" @click="defaultPickerVisible = false">取消</button>
+        </view>
+      </view>
+    </view>
+
     <!-- 操作组：切换账号 / 关于 -->
     <view class="menu-group">
       <view class="menu-item" @click="handleSwitchAccount">
@@ -39,7 +76,7 @@
       </view>
       <view class="menu-item" @click="showAbout">
         <text class="menu-label">关于</text>
-        <text class="menu-value">v1.0.0</text>
+        <text class="menu-value">v1.1.0</text>
         <text class="menu-arrow">›</text>
       </view>
     </view>
@@ -51,14 +88,16 @@
 
 <script setup>
 /**
- * 个人中心页（顶部头像入口）。
+ * 个人中心页（宿主页顶部头像入口）。
  * 功能：
  * - 展示账号相关信息：用户名、昵称、所属部门、当前服务；
+ * - 默认页面设置：下拉单选「登录后默认打开的面板」，保存到云端 sys_user_config
+ *   （app/default_page，按账号生效）并同步本地缓存；「恢复默认」清空云端配置回工单管理；
  * - 切换账号：跳登录页登录其他账号（navigateTo 保留页面栈，可取消返回），
  *   登录成功后会更新对应服务的凭证快照；
  * - 退出登录：调后端 /logout 记录日志 + 清本地凭证，回登录页；
  * - 关于弹窗。
- * 服务的添加/切换/删除/编辑已迁移至「设置」页（工单列表左上角菜单进入）。
+ * 服务的添加/切换/删除/编辑在「设置」面板（宿主页顶部菜单进入）。
  */
 import { ref, computed } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
@@ -69,6 +108,13 @@ import {
   isLoggedIn,
   clearAuth
 } from '../../utils/storage'
+import {
+  getDefaultPageOptions,
+  loadRemoteDefaultPage,
+  saveDefaultPage,
+  setLocalDefaultPage
+} from '../../utils/default-page'
+import { getHomePanel } from '../../constants'
 
 const userName = ref('')
 const userNickName = ref('')
@@ -79,7 +125,22 @@ const isLoggedInNow = ref(false)
 /** 头像取用户名首字符 */
 const avatarChar = computed(() => (userName.value ? userName.value.charAt(0).toUpperCase() : '?'))
 
-/** 页面每次显示时刷新账号与服务信息 */
+// ===== 默认页面设置状态 =====
+/** 默认页面选择弹层可见性 */
+const defaultPickerVisible = ref(false)
+/** 当前生效的默认面板 key（空串 = 未设置，落在工单管理） */
+const defaultPageKey = ref('')
+/** 下拉选项清单（HOME_PANELS 全量，含权限外面板——设置项仅为记忆值，越权面板宿主侧会回退） */
+const defaultPageOptions = getDefaultPageOptions()
+
+/** 默认页面回显文案：未设置显示「工单管理（默认）」 */
+const defaultPageLabel = computed(() => {
+  if (!defaultPageKey.value) return '工单管理（默认）'
+  const panel = getHomePanel(defaultPageKey.value)
+  return panel ? panel.label : '工单管理（默认）'
+})
+
+/** 页面每次显示时刷新账号与服务信息，并同步云端默认页面设置 */
 onShow(() => {
   const info = readStoredUser()
   userName.value = info ? info.userName || info.username || '' : ''
@@ -87,13 +148,68 @@ onShow(() => {
   deptName.value = info && info.dept ? info.dept.deptName || '' : ''
   serverUrl.value = getServerUrl()
   isLoggedInNow.value = isLoggedIn()
+  // 云端读取默认页面设置（失败静默用本地缓存）
+  loadRemoteDefaultPage().then((key) => {
+    defaultPageKey.value = key
+  })
 })
+
+/** 打开默认页面选择弹层 */
+function openDefaultPagePicker() {
+  defaultPickerVisible.value = true
+}
+
+/**
+ * 选择默认页面：立即保存云端并同步本地缓存，成功后关闭弹层。
+ * @param {string} key 面板 key
+ */
+async function pickDefaultPage(key) {
+  if (key === defaultPageKey.value) {
+    defaultPickerVisible.value = false
+    return
+  }
+  try {
+    uni.showLoading({ title: '保存中…' })
+    await saveDefaultPage(key)
+    uni.hideLoading()
+    defaultPageKey.value = key
+    defaultPickerVisible.value = false
+    uni.showToast({ title: '已保存，下次登录生效', icon: 'none' })
+  } catch (e) {
+    uni.hideLoading()
+    uni.showToast({ title: e.message || '保存失败', icon: 'none' })
+  }
+}
+
+/** 恢复默认（清空云端配置与本地缓存，回工单管理） */
+function resetDefaultPage() {
+  uni.showModal({
+    title: '恢复默认',
+    content: '将清除默认页面设置，登录后默认打开「工单管理」，确定吗？',
+    success: async (res) => {
+      if (!res.confirm) return
+      try {
+        uni.showLoading({ title: '保存中…' })
+        // 云端保存空串语义：与保存默认一致走覆盖写，值存空对象由读取侧判空回退
+        await saveDefaultPage('ticket')
+        setLocalDefaultPage('')
+        uni.hideLoading()
+        defaultPageKey.value = ''
+        defaultPickerVisible.value = false
+        uni.showToast({ title: '已恢复默认', icon: 'none' })
+      } catch (e) {
+        uni.hideLoading()
+        uni.showToast({ title: e.message || '保存失败', icon: 'none' })
+      }
+    }
+  })
+}
 
 /** 关于弹窗 */
 function showAbout() {
   uni.showModal({
     title: 'QTRMobile 移动端',
-    content: '工单查看与处理 v1.0.0\n后续支持：用例执行、报告查看',
+    content: '工单查看与处理 v1.1.0\n支持：工单管理、定时任务、同步操作、用例执行',
     showCancel: false
   })
 }
@@ -216,5 +332,88 @@ function handleLogout() {
   background-color: #ffffff;
   color: #f56c6c;
   font-size: 30rpx;
+}
+/* 默认页面设置项：右侧回显值 + 箭头横向排布 */
+.default-page-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+}
+/* 设置项下方补充说明行 */
+.menu-item-tip {
+  padding: 0 28rpx 20rpx;
+  background-color: #ffffff;
+}
+.tip-text {
+  font-size: 22rpx;
+  color: #c0c4cc;
+  line-height: 1.6;
+}
+/* 默认页面选择弹层 */
+.popup-mask {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: flex-end;
+  z-index: 999;
+}
+.picker-body {
+  width: 100%;
+  max-height: 70vh;
+  overflow-y: auto;
+  background-color: #ffffff;
+  border-radius: 24rpx 24rpx 0 0;
+  padding: 32rpx 32rpx calc(32rpx + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+}
+.picker-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 24rpx;
+}
+.picker-title {
+  font-size: 32rpx;
+  font-weight: 600;
+  color: #303133;
+}
+.picker-clear {
+  font-size: 26rpx;
+  color: #909399;
+}
+.picker-option-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 26rpx 20rpx;
+  border-bottom: 1rpx solid #f0f2f5;
+  font-size: 28rpx;
+  color: #303133;
+}
+.picker-option-line:last-of-type {
+  border-bottom: none;
+}
+.picker-option-line.selected {
+  color: #409eff;
+  font-weight: 500;
+}
+.picker-check {
+  font-size: 28rpx;
+  color: #409eff;
+}
+.popup-actions {
+  display: flex;
+  margin-top: 20rpx;
+}
+.popup-btn {
+  flex: 1;
+  margin: 0 12rpx;
+  height: 80rpx;
+  line-height: 80rpx;
+  border-radius: 12rpx;
+  font-size: 28rpx;
+  background-color: #f0f2f5;
+  color: #303133;
 }
 </style>
