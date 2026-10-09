@@ -190,7 +190,12 @@ function confirmSave() {
   popupVisible.value = false
   if (exists) {
     // 地址已在列表：不重复走首次登录，直接激活（token 有效即可用）
+    const wasCurrent = normalized === currentUrl.value
     switchServer(normalized)
+    if (!wasCurrent) {
+      // 激活关系变化：通知宿主重置各面板数据（与卡片点击切换同一联动）
+      emit('switched')
+    }
     uni.showToast({ title: '该地址已存在，已切换为当前服务', icon: 'none' })
     refreshList()
     return
@@ -248,12 +253,15 @@ function confirmEdit(url) {
 
 /**
  * 恢复到指定的服务（取消切换/取消登录时回滚激活关系）。
+ * switchServer 内部会派发服务切换事件（request 层纪元自增）并更新作用域；
+ * 恢复后通知宿主重置各面板（切换期间目标服务可能已被短暂激活并刷新过面板数据）。
  * @param {string} url 要恢复为当前服务的地址；空值表示恢复为切换前记录的服务
  */
 function restoreServer(url) {
   const target = url || previousUrl.value
   if (target && switchServer(target)) {
     currentUrl.value = getServerUrl()
+    emit('switched')
   }
 }
 
@@ -332,7 +340,8 @@ async function handleSwitch(item) {
 
 /**
  * 删除服务（非当前服务显示删除入口；当前服务的删除走删除后的自动切换逻辑）。
- * 删除的是当前服务时，storage 层会自动把激活关系切到剩余第一项。
+ * 删除的是当前服务时，storage 层会自动把激活关系切到剩余第一项
+ * （含服务切换事件派发）；激活关系变化后通知宿主重置各面板数据。
  * @param {object} item 目标服务条目
  */
 function handleDelete(item) {
@@ -341,10 +350,15 @@ function handleDelete(item) {
     content: `确定删除「${item.name}」吗？将同时清除其保存的登录状态。`,
     success: (res) => {
       if (!res.confirm) return
+      const wasCurrent = item.url === currentUrl.value
       removeServerEntry(item.url)
       serverList.value = getServerList()
       currentUrl.value = getServerUrl()
       uni.showToast({ title: '已删除', icon: 'success' })
+      // 删除的是当前服务且自动切到了其他服务：面板数据按新服务重置
+      if (wasCurrent) {
+        emit('switched')
+      }
     }
   })
 }

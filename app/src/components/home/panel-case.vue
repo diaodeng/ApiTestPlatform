@@ -769,8 +769,41 @@ onUnmounted(() => {
   stopReportPoll()
 })
 
+/**
+ * 重置筛选与三个 Tab 的列表状态（服务切换后调用）。
+ * 面板常驻挂载（v-show 切换），切服务后内存里还留着旧服务的筛选条件、
+ * 项目/模块选项与列表数据、loaded 标记，不重置会串到新服务页面上。
+ */
+function resetForServerSwitch() {
+  stopReportPoll()
+  activeTab.value = 'case'
+  onlySelf.value = true
+  projectFilter.value = null
+  projectOptions.value = []
+  moduleOptions.value = []
+  filterDraft.value = { caseId: '', moduleId: null, reportId: '', status: null }
+  appliedFilters.value = { caseId: '', moduleId: null, reportId: '', status: null }
+  caseState.rows = []
+  caseState.pageNum = 1
+  caseState.total = 0
+  caseState.loaded = false
+  caseState.search = ''
+  suiteState.rows = []
+  suiteState.pageNum = 1
+  suiteState.total = 0
+  suiteState.loaded = false
+  suiteState.search = ''
+  reportState.rows = []
+  reportState.pageNum = 1
+  reportState.total = 0
+  reportState.loaded = false
+  reportState.search = ''
+  // 重新加载当前 Tab（resetForServerSwitch 后 loaded=false，init 会按新服务拉首屏）
+  init()
+}
+
 /** 供宿主调用的面板能力 */
-defineExpose({ init, refresh, loadMore })
+defineExpose({ init, refresh, loadMore, resetForServerSwitch })
 </script>
 
 <style scoped>

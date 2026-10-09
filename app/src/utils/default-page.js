@@ -3,7 +3,8 @@
  * 存储策略：
  * - 云端：sys_user_config（configType=app / configKey=default_page），按登录账号生效，
  *   与 web 端工单默认筛选同一套接口（/system/user-config/*），零后端改动；
- * - 本地：uni storage 单值键缓存最近一次云端取回的结果，宿主页首屏可先用本地值渲染，
+ * - 本地：uni storage 服务作用域键缓存最近一次云端取回的结果（按服务隔离，
+ *   服务 A 的缓存不会在切到服务 B 后被误用），宿主页首屏可先用本地值渲染，
  *   云端取回后再修正（云端优先，本地仅作加速与离线兜底）。
  */
 import { getCurrentUserConfig, saveCurrentUserConfig } from '../api/userConfig'
@@ -14,24 +15,25 @@ import {
   HOME_PANELS,
   STORAGE_KEYS
 } from '../constants'
-import { getStorageString, setStorageString } from './storage'
+import { getScopedStorageString, setScopedStorageString } from './storage'
 
 /**
- * 读取本地缓存的默认面板 key。
+ * 读取本地缓存的默认面板 key（服务作用域：仅读当前激活服务的数据）。
  * @returns {string} 面板 key，未设置或值非法时返回空串（调用方回退第一个面板）
  */
 export function getLocalDefaultPage() {
-  const key = getStorageString(STORAGE_KEYS.APP_DEFAULT_PAGE)
+  const key = getScopedStorageString(STORAGE_KEYS.APP_DEFAULT_PAGE)
   // 本地值必须是当前面板清单内的合法 key，防止面板下线后残留脏值
   return getHomePanel(key) ? key : ''
 }
 
 /**
  * 写入本地缓存的默认面板 key（设置成功后同步本地，下次启动秒生效）。
+ * 写入当前激活服务的作用域，不影响其他服务各自的缓存。
  * @param {string} key 面板 key
  */
 export function setLocalDefaultPage(key) {
-  setStorageString(STORAGE_KEYS.APP_DEFAULT_PAGE, key || '')
+  setScopedStorageString(STORAGE_KEYS.APP_DEFAULT_PAGE, key || '')
 }
 
 /**

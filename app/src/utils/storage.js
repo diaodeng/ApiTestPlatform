@@ -4,6 +4,9 @@
  * 所有键名统一从 constants/STORAGE_KEYS 取，避免散落字符串。
  */
 import { STORAGE_KEYS } from '../constants'
+// 服务切换事件：applyServerEntry 切换激活服务后广播，request 层订阅后自增
+// 服务纪元号（旧服务在途回调静默失效）。事件解耦避免 storage ↔ request 循环依赖。
+import { emitServerSwitchedEvent } from './server-event'
 
 /**
  * 读取字符串存储值。
@@ -153,6 +156,118 @@ export function findServerByUrl(url) {
   return getServerList().find((item) => item.url === target) || null
 }
 
+// ===== 服务作用域键（按服务隔离的业务本地数据） =====
+// 背景：多服务切换后，"默认筛选缓存"这类业务数据不能跨服务共用，
+// 否则 A 服务配置的 moduleCodes 等条件会出现在 B 服务的页面上（数据串服务）。
+// 机制：
+// - 作用域键实际落盘为 `app_scope_<md5(url)>_<原键>`，同一键不同服务各存一份；
+// - 读写统一走 getScopedStorage/setScopedStorage，自动带上当前激活服务维度；
+// - 服务切换（applyServerEntry）时更新内存中的当前作用域标识，读取自动落到新服务的数据；
+// - 未设置任何服务时作用域为 `default`，此时读写退化为无服务维度的独立键。
+
+/** 服务作用域键统一前缀 */
+const SCOPED_KEY_PREFIX = 'app_scope_'
+/** 默认作用域（未设置任何服务时） */
+const SCOPED_DEFAULT = 'default'
+/** 当前服务作用域标识（内存态；applyServerEntry 切换服务时更新） */
+let currentScopeId = ''
+
+/**
+ * 由服务地址计算作用域标识。
+ * 使用简单哈希而非原文，避免长地址直接做键名（也与凭证解耦：地址变更=新作用域）。
+ * @param {string} url 服务地址
+ * @returns {string} 作用域标识（djb2 哈希十六进制）
+ */
+function scopeIdOf(url) {
+  const text = String(url || '').replace(/\/+$/, '')
+  if (!text) return SCOPED_DEFAULT
+  // djb2：轻量、跨端一致，仅用于区分作用域不涉及安全
+  let hash = 5381
+  for (let i = 0; i < text.length; i += 1) {
+    hash = ((hash << 5) + hash + text.charCodeAt(i)) | 0
+  }
+  return (hash >>> 0).toString(16)
+}
+
+/**
+ * 取当前服务作用域标识（懒计算：首次调用时按当前 SERVER_URL 推导并缓存）。
+ * @returns {string} 作用域标识
+ */
+function getCurrentScopeId() {
+  if (!currentScopeId) {
+    currentScopeId = scopeIdOf(getStorageString(STORAGE_KEYS.SERVER_URL))
+  }
+  return currentScopeId
+}
+
+/**
+ * 读取服务作用域键的值（字符串）。
+ * @param {string} key 业务键名（无需带前缀）
+ * @returns {string} 值，不存在时返回空字符串
+ */
+export function getScopedStorageString(key) {
+  return getStorageString(SCOPED_KEY_PREFIX + getCurrentScopeId() + '_' + key)
+}
+
+/**
+ * 写入服务作用域键的值（字符串）。
+ * @param {string} key 业务键名（无需带前缀）
+ * @param {string} value 值
+ */
+export function setScopedStorageString(key, value) {
+  setStorageString(SCOPED_KEY_PREFIX + getCurrentScopeId() + '_' + key, value)
+}
+
+/**
+ * 读取服务作用域键的值（JSON 对象）。
+ * @param {string} key 业务键名（无需带前缀）
+ * @returns {object|null} 解析后的对象，解析失败或不存在时返回 null
+ */
+export function getScopedStorageObject(key) {
+  const raw = getScopedStorageString(key)
+  if (!raw) return null
+  try {
+    return JSON.parse(raw)
+  } catch (e) {
+    console.warn(`[storage] 作用域键解析失败 key=${key}`, e)
+    return null
+  }
+}
+
+/**
+ * 写入服务作用域键的值（JSON 对象）。
+ * @param {string} key 业务键名（无需带前缀）
+ * @param {object} value 对象
+ */
+export function setScopedStorageObject(key, value) {
+  setScopedStorageString(key, JSON.stringify(value))
+}
+
+/**
+ * 删除服务作用域键。
+ * @param {string} key 业务键名（无需带前缀）
+ */
+export function removeScopedStorage(key) {
+  removeStorage(SCOPED_KEY_PREFIX + getCurrentScopeId() + '_' + key)
+}
+
+/**
+ * 删除指定服务的全部作用域数据（删除服务条目时调用，避免残留脏数据）。
+ * @param {string} url 服务地址
+ */
+export function clearScopedStorageOf(url) {
+  const scopeId = scopeIdOf(url)
+  const prefix = SCOPED_KEY_PREFIX + scopeId + '_'
+  try {
+    const info = uni.getStorageInfoSync()
+    const keys = (info && Array.isArray(info.keys)) ? info.keys : []
+    keys.filter((item) => item.startsWith(prefix)).forEach((item) => removeStorage(item))
+  } catch (e) {
+    // 个别端 getStorageInfoSync 异常时忽略（残留数据无害，仅占少量存储）
+    console.warn('[storage] 清理服务作用域数据失败', e)
+  }
+}
+
 /**
  * 保存（新增或更新）服务条目。
  * 地址已存在时更新该条目的名称与当前凭证快照，否则追加新条目并按名称去重。
@@ -206,6 +321,8 @@ export function removeServerEntry(url) {
   const removedIsCurrent = target === getServerUrl()
   list.splice(index, 1)
   setServerList(list)
+  // 删除服务的同时清掉其作用域业务数据（筛选缓存等），避免残留
+  clearScopedStorageOf(target)
   if (removedIsCurrent) {
     const next = list[0] || null
     applyServerEntry(next)
@@ -215,7 +332,8 @@ export function removeServerEntry(url) {
 
 /**
  * 将服务条目应用为当前激活服务（切换/删除后的联动核心）。
- * 把条目的 url/token/userInfo 写入单值键，条目为空时清空凭证类单值键。
+ * 把条目的 url/token/userInfo 写入单值键，条目为空时清空凭证类单值键；
+ * 同时更新服务作用域标识，此后 getScopedStorage/setScopedStorage 读写自动落到新服务。
  * @param {object|null} entry 服务条目，null 表示无任何服务
  */
 export function applyServerEntry(entry) {
@@ -223,11 +341,17 @@ export function applyServerEntry(entry) {
     removeStorage(STORAGE_KEYS.SERVER_URL)
     removeStorage(STORAGE_KEYS.TOKEN)
     removeStorage(STORAGE_KEYS.USER_INFO)
-    return
+    currentScopeId = SCOPED_DEFAULT
+  } else {
+    setServerUrl(entry.url)
+    setToken(entry.token || '')
+    setUserInfo(entry.userInfo || {})
+    // 服务切换核心：作用域标识随地址更新，业务键读写自动切到新服务的命名空间
+    currentScopeId = scopeIdOf(entry.url)
   }
-  setServerUrl(entry.url)
-  setToken(entry.token || '')
-  setUserInfo(entry.userInfo || {})
+  // 广播切换事件：request 层自增纪元，旧服务在途请求的回调静默失效
+  // （错误提示/401 清会话都不再作用于切换后的页面与会话）
+  emitServerSwitchedEvent()
 }
 
 /**
@@ -266,7 +390,9 @@ export function updateServerEntry(oldUrl, { name, url } = {}) {
   }
   const wasCurrent = entry.url === getServerUrl()
   if (urlChanged) {
-    // 地址变更：旧地址的登录态对新地址无效，清空凭证快照，需重新登录
+    // 地址变更：旧地址的登录态对新地址无效，清空凭证快照，需重新登录；
+    // 旧地址的作用域业务数据一并清理（地址已不属于任何服务）
+    clearScopedStorageOf(entry.url)
     entry.url = newUrl
     entry.token = ''
     entry.userInfo = null
@@ -279,6 +405,8 @@ export function updateServerEntry(oldUrl, { name, url } = {}) {
     if (urlChanged) {
       setToken('')
       setUserInfo({})
+      // 作用域随新地址更新（新地址尚未有任何业务数据，读侧自然回退默认值）
+      currentScopeId = scopeIdOf(entry.url)
     }
   }
   return { ok: true, entry, urlChanged, wasCurrent }

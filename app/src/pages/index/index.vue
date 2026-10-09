@@ -82,13 +82,16 @@
  */
 import { ref, computed, nextTick } from 'vue'
 import { onShow, onPullDownRefresh } from '@dcloudio/uni-app'
-import { isLoggedIn } from '../../utils/storage'
+import { isLoggedIn, getServerUrl } from '../../utils/storage'
 import { buildVisiblePanels } from '../../utils/home-panels'
 import { loadRemoteDefaultPage } from '../../utils/default-page'
 import { ROUTE_MINE } from '../../constants'
 
 /** 当前激活面板 key（默认工单管理，onShow 时按用户默认页面设置修正） */
 const activePanel = ref('ticket')
+
+/** 上次 onShow 时的激活服务地址（服务变化检测；空值表示首次进入） */
+let lastSeenServerUrl = ''
 
 /** 面板组件引用（懒加载 init 用） */
 const ticketRef = ref(null)
@@ -186,18 +189,29 @@ function goMine() {
 }
 
 /**
- * 设置面板切换服务成功：当前服务的面板数据（工单列表/任务列表）已按旧服务加载，
- * 切回工单管理面板。面板数据按「服务维度」需要重置，但面板未实现按服务重置能力，
- * 这里采用最直接策略：切回工单面板即可（工单面板数据会在服务切换后由 401 兜底或
- * 下拉刷新自然更新；设置面板 reload 由激活逻辑负责）。
+ * 全面重置各面板数据（激活服务变化时调用）。
+ * 面板常驻挂载（v-show），旧服务的筛选条件（含 moduleCodes 等抽屉条件）、
+ * 列表数据、首屏加载标记都留在内存，不重置会串到新服务页面（数据串服务）。
+ * 逐个调用已挂载面板的 resetForServerSwitch()（面板内部自驱动重新加载）：
+ * - 工单面板：重置筛选 → 重新加载新服务的默认筛选配置（sys_user_config）→ 拉首屏；
+ * - 用例/任务面板：重置筛选与列表 → 按新服务拉首屏；
+ * - 未挂载过的面板无需处理（首次激活时 init 本来就会拉新服务数据）。
+ */
+function resetAllPanelsForServerSwitch() {
+  Object.keys(panelRefs).forEach((key) => {
+    const instance = getPanelInstance(key)
+    if (instance && typeof instance.resetForServerSwitch === 'function') {
+      instance.resetForServerSwitch()
+    }
+  })
+}
+
+/**
+ * 设置面板切换服务成功：切回工单管理面板并全面重置各面板数据。
  */
 function onServerSwitched() {
   switchPanel('ticket').then(() => {
-    // 服务已切换：工单面板重新拉取（reset 保证按新服务查询）
-    const instance = getPanelInstance('ticket')
-    if (instance && typeof instance.refresh === 'function') {
-      instance.refresh()
-    }
+    resetAllPanelsForServerSwitch()
   })
 }
 
@@ -240,7 +254,18 @@ onShow(() => {
   if (!menuItems.value.some((item) => item.key === activePanel.value)) {
     activePanel.value = menuItems.value.length ? menuItems.value[0].key : 'ticket'
   }
-  if (bootstrapped) return
+  // 服务变化检测（兜底）：离开宿主页期间的激活服务变化也要重置面板数据。
+  // 覆盖设置面板事件覆盖不到的路径：登录页切换/添加服务后登录成功、
+  // 登录页取消登录恢复原服务、个人中心切换账号等。
+  const currentUrl = getServerUrl()
+  const serverChanged = lastSeenServerUrl !== '' && currentUrl !== lastSeenServerUrl
+  lastSeenServerUrl = currentUrl
+  if (bootstrapped) {
+    if (serverChanged) {
+      resetAllPanelsForServerSwitch()
+    }
+    return
+  }
   bootstrapped = true
   // 首次进入：云端读取默认页面设置（本地缓存加速），落到对应面板后懒初始化
   loadRemoteDefaultPage().then((key) => {

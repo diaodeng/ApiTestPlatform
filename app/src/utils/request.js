@@ -8,9 +8,26 @@
  */
 import { RESPONSE_CODE, MSG_NO_SERVER, ROUTE_LOGIN } from '../constants'
 import { getServerUrl, getToken, getPendingToken, clearAuth } from './storage'
+import { onServerSwitchedEvent } from './server-event'
 
 /** 防止 401 跳转重复触发 */
 let isRedirectingLogin = false
+
+// ===== 服务纪元号（epoch）：修复"错误提示跨服务泄漏" =====
+// 场景：服务 A 的请求还在路上（或超时较慢），用户已切到服务 B，
+// A 的失败回调若照常执行，会把 A 的错误 toast 弹到 B 的页面上；
+// 更严重的是 A 的 401 回调会 clearAuth() 清掉 B 的有效会话并强制跳登录。
+// 机制：模块加载时订阅服务切换事件（storage.applyServerEntry 派发，事件解耦避免循环依赖），
+// 每次切换纪元自增；发起请求时快照当前纪元，回调执行时纪元已变 →
+// 本次响应与当前页面无关，静默丢弃（不 toast、不清会话、仅 reject），调用方 catch 自行兜底。
+
+/** 当前服务纪元号（每次激活服务变化时自增） */
+let serverEpoch = 0
+
+// 订阅服务切换：storage 层每次应用激活服务（切换/删除自动回退/编辑当前服务）时派发
+onServerSwitchedEvent(() => {
+  serverEpoch += 1
+})
 
 /**
  * 跳转到登录页（清凭证 + toast + reLaunch）。
@@ -82,7 +99,10 @@ export function request(options) {
     timeout = 30000
   } = options
 
-  return new Promise((resolve, reject) => {
+  // 快照发起时刻的服务纪元：回调执行时纪元已变 = 用户已切走，响应按过期静默丢弃。
+  // 注意纪元快照必须是局部常量——executor 同步执行，不能引用尚未完成赋值的 promise 自身
+  const epochAtStart = serverEpoch
+  const promise = new Promise((resolve, reject) => {
     // 显式 baseUrl 优先（探测/登录预检场景指向目标服务），否则取当前激活服务地址
     const baseUrlResolved = (baseUrl || getServerUrl()).replace(/\/+$/, '')
     if (!baseUrlResolved) {
@@ -113,6 +133,10 @@ export function request(options) {
       timeout,
       sslVerify: false,
       success: (res) => {
+        // 服务已切换：响应属于旧服务，静默丢弃（不 toast、不清会话）
+        if (epochAtStart !== serverEpoch) {
+          return reject(new Error('已切换服务，忽略旧服务响应'))
+        }
         const statusCode = res.statusCode
         // HTTP 401：会话失效；silent401 时只上报错误不清会话（探测场景）
         if (statusCode === 401) {
@@ -148,6 +172,10 @@ export function request(options) {
         reject(new Error(body.msg || '操作失败'))
       },
       fail: (err) => {
+        // 服务已切换：旧服务的网络失败（超时/连不上）不提示，避免弹到新服务页面
+        if (epochAtStart !== serverEpoch) {
+          return reject(new Error('已切换服务，忽略旧服务响应'))
+        }
         // 网络层失败：多为地址错误、服务未启动、跨端网络权限等
         const msg = `网络请求失败：${err.errMsg || '未知错误'}`
         console.error('[request] fail', fullUrl, err)
@@ -156,6 +184,8 @@ export function request(options) {
       }
     })
   })
+
+  return promise
 }
 
 /**

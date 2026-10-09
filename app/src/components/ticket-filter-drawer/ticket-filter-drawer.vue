@@ -130,8 +130,8 @@
       </scroll-view>
 
       <view class="tfd-actions">
-        <!-- 保存默认筛选：把当前全部筛选+排序存为打开列表时的默认（按账号生效，web/App 共用） -->
-        <button class="tfd-btn" @click="$emit('save-default')">存默认</button>
+        <!-- 保存默认筛选：与查询同载荷提交（带 saveDefault 标记），父级先应用草稿再二次确认保存 -->
+        <button class="tfd-btn" @click="onSaveDefault">存默认</button>
         <button class="tfd-btn" @click="onReset">重置</button>
         <button class="tfd-btn primary" @click="onApply">查询</button>
       </view>
@@ -156,8 +156,8 @@
  *   sortField, sortOrder }
  *   人员结构：{ value, label }（ID 精确）或 { text }（姓名模糊）或 null
  * Events:
- * - apply(payload) 点击查询：与 initial 同构的筛选载荷，另带 sortField/sortOrder
- * - save-default 点击「存默认」（父级负责确认与保存）
+ * - apply(payload) 点击查询或「存默认」：与 initial 同构的筛选载荷，另带 sortField/sortOrder；
+ *   存默认时载荷附加 saveDefault=true，父级先应用草稿再走二次确认保存
  * - close 点击遮罩/收起
  */
 import { listTicketUserOptions, listTicketProjectOptions, listTicketModuleOptions } from '../../api/ticket'
@@ -170,7 +170,7 @@ export default {
     // 排序字段选项（label/value），由父级传入以保持选项口径单一
     sortFieldOptions: { type: Array, default: () => [] }
   },
-  emits: ['apply', 'save-default', 'close'],
+  emits: ['apply', 'close'],
   data() {
     return {
       // 草稿值：打开抽屉时从 initial 同步，点查询才提交
@@ -180,6 +180,8 @@ export default {
       draftAssignee: '',
       draftReporter: '',
       draftInternalOwner: '',
+      // 存默认标记：onSaveDefault 置位、随下一次 apply 载荷发出后由父级语义消费
+      saveDefaultPending: false,
       // 排序草稿
       draftSortField: 'submitTime',
       draftSortOrder: 'desc',
@@ -320,8 +322,14 @@ export default {
       }
       return { text: value }
     },
-    /** 提交筛选：规范化载荷后交给父级查询（含排序设置） */
+    /**
+     * 提交筛选：规范化载荷后交给父级（含排序设置与 saveDefault 标记）。
+     * 「查询」与「存默认」共用本方法：存默认时载荷带 saveDefault=true，
+     * 父级据此先应用草稿再走二次确认保存（保存内容与抽屉草稿完全一致）。
+     */
     onApply() {
+      const saveDefault = this.saveDefaultPending
+      this.saveDefaultPending = false
       this.$emit('apply', {
         ticketNo: this.draftTicketNo.trim(),
         projectIds: [...this.draftProjectIds],
@@ -330,8 +338,14 @@ export default {
         reporter: this.resolvePerson(this.draftReporter),
         internalOwner: this.resolvePerson(this.draftInternalOwner),
         sortField: this.draftSortField,
-        sortOrder: this.draftSortOrder
+        sortOrder: this.draftSortOrder,
+        saveDefault
       })
+    },
+    /** 存默认：置标记后与查询同载荷提交（父级 apply 回调里分流保存） */
+    onSaveDefault() {
+      this.saveDefaultPending = true
+      this.onApply()
     },
     /** 重置草稿并立即以空筛选+默认排序提交（父级清空后重新查询） */
     onReset() {

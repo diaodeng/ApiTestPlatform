@@ -574,6 +574,24 @@ function init() {
   fetchList({ reset: true })
 }
 
+/**
+ * 重置筛选与列表状态（服务切换后调用）。
+ * 面板常驻挂载（v-show 切换），切服务后旧服务的搜索词与筛选条件还留在内存，
+ * 不重置会带着旧条件查新服务的列表（数据串服务）。
+ */
+function resetForServerSwitch() {
+  keyword.value = ''
+  enabledFilter.value = null
+  scheduleTypeFilter.value = ''
+  draftEnabledFilter.value = null
+  draftScheduleType.value = ''
+  jobList.value = []
+  pageNum.value = 1
+  total.value = 0
+  // 按新服务重新拉首屏（init 内含作用域装配，幂等）
+  init()
+}
+
 /** 面板下拉刷新（宿主下拉事件转发） */
 function refresh() {
   return Promise.resolve(fetchList({ reset: true }))
@@ -585,7 +603,7 @@ function loadMore() {
 }
 
 /** 供宿主调用的面板能力 */
-defineExpose({ init, refresh, loadMore })
+defineExpose({ init, refresh, loadMore, resetForServerSwitch })
 </script>
 
 <style scoped>

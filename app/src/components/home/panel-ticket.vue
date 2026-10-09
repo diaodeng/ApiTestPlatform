@@ -174,7 +174,6 @@
       :initial="appliedFilters"
       :sort-field-options="SORT_FIELD_OPTIONS"
       @apply="onDrawerApply"
-      @save-default="onSaveDefault"
       @close="drawerVisible = false"
     />
 
@@ -771,17 +770,12 @@ function onDrawerApply(payload) {
   sortField.value = appliedFilters.value.sortField
   sortOrder.value = appliedFilters.value.sortOrder
   drawerVisible.value = false
+  // 存默认请求：先应用草稿（上面已完成），再走二次确认保存——保证保存内容与抽屉草稿一致
+  if (payload.saveDefault) {
+    saveTicketFilterConfig()
+    return
+  }
   fetchList({ reset: true })
-}
-
-/**
- * 保存默认筛选（抽屉「存默认」按钮触发）：先应用当前抽屉条件，再走二次确认保存。
- * @param {object} payload 抽屉提交的筛选载荷（与 onDrawerApply 同构）
- */
-function onSaveDefault(payload) {
-  // 抽屉内点存默认时先把草稿同步为生效值（含排序），保存内容与页面展示一致
-  onDrawerApply(payload)
-  saveTicketFilterConfig()
 }
 
 /** 下拉刷新 */
@@ -806,6 +800,51 @@ function goDetail(ticket) {
 let filterConfigLoaded = false
 // 首屏是否已拉取（init 重复调用时避免重复请求）
 let firstListLoaded = false
+
+/**
+ * 重置筛选与列表状态到内置默认（服务切换后调用）。
+ * 面板常驻挂载（v-show 切换），切服务后内存里还留着旧服务的筛选
+ * （含 moduleCodes 等抽屉条件）与列表数据、首屏加载标记，
+ * 不重置会导致旧服务条件串到新服务页面上（数据串服务）。
+ */
+function resetForServerSwitch() {
+  keyword.value = ''
+  selectedStatuses.value = []
+  selectedProcessStatuses.value = []
+  selectedPriorities.value = []
+  submitBeginDate.value = ''
+  submitEndDate.value = ''
+  appliedFilters.value = {
+    ticketNo: '',
+    projectIds: [],
+    moduleCodes: [],
+    assignee: null,
+    reporter: null,
+    internalOwner: null,
+    sortField: 'submitTime',
+    sortOrder: 'desc'
+  }
+  sortField.value = 'submitTime'
+  sortOrder.value = 'desc'
+  ticketList.value = []
+  total.value = 0
+  pageNum.value = 1
+  finished.value = false
+  errorText.value = ''
+  loading.value = false
+  refreshing.value = false
+  // 允许重新走"默认筛选配置加载 + 首屏拉取"完整流程（按新服务取配置）
+  filterConfigLoaded = false
+  firstListLoaded = false
+  // 工作流状态配置同样按服务取（不同服务状态字典可能不同），随服务切换重拉
+  workflowStatusOptions.value = null
+  workflowLoaded.value = false
+  // 立即按新服务重新加载：加载新服务的默认筛选配置 → 拉首屏列表。
+  // 不能依赖宿主 switchPanel 里的 lazyInitPanel——它在本函数之后执行时
+  // firstListLoaded 已为 false 固然会调 init，但若调用顺序变化（如先 init 后 reset）
+  // init 会被旧标记拦掉；reset 内部自驱动保证任何顺序下都会按新服务加载。
+  init()
+}
 
 /**
  * 面板初始化（宿主首次激活本面板时调用一次）。
@@ -834,7 +873,7 @@ function loadMore() {
 }
 
 /** 供宿主调用的面板能力 */
-defineExpose({ init, refresh, loadMore })
+defineExpose({ init, refresh, loadMore, resetForServerSwitch })
 </script>
 
 <style scoped>
