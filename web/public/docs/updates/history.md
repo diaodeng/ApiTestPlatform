@@ -3,6 +3,9 @@ title: 更新历史
 ---
 
 > 本文档为历史变更记录月度总结，按时间倒序排列。
+## 2026-10-09
+- 群推送 @ 人全空修复：2026-09-30 全链异步化时 `TicketSyncNotifyService` 6 处 `await _request_feishu_json_async(...).get("data")` 少括号（先对协程对象取 .get，必抛 AttributeError 被吞），异步链路邮箱→飞书 open_id 全部失败，手动群消息 @ 变量渲染为空；定时催办走同步版方法不受影响（因此每天正常）。补括号修复 6 处；顺带修复群推送圈人规则链路取不到 status_name（条件含 status_name 的规则永不命中）与"规则命中但 open_id 全失败不回退四角色"两处缺陷；dev 配置圈人规则邮箱笔误 .cmom→.com 已修正。详见：[群推送await修复](2026-10-09-group-push-await-fix.md)，用户说明：[工单同步自动化](../ticket-sync-automation.md)。
+
 
 ## 2026-09-30
 - 客户端 Agent 启动自动连接：client_new 新增 `auto_connect` 配置（默认关闭）与「连接设置」弹窗开关，开启后客户端启动即自动连接所选服务器，无人值守远程机覆盖更新重启后无需有人点页面；新增 `--agent-auto-connect on|off` 命令行参数（不打开界面直接改写开关后退出，结果落日志），支持远程终端运维链路：杀旧进程 → 覆盖文件（保留 storage/）→ 计划任务启动 → 日志确认自动连接。详见：[客户端Agent启动自动连接与命令行开关](2026-09-30-client-agent-auto-connect.md)，用户说明：[Agent连接使用说明](../client/agent.md)。
