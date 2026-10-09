@@ -31,6 +31,10 @@ class TicketSyncNotifyService:
 
     FEISHU_BASE_URL = "https://open.feishu.cn/open-apis"
     _tenant_token_cache: dict[str, dict[str, Any]] = {}
+    # 邮箱→飞书用户短 TTL 缓存：群推送一次发送内会先后解析规则目标与四角色，
+    # 人员重叠时避免重复外呼飞书；TTL 过期后自然刷新（人员邮箱变更最多延迟 5 分钟生效）。
+    _email_feishu_user_cache: dict[str, tuple[datetime, dict[str, Any] | None]] = {}
+    _email_feishu_user_cache_ttl_seconds = 300
     _email_pattern = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
     DEFAULT_PERSON_TEMPLATE = (
@@ -1362,32 +1366,36 @@ class TicketSyncNotifyService:
         group_config: dict[str, Any],
         app_id: str,
         app_secret: str,
-    ) -> tuple[list[str], list[dict[str, Any]]]:
+        legacy_open_ids: list[str] | None = None,
+        legacy_targets: list[dict[str, Any]] | None = None,
+    ) -> tuple[list[str], list[dict[str, Any]], bool]:
         """
-        群消息圈人统一入口（同步版）：优先走圈人规则，未命中回退四角色解析。
+        群消息圈人统一入口（同步版）：优先走圈人规则，未命中复用四角色解析结果。
 
-        规则启用条件：groupConfig.mentionRules 非空。命中规则且解析出人员时，
-        返回规则圈中的人员（role 标记为 rule:规则名）；否则回退现有四角色链路，
-        保证 mentionRules 为空或解析失败时行为与历史完全一致。
+        规则启用条件：groupConfig.mentionRules 非空。命中规则且解析出 open_id 时，
+        返回规则圈中的人员（role 标记为 rule:规则名）并置 rule_hit=True；
+        未配置、未命中或规则解析不出可@人员时返回四角色结果并置 rule_hit=False。
 
         :param db: 数据库会话。
         :param ticket: 工单对象。
         :param group_config: 群推送配置。
         :param app_id: 飞书应用 appId。
         :param app_secret: 飞书应用 appSecret。
-        :return: (open_id 列表, 解析明细列表)。
+        :param legacy_open_ids: 调用方预解析的四角色 open_id（传入则未命中时直接复用，不再重查）。
+        :param legacy_targets: 调用方预解析的四角色明细。
+        :return: (open_id 列表, 解析明细列表, 是否规则命中)。
         """
         from modules.ticket.dao.ticket_dao import TicketDao
         from modules.ticket.service.sync.ticket_group_mention_rule_service import TicketGroupMentionRuleService
 
         mention_rules = group_config.get("mentionRules") if isinstance(group_config.get("mentionRules"), list) else []
         if not mention_rules:
-            return cls._resolve_group_mention_open_ids(
+            return (legacy_open_ids or []) if legacy_open_ids is not None else cls._resolve_group_mention_open_ids(
                 db,
                 ticket=ticket,
                 app_id=app_id,
                 app_secret=app_secret,
-            )
+            ), (legacy_targets or []) if legacy_targets is not None else [], False
         hit_strategy = TicketGroupMentionRuleService.normalize_hit_strategy(group_config.get("mentionRuleHitStrategy"))
         # 规则条件可用 status_name 引用工作流状态显示名；这里实时查工作流，
         # 保证与推送条件（should_skip_auto_group_push_by_condition）的取值口径一致。
@@ -1407,17 +1415,19 @@ class TicketSyncNotifyService:
                 f"群推送圈人规则命中: ticket_no={ticket.ticket_no}, rule={rule_name or '-'}, "
                 f"strategy={hit_strategy}, open_id_count={len(open_ids)}"
             )
-            return open_ids, mention_targets
+            return open_ids, mention_targets, True
         logger.info(
             f"群推送圈人规则未解析出可@人员，回退四角色: ticket_no={ticket.ticket_no}, rule={rule_name or '-'}, "
             f"target_count={len(mention_targets)}"
         )
+        if legacy_open_ids is not None:
+            return legacy_open_ids, legacy_targets or [], False
         return cls._resolve_group_mention_open_ids(
             db,
             ticket=ticket,
             app_id=app_id,
             app_secret=app_secret,
-        )
+        ), [], False
 
     @classmethod
     async def _resolve_group_mention_by_rules_or_legacy_async(
@@ -1428,19 +1438,24 @@ class TicketSyncNotifyService:
         group_config: dict[str, Any],
         app_id: str,
         app_secret: str,
-    ) -> tuple[list[str], list[dict[str, Any]]]:
-        """群消息圈人统一入口（异步版）：逻辑与同步版一致。"""
+        legacy_open_ids: list[str] | None = None,
+        legacy_targets: list[dict[str, Any]] | None = None,
+    ) -> tuple[list[str], list[dict[str, Any]], bool]:
+        """群消息圈人统一入口（异步版）：逻辑与同步版一致，返回值多一个规则命中标记。"""
         from modules.ticket.dao.ticket_dao import TicketDao
         from modules.ticket.service.sync.ticket_group_mention_rule_service import TicketGroupMentionRuleService
 
         mention_rules = group_config.get("mentionRules") if isinstance(group_config.get("mentionRules"), list) else []
         if not mention_rules:
-            return await cls._resolve_group_mention_open_ids_async(
+            if legacy_open_ids is not None:
+                return legacy_open_ids, legacy_targets or [], False
+            open_ids, targets = await cls._resolve_group_mention_open_ids_async(
                 db,
                 ticket=ticket,
                 app_id=app_id,
                 app_secret=app_secret,
             )
+            return open_ids, targets, False
         hit_strategy = TicketGroupMentionRuleService.normalize_hit_strategy(group_config.get("mentionRuleHitStrategy"))
         # 规则条件可用 status_name 引用工作流状态显示名；这里实时查工作流，
         # 保证与推送条件（should_skip_auto_group_push_by_condition）的取值口径一致。
@@ -1460,40 +1475,55 @@ class TicketSyncNotifyService:
                 f"群推送圈人规则命中: ticket_no={ticket.ticket_no}, rule={rule_name or '-'}, "
                 f"strategy={hit_strategy}, open_id_count={len(open_ids)}"
             )
-            return open_ids, mention_targets
+            return open_ids, mention_targets, True
         logger.info(
             f"群推送圈人规则未解析出可@人员，回退四角色: ticket_no={ticket.ticket_no}, rule={rule_name or '-'}, "
             f"target_count={len(mention_targets)}"
         )
-        return await cls._resolve_group_mention_open_ids_async(
+        if legacy_open_ids is not None:
+            return legacy_open_ids, legacy_targets or [], False
+        open_ids, targets = await cls._resolve_group_mention_open_ids_async(
             db,
             ticket=ticket,
             app_id=app_id,
             app_secret=app_secret,
         )
+        return open_ids, targets, False
 
     @classmethod
-    def _build_group_mention_template_variables(cls, mention_targets: list[dict[str, Any]]) -> dict[str, Any]:
+    def _build_group_mention_template_variables(
+        cls,
+        mention_targets: list[dict[str, Any]],
+        legacy_targets: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         """
         构建模板可直接引用的飞书 @ 变量。
 
-        :param mention_targets: 已解析出的 @ 人员信息。
+        变量口径：${mention_at} 系列（mention_all_at/mention_names/mention_rule_name）
+        从 mention_targets 取值——规则命中时即规则圈中的人，未命中时为四角色；
+        单角色变量（${report_at}/${first_line_at}/${assignee_at}/${internal_owner_at}）
+        始终从 legacy_targets（四角色解析结果）取值，保证规则命中后这些行不受影响。
+        legacy_targets 未传时退化为旧口径（单角色与 mention 同源）。
+
+        :param mention_targets: 规则解析（或回退后的四角色）@ 人员明细。
+        :param legacy_targets: 四角色解析明细（规则命中时传入，用于单角色变量）。
         :return: mention 相关模板变量。
         """
-        mention_open_ids: list[str] = []
+        role_targets = legacy_targets if legacy_targets is not None else mention_targets
+        legacy_open_ids: list[str] = []
         reporter_open_id = ""
         first_line_open_id = ""
         assignee_open_id = ""
         internal_owner_open_id = ""
-        for item in mention_targets or []:
+        for item in role_targets or []:
             if not isinstance(item, dict):
                 continue
             role = str(item.get("role") or "").strip().lower()
             open_id = str(item.get("openId") or "").strip()
             if not open_id:
                 continue
-            if open_id not in mention_open_ids:
-                mention_open_ids.append(open_id)
+            if open_id not in legacy_open_ids:
+                legacy_open_ids.append(open_id)
             if role == "reporter" and not reporter_open_id:
                 reporter_open_id = open_id
             elif role == "first_line" and not first_line_open_id:
@@ -1510,6 +1540,15 @@ class TicketSyncNotifyService:
         first_line_at = cls._build_feishu_at_tags([first_line_open_id]) if first_line_open_id else ""
         assignee_at = cls._build_feishu_at_tags([assignee_open_id]) if assignee_open_id else ""
         internal_owner_at = cls._build_feishu_at_tags([internal_owner_open_id]) if internal_owner_open_id else ""
+        # ${mention_at} 语义保持"消息里要 @ 的全部人员"：规则命中时=规则结果，
+        # 未命中回退时 mention_targets 就是四角色结果，口径自然一致。
+        mention_open_ids: list[str] = []
+        for item in mention_targets or []:
+            if not isinstance(item, dict):
+                continue
+            open_id = str(item.get("openId") or "").strip()
+            if open_id and open_id not in mention_open_ids:
+                mention_open_ids.append(open_id)
         mention_at = cls._build_feishu_at_tags(mention_open_ids)
         # 圈人规则附加信息：命中规则名与人员姓名列表（四角色链路下均为空字符串）。
         rule_names: list[str] = []
@@ -1569,6 +1608,10 @@ class TicketSyncNotifyService:
         normalized_email = cls._normalize_email(email)
         if not normalized_email:
             return None
+        # 短 TTL 缓存：一次发送内规则与四角色先后解析同批邮箱时不重复外呼。
+        cached = cls._email_feishu_user_cache.get(normalized_email)
+        if cached and (datetime.now() - cached[0]).total_seconds() < cls._email_feishu_user_cache_ttl_seconds:
+            return cached[1]
         try:
             token = cls._get_tenant_access_token(app_id, app_secret)
             batch_url = f"{cls.FEISHU_BASE_URL}/contact/v3/users/batch_get_id"
@@ -1600,11 +1643,13 @@ class TicketSyncNotifyService:
                 or {}
             )
             user_payload = user_detail_data.get("user") if isinstance(user_detail_data.get("user"), dict) else {}
-            return {
+            user_info = {
                 "openId": open_id,
                 "name": str(user_payload.get("name") or first_user.get("name") or "").strip(),
                 "email": str(user_payload.get("email") or normalized_email).strip(),
             }
+            cls._email_feishu_user_cache[normalized_email] = (datetime.now(), user_info)
+            return user_info
         except Exception as exc:
             logger.warning(f"飞书用户查询失败，email={normalized_email}, error={exc}")
             return None
@@ -3523,16 +3568,34 @@ class TicketSyncNotifyService:
             message_template = manual_template if manual_trigger and manual_template else default_template
 
         template_variables = cls._build_group_ticket_variables(ticket, sync_summary=sync_summary)
-        # 圈人规则优先：配置了 mentionRules 且命中规则并解析出人员时，按规则 @ 人；
-        # 未配置、未命中或规则解析为空时，回退四角色解析的现有行为。
-        mention_open_ids, mention_targets = cls._resolve_group_mention_by_rules_or_legacy(
+        # 圈人规则优先（同步链）：规则命中用规则结果决定 ${mention_at}；
+        # 四角色始终解析（同批邮箱走短 TTL 缓存不重复外呼），保证
+        # ${report_at}/${first_line_at}/${assignee_at} 等单角色变量不受规则命中影响。
+        legacy_open_ids, legacy_targets = cls._resolve_group_mention_open_ids(
+            db,
+            ticket=ticket,
+            app_id=app_id,
+            app_secret=app_secret,
+        )
+        rule_open_ids, rule_targets, rule_hit = cls._resolve_group_mention_by_rules_or_legacy(
             db,
             ticket=ticket,
             group_config=group_config,
             app_id=app_id,
             app_secret=app_secret,
+            legacy_open_ids=legacy_open_ids,
+            legacy_targets=legacy_targets,
         )
-        template_variables.update(cls._build_group_mention_template_variables(mention_targets))
+        template_variables.update(
+            cls._build_group_mention_template_variables(rule_targets, legacy_targets=legacy_targets)
+        )
+        mention_open_ids = rule_open_ids
+        mention_targets = rule_targets
+        if rule_hit:
+            logger.info(
+                f"群推送圈人变量口径: ticket_no={ticket.ticket_no}, "
+                f"mention=规则结果({len(rule_open_ids)}人), 单角色变量=四角色结果({len(legacy_open_ids)}人)"
+            )
         content = cls._render_template(message_template, template_variables, cls.DEFAULT_GROUP_TEMPLATE)
         content_has_explicit_mentions = "<at user_id=" in content
         logger.info(
@@ -4488,6 +4551,10 @@ class TicketSyncNotifyService:
         normalized_email = cls._normalize_email(email)
         if not normalized_email:
             return None
+        # 短 TTL 缓存：一次发送内规则与四角色先后解析同批邮箱时不重复外呼。
+        cached = cls._email_feishu_user_cache.get(normalized_email)
+        if cached and (datetime.now() - cached[0]).total_seconds() < cls._email_feishu_user_cache_ttl_seconds:
+            return cached[1]
         try:
             token = await cls._get_tenant_access_token_async(app_id, app_secret)
             batch_url = f"{cls.FEISHU_BASE_URL}/contact/v3/users/batch_get_id"
@@ -4519,11 +4586,13 @@ class TicketSyncNotifyService:
                 or {}
             )
             user_payload = user_detail_data.get("user") if isinstance(user_detail_data.get("user"), dict) else {}
-            return {
+            user_info = {
                 "openId": open_id,
                 "name": str(user_payload.get("name") or first_user.get("name") or "").strip(),
                 "email": str(user_payload.get("email") or normalized_email).strip(),
             }
+            cls._email_feishu_user_cache[normalized_email] = (datetime.now(), user_info)
+            return user_info
         except Exception as exc:
             logger.warning(f"飞书用户查询失败，email={normalized_email}, error={exc}")
             return None
@@ -5842,15 +5911,34 @@ class TicketSyncNotifyService:
             message_template = manual_template if manual_trigger and manual_template else default_template
 
         template_variables = cls._build_group_ticket_variables(ticket, sync_summary=sync_summary)
-        # 圈人规则优先（异步链）：逻辑与同步版一致，规则未命中回退四角色解析。
-        mention_open_ids, mention_targets = await cls._resolve_group_mention_by_rules_or_legacy_async(
+        # 圈人规则优先（异步链）：规则命中用规则结果决定 ${mention_at}；
+        # 四角色始终解析（同批邮箱走短 TTL 缓存不重复外呼），保证
+        # ${report_at}/${first_line_at}/${assignee_at} 等单角色变量不受规则命中影响。
+        legacy_open_ids, legacy_targets = await cls._resolve_group_mention_open_ids_async(
+            db,
+            ticket=ticket,
+            app_id=app_id,
+            app_secret=app_secret,
+        )
+        rule_open_ids, rule_targets, rule_hit = await cls._resolve_group_mention_by_rules_or_legacy_async(
             db,
             ticket=ticket,
             group_config=group_config,
             app_id=app_id,
             app_secret=app_secret,
+            legacy_open_ids=legacy_open_ids,
+            legacy_targets=legacy_targets,
         )
-        template_variables.update(cls._build_group_mention_template_variables(mention_targets))
+        template_variables.update(
+            cls._build_group_mention_template_variables(rule_targets, legacy_targets=legacy_targets)
+        )
+        mention_open_ids = rule_open_ids
+        mention_targets = rule_targets
+        if rule_hit:
+            logger.info(
+                f"群推送圈人变量口径: ticket_no={ticket.ticket_no}, "
+                f"mention=规则结果({len(rule_open_ids)}人), 单角色变量=四角色结果({len(legacy_open_ids)}人)"
+            )
         content = cls._render_template(message_template, template_variables, cls.DEFAULT_GROUP_TEMPLATE)
         content_has_explicit_mentions = "<at user_id=" in content
         logger.info(

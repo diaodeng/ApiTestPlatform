@@ -4,6 +4,8 @@ title: 更新历史
 
 > 本文档为历史变更记录月度总结，按时间倒序排列。
 ## 2026-10-09
+- 群推送圈人变量口径修复：规则命中后单角色 @ 变量（report_at/first_line_at/assignee_at 等）此前被清空导致"一线/当前处理人"行渲染为空；改为单角色变量始终按工单四角色解析、${mention_at} 按规则结果（未命中回退四角色），邮箱→飞书查询加 300s 短 TTL 缓存避免重复外呼。附带排查：规则"工单字段"目标解析人名需人员有系统账号，dev 库 sys_user 无龚浪记录导致规则3解析失败回退四角色（补账号后即可）。详见：[圈人变量口径修复](2026-10-09-group-push-mention-variable-split.md)，用户说明：[工单同步自动化](../ticket-sync-automation.md)。
+
 - 群推送 @ 人全空修复：2026-09-30 全链异步化时 `TicketSyncNotifyService` 6 处 `await _request_feishu_json_async(...).get("data")` 少括号（先对协程对象取 .get，必抛 AttributeError 被吞），异步链路邮箱→飞书 open_id 全部失败，手动群消息 @ 变量渲染为空；定时催办走同步版方法不受影响（因此每天正常）。补括号修复 6 处；顺带修复群推送圈人规则链路取不到 status_name（条件含 status_name 的规则永不命中）与"规则命中但 open_id 全失败不回退四角色"两处缺陷；dev 配置圈人规则邮箱笔误 .cmom→.com 已修正。详见：[群推送await修复](2026-10-09-group-push-await-fix.md)，用户说明：[工单同步自动化](../ticket-sync-automation.md)。
 
 
