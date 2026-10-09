@@ -40,6 +40,8 @@ export const ROUTE_HOME = '/pages/index/index'
 // admin 固定显示全部；权限过滤在 home-panels.js 中按 hasPermi 处理。
 export const HOME_PANELS = [
   { key: 'ticket', label: '工单管理' },
+  { key: 'dashboard', label: '首页' },
+  { key: 'ticketStats', label: '工单统计' },
   { key: 'job', label: '定时任务' },
   { key: 'qtrjob', label: 'QTR任务' },
   { key: 'syncops', label: '同步操作' },

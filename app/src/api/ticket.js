@@ -311,3 +311,51 @@ export function listAgentAll() {
 export function listAiProviderModelOptions(providerCode) {
   return get(`/system/aiprovider/options/${providerCode}/models`)
 }
+
+/**
+ * 查询工单统计枚举选项（工单类型/根因分类/解决方式/关闭结果/细分问题，统计分布行名称翻译用）。
+ * 后端：modules/ticket/controller/ticket_config_controller.py（/ticket/stat-classification/options），
+ * 权限 ticket:ticket:list。
+ * @returns {Promise<object>} data: { issueTypes, rootCauseTypes, solutionTypes,
+ *   resolutions, problemPatterns }，各为数组 [{ value, label }]（后端原始字段 code/name 已由 web 端同款归一化）
+ */
+export function getTicketStatClassificationOptions() {
+  return get('/ticket/stat-classification/options')
+}
+
+/**
+ * 查询工单统计页默认时间配置（后端维护的默认统计时间范围）。
+ * @returns {Promise<object>} data: { rangeLabel, defaultRange: { beginTime, endTime }, config }
+ */
+export function getTicketStatisticsTimeConfig() {
+  return get('/ticket/statistics/time-config')
+}
+
+/**
+ * 查询工单统计概览（总量/新增/处理率 + 状态/模块/人员/分类/根因等分布计数）。
+ * 权限 ticket:statistics:list。
+ * @param {object} query 查询条件（camelCase）：beginTime?/endTime?(提交时间范围)/
+ *   statisticsMode?('realtime'|'snapshot')/projectIds?/moduleIds?/moduleCodes?/
+ *   issueTypeIds?(逗号分隔)/automationScopeOnly?(bool，默认 true)
+ * @returns {Promise<object>} data: { total, avgProcessSeconds, newCount, processedInNewCount,
+ *   processRate, statusCounts, moduleCounts, assigneeCounts, categoryCounts, rootCauseCounts,
+ *   transitionCounts, sourceCounts, priorityCounts, issueTypeCounts, rootCauseTypeCounts,
+ *   solutionTypeCounts, resolutionCounts, problemPatternCounts, ... }
+ */
+export function getTicketStatistics(query = {}) {
+  return get('/ticket/statistics/overview', query)
+}
+
+/**
+ * 查询工单趋势统计（按日/周/月分桶的新增、关闭、存量与分类趋势）。
+ * 权限 ticket:statistics:list。
+ * @param {object} query 查询条件：getTicketStatistics 同款 + granularity?('day'|'week'|'month')/
+ *   weekBucketMode?('calendar_week'|'business_week')/problemPatternCodes?/metricCodes?
+ * @returns {Promise<object>} data: { granularity, series: [{ bucket, newCount, firstRespondedCount,
+ *   processedCount, processedInNewCount, processRate, resolvedCount, closedCount, netIncrease,
+ *   unprocessedBacklog, openBacklog, moduleCounts, issueTypeCounts, problemPatternCounts, ... }],
+ *   customMetrics? }
+ */
+export function getTicketStatisticsTrend(query = {}) {
+  return get('/ticket/statistics/trend', query)
+}

@@ -236,6 +236,10 @@
             <text class="meta-text">{{ formatTime(item.startAt || item.createTime) }}</text>
             <text class="meta-text">{{ item.createBy || '' }}</text>
           </view>
+          <view class="card-actions">
+            <!-- 失败原因统计入口（对齐 web 报告列表「异常统计」按钮；点卡片本体仍是进入执行明细） -->
+            <text class="action-btn" @click.stop="openErrorSummary(item)">失败原因统计</text>
+          </view>
           <view v-if="hasRunning" class="card-meta">
             <text class="meta-text running-hint">有执行中的报告，列表每 3 秒自动刷新</text>
           </view>
@@ -248,6 +252,114 @@
       </view>
       <view v-else class="load-more-box">
         <text class="load-more-text">{{ loadMoreText }}</text>
+      </view>
+    </view>
+
+    <!-- 失败原因统计弹层（对齐 web run-error-report：指标卡 + 断言失败原因表 + 明细下钻） -->
+    <view v-if="errorSummaryVisible" class="popup-mask" @click="errorSummaryVisible = false">
+      <view class="picker-body error-summary-body" @click.stop>
+        <view class="picker-head">
+          <text class="picker-title">失败原因统计{{ errorSummaryReportName ? ` · ${errorSummaryReportName}` : '' }}</text>
+          <text class="picker-clear" @click="errorSummaryVisible = false">关闭</text>
+        </view>
+        <scroll-view scroll-y class="picker-scroll">
+          <view v-if="errorSummaryLoading" class="picker-tip"><text>加载中...</text></view>
+          <template v-else>
+            <!-- 指标卡：两行三列（用例总数/成功/失败 + 错误总数/断言失败/执行异常） -->
+            <view class="es-metric-row">
+              <view class="es-metric es-metric-total">
+                <text class="es-metric-label">用例总数</text>
+                <text class="es-metric-value">{{ errorSummary.caseTotalCount || 0 }}</text>
+              </view>
+              <view class="es-metric es-metric-success">
+                <text class="es-metric-label">成功用例</text>
+                <text class="es-metric-value">{{ errorSummary.successCaseCount || 0 }}</text>
+              </view>
+              <view class="es-metric es-metric-fail">
+                <text class="es-metric-label">失败用例</text>
+                <text class="es-metric-value">{{ errorSummary.failCaseCount || 0 }}</text>
+              </view>
+            </view>
+            <view class="es-metric-row">
+              <view class="es-metric es-metric-all" @click="openErrorDrawer({})">
+                <text class="es-metric-label">错误总数</text>
+                <text class="es-metric-value">{{ errorSummary.totalCount || 0 }}</text>
+                <text class="es-metric-link">查看明细</text>
+              </view>
+              <view class="es-metric es-metric-assert" @click="openErrorDrawer({ errorType: 'assert_fail' })">
+                <text class="es-metric-label">断言失败</text>
+                <text class="es-metric-value">{{ errorSummary.assertFailCount || 0 }}</text>
+                <text class="es-metric-link">查看明细</text>
+              </view>
+              <view class="es-metric es-metric-exception" @click="openErrorDrawer({ errorType: 'exception' })">
+                <text class="es-metric-label">执行异常</text>
+                <text class="es-metric-value">{{ errorSummary.exceptionCount || 0 }}</text>
+                <text class="es-metric-link">查看明细</text>
+              </view>
+            </view>
+            <!-- 断言失败原因分布（按失败次数倒序，后端已聚合） -->
+            <view v-if="errorSummary.assertReasonStats && errorSummary.assertReasonStats.length" class="es-reason-block">
+              <text class="es-section-title">断言失败原因分布</text>
+              <view v-for="(row, idx) in errorSummary.assertReasonStats" :key="`reason${idx}`" class="es-reason-row" @click="openErrorDrawer(row)">
+                <view class="es-reason-main">
+                  <text class="es-reason-template">{{ row.errorTemplate || row.fingerprint || '未知原因' }}</text>
+                  <text class="es-reason-meta">{{ row.assertName || '-' }} · {{ row.checkKey || '-' }}</text>
+                </view>
+                <view class="es-reason-counts">
+                  <text class="es-reason-count">{{ row.count }} 次</text>
+                  <text class="es-reason-cases">{{ row.caseCount }} 例</text>
+                </view>
+              </view>
+            </view>
+            <view v-else class="picker-tip"><text>当前报告没有结构化失败数据</text></view>
+          </template>
+        </scroll-view>
+      </view>
+    </view>
+
+    <!-- 失败明细弹层（错误记录分页列表；errorType/fingerprint 由入口带入） -->
+    <view v-if="errorDrawerVisible" class="popup-mask" @click="errorDrawerVisible = false">
+      <view class="picker-body error-drawer-body" @click.stop>
+        <view class="picker-head">
+          <text class="picker-title">失败明细{{ errorDrawerFilterLabel ? ` · ${errorDrawerFilterLabel}` : '' }}</text>
+          <text class="picker-clear" @click="errorDrawerVisible = false">关闭</text>
+        </view>
+        <view class="es-drawer-toolbar">
+          <view class="es-drawer-chips">
+            <view class="option-chip" :class="{ selected: !errorRecordQuery.errorType }" @click="pickErrorType(null)">
+              <text>全部</text>
+            </view>
+            <view class="option-chip" :class="{ selected: errorRecordQuery.errorType === 'assert_fail' }" @click="pickErrorType('assert_fail')">
+              <text>断言失败</text>
+            </view>
+            <view class="option-chip" :class="{ selected: errorRecordQuery.errorType === 'exception' }" @click="pickErrorType('exception')">
+              <text>执行异常</text>
+            </view>
+          </view>
+          <text v-if="errorRecordQuery.fingerprint" class="picker-clear" @click="clearFingerprint">清除原因过滤</text>
+        </view>
+        <scroll-view scroll-y class="picker-scroll" @scrolltolower="loadMoreErrorRecords">
+          <view v-if="errorRecordLoading && errorRecordList.length === 0" class="picker-tip"><text>加载中...</text></view>
+          <view v-for="record in errorRecordList" :key="record.errorId" class="es-record-card">
+            <view class="es-record-top">
+              <text class="es-record-name">{{ record.runName || `明细${record.detailId}` }}</text>
+              <view class="es-record-type" :class="record.errorType === 'assert_fail' ? 'type-assert' : 'type-exception'">
+                <text>{{ formatErrorTypeLabel(record.errorType) }}</text>
+              </view>
+            </view>
+            <view v-if="record.stepName" class="es-record-line"><text class="es-record-label">步骤：</text><text class="es-record-value">{{ record.stepName }}</text></view>
+            <view v-if="record.assertName" class="es-record-line"><text class="es-record-label">断言：</text><text class="es-record-value">{{ record.assertName }} · {{ record.checkKey || '-' }}</text></view>
+            <view v-if="record.expectedValue || record.actualValue" class="es-record-line">
+              <text class="es-record-label">期望/实际：</text><text class="es-record-value">{{ record.expectedValue || '-' }} / {{ record.actualValue || '-' }}</text>
+            </view>
+            <view class="es-record-line"><text class="es-record-label">信息：</text><text class="es-record-value">{{ record.errorMessage || record.errorTemplate || '-' }}</text></view>
+            <view class="es-record-line"><text class="es-record-label">时间：</text><text class="es-record-value">{{ formatTime(record.createTime) }}</text></view>
+          </view>
+          <view v-if="!errorRecordLoading && errorRecordList.length === 0" class="picker-tip"><text>没有符合条件的错误记录</text></view>
+          <view v-else-if="errorRecordList.length" class="load-more-box">
+            <text class="load-more-text">{{ errorRecordLoadMoreText }}</text>
+          </view>
+        </scroll-view>
       </view>
     </view>
 
@@ -277,7 +389,7 @@
  * 不做（移动端裁剪）：用例编辑、套件内容配置、报告导出、同步执行等待。
  */
 import { ref, computed, reactive, watch, onUnmounted } from 'vue'
-import { listCase, listSuite, listReport, listProjectOptions, listModuleOptions } from '../../api/case'
+import { listCase, listSuite, listReport, listProjectOptions, listModuleOptions, getReportErrorSummary, listReportErrorRecords } from '../../api/case'
 import {
   CASE_STATUS_OPTIONS,
   SUITE_STATUS_OPTIONS,
@@ -336,6 +448,23 @@ const runTarget = ref({ runType: 1, ids: [], name: '' })
 /** 报告轮询定时器 */
 const reportPollTimer = ref(null)
 
+/** ===== 失败原因统计弹层状态（对齐 web run-error-report.vue） ===== */
+const errorSummaryVisible = ref(false)
+const errorSummaryLoading = ref(false)
+const errorSummaryReportId = ref(null)
+const errorSummaryReportName = ref('')
+const errorSummary = ref({})
+
+/** ===== 失败明细弹层状态（错误记录分页） ===== */
+const errorDrawerVisible = ref(false)
+const errorRecordLoading = ref(false)
+const errorRecordList = ref([])
+const errorRecordPageNum = ref(1)
+const errorRecordTotal = ref(0)
+const ERROR_RECORD_PAGE_SIZE = 15
+/** 明细筛选：错误类型 + 断言失败原因指纹（入口带入） */
+const errorRecordQuery = ref({ errorType: null, fingerprint: null })
+
 /** 当前 Tab 状态对象 */
 const currentState = computed(() => {
   if (activeTab.value === 'case') return caseState
@@ -387,6 +516,21 @@ const loadMoreText = computed(() => {
 
 /** 报告列表是否存在执行中记录（驱动轮询提示） */
 const hasRunning = computed(() => reportState.rows.some((item) => Number(item.status) === 9))
+
+/** 失败明细加载更多文案 */
+const errorRecordLoadMoreText = computed(() => {
+  if (errorRecordLoading.value) return '加载中...'
+  if (errorRecordList.value.length >= errorRecordTotal.value && errorRecordTotal.value > 0) return '没有更多了'
+  return '上拉加载更多'
+})
+
+/** 失败明细弹层标题附加的过滤描述 */
+const errorDrawerFilterLabel = computed(() => {
+  const labels = []
+  if (errorRecordQuery.value.errorType === 'assert_fail') labels.push('断言失败')
+  else if (errorRecordQuery.value.errorType === 'exception') labels.push('执行异常')
+  return labels.join(' · ')
+})
 
 /** 项目筛选 chip 展示名 */
 const projectFilterName = computed(() => {
@@ -727,6 +871,106 @@ function goReport(item) {
   uni.navigateTo({ url: `${ROUTE_CASE_REPORT}?${query}` })
 }
 
+/**
+ * 打开失败原因统计弹层并拉取摘要（对齐 web openErrorSummaryDialog → loadReportErrorSummary）。
+ * 注意：该接口后端用 model_content 展开，统计字段在响应顶层（无 data 包裹），
+ * 与常规 data 包裹接口不同（实测 2026-10-09）。
+ * @param {object} item 报告行
+ */
+async function openErrorSummary(item) {
+  errorSummaryReportId.value = item.reportId
+  errorSummaryReportName.value = item.reportName || ''
+  errorSummary.value = {}
+  errorSummaryVisible.value = true
+  errorSummaryLoading.value = true
+  try {
+    const res = await getReportErrorSummary(item.reportId)
+    const payload = res && res.data ? res.data : res
+    errorSummary.value = payload || {}
+  } catch (error) {
+    errorSummary.value = {}
+  } finally {
+    errorSummaryLoading.value = false
+  }
+}
+
+/**
+ * 错误类型编码 → 中文（对齐 web formatErrorTypeLabel）。
+ * @param {string} type 错误类型编码
+ * @returns {string} 中文标签
+ */
+function formatErrorTypeLabel(type) {
+  if (type === 'assert_fail') return '断言失败'
+  if (type === 'exception') return '执行异常'
+  return type || '-'
+}
+
+/**
+ * 打开失败明细弹层（入口带入错误类型与原因指纹过滤条件，回到第一页加载）。
+ * @param {object} [filter] { errorType?, fingerprint?, errorTemplate? }
+ */
+function openErrorDrawer(filter = {}) {
+  errorDrawerVisible.value = true
+  errorRecordQuery.value = {
+    errorType: filter.errorType || null,
+    fingerprint: filter.fingerprint || null
+  }
+  errorRecordList.value = []
+  errorRecordTotal.value = 0
+  errorRecordPageNum.value = 1
+  fetchErrorRecords({ reset: true })
+}
+
+/**
+ * 明细弹层内切换错误类型筛选（原因指纹保留，切换即重查）。
+ * @param {string|null} type 错误类型编码，null=全部
+ */
+function pickErrorType(type) {
+  errorRecordQuery.value.errorType = type
+  errorRecordPageNum.value = 1
+  fetchErrorRecords({ reset: true })
+}
+
+/**
+ * 清除断言失败原因指纹过滤（保留类型筛选，重查）。
+ */
+function clearFingerprint() {
+  errorRecordQuery.value.fingerprint = null
+  errorRecordPageNum.value = 1
+  fetchErrorRecords({ reset: true })
+}
+
+/**
+ * 分页查询报告错误明细（fingerprint 精确过滤断言失败原因分组）。
+ * @param {object} [options] { reset: 回到第一页 }
+ */
+async function fetchErrorRecords({ reset = false } = {}) {
+  if (errorRecordLoading.value) return
+  if (!errorSummaryReportId.value) return
+  if (reset) errorRecordPageNum.value = 1
+  errorRecordLoading.value = true
+  try {
+    const query = { pageNum: errorRecordPageNum.value, pageSize: ERROR_RECORD_PAGE_SIZE }
+    if (errorRecordQuery.value.errorType) query.errorType = errorRecordQuery.value.errorType
+    if (errorRecordQuery.value.fingerprint) query.fingerprint = errorRecordQuery.value.fingerprint
+    const res = await listReportErrorRecords(errorSummaryReportId.value, query)
+    const rows = res.rows || []
+    errorRecordTotal.value = Number(res.total || 0)
+    errorRecordList.value = reset ? rows : errorRecordList.value.concat(rows)
+    errorRecordPageNum.value += 1
+  } catch (error) {
+    if (reset) errorRecordList.value = []
+  } finally {
+    errorRecordLoading.value = false
+  }
+}
+
+/** 明细弹层触底：加载下一页 */
+function loadMoreErrorRecords() {
+  if (errorRecordList.value.length >= errorRecordTotal.value && errorRecordTotal.value > 0) return
+  fetchErrorRecords()
+}
+
 // 面板初始化（宿主首次激活本面板时调用一次）：加载当前 Tab 首屏
 function init() {
   if (activeTab.value === 'case' && !caseState.loaded) {
@@ -783,6 +1027,12 @@ function resetForServerSwitch() {
   moduleOptions.value = []
   filterDraft.value = { caseId: '', moduleId: null, reportId: '', status: null }
   appliedFilters.value = { caseId: '', moduleId: null, reportId: '', status: null }
+  // 失败原因统计/明细弹层一并复位，防止旧服务数据残留
+  errorSummaryVisible.value = false
+  errorDrawerVisible.value = false
+  errorSummary.value = {}
+  errorSummaryReportId.value = null
+  errorRecordList.value = []
   caseState.rows = []
   caseState.pageNum = 1
   caseState.total = 0
@@ -1098,5 +1348,178 @@ defineExpose({ init, refresh, loadMore, resetForServerSwitch })
 .load-more-text {
   font-size: 24rpx;
   color: #c0c4cc;
+}
+/* ===== 失败原因统计弹层（对齐 web run-error-report 配色） ===== */
+.error-summary-body {
+  height: 80vh;
+}
+.error-drawer-body {
+  height: 85vh;
+}
+.es-metric-row {
+  display: flex;
+  gap: 16rpx;
+  margin-bottom: 16rpx;
+}
+.es-metric {
+  flex: 1;
+  min-width: 0;
+  padding: 20rpx 16rpx;
+  border-radius: 12rpx;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.es-metric-total {
+  background: linear-gradient(135deg, #e9f5ff, #cfe7ff);
+}
+.es-metric-success {
+  background: linear-gradient(135deg, #e8f8ef, #c8efd9);
+}
+.es-metric-fail {
+  background: linear-gradient(135deg, #fce9e4, #f9c7bd);
+}
+.es-metric-all {
+  background: linear-gradient(135deg, #f7f4ea, #f1e2bd);
+}
+.es-metric-assert {
+  background: linear-gradient(135deg, #fce9e4, #f8cbbf);
+}
+.es-metric-exception {
+  background: linear-gradient(135deg, #fff3dd, #ffd699);
+}
+.es-metric-label {
+  font-size: 22rpx;
+  color: #6b7280;
+}
+.es-metric-value {
+  margin-top: 8rpx;
+  font-size: 36rpx;
+  font-weight: 700;
+  color: #1f2937;
+}
+.es-metric-link {
+  margin-top: 8rpx;
+  font-size: 20rpx;
+  color: #409eff;
+}
+.es-section-title {
+  display: block;
+  margin: 8rpx 0 12rpx;
+  font-size: 26rpx;
+  font-weight: 600;
+  color: #303133;
+}
+.es-reason-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18rpx 0;
+  border-bottom: 1rpx solid #f0f2f5;
+}
+.es-reason-main {
+  flex: 1;
+  min-width: 0;
+  margin-right: 16rpx;
+}
+.es-reason-template {
+  display: block;
+  font-size: 26rpx;
+  color: #303133;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.es-reason-meta {
+  display: block;
+  margin-top: 6rpx;
+  font-size: 22rpx;
+  color: #909399;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.es-reason-counts {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+.es-reason-count {
+  font-size: 26rpx;
+  font-weight: 600;
+  color: #f56c6c;
+}
+.es-reason-cases {
+  margin-top: 6rpx;
+  font-size: 22rpx;
+  color: #909399;
+}
+/* 失败明细弹层 */
+.es-drawer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16rpx;
+}
+.es-drawer-chips {
+  display: flex;
+  flex-wrap: wrap;
+}
+.es-drawer-chips .option-chip {
+  margin: 0 12rpx 8rpx 0;
+}
+.es-record-card {
+  padding: 20rpx;
+  margin-bottom: 16rpx;
+  background-color: #f8f9fb;
+  border-radius: 12rpx;
+}
+.es-record-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10rpx;
+}
+.es-record-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 26rpx;
+  font-weight: 600;
+  color: #303133;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-right: 12rpx;
+}
+.es-record-type {
+  flex-shrink: 0;
+  padding: 4rpx 14rpx;
+  border-radius: 8rpx;
+  font-size: 20rpx;
+}
+.type-assert {
+  background-color: #fef0f0;
+  color: #f56c6c;
+}
+.type-exception {
+  background-color: #fdf6ec;
+  color: #e6a23c;
+}
+.es-record-line {
+  display: flex;
+  margin-top: 6rpx;
+  font-size: 24rpx;
+  line-height: 1.5;
+}
+.es-record-label {
+  flex-shrink: 0;
+  color: #909399;
+}
+.es-record-value {
+  flex: 1;
+  min-width: 0;
+  color: #606266;
+  word-break: break-all;
 }
 </style>

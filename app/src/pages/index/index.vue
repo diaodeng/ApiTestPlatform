@@ -18,6 +18,24 @@
     </home-panel>
 
     <home-panel
+      :active="activePanel === 'dashboard'"
+      :refreshable="true"
+      :refreshing="panelRefreshing"
+      @refresh="onPanelRefresh"
+    >
+      <panel-dashboard ref="dashboardRef" />
+    </home-panel>
+
+    <home-panel
+      :active="activePanel === 'ticketStats'"
+      :refreshable="true"
+      :refreshing="panelRefreshing"
+      @refresh="onPanelRefresh"
+    >
+      <panel-ticket-stats ref="ticketStatsRef" />
+    </home-panel>
+
+    <home-panel
       :active="activePanel === 'job'"
       :refreshable="true"
       :refreshing="panelRefreshing"
@@ -67,9 +85,9 @@
  * 架构（替代旧的「工单列表 + navigateTo 弹层覆盖」导航）：
  * - 顶部 page-header 固定不重建：左侧菜单按钮展开面板清单、中间标题随面板切换、
  *   右侧头像进个人中心；
- * - 内容区为五个模块面板（components/home/panel-*.vue）：工单管理 / 定时任务 /
- *   QTR任务 / 同步操作 / 用例执行 / 设置，v-show 原地切换，仅标题变化，
- *   头部菜单按钮与头像入口保持不变；
+ * - 内容区为各模块面板（components/home/panel-*.vue）：工单管理 / 首页 /
+ *   工单统计 / 定时任务 / QTR任务 / 同步操作 / 用例执行 / 设置，
+ *   v-show 原地切换，仅标题变化，头部菜单按钮与头像入口保持不变；
  * - 懒加载：面板首次激活时渲染并调用其 init() 拉取首屏数据，避免进入宿主页并发全量请求；
  *   已激活面板切换后保持挂载（v-show），切回不重新请求、不丢筛选状态；
  * - 默认页面：进入宿主页时读取用户设置的默认面板（sys_user_config app/default_page，
@@ -95,6 +113,8 @@ let lastSeenServerUrl = ''
 
 /** 面板组件引用（懒加载 init 用） */
 const ticketRef = ref(null)
+const dashboardRef = ref(null)
+const ticketStatsRef = ref(null)
 const jobRef = ref(null)
 const qtrJobRef = ref(null)
 const caseRef = ref(null)
@@ -103,6 +123,8 @@ const settingsRef = ref(null)
 /** 面板组件引用映射：key → ref（lazyInit 按 key 取用；syncops 无数据初始化不注册） */
 const panelRefs = {
   ticket: ticketRef,
+  dashboard: dashboardRef,
+  ticketStats: ticketStatsRef,
   job: jobRef,
   qtrjob: qtrJobRef,
   case: caseRef,

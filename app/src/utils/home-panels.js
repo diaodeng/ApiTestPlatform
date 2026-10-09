@@ -9,6 +9,10 @@ import { hasPermi } from './permission'
 // 各面板的展示权限码（任一命中即可见；空权限码 = 恒可见）
 const PANEL_PERMISSIONS = {
   ticket: '',
+  // 首页看板：countInfo 仅登录校验（无独立权限注解），恒可见
+  dashboard: '',
+  // 工单统计：后端统计接口要求 ticket:statistics:list
+  ticketStats: 'ticket:statistics:list',
   // 定时任务与 QTR 任务同页面不同作用域，权限码不同
   job: 'monitor:job:list',
   qtrjob: 'qtr:job:list',

@@ -413,12 +413,13 @@ async function fetchList({ reset = false } = {}) {
   }
 }
 
-/** 拉取报告错误摘要（仅报告模式，失败静默） */
+/** 拉取报告错误摘要（仅报告模式，失败静默）。
+ *  注意：该接口后端用 model_content 展开，统计字段在响应顶层（无 data 包裹），兼容两种读取。 */
 async function loadErrorSummary() {
   if (!reportId.value) return
   try {
     const res = await getReportErrorSummary(reportId.value)
-    errorSummary.value = res.data || null
+    errorSummary.value = (res && (res.data || res)) || null
   } catch (error) {
     errorSummary.value = null
   }

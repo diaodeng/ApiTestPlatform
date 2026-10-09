@@ -4,6 +4,7 @@
     "custom": {
       "^sync-(.*)": "@/components/syncops/sync-$1.vue",
       "^case-(.*)": "@/components/caseops/case-$1.vue",
+      "^mini-chart$": "@/components/charts/mini-chart.vue",
       "^panel-(.*)": "@/components/home/panel-$1.vue",
       "^home-panel$": "@/components/home/home-panel.vue",
       "^page-header$": "@/components/page-header/page-header.vue"

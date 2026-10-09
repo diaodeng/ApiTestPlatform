@@ -102,8 +102,21 @@ export function getRunHistoryDetail(detailId) {
  * 查询报告错误摘要（断言失败/异常统计）。
  * @param {number|string} reportId 报告 ID
  * @returns {Promise<object>} data: { totalCount, caseTotalCount, successCaseCount,
- *   failCaseCount, assertFailCount, exceptionCount, errorTypeStats }
+ *   failCaseCount, assertFailCount, exceptionCount, errorTypeStats, assertReasonStats }
  */
 export function getReportErrorSummary(reportId) {
   return get(`/hrm/report/${reportId}/errorSummary`, { onlySelf: false })
+}
+
+/**
+ * 分页查询报告错误明细（失败原因统计的「查看明细」下钻数据源）。
+ * @param {number|string} reportId 报告 ID
+ * @param {object} query 查询条件：pageNum/pageSize/errorType?(assert_fail|exception)/
+ *   fingerprint?(断言失败原因分组指纹，精确)/onlySelf
+ * @returns {Promise<object>} { code, rows, total }，行含 errorId/detailId/runId/runName/
+ *   errorType/errorSource/errorName/errorTemplate/fingerprint/stepName/checkKey/
+ *   assertName/expectedValue/actualValue/errorMessage/createTime
+ */
+export function listReportErrorRecords(reportId, query = {}) {
+  return get(`/hrm/report/${reportId}/errorRecords`, { onlySelf: false, ...query })
 }
