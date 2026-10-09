@@ -1377,6 +1377,7 @@ class TicketSyncNotifyService:
         :param app_secret: 飞书应用 appSecret。
         :return: (open_id 列表, 解析明细列表)。
         """
+        from modules.ticket.dao.ticket_dao import TicketDao
         from modules.ticket.service.sync.ticket_group_mention_rule_service import TicketGroupMentionRuleService
 
         mention_rules = group_config.get("mentionRules") if isinstance(group_config.get("mentionRules"), list) else []
@@ -1388,6 +1389,10 @@ class TicketSyncNotifyService:
                 app_secret=app_secret,
             )
         hit_strategy = TicketGroupMentionRuleService.normalize_hit_strategy(group_config.get("mentionRuleHitStrategy"))
+        # 规则条件可用 status_name 引用工作流状态显示名；这里实时查工作流，
+        # 保证与推送条件（should_skip_auto_group_push_by_condition）的取值口径一致。
+        workflow_status = TicketDao.get_workflow_status_by_code_sync(db, str(ticket.status or "").strip())
+        status_name = str(getattr(workflow_status, "name", "") or "").strip()
         open_ids, mention_targets, rule_name = TicketGroupMentionRuleService.resolve_group_mention_by_rules(
             db,
             ticket=ticket,
@@ -1395,15 +1400,17 @@ class TicketSyncNotifyService:
             hit_strategy=hit_strategy,
             app_id=app_id,
             app_secret=app_secret,
+            status_name=status_name,
         )
-        if open_ids or mention_targets:
+        if open_ids:
             logger.info(
                 f"群推送圈人规则命中: ticket_no={ticket.ticket_no}, rule={rule_name or '-'}, "
                 f"strategy={hit_strategy}, open_id_count={len(open_ids)}"
             )
             return open_ids, mention_targets
         logger.info(
-            f"群推送圈人规则未解析出人员，回退四角色: ticket_no={ticket.ticket_no}, rule={rule_name or '-'}"
+            f"群推送圈人规则未解析出可@人员，回退四角色: ticket_no={ticket.ticket_no}, rule={rule_name or '-'}, "
+            f"target_count={len(mention_targets)}"
         )
         return cls._resolve_group_mention_open_ids(
             db,
@@ -1423,6 +1430,7 @@ class TicketSyncNotifyService:
         app_secret: str,
     ) -> tuple[list[str], list[dict[str, Any]]]:
         """群消息圈人统一入口（异步版）：逻辑与同步版一致。"""
+        from modules.ticket.dao.ticket_dao import TicketDao
         from modules.ticket.service.sync.ticket_group_mention_rule_service import TicketGroupMentionRuleService
 
         mention_rules = group_config.get("mentionRules") if isinstance(group_config.get("mentionRules"), list) else []
@@ -1434,6 +1442,10 @@ class TicketSyncNotifyService:
                 app_secret=app_secret,
             )
         hit_strategy = TicketGroupMentionRuleService.normalize_hit_strategy(group_config.get("mentionRuleHitStrategy"))
+        # 规则条件可用 status_name 引用工作流状态显示名；这里实时查工作流，
+        # 保证与推送条件（should_skip_auto_group_push_by_condition）的取值口径一致。
+        workflow_status = await TicketDao.get_workflow_status_by_code(db, str(ticket.status or "").strip())
+        status_name = str(getattr(workflow_status, "name", "") or "").strip()
         open_ids, mention_targets, rule_name = await TicketGroupMentionRuleService.resolve_group_mention_by_rules_async(
             db,
             ticket=ticket,
@@ -1441,15 +1453,17 @@ class TicketSyncNotifyService:
             hit_strategy=hit_strategy,
             app_id=app_id,
             app_secret=app_secret,
+            status_name=status_name,
         )
-        if open_ids or mention_targets:
+        if open_ids:
             logger.info(
                 f"群推送圈人规则命中: ticket_no={ticket.ticket_no}, rule={rule_name or '-'}, "
                 f"strategy={hit_strategy}, open_id_count={len(open_ids)}"
             )
             return open_ids, mention_targets
         logger.info(
-            f"群推送圈人规则未解析出人员，回退四角色: ticket_no={ticket.ticket_no}, rule={rule_name or '-'}"
+            f"群推送圈人规则未解析出可@人员，回退四角色: ticket_no={ticket.ticket_no}, rule={rule_name or '-'}, "
+            f"target_count={len(mention_targets)}"
         )
         return await cls._resolve_group_mention_open_ids_async(
             db,
@@ -4192,13 +4206,13 @@ class TicketSyncNotifyService:
             log_params = {**params, **query_data}
             logger.info(f"飞书多维表格查询参数: {json.dumps(log_params, ensure_ascii=False)}")
             response_data = (
-                await cls._request_feishu_json_async(
+                (await cls._request_feishu_json_async(
                     method="POST",
                     url=url,
                     tenant_access_token=token,
                     json_body=params,
                     params=query_data,
-                ).get("data")
+                )).get("data")
                 or {}
             )
             page_records = response_data.get("items")
@@ -4256,12 +4270,12 @@ class TicketSyncNotifyService:
                 params["view_id"] = view_id
             logger.info(f"飞书多维表格字段查询参数: {json.dumps(params, ensure_ascii=False)}")
             response_data = (
-                await cls._request_feishu_json_async(
+                (await cls._request_feishu_json_async(
                     method="GET",
                     url=url,
                     tenant_access_token=token,
                     params=params,
-                ).get("data")
+                )).get("data")
                 or {}
             )
             page_fields = response_data.get("items")
@@ -4352,7 +4366,7 @@ class TicketSyncNotifyService:
             batch_record_ids = normalized_record_ids[start_index : start_index + batch_size]
             try:
                 response_data = (
-                    await cls._request_feishu_json_async(
+                    (await cls._request_feishu_json_async(
                         method="POST",
                         url=url,
                         tenant_access_token=tenant_access_token,
@@ -4360,7 +4374,7 @@ class TicketSyncNotifyService:
                             "record_ids": batch_record_ids,
                             "with_shared_url": True,
                         },
-                    ).get("data")
+                    )).get("data")
                     or {}
                 )
                 response_records = response_data.get("records")
@@ -4478,13 +4492,13 @@ class TicketSyncNotifyService:
             token = await cls._get_tenant_access_token_async(app_id, app_secret)
             batch_url = f"{cls.FEISHU_BASE_URL}/contact/v3/users/batch_get_id"
             batch_data = (
-                await cls._request_feishu_json_async(
+                (await cls._request_feishu_json_async(
                     method="POST",
                     url=batch_url,
                     tenant_access_token=token,
                     params={"user_id_type": "open_id"},
                     json_body={"emails": [normalized_email]},
-                ).get("data")
+                )).get("data")
                 or {}
             )
             user_list = batch_data.get("user_list") if isinstance(batch_data.get("user_list"), list) else []
@@ -4496,12 +4510,12 @@ class TicketSyncNotifyService:
                 return {"email": normalized_email}
             user_detail_url = f"{cls.FEISHU_BASE_URL}/contact/v3/users/{open_id}"
             user_detail_data = (
-                await cls._request_feishu_json_async(
+                (await cls._request_feishu_json_async(
                     method="GET",
                     url=user_detail_url,
                     tenant_access_token=token,
                     params={"user_id_type": "open_id"},
-                ).get("data")
+                )).get("data")
                 or {}
             )
             user_payload = user_detail_data.get("user") if isinstance(user_detail_data.get("user"), dict) else {}
@@ -4526,12 +4540,12 @@ class TicketSyncNotifyService:
             token = await cls._get_tenant_access_token_async(app_id, app_secret)
             user_detail_url = f"{cls.FEISHU_BASE_URL}/contact/v3/users/{normalized_open_id}"
             user_detail_data = (
-                await cls._request_feishu_json_async(
+                (await cls._request_feishu_json_async(
                     method="GET",
                     url=user_detail_url,
                     tenant_access_token=token,
                     params={"user_id_type": "open_id"},
-                ).get("data")
+                )).get("data")
                 or {}
             )
             user_payload = user_detail_data.get("user") if isinstance(user_detail_data.get("user"), dict) else {}
