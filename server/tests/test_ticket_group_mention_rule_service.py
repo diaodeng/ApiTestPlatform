@@ -341,6 +341,111 @@ class MentionRuleResolveTests(unittest.TestCase):
         self.assertFalse(preview["hit"])
         self.assertTrue(preview["fallbackToLegacy"])
 
+    def test_field_name_resolves_via_raw_payload_person_object(self):
+        """字段值是人名且 sys_user 查不到时，应从工单表格 raw_payload 人员对象提取邮箱。"""
+        rules = TicketGroupMentionRuleService.normalize_rules(
+            [{"condition": "", "targets": [{"type": "field", "value": ["current_assignee_name"]}]}]
+        )
+        ticket = _make_ticket(
+            current_assignee_name="龚浪",
+            extra_data={
+                "external_field_mapping": {},
+                "raw_payload": {
+                    "fields": {
+                        "当前负责人": [{"id": "ou_x", "name": "龚浪", "email": "lang.gong@dmall.com"}],
+                    }
+                },
+            },
+        )
+        result = TicketGroupMentionRuleService.resolve_rule_receivers_from_ticket(
+            _db_without_users(), ticket=ticket, rules=rules
+        )
+        self.assertEqual(result["emails"], ["lang.gong@dmall.com"])
+        self.assertEqual(result["names"], [])
+
+    def test_fixed_name_resolves_via_raw_payload_person_object(self):
+        """fixed 写姓名且 sys_user 查不到时，同样应从表格 raw_payload 人员对象提取邮箱。"""
+        rules = TicketGroupMentionRuleService.normalize_rules(
+            [{"condition": "", "targets": [{"type": "fixed", "value": ["龚浪"]}]}]
+        )
+        ticket = _make_ticket(
+            extra_data={
+                "external_field_mapping": {},
+                "raw_payload": {
+                    "fields": {
+                        "1.5 当前负责人": [{"name": "龚浪", "email": "Lang.Gong@dmall.com"}],
+                    }
+                },
+            },
+        )
+        result = TicketGroupMentionRuleService.resolve_rule_receivers_from_ticket(
+            _db_without_users(), ticket=ticket, rules=rules
+        )
+        # 邮箱归一化为小写。
+        self.assertEqual(result["emails"], ["lang.gong@dmall.com"])
+
+    def test_name_resolution_prefers_raw_payload_over_sys_user(self):
+        """raw_payload 命中时优先用表格邮箱，不再查 sys_user。"""
+        rules = TicketGroupMentionRuleService.normalize_rules(
+            [{"condition": "", "targets": [{"type": "field", "value": ["current_assignee_name"]}]}]
+        )
+        ticket = _make_ticket(
+            current_assignee_name="龚浪",
+            extra_data={
+                "external_field_mapping": {},
+                "raw_payload": {
+                    "fields": {"当前负责人": [{"name": "龚浪", "email": "from.bitable@x.com"}]},
+                },
+            },
+        )
+        db = MagicMock()
+        db.query.return_value.filter.return_value.first.return_value = SimpleNamespace(email="from.sysuser@x.com")
+        result = TicketGroupMentionRuleService.resolve_rule_receivers_from_ticket(
+            db, ticket=ticket, rules=rules
+        )
+        self.assertEqual(result["emails"], ["from.bitable@x.com"])
+
+
+class MentionVariableSplitTests(unittest.TestCase):
+    """群推送 @ 变量双源口径：单角色变量恒取四角色，mention 系列取规则结果。"""
+
+    def test_single_role_variables_from_legacy_when_rule_hit(self):
+        """规则命中时 report_at/assignee_at 从 legacy 四角色取，mention_at 从规则结果取。"""
+        from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
+
+        rule_targets = [{"role": "rule:其他", "name": "龚浪", "email": "lang.gong@dmall.com",
+                         "openId": "ou_gonglang"}]
+        legacy_targets = [
+            {"role": "reporter", "name": "Andrew Wong", "email": "a@x.com", "openId": "ou_andrew"},
+            {"role": "assignee", "name": "龚浪", "email": "lang.gong@dmall.com", "openId": "ou_gonglang"},
+            {"role": "internal_owner", "name": "panda", "email": "j@x.com", "openId": "ou_panda"},
+        ]
+        variables = TicketSyncNotifyService._build_group_mention_template_variables(
+            rule_targets, legacy_targets=legacy_targets
+        )
+        # mention_at 只含规则圈的 1 人。
+        self.assertEqual(variables["mention_at"], '<at user_id="ou_gonglang"></at>')
+        # 单角色变量来自四角色，不受规则影响。
+        self.assertEqual(variables["report_at"], '<at user_id="ou_andrew"></at>')
+        self.assertEqual(variables["first_line_at"], '<at user_id="ou_andrew"></at>')
+        self.assertEqual(variables["assignee_at"], '<at user_id="ou_gonglang"></at>')
+        self.assertEqual(variables["internal_owner_at"], '<at user_id="ou_panda"></at>')
+        self.assertEqual(variables["mention_rule_name"], "其他")
+
+    def test_variables_without_legacy_same_as_before(self):
+        """不传 legacy_targets 时保持旧口径（单角色与 mention 同源），兼容既有调用。"""
+        from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
+
+        targets = [
+            {"role": "reporter", "name": "张三", "email": "a@x.com", "openId": "ou_a"},
+            {"role": "assignee", "name": "李四", "email": "b@x.com", "openId": "ou_b"},
+        ]
+        variables = TicketSyncNotifyService._build_group_mention_template_variables(targets)
+        self.assertEqual(variables["report_at"], '<at user_id="ou_a"></at>')
+        self.assertEqual(variables["assignee_at"], '<at user_id="ou_b"></at>')
+        self.assertIn('<at user_id="ou_a"></at>', variables["mention_at"])
+        self.assertIn('<at user_id="ou_b"></at>', variables["mention_at"])
+
 
 if __name__ == "__main__":
     unittest.main()

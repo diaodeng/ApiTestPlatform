@@ -228,6 +228,30 @@ class TicketGroupMentionRuleService:
     # ---------------- 人员解析（邮箱直达，群消息与催办共用） ----------------
 
     @classmethod
+    def _resolve_name_email_from_ticket_payload(cls, ticket: Ticket, name: str) -> str:
+        """
+        从工单表格原始载荷（raw_payload.fields）中按姓名搜索人员对象并提取邮箱。
+
+        飞书多维表格人员字段值为 [{"name":"张三","email":"foo@bar.com"}, ...]，
+        规则目标"工单字段"解析出人名后，先走这里再查 sys_user——表格数据天然
+        携带邮箱，不应依赖系统用户是否存在。
+
+        :param ticket: 工单对象。
+        :param name: 人员姓名。
+        :return: 归一化邮箱；未命中返回空字符串。
+        """
+        from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
+
+        if not name:
+            return ""
+        extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
+        raw_payload = extra_data.get("raw_payload") if isinstance(extra_data.get("raw_payload"), dict) else {}
+        raw_fields = raw_payload.get("fields") if isinstance(raw_payload.get("fields"), dict) else {}
+        if not raw_fields:
+            return ""
+        return TicketSyncNotifyService._extract_email_from_raw_fields_by_name(raw_fields, name)
+
+    @classmethod
     def resolve_rule_receivers_from_ticket(
         cls,
         db: Session,
@@ -548,7 +572,10 @@ class TicketGroupMentionRuleService:
                             emails.append(email)
                         detail["resolved"] = email
                     elif name:
-                        resolved_email = cls._resolve_name_to_email(db, name, sys_user_by_name)
+                        # 姓名解析三级兜底：表格 raw_payload 人员对象 → sys_user → 放弃。
+                        resolved_email = cls._resolve_name_email_from_ticket_payload(
+                            ticket, name
+                        ) or cls._resolve_name_to_email(db, name, sys_user_by_name)
                         if resolved_email:
                             if resolved_email not in emails:
                                 emails.append(resolved_email)
@@ -572,7 +599,9 @@ class TicketGroupMentionRuleService:
                             emails.append(email)
                         detail["resolved"] = email
                     else:
-                        resolved_email = cls._resolve_name_to_email(db, value, sys_user_by_name)
+                        resolved_email = cls._resolve_name_email_from_ticket_payload(
+                            ticket, value
+                        ) or cls._resolve_name_to_email(db, value, sys_user_by_name)
                         if resolved_email:
                             if resolved_email not in emails:
                                 emails.append(resolved_email)
@@ -624,9 +653,13 @@ class TicketGroupMentionRuleService:
                             emails.append(email)
                         detail["resolved"] = email
                     elif name:
-                        resolved_user = await sys_user_by_name(db, name)
-                        normalized = cls._normalize_email(getattr(resolved_user, "email", "")) if resolved_user else ""
-                        resolved_email = normalized
+                        # 姓名解析三级兜底：表格 raw_payload 人员对象 → sys_user → 放弃。
+                        resolved_email = cls._resolve_name_email_from_ticket_payload(ticket, name)
+                        if not resolved_email:
+                            resolved_user = await sys_user_by_name(db, name)
+                            resolved_email = (
+                                cls._normalize_email(getattr(resolved_user, "email", "")) if resolved_user else ""
+                            )
                         if resolved_email:
                             if resolved_email not in emails:
                                 emails.append(resolved_email)
@@ -649,8 +682,10 @@ class TicketGroupMentionRuleService:
                             emails.append(email)
                         detail["resolved"] = email
                     else:
-                        user = await sys_user_by_name(db, value)
-                        resolved_email = cls._normalize_email(getattr(user, "email", "")) if user else ""
+                        resolved_email = cls._resolve_name_email_from_ticket_payload(ticket, value)
+                        if not resolved_email:
+                            user = await sys_user_by_name(db, value)
+                            resolved_email = cls._normalize_email(getattr(user, "email", "")) if user else ""
                         if resolved_email:
                             if resolved_email not in emails:
                                 emails.append(resolved_email)
