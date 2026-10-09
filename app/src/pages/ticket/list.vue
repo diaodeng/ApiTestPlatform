@@ -55,6 +55,10 @@
         <text>筛选{{ drawerFilterCount ? `·${drawerFilterCount}` : '' }}</text>
         <text class="chip-arrow">▸</text>
       </view>
+      <!-- 保存默认筛选入口：把当前筛选条件存为打开页面时的默认（按账号生效，web/App 共用） -->
+      <view class="action-chip filter-entry" @click="saveTicketFilterConfig">
+        <text>存默认</text>
+      </view>
     </view>
 
     <!-- 工单状态多选弹层 -->
@@ -316,6 +320,7 @@
 import { ref, computed } from 'vue'
 import { onShow, onPullDownRefresh } from '@dcloudio/uni-app'
 import { listTicket, getTicketWorkflow } from '../../api/ticket'
+import { getCurrentUserConfig, saveCurrentUserConfig } from '../../api/userConfig'
 import {
   TICKET_STATUS_OPTIONS,
   TICKET_PROCESS_STATUS_OPTIONS,
@@ -422,6 +427,96 @@ const appliedFilters = ref({
   reporter: null,
   internalOwner: null
 })
+
+// === 默认筛选配置（sys_user_config：ticket/ticket_list_filters，web/App 共用同一配置） ===
+const FILTER_CONFIG_TYPE = 'ticket'
+const FILTER_CONFIG_KEY = 'ticket_list_filters'
+
+/**
+ * 收集当前筛选条件为可保存的配置值（与 web 端 useTicketList.collectFilterConfigValue 同构）：
+ * filters 存多选/单选/外部工单号/时间范围，web 端字段同名。
+ * @returns {object} { filters, submitTimeRange }
+ */
+function collectFilterConfigValue() {
+  return {
+    filters: {
+      statuses: [...selectedStatuses.value],
+      processStatuses: [...selectedProcessStatuses.value],
+      internalPriorities: [...selectedPriorities.value],
+      ticketNo: appliedFilters.value.ticketNo || '',
+      projectIds: [...(appliedFilters.value.projectIds || [])],
+      moduleCodes: [...(appliedFilters.value.moduleCodes || [])],
+      assignee: appliedFilters.value.assignee,
+      reporter: appliedFilters.value.reporter,
+      internalOwner: appliedFilters.value.internalOwner
+    },
+    submitTimeRange: [submitBeginDate.value || '', submitEndDate.value || '']
+  }
+}
+
+/**
+ * 应用默认筛选配置（与 web 端保存的结构互认；App 只读取自己关心的字段）。
+ * @param {object} configValue { filters: {...}, submitTimeRange: [begin, end] }
+ */
+function applyFilterConfigValue(configValue) {
+  if (!configValue || typeof configValue !== 'object') return
+  const filters = configValue.filters && typeof configValue.filters === 'object' ? configValue.filters : {}
+  selectedStatuses.value = Array.isArray(filters.statuses) ? [...filters.statuses] : []
+  selectedProcessStatuses.value = Array.isArray(filters.processStatuses) ? [...filters.processStatuses] : []
+  selectedPriorities.value = Array.isArray(filters.internalPriorities) ? [...filters.internalPriorities] : []
+  appliedFilters.value = {
+    ticketNo: String(filters.ticketNo || ''),
+    projectIds: Array.isArray(filters.projectIds) ? [...filters.projectIds] : [],
+    moduleCodes: Array.isArray(filters.moduleCodes) ? [...filters.moduleCodes] : [],
+    assignee: filters.assignee && typeof filters.assignee === 'object' ? filters.assignee : null,
+    reporter: filters.reporter && typeof filters.reporter === 'object' ? filters.reporter : null,
+    internalOwner: filters.internalOwner && typeof filters.internalOwner === 'object' ? filters.internalOwner : null
+  }
+  if (Array.isArray(configValue.submitTimeRange) && configValue.submitTimeRange.length === 2) {
+    submitBeginDate.value = configValue.submitTimeRange[0] || ''
+    submitEndDate.value = configValue.submitTimeRange[1] || ''
+  }
+}
+
+/**
+ * 加载用户默认筛选配置并应用（仅在首次进入且列表未加载时调用一次）。
+ * 配置不存在或接口失败时保持内置默认，不阻塞列表加载。
+ */
+async function loadTicketFilterConfig() {
+  try {
+    const res = await getCurrentUserConfig(FILTER_CONFIG_TYPE, FILTER_CONFIG_KEY)
+    if (res && res.data && res.data.configValue) {
+      applyFilterConfigValue(res.data.configValue)
+    }
+  } catch (e) {
+    console.warn('[list] 默认筛选配置加载失败，使用内置默认', e)
+  }
+}
+
+/**
+ * 保存当前筛选条件为默认配置：二次确认后覆盖保存（按账号生效，web/App 共用）。
+ */
+function saveTicketFilterConfig() {
+  uni.showModal({
+    title: '保存默认筛选',
+    content: '将把当前筛选条件保存为您打开工单列表时的默认筛选（按账号生效，App 与网页端共用）。已有默认筛选会被覆盖，是否继续？',
+    confirmText: '保存',
+    success: async (res) => {
+      if (!res.confirm) return
+      try {
+        await saveCurrentUserConfig({
+          configType: FILTER_CONFIG_TYPE,
+          configKey: FILTER_CONFIG_KEY,
+          configValue: collectFilterConfigValue(),
+          remark: '工单列表默认筛选配置（web/app 共用）'
+        })
+        uni.showToast({ title: '已保存，下次打开生效', icon: 'none' })
+      } catch (e) {
+        uni.showToast({ title: e.message || '保存失败', icon: 'none' })
+      }
+    }
+  })
+}
 
 const ticketList = ref([])
 const pageNum = ref(1)
@@ -821,6 +916,9 @@ function goMine() {
   uni.navigateTo({ url: ROUTE_MINE })
 }
 
+// 默认筛选配置加载标记：仅首次进入加载一次（应用后按配置拉首屏列表）
+let filterConfigLoaded = false
+
 // 每次显示页面时未加载过则加载（从详情返回时如果列表已有数据不重复请求）
 onShow(() => {
   // 未登录直接跳登录页（App.vue 已处理主链路，这里兜底）
@@ -836,7 +934,9 @@ onShow(() => {
     loadWorkflowStatus()
   }
   if (ticketList.value.length === 0 && !loading.value) {
-    fetchList({ reset: true })
+    // 首次进入：先应用用户默认筛选配置（失败/缺失用内置默认），再拉首屏列表
+    const firstLoad = filterConfigLoaded ? Promise.resolve() : loadTicketFilterConfig().finally(() => { filterConfigLoaded = true })
+    firstLoad.then(() => fetchList({ reset: true }))
   }
 })
 </script>

@@ -402,6 +402,11 @@
           <el-button plain icon="Setting" @click="columnConfigOpen = true">列设置</el-button>
         </el-col>
         <el-col :span="1.5">
+          <el-tooltip content="把当前筛选条件保存为打开页面时的默认筛选（按账号生效，web/App 共用）" placement="top">
+            <el-button plain icon="Filter" @click="handleSaveDefaultFilters">存为默认筛选</el-button>
+          </el-tooltip>
+        </el-col>
+        <el-col :span="1.5">
           <el-button
             plain
             icon="Tickets"
@@ -1758,6 +1763,7 @@
   import UserSelect from './components/UserSelect.vue';
   import TicketDetailWithList from './components/TicketDetailWithList.vue';
   import { Delete, Edit, Link, MoreFilled, Search, SwitchButton, User, View } from '@element-plus/icons-vue';
+  import { ElMessageBox } from 'element-plus';
   import { useRoute, useRouter } from 'vue-router';
   import { useWorkflow } from './hooks/useWorkflow';
   import { useOptions } from './hooks/useOptions';
@@ -1793,6 +1799,8 @@
     saveTicketColumnConfig,
     resetTicketColumnConfig,
     isTicketColumnVisible,
+    loadTicketFilterConfig,
+    saveTicketFilterConfig,
     getList,
     handleTicketSortChange,
     resolveTicketDetailUrl,
@@ -2496,6 +2504,28 @@
     window.open(resolved.href, '_blank', 'noopener');
   }
 
+  /**
+   * 保存当前筛选条件为用户默认筛选配置（按账号隔离，web/App 共用同一配置）。
+   * 保存前二次确认：提示会覆盖已有配置、且两端（web/App）打开工单列表时都按此默认筛选加载。
+   */
+  async function handleSaveDefaultFilters() {
+    try {
+      await ElMessageBox.confirm(
+        '将把当前筛选条件保存为您打开工单列表时的默认筛选（按账号生效，App 与网页端共用）。已有默认筛选会被覆盖，是否继续？',
+        '保存默认筛选确认',
+        { type: 'warning', confirmButtonText: '保存', cancelButtonText: '取消' }
+      );
+    } catch (e) {
+      return; // 用户取消
+    }
+    try {
+      await saveTicketFilterConfig();
+      proxy.$modal.msgSuccess('默认筛选已保存，下次打开工单列表生效');
+    } catch (e) {
+      proxy.$modal.msgError('保存默认筛选失败');
+    }
+  }
+
   function handleUpdate(row) {
     reset();
     // 使用轻量编辑详情接口：仅回填表单所需字段，避免加载消息、快照和相似工单导致弹窗打开缓慢
@@ -2863,7 +2893,10 @@
       detailOpen.value = true;
       return;
     }
-    getList();
+    // 先应用用户默认筛选配置（按账号隔离，web/App 共用），再拉取列表
+    loadTicketFilterConfig().finally(() => {
+      getList();
+    });
   });
 </script>
 
