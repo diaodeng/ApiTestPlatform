@@ -13,7 +13,7 @@
       </view>
     </view>
 
-    <!-- 搜索栏（当前 Tab） -->
+    <!-- 搜索栏（当前 Tab）：搜索框 + 项目chip（仅用例 Tab）+ 筛选chip（更多筛选抽屉，低频项默认收起） -->
     <view class="search-bar">
       <view class="search-box">
         <text class="search-icon">🔍</text>
@@ -30,6 +30,123 @@
       <view v-if="activeTab === 'case'" class="project-chip" :class="{ active: !!projectFilter }" @click="openProjectPicker">
         <text>{{ projectFilterName || '项目' }}</text>
         <text class="chip-arrow">▾</text>
+      </view>
+      <!-- 仅自己的数据 chip（仅用例/报告 Tab，默认选中，对齐 web 端 onlySelf 默认 true；点按切换即生效） -->
+      <view
+        v-if="activeTab === 'case' || activeTab === 'report'"
+        class="project-chip"
+        :class="{ active: onlySelf }"
+        @click="toggleOnlySelf"
+      >
+        <text>仅自己</text>
+      </view>
+      <!-- 更多筛选入口：角标显示抽屉内已生效条件数（对齐工单列表交互） -->
+      <view class="project-chip filter-entry" :class="{ active: drawerFilterCount > 0 }" @click="openFilterDrawer">
+        <text>筛选{{ drawerFilterCount ? `·${drawerFilterCount}` : '' }}</text>
+        <text class="chip-arrow">▸</text>
+      </view>
+    </view>
+
+    <!-- 更多筛选抽屉（低频筛选统一收口，字段随 Tab 差异化，对齐 web 端列表筛选） -->
+    <view v-if="filterDrawerVisible" class="popup-mask" @click="filterDrawerVisible = false">
+      <view class="picker-body" @click.stop>
+        <view class="picker-head">
+          <text class="picker-title">更多筛选</text>
+          <text class="picker-clear" @click="resetFilters">重置</text>
+        </view>
+        <scroll-view scroll-y class="picker-scroll">
+          <!-- API用例 Tab：用例ID / 模块 / 状态 -->
+          <template v-if="activeTab === 'case'">
+            <view class="drawer-field">
+              <text class="drawer-label">用例ID</text>
+              <input
+                v-model="filterDraft.caseId"
+                class="drawer-input"
+                type="number"
+                placeholder="按用例ID精确搜索"
+                placeholder-class="input-placeholder"
+              />
+            </view>
+            <view class="drawer-field">
+              <text class="drawer-label">所属模块</text>
+              <view v-if="moduleLoading" class="picker-tip"><text>模块加载中...</text></view>
+              <view v-else class="chip-select-row">
+                <view
+                  v-for="m in moduleOptions"
+                  :key="m.moduleId"
+                  class="option-chip"
+                  :class="{ selected: filterDraft.moduleId === m.moduleId }"
+                  @click="pickModule(m.moduleId)"
+                >
+                  <text>{{ m.moduleName || m.moduleId }}</text>
+                </view>
+                <text v-if="moduleOptions.length === 0" class="picker-tip">（该项目下无模块）</text>
+              </view>
+            </view>
+            <view class="drawer-field">
+              <text class="drawer-label">状态</text>
+              <view class="chip-select-row">
+                <view
+                  v-for="s in CASE_STATUS_OPTIONS"
+                  :key="`cs${s.value}`"
+                  class="option-chip"
+                  :class="{ selected: filterDraft.status === s.value }"
+                  @click="pickDrawerStatus(filterDraft.status === s.value ? null : s.value)"
+                >
+                  <text>{{ s.label }}</text>
+                </view>
+              </view>
+            </view>
+          </template>
+          <!-- 测试套件 Tab：状态 -->
+          <template v-else-if="activeTab === 'suite'">
+            <view class="drawer-field">
+              <text class="drawer-label">状态</text>
+              <view class="chip-select-row">
+                <view
+                  v-for="s in SUITE_STATUS_OPTIONS"
+                  :key="`ss${s.value}`"
+                  class="option-chip"
+                  :class="{ selected: filterDraft.status === s.value }"
+                  @click="pickDrawerStatus(filterDraft.status === s.value ? null : s.value)"
+                >
+                  <text>{{ s.label }}</text>
+                </view>
+              </view>
+            </view>
+          </template>
+          <!-- 报告 Tab：报告ID / 状态 -->
+          <template v-else>
+            <view class="drawer-field">
+              <text class="drawer-label">报告ID</text>
+              <input
+                v-model="filterDraft.reportId"
+                class="drawer-input"
+                type="number"
+                placeholder="按报告ID精确搜索"
+                placeholder-class="input-placeholder"
+              />
+            </view>
+            <view class="drawer-field">
+              <text class="drawer-label">状态</text>
+              <view class="chip-select-row">
+                <view
+                  v-for="s in CASE_RUN_STATUS_OPTIONS"
+                  :key="`rs${s.value}`"
+                  class="option-chip"
+                  :class="{ selected: filterDraft.status === s.value }"
+                  @click="pickDrawerStatus(filterDraft.status === s.value ? null : s.value)"
+                >
+                  <text>{{ s.label }}</text>
+                </view>
+              </view>
+            </view>
+          </template>
+        </scroll-view>
+        <view class="drawer-actions">
+          <text class="drawer-btn drawer-btn-reset" @click="filterDrawerVisible = false">取消</text>
+          <text class="drawer-btn drawer-btn-apply" @click="applyFilters">查询</text>
+        </view>
       </view>
     </view>
 
@@ -159,7 +276,7 @@
  */
 import { ref, computed, reactive, onUnmounted } from 'vue'
 import { onShow, onHide, onPullDownRefresh, onReachBottom } from '@dcloudio/uni-app'
-import { listCase, listSuite, listReport, listProjectOptions } from '../../api/case'
+import { listCase, listSuite, listReport, listProjectOptions, listModuleOptions } from '../../api/case'
 import {
   CASE_STATUS_OPTIONS,
   SUITE_STATUS_OPTIONS,
@@ -199,6 +316,18 @@ const projectLoading = ref(false)
 const projectOptions = ref([])
 const projectFilter = ref(null)
 
+/** 仅自己的数据（用例/报告 Tab；web 端默认勾选 onlySelf=true，App 同口径默认选中） */
+const onlySelf = ref(true)
+
+/** 更多筛选抽屉：可见性 + 草稿（抽屉内点「查询」才应用到查询）+ 已生效条件 */
+const filterDrawerVisible = ref(false)
+const filterDraft = ref({ caseId: '', moduleId: null, reportId: '', status: null })
+const appliedFilters = ref({ caseId: '', moduleId: null, reportId: '', status: null })
+
+/** 模块下拉选项（用例 Tab，随项目联动加载；模块接口需先选项目） */
+const moduleOptions = ref([])
+const moduleLoading = ref(false)
+
 /** 执行弹窗状态 */
 const runVisible = ref(false)
 const runTarget = ref({ runType: 1, ids: [], name: '' })
@@ -236,7 +365,10 @@ const searchPlaceholder = computed(() => {
 
 /** 当前 Tab 空态文案 */
 const currentEmptyText = computed(() => {
-  if (currentState.value.search || (activeTab.value === 'case' && projectFilter.value)) {
+  const filtered = currentState.value.search
+    || (activeTab.value === 'case' && projectFilter.value)
+    || drawerFilterCount.value > 0
+  if (filtered) {
     return '没有符合条件的数据'
   }
   if (activeTab.value === 'case') return '暂无用例'
@@ -260,6 +392,16 @@ const projectFilterName = computed(() => {
   if (!projectFilter.value) return ''
   const found = projectOptions.value.find((item) => item.projectId === projectFilter.value)
   return found ? found.projectName || found.projectId : ''
+})
+
+/** 更多筛选抽屉已生效条件数（用于入口角标） */
+const drawerFilterCount = computed(() => {
+  let count = 0
+  if (appliedFilters.value.caseId) count += 1
+  if (appliedFilters.value.moduleId) count += 1
+  if (appliedFilters.value.reportId) count += 1
+  if (appliedFilters.value.status != null) count += 1
+  return count
 })
 
 /**
@@ -336,9 +478,13 @@ async function fetchCases({ reset = false } = {}) {
   if (reset) state.pageNum = 1
   state.loading = true
   try {
-    const query = { pageNum: state.pageNum, pageSize: PAGE_SIZE }
+    const query = { pageNum: state.pageNum, pageSize: PAGE_SIZE, onlySelf: onlySelf.value }
     if (state.search.trim()) query.caseName = state.search.trim()
     if (projectFilter.value) query.projectId = projectFilter.value
+    // 更多筛选（对齐 web 端用例列表：ID 精确 / 模块 / 状态）
+    if (appliedFilters.value.caseId) query.caseId = appliedFilters.value.caseId
+    if (appliedFilters.value.moduleId) query.moduleId = appliedFilters.value.moduleId
+    if (appliedFilters.value.status != null) query.status = appliedFilters.value.status
     const res = await listCase(query)
     const rows = res.rows || []
     state.total = Number(res.total || 0)
@@ -362,8 +508,10 @@ async function fetchSuites({ reset = false } = {}) {
   if (reset) state.pageNum = 1
   state.loading = true
   try {
-    const query = { pageNum: state.pageNum, pageSize: PAGE_SIZE }
+    const query = { pageNum: state.pageNum, pageSize: PAGE_SIZE, onlySelf: false }
     if (state.search.trim()) query.suiteName = state.search.trim()
+    // 更多筛选（对齐 web 端套件列表：状态）
+    if (appliedFilters.value.status != null) query.status = appliedFilters.value.status
     const res = await listSuite(query)
     const rows = res.rows || []
     state.total = Number(res.total || 0)
@@ -387,8 +535,11 @@ async function fetchReports({ reset = false, silent = false } = {}) {
   if (reset) state.pageNum = 1
   if (!silent) state.loading = true
   try {
-    const query = { pageNum: state.pageNum, pageSize: PAGE_SIZE }
+    const query = { pageNum: state.pageNum, pageSize: PAGE_SIZE, onlySelf: onlySelf.value }
     if (state.search.trim()) query.reportName = state.search.trim()
+    // 更多筛选（对齐 web 端报告列表：报告ID 精确 / 状态）
+    if (appliedFilters.value.reportId) query.reportId = appliedFilters.value.reportId
+    if (appliedFilters.value.status != null) query.status = appliedFilters.value.status
     const res = await listReport(query)
     const rows = res.rows || []
     state.total = Number(res.total || 0)
@@ -442,13 +593,91 @@ async function openProjectPicker() {
 }
 
 /**
- * 应用项目筛选（传 null 表示全部）。
+ * 应用项目筛选（传 null 表示全部）。切换项目后清空已选模块并重拉模块选项。
  * @param {object|null} project 项目选项
  */
 function applyProjectFilter(project) {
   projectFilter.value = project ? project.projectId : null
   projectPickerVisible.value = false
+  // 项目变化后模块列表随之变化，清空模块筛选避免残留失效条件
+  filterDraft.value.moduleId = null
+  appliedFilters.value.moduleId = null
+  moduleOptions.value = []
   fetchCases({ reset: true })
+}
+
+/**
+ * 切换"仅自己的数据"（即点即生效，重查当前 Tab）。
+ */
+function toggleOnlySelf() {
+  onlySelf.value = !onlySelf.value
+  fetchCurrent({ reset: true })
+}
+
+/**
+ * 打开更多筛选抽屉：草稿回填为已生效条件；用例 Tab 时按当前项目拉取模块选项。
+ */
+async function openFilterDrawer() {
+  filterDraft.value = { ...appliedFilters.value }
+  filterDrawerVisible.value = true
+  if (activeTab.value === 'case' && projectFilter.value) {
+    await loadModuleOptions(projectFilter.value)
+  }
+}
+
+/**
+ * 拉取指定项目下的模块选项（/hrm/module/selectModuleList，随项目联动）。
+ * @param {number} projectId 项目 ID
+ */
+async function loadModuleOptions(projectId) {
+  moduleLoading.value = true
+  try {
+    const res = await listModuleOptions({ projectId })
+    moduleOptions.value = Array.isArray(res.data) ? res.data : []
+  } catch (error) {
+    moduleOptions.value = []
+  } finally {
+    moduleLoading.value = false
+  }
+}
+
+/**
+ * 抽屉内选择模块（再次点击取消选择）。
+ * @param {number} moduleId 模块 ID
+ */
+function pickModule(moduleId) {
+  filterDraft.value.moduleId = filterDraft.value.moduleId === moduleId ? null : moduleId
+}
+
+/**
+ * 抽屉内选择状态（再次点击取消选择）。
+ * @param {number|null} value 状态值，null 表示全部
+ */
+function pickDrawerStatus(value) {
+  filterDraft.value.status = value
+}
+
+/**
+ * 应用筛选：草稿同步到已生效条件并回到第一页重查当前 Tab。
+ */
+function applyFilters() {
+  appliedFilters.value = {
+    caseId: String(filterDraft.value.caseId || '').trim(),
+    moduleId: filterDraft.value.moduleId,
+    reportId: String(filterDraft.value.reportId || '').trim(),
+    status: filterDraft.value.status
+  }
+  filterDrawerVisible.value = false
+  fetchCurrent({ reset: true })
+}
+
+/**
+ * 重置筛选：清空草稿与已生效条件并重查（保持抽屉打开便于继续筛选）。
+ */
+function resetFilters() {
+  filterDraft.value = { caseId: '', moduleId: null, reportId: '', status: null }
+  appliedFilters.value = { caseId: '', moduleId: null, reportId: '', status: null }
+  fetchCurrent({ reset: true })
 }
 
 /**
@@ -662,6 +891,65 @@ onReachBottom(() => {
 .picker-option-line.selected {
   color: #409eff;
   font-weight: 600;
+}
+/* 更多筛选抽屉：字段与 chip 选择 */
+.filter-entry {
+  margin-left: 12rpx;
+}
+.drawer-field {
+  margin-bottom: 24rpx;
+}
+.drawer-label {
+  display: block;
+  margin-bottom: 12rpx;
+  font-size: 26rpx;
+  font-weight: 600;
+  color: #606266;
+}
+.drawer-input {
+  height: 68rpx;
+  padding: 0 20rpx;
+  background-color: #f5f6fa;
+  border-radius: 10rpx;
+  font-size: 26rpx;
+  color: #303133;
+}
+.chip-select-row {
+  display: flex;
+  flex-wrap: wrap;
+}
+.option-chip {
+  padding: 10rpx 24rpx;
+  margin: 0 16rpx 16rpx 0;
+  border-radius: 28rpx;
+  background-color: #f0f2f5;
+  font-size: 24rpx;
+  color: #606266;
+}
+.option-chip.selected {
+  background-color: #ecf5ff;
+  color: #409eff;
+  font-weight: 600;
+}
+.drawer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  margin-top: 12rpx;
+}
+.drawer-btn {
+  padding: 12rpx 40rpx;
+  margin-left: 20rpx;
+  border-radius: 10rpx;
+  font-size: 26rpx;
+}
+.drawer-btn-reset {
+  background-color: #f0f2f5;
+  color: #606266;
+}
+.drawer-btn-apply {
+  background-color: #409eff;
+  color: #ffffff;
 }
 /* 卡片 */
 .item-card {

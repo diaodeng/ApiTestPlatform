@@ -87,6 +87,16 @@ export const SUITE_STATUS_OPTIONS = [
   { label: '正常', value: 2, color: 'success' }
 ]
 
+// 执行方式枚举（后端 RunTypeEnum，与 web 端字典 hrm_run_way 同款取值；执行明细 run_type 筛选用）
+export const CASE_RUN_TYPE_OPTIONS = [
+  { label: 'CaseRun', value: 1 },
+  { label: 'ModelRun', value: 2 },
+  { label: 'SuiteRun', value: 4 },
+  { label: 'ProjectRun', value: 8 },
+  { label: 'Api', value: 16 },
+  { label: 'CaseDebug', value: 32 }
+]
+
 // 执行步骤类型枚举（后端 TstepTypeEnum）
 export const STEP_TYPE_OPTIONS = [
   { label: 'HTTP', value: 1 },

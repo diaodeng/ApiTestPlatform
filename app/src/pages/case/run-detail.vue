@@ -48,11 +48,9 @@
           </view>
         </view>
 
-        <!-- 请求（执行历史保存的是变量渲染后的实际请求） -->
+        <!-- 请求（执行历史保存的是变量渲染后的实际请求；Query/头/体分 Tab 展示，按钮独立于响应区） -->
         <view v-if="step.request" class="section">
-          <view class="section-head">
-            <text class="section-title">请求</text>
-          </view>
+          <text class="section-title">请求</text>
           <view class="kv-line">
             <text class="kv-label">Method</text>
             <text class="kv-value" selectable>{{ step.request.method || '-' }}</text>
@@ -61,56 +59,85 @@
             <text class="kv-label">URL</text>
             <text class="kv-value" selectable>{{ step.request.url || '-' }}</text>
           </view>
-          <!-- Query 参数 / 请求头：键值对逐行展示 -->
-          <template v-if="step.request.params.length">
-            <text class="kv-subtitle">Query 参数</text>
-            <view v-for="(pair, pairIndex) in step.request.params" :key="`p${pairIndex}`" class="kv-line">
+          <!-- 参数/头/体分页签 -->
+          <view class="tab-bar">
+            <text class="tab-item" :class="{ active: getReqTab(index) === 'params' }" @click="setReqTab(index, 'params')">Query参数</text>
+            <text class="tab-item" :class="{ active: getReqTab(index) === 'headers' }" @click="setReqTab(index, 'headers')">请求头</text>
+            <text class="tab-item" :class="{ active: getReqTab(index) === 'body' }" @click="setReqTab(index, 'body')">请求体</text>
+          </view>
+          <!-- Query 参数 -->
+          <template v-if="getReqTab(index) === 'params'">
+            <view v-if="step.request.params.length" v-for="(pair, pairIndex) in step.request.params" :key="`p${pairIndex}`" class="kv-line">
               <text class="kv-label" selectable>{{ pair.key }}</text>
               <text class="kv-value" selectable>{{ pair.value }}</text>
             </view>
+            <text v-else class="empty-hint">（无 Query 参数）</text>
           </template>
-          <template v-if="step.request.headers.length">
-            <text class="kv-subtitle">请求头</text>
-            <view v-for="(pair, pairIndex) in step.request.headers" :key="`h${pairIndex}`" class="kv-line">
+          <!-- 请求头 -->
+          <template v-else-if="getReqTab(index) === 'headers'">
+            <view v-if="step.request.headers.length" v-for="(pair, pairIndex) in step.request.headers" :key="`h${pairIndex}`" class="kv-line">
               <text class="kv-label" selectable>{{ pair.key }}</text>
               <text class="kv-value" selectable>{{ pair.value }}</text>
             </view>
+            <text v-else class="empty-hint">（无请求头；仅步骤级启用的请求头会随执行历史保存，环境/用例配置级请求头不在此展示）</text>
           </template>
-          <!-- 请求体：JSON / Data，支持格式化切换（换行 + 缩进） -->
-          <template v-if="step.request.jsonText">
-            <view class="section-head">
-              <text class="kv-subtitle">请求体 JSON</text>
-              <text class="format-toggle" @click="toggleBodyFormat(index)">格式化：{{ isBodyFormatted(index) ? '开' : '关' }}</text>
-            </view>
-            <text class="code-block" :class="{ 'code-block-nowrap': !isWrapped(index) }" selectable>{{ displayBodyText(index, step.request.jsonText, step.request.dataText) }}</text>
-          </template>
-          <template v-if="step.request.dataText">
-            <text class="kv-subtitle">请求体 Data</text>
-            <text class="code-block" :class="{ 'code-block-nowrap': !isWrapped(index) }" selectable>{{ step.request.dataText }}</text>
+          <!-- 请求体：JSON / Data，格式化与换行按钮独立于响应区 -->
+          <template v-else>
+            <template v-if="step.request.jsonText">
+              <view class="toolbar-row">
+                <text class="kv-subtitle">请求体 JSON</text>
+                <view class="head-toggles">
+                  <text class="format-toggle" @click="toggleReqFormat(index)">格式化：{{ isReqFormatted(index) ? '开' : '关' }}</text>
+                  <text class="format-toggle" @click="toggleReqWrap(index)">换行：{{ isReqWrapped(index) ? '开' : '关' }}</text>
+                </view>
+              </view>
+              <text class="code-block" :class="{ 'code-block-nowrap': !isReqWrapped(index) }" selectable>{{ requestJsonDisplayText(index, step.request.jsonText) }}</text>
+            </template>
+            <template v-if="step.request.dataText">
+              <view class="toolbar-row">
+                <text class="kv-subtitle">请求体 Data</text>
+                <text class="format-toggle" @click="toggleReqWrap(index)">换行：{{ isReqWrapped(index) ? '开' : '关' }}</text>
+              </view>
+              <text class="code-block" :class="{ 'code-block-nowrap': !isReqWrapped(index) }" selectable>{{ step.request.dataText }}</text>
+            </template>
+            <text v-if="!step.request.jsonText && !step.request.dataText" class="empty-hint">（无请求体）</text>
           </template>
         </view>
 
-        <!-- 响应：支持格式化切换 + 换行切换（不换行时左右滑动查看） -->
+        <!-- 响应：响应体/响应头分 Tab，格式化与换行按钮独立于请求区 -->
         <view v-if="step.response" class="section">
-          <view class="section-head">
-            <text class="section-title">响应{{ step.response.statusCode ? `（${step.response.statusCode}）` : '' }}</text>
-            <view class="head-toggles">
-              <text v-if="responseIsJson(step.response)" class="format-toggle" @click="toggleBodyFormat(index)">
-                {{ isBodyFormatted(index) ? '格式化' : '原始' }}
-              </text>
-              <text class="format-toggle" @click="toggleWrap(index)">{{ isWrapped(index) ? '换行：开' : '换行：关' }}</text>
-            </view>
+          <text class="section-title">响应{{ step.response.statusCode ? `（${step.response.statusCode}）` : '' }}</text>
+          <view class="tab-bar">
+            <text class="tab-item" :class="{ active: getRespTab(index) === 'body' }" @click="setRespTab(index, 'body')">响应体</text>
+            <text class="tab-item" :class="{ active: getRespTab(index) === 'headers' }" @click="setRespTab(index, 'headers')">响应头</text>
           </view>
-          <text class="code-block" :class="{ 'code-block-nowrap': !isWrapped(index) }" selectable>{{ responseDisplayText(index, step.response) }}</text>
+          <!-- 响应体 -->
+          <template v-if="getRespTab(index) === 'body'">
+            <view class="toolbar-row">
+              <view class="head-toggles">
+                <text v-if="responseIsJson(step.response)" class="format-toggle" @click="toggleRespFormat(index)">格式化：{{ isRespFormatted(index) ? '开' : '关' }}</text>
+                <text class="format-toggle" @click="toggleRespWrap(index)">换行：{{ isRespWrapped(index) ? '开' : '关' }}</text>
+              </view>
+            </view>
+            <text class="code-block" :class="{ 'code-block-nowrap': !isRespWrapped(index) }" selectable>{{ responseDisplayText(index, step.response) }}</text>
+          </template>
+          <!-- 响应头 -->
+          <template v-else>
+            <view v-if="step.response.headers.length" v-for="(pair, pairIndex) in step.response.headers" :key="`rh${pairIndex}`" class="kv-line">
+              <text class="kv-label" selectable>{{ pair.key }}</text>
+              <text class="kv-value" selectable>{{ pair.value }}</text>
+            </view>
+            <text v-else class="empty-hint">（无响应头）</text>
+          </template>
         </view>
 
-        <!-- 日志：支持换行切换（不换行时左右滑动查看） -->
+        <!-- 日志：换行按钮独立 -->
         <view v-if="step.logs && (step.logs.before || step.logs.after || step.logs.error)" class="section">
-          <view class="section-head">
+          <view class="toolbar-row">
             <text class="section-title">日志</text>
-            <text class="format-toggle" @click="toggleWrap(index)">{{ isWrapped(index) ? '换行：开' : '换行：关' }}</text>
+            <text class="format-toggle" @click="toggleLogWrap(index)">换行：{{ isLogWrapped(index) ? '开' : '关' }}</text>
           </view>
-          <text class="code-block" :class="{ 'code-block-nowrap': !isWrapped(index) }" selectable>{{ step.logs.error ? step.logs.error : (step.logs.before || '') + (step.logs.after || '') }}</text>
+          <text class="code-block" :class="{ 'code-block-nowrap': !isLogWrapped(index) }" selectable>{{ step.logs.error ? step.logs.error : (step.logs.before || '') + (step.logs.after || '') }}</text>
         </view>
 
         <!-- 无任何明细 -->
@@ -155,7 +182,11 @@ const steps = ref([])
 const loading = ref(false)
 /** 当前展开的步骤下标 */
 const expandedIndex = ref(null)
-/** 展开态的显示开关（按步骤下标记录，收起即清理）：formatted=格式化（请求体与响应共用），wrapped=自动换行 */
+/**
+ * 展开态的显示状态（按步骤下标记录，收起即清理）：
+ * reqTab/respTab：请求/响应区当前页签；格式化与换行按区域独立：reqFormat/reqWrap/respFormat/respWrap/logWrap。
+ * 缺省值统一在 getStepState 中兜底：页签默认首项、格式化开、换行开。
+ */
 const displayState = ref({})
 
 /** 失败步骤数（status 非 1 且有执行结果的步骤） */
@@ -164,41 +195,91 @@ const failedCount = computed(() =>
 )
 
 /**
- * 读取指定步骤的显示开关（无记录时默认：格式化开、换行开）。
+ * 读取指定步骤的显示状态（含缺省兜底：格式化开、换行开）。
  * @param {number} index 步骤下标
- * @returns {object} { formatted: boolean, wrapped: boolean }
+ * @returns {object} 显示状态对象
  */
-function getDisplayState(index) {
-  const state = displayState.value[index]
-  return { formatted: true, wrapped: true, ...state }
+function getStepState(index) {
+  return { reqTab: 'params', respTab: 'body', reqFormat: true, reqWrap: true, respFormat: true, respWrap: true, logWrap: true, ...displayState.value[index] }
 }
 
 /**
- * 切换指定步骤的格式化开关（作用于请求体与响应）。
+ * 更新指定步骤的显示状态（浅合并保留其余字段）。
  * @param {number} index 步骤下标
+ * @param {object} patch 变更的字段
  */
-function toggleBodyFormat(index) {
-  const state = getDisplayState(index)
-  displayState.value = { ...displayState.value, [index]: { ...state, formatted: !state.formatted } }
+function patchStepState(index, patch) {
+  displayState.value = { ...displayState.value, [index]: { ...getStepState(index), ...patch } }
 }
 
-/**
- * 切换指定步骤的自动换行开关（关闭时内容单行、可左右滑动）。
- * @param {number} index 步骤下标
- */
-function toggleWrap(index) {
-  const state = getDisplayState(index)
-  displayState.value = { ...displayState.value, [index]: { ...state, wrapped: !state.wrapped } }
+/** 请求区当前页签：params=Query参数 headers=请求头 body=请求体 */
+function getReqTab(index) {
+  return getStepState(index).reqTab
 }
 
-/** 指定步骤是否处于格式化状态 */
-function isBodyFormatted(index) {
-  return getDisplayState(index).formatted
+/** 响应区当前页签：body=响应体 headers=响应头 */
+function getRespTab(index) {
+  return getStepState(index).respTab
 }
 
-/** 指定步骤是否处于自动换行状态 */
-function isWrapped(index) {
-  return getDisplayState(index).wrapped
+/** 切换请求区页签 */
+function setReqTab(index, tab) {
+  patchStepState(index, { reqTab: tab })
+}
+
+/** 切换响应区页签 */
+function setRespTab(index, tab) {
+  patchStepState(index, { respTab: tab })
+}
+
+/** 请求体格式化开关（独立于响应） */
+function isReqFormatted(index) {
+  return getStepState(index).reqFormat
+}
+
+/** 请求体换行开关（独立于响应与日志） */
+function isReqWrapped(index) {
+  return getStepState(index).reqWrap
+}
+
+/** 响应格式化开关（独立于请求） */
+function isRespFormatted(index) {
+  return getStepState(index).respFormat
+}
+
+/** 响应换行开关（独立于请求与日志） */
+function isRespWrapped(index) {
+  return getStepState(index).respWrap
+}
+
+/** 日志换行开关（独立） */
+function isLogWrapped(index) {
+  return getStepState(index).logWrap
+}
+
+/** 切换请求体格式化 */
+function toggleReqFormat(index) {
+  patchStepState(index, { reqFormat: !isReqFormatted(index) })
+}
+
+/** 切换请求体换行 */
+function toggleReqWrap(index) {
+  patchStepState(index, { reqWrap: !isReqWrapped(index) })
+}
+
+/** 切换响应格式化 */
+function toggleRespFormat(index) {
+  patchStepState(index, { respFormat: !isRespFormatted(index) })
+}
+
+/** 切换响应换行 */
+function toggleRespWrap(index) {
+  patchStepState(index, { respWrap: !isRespWrapped(index) })
+}
+
+/** 切换日志换行 */
+function toggleLogWrap(index) {
+  patchStepState(index, { logWrap: !isLogWrapped(index) })
 }
 
 /**
@@ -225,20 +306,18 @@ function responseIsJson(response) {
  */
 function responseDisplayText(index, response) {
   const raw = responseRawText(response)
-  if (!getDisplayState(index).formatted) return raw
+  if (!isRespFormatted(index)) return raw
   return prettyJsonText(raw)
 }
 
 /**
- * 请求体展示文本：格式化开关打开时 JSON 请求体已按两空格缩进归一化，
- * 关闭时回退为紧凑原文（去除格式化带来的换行缩进不可逆，这里直接用原始 JSON 紧凑串）。
+ * 请求体 JSON 展示文本：格式化开=两空格缩进（归一化时已格式化），关=紧凑单行原文。
  * @param {number} index 步骤下标
  * @param {string} jsonText 归一化后的 JSON 文本（默认已格式化）
- * @param {string} dataText 归一化后的 Data 文本
  * @returns {string} 展示文本
  */
-function displayBodyText(index, jsonText, dataText) {
-  if (getDisplayState(index).formatted) return jsonText
+function requestJsonDisplayText(index, jsonText) {
+  if (isReqFormatted(index)) return jsonText
   try {
     return JSON.stringify(JSON.parse(jsonText))
   } catch (error) {
@@ -437,19 +516,57 @@ onLoad((options) => {
   font-weight: 600;
   color: #606266;
 }
-/* 区块标题行：标题 + 右侧切换按钮 */
-.section-head {
+/* 工具行：标题/空 + 右侧独立切换按钮 */
+.toolbar-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   margin-bottom: 10rpx;
 }
-.section-head .section-title {
+.toolbar-row .section-title,
+.toolbar-row .kv-subtitle {
   margin-bottom: 0;
 }
 .head-toggles {
   display: flex;
   align-items: center;
+}
+/* 请求/响应区内的小页签（Query参数/请求头/请求体、响应体/响应头） */
+.tab-bar {
+  display: flex;
+  align-items: center;
+  margin-top: 12rpx;
+  margin-bottom: 12rpx;
+  border-bottom: 1rpx solid #f0f2f5;
+}
+.tab-item {
+  position: relative;
+  padding: 12rpx 20rpx;
+  font-size: 24rpx;
+  color: #909399;
+}
+.tab-item.active {
+  color: #409eff;
+  font-weight: 600;
+}
+.tab-item.active::after {
+  content: '';
+  position: absolute;
+  left: 20rpx;
+  right: 20rpx;
+  bottom: 0;
+  height: 4rpx;
+  border-radius: 4rpx;
+  background-color: #409eff;
+}
+/* Tab 内空态提示 */
+.empty-hint {
+  display: block;
+  padding: 16rpx;
+  background-color: #fafafa;
+  border-radius: 8rpx;
+  font-size: 22rpx;
+  color: #c0c4cc;
 }
 /* 格式化/换行切换按钮 */
 .format-toggle {

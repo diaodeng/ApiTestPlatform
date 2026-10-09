@@ -10,7 +10,8 @@ import { get, post } from '../utils/request'
 
 /**
  * 分页查询 API 用例列表（type=3 固定为"用例"类型，web 端同款必传）。
- * @param {object} query 查询条件（camelCase）：pageNum/pageSize/caseName(模糊)/projectId/status
+ * @param {object} query 查询条件（camelCase）：pageNum/pageSize/caseName(模糊)/projectId/moduleId/
+ *   caseId(精确)/status/onlySelf(仅自己的数据，web 端默认 true)
  * @returns {Promise<object>} { code, rows, total }，行含 caseId/caseName/projectName/moduleName/status/updateTime
  */
 export function listCase(query = {}) {
@@ -35,6 +36,15 @@ export function listProjectOptions() {
 }
 
 /**
+ * 查询模块下拉选项（不分页，随项目联动；web 端 selectModulList 同款接口）。
+ * @param {object} query 查询条件：projectId（项目 ID，用于过滤该项目下模块）
+ * @returns {Promise<object>} data: [{ moduleId, moduleName }]
+ */
+export function listModuleOptions(query = {}) {
+  return get('/hrm/module/selectModuleList', query)
+}
+
+/**
  * 查询环境下拉选项（执行弹窗用，后端已按 isSelf 优先排序）。
  * @returns {Promise<object>} data: [{ envId, envName, envUrl }]
  */
@@ -56,7 +66,7 @@ export function submitCaseRun(data) {
 
 /**
  * 分页查询执行报告列表。
- * @param {object} query 查询条件：pageNum/pageSize/reportName(模糊)/reportId/status/onlySelf
+ * @param {object} query 查询条件：pageNum/pageSize/reportName(模糊)/reportId/status/onlySelf(仅自己的数据，web 端默认 true)
  * @returns {Promise<object>} { code, rows, total }，行含 reportId/reportName/status/
  *   total/success/startAt/testDuration/createBy；status=9 执行中，1=成功 2=失败
  */
@@ -66,7 +76,9 @@ export function listReport(query = {}) {
 
 /**
  * 分页查询执行明细（reportId 与 runId 必须至少传一个，否则后端返回空）。
- * @param {object} query 查询条件：reportId?/runId?/pageNum/pageSize/runName?/status?
+ * @param {object} query 查询条件：reportId?/runId?/pageNum/pageSize/runName?(模糊)/status?/
+ *   detailId?(精确)/runType?(执行方式精确：1用例 2模型 4套件 8项目 16接口 32用例调试)/
+ *   detailBeginTime?+detailEndTime?(YYYY-MM-DD，按 runStartTime 日闭区间过滤)
  * @returns {Promise<object>} { code, rows, total }，行含 detailId/runId/reportId/
  *   runName/runType/status/runStartTime/runEndTime/runDuration
  */
