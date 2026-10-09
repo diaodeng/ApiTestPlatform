@@ -139,7 +139,7 @@
             <el-form-item label="测试数据" prop="testData">
               <template #label>
                 测试数据
-                <JobDocHelp :task-key="QTR_TASK_KEY" @fill-example="handleFillExample" />
+                <JobDocHelp :task-key="QTR_TASK_KEY" owner="qtr" @fill-example="handleFillExample" />
               </template>
               <RunDataConfig v-model:run-ids="runIds" v-model:run-type="runType"></RunDataConfig>
             </el-form-item>
@@ -274,7 +274,7 @@
         <el-descriptions-item label="任务ID">{{ form.taskId }}</el-descriptions-item>
         <el-descriptions-item label="任务名称">
           {{ form.taskName }}
-          <JobDocHelp :task-key="form.taskKey || QTR_TASK_KEY" />
+          <JobDocHelp :task-key="form.taskKey || QTR_TASK_KEY" owner="qtr" />
         </el-descriptions-item>
         <el-descriptions-item label="执行方式">{{ executionModeLabel(form.executionMode) }}</el-descriptions-item>
         <el-descriptions-item label="队列">{{ form.queueName }}</el-descriptions-item>

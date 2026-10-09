@@ -35,7 +35,8 @@ import { ElMessage } from "element-plus";
 import MarkdownIt from "markdown-it";
 import hljs from "highlight.js";
 import "highlight.js/styles/default.css";
-import { getTaskDoc } from "@/api/monitor/job";
+import { getTaskDoc as getMonitorTaskDoc } from "@/api/monitor/job";
+import { getTaskDoc as getQtrTaskDoc } from "@/api/qtr/job";
 
 const props = defineProps({
   /** 任务注册键，切换后点击问号按当前键取说明 */
@@ -52,6 +53,11 @@ const props = defineProps({
   docAnchor: {
     type: String,
     default: ""
+  },
+  /** 接口归属：monitor=系统任务接口；qtr=QTR 任务接口（QTR 用户无 monitor:job:query 权限） */
+  owner: {
+    type: String,
+    default: "monitor"
   }
 });
 
@@ -104,8 +110,10 @@ async function loadDoc() {
   }
   loading.value = true;
   try {
-    const response = await getTaskDoc(props.taskKey);
-    const data = response.data || {};
+    // 拦截器成功时返回完整响应体（{code,msg,taskKey,hasDoc,doc,...}），字段直接在顶层
+    const fetcher = props.owner === "qtr" ? getQtrTaskDoc : getMonitorTaskDoc;
+    const response = await fetcher(props.taskKey);
+    const data = response || {};
     hasDoc.value = !!data.hasDoc;
     docText.value = data.doc || "";
     exampleJson.value = data.exampleJson || "";
