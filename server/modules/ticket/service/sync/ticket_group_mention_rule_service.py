@@ -41,12 +41,16 @@ class TicketGroupMentionRuleService:
     # ---------------- 配置归一化 ----------------
 
     @classmethod
-    def normalize_rules(cls, value: Any) -> list[dict[str, Any]]:
+    def normalize_rules(cls, value: Any, *, strict: bool = False) -> list[dict[str, Any]]:
         """
         归一化规则列表配置。
 
         :param value: 原始配置（可能为 None/字典/列表）。
-        :return: 规范化后的规则列表；非法规则被剔除并记日志。
+        :param strict: 严格模式开关。False（默认）为历史行为：语法错误的规则剔除并记日志；
+            True 为配置保存链路使用：任何一条规则条件语法错误直接抛 ValueError，
+            避免用户输入被静默丢弃后误以为保存成功。
+        :return: 规范化后的规则列表（strict=False 时非法规则被剔除）。
+        :raises ValueError: strict=True 且存在条件语法错误的规则。
         """
         rules_raw = value if isinstance(value, list) else []
         normalized: list[dict[str, Any]] = []
@@ -60,16 +64,28 @@ class TicketGroupMentionRuleService:
                 try:
                     evaluate_ticket_condition(condition, {})
                 except SyntaxError as e:
+                    if strict:
+                        # 严格模式：指明第几条规则与错误详情，让用户知道改哪里。
+                        name_suffix = f"（{name}）" if name else ""
+                        raise ValueError(
+                            f"第 {index + 1} 条圈人规则{name_suffix}的条件表达式语法错误：{e}"
+                        ) from e
                     logger.warning(
                         f"圈人规则条件表达式语法错误，规则已跳过: index={index}, name={name or '-'}, error={e}"
                     )
                     continue
                 except Exception as e:
                     # 空字段字典求值可能报字段缺失以外的异常，语法层面通过即保留，运行期再兜底。
-                    logger.warning(
-                        f"圈人规则条件表达式预编译异常（保留，运行期兜底）: index={index}, "
-                        f"name={name or '-'}, error={e}"
-                    )
+                    if strict:
+                        logger.info(
+                            f"圈人规则条件表达式预编译异常（strict 下放行，运行期兜底）: "
+                            f"index={index}, name={name or '-'}, error={e}"
+                        )
+                    else:
+                        logger.warning(
+                            f"圈人规则条件表达式预编译异常（保留，运行期兜底）: index={index}, "
+                            f"name={name or '-'}, error={e}"
+                        )
             targets = cls._normalize_targets(item.get("targets"))
             fallbacks = cls._normalize_targets(item.get("fallbacks"))
             # targets 与 fallbacks 都为空的规则没有意义，剔除。

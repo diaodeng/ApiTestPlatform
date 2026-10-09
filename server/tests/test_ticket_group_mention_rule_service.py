@@ -82,6 +82,44 @@ class MentionRuleNormalizeTests(unittest.TestCase):
         )
         self.assertEqual([r["name"] for r in rules], ["好规则"])
 
+    def test_normalize_rules_strict_raises_on_bad_condition(self):
+        """strict 模式下条件语法错误应抛 ValueError，并指明规则序号/名称与错误详情。"""
+        with self.assertRaises(ValueError) as ctx:
+            TicketGroupMentionRuleService.normalize_rules(
+                [
+                    {"name": "好规则", "condition": "", "targets": [{"type": "fixed", "value": ["a@x.com"]}]},
+                    {
+                        "name": "熊杰",
+                        "condition": "merchant_name = 'Wellcome'",
+                        "targets": [{"type": "fixed", "value": ["b@x.com"]}],
+                    },
+                ],
+                strict=True,
+            )
+        message = str(ctx.exception)
+        self.assertIn("第 2 条", message)
+        self.assertIn("熊杰", message)
+        self.assertIn("==", message)
+
+    def test_normalize_rules_strict_keeps_valid_and_empty_condition(self):
+        """strict 模式下合法条件与空条件都应正常保留。"""
+        rules = TicketGroupMentionRuleService.normalize_rules(
+            [
+                {"name": "合法", "condition": "internal_priority == 'P1'", "targets": [{"type": "fixed", "value": ["a@x.com"]}]},
+                {"name": "兜底", "condition": "", "targets": [{"type": "field", "value": ["internal_owner_name"]}]},
+            ],
+            strict=True,
+        )
+        self.assertEqual([r["name"] for r in rules], ["合法", "兜底"])
+
+    def test_normalize_rules_strict_allows_non_syntax_eval_errors(self):
+        """strict 模式下非语法类异常（如未知字段求值）应放行，运行期再兜底。"""
+        rules = TicketGroupMentionRuleService.normalize_rules(
+            [{"name": "t", "condition": "not_a_real_field == 'x'", "targets": [{"type": "fixed", "value": ["a@x.com"]}]}],
+            strict=True,
+        )
+        self.assertEqual(len(rules), 1)
+
     def test_normalize_rules_drops_empty_rule(self):
         """targets 与 fallbacks 都为空的规则没有意义，应剔除。"""
         rules = TicketGroupMentionRuleService.normalize_rules([{"name": "空规则", "condition": ""}])

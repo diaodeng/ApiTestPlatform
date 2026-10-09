@@ -44,3 +44,28 @@
 - ruff：所有新增文件 0 错误。
 - 前端 `npm run build:prod` 构建通过。
 - 待生产/联调验证：真实飞书邮箱→open_id 解析、催办 rule 模式真实发送、预览接口在真实工单上的命中核对。
+
+## 2026-10-09 增补：条件语法错误改为保存拦截（不再静默丢弃）
+
+上线后发现缺陷：用户在规则条件里误写单个 `=`（如 `merchant_name = 'xxx'`）时，后端保存链路把该规则静默剔除、整体仍返回"保存成功"，用户误以为保存成功但 GET 回来规则为空。改为双层拦截：
+
+- 后端 `normalize_rules` 新增 `strict` 参数：保存链路（groupPush.mentionRules / personReminder.receiverRules 两处 normalize）传 `strict=True`，条件语法错误抛 `ValueError`，错误信息指明"第 N 条规则（名称）+ 具体语法错误（含位置与修正建议）"，整次保存失败、库中配置不被污染；任务级覆盖归一化（`_normalize_person_override`）保持非 strict（运行期容错语义不变）。
+- 条件求值器新增 `validate_ticket_condition_syntax()`：只做语法校验不字段求值。
+- 前端保存前预校验（`web/src/views/ticket/syncAutomation/utils/conditionSyntax.js`）：检查单等号、未闭合字符串/括号、括号类型不匹配、空调用等常见错误，逐条列出错误并阻断保存，弹窗关闭后表单数据原样保留；`plugins/modal.js` 新增 `alertWarningHtml`（HTML 换行渲染）。漏检的语法错误由后端 strict 硬失败兜底，接口返回具体错误。
+
+### 增补涉及文件
+
+| 文件 | 变更 |
+|---|---|
+| `server/modules/ticket/service/sync/ticket_sync_condition_evaluator.py` | 新增 `validate_ticket_condition_syntax` |
+| `server/modules/ticket/service/sync/ticket_group_mention_rule_service.py` | `normalize_rules` 新增 strict 参数 |
+| `server/modules/ticket/service/sync/ticket_sync_config_service.py` | 两处保存链路 normalize 传 strict=True |
+| `server/tests/test_ticket_group_mention_rule_service.py` | 新增 3 个 strict 行为用例（23/23 通过） |
+| `web/src/views/ticket/syncAutomation/utils/conditionSyntax.js` | 新增：条件语法前端预校验 |
+| `web/src/views/ticket/syncAutomation/hooks/useSyncConfig.js` | handleSave 保存前拦截并弹窗列错 |
+| `web/src/plugins/modal.js` | 新增 alertWarningHtml |
+
+### 增补验证
+
+- 后端单测 23/23 通过；ruff 0 新增错误（config_service 11 个错误经 stash 对比确认为存量）。
+- 浏览器实测（81 端口 dev 环境）：错误条件点保存被前端拦截并提示"位置 18 用了单个 '='…"，关闭弹窗后输入内容保留；绕过前端直发 PUT 时后端返回"第 2 条圈人规则（坏规则X）的条件表达式语法错误…"且库中配置未被改动；改回正确条件后保存成功。

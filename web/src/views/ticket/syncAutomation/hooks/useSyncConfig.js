@@ -11,6 +11,7 @@ import {
   getTicketWorkflow
 } from '@/api/ticket/ticket'
 import { listCredentialBindingOptions } from '@/api/system/credential'
+import { validateRulesSyntax, validateConditionSyntax } from '../utils/conditionSyntax'
 
 export function useSyncConfig(proxy) {
   const loading = ref(false)
@@ -1025,6 +1026,23 @@ export function useSyncConfig(proxy) {
       (!Array.isArray(stopCondition.statusCodes) || stopCondition.statusCodes.length === 0)
     ) {
       proxy.$modal.msgWarning('启用自动拉日志停止条件时，至少选择一个内部工单状态')
+      return
+    }
+
+    // 圈人规则/催办规则条件语法预校验：有错误时逐条列出，阻断保存（页面数据原样保留）。
+    const conditionErrors = [
+      ...validateRulesSyntax(form.groupPush?.mentionRules, '圈人规则'),
+      ...validateRulesSyntax(form.personReminder?.receiverRules, '催办收件人规则'),
+    ]
+    const autoPushConditionText = String(form.groupPush?.autoPushCondition || '').trim()
+    if (autoPushConditionText) {
+      for (const issue of validateConditionSyntax(autoPushConditionText)) {
+        conditionErrors.push(`群推送条件表达式有误：${issue}`)
+      }
+    }
+    if (conditionErrors.length > 0) {
+      // 换行显示每条错误（alertWarningHtml 渲染 <br/>），弹窗关闭后表单数据原样保留可修改。
+      proxy.$modal.alertWarningHtml(conditionErrors.join('<br/><br/>'))
       return
     }
 

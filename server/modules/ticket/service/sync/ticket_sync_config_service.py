@@ -1501,7 +1501,10 @@ class TicketSyncConfigService:
         # 模块级导入会形成循环依赖，方法内导入打破引用环。
         from modules.ticket.service.sync.ticket_group_mention_rule_service import TicketGroupMentionRuleService
 
-        group_push["mentionRules"] = TicketGroupMentionRuleService.normalize_rules(group_push.get("mentionRules"))
+        # strict=True：保存链路下条件语法错误直接抛错，避免规则被静默丢弃让用户误以为保存成功。
+        group_push["mentionRules"] = TicketGroupMentionRuleService.normalize_rules(
+            group_push.get("mentionRules"), strict=True
+        )
         group_push["mentionRuleHitStrategy"] = TicketGroupMentionRuleService.normalize_hit_strategy(
             group_push.get("mentionRuleHitStrategy")
         )
@@ -1624,7 +1627,7 @@ class TicketSyncConfigService:
         circle_mode = str(person_reminder.get("circleMode") or "person").strip().lower()
         person_reminder["circleMode"] = circle_mode if circle_mode in {"person", "rule"} else "person"
         person_reminder["receiverRules"] = TicketGroupMentionRuleService.normalize_rules(
-            person_reminder.get("receiverRules")
+            person_reminder.get("receiverRules"), strict=True
         )
         person_reminder["receivers"] = TicketGroupMentionRuleService.normalize_receivers(
             person_reminder.get("receivers")
