@@ -64,6 +64,23 @@ async def get_system_task_key_options(request: Request):
         return ResponseUtil.error(msg=str(e))
 
 
+@jobController.get("/job/taskDoc", dependencies=[Depends(CheckUserInterfaceAuth("monitor:job:query"))])
+async def get_system_task_doc(request: Request, task_key: str):
+    """
+    获取系统任务使用说明（任务函数 docstring 的 Markdown 原文）。
+
+    :param request: FastAPI 请求对象。
+    :param task_key: 任务注册键。
+    :return: TaskDocModel 使用说明。
+    """
+    try:
+        task_doc = CeleryJobService.get_task_doc(task_key)
+        return ResponseUtil.success(model_content=task_doc)
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
 @jobController.get("/job/running", dependencies=[Depends(CheckUserInterfaceAuth("monitor:job:query"))])
 async def get_running_system_job_list(request: Request, query_db: Session = Depends(get_db)):
     """

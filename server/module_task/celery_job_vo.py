@@ -160,6 +160,22 @@ class JobLogModel(BaseModel):
     create_time: Optional[datetime] = None
 
 
+class TaskDocModel(BaseModel):
+    """
+    任务使用说明响应模型。
+
+    doc 为任务函数 docstring 的 Markdown 原文，由前端负责渲染；
+    exampleJson 为说明中第一个 json 代码块内容，供前端"复制参数示例"使用。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    task_key: str
+    has_doc: bool = False
+    doc: Optional[str] = None
+    example_json: Optional[str] = None
+
+
 class JobQueryModel(BaseModel):
     """
     任务查询模型（不分页）。

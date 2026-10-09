@@ -1,7 +1,10 @@
 <script lang="ts" setup>
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref } from "vue";
+import { useRoute } from "vue-router";
 import { Search } from "@element-plus/icons-vue";
 import QtrDocsBack from "@/components/hrm/common/qtr-docs-back.vue";
+
+const route = useRoute();
 
 interface HelpDocItem {
     title: string;
@@ -124,14 +127,38 @@ async function loadSource(fileName: string) {
 
 /**
  * 初始化帮助中心。
- * 优先打开首页；如果索引里没有首页，则打开第一篇可用文档。
+ * 优先按 URL 查询参数 file 打开指定文档（如 /about?file=job_tasks.md&anchor=xxx），
+ * 供任务问号帮助等入口深链；无参数时打开首页，
+ * 如果索引里没有首页，则打开第一篇可用文档。
  */
 async function initDocs() {
     await loadDocsIndex();
-    const defaultDoc = docs.value.find((doc) => doc.file === DEFAULT_DOC_FILE) || docs.value[0];
-    if (defaultDoc) {
-        await loadSource(defaultDoc.file);
+    const requestedFile = route?.query?.file;
+    const requestedAnchor = route?.query?.anchor;
+    const target = typeof requestedFile === "string" && requestedFile
+        ? docs.value.find((doc) => doc.file === requestedFile) || { file: requestedFile }
+        : docs.value.find((doc) => doc.file === DEFAULT_DOC_FILE) || docs.value[0];
+    if (target) {
+        await loadSource(target.file);
     }
+    if (typeof requestedAnchor === "string" && requestedAnchor) {
+        scrollToAnchor(requestedAnchor);
+    }
+}
+
+/**
+ * 滚动到指定标题锚点（按标题文本匹配生成 id，与 markdown-it 默认规则一致）。
+ */
+function scrollToAnchor(anchorText: string) {
+    nextTick(() => {
+        const container = document.querySelector(".help-content, .markdown-body");
+        if (!container) return;
+        const candidates = Array.from(container.querySelectorAll("h1, h2, h3, h4"));
+        const target = candidates.find((el) => el.textContent?.trim() === anchorText.trim());
+        if (target) {
+            target.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+    });
 }
 
 onMounted(() => {

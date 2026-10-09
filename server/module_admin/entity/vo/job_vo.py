@@ -10,6 +10,7 @@ from module_task.celery_job_vo import (
     JobPageQueryModel,
     JobQueryModel,
     RunJobModel,
+    TaskDocModel,
 )
 
 __all__ = [
@@ -24,4 +25,5 @@ __all__ = [
     "JobPageQueryModel",
     "JobQueryModel",
     "RunJobModel",
+    "TaskDocModel",
 ]

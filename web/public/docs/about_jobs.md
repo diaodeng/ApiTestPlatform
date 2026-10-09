@@ -9,58 +9,11 @@
 - 日志详情会展示完整 `trace_id`；
 - 导出任务日志时也会带出 TID，方便线下排查。
 
-## 通用任务
+## 任务使用说明
 
-## 任务执行测试
+所有定时任务（系统任务 + QTR 任务）的功能、参数、参数示例和注意事项，已统一收录到 **《定时任务使用说明》**：
 
-调用方法：`module_task.scheduler_qtr.job_run_test
+- 入口一：帮助中心搜索「定时任务使用说明」；
+- 入口二：任务的新增/编辑弹窗中，点击「任务注册键」或「任务参数」旁的问号图标，可查看当前选中任务的内置说明（含一键复制/填入参数示例），说明底部可跳转完整文档。
 
- 配置关键字参数示例
- ```json
- {
-  "userName": "panda", # 用户名
-  "userId": 4, # 用户ID
-  "ids": [], # 数据id
-  "runType": 1, # RunTypeEnum
-  "reportName": "定时执行", # 报告名称，可选
-  "repeatNum": 1, # 重复执行次数， 默认1
-  "env": 20, # 环境ID。必填
-  "concurrent": 1, # 并发数，默认1,
-  "runBySort"： false,  # 是否按顺序执行用例，默认false，设置为true时concurrent应该为1
-  "push": false,  # 推送总开开关，默认false
-  "feishuRobot": {
-        "url": "51946e38-bf5d-40ee-9142-c97b55b67b1d",  # 飞书机器人token（url的最后一节）
-        "keywords": [], # 关键字
-        "secret": "openwrt-312209",
-        "atUserId": [],
-        "push": true # 是否推送，默认false
-    },
-  "forwardConfig": {  # 可选，默认不转发
-    "forward": false, # 是否转发， 默认false
-    "agentId": null, # agent管理列表中的记录，默认为空，则不转发到agent
-    "forwardRuleIds": [], # 转发规则管理列表中对应的id列表，默认为空列表【不转发】
-  }
-}
-
-# 简化
-{
-  "userName": "panda",
-  "userId": 4,
-  "ids": [1791140478180352],
-  "runType": 1,
-  "env": 20,
-  "feishuRobot": {
-        "push": true
-    }
-}
- ```
-
-##### RunTypeEnum
-
-##### class RunTypeEnum(Enum):
-- case = 1
-- model = 2
-- suite = 4
-- project = 8
-- api = 16
-- case_debug = 32
+历史版本中「任务执行测试（job_run_test）」的参数说明已并入《定时任务使用说明》的「执行用例测试」小节，并按当前 `CaseRunModel` 校准（执行人用户ID字段为 `runner`）。

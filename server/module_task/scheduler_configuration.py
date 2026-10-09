@@ -21,10 +21,30 @@ from .task_register import register_job
 async def trigger_configuration_task_run(*args, **kwargs):
     """按任务参数触发一次配置任务运行。
 
-    :param task_id: 配置任务 ID（必填）。
-    :param agent_code: 可选覆盖执行 Agent。
-    :param version_no: 可选覆盖执行版本号。
-    :return: 运行摘要字典。
+    配合「配置任务」的定时执行使用：到点后按参数触发指定配置任务执行一次。
+    也可以单独创建定时任务（调用目标为本任务键）来定时驱动配置任务。
+
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | taskId | 数字 | 是 | 无 | 配置任务 ID（配置任务列表中的任务ID） |
+    | agentCode | 字符串 | 否 | 定时配置默认值 | 覆盖本次执行的 Agent 编码 |
+    | versionNo | 数字 | 否 | 定时配置默认值 | 覆盖本次执行的版本号 |
+
+    参数支持驼峰与下划线两种写法（taskId/task_id 等）。
+
+    **参数示例：**
+
+    ```json
+    {"taskId": 123, "agentCode": "agent-xxx", "versionNo": 3}
+    ```
+
+    **注意事项：**
+    - taskId 必填，缺失或非数字时任务直接失败。
+    - agentCode/versionNo 仅覆盖本次运行，不回写配置任务的定时配置。
+
+    详细文档：web/public/docs/job_tasks.md 的「配置任务定时触发」小节
     """
     from modules.configuration_task.service.task_schedule_service import ConfigurationTaskScheduleService
 

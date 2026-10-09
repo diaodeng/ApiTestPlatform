@@ -1,0 +1,367 @@
+# 定时任务使用说明
+
+系统包含两类定时任务入口：**系统监控 → 定时任务**（系统任务）和 **QTR → 定时任务**（QTR 测试任务）。两者底层同为 Celery 周期任务，区别是 QTR 页面专用于"执行用例测试"这一个任务目标，参数通过可视化组件填写；系统任务页面可以创建任意注册任务。
+
+每个任务的参数含义都内置在系统中：在任务的新增/编辑弹窗（以及详情弹窗）里，**任务注册键**和**任务参数**旁边有一个问号图标，点击即可查看该任务的功能说明、参数表和参数示例，并支持一键复制/填入参数示例。本文档是这些说明的完整版汇总。
+
+## 通用说明
+
+### 任务怎么创建
+
+1. 进入 **系统监控 → 定时任务**（或 **QTR → 定时任务**），点击"新增"。
+2. 填写任务名称；选择**任务注册键**（即调用目标，决定这个任务执行什么逻辑）。
+3. 选择调度类型并配置：
+   - **Cron**：5 位 Cron 表达式（分 时 日 月 周），如 `0 9 * * *` 表示每天 9:00；可用"生成表达式"按钮可视化生成。
+   - **间隔**：按固定间隔重复执行，如每 30 分钟。
+   - **单次**：到指定时间只执行一次，适合一次性补数。
+4. 在**任务参数**里填 JSON 对象（各任务参数见下文）；执行方式、允许并发、锁超时一般保持默认。
+5. 启用后即按调度自动执行；也可在列表中"执行"按钮手动触发一次。
+
+### 任务参数怎么填
+
+- 参数是一个 **JSON 对象**，如 `{"limit": 50}`。
+- 多数任务的参数同时支持**驼峰**（`startTime`）和**下划线**（`start_time`）两种写法，效果相同。
+- 不传的参数使用该任务的默认值或全局配置；参数留空 `{}` 通常可以执行。
+- 系统会自动注入 `_task_id` 等内部字段，**无需也不应该**在参数里填写。
+- 拿不准时，点问号复制参数示例，再按需修改。
+
+### 运行与排查
+
+- 任务列表显示最近执行状态/耗时/累计次数；"执行中任务"可查看实时运行态并取消/终止。
+- **调度日志**记录每次执行的开始/结束/异常；日志支持按 **TID（trace_id）** 搜索，串起同一次执行链路的全部日志（详见《关于定时任务》）。
+- 任务执行失败会写入异常堆栈，排查思路：先看异常信息，再按 TID 到对应服务日志（如 Agent 工作区、server/logs）追踪。
+
+---
+
+## 各任务使用说明
+
+### 清理测试报告
+
+- **调用方法**：`module_task.scheduler_maintenance.cleanup_test_reports`
+- **功能**：按报告 ID 或时间范围删除测试报告，可限定用户。
+- **参数**：
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+| ---- | ---- | ---- | ---- | ---- |
+| reportIds | 数组（报告ID） | 与时间范围二选一 | [] | 按报告 ID 清理，优先于时间范围 |
+| beginTime | 日期/日期时间 | 与时间范围二选一 | 无 | 时间范围开始 |
+| endTime | 日期/日期时间 | 与时间范围二选一 | 无 | 时间范围结束 |
+| userId | 数字 | 否 | 无 | 只清理该用户的报告 |
+
+- **参数示例**：
+
+```json
+{"beginTime": "2026-01-01 00:00:00", "endTime": "2026-02-01 00:00:00", "userId": 4}
+```
+
+- **注意**：删除不可恢复，建议先在报告管理页面确认范围。
+
+### 远端工单拉取
+
+- **调用方法**：`module_task.scheduler_maintenance.pull_public_ticket_sync`
+- **功能**：从远端系统拉取待同步工单并回写确认（ack）。
+- **参数**：均可选，留空使用「系统配置 → 工单同步」全局配置。
+
+| 参数 | 类型 | 说明 |
+| ---- | ---- | ---- |
+| consumer | 字符串 | 同步消费者标识 |
+| limit | 数字 | 单次拉取上限 |
+| includeClosed | 布尔 | 是否包含已关闭工单 |
+| pullUrl / ackUrl | 字符串 | 拉取/回写地址覆盖 |
+| sourceSystem | 字符串 | 远端系统标识覆盖 |
+| credentialBindingId | 字符串 | 凭证绑定覆盖 |
+| origin | 字符串 | 非敏感 Origin 请求头覆盖 |
+
+- **参数示例**：
+
+```json
+{"limit": 50, "includeClosed": false}
+```
+
+- **注意**：一般留空参数按 Cron 调度即可；结果计数见任务日志。
+
+### 飞书多维表格工单拉取
+
+- **调用方法**：`module_task.scheduler_maintenance.pull_feishu_bitable_ticket_sync`
+- **功能**：从飞书多维表格主动拉取工单并同步进本系统。
+- **参数**：均可选，留空使用「工单同步配置 → 飞书拉取」配置；支持 `bitablePull` 嵌套对象或平铺字段。
+
+| 参数 | 类型 | 说明 |
+| ---- | ---- | ---- |
+| appId / appSecret | 字符串 | 飞书应用凭证覆盖 |
+| appToken / tableId / viewId | 字符串 | 表格/表/视图覆盖 |
+| pageSize | 数字 | 分页大小 |
+| filterFormula | 字符串 | 飞书筛选公式覆盖 |
+| ticketNoField / updatedAtField / sortField | 字符串 | 工单号/更新时间/排序字段名 |
+| createdAfter / createdBefore | 日期时间 | 时间窗口覆盖（别名 startTime/endTime） |
+| forceSync | 布尔 | 跳过增量判断强制同步 |
+| fieldMappings | 对象 | 字段映射覆盖 |
+| automation | 对象 | 同步后自动化配置覆盖 |
+
+- **参数示例**：
+
+```json
+{"appToken": "xxx", "tableId": "tblxxx", "pageSize": 100, "forceSync": false}
+```
+
+- **注意**：全局配置已在工单同步配置维护时，任务参数建议留空。
+
+### 工单人维度催办
+
+- **调用方法**：`module_task.scheduler_maintenance.ticket_person_overdue_reminder`
+- **功能**：按数据行人员字段聚合超期工单并催办相关人员；支持全员或指定用户。
+- **参数**：
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+| ---- | ---- | ---- | ---- | ---- |
+| isAll | 布尔 | 否 | false | true 全员催办，忽略 userId/email |
+| userId | 数字 | 否 | 无 | 只催办该用户 |
+| email | 字符串/数组 | 否 | 无 | 只催办该邮箱对应用户 |
+| appToken / tableId / viewId / filterFormula / personField / timeField / dataSource / pageSize | 同全局配置 | 否 | 全局配置 | 任务级覆盖 |
+| receivers | 数组/逗号分隔字符串 | 否 | 按圈人规则 | 固定收件人整单直发（邮箱或姓名） |
+| circleMode | 字符串 | 否 | 全局配置 | person=按人员字段聚合；rule=按 receiverRules 圈人 |
+| personReminder | 对象 | 否 | 无 | 嵌套写法，上述配置项整体传入 |
+
+- **参数示例**：
+
+```json
+{"isAll": true}
+```
+
+- **注意**：不传 isAll/userId/email 时任务跳过（不算失败）。圈人规则详见《工单通知圈人规则》。
+
+### 工单汇总统计通知
+
+- **调用方法**：`module_task.scheduler_maintenance.ticket_summary_report`
+- **功能**：按时间范围汇总工单处理数据并推送汇总卡片到配置的飞书群/机器人。
+- **参数**：
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+| ---- | ---- | ---- | ---- | ---- |
+| startTime | 日期时间 | 否 | 服务默认口径 | 统计开始时间 |
+| endTime | 日期时间 | 否 | 服务默认口径 | 统计结束时间 |
+
+- **参数示例**：
+
+```json
+{"startTime": "2026-10-01 00:00:00", "endTime": "2026-10-02 00:00:00"}
+```
+
+- **注意**：通知渠道在「工单同步配置」维护，未配置时任务自动跳过；定时调度建议留空参数。
+
+### 统一凭证刷新
+
+- **调用方法**：`module_task.scheduler_maintenance.refresh_credentials`
+- **功能**：刷新所有开启自动刷新的 HTTP 凭证（登录链或刷新链）并回写新凭证。
+- **参数**：无业务参数，示例 `{}`。
+- **注意**：单凭证失败不影响其他凭证；http_refresh 模式未配置 refresh_response_mapping 必然失败，见《凭证管理》。
+
+### 自定义统计方案执行
+
+- **调用方法**：`module_task.scheduler_maintenance.ticket_custom_statistics_report`
+- **功能**：执行自定义统计方案并按方案配置发送通知。
+- **参数**：
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+| ---- | ---- | ---- | ---- | ---- |
+| profileCodes | 数组/逗号分隔字符串 | 否 | 全部启用方案 | 统计方案编码 |
+| startTime / endTime | 日期时间 | 否 | 方案自身口径 | 统一覆盖时间，必须成对传入 |
+
+- **参数示例**：
+
+```json
+{"profileCodes": ["P001", "P002"]}
+```
+
+- **注意**：方案在「自定义统计方案」页面维护；时间覆盖只影响本次执行。
+
+### 每日统计快照
+
+- **调用方法**：`module_task.scheduler_maintenance.ticket_daily_statistics_snapshot`
+- **功能**：生成工单每日统计快照，支持默认（昨天）/单日/范围三种模式。
+- **参数**：
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+| ---- | ---- | ---- | ---- | ---- |
+| statisticsDate | YYYY-MM-DD | 否 | 无 | 单日模式目标日期，与范围模式互斥 |
+| beginDate / endDate | YYYY-MM-DD | 否 | 无 | 范围模式逐日补跑（含首尾） |
+
+- **参数示例**：
+
+```json
+{"statisticsDate": "2026-10-08"}
+```
+
+- **注意**：定时调度留空（统计昨天）；范围模式某天失败不影响其他天（见返回 failedDays）。
+
+### 业务周统计快照
+
+- **调用方法**：`module_task.scheduler_maintenance.ticket_business_week_statistics_snapshot`
+- **功能**：生成业务周统计快照，支持上一完整业务周/单个业务周/范围补跑。
+- **参数**：
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+| ---- | ---- | ---- | ---- | ---- |
+| periodStartTime | 日期或日期时间 | 否 | 上一完整业务周 | 单个业务周开始时间（别名 businessWeekStart） |
+| beginTime / endTime | 日期或日期时间 | 否 | 无 | 范围补跑，按 7 天步进 |
+
+- **参数示例**：
+
+```json
+{"periodStartTime": "2026-09-28"}
+```
+
+- **注意**：只传日期时时刻自动取业务周开始时刻；范围模式某周失败不影响其他周。
+
+### 专题工单会话统计
+
+- **调用方法**：`module_task.scheduler_maintenance.ticket_topic_stats_report`
+- **功能**：拉取飞书群消息统计专题工单会话状态/分类，发送统计卡片。
+- **参数**：
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+| ---- | ---- | ---- | ---- | ---- |
+| sources | 数组 | 是（首次） | 无 | 群来源列表，每项含 name、chatId、priority |
+| appId / appSecret | 字符串 | 是（首次） | 无 | 飞书应用凭证 |
+| startDate / endDate | YYYY-MM-DD | 否 | 上海时区当天 | 统计日期范围 |
+| receiveChatIds | 数组/逗号分隔 | 否 | sources 群 | 卡片接收群（别名 appChatIds） |
+| send | 布尔 | 否 | false | 是否发送卡片 |
+| keyword | 字符串 | 否 | TRunner | 卡片副标题关键字 |
+| categoryMode | 字符串 | 否 | keywords | keywords=关键词分类；ai=AI 自动分类 |
+| aiProviderCode / aiPromptCode / aiPromptContent | 字符串 | 否 | 配置中心 | AI 分类配置 |
+| couponKeywords / stampKeywords / memberKeywords / promoKeywords / closedKeywords / conclusionKeywords | 数组 | 否 | 内置词表 | 各分类补充关键词 |
+| pageSize | 数字 | 否 | 50 | 单页拉取消息数 |
+
+- **参数示例**：
+
+```json
+{"sources": [{"name": "券登记群", "chatId": "oc_xxx", "priority": 1}], "appId": "cli_xxx", "send": true}
+```
+
+- **注意**：sources/appId/appSecret 固定后建议存为任务参数；AI 分类配置在 AI 配置中心维护。
+
+### 日志拉取后台扫描
+
+- **调用方法**：`module_task.scheduler_maintenance.scan_log_pull_records`
+- **功能**：周期扫描日志拉取记录：提交待提交申请、探测外部结果、标记超时失败。
+- **参数**：无业务参数，示例 `{}`。
+- **注意**：建议每 1-5 分钟调度一次。
+
+### AI分析恢复扫描
+
+- **调用方法**：`module_task.scheduler_maintenance.scan_pending_recovery_ai_tasks`
+- **功能**：扫描连接中断等待补交（pending_recovery）的 AI 分析任务，恢复写回或置失败并通知。
+- **参数**：无业务参数，示例 `{}`。
+- **注意**：恢复期限由 AI 分析服务内部配置决定。
+
+### 配置任务资源清理
+
+- **调用方法**：`module_task.scheduler_maintenance.cleanup_configuration_task_resources`
+- **功能**：把超过保留期的配置任务资源、超过 TTL 的活动传输收敛为 EXPIRED。
+- **参数**：
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+| ---- | ---- | ---- | ---- | ---- |
+| limit | 数字 | 否 | 200 | 单次每类最多清理记录数 |
+
+- **参数示例**：
+
+```json
+{"limit": 200}
+```
+
+- **注意**：只收敛状态不物理删除文件。
+
+### 配置任务运行恢复
+
+- **调用方法**：`module_task.scheduler_maintenance.recover_configuration_task_runs`
+- **功能**：把超过阈值无进展的 RUNNING 运行收敛为 FAILED（服务重启/Agent 断线孤儿状态），供用户重试。
+- **参数**：
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+| ---- | ---- | ---- | ---- | ---- |
+| timeoutMinutes | 数字 | 否 | 60 | 无进展阈值（分钟） |
+
+- **参数示例**：
+
+```json
+{"timeoutMinutes": 60}
+```
+
+### 相似度向量兜底重建
+
+- **调用方法**：`module_task.scheduler_maintenance.rebuild_ticket_similarity_embeddings`
+- **功能**：全量扫描有效工单，按内容哈希幂等重建过期/缺失的相似度向量；兜底收敛各链路漏刷的向量和相似度配置变更导致的全量过期。
+- **参数**：
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+| ---- | ---- | ---- | ---- | ---- |
+| pageSize | 数字（1-500） | 否 | 200 | 每批处理数量 |
+| forceRebuild | 布尔 | 否 | false | true 强制重建全部向量 |
+
+- **参数示例**：
+
+```json
+{"pageSize": 200, "forceRebuild": false}
+```
+
+- **注意**：建议每日低峰执行；相似度配置调整后首次执行会产生较多 Embedding 调用。
+
+### 配置任务定时触发
+
+- **调用方法**：`module_task.scheduler_configuration.trigger_configuration_task_run`
+- **功能**：按参数触发指定配置任务运行一次；可单独建定时任务来驱动配置任务。
+- **参数**：
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+| ---- | ---- | ---- | ---- | ---- |
+| taskId | 数字 | 是 | 无 | 配置任务 ID |
+| agentCode | 字符串 | 否 | 定时配置默认值 | 覆盖本次执行 Agent |
+| versionNo | 数字 | 否 | 定时配置默认值 | 覆盖本次执行版本号 |
+
+- **参数示例**：
+
+```json
+{"taskId": 123, "agentCode": "agent-xxx", "versionNo": 3}
+```
+
+- **注意**：taskId 缺失或非数字时任务失败；覆盖仅对本次运行生效。
+
+### 执行用例测试
+
+- **调用方法**：`module_task.scheduler_qtr.job_run_test`
+- **功能**：按 ID 集合执行接口/模块/套件/项目测试，生成报告并可选推送飞书。QTR 定时任务页专用的调用目标，参数由页面组件可视化填写。
+- **参数**（与 CaseRunModel 字段一致，均为驼峰别名）：
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+| ---- | ---- | ---- | ---- | ---- |
+| userName | 字符串 | 是 | 无 | 执行人用户名 |
+| runner | 数字 | 是 | 无 | 执行人用户ID（旧文档写 userId 实际映射到此字段） |
+| deptId | 数字 | 否 | 无 | 执行人部门ID |
+| ids | 数组 | 是 | 无 | 执行的数据源 ID 列表 |
+| runType | 数字 | 否 | 1 | 1=用例 2=模块 4=套件 8=项目 16=API 32=调试用例 |
+| env | 数字 | 是 | 无 | 环境 ID |
+| reportName | 字符串 | 否 | 定时执行 | 报告名称（自动追加时间后缀） |
+| repeatNum | 数字 | 否 | 1 | 重复执行次数 |
+| concurrent | 数字 | 否 | 1 | 并发数 |
+| runBySort | 布尔 | 否 | false | 按顺序执行，true 时建议 concurrent=1 |
+| push | 布尔 | 否 | false | 推送总开关 |
+| feishuRobot | 对象 | 否 | 不推送 | url（机器人 token 最后一段）、secret、keywords、atUserId、push |
+| forwardConfig | 对象 | 否 | 不转发 | forward、agentId、forwardRuleIds |
+
+- **参数示例**：
+
+```json
+{"userName": "panda", "runner": 4, "ids": [1791140478180352], "runType": 1, "env": 20, "reportName": "定时执行", "push": false, "feishuRobot": {"url": "xxxxxxxx", "push": true}}
+```
+
+- **注意**：仅 feishuRobot.push=true 时才推送报告；`_task_id` 由系统自动注入，无需填写。
+
+### 测试桩任务
+
+以下任务仅用于验证调度链路，不产生业务数据，参数任意（示例 `{}`）：
+
+- `module_task.scheduler_test.job`：调度链路最小测试，参数原样打印日志。
+- `module_task.scheduler_qtr.job`：调度链路测试，延时 1 秒打印参数。
+- `module_task.scheduler_qtr.job_sys_info`：调用一次系统统计采集。
+- `module_task.scheduler_qtr.test_error` / `test_error2`：内部抛出并捕获异常，验证失败状态记录。

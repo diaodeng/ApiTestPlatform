@@ -27,6 +27,7 @@ from module_task.celery_job_vo import (
     JobModel,
     JobPageQueryModel,
     RunJobModel,
+    TaskDocModel,
 )
 from module_task.celery_schedule_parser import normalize_cron_expression, parse_cron_to_schedule
 from utils.common_util import CamelCaseUtil, export_list2excel
@@ -117,6 +118,36 @@ class CeleryJobService:
         from module_task.task_register import JOB_REGISTRY
 
         return sorted(JOB_REGISTRY.keys())
+
+    @classmethod
+    def get_task_doc(cls, task_key: str) -> TaskDocModel:
+        """
+        获取指定任务的使用说明。
+
+        实现过程：
+        1. 触发 scheduler 模块导入以填充注册表（与 list_registered_task_keys 一致）；
+        2. 从 JOB_REGISTRY 取任务函数，读取 docstring 并做去缩进处理；
+        3. 提取说明中的第一个 json 代码块，供前端"复制参数示例"；
+        4. 任务键未注册或无 docstring 时返回 has_doc=False，不抛错，
+           前端据此显示"该任务暂无使用说明"。
+
+        :param task_key: 任务注册键。
+        :return: TaskDocModel 使用说明模型。
+        """
+        from module_task import scheduler_maintenance, scheduler_promo, scheduler_qtr, scheduler_test  # noqa: F401
+        from module_task.job_doc_util import extract_doc_example_json, get_task_doc
+        from module_task.task_register import JOB_REGISTRY
+
+        func = JOB_REGISTRY.get(str(task_key or "").strip())
+        doc = get_task_doc(func) if func is not None else None
+        if not doc:
+            return TaskDocModel(task_key=str(task_key or ""), has_doc=False)
+        return TaskDocModel(
+            task_key=str(task_key),
+            has_doc=True,
+            doc=doc,
+            example_json=extract_doc_example_json(doc),
+        )
 
     @classmethod
     def _validate_owner_type(cls, owner_type: str) -> str:
