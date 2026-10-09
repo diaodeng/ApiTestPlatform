@@ -1,7 +1,7 @@
 /**
  * 用例执行结果数据归一化工具。
  * 后端 runHistory 详情里 teststeps[].result 的 response/logs 可能是两种形态：
- * 1. 对象：直接使用（response: {status_code, body, text, ...}；logs: {before_request, after_response, error}）；
+ * 1. 对象：直接使用（response: {status_code, headers, body, text, ...}；logs: {before_request, after_response, error}）；
  * 2. 字符串：gzip 压缩 + base64 编码的 JSON（与 web 端 decompressText 同链路：atob → pako.inflate → JSON.parse）。
  * App 端运行时（App 平台 v8）没有 atob，因此自带 base64 解码实现。
  * 注意：teststeps 内部字段为 snake_case（后端 TestCase 结构），error_events 条目字段为 camelCase，
@@ -99,9 +99,54 @@ function pickValue(source, keys) {
 }
 
 /**
- * 归一化步骤响应：返回 { statusCode, body, text }；对象直接取，字符串先解压再 JSON.parse。
+ * 将 {k1: v1, ...} 形式的对象转为 [{key, value}] 展示数组（保持原始键序）。
+ * 值统一转为字符串：对象/数组用 JSON 紧凑串，null/undefined 显示空串，其余 String()。
+ * @param {*} source 数据对象
+ * @returns {Array<{key: string, value: string}>} 键值对数组，非对象返回空数组
+ */
+function objectToEntries(source) {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return []
+  return Object.keys(source).map((key) => {
+    const value = source[key]
+    let text
+    if (value === null || value === undefined) {
+      text = ''
+    } else if (typeof value === 'object') {
+      text = JSON.stringify(value)
+    } else {
+      text = String(value)
+    }
+    return { key, value: text }
+  })
+}
+
+/**
+ * JSON 美化：内容可解析为对象/数组时返回两空格缩进的格式化文本，否则原样返回。
+ * 用于响应体/请求体的"格式化"切换展示。
+ * @param {*} text 任意文本
+ * @returns {string} 美化后的文本（或原文）
+ */
+export function prettyJsonText(text) {
+  if (text === null || text === undefined) return ''
+  const raw = String(text)
+  const trimmed = raw.trim()
+  // 快速排除：JSON 对象/数组只会以 { 或 [ 开头
+  if (!trimmed || !/^[{[]/.test(trimmed)) return raw
+  try {
+    const parsed = JSON.parse(trimmed)
+    if (parsed && typeof parsed === 'object') {
+      return JSON.stringify(parsed, null, 2)
+    }
+    return raw
+  } catch (error) {
+    return raw
+  }
+}
+
+/**
+ * 归一化步骤响应：返回 { statusCode, headers, contentType, body, text }；对象直接取，字符串先解压再 JSON.parse。
  * @param {*} response 原始 response（对象或压缩字符串）
- * @returns {object|null} { statusCode, body, text, raw }，无法解析返回 null
+ * @returns {object|null} { statusCode, headers, contentType, body, text, raw }，无法解析返回 null
  */
 export function normalizeStepResponse(response) {
   if (response === null || response === undefined || response === '') return null
@@ -113,15 +158,48 @@ export function normalizeStepResponse(response) {
       data = JSON.parse(text)
     } catch (error) {
       // 解压成功但不是 JSON：当作纯文本展示
-      return { statusCode: '', body: text, text: '', raw: null }
+      return { statusCode: '', headers: [], contentType: '', body: text, text: '', raw: null }
     }
   }
   if (typeof data !== 'object') return null
   return {
     statusCode: pickValue(data, ['status_code', 'statusCode']) ?? '',
+    headers: objectToEntries(pickValue(data, ['headers'])),
+    contentType: pickValue(data, ['content_type', 'contentType']) ?? '',
     body: pickValue(data, ['body']) ?? '',
     text: pickValue(data, ['text']) ?? '',
     raw: data
+  }
+}
+
+/**
+ * 归一化步骤请求（执行历史里保存的是变量渲染后的实际请求：url 已拼接 base_url、变量已替换）。
+ * run 版 TRequest/TWebsocket dump 出的 params/headers/data/cookies 已是 {k: v} 普通对象，
+ * json 字段（req_json 的 by_alias 输出）可能为对象/数组/字符串，统一转格式化文本展示。
+ * @param {*} request 步骤 request 原始数据
+ * @returns {object|null} { method, url, params, headers, jsonText, dataText }，无请求数据返回 null
+ */
+export function normalizeStepRequest(request) {
+  if (!request || typeof request !== 'object') return null
+  // 请求体 JSON：对象/数组直接格式化，字符串尝试解析美化（失败原样展示）
+  const jsonRaw = pickValue(request, ['json', 'req_json'])
+  let jsonText = ''
+  if (jsonRaw !== undefined && jsonRaw !== null) {
+    jsonText = typeof jsonRaw === 'string' ? prettyJsonText(jsonRaw) : JSON.stringify(jsonRaw, null, 2)
+  }
+  // 请求体 Data：form/text 等数据，对象转格式化 JSON，其余转字符串
+  const dataRaw = pickValue(request, ['data'])
+  let dataText = ''
+  if (dataRaw !== undefined && dataRaw !== null && dataRaw !== '') {
+    dataText = typeof dataRaw === 'object' ? JSON.stringify(dataRaw, null, 2) : String(dataRaw)
+  }
+  return {
+    method: pickValue(request, ['method']) || '',
+    url: pickValue(request, ['url']) || '',
+    params: objectToEntries(pickValue(request, ['params'])),
+    headers: objectToEntries(pickValue(request, ['headers'])),
+    jsonText,
+    dataText
   }
 }
 
@@ -168,7 +246,7 @@ export function normalizeStepErrors(events) {
 }
 
 /**
- * 步骤展示模型：name/stepType/enable/status/success/duration + 归一化后的 response/logs/errors。
+ * 步骤展示模型：name/stepType/enable/status/success/duration + 归一化后的 request/response/logs/errors。
  * @param {object} step teststeps 数组项（snake_case）
  * @returns {object} 展示模型
  */
@@ -180,6 +258,7 @@ export function normalizeStep(step) {
     name: pickValue(step, ['name']) || '未命名步骤',
     stepType: pickValue(step, ['step_type', 'stepType']) ?? '',
     enable: step?.enable !== false,
+    request: normalizeStepRequest(pickValue(step, ['request'])),
     method: pickValue(step?.request || {}, ['method']) || '',
     url: pickValue(step?.request || {}, ['url']) || '',
     status: pickValue(result, ['status']) ?? null,
