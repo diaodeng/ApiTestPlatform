@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from module_admin.entity.vo.user_vo import CurrentUserModel
@@ -354,34 +355,54 @@ class TicketSyncService:
             detected_version_key = str(payload.pop("_detected_affected_version_key", "") or "").strip()
             created = ticket is None
             if created:
-                ticket = Ticket(**payload)
-                ticket = TicketDao.add_ticket_sync(db, ticket)
-                TicketDao.add_status_history_sync(
-                    db,
-                    TicketStatusHistory(
-                        ticket_id=ticket.ticket_id,
-                        from_status=None,
-                        to_status=ticket.status,
-                        operator_id=_user_id(current_user),
-                        operator_name=_user_name(current_user),
-                        started_at=now,
-                        comment="外部同步创建工单",
-                    ),
-                )
-                TicketDao.add_message_sync(
-                    db,
-                    TicketMessage(
-                        ticket_id=ticket.ticket_id,
-                        role="system",
-                        message_type="sync_import",
-                        content=f"外部同步创建工单\n\n{sync_object.title}\n\n{sync_object.description or ''}".strip(),
-                        attachments={"source": meta.get("source"), "revision": revision},
-                        reference_type="sync",
-                        created_by_id=_user_id(current_user),
-                        created_by_name=_user_name(current_user),
-                        create_time=now,
-                    ),
-                )
+                try:
+                    ticket = Ticket(**payload)
+                    ticket = TicketDao.add_ticket_sync(db, ticket)
+                except IntegrityError as exc:
+                    # 并发批次（如多维表格拉取双实例重叠）同时查重-插入同一 ticket_no 时，
+                    # 后提交方在查重阶段看不到对方未提交事务，插入撞 ticket_no 唯一键。
+                    # 回滚后回查已存在的工单，转 update 路径重放本同步，保证 upsert 幂等。
+                    db.rollback()
+                    raced_ticket = TicketDao.get_ticket_by_no_sync(db, sync_object.ticket_no)
+                    if raced_ticket is None:
+                        raise
+                    logger.warning(
+                        f"外部工单同步插入撞唯一键，已回查转更新重试: ticket_no={sync_object.ticket_no}, "
+                        f"scene={sync_scene}, error={exc}"
+                    )
+                    ticket = raced_ticket
+                    created = False
+                    TicketDao.update_ticket_sync(db, ticket.ticket_id, payload)
+                    ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
+                else:
+                    TicketDao.add_status_history_sync(
+                        db,
+                        TicketStatusHistory(
+                            ticket_id=ticket.ticket_id,
+                            from_status=None,
+                            to_status=ticket.status,
+                            operator_id=_user_id(current_user),
+                            operator_name=_user_name(current_user),
+                            started_at=now,
+                            comment="外部同步创建工单",
+                        ),
+                    )
+                    TicketDao.add_message_sync(
+                        db,
+                        TicketMessage(
+                            ticket_id=ticket.ticket_id,
+                            role="system",
+                            message_type="sync_import",
+                            content=(
+                                f"外部同步创建工单\n\n{sync_object.title}\n\n{sync_object.description or ''}".strip()
+                            ),
+                            attachments={"source": meta.get("source"), "revision": revision},
+                            reference_type="sync",
+                            created_by_id=_user_id(current_user),
+                            created_by_name=_user_name(current_user),
+                            create_time=now,
+                        ),
+                    )
             else:
                 TicketDao.update_ticket_sync(db, ticket.ticket_id, payload)
                 ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket

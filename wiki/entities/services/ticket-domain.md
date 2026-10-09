@@ -192,7 +192,7 @@ graph TD
 - `externalFieldModel` 现在同时承担“字段全集”和“必填标记”职责；页面不再建议单独维护另一份必填字段配置，服务端仅保留 `externalSyncRequiredFields` 作为历史兼容输出。
 - 新增主动拉取配置 `ticket.sync.automation.bitablePull` 与定时任务 `module_task.scheduler_maintenance.pull_feishu_bitable_ticket_sync`：任务按条件搜索飞书多维表格记录，由 `TicketBitablePullService` 经字段映射转换后复用外部同步入库链路；默认时间窗口会下推到飞书 `records/search` filter，按更新时间字段或创建时间字段大于等于当前时间前 1 小时查询，`createdAfter` 仅用于覆盖窗口下限。
 - 主动拉取的 `filterFormula` 支持飞书嵌套 filter JSON：顶层存在 `children` 时，服务会递归补齐内部时间字段空值，并把默认时间窗口作为新的最外层 child 追加；顶层不是嵌套模式时只补齐已有时间字段，不额外追加默认时间范围。飞书 `records/search` 分页参数 `page_size/page_token` 必须放在 URL 查询参数，服务会记录每页实际条数，并在返回重复 `page_token` 时停止继续拉取，避免同一页无限循环。
-- 主动拉取记录会把 `recordId/snapshotHash/fieldMappings/sourceSystem/pulledAt` 落到 `ticket.extra_data.bitable_pull`；同一记录内容未变化时直接跳过，避免定时任务反复递增同步 revision。
+- 主动拉取记录会把 `recordId/snapshotHash/fieldMappings/sourceSystem/pulledAt` 落到 `ticket.extra_data.bitable_pull`；同一记录内容未变化时直接跳过，避免定时任务反复递增同步 revision。2026-10-09 起，外部同步入库对"查重-插入"竞态具备 upsert 幂等兜底：插入撞 `ticket_no` 唯一键（并发批次同时同步同一记录）时捕获 `IntegrityError`，回滚后回查已存在工单转 update 路径重放，不再向拉取汇总抛失败；多层防线为任务锁续租（见任务调度域）→ 锁过期兜底 upsert → 拉取侧 `should_skip_bitable_pull_record` 快照去重。
 - 飞书多维表格搜索结果中的 `record_id` 不能直接拼成可访问详情链接；当前环境下 `records/search` 实际可能不返回 `record_url/shared_url`，因此服务会继续按缺失记录的 `record_id` 调用 `records/batch_get(with_shared_url=true)` 批量补齐 `shared_url`，再写入 `ticket_url/source.recordUrl/detailUrl`；若补查后仍为空，则保持空字符串，不再伪造 `...?record=record_id` 假链接。
 - 主动拉取映射中的“多维字段”支持按当前配置读取飞书字段元数据作为下拉选项；字段元数据读取失败时才回退到不带过滤条件的样例记录推断字段，同时保留手动输入。
 - 主动拉取定时任务场景使用完整系统用户上下文执行入库和延后后处理，Celery payload 包含 `permissions/roles/userId/userName`；延后后处理入口会兼容历史只包含 `user` 且字段为 snake_case 的任务载荷，避免 `CurrentUserModel` 校验失败。

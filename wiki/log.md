@@ -1,4 +1,13 @@
-## [2026-10-08] FIX | 用户/角色管理 deptTree 接口协程未 await 修复
+## [2026-10-09] FIX | 定时任务锁续租 + 外部同步插入撞唯一键幂等兜底
+
+- 触发：生产 16:32:31 飞书多维表格拉取入库报 `Duplicate entry 'SCTASK000000386608' for key 'ticket_no'`。时间线还原（app_20261009-2.log）：16:25 批次 job-b8140e94 持锁运行 → 锁 TTL（生产 task 1000008 实测 280 秒）到期自动过期且不续租 → 16:30:35 批次 job-566ee6f7 `set(nx)` 直接成功与前者并发（日志无"并发冲突已跳过"）→ 两批次 16:32:27 同时对同一记录补邮箱（并发实锤）→ 16:32:30~31 双方查重均不可见对方未提交事务、先后 INSERT，后提交方撞唯一键。
+- 根因：①任务互斥锁为固定 TTL 不续租（知识库 task-scheduler-domain.md 既有记录），而单批次因逐条同步外呼飞书补邮箱（5~7 秒/条）必然超过 280 秒窗口；②`sync_external_ticket` 查重（`get_ticket_by_no_sync`）与插入（`add_ticket_sync`）非原子，并发窗口内双双判定"不存在"。
+- 修复一（锁续租，`module_task/celery_tasks.py`）：锁值从固定 `"1"` 改为 uuid 令牌；心跳线程 `_refresh_task_runtime_state` 新增 `lock_token` 参数，每个心跳周期在校验 `get(lock_key)==lock_token` 后 `expire` 续租——仅锁持有者本人可续，锁被他人持有（记 warning 后停止续租）或已过期（不回写不抢占）均放弃，互斥语义不被破坏；令牌经 `_execute_job_inline` 新增参数从 `execute_registered_job` 传入，`allow_concurrent` 任务不传。附带：当天 15:30/16:20 批次另有 OceanBase 查询超时（2013 Lost connection）失败记录，属独立问题未处理。
+- 修复二（upsert 兜底，`ticket_sync_service.py`）：插入路径捕获 `IntegrityError` → `db.rollback()` → 回查 `get_ticket_by_no_sync` → 命中则转 update 路径重放本同步（不写 status_history/sync_import 消息，避免重复创建痕迹），回查为空才向上抛；同步惯例取自 `ticket_ai_analysis_service` 并发提交幂等分支。多层防线：锁续租（主）→ upsert 兜底（锁失效残留窗口）→ 拉取侧 `should_skip_bitable_pull_record` 快照去重（重放场景）。
+- 验证：ruff 两文件全过（修 3 处：新增参数 F821、消息行 E501）；`test_celery_job_trace_id.py`+`test_job_doc_contracts.py` 12 passed；同步链路子集（mapping_boundary/automation_reuse/extract_state/group_push_decouple/ai_finalize_scene/store_hints_space）114 passed；`test_no_defer_in_async_dao.py`+`test_post_async.py` 7 passed；mock Redis 运行时验证续租三分支（本人持锁续租、他人持锁不续、过期不回写）与 AST 结构检查通过。未跑全量后端套件。
+- 生产配套操作：task 1000008 的 `lock_ttl_seconds=280` 建议调大为 3600（续租机制已消除对 TTL 余量的依赖，但保留合理上限仍是纵深防御）；部署需重启 Celery Worker 生效。
+- 文档：wiki `task-scheduler-domain.md`（锁续租语义）、`ticket-domain.md`（upsert 幂等）、`web/public/docs/updates/2026-10-09-task-lock-renewal-and-sync-upsert.md`。
+
 
 - 触发：Web 端进入系统管理→用户管理报 `[TypeError("'coroutine' object is not iterable"), TypeError('vars() argument must have __dict__ attribute')]`，部门树加载失败。根因：异步化阶段3b（6c2b62b0）把 `DeptService.get_dept_tree_services` 改为 async，但 `user_controller.py:48` 与 `role_controller.py:32` 两处调用漏加 `await`，协程对象直接进 `ResponseUtil.success` 的 `jsonable_encoder` 序列化崩溃。
 - 排查扩展：全量扫描控制器层 service 调用未带 `await` 的点，同批异步化另漏 3 处（`role_controller.py:235` `add_user_role_services`、`:253`/`:271` `delete_user_role_services`，运行时会以 `'coroutine' object has no attribute 'is_success'` 形式暴露）；`post_controler.py:113` `export_post_list_services` 为同步方法，排除误报。

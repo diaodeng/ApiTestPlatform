@@ -198,21 +198,29 @@ def _refresh_task_runtime_state(
     started_at: datetime,
     stop_event: threading.Event,
     trace_id: str | None = None,
+    lock_token: str | None = None,
 ):
     """
-    维护运行态心跳，用于状态可见性与失联恢复。
+    维护运行态心跳与并发互斥锁续租，用于状态可见性与失联恢复。
+
+    每个心跳周期做两件事：
+    1. 刷新 state_key 运行态快照（状态可见性与失联判定依据）；
+    2. 若提供 lock_token，则按令牌校验续租 lock_key（仅锁持有者本人可续，
+       锁被他人持有时停止续租，保证互斥语义不被本实例破坏）。
 
     :param lock_client: Redis 客户端。
     :param task_id: 任务ID。
     :param celery_task_id: Celery 任务ID。
     :param payload: 执行载荷。
-    :param started_at: 开始时间。
+    :param started_at: 任务开始时间。
     :param stop_event: 停止事件。
     :param trace_id: 日志追踪ID，用于心跳线程日志串联。
+    :param lock_token: 并发互斥锁的持有令牌（与获取锁时写入的值一致才能续租）。
     :return: 无返回值。
     """
     token = request_id_var.set(str(trace_id or payload.get("trace_id") or "").strip() or generate_trace_id("job"))
     state_key = _build_task_state_key(task_id)
+    lock_key = _build_task_lock_key(task_id)
     heartbeat_seconds = max(10, min(TASK_HEARTBEAT_SECONDS, max(int(payload.get("lock_ttl_seconds") or 30) // 3, 10)))
     state_ttl_seconds = max(TASK_STATE_TTL_SECONDS, heartbeat_seconds * 3)
 
@@ -232,6 +240,19 @@ def _refresh_task_runtime_state(
                 )
             except Exception as exc:
                 logger.warning(f"刷新任务心跳失败[{task_id}]：{exc}")
+            # 锁续租：值与令牌一致才续，避免长任务因固定 TTL 过期后被并发批次插入；
+            # 校验失败说明锁已被他人持有或已过期，本实例放弃续租（不回写、不抢占）。
+            if lock_token:
+                try:
+                    current_value = lock_client.get(lock_key)
+                    if current_value == lock_token:
+                        lock_client.expire(lock_key, max(int(payload.get("lock_ttl_seconds") or 30), 30))
+                    elif current_value is not None:
+                        logger.warning(
+                            f"任务锁已被其他实例持有，停止续租[{task_id}]：celery_task_id={celery_task_id}"
+                        )
+                except Exception as exc:
+                    logger.warning(f"续租任务锁失败[{task_id}]：{exc}")
     finally:
         request_id_var.reset(token)
 
@@ -268,12 +289,19 @@ def _execute_job_function(task_key: str, args: list, kwargs: dict):
     return result
 
 
-def _execute_job_inline(payload: dict, started_at: datetime) -> dict:
+def _execute_job_inline(
+    payload: dict,
+    started_at: datetime,
+    lock_token: str | None = None,
+    lock_acquired: bool = False,
+) -> dict:
     """
     在当前 Worker 线程内直接执行任务。
 
     :param payload: 任务执行载荷。
     :param started_at: 任务开始时间。
+    :param lock_token: 外层已获取的并发互斥锁令牌，心跳线程据此续租。
+    :param lock_acquired: 外层是否成功获取了并发互斥锁。
     :return: 统一结果字典。
     """
     task_id = int(payload.get("task_id") or 0)
@@ -305,6 +333,7 @@ def _execute_job_inline(payload: dict, started_at: datetime) -> dict:
                 "started_at": started_at,
                 "stop_event": stop_event,
                 "trace_id": payload.get("trace_id"),
+                "lock_token": lock_token if lock_acquired else None,
             },
             daemon=True,
         )
@@ -563,6 +592,7 @@ def execute_registered_job(self, payload: dict):
     task_id = int(payload.get("task_id") or 0)
     allow_concurrent = bool(payload.get("allow_concurrent"))
     lock_ttl_seconds = int(payload.get("lock_ttl_seconds") or 3600)
+    lock_token = uuid.uuid4().hex
     lock_key = _build_task_lock_key(task_id)
     state_key = _build_task_state_key(task_id)
     stop_key = _build_task_stop_key(task_id)
@@ -591,10 +621,10 @@ def execute_registered_job(self, payload: dict):
 
         if not allow_concurrent:
             lock_client = _build_lock_client()
-            lock_acquired = bool(lock_client.set(lock_key, "1", nx=True, ex=max(lock_ttl_seconds, 30)))
+            lock_acquired = bool(lock_client.set(lock_key, lock_token, nx=True, ex=max(lock_ttl_seconds, 30)))
             if not lock_acquired:
                 if _recover_stale_task_lock(lock_client, task_id):
-                    lock_acquired = bool(lock_client.set(lock_key, "1", nx=True, ex=max(lock_ttl_seconds, 30)))
+                    lock_acquired = bool(lock_client.set(lock_key, lock_token, nx=True, ex=max(lock_ttl_seconds, 30)))
                 if not lock_acquired:
                     finished_at = datetime.now()
                     duration_ms = int((finished_at - started_at).total_seconds() * 1000)
@@ -639,7 +669,12 @@ def execute_registered_job(self, payload: dict):
         runtime_client = lock_client or _build_lock_client()
 
         logger.info(f"任务在线程内直接执行[{task_id}]")
-        result = _execute_job_inline(payload=payload, started_at=started_at)
+        result = _execute_job_inline(
+            payload=payload,
+            started_at=started_at,
+            lock_token=lock_token,
+            lock_acquired=lock_acquired,
+        )
 
         if result is None:
             result = {
