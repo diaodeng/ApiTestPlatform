@@ -85,14 +85,11 @@
 
       <!-- 右侧：SQL 编辑 + 结果 -->
       <el-card shadow="never" class="sql-card">
-        <el-input
-          ref="sqlInputRef"
+        <SqlAceEditor
           v-model="sqlText"
-          type="textarea"
-          :rows="8"
+          height="180px"
           placeholder="输入只读 SQL，例如：SELECT * FROM dim_dm.dim_supplier LIMIT 10（Ctrl+Enter 执行）"
-          class="sql-editor"
-          @keydown.ctrl.enter.prevent="runQuery"
+          @execute="runQuery"
         />
         <div class="sql-actions">
           <el-button type="primary" icon="CaretRight" :loading="queryLoading" @click="runQuery">执行查询</el-button>
@@ -128,6 +125,7 @@ import { saveAs } from 'file-saver'
 import { executeUnidataQuery, exportUnidataResult, listUnidataColumns, listUnidataDatabases, listUnidataEngines, listUnidataSources, listUnidataTables } from '@/api/unidata'
 import { validateReadonlySql } from '@/utils/unidataSqlGuard'
 import QueryResultTable from './components/QueryResultTable.vue'
+import SqlAceEditor from './components/SqlAceEditor.vue'
 import SqlSnippetDialog from './components/SqlSnippetDialog.vue'
 
 const { proxy } = getCurrentInstance()
@@ -151,7 +149,6 @@ const treeProps = { label: 'label', children: 'children', isLeaf: 'isLeaf' }
 const TABLE_CHUNK = 200
 
 const sqlText = ref('')
-const sqlInputRef = ref()
 const queryLoading = ref(false)
 const queryResult = ref(null)
 const queryError = ref('')
@@ -354,8 +351,12 @@ function exportResult(format) {
   exportUnidataResult({ format, columns: result.columns || [], rows: result.rows || [] })
     .then(response => {
       // request.js 对 Blob 响应会直接返回 Blob，不再是 Axios response
-      const blob = response instanceof Blob ? response : new Blob([response])
-      if (blob.type === 'application/json' || blob.type.startsWith('text/')) {
+      // 注意：CSV 的响应类型是 text/csv（text/ 开头）是合法文件，判错只认 application/json
+      const fallbackType = format === 'csv'
+        ? 'text/csv;charset=utf-8'
+        : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      const blob = response instanceof Blob ? response : new Blob([response], { type: fallbackType })
+      if (blob.type.includes('application/json')) {
         // 后端业务错误在 Blob 请求下也会被封装成 JSON Blob，先解析错误再提示
         return blob.text().then(text => {
           let message = '导出失败'
@@ -402,7 +403,6 @@ loadSources()
 .node-more { font-size: 13px; }
 .sql-card { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .sql-card :deep(.el-card__body) { flex: 1; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
-.sql-editor :deep(textarea) { font-family: Consolas, Monaco, monospace; }
 .sql-actions { display: flex; gap: 8px; }
 .query-error { color: var(--el-color-danger); font-size: 13px; white-space: pre-wrap; }
 .result-container { flex: 1; min-height: 0; }
