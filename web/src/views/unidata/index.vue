@@ -86,9 +86,10 @@
       <!-- 右侧：SQL 编辑 + 结果 -->
       <el-card shadow="never" class="sql-card">
         <SqlAceEditor
+          ref="sqlEditorRef"
           v-model="sqlText"
           height="180px"
-          placeholder="输入只读 SQL，例如：SELECT * FROM dim_dm.dim_supplier LIMIT 10（Ctrl+Enter 执行）"
+          placeholder="输入只读 SQL，例如：SELECT * FROM dim_dm.dim_supplier LIMIT 10（Ctrl+Enter 执行；选中部分语句可只执行选中内容）"
           @execute="runQuery"
         />
         <div class="sql-actions">
@@ -160,6 +161,7 @@ const hasExportableResult = computed(() => Boolean(queryResult.value && (queryRe
 /* 常用 SQL 弹窗状态与「把当前编辑器 SQL 保存为常用」入口。 */
 const snippetDialogRef = ref()
 const snippetDialogVisible = ref(false)
+const sqlEditorRef = ref()
 
 function saveCurrentSqlAsSnippet() {
   if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请先输入要保存的 SQL')
@@ -316,17 +318,19 @@ function insertTableToSql(data) {
   sqlText.value = `${sqlText.value.replace(/\s+$/, '')}\n\n${template}\n`
 }
 
-/* 执行只读 SQL；Ctrl+Enter 亦可触发。先本地校验格式（单条只读白名单），不合法直接报错不发请求。 */
+/* 执行只读 SQL；Ctrl+Enter 亦可触发。先本地校验格式（单条只读白名单+语法），不合法直接报错不发请求。
+   有选区时只执行选中部分（编辑器组件负责取选区），否则执行全部内容。 */
 function runQuery() {
   if (!activeSource.value) return proxy.$modal.msgWarning('请先选择数据源')
-  if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请输入 SQL')
-  const validationMessage = validateReadonlySql(sqlText.value)
+  const sql = sqlEditorRef.value?.getExecSql() ?? sqlText.value.trim()
+  if (!sql) return proxy.$modal.msgWarning('请输入 SQL')
+  const validationMessage = validateReadonlySql(sql)
   if (validationMessage) return proxy.$modal.msgError(validationMessage)
   queryLoading.value = true
   queryError.value = ''
   queryResult.value = null
   executeUnidataQuery(activeSource.value, {
-    sql: sqlText.value,
+    sql,
     maxRows: maxRows.value,
     timeoutSeconds: timeoutSeconds.value,
     engine: engine.value || null,

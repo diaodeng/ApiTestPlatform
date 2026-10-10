@@ -39,13 +39,27 @@ const editorOptions = {
 }
 
 /* 编辑器就绪：绑定 Ctrl+Enter（Mac 为 Command+Enter）触发执行，与原 textarea 快捷键行为一致。 */
+let editorInstance = null
 function onInit(editor) {
+  editorInstance = editor
   editor.commands.addCommand({
     name: 'unidataExecuteQuery',
     bindKey: { win: 'Ctrl-Enter', mac: 'Command-Enter' },
     exec: () => emit('execute'),
   })
 }
+
+/* 获取本次要执行的 SQL：有选区时执行选中部分（去掉误选的前导分号），否则执行全部内容。 */
+function getExecSql() {
+  const selected = (editorInstance?.getSelectedText() || '')
+    .trim()
+    .replace(/^;+/, '')
+    .trim()
+  if (selected) return selected
+  return (modelValue.value || '').trim()
+}
+
+defineExpose({ getExecSql })
 
 /* 输入同步 + 超长截断：v-model:value 已双向同步，这里负责超限截断，超限提示一次、回到限内后允许再次提示。 */
 let limitWarned = false
