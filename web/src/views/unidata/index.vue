@@ -27,6 +27,7 @@
         <div class="toolbar-item">
           <span class="toolbar-label">最大行数</span>
           <el-input-number v-model="maxRows" :min="1" :max="10000" :step="100" style="width: 130px" />
+          <span class="toolbar-hint">上限 10000</span>
         </div>
         <div class="toolbar-item">
           <span class="toolbar-label">超时(秒)</span>
@@ -96,6 +97,20 @@
         <div class="sql-actions">
           <el-button type="primary" icon="CaretRight" :loading="queryLoading" @click="runQuery">执行查询</el-button>
           <el-button @click="sqlText = ''">清空</el-button>
+          <el-button icon="Collection" @click="snippetDialogVisible = true">常用 SQL</el-button>
+          <el-button icon="Star" @click="saveCurrentSqlAsSnippet">保存常用</el-button>
+          <el-button
+            icon="Download"
+            :disabled="!hasExportableResult"
+            :loading="exporting"
+            @click="exportResult('xlsx')"
+          >导出 Excel</el-button>
+          <el-button
+            icon="Download"
+            :disabled="!hasExportableResult"
+            :loading="exporting"
+            @click="exportResult('csv')"
+          >导出 CSV</el-button>
         </div>
         <div v-if="queryError" class="query-error">{{ queryError }}</div>
         <div class="result-container">
@@ -104,12 +119,16 @@
         </div>
       </el-card>
     </div>
+    <SqlSnippetDialog ref="snippetDialogRef" v-model="snippetDialogVisible" @apply="applySnippet" />
   </div>
 </template>
 
 <script setup name="Unidata">
-import { executeUnidataQuery, listUnidataColumns, listUnidataDatabases, listUnidataEngines, listUnidataSources, listUnidataTables } from '@/api/unidata'
+import { saveAs } from 'file-saver'
+import { executeUnidataQuery, exportUnidataResult, listUnidataColumns, listUnidataDatabases, listUnidataEngines, listUnidataSources, listUnidataTables } from '@/api/unidata'
+import { validateReadonlySql } from '@/utils/unidataSqlGuard'
 import QueryResultTable from './components/QueryResultTable.vue'
+import SqlSnippetDialog from './components/SqlSnippetDialog.vue'
 
 const { proxy } = getCurrentInstance()
 
@@ -136,6 +155,25 @@ const sqlInputRef = ref()
 const queryLoading = ref(false)
 const queryResult = ref(null)
 const queryError = ref('')
+const exporting = ref(false)
+
+/* 是否存在可导出的结果：有列且有数据行时才允许导出。 */
+const hasExportableResult = computed(() => Boolean(queryResult.value && (queryResult.value.columns || []).length && (queryResult.value.rows || []).length))
+
+/* 常用 SQL 弹窗状态与「把当前编辑器 SQL 保存为常用」入口。 */
+const snippetDialogRef = ref()
+const snippetDialogVisible = ref(false)
+
+function saveCurrentSqlAsSnippet() {
+  if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请先输入要保存的 SQL')
+  snippetDialogVisible.value = true
+  snippetDialogRef.value?.openCreate(sqlText.value)
+}
+
+/* 从常用 SQL 列表点「使用」：把 SQL 写回编辑器。 */
+function applySnippet(sql) {
+  sqlText.value = sql
+}
 
 /* 引擎标签映射：kyuubi 是 SQL 网关，实际执行引擎为 Spark SQL。 */
 const engineLabels = { kyuubi: 'kyuubi（Spark SQL）', starrocks: 'starrocks' }
@@ -281,10 +319,12 @@ function insertTableToSql(data) {
   sqlText.value = `${sqlText.value.replace(/\s+$/, '')}\n\n${template}\n`
 }
 
-/* 执行只读 SQL；Ctrl+Enter 亦可触发。 */
+/* 执行只读 SQL；Ctrl+Enter 亦可触发。先本地校验格式（单条只读白名单），不合法直接报错不发请求。 */
 function runQuery() {
   if (!activeSource.value) return proxy.$modal.msgWarning('请先选择数据源')
   if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请输入 SQL')
+  const validationMessage = validateReadonlySql(sqlText.value)
+  if (validationMessage) return proxy.$modal.msgError(validationMessage)
   queryLoading.value = true
   queryError.value = ''
   queryResult.value = null
@@ -299,6 +339,38 @@ function runQuery() {
     .finally(() => { queryLoading.value = false })
 }
 
+/* 生成导出文件名时间戳，如 20260930_171500。 */
+function exportTimestamp() {
+  const now = new Date()
+  const pad = value => String(value).padStart(2, '0')
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+}
+
+/* 导出当前查询结果为 Excel/CSV：blob 响应直接保存，异常响应（JSON Blob）解析 msg 后提示。 */
+function exportResult(format) {
+  const result = queryResult.value
+  if (!hasExportableResult.value) return proxy.$modal.msgWarning('暂无可导出的查询结果')
+  exporting.value = true
+  exportUnidataResult({ format, columns: result.columns || [], rows: result.rows || [] })
+    .then(response => {
+      // request.js 对 Blob 响应会直接返回 Blob，不再是 Axios response
+      const blob = response instanceof Blob ? response : new Blob([response])
+      if (blob.type === 'application/json' || blob.type.startsWith('text/')) {
+        // 后端业务错误在 Blob 请求下也会被封装成 JSON Blob，先解析错误再提示
+        return blob.text().then(text => {
+          let message = '导出失败'
+          try { message = JSON.parse(text).msg || message } catch (ignore) { /* 非 JSON 错误体保持默认提示 */ }
+          throw new Error(message)
+        })
+      }
+      const extension = format === 'xlsx' ? 'xlsx' : 'csv'
+      saveAs(blob, `大数据查询结果_${exportTimestamp()}.${extension}`)
+      proxy.$modal.msgSuccess('导出成功')
+    })
+    .catch(error => { proxy.$modal.msgError(error?.message || '导出失败') })
+    .finally(() => { exporting.value = false })
+}
+
 loadSources()
 </script>
 
@@ -309,6 +381,7 @@ loadSources()
 .toolbar { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
 .toolbar-item { display: flex; align-items: center; gap: 8px; }
 .toolbar-label { color: var(--el-text-color-secondary); font-size: 13px; }
+.toolbar-hint { color: var(--el-text-color-placeholder); font-size: 12px; }
 .toolbar-tip { color: var(--el-text-color-placeholder); font-size: 12px; margin-left: auto; }
 .main-layout { display: flex; gap: 12px; flex: 1; min-height: 0; }
 .browser-card { width: 320px; flex-shrink: 0; display: flex; flex-direction: column; }

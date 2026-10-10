@@ -14,6 +14,7 @@ from modules.unidata.entity.vo.unidata_vo import (
 from modules.unidata.service.unidata_config_service import UnidataConfigService
 from modules.unidata.service.unidata_gateway_service import UnidataGatewayService
 from modules.unidata.util.unidata_format_util import resolve_db_layer, strip_highlight
+from modules.unidata.util.unidata_sql_guard import ensure_single_readonly_statement
 from utils.log_util import logger
 
 
@@ -120,6 +121,8 @@ class UnidataQueryService:
         cls, db: AsyncSession, source_code: str, model: UnidataQueryRequestModel
     ) -> UnidataQueryResultModel:
         """执行只读 SQL 并归一结果（列、行、行数、截断标记、耗时）。"""
+        # 本地预校验：非单条只读语句直接报错，不解析凭证、不发起上游请求
+        ensure_single_readonly_statement(model.sql)
         client, source = await UnidataGatewayService.build_source_client(db, source_code)
         engine = model.engine or source.default_engine
         started_at = time.monotonic()
