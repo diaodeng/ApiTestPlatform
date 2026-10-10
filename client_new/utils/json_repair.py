@@ -23,6 +23,15 @@ _MAX_REPAIR_INPUT_LENGTH = 2_000_000
 # “结束符”分支深入探索失败是常态，需要累计计数，实测 10KB 样本约需
 # 数百次决策，48 会提前耗尽导致正确路径没机会执行。
 _MAX_DECISIONS = 1024
+# 回溯递归深度上限。每个二义引号决策沿当前路径消耗一层栈帧，深度上不封顶
+# 时长文本（如 1.8MB 事件流）会在决策预算耗尽前先撞 Python 递归上限抛
+# RecursionError（生产场景 INC00002098632：Worker 失败后解析 1.8MB stdout
+# 爆栈，真实 429 失败原因被外层兜底覆盖为 "maximum recursion depth
+# exceeded"）。护栏触发时放弃修复返回 None，保持失败语义不变。
+# 取值依据：合法修复路径中二义点通常相距很近（同一嵌入 JSON 示例内），
+# 正常成功场景实测深度远低于 200；超过 200 层仍未解析完成的输入基本
+# 不可能被挽救，继续回溯只会白耗 CPU。
+_MAX_RECURSION_DEPTH = 200
 
 
 def repair_json_text(text: str) -> dict[str, Any] | None:
@@ -125,6 +134,7 @@ def _repair_by_backtracking(text: str) -> dict[str, Any] | None:
         depth_stack: list[str],
         expect_value: bool,
         value_start: int,
+        depth: int = 0,
     ) -> dict[str, Any] | None:
         """
         从 index 开始扫描。
@@ -134,10 +144,11 @@ def _repair_by_backtracking(text: str) -> dict[str, Any] | None:
         :param depth_stack: 结构上下文栈（'o'=对象等待键，'a'=数组）
         :param expect_value: 对象内是否正处于“等待值”状态
         :param value_start: 当前值字符串的起始引号位置（统计嵌入花括号用）
+        :param depth: 当前递归深度（每个二义引号分支消耗一层，超限放弃）
         :return: 修复成功的 dict；分支穷尽返回 None
         """
         nonlocal decisions
-        if decisions > _MAX_DECISIONS:
+        if decisions > _MAX_DECISIONS or depth > _MAX_RECURSION_DEPTH:
             return None
         while index < len(text):
             ch = text[index]
@@ -208,6 +219,7 @@ def _repair_by_backtracking(text: str) -> dict[str, Any] | None:
                                 list(depth_stack),
                                 expect_value,
                                 value_start,
+                                depth + 1,
                             )
                             escapes.pop()
                             if payload is not None:
@@ -221,6 +233,7 @@ def _repair_by_backtracking(text: str) -> dict[str, Any] | None:
                                 list(depth_stack),
                                 expect_value,
                                 value_start,
+                                depth + 1,
                             )
                             return payload
                         # 常规上下文：先按“真实结束符”处理（多数情况）
@@ -232,6 +245,7 @@ def _repair_by_backtracking(text: str) -> dict[str, Any] | None:
                             list(depth_stack),
                             expect_value,
                             value_start,
+                            depth + 1,
                         )
                         if payload is not None:
                             return payload
@@ -245,6 +259,7 @@ def _repair_by_backtracking(text: str) -> dict[str, Any] | None:
                             list(depth_stack),
                             expect_value,
                             value_start,
+                            depth + 1,
                         )
                         escapes.pop()
                         return payload

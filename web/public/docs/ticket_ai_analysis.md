@@ -126,6 +126,10 @@ Claude 执行器运行时会通过 `CLAUDE_CONFIG_DIR` 指向任务工作区内�
 
 如果 Worker 同时出现本地诊断告警和 Provider 致命异常，Provider 致命异常作为主错误保存，本地告警只保留在 Agent 诊断日志中。
 
+### 上游限流（429）时的失败原因
+
+Worker 调用模型接口被上游网关限流（HTTP 429 Too Many Requests）并重试耗尽时，失败错误码为 `AI_PROVIDER_QUOTA_EXCEEDED`，错误信息保留原始限流描述（Codex 与 Claude 两类执行器口径一致）。这表示**上游模型/账号触发配额或频率限制**，与工单内容、提示词和本机环境无关：稍后重试、错峰使用，或调整 AI Provider 的模型/账号配置即可。此前 Codex 限流会被笼统报告为"AI模型接口返回异常"，2026-10-10 起归类已对齐。
+
 ### Claude 执行器报 "API Error: Connection refused"
 
 Worker 实际连接的不是配置的 AI 网关，而是本机代理端口。2026-09-29 之前，用户主目录 `~/.claude/settings.json` 中托管的 `env` 强制项会覆盖任务级 API 地址（优先级高于 `.env` 与进程环境变量），导致该错误。现已通过任务级 `CLAUDE_CONFIG_DIR` 隔离修复；若仍出现，检查运行 Agent 的账户主目录下是否存在该文件并包含 `ANTHROPIC_BASE_URL` 指向 `127.0.0.1` 的配置。
