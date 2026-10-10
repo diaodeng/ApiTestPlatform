@@ -127,6 +127,15 @@ updated: 2026-10-09
 - 风险：sqlglot 与真实 Spark 语法存在差异，可能极少数误报或漏报（漏报无害、误报可按 dialect 调整）；语义错误（表/列/权限）本地不可判，后续可选 EXPLAIN 预检补齐（每次多一轮上游往返，未做）。
 - 文档：用户说明 `web/public/docs/unidata_query.md` SQL 约束节、更新记录 `2026-09-30-unidata-syntax-parse.md`。
 
+## [2026-09-30] FIX | 大数据查询导出 CSV 被前端误判为错误响应
+
+- 背景：用户反馈导出 CSV 提示「导出失败」，DevTools 里多次 export 请求响应预览都是完整 CSV 文本（后端实际成功返回文件）；导出 Excel 正常。
+- 根因：`exportResult` 判断错误响应的条件是 `blob.type === 'application/json' || blob.type.startsWith('text/')`（从工单导出 xlsx 场景复制的判错写法），而 CSV 响应类型是 `text/csv` 命中 `text/` 前缀，被当成错误体去 JSON.parse 后抛「导出失败」；Excel 类型 `application/vnd...sheet` 不含 `text/` 所以未踩中。
+- 修复：判错只认 `application/json`（已核实后端 ResponseUtil.failure 统一 JSONResponse）；非 Blob 兜底封装补齐与格式一致的 type（CSV `text/csv;charset=utf-8`）。后端无需改动（attachment + text/csv 响应正确）。
+- 验证：`npm run build:prod` 构建成功（期间构建失败一次，为并行会话新增 qrcode 依赖而本地 node_modules 未同步，`npm install` 后恢复，与本修复无关）。
+- 风险：若后端未来以 text/plain 返回错误会被当文件保存——当前后端无此路径。
+- 文档：更新记录 `2026-09-30-unidata-csv-export-type-fix.md`。
+
 ## [2026-09-30] FIX | 登录密码校验告警修复：移除 passlib 改用 bcrypt 直连
 
 - 背景：登录/改密等首次触发密码校验时持续打印 passlib "(trapped) error reading bcrypt version" 告警堆栈（登录功能正常，属噪音日志）。根因：passlib 1.7.4（2020 年后停更）读取 `bcrypt.__about__.__version__`，该属性在 bcrypt 4.1+ 已移除，项目固定 bcrypt==4.1.2 必然触发；passlib 捕获后按回退逻辑继续工作，故结果正确。

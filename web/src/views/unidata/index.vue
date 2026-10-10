@@ -354,8 +354,12 @@ function exportResult(format) {
   exportUnidataResult({ format, columns: result.columns || [], rows: result.rows || [] })
     .then(response => {
       // request.js 对 Blob 响应会直接返回 Blob，不再是 Axios response
-      const blob = response instanceof Blob ? response : new Blob([response])
-      if (blob.type === 'application/json' || blob.type.startsWith('text/')) {
+      // 注意：CSV 的响应类型是 text/csv（text/ 开头）是合法文件，判错只认 application/json
+      const fallbackType = format === 'csv'
+        ? 'text/csv;charset=utf-8'
+        : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      const blob = response instanceof Blob ? response : new Blob([response], { type: fallbackType })
+      if (blob.type.includes('application/json')) {
         // 后端业务错误在 Blob 请求下也会被封装成 JSON Blob，先解析错误再提示
         return blob.text().then(text => {
           let message = '导出失败'
