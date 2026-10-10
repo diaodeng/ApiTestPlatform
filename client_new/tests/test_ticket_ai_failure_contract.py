@@ -30,3 +30,35 @@ def test_worker_permission_denied_is_fatal_only_when_no_later_provider_error_exi
 
     assert failure["error_code"] == "AI_WORKER_PERMISSION_DENIED"
     assert "PermissionDenied" in failure["error_message"]
+
+
+def test_codex_turn_failed_429_maps_to_quota_exceeded():
+    """
+    生产场景 INC00002098632：Codex turn.failed 报 429 Too Many Requests 时
+    应归类为配额/限流错误，而不是笼统的"接口返回异常"。
+    """
+    stdout = (
+        '{"type":"thread.started","thread_id":"t1"}\n'
+        '{"type":"turn.started"}\n'
+        '{"type":"error","message":"exceeded retry limit, last status: 429 Too Many Requests"}\n'
+        '{"type":"turn.failed","error":{"message":"exceeded retry limit, last status: 429 Too Many Requests"}}\n'
+    )
+
+    failure = TicketAiAnalysisService._classify_worker_failure("", stdout, 1, "codex")
+
+    assert failure["error_code"] == "AI_PROVIDER_QUOTA_EXCEEDED"
+    assert "429" in failure["error_message"]
+    assert failure["worker_exit_code"] == 1
+
+
+def test_codex_turn_failed_other_error_keeps_request_failed_code():
+    """非限流的 turn.failed 错误仍保持 AI_PROVIDER_REQUEST_FAILED。"""
+    stdout = (
+        '{"type":"turn.started"}\n'
+        '{"type":"turn.failed","error":{"message":"该模型始终思考，不支持关闭思考；请使用 low、high 或 max"}}\n'
+    )
+
+    failure = TicketAiAnalysisService._classify_worker_failure("", stdout, 1, "codex")
+
+    assert failure["error_code"] == "AI_PROVIDER_REQUEST_FAILED"
+    assert "该模型始终思考" in failure["error_message"]

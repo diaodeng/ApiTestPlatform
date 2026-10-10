@@ -4,6 +4,7 @@ title: 更新历史
 
 > 本文档为历史变更记录月度总结，按时间倒序排列。
 ## 2026-10-10
+- App 运行日志多服务归属与详细日志开关：接口失败日志此前只记接口路径不记域名，多服务切换后日志无法区分归属；现失败日志与发起日志均记录**完整 URL（含域名）**，每行日志自动附加当前服务标识 `[服务名@域名]`，落盘改为**按服务分文件**（`_doc/logs/app_runtime_<服务名>.log`，切换服务各自追加不混杂），运行日志页新增历史服务文件下拉回看；新增「详细日志」开关（本地持久化），正式包打开后可记录每次请求发起（此前 debug 级仅开发包记录，正式包看不到请求发起类日志的原因即 `process.env.NODE_ENV !== 'production'` 判断）。用户说明：[移动端App使用说明](../mobile_app.md)。
 - 日志中心上线：系统监控新增「服务端日志 / 客户端日志 / App日志」三个页面。服务端日志在线查看后端 app/error/mock 按天日志（末尾视图/分页/2秒实时/rg 搜索/命中跳转，权限 `monitor:serverlog:view`）；客户端日志经 Agent WS 新协议 requestType=9（只读、白名单锁定客户端 logs 目录）远程查看在线 client_new 本机日志，支持增量实时与客户端本机关键字搜索（日志不出客户端，权限 `qtr:agentlog:view`）；App日志为用户授权后手动上传的移动端运行日志（App 个人中心新增「允许服务端查看运行日志」开关按账号云端存储，运行日志页新增上传按钮，服务端按用户保留最近 5 次，Web 管理员按用户/批次查看，权限 `qtr:applog:view`）。三类权限默认仅授管理员。通用文件能力下沉 `server/utils/log_file_reader.py`。详见：[日志中心上线](2026-10-10-log-viewing-center.md)，用户说明：[日志中心使用说明](../log_center.md)、[移动端App使用说明](../mobile_app.md)。
 - Host 管理 Docker 写入 EBUSY 修复：容器内 /etc/hosts 是宿主机 bind-mount 文件，`os.replace` rename 替换目录项被内核拒绝（Errno 16 Device or resource busy），导致新增/启停/删除全部报错；改为优先原子替换、捕获 EBUSY/EPERM/EACCES 后退化"原文件 r+ 截断重写"（保持同一 inode，bind-mount 可用），其余错误码照常抛出；服务端与客户端镜像同步修复。未采用纯追加方案（停用/删除/托管区语义无法用追加表达），写前 5 份轮转备份不受影响。详见：[Host写入EBUSY修复](2026-10-10-host-write-ebusy-fix.md)，用户说明：[Host 管理使用说明](../host_config.md)。
 

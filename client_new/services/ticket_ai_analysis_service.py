@@ -46,6 +46,9 @@ class TicketAiAnalysisService:
     # WebSocket 分片传输与服务端 JSON 解析的百 MB 级内存峰值（历史 OOM 诱因）。
     # 头部摘要足以诊断失败原因；完整内容留在本地 worker.stdout.txt。
     RAW_OUTPUT_SUMMARY_CHARS = 8000
+    # 失败/超时路径 token 用量兜底提取的文本长度上限：正常 usage 载荷在 KB 量级，
+    # 超过该长度的 stdout/stderr 不再做通用 JSON 修复扫描（命中率极低且重型）。
+    MAX_TOKEN_USAGE_TEXT_LENGTH = 200_000
 
     # --- Provider 运行时配置映射 ---
     # 每种 provider_type 对应一组 CLI 行为，新增 AI 工具时只需在此追加条目。
@@ -1639,11 +1642,18 @@ class TicketAiAnalysisService:
             token_usage_payload = cls._parse_claude_token_usage(raw_stdout, accept_error_result=True)
         if token_usage_payload is None:
             # 回退通用候选提取：结果文件内容、stdout/stderr 中可能内嵌 usage。
+            # 超长文本（失败场景的 stdout 可能是数 MB 事件流）跳过通用修复扫描：
+            # 正常 usage 载荷在 KB 量级，数 MB 文本里挖 usage 命中率极低，却会
+            # 触发 JSON 修复器的重型扫描（INC00002098632 场景），不值得。
             file_payload = cls._read_json_file(result_file) if result_file else None
             token_usage_payload = cls._extract_token_usage_payload(
                 file_payload,
-                cls._extract_json_from_text(raw_stdout) if (raw_stdout or "").strip() else None,
-                cls._extract_json_from_text(raw_stderr) if (raw_stderr or "").strip() else None,
+                cls._extract_json_from_text(raw_stdout)
+                if raw_stdout and len(raw_stdout) <= cls.MAX_TOKEN_USAGE_TEXT_LENGTH
+                else None,
+                cls._extract_json_from_text(raw_stderr)
+                if raw_stderr and len(raw_stderr) <= cls.MAX_TOKEN_USAGE_TEXT_LENGTH
+                else None,
             )
         if token_usage_payload is not None:
             logger.info(f"失败路径提取到已消耗 Token 用量: {token_usage_payload}")
@@ -3125,6 +3135,16 @@ class TicketAiAnalysisService:
         429: "AI_PROVIDER_QUOTA_EXCEEDED",
     }
 
+    # Codex turn.failed 错误文本到平台错误码的识别规则（子串匹配，小写比较）。
+    # 与 claude 侧 api_error_status 映射对齐：上游限流（429）应报告为配额问题，
+    # 而不是笼统的"接口返回异常"（生产场景 INC00002098632）。
+    CODEX_TURN_FAILED_QUOTA_MARKERS: tuple[str, ...] = (
+        "429",
+        "too many requests",
+        "rate limit",
+        "quota exceeded",
+    )
+
     @classmethod
     def _extract_claude_error_payload(
         cls,
@@ -3208,6 +3228,8 @@ class TicketAiAnalysisService:
             if not isinstance(event, dict) or event.get("type") != "turn.failed":
                 continue
             error_field = event.get("error")
+            if not isinstance(error_field, (dict, str)):
+                continue
             error_message = ""
             if isinstance(error_field, dict):
                 error_message = str(error_field.get("message") or "").strip()
@@ -3215,8 +3237,16 @@ class TicketAiAnalysisService:
                 error_message = error_field.strip()
             if not error_message:
                 continue
+            # 上游限流（429/ Too Many Requests）映射为配额错误码，与 claude 侧
+            # api_error_status=429 的归类对齐，避免笼统的"接口返回异常"。
+            lowered_error = error_message.lower()
+            error_code = (
+                "AI_PROVIDER_QUOTA_EXCEEDED"
+                if any(marker in lowered_error for marker in cls.CODEX_TURN_FAILED_QUOTA_MARKERS)
+                else "AI_PROVIDER_REQUEST_FAILED"
+            )
             return {
-                "error_code": "AI_PROVIDER_REQUEST_FAILED",
+                "error_code": error_code,
                 "error_message": error_message[:4000],
                 "worker_exit_code": return_code,
                 "diagnostics": [],
@@ -4104,13 +4134,22 @@ class TicketAiAnalysisService:
                     stderr_context=(worker_failure_payload or {}).get("error_message", ""),
                 )
 
-                parsed_result = cls._parse_worker_output(
-                    provider_type=provider_type,
-                    worker_config=worker_config,
-                    result_file=result_file,
-                    raw_stdout=raw_stdout,
-                    raw_stderr=raw_stderr,
-                    schema_payload=schema_payload,
+                # 仅在 Worker 正常退出时解析结果：rc≠0 的失败分支不使用解析结果
+                # （失败原因由 _classify_worker_failure 给出），此时 result 文件通常
+                # 不存在，解析会回退到对整段 stdout（可能数 MB 事件流）做修复扫描，
+                # 纯属浪费且有触发回溯修复的风险（生产场景 INC00002098632：429 失败
+                # 后解析 1.8MB stdout 爆栈，真实失败原因被覆盖）。
+                parsed_result = (
+                    cls._parse_worker_output(
+                        provider_type=provider_type,
+                        worker_config=worker_config,
+                        result_file=result_file,
+                        raw_stdout=raw_stdout,
+                        raw_stderr=raw_stderr,
+                        schema_payload=schema_payload,
+                    )
+                    if process.returncode == 0
+                    else None
                 )
 
                 # Agent 端自动补救重试：Worker 正常退出但结果不可解析（解析层失败，

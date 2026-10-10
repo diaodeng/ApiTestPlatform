@@ -16,7 +16,9 @@ export const STORAGE_KEYS = {
   /** 服务列表（JSON 字符串，数组：[{ name, url, token, userInfo, savedAt }]） */
   SERVER_LIST: 'app_server_list',
   /** 宿主页默认面板 key（云端 sys_user_config 的本地缓存，按账号语义但跨服务共享一份） */
-  APP_DEFAULT_PAGE: 'app_default_page'
+  APP_DEFAULT_PAGE: 'app_default_page',
+  /** 详细日志开关（'1' 记录 debug 级，如"请求发起"；默认仅开发包记录） */
+  LOG_DEBUG_ENABLED: 'app_log_debug_enabled'
 }
 
 // 后端统一响应码
