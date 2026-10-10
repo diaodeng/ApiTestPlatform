@@ -11,6 +11,25 @@
       </view>
     </view>
 
+    <!-- 日志文件切换（按服务分文件；历史服务文件也可回看） -->
+    <view v-if="fileOptions.length > 1" class="file-row">
+      <text class="file-label">日志文件：</text>
+      <picker :range="fileLabels" :value="fileIndex" @change="handleFileChange">
+        <text class="file-picker">{{ currentFileLabel }} ▾</text>
+      </picker>
+    </view>
+
+    <!-- 详细日志开关：打开后记录 debug 级日志（如每次请求发起），默认正式包不记 -->
+    <view class="file-row">
+      <text class="file-label">详细日志（含每次请求发起）</text>
+      <switch
+        class="debug-switch"
+        :checked="debugEnabled"
+        color="#3b82f6"
+        @change="handleDebugSwitch"
+      />
+    </view>
+
     <!-- 关键字过滤 -->
     <view class="search-row">
       <input
@@ -49,10 +68,11 @@
  */
 import { ref, computed } from 'vue'
 import { onShow, onHide, onPullDownRefresh } from '@dcloudio/uni-app'
-import { readLoggerText, clearLogger, getLoggerStats, flushLogger, uploadLoggerText } from '../../utils/logger'
+import { readLoggerText, clearLogger, getLoggerStats, flushLogger, uploadLoggerText, listLoggerFiles, readLoggerFile, setDebugEnabled } from '../../utils/logger'
 import { copyText } from '../../utils/clipboard'
 import { getCurrentUserConfig } from '../../api/userConfig'
 import { getServerUrl, getToken } from '../../utils/storage'
+import { STORAGE_KEYS } from '../../constants'
 
 /** 日志全文（按行数组） */
 const lines = ref([])
@@ -71,7 +91,7 @@ const statsText = computed(() => {
   const sizeText = stats.value.fileBytes >= 1024
     ? `${(stats.value.fileBytes / 1024).toFixed(1)}KB`
     : `${stats.value.fileBytes}B`
-  return `内存 ${stats.value.memoryCount} 条 · 文件 ${sizeText}`
+  return `内存 ${stats.value.memoryCount} 条 · ${stats.value.currentFile || '日志'} ${sizeText}`
 })
 
 /**
@@ -112,7 +132,12 @@ async function loadLogs() {
   if (loading.value) return
   loading.value = true
   try {
-    const text = await readLoggerText()
+    // 刷新文件清单（按服务分文件后可能有多个历史服务文件）；用户手动选中的文件保持选中
+    const files = await listLoggerFiles()
+    fileOptions.value = files
+    const text = viewingFile.value
+      ? await readLoggerFile(viewingFile.value)
+      : await readLoggerText()
     lines.value = text ? text.split('\n').filter((line) => line.trim()) : []
     stats.value = await getLoggerStats()
   } catch (e) {
@@ -122,8 +147,97 @@ async function loadLogs() {
   }
 }
 
+// ===== 日志文件切换状态（按服务分文件浏览历史服务日志） =====
+/** 日志子目录内全部文件清单（App 端有值；H5 无落盘恒为空不显示切换条） */
+const fileOptions = ref([])
+/** 当前查看的文件名；空 = 当前服务文件（readLoggerText 语义） */
+const viewingFile = ref('')
+
+// ===== 详细日志开关状态（本地存储持久化，重启保持） =====
+/** 是否记录 debug 级日志（如每次请求发起） */
+const debugEnabled = ref(false)
+
+/**
+ * 页面显示时从本地存储回显详细日志开关状态。
+ */
+function restoreDebugSwitch() {
+  const stored = uni.getStorageSync(STORAGE_KEYS.LOG_DEBUG_ENABLED)
+  debugEnabled.value = stored === '1'
+  setDebugEnabled(debugEnabled.value)
+}
+
+/**
+ * 切换详细日志开关：立即生效并持久化到本地存储。
+ * @param {object} e switch change 事件
+ */
+function handleDebugSwitch(e) {
+  const enabled = !!(e.detail && e.detail.value)
+  debugEnabled.value = enabled
+  setDebugEnabled(enabled)
+  try {
+    if (enabled) {
+      uni.setStorageSync(STORAGE_KEYS.LOG_DEBUG_ENABLED, '1')
+    } else {
+      uni.removeStorageSync(STORAGE_KEYS.LOG_DEBUG_ENABLED)
+    }
+  } catch (err) {
+    // 存储失败不影响本次会话的开关效果
+  }
+  uni.showToast({ title: enabled ? '已开启详细日志' : '已关闭详细日志', icon: 'none' })
+}
+
+/** 文件下拉标签列表 */
+const fileLabels = computed(() =>
+  fileOptions.value.map((f) => `${f.name}（${formatSizeText(f.size)}）`)
+)
+
+/** 当前选中文件的展示标签 */
+const currentFileLabel = computed(() => {
+  if (!viewingFile.value) {
+    return stats.value?.currentFile || '当前服务'
+  }
+  return viewingFile.value
+})
+
+/** 当前选中文件在清单中的序号（picker 回显用） */
+const fileIndex = computed(() => {
+  const idx = fileOptions.value.findIndex((f) => f.name === viewingFile.value)
+  return idx >= 0 ? idx : 0
+})
+
+/**
+ * 大小格式化（picker 标签用）。
+ * @param {number} size 字节
+ * @returns {string} 可读大小
+ */
+function formatSizeText(size) {
+  const value = Number(size || 0)
+  return value >= 1024 ? `${(value / 1024).toFixed(1)}KB` : `${value}B`
+}
+
+/**
+ * 切换查看的日志文件。
+ * @param {object} e picker change 事件，e.detail.value 为选中序号字符串
+ */
+async function handleFileChange(e) {
+  const idx = Number(e.detail && e.detail.value) || 0
+  const target = fileOptions.value[idx]
+  if (!target) return
+  viewingFile.value = target.name
+  loading.value = true
+  try {
+    const text = await readLoggerFile(target.name)
+    lines.value = text ? text.split('\n').filter((line) => line.trim()) : []
+  } catch (err) {
+    uni.showToast({ title: err.message || '读取文件失败', icon: 'none' })
+  } finally {
+    loading.value = false
+  }
+}
+
 /** 页面显示时刷新（从其他页面返回也保持最新） */
 onShow(() => {
+  restoreDebugSwitch()
   loadLogs()
 })
 
@@ -259,6 +373,28 @@ onHide(() => {
 .search-row {
   padding: 16rpx 24rpx;
   background-color: #ffffff;
+}
+.file-row {
+  display: flex;
+  align-items: center;
+  padding: 12rpx 24rpx;
+  background-color: #ffffff;
+  border-top: 1rpx solid #f0f0f0;
+}
+.file-label {
+  font-size: 24rpx;
+  color: #909399;
+  margin-right: 12rpx;
+}
+.file-picker {
+  font-size: 24rpx;
+  color: #409eff;
+  padding: 8rpx 16rpx;
+  background-color: #f5f6fa;
+  border-radius: 8rpx;
+}
+.debug-switch {
+  transform: scale(0.8);
 }
 .search-input {
   height: 68rpx;

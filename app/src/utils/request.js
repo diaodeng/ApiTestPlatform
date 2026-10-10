@@ -105,11 +105,9 @@ export function request(options) {
   const epochAtStart = serverEpoch
   // 请求耗时统计起点（结束/失败时记入日志）
   const startedAt = Date.now()
-  // 发起请求：debug 级仅开发环境记录，避免正式包噪音
-  logDebug('request', `${method} ${url} 发起`)
+  // 发起时刻的服务基址快照：多服务切换场景下用于日志归属（fullUrl 已含该域名）
+  const baseUrlResolved = (baseUrl || getServerUrl()).replace(/\/+$/, '')
   const promise = new Promise((resolve, reject) => {
-    // 显式 baseUrl 优先（探测/登录预检场景指向目标服务），否则取当前激活服务地址
-    const baseUrlResolved = (baseUrl || getServerUrl()).replace(/\/+$/, '')
     if (!baseUrlResolved) {
       uni.showToast({ title: MSG_NO_SERVER, icon: 'none' })
       return reject(new Error(MSG_NO_SERVER))
@@ -121,6 +119,10 @@ export function request(options) {
       const query = buildQuery(data)
       if (query) fullUrl += `?${query}`
     }
+
+    // 发起请求：记录完整 URL（含域名），多服务切换后日志能区分请求打到哪个服务；
+    // 级别随 logger 的可配置开关（默认正式包不记，避免噪音）
+    logDebug('request', `${method} ${fullUrl} 发起`)
 
     const header = { 'Content-Type': 'application/json;charset=utf-8' }
     if (!skipAuth) {
@@ -145,7 +147,7 @@ export function request(options) {
         const statusCode = res.statusCode
         // HTTP 401：会话失效；silent401 时只上报错误不清会话（探测场景）
         if (statusCode === 401) {
-          logError('request', `${method} ${url} HTTP 401（${Date.now() - startedAt}ms）${silent401 ? '（silent 探测）' : '，已触发重新登录'}`)
+          logError('request', `${method} ${fullUrl} HTTP 401（${Date.now() - startedAt}ms）${silent401 ? '（silent 探测）' : '，已触发重新登录'}`)
           if (silent401) {
             return reject(createAuthError('登录已失效'))
           }
@@ -155,7 +157,7 @@ export function request(options) {
         // 非 2xx：直接报 HTTP 层错误
         if (statusCode < 200 || statusCode >= 300) {
           const msg = (res.data && res.data.msg) || `请求失败(HTTP ${statusCode})`
-          logError('request', `${method} ${url} HTTP ${statusCode}（${Date.now() - startedAt}ms）${msg}`)
+          logError('request', `${method} ${fullUrl} HTTP ${statusCode}（${Date.now() - startedAt}ms）${msg}`)
           uni.showToast({ title: msg, icon: 'none' })
           return reject(new Error(msg))
         }
@@ -169,14 +171,14 @@ export function request(options) {
           return resolve(body)
         }
         if (body.code === RESPONSE_CODE.UNAUTHORIZED) {
-          logError('request', `${method} ${url} 业务 401（${Date.now() - startedAt}ms）${body.msg || ''}${silent401 ? '（silent 探测）' : '，已触发重新登录'}`)
+          logError('request', `${method} ${fullUrl} 业务 401（${Date.now() - startedAt}ms）${body.msg || ''}${silent401 ? '（silent 探测）' : '，已触发重新登录'}`)
           if (silent401) {
             return reject(createAuthError(body.msg || '登录已失效'))
           }
           redirectToLogin()
           return reject(createAuthError(body.msg || '登录已失效'))
         }
-        logError('request', `${method} ${url} 业务失败 code=${body.code}（${Date.now() - startedAt}ms）${body.msg || ''}`)
+        logError('request', `${method} ${fullUrl} 业务失败 code=${body.code}（${Date.now() - startedAt}ms）${body.msg || ''}`)
         uni.showToast({ title: body.msg || '操作失败', icon: 'none' })
         reject(new Error(body.msg || '操作失败'))
       },
@@ -187,7 +189,7 @@ export function request(options) {
         }
         // 网络层失败：多为地址错误、服务未启动、跨端网络权限等
         const msg = `网络请求失败：${err.errMsg || '未知错误'}`
-        logError('request', `${method} ${url} 网络失败（${Date.now() - startedAt}ms）${err.errMsg || ''}`)
+        logError('request', `${method} ${fullUrl} 网络失败（${Date.now() - startedAt}ms）${err.errMsg || ''}`)
         uni.showToast({ title: msg, icon: 'none' })
         reject(new Error(msg))
       }
