@@ -402,3 +402,49 @@ export async function getLoggerStats() {
     fileBytes: size
   }
 }
+
+/**
+ * 将日志全文上传到服务端（远程排查用）。
+ *
+ * 流程：刷新缓冲 → 读全文 → POST /monitor/app-log/upload（JSON 体，logText 字段）。
+ * 不走 uni.uploadFile：日志文本是内存字符串而非本地文件路径，uploadFile 强依赖
+ * filePath，把文本先落临时文件再上传徒增 IO 与兼容风险；服务端按 JSON 字段读取。
+ * 上传内容由 logger 机制保证不含请求/响应体与 token（只记时间、级别、标签、一句话描述）。
+ *
+ * @param {string} serverUrl 服务端根地址（如 http://192.168.1.10:8000，不含尾斜杠）
+ * @param {string} token 登录 token（Bearer）
+ * @param {string} [reason] 上传原因备注（可空）
+ * @returns {Promise<{size: number}>} 上传的文本长度（字符数）
+ */
+export async function uploadLoggerText(serverUrl, token, reason = '') {
+  const text = await readLoggerText()
+  if (!text) {
+    throw new Error('当前无日志内容可上传')
+  }
+  const targetUrl = `${String(serverUrl || '').replace(/\/+$/, '')}/monitor/app-log/upload`
+  await new Promise((resolve, reject) => {
+    uni.request({
+      url: targetUrl,
+      method: 'POST',
+      data: { logText: text, reason: String(reason || '') },
+      header: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      },
+      success: (res) => {
+        if (res.statusCode === 401) {
+          reject(new Error('登录已失效，请重新登录'))
+          return
+        }
+        const body = res.data || {}
+        if (res.statusCode >= 200 && res.statusCode < 300 && body.code === 200) {
+          resolve(body)
+          return
+        }
+        reject(new Error(body.msg || `上传失败（HTTP ${res.statusCode}）`))
+      },
+      fail: (err) => reject(new Error(`网络请求失败：${err.errMsg || '未知错误'}`))
+    })
+  })
+  return { size: text.length }
+}

@@ -19,6 +19,7 @@ from services.agent_file_service import (
     FILE_RESOURCE_REQUEST_TYPE,
     AgentFileService,
 )
+from services.agent_log_service import AgentLogService
 from services.desktop_test_service import DesktopTestService
 from services.host_manage_service import HostManageService
 from services.ticket_ai_analysis_service import TicketAiAnalysisService
@@ -239,6 +240,16 @@ class RequestByInput:
             except Exception as e:
                 logger.exception(e)
                 res_data = {"success": False, "message": f"Host 管理执行异常：{e}"}
+            res_data["request_id"] = request_id
+            res_data["request_type"] = request_type
+            return res_data, client_status
+        elif request_type == RequestTypeEnum.client_log.value:
+            # 运行日志只读查看：log_files=清单 / log_read=增量 / log_search=关键字扫描（见 agent_log_service）
+            try:
+                res_data = await AgentLogService.handle_request(message_data_dict)
+            except Exception as e:
+                logger.exception(e)
+                res_data = {"success": False, "message": f"日志查看执行异常：{e}"}
             res_data["request_id"] = request_id
             res_data["request_type"] = request_type
             return res_data, client_status
@@ -896,6 +907,8 @@ class RequestTypeEnum(Enum):
     file_resource = FILE_RESOURCE_REQUEST_TYPE
     # hosts 文件管理：服务端系统设置-Host管理下发（list=读快照 / apply=增量应用）
     hosts_manage = 8
+    # 运行日志只读查看：服务端 Web 远程查看 client_new 日志（log_files/log_read/log_search）
+    client_log = 9
 
 
 # 根据枚举值获取枚举名称

@@ -1,0 +1,525 @@
+<template>
+  <div class="app-container server-log-page">
+    <!-- 顶部条件区：日期、日志类型、视图模式 -->
+    <el-card shadow="never" class="filter-card">
+      <el-form :inline="true" @submit.prevent>
+        <el-form-item label="日期">
+          <el-select v-model="queryDate" filterable style="width: 150px" @change="handleDateChange">
+            <el-option v-for="item in dateOptions" :key="item.date" :label="item.date" :value="item.date">
+              <span>{{ item.date }}</span>
+              <span class="date-option-file-count">{{ item.fileCount }} 个文件</span>
+            </el-option>
+          </el-select>
+        </el-form-item>
+        <el-form-item label="日志类型">
+          <el-radio-group v-model="queryType" @change="handleTypeChange">
+            <el-radio-button value="app">运行日志</el-radio-button>
+            <el-radio-button value="error">错误日志</el-radio-button>
+            <el-radio-button value="mock">Mock日志</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="视图">
+          <el-radio-group v-model="viewMode" @change="handleViewModeChange">
+            <el-radio-button value="tail">末尾</el-radio-button>
+            <el-radio-button value="page">分页</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item>
+          <el-checkbox v-model="liveMode" @change="handleLiveToggle">实时刷新</el-checkbox>
+        </el-form-item>
+        <el-form-item>
+          <el-button icon="Refresh" @click="reloadCurrent">重新加载</el-button>
+        </el-form-item>
+      </el-form>
+      <el-form :inline="true" @submit.prevent>
+        <el-form-item label="关键字">
+          <el-input
+            v-model="searchKeyword"
+            placeholder="多个关键字用空格分隔"
+            clearable
+            style="width: 280px"
+            @keyup.enter="handleSearch"
+          />
+        </el-form-item>
+        <el-form-item>
+          <el-checkbox v-model="ignoreCase">忽略大小写</el-checkbox>
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" icon="Search" :loading="searchLoading" @click="handleSearch">搜索</el-button>
+          <el-button v-if="searchResult" @click="clearSearch">返回浏览</el-button>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
+    <!-- 搜索结果面板 -->
+    <el-card v-if="searchResult" shadow="never" class="result-card">
+      <template #header>
+        <span>
+          搜索命中 {{ searchResult.total }} 条（日期 {{ queryDate }}{{ searchTypeLabel }}，
+          仅显示前 {{ searchResult.hits.length }} 条）
+        </span>
+      </template>
+      <div class="log-viewer" v-loading="searchLoading">
+        <div
+          v-for="(hit, index) in searchResult.hits"
+          :key="`${hit.file}-${hit.lineNo}-${index}`"
+          class="log-line clickable"
+          @click="jumpToHit(hit)"
+        >
+          <span class="log-line-meta">{{ shortFile(hit.file) }}:{{ hit.lineNo }}</span>
+          <span class="log-line-content" v-html="renderContent(hit.content)"></span>
+        </div>
+        <el-empty v-if="!searchResult.hits.length && !searchLoading" description="无命中" :image-size="60" />
+      </div>
+    </el-card>
+
+    <!-- 日志内容面板 -->
+    <el-card v-else shadow="never" class="result-card">
+      <template #header>
+        <div class="result-header">
+          <span>
+            {{ queryDate }} / {{ typeLabel }} · 共 {{ totalLines }} 行
+            <el-tag v-if="liveMode" type="success" size="small" class="live-tag">实时</el-tag>
+          </span>
+          <span class="result-header-actions">
+            <el-button
+              size="small"
+              :disabled="viewMode !== 'page' || currentPage <= 1"
+              @click="goPage(currentPage - 1)"
+            >上一页</el-button>
+            <span v-if="viewMode === 'page'" class="page-indicator">{{ currentPage }} / {{ totalPages }}</span>
+            <el-button
+              size="small"
+              :disabled="viewMode !== 'page' || currentPage >= totalPages"
+              @click="goPage(currentPage + 1)"
+            >下一页</el-button>
+            <el-button size="small" icon="Bottom" :disabled="liveMode" @click="backToTail">跳到末尾</el-button>
+          </span>
+        </div>
+      </template>
+      <div ref="logViewerRef" class="log-viewer" v-loading="loading">
+        <div v-for="line in visibleLines" :key="line.lineNo" class="log-line" :class="lineClass(line.content)">
+          <span class="log-line-no">{{ line.lineNo }}</span>
+          <span class="log-line-content" v-html="renderContent(line.content)"></span>
+        </div>
+        <el-empty
+          v-if="!visibleLines.length && !loading"
+          :description="`${queryDate} ${typeLabel} 无日志内容`"
+          :image-size="60"
+        />
+      </div>
+    </el-card>
+  </div>
+</template>
+
+<script setup name="ServerLog">
+import { computed, nextTick, onBeforeUnmount, ref } from 'vue';
+import { ElMessage } from 'element-plus';
+import {
+  getServerLogIncrement,
+  getServerLogPage,
+  getServerLogTail,
+  listServerLogDates,
+  searchServerLogs,
+} from '@/api/monitor/serverLog';
+
+// 日期下拉选项（新式按天目录 + 历史平铺归并）
+const dateOptions = ref([]);
+// 当前查询条件
+const queryDate = ref('');
+const queryType = ref('app');
+// 视图模式：tail=末尾 N 行，page=分页浏览
+const viewMode = ref('tail');
+// 实时刷新开关
+const liveMode = ref(false);
+// 当前展示行
+const visibleLines = ref([]);
+const totalLines = ref(0);
+const currentPage = ref(1);
+const totalPages = ref(1);
+const pageSize = 500;
+// 实时轮询字节偏移与定时器
+const liveOffset = ref(0);
+let liveTimer = null;
+let livePolling = false;
+// 搜索状态
+const searchKeyword = ref('');
+const ignoreCase = ref(true);
+const searchLoading = ref(false);
+const searchResult = ref(null);
+// 加载状态
+const loading = ref(false);
+const logViewerRef = ref(null);
+// 用户是否手动向上滚动（实时模式下暂停自动滚底）
+const userScrolledUp = ref(false);
+
+const TYPE_LABELS = { app: '运行日志', error: '错误日志', mock: 'Mock日志' };
+const typeLabel = computed(() => TYPE_LABELS[queryType.value] || queryType.value);
+const searchTypeLabel = computed(() =>
+  queryType.value ? ` / ${TYPE_LABELS[queryType.value] || queryType.value}` : ' / 全部类型'
+);
+
+// 级别着色：loguru 行格式 "时间 | 级别 | ..."
+function lineClass(content) {
+  if (content.includes('| ERROR')) return 'line-error';
+  if (content.includes('| WARNING')) return 'line-warning';
+  if (content.includes('| DEBUG')) return 'line-debug';
+  return '';
+}
+
+// 关键字高亮渲染（转义 HTML 后再替换，避免注入）
+function escapeHtml(text) {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function renderContent(content) {
+  const safe = escapeHtml(content);
+  const keyword = searchKeyword.value.trim();
+  if (!keyword || !searchResult.value) return safe;
+  // 搜索结果按空格拆多关键字依次高亮
+  const tokens = keyword.split(/\s+/).filter(Boolean).map(escapeRegExp);
+  if (!tokens.length) return safe;
+  return safe.replace(new RegExp(`(${tokens.join('|')})`, ignoreCase.value ? 'gi' : 'g'), '<mark>$1</mark>');
+}
+
+function escapeRegExp(text) {
+  return String(text || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function shortFile(file) {
+  // 命中文件路径仅展示日期+文件名
+  const normalized = String(file || '').replace(/\\/g, '/');
+  const parts = normalized.split('/');
+  return parts.slice(-2).join('/');
+}
+
+// 拉取日期选项，默认选最新一天
+async function loadDates() {
+  const res = await listServerLogDates();
+  dateOptions.value = res.data || [];
+  if (!queryDate.value && dateOptions.value.length) {
+    queryDate.value = dateOptions.value[0].date;
+  }
+}
+
+// 切日期/类型后重载当前视图
+function handleDateChange() {
+  clearSearch();
+  reloadCurrent();
+}
+
+function handleTypeChange() {
+  clearSearch();
+  reloadCurrent();
+}
+
+// 视图模式切换
+function handleViewModeChange() {
+  reloadCurrent();
+}
+
+// 重新加载当前视图（tail 或 page）
+async function reloadCurrent() {
+  stopLive();
+  if (!queryDate.value) return;
+  loading.value = true;
+  try {
+    if (viewMode.value === 'tail') {
+      const res = await getServerLogTail({ date: queryDate.value, logType: queryType.value, tailSize: pageSize });
+      const data = res.data || {};
+      visibleLines.value = data.lines || [];
+      totalLines.value = data.totalLines || 0;
+      liveOffset.value = data.offset || 0;
+      userScrolledUp.value = false;
+      await nextTick();
+      scrollBottom();
+      if (liveMode.value) startLive();
+    } else {
+      await goPage(currentPage.value || 1);
+    }
+  } catch (e) {
+    ElMessage.error(e.message || '日志加载失败');
+  } finally {
+    loading.value = false;
+  }
+}
+
+// 分页跳转
+async function goPage(page) {
+  if (!queryDate.value) return;
+  loading.value = true;
+  try {
+    const res = await getServerLogPage({
+      date: queryDate.value,
+      logType: queryType.value,
+      page,
+      pageSize,
+    });
+    const data = res.data || {};
+    visibleLines.value = data.lines || [];
+    totalLines.value = data.totalLines || 0;
+    currentPage.value = data.page || page;
+    totalPages.value = data.totalPages || 1;
+    await nextTick();
+    logViewerRef.value?.scrollTo?.({ top: 0 });
+  } catch (e) {
+    ElMessage.error(e.message || '日志加载失败');
+  } finally {
+    loading.value = false;
+  }
+}
+
+// 跳到末尾视图
+function backToTail() {
+  viewMode.value = 'tail';
+  reloadCurrent();
+}
+
+// 实时轮询：每 2 秒增量拉取
+function startLive() {
+  stopLive();
+  liveTimer = setInterval(pollIncrement, 2000);
+}
+
+function stopLive() {
+  if (liveTimer) {
+    clearInterval(liveTimer);
+    liveTimer = null;
+  }
+}
+
+async function pollIncrement() {
+  if (livePolling || !queryDate.value) return;
+  livePolling = true;
+  try {
+    const res = await getServerLogIncrement({ date: queryDate.value, logType: queryType.value, offset: liveOffset.value });
+    const data = res.data || {};
+    if (data.text) {
+      // 增量文本按行拆为带编号的行（行号从当前总行数起算，仅展示用）
+      const newLines = data.text.split('\n').filter((text, index, arr) => !(index === arr.length - 1 && text === ''));
+      const base = totalLines.value;
+      const mapped = newLines.map((content, index) => ({
+        lineNo: base + index + 1,
+        content,
+        truncated: false,
+        originalLength: 0,
+      }));
+      visibleLines.value = visibleLines.value.concat(mapped);
+      // 展示缓冲上限 5000 行，超出裁掉头部，避免长时开启内存膨胀
+      if (visibleLines.value.length > 5000) {
+        visibleLines.value = visibleLines.value.slice(visibleLines.value.length - 5000);
+      }
+      totalLines.value = base + mapped.length;
+      if (!userScrolledUp.value) {
+        await nextTick();
+        scrollBottom();
+      }
+    }
+    liveOffset.value = data.offset ?? liveOffset.value;
+  } catch (e) {
+    // 偏移失效（文件轮转）等错误：停实时并提示重新加载
+    stopLive();
+    liveMode.value = false;
+    ElMessage.warning(`实时刷新已停止：${e.message || '增量读取失败'}`);
+  } finally {
+    livePolling = false;
+  }
+}
+
+// 实时开关
+function handleLiveToggle(enabled) {
+  if (enabled) {
+    if (viewMode.value !== 'tail') {
+      viewMode.value = 'tail';
+    }
+    reloadCurrent();
+  } else {
+    stopLive();
+  }
+}
+
+// 滚动监听：用户向上滚动即暂停自动滚底
+function handleViewerScroll() {
+  const el = logViewerRef.value;
+  if (!el) return;
+  userScrolledUp.value = el.scrollTop + el.clientHeight < el.scrollHeight - 60;
+}
+
+function scrollBottom() {
+  const el = logViewerRef.value;
+  if (el) el.scrollTop = el.scrollHeight;
+}
+
+// 关键字搜索
+async function handleSearch() {
+  const keyword = searchKeyword.value.trim();
+  if (!keyword) {
+    ElMessage.warning('请输入搜索关键字');
+    return;
+  }
+  searchLoading.value = true;
+  try {
+    const res = await searchServerLogs({
+      date: queryDate.value,
+      keywords: keyword.split(/\s+/).filter(Boolean),
+      logType: queryType.value,
+      ignoreCase: ignoreCase.value,
+      limit: 200,
+    });
+    searchResult.value = res.data || { hits: [], total: 0 };
+  } catch (e) {
+    ElMessage.error(e.message || '搜索失败');
+  } finally {
+    searchLoading.value = false;
+  }
+}
+
+function clearSearch() {
+  searchResult.value = null;
+}
+
+// 搜索命中跳转：切回浏览视图并按行号定位（简单实现：计算所在页）
+async function jumpToHit(hit) {
+  clearSearch();
+  viewMode.value = 'page';
+  const targetPage = Math.max(1, Math.ceil(hit.lineNo / pageSize));
+  await goPage(targetPage);
+  // 页面加载后滚动到目标行附近
+  await nextTick();
+  const el = logViewerRef.value;
+  if (!el) return;
+  const targetEl = el.querySelector('.log-line');
+  const lines = el.querySelectorAll('.log-line');
+  if (!lines.length) return;
+  const firstLineNo = Number(lines[0]?.querySelector('.log-line-no')?.textContent || targetPage * pageSize - pageSize + 1);
+  const offsetIndex = hit.lineNo - firstLineNo;
+  if (offsetIndex >= 0 && lines[offsetIndex]) {
+    lines[offsetIndex].scrollIntoView({ block: 'center' });
+    lines[offsetIndex].classList.add('line-highlight');
+    setTimeout(() => lines[offsetIndex].classList.remove('line-highlight'), 3000);
+  } else {
+    el.scrollTop = 0;
+  }
+  void targetEl;
+}
+
+onBeforeUnmount(() => {
+  stopLive();
+});
+
+// 初始化
+loadDates().then(reloadCurrent);
+</script>
+
+<style scoped>
+.server-log-page .filter-card {
+  margin-bottom: 12px;
+}
+
+.server-log-page .result-card :deep(.el-card__body) {
+  padding: 0;
+}
+
+.date-option-file-count {
+  float: right;
+  color: #909399;
+  font-size: 12px;
+}
+
+.result-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.result-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.page-indicator {
+  font-size: 13px;
+  color: #606266;
+  padding: 0 4px;
+}
+
+.live-tag {
+  margin-left: 8px;
+}
+
+.log-viewer {
+  height: calc(100vh - 320px);
+  min-height: 320px;
+  overflow: auto;
+  background: #1e1e28;
+  font-family: 'JetBrains Mono', Consolas, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  padding: 8px 0;
+}
+
+.log-line {
+  display: flex;
+  padding: 0 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.log-line.clickable {
+  cursor: pointer;
+}
+
+.log-line.clickable:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.log-line-no {
+  flex: 0 0 64px;
+  text-align: right;
+  padding-right: 12px;
+  color: #5a5a72;
+  user-select: none;
+}
+
+.log-line-content {
+  flex: 1;
+  color: #c8c8d4;
+}
+
+.line-debug .log-line-content {
+  color: #7f8ea3;
+}
+
+.line-warning .log-line-content {
+  color: #e6a23c;
+}
+
+.line-error .log-line-content {
+  color: #f56c6c;
+}
+
+.line-highlight {
+  animation: log-highlight 3s ease;
+}
+
+@keyframes log-highlight {
+  0% {
+    background: rgba(230, 162, 60, 0.4);
+  }
+  100% {
+    background: transparent;
+  }
+}
+
+.log-line-content :deep(mark) {
+  background: rgba(230, 162, 60, 0.55);
+  color: inherit;
+  padding: 0 1px;
+  border-radius: 2px;
+}
+</style>
