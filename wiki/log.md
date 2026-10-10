@@ -1,3 +1,13 @@
+---
+title: 操作日志
+type: log
+source_type: mixed
+created: 2026-05-20
+updated: 2026-10-09
+---
+
+# 操作日志
+
 ## [2026-10-09] FIX | 定时任务锁续租 + 外部同步插入撞唯一键幂等兜底
 
 - 触发：生产 16:32:31 飞书多维表格拉取入库报 `Duplicate entry 'SCTASK000000386608' for key 'ticket_no'`。时间线还原（app_20261009-2.log）：16:25 批次 job-b8140e94 持锁运行 → 锁 TTL（生产 task 1000008 实测 280 秒）到期自动过期且不续租 → 16:30:35 批次 job-566ee6f7 `set(nx)` 直接成功与前者并发（日志无"并发冲突已跳过"）→ 两批次 16:32:27 同时对同一记录补邮箱（并发实锤）→ 16:32:30~31 双方查重均不可见对方未提交事务、先后 INSERT，后提交方撞唯一键。
@@ -8,6 +18,47 @@
 - 生产配套操作：task 1000008 的 `lock_ttl_seconds=280` 建议调大为 3600（续租机制已消除对 TTL 余量的依赖，但保留合理上限仍是纵深防御）；部署需重启 Celery Worker 生效。
 - 文档：wiki `task-scheduler-domain.md`（锁续租语义）、`ticket-domain.md`（upsert 幂等）、`web/public/docs/updates/2026-10-09-task-lock-renewal-and-sync-upsert.md`。
 
+## [2026-10-08] FEATURE | App 工单列表多维搜索与详情页全部字段查看
+
+- 背景：App 工单列表只有关键字+状态/日志AI+排序，无法按外部工单号/人员/模块Code/优先级/项目/时间范围筛选；外部工单号本质是 `ticket_no`（外部同步工单直接用外部编号作 ticket_no），后端 `ticketNo` 模糊查询早已支持但 App 未暴露，且 `keyword` 原不匹配工单编号（placeholder 与行为不符）；详情页字段常显已合适但其余字段（分类/版本/审计等）无处可看。
+- 方案：搜索区采用「搜索框 + 横向滚动筛选条 + 更多筛选抽屉」三段式（行数恒定不换行，高频一触直达、低频收抽屉）。后端：`keyword` or_ 链加入 `ticket_no`（异步/同步两处；原 4 个 LIKE OR 本就无法走索引已按行扫描，追加短文本列边际成本可忽略，无性能问题）；`TicketQueryModel` 新增 `reporter_name` 模糊（提单人此前仅 `reporter_id` 精确，与 current_assignee_name/internal_owner_name 对齐）；`TicketSummaryModel` 补齐 `categoryId/categoryName/tags/firstResponseAt/totalProcessSeconds/createBy/createTime/updateBy/updateTime`（service ID 字符串化列表加 `categoryId`，否则 int 直接校验 str 会 ValidationError；顺带修复 web 端 TicketDetailWithList 读 `totalProcessSeconds` 恒 undefined）。App：新增 `ticket-filter-drawer`（外部工单号/项目/模块Code/三类人员，人员语义=选项命中按 ID 精确、搜不到手输姓名按姓名模糊，users/options 403 自动降级；选项首次打开加载一次失败不阻断）与 `ticket-field-viewer`（复用已加载 summary 零额外请求，五组渲染/空值默认隐藏/长文本展开/外链跳转）；list.vue 筛选条改 scroll-x + 行尾「筛选」角标入口，新增优先级弹层与提交时间范围弹层（快捷区间+自定义起止日期）。
+- 验证：改动 4 个后端文件 ruff 通过（modules/ticket 存量 36 告警均在未改动文件）；`TicketSummaryModel` model_validate/camelCase 序列化实测通过；app `npm run build:h5` 构建通过。未执行真机人工回归与带库列表接口回归。
+- 风险：人员选项接口权限未放宽（`ticket:ticket:assign|workflow:edit`），无权限账号走姓名模糊降级，需 ID 精确普及可后续放宽到 `ticket:ticket:query`；keyword 行为变化对 web 端同步生效（关键字可命中工单编号，预期增强）；接口均为向后兼容扩展。
+- 文档：用户说明 `web/public/docs/mobile_app.md`（工单列表/详情章节 + 人员权限 FAQ + V1 范围）、更新记录 `web/public/docs/updates/2026-10-08-app-ticket-search-and-field-view.md`、wiki `concepts/mobile-app-architecture.md` 与 `entities/services/ticket-domain.md` 已同步。
+
+## [2026-10-08] FIX | App「查看全部字段」弹层滚动失效与穿透
+
+- 现象：弹层内容无法向上滑动，手势实际滚动下方详情页。
+- 根因：① `.tfv-scroll`（scroll-view）裸 `flex: 1`，flex 子项 `min-height: auto` 被内容撑开，自身不产生内部滚动；② 详情页为页面级原生滚动（列表页 100vh+内部 scroll-view 所以从未暴露），遮罩空白区滑动直接滚页面。
+- 修复：scroll-view 改 `flex:1; height:0` 定高；遮罩 `@touchmove.stop.prevent` + 内容区 `@touchmove.stop` 隔离；详情页模板首节点加 `<page-meta :page-style="fieldViewerVisible ? 'overflow:hidden' : ''">` 锁页面滚动（覆盖滚动到顶/底的链式穿透）。
+- 验证：`npm run build:h5` 通过，uni-page-meta 已编入详情页包；真机手感待确认。记录见 `web/public/docs/updates/2026-10-08-app-ticket-search-and-field-view.md` 修复记录。
+
+## [2026-10-08] FIX | page-meta 页面滚动锁关闭后不还原，导致详情页无法滚动（回退）
+
+- 现象：「查看全部字段」弹层关闭后详情页永久无法滚动；未打开过弹层则正常。
+- 根因：上一修复用 `<page-meta :page-style="fieldViewerVisible ? 'overflow:hidden' : ''">` 锁页面滚动，但 uni-app page-meta 的 page-style 置空串不会清除已应用的 overflow:hidden，弹层一开页面就锁死。
+- 处理：回退 page-meta；链式穿透改由弹层内部滚动器自身承担——`.tfv-scroll :deep(.uni-scroll-view) { overscroll-behavior: contain }`，只作用于弹层滚动器、不碰页面样式。touchmove 拦截与 scroll-view 定高（`flex:1; height:0`）两层修复保留。
+- 教训：uni-app page-meta 的 page-style 是单向应用、删除样式不可靠，不要用它做「开时锁、关时还原」的临时锁定。
+- 验证：build:h5 通过；产物确认 uni-page-meta 已移除、两条 CSS 规则正确；弹层滚动用户已确认恢复，页面滚动恢复待复测。
+
+## [2026-10-08] FEATURE | App 新增 QTR 定时任务管理（共用页面双作用域复用）
+
+- 背景：App 已有系统级定时任务管理（/monitor/job/*，owner_type=sys），QTR 业务定时任务（owner_type=qtr）无移动端入口；后端 /qtr/job/* 早已存在（web 端「QTR-定时任务管理」同源，链路 qtrJob_controller → module_hrm/service/job_service.py（OWNER_TYPE=qtr 门面）→ CeleryJobService 共用实现），纯前端接入即可。
+- 方案：与系统级任务共用页面 + `scope=qtr` 页面参数——两个作用域后端共用同一套 camelCase VO（module_task/celery_job_vo.py）接口形态一致，页面 onLoad 解析 scope 后装配对应 API 集（函数签名一一同构），模板/交互零改动复用；goLog 透传 scope，uni.setNavigationBarTitle 动态改标题「QTR任务/执行日志」。差异三点：数据范围（全部端点 GetDataScope(owner_user_id/owner_dept_id) 过滤 + 仅 owner_type=qtr）、权限码（列表/日志 qtr:job:list、详情与运行中快照 qtr:job:query、启停 qtr:job:edit 与系统级 changeStatus 不同、执行与取消/终止 qtr:job:run）、菜单入口按 qtr:job:list 显隐。
+- 改动：新增 app/src/api/qtrJob.js（8 个接口封装）；pages/job/list.vue 与 log.vue 双作用域改造（调用点收敛 jobApi.*/logApi，默认 scope=sys 行为不变）；constants 新增 ROUTE_QTR_JOB_LIST；ticket/list.vue 菜单加「QTR任务」项（hasPermi('qtr:job:list')）。无后端改动。
+- 验证：npm run build:h5 通过；grep 自查无残留裸 API 调用；权限码/请求体字段对照 qtrJob_controller.py 与 celery_job_vo.py 核对。未做真机联调（需测试账号绑定 qtr:job:* 权限后回归）。
+- 风险：QTR 任务数据权限过滤为服务端行为，App 不提示，用户看不到他人任务需以角色数据权限口径解释；裁剪范围与系统级一致（任务增删改/日志清理/worker-check 留 web 端）。
+- 文档：用户说明 web/public/docs/mobile_app.md（菜单六项/QTR 任务章节/FAQ/版本范围）、更新记录 web/public/docs/updates/2026-10-08-app-qtr-job-management.md、wiki concepts/mobile-app-architecture.md 已同步。
+
+## [2026-10-08] FIX | 定时任务详情弹层滑动穿透（同「全部字段」模式修复）
+
+- 现象：任务详情弹层内滑动实际滚动下方任务列表页。
+- 根因：`picker-body`（普通 view + max-height/overflow-y:auto）内容超长时内部滚动不可靠，页面为页面级原生滚动，手势直接落页面滚动；短内容弹层则因无滚动区同样带动页面。
+- 修复（app/src/pages/job/list.vue）：详情弹层 body 改 `detail-body`（80vh 定高 flex 列）+ 键值列表包 `scroll-view`（`flex:1; height:0` 定高）+ `:deep(.uni-scroll-view){overscroll-behavior:contain}` 阻断链式穿透；4 个弹层统一遮罩 `@touchmove.stop.prevent` + 内容区 `@touchmove.stop`。与 ticket-field-viewer 同一修复模式，可复用。
+- 验证：build:h5 通过；产物确认 2 条 CSS 规则 + 8 个 onTouchmove 处理器编译到位；待真机复测。
+- 备注：同类隐患排查——工单详情 AI 任务详情弹层内部区块已有 max-height 定高滚动，body 链式穿透暂未反馈，遇反馈按同模式处理。
+
+## [2026-10-08] FIX | 用户/角色控制器漏 await 导致部门树加载失败修复
 
 - 触发：Web 端进入系统管理→用户管理报 `[TypeError("'coroutine' object is not iterable"), TypeError('vars() argument must have __dict__ attribute')]`，部门树加载失败。根因：异步化阶段3b（6c2b62b0）把 `DeptService.get_dept_tree_services` 改为 async，但 `user_controller.py:48` 与 `role_controller.py:32` 两处调用漏加 `await`，协程对象直接进 `ResponseUtil.success` 的 `jsonable_encoder` 序列化崩溃。
 - 排查扩展：全量扫描控制器层 service 调用未带 `await` 的点，同批异步化另漏 3 处（`role_controller.py:235` `add_user_role_services`、`:253`/`:271` `delete_user_role_services`，运行时会以 `'coroutine' object has no attribute 'is_success'` 形式暴露）；`post_controler.py:113` `export_post_list_services` 为同步方法，排除误报。
@@ -24,6 +75,14 @@
 - 结构：`mark_automation_step`+`_json_safe_value` 从 `TicketSyncAutomationService` 下沉到新增 `modules/ticket/util/sync_state_util.py`（log_pull 收敛链路需复用，而自动化服务模块级依赖 log_pull 服务，反向导入成环）；automation_service 22 处调用点同步更新，无旧入口残留。
 - 验证：新增 `tests/test_ticket_sync_group_push_decouple.py` 14 用例全过；存量 `test_ticket_sync_automation_reuse.py`（3 处 monkeypatch）、`test_ticket_sync_ai_extract_safety.py`（1 处直调，揪出 `_json_safe_value` 漏拷 datetime 分支）引用同步更新；工单域全量子集 549 passed/0 failed（test_post_async 6 个组合运行 sqlalchemy error 为存量基线，单跑通过）；改动文件 ruff 全过。
 - 遗留：存量卡住工单需手动提交 AI 分析解卡补推（不添加运行时自愈，遵用户要求）；文档 `web/public/docs/ticket-sync-automation.md`（发布状态/自动 AI/排障 Q6）与 changelog 已同步。
+
+## [2026-10-07] FIX | 相似工单向量过期无法自愈，补全自动刷新机制
+
+- 背景：生产 3321 条有效工单中 316 条向量过期、125 条从未生成，详情页长期提示"当前工单向量已过期"且无任何自愈路径。根因叠加：2026-09-30 异步化改造（阶段3c-4批4）切相似查询到异步链路时移除了补偿刷新（当时 vectorize_ticket_async 未落地），异步零件后补齐却没接回，而唯一的同步补偿链路（详情 bundle）已无前端调用方成为死代码；AI 分析完成写 analysis_summary、手动翻译写 ai_translation 均改变向量文本但落库后不刷向量（自动分析工单入库后必然过期）；手动保存反而在事务内联同步调外部 Embedding 拖慢保存。
+- 方案：新增 `TicketVectorRefreshService`（线程池+独立会话，与案例索引同模式）统一"内容变更提交后刷新向量"：查询补偿（异步链路 missing/stale 时 await vectorize_ticket_async 后查询，失败回落提示下次重试）、AI 分析两处落库 commit 后投递后台刷新、手动翻译 commit 后内联异步刷新、手动保存 commit 后按 manualUpdate 场景投递后台刷新。删除死代码：bundle 相似部分、同步版 search_similar_tickets_by_ticket/get_ticket_embedding_context/get_similar_tickets/get_messages_services、前端无引用 getTicket/getTicketDetail。缓存修正：missing/stale/error 不写相似结果缓存（原代码与注释矛盾，会挡住补偿重试）。新增每日兜底定时任务 `rebuild_ticket_similarity_embeddings`（全量哈希幂等）。
+- 验证：pytest tests/ -k "ticket" 441 通过（补偿/缓存测试移植到异步链路）；ruff 592 与基线一致零新增；全库 grep 无被删方法残留引用；生产只读扫描确认 316 stale 样例全部为"工单内容晚于向量"，根因链路成立。
+- 风险：查询补偿把外部 Embedding 调用引入 stale 工单首次打开路径（正常百毫秒级，外部服务故障时有 catch 兜底回落提示，不可接受可降级为投任务）；后台线程刷新在进程重启时丢失，由每日兜底任务与下次查询补偿收敛；每日兜底任务需在定时任务管理页面手动配置后才生效。
+- 文档：用户说明 `web/public/docs/ticket_similarity.md`（新增"向量自动刷新"章节）、更新记录 `web/public/docs/changelog/2026-10-07-ticket-similar-vector-auto-refresh.md`、wiki `flows/ticket-similarity-case-flow.md` 与 `entities/services/ticket-domain.md` 已同步。
 
 ## [2026-10-06] FEATURE | App 日志拉取按路径参数示例选择（对齐 web）
 
@@ -66,6 +125,31 @@
 - 验证：存量 $2a$ 哈希 admin123 校验 True/错误密码 False；新哈希 $2b$ 轮次 12 闭环 True；passlib 已卸载（ImportError）；ruff 通过。
 - 风险：无功能风险；后续若升级 bcrypt>=5.0，超长密码由截断改为报错（上游更严语义）。
 - 文档：changelog/2026-09-30-passlib-bcrypt-compat-fix.md。
+
+## [2026-09-30] FEATURE | 大数据查询结果导出 xlsx/csv
+
+- 背景：大数据查询页查出的结果只能在线看，用户需要留存/离线分析。方案选择：不重复执行 SQL（结果会漂移且翻倍查询成本），前端把当前已加载的 columns+rows（≤10000 行，与查询 maxRows 上限对齐）POST 到 `POST /unidata/export`，后端只做格式转换。
+- 分层：`util/unidata_export_util.py` 纯函数字节构建（无 DB/网络副作用）；`service/unidata_export_service.py` 格式路由 + 空列校验；controller 组装 RFC 5987 下载头（沿用 ticket 域 `filename*=UTF-8''` + `download-filename` 惯例）。unidata 域已被 async 迁移覆盖，导出转换是同步 CPU 逻辑，async 端点内用 `run_in_threadpool` 包装避免阻塞事件循环。
+- 格式细节：xlsx 复用既有依赖 openpyxl，数值保留数字单元格、字符串剥离 ILLEGAL_CHARACTERS_RE 非法控制字符（防 Hive 数据含 \x00 抛 IllegalCharacterError）、列宽按表头+前 200 行采样估算；CSV 用 utf-8-sig（带 BOM，Excel 双开中文不乱码）+ \r\n；None→空串、dict/list→JSON 字符串与页面 formatCell 口径一致。`format` 在服务层校验而非 Pydantic Literal：body 模型校验失败在依赖解析阶段以未处理 500 暴露，用户可切换枚举应返回业务提示。
+- 验证：新增 `tests/test_unidata_export_service.py` 8 用例（文件名/非法格式、CSV BOM+转义+空值、xlsx 回读+类型保留+控制字符剥离、服务路由+空列拒绝、rows 上限契约）与既有 unidata 13 用例共 21 个全部通过；ruff 通过；`npm run build:prod` 构建成功。期间合并 panda26 fork 带来的 async 迁移引入 aiomysql/pytest-asyncio 新依赖，本地 venv 已补装。
+- 风险：导出为页面已加载数据，截断结果只导出已加载部分（文档已说明）；CSV 未做公式注入（=、+、- 开头单元格）转义，数据源为用户自查结果，风险低。
+- 文档：用户说明 `web/public/docs/unidata_query.md`（导出功能/步骤/FAQ）、更新记录 `2026-09-30-unidata-result-export.md`、设计决策 `wiki/features/unidata-result-export.md`。
+
+## [2026-09-30] FEATURE | 大数据查询常用 SQL 片段（个人收藏库）
+
+- 背景：用户反复手写同类查询，希望保存常用 SQL（自定义名称/备注），默认只看自己、可切换查看所有。方案：平台自建个人片段库表 `unidata_sql_snippet`（Unidata 无对应能力），归属按登录账号，编辑/删除后端强校验创建人。
+- 分层：`entity/do/unidata_do.py`（BigIntPK sqlite variant 沿用 credential 模式，del_flag 软删，启动 create_all 自动建表）；`dao/unidata_snippet_dao.py` 异步 ORM；`service/unidata_snippet_service.py` scope 归一（非法值按 mine）+ 归属校验 + commit；controller 4 路由（GET 列表 / POST / PUT / DELETE）。`snippet_id` 按 BIGINT 规范序列化为字符串。前端独立组件 `SqlSnippetDialog.vue`（列表+内层表单），页面挂载，「保存常用」经 `openCreate(prefillSql)` 预填编辑器 SQL，「使用」只回填不执行。
+- 验证：新增 `tests/test_unidata_snippet_service.py` 12 用例（mine/all 过滤与 owner 标记、scope 非法归一、空 owner、create/update/remove 越权与缺失路径）与既有 20 用例共 32 个全过；ruff 通过；`npm run build:prod` 构建成功。
+- 风险：列表未做关键字过滤与分页（人均片段量小，后续有需要再加）；scope=all 时全员互相可见片段内容，属需求明确要求；片段不绑定数据源，切换环境后 SQL 可能因库表不存在而执行失败（文档已提示）。
+- 文档：用户说明 `web/public/docs/unidata_query.md`（功能/步骤/常用 SQL 说明节）、更新记录 `2026-09-30-unidata-sql-snippets.md`、设计决策 `wiki/features/unidata-sql-snippets.md`。
+
+## [2026-09-30] FEATURE | 大数据查询执行前 SQL 格式预校验
+
+- 背景：非法 SQL（多语句/非只读）此前要打到 Unidata 才返回报错（慢、信息是上游风格）。需求：点击执行时先本地校验，不对直接报错。约束与上游一致：单条语句 + 白名单首关键字 SELECT/WITH/EXPLAIN/SHOW CREATE TABLE。
+- 实现：纯工具 `util/unidata_sql_guard.py`——先扫描掩码（`--` 行注释、`/* */` 块注释、单/双引号字符串含 `''` 转义、反引号标识符）再判断：掩码后内部出现分号=多语句（允许一个收尾分号）；首关键字按白名单（SHOW 仅允许跟随 CREATE）。掩码解决两个误报源：字符串里的分号（`SELECT ';'`、`split(name,';')`）与字符串里的 `--`。前端 `utils/unidataSqlGuard.js` 同规则镜像用于即时反馈，后端 `execute_query` 在 build_source_client 之前调用（fail-fast，不解析凭证不发请求），API 直调同样受保护；原始 SQL 不改写透传上游。
+- 验证：新增 `tests/test_unidata_sql_guard.py` 6 用例（白名单放行含 hint/转义/反引号、空与仅注释、多语句、九类非只读关键字、SHOW TABLES、掩码不误伤合法语句）与既有 32 用例共 38 个全过；ruff 通过；`npm run build:prod` 构建成功。
+- 风险：预校验比上游可能的真实约束更严格（若上游实际放行其他 SHOW 变体，需放宽 `_ALLOWED_SHOW_FOLLOWERS`）；`(SELECT 1)` 括号开头会被拒（报错信息可见首关键字），实际使用罕见。
+- 文档：用户说明 `web/public/docs/unidata_query.md` SQL 约束节、更新记录 `2026-09-30-unidata-sql-precheck.md`。
 
 ## [2026-09-22] FEATURE | 配置任务阶段三：失败策略 + 登录失效检测 + 历史记录重跑
 
@@ -142,7 +226,6 @@
 - 文档：web/public/docs/configuration-task.md 新增"证据模式与截图步骤的关系"章节（含各模式校验规则表和发布报错处理路径）；更新记录 2026-09-21-configuration-task-step-detail-fix.md。
 - 验证：npm run build:prod 通过；修复路径核验——新增步骤自动弹详情可正常渲染，历史缺快照步骤点详情不再抛 elementText 空指针。后端无改动，发布校验语义不变。
 
-
 ## [2026-09-16] PERF | 工单编辑弹窗打开慢治理：新增轻量编辑详情接口，切断编辑链路与相似检索/消息/快照的耦合
 
 - 背景：工单列表点"编辑"后弹窗迟迟不打开。根因是 `handleUpdate`（web/src/views/ticket/index.vue）复用旧全量详情接口 `GET /ticket/{ticket_id}`，且等响应返回后才 `open.value = true`。该接口（TicketService.get_ticket_detail_services）除工单本体外同步组装：相似工单检索（TicketSimilarityQueryService——向量 missing/stale 时同步外呼 Embedding API 并可能同步写 Qdrant，超时配置 15-120s；MySQL 向量全量分页扫描逐条算余弦（2664 条×1024 维约 85MB）；混合重排对每个候选逐条查画像/信号/案例，候选池 10-100 时最多约 300 条小 SQL 的 N+1）、全量消息流（list_messages 无 limit）、全量 ACR 快照（list_snapshots 无 limit）——而编辑表单对这些数据零引用。
@@ -152,7 +235,6 @@
 - 验证：ruff 改动文件通过；按应用导入顺序（先 module_admin controller）验证模块导入/路由注册/TicketEditModel 校验/TicketUpdateModel 字符串 ID 解析正常（直接导 controller 触发的 login_service 循环导入为既有现象，与本次无关）；npm run build:prod 通过；handleUpdate 全部回填字段与 resolveTicketSyncSource 预填来源链逐项核对新接口覆盖。
 - 风险：建议对带标签/问题分类/细分问题类型勾选的工单做一次编辑保存回归；相似检索子系统自身性能问题（同步外呼、全量扫描、N+1）仍在，属 /similar-tickets 独立接口与重建功能范畴，另行治理；旧全量详情接口前端已无调用方，后续可评估精简或废弃。
 - 文档：server/docs/ticket_read_api.md、web/public/docs/updates/2026-09-16-ticket-edit-detail-lightweight.md 已更新。
-
 
 ## [2026-09-14] FIX | Agent 静默断连治理：AI 下发快速失败 + 心跳判离线 + 客户端看门狗 + 断连自动恢复
 
@@ -193,6 +275,35 @@
 - 风险：exe 未重新打包验证（spec 已同步）；桌面录制覆盖层暂缺；断点编辑/POS 启动确认/自更新等深链路建议日常回归。
 - 文档：wiki 新增 entities/components/new-client-webview-ui.md（旧壳层文档加退役注记）、log.md 记录；用户说明 web/public/docs/client/pywebview-ui.md、更新记录 updates/2026-09-13-client-new-pywebview-migration.md、history.md 已更新。
 
+## [2026-09-13] FEATURE | 插件在线下载 Gitee 按版本回退
+
+- 背景：插件化后「在线下载」依赖手动配置 `download_base_url`，留空即不可用；而主程序更新检查早已走 Gitee releases API，插件包（含与主程序 Python 版本绑定的 .pyd）本就应与主程序同版本发布。
+- 方案：`plugins/manager.py` 的 `download_and_install` 改为两级下载源——配置了 `download_base_url` 优先用配置源（内网/私有托管兼容不变）；未配置时从 Gitee releases 中按 tag 与 `version.py` 版本归一化精确匹配 release，下载其中 `{插件名}.zip` 附件（`{插件名}.zip.sha256` 存在则强校验）。找不到版本 release 或缺附件时给出明确提示（等待发版/配置下载源/本地安装）。
+- 结构：新增 `utils/gitee_release.py` 共享 util（API 地址常量、`normalize_release_version`、`fetch_release_list`/`fetch_release_list_sync`、`find_release_by_version`、`find_release_asset`）；`utils/common.py` 删除 `_RELEASES_API_URL`/`_fetch_release_list`/`_normalize_version_tuple`，更新检查与 `download_new_app` 调用方同步切换，无旧入口残留。
+- UI：`plugin_manager_dialog.py` 移除「在线下载」的"先配下载源"前置拦截，占位文案更新。
+- 发版约定：release tag 与 version.py 版本号一致（v 前缀可选），同一 release 上传三个插件 zip 及可选 .sha256（`scripts/build_plugins.py` 产出）。
+- 验证：新增 `client_new/tests/test_gitee_release.py`（归一化/release 匹配/附件定位含异常分支）通过；真实 Gitee 实测——当前 1.1.1.0 无对应 release（最新 v1.1.0.0）时提示正确，v1.1.0.0 的 release 定位与附件读取正常；ruff（I001/ISC004/F）通过；`plugins.manager`/`utils.common`/`plugin_manager_dialog` 导入链正常。
+- 风险：manifest 未记录构建时应用/Python 版本，版本配对依赖同 release 发布约定；Gitee 附件单文件上限需关注（desktop-test.zip 已 64MB）；releases 接口 per_page=20，积压超 20 个 release 且目标版本不在其中会匹配不到。
+- 文档：用户说明 `web/public/docs/client/plugins.md` 已同步，更新记录 `web/public/docs/updates/2026-09-13-client-new-plugin-gitee-release-download.md`，history.md 已加 2026-09-13 段。
+
+## [2026-09-13] FEATURE | 插件包 manifest 版本兼容信息与跨版本回退下载
+
+- 背景：上一轮 Gitee 按版本下载落地后，版本配对完全依赖"同 release 发布"约定，manifest 未记录构建时 Python/应用版本，客户端无法自行判断插件包可否安装。技术分层：Python 版本是硬约束（.pyd 只兼容构建时 CPython 大.小版本）；应用版本是软约定（插件包是第三方依赖，同 release 发版的价值是"一起测试过"的组合背书）。
+- 方案：`build_plugins.py` manifest 新增 `python_version`（如 3.11）与 `app_version`（读 version.py）；`plugins/manager.py` 新增 `_manifest_compatibility_error`，`install_from_zip` 在解压/替换前强校验 Python 版本，不兼容拒绝（在线/配置源/本地三路径统一生效，字段缺失跳过以兼容旧包）；manifest `app_version` 与当前不同时仅在成功消息中软提示。Gitee 下载策略放宽：`_resolve_gitee_plugin_urls` 改为同版本 release 优先、缺附件时按最新在前回退其他 release，回退来源在安装结果中注明，Python 兼容由安装前校验兜底。
+- 验证：新增 `tests/test_plugin_manifest_compat.py`（匹配/不匹配/字段缺失与异常跳过）通过；端到端构造 python_version=3.8 的 zip 被 install_from_zip 正确拒绝且不动插件目录；本地构建 web-test 产物 manifest 含 python_version=3.14/app_version=1.1.1.0；真实 Gitee 冒烟（当前版本无 release 且各 release 均无附件）回退扫描与失败提示正确；ruff（I001/ISC004/F/E9）通过。
+- 风险：跨版本回退安装的组合未经一起测试，主程序对库的调用方式可能与旧插件包库版本不兼容（业务功能会明确报错，可重装配套版本）；build_plugins.py 必须用与打包主程序相同的虚拟环境（client_new/.venv）执行，否则产物 python_version 与 exe 运行时不一致会被强校验拦下。
+- 文档：用户说明 `web/public/docs/client/plugins.md` 已同步（在线下载策略/Python 兼容校验/跨版本安装 FAQ），更新记录 `web/public/docs/updates/2026-09-13-client-new-plugin-manifest-compat.md`，history.md 2026-09-13 段已更新。
+
+## [2026-09-13] FEATURE | 插件安装新增 Pip 模式（内置 Python 运行时）
+
+- 背景：插件内容本质是三方依赖库，用户希望支持从 PyPI 源直接 pip 安装（可自定义源、默认国内源）。关键前提：PyInstaller 打包不带 pip 模块，冻结进程无法直接 pip——需先给客户端配 Python 执行环境。与用户确认采用方案 A（内置嵌入式 Python，约 +10~15MB 体积，开箱即用；备选的按需下载/仅源码态方案因体验或价值不足未选）。
+- 运行时：新增 `scripts/setup_pip_runtime.py`（华为云镜像下载 embeddable Python 3.14.6 → `client_new/runtime/python/`，启用 ._pth 的 import site，get-pip.py 清华源引导 pip，幂等支持 --force）；两个 spec 在 runtime/python 存在时自动打入 datas（rglob 手工展开，Tree 的目标路径不符合 datas 二元组约定），缺失时跳过并提示。
+- 安装链路：`PluginConfigModel.pip_index_url`（默认清华源）+ 界面「Pip 源」行 + 每行「Pip安装」按钮；`_locate_pip_python`（exe 目录 → _MEIPASS → 当前解释器自带 pip 兜底）；`install_from_pip` 执行 `pip install --target <暂存目录> -i <源> <锁版本清单>`，成功后 `_check_modules_in_dir`（find_spec 不导入）校验模块、补写 manifest（install_mode=pip）、复用新抽取的 `_replace_plugin_dir` 原子替换（zip/pip 两路共用，含备份回滚）。超时 15 分钟。
+- 锁版本：新增 `plugins/pip_pins.py`，由 `build_plugins.py` 每次构建自动从 venv 实际版本生成（PLUGIN_PIP_REQUIREMENTS，随代码提交），保证 pip 安装与插件 zip 同一组测试过的版本；传递依赖由 pip 解析（未逐个锁定）。
+- 验证：运行时准备实跑通过（pip 26.2.1）；真实冒烟——内置运行时经清华源 --target 安装 playwright==1.62.0（cp314 wheel 含传递依赖），模块校验无缺失；单测与 ruff 通过；QTRClientNewPortable 全量打包通过，确认 `_internal/runtime/python/python.exe` 打入。`.gitignore` 新增 `client_new/runtime/`（脚本可重建）。
+- 风险：单文件版 onefile 解压时间略增；传递依赖小版本未逐个锁定；杀毒软件拦截 runtime/python 时 Pip 安装失败（可回退其他安装方式）。
+- 文档：`web/public/docs/client/plugins.md`（新增方式二 Pip 安装 + FAQ）、更新记录 `2026-09-13-client-new-plugin-pip-install.md`、history.md 已更新。
+
 ## [2026-09-12] FEATURE | client_new Qt 运行时二次瘦身（目录版 122MB→76MB）
 
 - 背景：插件化拆分后目录版 `_internal` 仍 122MB，用户预期不应有此体量；逐层 du 定位 PySide6 独占 92MB，插件重依赖（cv2/numpy/playwright/mitmproxy 等）确认已不在，剩余全是 Qt 运行时被 PyInstaller 官方 PySide6 hook 按"包目录"级别连带收集。
@@ -228,7 +339,6 @@
 - 文档：plugins.md 增加"安装后目录说明 + 重新打包注意事项"、更新记录 `web/public/docs/updates/2026-09-12-client-new-plugin-dir-decouple.md`（history.md 已加条目）。
 - 验证：manager py_compile 通过、ruff 较基线 +1（迁移函数防御性盲捕获）；portable 与 onefile 构建均成功。
 - 遗留：sc stop WinDivert 需管理员权限（本次环境无）；其他 storage 运行数据（config/logs）仍 cwd 相对路径，双击启动会写进输出目录但普通文件可清理，后续可一并迁 LOCALAPPDATA；升级用户若迁移因占用失败需手动处理。
-
 
 ## [2026-09-12] FIX | client_new mitmproxy 页面体验优化（证书引导/信息栏精简/窗口最大化）
 
@@ -331,6 +441,25 @@
 - 文档：`web/public/docs/ticket_log_pull.md` 存储配置表新增 `versionExtractPatterns` 行及专节说明；更新记录 `web/public/docs/updates/2026-09-07-log-version-extract-pattern-config.md`；wiki `flows/ticket-automation-flow.md` 第 8 步已更新。
 - 验证：新增 `tests/test_ticket_log_version_extract.py` 7 个用例 + 更新 `tests/test_ticket_version_key_normalization.py` 1 个用例，9 个全通过；改动文件 ruff 通过；`test_ticket_sync_mapping_boundary.py` 13 个失败经 git stash 基线对比确认为存量问题（`detected_version_key` 属性缺失，与本次无关）；前端 `vite build` 通过。
 
+## [2026-09-06] FEATURE | 资源采集服务可视化配置
+
+- 背景：资源指标推送配置原本写死在 `.env.*`（VM_URL/VM_USER/VM_PASSWORD/VM_JOB/VM_INSTANCE/VM_MERCHANT/QTR_METRICS_EXTENDED_ENABLED），修改或启停需要改配置文件并重启 API/Worker/Beat 三个进程。
+- 方案：新增数据表 `metrics_collector_profile`，每行一个采集服务实例（推送地址、认证密文、标签、间隔、批次、超时、扩展开关、启用状态、revision）；新增后端模块 `server/modules/metrics/`（controller/service×2/dao/entity/util 分层），菜单与权限注册在 `modules/metrics/perms.py`，挂在「系统监控」目录下，权限码 `monitor:metrics_collector:*`。
+- 热生效机制：`MetricsCollectorRuntimeService` 由 API lifespan、Celery `worker_ready` 信号、Beat `setup_schedule` 三处接入；采集线程（`utils/metrics/collect.py` 重构为多通道模型）不访问数据库，运行时服务每 5 秒加载启用配置转换为 `CollectorProfileSnapshot` 注入线程，按 `revision` 比对热生效；推送结果经 `result_listener` 回调回写配置行供页面展示。
+- 兼容处理：env 兜底逻辑按要求移除，`MetricsSettings`/`MetricsConfig` 已删除；`QTR_METRICS_ROLE` 保留用于角色标签。升级后无启用采集服务则指标停止推送，需在页面新建。
+- 前端：新增 `web/src/views/monitor/metrics/`（列表 + 启停开关 + 弹窗表单）与 `web/src/api/system/metricsCollector.js`，接口前缀 `/monitor/metrics-collectors`。
+- 异常隔离：采集器构建失败跳过采集、扩展指标失败不影响基础指标、数据库不可用保留现有通道、推送结果回写失败仅记 debug 日志，任何采集/推送异常不冒泡到主业务。
+- 验证：新模块导入与 `server.py` 全量导入链通过；`uv run ruff check` 无新增问题类别（B008/B019/E501 为项目既有基线）；`npm run build:prod` 构建通过；现有 `tests/test_memory_metrics.py` 语义已对齐（多通道模型）。
+
+## [2026-09-06] FIX | 资源指标 role 标签分层（分组混乱修复）
+
+- 现象：VM 中 blue 组的 `cpu_usage_percent`、`memory_used_mb`、`qtr_cgroup_*` 等 6+ 项机器/容器级指标被拆成 api/celery_beat/celery_worker 三条序列（三进程读到的是同一份数据，值几乎相同），面板按机器聚合时 sum 会三倍虚高；2026-08-27 扩展指标上线前的进程序列则缺失 `role`，三个进程互相覆盖同一条 `qtr_process_*` 序列，RSS/CPU 曲线呈锯齿跳变无法归因。
+- 根因：`collect.py` 对所有指标统一附加标签，未区分指标归属层级——机器级数据不该带 `role`，进程级数据必须带 `role`。
+- 修复：`_format_samples`/`_labels`/`_append_metric` 增加 `with_role` 维度：machine 与 cgroup 指标强制剥离 `role`；`qtr_process_*` 与 `qtr_task_*` 强制携带 `role`。`role` 引入时间经 VM 数据回溯确认约为 2026-08-27（扩展指标上线），该日期前的历史序列存在覆盖问题。
+- 附带发现：VM 中存在 `machine=home`（instance=TEST，无 role）的旧环境数据，已于 2026-09-03 左右停止推送；`machine=dev` 仅存在于 30 天前，均为历史遗留非当前链路。
+- 验证：新增 `test_machine_level_metrics_do_not_carry_role_label` 与 `test_legacy_mode_samples_exclude_extended_metrics` 两个回归用例，tests/test_memory_metrics.py 7 个用例全部通过；ruff 无新增问题。
+
+## [2026-09-06] FIX | 资源采集服务配置轮询未生效（Grafana 无指标）修复
 
 - 触发：用户反馈 `.env.dev` 环境部署最新代码、已在「资源采集服务」页面配置启用采集服务后，Grafana 仍搜不到 `memory_pressure{instance="TEST_ENV", machine="home", job="QTR"}` 等任何当前链路指标。
 - 根因：采集线程 `PushDataToServer` 启动时 `_profiles` 为空，`_collect_tick` 无通道直接 return；而本应周期注入配置的 `replace_profiles` 全仓库无任何调用方——`PROFILE_POLL_SECONDS = 5` 只有定义无使用，`poll_and_apply()` 无调用方，三个进程（server.py role=api、celery_app.py role=celery_worker、celery_scheduler.py role=celery_beat）启动后无人喂配置。数据库配置行本身正确（machine=home），只是从未进入线程；wiki 此前描述"周期加载"与实际代码不符。
@@ -338,6 +467,8 @@
 - 效果：api/celery_worker/celery_beat 三进程统一自驱动轮询，页面启用采集服务后最迟 5 秒开始推送，配置增删改/启停 5 秒热生效（与既有文档描述一致，此前实际不生效）；观察点：状态接口 `activeProfileIds` 从空数组变为已加载配置 ID，日志出现"采集通道启动: profileId=…"。
 - 文档：更新记录 `web/public/docs/updates/2026-09-06-metrics-collector-profile-polling-fix.md`（history.md 已加条目）、wiki 流程文档 `flows/memory-growth-monitoring.md` 采集链路描述已修正。
 - 验证：`tests/test_memory_metrics.py` 新增 3 个回归用例（轮询回调热生效+异常保留通道、无 provider 保持空通道、运行时服务必须注入回调），10 用例全通过；改动文件 ruff 通过；全量 pytest 27 失败/11 错误经 git stash 基线对比确认为存量问题（ticket/ast 模块），与本次无关。未做真实推送端到端验证（需 dev 环境重启进程后看 VM 数据）。
+
+## [2026-09-06] FIX | 凭证编辑占位符回填与自动刷新可见性修复
 
 - 触发：用户反馈①新增/编辑凭证不填登录账号会报错，登录接口 JSON 请求体默认填入账号密码占位符，手动清除后下次编辑又自动填回，每次都要手动删；②`.env.prod` 环境 UAT 凭证能登录、定时刷新任务也开着，但凭证仍会过期。
 - 根因①：`CredentialDialog.vue` 的 `ensureLoginRequestDefaults()` 无法区分"未初始化"和"用户显式清空"，每次打开编辑框/切换认证方式都把 `{}` 请求体改写为账号密码模板，保存时 `validateRequestTemplateVariables()` 因 secret 缺 username/password 报错；且后端 `update_credential` 对 secret 做合并式更新（只增不删），编辑页明文回填机制下清空账号保存后旧值仍留在密文里，下次编辑又被回填。
@@ -410,17 +541,6 @@
 - 验证：ruff（5 个改动文件）通过；pytest 相关 3 套件 36 passed（新增 6 用例：三类信号查询/候选集进入/memory 读写失效过期/缓存命中不触发完整链路/error 不缓存）。本机到 dev(192.168.100.12:6633)/prod(10.56.130.136:7218) Redis 均超时不可达（网络隔离），降级路径已验证，**真实 Redis 读写待部署环境验证**。
 - 文档：`server/docs/ticket_read_api.md` 补缓存契约说明，新增 `web/public/docs/updates/2026-09-03-ticket-similarity-signal-fix-and-result-cache.md`，history.md 同步。
 
-
-
-- 触发：用户确认第二阶段方案——将列表详情弹窗与独立详情页内部组件合逻辑复用，仅去掉独立页可编辑功能。
-- 新增共享组件 `web/src/views/ticket/components/detail-shared/`：`TicketSimilarPanel.vue`（工单内容相似+处理案例相似统一面板，含向量状态提示、系统/飞书详情跳转；"归入同一问题"由 `allowBindIssue` 控制并经 `bind-issue` 事件回传宿主）、`TicketDescriptionBlock.vue`（描述+AI翻译展示块，独立折叠；"翻译"按钮由 `allowTranslate` 控制并经 `translate` 事件回传，权限仍走 `v-hasPermi`）。跳转/链接解析逻辑收敛进共享面板，删除 OverviewTab 与独立页各自重复的 `resolveTicketDetailUrl/openSystemTicketDetail` 等实现。
-- 共享 Tab 只读能力：`TicketDetailCollabTab`、`TicketDetailCommentsTab` 新增 `readOnly` prop（默认 false，弹窗侧不传行为不变），为 true 时分别隐藏追问编辑区+分析结果操作、评论提交区。
-- 独立详情页 `TicketDetailView.vue` 重写为纯只读：移除问题实例关联按钮与整个绑定弹窗（含搜索/归因表单逻辑）、移除相似案例确认（`updateTicketSimilarityCaseStatus` 不再被引用）、相似/描述区接入共享组件、Collab/Comments 标签传 `read-only`；顶部仅保留"刷新"。保留阶段一的轻量链路（summary+相似懒加载+generation 保护）。
-- 弹窗侧 `TicketDetailWithList.vue`：描述/翻译区替换为 `TicketDescriptionBlock`（allow-translate: true），删除旧网格布局样式与 `descriptionExpanded/translationExpanded` 死状态；`TicketDetailOverviewTab.vue` 相似两卡片替换为 `TicketSimilarPanel`（allow-bind-issue: true，归因仍走原 `bindTicketIssueFromSimilar`），相似度统一为一位小数百分比展示。
-- 后端无改动；接口、权限码、写操作全部保留在列表弹窗。
-- 验证：`npm run build:prod` 通过（37.15s，仅 chunk 体积常规提示）。残留检查：独立页无写 API 引用、弹窗/概览 Tab 无死样式死状态。未做浏览器端双入口回归（需运行环境），剩余风险：弹窗描述区视觉布局变化（网格改上下结构）与概览相似按钮样式变化，用户可感知但行为一致。
-- 文档：更新 `web/public/docs/ticket_detail.md`（独立页只读边界、评论只读说明、独立页关联问题实例章节改写为跳转指引），新增 `web/public/docs/updates/2026-09-02-ticket-detail-shared-components-readonly.md`，history.md 同步。
-
 ## [2026-09-02] PERF | 独立工单详情页改用轻量读取链路，相似工单懒加载
 
 - 触发：用户反馈独立工单详情页 `/ticket/detail/{ticketId}` 打开慢，怀疑被相似工单查询拖住；经分析确认主因是独立页仍调用旧完整详情接口 `GET /ticket/{id}`（`TicketService.get_ticket_detail_services` 串行组装主单+消息+全部快照+相似+提示词层，消息/快照 DAO 无 limit），相似查询（可能触发同步向量生成、外部 Embedding、MySQL 分批扫描与重排）也被串在其中。列表弹窗此前已走 `summary + similar-tickets` 并行轻量链路。
@@ -477,6 +597,17 @@
 - 验证：服务端相关 40 测试（token/dispatch/chunk_registry/transport/task_status）全部通过，ruff 通过；客户端 32 测试（含新增 `test_ticket_ai_failure_token_usage.py` 失败提取/工作区恢复/缓存提取 7 组）全部通过；全部存量失败项经 git stash 对照确认为与本改动无关的既有问题。两端均未做真实 WebSocket 链路联调（需部署环境）。
 - 文档：新增更新记录 `web/public/docs/updates/2026-09-02-ticket-ai-reconnect-recovery-and-token-usage.md`，history.md 同步。
 
+## [2026-09-02] REFACTOR | 工单详情弹窗与独立页组件共享化（独立页转只读）
+
+- 触发：用户确认第二阶段方案——将列表详情弹窗与独立详情页内部组件合逻辑复用，仅去掉独立页可编辑功能。
+- 新增共享组件 `web/src/views/ticket/components/detail-shared/`：`TicketSimilarPanel.vue`（工单内容相似+处理案例相似统一面板，含向量状态提示、系统/飞书详情跳转；"归入同一问题"由 `allowBindIssue` 控制并经 `bind-issue` 事件回传宿主）、`TicketDescriptionBlock.vue`（描述+AI翻译展示块，独立折叠；"翻译"按钮由 `allowTranslate` 控制并经 `translate` 事件回传，权限仍走 `v-hasPermi`）。跳转/链接解析逻辑收敛进共享面板，删除 OverviewTab 与独立页各自重复的 `resolveTicketDetailUrl/openSystemTicketDetail` 等实现。
+- 共享 Tab 只读能力：`TicketDetailCollabTab`、`TicketDetailCommentsTab` 新增 `readOnly` prop（默认 false，弹窗侧不传行为不变），为 true 时分别隐藏追问编辑区+分析结果操作、评论提交区。
+- 独立详情页 `TicketDetailView.vue` 重写为纯只读：移除问题实例关联按钮与整个绑定弹窗（含搜索/归因表单逻辑）、移除相似案例确认（`updateTicketSimilarityCaseStatus` 不再被引用）、相似/描述区接入共享组件、Collab/Comments 标签传 `read-only`；顶部仅保留"刷新"。保留阶段一的轻量链路（summary+相似懒加载+generation 保护）。
+- 弹窗侧 `TicketDetailWithList.vue`：描述/翻译区替换为 `TicketDescriptionBlock`（allow-translate: true），删除旧网格布局样式与 `descriptionExpanded/translationExpanded` 死状态；`TicketDetailOverviewTab.vue` 相似两卡片替换为 `TicketSimilarPanel`（allow-bind-issue: true，归因仍走原 `bindTicketIssueFromSimilar`），相似度统一为一位小数百分比展示。
+- 后端无改动；接口、权限码、写操作全部保留在列表弹窗。
+- 验证：`npm run build:prod` 通过（37.15s，仅 chunk 体积常规提示）。残留检查：独立页无写 API 引用、弹窗/概览 Tab 无死样式死状态。未做浏览器端双入口回归（需运行环境），剩余风险：弹窗描述区视觉布局变化（网格改上下结构）与概览相似按钮样式变化，用户可感知但行为一致。
+- 文档：更新 `web/public/docs/ticket_detail.md`（独立页只读边界、评论只读说明、独立页关联问题实例章节改写为跳转指引），新增 `web/public/docs/updates/2026-09-02-ticket-detail-shared-components-readonly.md`，history.md 同步。
+
 ## [2026-09-01] FIX | 内存分析图表联动与闪烁修复（时间轴/zr 点击/contextLoading）
 
 - 触发：用户反馈两个问题——图表只有点到极小的数据点符号才跳日志（`showSymbol:false`+lttb 下几乎点不到，点时间轴/空白无效）；点击搜索结果行时页面闪烁（分栏布局后全局 v-loading 遮罩 + 结果面板高度类 `log-view-panel-fill` 依赖 context 是否存在，加载期间来回切换 + 虚拟表格高度级联重算）。
@@ -493,7 +624,6 @@
 - 触发：工单详情页日志拉取列表的重新拉取按钮依赖行悬浮；日志拉取管理列表的资源曲线、重新拉取按钮也依赖悬浮，且固定右侧操作列宽度不足导致按钮显示不全、部分按钮跑出页面。
 - 实现：移除两处 `.hover-only-action` 的显隐样式和模板类名，详情页重新拉取、管理页资源曲线与重新拉取均常显；管理页操作列宽度从 170px 调整为 270px，详情页调整为 220px，保留 fixed right 与原有权限、禁用态和操作逻辑。
 - 文档：同步更新 `web/public/docs/ticket_log_viewer.md`、两份操作列更新记录及更新历史。
-
 
 ## [2026-09-01] FIX | 内存分析图表空白修复（成功态引入的挂载时序问题）
 
@@ -530,7 +660,6 @@
 - 边界：仅改动日志拉取记录管理页；工单详情日志拉取 Tab 的重新拉取按钮同步改为常显，列宽固定 220px。
 - 文档：更新 `web/public/docs/ticket_log_viewer.md` 管理页操作说明与准备进度章节，新增更新记录 `2026-09-01-ticket-log-pull-action-column.md`。
 
-
 ## [2026-09-01] FEAT | 日志查看器内置内存分析图表
 
 - 触发：排查工单内存问题时需要先拉取日志，再在本地用 plot_memory.py 脚本生成内存曲线图片，链路割裂且结果不便留存。
@@ -541,6 +670,7 @@
 - 验证：后端 `ruff check` 通过，解析/合并/降采样/文件筛选冒烟测试通过，控制器路由注册检查通过；前端 `npm run build:prod` 构建通过。
 
 ## [2026-09-01] FIX | 工单概览AI结论换行保留与AI分析追问记录补全
+
 - 触发：用户反馈工单详情页概览tab的摘要/根因/解决方案/预防建议/风险说明挤成一行；AI分析tab记录只显示AI结果看不到用户追问（如prod工单INC00001904725，任务2045329100889088的 analysis_context.extraInstruction 中明确有追问文本，但 ticket_message 无对应 question 记录）。
 - 架构层：工单域 / 工单详情前端 + AI分析任务创建服务。
 - 根因1（格式）：`TicketDetailOverviewTab.vue` 五个结论字段直接 `{{ }}` 插值渲染，HTML 折叠换行；AI分析tab的 `.record-content` 有 `white-space: pre-wrap` 所以正常。
@@ -551,6 +681,7 @@
 - 后续：存量任务的追问仍只在任务详情 analysis_context 中，不补写消息；需重启后端并发布前端生效。
 
 ## [2026-09-01] FIX | AI执行审计类型中文显示与详情按钮权限
+
 - 触发：AI执行审计页面任务类型下拉只有两个中文选项、列表显示英文编码；来源类型同样显示英文（如 `external_sync_sync_extract`）；操作列看不到任何按钮。
 - 架构层：系统管理域 / AI执行审计 / 前端页面 + 权限注册。
 - 根因1（英文编码）：前端 `aitaskexecution/index.vue` 枚举写死且过时——任务类型只有 `ticket_translate`/`ticket_knowledge_extract` 两项，来源类型 4 项与实际写入值完全对不上；`formatTaskType`/`formatSourceType` 匹配不到时回显英文原值。数据库实际分布：task_type 有 `ticket_sync_extract`(1688)/`ticket_translate`(603)/`ticket_stat_classify`(366)/`ticket_category_classify`(16)/`ticket_embedding`(2)；source_type 以 `{同步场景}_{动作}` 拼接为主（external_sync_sync_extract、bitable_pull_sync_extract、*_auto_category 等）。
@@ -562,6 +693,7 @@
 - 后续：普通角色如需看详情按钮，需在角色管理勾选“AI执行审计详情”；后续新增任务类型/来源类型时前端枚举需同步维护，拼接来源可依赖规则翻译兜底。
 
 ## [2026-08-31] FIX | 工单AI分析结果未转义引号修复
+
 - 触发：工单 INC00001904725 第二次分析失败（task_2045268316707840，prod，Provider=openai_com/deepseek-v4-flash，与 08-28 失败的 shuidi 不同）：Worker 正常退出且 result.json 内容完整，但报 `AI_WORKER_RESULT_UNPARSEABLE`，文本预览以 ```json 开头。
 - 架构层：工单域 / 深度AI分析 / Agent 端结果解析。
 - 根因：result.json 带 ```json 围栏（已有剥离兜底），但剥离后仍非法——`root_cause` 字符串值内部输出未转义英文双引号（`停留在"恢复中"（Pending）状态`），json.loads 在 line 7 column 113 报 `Expecting ',' delimiter`。deepseek-v4-flash 即使有 --output-schema 约束也不遵守字符串转义规则。
@@ -573,6 +705,7 @@
 - 后续：需更新并重启本机 Agent 生效；该工单修复后在页面重新发起 AI 分析即可。
 
 ## [2026-08-31] INGEST-CODE | 工单轻量AI手动测试工作台
+
 - 触发：需要按工单/Provider/模型/提示词组合试运行轻量 AI（信息提取、分类、翻译、标题总结、知识提炼），验证不同模型与提示词改法的效果，不影响线上工单。
 - 架构层：工单域 / 轻量AI / 测试工作台。
 - 新增：`TicketLightAiTestService`（测试编排，复用生产提示词渲染与归一化方法；不读场景开关/不读写提取缓存/不回写工单；审计 task_type 追加 `_test`）、`ticket_ai_test_vo.py`（Pydantic 契约）、`ticket_ai_test_controller.py`（options/tickets/context/prompt-content/run 五接口，均 run_in_threadpool，权限 `ticket:ai:test:run`）、前端 `web/src/api/ticket/aiTest.js` 与 `web/src/views/ticket/aiTest/index.vue`（任务类型/工单远程搜索/Provider-模型联动/提示词模板回填+临时编辑/结果面板含告警与Token）。
@@ -582,6 +715,7 @@
 - 文档：新增 `web/public/docs/ticket_ai_test.md`（用户说明）、`web/public/docs/updates/2026-08-31-ticket-ai-test-workbench.md`，更新 `web/public/docs/updates/history.md`。
 
 ## [2026-08-31] FIX | 相似工单向量刷新 quality_status 非空约束报错
+
 - 触发：详情页相似工单报 `Column 'quality_status' cannot be null`（MySQL 1048），SQL 为 `embedding_record` 的 UPDATE；分析确认影响所有"已有向量记录刷新"场景。
 - 架构层：工单域 / AI 向量服务 / 向量记录持久化。
 - 根因：提交 5b2fc713 为 `embedding_record` 新增非空列 `quality_status`（DDL 带 DEFAULT 'ready'，存量行无损）；但 `vectorize_ticket` 构造新 `EmbeddingRecord` 未显式赋值该字段，`TicketDao.upsert_embedding_record` 更新分支直接用新对象属性覆盖旧行，ORM Python 侧 default 只对 INSERT 生效，UPDATE 写入 NULL 报 1048。因同提交修改了向量字段方案（哈希含字段列表），存量向量哈希全部失配被判 stale，详情页自动刷新高频命中该路径。
@@ -592,6 +726,7 @@
 - 后续：修复上线后建议执行一次全量向量重建，把存量向量统一到新文本方案，消除新旧方案错配；外部 Embedding 配置注意 Token 消耗。
 
 ## [2026-08-31] INGEST-CODE | 工单AI提取参数回填日志拉取提示快照
+
 - 触发：工单 INC00001904725 AI 提取出 logDate=2026-08-29，但详情页手动拉日志弹窗不回填日期；确认延后处理链路从不重建 `log_pull_hints`。
 - 架构层：工单域 / 同步延后处理 / 日志拉取提示快照。
 - 原因：bitable_pull 走"快速入库+延后处理"两段式，主入库阶段 AI 未执行，`build_upsert_payload` 构建的 hints 缺 modifyTime/posNo（飞书中文时间键不匹配标准键）；延后处理阶段 AI 提取回填后只更新 `ai_sync_extract`/标题/翻译，不回写 hints，弹窗读不到。
@@ -601,6 +736,7 @@
 - 文档：新增 `web/public/docs/updates/2026-08-31-ticket-ai-extract-hints-backfill.md`，更新 `web/public/docs/ticket_log_pull.md` 回填来源说明与 `web/public/docs/updates/history.md`。
 
 ## [2026-08-31] INGEST-CODE | 工单AI提取机台编号覆盖逻辑修复
+
 - 触发：工单 INC00001899231 模型正确返回 posNo=24，但后处理用正则从全文取第一个 `POS+数字` 匹配（POS#05，门店排查时检查的机台）无条件覆盖，导致自动化按 5 号机拉日志。
 - 架构层：工单域 / 轻量AI统一提取 / 机台编号归一化。
 - 实现：`TicketLightAiService._normalize_sync_extract_machine_numbers` 重写为模型结果优先策略；新增 `_extract_all_explicit_machine_nos`（全部候选去重）与 `_reconcile_machine_no_with_source`（单字段对齐：模型有效且命中候选直接采信；原文唯一候选冲突才纠正；多候选冲突保留模型值并告警；模型无效/遗漏时原文候选兜底）。金额拦截仍在 `_normalize_pos_or_sco_no`，防金额误判能力不回退。
@@ -610,6 +746,7 @@
 - 文档：新增 `web/public/docs/updates/2026-08-31-ticket-ai-extract-machine-no-override-fix.md`，更新 `web/public/docs/ticket-sync-automation.md` 归一化策略说明与 `web/public/docs/updates/history.md`。
 
 ## [2026-08-30] INGEST-CODE | 相似工单症状/案例索引与混合召回
+
 - 触发：确认生产无 Qdrant 时按 MySQL + 外部 Embedding 落地相似工单准确性改造。
 - 架构层：工单域 / 相似检索 / 案例生命周期 / 详情页。
 - 新增：`TicketSimilarityProfile`、`TicketSimilaritySignal`、`TicketSimilarityCase`，以及 `EmbeddingRecord.embedding_scope`。
@@ -617,12 +754,14 @@
 - 生产边界：Embedding 继续为生产 Provider，local_hash 保留测试，Qdrant 不作为生产依赖；不整体拆分 `ticket.extra_data`。
 - 文档：新增 `web/public/docs/ticket_similarity.md`、`web/public/docs/updates/2026-08-30-ticket-similarity-case-index.md`、`wiki/flows/ticket-similarity-case-flow.md`。
 
+## [2026-08-30] UX | 工单详情 AI 分析 Tab 收敛（紧凑配置条+气泡消息+固定结果操作区）
 
 - 触发：AI分析追问区同时暴露角色、类型、发起AI开关，配置项和操作按钮占用空间较大，普通评论与 AI 分析职责边界不够清晰。
 - 实现：详情页 Tab 更名为“AI分析”，固定追问消息为用户提问并自动触发 AI；保留版本、Agent、Provider、模型和附件 JSON 配置，收纳为紧凑配置条与分析上下文入口；消息记录采用 AI/用户区分的气泡布局；生成快照、生成知识库、任务历史统一为结果操作区，顺序固定为快照、知识库、任务历史。
 - 评论：保留原评论接口、内部评论、权限、时间线和外部同步语义，仅优化评论 composer、消息块、发送中禁用与空状态；独立详情页复用 `TicketDetailCommentsTab`，与列表详情弹窗行为一致。评论提交不触发 AI。
 - 契约：后端接口和数据模型不变，前端仅收敛字段展示和交互布局；AI 结果附件详情继续保留。
 
+## [2026-08-29] UX | 协同/AI Tab 交互精简（移除冗余按钮+消息流过滤+附件弹窗化）
 
 - 触发：用户指出协同/AI tab 中“发起AI分析”按钮与“提交消息”（runAi=true）后端等价（均走 `TicketAiAnalysisService.create_analysis_task_services`），按钮冗余；表单字段平铺过长；消息流混入同步导入、快照等系统消息；AI 结果 JSON 直接平铺撑开页面。
 - 实现：`TicketDetailCollabTab.vue` 移除顶部“发起AI分析”按钮和 `run-ai` 事件，`任务历史` 按钮移入角色/类型所在行；内容列 span 16→24 铺满整行（原右侧 8 栅格为相似工单卡片）；版本+Agent、Provider+模型 同行两列布局；附件 JSON 放入默认收起的 `el-collapse` 高级选项；消息流按 `messageType in (question/analysis/conclusion)` 过滤（快照 snapshot、同步导入 sync_import、事件动作、系统建单不再展示）；消息附件不再平铺，改为“详情”按钮 + `el-dialog` 弹窗查看格式化 JSON。
@@ -631,7 +770,22 @@
 - 契约：后端零改动，`POST /ticket/{ticket_id}/messages` 与页面接口契约不变，过滤纯前端完成。
 - 验证：`npx vite build --mode production` 构建通过；更新 `web/public/docs/ticket_detail.md` 协同/AI 章节、新增更新记录 `2026-08-29-collab-tab-simplify.md`。
 
+## [2026-08-28] FIX | 工单日志查看准备进度复用
 
+- 触发：日志查看弹窗关闭后再次打开会重复发起准备/下载请求；离开工单详情页后重新进入也无法恢复下载进度，日志拉取记录管理页存在相同体验。
+- 修复：前端按“工单 ID + 日志拉取记录 ID”在模块级复用准备请求和进度状态；已处于 `preparing/downloading` 时只等待原任务，列表显示环形进度；重新加载列表时通过 `/ticket/logs/prepare-progress` 恢复后端 Redis 中的进度。
+- 影响范围：`web/src/views/ticket/hooks/useLogPrepareProgress.js`、`web/src/views/ticket/hooks/useLogViewer.js`、工单详情日志拉取 Tab、日志拉取记录管理页、日志查看器用户说明。
+- 验证：待执行前端生产构建和静态检查。
+
+## [2026-08-28] INGEST-CODE | 工单 AI Worker 失败错误码透传
+
+- 客户端对 Worker 输出进行结构化错误分类，避免工单正文中的 `Error:` 污染 Provider 异常。
+- Agent 网关保留内层 `success/errorCode/errorMessage`，服务端失败分支不再从响应文本或分析结果反向匹配异常。
+- 工单 AI 任务表和 AI 审计表增加 `error_code`，失败响应不再返回工单信息或工作区结果元数据。
+- `PermissionDenied` 作为本地诊断告警保留；与 Provider 致命错误同时出现时不覆盖主错误。
+- 本次未调整 hybrid 日志读取策略和模型上下文限制。
+
+## [2026-08-28] FEAT | 日志拉取记录列表关联工单跳转
 
 - 触发：日志拉取管理列表展示了工单编号/标题，但无法直接进入工单明细，排查链路需要手动搜索工单。
 - 实现：`web/src/views/ticket/logPullRecord/index.vue` 的「关联工单」列增加点击事件，通过命名路由 `TicketDetail` 解析站内地址并新标签页打开；工单 ID 使用字符串传参，避免大整数精度问题。
@@ -645,6 +799,19 @@
 - 展示：工单 AI 历史列表和详情弹窗显示输入/输出/总 Token，工单概览通过 `GET /ticket/{ticket_id}/summary` 返回 `aiTokenSummary` 显示整单聚合值，AI 执行审计列表新增“总 Token”列，详情页保留原始 `tokenUsage` JSON。
 - 性能取舍：只在单工单概览接口内按 `ticket_id` 做一次 SQL 聚合，不把 Token 汇总扩散到工单列表、分页摘要或批量接口，因此不会对列表性能造成明显影响。
 - 验证计划：补充服务层与 Token 归一化测试，并执行定向 `ruff` / `pytest` 校验。
+
+## [2026-08-27] FIX | 工单导出 tuple 与 Blob 响应异常
+
+- 根因：工单导出服务将分页 Pydantic 结果直接执行 `list(result)`，得到 `('rows', [...])` 字段元组；前端 request 封装对 Blob 直接返回数据，却仍读取 `response.headers`。
+- 修复：统一提取 DAO 分页/非分页结果中的 `rows`；导出请求模型支持 camelCase 和当前筛选条件；前端直接保存 Blob 并使用固定文件名。
+- 验证：定向 `ruff` 检查通过；Pydantic 导出请求别名解析和分页结果提取回归检查通过；前端生产构建待完成。
+
+## [2026-08-27] FIX | 工单与问题实例导出范围
+
+- 触发：工单列表勾选一条记录导出却返回默认 10 条；问题实例管理勾选后点击“导出工单”没有可见响应。
+- 根因：`TicketQueryModel` 只按 camelCase 别名接收输入，服务内部使用 snake_case 构造导致 `ticketIds`、`pageSize` 和 `isPage` 被静默忽略；问题实例页面维护了导出状态和请求逻辑，但遗漏了绑定状态的列选择对话框模板。
+- 修复：选中工单导出使用 `TicketQueryModel.model_validate` 按 `ticketIds/pageNum/pageSize/isPage` 构造查询；问题实例页面补齐导出列选择对话框；两处导出 ID 均保持字符串传输，交由 Pydantic 在接口边界校验并解析，避免 BIGINT 精度丢失。
+- 验证范围：新增服务回归测试，确认选中 ID、分页大小和分页标记会完整传入 DAO 查询；前端构建验证导出对话框模板与脚本可编译。
 
 ## [2026-08-26] FIX | 工单 AI Agent 队列陈旧请求自动恢复
 
@@ -671,21 +838,21 @@
 - 关键约束：状态使用工单内部 `status` 编码，不使用外部状态文案；状态未映射或不在允许列表时跳过自动 AI 并记录 `auto-ai` 原因。
 - 变更范围：同步配置服务、日志拉取请求模型、自动化运行时快照、自动 AI 触发护栏、同步自动化页面、用户说明。
 
----
-title: 操作日志
-type: log
-source_type: mixed
-created: 2026-05-20
-updated: 2026-08-25
----
+## [2026-08-26] FIX | 工单AI分析 Agent 响应 JSON 校验误报失败
 
-# 操作日志
+- 现象：工单 AI 分析实际已由本机 Agent 执行并回传结果，但服务端任务记录被写成 `Cannot check isinstance when validating from json, use a JsonOrPython validator instead.`，页面无法看到真实的 Worker 失败摘要。
+- 根因：`HandleResponse.response` 联合类型包含依赖 Python `isinstance` 判定的对象，服务端在工单网关调用和 Redis 缓存回读时误用 `model_validate_json` 直接校验原始 JSON 字符串，Pydantic 在 JSON 校验阶段抛出框架异常。
+- 修复：为 `HandleResponse` 增加统一传输负载解析入口，先把 JSON 字符串/字节反序列化为 Python 字典，再执行 `model_validate`；工单 AI 网关与分发缓存统一复用该入口。
+- 验证：新增 3 个回归测试，覆盖 `HandleResponse` 传输负载恢复、工单 AI 网关结果解析、Agent 分发缓存读取。
+- 影响：修复后页面会优先展示 Agent/Worker 的真实失败原因，例如 PowerShell heredoc 语法不兼容、鉴权失败等，便于继续定位真正的执行问题。
 
-## [2026-08-27] FIX | 工单导出 tuple 与 Blob 响应异常
+## [2026-08-26] FIX | 工单AI分析提示词约束 Worker 直接输出 JSON
 
-- 根因：工单导出服务将分页 Pydantic 结果直接执行 `list(result)`，得到 `('rows', [...])` 字段元组；前端 request 封装对 Blob 直接返回数据，却仍读取 `response.headers`。
-- 修复：统一提取 DAO 分页/非分页结果中的 `rows`；导出请求模型支持 camelCase 和当前筛选条件；前端直接保存 Blob 并使用固定文件名。
-- 验证：定向 `ruff` 检查通过；Pydantic 导出请求别名解析和分页结果提取回归检查通过；前端生产构建待完成。
+- 现象：Windows Agent 上的 Codex Worker 在部分任务中没有直接返回最终 JSON，而是尝试调用 PowerShell 用 heredoc 写入结果文件，触发 `PowerShell doesn't support heredoc with <<`。
+- 根因：当前提示词只要求“输出严格 JSON”，但没有明确禁止 Worker 自行用 shell/python/PowerShell 写结果文件；在 `workspace-write` 沙箱下，模型可能把“产出结构化结果”误解为“需要落盘 JSON 文件”。
+- 修复：服务端主提示词与 Agent 本地 fallback 提示词同步增加约束，明确禁止用 shell/heredoc 写结果文件，要求直接把最终 JSON 作为最后一条回复输出，由 CLI/服务自动保存。
+- 验证：新增提示词回归测试，校验禁止 shell 文件写入、禁止 heredoc、声明系统自动保存结果文件。
+- 影响：优先降低 Windows PowerShell 下 heredoc 误触发概率；若后续仍有个别模型不遵守提示词，再考虑进一步收紧工具权限。
 
 ## [2026-08-25] FEAT | 工单 AI Agent 跨进程派发与并发队列
 
@@ -708,6 +875,41 @@ updated: 2026-08-25
 - 修复：读取 `result.message` 作为统一失败原因，同时写入通知详情（模板 `${reason}`）和 `auto-ai:failed` 工单事件；事件详情保留版本、Agent、Provider 及失败阶段，并单独提交数据库会话。
 - 架构诊断：`start.sh` 的 Supervisor 将 FastAPI、Celery Worker、Celery Beat 分进程启动；Agent WebSocket 连接表仅在 FastAPI 进程内，Celery 自动任务无法直接读取。跨进程派发尚未实现，后续需选择 Redis 消息网关或受保护的 FastAPI 内部中转接口。
 - 验证：新增自动 AI 提交失败原因写入事件和通知的定向测试；未修改生产数据库。
+
+## [2026-08-25] INGEST-CODE | 工单自动化结果通知
+
+- 触发：自动拉日志到自动 AI 分析需要按既有推送配置通知成功、失败和跳过结果，并支持业务字段模板变量。
+- 架构层：工单同步业务层、日志拉取服务、AI 分析服务、通用通知服务与 Web 同步自动化配置页。
+- 创建的页面：无。
+- 更新的页面：`entities/services/ticket-domain.md`、`flows/ticket-automation-flow.md`、`log.md`。
+- 创建的双向链接：0 对（沿用工单域与自动化流程既有双向关联）。
+- 变更传播链：`automationNotification` 配置 -> 自动化启动快照 -> 日志拉取记录/工单 extra_data -> `TicketNotifyService` 模板渲染 -> 既有推送配置投递。
+- 总共涉及页面：3。
+
+## [2026-08-25] FIX | 工单 AI 分析结果回写事务
+
+- 触发：Agent 已在 2026-08-25 17:48:45 返回成功结果，但任务仍显示执行中，日志报 `Data too long for column 'owner'`。
+- 根因：AI 的 `owner_suggestion` 为长文本，写入 `ticket_snapshot.owner`（`String(100)`）时 flush 失败；异常分支未先回滚，导致后续失败状态更新继续命中已失效事务。
+- 修复：快照 owner 展示字段按 100 字符截断，完整结果保留在 `ticket.ai_analysis` 与快照结构化数据；异常处理先回滚数据库会话，再写入失败终态。
+- 更新页面：`flows/ticket-automation-flow.md`、`web/public/docs/ticket_detail.md`、`web/public/docs/updates/2026-08-25-ticket-ai-result-writeback.md`。
+
+## [2026-08-25] INGEST-CODE | 指定工单手动自动化补跑
+
+- 触发：需要在飞书多维表格主动拉取定时任务关闭时，按指定工单号模拟拉取并重放既有自动化。
+- 架构层：工单同步控制器、`TicketManualAutomationService`、Pydantic 请求模型与 Web 同步配置页。
+- 创建的页面：无。
+- 更新的页面：`flows/ticket-automation-flow.md`、`flows/ticket-external-sync-flow.md`、`log.md`、`web/public/docs/ticket-sync-automation.md`。
+- 创建的双向链接：0 对（沿用工单域、外部同步流程和自动化流程既有双向关联）。
+- 变更传播链：同步配置页 -> `POST /ticket/sync/automation/manual-run` -> 手动自动化服务 -> 飞书单工单同步入库或本地 `Ticket` ORM 快照 -> `bitable_pull` 后处理。
+- 关键约束：飞书模式忽略定时开关、常规筛选和时间窗口，但仍要求连接与字段映射完整且精确匹配唯一记录；数据库模式不重新入库、不覆盖工单字段；两种模式均服从自动化范围与现有场景开关。
+- 总共涉及页面：4。
+
+## [2026-08-25] FIX | 工单 AI 分析 Provider 下发优先级
+
+- 触发：工单分析选择 Claude Code/Codex Provider 后，Agent 仍可能读取旧 `workerEnv` 或任务工作区配置。
+- 根因：服务端扩展环境变量覆盖了 Provider 核心变量；Codex `config.toml` 的缩进 `base_url` 未被替换；Claude 工作区 `.env` 只追加、不覆盖旧值。
+- 修复：Provider 核心连接配置优先于 `workerEnv`，Codex 支持缩进配置覆盖，Claude `.env` 对同名变量执行覆盖。
+- 并发配置：`ticket.ai.agent.maxConcurrentTasks`，默认值 `1`，入口为“系统管理 → AI 配置中心 → Agent 并发数”。
 
 ## [2026-08-23] FEAT | 工单模块通用提示词按编码复用
 
@@ -756,15 +958,6 @@ updated: 2026-08-25
 - 变更传播链：`Ticket.extra_data` -> `TicketSummaryModel.extra_data` -> `useLogViewer` 多来源回填 -> `LogPullConfigFields` 按 `org_no/storeCode/sap_org_no` 匹配；命中后提交 `org_no` 并显示门店名称、`org_no`、`sap_org_no`，未命中保留原始值。
 - 更新文件：`server/modules/ticket/entity/vo/ticket_read_vo.py`、`server/tests/test_ticket_summary_log_pull_hints.py`、`web/src/views/ticket/hooks/useLogViewer.js`、`web/src/components/ticket/LogPullConfigFields.vue`、`web/public/docs/ticket_log_pull.md`、`web/public/docs/updates/2026-08-21-ticket-log-pull-store-prefill.md`、`web/public/docs/updates/history.md`、`wiki/entities/services/ticket-domain.md`。
 
-
-- 结论：生产有效工单的 `submit_time` 已全部回填，工单列表、详情响应和实时统计不再从 `extra_data.external_sync` JSON 或 `create_time` 回退提交时间。
-- 列表语义：`/ticket/list` 的提交时间范围筛选、默认排序、`submitTime`/`submit_time` 排序和页面展示统一以 `ticket.submit_time` 为准，默认顺序为 `submit_time DESC, ticket_id DESC`；详情与实时统计沿用相同主表时间口径。
-- 性能：移除 JSON `COALESCE` 时间表达式后，默认列表可使用既有 `idx_ticket_del_submit_time (del_flag, submit_time, ticket_id)` 反向扫描，避免全表扫描与 Top-N 排序。
-- 索引：ORM 同步声明 `idx_ticket_del_module_code_submit_time`、`idx_ticket_log_pull_ticket_created_status`、`idx_ticket_ai_task_ticket_created_status`；物理 `CREATE INDEX` 由运维按同名、同列顺序手工执行，本次未执行 DDL。
-- 边界：`externalCreateTime` 继续保留为外部同步来源和审计元数据；同步、导入和手工创建链路仍负责将业务提交时间写入 `submit_time`。
-- 验证：新增列表 SQL 编译、列表响应装饰和 ORM 索引元数据回归测试；生产索引创建后需执行只读 `EXPLAIN` 确认模块筛选和最新日志/AI 状态查询命中新索引。
-
-
 ## [2026-08-21] FEAT | 工单轻量概览与按需读取接口
 
 - 功能：新增工单轻量概览、独立相似工单和消息/快照按需读取接口；旧工单详情与消息接口保持兼容。
@@ -775,22 +968,14 @@ updated: 2026-08-25
 - 用户说明：`server/docs/ticket_read_api.md`。
 - 验证：新增文件 compileall 与 Ruff 通过；本环境虚拟环境未安装 pytest，相关测试未能执行。
 
+## [2026-08-21] FIX | 工单提交时间口径统一为 submit_time（列表筛选/排序/索引）
 
-## [2026-08-26] FIX | 工单AI分析 Agent 响应 JSON 校验误报失败
-
-- 现象：工单 AI 分析实际已由本机 Agent 执行并回传结果，但服务端任务记录被写成 `Cannot check isinstance when validating from json, use a JsonOrPython validator instead.`，页面无法看到真实的 Worker 失败摘要。
-- 根因：`HandleResponse.response` 联合类型包含依赖 Python `isinstance` 判定的对象，服务端在工单网关调用和 Redis 缓存回读时误用 `model_validate_json` 直接校验原始 JSON 字符串，Pydantic 在 JSON 校验阶段抛出框架异常。
-- 修复：为 `HandleResponse` 增加统一传输负载解析入口，先把 JSON 字符串/字节反序列化为 Python 字典，再执行 `model_validate`；工单 AI 网关与分发缓存统一复用该入口。
-- 验证：新增 3 个回归测试，覆盖 `HandleResponse` 传输负载恢复、工单 AI 网关结果解析、Agent 分发缓存读取。
-- 影响：修复后页面会优先展示 Agent/Worker 的真实失败原因，例如 PowerShell heredoc 语法不兼容、鉴权失败等，便于继续定位真正的执行问题。
-
-## [2026-08-26] FIX | 工单AI分析提示词约束 Worker 直接输出 JSON
-
-- 现象：Windows Agent 上的 Codex Worker 在部分任务中没有直接返回最终 JSON，而是尝试调用 PowerShell 用 heredoc 写入结果文件，触发 `PowerShell doesn't support heredoc with <<`。
-- 根因：当前提示词只要求“输出严格 JSON”，但没有明确禁止 Worker 自行用 shell/python/PowerShell 写结果文件；在 `workspace-write` 沙箱下，模型可能把“产出结构化结果”误解为“需要落盘 JSON 文件”。
-- 修复：服务端主提示词与 Agent 本地 fallback 提示词同步增加约束，明确禁止用 shell/heredoc 写结果文件，要求直接把最终 JSON 作为最后一条回复输出，由 CLI/服务自动保存。
-- 验证：新增提示词回归测试，校验禁止 shell 文件写入、禁止 heredoc、声明系统自动保存结果文件。
-- 影响：优先降低 Windows PowerShell 下 heredoc 误触发概率；若后续仍有个别模型不遵守提示词，再考虑进一步收紧工具权限。
+- 结论：生产有效工单的 `submit_time` 已全部回填，工单列表、详情响应和实时统计不再从 `extra_data.external_sync` JSON 或 `create_time` 回退提交时间。
+- 列表语义：`/ticket/list` 的提交时间范围筛选、默认排序、`submitTime`/`submit_time` 排序和页面展示统一以 `ticket.submit_time` 为准，默认顺序为 `submit_time DESC, ticket_id DESC`；详情与实时统计沿用相同主表时间口径。
+- 性能：移除 JSON `COALESCE` 时间表达式后，默认列表可使用既有 `idx_ticket_del_submit_time (del_flag, submit_time, ticket_id)` 反向扫描，避免全表扫描与 Top-N 排序。
+- 索引：ORM 同步声明 `idx_ticket_del_module_code_submit_time`、`idx_ticket_log_pull_ticket_created_status`、`idx_ticket_ai_task_ticket_created_status`；物理 `CREATE INDEX` 由运维按同名、同列顺序手工执行，本次未执行 DDL。
+- 边界：`externalCreateTime` 继续保留为外部同步来源和审计元数据；同步、导入和手工创建链路仍负责将业务提交时间写入 `submit_time`。
+- 验证：新增列表 SQL 编译、列表响应装饰和 ORM 索引元数据回归测试；生产索引创建后需执行只读 `EXPLAIN` 确认模块筛选和最新日志/AI 状态查询命中新索引。
 
 ## [2026-08-20] FIX | Provider模型下拉预览字段和工单分析初始化加载
 
@@ -800,12 +985,14 @@ updated: 2026-08-25
 - 关键日志：Provider预览成功记录模型数量；任务创建阶段保留 Provider、模型和执行器快照，非法模型直接返回明确错误，不创建任务。
 - 验证：后端变更文件 `compileall` 通过；前端 hook 语法检查通过；完整前端构建和真实 Provider/Agent 联调待环境可用后执行。
 
+## [2026-08-20] PERF | 模型目录接口线程池化避免阻塞事件循环
 
 - 原因：模型目录新增接口为异步 FastAPI 路由，但底层 Service、DAO 和远端模型发现仍是同步实现，直接调用会阻塞事件循环。
 - 修复：保留既有同步 Service/DAO 接口，模型目录查询、刷新、手动添加、启用/禁用、删除和模型选项接口统一通过 `await run_in_threadpool(...)` 执行。
 - 兼容性：不改造共享 Service/DAO 方法，不切换 `AsyncSessionProxy`，降低对其他调用方的影响。
 - 验证：模型目录相关控制器、DAO、Service 的 ruff 检查通过。
 
+## [2026-08-20] FEAT | Provider 多模型管理与按场景选模型
 
 - 功能：支持一个 Provider 配置多个可用模型，使用方可按场景选择不同模型，实现"同一 API Key 不同模型"的灵活配置。
 - 后端新增：6 个模型管理接口（全局模型列表、刷新并持久化、手动添加、启用/禁用、删除、按编码查询可用模型）。
@@ -859,17 +1046,18 @@ updated: 2026-08-25
 - 关键规则：任务提交与轮询探测不再受并发数限制；周期任务 `scan_log_pull_records` 只做 `@register_job` 注册，**不在启动时自动写入 `celery_periodic_task`**，需在「系统监控-定时任务」手动配置（与项目其他定时任务一致）；`CANCELLED` 记录被周期任务跳过；下载/解析中断（线程丢失）重启清理为失败，轮询中记录由周期任务接管。
 - 验证：`py_compile` 语法检查通过；ruff 静态检查确认本次改动未引入新错误（剩余 12 个均为原有代码问题）；本地起服务全链路验证待 uv/依赖环境与外部平台可达后执行。
 
+## [2026-08-11] INGEST-CODE | 旧日志拉取记录重拉环境与凭证错误显式提示
+
+- 旧的工单日志拉取记录重新拉取时，如果原记录没有保存环境信息，系统现在会直接报错，不再自动回退到第一个环境。
+- 外部请求头解析时保留统一凭证解析失败的具体原因，并包装为“日志拉取外部接口凭证不可用：...”的明确错误。
+- 日志拉取配置页仍然可以一次性查看全部环境，不影响现有配置展示。
+
 ## [2026-08-10] INGEST-CODE | 统一凭证绑定新增模式修复
 
 - 修复统一凭证管理中，从“编辑绑定”切换到“新增绑定”时，表单残留旧 `bindingId` 导致保存误走更新的问题。
 - 现在“新增绑定”会强制清空主键，避免同一业务、同一投影类型的后续新增记录覆盖旧记录。
 - 同步补充了 `web/public/docs/credential_management.md` 与 `web/public/docs/updates/history.md` 的用户说明和更新记录。
 
-## [2026-08-11] INGEST-CODE | 旧日志拉取记录重拉环境与凭证错误显式提示
-
-- 旧的工单日志拉取记录重新拉取时，如果原记录没有保存环境信息，系统现在会直接报错，不再自动回退到第一个环境。
-- 外部请求头解析时保留统一凭证解析失败的具体原因，并包装为“日志拉取外部接口凭证不可用：...”的明确错误。
-- 日志拉取配置页仍然可以一次性查看全部环境，不影响现有配置展示。
 ## [2026-08-09] INGEST-CODE | 统一凭证 HTTP 刷新失败自动登录兜底（补充前端配置入口）
 
 - 触发：统一凭证的 `http_refresh` 场景在刷新失败后，需要自动切换到登录接口重新获取凭证，再用登录得到的新凭证继续刷新。
@@ -925,6 +1113,59 @@ updated: 2026-08-25
 - 变更传播链：`LogViewerDialog.vue` 搜索关键字归一化 -> 后端 `TicketLogSearchRequestModel` 请求校验 -> 旧版 `useLogViewer.js` 兼容 Hook -> 更新记录与知识库说明。
 - 限制结论：搜索关键字上限已改为最多 20 个、每个最多 200 字符；高亮关键字也同步改为最多 20 个，并按关键字轮换不同颜色，性能影响仍可接受。
 
+## [2026-08-06] FIX | 凭证绑定选项查询参数契约
+
+- `/system/credentials/binding-options` 改用 Pydantic 查询模型接收 `businessType`，修复统一凭证管理和 Web 测试页面进入时的 `business_type` 缺失校验错误。
+
+## [2026-08-06] INGEST-CODE | 凭证与绑定 Tab 及浏览器状态回写边界
+
+- 触发：统一凭证页面上下堆叠凭证、绑定和日志环境配置，用户要求改为两个 Tab，并保留日志外部环境的系统参数配置方式。
+- 架构层：统一凭证 Web 控制台、凭证绑定服务、浏览器状态回写、日志拉取系统参数。
+- 更新的页面：`contracts/credential-api.md`、`entities/data-models/credential-management.md`、`flows/credential-refresh.md`、`index.md`、`web/public/docs/credential_management.md`。
+- 变更传播链：凭证绑定 `writebackEnabled` -> storageState 回写接口 -> 版本乐观锁与操作审计；日志环境配置 -> `ticket.logPull.external` 系统参数 -> `credentialBindingId` -> HTTP 投影。
+- 关键约束：统一凭证页面仅保留“凭证 / 业务绑定”两个 Tab；普通 Web 执行只读；回写必须显式开启、本地缓存已启用且版本一致。
+
+## [2026-08-06] FIX | 凭证接口鉴权日志数据库会话
+
+- 现象：凭证新增、更新、删除接口返回 500，日志装饰器在鉴权查询时收到 `query_db=None`。
+- 根因：凭证控制器使用 `db` 参数名，而系统日志装饰器按约定读取 `query_db`。
+- 修复：统一凭证控制器各接口数据库依赖参数为 `query_db`，保证鉴权和操作日志写入使用同一会话。
+
+## [2026-08-05] INGEST-CODE | 工单日志搜索结果时间排序修复
+
+- 触发：用户反馈工单日志查看器搜索结果的“日志时间”表头点击无响应。
+- 架构层：Web 前端 / 工单日志查看器 / 虚拟结果表格。
+- 更新的页面：`web/src/components/ticket/LogViewerDialog.vue`、`web/public/docs/updates/2026-08-03-ticket-log-viewer-search-result-virtual-table.md`、`web/public/docs/updates/history.md`、`wiki/flows/ticket-log-record-isolated-view.md`。
+- 变更传播链：日志时间表头点击 -> `toggleLogTimeSort` 切换升降序 -> 替换 `hits` 数组引用 -> `el-table-v2` 重渲染排序结果。
+
+## [2026-08-05] FEAT | 统一凭证管理模块
+
+- 触发：将 Web Session、日志拉取 Header 和远端同步 API Key 集中管理。
+- 架构层：数据模型、服务、接口、定时任务、工单同步。
+- 创建的页面：credential-management、credential-refresh、credential-api。
+- 更新的页面：log.md。
+- 创建的双向链接：3 对（新增）。
+- 变更传播链：凭证绑定 → HTTP/浏览器投影 → 工单与 Web 业务。
+- 总共涉及页面：4
+
+## [2026-08-05] INGEST-CODE | 统一凭证管理旧状态链路清理
+
+- 触发：凭证管理改造后继续移除 Web 用例和新版客户端遗留的 Browser Session / Runtime Profile 选择、缓存和自动回写。
+- 架构层：Web 用例控制台、Web 用例服务、PySide6 Agent 浏览器运行时、统一凭证绑定。
+- 更新的页面：`entities/data-models/credential-management.md`、`flows/credential-refresh.md`、`web/public/docs/credential_management.md`、`web/public/docs/updates/2026-08-05-credential-management.md`。
+- 变更传播链：Web 用例执行/录制/回放 -> `credentialBindingId` -> `CredentialResolveService` 生成 Playwright storageState -> Agent 浏览器上下文；录制完成 -> 显式创建浏览器凭证与 Web 绑定。
+- 关键约束：旧 Session/Profile 不再作为状态来源、缓存键或自动写回目标；普通运行只读凭证快照。
+
+## [2026-08-04] INGEST-CODE | 当前系统工单自定义实时统计通知
+
+- 触发：用户要求将专题统计能力扩展为当前系统内可配置的定时统计，结果不落统计快照，并支持配置范围、规则、通知渠道和消息格式。
+- 架构层：工单域 / 实时统计服务 / 通知投递 / 调度任务 / Web 配置页。
+- 创建的页面：`entities/services/ticket-custom-statistics.md`、`flows/ticket-custom-statistics-notification.md`、`contracts/ticket-custom-statistics.md`、`web/public/docs/updates/2026-08-04-ticket-custom-statistics-notification.md`。
+- 更新的页面：`index.md`、`entities/services/ticket-domain.md`、`entities/services/task-scheduler-domain.md`、`web/public/docs/ticket-sync-automation.md`。
+- 创建的双向链接：6 对（统计服务、流程、契约、工单域和任务调度域）。
+- 变更传播链：`ticket.sync.automation.customStatisticsProfiles` -> `TicketCustomStatisticsDefinitionService` -> `TicketCustomStatisticsDao` -> `TicketCustomStatisticsService` -> `TicketStatisticsNotificationService` -> `TicketSyncNotifyService`；手动入口 `POST /ticket/sync/custom-statistics/run` 与定时任务 `ticket_custom_statistics_report` 复用同一编排服务。
+- 总共涉及页面：8。
+
 ## [2026-08-03] INGEST-CODE | 工单日志查看器搜索结果内容列不换行
 
 - 触发：用户反馈 `web/src/components/ticket/LogViewerDialog.vue` 中虚拟表格的日志内容列会换行，期望保持单行显示。
@@ -958,6 +1199,59 @@ updated: 2026-08-25
 - 关键结论：新增 `is_empty`/`is_not_empty` 条件，不复用文本 `null`；配置归一化允许这两个运算符没有匹配值，运行时统一处理 `None`、空字符串和空白。
 - 变更传播链：趋势指标编辑器 -> 同步配置规范化 -> 条件匹配工具 -> 实时统计和快照指标计算；`issueTypeId` 匹配值候选来自当前 `statClassification.issueTypes`。
 
+## [2026-07-31] FEAT | 工单可配置分类与趋势指标
+
+- 移除硬编码的 Bug、非Bug、支持类和问题性质趋势；固定趋势改为按工单类型字段聚合。
+- `is_problem` 保持既有 AI、工单类型和关闭结果回退入库逻辑；仅从固定趋势统计中移除。
+- 增加外部接口字段映射工单类型、人工/外部/AI 分类来源审计和映射规则 ID。
+- 既有批量重归类接口新增 `external_mapping` 策略，可依据已保存外部元数据重跑映射。
+- 增加受字段白名单保护的自定义趋势指标及日/业务周通用快照表；统计页仅按用户选择的指标查询数据。
+- 对应迁移脚本：`server/sql/20260731_ticket_configurable_classification_metrics.sql`；详细操作文档：`web/public/docs/2026-07-31-ticket-configurable-classification-metrics.md`。
+
+## [2026-07-31] INGEST-CODE | 工单批量映射归类前端入口
+
+- 触发：用户确认采用明确的“映射归类”选项，不以正则规则为空作为映射或 AI 的隐式兜底。
+- 架构层：工单域 / 同步自动化 Web 控制台 / 批量重归类接口。
+- 创建的页面：`web/public/docs/2026-07-31-ticket-external-mapping-reclassification-ui.md`。
+- 更新的页面：`entities/services/ticket-domain.md`、`web/public/docs/ticket-sync-automation.md`、`web/public/docs/update_history.md`。
+- 创建的双向链接：0 对（沿用工单域与同步自动化既有链接）。
+- 变更传播链：同步自动化策略选择 -> `POST /ticket/sync/auto-category/reclassify` 的 `strategy=external_mapping` -> `TicketBatchReclassificationService` -> `TicketExternalClassificationMappingService` -> 工单类型与分类来源审计字段。
+- 总共涉及页面：5。
+
+## [2026-07-31] INGEST-CODE | 工单自动化关注范围
+
+- 触发：放开飞书模块过滤后仍需避免范围外模块消耗 AI Token 或发送自动群消息。
+- 架构层：工单同步业务层、统计服务层、同步配置与前端统计展示层。
+- 创建的页面：无。
+- 更新的页面：`entities/services/ticket-domain.md`、`flows/ticket-automation-flow.md`、`log.md`。
+- 创建的双向链接：0 对（沿用工单域与自动化流程既有双向关联）。
+- 变更传播链：外部字段映射 -> 自动化范围判定 -> AI/日志/向量/自动群推送门禁 -> 默认统计模块过滤。
+- 总共涉及页面：3。
+
+## [2026-07-29] INGEST-CODE | 工单项目版本中心与发布事实
+
+- 触发：用户确认版本必须统一维护，工单自动发现版本时不能阻断业务，并要求开始实施。
+- 架构层：工单域 / 版本主数据 / 发布管理 / AI 仓库映射。
+- 创建的页面：`concepts/ticket-version-center.md`、`web/public/docs/2026-07-29-ticket-version-center.md`。
+- 更新的页面：`index.md`、`entities/data-models/ticket-core-models.md`、`entities/services/ticket-domain.md`、`web/public/docs/update_history.md`。
+- 变更传播链：工单手工创建、同步、导入、日志提取和批量版本维护 -> `TicketVersionService.assign_detected_ticket_version` / `validate_ticket_version_ids` -> `ticket_version` 候选/确认版本 -> `ticket.*_version_id`；版本中心 -> `ticket_version_release` 发布事实；版本中心 -> `ticket_ai_repo_mapping.version_id`。
+- 关键约束：发布事实不自动关闭工单；验证通过后才由既有工作流处理关闭。未知版本创建 `discovered` 候选版本，不自动创建 AI 仓库映射。
+- 总共涉及页面：5。
+
+## [2026-07-29] INGEST-CODE | 工单版本中心仅 ID 关联
+
+- 触发：用户明确不保留旧版本文本和旧数据兼容，要求工单、AI 映射和 AI 任务统一只关联版本中心 ID。
+- 架构层：工单域 / 版本中心 / 外部同步 / Excel 导入 / 日志提取 / AI 分析 / Web 控制台。
+- 创建的页面：`web/public/docs/2026-07-29-ticket-version-id-only.md`。
+- 更新的页面：`concepts/ticket-version-center.md`、`entities/data-models/ticket-core-models.md`、`entities/services/ticket-domain.md`、`web/public/docs/update_history.md`。
+- 变更传播链：外部版本文本 -> `TicketVersionService.assign_detected_ticket_version` -> `ticket_version` 候选记录 -> 工单或 AI 链路 `version_id`；版本展示 -> 版本中心反查。
+- 关键约束：`ticket`、`ticket_ai_repo_mapping` 和 `ticket_ai_analysis_task` 删除版本文本列；迁移必须先回填 ID 并通过预检，再删列。
+- 2026-07-29 补充：历史版本文本回填比较显式统一为 `utf8mb4_unicode_ci`，兼容既有 `utf8mb4_0900_ai_ci` 与 `utf8mb4_unicode_ci` 列的排序规则差异。
+- 2026-07-29 修复：版本 DAO 不再通过通用分页工具提前转为字典，服务层以 `TicketVersion` ORM 实体和 `TicketVersionListItem` dataclass 完成发布摘要编排；版本选项接口改为 Pydantic 查询模型，统一接收 `projectId`。
+- 2026-07-29 修复：AI 仓库映射列表同样移除通用分页字典转换，服务层以 `TicketAiRepoMapping` ORM 实体和 `TicketAiRepoMappingListItem` dataclass 反查版本中心并输出 Pydantic 响应模型。
+- 2026-07-29 修复：`TicketVersionOptionResponseModel` 启用 `populate_by_name`，服务层以 snake_case 构造版本选项时不再触发 camelCase 别名字段缺失校验；工单详情、编辑和仓库映射共用该接口。
+- 2026-07-29 修复：迁移生成的版本 ID 超过 JavaScript 安全整数范围时，版本列表、选项、发布记录、AI 映射、AI 任务和工单版本关联响应统一转为字符串；后端请求模型继续按整数校验。
+
 ## [2026-07-28] INGEST-CODE | AI Provider 能力模型重构
 
 - 触发：用户要求 Provider 明确区分平台、协议和业务用途，模型可远端拉取，密钥查看需密码二次验证，且不保留旧数据兼容代码。
@@ -982,7 +1276,46 @@ updated: 2026-08-25
 - 变更传播链：`GET /ticket/logs/files` -> `LogViewerDialog.availableFiles` -> 文件范围下拉；文档捕获阶段的 `Escape` 事件 -> 子区域全屏状态还原 -> `el-dialog` 默认关闭行为。
 - 关键结论：搜索结果只控制结果表，不再控制可选文件集合；任一子区域全屏时 Esc 被消费并恢复普通视图，非全屏状态下弹窗仍可由 Esc 关闭。
 
-## 2026-07-26
+## [2026-07-28] INGEST-CODE | 工单 AI Codex 鉴权故障诊断
+
+- 触发：历史任务返回 `401 Unauthorized: Invalid token`，需要区分任务级配置复制、当前 key 有效性与 Provider Responses 链路故障。
+- 架构层：工单域 / 新版 PySide6 Agent / Codex Worker / OpenAI 兼容 Provider。
+- 创建的页面：`web/public/docs/2026-07-28-ticket-ai-codex-auth-diagnostic.md`。
+- 更新的页面：`flows/ticket-automation-flow.md`、`entities/services/ticket-domain.md`、`web/public/docs/update_history.md`。
+- 变更传播链：任务级 `.codex_home/auth.json` 与 `config.toml` -> Worker 失败诊断 -> 命中 401 时 `GET /models` 探测 -> `ai_analysis_step` / `ai_analysis_error` 事件 -> 服务端系统日志。
+- 关键约束：只记录密钥长度与 SHA-256 前 16 位；探测不调用模型、不重试原任务；`/models` 返回 200 时仍需结合 Worker request ID 排查 Provider 的 Responses 链路。
+
+## [2026-07-27] INGEST-CODE | 工单 AI 任务级 Codex 模型目录复制
+
+- 触发：Agent 执行工单 AI 分析时，Codex Worker 启动后立即返回“系统找不到指定的文件。 (os error 2)”。
+- 架构层：新版 PySide6 客户端 / 工单 AI Worker / Codex 配置隔离。
+- 创建的页面：`web/public/docs/2026-07-27-ticket-ai-codex-model-catalog-copy-fix.md`。
+- 更新的页面：`flows/ticket-automation-flow.md`、`entities/services/ticket-domain.md`。
+- 创建的双向链接：0 对（沿用工单自动化流程与工单域既有双向链接）。
+- 变更传播链：用户级 `config.toml.model_catalog_json` -> `TicketAiCodexConfigService.copy_model_catalog` -> 任务级 `.codex_home` -> `codex exec` 启动。
+- 总共涉及页面：3。
+
+## [2026-07-27] INGEST-CODE | 工单轻量 AI 配置统一收敛
+
+- 触发：用户要求清理 AI 配置中心与工单同步配置之间的重复配置，不保留旧配置兼容，并让群推送按工作流状态显示名判断。
+- 架构层：工单域 / 同步配置 / 轻量 AI / 定时任务 / 群推送 / Web 控制台。
+- 创建的页面：`web/public/docs/2026-07-27-ticket-sync-light-ai-config-consolidation.md`。
+- 更新的页面：`entities/services/ticket-domain.md`、`flows/ticket-automation-flow.md`、`flows/ticket-external-sync-flow.md`、`web/public/docs/update_history.md`。
+- 创建的双向链接：0 对（沿用工单域与同步流程既有双向链接）。
+- 变更传播链：`ticket.sync.automation` -> `TicketSyncAiConfigService` -> 翻译/标题总结/分类/参数提取/知识提炼；定时任务显式 `automation` -> 主动拉取任务级覆盖；工作流状态编码 -> `status_name` -> 群推送条件表达式。
+- 总共涉及页面：5。
+
+## [2026-07-27] INGEST-CODE | 工单 AI 整包日志缓存与手工选择
+
+- 触发：同一工单重复执行 AI 分析时，Agent 每次重复下载整包日志；用户要求默认使用最新日志，并可手动选择历史日志记录。
+- 架构层：工单域 / AI 分析 / 新版 PySide6 Agent / Web 控制台。
+- 创建的页面：`web/public/docs/2026-07-27-ticket-ai-log-cache-and-selection.md`。
+- 更新的页面：`entities/services/ticket-domain.md`、`flows/ticket-automation-flow.md`、`web/public/docs/update_history.md`。
+- 变更传播链：`TicketAiAnalysisRequestModel.log_pull_record_id` -> 成功日志归属校验 -> Agent `log_cache/ticket_<id>/log_pull_<id>/<sourceHash>` -> Worker 提示词实际日志目录；工单详情 AI 弹窗 -> 成功日志选择列表 -> 指定 `logPullRecordId`。
+- 关键日志：首次下载记录“下载并解压整包日志”，命中缓存记录“复用本地整包日志缓存”，本地归档可访问时记录“使用本地归档并解压整包日志”。
+
+## [2026-07-26] INGEST-CODE | 群推送人员邮箱解析新增 raw_payload.fields 兜底
+
 - **群推送人员邮箱解析新增 raw_payload.fields 兜底**：`ticket_sync_notify_service.py` 的 `_resolve_ticket_person_email` 邮箱解析链路新增第四级回退，从 `raw_payload.fields`（多维表格原始字段）中按姓名匹配飞书人员对象直接提取邮箱。解决 bitable_pull 场景下当 email 类字段未映射到 external_field_mapping 且系统无对应用户时，@mention 始终为空的问题。同时将 bitable_pull 场景也纳入 `TicketExternalBitableEmailService.enrich_person_emails` 的反查补齐范围。
 - **wiki/flows/ticket-external-sync-flow.md**：更新 5.1.13 步描述，记录新增的邮箱兜底解析逻辑。
 
@@ -1026,6 +1359,16 @@ updated: 2026-08-25
 - 变更传播链：`TicketLogPrepareProgressService`（新）使用 `app.state.redis` 存储进度快照（key 前缀 `ticket:log-prepare-progress`，TTL 30 分钟）-> Controller 在线程池下载回调中用 `asyncio.run_coroutine_threadsafe` 安全跨线程写入 -> `TicketLogPullService._download_archive` / `_download_file_from_ftp_to_temp` 上报 HTTP/FTP 下载字节 -> 前端 `useLogPrepareProgress` 每 400ms 轮询 `GET /ticket/logs/prepare-progress`，`downloading=true` 时替换列表行"查看日志"按钮为圆形进度条。
 - 关键结论：进度状态不持久化，TTL 到期自动清除；若 `CACHE_BACKEND=memory` 则退化为单进程内存存储，行为等价于迁移前。
 
+## [2026-07-22] INGEST-CODE | 日志拉取商家参数配置与门店按需加载
+
+- 触发：商家规模较小，要求不新增商家维护模块或商家表；商家由参数配置维护，选择商家后才按 `vender_no` 查询门店。
+- 架构层：工单域 / 日志拉取配置 / 系统参数配置 / 门店选项查询。
+- 创建的页面：`web/public/docs/2026-07-22-ticket-log-pull-vendor-config-lazy-store-options.md`。
+- 更新的代码：`server/modules/ticket/controller/ticket_log_pull_controller.py`、`server/modules/ticket/dao/ticket_log_pull_dao.py`、`server/modules/ticket/service/log_pull/ticket_log_pull_service.py`、`server/modules/ticket/entity/vo/ticket_log_pull_vo.py`、`server/sql/20260722_ticket_log_pull_vendor_config.sql`、`web/src/components/ticket/LogPullConfigFields.vue`、`web/src/views/ticket/logPullRecord/index.vue`。
+- 变更传播链：`sys_config.ticket.logPull.vendors` -> 日志拉取商家选项接口 -> 商家下拉 -> 携带 `vender_no` 查询 `ticket_log_pull_store_config` -> 门店下拉。
+- 关键结论：`vender_no` 是商家参数配置和门店配置的唯一关联键；首次加载不读取门店表，日志拉取记录和外部接口现有的整数 `vendorId` 字段保持兼容。
+- 补充交互：商家和门店选择器均保留 `filterable + allow-create + default-first-option`，用户输入并确认的文本可直接作为日志拉取参数，不会被配置选项限制。
+
 ## [2026-07-21] INGEST-CODE | 工单日志选区高亮回归修复
 
 - 触发：用户反馈工单详情页日志搜索详情中，选中文本无法高亮也无法作为候选词复制，要求修复选中即高亮、取消选区移除临时高亮、保留其他高亮词，并分析是否改用编辑器展示日志详情。
@@ -1043,6 +1386,36 @@ updated: 2026-08-25
 - 更新的页面：`server/modules/ticket/util/ticket_priority_util.py`、`server/modules/ticket/service/sync/ticket_external_sync_request_service.py`、`server/modules/ticket/service/sync/ticket_bitable_pull_service.py`、`server/modules/ticket/service/sync/ticket_remote_sync_service.py`、`server/modules/ticket/service/sync/ticket_sync_payload_service.py`、`server/modules/ticket/service/sync/ticket_sync_notify_service.py`、`web/src/views/ticket/syncAutomation/hooks/useSyncConfig.js`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`、`wiki/flows/ticket-external-sync-flow.md`
 - 变更传播链：`ticket_priority_util.complete_ticket_priority_pair` -> 外部推送请求归一化 / 主动拉取记录转换 / 远端拉取模型转换 / 入库 payload 兜底 -> `customer_priority/internal_priority` 同时入库；群消息变量构造 -> 当前处理人展示和 @ 变量为空时回退内部负责人。
 - 关键结论：本次不改变“双方都有值时各自入库”的语义，只在缺一侧时按 `Level 0/A/B/C/D <-> P0/P1/P2/P3/P4` 补齐；未安装 `pytest`，本地仅完成 ruff 检查，新增单测待环境补齐后执行。
+
+## [2026-07-21] INGEST-CODE | 工单群推送一线人员邮箱错配排查日志
+
+- 触发：用户反馈主动拉取工单群推送中 reporter name 正确但 email 错误，导致飞书 @ 到错误人员；部分工单 email 为空导致无法 @ 一线人员。
+- 架构层：工单域 / 主动拉取 / 群消息推送
+- 创建的页面：`web/public/docs/2026-07-21-ticket-group-mention-email-diagnostic.md`
+- 更新的页面：`flows/ticket-external-sync-flow.md`
+- 创建的双向链接：0 对
+- 变更传播链：`TicketBitablePullService.build_bitable_pull_sync_object` -> 主动拉取人员字段映射日志；`TicketSyncNotifyService._resolve_ticket_person_email` -> 群推送邮箱来源日志；`TicketSyncNotifyService._resolve_group_mention_open_ids` -> 飞书用户名错配告警。
+- 总共涉及页面：2
+
+## [2026-07-21] INGEST-CODE | 新版客户端 POS 启动日志与任务生命周期保护
+
+- 触发：启动 POS 后客户端 Python 进程在 `Qt6Core.dll` 发生访问违规，但独立启动的 POS 继续运行。
+- 架构层：新版 PySide6 客户端 / POS 启动 / 本地日志查看
+- 创建的页面：`web/public/docs/2026-07-21-client-pos-start-qt-crash-guard.md`
+- 更新的页面：无
+- 创建的双向链接：0 对
+- 变更传播链：`pos_init` 响应 -> 安全日志摘要；`_FileTailThread` -> 超长单行截断 -> `QTextEdit`；`PosController.start_pos` -> Worker 强引用 -> 成功或失败信号后释放。
+- 总共涉及页面：1
+
+## [2026-07-21] INGEST-CODE | 查看日志远程下载进度
+
+- 触发：用户要求工单详情和日志拉取管理列表在查看日志需要后端下载时，显示禁用的圆形下载进度。
+- 架构层：工单域 / 日志查看 / 日志拉取 / Web 控制台。
+- 创建的页面：`web/public/docs/2026-07-21-ticket-log-view-download-progress.md`
+- 更新的页面：`wiki/flows/ticket-log-record-isolated-view.md`
+- 创建的双向链接：1 对（新增/修改）。
+- 变更传播链：详情或管理列表查看日志 -> `/ticket/logs/prepare` -> `TicketLogPrepareProgressService` -> HTTP/FTP 分块下载回调 -> `/ticket/logs/prepare-progress` -> `useLogPrepareProgress` -> 当前行圆形进度条；管理页实时查看复用准备后的 source 源包。
+- 总共涉及页面：2。
 
 ## [2026-07-17] INGEST-CODE | 工单编辑页 tagText 缺失修复
 
@@ -1126,6 +1499,16 @@ updated: 2026-08-25
 - 变更传播链：`/ticket/logs/prepare` -> `LogService.prepare` 记录 `archive_path/source_path/extract_path/elapsed_ms`；`/ticket/logs/search` -> `LogService.search_keywords/search` 记录 `tool/extract_dir/file/target_file_count/args/hit_count/elapsed_ms`；`all` 多关键字 -> `rg` 管道链流式过滤；`/ticket/log-pull/post-process-config` -> `ticket.logPull.storage.postDownload*` -> `TicketLogPostProcessService` -> 下载完成后按配置解压、版本提取、行索引。
 - 关键结论：2026-07-15 的按文件 `rg` 会在文件数多时放大进程启动成本；当前改为 `maxSearchFileCount` 限制内一次性交给 `rg`，中文和 `all` 不再默认走 Python。日志下载完成后的版本提取和索引生成均建立在自动解压开关之上，关闭解压时不会执行。
 
+## [2026-07-16] INGEST-CODE | 工单列表统计枚举筛选编码标签兼容
+
+- 触发：用户反馈工单列表中能看到对应根因分类和解决方式，但按条件搜索查不到数据。
+- 架构层：工单域 / 列表筛选 / AI 自动分类归一化
+- 创建的页面：`web/public/docs/2026-07-16-ticket-list-stat-filter-code-label-fix.md`
+- 更新的页面：`entities/services/ticket-domain.md`、`web/public/docs/update_history.md`
+- 创建的双向链接：0 对
+- 变更传播链：`TicketLightAiService._normalize_structured_classification_result` -> `ticket.root_cause_type/solution_type` 新数据写编码；`TicketService._build_ticket_list_filter_query` -> `TicketDao.get_ticket_list` 根因分类和解决方式筛选同时匹配编码与历史中文标签。
+- 总共涉及页面：3
+
 ## [2026-07-15] INGEST-CODE | 工单大数据量内存水位优化
 
 - 触发：用户反馈部署后执行飞书主动拉取、日志拉取/查看和工单统计后内存水位持续升高，要求按有限改动改成分批、yield 和流式处理。
@@ -1135,6 +1518,56 @@ updated: 2026-08-25
 - 变更传播链：统计接口 -> 轻量字段行和单次遍历计算；飞书主动拉取 -> records/search 分页迭代 -> 主动拉取循环逐条处理；日志实时查看 -> 归档截取 `StringIO` 顺序写入 -> 直接返回文本。
 - 关键结论：本次不改变接口响应契约；RSS 不立即回落仍可能来自 Python 内存池高水位，但大对象峰值和全量 ORM/飞书记录列表已收敛。
 
+## [2026-07-15] INGEST-CODE | 工单日志查看与搜索资源保护
+
+- 触发：用户要求优先解决日志拉取解压和搜索可能导致卡顿甚至重启的问题，并且不在页面额外展示文件数量。
+- 架构层：工单域 / 日志拉取 / 日志搜索配置
+- 创建的页面：`web/public/docs/2026-07-15-ticket-log-resource-guard.md`
+- 更新的页面：`entities/services/ticket-domain.md`、`entities/data-models/ticket-core-models.md`、`web/public/docs/update_history.md`
+- 创建的双向链接：0 对
+- 变更传播链：`ticket.logPull.storage` 运行保护阈值 -> `TicketLogPullService.get_storage_config_dict` -> `LogService.prepare/search/errors` -> `/ticket/logs/prepare`、`/ticket/logs/search`、`/ticket/logs/errors`。
+- 总共涉及页面：4
+
+## [2026-07-15] INGEST-CODE | 工单日志搜索面板与多关键字高亮
+
+- 触发：用户要求继续处理日志搜索面板布局、多关键字搜索、多高亮和日志拉取记录表格横向滚动问题。
+- 架构层：工单域 / 日志搜索契约 / Web 控制台
+- 创建的页面：`web/public/docs/2026-07-15-ticket-log-search-ui-multikeyword.md`
+- 更新的页面：`entities/services/ticket-domain.md`、`entities/services/web-feature-domains.md`、`entities/data-models/ticket-core-models.md`、`web/public/docs/update_history.md`
+- 创建的双向链接：0 对
+- 变更传播链：`TicketLogSearchRequestModel.keywords/searchMode` -> `LogService.search_keywords` -> `/ticket/logs/search` -> `useLogViewer` 多关键字表单和多高亮状态 -> `web/src/views/ticket/index.vue` 日志查看器布局与表格滚动；`web/src/views/ticket/logPullRecord/index.vue` 日志拉取记录横向滚动。
+- 总共涉及页面：5
+
+## [2026-07-15] INGEST-CODE | 工单日志搜索文本框化与详情区配置
+
+- 触发：用户要求工单详情页日志搜索关键字和高亮文本输入不要使用下拉列表，改为文本框；多个文本用英文逗号或换行分隔；高亮词输入和上下文数量配置移动到日志详情显示区域顶部；顶部高亮摘要过长时省略。
+- 架构层：Web 控制台 / 工单日志查看器
+- 创建的页面：`web/public/docs/2026-07-15-ticket-log-search-text-input-layout.md`
+- 更新的页面：`web/src/views/ticket/index.vue`、`web/src/views/ticket/hooks/useLogViewer.js`、`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`entities/services/web-feature-domains.md`
+- 创建的双向链接：0 对
+- 变更传播链：日志搜索文本框输入 -> `normalizeLogViewerKeywords` 归一化 -> `/ticket/logs/search` 多关键字契约；详情区高亮文本框 -> `logViewerHighlightKeywords` -> 上下文行高亮渲染。
+- 总共涉及页面：5
+
+## [2026-07-15] INGEST-CODE | 工单日志内容流式读取与统计回收
+
+- 触发：用户反馈飞书主动拉取、日志拉取/查看和工单统计后进程内存水位持续升高，要求按有限改动把大数据量链路改为分批、yield 和流式处理，并尽量主动释放内存。
+- 架构层：工单域 / 日志拉取 / 统计服务 / Web 控制台
+- 创建的页面：无
+- 更新的页面：`web/public/docs/2026-07-15-ticket-memory-watermark-optimization.md`、`web/public/docs/update_history.md`
+- 创建的双向链接：0 对
+- 变更传播链：`TicketLogPullService.iter_log_pull_content_stream` -> `/ticket/log-pulls/{record_id}/content/stream` -> `streamTicketLogPullContent` -> `web/src/views/ticket/logPullRecord/index.vue` 边接收边显示；`TicketProcessingStatsService` overview/trend 计算结束后删除临时对象并触发 GC。
+- 总共涉及页面：2
+
+## [2026-07-12] INGEST-CODE | 相似工单系统详情纯净页面
+
+- 触发：用户要求相似工单跳转本地服务详情页后不显示左侧菜单和顶部多余内容，并保留工单描述收起能力。
+- 架构层：Web 壳层 / 工单独立详情页
+- 创建的页面：无
+- 更新的页面：`entities/components/web-shell.md`、`entities/services/ticket-domain.md`、`web/public/docs/2026-07-11-ticket-statistics-similarity-phase1-2.md`、`web/public/docs/update_history.md`
+- 创建的双向链接：0 对
+- 变更传播链：`web/src/router/index.js` 顶层 `TicketDetail` 路由 -> `web/src/views/ticket/detail/index.vue` 纯页面容器 -> `TicketDetailView.vue` 描述/翻译展开状态。
+- 总共涉及页面：4
+
 ## [2026-07-11] INGEST-CODE | 工单业务周周期快照与精确统计
 
 - 触发：用户要求实现业务周快照新表和快照业务周精确统计。
@@ -1143,6 +1576,26 @@ updated: 2026-08-25
 - 更新的页面：`server/modules/ticket/entity/do/ticket_do.py`、`server/modules/ticket/service/stats/ticket_statistics_snapshot_service.py`、`server/modules/ticket/service/stats/ticket_processing_stats_service.py`、`server/modules/ticket/controller/ticket_config_controller.py`、`server/modules/ticket/util/ticket_statistics_time_util.py`、`server/module_task/scheduler_maintenance.py`、`server/tests/test_ticket_processing_metrics.py`、`web/src/views/ticket/statistics/index.vue`、`web/public/docs/2026-07-10-ticket-statistics-usage-guide.md`、`web/public/docs/2026-07-11-ticket-statistics-similarity-phase1-2.md`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`、`wiki/entities/data-models/ticket-core-models.md`
 - 变更传播链：`ticket_statistics_period_snapshot` -> `TicketStatisticsPeriodSnapshotDao` -> `TicketStatisticsSnapshotService.build_business_week_snapshot` -> `ticket_business_week_statistics_snapshot` -> `TicketProcessingStatsService.get_business_week_snapshot_statistics/get_business_week_snapshot_trend` -> 统计页快照业务周读取精确周期快照。
 - 关键结论：自然日、自然周和自然月快照继续读取 `ticket_statistics_daily`；快照口径业务周读取周期表，不再返回 `snapshot_business_week_not_supported`。
+
+## [2026-07-11] INGEST-CODE | 工单统计默认时间、业务周趋势与相似查询缓存化
+
+- 触发：用户要求按既定计划实现工单统计与相似工单第一、二阶段，并同步文档和 wiki。
+- 架构层：工单域 / 统计服务 / 相似度服务 / 独立详情页
+- 创建的页面：`web/public/docs/2026-07-11-ticket-statistics-similarity-phase1-2.md`
+- 更新的页面：`entities/services/ticket-domain.md`、`entities/data-models/ticket-core-models.md`、`flows/ticket-automation-flow.md`、`web/public/docs/2026-07-10-ticket-statistics-usage-guide.md`、`web/public/docs/update_history.md`
+- 创建的双向链接：0 对
+- 变更传播链：`ticket_statistics_time_util.py` -> `/ticket/statistics/time-config` -> 统计页默认范围；`TicketProcessingStatsService/TicketDao.get_statistics_trend` -> 业务周分桶；`TicketEmbeddingService.get_ticket_embedding_context/vectorize_ticket/search_tickets_by_vector` -> `TicketSimilarityQueryService.search_similar_tickets_by_ticket` -> `TicketService.get_messages_services` -> 详情相似推荐优先复用缓存向量，缺失或过期时刷新向量；`TicketDetailView.vue` -> `ticket/detail/index.vue` -> 独立详情路由不加载列表。
+- 总共涉及页面：5
+
+## [2026-07-11] INGEST-CODE | 工单版本治理批量维护与版本统计
+
+- 触发：用户要求按计划继续处理剩余项，当前剩余为版本批量维护和版本统计。
+- 架构层：工单域 / 版本治理 / 实时统计聚合
+- 创建的页面：`web/public/docs/2026-07-11-ticket-version-governance.md`
+- 更新的页面：`entities/services/ticket-domain.md`、`entities/data-models/ticket-core-models.md`、`web/public/docs/2026-07-10-ticket-statistics-usage-guide.md`、`web/public/docs/update_history.md`
+- 创建的双向链接：0 对
+- 变更传播链：`TicketReleaseBatchUpdateModel/TicketVersionStatisticsQueryModel` -> `TicketReleaseService` -> `ticket_release_controller.py` -> `/ticket/release/batch` 与 `/ticket/release/statistics` -> 工单列表页版本批量维护和版本统计弹窗。
+- 总共涉及页面：5
 
 ## [2026-07-10] INGEST-CODE | 工单统计第三阶段维度快照补齐
 
@@ -1206,6 +1659,21 @@ updated: 2026-08-25
 - 变更传播链：`Ticket` 主表字段 -> `TicketProcessingMetricService` 写入提交/处理/发布验证时间 -> 手动创建/编辑、状态流转、事件、RCA、Excel 导入、外部同步 payload -> `TicketProcessingStatsService` 统计处理率和存量 -> 工单列表与统计页展示。
 - 关键结论：`first_response_at` 继续只表示首次响应/接手，`processed_at` 才表示首次形成有效排查结论；`resolved_at` 保留终态处置完成口径；Issue 归因层仍是第二阶段。
 - 2026-07-08 补充：统计页必须保留旧的整体趋势、问题性质趋势、Top模块趋势和Top细分问题趋势；处理率与未处理存量只作为新增独立趋势图，趋势明细也同时保留旧列和新增处理列。历史用户显示配置缺少 `processingTrend` 时，前端按配置版本自动补齐一次，保存后尊重用户手动勾选结果。
+
+## [2026-07-08] INGEST-CODE | 工单统计趋势合并归零修复
+
+- 触发：用户反馈昨晚修改后工单统计中趋势曲线和趋势明细数据都变成 0，而昨天正常。
+- 架构层：工单域 / 统计趋势 / 处理口径合并
+- 更新的页面：`server/modules/ticket/service/stats/ticket_processing_stats_service.py`、`server/tests/test_ticket_processing_metrics.py`、`web/public/docs/2026-07-08-ticket-submit-processed-stats-implementation.md`、`web/public/docs/update_history.md`
+- 变更传播链：`TicketDao.get_statistics_trend` 原趋势字段 + `TicketProcessingStatsService.build_trend_metrics` 新处理字段 -> `merge_trend_series` 白名单合并 -> 趋势曲线和趋势明细继续保留旧字段真实数据。
+- 关键结论：处理趋势桶也包含 `newCount/closedCount/resolvedCount/openBacklog/netIncrease` 等同名字段，不能整行覆盖原趋势桶；只允许覆盖新增处理字段。
+
+## [2026-07-08] INGEST-CODE | 工单 Issue 归因迁移脚本 OceanBase 兼容修正
+
+- 触发：用户反馈执行 `server/sql/20260708_ticket_issue_relation_tables.sql` 时 OceanBase 报 `(1149) SQL syntax`，并连带出现 `(1243) Unknown prepared statement handle`。
+- 架构层：工单域 / 数据库迁移 / Issue 归因层
+- 更新的页面：`server/sql/20260708_ticket_issue_relation_tables.sql`、`web/public/docs/2026-07-08-ticket-issue-attribution-implementation.md`、`web/public/docs/update_history.md`
+- 变更传播链：迁移脚本 `PREPARE/EXECUTE` 动态 DDL -> OceanBase 一次性直写 DDL -> 已部分执行场景通过 `information_schema` 检查后跳过重复字段或索引。
 
 ## [2026-07-07] QUERY | 工单处理口径、统计与相似问题治理方案
 
@@ -1384,6 +1852,66 @@ updated: 2026-08-25
 - 变更传播链：拆分后顶层互相 import -> 启动期循环引用 -> 改为延迟导入/代理；拆分后旧私有入口缺失 -> 测试与历史调用失败 -> 曾短期由 `TicketSyncService` 兼容门面委托子服务；控制器拆分遗漏 RCA 路由 -> `PUT /ticket/{ticket_id:int}/rca` 补回。
 - 关键结论：保留拆分结构时，主同步服务曾短期承接历史调用；后续已清理兼容门面，新增代码应直接调用拆出的 `TicketSyncConfigService`、`TicketSyncCommentService`、`TicketSyncGroupPushService`、`TicketAutoClassificationService`，且不要在服务模块顶层形成反向依赖。
 
+## [2026-07-04] INGEST-CODE | 工单主动拉取服务拆分
+
+- 触发：继续进行工单系统拆分，要求对照 `master_params_ticket_new` 原始逻辑并避免破坏业务逻辑。
+- 架构层：工单域 / 飞书多维表格主动拉取 / 同步编排拆分
+- 创建的页面：无
+- 更新的页面：`entities/services/ticket-domain.md`、`flows/ticket-external-sync-flow.md`、`web/public/docs/2026-07-04-ticket-split-compat-fix.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_bitable_pull_service.py` -> `server/modules/ticket/controller/ticket_sync_controller.py` / `server/module_task/scheduler_maintenance.py` -> 工单外部同步与内网拉取流程。
+- 总共涉及页面：3
+
+## [2026-07-04] INGEST-CODE | 工单通知任务拆分与实现规则固化
+
+- 触发：用户要求继续拆分，并将项目实现规则固化，避免后续新增内容再次导致文件过大或不按作用域拆分。
+- 架构层：工单域 / 通知任务编排 / 项目工程规范
+- 创建的页面：`web/public/docs/2026-07-04-project-implementation-boundary-rules.md`
+- 更新的页面：`entities/services/ticket-domain.md`、`flows/ticket-external-sync-flow.md`、`web/public/docs/2026-07-04-ticket-split-compat-fix.md`、`web/public/docs/update_history.md`、`AGENTS.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_sync_notification_job_service.py` -> `server/modules/ticket/controller/ticket_sync_controller.py` / `server/module_task/scheduler_maintenance.py` -> 工单外部同步与内网拉取流程；`AGENTS.md` -> 后续 AI 实现边界规则。
+- 总共涉及页面：6
+
+## [2026-07-04] INGEST-CODE | 工单外部多维邮箱补齐拆分与公开方法命名
+
+- 触发：用户要求继续拆分，并要求拆分后的子服务对外方法不要以 `_` 开头。
+- 架构层：工单域 / 外部推送多维表格邮箱补齐 / 子服务 API 命名规范
+- 创建的页面：无
+- 更新的页面：`entities/services/ticket-domain.md`、`flows/ticket-external-sync-flow.md`、`web/public/docs/2026-07-04-ticket-split-compat-fix.md`、`web/public/docs/2026-07-04-project-implementation-boundary-rules.md`、`web/public/docs/update_history.md`、`AGENTS.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_external_bitable_email_service.py` -> `server/modules/ticket/service/ticket_sync_service.py` -> 工单外部同步与内网拉取流程；`TicketBitablePullService` 公开方法改名 -> 主动拉取测试和定时任务边界。
+- 总共涉及页面：6
+
+## [2026-07-04] INGEST-CODE | 工单远端拉取服务拆分
+
+- 触发：用户要求继续拆分工单系统，并保持拆分后子服务公开方法不使用 `_` 前缀。
+- 架构层：工单域 / 内网远端拉取 / 同步编排拆分
+- 创建的页面：无
+- 更新的页面：`entities/services/ticket-domain.md`、`flows/ticket-external-sync-flow.md`、`web/public/docs/2026-07-04-ticket-split-compat-fix.md`、`web/public/docs/update_history.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_remote_sync_service.py` -> `server/module_task/scheduler_maintenance.py` -> 工单外部同步与内网拉取流程；`TicketSyncService` 删除远端拉取方法，继续保留外部同步入库主链路。
+- 总共涉及页面：4
+
+## [2026-07-04] INGEST-CODE | 工单拆分后备份分支逻辑审计
+
+- 触发：用户要求检查拆分后后端逻辑是否与备份分支 `master_params_ticket_new` 一致。
+- 架构层：工单域 / 同步拆分兼容 / 路由边界
+- 创建的页面：`web/public/docs/2026-07-04-ticket-split-backup-branch-logic-audit.md`
+- 更新的页面：`entities/services/ticket-domain.md`、`web/public/docs/2026-07-04-ticket-split-compat-fix.md`、`web/public/docs/update_history.md`
+- 创建的双向链接：0 对
+- 变更传播链：`TicketBitablePullService.run_bitable_pull_services` / `TicketSyncConfigService.build_bitable_pull_time_filters` / 拆分 controller 路由集合 -> 工单域知识页。
+- 总共涉及页面：4
+
+## [2026-07-04] INGEST-CODE | 工单前端拆分后备份分支逻辑审计
+
+- 触发：用户要求检查工单管理下面拆分后的前端逻辑是否与备份分支 `master_params_ticket_new` 一致。
+- 架构层：工单域 / 工单管理前端拆分 / 同步自动化配置页
+- 创建的页面：`web/public/docs/2026-07-04-ticket-frontend-split-backup-branch-logic-audit.md`
+- 更新的页面：`entities/services/ticket-domain.md`、`web/public/docs/update_history.md`
+- 创建的双向链接：0 对
+- 变更传播链：`web/src/views/ticket/hooks/useLogViewer.js` / `useTicketList.js` / `useOptions.js` / `syncAutomation/hooks/useSyncConfig.js` -> 工单详情日志拉取、列表查询、AI 分析 Provider 联动、同步自动化保存校验。
+- 总共涉及页面：3
+
 ## [2026-07-02] INGEST-CODE | 修复工单列表多选查询类型导致查不到数据和报错
 
 - 触发：用户反馈多选单个选项正常，选多个就查不到数据，人员多选直接报 Pydantic 验证错误 `Input should be a valid string` / `unable to parse string as an integer`，input 为 `['3,2']`。
@@ -1394,6 +1922,7 @@ updated: 2026-08-25
 - 总共涉及页面：2
 
 ## [2026-07-02] INGEST-CODE | 工单列表多选筛选与索引模型同步
+
 - 触发：用户要求工单列表页面各种下拉筛选项改为多选，并结合数据库结构和索引评估性能；数据库索引已手动创建，要求同步落到数据库模型。
 - 架构层：Web 控制台 / 工单列表 / Ticket 查询 DAO / Ticket 数据模型
 - 创建的页面：`web/public/docs/2026-07-02-ticket-list-multi-filter.md`
@@ -1403,6 +1932,7 @@ updated: 2026-08-25
 - 总共涉及页面：8
 
 ## [2026-07-02] INGEST-CODE | 工单同步项目模块变更覆盖修复
+
 - 触发：用户反馈工单系统中外部推送、内部拉取、多维表格自动拉取入库或更新时，外部项目变化会导致映射项目和商家变化，但内部数据没有同步更新；要求外部给的数据任何变化都要同步到内部数据。
 - 架构层：工单域 / 外部同步 / 飞书多维表格主动拉取 / 内网拉取
 - 创建的页面：`web/public/docs/2026-07-02-ticket-sync-project-module-overwrite.md`
@@ -1411,6 +1941,7 @@ updated: 2026-08-25
 - 总共涉及页面：5
 
 ## [2026-07-01] INGEST-CODE | 修正工单AI分类提示词优先级：DB模板优先于旧版内联提示词
+
 - 触发：生产环境手动强制重新归类始终使用旧提示词，DB 模板表 `SysAiPromptTemplate` 中的新版提示词不生效。
 - 架构层：工单域 / 轻量 AI 分类统计 / 提示词解析
 - 创建的页面：无
@@ -1421,6 +1952,7 @@ updated: 2026-08-25
 - 总共涉及页面：4
 
 ## [2026-07-01] INGEST-CODE | 工单统计页趋势明细滚动截断修复
+
 - 触发：用户反馈工单统计页只能滚动到趋势图，趋势明细表虽然存在但无法继续滚动显示。
 - 架构层：Web 控制台 / 工单统计页 / 页面布局滚动容器
 - 创建的页面：无
@@ -1429,6 +1961,7 @@ updated: 2026-08-25
 - 关键结论：问题是页面布局样式冲突，不是趋势接口或表格数据异常；统计页作为长内容页面不应继续继承全局 `flex: 1` 高度占位。
 
 ## [2026-07-01] INGEST-CODE | 工单统计时间口径改为提交时间
+
 - 触发：用户确认工单统计应关注用户提交时间，外部同步工单的提交时间可能早于本地入库时间。
 - 架构层：Ticket 统计 DAO / 统计服务接口 / Web 统计页
 - 创建的页面：`web/public/docs/2026-07-01-ticket-statistics-submit-time.md`
@@ -1437,6 +1970,7 @@ updated: 2026-08-25
 - 关键结论：当前统计页原口径确实使用本地 `Ticket.create_time`；本次改为用户提交时间后，外部同步历史工单会归属到真实提交日期。
 
 ## [2026-07-01] INGEST-CODE | 工单细分问题类型与趋势统计
+
 - 触发：用户希望固定枚举化“内存泄露”“280开头券为纸质券规则说明”等细分原因，并按时间趋势展示支持类、Bug、非 Bug、模块和具体问题变化。
 - 架构层：工单域 / 分类统计 / 轻量 AI 自动分类 / Web 统计页
 - 创建的页面：`web/public/docs/2026-07-01-ticket-problem-pattern-trend-statistics.md`、`server/sql/20260701_ticket_problem_pattern_columns.sql`
@@ -1444,791 +1978,8 @@ updated: 2026-08-25
 - 变更传播链：`ticket.sync.automation.statClassification.problemPatterns` -> AI 分类候选枚举 -> `ticket.problem_pattern_*` 主表字段 -> 工单列表/编辑/状态流转 -> 汇总统计与趋势统计。
 - 关键结论：细分原因不再使用自由标签作为主统计口径；AI 只允许从启用的固定 `problemPatterns` 候选中选择。人工确认的细分问题不被后续 AI 覆盖。趋势接口按事件时间实时计算当前分类和周期末未关闭存量，正式周报如需历史不变更，应后续增加统计快照。
 
-## [2026-06-30] INGEST-CODE | 后台任务与定时任务日志 tid 补齐
-- 触发：用户反馈 HTTP 请求已有日志 tid，但定时任务触发执行、工单同步延后后台过程仍显示 `[-]`，无法串联一次执行。
-- 架构层：日志上下文 / Celery 调度 / 工单同步自动化
-- 创建的页面：`web/public/docs/2026-06-30-background-task-trace-id.md`
-- 更新的页面：`server/context/request_context.py`、`server/middlewares/cors_middleware.py`、`server/module_task/celery_tasks.py`、`server/module_task/celery_job_service.py`、`server/modules/ticket/controller/ticket_controller.py`、`server/modules/ticket/service/ticket_sync_service.py`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`
-- 变更传播链：HTTP `X-Request-Id` / Celery Worker 自动生成 `job-xxxxxxxx` -> `context.request_context` -> loguru patcher -> 定时任务、工单延后后处理、本地后台任务日志统一输出 tid。
-- 关键结论：非 HTTP 入口必须显式设置 contextvars；定时任务在 Worker 执行时生成 tid，避免 Beat 同步时生成后被周期复用。工单外部同步延后任务投递 Celery 或回退本地后台时都传递当前 tid，发布后需重启 Celery Worker 以加载新任务签名。
-
-## [2026-06-28] INGEST-CODE | 帮助中心文档自动索引
-- 触发：用户反馈 `web/src/views/about/about.vue` 只能查看手写菜单中的少量帮助文档，后续自动增加的业务说明和配置说明无法方便查看。
-- 架构层：Web 控制台 / 帮助文档 / 前端构建插件
-- 创建的页面：`web/public/docs/2026-06-28-help-docs-auto-index.md`
-- 更新的页面：`web/src/views/about/about.vue`、`web/vite/plugins/docs-index.js`、`web/vite/plugins/index.js`、`web/public/docs/update_history.md`、`wiki/entities/components/frontend-bootstrap.md`、`wiki/entities/services/web-feature-domains.md`
-- 变更传播链：`web/public/docs/*.md` -> Vite 启动/构建扫描 -> `docs-index.json` -> 帮助中心搜索与分类菜单 -> Markdown 渲染组件展示。
-- 关键结论：浏览器不能直接枚举 `public/docs` 目录，因此自动发现必须放在构建期或后端接口；本次选择前端 Vite 插件，避免增加后端接口。后续新增 Markdown 文档只需放入 `web/public/docs`，重新启动开发服务或执行生产构建后即可在帮助中心查看。
-
-## [2026-06-27] INGEST-CODE | 工单排查过程消息同步用户名解析
-- 触发：用户反馈最近实现的工单排查过程消息同步中，飞书会话跟帖消息同步到当前系统和飞书多维表格时，用户记录成飞书内部 ID，希望通过飞书接口查询用户名。
-- 架构层：工单域 / 飞书话题评论入站 / 工单评论 / 多维表格排查过程
-- 创建的页面：`web/public/docs/2026-06-27-ticket-message-sync-user-name.md`
-- 更新的页面：`server/modules/ticket/service/ticket_message_sync_service.py`、`server/modules/ticket/service/ticket_sync_notify_service.py`、`server/modules/ticket/service/ticket_sync_service.py`、`server/modules/ticket/service/ticket_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/2026-06-26-ticket-message-sync.md`、`web/public/docs/2026-06-27-ticket-message-sync-user-name.md`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`、`wiki/flows/ticket-external-sync-flow.md`
-- 变更传播链：飞书消息事件 `sender.open_id` -> 飞书通讯录用户详情查询 -> `sender_display_name` -> `ticket_comment.user_name` 与多维表格 `stepReason` 追加 `{user}`。
-- 关键结论：评论同步不是工单主体同步；入站跟帖消息需要在落库和写回多维前统一解析发送人展示名。凭证优先使用 `feishuAuth`，群推送和多维配置只作为兜底；查询失败不阻断同步，只回退事件自带名称或 ID。飞书正文 `@_user_1` 必须结合 `mentions` 解析，系统显示 `@用户名`，附件保留人员 ID；多维 Text 富文本片段中的 `mention_user_id` 也要带入评论附件，才能在系统、飞书群和多维表格之间恢复真实 @ 样式。
-
-## [2026-06-26] INGEST-CODE | 多维表格主动拉取富文本换行保留
-- 触发：用户反馈主动拉取多维表格数据时，换行符被处理成 `{"text": "\n", "type": "text"}` 或空文本片段，导致内容格式丢失、描述挤在一起、排查过程评论分割不正确。
-- 架构层：工单域 / 飞书多维表格主动拉取 / 字段映射 / 同步评论
-- 创建的页面：`web/public/docs/2026-06-26-ticket-bitable-pull-rich-text-newline.md`
-- 更新的页面：`server/modules/ticket/service/ticket_sync_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`、`wiki/flows/ticket-external-sync-flow.md`
-- 变更传播链：飞书富文本片段数组 -> `_normalize_bitable_record_scalar` 富文本识别 -> 描述/排查过程保留真实换行 -> `parse_step_reason_segments` 按日期行拆分评论。
-- 关键结论：富文本片段数组必须按片段顺序拼接，换行片段保留为真实 `\n`，空文本片段不落为 JSON 文本；普通多选和人员数组继续走原分隔符拼接逻辑。
-
-## [2026-06-25] INGEST-CODE | 日志拉取下载链接复制
-- 触发：用户反馈工单详情页日志拉取列表“下载原始包”和日志拉取管理页“下载日志”无法复制原始日志下载链接，需要能粘贴到邮件。
-- 架构层：工单域 / 日志拉取 / Web 控制台 / 下载链接
-- 创建的页面：`web/public/docs/2026-06-25-ticket-log-pull-copy-download-link.md`
-- 更新的页面：`web/src/views/ticket/index.vue`、`web/src/views/ticket/logPullRecord/index.vue`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`
-- 变更传播链：日志拉取记录 `commandResultUrl/storagePath` -> 前端下载策略解析 -> “复制链接”入口 -> 邮件或 IM 粘贴。
-- 关键结论：原始压缩包优先复制外部 `commandResultUrl`；管理页按“下载日志”实际策略复制 HTTP 归档、原始地址或系统下载接口。本地/FTP 归档复制的是鉴权接口地址，访问者需要系统登录态。
-
-## [2026-06-25] INGEST-CODE | 多维表格主动拉取群消息人员解析与日志
-- 触发：用户反馈 `module_task.scheduler_maintenance.pull_feishu_bitable_ticket_sync` 同步后推送消息有概率获取不到人员信息，并要求发送消息日志记录消息内容。
-- 架构层：工单域 / 飞书多维表格主动拉取 / 群消息通知 / 飞书人员 @ 解析
-- 创建的页面：`web/public/docs/2026-06-25-ticket-bitable-pull-mention-log-fix.md`
-- 更新的页面：`server/modules/ticket/service/ticket_sync_service.py`、`server/modules/ticket/service/ticket_sync_notify_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/update_history.md`
-- 变更传播链：`bitablePull.fieldMappings` 人员字段 -> `_build_bitable_pull_field_mapping_from_record` 提取姓名/邮箱 -> `extraData.external_field_mapping` -> `_resolve_ticket_person_email` -> 飞书邮箱查 `open_id` -> 群消息渲染与发送日志。
-- 关键结论：人员信息应优先来自拉取到的数据中的人员字段邮箱；本地系统用户只作为姓名兜底。若飞书人员字段没有邮箱且本地也无用户邮箱，则无法解析 `open_id`，但现在日志会记录最终正文和解析明细。
-
-## [2026-06-24] INGEST-CODE | 多维表格主动拉取必填字段模型校验
-- 触发：用户确认主动拉取多维表格数据是否按“外部工单字段模型”做必填字段校验，并要求字段不全时不要入库或发群消息。
-- 架构层：工单域 / 飞书多维表格主动拉取 / 外部字段模型 / 群消息后处理
-- 创建的页面：`web/public/docs/2026-06-24-ticket-bitable-pull-required-field-model.md`
-- 更新的页面：`server/modules/ticket/service/ticket_sync_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`、`wiki/flows/ticket-external-sync-flow.md`
-- 变更传播链：`externalFieldModel.fields[].required` -> `run_bitable_pull_services` 必填字段推导 -> `_build_bitable_pull_sync_object` 记录级校验 -> 失败记录不调用 `sync_external_ticket` / `dispatch_deferred_sync_post_process_task`。
-- 关键结论：主动拉取现在直接以外部工单字段模型为必填校验口径；字段不全只计入 `failedCount` 和 warning 日志，不入库、不触发自动群消息。
-
-## [2026-06-24] INGEST-CODE | 多维表格主动拉取优先级与人员字段兜底
-- 触发：用户反馈多维表格主动拉取中对方优先级和内部优先级反了，且部分内部负责人、当前处理人为空；要求内部优先级无值时使用外部优先级，不影响外部推送逻辑。
-- 架构层：工单域 / 飞书多维表格主动拉取 / 外部同步入库字段映射
-- 创建的页面：`web/public/docs/2026-06-24-ticket-bitable-pull-priority-person-fallback.md`
-- 更新的页面：`server/modules/ticket/service/ticket_sync_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`、`wiki/flows/ticket-external-sync-flow.md`
-- 变更传播链：`bitablePull.fieldMappings` -> `_build_bitable_pull_sync_object` 主动拉取专用归一化 -> `TicketExternalSyncUpsertModel` 顶层字段与 `extraData.external_field_mapping` -> `_detect_fields/_build_upsert_payload` 入库。
-- 关键结论：问题位置不在外部推送 controller，而在主动拉取绕过 controller 归一化后直接构造同步模型；本次只补主动拉取转换层，外部推送逻辑不变。
-
-## [2026-06-24] INGEST-CODE | 多维表格主动拉取强制同步与字段保留
-- 触发：用户要求主动拉取多维表格数据支持强制同步，并反馈入库项目、模块、内部负责人为空，执行完成后未翻译。
-- 架构层：工单域 / 飞书多维表格主动拉取 / 外部同步入库 / 翻译自动化
-- 创建的页面：`web/public/docs/2026-06-24-ticket-bitable-pull-force-sync-field-translate.md`
-- 更新的页面：`server/modules/ticket/service/ticket_sync_service.py`、`server/module_task/scheduler_maintenance.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/src/views/ticket/syncAutomation/index.vue`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`、`wiki/flows/ticket-external-sync-flow.md`
-- 变更传播链：`forceSync/force_sync` -> 主动拉取运行配置 -> 绕过 `snapshotHash` 跳过 -> 重新入库与延后后处理；字段映射 -> `extraData.external_field_mapping` + 顶层 `projectName/moduleName/internalOwnerName` -> 项目/模块/人员识别；`automation.autoTranslate` -> 外部同步翻译决策 -> 主链路与延后后处理一致执行。
-- 关键结论：强制同步只绕过去重，不扩大飞书查询范围；历史数据重拉仍需配合 `createdAfter/filterFormula/viewId`。主动拉取来源字段为空时不会凭空补出项目、模块或负责人。
-
-## [2026-06-24] INGEST-CODE | 多维表格主动拉取 Celery 用户上下文修复
-- 触发：用户反馈多维表格主动拉取任务入库后，延后后处理 Celery 报 `CurrentUserModel.permissions/roles Field required`，随后记录转换又提示缺少 `ticketModle`。
-- 架构层：工单域 / 飞书多维表格主动拉取 / Celery 延后后处理 / 用户上下文
-- 创建的页面：`web/public/docs/2026-06-24-ticket-bitable-pull-celery-user-context.md`
-- 更新的页面：`server/modules/ticket/service/ticket_sync_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`、`wiki/flows/ticket-external-sync-flow.md`
-- 变更传播链：`run_bitable_pull_services` 定时任务系统用户 -> 完整 `CurrentUserModel` payload -> Celery `run_deferred_sync_post_process` -> 自动 AI、自动化识别、相似工单向量化、群推送等延后动作继续执行；字段映射目标别名 -> `ticketModle` 规范字段 -> 必填校验。
-- 关键结论：系统用户 payload 必须包含 `permissions=[]`、`roles=[]`，且用户字段要使用 Pydantic alias `userId/userName/nickName`；历史只包含 `user_id/user_name/nick_name` 的队列任务在入口处转换兼容。`moduleName/module_name/ticketModel/ticket_model` 目标字段会归一为 `ticketModle`，但来源字段为空仍会跳过记录。
-
-## [2026-06-23] INGEST-CODE | 日志拉取参数示例与日期预填
-- 触发：用户要求日志拉取弹窗支持从参数示例下拉填入当前参数，并在工单提取门店、POS 编号时同步提取日期预填到 modifyTime。
-- 架构层：工单域 / 日志拉取 / 参数配置 / 工单同步 / Web 控制台
-- 创建的页面：`web/public/docs/2026-06-23-ticket-log-pull-parameter-examples.md`
-- 更新的页面：`server/modules/ticket/dao/ticket_log_pull_dao.py`、`server/modules/ticket/service/ticket_log_pull_service.py`、`server/modules/ticket/entity/vo/ticket_log_pull_vo.py`、`web/src/components/ticket/LogPullConfigFields.vue`、`web/src/views/ticket/index.vue`、`web/src/views/ticket/logPullRecord/index.vue`、`web/public/docs/update_history.md`
-- 变更传播链：`ticket.logPull.parameterExamples` -> `/ticket/log-pull/vendor-store-options.parameterExamples` -> `LogPullConfigFields` 参数示例下拉 -> 当前参数写入 `modifyTime/path`；`extra_data.log_pull_hints.modifyTime` -> 添加日志拉取弹窗预填。
-- 关键结论：参数示例配置为 `[{name,value}]` 列表；日志类型填入日期参数，数据库类型填入路径参数，工单日期只在存在有效值时覆盖预填。
-
-## [2026-06-23] INGEST-CODE | 工单日志拉取记录独立查看
-- 触发：用户反馈同一工单有多条日志拉取记录时，点击某条记录查看日志会显示之前查看过的记录；同时要求明确日志拉取成功后的下载/解压行为，以及 AI 分析使用哪条日志记录。
-- 架构层：工单域 / 日志拉取 / 日志查看 / AI 分析任务提交
-- 创建的页面：`web/public/docs/2026-06-23-ticket-log-record-isolated-view.md`、`wiki/flows/ticket-log-record-isolated-view.md`
-- 更新的页面：`server/modules/ticket/service/ticket_log_service.py`、`server/modules/ticket/controller/ticket_controller.py`、`server/modules/ticket/entity/vo/ticket_log_pull_vo.py`、`web/src/api/ticket/ticket.js`、`web/src/views/ticket/index.vue`、`web/public/docs/update_history.md`
-- 变更传播链：日志拉取记录行 -> `recordId` 传入日志准备 -> `data/logs/ticket_{ticketId}/record_{recordId}` 独立目录 -> 搜索/上下文/异常摘要继续携带 `recordId`；从记录查看器发起 AI 分析 -> 请求携带 `logPullRecordId`
-- 关键结论：日志拉取成功会下载压缩包并按记录归档；有时间范围时截取正文入库，无时间范围时只归档整包。AI 分析请求未指定记录时取工单最新日志记录，版本号缺失时再用最近成功记录兜底。
-
-## [2026-06-24] INGEST-CODE | 多维表格主动拉取字段预览元数据化
-- 触发：用户反馈飞书多维表格主动拉取中“读取表格字段”失败，日志显示 `records=0`；昨天可读，当前因运行时默认时间窗口/过滤条件下无记录导致样例记录字段推断为空。
-- 架构层：工单域 / 飞书多维表格集成 / 同步自动化配置
-- 创建的页面：`web/public/docs/2026-06-24-ticket-bitable-field-preview-metadata.md`
-- 更新的页面：`server/modules/ticket/service/ticket_sync_notify_service.py`、`server/modules/ticket/service/ticket_sync_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/src/views/ticket/syncAutomation/index.vue`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`、`wiki/flows/ticket-external-sync-flow.md`
-- 变更传播链：`fields-preview` -> `TicketSyncNotifyService.query_bitable_fields` -> 飞书字段元数据接口；元数据失败 -> 清空 `filterFormula/createdAfter` 后样例记录兜底；主动拉取定时任务过滤逻辑不变。
-
-## [2026-06-23] INGEST-CODE | 工单多维表格配置保存态与运行态拆分
-- 触发：用户反馈填写“多维表格公共配置”后，“飞书多维表格主动拉取”的对应配置项也会被自动填上，要求多维主动拉取有独立配置时用独立配置，没有才用表格公共配置，并梳理外部推送、内部拉取、主动拉取、手动新增/编辑的配置边界和翻译配置关系。
-- 架构层：工单域 / 同步自动化配置 / 飞书多维表格集成 / 翻译自动化
-- 创建的页面：`web/public/docs/2026-06-23-ticket-bitable-config-scope.md`
-- 更新的页面：`server/modules/ticket/service/ticket_sync_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/2026-06-23-ticket-bitable-config-scope.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`ticket.sync.automation.bitableCommon` -> 运行时多维查询配置解析 -> 外部推送邮箱补齐 / 飞书多维表格主动拉取 / 按人催办 / 汇总统计；页面回显不再被公共配置污染。
-- 追加：翻译配置边界已写入文档；外部推送、内部拉取、主动拉取、手动新增/编辑分别有自己的场景开关，但共用 AI 配置中心的翻译总开关、Provider 和 Prompt。
-- 风险：历史库中已经被旧逻辑写入独立配置段的公共值不会自动清理，避免误删用户真实独立配置；需在页面手动清空一次后保存。
-
-## [2026-06-23] INGEST-CODE | 工单 AI Agent 异常反馈修复
-- 触发：用户反馈发起工单 AI 分析时 Agent 未连接或连接异常，服务端已有报错但 Web 页面只显示 `{}` 或没有真实失败原因。
-- 架构层：工单域 / AI 分析任务 / Agent 连接校验 / Web 错误提示
-- 创建的页面：`web/public/docs/2026-06-23-ticket-ai-agent-error-feedback.md`
-- 更新的页面：`server/modules/ticket/service/ticket_ai_analysis_service.py`、`web/src/api/ticket/ticket.js`、`web/src/views/ticket/index.vue`、`web/src/utils/request.js`、`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`flows/ticket-automation-flow.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：AI 分析提交 -> 服务端 Agent 在线校验 -> 前端响应错误归一化 -> 提交/重试短轮询任务终态 -> 失败原因弹窗展示
-- 验证：`uv run ruff check modules/ticket/service/ticket_ai_analysis_service.py`、`npm run build:prod` 均通过；前端构建仍有既有 `config.js`、`eval` 和 chunk 体积警告。
-- 总共涉及页面：8
-
-## [2026-06-22] INGEST-CODE | 工单日志查看器交互与编码兼容优化
-- 触发：用户要求工单日志搜索结果和上下文窗口支持全屏/最小化，修复上下文翻页重复、搜索结果数量受限、中文乱码和上下文滚动查看问题。
-- 架构层：工单域 / 日志查看 / Web 控制台 / 日志服务
-- 创建的页面：`web/public/docs/2026-06-22-ticket-log-viewer-usability.md`
-- 更新的页面：`web/src/views/ticket/index.vue`、`server/modules/ticket/service/ticket_log_service.py`、`server/modules/ticket/entity/vo/ticket_log_pull_vo.py`、`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：日志查看弹窗 -> 搜索结果上限与面板状态 -> 点击命中按需加载上下文 -> 后端非重叠翻页指针 -> 编码兼容读取与中文关键字搜索
-- 验证：`uv run ruff check modules/ticket/service/ticket_log_service.py modules/ticket/entity/vo/ticket_log_pull_vo.py`、GB18030 中文日志上下文/搜索小样本、`npm run build:prod` 均通过。
-- 总共涉及页面：7
-
-## [2026-06-22] INGEST-CODE | 工单入库原文保留与 AI 分析版本号兜底
-- 触发：用户要求项目、模块匹配失败时保留原文；后续数据无版本号时不清空已有版本；手动发起 AI 分析可选版本号，未选时从日志提取并回写后发起分析。
-- 架构层：工单域 / 外部同步入库 / 工单编辑 / 日志拉取 / AI 分析任务提交
-- 创建的页面：`web/public/docs/2026-06-22-ticket-ingest-version-ai-fallback.md`
-- 更新的页面：`server/modules/ticket/service/ticket_sync_service.py`、`server/modules/ticket/service/ticket_service.py`、`server/modules/ticket/service/ticket_ai_analysis_service.py`、`server/modules/ticket/service/ticket_log_pull_service.py`、`server/modules/ticket/dao/ticket_log_pull_dao.py`、`server/modules/ticket/entity/vo/ticket_vo.py`、`web/src/views/ticket/index.vue`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`flows/ticket-external-sync-flow.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：外部同步识别 -> `_build_upsert_payload` 原文保留 -> 工单编辑版本保护 -> `TicketAiAnalysisService._ensure_version_key_for_analysis` 日志提取回填 -> AI 分析任务提交
-- 验证：通过本次相关 6 个边界测试；整文件测试仍有既有 `bitableCommon.pageSize` 断言失败，未纳入本次改动范围。
-- 总共涉及页面：13
-
-## [2026-06-22] INGEST-CODE | 相似工单支持详情跳转
-- 触发：用户要求工单详情页中的相似工单可跳转查看，支持原飞书详情 URL 和当前系统详情页；当前系统详情原为弹窗，需要通过 URL 拼接工单号独立打开。
-- 架构层：工单域 / Web 控制台 / 工单详情弹窗 / 相似工单
-- 创建的页面：`web/public/docs/2026-06-22-ticket-similar-detail-links.md`
-- 更新的页面：`web/src/router/index.js`、`web/src/views/ticket/index.vue`、`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：相似工单卡片 -> `openSystemTicketDetail` 生成 `#/ticket/detail/:ticketId` -> 隐藏路由复用工单页并自动打开详情弹窗；外部链接继续走 `resolveTicketDetailUrl` -> `openTicketLink`
-- 总共涉及页面：5
-
-## [2026-06-22] INGEST-CODE | 多维表格主动拉取创建时间窗口
-- 触发：用户要求定时任务 `module_task.scheduler_maintenance.pull_feishu_bitable_ticket_sync` 默认查询当前时间前 1 小时之后的数据，指定时间时按指定时间之后的数据查询。
-- 架构层：工单域 / 飞书多维表格主动拉取 / 任务调度
-- 创建的页面：`web/public/docs/2026-06-22-ticket-bitable-pull-created-after.md`
-- 更新的页面：`server/module_task/scheduler_maintenance.py`、`server/modules/ticket/service/ticket_sync_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/update_history.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`pull_feishu_bitable_ticket_sync` 补齐 `createdAfter` -> `TicketSyncService.run_bitable_pull_services` 按飞书记录创建时间过滤 -> 外部同步入库链路
-- 总共涉及页面：5
-
-## [2026-06-22] INGEST-CODE | 修复飞书多维表格记录详情链接
-- 触发：用户反馈 `TicketSyncService._build_bitable_record_url` 使用多维表格搜索结果中的 `record_id` 拼接 URL 无法访问，真实可访问地址需要飞书记录详情 URL。
-- 架构层：工单域 / 飞书多维表格集成 / 按人催办通知
-- 创建的页面：`web/public/docs/2026-06-22-ticket-bitable-record-url-fix.md`
-- 更新的页面：`server/modules/ticket/service/ticket_sync_service.py`、`server/modules/ticket/service/ticket_sync_notify_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`flows/ticket-external-sync-flow.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`TicketSyncNotifyService.query_bitable_records` 搜索记录 -> `records/batch_get(with_shared_url=true)` 批量补齐 `shared_url` -> `TicketSyncService._build_bitable_pull_sync_object` / `TicketSyncNotifyService._collect_person_overdue_data` -> 工单 `ticket_url` / 来源 `recordUrl` / 催办 `detailUrl`
-- 追加：已用 dev 环境真实参数只读实测，`records/search` 未返回链接，但 `records/batch_get` 可稳定返回 `https://duodian.feishu.cn/record/...` 形式的 `shared_url`；补查后 31 条记录全部成功补齐。
-- 总共涉及页面：7
-
-## [2026-06-18] INGEST-CODE | 工单统计项目模块多选筛选
-- 触发：用户要求工单统计页面顶部增加按项目、模块筛选，并支持多选。
-- 架构层：工单域 / Web 控制台 / 统计接口
-- 创建的页面：`web/public/docs/2026-06-18-ticket-statistics-project-module-multiselect.md`
-- 更新的页面：`web/src/views/ticket/statistics/index.vue`、`server/modules/ticket/entity/vo/ticket_vo.py`、`server/modules/ticket/controller/ticket_controller.py`、`server/modules/ticket/service/ticket_service.py`、`server/modules/ticket/dao/ticket_dao.py`、`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：统计页多选筛选 -> `TicketStatisticsQueryModel.projectIds/moduleIds` -> `TicketService.get_statistics_services` -> `TicketDao.get_ticket_statistics`
-- 追加：模块筛选改为未选择项目时展示全部有效模块，选择项目后展示所选项目下模块；工单列表页同步使用该筛选规则。
-- 总共涉及页面：8
-
-## [2026-06-21] INGEST-CODE | 工单主动拉取与多维配置统一
-- 触发：用户要求根据桌面需求文档实现“工单主动拉取与配置优化”，包括外部字段模型、飞书多维表格主动拉取、字段映射和公共多维配置继承。
-- 架构层：工单域 / 飞书多维表格集成 / 任务调度 / Web 控制台
-- 创建的页面：`web/public/docs/2026-06-21-ticket-bitable-pull-and-config-unify.md`
-- 更新的页面：`server/modules/ticket/service/ticket_sync_service.py`、`server/module_task/scheduler_maintenance.py`、`server/modules/ticket/controller/ticket_controller.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/src/views/ticket/syncAutomation/index.vue`、`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`flows/ticket-external-sync-flow.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`bitableCommon/externalFieldModel/bitablePull` 配置 -> `TicketSyncService.run_bitable_pull_services` -> `TicketSyncNotifyService.query_bitable_records` -> `TicketSyncService.sync_external_ticket`
-- 追加：主动拉取复用外部同步主链路，但会按 `recordId + snapshotHash` 判断记录是否变化；未变化时跳过，避免周期任务反复递增同步 revision。
-- 总共涉及页面：9
-
-## [2026-06-18] INGEST-CODE | 工单 AI Agent 已登记 worktree 分支复用
-- 触发：用户反馈工单 AI 分析创建 `wemn_vender_master_1.3.8.41` 分支 worktree 时，目标目录不存在但 Git 提示该分支已被旧工作区路径占用。
-- 架构层：工单域 / client_new Agent / Git worktree
-- 创建的页面：`web/public/docs/2026-06-18-ticket-ai-worktree-registered-branch-reuse.md`
-- 更新的页面：`client_new/services/ticket_ai_analysis_service.py`、`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`_ensure_local_worktree_repo` / `_ensure_worktree_repo` -> `_find_registered_worktree_by_branch` -> 复用 Git 已登记且分支校验通过的 worktree
-- 总共涉及页面：4
-
-## [2026-06-18] INGEST-CODE | 工单列表处理状态与评论按需加载
-- 触发：用户要求工单列表“日志拉取”列改为“处理状态”并补充日志拉取中状态，详情页描述/翻译可收起，评论从历史页移到同级且点击后再异步请求。
-- 架构层：工单域 / Web 控制台 / 评论接口 / 日志拉取状态筛选
-- 创建的页面：`web/public/docs/2026-06-18-ticket-list-process-status-and-comments-lazy.md`
-- 更新的页面：`server/modules/ticket/controller/ticket_controller.py`、`server/modules/ticket/service/ticket_service.py`、`server/modules/ticket/dao/ticket_dao.py`、`web/src/api/ticket/ticket.js`、`web/src/views/ticket/constants.js`、`web/src/views/ticket/index.vue`、`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`entities/enums/ticket-enums.md`、`flows/ticket-automation-flow.md`
-- 创建的双向链接：0 对
-- 变更传播链：`TicketDao.list_comments` -> `GET /ticket/{ticket_id}/comments` -> 工单详情评论 tab 按需加载；`ticketProcessStatusOptions` -> `_build_ticket_process_status_filter` -> 工单列表处理状态筛选
-- 总共涉及页面：10
-
-## [2026-06-17] INGEST-CODE | 按人催办定时任务支持飞书参数覆盖
-- 触发：用户要求按人催办通知的飞书筛选条件、人员字段名、时间字段名、视图、tableId、appToken 可在定时任务中配置；任务未配置时回退原参数配置。
-- 架构层：工单域 / 飞书通知 / 任务调度
-- 创建的页面：`web/public/docs/2026-06-17-ticket-person-reminder-task-override.md`
-- 更新的页面：`server/module_task/scheduler_maintenance.py`、`server/modules/ticket/service/ticket_sync_service.py`、`server/modules/ticket/service/ticket_sync_notify_service.py`、`web/public/docs/ticket-sync-automation.md`、`web/public/docs/update_history.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`scheduler_maintenance.ticket_person_overdue_reminder` -> `TicketSyncService.run_person_reminder_services` -> `TicketSyncNotifyService.query_bitable_records`
-- 总共涉及页面：6
-
-## [2026-06-17] INGEST-CODE | 工单分类 AI 配置统一
-- 触发：用户反馈工单分类统计配置分散在工单同步配置和 AI 配置中心，要求统一 Provider/提示词管理，并避免修改配置影响现有业务。
-- 架构层：工单域 / 同步自动化 / AI Provider / AI 提示词模板 / 分类统计
-- 创建的页面：`web/public/docs/2026-06-17-ticket-classification-config-unification.md`
-- 更新的页面：`server/module_admin/service/ai_prompt_template_service.py`、`server/modules/ticket/service/ticket_sync_service.py`、`web/src/views/ticket/syncAutomation/index.vue`、`web/src/views/system/aiconfig/index.vue`、`web/public/docs/update_history.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：AI 提示词默认模板 -> `ticket.sync.automation.aiClassification` 场景开关与选择项 -> `TicketLightAiService.classify_ticket_statistics` -> 工单分类统计字段回填
-- 兼容策略：历史 `aiClassification.promptContent` 保存时保留，只作为旧配置兜底；新页面不再提供正文编辑入口。
-
-## [2026-06-17] INGEST-CODE | 摄入工单自动归类排障日志增强
-- 触发：用户反馈工单同步配置中点击统计未归类调用 `/sync/auto-category/stats` 没有自动归类，需要知道为什么没执行、正在执行什么、正在处理什么数据
-- 架构层：工单域 / 同步自动化 / 轻量 AI 分类统计
-- 创建的页面：无
-- 更新的页面：`entities/services/ticket-domain.md`、`web/public/docs/2026-06-17-ticket-auto-category-debug-logs.md`、`web/public/docs/ticket-sync-automation.md`、`web/public/docs/update_history.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/controller/ticket_controller.py` / `server/modules/ticket/service/ticket_sync_service.py` / `server/modules/ticket/service/ticket_light_ai_service.py` / `web/src/views/ticket/syncAutomation/index.vue` -> 工单同步自动归类排障
-- 总共涉及页面：4
-
-## [2026-06-17] INGEST-CODE | 工单相似度检索 Qdrant Provider
-- 触发：用户反馈相似工单统计不准确，要求按标题和描述智能判断，并将向量库接入做成可配置方式。
-- 架构层：工单域 / 相似工单检索 / Embedding / Qdrant / 批量重建任务
-- 创建的页面：`web/public/docs/2026-06-17-ticket-similarity-qdrant-provider.md`
-- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`entities/data-models/ticket-core-models.md`、`flows/ticket-automation-flow.md`、`log.md`
-- 变更传播链：`TicketEmbeddingService` -> `ticket.similarity.config` Provider 配置 -> `GET /ticket/similarity/config` / `POST /ticket/similarity/rebuild` -> 工单详情、协同追问、AI 分析上下文复用相似工单结果
-- 追加：新增 `PUT /ticket/similarity/config`、菜单 `ticket.similarity.config` 和页面 `ticket/similarityConfig/index`；`sceneTriggers` 控制外部同步、远端拉取、手动新增、手动编辑、Excel 导入、关闭知识沉淀六类自动向量刷新场景。
-
-## [2026-06-17] INGEST-CODE | 工单 AI Agent 分支 worktree 隔离
-- 触发：用户反馈同一 Agent 并发分析不同工单时可能需要不同分支，并要求不影响原代码；未配置 localRepoPath 时自动创建目录并 checkout。
-- 架构层：工单域 / client_new Agent / Codex Worker / Git worktree
-- 创建的页面：`web/public/docs/2026-06-17-ticket-ai-agent-worktree-branch-isolation.md`
-- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
-- 变更传播链：`client_new/services/ticket_ai_analysis_service.py` -> 仓库映射 localRepoPath 分支校验、缺省 worktree 创建、Worker 提示词和阶段事件记录实际代码目录
-- 追加：当历史映射携带 `localRepoPath` 但该目录当前分支与 `branchName` 不一致时，Agent 会记录原因并优先基于该本地仓库创建分支固定 worktree，复用原项目 Git 配置和凭据；只有无法自动创建 worktree 时才失败。
-
-## [2026-06-16] INGEST-CODE | 工单保存接口非阻塞与按钮防重复提交
-- 触发：用户反馈工单编辑弹窗保存响应慢，接口响应前保存按钮仍可重复点击，并要求接口异步化避免阻塞其他接口。
-- 架构层：工单域 / Web 控制台 / FastAPI 事件循环 / 工单新增编辑保存链路
-- 创建的页面：`web/public/docs/2026-06-16-ticket-save-nonblocking-submit-lock.md`
-- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
-- 变更传播链：`server/modules/ticket/controller/ticket_controller.py` / `web/src/views/ticket/index.vue` -> 新增编辑保存线程池调度与弹窗提交态说明
-
-## [2026-06-16] INGEST-CODE | 工单多维表格邮箱同步幂等优化
-- 触发：用户要求外部推单入库时，如果多维表格邮箱之前已经成功同步过则不要每次重复同步，并确认推送和拉取是否都由配置控制。
-- 架构层：工单域 / 外部同步链路 / 多维表格邮箱补齐 / 内网远端拉取
-- 创建的页面：`web/public/docs/2026-06-16-ticket-bitable-email-sync-idempotent.md`
-- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`flows/ticket-external-sync-flow.md`、`log.md`
-- 变更传播链：`server/modules/ticket/service/ticket_sync_service.py` / `server/tests/test_ticket_sync_mapping_boundary.py` -> 多维邮箱同步成功标记与推拉配置边界说明
-
-## [2026-06-16] INGEST-CODE | 日志下载与工单同步接口非阻塞修复
-- 触发：用户反馈日志拉取列表点击归档地址、原始压缩包和重新下载会导致 FastAPI 服务卡住，并要求检查外部推送、内网拉取等高频工单接口。
-- 架构层：工单域 / 日志拉取 / 外部同步链路 / FastAPI 事件循环
-- 创建的页面：`web/public/docs/2026-06-16-ticket-log-pull-download-nonblocking.md`
-- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
-- 变更传播链：`server/modules/ticket/controller/ticket_controller.py` / `web/src/views/ticket/index.vue` / `web/src/views/ticket/logPullRecord/index.vue` -> 浏览器直链下载与同步服务线程池边界说明
-
-## [2026-06-16] INGEST-CODE | 工单详情顶部描述布局优化
-- 触发：用户反馈工单详情弹窗顶部详情表格中描述过长会撑变形，灰色关键字列换行会抬高短信息行；随后要求描述自动展示全部内容，并将原文和翻译分开展示、支持手动翻译。
-- 架构层：工单域 / Web 控制台 / 工单详情弹窗 / 轻量 AI 翻译
-- 创建的页面：`web/public/docs/2026-06-16-ticket-detail-summary-description-layout.md`
-- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
-- 变更传播链：`ticket_controller.py` / `ticket_service.py` / `ticket.js` / `ticket/index.vue` -> 详情顶部基础信息表格、描述独立行和手动翻译入口
-
-## [2026-06-16] INGEST-CODE | 工单 stepReason 排查过程评论同步
-- 触发：用户要求将飞书 webhook 的 `stepReason` 大文本拆分为工单评论，并支持幂等、内网同步、本地评论不被覆盖和评论附件预留。
-- 架构层：工单域 / 外部同步链路 / 评论模型 / 内网远端拉取
-- 创建的页面：`web/public/docs/2026-06-16-ticket-step-reason-comment-sync.md`
-- 创建的 SQL：`server/sql/20260616_ticket_comment_sync_source.sql`
-- 更新的页面：`web/public/docs/update_history.md`、`flows/ticket-external-sync-flow.md`、`log.md`
-- 变更传播链：`ticket_controller.py` / `ticket_sync_service.py` / `ticket_service.py` / `ticket_dao.py` / `ticket_do.py` / `ticket_vo.py` -> stepReason 评论幂等同步说明
-
-## [2026-06-16] INGEST-CODE | 工单同步重启恢复与远端拉取重试修复
-- 触发：用户反馈服务重新部署/异常重启后同步状态可能不对，远端推送可更新但内部拉取后内部数据未更新。
-- 架构层：工单域 / 外部同步链路 / 内网远端拉取 / 发布状态恢复
-- 创建的页面：`web/public/docs/2026-06-16-ticket-sync-restart-retry-fix.md`
-- 更新的页面：`web/public/docs/update_history.md`、`web/public/docs/ticket-sync-automation.md`、`flows/ticket-external-sync-flow.md`、`log.md`
-- 变更传播链：`server/modules/ticket/service/ticket_sync_service.py` / `server/modules/ticket/dao/ticket_dao.py` -> 工单同步发布状态、pending 租约与远端拉取重试说明
-
-## [2026-06-16] INGEST-CODE | 日志拉取下载来源与 POS 列表区分
-- 触发：用户要求日志拉取管理页下载优先本服务文件、缺失再走原始路径；工单详情页归档地址与原始压缩包分别下载；详情列表增加商家、门店、POSID。
-- 架构层：工单域 / 日志拉取 / 下载来源 / Web 控制台
-- 创建的页面：`web/public/docs/2026-06-16-ticket-log-pull-download-source-fix.md`
-- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
-- 变更传播链：`ticket_log_pull_service.py` / `ticket_controller.py` / `ticket.js` / `ticket/index.vue` / `logPullRecord/index.vue` -> 下载来源参数与详情页日志拉取列表展示
-
-## [2026-06-16] INGEST-CODE | 日志拉取弹窗布局与通知修复
-- 触发：用户要求日志拉取弹窗商家/门店/POSID 自动铺满整行，按数据类型切换 `modifyTime/path`，时间方式仅切割日志时显示，默认本地保存，并修复通知配置不生效。
-- 架构层：工单域 / 日志拉取 / Web 控制台 / 推送通知
-- 创建的页面：`web/public/docs/2026-06-16-ticket-log-pull-dialog-layout-notify-fix.md`
-- 更新的页面：`web/public/docs/update_history.md`、`log.md`
-- 变更传播链：`LogPullConfigFields.vue` / `LogPullNotifyConfigFields.vue` / `ticket_log_pull_service.py` -> 日志拉取提交参数清洗与结果通知
-
-## [2026-06-16] INGEST-CODE | 工单编辑历史模块与人员名称保留
-- 触发：用户反馈编辑页所属模块与当前项目模块不匹配时应原样显示/保存；1线人员和内部负责人不应重复显示 ID 选择与名称输入，无法匹配用户时应保留原始名称。
-- 架构层：工单列表 / 工单编辑表单 / 工单关系字段解析
-- 更新的页面：`web/public/docs/update_history.md`、`web/public/docs/2026-06-16-ticket-classification-statistics-fields.md`、`entities/services/ticket-domain.md`、`log.md`
-- 变更传播链：`web/src/views/ticket/index.vue` / `UserSelect.vue` / `ticket_service.py` -> 历史模块文本保留 / 人员名称单控件回显与保存
-
-## [2026-06-16] INGEST-CODE | 工单编辑模块回填与工单类型展示修复
-- 触发：用户反馈工单列表中编辑保存后模块显示为空，且工单类型编辑前显示像所属模块、编辑后才正确。
-- 架构层：工单列表 / 工单编辑表单 / 分类统计字段展示
-- 更新的页面：`web/public/docs/update_history.md`、`web/public/docs/2026-06-16-ticket-classification-statistics-fields.md`、`entities/services/ticket-domain.md`、`log.md`
-- 变更传播链：`web/src/views/ticket/index.vue` -> 编辑回填模块保护 / 提交前模块名称补齐 / 工单类型不回退旧分类
-
-## [2026-06-16] INGEST-CODE | 工单分类统计独立字段与可视化枚举配置
-- 触发：用户要求按 `D:\xj\Documents\工单分类统计设计.txt` 实现工单分类统计拆维，并将统计状态/枚举设计为可配置且可视化配置。
-- 架构层：工单域 / 工单统计 / 同步自动化配置 / Web 控制台
-- 创建的页面：`web/public/docs/2026-06-16-ticket-classification-statistics-fields.md`
-- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`entities/data-models/ticket-core-models.md`、`entities/enums/ticket-enums.md`、`log.md`
-- 变更传播链：`ticket.sync.automation.statClassification` -> 工单表独立统计字段 -> 工单列表/流转/RCA/统计页展示
-
-## [2026-06-15] INGEST-CODE | 远端拉取状态与内部负责人映射修复
-- 触发：用户反馈内网拉取公网工单后状态仍显示公网原始文案，且公网有内部负责人但内网缺失。
-- 架构层：工单域 / 外部同步链路 / 远端拉取入库
-- 创建的页面：`web/public/docs/2026-06-15-ticket-remote-pull-status-owner-mapping.md`
-- 更新的页面：`web/public/docs/update_history.md`、`flows/ticket-external-sync-flow.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_sync_service.py` -> 远端拉取状态与内部负责人映射说明
-- 总共涉及页面：4
-
-## [2026-06-15] INGEST-CODE | 工单协同追问触发 AI 修复
-- 触发：用户反馈工单详情页 `协同/AI` 中追问有保存输入内容，但没有发起 AI 分析
-- 架构层：工单域 / AI Worker 编排 / 前端详情页
-- 创建的页面：`web/public/docs/2026-06-15-ticket-message-run-ai-trigger-fix.md`
-- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_service.py` / `web/src/views/ticket/index.vue` -> 工单协同追问触发 AI 说明
-- 总共涉及页面：4
-
-## [2026-06-15] INGEST-CODE | 工单 AI 整包日志摘要优化
-- 触发：用户询问几十 MB 日志是否完整给 AI 分析，担心 token 消耗过高。
-- 架构层：client_new Agent / 工单 AI 分析 / 日志整包处理
-- 创建的页面：`web/public/docs/2026-06-15-ticket-ai-log-digest-optimization.md`
-- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`client_new/services/ticket_ai_analysis_service.py` / `server/modules/ticket/service/ticket_ai_analysis_service.py` -> 工单 AI 日志整包摘要说明
-- 总共涉及页面：4
-
-## [2026-06-15] INGEST-CODE | Agent Codex CLI 执行链路修复
-- 触发：用户反馈 Windows Agent 安装 Codex 桌面应用后，工单 AI 分析误用桌面应用 `codex.exe`、弹出 cmd 窗口，且账号并发限制错误被业务日志污染。
-- 架构层：client_new Agent / 工单 AI 分析 / Codex CLI 执行
-- 创建的页面：`web/public/docs/2026-06-15-agent-codex-cli-runtime-fix.md`
-- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`client_new/services/ticket_ai_analysis_service.py` / `client_new/model/config.py` -> Agent Codex CLI 执行修复说明
-- 总共涉及页面：4
-
-## [2026-06-15] INGEST-CODE | 日志拉取重新拉取参数恢复兼容
-- 触发：用户反馈工单详情页日志拉取记录点击“重新拉取”时报“当前记录缺少可重新拉取的原始参数”。
-- 架构层：工单域 / 日志拉取 / 历史记录兼容
-- 创建的页面：`web/public/docs/2026-06-15-ticket-log-pull-retry-payload-fallback.md`
-- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_log_pull_service.py` -> 重新拉取参数恢复说明
-- 总共涉及页面：4
-
-## [2026-06-15] INGEST-CODE | API Key 使用审计非阻断处理
-- 触发：用户反馈远端推单偶发 MySQL 2013，堆栈显示失败点为 API Key 鉴权阶段更新 `sys_api_key.last_used_ip/last_used_time`。
-- 架构层：认证鉴权 / API Key / 工单外部同步入口
-- 创建的页面：`web/public/docs/2026-06-15-api-key-usage-audit-nonblocking.md`
-- 更新的页面：`web/public/docs/update_history.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/module_admin/service/api_key_service.py` -> API Key 使用审计非阻断说明
-- 总共涉及页面：3
-
-## [2026-06-15] INGEST-CODE | 工单动态工作流状态与远端模块同步修复
-- 触发：用户反馈远端推送 `ticketModle` 变化未正确更新，以及工作流新增/修改状态后工单流转无法选择新增状态。
-- 架构层：工单域 / 外部同步链路 / 工作流流转 / Web 控制台
-- 创建的页面：`web/public/docs/2026-06-15-ticket-workflow-dynamic-status-and-remote-module.md`
-- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`flows/ticket-workflow-routing.md`、`flows/ticket-external-sync-flow.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/controller/ticket_controller.py` / `server/modules/ticket/service/ticket_sync_service.py` / `web/src/views/ticket/index.vue` -> 工单动态状态与远端模块同步文档
-- 总共涉及页面：6
-
-## [2026-06-15] INGEST-CODE | 新增专题工单会话状态统计定时任务
-- 触发：用户要求根据 `D:\xj\Downloads\topic_ticket_stats.py` 将内部逻辑实现在当前项目的定时任务中，并通过任务参数配置所需信息。
-- 架构层：工单域 / 任务调度 / 飞书群消息统计
-- 创建的页面：`web/public/docs/2026-06-15-ticket-topic-stats-scheduler.md`
-- 更新的页面：`web/public/docs/update_history.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_topic_stats_service.py` / `server/module_task/scheduler_maintenance.py` -> 专题统计定时任务文档
-- 总共涉及页面：3
-
-## [2026-06-12] INGEST-CODE | 工单群消息@人补强（模板别名 + 人员对象邮箱解析）
-- 触发：用户要求外部推单/远端拉取发群时，按模板决定是否 @ 报告人与当前责任人，并通过邮箱查询飞书 `open_id` 稳定 @ 人。
-- 架构层：工单域 / 外部同步链路 / 飞书通知
-- 创建的页面：`web/public/docs/2026-06-12-ticket-group-mention-template-and-person-email-compat.md`
-- 更新的页面：`web/public/docs/update_history.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/controller/ticket_controller.py` / `server/modules/ticket/service/ticket_sync_notify_service.py` -> 工单通知链路文档
-- 总共涉及页面：3
-
-## [2026-06-12] INGEST-CODE | 自动群推送状态条件改为可视化配置
-- 触发：用户要求将自动群推送的状态判断从后端写死逻辑改为可视化配置，并确认外部推单/远端拉取都生效且不影响手动推送。
-- 架构层：工单域 / 同步自动化配置 / 群消息通知
-- 创建的页面：`web/public/docs/2026-06-12-ticket-group-auto-push-status-condition-config.md`
-- 更新的页面：`web/public/docs/ticket-sync-automation.md`、`web/public/docs/update_history.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_sync_service.py` / `web/src/views/ticket/syncAutomation/index.vue` -> 工单同步配置文档
-- 总共涉及页面：4
-
-## [2026-06-11] INGEST-CODE | 修复外部推单秒级重复导致群消息重复发送
-- 触发：用户反馈外部同工单短时间重复推送时，群消息仍会重复发送，要求“收到后立即判重”。
-- 架构层：工单域 / 外部同步链路 / 群消息通知
-- 创建的页面：`web/public/docs/2026-06-11-ticket-external-rapid-duplicate-dedup-lock.md`
-- 更新的页面：`web/public/docs/ticket-sync-automation.md`、`web/public/docs/update_history.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_sync_service.py` -> 工单同步与群推送幂等文档
-- 总共涉及页面：4
-
-## [2026-06-11] INGEST-CODE | 修复按人催办过滤公式导致飞书参数异常
-- 触发：用户反馈“按人催办通知”一旦填写过滤公式，调用飞书接口即报参数异常。
-- 架构层：工单域 / 飞书通知 / 多维表格查询
-- 创建的页面：`web/public/docs/2026-06-11-person-reminder-filter-formula-fix.md`
-- 更新的页面：`web/public/docs/update_history.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_sync_notify_service.py` -> 工单通知链路文档
-- 总共涉及页面：3
-
-## [2026-06-10] INGEST-CODE | AI配置中心默认提示词补齐（自动分类/日志参数提取）
-- 触发：用户反馈 AI 配置中心“自动分类提示词、日志参数提取提示词”默认无法选择，要求系统默认插入可选模板，内容可为空以便后续填写。
-- 架构层：系统管理 / AI配置中心 / 提示词模板
-- 创建的页面：`web/public/docs/2026-06-10-ai-config-default-common-prompts.md`
-- 更新的页面：`web/public/docs/update_history.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/module_admin/service/ai_prompt_template_service.py` / `server/module_admin/service/ai_config_service.py` -> AI配置中心文档
-- 总共涉及页面：3
-
-## [2026-06-10] INGEST-CODE | 工单通知补强（优先级分流 + 汇总统计 + 统一飞书凭证）
-- 触发：用户提供“工单通知相关”需求，要求补齐优先级分流发群、按人催办、定时汇总统计、统一 app_id/app_secret 与配置可视化。
-- 架构层：工单域 / 飞书通知 / 任务调度 / Web 控制台
-- 创建的页面：`web/public/docs/2026-06-10-ticket-notify-routing-and-summary.md`
-- 更新的页面：`web/public/docs/ticket-sync-automation.md`、`web/public/docs/update_history.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_sync_notify_service.py` / `server/modules/ticket/service/ticket_sync_service.py` / `server/modules/ticket/controller/ticket_controller.py` / `server/modules/ticket/entity/vo/ticket_vo.py` / `server/module_task/scheduler_maintenance.py` / `web/src/views/ticket/syncAutomation/index.vue` / `web/src/api/ticket/ticket.js` -> 工单域知识页
-- 总共涉及页面：4
-
-## [2026-06-10] INGEST-CODE | 修复日志拉取列表 modify_time 字段异常
-- 触发：用户反馈工单列表页报错 `'TicketLogPullRecord' object has no attribute 'modify_time'`
-- 架构层：工单域 / 日志拉取
-- 创建的页面：无
-- 更新的页面：`web/public/docs/update_history.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_log_pull_service.py` -> 工单域知识页
-- 总共涉及页面：2
-
-## [2026-06-10] INGEST-CODE | 修复日志拉取弹窗关联工单回填缺失
-- 触发：用户反馈日志拉取弹窗中关联工单后，商家ID/门店/POS未自动回填。
-- 架构层：工单域 / 日志拉取 / Web 控制台
-- 创建的页面：无
-- 更新的页面：`web/public/docs/update_history.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`web/src/views/ticket/index.vue` / `web/src/views/ticket/logPullRecord/index.vue` / `server/modules/ticket/entity/vo/ticket_log_pull_vo.py` / `server/modules/ticket/service/ticket_log_pull_service.py` -> 工单域知识页
-- 总共涉及页面：2
-
-## [2026-06-10] INGEST-CODE | 工单自动拉日志门槛 + 自动分类 + 日志弹窗回填
-- 触发：用户要求自动拉日志必须参数齐全才执行，并新增工单自动分类能力（含批量重跑），同时增强日志拉取弹窗回填与“日志成功后版本号自动回填”。
-- 架构层：工单域 / 外部同步链路 / 轻量 AI 配置中心 / Web 控制台
-- 创建的页面：`web/public/docs/2026-06-10-ticket-auto-logpull-and-auto-category.md`
-- 更新的页面：`web/public/docs/ticket-sync-automation.md`、`web/public/docs/update_history.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_sync_service.py` / `server/modules/ticket/service/ticket_log_pull_service.py` / `server/modules/ticket/service/ticket_service.py` / `server/modules/ticket/service/ticket_light_ai_service.py` / `server/modules/ticket/controller/ticket_controller.py` / `server/modules/ticket/entity/vo/ticket_vo.py` / `server/module_admin/service/ai_config_service.py` / `server/module_admin/entity/vo/ai_config_vo.py` / `web/src/views/system/aiconfig/index.vue` / `web/src/views/ticket/index.vue` / `web/src/views/ticket/logPullRecord/index.vue` / `web/src/components/ticket/LogPullConfigFields.vue` / `web/src/api/ticket/ticket.js` -> 工单域知识页
-- 总共涉及页面：4
-
-## [2026-06-10] INGEST-CODE | 工单通知系统（群消息推送 + 按人催办）落地
-- 触发：用户要求基于飞书多维表格按人催办、支持工单群消息推送、并将同步链路翻译开关收敛到清晰配置。
-- 架构层：工单域 / 外部同步链路 / 飞书通知 / 任务调度 / Web 控制台
-- 创建的页面：无
-- 更新的页面：`web/public/docs/ticket-sync-automation.md`、`web/public/docs/update_history.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_sync_notify_service.py` / `server/modules/ticket/service/ticket_sync_service.py` / `server/modules/ticket/controller/ticket_controller.py` / `server/module_task/scheduler_maintenance.py` / `web/src/views/ticket/syncAutomation/index.vue` / `web/src/views/system/aiconfig/index.vue` -> 工单域知识页
-- 总共涉及页面：3
-
-## [2026-06-09] INGEST-CODE | 修复日志拉取弹窗门店联动不重新查询
-- 触发：用户反馈在日志拉取弹窗中输入或选择商家后，门店下拉没有只显示对应商家的门店。
-- 架构层：工单域 / 日志拉取 / Web 控制台
-- 创建的页面：无
-- 更新的页面：`web/public/docs/ticket-log-pull-design.md`、`web/public/docs/update_history.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/controller/ticket_controller.py` / `server/modules/ticket/service/ticket_log_pull_service.py` / `web/src/api/ticket/ticket.js` / `web/src/components/ticket/LogPullConfigFields.vue` -> 工单域知识页
-- 总共涉及页面：3
-
-## [2026-06-09] INGEST-CODE | 修复门店配置列表分页数据读取层级错误
-- 触发：用户反馈门店配置页面查询后后端已返回数据，但前端列表不显示。
-- 架构层：工单域 / 日志拉取 / Web 控制台
-- 创建的页面：无
-- 更新的页面：`web/public/docs/update_history.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`web/src/views/ticket/logPullRecord/index.vue` -> 工单域知识页
-- 总共涉及页面：2
-
-## [2026-06-09] INGEST-CODE | 修复门店配置导入误去重与大文件导入卡顿
-- 触发：用户反馈 `/ticket/log-pull/store-configs/import` 上传 3K 门店配置后只剩少量记录，同时导入期间影响其他服务可用性。
-- 架构层：工单域 / 日志拉取 / 门店配置导入 / 知识库同步
-- 创建的页面：无
-- 更新的页面：`entities/services/ticket-domain.md`、`web/public/docs/ticket-log-pull-design.md`、`web/public/docs/update_history.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_log_pull_service.py` / `server/modules/ticket/dao/ticket_log_pull_dao.py` -> 工单域知识页
-- 总共涉及页面：4
-
-## [2026-06-05] INGEST-CODE | 日志拉取新增门店配置导入与项目商家映射
-- 触发：用户要求给日志拉取页面增加门店信息导入入口，支持增量/覆盖导入，并补充项目到商户编号的映射和链路日志。
-- 架构层：工单域 / 日志拉取 / Web 控制台 / 知识库同步
-- 创建的页面：无
-- 更新的页面：`entities/services/ticket-domain.md`、`web/public/docs/ticket-log-pull-design.md`、`web/public/docs/update_history.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/entity/do/ticket_log_pull_do.py` / `server/modules/ticket/entity/vo/ticket_log_pull_vo.py` / `server/modules/ticket/service/ticket_log_pull_service.py` / `server/modules/ticket/controller/ticket_controller.py` / `server/modules/ticket/dao/ticket_log_pull_dao.py` / `web/src/views/ticket/logPullRecord/index.vue` / `web/src/views/ticket/index.vue` -> 工单域知识页
-- 总共涉及页面：4
-
-## [2026-05-31] INGEST-CODE | 工单外部同步与内网拉取链路落地
-- 触发：用户需要双环境部署下的工单同步能力，要求知道哪些数据已被某个内网系统拉取过，并在同步后自动识别归属信息、匹配类似工单、按条件串联日志拉取与 AI 分析，同时记录执行失败步骤。
-- 架构层：工单域 / 外部系统集成 / 自动化链路 / 系统参数配置
-- 创建的页面：`flows/ticket-external-sync-flow.md`
-- 更新的页面：`entities/services/ticket-domain.md`、`index.md`、`log.md`、`web/public/docs/ticket-sync-automation.md`、`web/public/docs/update_history.md`
-- 创建的双向链接：2 对
-- 变更传播链：`server/modules/ticket/controller/ticket_controller.py` / `server/modules/ticket/service/ticket_sync_service.py` / `server/modules/ticket/dao/ticket_dao.py` / `server/modules/ticket/entity/vo/ticket_vo.py` / `server/modules/ticket/service/ticket_service.py` / `server/modules/ticket/perms.py` -> `wiki/flows/ticket-external-sync-flow.md` -> `wiki/entities/services/ticket-domain.md`
-- 总共涉及页面：6
-
-## [2026-05-31] INGEST-CODE | 日志拉取页面商家门店改为参数配置联动下拉
-- 触发：用户要求日志拉取页面的商家、门店改为可配置并沿用现有服务端参数配置，且商家与门店联动。
-- 架构层：工单域 / 日志拉取 / 系统参数配置 / Web 控制台
-- 创建的页面：无
-- 更新的页面：`entities/services/ticket-domain.md`、`web/public/docs/ticket-log-pull-design.md`、`web/public/docs/update_history.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_log_pull_service.py` / `server/modules/ticket/controller/ticket_controller.py` / `server/modules/ticket/entity/vo/ticket_log_pull_vo.py` / `web/src/api/ticket/ticket.js` / `web/src/views/ticket/logPullRecord/index.vue` -> 工单域知识页
-- 总共涉及页面：4
-
-## [2026-05-29] INGEST-CODE | 定时任务新增线程/进程执行方式并拆分 Worker
-- 触发：用户要求按任务配置选择线程或进程执行，并落地长期稳定方案，去掉业务层二级 spawn 子进程
-- 架构层：任务调度域 / Celery Worker / 任务执行模型
-- 创建的页面：无
-- 更新的页面：`entities/services/task-scheduler-domain.md`、`entities/data-models/task-core-models.md`、`docs/update_history.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/module_task/celery_job_models.py` / `server/module_task/celery_job_service.py` / `server/config/get_db.py` / `server/supervisord.conf` / `web/src/views/monitor/job/index.vue` / `web/src/views/qtr/job/index.vue` -> 任务调度域知识页
-- 总共涉及页面：3
-
-## [2026-05-29] INGEST-CODE | 临时统一 Celery 任务为线程内直执行
-- 触发：用户要求先排除 Linux 下业务子进程 `spawn` 与 IPC 干扰，确认任务逻辑在线程直执行模式下是否正常
-- 架构层：任务调度域 / Celery Worker / 任务执行模型
-- 创建的页面：无
-- 更新的页面：`entities/services/task-scheduler-domain.md`、`entities/data-models/task-core-models.md`、`docs/update_history.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/module_task/celery_tasks.py` -> 任务调度域知识页
-- 总共涉及页面：3
-
-## [2026-05-29] INGEST-CODE | 修复 Windows 下 Celery 业务子进程导入失败
-- 触发：用户在 Windows 开发环境执行定时任务时，Worker 已收到任务，但二级 `spawn` 子进程启动阶段报 `ModuleNotFoundError: No module named 'module_task'`
-- 架构层：任务调度域 / Celery Worker / Windows 多进程导入路径
-- 创建的页面：无
-- 更新的页面：`entities/services/task-scheduler-domain.md`、`entities/data-models/task-core-models.md`、`docs/update_history.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/module_task/celery_tasks.py` -> 任务调度域知识页
-- 总共涉及页面：3
-
-## [2026-05-29] INGEST-CODE | 修复定时任务子进程结果回传竞态
-- 触发：用户反馈定时任务执行记录显示“子进程未返回结果”，但应用日志里没有异常堆栈
-- 架构层：任务调度域 / Celery Worker / 子进程 IPC
-- 创建的页面：无
-- 更新的页面：`entities/services/task-scheduler-domain.md`、`entities/data-models/task-core-models.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/module_task/celery_tasks.py` -> 任务调度域知识页
-- 总共涉及页面：2
-
-## [2026-05-29] INGEST-CODE | 落地 AI 分析提示词分层设计
-- 触发：用户要求直接落地“AI 分析提示词分层设计方案”，希望项目/模块拥有默认提示词，且提交分析时允许额外说明
-- 架构层：工单域 / AI 提示词组装 / 前端提交弹窗
-- 创建的页面：无
-- 更新的页面：`entities/services/ticket-domain.md`、`entities/data-models/ticket-core-models.md`、`docs/update_history.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_prompt_service.py` / `server/modules/ticket/service/ticket_ai_analysis_service.py` / `server/modules/ticket/service/ticket_service.py` / `web/src/views/ticket/index.vue` -> 工单域知识页
-- 总共涉及页面：3
-
-## [2026-05-28] INGEST-CODE | 调整工单 AI 仓库映射优先级到 Agent 本地配置
-- 触发：用户指出工单 AI 仓库映射里的工作区根目录和本地仓库路径更像 Agent 本地配置，要求服务端改为非必填，并在 Agent 本地配置存在时始终以本地配置为准
-- 架构层：工单域 / Agent 编排 / 新版客户端
-- 创建的页面：无
-- 更新的页面：`entities/services/ticket-domain.md`、`entities/data-models/ticket-core-models.md`、`docs/update_history.md`
-- 创建的双向链接：0 对
-- 变更传播链：`client_new/services/ticket_ai_analysis_service.py` / `client_new/ui/pages/agent_page.py` / `web/src/views/ticket/aiRepoMapping/index.vue` -> 工单域知识页
-- 总共涉及页面：3
-
-## [2026-05-27] INGEST-CODE | 修复 Celery 任务长执行锁过期与失联状态恢复
-- 触发：用户反馈 Celery Worker 异常后任务状态会一直停留在 running，且无法再次手动执行；另有 2 小时任务在 `lock_ttl_seconds=3600` 下执行到 1 小时后又被自动重复派发
-- 架构层：任务调度域 / Redis 锁 / 运行态心跳 / 手动终止
-- 创建的页面：无
-- 更新的页面：`entities/services/task-scheduler-domain.md`、`entities/data-models/task-core-models.md`、`docs/update_history.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/module_task/celery_tasks.py` / `server/module_task/celery_job_service.py` -> 任务调度域知识页
-- 总共涉及页面：3
-
-## [2026-05-27] INGEST-CODE | 调整 Celery 执行日志为启动写入、结束回填
-- 触发：用户怀疑存在其他触发途径，希望能在任务执行中直接看到是谁触发、何时进入 running；现有执行日志只在任务完成后写入，导致运行中缺少数据库记录
-- 架构层：任务调度域 / 执行日志生命周期
-- 创建的页面：无
-- 更新的页面：`entities/services/task-scheduler-domain.md`、`entities/data-models/task-core-models.md`、`docs/update_history.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/module_task/celery_tasks.py` / `server/module_task/celery_job_service.py` -> 任务调度域知识页
-- 总共涉及页面：3
-
-## [2026-05-26] INGEST-CODE | 修复工单 AI 分析 WebSocket loop 归属错误
-- 触发：用户先反馈工单 AI 分析失败后重试时任务长期停留在“进行中”，修复后又暴露出发起分析时报 `got Future attached to a different loop`
-- 架构层：工单域 / Agent 编排 / 异步事件循环
-- 创建的页面：`docs/2026-05-26-ticket-ai-analysis-future-threadsafe-result.md`
-- 更新的页面：`entities/services/ticket-domain.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/module_qtr/service/agent_service.py` / `server/module_qtr/controller/agent_controller.py` -> 工单域知识页
-- 总共涉及页面：2
-
-## [2026-05-26] INGEST-CODE | 修复 AI 分析期间 Agent 事件循环被阻塞导致断连
-- 触发：用户反馈启动 AI 分析时 Agent 经常断开，怀疑是大文件占用连接过久，要求在不改数据流前提下定位根因并采用稳定方案处理
-- 架构层：工单域 / Agent 编排 / 新版客户端
-- 创建的页面：无
-- 更新的页面：`entities/services/ticket-domain.md`、`flows/ticket-automation-flow.md`、`docs/ticket_system_phase1.md`、`docs/update_history.md`
-- 创建的双向链接：0 对
-- 变更传播链：`client_new/services/ticket_ai_analysis_service.py` / `client_new/server/agent_server.py` / `server/module_qtr/controller/agent_controller.py` / `server/module_qtr/service/agent_service.py` / `server/modules/ticket/service/ticket_ai_analysis_service.py` -> 工单域知识页
-- 总共涉及页面：4
-
-## [2026-05-20] INIT-CODE | 初始化 Wiki 基础结构
-- 触发：用户执行 `$llm-wiki init`
-- 架构层：知识库初始化
-- 创建的页面：`overview.md`、`purpose.md`、`concepts/architecture-overview.md`、`entities/services/backend-application.md`、`entities/components/frontend-bootstrap.md`、`flows/http-api-entrypoint.md`、`schema.md`、`index.md`
-- 更新的页面：无
-- 创建的双向链接：13 对
-- 变更传播链：`README.md`/`server/server.py`/`server/config/env.py`/`web/src/main.js` -> Wiki 总览与入口页
-- 总共涉及页面：8
-
-## [2026-05-20] INGEST-CODE | 摄入 client 与 client_new 模块
-- 触发：用户要求摄入 `client/` 与 `client_new/` 模块
-- 架构层：桌面客户端层
-- 创建的页面：`concepts/desktop-client-architecture.md`、`entities/services/legacy-flet-client.md`、`entities/services/new-pyside-client.md`、`entities/components/legacy-client-bootstrap.md`、`entities/components/new-client-bootstrap.md`
-- 更新的页面：`index.md`
-- 创建的双向链接：10 对
-- 变更传播链：`client/src/main.py`/`client/src/navigationMenu.py`/`client_new/main.py`/`client_new/ui/main_window.py` -> 客户端知识页
-- 总共涉及页面：6
-
-## [2026-05-20] INGEST-CODE | 摄入项目其余模块知识库
-- 触发：用户要求完成项目中所有模块知识库创建
-- 架构层：后端平台 / Web 控制台 / 旧版客户端 / 新版客户端
-- 创建的页面：`concepts/module-landscape.md`、`entities/components/server-infrastructure.md`、`entities/services/admin-domain.md`、`entities/services/hrm-domain.md`、`entities/services/qtr-domain.md`、`entities/services/task-scheduler-domain.md`、`entities/services/ticket-domain.md`、`entities/components/web-shell.md`、`entities/services/web-feature-domains.md`、`entities/components/legacy-client-shell.md`、`entities/components/legacy-client-runtime.md`、`entities/services/legacy-client-features.md`、`entities/components/new-client-shell.md`、`entities/components/new-client-runtime.md`、`entities/services/new-client-services.md`、`entities/data-models/admin-core-models.md`、`entities/data-models/hrm-core-models.md`、`entities/data-models/task-core-models.md`、`entities/data-models/ticket-core-models.md`、`entities/enums/hrm-enums.md`、`entities/enums/ticket-enums.md`
-- 更新的页面：`index.md`、`overview.md`、`purpose.md`
-- 创建的双向链接：28 对
-- 变更传播链：`server/` / `web/src/` / `client/src/` / `client_new/` -> 模块全景图与各域页面
-- 总共涉及页面：24
-
-## [2026-05-20] INGEST-CODE | 摄入工单项目/参数配置/流转路由改造
-- 触发：用户要求将日志拉取地址与 Cookie 迁移到参数配置、工单归属改为测试项目/模块、状态流转支持默认处理人与通知预留
-- 架构层：工单域 / HRM 测试管理域 / 系统参数配置
-- 创建的页面：`flows/ticket-workflow-routing.md`
-- 更新的页面：`entities/services/ticket-domain.md`、`entities/data-models/ticket-core-models.md`、`entities/enums/ticket-enums.md`、`index.md`
-- 创建的双向链接：7 对
-- 变更传播链：`server/modules/ticket/service/ticket_service.py` / `server/modules/ticket/service/ticket_log_pull_service.py` / `server/modules/ticket/controller/ticket_controller.py` / `web/src/views/ticket/index.vue` / `web/src/views/ticket/workflow/index.vue` -> 工单域知识页与流转流程页
-- 总共涉及页面：5
-
-## [2026-05-20] INGEST-CODE | 摄入工单日志弹窗与时间范围收紧改造
-- 触发：用户要求将日志展示改为弹窗，日志时间范围必填，并且只读取 `*_pos.log*` 日志
-- 架构层：工单域 / Web 控制台
-- 创建的页面：无
-- 更新的页面：`entities/services/ticket-domain.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/entity/vo/ticket_log_pull_vo.py` / `server/modules/ticket/service/ticket_log_pull_service.py` / `web/src/views/ticket/index.vue` -> 工单域知识页
-- 总共涉及页面：1
-
-## [2026-05-21] INGEST-CODE | 摄入工单日志实时重截查看改造
-- 触发：用户要求在日志弹窗里默认查看入库内容，仅在查看原始文档时联动显示本次截取范围并支持按调整后的时间实时重截查看
-- 架构层：工单域 / Web 控制台
-- 创建的页面：无
-- 更新的页面：`entities/services/ticket-domain.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/controller/ticket_controller.py` / `server/modules/ticket/service/ticket_log_pull_service.py` / `server/modules/ticket/entity/vo/ticket_log_pull_vo.py` / `web/src/views/ticket/index.vue` -> 工单域知识页
-- 总共涉及页面：1
-
-## [2026-05-21] INGEST-CODE | 摄入工单日志提交弹窗与提示按钮改造
-- 触发：用户要求把日志拉取提交区域改为弹窗，参数配置入口改为通用提示按钮，日志页只保留记录列表
-- 架构层：工单域 / Web 控制台 / 通用组件
-- 创建的页面：`docs/2026-05-21-ticket-log-submit-dialog-prompt-button.md`
-- 更新的页面：`entities/services/ticket-domain.md`
-- 创建的双向链接：0 对
-- 变更传播链：`web/src/components/PromptButton/index.vue` / `web/src/views/ticket/index.vue` / `web/src/main.js` -> 工单域知识页
-- 总共涉及页面：2
-
-## [2026-05-21] INGEST-CODE | 摄入工单项目选项状态修复与公共项目管理说明
-- 触发：用户反馈新增工单时项目/模块下拉为空，需要确认是否复用公共项目管理
-- 架构层：工单域 / HRM 测试管理域
-- 创建的页面：无
-- 更新的页面：`entities/services/ticket-domain.md`、`docs/2026-05-20-ticket-param-config-workflow-change.md`、`web/public/docs/ticket_system_phase1.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_service.py` / `server/modules/ticket/service/ticket_import_service.py` -> 工单域知识页
-- 总共涉及页面：3
-
-## [2026-05-21] INGEST-CODE | 摄入工单事件JSON安全序列化修复
-- 触发：用户在按时间点提交日志时，工单事件写入因包含 datetime 导致 JSON 序列化失败
-- 架构层：工单域
-- 创建的页面：`docs/2026-05-21-ticket-event-data-json-safe.md`
-- 更新的页面：`entities/services/ticket-domain.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/dao/ticket_dao.py` -> 工单域知识页
-- 总共涉及页面：2
-
-## [2026-05-21] INGEST-CODE | 修复日志拉取事件写入绕过 JSON 安全转换的问题
-- 触发：用户反馈提交日志拉取任务仍然因 datetime 进入 event_data 而报错
-- 架构层：工单域
-- 创建的页面：无
-- 更新的页面：`entities/services/ticket-domain.md`、`docs/2026-05-21-ticket-event-data-json-safe.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_log_pull_service.py` -> 工单域知识页
-- 总共涉及页面：2
-
-## [2026-05-21] INGEST-CODE | 摄入日志按时间范围完整入库与换行开关改造
-- 触发：用户要求日志按时间范围完整入库，不要静默截断，并支持默认不换行查看
-- 架构层：工单域 / Web 控制台
-- 创建的页面：`docs/2026-05-21-ticket-event-data-json-safe.md`
-- 更新的页面：`entities/services/ticket-domain.md`、`docs/ticket-log-pull-design.md`、`web/public/docs/ticket_system_phase1.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_log_pull_service.py` / `web/src/views/ticket/index.vue` / `server/modules/ticket/entity/vo/ticket_log_pull_vo.py` -> 工单域知识页
-- 总共涉及页面：4
-
-## [2026-05-21] INGEST-CODE | 摄入工单日志前端解压展示改造
-- 触发：用户说明后端仅返回压缩结果，要求前端在显示时自行解压
-- 架构层：工单域 / Web 控制台
-- 创建的页面：`docs/2026-05-21-ticket-log-content-decompress.md`
-- 更新的页面：`entities/services/ticket-domain.md`、`docs/ticket-log-pull-design.md`、`web/public/docs/ticket_system_phase1.md`
-- 创建的双向链接：0 对
-- 变更传播链：`web/src/views/ticket/index.vue` -> 工单域知识页
-- 总共涉及页面：4
-
-## [2026-05-21] INGEST-CODE | 摄入工单日志记录级重拉重下重截改造
-- 触发：用户要求在日志拉取列表和详情页增加重新拉取、重新下载、重新截取功能
-- 架构层：工单域 / Web 控制台
-- 创建的页面：`docs/2026-05-21-ticket-log-retry-redownload-reextract.md`
-- 更新的页面：`entities/services/ticket-domain.md`、`docs/ticket-log-pull-design.md`、`web/public/docs/ticket_system_phase1.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_log_pull_service.py` / `server/modules/ticket/controller/ticket_controller.py` / `web/src/views/ticket/index.vue` / `web/src/api/ticket/ticket.js` -> 工单域知识页
-- 总共涉及页面：4
-
-## [2026-05-22] INGEST-CODE | 摄入工单AI分析任务与仓库映射能力
-- 触发：用户要求根据最终方案实现工单自动分析、调用 Codex Worker 回写结果，并增加版本/仓库/分支映射管理
-- 架构层：工单域 / AI Worker 编排 / Web 控制台
-- 创建的页面：`docs/2026-05-22-ticket-ai-analysis-final-solution.md`
-- 更新的页面：`entities/services/ticket-domain.md`、`entities/data-models/ticket-core-models.md`、`entities/enums/ticket-enums.md`、`web/public/docs/ticket_system_phase1.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_ai_analysis_service.py` / `server/modules/ticket/dao/ticket_ai_dao.py` / `server/modules/ticket/controller/ticket_controller.py` / `web/src/views/ticket/index.vue` / `web/src/api/ticket/ticket.js` -> 工单域知识页
-- 总共涉及页面：5
-
-## [2026-05-22] INGEST-CODE | 摄入工单表单与 AI 流程联动调整
-- 触发：用户要求修复 TicketStatusHistory 序列化报错，并将工单号、版本号、仓库映射菜单和项目/模块联动纳入最终业务流程
-- 架构层：工单域 / AI Worker 编排 / Web 控制台
-- 创建的页面：`docs/2026-05-22-ticket-form-and-ai-flow-update.md`
-- 更新的页面：`entities/services/ticket-domain.md`、`entities/data-models/ticket-core-models.md`、`web/public/docs/ticket_system_phase1.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/dao/ticket_dao.py` / `server/modules/ticket/service/ticket_service.py` / `server/modules/ticket/service/ticket_ai_analysis_service.py` / `web/src/views/ticket/index.vue` / `web/src/views/ticket/ai-repo-mapping/index.vue` -> 工单域知识页
-- 总共涉及页面：5
-
-## [2026-05-22] INGEST-CODE | 修复工单分析序列化与模块/路由联动兜底
-- 触发：用户反馈提交分析仍报 `TicketStatusHistory` 序列化错误，且模块列表为空、AI 仓库映射路由需要改为驼峰路径
-- 架构层：工单域 / HRM 测试管理域 / Web 控制台
-- 创建的页面：无
-- 更新的页面：`entities/services/ticket-domain.md`、`docs/2026-05-22-ticket-form-and-ai-flow-update.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/dao/ticket_dao.py` / `server/modules/ticket/service/ticket_service.py` / `server/modules/ticket/service/ticket_ai_analysis_service.py` / `server/modules/ticket/perms.py` / `web/src/router/index.js` -> 工单域知识页
-- 总共涉及页面：2
-
-## [2026-05-22] INGEST-CODE | 摄入工单AI分析阶段日志与失败原因回写
-- 触发：用户要求 AI 分析失败时能在系统日志里看到具体执行到哪一步、哪一步失败以及异常堆栈，数据库仅保留最后失败原因
-- 架构层：工单域 / AI Worker 编排
-- 创建的页面：无
-- 更新的页面：`entities/services/ticket-domain.md`、`docs/2026-05-22-ticket-form-and-ai-flow-update.md`
-- 创建的双向链接：0 对
 ## [2026-07-01] INGEST-CODE | 工单列表表头排序
+
 - 触发：用户要求工单列表从创建时间排序改为默认按提交时间倒序，并在表头增加按字段排序能力，同时确认当前可排序字段范围。
 - 架构层：工单域 / Web 控制台 / 列表分页查询
 - 创建的页面：`web/public/docs/2026-07-01-ticket-list-header-sort.md`
@@ -2241,7 +1992,424 @@ updated: 2026-08-25
 - 变更传播链：`server/modules/ticket/service/ticket_ai_analysis_service.py` -> 工单域知识页
 - 总共涉及页面：2
 
+## [2026-07-01] INGEST-CODE | 飞书多维表格主动拉取分页循环修复
+
+- 触发：用户反馈主动拉取实际 4K 多记录但分页日志超过 100 页，且 `page_token` 固定不变，存在无限循环风险。
+- 架构层：工单域 / 飞书多维表格集成 / 同步自动化配置
+- 创建的页面：`web/public/docs/2026-07-01-ticket-bitable-pagination-loop-fix.md`
+- 更新的页面：`server/modules/ticket/service/ticket_sync_notify_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`、`wiki/flows/ticket-external-sync-flow.md`
+- 创建的双向链接：0 对
+- 变更传播链：`TicketSyncNotifyService.query_bitable_records` -> 飞书 `records/search` 分页参数位置 -> 主动拉取 / 按人催办 / 汇总统计多维表格数据源。
+- 总共涉及页面：6
+
+## [2026-06-30] INGEST-CODE | 后台任务与定时任务日志 tid 补齐
+
+- 触发：用户反馈 HTTP 请求已有日志 tid，但定时任务触发执行、工单同步延后后台过程仍显示 `[-]`，无法串联一次执行。
+- 架构层：日志上下文 / Celery 调度 / 工单同步自动化
+- 创建的页面：`web/public/docs/2026-06-30-background-task-trace-id.md`
+- 更新的页面：`server/context/request_context.py`、`server/middlewares/cors_middleware.py`、`server/module_task/celery_tasks.py`、`server/module_task/celery_job_service.py`、`server/modules/ticket/controller/ticket_controller.py`、`server/modules/ticket/service/ticket_sync_service.py`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`
+- 变更传播链：HTTP `X-Request-Id` / Celery Worker 自动生成 `job-xxxxxxxx` -> `context.request_context` -> loguru patcher -> 定时任务、工单延后后处理、本地后台任务日志统一输出 tid。
+- 关键结论：非 HTTP 入口必须显式设置 contextvars；定时任务在 Worker 执行时生成 tid，避免 Beat 同步时生成后被周期复用。工单外部同步延后任务投递 Celery 或回退本地后台时都传递当前 tid，发布后需重启 Celery Worker 以加载新任务签名。
+
+## [2026-06-28] INGEST-CODE | 帮助中心文档自动索引
+
+- 触发：用户反馈 `web/src/views/about/about.vue` 只能查看手写菜单中的少量帮助文档，后续自动增加的业务说明和配置说明无法方便查看。
+- 架构层：Web 控制台 / 帮助文档 / 前端构建插件
+- 创建的页面：`web/public/docs/2026-06-28-help-docs-auto-index.md`
+- 更新的页面：`web/src/views/about/about.vue`、`web/vite/plugins/docs-index.js`、`web/vite/plugins/index.js`、`web/public/docs/update_history.md`、`wiki/entities/components/frontend-bootstrap.md`、`wiki/entities/services/web-feature-domains.md`
+- 变更传播链：`web/public/docs/*.md` -> Vite 启动/构建扫描 -> `docs-index.json` -> 帮助中心搜索与分类菜单 -> Markdown 渲染组件展示。
+- 关键结论：浏览器不能直接枚举 `public/docs` 目录，因此自动发现必须放在构建期或后端接口；本次选择前端 Vite 插件，避免增加后端接口。后续新增 Markdown 文档只需放入 `web/public/docs`，重新启动开发服务或执行生产构建后即可在帮助中心查看。
+
+## [2026-06-27] INGEST-CODE | 工单排查过程消息同步用户名解析
+
+- 触发：用户反馈最近实现的工单排查过程消息同步中，飞书会话跟帖消息同步到当前系统和飞书多维表格时，用户记录成飞书内部 ID，希望通过飞书接口查询用户名。
+- 架构层：工单域 / 飞书话题评论入站 / 工单评论 / 多维表格排查过程
+- 创建的页面：`web/public/docs/2026-06-27-ticket-message-sync-user-name.md`
+- 更新的页面：`server/modules/ticket/service/ticket_message_sync_service.py`、`server/modules/ticket/service/ticket_sync_notify_service.py`、`server/modules/ticket/service/ticket_sync_service.py`、`server/modules/ticket/service/ticket_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/2026-06-26-ticket-message-sync.md`、`web/public/docs/2026-06-27-ticket-message-sync-user-name.md`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`、`wiki/flows/ticket-external-sync-flow.md`
+- 变更传播链：飞书消息事件 `sender.open_id` -> 飞书通讯录用户详情查询 -> `sender_display_name` -> `ticket_comment.user_name` 与多维表格 `stepReason` 追加 `{user}`。
+- 关键结论：评论同步不是工单主体同步；入站跟帖消息需要在落库和写回多维前统一解析发送人展示名。凭证优先使用 `feishuAuth`，群推送和多维配置只作为兜底；查询失败不阻断同步，只回退事件自带名称或 ID。飞书正文 `@_user_1` 必须结合 `mentions` 解析，系统显示 `@用户名`，附件保留人员 ID；多维 Text 富文本片段中的 `mention_user_id` 也要带入评论附件，才能在系统、飞书群和多维表格之间恢复真实 @ 样式。
+
+## [2026-06-26] INGEST-CODE | 多维表格主动拉取富文本换行保留
+
+- 触发：用户反馈主动拉取多维表格数据时，换行符被处理成 `{"text": "\n", "type": "text"}` 或空文本片段，导致内容格式丢失、描述挤在一起、排查过程评论分割不正确。
+- 架构层：工单域 / 飞书多维表格主动拉取 / 字段映射 / 同步评论
+- 创建的页面：`web/public/docs/2026-06-26-ticket-bitable-pull-rich-text-newline.md`
+- 更新的页面：`server/modules/ticket/service/ticket_sync_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`、`wiki/flows/ticket-external-sync-flow.md`
+- 变更传播链：飞书富文本片段数组 -> `_normalize_bitable_record_scalar` 富文本识别 -> 描述/排查过程保留真实换行 -> `parse_step_reason_segments` 按日期行拆分评论。
+- 关键结论：富文本片段数组必须按片段顺序拼接，换行片段保留为真实 `\n`，空文本片段不落为 JSON 文本；普通多选和人员数组继续走原分隔符拼接逻辑。
+
+## [2026-06-25] INGEST-CODE | 日志拉取下载链接复制
+
+- 触发：用户反馈工单详情页日志拉取列表“下载原始包”和日志拉取管理页“下载日志”无法复制原始日志下载链接，需要能粘贴到邮件。
+- 架构层：工单域 / 日志拉取 / Web 控制台 / 下载链接
+- 创建的页面：`web/public/docs/2026-06-25-ticket-log-pull-copy-download-link.md`
+- 更新的页面：`web/src/views/ticket/index.vue`、`web/src/views/ticket/logPullRecord/index.vue`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`
+- 变更传播链：日志拉取记录 `commandResultUrl/storagePath` -> 前端下载策略解析 -> “复制链接”入口 -> 邮件或 IM 粘贴。
+- 关键结论：原始压缩包优先复制外部 `commandResultUrl`；管理页按“下载日志”实际策略复制 HTTP 归档、原始地址或系统下载接口。本地/FTP 归档复制的是鉴权接口地址，访问者需要系统登录态。
+
+## [2026-06-25] INGEST-CODE | 多维表格主动拉取群消息人员解析与日志
+
+- 触发：用户反馈 `module_task.scheduler_maintenance.pull_feishu_bitable_ticket_sync` 同步后推送消息有概率获取不到人员信息，并要求发送消息日志记录消息内容。
+- 架构层：工单域 / 飞书多维表格主动拉取 / 群消息通知 / 飞书人员 @ 解析
+- 创建的页面：`web/public/docs/2026-06-25-ticket-bitable-pull-mention-log-fix.md`
+- 更新的页面：`server/modules/ticket/service/ticket_sync_service.py`、`server/modules/ticket/service/ticket_sync_notify_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/update_history.md`
+- 变更传播链：`bitablePull.fieldMappings` 人员字段 -> `_build_bitable_pull_field_mapping_from_record` 提取姓名/邮箱 -> `extraData.external_field_mapping` -> `_resolve_ticket_person_email` -> 飞书邮箱查 `open_id` -> 群消息渲染与发送日志。
+- 关键结论：人员信息应优先来自拉取到的数据中的人员字段邮箱；本地系统用户只作为姓名兜底。若飞书人员字段没有邮箱且本地也无用户邮箱，则无法解析 `open_id`，但现在日志会记录最终正文和解析明细。
+
+## [2026-06-24] INGEST-CODE | 多维表格主动拉取必填字段模型校验
+
+- 触发：用户确认主动拉取多维表格数据是否按“外部工单字段模型”做必填字段校验，并要求字段不全时不要入库或发群消息。
+- 架构层：工单域 / 飞书多维表格主动拉取 / 外部字段模型 / 群消息后处理
+- 创建的页面：`web/public/docs/2026-06-24-ticket-bitable-pull-required-field-model.md`
+- 更新的页面：`server/modules/ticket/service/ticket_sync_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`、`wiki/flows/ticket-external-sync-flow.md`
+- 变更传播链：`externalFieldModel.fields[].required` -> `run_bitable_pull_services` 必填字段推导 -> `_build_bitable_pull_sync_object` 记录级校验 -> 失败记录不调用 `sync_external_ticket` / `dispatch_deferred_sync_post_process_task`。
+- 关键结论：主动拉取现在直接以外部工单字段模型为必填校验口径；字段不全只计入 `failedCount` 和 warning 日志，不入库、不触发自动群消息。
+
+## [2026-06-24] INGEST-CODE | 多维表格主动拉取优先级与人员字段兜底
+
+- 触发：用户反馈多维表格主动拉取中对方优先级和内部优先级反了，且部分内部负责人、当前处理人为空；要求内部优先级无值时使用外部优先级，不影响外部推送逻辑。
+- 架构层：工单域 / 飞书多维表格主动拉取 / 外部同步入库字段映射
+- 创建的页面：`web/public/docs/2026-06-24-ticket-bitable-pull-priority-person-fallback.md`
+- 更新的页面：`server/modules/ticket/service/ticket_sync_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`、`wiki/flows/ticket-external-sync-flow.md`
+- 变更传播链：`bitablePull.fieldMappings` -> `_build_bitable_pull_sync_object` 主动拉取专用归一化 -> `TicketExternalSyncUpsertModel` 顶层字段与 `extraData.external_field_mapping` -> `_detect_fields/_build_upsert_payload` 入库。
+- 关键结论：问题位置不在外部推送 controller，而在主动拉取绕过 controller 归一化后直接构造同步模型；本次只补主动拉取转换层，外部推送逻辑不变。
+
+## [2026-06-24] INGEST-CODE | 多维表格主动拉取强制同步与字段保留
+
+- 触发：用户要求主动拉取多维表格数据支持强制同步，并反馈入库项目、模块、内部负责人为空，执行完成后未翻译。
+- 架构层：工单域 / 飞书多维表格主动拉取 / 外部同步入库 / 翻译自动化
+- 创建的页面：`web/public/docs/2026-06-24-ticket-bitable-pull-force-sync-field-translate.md`
+- 更新的页面：`server/modules/ticket/service/ticket_sync_service.py`、`server/module_task/scheduler_maintenance.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/src/views/ticket/syncAutomation/index.vue`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`、`wiki/flows/ticket-external-sync-flow.md`
+- 变更传播链：`forceSync/force_sync` -> 主动拉取运行配置 -> 绕过 `snapshotHash` 跳过 -> 重新入库与延后后处理；字段映射 -> `extraData.external_field_mapping` + 顶层 `projectName/moduleName/internalOwnerName` -> 项目/模块/人员识别；`automation.autoTranslate` -> 外部同步翻译决策 -> 主链路与延后后处理一致执行。
+- 关键结论：强制同步只绕过去重，不扩大飞书查询范围；历史数据重拉仍需配合 `createdAfter/filterFormula/viewId`。主动拉取来源字段为空时不会凭空补出项目、模块或负责人。
+
+## [2026-06-24] INGEST-CODE | 多维表格主动拉取 Celery 用户上下文修复
+
+- 触发：用户反馈多维表格主动拉取任务入库后，延后后处理 Celery 报 `CurrentUserModel.permissions/roles Field required`，随后记录转换又提示缺少 `ticketModle`。
+- 架构层：工单域 / 飞书多维表格主动拉取 / Celery 延后后处理 / 用户上下文
+- 创建的页面：`web/public/docs/2026-06-24-ticket-bitable-pull-celery-user-context.md`
+- 更新的页面：`server/modules/ticket/service/ticket_sync_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`、`wiki/flows/ticket-external-sync-flow.md`
+- 变更传播链：`run_bitable_pull_services` 定时任务系统用户 -> 完整 `CurrentUserModel` payload -> Celery `run_deferred_sync_post_process` -> 自动 AI、自动化识别、相似工单向量化、群推送等延后动作继续执行；字段映射目标别名 -> `ticketModle` 规范字段 -> 必填校验。
+- 关键结论：系统用户 payload 必须包含 `permissions=[]`、`roles=[]`，且用户字段要使用 Pydantic alias `userId/userName/nickName`；历史只包含 `user_id/user_name/nick_name` 的队列任务在入口处转换兼容。`moduleName/module_name/ticketModel/ticket_model` 目标字段会归一为 `ticketModle`，但来源字段为空仍会跳过记录。
+
+## [2026-06-24] INGEST-CODE | 多维表格主动拉取字段预览元数据化
+
+- 触发：用户反馈飞书多维表格主动拉取中“读取表格字段”失败，日志显示 `records=0`；昨天可读，当前因运行时默认时间窗口/过滤条件下无记录导致样例记录字段推断为空。
+- 架构层：工单域 / 飞书多维表格集成 / 同步自动化配置
+- 创建的页面：`web/public/docs/2026-06-24-ticket-bitable-field-preview-metadata.md`
+- 更新的页面：`server/modules/ticket/service/ticket_sync_notify_service.py`、`server/modules/ticket/service/ticket_sync_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/src/views/ticket/syncAutomation/index.vue`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`、`wiki/flows/ticket-external-sync-flow.md`
+- 变更传播链：`fields-preview` -> `TicketSyncNotifyService.query_bitable_fields` -> 飞书字段元数据接口；元数据失败 -> 清空 `filterFormula/createdAfter` 后样例记录兜底；主动拉取定时任务过滤逻辑不变。
+
+## [2026-06-24] INGEST-DOC | 多维表格过滤条件 JSON 文案修正
+
+- 触发：用户确认多维表格查询条件配置已经改为 JSON，但页面和文档仍提示填写公式文本；随后要求主动拉取默认按更新时间或创建时间最近 1 小时在飞书请求参数中过滤，不能先全量拉取后本地过滤。
+- 架构层：工单域 / 飞书多维表格集成 / 同步自动化配置
+- 创建的页面：`web/public/docs/2026-06-24-ticket-bitable-filter-json-doc-fix.md`
+- 更新的页面：`server/modules/ticket/service/ticket_sync_notify_service.py`、`server/modules/ticket/service/ticket_sync_service.py`、`web/src/views/ticket/syncAutomation/index.vue`、`web/public/docs/2026-06-21-ticket-bitable-pull-and-config-unify.md`、`web/public/docs/ticket-sync-automation.md`、`web/public/docs/update_history.md`
+- 变更传播链：`ticket.sync.automation.*.filterFormula` 文案 -> 飞书 `records/search` filter JSON 配置提示 -> 后端错误提示；`createdAfter/updatedAtField/fieldMappings.createTime` -> 主动拉取云端时间窗口 filter；`externalSyncRequiredFields` -> 多维主动拉取记录级必填校验。
+
+## [2026-06-24] INGEST-CODE | 工单 AI 分析弹窗默认值与提交体验修正
+
+- 触发：用户要求发起 AI 分析时自动填入 Provider、Agent、追加提示词，日志模式默认摘要 + 完整目录，并排查 2026-06-23 改动导致提交后弹窗不关闭且继续 loading 的等待点。
+- 架构层：工单域 / AI 分析 / Web 控制台
+- 创建的页面：`web/public/docs/2026-06-24-ticket-ai-analysis-dialog-defaults.md`
+- 更新的页面：`web/src/views/ticket/index.vue`、`web/public/docs/update_history.md`
+- 变更传播链：AI 分析弹窗默认值 -> Provider 绑定 Agent 前端联动 -> 提交成功立即关闭弹窗 -> 后台短轮询保留快速失败提示。
+
+## [2026-06-24] INGEST-CODE | 多维表格主动拉取嵌套时间过滤修复
+
+- 触发：用户反馈 `TicketSyncService._build_bitable_pull_time_filters` 支持嵌套 filter 后，内部时间字段值无法替换；期望嵌套模式在最外层 `children` 追加时间范围，同时递归补齐内部时间字段值，扁平模式只补齐已有字段。
+- 架构层：工单域 / 飞书多维表格集成 / 同步自动化配置
+- 创建的页面：`web/public/docs/2026-06-24-ticket-bitable-nested-time-filter.md`
+- 更新的页面：`server/modules/ticket/service/ticket_sync_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/2026-06-22-ticket-bitable-pull-created-after.md`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`、`wiki/flows/ticket-external-sync-flow.md`
+- 变更传播链：`bitablePull.filterFormula` 嵌套 filter -> `_fill_dynamic_time_filter_values` 递归补值 -> `_build_bitable_pull_time_filters` 顶层 children 追加默认时间窗口 -> 飞书 `records/search` 请求过滤。
+
+## [2026-06-24] INGEST-CODE | 工单用户配置、列表列与统计块显示
+
+- 更新页面：web/src/views/ticket/index.vue, web/src/views/ticket/statistics/index.vue
+- 新增后端：module_admin 用户配置模型、DAO、Service、Controller
+- 文档：web/public/docs/2026-06-24-ticket-user-config-columns-stat-blocks.md
+
+## [2026-06-23] INGEST-CODE | 日志拉取参数示例与日期预填
+
+- 触发：用户要求日志拉取弹窗支持从参数示例下拉填入当前参数，并在工单提取门店、POS 编号时同步提取日期预填到 modifyTime。
+- 架构层：工单域 / 日志拉取 / 参数配置 / 工单同步 / Web 控制台
+- 创建的页面：`web/public/docs/2026-06-23-ticket-log-pull-parameter-examples.md`
+- 更新的页面：`server/modules/ticket/dao/ticket_log_pull_dao.py`、`server/modules/ticket/service/ticket_log_pull_service.py`、`server/modules/ticket/entity/vo/ticket_log_pull_vo.py`、`web/src/components/ticket/LogPullConfigFields.vue`、`web/src/views/ticket/index.vue`、`web/src/views/ticket/logPullRecord/index.vue`、`web/public/docs/update_history.md`
+- 变更传播链：`ticket.logPull.parameterExamples` -> `/ticket/log-pull/vendor-store-options.parameterExamples` -> `LogPullConfigFields` 参数示例下拉 -> 当前参数写入 `modifyTime/path`；`extra_data.log_pull_hints.modifyTime` -> 添加日志拉取弹窗预填。
+- 关键结论：参数示例配置为 `[{name,value}]` 列表；日志类型填入日期参数，数据库类型填入路径参数，工单日期只在存在有效值时覆盖预填。
+
+## [2026-06-23] INGEST-CODE | 工单日志拉取记录独立查看
+
+- 触发：用户反馈同一工单有多条日志拉取记录时，点击某条记录查看日志会显示之前查看过的记录；同时要求明确日志拉取成功后的下载/解压行为，以及 AI 分析使用哪条日志记录。
+- 架构层：工单域 / 日志拉取 / 日志查看 / AI 分析任务提交
+- 创建的页面：`web/public/docs/2026-06-23-ticket-log-record-isolated-view.md`、`wiki/flows/ticket-log-record-isolated-view.md`
+- 更新的页面：`server/modules/ticket/service/ticket_log_service.py`、`server/modules/ticket/controller/ticket_controller.py`、`server/modules/ticket/entity/vo/ticket_log_pull_vo.py`、`web/src/api/ticket/ticket.js`、`web/src/views/ticket/index.vue`、`web/public/docs/update_history.md`
+- 变更传播链：日志拉取记录行 -> `recordId` 传入日志准备 -> `data/logs/ticket_{ticketId}/record_{recordId}` 独立目录 -> 搜索/上下文/异常摘要继续携带 `recordId`；从记录查看器发起 AI 分析 -> 请求携带 `logPullRecordId`
+- 关键结论：日志拉取成功会下载压缩包并按记录归档；有时间范围时截取正文入库，无时间范围时只归档整包。AI 分析请求未指定记录时取工单最新日志记录，版本号缺失时再用最近成功记录兜底。
+
+## [2026-06-23] INGEST-CODE | 工单多维表格配置保存态与运行态拆分
+
+- 触发：用户反馈填写“多维表格公共配置”后，“飞书多维表格主动拉取”的对应配置项也会被自动填上，要求多维主动拉取有独立配置时用独立配置，没有才用表格公共配置，并梳理外部推送、内部拉取、主动拉取、手动新增/编辑的配置边界和翻译配置关系。
+- 架构层：工单域 / 同步自动化配置 / 飞书多维表格集成 / 翻译自动化
+- 创建的页面：`web/public/docs/2026-06-23-ticket-bitable-config-scope.md`
+- 更新的页面：`server/modules/ticket/service/ticket_sync_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/2026-06-23-ticket-bitable-config-scope.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`ticket.sync.automation.bitableCommon` -> 运行时多维查询配置解析 -> 外部推送邮箱补齐 / 飞书多维表格主动拉取 / 按人催办 / 汇总统计；页面回显不再被公共配置污染。
+- 追加：翻译配置边界已写入文档；外部推送、内部拉取、主动拉取、手动新增/编辑分别有自己的场景开关，但共用 AI 配置中心的翻译总开关、Provider 和 Prompt。
+- 风险：历史库中已经被旧逻辑写入独立配置段的公共值不会自动清理，避免误删用户真实独立配置；需在页面手动清空一次后保存。
+
+## [2026-06-23] INGEST-CODE | 工单 AI Agent 异常反馈修复
+
+- 触发：用户反馈发起工单 AI 分析时 Agent 未连接或连接异常，服务端已有报错但 Web 页面只显示 `{}` 或没有真实失败原因。
+- 架构层：工单域 / AI 分析任务 / Agent 连接校验 / Web 错误提示
+- 创建的页面：`web/public/docs/2026-06-23-ticket-ai-agent-error-feedback.md`
+- 更新的页面：`server/modules/ticket/service/ticket_ai_analysis_service.py`、`web/src/api/ticket/ticket.js`、`web/src/views/ticket/index.vue`、`web/src/utils/request.js`、`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`flows/ticket-automation-flow.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：AI 分析提交 -> 服务端 Agent 在线校验 -> 前端响应错误归一化 -> 提交/重试短轮询任务终态 -> 失败原因弹窗展示
+- 验证：`uv run ruff check modules/ticket/service/ticket_ai_analysis_service.py`、`npm run build:prod` 均通过；前端构建仍有既有 `config.js`、`eval` 和 chunk 体积警告。
+- 总共涉及页面：8
+
+## [2026-06-22] INGEST-CODE | 工单日志查看器交互与编码兼容优化
+
+- 触发：用户要求工单日志搜索结果和上下文窗口支持全屏/最小化，修复上下文翻页重复、搜索结果数量受限、中文乱码和上下文滚动查看问题。
+- 架构层：工单域 / 日志查看 / Web 控制台 / 日志服务
+- 创建的页面：`web/public/docs/2026-06-22-ticket-log-viewer-usability.md`
+- 更新的页面：`web/src/views/ticket/index.vue`、`server/modules/ticket/service/ticket_log_service.py`、`server/modules/ticket/entity/vo/ticket_log_pull_vo.py`、`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：日志查看弹窗 -> 搜索结果上限与面板状态 -> 点击命中按需加载上下文 -> 后端非重叠翻页指针 -> 编码兼容读取与中文关键字搜索
+- 验证：`uv run ruff check modules/ticket/service/ticket_log_service.py modules/ticket/entity/vo/ticket_log_pull_vo.py`、GB18030 中文日志上下文/搜索小样本、`npm run build:prod` 均通过。
+- 总共涉及页面：7
+
+## [2026-06-22] INGEST-CODE | 工单入库原文保留与 AI 分析版本号兜底
+
+- 触发：用户要求项目、模块匹配失败时保留原文；后续数据无版本号时不清空已有版本；手动发起 AI 分析可选版本号，未选时从日志提取并回写后发起分析。
+- 架构层：工单域 / 外部同步入库 / 工单编辑 / 日志拉取 / AI 分析任务提交
+- 创建的页面：`web/public/docs/2026-06-22-ticket-ingest-version-ai-fallback.md`
+- 更新的页面：`server/modules/ticket/service/ticket_sync_service.py`、`server/modules/ticket/service/ticket_service.py`、`server/modules/ticket/service/ticket_ai_analysis_service.py`、`server/modules/ticket/service/ticket_log_pull_service.py`、`server/modules/ticket/dao/ticket_log_pull_dao.py`、`server/modules/ticket/entity/vo/ticket_vo.py`、`web/src/views/ticket/index.vue`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`flows/ticket-external-sync-flow.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：外部同步识别 -> `_build_upsert_payload` 原文保留 -> 工单编辑版本保护 -> `TicketAiAnalysisService._ensure_version_key_for_analysis` 日志提取回填 -> AI 分析任务提交
+- 验证：通过本次相关 6 个边界测试；整文件测试仍有既有 `bitableCommon.pageSize` 断言失败，未纳入本次改动范围。
+- 总共涉及页面：13
+
+## [2026-06-22] INGEST-CODE | 相似工单支持详情跳转
+
+- 触发：用户要求工单详情页中的相似工单可跳转查看，支持原飞书详情 URL 和当前系统详情页；当前系统详情原为弹窗，需要通过 URL 拼接工单号独立打开。
+- 架构层：工单域 / Web 控制台 / 工单详情弹窗 / 相似工单
+- 创建的页面：`web/public/docs/2026-06-22-ticket-similar-detail-links.md`
+- 更新的页面：`web/src/router/index.js`、`web/src/views/ticket/index.vue`、`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：相似工单卡片 -> `openSystemTicketDetail` 生成 `#/ticket/detail/:ticketId` -> 隐藏路由复用工单页并自动打开详情弹窗；外部链接继续走 `resolveTicketDetailUrl` -> `openTicketLink`
+- 总共涉及页面：5
+
+## [2026-06-22] INGEST-CODE | 多维表格主动拉取创建时间窗口
+
+- 触发：用户要求定时任务 `module_task.scheduler_maintenance.pull_feishu_bitable_ticket_sync` 默认查询当前时间前 1 小时之后的数据，指定时间时按指定时间之后的数据查询。
+- 架构层：工单域 / 飞书多维表格主动拉取 / 任务调度
+- 创建的页面：`web/public/docs/2026-06-22-ticket-bitable-pull-created-after.md`
+- 更新的页面：`server/module_task/scheduler_maintenance.py`、`server/modules/ticket/service/ticket_sync_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/update_history.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`pull_feishu_bitable_ticket_sync` 补齐 `createdAfter` -> `TicketSyncService.run_bitable_pull_services` 按飞书记录创建时间过滤 -> 外部同步入库链路
+- 总共涉及页面：5
+
+## [2026-06-22] INGEST-CODE | 修复飞书多维表格记录详情链接
+
+- 触发：用户反馈 `TicketSyncService._build_bitable_record_url` 使用多维表格搜索结果中的 `record_id` 拼接 URL 无法访问，真实可访问地址需要飞书记录详情 URL。
+- 架构层：工单域 / 飞书多维表格集成 / 按人催办通知
+- 创建的页面：`web/public/docs/2026-06-22-ticket-bitable-record-url-fix.md`
+- 更新的页面：`server/modules/ticket/service/ticket_sync_service.py`、`server/modules/ticket/service/ticket_sync_notify_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`flows/ticket-external-sync-flow.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`TicketSyncNotifyService.query_bitable_records` 搜索记录 -> `records/batch_get(with_shared_url=true)` 批量补齐 `shared_url` -> `TicketSyncService._build_bitable_pull_sync_object` / `TicketSyncNotifyService._collect_person_overdue_data` -> 工单 `ticket_url` / 来源 `recordUrl` / 催办 `detailUrl`
+- 追加：已用 dev 环境真实参数只读实测，`records/search` 未返回链接，但 `records/batch_get` 可稳定返回 `https://duodian.feishu.cn/record/...` 形式的 `shared_url`；补查后 31 条记录全部成功补齐。
+- 总共涉及页面：7
+
+## [2026-06-21] INGEST-CODE | 工单主动拉取与多维配置统一
+
+- 触发：用户要求根据桌面需求文档实现“工单主动拉取与配置优化”，包括外部字段模型、飞书多维表格主动拉取、字段映射和公共多维配置继承。
+- 架构层：工单域 / 飞书多维表格集成 / 任务调度 / Web 控制台
+- 创建的页面：`web/public/docs/2026-06-21-ticket-bitable-pull-and-config-unify.md`
+- 更新的页面：`server/modules/ticket/service/ticket_sync_service.py`、`server/module_task/scheduler_maintenance.py`、`server/modules/ticket/controller/ticket_controller.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/src/views/ticket/syncAutomation/index.vue`、`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`flows/ticket-external-sync-flow.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`bitableCommon/externalFieldModel/bitablePull` 配置 -> `TicketSyncService.run_bitable_pull_services` -> `TicketSyncNotifyService.query_bitable_records` -> `TicketSyncService.sync_external_ticket`
+- 追加：主动拉取复用外部同步主链路，但会按 `recordId + snapshotHash` 判断记录是否变化；未变化时跳过，避免周期任务反复递增同步 revision。
+- 总共涉及页面：9
+
+## [2026-06-21] INGEST-CODE | 工单模块 code 筛选与项目内唯一
+
+- 触发：用户要求工单列表和工单统计增加按模块 code 搜索，模块 code 改为项目下唯一，并且筛选下拉枚举动态从后端获取。
+- 架构层：工单域 / HRM 模块管理 / Web 控制台
+- 创建的页面：`web/public/docs/2026-06-21-ticket-module-code-filter-and-project-unique.md`
+- 更新的页面：`server/modules/ticket/entity/vo/ticket_vo.py`、`server/modules/ticket/controller/ticket_controller.py`、`server/modules/ticket/service/ticket_service.py`、`server/modules/ticket/dao/ticket_dao.py`、`server/module_hrm/service/module_service.py`、`web/src/views/ticket/index.vue`、`web/src/views/ticket/statistics/index.vue`、`web/src/views/hrm/module/index.vue`、`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
+- 变更传播链：`/ticket/modules/options` 返回 `moduleCode` -> 工单列表/统计页动态生成模块 code 下拉 -> `/ticket/list` 与 `/ticket/statistics/overview` 增加 `moduleCode/moduleCodes` 过滤；`module_service.py` -> HRM 模块 code 唯一性改为项目内校验
+
+## [2026-06-18] INGEST-CODE | 工单统计项目模块多选筛选
+
+- 触发：用户要求工单统计页面顶部增加按项目、模块筛选，并支持多选。
+- 架构层：工单域 / Web 控制台 / 统计接口
+- 创建的页面：`web/public/docs/2026-06-18-ticket-statistics-project-module-multiselect.md`
+- 更新的页面：`web/src/views/ticket/statistics/index.vue`、`server/modules/ticket/entity/vo/ticket_vo.py`、`server/modules/ticket/controller/ticket_controller.py`、`server/modules/ticket/service/ticket_service.py`、`server/modules/ticket/dao/ticket_dao.py`、`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：统计页多选筛选 -> `TicketStatisticsQueryModel.projectIds/moduleIds` -> `TicketService.get_statistics_services` -> `TicketDao.get_ticket_statistics`
+- 追加：模块筛选改为未选择项目时展示全部有效模块，选择项目后展示所选项目下模块；工单列表页同步使用该筛选规则。
+- 总共涉及页面：8
+
+## [2026-06-18] INGEST-CODE | 工单 AI Agent 已登记 worktree 分支复用
+
+- 触发：用户反馈工单 AI 分析创建 `wemn_vender_master_1.3.8.41` 分支 worktree 时，目标目录不存在但 Git 提示该分支已被旧工作区路径占用。
+- 架构层：工单域 / client_new Agent / Git worktree
+- 创建的页面：`web/public/docs/2026-06-18-ticket-ai-worktree-registered-branch-reuse.md`
+- 更新的页面：`client_new/services/ticket_ai_analysis_service.py`、`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`_ensure_local_worktree_repo` / `_ensure_worktree_repo` -> `_find_registered_worktree_by_branch` -> 复用 Git 已登记且分支校验通过的 worktree
+- 总共涉及页面：4
+
+## [2026-06-18] INGEST-CODE | 工单列表处理状态与评论按需加载
+
+- 触发：用户要求工单列表“日志拉取”列改为“处理状态”并补充日志拉取中状态，详情页描述/翻译可收起，评论从历史页移到同级且点击后再异步请求。
+- 架构层：工单域 / Web 控制台 / 评论接口 / 日志拉取状态筛选
+- 创建的页面：`web/public/docs/2026-06-18-ticket-list-process-status-and-comments-lazy.md`
+- 更新的页面：`server/modules/ticket/controller/ticket_controller.py`、`server/modules/ticket/service/ticket_service.py`、`server/modules/ticket/dao/ticket_dao.py`、`web/src/api/ticket/ticket.js`、`web/src/views/ticket/constants.js`、`web/src/views/ticket/index.vue`、`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`entities/enums/ticket-enums.md`、`flows/ticket-automation-flow.md`
+- 创建的双向链接：0 对
+- 变更传播链：`TicketDao.list_comments` -> `GET /ticket/{ticket_id}/comments` -> 工单详情评论 tab 按需加载；`ticketProcessStatusOptions` -> `_build_ticket_process_status_filter` -> 工单列表处理状态筛选
+- 总共涉及页面：10
+
+## [2026-06-17] INGEST-CODE | 按人催办定时任务支持飞书参数覆盖
+
+- 触发：用户要求按人催办通知的飞书筛选条件、人员字段名、时间字段名、视图、tableId、appToken 可在定时任务中配置；任务未配置时回退原参数配置。
+- 架构层：工单域 / 飞书通知 / 任务调度
+- 创建的页面：`web/public/docs/2026-06-17-ticket-person-reminder-task-override.md`
+- 更新的页面：`server/module_task/scheduler_maintenance.py`、`server/modules/ticket/service/ticket_sync_service.py`、`server/modules/ticket/service/ticket_sync_notify_service.py`、`web/public/docs/ticket-sync-automation.md`、`web/public/docs/update_history.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`scheduler_maintenance.ticket_person_overdue_reminder` -> `TicketSyncService.run_person_reminder_services` -> `TicketSyncNotifyService.query_bitable_records`
+- 总共涉及页面：6
+
+## [2026-06-17] INGEST-CODE | 工单分类 AI 配置统一
+
+- 触发：用户反馈工单分类统计配置分散在工单同步配置和 AI 配置中心，要求统一 Provider/提示词管理，并避免修改配置影响现有业务。
+- 架构层：工单域 / 同步自动化 / AI Provider / AI 提示词模板 / 分类统计
+- 创建的页面：`web/public/docs/2026-06-17-ticket-classification-config-unification.md`
+- 更新的页面：`server/module_admin/service/ai_prompt_template_service.py`、`server/modules/ticket/service/ticket_sync_service.py`、`web/src/views/ticket/syncAutomation/index.vue`、`web/src/views/system/aiconfig/index.vue`、`web/public/docs/update_history.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：AI 提示词默认模板 -> `ticket.sync.automation.aiClassification` 场景开关与选择项 -> `TicketLightAiService.classify_ticket_statistics` -> 工单分类统计字段回填
+- 兼容策略：历史 `aiClassification.promptContent` 保存时保留，只作为旧配置兜底；新页面不再提供正文编辑入口。
+
+## [2026-06-17] INGEST-CODE | 摄入工单自动归类排障日志增强
+
+- 触发：用户反馈工单同步配置中点击统计未归类调用 `/sync/auto-category/stats` 没有自动归类，需要知道为什么没执行、正在执行什么、正在处理什么数据
+- 架构层：工单域 / 同步自动化 / 轻量 AI 分类统计
+- 创建的页面：无
+- 更新的页面：`entities/services/ticket-domain.md`、`web/public/docs/2026-06-17-ticket-auto-category-debug-logs.md`、`web/public/docs/ticket-sync-automation.md`、`web/public/docs/update_history.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/controller/ticket_controller.py` / `server/modules/ticket/service/ticket_sync_service.py` / `server/modules/ticket/service/ticket_light_ai_service.py` / `web/src/views/ticket/syncAutomation/index.vue` -> 工单同步自动归类排障
+- 总共涉及页面：4
+
+## [2026-06-17] INGEST-CODE | 工单相似度检索 Qdrant Provider
+
+- 触发：用户反馈相似工单统计不准确，要求按标题和描述智能判断，并将向量库接入做成可配置方式。
+- 架构层：工单域 / 相似工单检索 / Embedding / Qdrant / 批量重建任务
+- 创建的页面：`web/public/docs/2026-06-17-ticket-similarity-qdrant-provider.md`
+- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`entities/data-models/ticket-core-models.md`、`flows/ticket-automation-flow.md`、`log.md`
+- 变更传播链：`TicketEmbeddingService` -> `ticket.similarity.config` Provider 配置 -> `GET /ticket/similarity/config` / `POST /ticket/similarity/rebuild` -> 工单详情、协同追问、AI 分析上下文复用相似工单结果
+- 追加：新增 `PUT /ticket/similarity/config`、菜单 `ticket.similarity.config` 和页面 `ticket/similarityConfig/index`；`sceneTriggers` 控制外部同步、远端拉取、手动新增、手动编辑、Excel 导入、关闭知识沉淀六类自动向量刷新场景。
+
+## [2026-06-17] INGEST-CODE | 工单 AI Agent 分支 worktree 隔离
+
+- 触发：用户反馈同一 Agent 并发分析不同工单时可能需要不同分支，并要求不影响原代码；未配置 localRepoPath 时自动创建目录并 checkout。
+- 架构层：工单域 / client_new Agent / Codex Worker / Git worktree
+- 创建的页面：`web/public/docs/2026-06-17-ticket-ai-agent-worktree-branch-isolation.md`
+- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
+- 变更传播链：`client_new/services/ticket_ai_analysis_service.py` -> 仓库映射 localRepoPath 分支校验、缺省 worktree 创建、Worker 提示词和阶段事件记录实际代码目录
+- 追加：当历史映射携带 `localRepoPath` 但该目录当前分支与 `branchName` 不一致时，Agent 会记录原因并优先基于该本地仓库创建分支固定 worktree，复用原项目 Git 配置和凭据；只有无法自动创建 worktree 时才失败。
+
+## [2026-06-16] INGEST-CODE | 工单保存接口非阻塞与按钮防重复提交
+
+- 触发：用户反馈工单编辑弹窗保存响应慢，接口响应前保存按钮仍可重复点击，并要求接口异步化避免阻塞其他接口。
+- 架构层：工单域 / Web 控制台 / FastAPI 事件循环 / 工单新增编辑保存链路
+- 创建的页面：`web/public/docs/2026-06-16-ticket-save-nonblocking-submit-lock.md`
+- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
+- 变更传播链：`server/modules/ticket/controller/ticket_controller.py` / `web/src/views/ticket/index.vue` -> 新增编辑保存线程池调度与弹窗提交态说明
+
+## [2026-06-16] INGEST-CODE | 工单多维表格邮箱同步幂等优化
+
+- 触发：用户要求外部推单入库时，如果多维表格邮箱之前已经成功同步过则不要每次重复同步，并确认推送和拉取是否都由配置控制。
+- 架构层：工单域 / 外部同步链路 / 多维表格邮箱补齐 / 内网远端拉取
+- 创建的页面：`web/public/docs/2026-06-16-ticket-bitable-email-sync-idempotent.md`
+- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`flows/ticket-external-sync-flow.md`、`log.md`
+- 变更传播链：`server/modules/ticket/service/ticket_sync_service.py` / `server/tests/test_ticket_sync_mapping_boundary.py` -> 多维邮箱同步成功标记与推拉配置边界说明
+
+## [2026-06-16] INGEST-CODE | 日志下载与工单同步接口非阻塞修复
+
+- 触发：用户反馈日志拉取列表点击归档地址、原始压缩包和重新下载会导致 FastAPI 服务卡住，并要求检查外部推送、内网拉取等高频工单接口。
+- 架构层：工单域 / 日志拉取 / 外部同步链路 / FastAPI 事件循环
+- 创建的页面：`web/public/docs/2026-06-16-ticket-log-pull-download-nonblocking.md`
+- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
+- 变更传播链：`server/modules/ticket/controller/ticket_controller.py` / `web/src/views/ticket/index.vue` / `web/src/views/ticket/logPullRecord/index.vue` -> 浏览器直链下载与同步服务线程池边界说明
+
+## [2026-06-16] INGEST-CODE | 工单详情顶部描述布局优化
+
+- 触发：用户反馈工单详情弹窗顶部详情表格中描述过长会撑变形，灰色关键字列换行会抬高短信息行；随后要求描述自动展示全部内容，并将原文和翻译分开展示、支持手动翻译。
+- 架构层：工单域 / Web 控制台 / 工单详情弹窗 / 轻量 AI 翻译
+- 创建的页面：`web/public/docs/2026-06-16-ticket-detail-summary-description-layout.md`
+- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
+- 变更传播链：`ticket_controller.py` / `ticket_service.py` / `ticket.js` / `ticket/index.vue` -> 详情顶部基础信息表格、描述独立行和手动翻译入口
+
+## [2026-06-16] INGEST-CODE | 工单 stepReason 排查过程评论同步
+
+- 触发：用户要求将飞书 webhook 的 `stepReason` 大文本拆分为工单评论，并支持幂等、内网同步、本地评论不被覆盖和评论附件预留。
+- 架构层：工单域 / 外部同步链路 / 评论模型 / 内网远端拉取
+- 创建的页面：`web/public/docs/2026-06-16-ticket-step-reason-comment-sync.md`
+- 创建的 SQL：`server/sql/20260616_ticket_comment_sync_source.sql`
+- 更新的页面：`web/public/docs/update_history.md`、`flows/ticket-external-sync-flow.md`、`log.md`
+- 变更传播链：`ticket_controller.py` / `ticket_sync_service.py` / `ticket_service.py` / `ticket_dao.py` / `ticket_do.py` / `ticket_vo.py` -> stepReason 评论幂等同步说明
+
+## [2026-06-16] INGEST-CODE | 工单同步重启恢复与远端拉取重试修复
+
+- 触发：用户反馈服务重新部署/异常重启后同步状态可能不对，远端推送可更新但内部拉取后内部数据未更新。
+- 架构层：工单域 / 外部同步链路 / 内网远端拉取 / 发布状态恢复
+- 创建的页面：`web/public/docs/2026-06-16-ticket-sync-restart-retry-fix.md`
+- 更新的页面：`web/public/docs/update_history.md`、`web/public/docs/ticket-sync-automation.md`、`flows/ticket-external-sync-flow.md`、`log.md`
+- 变更传播链：`server/modules/ticket/service/ticket_sync_service.py` / `server/modules/ticket/dao/ticket_dao.py` -> 工单同步发布状态、pending 租约与远端拉取重试说明
+
+## [2026-06-16] INGEST-CODE | 日志拉取下载来源与 POS 列表区分
+
+- 触发：用户要求日志拉取管理页下载优先本服务文件、缺失再走原始路径；工单详情页归档地址与原始压缩包分别下载；详情列表增加商家、门店、POSID。
+- 架构层：工单域 / 日志拉取 / 下载来源 / Web 控制台
+- 创建的页面：`web/public/docs/2026-06-16-ticket-log-pull-download-source-fix.md`
+- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
+- 变更传播链：`ticket_log_pull_service.py` / `ticket_controller.py` / `ticket.js` / `ticket/index.vue` / `logPullRecord/index.vue` -> 下载来源参数与详情页日志拉取列表展示
+
+## [2026-06-16] INGEST-CODE | 日志拉取弹窗布局与通知修复
+
+- 触发：用户要求日志拉取弹窗商家/门店/POSID 自动铺满整行，按数据类型切换 `modifyTime/path`，时间方式仅切割日志时显示，默认本地保存，并修复通知配置不生效。
+- 架构层：工单域 / 日志拉取 / Web 控制台 / 推送通知
+- 创建的页面：`web/public/docs/2026-06-16-ticket-log-pull-dialog-layout-notify-fix.md`
+- 更新的页面：`web/public/docs/update_history.md`、`log.md`
+- 变更传播链：`LogPullConfigFields.vue` / `LogPullNotifyConfigFields.vue` / `ticket_log_pull_service.py` -> 日志拉取提交参数清洗与结果通知
+
+## [2026-06-16] INGEST-CODE | 工单编辑历史模块与人员名称保留
+
+- 触发：用户反馈编辑页所属模块与当前项目模块不匹配时应原样显示/保存；1线人员和内部负责人不应重复显示 ID 选择与名称输入，无法匹配用户时应保留原始名称。
+- 架构层：工单列表 / 工单编辑表单 / 工单关系字段解析
+- 更新的页面：`web/public/docs/update_history.md`、`web/public/docs/2026-06-16-ticket-classification-statistics-fields.md`、`entities/services/ticket-domain.md`、`log.md`
+- 变更传播链：`web/src/views/ticket/index.vue` / `UserSelect.vue` / `ticket_service.py` -> 历史模块文本保留 / 人员名称单控件回显与保存
+
+## [2026-06-16] INGEST-CODE | 工单编辑模块回填与工单类型展示修复
+
+- 触发：用户反馈工单列表中编辑保存后模块显示为空，且工单类型编辑前显示像所属模块、编辑后才正确。
+- 架构层：工单列表 / 工单编辑表单 / 分类统计字段展示
+- 更新的页面：`web/public/docs/update_history.md`、`web/public/docs/2026-06-16-ticket-classification-statistics-fields.md`、`entities/services/ticket-domain.md`、`log.md`
+- 变更传播链：`web/src/views/ticket/index.vue` -> 编辑回填模块保护 / 提交前模块名称补齐 / 工单类型不回退旧分类
+
+## [2026-06-16] INGEST-CODE | 工单分类统计独立字段与可视化枚举配置
+
+- 触发：用户要求按 `D:\xj\Documents\工单分类统计设计.txt` 实现工单分类统计拆维，并将统计状态/枚举设计为可配置且可视化配置。
+- 架构层：工单域 / 工单统计 / 同步自动化配置 / Web 控制台
+- 创建的页面：`web/public/docs/2026-06-16-ticket-classification-statistics-fields.md`
+- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`entities/data-models/ticket-core-models.md`、`entities/enums/ticket-enums.md`、`log.md`
+- 变更传播链：`ticket.sync.automation.statClassification` -> 工单表独立统计字段 -> 工单列表/流转/RCA/统计页展示
+
 ## [2026-06-16] INGEST-CODE | 修复工单 pending 候选窗口导致内网拉取为空
+
 - 触发：用户反馈 2026-06-16 上午 10 点后公网能接收推送，但内网拉不到新增数据
 - 架构层：工单域 / 外部同步 / 内网远端拉取
 - 创建的页面：无
@@ -2250,14 +2418,406 @@ updated: 2026-08-25
 - 变更传播链：`server/modules/ticket/dao/ticket_dao.py` -> 工单外部同步与内网拉取流程
 - 总共涉及页面：2
 
-## [2026-06-21] INGEST-CODE | 工单模块 code 筛选与项目内唯一
-- 触发：用户要求工单列表和工单统计增加按模块 code 搜索，模块 code 改为项目下唯一，并且筛选下拉枚举动态从后端获取。
-- 架构层：工单域 / HRM 模块管理 / Web 控制台
-- 创建的页面：`web/public/docs/2026-06-21-ticket-module-code-filter-and-project-unique.md`
-- 更新的页面：`server/modules/ticket/entity/vo/ticket_vo.py`、`server/modules/ticket/controller/ticket_controller.py`、`server/modules/ticket/service/ticket_service.py`、`server/modules/ticket/dao/ticket_dao.py`、`server/module_hrm/service/module_service.py`、`web/src/views/ticket/index.vue`、`web/src/views/ticket/statistics/index.vue`、`web/src/views/hrm/module/index.vue`、`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
-- 变更传播链：`/ticket/modules/options` 返回 `moduleCode` -> 工单列表/统计页动态生成模块 code 下拉 -> `/ticket/list` 与 `/ticket/statistics/overview` 增加 `moduleCode/moduleCodes` 过滤；`module_service.py` -> HRM 模块 code 唯一性改为项目内校验
+## [2026-06-15] INGEST-CODE | 远端拉取状态与内部负责人映射修复
+
+- 触发：用户反馈内网拉取公网工单后状态仍显示公网原始文案，且公网有内部负责人但内网缺失。
+- 架构层：工单域 / 外部同步链路 / 远端拉取入库
+- 创建的页面：`web/public/docs/2026-06-15-ticket-remote-pull-status-owner-mapping.md`
+- 更新的页面：`web/public/docs/update_history.md`、`flows/ticket-external-sync-flow.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_sync_service.py` -> 远端拉取状态与内部负责人映射说明
+- 总共涉及页面：4
+
+## [2026-06-15] INGEST-CODE | 工单协同追问触发 AI 修复
+
+- 触发：用户反馈工单详情页 `协同/AI` 中追问有保存输入内容，但没有发起 AI 分析
+- 架构层：工单域 / AI Worker 编排 / 前端详情页
+- 创建的页面：`web/public/docs/2026-06-15-ticket-message-run-ai-trigger-fix.md`
+- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_service.py` / `web/src/views/ticket/index.vue` -> 工单协同追问触发 AI 说明
+- 总共涉及页面：4
+
+## [2026-06-15] INGEST-CODE | 工单 AI 整包日志摘要优化
+
+- 触发：用户询问几十 MB 日志是否完整给 AI 分析，担心 token 消耗过高。
+- 架构层：client_new Agent / 工单 AI 分析 / 日志整包处理
+- 创建的页面：`web/public/docs/2026-06-15-ticket-ai-log-digest-optimization.md`
+- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`client_new/services/ticket_ai_analysis_service.py` / `server/modules/ticket/service/ticket_ai_analysis_service.py` -> 工单 AI 日志整包摘要说明
+- 总共涉及页面：4
+
+## [2026-06-15] INGEST-CODE | Agent Codex CLI 执行链路修复
+
+- 触发：用户反馈 Windows Agent 安装 Codex 桌面应用后，工单 AI 分析误用桌面应用 `codex.exe`、弹出 cmd 窗口，且账号并发限制错误被业务日志污染。
+- 架构层：client_new Agent / 工单 AI 分析 / Codex CLI 执行
+- 创建的页面：`web/public/docs/2026-06-15-agent-codex-cli-runtime-fix.md`
+- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`client_new/services/ticket_ai_analysis_service.py` / `client_new/model/config.py` -> Agent Codex CLI 执行修复说明
+- 总共涉及页面：4
+
+## [2026-06-15] INGEST-CODE | 日志拉取重新拉取参数恢复兼容
+
+- 触发：用户反馈工单详情页日志拉取记录点击“重新拉取”时报“当前记录缺少可重新拉取的原始参数”。
+- 架构层：工单域 / 日志拉取 / 历史记录兼容
+- 创建的页面：`web/public/docs/2026-06-15-ticket-log-pull-retry-payload-fallback.md`
+- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_log_pull_service.py` -> 重新拉取参数恢复说明
+- 总共涉及页面：4
+
+## [2026-06-15] INGEST-CODE | API Key 使用审计非阻断处理
+
+- 触发：用户反馈远端推单偶发 MySQL 2013，堆栈显示失败点为 API Key 鉴权阶段更新 `sys_api_key.last_used_ip/last_used_time`。
+- 架构层：认证鉴权 / API Key / 工单外部同步入口
+- 创建的页面：`web/public/docs/2026-06-15-api-key-usage-audit-nonblocking.md`
+- 更新的页面：`web/public/docs/update_history.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/module_admin/service/api_key_service.py` -> API Key 使用审计非阻断说明
+- 总共涉及页面：3
+
+## [2026-06-15] INGEST-CODE | 工单动态工作流状态与远端模块同步修复
+
+- 触发：用户反馈远端推送 `ticketModle` 变化未正确更新，以及工作流新增/修改状态后工单流转无法选择新增状态。
+- 架构层：工单域 / 外部同步链路 / 工作流流转 / Web 控制台
+- 创建的页面：`web/public/docs/2026-06-15-ticket-workflow-dynamic-status-and-remote-module.md`
+- 更新的页面：`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`flows/ticket-workflow-routing.md`、`flows/ticket-external-sync-flow.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/controller/ticket_controller.py` / `server/modules/ticket/service/ticket_sync_service.py` / `web/src/views/ticket/index.vue` -> 工单动态状态与远端模块同步文档
+- 总共涉及页面：6
+
+## [2026-06-15] INGEST-CODE | 新增专题工单会话状态统计定时任务
+
+- 触发：用户要求根据 `D:\xj\Downloads\topic_ticket_stats.py` 将内部逻辑实现在当前项目的定时任务中，并通过任务参数配置所需信息。
+- 架构层：工单域 / 任务调度 / 飞书群消息统计
+- 创建的页面：`web/public/docs/2026-06-15-ticket-topic-stats-scheduler.md`
+- 更新的页面：`web/public/docs/update_history.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_topic_stats_service.py` / `server/module_task/scheduler_maintenance.py` -> 专题统计定时任务文档
+- 总共涉及页面：3
+
+## [2026-06-12] INGEST-CODE | 工单群消息@人补强（模板别名 + 人员对象邮箱解析）
+
+- 触发：用户要求外部推单/远端拉取发群时，按模板决定是否 @ 报告人与当前责任人，并通过邮箱查询飞书 `open_id` 稳定 @ 人。
+- 架构层：工单域 / 外部同步链路 / 飞书通知
+- 创建的页面：`web/public/docs/2026-06-12-ticket-group-mention-template-and-person-email-compat.md`
+- 更新的页面：`web/public/docs/update_history.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/controller/ticket_controller.py` / `server/modules/ticket/service/ticket_sync_notify_service.py` -> 工单通知链路文档
+- 总共涉及页面：3
+
+## [2026-06-12] INGEST-CODE | 自动群推送状态条件改为可视化配置
+
+- 触发：用户要求将自动群推送的状态判断从后端写死逻辑改为可视化配置，并确认外部推单/远端拉取都生效且不影响手动推送。
+- 架构层：工单域 / 同步自动化配置 / 群消息通知
+- 创建的页面：`web/public/docs/2026-06-12-ticket-group-auto-push-status-condition-config.md`
+- 更新的页面：`web/public/docs/ticket-sync-automation.md`、`web/public/docs/update_history.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_sync_service.py` / `web/src/views/ticket/syncAutomation/index.vue` -> 工单同步配置文档
+- 总共涉及页面：4
+
+## [2026-06-11] INGEST-CODE | 修复外部推单秒级重复导致群消息重复发送
+
+- 触发：用户反馈外部同工单短时间重复推送时，群消息仍会重复发送，要求“收到后立即判重”。
+- 架构层：工单域 / 外部同步链路 / 群消息通知
+- 创建的页面：`web/public/docs/2026-06-11-ticket-external-rapid-duplicate-dedup-lock.md`
+- 更新的页面：`web/public/docs/ticket-sync-automation.md`、`web/public/docs/update_history.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_sync_service.py` -> 工单同步与群推送幂等文档
+- 总共涉及页面：4
+
+## [2026-06-11] INGEST-CODE | 修复按人催办过滤公式导致飞书参数异常
+
+- 触发：用户反馈“按人催办通知”一旦填写过滤公式，调用飞书接口即报参数异常。
+- 架构层：工单域 / 飞书通知 / 多维表格查询
+- 创建的页面：`web/public/docs/2026-06-11-person-reminder-filter-formula-fix.md`
+- 更新的页面：`web/public/docs/update_history.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_sync_notify_service.py` -> 工单通知链路文档
+- 总共涉及页面：3
+
+## [2026-06-10] INGEST-CODE | AI配置中心默认提示词补齐（自动分类/日志参数提取）
+
+- 触发：用户反馈 AI 配置中心“自动分类提示词、日志参数提取提示词”默认无法选择，要求系统默认插入可选模板，内容可为空以便后续填写。
+- 架构层：系统管理 / AI配置中心 / 提示词模板
+- 创建的页面：`web/public/docs/2026-06-10-ai-config-default-common-prompts.md`
+- 更新的页面：`web/public/docs/update_history.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/module_admin/service/ai_prompt_template_service.py` / `server/module_admin/service/ai_config_service.py` -> AI配置中心文档
+- 总共涉及页面：3
+
+## [2026-06-10] INGEST-CODE | 工单通知补强（优先级分流 + 汇总统计 + 统一飞书凭证）
+
+- 触发：用户提供“工单通知相关”需求，要求补齐优先级分流发群、按人催办、定时汇总统计、统一 app_id/app_secret 与配置可视化。
+- 架构层：工单域 / 飞书通知 / 任务调度 / Web 控制台
+- 创建的页面：`web/public/docs/2026-06-10-ticket-notify-routing-and-summary.md`
+- 更新的页面：`web/public/docs/ticket-sync-automation.md`、`web/public/docs/update_history.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_sync_notify_service.py` / `server/modules/ticket/service/ticket_sync_service.py` / `server/modules/ticket/controller/ticket_controller.py` / `server/modules/ticket/entity/vo/ticket_vo.py` / `server/module_task/scheduler_maintenance.py` / `web/src/views/ticket/syncAutomation/index.vue` / `web/src/api/ticket/ticket.js` -> 工单域知识页
+- 总共涉及页面：4
+
+## [2026-06-10] INGEST-CODE | 修复日志拉取列表 modify_time 字段异常
+
+- 触发：用户反馈工单列表页报错 `'TicketLogPullRecord' object has no attribute 'modify_time'`
+- 架构层：工单域 / 日志拉取
+- 创建的页面：无
+- 更新的页面：`web/public/docs/update_history.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_log_pull_service.py` -> 工单域知识页
+- 总共涉及页面：2
+
+## [2026-06-10] INGEST-CODE | 修复日志拉取弹窗关联工单回填缺失
+
+- 触发：用户反馈日志拉取弹窗中关联工单后，商家ID/门店/POS未自动回填。
+- 架构层：工单域 / 日志拉取 / Web 控制台
+- 创建的页面：无
+- 更新的页面：`web/public/docs/update_history.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`web/src/views/ticket/index.vue` / `web/src/views/ticket/logPullRecord/index.vue` / `server/modules/ticket/entity/vo/ticket_log_pull_vo.py` / `server/modules/ticket/service/ticket_log_pull_service.py` -> 工单域知识页
+- 总共涉及页面：2
+
+## [2026-06-10] INGEST-CODE | 工单自动拉日志门槛 + 自动分类 + 日志弹窗回填
+
+- 触发：用户要求自动拉日志必须参数齐全才执行，并新增工单自动分类能力（含批量重跑），同时增强日志拉取弹窗回填与“日志成功后版本号自动回填”。
+- 架构层：工单域 / 外部同步链路 / 轻量 AI 配置中心 / Web 控制台
+- 创建的页面：`web/public/docs/2026-06-10-ticket-auto-logpull-and-auto-category.md`
+- 更新的页面：`web/public/docs/ticket-sync-automation.md`、`web/public/docs/update_history.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_sync_service.py` / `server/modules/ticket/service/ticket_log_pull_service.py` / `server/modules/ticket/service/ticket_service.py` / `server/modules/ticket/service/ticket_light_ai_service.py` / `server/modules/ticket/controller/ticket_controller.py` / `server/modules/ticket/entity/vo/ticket_vo.py` / `server/module_admin/service/ai_config_service.py` / `server/module_admin/entity/vo/ai_config_vo.py` / `web/src/views/system/aiconfig/index.vue` / `web/src/views/ticket/index.vue` / `web/src/views/ticket/logPullRecord/index.vue` / `web/src/components/ticket/LogPullConfigFields.vue` / `web/src/api/ticket/ticket.js` -> 工单域知识页
+- 总共涉及页面：4
+
+## [2026-06-10] INGEST-CODE | 工单通知系统（群消息推送 + 按人催办）落地
+
+- 触发：用户要求基于飞书多维表格按人催办、支持工单群消息推送、并将同步链路翻译开关收敛到清晰配置。
+- 架构层：工单域 / 外部同步链路 / 飞书通知 / 任务调度 / Web 控制台
+- 创建的页面：无
+- 更新的页面：`web/public/docs/ticket-sync-automation.md`、`web/public/docs/update_history.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_sync_notify_service.py` / `server/modules/ticket/service/ticket_sync_service.py` / `server/modules/ticket/controller/ticket_controller.py` / `server/module_task/scheduler_maintenance.py` / `web/src/views/ticket/syncAutomation/index.vue` / `web/src/views/system/aiconfig/index.vue` -> 工单域知识页
+- 总共涉及页面：3
+
+## [2026-06-10] INGEST-CODE | 摄入工单同步“统一提取 + 半合并AI调用”链路
+
+- 触发：用户要求将工单同步中的标题总结、分类整理、日志参数提取尽量合并为一次轻量 AI 调用，翻译保留独立调用；并新增日志参数提取配置能力
+- 架构层：工单域 / 轻量AI配置中心 / 同步自动化
+- 创建的页面：无
+- 更新的页面：`docs/update_history.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_light_ai_service.py` / `server/modules/ticket/service/ticket_sync_service.py` / `server/module_admin/service/ai_config_service.py` / `server/module_admin/entity/vo/ai_config_vo.py` / `web/src/views/system/aiconfig/index.vue` -> 工单域知识页
+- 总共涉及页面：5
+
+## [2026-06-09] INGEST-CODE | 修复日志拉取弹窗门店联动不重新查询
+
+- 触发：用户反馈在日志拉取弹窗中输入或选择商家后，门店下拉没有只显示对应商家的门店。
+- 架构层：工单域 / 日志拉取 / Web 控制台
+- 创建的页面：无
+- 更新的页面：`web/public/docs/ticket-log-pull-design.md`、`web/public/docs/update_history.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/controller/ticket_controller.py` / `server/modules/ticket/service/ticket_log_pull_service.py` / `web/src/api/ticket/ticket.js` / `web/src/components/ticket/LogPullConfigFields.vue` -> 工单域知识页
+- 总共涉及页面：3
+
+## [2026-06-09] INGEST-CODE | 修复门店配置列表分页数据读取层级错误
+
+- 触发：用户反馈门店配置页面查询后后端已返回数据，但前端列表不显示。
+- 架构层：工单域 / 日志拉取 / Web 控制台
+- 创建的页面：无
+- 更新的页面：`web/public/docs/update_history.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`web/src/views/ticket/logPullRecord/index.vue` -> 工单域知识页
+- 总共涉及页面：2
+
+## [2026-06-09] INGEST-CODE | 修复门店配置导入误去重与大文件导入卡顿
+
+- 触发：用户反馈 `/ticket/log-pull/store-configs/import` 上传 3K 门店配置后只剩少量记录，同时导入期间影响其他服务可用性。
+- 架构层：工单域 / 日志拉取 / 门店配置导入 / 知识库同步
+- 创建的页面：无
+- 更新的页面：`entities/services/ticket-domain.md`、`web/public/docs/ticket-log-pull-design.md`、`web/public/docs/update_history.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_log_pull_service.py` / `server/modules/ticket/dao/ticket_log_pull_dao.py` -> 工单域知识页
+- 总共涉及页面：4
+
+## [2026-06-09] INGEST-CODE | 摄入日志拉取门店下拉的 org_no 语义
+
+- 触发：用户反馈日志拉取弹窗里的门店下拉不友好，需要支持按 `org_no`、`sap_org_no` 和门店名称搜索，并且实际提交值应使用 `org_no`
+- 架构层：工单域 / 日志拉取 / 前端联动选择
+- 创建的页面：无
+- 更新的页面：`entities/services/ticket-domain.md`、`docs/ticket-log-pull-design.md`、`docs/update_history.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_log_pull_service.py` / `server/modules/ticket/entity/vo/ticket_log_pull_vo.py` / `server/modules/ticket/entity/do/ticket_log_pull_do.py` / `web/src/components/ticket/LogPullConfigFields.vue` / `web/src/views/ticket/index.vue` -> 工单域知识页
+- 总共涉及页面：5
+
+## [2026-06-05] INGEST-CODE | 日志拉取新增门店配置导入与项目商家映射
+
+- 触发：用户要求给日志拉取页面增加门店信息导入入口，支持增量/覆盖导入，并补充项目到商户编号的映射和链路日志。
+- 架构层：工单域 / 日志拉取 / Web 控制台 / 知识库同步
+- 创建的页面：无
+- 更新的页面：`entities/services/ticket-domain.md`、`web/public/docs/ticket-log-pull-design.md`、`web/public/docs/update_history.md`、`log.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/entity/do/ticket_log_pull_do.py` / `server/modules/ticket/entity/vo/ticket_log_pull_vo.py` / `server/modules/ticket/service/ticket_log_pull_service.py` / `server/modules/ticket/controller/ticket_controller.py` / `server/modules/ticket/dao/ticket_log_pull_dao.py` / `web/src/views/ticket/logPullRecord/index.vue` / `web/src/views/ticket/index.vue` -> 工单域知识页
+- 总共涉及页面：4
+
+## [2026-05-31] INGEST-CODE | 工单外部同步与内网拉取链路落地
+
+- 触发：用户需要双环境部署下的工单同步能力，要求知道哪些数据已被某个内网系统拉取过，并在同步后自动识别归属信息、匹配类似工单、按条件串联日志拉取与 AI 分析，同时记录执行失败步骤。
+- 架构层：工单域 / 外部系统集成 / 自动化链路 / 系统参数配置
+- 创建的页面：`flows/ticket-external-sync-flow.md`
+- 更新的页面：`entities/services/ticket-domain.md`、`index.md`、`log.md`、`web/public/docs/ticket-sync-automation.md`、`web/public/docs/update_history.md`
+- 创建的双向链接：2 对
+- 变更传播链：`server/modules/ticket/controller/ticket_controller.py` / `server/modules/ticket/service/ticket_sync_service.py` / `server/modules/ticket/dao/ticket_dao.py` / `server/modules/ticket/entity/vo/ticket_vo.py` / `server/modules/ticket/service/ticket_service.py` / `server/modules/ticket/perms.py` -> `wiki/flows/ticket-external-sync-flow.md` -> `wiki/entities/services/ticket-domain.md`
+- 总共涉及页面：6
+
+## [2026-05-31] INGEST-CODE | 日志拉取页面商家门店改为参数配置联动下拉
+
+- 触发：用户要求日志拉取页面的商家、门店改为可配置并沿用现有服务端参数配置，且商家与门店联动。
+- 架构层：工单域 / 日志拉取 / 系统参数配置 / Web 控制台
+- 创建的页面：无
+- 更新的页面：`entities/services/ticket-domain.md`、`web/public/docs/ticket-log-pull-design.md`、`web/public/docs/update_history.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_log_pull_service.py` / `server/modules/ticket/controller/ticket_controller.py` / `server/modules/ticket/entity/vo/ticket_log_pull_vo.py` / `web/src/api/ticket/ticket.js` / `web/src/views/ticket/logPullRecord/index.vue` -> 工单域知识页
+- 总共涉及页面：4
+
+## [2026-05-29] INGEST-CODE | 定时任务新增线程/进程执行方式并拆分 Worker
+
+- 触发：用户要求按任务配置选择线程或进程执行，并落地长期稳定方案，去掉业务层二级 spawn 子进程
+- 架构层：任务调度域 / Celery Worker / 任务执行模型
+- 创建的页面：无
+- 更新的页面：`entities/services/task-scheduler-domain.md`、`entities/data-models/task-core-models.md`、`docs/update_history.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/module_task/celery_job_models.py` / `server/module_task/celery_job_service.py` / `server/config/get_db.py` / `server/supervisord.conf` / `web/src/views/monitor/job/index.vue` / `web/src/views/qtr/job/index.vue` -> 任务调度域知识页
+- 总共涉及页面：3
+
+## [2026-05-29] INGEST-CODE | 临时统一 Celery 任务为线程内直执行
+
+- 触发：用户要求先排除 Linux 下业务子进程 `spawn` 与 IPC 干扰，确认任务逻辑在线程直执行模式下是否正常
+- 架构层：任务调度域 / Celery Worker / 任务执行模型
+- 创建的页面：无
+- 更新的页面：`entities/services/task-scheduler-domain.md`、`entities/data-models/task-core-models.md`、`docs/update_history.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/module_task/celery_tasks.py` -> 任务调度域知识页
+- 总共涉及页面：3
+
+## [2026-05-29] INGEST-CODE | 修复 Windows 下 Celery 业务子进程导入失败
+
+- 触发：用户在 Windows 开发环境执行定时任务时，Worker 已收到任务，但二级 `spawn` 子进程启动阶段报 `ModuleNotFoundError: No module named 'module_task'`
+- 架构层：任务调度域 / Celery Worker / Windows 多进程导入路径
+- 创建的页面：无
+- 更新的页面：`entities/services/task-scheduler-domain.md`、`entities/data-models/task-core-models.md`、`docs/update_history.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/module_task/celery_tasks.py` -> 任务调度域知识页
+- 总共涉及页面：3
+
+## [2026-05-29] INGEST-CODE | 修复定时任务子进程结果回传竞态
+
+- 触发：用户反馈定时任务执行记录显示“子进程未返回结果”，但应用日志里没有异常堆栈
+- 架构层：任务调度域 / Celery Worker / 子进程 IPC
+- 创建的页面：无
+- 更新的页面：`entities/services/task-scheduler-domain.md`、`entities/data-models/task-core-models.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/module_task/celery_tasks.py` -> 任务调度域知识页
+- 总共涉及页面：2
+
+## [2026-05-29] INGEST-CODE | 落地 AI 分析提示词分层设计
+
+- 触发：用户要求直接落地“AI 分析提示词分层设计方案”，希望项目/模块拥有默认提示词，且提交分析时允许额外说明
+- 架构层：工单域 / AI 提示词组装 / 前端提交弹窗
+- 创建的页面：无
+- 更新的页面：`entities/services/ticket-domain.md`、`entities/data-models/ticket-core-models.md`、`docs/update_history.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_prompt_service.py` / `server/modules/ticket/service/ticket_ai_analysis_service.py` / `server/modules/ticket/service/ticket_service.py` / `web/src/views/ticket/index.vue` -> 工单域知识页
+- 总共涉及页面：3
+
+## [2026-05-28] INGEST-CODE | 调整工单 AI 仓库映射优先级到 Agent 本地配置
+
+- 触发：用户指出工单 AI 仓库映射里的工作区根目录和本地仓库路径更像 Agent 本地配置，要求服务端改为非必填，并在 Agent 本地配置存在时始终以本地配置为准
+- 架构层：工单域 / Agent 编排 / 新版客户端
+- 创建的页面：无
+- 更新的页面：`entities/services/ticket-domain.md`、`entities/data-models/ticket-core-models.md`、`docs/update_history.md`
+- 创建的双向链接：0 对
+- 变更传播链：`client_new/services/ticket_ai_analysis_service.py` / `client_new/ui/pages/agent_page.py` / `web/src/views/ticket/aiRepoMapping/index.vue` -> 工单域知识页
+- 总共涉及页面：3
+
+## [2026-05-27] INGEST-CODE | 修复 Celery 任务长执行锁过期与失联状态恢复
+
+- 触发：用户反馈 Celery Worker 异常后任务状态会一直停留在 running，且无法再次手动执行；另有 2 小时任务在 `lock_ttl_seconds=3600` 下执行到 1 小时后又被自动重复派发
+- 架构层：任务调度域 / Redis 锁 / 运行态心跳 / 手动终止
+- 创建的页面：无
+- 更新的页面：`entities/services/task-scheduler-domain.md`、`entities/data-models/task-core-models.md`、`docs/update_history.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/module_task/celery_tasks.py` / `server/module_task/celery_job_service.py` -> 任务调度域知识页
+- 总共涉及页面：3
+
+## [2026-05-27] INGEST-CODE | 调整 Celery 执行日志为启动写入、结束回填
+
+- 触发：用户怀疑存在其他触发途径，希望能在任务执行中直接看到是谁触发、何时进入 running；现有执行日志只在任务完成后写入，导致运行中缺少数据库记录
+- 架构层：任务调度域 / 执行日志生命周期
+- 创建的页面：无
+- 更新的页面：`entities/services/task-scheduler-domain.md`、`entities/data-models/task-core-models.md`、`docs/update_history.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/module_task/celery_tasks.py` / `server/module_task/celery_job_service.py` -> 任务调度域知识页
+- 总共涉及页面：3
+
+## [2026-05-26] INGEST-CODE | 修复工单 AI 分析 WebSocket loop 归属错误
+
+- 触发：用户先反馈工单 AI 分析失败后重试时任务长期停留在“进行中”，修复后又暴露出发起分析时报 `got Future attached to a different loop`
+- 架构层：工单域 / Agent 编排 / 异步事件循环
+- 创建的页面：`docs/2026-05-26-ticket-ai-analysis-future-threadsafe-result.md`
+- 更新的页面：`entities/services/ticket-domain.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/module_qtr/service/agent_service.py` / `server/module_qtr/controller/agent_controller.py` -> 工单域知识页
+- 总共涉及页面：2
+
+## [2026-05-26] INGEST-CODE | 修复 AI 分析期间 Agent 事件循环被阻塞导致断连
+
+- 触发：用户反馈启动 AI 分析时 Agent 经常断开，怀疑是大文件占用连接过久，要求在不改数据流前提下定位根因并采用稳定方案处理
+- 架构层：工单域 / Agent 编排 / 新版客户端
+- 创建的页面：无
+- 更新的页面：`entities/services/ticket-domain.md`、`flows/ticket-automation-flow.md`、`docs/ticket_system_phase1.md`、`docs/update_history.md`
+- 创建的双向链接：0 对
+- 变更传播链：`client_new/services/ticket_ai_analysis_service.py` / `client_new/server/agent_server.py` / `server/module_qtr/controller/agent_controller.py` / `server/module_qtr/service/agent_service.py` / `server/modules/ticket/service/ticket_ai_analysis_service.py` -> 工单域知识页
+- 总共涉及页面：4
+
+## [2026-05-22] INGEST-CODE | 摄入工单AI分析任务与仓库映射能力
+
+- 触发：用户要求根据最终方案实现工单自动分析、调用 Codex Worker 回写结果，并增加版本/仓库/分支映射管理
+- 架构层：工单域 / AI Worker 编排 / Web 控制台
+- 创建的页面：`docs/2026-05-22-ticket-ai-analysis-final-solution.md`
+- 更新的页面：`entities/services/ticket-domain.md`、`entities/data-models/ticket-core-models.md`、`entities/enums/ticket-enums.md`、`web/public/docs/ticket_system_phase1.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_ai_analysis_service.py` / `server/modules/ticket/dao/ticket_ai_dao.py` / `server/modules/ticket/controller/ticket_controller.py` / `web/src/views/ticket/index.vue` / `web/src/api/ticket/ticket.js` -> 工单域知识页
+- 总共涉及页面：5
+
+## [2026-05-22] INGEST-CODE | 摄入工单表单与 AI 流程联动调整
+
+- 触发：用户要求修复 TicketStatusHistory 序列化报错，并将工单号、版本号、仓库映射菜单和项目/模块联动纳入最终业务流程
+- 架构层：工单域 / AI Worker 编排 / Web 控制台
+- 创建的页面：`docs/2026-05-22-ticket-form-and-ai-flow-update.md`
+- 更新的页面：`entities/services/ticket-domain.md`、`entities/data-models/ticket-core-models.md`、`web/public/docs/ticket_system_phase1.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/dao/ticket_dao.py` / `server/modules/ticket/service/ticket_service.py` / `server/modules/ticket/service/ticket_ai_analysis_service.py` / `web/src/views/ticket/index.vue` / `web/src/views/ticket/ai-repo-mapping/index.vue` -> 工单域知识页
+- 总共涉及页面：5
+
+## [2026-05-22] INGEST-CODE | 修复工单分析序列化与模块/路由联动兜底
+
+- 触发：用户反馈提交分析仍报 `TicketStatusHistory` 序列化错误，且模块列表为空、AI 仓库映射路由需要改为驼峰路径
+- 架构层：工单域 / HRM 测试管理域 / Web 控制台
+- 创建的页面：无
+- 更新的页面：`entities/services/ticket-domain.md`、`docs/2026-05-22-ticket-form-and-ai-flow-update.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/dao/ticket_dao.py` / `server/modules/ticket/service/ticket_service.py` / `server/modules/ticket/service/ticket_ai_analysis_service.py` / `server/modules/ticket/perms.py` / `web/src/router/index.js` -> 工单域知识页
+- 总共涉及页面：2
+
+## [2026-05-22] INGEST-CODE | 摄入工单AI分析阶段日志与失败原因回写
+
+- 触发：用户要求 AI 分析失败时能在系统日志里看到具体执行到哪一步、哪一步失败以及异常堆栈，数据库仅保留最后失败原因
+- 架构层：工单域 / AI Worker 编排
+- 创建的页面：无
+- 更新的页面：`entities/services/ticket-domain.md`、`docs/2026-05-22-ticket-form-and-ai-flow-update.md`
+- 创建的双向链接：0 对
 
 ## [2026-05-22] INGEST-CODE | 修复 Windows 下 codex Worker 路径解析问题
+
 - 触发：用户在 Windows 开发环境提交 AI 分析时，日志显示 `WinError 2`，服务进程找不到 `codex` 可执行文件
 - 架构层：工单域 / AI Worker 编排
 - 创建的页面：无
@@ -2267,6 +2827,7 @@ updated: 2026-08-25
 - 总共涉及页面：2
 
 ## [2026-05-22] INGEST-CODE | 摄入工单AI Worker 独立 CODEX_HOME 兜底
+
 - 触发：用户继续反馈 AI 分析在 Windows 下因 Codex app-server 初始化和临时目录状态导致失败
 - 架构层：工单域 / AI Worker 编排
 - 创建的页面：无
@@ -2276,6 +2837,7 @@ updated: 2026-08-25
 - 总共涉及页面：2
 
 ## [2026-05-22] INGEST-CODE | 摄入工单AI Worker .env 优先加载规则
+
 - 触发：用户要求 AI 分析优先读取 Codex 配置目录中的 `.env`，再回退到系统环境变量
 - 架构层：工单域 / AI Worker 编排
 - 创建的页面：无
@@ -2285,6 +2847,7 @@ updated: 2026-08-25
 - 总共涉及页面：2
 
 ## [2026-05-22] INGEST-CODE | 摄入工单AI Worker 排障日志增强
+
 - 触发：用户继续排查 Windows 下 AI Worker 返回 `invalid_request_error`，需要对比终端与后台线程的运行差异
 - 架构层：工单域 / AI Worker 编排
 - 创建的页面：无
@@ -2294,6 +2857,7 @@ updated: 2026-08-25
 - 总共涉及页面：2
 
 ## [2026-05-22] INGEST-CODE | 摄入工单AI Worker 输出 schema 约束修复
+
 - 触发：用户提供最新 stderr，确认 Codex 返回 `Invalid schema for response_format 'codex_output_schema'`
 - 架构层：工单域 / AI Worker 编排
 - 创建的页面：无
@@ -2303,6 +2867,7 @@ updated: 2026-08-25
 - 总共涉及页面：2
 
 ## [2026-05-22] INGEST-CODE | 摄入工单AI Agent 远程执行链路
+
 - 触发：用户确认短期方案改为本地启动 agent，由服务端通过 WebSocket 调 agent 调用 Codex 并回传结果
 - 架构层：工单域 / Agent 编排
 - 创建的页面：无
@@ -2312,6 +2877,7 @@ updated: 2026-08-25
 - 总共涉及页面：3
 
 ## [2026-05-22] INGEST-CODE | 摄入工单自动拉日志与自动AI联动
+
 - 触发：用户要求新增工单时可同时配置是否拉日志、日志成功后是否自动AI，以及在日志拉取页补充自动AI Agent 选择
 - 架构层：工单域 / 日志拉取 / Agent 编排 / 前端按需加载
 - 创建的页面：`flows/ticket-automation-flow.md`
@@ -2320,539 +2886,132 @@ updated: 2026-08-25
 - 变更传播链：`server/modules/ticket/service/ticket_service.py` / `server/modules/ticket/service/ticket_log_pull_service.py` / `server/modules/ticket/service/ticket_ai_analysis_service.py` / `web/src/views/ticket/index.vue` -> 工单自动化链路流程
 - 总共涉及页面：5
 
-## [2026-06-09] INGEST-CODE | 摄入日志拉取门店下拉的 org_no 语义
-- 触发：用户反馈日志拉取弹窗里的门店下拉不友好，需要支持按 `org_no`、`sap_org_no` 和门店名称搜索，并且实际提交值应使用 `org_no`
-- 架构层：工单域 / 日志拉取 / 前端联动选择
+## [2026-05-21] INGEST-CODE | 摄入工单日志实时重截查看改造
+
+- 触发：用户要求在日志弹窗里默认查看入库内容，仅在查看原始文档时联动显示本次截取范围并支持按调整后的时间实时重截查看
+- 架构层：工单域 / Web 控制台
 - 创建的页面：无
-- 更新的页面：`entities/services/ticket-domain.md`、`docs/ticket-log-pull-design.md`、`docs/update_history.md`
+- 更新的页面：`entities/services/ticket-domain.md`
 - 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_log_pull_service.py` / `server/modules/ticket/entity/vo/ticket_log_pull_vo.py` / `server/modules/ticket/entity/do/ticket_log_pull_do.py` / `web/src/components/ticket/LogPullConfigFields.vue` / `web/src/views/ticket/index.vue` -> 工单域知识页
-- 总共涉及页面：5
-
-## [2026-06-10] INGEST-CODE | 摄入工单同步“统一提取 + 半合并AI调用”链路
-- 触发：用户要求将工单同步中的标题总结、分类整理、日志参数提取尽量合并为一次轻量 AI 调用，翻译保留独立调用；并新增日志参数提取配置能力
-- 架构层：工单域 / 轻量AI配置中心 / 同步自动化
-- 创建的页面：无
-- 更新的页面：`docs/update_history.md`、`log.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_light_ai_service.py` / `server/modules/ticket/service/ticket_sync_service.py` / `server/module_admin/service/ai_config_service.py` / `server/module_admin/entity/vo/ai_config_vo.py` / `web/src/views/system/aiconfig/index.vue` -> 工单域知识页
-- 总共涉及页面：5
-## [2026-06-24] INGEST-DOC | 多维表格过滤条件 JSON 文案修正
-- 触发：用户确认多维表格查询条件配置已经改为 JSON，但页面和文档仍提示填写公式文本；随后要求主动拉取默认按更新时间或创建时间最近 1 小时在飞书请求参数中过滤，不能先全量拉取后本地过滤。
-- 架构层：工单域 / 飞书多维表格集成 / 同步自动化配置
-- 创建的页面：`web/public/docs/2026-06-24-ticket-bitable-filter-json-doc-fix.md`
-- 更新的页面：`server/modules/ticket/service/ticket_sync_notify_service.py`、`server/modules/ticket/service/ticket_sync_service.py`、`web/src/views/ticket/syncAutomation/index.vue`、`web/public/docs/2026-06-21-ticket-bitable-pull-and-config-unify.md`、`web/public/docs/ticket-sync-automation.md`、`web/public/docs/update_history.md`
-- 变更传播链：`ticket.sync.automation.*.filterFormula` 文案 -> 飞书 `records/search` filter JSON 配置提示 -> 后端错误提示；`createdAfter/updatedAtField/fieldMappings.createTime` -> 主动拉取云端时间窗口 filter；`externalSyncRequiredFields` -> 多维主动拉取记录级必填校验。
-
-## [2026-07-08] INGEST-CODE | 工单统计趋势合并归零修复
-- 触发：用户反馈昨晚修改后工单统计中趋势曲线和趋势明细数据都变成 0，而昨天正常。
-- 架构层：工单域 / 统计趋势 / 处理口径合并
-- 更新的页面：`server/modules/ticket/service/stats/ticket_processing_stats_service.py`、`server/tests/test_ticket_processing_metrics.py`、`web/public/docs/2026-07-08-ticket-submit-processed-stats-implementation.md`、`web/public/docs/update_history.md`
-- 变更传播链：`TicketDao.get_statistics_trend` 原趋势字段 + `TicketProcessingStatsService.build_trend_metrics` 新处理字段 -> `merge_trend_series` 白名单合并 -> 趋势曲线和趋势明细继续保留旧字段真实数据。
-- 关键结论：处理趋势桶也包含 `newCount/closedCount/resolvedCount/openBacklog/netIncrease` 等同名字段，不能整行覆盖原趋势桶；只允许覆盖新增处理字段。
-
-## [2026-07-08] INGEST-CODE | 工单 Issue 归因迁移脚本 OceanBase 兼容修正
-- 触发：用户反馈执行 `server/sql/20260708_ticket_issue_relation_tables.sql` 时 OceanBase 报 `(1149) SQL syntax`，并连带出现 `(1243) Unknown prepared statement handle`。
-- 架构层：工单域 / 数据库迁移 / Issue 归因层
-- 更新的页面：`server/sql/20260708_ticket_issue_relation_tables.sql`、`web/public/docs/2026-07-08-ticket-issue-attribution-implementation.md`、`web/public/docs/update_history.md`
-- 变更传播链：迁移脚本 `PREPARE/EXECUTE` 动态 DDL -> OceanBase 一次性直写 DDL -> 已部分执行场景通过 `information_schema` 检查后跳过重复字段或索引。
-
-## [2026-06-24] INGEST-CODE | 工单 AI 分析弹窗默认值与提交体验修正
-- 触发：用户要求发起 AI 分析时自动填入 Provider、Agent、追加提示词，日志模式默认摘要 + 完整目录，并排查 2026-06-23 改动导致提交后弹窗不关闭且继续 loading 的等待点。
-- 架构层：工单域 / AI 分析 / Web 控制台
-- 创建的页面：`web/public/docs/2026-06-24-ticket-ai-analysis-dialog-defaults.md`
-- 更新的页面：`web/src/views/ticket/index.vue`、`web/public/docs/update_history.md`
-- 变更传播链：AI 分析弹窗默认值 -> Provider 绑定 Agent 前端联动 -> 提交成功立即关闭弹窗 -> 后台短轮询保留快速失败提示。
-
-## [2026-06-24] INGEST-CODE | 多维表格主动拉取嵌套时间过滤修复
-- 触发：用户反馈 `TicketSyncService._build_bitable_pull_time_filters` 支持嵌套 filter 后，内部时间字段值无法替换；期望嵌套模式在最外层 `children` 追加时间范围，同时递归补齐内部时间字段值，扁平模式只补齐已有字段。
-- 架构层：工单域 / 飞书多维表格集成 / 同步自动化配置
-- 创建的页面：`web/public/docs/2026-06-24-ticket-bitable-nested-time-filter.md`
-- 更新的页面：`server/modules/ticket/service/ticket_sync_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/2026-06-22-ticket-bitable-pull-created-after.md`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`、`wiki/flows/ticket-external-sync-flow.md`
-- 变更传播链：`bitablePull.filterFormula` 嵌套 filter -> `_fill_dynamic_time_filter_values` 递归补值 -> `_build_bitable_pull_time_filters` 顶层 children 追加默认时间窗口 -> 飞书 `records/search` 请求过滤。
-## [2026-06-24] code | 工单用户配置、列表列与统计块显示
-- 更新页面：web/src/views/ticket/index.vue, web/src/views/ticket/statistics/index.vue
-- 新增后端：module_admin 用户配置模型、DAO、Service、Controller
-- 文档：web/public/docs/2026-06-24-ticket-user-config-columns-stat-blocks.md
-
-## [2026-07-01] INGEST-CODE | 飞书多维表格主动拉取分页循环修复
-- 触发：用户反馈主动拉取实际 4K 多记录但分页日志超过 100 页，且 `page_token` 固定不变，存在无限循环风险。
-- 架构层：工单域 / 飞书多维表格集成 / 同步自动化配置
-- 创建的页面：`web/public/docs/2026-07-01-ticket-bitable-pagination-loop-fix.md`
-- 更新的页面：`server/modules/ticket/service/ticket_sync_notify_service.py`、`server/tests/test_ticket_sync_mapping_boundary.py`、`web/public/docs/update_history.md`、`wiki/entities/services/ticket-domain.md`、`wiki/flows/ticket-external-sync-flow.md`
-- 创建的双向链接：0 对
-- 变更传播链：`TicketSyncNotifyService.query_bitable_records` -> 飞书 `records/search` 分页参数位置 -> 主动拉取 / 按人催办 / 汇总统计多维表格数据源。
-- 总共涉及页面：6
-
-## [2026-07-04] INGEST-CODE | 工单主动拉取服务拆分
-- 触发：继续进行工单系统拆分，要求对照 `master_params_ticket_new` 原始逻辑并避免破坏业务逻辑。
-- 架构层：工单域 / 飞书多维表格主动拉取 / 同步编排拆分
-- 创建的页面：无
-- 更新的页面：`entities/services/ticket-domain.md`、`flows/ticket-external-sync-flow.md`、`web/public/docs/2026-07-04-ticket-split-compat-fix.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_bitable_pull_service.py` -> `server/modules/ticket/controller/ticket_sync_controller.py` / `server/module_task/scheduler_maintenance.py` -> 工单外部同步与内网拉取流程。
-- 总共涉及页面：3
-
-## [2026-07-04] INGEST-CODE | 工单通知任务拆分与实现规则固化
-- 触发：用户要求继续拆分，并将项目实现规则固化，避免后续新增内容再次导致文件过大或不按作用域拆分。
-- 架构层：工单域 / 通知任务编排 / 项目工程规范
-- 创建的页面：`web/public/docs/2026-07-04-project-implementation-boundary-rules.md`
-- 更新的页面：`entities/services/ticket-domain.md`、`flows/ticket-external-sync-flow.md`、`web/public/docs/2026-07-04-ticket-split-compat-fix.md`、`web/public/docs/update_history.md`、`AGENTS.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_sync_notification_job_service.py` -> `server/modules/ticket/controller/ticket_sync_controller.py` / `server/module_task/scheduler_maintenance.py` -> 工单外部同步与内网拉取流程；`AGENTS.md` -> 后续 AI 实现边界规则。
-- 总共涉及页面：6
-
-## [2026-07-04] INGEST-CODE | 工单外部多维邮箱补齐拆分与公开方法命名
-- 触发：用户要求继续拆分，并要求拆分后的子服务对外方法不要以 `_` 开头。
-- 架构层：工单域 / 外部推送多维表格邮箱补齐 / 子服务 API 命名规范
-- 创建的页面：无
-- 更新的页面：`entities/services/ticket-domain.md`、`flows/ticket-external-sync-flow.md`、`web/public/docs/2026-07-04-ticket-split-compat-fix.md`、`web/public/docs/2026-07-04-project-implementation-boundary-rules.md`、`web/public/docs/update_history.md`、`AGENTS.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_external_bitable_email_service.py` -> `server/modules/ticket/service/ticket_sync_service.py` -> 工单外部同步与内网拉取流程；`TicketBitablePullService` 公开方法改名 -> 主动拉取测试和定时任务边界。
-- 总共涉及页面：6
-
-## [2026-07-04] INGEST-CODE | 工单远端拉取服务拆分
-- 触发：用户要求继续拆分工单系统，并保持拆分后子服务公开方法不使用 `_` 前缀。
-- 架构层：工单域 / 内网远端拉取 / 同步编排拆分
-- 创建的页面：无
-- 更新的页面：`entities/services/ticket-domain.md`、`flows/ticket-external-sync-flow.md`、`web/public/docs/2026-07-04-ticket-split-compat-fix.md`、`web/public/docs/update_history.md`
-- 创建的双向链接：0 对
-- 变更传播链：`server/modules/ticket/service/ticket_remote_sync_service.py` -> `server/module_task/scheduler_maintenance.py` -> 工单外部同步与内网拉取流程；`TicketSyncService` 删除远端拉取方法，继续保留外部同步入库主链路。
-- 总共涉及页面：4
-
-## [2026-07-04] INGEST-CODE | 工单拆分后备份分支逻辑审计
-- 触发：用户要求检查拆分后后端逻辑是否与备份分支 `master_params_ticket_new` 一致。
-- 架构层：工单域 / 同步拆分兼容 / 路由边界
-- 创建的页面：`web/public/docs/2026-07-04-ticket-split-backup-branch-logic-audit.md`
-- 更新的页面：`entities/services/ticket-domain.md`、`web/public/docs/2026-07-04-ticket-split-compat-fix.md`、`web/public/docs/update_history.md`
-- 创建的双向链接：0 对
-- 变更传播链：`TicketBitablePullService.run_bitable_pull_services` / `TicketSyncConfigService.build_bitable_pull_time_filters` / 拆分 controller 路由集合 -> 工单域知识页。
-- 总共涉及页面：4
-
-## [2026-07-04] INGEST-CODE | 工单前端拆分后备份分支逻辑审计
-- 触发：用户要求检查工单管理下面拆分后的前端逻辑是否与备份分支 `master_params_ticket_new` 一致。
-- 架构层：工单域 / 工单管理前端拆分 / 同步自动化配置页
-- 创建的页面：`web/public/docs/2026-07-04-ticket-frontend-split-backup-branch-logic-audit.md`
-- 更新的页面：`entities/services/ticket-domain.md`、`web/public/docs/update_history.md`
-- 创建的双向链接：0 对
-- 变更传播链：`web/src/views/ticket/hooks/useLogViewer.js` / `useTicketList.js` / `useOptions.js` / `syncAutomation/hooks/useSyncConfig.js` -> 工单详情日志拉取、列表查询、AI 分析 Provider 联动、同步自动化保存校验。
-- 总共涉及页面：3
-## [2026-07-11] INGEST-CODE | 工单统计默认时间、业务周趋势与相似查询缓存化
-- 触发：用户要求按既定计划实现工单统计与相似工单第一、二阶段，并同步文档和 wiki。
-- 架构层：工单域 / 统计服务 / 相似度服务 / 独立详情页
-- 创建的页面：`web/public/docs/2026-07-11-ticket-statistics-similarity-phase1-2.md`
-- 更新的页面：`entities/services/ticket-domain.md`、`entities/data-models/ticket-core-models.md`、`flows/ticket-automation-flow.md`、`web/public/docs/2026-07-10-ticket-statistics-usage-guide.md`、`web/public/docs/update_history.md`
-- 创建的双向链接：0 对
-- 变更传播链：`ticket_statistics_time_util.py` -> `/ticket/statistics/time-config` -> 统计页默认范围；`TicketProcessingStatsService/TicketDao.get_statistics_trend` -> 业务周分桶；`TicketEmbeddingService.get_ticket_embedding_context/vectorize_ticket/search_tickets_by_vector` -> `TicketSimilarityQueryService.search_similar_tickets_by_ticket` -> `TicketService.get_messages_services` -> 详情相似推荐优先复用缓存向量，缺失或过期时刷新向量；`TicketDetailView.vue` -> `ticket/detail/index.vue` -> 独立详情路由不加载列表。
-- 总共涉及页面：5
-
-## [2026-07-11] INGEST-CODE | 工单版本治理批量维护与版本统计
-- 触发：用户要求按计划继续处理剩余项，当前剩余为版本批量维护和版本统计。
-- 架构层：工单域 / 版本治理 / 实时统计聚合
-- 创建的页面：`web/public/docs/2026-07-11-ticket-version-governance.md`
-- 更新的页面：`entities/services/ticket-domain.md`、`entities/data-models/ticket-core-models.md`、`web/public/docs/2026-07-10-ticket-statistics-usage-guide.md`、`web/public/docs/update_history.md`
-- 创建的双向链接：0 对
-- 变更传播链：`TicketReleaseBatchUpdateModel/TicketVersionStatisticsQueryModel` -> `TicketReleaseService` -> `ticket_release_controller.py` -> `/ticket/release/batch` 与 `/ticket/release/statistics` -> 工单列表页版本批量维护和版本统计弹窗。
-- 总共涉及页面：5
-
-## [2026-07-12] INGEST-CODE | 相似工单系统详情纯净页面
-- 触发：用户要求相似工单跳转本地服务详情页后不显示左侧菜单和顶部多余内容，并保留工单描述收起能力。
-- 架构层：Web 壳层 / 工单独立详情页
-- 创建的页面：无
-- 更新的页面：`entities/components/web-shell.md`、`entities/services/ticket-domain.md`、`web/public/docs/2026-07-11-ticket-statistics-similarity-phase1-2.md`、`web/public/docs/update_history.md`
-- 创建的双向链接：0 对
-- 变更传播链：`web/src/router/index.js` 顶层 `TicketDetail` 路由 -> `web/src/views/ticket/detail/index.vue` 纯页面容器 -> `TicketDetailView.vue` 描述/翻译展开状态。
-- 总共涉及页面：4
-
-## [2026-07-15] INGEST-CODE | 工单日志查看与搜索资源保护
-- 触发：用户要求优先解决日志拉取解压和搜索可能导致卡顿甚至重启的问题，并且不在页面额外展示文件数量。
-- 架构层：工单域 / 日志拉取 / 日志搜索配置
-- 创建的页面：`web/public/docs/2026-07-15-ticket-log-resource-guard.md`
-- 更新的页面：`entities/services/ticket-domain.md`、`entities/data-models/ticket-core-models.md`、`web/public/docs/update_history.md`
-- 创建的双向链接：0 对
-- 变更传播链：`ticket.logPull.storage` 运行保护阈值 -> `TicketLogPullService.get_storage_config_dict` -> `LogService.prepare/search/errors` -> `/ticket/logs/prepare`、`/ticket/logs/search`、`/ticket/logs/errors`。
-- 总共涉及页面：4
-
-## [2026-07-15] INGEST-CODE | 工单日志搜索面板与多关键字高亮
-- 触发：用户要求继续处理日志搜索面板布局、多关键字搜索、多高亮和日志拉取记录表格横向滚动问题。
-- 架构层：工单域 / 日志搜索契约 / Web 控制台
-- 创建的页面：`web/public/docs/2026-07-15-ticket-log-search-ui-multikeyword.md`
-- 更新的页面：`entities/services/ticket-domain.md`、`entities/services/web-feature-domains.md`、`entities/data-models/ticket-core-models.md`、`web/public/docs/update_history.md`
-- 创建的双向链接：0 对
-- 变更传播链：`TicketLogSearchRequestModel.keywords/searchMode` -> `LogService.search_keywords` -> `/ticket/logs/search` -> `useLogViewer` 多关键字表单和多高亮状态 -> `web/src/views/ticket/index.vue` 日志查看器布局与表格滚动；`web/src/views/ticket/logPullRecord/index.vue` 日志拉取记录横向滚动。
-- 总共涉及页面：5
-
-## [2026-07-15] INGEST-CODE | 工单日志搜索文本框化与详情区配置
-- 触发：用户要求工单详情页日志搜索关键字和高亮文本输入不要使用下拉列表，改为文本框；多个文本用英文逗号或换行分隔；高亮词输入和上下文数量配置移动到日志详情显示区域顶部；顶部高亮摘要过长时省略。
-- 架构层：Web 控制台 / 工单日志查看器
-- 创建的页面：`web/public/docs/2026-07-15-ticket-log-search-text-input-layout.md`
-- 更新的页面：`web/src/views/ticket/index.vue`、`web/src/views/ticket/hooks/useLogViewer.js`、`web/public/docs/update_history.md`、`entities/services/ticket-domain.md`、`entities/services/web-feature-domains.md`
-- 创建的双向链接：0 对
-- 变更传播链：日志搜索文本框输入 -> `normalizeLogViewerKeywords` 归一化 -> `/ticket/logs/search` 多关键字契约；详情区高亮文本框 -> `logViewerHighlightKeywords` -> 上下文行高亮渲染。
-- 总共涉及页面：5
-
-## [2026-07-15] INGEST-CODE | 工单日志内容流式读取与统计回收
-- 触发：用户反馈飞书主动拉取、日志拉取/查看和工单统计后进程内存水位持续升高，要求按有限改动把大数据量链路改为分批、yield 和流式处理，并尽量主动释放内存。
-- 架构层：工单域 / 日志拉取 / 统计服务 / Web 控制台
-- 创建的页面：无
-- 更新的页面：`web/public/docs/2026-07-15-ticket-memory-watermark-optimization.md`、`web/public/docs/update_history.md`
-- 创建的双向链接：0 对
-- 变更传播链：`TicketLogPullService.iter_log_pull_content_stream` -> `/ticket/log-pulls/{record_id}/content/stream` -> `streamTicketLogPullContent` -> `web/src/views/ticket/logPullRecord/index.vue` 边接收边显示；`TicketProcessingStatsService` overview/trend 计算结束后删除临时对象并触发 GC。
-- 总共涉及页面：2
-
-## [2026-07-16] INGEST-CODE | 工单列表统计枚举筛选编码标签兼容
-- 触发：用户反馈工单列表中能看到对应根因分类和解决方式，但按条件搜索查不到数据。
-- 架构层：工单域 / 列表筛选 / AI 自动分类归一化
-- 创建的页面：`web/public/docs/2026-07-16-ticket-list-stat-filter-code-label-fix.md`
-- 更新的页面：`entities/services/ticket-domain.md`、`web/public/docs/update_history.md`
-- 创建的双向链接：0 对
-- 变更传播链：`TicketLightAiService._normalize_structured_classification_result` -> `ticket.root_cause_type/solution_type` 新数据写编码；`TicketService._build_ticket_list_filter_query` -> `TicketDao.get_ticket_list` 根因分类和解决方式筛选同时匹配编码与历史中文标签。
-- 总共涉及页面：3
-
-## [2026-07-21] INGEST-CODE | 工单群推送一线人员邮箱错配排查日志
-- 触发：用户反馈主动拉取工单群推送中 reporter name 正确但 email 错误，导致飞书 @ 到错误人员；部分工单 email 为空导致无法 @ 一线人员。
-- 架构层：工单域 / 主动拉取 / 群消息推送
-- 创建的页面：`web/public/docs/2026-07-21-ticket-group-mention-email-diagnostic.md`
-- 更新的页面：`flows/ticket-external-sync-flow.md`
-- 创建的双向链接：0 对
-- 变更传播链：`TicketBitablePullService.build_bitable_pull_sync_object` -> 主动拉取人员字段映射日志；`TicketSyncNotifyService._resolve_ticket_person_email` -> 群推送邮箱来源日志；`TicketSyncNotifyService._resolve_group_mention_open_ids` -> 飞书用户名错配告警。
-- 总共涉及页面：2
-
-## [2026-07-21] INGEST-CODE | 新版客户端 POS 启动日志与任务生命周期保护
-- 触发：启动 POS 后客户端 Python 进程在 `Qt6Core.dll` 发生访问违规，但独立启动的 POS 继续运行。
-- 架构层：新版 PySide6 客户端 / POS 启动 / 本地日志查看
-- 创建的页面：`web/public/docs/2026-07-21-client-pos-start-qt-crash-guard.md`
-- 更新的页面：无
-- 创建的双向链接：0 对
-- 变更传播链：`pos_init` 响应 -> 安全日志摘要；`_FileTailThread` -> 超长单行截断 -> `QTextEdit`；`PosController.start_pos` -> Worker 强引用 -> 成功或失败信号后释放。
+- 变更传播链：`server/modules/ticket/controller/ticket_controller.py` / `server/modules/ticket/service/ticket_log_pull_service.py` / `server/modules/ticket/entity/vo/ticket_log_pull_vo.py` / `web/src/views/ticket/index.vue` -> 工单域知识页
 - 总共涉及页面：1
-## [2026-07-21] INGEST-CODE | 查看日志远程下载进度
-- 触发：用户要求工单详情和日志拉取管理列表在查看日志需要后端下载时，显示禁用的圆形下载进度。
-- 架构层：工单域 / 日志查看 / 日志拉取 / Web 控制台。
-- 创建的页面：`web/public/docs/2026-07-21-ticket-log-view-download-progress.md`
-- 更新的页面：`wiki/flows/ticket-log-record-isolated-view.md`
-- 创建的双向链接：1 对（新增/修改）。
-- 变更传播链：详情或管理列表查看日志 -> `/ticket/logs/prepare` -> `TicketLogPrepareProgressService` -> HTTP/FTP 分块下载回调 -> `/ticket/logs/prepare-progress` -> `useLogPrepareProgress` -> 当前行圆形进度条；管理页实时查看复用准备后的 source 源包。
-- 总共涉及页面：2。
-## [2026-07-22] INGEST-CODE | 日志拉取商家参数配置与门店按需加载
 
-- 触发：商家规模较小，要求不新增商家维护模块或商家表；商家由参数配置维护，选择商家后才按 `vender_no` 查询门店。
-- 架构层：工单域 / 日志拉取配置 / 系统参数配置 / 门店选项查询。
-- 创建的页面：`web/public/docs/2026-07-22-ticket-log-pull-vendor-config-lazy-store-options.md`。
-- 更新的代码：`server/modules/ticket/controller/ticket_log_pull_controller.py`、`server/modules/ticket/dao/ticket_log_pull_dao.py`、`server/modules/ticket/service/log_pull/ticket_log_pull_service.py`、`server/modules/ticket/entity/vo/ticket_log_pull_vo.py`、`server/sql/20260722_ticket_log_pull_vendor_config.sql`、`web/src/components/ticket/LogPullConfigFields.vue`、`web/src/views/ticket/logPullRecord/index.vue`。
-- 变更传播链：`sys_config.ticket.logPull.vendors` -> 日志拉取商家选项接口 -> 商家下拉 -> 携带 `vender_no` 查询 `ticket_log_pull_store_config` -> 门店下拉。
-- 关键结论：`vender_no` 是商家参数配置和门店配置的唯一关联键；首次加载不读取门店表，日志拉取记录和外部接口现有的整数 `vendorId` 字段保持兼容。
-- 补充交互：商家和门店选择器均保留 `filterable + allow-create + default-first-option`，用户输入并确认的文本可直接作为日志拉取参数，不会被配置选项限制。
+## [2026-05-21] INGEST-CODE | 摄入工单日志提交弹窗与提示按钮改造
 
-## [2026-07-27] INGEST-CODE | 工单 AI 任务级 Codex 模型目录复制
-- 触发：Agent 执行工单 AI 分析时，Codex Worker 启动后立即返回“系统找不到指定的文件。 (os error 2)”。
-- 架构层：新版 PySide6 客户端 / 工单 AI Worker / Codex 配置隔离。
-- 创建的页面：`web/public/docs/2026-07-27-ticket-ai-codex-model-catalog-copy-fix.md`。
-- 更新的页面：`flows/ticket-automation-flow.md`、`entities/services/ticket-domain.md`。
-- 创建的双向链接：0 对（沿用工单自动化流程与工单域既有双向链接）。
-- 变更传播链：用户级 `config.toml.model_catalog_json` -> `TicketAiCodexConfigService.copy_model_catalog` -> 任务级 `.codex_home` -> `codex exec` 启动。
-- 总共涉及页面：3。
+- 触发：用户要求把日志拉取提交区域改为弹窗，参数配置入口改为通用提示按钮，日志页只保留记录列表
+- 架构层：工单域 / Web 控制台 / 通用组件
+- 创建的页面：`docs/2026-05-21-ticket-log-submit-dialog-prompt-button.md`
+- 更新的页面：`entities/services/ticket-domain.md`
+- 创建的双向链接：0 对
+- 变更传播链：`web/src/components/PromptButton/index.vue` / `web/src/views/ticket/index.vue` / `web/src/main.js` -> 工单域知识页
+- 总共涉及页面：2
 
-## [2026-07-27] INGEST-CODE | 工单轻量 AI 配置统一收敛
-- 触发：用户要求清理 AI 配置中心与工单同步配置之间的重复配置，不保留旧配置兼容，并让群推送按工作流状态显示名判断。
-- 架构层：工单域 / 同步配置 / 轻量 AI / 定时任务 / 群推送 / Web 控制台。
-- 创建的页面：`web/public/docs/2026-07-27-ticket-sync-light-ai-config-consolidation.md`。
-- 更新的页面：`entities/services/ticket-domain.md`、`flows/ticket-automation-flow.md`、`flows/ticket-external-sync-flow.md`、`web/public/docs/update_history.md`。
-- 创建的双向链接：0 对（沿用工单域与同步流程既有双向链接）。
-- 变更传播链：`ticket.sync.automation` -> `TicketSyncAiConfigService` -> 翻译/标题总结/分类/参数提取/知识提炼；定时任务显式 `automation` -> 主动拉取任务级覆盖；工作流状态编码 -> `status_name` -> 群推送条件表达式。
-- 总共涉及页面：5。
-## [2026-07-27] INGEST-CODE | 工单 AI 整包日志缓存与手工选择
-- 触发：同一工单重复执行 AI 分析时，Agent 每次重复下载整包日志；用户要求默认使用最新日志，并可手动选择历史日志记录。
-- 架构层：工单域 / AI 分析 / 新版 PySide6 Agent / Web 控制台。
-- 创建的页面：`web/public/docs/2026-07-27-ticket-ai-log-cache-and-selection.md`。
-- 更新的页面：`entities/services/ticket-domain.md`、`flows/ticket-automation-flow.md`、`web/public/docs/update_history.md`。
-- 变更传播链：`TicketAiAnalysisRequestModel.log_pull_record_id` -> 成功日志归属校验 -> Agent `log_cache/ticket_<id>/log_pull_<id>/<sourceHash>` -> Worker 提示词实际日志目录；工单详情 AI 弹窗 -> 成功日志选择列表 -> 指定 `logPullRecordId`。
-- 关键日志：首次下载记录“下载并解压整包日志”，命中缓存记录“复用本地整包日志缓存”，本地归档可访问时记录“使用本地归档并解压整包日志”。
+## [2026-05-21] INGEST-CODE | 摄入工单项目选项状态修复与公共项目管理说明
 
-## [2026-07-28] INGEST-CODE | 工单 AI Codex 鉴权故障诊断
+- 触发：用户反馈新增工单时项目/模块下拉为空，需要确认是否复用公共项目管理
+- 架构层：工单域 / HRM 测试管理域
+- 创建的页面：无
+- 更新的页面：`entities/services/ticket-domain.md`、`docs/2026-05-20-ticket-param-config-workflow-change.md`、`web/public/docs/ticket_system_phase1.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_service.py` / `server/modules/ticket/service/ticket_import_service.py` -> 工单域知识页
+- 总共涉及页面：3
 
-- 触发：历史任务返回 `401 Unauthorized: Invalid token`，需要区分任务级配置复制、当前 key 有效性与 Provider Responses 链路故障。
-- 架构层：工单域 / 新版 PySide6 Agent / Codex Worker / OpenAI 兼容 Provider。
-- 创建的页面：`web/public/docs/2026-07-28-ticket-ai-codex-auth-diagnostic.md`。
-- 更新的页面：`flows/ticket-automation-flow.md`、`entities/services/ticket-domain.md`、`web/public/docs/update_history.md`。
-- 变更传播链：任务级 `.codex_home/auth.json` 与 `config.toml` -> Worker 失败诊断 -> 命中 401 时 `GET /models` 探测 -> `ai_analysis_step` / `ai_analysis_error` 事件 -> 服务端系统日志。
-- 关键约束：只记录密钥长度与 SHA-256 前 16 位；探测不调用模型、不重试原任务；`/models` 返回 200 时仍需结合 Worker request ID 排查 Provider 的 Responses 链路。
+## [2026-05-21] INGEST-CODE | 摄入工单事件JSON安全序列化修复
 
-## [2026-07-29] INGEST-CODE | 工单项目版本中心与发布事实
+- 触发：用户在按时间点提交日志时，工单事件写入因包含 datetime 导致 JSON 序列化失败
+- 架构层：工单域
+- 创建的页面：`docs/2026-05-21-ticket-event-data-json-safe.md`
+- 更新的页面：`entities/services/ticket-domain.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/dao/ticket_dao.py` -> 工单域知识页
+- 总共涉及页面：2
 
-- 触发：用户确认版本必须统一维护，工单自动发现版本时不能阻断业务，并要求开始实施。
-- 架构层：工单域 / 版本主数据 / 发布管理 / AI 仓库映射。
-- 创建的页面：`concepts/ticket-version-center.md`、`web/public/docs/2026-07-29-ticket-version-center.md`。
-- 更新的页面：`index.md`、`entities/data-models/ticket-core-models.md`、`entities/services/ticket-domain.md`、`web/public/docs/update_history.md`。
-- 变更传播链：工单手工创建、同步、导入、日志提取和批量版本维护 -> `TicketVersionService.assign_detected_ticket_version` / `validate_ticket_version_ids` -> `ticket_version` 候选/确认版本 -> `ticket.*_version_id`；版本中心 -> `ticket_version_release` 发布事实；版本中心 -> `ticket_ai_repo_mapping.version_id`。
-- 关键约束：发布事实不自动关闭工单；验证通过后才由既有工作流处理关闭。未知版本创建 `discovered` 候选版本，不自动创建 AI 仓库映射。
-- 总共涉及页面：5。
+## [2026-05-21] INGEST-CODE | 修复日志拉取事件写入绕过 JSON 安全转换的问题
 
-## [2026-07-29] INGEST-CODE | 工单版本中心仅 ID 关联
+- 触发：用户反馈提交日志拉取任务仍然因 datetime 进入 event_data 而报错
+- 架构层：工单域
+- 创建的页面：无
+- 更新的页面：`entities/services/ticket-domain.md`、`docs/2026-05-21-ticket-event-data-json-safe.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_log_pull_service.py` -> 工单域知识页
+- 总共涉及页面：2
 
-- 触发：用户明确不保留旧版本文本和旧数据兼容，要求工单、AI 映射和 AI 任务统一只关联版本中心 ID。
-- 架构层：工单域 / 版本中心 / 外部同步 / Excel 导入 / 日志提取 / AI 分析 / Web 控制台。
-- 创建的页面：`web/public/docs/2026-07-29-ticket-version-id-only.md`。
-- 更新的页面：`concepts/ticket-version-center.md`、`entities/data-models/ticket-core-models.md`、`entities/services/ticket-domain.md`、`web/public/docs/update_history.md`。
-- 变更传播链：外部版本文本 -> `TicketVersionService.assign_detected_ticket_version` -> `ticket_version` 候选记录 -> 工单或 AI 链路 `version_id`；版本展示 -> 版本中心反查。
-- 关键约束：`ticket`、`ticket_ai_repo_mapping` 和 `ticket_ai_analysis_task` 删除版本文本列；迁移必须先回填 ID 并通过预检，再删列。
-- 2026-07-29 补充：历史版本文本回填比较显式统一为 `utf8mb4_unicode_ci`，兼容既有 `utf8mb4_0900_ai_ci` 与 `utf8mb4_unicode_ci` 列的排序规则差异。
-- 2026-07-29 修复：版本 DAO 不再通过通用分页工具提前转为字典，服务层以 `TicketVersion` ORM 实体和 `TicketVersionListItem` dataclass 完成发布摘要编排；版本选项接口改为 Pydantic 查询模型，统一接收 `projectId`。
-- 2026-07-29 修复：AI 仓库映射列表同样移除通用分页字典转换，服务层以 `TicketAiRepoMapping` ORM 实体和 `TicketAiRepoMappingListItem` dataclass 反查版本中心并输出 Pydantic 响应模型。
-- 2026-07-29 修复：`TicketVersionOptionResponseModel` 启用 `populate_by_name`，服务层以 snake_case 构造版本选项时不再触发 camelCase 别名字段缺失校验；工单详情、编辑和仓库映射共用该接口。
-- 2026-07-29 修复：迁移生成的版本 ID 超过 JavaScript 安全整数范围时，版本列表、选项、发布记录、AI 映射、AI 任务和工单版本关联响应统一转为字符串；后端请求模型继续按整数校验。
-# 2026-07-31 工单可配置分类与趋势指标
+## [2026-05-21] INGEST-CODE | 摄入日志按时间范围完整入库与换行开关改造
 
-- 移除硬编码的 Bug、非Bug、支持类和问题性质趋势；固定趋势改为按工单类型字段聚合。
-- `is_problem` 保持既有 AI、工单类型和关闭结果回退入库逻辑；仅从固定趋势统计中移除。
-- 增加外部接口字段映射工单类型、人工/外部/AI 分类来源审计和映射规则 ID。
-- 既有批量重归类接口新增 `external_mapping` 策略，可依据已保存外部元数据重跑映射。
-- 增加受字段白名单保护的自定义趋势指标及日/业务周通用快照表；统计页仅按用户选择的指标查询数据。
-- 对应迁移脚本：`server/sql/20260731_ticket_configurable_classification_metrics.sql`；详细操作文档：`web/public/docs/2026-07-31-ticket-configurable-classification-metrics.md`。
-
-## [2026-07-31] INGEST-CODE | 工单批量映射归类前端入口
-
-- 触发：用户确认采用明确的“映射归类”选项，不以正则规则为空作为映射或 AI 的隐式兜底。
-- 架构层：工单域 / 同步自动化 Web 控制台 / 批量重归类接口。
-- 创建的页面：`web/public/docs/2026-07-31-ticket-external-mapping-reclassification-ui.md`。
-- 更新的页面：`entities/services/ticket-domain.md`、`web/public/docs/ticket-sync-automation.md`、`web/public/docs/update_history.md`。
-- 创建的双向链接：0 对（沿用工单域与同步自动化既有链接）。
-- 变更传播链：同步自动化策略选择 -> `POST /ticket/sync/auto-category/reclassify` 的 `strategy=external_mapping` -> `TicketBatchReclassificationService` -> `TicketExternalClassificationMappingService` -> 工单类型与分类来源审计字段。
-- 总共涉及页面：5。
-## [2026-07-31] INGEST-CODE | 工单自动化关注范围
-
-- 触发：放开飞书模块过滤后仍需避免范围外模块消耗 AI Token 或发送自动群消息。
-- 架构层：工单同步业务层、统计服务层、同步配置与前端统计展示层。
-- 创建的页面：无。
-- 更新的页面：`entities/services/ticket-domain.md`、`flows/ticket-automation-flow.md`、`log.md`。
-- 创建的双向链接：0 对（沿用工单域与自动化流程既有双向关联）。
-- 变更传播链：外部字段映射 -> 自动化范围判定 -> AI/日志/向量/自动群推送门禁 -> 默认统计模块过滤。
-- 总共涉及页面：3。
-
-## [2026-08-04] INGEST-CODE | 当前系统工单自定义实时统计通知
-
-- 触发：用户要求将专题统计能力扩展为当前系统内可配置的定时统计，结果不落统计快照，并支持配置范围、规则、通知渠道和消息格式。
-- 架构层：工单域 / 实时统计服务 / 通知投递 / 调度任务 / Web 配置页。
-- 创建的页面：`entities/services/ticket-custom-statistics.md`、`flows/ticket-custom-statistics-notification.md`、`contracts/ticket-custom-statistics.md`、`web/public/docs/updates/2026-08-04-ticket-custom-statistics-notification.md`。
-- 更新的页面：`index.md`、`entities/services/ticket-domain.md`、`entities/services/task-scheduler-domain.md`、`web/public/docs/ticket-sync-automation.md`。
-- 创建的双向链接：6 对（统计服务、流程、契约、工单域和任务调度域）。
-- 变更传播链：`ticket.sync.automation.customStatisticsProfiles` -> `TicketCustomStatisticsDefinitionService` -> `TicketCustomStatisticsDao` -> `TicketCustomStatisticsService` -> `TicketStatisticsNotificationService` -> `TicketSyncNotifyService`；手动入口 `POST /ticket/sync/custom-statistics/run` 与定时任务 `ticket_custom_statistics_report` 复用同一编排服务。
-- 总共涉及页面：8。
-
-## [2026-08-05] INGEST-CODE | 工单日志搜索结果时间排序修复
-
-- 触发：用户反馈工单日志查看器搜索结果的“日志时间”表头点击无响应。
-- 架构层：Web 前端 / 工单日志查看器 / 虚拟结果表格。
-- 更新的页面：`web/src/components/ticket/LogViewerDialog.vue`、`web/public/docs/updates/2026-08-03-ticket-log-viewer-search-result-virtual-table.md`、`web/public/docs/updates/history.md`、`wiki/flows/ticket-log-record-isolated-view.md`。
-- 变更传播链：日志时间表头点击 -> `toggleLogTimeSort` 切换升降序 -> 替换 `hits` 数组引用 -> `el-table-v2` 重渲染排序结果。
-
-## [2026-08-05] 实施 | 统一凭证管理模块
-- 触发：将 Web Session、日志拉取 Header 和远端同步 API Key 集中管理。
-- 架构层：数据模型、服务、接口、定时任务、工单同步。
-- 创建的页面：credential-management、credential-refresh、credential-api。
-- 更新的页面：log.md。
-- 创建的双向链接：3 对（新增）。
-- 变更传播链：凭证绑定 → HTTP/浏览器投影 → 工单与 Web 业务。
+- 触发：用户要求日志按时间范围完整入库，不要静默截断，并支持默认不换行查看
+- 架构层：工单域 / Web 控制台
+- 创建的页面：`docs/2026-05-21-ticket-event-data-json-safe.md`
+- 更新的页面：`entities/services/ticket-domain.md`、`docs/ticket-log-pull-design.md`、`web/public/docs/ticket_system_phase1.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_log_pull_service.py` / `web/src/views/ticket/index.vue` / `server/modules/ticket/entity/vo/ticket_log_pull_vo.py` -> 工单域知识页
 - 总共涉及页面：4
 
-## [2026-08-05] INGEST-CODE | 统一凭证管理旧状态链路清理
+## [2026-05-21] INGEST-CODE | 摄入工单日志前端解压展示改造
 
-- 触发：凭证管理改造后继续移除 Web 用例和新版客户端遗留的 Browser Session / Runtime Profile 选择、缓存和自动回写。
-- 架构层：Web 用例控制台、Web 用例服务、PySide6 Agent 浏览器运行时、统一凭证绑定。
-- 更新的页面：`entities/data-models/credential-management.md`、`flows/credential-refresh.md`、`web/public/docs/credential_management.md`、`web/public/docs/updates/2026-08-05-credential-management.md`。
-- 变更传播链：Web 用例执行/录制/回放 -> `credentialBindingId` -> `CredentialResolveService` 生成 Playwright storageState -> Agent 浏览器上下文；录制完成 -> 显式创建浏览器凭证与 Web 绑定。
-- 关键约束：旧 Session/Profile 不再作为状态来源、缓存键或自动写回目标；普通运行只读凭证快照。
+- 触发：用户说明后端仅返回压缩结果，要求前端在显示时自行解压
+- 架构层：工单域 / Web 控制台
+- 创建的页面：`docs/2026-05-21-ticket-log-content-decompress.md`
+- 更新的页面：`entities/services/ticket-domain.md`、`docs/ticket-log-pull-design.md`、`web/public/docs/ticket_system_phase1.md`
+- 创建的双向链接：0 对
+- 变更传播链：`web/src/views/ticket/index.vue` -> 工单域知识页
+- 总共涉及页面：4
 
-## [2026-08-06] 修复 | 凭证绑定选项查询参数契约
+## [2026-05-21] INGEST-CODE | 摄入工单日志记录级重拉重下重截改造
 
-- `/system/credentials/binding-options` 改用 Pydantic 查询模型接收 `businessType`，修复统一凭证管理和 Web 测试页面进入时的 `business_type` 缺失校验错误。
+- 触发：用户要求在日志拉取列表和详情页增加重新拉取、重新下载、重新截取功能
+- 架构层：工单域 / Web 控制台
+- 创建的页面：`docs/2026-05-21-ticket-log-retry-redownload-reextract.md`
+- 更新的页面：`entities/services/ticket-domain.md`、`docs/ticket-log-pull-design.md`、`web/public/docs/ticket_system_phase1.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/service/ticket_log_pull_service.py` / `server/modules/ticket/controller/ticket_controller.py` / `web/src/views/ticket/index.vue` / `web/src/api/ticket/ticket.js` -> 工单域知识页
+- 总共涉及页面：4
 
-## [2026-08-06] INGEST-CODE | 凭证与绑定 Tab 及浏览器状态回写边界
+## [2026-05-20] INIT-CODE | 初始化 Wiki 基础结构
 
-- 触发：统一凭证页面上下堆叠凭证、绑定和日志环境配置，用户要求改为两个 Tab，并保留日志外部环境的系统参数配置方式。
-- 架构层：统一凭证 Web 控制台、凭证绑定服务、浏览器状态回写、日志拉取系统参数。
-- 更新的页面：`contracts/credential-api.md`、`entities/data-models/credential-management.md`、`flows/credential-refresh.md`、`index.md`、`web/public/docs/credential_management.md`。
-- 变更传播链：凭证绑定 `writebackEnabled` -> storageState 回写接口 -> 版本乐观锁与操作审计；日志环境配置 -> `ticket.logPull.external` 系统参数 -> `credentialBindingId` -> HTTP 投影。
-- 关键约束：统一凭证页面仅保留“凭证 / 业务绑定”两个 Tab；普通 Web 执行只读；回写必须显式开启、本地缓存已启用且版本一致。
+- 触发：用户执行 `$llm-wiki init`
+- 架构层：知识库初始化
+- 创建的页面：`overview.md`、`purpose.md`、`concepts/architecture-overview.md`、`entities/services/backend-application.md`、`entities/components/frontend-bootstrap.md`、`flows/http-api-entrypoint.md`、`schema.md`、`index.md`
+- 更新的页面：无
+- 创建的双向链接：13 对
+- 变更传播链：`README.md`/`server/server.py`/`server/config/env.py`/`web/src/main.js` -> Wiki 总览与入口页
+- 总共涉及页面：8
 
-## [2026-08-06] 修复 | 凭证接口鉴权日志数据库会话
+## [2026-05-20] INGEST-CODE | 摄入 client 与 client_new 模块
 
-- 现象：凭证新增、更新、删除接口返回 500，日志装饰器在鉴权查询时收到 `query_db=None`。
-- 根因：凭证控制器使用 `db` 参数名，而系统日志装饰器按约定读取 `query_db`。
-- 修复：统一凭证控制器各接口数据库依赖参数为 `query_db`，保证鉴权和操作日志写入使用同一会话。
-## [2026-08-25] INGEST-CODE | 工单自动化结果通知
+- 触发：用户要求摄入 `client/` 与 `client_new/` 模块
+- 架构层：桌面客户端层
+- 创建的页面：`concepts/desktop-client-architecture.md`、`entities/services/legacy-flet-client.md`、`entities/services/new-pyside-client.md`、`entities/components/legacy-client-bootstrap.md`、`entities/components/new-client-bootstrap.md`
+- 更新的页面：`index.md`
+- 创建的双向链接：10 对
+- 变更传播链：`client/src/main.py`/`client/src/navigationMenu.py`/`client_new/main.py`/`client_new/ui/main_window.py` -> 客户端知识页
+- 总共涉及页面：6
 
-- 触发：自动拉日志到自动 AI 分析需要按既有推送配置通知成功、失败和跳过结果，并支持业务字段模板变量。
-- 架构层：工单同步业务层、日志拉取服务、AI 分析服务、通用通知服务与 Web 同步自动化配置页。
-- 创建的页面：无。
-- 更新的页面：`entities/services/ticket-domain.md`、`flows/ticket-automation-flow.md`、`log.md`。
-- 创建的双向链接：0 对（沿用工单域与自动化流程既有双向关联）。
-- 变更传播链：`automationNotification` 配置 -> 自动化启动快照 -> 日志拉取记录/工单 extra_data -> `TicketNotifyService` 模板渲染 -> 既有推送配置投递。
-- 总共涉及页面：3。
+## [2026-05-20] INGEST-CODE | 摄入项目其余模块知识库
 
-## [2026-08-25] 修复 | 工单 AI 分析结果回写事务
+- 触发：用户要求完成项目中所有模块知识库创建
+- 架构层：后端平台 / Web 控制台 / 旧版客户端 / 新版客户端
+- 创建的页面：`concepts/module-landscape.md`、`entities/components/server-infrastructure.md`、`entities/services/admin-domain.md`、`entities/services/hrm-domain.md`、`entities/services/qtr-domain.md`、`entities/services/task-scheduler-domain.md`、`entities/services/ticket-domain.md`、`entities/components/web-shell.md`、`entities/services/web-feature-domains.md`、`entities/components/legacy-client-shell.md`、`entities/components/legacy-client-runtime.md`、`entities/services/legacy-client-features.md`、`entities/components/new-client-shell.md`、`entities/components/new-client-runtime.md`、`entities/services/new-client-services.md`、`entities/data-models/admin-core-models.md`、`entities/data-models/hrm-core-models.md`、`entities/data-models/task-core-models.md`、`entities/data-models/ticket-core-models.md`、`entities/enums/hrm-enums.md`、`entities/enums/ticket-enums.md`
+- 更新的页面：`index.md`、`overview.md`、`purpose.md`
+- 创建的双向链接：28 对
+- 变更传播链：`server/` / `web/src/` / `client/src/` / `client_new/` -> 模块全景图与各域页面
+- 总共涉及页面：24
 
-- 触发：Agent 已在 2026-08-25 17:48:45 返回成功结果，但任务仍显示执行中，日志报 `Data too long for column 'owner'`。
-- 根因：AI 的 `owner_suggestion` 为长文本，写入 `ticket_snapshot.owner`（`String(100)`）时 flush 失败；异常分支未先回滚，导致后续失败状态更新继续命中已失效事务。
-- 修复：快照 owner 展示字段按 100 字符截断，完整结果保留在 `ticket.ai_analysis` 与快照结构化数据；异常处理先回滚数据库会话，再写入失败终态。
-- 更新页面：`flows/ticket-automation-flow.md`、`web/public/docs/ticket_detail.md`、`web/public/docs/updates/2026-08-25-ticket-ai-result-writeback.md`。
+## [2026-05-20] INGEST-CODE | 摄入工单项目/参数配置/流转路由改造
 
-## [2026-08-25] INGEST-CODE | 指定工单手动自动化补跑
+- 触发：用户要求将日志拉取地址与 Cookie 迁移到参数配置、工单归属改为测试项目/模块、状态流转支持默认处理人与通知预留
+- 架构层：工单域 / HRM 测试管理域 / 系统参数配置
+- 创建的页面：`flows/ticket-workflow-routing.md`
+- 更新的页面：`entities/services/ticket-domain.md`、`entities/data-models/ticket-core-models.md`、`entities/enums/ticket-enums.md`、`index.md`
+- 创建的双向链接：7 对
+- 变更传播链：`server/modules/ticket/service/ticket_service.py` / `server/modules/ticket/service/ticket_log_pull_service.py` / `server/modules/ticket/controller/ticket_controller.py` / `web/src/views/ticket/index.vue` / `web/src/views/ticket/workflow/index.vue` -> 工单域知识页与流转流程页
+- 总共涉及页面：5
 
-- 触发：需要在飞书多维表格主动拉取定时任务关闭时，按指定工单号模拟拉取并重放既有自动化。
-- 架构层：工单同步控制器、`TicketManualAutomationService`、Pydantic 请求模型与 Web 同步配置页。
-- 创建的页面：无。
-- 更新的页面：`flows/ticket-automation-flow.md`、`flows/ticket-external-sync-flow.md`、`log.md`、`web/public/docs/ticket-sync-automation.md`。
-- 创建的双向链接：0 对（沿用工单域、外部同步流程和自动化流程既有双向关联）。
-- 变更传播链：同步配置页 -> `POST /ticket/sync/automation/manual-run` -> 手动自动化服务 -> 飞书单工单同步入库或本地 `Ticket` ORM 快照 -> `bitable_pull` 后处理。
-- 关键约束：飞书模式忽略定时开关、常规筛选和时间窗口，但仍要求连接与字段映射完整且精确匹配唯一记录；数据库模式不重新入库、不覆盖工单字段；两种模式均服从自动化范围与现有场景开关。
-- 总共涉及页面：4。
+## [2026-05-20] INGEST-CODE | 摄入工单日志弹窗与时间范围收紧改造
 
-
-## [2026-08-25] 修复 | 工单 AI 分析 Provider 下发优先级
-
-- 触发：工单分析选择 Claude Code/Codex Provider 后，Agent 仍可能读取旧 `workerEnv` 或任务工作区配置。
-- 根因：服务端扩展环境变量覆盖了 Provider 核心变量；Codex `config.toml` 的缩进 `base_url` 未被替换；Claude 工作区 `.env` 只追加、不覆盖旧值。
-- 修复：Provider 核心连接配置优先于 `workerEnv`，Codex 支持缩进配置覆盖，Claude `.env` 对同名变量执行覆盖。
-- 并发配置：`ticket.ai.agent.maxConcurrentTasks`，默认值 `1`，入口为“系统管理 → AI 配置中心 → Agent 并发数”。
-
-
-## [2026-08-27] 修复 | 工单与问题实例导出范围
-
-- 触发：工单列表勾选一条记录导出却返回默认 10 条；问题实例管理勾选后点击“导出工单”没有可见响应。
-- 根因：`TicketQueryModel` 只按 camelCase 别名接收输入，服务内部使用 snake_case 构造导致 `ticketIds`、`pageSize` 和 `isPage` 被静默忽略；问题实例页面维护了导出状态和请求逻辑，但遗漏了绑定状态的列选择对话框模板。
-- 修复：选中工单导出使用 `TicketQueryModel.model_validate` 按 `ticketIds/pageNum/pageSize/isPage` 构造查询；问题实例页面补齐导出列选择对话框；两处导出 ID 均保持字符串传输，交由 Pydantic 在接口边界校验并解析，避免 BIGINT 精度丢失。
-- 验证范围：新增服务回归测试，确认选中 ID、分页大小和分页标记会完整传入 DAO 查询；前端构建验证导出对话框模板与脚本可编译。
-
-## [2026-08-28] FIX | 工单日志查看准备进度复用
-
-- 触发：日志查看弹窗关闭后再次打开会重复发起准备/下载请求；离开工单详情页后重新进入也无法恢复下载进度，日志拉取记录管理页存在相同体验。
-- 修复：前端按“工单 ID + 日志拉取记录 ID”在模块级复用准备请求和进度状态；已处于 `preparing/downloading` 时只等待原任务，列表显示环形进度；重新加载列表时通过 `/ticket/logs/prepare-progress` 恢复后端 Redis 中的进度。
-- 影响范围：`web/src/views/ticket/hooks/useLogPrepareProgress.js`、`web/src/views/ticket/hooks/useLogViewer.js`、工单详情日志拉取 Tab、日志拉取记录管理页、日志查看器用户说明。
-- 验证：待执行前端生产构建和静态检查。
-## [2026-08-28] INGEST-CODE | 工单 AI Worker 失败错误码透传
-
-- 客户端对 Worker 输出进行结构化错误分类，避免工单正文中的 `Error:` 污染 Provider 异常。
-- Agent 网关保留内层 `success/errorCode/errorMessage`，服务端失败分支不再从响应文本或分析结果反向匹配异常。
-- 工单 AI 任务表和 AI 审计表增加 `error_code`，失败响应不再返回工单信息或工作区结果元数据。
-- `PermissionDenied` 作为本地诊断告警保留；与 Provider 致命错误同时出现时不覆盖主错误。
-- 本次未调整 hybrid 日志读取策略和模型上下文限制。
-
-## [2026-09-06] FEATURE | 资源采集服务可视化配置
-
-- 背景：资源指标推送配置原本写死在 `.env.*`（VM_URL/VM_USER/VM_PASSWORD/VM_JOB/VM_INSTANCE/VM_MERCHANT/QTR_METRICS_EXTENDED_ENABLED），修改或启停需要改配置文件并重启 API/Worker/Beat 三个进程。
-- 方案：新增数据表 `metrics_collector_profile`，每行一个采集服务实例（推送地址、认证密文、标签、间隔、批次、超时、扩展开关、启用状态、revision）；新增后端模块 `server/modules/metrics/`（controller/service×2/dao/entity/util 分层），菜单与权限注册在 `modules/metrics/perms.py`，挂在「系统监控」目录下，权限码 `monitor:metrics_collector:*`。
-- 热生效机制：`MetricsCollectorRuntimeService` 由 API lifespan、Celery `worker_ready` 信号、Beat `setup_schedule` 三处接入；采集线程（`utils/metrics/collect.py` 重构为多通道模型）不访问数据库，运行时服务每 5 秒加载启用配置转换为 `CollectorProfileSnapshot` 注入线程，按 `revision` 比对热生效；推送结果经 `result_listener` 回调回写配置行供页面展示。
-- 兼容处理：env 兜底逻辑按要求移除，`MetricsSettings`/`MetricsConfig` 已删除；`QTR_METRICS_ROLE` 保留用于角色标签。升级后无启用采集服务则指标停止推送，需在页面新建。
-- 前端：新增 `web/src/views/monitor/metrics/`（列表 + 启停开关 + 弹窗表单）与 `web/src/api/system/metricsCollector.js`，接口前缀 `/monitor/metrics-collectors`。
-- 异常隔离：采集器构建失败跳过采集、扩展指标失败不影响基础指标、数据库不可用保留现有通道、推送结果回写失败仅记 debug 日志，任何采集/推送异常不冒泡到主业务。
-- 验证：新模块导入与 `server.py` 全量导入链通过；`uv run ruff check` 无新增问题类别（B008/B019/E501 为项目既有基线）；`npm run build:prod` 构建通过；现有 `tests/test_memory_metrics.py` 语义已对齐（多通道模型）。
-
-## [2026-09-06] FIX | 资源指标 role 标签分层（分组混乱修复）
-
-- 现象：VM 中 blue 组的 `cpu_usage_percent`、`memory_used_mb`、`qtr_cgroup_*` 等 6+ 项机器/容器级指标被拆成 api/celery_beat/celery_worker 三条序列（三进程读到的是同一份数据，值几乎相同），面板按机器聚合时 sum 会三倍虚高；2026-08-27 扩展指标上线前的进程序列则缺失 `role`，三个进程互相覆盖同一条 `qtr_process_*` 序列，RSS/CPU 曲线呈锯齿跳变无法归因。
-- 根因：`collect.py` 对所有指标统一附加标签，未区分指标归属层级——机器级数据不该带 `role`，进程级数据必须带 `role`。
-- 修复：`_format_samples`/`_labels`/`_append_metric` 增加 `with_role` 维度：machine 与 cgroup 指标强制剥离 `role`；`qtr_process_*` 与 `qtr_task_*` 强制携带 `role`。`role` 引入时间经 VM 数据回溯确认约为 2026-08-27（扩展指标上线），该日期前的历史序列存在覆盖问题。
-- 附带发现：VM 中存在 `machine=home`（instance=TEST，无 role）的旧环境数据，已于 2026-09-03 左右停止推送；`machine=dev` 仅存在于 30 天前，均为历史遗留非当前链路。
-- 验证：新增 `test_machine_level_metrics_do_not_carry_role_label` 与 `test_legacy_mode_samples_exclude_extended_metrics` 两个回归用例，tests/test_memory_metrics.py 7 个用例全部通过；ruff 无新增问题。
-
-## [2026-09-13] FEATURE | 插件在线下载 Gitee 按版本回退
-
-- 背景：插件化后「在线下载」依赖手动配置 `download_base_url`，留空即不可用；而主程序更新检查早已走 Gitee releases API，插件包（含与主程序 Python 版本绑定的 .pyd）本就应与主程序同版本发布。
-- 方案：`plugins/manager.py` 的 `download_and_install` 改为两级下载源——配置了 `download_base_url` 优先用配置源（内网/私有托管兼容不变）；未配置时从 Gitee releases 中按 tag 与 `version.py` 版本归一化精确匹配 release，下载其中 `{插件名}.zip` 附件（`{插件名}.zip.sha256` 存在则强校验）。找不到版本 release 或缺附件时给出明确提示（等待发版/配置下载源/本地安装）。
-- 结构：新增 `utils/gitee_release.py` 共享 util（API 地址常量、`normalize_release_version`、`fetch_release_list`/`fetch_release_list_sync`、`find_release_by_version`、`find_release_asset`）；`utils/common.py` 删除 `_RELEASES_API_URL`/`_fetch_release_list`/`_normalize_version_tuple`，更新检查与 `download_new_app` 调用方同步切换，无旧入口残留。
-- UI：`plugin_manager_dialog.py` 移除「在线下载」的"先配下载源"前置拦截，占位文案更新。
-- 发版约定：release tag 与 version.py 版本号一致（v 前缀可选），同一 release 上传三个插件 zip 及可选 .sha256（`scripts/build_plugins.py` 产出）。
-- 验证：新增 `client_new/tests/test_gitee_release.py`（归一化/release 匹配/附件定位含异常分支）通过；真实 Gitee 实测——当前 1.1.1.0 无对应 release（最新 v1.1.0.0）时提示正确，v1.1.0.0 的 release 定位与附件读取正常；ruff（I001/ISC004/F）通过；`plugins.manager`/`utils.common`/`plugin_manager_dialog` 导入链正常。
-- 风险：manifest 未记录构建时应用/Python 版本，版本配对依赖同 release 发布约定；Gitee 附件单文件上限需关注（desktop-test.zip 已 64MB）；releases 接口 per_page=20，积压超 20 个 release 且目标版本不在其中会匹配不到。
-- 文档：用户说明 `web/public/docs/client/plugins.md` 已同步，更新记录 `web/public/docs/updates/2026-09-13-client-new-plugin-gitee-release-download.md`，history.md 已加 2026-09-13 段。
-
-## [2026-09-13] FEATURE | 插件包 manifest 版本兼容信息与跨版本回退下载
-
-- 背景：上一轮 Gitee 按版本下载落地后，版本配对完全依赖"同 release 发布"约定，manifest 未记录构建时 Python/应用版本，客户端无法自行判断插件包可否安装。技术分层：Python 版本是硬约束（.pyd 只兼容构建时 CPython 大.小版本）；应用版本是软约定（插件包是第三方依赖，同 release 发版的价值是"一起测试过"的组合背书）。
-- 方案：`build_plugins.py` manifest 新增 `python_version`（如 3.11）与 `app_version`（读 version.py）；`plugins/manager.py` 新增 `_manifest_compatibility_error`，`install_from_zip` 在解压/替换前强校验 Python 版本，不兼容拒绝（在线/配置源/本地三路径统一生效，字段缺失跳过以兼容旧包）；manifest `app_version` 与当前不同时仅在成功消息中软提示。Gitee 下载策略放宽：`_resolve_gitee_plugin_urls` 改为同版本 release 优先、缺附件时按最新在前回退其他 release，回退来源在安装结果中注明，Python 兼容由安装前校验兜底。
-- 验证：新增 `tests/test_plugin_manifest_compat.py`（匹配/不匹配/字段缺失与异常跳过）通过；端到端构造 python_version=3.8 的 zip 被 install_from_zip 正确拒绝且不动插件目录；本地构建 web-test 产物 manifest 含 python_version=3.14/app_version=1.1.1.0；真实 Gitee 冒烟（当前版本无 release 且各 release 均无附件）回退扫描与失败提示正确；ruff（I001/ISC004/F/E9）通过。
-- 风险：跨版本回退安装的组合未经一起测试，主程序对库的调用方式可能与旧插件包库版本不兼容（业务功能会明确报错，可重装配套版本）；build_plugins.py 必须用与打包主程序相同的虚拟环境（client_new/.venv）执行，否则产物 python_version 与 exe 运行时不一致会被强校验拦下。
-- 文档：用户说明 `web/public/docs/client/plugins.md` 已同步（在线下载策略/Python 兼容校验/跨版本安装 FAQ），更新记录 `web/public/docs/updates/2026-09-13-client-new-plugin-manifest-compat.md`，history.md 2026-09-13 段已更新。
-
-## [2026-09-13] FEATURE | 插件安装新增 Pip 模式（内置 Python 运行时）
-
-- 背景：插件内容本质是三方依赖库，用户希望支持从 PyPI 源直接 pip 安装（可自定义源、默认国内源）。关键前提：PyInstaller 打包不带 pip 模块，冻结进程无法直接 pip——需先给客户端配 Python 执行环境。与用户确认采用方案 A（内置嵌入式 Python，约 +10~15MB 体积，开箱即用；备选的按需下载/仅源码态方案因体验或价值不足未选）。
-- 运行时：新增 `scripts/setup_pip_runtime.py`（华为云镜像下载 embeddable Python 3.14.6 → `client_new/runtime/python/`，启用 ._pth 的 import site，get-pip.py 清华源引导 pip，幂等支持 --force）；两个 spec 在 runtime/python 存在时自动打入 datas（rglob 手工展开，Tree 的目标路径不符合 datas 二元组约定），缺失时跳过并提示。
-- 安装链路：`PluginConfigModel.pip_index_url`（默认清华源）+ 界面「Pip 源」行 + 每行「Pip安装」按钮；`_locate_pip_python`（exe 目录 → _MEIPASS → 当前解释器自带 pip 兜底）；`install_from_pip` 执行 `pip install --target <暂存目录> -i <源> <锁版本清单>`，成功后 `_check_modules_in_dir`（find_spec 不导入）校验模块、补写 manifest（install_mode=pip）、复用新抽取的 `_replace_plugin_dir` 原子替换（zip/pip 两路共用，含备份回滚）。超时 15 分钟。
-- 锁版本：新增 `plugins/pip_pins.py`，由 `build_plugins.py` 每次构建自动从 venv 实际版本生成（PLUGIN_PIP_REQUIREMENTS，随代码提交），保证 pip 安装与插件 zip 同一组测试过的版本；传递依赖由 pip 解析（未逐个锁定）。
-- 验证：运行时准备实跑通过（pip 26.2.1）；真实冒烟——内置运行时经清华源 --target 安装 playwright==1.62.0（cp314 wheel 含传递依赖），模块校验无缺失；单测与 ruff 通过；QTRClientNewPortable 全量打包通过，确认 `_internal/runtime/python/python.exe` 打入。`.gitignore` 新增 `client_new/runtime/`（脚本可重建）。
-- 风险：单文件版 onefile 解压时间略增；传递依赖小版本未逐个锁定；杀毒软件拦截 runtime/python 时 Pip 安装失败（可回退其他安装方式）。
-- 文档：`web/public/docs/client/plugins.md`（新增方式二 Pip 安装 + FAQ）、更新记录 `2026-09-13-client-new-plugin-pip-install.md`、history.md 已更新。
-## [2026-10-07] FIX | 相似工单向量过期无法自愈，补全自动刷新机制
-
-- 背景：生产 3321 条有效工单中 316 条向量过期、125 条从未生成，详情页长期提示"当前工单向量已过期"且无任何自愈路径。根因叠加：2026-09-30 异步化改造（阶段3c-4批4）切相似查询到异步链路时移除了补偿刷新（当时 vectorize_ticket_async 未落地），异步零件后补齐却没接回，而唯一的同步补偿链路（详情 bundle）已无前端调用方成为死代码；AI 分析完成写 analysis_summary、手动翻译写 ai_translation 均改变向量文本但落库后不刷向量（自动分析工单入库后必然过期）；手动保存反而在事务内联同步调外部 Embedding 拖慢保存。
-- 方案：新增 `TicketVectorRefreshService`（线程池+独立会话，与案例索引同模式）统一"内容变更提交后刷新向量"：查询补偿（异步链路 missing/stale 时 await vectorize_ticket_async 后查询，失败回落提示下次重试）、AI 分析两处落库 commit 后投递后台刷新、手动翻译 commit 后内联异步刷新、手动保存 commit 后按 manualUpdate 场景投递后台刷新。删除死代码：bundle 相似部分、同步版 search_similar_tickets_by_ticket/get_ticket_embedding_context/get_similar_tickets/get_messages_services、前端无引用 getTicket/getTicketDetail。缓存修正：missing/stale/error 不写相似结果缓存（原代码与注释矛盾，会挡住补偿重试）。新增每日兜底定时任务 `rebuild_ticket_similarity_embeddings`（全量哈希幂等）。
-- 验证：pytest tests/ -k "ticket" 441 通过（补偿/缓存测试移植到异步链路）；ruff 592 与基线一致零新增；全库 grep 无被删方法残留引用；生产只读扫描确认 316 stale 样例全部为"工单内容晚于向量"，根因链路成立。
-- 风险：查询补偿把外部 Embedding 调用引入 stale 工单首次打开路径（正常百毫秒级，外部服务故障时有 catch 兜底回落提示，不可接受可降级为投任务）；后台线程刷新在进程重启时丢失，由每日兜底任务与下次查询补偿收敛；每日兜底任务需在定时任务管理页面手动配置后才生效。
-- 文档：用户说明 `web/public/docs/ticket_similarity.md`（新增"向量自动刷新"章节）、更新记录 `web/public/docs/changelog/2026-10-07-ticket-similar-vector-auto-refresh.md`、wiki `flows/ticket-similarity-case-flow.md` 与 `entities/services/ticket-domain.md` 已同步。
-
-## [2026-10-08] FEATURE | App 工单列表多维搜索与详情页全部字段查看
-
-- 背景：App 工单列表只有关键字+状态/日志AI+排序，无法按外部工单号/人员/模块Code/优先级/项目/时间范围筛选；外部工单号本质是 `ticket_no`（外部同步工单直接用外部编号作 ticket_no），后端 `ticketNo` 模糊查询早已支持但 App 未暴露，且 `keyword` 原不匹配工单编号（placeholder 与行为不符）；详情页字段常显已合适但其余字段（分类/版本/审计等）无处可看。
-- 方案：搜索区采用「搜索框 + 横向滚动筛选条 + 更多筛选抽屉」三段式（行数恒定不换行，高频一触直达、低频收抽屉）。后端：`keyword` or_ 链加入 `ticket_no`（异步/同步两处；原 4 个 LIKE OR 本就无法走索引已按行扫描，追加短文本列边际成本可忽略，无性能问题）；`TicketQueryModel` 新增 `reporter_name` 模糊（提单人此前仅 `reporter_id` 精确，与 current_assignee_name/internal_owner_name 对齐）；`TicketSummaryModel` 补齐 `categoryId/categoryName/tags/firstResponseAt/totalProcessSeconds/createBy/createTime/updateBy/updateTime`（service ID 字符串化列表加 `categoryId`，否则 int 直接校验 str 会 ValidationError；顺带修复 web 端 TicketDetailWithList 读 `totalProcessSeconds` 恒 undefined）。App：新增 `ticket-filter-drawer`（外部工单号/项目/模块Code/三类人员，人员语义=选项命中按 ID 精确、搜不到手输姓名按姓名模糊，users/options 403 自动降级；选项首次打开加载一次失败不阻断）与 `ticket-field-viewer`（复用已加载 summary 零额外请求，五组渲染/空值默认隐藏/长文本展开/外链跳转）；list.vue 筛选条改 scroll-x + 行尾「筛选」角标入口，新增优先级弹层与提交时间范围弹层（快捷区间+自定义起止日期）。
-- 验证：改动 4 个后端文件 ruff 通过（modules/ticket 存量 36 告警均在未改动文件）；`TicketSummaryModel` model_validate/camelCase 序列化实测通过；app `npm run build:h5` 构建通过。未执行真机人工回归与带库列表接口回归。
-- 风险：人员选项接口权限未放宽（`ticket:ticket:assign|workflow:edit`），无权限账号走姓名模糊降级，需 ID 精确普及可后续放宽到 `ticket:ticket:query`；keyword 行为变化对 web 端同步生效（关键字可命中工单编号，预期增强）；接口均为向后兼容扩展。
-- 文档：用户说明 `web/public/docs/mobile_app.md`（工单列表/详情章节 + 人员权限 FAQ + V1 范围）、更新记录 `web/public/docs/updates/2026-10-08-app-ticket-search-and-field-view.md`、wiki `concepts/mobile-app-architecture.md` 与 `entities/services/ticket-domain.md` 已同步。
-
-## [2026-10-08] FIX | App「查看全部字段」弹层滚动失效与穿透
-
-- 现象：弹层内容无法向上滑动，手势实际滚动下方详情页。
-- 根因：① `.tfv-scroll`（scroll-view）裸 `flex: 1`，flex 子项 `min-height: auto` 被内容撑开，自身不产生内部滚动；② 详情页为页面级原生滚动（列表页 100vh+内部 scroll-view 所以从未暴露），遮罩空白区滑动直接滚页面。
-- 修复：scroll-view 改 `flex:1; height:0` 定高；遮罩 `@touchmove.stop.prevent` + 内容区 `@touchmove.stop` 隔离；详情页模板首节点加 `<page-meta :page-style="fieldViewerVisible ? 'overflow:hidden' : ''">` 锁页面滚动（覆盖滚动到顶/底的链式穿透）。
-- 验证：`npm run build:h5` 通过，uni-page-meta 已编入详情页包；真机手感待确认。记录见 `web/public/docs/updates/2026-10-08-app-ticket-search-and-field-view.md` 修复记录。
-
-## [2026-10-08] FIX | page-meta 页面滚动锁关闭后不还原，导致详情页无法滚动（回退）
-
-- 现象：「查看全部字段」弹层关闭后详情页永久无法滚动；未打开过弹层则正常。
-- 根因：上一修复用 `<page-meta :page-style="fieldViewerVisible ? 'overflow:hidden' : ''">` 锁页面滚动，但 uni-app page-meta 的 page-style 置空串不会清除已应用的 overflow:hidden，弹层一开页面就锁死。
-- 处理：回退 page-meta；链式穿透改由弹层内部滚动器自身承担——`.tfv-scroll :deep(.uni-scroll-view) { overscroll-behavior: contain }`，只作用于弹层滚动器、不碰页面样式。touchmove 拦截与 scroll-view 定高（`flex:1; height:0`）两层修复保留。
-- 教训：uni-app page-meta 的 page-style 是单向应用、删除样式不可靠，不要用它做「开时锁、关时还原」的临时锁定。
-- 验证：build:h5 通过；产物确认 uni-page-meta 已移除、两条 CSS 规则正确；弹层滚动用户已确认恢复，页面滚动恢复待复测。
-
-## [2026-10-08] FEATURE | App 新增 QTR 定时任务管理（共用页面双作用域复用）
-
-- 背景：App 已有系统级定时任务管理（/monitor/job/*，owner_type=sys），QTR 业务定时任务（owner_type=qtr）无移动端入口；后端 /qtr/job/* 早已存在（web 端「QTR-定时任务管理」同源，链路 qtrJob_controller → module_hrm/service/job_service.py（OWNER_TYPE=qtr 门面）→ CeleryJobService 共用实现），纯前端接入即可。
-- 方案：与系统级任务共用页面 + `scope=qtr` 页面参数——两个作用域后端共用同一套 camelCase VO（module_task/celery_job_vo.py）接口形态一致，页面 onLoad 解析 scope 后装配对应 API 集（函数签名一一同构），模板/交互零改动复用；goLog 透传 scope，uni.setNavigationBarTitle 动态改标题「QTR任务/执行日志」。差异三点：数据范围（全部端点 GetDataScope(owner_user_id/owner_dept_id) 过滤 + 仅 owner_type=qtr）、权限码（列表/日志 qtr:job:list、详情与运行中快照 qtr:job:query、启停 qtr:job:edit 与系统级 changeStatus 不同、执行与取消/终止 qtr:job:run）、菜单入口按 qtr:job:list 显隐。
-- 改动：新增 app/src/api/qtrJob.js（8 个接口封装）；pages/job/list.vue 与 log.vue 双作用域改造（调用点收敛 jobApi.*/logApi，默认 scope=sys 行为不变）；constants 新增 ROUTE_QTR_JOB_LIST；ticket/list.vue 菜单加「QTR任务」项（hasPermi('qtr:job:list')）。无后端改动。
-- 验证：npm run build:h5 通过；grep 自查无残留裸 API 调用；权限码/请求体字段对照 qtrJob_controller.py 与 celery_job_vo.py 核对。未做真机联调（需测试账号绑定 qtr:job:* 权限后回归）。
-- 风险：QTR 任务数据权限过滤为服务端行为，App 不提示，用户看不到他人任务需以角色数据权限口径解释；裁剪范围与系统级一致（任务增删改/日志清理/worker-check 留 web 端）。
-- 文档：用户说明 web/public/docs/mobile_app.md（菜单六项/QTR 任务章节/FAQ/版本范围）、更新记录 web/public/docs/updates/2026-10-08-app-qtr-job-management.md、wiki concepts/mobile-app-architecture.md 已同步。
-
-## [2026-10-08] FIX | 定时任务详情弹层滑动穿透（同「全部字段」模式修复）
-
-- 现象：任务详情弹层内滑动实际滚动下方任务列表页。
-- 根因：`picker-body`（普通 view + max-height/overflow-y:auto）内容超长时内部滚动不可靠，页面为页面级原生滚动，手势直接落页面滚动；短内容弹层则因无滚动区同样带动页面。
-- 修复（app/src/pages/job/list.vue）：详情弹层 body 改 `detail-body`（80vh 定高 flex 列）+ 键值列表包 `scroll-view`（`flex:1; height:0` 定高）+ `:deep(.uni-scroll-view){overscroll-behavior:contain}` 阻断链式穿透；4 个弹层统一遮罩 `@touchmove.stop.prevent` + 内容区 `@touchmove.stop`。与 ticket-field-viewer 同一修复模式，可复用。
-- 验证：build:h5 通过；产物确认 2 条 CSS 规则 + 8 个 onTouchmove 处理器编译到位；待真机复测。
-- 备注：同类隐患排查——工单详情 AI 任务详情弹层内部区块已有 max-height 定高滚动，body 链式穿透暂未反馈，遇反馈按同模式处理。
-
-## [2026-09-30] FEATURE | 大数据查询结果导出 xlsx/csv
-
-- 背景：大数据查询页查出的结果只能在线看，用户需要留存/离线分析。方案选择：不重复执行 SQL（结果会漂移且翻倍查询成本），前端把当前已加载的 columns+rows（≤10000 行，与查询 maxRows 上限对齐）POST 到 `POST /unidata/export`，后端只做格式转换。
-- 分层：`util/unidata_export_util.py` 纯函数字节构建（无 DB/网络副作用）；`service/unidata_export_service.py` 格式路由 + 空列校验；controller 组装 RFC 5987 下载头（沿用 ticket 域 `filename*=UTF-8''` + `download-filename` 惯例）。unidata 域已被 async 迁移覆盖，导出转换是同步 CPU 逻辑，async 端点内用 `run_in_threadpool` 包装避免阻塞事件循环。
-- 格式细节：xlsx 复用既有依赖 openpyxl，数值保留数字单元格、字符串剥离 ILLEGAL_CHARACTERS_RE 非法控制字符（防 Hive 数据含 \x00 抛 IllegalCharacterError）、列宽按表头+前 200 行采样估算；CSV 用 utf-8-sig（带 BOM，Excel 双开中文不乱码）+ \r\n；None→空串、dict/list→JSON 字符串与页面 formatCell 口径一致。`format` 在服务层校验而非 Pydantic Literal：body 模型校验失败在依赖解析阶段以未处理 500 暴露，用户可切换枚举应返回业务提示。
-- 验证：新增 `tests/test_unidata_export_service.py` 8 用例（文件名/非法格式、CSV BOM+转义+空值、xlsx 回读+类型保留+控制字符剥离、服务路由+空列拒绝、rows 上限契约）与既有 unidata 13 用例共 21 个全部通过；ruff 通过；`npm run build:prod` 构建成功。期间合并 panda26 fork 带来的 async 迁移引入 aiomysql/pytest-asyncio 新依赖，本地 venv 已补装。
-- 风险：导出为页面已加载数据，截断结果只导出已加载部分（文档已说明）；CSV 未做公式注入（=、+、- 开头单元格）转义，数据源为用户自查结果，风险低。
-- 文档：用户说明 `web/public/docs/unidata_query.md`（导出功能/步骤/FAQ）、更新记录 `2026-09-30-unidata-result-export.md`、设计决策 `wiki/features/unidata-result-export.md`。
-
-## [2026-09-30] FEATURE | 大数据查询常用 SQL 片段（个人收藏库）
-
-- 背景：用户反复手写同类查询，希望保存常用 SQL（自定义名称/备注），默认只看自己、可切换查看所有。方案：平台自建个人片段库表 `unidata_sql_snippet`（Unidata 无对应能力），归属按登录账号，编辑/删除后端强校验创建人。
-- 分层：`entity/do/unidata_do.py`（BigIntPK sqlite variant 沿用 credential 模式，del_flag 软删，启动 create_all 自动建表）；`dao/unidata_snippet_dao.py` 异步 ORM；`service/unidata_snippet_service.py` scope 归一（非法值按 mine）+ 归属校验 + commit；controller 4 路由（GET 列表 / POST / PUT / DELETE）。`snippet_id` 按 BIGINT 规范序列化为字符串。前端独立组件 `SqlSnippetDialog.vue`（列表+内层表单），页面挂载，「保存常用」经 `openCreate(prefillSql)` 预填编辑器 SQL，「使用」只回填不执行。
-- 验证：新增 `tests/test_unidata_snippet_service.py` 12 用例（mine/all 过滤与 owner 标记、scope 非法归一、空 owner、create/update/remove 越权与缺失路径）与既有 20 用例共 32 个全过；ruff 通过；`npm run build:prod` 构建成功。
-- 风险：列表未做关键字过滤与分页（人均片段量小，后续有需要再加）；scope=all 时全员互相可见片段内容，属需求明确要求；片段不绑定数据源，切换环境后 SQL 可能因库表不存在而执行失败（文档已提示）。
-- 文档：用户说明 `web/public/docs/unidata_query.md`（功能/步骤/常用 SQL 说明节）、更新记录 `2026-09-30-unidata-sql-snippets.md`、设计决策 `wiki/features/unidata-sql-snippets.md`。
-
-## [2026-09-30] FEATURE | 大数据查询执行前 SQL 格式预校验
-
-- 背景：非法 SQL（多语句/非只读）此前要打到 Unidata 才返回报错（慢、信息是上游风格）。需求：点击执行时先本地校验，不对直接报错。约束与上游一致：单条语句 + 白名单首关键字 SELECT/WITH/EXPLAIN/SHOW CREATE TABLE。
-- 实现：纯工具 `util/unidata_sql_guard.py`——先扫描掩码（`--` 行注释、`/* */` 块注释、单/双引号字符串含 `''` 转义、反引号标识符）再判断：掩码后内部出现分号=多语句（允许一个收尾分号）；首关键字按白名单（SHOW 仅允许跟随 CREATE）。掩码解决两个误报源：字符串里的分号（`SELECT ';'`、`split(name,';')`）与字符串里的 `--`。前端 `utils/unidataSqlGuard.js` 同规则镜像用于即时反馈，后端 `execute_query` 在 build_source_client 之前调用（fail-fast，不解析凭证不发请求），API 直调同样受保护；原始 SQL 不改写透传上游。
-- 验证：新增 `tests/test_unidata_sql_guard.py` 6 用例（白名单放行含 hint/转义/反引号、空与仅注释、多语句、九类非只读关键字、SHOW TABLES、掩码不误伤合法语句）与既有 32 用例共 38 个全过；ruff 通过；`npm run build:prod` 构建成功。
-- 风险：预校验比上游可能的真实约束更严格（若上游实际放行其他 SHOW 变体，需放宽 `_ALLOWED_SHOW_FOLLOWERS`）；`(SELECT 1)` 括号开头会被拒（报错信息可见首关键字），实际使用罕见。
-- 文档：用户说明 `web/public/docs/unidata_query.md` SQL 约束节、更新记录 `2026-09-30-unidata-sql-precheck.md`。
+- 触发：用户要求将日志展示改为弹窗，日志时间范围必填，并且只读取 `*_pos.log*` 日志
+- 架构层：工单域 / Web 控制台
+- 创建的页面：无
+- 更新的页面：`entities/services/ticket-domain.md`
+- 创建的双向链接：0 对
+- 变更传播链：`server/modules/ticket/entity/vo/ticket_log_pull_vo.py` / `server/modules/ticket/service/ticket_log_pull_service.py` / `web/src/views/ticket/index.vue` -> 工单域知识页
+- 总共涉及页面：1
