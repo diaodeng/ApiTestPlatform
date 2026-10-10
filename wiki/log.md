@@ -144,6 +144,16 @@ updated: 2026-10-09
 - 风险：拖动上限按卡片 body 高度估算（预留 170px），极端小屏下结果区最小空间由 clamp 兜底；双击复制依赖 clipboard API（https 环境可用，失败有提示）；列宽拖动调整 el-table 原生不支持，列入第二阶段。
 - 文档：用户说明 `web/public/docs/unidata_query.md`（树降噪/拖动分隔/结果表格节）、更新记录 `2026-09-30-unidata-ui-phase1.md`。
 
+## [2026-09-30] FEATURE | 大数据查询界面第二/三/四阶段优化（用户批准全量落地）
+
+- 范围：第二阶段查询体验 + 第四阶段效率增强 + 第三阶段视觉统一（页内）。多 SQL 标签页未做（需编辑器状态多实例化，现有「选中执行+历史+常用 SQL」已覆盖多语句工作流，待真实需求立项）。
+- 查询体验：`sql-formatter@^15.9.0` 格式化（Spark 方言，失败提示不改内容）；Ace 补全器改造——自定义补全器**前置合并**（业务词=已加载树节点 库/表/字段+类型标注、关键字兜底，保留 language_tools 默认文档词/片段补全器，补注册 snippets/sql）；结果列宽拖动用 el-table 原生 header-dragend + localStorage 按列名持久化（组件内自持）；树过滤升级为库名/表名/字段名（含类型）全类型匹配；树右键菜单（复制名称/表全名/表.字段/插入模板，列节点沿 Node.parent 链找表）。
+- 效率增强：本机查询历史（localStorage `unidata.queryHistory`，最近 200 条：SQL/时间/状态/行数/耗时/数据源/失败原因），QueryHistoryDialog 支持回填/复制/清空；sqlglot 语法错误自动 markError 到编辑器对应行（setAnnotations + gotoLine），每次执行前 clearErrorMarkers。
+- 视觉统一：sql-actions 按钮间距交 flex gap（去 el-button 级联 margin）、结果表头浅底、右键菜单用 EP 弹层变量。
+- 验证：`npm run build:prod` 构建成功（exit 0，两轮）。纯前端 + package.json。
+- 风险：sql-formatter 对个别 Spark 特有写法可能解析失败（有 try/catch 提示，不改内容）；补全词只含已展开的树节点（懒加载边界，属预期）；双击复制/列宽记忆依赖 clipboard API 与 localStorage。
+- 文档：用户说明 `web/public/docs/unidata_query.md`（各功能节）、更新记录 `2026-09-30-unidata-ui-phase234.md`。
+
 ## [2026-09-30] FEATURE | 大数据查询 SQL 编辑器关键字高亮
 
 - 背景：编辑器是 el-input textarea 纯文本，SQL 无高亮。选型：复用项目既有 `vue3-ace-editor`+`ace-builds`（零新依赖），放弃 CodeMirror（第二套编辑器体系）与 textarea 高亮叠加（性能差）。

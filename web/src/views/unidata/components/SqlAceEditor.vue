@@ -16,16 +16,29 @@
 import { VAceEditor } from 'vue3-ace-editor'
 import 'ace-builds/src-noconflict/mode-sql'
 import 'ace-builds/src-noconflict/theme-github'
+import 'ace-builds/src-noconflict/ext-language_tools'
+import 'ace-builds/src-noconflict/snippets/sql'
 import { ElMessage } from 'element-plus'
 
 const props = defineProps({
   placeholder: { type: String, default: '' },
   height: { type: String, default: '180px' },
+  // 补全候选词（库/表/字段，来自已加载树节点）：[{ caption, value, meta }]
+  words: { type: Array, default: () => [] },
 })
 const emit = defineEmits(['execute'])
 
 // 与查询契约一致：单条 SQL 上限 20000 字符（替代原 textarea 的 maxlength 行为）
 const MAX_SQL_LENGTH = 20000
+
+// 常用只读 SQL 关键字/函数补全（配合 mode-sql 高亮）
+const SQL_KEYWORDS = [
+  'SELECT', 'FROM', 'WHERE', 'GROUP BY', 'ORDER BY', 'HAVING', 'LIMIT', 'JOIN', 'LEFT JOIN', 'RIGHT JOIN',
+  'INNER JOIN', 'ON', 'AS', 'AND', 'OR', 'NOT', 'NULL', 'IS NULL', 'IS NOT NULL', 'LIKE', 'IN', 'BETWEEN',
+  'DISTINCT', 'UNION', 'UNION ALL', 'CASE', 'WHEN', 'THEN', 'ELSE', 'END', 'DESC', 'ASC', 'EXPLAIN',
+  'SHOW CREATE TABLE', 'COUNT', 'SUM', 'AVG', 'MAX', 'MIN', 'CAST', 'COALESCE', 'IF', 'IFNULL',
+  'ROW_NUMBER()', 'RANK()', 'OVER', 'PARTITION BY', 'WITH',
+]
 
 const modelValue = defineModel({ type: String, default: '' })
 const editorOptions = {
@@ -34,11 +47,14 @@ const editorOptions = {
   fontSize: 15,
   tabSize: 2,
   wrap: false,
+  enableBasicAutocompletion: true,
+  enableLiveAutocompletion: true,
+  enableSnippets: true,
   // SQL 模式无独立 worker，关闭避免控制台 worker 加载报错（关键字高亮不依赖 worker）
   useWorker: false,
 }
 
-/* 编辑器就绪：绑定 Ctrl+Enter（Mac 为 Command+Enter）触发执行，与原 textarea 快捷键行为一致。 */
+/* 编辑器就绪：绑定 Ctrl+Enter（Mac 为 Command+Enter）触发执行；装配 SQL 补全器（库表字段词 + 关键字）。 */
 let editorInstance = null
 function onInit(editor) {
   editorInstance = editor
@@ -47,6 +63,27 @@ function onInit(editor) {
     bindKey: { win: 'Ctrl-Enter', mac: 'Command-Enter' },
     exec: () => emit('execute'),
   })
+  // 业务词（库/表/字段）与关键字排前，language_tools 默认补全器（文档词/关键字/片段）保留在后
+  editor.completers = [
+    {
+      getCompletions: (editorRef, session, pos, prefix, callback) => {
+        const wordItems = (props.words || []).map(item => ({
+          caption: item.caption,
+          value: item.value,
+          meta: item.meta || '对象',
+          score: 600,
+        }))
+        const keywordItems = SQL_KEYWORDS.map(keyword => ({
+          caption: keyword,
+          value: keyword,
+          meta: '关键字',
+          score: 500,
+        }))
+        callback(null, [...wordItems, ...keywordItems])
+      },
+    },
+    ...(editor.completers || []),
+  ]
 }
 
 /* 获取本次要执行的 SQL：有选区时执行选中部分（去掉误选的前导分号），否则执行全部内容。 */
@@ -59,7 +96,21 @@ function getExecSql() {
   return (modelValue.value || '').trim()
 }
 
-defineExpose({ getExecSql })
+/* 语法错误定位：把 sqlglot 返回的 Line/Col 映射为行标注 + 光标跳转。 */
+function markError(line, column, text) {
+  if (!editorInstance) return
+  const row = Math.max(0, (Number(line) || 1) - 1)
+  const col = Math.max(0, (Number(column) || 1) - 1)
+  editorInstance.getSession().setAnnotations([{ row, column: col, type: 'error', text: String(text || '').slice(0, 200) }])
+  editorInstance.gotoLine(row + 1, col, true)
+}
+
+/* 清除错误标注（每次发起新查询前调用）。 */
+function clearErrorMarkers() {
+  editorInstance?.getSession().setAnnotations([])
+}
+
+defineExpose({ getExecSql, markError, clearErrorMarkers })
 
 /* 输入同步 + 超长截断：v-model:value 已双向同步，这里负责超限截断，超限提示一次、回到限内后允许再次提示。 */
 let limitWarned = false

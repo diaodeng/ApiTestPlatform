@@ -8,12 +8,22 @@
       <span v-if="!result.columns.length" class="meta-item">无返回列</span>
       <span v-if="result.columns.length" class="meta-item meta-hint">双击单元格复制</span>
     </div>
-    <el-table v-if="result.columns.length" :data="tableRows" border height="100%" size="small" class="result-table" @cell-dblclick="onCellDblClick">
+    <el-table
+      v-if="result.columns.length"
+      :data="tableRows"
+      border
+      height="100%"
+      size="small"
+      class="result-table"
+      @cell-dblclick="onCellDblClick"
+      @header-dragend="onHeaderDragend"
+    >
       <el-table-column type="index" label="#" width="56" fixed="left" />
       <el-table-column
         v-for="column in result.columns"
         :key="column.name"
         :prop="column.name"
+        :width="savedWidths[column.name]"
         :min-width="columnWidth(column)"
         sortable
         show-overflow-tooltip
@@ -38,6 +48,24 @@ const props = defineProps({
 })
 
 const tableRows = computed(() => props.result?.rows || [])
+
+/* 列宽拖动持久化：el-table 表头边框可拖拽调宽，header-dragend 记录宽度，按列名记忆在本地。 */
+const WIDTHS_KEY = 'unidata.resultColWidths'
+const savedWidths = ref(loadLocalWidths())
+
+function loadLocalWidths() {
+  try {
+    return JSON.parse(localStorage.getItem(WIDTHS_KEY)) || {}
+  } catch (error) {
+    return {}
+  }
+}
+
+function onHeaderDragend(newWidth, oldWidth, column) {
+  if (!column?.property) return
+  savedWidths.value = { ...savedWidths.value, [column.property]: Math.round(newWidth) }
+  localStorage.setItem(WIDTHS_KEY, JSON.stringify(savedWidths.value))
+}
 
 function columnWidth(column) {
   const nameLength = (column.name || '').length
@@ -72,4 +100,6 @@ function onCellDblClick(row, column) {
 .col-header { display: flex; flex-direction: column; line-height: 1.3; }
 .col-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .col-type { color: var(--el-text-color-placeholder); font-size: 11px; font-weight: 400; }
+/* 表头浅底，与结果区分层 */
+.result-table :deep(th.el-table__cell) { background: var(--el-fill-color-lighter); }
 </style>

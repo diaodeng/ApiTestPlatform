@@ -62,6 +62,7 @@
             node-key="key"
             :filter-node-method="filterNode"
             @node-click="onNodeClick"
+            @node-contextmenu="onTreeContextmenu"
             class="db-tree"
           >
             <template #default="{ data }">
@@ -96,12 +97,15 @@
           ref="sqlEditorRef"
           v-model="sqlText"
           :height="`${editorHeight}px`"
+          :words="editorWords"
           placeholder="输入只读 SQL，例如：SELECT * FROM dim_dm.dim_supplier LIMIT 10（Ctrl+Enter 执行；选中部分语句可只执行选中内容）"
           @execute="runQuery"
         />
         <div class="sql-actions">
           <el-button type="primary" icon="CaretRight" :loading="queryLoading" @click="runQuery">执行查询</el-button>
           <el-button @click="sqlText = ''">清空</el-button>
+          <el-button icon="MagicStick" @click="formatSql">格式化</el-button>
+          <el-button icon="Clock" @click="historyDialogVisible = true">历史</el-button>
           <el-button icon="Collection" @click="snippetDialogVisible = true">常用 SQL</el-button>
           <el-button icon="Star" @click="saveCurrentSqlAsSnippet">保存常用</el-button>
           <el-button
@@ -143,16 +147,30 @@
       </el-card>
     </div>
     <SqlSnippetDialog ref="snippetDialogRef" v-model="snippetDialogVisible" @apply="applySnippet" />
+    <QueryHistoryDialog v-model="historyDialogVisible" :history="queryHistory" @apply="applyHistorySql" @clear="clearHistory" />
+    <!-- 树节点右键菜单：跟随鼠标定位，点击任意处关闭 -->
+    <div
+      v-if="contextMenu.visible"
+      class="tree-context-menu"
+      :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
+    >
+      <div class="ctx-item" @click="onCtxCopyName">复制名称</div>
+      <div v-if="contextMenu.data?.type === 'table'" class="ctx-item" @click="onCtxInsertTemplate">插入查询模板</div>
+      <div v-if="contextMenu.data?.type === 'table'" class="ctx-item" @click="onCtxCopyTableFullName">复制表全名</div>
+      <div v-if="contextMenu.data?.type === 'column'" class="ctx-item" @click="onCtxCopyColumnWithTable">复制 表.字段</div>
+    </div>
   </div>
 </template>
 
 <script setup name="Unidata">
+import { format } from 'sql-formatter'
 import { saveAs } from 'file-saver'
 import { executeUnidataQuery, exportUnidataResult, listUnidataColumns, listUnidataDatabases, listUnidataEngines, listUnidataSources, listUnidataTables } from '@/api/unidata'
 import { validateReadonlySql } from '@/utils/unidataSqlGuard'
 import QueryResultTable from './components/QueryResultTable.vue'
 import SqlAceEditor from './components/SqlAceEditor.vue'
 import SqlSnippetDialog from './components/SqlSnippetDialog.vue'
+import QueryHistoryDialog from './components/QueryHistoryDialog.vue'
 
 const { proxy } = getCurrentInstance()
 
@@ -187,6 +205,137 @@ const hasExportableResult = computed(() => Boolean(queryResult.value && (queryRe
 const snippetDialogRef = ref()
 const snippetDialogVisible = ref(false)
 const sqlEditorRef = ref()
+
+/* 查询历史（本机 localStorage）：记录 SQL/时间/状态/行数/耗时，支持回填。 */
+const historyDialogVisible = ref(false)
+const HISTORY_KEY = 'unidata.queryHistory'
+const HISTORY_LIMIT = 200
+const queryHistory = ref(loadLocalJson(HISTORY_KEY, []))
+
+function loadLocalJson(key, fallback) {
+  try {
+    return JSON.parse(localStorage.getItem(key)) || fallback
+  } catch (error) {
+    return fallback
+  }
+}
+
+function pushHistory(ok, sql, result, errorMessage) {
+  queryHistory.value = [
+    {
+      time: new Date().toLocaleString('zh-CN', { hour12: false }),
+      ok,
+      sql,
+      source: activeSource.value,
+      engine: engine.value,
+      rowCount: result?.rowCount ?? null,
+      elapsedMs: result?.elapsedMs ?? null,
+      error: errorMessage ? String(errorMessage).slice(0, 200) : '',
+    },
+    ...queryHistory.value,
+  ].slice(0, HISTORY_LIMIT)
+  localStorage.setItem(HISTORY_KEY, JSON.stringify(queryHistory.value))
+}
+
+function clearHistory() {
+  queryHistory.value = []
+  localStorage.removeItem(HISTORY_KEY)
+}
+
+/* 从历史回填 SQL 到编辑器（不自动执行）。 */
+function applyHistorySql(sql) {
+  sqlText.value = sql
+}
+
+/* 格式化 SQL：sql-formatter 按 Spark 方言美化整段编辑器内容，解析失败给出提示。 */
+function formatSql() {
+  if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请输入 SQL')
+  try {
+    sqlText.value = format(sqlText.value, { language: 'spark', keywordCase: 'upper', tabWidth: 2, linesBetweenQueries: 2 })
+  } catch (error) {
+    proxy.$modal.msgError('格式化失败：' + (error?.message || '语法无法解析'))
+  }
+}
+
+/* 编辑器补全词（库/表/字段）：从已加载的树节点收集，懒加载展开后刷新。 */
+const editorWords = ref([])
+
+function collectTreeWords() {
+  const words = []
+  const walk = treeNode => {
+    const data = treeNode.data || {}
+    if (data.type === 'db') {
+      words.push({ caption: data.label, value: data.label, meta: '库' })
+    } else if (data.type === 'table') {
+      words.push({ caption: data.fullName || data.label, value: data.fullName || data.label, meta: '表' })
+    } else if (data.type === 'column') {
+      words.push({ caption: data.label, value: data.label, meta: data.colType ? `字段·${data.colType}` : '字段' })
+    }
+    ;(treeNode.childNodes || []).forEach(walk)
+  }
+  const root = treeRef.value?.store?.root
+  if (root) walk(root)
+  editorWords.value = words
+}
+
+/* 树右键菜单：复制名称/表全名/表.字段、插入查询模板。 */
+const contextMenu = reactive({ visible: false, x: 0, y: 0, data: null, treeNode: null })
+
+function onTreeContextmenu(event, data, treeNode) {
+  event.preventDefault()
+  contextMenu.visible = false
+  nextTick(() => {
+    contextMenu.data = data
+    contextMenu.treeNode = treeNode
+    contextMenu.x = Math.min(event.clientX, window.innerWidth - 170)
+    contextMenu.y = Math.min(event.clientY, window.innerHeight - 130)
+    contextMenu.visible = true
+  })
+}
+
+function closeContextMenu() {
+  contextMenu.visible = false
+}
+
+function findTableFullName(treeNode) {
+  let current = treeNode
+  while (current) {
+    if (current.data?.type === 'table') return current.data.fullName || current.data.label || ''
+    current = current.parent
+  }
+  return ''
+}
+
+function copyText(text, tip) {
+  navigator.clipboard
+    .writeText(text)
+    .then(() => proxy.$modal.msgSuccess(tip || '已复制'))
+    .catch(() => proxy.$modal.msgError('复制失败'))
+}
+
+function onCtxCopyName() {
+  copyText(contextMenu.data?.label || '', '已复制名称')
+  closeContextMenu()
+}
+
+function onCtxInsertTemplate() {
+  if (contextMenu.data) insertTableToSql(contextMenu.data)
+  closeContextMenu()
+}
+
+function onCtxCopyTableFullName() {
+  copyText(contextMenu.data?.fullName || findTableFullName(contextMenu.treeNode), '已复制表全名')
+  closeContextMenu()
+}
+
+function onCtxCopyColumnWithTable() {
+  const tableFullName = findTableFullName(contextMenu.treeNode)
+  copyText(tableFullName ? `${tableFullName}.${contextMenu.data?.label || ''}` : contextMenu.data?.label || '', '已复制 表.字段')
+  closeContextMenu()
+}
+
+onMounted(() => { document.addEventListener('click', closeContextMenu) })
+onBeforeUnmount(() => { document.removeEventListener('click', closeContextMenu) })
 
 /* 编辑器布局：高度可拖动、可折叠，记忆在 localStorage，刷新后保持。 */
 const EDITOR_HEIGHT_KEY = 'unidata.sqlEditor.height'
@@ -251,10 +400,18 @@ const engineOptions = computed(() => engineStatuses.value
 /* 库名过滤：el-tree filter 只作用于已加载的库根节点，未展开的子树跟随父节点隐藏。 */
 watch(dbFilter, value => { treeRef.value?.filter(value) })
 
+/* 库名过滤增强：库/表/字段都参与匹配（懒加载树里已加载的部分），父节点随命中子节点保持可见。 */
 function filterNode(value, data) {
   if (!value) return true
-  if (data.type !== 'db') return true
-  return data.label.toLowerCase().includes(String(value).trim().toLowerCase())
+  const keyword = String(value).trim().toLowerCase()
+  if (!keyword) return true
+  if (data.type === 'table') {
+    return (data.label || '').toLowerCase().includes(keyword) || (data.fullName || '').toLowerCase().includes(keyword)
+  }
+  if (data.type === 'column') {
+    return (data.label || '').toLowerCase().includes(keyword) || (data.colType || '').toLowerCase().includes(keyword)
+  }
+  return (data.label || '').toLowerCase().includes(keyword)
 }
 
 /* 加载启用的大数据数据源，默认选中第一个并联动加载引擎与库树。 */
@@ -313,6 +470,7 @@ function loadNode(node, resolve) {
       .then(response => {
         databases.value = response.data || []
         resolve(databases.value.map(d => ({ key: `db:${d.name}`, type: 'db', label: d.name, layer: d.layer, isLeaf: false })))
+        nextTick(collectTreeWords)
       })
       .catch(() => resolve([]))
       .finally(() => { dbLoading.value = false })
@@ -326,6 +484,7 @@ function loadNode(node, resolve) {
         const children = rows.map(toTableNode)
         if ((data.total || 0) > rows.length) children.push(moreTablesNode(node.data.label, rows.length, data.total))
         resolve(children)
+        nextTick(collectTreeWords)
       })
       .catch(() => resolve([]))
     return
@@ -335,6 +494,7 @@ function loadNode(node, resolve) {
       .then(response => {
         const columns = response.data || []
         resolve(columns.map(c => ({ key: `col:${node.data.fullName}.${c.name}`, type: 'column', label: c.name, colType: c.type, comment: c.comment, isLeaf: true })))
+        nextTick(collectTreeWords)
       })
       .catch(() => resolve([]))
     return
@@ -367,6 +527,7 @@ function onNodeClick(data) {
       const loaded = data.loaded + rows.length
       const total = result.total || data.total
       if (loaded < total) treeRef.value.append(moreTablesNode(data.dbName, loaded, total), dbKey)
+      nextTick(collectTreeWords)
     })
     .catch(error => {
       data.loading = false
@@ -385,13 +546,14 @@ function insertTableToSql(data) {
 }
 
 /* 执行只读 SQL；Ctrl+Enter 亦可触发。先本地校验格式（单条只读白名单+语法），不合法直接报错不发请求。
-   有选区时只执行选中部分（编辑器组件负责取选区），否则执行全部内容。 */
+   有选区时只执行选中部分（编辑器组件负责取选区），否则执行全部内容；执行记录进本机查询历史。 */
 function runQuery() {
   if (!activeSource.value) return proxy.$modal.msgWarning('请先选择数据源')
   const sql = sqlEditorRef.value?.getExecSql() ?? sqlText.value.trim()
   if (!sql) return proxy.$modal.msgWarning('请输入 SQL')
   const validationMessage = validateReadonlySql(sql)
   if (validationMessage) return proxy.$modal.msgError(validationMessage)
+  sqlEditorRef.value?.clearErrorMarkers?.()
   queryLoading.value = true
   queryError.value = ''
   queryResult.value = null
@@ -401,8 +563,17 @@ function runQuery() {
     timeoutSeconds: timeoutSeconds.value,
     engine: engine.value || null,
   })
-    .then(response => { queryResult.value = response.data })
-    .catch(error => { queryError.value = error?.message || '查询失败' })
+    .then(response => {
+      queryResult.value = response.data
+      pushHistory(true, sql, response.data)
+    })
+    .catch(error => {
+      queryError.value = error?.message || '查询失败'
+      pushHistory(false, sql, null, queryError.value)
+      // sqlglot 语法错误带 Line/Col：跳转到编辑器对应行并打错误标注
+      const match = /Line (\d+),\s*Col:?\s*(\d+)/.exec(queryError.value)
+      if (match) sqlEditorRef.value?.markError?.(Number(match[1]), Number(match[2]), queryError.value)
+    })
     .finally(() => { queryLoading.value = false })
 }
 
@@ -472,6 +643,23 @@ loadSources()
 .split-grip { width: 32px; height: 3px; border-radius: 2px; background: var(--el-border-color); }
 .split-bar:hover .split-grip { background: var(--el-color-primary-light-5); }
 .split-toggle { position: absolute; right: 4px; padding: 0 2px; color: var(--el-text-color-placeholder); }
+
+/* 树节点右键菜单（fixed 定位在 body 坐标系） */
+.tree-context-menu {
+  position: fixed;
+  z-index: 3000;
+  min-width: 150px;
+  background: var(--el-bg-color-overlay);
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 4px;
+  padding: 4px 0;
+  box-shadow: var(--el-box-shadow-light);
+}
+.ctx-item { padding: 6px 14px; font-size: 13px; cursor: pointer; color: var(--el-text-color-primary); }
+.ctx-item:hover { background: var(--el-fill-color-light); color: var(--el-color-primary); }
+
+/* 视觉统一：操作按钮间距交给 flex gap，去掉 el-button 默认级联 margin */
+.sql-actions .el-button + .el-button { margin-left: 0; }
 .main-layout { display: flex; gap: 12px; flex: 1; min-height: 0; }
 .browser-card { width: 320px; flex-shrink: 0; display: flex; flex-direction: column; }
 .browser-card :deep(.el-card__body) { flex: 1; overflow: auto; display: flex; flex-direction: column; }
