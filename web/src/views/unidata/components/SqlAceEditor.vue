@@ -31,7 +31,7 @@ const modelValue = defineModel({ type: String, default: '' })
 const editorOptions = {
   showPrintMargin: false,
   highlightActiveLine: true,
-  fontSize: 14,
+  fontSize: 15,
   tabSize: 2,
   wrap: false,
   // SQL 模式无独立 worker，关闭避免控制台 worker 加载报错（关键字高亮不依赖 worker）
@@ -66,11 +66,15 @@ watch(modelValue, value => {
 .sql-ace-wrap { position: relative; width: 100%; }
 .sql-ace { width: 100%; height: 100%; border: 1px solid var(--el-border-color); border-radius: 4px; }
 .sql-ace-placeholder {
+  /* 居中悬浮：不依赖行号栏宽度，避免左对齐时压到 gutter、叠在当前行底色上显突兀 */
   position: absolute;
-  top: 4px;
-  left: 8px;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  max-width: calc(100% - 32px);
   color: var(--el-text-color-placeholder);
-  font-size: 13px;
+  font-size: 14px;
+  text-align: center;
   pointer-events: none;
   white-space: pre-wrap;
 }
