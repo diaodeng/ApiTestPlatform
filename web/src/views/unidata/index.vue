@@ -24,21 +24,21 @@
             <el-option v-for="option in engineOptions" :key="option.value" :label="option.label" :value="option.value" />
           </el-select>
         </div>
-        <div class="toolbar-item">
-          <span class="toolbar-label">最大行数</span>
-          <el-input-number v-model="maxRows" size="small" :min="1" :max="10000" :step="100" :controls="false" style="width: 88px" />
-        </div>
-        <div class="toolbar-item">
-          <span class="toolbar-label">超时(秒)</span>
-          <el-input-number v-model="timeoutSeconds" size="small" :min="1" :max="600" :step="30" :controls="false" style="width: 74px" />
-        </div>
-        <el-tooltip
-          class="toolbar-tip-item"
-          content="仅支持单条只读查询：SELECT / WITH / EXPLAIN / SHOW CREATE TABLE；最大行数上限 10000；编辑器选中部分语句时只执行选中内容"
-          placement="bottom-end"
-        >
-          <el-button link size="small" icon="QuestionFilled" class="toolbar-help" />
-        </el-tooltip>
+        <!-- 查询设置：最大行数/超时收进 Popover，顶部只保留高频项 -->
+        <el-popover trigger="click" width="300" placement="bottom-start">
+          <template #reference>
+            <el-button size="small" icon="Setting">查询设置</el-button>
+          </template>
+          <div class="query-setting-row">
+            <span class="toolbar-label">最大行数</span>
+            <el-input-number v-model="maxRows" size="small" :min="1" :max="10000" :step="100" :controls="false" style="width: 110px" />
+          </div>
+          <div class="query-setting-row">
+            <span class="toolbar-label">超时(秒)</span>
+            <el-input-number v-model="timeoutSeconds" size="small" :min="1" :max="600" :step="30" :controls="false" style="width: 110px" />
+          </div>
+          <div class="query-setting-tip">最大行数上限 10000；有选区时只执行选中部分</div>
+        </el-popover>
       </div>
     </el-card>
 
@@ -48,7 +48,14 @@
         <template #header>
           <div class="browser-header">
             <span>库 / 表 / 字段</span>
-            <el-button link type="primary" icon="Refresh" title="重新加载库列表" @click="refreshTree" />
+            <span class="browser-header-actions">
+              <el-tooltip content="折叠全部" placement="top">
+                <el-button link type="primary" icon="Fold" @click="collapseAllNodes" />
+              </el-tooltip>
+              <el-tooltip content="重新加载库列表" placement="top">
+                <el-button link type="primary" icon="Refresh" @click="refreshTree" />
+              </el-tooltip>
+            </span>
           </div>
         </template>
         <el-input v-model="dbFilter" placeholder="过滤库名" clearable size="small" class="db-filter" />
@@ -100,28 +107,27 @@
           :words="editorWords"
           placeholder="输入只读 SQL，例如：SELECT * FROM dim_dm.dim_supplier LIMIT 10（Ctrl+Enter 执行；选中部分语句可只执行选中内容）"
           @execute="runQuery"
+          @format="formatSql"
+          @save="saveCurrentSqlAsSnippet"
         />
         <div class="sql-actions">
-          <el-button type="primary" icon="CaretRight" :loading="queryLoading" @click="runQuery">执行查询</el-button>
-          <el-button @click="sqlText = ''">清空</el-button>
-          <el-button icon="MagicStick" @click="formatSql">格式化</el-button>
-          <el-button icon="Clock" @click="historyDialogVisible = true">历史</el-button>
-          <el-button icon="Collection" @click="snippetDialogVisible = true">常用 SQL</el-button>
-          <el-button icon="Star" @click="saveCurrentSqlAsSnippet">保存常用</el-button>
-          <el-dropdown trigger="click" @command="onExportCommand">
-            <el-button icon="Download" :loading="exporting">
-              导出
-              <el-icon class="el-icon--right"><ArrowDown /></el-icon>
-            </el-button>
+          <el-tooltip content="Ctrl+Enter 亦可执行；有选区时只执行选中部分" placement="top">
+            <el-button type="primary" icon="CaretRight" :loading="queryLoading" @click="runQuery">执行查询</el-button>
+          </el-tooltip>
+          <el-tooltip content="清空 SQL" placement="top">
+            <el-button icon="Delete" @click="sqlText = ''" />
+          </el-tooltip>
+          <!-- 查询管理：历史 + 常用 SQL 合并为「查询记录」下拉 -->
+          <el-dropdown trigger="click" @command="onRecordCommand">
+            <el-button icon="Clock">查询记录</el-button>
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item command="xlsx" :disabled="!hasExportableResult">导出已加载结果（Excel）</el-dropdown-item>
-                <el-dropdown-item command="csv" :disabled="!hasExportableResult">导出已加载结果（CSV）</el-dropdown-item>
-                <el-dropdown-item divided command="batch">大批量导出（>1 万行）…</el-dropdown-item>
-                <el-dropdown-item command="tasks">导出任务…</el-dropdown-item>
+                <el-dropdown-item command="history" icon="Clock">执行历史</el-dropdown-item>
+                <el-dropdown-item command="snippets" icon="Collection">常用 SQL</el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
+          <span class="shortcut-hint">Ctrl+Enter 执行 · Ctrl+Space 补全 · 右键树节点可复制名称</span>
         </div>
         <div v-if="queryError" class="query-error">{{ queryError }}</div>
         <!-- 拖动分隔条：上下拖动调整编辑器高度，双击或点箭头折叠/展开 -->
@@ -143,7 +149,12 @@
           />
         </div>
         <div class="result-container">
-          <QueryResultTable v-if="queryResult" :result="queryResult" />
+          <QueryResultTable
+            v-if="queryResult"
+            :result="queryResult"
+            :can-export="hasExportableResult"
+            @export="onResultExport"
+          />
           <div v-else-if="!queryLoading && !queryError" class="empty-tip">执行查询后在这里查看列与结果</div>
         </div>
       </el-card>
@@ -257,11 +268,11 @@ function applyHistorySql(sql) {
   sqlText.value = sql
 }
 
-/* 导出下拉：已加载结果即时导出 / 大批量导出任务 / 任务列表。 */
+/* 导出：结果区「导出 ▾」（已加载结果即时导出 / 大批量导出任务 / 任务列表）。 */
 const batchDialogRef = ref()
 const batchDialogVisible = ref(false)
 
-function onExportCommand(command) {
+function onResultExport(command) {
   if (command === 'xlsx' || command === 'csv') return exportResult(command)
   if (command === 'batch') {
     if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请先在编辑器输入要导出的 SQL')
@@ -274,6 +285,25 @@ function onExportCommand(command) {
     batchDialogRef.value?.open('tasks')
   }
   return undefined
+}
+
+/* 查询记录下拉：执行历史 / 常用 SQL。 */
+function onRecordCommand(command) {
+  if (command === 'history') {
+    historyDialogVisible.value = true
+  } else if (command === 'snippets') {
+    snippetDialogVisible.value = true
+  }
+}
+
+/* 折叠全部树节点（已加载部分）。 */
+function collapseAllNodes() {
+  const walk = treeNode => {
+    treeNode.expanded = false
+    ;(treeNode.childNodes || []).forEach(walk)
+  }
+  const root = treeRef.value?.store?.root
+  if (root) walk(root)
 }
 
 /* 格式化 SQL：sql-formatter 按 Spark 方言美化整段编辑器内容，解析失败给出提示。 */
@@ -653,8 +683,9 @@ loadSources()
 .toolbar-item { display: flex; align-items: center; gap: 8px; }
 .toolbar-label { color: var(--el-text-color-secondary); font-size: 13px; }
 .toolbar-hint { color: var(--el-text-color-placeholder); font-size: 12px; }
-.toolbar-tip-item { margin-left: auto; }
-.toolbar-help { color: var(--el-text-color-placeholder); }
+.query-setting-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.query-setting-tip { color: var(--el-text-color-placeholder); font-size: 12px; line-height: 1.6; }
+.shortcut-hint { margin-left: auto; color: var(--el-text-color-placeholder); font-size: 12px; }
 
 /* 编辑器/结果区拖动分隔条 */
 .split-bar {
@@ -692,7 +723,8 @@ loadSources()
 .main-layout { display: flex; gap: 12px; flex: 1; min-height: 0; }
 .browser-card { width: 320px; flex-shrink: 0; display: flex; flex-direction: column; }
 .browser-card :deep(.el-card__body) { flex: 1; overflow: auto; display: flex; flex-direction: column; }
-.browser-header { display: flex; justify-content: space-between; align-items: center; }
+.browser-header { display: flex; align-items: center; justify-content: space-between; }
+.browser-header-actions { display: flex; align-items: center; gap: 2px; }
 .db-filter { margin-bottom: 8px; }
 .tree-wrap { flex: 1; overflow: auto; }
 .db-tree { background: transparent; }

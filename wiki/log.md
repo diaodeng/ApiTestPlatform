@@ -164,6 +164,14 @@ updated: 2026-10-09
 - 风险：每批重算基础查询（批次数=计算成本，深分页递增）；跨批无快照可能重复/缺失（文档+对话框双提示）；wide 表全列排序慢（优先 _unidata_id）；服务重启中断任务；双击复制/下载依赖 clipboard/https。
 - 文档：用户说明 `web/public/docs/unidata_query.md`（结果导出/大批量导出节）、更新记录 `2026-09-30-unidata-batch-export.md`。
 
+## [2026-09-30] REFACTOR | 大数据查询按钮布局重构（按操作对象三组分离）
+
+- 背景：用户提供第二轮 UI 建议——三类操作（编辑器/查询管理/结果）挤在编辑器下方同一条工具栏，导出混在编辑操作里。
+- 调整：①编辑器标题栏右侧承载格式化/保存常用/编辑器全屏（SqlAceEditor 新增 header + fixed 全屏，emit format/save）；②编辑器下方只留「执行查询（主按钮+tooltip）」「清空（垃圾桶图标）」「查询记录 ▾（执行历史+常用 SQL 合并）」+ 行尾快捷键提示；③结果区右上角（QueryResultTable）新增「复制全部（TSV）」「导出 ▾（Excel/CSV/大批量导出/导出任务合并）」「结果区全屏」，can-export 属性 + export 事件回传；④顶部最大行数/超时收进「查询设置」Popover；⑤树标题新增「折叠全部」。
+- 验证：`npm run build:prod` 构建成功（exit 0）。
+- 风险：全屏用 fixed 定位（依赖祖先无 transform，当前卡片无）；结果导出入口移到结果区后，无结果时入口不可见（大批量导出有 SQL 即可用，可从结果区导出下拉进入，属预期）。
+- 文档：用户说明 `web/public/docs/unidata_query.md`（操作分组节+各入口更新）、更新记录 `2026-09-30-unidata-button-layout.md`。
+
 ## [2026-09-30] FEATURE | 大数据查询 SQL 编辑器关键字高亮
 
 - 背景：编辑器是 el-input textarea 纯文本，SQL 无高亮。选型：复用项目既有 `vue3-ace-editor`+`ace-builds`（零新依赖），放弃 CodeMirror（第二套编辑器体系）与 textarea 高亮叠加（性能差）。

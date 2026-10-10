@@ -1,14 +1,31 @@
 <template>
-  <div class="sql-ace-wrap" :style="{ height }">
-    <v-ace-editor
-      v-model:value="modelValue"
-      lang="sql"
-      theme="github"
-      :options="editorOptions"
-      class="sql-ace"
-      @init="onInit"
-    />
-    <div v-if="!modelValue" class="sql-ace-placeholder">{{ placeholder }}</div>
+  <div class="sql-ace-shell" :class="{ 'is-fullscreen': isFullscreen }" :style="shellStyle">
+    <!-- 标题栏：格式化/保存/全屏只作用于编辑器本身，按操作分组放在编辑器右上角 -->
+    <div class="sql-ace-header">
+      <span class="sql-ace-title">SQL 编辑器</span>
+      <span class="sql-ace-header-actions">
+        <el-tooltip content="格式化 SQL" placement="top">
+          <el-button link size="small" icon="MagicStick" @click="emit('format')" />
+        </el-tooltip>
+        <el-tooltip content="保存为常用 SQL" placement="top">
+          <el-button link size="small" icon="Star" @click="emit('save')" />
+        </el-tooltip>
+        <el-tooltip :content="isFullscreen ? '退出全屏' : '编辑器全屏'" placement="top">
+          <el-button link size="small" :icon="isFullscreen ? 'Close' : 'FullScreen'" @click="toggleFullscreen" />
+        </el-tooltip>
+      </span>
+    </div>
+    <div class="sql-ace-wrap">
+      <v-ace-editor
+        v-model:value="modelValue"
+        lang="sql"
+        theme="github"
+        :options="editorOptions"
+        class="sql-ace"
+        @init="onInit"
+      />
+      <div v-if="!modelValue" class="sql-ace-placeholder">{{ placeholder }}</div>
+    </div>
   </div>
 </template>
 
@@ -26,7 +43,7 @@ const props = defineProps({
   // 补全候选词（库/表/字段，来自已加载树节点）：[{ caption, value, meta }]
   words: { type: Array, default: () => [] },
 })
-const emit = defineEmits(['execute'])
+const emit = defineEmits(['execute', 'format', 'save'])
 
 // 与查询契约一致：单条 SQL 上限 20000 字符（替代原 textarea 的 maxlength 行为）
 const MAX_SQL_LENGTH = 20000
@@ -41,6 +58,7 @@ const SQL_KEYWORDS = [
 ]
 
 const modelValue = defineModel({ type: String, default: '' })
+const isFullscreen = ref(false)
 const editorOptions = {
   showPrintMargin: false,
   highlightActiveLine: true,
@@ -52,6 +70,15 @@ const editorOptions = {
   enableSnippets: true,
   // SQL 模式无独立 worker，关闭避免控制台 worker 加载报错（关键字高亮不依赖 worker）
   useWorker: false,
+}
+
+/* 非全屏：外壳高度 = 编辑器高度 + 标题栏 36px；全屏：fixed 铺满视口留边距。 */
+const shellStyle = computed(() => (isFullscreen.value ? {} : { height: `calc(${props.height} + 36px)` }))
+
+function toggleFullscreen() {
+  isFullscreen.value = !isFullscreen.value
+  // fixed 切换后容器尺寸变化，ace 需要重新计算布局
+  nextTick(() => editorInstance?.resize())
 }
 
 /* 编辑器就绪：绑定 Ctrl+Enter（Mac 为 Command+Enter）触发执行；装配 SQL 补全器（库表字段词 + 关键字）。 */
@@ -128,7 +155,12 @@ watch(modelValue, value => {
 </script>
 
 <style scoped>
-.sql-ace-wrap { position: relative; width: 100%; }
+.sql-ace-shell { display: flex; flex-direction: column; width: 100%; }
+.sql-ace-shell.is-fullscreen { position: fixed; inset: 10px; z-index: 3000; height: auto !important; background: var(--el-bg-color); border: 1px solid var(--el-border-color-light); border-radius: 4px; padding: 8px 10px; box-shadow: var(--el-box-shadow-light); }
+.sql-ace-header { display: flex; align-items: center; justify-content: space-between; height: 32px; }
+.sql-ace-title { color: var(--el-text-color-secondary); font-size: 13px; }
+.sql-ace-header-actions { display: flex; align-items: center; gap: 4px; }
+.sql-ace-wrap { position: relative; flex: 1; min-height: 0; width: 100%; }
 .sql-ace { width: 100%; height: 100%; border: 1px solid var(--el-border-color); border-radius: 4px; }
 .sql-ace-placeholder {
   /* 居中悬浮：不依赖行号栏宽度，避免左对齐时压到 gutter、叠在当前行底色上显突兀 */
