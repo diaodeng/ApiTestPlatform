@@ -27,6 +27,7 @@
         <div class="toolbar-item">
           <span class="toolbar-label">最大行数</span>
           <el-input-number v-model="maxRows" :min="1" :max="10000" :step="100" style="width: 130px" />
+          <span class="toolbar-hint">上限 10000</span>
         </div>
         <div class="toolbar-item">
           <span class="toolbar-label">超时(秒)</span>
@@ -358,6 +359,7 @@ loadSources()
 .toolbar { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
 .toolbar-item { display: flex; align-items: center; gap: 8px; }
 .toolbar-label { color: var(--el-text-color-secondary); font-size: 13px; }
+.toolbar-hint { color: var(--el-text-color-placeholder); font-size: 12px; }
 .toolbar-tip { color: var(--el-text-color-placeholder); font-size: 12px; margin-left: auto; }
 .main-layout { display: flex; gap: 12px; flex: 1; min-height: 0; }
 .browser-card { width: 320px; flex-shrink: 0; display: flex; flex-direction: column; }
