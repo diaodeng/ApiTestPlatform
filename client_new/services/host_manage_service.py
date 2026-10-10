@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import errno
 import ipaddress
 import os
 import platform
@@ -263,15 +264,47 @@ def backup_hosts_file(path: str) -> None:
 
 
 def write_hosts_lines(path: str, new_line_texts: list[str]) -> None:
-    """原子写入：备份 → 临时文件 → os.replace。"""
+    """写入：备份 → 优先临时文件+os.replace 原子替换，失败退化为原文件就地重写。
+
+    与服务端镜像：Docker bind-mount 的 /etc/hosts 无法 rename（EBUSY）；Windows 下
+    hosts 被 DNS Client 等进程占用时替换也可能失败（EPERM/EACCES），两类场景用
+    r+ 截断重写保持同一 inode 兜底，其余错误照常抛出。
+    """
     backup_hosts_file(path)
+    content = _join_hosts_content(new_line_texts)
     tmp_path = f'{path}.atp.tmp'
+    try:
+        with open(tmp_path, 'w', encoding='utf-8') as f:
+            f.write(content)
+        os.replace(tmp_path, path)
+    except OSError as exc:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+        if exc.errno not in (errno.EBUSY, errno.EPERM, errno.EACCES):
+            raise
+        logger.warning(f'hosts 原子替换失败（errno={exc.errno}），退化为原文件就地重写: {path}')
+        _write_in_place(path, content)
+
+
+def _write_in_place(path: str, content: str) -> None:
+    """原文件就地重写（r+ 截断，保持同一 inode）；文件不存在时新建。"""
+    mode = 'r+' if os.path.exists(path) else 'w'
+    with open(path, mode, encoding='utf-8') as f:
+        f.seek(0)
+        f.write(content)
+        f.truncate()
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _join_hosts_content(new_line_texts: list[str]) -> str:
+    """行文本 → 文件内容（统一补换行尾）。"""
     content = '\n'.join(new_line_texts)
     if not content.endswith('\n'):
         content += '\n'
-    with open(tmp_path, 'w', encoding='utf-8') as f:
-        f.write(content)
-    os.replace(tmp_path, path)
+    return content
 
 
 def check_writable(path: str) -> bool:

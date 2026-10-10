@@ -16,6 +16,7 @@ Host 管理的 hosts 文件核心算法层。
 - 托管区以外的内容永远不被自动修改或删除（删除只能由页面显式确认触发）。
 """
 
+import errno
 import ipaddress
 import os
 import platform
@@ -23,6 +24,8 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
+
+from utils.log_util import logger
 
 # 托管区起止标记。写入托管区的行可被平台安全识别、启停与清理；
 # 标记外的内容视为用户/镜像自带，平台绝不主动修改。
@@ -347,16 +350,54 @@ def backup_hosts_file(path: str) -> None:
 
 def write_hosts_lines(path: str, new_line_texts: list[str]) -> None:
     """
-    原子写入 hosts 文件：先备份，再写临时文件后 os.replace 替换。
+    写入 hosts 文件：先备份，优先"临时文件 + os.replace"原子替换。
+
+    Docker 容器内 /etc/hosts 是宿主机 bind-mount 的文件，rename 替换目录项会被内核
+    拒绝（EBUSY: Device or resource busy）；Windows 下 hosts 被 DNS Client 等进程短暂
+    占用时也会替换失败。这两类场景退化为"打开原文件就地截断重写"（保持同一 inode，
+    bind-mount 可用），其余错误照常抛出。
     """
     backup_hosts_file(path)
+    content = _join_hosts_content(new_line_texts)
     tmp_path = f'{path}.atp.tmp'
+    try:
+        with open(tmp_path, 'w', encoding='utf-8') as f:
+            f.write(content)
+        os.replace(tmp_path, path)
+    except OSError as exc:
+        # 就地重写兜底（EBUSY=bind-mount 挂载点；EPERM/EACCES=Windows 文件被占用）
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+        if exc.errno not in (errno.EBUSY, errno.EPERM, errno.EACCES):
+            raise
+        logger.warning(f'hosts 原子替换失败（errno={exc.errno}），退化为原文件就地重写: {path}')
+        _write_in_place(path, content)
+
+
+def _write_in_place(path: str, content: str) -> None:
+    """
+    原文件就地重写：r+ 截断后写入同一 inode，兼容 bind-mount/被占用场景。
+    文件不存在时直接新建（此时不涉及挂载点，正常走不到这里，仅防御）。
+    """
+    mode = 'r+' if os.path.exists(path) else 'w'
+    with open(path, mode, encoding='utf-8') as f:
+        f.seek(0)
+        f.write(content)
+        f.truncate()
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _join_hosts_content(new_line_texts: list[str]) -> str:
+    """
+    行文本 → 文件内容（统一补换行尾）。
+    """
     content = '\n'.join(new_line_texts)
     if not content.endswith('\n'):
         content += '\n'
-    with open(tmp_path, 'w', encoding='utf-8') as f:
-        f.write(content)
-    os.replace(tmp_path, path)
+    return content
 
 
 def remove_entry_lines(

@@ -50,7 +50,11 @@ hosts 文件尾部维护带标记的托管区块，平台的一切自动写动�
 ```
 
 - 标记外的内容（镜像自带/运维手工）平台绝不自动修改或删除；
-- 写入 = 临时文件 + `os.replace` 原子替换；写前轮转备份 `hosts.atp.bak.1..5`。
+- 写入策略：优先"临时文件 + `os.replace`"原子替换；**Docker 容器内 `/etc/hosts` 是宿主机
+  bind-mount 文件，rename 替换目录项会被内核拒绝（EBUSY: Device or resource busy）**，
+  Windows 下 hosts 被 DNS Client 等占用时也可能替换失败——这两类场景（EBUSY/EPERM/EACCES）
+  自动退化为"打开原文件 `r+` 截断重写"（保持同一 inode，bind-mount 可用），其他错误照常抛出；
+- 写前轮转备份 `hosts.atp.bak.1..5`（copy2 与写入方式无关，始终有效）。
 
 ## 分层与文件
 

@@ -118,5 +118,41 @@ with tempfile.TemporaryDirectory() as tmp:
     backups = [f'{hosts}.atp.bak.{i}' for i in range(1, 6)]
     check('备份保留5份', all(os.path.exists(b) for b in backups) and not os.path.exists(f'{hosts}.atp.bak.6'))
 
+    # 场景8：os.replace 被 EBUSY 拒绝（Docker bind-mount 场景）→ 退化为原文件就地重写
+    before_stat = os.stat(hosts)
+    _orig_replace = os.replace
+
+    def _ebusy_replace(src, dst, **kwargs):
+        if dst == hosts:
+            raise OSError(16, 'Device or resource busy')
+        return _orig_replace(src, dst, **kwargs)
+
+    os.replace = _ebusy_replace
+    try:
+        mod.write_hosts_lines(hosts, ['127.0.0.1 localhost', mod.MANAGED_BEGIN_MARK, '10.2.2.2 ebusy.example.com', mod.MANAGED_END_MARK])
+    finally:
+        os.replace = _orig_replace
+    after_stat = os.stat(hosts)
+    text8 = mod.read_hosts_text(hosts)
+    check('EBUSY 就地重写成功', '10.2.2.2 ebusy.example.com' in text8 and 'localhost' in text8)
+    check('EBUSY 临时文件已清理', not os.path.exists(f'{hosts}.atp.tmp'))
+    check('EBUSY 保持同一inode', before_stat.st_ino == after_stat.st_ino or after_stat.st_ino == 0)
+
+    # 场景9：其他 OSError（如 EIO）不兜底、原样抛出
+    def _eio_replace(src, dst, **kwargs):
+        if dst == hosts:
+            raise OSError(5, 'I/O error')
+        return _orig_replace(src, dst, **kwargs)
+
+    os.replace = _eio_replace
+    raised = False
+    try:
+        mod.write_hosts_lines(hosts, ['x y'])
+    except OSError as exc:
+        raised = exc.errno == 5
+    finally:
+        os.replace = _orig_replace
+    check('非兜底错误码原样抛出', raised)
+
 print(f'\n通过 {len(PASS)} 项，失败 {len(FAIL)} 项')
 sys.exit(1 if FAIL else 0)

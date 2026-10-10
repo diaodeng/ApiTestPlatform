@@ -3,6 +3,9 @@ title: 更新历史
 ---
 
 > 本文档为历史变更记录月度总结，按时间倒序排列。
+## 2026-10-10
+- Host 管理 Docker 写入 EBUSY 修复：容器内 /etc/hosts 是宿主机 bind-mount 文件，`os.replace` rename 替换目录项被内核拒绝（Errno 16 Device or resource busy），导致新增/启停/删除全部报错；改为优先原子替换、捕获 EBUSY/EPERM/EACCES 后退化"原文件 r+ 截断重写"（保持同一 inode，bind-mount 可用），其余错误码照常抛出；服务端与客户端镜像同步修复。未采用纯追加方案（停用/删除/托管区语义无法用追加表达），写前 5 份轮转备份不受影响。详见：[Host写入EBUSY修复](2026-10-10-host-write-ebusy-fix.md)，用户说明：[Host 管理使用说明](../host_config.md)。
+
 ## 2026-10-09
 - 系统设置新增「Host管理」：集中维护服务端本机与各 Agent 执行机的 hosts 域名解析配置（数据库为唯一事实源，表 `sys_host_entry`），支持实时查看、新增、删除、启停、同域名多 IP；服务端启动、Agent 上线、页面「重新应用」三个触发点按"只增不改不删、冲突只提示"的规则自动增量恢复（解决 Docker 重建后容器内 hosts 丢失）；平台只写带标记的托管区块，手动内容绝不自动改动，删除同名手动行需页面二次确认，写前轮转备份 5 份、Windows 写后自动 flushdns。Agent 执行机需以管理员身份运行客户端才能写入（无权限降级只读）。详见：[Host管理功能上线](2026-10-09-host-management.md)，用户说明：[Host 管理使用说明](../host_config.md)。
 - 圈人规则目标解析接入表格人员对象兜底：规则"工单字段/固定姓名"解析人名此前只查系统用户，sys_user 无记录即失败回退四角色；现与四角色链路对齐，优先从工单表格原始数据（raw_payload 人员字段自带邮箱）按姓名提取，三级兜底（表格→sys_user→放弃），表格来源工单不再要求人员先有系统账号。详见：[圈人目标raw_payload兜底](2026-10-09-mention-target-raw-payload-fallback.md)，用户说明：[工单同步自动化](../ticket-sync-automation.md)。
