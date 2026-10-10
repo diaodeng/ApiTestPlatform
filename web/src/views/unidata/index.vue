@@ -14,26 +14,31 @@
       <div class="toolbar">
         <div class="toolbar-item">
           <span class="toolbar-label">数据源</span>
-          <el-select v-model="activeSource" style="width: 220px" @change="onSourceChange">
+          <el-select v-model="activeSource" size="small" style="width: 200px" @change="onSourceChange">
             <el-option v-for="item in sources" :key="item.code" :label="item.name" :value="item.code" />
           </el-select>
         </div>
         <div class="toolbar-item">
           <span class="toolbar-label">引擎</span>
-          <el-select v-model="engine" style="width: 160px" :disabled="engineLoading || !engineOptions.length" :loading="engineLoading">
+          <el-select v-model="engine" size="small" style="width: 150px" :disabled="engineLoading || !engineOptions.length" :loading="engineLoading">
             <el-option v-for="option in engineOptions" :key="option.value" :label="option.label" :value="option.value" />
           </el-select>
         </div>
         <div class="toolbar-item">
           <span class="toolbar-label">最大行数</span>
-          <el-input-number v-model="maxRows" :min="1" :max="10000" :step="100" style="width: 130px" />
-          <span class="toolbar-hint">上限 10000</span>
+          <el-input-number v-model="maxRows" size="small" :min="1" :max="10000" :step="100" :controls="false" style="width: 88px" />
         </div>
         <div class="toolbar-item">
           <span class="toolbar-label">超时(秒)</span>
-          <el-input-number v-model="timeoutSeconds" :min="1" :max="600" :step="30" style="width: 120px" />
+          <el-input-number v-model="timeoutSeconds" size="small" :min="1" :max="600" :step="30" :controls="false" style="width: 74px" />
         </div>
-        <div class="toolbar-tip">仅支持单条 SELECT / WITH / EXPLAIN / SHOW CREATE TABLE，只读查询</div>
+        <el-tooltip
+          class="toolbar-tip-item"
+          content="仅支持单条只读查询：SELECT / WITH / EXPLAIN / SHOW CREATE TABLE；最大行数上限 10000；编辑器选中部分语句时只执行选中内容"
+          placement="bottom-end"
+        >
+          <el-button link size="small" icon="QuestionFilled" class="toolbar-help" />
+        </el-tooltip>
       </div>
     </el-card>
 
@@ -62,7 +67,8 @@
             <template #default="{ data }">
               <span v-if="data.type === 'db'" class="node-line">
                 <span class="node-main" :title="data.label">{{ data.label }}</span>
-                <el-tag size="small" :type="data.layer === 'stable' ? 'success' : 'warning'">{{ data.layer }}</el-tag>
+                <!-- 标签降噪：stable 是常态不加标签，仅 gray 等非常规分层突出显示 -->
+                <el-tag v-if="data.layer && data.layer !== 'stable'" size="small" type="warning">{{ data.layer }}</el-tag>
               </span>
               <span v-else-if="data.type === 'table'" class="node-line">
                 <span class="node-main" :title="data.fullName">{{ data.label }}</span>
@@ -83,12 +89,13 @@
         </div>
       </el-card>
 
-      <!-- 右侧：SQL 编辑 + 结果 -->
-      <el-card shadow="never" class="sql-card">
+      <!-- 右侧：SQL 编辑 + 结果（编辑器高度可拖动调整、可折叠，布局记忆在本地） -->
+      <el-card ref="sqlCardRef" shadow="never" class="sql-card">
         <SqlAceEditor
+          v-if="!editorCollapsed"
           ref="sqlEditorRef"
           v-model="sqlText"
-          height="180px"
+          :height="`${editorHeight}px`"
           placeholder="输入只读 SQL，例如：SELECT * FROM dim_dm.dim_supplier LIMIT 10（Ctrl+Enter 执行；选中部分语句可只执行选中内容）"
           @execute="runQuery"
         />
@@ -111,6 +118,24 @@
           >导出 CSV</el-button>
         </div>
         <div v-if="queryError" class="query-error">{{ queryError }}</div>
+        <!-- 拖动分隔条：上下拖动调整编辑器高度，双击或点箭头折叠/展开 -->
+        <div
+          class="split-bar"
+          :class="{ 'split-bar-collapsed': editorCollapsed }"
+          title="拖动调整编辑器高度；双击折叠/展开"
+          @mousedown="startEditorResize"
+          @dblclick="toggleEditorCollapsed"
+        >
+          <span class="split-grip" />
+          <el-button
+            class="split-toggle"
+            link
+            size="small"
+            :icon="editorCollapsed ? 'CaretBottom' : 'CaretTop'"
+            :title="editorCollapsed ? '展开编辑器' : '折叠编辑器'"
+            @click.stop="toggleEditorCollapsed"
+          />
+        </div>
         <div class="result-container">
           <QueryResultTable v-if="queryResult" :result="queryResult" />
           <div v-else-if="!queryLoading && !queryError" class="empty-tip">执行查询后在这里查看列与结果</div>
@@ -162,6 +187,47 @@ const hasExportableResult = computed(() => Boolean(queryResult.value && (queryRe
 const snippetDialogRef = ref()
 const snippetDialogVisible = ref(false)
 const sqlEditorRef = ref()
+
+/* 编辑器布局：高度可拖动、可折叠，记忆在 localStorage，刷新后保持。 */
+const EDITOR_HEIGHT_KEY = 'unidata.sqlEditor.height'
+const EDITOR_COLLAPSED_KEY = 'unidata.sqlEditor.collapsed'
+const sqlCardRef = ref()
+const editorHeight = ref(Number(localStorage.getItem(EDITOR_HEIGHT_KEY)) || 180)
+const editorCollapsed = ref(localStorage.getItem(EDITOR_COLLAPSED_KEY) === '1')
+
+function persistEditorLayout() {
+  localStorage.setItem(EDITOR_HEIGHT_KEY, String(editorHeight.value))
+  localStorage.setItem(EDITOR_COLLAPSED_KEY, editorCollapsed.value ? '1' : '0')
+}
+
+function toggleEditorCollapsed() {
+  editorCollapsed.value = !editorCollapsed.value
+  persistEditorLayout()
+}
+
+/* 拖动分隔条调整编辑器高度：向上拖增大编辑器、结果区随之压缩；下限 120px，上限留出结果区最小可读空间。 */
+function startEditorResize(event) {
+  if (editorCollapsed.value) return
+  event.preventDefault()
+  const startY = event.clientY
+  const startHeight = editorHeight.value
+  const maxEditorHeight = () => {
+    const body = sqlCardRef.value?.$el?.querySelector('.el-card__body')
+    // 预留操作按钮行 + 分隔条 + 结果区最小可读空间
+    return body ? body.clientHeight - 170 : 480
+  }
+  const onMove = moveEvent => {
+    const next = startHeight + (startY - moveEvent.clientY)
+    editorHeight.value = Math.round(Math.min(Math.max(next, 120), Math.max(200, maxEditorHeight())))
+  }
+  const onUp = () => {
+    persistEditorLayout()
+    document.removeEventListener('mousemove', onMove)
+    document.removeEventListener('mouseup', onUp)
+  }
+  document.addEventListener('mousemove', onMove)
+  document.addEventListener('mouseup', onUp)
+}
 
 function saveCurrentSqlAsSnippet() {
   if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请先输入要保存的 SQL')
@@ -387,7 +453,25 @@ loadSources()
 .toolbar-item { display: flex; align-items: center; gap: 8px; }
 .toolbar-label { color: var(--el-text-color-secondary); font-size: 13px; }
 .toolbar-hint { color: var(--el-text-color-placeholder); font-size: 12px; }
-.toolbar-tip { color: var(--el-text-color-placeholder); font-size: 12px; margin-left: auto; }
+.toolbar-tip-item { margin-left: auto; }
+.toolbar-help { color: var(--el-text-color-placeholder); }
+
+/* 编辑器/结果区拖动分隔条 */
+.split-bar {
+  height: 8px;
+  margin: 2px 0;
+  border-radius: 4px;
+  cursor: row-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+.split-bar:hover { background: var(--el-fill-color-light); }
+.split-bar-collapsed { cursor: pointer; }
+.split-grip { width: 32px; height: 3px; border-radius: 2px; background: var(--el-border-color); }
+.split-bar:hover .split-grip { background: var(--el-color-primary-light-5); }
+.split-toggle { position: absolute; right: 4px; padding: 0 2px; color: var(--el-text-color-placeholder); }
 .main-layout { display: flex; gap: 12px; flex: 1; min-height: 0; }
 .browser-card { width: 320px; flex-shrink: 0; display: flex; flex-direction: column; }
 .browser-card :deep(.el-card__body) { flex: 1; overflow: auto; display: flex; flex-direction: column; }

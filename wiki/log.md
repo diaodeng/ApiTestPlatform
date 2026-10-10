@@ -136,6 +136,14 @@ updated: 2026-10-09
 - 风险：若后端未来以 text/plain 返回错误会被当文件保存——当前后端无此路径。
 - 文档：更新记录 `2026-09-30-unidata-csv-export-type-fix.md`。
 
+## [2026-09-30] FEATURE | 大数据查询界面第一阶段优化（UI/UX 报告落地）
+
+- 背景：用户提供外部 UI/UX 分析报告（6 个问题 + 4 阶段计划），按其建议先做第一阶段「布局优化 + P0 快赢」，收敛四项：①编辑器/结果区可拖动分隔（含折叠 + localStorage 记忆，v-if 重挂代替 v-show 规避隐藏容器下 ace 尺寸为 0 的问题）；②顶部配置栏收敛（统一 small 控件、数字输入去加减按钮、长文案改 ？图标 tooltip）；③左树标签降噪（stable 常态不显示，仅 gray 层显示）；④结果表格增强（表头排序、双击单元格复制、表头两行式弱化类型）。
+- 实现：index.vue（split-bar mousedown 拖动 + document 级 mousemove/mouseup，高度 clamp 120~卡片可用高度-170，持久化 `unidata.sqlEditor.height/collapsed`；工具栏 tooltip 用 el-button string-icon 保证图标注册兼容）；QueryResultTable.vue（el-table-column sortable 客户端排序、@cell-dblclick + navigator.clipboard 复制、#header 两行式插槽）。
+- 验证：`npm run build:prod` 构建成功（exit 0）。纯前端变更。
+- 风险：拖动上限按卡片 body 高度估算（预留 170px），极端小屏下结果区最小空间由 clamp 兜底；双击复制依赖 clipboard API（https 环境可用，失败有提示）；列宽拖动调整 el-table 原生不支持，列入第二阶段。
+- 文档：用户说明 `web/public/docs/unidata_query.md`（树降噪/拖动分隔/结果表格节）、更新记录 `2026-09-30-unidata-ui-phase1.md`。
+
 ## [2026-09-30] FEATURE | 大数据查询 SQL 编辑器关键字高亮
 
 - 背景：编辑器是 el-input textarea 纯文本，SQL 无高亮。选型：复用项目既有 `vue3-ace-editor`+`ace-builds`（零新依赖），放弃 CodeMirror（第二套编辑器体系）与 textarea 高亮叠加（性能差）。
