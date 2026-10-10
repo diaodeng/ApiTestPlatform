@@ -154,6 +154,16 @@ updated: 2026-10-09
 - 风险：sql-formatter 对个别 Spark 特有写法可能解析失败（有 try/catch 提示，不改内容）；补全词只含已展开的树节点（懒加载边界，属预期）；双击复制/列宽记忆依赖 clipboard API 与 localStorage。
 - 文档：用户说明 `web/public/docs/unidata_query.md`（各功能节）、更新记录 `2026-09-30-unidata-ui-phase234.md`。
 
+## [2026-09-30] FEATURE | 大批量导出（>1万行）：COUNT 前置 + ROW_NUMBER 分批 + CSV 分片打包 ZIP
+
+- 背景与决策（用户拍板）：行数上限 **100 万**、仅 CSV 且**拆分多 CSV 打包 ZIP**（10 万行/文件）、全局并发 1、产物保留 24h、重启中断标失败、**COUNT 前置**（用户要求：先查总行数再合理分批）。
+- M0 探针（关键结论）：COUNT 包装 ✅；UAT 引擎（老版 Spark）**不支持 OFFSET / Hive 双参 LIMIT / `SELECT * EXCEPT`**（ParseException），`ROW_NUMBER() OVER ()` 缺 ORDER BY 被拒；**全列 ORDER BY 在 64M 行无过滤大表超时（>180s）**；带 dt 过滤后单列 `_unidata_id` 排序、全列排序、聚合 SQL 分页全部 ✅。定案：首批 LIMIT 1 取列 → 后续批 ROW_NUMBER 分页（优先 `_unidata_id` 单列排序，否则全列排序）；大表必须带过滤条件（对话框与文档双提示）。
+- 后端：新表 `unidata_export_task`（PENDING/COUNTING/RUNNING/COMPLETED/FAILED/CANCELED；total_rows/exported_rows/batch_no/total_batches/file_path）；`unidata_batch_export_runner.py` 执行协程（Semaphore(1) 串行、凭证/网关客户端每任务构建一次、COUNT→分批→流式写分片→ZIP→清理、批次边界响应取消、进度独立短会话推进）；`unidata_batch_export_service.py` 创建（预校验+单用户单任务+惰性清理过期产物）/我的任务/取消（归属校验）/下载；`util` 新增 build_count_sql/build_first_batch_sql/build_paged_batch_sql、normalize_export_cell 转公开；server.py 启动钩子把遗留任务标 FAILED；4 个路由（创建/我的/取消/下载 ZIP FileResponse）。产物目录 `{server}/data/unidata_export/`（对齐 data 目录惯例）。
+- 前端：「导出」收敛为下拉（已加载结果 Excel/CSV 即时导出 + 大批量导出 + 导出任务）；`BatchExportDialog.vue` 发起表单（SQL 预填/格式/目标行数/截断勾选/双警告）+ 我的任务（进度条 5s 轮询、完成/失败 ElNotification、下载/取消/回填）。
+- 验证：新增 `tests/test_unidata_batch_export_service.py` 12 用例（分批 SQL 构建、创建约束/预校验/单任务约束、取消归属与状态、下载校验）全过；unidata 域 53 用例全过；ruff 通过；`npm run build:prod` 成功；整应用导入冒烟确认 4 条新路由注册。探针期间本地补装并行会话新增的 pyotp/aiosmtplib 依赖。
+- 风险：每批重算基础查询（批次数=计算成本，深分页递增）；跨批无快照可能重复/缺失（文档+对话框双提示）；wide 表全列排序慢（优先 _unidata_id）；服务重启中断任务；双击复制/下载依赖 clipboard/https。
+- 文档：用户说明 `web/public/docs/unidata_query.md`（结果导出/大批量导出节）、更新记录 `2026-09-30-unidata-batch-export.md`。
+
 ## [2026-09-30] FEATURE | 大数据查询 SQL 编辑器关键字高亮
 
 - 背景：编辑器是 el-input textarea 纯文本，SQL 无高亮。选型：复用项目既有 `vue3-ace-editor`+`ace-builds`（零新依赖），放弃 CodeMirror（第二套编辑器体系）与 textarea 高亮叠加（性能差）。

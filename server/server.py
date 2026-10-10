@@ -96,6 +96,7 @@ from modules.ticket.service.core.ticket_service import TicketService
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from modules.unidata.controller.unidata_controller import unidataController
 from modules.unidata.perms import register as register_unidata_permission_defs
+from modules.unidata.service.unidata_batch_export_service import UnidataBatchExportService
 from sub_applications.handle import handle_sub_applications
 from utils.common_util import worship
 from utils.log_util import logger
@@ -108,6 +109,9 @@ async def lifespan(app: FastAPI):
         logger.info(f"{AppConfig.app_name}开始启动")
         worship()
         await init_create_table()
+        # 大数据批量导出：重启后遗留的进行中任务标记失败（执行协程随进程丢失，需重新发起）
+        async with AsyncSessionLocal() as export_db:
+            await UnidataBatchExportService.fail_stale_tasks(export_db)
         register_admin_permission_defs()
         register_hrm_permission_defs()
         register_monitor_log_permission_defs()

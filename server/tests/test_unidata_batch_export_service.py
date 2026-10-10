@@ -1,0 +1,189 @@
+"""大数据批量导出单元测试：分批 SQL 构建、任务创建约束与归属校验（DAO/执行器全部打桩）。"""
+import pytest
+
+from modules.unidata.dao.unidata_export_task_dao import UnidataExportTaskDao
+from modules.unidata.entity.vo.unidata_vo import UnidataBatchExportCreateModel
+from modules.unidata.service import unidata_batch_export_runner as runner
+from modules.unidata.service.unidata_batch_export_service import UnidataBatchExportService
+from modules.unidata.util.unidata_export_util import (
+    build_count_sql,
+    build_first_batch_sql,
+    build_paged_batch_sql,
+    normalize_export_cell,
+)
+
+
+class _FakeDb:
+    def __init__(self):
+        self.commits = 0
+
+    async def commit(self):
+        self.commits += 1
+
+    async def execute(self, stmt):
+        """惰性清理的 select 打桩：返回空结果集。"""
+
+        class _Result:
+            def scalars(self):
+                return self
+
+            def all(self):
+                return []
+
+            def first(self):
+                return None
+
+        return _Result()
+
+
+class _TaskRow:
+    def __init__(self, task_id=99, create_by="zhangsan", status="RUNNING", file_path=""):
+        self.task_id = task_id
+        self.create_by = create_by
+        self.status = status
+        self.file_path = file_path
+        self.create_time = None
+        self.finish_time = None
+
+
+def _model(**overrides):
+    payload = {
+        "sql": "SELECT * FROM dmall_order.wm_order WHERE dt = '20260929'",
+        "sourceCode": "uat",
+        "format": "csv",
+        "targetRows": 100000,
+        "truncateWhenOver": False,
+    }
+    payload.update(overrides)
+    return UnidataBatchExportCreateModel(**payload)
+
+
+def _patch_dao(monkeypatch, active_count=0, task_row=None):
+    state = {"added": None, "scheduled": None, "cancelled": None, "updated": None}
+
+    async def fake_add(cls, db, values):
+        state["added"] = values
+        return _TaskRow(task_id=99)
+
+    async def fake_count_active(cls, db, owner):
+        return active_count
+
+    async def fake_get(cls, db, task_id):
+        return task_row
+
+    async def fake_update(cls, db, task_id, values):
+        state["updated"] = (task_id, values)
+        return True
+
+    def fake_schedule(task_id):
+        state["scheduled"] = task_id
+
+    monkeypatch.setattr(UnidataExportTaskDao, "add_task", classmethod(fake_add))
+    monkeypatch.setattr(UnidataExportTaskDao, "count_active_by_owner", classmethod(fake_count_active))
+    monkeypatch.setattr(UnidataExportTaskDao, "get_task", classmethod(fake_get))
+    monkeypatch.setattr(UnidataExportTaskDao, "update_task", classmethod(fake_update))
+    monkeypatch.setattr(runner, "schedule_task", fake_schedule)
+    return state
+
+
+def test_build_count_sql_and_first_batch():
+    assert build_count_sql("SELECT 1;") == "SELECT COUNT(*) AS cnt FROM (SELECT 1) t_count"
+    assert build_first_batch_sql("SELECT 1") == "SELECT * FROM (SELECT 1) t_batch LIMIT 1"
+
+
+def test_build_paged_batch_sql_prefers_unidata_id():
+    columns = ["_unidata_id", "dt", "id"]
+    sql = build_paged_batch_sql("SELECT 1", columns, offset=10000, limit=10000)
+    assert "ROW_NUMBER() OVER (ORDER BY `_unidata_id`)" in sql
+    assert "__rn BETWEEN 10001 AND 20000" in sql
+    # 行号列不混入导出投影
+    assert sql.startswith("SELECT `_unidata_id`, `dt`, `id` FROM")
+
+
+def test_build_paged_batch_sql_falls_back_to_all_columns():
+    sql = build_paged_batch_sql("SELECT 1", ["dt", "cnt"], offset=0, limit=10000)
+    assert "ROW_NUMBER() OVER (ORDER BY `dt`, `cnt`)" in sql
+    assert "__rn BETWEEN 1 AND 10000" in sql
+
+
+def test_build_paged_batch_sql_requires_columns():
+    with pytest.raises(ValueError):
+        build_paged_batch_sql("SELECT 1", [], 0, 10000)
+
+
+def test_normalize_export_cell():
+    assert normalize_export_cell(None) == ""
+    assert normalize_export_cell({"a": 1}) == '{"a": 1}'
+    assert normalize_export_cell(3) == 3
+
+
+@pytest.mark.asyncio
+async def test_create_task_schedules_runner(monkeypatch):
+    state = _patch_dao(monkeypatch)
+    db = _FakeDb()
+    result = await UnidataBatchExportService.create_task(db, "zhangsan", _model())
+    assert result == {"taskId": "99"}
+    assert state["added"]["create_by"] == "zhangsan"
+    assert state["added"]["status"] == "PENDING"
+    assert state["scheduled"] == 99
+    assert db.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_create_task_rejects_duplicate_active(monkeypatch):
+    _patch_dao(monkeypatch, active_count=1)
+    with pytest.raises(ValueError) as exc:
+        await UnidataBatchExportService.create_task(_FakeDb(), "zhangsan", _model())
+    assert "进行中的导出任务" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_create_task_rejects_invalid_sql(monkeypatch):
+    _patch_dao(monkeypatch)
+    with pytest.raises(ValueError):
+        await UnidataBatchExportService.create_task(_FakeDb(), "zhangsan", _model(sql="DROP TABLE t"))
+    with pytest.raises(ValueError):
+        await UnidataBatchExportService.create_task(_FakeDb(), "zhangsan", _model(sql="SELECT * FORM t"))
+
+
+@pytest.mark.asyncio
+async def test_create_task_rejects_bad_format_and_target(monkeypatch):
+    _patch_dao(monkeypatch)
+    with pytest.raises(ValueError):
+        await UnidataBatchExportService.create_task(_FakeDb(), "zhangsan", _model(format="xlsx"))
+    with pytest.raises(ValueError):
+        await UnidataBatchExportService.create_task(_FakeDb(), "zhangsan", _model(targetRows=1000001))
+
+
+@pytest.mark.asyncio
+async def test_cancel_rejects_non_owner_and_finished(monkeypatch):
+    _patch_dao(monkeypatch, task_row=_TaskRow(create_by="lisi", status="RUNNING"))
+    with pytest.raises(ValueError):
+        await UnidataBatchExportService.cancel_task(_FakeDb(), "zhangsan", 99)
+    _patch_dao(monkeypatch, task_row=_TaskRow(create_by="zhangsan", status="COMPLETED"))
+    with pytest.raises(ValueError):
+        await UnidataBatchExportService.cancel_task(_FakeDb(), "zhangsan", 99)
+
+
+@pytest.mark.asyncio
+async def test_cancel_running_task_sets_flag_and_status(monkeypatch):
+    _patch_dao(monkeypatch, task_row=_TaskRow(create_by="zhangsan", status="RUNNING"))
+    db = _FakeDb()
+    await UnidataBatchExportService.cancel_task(db, "zhangsan", 99)
+    assert 99 in runner._CANCELLED_TASK_IDS
+    assert db.commits == 1
+    runner._CANCELLED_TASK_IDS.discard(99)
+
+
+@pytest.mark.asyncio
+async def test_get_download_requires_completed_and_existing_file(monkeypatch, tmp_path):
+    _patch_dao(monkeypatch, task_row=_TaskRow(create_by="zhangsan", status="RUNNING"))
+    with pytest.raises(ValueError):
+        await UnidataBatchExportService.get_download(_FakeDb(), "zhangsan", 99)
+
+    file_path = tmp_path / "task_99.zip"
+    file_path.write_bytes(b"PK")
+    _patch_dao(monkeypatch, task_row=_TaskRow(create_by="zhangsan", status="COMPLETED", file_path=str(file_path)))
+    path, filename = await UnidataBatchExportService.get_download(_FakeDb(), "zhangsan", 99)
+    assert path == file_path
+    assert filename.startswith("大数据导出_99_")

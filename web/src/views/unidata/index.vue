@@ -108,18 +108,20 @@
           <el-button icon="Clock" @click="historyDialogVisible = true">历史</el-button>
           <el-button icon="Collection" @click="snippetDialogVisible = true">常用 SQL</el-button>
           <el-button icon="Star" @click="saveCurrentSqlAsSnippet">保存常用</el-button>
-          <el-button
-            icon="Download"
-            :disabled="!hasExportableResult"
-            :loading="exporting"
-            @click="exportResult('xlsx')"
-          >导出 Excel</el-button>
-          <el-button
-            icon="Download"
-            :disabled="!hasExportableResult"
-            :loading="exporting"
-            @click="exportResult('csv')"
-          >导出 CSV</el-button>
+          <el-dropdown trigger="click" @command="onExportCommand">
+            <el-button icon="Download" :loading="exporting">
+              导出
+              <el-icon class="el-icon--right"><ArrowDown /></el-icon>
+            </el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="xlsx" :disabled="!hasExportableResult">导出已加载结果（Excel）</el-dropdown-item>
+                <el-dropdown-item command="csv" :disabled="!hasExportableResult">导出已加载结果（CSV）</el-dropdown-item>
+                <el-dropdown-item divided command="batch">大批量导出（>1 万行）…</el-dropdown-item>
+                <el-dropdown-item command="tasks">导出任务…</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </div>
         <div v-if="queryError" class="query-error">{{ queryError }}</div>
         <!-- 拖动分隔条：上下拖动调整编辑器高度，双击或点箭头折叠/展开 -->
@@ -148,6 +150,13 @@
     </div>
     <SqlSnippetDialog ref="snippetDialogRef" v-model="snippetDialogVisible" @apply="applySnippet" />
     <QueryHistoryDialog v-model="historyDialogVisible" :history="queryHistory" @apply="applyHistorySql" @clear="clearHistory" />
+    <BatchExportDialog
+      ref="batchDialogRef"
+      v-model="batchDialogVisible"
+      :default-sql="sqlText"
+      :source-code="activeSource"
+      @apply="applySnippet"
+    />
     <!-- 树节点右键菜单：跟随鼠标定位，点击任意处关闭 -->
     <div
       v-if="contextMenu.visible"
@@ -171,6 +180,7 @@ import QueryResultTable from './components/QueryResultTable.vue'
 import SqlAceEditor from './components/SqlAceEditor.vue'
 import SqlSnippetDialog from './components/SqlSnippetDialog.vue'
 import QueryHistoryDialog from './components/QueryHistoryDialog.vue'
+import BatchExportDialog from './components/BatchExportDialog.vue'
 
 const { proxy } = getCurrentInstance()
 
@@ -245,6 +255,25 @@ function clearHistory() {
 /* 从历史回填 SQL 到编辑器（不自动执行）。 */
 function applyHistorySql(sql) {
   sqlText.value = sql
+}
+
+/* 导出下拉：已加载结果即时导出 / 大批量导出任务 / 任务列表。 */
+const batchDialogRef = ref()
+const batchDialogVisible = ref(false)
+
+function onExportCommand(command) {
+  if (command === 'xlsx' || command === 'csv') return exportResult(command)
+  if (command === 'batch') {
+    if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请先在编辑器输入要导出的 SQL')
+    batchDialogVisible.value = true
+    batchDialogRef.value?.open('create')
+    return undefined
+  }
+  if (command === 'tasks') {
+    batchDialogVisible.value = true
+    batchDialogRef.value?.open('tasks')
+  }
+  return undefined
 }
 
 /* 格式化 SQL：sql-formatter 按 Spark 方言美化整段编辑器内容，解析失败给出提示。 */

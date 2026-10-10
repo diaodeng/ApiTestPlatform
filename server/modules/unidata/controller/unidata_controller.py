@@ -3,11 +3,13 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.get_db import async_get_db
 from module_admin.service.login_service import LoginService
 from modules.unidata.entity.vo.unidata_vo import (
+    UnidataBatchExportCreateModel,
     UnidataColumnQueryModel,
     UnidataExportRequestModel,
     UnidataQueryRequestModel,
@@ -15,6 +17,7 @@ from modules.unidata.entity.vo.unidata_vo import (
     UnidataSqlSnippetSaveModel,
     UnidataTableQueryModel,
 )
+from modules.unidata.service.unidata_batch_export_service import UnidataBatchExportService
 from modules.unidata.service.unidata_engine_service import UnidataEngineService
 from modules.unidata.service.unidata_export_service import UnidataExportService
 from modules.unidata.service.unidata_query_service import UnidataQueryService
@@ -200,3 +203,73 @@ async def remove_sql_snippet(
     except ValueError as exc:
         return ResponseUtil.failure(msg=str(exc))
     return ResponseUtil.success(msg="删除成功")
+
+
+@unidataController.post("/export-tasks")
+async def create_batch_export_task(
+    request: Request,
+    model: UnidataBatchExportCreateModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user=Depends(LoginService.get_current_user),
+):
+    """创建大批量导出任务：本地预校验通过后落库排队，由执行协程异步分批导出。"""
+    owner = current_user.user.user_name if current_user.user else ""
+    try:
+        data = await UnidataBatchExportService.create_task(query_db, owner, model)
+    except ValueError as exc:
+        return ResponseUtil.failure(msg=str(exc))
+    return ResponseUtil.success(data=data, msg="导出任务已创建")
+
+
+@unidataController.get("/export-tasks/mine")
+async def list_my_export_tasks(
+    request: Request,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user=Depends(LoginService.get_current_user),
+):
+    """我的批量导出任务列表（最近 50 条，含进度），供任务列表与进度轮询。"""
+    owner = current_user.user.user_name if current_user.user else ""
+    try:
+        data = await UnidataBatchExportService.list_my_tasks(query_db, owner)
+    except ValueError as exc:
+        return ResponseUtil.failure(msg=str(exc))
+    return ResponseUtil.success(data=[item.model_dump(by_alias=True) for item in data])
+
+
+@unidataController.post("/export-tasks/{task_id}/cancel")
+async def cancel_batch_export_task(
+    request: Request,
+    task_id: int,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user=Depends(LoginService.get_current_user),
+):
+    """取消批量导出任务（仅创建人；进行中任务在批次边界退出）。"""
+    owner = current_user.user.user_name if current_user.user else ""
+    try:
+        await UnidataBatchExportService.cancel_task(query_db, owner, task_id)
+    except ValueError as exc:
+        return ResponseUtil.failure(msg=str(exc))
+    return ResponseUtil.success(msg="已取消")
+
+
+@unidataController.get("/export-tasks/{task_id}/download")
+async def download_batch_export_task(
+    request: Request,
+    task_id: int,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user=Depends(LoginService.get_current_user),
+):
+    """下载批量导出产物（ZIP，仅创建人；完成后保留 24 小时）。"""
+    owner = current_user.user.user_name if current_user.user else ""
+    try:
+        file_path, filename = await UnidataBatchExportService.get_download(query_db, owner, task_id)
+    except ValueError as exc:
+        return ResponseUtil.failure(msg=str(exc))
+    return FileResponse(
+        path=file_path,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}",
+            "download-filename": quote(filename),
+        },
+    )

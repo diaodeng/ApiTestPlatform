@@ -150,6 +150,39 @@ class UnidataExportRequestModel(UnidataBaseModel):
     rows: list[dict[str, Any]] = Field(default_factory=list, max_length=10000, description="结果数据行")
 
 
+class UnidataBatchExportCreateModel(UnidataBaseModel):
+    """大批量导出任务创建请求。
+
+    target_rows 上限与后端常量 MAX_TARGET_ROWS（100 万）一致；format 在服务层
+    显式校验（当前仅 csv），避免 Literal 校验失败以未处理 500 暴露。
+    """
+
+    sql: str = Field(min_length=1, max_length=20000, description="导出 SQL（单条只读）")
+    source_code: str = Field(min_length=1, max_length=32, description="数据源编码")
+    format: str = Field(default="csv", max_length=8, description="导出格式：csv")
+    target_rows: int = Field(ge=10000, le=1000000, description="目标行数上限")
+    truncate_when_over: bool = Field(default=False, description="总行数超上限时是否只导出前 target_rows 行")
+
+
+class UnidataExportTaskModel(UnidataBaseModel):
+    """批量导出任务条目（我的任务列表/进度轮询）。"""
+
+    task_id: str = Field(description="任务主键（字符串化的 BIGINT）")
+    status: str = Field(description="PENDING/COUNTING/RUNNING/COMPLETED/FAILED/CANCELED")
+    source_code: str = ""
+    sql: str = ""
+    target_rows: int = 0
+    total_rows: int | None = None
+    exported_rows: int = 0
+    batch_no: int = 0
+    total_batches: int = 0
+    file_rows: int = 0
+    error_message: str = ""
+    create_time: str = ""
+    finish_time: str = ""
+    download_available: bool = False
+
+
 class UnidataSqlSnippetSaveModel(UnidataBaseModel):
     """常用 SQL 新增/编辑请求体。"""
 

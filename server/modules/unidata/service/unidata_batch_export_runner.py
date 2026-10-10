@@ -1,0 +1,263 @@
+"""大数据批量导出执行协程：COUNT 统计 -> 分批查询 -> 流式写 CSV 分片 -> 打包 ZIP。
+
+执行形态说明（探针结论）：
+- UAT 引擎（老版本 Spark）不支持 OFFSET/Hive 双参 LIMIT，分批用「ROW_NUMBER() OVER
+  (ORDER BY ...)」形态：有 `_unidata_id` 列时单列排序（代价小），否则全列排序；
+- 每批都是一次独立的 Spark 作业（无会话/游标），基础查询会被重算，大表必须带过滤条件；
+- 进度推进用独立的短会话（AsyncSessionLocal），凭证解析与网关客户端每个任务只构建一次。
+
+并发与取消：模块级 Semaphore(1) 保证全局同时只有一个任务在跑，其余排队；
+取消通过内存登记（cancel 端点置位），执行协程在批次边界检查。
+"""
+import asyncio
+import csv
+import shutil
+import time
+import zipfile
+from datetime import datetime
+from pathlib import Path
+
+from config.database import AsyncSessionLocal
+from modules.unidata.dao.unidata_export_task_dao import UnidataExportTaskDao
+from modules.unidata.service.unidata_gateway_service import UnidataGatewayService
+from modules.unidata.util.unidata_export_util import (
+    build_count_sql,
+    build_first_batch_sql,
+    build_paged_batch_sql,
+    normalize_export_cell,
+)
+from utils.log_util import logger
+
+# 与服务层常量保持一致（本文件是唯一消费方，避免循环导入）
+BATCH_SIZE = 10000
+PART_ROWS = 100000
+COUNT_TIMEOUT_SECONDS = 300
+BATCH_TIMEOUT_SECONDS = 600
+_ERROR_MAX_LENGTH = 1000
+
+# 导出产物根目录：{server}/data/unidata_export（与日志/上传等 data 目录惯例一致）
+EXPORT_BASE_DIR = Path(__file__).resolve().parents[4] / "data" / "unidata_export"
+
+# 全局串行执行（用户决策：并发 1）；排队中的任务在信号量上等待
+_RUN_SEMAPHORE = asyncio.Semaphore(1)
+# 后台任务引用集：防止 asyncio.create_task 的任务被垃圾回收
+_BACKGROUND_TASKS: set = set()
+# 取消登记：cancel 接口置位，执行协程在批次边界检查
+_CANCELLED_TASK_IDS: set[int] = set()
+
+
+def schedule_task(task_id: int) -> None:
+    """调度执行协程（在事件循环内调用；排队由信号量控制）。"""
+    background_task = asyncio.create_task(_guarded_run(task_id))
+    _BACKGROUND_TASKS.add(background_task)
+    background_task.add_done_callback(_BACKGROUND_TASKS.discard)
+
+
+def request_cancel(task_id: int) -> None:
+    """登记取消请求：执行协程在下一个批次边界退出。"""
+    _CANCELLED_TASK_IDS.add(task_id)
+
+
+async def _update_task(task_id: int, values: dict) -> None:
+    """用独立短会话推进任务进度/状态（执行协程不长期持有会话）。"""
+    async with AsyncSessionLocal() as db:
+        await UnidataExportTaskDao.update_task(db, task_id, values)
+        await db.commit()
+
+
+async def _guarded_run(task_id: int) -> None:
+    async with _RUN_SEMAPHORE:
+        await run_task(task_id)
+
+
+async def run_task(task_id: int) -> None:
+    """执行导出任务：COUNT -> 分批 -> 打包。所有异常都转成任务 FAILED，不向调用方抛出。"""
+    parts_dir = EXPORT_BASE_DIR / f"task_{task_id}"
+    zip_path = EXPORT_BASE_DIR / f"task_{task_id}.zip"
+    client = None
+    file_handle = None
+    writer = None
+    try:
+        # 凭证解析与网关客户端每个任务只构建一次（跨批复用）
+        async with AsyncSessionLocal() as db:
+            task = await UnidataExportTaskDao.get_task(db, task_id)
+            if task is None or task.status != "PENDING":
+                logger.warning(f"批量导出任务跳过执行: id={task_id} status={task.status if task else '不存在'}")
+                return
+            client, source = await UnidataGatewayService.build_source_client(db, task.source_code)
+        await _update_task(task_id, {"status": "COUNTING", "update_time": datetime.now()})
+
+        # 阶段一：统计总行数（COUNT 也是一次 Spark 作业）
+        count_result = await UnidataGatewayService.execute_query(
+            client, source.workbench_code, build_count_sql(task.sql_text), 1, COUNT_TIMEOUT_SECONDS, None
+        )
+        count_rows = count_result.get("rows") or []
+        if not count_rows:
+            raise ValueError("总行数统计没有返回数据，无法确定分批方案")
+        total_rows = int(count_rows[0].get("cnt") or 0)
+
+        # 阶段二：按总行数决定分批策略（超上限默认失败，勾选截断时只导前 target_rows 行）
+        effective_rows = total_rows
+        if total_rows > task.target_rows:
+            if task.truncate_when_over != "1":
+                raise ValueError(
+                    f"实际行数 {total_rows:,} 超过单任务上限 {task.target_rows:,}，"
+                    "请在 SQL 中增加 LIMIT / 分区（dt）条件缩小范围；如只需前 N 行可勾选「超出上限时截断」"
+                )
+            effective_rows = task.target_rows
+        if total_rows == 0:
+            await _finalize_empty(task_id=task_id, zip_path=zip_path, parts_dir=parts_dir)
+            return
+
+        total_batches = (effective_rows + BATCH_SIZE - 1) // BATCH_SIZE
+        # 首批取列：LIMIT 1 只为拿列清单（真实数据批统一走 ROW_NUMBER 分页，保证跨批确定性）
+        schema_result = await UnidataGatewayService.execute_query(
+            client, source.workbench_code, build_first_batch_sql(task.sql_text, 1), 1, COUNT_TIMEOUT_SECONDS, None
+        )
+        schema_rows = schema_result.get("rows") or []
+        if not schema_rows:
+            raise ValueError("首批取列没有返回数据，无法确定导出列")
+        columns = [item.get("name") for item in (schema_result.get("columns") or []) if item.get("name")]
+        if not columns:
+            raise ValueError("查询结果没有可导出的列")
+
+        await _update_task(
+            task_id,
+            {
+                "status": "RUNNING",
+                "total_rows": total_rows,
+                "total_batches": total_batches,
+                "exported_rows": 0,
+                "batch_no": 0,
+                "update_time": datetime.now(),
+            },
+        )
+
+        # 阶段三：分批执行 + 流式写 CSV 分片（每分片 10 万行，独立表头 + BOM）
+        parts_dir.mkdir(parents=True, exist_ok=True)
+        exported_rows = 0
+        part_index = 1
+        part_rows = 0
+        started_at = time.monotonic()
+        for batch_no in range(1, total_batches + 1):
+            if task_id in _CANCELLED_TASK_IDS:
+                await _mark_cancelled(task_id, parts_dir, exported_rows)
+                return
+            offset = (batch_no - 1) * BATCH_SIZE
+            batch_sql = build_paged_batch_sql(task.sql_text, columns, offset, BATCH_SIZE)
+            batch_result = await UnidataGatewayService.execute_query(
+                client, source.workbench_code, batch_sql, BATCH_SIZE, BATCH_TIMEOUT_SECONDS, None
+            )
+            rows = batch_result.get("rows") or []
+            for row in rows:
+                if part_rows % PART_ROWS == 0:
+                    file_handle, writer = _open_part(parts_dir, part_index, columns)
+                writer.writerow([normalize_export_cell(row.get(name)) for name in columns])
+                part_rows += 1
+                if part_rows >= PART_ROWS:
+                    file_handle.close()
+                    part_index += 1
+                    part_rows = 0
+            exported_rows += len(rows)
+            await _update_task(
+                task_id,
+                {"exported_rows": exported_rows, "batch_no": batch_no, "update_time": datetime.now()},
+            )
+            if len(rows) < BATCH_SIZE:
+                # 实际行数少于统计（数据在变化），提前自然结束
+                break
+        if file_handle is not None and not file_handle.closed:
+            file_handle.close()
+
+        # 阶段四：打包 ZIP 并清理分片目录
+        zip_path.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
+            for part_file in sorted(parts_dir.glob("part_*.csv")):
+                archive.write(part_file, arcname=part_file.name)
+        shutil.rmtree(parts_dir, ignore_errors=True)
+        elapsed = int(time.monotonic() - started_at)
+        await _update_task(
+            task_id,
+            {
+                "status": "COMPLETED",
+                "file_path": str(zip_path),
+                "file_rows": exported_rows,
+                "finish_time": datetime.now(),
+                "update_time": datetime.now(),
+            },
+        )
+        logger.info(
+            f"批量导出任务完成: id={task_id} total={total_rows} exported={exported_rows} "
+            f"batches={total_batches} elapsed={elapsed}s zip={zip_path.name}"
+        )
+    except Exception as exc:  # noqa: BLE001
+        cancelled = task_id in _CANCELLED_TASK_IDS
+        status = "CANCELED" if cancelled else "FAILED"
+        message = "用户取消" if cancelled else str(exc)[:_ERROR_MAX_LENGTH]
+        logger.warning(f"批量导出任务结束({status}): id={task_id} error={message}")
+        await _update_task(
+            task_id,
+            {"status": status, "error_message": message, "finish_time": datetime.now(), "update_time": datetime.now()},
+        )
+        _cleanup_artifacts(parts_dir, zip_path if not cancelled else None)
+    finally:
+        _CANCELLED_TASK_IDS.discard(task_id)
+        if client is not None:
+            await client.aclose()
+
+
+def _open_part(parts_dir: Path, part_index: int, columns: list[str]) -> tuple:
+    """打开一个 CSV 分片（独立表头 + BOM，Excel 可直接打开）。"""
+    part_path = parts_dir / f"part_{part_index:03d}.csv"
+    file_handle = part_path.open("w", newline="", encoding="utf-8-sig")
+    writer = csv.writer(file_handle, lineterminator="\r\n")
+    writer.writerow(columns)
+    return file_handle, writer
+
+
+async def _finalize_empty(*, task_id: int, zip_path: Path, parts_dir: Path) -> None:
+    """COUNT 为 0：产出仅含空 CSV 的 ZIP 并完成任务。"""
+    parts_dir.mkdir(parents=True, exist_ok=True)
+    (parts_dir / "part_001.csv").write_bytes("".encode("utf-8-sig"))
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for part_file in sorted(parts_dir.glob("part_*.csv")):
+            archive.write(part_file, arcname=part_file.name)
+    shutil.rmtree(parts_dir, ignore_errors=True)
+    await _update_task(
+        task_id,
+        {
+            "status": "COMPLETED",
+            "total_rows": 0,
+            "file_path": str(zip_path),
+            "file_rows": 0,
+            "finish_time": datetime.now(),
+            "update_time": datetime.now(),
+        },
+    )
+    logger.info(f"批量导出任务完成(空结果): id={task_id}")
+
+
+async def _mark_cancelled(task_id: int, parts_dir: Path, exported_rows: int) -> None:
+    """批次边界响应取消：清理半成品并落 CANCELED 状态。"""
+    shutil.rmtree(parts_dir, ignore_errors=True)
+    await _update_task(
+        task_id,
+        {
+            "status": "CANCELED",
+            "error_message": f"用户取消（已导出 {exported_rows} 行）",
+            "finish_time": datetime.now(),
+            "update_time": datetime.now(),
+        },
+    )
+    logger.info(f"批量导出任务已取消: id={task_id} exported={exported_rows}")
+
+
+def _cleanup_artifacts(parts_dir: Path, zip_path: Path | None) -> None:
+    """失败时清理半成品分片；非取消场景同时删除不完整的 ZIP。"""
+    shutil.rmtree(parts_dir, ignore_errors=True)
+    if zip_path is not None:
+        try:
+            zip_path.unlink(missing_ok=True)
+        except OSError:
+            pass

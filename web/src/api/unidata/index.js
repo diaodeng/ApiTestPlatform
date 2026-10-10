@@ -54,3 +54,23 @@ export function updateUnidataSqlSnippet(snippetId, data) {
 export function removeUnidataSqlSnippet(snippetId) {
   return request({ url: `/unidata/sql-snippets/${snippetId}`, method: 'delete' })
 }
+
+// 大批量导出：创建任务（服务端分批执行，返回 taskId）
+export function createBatchExportTask(data) {
+  return request({ url: '/unidata/export-tasks', method: 'post', data })
+}
+
+// 大批量导出：我的任务列表（含进度）
+export function listMyExportTasks() {
+  return request({ url: '/unidata/export-tasks/mine', method: 'get' })
+}
+
+// 大批量导出：取消任务
+export function cancelBatchExportTask(taskId) {
+  return request({ url: `/unidata/export-tasks/${taskId}/cancel`, method: 'post' })
+}
+
+// 大批量导出：下载产物 ZIP（blob 响应）
+export function downloadBatchExportTask(taskId) {
+  return request({ url: `/unidata/export-tasks/${taskId}/download`, method: 'get', responseType: 'blob' })
+}
