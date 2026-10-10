@@ -2740,3 +2740,12 @@ updated: 2026-08-25
 - 验证：新增 `tests/test_unidata_sql_guard.py` 6 用例（白名单放行含 hint/转义/反引号、空与仅注释、多语句、九类非只读关键字、SHOW TABLES、掩码不误伤合法语句）与既有 32 用例共 38 个全过；ruff 通过；`npm run build:prod` 构建成功。
 - 风险：预校验比上游可能的真实约束更严格（若上游实际放行其他 SHOW 变体，需放宽 `_ALLOWED_SHOW_FOLLOWERS`）；`(SELECT 1)` 括号开头会被拒（报错信息可见首关键字），实际使用罕见。
 - 文档：用户说明 `web/public/docs/unidata_query.md` SQL 约束节、更新记录 `2026-09-30-unidata-sql-precheck.md`。
+
+## [2026-09-30] FEATURE | 大数据查询预校验升级：本地语法解析（sqlglot Spark 方言）
+
+- 背景：格式预校验只能拦多语句/非只读关键字，`FROM` 拼成 `FORM`、括号不配对等语法错误仍要打到 Unidata 才报（慢、信息是引擎风格）。方案 A（用户选定）：后端本地语法解析，不调上游。
+- 实现：依赖新增 `sqlglot==30.22.0`（纯 Python 零传递依赖，部署需 uv sync）；`ensure_parseable_sql` 用 dialect=spark 的 `parse_one` 校验，ParseError 转 ValueError（剥 ANSI 转义——sqlglot 报错文本混有 ESC[4m 高亮、直接透传浏览器乱码——压单行、截断 300 字，自带 Line/Col 位置）。校验顺序：白名单格式 → 语法解析 → build_source_client（fail-fast 不解析凭证）。前端零改动：错误走统一业务提示链路。
+- 探针先行：先实跑 17 个边界用例确定 sqlglot 真实行为再写测试预期——`FORM` 拼错/不完整/括号/悬空 WHERE 均可拦；`SELECT FROM t`、`SELECT id name FROM t` 这类宽松写法不拦（宁漏判不误杀，测试固化为预期行为）；EXPLAIN/SHOW CREATE TABLE 走 Command 回退解析、正常放行。
+- 验证：`test_unidata_sql_guard.py` 扩到 10 用例（合法 Spark SQL 10 例全放行、5 例语法错误全拦且无 ANSI、宽松用例不拦截），unidata 域 23 用例全过；ruff 通过。纯后端变更，无需前端构建。
+- 风险：sqlglot 与真实 Spark 语法存在差异，可能极少数误报或漏报（漏报无害、误报可按 dialect 调整）；语义错误（表/列/权限）本地不可判，后续可选 EXPLAIN 预检补齐（每次多一轮上游往返，未做）。
+- 文档：用户说明 `web/public/docs/unidata_query.md` SQL 约束节、更新记录 `2026-09-30-unidata-syntax-parse.md`。
