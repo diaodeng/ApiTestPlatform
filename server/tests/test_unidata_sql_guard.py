@@ -1,7 +1,7 @@
-"""大数据查询 SQL 预校验单元测试：单条语句 + 只读白名单 + 注释/字面量掩码。"""
+"""大数据查询 SQL 预校验单元测试：单条语句 + 只读白名单 + 注释/字面量掩码 + Spark 方言语法解析。"""
 import pytest
 
-from modules.unidata.util.unidata_sql_guard import ensure_single_readonly_statement
+from modules.unidata.util.unidata_sql_guard import ensure_parseable_sql, ensure_single_readonly_statement
 
 
 def test_allows_supported_statements():
@@ -69,3 +69,44 @@ def test_masked_string_semicolon_not_treated_as_multiple():
     """字符串里的分号/注释符不应触发多语句或截断误报（合法查询必须放行）。"""
     ensure_single_readonly_statement("SELECT split(name, ';') FROM t -- 说明; 带分号注释")
     ensure_single_readonly_statement("SELECT 'http://x?a=1--b' AS url")
+
+
+def test_parse_allows_valid_spark_sql():
+    """合法 Spark SQL（CTE/hint/窗口函数/CAST/JOIN/分号收尾）应全部通过语法解析。"""
+    cases = [
+        "SELECT 1",
+        "WITH t AS (SELECT 1 AS id) SELECT * FROM t",
+        "EXPLAIN SELECT order_id FROM dwd.order_detail WHERE dt = '2026-09-30'",
+        "SHOW CREATE TABLE dmall_order.wm_order",
+        "SELECT /*+ BROADCAST(t) */ * FROM t",
+        "SELECT split(name, ';') FROM t",
+        "SELECT ROW_NUMBER() OVER (PARTITION BY id ORDER BY dt) rn FROM t",
+        "SELECT CAST(amount AS DECIMAL(18,2)) FROM t",
+        "SELECT * FROM a JOIN b ON a.id = b.id WHERE a.dt > '2026-01-01' GROUP BY a.id HAVING COUNT(*) > 1",
+        "SELECT 1;",
+    ]
+    for sql in cases:
+        ensure_parseable_sql(sql)
+
+
+def test_parse_rejects_syntax_errors_with_position():
+    """语法错误（拼写/不完整/括号不配对/悬空子句）应报「SQL 语法错误」并带行号位置。"""
+    for sql in (
+        "SELECT * FORM t",  # FROM 拼错
+        "SELECT * FROM",  # 不完整
+        "SELECT (1",  # 括号不配对
+        "SELECT * FROM t WHERE",  # 悬空 WHERE
+        "WITH t AS SELECT 1) SELECT * FROM t",  # 缺左括号
+    ):
+        with pytest.raises(ValueError) as exc:
+            ensure_parseable_sql(sql)
+        message = str(exc.value)
+        assert "SQL 语法错误" in message
+        assert "Line" in message  # sqlglot 报错自带位置
+        assert "\x1b" not in message  # ANSI 转义已剥离
+
+
+def test_parse_lenient_cases_do_not_block():
+    """sqlglot 对个别宽松写法（列名后跟别名形态）不拦截，交由上游执行时判定。"""
+    ensure_parseable_sql("SELECT FROM t")
+    ensure_parseable_sql("SELECT id name FROM t")

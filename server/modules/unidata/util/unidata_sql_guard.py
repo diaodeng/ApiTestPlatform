@@ -1,14 +1,25 @@
-"""大数据查询 SQL 预校验纯工具：单条语句 + 只读白名单（SELECT / WITH / EXPLAIN / SHOW CREATE TABLE）。
+"""大数据查询 SQL 预校验纯工具：单条语句 + 只读白名单 + Spark 方言语法解析。
 
 与 Unidata 服务端约束保持一致；不合法时在平台侧直接报错，不再发起上游请求。
 只做无副作用的文本校验，不解析执行计划；字符串字面量与注释会被掩码处理，
 避免 `SELECT ';'` 被误判为多语句、`SELECT 'a--b'` 被行注释截断这类误报。
 """
+import re
+
+import sqlglot
+from sqlglot.errors import ParseError
+
 # 允许的首关键字白名单（SHOW 单独要求跟随 CREATE）
 _ALLOWED_LEADING_KEYWORDS = {"SELECT", "WITH", "EXPLAIN"}
 _ALLOWED_SHOW_FOLLOWERS = {"CREATE"}
 # 报错里展示的首关键字截断长度
 _MAX_KEYWORD_DISPLAY = 20
+# 语法解析方言：kyuubi 网关实际执行引擎为 Spark SQL
+_SPARK_DIALECT = "spark"
+# 语法错误信息展示截断长度
+_MAX_SYNTAX_ERROR_DISPLAY = 300
+# sqlglot 报错文本里混有 ANSI 颜色转义（高亮出错 token），透传到浏览器会乱码
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def _mask_comments_and_literals(sql: str) -> str:
@@ -87,3 +98,21 @@ def ensure_single_readonly_statement(sql: str) -> None:
             f"仅支持单条只读查询（SELECT / WITH / EXPLAIN / SHOW CREATE TABLE），"
             f"当前语句以「{tokens[0][: _MAX_KEYWORD_DISPLAY]}」开头"
         )
+
+
+def ensure_parseable_sql(sql: str) -> None:
+    """用 Spark 方言做本地语法解析（parse 不执行、不访问元数据），语法错误抛 ValueError。
+
+    :param sql: 原始 SQL 文本
+    :raises ValueError: 语法解析失败时抛出，附带解析器给出的位置与原因（截断展示）
+    """
+    stripped = sql.strip()
+    # parse_one 不接受收尾分号，去掉（白名单校验已保证至多一个）
+    if stripped.endswith(";"):
+        stripped = stripped[:-1]
+    try:
+        sqlglot.parse_one(stripped, dialect=_SPARK_DIALECT)
+    except ParseError as exc:
+        # ParseError 文本自带 "Line x, Col: y" 与原因：剥 ANSI 转义、压成单行展示
+        detail = _ANSI_ESCAPE_RE.sub("", " ".join(str(exc).split()))
+        raise ValueError(f"SQL 语法错误：{detail[: _MAX_SYNTAX_ERROR_DISPLAY]}") from exc

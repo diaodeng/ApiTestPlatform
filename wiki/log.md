@@ -118,6 +118,15 @@ updated: 2026-10-09
 - 风险：4 个定时任务待下次真实调度周期完整确认；async 方法内裸 commit（工单服务约 20 处）依赖 async_get_db 兜底 commit 才未暴露，属阶段6清理范围建议后续统一排查。
 - 文档：changelog/2026-09-30-prod-async-session-misuse-fixes.md。
 
+## [2026-09-30] FEATURE | 大数据查询预校验升级：本地语法解析（sqlglot Spark 方言）
+
+- 背景：格式预校验只能拦多语句/非只读关键字，`FROM` 拼成 `FORM`、括号不配对等语法错误仍要打到 Unidata 才报（慢、信息是引擎风格）。方案 A（用户选定）：后端本地语法解析，不调上游。
+- 实现：依赖新增 `sqlglot==30.22.0`（纯 Python 零传递依赖，部署需 uv sync）；`ensure_parseable_sql` 用 dialect=spark 的 `parse_one` 校验，ParseError 转 ValueError（剥 ANSI 转义——sqlglot 报错文本混有 ESC[4m 高亮、直接透传浏览器乱码——压单行、截断 300 字，自带 Line/Col 位置）。校验顺序：白名单格式 → 语法解析 → build_source_client（fail-fast 不解析凭证）。前端零改动：错误走统一业务提示链路。
+- 探针先行：先实跑 17 个边界用例确定 sqlglot 真实行为再写测试预期——`FORM` 拼错/不完整/括号/悬空 WHERE 均可拦；`SELECT FROM t`、`SELECT id name FROM t` 这类宽松写法不拦（宁漏判不误杀，测试固化为预期行为）；EXPLAIN/SHOW CREATE TABLE 走 Command 回退解析、正常放行。
+- 验证：`test_unidata_sql_guard.py` 扩到 10 用例（合法 Spark SQL 10 例全放行、5 例语法错误全拦且无 ANSI、宽松用例不拦截），unidata 域 23 用例全过；ruff 通过。纯后端变更，无需前端构建。
+- 风险：sqlglot 与真实 Spark 语法存在差异，可能极少数误报或漏报（漏报无害、误报可按 dialect 调整）；语义错误（表/列/权限）本地不可判，后续可选 EXPLAIN 预检补齐（每次多一轮上游往返，未做）。
+- 文档：用户说明 `web/public/docs/unidata_query.md` SQL 约束节、更新记录 `2026-09-30-unidata-syntax-parse.md`。
+
 ## [2026-09-30] FIX | 登录密码校验告警修复：移除 passlib 改用 bcrypt 直连
 
 - 背景：登录/改密等首次触发密码校验时持续打印 passlib "(trapped) error reading bcrypt version" 告警堆栈（登录功能正常，属噪音日志）。根因：passlib 1.7.4（2020 年后停更）读取 `bcrypt.__about__.__version__`，该属性在 bcrypt 4.1+ 已移除，项目固定 bcrypt==4.1.2 必然触发；passlib 捕获后按回退逻辑继续工作，故结果正确。
