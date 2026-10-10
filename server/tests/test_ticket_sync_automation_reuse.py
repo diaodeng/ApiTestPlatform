@@ -13,6 +13,7 @@ from modules.ticket.service.log_pull.ticket_log_pull_automation_decision_service
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from modules.ticket.service.sync.ticket_sync_automation_input_service import TicketSyncAutomationInputService
 from modules.ticket.service.sync.ticket_sync_automation_service import TicketSyncAutomationService
+from modules.ticket.util.sync_state_util import SyncStateUtil
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_payload_service import TicketSyncPayloadService
 
@@ -113,7 +114,7 @@ def test_run_sync_automation_reuses_matching_success_log_record(monkeypatch):
     monkeypatch.setattr(TicketSyncAutomationInputService, "resolve_modify_time", lambda **kwargs: "2026-08-20")
     monkeypatch.setattr(TicketLogPullDao, "verify_store_by_org_no", lambda *args, **kwargs: True)
     monkeypatch.setattr(
-        TicketSyncAutomationService,
+        SyncStateUtil,
         "mark_automation_step",
         lambda meta, **kwargs: steps.append(kwargs) or meta,
     )
@@ -198,7 +199,7 @@ def test_run_sync_automation_reuse_passes_auto_ai_overrides(monkeypatch):
         },
     )
     monkeypatch.setattr(
-        TicketSyncAutomationService,
+        SyncStateUtil,
         "mark_automation_step",
         lambda meta, **kwargs: steps.append(kwargs) or meta,
     )
@@ -275,7 +276,7 @@ def test_run_sync_automation_reuses_latest_success_log_for_auto_ai_only(monkeypa
 
     _patch_common_dependencies(monkeypatch, ticket)
     monkeypatch.setattr(
-        TicketSyncAutomationService,
+        SyncStateUtil,
         "mark_automation_step",
         lambda meta, **kwargs: steps.append(kwargs) or meta,
     )

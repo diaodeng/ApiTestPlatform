@@ -351,11 +351,14 @@ class TicketAiAnalysisService:
         cls,
         workspace_dir: Path,
         provider_env_overrides: dict[str, str] | None = None,
+        runtime_config: dict[str, Any] | None = None,
     ) -> Path:
         """
         准备独立的 Codex home 目录。
         :param workspace_dir: 当前任务工作区
         :param provider_env_overrides: Provider 环境变量覆盖项
+        :param runtime_config: 服务端下发的运行时配置（wire协议/上下文/思考档位），
+            存在时 patch 到任务级 config.toml，覆盖本机模板的对应值
         :return: Codex home 目录
         """
         source_home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
@@ -369,7 +372,85 @@ class TicketAiAnalysisService:
         cls._trust_codex_workspace(codex_home, workspace_dir)
         if has_provider_keys:
             cls._patch_codex_config_for_provider(codex_home, overrides)
+        # 运行时三件套（wire_api/model_context_window/model_reasoning_effort）
+        # 最后 patch：在 provider 地址/密钥之后应用，保证服务端配置优先于本地模板。
+        if runtime_config:
+            cls._patch_codex_runtime_config(codex_home, runtime_config)
         return codex_home
+
+    # 运行时配置到 Codex config.toml 顶层键的映射。
+    # wire_protocol -> wire_api（模型渠道实际使用的传输协议）；
+    # reasoning_effort 的 max 在 Codex 侧取值域为 xhigh，此处做映射。
+    CODEX_RUNTIME_KEY_MAP: dict[str, str] = {
+        "context_window": "model_context_window",
+        "max_output_tokens": "model_max_output_tokens",
+    }
+    CODEX_REASONING_EFFORT_MAP: dict[str, str] = {
+        "off": "minimal",
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "max": "xhigh",
+    }
+
+    @staticmethod
+    def _patch_codex_runtime_config(codex_home: Path, runtime_config: dict[str, Any]) -> None:
+        """
+        将服务端下发的运行时配置写入任务级 config.toml 顶层键。
+
+        Codex 从 ~/.codex 复制的模板带有本机模型的 context window 与 reasoning
+        档位，网关渠道（如 glm"始终思考"渠道）需要显式配置；这里仅覆盖下发了
+        的键，未下发的保持模板原值。
+        :param codex_home: 任务级 Codex 配置目录
+        :param runtime_config: 运行时配置字典
+        """
+        config_file = codex_home / "config.toml"
+        if not config_file.exists():
+            return
+        try:
+            config_text = config_file.read_text(encoding="utf-8")
+            updates: dict[str, Any] = {}
+            wire_protocol = str(runtime_config.get("wire_protocol") or "").strip()
+            if wire_protocol:
+                updates["wire_api"] = wire_protocol
+            reasoning_effort = str(runtime_config.get("reasoning_effort") or "").strip().lower()
+            if reasoning_effort:
+                mapped_effort = TicketAiAnalysisService.CODEX_REASONING_EFFORT_MAP.get(reasoning_effort)
+                if mapped_effort:
+                    updates["model_reasoning_effort"] = mapped_effort
+            for config_key, toml_key in TicketAiAnalysisService.CODEX_RUNTIME_KEY_MAP.items():
+                int_value = runtime_config.get(config_key)
+                if int_value not in (None, ""):
+                    try:
+                        updates[toml_key] = int(str(int_value).strip())
+                    except (TypeError, ValueError):
+                        continue
+            if not updates:
+                return
+            new_text = config_text
+            for toml_key, toml_value in updates.items():
+                value_text = json.dumps(toml_value, ensure_ascii=False)
+                if isinstance(toml_value, str):
+                    # 字符串值：替换带引号的旧值（保留键与缩进）。
+                    line_pattern = re.compile(
+                        rf'(?m)^(\s*{re.escape(toml_key)}\s*=\s*)(["\'])(.*?)(\2)[ \t]*$'
+                    )
+                    new_text, replaced = line_pattern.subn(rf"\g<1>{value_text}", new_text, count=1)
+                else:
+                    # 数值/布尔值：替换到行尾（保留行尾空白）。
+                    line_pattern = re.compile(
+                        rf"(?m)^(\s*{re.escape(toml_key)}\s*=\s*)[^#\n]+([ \t]*)$"
+                    )
+                    replacement = f"\\g<1>{value_text}\\g<2>"
+                    new_text, replaced = line_pattern.subn(replacement, new_text, count=1)
+                if not replaced:
+                    separator = "" if new_text.endswith("\n") or not new_text else "\n"
+                    new_text = f"{new_text}{separator}{toml_key} = {value_text}\n"
+            if new_text != config_text:
+                config_file.write_text(new_text, encoding="utf-8")
+                logger.info(f"已按服务端运行时配置修改 Codex config.toml: {list(updates)}")
+        except Exception as exc:
+            logger.warning(f"按运行时配置修改 Codex config.toml 失败: {exc}")
 
     @staticmethod
     def _trust_codex_workspace(codex_home: Path, workspace_dir: Path) -> None:
@@ -703,6 +784,7 @@ class TicketAiAnalysisService:
         workspace_dir: Path,
         provider_type: str,
         provider_env_overrides: dict[str, str] | None = None,
+        runtime_config: dict[str, Any] | None = None,
     ) -> Path | None:
         """
         为指定 Provider 准备独立的配置目录。
@@ -715,6 +797,8 @@ class TicketAiAnalysisService:
         :param workspace_dir: 任务工作区
         :param provider_type: Provider 类型
         :param provider_env_overrides: 环境变量覆盖项
+        :param runtime_config: 运行时配置（codex patch config.toml；claude 暂经
+          命令行 --settings 消费，此处仅透传 codex 分支）
         :return: 配置目录路径（claude 为任务级 .claude_home/，codex 为 .codex_home/）
         """
         if provider_type == "claude":
@@ -722,7 +806,7 @@ class TicketAiAnalysisService:
             claude_home = workspace_dir / ".claude_home"
             claude_home.mkdir(parents=True, exist_ok=True)
             return claude_home
-        return cls._prepare_codex_home(workspace_dir, provider_env_overrides)
+        return cls._prepare_codex_home(workspace_dir, provider_env_overrides, runtime_config)
 
     @classmethod
     def _prepare_claude_env(
@@ -844,6 +928,30 @@ class TicketAiAnalysisService:
             env_values["CODEX_HOME"] = str(ai_home)
         return env_values
 
+    # Claude Code 思考档位到思考 token 预算的映射：CLI 无 effort 参数，
+    # 通过 --settings.maxThinkingTokens 近似；off 传 0 表示禁用思考。
+    CLAUDE_THINKING_BUDGET_MAP: dict[str, int] = {
+        "off": 0,
+        "low": 4096,
+        "medium": 10240,
+        "high": 24576,
+        "max": 61440,
+    }
+
+    @classmethod
+    def _resolve_claude_thinking_budget(cls, runtime_config: dict[str, Any] | None) -> int | None:
+        """
+        从运行时配置解析 Claude Code 的思考 token 预算。
+        :param runtime_config: 服务端下发的运行时配置
+        :return: 思考预算 token 数；未配置思考档位时返回 None（保持 CLI 默认）
+        """
+        if not isinstance(runtime_config, dict):
+            return None
+        effort = str(runtime_config.get("reasoning_effort") or "").strip().lower()
+        if not effort:
+            return None
+        return cls.CLAUDE_THINKING_BUDGET_MAP.get(effort)
+
     @classmethod
     def _build_worker_command(
         cls,
@@ -855,6 +963,7 @@ class TicketAiAnalysisService:
         schema_file: Path | None,
         result_file: Path | None,
         selected_worker_model: str | None,
+        runtime_config: dict[str, Any] | None = None,
     ) -> list[str]:
         """
         按 Provider 类型构建完整的 Worker 命令行。
@@ -865,6 +974,8 @@ class TicketAiAnalysisService:
         :param schema_file: JSON Schema 文件路径
         :param result_file: 结果输出文件路径
         :param selected_worker_model: 选择的模型名称
+        :param runtime_config: 服务端下发的运行时配置（wire协议/思考档位等），
+            claude 执行器在此消费；codex 执行器经 config.toml patch 消费
         :return: 命令行参数列表
         """
         command_parts = [str(p).strip() for p in str(worker_config["command"]).split() if str(p).strip()]
@@ -933,6 +1044,14 @@ class TicketAiAnalysisService:
         allowed_tools = worker_config.get("allowed_tools")
         if allowed_tools_flag and allowed_tools:
             command.extend([str(allowed_tools_flag), str(allowed_tools)])
+
+        # 思考档位（仅 claude）：Claude Code 无 effort 参数，用思考 token 预算
+        # 近似表达（off=0 禁用；max 给大预算）。标准取值到预算值的映射见
+        # CLAUDE_THINKING_BUDGET_MAP；未下发该配置时不传，保持 CLI 默认行为。
+        if provider_type == "claude":
+            thinking_budget = cls._resolve_claude_thinking_budget(runtime_config)
+            if thinking_budget is not None:
+                command.extend(["--settings", json.dumps({"maxThinkingTokens": thinking_budget})])
 
         # 模型参数
         if selected_worker_model:
@@ -1068,6 +1187,9 @@ class TicketAiAnalysisService:
                 schema_file=workspace_dir / "result.schema.json",
                 result_file=result_file,
                 selected_worker_model=worker_model,
+                runtime_config=context_payload.get("workerRuntimeConfig")
+                if isinstance(context_payload, dict)
+                else None,
             )
             repair_command.extend(resume_flags)
             # 结果文件已存在（首次的非法结果），resume 轮次会覆盖写出新结果
@@ -1091,7 +1213,14 @@ class TicketAiAnalysisService:
                 repair_prompt,
                 workspace_dir,
                 cls._load_worker_env(
-                    cls._prepare_ai_home(workspace_dir, provider_type, provider_env_overrides),
+                    cls._prepare_ai_home(
+                        workspace_dir,
+                        provider_type,
+                        provider_env_overrides,
+                        context_payload.get("workerRuntimeConfig")
+                        if isinstance(context_payload, dict)
+                        else None,
+                    ),
                     provider_type,
                     provider_env_overrides,
                 ),
@@ -2987,20 +3116,173 @@ class TicketAiAnalysisService:
                 return normalized_line[:4000]
         return ""
 
+    # Claude Code --output-format json 失败结果中 api_error_status 到平台错误码的映射。
+    # 网关 403（模型无权限）与 404（模型不存在/伪装）是两类不同问题，需要分开报告。
+    CLAUDE_API_ERROR_CODE_MAP: dict[Any, str] = {
+        401: "AI_PROVIDER_AUTH_FAILED",
+        403: "AI_PROVIDER_ACCESS_DENIED",
+        404: "AI_PROVIDER_MODEL_NOT_FOUND",
+        429: "AI_PROVIDER_QUOTA_EXCEEDED",
+    }
+
+    @classmethod
+    def _extract_claude_error_payload(
+        cls,
+        stdout_text: str | None,
+        return_code: int | None,
+    ) -> dict[str, Any] | None:
+        """
+        解析 Claude Code --output-format json 的失败结果报文。
+
+        Claude 执行器退出码非零时，stdout 是单行 JSON，其中 result 字段是面向
+        用户的错误描述（如 "There's an issue with the selected model (xxx)"）、
+        api_error_status 是网关 HTTP 状态码、terminal_reason 是 CLI 侧终止原因。
+        这些结构化信息此前未被利用，失败只报告"非零退出码: 1"。这里优先解析
+        该报文产出具体错误；解析不出或不是错误结果时返回 None，交由原关键词
+        分类逻辑兜底。
+        :param stdout_text: Worker 标准输出
+        :param return_code: Worker 进程退出码
+        :return: 错误码、错误信息、退出码和诊断信息，非失败报文返回 None
+        """
+        if not stdout_text or not stdout_text.strip():
+            return None
+        claude_payload = cls._extract_json_from_text(stdout_text)
+        if not isinstance(claude_payload, dict) or not claude_payload.get("is_error"):
+            return None
+        error_message = str(claude_payload.get("result") or "").strip()
+        api_error_status = claude_payload.get("api_error_status")
+        terminal_reason = str(claude_payload.get("terminal_reason") or "").strip()
+        if not error_message:
+            # 无 result 文本时退化为带状态码的短描述，保证信息不为空。
+            error_message = f"Claude Worker 报告执行错误(api_error_status={api_error_status or 'unknown'})"
+        # api_error_status 可能是 int 或数字字符串，统一按值映射。
+        mapped_code = cls.CLAUDE_API_ERROR_CODE_MAP.get(api_error_status)
+        if not mapped_code and isinstance(api_error_status, str) and api_error_status.isdigit():
+            mapped_code = cls.CLAUDE_API_ERROR_CODE_MAP.get(int(api_error_status))
+        error_code = mapped_code or "AI_PROVIDER_REQUEST_FAILED"
+        diagnostics: list[dict[str, Any]] = [
+            {
+                "code": "AI_WORKER_API_ERROR",
+                "severity": "error",
+                "message": (
+                    f"api_error_status={api_error_status if api_error_status is not None else 'none'}, "
+                    f"terminal_reason={terminal_reason or 'none'}"
+                ),
+            }
+        ]
+        return {
+            "error_code": error_code,
+            "error_message": error_message[:4000],
+            "worker_exit_code": return_code,
+            "diagnostics": diagnostics,
+        }
+
+    @classmethod
+    def _extract_codex_turn_failed_error(
+        cls,
+        stdout_text: str | None,
+        return_code: int | None,
+    ) -> dict[str, Any] | None:
+        """
+        扫描 Codex --json 事件流中的 turn.failed 事件，提取其错误描述。
+
+        Codex 事件流每行一个 JSON 事件，turn.failed 携带结构化 error.message
+        （如 "该模型始终思考，不支持关闭思考；请使用 low、high 或 max"）。
+        此前靠 "stream disconnected" 关键词碰巧命中，不稳定；这里直接解析事件，
+        命中即返回具体错误。未找到 turn.failed 时返回 None 交由原分类兜底。
+        :param stdout_text: Worker 标准输出（JSONL 事件流文本）
+        :param return_code: Worker 进程退出码
+        :return: 错误码、错误信息、退出码，无 turn.failed 事件返回 None
+        """
+        if not stdout_text or not stdout_text.strip():
+            return None
+        # 从后往前找最后一条 turn.failed（多次失败以最后一次为准）。
+        for line in reversed(stdout_text.splitlines()):
+            line_text = line.strip()
+            if not line_text or '"turn.failed"' not in line_text:
+                continue
+            try:
+                event = json.loads(line_text)
+            except Exception:
+                continue
+            if not isinstance(event, dict) or event.get("type") != "turn.failed":
+                continue
+            error_field = event.get("error")
+            error_message = ""
+            if isinstance(error_field, dict):
+                error_message = str(error_field.get("message") or "").strip()
+            elif isinstance(error_field, str):
+                error_message = error_field.strip()
+            if not error_message:
+                continue
+            return {
+                "error_code": "AI_PROVIDER_REQUEST_FAILED",
+                "error_message": error_message[:4000],
+                "worker_exit_code": return_code,
+                "diagnostics": [],
+            }
+        return None
+
+    @staticmethod
+    def _extract_stderr_tail(stderr_text: str | None, max_chars: int = 800) -> str:
+        """
+        提取 Worker 标准错误尾部的非空行摘要。
+
+        CLI 的真实告警（schema strict mode、unrecognized_model 等）通常出现在
+        stderr 尾部；失败诊断只回传头部或单行会丢信息。按行从后往前收集非空
+        内容，超出长度上限时保留靠后（更新）的内容。
+        :param stderr_text: Worker 标准错误全文
+        :param max_chars: 摘要最大字符数
+        :return: 归一化后的 stderr 尾部摘要，无有效内容时返回空字符串
+        """
+        if not stderr_text or not stderr_text.strip():
+            return ""
+        collected: list[str] = []
+        used = 0
+        for raw_line in reversed(stderr_text.splitlines()):
+            normalized_line = re.sub(r"\s+", " ", raw_line.strip())
+            if not normalized_line or normalized_line in {"{", "}", "[", "]"}:
+                continue
+            collected.append(normalized_line)
+            used += len(normalized_line) + 1
+            if used >= max_chars:
+                break
+        if not collected:
+            return ""
+        collected.reverse()
+        summary = " | ".join(collected)
+        # 超长时从头部截断，保留靠后的内容（越靠后越接近终止现场）。
+        return summary[-max_chars:]
+
     @classmethod
     def _classify_worker_failure(
         cls,
         stderr_text: str | None,
         stdout_text: str | None,
         return_code: int | None,
+        provider_type: str | None = None,
     ) -> dict[str, Any]:
         """
         将 Worker 的明确系统错误转换为稳定错误码和错误信息。
+        优先解析结构化错误报文（claude 单行 JSON / codex turn.failed 事件），
+        解析不出时回退到原关键词匹配分类。
         :param stderr_text: Worker 标准错误
         :param stdout_text: Worker 标准输出
         :param return_code: Worker 进程退出码
+        :param provider_type: Provider 类型（claude/codex），用于选择结构化解析器
         :return: 错误码、错误信息、退出码和诊断信息
         """
+        # 结构化解析最优先：claude 的失败报文带 api_error_status/result 描述，
+        # codex 的事件流带 turn.failed.error.message，都比关键词匹配更准确。
+        if provider_type == "claude":
+            claude_failure = cls._extract_claude_error_payload(stdout_text, return_code)
+            if claude_failure:
+                return claude_failure
+        elif provider_type == "codex":
+            codex_failure = cls._extract_codex_turn_failed_error(stdout_text, return_code)
+            if codex_failure:
+                return codex_failure
+
         combined_text = "\n".join(item for item in (stderr_text, stdout_text) if item)
         diagnostics: list[dict[str, Any]] = []
         permission_line = cls._find_worker_error_line(
@@ -3322,6 +3604,11 @@ class TicketAiAnalysisService:
         prompt_template = str(req_data.get("promptTemplate") or req_data.get("prompt_template") or "").strip()
         schema_payload = req_data.get("resultSchema") or {}
         provider_env_overrides = req_data.get("providerEnv") or {}
+        # 服务端合并后的 Provider/模型级运行时配置（wire协议/上下文/思考档位），
+        # 未下发时为空 dict，执行器按各自缺省行为运行。
+        runtime_config = context_payload.get("workerRuntimeConfig") if isinstance(context_payload, dict) else None
+        if not isinstance(runtime_config, dict):
+            runtime_config = {}
         selected_worker_model = str(context_payload.get("selectedWorkerModel") or "").strip()
         request_provider_code = str(context_payload.get("selectedAiProviderCode") or "").strip()
         try:
@@ -3730,11 +4017,12 @@ class TicketAiAnalysisService:
                     schema_file=schema_file,
                     result_file=result_file,
                     selected_worker_model=selected_worker_model,
+                    runtime_config=runtime_config,
                 )
                 if resume_flags:
                     command.extend(resume_flags)
 
-                ai_home = cls._prepare_ai_home(workspace_dir, provider_type, provider_env_overrides)
+                ai_home = cls._prepare_ai_home(workspace_dir, provider_type, provider_env_overrides, runtime_config)
                 env_values = cls._load_worker_env(ai_home, provider_type, provider_env_overrides)
                 env_values = cls._apply_env_overrides(env_values, provider_env_overrides)
 
@@ -3800,7 +4088,7 @@ class TicketAiAnalysisService:
                     env_values=env_values,
                 )
                 worker_failure_payload = (
-                    cls._classify_worker_failure(raw_stderr, raw_stdout, process.returncode)
+                    cls._classify_worker_failure(raw_stderr, raw_stdout, process.returncode, provider_type)
                     if process.returncode != 0
                     else None
                 )
@@ -3852,8 +4140,20 @@ class TicketAiAnalysisService:
 
                 if process.returncode != 0:
                     failure_payload = worker_failure_payload or cls._classify_worker_failure(
-                        raw_stderr, raw_stdout, process.returncode
+                        raw_stderr, raw_stdout, process.returncode, provider_type
                     )
+                    # stderr 尾部摘要并入诊断：真实报错（如 strict mode 参数告警、
+                    # unrecognized_model 警告）只在 stderr，原事件仅回传长度导致
+                    # 服务端/用户看不到内容。摘要取尾部，保留最后发生的错误。
+                    stderr_tail = cls._extract_stderr_tail(raw_stderr)
+                    if stderr_tail:
+                        failure_payload["diagnostics"] = list(failure_payload.get("diagnostics") or []) + [
+                            {
+                                "code": "AI_WORKER_STDERR_TAIL",
+                                "severity": "warning",
+                                "message": stderr_tail,
+                            }
+                        ]
                     failure_message = str(failure_payload["error_message"])
                     # 失败也要尽力提取已消耗 token：模型调用可能已发生，消耗真实存在。
                     failure_token_usage = cls._parse_failure_token_usage(

@@ -137,6 +137,10 @@
           </el-col>
           <el-col :span="24">
             <el-form-item label="测试数据" prop="testData">
+              <template #label>
+                测试数据
+                <JobDocHelp :task-key="QTR_TASK_KEY" owner="qtr" @fill-example="handleFillExample" />
+              </template>
               <RunDataConfig v-model:run-ids="runIds" v-model:run-type="runType"></RunDataConfig>
             </el-form-item>
           </el-col>
@@ -268,7 +272,10 @@
     <el-dialog title="任务详细" v-model="openView" width="760px" append-to-body>
       <el-descriptions :column="2" border>
         <el-descriptions-item label="任务ID">{{ form.taskId }}</el-descriptions-item>
-        <el-descriptions-item label="任务名称">{{ form.taskName }}</el-descriptions-item>
+        <el-descriptions-item label="任务名称">
+          {{ form.taskName }}
+          <JobDocHelp :task-key="form.taskKey || QTR_TASK_KEY" owner="qtr" />
+        </el-descriptions-item>
         <el-descriptions-item label="执行方式">{{ executionModeLabel(form.executionMode) }}</el-descriptions-item>
         <el-descriptions-item label="队列">{{ form.queueName }}</el-descriptions-item>
         <el-descriptions-item label="调度类型">{{ scheduleTypeLabel(form.scheduleType) }}</el-descriptions-item>
@@ -292,6 +299,7 @@
 <script setup name="QtrJob">
 import RunConfig from "@/components/hrm/common/run/run-config.vue";
 import RunDataConfig from "@/components/hrm/common/run/run-data-config.vue";
+import JobDocHelp from "@/components/hrm/common/job-doc-help.vue";
 import { initRunConfig } from "@/components/hrm/data-template.js";
 import {
   addJob,
@@ -366,6 +374,15 @@ function setRunConfigField(field, value) {
   const config = parseRunConfigFromForm();
   config[field] = value;
   form.value.taskKwargs = JSON.stringify(config);
+}
+
+/**
+ * 把问号帮助中的参数示例填入任务参数。
+ * 示例为 job_run_test 的完整参数对象，直接整体覆盖当前参数。
+ */
+function handleFillExample(exampleJson) {
+  if (!exampleJson) return;
+  form.value.taskKwargs = exampleJson;
 }
 
 const runConfigDataRef = computed(() => {

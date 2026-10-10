@@ -7,7 +7,7 @@
  * - 外部链接跳转
  * - 自然语言搜索
  */
-import { ref } from 'vue'
+import { ref, nextTick } from 'vue'
 import { listTicket, searchTicketNaturalLanguage } from '@/api/ticket/ticket'
 import { getCurrentUserConfig, saveCurrentUserConfig } from '@/api/system/userConfig'
 import { resolveTicketDetailUrl } from '../constants'
@@ -87,6 +87,110 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
     0,
     { key: 'ticketUrl', label: 'URL' }
   )
+
+  // === 默认筛选配置（sys_user_config，按用户隔离；web/app 共用同一配置） ===
+  // configValue 结构：{ filters: {仅存筛选类字段}, submitTimeRange: [begin,end], processedTimeRange: [begin,end] }
+  // 不保存 keyword/naturalKeyword/pageNum/pageSize/sortField/sortOrder（临时性/分页/排序不属默认筛选）
+  const FILTER_CONFIG_TYPE = 'ticket'
+  const FILTER_CONFIG_KEY = 'ticket_list_filters'
+  /** 参与默认筛选配置的查询字段白名单（与 queryParams 键一致，数组多选/字符串单值均允许） */
+  const FILTER_CONFIG_FIELDS = [
+    'ticketNo', 'statuses', 'processStatuses', 'projectIds', 'moduleIds',
+    'moduleCodes', 'issueTypeIds', 'rootCauseTypes', 'solutionTypes',
+    'resolutionCodes', 'problemPatternCodes', 'isProblems',
+    'internalPriorities', 'sources', 'reporterNames', 'processingConclusionStatus',
+    'currentAssigneeIds', 'firstLineAssigneeIds', 'internalOwnerIds'
+  ]
+  /**
+   * 项目联动抑制标记（ref 保证页面解构后仍能响应式读到最新值）：
+   * 应用默认筛选配置期间置 true，页面的 watch(projectIds) 据此跳过
+   * "清空 moduleIds/moduleCodes"（清空会吞掉配置回填的模块条件）；
+   * 联动的模块选项重载仍由页面 watch 内执行（按新 projectIds 收敛候选）。
+   */
+  const suppressProjectLinkage = ref(false)
+
+  /**
+   * 从 queryParams 中提取白名单内字段，归一化为可保存结构（数组空选存空数组）。
+   * @returns {object} 筛选字段键值对象
+   */
+  function collectFilterConfigValue() {
+    const filters = {}
+    FILTER_CONFIG_FIELDS.forEach((key) => {
+      const value = queryParams.value[key]
+      if (Array.isArray(value)) {
+        filters[key] = value.filter(item => item !== undefined && item !== null && item !== '')
+      } else if (value === undefined || value === null) {
+        filters[key] = ''
+      } else {
+        filters[key] = value
+      }
+    })
+    return filters
+  }
+
+  /**
+   * 把配置值应用到当前查询参数（仅覆盖白名单字段与两个时间范围，不动分页/关键字/排序）。
+   * @param {object} configValue { filters, submitTimeRange, processedTimeRange }
+   */
+  function applyFilterConfigValue(configValue) {
+    if (!configValue || typeof configValue !== 'object') return
+    const filters = configValue.filters && typeof configValue.filters === 'object' ? configValue.filters : {}
+    FILTER_CONFIG_FIELDS.forEach((key) => {
+      if (!(key in filters)) return
+      const value = filters[key]
+      // 按字段原始类型回填：原数组字段强制数组，其余透传
+      queryParams.value[key] = Array.isArray(queryParams.value[key])
+        ? (Array.isArray(value) ? value : (value === undefined || value === null || value === '' ? [] : [value]))
+        : (value === undefined || value === null ? '' : value)
+    })
+    if (Array.isArray(configValue.submitTimeRange) && configValue.submitTimeRange.length === 2) {
+      submitTimeRange.value = [configValue.submitTimeRange[0] || '', configValue.submitTimeRange[1] || '']
+    }
+    if (Array.isArray(configValue.processedTimeRange) && configValue.processedTimeRange.length === 2) {
+      processedTimeRange.value = [configValue.processedTimeRange[0] || '', configValue.processedTimeRange[1] || '']
+    }
+  }
+
+  /**
+   * 加载用户默认筛选配置并应用（页面初始化时在 getList 之前调用）。
+   * 配置不存在或加载失败时保持内置默认（全部为空），不阻塞列表加载。
+   * 注意：应用 projectIds 会触发页面上的项目联动 watch（清空模块条件并重载模块选项），
+   * 因此这里通过 suppressProjectLinkage 标记跳过清空，模块选项仍随新项目范围重载。
+   * @returns {Promise<void>}
+   */
+  function loadTicketFilterConfig() {
+    if (standaloneDetailMode?.value) return Promise.resolve()
+    suppressProjectLinkage.value = true
+    return getCurrentUserConfig(FILTER_CONFIG_TYPE, FILTER_CONFIG_KEY).then(response => {
+      applyFilterConfigValue(response.data?.configValue)
+      // 配置中含筛选条件时默认展开更多筛选区，保证用户能看到已生效条件
+      const hasMore = ['projectIds', 'moduleIds', 'moduleCodes', 'issueTypeIds', 'rootCauseTypes',
+        'solutionTypes', 'resolutionCodes', 'problemPatternCodes', 'isProblems', 'internalPriorities',
+        'sources', 'reporterNames', 'currentAssigneeIds', 'firstLineAssigneeIds', 'internalOwnerIds']
+        .some(key => Array.isArray(queryParams.value[key]) ? queryParams.value[key].length : !!queryParams.value[key])
+      if (hasMore) showMoreSearchFilters.value = true
+    }).catch(() => { /* 配置缺失/接口异常按内置默认处理 */ }).finally(() => {
+      // 等项目联动 watch（flush 后触发）跑完再恢复联动，避免恢复过早导致 moduleCodes 被清空
+      nextTick(() => { suppressProjectLinkage.value = false })
+    })
+  }
+
+  /**
+   * 保存当前筛选条件为用户默认配置（覆盖保存；筛选字段 + 两个时间范围）。
+   * @returns {Promise<object>} 保存结果
+   */
+  function saveTicketFilterConfig() {
+    return saveCurrentUserConfig({
+      configType: FILTER_CONFIG_TYPE,
+      configKey: FILTER_CONFIG_KEY,
+      configValue: {
+        filters: collectFilterConfigValue(),
+        submitTimeRange: Array.isArray(submitTimeRange.value) ? submitTimeRange.value : [],
+        processedTimeRange: Array.isArray(processedTimeRange.value) ? processedTimeRange.value : []
+      },
+      remark: '工单列表默认筛选配置（web/app 共用）'
+    })
+  }
 
   // === 列配置方法 ===
   function normalizeTicketColumnKeys(value) {
@@ -302,6 +406,8 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
     ticketExportColumnOptions,
     normalizeTicketColumnKeys, loadTicketColumnConfig, saveTicketColumnConfig,
     resetTicketColumnConfig, isTicketColumnVisible,
+    // filter config（默认筛选配置：加载/保存）
+    loadTicketFilterConfig, saveTicketFilterConfig, suppressProjectLinkage,
     // query
     normalizeQueryList, joinQueryList, buildTicketListQueryParams, getList,
     toElementSortOrder, normalizeTicketSortOrder, handleTicketSortChange,

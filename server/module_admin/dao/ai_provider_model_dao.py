@@ -121,6 +121,52 @@ class AiProviderModelDao:
         return True
 
     @classmethod
+    def update_provider_model_capability(
+        cls,
+        db: Session,
+        provider_id: int,
+        model_id: str,
+        capability_overrides: dict | None,
+    ) -> SysAiProviderModel | None:
+        """
+        更新模型目录项的能力覆盖配置（wire协议/上下文/思考档位等）。
+        :param db: 数据库会话
+        :param provider_id: Provider主键
+        :param model_id: 模型标识
+        :param capability_overrides: 能力覆盖字典，None 表示清空
+        :return: 更新后的模型目录项，不存在返回None
+        """
+        row = cls.get_provider_model_by_id(db, provider_id, model_id)
+        if not row:
+            return None
+        row.capability_overrides = capability_overrides
+        row.update_time = datetime.now()
+        return row
+
+    @classmethod
+    async def update_provider_model_capability_async(
+        cls,
+        db: AsyncSession,
+        provider_id: int,
+        model_id: str,
+        capability_overrides: dict | None,
+    ) -> SysAiProviderModel | None:
+        """
+        更新模型目录项的能力覆盖配置（异步版，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param provider_id: Provider主键
+        :param model_id: 模型标识
+        :param capability_overrides: 能力覆盖字典，None 表示清空
+        :return: 更新后的模型目录项，不存在返回None
+        """
+        row = await cls.get_provider_model_by_id_async(db, provider_id, model_id)
+        if not row:
+            return None
+        row.capability_overrides = capability_overrides
+        row.update_time = datetime.now()
+        return row
+
+    @classmethod
     def delete_provider_model(cls, db: Session, provider_id: int, model_id: str) -> bool:
         """
         删除模型目录项（仅允许删除人工添加的）。

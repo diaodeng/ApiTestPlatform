@@ -35,6 +35,10 @@ export default {
   alertWarning(content) {
     ElMessageBox.alert(content, "系统提示", { type: 'warning' })
   },
+  // HTML 警告提示（content 含 <br/> 等标签时使用；仅用于内部拼装的受控内容）
+  alertWarningHtml(content) {
+    ElMessageBox.alert(content, "系统提示", { type: 'warning', dangerouslyUseHTMLString: true })
+  },
   // 通知提示
   notify(content) {
     ElNotification.info(content)

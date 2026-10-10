@@ -35,6 +35,16 @@ from modules.ticket.service.sync.ticket_sync_service import TicketSyncService
 from modules.ticket.util.ticket_feishu_bitable_util import FeishuBitableUtil
 
 
+class _ModelCopyNamespace(SimpleNamespace):
+    """模拟 Pydantic 模型的 model_copy 更新语义，供邮箱补齐服务单测使用。"""
+
+    def model_copy(self, *, update=None):
+        data = vars(self).copy()
+        if update:
+            data.update(update)
+        return _ModelCopyNamespace(**data)
+
+
 class TicketSyncMappingBoundaryTests(unittest.TestCase):
     """验证工单同步外部映射边界，避免远端拉取被外部字段规则二次解释。"""
 
@@ -69,9 +79,18 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             current_assignee_id=66,
             current_assignee_name="内部处理人",
             version_key="v1.0.0",
+            detected_version_key="",
             ticket_no="REMOTE-1",
             title="远端工单",
             description="远端描述",
+            submit_time=None,
+            affected_version_id=None,
+            planned_fix_version_id=None,
+            fixed_version_id=None,
+            released_version_id=None,
+            processed_at=None,
+            released_at=None,
+            verified_at=None,
             root_cause=None,
             solution=None,
         )
@@ -138,9 +157,18 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             current_assignee_id=None,
             current_assignee_name="",
             version_key="",
+            detected_version_key="",
             ticket_no="EXT-3",
             title="外部工单",
             description="外部描述",
+            submit_time=None,
+            affected_version_id=None,
+            planned_fix_version_id=None,
+            fixed_version_id=None,
+            released_version_id=None,
+            processed_at=None,
+            released_at=None,
+            verified_at=None,
             root_cause=None,
             solution=None,
         )
@@ -182,9 +210,18 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             current_assignee_id=None,
             current_assignee_name="",
             version_key="",
+            detected_version_key="",
             ticket_no="EXT-PROJECT",
             title="外部工单",
             description="外部描述",
+            submit_time=None,
+            affected_version_id=None,
+            planned_fix_version_id=None,
+            fixed_version_id=None,
+            released_version_id=None,
+            processed_at=None,
+            released_at=None,
+            verified_at=None,
             root_cause=None,
             solution=None,
         )
@@ -231,9 +268,18 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             current_assignee_id=None,
             current_assignee_name="",
             version_key="",
+            detected_version_key="",
             ticket_no="EXT-CODE",
             title="外部工单",
             description="外部描述",
+            submit_time=None,
+            affected_version_id=None,
+            planned_fix_version_id=None,
+            fixed_version_id=None,
+            released_version_id=None,
+            processed_at=None,
+            released_at=None,
+            verified_at=None,
             root_cause=None,
             solution=None,
         )
@@ -284,9 +330,18 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             current_assignee_id=None,
             current_assignee_name="",
             version_key="",
+            detected_version_key="",
             ticket_no="REMOTE-CODE",
             title="远端工单",
             description="远端描述",
+            submit_time=None,
+            affected_version_id=None,
+            planned_fix_version_id=None,
+            fixed_version_id=None,
+            released_version_id=None,
+            processed_at=None,
+            released_at=None,
+            verified_at=None,
             root_cause=None,
             solution=None,
         )
@@ -342,6 +397,14 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             internal_owner_id=None,
             internal_owner_name="",
             status="processing",
+            submit_time=None,
+            affected_version_id=None,
+            planned_fix_version_id=None,
+            fixed_version_id=None,
+            released_version_id=None,
+            processed_at=None,
+            released_at=None,
+            verified_at=None,
             root_cause=None,
             solution=None,
             tags=None,
@@ -351,6 +414,7 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             module_id=None,
             module_name="",
             version_key="",
+            detected_version_key="",
             log_pull_config={},
             create_time=None,
         )
@@ -436,6 +500,14 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             internal_owner_id=None,
             internal_owner_name="",
             status="processing",
+            submit_time=None,
+            affected_version_id=None,
+            planned_fix_version_id=None,
+            fixed_version_id=None,
+            released_version_id=None,
+            processed_at=None,
+            released_at=None,
+            verified_at=None,
             root_cause=None,
             solution=None,
             tags=None,
@@ -445,6 +517,7 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             module_id=999,
             module_name="",
             version_key="",
+            detected_version_key="",
             log_pull_config={},
             create_time=None,
         )
@@ -474,6 +547,14 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             problem_pattern_confidence=None,
             problem_pattern_source="",
             problem_pattern_verified=None,
+            submit_time=None,
+            affected_version_id=None,
+            planned_fix_version_id=None,
+            fixed_version_id=None,
+            released_version_id=None,
+            processed_at=None,
+            released_at=None,
+            verified_at=None,
             root_cause=None,
             solution=None,
             tags=None,
@@ -521,6 +602,14 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             internal_owner_id=None,
             internal_owner_name="",
             status="processing",
+            submit_time=None,
+            affected_version_id=None,
+            planned_fix_version_id=None,
+            fixed_version_id=None,
+            released_version_id=None,
+            processed_at=None,
+            released_at=None,
+            verified_at=None,
             root_cause=None,
             solution=None,
             tags=None,
@@ -532,6 +621,7 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             module_code="",
             module_name="",
             version_key="",
+            detected_version_key="",
             log_pull_config={},
             create_time=None,
         )
@@ -561,6 +651,14 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             problem_pattern_confidence=None,
             problem_pattern_source="",
             problem_pattern_verified=None,
+            submit_time=None,
+            affected_version_id=None,
+            planned_fix_version_id=None,
+            fixed_version_id=None,
+            released_version_id=None,
+            processed_at=None,
+            released_at=None,
+            verified_at=None,
             root_cause=None,
             solution=None,
             tags=None,
@@ -621,9 +719,18 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             internal_owner_id=None,
             internal_owner_name="",
             version_key="",
+            detected_version_key="",
             ticket_no="EXT-ROLE",
             title="外部工单",
             description="外部描述",
+            submit_time=None,
+            affected_version_id=None,
+            planned_fix_version_id=None,
+            fixed_version_id=None,
+            released_version_id=None,
+            processed_at=None,
+            released_at=None,
+            verified_at=None,
             root_cause=None,
             solution=None,
         )
@@ -682,6 +789,14 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             current_assignee_id=66,
             current_assignee_name="远端处理人",
             status="processing",
+            submit_time=None,
+            affected_version_id=None,
+            planned_fix_version_id=None,
+            fixed_version_id=None,
+            released_version_id=None,
+            processed_at=None,
+            released_at=None,
+            verified_at=None,
             root_cause=None,
             solution=None,
             tags=None,
@@ -691,6 +806,7 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             module_id=99,
             module_name="远端模块",
             version_key="",
+            detected_version_key="",
             log_pull_config={},
             create_time=None,
         )
@@ -734,6 +850,14 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             internal_owner_id=None,
             internal_owner_name="",
             status="processing",
+            submit_time=None,
+            affected_version_id=None,
+            planned_fix_version_id=None,
+            fixed_version_id=None,
+            released_version_id=None,
+            processed_at=None,
+            released_at=None,
+            verified_at=None,
             root_cause=None,
             solution=None,
             tags=None,
@@ -745,6 +869,7 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             module_code="",
             module_name="新远端模块",
             version_key="",
+            detected_version_key="",
             log_pull_config={},
             create_time=None,
         )
@@ -774,6 +899,14 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             problem_pattern_confidence=None,
             problem_pattern_source="",
             problem_pattern_verified=None,
+            submit_time=None,
+            affected_version_id=None,
+            planned_fix_version_id=None,
+            fixed_version_id=None,
+            released_version_id=None,
+            processed_at=None,
+            released_at=None,
+            verified_at=None,
             root_cause=None,
             solution=None,
             tags=None,
@@ -857,11 +990,110 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
         self.assertEqual(reason, "remote_revision_not_newer(remote=7, local=8)")
 
     def test_bitable_email_enrich_skips_when_record_already_success(self):
-        """同一 recordId 已成功补齐过邮箱时，不应再次请求多维表格。"""
+        """同 recordId 且人员姓名未变化时，不应再次请求多维表格，并回填存量邮箱。"""
         sync_object = SimpleNamespace(
             source=SimpleNamespace(record_id="rec_001"),
             ticket_no="EXT-BITABLE",
-            extra_data={},
+            extra_data={
+                "external_field_mapping": {
+                    "reporterName": "外部一线",
+                    "currentAssigneeName": "熊杰",
+                    "internalOwner": "熊杰",
+                }
+            },
+            raw_payload={},
+        )
+        existing_ticket = SimpleNamespace(
+            extra_data={
+                "external_field_mapping": {
+                    "reporterName": "外部一线",
+                    "currentAssigneeName": "熊杰",
+                    "internalOwner": "熊杰",
+                    "reporterEmail": "l1@example.com",
+                    "currentAssigneeEmail": "assignee@example.com",
+                    "internalOwnerEmail": "owner@example.com",
+                    "bitableRecordId": "rec_001",
+                },
+                TicketSyncPayloadService.META_KEY: {
+                    "bitableEmailSync": {
+                        "status": "success",
+                        "recordId": "rec_001",
+                        "emailKeys": ["reporterEmail", "currentAssigneeEmail", "internalOwnerEmail"],
+                    }
+                },
+            }
+        )
+
+        with patch.object(TicketExternalBitableEmailService, "query_record_fields") as query_fields:
+            result = TicketExternalBitableEmailService.enrich_person_emails(
+                {"externalSyncBitable": {"enabled": True}},
+                _ModelCopyNamespace(**vars(sync_object)),
+                existing_ticket,
+            )
+
+        query_fields.assert_not_called()
+        mapping = result.extra_data["external_field_mapping"]
+        self.assertEqual(mapping["currentAssigneeEmail"], "assignee@example.com")
+        self.assertEqual(mapping["reporterEmail"], "l1@example.com")
+        self.assertEqual(mapping["internalOwnerEmail"], "owner@example.com")
+
+    def test_bitable_email_enrich_reruns_when_person_changed(self):
+        """同 recordId 但人员姓名变化时，必须重新查询多维表格补齐新人员邮箱。"""
+        sync_object = SimpleNamespace(
+            source=SimpleNamespace(record_id="rec_001"),
+            ticket_no="EXT-BITABLE",
+            extra_data={
+                "external_field_mapping": {
+                    "reporterName": "外部一线",
+                    "currentAssigneeName": "张三",
+                    "internalOwner": "熊杰",
+                }
+            },
+            raw_payload={},
+        )
+        existing_ticket = SimpleNamespace(
+            extra_data={
+                "external_field_mapping": {
+                    "reporterName": "外部一线",
+                    "currentAssigneeName": "熊杰",
+                    "internalOwner": "熊杰",
+                    "currentAssigneeEmail": "assignee@example.com",
+                    "bitableRecordId": "rec_001",
+                },
+                TicketSyncPayloadService.META_KEY: {
+                    "bitableEmailSync": {
+                        "status": "success",
+                        "recordId": "rec_001",
+                        "emailKeys": ["currentAssigneeEmail"],
+                    }
+                },
+            }
+        )
+
+        with patch.object(TicketExternalBitableEmailService, "query_record_fields") as query_fields:
+            query_fields.return_value = {"当前负责人": [{"email": "zhangsan@example.com", "name": "张三"}]}
+            result = TicketExternalBitableEmailService.enrich_person_emails(
+                {"externalSyncBitable": {"enabled": True}},
+                _ModelCopyNamespace(**vars(sync_object)),
+                existing_ticket,
+            )
+
+        query_fields.assert_called_once()
+        mapping = result.extra_data["external_field_mapping"]
+        self.assertEqual(mapping["currentAssigneeEmail"], "zhangsan@example.com")
+        self.assertEqual(result.extra_data["_bitable_email_sync"]["status"], "success")
+
+    def test_bitable_email_enrich_reruns_without_existing_person_snapshot(self):
+        """存量工单缺少人员姓名快照时，即使同 recordId 成功过也应重新查询，避免误跳过。"""
+        sync_object = SimpleNamespace(
+            source=SimpleNamespace(record_id="rec_001"),
+            ticket_no="EXT-BITABLE",
+            extra_data={
+                "external_field_mapping": {
+                    "currentAssigneeName": "熊杰",
+                }
+            },
+            raw_payload={},
         )
         existing_ticket = SimpleNamespace(
             extra_data={
@@ -869,20 +1101,63 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
                     "bitableEmailSync": {
                         "status": "success",
                         "recordId": "rec_001",
+                        "emailKeys": ["currentAssigneeEmail"],
                     }
                 }
             }
         )
 
         with patch.object(TicketExternalBitableEmailService, "query_record_fields") as query_fields:
+            query_fields.return_value = {"当前负责人": [{"email": "assignee@example.com", "name": "熊杰"}]}
             result = TicketExternalBitableEmailService.enrich_person_emails(
                 {"externalSyncBitable": {"enabled": True}},
-                sync_object,
+                _ModelCopyNamespace(**vars(sync_object)),
                 existing_ticket,
             )
 
-        query_fields.assert_not_called()
-        self.assertIs(result, sync_object)
+        query_fields.assert_called_once()
+        self.assertEqual(
+            result.extra_data["external_field_mapping"]["currentAssigneeEmail"],
+            "assignee@example.com",
+        )
+
+    def test_detect_person_change_compares_name_and_email(self):
+        """姓名一致且本次载荷携带不同邮箱时应视为邮箱变化；多维拉取无邮箱信号时只比姓名。"""
+        base_mapping = {
+            "reporterName": "外部一线",
+            "currentAssigneeName": "熊杰",
+            "internalOwner": "熊杰",
+            "reporterEmail": "l1@example.com",
+            "currentAssigneeEmail": "assignee@example.com",
+            "internalOwnerEmail": "owner@example.com",
+        }
+
+        def build_sync(extra_mapping: dict, raw_payload: dict) -> SimpleNamespace:
+            return SimpleNamespace(
+                extra_data={"external_field_mapping": extra_mapping},
+                raw_payload=raw_payload,
+            )
+
+        # 姓名一致、无邮箱信号：未变化（多维表格主动拉取的典型场景）
+        sync_object = build_sync(dict(base_mapping), {})
+        self.assertEqual(
+            TicketExternalBitableEmailService.detect_person_change(sync_object, dict(base_mapping)),
+            [],
+        )
+        # 姓名一致、本次载荷携带新邮箱：邮箱键变化
+        email_changed_mapping = dict(base_mapping)
+        email_changed_mapping["currentAssigneeEmail"] = "new-assignee@example.com"
+        sync_object = build_sync(email_changed_mapping, {})
+        self.assertEqual(
+            TicketExternalBitableEmailService.detect_person_change(sync_object, dict(base_mapping)),
+            ["currentAssigneeEmail"],
+        )
+        # raw_payload 下划线键姓名不一致：姓名键变化
+        sync_object = build_sync(dict(base_mapping), {"current_assignee_name": "张三"})
+        self.assertEqual(
+            TicketExternalBitableEmailService.detect_person_change(sync_object, dict(base_mapping)),
+            ["currentAssigneeName"],
+        )
 
     def test_bitable_email_success_meta_is_attached_to_upsert_payload(self):
         """多维表格邮箱补齐成功后，应把成功状态写入 external_sync 元数据。"""
@@ -917,6 +1192,14 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             internal_owner_id=None,
             internal_owner_name="",
             status="processing",
+            submit_time=None,
+            affected_version_id=None,
+            planned_fix_version_id=None,
+            fixed_version_id=None,
+            released_version_id=None,
+            processed_at=None,
+            released_at=None,
+            verified_at=None,
             root_cause=None,
             solution=None,
             tags=None,
@@ -926,6 +1209,7 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             module_id=None,
             module_name="",
             version_key="",
+            detected_version_key="",
             log_pull_config={},
             create_time=None,
         )
@@ -1984,15 +2268,15 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             patch.object(TicketLightAiService, "is_translation_enabled", return_value=True),
             patch.object(TicketLightAiService, "extract_ticket_sync_fields", return_value=({}, {"skipped": True})),
             patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.get_ticket_by_no_sync", return_value=None),
-            patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.add_ticket") as add_ticket,
-            patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.add_status_history"),
-            patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.add_message"),
+            patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.add_ticket_sync") as add_ticket,
+            patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.add_status_history_sync"),
+            patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.add_message_sync"),
             patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.add_event_sync"),
             patch(
                 "modules.ticket.service.sync.ticket_sync_service.TicketDao.get_ticket_by_id_sync"
             ) as get_ticket_by_id,
             patch(
-                "modules.ticket.service.sync.ticket_sync_service.TicketService.get_ticket_detail_services",
+                "modules.ticket.service.sync.ticket_sync_service.TicketService.get_ticket_detail_services_sync",
                 return_value={"ticketId": 1, "extraData": {}},
             ),
         ):
@@ -2002,6 +2286,10 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
                 title="T-TRANS",
                 description="已翻译",
                 status="pending",
+                # validate_ticket_version_ids_sync 首行读取 project_id，置空直接短路版本校验
+                project_id=None,
+                # 版本校验后续读取 affected_version_id 判断是否需要回填版本中心ID
+                affected_version_id=None,
             )
             add_ticket.return_value = ticket
             get_ticket_by_id.return_value = ticket

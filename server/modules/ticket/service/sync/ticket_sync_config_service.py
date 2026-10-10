@@ -398,6 +398,11 @@ class TicketSyncConfigService:
             "appChatIds": [],
             "autoPushCondition": "",
             "priorityRoutes": [],
+            # 圈人规则列表：条件表达式 → targets（固定邮箱/字段）→ fallbacks（兜底）。
+            # 留空表示不启用规则，群消息圈人回退四角色解析的现有行为。
+            "mentionRules": [],
+            # 命中策略：first 第一条命中规则生效 / all 所有命中规则并集。
+            "mentionRuleHitStrategy": "first",
             "sendAfterExternalSync": False,
             "sendAfterRemotePull": False,
             "sendAfterBitablePull": False,
@@ -512,6 +517,13 @@ class TicketSyncConfigService:
             "rowsMarkdownTemplate": "",
             "maxRowsPerPerson": 20,
             "pageSize": 500,
+            # 收件人圈定模式：person=按数据中的人员字段聚合（现有行为）；rule=按 receiverRules 条件圈收件人。
+            "circleMode": "person",
+            # rule 模式收件人规则，结构与群推送 mentionRules 一致。
+            "receiverRules": [],
+            # 固定收件人（邮箱/姓名列表）：非空时催办清单整单直发这些收件人，
+            # 优先级高于 circleMode/receiverRules，可由定时任务 kwargs 级覆盖。
+            "receivers": [],
         }
 
     # --- migrated from TicketSyncService._default_summary_report_config ---
@@ -1485,6 +1497,17 @@ class TicketSyncConfigService:
         group_push["pushIds"] = TicketSyncNotifyService._normalize_push_ids(group_push.get("pushIds"))
         group_push["appChatIds"] = TicketSyncNotifyService._normalize_chat_ids(group_push.get("appChatIds"))
         group_push["autoPushCondition"] = str(group_push.get("autoPushCondition") or "").strip()
+        # 延迟导入：规则服务与配置服务互相依赖（规则服务经群推送服务引用配置），
+        # 模块级导入会形成循环依赖，方法内导入打破引用环。
+        from modules.ticket.service.sync.ticket_group_mention_rule_service import TicketGroupMentionRuleService
+
+        # strict=True：保存链路下条件语法错误直接抛错，避免规则被静默丢弃让用户误以为保存成功。
+        group_push["mentionRules"] = TicketGroupMentionRuleService.normalize_rules(
+            group_push.get("mentionRules"), strict=True
+        )
+        group_push["mentionRuleHitStrategy"] = TicketGroupMentionRuleService.normalize_hit_strategy(
+            group_push.get("mentionRuleHitStrategy")
+        )
         group_push["appId"] = str(group_push.get("appId") or "").strip()
         group_push["appSecret"] = str(group_push.get("appSecret") or "").strip()
         group_push["aiResultFollowUp"] = cls._normalize_ai_result_follow_up_config(group_push.get("aiResultFollowUp"))
@@ -1599,6 +1622,16 @@ class TicketSyncConfigService:
         person_reminder["rowsMarkdownTemplate"] = str(person_reminder.get("rowsMarkdownTemplate") or "").strip()
         person_reminder["maxRowsPerPerson"] = max(SyncUtil.safe_int(person_reminder.get("maxRowsPerPerson")) or 20, 1)
         person_reminder["pageSize"] = min(max(SyncUtil.safe_int(person_reminder.get("pageSize")) or 500, 1), 500)
+        from modules.ticket.service.sync.ticket_group_mention_rule_service import TicketGroupMentionRuleService
+
+        circle_mode = str(person_reminder.get("circleMode") or "person").strip().lower()
+        person_reminder["circleMode"] = circle_mode if circle_mode in {"person", "rule"} else "person"
+        person_reminder["receiverRules"] = TicketGroupMentionRuleService.normalize_rules(
+            person_reminder.get("receiverRules"), strict=True
+        )
+        person_reminder["receivers"] = TicketGroupMentionRuleService.normalize_receivers(
+            person_reminder.get("receivers")
+        )
         if not person_reminder["appId"]:
             person_reminder["appId"] = person_reminder["feishuAppId"]
         if not person_reminder["appSecret"]:

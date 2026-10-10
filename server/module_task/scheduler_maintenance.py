@@ -1,4 +1,3 @@
-import asyncio
 import json
 import time
 from datetime import date, datetime, timedelta
@@ -11,6 +10,7 @@ from module_hrm.service.report_service import ReportService
 from module_task.celery_job_models import CeleryPeriodicTask
 from module_task.runtime_control import TaskStopRequestedError, is_task_stop_requested
 from modules.credential.service.credential_refresh_service import CredentialRefreshService
+from modules.ticket.service.ai.ticket_embedding_service import TicketEmbeddingService
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from modules.ticket.service.stats.ticket_custom_statistics_service import TicketCustomStatisticsService
 from modules.ticket.service.stats.ticket_statistics_snapshot_service import TicketStatisticsSnapshotService
@@ -94,6 +94,11 @@ def _build_person_reminder_config_override(kwargs: dict[str, Any]) -> dict[str, 
         "timeField": ("timeField", "time_field", "timeFieldName", "time_field_name"),
         "dataSource": ("dataSource", "data_source"),
         "pageSize": ("pageSize", "page_size"),
+        # 固定收件人覆盖：非空时催办清单整单直发这些收件人（邮箱或姓名，支持列表或逗号分隔），
+        # 优先级高于全局 circleMode/receiverRules；姓名需能命中系统用户表。
+        "receivers": ("receivers", "receiver", "receiverEmails", "receiver_emails"),
+        # 收件人圈定模式覆盖：person=按数据人员字段聚合；rule=按 receiverRules 条件圈收件人。
+        "circleMode": ("circleMode", "circle_mode"),
     }
     override: dict[str, Any] = {}
     for target_key, aliases in field_aliases.items():
@@ -103,6 +108,18 @@ def _build_person_reminder_config_override(kwargs: dict[str, Any]) -> dict[str, 
                 if value is not None and str(value).strip() != "":
                     override[target_key] = value
                 break
+    # receivers 允许以列表形式写入任务 kwargs（JSON），列表直接透传。
+    raw_receivers = kwargs.pop("receivers", None)
+    if raw_receivers is None:
+        raw_receivers = kwargs.pop("receiver", None)
+    if raw_receivers is not None:
+        override["receivers"] = raw_receivers
+    # receiverRules 允许整组规则覆盖（列表结构原样透传，由 normalize 阶段校验）。
+    raw_rules = kwargs.pop("receiverRules", None)
+    if raw_rules is None:
+        raw_rules = kwargs.pop("receiver_rules", None)
+    if raw_rules is not None:
+        override["receiverRules"] = raw_rules
     return override
 
 
@@ -179,11 +196,31 @@ def cleanup_test_reports(
     """
     清理测试报告定时任务。
 
-    :param report_ids: 报告ID列表，优先按ID清理。
-    :param begin_time: 开始时间。
-    :param end_time: 结束时间。
-    :param user_id: 用户ID，选填后仅清理该用户对应报告。
-    :return: 清理结果摘要。
+    按报告 ID 列表或时间范围删除测试报告，支持限定只清理某个用户的报告；
+    传了 reportIds 时按 ID 清理（忽略时间范围），否则按时间范围清理。
+
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | reportIds | 数组（报告ID） | 与时间范围二选一 | [] | 按报告 ID 清理，优先于时间范围 |
+    | beginTime | 字符串，日期/日期时间 | 与时间范围二选一 | 无 | 时间范围开始 |
+    | endTime | 字符串，日期/日期时间 | 与时间范围二选一 | 无 | 时间范围结束 |
+    | userId | 数字 | 否 | 无 | 只清理该用户的报告 |
+
+    参数支持驼峰（reportIds/beginTime/endTime/userId）与下划线（report_ids/begin_time/end_time/user_id）两种写法。
+
+    **参数示例：**
+
+    ```json
+    {"beginTime": "2026-01-01 00:00:00", "endTime": "2026-02-01 00:00:00", "userId": 4}
+    ```
+
+    **注意事项：**
+    - 删除操作不可恢复，建议先在报告管理页面确认要清理的范围。
+    - 系统会自动注入 _task_id，无需在参数中填写。
+
+    详细文档：web/public/docs/job_tasks.md 的「清理测试报告」小节
     """
     task_id = int(kwargs.pop("_task_id", 0) or 0)
     if task_id and is_task_stop_requested(task_id):
@@ -197,7 +234,9 @@ def cleanup_test_reports(
         }
     )
     with SessionLocal() as db:
-        result = asyncio.run(ReportService.delete_reports(db, cleanup_model))
+        # 删除逻辑为纯同步 DB 操作，直接走同步变体；不再经 asyncio.run 包装，
+        # 避免临时事件循环与异步连接池的循环亲和问题（同凭证刷新任务 10-01 修复）。
+        result = ReportService.delete_reports_sync(db, cleanup_model)
     deleted_count = int((result.result or {}).get("deletedCount") or 0) if isinstance(result.result, dict) else 0
     logger.info(
         "测试报告清理任务执行完成 | deleted_count={}, report_ids={}, begin_time={}, end_time={}, user_id={}",
@@ -229,15 +268,35 @@ def pull_public_ticket_sync(
     """
     远端工单拉取定时任务。
 
-    :param consumer: 同步消费者，未传则使用系统配置。
-    :param limit: 拉取上限，未传则使用系统配置。
-    :param include_closed: 是否包含关闭工单。
-    :param pull_url: 拉取地址覆盖值。
-    :param ack_url: 回写地址覆盖值。
-    :param source_system: 远端系统标识覆盖值。
-    :param credential_binding_id: 凭证绑定覆盖值。
-    :param origin: 非敏感 Origin 覆盖值。
-    :return: 同步结果摘要。
+    从远端系统拉取待同步工单并写入本系统，拉取后自动回写确认（ack）；
+    所有参数均可选，不传时使用「系统配置 → 工单同步」中的全局配置。
+
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | consumer | 字符串 | 否 | 系统配置 | 同步消费者标识 |
+    | limit | 数字 | 否 | 系统配置 | 单次拉取上限 |
+    | includeClosed | 布尔 | 否 | 系统配置 | 是否包含已关闭工单 |
+    | pullUrl | 字符串 | 否 | 系统配置 | 拉取接口地址覆盖 |
+    | ackUrl | 字符串 | 否 | 系统配置 | 回写确认地址覆盖 |
+    | sourceSystem | 字符串 | 否 | 系统配置 | 远端系统标识覆盖 |
+    | credentialBindingId | 字符串 | 否 | 系统配置 | 远端同步凭证绑定 ID 覆盖 |
+    | origin | 字符串 | 否 | 无 | 非敏感 Origin 请求头覆盖 |
+
+    参数支持驼峰与下划线两种写法（如 includeClosed / include_closed）。
+
+    **参数示例：**
+
+    ```json
+    {"limit": 50, "includeClosed": false}
+    ```
+
+    **注意事项：**
+    - 一般留空参数直接按 Cron 调度即可；仅临时调整时才覆盖参数。
+    - 拉取结果（pulled/synced/failed 等计数）见任务日志。
+
+    详细文档：web/public/docs/job_tasks.md 的「远端工单拉取」小节
     """
     task_id = int(kwargs.pop("_task_id", 0) or 0)
     if task_id and is_task_stop_requested(task_id):
@@ -249,7 +308,9 @@ def pull_public_ticket_sync(
         pull_url=pull_url if pull_url is not None else kwargs.pop("pullUrl", None),
         ack_url=ack_url if ack_url is not None else kwargs.pop("ackUrl", None),
         source_system=source_system if source_system is not None else kwargs.pop("sourceSystem", None),
-        credential_binding_id=credential_binding_id if credential_binding_id is not None else kwargs.pop("credentialBindingId", None),
+        credential_binding_id=credential_binding_id if credential_binding_id is not None else kwargs.pop(
+        "credentialBindingId", None
+    ),
         origin=origin if origin is not None else kwargs.pop("origin", None),
     )
     with SessionLocal() as db:
@@ -275,9 +336,44 @@ def pull_feishu_bitable_ticket_sync(
     """
     飞书多维表格工单主动拉取定时任务。
 
-    :param kwargs: 支持 bitablePull 嵌套对象或平铺字段覆盖 appToken/tableId/viewId/
-        filterFormula/pageSize/fieldMappings/createdAfter。
-    :return: 执行结果摘要。
+    从飞书多维表格拉取工单数据并同步进本系统；所有参数均可选，
+    不传时使用「工单同步配置」中的飞书拉取（bitablePull）配置。
+    参数支持 bitablePull 嵌套对象或平铺字段两种写法。
+
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | enabled | 布尔 | 否 | 配置中心 | 是否启用本任务链路 |
+    | appId / appSecret | 字符串 | 否 | 配置中心 | 飞书应用凭证覆盖 |
+    | appToken | 字符串 | 否 | 配置中心 | 多维表格 app_token 覆盖 |
+    | tableId / viewId | 字符串 | 否 | 配置中心 | 表/视图覆盖 |
+    | pageSize | 数字 | 否 | 配置中心 | 分页大小 |
+    | filterFormula | 字符串 | 否 | 配置中心 | 飞书筛选公式覆盖 |
+    | sourceSystem | 字符串 | 否 | 配置中心 | 来源系统标识 |
+    | ticketNoField | 字符串 | 否 | 配置中心 | 工单号字段名 |
+    | updatedAtField | 字符串 | 否 | 配置中心 | 更新时间字段名 |
+    | sortField | 字符串 | 否 | 配置中心 | 排序字段名 |
+    | includeRecordUrl | 布尔 | 否 | 配置中心 | 是否记录表格行链接 |
+    | createdAfter / createdBefore | 字符串，日期时间 | 否 | 无 | 拉取时间窗口覆盖（别名 startTime/endTime） |
+    | forceSync | 布尔 | 否 | false | 跳过增量判断强制同步 |
+    | autoAppendTimeFilter | 布尔 | 否 | 配置中心 | 自动追加时间过滤 |
+    | fieldMappings | 对象 | 否 | 配置中心 | 字段映射覆盖 |
+    | automation | 对象 | 否 | 配置中心 | 同步后自动化配置覆盖 |
+
+    平铺写法支持驼峰与下划线（如 appToken / app_token）。
+
+    **参数示例：**
+
+    ```json
+    {"appToken": "xxx", "tableId": "tblxxx", "pageSize": 100, "forceSync": false}
+    ```
+
+    **注意事项：**
+    - 全局配置已在「工单同步配置」维护时，任务参数建议留空。
+    - 拉取结果（recordCount/syncedCount/failedCount）见任务日志。
+
+    详细文档：web/public/docs/job_tasks.md 的「飞书多维表格工单拉取」小节
     """
     start_time = time.time()
     logger.info(f"任务module_task.scheduler_maintenance.pull_feishu_bitable_ticket_sync开始执行:{start_time}")
@@ -315,10 +411,40 @@ def ticket_person_overdue_reminder(
     """
     工单人维度催办定时任务。
 
-    :param user_id: 可选用户ID，传入后仅提醒该用户。
-    :param email: 可选邮箱，传入后仅提醒该邮箱对应用户。
-    :param kwargs: 支持 appToken/tableId/viewId/filterFormula/personField/timeField 等任务级覆盖配置。
-    :return: 执行结果摘要。
+    按数据行人员字段聚合 overdue（超期未处理）工单，并对相关人员发送催办；
+    支持全员催办（isAll）或指定用户/邮箱催办。配置覆盖项不传时使用
+    「工单同步配置 → 人员催办」中的全局配置。
+
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | isAll | 布尔 | 否 | false | true 时全员催办，忽略 userId/email |
+    | userId | 数字 | 否 | 无 | 只催办该用户（别名 userId/user_id） |
+    | email | 字符串/数组 | 否 | 无 | 只催办该邮箱对应用户，支持 JSON 数组 |
+    | appToken / tableId / viewId | 字符串 | 否 | 全局配置 | 飞书表格覆盖（别名见下） |
+    | filterFormula | 字符串 | 否 | 全局配置 | 飞书筛选公式覆盖（别名 feishuFilter/filter） |
+    | personField | 字符串 | 否 | 全局配置 | 人员字段名覆盖 |
+    | timeField | 字符串 | 否 | 全局配置 | 时间字段名覆盖 |
+    | dataSource | 字符串 | 否 | 全局配置 | 数据来源覆盖 |
+    | pageSize | 数字 | 否 | 全局配置 | 分页大小覆盖 |
+    | receivers | 数组/逗号分隔字符串 | 否 | 按圈人规则 | 固定收件人整单直发（邮箱或姓名），优先级高于圈人规则 |
+    | circleMode | 字符串 | 否 | 全局配置 | 收件人圈定模式：person=按人员字段聚合；rule=按 receiverRules 圈人 |
+    | personReminder | 对象 | 否 | 无 | 嵌套写法：上述配置项放进该对象整体传入 |
+
+    嵌套/平铺均支持驼峰与下划线别名（如 appToken/app_token、personField/person_field_name）。
+
+    **参数示例：**
+
+    ```json
+    {"isAll": true}
+    ```
+
+    **注意事项：**
+    - 不传 isAll/userId/email 时任务跳过（skipReason=未指定用户或邮箱），不算失败。
+    - 圈人规则（receiverRules）的详细语法见「工单通知圈人规则」文档。
+
+    详细文档：web/public/docs/job_tasks.md 的「工单人维度催办」小节
     """
     task_id = int(kwargs.pop("_task_id", 0) or 0)
     if task_id and is_task_stop_requested(task_id):
@@ -395,9 +521,29 @@ def ticket_summary_report(
     """
     工单汇总统计通知定时任务。
 
-    :param start_time: 可选统计开始时间，支持日期时间字符串。
-    :param end_time: 可选统计结束时间，支持日期时间字符串。
-    :return: 执行结果摘要。
+    按统计时间范围汇总工单处理数据，并推送汇总卡片到配置的飞书群/机器人；
+    不传时间时由服务按默认口径（上一统计周期）统计。
+
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | startTime | 字符串，日期时间 | 否 | 服务默认口径 | 统计开始时间 |
+    | endTime | 字符串，日期时间 | 否 | 服务默认口径 | 统计结束时间 |
+
+    参数支持驼峰（startTime/endTime）与下划线（start_time/end_time）两种写法。
+
+    **参数示例：**
+
+    ```json
+    {"startTime": "2026-10-01 00:00:00", "endTime": "2026-10-02 00:00:00"}
+    ```
+
+    **注意事项：**
+    - 通知渠道（机器人/群）在「工单同步配置」中维护，未配置时任务自动跳过。
+    - 定时调度建议留空参数，由服务按周期自动计算时间范围。
+
+    详细文档：web/public/docs/job_tasks.md 的「工单汇总统计通知」小节
     """
     task_id = int(kwargs.pop("_task_id", 0) or 0)
     if task_id and is_task_stop_requested(task_id):
@@ -425,15 +571,38 @@ def ticket_summary_report(
 
 
 @register_job("module_task.scheduler_maintenance.refresh_credentials")
-def refresh_credentials(*args, **kwargs):
-    """统一凭证定时刷新任务，仅刷新已开启自动刷新的 HTTP 凭证。"""
+async def refresh_credentials(*args, **kwargs):
+    """
+    统一凭证定时刷新任务，仅刷新已开启自动刷新的 HTTP 凭证。
+
+    扫描凭证管理中开启自动刷新的 HTTP 凭证，按各自刷新周期与刷新链路
+    （登录链或刷新链）执行刷新并回写新凭证；本任务无业务参数。
+
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | （无业务参数） | - | - | - | 刷新对象由凭证的自动刷新开关决定 |
+
+    **参数示例：**
+
+    ```json
+    {}
+    ```
+
+    **注意事项：**
+    - 凭证刷新失败不会中断其他凭证的刷新，失败明细见凭证管理页面状态与任务日志。
+    - http_refresh 模式的凭证若未配置 refresh_response_mapping 必然失败，见凭证文档。
+
+    详细文档：web/public/docs/job_tasks.md 的「统一凭证刷新」小节
+    """
     task_id = int(kwargs.pop("_task_id", 0) or 0)
     if task_id and is_task_stop_requested(task_id):
         raise TaskStopRequestedError("任务已手动终止")
-    # 凭证刷新链路已异步化：使用异步会话工厂，在独立事件循环中整段执行
-    # （含 HTTP 登录/刷新与租约互斥），与定时任务线程模型保持一致。
-    with AsyncSessionLocal() as db:
-        result = asyncio.run(CredentialRefreshService.refresh_due_credentials(db))
+    # 凭证刷新链路已异步化：任务注册为协程，由 _execute_job_function 统一 asyncio.run 驱动；
+    # 异步会话必须在同一事件循环内创建和使用，不允许同步 with 持有 AsyncSession。
+    async with AsyncSessionLocal() as db:
+        result = await CredentialRefreshService.refresh_due_credentials(db)
     logger.info(
         f"统一凭证刷新任务执行完成 | checked={result['checked']} refreshed={result['refreshed']} "
         f"skipped={result['skipped']} failed={result['failed']}"
@@ -452,10 +621,30 @@ def ticket_custom_statistics_report(
     """
     执行当前系统工单自定义统计并按方案通知。
 
-    :param profile_codes: 统计方案编码列表或逗号分隔字符串；留空执行全部启用方案。
-    :param start_time: 可选统一开始时间，必须与 end_time 成对传入。
-    :param end_time: 可选统一结束时间，必须与 start_time 成对传入。
-    :return: 不包含分组明细的执行摘要，避免统计结果写入任务日志。
+    执行「自定义统计方案」，计算分组统计并按方案配置的渠道发送通知；
+    不传 profileCodes 时执行全部启用方案。
+
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | profileCodes | 数组或逗号分隔字符串 | 否 | 全部启用方案 | 统计方案编码列表 |
+    | startTime | 字符串，日期时间 | 否 | 方案自身时间口径 | 统一覆盖统计开始时间，必须与 endTime 成对传入 |
+    | endTime | 字符串，日期时间 | 否 | 方案自身时间口径 | 统一覆盖统计结束时间，必须与 startTime 成对传入 |
+
+    参数支持驼峰（profileCodes/startTime）与下划线（profile_codes/start_time）两种写法。
+
+    **参数示例：**
+
+    ```json
+    {"profileCodes": ["P001", "P002"]}
+    ```
+
+    **注意事项：**
+    - 统计方案（编码、分组、通知渠道）在「自定义统计方案」页面维护。
+    - 时间覆盖只影响本次执行，不回写方案配置。
+
+    详细文档：web/public/docs/job_tasks.md 的「自定义统计方案执行」小节
     """
     task_id = int(kwargs.pop("_task_id", 0) or 0)
     if task_id and is_task_stop_requested(task_id):
@@ -510,10 +699,27 @@ def ticket_daily_statistics_snapshot(
     2. 单日模式（传 statistics_date）：统计指定日期的快照数据。
     3. 范围模式（传 begin_date + end_date）：逐日统计指定日期范围内的快照数据。
 
-    :param statistics_date: 单日日期，格式 YYYY-MM-DD；与 begin_date/end_date 互斥。
-    :param begin_date: 范围开始日期（含），格式 YYYY-MM-DD。
-    :param end_date: 范围结束日期（含），格式 YYYY-MM-DD。
-    :return: 单日模式返回单日执行摘要；范围模式返回汇总（处理天数、总 leaf 数）。
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | statisticsDate | 字符串，YYYY-MM-DD | 否 | 无 | 单日模式目标日期；与范围模式互斥 |
+    | beginDate | 字符串，YYYY-MM-DD | 否 | 无 | 范围模式开始日期（含） |
+    | endDate | 字符串，YYYY-MM-DD | 否 | 无 | 范围模式结束日期（含） |
+
+    参数支持驼峰与下划线两种写法（statisticsDate/statistics_date 等）。
+
+    **参数示例：**
+
+    ```json
+    {"statisticsDate": "2026-10-08"}
+    ```
+
+    **注意事项：**
+    - 定时调度建议留空参数（默认统计昨天）；补数时才传日期。
+    - 范围模式逐日独立提交，某天失败不影响其他天，失败日期见返回的 failedDays。
+
+    详细文档：web/public/docs/job_tasks.md 的「每日统计快照」小节
     """
     task_id = int(kwargs.pop("_task_id", 0) or 0)
     if task_id and is_task_stop_requested(task_id):
@@ -543,11 +749,27 @@ def ticket_business_week_statistics_snapshot(
     """
     工单业务周统计快照任务，支持默认上一完整业务周、单个业务周和范围补跑。
 
-    :param period_start_time: 单个业务周开始时间，格式 YYYY-MM-DD HH:MM:SS 或 YYYY-MM-DD。
-    :param business_week_start: period_start_time 的别名。
-    :param begin_time: 范围补跑开始时间，按 7 天步进。
-    :param end_time: 范围补跑结束时间，按 7 天步进。
-    :return: 单个业务周或范围补跑摘要。
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | periodStartTime | 字符串，日期或日期时间 | 否 | 上一完整业务周 | 单个业务周开始时间（别名 businessWeekStart） |
+    | beginTime | 字符串，同上 | 否 | 无 | 范围补跑开始时间，按 7 天步进 |
+    | endTime | 字符串，同上 | 否 | 无 | 范围补跑结束时间，按 7 天步进 |
+
+    参数支持驼峰与下划线两种写法（periodStartTime/period_start_time 等）。
+
+    **参数示例：**
+
+    ```json
+    {"periodStartTime": "2026-09-28"}
+    ```
+
+    **注意事项：**
+    - 只传日期时，时刻自动取「统计时间配置」中的业务周开始时刻。
+    - 范围补跑按周独立提交，某周失败不影响其他周，失败周见返回的 failedWeeks。
+
+    详细文档：web/public/docs/job_tasks.md 的「业务周统计快照」小节
     """
     task_id = int(kwargs.pop("_task_id", 0) or 0)
     if task_id and is_task_stop_requested(task_id):
@@ -745,26 +967,39 @@ def ticket_topic_stats_report(
     """
     专题工单会话状态统计定时任务。
 
-    :param start_date: 统计开始日期，格式 YYYY-MM-DD；为空时取上海时区当天。
-    :param end_date: 统计结束日期，格式 YYYY-MM-DD；为空时取上海时区当天。
-    :param sources: 飞书群来源列表，每项包含 name、chatId/chat_id、priority。
-    :param app_id: 飞书应用 app_id。
-    :param app_secret: 飞书应用 app_secret。
-    :param receive_chat_ids: 发送统计卡片的群 chat_id 列表；为空时默认发到 sources 中配置的群。
-    :param send: 是否发送飞书卡片。
-    :param keyword: 卡片副标题关键字。
-    :param category_mode: 分类模式，keywords 保留关键词模式，ai 启用 AI 自动分类。
-    :param ai_provider_code: AI 分类 Provider 编码。
-    :param ai_prompt_code: AI 分类提示词编码。
-    :param ai_prompt_content: AI 分类提示词正文，优先级高于提示词编码。
-    :param coupon_keywords: “券”分类补充关键词。
-    :param stamp_keywords: “印花”分类补充关键词。
-    :param member_keywords: “会员”分类补充关键词。
-    :param promo_keywords: “促销”分类补充关键词。
-    :param closed_keywords: “有结论”中的关闭类补充关键词。
-    :param conclusion_keywords: “有结论”中的结论类补充关键词。
-    :param page_size: 单页拉取消息数量。
-    :return: 统计结果摘要。
+    拉取指定飞书群的消息，统计专题工单会话状态与分类（关键词模式或 AI 分类），
+    并发送统计卡片到飞书群；appSecret 建议走配置中心，不落任务参数。
+
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | startDate / endDate | 字符串，YYYY-MM-DD | 否 | 上海时区当天 | 统计日期范围（别名 startDate/endDate） |
+    | sources | 数组 | 是（首次） | 无 | 飞书群来源列表，每项含 name、chatId、priority |
+    | appId | 字符串 | 是（首次） | 无 | 飞书应用 app_id |
+    | appSecret | 字符串 | 是（首次） | 无 | 飞书应用 app_secret |
+    | receiveChatIds | 数组/逗号分隔字符串 | 否 | 发到 sources 群 | 统计卡片接收群 chat_id（别名 appChatIds） |
+    | send | 布尔 | 否 | false | 是否发送飞书卡片 |
+    | keyword | 字符串 | 否 | TRunner | 卡片副标题关键字 |
+    | categoryMode | 字符串 | 否 | keywords | 分类模式：keywords=关键词；ai=AI 自动分类 |
+    | aiProviderCode | 字符串 | 否 | 配置中心 | AI 分类 Provider 编码 |
+    | aiPromptCode | 字符串 | 否 | 配置中心 | AI 分类提示词编码 |
+    | aiPromptContent | 字符串 | 否 | 无 | AI 分类提示词正文，优先级高于 aiPromptCode |
+    | couponKeywords / stampKeywords / memberKeywords / promoKeywords | 数组 | 否 | 内置词表 | 各分类补充关键词 |
+    | closedKeywords / conclusionKeywords | 数组 | 否 | 内置词表 | 「有结论」中关闭类/结论类补充关键词 |
+    | pageSize | 数字 | 否 | 50 | 单页拉取消息数量 |
+
+    **参数示例：**
+
+    ```json
+    {"sources": [{"name": "券登记群", "chatId": "oc_xxx", "priority": 1}], "appId": "cli_xxx", "send": true}
+    ```
+
+    **注意事项：**
+    - sources/appId/appSecret 一般固定，建议保存为任务的固定参数；日期留空则统计当天。
+    - AI 分类模式的 Provider/提示词在 AI 配置中心维护，此处编码可省略。
+
+    详细文档：web/public/docs/job_tasks.md 的「专题工单会话统计」小节
     """
     task_id = int(kwargs.pop("_task_id", 0) or 0)
     if task_id and is_task_stop_requested(task_id):
@@ -870,8 +1105,24 @@ def scan_log_pull_records(*args, **kwargs):
 
     周期性执行：提交待提交的外部申请、单次探测外部平台结果（命中可下载则投递下载解析）、
     标记轮询超时失败。轮询不再占用后台线程，任务提交与轮询不受并发数限制。
+    本任务无业务参数，建议高频调度（如每 1-5 分钟）。
 
-    :return: 扫描摘要字典。
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | （无业务参数） | - | - | - | 处理对象由日志拉取记录的待处理状态决定 |
+
+    **参数示例：**
+
+    ```json
+    {}
+    ```
+
+    **注意事项：**
+    - 扫描计数（scanned/submitted/expired/downloading 等）见任务日志。
+
+    详细文档：web/public/docs/job_tasks.md 的「日志拉取后台扫描」小节
     """
     task_id = int(kwargs.pop("_task_id", 0) or 0)
     if task_id and is_task_stop_requested(task_id):
@@ -899,10 +1150,24 @@ def scan_pending_recovery_ai_tasks(*args, **kwargs):
 
     周期性执行：扫描 pending_recovery（连接中断等待补交）状态的 AI 分析任务，
     Agent 补交结果已写入 Redis 结果缓存时重新排队恢复写回；超过恢复期限仍无
-    结果时置为失败并发送失败通知。任务本身只负责停止标记检查、会话创建和服务
-    调用，业务逻辑见 TicketAiRecoveryService。
+    结果时置为失败并发送失败通知。本任务无业务参数，建议高频调度。
 
-    :return: 扫描摘要字典。
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | （无业务参数） | - | - | - | 处理对象由 AI 分析任务的 pending_recovery 状态决定 |
+
+    **参数示例：**
+
+    ```json
+    {}
+    ```
+
+    **注意事项：**
+    - 恢复期限等行为由 AI 分析服务内部配置决定，恢复/过期计数见任务日志。
+
+    详细文档：web/public/docs/job_tasks.md 的「AI分析恢复扫描」小节
     """
     from modules.ticket.service.ai.ticket_ai_recovery_service import TicketAiRecoveryService
 
@@ -926,14 +1191,28 @@ def scan_pending_recovery_ai_tasks(*args, **kwargs):
 
 
 @register_job("module_task.scheduler_maintenance.cleanup_configuration_task_resources")
-def cleanup_configuration_task_resources(*args, **kwargs):
+async def cleanup_configuration_task_resources(*args, **kwargs):
     """配置任务资源与传输过期清理任务。
 
     周期执行：把超过保留期的资源收敛为 EXPIRED、超过 TTL 的活动传输收敛为
-    EXPIRED 并联动资源状态。任务只负责停止标记检查和会话创建，业务逻辑见
-    ConfigurationTaskMaintenanceService。
+    EXPIRED 并联动资源状态。
 
-    :return: 清理摘要字典。
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | limit | 数字 | 否 | 200 | 单次每类最多清理的记录数 |
+
+    **参数示例：**
+
+    ```json
+    {"limit": 200}
+    ```
+
+    **注意事项：**
+    - 清理动作只收敛状态不物理删除文件，保留期在配置任务系统设置中维护。
+
+    详细文档：web/public/docs/job_tasks.md 的「配置任务资源清理」小节
     """
     from modules.configuration_task.service.task_maintenance_service import ConfigurationTaskMaintenanceService
 
@@ -942,14 +1221,10 @@ def cleanup_configuration_task_resources(*args, **kwargs):
         raise TaskStopRequestedError("任务已手动终止")
     limit = int(kwargs.get("limit") or 200)
     try:
-        # 维护服务已异步化：独立异步会话 + asyncio.run 整段驱动。
-        with AsyncSessionLocal() as db:
-            resource_result = asyncio.run(
-                ConfigurationTaskMaintenanceService.cleanup_expired_resources(db, limit=limit)
-            )
-            transfer_result = asyncio.run(
-                ConfigurationTaskMaintenanceService.cleanup_expired_transfers(db, limit=limit)
-            )
+        # 维护服务已异步化：任务注册为协程，由 _execute_job_function 统一 asyncio.run 驱动。
+        async with AsyncSessionLocal() as db:
+            resource_result = await ConfigurationTaskMaintenanceService.cleanup_expired_resources(db, limit=limit)
+            transfer_result = await ConfigurationTaskMaintenanceService.cleanup_expired_transfers(db, limit=limit)
     except Exception as exc:
         logger.exception(f"配置任务资源过期清理任务执行失败: error={exc}")
         raise
@@ -962,14 +1237,28 @@ def cleanup_configuration_task_resources(*args, **kwargs):
 
 
 @register_job("module_task.scheduler_maintenance.recover_configuration_task_runs")
-def recover_configuration_task_runs(*args, **kwargs):
+async def recover_configuration_task_runs(*args, **kwargs):
     """配置任务运行孤儿恢复任务。
 
     周期执行：把超过阈值仍无进展的 RUNNING 运行收敛为 FAILED（服务重启或
-    Agent 断线导致的孤儿状态），供用户重试。业务逻辑见
-    ConfigurationTaskRunService.recover_orphan_running。
+    Agent 断线导致的孤儿状态），供用户重试。
 
-    :return: 恢复摘要字典。
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | timeoutMinutes | 数字 | 否 | 60 | 运行超过该分钟数仍无进展则收敛为失败（别名 timeout_minutes） |
+
+    **参数示例：**
+
+    ```json
+    {"timeoutMinutes": 60}
+    ```
+
+    **注意事项：**
+    - 收敛为失败后用户可在配置任务页面手动重试。
+
+    详细文档：web/public/docs/job_tasks.md 的「配置任务运行恢复」小节
     """
     from modules.configuration_task.service.task_run_service import ConfigurationTaskRunService
 
@@ -978,11 +1267,9 @@ def recover_configuration_task_runs(*args, **kwargs):
         raise TaskStopRequestedError("任务已手动终止")
     timeout_minutes = int(kwargs.get("timeout_minutes") or 60)
     try:
-        # 运行恢复已异步化：独立异步会话 + asyncio.run 整段驱动。
-        with AsyncSessionLocal() as db:
-            result = asyncio.run(
-                ConfigurationTaskRunService.recover_orphan_running(db, timeout_minutes=timeout_minutes)
-            )
+        # 运行恢复已异步化：任务注册为协程，由 _execute_job_function 统一 asyncio.run 驱动。
+        async with AsyncSessionLocal() as db:
+            result = await ConfigurationTaskRunService.recover_orphan_running(db, timeout_minutes=timeout_minutes)
     except Exception as exc:
         logger.exception(f"配置任务运行恢复任务执行失败: error={exc}")
         raise
@@ -990,4 +1277,65 @@ def recover_configuration_task_runs(*args, **kwargs):
         logger.info(
             f"配置任务运行恢复任务完成 | scanned={result.get('scanned', 0)} recovered={result.get('recovered', 0)}"
         )
+    return result
+
+
+@register_job("module_task.scheduler_maintenance.rebuild_ticket_similarity_embeddings")
+def rebuild_ticket_similarity_embeddings(*args, **kwargs):
+    """工单相似度向量兜底重建定时任务。
+
+    建议每日低峰执行：全量扫描有效工单，按内容哈希幂等重建过期/缺失向量。
+    内容未变化的工单直接复用已有向量，不产生外部 Embedding 调用；兜底收敛
+    AI 分析、手动翻译、手动保存等链路漏刷的向量，以及相似度配置变更
+    （字段范围/模型/维度/文本预算调整）导致的全量过期。
+
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | pageSize | 数字（1-500） | 否 | 200 | 每批处理工单数量（别名 page_size） |
+    | forceRebuild | 布尔 | 否 | false | true 时强制重建全部向量；默认仅重建哈希变化/缺失的工单 |
+
+    **参数示例：**
+
+    ```json
+    {"pageSize": 200, "forceRebuild": false}
+    ```
+
+    **注意事项：**
+    - 相似度配置调整后首次执行会产生较多外部 Embedding 调用，建议低峰期执行。
+    - 单工单失败只记入 failedItems 不中断整体，失败明细见任务日志。
+
+    详细文档：web/public/docs/job_tasks.md 的「相似度向量兜底重建」小节
+    """
+    start_time = time.time()
+    logger.info(f"任务module_task.scheduler_maintenance.rebuild_ticket_similarity_embeddings开始执行:{start_time}")
+    task_id = int(kwargs.pop("_task_id", 0) or 0)
+    if task_id and is_task_stop_requested(task_id):
+        raise TaskStopRequestedError("任务已手动终止")
+    raw_page_size = kwargs.pop("pageSize", None) or kwargs.pop("page_size", None) or 200
+    try:
+        page_size = min(max(int(raw_page_size), 1), 500)
+    except (TypeError, ValueError):
+        page_size = 200
+    raw_force_rebuild = kwargs.pop("forceRebuild", None)
+    if raw_force_rebuild is None:
+        raw_force_rebuild = kwargs.pop("force_rebuild", False)
+    force_rebuild = bool(raw_force_rebuild)
+    # 重建为纯同步 DB + 外部 Embedding 调用，直接使用同步会话执行；
+    # 内部按页提交，单工单失败只记入 failedItems 不中断整体。
+    with SessionLocal() as db:
+        result = TicketEmbeddingService.rebuild_ticket_embeddings(
+            db, page_size=page_size, force_rebuild=force_rebuild
+        )
+    logger.info(
+        f"工单相似度向量兜底重建任务执行完成 | total={result.get('total')} processed={result.get('processed')} "
+        f"failed={result.get('failed')} skipped={result.get('skipped')} "
+        f"idempotentSkipped={result.get('idempotentSkipped')} forceRebuild={force_rebuild} "
+        f"abortReason={result.get('abortReason') or '-'}"
+    )
+    logger.info(
+        f"任务module_task.scheduler_maintenance.rebuild_ticket_similarity_embeddings"
+        f"执行耗时：{time.time() - start_time}"
+    )
     return result

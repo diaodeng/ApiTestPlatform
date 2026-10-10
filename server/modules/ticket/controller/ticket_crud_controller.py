@@ -124,7 +124,6 @@ async def search_ticket_natural_language(
     keyword: str,
     query: TicketQueryModel = Depends(TicketQueryModel.as_query),
     limit: int = 20,
-    embedding_db: AsyncSession = Depends(async_get_db),
     query_db: AsyncSession = Depends(async_get_db),
 ):
     """
@@ -134,13 +133,14 @@ async def search_ticket_natural_language(
     :param keyword: 自然语言搜索文本
     :param query: 工单查询条件，支持工单状态、项目、商家、模块、优先级等筛选
     :param limit: 返回数量限制
-    :param embedding_db: 同步数据库会话，供未异步化的向量检索域使用
-    :param query_db: 异步数据库会话，供工单列表查询使用
+    :param query_db: 异步数据库会话；向量检索的外部 IO 已由服务层用独立短会话
+        隔离，这里只需一个请求会话完成结果装配与列表查询
     :return: 按相关性排序的工单列表，包含过滤条件和相似度分数
     """
     try:
-        # 先执行自然语言搜索，得到工单ID和分数的映射
-        search_results = await TicketEmbeddingService.search_tickets_async(embedding_db, keyword, limit)
+        # 先执行自然语言搜索，得到工单ID和分数的映射（外部 Embedding/Qdrant IO
+        # 在服务层独立短会话内执行，不占用本请求会话的连接）。
+        search_results = await TicketEmbeddingService.search_tickets_async(query_db, keyword, limit)
         if not search_results:
             return ResponseUtil.success(data=[])
 
@@ -446,9 +446,6 @@ async def get_ticket_detail(
         result["messages"] = bundle.get("messages") or []
         result["snapshots"] = bundle.get("snapshots") or []
         result["latestSnapshot"] = bundle.get("latestSnapshot")
-        result["similarTickets"] = bundle.get("similarTickets") or []
-        result["similarEmbeddingStatus"] = bundle.get("similarEmbeddingStatus") or "disabled"
-        result["similarEmbeddingMessage"] = bundle.get("similarEmbeddingMessage") or ""
         return ResponseUtil.success(data=result)
     except Exception as e:
         logger.exception(e)

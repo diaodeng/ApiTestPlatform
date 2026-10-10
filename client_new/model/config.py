@@ -214,6 +214,10 @@ class AgentConfigModel(BaseModel):
     current_server: str = ""
     server_list: dict[str, str] = {}
     show_logs: bool = False
+    # 应用启动时是否自动发起 Agent 连接：默认关闭保持原有手动点「连接服务器」的行为；
+    # 开启后客户端启动（run_app 装配 Bridge 阶段）即自动连接 current_server，
+    # 用于无人值守远程机的自愈上线（远程覆盖更新重启后无需有人点页面）。
+    auto_connect: bool = False
     max_send_size: int = DEFAULT_AGENT_MAX_SEND_SIZE
     retry_times: int = 0
     retry_interval: float = 5

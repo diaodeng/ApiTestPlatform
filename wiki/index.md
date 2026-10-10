@@ -18,6 +18,7 @@ updated: 2026-09-21
 - [双客户端架构](concepts/desktop-client-architecture.md)
 - [模块全景图](concepts/module-landscape.md)
 - [工单项目版本中心](concepts/ticket-version-center.md)
+- [移动端App架构](concepts/mobile-app-architecture.md)
 
 ## 实体
 
@@ -54,6 +55,9 @@ updated: 2026-09-21
 - [门店配置任务域设计](entities/services/configuration-task-domain.md)
 - [门店配置运行取证与证据包实施方案](features/configuration-task-evidence-collection-plan.md)
 - [异步化改造（阶段1+2：基础设施与岗位试点）](features/async-migration-phase1-2.md)
+- [二次认证（2FA/MFA）功能设计](features/two-factor-auth.md)
+- [定时任务使用说明内置化（问号帮助）](features/job-task-doc-help.md)
+- [Host 管理功能设计（系统设置）](features/host-manage.md)
 
 ## 流程
 

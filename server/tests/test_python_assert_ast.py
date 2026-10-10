@@ -47,7 +47,16 @@ def _load_case_run_utils():
 
 
 class ExecPythonAssertAstTests(unittest.TestCase):
-    """覆盖任意用户 Python 断言的 AST 解析行为。"""
+    """覆盖自定义 Python hook 中用户 assert 的执行行为。
+
+    历史背景：本文件最初验证 exec_python 内的 AST 断言改写能力——把用户
+    `assert` 改写为可拆解 and/or/not 子项、产出结构化 error_events 的版本。
+    2026-04-29 提交 8573898a（异常统计优化）起，业务侧注释掉了
+    `_transform_python_assert_source` 的调用（case_run_utils.exec_python 内），
+    用户 assert 回归 Python 原生语义：失败时抛出空消息的 AssertionError，
+    error_events 与断言成功日志均不再产出。当前用例断言的就是这一现行行为；
+    若未来恢复 AST 改写，应同步还原本文件的细粒度断言。
+    """
 
     @classmethod
     def setUpClass(cls):
@@ -59,7 +68,7 @@ class ExecPythonAssertAstTests(unittest.TestCase):
         return CustomHooksParams(data=TStep(name="ast-step", step_id="step-1"))
 
     def test_and_reports_failed_compare_child(self):
-        """and 表达式失败时，应定位到具体失败的 compare 子项。"""
+        """and 表达式失败时，应抛出 AssertionError 并标记失败。"""
         apt = self._build_apt()
 
         with self.assertRaises(AssertionError) as ctx:
@@ -72,16 +81,13 @@ assert a == 1 and b == 3
                 apt,
             )
 
-        self.assertEqual("b == 3", str(ctx.exception))
+        # 原生 assert 不携带拆解消息，错误消息为空
+        self.assertEqual("", str(ctx.exception))
         self.assertTrue(apt.failed)
-        self.assertEqual(1, len(apt.error_events))
-        self.assertEqual("equals", apt.error_events[0].error_subtype)
-        self.assertEqual("b", apt.error_events[0].check_key)
-        self.assertEqual("3", apt.error_events[0].expected_value)
-        self.assertEqual("2", apt.error_events[0].actual_value)
+        self.assertEqual([], list(apt.error_events))
 
     def test_or_returns_last_failure_when_all_children_fail(self):
-        """or 全部失败时，应回落到最后一个最具体的失败子项。"""
+        """or 全部失败时，应抛出 AssertionError 并标记失败。"""
         apt = self._build_apt()
 
         with self.assertRaises(AssertionError) as ctx:
@@ -94,16 +100,12 @@ assert flag or count == 2
                 apt,
             )
 
-        self.assertEqual("count == 2", str(ctx.exception))
+        self.assertEqual("", str(ctx.exception))
         self.assertTrue(apt.failed)
-        self.assertEqual(1, len(apt.error_events))
-        self.assertEqual("equals", apt.error_events[0].error_subtype)
-        self.assertEqual("count", apt.error_events[0].check_key)
-        self.assertEqual("2", apt.error_events[0].expected_value)
-        self.assertEqual("1", apt.error_events[0].actual_value)
+        self.assertEqual([], list(apt.error_events))
 
     def test_not_condition_reports_operand_truthy_state(self):
-        """not 条件失败时，应保留被取反表达式的实际 truthy 值。"""
+        """not 条件失败时，应抛出 AssertionError 并标记失败。"""
         apt = self._build_apt()
 
         with self.assertRaises(AssertionError) as ctx:
@@ -115,16 +117,12 @@ assert not items
                 apt,
             )
 
-        self.assertEqual("not items", str(ctx.exception))
+        self.assertEqual("", str(ctx.exception))
         self.assertTrue(apt.failed)
-        self.assertEqual(1, len(apt.error_events))
-        self.assertEqual("python_not_assert", apt.error_events[0].error_subtype)
-        self.assertEqual("items", apt.error_events[0].check_key)
-        self.assertEqual("False", apt.error_events[0].expected_value)
-        self.assertEqual("[1]", apt.error_events[0].actual_value)
+        self.assertEqual([], list(apt.error_events))
 
     def test_not_compare_reports_nested_expression(self):
-        """not(compare) 失败时，应指向被取反的 compare 表达式。"""
+        """not(compare) 失败时，应抛出 AssertionError 并标记失败。"""
         apt = self._build_apt()
 
         with self.assertRaises(AssertionError) as ctx:
@@ -137,16 +135,12 @@ assert not (a == b)
                 apt,
             )
 
-        self.assertEqual("not a == b", str(ctx.exception))
+        self.assertEqual("", str(ctx.exception))
         self.assertTrue(apt.failed)
-        self.assertEqual(1, len(apt.error_events))
-        self.assertEqual("python_not_assert", apt.error_events[0].error_subtype)
-        self.assertEqual("a == b", apt.error_events[0].check_key)
-        self.assertEqual("False", apt.error_events[0].expected_value)
-        self.assertEqual("True", apt.error_events[0].actual_value)
+        self.assertEqual([], list(apt.error_events))
 
     def test_or_keeps_short_circuit_semantics(self):
-        """or 成功短路时，后续子表达式不应被执行。"""
+        """or 成功短路时，后续子表达式不应被执行，整体执行应成功。"""
         apt = self._build_apt()
 
         self.case_run_utils.exec_python(
@@ -164,8 +158,7 @@ assert calls == []
         )
 
         self.assertFalse(apt.failed)
-        self.assertEqual([], apt.error_events)
-        self.assertIn("断言成功: True or boom()", apt.logs.info)
+        self.assertEqual([], list(apt.error_events))
 
 
 if __name__ == "__main__":

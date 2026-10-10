@@ -1,3 +1,72 @@
+## [2026-10-09] FIX | 定时任务锁续租 + 外部同步插入撞唯一键幂等兜底
+
+- 触发：生产 16:32:31 飞书多维表格拉取入库报 `Duplicate entry 'SCTASK000000386608' for key 'ticket_no'`。时间线还原（app_20261009-2.log）：16:25 批次 job-b8140e94 持锁运行 → 锁 TTL（生产 task 1000008 实测 280 秒）到期自动过期且不续租 → 16:30:35 批次 job-566ee6f7 `set(nx)` 直接成功与前者并发（日志无"并发冲突已跳过"）→ 两批次 16:32:27 同时对同一记录补邮箱（并发实锤）→ 16:32:30~31 双方查重均不可见对方未提交事务、先后 INSERT，后提交方撞唯一键。
+- 根因：①任务互斥锁为固定 TTL 不续租（知识库 task-scheduler-domain.md 既有记录），而单批次因逐条同步外呼飞书补邮箱（5~7 秒/条）必然超过 280 秒窗口；②`sync_external_ticket` 查重（`get_ticket_by_no_sync`）与插入（`add_ticket_sync`）非原子，并发窗口内双双判定"不存在"。
+- 修复一（锁续租，`module_task/celery_tasks.py`）：锁值从固定 `"1"` 改为 uuid 令牌；心跳线程 `_refresh_task_runtime_state` 新增 `lock_token` 参数，每个心跳周期在校验 `get(lock_key)==lock_token` 后 `expire` 续租——仅锁持有者本人可续，锁被他人持有（记 warning 后停止续租）或已过期（不回写不抢占）均放弃，互斥语义不被破坏；令牌经 `_execute_job_inline` 新增参数从 `execute_registered_job` 传入，`allow_concurrent` 任务不传。附带：当天 15:30/16:20 批次另有 OceanBase 查询超时（2013 Lost connection）失败记录，属独立问题未处理。
+- 修复二（upsert 兜底，`ticket_sync_service.py`）：插入路径捕获 `IntegrityError` → `db.rollback()` → 回查 `get_ticket_by_no_sync` → 命中则转 update 路径重放本同步（不写 status_history/sync_import 消息，避免重复创建痕迹），回查为空才向上抛；同步惯例取自 `ticket_ai_analysis_service` 并发提交幂等分支。多层防线：锁续租（主）→ upsert 兜底（锁失效残留窗口）→ 拉取侧 `should_skip_bitable_pull_record` 快照去重（重放场景）。
+- 验证：ruff 两文件全过（修 3 处：新增参数 F821、消息行 E501）；`test_celery_job_trace_id.py`+`test_job_doc_contracts.py` 12 passed；同步链路子集（mapping_boundary/automation_reuse/extract_state/group_push_decouple/ai_finalize_scene/store_hints_space）114 passed；`test_no_defer_in_async_dao.py`+`test_post_async.py` 7 passed；mock Redis 运行时验证续租三分支（本人持锁续租、他人持锁不续、过期不回写）与 AST 结构检查通过。未跑全量后端套件。
+- 生产配套操作：task 1000008 的 `lock_ttl_seconds=280` 建议调大为 3600（续租机制已消除对 TTL 余量的依赖，但保留合理上限仍是纵深防御）；部署需重启 Celery Worker 生效。
+- 文档：wiki `task-scheduler-domain.md`（锁续租语义）、`ticket-domain.md`（upsert 幂等）、`web/public/docs/updates/2026-10-09-task-lock-renewal-and-sync-upsert.md`。
+
+
+- 触发：Web 端进入系统管理→用户管理报 `[TypeError("'coroutine' object is not iterable"), TypeError('vars() argument must have __dict__ attribute')]`，部门树加载失败。根因：异步化阶段3b（6c2b62b0）把 `DeptService.get_dept_tree_services` 改为 async，但 `user_controller.py:48` 与 `role_controller.py:32` 两处调用漏加 `await`，协程对象直接进 `ResponseUtil.success` 的 `jsonable_encoder` 序列化崩溃。
+- 排查扩展：全量扫描控制器层 service 调用未带 `await` 的点，同批异步化另漏 3 处（`role_controller.py:235` `add_user_role_services`、`:253`/`:271` `delete_user_role_services`，运行时会以 `'coroutine' object has no attribute 'is_success'` 形式暴露）；`post_controler.py:113` `export_post_list_services` 为同步方法，排除误报。
+- 修复：5 处全部补 `await`，零其他逻辑改动，接口契约无变化。
+- 验证：修复后复扫无遗漏；两文件 `ast.parse` 通过；ruff 无新增问题（`user_controller.py` F811 函数重定义为存量，stash 对比 HEAD 确认）；起服浏览器回归未执行（本地无运行环境），建议部署后回归用户管理页部门树与角色管理-分配用户弹窗。
+- 教训：分域异步化改造时须对被改 async service 的全部调用点做静态核对，漏 `await` 的协程对象往往到序列化边界才报错，报错信息与真实根因相距甚远。
+- 文档：`web/public/docs/updates/2026-10-08-system-user-role-dept-tree-await-fix.md`。
+
+## [2026-10-07] FIX | 工单基础信息群推送与 AI/日志状态解耦 + 日志拉取失败收敛
+
+- 触发：生产工单 INC00002088727（bitable_pull，revision=2）未发工单基础信息群消息。根因链：自动化创建日志拉取成功时把 `ai_analysis` 步骤标记 queued（via=log_pull_auto_ai，等拉取成功后提交 AI）→ 拉取轮询外部平台超时失败，失败路径不收敛，AI 任务从未创建 → `resolve_ai_pending_state` 把 queued 判为"AI 处理中"，`publish_status=processing_ai` → 自动群推送被 `publish_ready` 闸门（`send_auto_group_message_once` 内"同步数据未发布就绪"分支）无限期拦截，pending 拉取自愈走同一判定同样被拒，内网拉取一并阻塞。
+- 改造一（解耦，核心）：`finalize_publish_state_after_post_process` 在 AI pending 时不再提前 return，`publish_ready` 只保留给内网 pending 拉取；`send_auto_group_message_once`/`send_group_message_for_ai_reply` 删除 publish 就绪检查。入库满足条件（范围/场景/条件表达式）即推送，AI 终态补发对新工单变 no-op、对历史卡住工单仍有效；AI 终态回调多一次自然重试，回帖锚点更早建立。
+- 改造二（收敛）：新增 `TicketLogPullAiConvergenceService.converge_after_pull_failure`，在 `_fail_record`（覆盖轮询超时/外部失败/内容超限/重启清理 5 个调用方）与 `_process_submit`/`_process_download` 异常兜底接入；四重前置条件（automation 来源+autoAI 快照、queued+log_pull_auto_ai 标记、无活动 AI 任务、无其他存活自动化拉取）全部满足才把 `log_pull`/`ai_analysis` 置 failed 并恢复发布状态。手动拉取失败绝不收敛，AI 任务在跑绝不收敛（防止并发手动/自动拉取互相误伤）；不取消进行中拉取、不降级触发无日志 AI。
+- 结构：`mark_automation_step`+`_json_safe_value` 从 `TicketSyncAutomationService` 下沉到新增 `modules/ticket/util/sync_state_util.py`（log_pull 收敛链路需复用，而自动化服务模块级依赖 log_pull 服务，反向导入成环）；automation_service 22 处调用点同步更新，无旧入口残留。
+- 验证：新增 `tests/test_ticket_sync_group_push_decouple.py` 14 用例全过；存量 `test_ticket_sync_automation_reuse.py`（3 处 monkeypatch）、`test_ticket_sync_ai_extract_safety.py`（1 处直调，揪出 `_json_safe_value` 漏拷 datetime 分支）引用同步更新；工单域全量子集 549 passed/0 failed（test_post_async 6 个组合运行 sqlalchemy error 为存量基线，单跑通过）；改动文件 ruff 全过。
+- 遗留：存量卡住工单需手动提交 AI 分析解卡补推（不添加运行时自愈，遵用户要求）；文档 `web/public/docs/ticket-sync-automation.md`（发布状态/自动 AI/排障 Q6）与 changelog 已同步。
+
+## [2026-10-06] FEATURE | App 日志拉取按路径参数示例选择（对齐 web）
+
+- 背景：web 端「发起日志拉取」按路径时提供「参数示例」下拉（平台配置 ticket.logPull.parameterExamples，随 vendor-store-options 接口 data.parameterExamples 返回，元素 {name, value}），选中填入 path；App 端缺失，仅手输框。
+- 实现：detail.vue 发起日志拉取弹层——loadLogPullVendorOptions 顺带保存 parameterExamples（同一次响应、同缓存，零额外请求）；拉取方式=按路径且示例非空时在 path 下展示「参数示例」searchable-select（复用既有组件，allow-create=false 对齐 web 无手输语义，label=「name：value」）；选中经 onParamExampleChange 填入 path（覆盖语义同 web）；onDataTypeChange(1/2) 切数据类型时清示例选中态、保留 path（对齐 web watch commandDataType）；openLogPullPopup 打开时重置选中态避免 prefill 后回显不符。
+- 口径：示例为空/接口失败不显示选择器（同 web parameterExampleOptions.length 条件）；选中态仅回显用，path 以输入框为准，手改 path 后选择器仍显示上次选中（web 同行为）。
+- 验证：npm run build:app 通过，产物确认 parameterExamples 提取与「选择参数示例」面板已编译；真机选择交互待人工验收。
+- 风险：无后端改动；searchable-select maxCount=50 渲染上限，示例超 50 条超出不展示（组件既有行为）。
+- 文档：用户说明 mobile_app.md「发起日志拉取」已同步，更新记录 updates/2026-10-06-app-log-pull-path-parameter-examples.md。
+
+## [2026-10-06] FEATURE | App 文本长按选择复制与关键内容一键复制
+
+- 背景：App（uni-app）各页面文本均以默认 `<text>` 渲染，`selectable` 默认 false 且全工程未开启过，也无任何 `@longpress` 处理，长按文本无任何反应，工单编号/描述/评论/AI 结果等无法选择复制。
+- 方案（用户确认方案 A：原生选择 + 一键复制组合）：①内容型文本加 uni-app 官方 `selectable` 属性——detail.vue 10 处（工单编号/标题/描述原文译文/评论/协同消息/日志拉取参数与错误/AI 任务错误/AI 详情提示词·原始输出·分析结果）、mine.vue 2 处（服务器地址）、settings.vue 2 处（服务地址/账号），零 JS 逻辑；②长段落补「复制」按钮走 `uni.setClipboardData`——描述区按当前 Tab（原文/译文）复制（copyDescription，空内容提示不复制占位文案）、AI 详情三大区块标题行加复制按钮，共用 copyText（成功提示依赖框架自带 toast，App/H5 `showToast` 默认 true 已源码确认，不叠加自定义 toast；失败 warn+提示）。
+- 两端落地确认：H5 端为组件 prop（`userSelect || selectable` 均生效，uni-h5 源码）；App-vue 编译为 `uni-text[selectable]{cursor:auto;-webkit-user-select:text;user-select:text}` 框架样式（dist 产物 app.css 确认），长按走 WebView 原生选择菜单。手势无冲突：内容文本块均无 @click；AI 任务列表行整行 @click 与长按选择是不同手势互不触发。
+- 验证：`npm run build:app` 通过；产物 app-service.js 确认 selectable 落入 vnode、4 个复制按钮 onClick 接线、setClipboardData 2 处（新增 copyText + 原有链接复制兜底）。真机长按交互待发版后人工验收（本机无 Android/iOS 运行环境）。
+- 风险：iOS 个别版本长按选择菜单 UI 有差异（复制按钮为整块复制兜底）；后续发微信小程序端需给 text 补 `user-select` 属性。
+- 文档：用户说明 `web/public/docs/mobile_app.md`（新增「文本选择与复制」章节），更新记录 `web/public/docs/updates/2026-10-06-app-text-select-copy.md`。
+
+## [2026-10-03] FIX | 工单描述翻译存储口径收敛：description 只存原文，向量化自建双语索引
+
+- 背景：工单详情页频繁提示"当前工单向量已过期"。取证 INC00002071800（2026-10-02）：首拍翻译把"原文+【AI翻译】+译文"拼接（492 字符）写入 description 并生成向量（hash 6d2f17724969，textChars=607），5 分钟后外部同步回写用表格纯原文（278 字符）覆盖 description，向量瞬间过期，当拍尾部重算（393 字符）才自愈。根因是 description 存在两个写入方、两种语义：翻译链路视其为"双语展示字段"，同步回写视其为"表格原文镜像"；向量化直读该漂移字段导致哈希不稳定。生产数据画像：3129 有效工单，164 条含拼接标记、2231 条 extra_data 已有 origin_description、2069 条曾被回写覆盖为纯原文。
+- 实现：按用户确认的口径收敛——description 只存原文。①翻译服务（ticket_light_ai_service 同步/异步）返回纯译文，删除 combined_text 拼接；②三个写入方（sync_post_process 延后翻译、ticket_service 手动新增/编辑自动翻译、手动翻译按钮）不再写 description，译文仅写 extra_data.ai_translation 并补写 ai_translation_source_hash（查重唯一依据）；③build_ticket_text 在 description 段自建"原文+\n\n+【AI翻译】+\n\n+译文"（仅索引用），与旧拼接字节级一致；④hybrid 关键词评分补拼译文；⑤读方兼容全部移除（用户明确"不要为兼容而兼容"）：resolve/详情组装/编辑原文/AI 分析上下文/知识提炼/测试上下文/手动创建后处理的 origin_description 读点全部直读 description，has_successful_ai_translation 简化为仅依赖 source_hash（无哈希存量译文按未翻译处理重翻自愈），_extract_ticket_origin_description 删除，主入库与延后两条链路停写 origin_description。存储迁移与 origin_description 清理同日执行完毕。
+- 踩坑：①测试用 SimpleNamespace 模拟 Ticket 无 extra_data 属性，新增读取须用 getattr 防御（两处修正）；②编辑接口变量整理时误删 message 赋值行，需立即回读修复；③pytest 全量跑出现 6 个 test_post_async ERROR 为既有测试间状态污染（单跑通过、stash 对照无改动同样复现），不纳入基线 diff；④删 origin 读点后 F841 未使用变量需同步清理。
+- 验证：迁移 SQL 执行 164 行、残留 0、抽验含 2 条缺口工单还原正确；origin_description 清理执行 2232 行、残留 1 条为已删除工单、译文 2232 条完整保留；hash 字节级一致性——新自建文本与生产首拍向量完全吻合（607 字符、6d2f17724969），回写覆盖场景前后哈希稳定；ruff 全过；pytest 剔除既有污染后与基线完全一致零新增。
+- 风险：①极少数"有译文但缺 source_hash"的历史数据（理论不存在）会在下次同步翻译时重翻一次自动补齐，一次性自愈；②向量重建若未按 strip+固定分隔符对齐会触发 2231 条一次性重算，实现已对齐规避；③AI 分析写回 ai_analysis 后仍无向量刷新（另一独立缺口，待后续处理）。
+- 文档：changelog/2026-10-03-ticket-description-translation-storage-normalization.md；用户说明 ai_ticket_light_ai.md 4.3 翻译规则已同步。
+
+- 背景：.env.prod 暴露两个异步化改造遗留问题。①凭证刷新定时任务 `with AsyncSessionLocal()` 同步持有异步会话，`AsyncSession` 无同步 `__enter__`，任务一触发即 AttributeError；排查确认同款破损写法共 4 处（refresh_credentials、cleanup_configuration_task_resources、recover_configuration_task_runs、trigger_configuration_task_run），其余 3 处属未到期潜伏故障。②手动翻译接口 async 服务把 AsyncSession 传入同步轻量 AI 翻译链路，`load_section` 内 `db.query(SysConfig)` 崩溃；且同步 commit/rollback 在 AsyncSession 上返回未 await 的 coroutine（静默无效）。影响面确认：轻量 AI 其余调用方全部在同步域传同步会话，仅手动翻译一个入口破损。
+- 实现：①4 个任务函数改 `async def` 协程注册——执行器 `_execute_job_function` 本就兼容 awaitable（自动 asyncio.run），`async with AsyncSessionLocal()` + await 使异步会话生命周期落在同一事件循环；顺带清理不再使用的 asyncio 导入。②手动翻译对齐 `create/update_ticket_with_independent_session` 既有惯例：对外 async 签名不变，内部 `run_in_threadpool` + 独立同步会话走 `get_ticket_by_id_sync`/同步翻译/`update_ticket_sync`/add_event_sync/commit/`get_ticket_detail_services_sync` 完整事务；副作用收益是同步模型 HTTP 调用移出事件循环不再阻塞其他请求。
+- 踩坑：AsyncSession 同步调 commit/rollback/flush 返回 coroutine 不报错但静默不生效（实测确认），比 `with __enter__` 直接崩溃更隐蔽；排查此类问题不能只看异常点，要按"异步会话被同步 API 触碰"全链路扫。
+- 验证：4 任务键注册且 iscoroutinefunction=True；stub 服务经真实 `_execute_job_function` 驱动跑通（异步会话 SELECT 1 成功）；手动翻译真实工单端到端成功（AI 调用、描述替换含【AI翻译】标记、原文保留、extra_data 落库确认）；ruff 通过（仅剩 1 个既有 E501，stash 验证无关）；test_configuration_task_schedule 6 passed、mapping_boundary -k config 5 passed、1 个既有失败 stash 复跑确认与本次无关。
+- 风险：4 个定时任务待下次真实调度周期完整确认；async 方法内裸 commit（工单服务约 20 处）依赖 async_get_db 兜底 commit 才未暴露，属阶段6清理范围建议后续统一排查。
+- 文档：changelog/2026-09-30-prod-async-session-misuse-fixes.md。
+
+## [2026-09-30] FIX | 登录密码校验告警修复：移除 passlib 改用 bcrypt 直连
+
+- 背景：登录/改密等首次触发密码校验时持续打印 passlib "(trapped) error reading bcrypt version" 告警堆栈（登录功能正常，属噪音日志）。根因：passlib 1.7.4（2020 年后停更）读取 `bcrypt.__about__.__version__`，该属性在 bcrypt 4.1+ 已移除，项目固定 bcrypt==4.1.2 必然触发；passlib 捕获后按回退逻辑继续工作，故结果正确。
+- 实现：pwd_util.py 弃用 CryptContext，直接用 bcrypt.checkpw/hashpw，PwdUtil 两公开方法签名语义不变，6 处调用方零改动；pyproject 移除 passlib[bcrypt]==1.7.4，uv sync 剪除依赖。存量 $2a$ 与新生成 $2b$ 哈希互认，存量密码无需迁移；默认轮次同为 12，超 72 字节截断语义不变（实测确认）。
+- 验证：存量 $2a$ 哈希 admin123 校验 True/错误密码 False；新哈希 $2b$ 轮次 12 闭环 True；passlib 已卸载（ImportError）；ruff 通过。
+- 风险：无功能风险；后续若升级 bcrypt>=5.0，超长密码由截断改为报错（上游更严语义）。
+- 文档：changelog/2026-09-30-passlib-bcrypt-compat-fix.md。
+
 ## [2026-09-22] FEATURE | 配置任务阶段三：失败策略 + 登录失效检测 + 历史记录重跑
 
 - 背景：失败后只能整体重来的语义过严；凭证失效导致失败时用户不知道原因、也不知道失败后该怎么办。阶段三确认方向：重试用关联凭证（更新靠回写）；失败继续/停止由用户自担依赖判断；"执行中人工介入"因 Agent 为单次平铺执行（run_case）且无阶段级命令消费端而暂不具备条件，当前闭环为失败（带失效提示）→ 手动登录/更新凭证映射 → 重跑（最新登录态生效）。
@@ -2715,6 +2784,53 @@ updated: 2026-08-25
 - 验证：运行时准备实跑通过（pip 26.2.1）；真实冒烟——内置运行时经清华源 --target 安装 playwright==1.62.0（cp314 wheel 含传递依赖），模块校验无缺失；单测与 ruff 通过；QTRClientNewPortable 全量打包通过，确认 `_internal/runtime/python/python.exe` 打入。`.gitignore` 新增 `client_new/runtime/`（脚本可重建）。
 - 风险：单文件版 onefile 解压时间略增；传递依赖小版本未逐个锁定；杀毒软件拦截 runtime/python 时 Pip 安装失败（可回退其他安装方式）。
 - 文档：`web/public/docs/client/plugins.md`（新增方式二 Pip 安装 + FAQ）、更新记录 `2026-09-13-client-new-plugin-pip-install.md`、history.md 已更新。
+## [2026-10-07] FIX | 相似工单向量过期无法自愈，补全自动刷新机制
+
+- 背景：生产 3321 条有效工单中 316 条向量过期、125 条从未生成，详情页长期提示"当前工单向量已过期"且无任何自愈路径。根因叠加：2026-09-30 异步化改造（阶段3c-4批4）切相似查询到异步链路时移除了补偿刷新（当时 vectorize_ticket_async 未落地），异步零件后补齐却没接回，而唯一的同步补偿链路（详情 bundle）已无前端调用方成为死代码；AI 分析完成写 analysis_summary、手动翻译写 ai_translation 均改变向量文本但落库后不刷向量（自动分析工单入库后必然过期）；手动保存反而在事务内联同步调外部 Embedding 拖慢保存。
+- 方案：新增 `TicketVectorRefreshService`（线程池+独立会话，与案例索引同模式）统一"内容变更提交后刷新向量"：查询补偿（异步链路 missing/stale 时 await vectorize_ticket_async 后查询，失败回落提示下次重试）、AI 分析两处落库 commit 后投递后台刷新、手动翻译 commit 后内联异步刷新、手动保存 commit 后按 manualUpdate 场景投递后台刷新。删除死代码：bundle 相似部分、同步版 search_similar_tickets_by_ticket/get_ticket_embedding_context/get_similar_tickets/get_messages_services、前端无引用 getTicket/getTicketDetail。缓存修正：missing/stale/error 不写相似结果缓存（原代码与注释矛盾，会挡住补偿重试）。新增每日兜底定时任务 `rebuild_ticket_similarity_embeddings`（全量哈希幂等）。
+- 验证：pytest tests/ -k "ticket" 441 通过（补偿/缓存测试移植到异步链路）；ruff 592 与基线一致零新增；全库 grep 无被删方法残留引用；生产只读扫描确认 316 stale 样例全部为"工单内容晚于向量"，根因链路成立。
+- 风险：查询补偿把外部 Embedding 调用引入 stale 工单首次打开路径（正常百毫秒级，外部服务故障时有 catch 兜底回落提示，不可接受可降级为投任务）；后台线程刷新在进程重启时丢失，由每日兜底任务与下次查询补偿收敛；每日兜底任务需在定时任务管理页面手动配置后才生效。
+- 文档：用户说明 `web/public/docs/ticket_similarity.md`（新增"向量自动刷新"章节）、更新记录 `web/public/docs/changelog/2026-10-07-ticket-similar-vector-auto-refresh.md`、wiki `flows/ticket-similarity-case-flow.md` 与 `entities/services/ticket-domain.md` 已同步。
+
+## [2026-10-08] FEATURE | App 工单列表多维搜索与详情页全部字段查看
+
+- 背景：App 工单列表只有关键字+状态/日志AI+排序，无法按外部工单号/人员/模块Code/优先级/项目/时间范围筛选；外部工单号本质是 `ticket_no`（外部同步工单直接用外部编号作 ticket_no），后端 `ticketNo` 模糊查询早已支持但 App 未暴露，且 `keyword` 原不匹配工单编号（placeholder 与行为不符）；详情页字段常显已合适但其余字段（分类/版本/审计等）无处可看。
+- 方案：搜索区采用「搜索框 + 横向滚动筛选条 + 更多筛选抽屉」三段式（行数恒定不换行，高频一触直达、低频收抽屉）。后端：`keyword` or_ 链加入 `ticket_no`（异步/同步两处；原 4 个 LIKE OR 本就无法走索引已按行扫描，追加短文本列边际成本可忽略，无性能问题）；`TicketQueryModel` 新增 `reporter_name` 模糊（提单人此前仅 `reporter_id` 精确，与 current_assignee_name/internal_owner_name 对齐）；`TicketSummaryModel` 补齐 `categoryId/categoryName/tags/firstResponseAt/totalProcessSeconds/createBy/createTime/updateBy/updateTime`（service ID 字符串化列表加 `categoryId`，否则 int 直接校验 str 会 ValidationError；顺带修复 web 端 TicketDetailWithList 读 `totalProcessSeconds` 恒 undefined）。App：新增 `ticket-filter-drawer`（外部工单号/项目/模块Code/三类人员，人员语义=选项命中按 ID 精确、搜不到手输姓名按姓名模糊，users/options 403 自动降级；选项首次打开加载一次失败不阻断）与 `ticket-field-viewer`（复用已加载 summary 零额外请求，五组渲染/空值默认隐藏/长文本展开/外链跳转）；list.vue 筛选条改 scroll-x + 行尾「筛选」角标入口，新增优先级弹层与提交时间范围弹层（快捷区间+自定义起止日期）。
+- 验证：改动 4 个后端文件 ruff 通过（modules/ticket 存量 36 告警均在未改动文件）；`TicketSummaryModel` model_validate/camelCase 序列化实测通过；app `npm run build:h5` 构建通过。未执行真机人工回归与带库列表接口回归。
+- 风险：人员选项接口权限未放宽（`ticket:ticket:assign|workflow:edit`），无权限账号走姓名模糊降级，需 ID 精确普及可后续放宽到 `ticket:ticket:query`；keyword 行为变化对 web 端同步生效（关键字可命中工单编号，预期增强）；接口均为向后兼容扩展。
+- 文档：用户说明 `web/public/docs/mobile_app.md`（工单列表/详情章节 + 人员权限 FAQ + V1 范围）、更新记录 `web/public/docs/updates/2026-10-08-app-ticket-search-and-field-view.md`、wiki `concepts/mobile-app-architecture.md` 与 `entities/services/ticket-domain.md` 已同步。
+
+## [2026-10-08] FIX | App「查看全部字段」弹层滚动失效与穿透
+
+- 现象：弹层内容无法向上滑动，手势实际滚动下方详情页。
+- 根因：① `.tfv-scroll`（scroll-view）裸 `flex: 1`，flex 子项 `min-height: auto` 被内容撑开，自身不产生内部滚动；② 详情页为页面级原生滚动（列表页 100vh+内部 scroll-view 所以从未暴露），遮罩空白区滑动直接滚页面。
+- 修复：scroll-view 改 `flex:1; height:0` 定高；遮罩 `@touchmove.stop.prevent` + 内容区 `@touchmove.stop` 隔离；详情页模板首节点加 `<page-meta :page-style="fieldViewerVisible ? 'overflow:hidden' : ''">` 锁页面滚动（覆盖滚动到顶/底的链式穿透）。
+- 验证：`npm run build:h5` 通过，uni-page-meta 已编入详情页包；真机手感待确认。记录见 `web/public/docs/updates/2026-10-08-app-ticket-search-and-field-view.md` 修复记录。
+
+## [2026-10-08] FIX | page-meta 页面滚动锁关闭后不还原，导致详情页无法滚动（回退）
+
+- 现象：「查看全部字段」弹层关闭后详情页永久无法滚动；未打开过弹层则正常。
+- 根因：上一修复用 `<page-meta :page-style="fieldViewerVisible ? 'overflow:hidden' : ''">` 锁页面滚动，但 uni-app page-meta 的 page-style 置空串不会清除已应用的 overflow:hidden，弹层一开页面就锁死。
+- 处理：回退 page-meta；链式穿透改由弹层内部滚动器自身承担——`.tfv-scroll :deep(.uni-scroll-view) { overscroll-behavior: contain }`，只作用于弹层滚动器、不碰页面样式。touchmove 拦截与 scroll-view 定高（`flex:1; height:0`）两层修复保留。
+- 教训：uni-app page-meta 的 page-style 是单向应用、删除样式不可靠，不要用它做「开时锁、关时还原」的临时锁定。
+- 验证：build:h5 通过；产物确认 uni-page-meta 已移除、两条 CSS 规则正确；弹层滚动用户已确认恢复，页面滚动恢复待复测。
+
+## [2026-10-08] FEATURE | App 新增 QTR 定时任务管理（共用页面双作用域复用）
+
+- 背景：App 已有系统级定时任务管理（/monitor/job/*，owner_type=sys），QTR 业务定时任务（owner_type=qtr）无移动端入口；后端 /qtr/job/* 早已存在（web 端「QTR-定时任务管理」同源，链路 qtrJob_controller → module_hrm/service/job_service.py（OWNER_TYPE=qtr 门面）→ CeleryJobService 共用实现），纯前端接入即可。
+- 方案：与系统级任务共用页面 + `scope=qtr` 页面参数——两个作用域后端共用同一套 camelCase VO（module_task/celery_job_vo.py）接口形态一致，页面 onLoad 解析 scope 后装配对应 API 集（函数签名一一同构），模板/交互零改动复用；goLog 透传 scope，uni.setNavigationBarTitle 动态改标题「QTR任务/执行日志」。差异三点：数据范围（全部端点 GetDataScope(owner_user_id/owner_dept_id) 过滤 + 仅 owner_type=qtr）、权限码（列表/日志 qtr:job:list、详情与运行中快照 qtr:job:query、启停 qtr:job:edit 与系统级 changeStatus 不同、执行与取消/终止 qtr:job:run）、菜单入口按 qtr:job:list 显隐。
+- 改动：新增 app/src/api/qtrJob.js（8 个接口封装）；pages/job/list.vue 与 log.vue 双作用域改造（调用点收敛 jobApi.*/logApi，默认 scope=sys 行为不变）；constants 新增 ROUTE_QTR_JOB_LIST；ticket/list.vue 菜单加「QTR任务」项（hasPermi('qtr:job:list')）。无后端改动。
+- 验证：npm run build:h5 通过；grep 自查无残留裸 API 调用；权限码/请求体字段对照 qtrJob_controller.py 与 celery_job_vo.py 核对。未做真机联调（需测试账号绑定 qtr:job:* 权限后回归）。
+- 风险：QTR 任务数据权限过滤为服务端行为，App 不提示，用户看不到他人任务需以角色数据权限口径解释；裁剪范围与系统级一致（任务增删改/日志清理/worker-check 留 web 端）。
+- 文档：用户说明 web/public/docs/mobile_app.md（菜单六项/QTR 任务章节/FAQ/版本范围）、更新记录 web/public/docs/updates/2026-10-08-app-qtr-job-management.md、wiki concepts/mobile-app-architecture.md 已同步。
+
+## [2026-10-08] FIX | 定时任务详情弹层滑动穿透（同「全部字段」模式修复）
+
+- 现象：任务详情弹层内滑动实际滚动下方任务列表页。
+- 根因：`picker-body`（普通 view + max-height/overflow-y:auto）内容超长时内部滚动不可靠，页面为页面级原生滚动，手势直接落页面滚动；短内容弹层则因无滚动区同样带动页面。
+- 修复（app/src/pages/job/list.vue）：详情弹层 body 改 `detail-body`（80vh 定高 flex 列）+ 键值列表包 `scroll-view`（`flex:1; height:0` 定高）+ `:deep(.uni-scroll-view){overscroll-behavior:contain}` 阻断链式穿透；4 个弹层统一遮罩 `@touchmove.stop.prevent` + 内容区 `@touchmove.stop`。与 ticket-field-viewer 同一修复模式，可复用。
+- 验证：build:h5 通过；产物确认 2 条 CSS 规则 + 8 个 onTouchmove 处理器编译到位；待真机复测。
+- 备注：同类隐患排查——工单详情 AI 任务详情弹层内部区块已有 max-height 定高滚动，body 链式穿透暂未反馈，遇反馈按同模式处理。
 
 ## [2026-09-30] FEATURE | 大数据查询结果导出 xlsx/csv
 

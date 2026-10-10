@@ -500,3 +500,17 @@ class TicketVersionService:
         stmt = select(TicketVersion).where(TicketVersion.version_id.in_(version_ids))
         versions = (await db.execute(stmt)).scalars().all()
         return {version.version_id: version.version_name or version.version_key for version in versions}
+
+    @classmethod
+    def get_version_name_map_sync(cls, db: Session, version_ids: set[int]) -> dict[int, str]:
+        """批量读取版本展示名称（同步链路变体，语义与异步版一致）。
+
+        同步域调用 async 版会得到未 await 的 coroutine（返回空 dict 的假象），
+        因此同步链路必须使用本方法。
+        """
+        if not version_ids:
+            return {}
+        versions = (
+            db.query(TicketVersion).filter(TicketVersion.version_id.in_(version_ids)).all()
+        )
+        return {version.version_id: version.version_name or version.version_key for version in versions}

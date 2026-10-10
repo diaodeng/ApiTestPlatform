@@ -1,0 +1,26 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+.DS_Store
+dist
+*.local
+
+# HBuilderX/uni-app 构建产物与自动生成的隐私配置模板（本地构建生成，不入库）
+unpackage
+src/androidPrivacy.json
+
+# Editor directories and files
+.idea
+.hbuilderx
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

@@ -265,6 +265,19 @@ class TicketIssueDao:
         rows = (await db.execute(stmt)).scalars().all()
         return {row.issue_id: row for row in rows}
 
+    @classmethod
+    def list_issue_summary_by_ids_sync(cls, db: Session, issue_ids: list[int]) -> dict[int, TicketIssue]:
+        """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
+        normalized_ids = [int(item) for item in issue_ids if item]
+        if not normalized_ids:
+            return {}
+        rows = (
+            db.query(TicketIssue)
+            .filter(TicketIssue.del_flag == "0", TicketIssue.issue_id.in_(normalized_ids))
+            .all()
+        )
+        return {row.issue_id: row for row in rows}
+
 
     @classmethod
     async def get_relation(

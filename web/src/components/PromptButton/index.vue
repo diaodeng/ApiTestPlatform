@@ -6,6 +6,8 @@
     :show-after="0"
     :hide-after="0"
     :teleported="props.teleported"
+    @show="emit('show')"
+    @hide="emit('hide')"
   >
     <template #reference>
       <el-button
@@ -40,6 +42,9 @@ import * as ElementPlusIcons from '@element-plus/icons-vue'
 defineOptions({
   name: 'PromptButton'
 })
+
+/** 弹层显示/隐藏事件，供懒加载内容使用 */
+const emit = defineEmits(['show', 'hide'])
 
 const props = defineProps({
   /** 按钮文字，传空字符串则仅显示图标 */

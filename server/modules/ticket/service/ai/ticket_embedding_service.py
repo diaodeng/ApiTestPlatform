@@ -573,6 +573,17 @@ class TicketEmbeddingService:
             if isinstance(ticket.tags, list)
             else "",
         }
+        # 口径约定（2026-10-03 起）：description 只存原始内容，译文独立存 extra_data.ai_translation。
+        # 双语索引文本在此自建（原文+\n\n+【AI翻译】+\n\n+译文），与旧拼接格式字节级一致，
+        # 使 description 被外部回写覆盖后哈希保持稳定，避免向量无谓过期重算。
+        if "description" in field_map and field_map.get("description"):
+            extra_data = getattr(ticket, "extra_data", None)
+            extra_data = extra_data if isinstance(extra_data, dict) else {}
+            translated = str(extra_data.get("ai_translation") or "").strip()
+            if translated:
+                field_map["description"] = (
+                    str(field_map["description"]).strip() + "\n\n【AI翻译】\n\n" + translated
+                )
         text = "\n".join(str(field_map[key]) for key in fields if key in field_map and field_map[key])
         return cls._shrink_text_within_budget(text, max_text_chars)
 
@@ -1043,80 +1054,6 @@ class TicketEmbeddingService:
         else:
             scored = cls._search_local_hash(query_db, keyword, safe_limit, config)
         return cls._build_ticket_search_result(query_db, scored, safe_limit, config)
-
-    @classmethod
-    def get_ticket_embedding_context(
-        cls,
-        query_db: Session,
-        ticket: Ticket,
-        config: dict[str, Any] | None = None,
-        embedding_scope: str = SCOPE_SYMPTOM,
-    ) -> dict[str, Any]:
-        """
-        读取当前工单可复用的向量上下文，不触发外部 Embedding。
-        :param query_db: 数据库会话
-        :param ticket: 当前工单
-        :param config: 相似度配置
-        :return: 状态、消息、向量记录和向量身份信息
-        """
-        active_config = config or cls.get_similarity_config(query_db)
-        if not active_config.get("enabled", True):
-            return {"status": "disabled", "message": "相似工单检索未启用"}
-        provider = cls._normalize_provider(active_config.get("provider"))
-        vector_config = cls._config_for_vector_provider(active_config, provider)
-        embedding_config = vector_config.get("embedding") if isinstance(vector_config.get("embedding"), dict) else {}
-        model = str(embedding_config.get("model") or cls.MODEL)
-        version = str(embedding_config.get("version") or cls.VERSION)
-        dimension = cls._safe_int(embedding_config.get("dimension"), cls.DIMENSION, 1, 16384)
-        normalized_scope = str(embedding_scope or cls.SCOPE_SYMPTOM).strip() or cls.SCOPE_SYMPTOM
-        rca_map = TicketDao.list_rca_by_ticket_ids_sync(query_db, [ticket.ticket_id])
-        text = cls.build_ticket_text(
-            ticket,
-            rca=rca_map.get(ticket.ticket_id),
-            config=active_config,
-            scope=normalized_scope,
-        )
-        content_hash = cls._embedding_content_hash(text, {**active_config, "embeddingScope": normalized_scope})
-        record = TicketDao.get_embedding_record(
-            query_db, "ticket", ticket.ticket_id, model, version, embedding_scope=normalized_scope
-        )
-        if not record or not isinstance(record.embedding, list):
-            return {
-                "status": "missing",
-                "message": "当前工单向量未生成，等待自动刷新或手动重建后可查看相似工单。",
-                "provider": provider,
-                "model": model,
-                "version": version,
-                "dimension": dimension,
-                "contentHash": content_hash,
-            }
-        if (
-            str(record.content_hash or "") != content_hash
-            or int(record.embedding_dimension or 0) != dimension
-            or len(record.embedding) != dimension
-        ):
-            return {
-                "status": "stale",
-                "message": "当前工单向量已过期，等待自动刷新或手动重建后可查看相似工单。",
-                "provider": provider,
-                "model": model,
-                "version": version,
-                "dimension": dimension,
-                "contentHash": content_hash,
-                "record": record,
-            }
-        return {
-            "status": "ready",
-            "message": "",
-            "provider": provider,
-            "model": model,
-            "version": version,
-            "dimension": dimension,
-            "contentHash": content_hash,
-            "record": record,
-            "vector": record.embedding,
-            "config": active_config,
-        }
 
     @classmethod
     def search_tickets_by_vector(
@@ -2123,24 +2060,50 @@ class TicketEmbeddingService:
     async def search_tickets_async(cls, query_db: AsyncSession, keyword: str, limit: int = 20) -> list[dict]:
         """
         使用自然语言进行相似工单检索，严格按配置 Provider 查询，不做降级或关键词混合。
-        :param query_db: 数据库会话
+
+        会话占用说明：Embedding 外部接口与 Qdrant 检索是长耗时外部 IO（可达数分钟），
+        不能夹在请求会话中间执行——请求会话自首次查询起就 checkout 连接直到关闭，
+        夹着外部 IO 会让连接被攥住整个外部调用时长，大并发下耗尽连接池。
+        因此检索分段执行：先用独立短会话完成"读配置 + 打向量 + 相似度评分"，
+        释放短会话后再用调用方会话装配工单结果。
+        :param query_db: 数据库会话（仅用于最终的结果装配，不跨越外部 IO）
         :param keyword: 搜索文本
         :param limit: 返回数量
         :return: 带 score 的工单列表
         """
         safe_limit = min(max(limit or 20, 1), 100)
-        config = await cls.get_similarity_config_async(query_db)
+        # 阶段一：独立短会话内完成配置读取与外部向量检索，结束后立即归还连接。
+        # config 需要带出给装配阶段做阈值过滤，与评分使用同一份，保证一致性。
+        async with AsyncSessionLocal() as search_db:
+            scored, config = await cls._search_scored_ids_async(search_db, keyword, safe_limit)
+        # 阶段二：外部 IO 已结束，用调用方会话装配结果（纯查库，不触碰外部服务）。
+        return await cls._build_ticket_search_result_async(query_db, scored, safe_limit, config)
+
+    @classmethod
+    async def _search_scored_ids_async(
+        cls, search_db: AsyncSession, keyword: str, safe_limit: int
+    ) -> tuple[dict[int, float], dict[str, Any]]:
+        """
+        在给定会话内执行相似度评分（读配置 + 外部 Embedding/Qdrant + 页扫描）。
+
+        仅由 search_tickets_async 在独立短会话内调用；调用方负责会话生命周期。
+        :param search_db: 独立短会话
+        :param keyword: 搜索文本
+        :param safe_limit: 返回数量（已收敛）
+        :return: (工单ID到分数的映射, 相似度配置)；未启用时分数为空映射、配置含 enabled=False
+        """
+        config = await cls.get_similarity_config_async(search_db)
         if not config.get("enabled", True):
-            return []
+            return {}, config
         provider = cls._normalize_provider(config.get("provider"))
         logger.info(f"工单相似度检索开始: provider={provider}, keywordChars={len(keyword or '')}, limit={safe_limit}")
         if provider == cls.PROVIDER_QDRANT:
-            scored = await cls._search_qdrant_async(query_db, keyword, safe_limit, config)
+            scored = await cls._search_qdrant_async(search_db, keyword, safe_limit, config)
         elif provider == cls.PROVIDER_EMBEDDING:
-            scored = await cls._search_embedding_async(query_db, keyword, safe_limit, config)
+            scored = await cls._search_embedding_async(search_db, keyword, safe_limit, config)
         else:
-            scored = await cls._search_local_hash_async(query_db, keyword, safe_limit, config)
-        return await cls._build_ticket_search_result_async(query_db, scored, safe_limit, config)
+            scored = await cls._search_local_hash_async(search_db, keyword, safe_limit, config)
+        return scored, config
 
 
     @classmethod
@@ -2327,9 +2290,28 @@ class TicketEmbeddingService:
                 score = cls._cosine(query_vector, record.embedding)
                 if score > threshold:
                     scored[record.object_id] = max(scored.get(record.object_id, 0.0), score)
-            # 页处理完毕立即失效页内实体，防止 session 身份映射跨页累积。
-            cls._expire_session_objects(query_db)
+            # 页处理完毕立即把页内向量实体移出会话身份映射，防止跨页累积。
+            # 注意：异步链路不能 expire_all()——那会把调用方（如 AI 分析上下文
+            # 构建）已载入的工单/映射/日志记录等实体一并置为过期，后续属性访问
+            # 触发同步刷新直接抛 MissingGreenlet（2026-09-30 prod 第五次复现）；
+            # expunge 只摘除本页向量记录，与逐页释放的内存目标一致。
+            cls._expunge_page_records_async(query_db, page)
         return dict(sorted(scored.items(), key=lambda item: item[1], reverse=True)[:limit])
+
+    @staticmethod
+    def _expunge_page_records_async(query_db: AsyncSession, page: list) -> None:
+        """
+        将页内向量记录移出异步会话身份映射，异常时静默跳过（测试中可能是 mock 会话）。
+
+        :param query_db: 异步数据库会话
+        :param page: 页内向量的记录列表
+        :return: 无
+        """
+        try:
+            for record in page:
+                query_db.expunge(record)
+        except Exception:
+            pass
 
 
     @classmethod

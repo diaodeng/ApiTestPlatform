@@ -249,6 +249,15 @@
                   v-hasPermi="['system:user:edit']"
                 ></el-button>
               </el-tooltip>
+              <el-tooltip :content="scope.row.admin ? '取消管理员' : '设为管理员'" placement="top" v-if="scope.row.userId !== 1">
+                <el-button
+                  link
+                  :type="scope.row.admin ? 'warning' : 'success'"
+                  :icon="scope.row.admin ? 'RemoveFilled' : 'CirclePlusFilled'"
+                  @click="handleToggleAdmin(scope.row)"
+                  v-hasPermi="['system:user:edit']"
+                ></el-button>
+              </el-tooltip>
             </template>
           </el-table-column>
         </el-table>
@@ -428,6 +437,7 @@
 
 <script setup name="User">
   import { getToken } from '@/utils/auth';
+  import { authUserCancel, authUserSelectAll } from '@/api/system/role';
   import {
     changeUserStatus,
     listUser,
@@ -615,6 +625,26 @@
   function handleAuthRole(row) {
     const userId = row.userId;
     router.push('/system/user-auth/role/' + userId);
+  }
+  /** 设为/取消管理员快捷操作（本质绑定/解绑超管角色，后端有最后一个超管防呆） */
+  function handleToggleAdmin(row) {
+    const makeAdmin = !row.admin;
+    const action = makeAdmin ? '设为管理员' : '取消管理员';
+    const tip = makeAdmin
+      ? '确认将用户"' + row.userName + '"设为管理员？该用户将拥有系统全部权限。'
+      : '确认取消用户"' + row.userName + '"的管理员角色？系统必须保留至少一个启用状态的管理员。';
+    proxy.$modal.confirm(tip).then(() => {
+      return makeAdmin
+        ? authUserSelectAll({ roleId: 1, userIds: row.userId })
+        : authUserCancel({ roleId: 1, userIds: row.userId });
+    }).then(() => {
+      proxy.$modal.msgSuccess(action + '成功');
+      getList();
+    }).catch(error => {
+      if (error && error !== 'cancel' && error !== 'close' && error.msg) {
+        proxy.$modal.msgError(error.msg);
+      }
+    });
   }
   /** 重置密码按钮操作 */
   function handleResetPwd(row) {

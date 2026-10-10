@@ -262,6 +262,9 @@ class TicketSummaryModel(BaseModel):
     module_id: str | None = None
     module_name: str | None = None
     module_code: str | None = None
+    # 问题分类（2026-10-08 起 app 详情“全部字段”视图需要；与编辑详情口径一致，ID 字符串化）
+    category_id: str | None = None
+    category_name: str | None = None
     status: str | None = None
     issue_type_id: str | None = None
     issue_type_name: str | None = None
@@ -292,6 +295,8 @@ class TicketSummaryModel(BaseModel):
     is_problem: bool | None = None
     root_cause: str | None = None
     solution: str | None = None
+    # 工单标签（JSON 列，2026-10-08 起透出给“全部字段”视图）
+    tags: dict[str, Any] | list[str] | None = None
     source: str | None = None
     extra_data: dict[str, Any] | None = Field(default=None, description="工单扩展上下文，包含日志拉取回填提示")
     reporter_id: str | None = None
@@ -304,12 +309,20 @@ class TicketSummaryModel(BaseModel):
     internal_owner_name: str | None = None
     submit_time: Any | None = None
     started_at: Any | None = None
+    # 首次响应时间与处理总耗时（2026-10-08 起补齐；web 端列表详情弹窗此前读不到 totalProcessSeconds）
+    first_response_at: Any | None = None
+    total_process_seconds: int | None = None
     resolved_at: Any | None = None
     closed_at: Any | None = None
     processed_at: Any | None = None
     released_at: Any | None = None
     verified_at: Any | None = None
     processing_conclusion_status: str | None = None
+    # 系统审计字段（2026-10-08 起补齐，供“全部字段”视图展示）
+    create_by: str | None = None
+    create_time: Any | None = None
+    update_by: str | None = None
+    update_time: Any | None = None
     latest_log_pull: dict[str, Any] | None = None
     latest_ai_analysis: dict[str, Any] | None = None
     ai_token_summary: TicketAiTokenSummaryModel | None = None

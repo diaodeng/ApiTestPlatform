@@ -144,7 +144,13 @@ class TicketHybridSimilarityService:
         """用稳定的标题/描述词集合计算轻量关键词重合度。"""
 
         def words(ticket: Ticket) -> set[str]:
-            text = f"{ticket.title or ''} {ticket.description or ''}".casefold()
+            # 口径约定：description 只存原文，译文在 extra_data.ai_translation；
+            # 这里补拼译文，保证中文关键词能命中未翻译的原文工单。
+            extra_data = getattr(ticket, "extra_data", None)
+            extra_data = extra_data if isinstance(extra_data, dict) else {}
+            translated = str(extra_data.get("ai_translation") or "").strip()
+            description = f"{ticket.description or ''} {translated}".strip()
+            text = f"{ticket.title or ''} {description}".casefold()
             return {item for item in text.split() if len(item) >= 2}
 
         left, right = words(source), words(candidate)

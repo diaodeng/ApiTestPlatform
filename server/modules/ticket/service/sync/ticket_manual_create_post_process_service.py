@@ -122,18 +122,14 @@ class TicketManualCreatePostProcessService:
             "moduleName": ticket.module_name,
             "status": ticket.status,
         }
-        # 保存请求已内联翻译过描述时，extra_data.origin_description 才是原始文本；
-        # 同步对象必须携带原始描述，保证编排层"已有成功翻译则跳过"的查重判断命中，
-        # 避免对已翻译文本二次翻译。
-        origin_description = str(extra_data.get("origin_description") or "").strip()
-        effective_description = origin_description or ticket.description
-        raw_payload["description"] = effective_description
+        # 口径约定（2026-10-03 起）：description 只存原文，直接携带即可；
+        # 编排层"已有成功翻译则跳过"的查重依据是 extra_data.ai_translation_source_hash。
         log_pull_config = automation.log_pull_config if isinstance(automation.log_pull_config, dict) else None
         return TicketExternalSyncUpsertModel.model_validate(
             {
                 "ticket_no": ticket.ticket_no,
                 "title": ticket.title,
-                "description": effective_description,
+                "description": ticket.description,
                 "module_id": ticket.module_id,
                 "module_code": ticket.module_code,
                 "module_name": ticket.module_name,

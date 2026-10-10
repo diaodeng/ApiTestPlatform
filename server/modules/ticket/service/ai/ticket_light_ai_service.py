@@ -5,9 +5,10 @@ import re
 from datetime import date, datetime
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from config.database import SessionLocal
+from config.database import AsyncSessionLocal, SessionLocal
 from module_admin.dao.ai_provider_dao import AiProviderDao
 from module_admin.service.ai_prompt_template_service import AiPromptTemplateService
 from module_admin.service.ai_provider_capability_service import AiProviderCapabilityService
@@ -731,12 +732,8 @@ class TicketLightAiService:
         messages = timeline.get("messages") or []
         events = timeline.get("events") or []
         ai_payload = ticket.ai_analysis if isinstance(ticket.ai_analysis, dict) else {}
-        origin_description = (
-            str(ticket.extra_data.get("origin_description") or "").strip()
-            if isinstance(ticket.extra_data, dict)
-            else ""
-        )
-        description = origin_description or str(getattr(ticket, "description", "") or "").strip()
+        # 口径约定（2026-10-03 起）：description 即原文
+        description = str(getattr(ticket, "description", "") or "").strip()
         current_root_cause = (
             getattr(ticket, "root_cause", None)
             or getattr(rca, "root_cause_detail", None)
@@ -939,16 +936,13 @@ class TicketLightAiService:
             return {}, {"provider_code": "", "prompt_code": "", "skipped": True}
         provider_code, model_name, prompt_code = cls._resolve_task_settings(db, "knowledgeConfig")
         context_text = cls._build_knowledge_context(ticket, timeline)
-        extra_data = getattr(ticket, "extra_data", None)
-        origin_description = (
-            str(extra_data.get("origin_description") or "").strip() if isinstance(extra_data, dict) else ""
-        )
+        # 口径约定（2026-10-03 起）：description 即原文，不再读 extra_data.origin_description
         request_payload = {
             "ticketNo": getattr(ticket, "ticket_no", None),
             "title": getattr(ticket, "title", None),
             "versionKey": getattr(ticket, "version_key", None),
             "contextText": context_text,
-            "originDescription": origin_description,
+            "originDescription": str(getattr(ticket, "description", "") or "").strip(),
         }
         if not provider_code or not prompt_code:
             execution_id = cls._write_execution_record(
@@ -2013,20 +2007,244 @@ class TicketLightAiService:
                 "error": str(exc),
             }
 
-        combined_text = "\n\n".join(
-            [
-                origin_text,
-                "【AI翻译】",
-                translated_text,
-            ]
-        )
-        return combined_text, {
+        # 口径约定：description 只存原始内容，译文独立存 extra_data.ai_translation；
+        # 双语拼接（原文+【AI翻译】+译文）由向量化链路在构建索引文本时自建，不落库。
+        return translated_text, {
             "provider_code": provider_code,
             "prompt_code": prompt_code,
             "translated_text": translated_text,
             "token_usage": token_usage,
         }
 
+    @classmethod
+    async def _write_execution_record_async(cls, *, execution_data: dict[str, Any]) -> int | None:
+        """
+        新增轻量 AI 审计记录（异步版）。
+
+        使用独立异步短会话写审计，与调用方请求会话解耦；审计失败不阻断翻译主流程。
+        :param execution_data: 审计数据
+        :return: 审计ID，失败返回None
+        """
+        try:
+            async with AsyncSessionLocal() as audit_db:
+                result = await AiTaskExecutionService.add_ai_task_execution_services_async(audit_db, execution_data)
+                if not result.is_success or not result.result:
+                    return None
+                return getattr(result.result, "execution_id", None)
+        except Exception as exc:
+            logger.warning(f"轻量AI审计记录写入失败: error={exc}")
+            return None
+
+    @classmethod
+    async def _finish_execution_record_async(
+        cls,
+        execution_id: int | None,
+        *,
+        status: str,
+        response_payload: Any = None,
+        response_text: str | None = None,
+        token_usage: dict[str, Any] | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        """
+        更新轻量 AI 审计记录（异步版），使用独立异步短会话，失败仅告警。
+
+        :param execution_id: 审计ID
+        :param status: 执行状态
+        :param response_payload: 响应载荷
+        :param response_text: 原始响应文本
+        :param token_usage: Token用量
+        :param error_message: 错误信息
+        :return: 无
+        """
+        if not execution_id:
+            return
+        try:
+            async with AsyncSessionLocal() as audit_db:
+                await AiTaskExecutionService.update_ai_task_execution_services_async(
+                    audit_db,
+                    execution_id,
+                    {
+                        "status": status,
+                        "response_payload": (
+                            cls._json_safe_value(response_payload) if response_payload is not None else None
+                        ),
+                        "response_text": response_text,
+                        "token_usage": cls._json_safe_value(token_usage) if token_usage is not None else None,
+                        "error_message": error_message,
+                    },
+                )
+        except Exception as exc:
+            logger.warning(f"轻量AI审计记录[{execution_id}]更新失败: {exc}")
+
+    @classmethod
+    async def translate_ticket_description_async(
+        cls,
+        db: AsyncSession,
+        *,
+        title: str,
+        content: str,
+        source_type: str = "ticket",
+        source_id: int | None = None,
+        source_ref: str | None = None,
+        current_user_name: str | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        """
+        翻译工单内容并返回拼接后的描述文本（异步主方法，语义与同步版逐行对齐）。
+
+        与同步版的关键差异：配置读取、Provider 查询、提示词查询全部走异步 DAO；
+        LLM 调用走 _call_model_api_async（httpx.AsyncClient，事件循环内零线程桥接）；
+        审计记录写独立异步短会话，不占用调用方请求会话的连接。
+        :param db: 异步数据库会话
+        :param title: 工单标题
+        :param content: 工单原文
+        :param source_type: 来源类型
+        :param source_id: 来源ID
+        :param source_ref: 来源引用
+        :param current_user_name: 当前用户名称
+        :return: (翻译后内容, 元信息)
+        """
+        origin_text = str(content or "").strip()
+        if not origin_text:
+            logger.info(
+                f"工单轻量翻译跳过: 原文为空, source_type={source_type}, source_id={source_id}, source_ref={source_ref}"
+            )
+            return "", {}
+        if not await TicketSyncAiConfigService.is_enabled_async(db, "translateConfig"):
+            logger.info(
+                f"工单轻量翻译跳过: 总开关关闭, source_type={source_type}, "
+                f"source_id={source_id}, source_ref={source_ref}"
+            )
+            return origin_text, {"provider_code": "", "prompt_code": "", "translated_text": "", "skipped": True}
+        provider_code, model_name, prompt_code = await TicketSyncAiConfigService.resolve_task_settings_async(
+            db, "translateConfig"
+        )
+        if not provider_code or not prompt_code:
+            logger.info(
+                f"工单轻量翻译跳过: provider/prompt 未配置, provider={provider_code or '-'}, "
+                f"prompt={prompt_code or '-'}, source_ref={source_ref}"
+            )
+            execution_id = await cls._write_execution_record_async(
+                execution_data=cls._build_execution_payload(
+                    task_type="ticket_translate",
+                    task_name="工单轻量翻译",
+                    source_type=source_type,
+                    source_id=source_id,
+                    source_ref=source_ref,
+                    status="skipped",
+                    error_message="未配置翻译Provider或提示词",
+                    request_payload={"title": title, "content": origin_text},
+                    created_by_name=current_user_name,
+                ),
+            )
+            await cls._finish_execution_record_async(
+                execution_id, status="skipped", error_message="未配置翻译Provider或提示词"
+            )
+            return origin_text, {"provider_code": provider_code, "prompt_code": prompt_code, "translated_text": ""}
+        provider = await AiProviderDao.get_ai_provider_by_code_async(db, provider_code)
+        if not provider or not bool(getattr(provider, "enabled", True)):
+            logger.warning(f"工单翻译跳过：Provider{provider_code}不存在或已停用")
+            execution_id = await cls._write_execution_record_async(
+                execution_data=cls._build_execution_payload(
+                    task_type="ticket_translate",
+                    task_name="工单轻量翻译",
+                    source_type=source_type,
+                    source_id=source_id,
+                    source_ref=source_ref,
+                    provider_code=provider_code,
+                    prompt_code=prompt_code,
+                    status="skipped",
+                    error_message="Provider不存在或已停用",
+                    request_payload={"title": title, "content": origin_text},
+                    created_by_name=current_user_name,
+                ),
+            )
+            await cls._finish_execution_record_async(
+                execution_id, status="skipped", error_message="Provider不存在或已停用"
+            )
+            return origin_text, {"provider_code": provider_code, "prompt_code": prompt_code, "translated_text": ""}
+
+        prompt_templates = await AiPromptTemplateService.get_prompt_template_texts_by_codes_async(db, [prompt_code])
+        if not prompt_templates:
+            logger.warning(f"工单翻译跳过：未找到提示词模板{prompt_code}")
+            execution_id = await cls._write_execution_record_async(
+                execution_data=cls._build_execution_payload(
+                    task_type="ticket_translate",
+                    task_name="工单轻量翻译",
+                    source_type=source_type,
+                    source_id=source_id,
+                    source_ref=source_ref,
+                    provider_code=provider_code,
+                    prompt_code=prompt_code,
+                    model_name=str(getattr(provider, "default_model", "") or "").strip() or None,
+                    base_url=str(getattr(provider, "base_url", "") or "").strip() or None,
+                    status="skipped",
+                    error_message="未找到提示词模板",
+                    request_payload={"title": title, "content": origin_text},
+                    created_by_name=current_user_name,
+                ),
+            )
+            await cls._finish_execution_record_async(execution_id, status="skipped", error_message="未找到提示词模板")
+            return origin_text, {"provider_code": provider_code, "prompt_code": prompt_code, "translated_text": ""}
+        prompt_template = prompt_templates[0]
+        system_prompt = AiPromptTemplateService.render_prompt_text(
+            prompt_template["promptContent"],
+            {"content": origin_text},
+        )
+        user_prompt = cls._build_translation_prompt(title, origin_text)
+        execution_id = await cls._write_execution_record_async(
+            execution_data=cls._build_execution_payload(
+                task_type="ticket_translate",
+                task_name="工单轻量翻译",
+                source_type=source_type,
+                source_id=source_id,
+                source_ref=source_ref,
+                provider_code=provider_code,
+                prompt_code=prompt_code,
+                model_name=str(getattr(provider, "default_model", "") or "").strip() or None,
+                base_url=str(getattr(provider, "base_url", "") or "").strip() or None,
+                request_payload={
+                    "title": title,
+                    "content": origin_text,
+                    "system_prompt": system_prompt,
+                    "user_prompt": user_prompt,
+                },
+                status="running",
+                created_by_name=current_user_name,
+            ),
+        )
+        try:
+            translated_text, token_usage = await cls._call_model_api_async(
+                provider=provider,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                model_name=model_name if model_name else None,
+            )
+            await cls._finish_execution_record_async(
+                execution_id,
+                status="success",
+                response_text=translated_text,
+                response_payload={"translatedText": translated_text},
+                token_usage=token_usage,
+            )
+        except Exception as exc:
+            logger.warning(f"工单翻译失败，已回退原文: {exc}")
+            await cls._finish_execution_record_async(execution_id, status="failed", error_message=str(exc))
+            return origin_text, {
+                "provider_code": provider_code,
+                "prompt_code": prompt_code,
+                "translated_text": "",
+                "error": str(exc),
+            }
+
+        # 口径约定：description 只存原始内容，译文独立存 extra_data.ai_translation；
+        # 双语拼接（原文+【AI翻译】+译文）由向量化链路在构建索引文本时自建，不落库。
+        return translated_text, {
+            "provider_code": provider_code,
+            "prompt_code": prompt_code,
+            "translated_text": translated_text,
+            "token_usage": token_usage,
+        }
 
     @classmethod
     async def _call_model_api_async(

@@ -127,9 +127,10 @@ class TicketLogPostProcessService:
         if not ticket:
             return ""
         if ticket.affected_version_id:
-            current_version_key = TicketVersionService.get_version_name_map(db, {ticket.affected_version_id}).get(
-                ticket.affected_version_id, ""
-            )
+            # 同步链路必须用同步版；async 版不 await 会得到空结果假象。
+            current_version_key = TicketVersionService.get_version_name_map_sync(
+                db, {ticket.affected_version_id}
+            ).get(ticket.affected_version_id, "")
             logger.info(
                 f"日志下载完成后版本提取跳过，ticket_id={ticket_id}，record_id={record_id}，"
                 f"reason=工单已有发生版本，version_key={current_version_key}"
@@ -142,7 +143,9 @@ class TicketLogPostProcessService:
             return ""
         ticket.update_by = "system"
         ticket.update_time = datetime.now()
-        TicketVersionService.assign_detected_ticket_version(
+        # 本方法为同步实现（由 Celery/后台线程调用），必须调用同步版 assign；
+        # 误调 async 版会返回未 await 的 coroutine，版本回写静默失效。
+        TicketVersionService.assign_detected_ticket_version_sync(
             db,
             ticket,
             version_type="affected",

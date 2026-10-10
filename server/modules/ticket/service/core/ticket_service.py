@@ -54,6 +54,7 @@ from modules.ticket.service.ai.ticket_light_ai_service import TicketLightAiServi
 from modules.ticket.service.ai.ticket_prompt_service import TicketPromptService
 from modules.ticket.service.ai.ticket_similarity_case_service import TicketSimilarityCaseService
 from modules.ticket.service.ai.ticket_similarity_query_service import TicketSimilarityQueryService
+from modules.ticket.service.ai.ticket_vector_refresh_service import TicketVectorRefreshService
 from modules.ticket.service.collaboration.ticket_comment_core_service import TicketCommentCoreService
 from modules.ticket.service.collaboration.ticket_message_sync_service import TicketMessageSyncService
 from modules.ticket.service.core.ticket_processing_metric_service import TicketProcessingMetricService
@@ -155,33 +156,15 @@ def _text_sha256(value: Any) -> str:
     return hashlib.sha256(str(value or "").strip().encode("utf-8")).hexdigest()
 
 
-def _extract_ticket_origin_description(extra_data: Any) -> str:
-    """
-    从工单扩展信息中提取原始描述。
-    :param extra_data: 工单扩展字段
-    :return: 原始描述
-    """
-    if not isinstance(extra_data, dict):
-        return ""
-    return str(extra_data.get("origin_description") or "").strip()
-
-
 def _resolve_ticket_original_description(ticket: Ticket) -> str:
     """
-    解析工单原始描述，优先使用扩展字段中保存的原文。
+    获取工单原始描述。
+    口径约定（2026-10-03 起）：description 只存原始内容，直接取字段；
+    译文独立存 extra_data.ai_translation，不再需要任何拼接/拆分兼容。
     :param ticket: 工单对象
     :return: 工单原始描述
     """
-    extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
-    origin_description = str(
-        extra_data.get("origin_description") or extra_data.get("original_description") or ""
-    ).strip()
-    if origin_description:
-        return origin_description
-    description = str(ticket.description or "").strip()
-    if "【AI翻译】" in description:
-        return description.split("【AI翻译】", 1)[0].strip()
-    return description
+    return str(ticket.description or "").strip()
 
 
 def _extract_ticket_sync_summary(extra_data: Any) -> dict[str, Any] | None:
@@ -514,13 +497,8 @@ class TicketService:
         if isinstance(sync_summary, dict) and sync_summary.get("externalCreateTime"):
             item["externalCreateTime"] = sync_summary.get("externalCreateTime")
         item["processingConclusionStatus"] = "processed" if item.get("processedAt") else "unprocessed"
-        origin_description = str(
-            (extra_data or {}).get("origin_description") or (extra_data or {}).get("original_description") or ""
-        ).strip()
-        description = str(item.get("description") or "").strip()
-        if not origin_description and "【AI翻译】" in description:
-            origin_description = description.split("【AI翻译】", 1)[0].strip()
-        item["originalDescription"] = origin_description or description
+        # 口径约定（2026-10-03 起）：description 即原文，译文独立存 ai_translation
+        item["originalDescription"] = str(item.get("description") or "").strip()
         item["aiTranslation"] = (extra_data or {}).get("ai_translation") or ""
         item["aiTranslationProviderCode"] = (extra_data or {}).get("ai_translation_provider_code") or ""
         item["aiTranslationPromptCode"] = (extra_data or {}).get("ai_translation_prompt_code") or ""
@@ -584,6 +562,75 @@ class TicketService:
                     HrmModule.status == QtrDataStatusEnum.normal.value,
                 )
                 module = (await query_db.execute(module_stmt)).scalars().first()
+                if module:
+                    item["moduleCode"] = str(getattr(module, "module_code", "") or "").strip()
+            except Exception:
+                pass
+        return item
+
+    @classmethod
+    def _attach_issue_summary_sync(cls, query_db: Session, items: list[dict[str, Any]]) -> None:
+        """
+        为工单列表或详情补充归属问题实例摘要字段（同步链路变体，流程与异步版逐行对齐）。
+        :param query_db: 数据库会话
+        :param items: 工单字典列表
+        :return: 无
+        """
+        issue_ids = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            issue_id = item.get("issueId") or item.get("issue_id")
+            if issue_id and issue_id not in issue_ids:
+                issue_ids.append(issue_id)
+        issue_map = TicketIssueDao.list_issue_summary_by_ids_sync(query_db, issue_ids)
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            issue = issue_map.get(item.get("issueId") or item.get("issue_id"))
+            if issue:
+                item["issueNo"] = issue.issue_no
+                item["issueTitle"] = issue.title
+                item["issueStatus"] = issue.status
+                item["issueAffectedTicketCount"] = issue.affected_ticket_count
+                item["issue"] = CamelCaseUtil.transform_result(issue)
+            else:
+                item["issueNo"] = item.get("issueNo") or ""
+                item["issueTitle"] = item.get("issueTitle") or ""
+
+    @classmethod
+    def _attach_relation_codes_sync(cls, query_db: Session, item: dict[str, Any]) -> dict[str, Any]:
+        """
+        根据项目/模块ID补充业务码，供外部同步链路传递（同步链路变体，流程与异步版逐行对齐）。
+        """
+        project_id = item.get("projectId") or item.get("project_id")
+        if project_id is not None:
+            try:
+                project = (
+                    query_db.query(HrmProject)
+                    .filter(
+                        HrmProject.project_id == int(project_id),
+                        HrmProject.status == QtrDataStatusEnum.normal.value,
+                        HrmProject.del_flag == "0",
+                    )
+                    .first()
+                )
+                if project:
+                    item["projectCode"] = str(getattr(project, "project_code", "") or "").strip()
+            except Exception:
+                pass
+
+        module_id = item.get("moduleId") or item.get("module_id")
+        if module_id is not None:
+            try:
+                module = (
+                    query_db.query(HrmModule)
+                    .filter(
+                        HrmModule.module_id == int(module_id),
+                        HrmModule.status == QtrDataStatusEnum.normal.value,
+                    )
+                    .first()
+                )
                 if module:
                     item["moduleCode"] = str(getattr(module, "module_code", "") or "").strip()
             except Exception:
@@ -1095,9 +1142,11 @@ class TicketService:
                 if translation_meta.get("skipped"):
                     data["description"] = original_description
                 elif str(translation_meta.get("translated_text") or "").strip():
-                    data["description"] = translated_description
-                    extra_data["origin_description"] = original_description
+                    # 口径约定（2026-10-03 起）：description 只存原始内容，
+                    # 译文仅写入 extra_data.ai_translation，不再拼接进 description。
+                    # source_hash 是后处理链路"已有成功翻译则跳过"查重的唯一依据。
                     extra_data["ai_translation"] = str(translation_meta.get("translated_text") or "").strip()
+                    extra_data["ai_translation_source_hash"] = _text_sha256(original_description)
                     if translation_meta.get("provider_code"):
                         extra_data["ai_translation_provider_code"] = translation_meta.get("provider_code")
                     if translation_meta.get("prompt_code"):
@@ -1259,6 +1308,30 @@ class TicketService:
         return result
 
     @classmethod
+    def get_ticket_detail_services_sync(cls, query_db: Session, ticket_id: int) -> dict | None:
+        """
+        获取工单详情（同步链路变体，供未迁移的同步域如外部工单同步使用）。
+
+        流程与异步主方法逐行对齐；协同消息、快照和相似推荐 bundle 未包含，
+        与异步主方法保持一致（该部分由详情接口另行经线程池组装）。
+        :param query_db: 数据库会话
+        :param ticket_id: 工单ID
+        :return: 工单详情
+        """
+        ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
+        if not ticket:
+            return None
+        result = CamelCaseUtil.transform_result(ticket)
+        cls._decorate_ticket_item(result)
+        TicketVersionService.attach_ticket_version_labels_sync(query_db, [result])
+        cls._attach_issue_summary_sync(query_db, [result])
+        cls._attach_relation_codes_sync(query_db, result)
+        result["latestLogPull"] = TicketLogPullService.get_latest_summary_sync(query_db, ticket_id)
+        result["latestAiAnalysis"] = TicketAiAnalysisService.get_latest_summary_sync(query_db, ticket_id)
+        result["aiPromptLayers"] = TicketPromptService.resolve_prompt_layers_sync(query_db, ticket)
+        return result
+
+    @classmethod
     def update_ticket(
         cls, query_db: Session, ticket_object: TicketUpdateModel, current_user: CurrentUserModel
     ) -> CrudResponseModel:
@@ -1282,10 +1355,8 @@ class TicketService:
             data.pop("issue_title", None)
             auto_translate = _extract_ticket_manual_automation_config(data)
             need_log_pull, log_pull_config = _extract_ticket_automation_config(data)
-            ticket_extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
-            original_description = str(
-                data.get("description") or ticket_extra_data.get("origin_description") or ""
-            ).strip()
+            # 口径约定（2026-10-03 起）：description 只存原文，编辑时原样取字段
+            original_description = str(data.get("description") or ticket.description or "").strip()
             detected_version_key = cls._extract_version_key_from_text(
                 "\n".join([str(data.get("title") or ticket.title or "").strip(), original_description]).strip()
             )
@@ -1319,9 +1390,11 @@ class TicketService:
                 if translation_meta.get("skipped"):
                     data["description"] = original_description
                 elif str(translation_meta.get("translated_text") or "").strip():
-                    data["description"] = translated_description
-                    extra_data["origin_description"] = original_description
+                    # 口径约定（2026-10-03 起）：description 只存原始内容，
+                    # 译文仅写入 extra_data.ai_translation，不再拼接进 description。
+                    # source_hash 是后处理链路"已有成功翻译则跳过"查重的唯一依据。
                     extra_data["ai_translation"] = str(translation_meta.get("translated_text") or "").strip()
+                    extra_data["ai_translation_source_hash"] = _text_sha256(original_description)
                     if translation_meta.get("provider_code"):
                         extra_data["ai_translation_provider_code"] = translation_meta.get("provider_code")
                     if translation_meta.get("prompt_code"):
@@ -1367,10 +1440,6 @@ class TicketService:
                     version_key=detected_version_key,
                     source="manual",
                 )
-            try:
-                TicketEmbeddingService.vectorize_ticket_for_scene(query_db, refreshed_ticket, "manualUpdate")
-            except Exception as exc:
-                logger.warning(f"工单[{ticket.ticket_id}]手动更新后向量刷新失败: {exc}")
             TicketDao.add_event_sync(
                 query_db,
                 TicketEvent(
@@ -1383,6 +1452,11 @@ class TicketService:
                 ),
             )
             query_db.commit()
+            # 向量刷新移出保存事务：原先内联同步调用外部 Embedding 会拖慢保存接口。
+            # 提交后按 manualUpdate 场景投递后台刷新（独立会话、哈希幂等，内容未变零外部调用）。
+            TicketVectorRefreshService.submit_ticket_vector_refresh(
+                ticket.ticket_id, scene="manualUpdate", source="manual_update"
+            )
             return CrudResponseModel(is_success=True, message="更新成功")
         except Exception:
             query_db.rollback()
@@ -1394,7 +1468,11 @@ class TicketService:
     ) -> CrudResponseModel:
         """
         手动翻译工单描述，并将原文与译文分别保存到扩展字段。
-        :param query_db: 数据库会话
+
+        实现说明：轻量 AI 翻译链路已异步化（translate_ticket_description_async），
+        本接口直 await 完成读取工单、翻译、保存和事件的整段事务，不再线程池桥接，
+        LLM 调用期间不占用请求会话以外的线程资源。
+        :param query_db: 异步数据库会话
         :param ticket_id: 工单ID
         :param current_user: 当前登录用户
         :return: 翻译结果和刷新后的工单详情
@@ -1402,11 +1480,12 @@ class TicketService:
         ticket = await TicketDao.get_ticket_by_id(query_db, ticket_id)
         if not ticket:
             return CrudResponseModel(is_success=False, message="工单不存在")
+        # description 已收敛为纯原文，直接取字段；兼容函数保留一版待迁移确认后删除
         original_description = _resolve_ticket_original_description(ticket)
         if not original_description:
             return CrudResponseModel(is_success=False, message="当前工单描述为空，无法翻译")
         try:
-            translated_description, translation_meta = TicketLightAiService.translate_ticket_description(
+            translated_text, translation_meta = await TicketLightAiService.translate_ticket_description_async(
                 query_db,
                 title=str(ticket.title or "").strip(),
                 content=original_description,
@@ -1427,24 +1506,24 @@ class TicketService:
                     message = "未获取到自动翻译配置或翻译总开关未开启，请先配置翻译 Provider、提示词并开启翻译"
                 return CrudResponseModel(is_success=False, message=message or "翻译未生成有效内容")
             extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
-            extra_data["origin_description"] = original_description
             extra_data["ai_translation"] = translated_text
             extra_data["ai_translation_source_hash"] = _text_sha256(original_description)
             if translation_meta.get("provider_code"):
                 extra_data["ai_translation_provider_code"] = translation_meta.get("provider_code")
             if translation_meta.get("prompt_code"):
                 extra_data["ai_translation_prompt_code"] = translation_meta.get("prompt_code")
+            # 口径约定（2026-10-03 起）：description 只存原始内容，译文独立存放；
+            # 双语索引文本由向量化链路按 extra_data 自建，这里不再回写 description。
             await TicketDao.update_ticket(
                 query_db,
                 ticket.ticket_id,
                 {
-                    "description": translated_description,
                     "extra_data": extra_data,
                     "update_by": _user_name(current_user),
                     "update_time": datetime.now(),
                 },
             )
-            TicketDao.add_event_sync(
+            await TicketDao.add_event(
                 query_db,
                 TicketEvent(
                     ticket_id=ticket.ticket_id,
@@ -1458,11 +1537,16 @@ class TicketService:
                     },
                 ),
             )
-            query_db.commit()
+            await query_db.commit()
+            # 译文参与向量文本（双语索引拼接 ai_translation），翻译提交后刷新 symptom 向量，
+            # 避免向量哈希过期导致相似工单不可用；翻译接口本身是慢接口，内联 await 刷新可接受。
+            await TicketVectorRefreshService.refresh_ticket_vector_async(
+                query_db, ticket.ticket_id, source="manual_translation"
+            )
             detail = await cls.get_ticket_detail_services(query_db, ticket.ticket_id)
             return CrudResponseModel(is_success=True, message="翻译成功", result=detail)
         except Exception:
-            query_db.rollback()
+            await query_db.rollback()
             raise
 
     @classmethod
@@ -2063,7 +2147,11 @@ class TicketService:
     @classmethod
     def get_ticket_messages_bundle_sync(cls, query_db: Session, ticket_id: int) -> dict:
         """
-        组装详情页协同消息、ACR快照和相似工单推荐（同步域，供详情接口经线程池调用）。
+        组装详情页协同消息和ACR快照（同步域，供详情接口经线程池调用）。
+
+        说明：相似工单推荐已迁移到 /ticket/{id}/similar-tickets 接口（异步链路，
+        向量缺失/过期时由该链路补偿刷新）。bundle 不再承载相似工单查询，
+        避免保留第二条会触发外部 Embedding 的补偿路径。
         :param query_db: 数据库会话
         :param ticket_id: 工单ID
         :return: bundle 字典；工单不存在时返回空 bundle
@@ -2071,48 +2159,19 @@ class TicketService:
         ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
         if not ticket:
             return {}
-        similarity_result = TicketSimilarityQueryService.search_similar_tickets_by_ticket(query_db, ticket_id, limit=5)
         snapshots = TicketDao.list_snapshots_sync(query_db, ticket_id)
         return {
             "messages": CamelCaseUtil.transform_result(TicketDao.list_messages_sync(query_db, ticket_id)),
             "snapshots": CamelCaseUtil.transform_result(snapshots),
             "latestSnapshot": CamelCaseUtil.transform_result(snapshots[0]) if snapshots else None,
-            "similarTickets": similarity_result.get("similarTickets") or [],
-            "similarEmbeddingStatus": similarity_result.get("similarEmbeddingStatus") or "disabled",
-            "similarEmbeddingMessage": similarity_result.get("similarEmbeddingMessage") or "",
-        }
-
-    @classmethod
-    def get_messages_services(cls, query_db: Session, ticket_id: int) -> dict | None:
-        """
-        获取工单协同消息、ACR快照和相似工单推荐。
-        :param query_db: 数据库会话
-        :param ticket_id: 工单ID
-        :return: 消息流、快照、最新快照和相似工单
-        """
-        ticket = TicketDao.get_ticket_by_id_sync(query_db, ticket_id)
-        if not ticket:
-            return None
-        similarity_result = TicketSimilarityQueryService.search_similar_tickets_by_ticket(query_db, ticket_id, limit=5)
-        snapshots = TicketDao.list_snapshots_sync(query_db, ticket_id)
-        return {
-            "messages": CamelCaseUtil.transform_result(TicketDao.list_messages_sync(query_db, ticket_id)),
-            "snapshots": CamelCaseUtil.transform_result(snapshots),
-            "latestSnapshot": CamelCaseUtil.transform_result(snapshots[0]) if snapshots else None,
-            "similarTickets": similarity_result.get("similarTickets") or [],
-            "symptomTickets": similarity_result.get("symptomTickets") or [],
-            "caseTickets": similarity_result.get("caseTickets") or [],
-            "similarEmbeddingStatus": similarity_result.get("similarEmbeddingStatus") or "disabled",
-            "similarEmbeddingMessage": similarity_result.get("similarEmbeddingMessage") or "",
         }
 
     @classmethod
     async def get_messages_services_async(cls, query_db: AsyncSession, ticket_id: int) -> dict | None:
         """
-        获取工单协同消息、ACR快照和相似工单推荐（异步主方法，流程与同步版逐行对齐）。
+        获取工单协同消息、ACR快照和相似工单推荐（异步主方法）。
 
-        与同步版差异：相似工单查询使用异步变体，向量缺失/过期时不做补偿刷新
-        （补偿刷新依赖同步外发 Embedding/Qdrant），直接返回状态由前端引导重建。
+        相似工单查询走异步链路：向量缺失/过期时由该链路在异步域内补偿刷新后查询。
         :param query_db: 异步数据库会话
         :param ticket_id: 工单ID
         :return: 消息流、快照、最新快照和相似工单
@@ -2568,7 +2627,8 @@ class TicketService:
             f"- {item.create_time:%Y-%m-%d %H:%M:%S} [{item.role}/{item.message_type}] {item.content}"
             for item in messages[-20:]
         ]
-        origin_description = _extract_ticket_origin_description(ticket.extra_data) or ticket.description or ""
+        # 口径约定（2026-10-03 起）：description 即原文
+        origin_description = ticket.description or ""
         symptom = (
             ai_case_data.get("symptom")
             or getattr(rca, "symptom", None)

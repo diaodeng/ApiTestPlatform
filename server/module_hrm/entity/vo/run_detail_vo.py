@@ -46,6 +46,32 @@ class RunDetailQueryModel(QueryModel, HrmRunListModel):
     run_type: Any = None
     report_id: Any = None
     run_name: str | None = None
+    # 执行开始时间范围（YYYY-MM-DD，与通用 begin_time/end_time 同口径，DAO 按日闭区间过滤 run_start_time）
+    detail_begin_time: Optional[str] = None
+    detail_end_time: Optional[str] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_detail_time_range(cls, data):
+        """
+        归一化明细时间范围查询参数：兼容空字符串；detailId 兼容空字符串转 None。
+
+        :param data: 原始查询参数
+        :return: 归一化后的查询参数
+        """
+        if not isinstance(data, dict):
+            return data
+        normalized = dict(data)
+        # detailId 为空字符串时置 None，避免被当成 0 参与查询
+        detail_id = normalized.get('detailId')
+        if isinstance(detail_id, str) and not detail_id.strip():
+            normalized['detailId'] = None
+        # 时间参数空字符串统一转 None，避免 strptime 报错
+        for key in ('detailBeginTime', 'detailEndTime'):
+            value = normalized.get(key)
+            if isinstance(value, str) and not value.strip():
+                normalized[key] = None
+        return normalized
 
 
 class HrmRunDetailModel(HrmRunListModel):

@@ -55,6 +55,17 @@ def run_app() -> int:
     bridge = Bridge(window_holder)
     bridge_holder["bridge"] = bridge
 
+    # 启动自动连接：auto_connect 开启时在窗口创建前后台发起 Agent 连接
+    # （连接准备为后台线程，不阻塞窗口）；关闭/未配服务器只记日志跳过。
+    try:
+        import threading
+
+        threading.Thread(
+            target=bridge.agent.try_auto_connect_on_startup, name="agent-auto-connect", daemon=True
+        ).start()
+    except Exception as e:
+        logger.warning(f"启动自动连接调度失败（不影响主功能）: {e}")
+
     window = webview.create_window(
         "QTRClient",
         str(entry),

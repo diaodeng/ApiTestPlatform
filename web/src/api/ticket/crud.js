@@ -48,14 +48,6 @@ export function searchTicketNaturalLanguage(query) {
   });
 }
 
-// 查询工单详情
-export function getTicket(ticketId) {
-  return request({
-    url: `/ticket/${ticketId}`,
-    method: 'get',
-  });
-}
-
 // 新增工单
 export function addTicket(data) {
   return request({

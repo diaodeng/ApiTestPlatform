@@ -35,6 +35,7 @@ from modules.ticket.service.sync.ticket_sync_field_mapping_service import (
     TicketSyncFieldMappingService,
 )
 from modules.ticket.service.sync.ticket_sync_payload_service import TicketSyncPayloadService
+from modules.ticket.util.sync_state_util import SyncStateUtil
 from modules.ticket.util.sync_util import SyncUtil
 from modules.ticket.util.ticket_common_util import normalize_ticket_version_key
 from modules.ticket.util.ticket_common_util import user_name as _user_name
@@ -494,49 +495,8 @@ class TicketSyncAutomationService:
             return [cls._json_safe_value(item) for item in value]
         return value
 
-    @classmethod
-    def mark_automation_step(
-        cls,
-        meta: dict[str, Any],
-        *,
-        step: str,
-        status: str,
-        detail: dict[str, Any] | None = None,
-        error: str | None = None,
-    ) -> dict[str, Any]:
-        """
-        更新同步自动化步骤状态。
-        :param meta: 同步元数据。
-        :param step: 步骤名称。
-        :param status: 步骤状态。
-        :param detail: 步骤详情。
-        :param error: 错误信息。
-        :return: 更新后的同步元数据。
-        """
-        sync_state = meta.get("sync_state") if isinstance(meta.get("sync_state"), dict) else {}
-        automation = sync_state.get("automation") if isinstance(sync_state.get("automation"), dict) else {}
-        steps = automation.get("steps") if isinstance(automation.get("steps"), dict) else {}
-        previous = steps.get(step) if isinstance(steps.get(step), dict) else {}
-        steps[step] = {
-            **previous,
-            "status": status,
-            "updated_at": SyncUtil.now_iso(),
-            "detail": cls._json_safe_value(detail),
-            "error": error,
-        }
-        automation["steps"] = steps
-        automation["current_step"] = step
-        if error:
-            automation["last_error"] = error
-        if status == "failed":
-            automation["status"] = "failed"
-        elif any((item or {}).get("status") in {"queued", "running", "submitted"} for item in steps.values()):
-            automation["status"] = "running"
-        else:
-            automation["status"] = "completed"
-        sync_state["automation"] = automation
-        meta["sync_state"] = sync_state
-        return meta
+    # mark_automation_step 已下沉到 modules.ticket.util.sync_state_util.SyncStateUtil
+    # （2026-10-07 日志拉取失败收敛链路需要复用，log_pull 域反向导入本服务会成环）。
 
     @classmethod
     def apply_auto_ai_result(cls, meta: dict[str, Any], summary: dict[str, Any], result: dict[str, Any]) -> None:
@@ -552,15 +512,21 @@ class TicketSyncAutomationService:
         reason = str((safe_result or {}).get("reason") or "").strip()
         if status == "submitted":
             summary["aiAnalysis"] = safe_result
-            cls.mark_automation_step(meta, step="ai_analysis", status="submitted", detail=safe_result)
+            SyncStateUtil.mark_automation_step(meta, step="ai_analysis", status="submitted", detail=safe_result)
             return
         if status == "skipped":
             summary["aiAnalysisSkipReason"] = reason or "自动 AI 分析已跳过"
-            cls.mark_automation_step(meta, step="ai_analysis", status="skipped", detail=safe_result)
+            SyncStateUtil.mark_automation_step(meta, step="ai_analysis", status="skipped", detail=safe_result)
             return
         failure_reason = reason or "自动 AI 分析执行失败"
         summary["aiAnalysisError"] = failure_reason
-        cls.mark_automation_step(meta, step="ai_analysis", status="failed", detail=safe_result, error=failure_reason)
+        SyncStateUtil.mark_automation_step(
+            meta,
+            step="ai_analysis",
+            status="failed",
+            detail=safe_result,
+            error=failure_reason,
+        )
 
     @classmethod
     def run_sync_automation(
@@ -633,7 +599,7 @@ class TicketSyncAutomationService:
         safe_detected = cls._json_safe_detected(detected)
         summary: dict[str, Any] = {"detected": safe_detected}
         try:
-            cls.mark_automation_step(meta, step="identify", status="success", detail=safe_detected)
+            SyncStateUtil.mark_automation_step(meta, step="identify", status="success", detail=safe_detected)
             update_data: dict[str, Any] = {}
             detected_project_id = SyncUtil.safe_int(detected.get("projectId"))
             detected_project_name = str(detected.get("projectName") or "").strip()
@@ -688,7 +654,7 @@ class TicketSyncAutomationService:
                 if item.get("ticketId") != ticket_id
             ]
             summary["similarTickets"] = similar_tickets[:5]
-            cls.mark_automation_step(
+            SyncStateUtil.mark_automation_step(
                 meta,
                 step="similar_ticket",
                 status="success",
@@ -757,7 +723,7 @@ class TicketSyncAutomationService:
                         **runtime_config,
                     }
                     summary["logPullSkipReason"] = skip_reason
-                    cls.mark_automation_step(
+                    SyncStateUtil.mark_automation_step(
                         meta,
                         step="log_pull",
                         status="skipped",
@@ -766,7 +732,7 @@ class TicketSyncAutomationService:
                     if auto_ai_analysis:
                         ai_skip_reason = "工单状态命中自动拉日志停止条件，自动AI分析跳过"
                         summary["aiAnalysisSkipReason"] = ai_skip_reason
-                        cls.mark_automation_step(
+                        SyncStateUtil.mark_automation_step(
                             meta,
                             step="ai_analysis",
                             status="skipped",
@@ -827,7 +793,7 @@ class TicketSyncAutomationService:
                         summary["logPullSkipReason"] = skip_reason
                         if store_mapping_ambiguous:
                             summary["storeMappingCandidates"] = store_mapping_candidates or []
-                        cls.mark_automation_step(
+                        SyncStateUtil.mark_automation_step(
                             meta,
                             step="log_pull",
                             status="skipped",
@@ -845,7 +811,7 @@ class TicketSyncAutomationService:
                         )
                         if auto_ai_analysis:
                             summary["aiAnalysisSkipReason"] = "自动拉日志未触发，自动AI分析跳过"
-                            cls.mark_automation_step(
+                            SyncStateUtil.mark_automation_step(
                                 meta,
                                 step="ai_analysis",
                                 status="skipped",
@@ -876,14 +842,14 @@ class TicketSyncAutomationService:
                                 )
                                 if log_result.is_success:
                                     summary["logPull"] = log_result.result
-                                    cls.mark_automation_step(
+                                    SyncStateUtil.mark_automation_step(
                                         meta,
                                         step="log_pull",
                                         status="submitted",
                                         detail={"runtimeConfig": runtime_config, "result": log_result.result},
                                     )
                                     if auto_ai_analysis:
-                                        cls.mark_automation_step(
+                                        SyncStateUtil.mark_automation_step(
                                             meta,
                                             step="ai_analysis",
                                             status="queued",
@@ -891,7 +857,7 @@ class TicketSyncAutomationService:
                                         )
                                 else:
                                     summary["logPullError"] = log_result.message
-                                    cls.mark_automation_step(
+                                    SyncStateUtil.mark_automation_step(
                                         meta,
                                         step="log_pull",
                                         status="failed",
@@ -910,7 +876,7 @@ class TicketSyncAutomationService:
                             elif decision.action == "wait":
                                 # 同参数记录拉取中：不创建、不通知，留痕后等待既有链路完成
                                 summary["logPullSkipReason"] = decision.reason
-                                cls.mark_automation_step(
+                                SyncStateUtil.mark_automation_step(
                                     meta,
                                     step="log_pull",
                                     status="skipped",
@@ -924,7 +890,7 @@ class TicketSyncAutomationService:
                                 )
                                 if auto_ai_analysis:
                                     summary["aiAnalysisSkipReason"] = "同参数日志拉取仍在进行中，完成后自动触发AI分析"
-                                    cls.mark_automation_step(
+                                    SyncStateUtil.mark_automation_step(
                                         meta,
                                         step="ai_analysis",
                                         status="skipped",
@@ -938,7 +904,7 @@ class TicketSyncAutomationService:
                                     "reused": True,
                                 }
                                 summary["logPullSkipReason"] = decision.reason
-                                cls.mark_automation_step(
+                                SyncStateUtil.mark_automation_step(
                                     meta,
                                     step="log_pull",
                                     status="skipped",
@@ -959,7 +925,7 @@ class TicketSyncAutomationService:
                                 elif auto_ai_analysis:
                                     skip_reason = "复用的成功记录已有AI分析任务，跳过重复分析"
                                     summary["aiAnalysisSkipReason"] = skip_reason
-                                    cls.mark_automation_step(
+                                    SyncStateUtil.mark_automation_step(
                                         meta,
                                         step="ai_analysis",
                                         status="skipped",
@@ -968,7 +934,7 @@ class TicketSyncAutomationService:
                             else:
                                 # skip_failed：同参数最新记录已失败，静默跳过（不创建、不AI、不通知）
                                 summary["logPullSkipReason"] = decision.reason
-                                cls.mark_automation_step(
+                                SyncStateUtil.mark_automation_step(
                                     meta,
                                     step="log_pull",
                                     status="skipped",
@@ -976,7 +942,7 @@ class TicketSyncAutomationService:
                                 )
                                 if auto_ai_analysis:
                                     summary["aiAnalysisSkipReason"] = "同参数日志拉取记录已失败，自动AI分析跳过"
-                                    cls.mark_automation_step(
+                                    SyncStateUtil.mark_automation_step(
                                         meta,
                                         step="ai_analysis",
                                         status="skipped",
@@ -990,7 +956,7 @@ class TicketSyncAutomationService:
                                 )
                         except Exception as exc:
                             summary["logPullError"] = str(exc)
-                            cls.mark_automation_step(meta, step="log_pull", status="failed", error=str(exc))
+                            SyncStateUtil.mark_automation_step(meta, step="log_pull", status="failed", error=str(exc))
                             TicketNotifyService.send_ticket_notification(
                                 db,
                                 ticket,
@@ -1011,7 +977,7 @@ class TicketSyncAutomationService:
                     logger.info(
                         f"工单[{ticket_id}]同步自动AI分析跳过 | reason={skip_reason}, detail={skip_detail}"
                     )
-                    cls.mark_automation_step(
+                    SyncStateUtil.mark_automation_step(
                         meta,
                         step="ai_analysis",
                         status="skipped",
@@ -1033,7 +999,9 @@ class TicketSyncAutomationService:
                     else:
                         reason = "缺少成功日志记录，跳过自动 AI"
                         summary["aiAnalysisSkipReason"] = reason
-                        cls.mark_automation_step(meta, step="ai_analysis", status="skipped", detail={"reason": reason})
+                        SyncStateUtil.mark_automation_step(
+                            meta, step="ai_analysis", status="skipped", detail={"reason": reason}
+                        )
                         TicketNotifyService.send_ticket_notification(
                             db,
                             ticket,
@@ -1046,7 +1014,7 @@ class TicketSyncAutomationService:
                         )
 
         except Exception as exc:
-            cls.mark_automation_step(meta, step="automation", status="failed", error=str(exc))
+            SyncStateUtil.mark_automation_step(meta, step="automation", status="failed", error=str(exc))
             logger.exception(f"工单[{ticket_id}]同步自动化执行异常: {exc}")
             TicketNotifyService.send_ticket_notification(
                 db,

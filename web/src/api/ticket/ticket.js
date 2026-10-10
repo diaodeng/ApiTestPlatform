@@ -130,13 +130,6 @@ export function updateTicketSimilarityCaseStatus(ticketId, data) {
     data,
   });
 }
-// 查询工单详情（兼容旧完整详情契约）
-export function getTicket(ticketId) {
-  return request({
-    url: `/ticket/${ticketId}`,
-    method: 'get',
-  });
-}
 
 // 查询工单编辑回填数据（轻量：仅编辑表单字段，主键为字符串，不含消息/快照/相似工单）
 export function getTicketEditDetail(ticketId) {

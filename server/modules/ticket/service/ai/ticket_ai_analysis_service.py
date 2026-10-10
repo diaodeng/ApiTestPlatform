@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 from dotenv import dotenv_values
 from sqlalchemy import func, select, update
+from sqlalchemy import inspect as sqlalchemy_inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -70,6 +71,7 @@ from modules.ticket.service.ai.ticket_ai_observability_service import TicketAiOb
 from modules.ticket.service.ai.ticket_embedding_service import TicketEmbeddingService
 from modules.ticket.service.ai.ticket_prompt_service import TicketPromptService
 from modules.ticket.service.ai.ticket_similarity_case_service import TicketSimilarityCaseService
+from modules.ticket.service.ai.ticket_vector_refresh_service import TicketVectorRefreshService
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from modules.ticket.service.notification.ticket_notify_service import TicketNotifyService
 from modules.ticket.util.ticket_ai_result_schema_util import TicketAiResultSchemaUtil
@@ -79,6 +81,7 @@ from utils.log_util import logger
 from utils.metrics.task_memory import get_task_memory_observer
 from utils.page_util import PageResponseModel
 from utils.snowflake import snowIdWorker
+from utils.ticket_ai_runtime_config_util import build_worker_runtime_config
 
 
 class TicketAiAnalysisService:
@@ -1025,6 +1028,42 @@ class TicketAiAnalysisService:
         if not normalized_code:
             return None
         return AiProviderDao.get_ai_provider_by_code(db, normalized_code)
+
+    @staticmethod
+    async def _build_worker_runtime_config_context(
+        selected_provider,
+        requested_model_name: str,
+        db: Session | AsyncSession,
+    ) -> dict[str, Any]:
+        """
+        合并 Provider 级与模型级运行时配置（wire 协议/上下文窗口/思考档位）。
+
+        模型级 capability_overrides 需按编码查询模型目录行获取；按会话类型
+        分派同步/异步 DAO（异步会话传给同步 db.query 会抛 AttributeError，
+        2026-10-01 prod 第六次复现），同步/异步两条任务启动链路共用本方法，
+        保证 context 快照结构一致。
+        :param selected_provider: 已解析的 Provider 数据库对象
+        :param requested_model_name: 用户显式选择的模型名（可为空）
+        :param db: 数据库会话（同步或异步，用于查询模型目录）
+        :return: 运行时配置字典，无有效配置时为空 dict
+        """
+        model_overrides = None
+        if requested_model_name:
+            if isinstance(db, AsyncSession):
+                model_row = await AiProviderModelDao.get_provider_model_by_id_async(
+                    db, getattr(selected_provider, "provider_id", 0), requested_model_name
+                )
+            else:
+                model_row = AiProviderModelDao.get_provider_model_by_id(
+                    db, getattr(selected_provider, "provider_id", 0), requested_model_name
+                )
+            if model_row is not None:
+                model_overrides = getattr(model_row, "capability_overrides", None)
+        return build_worker_runtime_config(
+            getattr(selected_provider, "connection_config", None),
+            model_overrides,
+            str(getattr(selected_provider, "api_protocol", "") or ""),
+        )
 
     @classmethod
     def _resolve_executor(
@@ -3044,6 +3083,26 @@ class TicketAiAnalysisService:
                     )
             context_payload["selectedWorkerModel"] = requested_model_name or selected_provider.default_model
             context_payload["selectedExecutor"] = selected_executor
+            # 合并 Provider/模型级运行时配置，随 context 下发 Agent（同步链路，
+            # 本方法为同步后台线程链路，运行时配置合并保持同步实现）。
+            model_overrides = None
+            if requested_model_name:
+                model_row = AiProviderModelDao.get_provider_model_by_id(
+                    db, getattr(selected_provider, "provider_id", 0), requested_model_name
+                )
+                if model_row is not None:
+                    model_overrides = getattr(model_row, "capability_overrides", None)
+            runtime_config = build_worker_runtime_config(
+                getattr(selected_provider, "connection_config", None),
+                model_overrides,
+                str(getattr(selected_provider, "api_protocol", "") or ""),
+            )
+            if runtime_config:
+                context_payload["workerRuntimeConfig"] = runtime_config
+                logger.info(
+                    f"工单 AI 分析运行时配置: provider={selected_provider_code}, "
+                    f"model={context_payload['selectedWorkerModel']}, runtime_config={runtime_config}"
+                )
             # 判断是否需要 resume
             resume_from_workspace_path: str | None = None
             if request.resume and selected_provider_code:
@@ -3527,8 +3586,10 @@ class TicketAiAnalysisService:
         """
         向 Agent 发送任务取消通知（fire-and-forget，不等待响应）。
 
-        直接经 WebSocket 发送 request_chunk 消息，不走通用 send_message 的
-        Future 等待通道——取消通知无需响应，Agent 收到后注册取消标记即可。
+        同步入口，双形态兼容：有运行中的事件循环时调度后台任务发送（异步取消
+        链路），无循环时用临时循环同步发送（后台线程域）。直接经 WebSocket 发送
+        request_chunk 消息，不走通用 send_message 的 Future 等待通道——取消通知
+        无需响应，Agent 收到后注册取消标记即可。
         Agent 离线或发送失败时仅告警：取消已在服务端生效，Worker 迟到结果
         会被"回传后重读状态"逻辑丢弃。
         :param agent_code: Agent 编码
@@ -3570,7 +3631,17 @@ class TicketAiAnalysisService:
                 for chunk_message in chunks_payload:
                     await websocket.send_text(json.dumps(chunk_message))
 
-            asyncio.run(_send())
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is not None:
+                # 已在事件循环内（异步取消链路）：调度后台任务发送，不阻塞当前请求。
+                # 禁止用 asyncio.run——运行中的循环上它必抛 RuntimeError，导致通知静默失败。
+                loop.create_task(_send())
+            else:
+                # 无运行中的事件循环（同步域/后台线程）：临时循环内完成发送。
+                asyncio.run(_send())
             logger.info(f"任务取消通知已发送到 Agent: task_id={task_id}, agent={agent_code}")
         except Exception as exc:
             logger.warning(
@@ -3835,16 +3906,18 @@ class TicketAiAnalysisService:
         将分析任务转换为摘要字典。
 
         大字段（promptText/rawOutput/analysisContext）由 DAO 层 defer 延迟加载，
-        摘要场景不需要这些内容，这里显式置空，避免 transform_result 逐行访问
-        属性时触发 SQLAlchemy 按需回表，把大文本重新拉进内存。
+        这里只序列化已加载的列，未加载的列显式置 None。既避免摘要场景把大文本
+        拉进内存，也避免在异步链路（AsyncSession/aiomysql）下访问延迟列触发
+        同步懒加载抛 MissingGreenlet（批9 结论）。
 
         :param task: 任务对象（大列为延迟加载）
-        :return: 不包含大字段的摘要字典
+        :return: 不包含大字段内容的摘要字典
         """
-        item = CamelCaseUtil.transform_result(task)
-        # 摘要只保留轻量元数据，防止访问延迟列触发回表加载。
-        for heavy_key in ("promptText", "rawOutput", "analysisContext"):
-            item.pop(heavy_key, None)
+        # 跳过未加载列：getattr 触发懒加载是同步 IO，异步会话中直接抛 MissingGreenlet。
+        unloaded = sqlalchemy_inspect(task).unloaded
+        item = CamelCaseUtil.transform_result(
+            {c.name: getattr(task, c.name) for c in task.__table__.columns if c.name not in unloaded}
+        )
         result_payload = item.get("analysisResult") if isinstance(item, dict) else None
         if not isinstance(result_payload, dict):
             result_payload = {}
@@ -4255,6 +4328,9 @@ class TicketAiAnalysisService:
 
         cls._log_task_step(task_id, "DONE", "迟到结果恢复写回完成")
         TicketSimilarityCaseService.enqueue_index_for_ticket(ticket.ticket_id)
+        # AI 摘要参与向量文本（aiSummary 字段），分析结果提交后刷新 symptom 向量，
+        # 避免向量哈希过期导致相似工单不可用；幂等刷新走后台独立会话，失败只告警。
+        TicketVectorRefreshService.submit_ticket_vector_refresh(ticket.ticket_id, source="ai_analysis_recovery")
 
     @classmethod
     def _finalize_sync_publish_after_ai(
@@ -4875,6 +4951,9 @@ class TicketAiAnalysisService:
             )
             db.commit()
             TicketSimilarityCaseService.enqueue_index_for_ticket(ticket.ticket_id)
+            # AI 摘要参与向量文本（aiSummary 字段），分析结果提交后刷新 symptom 向量，
+            # 避免向量哈希过期导致相似工单不可用；幂等刷新走后台独立会话，失败只告警。
+            TicketVectorRefreshService.submit_ticket_vector_refresh(ticket.ticket_id, source="ai_analysis")
             cls._finalize_sync_publish_after_ai(
                 db,
                 ticket_id=ticket.ticket_id,
@@ -5373,11 +5452,19 @@ class TicketAiAnalysisService:
             for item in await TicketEmbeddingService.search_tickets_async(db, search_text, 6)
             if item.get("ticketId") != ticket.ticket_id
         ][:5]
-        # 相似度检索的分页扫描会 expire_all() 清空会话身份映射（批9 内存优化），
-        # 工单与映射实体被置为过期；同步会话可透明重查，异步会话属性访问会触发
-        # MissingGreenlet，因此这里显式刷新后续仍要序列化的两个实体。
+        # 相似度检索的分页扫描曾用 expire_all() 清空会话身份映射（批9 内存优化，
+        # 异步链路已改为只 expunge 页内向量记录），但这里仍保留防御刷新：
+        # 方法链中任何 commit（如日志版本回填）都会让已载入实体过期，异步会话
+        # 属性访问触发同步刷新直接抛 MissingGreenlet。
         await db.refresh(ticket)
         await db.refresh(mapping)
+        if log_record is not None:
+            try:
+                await db.refresh(log_record)
+            except Exception:
+                # 记录在扫描间隙被删除时不阻断主流程，下方 log_record 分支会按
+                # 属性缺省值降级。
+                pass
         log_content_payload: dict[str, Any] | None = None
         source_log_view_mode = "stored"
         source_log_record_id: int | None = None
@@ -5939,6 +6026,16 @@ class TicketAiAnalysisService:
                     )
             context_payload["selectedWorkerModel"] = requested_model_name or selected_provider.default_model
             context_payload["selectedExecutor"] = selected_executor
+            # 合并 Provider/模型级运行时配置，随 context 下发 Agent（异步链路）。
+            runtime_config = await cls._build_worker_runtime_config_context(
+                selected_provider, requested_model_name, db
+            )
+            if runtime_config:
+                context_payload["workerRuntimeConfig"] = runtime_config
+                logger.info(
+                    f"工单 AI 分析运行时配置: provider={selected_provider_code}, "
+                    f"model={context_payload['selectedWorkerModel']}, runtime_config={runtime_config}"
+                )
             # 判断是否需要 resume
             resume_from_workspace_path: str | None = None
             if request.resume and selected_provider_code:

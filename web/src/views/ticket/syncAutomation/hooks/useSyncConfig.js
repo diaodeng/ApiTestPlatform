@@ -11,6 +11,7 @@ import {
   getTicketWorkflow
 } from '@/api/ticket/ticket'
 import { listCredentialBindingOptions } from '@/api/system/credential'
+import { validateRulesSyntax, validateConditionSyntax } from '../utils/conditionSyntax'
 
 export function useSyncConfig(proxy) {
   const loading = ref(false)
@@ -239,6 +240,9 @@ export function useSyncConfig(proxy) {
       groupPush: {
         enabled: false, sendMode: 'push_config', pushIds: [], appChatIds: [],
         autoPushCondition: '',
+        // 圈人规则列表：条件表达式 → targets（固定邮箱/字段）→ fallbacks（兜底），留空走四角色解析。
+        mentionRules: [],
+        mentionRuleHitStrategy: 'first',
         priorityRoutes: [
           { priorities: ['P1'], pushIds: [], chatIds: [] },
           { priorities: ['P2'], pushIds: [], chatIds: [] },
@@ -280,6 +284,10 @@ export function useSyncConfig(proxy) {
         appToken: '', tableId: '', viewId: '', filterFormula: '',
         personField: '', timeField: '', thresholdMinutes: 30,
         messageTemplate: '', maxRowsPerPerson: 20, rowsMarkdownTemplate: '', pageSize: 500,
+        // 收件人圈定模式：person=按数据人员字段聚合；rule=按 receiverRules 条件圈收件人。
+        circleMode: 'person',
+        receiverRules: [],
+        receivers: [],
       },
       summaryReport: {
         enabled: false, sendMode: 'push_config', dataSource: 'local',
@@ -672,6 +680,20 @@ export function useSyncConfig(proxy) {
         ? groupPush.appChatIds.map((item) => String(item).trim()).filter(Boolean)
         : [],
       autoPushCondition: groupPush.autoPushCondition || '',
+      // 圈人规则：结构 { name, condition, targets: [{type,value}], fallbacks: [{type,value}] }。
+      mentionRules: Array.isArray(groupPush.mentionRules)
+        ? groupPush.mentionRules.map((rule) => ({
+            name: rule?.name || '',
+            condition: rule?.condition || '',
+            targets: Array.isArray(rule?.targets)
+              ? rule.targets.map((item) => ({ type: item?.type || 'fixed', value: Array.isArray(item?.value) ? item.value : [] }))
+              : [],
+            fallbacks: Array.isArray(rule?.fallbacks)
+              ? rule.fallbacks.map((item) => ({ type: item?.type || 'fixed', value: Array.isArray(item?.value) ? item.value : [] }))
+              : [],
+          }))
+        : [],
+      mentionRuleHitStrategy: groupPush.mentionRuleHitStrategy === 'all' ? 'all' : 'first',
       priorityRoutes: Array.isArray(groupPush.priorityRoutes)
         ? groupPush.priorityRoutes.map((route) => ({
             priorities: Array.isArray(route?.priorities)
@@ -761,6 +783,23 @@ export function useSyncConfig(proxy) {
       rowsMarkdownTemplate: personReminder.rowsMarkdownTemplate || '',
       maxRowsPerPerson: Number(personReminder.maxRowsPerPerson || 20),
       pageSize: Number(personReminder.pageSize || 500),
+      // 收件人圈定：person=按数据人员字段聚合（默认）；rule=按 receiverRules 条件圈收件人。
+      circleMode: personReminder.circleMode === 'rule' ? 'rule' : 'person',
+      receiverRules: Array.isArray(personReminder.receiverRules)
+        ? personReminder.receiverRules.map((rule) => ({
+            name: rule?.name || '',
+            condition: rule?.condition || '',
+            targets: Array.isArray(rule?.targets)
+              ? rule.targets.map((item) => ({ type: item?.type || 'fixed', value: Array.isArray(item?.value) ? item.value : [] }))
+              : [],
+            fallbacks: Array.isArray(rule?.fallbacks)
+              ? rule.fallbacks.map((item) => ({ type: item?.type || 'fixed', value: Array.isArray(item?.value) ? item.value : [] }))
+              : [],
+          }))
+        : [],
+      receivers: Array.isArray(personReminder.receivers)
+        ? personReminder.receivers.map((item) => String(item || '').trim()).filter(Boolean)
+        : [],
     }
 
     const summaryReport = payload.summaryReport || {}
@@ -990,6 +1029,23 @@ export function useSyncConfig(proxy) {
       return
     }
 
+    // 圈人规则/催办规则条件语法预校验：有错误时逐条列出，阻断保存（页面数据原样保留）。
+    const conditionErrors = [
+      ...validateRulesSyntax(form.groupPush?.mentionRules, '圈人规则'),
+      ...validateRulesSyntax(form.personReminder?.receiverRules, '催办收件人规则'),
+    ]
+    const autoPushConditionText = String(form.groupPush?.autoPushCondition || '').trim()
+    if (autoPushConditionText) {
+      for (const issue of validateConditionSyntax(autoPushConditionText)) {
+        conditionErrors.push(`群推送条件表达式有误：${issue}`)
+      }
+    }
+    if (conditionErrors.length > 0) {
+      // 换行显示每条错误（alertWarningHtml 渲染 <br/>），弹窗关闭后表单数据原样保留可修改。
+      proxy.$modal.alertWarningHtml(conditionErrors.join('<br/><br/>'))
+      return
+    }
+
     saving.value = true
     try {
       const payload = JSON.parse(JSON.stringify(form))
@@ -1030,6 +1086,43 @@ export function useSyncConfig(proxy) {
         ? payload.groupPush.appChatIds.map((item) => String(item || '').trim()).filter(Boolean)
         : []
       payload.groupPush.autoPushCondition = (payload.groupPush?.autoPushCondition || '').trim()
+      // 圈人规则归一化：条件去空白、目标值 trim 去空、无目标无兜底的规则丢弃。
+      payload.groupPush.mentionRules = Array.isArray(payload.groupPush?.mentionRules)
+        ? payload.groupPush.mentionRules
+            .map((rule) => ({
+              name: String(rule?.name || '').trim(),
+              condition: String(rule?.condition || '').trim(),
+              targets: Array.isArray(rule?.targets)
+                ? rule.targets
+                    .map((item) => ({
+                      type: ['fixed', 'field'].includes(String(item?.type || '')) ? String(item.type) : 'fixed',
+                      value: Array.isArray(item?.value)
+                        ? item.value.map((v) => String(v || '').trim()).filter(Boolean)
+                        : String(item?.value || '')
+                            .split(',')
+                            .map((v) => v.trim())
+                            .filter(Boolean),
+                    }))
+                    .filter((item) => item.value.length > 0)
+                : [],
+              fallbacks: Array.isArray(rule?.fallbacks)
+                ? rule.fallbacks
+                    .map((item) => ({
+                      type: ['fixed', 'field'].includes(String(item?.type || '')) ? String(item.type) : 'fixed',
+                      value: Array.isArray(item?.value)
+                        ? item.value.map((v) => String(v || '').trim()).filter(Boolean)
+                        : String(item?.value || '')
+                            .split(',')
+                            .map((v) => v.trim())
+                            .filter(Boolean),
+                    }))
+                    .filter((item) => item.value.length > 0)
+                : [],
+            }))
+            .filter((rule) => rule.targets.length > 0 || rule.fallbacks.length > 0)
+        : []
+      payload.groupPush.mentionRuleHitStrategy =
+        payload.groupPush?.mentionRuleHitStrategy === 'all' ? 'all' : 'first'
       payload.groupPush.aiResultFollowUp = {
         enabled: Boolean(payload.groupPush?.aiResultFollowUp?.enabled),
         sendOn: payload.groupPush?.aiResultFollowUp?.sendOn || 'none',
@@ -1162,6 +1255,56 @@ export function useSyncConfig(proxy) {
         : 'bitable'
       payload.personReminder.feishuAppId = payload.personReminder.appId
       payload.personReminder.feishuAppSecret = payload.personReminder.appSecret
+      // 圈人相关字段归一化：模式合法值、规则列表结构、收件人去重。
+      payload.personReminder.circleMode = ['person', 'rule'].includes(
+        String(payload.personReminder?.circleMode || '').trim().toLowerCase()
+      )
+        ? String(payload.personReminder.circleMode).trim().toLowerCase()
+        : 'person'
+      payload.personReminder.receiverRules = Array.isArray(payload.personReminder?.receiverRules)
+        ? payload.personReminder.receiverRules
+            .map((rule) => ({
+              name: String(rule?.name || '').trim(),
+              condition: String(rule?.condition || '').trim(),
+              targets: Array.isArray(rule?.targets)
+                ? rule.targets
+                    .map((item) => ({
+                      type: ['fixed', 'field'].includes(String(item?.type || '')) ? String(item.type) : 'fixed',
+                      value: Array.isArray(item?.value)
+                        ? item.value.map((v) => String(v || '').trim()).filter(Boolean)
+                        : String(item?.value || '')
+                            .split(',')
+                            .map((v) => v.trim())
+                            .filter(Boolean),
+                    }))
+                    .filter((item) => item.value.length > 0)
+                : [],
+              fallbacks: Array.isArray(rule?.fallbacks)
+                ? rule.fallbacks
+                    .map((item) => ({
+                      type: ['fixed', 'field'].includes(String(item?.type || '')) ? String(item.type) : 'fixed',
+                      value: Array.isArray(item?.value)
+                        ? item.value.map((v) => String(v || '').trim()).filter(Boolean)
+                        : String(item?.value || '')
+                            .split(',')
+                            .map((v) => v.trim())
+                            .filter(Boolean),
+                    }))
+                    .filter((item) => item.value.length > 0)
+                : [],
+            }))
+            .filter((rule) => rule.targets.length > 0 || rule.fallbacks.length > 0)
+        : []
+      payload.personReminder.receivers = Array.isArray(payload.personReminder?.receivers)
+        ? Array.from(
+            new Set(
+              payload.personReminder.receivers
+                .flatMap((item) => String(item || '').split(','))
+                .map((item) => item.trim())
+                .filter(Boolean)
+            )
+          )
+        : []
       payload.summaryReport.appChatIds = Array.isArray(payload.summaryReport?.appChatIds)
         ? payload.summaryReport.appChatIds.map((item) => String(item || '').trim()).filter(Boolean)
         : []

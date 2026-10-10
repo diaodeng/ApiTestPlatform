@@ -203,6 +203,38 @@
             </el-form-item>
           </el-col>
           <el-col :span="24">
+            <el-form-item label="运行时参数" prop="connectionConfig">
+              <div class="runtime-config-grid">
+                <div class="runtime-config-item">
+                  <span class="runtime-config-label">Worker传输协议</span>
+                  <el-select v-model="runtimeConfigDraft.wire_protocol" placeholder="默认与API协议一致" clearable style="width: 100%">
+                    <el-option label="OpenAI Responses（推荐，网关渠道兼容性好）" value="openai_responses" />
+                    <el-option label="OpenAI Chat Completions" value="openai_chat_completions" />
+                    <el-option label="Anthropic Messages" value="anthropic_messages" />
+                  </el-select>
+                </div>
+                <div class="runtime-config-item">
+                  <span class="runtime-config-label">思考档位</span>
+                  <el-select v-model="runtimeConfigDraft.reasoning_effort" placeholder="默认由Worker自行决定" clearable style="width: 100%">
+                    <el-option v-for="item in reasoningEffortOptions" :key="item.value" :label="item.label" :value="item.value" />
+                  </el-select>
+                </div>
+                <div class="runtime-config-item">
+                  <span class="runtime-config-label">上下文窗口(tokens)</span>
+                  <el-input-number v-model="runtimeConfigDraft.context_window" :min="1" :step="1024" :controls="false" placeholder="如 262144" style="width: 100%" />
+                </div>
+                <div class="runtime-config-item">
+                  <span class="runtime-config-label">最大输出(tokens)</span>
+                  <el-input-number v-model="runtimeConfigDraft.max_output_tokens" :min="1" :step="1024" :controls="false" placeholder="如 32768" style="width: 100%" />
+                </div>
+                <div class="runtime-config-item runtime-config-full">
+                  <el-checkbox v-model="runtimeConfigDraft.thinking_required">强制携带思考参数（glm 等"始终思考"渠道必须开启）</el-checkbox>
+                </div>
+              </div>
+              <div class="runtime-config-tip">以上参数写入"协议配置"JSON 并随工单分析任务下发到本地 Worker；留空表示使用 Worker 默认行为</div>
+            </el-form-item>
+          </el-col>
+          <el-col :span="24">
             <el-form-item label="协议配置" prop="connectionConfig">
               <el-input v-model="connectionConfigText" type="textarea" :rows="3" placeholder='JSON，例如 Azure: {"deployment":"xxx","apiVersion":"2024-10-21"}' />
             </el-form-item>
@@ -360,6 +392,64 @@ const testLoading = ref(false)
 const connectionConfigText = ref('')
 const workerEnvText = ref('')
 
+// 运行时参数结构化草稿：与 connectionConfigText 中的运行时键双向同步。
+// thinking_required 三态：true 开启 / false 显式关闭 / null 不下发。
+const runtimeConfigDraft = reactive({
+  wire_protocol: null,
+  reasoning_effort: null,
+  context_window: undefined,
+  max_output_tokens: undefined,
+  thinking_required: false
+})
+
+// 思考档位可选项：与后端 REASONING_EFFORT_VALUES 保持一致。
+const reasoningEffortOptions = [
+  { value: 'off', label: 'off - 关闭思考' },
+  { value: 'low', label: 'low - 低（约4k思考预算）' },
+  { value: 'medium', label: 'medium - 中（约10k思考预算）' },
+  { value: 'high', label: 'high - 高（约24k思考预算）' },
+  { value: 'max', label: 'max - 最大（约60k思考预算）' }
+]
+
+// connectionConfig 中属于运行时参数的键，解析/回写 JSON 时与结构化草稿互斥分离。
+const RUNTIME_CONFIG_KEYS = ['wire_protocol', 'reasoning_effort', 'context_window', 'max_output_tokens', 'thinking_required']
+
+function syncRuntimeDraftFromConfigText() {
+  let config = {}
+  const rawText = String(connectionConfigText.value || '').trim()
+  if (rawText) {
+    try {
+      config = JSON.parse(rawText) || {}
+    } catch {
+      config = {}
+    }
+  }
+  RUNTIME_CONFIG_KEYS.forEach(key => {
+    runtimeConfigDraft[key] = config[key] !== undefined ? config[key] : null
+  })
+}
+
+function syncRuntimeDraftIntoConfigText() {
+  const rawText = String(connectionConfigText.value || '').trim()
+  let config = {}
+  if (rawText) {
+    try {
+      config = JSON.parse(rawText) || {}
+    } catch {
+      return
+    }
+  }
+  RUNTIME_CONFIG_KEYS.forEach(key => {
+    const value = runtimeConfigDraft[key]
+    if (value === null || value === undefined || value === '') {
+      delete config[key]
+    } else {
+      config[key] = value
+    }
+  })
+  connectionConfigText.value = Object.keys(config).length ? JSON.stringify(config, null, 2) : ''
+}
+
 // 工单 AI 分析场景允许的执行器编码，用于过滤默认执行器下拉。
 const ANALYSIS_EXECUTOR_VALUES = ['codex', 'claude_code']
 const analysisExecutorOptions = computed(() => {
@@ -469,6 +559,7 @@ function resetForm() {
   allModelOptions.value = []
   connectionConfigText.value = ''
   workerEnvText.value = ''
+  syncRuntimeDraftFromConfigText()
   proxy.resetForm('providerRef')
 }
 
@@ -507,6 +598,7 @@ function handleUpdate(row) {
     }
     connectionConfigText.value = form.value.connectionConfig ? JSON.stringify(form.value.connectionConfig, null, 2) : ''
     workerEnvText.value = form.value.workerEnv ? JSON.stringify(form.value.workerEnv, null, 2) : ''
+    syncRuntimeDraftFromConfigText()
     listAiProviderModelCatalog(row.providerId).then(catalogResponse => applyModelOptions(catalogResponse.data))
     listAiProviderAllModelCatalog(row.providerId).then(catalogResponse => { allModelOptions.value = catalogResponse.data || [] })
     dialogTitle.value = '编辑 AI Provider'
@@ -517,6 +609,7 @@ function handleUpdate(row) {
 function submitForm() {
   proxy.$refs.providerRef.validate(valid => {
     if (!valid) return
+    syncRuntimeDraftIntoConfigText()
     const connectionConfig = parseJsonConfig(connectionConfigText.value, '协议配置')
     const workerEnv = parseJsonConfig(workerEnvText.value, 'Worker环境')
     if (connectionConfig === null || workerEnv === null) return
@@ -697,3 +790,32 @@ function loadEnabledModelCatalog() {
 
 loadMetadataOptions().then(getList)
 </script>
+
+<style scoped>
+.runtime-config-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 16px;
+  width: 100%;
+}
+.runtime-config-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.runtime-config-full {
+  grid-column: 1 / -1;
+}
+.runtime-config-label {
+  font-size: 12px;
+  color: #909399;
+  line-height: 1;
+}
+.runtime-config-tip {
+  width: 100%;
+  font-size: 12px;
+  color: #909399;
+  line-height: 1.5;
+  margin-top: 4px;
+}
+</style>

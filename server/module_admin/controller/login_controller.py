@@ -13,6 +13,7 @@ from module_admin.annotation.log_annotation import log_decorator
 from module_admin.entity.vo.common_vo import CrudResponseModel
 from module_admin.entity.vo.login_vo import Token, UserLogin, UserRegister
 from module_admin.entity.vo.user_vo import CurrentUserModel, EditUserModel
+from module_admin.service.login_2fa_service import Login2FAService
 from module_admin.service.login_service import (
     CustomOAuth2PasswordRequestForm,
     LoginException,
@@ -52,8 +53,37 @@ async def login(
     except LoginException as e:
         return ResponseUtil.failure(msg=e.message)
     try:
-        access_token_expires = timedelta(minutes=JwtConfig.jwt_expire_minutes)
+        # 二次认证判定：challenge=已绑定或强制命中，blocked=强制且宽限期已过，none=无需验证
+        two_fa_state = await Login2FAService.check_login_2fa(
+            request.app.state.redis, query_db, result[0].user_id
+        )
+        if two_fa_state == 'blocked':
+            logger.warning(f"二次认证强制模式下宽限期已过且未绑定，user_id={result[0].user_id}")
+            return ResponseUtil.failure(
+                msg='当前已强制启用二次认证，请先联系管理员或通过其他已绑定账号在个人中心完成绑定'
+            )
         session_id = str(uuid.uuid4())
+        if two_fa_state == 'challenge':
+            # 签发二次认证中间态token（5分钟有效），前端据此跳转验证页
+            pending_token = LoginService.create_pending_2fa_token(
+                user_id=result[0].user_id,
+                user_name=result[0].user_name,
+                session_id=session_id,
+            )
+            await request.app.state.redis.set(
+                f"{RedisInitKeyConfig.ACCESS_TOKEN.get('key')}:{session_id}",
+                pending_token,
+                ex=timedelta(minutes=LoginService.TWO_FA_PENDING_EXPIRE_MINUTES),
+            )
+            logger.info(f"密码校验通过，等待二次认证，user_id={result[0].user_id}")
+            return ResponseUtil.success(
+                msg='请完成二次认证',
+                dict_content={
+                    'token': pending_token,
+                    'requires2fa': True,
+                },
+            )
+        access_token_expires = timedelta(minutes=JwtConfig.jwt_expire_minutes)
         access_token = LoginService.create_access_token(
             data={
                 "user_id": str(result[0].user_id),

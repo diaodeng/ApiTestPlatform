@@ -347,14 +347,11 @@ class TicketSyncPostProcessService:
                 current_user=current_user,
                 enabled=should_translate,
             )
-            if (
-                should_translate
-                and translated_description
-                and translated_description != str(ticket.description or "").strip()
-            ):
-                update_data["description"] = translated_description
+            # 口径约定（2026-10-03 起）：description 只存原始内容，译文仅写入
+            # extra_data.ai_translation，不再把"原文+【AI翻译】+译文"拼接进 description，
+            # origin_description 停写。双语索引文本由向量化链路按 extra_data 自建，
+            # 外部回写也不会再覆盖掉译文。
             if should_translate and origin_description and str(translation_meta.get("translated_text") or "").strip():
-                extra_data["origin_description"] = origin_description
                 extra_data["ai_translation"] = str(translation_meta.get("translated_text") or "").strip()
                 extra_data["ai_translation_source_hash"] = SyncUtil.text_sha256(origin_description)
                 if translation_meta.get("provider_code"):
@@ -646,6 +643,8 @@ class TicketSyncPostProcessService:
     def has_successful_ai_translation(cls, ticket: Ticket | None, source_description: str | None = None) -> bool:
         """
         判断工单是否已有成功的 AI 翻译结果。
+        查重唯一依据是 ai_translation_source_hash（翻译成功时必写）；
+        无哈希的存量译文视为不可判定，按未翻译处理（会重翻一次并补齐哈希）。
         :param ticket: 工单对象。
         :param source_description: 本次待翻译原文。
         :return: 是否已存在翻译结果。
@@ -659,17 +658,10 @@ class TicketSyncPostProcessService:
         normalized_source = str(source_description or "").strip()
         if not normalized_source:
             return True
-        source_hash = SyncUtil.text_sha256(normalized_source)
         stored_source_hash = str(extra_data.get("ai_translation_source_hash") or "").strip()
-        if stored_source_hash:
-            return stored_source_hash == source_hash
-        origin_description = str(extra_data.get("origin_description") or "").strip()
-        if origin_description:
-            return SyncUtil.text_sha256(origin_description) == source_hash
-        legacy_source_description = str(extra_data.get("ai_translation_source_description") or "").strip()
-        if legacy_source_description:
-            return SyncUtil.text_sha256(legacy_source_description) == source_hash
-        return False
+        if not stored_source_hash:
+            return False
+        return stored_source_hash == SyncUtil.text_sha256(normalized_source)
 
     @classmethod
     def resolve_ai_classification_scene_for_sync_status(

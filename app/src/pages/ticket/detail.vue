@@ -1,0 +1,2243 @@
+<template>
+  <view class="detail-page">
+    <!-- 骨架加载态 -->
+    <view v-if="loading && !ticket" class="loading-box">
+      <text class="loading-text">加载中…</text>
+    </view>
+
+    <template v-if="ticket">
+      <!-- 基本信息卡片 -->
+      <view class="section-card">
+        <view class="card-top">
+          <text class="ticket-no" selectable>{{ ticket.ticketNo }}</text>
+          <view class="status-tag" :class="`tag-${statusColorType(ticket.status)}`">
+            <text>{{ statusLabel(ticket.status) }}</text>
+          </view>
+        </view>
+        <text class="ticket-title" selectable>{{ ticket.title }}</text>
+        <view class="info-grid">
+          <view class="info-item">
+            <text class="info-label">内部优先级</text>
+            <text class="info-value" :style="{ color: priorityColor(ticket.internalPriority) }">
+              {{ ticket.internalPriority || '-' }}
+            </text>
+          </view>
+          <view class="info-item">
+            <text class="info-label">当前处理人</text>
+            <text class="info-value">{{ ticket.currentAssigneeName || '未分配' }}</text>
+          </view>
+          <view class="info-item">
+            <text class="info-label">模块</text>
+            <text class="info-value">{{ ticket.moduleName || '-' }}</text>
+          </view>
+          <view class="info-item">
+            <text class="info-label">商家</text>
+            <text class="info-value">{{ ticket.merchantName || '-' }}</text>
+          </view>
+          <view class="info-item">
+            <text class="info-label">提单人</text>
+            <text class="info-value">{{ ticket.reporterName || '-' }}</text>
+          </view>
+          <view class="info-item">
+            <text class="info-label">提交时间</text>
+            <text class="info-value">{{ formatTime(ticket.submitTime) }}</text>
+          </view>
+        </view>
+        <!-- 全部字段入口：打开字段查看弹层（summary 全量字段分组展示，不影响常显内容） -->
+        <view class="info-more-btn" @click="fieldViewerVisible = true">
+          <text>查看全部字段</text>
+          <text class="info-more-arrow">▸</text>
+        </view>
+      </view>
+
+      <!-- 描述卡片：原文/译文双 Tab + 翻译按钮 + 可收起 -->
+      <view class="section-card">
+        <view class="desc-head">
+          <view class="desc-tabs">
+            <view
+              class="desc-tab"
+              :class="{ active: descTab === 'original' }"
+              @click="descTab = 'original'"
+            >
+              <text>原文</text>
+            </view>
+            <view
+              class="desc-tab"
+              :class="{ active: descTab === 'translation' }"
+              @click="descTab = 'translation'"
+            >
+              <text>译文{{ aiTranslationText ? '' : '（无）' }}</text>
+            </view>
+          </view>
+          <view class="desc-actions">
+            <text
+              v-if="externalTicketUrl"
+              class="desc-action-btn"
+              @click="openExternalTicket"
+            >飞书详情</text>
+            <text class="desc-action-btn" :class="{ translating: translating }" @click="handleTranslate">
+              {{ translating ? '翻译中…' : '翻译' }}
+            </text>
+            <text class="desc-action-btn" @click="copyDescription">复制</text>
+            <text class="desc-action-btn" @click="descCollapsed = !descCollapsed">
+              {{ descCollapsed ? '展开' : '收起' }}
+            </text>
+          </view>
+        </view>
+        <text v-if="!descCollapsed" class="desc-text" selectable>
+          {{ descTab === 'original' ? (ticket.description || '（无描述）') : (aiTranslationText || '暂无译文，点击右上角“翻译”生成') }}
+        </text>
+        <text v-else class="desc-collapsed-tip">内容已收起</text>
+      </view>
+
+      <!-- Tab：评论 / 协同消息 / 日志拉取 / AI分析 -->
+      <view class="tab-bar">
+        <view
+          v-for="tab in tabs"
+          :key="tab.key"
+          class="tab-item"
+          :class="{ active: activeTab === tab.key }"
+          @click="switchTab(tab.key)"
+        >
+          <text>{{ tab.label }}</text>
+        </view>
+      </view>
+
+      <!-- 评论 Tab -->
+      <view v-if="activeTab === 'comments'" class="tab-content">
+        <view v-if="tabLoading.comments" class="tab-loading-box">
+          <text class="tab-loading-text">加载中…</text>
+        </view>
+        <template v-else>
+          <view v-for="(item, index) in comments" :key="index" class="comment-item">
+            <view class="comment-head">
+              <text class="comment-user">{{ item.userName || item.createBy || '匿名' }}</text>
+              <text class="comment-time">{{ formatTime(item.createTime) }}</text>
+            </view>
+            <text class="comment-content" selectable>{{ item.content }}</text>
+          </view>
+          <view v-if="comments.length === 0" class="empty-box">
+            <text class="empty-text">暂无评论</text>
+          </view>
+        </template>
+      </view>
+
+      <!-- 协同消息 Tab -->
+      <view v-else-if="activeTab === 'messages'" class="tab-content">
+        <view v-if="tabLoading.messages" class="tab-loading-box">
+          <text class="tab-loading-text">加载中…</text>
+        </view>
+        <template v-else>
+          <view v-for="(item, index) in messages" :key="index" class="comment-item">
+            <view class="comment-head">
+              <text class="comment-user">{{ messageRoleLabel(item.role) }}</text>
+              <text class="comment-time">{{ formatTime(item.createTime) }}</text>
+            </view>
+            <text class="comment-content" selectable>{{ item.content }}</text>
+          </view>
+          <view v-if="messages.length === 0" class="empty-box">
+            <text class="empty-text">暂无协同消息</text>
+          </view>
+          <view v-else-if="messagesHasMore" class="empty-box">
+            <text class="empty-text">仅显示最近 20 条</text>
+          </view>
+        </template>
+      </view>
+
+      <!-- 日志拉取 Tab -->
+      <view v-else-if="activeTab === 'logpull'" class="tab-content">
+        <view v-if="tabLoading.logpull" class="tab-loading-box">
+          <text class="tab-loading-text">加载中…</text>
+        </view>
+        <template v-else>
+          <view v-for="item in logPulls" :key="item.id" class="record-item">
+            <view class="comment-head">
+              <text class="comment-user">{{ item.vendorId }} / {{ item.storeId }} / POS{{ item.posNo }}</text>
+              <view class="status-tag" :class="`tag-${logPullColorType(item.status)}`">
+                <text>{{ item.statusDesc || item.status }}</text>
+              </view>
+            </view>
+            <text class="record-meta" selectable>
+              数据类型：{{ item.commandDataType === 2 ? 'DB' : '日志' }} · 拉取参数：{{ formatPullParam(item) }}
+            </text>
+            <text v-if="item.errorMessage" class="record-error" selectable>{{ item.errorMessage }}</text>
+            <!-- 高频主操作：查看日志（点击后按记录准备并搜索日志，对齐 web 查看日志能力） -->
+            <view class="record-actions">
+              <text class="record-action-btn" @click="openLogViewer(item)">查看日志</text>
+            </view>
+          </view>
+          <view v-if="logPulls.length === 0" class="empty-box">
+            <text class="empty-text">暂无日志拉取记录</text>
+          </view>
+          <button class="tab-action-btn" @click="openLogPullPopup">发起日志拉取</button>
+        </template>
+      </view>
+
+      <!-- AI 分析 Tab -->
+      <view v-else-if="activeTab === 'ai'" class="tab-content">
+        <view v-if="tabLoading.ai" class="tab-loading-box">
+          <text class="tab-loading-text">加载中…</text>
+        </view>
+        <template v-else>
+          <view
+            v-for="item in aiTasks"
+            :key="item.id"
+            class="record-item clickable"
+            @click="openAiTaskDetail(item)"
+          >
+            <view class="comment-head">
+              <text class="comment-user">{{ item.executor || item.agentCode || 'AI分析' }}</text>
+              <view class="status-tag" :class="`tag-${aiTaskColorType(item.status)}`">
+                <text>{{ item.statusDesc || item.status }}</text>
+              </view>
+            </view>
+            <text class="record-meta" selectable>{{ formatTime(item.createTime) }} · 点击查看详情</text>
+            <text v-if="item.errorMessage" class="record-error" selectable>{{ item.errorMessage }}</text>
+          </view>
+          <view v-if="aiTasks.length === 0" class="empty-box">
+            <text class="empty-text">暂无 AI 分析任务</text>
+          </view>
+          <button class="tab-action-btn" @click="openAiPopup">发起 AI 分析</button>
+        </template>
+      </view>
+
+      <!-- 相似工单 Tab：内容相似 + 处理案例相似，点击候选跳转对应工单详情 -->
+      <view v-else-if="activeTab === 'similar'" class="tab-content">
+        <view v-if="tabLoading.similar" class="tab-loading-box">
+          <text class="tab-loading-text">加载中…</text>
+        </view>
+        <ticket-similar-panel
+          v-else
+          :symptom-tickets="similarTickets.symptomTickets"
+          :case-tickets="similarTickets.caseTickets"
+          :similarity-case="similarityCase"
+          :similar-status="similarTickets.status"
+          :similar-message="similarTickets.message"
+        />
+      </view>
+
+      <!-- 底部占位，避免操作栏遮挡内容 -->
+      <view class="bottom-placeholder" />
+    </template>
+
+    <!-- 底部操作栏 -->
+    <view v-if="ticket" class="action-bar">
+      <button class="action-btn" @click="openCommentInput">评论</button>
+      <button class="action-btn" @click="openStatusPopup">流转</button>
+      <button class="action-btn primary" @click="openAssignPopup">转派</button>
+    </view>
+
+    <!-- 状态流转弹层 -->
+    <view v-if="statusPopupVisible" class="popup-mask" @click="statusPopupVisible = false">
+      <view class="popup-body" @click.stop>
+        <text class="popup-title">流转工单状态</text>
+        <view class="status-grid">
+          <view
+            v-for="option in TICKET_STATUS_OPTIONS"
+            :key="option.value"
+            class="status-option"
+            :class="{ selected: selectedStatus === option.value }"
+            @click="selectedStatus = option.value"
+          >
+            <text>{{ option.label }}</text>
+          </view>
+        </view>
+        <textarea
+          v-model="statusComment"
+          class="popup-textarea"
+          placeholder="流转说明（可选）"
+          :maxlength="500"
+        />
+        <view class="popup-actions">
+          <button class="popup-btn" @click="statusPopupVisible = false">取消</button>
+          <button class="popup-btn primary" :disabled="!selectedStatus || submitting" @click="submitStatus">
+            确认流转
+          </button>
+        </view>
+      </view>
+    </view>
+
+    <!-- 转派弹层 -->
+    <view v-if="assignPopupVisible" class="popup-mask" @click="assignPopupVisible = false">
+      <view class="popup-body" @click.stop>
+        <text class="popup-title">转派工单</text>
+        <view class="form-item">
+          <text class="form-label">目标处理人ID</text>
+          <input
+            v-model="assignUserId"
+            class="popup-input"
+            type="number"
+            placeholder="请输入目标处理人用户ID"
+            placeholder-class="input-placeholder"
+          />
+        </view>
+        <view class="form-item">
+          <text class="form-label">目标处理人名称</text>
+          <input
+            v-model="assignUserName"
+            class="popup-input"
+            placeholder="请输入目标处理人名称"
+            placeholder-class="input-placeholder"
+          />
+        </view>
+        <textarea
+          v-model="assignReason"
+          class="popup-textarea"
+          placeholder="转派原因（可选）"
+          :maxlength="500"
+        />
+        <view class="popup-actions">
+          <button class="popup-btn" @click="assignPopupVisible = false">取消</button>
+          <button
+            class="popup-btn primary"
+            :disabled="(!assignUserId && !assignUserName) || submitting"
+            @click="submitAssign"
+          >
+            确认转派
+          </button>
+        </view>
+      </view>
+    </view>
+
+    <!-- 评论输入弹层 -->
+    <view v-if="commentPopupVisible" class="popup-mask" @click="commentPopupVisible = false">
+      <view class="popup-body" @click.stop>
+        <text class="popup-title">添加评论</text>
+        <textarea
+          v-model="commentContent"
+          class="popup-textarea tall"
+          placeholder="请输入评论内容"
+          :maxlength="2000"
+        />
+        <view class="popup-check-row" @click="commentInternal = !commentInternal">
+          <view class="check-box" :class="{ checked: commentInternal }">
+            <text v-if="commentInternal" class="check-mark">✓</text>
+          </view>
+          <text class="check-label">内部评论（仅内部人员可见）</text>
+        </view>
+        <view class="popup-actions">
+          <button class="popup-btn" @click="commentPopupVisible = false">取消</button>
+          <button class="popup-btn primary" :disabled="!commentContent.trim() || submitting" @click="submitComment">
+            发布
+          </button>
+        </view>
+      </view>
+    </view>
+
+    <!-- 发起日志拉取弹层 -->
+    <view v-if="logPullPopupVisible" class="popup-mask" @click="logPullPopupVisible = false">
+      <view class="popup-body" @click.stop>
+        <text class="popup-title">发起日志拉取</text>
+        <view class="form-item">
+          <text class="form-label">环境</text>
+          <view class="option-row">
+            <view
+              v-for="env in ['PROD', 'UAT']"
+              :key="env"
+              class="status-option"
+              :class="{ selected: logPullForm.environment === env }"
+              @click="onEnvironmentChange(env)"
+            >
+              <text>{{ env }}</text>
+            </view>
+          </view>
+        </view>
+        <view class="form-item">
+          <text class="form-label">商家（必填，点击搜索选择或手输编号）</text>
+          <!-- 商家搜索选择：label 回显「编号 - 名称」，弹层内搜索过滤，allow-create 支持手输编号 -->
+          <searchable-select
+            v-model="logPullForm.vendorId"
+            :options="vendorSelectOptions"
+            placeholder="点击选择商家或手输编号"
+            panel-title="选择商家"
+            search-placeholder="搜索商家编号/名称"
+            allow-create
+            empty-text="未找到商家，可直接手输编号"
+            @change="onVendorChange"
+          />
+        </view>
+        <view class="form-item">
+          <text class="form-label">门店（必填，门店 org_no，点击搜索选择或手输）</text>
+          <!-- 门店搜索选择：label 回显「名称 [org_no] (sap)」，未选商家时禁用；描边透传命中状态 -->
+          <searchable-select
+            v-model="logPullForm.storeId"
+            :options="storeSelectOptions"
+            :disabled="!String(logPullForm.vendorId).trim()"
+            :placeholder="String(logPullForm.vendorId).trim() ? '点击选择门店或手输 org_no' : '请先选择商家'"
+            panel-title="选择门店"
+            search-placeholder="搜索门店名称/org_no/sap"
+            allow-create
+            :trigger-class="logPullStoreMatchState === 'matched' ? 'ss-trigger-matched' : logPullStoreMatchState === 'unmatched' ? 'ss-trigger-unmatched' : ''"
+            empty-text="未找到门店，可直接手输 org_no"
+            @change="onStoreChange"
+          />
+          <view v-if="storeHint" class="store-hint" :class="storeHint.type === 'info' ? 'hint-info' : 'hint-warning'">
+            <text>{{ storeHint.text }}</text>
+          </view>
+        </view>
+        <view class="form-item">
+          <text class="form-label">POS 编号 posNo（必填）</text>
+          <input
+            v-model="logPullForm.posNo"
+            class="popup-input"
+            type="number"
+            placeholder="如 1"
+            placeholder-class="input-placeholder"
+          />
+        </view>
+        <view class="form-item">
+          <text class="form-label">数据类型</text>
+          <view class="option-row">
+            <view
+              class="status-option"
+              :class="{ selected: logPullForm.commandDataType === 1 }"
+              @click="onDataTypeChange(1)"
+            >
+              <text>日志</text>
+            </view>
+            <view
+              class="status-option"
+              :class="{ selected: logPullForm.commandDataType === 2 }"
+              @click="onDataTypeChange(2)"
+            >
+              <text>DB</text>
+            </view>
+          </view>
+        </view>
+        <view class="form-item">
+          <text class="form-label">拉取方式</text>
+          <view class="option-row">
+            <view
+              class="status-option"
+              :class="{ selected: logPullForm.pullMethod === 'time' }"
+              @click="logPullForm.pullMethod = 'time'"
+            >
+              <text>按时间</text>
+            </view>
+            <view
+              class="status-option"
+              :class="{ selected: logPullForm.pullMethod === 'path' }"
+              @click="logPullForm.pullMethod = 'path'"
+            >
+              <text>按路径</text>
+            </view>
+          </view>
+        </view>
+        <view v-if="logPullForm.pullMethod === 'time'" class="form-item">
+          <text class="form-label">修改日期（外部平台按此日期生成命令）</text>
+          <input
+            v-model="logPullForm.modifyTime"
+            class="popup-input"
+            placeholder="格式 YYYY-MM-DD"
+            placeholder-class="input-placeholder"
+          />
+        </view>
+        <view v-else class="form-item">
+          <text class="form-label">指定路径 path</text>
+          <input
+            v-model="logPullForm.path"
+            class="popup-input"
+            placeholder="如 /home/log/app.log"
+            placeholder-class="input-placeholder"
+          />
+          <!-- 参数示例（平台配置，与 web 端同源）：按路径时展示，点击选择后把示例值填入 path -->
+          <template v-if="pathParameterOptions.length">
+            <text class="form-label param-example-label">参数示例</text>
+            <searchable-select
+              v-model="selectedParamExample"
+              :options="pathParameterOptions"
+              placeholder="选择示例填入 path"
+              panel-title="选择参数示例"
+              search-placeholder="搜索示例名称/值"
+              :allow-create="false"
+              empty-text="无匹配示例"
+              @change="onParamExampleChange"
+            />
+          </template>
+        </view>
+        <view class="popup-check-row" @click="logPullForm.autoAiEnabled = !logPullForm.autoAiEnabled">
+          <view class="check-box" :class="{ checked: logPullForm.autoAiEnabled }">
+            <text v-if="logPullForm.autoAiEnabled" class="check-mark">✓</text>
+          </view>
+          <text class="check-label">拉取成功后自动发起 AI 分析</text>
+        </view>
+        <view class="popup-actions">
+          <button class="popup-btn" @click="logPullPopupVisible = false">取消</button>
+          <button class="popup-btn primary" :disabled="submitting" @click="submitLogPull">提交拉取</button>
+        </view>
+      </view>
+    </view>
+
+    <!-- 发起 AI 分析弹层（键盘避让由页面 softinputMode=adjustResize 的视口缩放原生完成） -->
+    <view v-if="aiPopupVisible" class="popup-mask" @click="aiPopupVisible = false">
+      <view class="popup-body" @click.stop>
+        <text class="popup-title">发起 AI 分析</text>
+        <view class="popup-tip-line">不填高级选项时后端按默认配置执行（Provider/Agent 取平台默认）</view>
+        <view class="form-item">
+          <text class="form-label">分析日志（默认使用最新成功日志）</text>
+          <!-- 分析日志搜索选择：value=记录ID，不选择时提交不带 logPullRecordId，后端用最新成功日志 -->
+          <searchable-select
+            v-model="aiForm.logPullRecordId"
+            :options="aiLogPullSelectOptions"
+            placeholder="默认使用最新成功日志"
+            panel-title="选择分析日志"
+            search-placeholder="搜索记录ID/时间/门店"
+            :allow-create="false"
+            empty-text="该工单暂无拉取成功的日志"
+            @change="onAiLogPullChange"
+          />
+          <view class="popup-tip-line">选择后本次分析只使用指定日志；不选择则使用最新成功日志。</view>
+        </view>
+        <view class="form-item">
+          <text class="form-label">额外说明（可选）</text>
+          <textarea
+            v-model="aiForm.extraInstruction"
+            class="popup-textarea"
+            placeholder="补充给 AI 的分析要求"
+            :maxlength="500"
+          />
+        </view>
+        <view class="popup-check-row" @click="aiForm.forceRefresh = !aiForm.forceRefresh">
+          <view class="check-box" :class="{ checked: aiForm.forceRefresh }">
+            <text v-if="aiForm.forceRefresh" class="check-mark">✓</text>
+          </view>
+          <text class="check-label">强制重新分析（忽略缓存结果）</text>
+        </view>
+        <!-- 高级参数（默认收起）：Provider/Agent/模型 与 日志分析模式 -->
+        <view class="popup-check-row" @click="toggleAiAdvanced">
+          <view class="check-box" :class="{ checked: aiAdvancedVisible }">
+            <text v-if="aiAdvancedVisible" class="check-mark">✓</text>
+          </view>
+          <text class="check-label">高级参数（执行器 / Provider / Agent / 模型 / 分析模式）</text>
+        </view>
+        <template v-if="aiAdvancedVisible">
+          <view class="form-item">
+            <text class="form-label">日志分析模式</text>
+            <view class="option-row">
+              <view
+                v-for="mode in [{ label: '混合（推荐）', value: 'hybrid' }, { label: '仅已有日志', value: 'existing' }]"
+                :key="mode.value"
+                class="status-option"
+                :class="{ selected: aiForm.logAnalysisMode === mode.value }"
+                @click="aiForm.logAnalysisMode = mode.value"
+              >
+                <text>{{ mode.label }}</text>
+              </view>
+            </view>
+          </view>
+          <view class="form-item">
+            <text class="form-label">执行器 Provider（可选）</text>
+            <!-- Provider 搜索选择：label 回显「编码 - 名称」，弹层内搜索过滤，allow-create 支持手填编码 -->
+            <searchable-select
+              v-model="aiForm.aiProviderCode"
+              :options="aiProviderSelectOptions"
+              placeholder="点击选择 Provider 或手填编码"
+              panel-title="选择执行器 Provider"
+              search-placeholder="搜索 Provider 编码/名称"
+              allow-create
+              empty-text="未找到 Provider，可直接手填编码"
+              @change="onAiProviderChange"
+            />
+          </view>
+          <view class="form-item">
+            <text class="form-label">Agent（可选，选 Provider 后自动带出绑定 Agent）</text>
+            <!-- Agent 搜索选择：label 回显「名称 [编码]」，allow-create 支持手填编码 -->
+            <searchable-select
+              v-model="aiForm.agentCode"
+              :options="aiAgentSelectOptions"
+              placeholder="点击选择 Agent 或手填编码"
+              panel-title="选择 Agent"
+              search-placeholder="搜索 Agent 编码/名称"
+              allow-create
+              empty-text="未找到 Agent，可直接手填编码"
+            />
+          </view>
+          <view class="form-item">
+            <text class="form-label">模型（可选，选 Provider 后显示启用模型列表）</text>
+            <!-- 模型搜索选择：选项来自所选 Provider 的启用模型目录；未选 Provider 时占位提示 -->
+            <searchable-select
+              v-model="aiForm.aiModelName"
+              :options="aiModelSelectOptions"
+              :placeholder="String(aiForm.aiProviderCode).trim() ? '留空使用 Provider 默认模型' : '请先选择 Provider'"
+              panel-title="选择模型"
+              search-placeholder="搜索模型名称"
+              :allow-create="false"
+              :disabled="!String(aiForm.aiProviderCode).trim()"
+              empty-text="该 Provider 暂无启用模型，可留空使用默认模型"
+            />
+          </view>
+        </template>
+        <view class="popup-actions">
+          <button class="popup-btn" @click="aiPopupVisible = false">取消</button>
+          <button class="popup-btn primary" :disabled="submitting" @click="submitAiAnalysis">提交分析</button>
+        </view>
+      </view>
+    </view>
+
+    <!-- AI 任务详情弹层 -->
+    <view v-if="aiDetailVisible" class="popup-mask" @click="aiDetailVisible = false">
+      <view class="popup-body wide" @click.stop>
+        <text class="popup-title">AI 任务详情</text>
+        <template v-if="aiDetailTask">
+          <view class="detail-grid">
+            <view class="detail-row"><text class="detail-label">任务ID</text><text class="detail-value">{{ aiDetailTask.taskId || '-' }}</text></view>
+            <view class="detail-row"><text class="detail-label">状态</text><text class="detail-value">{{ aiDetailTask.statusDesc || aiDetailTask.status || '-' }}</text></view>
+            <view class="detail-row"><text class="detail-label">Agent</text><text class="detail-value">{{ aiDetailTask.agentCode || '-' }}</text></view>
+            <view class="detail-row"><text class="detail-label">版本</text><text class="detail-value">{{ aiDetailTask.versionKey || aiDetailTask.versionName || '-' }}</text></view>
+            <view class="detail-row"><text class="detail-label">提交时间</text><text class="detail-value">{{ formatTime(aiDetailTask.createTime) }}</text></view>
+            <view class="detail-row"><text class="detail-label">完成时间</text><text class="detail-value">{{ formatTime(aiDetailTask.finishedAt || aiDetailTask.updateTime) }}</text></view>
+            <view class="detail-row"><text class="detail-label">Token（入/出/总）</text><text class="detail-value">{{ aiDetailTask.inputTokenCount ?? '-' }} / {{ aiDetailTask.outputTokenCount ?? '-' }} / {{ aiDetailTask.totalTokenCount ?? '-' }}</text></view>
+            <view class="detail-row"><text class="detail-label">仓库</text><text class="detail-value">{{ aiDetailTask.repoUrl || '-' }}{{ aiDetailTask.branchName ? ' @' + aiDetailTask.branchName : '' }}</text></view>
+          </view>
+          <view v-if="aiDetailTask.errorMessage" class="store-hint hint-warning">
+            <text>{{ aiDetailTask.errorMessage }}</text>
+          </view>
+          <view class="ai-detail-section">
+            <view class="ai-detail-sec-head">
+              <text class="ai-detail-sec-title">提示词</text>
+              <text class="ai-detail-copy-btn" @click="copyText(aiDetailTask.promptText)">复制</text>
+            </view>
+            <scroll-view class="ai-detail-scroll" scroll-y><text class="ai-detail-pre" selectable>{{ aiDetailTask.promptText || '（无）' }}</text></scroll-view>
+          </view>
+          <view class="ai-detail-section">
+            <view class="ai-detail-sec-head">
+              <text class="ai-detail-sec-title">原始输出</text>
+              <text class="ai-detail-copy-btn" @click="copyText(aiDetailTask.rawOutput)">复制</text>
+            </view>
+            <scroll-view class="ai-detail-scroll" scroll-y><text class="ai-detail-pre" selectable>{{ aiDetailTask.rawOutput || '（无）' }}</text></scroll-view>
+          </view>
+          <view class="ai-detail-section">
+            <view class="ai-detail-sec-head">
+              <text class="ai-detail-sec-title">分析结果</text>
+              <text class="ai-detail-copy-btn" @click="copyText(formatAiJson(aiDetailTask.analysisResult))">复制</text>
+            </view>
+            <scroll-view class="ai-detail-scroll" scroll-y><text class="ai-detail-pre" selectable>{{ formatAiJson(aiDetailTask.analysisResult) }}</text></scroll-view>
+          </view>
+        </template>
+        <view class="popup-actions">
+          <button class="popup-btn" @click="aiDetailVisible = false">关闭</button>
+        </view>
+      </view>
+    </view>
+
+    <!-- 日志查看弹层：按拉取记录准备/搜索/异常摘要（独立组件，打开时自动执行准备流程） -->
+    <log-viewer-dialog
+      v-if="logViewerVisible"
+      :ticket-id="ticketId"
+      :record="logViewerRecord"
+      @close="logViewerVisible = false"
+    />
+
+    <!-- 全部字段查看弹层：summary 全量字段分组展示（数据复用已加载的 ticket，零额外请求） -->
+    <ticket-field-viewer
+      :visible="fieldViewerVisible"
+      :ticket="ticket"
+      :workflow-status-options="workflowStatusOptions"
+      @close="fieldViewerVisible = false"
+    />
+  </view>
+</template>
+
+<script setup>
+/**
+ * 工单详情页。
+ * 提速口径：与 web 端一致，主数据走轻量概览接口 GET /ticket/{id}/summary
+ * （不触发消息快照相似度提示词加载），替代原全量 bundle 接口（含同步外呼 embedding，慢环境分钟级）。
+ * 功能：
+ * - 基本信息、描述、评论（评论接口）/ 协同消息（由 summary 附带的最新摘要不展开，消息走轻量拉取）
+ * - 日志拉取 Tab：记录列表 + 发起拉取（POST /ticket/{id}/log-pulls）+ 查看日志
+ *   （log-viewer-dialog 组件：准备/进度轮询/关键字搜索/上下文/异常摘要，对齐 web LogViewerDialog 核心链路）
+ * - AI 分析 Tab：任务列表 + 发起分析（POST /ticket/{id}/ai-analysis）
+ * - 相似工单 Tab：内容相似 + 处理案例相似（GET /ticket/{id}/similar-tickets），
+ *   只读展示，点击候选跳转对应工单详情（ticket-similar-panel 组件）
+ * - 「查看全部字段」弹层（ticket-field-viewer 组件）：summary 全量字段按分组展示，
+ *   空值默认隐藏、可切换；长文本展开收起；外部链接可跳转
+ * - 评论、状态流转、转派三个底部操作
+ * 注意：工单ID为后端 BIGINT，路由参数保持字符串传递，不做 Number() 转换。
+ */
+import { ref, computed } from 'vue'
+import { onLoad, onUnload } from '@dcloudio/uni-app'
+import {
+  getTicketSummary,
+  getTicketMessagesPage,
+  getTicketComments,
+  addTicketComment,
+  changeTicketStatus,
+  assignTicket,
+  listTicketLogPulls,
+  addTicketLogPull,
+  listTicketAiAnalysisTasks,
+  addTicketAiAnalysis,
+  translateTicketDescription,
+  getTicketWorkflow,
+  listProjectVendorMapOptions,
+  getLogPullVendorStoreOptions,
+  listAiProviderOptions,
+  listAgentAll,
+  listAiProviderModelOptions,
+  getTicketSimilarTickets,
+  pickFirstFilled
+} from '../../api/ticket'
+import { resolveExternalTicketUrl, openExternalUrl } from '../../utils/ticket-link'
+import { copyText } from '../../utils/clipboard'
+import {
+  TICKET_STATUS_OPTIONS,
+  getTicketStatusLabel,
+  getTicketStatusColorType,
+  getPriorityColor
+} from '../../constants'
+
+const ticketId = ref('')
+const ticket = ref(null)
+const comments = ref([])
+const messages = ref([])
+const logPulls = ref([])
+const aiTasks = ref([])
+const loading = ref(false)
+const submitting = ref(false)
+const activeTab = ref('comments')
+
+// 工作流动态状态选项（与列表页同源）：[{ label, value, type }]，null 表示未加载/加载失败
+const workflowStatusOptions = ref(null)
+
+// 描述区块状态：原文/译文 Tab、收起标记、翻译进行中
+const descTab = ref('original')
+const descCollapsed = ref(false)
+const translating = ref(false)
+
+/**
+ * 译文取值（与 web 端兜底链一致）。
+ * 优先取顶层 aiTranslation（2026-10-03 后 summary/edit-detail 均已回填），
+ * 旧后端未回填时从 extraData 的驼峰/下划线两处兜底，保证 App 连旧服务也能看到译文。
+ */
+const aiTranslationText = computed(() => {
+  const t = ticket.value || {}
+  const extra = t.extraData || t.extra_data || {}
+  return String(t.aiTranslation || extra.aiTranslation || extra.ai_translation || '').trim()
+})
+
+/**
+ * 外部工单（飞书）详情链接：解析逻辑统一在 utils/ticket-link（与 web 端 resolveTicketDetailUrl 顺序一致）。
+ */
+const externalTicketUrl = computed(() => resolveExternalTicketUrl(ticket.value))
+
+/** 打开外部工单详情：App 用 plus.runtime，H5 新窗口，小程序不支持则提示 */
+function openExternalTicket() {
+  openExternalUrl(externalTicketUrl.value)
+}
+
+// Tab 定义（相似工单为只读查看 Tab，写操作请到 web 端）
+const tabs = [
+  { key: 'comments', label: '评论' },
+  { key: 'messages', label: '消息' },
+  { key: 'logpull', label: '日志拉取' },
+  { key: 'ai', label: 'AI分析' },
+  { key: 'similar', label: '相似工单' }
+]
+
+// Tab 是否已加载过（懒加载，切到才请求）
+const tabLoaded = ref({ comments: false, messages: false, logpull: false, ai: false, similar: false })
+// Tab 数据加载中标记（内容区显示加载提示，逐 Tab 独立）
+const tabLoading = ref({ comments: false, messages: false, logpull: false, ai: false, similar: false })
+// 协同消息是否还有更早记录（messages/page 接口 hasMore 返回）
+const messagesHasMore = ref(false)
+
+// 相似工单数据（similar-tickets 接口返回：状态/向量提示/两类候选）
+const similarTickets = ref({ status: 'idle', message: '', symptomTickets: [], caseTickets: [] })
+
+/**
+ * 当前工单自身的相似处理案例摘要（summary 接口已附带）；
+ * caseStatus 为 none 表示尚未形成案例，面板内不展示该区块。
+ */
+const similarityCase = computed(() => {
+  const t = ticket.value || {}
+  return t.similarityCase || t.similarity_case || null
+})
+
+// 日志查看弹层状态（record 为被查看的日志拉取记录行）
+const logViewerVisible = ref(false)
+// 「全部字段」查看弹层可见性（数据复用已加载的 ticket 概览）
+const fieldViewerVisible = ref(false)
+const logViewerRecord = ref(null)
+
+// 状态流转弹层状态
+const statusPopupVisible = ref(false)
+const selectedStatus = ref('')
+const statusComment = ref('')
+
+// 转派弹层状态
+const assignPopupVisible = ref(false)
+const assignUserId = ref('')
+const assignUserName = ref('')
+const assignReason = ref('')
+
+// 评论弹层状态
+const commentPopupVisible = ref(false)
+const commentContent = ref('')
+const commentInternal = ref(false)
+
+// 日志拉取弹层状态
+const logPullPopupVisible = ref(false)
+const logPullForm = ref({
+  environment: 'PROD',
+  vendorId: '',
+  storeId: '',
+  posNo: '',
+  commandDataType: 1,
+  pullMethod: 'time',
+  modifyTime: '',
+  path: '',
+  autoAiEnabled: false
+})
+// 门店联动选项与命中状态（对齐 web LogPullConfigFields 的匹配提示体验）
+const logPullStoreOptions = ref([])
+const logPullStoreLoading = ref(false)
+// storeId 是否命中当前商家门店配置：matched=命中 / unmatched=未命中（提交需确认）/ empty=未填
+const logPullStoreMatchState = ref('empty')
+
+// 参数示例（平台配置 ticket.logPull.parameterExamples，web 端同源）：按路径拉取时提供示例一键填入 path
+const logPullParameterExamples = ref([])
+// 当前选中的参数示例（仅作选择器回显状态，path 值以输入框实际内容为准）
+const selectedParamExample = ref('')
+
+/**
+ * 参数示例下拉选项：label =「name：value」（与 web 端拼接一致，name 缺失时直接展示 value），
+ * 空 value 的配置项过滤掉。
+ */
+const pathParameterOptions = computed(() =>
+  logPullParameterExamples.value
+    .map((item) => {
+      const value = String((item && item.value) || '').trim()
+      const name = String((item && (item.name || item.label)) || '').trim()
+      return value ? { value, label: name ? `${name}：${value}` : value } : null
+    })
+    .filter(Boolean)
+)
+
+/**
+ * 选择参数示例：把示例值填入 path 输入框（语义与 web 端 handleParameterExampleChange 一致，
+ * 会覆盖 path 当前值，因此仅作为快捷填充入口）。
+ */
+function onParamExampleChange(value) {
+  const example = String(value || '').trim()
+  if (example) logPullForm.value.path = example
+}
+
+/**
+ * 切换数据类型：清空参数示例选中态（对齐 web 端 watch commandDataType 的行为，
+ * 已填入 path 的值保留不动，避免误清用户输入）。
+ */
+function onDataTypeChange(type) {
+  logPullForm.value.commandDataType = type
+  selectedParamExample.value = ''
+}
+
+// AI 弹层状态
+const aiPopupVisible = ref(false)
+const aiForm = ref({
+  extraInstruction: '',
+  forceRefresh: false,
+  logAnalysisMode: 'hybrid',
+  agentCode: '',
+  aiProviderCode: '',
+  aiModelName: '',
+  logPullRecordId: ''
+})
+// AI 高级参数选项（Provider/Agent/模型），展开高级区时才加载
+const aiProviderOptions = ref([])
+const aiAgentOptions = ref([])
+const aiAdvancedVisible = ref(false)
+/** 模型下拉选项：选择 Provider 后按编码拉取启用模型（对齐 web useAiProviderModelOptions） */
+const aiModelOptions = ref([])
+/** 分析日志下拉选项：当前工单拉取成功的日志记录，默认选最新一条（对齐 web loadAiAnalysisLogPullOptions） */
+const aiLogPullOptions = ref([])
+const aiLogPullLoading = ref(false)
+
+/** Provider 搜索选择组件选项（value=编码，label=「编码 - 名称 - 默认模型」，对齐 web formatProviderOption） */
+const aiProviderSelectOptions = computed(() =>
+  aiProviderOptions.value.map((item) => {
+    const code = String(item.providerCode || '').trim()
+    const name = String(item.providerName || '').trim()
+    const defaultModel = String(item.defaultModel || '').trim()
+    return {
+      value: code,
+      label: [code, name, defaultModel ? `- ${defaultModel}` : ''].filter(Boolean).join(' - ')
+    }
+  })
+)
+
+/** Agent 搜索选择组件选项（value=编码，label=「名称 [编码]」，对齐 web 模板写法） */
+const aiAgentSelectOptions = computed(() =>
+  aiAgentOptions.value.map((item) => {
+    const code = String(item.agentCode || '').trim()
+    const name = String(item.agentName || '').trim()
+    return { value: code, label: `${name || code} [${code}]` }
+  })
+)
+
+/** 模型搜索选择组件选项（value=modelId，label=显示名或 modelId） */
+const aiModelSelectOptions = computed(() =>
+  aiModelOptions.value.map((item) => ({
+    value: String(item.modelId || '').trim(),
+    label: String(item.displayName || item.modelId || '').trim()
+  }))
+)
+
+/**
+ * 分析日志下拉选项 label：#记录ID · 时间 · 门店/POS（对齐 web formatAiAnalysisLogPullOption）。
+ * id 为 BIGINT，字符串拼接展示不做 Number 转换。
+ */
+function formatAiLogPullOption(record) {
+  if (!record) return '-'
+  const timeText = record.modifyTime || record.finishedAt || record.createTime || '无时间'
+  const posText = record.posNo ? `POS${record.posNo}` : ''
+  const locationText = [record.storeId, posText].filter(Boolean).join(' / ')
+  return `#${record.id} · ${timeText}${locationText ? ` · ${locationText}` : ''}`
+}
+
+/** 分析日志搜索选择组件选项（value=记录ID 字符串） */
+const aiLogPullSelectOptions = computed(() =>
+  aiLogPullOptions.value.map((item) => ({
+    value: String(item.id),
+    label: formatAiLogPullOption(item)
+  }))
+)
+// AI 任务详情弹层
+const aiDetailVisible = ref(false)
+const aiDetailTask = ref(null)
+
+/** 页面加载：从路由参数取工单ID，先拉轻量概览；状态标签配置并行加载 */
+onLoad((options) => {
+  ticketId.value = options.ticketId || ''
+  fetchSummary()
+  // 状态文案/配色与列表页共用同一 workflow 配置，失败静默回退本地枚举
+  loadWorkflowStatus()
+})
+
+/**
+ * 拉取轻量概览（提速关键）。
+ * summary 接口只读已有摘要表，不触发日志/AI/向量计算，实测亚秒级返回。
+ * 协同消息不在 summary 内，进入消息 Tab 时才懒加载全量详情兜底。
+ */
+async function fetchSummary() {
+  if (!ticketId.value) return
+  loading.value = true
+  try {
+    const result = await getTicketSummary(ticketId.value)
+    ticket.value = result.data || result
+    tabLoaded.value.comments = false
+    tabLoaded.value.messages = false
+    tabLoaded.value.logpull = false
+    tabLoaded.value.ai = false
+    tabLoaded.value.similar = false
+    // 默认 Tab：评论
+    loadTabData('comments')
+  } catch (e) {
+    uni.showToast({ title: e.message || '详情加载失败', icon: 'none' })
+  } finally {
+    loading.value = false
+  }
+}
+
+/**
+ * 按需加载 Tab 数据。
+ * @param {string} key Tab 键
+ */
+function loadTabData(key) {
+  if (tabLoaded.value[key]) return
+  tabLoaded.value[key] = true
+  if (key === 'comments') fetchComments()
+  else if (key === 'messages') fetchMessages()
+  else if (key === 'logpull') fetchLogPulls()
+  else if (key === 'ai') fetchAiTasks()
+  else if (key === 'similar') fetchSimilarTickets()
+}
+
+/** 切换 Tab（懒加载对应数据） */
+function switchTab(key) {
+  if (activeTab.value === key) return
+  activeTab.value = key
+  loadTabData(key)
+}
+
+/** 拉取评论列表 */
+async function fetchComments() {
+  tabLoading.value.comments = true
+  try {
+    const result = await getTicketComments(ticketId.value)
+    const data = result.data
+    comments.value = Array.isArray(data) ? data : data && data.rows ? data.rows : []
+  } catch (e) {
+    console.warn('[detail] 评论加载失败', e)
+  } finally {
+    tabLoading.value.comments = false
+  }
+}
+
+/**
+ * 拉取协同消息（web 端同款轻量分页接口，只查消息表，亚秒级返回）。
+ * 仅在该 Tab 首次进入时调用一次；加载中在 Tab 内容区显示提示。
+ */
+async function fetchMessages() {
+  tabLoading.value.messages = true
+  try {
+    const result = await getTicketMessagesPage(ticketId.value, 20)
+    const data = result.data || {}
+    messages.value = data.items || []
+    messagesHasMore.value = !!data.hasMore
+  } catch (e) {
+    console.warn('[detail] 协同消息加载失败', e)
+    uni.showToast({ title: e.message || '消息加载失败', icon: 'none' })
+  } finally {
+    tabLoading.value.messages = false
+  }
+}
+
+/** 拉取日志拉取记录列表 */
+async function fetchLogPulls() {
+  tabLoading.value.logpull = true
+  try {
+    const result = await listTicketLogPulls(ticketId.value, { pageNum: 1, pageSize: 20 })
+    logPulls.value = result.rows || []
+  } catch (e) {
+    console.warn('[detail] 日志拉取记录加载失败', e)
+  } finally {
+    tabLoading.value.logpull = false
+  }
+}
+
+/** 拉取 AI 分析任务列表 */
+async function fetchAiTasks() {
+  tabLoading.value.ai = true
+  try {
+    const result = await listTicketAiAnalysisTasks(ticketId.value, { pageNum: 1, pageSize: 20 })
+    aiTasks.value = result.rows || []
+  } catch (e) {
+    console.warn('[detail] AI 任务加载失败', e)
+  } finally {
+    tabLoading.value.ai = false
+  }
+}
+
+/**
+ * 拉取相似工单（web 端同款接口，limit=5 与 web 详情默认一致）。
+ * status/message 为向量链路状态（ready/pending/missing/stale/error 等），
+ * message 非空时面板以提示条展示但不隐藏已召回候选（与 web 口径一致）。
+ */
+async function fetchSimilarTickets() {
+  tabLoading.value.similar = true
+  try {
+    const result = await getTicketSimilarTickets(ticketId.value, 5)
+    const data = result.data || {}
+    similarTickets.value = {
+      status: String(data.status || 'ready'),
+      message: String(data.message || ''),
+      symptomTickets: Array.isArray(data.symptomTickets) ? data.symptomTickets : [],
+      caseTickets: Array.isArray(data.caseTickets) ? data.caseTickets : []
+    }
+  } catch (e) {
+    console.warn('[detail] 相似工单加载失败', e)
+    similarTickets.value = {
+      status: 'failed',
+      message: e.message || '相似工单加载失败',
+      symptomTickets: [],
+      caseTickets: []
+    }
+  } finally {
+    tabLoading.value.similar = false
+  }
+}
+
+/**
+ * 打开日志查看弹层（按记录维度准备并搜索该次拉取的日志）。
+ * 仅成功落盘的记录可查看；其他状态点击后由准备接口返回具体失败原因。
+ * @param {object} item 日志拉取记录行
+ */
+function openLogViewer(item) {
+  if (!item || !item.id) {
+    uni.showToast({ title: '当前记录缺少记录ID，无法查看日志', icon: 'none' })
+    return
+  }
+  logViewerRecord.value = item
+  logViewerVisible.value = true
+}
+
+/**
+ * 加载工作流动态状态配置（与列表页 loadWorkflowStatus 同一归一化逻辑）。
+ * 详情页右上角状态标签与列表共用同一数据源，保证两边文案/配色一致；
+ * 失败时保持 null，回退本地默认枚举。
+ */
+async function loadWorkflowStatus() {
+  try {
+    const result = await getTicketWorkflow()
+    const statuses = result.data && result.data.statuses ? result.data.statuses : []
+    const options = statuses
+      .map((item) => {
+        const value = String(item.code || '').trim()
+        if (!value) return null
+        const fallback = TICKET_STATUS_OPTIONS.find((option) => option.value === value)
+        return {
+          label: String(item.name || (fallback && fallback.label) || value).trim(),
+          value,
+          type: (fallback && fallback.type) || 'info',
+          orderNum: Number(item.orderNum != null ? item.orderNum : item.order_num || 0)
+        }
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.orderNum - b.orderNum)
+    workflowStatusOptions.value = options.length ? options : null
+  } catch (e) {
+    console.warn('[detail] 工作流配置加载失败，使用默认状态枚举', e)
+    workflowStatusOptions.value = null
+  }
+}
+
+/**
+ * 状态编码转中文标签：优先动态 workflow 配置（与列表页同源），
+ * 未命中回退默认枚举，仍无则显示原值兜底。
+ */
+function statusLabel(value) {
+  const dynamic = workflowStatusOptions.value
+  if (dynamic) {
+    const found = dynamic.find((item) => item.value === value)
+    if (found) return found.label
+  }
+  return getTicketStatusLabel(value)
+}
+/** 状态配色类名：先动态配置，回退默认映射 */
+function statusColorType(value) {
+  const dynamic = workflowStatusOptions.value
+  if (dynamic) {
+    const found = dynamic.find((item) => item.value === value)
+    if (found && found.type) return found.type
+  }
+  return getTicketStatusColorType(value)
+}
+/** 优先级取色 */
+function priorityColor(value) {
+  return getPriorityColor(value)
+}
+/** 日志拉取状态配色：成功绿、失败红、中间态橙、其余灰 */
+function logPullColorType(status) {
+  const mapping = {
+    success: 'success',
+    failed: 'danger',
+    exception: 'danger',
+    cancelled: 'info'
+  }
+  return mapping[status] || 'warning'
+}
+/** AI 任务状态配色：完成绿、失败红、进行中橙、其余灰 */
+function aiTaskColorType(status) {
+  const mapping = {
+    success: 'success',
+    completed: 'success',
+    failed: 'danger',
+    cancelled: 'info'
+  }
+  return mapping[status] || 'warning'
+}
+/** 协同消息角色转中文 */
+function messageRoleLabel(role) {
+  const mapping = { user: '用户', ai: 'AI', developer: '开发', tester: '测试', system: '系统' }
+  return mapping[role] || role || '未知'
+}
+/** 时间格式化为 YYYY-MM-DD HH:mm */
+function formatTime(value) {
+  if (!value) return '-'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return String(value)
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+/**
+ * 日志拉取记录的拉取参数展示（对齐 web formatLogPullParameter）：
+ * 按路径显示 path，按时间显示 modifyTime；都缺失时显示 -。
+ */
+function formatPullParam(row) {
+  if (!row) return '-'
+  const pullMethod = row.pullMethod || (String(row.path || '').trim() ? 'path' : 'time')
+  if (pullMethod === 'path') {
+    const path = String(row.path || '').trim()
+    return path ? `路径 ${path}` : '-'
+  }
+  const modifyTime = String(row.modifyTime || '').trim()
+  return modifyTime ? `时间 ${modifyTime}` : '-'
+}
+
+/**
+ * 门店搜索选择选项 label（对齐 web buildStoreOptionLabel）：
+ * 「门店名称 [org_no] (sap_org_no)」，缺失部分跳过。
+ */
+function formatStoreOptionLabel(store) {
+  if (!store) return '-'
+  const name = String(store.storeName || '').trim()
+  const orgNo = String(store.storeCode || store.storeId || '').trim()
+  const sapOrgNo = String(store.sapOrgNo || '').trim()
+  return [name, orgNo ? `[${orgNo}]` : '', sapOrgNo ? `(${sapOrgNo})` : '']
+    .filter(Boolean)
+    .join(' ')
+}
+
+/** 商家搜索选择组件选项（value=编号，label=「编号 - 名称」） */
+const vendorSelectOptions = computed(() =>
+  logPullVendorOptions.value.map((item) => ({ value: item.venderNo, label: item.label }))
+)
+
+/** 门店搜索选择组件选项（value=org_no，label=「名称 [org_no] (sap)」） */
+const storeSelectOptions = computed(() =>
+  logPullStoreOptions.value.map((item) => ({
+    value: String(item.storeId || '').trim(),
+    label: formatStoreOptionLabel(item)
+  }))
+)
+
+/** 打开评论弹层 */
+function openCommentInput() {
+  commentContent.value = ''
+  commentInternal.value = false
+  commentPopupVisible.value = true
+}
+
+/**
+ * 手动翻译工单描述。
+ * 后端同步翻译并回写译文；成功后刷新 summary 拿最新译文，自动切到译文 Tab。
+ */
+async function handleTranslate() {
+  if (translating.value) return
+  translating.value = true
+  try {
+    await translateTicketDescription(ticketId.value)
+    // 翻译成功后重新拉概览拿译文（只刷数据不重置 Tab 状态）
+    const result = await getTicketSummary(ticketId.value)
+    ticket.value = result.data || result
+    descTab.value = 'translation'
+    descCollapsed.value = false
+    uni.showToast({ title: '翻译完成', icon: 'success' })
+  } catch (e) {
+    uni.showToast({ title: e.message || '翻译失败', icon: 'none' })
+  } finally {
+    translating.value = false
+  }
+}
+
+/**
+ * 复制描述区块当前 Tab 的内容（剪贴板能力统一在 utils/clipboard，AI 详情区块与日志查看等场景共用）：
+ * 原文 Tab 复制工单描述，译文 Tab 复制 AI 译文。
+ * 内容为空时提示原因（暂无描述/暂无译文），不把占位文案复制进剪贴板。
+ */
+function copyDescription() {
+  const isOriginal = descTab.value === 'original'
+  const text = isOriginal
+    ? String((ticket.value && ticket.value.description) || '').trim()
+    : aiTranslationText.value
+  if (!text) {
+    uni.showToast({ title: isOriginal ? '暂无描述' : '暂无译文', icon: 'none' })
+    return
+  }
+  copyText(text)
+}
+
+/** 提交评论 */
+async function submitComment() {
+  submitting.value = true
+  try {
+    await addTicketComment(ticketId.value, {
+      content: commentContent.value.trim(),
+      isInternal: commentInternal.value
+    })
+    uni.showToast({ title: '评论成功', icon: 'success' })
+    commentPopupVisible.value = false
+    tabLoaded.value.comments = false
+    fetchComments()
+  } catch (e) {
+    uni.showToast({ title: e.message || '评论失败', icon: 'none' })
+  } finally {
+    submitting.value = false
+  }
+}
+
+/** 打开状态流转弹层 */
+function openStatusPopup() {
+  selectedStatus.value = ''
+  statusComment.value = ''
+  statusPopupVisible.value = true
+}
+
+/** 提交状态流转 */
+async function submitStatus() {
+  submitting.value = true
+  try {
+    await changeTicketStatus(ticketId.value, {
+      toStatus: selectedStatus.value,
+      comment: statusComment.value.trim() || undefined
+    })
+    uni.showToast({ title: '流转成功', icon: 'success' })
+    statusPopupVisible.value = false
+    // 流转后刷新概览状态
+    fetchSummary()
+  } catch (e) {
+    uni.showToast({ title: e.message || '流转失败', icon: 'none' })
+  } finally {
+    submitting.value = false
+  }
+}
+
+/** 打开转派弹层 */
+function openAssignPopup() {
+  assignUserId.value = ''
+  assignUserName.value = ''
+  assignReason.value = ''
+  assignPopupVisible.value = true
+}
+
+/** 提交转派 */
+async function submitAssign() {
+  submitting.value = true
+  try {
+    // 后端 TicketAssignModel：toUserId / toUserName / reason（camelCase）
+    const payload = {}
+    if (assignUserId.value) payload.toUserId = assignUserId.value
+    if (assignUserName.value.trim()) payload.toUserName = assignUserName.value.trim()
+    if (assignReason.value.trim()) payload.reason = assignReason.value.trim()
+    await assignTicket(ticketId.value, payload)
+    uni.showToast({ title: '转派成功', icon: 'success' })
+    assignPopupVisible.value = false
+    fetchSummary()
+  } catch (e) {
+    uni.showToast({ title: e.message || '转派失败', icon: 'none' })
+  } finally {
+    submitting.value = false
+  }
+}
+
+/**
+ * 打开日志拉取弹层并回填参数（回填优先级对齐 web 端 applyTicketDetailLogPullPrefill）：
+ * 1. 全量详情扩展上下文 externalSync.source / extraData.log_pull_hints
+ * 2. 概览 latestLogPull（最近一次拉取记录）
+ * 3. vendorId 兜底：项目商家映射（GET /ticket/log-pull/project-vendor-maps/options）
+ * 回填完成后按 vendorId+环境 加载门店选项并计算命中状态（对齐 web 的命中提示体验）。
+ * 修改日期无回填来源时默认今天；projectId 为 BIGINT，字符串传递不做 Number 转换。
+ */
+async function openLogPullPopup() {
+  const now = new Date()
+  const pad = (n) => String(n).padStart(2, '0')
+  logPullForm.value.modifyTime = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+  logPullStoreOptions.value = []
+  logPullStoreMatchState.value = 'empty'
+  selectedParamExample.value = ''
+  logPullPopupVisible.value = true
+  // 商家列表并行加载（弹窗打开即拉，命中选项后下拉展示「编号 - 名称」）
+  loadLogPullVendorOptions()
+  await applyLogPullPrefill()
+  await loadLogPullStoreOptions()
+}
+
+/**
+ * 加载当前商家在当前环境下的门店选项，并计算回填 storeId 的命中状态。
+ * storeId 命中选项（org_no/storeCode 精确匹配）→ matched；
+ * 选项已加载但未命中 → unmatched（提交时二次确认，对齐 web 提交规则）；
+ * 未填 → empty。选项加载失败视为 unmatched（与 web 口径一致）。
+ * @returns {Promise<void>}
+ */
+async function loadLogPullStoreOptions() {
+  const form = logPullForm.value
+  const venderNo = String(form.vendorId || '').trim()
+  if (!venderNo) {
+    logPullStoreOptions.value = []
+    logPullStoreMatchState.value = 'empty'
+    return
+  }
+  logPullStoreLoading.value = true
+  try {
+    const result = await getLogPullVendorStoreOptions(venderNo, String(form.environment || '').trim())
+    const data = result.data || {}
+    logPullStoreOptions.value = Array.isArray(data.stores) ? data.stores : []
+  } catch (e) {
+    console.warn('[detail] 门店选项加载失败', e)
+    logPullStoreOptions.value = []
+  } finally {
+    logPullStoreLoading.value = false
+    evaluateStoreMatchState()
+  }
+}
+
+/** 商家搜索选择选项（label =「venderNo - 名称」，对齐 web buildVendorOptionLabel） */
+const logPullVendorOptions = ref([])
+const logPullVendorLoading = ref(false)
+
+/**
+ * 拉取商家列表（不带 vender_no 调接口拿全量 vendors，一次加载缓存复用）。
+ * 失败静默：选项为空时用户仍可通过 allow-create 手输编号。
+ */
+async function loadLogPullVendorOptions() {
+  if (logPullVendorOptions.value.length || logPullVendorLoading.value) return
+  logPullVendorLoading.value = true
+  try {
+    const result = await getLogPullVendorStoreOptions('', '')
+    const data = result.data || {}
+    const vendors = Array.isArray(data.vendors) ? data.vendors : []
+    logPullVendorOptions.value = vendors.map((item) => {
+      const no = String(item.venderNo || '').trim()
+      const name = String(item.vendorName || '').trim()
+      return { venderNo: no, vendorName: name, label: [no, name].filter(Boolean).join(' - ') }
+    })
+    // 同一响应顺带返回平台配置的参数示例（modifyTime/path 示例），供按路径拉取时快捷填入
+    logPullParameterExamples.value = Array.isArray(data.parameterExamples) ? data.parameterExamples : []
+  } catch (e) {
+    console.warn('[detail] 商家选项加载失败，可手输编号', e)
+    logPullVendorOptions.value = []
+    logPullParameterExamples.value = []
+  } finally {
+    logPullVendorLoading.value = false
+  }
+}
+
+/** 根据当前表单 storeId 与门店选项计算命中状态（匹配只按 org_no 空间，对齐 web） */
+function evaluateStoreMatchState() {
+  const storeId = String(logPullForm.value.storeId || '').trim()
+  if (!storeId) {
+    logPullStoreMatchState.value = 'empty'
+    return
+  }
+  const options = logPullStoreOptions.value
+  if (!options.length) {
+    logPullStoreMatchState.value = 'unmatched'
+    return
+  }
+  const matched = options.some(
+    (item) =>
+      String(item.storeId || '').trim() === storeId ||
+      String(item.storeCode || '').trim() === storeId
+  )
+  logPullStoreMatchState.value = matched ? 'matched' : 'unmatched'
+}
+
+/**
+ * 商家值变化（搜索选择或手输）：
+ * v-model 已先写回 vendorId，这里负责联动语义——清空门店选项与命中状态后按新商家重新加载。
+ * 组件只在值真正变化时 emit change，展开/收起不会误触发。
+ */
+function onVendorChange() {
+  logPullStoreOptions.value = []
+  logPullStoreMatchState.value = 'empty'
+  loadLogPullStoreOptions()
+}
+
+/** 门店值变化（搜索选择或手输）：v-model 已写回 storeId，统一重算命中状态 */
+function onStoreChange() {
+  evaluateStoreMatchState()
+}
+
+/** 环境切换：重置门店选项后按新环境重新加载（门店配置按环境隔离） */
+function onEnvironmentChange(env) {
+  logPullForm.value.environment = env
+  logPullStoreOptions.value = []
+  logPullStoreMatchState.value = 'empty'
+  loadLogPullStoreOptions()
+}
+
+/** 门店命中提示文案（对齐 web storeHintMessage 的核心语义） */
+const storeHint = computed(() => {
+  const state = logPullStoreMatchState.value
+  const storeId = String(logPullForm.value.storeId || '').trim()
+  if (state === 'matched') {
+    const hit = logPullStoreOptions.value.find(
+      (item) =>
+        String(item.storeId || '').trim() === storeId ||
+        String(item.storeCode || '').trim() === storeId
+    )
+    const name = String((hit && hit.storeName) || '').trim()
+    return { type: 'info', text: name ? `已匹配门店 ${name}（org_no=${hit.storeId}）` : `已匹配门店 org_no=${storeId}` }
+  }
+  if (state === 'unmatched') {
+    return {
+      type: 'warning',
+      text: logPullStoreOptions.value.length
+        ? `门店 "${storeId}" 未匹配到当前商家门店配置，请确认 org_no 是否正确（提交时会二次确认）`
+        : '当前商家的门店配置未加载或为空，请确认 org_no 是否正确（提交时会二次确认）'
+    }
+  }
+  return null
+})
+
+/**
+ * 按来源优先级回填日志拉取表单。
+ * storeId 只接受 org_no 空间的值；log_pull_hints.sourceStoreCode 是 store_code 空间
+ * （仅展示映射关系），绝不回填进 storeId 提交字段（web 端同规则）。
+ * @returns {Promise<void>}
+ */
+async function applyLogPullPrefill() {
+  const detail = ticket.value || {}
+  const extraData = detail.extraData || detail.extra_data || {}
+  const externalSync = extraData.externalSync || extraData.external_sync || {}
+  const source = externalSync.source || {}
+  const logPullHints = extraData.logPullHints || extraData.log_pull_hints || {}
+  const latestLogPull = detail.latestLogPull || detail.latest_log_pull || {}
+
+  const form = logPullForm.value
+  const vendorId = pickFirstFilled([
+    source.vendorId, source.vendor_id,
+    logPullHints.vendorId, logPullHints.vendor_id,
+    latestLogPull.vendorId, latestLogPull.vendor_id
+  ])
+  const storeId = pickFirstFilled([
+    source.storeId, source.store_id,
+    logPullHints.storeId, logPullHints.store_id,
+    latestLogPull.storeId, latestLogPull.store_id
+  ])
+  const posNo = pickFirstFilled([
+    source.posNo, source.pos_no, source.posId, source.pos_id, source.scoNo, source.sco_no,
+    logPullHints.posNo, logPullHints.pos_no,
+    latestLogPull.posNo, latestLogPull.pos_no
+  ])
+  const modifyTime = pickFirstFilled([
+    source.modifyTime, source.modify_time, source.logDate, source.log_date,
+    logPullHints.modifyTime, logPullHints.modify_time,
+    latestLogPull.modifyTime, latestLogPull.modify_time
+  ])
+
+  // 有值才覆盖，避免把用户已填内容清掉；modifyTime 截到日期（YYYY-MM-DD）
+  if (vendorId !== undefined) form.vendorId = String(vendorId).trim()
+  if (storeId !== undefined) form.storeId = String(storeId).trim()
+  if (posNo !== undefined && Number(posNo) > 0) form.posNo = String(posNo).trim()
+  if (modifyTime !== undefined) form.modifyTime = String(modifyTime).trim().slice(0, 10)
+
+  // 各来源都未取到 vendorId 时，按工单项目查商家映射兜底（web 端 applyProjectVendorMapping 同款）
+  if (vendorId === undefined && !String(form.vendorId).trim()) {
+    try {
+      const mapResult = await listProjectVendorMapOptions()
+      const options = Array.isArray(mapResult.data) ? mapResult.data : []
+      const projectId = Number(detail.projectId)
+      if (projectId) {
+        const mapping = options.find((item) => Number(item.projectId) === projectId)
+        const venderNo = String((mapping && mapping.venderNo) || '').trim()
+        if (venderNo) form.vendorId = venderNo
+      }
+    } catch (e) {
+      console.warn('[detail] 项目商家映射加载失败，跳过 vendor 兜底', e)
+    }
+  }
+}
+
+/** 提交日志拉取申请 */
+async function submitLogPull() {
+  const form = logPullForm.value
+  if (!String(form.vendorId).trim()) {
+    uni.showToast({ title: 'vendorId 不能为空', icon: 'none' })
+    return
+  }
+  if (!String(form.storeId).trim()) {
+    uni.showToast({ title: '门店 org_no 不能为空', icon: 'none' })
+    return
+  }
+  if (!String(form.posNo).trim()) {
+    uni.showToast({ title: 'POS 编号不能为空', icon: 'none' })
+    return
+  }
+  if (form.pullMethod !== 'path' && !String(form.modifyTime).trim()) {
+    uni.showToast({ title: '修改日期不能为空', icon: 'none' })
+    return
+  }
+  if (form.pullMethod === 'path' && !String(form.path).trim()) {
+    uni.showToast({ title: 'path 不能为空', icon: 'none' })
+    return
+  }
+  // 门店未命中商家配置时二次确认（对齐 web 提交规则：放行手输新店，拦住误填/串店编码）
+  if (logPullStoreMatchState.value === 'unmatched') {
+    uni.showModal({
+      title: '门店未匹配',
+      content: `门店 "${String(form.storeId).trim()}" 未匹配到当前商家门店配置，确认按 org_no 直接提交？`,
+      success: (res) => {
+        if (res.confirm) doSubmitLogPull()
+      }
+    })
+    return
+  }
+  doSubmitLogPull()
+}
+
+/** 校验通过后实际提交（环境值随 payload 一并提交） */
+async function doSubmitLogPull() {
+  const form = logPullForm.value
+  submitting.value = true
+  try {
+    // 后端 TicketLogPullCreateModel（camelCase）；environment 为 "KEY" 或 "KEY:item"
+    const payload = {
+      environment: String(form.environment || '').trim() || undefined,
+      vendorId: Number(form.vendorId),
+      storeId: String(form.storeId).trim(),
+      posNo: Number(form.posNo),
+      commandDataType: form.commandDataType,
+      autoAiEnabled: form.autoAiEnabled
+    }
+    if (form.pullMethod === 'path') {
+      payload.path = String(form.path).trim()
+    } else {
+      payload.modifyTime = String(form.modifyTime).trim()
+    }
+    await addTicketLogPull(ticketId.value, payload)
+    uni.showToast({ title: '日志拉取任务已提交', icon: 'success' })
+    logPullPopupVisible.value = false
+    // 刷新记录列表与概览（processStatus 可能变化）
+    tabLoaded.value.logpull = false
+    fetchLogPulls()
+    fetchSummary()
+  } catch (e) {
+    uni.showToast({ title: e.message || '提交失败', icon: 'none' })
+  } finally {
+    submitting.value = false
+  }
+}
+
+/** 打开发起 AI 弹层（默认收起高级参数，展开时才拉 Provider/Agent 选项；日志选项弹层打开即拉） */
+function openAiPopup() {
+  aiForm.value = {
+    extraInstruction: '',
+    forceRefresh: false,
+    logAnalysisMode: 'hybrid',
+    agentCode: '',
+    aiProviderCode: '',
+    aiModelName: '',
+    logPullRecordId: ''
+  }
+  aiModelOptions.value = []
+  aiLogPullOptions.value = []
+  aiAdvancedVisible.value = false
+  aiPopupVisible.value = true
+  loadAiLogPullOptions()
+}
+
+/**
+ * 加载当前工单拉取成功的日志记录（供「分析日志」下拉选择）。
+ * 默认选中最新一条成功记录（rows 已按 create_time 倒序）；失败静默，选项为空时提交不带 logPullRecordId，
+ * 后端按默认口径使用最新成功日志（对齐 web loadAiAnalysisLogPullOptions）。
+ */
+async function loadAiLogPullOptions() {
+  if (!ticketId.value) return
+  aiLogPullLoading.value = true
+  try {
+    const result = await listTicketLogPulls(ticketId.value, { pageNum: 1, pageSize: 100, status: 'success' })
+    const rows = result.rows || []
+    aiLogPullOptions.value = rows
+    const selected = String(aiForm.value.logPullRecordId || '')
+    if (!rows.some((item) => String(item.id) === selected)) {
+      aiForm.value.logPullRecordId = rows.length ? String(rows[0].id) : ''
+    }
+  } catch (e) {
+    console.warn('[detail] 分析日志选项加载失败', e)
+    aiLogPullOptions.value = []
+  } finally {
+    aiLogPullLoading.value = false
+  }
+}
+
+/** 展开/收起 AI 高级参数区；首次展开时加载 Provider 与 Agent 选项 */
+async function toggleAiAdvanced() {
+  aiAdvancedVisible.value = !aiAdvancedVisible.value
+  if (aiAdvancedVisible.value && !aiProviderOptions.value.length) {
+    try {
+      const [providerResult, agentResult] = await Promise.all([
+        listAiProviderOptions().catch(() => null),
+        listAgentAll().catch(() => null)
+      ])
+      aiProviderOptions.value = Array.isArray(providerResult && providerResult.data)
+        ? providerResult.data
+        : []
+      // isPage=false 时 /qtr/agent/list 的列表在响应 data 字段（web 端同款），rows 仅分页模式使用
+      aiAgentOptions.value =
+        agentResult && Array.isArray(agentResult.data)
+          ? agentResult.data
+          : agentResult && Array.isArray(agentResult.rows)
+            ? agentResult.rows
+            : []
+    } catch (e) {
+      console.warn('[detail] AI 高级参数选项加载失败', e)
+    }
+  }
+}
+
+/**
+ * Provider 变更（搜索选择或手填）：联动回填其绑定 Agent，并拉取该 Provider 启用模型列表。
+ * 模型值清空后由后端按 Provider 默认模型解析（对齐 web handleAiAnalysisProviderChange）；手填编码不在
+ * 选项中时查不到绑定项，保持 Agent 原值不清空。
+ */
+async function onAiProviderChange() {
+  const providerCode = String(aiForm.value.aiProviderCode || '').trim()
+  const provider = aiProviderOptions.value.find((item) => item.providerCode === providerCode)
+  const boundAgent = String((provider && provider.preferredAgentCode) || '').trim()
+  if (boundAgent) aiForm.value.agentCode = boundAgent
+  aiForm.value.aiModelName = ''
+  aiModelOptions.value = []
+  if (!providerCode) return
+  try {
+    const result = await listAiProviderModelOptions(providerCode)
+    aiModelOptions.value = Array.isArray(result.data) ? result.data : []
+  } catch (e) {
+    console.warn('[detail] Provider 模型列表加载失败', e)
+    aiModelOptions.value = []
+  }
+}
+
+/** 分析日志值变化（选择或清除）：v-model 已写回，空值表示不指定、后端用最新成功日志 */
+function onAiLogPullChange() {}
+
+/** 提交 AI 分析任务（基础参数 + 可选高级参数，字段对齐 web payload） */
+async function submitAiAnalysis() {
+  submitting.value = true
+  try {
+    const form = aiForm.value
+    const payload = {
+      forceRefresh: form.forceRefresh,
+      logAnalysisMode: form.logAnalysisMode || 'hybrid'
+    }
+    if (form.extraInstruction.trim()) {
+      payload.extraInstruction = form.extraInstruction.trim()
+    }
+    // 高级参数仅在填写时携带，空值不覆盖平台默认解析链
+    if (String(form.agentCode).trim()) payload.agentCode = String(form.agentCode).trim()
+    if (String(form.aiProviderCode).trim()) payload.aiProviderCode = String(form.aiProviderCode).trim()
+    if (String(form.aiModelName).trim()) payload.aiModelName = String(form.aiModelName).trim()
+    // 分析日志：默认不携带（后端用最新成功日志），用户明确选择后按指定记录分析
+    if (String(form.logPullRecordId || '').trim()) {
+      payload.logPullRecordId = Number(form.logPullRecordId)
+    }
+    await addTicketAiAnalysis(ticketId.value, payload)
+    uni.showToast({ title: 'AI 分析任务已提交', icon: 'success' })
+    aiPopupVisible.value = false
+    tabLoaded.value.ai = false
+    fetchAiTasks()
+    fetchSummary()
+  } catch (e) {
+    uni.showToast({ title: e.message || '提交失败', icon: 'none' })
+  } finally {
+    submitting.value = false
+  }
+}
+
+/** 打开 AI 任务详情弹层（行数据已含 promptText/rawOutput 等大列，直接展示） */
+function openAiTaskDetail(task) {
+  if (!task) return
+  aiDetailTask.value = task
+  aiDetailVisible.value = true
+}
+
+/** 分析结果 JSON/对象格式化为可读文本 */
+function formatAiJson(value) {
+  if (value === null || value === undefined || value === '') return '（无）'
+  if (typeof value === 'string') return value
+  try {
+    return JSON.stringify(value, null, 2)
+  } catch (e) {
+    return String(value)
+  }
+}
+</script>
+
+<style scoped>
+.detail-page {
+  min-height: 100vh;
+  background-color: #f5f6fa;
+}
+.loading-box {
+  padding: 200rpx 0;
+  display: flex;
+  justify-content: center;
+}
+.loading-text {
+  font-size: 28rpx;
+  color: #909399;
+}
+.section-card {
+  margin: 20rpx 24rpx 0;
+  padding: 24rpx;
+  background-color: #ffffff;
+  border-radius: 16rpx;
+}
+.card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.ticket-no {
+  font-size: 24rpx;
+  color: #909399;
+}
+.status-tag {
+  padding: 4rpx 16rpx;
+  border-radius: 8rpx;
+  font-size: 22rpx;
+}
+.tag-info {
+  background-color: #f0f2f5;
+  color: #909399;
+}
+.tag-warning {
+  background-color: #fdf6ec;
+  color: #e6a23c;
+}
+.tag-success {
+  background-color: #f0f9eb;
+  color: #67c23a;
+}
+.tag-danger {
+  background-color: #fef0f0;
+  color: #f56c6c;
+}
+.tag-primary {
+  background-color: #ecf5ff;
+  color: #409eff;
+}
+.ticket-title {
+  display: block;
+  margin-top: 16rpx;
+  font-size: 32rpx;
+  color: #303133;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.info-grid {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 20rpx;
+}
+.info-item {
+  width: 50%;
+  margin-bottom: 16rpx;
+  display: flex;
+  flex-direction: column;
+}
+.info-label {
+  font-size: 22rpx;
+  color: #909399;
+}
+.info-value {
+  margin-top: 4rpx;
+  font-size: 26rpx;
+  color: #303133;
+}
+/* 「查看全部字段」入口：基本信息卡底部整行按钮 */
+.info-more-btn {
+  margin-top: 20rpx;
+  padding: 14rpx 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-top: 1rpx solid #f0f2f5;
+  font-size: 26rpx;
+  color: #409eff;
+}
+.info-more-arrow {
+  margin-left: 8rpx;
+  font-size: 22rpx;
+}
+.section-title {
+  font-size: 28rpx;
+  font-weight: 600;
+  color: #303133;
+}
+/* 描述区块：Tab 头 + 操作按钮 */
+.desc-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.desc-tabs {
+  display: flex;
+}
+.desc-tab {
+  padding: 8rpx 24rpx;
+  font-size: 26rpx;
+  color: #606266;
+  border-radius: 8rpx;
+  margin-right: 12rpx;
+  background-color: #f0f2f5;
+}
+.desc-tab.active {
+  background-color: #ecf5ff;
+  color: #409eff;
+  font-weight: 600;
+}
+.desc-actions {
+  display: flex;
+  align-items: center;
+}
+.desc-action-btn {
+  font-size: 24rpx;
+  color: #409eff;
+  padding: 8rpx 16rpx;
+}
+.desc-action-btn.translating {
+  color: #909399;
+}
+.desc-collapsed-tip {
+  display: block;
+  margin-top: 8rpx;
+  font-size: 24rpx;
+  color: #c0c4cc;
+}
+.desc-text {
+  display: block;
+  margin-top: 12rpx;
+  font-size: 26rpx;
+  color: #606266;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.tab-bar {
+  display: flex;
+  margin: 20rpx 24rpx 0;
+  background-color: #ffffff;
+  border-radius: 16rpx 16rpx 0 0;
+  border-bottom: 1rpx solid #ebeef5;
+}
+.tab-item {
+  flex: 1;
+  padding: 24rpx 0;
+  text-align: center;
+  font-size: 26rpx;
+  color: #606266;
+}
+.tab-item.active {
+  color: #409eff;
+  font-weight: 600;
+  border-bottom: 4rpx solid #409eff;
+}
+.tab-content {
+  margin: 0 24rpx;
+  padding: 8rpx 24rpx 24rpx;
+  background-color: #ffffff;
+  border-radius: 0 0 16rpx 16rpx;
+}
+.comment-item {
+  padding: 20rpx 0;
+  border-bottom: 1rpx solid #f0f2f5;
+}
+.comment-item:last-child {
+  border-bottom: none;
+}
+.comment-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8rpx;
+}
+.comment-user {
+  font-size: 26rpx;
+  color: #303133;
+  font-weight: 500;
+}
+.comment-time {
+  font-size: 22rpx;
+  color: #c0c4cc;
+}
+.comment-content {
+  font-size: 26rpx;
+  color: #606266;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.record-item {
+  padding: 20rpx 0;
+  border-bottom: 1rpx solid #f0f2f5;
+}
+.record-meta {
+  display: block;
+  margin-top: 6rpx;
+  font-size: 22rpx;
+  color: #909399;
+}
+.record-error {
+  display: block;
+  margin-top: 6rpx;
+  font-size: 22rpx;
+  color: #f56c6c;
+  word-break: break-all;
+}
+/* 日志拉取记录行操作区：查看日志等高频操作入口 */
+.record-actions {
+  display: flex;
+  margin-top: 8rpx;
+}
+.record-action-btn {
+  font-size: 24rpx;
+  color: #409eff;
+  padding: 4rpx 16rpx 4rpx 0;
+}
+.tab-action-btn {
+  margin-top: 24rpx;
+  height: 76rpx;
+  line-height: 76rpx;
+  border-radius: 12rpx;
+  background-color: #409eff;
+  color: #ffffff;
+  font-size: 28rpx;
+}
+.empty-box {
+  padding: 60rpx 0;
+  display: flex;
+  justify-content: center;
+}
+.empty-text {
+  font-size: 26rpx;
+  color: #909399;
+}
+/* Tab 内容区加载中提示（消息/评论/日志拉取/AI 共用） */
+.tab-loading-box {
+  padding: 80rpx 0;
+  display: flex;
+  justify-content: center;
+}
+.tab-loading-text {
+  font-size: 26rpx;
+  color: #909399;
+}
+.bottom-placeholder {
+  height: 140rpx;
+}
+/* 底部操作栏 */
+.action-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  padding: 16rpx 24rpx;
+  padding-bottom: calc(16rpx + env(safe-area-inset-bottom));
+  background-color: #ffffff;
+  border-top: 1rpx solid #ebeef5;
+}
+.action-btn {
+  flex: 1;
+  margin: 0 12rpx;
+  height: 76rpx;
+  line-height: 76rpx;
+  font-size: 28rpx;
+  background-color: #f0f2f5;
+  color: #303133;
+  border-radius: 12rpx;
+}
+.action-btn.primary {
+  background-color: #409eff;
+  color: #ffffff;
+}
+/* 弹层 */
+.popup-mask {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: flex-end;
+  z-index: 999;
+}
+.popup-body {
+  width: 100%;
+  max-height: 80vh;
+  overflow-y: auto;
+  background-color: #ffffff;
+  border-radius: 24rpx 24rpx 0 0;
+  padding: 32rpx 32rpx calc(32rpx + env(safe-area-inset-bottom));
+}
+/* AI 任务详情等宽内容弹层 */
+.popup-body.wide {
+  max-height: 90vh;
+}
+/* 门店/商家搜索选择触发框命中状态描边（透传给 searchable-select 的 trigger-class） */
+.ss-trigger-matched {
+  border-color: #67c23a;
+}
+.ss-trigger-unmatched {
+  border-color: #e6a23c;
+}
+/* 门店命中/未命中提示行 */
+.store-hint {
+  margin-top: 12rpx;
+  padding: 12rpx 16rpx;
+  border-radius: 8rpx;
+  font-size: 24rpx;
+}
+.hint-info {
+  background-color: #f0f9eb;
+  color: #67c23a;
+}
+.hint-warning {
+  background-color: #fdf6ec;
+  color: #e6a23c;
+}
+/* AI 任务详情字段区 */
+.detail-grid {
+  margin-bottom: 20rpx;
+}
+.detail-row {
+  display: flex;
+  padding: 8rpx 0;
+  font-size: 24rpx;
+}
+.detail-label {
+  width: 220rpx;
+  color: #909399;
+  flex-shrink: 0;
+}
+.detail-value {
+  flex: 1;
+  color: #303133;
+  word-break: break-all;
+}
+/* AI 详情三个大文本区块（提示词/原始输出/分析结果）：标题行与复制按钮 */
+.ai-detail-section {
+  margin-bottom: 20rpx;
+}
+.ai-detail-sec-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8rpx;
+}
+.ai-detail-sec-title {
+  display: block;
+  font-size: 26rpx;
+  font-weight: 600;
+  color: #303133;
+}
+.ai-detail-copy-btn {
+  font-size: 24rpx;
+  color: #409eff;
+  padding: 4rpx 12rpx;
+}
+.ai-detail-scroll {
+  max-height: 300rpx;
+  border: 1rpx solid #ebeef5;
+  border-radius: 8rpx;
+  background-color: #fafafa;
+}
+.ai-detail-pre {
+  display: block;
+  padding: 12rpx 16rpx;
+  font-size: 22rpx;
+  color: #606266;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+/* 可点击记录行（AI 任务列表） */
+.record-item.clickable {
+  opacity: 1;
+}
+.popup-title {
+  display: block;
+  font-size: 32rpx;
+  font-weight: 600;
+  color: #303133;
+  margin-bottom: 24rpx;
+}
+.popup-tip-line {
+  font-size: 24rpx;
+  color: #909399;
+  margin-bottom: 20rpx;
+}
+.status-grid {
+  display: flex;
+  flex-wrap: wrap;
+}
+.status-option {
+  padding: 12rpx 24rpx;
+  margin: 0 16rpx 16rpx 0;
+  border-radius: 8rpx;
+  background-color: #f0f2f5;
+  font-size: 26rpx;
+  color: #606266;
+}
+.status-option.selected {
+  background-color: #409eff;
+  color: #ffffff;
+}
+.option-row {
+  display: flex;
+  flex-wrap: wrap;
+}
+.popup-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 140rpx;
+  padding: 20rpx;
+  background-color: #f5f6fa;
+  border-radius: 12rpx;
+  font-size: 28rpx;
+}
+.popup-textarea.tall {
+  min-height: 240rpx;
+}
+.popup-check-row {
+  display: flex;
+  align-items: center;
+  margin-top: 16rpx;
+}
+.check-box {
+  width: 36rpx;
+  height: 36rpx;
+  border: 2rpx solid #c0c4cc;
+  border-radius: 6rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.check-box.checked {
+  background-color: #409eff;
+  border-color: #409eff;
+}
+.check-mark {
+  color: #ffffff;
+  font-size: 24rpx;
+}
+.check-label {
+  margin-left: 12rpx;
+  font-size: 26rpx;
+  color: #606266;
+}
+.popup-actions {
+  display: flex;
+  margin-top: 28rpx;
+}
+.popup-btn {
+  flex: 1;
+  margin: 0 12rpx;
+  height: 80rpx;
+  line-height: 80rpx;
+  border-radius: 12rpx;
+  font-size: 28rpx;
+  background-color: #f0f2f5;
+  color: #303133;
+}
+.popup-btn.primary {
+  background-color: #409eff;
+  color: #ffffff;
+}
+.popup-btn[disabled] {
+  opacity: 0.5;
+}
+.form-item {
+  margin-bottom: 24rpx;
+}
+.form-label {
+  display: block;
+  font-size: 26rpx;
+  color: #606266;
+  margin-bottom: 10rpx;
+}
+/* 指定路径 form-item 内第二个小标题（参数示例选择器）与上方输入框的间距 */
+.param-example-label {
+  margin-top: 20rpx;
+}
+.popup-input {
+  height: 80rpx;
+  padding: 0 20rpx;
+  background-color: #f5f6fa;
+  border-radius: 12rpx;
+  font-size: 28rpx;
+}
+.input-placeholder {
+  color: #c0c4cc;
+}
+</style>

@@ -155,9 +155,12 @@
           </el-col>
           <el-col :span="12">
             <el-form-item label="任务注册键" prop="taskKey">
-              <el-select v-model="form.taskKey" filterable placeholder="请选择任务注册键">
-                <el-option v-for="item in taskKeyOptions" :key="item.value" :label="item.label" :value="item.value" />
-              </el-select>
+              <div class="taskkey-with-help">
+                <el-select v-model="form.taskKey" filterable placeholder="请选择任务注册键">
+                  <el-option v-for="item in taskKeyOptions" :key="item.value" :label="item.label" :value="item.value" />
+                </el-select>
+                <JobDocHelp :task-key="form.taskKey" @fill-example="handleFillExample" />
+              </div>
             </el-form-item>
           </el-col>
           <el-col :span="12">
@@ -214,7 +217,11 @@
             </el-form-item>
           </el-col>
           <el-col :span="24">
-            <el-form-item label="任务参数" prop="taskKwargs">
+            <el-form-item prop="taskKwargs">
+              <template #label>
+                任务参数
+                <JobDocHelp :task-key="form.taskKey" @fill-example="handleFillExample" />
+              </template>
               <AceEditor
                 v-model:content="form.taskKwargs"
                 lang="json"
@@ -298,7 +305,10 @@
       <el-descriptions :column="2" border>
         <el-descriptions-item label="任务ID">{{ form.taskId }}</el-descriptions-item>
         <el-descriptions-item label="任务名称">{{ form.taskName }}</el-descriptions-item>
-        <el-descriptions-item label="任务注册键">{{ form.taskKey }}</el-descriptions-item>
+        <el-descriptions-item label="任务注册键">
+          {{ form.taskKey }}
+          <JobDocHelp :task-key="form.taskKey" />
+        </el-descriptions-item>
         <el-descriptions-item label="执行方式">{{ executionModeLabel(form.executionMode) }}</el-descriptions-item>
         <el-descriptions-item label="队列">{{ form.queueName }}</el-descriptions-item>
         <el-descriptions-item label="调度类型">{{ scheduleTypeLabel(form.scheduleType) }}</el-descriptions-item>
@@ -337,6 +347,7 @@ import {
 } from "@/api/monitor/job";
 import Crontab from "@/components/Crontab";
 import AceEditor from "@/components/hrm/common/ace-editor.vue";
+import JobDocHelp from "@/components/hrm/common/job-doc-help.vue";
 
 const router = useRouter();
 const { proxy } = getCurrentInstance();
@@ -553,6 +564,15 @@ function cancel() {
   reset();
 }
 
+/**
+ * 把问号帮助中的参数示例填入任务参数编辑框。
+ * 仅在新增/编辑弹窗中生效，示例始终以 JSON 对象覆盖当前参数（填入前会提示）。
+ */
+function handleFillExample(exampleJson) {
+  if (!exampleJson) return;
+  form.value.taskKwargs = exampleJson;
+}
+
 function reset() {
   form.value = defaultForm();
   proxy.resetForm("jobRef");
@@ -753,3 +773,18 @@ reset();
 getTaskKeyOptions();
 getList();
 </script>
+
+<style scoped>
+/* 任务注册键下拉与问号帮助同行排布：下拉占满剩余宽度，问号固定在行尾 */
+.taskkey-with-help {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 6px;
+}
+
+.taskkey-with-help :deep(.el-select) {
+  flex: 1;
+  min-width: 0;
+}
+</style>

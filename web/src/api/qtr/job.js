@@ -17,6 +17,15 @@ export function listSchdulerJob(query) {
   });
 }
 
+// 查询任务使用说明（任务 docstring 的 Markdown 原文）
+export function getTaskDoc(taskKey) {
+  return request({
+    url: '/qtr/job/taskDoc',
+    method: 'get',
+    params: { taskKey }
+  });
+}
+
 // 查询定时任务调度详细
 export function getJob(jobId) {
   return request({

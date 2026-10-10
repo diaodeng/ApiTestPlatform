@@ -503,3 +503,20 @@ def evaluate_ticket_condition(condition: str, ticket_fields: dict[str, Any]) -> 
     ast = parser.parse()
     evaluator = Evaluator(ticket_fields)
     return bool(evaluator.evaluate(ast))
+
+
+def validate_ticket_condition_syntax(condition: str) -> None:
+    """
+    仅校验条件表达式语法，不进行字段求值（字段在保存时未知）。
+
+    供配置保存链路使用：语法错误直接抛出，把"规则被静默丢弃"变成"保存失败并指明错误"。
+
+    :param condition: 条件表达式字符串。
+    :raises SyntaxError: 表达式语法错误（错误信息含位置与修正建议）。
+    """
+    if not condition or not condition.strip():
+        return  # 空条件视为不限制，合法
+    lexer = Lexer(condition.strip())
+    tokens = lexer.tokenize()
+    parser = Parser(tokens)
+    parser.parse()

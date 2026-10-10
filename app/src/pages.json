@@ -1,0 +1,84 @@
+{
+  "easycom": {
+    "autoscan": true,
+    "custom": {
+      "^sync-(.*)": "@/components/syncops/sync-$1.vue",
+      "^case-(.*)": "@/components/caseops/case-$1.vue",
+      "^mini-chart$": "@/components/charts/mini-chart.vue",
+      "^panel-(.*)": "@/components/home/panel-$1.vue",
+      "^home-panel$": "@/components/home/home-panel.vue",
+      "^page-header$": "@/components/page-header/page-header.vue"
+    }
+  },
+  "pages": [
+    {
+      "path": "pages/index/index",
+      "style": {
+        "navigationBarTitleText": "API测试平台",
+        "navigationStyle": "custom",
+        "enablePullDownRefresh": false
+      }
+    },
+    {
+      "path": "pages/ticket/detail",
+      "style": {
+        "navigationBarTitleText": "工单详情",
+        "app-plus": {
+          "softinputMode": "adjustResize"
+        }
+      }
+    },
+    {
+      "path": "pages/mine/mine",
+      "style": {
+        "navigationBarTitleText": "个人中心"
+      }
+    },
+    {
+      "path": "pages/app-log/app-log",
+      "style": {
+        "navigationBarTitleText": "运行日志",
+        "enablePullDownRefresh": true
+      }
+    },
+    {
+      "path": "pages/job/log",
+      "style": {
+        "navigationBarTitleText": "执行日志",
+        "enablePullDownRefresh": true
+      }
+    },
+    {
+      "path": "pages/case/report",
+      "style": {
+        "navigationBarTitleText": "执行明细"
+      }
+    },
+    {
+      "path": "pages/case/run-detail",
+      "style": {
+        "navigationBarTitleText": "执行结果"
+      }
+    },
+    {
+      "path": "pages/login/login",
+      "style": {
+        "navigationBarTitleText": "登录",
+        "navigationStyle": "custom"
+      }
+    },
+    {
+      "path": "pages/login/verify-2fa",
+      "style": {
+        "navigationBarTitleText": "二次身份验证",
+        "navigationStyle": "custom"
+      }
+    }
+  ],
+  "globalStyle": {
+    "navigationBarTextStyle": "white",
+    "navigationBarTitleText": "API测试平台",
+    "navigationBarBackgroundColor": "#409eff",
+    "backgroundColor": "#F5F6FA"
+  }
+}

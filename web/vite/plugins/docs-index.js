@@ -25,9 +25,9 @@ const CATEGORY_RULES = [
     { category: '工单日志与分析', keywords: ['log', '日志', 'analysis', '分析'] },
     { category: 'AI 与智能配置', keywords: ['ai', 'provider', 'prompt', 'translate', 'classification', 'classify', '智能', '分类', '翻译'] },
     { category: '通知提醒与消息', keywords: ['notify', 'reminder', 'message', 'mention', 'group', '通知', '提醒', '消息'] },
-    { category: '业务说明', keywords: ['ticket', 'workflow', 'status', 'topic', 'statistics', 'module', 'store', '工单', '流程', '统计'] },
+    { category: '业务说明', keywords: ['ticket', 'workflow', 'status', 'topic', 'statistics', 'module', 'store', '工单', '流程', '统计', 'mobile_app', '移动端app'] },
     { category: '配置说明', keywords: ['config', 'apikey', 'setup', 'env', '配置'] },
-    { category: '更新记录', keywords: ['update_history', 'updates'] }
+    { category: '更新记录', keywords: ['update_history', 'updates', 'changelog'] }
 ]
 
 const CATEGORY_ORDER = [

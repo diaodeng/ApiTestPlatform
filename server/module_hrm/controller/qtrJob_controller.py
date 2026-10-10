@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.requests import Request
 from sqlalchemy.orm import Session
 
@@ -119,6 +119,23 @@ async def get_running_qtr_job_list(
     try:
         running_tasks = JobService.list_running_jobs_services(query_db, data_scope_sql)
         return ResponseUtil.success(data=running_tasks)
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@qtrJobController.get("/job/taskDoc", dependencies=[Depends(CheckUserInterfaceAuth("qtr:job:query"))])
+async def get_qtr_task_doc(request: Request, task_key: str = Query(alias="taskKey")):
+    """
+    获取 QTR 任务使用说明（任务函数 docstring 的 Markdown 原文）。
+
+    :param request: FastAPI 请求对象。
+    :param task_key: 任务注册键，查询串参数名为 taskKey（驼峰，与前端约定一致）。
+    :return: TaskDocModel 使用说明。
+    """
+    try:
+        task_doc = CeleryJobService.get_task_doc(task_key)
+        return ResponseUtil.success(model_content=task_doc)
     except Exception as e:
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))

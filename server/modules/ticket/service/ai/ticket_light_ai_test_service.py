@@ -200,20 +200,11 @@ class TicketLightAiTestService:
             "ticketNo": ticket.ticket_no,
             "title": str(ticket.title or ""),
             "description": str(ticket.description or ""),
-            "originDescription": cls._read_origin_description(ticket),
+            # 口径约定（2026-10-03 起）：description 即原文
+            "originDescription": str(ticket.description or ""),
             "rawPayload": raw_payload if isinstance(raw_payload, dict) else None,
             "currentFields": TicketAutoClassificationService.build_ticket_stat_current_fields(ticket),
         }
-
-    @staticmethod
-    def _read_origin_description(ticket: Ticket) -> str:
-        """
-        读取工单扩展字段中的翻译前原始描述。
-        :param ticket: 工单对象
-        :return: 原始描述文本
-        """
-        extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
-        return str(extra_data.get("origin_description") or "").strip()
 
     @classmethod
     async def run_test_async(

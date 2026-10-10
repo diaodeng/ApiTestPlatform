@@ -158,7 +158,8 @@ class TicketQueryModel(QueryModel):
     internal_owner_ids: str | None = Field(default=None, description="内部工单负责人ID多选，逗号分隔字符串")
     internal_owner_name: str | None = Field(default=None, description="内部工单负责人名称")
     reporter_id: int | None = Field(default=None, description="提单人ID")
-    keyword: str | None = Field(default=None, description="关键字，匹配标题、描述、根因、解决方案")
+    reporter_name: str | None = Field(default=None, description="提单人名称，模糊匹配")
+    keyword: str | None = Field(default=None, description="关键字，匹配工单编号、标题、描述、根因、解决方案")
     ticket_ids: str | None = Field(default=None, description="工单ID列表，逗号分隔字符串，用于自然语言搜索后的过滤")
     submit_begin_time: datetime | None = Field(default=None, description="工单业务提交时间筛选开始（submit_time）")
     submit_end_time: datetime | None = Field(default=None, description="工单业务提交时间筛选结束（submit_time）")
@@ -858,6 +859,35 @@ class TicketSyncGroupPushSendModel(BaseModel):
             self.push_ids = None
         self.message_template = str(self.message_template or "").strip() or None
         self.force_push = bool(self.force_push)
+        return self
+
+
+class TicketSyncMentionRulePreviewModel(BaseModel):
+    """
+    圈人规则预览请求模型：按工单号预览圈人规则解析结果，不发送任何消息。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    ticket_no: str = Field(description="工单号")
+    scene: str = Field(
+        default="group_push",
+        description="预览场景：group_push=群推送圈人规则（mentionRules）；person_reminder=催办收件人规则（receiverRules）",
+    )
+
+    @model_validator(mode="after")
+    def validate_mention_rule_preview_request(self):
+        """
+        校验预览请求参数。
+        :return: 当前模型。
+        """
+        self.ticket_no = str(self.ticket_no or "").strip()
+        if not self.ticket_no:
+            raise ValueError("ticketNo 不能为空")
+        scene = str(self.scene or "").strip().lower()
+        if scene not in {"group_push", "person_reminder"}:
+            raise ValueError("scene 仅支持 group_push / person_reminder")
+        self.scene = scene
         return self
 
 

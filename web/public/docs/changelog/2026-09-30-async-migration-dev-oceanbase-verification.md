@@ -26,5 +26,5 @@
 
 ## 注意事项
 
-- dev/sqlite 日志中的 bcrypt/passlib Traceback 为既存无害告警，与本次改造无关。
+- dev/sqlite 日志中的 bcrypt/passlib Traceback 为既存无害告警，与本次改造无关（已于 2026-09-30 通过移除 passlib 根治，见 2026-09-30-passlib-bcrypt-compat-fix.md）。
 - 读写超时不再通过驱动 socket 参数控制；如遇慢查询依赖语句级超时机制。

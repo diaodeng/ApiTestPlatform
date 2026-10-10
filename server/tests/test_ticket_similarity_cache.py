@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -121,15 +122,17 @@ def test_cache_memory_backend_expires(monkeypatch):
     assert TicketSimilarResultCacheService.get(key) is None
 
 
-def test_get_similar_tickets_uses_cache_before_full_query(monkeypatch):
-    """缓存命中时不应触发完整相似查询链路。"""
+def test_get_similar_tickets_async_uses_cache_before_full_query(monkeypatch):
+    """缓存命中时不应触发完整相似查询链路（异步链路）。"""
     monkeypatch.setattr(cache_module.RedisConfig, "cache_backend", "memory")
     cache_module.TicketSimilarResultCacheService._memory_store.clear()
 
-    ticket = SimpleNamespace(ticket_id=7)
+    async def fake_get_ticket(db, tid):
+        return SimpleNamespace(ticket_id=tid)
+
     monkeypatch.setattr(
         "modules.ticket.service.core.ticket_read_service.TicketDao.get_ticket_by_id",
-        lambda db, tid: ticket,
+        fake_get_ticket,
     )
     cached_payload = {
         "status": "ready",
@@ -143,44 +146,51 @@ def test_get_similar_tickets_uses_cache_before_full_query(monkeypatch):
 
     full_query_called = False
 
-    def fake_full_query(db, tid, limit):
+    async def fake_full_query(db, tid, limit):
         nonlocal full_query_called
         full_query_called = True
         return {"similarTickets": [], "symptomTickets": [], "caseTickets": [], "similarEmbeddingStatus": "ready"}
 
     monkeypatch.setattr(
-        "modules.ticket.service.core.ticket_read_service.TicketSimilarityQueryService.search_similar_tickets_by_ticket",
+        "modules.ticket.service.core.ticket_read_service.TicketSimilarityQueryService.search_similar_tickets_by_ticket_async",
         fake_full_query,
     )
 
-    result = TicketReadService.get_similar_tickets(Mock(), 7, 5)
+    result = asyncio.run(TicketReadService.get_similar_tickets_async(Mock(), 7, 5))
     assert full_query_called is False
     assert result is not None
     assert result.status == "ready"
     assert [item.ticket_id for item in result.items] == ["8"]
 
 
-def test_get_similar_tickets_skips_cache_on_error_result(monkeypatch):
-    """查询状态为 error 的结果不应写入缓存，下次查询仍走完整链路。"""
+def test_get_similar_tickets_async_skips_cache_on_unusable_result(monkeypatch):
+    """error/missing/stale 等不可用结果不应写入缓存，下次查询仍走完整链路以重试补偿刷新。"""
     monkeypatch.setattr(cache_module.RedisConfig, "cache_backend", "memory")
-    cache_module.TicketSimilarResultCacheService._memory_store.clear()
 
-    ticket = SimpleNamespace(ticket_id=9)
+    async def fake_get_ticket(db, tid):
+        return SimpleNamespace(ticket_id=tid)
+
     monkeypatch.setattr(
         "modules.ticket.service.core.ticket_read_service.TicketDao.get_ticket_by_id",
-        lambda db, tid: ticket,
+        fake_get_ticket,
     )
-    monkeypatch.setattr(
-        "modules.ticket.service.core.ticket_read_service.TicketSimilarityQueryService.search_similar_tickets_by_ticket",
-        lambda db, tid, limit: {
-            "similarTickets": [],
-            "symptomTickets": [],
-            "caseTickets": [],
-            "similarEmbeddingStatus": "error",
-            "similarEmbeddingMessage": "相似工单查询失败：boom",
-        },
-    )
-    result = TicketReadService.get_similar_tickets(Mock(), 9, 5)
-    assert result.status == "error"
-    # 缓存中不应有条目
-    assert cache_module.TicketSimilarResultCacheService._memory_store == {}
+    for status in ("error", "missing", "stale"):
+        cache_module.TicketSimilarResultCacheService._memory_store.clear()
+
+        async def fake_full_query(db, tid, limit, _status=status):
+            return {
+                "similarTickets": [],
+                "symptomTickets": [],
+                "caseTickets": [],
+                "similarEmbeddingStatus": _status,
+                "similarEmbeddingMessage": f"查询状态：{_status}",
+            }
+
+        monkeypatch.setattr(
+            "modules.ticket.service.core.ticket_read_service.TicketSimilarityQueryService.search_similar_tickets_by_ticket_async",
+            fake_full_query,
+        )
+        result = asyncio.run(TicketReadService.get_similar_tickets_async(Mock(), 9, 5))
+        assert result.status == status
+        # 缓存中不应有条目
+        assert cache_module.TicketSimilarResultCacheService._memory_store == {}

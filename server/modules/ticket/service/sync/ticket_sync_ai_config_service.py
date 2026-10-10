@@ -5,6 +5,8 @@
 from copy import deepcopy
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_admin.entity.do.config_do import SysConfig
@@ -118,6 +120,48 @@ class TicketSyncAiConfigService:
         config = SyncUtil.json_loads(getattr(row, "config_value", None), {})
         section = config.get(section_name) if isinstance(config, dict) else None
         return cls.normalize_section(section_name, section)
+
+    @classmethod
+    async def load_section_async(cls, db: AsyncSession, section_name: str) -> dict[str, Any]:
+        """
+        从工单同步配置读取指定轻量 AI 配置段（异步主方法，语义与同步版一致）。
+        供翻译链路异步化等异步调用方使用，避免异步链路借用同步查询。
+
+        :param db: 异步数据库会话。
+        :param section_name: 配置段名称。
+        :return: 归一化后的配置段；配置不存在时返回默认值。
+        """
+        row = (await db.execute(select(SysConfig).where(SysConfig.config_key == cls.CONFIG_KEY))).scalars().first()
+        config = SyncUtil.json_loads(getattr(row, "config_value", None), {})
+        section = config.get(section_name) if isinstance(config, dict) else None
+        return cls.normalize_section(section_name, section)
+
+    @classmethod
+    async def is_enabled_async(cls, db: AsyncSession, section_name: str) -> bool:
+        """
+        判断指定轻量 AI 任务总开关是否启用（异步主方法，语义与同步版一致）。
+
+        :param db: 异步数据库会话。
+        :param section_name: 配置段名称。
+        :return: 是否启用。
+        """
+        return bool((await cls.load_section_async(db, section_name)).get("enabled"))
+
+    @classmethod
+    async def resolve_task_settings_async(cls, db: AsyncSession, section_name: str) -> tuple[str, str, str]:
+        """
+        解析指定轻量 AI 任务使用的 Provider、模型和提示词编码（异步主方法，语义与同步版一致）。
+
+        :param db: 异步数据库会话。
+        :param section_name: 配置段名称。
+        :return: Provider 编码、模型名称和提示词编码。
+        """
+        section = await cls.load_section_async(db, section_name)
+        return (
+            str(section.get("providerCode") or "").strip(),
+            str(section.get("modelName") or "").strip(),
+            str(section.get("promptCode") or "").strip(),
+        )
 
     @classmethod
     def is_enabled(cls, db: Session, section_name: str) -> bool:

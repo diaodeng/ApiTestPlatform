@@ -9,7 +9,6 @@ export {
   addTicket,
   updateTicket,
   delTicket,
-  getTicket,
   getTicketSummary,
   getTicketSimilarTickets,
 } from './crud';

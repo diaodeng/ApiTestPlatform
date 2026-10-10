@@ -3,8 +3,20 @@ title: 更新历史
 ---
 
 > 本文档为历史变更记录月度总结，按时间倒序排列。
+## 2026-10-10
+- Host 管理 Docker 写入 EBUSY 修复：容器内 /etc/hosts 是宿主机 bind-mount 文件，`os.replace` rename 替换目录项被内核拒绝（Errno 16 Device or resource busy），导致新增/启停/删除全部报错；改为优先原子替换、捕获 EBUSY/EPERM/EACCES 后退化"原文件 r+ 截断重写"（保持同一 inode，bind-mount 可用），其余错误码照常抛出；服务端与客户端镜像同步修复。未采用纯追加方案（停用/删除/托管区语义无法用追加表达），写前 5 份轮转备份不受影响。详见：[Host写入EBUSY修复](2026-10-10-host-write-ebusy-fix.md)，用户说明：[Host 管理使用说明](../host_config.md)。
+
+## 2026-10-09
+- 系统设置新增「Host管理」：集中维护服务端本机与各 Agent 执行机的 hosts 域名解析配置（数据库为唯一事实源，表 `sys_host_entry`），支持实时查看、新增、删除、启停、同域名多 IP；服务端启动、Agent 上线、页面「重新应用」三个触发点按"只增不改不删、冲突只提示"的规则自动增量恢复（解决 Docker 重建后容器内 hosts 丢失）；平台只写带标记的托管区块，手动内容绝不自动改动，删除同名手动行需页面二次确认，写前轮转备份 5 份、Windows 写后自动 flushdns。Agent 执行机需以管理员身份运行客户端才能写入（无权限降级只读）。详见：[Host管理功能上线](2026-10-09-host-management.md)，用户说明：[Host 管理使用说明](../host_config.md)。
+- 圈人规则目标解析接入表格人员对象兜底：规则"工单字段/固定姓名"解析人名此前只查系统用户，sys_user 无记录即失败回退四角色；现与四角色链路对齐，优先从工单表格原始数据（raw_payload 人员字段自带邮箱）按姓名提取，三级兜底（表格→sys_user→放弃），表格来源工单不再要求人员先有系统账号。详见：[圈人目标raw_payload兜底](2026-10-09-mention-target-raw-payload-fallback.md)，用户说明：[工单同步自动化](../ticket-sync-automation.md)。
+
+- 群推送圈人变量口径修复：规则命中后单角色 @ 变量（report_at/first_line_at/assignee_at 等）此前被清空导致"一线/当前处理人"行渲染为空；改为单角色变量始终按工单四角色解析、${mention_at} 按规则结果（未命中回退四角色），邮箱→飞书查询加 300s 短 TTL 缓存避免重复外呼。附带排查：规则"工单字段"目标解析人名需人员有系统账号，dev 库 sys_user 无龚浪记录导致规则3解析失败回退四角色（补账号后即可）。详见：[圈人变量口径修复](2026-10-09-group-push-mention-variable-split.md)，用户说明：[工单同步自动化](../ticket-sync-automation.md)。
+
+- 群推送 @ 人全空修复：2026-09-30 全链异步化时 `TicketSyncNotifyService` 6 处 `await _request_feishu_json_async(...).get("data")` 少括号（先对协程对象取 .get，必抛 AttributeError 被吞），异步链路邮箱→飞书 open_id 全部失败，手动群消息 @ 变量渲染为空；定时催办走同步版方法不受影响（因此每天正常）。补括号修复 6 处；顺带修复群推送圈人规则链路取不到 status_name（条件含 status_name 的规则永不命中）与"规则命中但 open_id 全失败不回退四角色"两处缺陷；dev 配置圈人规则邮箱笔误 .cmom→.com 已修正。详见：[群推送await修复](2026-10-09-group-push-await-fix.md)，用户说明：[工单同步自动化](../ticket-sync-automation.md)。
+
 
 ## 2026-09-30
+- 客户端 Agent 启动自动连接：client_new 新增 `auto_connect` 配置（默认关闭）与「连接设置」弹窗开关，开启后客户端启动即自动连接所选服务器，无人值守远程机覆盖更新重启后无需有人点页面；新增 `--agent-auto-connect on|off` 命令行参数（不打开界面直接改写开关后退出，结果落日志），支持远程终端运维链路：杀旧进程 → 覆盖文件（保留 storage/）→ 计划任务启动 → 日志确认自动连接。详见：[客户端Agent启动自动连接与命令行开关](2026-09-30-client-agent-auto-connect.md)，用户说明：[Agent连接使用说明](../client/agent.md)。
 - 下线 AI Provider 本机 CLI 原生遥测：CLI 自身 OTEL SDK 的批量导出会在可观测平台按 POST 拆成多行 trace 并重复计数 Token（任务粒度上报已由 Agent 侧任务级 span 承担）；删除 Provider 的"CLI原生遥测"开关（前端表单项、后端 VO/实体/服务、数据库列清理脚本 `server/sql/20260922_ai_provider_drop_observability_cli.sql`），client_new 移除 Codex `[otel]` 托管段写入与 Claude Code OTEL 环境注入，改为重试旧工作区时自动清除残留遥测配置；任务级上报超时 5s 放宽到 15s。详见：[CLI原生遥测下线](2026-09-30-cli-native-telemetry-offline.md)，用户说明：[AI Provider 管理说明](../ai_provider_management.md)。
 
 ## 2026-09-23

@@ -1,4 +1,5 @@
 from collections.abc import AsyncGenerator
+from datetime import datetime, time
 
 from sqlalchemy import insert
 from sqlalchemy.orm import Query, Session
@@ -105,8 +106,29 @@ class RunDetailDao:
             if query_info.only_self:
                 query = query.filter(HrmRunDetail.manager == query_info.manager)
 
+        # 明细 ID 精确筛选（两种模式下均生效，App/web 搜索"按ID"用）
+        if query_info.detail_id:
+            query = query.filter(HrmRunDetail.detail_id == query_info.detail_id)
+
+        # 明细名称模糊筛选（run_name LIKE %xxx%）
         if query_info.run_name:
             query = query.filter(HrmRunDetail.run_name.like("%" + query_info.run_name + "%"))
+
+        # 执行开始时间范围筛选（YYYY-MM-DD 字符串，按日闭区间过滤 run_start_time；单边也允许）
+        try:
+            begin_at = (datetime.combine(datetime.strptime(query_info.detail_begin_time, '%Y-%m-%d'), time(0, 0, 0))
+                        if query_info.detail_begin_time else None)
+            end_at = (datetime.combine(datetime.strptime(query_info.detail_end_time, '%Y-%m-%d'), time(23, 59, 59))
+                      if query_info.detail_end_time else None)
+        except ValueError:
+            logger.warning(f"执行明细时间范围参数非法，忽略时间筛选：beginTime={query_info.detail_begin_time}, "
+                           f"endTime={query_info.detail_end_time}")
+            begin_at, end_at = None, None
+        if begin_at:
+            query = query.filter(HrmRunDetail.run_start_time >= begin_at)
+        if end_at:
+            query = query.filter(HrmRunDetail.run_start_time <= end_at)
+
         if data_scope_sql:
             query = query.filter(data_scope_sql)
         return query

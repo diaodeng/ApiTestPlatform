@@ -55,6 +55,30 @@ class ReportService:
         message = "删除成功" if deleted_count else "没有符合条件的测试报告"
         return CrudResponseModel(is_success=True, message=message, result={"deletedCount": deleted_count})
 
+    @classmethod
+    def delete_reports_sync(cls, db: Session, cleanup_model: ReportDelModel) -> CrudResponseModel:
+        """
+        删除测试报告（同步链路变体，供定时任务直接调用）。
+
+        实际删除逻辑 ReportDao._collect_cleanup_report_ids_sync/_delete_sync
+        均为纯同步 DB 操作，异步版只是经 run_in_threadpool 包装；定时任务在
+        celery 线程内直接走同步链路即可，无需协程包装（避免 asyncio.run
+        临时事件循环与连接池的循环亲和问题）。
+        :param db: 数据库会话。
+        :param cleanup_model: 删除参数模型。
+        :return: 统一 CRUD 响应。
+        """
+        report_ids = ReportDao._collect_cleanup_report_ids_sync(
+            db,
+            cleanup_model.report_ids,
+            cleanup_model.user_id,
+            cleanup_model.begin_time,
+            cleanup_model.end_time,
+        )
+        deleted_count = ReportDao._delete_sync(db, report_ids) if report_ids else 0
+        message = "删除成功" if deleted_count else "没有符合条件的测试报告"
+        return CrudResponseModel(is_success=True, message=message, result={"deletedCount": deleted_count})
+
     def create_report(self, report_name: str, **kwargs) -> HrmReport:
         """
         创建测试报告实体。

@@ -142,34 +142,17 @@
   // 请求代次保护：工单切换或刷新后丢弃旧响应，避免旧数据覆盖当前工单
   let requestGeneration = 0;
 
+  // 口径约定（2026-10-03 起）：description 即原始描述，译文在 aiTranslation 独立展示
   const detailOriginalDescription = computed(() => {
-    const extraData = detail.value.extraData || {};
-    const originalText = String(
-      detail.value.originalDescription ||
-      extraData.originDescription ||
-      extraData.origin_description ||
-      ''
-    ).trim();
-    if (originalText) return originalText;
-    const description = String(detail.value.description || '').trim();
-    return description.includes('【AI翻译】')
-      ? description.split('【AI翻译】')[0].trim()
-      : description;
+    const originalText = String(detail.value.originalDescription || '').trim();
+    return originalText || String(detail.value.description || '').trim();
   });
   const detailAiTranslation = computed(() => {
     const extraData = detail.value.extraData || {};
     const raw = String(
       detail.value.aiTranslation || extraData.aiTranslation || extraData.ai_translation || ''
     ).trim();
-    if (!raw) return '';
-    // 移除可能混入的【AI翻译】标记，确保只展示纯译文
-    if (raw.startsWith('【AI翻译】')) {
-      return raw.slice('【AI翻译】'.length).trim();
-    }
-    const markerIndex = raw.indexOf('【AI翻译】');
-    if (markerIndex >= 0) {
-      return raw.slice(markerIndex + '【AI翻译】'.length).trim();
-    }
+    // 口径约定（2026-10-03 起）：ai_translation 存的就是纯译文，直接展示
     return raw;
   });
   const latestSummary = computed(

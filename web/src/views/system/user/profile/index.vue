@@ -59,6 +59,9 @@
                   <el-tab-pane label="修改密码" name="resetPwd">
                      <resetPwd />
                   </el-tab-pane>
+                  <el-tab-pane label="安全设置" name="security">
+                     <security />
+                  </el-tab-pane>
                </el-tabs>
             </el-card>
          </el-col>
@@ -70,6 +73,7 @@
 import userAvatar from "./userAvatar";
 import userInfo from "./userInfo";
 import resetPwd from "./resetPwd";
+import security from "./security";
 import { getUserProfile } from "@/api/system/user";
 
 const activeTab = ref("userinfo");
