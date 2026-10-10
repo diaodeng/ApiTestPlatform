@@ -239,6 +239,9 @@ function onServerSwitched() {
 
 /**
  * scroll 形态面板的下拉刷新：转发给当前激活面板的 refresh()。
+ * 必须先把 panelRefreshing 置 true 再在 finally 置 false：refresher-triggered
+ * 依赖 true→false 的跳变驱动原生刷新动画收起，若全程保持 false，
+ * uni 的 scroll-view refresher 收不到停止信号，转圈一直不消失（实测 2026-10-10）。
  * 面板未实现 refresh（如同步操作）时直接结束刷新态。
  */
 function onPanelRefresh() {
@@ -247,6 +250,7 @@ function onPanelRefresh() {
     panelRefreshing.value = false
     return
   }
+  panelRefreshing.value = true
   Promise.resolve(instance.refresh())
     .catch(() => {})
     .finally(() => {

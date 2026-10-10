@@ -33,3 +33,11 @@
 
 - 工单统计默认时间范围跟随平台配置（通常是当前业务周）：范围内没有新提交工单时统计为 0，不是缺陷；用户说明已补充该 FAQ。
 - `errorSummary`/`errorRecords` 需要 `hrm:report:detail` 权限（网页端同款），App 未单独控制入口显隐，无权限时由服务端提示。
+
+## 2026-10-10 追加修复：下拉刷新 loading 不消失
+
+**现象**：scroll 形态面板（首页/工单统计/定时任务/QTR任务/用例执行）下拉刷新时顶部转圈一直不消失，仅工单管理（fill 形态，面板内部自理刷新状态）正常。
+
+**根因**：宿主 `onPanelRefresh` 只在 finally 里把 `panelRefreshing` 置 false、从不先置 true——`refresher-triggered` 全程为 false，uni scroll-view 的刷新指示器依赖 true→false 跳变驱动收起，收不到停止信号就一直转。
+
+**修复**：`pages/index/index.vue` 的 `onPanelRefresh` 先置 `panelRefreshing=true`，`refresh()` Promise 回落后 finally 置 false。H5 实测定时任务/首页/工单统计三面板刷新状态均为 during=true→after=false。
