@@ -74,4 +74,14 @@ watch(modelValue, value => {
   pointer-events: none;
   white-space: pre-wrap;
 }
+
+/* github 主题对 SQL 关键字仅加粗黑字、当前行是淡黄底，观感不明显；
+   这里按主流数据库 IDE（DataGrip/VS）配色覆盖 token 颜色。
+   选择器 .sql-ace[data-v] .ace_xxx 比主题的 .ace-github .ace_xxx 多一级属性选择器，可稳定覆盖。 */
+.sql-ace :deep(.ace_keyword) { color: #0033b3; font-weight: 600; }
+.sql-ace :deep(.ace_string) { color: #a31515; }
+.sql-ace :deep(.ace_numeric) { color: #098658; }
+.sql-ace :deep(.ace_comment) { color: #8c8c8c; font-style: italic; }
+.sql-ace :deep(.ace_function) { color: #6f42c1; }
+.sql-ace :deep(.ace_active-line) { background: rgba(64, 158, 255, 0.06); }
 </style>
