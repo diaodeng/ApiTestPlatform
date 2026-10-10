@@ -34,10 +34,26 @@
 - 工单统计默认时间范围跟随平台配置（通常是当前业务周）：范围内没有新提交工单时统计为 0，不是缺陷；用户说明已补充该 FAQ。
 - `errorSummary`/`errorRecords` 需要 `hrm:report:detail` 权限（网页端同款），App 未单独控制入口显隐，无权限时由服务端提示。
 
-## 2026-10-10 追加修复：下拉刷新 loading 不消失
+## 2026-10-10 追加修复：下拉刷新 loading 不消失（已回改，见下一段）
 
 **现象**：scroll 形态面板（首页/工单统计/定时任务/QTR任务/用例执行）下拉刷新时顶部转圈一直不消失，仅工单管理（fill 形态，面板内部自理刷新状态）正常。
 
 **根因**：宿主 `onPanelRefresh` 只在 finally 里把 `panelRefreshing` 置 false、从不先置 true——`refresher-triggered` 全程为 false，uni scroll-view 的刷新指示器依赖 true→false 跳变驱动收起，收不到停止信号就一直转。
 
 **修复**：`pages/index/index.vue` 的 `onPanelRefresh` 先置 `panelRefreshing=true`，`refresh()` Promise 回落后 finally 置 false。H5 实测定时任务/首页/工单统计三面板刷新状态均为 during=true→after=false。
+
+> **该方案已在同日回改**：共享 `panelRefreshing` 在真机上引发整页卡死，最终方案见下一段。
+
+## 2026-10-10 第二次修复：下拉刷新真机整页卡死（刷新状态改为面板实例自治）
+
+**现象**：上一修复（先置 true 再 finally 置 false）部署真机后，下拉刷新时整个应用卡死，点任何元素都无响应。
+
+**根因**（对 uni-app 运行时源码取证，H5 与 App 视图层状态机同构）：
+- uni scroll-view 内部对 `refresherTriggered` prop 有 watch：true 走 refreshing（并再次 emit `refresherrefresh` 事件，靠内部守卫防重）、false 走 restore（守卫复位）。
+- 旧实现里 5 个 scroll 形态面板**常驻挂载（v-show 切换）且共享宿主同一个 `panelRefreshing` prop**。宿主置 true 时该 prop 广播到全部 5 个 scroll-view，隐藏面板的 watch 也各自触发 refreshing 并重复 emit `refresherrefresh` → 宿主 `onPanelRefresh` 被多实例反复调用；加上 App 端逻辑层/视图层跨桥异步，事件在多实例上叠加振荡成事件风暴，主线程被占满导致整页卡死。唯一正常的工单面板恰是"面板内部自治 refreshing"模式，反向印证了方向。
+
+**修复**（最终方案）：
+- `components/home/home-panel.vue`：删除 `refreshing` prop，刷新状态改为**每个 home-panel 实例内部自治**（`refreshing` ref）；下拉时先置 true、emit `refresh` 事件携带 `done` 回调，`done` 被调用后置 false 驱动 refresher 收起；`refreshing=true` 期间重复触发直接拦截（连发守卫）。
+- `pages/index/index.vue`：删除共享 `panelRefreshing` 状态与 `:refreshing` 绑定；`onPanelRefresh(done)` 只负责调度当前面板 `refresh()` 并在完成/异常时调用 `done` 收尾（含 `refresh()` 同步抛错兜底），不再持有任何刷新状态。
+
+**验证**：H5 真实链路实测（组件实例驱动）：首页/工单统计/定时任务/用例执行四面板刷新均为"触发→refreshing=true→refresh 完成→done→false→refresher 高度收回 0"；连发三次触发只走一轮（守卫生效）；刷新期间其余面板实例 refreshing 恒 false（互不影响）；刷新后菜单展开与面板切换正常（UI 未卡死）；`build:h5`/`build:app` 双平台构建通过。

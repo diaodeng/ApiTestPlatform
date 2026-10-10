@@ -20,7 +20,6 @@
     <home-panel
       :active="activePanel === 'dashboard'"
       :refreshable="true"
-      :refreshing="panelRefreshing"
       @refresh="onPanelRefresh"
     >
       <panel-dashboard ref="dashboardRef" />
@@ -29,7 +28,6 @@
     <home-panel
       :active="activePanel === 'ticketStats'"
       :refreshable="true"
-      :refreshing="panelRefreshing"
       @refresh="onPanelRefresh"
     >
       <panel-ticket-stats ref="ticketStatsRef" />
@@ -38,7 +36,6 @@
     <home-panel
       :active="activePanel === 'job'"
       :refreshable="true"
-      :refreshing="panelRefreshing"
       @refresh="onPanelRefresh"
       @scrolltolower="onPanelReachBottom"
     >
@@ -48,7 +45,6 @@
     <home-panel
       :active="activePanel === 'qtrjob'"
       :refreshable="true"
-      :refreshing="panelRefreshing"
       @refresh="onPanelRefresh"
       @scrolltolower="onPanelReachBottom"
     >
@@ -64,7 +60,6 @@
     <home-panel
       :active="activePanel === 'case'"
       :refreshable="true"
-      :refreshing="panelRefreshing"
       @refresh="onPanelRefresh"
       @scrolltolower="onPanelReachBottom"
     >
@@ -133,9 +128,6 @@ const panelRefs = {
 
 /** 头部菜单项（按登录用户权限过滤的面板清单，onShow 时重建以响应登录/切服变化） */
 const menuItems = ref([])
-
-/** 面板下拉刷新进行中状态（scroll 形态面板的 refresher-triggered 绑定） */
-const panelRefreshing = ref(false)
 
 /** 当前激活面板的中文名（头部标题） */
 const activePanelLabel = computed(() => {
@@ -239,23 +231,31 @@ function onServerSwitched() {
 
 /**
  * scroll 形态面板的下拉刷新：转发给当前激活面板的 refresh()。
- * 必须先把 panelRefreshing 置 true 再在 finally 置 false：refresher-triggered
- * 依赖 true→false 的跳变驱动原生刷新动画收起，若全程保持 false，
- * uni 的 scroll-view refresher 收不到停止信号，转圈一直不消失（实测 2026-10-10）。
- * 面板未实现 refresh（如同步操作）时直接结束刷新态。
+ * 刷新进行中的 refresher 状态由 home-panel 实例自治维护（事件携带 done 回调），
+ * 宿主不持有任何刷新状态：面板未实现 refresh（如同步操作）时立即收尾。
+ * 注意不能由宿主回写共享的 refresher-triggered 状态：各面板常驻挂载（v-show），
+ * 共享状态翻转会广播到全部 scroll 面板的 refresherTriggered watch，隐藏面板
+ * 也会重复 emit refresherrefresh，多实例事件在 App 端跨层异步下叠加成事件风暴
+ * （真机整页卡死，实测 2026-10-10）。
+ * @param {Function} done home-panel 传入的刷新收尾回调（调用后 refresher 收起）
  */
-function onPanelRefresh() {
+function onPanelRefresh(done) {
+  const finish = () => {
+    if (typeof done === 'function') done()
+  }
   const instance = getPanelInstance(activePanel.value)
   if (!instance || typeof instance.refresh !== 'function') {
-    panelRefreshing.value = false
+    finish()
     return
   }
-  panelRefreshing.value = true
-  Promise.resolve(instance.refresh())
-    .catch(() => {})
-    .finally(() => {
-      panelRefreshing.value = false
-    })
+  try {
+    Promise.resolve(instance.refresh())
+      .catch(() => {})
+      .finally(finish)
+  } catch (e) {
+    // refresh() 同步抛错也必须收尾，否则 refresher 转圈卡住不收起
+    finish()
+  }
 }
 
 /**
@@ -302,7 +302,8 @@ onShow(() => {
   })
 })
 
-// 原生下拉刷新兜底（pages.json 未开全局下拉时不会触发，保留与旧页面一致的容错）
+// 原生下拉刷新兜底（pages.json 未开全局下拉时不会触发，保留容错；
+// onPanelRefresh 的 done 由 home-panel 事件链传入，此处无 refresher 状态可收）
 onPullDownRefresh(() => {
   onPanelRefresh()
   setTimeout(() => uni.stopPullDownRefresh(), 600)
