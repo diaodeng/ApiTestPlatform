@@ -6,6 +6,7 @@
       <view class="actions">
         <text class="action-link" :class="{ loading: loading }" @click="loadLogs">{{ loading ? '加载中…' : '刷新' }}</text>
         <text class="action-link" @click="copyAll">复制全部</text>
+        <text class="action-link" :class="{ loading: uploading }" @click="confirmUpload">{{ uploading ? '上传中…' : '上传到服务端' }}</text>
         <text class="action-link danger" @click="confirmClear">清空</text>
       </view>
     </view>
@@ -48,8 +49,10 @@
  */
 import { ref, computed } from 'vue'
 import { onShow, onHide, onPullDownRefresh } from '@dcloudio/uni-app'
-import { readLoggerText, clearLogger, getLoggerStats, flushLogger } from '../../utils/logger'
+import { readLoggerText, clearLogger, getLoggerStats, flushLogger, uploadLoggerText } from '../../utils/logger'
 import { copyText } from '../../utils/clipboard'
+import { getCurrentUserConfig } from '../../api/userConfig'
+import { getServerUrl, getToken } from '../../utils/storage'
 
 /** 日志全文（按行数组） */
 const lines = ref([])
@@ -141,6 +144,55 @@ function copyAll() {
     return
   }
   copyText(text)
+}
+
+/** 上传中标记（防重复点击） */
+const uploading = ref(false)
+/** 日志上传授权配置（与个人中心开关同一份云端配置） */
+const CONFIG_TYPE_LOG_PERM = 'app'
+const CONFIG_KEY_LOG_PERM = 'log_upload_enabled'
+
+/**
+ * 上传日志到服务端：先校验授权开关（云端 app/log_upload_enabled），确认后上传全文。
+ * 服务端按登录用户落盘，管理员在 Web「App日志」页面查看。
+ */
+function confirmUpload() {
+  // 校验授权：开关未开启时阻断并提示先去个人中心开启
+  getCurrentUserConfig(CONFIG_TYPE_LOG_PERM, CONFIG_KEY_LOG_PERM)
+    .then((res) => {
+      const value = res && res.data ? res.data.configValue : null
+      if (!(value && value.enabled)) {
+        uni.showToast({ title: '请先在个人中心开启「允许服务端查看运行日志」', icon: 'none' })
+        return
+      }
+      uni.showModal({
+        title: '上传运行日志',
+        content: '将把本机全部运行日志上传到服务端供管理员查看（不含请求体与 token），确定继续吗？',
+        success: async (modalRes) => {
+          if (!modalRes.confirm) return
+          await doUpload()
+        }
+      })
+    })
+    .catch((e) => {
+      uni.showToast({ title: e.message || '校验授权失败', icon: 'none' })
+    })
+}
+
+/**
+ * 执行上传：读全文后 POST /app/log/upload。
+ */
+async function doUpload() {
+  if (uploading.value) return
+  uploading.value = true
+  try {
+    const result = await uploadLoggerText(getServerUrl(), getToken(), '')
+    uni.showToast({ title: `已上传（${(result.size / 1024).toFixed(1)}KB）`, icon: 'none' })
+  } catch (e) {
+    uni.showToast({ title: e.message || '上传失败', icon: 'none' })
+  } finally {
+    uploading.value = false
+  }
 }
 
 /**

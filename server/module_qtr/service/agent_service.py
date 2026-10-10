@@ -23,6 +23,8 @@ agent_sessions: dict[str, str] = {}
 response_futures = defaultdict(dict)
 CHUNK_SIZE = 5 * 1024
 FILE_RESOURCE_REQUEST_TYPE = 7
+# client_new 运行日志只读查看（log_files/log_read/log_search），与 client_new RequestTypeEnum.client_log 对齐
+CLIENT_LOG_REQUEST_TYPE = 9
 
 
 def _sanitize_log_value(value, *, key: str | None = None):
@@ -179,6 +181,7 @@ async def _send_message_on_agent_loop(
                 TstepTypeEnum.desktopui.value,
                 TstepTypeEnum.ai_analysis.value,
                 FILE_RESOURCE_REQUEST_TYPE,
+                CLIENT_LOG_REQUEST_TYPE,
             ):
                 response = AgentResponseWebUI(**response_data)
             else:
@@ -240,6 +243,7 @@ async def _send_message_on_agent_loop(
                 TstepTypeEnum.desktopui.value,
                 TstepTypeEnum.ai_analysis.value,
                 FILE_RESOURCE_REQUEST_TYPE,
+                CLIENT_LOG_REQUEST_TYPE,
             ):
                 response = handle_response(
                     (AgentResponseEnum.OPERATION_TIMEOUT.value, None, f"wobsocket请求超时{e}，request_id：{request_id}")

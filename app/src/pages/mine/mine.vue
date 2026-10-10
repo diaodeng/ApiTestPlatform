@@ -75,6 +75,18 @@
         <text class="menu-value">本机接口与异常记录</text>
         <text class="menu-arrow">›</text>
       </view>
+      <view class="menu-item">
+        <text class="menu-label">允许服务端查看运行日志</text>
+        <switch
+          class="log-perm-switch"
+          :checked="logUploadEnabled"
+          color="#3b82f6"
+          @change="handleLogPermChange"
+        />
+      </view>
+      <view class="menu-item-tip">
+        <text class="tip-text">开启后可在运行日志页把本机日志上传到服务端，供管理员远程排查问题；日志不含请求体与 token。</text>
+      </view>
       <view class="menu-item" @click="handleSwitchAccount">
         <text class="menu-label">切换账号</text>
         <text class="menu-arrow">›</text>
@@ -107,6 +119,7 @@
 import { ref, computed } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
 import { logout as logoutApi } from '../../api/auth'
+import { getCurrentUserConfig, saveCurrentUserConfig } from '../../api/userConfig'
 import {
   getUserInfo as readStoredUser,
   getServerUrl,
@@ -157,7 +170,48 @@ onShow(() => {
   loadRemoteDefaultPage().then((key) => {
     defaultPageKey.value = key
   })
+  // 云端读取日志上传授权开关（app/log_upload_enabled，仅登录态，失败保持默认关）
+  if (isLoggedInNow.value) {
+    getCurrentUserConfig(CONFIG_TYPE_LOG_PERM, CONFIG_KEY_LOG_PERM)
+      .then((res) => {
+        const value = res && res.data ? res.data.configValue : null
+        logUploadEnabled.value = !!(value && value.enabled)
+      })
+      .catch(() => {})
+  } else {
+    logUploadEnabled.value = false
+  }
 })
+
+// ===== 日志上传授权开关状态 =====
+/** 配置类型/键：与 Web 端共用 sys_user_config 存储约定 */
+const CONFIG_TYPE_LOG_PERM = 'app'
+const CONFIG_KEY_LOG_PERM = 'log_upload_enabled'
+/** 是否允许上传运行日志到服务端（云端按账号存储，默认关） */
+const logUploadEnabled = ref(false)
+
+/**
+ * 切换日志上传授权开关：立即保存云端，按账号生效。
+ * @param {object} e switch change 事件对象
+ */
+async function handleLogPermChange(e) {
+  const enabled = !!(e.detail && e.detail.value)
+  const previous = logUploadEnabled.value
+  logUploadEnabled.value = enabled
+  try {
+    await saveCurrentUserConfig({
+      configType: CONFIG_TYPE_LOG_PERM,
+      configKey: CONFIG_KEY_LOG_PERM,
+      configValue: { enabled },
+      remark: 'App运行日志上传授权开关'
+    })
+    uni.showToast({ title: enabled ? '已开启' : '已关闭', icon: 'none' })
+  } catch (err) {
+    // 保存失败回滚 UI，避免开关显示与云端实际不一致
+    logUploadEnabled.value = previous
+    uni.showToast({ title: err.message || '保存失败', icon: 'none' })
+  }
+}
 
 /** 打开默认页面选择弹层 */
 function openDefaultPagePicker() {

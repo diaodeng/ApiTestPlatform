@@ -66,6 +66,8 @@ from module_hrm.controller.tools_controller import toolsController
 from module_hrm.controller.web_case_controller import webCaseController
 from module_hrm.perms import register as register_hrm_permission_defs
 from module_qtr.controller.agent_controller import agentController, startup_handler
+from module_qtr.controller.agent_log_controller import agentLogController
+from module_qtr.perms import register as register_agent_log_permission_defs
 from modules.configuration_task.controller.agent_upload_file_controller import agentUploadFileController
 from modules.configuration_task.controller.resource_controller import resourceController
 from modules.configuration_task.controller.task_controller import taskController
@@ -74,6 +76,9 @@ from modules.credential.controller.credential_controller import credentialContro
 from modules.metrics.controller.metrics_collector_controller import metricsCollectorController
 from modules.metrics.perms import register as register_metrics_permission_defs
 from modules.metrics.service.metrics_collector_runtime_service import MetricsCollectorRuntimeService
+from modules.monitor_log.controller.app_log_controller import appLogController
+from modules.monitor_log.controller.server_log_controller import serverLogController
+from modules.monitor_log.perms import register as register_monitor_log_permission_defs
 from modules.ticket.controller.ticket_ai_controller import ticketAiController
 from modules.ticket.controller.ticket_ai_test_controller import ticketAiTestController
 from modules.ticket.controller.ticket_config_controller import ticketConfigController
@@ -105,6 +110,8 @@ async def lifespan(app: FastAPI):
         await init_create_table()
         register_admin_permission_defs()
         register_hrm_permission_defs()
+        register_monitor_log_permission_defs()
+        register_agent_log_permission_defs()
         register_ticket_permission_defs()
         register_metrics_permission_defs()
         register_unidata_permission_defs()
@@ -193,6 +200,8 @@ controller_list = [
     {"router": onlineController, "tags": ["系统监控-在线用户"]},
     {"router": jobController, "tags": ["系统监控-定时任务"]},
     {"router": serverController, "tags": ["系统监控-服务监控"]},
+    {"router": serverLogController, "tags": ["系统监控-服务端日志"]},
+    {"router": appLogController, "tags": ["系统监控-App日志"]},
     {"router": metricsCollectorController, "tags": ["系统监控-资源采集服务"]},
     {"router": resourceController, "tags": ["配置任务-资源管理"]},
     {"router": agentUploadFileController, "tags": ["配置任务-Agent上传目录"]},
@@ -214,6 +223,7 @@ controller_list = [
     {"router": suiteController, "tags": ["HRM-测试套件"]},
     {"router": qtrServiceStatusController, "tags": ["HRM-服务状态"]},
     {"router": agentController, "tags": ["QTR-Agent管理"]},
+    {"router": agentLogController, "tags": ["QTR-Agent日志查看"]},
     {"router": mockController, "tags": ["QTR-mock管理"]},
     {"router": forwardRulesController, "tags": ["QTR-转发规则管理"]},
     {"router": agentManagerController, "tags": ["QTR-agent后台管理"]},

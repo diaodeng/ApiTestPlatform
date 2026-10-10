@@ -1,0 +1,130 @@
+"""client_new 运行日志查看代理服务。
+
+职责：把 Web 端的日志查看请求经现有 Agent WebSocket 通道转发到目标 client_new，
+只做转发编排与结果校验；本机日志读取逻辑在 client_new/services/agent_log_service.py
+（requestType=9，只读：log_files/log_read/log_search）。
+"""
+
+from module_hrm.enums.enums import AgentResponseEnum
+from module_qtr.service.agent_service import CLIENT_LOG_REQUEST_TYPE, send_message
+from utils.log_util import logger
+
+# 日志查看是轻量控制面请求，超时给短一些；搜索大文件可能到几十秒
+AGENT_LOG_TIMEOUT_SECONDS = 15
+AGENT_LOG_SEARCH_TIMEOUT_SECONDS = 90
+
+
+class AgentLogProxyService:
+    """Agent 运行日志转发器。"""
+
+    @classmethod
+    async def _request_agent(cls, agent_code: str, payload: dict, timeout_seconds: float) -> dict:
+        """
+        统一发送 requestType=9 命令并校验基础契约。
+        :param agent_code: Agent 编码
+        :param payload: 命令载荷（含 action）
+        :param timeout_seconds: 超时秒数
+        :return: Agent 返回的业务 dict（success 字段由调用方校验）
+        :raises RuntimeError: Agent 未连接/超时/返回结构非法
+        """
+        result = await send_message(
+            agent_code,
+            {"requestType": CLIENT_LOG_REQUEST_TYPE, **payload},
+            timeout_seconds=timeout_seconds,
+        )
+        if result.status_code != AgentResponseEnum.SUCCESS.value:
+            raise RuntimeError(f"Agent[{agent_code}] 日志命令失败：{result.message}")
+        payload_result = result.response
+        if hasattr(payload_result, "data"):
+            # AgentResponseWebUI 形态：业务数据在 data 字段
+            payload_result = payload_result.data or {}
+        if not isinstance(payload_result, dict):
+            raise RuntimeError(f"Agent[{agent_code}] 日志命令返回结构非法")
+        return payload_result
+
+    @classmethod
+    async def list_files(cls, agent_code: str) -> dict:
+        """
+        获取 Agent 日志文件清单。
+        :param agent_code: Agent 编码
+        :return: {files:[{name,size,mtime_ms}]}
+        :raises RuntimeError: Agent 不可达或返回失败
+        """
+        payload = await cls._request_agent(agent_code, {"action": "log_files"}, AGENT_LOG_TIMEOUT_SECONDS)
+        if not payload.get("success", False):
+            raise RuntimeError(f"Agent[{agent_code}] 获取日志清单失败：{payload.get('message', '未知错误')}")
+        return {"files": payload.get("files") or []}
+
+    @classmethod
+    async def read_increment(cls, agent_code: str, name: str, offset: int) -> dict:
+        """
+        从指定偏移增量读取 Agent 日志文本。
+        :param agent_code: Agent 编码
+        :param name: 日志文件名
+        :param offset: 上次读取结束的字节偏移
+        :return: {text, offset, file_size, rotated}
+        :raises RuntimeError: Agent 不可达或返回失败
+        """
+        payload = await cls._request_agent(
+            agent_code,
+            {"action": "log_read", "name": name, "offset": offset},
+            AGENT_LOG_TIMEOUT_SECONDS,
+        )
+        if not payload.get("success", False):
+            raise RuntimeError(f"Agent[{agent_code}] 读取日志失败：{payload.get('message', '未知错误')}")
+        return {
+            "text": str(payload.get("text") or ""),
+            "offset": int(payload.get("offset") or 0),
+            "fileSize": int(payload.get("file_size") or 0),
+            "rotated": bool(payload.get("rotated", False)),
+        }
+
+    @classmethod
+    async def search(
+        cls,
+        agent_code: str,
+        name: str,
+        keywords: list[str],
+        *,
+        ignore_case: bool = True,
+        limit: int = 200,
+    ) -> dict:
+        """
+        在 Agent 日志文件中搜索关键字。
+        :param agent_code: Agent 编码
+        :param name: 日志文件名
+        :param keywords: 关键字列表（任意匹配）
+        :param ignore_case: 是否忽略大小写
+        :param limit: 命中上限
+        :return: {hits:[{name,line_no,content,truncated}], total, truncated, scannedLines}
+        :raises RuntimeError: Agent 不可达或返回失败
+        """
+        payload = await cls._request_agent(
+            agent_code,
+            {
+                "action": "log_search",
+                "name": name,
+                "keywords": keywords,
+                "ignore_case": ignore_case,
+                "limit": limit,
+            },
+            AGENT_LOG_SEARCH_TIMEOUT_SECONDS,
+        )
+        if not payload.get("success", False):
+            raise RuntimeError(f"Agent[{agent_code}] 日志搜索失败：{payload.get('message', '未知错误')}")
+        return {
+            "hits": payload.get("hits") or [],
+            "total": int(payload.get("total") or 0),
+            "truncated": bool(payload.get("truncated", False)),
+            "scannedLines": int(payload.get("scanned_lines") or 0),
+        }
+
+    @classmethod
+    def log_view_audit(cls, agent_code: str, action: str, detail: str) -> None:
+        """
+        记录远程日志查看审计（关键字与动作），便于回溯敏感访问。
+        :param agent_code: Agent 编码
+        :param action: 动作（files/read/search）
+        :param detail: 详情
+        """
+        logger.info(f"Agent 日志远程查看: agent_code={agent_code}, action={action}, {detail}")
