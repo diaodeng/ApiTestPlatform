@@ -34,3 +34,23 @@ export function executeUnidataQuery(sourceCode, data) {
 export function exportUnidataResult(data) {
   return request({ url: '/unidata/export', method: 'post', data, responseType: 'blob' })
 }
+
+// 大数据查询：常用 SQL 列表（scope: mine 仅自己 / all 全部用户）
+export function listUnidataSqlSnippets(scope) {
+  return request({ url: '/unidata/sql-snippets', method: 'get', params: { scope } })
+}
+
+// 大数据查询：保存常用 SQL
+export function createUnidataSqlSnippet(data) {
+  return request({ url: '/unidata/sql-snippets', method: 'post', data })
+}
+
+// 大数据查询：编辑常用 SQL（仅创建人）
+export function updateUnidataSqlSnippet(snippetId, data) {
+  return request({ url: `/unidata/sql-snippets/${snippetId}`, method: 'put', data })
+}
+
+// 大数据查询：删除常用 SQL（软删，仅创建人）
+export function removeUnidataSqlSnippet(snippetId) {
+  return request({ url: `/unidata/sql-snippets/${snippetId}`, method: 'delete' })
+}

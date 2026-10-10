@@ -2724,3 +2724,11 @@ updated: 2026-08-25
 - 验证：新增 `tests/test_unidata_export_service.py` 8 用例（文件名/非法格式、CSV BOM+转义+空值、xlsx 回读+类型保留+控制字符剥离、服务路由+空列拒绝、rows 上限契约）与既有 unidata 13 用例共 21 个全部通过；ruff 通过；`npm run build:prod` 构建成功。期间合并 panda26 fork 带来的 async 迁移引入 aiomysql/pytest-asyncio 新依赖，本地 venv 已补装。
 - 风险：导出为页面已加载数据，截断结果只导出已加载部分（文档已说明）；CSV 未做公式注入（=、+、- 开头单元格）转义，数据源为用户自查结果，风险低。
 - 文档：用户说明 `web/public/docs/unidata_query.md`（导出功能/步骤/FAQ）、更新记录 `2026-09-30-unidata-result-export.md`、设计决策 `wiki/features/unidata-result-export.md`。
+
+## [2026-09-30] FEATURE | 大数据查询常用 SQL 片段（个人收藏库）
+
+- 背景：用户反复手写同类查询，希望保存常用 SQL（自定义名称/备注），默认只看自己、可切换查看所有。方案：平台自建个人片段库表 `unidata_sql_snippet`（Unidata 无对应能力），归属按登录账号，编辑/删除后端强校验创建人。
+- 分层：`entity/do/unidata_do.py`（BigIntPK sqlite variant 沿用 credential 模式，del_flag 软删，启动 create_all 自动建表）；`dao/unidata_snippet_dao.py` 异步 ORM；`service/unidata_snippet_service.py` scope 归一（非法值按 mine）+ 归属校验 + commit；controller 4 路由（GET 列表 / POST / PUT / DELETE）。`snippet_id` 按 BIGINT 规范序列化为字符串。前端独立组件 `SqlSnippetDialog.vue`（列表+内层表单），页面挂载，「保存常用」经 `openCreate(prefillSql)` 预填编辑器 SQL，「使用」只回填不执行。
+- 验证：新增 `tests/test_unidata_snippet_service.py` 12 用例（mine/all 过滤与 owner 标记、scope 非法归一、空 owner、create/update/remove 越权与缺失路径）与既有 20 用例共 32 个全过；ruff 通过；`npm run build:prod` 构建成功。
+- 风险：列表未做关键字过滤与分页（人均片段量小，后续有需要再加）；scope=all 时全员互相可见片段内容，属需求明确要求；片段不绑定数据源，切换环境后 SQL 可能因库表不存在而执行失败（文档已提示）。
+- 文档：用户说明 `web/public/docs/unidata_query.md`（功能/步骤/常用 SQL 说明节）、更新记录 `2026-09-30-unidata-sql-snippets.md`、设计决策 `wiki/features/unidata-sql-snippets.md`。

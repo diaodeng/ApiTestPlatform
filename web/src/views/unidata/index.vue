@@ -97,6 +97,8 @@
         <div class="sql-actions">
           <el-button type="primary" icon="CaretRight" :loading="queryLoading" @click="runQuery">执行查询</el-button>
           <el-button @click="sqlText = ''">清空</el-button>
+          <el-button icon="Collection" @click="snippetDialogVisible = true">常用 SQL</el-button>
+          <el-button icon="Star" @click="saveCurrentSqlAsSnippet">保存常用</el-button>
           <el-button
             icon="Download"
             :disabled="!hasExportableResult"
@@ -117,6 +119,7 @@
         </div>
       </el-card>
     </div>
+    <SqlSnippetDialog ref="snippetDialogRef" v-model="snippetDialogVisible" @apply="applySnippet" />
   </div>
 </template>
 
@@ -124,6 +127,7 @@
 import { saveAs } from 'file-saver'
 import { executeUnidataQuery, exportUnidataResult, listUnidataColumns, listUnidataDatabases, listUnidataEngines, listUnidataSources, listUnidataTables } from '@/api/unidata'
 import QueryResultTable from './components/QueryResultTable.vue'
+import SqlSnippetDialog from './components/SqlSnippetDialog.vue'
 
 const { proxy } = getCurrentInstance()
 
@@ -154,6 +158,21 @@ const exporting = ref(false)
 
 /* 是否存在可导出的结果：有列且有数据行时才允许导出。 */
 const hasExportableResult = computed(() => Boolean(queryResult.value && (queryResult.value.columns || []).length && (queryResult.value.rows || []).length))
+
+/* 常用 SQL 弹窗状态与「把当前编辑器 SQL 保存为常用」入口。 */
+const snippetDialogRef = ref()
+const snippetDialogVisible = ref(false)
+
+function saveCurrentSqlAsSnippet() {
+  if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请先输入要保存的 SQL')
+  snippetDialogVisible.value = true
+  snippetDialogRef.value?.openCreate(sqlText.value)
+}
+
+/* 从常用 SQL 列表点「使用」：把 SQL 写回编辑器。 */
+function applySnippet(sql) {
+  sqlText.value = sql
+}
 
 /* 引擎标签映射：kyuubi 是 SQL 网关，实际执行引擎为 Spark SQL。 */
 const engineLabels = { kyuubi: 'kyuubi（Spark SQL）', starrocks: 'starrocks' }

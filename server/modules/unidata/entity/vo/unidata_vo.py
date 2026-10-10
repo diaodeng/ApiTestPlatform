@@ -148,3 +148,37 @@ class UnidataExportRequestModel(UnidataBaseModel):
     format: str = Field(min_length=1, max_length=8, description="导出格式：xlsx / csv")
     columns: list[UnidataQueryColumnModel] = Field(default_factory=list, description="结果列（字段名/类型）")
     rows: list[dict[str, Any]] = Field(default_factory=list, max_length=10000, description="结果数据行")
+
+
+class UnidataSqlSnippetSaveModel(UnidataBaseModel):
+    """常用 SQL 新增/编辑请求体。"""
+
+    snippet_name: str = Field(min_length=1, max_length=64, description="片段名称")
+    sql: str = Field(min_length=1, max_length=20000, description="SQL 内容")
+    remark: str = Field(default="", max_length=256, description="备注")
+
+
+@as_query
+class UnidataSqlSnippetQueryModel(UnidataBaseModel):
+    """常用 SQL 列表查询参数。
+
+    scope 在服务层归一（mine / all 之外的值按 mine 处理），不用 Literal——
+    查询参数模型校验失败会以未处理 500 暴露，非法枚举应回退默认值。
+    """
+
+    scope: str = Field(default="mine", max_length=8, description="可见范围：mine（默认，仅自己）/ all（全部用户）")
+
+
+class UnidataSqlSnippetModel(UnidataBaseModel):
+    """常用 SQL 列表条目。
+
+    snippet_id 是 BIGINT 自增主键，按规范序列化为字符串，前端不做 Number() 转换。
+    """
+
+    snippet_id: str = Field(description="片段主键（字符串化的 BIGINT）")
+    snippet_name: str = Field(description="片段名称")
+    sql: str = Field(description="SQL 内容")
+    remark: str = Field(default="", description="备注")
+    creator: str = Field(default="", description="创建人账号")
+    create_time: str = Field(default="", description="创建时间 YYYY-MM-DD HH:MM:SS")
+    owner: bool = Field(default=False, description="是否当前用户创建（决定能否编辑/删除）")
