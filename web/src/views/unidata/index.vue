@@ -126,6 +126,7 @@
 <script setup name="Unidata">
 import { saveAs } from 'file-saver'
 import { executeUnidataQuery, exportUnidataResult, listUnidataColumns, listUnidataDatabases, listUnidataEngines, listUnidataSources, listUnidataTables } from '@/api/unidata'
+import { validateReadonlySql } from '@/utils/unidataSqlGuard'
 import QueryResultTable from './components/QueryResultTable.vue'
 import SqlSnippetDialog from './components/SqlSnippetDialog.vue'
 
@@ -318,10 +319,12 @@ function insertTableToSql(data) {
   sqlText.value = `${sqlText.value.replace(/\s+$/, '')}\n\n${template}\n`
 }
 
-/* 执行只读 SQL；Ctrl+Enter 亦可触发。 */
+/* 执行只读 SQL；Ctrl+Enter 亦可触发。先本地校验格式（单条只读白名单），不合法直接报错不发请求。 */
 function runQuery() {
   if (!activeSource.value) return proxy.$modal.msgWarning('请先选择数据源')
   if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请输入 SQL')
+  const validationMessage = validateReadonlySql(sqlText.value)
+  if (validationMessage) return proxy.$modal.msgError(validationMessage)
   queryLoading.value = true
   queryError.value = ''
   queryResult.value = null

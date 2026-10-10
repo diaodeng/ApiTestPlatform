@@ -2732,3 +2732,11 @@ updated: 2026-08-25
 - 验证：新增 `tests/test_unidata_snippet_service.py` 12 用例（mine/all 过滤与 owner 标记、scope 非法归一、空 owner、create/update/remove 越权与缺失路径）与既有 20 用例共 32 个全过；ruff 通过；`npm run build:prod` 构建成功。
 - 风险：列表未做关键字过滤与分页（人均片段量小，后续有需要再加）；scope=all 时全员互相可见片段内容，属需求明确要求；片段不绑定数据源，切换环境后 SQL 可能因库表不存在而执行失败（文档已提示）。
 - 文档：用户说明 `web/public/docs/unidata_query.md`（功能/步骤/常用 SQL 说明节）、更新记录 `2026-09-30-unidata-sql-snippets.md`、设计决策 `wiki/features/unidata-sql-snippets.md`。
+
+## [2026-09-30] FEATURE | 大数据查询执行前 SQL 格式预校验
+
+- 背景：非法 SQL（多语句/非只读）此前要打到 Unidata 才返回报错（慢、信息是上游风格）。需求：点击执行时先本地校验，不对直接报错。约束与上游一致：单条语句 + 白名单首关键字 SELECT/WITH/EXPLAIN/SHOW CREATE TABLE。
+- 实现：纯工具 `util/unidata_sql_guard.py`——先扫描掩码（`--` 行注释、`/* */` 块注释、单/双引号字符串含 `''` 转义、反引号标识符）再判断：掩码后内部出现分号=多语句（允许一个收尾分号）；首关键字按白名单（SHOW 仅允许跟随 CREATE）。掩码解决两个误报源：字符串里的分号（`SELECT ';'`、`split(name,';')`）与字符串里的 `--`。前端 `utils/unidataSqlGuard.js` 同规则镜像用于即时反馈，后端 `execute_query` 在 build_source_client 之前调用（fail-fast，不解析凭证不发请求），API 直调同样受保护；原始 SQL 不改写透传上游。
+- 验证：新增 `tests/test_unidata_sql_guard.py` 6 用例（白名单放行含 hint/转义/反引号、空与仅注释、多语句、九类非只读关键字、SHOW TABLES、掩码不误伤合法语句）与既有 32 用例共 38 个全过；ruff 通过；`npm run build:prod` 构建成功。
+- 风险：预校验比上游可能的真实约束更严格（若上游实际放行其他 SHOW 变体，需放宽 `_ALLOWED_SHOW_FOLLOWERS`）；`(SELECT 1)` 括号开头会被拒（报错信息可见首关键字），实际使用罕见。
+- 文档：用户说明 `web/public/docs/unidata_query.md` SQL 约束节、更新记录 `2026-09-30-unidata-sql-precheck.md`。
