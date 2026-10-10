@@ -100,6 +100,39 @@ async def get_agent_log_content(
         return ResponseUtil.error(msg=str(e))
 
 
+@agentLogController.get(
+    "/{agent_code}/page",
+    dependencies=[Depends(CheckUserInterfaceAuth("qtr:agentlog:view"))],
+)
+async def get_agent_log_page(
+    request: Request,
+    agent_code: str,
+    name: str = Query(..., description="日志文件名"),
+    page: int = Query(1, description="页码（1-based，负数表示倒数第 N 页，-1 为最后一页）"),
+    page_size: int = Query(500, ge=1, le=2000, alias="pageSize", description="每页行数"),
+    order: str = Query("asc", pattern="^(asc|desc)$", description="行排序：asc 正序 / desc 倒序（最新在前）"),
+):
+    """
+    分页读取 Agent 日志接口（浏览模式）：真实行号，支持任意页跳转。
+    与增量实时模式互补：浏览模式回看历史，实时模式追新。
+    :param request: 请求对象
+    :param agent_code: Agent 编码
+    :param name: 日志文件名
+    :param page: 页码
+    :param page_size: 每页行数
+    :param order: 行排序方向
+    :return: dict(lines, page, pageSize, totalLines, fileSize, hasMore, truncated)
+    """
+    try:
+        result = await AgentLogProxyService.read_page(agent_code, name, page, page_size, order)
+        return ResponseUtil.success(data=result)
+    except RuntimeError as e:
+        return ResponseUtil.error(msg=str(e))
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
 @agentLogController.post(
     "/{agent_code}/search",
     dependencies=[Depends(CheckUserInterfaceAuth("qtr:agentlog:view"))],

@@ -1,6 +1,6 @@
 <template>
   <div class="app-container agent-log-page">
-    <!-- 顶部条件区：Agent、日志文件、实时刷新 -->
+    <!-- 顶部条件区：Agent、日志文件、模式与显示控制 -->
     <el-card shadow="never" class="filter-card">
       <el-form :inline="true" @submit.prevent>
         <el-form-item label="客户端">
@@ -39,6 +39,9 @@
           </el-checkbox>
         </el-form-item>
         <el-form-item>
+          <el-checkbox v-model="wrapLines" border>自动换行</el-checkbox>
+        </el-form-item>
+        <el-form-item>
           <el-button icon="Refresh" :disabled="!agentCode || !logFile" @click="reloadCurrent">重新加载</el-button>
         </el-form-item>
       </el-form>
@@ -73,7 +76,7 @@
           已扫描 {{ searchResult.scannedLines }} 行{{ searchResult.truncated ? '，达到上限截断' : '' }}）
         </span>
       </template>
-      <div class="log-viewer" v-loading="searchLoading">
+      <div class="log-viewer" :class="{ 'no-wrap': !wrapLines }" v-loading="searchLoading">
         <div v-for="(hit, index) in searchResult.hits" :key="`${hit.lineNo}-${index}`" class="log-line">
           <span class="log-line-no">{{ hit.lineNo }}</span>
           <span class="log-line-content" v-html="renderContent(hit.content)"></span>
@@ -82,22 +85,45 @@
       </div>
     </el-card>
 
-    <!-- 日志内容面板 -->
+    <!-- 日志内容面板：浏览模式（分页）与实时模式（增量轮询）互斥切换 -->
     <el-card v-else shadow="never" class="result-card">
       <template #header>
         <div class="result-header">
           <span>
             {{ agentCode || '未选择客户端' }} / {{ logFile || '未选择文件' }}
             <el-tag v-if="liveMode" type="success" size="small" class="live-tag">实时</el-tag>
+            <el-tag v-else type="info" size="small" class="live-tag">浏览</el-tag>
             <span v-if="fileSize" class="file-size">（{{ formatSize(fileSize) }}）</span>
           </span>
-          <span class="result-header-tip">增量轮询模式，仅支持查看文件末尾与新增内容</span>
+          <!-- 浏览模式分页条 -->
+          <span v-if="!liveMode" class="pager-bar">
+            <el-button size="small" icon="DArrowLeft" :disabled="!agentCode || !logFile || page <= 1" @click="goPage(1)">首页</el-button>
+            <el-button size="small" icon="ArrowLeft" :disabled="!agentCode || !logFile || page <= 1" @click="goPage(page - 1)">上一页</el-button>
+            <span class="pager-info">第 {{ page }} / {{ maxPage }} 页，共 {{ totalLines }} 行</span>
+            <el-button size="small" :disabled="!agentCode || !logFile || page >= maxPage" @click="goPage(page + 1)">
+              下一页<el-icon class="el-icon--right"><ArrowRight /></el-icon>
+            </el-button>
+            <el-button size="small" :disabled="!agentCode || !logFile || page >= maxPage" @click="goPage(maxPage)">
+              末页<el-icon class="el-icon--right"><DArrowRight /></el-icon>
+            </el-button>
+            <el-button size="small" type="primary" plain :disabled="!agentCode || !logFile || page >= maxPage" @click="goPage(-1)">
+              跳到最新
+            </el-button>
+          </span>
+          <span v-else class="result-header-tip">增量轮询模式：从文件末尾开始，仅追加新内容</span>
         </div>
       </template>
-      <div ref="logViewerRef" class="log-viewer" v-loading="loading" @scroll="handleViewerScroll">
+      <div
+        ref="logViewerRef"
+        class="log-viewer"
+        :class="{ 'no-wrap': !wrapLines }"
+        v-loading="loading"
+        @scroll="handleViewerScroll"
+      >
         <div v-for="line in visibleLines" :key="line.lineNo" class="log-line" :class="lineClass(line.content)">
           <span class="log-line-no">{{ line.lineNo }}</span>
           <span class="log-line-content" v-html="renderContent(line.content)"></span>
+          <el-tag v-if="line.truncated" type="warning" size="small" class="line-truncated-tag">超长截断</el-tag>
         </div>
         <el-empty
           v-if="!visibleLines.length && !loading && agentCode && logFile"
@@ -117,8 +143,10 @@
 <script setup name="AgentLog">
 import { nextTick, onBeforeUnmount, ref } from 'vue';
 import { ElMessage } from 'element-plus';
+import { ArrowRight, DArrowRight } from '@element-plus/icons-vue';
 import {
   getAgentLogIncrement,
+  getAgentLogPage,
   listAgentLogFiles,
   listLogAgents,
   searchAgentLogs,
@@ -139,6 +167,13 @@ const liveMode = ref(false);
 const liveOffset = ref(0);
 let liveTimer = null;
 let livePolling = false;
+// 浏览模式分页状态（真实行号）
+const page = ref(1);
+const maxPage = ref(1);
+const totalLines = ref(0);
+const PAGE_SIZE = 500;
+// 换行显示开关：开启折行（pre-wrap）/ 关闭横向滚动（pre）
+const wrapLines = ref(true);
 // 搜索状态
 const searchKeyword = ref('');
 const ignoreCase = ref(true);
@@ -147,10 +182,8 @@ const searchResult = ref(null);
 // 加载状态
 const loading = ref(false);
 const logViewerRef = ref(null);
-// 用户是否手动向上滚动（实时模式下暂停自动滚底）
+// 实时模式下用户是否手动向上滚动（暂停自动滚底）
 const userScrolledUp = ref(false);
-// 行号从尾部读取时无法精确对齐文件头，统一以负数序号展示，避免与真实行号混淆
-const displayLineSeq = ref(0);
 
 // 级别着色：loguru 行格式 "时间 | 级别 | ..."
 function lineClass(content) {
@@ -237,6 +270,9 @@ function handleAgentChange() {
   visibleLines.value = [];
   searchResult.value = null;
   fileSize.value = 0;
+  totalLines.value = 0;
+  maxPage.value = 1;
+  page.value = 1;
   loadFiles();
 }
 
@@ -245,41 +281,91 @@ function handleFileChange() {
   reloadCurrent();
 }
 
-// 首次加载：从文件末尾往前取一块展示（client 端只支持 offset 起读，用 rotated 语义回退实现 tail）
+// 首次加载：浏览模式默认落在最后一页（最近的日志），实时模式落在文件末尾
 async function reloadCurrent() {
   stopLive();
   if (!agentCode.value || !logFile.value) return;
   loading.value = true;
   try {
-    // 先探文件大小：以 file_size - 预览窗口 为起点读尾部
-    const probe = await getAgentLogIncrement(agentCode.value, { name: logFile.value, offset: 0 });
-    const totalSize = probe.fileSize || 0;
-    const previewBytes = 512 * 1024;
-    let startOffset = Math.max(0, totalSize - previewBytes);
-    let text = probe.text || '';
-    if (startOffset > 0) {
-      const tail = await getAgentLogIncrement(agentCode.value, { name: logFile.value, offset: startOffset });
-      text = tail.text || '';
-      liveOffset.value = tail.offset ?? totalSize;
+    if (liveMode.value) {
+      await loadLiveTail();
     } else {
-      liveOffset.value = probe.offset ?? totalSize;
+      await loadPage(-1);
     }
-    fileSize.value = totalSize;
-    const lines = text.split('\n').filter((t, i, arr) => !(i === arr.length - 1 && t === ''));
-    displayLineSeq.value = 0;
-    visibleLines.value = lines.map(content => ({ lineNo: ++displayLineSeq.value, content }));
-    if (visibleLines.value.length > 5000) {
-      visibleLines.value = visibleLines.value.slice(visibleLines.value.length - 5000);
-    }
-    userScrolledUp.value = false;
-    await nextTick();
-    scrollBottom();
-    if (liveMode.value) startLive();
   } catch (e) {
     ElMessage.error(e.message || '日志加载失败');
   } finally {
     loading.value = false;
   }
+}
+
+// 浏览模式：按页加载（page=-1 表示最后一页）
+async function loadPage(targetPage, keepScroll) {
+  if (!agentCode.value || !logFile.value) return;
+  loading.value = true;
+  try {
+    const res = await getAgentLogPage(agentCode.value, {
+      name: logFile.value,
+      page: targetPage,
+      pageSize: PAGE_SIZE,
+      order: 'asc',
+    });
+    const data = res.data || {};
+    page.value = data.page || 1;
+    maxPage.value = Math.max(1, Math.ceil((data.totalLines || 0) / PAGE_SIZE) || 1);
+    totalLines.value = data.totalLines || 0;
+    fileSize.value = data.fileSize || fileSize.value;
+    const rawLines = data.lines || [];
+    // 行号连续的页面直接用行号做 key（真实行号）
+    visibleLines.value = rawLines.map(l => ({ lineNo: l.lineNo, content: l.content || '', truncated: !!l.truncated }));
+    if (!keepScroll) {
+      userScrolledUp.value = false;
+      await nextTick();
+      // 末页滚到底部看最新，其他页回到顶部
+      if (page.value >= maxPage.value) {
+        scrollBottom();
+      } else {
+        scrollTop();
+      }
+    }
+  } catch (e) {
+    ElMessage.error(e.message || '日志分页加载失败');
+  } finally {
+    loading.value = false;
+  }
+}
+
+function goPage(target) {
+  if (!agentCode.value || !logFile.value) return;
+  const dest = target < 0 ? -1 : Math.max(1, target);
+  loadPage(dest);
+}
+
+// 实时模式：先探文件大小，再从末尾 512KB 窗口起读
+async function loadLiveTail() {
+  const probe = await getAgentLogIncrement(agentCode.value, { name: logFile.value, offset: 0 });
+  const totalSize = probe.fileSize || 0;
+  const previewBytes = 512 * 1024;
+  let startOffset = Math.max(0, totalSize - previewBytes);
+  let text = probe.text || '';
+  if (startOffset > 0) {
+    const tail = await getAgentLogIncrement(agentCode.value, { name: logFile.value, offset: startOffset });
+    text = tail.text || '';
+    liveOffset.value = tail.offset ?? totalSize;
+  } else {
+    liveOffset.value = probe.offset ?? totalSize;
+  }
+  fileSize.value = totalSize;
+  const lines = text.split('\n').filter((t, i, arr) => !(i === arr.length - 1 && t === ''));
+  let seq = 0;
+  visibleLines.value = lines.map(content => ({ lineNo: ++seq, content }));
+  if (visibleLines.value.length > 5000) {
+    visibleLines.value = visibleLines.value.slice(visibleLines.value.length - 5000);
+  }
+  userScrolledUp.value = false;
+  await nextTick();
+  scrollBottom();
+  startLive();
 }
 
 // 实时轮询：每 2 秒增量拉取
@@ -306,10 +392,10 @@ async function pollIncrement() {
       ElMessage.warning('日志文件已轮转，自动从头加载');
       liveOffset.value = 0;
       visibleLines.value = [];
-      displayLineSeq.value = 0;
     } else if (data.text) {
       const newLines = data.text.split('\n').filter((t, i, arr) => !(i === arr.length - 1 && t === ''));
-      const mapped = newLines.map(content => ({ lineNo: ++displayLineSeq.value, content }));
+      let seq = visibleLines.value.length ? visibleLines.value[visibleLines.value.length - 1].lineNo : 0;
+      const mapped = newLines.map(content => ({ lineNo: ++seq, content }));
       visibleLines.value = visibleLines.value.concat(mapped);
       if (visibleLines.value.length > 5000) {
         visibleLines.value = visibleLines.value.slice(visibleLines.value.length - 5000);
@@ -334,13 +420,17 @@ async function pollIncrement() {
 
 function handleLiveToggle(enabled) {
   if (enabled) {
+    // 切到实时：从文件末尾重新开始
     reloadCurrent();
   } else {
     stopLive();
+    // 切回浏览：回到最后一页
+    loadPage(-1);
   }
 }
 
 function handleViewerScroll() {
+  if (!liveMode.value) return;
   const el = logViewerRef.value;
   if (!el) return;
   userScrolledUp.value = el.scrollTop + el.clientHeight < el.scrollHeight - 60;
@@ -349,6 +439,11 @@ function handleViewerScroll() {
 function scrollBottom() {
   const el = logViewerRef.value;
   if (el) el.scrollTop = el.scrollHeight;
+}
+
+function scrollTop() {
+  const el = logViewerRef.value;
+  if (el) el.scrollTop = 0;
 }
 
 // 关键字搜索（在 Agent 本机扫描）
@@ -403,11 +498,25 @@ loadAgents();
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .result-header-tip {
   font-size: 12px;
   color: #909399;
+}
+
+.pager-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pager-info {
+  font-size: 12px;
+  color: #606266;
+  margin: 0 8px;
 }
 
 .file-size {
@@ -420,7 +529,7 @@ loadAgents();
 }
 
 .log-viewer {
-  height: calc(100vh - 320px);
+  height: calc(100vh - 360px);
   min-height: 320px;
   overflow: auto;
   background: #1e1e28;
@@ -428,6 +537,17 @@ loadAgents();
   font-size: 12px;
   line-height: 1.6;
   padding: 8px 0;
+}
+
+/* 关闭自动换行：不折行，横向滚动查看完整行 */
+.log-viewer.no-wrap .log-line {
+  white-space: pre;
+  word-break: normal;
+}
+
+.log-viewer.no-wrap .log-line-content {
+  flex: 0 0 auto;
+  min-width: max-content;
 }
 
 .log-line {
@@ -448,6 +568,11 @@ loadAgents();
 .log-line-content {
   flex: 1;
   color: #c8c8d4;
+}
+
+.line-truncated-tag {
+  margin-left: 8px;
+  flex: 0 0 auto;
 }
 
 .line-debug .log-line-content {

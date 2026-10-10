@@ -61,6 +61,16 @@
   - `log_files`：列 logs 目录一层 `*.log`（name/size/mtime_ms）；
   - `log_read`：按 name+offset 读增量（返回 text/offset/file_size/rotated），
     offset > file_size 判定文件轮转返回 `rotated=True` 让服务端重置；
+    **大行处理（2026-10-10 修复）**：窗口内无换行时先扩窗重读（上限 1MB
+    `MAX_LINE_WINDOW_BYTES`），扩窗后仍无换行且已到文件末尾则截断输出半行并
+    推进偏移（`truncated_line=True`），仅当后面还有字节才保守等待——原实现
+    "无换行不推进"遇超 256KB 的单行（任务下发 payload 全量记录，实测 337KB+）
+    偏移永久卡死，实时刷新从此不再更新（根因复盘见 updates/2026-10-10）；
+  - `log_page`（2026-10-10 新增）：按页码读行区间，真实行号（1-based），
+    page 负数表示倒数第 N 页（-1=最后一页）；行索引 `_get_line_offsets` 按
+    `(文件路径, 文件大小)` 缓存、变化即全量重扫（MB 级毫秒完成）；默认 500 行/页
+    上限 2000；单行截断 4096 字符标 `truncated`；单响应字节软上限 2MB；
+    文件以 `\n` 结尾时剔除索引末位幻影空行；
   - `log_search`：关键字逐行扫描（任意匹配、可忽略大小写），单次上限 200 命中、
     60 秒扫描保护；
   - 路径校验：拒绝 `\\ / : ..` 前缀、仅 `.log` 后缀、resolve 后必须位于
@@ -69,7 +79,10 @@
     `data` 字段。原因：server 的 `agent_service.py` 会把响应装进 `AgentResponseWebUI`
     Pydantic 模型（`extra="ignore"`），顶层未声明字段（如 files/text/hits）会被
     **静默丢弃**导致服务端取空报"未知错误"；与 requestType=7 资源协议的 data
-    契约对齐（实施首日实测踩坑后修正）。
+    契约对齐（实施首日实测踩坑后修正）。**层级澄清**：`AgentResponseWebUI.data`
+    收到的就是 client `_wrap` 里 `data` 键的值——即 client 原始 result 本身
+    （success 与业务键同层），`_extract_business_payload` 原样返回该 dict，
+    代理层直接从中取业务键，**不存在第二个 data 层**。
   - 分发挂接：`server/agent_server.py` `RequestTypeEnum.client_log = 9`，与
     hosts_manage=8 同构的 elif 分支。
 - **server 侧**：
@@ -79,13 +92,17 @@
     响应契约校验（success/error 透传），`_extract_business_payload` 从
     `AgentResponseWebUI.data` 取业务数据；`_camel_keys` 把 client 返回的 snake 键
     （mtime_ms/line_no/scanned_lines）统一转 camel（mtimeMs/lineNo/scannedLines）
-    供浏览器契约，files/read_increment/search 三方法；
+    供浏览器契约，files/read_page/read_increment/search 四方法；
   - `module_qtr/controller/agent_log_controller.py`：`/qtr/agent-log`
-    （agents/files/content/search），agent_code 取自连接池 `agents` 即在线事实源；
+    （agents/files/content/page/search），agent_code 取自连接池 `agents` 即在线事实源；
+    page 接口参数 name/page/pageSize(alias)/order（asc|desc 正则校验）；
   - 权限菜单：`admin.monitor.agentlog`（component `monitor/agentLog/index`）。
-- **web 侧** `views/monitor/agentLog/index.vue`：客户端选择（仅在线）→ 文件选择
-  → 首次加载取"文件大小-512KB"起读预览尾部 → 实时轮询增量；行号为展示序号
-  （增量模式无法对齐文件真实行号）；搜索结果直接展示（命中行留在客户端）。
+- **web 侧** `views/monitor/agentLog/index.vue`：浏览/实时双模式（2026-10-10 重构）——
+  浏览模式（默认）按页翻阅全文件（page=-1 加载最后一页，真实行号，首页/上下页/
+  末页/跳到最新）；实时模式勾选后从"文件大小-512KB"起读 + 增量轮询追新
+  （行号为展示序号，增量模式的结构性限制）；「自动换行」开关切换
+  `pre-wrap`（折行）/`pre`（不折行横向滚动）；超长截断行带「超长截断」标记；
+  搜索结果直接展示（命中行留在客户端）。
 
 ### 三期：App 日志（授权上传）
 
@@ -142,8 +159,10 @@
 ## 已知边界与后续方向
 
 - server 全量 `ruff check .` 存在 594 个存量错误，不属于本次改动范围。
-- 客户端日志"末尾预览"按字节窗（512KB）而非行数，超长行少时可展示更多行；
-  行号为展示序号，与文件真实行号不对应（增量模式的结构性限制，未做行号对齐）。
+- 实时模式行号为展示序号（增量模式无法对齐文件真实行号）；浏览历史请用
+  分页模式（真实行号）。
+- 增量读取超长单行上限 1MB：超过 1MB 的单行会被截断输出（`truncated_line=True`），
+  实时流不中断；分页模式单行截断 4096 字符（带「超长截断」标记）。
 - 服务端日志页搜索暂无上下文展开（`/line` 接口已具备，前端未接），需要时补充。
 - 工单 LogService 向 `log_file_reader` 的迁移（收编行索引/rg 重复实现）留作
   后续重构。
