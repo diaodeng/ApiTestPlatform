@@ -300,6 +300,85 @@ class TicketAiAnalysisService:
             return value
         return str(value)
 
+    # 下发给 AI 的工单 extraData 白名单：仅保留分析链路真正消费的键
+    # （log_pull_hints=客户端程序化读取的日志预筛选提示；ai_sync_extract=结构化提取结果；
+    #   ai_classification=分类理由）。raw_payload/external_sync 等同步管道元数据
+    # 对分析无消费点，整包透传只会撑大 WS 传输与 Worker 上下文，不下发。
+    AI_TICKET_EXTRA_DATA_KEYS = ("log_pull_hints", "ai_sync_extract", "ai_classification")
+
+    # 相似工单额外保留的键：只带轻量结构化提取结果（约百字节/条），
+    # 给模型提供历史工单的结构化信息参考；其余执行痕迹与同步元数据全部裁掉。
+    AI_SIMILAR_TICKET_EXTRA_DATA_KEYS = ("ai_sync_extract",)
+
+    @classmethod
+    def _slim_extra_data_for_ai(
+        cls,
+        extra_data: Any,
+        keep_keys: tuple[str, ...],
+        *,
+        keep_extract_meta: bool = False,
+    ) -> dict[str, Any]:
+        """
+        裁剪工单 extraData 供 AI 下发：按白名单挑键，并丢弃提取结果的执行痕迹。
+        :param extra_data: 原始 extraData（可能不是 dict，容错处理）
+        :param keep_keys: 保留的顶层键白名单
+        :param keep_extract_meta: 是否保留 ai_sync_extract.meta
+                                  （本工单保留 ai_classification 需要的判定材料时用 False；
+                                   True 仅用于调试场景，默认 False）
+        :return: 裁剪后的 extraData（非 dict 输入返回空 dict）
+        """
+        source = extra_data if isinstance(extra_data, dict) else {}
+        result: dict[str, Any] = {}
+        for key in keep_keys:
+            if key not in source:
+                continue
+            value = source[key]
+            if key == "ai_sync_extract" and isinstance(value, dict):
+                # meta 是提取执行痕迹（sourceSnapshot/raw_text/promptHash 等），
+                # 缓存判定读的是 DB 存量，下发链路只需 result 与 applied 摘要
+                slimmed = {k: value[k] for k in ("result", "applied", "executedAt") if k in value}
+                if keep_extract_meta:
+                    slimmed["meta"] = value.get("meta")
+                result[key] = slimmed
+            else:
+                result[key] = value
+        return result
+
+    @classmethod
+    def _slim_similar_tickets_for_ai(cls, similar_tickets: Any) -> list[dict[str, Any]]:
+        """
+        裁剪相似工单列表供 AI 下发：只保留复用经验所需的业务字段。
+        相似工单经 ORM 整包转换而来，携带 30+KB/条的 extraData（同步管道元数据、
+        多维表格原始载荷等），对分析无消费点；标题/描述/分类/分数已足够模型复用经验。
+        :param similar_tickets: 相似工单列表（可能含未知结构，容错处理）
+        :return: 裁剪后的相似工单列表
+        """
+        if not isinstance(similar_tickets, list):
+            return []
+        slimmed_list: list[dict[str, Any]] = []
+        for item in similar_tickets:
+            if not isinstance(item, dict):
+                continue
+            slimmed = {
+                key: item[key]
+                for key in (
+                    "ticketId",
+                    "ticketNo",
+                    "title",
+                    "description",
+                    "categoryName",
+                    "moduleName",
+                    "score",
+                    "ticketUrl",
+                )
+                if item.get(key) is not None
+            }
+            extra = cls._slim_extra_data_for_ai(item.get("extraData"), cls.AI_SIMILAR_TICKET_EXTRA_DATA_KEYS)
+            if extra:
+                slimmed["extraData"] = extra
+            slimmed_list.append(slimmed)
+        return slimmed_list
+
     @classmethod
     def _dumps(cls, value: Any, *, indent: int | None = 2) -> str:
         """
@@ -1222,6 +1301,20 @@ class TicketAiAnalysisService:
         :param resume_from_workspace_path: 上次任务 workspace 路径
         :return: 请求体
         """
+        # 顶层 ticket 写入工作区 ticket.json（Worker prompt 引导优先阅读）且
+        # 客户端用于日志摘要关键词，extraData 按分析白名单裁剪后再下发；
+        # context 内原样含有一份相同 ticket（41550B/份），消费方只有服务端轻量
+        # 快照（取 ticketId/projectId）与指纹组装（取 AI 回写字段），客户端零读取，
+        # 这里从下发的 context 副本中移除 ticket 键，重复内容只保留顶层一份。
+        # 注意：本方法是 staticmethod（签名无 cls 且全 keyword-only，classmethod
+        # 隐式注入的 cls 会占第一个位置参数直接 TypeError），须用显式类名调用。
+        slim_ticket_payload = TicketAiAnalysisService._json_safe_value(ticket_payload)
+        if isinstance(slim_ticket_payload, dict):
+            slim_ticket_payload["extraData"] = TicketAiAnalysisService._slim_extra_data_for_ai(
+                slim_ticket_payload.get("extraData"), TicketAiAnalysisService.AI_TICKET_EXTRA_DATA_KEYS
+            )
+        slim_context = dict(context_payload) if isinstance(context_payload, dict) else {}
+        slim_context.pop("ticket", None)
         payload = {
             "requestType": TstepTypeEnum.ai_analysis.value,
             "command": "run_ticket_ai_analysis",
@@ -1230,8 +1323,8 @@ class TicketAiAnalysisService:
             "projectId": ticket.project_id,
             "ticketNo": ticket.ticket_no,
             "mapping": TicketAiAnalysisService._json_safe_value(CamelCaseUtil.transform_result(mapping)),
-            "context": TicketAiAnalysisService._json_safe_value(context_payload),
-            "ticket": TicketAiAnalysisService._json_safe_value(ticket_payload),
+            "context": TicketAiAnalysisService._json_safe_value(slim_context),
+            "ticket": slim_ticket_payload,
             "timeline": TicketAiAnalysisService._json_safe_value(timeline_payload),
             "promptTemplate": prompt_template,
             "resultSchema": schema_payload,
@@ -1898,7 +1991,7 @@ class TicketAiAnalysisService:
             "messages": cls._json_safe_value(messages_payload),
             "snapshots": cls._json_safe_value(snapshots_payload),
             "latestSnapshot": cls._json_safe_value(snapshots_payload[0]) if snapshots_payload else None,
-            "similarTickets": cls._json_safe_value(similar_tickets),
+            "similarTickets": cls._json_safe_value(cls._slim_similar_tickets_for_ai(similar_tickets)),
             "latestLogPull": cls._json_safe_value(latest_log_summary),
             "sourceLogPull": cls._json_safe_value(log_content_payload),
             "mapping": cls._json_safe_value(CamelCaseUtil.transform_result(mapping)),
@@ -5588,7 +5681,7 @@ class TicketAiAnalysisService:
             "messages": cls._json_safe_value(messages_payload),
             "snapshots": cls._json_safe_value(snapshots_payload),
             "latestSnapshot": cls._json_safe_value(snapshots_payload[0]) if snapshots_payload else None,
-            "similarTickets": cls._json_safe_value(similar_tickets),
+            "similarTickets": cls._json_safe_value(cls._slim_similar_tickets_for_ai(similar_tickets)),
             "latestLogPull": cls._json_safe_value(latest_log_summary),
             "sourceLogPull": cls._json_safe_value(log_content_payload),
             "mapping": cls._json_safe_value(CamelCaseUtil.transform_result(mapping)),

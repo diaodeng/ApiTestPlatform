@@ -1320,7 +1320,6 @@ class TicketLightAiService:
                 "model_name": effective_model_name,
                 "sourceHash": source_hash,
                 "promptHash": prompt_hash,
-                "sourceSnapshot": source_snapshot,
                 "success": True,
                 "cacheHit": True,
                 "skipped": True,
@@ -1448,7 +1447,6 @@ class TicketLightAiService:
                 "result": extracted,
                 "sourceHash": source_hash,
                 "promptHash": prompt_hash,
-                "sourceSnapshot": source_snapshot,
                 "success": True,
                 "cacheHit": False,
                 "token_usage": token_usage,
@@ -1462,7 +1460,6 @@ class TicketLightAiService:
                 "model_name": effective_model_name,
                 "sourceHash": source_hash,
                 "promptHash": prompt_hash,
-                "sourceSnapshot": source_snapshot,
                 "success": False,
                 "error": str(exc),
             }
