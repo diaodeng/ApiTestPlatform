@@ -1,7 +1,22 @@
 <template>
-  <!-- 图表容器：canvas 2d 自绘，宽度自适应父容器（uni.getRectInfo 获取实际宽度） -->
+  <!-- 图表容器：canvas 自绘，宽度自适应父容器（查询实际渲染宽度）。
+       上下文获取分平台（条件编译）：
+       - App：旧版 canvas 组件（不带 type="2d"）+ uni.createCanvasContext
+         （App 运行时经 selectorQuery 拿到的 node 不带 getContext，实测 2026-10-10）；
+       - H5/小程序：canvas 2d 组件 + node.getContext('2d')。
+       绘制逻辑（paint）共用一份，通过适配器统一成 web 风格接口。 -->
   <view class="mini-chart">
     <view v-if="title" class="chart-title"><text>{{ title }}</text></view>
+    <!-- #ifdef APP-PLUS -->
+    <canvas
+      v-if="!empty"
+      :id="canvasId"
+      :canvas-id="canvasId"
+      class="chart-canvas"
+      :style="{ height: `${height}px` }"
+    />
+    <!-- #endif -->
+    <!-- #ifndef APP-PLUS -->
     <canvas
       v-if="!empty"
       :id="canvasId"
@@ -10,6 +25,7 @@
       class="chart-canvas"
       :style="{ height: `${height}px` }"
     />
+    <!-- #endif -->
     <view v-if="legend.length && !empty" class="chart-legend">
       <view v-for="item in legend" :key="item.name" class="legend-item">
         <view class="legend-dot" :style="{ backgroundColor: item.color }" />
@@ -22,20 +38,28 @@
 
 <script>
 /**
- * 轻量 canvas 2d 图表组件（移动端自绘，零三方依赖）。
+ * 轻量 canvas 图表组件（移动端自绘，零三方依赖）。
  * 支持两种图：
  * - bar-line：分组柱状图（多系列柱）+ 可选折线（右轴百分比），用于首页近12日执行趋势；
  * - line：多系列折线图，用于工单统计趋势。
+ * 平台适配（实测结论）：
+ * - H5/小程序：canvas 2d，selectorQuery().fields({node:true}) 拿 node 后 getContext('2d')，
+ *   按 DPR 放大物理像素保证清晰；
+ * - App（app-vue）：运行时下发的 node 是普通对象（无 getContext，调用即抛
+ *   "node.getContext is not a function"），必须走 uni.createCanvasContext 旧版 API，
+ *   canvas 组件不带 type="2d"；旧版 API 为命令缓冲式（末尾 draw 提交），
+ *   组件内用适配器转成 web 风格属性赋值，绘制代码 paint 只写一份。
  * 说明：
  * - 不做交互 tooltip（移动端小屏无 hover），关键数值通过顶部图例与柱顶标注表达；
- * - H5 与 App 均使用 canvas 2d 接口（uni.createSelectorQuery().fields({ node: true })）；
- * - 组件内 watch 数据源重绘；容器宽度变化（切面板）由宿主在激活后通过 key 重建或
- *   调用组件方法 redraw() 触发。
+ * - 组件内 watch 数据源自动重绘；容器尺寸未就绪（面板刚激活 v-show 刚切换）时有限次重试。
  */
 // 调色板（与 web 端工单统计图表用色一致）
 const PALETTE = ['#2563eb', '#16a34a', '#f59e0b', '#dc2626', '#0891b2', '#7c3aed', '#db2777', '#65a30d']
 // 通过序号生成唯一 canvas id（避免同页多实例 id 冲突）
 let instanceSeq = 0
+// 画布尺寸未就绪时的最大重试次数与间隔（面板 v-show 刚激活时布局可能未完成）
+const READY_RETRY_LIMIT = 3
+const READY_RETRY_DELAY = 300
 
 export default {
   name: 'MiniChart',
@@ -46,7 +70,7 @@ export default {
     title: { type: String, default: '' },
     /** 类目轴标签数组（如日期） */
     labels: { type: Array, default: () => [] },
-    /** 系列定义：[{ name, data:number[], axis?('left'|'right'), type?('bar'|'line')，bar-line 类型下默认 bar }] */
+    /** 系列定义：[{ name, data:number[], axis?('left'|'right')，bar-line 类型下非右轴默认柱 }] */
     series: { type: Array, default: () => [] },
     /** 画布高度（px） */
     height: { type: Number, default: 220 },
@@ -55,9 +79,7 @@ export default {
   },
   data() {
     return {
-      canvasId: `mini-chart-${++instanceSeq}`,
-      /** 最近一次成功绘制的容器宽度（重绘复用，避免重复查询） */
-      cachedWidth: 0
+      canvasId: `mini-chart-${++instanceSeq}`
     }
   },
   computed: {
@@ -76,7 +98,7 @@ export default {
     }
   },
   watch: {
-    // 数据变化自动重绘（深比较开销可接受：数据点少）
+    // 数据变化自动重绘
     series: {
       handler() {
         this.redraw()
@@ -96,40 +118,109 @@ export default {
      */
     redraw() {
       if (this.empty) return
-      this.queryWidthAndDraw()
+      this._readyRetries = 0
+      // #ifdef APP-PLUS
+      this.drawLegacy()
+      // #endif
+      // #ifndef APP-PLUS
+      this.queryNodeAndPaint()
+      // #endif
     },
     /**
-     * 查询容器实际宽度并绘制（首次绘制前必须实测，rpx 换算不可靠）。
+     * H5/小程序路径：取 canvas 2d node 绘制（DPR 放大物理像素）。
      */
-    queryWidthAndDraw() {
-      const query = uni.createSelectorQuery().in(this)
-      query
+    queryNodeAndPaint() {
+      uni
+        .createSelectorQuery()
+        .in(this)
         .select(`#${this.canvasId}`)
         .fields({ node: true, size: true }, (res) => {
-          if (!res || !res.node) return
+          if (res && res.node && typeof res.node.getContext !== 'function') {
+            // 部分平台运行时下发的 node 不带 getContext（App 实测），回退旧版画布 API
+            this.drawLegacy()
+            return
+          }
+          if (!res || !res.node || !res.width) {
+            // 画布尚未布局完成（面板刚激活），有限次延迟重试
+            if (this._readyRetries < READY_RETRY_LIMIT) {
+              this._readyRetries += 1
+              setTimeout(() => this.queryNodeAndPaint(), READY_RETRY_DELAY)
+            }
+            return
+          }
           const width = Math.floor(res.width)
-          if (!width) return
-          this.cachedWidth = width
-          this.draw(res.node, width, this.height)
+          const dpr = (uni.getSystemInfoSync().pixelRatio) || 2
+          res.node.width = width * dpr
+          res.node.height = this.height * dpr
+          const ctx = res.node.getContext('2d')
+          ctx.setTransform(1, 0, 0, 1, 0, 0)
+          ctx.scale(dpr, dpr)
+          this.paint(ctx, width, this.height)
         })
         .exec()
     },
     /**
-     * 执行绘制。
-     * @param {object} node canvas 2d 节点
-     * @param {number} cssWidth 容器 CSS 宽度
-     * @param {number} cssHeight 容器 CSS 高度
+     * App 路径：uni.createCanvasContext 旧版画布 API（App 运行时 canvas 2d node 无 getContext）。
+     * 旧版画布以组件 CSS 尺寸为逻辑坐标系，无需 DPR 处理；全部命令缓冲、末尾 draw 提交。
      */
-    draw(node, cssWidth, cssHeight) {
-      // 按设备像素比放大画布物理尺寸，保证文字与线条清晰
-      const dpr = (uni.getSystemInfoSync().pixelRatio) || 2
-      node.width = cssWidth * dpr
-      node.height = cssHeight * dpr
-      const ctx = node.getContext('2d')
-      ctx.setTransform(1, 0, 0, 1, 0, 0)
-      ctx.scale(dpr, dpr)
-      ctx.clearRect(0, 0, cssWidth, cssHeight)
-
+    drawLegacy() {
+      uni
+        .createSelectorQuery()
+        .in(this)
+        .select('.chart-canvas')
+        .boundingClientRect((rect) => {
+          if (!rect || !rect.width) {
+            if (this._readyRetries < READY_RETRY_LIMIT) {
+              this._readyRetries += 1
+              setTimeout(() => this.drawLegacy(), READY_RETRY_DELAY)
+            }
+            return
+          }
+          const ctx = this.createLegacyAdapter()
+          this.paint(ctx, Math.floor(rect.width), this.height)
+          // 旧版 API 必须显式 draw 提交（reserve=false 清空重画）
+          ctx.commit()
+        })
+        .exec()
+    },
+    /**
+     * 构造旧版 CanvasContext 的 web 风格适配器：
+     * 属性赋值（fillStyle/font 等）转发为旧版 setter 方法，方法名一致的直接转发。
+     * @returns {object} web 风格上下文适配器（额外带 commit=draw）
+     */
+    createLegacyAdapter() {
+      const legacy = uni.createCanvasContext(this.canvasId, this)
+      // '10px sans-serif' → 10（旧版 API 只有 setFontSize，接受数值字号）
+      const parseFont = (font) => {
+        const match = /^(\d+(?:\.\d+)?)px/.exec(String(font || ''))
+        return match ? Number(match[1]) : 10
+      }
+      return {
+        set fillStyle(v) { legacy.setFillStyle(v) },
+        set strokeStyle(v) { legacy.setStrokeStyle(v) },
+        set font(v) { legacy.setFontSize(parseFont(v)) },
+        set textAlign(v) { legacy.setTextAlign(v) },
+        set textBaseline(v) { legacy.setTextBaseline(v) },
+        set lineWidth(v) { legacy.setLineWidth(v) },
+        clearRect(x, y, w, h) { legacy.clearRect(x, y, w, h) },
+        fillRect(x, y, w, h) { legacy.fillRect(x, y, w, h) },
+        beginPath() { legacy.beginPath() },
+        moveTo(x, y) { legacy.moveTo(x, y) },
+        lineTo(x, y) { legacy.lineTo(x, y) },
+        stroke() { legacy.stroke() },
+        arc(x, y, r, start, end) { legacy.arc(x, y, r, start || 0, end == null ? Math.PI * 2 : end) },
+        fillText(text, x, y) { legacy.fillText(text, x, y) },
+        commit() { legacy.draw() }
+      }
+    },
+    /**
+     * 核心绘制（平台共用）：在 CSS 像素坐标系内绘制，上下文为 web 风格接口
+     * （H5/小程序为真实 2d 上下文——调用方已完成 DPR scale；App 为旧版适配器）。
+     * @param {object} ctx web 风格上下文
+     * @param {number} cssWidth 画布 CSS 宽度
+     * @param {number} cssHeight 画布 CSS 高度
+     */
+    paint(ctx, cssWidth, cssHeight) {
       const labels = this.labels || []
       const series = (this.series || []).filter((s) => Array.isArray(s.data))
       if (!labels.length || !series.length) return
