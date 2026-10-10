@@ -181,6 +181,14 @@ updated: 2026-10-09
 - 风险：全屏用 fixed 定位（依赖祖先无 transform，当前卡片无）；结果导出入口移到结果区后，无结果时入口不可见（大批量导出有 SQL 即可用，可从结果区导出下拉进入，属预期）。
 - 文档：用户说明 `web/public/docs/unidata_query.md`（操作分组节+各入口更新）、更新记录 `2026-09-30-unidata-button-layout.md`。
 
+## [2026-09-30] FEATURE | 大数据查询错误面板结构化（结论+建议，堆栈折叠滚动）
+
+- 背景：用户执行无 dt 过滤的 SQL 报 `MaxPartitionExceedException`（扫描 1089 分区 > 上限 500），整面红色堆栈糊屏且不可滚动，不知道下一步。
+- 实现：`utils/unidataErrorTips.js` 纯函数把原始报错转译为 {summary, advice}——识别 6 类已知模式（分区超限提取扫描数/上限/表名/分区列、StarRocks 未配置、超时、权限、ParseException/AnalysisException、网络），未命中取首行；查询错误面板 = 结论+建议置顶 + 「查看原始错误」折叠（pre max-height 180px 可滚动）+ 复制错误；批量导出失败通知复用同一转译。
+- 验证：`npm run build:prod` 构建成功（exit 0）。纯前端变更。
+- 风险：转译为前端正则匹配上游报错文案，上游改文案会退化为「首行摘要」展示（不误导）；未做「自动插入 dt 条件」（顶层 WHERE 注入对复杂 SQL 不可靠，仅给建议）。
+- 文档：用户说明 `web/public/docs/unidata_query.md` 错误面板节、更新记录 `2026-09-30-unidata-error-panel.md`。
+
 ## [2026-09-30] FEATURE | 大数据查询 SQL 编辑器关键字高亮
 
 - 背景：编辑器是 el-input textarea 纯文本，SQL 无高亮。选型：复用项目既有 `vue3-ace-editor`+`ace-builds`（零新依赖），放弃 CodeMirror（第二套编辑器体系）与 textarea 高亮叠加（性能差）。

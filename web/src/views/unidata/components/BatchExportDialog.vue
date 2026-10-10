@@ -95,6 +95,7 @@
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import { saveAs } from 'file-saver'
 import { cancelBatchExportTask, createBatchExportTask, downloadBatchExportTask, listMyExportTasks } from '@/api/unidata'
+import { describeUnidataError } from '@/utils/unidataErrorTips'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -191,12 +192,17 @@ async function refreshTasks() {
     tasks.value = response.data || []
     tasks.value.forEach(row => {
       const before = previous.get(row.taskId)
-      // 任务从进行中变为结束：弹通知
+      // 任务从进行中变为结束：弹通知（失败时给出转译后的结论+建议）
       if (before && isActive(before.status) && !isActive(row.status)) {
         if (row.status === 'COMPLETED') {
           ElNotification.success({ title: `导出任务 #${row.taskId} 已完成`, message: `共 ${row.fileRows} 行，可到「我的任务」下载`, duration: 8000 })
         } else if (row.status === 'FAILED') {
-          ElNotification.error({ title: `导出任务 #${row.taskId} 失败`, message: row.errorMessage || '未知原因', duration: 10000 })
+          const errorInfo = describeUnidataError(row.errorMessage)
+          ElNotification.error({
+            title: `导出任务 #${row.taskId} 失败`,
+            message: errorInfo.advice ? `${errorInfo.summary}。建议：${errorInfo.advice}` : errorInfo.summary || '未知原因',
+            duration: 12000,
+          })
         }
       }
     })

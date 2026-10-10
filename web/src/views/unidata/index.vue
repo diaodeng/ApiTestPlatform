@@ -129,7 +129,23 @@
           </el-dropdown>
           <span class="shortcut-hint">Ctrl+Enter 执行 · Ctrl+Space 补全 · 右键树节点可复制名称</span>
         </div>
-        <div v-if="queryError" class="query-error">{{ queryError }}</div>
+        <!-- 查询错误面板：中文结论+建议置顶，原始堆栈默认折叠、可展开滚动、可复制 -->
+        <div v-if="queryError" class="query-error-panel">
+          <div class="query-error-head">
+            <el-icon class="query-error-icon"><WarningFilled /></el-icon>
+            <div class="query-error-main">
+              <div class="query-error-summary">{{ errorInfo.summary }}</div>
+              <div v-if="errorInfo.advice" class="query-error-advice">建议：{{ errorInfo.advice }}</div>
+            </div>
+            <div class="query-error-tools">
+              <el-button link size="small" icon="CopyDocument" @click="copyError">复制错误</el-button>
+              <el-button link size="small" @click="errorRawVisible = !errorRawVisible">
+                {{ errorRawVisible ? '收起原始错误' : '查看原始错误' }}
+              </el-button>
+            </div>
+          </div>
+          <pre v-if="errorRawVisible" class="query-error-raw">{{ queryError }}</pre>
+        </div>
         <!-- 拖动分隔条：上下拖动调整编辑器高度，双击或点箭头折叠/展开 -->
         <div
           class="split-bar"
@@ -188,6 +204,7 @@ import { format } from 'sql-formatter'
 import { saveAs } from 'file-saver'
 import { executeUnidataQuery, exportUnidataResult, listUnidataColumns, listUnidataDatabases, listUnidataEngines, listUnidataSources, listUnidataTables } from '@/api/unidata'
 import { validateReadonlySql } from '@/utils/unidataSqlGuard'
+import { describeUnidataError } from '@/utils/unidataErrorTips'
 import QueryResultTable from './components/QueryResultTable.vue'
 import SqlAceEditor from './components/SqlAceEditor.vue'
 import SqlSnippetDialog from './components/SqlSnippetDialog.vue'
@@ -218,7 +235,18 @@ const sqlText = ref('')
 const queryLoading = ref(false)
 const queryResult = ref(null)
 const queryError = ref('')
+const errorRawVisible = ref(false)
 const exporting = ref(false)
+
+/* 错误转译：从原始报错提取中文结论与下一步建议（分区超限/引擎/超时/权限等已知模式）。 */
+const errorInfo = computed(() => describeUnidataError(queryError.value))
+
+function copyError() {
+  navigator.clipboard
+    .writeText(queryError.value)
+    .then(() => proxy.$modal.msgSuccess('已复制原始错误信息'))
+    .catch(() => proxy.$modal.msgError('复制失败'))
+}
 
 /* 是否存在可导出的结果：有列且有数据行时才允许导出。 */
 const hasExportableResult = computed(() => Boolean(queryResult.value && (queryResult.value.columns || []).length && (queryResult.value.rows || []).length))
@@ -616,6 +644,7 @@ function runQuery() {
   sqlEditorRef.value?.clearErrorMarkers?.()
   queryLoading.value = true
   queryError.value = ''
+  errorRawVisible.value = false
   queryResult.value = null
   executeUnidataQuery(activeSource.value, {
     sql,
@@ -742,7 +771,32 @@ loadSources()
 .sql-card { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .sql-card :deep(.el-card__body) { flex: 1; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
 .sql-actions { display: flex; gap: 8px; }
-.query-error { color: var(--el-color-danger); font-size: 13px; white-space: pre-wrap; }
+/* 查询错误面板：结论+建议置顶，原始堆栈折叠可滚动（不再整面糊屏） */
+.query-error-panel {
+  border: 1px solid var(--el-color-danger-light-5);
+  background: var(--el-color-danger-light-9);
+  border-radius: 4px;
+  padding: 8px 12px;
+}
+.query-error-head { display: flex; align-items: flex-start; gap: 8px; }
+.query-error-icon { color: var(--el-color-danger); margin-top: 2px; }
+.query-error-main { flex: 1; min-width: 0; }
+.query-error-summary { color: var(--el-color-danger); font-size: 13px; font-weight: 600; }
+.query-error-advice { color: var(--el-text-color-primary); font-size: 13px; margin-top: 2px; }
+.query-error-tools { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.query-error-raw {
+  margin: 8px 0 0;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-family: Consolas, Monaco, monospace;
+  font-size: 12px;
+  color: var(--el-text-color-regular);
+  background: var(--el-fill-color-lighter);
+  border-radius: 4px;
+  padding: 8px;
+}
 .result-container { flex: 1; min-height: 0; }
 .empty-tip { color: var(--el-text-color-placeholder); font-size: 13px; text-align: center; padding: 16px 0; }
 </style>
