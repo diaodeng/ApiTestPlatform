@@ -65,13 +65,21 @@
     60 秒扫描保护；
   - 路径校验：拒绝 `\\ / : ..` 前缀、仅 `.log` 后缀、resolve 后必须位于
     `get_client_root_dir()/logs` 内。
+  - **响应契约**：命令结果统一包装为 `{success, data:{...}}`——业务数据必须收在
+    `data` 字段。原因：server 的 `agent_service.py` 会把响应装进 `AgentResponseWebUI`
+    Pydantic 模型（`extra="ignore"`），顶层未声明字段（如 files/text/hits）会被
+    **静默丢弃**导致服务端取空报"未知错误"；与 requestType=7 资源协议的 data
+    契约对齐（实施首日实测踩坑后修正）。
   - 分发挂接：`server/agent_server.py` `RequestTypeEnum.client_log = 9`，与
     hosts_manage=8 同构的 elif 分支。
 - **server 侧**：
   - `agent_service.py`：`CLIENT_LOG_REQUEST_TYPE = 9` 加入响应打包与超时分支的
     类型白名单（AgentResponseWebUI 形态，业务数据在 `data` 字段）；
   - `module_qtr/service/agent_log_proxy_service.py`：包装 `send_message` +
-    响应契约校验（success/error 透传），files/read_increment/search 三方法；
+    响应契约校验（success/error 透传），`_extract_business_payload` 从
+    `AgentResponseWebUI.data` 取业务数据；`_camel_keys` 把 client 返回的 snake 键
+    （mtime_ms/line_no/scanned_lines）统一转 camel（mtimeMs/lineNo/scannedLines）
+    供浏览器契约，files/read_increment/search 三方法；
   - `module_qtr/controller/agent_log_controller.py`：`/qtr/agent-log`
     （agents/files/content/search），agent_code 取自连接池 `agents` 即在线事实源；
   - 权限菜单：`admin.monitor.agentlog`（component `monitor/agentLog/index`）。
@@ -87,8 +95,9 @@
 - **App 端**：
   - `utils/logger.js` 新增 `uploadLoggerText(serverUrl, token, reason)`：
     flush → `readLoggerText()` 全文 → `uni.request` POST JSON
-    `{logText, reason}` 到 `/app/log/upload`（不走 uploadFile：内存字符串无
-    filePath，落临时文件徒增 IO 与兼容风险）；
+    `{logText, reason}` 到 `/monitor/app-log/upload`（不走 uploadFile：内存字符串无
+    filePath，落临时文件徒增 IO 与兼容风险；**路径必须与 server 注册的
+    `/monitor/app-log/{...}` 前缀一致**，实施首日写成 `/app/log/upload` 导致 404 后修正）；
   - `pages/mine/mine.vue`：授权开关（onShow 读云端回显，变更即存，失败回滚 UI）；
   - `pages/app-log/app-log.vue`：上传按钮 → 前端二次校验云端开关 → 确认弹窗 →
     上传；未授权提示去个人中心开启。

@@ -406,7 +406,7 @@ export async function getLoggerStats() {
 /**
  * 将日志全文上传到服务端（远程排查用）。
  *
- * 流程：刷新缓冲 → 读全文 → POST /app/log/upload（JSON 体，logText 字段）。
+ * 流程：刷新缓冲 → 读全文 → POST /monitor/app-log/upload（JSON 体，logText 字段）。
  * 不走 uni.uploadFile：日志文本是内存字符串而非本地文件路径，uploadFile 强依赖
  * filePath，把文本先落临时文件再上传徒增 IO 与兼容风险；服务端按 JSON 字段读取。
  * 上传内容由 logger 机制保证不含请求/响应体与 token（只记时间、级别、标签、一句话描述）。
@@ -421,7 +421,7 @@ export async function uploadLoggerText(serverUrl, token, reason = '') {
   if (!text) {
     throw new Error('当前无日志内容可上传')
   }
-  const targetUrl = `${String(serverUrl || '').replace(/\/+$/, '')}/app/log/upload`
+  const targetUrl = `${String(serverUrl || '').replace(/\/+$/, '')}/monitor/app-log/upload`
   await new Promise((resolve, reject) => {
     uni.request({
       url: targetUrl,

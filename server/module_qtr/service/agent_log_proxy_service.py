@@ -14,6 +14,32 @@ AGENT_LOG_TIMEOUT_SECONDS = 15
 AGENT_LOG_SEARCH_TIMEOUT_SECONDS = 90
 
 
+def _extract_business_payload(response: object) -> dict:
+    """
+    从 Agent 响应中提取业务 dict，兼容新旧两种客户端返回：
+    - 新版（2026-10-10 后）：业务数据在 data 字段（AgentResponseWebUI.data）；
+    - 旧版瞬时（调试期）：业务字段直接在响应顶层（extra=ignore 会丢 files 等未声明
+      字段，仅 success/message 幸存，此时 data 为空——由调用方按缺字段报明确错误）。
+    :param response: send_message 返回的 response 对象（AgentResponseWebUI 或 dict）
+    :return: 业务 dict（取不到时为空 dict）
+    """
+    if hasattr(response, "data"):
+        data = response.data
+        return data if isinstance(data, dict) else {}
+    return response if isinstance(response, dict) else {}
+
+
+def _snake_to_camel(key: str) -> str:
+    """snake_case 键转 camelCase（仅文件清单与命中行的固定键转换用）。"""
+    first, *rest = key.split("_")
+    return first + "".join(part.capitalize() for part in rest)
+
+
+def _camel_keys(items: list[dict]) -> list[dict]:
+    """把列表内 dict 的 snake 键统一转为 camel 键（返回给浏览器的 HTTP 契约用驼峰）。"""
+    return [{_snake_to_camel(str(k)): v for k, v in dict(item or {}).items()} for item in items]
+
+
 class AgentLogProxyService:
     """Agent 运行日志转发器。"""
 
@@ -34,10 +60,7 @@ class AgentLogProxyService:
         )
         if result.status_code != AgentResponseEnum.SUCCESS.value:
             raise RuntimeError(f"Agent[{agent_code}] 日志命令失败：{result.message}")
-        payload_result = result.response
-        if hasattr(payload_result, "data"):
-            # AgentResponseWebUI 形态：业务数据在 data 字段
-            payload_result = payload_result.data or {}
+        payload_result = _extract_business_payload(result.response)
         if not isinstance(payload_result, dict):
             raise RuntimeError(f"Agent[{agent_code}] 日志命令返回结构非法")
         return payload_result
@@ -47,13 +70,13 @@ class AgentLogProxyService:
         """
         获取 Agent 日志文件清单。
         :param agent_code: Agent 编码
-        :return: {files:[{name,size,mtime_ms}]}
+        :return: {files:[{name,size,mtimeMs}]}
         :raises RuntimeError: Agent 不可达或返回失败
         """
         payload = await cls._request_agent(agent_code, {"action": "log_files"}, AGENT_LOG_TIMEOUT_SECONDS)
         if not payload.get("success", False):
             raise RuntimeError(f"Agent[{agent_code}] 获取日志清单失败：{payload.get('message', '未知错误')}")
-        return {"files": payload.get("files") or []}
+        return {"files": _camel_keys(payload.get("files") or [])}
 
     @classmethod
     async def read_increment(cls, agent_code: str, name: str, offset: int) -> dict:
@@ -62,7 +85,7 @@ class AgentLogProxyService:
         :param agent_code: Agent 编码
         :param name: 日志文件名
         :param offset: 上次读取结束的字节偏移
-        :return: {text, offset, file_size, rotated}
+        :return: {text, offset, fileSize, rotated}
         :raises RuntimeError: Agent 不可达或返回失败
         """
         payload = await cls._request_agent(
@@ -75,7 +98,7 @@ class AgentLogProxyService:
         return {
             "text": str(payload.get("text") or ""),
             "offset": int(payload.get("offset") or 0),
-            "fileSize": int(payload.get("file_size") or 0),
+            "fileSize": int(payload.get("file_size") or payload.get("fileSize") or 0),
             "rotated": bool(payload.get("rotated", False)),
         }
 
@@ -96,7 +119,7 @@ class AgentLogProxyService:
         :param keywords: 关键字列表（任意匹配）
         :param ignore_case: 是否忽略大小写
         :param limit: 命中上限
-        :return: {hits:[{name,line_no,content,truncated}], total, truncated, scannedLines}
+        :return: {hits:[{name,lineNo,content,truncated}], total, truncated, scannedLines}
         :raises RuntimeError: Agent 不可达或返回失败
         """
         payload = await cls._request_agent(
@@ -113,10 +136,10 @@ class AgentLogProxyService:
         if not payload.get("success", False):
             raise RuntimeError(f"Agent[{agent_code}] 日志搜索失败：{payload.get('message', '未知错误')}")
         return {
-            "hits": payload.get("hits") or [],
+            "hits": _camel_keys(payload.get("hits") or []),
             "total": int(payload.get("total") or 0),
             "truncated": bool(payload.get("truncated", False)),
-            "scannedLines": int(payload.get("scanned_lines") or 0),
+            "scannedLines": int(payload.get("scanned_lines") or payload.get("scannedLines") or 0),
         }
 
     @classmethod

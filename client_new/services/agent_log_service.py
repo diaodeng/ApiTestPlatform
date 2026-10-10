@@ -4,9 +4,12 @@
 .log 文件，三个命令均为只读，不做任何写入与删除。
 
 命令契约（服务端 ↔ Agent 载荷统一 snake 键）：
-- action=log_files：列出日志文件清单 → {success, files:[{name,size,mtime_ms}]}
-- action=log_read：按文件名+offset 读增量文本 → {success, text, offset, file_size, rotated}
-- action=log_search：关键字扫描（任意匹配，fixed-strings 语义）→ {success, hits:[{name,line_no,content}], total, truncated}
+- action=log_files：列出日志文件清单 → {success, data:{files:[{name,size,mtime_ms}]}}
+- action=log_read：按文件名+offset 读增量文本 → {success, data:{text, offset, file_size, rotated}}
+- action=log_search：关键字扫描（任意匹配，fixed-strings 语义）→ {success, data:{hits, total, truncated, scanned_lines}}
+
+业务数据统一收在 data 字段：响应经服务端 AgentResponseWebUI 模型中转（extra=ignore，
+仅保留声明字段），顶层业务字段会被丢弃，与 requestType=7 资源协议的 data 契约对齐。
 """
 
 from __future__ import annotations
@@ -63,11 +66,11 @@ class AgentLogService:
         action = str(message.get("action") or "").strip()
         try:
             if action == "log_files":
-                return cls.list_files()
+                return cls._wrap(cls.list_files())
             if action == "log_read":
-                return cls.read_increment(message)
+                return cls._wrap(cls.read_increment(message))
             if action == "log_search":
-                return cls.search(message)
+                return cls._wrap(cls.search(message))
             return {"success": False, "message": f"未知日志命令: {action or '(空)'}"}
         except ValueError as e:
             return {"success": False, "message": str(e)}
@@ -76,6 +79,16 @@ class AgentLogService:
         except OSError as e:
             logger.error(f"Agent 日志命令执行失败: action={action}, error={e}")
             return {"success": False, "message": f"日志读取失败: {e}"}
+
+    @staticmethod
+    def _wrap(result: dict) -> dict:
+        """
+        把命令结果包装为 {success, data} 契约：业务数据收进 data 字段，
+        避免顶层业务字段被服务端 AgentResponseWebUI 模型（extra=ignore）丢弃。
+        :param result: 命令原始结果
+        :return: 包装后响应
+        """
+        return {"success": bool(result.get("success", True)), "data": result}
 
     @staticmethod
     def list_files() -> dict:
