@@ -35,6 +35,13 @@
       }
     },
     {
+      "path": "pages/app-log/app-log",
+      "style": {
+        "navigationBarTitleText": "运行日志",
+        "enablePullDownRefresh": true
+      }
+    },
+    {
       "path": "pages/job/log",
       "style": {
         "navigationBarTitleText": "执行日志",

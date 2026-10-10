@@ -68,8 +68,13 @@
       </view>
     </view>
 
-    <!-- 操作组：切换账号 / 关于 -->
+    <!-- 操作组：运行日志 / 切换账号 / 关于 -->
     <view class="menu-group">
+      <view class="menu-item" @click="openAppLog">
+        <text class="menu-label">运行日志</text>
+        <text class="menu-value">本机接口与异常记录</text>
+        <text class="menu-arrow">›</text>
+      </view>
       <view class="menu-item" @click="handleSwitchAccount">
         <text class="menu-label">切换账号</text>
         <text class="menu-arrow">›</text>
@@ -203,6 +208,11 @@ function resetDefaultPage() {
       }
     }
   })
+}
+
+/** 打开运行日志页（查看本机记录的接口调用与异常日志） */
+function openAppLog() {
+  uni.navigateTo({ url: '/pages/app-log/app-log' })
 }
 
 /** 关于弹窗 */

@@ -9,6 +9,7 @@
 import { RESPONSE_CODE, MSG_NO_SERVER, ROUTE_LOGIN } from '../constants'
 import { getServerUrl, getToken, getPendingToken, clearAuth } from './storage'
 import { onServerSwitchedEvent } from './server-event'
+import { logDebug, logError } from './logger'
 
 /** 防止 401 跳转重复触发 */
 let isRedirectingLogin = false
@@ -102,6 +103,10 @@ export function request(options) {
   // 快照发起时刻的服务纪元：回调执行时纪元已变 = 用户已切走，响应按过期静默丢弃。
   // 注意纪元快照必须是局部常量——executor 同步执行，不能引用尚未完成赋值的 promise 自身
   const epochAtStart = serverEpoch
+  // 请求耗时统计起点（结束/失败时记入日志）
+  const startedAt = Date.now()
+  // 发起请求：debug 级仅开发环境记录，避免正式包噪音
+  logDebug('request', `${method} ${url} 发起`)
   const promise = new Promise((resolve, reject) => {
     // 显式 baseUrl 优先（探测/登录预检场景指向目标服务），否则取当前激活服务地址
     const baseUrlResolved = (baseUrl || getServerUrl()).replace(/\/+$/, '')
@@ -140,6 +145,7 @@ export function request(options) {
         const statusCode = res.statusCode
         // HTTP 401：会话失效；silent401 时只上报错误不清会话（探测场景）
         if (statusCode === 401) {
+          logError('request', `${method} ${url} HTTP 401（${Date.now() - startedAt}ms）${silent401 ? '（silent 探测）' : '，已触发重新登录'}`)
           if (silent401) {
             return reject(createAuthError('登录已失效'))
           }
@@ -149,6 +155,7 @@ export function request(options) {
         // 非 2xx：直接报 HTTP 层错误
         if (statusCode < 200 || statusCode >= 300) {
           const msg = (res.data && res.data.msg) || `请求失败(HTTP ${statusCode})`
+          logError('request', `${method} ${url} HTTP ${statusCode}（${Date.now() - startedAt}ms）${msg}`)
           uni.showToast({ title: msg, icon: 'none' })
           return reject(new Error(msg))
         }
@@ -162,12 +169,14 @@ export function request(options) {
           return resolve(body)
         }
         if (body.code === RESPONSE_CODE.UNAUTHORIZED) {
+          logError('request', `${method} ${url} 业务 401（${Date.now() - startedAt}ms）${body.msg || ''}${silent401 ? '（silent 探测）' : '，已触发重新登录'}`)
           if (silent401) {
             return reject(createAuthError(body.msg || '登录已失效'))
           }
           redirectToLogin()
           return reject(createAuthError(body.msg || '登录已失效'))
         }
+        logError('request', `${method} ${url} 业务失败 code=${body.code}（${Date.now() - startedAt}ms）${body.msg || ''}`)
         uni.showToast({ title: body.msg || '操作失败', icon: 'none' })
         reject(new Error(body.msg || '操作失败'))
       },
@@ -178,7 +187,7 @@ export function request(options) {
         }
         // 网络层失败：多为地址错误、服务未启动、跨端网络权限等
         const msg = `网络请求失败：${err.errMsg || '未知错误'}`
-        console.error('[request] fail', fullUrl, err)
+        logError('request', `${method} ${url} 网络失败（${Date.now() - startedAt}ms）${err.errMsg || ''}`)
         uni.showToast({ title: msg, icon: 'none' })
         reject(new Error(msg))
       }
