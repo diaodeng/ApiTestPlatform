@@ -1,6 +1,8 @@
 # 2026-10-09 App 新增首页、工单统计面板与报告失败原因统计
 
 > **2026-10-10 修复**：mini-chart 在 App 端报 `node.getContext is not a function`（App 运行时经 selectorQuery 下发的 canvas 2d node 不带 getContext）。已改平台双路径：App 走 `uni.createCanvasContext` 旧版画布 API（canvas 不带 type="2d"，绘制逻辑经 web 风格适配器共用一份 paint），H5/小程序维持 canvas 2d + node.getContext。H5 与 App 双平台构建通过、H5 回归实测一致。
+>
+> **2026-10-10 修复二**：App 端首版适配器漏转发 `fill()`（折线数据点 arc 后填充），报 `ctx.fill is not a function`，已补。已对照 paint 全量 ctx 调用清单核对适配器覆盖，无其他缺口。
 
 ## 变更主题
 

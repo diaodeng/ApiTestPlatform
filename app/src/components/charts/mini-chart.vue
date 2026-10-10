@@ -208,6 +208,7 @@ export default {
         moveTo(x, y) { legacy.moveTo(x, y) },
         lineTo(x, y) { legacy.lineTo(x, y) },
         stroke() { legacy.stroke() },
+        fill() { legacy.fill() },
         arc(x, y, r, start, end) { legacy.arc(x, y, r, start || 0, end == null ? Math.PI * 2 : end) },
         fillText(text, x, y) { legacy.fillText(text, x, y) },
         commit() { legacy.draw() }
