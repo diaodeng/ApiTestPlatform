@@ -135,3 +135,16 @@ class UnidataQueryResultModel(UnidataBaseModel):
     row_count: int = 0
     truncated: bool = False
     elapsed_ms: int = 0
+
+
+class UnidataExportRequestModel(UnidataBaseModel):
+    """查询结果导出请求：直接携带页面当前已加载的列与行，导出不重复执行 SQL。
+
+    rows 与查询 maxRows 上限（10000）一致；format 在服务层显式校验而不是用
+    Pydantic Literal——查询参数模型校验失败会以未处理 500 暴露，用户可切换的
+    枚举选项应返回业务提示。
+    """
+
+    format: str = Field(min_length=1, max_length=8, description="导出格式：xlsx / csv")
+    columns: list[UnidataQueryColumnModel] = Field(default_factory=list, description="结果列（字段名/类型）")
+    rows: list[dict[str, Any]] = Field(default_factory=list, max_length=10000, description="结果数据行")

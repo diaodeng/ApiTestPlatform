@@ -2715,3 +2715,12 @@ updated: 2026-08-25
 - 验证：运行时准备实跑通过（pip 26.2.1）；真实冒烟——内置运行时经清华源 --target 安装 playwright==1.62.0（cp314 wheel 含传递依赖），模块校验无缺失；单测与 ruff 通过；QTRClientNewPortable 全量打包通过，确认 `_internal/runtime/python/python.exe` 打入。`.gitignore` 新增 `client_new/runtime/`（脚本可重建）。
 - 风险：单文件版 onefile 解压时间略增；传递依赖小版本未逐个锁定；杀毒软件拦截 runtime/python 时 Pip 安装失败（可回退其他安装方式）。
 - 文档：`web/public/docs/client/plugins.md`（新增方式二 Pip 安装 + FAQ）、更新记录 `2026-09-13-client-new-plugin-pip-install.md`、history.md 已更新。
+
+## [2026-09-30] FEATURE | 大数据查询结果导出 xlsx/csv
+
+- 背景：大数据查询页查出的结果只能在线看，用户需要留存/离线分析。方案选择：不重复执行 SQL（结果会漂移且翻倍查询成本），前端把当前已加载的 columns+rows（≤10000 行，与查询 maxRows 上限对齐）POST 到 `POST /unidata/export`，后端只做格式转换。
+- 分层：`util/unidata_export_util.py` 纯函数字节构建（无 DB/网络副作用）；`service/unidata_export_service.py` 格式路由 + 空列校验；controller 组装 RFC 5987 下载头（沿用 ticket 域 `filename*=UTF-8''` + `download-filename` 惯例）。unidata 域已被 async 迁移覆盖，导出转换是同步 CPU 逻辑，async 端点内用 `run_in_threadpool` 包装避免阻塞事件循环。
+- 格式细节：xlsx 复用既有依赖 openpyxl，数值保留数字单元格、字符串剥离 ILLEGAL_CHARACTERS_RE 非法控制字符（防 Hive 数据含 \x00 抛 IllegalCharacterError）、列宽按表头+前 200 行采样估算；CSV 用 utf-8-sig（带 BOM，Excel 双开中文不乱码）+ \r\n；None→空串、dict/list→JSON 字符串与页面 formatCell 口径一致。`format` 在服务层校验而非 Pydantic Literal：body 模型校验失败在依赖解析阶段以未处理 500 暴露，用户可切换枚举应返回业务提示。
+- 验证：新增 `tests/test_unidata_export_service.py` 8 用例（文件名/非法格式、CSV BOM+转义+空值、xlsx 回读+类型保留+控制字符剥离、服务路由+空列拒绝、rows 上限契约）与既有 unidata 13 用例共 21 个全部通过；ruff 通过；`npm run build:prod` 构建成功。期间合并 panda26 fork 带来的 async 迁移引入 aiomysql/pytest-asyncio 新依赖，本地 venv 已补装。
+- 风险：导出为页面已加载数据，截断结果只导出已加载部分（文档已说明）；CSV 未做公式注入（=、+、- 开头单元格）转义，数据源为用户自查结果，风险低。
+- 文档：用户说明 `web/public/docs/unidata_query.md`（导出功能/步骤/FAQ）、更新记录 `2026-09-30-unidata-result-export.md`、设计决策 `wiki/features/unidata-result-export.md`。

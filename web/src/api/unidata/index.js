@@ -29,3 +29,8 @@ export function listUnidataColumns(sourceCode, tableFullName) {
 export function executeUnidataQuery(sourceCode, data) {
   return request({ url: `/unidata/sources/${sourceCode}/query`, method: 'post', data })
 }
+
+// 大数据查询：导出当前查询结果（blob 响应，由页面负责触发保存）
+export function exportUnidataResult(data) {
+  return request({ url: '/unidata/export', method: 'post', data, responseType: 'blob' })
+}

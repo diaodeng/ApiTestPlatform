@@ -96,6 +96,18 @@
         <div class="sql-actions">
           <el-button type="primary" icon="CaretRight" :loading="queryLoading" @click="runQuery">执行查询</el-button>
           <el-button @click="sqlText = ''">清空</el-button>
+          <el-button
+            icon="Download"
+            :disabled="!hasExportableResult"
+            :loading="exporting"
+            @click="exportResult('xlsx')"
+          >导出 Excel</el-button>
+          <el-button
+            icon="Download"
+            :disabled="!hasExportableResult"
+            :loading="exporting"
+            @click="exportResult('csv')"
+          >导出 CSV</el-button>
         </div>
         <div v-if="queryError" class="query-error">{{ queryError }}</div>
         <div class="result-container">
@@ -108,7 +120,8 @@
 </template>
 
 <script setup name="Unidata">
-import { executeUnidataQuery, listUnidataColumns, listUnidataDatabases, listUnidataEngines, listUnidataSources, listUnidataTables } from '@/api/unidata'
+import { saveAs } from 'file-saver'
+import { executeUnidataQuery, exportUnidataResult, listUnidataColumns, listUnidataDatabases, listUnidataEngines, listUnidataSources, listUnidataTables } from '@/api/unidata'
 import QueryResultTable from './components/QueryResultTable.vue'
 
 const { proxy } = getCurrentInstance()
@@ -136,6 +149,10 @@ const sqlInputRef = ref()
 const queryLoading = ref(false)
 const queryResult = ref(null)
 const queryError = ref('')
+const exporting = ref(false)
+
+/* 是否存在可导出的结果：有列且有数据行时才允许导出。 */
+const hasExportableResult = computed(() => Boolean(queryResult.value && (queryResult.value.columns || []).length && (queryResult.value.rows || []).length))
 
 /* 引擎标签映射：kyuubi 是 SQL 网关，实际执行引擎为 Spark SQL。 */
 const engineLabels = { kyuubi: 'kyuubi（Spark SQL）', starrocks: 'starrocks' }
@@ -297,6 +314,38 @@ function runQuery() {
     .then(response => { queryResult.value = response.data })
     .catch(error => { queryError.value = error?.message || '查询失败' })
     .finally(() => { queryLoading.value = false })
+}
+
+/* 生成导出文件名时间戳，如 20260930_171500。 */
+function exportTimestamp() {
+  const now = new Date()
+  const pad = value => String(value).padStart(2, '0')
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+}
+
+/* 导出当前查询结果为 Excel/CSV：blob 响应直接保存，异常响应（JSON Blob）解析 msg 后提示。 */
+function exportResult(format) {
+  const result = queryResult.value
+  if (!hasExportableResult.value) return proxy.$modal.msgWarning('暂无可导出的查询结果')
+  exporting.value = true
+  exportUnidataResult({ format, columns: result.columns || [], rows: result.rows || [] })
+    .then(response => {
+      // request.js 对 Blob 响应会直接返回 Blob，不再是 Axios response
+      const blob = response instanceof Blob ? response : new Blob([response])
+      if (blob.type === 'application/json' || blob.type.startsWith('text/')) {
+        // 后端业务错误在 Blob 请求下也会被封装成 JSON Blob，先解析错误再提示
+        return blob.text().then(text => {
+          let message = '导出失败'
+          try { message = JSON.parse(text).msg || message } catch (ignore) { /* 非 JSON 错误体保持默认提示 */ }
+          throw new Error(message)
+        })
+      }
+      const extension = format === 'xlsx' ? 'xlsx' : 'csv'
+      saveAs(blob, `大数据查询结果_${exportTimestamp()}.${extension}`)
+      proxy.$modal.msgSuccess('导出成功')
+    })
+    .catch(error => { proxy.$modal.msgError(error?.message || '导出失败') })
+    .finally(() => { exporting.value = false })
 }
 
 loadSources()
