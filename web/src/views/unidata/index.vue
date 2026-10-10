@@ -85,14 +85,11 @@
 
       <!-- 右侧：SQL 编辑 + 结果 -->
       <el-card shadow="never" class="sql-card">
-        <el-input
-          ref="sqlInputRef"
+        <SqlAceEditor
           v-model="sqlText"
-          type="textarea"
-          :rows="8"
+          height="180px"
           placeholder="输入只读 SQL，例如：SELECT * FROM dim_dm.dim_supplier LIMIT 10（Ctrl+Enter 执行）"
-          class="sql-editor"
-          @keydown.ctrl.enter.prevent="runQuery"
+          @execute="runQuery"
         />
         <div class="sql-actions">
           <el-button type="primary" icon="CaretRight" :loading="queryLoading" @click="runQuery">执行查询</el-button>
@@ -128,6 +125,7 @@ import { saveAs } from 'file-saver'
 import { executeUnidataQuery, exportUnidataResult, listUnidataColumns, listUnidataDatabases, listUnidataEngines, listUnidataSources, listUnidataTables } from '@/api/unidata'
 import { validateReadonlySql } from '@/utils/unidataSqlGuard'
 import QueryResultTable from './components/QueryResultTable.vue'
+import SqlAceEditor from './components/SqlAceEditor.vue'
 import SqlSnippetDialog from './components/SqlSnippetDialog.vue'
 
 const { proxy } = getCurrentInstance()
@@ -151,7 +149,6 @@ const treeProps = { label: 'label', children: 'children', isLeaf: 'isLeaf' }
 const TABLE_CHUNK = 200
 
 const sqlText = ref('')
-const sqlInputRef = ref()
 const queryLoading = ref(false)
 const queryResult = ref(null)
 const queryError = ref('')
@@ -406,7 +403,6 @@ loadSources()
 .node-more { font-size: 13px; }
 .sql-card { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .sql-card :deep(.el-card__body) { flex: 1; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
-.sql-editor :deep(textarea) { font-family: Consolas, Monaco, monospace; }
 .sql-actions { display: flex; gap: 8px; }
 .query-error { color: var(--el-color-danger); font-size: 13px; white-space: pre-wrap; }
 .result-container { flex: 1; min-height: 0; }

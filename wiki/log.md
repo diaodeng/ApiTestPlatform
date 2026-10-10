@@ -136,6 +136,14 @@ updated: 2026-10-09
 - 风险：若后端未来以 text/plain 返回错误会被当文件保存——当前后端无此路径。
 - 文档：更新记录 `2026-09-30-unidata-csv-export-type-fix.md`。
 
+## [2026-09-30] FEATURE | 大数据查询 SQL 编辑器关键字高亮
+
+- 背景：编辑器是 el-input textarea 纯文本，SQL 无高亮。选型：复用项目既有 `vue3-ace-editor`+`ace-builds`（零新依赖），放弃 CodeMirror（第二套编辑器体系）与 textarea 高亮叠加（性能差）。
+- 实现：页内轻量封装 `SqlAceEditor.vue`（VAceEditor + 静态引入 `ace/mode-sql`/`theme-github`，`useWorker:false`——SQL 模式无独立 worker，避免加载报错；高亮不依赖 worker），**不改公共 `ace-editor.vue`**（其语言列表/通用 UI 与十几个使用方耦合）。`Ctrl+Enter` 经 `editor.commands.addCommand` 绑定并 emit；2 万字符上限在组件内 watch 截断+提示一次（等价原 maxlength）；placeholder 用空内容 overlay 实现（不赌 ace 版本的 placeholder 选项）。index.vue 替换编辑器并移除无用途的 `sqlInputRef` 与死样式。
+- 验证：`npm run build:prod` 构建成功（exit 0）。纯前端变更，后端零改动。
+- 风险：ace 编辑器与 textarea 交互差异（如双击选中词、自动缩进）属编辑器增强而非回归；超限截断会触发编辑器重设值导致光标到行尾，仅在粘贴超长内容时出现。
+- 文档：用户说明 `web/public/docs/unidata_query.md` SQL 查询节、更新记录 `2026-09-30-unidata-sql-editor-highlight.md`。
+
 ## [2026-09-30] FIX | 登录密码校验告警修复：移除 passlib 改用 bcrypt 直连
 
 - 背景：登录/改密等首次触发密码校验时持续打印 passlib "(trapped) error reading bcrypt version" 告警堆栈（登录功能正常，属噪音日志）。根因：passlib 1.7.4（2020 年后停更）读取 `bcrypt.__about__.__version__`，该属性在 bcrypt 4.1+ 已移除，项目固定 bcrypt==4.1.2 必然触发；passlib 捕获后按回退逻辑继续工作，故结果正确。
