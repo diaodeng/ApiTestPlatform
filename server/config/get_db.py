@@ -91,6 +91,7 @@ async def init_create_table():
     _ensure_ticket_ai_analysis_fingerprint_columns()
     _ensure_ticket_ai_analysis_active_lock()
     _ensure_user_config_unique_index()
+    _ensure_unidata_export_task_engine_column()
     logger.info("数据库连接成功")
     auto_seed_current_sqlite_if_needed()
 
@@ -930,6 +931,46 @@ def _ensure_ticket_ai_analysis_active_lock():
                 )
     except Exception as exc:
         logger.warning(f"检查或升级 ticket_ai_analysis_task 活跃锁字段失败: {exc}")
+
+
+def _ensure_unidata_export_task_engine_column():
+    """
+    为批量导出任务表补齐 engine 列（执行引擎），兼容已按旧结构建表的环境。
+    """
+    if DATABASE_BACKEND not in {"mysql", "sqlite"}:
+        return
+
+    try:
+        with engine.begin() as connection:
+            if DATABASE_BACKEND == "mysql":
+                column_row = connection.execute(
+                    text(
+                        """
+                        SELECT COLUMN_NAME
+                        FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = DATABASE()
+                          AND TABLE_NAME = 'unidata_export_task'
+                          AND COLUMN_NAME = 'engine'
+                        """
+                    )
+                ).first()
+                if column_row is None:
+                    logger.info("检测到 mysql unidata_export_task 缺少 engine，自动补齐")
+                    connection.execute(
+                        text("ALTER TABLE unidata_export_task ADD COLUMN engine VARCHAR(16) NOT NULL DEFAULT ''")
+                    )
+                return
+            columns = {
+                str(row.get("name") or "")
+                for row in connection.execute(text("PRAGMA table_info(unidata_export_task)")).mappings().all()
+            }
+            if "engine" not in columns:
+                logger.info("检测到 sqlite unidata_export_task 缺少 engine，自动补齐")
+                connection.execute(
+                    text("ALTER TABLE unidata_export_task ADD COLUMN engine VARCHAR(16) NOT NULL DEFAULT ''")
+                )
+    except Exception as exc:
+        logger.warning(f"检查或升级 unidata_export_task 引擎字段失败: {exc}")
 
 
 def _ensure_user_config_unique_index():

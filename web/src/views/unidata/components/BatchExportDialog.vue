@@ -21,6 +21,10 @@
             </el-radio-group>
             <span class="batch-note">ZIP 内按 10 万行/文件拆分多个 CSV，每个文件独立表头、可直接打开</span>
           </el-form-item>
+          <el-form-item label="执行引擎">
+            <span class="batch-engine">{{ props.engine || '数据源默认引擎' }}</span>
+            <span class="batch-note">跟随页面顶部选择，UAT 下 kyuubi（Spark SQL）；StarRocks 未配置不可选</span>
+          </el-form-item>
           <el-form-item label="目标行数">
             <el-input-number v-model="form.targetRows" :min="10000" :max="1000000" :step="10000" style="width: 160px" />
             <span class="batch-note">10,000 ~ 1,000,000（每批 1 万行 = 一次 Spark 查询）</span>
@@ -96,6 +100,7 @@ const props = defineProps({
   modelValue: { type: Boolean, default: false },
   defaultSql: { type: String, default: '' },
   sourceCode: { type: String, default: '' },
+  engine: { type: String, default: '' },
 })
 const emit = defineEmits(['update:modelValue', 'apply'])
 
@@ -209,6 +214,7 @@ function submit() {
   createBatchExportTask({
     sql: form.value.sql,
     sourceCode: props.sourceCode,
+    engine: props.engine || null,
     format: form.value.format,
     targetRows: form.value.targetRows,
     truncateWhenOver: form.value.truncateWhenOver,
@@ -260,6 +266,7 @@ onBeforeUnmount(stopPolling)
 <style scoped>
 .batch-sql :deep(textarea) { font-family: Consolas, Monaco, monospace; }
 .batch-note { margin-left: 10px; color: var(--el-text-color-placeholder); font-size: 12px; }
+.batch-engine { color: var(--el-text-color-primary); font-size: 13px; }
 .batch-warning { color: var(--el-color-warning); font-size: 12px; line-height: 1.8; }
 .batch-footer { display: flex; justify-content: flex-end; gap: 8px; }
 .batch-poll-hint { margin-top: 8px; color: var(--el-text-color-placeholder); font-size: 12px; }

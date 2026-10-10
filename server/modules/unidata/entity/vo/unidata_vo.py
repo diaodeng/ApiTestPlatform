@@ -159,6 +159,7 @@ class UnidataBatchExportCreateModel(UnidataBaseModel):
 
     sql: str = Field(min_length=1, max_length=20000, description="导出 SQL（单条只读）")
     source_code: str = Field(min_length=1, max_length=32, description="数据源编码")
+    engine: Literal["kyuubi", "starrocks"] | None = Field(default=None, description="执行引擎，缺省用数据源默认引擎")
     format: str = Field(default="csv", max_length=8, description="导出格式：csv")
     target_rows: int = Field(ge=10000, le=1000000, description="目标行数上限")
     truncate_when_over: bool = Field(default=False, description="总行数超上限时是否只导出前 target_rows 行")

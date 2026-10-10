@@ -166,6 +166,7 @@
       v-model="batchDialogVisible"
       :default-sql="sqlText"
       :source-code="activeSource"
+      :engine="engine"
       @apply="applySnippet"
     />
     <!-- 树节点右键菜单：跟随鼠标定位，点击任意处关闭 -->

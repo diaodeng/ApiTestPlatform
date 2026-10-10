@@ -77,6 +77,9 @@ async def run_task(task_id: int) -> None:
     client = None
     file_handle = None
     writer = None
+    # 执行引擎：任务记录的页面选择优先，缺省回退数据源默认引擎（UAT 为 kyuubi；
+    # 不传 engine 时 Unidata 会落到 StarRocks 导致 502，已踩坑）
+    engine = None
     try:
         # 凭证解析与网关客户端每个任务只构建一次（跨批复用）
         async with AsyncSessionLocal() as db:
@@ -85,11 +88,12 @@ async def run_task(task_id: int) -> None:
                 logger.warning(f"批量导出任务跳过执行: id={task_id} status={task.status if task else '不存在'}")
                 return
             client, source = await UnidataGatewayService.build_source_client(db, task.source_code)
+            engine = task.engine or source.default_engine
         await _update_task(task_id, {"status": "COUNTING", "update_time": datetime.now()})
 
         # 阶段一：统计总行数（COUNT 也是一次 Spark 作业）
         count_result = await UnidataGatewayService.execute_query(
-            client, source.workbench_code, build_count_sql(task.sql_text), 1, COUNT_TIMEOUT_SECONDS, None
+            client, source.workbench_code, build_count_sql(task.sql_text), 1, COUNT_TIMEOUT_SECONDS, engine
         )
         count_rows = count_result.get("rows") or []
         if not count_rows:
@@ -112,7 +116,7 @@ async def run_task(task_id: int) -> None:
         total_batches = (effective_rows + BATCH_SIZE - 1) // BATCH_SIZE
         # 首批取列：LIMIT 1 只为拿列清单（真实数据批统一走 ROW_NUMBER 分页，保证跨批确定性）
         schema_result = await UnidataGatewayService.execute_query(
-            client, source.workbench_code, build_first_batch_sql(task.sql_text, 1), 1, COUNT_TIMEOUT_SECONDS, None
+            client, source.workbench_code, build_first_batch_sql(task.sql_text, 1), 1, COUNT_TIMEOUT_SECONDS, engine
         )
         schema_rows = schema_result.get("rows") or []
         if not schema_rows:
@@ -146,7 +150,7 @@ async def run_task(task_id: int) -> None:
             offset = (batch_no - 1) * BATCH_SIZE
             batch_sql = build_paged_batch_sql(task.sql_text, columns, offset, BATCH_SIZE)
             batch_result = await UnidataGatewayService.execute_query(
-                client, source.workbench_code, batch_sql, BATCH_SIZE, BATCH_TIMEOUT_SECONDS, None
+                client, source.workbench_code, batch_sql, BATCH_SIZE, BATCH_TIMEOUT_SECONDS, engine
             )
             rows = batch_result.get("rows") or []
             for row in rows:

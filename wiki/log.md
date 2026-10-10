@@ -164,6 +164,15 @@ updated: 2026-10-09
 - 风险：每批重算基础查询（批次数=计算成本，深分页递增）；跨批无快照可能重复/缺失（文档+对话框双提示）；wide 表全列排序慢（优先 _unidata_id）；服务重启中断任务；双击复制/下载依赖 clipboard/https。
 - 文档：用户说明 `web/public/docs/unidata_query.md`（结果导出/大批量导出节）、更新记录 `2026-09-30-unidata-batch-export.md`。
 
+## [2026-09-30] FIX | 批量导出首跑失败：执行协程未传引擎落到 StarRocks
+
+- 现象：首个批量导出任务立即失败，错误为 Unidata 502「当前公司未配置可用的StarRocks资源」。
+- 根因：执行协程三处 `execute_query` 的 `engine` 参数传了 `None`——在线查询路径会回退 `source.default_engine`（UAT=kyuubi），runner 漏了这一步；Unidata 收到无 engine 请求落到自身默认 StarRocks。M0 探针当时显式传了 kyuubi 所以没暴露。
+- 修复：任务表新增 `engine` 列记录页面选择的引擎（get_db 增加 `_ensure_unidata_export_task_engine_column`，mysql information_schema/sqlite PRAGMA 双后端幂等补列——create_all 不会为已建表加列）；执行协程统一用「task.engine or source.default_engine」；创建模型/对话框带 engine（页面顶部选择随任务传递，对话框展示当前引擎）。
+- 验证：批量导出 12 用例通过（新增 engine 落库断言）；ruff 通过；前端构建成功。修复顺带修了 get_db 一处被误拼接的 docstring 语法错误。
+- 风险：用户在页面选了 StarRocks 而环境未配置时任务仍会失败（错误信息已明确）。
+- 文档：更新记录 `2026-09-30-unidata-batch-export.md`（补充修复段）。
+
 ## [2026-09-30] REFACTOR | 大数据查询按钮布局重构（按操作对象三组分离）
 
 - 背景：用户提供第二轮 UI 建议——三类操作（编辑器/查询管理/结果）挤在编辑器下方同一条工具栏，导出混在编辑操作里。

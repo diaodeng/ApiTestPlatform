@@ -49,6 +49,7 @@ class UnidataBatchExportService:
             {
                 "create_by": owner,
                 "source_code": model.source_code,
+                "engine": model.engine or "",
                 "sql_text": model.sql,
                 "export_format": model.format,
                 "target_rows": model.target_rows,

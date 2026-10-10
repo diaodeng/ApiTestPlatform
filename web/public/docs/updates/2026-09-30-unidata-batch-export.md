@@ -16,3 +16,5 @@
 `POST /unidata/export-tasks`（创建）、`GET /unidata/export-tasks/mine`（我的任务）、`POST /unidata/export-tasks/{id}/cancel`、`GET /unidata/export-tasks/{id}/download`（ZIP）。新表 `unidata_export_task` 启动自动建表；服务启动钩子把遗留进行中任务标 FAILED。
 
 涉及文件：`server/modules/unidata/`（`entity/do/unidata_do.py`、`dao/unidata_export_task_dao.py`、`service/unidata_batch_export_service.py`、`service/unidata_batch_export_runner.py`、`util/unidata_export_util.py` 分批 SQL 构建、`controller` 4 路由）、`server/server.py`（启动钩子）、`web/src/views/unidata/components/BatchExportDialog.vue`（新增）、`web/src/views/unidata/index.vue`（导出下拉）、`web/src/api/unidata/index.js`。
+
+修复（同日）：首次实测任务失败——执行协程调 Unidata 时未传引擎，Unidata 落到默认 StarRocks（UAT 未配置）报 502。修复：任务记录页面选择的执行引擎（新列 `engine`，启动时对已建表环境自动补列），执行时用「任务引擎优先、缺省数据源默认引擎」；对话框显示当前执行引擎并随页面顶部选择。
