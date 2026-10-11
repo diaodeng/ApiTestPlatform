@@ -29,7 +29,7 @@
 
 - 合并键与增量导入一致：环境+商户编号+机构编号+SAP机构编号；同键重复行以后行为准。
 - 缺失行（本地有、大数据无）默认**只报告不删除**，避免大数据维表口径波动误删在用门店（尤其 org_no/sap_org_no 交叉歧义场景）。
-- SQL 自动分页：用户 SQL 不写分页，按每批 maxRows 自动 LIMIT/OFFSET 循环拉取（20 批护栏 = 20 万行），解决 prod 全商家一库超 1 万行截断。
+- SQL 自动分页：用户 SQL 不写分页，按累计递增 LIMIT 自动分批拉取（每批 maxRows，20 批护栏；**不用 OFFSET**——生产 kyuubi 的 Spark 引擎不支持 `LIMIT n OFFSET m` 语法会 ParseException，累计 LIMIT 任何版本都兼容），解决 prod 全商家一库超 1 万行截断。
 - environment 与数据源环境同名配对：uat 数据源配 UAT，prod 数据源（将来接入）配 PROD；分组库差异在 SQL 里表达（每条链路一个库 + vender_id IN 划分商家）。
 
 ## 生产大数据探查结论（同日二轮）

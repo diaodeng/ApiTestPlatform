@@ -179,9 +179,12 @@ class TicketStoreSyncService:
         """
         通过 Unidata 网关执行链路 SQL 并自动分页返回全部结果行。
 
-        用户 SQL 不写分页；本方法包装为子查询按 LIMIT/OFFSET 循环拉取，
-        直到某批行数小于批大小或达到批数护栏，避免门店维表超过单次
-        10000 行上限时静默截断。
+        用户 SQL 不写分页；本方法按"累计行数递增"方式分批拉取——每批执行
+        `SELECT * FROM (用户SQL) t LIMIT 累计上限`，在客户端跳过已拉过的前缀。
+        不使用 OFFSET：生产 kyuubi 的 Spark 引擎不支持 `LIMIT n OFFSET m` 语法
+        （ParseException），而累计 LIMIT 任何 Spark/Hive 版本都支持；门店维表
+        万级数据量下重复返回前缀的成本可忽略。
+        终止条件：累计行数不再增长（数据拉完）或达到批数护栏。
         :param db: 异步数据库会话（用于读取数据源配置与凭证绑定）
         :param target: 同步链路配置
         :return: 结果行列表（dict，键为 SQL 列名）
@@ -193,23 +196,30 @@ class TicketStoreSyncService:
             all_rows: list[dict[str, Any]] = []
             batch_size = target.max_rows
             for batch_index in range(1, STORE_SYNC_MAX_BATCHES + 1):
-                offset = (batch_index - 1) * batch_size
-                paged_sql = cls._wrap_paged_sql(target.sql, batch_size, offset)
+                # 累计上限 = 批次序号 × 批大小；只增长 LIMIT，不用 OFFSET
+                cumulative_limit = batch_index * batch_size
+                paged_sql = cls._wrap_paged_sql(target.sql, cumulative_limit)
                 data = await UnidataGatewayService.execute_query(
                     client,
                     source.workbench_code,
                     paged_sql,
-                    batch_size,
+                    cumulative_limit,
                     target.timeout_seconds,
                     target.engine or None,
                 )
                 rows = [row for row in (data.get("rows") or []) if isinstance(row, dict)]
-                all_rows.extend(rows)
+                # 客户端跳过已拉过的前缀，只保留本批新增部分
+                new_rows = rows[len(all_rows):] if len(rows) > len(all_rows) else []
+                all_rows.extend(new_rows)
                 logger.info(
                     f"门店大数据同步-分页拉取: target={target.name} batch={batch_index} "
-                    f"offset={offset} rows={len(rows)} accumulated={len(all_rows)}"
+                    f"limit={cumulative_limit} returned={len(rows)} new={len(new_rows)} accumulated={len(all_rows)}"
                 )
-                if len(rows) < batch_size:
+                if not new_rows:
+                    # 本批无新增行 = 数据已拉完
+                    break
+                if len(rows) < cumulative_limit:
+                    # 返回数小于累计上限 = 最后一页
                     break
                 if batch_index == STORE_SYNC_MAX_BATCHES:
                     # 达到护栏仍未拉完：显式暴露而不是静默用半份数据 upsert
@@ -223,15 +233,14 @@ class TicketStoreSyncService:
         return all_rows
 
     @staticmethod
-    def _wrap_paged_sql(sql: str, limit: int, offset: int) -> str:
+    def _wrap_paged_sql(sql: str, limit: int) -> str:
         """
-        把用户 SQL 包装为分页子查询。
+        把用户 SQL 包装为累计递增 LIMIT 的子查询（无 OFFSET，兼容旧版 Spark）。
         :param sql: 用户原始只读 SQL
-        :param limit: 每批行数
-        :param offset: 偏移量
+        :param limit: 累计行数上限
         :return: 包装后的 SQL（单条只读语义不变）
         """
-        return f"SELECT * FROM ({sql}) store_sync_page LIMIT {int(limit)} OFFSET {int(offset)}"
+        return f"SELECT * FROM ({sql}) store_sync_page LIMIT {int(limit)}"
 
     @staticmethod
     def _map_row_fields(row: dict[str, Any], column_mapping: dict[str, str]) -> dict[str, Any]:

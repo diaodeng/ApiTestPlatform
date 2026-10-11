@@ -272,15 +272,14 @@ def test_store_sync_config_key_constant():
 
 
 def test_wrap_paged_sql_structure():
-    """分页包装：SQL 变为子查询 + LIMIT/OFFSET，参数逐批推进。"""
-    wrapped = TicketStoreSyncService._wrap_paged_sql("SELECT a FROM t WHERE a > 1", 100, 200)
-    assert wrapped == "SELECT * FROM (SELECT a FROM t WHERE a > 1) store_sync_page LIMIT 100 OFFSET 200"
-    wrapped_first = TicketStoreSyncService._wrap_paged_sql("SELECT a FROM t", 5000, 0)
-    assert "LIMIT 5000 OFFSET 0" in wrapped_first
+    """分页包装：SQL 变为子查询 + 累计 LIMIT，无 OFFSET（兼容旧版 Spark，LIMIT n OFFSET m 会 ParseException）。"""
+    wrapped = TicketStoreSyncService._wrap_paged_sql("SELECT a FROM t WHERE a > 1", 300)
+    assert wrapped == "SELECT * FROM (SELECT a FROM t WHERE a > 1) store_sync_page LIMIT 300"
+    assert "OFFSET" not in wrapped
 
 
 async def test_fetch_rows_pages_until_short_batch(monkeypatch):
-    """分页拉取：第一批满批、第二批短批则停止，行按序拼接。"""
+    """累计递增拉取：第一批满批、第二批返回数小于累计上限则停止，客户端切片去重前缀。"""
     calls: list[dict] = []
 
     class _FakeClient:
@@ -290,15 +289,11 @@ async def test_fetch_rows_pages_until_short_batch(monkeypatch):
     async def _fake_build(cls, db, source_code):
         return _FakeClient(), SimpleNamespace(workbench_code="wb")
 
-    def _fake_execute(cls, client, workbench, sql, max_rows, timeout, engine):
-        calls.append({"sql": sql, "max_rows": max_rows})
-        # 通过返回 dict 模拟网关数据
-        if "OFFSET 0" in sql:
-            return {"rows": [{"id": i} for i in range(100)], "truncated": True}
-        return {"rows": [{"id": 100}], "truncated": False}
-
     async def _execute_async(cls, client, workbench, sql, max_rows, timeout, engine):
-        return _fake_execute(cls, client, workbench, sql, max_rows, timeout, engine)
+        calls.append({"sql": sql, "max_rows": max_rows})
+        # 模拟总共 101 行：第一批 LIMIT 100 返回 100 行，第二批 LIMIT 200 返回全部 101 行
+        total = 101
+        return {"rows": [{"id": i} for i in range(min(max_rows, total))], "truncated": False}
 
     monkeypatch.setattr(
         __import__(
@@ -318,13 +313,54 @@ async def test_fetch_rows_pages_until_short_batch(monkeypatch):
     target = _target(max_rows=100)
     rows = await TicketStoreSyncService._fetch_rows(object(), target)
     assert len(rows) == 101
+    assert [row["id"] for row in rows] == list(range(101))
     assert len(calls) == 2
-    assert "OFFSET 0" in calls[0]["sql"] and "LIMIT 100" in calls[0]["sql"]
-    assert "OFFSET 100" in calls[1]["sql"]
+    assert "LIMIT 100" in calls[0]["sql"] and "OFFSET" not in calls[0]["sql"]
+    assert "LIMIT 200" in calls[1]["sql"]
     # 包装后的 SQL 仍然是单条语句
     from modules.unidata.util.unidata_sql_guard import ensure_single_readonly_statement
 
     ensure_single_readonly_statement(calls[0]["sql"])
+
+
+async def test_fetch_rows_stops_when_no_new_rows(monkeypatch):
+    """数据恰好整批倍数时：下一批累计 LIMIT 超过数据源总量后返回数不再增长 → 无新增即停止。"""
+    calls: list[dict] = []
+    total = 200  # 数据源恰好 200 行（两整批）
+
+    class _FakeClient:
+        async def aclose(self):
+            pass
+
+    async def _fake_build(cls, db, source_code):
+        return _FakeClient(), SimpleNamespace(workbench_code="wb")
+
+    async def _execute_async(cls, client, workbench, sql, max_rows, timeout, engine):
+        calls.append({"sql": sql})
+        return {"rows": [{"id": i} for i in range(min(max_rows, total))], "truncated": False}
+
+    monkeypatch.setattr(
+        __import__(
+            "modules.unidata.service.unidata_gateway_service", fromlist=["UnidataGatewayService"]
+        ).UnidataGatewayService,
+        "build_source_client",
+        classmethod(_fake_build),
+    )
+    monkeypatch.setattr(
+        __import__(
+            "modules.unidata.service.unidata_gateway_service", fromlist=["UnidataGatewayService"]
+        ).UnidataGatewayService,
+        "execute_query",
+        classmethod(_execute_async),
+    )
+
+    target = _target(max_rows=100)
+    rows = await TicketStoreSyncService._fetch_rows(object(), target)
+    # 第一批 LIMIT 100 拉满 100、第二批 LIMIT 200 拉满 200、第三批 LIMIT 300 仍只返回 200 → 无新增停止
+    assert len(rows) == 200
+    assert [row["id"] for row in rows] == list(range(200))
+    assert len(calls) == 3
+    assert calls[-1]["sql"].endswith("LIMIT 300")
 
 
 async def test_save_config_payload_validation(monkeypatch):

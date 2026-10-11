@@ -269,7 +269,7 @@ gruop: "uat"
 | name | 链路名称，唯一，用于任务参数按名执行和结果展示 | 必填 |
 | sourceCode | 大数据查询数据源编码（引用 `unidata.query.sources` 中已配置的数据源；每个数据源自带独立凭证与网关地址） | 必填 |
 | environment | 同步结果归属的环境分组 key（如 PROD/UAT，与数据源环境同名对应：uat 数据源配 UAT，prod 数据源配 PROD） | 必填 |
-| sql | 只读 SELECT 基础查询，**不要写分页**——系统按每批 maxRows 自动 LIMIT/OFFSET 分批拉取（上限 20 批 = 20 万行） | 必填 |
+| sql | 只读 SELECT 基础查询，**不要写分页**——系统按累计递增 LIMIT 自动分批拉取（每批 maxRows，上限 20 批；不用 OFFSET，兼容 kyuubi 旧版 Spark 引擎） | 必填 |
 | columnMapping | 列映射：SQL 结果列名 → 门店字段名（org_no、org_name、sap_org_no、vender_no 等），白名单外的字段丢弃 | 必填，org_no/sap_org_no 至少映射其一 |
 | maxRows | 每批（单次查询）最大行数 | 10000 |
 | timeoutSeconds | 单批查询超时秒数 | 300 |
