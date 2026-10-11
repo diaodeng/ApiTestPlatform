@@ -36,8 +36,11 @@ def build_export_filename(export_format: str, now: datetime | None = None) -> st
     return f"大数据查询结果_{timestamp}.{extension}"
 
 
-def _normalize_cell(value):
-    """归一单元格值：None 转空串，对象/数组序列化为 JSON 字符串，口径与页面展示一致。"""
+def normalize_export_cell(value):
+    """归一单元格值：None 转空串，对象/数组序列化为 JSON 字符串，口径与页面展示一致。
+
+    公开命名：批量导出执行协程（分批写 CSV 分片）与本文件的字节构建共用。
+    """
     if value is None:
         return ""
     if isinstance(value, (dict, list)):
@@ -56,15 +59,54 @@ def build_csv_bytes(columns: list[str], rows: list[dict]) -> bytes:
     writer = csv.writer(buffer, lineterminator="\r\n")
     writer.writerow(columns)
     for row in rows:
-        writer.writerow([_normalize_cell(row.get(name)) for name in columns])
+        writer.writerow([normalize_export_cell(row.get(name)) for name in columns])
     return buffer.getvalue().encode(_CSV_ENCODING)
+
+
+def strip_trailing_semicolon(sql: str) -> str:
+    """去掉 SQL 收尾分号（包装子查询时不允许分号结尾）。"""
+    stripped = sql.strip()
+    while stripped.endswith(";"):
+        stripped = stripped[:-1].rstrip()
+    return stripped
+
+
+def build_count_sql(sql: str) -> str:
+    """构建总行数统计 SQL：包装原 SQL 做 COUNT（本身也是一次 Spark 作业）。"""
+    return f"SELECT COUNT(*) AS cnt FROM ({strip_trailing_semicolon(sql)}) t_count"
+
+
+def build_first_batch_sql(sql: str, limit: int = 1) -> str:
+    """构建首批取列的探针 SQL（LIMIT 1 只为拿列清单，不做真实数据批）。"""
+    return f"SELECT * FROM ({strip_trailing_semicolon(sql)}) t_batch LIMIT {limit}"
+
+
+def build_paged_batch_sql(sql: str, columns: list[str], offset: int, limit: int) -> str:
+    """构建第 k 批分页 SQL（UAT 引擎不支持 OFFSET，探针已验证的 ROW_NUMBER 形态）。
+
+    排序列优先用 `_unidata_id`（Unidata 同步表全局唯一列，单列排序代价小）；
+    不存在时退化为全列 ORDER BY（跨批确定性：完全相同的重复行可互换，不影响数据完整性）。
+    外层投影显式列出列清单（反引号包裹），避免行号列 __rn 混入导出结果。
+    """
+    if not columns:
+        raise ValueError("分页构建缺少列清单（应先执行首批取列）")
+    quoted_projection = ", ".join(f"`{name}`" for name in columns)
+    order_by = "`_unidata_id`" if "_unidata_id" in columns else quoted_projection
+    start = offset + 1
+    end = offset + limit
+    return (
+        f"SELECT {quoted_projection} FROM ("
+        f"SELECT t.*, ROW_NUMBER() OVER (ORDER BY {order_by}) AS __rn "
+        f"FROM ({strip_trailing_semicolon(sql)}) t"
+        f") numbered WHERE __rn BETWEEN {start} AND {end}"
+    )
 
 
 def _estimate_column_widths(columns: list[str], rows: list[dict]) -> list[int]:
     """按表头与前 N 行采样估算每列显示宽度，全角字符按 2 计，限制在上下限之间。"""
     widths: list[int] = []
     for name in columns:
-        samples = [name] + [_normalize_cell(row.get(name)) for row in rows[:_WIDTH_SAMPLE_ROWS]]
+        samples = [name] + [normalize_export_cell(row.get(name)) for row in rows[:_WIDTH_SAMPLE_ROWS]]
         display_width = 0
         for sample in samples:
             text = _sanitize_excel_text(str(sample))
@@ -85,7 +127,7 @@ def build_xlsx_bytes(columns: list[str], rows: list[dict]) -> bytes:
     for row in rows:
         cells = []
         for name in columns:
-            value = _normalize_cell(row.get(name))
+            value = normalize_export_cell(row.get(name))
             if isinstance(value, str):
                 value = _sanitize_excel_text(value)
             cells.append(value)

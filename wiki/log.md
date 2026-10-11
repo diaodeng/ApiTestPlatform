@@ -136,6 +136,59 @@ updated: 2026-10-09
 - 风险：若后端未来以 text/plain 返回错误会被当文件保存——当前后端无此路径。
 - 文档：更新记录 `2026-09-30-unidata-csv-export-type-fix.md`。
 
+## [2026-09-30] FEATURE | 大数据查询界面第一阶段优化（UI/UX 报告落地）
+
+- 背景：用户提供外部 UI/UX 分析报告（6 个问题 + 4 阶段计划），按其建议先做第一阶段「布局优化 + P0 快赢」，收敛四项：①编辑器/结果区可拖动分隔（含折叠 + localStorage 记忆，v-if 重挂代替 v-show 规避隐藏容器下 ace 尺寸为 0 的问题）；②顶部配置栏收敛（统一 small 控件、数字输入去加减按钮、长文案改 ？图标 tooltip）；③左树标签降噪（stable 常态不显示，仅 gray 层显示）；④结果表格增强（表头排序、双击单元格复制、表头两行式弱化类型）。
+- 实现：index.vue（split-bar mousedown 拖动 + document 级 mousemove/mouseup，高度 clamp 120~卡片可用高度-170，持久化 `unidata.sqlEditor.height/collapsed`；工具栏 tooltip 用 el-button string-icon 保证图标注册兼容）；QueryResultTable.vue（el-table-column sortable 客户端排序、@cell-dblclick + navigator.clipboard 复制、#header 两行式插槽）。
+- 验证：`npm run build:prod` 构建成功（exit 0）。纯前端变更。
+- 风险：拖动上限按卡片 body 高度估算（预留 170px），极端小屏下结果区最小空间由 clamp 兜底；双击复制依赖 clipboard API（https 环境可用，失败有提示）；列宽拖动调整 el-table 原生不支持，列入第二阶段。
+- 文档：用户说明 `web/public/docs/unidata_query.md`（树降噪/拖动分隔/结果表格节）、更新记录 `2026-09-30-unidata-ui-phase1.md`。
+
+## [2026-09-30] FEATURE | 大数据查询界面第二/三/四阶段优化（用户批准全量落地）
+
+- 范围：第二阶段查询体验 + 第四阶段效率增强 + 第三阶段视觉统一（页内）。多 SQL 标签页未做（需编辑器状态多实例化，现有「选中执行+历史+常用 SQL」已覆盖多语句工作流，待真实需求立项）。
+- 查询体验：`sql-formatter@^15.9.0` 格式化（Spark 方言，失败提示不改内容）；Ace 补全器改造——自定义补全器**前置合并**（业务词=已加载树节点 库/表/字段+类型标注、关键字兜底，保留 language_tools 默认文档词/片段补全器，补注册 snippets/sql）；结果列宽拖动用 el-table 原生 header-dragend + localStorage 按列名持久化（组件内自持）；树过滤升级为库名/表名/字段名（含类型）全类型匹配；树右键菜单（复制名称/表全名/表.字段/插入模板，列节点沿 Node.parent 链找表）。
+- 效率增强：本机查询历史（localStorage `unidata.queryHistory`，最近 200 条：SQL/时间/状态/行数/耗时/数据源/失败原因），QueryHistoryDialog 支持回填/复制/清空；sqlglot 语法错误自动 markError 到编辑器对应行（setAnnotations + gotoLine），每次执行前 clearErrorMarkers。
+- 视觉统一：sql-actions 按钮间距交 flex gap（去 el-button 级联 margin）、结果表头浅底、右键菜单用 EP 弹层变量。
+- 验证：`npm run build:prod` 构建成功（exit 0，两轮）。纯前端 + package.json。
+- 风险：sql-formatter 对个别 Spark 特有写法可能解析失败（有 try/catch 提示，不改内容）；补全词只含已展开的树节点（懒加载边界，属预期）；双击复制/列宽记忆依赖 clipboard API 与 localStorage。
+- 文档：用户说明 `web/public/docs/unidata_query.md`（各功能节）、更新记录 `2026-09-30-unidata-ui-phase234.md`。
+
+## [2026-09-30] FEATURE | 大批量导出（>1万行）：COUNT 前置 + ROW_NUMBER 分批 + CSV 分片打包 ZIP
+
+- 背景与决策（用户拍板）：行数上限 **100 万**、仅 CSV 且**拆分多 CSV 打包 ZIP**（10 万行/文件）、全局并发 1、产物保留 24h、重启中断标失败、**COUNT 前置**（用户要求：先查总行数再合理分批）。
+- M0 探针（关键结论）：COUNT 包装 ✅；UAT 引擎（老版 Spark）**不支持 OFFSET / Hive 双参 LIMIT / `SELECT * EXCEPT`**（ParseException），`ROW_NUMBER() OVER ()` 缺 ORDER BY 被拒；**全列 ORDER BY 在 64M 行无过滤大表超时（>180s）**；带 dt 过滤后单列 `_unidata_id` 排序、全列排序、聚合 SQL 分页全部 ✅。定案：首批 LIMIT 1 取列 → 后续批 ROW_NUMBER 分页（优先 `_unidata_id` 单列排序，否则全列排序）；大表必须带过滤条件（对话框与文档双提示）。
+- 后端：新表 `unidata_export_task`（PENDING/COUNTING/RUNNING/COMPLETED/FAILED/CANCELED；total_rows/exported_rows/batch_no/total_batches/file_path）；`unidata_batch_export_runner.py` 执行协程（Semaphore(1) 串行、凭证/网关客户端每任务构建一次、COUNT→分批→流式写分片→ZIP→清理、批次边界响应取消、进度独立短会话推进）；`unidata_batch_export_service.py` 创建（预校验+单用户单任务+惰性清理过期产物）/我的任务/取消（归属校验）/下载；`util` 新增 build_count_sql/build_first_batch_sql/build_paged_batch_sql、normalize_export_cell 转公开；server.py 启动钩子把遗留任务标 FAILED；4 个路由（创建/我的/取消/下载 ZIP FileResponse）。产物目录 `{server}/data/unidata_export/`（对齐 data 目录惯例）。
+- 前端：「导出」收敛为下拉（已加载结果 Excel/CSV 即时导出 + 大批量导出 + 导出任务）；`BatchExportDialog.vue` 发起表单（SQL 预填/格式/目标行数/截断勾选/双警告）+ 我的任务（进度条 5s 轮询、完成/失败 ElNotification、下载/取消/回填）。
+- 验证：新增 `tests/test_unidata_batch_export_service.py` 12 用例（分批 SQL 构建、创建约束/预校验/单任务约束、取消归属与状态、下载校验）全过；unidata 域 53 用例全过；ruff 通过；`npm run build:prod` 成功；整应用导入冒烟确认 4 条新路由注册。探针期间本地补装并行会话新增的 pyotp/aiosmtplib 依赖。
+- 风险：每批重算基础查询（批次数=计算成本，深分页递增）；跨批无快照可能重复/缺失（文档+对话框双提示）；wide 表全列排序慢（优先 _unidata_id）；服务重启中断任务；双击复制/下载依赖 clipboard/https。
+- 文档：用户说明 `web/public/docs/unidata_query.md`（结果导出/大批量导出节）、更新记录 `2026-09-30-unidata-batch-export.md`。
+
+## [2026-09-30] FIX | 批量导出首跑失败：执行协程未传引擎落到 StarRocks
+
+- 现象：首个批量导出任务立即失败，错误为 Unidata 502「当前公司未配置可用的StarRocks资源」。
+- 根因：执行协程三处 `execute_query` 的 `engine` 参数传了 `None`——在线查询路径会回退 `source.default_engine`（UAT=kyuubi），runner 漏了这一步；Unidata 收到无 engine 请求落到自身默认 StarRocks。M0 探针当时显式传了 kyuubi 所以没暴露。
+- 修复：任务表新增 `engine` 列记录页面选择的引擎（get_db 增加 `_ensure_unidata_export_task_engine_column`，mysql information_schema/sqlite PRAGMA 双后端幂等补列——create_all 不会为已建表加列）；执行协程统一用「task.engine or source.default_engine」；创建模型/对话框带 engine（页面顶部选择随任务传递，对话框展示当前引擎）。
+- 验证：批量导出 12 用例通过（新增 engine 落库断言）；ruff 通过；前端构建成功。修复顺带修了 get_db 一处被误拼接的 docstring 语法错误。
+- 风险：用户在页面选了 StarRocks 而环境未配置时任务仍会失败（错误信息已明确）。
+- 文档：更新记录 `2026-09-30-unidata-batch-export.md`（补充修复段）。
+
+## [2026-09-30] REFACTOR | 大数据查询按钮布局重构（按操作对象三组分离）
+
+- 背景：用户提供第二轮 UI 建议——三类操作（编辑器/查询管理/结果）挤在编辑器下方同一条工具栏，导出混在编辑操作里。
+- 调整：①编辑器标题栏右侧承载格式化/保存常用/编辑器全屏（SqlAceEditor 新增 header + fixed 全屏，emit format/save）；②编辑器下方只留「执行查询（主按钮+tooltip）」「清空（垃圾桶图标）」「查询记录 ▾（执行历史+常用 SQL 合并）」+ 行尾快捷键提示；③结果区右上角（QueryResultTable）新增「复制全部（TSV）」「导出 ▾（Excel/CSV/大批量导出/导出任务合并）」「结果区全屏」，can-export 属性 + export 事件回传；④顶部最大行数/超时收进「查询设置」Popover；⑤树标题新增「折叠全部」。
+- 验证：`npm run build:prod` 构建成功（exit 0）。
+- 风险：全屏用 fixed 定位（依赖祖先无 transform，当前卡片无）；结果导出入口移到结果区后，无结果时入口不可见（大批量导出有 SQL 即可用，可从结果区导出下拉进入，属预期）。
+- 文档：用户说明 `web/public/docs/unidata_query.md`（操作分组节+各入口更新）、更新记录 `2026-09-30-unidata-button-layout.md`。
+
+## [2026-09-30] FEATURE | 大数据查询错误面板结构化（结论+建议，堆栈折叠滚动）
+
+- 背景：用户执行无 dt 过滤的 SQL 报 `MaxPartitionExceedException`（扫描 1089 分区 > 上限 500），整面红色堆栈糊屏且不可滚动，不知道下一步。
+- 实现：`utils/unidataErrorTips.js` 纯函数把原始报错转译为 {summary, advice}——识别 6 类已知模式（分区超限提取扫描数/上限/表名/分区列、StarRocks 未配置、超时、权限、ParseException/AnalysisException、网络），未命中取首行；查询错误面板 = 结论+建议置顶 + 「查看原始错误」折叠（pre max-height 180px 可滚动）+ 复制错误；批量导出失败通知复用同一转译。
+- 验证：`npm run build:prod` 构建成功（exit 0）。纯前端变更。
+- 风险：转译为前端正则匹配上游报错文案，上游改文案会退化为「首行摘要」展示（不误导）；未做「自动插入 dt 条件」（顶层 WHERE 注入对复杂 SQL 不可靠，仅给建议）。
+- 文档：用户说明 `web/public/docs/unidata_query.md` 错误面板节、更新记录 `2026-09-30-unidata-error-panel.md`。
+
 ## [2026-09-30] FEATURE | 大数据查询 SQL 编辑器关键字高亮
 
 - 背景：编辑器是 el-input textarea 纯文本，SQL 无高亮。选型：复用项目既有 `vue3-ace-editor`+`ace-builds`（零新依赖），放弃 CodeMirror（第二套编辑器体系）与 textarea 高亮叠加（性能差）。

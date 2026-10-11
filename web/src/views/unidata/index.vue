@@ -14,26 +14,31 @@
       <div class="toolbar">
         <div class="toolbar-item">
           <span class="toolbar-label">数据源</span>
-          <el-select v-model="activeSource" style="width: 220px" @change="onSourceChange">
+          <el-select v-model="activeSource" size="small" style="width: 200px" @change="onSourceChange">
             <el-option v-for="item in sources" :key="item.code" :label="item.name" :value="item.code" />
           </el-select>
         </div>
         <div class="toolbar-item">
           <span class="toolbar-label">引擎</span>
-          <el-select v-model="engine" style="width: 160px" :disabled="engineLoading || !engineOptions.length" :loading="engineLoading">
+          <el-select v-model="engine" size="small" style="width: 150px" :disabled="engineLoading || !engineOptions.length" :loading="engineLoading">
             <el-option v-for="option in engineOptions" :key="option.value" :label="option.label" :value="option.value" />
           </el-select>
         </div>
-        <div class="toolbar-item">
-          <span class="toolbar-label">最大行数</span>
-          <el-input-number v-model="maxRows" :min="1" :max="10000" :step="100" style="width: 130px" />
-          <span class="toolbar-hint">上限 10000</span>
-        </div>
-        <div class="toolbar-item">
-          <span class="toolbar-label">超时(秒)</span>
-          <el-input-number v-model="timeoutSeconds" :min="1" :max="600" :step="30" style="width: 120px" />
-        </div>
-        <div class="toolbar-tip">仅支持单条 SELECT / WITH / EXPLAIN / SHOW CREATE TABLE，只读查询</div>
+        <!-- 查询设置：最大行数/超时收进 Popover，顶部只保留高频项 -->
+        <el-popover trigger="click" width="300" placement="bottom-start">
+          <template #reference>
+            <el-button size="small" icon="Setting">查询设置</el-button>
+          </template>
+          <div class="query-setting-row">
+            <span class="toolbar-label">最大行数</span>
+            <el-input-number v-model="maxRows" size="small" :min="1" :max="10000" :step="100" :controls="false" style="width: 110px" />
+          </div>
+          <div class="query-setting-row">
+            <span class="toolbar-label">超时(秒)</span>
+            <el-input-number v-model="timeoutSeconds" size="small" :min="1" :max="600" :step="30" :controls="false" style="width: 110px" />
+          </div>
+          <div class="query-setting-tip">最大行数上限 10000；有选区时只执行选中部分</div>
+        </el-popover>
       </div>
     </el-card>
 
@@ -43,7 +48,14 @@
         <template #header>
           <div class="browser-header">
             <span>库 / 表 / 字段</span>
-            <el-button link type="primary" icon="Refresh" title="重新加载库列表" @click="refreshTree" />
+            <span class="browser-header-actions">
+              <el-tooltip content="折叠全部" placement="top">
+                <el-button link type="primary" icon="Fold" @click="collapseAllNodes" />
+              </el-tooltip>
+              <el-tooltip content="重新加载库列表" placement="top">
+                <el-button link type="primary" icon="Refresh" @click="refreshTree" />
+              </el-tooltip>
+            </span>
           </div>
         </template>
         <el-input v-model="dbFilter" placeholder="过滤库名" clearable size="small" class="db-filter" />
@@ -57,12 +69,14 @@
             node-key="key"
             :filter-node-method="filterNode"
             @node-click="onNodeClick"
+            @node-contextmenu="onTreeContextmenu"
             class="db-tree"
           >
             <template #default="{ data }">
               <span v-if="data.type === 'db'" class="node-line">
                 <span class="node-main" :title="data.label">{{ data.label }}</span>
-                <el-tag size="small" :type="data.layer === 'stable' ? 'success' : 'warning'">{{ data.layer }}</el-tag>
+                <!-- 标签降噪：stable 是常态不加标签，仅 gray 等非常规分层突出显示 -->
+                <el-tag v-if="data.layer && data.layer !== 'stable'" size="small" type="warning">{{ data.layer }}</el-tag>
               </span>
               <span v-else-if="data.type === 'table'" class="node-line">
                 <span class="node-main" :title="data.fullName">{{ data.label }}</span>
@@ -83,50 +97,119 @@
         </div>
       </el-card>
 
-      <!-- 右侧：SQL 编辑 + 结果 -->
-      <el-card shadow="never" class="sql-card">
+      <!-- 右侧：SQL 编辑 + 结果（编辑器高度可拖动调整、可折叠，布局记忆在本地） -->
+      <el-card ref="sqlCardRef" shadow="never" class="sql-card">
         <SqlAceEditor
+          v-if="!editorCollapsed"
+          ref="sqlEditorRef"
           v-model="sqlText"
-          height="180px"
-          placeholder="输入只读 SQL，例如：SELECT * FROM dim_dm.dim_supplier LIMIT 10（Ctrl+Enter 执行）"
+          :height="`${editorHeight}px`"
+          :words="editorWords"
+          placeholder="输入只读 SQL，例如：SELECT * FROM dim_dm.dim_supplier LIMIT 10（Ctrl+Enter 执行；选中部分语句可只执行选中内容）"
           @execute="runQuery"
+          @format="formatSql"
+          @save="saveCurrentSqlAsSnippet"
         />
         <div class="sql-actions">
-          <el-button type="primary" icon="CaretRight" :loading="queryLoading" @click="runQuery">执行查询</el-button>
-          <el-button @click="sqlText = ''">清空</el-button>
-          <el-button icon="Collection" @click="snippetDialogVisible = true">常用 SQL</el-button>
-          <el-button icon="Star" @click="saveCurrentSqlAsSnippet">保存常用</el-button>
-          <el-button
-            icon="Download"
-            :disabled="!hasExportableResult"
-            :loading="exporting"
-            @click="exportResult('xlsx')"
-          >导出 Excel</el-button>
-          <el-button
-            icon="Download"
-            :disabled="!hasExportableResult"
-            :loading="exporting"
-            @click="exportResult('csv')"
-          >导出 CSV</el-button>
+          <el-tooltip content="Ctrl+Enter 亦可执行；有选区时只执行选中部分" placement="top">
+            <el-button type="primary" icon="CaretRight" :loading="queryLoading" @click="runQuery">执行查询</el-button>
+          </el-tooltip>
+          <el-tooltip content="清空 SQL" placement="top">
+            <el-button icon="Delete" @click="sqlText = ''" />
+          </el-tooltip>
+          <!-- 查询管理：历史 + 常用 SQL 合并为「查询记录」下拉 -->
+          <el-dropdown trigger="click" @command="onRecordCommand">
+            <el-button icon="Clock">查询记录</el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="history" icon="Clock">执行历史</el-dropdown-item>
+                <el-dropdown-item command="snippets" icon="Collection">常用 SQL</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+          <span class="shortcut-hint">Ctrl+Enter 执行 · Ctrl+Space 补全 · 右键树节点可复制名称</span>
         </div>
-        <div v-if="queryError" class="query-error">{{ queryError }}</div>
+        <!-- 查询错误面板：中文结论+建议置顶，原始堆栈默认折叠、可展开滚动、可复制 -->
+        <div v-if="queryError" class="query-error-panel">
+          <div class="query-error-head">
+            <el-icon class="query-error-icon"><WarningFilled /></el-icon>
+            <div class="query-error-main">
+              <div class="query-error-summary">{{ errorInfo.summary }}</div>
+              <div v-if="errorInfo.advice" class="query-error-advice">建议：{{ errorInfo.advice }}</div>
+            </div>
+            <div class="query-error-tools">
+              <el-button link size="small" icon="CopyDocument" @click="copyError">复制错误</el-button>
+              <el-button link size="small" @click="errorRawVisible = !errorRawVisible">
+                {{ errorRawVisible ? '收起原始错误' : '查看原始错误' }}
+              </el-button>
+            </div>
+          </div>
+          <pre v-if="errorRawVisible" class="query-error-raw">{{ queryError }}</pre>
+        </div>
+        <!-- 拖动分隔条：上下拖动调整编辑器高度，双击或点箭头折叠/展开 -->
+        <div
+          class="split-bar"
+          :class="{ 'split-bar-collapsed': editorCollapsed }"
+          title="拖动调整编辑器高度；双击折叠/展开"
+          @mousedown="startEditorResize"
+          @dblclick="toggleEditorCollapsed"
+        >
+          <span class="split-grip" />
+          <el-button
+            class="split-toggle"
+            link
+            size="small"
+            :icon="editorCollapsed ? 'CaretBottom' : 'CaretTop'"
+            :title="editorCollapsed ? '展开编辑器' : '折叠编辑器'"
+            @click.stop="toggleEditorCollapsed"
+          />
+        </div>
         <div class="result-container">
-          <QueryResultTable v-if="queryResult" :result="queryResult" />
+          <QueryResultTable
+            v-if="queryResult"
+            :result="queryResult"
+            :can-export="hasExportableResult"
+            @export="onResultExport"
+          />
           <div v-else-if="!queryLoading && !queryError" class="empty-tip">执行查询后在这里查看列与结果</div>
         </div>
       </el-card>
     </div>
     <SqlSnippetDialog ref="snippetDialogRef" v-model="snippetDialogVisible" @apply="applySnippet" />
+    <QueryHistoryDialog v-model="historyDialogVisible" :history="queryHistory" @apply="applyHistorySql" @clear="clearHistory" />
+    <BatchExportDialog
+      ref="batchDialogRef"
+      v-model="batchDialogVisible"
+      :default-sql="sqlText"
+      :source-code="activeSource"
+      :engine="engine"
+      @apply="applySnippet"
+    />
+    <!-- 树节点右键菜单：跟随鼠标定位，点击任意处关闭 -->
+    <div
+      v-if="contextMenu.visible"
+      class="tree-context-menu"
+      :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
+    >
+      <div class="ctx-item" @click="onCtxCopyName">复制名称</div>
+      <div v-if="contextMenu.data?.type === 'table'" class="ctx-item" @click="onCtxInsertTemplate">插入查询模板</div>
+      <div v-if="contextMenu.data?.type === 'table'" class="ctx-item" @click="onCtxCopyTableFullName">复制表全名</div>
+      <div v-if="contextMenu.data?.type === 'column'" class="ctx-item" @click="onCtxCopyColumnWithTable">复制 表.字段</div>
+    </div>
   </div>
 </template>
 
 <script setup name="Unidata">
+import { format } from 'sql-formatter'
 import { saveAs } from 'file-saver'
 import { executeUnidataQuery, exportUnidataResult, listUnidataColumns, listUnidataDatabases, listUnidataEngines, listUnidataSources, listUnidataTables } from '@/api/unidata'
 import { validateReadonlySql } from '@/utils/unidataSqlGuard'
+import { describeUnidataError } from '@/utils/unidataErrorTips'
 import QueryResultTable from './components/QueryResultTable.vue'
 import SqlAceEditor from './components/SqlAceEditor.vue'
 import SqlSnippetDialog from './components/SqlSnippetDialog.vue'
+import QueryHistoryDialog from './components/QueryHistoryDialog.vue'
+import BatchExportDialog from './components/BatchExportDialog.vue'
 
 const { proxy } = getCurrentInstance()
 
@@ -152,7 +235,18 @@ const sqlText = ref('')
 const queryLoading = ref(false)
 const queryResult = ref(null)
 const queryError = ref('')
+const errorRawVisible = ref(false)
 const exporting = ref(false)
+
+/* 错误转译：从原始报错提取中文结论与下一步建议（分区超限/引擎/超时/权限等已知模式）。 */
+const errorInfo = computed(() => describeUnidataError(queryError.value))
+
+function copyError() {
+  navigator.clipboard
+    .writeText(queryError.value)
+    .then(() => proxy.$modal.msgSuccess('已复制原始错误信息'))
+    .catch(() => proxy.$modal.msgError('复制失败'))
+}
 
 /* 是否存在可导出的结果：有列且有数据行时才允许导出。 */
 const hasExportableResult = computed(() => Boolean(queryResult.value && (queryResult.value.columns || []).length && (queryResult.value.rows || []).length))
@@ -160,6 +254,217 @@ const hasExportableResult = computed(() => Boolean(queryResult.value && (queryRe
 /* 常用 SQL 弹窗状态与「把当前编辑器 SQL 保存为常用」入口。 */
 const snippetDialogRef = ref()
 const snippetDialogVisible = ref(false)
+const sqlEditorRef = ref()
+
+/* 查询历史（本机 localStorage）：记录 SQL/时间/状态/行数/耗时，支持回填。 */
+const historyDialogVisible = ref(false)
+const HISTORY_KEY = 'unidata.queryHistory'
+const HISTORY_LIMIT = 200
+const queryHistory = ref(loadLocalJson(HISTORY_KEY, []))
+
+function loadLocalJson(key, fallback) {
+  try {
+    return JSON.parse(localStorage.getItem(key)) || fallback
+  } catch (error) {
+    return fallback
+  }
+}
+
+function pushHistory(ok, sql, result, errorMessage) {
+  queryHistory.value = [
+    {
+      time: new Date().toLocaleString('zh-CN', { hour12: false }),
+      ok,
+      sql,
+      source: activeSource.value,
+      engine: engine.value,
+      rowCount: result?.rowCount ?? null,
+      elapsedMs: result?.elapsedMs ?? null,
+      error: errorMessage ? String(errorMessage).slice(0, 200) : '',
+    },
+    ...queryHistory.value,
+  ].slice(0, HISTORY_LIMIT)
+  localStorage.setItem(HISTORY_KEY, JSON.stringify(queryHistory.value))
+}
+
+function clearHistory() {
+  queryHistory.value = []
+  localStorage.removeItem(HISTORY_KEY)
+}
+
+/* 从历史回填 SQL 到编辑器（不自动执行）。 */
+function applyHistorySql(sql) {
+  sqlText.value = sql
+}
+
+/* 导出：结果区「导出 ▾」（已加载结果即时导出 / 大批量导出任务 / 任务列表）。 */
+const batchDialogRef = ref()
+const batchDialogVisible = ref(false)
+
+function onResultExport(command) {
+  if (command === 'xlsx' || command === 'csv') return exportResult(command)
+  if (command === 'batch') {
+    if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请先在编辑器输入要导出的 SQL')
+    batchDialogVisible.value = true
+    batchDialogRef.value?.open('create')
+    return undefined
+  }
+  if (command === 'tasks') {
+    batchDialogVisible.value = true
+    batchDialogRef.value?.open('tasks')
+  }
+  return undefined
+}
+
+/* 查询记录下拉：执行历史 / 常用 SQL。 */
+function onRecordCommand(command) {
+  if (command === 'history') {
+    historyDialogVisible.value = true
+  } else if (command === 'snippets') {
+    snippetDialogVisible.value = true
+  }
+}
+
+/* 折叠全部树节点（已加载部分）。 */
+function collapseAllNodes() {
+  const walk = treeNode => {
+    treeNode.expanded = false
+    ;(treeNode.childNodes || []).forEach(walk)
+  }
+  const root = treeRef.value?.store?.root
+  if (root) walk(root)
+}
+
+/* 格式化 SQL：sql-formatter 按 Spark 方言美化整段编辑器内容，解析失败给出提示。 */
+function formatSql() {
+  if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请输入 SQL')
+  try {
+    sqlText.value = format(sqlText.value, { language: 'spark', keywordCase: 'upper', tabWidth: 2, linesBetweenQueries: 2 })
+  } catch (error) {
+    proxy.$modal.msgError('格式化失败：' + (error?.message || '语法无法解析'))
+  }
+}
+
+/* 编辑器补全词（库/表/字段）：从已加载的树节点收集，懒加载展开后刷新。 */
+const editorWords = ref([])
+
+function collectTreeWords() {
+  const words = []
+  const walk = treeNode => {
+    const data = treeNode.data || {}
+    if (data.type === 'db') {
+      words.push({ caption: data.label, value: data.label, meta: '库' })
+    } else if (data.type === 'table') {
+      words.push({ caption: data.fullName || data.label, value: data.fullName || data.label, meta: '表' })
+    } else if (data.type === 'column') {
+      words.push({ caption: data.label, value: data.label, meta: data.colType ? `字段·${data.colType}` : '字段' })
+    }
+    ;(treeNode.childNodes || []).forEach(walk)
+  }
+  const root = treeRef.value?.store?.root
+  if (root) walk(root)
+  editorWords.value = words
+}
+
+/* 树右键菜单：复制名称/表全名/表.字段、插入查询模板。 */
+const contextMenu = reactive({ visible: false, x: 0, y: 0, data: null, treeNode: null })
+
+function onTreeContextmenu(event, data, treeNode) {
+  event.preventDefault()
+  contextMenu.visible = false
+  nextTick(() => {
+    contextMenu.data = data
+    contextMenu.treeNode = treeNode
+    contextMenu.x = Math.min(event.clientX, window.innerWidth - 170)
+    contextMenu.y = Math.min(event.clientY, window.innerHeight - 130)
+    contextMenu.visible = true
+  })
+}
+
+function closeContextMenu() {
+  contextMenu.visible = false
+}
+
+function findTableFullName(treeNode) {
+  let current = treeNode
+  while (current) {
+    if (current.data?.type === 'table') return current.data.fullName || current.data.label || ''
+    current = current.parent
+  }
+  return ''
+}
+
+function copyText(text, tip) {
+  navigator.clipboard
+    .writeText(text)
+    .then(() => proxy.$modal.msgSuccess(tip || '已复制'))
+    .catch(() => proxy.$modal.msgError('复制失败'))
+}
+
+function onCtxCopyName() {
+  copyText(contextMenu.data?.label || '', '已复制名称')
+  closeContextMenu()
+}
+
+function onCtxInsertTemplate() {
+  if (contextMenu.data) insertTableToSql(contextMenu.data)
+  closeContextMenu()
+}
+
+function onCtxCopyTableFullName() {
+  copyText(contextMenu.data?.fullName || findTableFullName(contextMenu.treeNode), '已复制表全名')
+  closeContextMenu()
+}
+
+function onCtxCopyColumnWithTable() {
+  const tableFullName = findTableFullName(contextMenu.treeNode)
+  copyText(tableFullName ? `${tableFullName}.${contextMenu.data?.label || ''}` : contextMenu.data?.label || '', '已复制 表.字段')
+  closeContextMenu()
+}
+
+onMounted(() => { document.addEventListener('click', closeContextMenu) })
+onBeforeUnmount(() => { document.removeEventListener('click', closeContextMenu) })
+
+/* 编辑器布局：高度可拖动、可折叠，记忆在 localStorage，刷新后保持。 */
+const EDITOR_HEIGHT_KEY = 'unidata.sqlEditor.height'
+const EDITOR_COLLAPSED_KEY = 'unidata.sqlEditor.collapsed'
+const sqlCardRef = ref()
+const editorHeight = ref(Number(localStorage.getItem(EDITOR_HEIGHT_KEY)) || 180)
+const editorCollapsed = ref(localStorage.getItem(EDITOR_COLLAPSED_KEY) === '1')
+
+function persistEditorLayout() {
+  localStorage.setItem(EDITOR_HEIGHT_KEY, String(editorHeight.value))
+  localStorage.setItem(EDITOR_COLLAPSED_KEY, editorCollapsed.value ? '1' : '0')
+}
+
+function toggleEditorCollapsed() {
+  editorCollapsed.value = !editorCollapsed.value
+  persistEditorLayout()
+}
+
+/* 拖动分隔条调整编辑器高度：向上拖增大编辑器、结果区随之压缩；下限 120px，上限留出结果区最小可读空间。 */
+function startEditorResize(event) {
+  if (editorCollapsed.value) return
+  event.preventDefault()
+  const startY = event.clientY
+  const startHeight = editorHeight.value
+  const maxEditorHeight = () => {
+    const body = sqlCardRef.value?.$el?.querySelector('.el-card__body')
+    // 预留操作按钮行 + 分隔条 + 结果区最小可读空间
+    return body ? body.clientHeight - 170 : 480
+  }
+  const onMove = moveEvent => {
+    const next = startHeight + (startY - moveEvent.clientY)
+    editorHeight.value = Math.round(Math.min(Math.max(next, 120), Math.max(200, maxEditorHeight())))
+  }
+  const onUp = () => {
+    persistEditorLayout()
+    document.removeEventListener('mousemove', onMove)
+    document.removeEventListener('mouseup', onUp)
+  }
+  document.addEventListener('mousemove', onMove)
+  document.addEventListener('mouseup', onUp)
+}
 
 function saveCurrentSqlAsSnippet() {
   if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请先输入要保存的 SQL')
@@ -183,10 +488,18 @@ const engineOptions = computed(() => engineStatuses.value
 /* 库名过滤：el-tree filter 只作用于已加载的库根节点，未展开的子树跟随父节点隐藏。 */
 watch(dbFilter, value => { treeRef.value?.filter(value) })
 
+/* 库名过滤增强：库/表/字段都参与匹配（懒加载树里已加载的部分），父节点随命中子节点保持可见。 */
 function filterNode(value, data) {
   if (!value) return true
-  if (data.type !== 'db') return true
-  return data.label.toLowerCase().includes(String(value).trim().toLowerCase())
+  const keyword = String(value).trim().toLowerCase()
+  if (!keyword) return true
+  if (data.type === 'table') {
+    return (data.label || '').toLowerCase().includes(keyword) || (data.fullName || '').toLowerCase().includes(keyword)
+  }
+  if (data.type === 'column') {
+    return (data.label || '').toLowerCase().includes(keyword) || (data.colType || '').toLowerCase().includes(keyword)
+  }
+  return (data.label || '').toLowerCase().includes(keyword)
 }
 
 /* 加载启用的大数据数据源，默认选中第一个并联动加载引擎与库树。 */
@@ -245,6 +558,7 @@ function loadNode(node, resolve) {
       .then(response => {
         databases.value = response.data || []
         resolve(databases.value.map(d => ({ key: `db:${d.name}`, type: 'db', label: d.name, layer: d.layer, isLeaf: false })))
+        nextTick(collectTreeWords)
       })
       .catch(() => resolve([]))
       .finally(() => { dbLoading.value = false })
@@ -258,6 +572,7 @@ function loadNode(node, resolve) {
         const children = rows.map(toTableNode)
         if ((data.total || 0) > rows.length) children.push(moreTablesNode(node.data.label, rows.length, data.total))
         resolve(children)
+        nextTick(collectTreeWords)
       })
       .catch(() => resolve([]))
     return
@@ -267,6 +582,7 @@ function loadNode(node, resolve) {
       .then(response => {
         const columns = response.data || []
         resolve(columns.map(c => ({ key: `col:${node.data.fullName}.${c.name}`, type: 'column', label: c.name, colType: c.type, comment: c.comment, isLeaf: true })))
+        nextTick(collectTreeWords)
       })
       .catch(() => resolve([]))
     return
@@ -299,6 +615,7 @@ function onNodeClick(data) {
       const loaded = data.loaded + rows.length
       const total = result.total || data.total
       if (loaded < total) treeRef.value.append(moreTablesNode(data.dbName, loaded, total), dbKey)
+      nextTick(collectTreeWords)
     })
     .catch(error => {
       data.loading = false
@@ -316,23 +633,36 @@ function insertTableToSql(data) {
   sqlText.value = `${sqlText.value.replace(/\s+$/, '')}\n\n${template}\n`
 }
 
-/* 执行只读 SQL；Ctrl+Enter 亦可触发。先本地校验格式（单条只读白名单），不合法直接报错不发请求。 */
+/* 执行只读 SQL；Ctrl+Enter 亦可触发。先本地校验格式（单条只读白名单+语法），不合法直接报错不发请求。
+   有选区时只执行选中部分（编辑器组件负责取选区），否则执行全部内容；执行记录进本机查询历史。 */
 function runQuery() {
   if (!activeSource.value) return proxy.$modal.msgWarning('请先选择数据源')
-  if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请输入 SQL')
-  const validationMessage = validateReadonlySql(sqlText.value)
+  const sql = sqlEditorRef.value?.getExecSql() ?? sqlText.value.trim()
+  if (!sql) return proxy.$modal.msgWarning('请输入 SQL')
+  const validationMessage = validateReadonlySql(sql)
   if (validationMessage) return proxy.$modal.msgError(validationMessage)
+  sqlEditorRef.value?.clearErrorMarkers?.()
   queryLoading.value = true
   queryError.value = ''
+  errorRawVisible.value = false
   queryResult.value = null
   executeUnidataQuery(activeSource.value, {
-    sql: sqlText.value,
+    sql,
     maxRows: maxRows.value,
     timeoutSeconds: timeoutSeconds.value,
     engine: engine.value || null,
   })
-    .then(response => { queryResult.value = response.data })
-    .catch(error => { queryError.value = error?.message || '查询失败' })
+    .then(response => {
+      queryResult.value = response.data
+      pushHistory(true, sql, response.data)
+    })
+    .catch(error => {
+      queryError.value = error?.message || '查询失败'
+      pushHistory(false, sql, null, queryError.value)
+      // sqlglot 语法错误带 Line/Col：跳转到编辑器对应行并打错误标注
+      const match = /Line (\d+),\s*Col:?\s*(\d+)/.exec(queryError.value)
+      if (match) sqlEditorRef.value?.markError?.(Number(match[1]), Number(match[2]), queryError.value)
+    })
     .finally(() => { queryLoading.value = false })
 }
 
@@ -383,11 +713,48 @@ loadSources()
 .toolbar-item { display: flex; align-items: center; gap: 8px; }
 .toolbar-label { color: var(--el-text-color-secondary); font-size: 13px; }
 .toolbar-hint { color: var(--el-text-color-placeholder); font-size: 12px; }
-.toolbar-tip { color: var(--el-text-color-placeholder); font-size: 12px; margin-left: auto; }
+.query-setting-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.query-setting-tip { color: var(--el-text-color-placeholder); font-size: 12px; line-height: 1.6; }
+.shortcut-hint { margin-left: auto; color: var(--el-text-color-placeholder); font-size: 12px; }
+
+/* 编辑器/结果区拖动分隔条 */
+.split-bar {
+  height: 8px;
+  margin: 2px 0;
+  border-radius: 4px;
+  cursor: row-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+.split-bar:hover { background: var(--el-fill-color-light); }
+.split-bar-collapsed { cursor: pointer; }
+.split-grip { width: 32px; height: 3px; border-radius: 2px; background: var(--el-border-color); }
+.split-bar:hover .split-grip { background: var(--el-color-primary-light-5); }
+.split-toggle { position: absolute; right: 4px; padding: 0 2px; color: var(--el-text-color-placeholder); }
+
+/* 树节点右键菜单（fixed 定位在 body 坐标系） */
+.tree-context-menu {
+  position: fixed;
+  z-index: 3000;
+  min-width: 150px;
+  background: var(--el-bg-color-overlay);
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 4px;
+  padding: 4px 0;
+  box-shadow: var(--el-box-shadow-light);
+}
+.ctx-item { padding: 6px 14px; font-size: 13px; cursor: pointer; color: var(--el-text-color-primary); }
+.ctx-item:hover { background: var(--el-fill-color-light); color: var(--el-color-primary); }
+
+/* 视觉统一：操作按钮间距交给 flex gap，去掉 el-button 默认级联 margin */
+.sql-actions .el-button + .el-button { margin-left: 0; }
 .main-layout { display: flex; gap: 12px; flex: 1; min-height: 0; }
 .browser-card { width: 320px; flex-shrink: 0; display: flex; flex-direction: column; }
 .browser-card :deep(.el-card__body) { flex: 1; overflow: auto; display: flex; flex-direction: column; }
-.browser-header { display: flex; justify-content: space-between; align-items: center; }
+.browser-header { display: flex; align-items: center; justify-content: space-between; }
+.browser-header-actions { display: flex; align-items: center; gap: 2px; }
 .db-filter { margin-bottom: 8px; }
 .tree-wrap { flex: 1; overflow: auto; }
 .db-tree { background: transparent; }
@@ -404,7 +771,32 @@ loadSources()
 .sql-card { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .sql-card :deep(.el-card__body) { flex: 1; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
 .sql-actions { display: flex; gap: 8px; }
-.query-error { color: var(--el-color-danger); font-size: 13px; white-space: pre-wrap; }
+/* 查询错误面板：结论+建议置顶，原始堆栈折叠可滚动（不再整面糊屏） */
+.query-error-panel {
+  border: 1px solid var(--el-color-danger-light-5);
+  background: var(--el-color-danger-light-9);
+  border-radius: 4px;
+  padding: 8px 12px;
+}
+.query-error-head { display: flex; align-items: flex-start; gap: 8px; }
+.query-error-icon { color: var(--el-color-danger); margin-top: 2px; }
+.query-error-main { flex: 1; min-width: 0; }
+.query-error-summary { color: var(--el-color-danger); font-size: 13px; font-weight: 600; }
+.query-error-advice { color: var(--el-text-color-primary); font-size: 13px; margin-top: 2px; }
+.query-error-tools { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.query-error-raw {
+  margin: 8px 0 0;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-family: Consolas, Monaco, monospace;
+  font-size: 12px;
+  color: var(--el-text-color-regular);
+  background: var(--el-fill-color-lighter);
+  border-radius: 4px;
+  padding: 8px;
+}
 .result-container { flex: 1; min-height: 0; }
 .empty-tip { color: var(--el-text-color-placeholder); font-size: 13px; text-align: center; padding: 16px 0; }
 </style>

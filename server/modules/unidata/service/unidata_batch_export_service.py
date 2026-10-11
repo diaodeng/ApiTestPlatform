@@ -1,0 +1,165 @@
+"""大数据批量导出任务编排服务：创建（校验+落库+调度）、我的任务、取消、下载、过期清理。
+
+参数（用户决策，先以常量固化，需要运营调整时再参数化到 sys_config）：
+- 单任务目标行数上限 1,000,000；分批 10,000 行/批（Unidata maxRows 上限）
+- 产物 ZIP 内按 100,000 行/文件拆分 CSV（独立表头 + BOM）
+- 全局并发 1（执行协程 Semaphore）；单用户同时 1 个进行中任务
+- 产物与任务记录保留 24 小时（创建/启动时惰性清理）
+- 服务重启后遗留的进行中任务标记 FAILED
+"""
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from modules.unidata.dao.unidata_export_task_dao import UnidataExportTaskDao
+from modules.unidata.entity.vo.unidata_vo import (
+    UnidataBatchExportCreateModel,
+    UnidataExportTaskModel,
+)
+from modules.unidata.service import unidata_batch_export_runner as runner
+from modules.unidata.util.unidata_sql_guard import ensure_parseable_sql, ensure_single_readonly_statement
+from utils.log_util import logger
+
+MAX_TARGET_ROWS = 1000000
+FILE_RETAIN_HOURS = 24
+_DOWNLOAD_NAME_PREFIX = "大数据导出"
+
+
+class UnidataBatchExportService:
+    """批量导出任务编排入口。"""
+
+    @classmethod
+    async def create_task(cls, db: AsyncSession, owner: str, model: UnidataBatchExportCreateModel) -> dict:
+        """创建批量导出任务：本地预校验 -> 单任务约束 -> 落库 PENDING -> 调度执行协程。"""
+        if not owner:
+            raise ValueError("无法识别当前登录用户，请重新登录后再试")
+        if model.format != "csv":
+            raise ValueError("大批量导出当前仅支持 CSV 格式")
+        if not (10000 <= model.target_rows <= MAX_TARGET_ROWS):
+            raise ValueError(f"目标行数需在 10000 ~ {MAX_TARGET_ROWS:,} 之间")
+        # 与在线查询同一套本地预校验（单条只读白名单 + Spark 方言语法解析），不合法直接拒绝
+        ensure_sql_checks(model.sql)
+        if await UnidataExportTaskDao.count_active_by_owner(db, owner):
+            raise ValueError("已有进行中的导出任务，请等待完成或取消后再试")
+        await cls.purge_expired_artifacts(db)
+
+        task = await UnidataExportTaskDao.add_task(
+            db,
+            {
+                "create_by": owner,
+                "source_code": model.source_code,
+                "engine": model.engine or "",
+                "sql_text": model.sql,
+                "export_format": model.format,
+                "target_rows": model.target_rows,
+                "truncate_when_over": "1" if model.truncate_when_over else "0",
+                "status": "PENDING",
+                "exported_rows": 0,
+                "batch_no": 0,
+                "total_batches": 0,
+                "file_path": "",
+                "file_rows": 0,
+                "error_message": "",
+            },
+        )
+        await db.commit()
+        runner.schedule_task(int(task.task_id))
+        logger.info(
+            f"已创建批量导出任务: id={task.task_id} owner={owner} source={model.source_code} "
+            f"targetRows={model.target_rows} truncate={model.truncate_when_over}"
+        )
+        return {"taskId": str(task.task_id)}
+
+    @classmethod
+    async def list_my_tasks(cls, db: AsyncSession, owner: str) -> list[UnidataExportTaskModel]:
+        """我的导出任务列表（最近 50 条），附带产物是否可下载。"""
+        if not owner:
+            raise ValueError("无法识别当前登录用户，请重新登录后再试")
+        rows = await UnidataExportTaskDao.list_tasks_by_owner(db, owner)
+        return [
+            UnidataExportTaskModel(
+                taskId=str(row.task_id),
+                status=row.status,
+                sourceCode=row.source_code,
+                sql=row.sql_text,
+                targetRows=int(row.target_rows),
+                totalRows=int(row.total_rows) if row.total_rows is not None else None,
+                exportedRows=int(row.exported_rows),
+                batchNo=int(row.batch_no),
+                totalBatches=int(row.total_batches),
+                fileRows=int(row.file_rows),
+                errorMessage=row.error_message or "",
+                createTime=row.create_time.strftime("%Y-%m-%d %H:%M:%S") if row.create_time else "",
+                finishTime=row.finish_time.strftime("%Y-%m-%d %H:%M:%S") if row.finish_time else "",
+                downloadAvailable=bool(row.file_path) and Path(row.file_path).exists(),
+            )
+            for row in rows
+        ]
+
+    @classmethod
+    async def cancel_task(cls, db: AsyncSession, owner: str, task_id: int) -> None:
+        """取消任务：仅创建人；进行中任务登记取消标志（协程在批次边界响应）并直接落 CANCELED。"""
+        task = await cls._get_owned_task(db, owner, task_id)
+        if task.status not in ("PENDING", "COUNTING", "RUNNING"):
+            raise ValueError(f"任务当前状态为 {task.status}，无需取消")
+        runner.request_cancel(task_id)
+        await UnidataExportTaskDao.update_task(
+            db, task_id, {"status": "CANCELED", "error_message": "用户取消", "finish_time": datetime.now()}
+        )
+        await db.commit()
+        logger.info(f"批量导出任务已请求取消: id={task_id} owner={owner}")
+
+    @classmethod
+    async def get_download(cls, db: AsyncSession, owner: str, task_id: int) -> tuple[Path, str]:
+        """获取已完成任务的产物文件路径与下载文件名（仅创建人）。"""
+        task = await cls._get_owned_task(db, owner, task_id)
+        if task.status != "COMPLETED" or not task.file_path:
+            raise ValueError("任务尚未完成，暂无文件可下载")
+        file_path = Path(task.file_path)
+        if not file_path.exists():
+            raise ValueError("产物文件已被清理（保留期 24 小时），请重新发起导出")
+        stamp = task.create_time.strftime("%Y%m%d_%H%M%S") if task.create_time else "NA"
+        return file_path, f"{_DOWNLOAD_NAME_PREFIX}_{task_id}_{stamp}.zip"
+
+    @classmethod
+    async def fail_stale_tasks(cls, db: AsyncSession) -> None:
+        """服务重启钩子：把遗留的进行中任务标记失败（执行协程随进程丢失）。"""
+        affected = await UnidataExportTaskDao.fail_stale_running(db, "服务重启导致导出中断，请重新发起")
+        if affected:
+            await db.commit()
+            logger.warning(f"启动清理：已把 {affected} 个遗留批量导出任务标记为失败")
+
+    @classmethod
+    async def purge_expired_artifacts(cls, db: AsyncSession) -> None:
+        """惰性清理：删除超过保留期（24h）的已结束任务记录与产物文件。"""
+        deadline = datetime.now() - timedelta(hours=FILE_RETAIN_HOURS)
+        expired_rows = await UnidataExportTaskDao.delete_expired_tasks(db, deadline)
+        if not expired_rows:
+            return
+        await db.commit()
+        for row in expired_rows:
+            if row.file_path:
+                try:
+                    Path(row.file_path).unlink(missing_ok=True)
+                except OSError:
+                    logger.warning(f"清理导出产物失败: path={row.file_path}")
+        logger.info(f"清理过期批量导出任务: count={len(expired_rows)}")
+
+    @classmethod
+    async def _get_owned_task(cls, db: AsyncSession, owner: str, task_id: int):
+        """取任务并校验归属（仅创建人可操作）。"""
+        if not owner:
+            raise ValueError("无法识别当前登录用户，请重新登录后再试")
+        task = await UnidataExportTaskDao.get_task(db, task_id)
+        if task is None:
+            raise ValueError(f"导出任务不存在：{task_id}")
+        if task.create_by != owner:
+            raise ValueError("只能操作自己创建的导出任务")
+        return task
+
+
+def ensure_sql_checks(sql: str) -> None:
+    """创建任务前的本地预校验（与在线查询同一套规则：单条只读白名单 + Spark 方言语法解析）。"""
+    ensure_single_readonly_statement(sql)
+    ensure_parseable_sql(sql)
