@@ -42,6 +42,15 @@
       }
     },
     {
+      "path": "pages/unidata/query",
+      "style": {
+        "navigationBarTitleText": "大数据查询",
+        "app-plus": {
+          "softinputMode": "adjustResize"
+        }
+      }
+    },
+    {
       "path": "pages/job/log",
       "style": {
         "navigationBarTitleText": "执行日志",

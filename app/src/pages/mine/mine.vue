@@ -68,8 +68,13 @@
       </view>
     </view>
 
-    <!-- 操作组：运行日志 / 切换账号 / 关于 -->
+    <!-- 操作组：大数据查询 / 运行日志 / 切换账号 / 关于 -->
     <view class="menu-group">
+      <view v-if="canQueryUnidata" class="menu-item" @click="openUnidataQuery">
+        <text class="menu-label">大数据查询</text>
+        <text class="menu-value">只读 SQL · 变量模板</text>
+        <text class="menu-arrow">›</text>
+      </view>
       <view class="menu-item" @click="openAppLog">
         <text class="menu-label">运行日志</text>
         <text class="menu-value">本机接口与异常记录</text>
@@ -132,6 +137,7 @@ import {
   saveDefaultPage,
   setLocalDefaultPage
 } from '../../utils/default-page'
+import { hasPermi } from '../../utils/permission'
 import { getHomePanel } from '../../constants'
 
 const userName = ref('')
@@ -267,6 +273,14 @@ function resetDefaultPage() {
 /** 打开运行日志页（查看本机记录的接口调用与异常日志） */
 function openAppLog() {
   uni.navigateTo({ url: '/pages/app-log/app-log' })
+}
+
+/** 是否展示大数据查询入口：与 web 端菜单同权限码，前端仅控显隐、后端接口鉴权兜底 */
+const canQueryUnidata = hasPermi('unidata:query:list')
+
+/** 打开大数据查询页（只读 SQL 查询，模板变量填值执行） */
+function openUnidataQuery() {
+  uni.navigateTo({ url: '/pages/unidata/query' })
 }
 
 /** 关于弹窗 */
