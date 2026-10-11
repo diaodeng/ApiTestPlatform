@@ -808,3 +808,39 @@ class TicketLogMemoryMetricsQueryModel(TicketLogPullBaseModel):
     record_id: int | None = Field(default=None, description="指定日志拉取记录ID")
     max_points: int = Field(default=2000, ge=100, le=20000, description="返回数据点上限，超过后自动等距降采样")
     files: str = Field(default="", description="参与分析的相对日志文件路径，多个用英文逗号分隔，空表示全部日志文件")
+
+
+class TicketLogPullStoreSyncTargetModel(TicketLogPullBaseModel):
+    """
+    门店大数据同步链路配置模型（可视化配置页提交）。
+    """
+
+    name: str = Field(min_length=1, max_length=64, description="链路名称，唯一")
+    source_code: str = Field(min_length=1, max_length=32, description="数据源编码（引用 unidata.query.sources）")
+    environment: str = Field(min_length=1, max_length=50, description="同步结果归属的环境分组 key（如 PROD/UAT）")
+    sql: str = Field(min_length=1, max_length=20000, description="只读 SELECT 查询语句，不含分页")
+    column_mapping: dict[str, str] = Field(default_factory=dict, description="SQL列名 -> 门店字段名映射")
+    max_rows: int = Field(default=10000, ge=1, le=10000, description="每批行数（自动分页的批大小）")
+    timeout_seconds: int = Field(default=300, ge=1, le=600, description="单批查询超时秒数")
+    engine: str = Field(default="kyuubi", max_length=20, description="查询引擎 kyuubi/starrocks，空用数据源默认")
+    remove_missing: bool = Field(default=False, description="大数据已消失的门店是否物理删除")
+    enabled: bool = Field(default=True, description="是否启用该链路")
+    remark: str = Field(default="", max_length=256, description="备注")
+
+
+class TicketLogPullStoreSyncConfigSaveModel(TicketLogPullBaseModel):
+    """
+    门店大数据同步配置保存请求（覆盖式保存全部链路）。
+    """
+
+    targets: list[TicketLogPullStoreSyncTargetModel] = Field(default_factory=list, description="同步链路集合")
+
+
+class TicketLogPullStoreSyncPreviewModel(TicketLogPullBaseModel):
+    """
+    门店大数据同步配置"测试查询"请求。
+    """
+
+    source_code: str = Field(min_length=1, max_length=32, description="数据源编码")
+    sql: str = Field(min_length=1, max_length=20000, description="只读 SELECT 查询语句")
+    engine: str = Field(default="kyuubi", max_length=20, description="查询引擎，空用数据源默认")

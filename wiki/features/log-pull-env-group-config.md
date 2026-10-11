@@ -6,15 +6,19 @@ source_type: code
 knowledge_state: stable
 confidence: high
 created: 2026-08-12
-updated: 2026-09-22
+updated: 2026-10-11
 related_files:
   - server/modules/ticket/entity/vo/ticket_log_pull_vo.py
   - server/modules/ticket/controller/ticket_log_pull_controller.py
   - server/modules/ticket/service/log_pull/ticket_log_pull_service.py
+  - server/modules/ticket/service/log_pull/store_config_row_util.py
+  - server/modules/ticket/service/log_pull/ticket_store_sync_config_service.py
+  - server/modules/ticket/service/log_pull/ticket_store_sync_service.py
   - server/modules/ticket/dao/ticket_log_pull_dao.py
   - server/modules/ticket/service/sync/ticket_sync_field_mapping_service.py
   - server/modules/ticket/service/sync/ticket_sync_automation_service.py
   - server/modules/ticket/service/sync/ticket_sync_payload_service.py
+  - server/module_task/scheduler_maintenance.py
   - web/src/components/ticket/LogPullConfigFields.vue
   - web/src/views/ticket/logPullRecord/index.vue
   - web/src/views/ticket/hooks/useLogViewer.js
@@ -173,3 +177,41 @@ related_files:
 - 商家范围多选（`*` 全部商家或指定商家 venderNo）
 - 设置默认子环境（商家未匹配时的兜底）
 - 凭证绑定下拉从统一凭证管理的 `ticket_log_pull` 类型绑定中获取
+
+## 门店大数据定时同步（2026-10-11 新增）
+
+门店数据源从"纯手工 Excel 导入"扩展为"大数据平台（Unidata）定时同步为主、手工导入兜底"。
+
+### 链路与文件
+
+- 配置：`sys_config` 键 `ticket.logPull.storeSync`，`targets[]` 数组（name/sourceCode/environment/sql/columnMapping/maxRows/timeoutSeconds/engine/removeMissing/enabled），服务 `ticket_store_sync_config_service.py`（字段白名单 + 默认值归一，懒初始化空配置行）。
+- 编排：`ticket_store_sync_service.py` —— 本地 SQL 只读预校验（复用 `unidata_sql_guard.ensure_single_readonly_statement`）→ `UnidataGatewayService.build_source_client`（统一凭证投影，连接 10s 快速失败）→ `execute_query` → 列映射转换 → 四元组 upsert（复用 `store_config_row_util` 的实体构建与去重键）→ 缺失行处理 → 摘要。
+- 入口：定时任务 `module_task.scheduler_maintenance.sync_store_from_unidata`（async 任务，`targetName` 可选参数）；手动接口 `POST /ticket/log-pull/store-configs/sync-from-unidata`（权限 `ticket:logpull:config`）；前端门店配置弹窗「从大数据同步」按钮。
+- 公共工具：`store_config_row_util.py` 承载行字段解析/实体构建/四元组键，Excel 导入（`ticket_log_pull_service.import_store_config_services*`）与同步共用，导入语义不变。
+
+### 语义要点
+
+- 合并键 = environment + vender_no + org_no + sap_org_no（与增量导入一致）；链路的 `environment` 是写入本系统的归属值——大数据平台没有环境概念，prod 数据源配 environment=prod，UAT 无大数据源时继续手工导入。
+- 缺失行（本地有、大数据无）默认仅日志报告，`removeMissing=true` 才物理清理；默认关闭是防止大数据维表口径波动误删在用门店（org_no/sap_org_no 交叉歧义场景）。
+- 同键重复行以后行为准；单行失败记 failedRows 继续；单链路失败隔离不影响其他链路；结果截断（>maxRows，上限 10000）告警继续但要求调大或分批。
+- 任务执行器 `_execute_job_function` 对协程自动 `asyncio.run` 并先 `async_engine.dispose()` 重建连接池（2026-10-01 凭证刷新任务已验证的模式），同步任务注册为 async def + `AsyncSessionLocal`。
+
+### 测试
+
+`server/tests/test_ticket_store_sync_service.py` 10 例：列映射、键归一、无链路跳过、链路名不存在报错、upsert 计数与同键覆盖、缺失行默认不删/开启清理、跨环境隔离、失败隔离、配置校验、配置键常量。
+
+### 用户文档
+
+`web/public/docs/ticket_log_pull.md`「门店配置管理」小节（配置表+示例+触发方式+语义）、`web/public/docs/job_tasks.md`「门店大数据同步」、更新记录 `web/public/docs/updates/2026-10-11-store-sync-from-unidata.md`。
+
+### 二轮增强（2026-10-11 同日）
+
+- **自动分页**：`_fetch_rows` 把用户 SQL 包装为 `SELECT * FROM (sql) store_sync_page LIMIT n OFFSET m` 循环拉取（每批 maxRows ≤10000，20 批护栏），prod 全商家一库超万行不再截断；分页 SQL 仍过 `ensure_single_readonly_statement` 单条校验。
+- **可视化配置**：`StoreSyncConfigDialog.vue`（门店配置弹窗「同步配置」按钮）→ 后端 `get_config_payload`/`save_config_payload`/`preview_query`（ticket_store_sync_config_service.py）+ 3 路由（GET/PUT store-sync-config、POST store-sync-config/preview，权限 ticket:logpull:config）；保存强校验（重名/唯一键映射/只读 SQL）；VO `TicketLogPullStoreSyncConfigSaveModel`/`TicketLogPullStoreSyncPreviewModel`。环境下拉只到分组级（读 external 分组 keys），数据源下拉读 `unidata.sources`；分组与商家划分仍以 SQL 表达，不引入第二份商家映射配置。
+- **探查结论（生产实测）**：`dim_store.store_id`=org_no、`store_code`=sap_org_no、`store_name`=org_name 英文、`vender_id`=vender_no；`dmall_oop.store`（OOP 原始 120 字段表）同链但英文名在 lang_version JSON 内，推荐数仓维表；双行真身=同 store_id 在 stable/gray06 双库并存；本地 58974/58954/58944/58979/58994 商家（1568 条）UAT 大数据无源；kyuubi 可用、starrocks 未配置；dim_store_snap 按 dt 分区查询必须带分区过滤。
+- **environment 配对语义**：与数据源环境同名对应（uat→UAT、prod→PROD），分组库差异在 SQL 表达。
+- 测试增至 13 例（新增分页包装/分页拉取/配置保存校验）。
+
+### 与 external 配置的关系（不合并）
+
+`ticket.logPull.external`（接口路由+凭证，运行时消费）与 `ticket.logPull.storeSync`（同步源配置，批处理消费）语义与生命周期不同，保持独立；可视化配置页仅把 external 的分组列表作环境下拉参照，不写回不耦合。

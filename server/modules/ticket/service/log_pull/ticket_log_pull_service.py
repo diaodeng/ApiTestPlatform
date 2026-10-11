@@ -65,6 +65,10 @@ from modules.ticket.enums.ticket_enums import (
 )
 from modules.ticket.service.ai.ticket_auto_ai_analysis_condition_service import TicketAutoAiAnalysisConditionService
 from modules.ticket.service.core.ticket_version_service import TicketVersionService
+from modules.ticket.service.log_pull import store_config_row_util
+from modules.ticket.service.log_pull.store_config_row_util import (
+    STORE_IMPORT_HEADERS as STORE_CONFIG_ROW_UTIL_STORE_IMPORT_HEADERS,
+)
 from modules.ticket.service.log_pull.ticket_log_post_process_service import TicketLogPostProcessService
 from modules.ticket.service.log_pull.ticket_log_pull_ai_convergence_service import TicketLogPullAiConvergenceService
 from modules.ticket.service.notification.ticket_notify_service import TicketNotifyService
@@ -108,26 +112,8 @@ class TicketLogPullService:
     _executor_max_workers = 2
     _executor_lock = threading.Lock()
     _active_record_ids: set[int] = set()
-    STORE_IMPORT_HEADERS = [
-        "集团编号",
-        "商户编号",
-        "区域编号",
-        "机构编号",
-        "机构名称",
-        "SAP机构编号",
-        "会员渠道编号",
-        "上级机构编号",
-        "权限树节点ID",
-        "机构类型",
-        "所属公司代码",
-        "城市编号",
-        "业态编号",
-        "状态",
-        "创建时间",
-        "修改时间",
-        "开业日期",
-        "默认语言",
-    ]
+    # 导入模板沿用公共常量；示例行仅模板首行展示用
+    STORE_IMPORT_HEADERS = STORE_CONFIG_ROW_UTIL_STORE_IMPORT_HEADERS
     STORE_IMPORT_SAMPLE = {
         "集团编号": "G001",
         "商户编号": "V10001",
@@ -198,81 +184,39 @@ class TicketLogPullService:
     @staticmethod
     def _cell_text(value: Any) -> str:
         """
-        将单元格值转为文本。
+        将单元格值转为文本（委托公共工具，供类内既有调用点沿用）。
         :param value: 原始单元格值
         :return: 文本值
         """
-        if value is None:
-            return ""
-        if isinstance(value, datetime):
-            return value.isoformat(sep=" ")
-        if isinstance(value, date):
-            return value.isoformat()
-        return str(value).strip()
+        return store_config_row_util.cell_text(value)
 
     @staticmethod
     def _parse_import_datetime(value: Any) -> datetime | None:
         """
-        解析导入文件中的日期时间值。
+        解析导入文件中的日期时间值（委托公共工具）。
         :param value: 原始值
         :return: 日期时间
         """
-        if value in (None, ""):
-            return None
-        if isinstance(value, datetime):
-            return value
-        if isinstance(value, date):
-            return datetime.combine(value, dt_time.min)
-        text = str(value).strip()
-        if not text:
-            return None
-        for pattern in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
-            try:
-                parsed = datetime.strptime(text, pattern)
-                if pattern == "%Y-%m-%d":
-                    return datetime.combine(parsed.date(), dt_time.min)
-                return parsed
-            except ValueError:
-                continue
-        return None
+        return store_config_row_util.parse_datetime_value(value)
 
     @staticmethod
     def _parse_import_date(value: Any) -> date | None:
         """
-        解析导入文件中的日期值。
+        解析导入文件中的日期值（委托公共工具）。
         :param value: 原始值
         :return: 日期
         """
-        if value in (None, ""):
-            return None
-        if isinstance(value, date) and not isinstance(value, datetime):
-            return value
-        if isinstance(value, datetime):
-            return value.date()
-        text = str(value).strip()
-        if not text:
-            return None
-        for pattern in ("%Y-%m-%d", "%Y/%m/%d"):
-            try:
-                return datetime.strptime(text, pattern).date()
-            except ValueError:
-                continue
-        return None
+        return store_config_row_util.parse_date_value(value)
 
     @staticmethod
     def _parse_import_int(value: Any, default: int = 0) -> int:
         """
-        解析导入文件中的整数。
+        解析导入文件中的整数（委托公共工具）。
         :param value: 原始值
         :param default: 失败时默认值
         :return: 整数
         """
-        if value in (None, ""):
-            return default
-        try:
-            return int(float(str(value).strip()))
-        except Exception:
-            return default
+        return store_config_row_util.parse_int_value(value, default)
 
     @staticmethod
     def _first_present_value(source: dict[str, Any], *keys: str) -> Any:
@@ -1016,80 +960,34 @@ class TicketLogPullService:
         cls, row: dict[str, Any], now: datetime, *, environment: str = ""
     ) -> TicketLogPullStoreConfig:
         """
-        根据导入行构建门店配置实体。
+        根据导入行构建门店配置实体（委托公共工具，导入与大数据同步共用）。
         :param row: 导入行数据
         :param now: 当前时间
         :param environment: 环境分组 key，本次导入归属的环境
         :return: 门店配置实体
         """
-        return TicketLogPullStoreConfig(
-            environment=str(environment or "").strip(),
-            group_no=cls._cell_text(row.get("group_no")),
-            vender_no=cls._cell_text(row.get("vender_no")),
-            region_no=cls._cell_text(row.get("region_no")),
-            org_no=cls._cell_text(row.get("org_no")) or None,
-            org_name=cls._cell_text(row.get("org_name")) or None,
-            sap_org_no=cls._cell_text(row.get("sap_org_no")) or None,
-            platform_no=cls._cell_text(row.get("platform_no")),
-            parent_org_no=cls._cell_text(row.get("parent_org_no")) or None,
-            perm_node_id=cls._parse_import_int(row.get("perm_node_id"), 0),
-            org_type=cls._parse_import_int(row.get("org_type"), 1),
-            company_no=cls._cell_text(row.get("company_no")),
-            city_no=cls._cell_text(row.get("city_no")),
-            biz_type_no=cls._cell_text(row.get("biz_type_no")) or "1",
-            status=cls._parse_import_int(row.get("status"), 1),
-            created=cls._parse_import_datetime(row.get("created")) or now,
-            modifid=cls._parse_import_datetime(row.get("modifid")) or now,
-            open_date=cls._parse_import_date(row.get("open_date")) or date(1900, 1, 1),
-            language_desc=cls._cell_text(row.get("language_desc")) or "zh_HK",
-        )
+        return store_config_row_util.build_store_config_entity(row, now, environment=environment)
 
     @classmethod
     def _build_store_config_match_key(cls, store: TicketLogPullStoreConfig) -> tuple[str, str, str, str]:
         """
-        构建门店配置去重键。
+        构建门店配置去重键（委托公共工具）。
         :param store: 门店配置实体
         :return: 去重键值元组
         """
-        # 唯一键由 environment + vender_no + org_no + sap_org_no 共同组成，必须四者同时一致才认为重复。
-        return (
-            cls._cell_text(getattr(store, "environment", "")),
-            cls._cell_text(getattr(store, "vender_no", "")),
-            cls._cell_text(getattr(store, "org_no", "")),
-            cls._cell_text(getattr(store, "sap_org_no", "")),
-        )
+        return store_config_row_util.build_store_config_match_key(store)
 
     @classmethod
     def _build_store_header_map(cls, headers: list[Any]) -> dict[str, int]:
         """
-        构建门店配置导入表头映射。
+        构建门店配置导入表头映射（委托公共别名表）。
         :param headers: 首行表头
         :return: 字段映射
         """
-        alias_map = {
-            "group_no": ["集团编号", "group_no", "groupNo"],
-            "vender_no": ["商户编号", "vender_no", "venderNo", "vendor_no", "vendorNo"],
-            "region_no": ["区域编号", "region_no", "regionNo"],
-            "org_no": ["机构编号", "org_no", "orgNo"],
-            "org_name": ["机构名称", "org_name", "orgName"],
-            "sap_org_no": ["SAP机构编号", "sap_org_no", "sapOrgNo"],
-            "platform_no": ["会员渠道编号", "platform_no", "platformNo"],
-            "parent_org_no": ["上级机构编号", "parent_org_no", "parentOrgNo"],
-            "perm_node_id": ["权限树节点ID", "perm_node_id", "permNodeId"],
-            "org_type": ["机构类型", "org_type", "orgType"],
-            "company_no": ["所属公司代码", "company_no", "companyNo"],
-            "city_no": ["城市编号", "city_no", "cityNo"],
-            "biz_type_no": ["业态编号", "biz_type_no", "bizTypeNo"],
-            "status": ["状态", "status"],
-            "created": ["创建时间", "created"],
-            "modifid": ["修改时间", "modifid"],
-            "open_date": ["开业日期", "open_date", "openDate"],
-            "language_desc": ["默认语言", "language_desc", "languageDesc"],
-        }
         result: dict[str, int] = {}
         for index, header in enumerate(headers):
             header_text = cls._cell_text(header)
-            for field_name, aliases in alias_map.items():
+            for field_name, aliases in store_config_row_util.STORE_IMPORT_HEADER_ALIASES.items():
                 if header_text in aliases and field_name not in result:
                     result[field_name] = index
         return result

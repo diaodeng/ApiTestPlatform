@@ -103,6 +103,42 @@ class AgentLogProxyService:
         }
 
     @classmethod
+    async def read_page(
+        cls,
+        agent_code: str,
+        name: str,
+        page: int = 1,
+        page_size: int = 500,
+        order: str = "asc",
+    ) -> dict:
+        """
+        按页码读取 Agent 日志行区间（浏览模式翻页，行号为文件内真实行号）。
+        :param agent_code: Agent 编码
+        :param name: 日志文件名
+        :param page: 页码（1-based；-1 表示最后一页，即最近的日志）
+        :param page_size: 每页行数（客户端侧上限 2000）
+        :param order: asc=行号正序 / desc=行号倒序（最新在前）
+        :return: {lines:[{lineNo,content,truncated}], page, pageSize, totalLines, fileSize, hasMore, truncated}
+        :raises RuntimeError: Agent 不可达或返回失败
+        """
+        payload = await cls._request_agent(
+            agent_code,
+            {"action": "log_page", "name": name, "page": page, "page_size": page_size, "order": order},
+            AGENT_LOG_TIMEOUT_SECONDS,
+        )
+        if not payload.get("success", False):
+            raise RuntimeError(f"Agent[{agent_code}] 分页读取日志失败：{payload.get('message', '未知错误')}")
+        return {
+            "lines": _camel_keys(payload.get("lines") or []),
+            "page": int(payload.get("page") or 1),
+            "pageSize": int(payload.get("page_size") or page_size),
+            "totalLines": int(payload.get("total_lines") or 0),
+            "fileSize": int(payload.get("file_size") or 0),
+            "hasMore": bool(payload.get("has_more", False)),
+            "truncated": bool(payload.get("truncated", False)),
+        }
+
+    @classmethod
     async def search(
         cls,
         agent_code: str,

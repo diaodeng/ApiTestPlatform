@@ -12,6 +12,7 @@ from module_task.runtime_control import TaskStopRequestedError, is_task_stop_req
 from modules.credential.service.credential_refresh_service import CredentialRefreshService
 from modules.ticket.service.ai.ticket_embedding_service import TicketEmbeddingService
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
+from modules.ticket.service.log_pull.ticket_store_sync_service import TicketStoreSyncService
 from modules.ticket.service.stats.ticket_custom_statistics_service import TicketCustomStatisticsService
 from modules.ticket.service.stats.ticket_statistics_snapshot_service import TicketStatisticsSnapshotService
 from modules.ticket.service.stats.ticket_topic_stats_service import TicketTopicStatsService
@@ -606,6 +607,62 @@ async def refresh_credentials(*args, **kwargs):
     logger.info(
         f"统一凭证刷新任务执行完成 | checked={result['checked']} refreshed={result['refreshed']} "
         f"skipped={result['skipped']} failed={result['failed']}"
+    )
+    return result
+
+
+@register_job("module_task.scheduler_maintenance.sync_store_from_unidata")
+async def sync_store_from_unidata(*args, **kwargs):
+    """
+    门店配置大数据定时同步任务。
+
+    从大数据平台（Unidata）按配置的同步链路拉取门店维表并增量合并进
+    本地门店配置表（ticket_log_pull_store_config）；链路在系统参数
+    ticket.logPull.storeSync 中维护（数据源编码、环境分组、只读 SQL、列映射），
+    所有参数均可选。
+
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | targetName | 字符串 | 否 | 全部启用链路 | 只执行指定名称的同步链路（别名 target_name） |
+
+    **参数示例：**
+
+    ```json
+    {"targetName": "生产门店同步"}
+    ```
+
+    **注意事项：**
+    - 未配置 ticket.logPull.storeSync 或无启用链路时任务直接跳过并记录日志。
+    - 同步语义为按四元组（环境+商户+机构+SAP机构）upsert；大数据中消失的门店
+      默认仅记录日志不删除，链路开启 removeMissing 后才会物理清理。
+    - 查询结果被截断（超过 maxRows）时会在日志中告警，需调大上限或改为分批 SQL。
+    - 单链路失败不影响其他链路，各链路结果见任务日志。
+
+    详细文档：web/public/docs/job_tasks.md 的「门店大数据同步」小节
+    """
+    start_time = time.time()
+    logger.info(f"任务module_task.scheduler_maintenance.sync_store_from_unidata开始执行:{start_time}")
+
+    task_id = int(kwargs.pop("_task_id", 0) or 0)
+    if task_id and is_task_stop_requested(task_id):
+        raise TaskStopRequestedError("任务已手动终止")
+    target_name = str(
+        kwargs.pop("targetName", None) or kwargs.pop("target_name", None) or ""
+    ).strip() or None
+    # 同步链路已异步化：任务注册为协程，由 _execute_job_function 统一 asyncio.run 驱动；
+    # 异步会话必须在同一事件循环内创建和使用，不允许同步 with 持有 AsyncSession。
+    async with AsyncSessionLocal() as db:
+        result = await TicketStoreSyncService.run_store_sync_services(
+            db, trigger_source="scheduler", target_name=target_name
+        )
+    logger.info(
+        f"门店大数据同步任务执行完成 | targets={len(result['targets'])} "
+        f"totalRows={result['totalCount']} trigger={result['triggerSource']}"
+    )
+    logger.info(
+        f"任务module_task.scheduler_maintenance.sync_store_from_unidata执行耗时：{time.time() - start_time}"
     )
     return result
 

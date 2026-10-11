@@ -1,0 +1,248 @@
+"""门店大数据同步子服务：从 Unidata 大数据平台拉取门店维表并 upsert 进本地门店配置表。
+
+执行链路（每条启用的同步链路隔离失败，互不影响）：
+1. 读取 ticket.logPull.storeSync 配置中的启用链路（sourceCode + environment + SQL + 列映射）；
+2. 本地预校验 SQL 只读性，复用 Unidata 网关执行查询（凭证投影、超时与行数上限）；
+3. 按列映射把结果行转换为 store_config 字段字典，构建四元组去重键；
+4. 与本地存量对比后 upsert（新增/更新），removeMissing 开启时按环境清理大数据中已消失的行；
+5. 返回摘要（总行数、新增、更新、失败、移除、耗时），供定时任务日志与手动触发接口使用。
+
+不做业务兜底掩盖数据问题：单行转换失败记入 failedRows 继续处理其余行；
+SQL 执行失败该链路整体失败并抛出带链路名的 ValueError。
+"""
+import time
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from modules.ticket.dao.ticket_log_pull_dao import TicketLogPullDao
+from modules.ticket.entity.do.ticket_log_pull_do import TicketLogPullStoreConfig
+from modules.ticket.service.log_pull import store_config_row_util
+from modules.ticket.service.log_pull.ticket_store_sync_config_service import (
+    StoreSyncTargetModel,
+    TicketStoreSyncConfigService,
+)
+from modules.unidata.service.unidata_gateway_service import UnidataGatewayService
+from modules.unidata.util.unidata_sql_guard import ensure_single_readonly_statement
+from utils.log_util import logger
+
+# 批量提交大小：与门店 Excel 导入保持一致，避免单次事务过大
+STORE_SYNC_BATCH_SIZE = 100
+
+# 分页拉取批数护栏：10000 行/批 × 20 批 = 20 万行保护上限，防止异常配置死循环
+STORE_SYNC_MAX_BATCHES = 20
+
+
+class TicketStoreSyncService:
+    """门店配置大数据同步的业务编排服务。"""
+
+    @classmethod
+    async def run_store_sync_services(
+        cls,
+        db: AsyncSession,
+        *,
+        trigger_source: str,
+        target_name: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        执行门店大数据同步（异步主方法，供定时任务与手动触发接口共用）。
+        :param db: 异步数据库会话
+        :param trigger_source: 触发来源，scheduler / manual
+        :param target_name: 可选链路名过滤，传入后只执行指定名称的链路
+        :return: 执行摘要 {"targets": [...], "totalCount": N, "triggerSource": ...}
+        """
+        targets = await TicketStoreSyncConfigService.load_enabled_targets(db)
+        if target_name:
+            targets = [target for target in targets if target.name == target_name]
+            if not targets:
+                raise ValueError(
+                    f"门店同步链路 '{target_name}' 不存在或未启用，请检查系统参数 ticket.logPull.storeSync"
+                )
+        if not targets:
+            logger.warning(f"门店大数据同步无启用链路，跳过执行: trigger={trigger_source}")
+            return {"targets": [], "totalCount": 0, "triggerSource": trigger_source}
+
+        results: list[dict[str, Any]] = []
+        for target in targets:
+            started_at = time.monotonic()
+            try:
+                summary = await cls._run_single_target(db, target)
+
+            except Exception as exc:
+                # 单链路失败不中断其他链路：记录失败摘要并继续
+                logger.error(f"门店大数据同步链路执行失败: target={target.name} error={type(exc).__name__}: {exc}")
+                results.append(
+                    {
+                        "name": target.name,
+                        "sourceCode": target.source_code,
+                        "environment": target.environment,
+                        "success": False,
+                        "message": str(exc),
+                        "elapsedMs": int((time.monotonic() - started_at) * 1000),
+                    }
+                )
+                continue
+            summary["elapsedMs"] = int((time.monotonic() - started_at) * 1000)
+            results.append(summary)
+            logger.info(
+                f"门店大数据同步链路完成: target={target.name} env={target.environment} "
+                f"total={summary['totalRows']} inserted={summary['insertedCount']} "
+                f"updated={summary['updatedCount']} removed={summary['removedCount']} "
+                f"failed={len(summary['failedRows'])} elapsedMs={summary['elapsedMs']}"
+            )
+        total = sum(
+            item.get("totalRows", 0)
+            for item in results
+            if isinstance(item, dict) and item.get("success")
+        )
+        return {"targets": results, "totalCount": total, "triggerSource": trigger_source}
+
+    @classmethod
+    async def _run_single_target(cls, db: AsyncSession, target: StoreSyncTargetModel) -> dict[str, Any]:
+        """
+        执行单条同步链路：拉取 -> 转换 -> upsert。
+        :param db: 异步数据库会话
+        :param target: 同步链路配置
+        :return: 单链路摘要
+        """
+        rows = await cls._fetch_rows(db, target)
+        summary: dict[str, Any] = {
+            "name": target.name,
+            "sourceCode": target.source_code,
+            "environment": target.environment,
+            "success": True,
+            "message": "",
+            "totalRows": len(rows),
+            "insertedCount": 0,
+            "updatedCount": 0,
+            "removedCount": 0,
+            "failedRows": [],
+        }
+        now = datetime.now()
+
+        # 本地存量一次性载入内存，限定在该环境下对比，避免逐行查库
+        existing_store_map: dict[tuple[str, str, str, str], TicketLogPullStoreConfig] = {}
+        for store in await TicketLogPullDao.list_all_store_configs_async(db):
+            if store.environment != target.environment:
+                continue
+            match_key = store_config_row_util.build_store_config_match_key(store)
+            if any(match_key):
+                existing_store_map[match_key] = store
+
+        seen_keys: set[tuple[str, str, str, str]] = set()
+        for row_index, row in enumerate(rows, 2):
+            try:
+                fields = cls._map_row_fields(row, target.column_mapping)
+                store = store_config_row_util.build_store_config_entity(fields, now, environment=target.environment)
+                match_key = store_config_row_util.build_store_config_match_key(store)
+                if not any(match_key):
+                    raise ValueError("vender_no/org_no/sap_org_no 映射结果均为空，无法落入唯一键")
+                seen_keys.add(match_key)
+                existing = existing_store_map.get(match_key)
+                if existing:
+                    for field in store_config_row_util.STORE_SYNC_FIELDS:
+                        setattr(existing, field, getattr(store, field))
+                    summary["updatedCount"] += 1
+                else:
+                    db.add(store)
+                    existing_store_map[match_key] = store
+                    summary["insertedCount"] += 1
+            except Exception as exc:
+                summary["failedRows"].append({"row": row_index, "reason": str(exc)})
+                logger.warning(f"门店大数据同步-第 {row_index} 行失败: target={target.name} reason={exc}")
+            # 每 BATCH_SIZE 行提交一次，避免会话膨胀
+            if row_index % STORE_SYNC_BATCH_SIZE == 0:
+                await db.commit()
+
+        # 缺失行处理：默认只报告不删除，removeMissing=true 才物理清理
+        missing_keys = [key for key in existing_store_map if key not in seen_keys]
+        if missing_keys and target.remove_missing:
+            for key in missing_keys:
+                store = existing_store_map.pop(key)
+                await db.delete(store)
+                summary["removedCount"] += 1
+            logger.warning(
+                f"门店大数据同步-removeMissing已清理 {summary['removedCount']} 条本地失效门店: "
+                f"target={target.name} env={target.environment}"
+            )
+        elif missing_keys:
+            logger.info(
+                f"门店大数据同步-发现 {len(missing_keys)} 条本地存在而大数据无的门店"
+                f"（removeMissing=false 仅报告不清理）: target={target.name} env={target.environment}"
+            )
+        await db.commit()
+        return summary
+
+    @classmethod
+    async def _fetch_rows(cls, db: AsyncSession, target: StoreSyncTargetModel) -> list[dict[str, Any]]:
+        """
+        通过 Unidata 网关执行链路 SQL 并自动分页返回全部结果行。
+
+        用户 SQL 不写分页；本方法包装为子查询按 LIMIT/OFFSET 循环拉取，
+        直到某批行数小于批大小或达到批数护栏，避免门店维表超过单次
+        10000 行上限时静默截断。
+        :param db: 异步数据库会话（用于读取数据源配置与凭证绑定）
+        :param target: 同步链路配置
+        :return: 结果行列表（dict，键为 SQL 列名）
+        """
+        # 本地预校验：非单条只读语句直接报错，不发起上游请求
+        ensure_single_readonly_statement(target.sql)
+        client, source = await UnidataGatewayService.build_source_client(db, target.source_code)
+        try:
+            all_rows: list[dict[str, Any]] = []
+            batch_size = target.max_rows
+            for batch_index in range(1, STORE_SYNC_MAX_BATCHES + 1):
+                offset = (batch_index - 1) * batch_size
+                paged_sql = cls._wrap_paged_sql(target.sql, batch_size, offset)
+                data = await UnidataGatewayService.execute_query(
+                    client,
+                    source.workbench_code,
+                    paged_sql,
+                    batch_size,
+                    target.timeout_seconds,
+                    target.engine or None,
+                )
+                rows = [row for row in (data.get("rows") or []) if isinstance(row, dict)]
+                all_rows.extend(rows)
+                logger.info(
+                    f"门店大数据同步-分页拉取: target={target.name} batch={batch_index} "
+                    f"offset={offset} rows={len(rows)} accumulated={len(all_rows)}"
+                )
+                if len(rows) < batch_size:
+                    break
+                if batch_index == STORE_SYNC_MAX_BATCHES:
+                    # 达到护栏仍未拉完：显式暴露而不是静默用半份数据 upsert
+                    logger.warning(
+                        f"门店大数据同步-达到分批护栏上限: target={target.name} "
+                        f"batches={STORE_SYNC_MAX_BATCHES} accumulated={len(all_rows)}，"
+                        f"结果可能不完整，请检查 SQL 过滤条件或联系管理员放宽护栏"
+                    )
+        finally:
+            await client.aclose()
+        return all_rows
+
+    @staticmethod
+    def _wrap_paged_sql(sql: str, limit: int, offset: int) -> str:
+        """
+        把用户 SQL 包装为分页子查询。
+        :param sql: 用户原始只读 SQL
+        :param limit: 每批行数
+        :param offset: 偏移量
+        :return: 包装后的 SQL（单条只读语义不变）
+        """
+        return f"SELECT * FROM ({sql}) store_sync_page LIMIT {int(limit)} OFFSET {int(offset)}"
+
+    @staticmethod
+    def _map_row_fields(row: dict[str, Any], column_mapping: dict[str, str]) -> dict[str, Any]:
+        """
+        按列映射把 SQL 结果行转换为 store_config 字段字典。
+        :param row: SQL 结果行（键为列名）
+        :param column_mapping: 列名 -> 字段名映射
+        :return: 字段字典（未映射的列丢弃）
+        """
+        fields: dict[str, Any] = {}
+        for column, field_name in column_mapping.items():
+            if column in row:
+                fields[field_name] = row.get(column)
+        return fields
