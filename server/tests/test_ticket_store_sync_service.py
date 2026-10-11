@@ -278,6 +278,92 @@ def test_wrap_paged_sql_structure():
     assert "OFFSET" not in wrapped
 
 
+def test_validate_lengths_rejects_oversized_field():
+    """行级长度校验：超长字段在构建实体前报出带字段名/实际长度/上限的可读错误（1406 前置拦截）。"""
+    from modules.ticket.service.log_pull.store_config_row_util import validate_store_config_lengths
+
+    oversize_sap = "q" * 49  # 本地 sap_org_no 列上限 30
+    with pytest.raises(ValueError, match=r"SAP机构编号\(sap_org_no\) 长度 49 超出本地上限 30"):
+        validate_store_config_lengths({"sap_org_no": oversize_sap, "org_no": "554718"})
+
+    oversize_name = "測試門店" * 30  # org_name 上限 100，120 超长
+    with pytest.raises(ValueError, match=r"机构名称\(org_name\) 长度 120 超出本地上限 100"):
+        validate_store_config_lengths({"org_name": oversize_name})
+
+    # 未超长与空值不报错
+    validate_store_config_lengths({"sap_org_no": "215087", "org_name": None, "vender_no": ""})
+
+
+def test_build_entity_rejects_oversized_row():
+    """实体构建入口内置长度校验：超长行抛 ValueError 而不是进入会话等待 flush 才爆 1406。"""
+    with pytest.raises(ValueError, match="超出本地上限"):
+        store_config_row_util.build_store_config_entity(
+            {"sap_org_no": "x" * 31}, __import__("datetime").datetime.now(), environment="UAT"
+        )
+
+
+class _RollbackFailingSession:
+    """commit 抛 SQLAlchemyError、rollback 可观察的假会话：模拟超长 1406 触发的提交失败。"""
+
+    def __init__(self):
+        self.rollback_count = 0
+        self.commit_count = 0
+
+    def add(self, obj):
+        pass
+
+    async def delete(self, obj):
+        pass
+
+    async def rollback(self):
+        self.rollback_count += 1
+
+    async def commit(self):
+        from sqlalchemy.exc import DataError
+
+        self.commit_count += 1
+        # 按 sqlalchemy 真实形态构造：SQL 在 statement 位、驱动原始错误在 orig
+        raise DataError(
+            "INSERT INTO ticket_log_pull_store_config (id, environment) VALUES (%s, %s)",
+            {"id": 1, "environment": "UAT"},
+            Exception("(1406, \"Data too long for column 'sap_org_no' at row 1\")"),
+        )
+
+
+async def test_run_sync_rollback_isolates_commit_failure(monkeypatch):
+    """批次提交失败：回滚会话、链路整体失败且消息为可读原因（无 SQL 堆栈）。"""
+    rows = [{"org_no": str(i), "sap_org_no": f"s{i}", "vender_no": "V1"} for i in range(5)]
+    session = _RollbackFailingSession()
+    _patch_targets(monkeypatch, [_target()])
+    _patch_fetch(monkeypatch, rows)
+    _patch_existing(monkeypatch, [])
+
+    result = await TicketStoreSyncService.run_store_sync_services(session, trigger_source="manual")
+    summary = result["targets"][0]
+    assert summary["success"] is False
+    assert "1406" in summary["message"]
+    assert "Data too long" in summary["message"]
+    assert "[SQL:" not in summary["message"]
+    assert session.rollback_count >= 1
+
+
+def test_readable_error_strips_pending_rollback_wrapper():
+    """PendingRollbackError 转译：提取 Original exception 之后的驱动原因，剥掉 SQL 与 Background 段。"""
+    raw = (
+        "This Session's transaction has been rolled back due to a previous exception during flush. "
+        "To begin a new transaction with this Session, first issue Session.rollback(). "
+        "Original exception was: (pymysql.err.DataError) (1406, \"Data too long for column 'sap_org_no' at row 1\") "
+        "[SQL: INSERT INTO ticket_log_pull_store_config (id, environment) VALUES (%s, %s)]\n"
+        "(Background on this error at: https://sqlalche.me/e/20/9h9h)"
+    )
+    readable = TicketStoreSyncService._readable_error(Exception(raw))
+    assert "Data too long for column 'sap_org_no'" in readable
+    assert "Original exception" not in readable
+    assert "INSERT INTO" not in readable
+    assert "Background" not in readable
+    assert "\n" not in readable
+
+
 async def test_fetch_rows_pages_until_short_batch(monkeypatch):
     """累计递增拉取：第一批满批、第二批返回数小于累计上限则停止，客户端切片去重前缀。"""
     calls: list[dict] = []

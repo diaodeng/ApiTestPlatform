@@ -157,16 +157,76 @@ def parse_int_value(value: Any, default: int = 0) -> int:
         return default
 
 
+# 门店配置字符列长度上限（与 TicketLogPullStoreConfig 的 String(n) 定义一一对应）。
+# 大数据同步/Excel 导入在构建实体前按此表预校验，超长行直接计为失败行：
+# 否则超长数据会潜伏到批量提交 flush 阶段才抛 pymysql 1406 DataError，
+# 导致整批回滚、会话进入 pending-rollback，后续所有操作都报堆栈级的 PendingRollbackError。
+STORE_CONFIG_COLUMN_LENGTHS: dict[str, int] = {
+    "environment": 50,
+    "group_no": 30,
+    "vender_no": 30,
+    "region_no": 30,
+    "org_no": 30,
+    "org_name": 100,
+    "sap_org_no": 30,
+    "platform_no": 10,
+    "parent_org_no": 30,
+    "company_no": 20,
+    "city_no": 10,
+    "biz_type_no": 10,
+    "language_desc": 50,
+}
+
+# 需要进入长度校验的字段中文名，用于失败原因可读化
+_STORE_FIELD_LABELS: dict[str, str] = {
+    "environment": "环境分组",
+    "group_no": "集团编号",
+    "vender_no": "商户编号",
+    "region_no": "区域编号",
+    "org_no": "机构编号",
+    "org_name": "机构名称",
+    "sap_org_no": "SAP机构编号",
+    "platform_no": "会员渠道编号",
+    "parent_org_no": "上级机构编号",
+    "company_no": "所属公司代码",
+    "city_no": "城市编号",
+    "biz_type_no": "业态编号",
+    "language_desc": "默认语言",
+}
+
+
+def validate_store_config_lengths(row: dict[str, Any]) -> None:
+    """
+    校验字段字典中字符列的长度是否超出本地表列上限，超长直接抛出带字段名和实际长度的错误。
+    在构建实体前调用（Excel 导入与大数据同步共用），把数据库 1406 DataError 提前转为可读失败原因。
+    :param row: 字段字典（键为 store_config 字段名）
+    :raises ValueError: 任一字段超长时抛出，消息形如 "SAP机构编号(sap_org_no) 长度 49 超出上限 30"
+    """
+    for field, max_length in STORE_CONFIG_COLUMN_LENGTHS.items():
+        value = row.get(field)
+        if value is None:
+            continue
+        text = str(value).strip()
+        if len(text) > max_length:
+            label = _STORE_FIELD_LABELS.get(field, field)
+            raise ValueError(
+                f"{label}({field}) 长度 {len(text)} 超出本地上限 {max_length}，"
+                f"值示例：{text[:20]}"
+            )
+
+
 def build_store_config_entity(
     row: dict[str, Any], now: datetime, *, environment: str = ""
 ) -> TicketLogPullStoreConfig:
     """
     根据字段字典构建门店配置实体（导入行与大数据同步行共用）。
+    构建前先做字符列长度预校验，超长行在进入会话前就报可读错误。
     :param row: 字段字典（键为 store_config 字段名）
     :param now: 当前时间，created/modifid 缺失时的兜底值
     :param environment: 环境分组 key，本次构建归属的环境
     :return: 门店配置实体
     """
+    validate_store_config_lengths(row)
     return TicketLogPullStoreConfig(
         environment=str(environment or "").strip(),
         group_no=cell_text(row.get("group_no")),

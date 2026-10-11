@@ -900,12 +900,18 @@ function handleStoreSyncFromUnidata() {
       if (!item.success) {
         return `${item.name}: 失败（${item.message || '未知原因'}）`
       }
-      return `${item.name}: 新增 ${item.insertedCount ?? 0}、更新 ${item.updatedCount ?? 0}、移除 ${item.removedCount ?? 0}、失败 ${(item.failedRows || []).length}`
+      const failedRows = (item.failedRows || [])
+      const rowHint = failedRows.length
+        ? `；失败行示例：${failedRows.slice(0, 3).map(row => `第${row.row}行 ${row.reason}`).join('；')}`
+        : ''
+      return `${item.name}: 新增 ${item.insertedCount ?? 0}、更新 ${item.updatedCount ?? 0}、移除 ${item.removedCount ?? 0}、失败 ${failedRows.length}${rowHint}`
     })
     proxy.$modal.alert(detail.length ? detail.join('\n') : '同步完成，无链路结果')
     loadStoreConfigList()
-  }).catch(() => {
-    proxy.$modal.msgError('门店大数据同步失败，详情见后端日志')
+  }).catch(error => {
+    // 拦截器已对 code 500/601 弹出后端返回的可读 msg，这里只在无 msg 时兜底，避免覆盖真实原因
+    const reason = error && error.message ? error.message : ''
+    proxy.$modal.msgError(reason || '门店大数据同步失败，详情见后端日志')
   }).finally(() => {
     storeSyncing.value = false
   })
