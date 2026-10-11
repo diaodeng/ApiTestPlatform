@@ -9,6 +9,8 @@
         <text class="picker-value" :class="{ disabled: !engineLabels.length }">{{ engineLabel }} ▾</text>
       </picker>
       <text class="toolbar-link" @click="settingsVisible = !settingsVisible">设置</text>
+      <text class="toolbar-link" @click="openBrowser">库表</text>
+      <text class="toolbar-link" @click="openHistory">历史</text>
       <text class="toolbar-link" @click="openSnippets">常用SQL</text>
     </view>
 
@@ -121,15 +123,14 @@
                   @click="copyCell(col.name)"
                 >{{ col.name }}<text class="cell-type">{{ col.type ? ` ${col.type}` : '' }}</text></text>
               </view>
-              <!-- 数据行（分批渲染：首批 50 行，触底点加载更多） -->
-              <view v-for="(row, rowIndex) in visibleRows" :key="rowIndex" class="table-row" :class="{ 'row-odd': rowIndex % 2 === 1 }">
+              <!-- 数据行（分批渲染：首批 50 行，触底点加载更多）；单元格单行截断，点行弹出完整内容 -->
+              <view v-for="(row, rowIndex) in visibleRows" :key="rowIndex" class="table-row" :class="{ 'row-odd': rowIndex % 2 === 1 }" @click="openRowDetail(row, rowIndex)">
                 <text class="table-cell cell-index">{{ rowIndex + 1 }}</text>
                 <text
                   v-for="col in visibleColumns"
                   :key="col.name"
-                  class="table-cell"
+                  class="table-cell cell-ellipsis"
                   :class="`font-${resultFontLevel}`"
-                  @click="copyCell(row[col.name])"
                 >{{ formatCell(row[col.name]) }}</text>
               </view>
             </view>
@@ -143,6 +144,81 @@
           <text>本次查询无返回列（行数 {{ queryResult.rowCount }}）</text>
         </view>
       </scroll-view>
+    </view>
+
+    <!-- ===== 库/表 浏览抽屉（两级懒加载：库→表分块；点表插入查询模板） ===== -->
+    <view v-if="browserVisible" class="drawer-mask" @click="browserVisible = false">
+      <view class="drawer" @click.stop>
+        <view class="drawer-head">
+          <text class="drawer-title">库 / 表浏览</text>
+          <view class="drawer-head-actions">
+            <text class="scope-toggle" @click="reloadDatabases">刷新</text>
+            <text class="action-link" @click="browserVisible = false">关闭</text>
+          </view>
+        </view>
+        <view class="browser-filter-row">
+          <input
+            v-model="dbKeyword"
+            class="form-input"
+            placeholder="过滤库名"
+            placeholder-class="var-placeholder"
+          />
+        </view>
+        <scroll-view class="drawer-scroll" scroll-y>
+          <view v-if="databasesLoading" class="drawer-empty"><text>库清单加载中…</text></view>
+          <view v-else-if="!filteredDatabases.length" class="drawer-empty"><text>无权限库（或过滤后无匹配）</text></view>
+          <view v-for="db in filteredDatabases" :key="db.name" class="db-node">
+            <!-- 库节点：点击展开/收起表清单 -->
+            <view class="db-row" @click="toggleDatabase(db)">
+              <text class="db-arrow">{{ expandedDb === db.name ? '▾' : '▸' }}</text>
+              <text class="db-name">{{ db.name }}</text>
+              <text v-if="db.layer && db.layer !== 'stable'" class="db-layer">{{ db.layer }}</text>
+            </view>
+            <!-- 表清单（懒加载）：点表插入 SELECT 模板 -->
+            <view v-if="expandedDb === db.name" class="table-list">
+              <view v-if="tablesLoading" class="table-loading"><text>表清单加载中…</text></view>
+              <view v-else-if="!tables.length" class="table-loading"><text>该库下无表（或无权限）</text></view>
+              <view v-for="table in tables" :key="table.name" class="table-row-item" @click="insertTableTemplate(table)">
+                <view class="table-item-main">
+                  <text class="table-item-name">{{ table.tableName || table.name }}</text>
+                  <text v-if="table.chineseName" class="table-item-cn">{{ table.chineseName }}</text>
+                </view>
+                <text class="table-item-insert">插入模板</text>
+              </view>
+              <view v-if="hasMoreTables" class="table-more" @click="loadMoreTables">
+                <text>{{ tablesLoadingMore ? '加载中…' : `加载更多表（剩 ${totalTables - tables.length}）` }}</text>
+              </view>
+            </view>
+          </view>
+        </scroll-view>
+      </view>
+    </view>
+
+    <!-- ===== 执行历史抽屉（本机最近 200 条；点条目回填 SQL） ===== -->
+    <view v-if="historyVisible" class="drawer-mask" @click="historyVisible = false">
+      <view class="drawer" @click.stop>
+        <view class="drawer-head">
+          <text class="drawer-title">执行历史（本机）</text>
+          <view class="drawer-head-actions">
+            <text v-if="queryHistory.length" class="action-link danger" @click="clearHistory">清空</text>
+            <text class="action-link" @click="historyVisible = false">关闭</text>
+          </view>
+        </view>
+        <scroll-view class="drawer-scroll" scroll-y>
+          <view v-if="!queryHistory.length" class="drawer-empty"><text>暂无执行历史，执行一次查询后自动记录（仅保存在本机）</text></view>
+          <view v-for="(item, index) in queryHistory" :key="index" class="history-item" @click="applyHistorySql(item)">
+            <view class="history-head">
+              <text class="history-status" :class="item.ok ? 'ok' : 'fail'">{{ item.ok ? '成功' : '失败' }}</text>
+              <text class="history-time">{{ item.time }}</text>
+            </view>
+            <text class="history-meta">
+              {{ [item.rowCount != null ? `行数 ${item.rowCount}` : '', item.elapsedMs != null ? `${item.elapsedMs}ms` : '', item.source, item.engine].filter(Boolean).join(' · ') }}
+            </text>
+            <text class="history-sql">{{ item.sql }}</text>
+            <text v-if="item.error" class="history-error">{{ item.error }}</text>
+          </view>
+        </scroll-view>
+      </view>
     </view>
 
     <!-- ===== 常用 SQL 抽屉 ===== -->
@@ -169,6 +245,28 @@
               <text class="action-link" @click="editSnippet(item)">编辑</text>
               <text class="action-link danger" @click="removeSnippet(item)">删除</text>
             </view>
+          </view>
+        </scroll-view>
+      </view>
+    </view>
+
+    <!-- ===== 行详情弹层（点结果行弹出：字段名 + 完整值列表，值可复制） ===== -->
+    <view v-if="rowDetailVisible" class="drawer-mask" @click="rowDetailVisible = false">
+      <view class="drawer drawer-row-detail" @click.stop>
+        <view class="drawer-head">
+          <text class="drawer-title">第 {{ rowDetail.rowIndex + 1 }} 行 · {{ rowDetail.rows.length }} 个字段</text>
+          <view class="drawer-head-actions">
+            <text class="scope-toggle" @click="copyRowDetail">复制整行</text>
+            <text class="action-link" @click="rowDetailVisible = false">关闭</text>
+          </view>
+        </view>
+        <scroll-view class="drawer-scroll" scroll-y>
+          <view v-for="item in rowDetail.rows" :key="item.name" class="rowdetail-item" @click="copyCell(item.value)">
+            <view class="rowdetail-head">
+              <text class="rowdetail-name">{{ item.name }}</text>
+              <text v-if="item.type" class="rowdetail-type">{{ item.type }}</text>
+            </view>
+            <text class="rowdetail-value" selectable>{{ item.display }}</text>
           </view>
         </scroll-view>
       </view>
@@ -212,13 +310,22 @@
  * - 错误转译：中文结论 + 建议（与 web/unidataErrorTips 同规则），原始错误可展开复制；
  * - 常用 SQL：列表（我的/全部用户）、使用（回填编辑器，模板变量保留）、保存/编辑/删除。
  *
- * 与 web 端的有意差异（移动场景裁剪）：库表浏览树、SQL 补全/格式化、Excel/CSV 导出、
+ * 二期能力：
+ * - 库/表浏览抽屉：权限库清单（按库名过滤）→ 库下表分块懒加载（每块 200），
+ *   点表把 `SELECT * FROM 库.表 LIMIT 10` 模板插入编辑器（字段级浏览在移动端不做，
+ *   表全名复制走长按/点击单元格复制的既有交互）；
+ * - 执行历史抽屉：本机最近 200 条（服务作用域隔离），点条目回填 SQL（不自动执行）。
+ *
+ * 与 web 端的有意差异（移动场景裁剪）：字段级树浏览、SQL 补全/格式化、Excel/CSV 导出、
  * 大批量导出任务不做——写 SQL 以「存为常用 → 填变量 → 执行」的模板复用为主。
  */
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import {
   listUnidataSources,
   listUnidataEngines,
+  listUnidataDatabases,
+  listUnidataTables,
+  listUnidataTableColumns,
   executeUnidataQuery,
   listUnidataSqlSnippets,
   createUnidataSqlSnippet,
@@ -227,6 +334,7 @@ import {
 } from '../../api/unidata'
 import { extractSqlVariables, validateSqlTemplate, applySqlVariables, validateReadonlySql } from '../../utils/unidata-sql'
 import { describeUnidataError } from '../../utils/unidata-error-tips'
+import { loadQueryHistory, pushQueryHistory, clearQueryHistory } from '../../utils/unidata-history'
 import { copyText } from '../../utils/clipboard'
 import { getScopedStorageObject, setScopedStorageObject } from '../../utils/storage'
 import { logError } from '../../utils/logger'
@@ -516,6 +624,7 @@ async function runQuery() {
   errorRawVisible.value = false
   queryResult.value = null
   startElapsed()
+  const startedAt = Date.now()
   try {
     const res = await executeUnidataQuery(activeSource.value, {
       sql: finalSql,
@@ -529,10 +638,29 @@ async function runQuery() {
     if (!result.columns || !result.columns.length) {
       uni.showToast({ title: `执行完成，无返回列（行数 ${result.rowCount || 0}）`, icon: 'none' })
     }
+    // 记录成功历史（SQL 存最终执行文本，便于回填复跑）
+    pushQueryHistory({
+      ok: true,
+      sql: finalSql,
+      source: activeSource.value,
+      engine: activeEngine.value || '',
+      rowCount: result.rowCount ?? null,
+      elapsedMs: result.elapsedMs ?? Date.now() - startedAt
+    })
   } catch (err) {
     queryError.value = (err && err.message) || '查询失败'
     errorInfo.value = describeUnidataError(queryError.value)
     logError('unidata', `SQL 执行失败：${queryError.value.slice(0, 200)}`)
+    // 记录失败历史（错误摘要 200 字，与本地存储条目口径一致）
+    pushQueryHistory({
+      ok: false,
+      sql: finalSql,
+      source: activeSource.value,
+      engine: activeEngine.value || '',
+      rowCount: null,
+      elapsedMs: Date.now() - startedAt,
+      error: queryError.value
+    })
   } finally {
     stopElapsed()
     executing.value = false
@@ -841,6 +969,221 @@ function removeSnippet(item) {
   })
 }
 
+// ===== 库/表浏览抽屉（二期） =====
+/** 抽屉可见性 */
+const browserVisible = ref(false)
+/** 权限库清单（全部，过滤在本地做） */
+const databases = ref([])
+const databasesLoading = ref(false)
+/** 库名过滤关键字 */
+const dbKeyword = ref('')
+/** 当前展开的库名（单开：同一时间只展开一个库，避免长清单全展开卡顿） */
+const expandedDb = ref('')
+/** 展开库下的表清单（分块） */
+const tables = ref([])
+const tablesLoading = ref(false)
+const tablesLoadingMore = ref(false)
+/** 展开库下的表总数（判断还有没有下一块） */
+const totalTables = ref(0)
+/** 表分块大小（与 web 端 TABLE_CHUNK 一致；后端分页上限 1000） */
+const TABLE_CHUNK = 200
+
+/** 按关键字过滤后的库清单（库名包含即命中，不区分大小写） */
+const filteredDatabases = computed(() => {
+  const kw = dbKeyword.value.trim().toLowerCase()
+  if (!kw) return databases.value
+  return databases.value.filter((db) => String(db.name || '').toLowerCase().includes(kw))
+})
+
+/** 展开库是否还有未加载的表 */
+const hasMoreTables = computed(() => tables.value.length < totalTables.value)
+
+/**
+ * 打开库表浏览抽屉并加载库清单。
+ */
+function openBrowser() {
+  browserVisible.value = true
+  if (!databases.value.length) {
+    loadDatabases()
+  }
+}
+
+/**
+ * 重新加载库清单（顶部刷新按钮；清空展开态与表清单）。
+ */
+function reloadDatabases() {
+  expandedDb.value = ''
+  tables.value = []
+  totalTables.value = 0
+  loadDatabases()
+}
+
+/**
+ * 加载权限库清单（切换数据源后首次打开时重新拉取）。
+ */
+async function loadDatabases() {
+  if (!activeSource.value) {
+    uni.showToast({ title: '请先选择数据源', icon: 'none' })
+    return
+  }
+  if (databasesLoading.value) return
+  databasesLoading.value = true
+  try {
+    const res = await listUnidataDatabases(activeSource.value)
+    databases.value = (res && res.data) || []
+    // 数据源变化后旧库表清单不再适用，清空
+    tables.value = []
+    totalTables.value = 0
+  } catch (err) {
+    // request 封装已 toast
+  } finally {
+    databasesLoading.value = false
+  }
+}
+
+/**
+ * 展开/收起库节点：展开时懒加载该库下第一块表清单。
+ * @param {object} db 库条目 { name, layer }
+ */
+function toggleDatabase(db) {
+  if (expandedDb.value === db.name) {
+    expandedDb.value = ''
+    return
+  }
+  expandedDb.value = db.name
+  tables.value = []
+  totalTables.value = 0
+  loadTables(db.name, 1)
+}
+
+/**
+ * 拉取指定库的表清单分页并填充（pageNo 从 1 开始）。
+ * @param {string} dbName 库名
+ * @param {number} pageNo 页码
+ */
+async function loadTables(dbName, pageNo) {
+  const loadingRef = pageNo === 1 ? tablesLoading : tablesLoadingMore
+  if (loadingRef.value) return
+  loadingRef.value = true
+  try {
+    const res = await listUnidataTables(activeSource.value, {
+      dbName,
+      pageNo,
+      pageSize: TABLE_CHUNK
+    })
+    const data = (res && res.data) || {}
+    const rows = data.rows || []
+    tables.value = pageNo === 1 ? rows : [...tables.value, ...rows]
+    totalTables.value = data.total || tables.value.length
+  } catch (err) {
+    // request 封装已 toast
+  } finally {
+    if (pageNo === 1) tablesLoading.value = false
+    else tablesLoadingMore.value = false
+  }
+}
+
+/**
+ * 加载更多表（下一块追加）。
+ */
+function loadMoreTables() {
+  if (!expandedDb.value || tablesLoadingMore.value) return
+  const pageNo = Math.floor(tables.value.length / TABLE_CHUNK) + 1
+  loadTables(expandedDb.value, pageNo)
+}
+
+/**
+ * 把表查询模板插入编辑器（与 web 端 insertTableToSql 同语义）：
+ * 编辑器为空直接替换，否则追加到末尾（空一行分隔）。
+ * @param {object} table 表条目 { name(db.table), tableName }
+ */
+function insertTableTemplate(table) {
+  const template = `SELECT *\nFROM ${table.name}\nLIMIT 10`
+  if (!sqlText.value.trim()) {
+    sqlText.value = template
+  } else {
+    sqlText.value = `${sqlText.value.replace(/\s+$/, '')}\n\n${template}\n`
+  }
+  browserVisible.value = false
+  uni.showToast({ title: '已插入查询模板', icon: 'none' })
+}
+
+// ===== 执行历史抽屉（二期） =====
+/** 抽屉可见性 */
+const historyVisible = ref(false)
+/** 执行历史（新的在前，最多 200 条） */
+const queryHistory = ref([])
+
+/**
+ * 打开执行历史抽屉并加载本地记录。
+ */
+function openHistory() {
+  historyVisible.value = true
+  queryHistory.value = loadQueryHistory()
+}
+
+/**
+ * 回填历史 SQL 到编辑器（不自动执行）；变量值若曾有记忆会自动带回。
+ * @param {object} item 历史条目
+ */
+function applyHistorySql(item) {
+  if (!item || !item.sql) return
+  sqlText.value = item.sql
+  historyVisible.value = false
+  uni.showToast({ title: '已回填编辑器', icon: 'none' })
+}
+
+/**
+ * 清空执行历史（二次确认）。
+ */
+function clearHistory() {
+  uni.showModal({
+    title: '清空执行历史',
+    content: '将删除本机保存的全部执行记录，确定继续吗？',
+    success: (res) => {
+      if (!res.confirm) return
+      clearQueryHistory()
+      queryHistory.value = []
+      uni.showToast({ title: '已清空', icon: 'none' })
+    }
+  })
+}
+
+// ===== 行详情弹层（点结果行查看字段完整内容） =====
+/** 弹层可见性 */
+const rowDetailVisible = ref(false)
+/** 当前查看的行：{ rowIndex, rows: [{ name, type, value, display }] } */
+const rowDetail = ref({ rowIndex: 0, rows: [] })
+
+/**
+ * 打开行详情弹层：把该行每个字段整理成 名称/类型/原始值/展示文本 结构。
+ * 大内容（扩展字段 JSON、长文本）在弹层里完整可读（可滚动），点单字段复制。
+ * @param {object} row 行数据对象（key=列名）
+ * @param {number} rowIndex 行号（0 起，展示 +1）
+ */
+function openRowDetail(row, rowIndex) {
+  const rows = visibleColumns.value.map((col) => {
+    const raw = row[col.name]
+    return {
+      name: col.name,
+      type: col.type || '',
+      value: raw,
+      display: formatCell(raw)
+    }
+  })
+  rowDetail.value = { rowIndex, rows }
+  rowDetailVisible.value = true
+}
+
+/**
+ * 复制整行（TSV：表头 + 该行值，与「复制结果」单行口径一致）。
+ */
+function copyRowDetail() {
+  const { rows } = rowDetail.value
+  if (!rows.length) return
+  copyText(`${rows.map((item) => item.name).join('\t')}\n${rows.map((item) => item.display).join('\t')}`)
+}
+
 // ===== 生命周期 =====
 onMounted(() => {
   restoreDraft()
@@ -1138,7 +1481,10 @@ onUnmounted(() => {
   padding: 14rpx 16rpx;
   font-size: 24rpx;
   color: #606266;
-  word-break: break-all;
+  /* 单行截断：扩展字段/长 JSON 不换行撑高行，完整内容点行弹详情查看 */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   line-height: 1.4;
 }
 .cell-index {
@@ -1303,5 +1649,182 @@ onUnmounted(() => {
   display: block;
   text-align: center;
   margin: 28rpx;
+}
+
+/* ===== 库/表浏览抽屉（二期） ===== */
+.browser-filter-row {
+  padding: 16rpx 28rpx 8rpx;
+}
+.db-node {
+  border-bottom: 1rpx solid #f5f6fa;
+}
+.db-row {
+  display: flex;
+  align-items: center;
+  padding: 20rpx 28rpx;
+}
+.db-arrow {
+  width: 40rpx;
+  font-size: 24rpx;
+  color: #909399;
+}
+.db-name {
+  flex: 1;
+  font-size: 28rpx;
+  color: #303133;
+  font-weight: 600;
+  word-break: break-all;
+}
+.db-layer {
+  font-size: 20rpx;
+  color: #e6a23c;
+  padding: 2rpx 10rpx;
+  background-color: #fdf6ec;
+  border-radius: 6rpx;
+  margin-left: 12rpx;
+}
+.table-list {
+  padding: 0 28rpx 12rpx 68rpx;
+  background-color: #fafbfc;
+}
+.table-loading {
+  padding: 16rpx 0;
+}
+.table-loading text {
+  font-size: 24rpx;
+  color: #c0c4cc;
+}
+.table-row-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16rpx 20rpx;
+  margin-bottom: 8rpx;
+  background-color: #ffffff;
+  border-radius: 10rpx;
+}
+.table-item-main {
+  flex: 1;
+  min-width: 0;
+}
+.table-item-name {
+  display: block;
+  font-size: 26rpx;
+  color: #303133;
+  word-break: break-all;
+}
+.table-item-cn {
+  display: block;
+  margin-top: 4rpx;
+  font-size: 22rpx;
+  color: #909399;
+}
+.table-item-insert {
+  flex-shrink: 0;
+  margin-left: 16rpx;
+  font-size: 24rpx;
+  color: #409eff;
+  padding: 8rpx 18rpx;
+  background-color: #f0f7ff;
+  border-radius: 8rpx;
+}
+.table-more {
+  padding: 16rpx 0;
+  text-align: center;
+}
+.table-more text {
+  font-size: 24rpx;
+  color: #409eff;
+}
+
+/* ===== 执行历史抽屉（二期） ===== */
+.history-item {
+  padding: 20rpx 28rpx;
+  border-bottom: 1rpx solid #f5f6fa;
+}
+.history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.history-status {
+  font-size: 24rpx;
+  font-weight: 600;
+  padding: 2rpx 14rpx;
+  border-radius: 6rpx;
+}
+.history-status.ok {
+  color: #67c23a;
+  background-color: #f0f9eb;
+}
+.history-status.fail {
+  color: #f56c6c;
+  background-color: #fef0f0;
+}
+.history-time {
+  font-size: 22rpx;
+  color: #909399;
+}
+.history-meta {
+  display: block;
+  margin-top: 8rpx;
+  font-size: 22rpx;
+  color: #909399;
+}
+.history-sql {
+  display: block;
+  margin-top: 8rpx;
+  font-size: 22rpx;
+  color: #606266;
+  font-family: 'Courier New', Courier, monospace;
+  word-break: break-all;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-lines: 3;
+}
+.history-error {
+  display: block;
+  margin-top: 6rpx;
+  font-size: 22rpx;
+  color: #f56c6c;
+  word-break: break-all;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-lines: 2;
+}
+
+/* ===== 行详情弹层（二期增补：字段完整内容查看） ===== */
+.drawer-row-detail {
+  height: 80vh;
+}
+.rowdetail-item {
+  padding: 18rpx 28rpx;
+  border-bottom: 1rpx solid #f5f6fa;
+}
+.rowdetail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.rowdetail-name {
+  font-size: 26rpx;
+  color: #303133;
+  font-weight: 600;
+  word-break: break-all;
+}
+.rowdetail-type {
+  flex-shrink: 0;
+  margin-left: 16rpx;
+  font-size: 20rpx;
+  color: #909399;
+}
+.rowdetail-value {
+  display: block;
+  margin-top: 8rpx;
+  font-size: 24rpx;
+  color: #606266;
+  font-family: 'Courier New', Courier, monospace;
+  word-break: break-all;
+  line-height: 1.5;
 }
 </style>

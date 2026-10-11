@@ -2,7 +2,7 @@
  * 大数据查询（Unidata）相关 API。
  * 后端接口：server/modules/unidata/controller/unidata_controller.py（/unidata 前缀，仅登录校验），
  * 与 web 端「大数据查询」页面（web/src/api/unidata/index.js）同一套后端契约。
- * App 端一期使用：数据源下拉 / 引擎探测 / 只读 SQL 执行 / 常用 SQL 列表；
+ * App 端使用：数据源下拉 / 引擎探测 / 权限库表浏览 / 只读 SQL 执行 / 常用 SQL 列表；
  * 导出（Excel/CSV/大批量任务）不在 App 端提供，统一到 web 端操作。
  */
 import { get, post, put, request } from '../utils/request'
@@ -23,6 +23,35 @@ export function listUnidataSources() {
  */
 export function listUnidataEngines(sourceCode, refresh = false) {
   return get(`/unidata/sources/${sourceCode}/engines`, { refresh })
+}
+
+/**
+ * 权限驱动的库清单（以当前账号表权限去重，附分层与授权信息）。
+ * @param {string} sourceCode 数据源编码
+ * @returns {Promise<object>} data: [{ name, layer, authTypes, wildcard }]
+ */
+export function listUnidataDatabases(sourceCode) {
+  return get(`/unidata/sources/${sourceCode}/databases`)
+}
+
+/**
+ * 库下表清单（支持表名/中文名关键字过滤与分页；分页为网关本地分页，上限 1000）。
+ * @param {string} sourceCode 数据源编码
+ * @param {object} query { dbName, keyword?, pageNo, pageSize }
+ * @returns {Promise<object>} data: { total, rows: [{ name(db.table), tableName, chineseName, comment, owner }] }
+ */
+export function listUnidataTables(sourceCode, query) {
+  return get(`/unidata/sources/${sourceCode}/tables`, query)
+}
+
+/**
+ * 表字段清单（字段名/类型/备注）。
+ * @param {string} sourceCode 数据源编码
+ * @param {string} tableFullName 表全名 db.table
+ * @returns {Promise<object>} data: [{ name, type, comment }]
+ */
+export function listUnidataTableColumns(sourceCode, tableFullName) {
+  return get(`/unidata/sources/${sourceCode}/table-columns`, { tableFullName })
 }
 
 /**
