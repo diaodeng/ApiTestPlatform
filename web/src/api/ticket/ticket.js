@@ -626,6 +626,42 @@ export function importTicketLogPullStoreConfigs(data) {
   });
 }
 
+// 手动触发门店大数据同步（从 Unidata 拉取门店维表合并进本地配置）
+export function syncStoreConfigsFromUnidata() {
+  return request({
+    url: '/ticket/log-pull/store-configs/sync-from-unidata',
+    method: 'post',
+    headers: {
+      repeatSubmit: false,
+    },
+  });
+}
+
+// 读取门店大数据同步配置（可视化配置页回显）
+export function getStoreSyncConfig() {
+  return request({ url: '/ticket/log-pull/store-sync-config', method: 'get' });
+}
+
+// 保存门店大数据同步配置（覆盖式）
+export function saveStoreSyncConfig(data) {
+  return request({
+    url: '/ticket/log-pull/store-sync-config',
+    method: 'put',
+    data,
+    headers: { repeatSubmit: false },
+  });
+}
+
+// 门店同步配置"测试查询"：执行 SQL LIMIT 5 返回样本列名与行
+export function previewStoreSyncConfig(data) {
+  return request({
+    url: '/ticket/log-pull/store-sync-config/preview',
+    method: 'post',
+    data,
+    headers: { repeatSubmit: false },
+  });
+}
+
 // 查询项目商家映射列表
 export function listTicketLogPullProjectVendorMaps(query) {
   return request({

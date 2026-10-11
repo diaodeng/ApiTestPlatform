@@ -28,6 +28,8 @@ from modules.ticket.entity.vo.ticket_log_pull_vo import (
     TicketLogPullQueryModel,
     TicketLogPullStorageConfigModel,
     TicketLogPullStoreConfigQueryModel,
+    TicketLogPullStoreSyncConfigSaveModel,
+    TicketLogPullStoreSyncPreviewModel,
     TicketLogSearchRequestModel,
     TicketLogSearchTimeRequestModel,
 )
@@ -37,6 +39,8 @@ from modules.ticket.service.log_pull.ticket_log_memory_metrics_service import (
 from modules.ticket.service.log_pull.ticket_log_prepare_progress_service import TicketLogPrepareProgressService
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from modules.ticket.service.log_pull.ticket_log_service import LogService
+from modules.ticket.service.log_pull.ticket_store_sync_config_service import TicketStoreSyncConfigService
+from modules.ticket.service.log_pull.ticket_store_sync_service import TicketStoreSyncService
 from utils.log_util import logger
 from utils.response_util import ResponseUtil
 
@@ -736,6 +740,121 @@ async def import_ticket_log_pull_store_configs(
             if result.is_success
             else ResponseUtil.failure(msg=result.message)
         )
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketLogPullController.post(
+    "/log-pull/store-configs/sync-from-unidata",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:logpull:config"))],
+)
+@log_decorator(title="门店大数据同步", business_type=0)
+async def sync_ticket_log_pull_store_configs_from_unidata(
+    request: Request,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """
+    手动触发门店大数据同步接口。
+
+    复用定时任务同一链路：按 ticket.logPull.storeSync 中启用的同步链路，
+    从大数据平台拉取门店维表并增量合并进本地门店配置表。
+
+    :param request: 请求对象
+    :param query_db: 数据库会话
+    :param current_user: 当前登录用户
+    :return: 各链路同步摘要
+    """
+    try:
+        result = await TicketStoreSyncService.run_store_sync_services(query_db, trigger_source="manual")
+        if not result.get("targets"):
+            return ResponseUtil.failure(msg="未配置门店同步链路，请先在系统参数 ticket.logPull.storeSync 中维护")
+        failed = [item for item in result["targets"] if not item.get("success")]
+        if failed:
+            failed_reason = "；".join(f"{item.get('name')}: {item.get('message')}" for item in failed)
+            return ResponseUtil.failure(msg=failed_reason[:300], data=result)
+        return ResponseUtil.success(data=result, msg="门店大数据同步完成")
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketLogPullController.get(
+    "/log-pull/store-sync-config",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:logpull:config"))],
+)
+async def get_ticket_log_pull_store_sync_config(
+    request: Request,
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """
+    读取门店大数据同步配置接口（可视化配置页回显）。
+    :param request: 请求对象
+    :param query_db: 数据库会话
+    :return: {"targets": [...]} 原始配置条目
+    """
+    try:
+        return ResponseUtil.success(data=await TicketStoreSyncConfigService.get_config_payload(query_db))
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketLogPullController.put(
+    "/log-pull/store-sync-config",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:logpull:config"))],
+)
+@log_decorator(title="门店同步配置保存", business_type=2)
+async def save_ticket_log_pull_store_sync_config(
+    request: Request,
+    config: TicketLogPullStoreSyncConfigSaveModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """
+    保存门店大数据同步配置接口（可视化配置页提交，覆盖式保存）。
+    :param request: 请求对象
+    :param config: 同步链路集合
+    :param query_db: 数据库会话
+    :param current_user: 当前登录用户
+    :return: 保存结果（条数/启用数/告警）
+    """
+    try:
+        result = await TicketStoreSyncConfigService.save_config_payload(
+            query_db,
+            config.model_dump(by_alias=False),
+            current_user.user.user_name,
+        )
+        return ResponseUtil.success(data=result, msg="门店同步配置已保存")
+    except ValueError as e:
+        return ResponseUtil.failure(msg=str(e))
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketLogPullController.post(
+    "/log-pull/store-sync-config/preview",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:logpull:config"))],
+)
+async def preview_ticket_log_pull_store_sync_config(
+    request: Request,
+    preview: TicketLogPullStoreSyncPreviewModel,
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """
+    门店同步配置"测试查询"接口：执行 SQL LIMIT 5 返回样本行与列名清单。
+    :param request: 请求对象
+    :param preview: 数据源编码 + SQL + 引擎
+    :param query_db: 数据库会话
+    :return: {"columns": [...], "rows": [...], "elapsedMs": N}
+    """
+    try:
+        result = await TicketStoreSyncConfigService.preview_query(
+            query_db, preview.source_code, preview.sql, preview.engine
+        )
+        return ResponseUtil.success(data=result)
     except Exception as e:
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))

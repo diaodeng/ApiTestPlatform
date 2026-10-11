@@ -258,6 +258,54 @@ gruop: "uat"
 - 历史存量门店（未归属环境）只能在「全部环境」查询中看到；如需在指定环境下生效，请重新导入一次并选择该环境
 - 门店下拉选项为空时，检查当前环境下是否存在该商家的门店配置；必要时切换环境或重新导入
 
+**从大数据同步（自动获取门店）：**
+
+门店数据源除了手工导入 Excel，还支持从大数据平台（Unidata）定时同步。
+
+**推荐用可视化配置维护链路**：门店配置弹窗 →「同步配置」按钮，逐链路填写名称、数据源、环境分组、SQL 和列映射，支持"测试查询"验证 SQL 并回显样本列名，保存后立即生效。以下参数表供理解字段含义：
+
+| 配置项 | 含义 | 默认值 |
+| ------ | ---- | ------ |
+| name | 链路名称，唯一，用于任务参数按名执行和结果展示 | 必填 |
+| sourceCode | 大数据查询数据源编码（引用 `unidata.query.sources` 中已配置的数据源；每个数据源自带独立凭证与网关地址） | 必填 |
+| environment | 同步结果归属的环境分组 key（如 PROD/UAT，与数据源环境同名对应：uat 数据源配 UAT，prod 数据源配 PROD） | 必填 |
+| sql | 只读 SELECT 基础查询，**不要写分页**——系统按每批 maxRows 自动 LIMIT/OFFSET 分批拉取（上限 20 批 = 20 万行） | 必填 |
+| columnMapping | 列映射：SQL 结果列名 → 门店字段名（org_no、org_name、sap_org_no、vender_no 等），白名单外的字段丢弃 | 必填，org_no/sap_org_no 至少映射其一 |
+| maxRows | 每批（单次查询）最大行数 | 10000 |
+| timeoutSeconds | 单批查询超时秒数 | 300 |
+| engine | 查询引擎，kyuubi / starrocks，留空用数据源默认 | kyuubi |
+| removeMissing | 大数据中已消失的门店是否物理删除，false 时仅记录日志 | false |
+| enabled | 是否启用该链路 | true |
+
+已验证的大数据门店维表映射（`dim_dm.dim_store` / `gray06_dim_dm.dim_store` 同构）：
+
+| 门店字段 | 大数据列 | 说明 |
+| -------- | -------- | ---- |
+| org_no | store_id | 机构编号（日志平台 org_no 同一空间） |
+| sap_org_no | store_code | SAP 门店编码（带前导零，如 0001） |
+| org_name | store_name | 英文店名（中文名在 store_name_cn，同步只取英文则不映射它） |
+| vender_no | vender_id | 商家编号（与本地商家同一空间） |
+
+不同商家在不同分组库（stable/gray06/gray08...）：每条链路 SQL 指定一个库并按 `vender_id IN (...)` 划分商家范围；同一 store_id 在多个库都有时只从一个库取，避免重复。配置 SQL 示例：
+
+```sql
+SELECT vender_id, store_id, store_code, store_name
+FROM dim_dm.dim_store
+WHERE store_life_status IN (0,1,2,3) AND vender_id IN (59108, 11, 8, 5)
+```
+
+触发方式（两种等价，均执行全部启用链路）：
+
+- **定时自动**：系统监控 → 定时任务，新建任务选择注册键 `module_task.scheduler_maintenance.sync_store_from_unidata`，按需配置调度周期（建议每天一次）；
+- **手动**：门店配置弹窗 →「从大数据同步」按钮，完成后弹窗展示各链路的新增/更新/移除/失败计数。
+
+同步语义：
+
+- 按 `环境 + 商户编号 + 机构编号 + SAP机构编号` 四元组匹配，已存在则更新、不存在则新增，与增量导入一致；
+- 大数据中已消失的门店默认**只记录日志不删除**（`removeMissing=true` 才清理），避免大数据维表口径波动误删在用门店；
+- 单链路失败不影响其他链路；各链路计数见任务日志或手动同步弹窗；
+- 结果分批拉满才入库，不会再因单次 1 万行上限静默截断；达到 20 批护栏会在日志告警。
+
 ## 注意事项
 
 - 停止任务采用协作式取消，已在执行的 HTTP 请求可能需要等待当前步骤完成后才停止

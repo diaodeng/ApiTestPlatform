@@ -1,0 +1,205 @@
+"""门店配置行构建与去重键公共工具。
+
+Excel 导入（ticket_log_pull_service.import_store_config_services）与大数据定时同步
+（ticket_store_sync_service）共用的字段解析、实体构建和四元组去重键逻辑。
+只做无副作用的纯转换，不触碰数据库和网络。
+"""
+from datetime import date, datetime
+from datetime import time as dt_time
+from typing import Any
+
+from modules.ticket.entity.do.ticket_log_pull_do import TicketLogPullStoreConfig
+
+# 门店配置导入模板表头（与 store_config 字段一一对应，顺序即模板列顺序）
+STORE_IMPORT_HEADERS = [
+    "集团编号",
+    "商户编号",
+    "区域编号",
+    "机构编号",
+    "机构名称",
+    "SAP机构编号",
+    "会员渠道编号",
+    "上级机构编号",
+    "权限树节点ID",
+    "机构类型",
+    "所属公司代码",
+    "城市编号",
+    "业态编号",
+    "状态",
+    "创建时间",
+    "修改时间",
+    "开业日期",
+    "默认语言",
+]
+
+# 导入表头别名映射：字段名 -> 可识别的列名（含中文表头与驼峰/下划线英文）
+STORE_IMPORT_HEADER_ALIASES: dict[str, list[str]] = {
+    "group_no": ["集团编号", "group_no", "groupNo"],
+    "vender_no": ["商户编号", "vender_no", "venderNo", "vendor_no", "vendorNo"],
+    "region_no": ["区域编号", "region_no", "regionNo"],
+    "org_no": ["机构编号", "org_no", "orgNo"],
+    "org_name": ["机构名称", "org_name", "orgName"],
+    "sap_org_no": ["SAP机构编号", "sap_org_no", "sapOrgNo"],
+    "platform_no": ["会员渠道编号", "platform_no", "platformNo"],
+    "parent_org_no": ["上级机构编号", "parent_org_no", "parentOrgNo"],
+    "perm_node_id": ["权限树节点ID", "perm_node_id", "permNodeId"],
+    "org_type": ["机构类型", "org_type", "orgType"],
+    "company_no": ["所属公司代码", "company_no", "companyNo"],
+    "city_no": ["城市编号", "city_no", "cityNo"],
+    "biz_type_no": ["业态编号", "biz_type_no", "bizTypeNo"],
+    "status": ["状态", "status"],
+    "created": ["创建时间", "created"],
+    "modifid": ["修改时间", "modifid"],
+    "open_date": ["开业日期", "open_date", "openDate"],
+    "language_desc": ["默认语言", "language_desc", "languageDesc"],
+}
+
+# upsert 时允许覆盖的字段（唯一键四元组之外的全部业务列）
+STORE_SYNC_FIELDS = (
+    "environment",
+    "group_no",
+    "vender_no",
+    "region_no",
+    "org_no",
+    "org_name",
+    "sap_org_no",
+    "platform_no",
+    "parent_org_no",
+    "perm_node_id",
+    "org_type",
+    "company_no",
+    "city_no",
+    "biz_type_no",
+    "status",
+    "created",
+    "modifid",
+    "open_date",
+    "language_desc",
+)
+
+
+def cell_text(value: Any) -> str:
+    """
+    将单元格值转为文本（None 转空串，日期转 ISO 格式，其余 strip）。
+    :param value: 原始单元格值
+    :return: 文本值
+    """
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        return value.isoformat(sep=" ")
+    if isinstance(value, date):
+        return value.isoformat()
+    return str(value).strip()
+
+
+def parse_datetime_value(value: Any) -> datetime | None:
+    """
+    解析日期时间值（支持 datetime 原生类型与常见文本格式）。
+    :param value: 原始值
+    :return: 解析结果，无法解析返回 None
+    """
+    if value in (None, ""):
+        return None
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, date):
+        return datetime.combine(value, dt_time.min)
+    text = str(value).strip()
+    if not text:
+        return None
+    for pattern in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            parsed = datetime.strptime(text, pattern)
+            if pattern == "%Y-%m-%d":
+                return datetime.combine(parsed.date(), dt_time.min)
+            return parsed
+        except ValueError:
+            continue
+    return None
+
+
+def parse_date_value(value: Any) -> date | None:
+    """
+    解析日期值（支持 date/datetime 原生类型与常见文本格式）。
+    :param value: 原始值
+    :return: 解析结果，无法解析返回 None
+    """
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    if isinstance(value, datetime):
+        return value.date()
+    if value in (None, ""):
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    for pattern in ("%Y-%m-%d", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(text, pattern).date()
+        except ValueError:
+            continue
+    return None
+
+
+def parse_int_value(value: Any, default: int = 0) -> int:
+    """
+    解析整数值（容忍浮点文本，如 Excel 数值单元格读出的 4.0）。
+    :param value: 原始值
+    :param default: 失败时默认值
+    :return: 整数
+    """
+    if value in (None, ""):
+        return default
+    try:
+        return int(float(str(value).strip()))
+    except Exception:
+        return default
+
+
+def build_store_config_entity(
+    row: dict[str, Any], now: datetime, *, environment: str = ""
+) -> TicketLogPullStoreConfig:
+    """
+    根据字段字典构建门店配置实体（导入行与大数据同步行共用）。
+    :param row: 字段字典（键为 store_config 字段名）
+    :param now: 当前时间，created/modifid 缺失时的兜底值
+    :param environment: 环境分组 key，本次构建归属的环境
+    :return: 门店配置实体
+    """
+    return TicketLogPullStoreConfig(
+        environment=str(environment or "").strip(),
+        group_no=cell_text(row.get("group_no")),
+        vender_no=cell_text(row.get("vender_no")),
+        region_no=cell_text(row.get("region_no")),
+        org_no=cell_text(row.get("org_no")) or None,
+        org_name=cell_text(row.get("org_name")) or None,
+        sap_org_no=cell_text(row.get("sap_org_no")) or None,
+        platform_no=cell_text(row.get("platform_no")),
+        parent_org_no=cell_text(row.get("parent_org_no")) or None,
+        perm_node_id=parse_int_value(row.get("perm_node_id"), 0),
+        org_type=parse_int_value(row.get("org_type"), 1),
+        company_no=cell_text(row.get("company_no")),
+        city_no=cell_text(row.get("city_no")),
+        biz_type_no=cell_text(row.get("biz_type_no")) or "1",
+        status=parse_int_value(row.get("status"), 1),
+        created=parse_datetime_value(row.get("created")) or now,
+        modifid=parse_datetime_value(row.get("modifid")) or now,
+        open_date=parse_date_value(row.get("open_date")) or date(1900, 1, 1),
+        language_desc=cell_text(row.get("language_desc")) or "zh_HK",
+    )
+
+
+def build_store_config_match_key(store: TicketLogPullStoreConfig) -> tuple[str, str, str, str]:
+    """
+    构建门店配置去重键。
+    :param store: 门店配置实体
+    :return: 去重键值元组（environment + vender_no + org_no + sap_org_no）
+    """
+    # 唯一键由 environment + vender_no + org_no + sap_org_no 共同组成，必须四者同时一致才认为重复。
+    return (
+        cell_text(getattr(store, "environment", "")),
+        cell_text(getattr(store, "vender_no", "")),
+        cell_text(getattr(store, "org_no", "")),
+        cell_text(getattr(store, "sap_org_no", "")),
+    )

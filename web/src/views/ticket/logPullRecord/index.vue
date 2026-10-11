@@ -387,6 +387,7 @@
 
     <LogViewerDialog v-model="viewerVisible" :record="viewerRecord" />
     <LogResourceCurveDialog v-model="curveVisible" :record="curveRecord" />
+    <StoreSyncConfigDialog v-model="storeSyncConfigVisible" :environment-options="environmentOptions" @saved="loadStoreConfigList" />
 
     <el-dialog
       v-model="storeConfigOpen"
@@ -424,6 +425,8 @@
         <el-button icon="Refresh" @click="resetStoreConfigQuery">重置</el-button>
         <el-button type="success" plain icon="Download" @click="downloadStoreConfigTemplate">下载模板</el-button>
         <el-button type="warning" plain icon="Upload" @click="storeConfigImportOpen = true">导入配置</el-button>
+        <el-button type="primary" plain icon="RefreshRight" :loading="storeSyncing" @click="handleStoreSyncFromUnidata">从大数据同步</el-button>
+        <el-button plain icon="Setting" @click="storeSyncConfigVisible = true">同步配置</el-button>
       </el-form-item>
       </el-form>
 
@@ -532,7 +535,8 @@ import {
   importTicketLogPullStoreConfigs,
   redownloadTicketLogPull,
   retryTicketLogPull,
-  stopTicketLogPull
+  stopTicketLogPull,
+  syncStoreConfigsFromUnidata
 } from '@/api/ticket/ticket'
 import { all as listAllAgents } from '@/api/hrm/agent'
 import { allPushConfig as listAllPushConfig } from '@/api/hrm/push'
@@ -542,6 +546,7 @@ import LogPullConfigFields from '@/components/ticket/LogPullConfigFields.vue'
 import LogPullNotifyConfigFields from '@/components/ticket/LogPullNotifyConfigFields.vue'
 import LogViewerDialog from '@/components/ticket/LogViewerDialog.vue'
 import LogResourceCurveDialog from '@/components/ticket/LogResourceCurveDialog.vue'
+import StoreSyncConfigDialog from '@/components/ticket/StoreSyncConfigDialog.vue'
 import { getLogPullStatusTagType, getOptionLabel, getLogPullSourceSceneLabel, logPullDataTypeOptions, logPullStatusOptions, logPullStorageModeOptions } from '../constants'
 import {
   applyLogPullRecordToForm,
@@ -600,6 +605,8 @@ const storeConfigImportMode = ref('incremental')
 const storeConfigImportEnvironment = ref('')
 const storeConfigImportForm = ref({})
 const storeConfigUploadRef = ref()
+const storeSyncing = ref(false)
+const storeSyncConfigVisible = ref(false)
 
 const activeLogPullStatuses = ['created', 'submitting', 'polling', 'downloading', 'processing']
 
@@ -880,6 +887,27 @@ function submitStoreConfigImport() {
     proxy.$modal.msgError('门店配置导入失败')
   }).finally(() => {
     storeConfigImporting.value = false
+  })
+}
+
+// 从大数据平台手动同步门店配置：复用定时任务链路，完成后刷新列表并提示各链路结果
+function handleStoreSyncFromUnidata() {
+  storeSyncing.value = true
+  syncStoreConfigsFromUnidata().then(response => {
+    const result = response.data || {}
+    const targets = Array.isArray(result.targets) ? result.targets : []
+    const detail = targets.map(item => {
+      if (!item.success) {
+        return `${item.name}: 失败（${item.message || '未知原因'}）`
+      }
+      return `${item.name}: 新增 ${item.insertedCount ?? 0}、更新 ${item.updatedCount ?? 0}、移除 ${item.removedCount ?? 0}、失败 ${(item.failedRows || []).length}`
+    })
+    proxy.$modal.alert(detail.length ? detail.join('\n') : '同步完成，无链路结果')
+    loadStoreConfigList()
+  }).catch(() => {
+    proxy.$modal.msgError('门店大数据同步失败，详情见后端日志')
+  }).finally(() => {
+    storeSyncing.value = false
   })
 }
 
