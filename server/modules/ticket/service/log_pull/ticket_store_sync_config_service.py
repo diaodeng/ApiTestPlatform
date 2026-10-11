@@ -214,6 +214,39 @@ class TicketStoreSyncConfigService:
         targets = parsed.get("targets") if isinstance(parsed, dict) else None
         return {"targets": targets if isinstance(targets, list) else []}
 
+    @staticmethod
+    def _target_raw_items(payload: dict) -> list:
+        """
+        从保存载荷中取出链路原始条目，兼容驼峰与下划线两种键名形态。
+
+        controller 传入的是 Pydantic `model_dump(by_alias=False)` 的下划线键
+        （column_mapping/removeMissing→remove_missing 等），而可视化配置直接传
+        驼峰键（columnMapping 等）；StoreSyncTargetModel 只读驼峰，这里统一
+        预归一，避免两边键名约定漂移导致映射静默丢失。
+        """
+        targets = payload.get("targets") if isinstance(payload, dict) else None
+        if not isinstance(targets, list):
+            return []
+        normalized: list = []
+        for item in targets:
+            if not isinstance(item, dict):
+                normalized.append(item)
+                continue
+            merged = dict(item)
+            # 下划线键（model_dump 形态）补写为驼峰键，驼峰优先
+            alias_pairs = {
+                "source_code": "sourceCode",
+                "column_mapping": "columnMapping",
+                "max_rows": "maxRows",
+                "timeout_seconds": "timeoutSeconds",
+                "remove_missing": "removeMissing",
+            }
+            for snake, camel in alias_pairs.items():
+                if camel not in merged and snake in merged:
+                    merged[camel] = merged[snake]
+            normalized.append(merged)
+        return normalized
+
     @classmethod
     async def save_config_payload(
         cls, db: AsyncSession, payload: dict, user_name: str
@@ -221,13 +254,14 @@ class TicketStoreSyncConfigService:
         """
         保存可视化配置提交的链路集合（覆盖式保存，先归一校验再落库）。
         :param db: 异步数据库会话
-        :param payload: {"targets": [条目]}，条目字段见模块 docstring
+        :param payload: {"targets": [条目]}，条目支持驼峰（columnMapping）与
+                        下划线（column_mapping）两种键名
         :param user_name: 当前操作用户名
         :return: {"total": 条数, "enabledCount": 启用数, "warnings": [告警文案]}
         :raises ValueError: 任一条目必填项缺失或字段非法时抛出（携带条目名）
         """
-        targets = payload.get("targets") if isinstance(payload, dict) else None
-        if not isinstance(targets, list):
+        targets = cls._target_raw_items(payload)
+        if not isinstance(payload, dict):
             raise ValueError("同步链路配置格式错误：targets 必须是数组")
         normalized_targets: list[dict] = []
         warnings: list[str] = []

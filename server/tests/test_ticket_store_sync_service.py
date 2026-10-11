@@ -375,3 +375,51 @@ async def test_save_config_payload_validation(monkeypatch):
     evil = dict(base_target, name="链路C", sql="DELETE FROM dim_store")
     with pytest.raises(ValueError):
         await TicketStoreSyncConfigService.save_config_payload(_FakeSession(), {"targets": [evil]}, "tester")
+
+
+async def test_save_config_accepts_snake_case_payload(monkeypatch):
+    """controller 形态（model_dump 下划线键）保存不被误判缺列映射（2026-10-11 回归）。"""
+    from modules.ticket.entity.vo.ticket_log_pull_vo import TicketLogPullStoreSyncConfigSaveModel
+    from modules.ticket.service.log_pull.ticket_store_sync_config_service import TicketStoreSyncConfigService
+
+    class _FakeDao:
+        saved: dict = {}
+
+        @classmethod
+        async def save_config_row_async(cls, db, **kwargs):
+            _FakeDao.saved = kwargs
+
+    import modules.ticket.service.log_pull.ticket_store_sync_config_service as cfg_mod
+
+    monkeypatch.setattr(cfg_mod, "TicketLogPullDao", _FakeDao)
+
+    class _FakeSession:
+        async def commit(self):
+            pass
+
+    # 模拟前端驼峰载荷 → Pydantic 校验 → controller 的 model_dump(by_alias=False) 下划线形态
+    raw = {
+        "targets": [{
+            "name": "UAT-stable库",
+            "sourceCode": "uat",
+            "environment": "UAT",
+            "sql": "SELECT vender_id, store_id, store_code, store_name FROM dim_dm.dim_store",
+            "columnMapping": {
+                "vender_id": "vender_no",
+                "store_id": "org_no",
+                "store_code": "sap_org_no",
+                "store_name": "org_name",
+            },
+        }]
+    }
+    dumped = TicketLogPullStoreSyncConfigSaveModel.model_validate(raw).model_dump(by_alias=False)
+    assert "column_mapping" in dumped["targets"][0]
+
+    result = await TicketStoreSyncConfigService.save_config_payload(_FakeSession(), dumped, "tester")
+    assert result["total"] == 1
+    import json
+
+    saved_targets = json.loads(_FakeDao.saved["config_value"])["targets"]
+    assert saved_targets[0]["columnMapping"] == raw["targets"][0]["columnMapping"]
+    assert saved_targets[0]["sourceCode"] == "uat"
+    assert saved_targets[0]["removeMissing"] is False
