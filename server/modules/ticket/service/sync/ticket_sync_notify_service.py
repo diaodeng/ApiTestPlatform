@@ -4233,6 +4233,74 @@ class TicketSyncNotifyService:
         return [record async for record in cls.iter_bitable_records_async(config)]
 
     @classmethod
+    async def list_chat_messages_async(
+        cls,
+        *,
+        app_id: str,
+        app_secret: str,
+        chat_id: str,
+        start_time_ms: int,
+        end_time_ms: int,
+        page_size: int = 50,
+        max_messages: int = 2000,
+    ) -> list[dict[str, Any]]:
+        """
+        按时间窗分页拉取指定飞书群的历史消息（异步主方法，供对账兜底任务使用）。
+
+        实现过程：
+        1. 获取 tenant_access_token 后按 container_id_type=chat 分页拉取消息；
+        2. 按 ByCreateTimeAsc 排序，消息数达到 max_messages 上限时停止（防止超大群拉爆 API 用量）；
+        3. 返回飞书原始消息 dict 列表（含 message_id/root_id/thread_id/create_time/msg_type/body），
+           不做内容归一化，由调用方按事件体口径处理。
+
+        :param app_id: 飞书应用 app_id。
+        :param app_secret: 飞书应用 app_secret。
+        :param chat_id: 飞书群 chat_id。
+        :param start_time_ms: 起始时间（毫秒时间戳，含）。
+        :param end_time_ms: 结束时间（毫秒时间戳，含）。
+        :param page_size: 单页大小（1-100）。
+        :param max_messages: 单次拉取消息数上限。
+        :return: 飞书原始消息列表。
+        """
+        token = await cls._get_tenant_access_token_async(app_id, app_secret)
+        url = f"{cls.FEISHU_BASE_URL}/im/v1/messages"
+        resolved_page_size = max(1, min(int(page_size or 50), 100))
+        page_token: str | None = None
+        messages: list[dict[str, Any]] = []
+        while True:
+            params: dict[str, Any] = {
+                "container_id_type": "chat",
+                "container_id": chat_id,
+                "start_time": int(start_time_ms) // 1000,
+                "end_time": int(end_time_ms) // 1000,
+                "page_size": resolved_page_size,
+                "sort_type": "ByCreateTimeAsc",
+            }
+            if page_token:
+                params["page_token"] = page_token
+            payload = await cls._request_feishu_json_async(
+                method="GET",
+                url=url,
+                tenant_access_token=token,
+                params=params,
+            )
+            data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+            page_items = data.get("items") or []
+            messages.extend(item for item in page_items if isinstance(item, dict))
+            if not data.get("has_more") or not messages or len(messages) >= max_messages:
+                if len(messages) > max_messages:
+                    messages = messages[:max_messages]
+                break
+            page_token = str(data.get("page_token") or "") or None
+            if not page_token:
+                break
+        logger.info(
+            f"飞书群历史消息拉取完成: chat_id={chat_id}, count={len(messages)}, "
+            f"start_time_ms={start_time_ms}, end_time_ms={end_time_ms}"
+        )
+        return messages
+
+    @classmethod
     async def iter_bitable_records_async(cls, config: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
         """分页迭代拉取飞书多维表格记录（异步主方法：逐页 await 外发，保留分页防环逻辑）。"""
         app_id, app_secret = cls._resolve_feishu_auth(config)

@@ -489,6 +489,9 @@ class TicketSyncConfigService:
             "syncBitableRecordComments": False,
             "bitableRecordCommentMaxTickets": 200,
             "bitableRecordCommentApiPath": "",
+            # 长连接对账兜底：定时拉取群历史消息比对补录，规避长连接静默丢消息
+            "reconcileLookbackMinutes": 120,
+            "reconcileChatIds": [],
             "bitableStepReasonField": "stepReason",
             "bitableTicketNoField": "ticketNo",
             "appendStepReasonFormat": "{date} {user}：{content}",
@@ -1560,6 +1563,14 @@ class TicketSyncConfigService:
         message_sync["feishuWsVerificationToken"] = str(
             message_sync.get("feishuWsVerificationToken") or ""
         ).strip()
+        try:
+            reconcile_minutes = int(message_sync.get("reconcileLookbackMinutes") or 120)
+        except (TypeError, ValueError):
+            reconcile_minutes = 120
+        message_sync["reconcileLookbackMinutes"] = max(5, min(reconcile_minutes, 1440))
+        message_sync["reconcileChatIds"] = TicketSyncNotifyService._normalize_chat_ids(
+            message_sync.get("reconcileChatIds")
+        )
         message_sync["allowedChatIds"] = TicketSyncNotifyService._normalize_chat_ids(
             message_sync.get("allowedChatIds")
         )

@@ -461,6 +461,75 @@ async def pull_feishu_bitable_record_comments(
     return result
 
 
+@register_job("module_task.scheduler_maintenance.reconcile_feishu_chat_messages")
+async def reconcile_feishu_chat_messages(
+    *args,
+    **kwargs,
+):
+    """
+    飞书群消息对账兜底定时任务。
+
+    按时间窗拉取配置群的飞书历史消息，与本地工单评论幂等键比对，
+    自动补录长连接漏收的群话题消息，规避长连接静默断链导致的评论缺失。
+    需要 messageSync.enabled 总开关开启，且配置了对账群（reconcileChatIds，
+    留空时回退 allowedChatIds）；两者均未配置时任务直接跳过。
+
+    **参数：**
+
+    | 参数 | 别名 | 类型 | 默认值 | 说明 |
+    | --- | --- | --- | --- | --- |
+    | lookbackMinutes | lookbackMinutes | int | 配置中心(默认120) | 回看时间窗（分钟），范围 5-1440 |
+    | chatIds | chatIds | array | 配置中心 | 对账群 chat_id 列表覆盖，留空用配置值 |
+
+    **参数示例：**
+
+    ```json
+    {
+      "lookbackMinutes": 120,
+      "chatIds": ["oc_xxx"]
+    }
+    ```
+
+    **注意事项：**
+
+    - 对账入库复用 feishu_thread 幂等键，已入库消息零成本跳过，可放心高频执行；
+    - 建议频率不低于长连接断链恢复的最坏时长（如每 30 分钟一次）；
+    - 对账群必须在 allowedChatIds 白名单内，白名单外的群会被过滤跳过；
+    - 单群单次最多拉取 2000 条消息，超出部分等下一轮时间窗覆盖。
+
+    详细文档：web/public/docs/job_tasks.md 的「飞书群消息对账兜底」小节
+    """
+    start_time = time.time()
+    logger.info(f"任务module_task.scheduler_maintenance.reconcile_feishu_chat_messages开始执行:{start_time}")
+
+    task_id = int(kwargs.pop("_task_id", 0) or 0)
+    if task_id and is_task_stop_requested(task_id):
+        raise TaskStopRequestedError("任务已手动终止")
+    lookback_minutes = kwargs.pop("lookbackMinutes", None)
+    chat_ids = kwargs.pop("chatIds", None)
+    from modules.ticket.service.collaboration.ticket_feishu_message_reconcile_service import (
+        TicketFeishuMessageReconcileService,
+    )
+
+    async with AsyncSessionLocal() as db:
+        result = await TicketFeishuMessageReconcileService.run_reconcile_async(
+            db,
+            trigger_source="scheduler",
+            lookback_minutes=int(lookback_minutes) if lookback_minutes else None,
+            chat_ids=[str(item).strip() for item in chat_ids] if chat_ids else None,
+        )
+    logger.info(
+        f"飞书群消息对账任务执行完成 | chats={result.get('chatCount')} fetched={result.get('fetched')} "
+        f"missing={result.get('missing')} created={result.get('created')} updated={result.get('updated')} "
+        f"skipped={result.get('skippedCount')} failed={result.get('failed')}"
+    )
+    logger.info(
+        f"任务module_task.scheduler_maintenance.reconcile_feishu_chat_messages执行耗时："
+        f"{time.time() - start_time}"
+    )
+    return result
+
+
 @register_job("module_task.scheduler_maintenance.ticket_person_overdue_reminder")
 def ticket_person_overdue_reminder(
     *args,

@@ -2210,6 +2210,37 @@
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
+                  <el-form-item label="对账回看窗口(分钟)">
+                    <el-input-number
+                      v-model="form.messageSync.reconcileLookbackMinutes"
+                      :min="5"
+                      :max="1440"
+                      :step="10"
+                      style="width: 100%"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="对账群 chat_id">
+                    <el-select
+                      v-model="form.messageSync.reconcileChatIds"
+                      multiple
+                      filterable
+                      allow-create
+                      default-first-option
+                      placeholder="留空回退使用允许群 chat_id"
+                      style="width: 100%"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <div class="mapping-desc">
+                    长连接无法保证消息必达（断链、重启、队列满都可能漏消息），建议配合
+                    「飞书群消息对账兜底」定时任务按上面的回看窗口定时拉取群历史消息自动补录；
+                    对账群必须同时在该页"允许群 chat_id"白名单内。
+                  </div>
+                </el-col>
+                <el-col :xs="24" :md="12">
                   <el-form-item label="飞书评论写入工单">
                     <el-switch
                       v-model="form.messageSync.syncFeishuCommentToTicket"

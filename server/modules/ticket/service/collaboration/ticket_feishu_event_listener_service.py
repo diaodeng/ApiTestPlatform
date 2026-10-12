@@ -1,8 +1,11 @@
 import threading
+import time
 from typing import Any
 
 from config.database import SessionLocal
-from modules.ticket.service.collaboration.ticket_message_sync_service import TicketMessageSyncService
+from modules.ticket.service.collaboration.ticket_feishu_event_dispatch_service import (
+    TicketFeishuEventDispatchService,
+)
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
 from utils.log_util import logger
@@ -11,27 +14,36 @@ from utils.log_util import logger
 class TicketFeishuEventListenerService:
     """
     飞书官方 SDK 长连接事件监听服务，用于在无公网回调地址时接收工单群消息。
+
+    2026-10-12 加固改造：
+    - SDK 回调只做"转事件体 + 入队"两步纯内存操作（详见派发服务），业务处理全部
+      移到派发事件循环异步执行，不再阻塞 SDK 事件循环导致心跳超时断链；
+    - 注册 on_reconnecting / on_reconnected 观察钩子，重连生命周期落日志；
+    - 新增看门狗守护线程：检测监听线程死亡（SDK 重连耗尽或凭证失效会直接退出）
+      与派发消费协程死亡，任一失活则自动拉起，解决旧实现"线程静默死亡后消息
+      全部丢失直到进程重启"的问题。
     """
 
     _thread: threading.Thread | None = None
     _client: Any = None
     _running = False
+    _stop_requested = False
     _lock = threading.Lock()
+    _watchdog: threading.Thread | None = None
+    _watchdog_started = False
+    _last_alive_log_at: float = 0.0
+
+    # 看门狗巡检间隔（秒）；最后收消息时间超过该间隔的 6 倍时输出告警日志
+    WATCHDOG_INTERVAL_SEC = 60
 
     @classmethod
     def _handle_message_event(cls, event: Any) -> None:
         """
-        处理长连接收到的飞书消息事件。
+        处理长连接收到的飞书消息事件：只入队，不做任何 DB/网络操作。
         :param event: lark_oapi 长连接回调事件对象
         :return: 无返回值
         """
-        with SessionLocal() as db:
-            try:
-                result = TicketMessageSyncService.handle_feishu_sdk_message_event(db, event)
-                logger.info(f"飞书长连接消息事件处理完成: result={result}")
-            except Exception as exc:
-                db.rollback()
-                logger.exception(f"飞书长连接消息事件处理失败: error={exc}")
+        TicketFeishuEventDispatchService.enqueue_sdk_event(event)
 
     @classmethod
     def _run_ws_client(
@@ -58,20 +70,99 @@ class TicketFeishuEventListenerService:
                 .register_p2_im_message_receive_v1(cls._handle_message_event)
                 .build()
             )
-            cls._client = lark.ws.Client(
+            client = lark.ws.Client(
                 app_id,
                 app_secret,
                 event_handler=event_handler,
                 log_level=lark.LogLevel.INFO,
             )
+            # 重连生命周期钩子：断链可发现、恢复可确认，替代旧实现的静默重连
+            client.on_reconnecting = cls._on_reconnecting
+            client.on_reconnected = cls._on_reconnected
+            with cls._lock:
+                cls._client = client
             logger.info("飞书长连接监听启动中: event=im.message.receive_v1")
-            cls._client.start()
+            client.start()
         except Exception as exc:
-            logger.exception(f"飞书长连接监听异常退出: error={exc}")
+            logger.exception(f"飞书长连接监听异常退出（看门狗将自动拉起）: error={exc}")
         finally:
             with cls._lock:
                 cls._running = False
                 cls._client = None
+
+    @classmethod
+    def _on_reconnecting(cls) -> None:
+        """SDK 断线开始重连时输出告警日志，便于对账时间窗定位。"""
+        logger.warning(
+            f"飞书长连接断线开始重连: dispatch_health={TicketFeishuEventDispatchService.health_snapshot()}"
+        )
+
+    @classmethod
+    def _on_reconnected(cls) -> None:
+        """SDK 重连成功后输出恢复日志。"""
+        logger.info("飞书长连接重连成功，恢复事件接收")
+
+    @classmethod
+    def _is_listener_alive(cls) -> bool:
+        """
+        判断监听线程是否存活。
+        :return: 线程存在、未退出且运行标记为 True 时返回 True
+        """
+        thread = cls._thread
+        return bool(
+            thread is not None
+            and thread.is_alive()
+            and cls._running
+        )
+
+    @classmethod
+    def _watchdog_loop(cls) -> None:
+        """
+        看门狗循环：定期检查监听线程与派发消费协程健康度，失活自动拉起。
+
+        实现过程：
+        1. 监听线程死亡（SDK start() 抛出退出）→ 重新调用 start_from_config 拉起；
+        2. 派发消费协程死亡 → 重新 start_consumer 拉起；
+        3. 长时间没收到任何事件时输出告警（可能是静默断链，供人工对账时间窗参考），
+           不主动重置连接（SDK 未提供显式断开接口，粗暴重建易造成事件分流）。
+        """
+        while True:
+            time.sleep(cls.WATCHDOG_INTERVAL_SEC)
+            try:
+                if not cls._is_listener_alive():
+                    # 按停止标记区分"主动停止"与"异常死亡"：主动停止不拉起
+                    if cls._stop_requested:
+                        continue
+                    logger.warning(
+                        "看门狗检测到飞书长连接监听线程失活，尝试自动拉起: "
+                        f"health={TicketFeishuEventDispatchService.health_snapshot()}"
+                    )
+                    cls.start_from_config()
+                elif not TicketFeishuEventDispatchService.is_alive():
+                    logger.warning("看门狗检测到飞书事件派发协程失活，尝试自动拉起")
+                    TicketFeishuEventDispatchService.start_consumer()
+                else:
+                    cls._log_health_if_quiet()
+            except Exception as exc:
+                logger.exception(f"飞书长连接看门狗巡检异常: error={exc}")
+
+    @classmethod
+    def _log_health_if_quiet(cls) -> None:
+        """
+        长时间未收到事件时输出健康快照告警。
+
+        实现过程：以最后入队时间（即最后收到 SDK 事件的时间）为基准，超过
+        6 倍巡检间隔未收到任何事件则打告警；每小时最多重复一次，避免刷屏。
+        """
+        now = time.time()
+        last_event_at = TicketFeishuEventDispatchService._last_event_at
+        if last_event_at and now - last_event_at > cls.WATCHDOG_INTERVAL_SEC * 6:
+            if now - cls._last_alive_log_at >= 3600:
+                cls._last_alive_log_at = now
+                logger.warning(
+                    "飞书长连接长时间未收到任何消息事件（连接可能静默断链或群内确实无消息，"
+                    f"请结合对账任务确认）: health={TicketFeishuEventDispatchService.health_snapshot()}"
+                )
 
     @classmethod
     def start_from_config(cls) -> dict[str, Any]:
@@ -100,7 +191,10 @@ class TicketFeishuEventListenerService:
         encrypt_key = str(message_config.get("feishuWsEncryptKey") or "").strip()
         verification_token = str(message_config.get("feishuWsVerificationToken") or "").strip()
         with cls._lock:
+            if cls._running:
+                return {"skipped": True, "reason": "already_running"}
             cls._running = True
+            cls._stop_requested = False
             cls._thread = threading.Thread(
                 target=cls._run_ws_client,
                 kwargs={
@@ -113,7 +207,28 @@ class TicketFeishuEventListenerService:
                 daemon=True,
             )
             cls._thread.start()
+        # 派发服务必须先于监听启动，避免 early 事件被丢弃
+        TicketFeishuEventDispatchService.start_consumer()
+        cls._ensure_watchdog()
         return {"skipped": False, "event": "im.message.receive_v1"}
+
+    @classmethod
+    def _ensure_watchdog(cls) -> None:
+        """
+        启动看门狗守护线程（幂等，只在首次调用时创建）。
+        """
+        with cls._lock:
+            if cls._watchdog_started:
+                return
+            cls._watchdog_started = True
+            cls._stop_requested = False
+        cls._watchdog = threading.Thread(
+            target=cls._watchdog_loop,
+            name="ticket-feishu-event-watchdog",
+            daemon=True,
+        )
+        cls._watchdog.start()
+        logger.info(f"飞书长连接看门狗已启动: interval={cls.WATCHDOG_INTERVAL_SEC}s")
 
     @classmethod
     def stop(cls) -> dict[str, Any]:
@@ -124,7 +239,7 @@ class TicketFeishuEventListenerService:
         with cls._lock:
             was_running = cls._running
             cls._running = False
+            cls._stop_requested = True
         if was_running:
             logger.info("飞书长连接监听已标记停止: 当前 SDK 未提供显式 stop 接口，连接将在进程退出时释放")
         return {"skipped": not was_running}
-

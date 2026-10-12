@@ -261,6 +261,7 @@ export function useSyncConfig(proxy) {
         enabled: false, feishuEventEnabled: false, feishuWsEnabled: false,
         feishuWsEncryptKey: '', feishuWsVerificationToken: '',
         allowedChatIds: [], ignoreBotOpenIds: [],
+        reconcileLookbackMinutes: 120, reconcileChatIds: [],
         syncFeishuCommentToTicket: true, syncFeishuCommentToBitable: false,
         syncTicketCommentToBitable: false, syncTicketCommentToFeishuThread: false,
         syncBitableNewStepToFeishuThread: false,
@@ -748,6 +749,10 @@ export function useSyncConfig(proxy) {
       ignoreBotOpenIds: Array.isArray(messageSync.ignoreBotOpenIds)
         ? messageSync.ignoreBotOpenIds.map((item) => String(item || '').trim()).filter(Boolean)
         : [],
+      reconcileLookbackMinutes: Number(messageSync.reconcileLookbackMinutes) || 120,
+      reconcileChatIds: Array.isArray(messageSync.reconcileChatIds)
+        ? messageSync.reconcileChatIds.map((item) => String(item || '').trim()).filter(Boolean)
+        : [],
       syncFeishuCommentToTicket: messageSync.syncFeishuCommentToTicket !== false,
       syncFeishuCommentToBitable: Boolean(messageSync.syncFeishuCommentToBitable),
       syncTicketCommentToBitable: Boolean(messageSync.syncTicketCommentToBitable),
@@ -1163,6 +1168,10 @@ export function useSyncConfig(proxy) {
           : [],
         ignoreBotOpenIds: Array.isArray(payload.messageSync?.ignoreBotOpenIds)
           ? payload.messageSync.ignoreBotOpenIds.map((item) => String(item || '').trim()).filter(Boolean)
+          : [],
+        reconcileLookbackMinutes: Number(payload.messageSync?.reconcileLookbackMinutes) || 120,
+        reconcileChatIds: Array.isArray(payload.messageSync?.reconcileChatIds)
+          ? payload.messageSync.reconcileChatIds.map((item) => String(item || '').trim()).filter(Boolean)
           : [],
         syncFeishuCommentToTicket: payload.messageSync?.syncFeishuCommentToTicket !== false,
         syncFeishuCommentToBitable: Boolean(payload.messageSync?.syncFeishuCommentToBitable),

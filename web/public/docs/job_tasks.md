@@ -124,6 +124,31 @@
 
 - **注意**：需在「工单同步配置 → 消息同步」开启 `syncBitableRecordComments`，否则任务直接跳过；任务以异步方式执行（asyncio 驱动），配置读取与飞书外发均为非阻塞。详见[工单附件与评论说明](ticket/ticket-attachment-comments.md)。
 
+### 飞书群消息对账兜底
+
+- **调用方法**：`module_task.scheduler_maintenance.reconcile_feishu_chat_messages`
+- **功能**：按时间窗拉取配置群的飞书历史消息，与本地工单评论比对，自动补录飞书长连接漏收的群话题消息。长连接存在固有的静默丢失风险（断线重连耗尽、服务重启、处理异常等），飞书不会重推已消费事件，本任务是唯一能发现并自动修复漏消息的机制。
+- **参数**：均可选。
+
+| 参数 | 类型 | 说明 |
+| ---- | ---- | ---- |
+| lookbackMinutes | 数字 | 回看时间窗（分钟），默认取工单同步配置值（默认 120），范围 5-1440 |
+| chatIds | 数组 | 对账群 chat_id 列表覆盖，留空使用工单同步配置（`reconcileChatIds`，再回退 `allowedChatIds`） |
+
+- **参数示例**：
+
+```json
+{"lookbackMinutes": 120, "chatIds": ["oc_xxx"]}
+```
+
+- **注意**：
+  - 需在「工单同步配置 → 评论同步」开启总开关，且能解析出飞书应用凭证，否则直接跳过；
+  - 对账群必须在「允许群 chat_id」白名单内，白名单外的群会被过滤；
+  - 补录复用 `message_id` 幂等键，已入库消息零成本跳过，不会产生重复评论，可放心高频执行；
+  - 建议执行频率不低于长连接断链恢复的最坏时长（如每 30 分钟一次）；
+  - 单群单次最多拉取 2000 条消息，超出部分由下一轮时间窗覆盖；
+  - 任务以异步方式执行，飞书 API 调用均为非阻塞。配置项见[工单同步自动化说明](ticket-sync-automation.md)。
+
 ### 工单人维度催办
 
 - **调用方法**：`module_task.scheduler_maintenance.ticket_person_overdue_reminder`

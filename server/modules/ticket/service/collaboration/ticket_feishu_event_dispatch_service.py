@@ -1,0 +1,198 @@
+import asyncio
+import time
+from typing import Any
+
+from config.database import AsyncSessionLocal
+from modules.ticket.service.collaboration.ticket_message_sync_service import TicketMessageSyncService
+from utils.log_util import logger
+
+
+class TicketFeishuEventDispatchService:
+    """
+    飞书长连接事件派发服务：SDK 线程只负责入队，由独立常驻事件循环异步消费。
+
+    设计要点：
+    - 解耦：lark_oapi 的 ws.Client 在自有事件循环线程里回调 handler，旧实现直接在
+      回调里同步执行 DB 写入和多次飞书 HTTP 外呼（查发送人姓名、写多维表格），会阻塞
+      SDK 事件循环导致心跳（ping）延迟甚至断链。本服务把 handler 收敛为"构造事件体 +
+      入队"两步纯内存操作，业务处理全部移到派发事件循环。
+    - 队列有界：满时丢弃最旧事件并告警（有对账兜底任务可补录），避免无限积压打爆内存。
+    - 消费失败不抛回 SDK：旧实现异常被吞导致飞书不重推；现在失败只记日志，同样依赖
+      对账兜底任务补录（飞书长连接协议本身对已接收事件也不保证重推）。
+    - 健康可观测：暴露 alive/queue_size/last_event_at/last_processed_at，供看门狗与排查。
+    """
+
+    _queue: asyncio.Queue | None = None
+    _loop: asyncio.AbstractEventLoop | None = None
+    _consumer_task: asyncio.Task | None = None
+    _thread_id: int | None = None
+    _last_event_at: float | None = None
+    _last_processed_at: float | None = None
+    _dropped_count: int = 0
+
+    MAX_QUEUE_SIZE = 1000
+
+    @classmethod
+    def is_alive(cls) -> bool:
+        """
+        判断派发消费协程是否存活。
+        :return: 消费协程存在且未结束时返回 True
+        """
+        task = cls._consumer_task
+        return bool(task is not None and not task.done())
+
+    @classmethod
+    def health_snapshot(cls) -> dict[str, Any]:
+        """
+        输出派发服务健康快照，供看门狗与排查日志使用。
+        :return: 存活状态、队列水位、最近收发时间、累计丢弃数
+        """
+        queue = cls._queue
+        return {
+            "alive": cls.is_alive(),
+            "queueSize": queue.qsize() if queue is not None else 0,
+            "lastEventAt": cls._last_event_at,
+            "lastProcessedAt": cls._last_processed_at,
+            "droppedCount": cls._dropped_count,
+        }
+
+    @classmethod
+    def start_consumer(cls) -> None:
+        """
+        在独立常驻事件循环线程中启动消费协程。
+
+        实现过程：
+        1. 创建有界队列与独立事件循环（不复用 SDK 线程的循环，也不占用主服务循环）；
+        2. 用后台线程运行 loop.run_forever，消费协程提交到该循环；
+        3. 线程设为 daemon，进程退出时自动回收，无需显式 stop。
+        """
+        import threading
+
+        if cls.is_alive():
+            return
+        cls._queue = asyncio.Queue(maxsize=cls.MAX_QUEUE_SIZE)
+        cls._loop = asyncio.new_event_loop()
+
+        def _run_loop() -> None:
+            loop = cls._loop
+            if loop is None:
+                return
+            asyncio.set_event_loop(loop)
+            cls._consumer_task = loop.create_task(cls._consume_loop())
+            try:
+                loop.run_forever()
+            finally:
+                loop.close()
+
+        thread = threading.Thread(target=_run_loop, name="ticket-feishu-event-dispatch", daemon=True)
+        thread.start()
+        logger.info(
+            f"飞书事件派发服务已启动: queue_size={cls.MAX_QUEUE_SIZE}, "
+            f"health={cls.health_snapshot()}"
+        )
+
+    @classmethod
+    def enqueue_sdk_event(cls, sdk_event: Any) -> bool:
+        """
+        将 SDK 长连接消息事件入队（在 SDK 事件循环线程内调用，必须快速返回）。
+
+        实现过程：
+        1. 先转成纯 dict 事件体（纯内存操作），避免队列持有 SDK 对象跨线程使用；
+        2. 队列满时丢弃最旧事件腾位并告警，失败由对账兜底任务补录。
+
+        :param sdk_event: lark_oapi 推送的 P2ImMessageReceiveV1 事件对象
+        :return: 是否成功入队
+        """
+        if cls._queue is None:
+            logger.warning("飞书事件派发服务未启动，消息事件被丢弃（将对账补录）")
+            return False
+        try:
+            payload = TicketMessageSyncService.build_sdk_event_payload(sdk_event)
+        except Exception as exc:
+            logger.exception(f"飞书事件体转换失败，消息被丢弃: error={exc}")
+            return False
+        cls._last_event_at = time.time()
+        loop = cls._loop
+        if loop is None or loop.is_closed():
+            logger.warning("飞书事件派发循环不可用，消息事件被丢弃（将对账补录）")
+            return False
+        try:
+            # 跨线程提交必须用 thread-safe 接口，禁止直接操作非本线程的队列
+            asyncio.run_coroutine_threadsafe(cls._enqueue_item(payload), loop)
+            return True
+        except Exception as exc:
+            logger.exception(f"飞书事件入队失败: error={exc}")
+            return False
+
+    @classmethod
+    async def _enqueue_item(cls, payload: dict[str, Any]) -> None:
+        """
+        在派发循环内真正放入队列，满时丢弃最旧事件。
+        :param payload: 标准 feishu 事件体
+        """
+        queue = cls._queue
+        if queue is None:
+            return
+        try:
+            queue.put_nowait(payload)
+        except asyncio.QueueFull:
+            try:
+                queue.get_nowait()
+                queue.task_done()
+            except asyncio.QueueEmpty:
+                pass
+            cls._dropped_count += 1
+            try:
+                queue.put_nowait(payload)
+            except asyncio.QueueFull:
+                cls._dropped_count += 1
+                logger.warning("飞书事件队列满且腾位失败，事件被丢弃（将对账补录）")
+            logger.warning(
+                f"飞书事件队列已满，丢弃最旧事件腾位: dropped_total={cls._dropped_count}"
+            )
+
+    @classmethod
+    async def _consume_loop(cls) -> None:
+        """
+        常驻消费协程：逐条取出事件并异步处理。
+
+        实现过程：
+        1. 每条事件独立 AsyncSession 与异常隔离，单条失败不影响后续事件；
+        2. 处理结果与耗时全量落日志，作为"消息是否到达/为何跳过"的排查依据。
+        """
+        logger.info("飞书事件派发消费协程启动")
+        while True:
+            queue = cls._queue
+            if queue is None:
+                await asyncio.sleep(1)
+                continue
+            try:
+                payload = await queue.get()
+            except asyncio.CancelledError:
+                logger.warning("飞书事件派发消费协程被取消，退出")
+                raise
+            except Exception as exc:
+                logger.exception(f"飞书事件队列读取异常，1秒后重试: error={exc}")
+                await asyncio.sleep(1)
+                continue
+            try:
+                await cls._process_payload(payload)
+            except Exception as exc:
+                logger.exception(f"飞书消息事件处理失败（将由对账兜底任务补录）: error={exc}")
+            finally:
+                queue.task_done()
+                cls._last_processed_at = time.time()
+
+    @classmethod
+    async def _process_payload(cls, payload: dict[str, Any]) -> dict[str, Any]:
+        """
+        处理单条标准事件体：独立异步会话调用消息同步主链路。
+        :param payload: 标准 feishu 事件体
+        :return: 处理结果摘要
+        """
+        async with AsyncSessionLocal() as db:
+            result = await TicketMessageSyncService.handle_feishu_message_event_async(
+                db, payload, inbound_channel="ws"
+            )
+            logger.info(f"飞书长连接消息事件处理完成: result={result}")
+            return result
