@@ -403,7 +403,7 @@ def pull_feishu_bitable_ticket_sync(
 
 
 @register_job("module_task.scheduler_maintenance.pull_feishu_bitable_record_comments")
-def pull_feishu_bitable_record_comments(
+async def pull_feishu_bitable_record_comments(
     *args,
     **kwargs,
 ):
@@ -413,8 +413,24 @@ def pull_feishu_bitable_record_comments(
     扫描本地带 bitableRecordId 的工单，把记录自带评论幂等同步为工单评论。
     需要 messageSync.syncBitableRecordComments 开启，未开启时任务直接跳过。
 
-    :param kwargs: 支持 maxTickets 覆盖单次最大处理工单数（默认取配置值 200）。
-    :return: 执行结果摘要。
+    **参数：**
+
+    | 参数 | 别名 | 类型 | 默认值 | 说明 |
+    | --- | --- | --- | --- | --- |
+    | maxTickets | maxTickets | int | 200 | 单次最大处理工单数，控制飞书 API 用量 |
+
+    **参数示例：**
+
+    ```json
+    {
+      "maxTickets": 200
+    }
+    ```
+
+    **注意事项：**
+
+    - 需要「工单同步配置 → 消息同步」中开启 syncBitableRecordComments，否则任务直接跳过。
+    - 详细文档：web/public/docs/job_tasks.md 的「多维表格记录评论拉取」小节
     """
     start_time = time.time()
     logger.info(f"任务module_task.scheduler_maintenance.pull_feishu_bitable_record_comments开始执行:{start_time}")
@@ -427,8 +443,8 @@ def pull_feishu_bitable_record_comments(
         TicketBitableRecordCommentService,
     )
 
-    with SessionLocal() as db:
-        result = TicketBitableRecordCommentService.run_record_comment_pull_services(
+    async with AsyncSessionLocal() as db:
+        result = await TicketBitableRecordCommentService.run_record_comment_pull_services_async(
             db,
             trigger_source="scheduler",
             max_tickets=int(max_tickets) if max_tickets else 200,

@@ -106,6 +106,24 @@
 
 - **注意**：全局配置已在工单同步配置维护时，任务参数建议留空。
 
+### 多维表格记录评论拉取
+
+- **调用方法**：`module_task.scheduler_maintenance.pull_feishu_bitable_record_comments`
+- **功能**：扫描本地带 bitableRecordId 的工单，把飞书多维表格记录自带的评论幂等同步为系统工单评论。
+- **参数**：均可选。
+
+| 参数 | 类型 | 说明 |
+| ---- | ---- | ---- |
+| maxTickets | 数字 | 单次最大处理工单数，默认 200 |
+
+- **参数示例**：
+
+```json
+{"maxTickets": 200}
+```
+
+- **注意**：需在「工单同步配置 → 消息同步」开启 `syncBitableRecordComments`，否则任务直接跳过；任务以异步方式执行（asyncio 驱动），配置读取与飞书外发均为非阻塞。详见[工单附件与评论说明](ticket/ticket-attachment-comments.md)。
+
 ### 工单人维度催办
 
 - **调用方法**：`module_task.scheduler_maintenance.ticket_person_overdue_reminder`

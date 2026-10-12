@@ -87,7 +87,8 @@
 ### 手动执行与定时任务
 
 - 手动执行：调用 `POST /ticket/sync/automation/bitable-record-comments/run`（需要 `ticket:sync:config:edit` 权限）；
-- 定时任务：任务名 `module_task.scheduler_maintenance.pull_feishu_bitable_record_comments`，支持任务参数 `maxTickets` 覆盖单次上限。
+- 定时任务：任务名 `module_task.scheduler_maintenance.pull_feishu_bitable_record_comments`，支持任务参数 `maxTickets` 覆盖单次上限；
+- 两个入口均已异步化（async 会话 + 异步飞书请求），不再占用线程池，配置读取与外发全程非阻塞。
 
 ### 幂等机制
 

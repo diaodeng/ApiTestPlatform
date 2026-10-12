@@ -371,8 +371,7 @@ async def get_ticket_attachment_url(
     del ticket_id  # fileToken 全局唯一，ticket_id 仅用于路由鉴权归属
     try:
         config = await TicketAttachmentUrlService.resolve_bitable_runtime_async(query_db)
-        tmp_url = await run_in_threadpool(
-            TicketAttachmentUrlService.get_tmp_download_url,
+        tmp_url = await TicketAttachmentUrlService.get_tmp_download_url_async(
             config=config,
             file_token=file_token,
         )

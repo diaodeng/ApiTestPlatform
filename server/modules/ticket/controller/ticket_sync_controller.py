@@ -245,7 +245,7 @@ async def preview_bitable_pull_fields(
 )
 async def run_bitable_record_comment_pull(
     request: Request,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     手动执行多维表格记录评论拉取。
@@ -254,8 +254,7 @@ async def run_bitable_record_comment_pull(
     需 messageSync.syncBitableRecordComments 开启，单次处理量由配置上限控制。
     """
     try:
-        result = await run_in_threadpool(
-            TicketBitableRecordCommentService.run_record_comment_pull_services,
+        result = await TicketBitableRecordCommentService.run_record_comment_pull_services_async(
             query_db,
             trigger_source="manual",
         )

@@ -15,6 +15,8 @@ import hashlib
 from datetime import datetime, timezone
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from modules.ticket.entity.do.ticket_do import Ticket
@@ -97,6 +99,74 @@ class TicketBitableRecordCommentService:
                 seen_page_tokens.add(page_token)
             try:
                 response = TicketSyncNotifyService.request_feishu_json(
+                    method="GET",
+                    url=url,
+                    tenant_access_token=token,
+                    params=query,
+                )
+            except RuntimeError as exc:
+                # 飞书未上线该接口时返回纯文本 404，会在这里抛 RuntimeError；
+                # 记录一次即可返回，避免对每条记录重复请求浪费时间。
+                logger.warning(
+                    f"记录评论接口暂不可用（若飞书尚未上线该API可忽略）: record_id={record_id}, error={exc}"
+                )
+                break
+            code = response.get("code")
+            if code not in (0, None):
+                logger.warning(
+                    f"记录评论拉取失败: record_id={record_id}, code={code}, msg={response.get('msg')}"
+                )
+                break
+            data = response.get("data") if isinstance(response.get("data"), dict) else {}
+            items = data.get("items") if isinstance(data.get("items"), list) else []
+            comments.extend(item for item in items if isinstance(item, dict))
+            has_more = bool(data.get("has_more"))
+            next_token = str(data.get("page_token") or "").strip()
+            if not has_more or not next_token:
+                break
+            page_token = next_token
+        return comments
+
+    @classmethod
+    async def iter_record_comments_async(
+        cls,
+        *,
+        config: dict[str, Any],
+        record_id: str,
+        api_path_template: str = "",
+    ) -> list[dict[str, Any]]:
+        """
+        调用飞书"列出记录评论"接口（异步主方法：逐页 await 外发，语义与同步版一致）。
+
+        :param config: 多维表格运行时配置（appId/appSecret/appToken/tableId）。
+        :param record_id: 记录ID。
+        :param api_path_template: 可配置的接口路径模板，空时使用默认预留路径。
+        :return: 评论原始对象列表；接口不可用或失败返回空列表。
+        """
+        app_id, app_secret = TicketSyncNotifyService.resolve_feishu_auth(config)
+        app_token = str(config.get("appToken") or "").strip()
+        table_id = str(config.get("tableId") or "").strip()
+        if not app_id or not app_secret or not app_token or not table_id:
+            logger.warning(f"记录评论拉取跳过: 多维表格配置不完整, record_id={record_id or '-'}")
+            return []
+        token = await TicketSyncNotifyService._get_tenant_access_token_async(app_id, app_secret)
+        path_tpl = str(api_path_template or "").strip() or cls.DEFAULT_API_PATH_TEMPLATE
+        url = (
+            f"{TicketSyncNotifyService.FEISHU_BASE_URL}"
+            + path_tpl.format(app_token=app_token, table_id=table_id, record_id=record_id)
+        )
+        comments: list[dict[str, Any]] = []
+        page_token = ""
+        seen_page_tokens: set[str] = set()
+        for _ in range(50):
+            query: dict[str, Any] = {"page_size": 100}
+            if page_token:
+                query["page_token"] = page_token
+                if page_token in seen_page_tokens:
+                    break
+                seen_page_tokens.add(page_token)
+            try:
+                response = await TicketSyncNotifyService._request_feishu_json_async(
                     method="GET",
                     url=url,
                     tenant_access_token=token,
@@ -220,6 +290,32 @@ class TicketBitableRecordCommentService:
         return normalized_id
 
     @classmethod
+    async def resolve_creator_name_async(cls, *, config: dict[str, Any], creator_id: str) -> str:
+        """
+        将评论创建者 open_id 解析为姓名（异步主方法：await 飞书通讯录查询）。
+        :param config: 多维表格运行时配置。
+        :param creator_id: 创建者 open_id/user_id。
+        :return: 展示名称。
+        """
+        normalized_id = str(creator_id or "").strip()
+        if not normalized_id:
+            return "外部同步"
+        app_id, app_secret = TicketSyncNotifyService.resolve_feishu_auth(config)
+        if app_id and app_secret:
+            try:
+                feishu_user = await TicketSyncNotifyService.query_feishu_user_by_open_id_async(
+                    app_id=app_id,
+                    app_secret=app_secret,
+                    open_id=normalized_id,
+                )
+                name = str((feishu_user or {}).get("name") or "").strip()
+                if name:
+                    return name
+            except Exception as exc:
+                logger.warning(f"记录评论创建者姓名解析失败: open_id={normalized_id[:8]}***, error={exc}")
+        return normalized_id
+
+    @classmethod
     def sync_record_comments_for_ticket(
         cls,
         db: Session,
@@ -270,6 +366,84 @@ class TicketBitableRecordCommentService:
             if attachments:
                 comment_attachments["comment_attachments"] = attachments
             _, action = TicketCommentCoreService.upsert_synced_comment(
+                db,
+                ticket_id=ticket.ticket_id,
+                content=display_content,
+                user_name=creator_name,
+                source_type=cls.SOURCE_TYPE,
+                source_system=cls.SOURCE_SYSTEM,
+                source_record_id=record_id,
+                source_field="record_comment",
+                source_segment_key=cls.build_comment_segment_key(record_id=record_id, comment_id=comment_id),
+                source_segment_index=0,
+                source_content_hash=SyncUtil.text_sha256(display_content),
+                external_created_at=external_created_at,
+                attachments=comment_attachments or None,
+                is_internal=False,
+            )
+            if action == "created":
+                result["created"] += 1
+            elif action == "updated":
+                result["updated"] += 1
+            else:
+                result["skippedCount"] += 1
+        return result
+
+    @classmethod
+    async def sync_record_comments_for_ticket_async(
+        cls,
+        db: AsyncSession,
+        *,
+        ticket: Ticket,
+        config: dict[str, Any],
+        api_path_template: str = "",
+    ) -> dict[str, Any]:
+        """
+        拉取单张工单对应多维表格记录的评论并幂等入库（异步主方法：飞书外发与评论写入全异步）。
+        :param db: 异步数据库会话。
+        :param ticket: 本地工单对象。
+        :param config: 多维表格运行时配置。
+        :param api_path_template: 可配置的记录评论接口路径模板。
+        :return: 单工单同步结果摘要。
+        """
+        record_id = cls._resolve_bitable_record_id(ticket)
+        if not record_id:
+            return {"skipped": True, "reason": "missing_bitable_record_id", "ticketNo": ticket.ticket_no}
+        comments = await cls.iter_record_comments_async(
+            config=config,
+            record_id=record_id,
+            api_path_template=api_path_template,
+        )
+        result = {
+            "skipped": False,
+            "ticketNo": ticket.ticket_no,
+            "recordId": record_id,
+            "total": len(comments),
+            "created": 0,
+            "updated": 0,
+            "skippedCount": 0,
+        }
+        for comment in comments:
+            comment_id = str(comment.get("comment_id") or comment.get("commentId") or "").strip()
+            if not comment_id:
+                result["skippedCount"] += 1
+                continue
+            content, attachments = cls.parse_comment_content(comment)
+            if not content and not attachments:
+                result["skippedCount"] += 1
+                continue
+            display_content = content if content else f"[附件评论] {attachments[0].get('name') or ''}".strip()
+            external_created_at = cls.parse_comment_time(comment.get("create_time") or comment.get("createTime"))
+            creator_id = str(comment.get("creator_id") or comment.get("creatorId") or "").strip()
+            creator_name = (
+                await cls.resolve_creator_name_async(config=config, creator_id=creator_id)
+                if creator_id
+                else "外部同步"
+            )
+            comment_attachments: dict[str, Any] = {}
+            if attachments:
+                comment_attachments["comment_attachments"] = attachments
+            _, action = await TicketCommentCoreService.upsert_synced_comment_async(
                 db,
                 ticket_id=ticket.ticket_id,
                 content=display_content,
@@ -373,6 +547,87 @@ class TicketBitableRecordCommentService:
         return summary
 
     @classmethod
+    async def run_record_comment_pull_services_async(
+        cls,
+        db: AsyncSession,
+        *,
+        trigger_source: str,
+        max_tickets: int = 200,
+    ) -> dict[str, Any]:
+        """
+        执行记录评论拉取任务（异步主方法：配置读取、工单扫描、飞书外发与评论写入全异步）。
+
+        :param db: 异步数据库会话。
+        :param trigger_source: 触发来源（manual/scheduler）。
+        :param max_tickets: 单次最大处理工单数，控制飞书 API 用量。
+        :return: 执行结果摘要。
+        """
+        config = await TicketSyncConfigService.load_sync_config(db)
+        message_sync = config.get("messageSync") if isinstance(config.get("messageSync"), dict) else {}
+        if not SyncUtil.to_bool(message_sync.get("syncBitableRecordComments"), False):
+            logger.info(f"多维表格记录评论拉取已跳过: syncBitableRecordComments=false, trigger={trigger_source}")
+            return {
+                "triggerSource": trigger_source,
+                "skipped": True,
+                "skipReason": "记录评论同步未启用",
+            }
+        bitable_config = TicketSyncConfigService.resolve_bitable_runtime_config(
+            config,
+            "bitablePull",
+            TicketSyncConfigService.default_bitable_pull_config(),
+        )
+        has_bitable_config = bool(
+            str(bitable_config.get("appToken") or "").strip() and str(bitable_config.get("tableId") or "").strip()
+        )
+        if not has_bitable_config:
+            return {
+                "triggerSource": trigger_source,
+                "skipped": True,
+                "skipReason": "多维表格配置不完整",
+            }
+        tickets = await cls._list_tickets_with_bitable_record_async(
+            db, limit=max(1, min(int(max_tickets or 200), 1000))
+        )
+        api_path_template = str(message_sync.get("bitableRecordCommentApiPath") or "").strip()
+        summary = {
+            "triggerSource": trigger_source,
+            "skipped": False,
+            "ticketCount": len(tickets),
+            "created": 0,
+            "updated": 0,
+            "skippedCount": 0,
+            "failures": [],
+        }
+        logger.info(
+            f"多维表格记录评论拉取开始: trigger={trigger_source}, tickets={len(tickets)}, "
+            f"max_tickets={max_tickets}, api_path={'custom' if api_path_template else 'default'}"
+        )
+        for ticket in tickets:
+            try:
+                result = await cls.sync_record_comments_for_ticket_async(
+                    db,
+                    ticket=ticket,
+                    config=bitable_config,
+                    api_path_template=api_path_template,
+                )
+                if result.get("skipped"):
+                    summary["skippedCount"] += 1
+                    continue
+                summary["created"] += int(result.get("created") or 0)
+                summary["updated"] += int(result.get("updated") or 0)
+            except Exception as exc:
+                logger.exception(
+                    f"记录评论同步失败: ticket_no={getattr(ticket, 'ticket_no', '-')}, error={exc}"
+                )
+                summary["failures"].append({"ticketNo": getattr(ticket, "ticket_no", ""), "reason": str(exc)})
+        await db.commit()
+        logger.info(
+            f"多维表格记录评论拉取完成: trigger={trigger_source}, created={summary['created']}, "
+            f"updated={summary['updated']}, failures={len(summary['failures'])}"
+        )
+        return summary
+
+    @classmethod
     def _resolve_bitable_record_id(cls, ticket: Ticket) -> str:
         """
         从工单扩展信息中解析多维表格记录ID。
@@ -411,6 +666,31 @@ class TicketBitableRecordCommentService:
             .limit(limit * 4)
             .all()
         )
+        result: list[Ticket] = []
+        for ticket in rows:
+            if not cls._resolve_bitable_record_id(ticket):
+                continue
+            result.append(ticket)
+            if len(result) >= limit:
+                break
+        return result
+
+    @classmethod
+    async def _list_tickets_with_bitable_record_async(cls, db: AsyncSession, *, limit: int) -> list[Ticket]:
+        """
+        查询本地带 bitableRecordId 的未删除工单（异步主方法，筛选语义与同步版一致）。
+
+        :param db: 异步数据库会话。
+        :param limit: 最大返回数量。
+        :return: 工单列表。
+        """
+        stmt = (
+            select(Ticket)
+            .where(Ticket.del_flag == "0")
+            .order_by(Ticket.update_time.desc())
+            .limit(limit * 4)
+        )
+        rows = ((await db.execute(stmt)).scalars().all())
         result: list[Ticket] = []
         for ticket in rows:
             if not cls._resolve_bitable_record_id(ticket):

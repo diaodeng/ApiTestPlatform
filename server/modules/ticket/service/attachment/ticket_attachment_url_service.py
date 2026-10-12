@@ -106,6 +106,60 @@ class TicketAttachmentUrlService:
             return None
 
     @classmethod
+    async def get_tmp_download_url_async(
+        cls,
+        *,
+        config: dict[str, Any],
+        file_token: str,
+    ) -> str | None:
+        """
+        按附件 file_token 换取飞书临时下载链接（异步主方法，供异步控制器直接 await）。
+
+        与同步版共用同一进程内缓存与返回结构兼容逻辑，仅飞书 HTTP 外发改为异步实现。
+
+        :param config: 多维表格运行时配置（需包含 appId/appSecret）。
+        :param file_token: 附件 file_token。
+        :return: 临时下载链接；换取失败返回 None。
+        """
+        normalized_token = str(file_token or "").strip()
+        if not normalized_token:
+            return None
+        cached = cls._cache.get(normalized_token)
+        if cached and cached[0] > time.time():
+            return cached[1]
+        app_id, app_secret = TicketSyncNotifyService.resolve_feishu_auth(config)
+        if not app_id or not app_secret:
+            logger.warning(f"附件临时链接换取跳过: 缺少飞书应用配置, file_token={normalized_token[:8]}***")
+            return None
+        try:
+            token = await TicketSyncNotifyService._get_tenant_access_token_async(app_id, app_secret)
+            # 飞书云文档素材接口：drive/v1/medias/{file_token}/download 支持批量换取临时下载链接。
+            response_data = await TicketSyncNotifyService._request_feishu_json_async(
+                method="GET",
+                url=f"{TicketSyncNotifyService.FEISHU_BASE_URL}/drive/v1/medias/batch_get_tmp_download_url",
+                tenant_access_token=token,
+                params={"file_tokens": [normalized_token]},
+            )
+            data = response_data.get("data") if isinstance(response_data.get("data"), dict) else {}
+            tmp_url = str(data.get("tmp_download_url") or "").strip()
+            if not isinstance(data.get("tmp_download_url"), str):
+                # 兼容返回结构为 {file_token: {"tmp_download_url": "..."}} 的批量形式。
+                token_result = data.get(normalized_token)
+                if isinstance(token_result, dict):
+                    tmp_url = str(token_result.get("tmp_download_url") or "").strip()
+            if not tmp_url:
+                logger.warning(
+                    f"附件临时链接换取失败: file_token={normalized_token[:8]}***, "
+                    f"code={response_data.get('code')}, msg={response_data.get('msg')}"
+                )
+                return None
+            cls._cache[normalized_token] = (time.time() + cls.CACHE_TTL_SECONDS, tmp_url)
+            return tmp_url
+        except Exception as exc:
+            logger.warning(f"附件临时链接换取异常: file_token={normalized_token[:8]}***, error={exc}")
+            return None
+
+    @classmethod
     def collect_ticket_extra_attachments(cls, ticket_extra_data: Any) -> dict[str, list[dict[str, Any]]]:
         """
         从工单 extra_data 中提取附件元信息分组。
