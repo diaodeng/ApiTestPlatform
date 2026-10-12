@@ -29,7 +29,7 @@
 
 - 合并键与增量导入一致：环境+商户编号+机构编号+SAP机构编号；同键重复行以后行为准。
 - 缺失行（本地有、大数据无）默认**只报告不删除**，避免大数据维表口径波动误删在用门店（尤其 org_no/sap_org_no 交叉歧义场景）。
-- SQL 自动分页：用户 SQL 不写分页，按每批 maxRows 自动 LIMIT/OFFSET 循环拉取（20 批护栏 = 20 万行），解决 prod 全商家一库超 1 万行截断。
+- SQL 自动分页：用户 SQL 不写分页，按累计递增 LIMIT 自动分批拉取（每批 maxRows，20 批护栏；**不用 OFFSET**——生产 kyuubi 的 Spark 引擎不支持 `LIMIT n OFFSET m` 语法会 ParseException，累计 LIMIT 任何版本都兼容），解决 prod 全商家一库超 1 万行截断。
 - environment 与数据源环境同名配对：uat 数据源配 UAT，prod 数据源（将来接入）配 PROD；分组库差异在 SQL 里表达（每条链路一个库 + vender_id IN 划分商家）。
 
 ## 生产大数据探查结论（同日二轮）
@@ -56,3 +56,13 @@
 - 配置 `ticket.logPull.storeSync` 时按探查结论填 SQL（dim_dm / gray06_dim_dm，按 vender_id 划分商家）；建议用「同步配置」页的测试查询先验证。
 - 58974/58954 等无源商家等待生产数据源接入；gray08_dim_dm 库当前账号无 SELECT 权限（ranger 拒绝），如需从该库同步要先申请权限。
 - 生产启用需先在参数设置维护配置，再创建定时任务。
+
+## 超长脏数据拦截与错误反馈（同日四轮）
+
+现场同步报 `PendingRollbackError` 堆栈，根因是大数据里存在测试脏数据（某测试门店 `sap_org_no` 49 字符，超过本地列 `String(30)` 上限），超长行在第 100 行批次提交 flush 阶段才抛 pymysql 1406，会话进入 pending-rollback 状态，同会话后续所有操作都报堆栈级错误。三层修复：
+
+- **行级预校验**（`store_config_row_util.py`）：新增 `STORE_CONFIG_COLUMN_LENGTHS` 列长映射表与 `validate_store_config_lengths`，`build_store_config_entity` 构建实体前校验字符列长度，超长行直接计为失败行并给出 `字段(字段名) 长度 N 超出本地上限 M` 原因——Excel 导入与大数据同步同时受益；
+- **提交失败回滚隔离**（`ticket_store_sync_service.py`）：每批提交包 `_commit_with_rollback_guard`，flush 阶段数据库错误（1406、唯一键冲突等）自动回滚本批，不再污染会话，后续批次与其他链路继续；链路级异常也先 `_safe_rollback` 再记摘要；
+- **错误可读化**：`_readable_error` 优先取 `exc.orig`（pymysql 驱动原始原因），剥掉 `Original exception was:` 包装、`[SQL: ...]` 语句回显与 `(Background on ...)` 文档链接，收敛为单行 ≤300 字符；手动同步接口异常统一走该方法返回，不再泼堆栈。前端失败提示展示后端可读 msg 与失败行示例。
+
+测试增至 19 例（新增超长拦截、实体构建入口校验、提交失败回滚隔离、PendingRollbackError 转译 4 例）。

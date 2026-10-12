@@ -127,10 +127,21 @@ function lineClass(line) {
 
 /**
  * 加载日志（刷新时先 flush 一次保证最新内容落盘/入内存）。
+ * 底层 readLoggerFile/readLoggerText 均已带分步超时与降级，正常不会挂起；
+ * 这里再加页面级护栏：即使极端情况下 Promise 迟迟不返回，也强制解除 loading，
+ * 保证刷新按钮永不锁死（用户可以重试而不是重启 App）。
  */
 async function loadLogs() {
   if (loading.value) return
   loading.value = true
+  // 页面级超时护栏：底层各步已有 5~8 秒超时，15 秒足够全部走完；
+  // 触发即视为底层异常，提示用户重试
+  const guardTimer = setTimeout(() => {
+    if (loading.value) {
+      loading.value = false
+      uni.showToast({ title: '日志读取超时，请重试', icon: 'none' })
+    }
+  }, 15000)
   try {
     // 刷新文件清单（按服务分文件后可能有多个历史服务文件）；用户手动选中的文件保持选中
     const files = await listLoggerFiles()
@@ -143,6 +154,7 @@ async function loadLogs() {
   } catch (e) {
     uni.showToast({ title: e.message || '读取日志失败', icon: 'none' })
   } finally {
+    clearTimeout(guardTimer)
     loading.value = false
   }
 }
@@ -225,12 +237,20 @@ async function handleFileChange(e) {
   if (!target) return
   viewingFile.value = target.name
   loading.value = true
+  // 与 loadLogs 同款页面级护栏：极端挂起时强制解除 loading，切换可重试
+  const guardTimer = setTimeout(() => {
+    if (loading.value) {
+      loading.value = false
+      uni.showToast({ title: '读取超时，请重试', icon: 'none' })
+    }
+  }, 15000)
   try {
     const text = await readLoggerFile(target.name)
     lines.value = text ? text.split('\n').filter((line) => line.trim()) : []
   } catch (err) {
     uni.showToast({ title: err.message || '读取文件失败', icon: 'none' })
   } finally {
+    clearTimeout(guardTimer)
     loading.value = false
   }
 }

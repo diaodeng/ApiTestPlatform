@@ -272,15 +272,100 @@ def test_store_sync_config_key_constant():
 
 
 def test_wrap_paged_sql_structure():
-    """分页包装：SQL 变为子查询 + LIMIT/OFFSET，参数逐批推进。"""
-    wrapped = TicketStoreSyncService._wrap_paged_sql("SELECT a FROM t WHERE a > 1", 100, 200)
-    assert wrapped == "SELECT * FROM (SELECT a FROM t WHERE a > 1) store_sync_page LIMIT 100 OFFSET 200"
-    wrapped_first = TicketStoreSyncService._wrap_paged_sql("SELECT a FROM t", 5000, 0)
-    assert "LIMIT 5000 OFFSET 0" in wrapped_first
+    """分页包装：SQL 变为子查询 + 累计 LIMIT，无 OFFSET（兼容旧版 Spark，LIMIT n OFFSET m 会 ParseException）。"""
+    wrapped = TicketStoreSyncService._wrap_paged_sql("SELECT a FROM t WHERE a > 1", 300)
+    assert wrapped == "SELECT * FROM (SELECT a FROM t WHERE a > 1) store_sync_page LIMIT 300"
+    assert "OFFSET" not in wrapped
+
+
+def test_validate_lengths_rejects_oversized_field():
+    """行级长度校验：超长字段在构建实体前报出带字段名/实际长度/上限的可读错误（1406 前置拦截）。"""
+    from modules.ticket.service.log_pull.store_config_row_util import validate_store_config_lengths
+
+    oversize_sap = "q" * 49  # 本地 sap_org_no 列上限 30
+    with pytest.raises(ValueError, match=r"SAP机构编号\(sap_org_no\) 长度 49 超出本地上限 30"):
+        validate_store_config_lengths({"sap_org_no": oversize_sap, "org_no": "554718"})
+
+    oversize_name = "測試門店" * 30  # org_name 上限 100，120 超长
+    with pytest.raises(ValueError, match=r"机构名称\(org_name\) 长度 120 超出本地上限 100"):
+        validate_store_config_lengths({"org_name": oversize_name})
+
+    # 未超长与空值不报错
+    validate_store_config_lengths({"sap_org_no": "215087", "org_name": None, "vender_no": ""})
+
+
+def test_build_entity_rejects_oversized_row():
+    """实体构建入口内置长度校验：超长行抛 ValueError 而不是进入会话等待 flush 才爆 1406。"""
+    with pytest.raises(ValueError, match="超出本地上限"):
+        store_config_row_util.build_store_config_entity(
+            {"sap_org_no": "x" * 31}, __import__("datetime").datetime.now(), environment="UAT"
+        )
+
+
+class _RollbackFailingSession:
+    """commit 抛 SQLAlchemyError、rollback 可观察的假会话：模拟超长 1406 触发的提交失败。"""
+
+    def __init__(self):
+        self.rollback_count = 0
+        self.commit_count = 0
+
+    def add(self, obj):
+        pass
+
+    async def delete(self, obj):
+        pass
+
+    async def rollback(self):
+        self.rollback_count += 1
+
+    async def commit(self):
+        from sqlalchemy.exc import DataError
+
+        self.commit_count += 1
+        # 按 sqlalchemy 真实形态构造：SQL 在 statement 位、驱动原始错误在 orig
+        raise DataError(
+            "INSERT INTO ticket_log_pull_store_config (id, environment) VALUES (%s, %s)",
+            {"id": 1, "environment": "UAT"},
+            Exception("(1406, \"Data too long for column 'sap_org_no' at row 1\")"),
+        )
+
+
+async def test_run_sync_rollback_isolates_commit_failure(monkeypatch):
+    """批次提交失败：回滚会话、链路整体失败且消息为可读原因（无 SQL 堆栈）。"""
+    rows = [{"org_no": str(i), "sap_org_no": f"s{i}", "vender_no": "V1"} for i in range(5)]
+    session = _RollbackFailingSession()
+    _patch_targets(monkeypatch, [_target()])
+    _patch_fetch(monkeypatch, rows)
+    _patch_existing(monkeypatch, [])
+
+    result = await TicketStoreSyncService.run_store_sync_services(session, trigger_source="manual")
+    summary = result["targets"][0]
+    assert summary["success"] is False
+    assert "1406" in summary["message"]
+    assert "Data too long" in summary["message"]
+    assert "[SQL:" not in summary["message"]
+    assert session.rollback_count >= 1
+
+
+def test_readable_error_strips_pending_rollback_wrapper():
+    """PendingRollbackError 转译：提取 Original exception 之后的驱动原因，剥掉 SQL 与 Background 段。"""
+    raw = (
+        "This Session's transaction has been rolled back due to a previous exception during flush. "
+        "To begin a new transaction with this Session, first issue Session.rollback(). "
+        "Original exception was: (pymysql.err.DataError) (1406, \"Data too long for column 'sap_org_no' at row 1\") "
+        "[SQL: INSERT INTO ticket_log_pull_store_config (id, environment) VALUES (%s, %s)]\n"
+        "(Background on this error at: https://sqlalche.me/e/20/9h9h)"
+    )
+    readable = TicketStoreSyncService._readable_error(Exception(raw))
+    assert "Data too long for column 'sap_org_no'" in readable
+    assert "Original exception" not in readable
+    assert "INSERT INTO" not in readable
+    assert "Background" not in readable
+    assert "\n" not in readable
 
 
 async def test_fetch_rows_pages_until_short_batch(monkeypatch):
-    """分页拉取：第一批满批、第二批短批则停止，行按序拼接。"""
+    """累计递增拉取：第一批满批、第二批返回数小于累计上限则停止，客户端切片去重前缀。"""
     calls: list[dict] = []
 
     class _FakeClient:
@@ -290,15 +375,11 @@ async def test_fetch_rows_pages_until_short_batch(monkeypatch):
     async def _fake_build(cls, db, source_code):
         return _FakeClient(), SimpleNamespace(workbench_code="wb")
 
-    def _fake_execute(cls, client, workbench, sql, max_rows, timeout, engine):
-        calls.append({"sql": sql, "max_rows": max_rows})
-        # 通过返回 dict 模拟网关数据
-        if "OFFSET 0" in sql:
-            return {"rows": [{"id": i} for i in range(100)], "truncated": True}
-        return {"rows": [{"id": 100}], "truncated": False}
-
     async def _execute_async(cls, client, workbench, sql, max_rows, timeout, engine):
-        return _fake_execute(cls, client, workbench, sql, max_rows, timeout, engine)
+        calls.append({"sql": sql, "max_rows": max_rows})
+        # 模拟总共 101 行：第一批 LIMIT 100 返回 100 行，第二批 LIMIT 200 返回全部 101 行
+        total = 101
+        return {"rows": [{"id": i} for i in range(min(max_rows, total))], "truncated": False}
 
     monkeypatch.setattr(
         __import__(
@@ -318,13 +399,54 @@ async def test_fetch_rows_pages_until_short_batch(monkeypatch):
     target = _target(max_rows=100)
     rows = await TicketStoreSyncService._fetch_rows(object(), target)
     assert len(rows) == 101
+    assert [row["id"] for row in rows] == list(range(101))
     assert len(calls) == 2
-    assert "OFFSET 0" in calls[0]["sql"] and "LIMIT 100" in calls[0]["sql"]
-    assert "OFFSET 100" in calls[1]["sql"]
+    assert "LIMIT 100" in calls[0]["sql"] and "OFFSET" not in calls[0]["sql"]
+    assert "LIMIT 200" in calls[1]["sql"]
     # 包装后的 SQL 仍然是单条语句
     from modules.unidata.util.unidata_sql_guard import ensure_single_readonly_statement
 
     ensure_single_readonly_statement(calls[0]["sql"])
+
+
+async def test_fetch_rows_stops_when_no_new_rows(monkeypatch):
+    """数据恰好整批倍数时：下一批累计 LIMIT 超过数据源总量后返回数不再增长 → 无新增即停止。"""
+    calls: list[dict] = []
+    total = 200  # 数据源恰好 200 行（两整批）
+
+    class _FakeClient:
+        async def aclose(self):
+            pass
+
+    async def _fake_build(cls, db, source_code):
+        return _FakeClient(), SimpleNamespace(workbench_code="wb")
+
+    async def _execute_async(cls, client, workbench, sql, max_rows, timeout, engine):
+        calls.append({"sql": sql})
+        return {"rows": [{"id": i} for i in range(min(max_rows, total))], "truncated": False}
+
+    monkeypatch.setattr(
+        __import__(
+            "modules.unidata.service.unidata_gateway_service", fromlist=["UnidataGatewayService"]
+        ).UnidataGatewayService,
+        "build_source_client",
+        classmethod(_fake_build),
+    )
+    monkeypatch.setattr(
+        __import__(
+            "modules.unidata.service.unidata_gateway_service", fromlist=["UnidataGatewayService"]
+        ).UnidataGatewayService,
+        "execute_query",
+        classmethod(_execute_async),
+    )
+
+    target = _target(max_rows=100)
+    rows = await TicketStoreSyncService._fetch_rows(object(), target)
+    # 第一批 LIMIT 100 拉满 100、第二批 LIMIT 200 拉满 200、第三批 LIMIT 300 仍只返回 200 → 无新增停止
+    assert len(rows) == 200
+    assert [row["id"] for row in rows] == list(range(200))
+    assert len(calls) == 3
+    assert calls[-1]["sql"].endswith("LIMIT 300")
 
 
 async def test_save_config_payload_validation(monkeypatch):
@@ -375,3 +497,51 @@ async def test_save_config_payload_validation(monkeypatch):
     evil = dict(base_target, name="链路C", sql="DELETE FROM dim_store")
     with pytest.raises(ValueError):
         await TicketStoreSyncConfigService.save_config_payload(_FakeSession(), {"targets": [evil]}, "tester")
+
+
+async def test_save_config_accepts_snake_case_payload(monkeypatch):
+    """controller 形态（model_dump 下划线键）保存不被误判缺列映射（2026-10-11 回归）。"""
+    from modules.ticket.entity.vo.ticket_log_pull_vo import TicketLogPullStoreSyncConfigSaveModel
+    from modules.ticket.service.log_pull.ticket_store_sync_config_service import TicketStoreSyncConfigService
+
+    class _FakeDao:
+        saved: dict = {}
+
+        @classmethod
+        async def save_config_row_async(cls, db, **kwargs):
+            _FakeDao.saved = kwargs
+
+    import modules.ticket.service.log_pull.ticket_store_sync_config_service as cfg_mod
+
+    monkeypatch.setattr(cfg_mod, "TicketLogPullDao", _FakeDao)
+
+    class _FakeSession:
+        async def commit(self):
+            pass
+
+    # 模拟前端驼峰载荷 → Pydantic 校验 → controller 的 model_dump(by_alias=False) 下划线形态
+    raw = {
+        "targets": [{
+            "name": "UAT-stable库",
+            "sourceCode": "uat",
+            "environment": "UAT",
+            "sql": "SELECT vender_id, store_id, store_code, store_name FROM dim_dm.dim_store",
+            "columnMapping": {
+                "vender_id": "vender_no",
+                "store_id": "org_no",
+                "store_code": "sap_org_no",
+                "store_name": "org_name",
+            },
+        }]
+    }
+    dumped = TicketLogPullStoreSyncConfigSaveModel.model_validate(raw).model_dump(by_alias=False)
+    assert "column_mapping" in dumped["targets"][0]
+
+    result = await TicketStoreSyncConfigService.save_config_payload(_FakeSession(), dumped, "tester")
+    assert result["total"] == 1
+    import json
+
+    saved_targets = json.loads(_FakeDao.saved["config_value"])["targets"]
+    assert saved_targets[0]["columnMapping"] == raw["targets"][0]["columnMapping"]
+    assert saved_targets[0]["sourceCode"] == "uat"
+    assert saved_targets[0]["removeMissing"] is False

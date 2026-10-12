@@ -4,7 +4,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
-from sqlalchemy.exc import DataError, IntegrityError
+from sqlalchemy.exc import DataError, IntegrityError, PendingRollbackError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
@@ -773,11 +773,17 @@ async def sync_ticket_log_pull_store_configs_from_unidata(
         failed = [item for item in result["targets"] if not item.get("success")]
         if failed:
             failed_reason = "；".join(f"{item.get('name')}: {item.get('message')}" for item in failed)
-            return ResponseUtil.failure(msg=failed_reason[:300], data=result)
+            return ResponseUtil.failure(msg=failed_reason[:500], data=result)
         return ResponseUtil.success(data=result, msg="门店大数据同步完成")
+    except (PendingRollbackError, DataError) as e:
+        # 会话级/驱动级数据库错误：剥掉 sqlalchemy 包装与 SQL 堆栈，只给用户可读原因
+        logger.exception(e)
+        await query_db.rollback()
+        return ResponseUtil.error(msg=TicketStoreSyncService._readable_error(e))
     except Exception as e:
         logger.exception(e)
-        return ResponseUtil.error(msg=str(e))
+        await query_db.rollback()
+        return ResponseUtil.error(msg=TicketStoreSyncService._readable_error(e))
 
 
 @ticketLogPullController.get(

@@ -12,7 +12,10 @@
  * - 性能：日志先进内存环形缓冲，攒够一批（或遇到 error、切后台）才批量落盘一次，
  *   不逐条同步写文件；
  * - 不堆积：内存环形缓冲固定条数上限（丢最旧），每个日志文件固定大小上限（超过后
- *   保留较新的一半），并提供页面入口手动清空。
+ *   保留较新的一半），并提供页面入口手动清空；
+ * - 超时兜底：所有 plus.io 操作带超时（回调丢失是常态场景：切后台/webview 挂起/切服务
+ *   时序窗口），落盘整批超时后重置写链丢弃当批，读取超时降级内存缓冲——
+ *   保证任何 IO 异常都不会造成"运行日志一直加载中"（历史上只能重启 App 恢复）。
  *
  * 落盘位置（仅 App 端）：应用私有文档目录 `_doc/logs/`（plus.io 读写，卸载 App
  * 随之清除）；H5 端无 plus.io，仅保留内存缓冲（开发调试够用）。
@@ -28,6 +31,14 @@ const MAX_MEMORY_ENTRIES = 500
 const FLUSH_THRESHOLD = 10
 // 单个日志文件大小上限（字节）：超过后旋转为保留较新的一半
 const MAX_FILE_BYTES = 200 * 1024
+// 单次 plus.io 操作超时上限（毫秒）：plus.io 的回调在切后台/webview 挂起/切服务等场景
+// 可能永久丢失，无超时会拖死共享落盘链与日志读取（历史上表现为"运行日志一直加载中"，
+// 只能重启 App 恢复）；超时按失败降级，读取回退内存缓冲，落盘丢弃当批
+const IO_TIMEOUT_MS = 5000
+// 单次落盘批次全程超时上限：一个批次可能跨多个文件读写+旋转，放宽到单操作的三倍
+const FLUSH_TIMEOUT_MS = 15000
+// 读取方等待落盘链完成的最长时间：超时后不再等，直接读文件当前内容（读旧内容好过永久转圈）
+const FLUSH_WAIT_TIMEOUT_MS = 8000
 // 日志子目录（位于 _doc/ 私有目录）
 const LOG_DIR_NAME = 'logs'
 // 默认日志文件名：无服务或服务名不可用时归入该文件
@@ -180,12 +191,35 @@ function isPlusAvailable() {
 }
 
 /**
+ * 给 Promise 加超时保护（logger 内所有 plus.io 操作必须经过此包装）。
+ * plus.io 的回调一旦丢失，未包装的 Promise 会永久 pending：
+ * - 落盘链上挂一次 = 之后所有 flush/读取全部死等，只能重启 App；
+ * - 页面 loadLogs 等在读取上 = "加载中"永远不消失。
+ * 超时不 reject 原任务语义（原任务可能仍在后台），仅让调用方按失败降级。
+ * @param {Promise} promise 原始 Promise
+ * @param {number} timeoutMs 超时毫秒数
+ * @param {string} label 超时时的日志标识（便于真机排查哪类 IO 卡住）
+ * @returns {Promise} 超时后 reject（Error.message 带 [logger IO 超时] 前缀）的 Promise
+ */
+function withIoTimeout(promise, timeoutMs, label) {
+  let timer = null
+  const timeoutPromise = new Promise((resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`[logger IO 超时] ${label}（${timeoutMs}ms）`))
+    }, timeoutMs)
+  })
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer)
+  })
+}
+
+/**
  * 解析日志子目录句柄（_doc/logs/，不存在时按需创建）。
  * @param {boolean} create 不存在时是否创建
  * @returns {Promise<object>} 目录 DirectoryEntry
  */
 function resolveLogDir(create) {
-  return new Promise((resolve, reject) => {
+  const task = new Promise((resolve, reject) => {
     // eslint-disable-next-line no-undef
     plus.io.resolveLocalFileSystemURL(
       '_doc/',
@@ -200,6 +234,7 @@ function resolveLogDir(create) {
       (err) => reject(new Error(toLogText(err)))
     )
   })
+  return withIoTimeout(task, IO_TIMEOUT_MS, 'resolveLogDir')
 }
 
 /**
@@ -210,11 +245,12 @@ function resolveLogDir(create) {
  * @returns {Promise<object>} 文件 FileEntry
  */
 function getFileEntry(dirEntry, fileName, create) {
-  return new Promise((resolve, reject) => {
+  const task = new Promise((resolve, reject) => {
     dirEntry.getFile(fileName, { create: !!create }, (entry) => resolve(entry), (err) =>
       reject(new Error(toLogText(err)))
     )
   })
+  return withIoTimeout(task, IO_TIMEOUT_MS, 'getFileEntry')
 }
 
 /**
@@ -224,7 +260,7 @@ function getFileEntry(dirEntry, fileName, create) {
  * @returns {Promise<number>} 追加的字符数
  */
 function appendToFile(entry, text) {
-  return new Promise((resolve, reject) => {
+  const task = new Promise((resolve, reject) => {
     entry.createWriter(
       (writer) => {
         writer.onwrite = () => resolve(text.length)
@@ -236,6 +272,7 @@ function appendToFile(entry, text) {
       (e) => reject(new Error(toLogText(e)))
     )
   })
+  return withIoTimeout(task, IO_TIMEOUT_MS, 'appendToFile')
 }
 
 /**
@@ -244,7 +281,7 @@ function appendToFile(entry, text) {
  * @returns {Promise<string>} 文件内容，空文件返回空串
  */
 function readFromFile(entry) {
-  return new Promise((resolve, reject) => {
+  const task = new Promise((resolve, reject) => {
     entry.file(
       (fileInfo) => {
         if (!fileInfo || !fileInfo.size) {
@@ -260,6 +297,7 @@ function readFromFile(entry) {
       (e) => reject(new Error(toLogText(e)))
     )
   })
+  return withIoTimeout(task, IO_TIMEOUT_MS, 'readFromFile')
 }
 
 /**
@@ -275,7 +313,7 @@ async function rotateLogFile(entry) {
   // 从一半处截断可能切在行中间，丢弃到下一个换行符，保证行完整
   const firstNewline = keep.indexOf('\n')
   if (firstNewline >= 0) keep = keep.slice(firstNewline + 1)
-  await new Promise((resolve, reject) => {
+  const truncateTask = new Promise((resolve, reject) => {
     entry.createWriter(
       (writer) => {
         writer.onwrite = () => resolve()
@@ -286,6 +324,7 @@ async function rotateLogFile(entry) {
       (e) => reject(new Error(toLogText(e)))
     )
   })
+  await withIoTimeout(truncateTask, IO_TIMEOUT_MS, 'rotateTruncate')
   if (keep) await appendToFile(entry, keep)
   return keep.length
 }
@@ -293,6 +332,7 @@ async function rotateLogFile(entry) {
 /**
  * 把待落盘缓冲写入文件（内部实现）。
  * 首次写入前探测真实文件大小；写入后超上限触发旋转。
+ * 整体带超时：任何文件卡死都不允许拖死共享落盘链（超时由 scheduleFlush 统一处理）。
  * @returns {Promise<void>}
  */
 async function doFlush() {
@@ -313,9 +353,10 @@ async function doFlush() {
       // 不创建：仅探测已有文件大小
       entry = await getFileEntry(dirEntry, fileName, false)
       if (!fileSizeKnownMap[fileName]) {
-        const fileInfo = await new Promise((resolve, reject) =>
+        const statTask = new Promise((resolve, reject) =>
           entry.file((f) => resolve(f), (e) => reject(new Error(toLogText(e))))
         )
+        const fileInfo = await withIoTimeout(statTask, IO_TIMEOUT_MS, 'statFileSize')
         fileBytesMap[fileName] = fileInfo ? fileInfo.size : 0
         fileSizeKnownMap[fileName] = true
       }
@@ -333,14 +374,25 @@ async function doFlush() {
 }
 
 /**
- * 请求一次落盘（串行排队，失败静默——日志绝不影响主流程）。
+ * 请求一次落盘（串行排队）。
+ * 整批带全程超时；任何失败（含超时）都重置落盘链并丢弃当批缓冲，
+ * 保证 writeChain 永不因单次 IO 卡死而永久挂起——日志绝不影响主流程。
  */
 function scheduleFlush() {
   writeChain = writeChain
-    .then(doFlush)
-    .catch(() => {
-      // 落盘失败时清空待写缓冲防止无限膨胀，下次再攒新批次
+    .then(() => withIoTimeout(doFlush(), FLUSH_TIMEOUT_MS, 'doFlush 整批'))
+    .catch((e) => {
+      // 落盘失败/超时：清空待写缓冲防止无限膨胀，下次再攒新批次。
+      // 重置为已决议链：即使 doFlush 内部还有悬挂任务也与之脱钩，
+      // 后续 flush 和读取不再排队等它（这是"日志一直加载中"的根治点）。
+      writeChain = Promise.resolve()
       pendingLines = []
+      // 静默降级但留痕到控制台（真机 USB 调试可见），不上屏不打扰用户
+      try {
+        console.warn('[logger] 落盘失败已丢弃当批', e && e.message ? e.message : e)
+      } catch (inner) {
+        // console 异常时忽略
+      }
     })
 }
 
@@ -422,15 +474,18 @@ export function logError(tag, ...args) {
 
 /**
  * 立即把待落盘缓冲写入文件（App 切后台时调用，防丢最后一批发日志）。
- * @returns {Promise<void>}
+ * @returns {Promise<void>} 限时等待的落盘结果：超时/失败不抛出（调用方多为 onHide 兜底）
  */
 export function flushLogger() {
   if (pendingLines.length) scheduleFlush()
-  return writeChain
+  // 限时等待：读取方（readLoggerText 等）要在 flush 完成后才读文件，
+  // 若无超时，落盘链一旦卡死会连带所有读取一起挂起（历史 bug 根因）
+  return withIoTimeout(writeChain, FLUSH_WAIT_TIMEOUT_MS, 'flushLogger 等待落盘链').catch(() => {})
 }
 
 /**
  * 读取日志全文（优先文件，H5 端回退内存缓冲）。
+ * 读取链路全部分步超时：任何一步失败/超时都降级返回内存缓冲，页面永不永久转圈。
  * @returns {Promise<string>} 日志文本
  */
 export async function readLoggerText() {
@@ -448,7 +503,7 @@ export async function readLoggerText() {
       const text = await readFromFile(entry)
       return text || memoryLines.join('\n')
     } catch (e) {
-      // 目录/文件读取异常时降级内存缓冲
+      // 目录/文件读取异常或超时：降级内存缓冲（读到已记录的行好过读到一无所有）
       return memoryLines.join('\n')
     }
   }
@@ -457,6 +512,7 @@ export async function readLoggerText() {
 
 /**
  * 列出日志子目录内全部日志文件（含历史服务文件），供查看页分文件浏览。
+ * 每个文件的信息读取带单文件级超时：个别条目卡住只跳过该条目，不拖死整个清单。
  * @returns {Promise<Array<{name: string, size: number, mtime: number}>>} 文件列表（按修改时间倒序）
  */
 export async function listLoggerFiles() {
@@ -466,31 +522,38 @@ export async function listLoggerFiles() {
   try {
     const dirEntry = await resolveLogDir(false)
     const reader = dirEntry.createReader()
-    const entries = await new Promise((resolve, reject) => {
-      const collected = []
-      // readEntries 每次最多返回一批，需循环读到空数组为止
-      const readBatch = () =>
-        reader.readEntries(
-          (batch) => {
-            if (!batch.length) {
-              resolve(collected)
-              return
-            }
-            collected.push(...batch)
-            readBatch()
-          },
-          (e) => reject(new Error(toLogText(e)))
-        )
-      readBatch()
-    })
+    const entries = await withIoTimeout(
+      new Promise((resolve, reject) => {
+        const collected = []
+        // readEntries 每次最多返回一批，需循环读到空数组为止
+        const readBatch = () =>
+          reader.readEntries(
+            (batch) => {
+              if (!batch.length) {
+                resolve(collected)
+                return
+              }
+              collected.push(...batch)
+              readBatch()
+            },
+            (e) => reject(new Error(toLogText(e)))
+          )
+        readBatch()
+      }),
+      IO_TIMEOUT_MS,
+      'listEntries'
+    )
     const files = []
     for (const entry of entries) {
       if (!entry.isFile || !String(entry.name).endsWith('.log')) {
         continue
       }
-      const info = await new Promise((resolve) =>
-        entry.file((f) => resolve(f), () => resolve(null))
-      )
+      // 单文件超时只跳过该文件：清单完整性优先于单条目
+      const info = await withIoTimeout(
+        new Promise((resolve) => entry.file((f) => resolve(f), () => resolve(null))),
+        IO_TIMEOUT_MS,
+        'statFile'
+      ).catch(() => null)
       if (info) {
         files.push({ name: entry.name, size: info.size, mtime: info.lastModified || 0 })
       }
@@ -526,6 +589,7 @@ export async function readLoggerFile(fileName) {
 
 /**
  * 清空日志（删除文件 + 清空内存与待写缓冲）。
+ * 单文件删除带超时：个别文件删除失败不影响其余文件清理。
  * @returns {Promise<void>}
  */
 export async function clearLogger() {
@@ -546,14 +610,15 @@ export async function clearLogger() {
   for (const item of files) {
     try {
       const entry = await getFileEntry(dirEntry, item.name, false)
-      await new Promise((resolve, reject) => {
+      const removeTask = new Promise((resolve, reject) => {
         entry.remove(
           () => resolve(),
           (e) => reject(new Error(toLogText(e)))
         )
       })
+      await withIoTimeout(removeTask, IO_TIMEOUT_MS, 'removeFile')
     } catch (e) {
-      // 单个文件删除失败不影响其余文件清理
+      // 单个文件删除失败/超时不影响其余文件清理
     }
   }
   Object.keys(fileBytesMap).forEach((key) => delete fileBytesMap[key])
@@ -570,7 +635,8 @@ export async function getLoggerStats() {
     try {
       const dirEntry = await resolveLogDir(false)
       const entry = await getFileEntry(dirEntry, currentFile, false)
-      const fileInfo = await new Promise((resolve) => entry.file((f) => resolve(f), () => resolve(null)))
+      const statTask = new Promise((resolve) => entry.file((f) => resolve(f), () => resolve(null)))
+      const fileInfo = await withIoTimeout(statTask, IO_TIMEOUT_MS, 'statFileSize').catch(() => null)
       size = fileInfo ? fileInfo.size : 0
       fileBytesMap[currentFile] = size
       fileSizeKnownMap[currentFile] = true
