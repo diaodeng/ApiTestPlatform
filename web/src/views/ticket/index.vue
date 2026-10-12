@@ -5,9 +5,9 @@
         <el-form-item label="关键字" prop="keyword">
           <el-input
             v-model="queryParams.keyword"
-            placeholder="标题/描述/根因/方案"
+            placeholder="工单编号/标题/描述/根因/方案"
             clearable
-            style="width: 220px"
+            style="width: 260px"
             @keyup.enter="handleQuery"
           />
         </el-form-item>
@@ -100,35 +100,6 @@
               end-placeholder="结束时间"
               style="width: 360px"
             />
-          </el-form-item>
-          <el-form-item label="日志/AI进度" prop="processStatuses">
-            <el-select
-              v-model="queryParams.processStatuses"
-              placeholder="日志/AI进度"
-              multiple
-              clearable
-              collapse-tags
-              collapse-tags-tooltip
-              style="width: 200px"
-            >
-              <el-option
-                v-for="item in ticketProcessStatusOptions"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-              />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="处理结论" prop="processingConclusionStatus">
-            <el-select
-              v-model="queryParams.processingConclusionStatus"
-              placeholder="处理结论"
-              clearable
-              style="width: 140px"
-            >
-              <el-option label="已处理" value="processed" />
-              <el-option label="未处理" value="unprocessed" />
-            </el-select>
           </el-form-item>
           <el-form-item label="项目" prop="projectIds">
             <el-select
