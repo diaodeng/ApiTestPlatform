@@ -395,15 +395,18 @@ function formatTicketOption(item) {
 
 /**
  * 加载问题实例详情并渲染绑定工单/补充关系。
- * 组件挂载后仅首次打开时触发（watch issueId + visible），重复打开同一问题会重新拉取保证数据最新。
+ * @param {string|number} [targetIssueId] 要加载的问题实例ID；不传时回退 props.issueId。
+ * 必须显式传参的场景：父页面同步设置 v-model 后立即调 open()，此时 props 尚未随渲染刷新，
+ * 读 props 会拿到上一次的旧值（首次为空值，导致误告警"问题实例ID无效"甚至错加载旧问题）。
  */
-function loadDetail() {
+function loadDetail(targetIssueId) {
   // 雪花ID超出JS安全整数范围时后端以字符串透传，这里只做字符串校验，不做 Number() 转换避免精度丢失
-  const resolvedIssueId = String(props.issueId || '').trim()
+  const resolvedIssueId = String(targetIssueId ?? props.issueId ?? '').trim()
   if (!/^\d+$/.test(resolvedIssueId) || resolvedIssueId === '0') {
     proxy.$modal.msgWarning('问题实例ID无效')
     return
   }
+  lastLoadedIssueId = resolvedIssueId
   detailLoading.value = true
   getTicketIssue(resolvedIssueId).then((response) => {
     detail.value = response.data || {}
@@ -413,8 +416,16 @@ function loadDetail() {
 }
 
 /**
+ * 记录最近一次加载的问题ID，供 watch 去重：open() 已用入参显式加载后，
+ * 父页面 props 随渲染更新触发的 watch 不再重复请求。
+ */
+let lastLoadedIssueId = ''
+
+/**
  * 组件对外暴露的打开方法：设置 issueId 并打开抽屉。
  * 供父页面通过 ref 调用，替代原先的 openIssueDetail(issueId)。
+ * 注意：加载必须用入参而不是 props.issueId——props 在父页面同步赋值后要等渲染才更新，
+ * 此刻读到的是旧值（首次为空）。
  * @param {string|number} targetIssueId 问题实例ID
  */
 function open(targetIssueId) {
@@ -425,19 +436,28 @@ function open(targetIssueId) {
   }
   emit('update:issueId', resolvedIssueId)
   emit('update:modelValue', true)
-  loadDetail()
+  loadDetail(resolvedIssueId)
 }
 
 defineExpose({ open })
 
-// issueId 通过 v-model:issueId 或 open() 变化且抽屉打开时重新加载详情
+// 监听 props 变化兜底两条路径（immediate 覆盖挂载时抽屉已打开的场景）：
+// 1. 问题实例页 URL 直达：父页面 setup 阶段 route.query 的 immediate watch 触发时组件 ref 未挂载，
+//    open() 被跳过，只能靠本 watch 在挂载后按 props 加载；
+// 2. 父页面只改 v-model/issue-id 而未调 open() 的用法。
+// 与 open() 双触发时靠 lastLoadedIssueId 去重，保证同一次打开只发一次详情请求。
 watch(
   () => [props.issueId, props.modelValue],
   ([newIssueId, newVisible]) => {
-    if (newVisible && /^\d+$/.test(String(newIssueId || '').trim())) {
-      loadDetail()
+    if (!newVisible) {
+      return
     }
-  }
+    const resolvedIssueId = String(newIssueId || '').trim()
+    if (/^\d+$/.test(resolvedIssueId) && resolvedIssueId !== '0' && resolvedIssueId !== lastLoadedIssueId) {
+      loadDetail(resolvedIssueId)
+    }
+  },
+  { immediate: true }
 )
 
 onMounted(() => {

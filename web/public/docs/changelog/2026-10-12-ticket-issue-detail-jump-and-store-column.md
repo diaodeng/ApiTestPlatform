@@ -35,6 +35,7 @@
 - **工作流状态配置**：组件自治加载一次，页面侧不再重复加载。
 - **关闭行为**：抽屉关闭后重置绑定/关系表单与候选数据，`detail` 保留避免关闭动画闪空；再次打开按新 issueId 重新拉取。
 - `useTicketList.js` 中为第一版"新标签页跳转"临时加的 `buildIssueDetailUrl`/`openIssueDetailPage` 已删除（就地打开后无调用方）。
+- **首次打开误告警修复（时序问题）**：父页面同步设置 v-model 后立即调 `open()`，组件内若读 `props.issueId` 会拿到旧值（刷新后首次为空值 → 误弹"问题实例ID无效"，随后 props 更新触发 watch 再加载，表现为"告警但数据正常"）。修复：`open()`/`loadDetail()` 改为显式传参加载，不依赖 props 时序；watch 兜底路径（URL 直达、仅改 v-model 的用法）用 `lastLoadedIssueId` 去重，同一次打开只发一次详情请求。
 
 ### 4. 问题实例详情绑定工单列表新增「所属门店」列
 
