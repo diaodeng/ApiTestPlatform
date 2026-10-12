@@ -6,17 +6,17 @@
 
 ## 变更内容
 
-### 1. 记录评论服务新增异步主方法
+### 1. 记录评论服务改为纯异步实现
 
-`server/modules/ticket/service/sync/ticket_bitable_record_comment_service.py` 新增 5 个异步方法（与同步版并存，逻辑一致）：
+`server/modules/ticket/service/sync/ticket_bitable_record_comment_service.py` 全量异步化（同步变体已清理，无并存双形态）：
 
 - `iter_record_comments_async`：飞书记录评论列表拉取，使用 `TicketSyncNotifyService._request_feishu_json_async` + `_get_tenant_access_token_async`；保留 404/未上线接口容错（返回空列表不中断）。
 - `resolve_creator_name_async`：评论创建者姓名解析，使用 `query_feishu_user_by_open_id_async`。
-- `sync_record_comments_for_ticket_async`：单工单评论同步，评论写入走 `TicketCommentCoreService.upsert_synced_comment_async`，幂等键结构与同步版完全一致。
+- `sync_record_comments_for_ticket_async`：单工单评论同步，评论写入走 `TicketCommentCoreService.upsert_synced_comment_async`，幂等键结构与原同步版完全一致。
 - `_list_tickets_with_bitable_record_async`：带 bitableRecordId 工单扫描，`select` + `scalars().all()`。
 - `run_record_comment_pull_services_async`：异步编排器（配置读取 → 开关判断 → 工单扫描 → 逐单同步 → 提交）。
 
-同步版方法保留，供既有同步链路调用。
+纯函数助手（`build_comment_segment_key`/`parse_comment_time`/`parse_comment_content`）与 `_resolve_bitable_record_id` 无外部 IO，保持同步实现共用；原 5 个同步方法（`iter_record_comments`/`resolve_creator_name`/`sync_record_comments_for_ticket`/`run_record_comment_pull_services`/`_list_tickets_with_bitable_record`）确认全仓无外部调用方与测试引用后删除。
 
 ### 2. 手动接口改异步
 
@@ -38,7 +38,8 @@
 
 - `ruff check` 全部改动文件通过；
 - `tests/test_ticket_comment_and_attachment_sync.py` + `tests/test_job_doc_contracts.py` 共 27 用例通过；
-- 导入冒烟 + 协程形态断言（手动接口/调度任务/5 个服务异步方法/2 个换链方法均为 coroutine function）通过。
+- 导入冒烟 + 协程形态断言（手动接口/调度任务/5 个服务异步方法/2 个换链方法均为 coroutine function）通过；
+- 清理后复验：5 个同步方法已删净（hasattr 断言），纯函数助手与异步主方法齐全，17 用例回归通过。
 
 ## 关联文档
 
