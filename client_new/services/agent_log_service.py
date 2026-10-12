@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from pathlib import Path
 
@@ -74,7 +75,21 @@ class AgentLogService:
     @classmethod
     async def handle_request(cls, message: dict) -> dict:
         """
-        统一入口：按 action 分发到具体命令。
+        统一入口：按 action 分发到具体命令（异步门面）。
+
+        四个命令的实现体均为同步文件 IO（log_search 最长可扫描 60 秒、
+        log_page 首次翻页需全文件建行索引），若直接在事件循环内执行会阻塞
+        Agent WebSocket 收发与心跳，导致服务端误判离线并断开连接，
+        因此统一放入线程池执行。
+        :param message: 服务端下发的请求载荷，含 action 与命令参数
+        :return: 结构化结果，success=False 时带 message
+        """
+        return await asyncio.to_thread(cls.handle_request_sync, message)
+
+    @classmethod
+    def handle_request_sync(cls, message: dict) -> dict:
+        """
+        统一入口的同步实现体：按 action 分发到具体命令。
         :param message: 服务端下发的请求载荷，含 action 与命令参数
         :return: 结构化结果，success=False 时带 message
         """

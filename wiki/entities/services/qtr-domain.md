@@ -6,9 +6,9 @@ source_type: code
 canonical: true
 knowledge_state: stable
 confidence: high
-freshness: 2026-08-27
+freshness: 2026-10-12
 created: 2026-05-20
-updated: 2026-08-27
+updated: 2026-10-12
 related_files:
   - server/module_qtr/controller/agent_controller.py
   - server/module_qtr/service/agent_service.py
@@ -55,6 +55,25 @@ WebSocket 大消息按 5KB 分片传输，控制器使用两个进程内注册�
 - 响应分片回收时若 Future 仍在等待则只释放分片内容、保留条目，Future 已结束则整体移除；
 - 单个事件分组收到超过 `EVENT_CHUNK_MAX_PIECES`（2048）片时整组丢弃；
 - 等待方已消失的孤儿响应分片直接丢弃，不为孤儿请求重建注册表条目。
+
+## 心跳与离线判定（2026-10-12 更新）
+
+连接健康度模型：
+
+- 服务端每 `HEARTBEAT_INTERVAL`（30 秒）向在线 Agent 发送 ping；离线判定只依赖
+  "最后一次收到该 Agent 任何消息的时间"（`agent_status[agent_code]["heart_time"]`，
+  由端点 receive 循环刷新，含 pong 与主动心跳），超过 `HEARTBEAT_OFFLINE_SECONDS`
+  （120 秒）即判定离线：移除连接注册表、关闭 WebSocket、回写数据库离线状态。
+- 客户端双通道保活：被动响应服务端 ping（pong）+ 独立周期主动心跳
+  （`client_new/server/agent_server.py` `_proactive_heartbeat_loop`），并带看门狗
+  静默超时自动重连；客户端另有待补交清单（重连后补交断连期间的响应）。
+- 心跳 ping 发送带 `HEARTBEAT_SEND_TIMEOUT_SECONDS`（5 秒）超时：客户端事件循环
+  被阻塞、TCP 缓冲打满时 send 可能长期不返回，无超时会挂住整个心跳循环拖累
+  所有 Agent 的离线判定与分片注册表清理；超时按"发送失败"立即判离线。
+- 客户端侧配套约束（2026-10-12）：AI 分析准备阶段（仓库运行目录解析含 git 子进程/整包日志下载/解压/时间窗口
+  截取/关键词摘要）与日志查看命令（log_files/log_read/log_page/log_search）均为
+  同步实现体 + 异步门面（`asyncio.to_thread`），不允许直接在事件循环上执行同步
+  IO/CPU 密集操作，否则心跳停发会被服务端误判离线（假离线根因）。
 
 ## 参见
 

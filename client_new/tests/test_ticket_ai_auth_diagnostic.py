@@ -245,10 +245,14 @@ class TicketAiAuthDiagnosticTests(unittest.TestCase):
             async def fake_emit_event(*_: object, **__: object) -> None:
                 """缓存命中测试不需要向服务端发送事件。"""
 
+            async def fake_resolve_settings(mapping: dict) -> tuple:
+                """_resolve_ai_repo_runtime_settings 已异步门面化，桩需返回协程。"""
+                return workspace_root, workspace_root, "main"
+
             with patch.object(
                 TicketAiAnalysisService,
                 "_resolve_ai_repo_runtime_settings",
-                return_value=(workspace_root, workspace_root, "main"),
+                side_effect=fake_resolve_settings,
             ), patch.object(TicketAiAnalysisService, "_emit_event", new=fake_emit_event):
                 result = asyncio.run(TicketAiAnalysisService.handle_request(request))
 
