@@ -38,7 +38,7 @@
     saveTicketAiPreferencePatch,
   } from '../hooks/useTicketAiPreference';
   import { useAiProviderModelOptions } from '../hooks/useAiProviderModelOptions';
-  import { useRoute, useRouter } from 'vue-router';
+  import TicketIssueDetailDrawer from './TicketIssueDetailDrawer.vue';
 
   const props = defineProps({
     open: {
@@ -54,7 +54,6 @@
   const emit = defineEmits(['update:open', 'changed', 'closed']);
 
   const { proxy } = getCurrentInstance();
-  const router = useRouter();
   const currentTicketId = ref();
   const detailOpen = computed({
     get: () => props.open,
@@ -70,23 +69,32 @@
     return Promise.resolve();
   }
 
+  // 问题实例详情抽屉：就地打开（叠在工单详情弹窗之上），不跳路由
+  const issueDrawerOpen = ref(false);
+  const currentIssueId = ref('');
+  const issueDrawerRef = ref(null);
+
   /**
-   * 在新标签页打开当前工单归属问题实例的详情页。
-   * 目标页（TicketIssue）监听 route.query.issueId 后自动弹出详情抽屉，
-   * 抽屉内含问题字段与绑定工单（相关工单）列表。
+   * 就地打开当前工单归属问题实例的详情抽屉。
    * 雪花ID超JS安全整数范围时后端已转字符串透传，这里仅做字符串校验，不做 Number() 转换。
    */
-  function openIssueDetailPage() {
+  function openIssueDetailDrawer() {
     const issueId = String(detail.value.issueId ?? '').trim();
     if (!/^\d+$/.test(issueId) || issueId === '0') {
       proxy.$modal.msgWarning('当前工单未归属问题实例');
       return;
     }
-    const resolved = router.resolve({
-      name: 'TicketIssue',
-      query: { issueId },
-    });
-    window.open(resolved.href, '_blank', 'noopener');
+    currentIssueId.value = issueId;
+    issueDrawerOpen.value = true;
+    issueDrawerRef.value?.open(issueId);
+  }
+
+  /**
+   * 抽屉内归因变更（绑定/更换/解绑）后刷新当前工单详情，
+   * 保证弹窗中"所属问题/归因确认/影响工单数"等字段与抽屉内操作结果一致。
+   */
+  function handleIssueDrawerChanged() {
+    refreshDetailAndNotify();
   }
 
   const {
@@ -1475,7 +1483,7 @@
                 v-if="proxy.$auth.hasPermi('ticket:issue:query')"
                 type="primary"
                 :underline="false"
-                @click="openIssueDetailPage"
+                @click="openIssueDetailDrawer"
               >
                 {{ detail.issueTitle || detail.issueNo || '打开问题详情' }}
               </el-link>
@@ -1553,7 +1561,7 @@
                     v-if="proxy.$auth.hasPermi('ticket:issue:query')"
                     type="primary"
                     :underline="false"
-                    @click="openIssueDetailPage"
+                    @click="openIssueDetailDrawer"
                   >
                     {{ detail.issueTitle || '-' }}
                   </el-link>
@@ -2387,6 +2395,14 @@
       </el-button>
     </template>
   </el-dialog>
+
+  <!-- 问题实例详情抽屉：从"问题实例操作/所属问题"标题链接就地打开，叠在工单详情弹窗之上 -->
+  <TicketIssueDetailDrawer
+    ref="issueDrawerRef"
+    v-model="issueDrawerOpen"
+    v-model:issue-id="currentIssueId"
+    @changed="handleIssueDrawerChanged"
+  />
 </template>
 
 <style scoped lang="scss">

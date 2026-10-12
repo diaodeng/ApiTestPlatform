@@ -530,12 +530,12 @@
           show-overflow-tooltip
         >
           <template #default="scope">
-            <!-- 已归因且有问题实例详情权限时展示链接，点击在新标签页打开问题实例详情（含相关工单列表） -->
+            <!-- 已归因且有问题实例详情权限时展示链接，点击就地打开问题实例详情抽屉（含相关工单列表） -->
             <el-link
               v-if="scope.row.issueId && canOpenIssueDetail"
               type="primary"
               :underline="false"
-              @click="openIssueDetailPage(scope.row)"
+              @click="openIssueDetailDrawer(scope.row.issueId)"
             >
               {{ scope.row.issueTitle || '-' }}
             </el-link>
@@ -1733,10 +1733,18 @@
       @changed="getList"
       @closed="handleDetailClosed"
     />
+
+    <TicketIssueDetailDrawer
+      ref="issueDrawerRef"
+      v-model="issueDrawerOpen"
+      v-model:issue-id="currentIssueId"
+      @changed="getList"
+    />
   </div>
 </template>
 
 <script setup name="TicketIndex">
+  import TicketIssueDetailDrawer from '@/views/ticket/components/TicketIssueDetailDrawer.vue';
   import { saveAs } from 'file-saver';
   import LogPullConfigFields from '@/components/ticket/LogPullConfigFields.vue';
   import LogPullNotifyConfigFields from '@/components/ticket/LogPullNotifyConfigFields.vue';
@@ -1821,8 +1829,6 @@
     resolveTicketDetailUrl,
     openTicketLink,
     openSystemTicketDetail,
-    buildIssueDetailUrl,
-    openIssueDetailPage,
     handleQuery,
     handleSearch,
     resetQuery,
@@ -1872,6 +1878,25 @@
   const canDeleteTicket = computed(() => proxy.$auth.hasPermi('ticket:ticket:remove'));
   // 问题实例详情打开权限：控制问题标题列是否渲染为可点击链接
   const canOpenIssueDetail = computed(() => proxy.$auth.hasPermi('ticket:issue:query'));
+  // 问题实例详情抽屉：就地打开，不跳路由，关闭后保持列表筛选/分页状态
+  const issueDrawerOpen = ref(false);
+  const currentIssueId = ref('');
+  const issueDrawerRef = ref(null);
+
+  /**
+   * 就地打开问题实例详情抽屉。
+   * @param {string|number} issueId 问题实例ID（雪花ID以字符串透传，不做 Number() 转换）
+   */
+  function openIssueDetailDrawer(issueId) {
+    const resolvedIssueId = String(issueId || '').trim();
+    if (!/^\d+$/.test(resolvedIssueId) || resolvedIssueId === '0') {
+      proxy.$modal.msgWarning('问题实例ID无效');
+      return;
+    }
+    currentIssueId.value = resolvedIssueId;
+    issueDrawerOpen.value = true;
+    issueDrawerRef.value?.open(resolvedIssueId);
+  }
   const { ticketStatusOptions, statusTransitionOptions, getStatusTagType, loadWorkflowConfig } =
     useWorkflow(currentTicketStatus);
 
