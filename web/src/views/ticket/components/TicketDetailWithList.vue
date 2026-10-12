@@ -38,6 +38,7 @@
     saveTicketAiPreferencePatch,
   } from '../hooks/useTicketAiPreference';
   import { useAiProviderModelOptions } from '../hooks/useAiProviderModelOptions';
+  import { useRoute, useRouter } from 'vue-router';
 
   const props = defineProps({
     open: {
@@ -53,6 +54,7 @@
   const emit = defineEmits(['update:open', 'changed', 'closed']);
 
   const { proxy } = getCurrentInstance();
+  const router = useRouter();
   const currentTicketId = ref();
   const detailOpen = computed({
     get: () => props.open,
@@ -66,6 +68,25 @@
   function emitChanged() {
     emit('changed');
     return Promise.resolve();
+  }
+
+  /**
+   * 在新标签页打开当前工单归属问题实例的详情页。
+   * 目标页（TicketIssue）监听 route.query.issueId 后自动弹出详情抽屉，
+   * 抽屉内含问题字段与绑定工单（相关工单）列表。
+   * 雪花ID超JS安全整数范围时后端已转字符串透传，这里仅做字符串校验，不做 Number() 转换。
+   */
+  function openIssueDetailPage() {
+    const issueId = String(detail.value.issueId ?? '').trim();
+    if (!/^\d+$/.test(issueId) || issueId === '0') {
+      proxy.$modal.msgWarning('当前工单未归属问题实例');
+      return;
+    }
+    const resolved = router.resolve({
+      name: 'TicketIssue',
+      query: { issueId },
+    });
+    window.open(resolved.href, '_blank', 'noopener');
   }
 
   const {
@@ -1447,6 +1468,19 @@
             detail.internalPriority || '-'
           }}</el-descriptions-item>
           <el-descriptions-item label="问题实例操作" :span="3">
+            <!-- 已归因时展示问题标题链接，点击在新标签页打开问题实例详情（含相关工单列表） -->
+            <div v-if="detail.issueId" class="issue-summary-inline issue-detail-link-row">
+              <el-tag type="primary">{{ detail.issueNo || detail.issueId }}</el-tag>
+              <el-link
+                v-if="proxy.$auth.hasPermi('ticket:issue:query')"
+                type="primary"
+                :underline="false"
+                @click="openIssueDetailPage"
+              >
+                {{ detail.issueTitle || detail.issueNo || '打开问题详情' }}
+              </el-link>
+              <span v-else>{{ detail.issueTitle || '-' }}</span>
+            </div>
             <el-button
               v-if="!detail.issueId"
               link
@@ -1515,7 +1549,15 @@
               <template v-if="detail.issueId">
                 <div class="issue-summary-inline">
                   <el-tag type="primary">{{ detail.issueNo || detail.issueId }}</el-tag>
-                  <span>{{ detail.issueTitle || '-' }}</span>
+                  <el-link
+                    v-if="proxy.$auth.hasPermi('ticket:issue:query')"
+                    type="primary"
+                    :underline="false"
+                    @click="openIssueDetailPage"
+                  >
+                    {{ detail.issueTitle || '-' }}
+                  </el-link>
+                  <span v-else>{{ detail.issueTitle || '-' }}</span>
                 </div>
               </template>
               <span v-else>-</span>
@@ -2457,6 +2499,18 @@
   }
 
   .issue-summary-inline span:last-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* 问题实例操作区的问题标题链接行：与按钮组留出间距，标题超长时省略 */
+  .issue-detail-link-row {
+    margin-bottom: 8px;
+  }
+
+  .issue-detail-link-row span:last-child {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;

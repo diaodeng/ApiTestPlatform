@@ -342,6 +342,44 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
     if (url) window.open(url, '_blank')
   }
 
+  /**
+   * 打开工单归属问题实例的详情页（新标签页）。
+   * 目标页（TicketIssue）监听 route.query.issueId 后自动弹出详情抽屉，
+   * 抽屉内含问题字段与绑定工单（相关工单）列表。
+   * @param {object|string} ticketRowOrIssueId 工单行数据（需含 issueId）或直接的 issueId
+   * @returns {string} 解析出的页面地址，无法解析时返回空字符串
+   */
+  function buildIssueDetailUrl(ticketRowOrIssueId) {
+    const rawIssueId = typeof ticketRowOrIssueId === 'object'
+      ? (ticketRowOrIssueId?.issueId ?? ticketRowOrIssueId?.issue_id)
+      : ticketRowOrIssueId
+    // 雪花ID超出JS安全整数范围时后端已转字符串透传，这里只做字符串规范化，不再 Number() 转换
+    const issueId = String(rawIssueId ?? '').trim()
+    if (!/^\d+$/.test(issueId) || issueId === '0') {
+      return ''
+    }
+    if (router?.resolve) {
+      return router.resolve({
+        name: 'TicketIssue',
+        query: { issueId }
+      }).href
+    }
+    return `/ticket/issue?issueId=${issueId}`
+  }
+
+  /**
+   * 在新标签页打开问题实例详情；解析失败时给出提示。
+   * @param {object|string} ticketRowOrIssueId 工单行数据（需含 issueId）或直接的 issueId
+   */
+  function openIssueDetailPage(ticketRowOrIssueId) {
+    const url = buildIssueDetailUrl(ticketRowOrIssueId)
+    if (!url) {
+      proxy.$modal.msgWarning('当前工单未归属问题实例')
+      return
+    }
+    window.open(url, '_blank', 'noopener')
+  }
+
   // === 搜索 ===
   function handleQuery() { queryParams.value.pageNum = 1; getList() }
   function handleSearch() {
@@ -413,6 +451,7 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
     toElementSortOrder, normalizeTicketSortOrder, handleTicketSortChange,
     // external links
     resolveTicketDetailUrl, openTicketLink, buildSystemTicketDetailUrl, openSystemTicketDetail,
+    buildIssueDetailUrl, openIssueDetailPage,
     // search
     handleQuery, handleSearch, resetQuery, handleNaturalSearch,
     // person filters

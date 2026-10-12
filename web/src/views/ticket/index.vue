@@ -505,7 +505,18 @@
           min-width="180"
           show-overflow-tooltip
         >
-          <template #default="scope">{{ scope.row.issueTitle || '-' }}</template>
+          <template #default="scope">
+            <!-- 已归因且有问题实例详情权限时展示链接，点击在新标签页打开问题实例详情（含相关工单列表） -->
+            <el-link
+              v-if="scope.row.issueId && canOpenIssueDetail"
+              type="primary"
+              :underline="false"
+              @click="openIssueDetailPage(scope.row)"
+            >
+              {{ scope.row.issueTitle || '-' }}
+            </el-link>
+            <span v-else>{{ scope.row.issueTitle || '-' }}</span>
+          </template>
         </el-table-column>
         <el-table-column
           v-if="isTicketColumnVisible('issueRelationType')"
@@ -1778,6 +1789,8 @@
     resolveTicketDetailUrl,
     openTicketLink,
     openSystemTicketDetail,
+    buildIssueDetailUrl,
+    openIssueDetailPage,
     handleQuery,
     handleSearch,
     resetQuery,
@@ -1825,6 +1838,8 @@
   // 已提取到 hooks/useWorkflow.js — workflowConfig / ticketStatusOptions / statusTransitionOptions / getStatusTagType / loadWorkflowConfig
   const currentTicketStatus = ref('');
   const canDeleteTicket = computed(() => proxy.$auth.hasPermi('ticket:ticket:remove'));
+  // 问题实例详情打开权限：控制问题标题列是否渲染为可点击链接
+  const canOpenIssueDetail = computed(() => proxy.$auth.hasPermi('ticket:issue:query'));
   const { ticketStatusOptions, statusTransitionOptions, getStatusTagType, loadWorkflowConfig } =
     useWorkflow(currentTicketStatus);
 

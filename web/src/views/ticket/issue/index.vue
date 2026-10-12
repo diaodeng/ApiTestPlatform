@@ -285,6 +285,12 @@
             <el-table :data="detail.tickets || []" row-key="ticketId" empty-text="暂无绑定工单">
               <el-table-column label="工单编号" prop="ticketNo" width="180" show-overflow-tooltip />
               <el-table-column label="标题" prop="title" min-width="220" show-overflow-tooltip />
+              <el-table-column label="所属门店" min-width="140" show-overflow-tooltip>
+                <template #default="scope">
+                  <!-- 门店取自工单扩展字段（外部同步快照/日志拉取提示），手工创建或未同步的工单无此数据 -->
+                  {{ scope.row.storeName || scope.row.storeId || '-' }}
+                </template>
+              </el-table-column>
               <el-table-column label="状态" prop="status" width="120">
                 <template #default="scope">
                   <el-tag :type="getTicketStatusTagType(scope.row.status)">{{ formatTicketStatus(scope.row.status) }}</el-tag>
@@ -660,7 +666,8 @@ const queryModuleOptions = computed(() => filterModules(queryParams.value.projec
 const formModuleOptions = computed(() => filterModules(form.value.projectId))
 const detailTicketOptions = computed(() =>
   (detail.value.tickets || []).map((item) => ({
-    ticketId: Number(item.ticketId || item.ticket_id || 0),
+    // 雪花ID以字符串形式参与比较与提交，避免 Number() 转换丢精度
+    ticketId: String(item.ticketId || item.ticket_id || '').trim(),
     label: `${item.ticketNo || item.ticket_no || item.ticketId} ${item.title || ''}`.trim(),
   }))
 )
@@ -1027,8 +1034,9 @@ function buildFormFromIssue(issue) {
 }
 
 function openIssueDetail(issueId) {
-  const resolvedIssueId = Number(issueId || 0)
-  if (!Number.isFinite(resolvedIssueId) || resolvedIssueId <= 0) {
+  // 雪花ID超出JS安全整数范围时后端以字符串透传，这里只做字符串校验，不做 Number() 转换避免精度丢失
+  const resolvedIssueId = String(issueId || '').trim()
+  if (!/^\d+$/.test(resolvedIssueId) || resolvedIssueId === '0') {
     proxy.$modal.msgWarning('问题实例ID无效')
     return
   }
@@ -1147,9 +1155,10 @@ function handleBindTicket() {
 }
 
 function handleAddRelation() {
-  const sourceTicketId = Number(relationForm.value.sourceTicketId)
-  const targetTicketId = Number(relationForm.value.targetTicketId)
-  if (!Number.isFinite(sourceTicketId) || !Number.isFinite(targetTicketId) || sourceTicketId <= 0 || targetTicketId <= 0) {
+  // 雪花ID以字符串校验后直接提交，Pydantic 端负责解析整数，避免 Number() 转换丢精度
+  const sourceTicketId = String(relationForm.value.sourceTicketId || '').trim()
+  const targetTicketId = String(relationForm.value.targetTicketId || '').trim()
+  if (!/^\d+$/.test(sourceTicketId) || !/^\d+$/.test(targetTicketId) || sourceTicketId === '0' || targetTicketId === '0') {
     proxy.$modal.msgWarning('请选择有效的源工单和目标工单')
     return
   }
@@ -1202,8 +1211,9 @@ function handleDeleteRelation(relationId) {
 }
 
 function handleUnbindTicket(ticketId) {
-  const resolvedTicketId = Number(ticketId)
-  if (!Number.isFinite(resolvedTicketId) || resolvedTicketId <= 0) {
+  // 雪花ID以字符串校验后直接提交，避免 Number() 转换丢精度
+  const resolvedTicketId = String(ticketId || '').trim()
+  if (!/^\d+$/.test(resolvedTicketId) || resolvedTicketId === '0') {
     proxy.$modal.msgWarning('工单ID无效')
     return
   }
@@ -1260,8 +1270,9 @@ function scrollToBindForm() {
 watch(
   () => route.query.issueId,
   (value) => {
-    const issueId = Number(value || 0)
-    if (Number.isFinite(issueId) && issueId > 0) {
+    // 雪花ID超出JS安全整数范围时后端以字符串透传，这里只做字符串校验，不做 Number() 转换避免精度丢失
+    const issueId = String(value || '').trim()
+    if (/^\d+$/.test(issueId) && issueId !== '0') {
       openIssueDetail(issueId)
     }
   },
