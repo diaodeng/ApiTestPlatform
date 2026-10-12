@@ -81,6 +81,7 @@ related_files:
 - `snapshot` 口径读取冻结快照；自然日、自然周和自然月读取 `ticket_statistics_daily` 自然日快照，业务周读取 `ticket_statistics_period_snapshot` 周期快照。无筛选时读取全局行，带项目、模块、模块 Code 或工单类型筛选时聚合叶子维度行。
 - `realtime` 口径继续按主表和事件表实时计算。
 - 汇总通知默认走快照口径，统计页可显式切换。
+- 2026-10-12 起统计链路支持「统计排除」：`ticket.statistics_excluded=true` 的工单在实时统计、快照生成、自定义统计（`TicketCustomStatisticsDao` 复用 `build_scope_filters`）中一律剔除，与 `del_flag` 软删除语义无关（被排除工单仍在列表正常流转）。排除/恢复由 `TicketStatisticsExcludeService` 提供（权限 `ticket:statistics:exclude`，单次上限 5000 张），每次操作写 `TICKET_UPDATED` 事件审计；统计接口新增 `includeExcluded` 参数（全量视角）与 `excludedCount` 响应字段（被排除且落在统计范围的工单数）。快照按生成时点的排除口径冻结，事后排除/恢复存量工单可通过每日快照任务的 `beginDate+endDate` 范围模式或 `POST /ticket/statistics/snapshot/rebuild` 重算历史快照（upsert 覆盖）。
 
 ```mermaid
 graph TD

@@ -29,6 +29,7 @@ class TicketProcessingStatsDao:
         automation_scope_module_name_includes: list[str] | None = None,
         issue_type_ids: list[str] | None = None,
         problem_pattern_codes: list[str] | None = None,
+        include_statistics_excluded: bool = False,
     ) -> list[Any]:
         """
         构造统计共用的项目、模块和细分问题过滤条件。
@@ -40,9 +41,15 @@ class TicketProcessingStatsDao:
         :param automation_scope_module_name_includes: 自动化关注范围模块名称关键字。
         :param issue_type_ids: 工单类型编码列表。
         :param problem_pattern_codes: 细分问题编码列表。
+        :param include_statistics_excluded: 是否包含统计排除工单；默认剔除（统计口径），
+            全量视角（include_excluded=true）时传 True。
         :return: SQLAlchemy 过滤条件列表。
         """
         filters: list[Any] = [Ticket.del_flag == "0"]
+        # 统计口径默认剔除被标记「统计排除」的工单；与 del_flag 软删除语义不同，
+        # 排除工单仍在列表正常流转，仅不参与统计。
+        if not include_statistics_excluded:
+            filters.append(Ticket.statistics_excluded.is_not(True))
         if project_ids:
             filters.append(Ticket.project_id.in_(project_ids))
         if module_ids:
@@ -79,6 +86,7 @@ class TicketProcessingStatsDao:
         automation_scope_module_name_includes: list[str] | None = None,
         issue_type_ids: list[str] | None = None,
         problem_pattern_codes: list[str] | None = None,
+        include_statistics_excluded: bool = False,
     ) -> Iterable[Any]:
         """
         查询处理统计需要扫描的工单集合。
@@ -92,6 +100,7 @@ class TicketProcessingStatsDao:
         :param automation_scope_module_name_includes: 自动化关注范围模块名称关键字。
         :param issue_type_ids: 工单类型编码列表。
         :param problem_pattern_codes: 细分问题编码列表。
+        :param include_statistics_excluded: 是否包含统计排除工单，默认剔除。
         :return: 轻量字段行迭代器。
         """
         submit_time_expr = Ticket.submit_time
@@ -104,6 +113,7 @@ class TicketProcessingStatsDao:
             automation_scope_module_name_includes=automation_scope_module_name_includes,
             issue_type_ids=issue_type_ids,
             problem_pattern_codes=problem_pattern_codes,
+            include_statistics_excluded=include_statistics_excluded,
         )
         if begin_time or end_time:
             time_filters = []
@@ -161,6 +171,7 @@ class TicketProcessingStatsDao:
         automation_scope_module_name_includes: list[str] | None = None,
         issue_type_ids: list[str] | None = None,
         problem_pattern_codes: list[str] | None = None,
+        include_statistics_excluded: bool = False,
     ) -> list[Any]:
         """
         查询趋势统计所需的工单集合，保留周期前已提交的工单用于存量计算。
@@ -173,6 +184,7 @@ class TicketProcessingStatsDao:
         :param automation_scope_module_name_includes: 自动化关注范围模块名称关键字。
         :param issue_type_ids: 工单类型编码列表。
         :param problem_pattern_codes: 细分问题编码列表。
+        :param include_statistics_excluded: 是否包含统计排除工单，默认剔除。
         :return: 轻量字段行列表。
         """
         submit_time_expr = Ticket.submit_time
@@ -185,6 +197,7 @@ class TicketProcessingStatsDao:
             automation_scope_module_name_includes=automation_scope_module_name_includes,
             issue_type_ids=issue_type_ids,
             problem_pattern_codes=problem_pattern_codes,
+            include_statistics_excluded=include_statistics_excluded,
         )
         if end_time:
             filters.append(submit_time_expr <= end_time)
@@ -236,9 +249,12 @@ class TicketProcessingStatsDao:
         automation_scope_module_name_includes: list[str] | None = None,
         issue_type_ids: list[str] | None = None,
         problem_pattern_codes: list[str] | None = None,
+        include_statistics_excluded: bool = False,
     ) -> list[Any]:
-        """构造统计共用的过滤条件（异步版：业务码解析走 async helper）。"""
+        """构造统计共用的过滤条件（异步版：业务码解析走 async helper）；默认剔除统计排除工单。"""
         filters: list[Any] = [Ticket.del_flag == "0"]
+        if not include_statistics_excluded:
+            filters.append(Ticket.statistics_excluded.is_not(True))
         if project_ids:
             filters.append(Ticket.project_id.in_(project_ids))
         if module_ids:
@@ -300,12 +316,14 @@ class TicketProcessingStatsDao:
         automation_scope_module_name_includes: list[str] | None = None,
         issue_type_ids: list[str] | None = None,
         problem_pattern_codes: list[str] | None = None,
+        include_statistics_excluded: bool = False,
     ):
         """
         查询处理统计需要扫描的工单集合（异步主方法，yield_per 流式）。
         :param db: 异步数据库会话。
         :param begin_time: 统计开始时间。
         :param end_time: 统计结束时间。
+        :param include_statistics_excluded: 是否包含统计排除工单，默认剔除。
         :return: 轻量字段行异步迭代器。
         """
         submit_time_expr = Ticket.submit_time
@@ -318,6 +336,7 @@ class TicketProcessingStatsDao:
             automation_scope_module_name_includes=automation_scope_module_name_includes,
             issue_type_ids=issue_type_ids,
             problem_pattern_codes=problem_pattern_codes,
+            include_statistics_excluded=include_statistics_excluded,
         )
         if begin_time or end_time:
             time_filters = []
@@ -356,11 +375,13 @@ class TicketProcessingStatsDao:
         automation_scope_module_name_includes: list[str] | None = None,
         issue_type_ids: list[str] | None = None,
         problem_pattern_codes: list[str] | None = None,
+        include_statistics_excluded: bool = False,
     ) -> list[Any]:
         """
         查询趋势统计所需的工单集合（异步主方法），保留周期前已提交的工单用于存量计算。
         :param db: 异步数据库会话。
         :param end_time: 趋势结束时间。
+        :param include_statistics_excluded: 是否包含统计排除工单，默认剔除。
         :return: 轻量字段行列表。
         """
         submit_time_expr = Ticket.submit_time
@@ -373,6 +394,7 @@ class TicketProcessingStatsDao:
             automation_scope_module_name_includes=automation_scope_module_name_includes,
             issue_type_ids=issue_type_ids,
             problem_pattern_codes=problem_pattern_codes,
+            include_statistics_excluded=include_statistics_excluded,
         )
         if end_time:
             filters.append(submit_time_expr <= end_time)

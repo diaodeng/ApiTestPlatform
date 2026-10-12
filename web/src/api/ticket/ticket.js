@@ -1123,6 +1123,42 @@ export function getTicketStatisticMetricDefinitions() {
   return request({ url: '/ticket/statistics/metric-definitions', method: 'get' });
 }
 
+// 批量统计排除工单（管理员权限 ticket:statistics:exclude），ticketIds 必须以字符串传递避免 BIGINT 精度丢失
+export function excludeTicketsFromStatistics(ticketIds, reason) {
+  return request({
+    url: '/ticket/statistics/exclude',
+    method: 'post',
+    data: { ticketIds, reason },
+  });
+}
+
+// 批量恢复工单参与统计（管理员权限 ticket:statistics:exclude）
+export function includeTicketsInStatistics(ticketIds, reason) {
+  return request({
+    url: '/ticket/statistics/include',
+    method: 'post',
+    data: { ticketIds, reason },
+  });
+}
+
+// 分页查询被统计排除的工单列表
+export function listStatisticsExcludedTickets(query) {
+  return request({
+    url: '/ticket/statistics/excluded',
+    method: 'get',
+    params: query,
+  });
+}
+
+// 重算历史统计快照（管理员权限 ticket:statistics:exclude），mode: daily/business_week
+export function rebuildTicketStatisticsSnapshots(data) {
+  return request({
+    url: '/ticket/statistics/snapshot/rebuild',
+    method: 'post',
+    data,
+  });
+}
+
 // 查询知识库列表
 export function listKnowledge(query) {
   return request({

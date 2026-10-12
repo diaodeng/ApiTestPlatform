@@ -754,14 +754,14 @@ def ticket_daily_statistics_snapshot(
     工单每日统计快照任务，支持三种调用模式：
     1. 默认模式（不传参）：统计昨天的快照数据。
     2. 单日模式（传 statistics_date）：统计指定日期的快照数据。
-    3. 范围模式（传 begin_date + end_date）：逐日统计指定日期范围内的快照数据。
+    3. 范围模式（传 begin_date + end_date）：逐日统计指定日期范围内的快照数据（可用于重算历史快照）。
 
     **参数：**
 
     | 参数 | 类型 | 必填 | 默认值 | 说明 |
     | ---- | ---- | ---- | ---- | ---- |
     | statisticsDate | 字符串，YYYY-MM-DD | 否 | 无 | 单日模式目标日期；与范围模式互斥 |
-    | beginDate | 字符串，YYYY-MM-DD | 否 | 无 | 范围模式开始日期（含） |
+    | beginDate | 字符串，YYYY-MM-DD | 否 | 无 | 范围模式开始日期（含），也是重算历史快照的起点 |
     | endDate | 字符串，YYYY-MM-DD | 否 | 无 | 范围模式结束日期（含） |
 
     参数支持驼峰与下划线两种写法（statisticsDate/statistics_date 等）。
@@ -775,6 +775,8 @@ def ticket_daily_statistics_snapshot(
     **注意事项：**
     - 定时调度建议留空参数（默认统计昨天）；补数时才传日期。
     - 范围模式逐日独立提交，某天失败不影响其他天，失败日期见返回的 failedDays。
+    - 快照按当前统计排除口径生成：被标记「统计排除」的工单不参与快照；
+      排除/恢复存量工单后，可通过范围模式重算受影响日期的历史快照（每日 upsert 覆盖）。
 
     详细文档：web/public/docs/job_tasks.md 的「每日统计快照」小节
     """

@@ -399,6 +399,30 @@
           </el-button>
         </el-col>
         <el-col :span="1.5">
+          <el-tooltip content="被排除的工单仍在列表正常流转，但不再计入工单统计" placement="top">
+            <el-button
+              plain
+              icon="Hide"
+              :disabled="selectedTicketRows.length === 0"
+              @click="handleBatchStatisticsExclude(true)"
+              v-hasPermi="['ticket:statistics:exclude']"
+            >
+              统计排除
+            </el-button>
+          </el-tooltip>
+        </el-col>
+        <el-col :span="1.5">
+          <el-button
+            plain
+            icon="View"
+            :disabled="selectedTicketRows.length === 0"
+            @click="handleBatchStatisticsExclude(false)"
+            v-hasPermi="['ticket:statistics:exclude']"
+          >
+            恢复统计
+          </el-button>
+        </el-col>
+        <el-col :span="1.5">
           <el-button
             plain
             icon="EditPen"
@@ -542,6 +566,13 @@
             <el-tag :type="getStatusTagType(scope.row.status)">
               {{ getOptionLabel(ticketStatusOptions, scope.row.status) }}
             </el-tag>
+            <el-tooltip
+              v-if="scope.row.statisticsExcluded"
+              content="该工单已被统计排除，不参与工单统计"
+              placement="top"
+            >
+              <el-tag type="info" size="small" class="ml4">统计排除</el-tag>
+            </el-tooltip>
           </template>
         </el-table-column>
         <el-table-column
@@ -1724,6 +1755,7 @@
     listTicketIssues,
     updateTicket,
   } from '@/api/ticket/ticket';
+  import { excludeTicketsFromStatistics, includeTicketsInStatistics } from '@/api/ticket/ticket';
   import {
     getLogPullStatusTagType,
     getOptionLabel,
@@ -2054,6 +2086,40 @@
     issueBatchBindForm.value = createDefaultIssueBatchBindForm();
     issueBatchOptions.value = [];
     issueBatchBindOpen.value = true;
+  }
+
+  /**
+   * 批量统计排除/恢复工单。
+   * 排除后工单仍在列表正常流转，只是不再计入工单统计；
+   * 工单ID以字符串传递，避免 BIGINT 超出 JS 安全整数范围丢失精度。
+   * @param {boolean} excluded true=统计排除，false=恢复统计
+   */
+  function handleBatchStatisticsExclude(excluded) {
+    const rows = selectedTicketRows.value || [];
+    if (!rows.length) {
+      proxy.$modal.msgWarning(excluded ? '请先选择需要统计排除的工单' : '请先选择需要恢复统计的工单');
+      return;
+    }
+    const ticketIds = rows.map((item) => String(item.ticketId ?? item.ticket_id ?? '')).filter(Boolean);
+    if (!ticketIds.length) {
+      proxy.$modal.msgWarning('选中的工单缺少ID，无法操作');
+      return;
+    }
+    const actionText = excluded ? '统计排除' : '恢复统计';
+    proxy.$modal
+      .confirm(`确认对已选 ${ticketIds.length} 张工单执行「${actionText}」？排除后工单仍正常流转，仅不再计入统计。`)
+      .then(() => {
+        const request = excluded
+          ? excludeTicketsFromStatistics(ticketIds, '工单列表批量统计排除')
+          : includeTicketsInStatistics(ticketIds, '工单列表批量恢复统计');
+        return request.then((response) => {
+          const result = response.data || {};
+          proxy.$modal.msgSuccess(result.message || `${actionText}成功`);
+          selectedTicketRows.value = [];
+          getList();
+        });
+      })
+      .catch(() => {});
   }
 
   function resetIssueBatchBindForm() {

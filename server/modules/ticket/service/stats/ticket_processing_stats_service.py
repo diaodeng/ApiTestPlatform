@@ -134,6 +134,7 @@ class TicketProcessingStatsService:
         statistics_mode: str | None = "realtime",
         week_bucket_mode: str | None = "calendar_week",
         automation_scope_only: bool = True,
+        include_excluded: bool = False,
     ) -> dict:
         """
         获取处理口径 overview 统计。
@@ -146,6 +147,7 @@ class TicketProcessingStatsService:
         :param issue_type_ids: 工单类型编码多选。
         :param week_bucket_mode: 周趋势分桶模式，快照 overview 在业务周下读取周期快照。
         :param automation_scope_only: 是否仅统计自动化关注范围内的模块。
+        :param include_excluded: 是否包含「统计排除」工单；默认剔除，全量视角传 True。
         :return: 小驼峰统计结果。
         """
         start = _date_start(begin_time)
@@ -196,6 +198,7 @@ class TicketProcessingStatsService:
                 automation_scope_module_ids=automation_scope_module_ids,
                 automation_scope_module_name_includes=automation_scope_module_name_includes,
                 issue_type_ids=issue_type_id_values,
+                include_statistics_excluded=include_excluded,
             )
         )
         stat_options = TicketSyncConfigService.get_ticket_stat_classification_options_sync(query_db)
@@ -210,9 +213,24 @@ class TicketProcessingStatsService:
             automation_scope_module_ids=automation_scope_module_ids,
             automation_scope_module_name_includes=automation_scope_module_name_includes,
             issue_type_ids=issue_type_id_values,
+            include_statistics_excluded=include_excluded,
         )
         metrics = cls.build_overview_metrics(rows, start, finish)
         result = {**base_statistics, **_camelize(metrics)}
+        if not include_excluded:
+            result["excludedCount"] = TicketDao.count_excluded_tickets_sync(
+                query_db,
+                begin_time=start,
+                end_time=finish,
+                project_ids=project_id_values,
+                module_ids=module_id_values,
+                module_codes=module_code_values,
+                automation_scope_module_ids=automation_scope_module_ids,
+                automation_scope_module_name_includes=automation_scope_module_name_includes,
+                issue_type_ids=issue_type_id_values,
+            )
+        else:
+            result["excludedCount"] = 0
         del rows, metrics
         gc.collect()
         return result
@@ -439,6 +457,7 @@ class TicketProcessingStatsService:
         week_bucket_mode: str | None = "calendar_week",
         metric_codes: Any = None,
         automation_scope_only: bool = True,
+        include_excluded: bool = False,
     ) -> dict:
         """
         获取处理口径趋势统计。
@@ -453,6 +472,7 @@ class TicketProcessingStatsService:
         :param problem_pattern_codes: 细分问题编码多选。
         :param week_bucket_mode: 周趋势分桶模式。
         :param automation_scope_only: 是否仅统计自动化关注范围内的模块。
+        :param include_excluded: 是否包含「统计排除」工单；默认剔除，全量视角传 True。
         :return: 小驼峰趋势结果。
         """
         start = _date_start(begin_time)
@@ -515,6 +535,7 @@ class TicketProcessingStatsService:
                 issue_type_ids=issue_type_id_values,
                 week_bucket_mode=normalized_week_bucket_mode,
                 week_bucket_config=time_config,
+                include_statistics_excluded=include_excluded,
             )
         )
         rows = TicketProcessingStatsDao.list_trend_tickets(
@@ -527,6 +548,7 @@ class TicketProcessingStatsService:
             automation_scope_module_name_includes=automation_scope_module_name_includes,
             issue_type_ids=issue_type_id_values,
             problem_pattern_codes=problem_pattern_code_values,
+            include_statistics_excluded=include_excluded,
         )
         processing_trend = _camelize(
             cls.build_trend_metrics(
@@ -561,6 +583,21 @@ class TicketProcessingStatsService:
         gc.collect()
         result = cls.merge_trend_series(base_trend, processing_trend, normalized_granularity)
         result["customMetrics"] = custom_metrics
+        if not include_excluded:
+            result["excludedCount"] = TicketDao.count_excluded_tickets_sync(
+                query_db,
+                begin_time=start,
+                end_time=finish,
+                project_ids=project_id_values,
+                module_ids=module_id_values,
+                module_codes=module_code_values,
+                automation_scope_module_ids=automation_scope_module_ids,
+                automation_scope_module_name_includes=automation_scope_module_name_includes,
+                issue_type_ids=issue_type_id_values,
+                problem_pattern_codes=problem_pattern_code_values,
+            )
+        else:
+            result["excludedCount"] = 0
         return result
 
     @staticmethod
@@ -1683,6 +1720,7 @@ class TicketProcessingStatsService:
         statistics_mode: str | None = "realtime",
         week_bucket_mode: str | None = "calendar_week",
         automation_scope_only: bool = True,
+        include_excluded: bool = False,
     ) -> dict:
         """
         获取处理口径 overview 统计。
@@ -1695,6 +1733,7 @@ class TicketProcessingStatsService:
         :param issue_type_ids: 工单类型编码多选。
         :param week_bucket_mode: 周趋势分桶模式，快照 overview 在业务周下读取周期快照。
         :param automation_scope_only: 是否仅统计自动化关注范围内的模块。
+        :param include_excluded: 是否包含「统计排除」工单；默认剔除，全量视角传 True。
         :return: 小驼峰统计结果。
         """
         start = _date_start(begin_time)
@@ -1745,6 +1784,7 @@ class TicketProcessingStatsService:
                 automation_scope_module_ids=automation_scope_module_ids,
                 automation_scope_module_name_includes=automation_scope_module_name_includes,
                 issue_type_ids=issue_type_id_values,
+                include_statistics_excluded=include_excluded,
             )
         )
         stat_options = await TicketSyncConfigService.get_ticket_stat_classification_options(query_db)
@@ -1759,9 +1799,26 @@ class TicketProcessingStatsService:
             automation_scope_module_ids=automation_scope_module_ids,
             automation_scope_module_name_includes=automation_scope_module_name_includes,
             issue_type_ids=issue_type_id_values,
+            include_statistics_excluded=include_excluded,
         )
         metrics = cls.build_overview_metrics(rows, start, finish)
         result = {**base_statistics, **_camelize(metrics)}
+        # 排除数量指标：默认口径下展示「本应计入统计但被排除」的工单数，
+        # 全量视角（include_excluded=true）下为 0，保证口径自解释。
+        if not include_excluded:
+            result["excludedCount"] = await TicketDao.count_excluded_tickets_async(
+                query_db,
+                begin_time=start,
+                end_time=finish,
+                project_ids=project_id_values,
+                module_ids=module_id_values,
+                module_codes=module_code_values,
+                automation_scope_module_ids=automation_scope_module_ids,
+                automation_scope_module_name_includes=automation_scope_module_name_includes,
+                issue_type_ids=issue_type_id_values,
+            )
+        else:
+            result["excludedCount"] = 0
         del rows, metrics
         gc.collect()
         return result
@@ -1782,6 +1839,7 @@ class TicketProcessingStatsService:
         week_bucket_mode: str | None = "calendar_week",
         metric_codes: Any = None,
         automation_scope_only: bool = True,
+        include_excluded: bool = False,
     ) -> dict:
         """
         获取处理口径趋势统计。
@@ -1796,6 +1854,7 @@ class TicketProcessingStatsService:
         :param problem_pattern_codes: 细分问题编码多选。
         :param week_bucket_mode: 周趋势分桶模式。
         :param automation_scope_only: 是否仅统计自动化关注范围内的模块。
+        :param include_excluded: 是否包含「统计排除」工单；默认剔除，全量视角传 True。
         :return: 小驼峰趋势结果。
         """
         start = _date_start(begin_time)
@@ -1858,6 +1917,7 @@ class TicketProcessingStatsService:
                 issue_type_ids=issue_type_id_values,
                 week_bucket_mode=normalized_week_bucket_mode,
                 week_bucket_config=time_config,
+                include_statistics_excluded=include_excluded,
             )
         )
         rows = await TicketProcessingStatsDao.list_trend_tickets_async(
@@ -1870,6 +1930,7 @@ class TicketProcessingStatsService:
             automation_scope_module_name_includes=automation_scope_module_name_includes,
             issue_type_ids=issue_type_id_values,
             problem_pattern_codes=problem_pattern_code_values,
+            include_statistics_excluded=include_excluded,
         )
         processing_trend = _camelize(
             cls.build_trend_metrics(
@@ -1904,6 +1965,23 @@ class TicketProcessingStatsService:
         gc.collect()
         result = cls.merge_trend_series(base_trend, processing_trend, normalized_granularity)
         result["customMetrics"] = custom_metrics
+        # 排除数量指标：与 overview 同口径（按 submit_time 落在范围内），
+        # 全量视角（include_excluded=true）下为 0。
+        if not include_excluded:
+            result["excludedCount"] = await TicketDao.count_excluded_tickets_async(
+                query_db,
+                begin_time=start,
+                end_time=finish,
+                project_ids=project_id_values,
+                module_ids=module_id_values,
+                module_codes=module_code_values,
+                automation_scope_module_ids=automation_scope_module_ids,
+                automation_scope_module_name_includes=automation_scope_module_name_includes,
+                issue_type_ids=issue_type_id_values,
+                problem_pattern_codes=problem_pattern_code_values,
+            )
+        else:
+            result["excludedCount"] = 0
         return result
 
     @classmethod

@@ -2,7 +2,7 @@ import math
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
-from sqlalchemy import and_, case, delete, func, or_, select, update
+from sqlalchemy import and_, case, delete, func, or_, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -1095,6 +1095,126 @@ class TicketDao:
         """
         await db.execute(update(Ticket).where(Ticket.ticket_id == ticket_id).values(**data))
 
+    @classmethod
+    async def update_tickets_by_ids(cls, db: AsyncSession, ticket_ids: list[int], data: dict) -> int:
+        """
+        按工单ID列表批量更新字段。
+        :param db: 数据库会话
+        :param ticket_ids: 工单ID列表
+        :param data: 待更新字段
+        :return: 更新行数
+        """
+        if not ticket_ids:
+            return 0
+        result = await db.execute(
+            update(Ticket).where(Ticket.ticket_id.in_(ticket_ids)).values(**data)
+        )
+        return result.rowcount or 0
+
+    @classmethod
+    async def count_excluded_tickets_async(
+        cls,
+        db: AsyncSession,
+        *,
+        begin_time: datetime | None,
+        end_time: datetime | None,
+        project_ids: list[int] | None = None,
+        module_ids: list[int] | None = None,
+        module_codes: list[str] | None = None,
+        automation_scope_module_ids: list[int] | None = None,
+        automation_scope_module_name_includes: list[str] | None = None,
+        issue_type_ids: list[str] | None = None,
+        problem_pattern_codes: list[str] | None = None,
+    ) -> int:
+        """
+        统计范围内被统计排除的工单数量，用于统计接口返回 excludedCount 指标。
+
+        时间口径与趋势统计一致：按 submit_time 归桶，且只统计 submit_time <= end_time 的工单。
+        :param db: 数据库会话
+        :param begin_time: 提交开始时间。
+        :param end_time: 提交结束时间。
+        :param project_ids: 项目ID多选过滤
+        :param module_ids: 模块ID多选过滤
+        :param module_codes: 模块业务码多选过滤
+        :param automation_scope_module_ids: 自动化关注范围已解析的模块 ID。
+        :param automation_scope_module_name_includes: 自动化关注范围模块名称关键字。
+        :param issue_type_ids: 工单类型编码多选过滤
+        :param problem_pattern_codes: 细分问题编码多选过滤
+        :return: 被排除且落在统计范围内的工单数量
+        """
+        filters = [
+            Ticket.del_flag == "0",
+            Ticket.statistics_excluded == true(),
+        ]
+        submit_time_expr = Ticket.submit_time
+        if begin_time:
+            filters.append(submit_time_expr >= begin_time)
+        if end_time:
+            filters.append(submit_time_expr <= end_time)
+        if project_ids:
+            filters.append(Ticket.project_id.in_(project_ids))
+        if module_ids:
+            filters.append(Ticket.module_id.in_(module_ids))
+        if module_codes:
+            filters.append(Ticket.module_code.in_(module_codes))
+        if automation_scope_module_ids is not None or automation_scope_module_name_includes is not None:
+            filters.append(
+                _build_automation_scope_filter(
+                    automation_scope_module_ids,
+                    automation_scope_module_name_includes,
+                )
+            )
+        if issue_type_ids:
+            filters.append(Ticket.issue_type_id.in_(issue_type_ids))
+        if problem_pattern_codes:
+            filters.append(Ticket.problem_pattern_code.in_(problem_pattern_codes))
+        stmt = select(func.count(Ticket.ticket_id)).where(and_(*filters))
+        return (await db.execute(stmt)).scalar() or 0
+
+    @classmethod
+    def count_excluded_tickets_sync(
+        cls,
+        db: Session,
+        *,
+        begin_time: datetime | None,
+        end_time: datetime | None,
+        project_ids: list[int] | None = None,
+        module_ids: list[int] | None = None,
+        module_codes: list[str] | None = None,
+        automation_scope_module_ids: list[int] | None = None,
+        automation_scope_module_name_includes: list[str] | None = None,
+        issue_type_ids: list[str] | None = None,
+        problem_pattern_codes: list[str] | None = None,
+    ) -> int:
+        """统计范围内被统计排除的工单数量（同步链路变体，口径与异步版一致）。"""
+        filters = [
+            Ticket.del_flag == "0",
+            Ticket.statistics_excluded == true(),
+        ]
+        submit_time_expr = Ticket.submit_time
+        if begin_time:
+            filters.append(submit_time_expr >= begin_time)
+        if end_time:
+            filters.append(submit_time_expr <= end_time)
+        if project_ids:
+            filters.append(Ticket.project_id.in_(project_ids))
+        if module_ids:
+            filters.append(Ticket.module_id.in_(module_ids))
+        if module_codes:
+            filters.append(Ticket.module_code.in_(module_codes))
+        if automation_scope_module_ids is not None or automation_scope_module_name_includes is not None:
+            filters.append(
+                _build_automation_scope_filter(
+                    automation_scope_module_ids,
+                    automation_scope_module_name_includes,
+                )
+            )
+        if issue_type_ids:
+            filters.append(Ticket.issue_type_id.in_(issue_type_ids))
+        if problem_pattern_codes:
+            filters.append(Ticket.problem_pattern_code.in_(problem_pattern_codes))
+        return db.query(func.count(Ticket.ticket_id)).filter(and_(*filters)).scalar() or 0
+
 
     @classmethod
     async def add_status_history(cls, db: AsyncSession, history: TicketStatusHistory) -> TicketStatusHistory:
@@ -1929,6 +2049,7 @@ class TicketDao:
         automation_scope_module_ids: list[int] | None = None,
         automation_scope_module_name_includes: list[str] | None = None,
         issue_type_ids: list[str] | None = None,
+        include_statistics_excluded: bool = False,
     ) -> dict:
         """
         实时统计指定提交时间范围内的工单数量、分类和人员处理量。
@@ -1941,9 +2062,12 @@ class TicketDao:
         :param automation_scope_module_ids: 自动化关注范围已解析的模块 ID。
         :param automation_scope_module_name_includes: 自动化关注范围模块名称关键字。
         :param issue_type_ids: 工单类型编码多选过滤
+        :param include_statistics_excluded: 是否包含统计排除工单，默认剔除。
         :return: 统计结果
         """
         filters = [Ticket.del_flag == "0"]
+        if not include_statistics_excluded:
+            filters.append(Ticket.statistics_excluded.is_not(True))
         submit_time_expr = Ticket.submit_time
         if begin_time:
             filters.append(submit_time_expr >= begin_time)
@@ -2103,9 +2227,12 @@ class TicketDao:
         automation_scope_module_ids: list[int] | None = None,
         automation_scope_module_name_includes: list[str] | None = None,
         issue_type_ids: list[str] | None = None,
+        include_statistics_excluded: bool = False,
     ) -> dict:
         """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         filters = [Ticket.del_flag == "0"]
+        if not include_statistics_excluded:
+            filters.append(Ticket.statistics_excluded.is_not(True))
         submit_time_expr = Ticket.submit_time
         if begin_time:
             filters.append(submit_time_expr >= begin_time)
@@ -2290,6 +2417,7 @@ class TicketDao:
         issue_type_ids: list[str] | None = None,
         week_bucket_mode: str | None = "calendar_week",
         week_bucket_config: dict[str, Any] | None = None,
+        include_statistics_excluded: bool = False,
     ) -> dict:
         """
         实时计算工单趋势，面向治理看板展示按提交时间归属的新增、关闭、存量和关键分类变化。
@@ -2306,6 +2434,7 @@ class TicketDao:
         :param issue_type_ids: 工单类型编码过滤
         :param week_bucket_mode: 周趋势分桶模式，支持自然周和业务周
         :param week_bucket_config: 业务周配置
+        :param include_statistics_excluded: 是否包含统计排除工单，默认剔除。
         :return: 趋势统计结果
         """
         normalized_granularity = _normalize_granularity(granularity)
@@ -2317,6 +2446,8 @@ class TicketDao:
         if normalized_week_bucket_mode not in {"calendar_week", "business_week"}:
             normalized_week_bucket_mode = "calendar_week"
         filters = [Ticket.del_flag == "0"]
+        if not include_statistics_excluded:
+            filters.append(Ticket.statistics_excluded.is_not(True))
         if project_ids:
             filters.append(Ticket.project_id.in_(project_ids))
         if module_ids:
@@ -2475,6 +2606,7 @@ class TicketDao:
         issue_type_ids: list[str] | None = None,
         week_bucket_mode: str | None = "calendar_week",
         week_bucket_config: dict[str, Any] | None = None,
+        include_statistics_excluded: bool = False,
     ) -> dict:
         """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         normalized_granularity = _normalize_granularity(granularity)
@@ -2486,6 +2618,8 @@ class TicketDao:
         if normalized_week_bucket_mode not in {"calendar_week", "business_week"}:
             normalized_week_bucket_mode = "calendar_week"
         filters = [Ticket.del_flag == "0"]
+        if not include_statistics_excluded:
+            filters.append(Ticket.statistics_excluded.is_not(True))
         if project_ids:
             filters.append(Ticket.project_id.in_(project_ids))
         if module_ids:

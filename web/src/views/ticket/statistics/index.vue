@@ -120,6 +120,9 @@
       <el-form-item label="数据范围">
         <el-segmented v-model="automationScopeOnly" :options="automationScopeOptions" />
       </el-form-item>
+      <el-form-item label="统计视角">
+        <el-segmented v-model="includeExcluded" :options="includeExcludedOptions" />
+      </el-form-item>
       <el-form-item v-if="metricDefinitions.metrics?.length" label="自定义趋势">
         <el-select v-model="selectedMetricCodes" multiple clearable collapse-tags placeholder="选择要查询的指标" style="width: 280px">
           <el-option v-for="item in metricDefinitions.metrics" :key="item.metricCode" :label="item.label" :value="item.metricCode" />
@@ -167,6 +170,33 @@
       class="mb16"
       title="当前使用快照口径，统计结果来自每日冻结快照；项目、模块、模块Code和工单类型筛选参与快照聚合，细分问题筛选仅实时口径生效。"
     />
+
+    <el-alert
+      v-if="excludedCount > 0 && includeExcluded"
+      type="warning"
+      show-icon
+      :closable="false"
+      class="mb16"
+    >
+      <template #title>
+        当前时间范围内有 {{ excludedCount }} 张工单被管理员标记为「统计排除」，本页为全量视角（包含这些工单）。
+        切换统计视角为「排除后」可查看治理后的走势，
+        <el-link type="primary" :underline="false" @click="openExcludedDialog">查看已排除工单</el-link>
+      </template>
+    </el-alert>
+
+    <el-alert
+      v-if="excludedCount > 0 && !includeExcluded"
+      type="info"
+      show-icon
+      :closable="false"
+      class="mb16"
+    >
+      <template #title>
+        当前统计已剔除 {{ excludedCount }} 张被管理员标记为「统计排除」的工单。
+        <el-link type="primary" :underline="false" @click="openExcludedDialog">查看已排除工单</el-link>
+      </template>
+    </el-alert>
 
     <el-alert
       v-if="timeConfigRangeLabel"
@@ -327,6 +357,27 @@
         <el-button type="primary" @click="saveStatisticsBlockConfig">保存</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="excludedDialogOpen" title="已排除工单（不参与统计）" width="900px" append-to-body>
+      <el-table v-loading="excludedLoading" :data="excludedRows" border max-height="480">
+        <el-table-column label="工单编号" prop="ticketNo" width="190" show-overflow-tooltip />
+        <el-table-column label="标题" prop="title" min-width="220" show-overflow-tooltip />
+        <el-table-column label="模块" prop="moduleName" width="140" show-overflow-tooltip />
+        <el-table-column label="提交时间" prop="submitTime" width="170" />
+        <el-table-column label="排除时间" prop="statisticsExcludedAt" width="170" />
+        <el-table-column label="操作人" prop="statisticsExcludedBy" width="120" />
+      </el-table>
+      <pagination
+        v-show="excludedTotal > 0"
+        v-model:page="excludedQuery.pageNum"
+        v-model:limit="excludedQuery.pageSize"
+        :total="excludedTotal"
+        @pagination="loadExcludedTickets"
+      />
+      <template #footer>
+        <el-button @click="excludedDialogOpen = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -338,6 +389,7 @@
     getTicketStatisticsTimeConfig,
     getTicketStatisticsTrend,
     getTicketWorkflow,
+    listStatisticsExcludedTickets,
     listTicketModuleOptions,
     listTicketProjectOptions,
   } from '@/api/ticket/ticket';
@@ -363,6 +415,14 @@
   const weekBucketMode = ref('calendar_week');
   const statisticsMode = ref('realtime');
   const automationScopeOnly = ref(true);
+  // 统计视角：false=排除后（默认，剔除管理员标记的统计排除工单），true=全量（包含）
+  const includeExcluded = ref(false);
+  const excludedCount = ref(0);
+  const excludedDialogOpen = ref(false);
+  const excludedLoading = ref(false);
+  const excludedRows = ref([]);
+  const excludedTotal = ref(0);
+  const excludedQuery = ref({ pageNum: 1, pageSize: 20 });
   const timeConfigPayload = ref(null);
   const timeConfigRangeLabel = ref('');
   const issueTypeOptions = ref([]);
@@ -401,6 +461,10 @@
   const automationScopeOptions = [
     { label: '关注范围', value: true },
     { label: '全部数据', value: false },
+  ];
+  const includeExcludedOptions = [
+    { label: '排除后', value: false },
+    { label: '全量', value: true },
   ];
   const trendBlockOptions = [
     { key: 'overallTrend', title: '整体趋势曲线' },
@@ -583,10 +647,41 @@
       .then(([overviewResponse, trendResponse]) => {
         overview.value = overviewResponse.data || {};
         trend.value = trendResponse.data || { series: [] };
+        // excludedCount 两接口同口径返回，overview 优先；全量视角下后端返回 0
+        excludedCount.value = Number(overview.value.excludedCount || 0);
         nextTick(() => renderTrendCharts());
       })
       .finally(() => {
         loading.value = false;
+      });
+  }
+
+  /** 打开已排除工单弹窗并加载第一页。 */
+  function openExcludedDialog() {
+    excludedDialogOpen.value = true;
+    excludedQuery.value.pageNum = 1;
+    loadExcludedTickets();
+  }
+
+  /** 分页加载被统计排除的工单列表。 */
+  function loadExcludedTickets() {
+    excludedLoading.value = true;
+    const params = {
+      pageNum: excludedQuery.value.pageNum,
+      pageSize: excludedQuery.value.pageSize,
+    };
+    if (dateRange.value && dateRange.value.length === 2) {
+      params.beginTime = dateRange.value[0];
+      params.endTime = dateRange.value[1];
+    }
+    listStatisticsExcludedTickets(params)
+      .then((response) => {
+        const data = response.data || {};
+        excludedRows.value = Array.isArray(data.rows) ? data.rows : [];
+        excludedTotal.value = Number(data.total || 0);
+      })
+      .finally(() => {
+        excludedLoading.value = false;
       });
   }
 
@@ -631,6 +726,7 @@
       granularity: trendGranularity.value,
       statisticsMode: statisticsMode.value,
       automationScopeOnly: automationScopeOnly.value,
+      includeExcluded: includeExcluded.value,
       weekBucketMode: trendGranularity.value === 'week' ? weekBucketMode.value : undefined,
       projectIds: selectedProjectIds.value.length ? selectedProjectIds.value.join(',') : undefined,
       moduleIds: selectedModuleIds.value.length ? selectedModuleIds.value.join(',') : undefined,

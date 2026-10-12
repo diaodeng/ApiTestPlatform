@@ -1171,3 +1171,50 @@ class TicketStatisticsQueryModel(QueryModel):
         default=True,
         description="是否默认仅统计自动化关注范围内的模块；false 时统计全部模块",
     )
+    include_excluded: bool = Field(
+        default=False,
+        description="是否包含「统计排除」工单；默认剔除（治理口径），全量视角传 true",
+    )
+
+
+@as_query
+class TicketStatisticsExcludedQueryModel(BaseModel):
+    """
+    被统计排除工单分页查询模型。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    begin_time: date | datetime | str | None = Field(default=None, description="提交开始时间")
+    end_time: date | datetime | str | None = Field(default=None, description="提交结束时间")
+    page_num: int = Field(default=1, description="页码，从1开始")
+    page_size: int = Field(default=50, description="每页数量，最大200")
+
+
+class TicketStatisticsExcludeModel(BaseModel):
+    """
+    工单统计排除/恢复操作模型。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    ticket_ids: list[str] = Field(description="工单ID列表；BIGINT 主键以字符串传递避免前端精度丢失")
+    reason: str | None = Field(default=None, description="操作原因，写入工单事件供审计")
+
+
+class TicketStatisticsSnapshotRebuildModel(BaseModel):
+    """
+    工单统计快照重算请求模型。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    mode: str = Field(default="daily", description="重算模式：daily=每日快照，business_week=业务周快照")
+    begin_date: date | str | None = Field(default=None, description="daily 模式开始日期，YYYY-MM-DD（含）")
+    end_date: date | str | None = Field(default=None, description="daily 模式结束日期，YYYY-MM-DD（含）")
+    begin_start_time: datetime | str | None = Field(
+        default=None, description="business_week 模式第一个业务周开始时间"
+    )
+    end_start_time: datetime | str | None = Field(
+        default=None, description="business_week 模式最后一个业务周开始时间（含）"
+    )

@@ -268,6 +268,14 @@ MENU_DEFS: tuple[MenuConfig, ...] = (
         4,
         remark="工单统计菜单",
     ),
+    F(
+        "ticket.statistics.exclude",
+        "统计排除管理",
+        "ticket.statistics",
+        "ticket:statistics:exclude",
+        1,
+        remark="标记工单不参与统计、恢复参与统计和重算历史快照",
+    ),
     C(
         "ticket.ai.test",
         "轻量AI测试",

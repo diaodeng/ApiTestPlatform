@@ -1,8 +1,12 @@
 
+from datetime import datetime
+
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, Request
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.get_db import async_get_db
+from config.database import SessionLocal
 from context.request_context import get_current_trace_id
 from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
 from module_admin.entity.vo.user_vo import CurrentUserModel
@@ -12,7 +16,10 @@ from modules.ticket.entity.vo.ticket_vo import (
     KnowledgeArticleQueryModel,
     TicketEmbeddingRebuildRequestModel,
     TicketSimilarityConfigModel,
+    TicketStatisticsExcludeModel,
+    TicketStatisticsExcludedQueryModel,
     TicketStatisticsQueryModel,
+    TicketStatisticsSnapshotRebuildModel,
     WorkflowStatusModel,
     WorkflowTransitionModel,
 )
@@ -20,6 +27,8 @@ from modules.ticket.service.ai.ticket_embedding_service import TicketEmbeddingSe
 from modules.ticket.service.core.ticket_service import TicketService
 from modules.ticket.service.stats.ticket_custom_metric_service import TicketCustomMetricService
 from modules.ticket.service.stats.ticket_processing_stats_service import TicketProcessingStatsService
+from modules.ticket.service.stats.ticket_statistics_exclude_service import TicketStatisticsExcludeService
+from modules.ticket.service.stats.ticket_statistics_snapshot_service import TicketStatisticsSnapshotService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.util.ticket_statistics_time_util import TicketStatisticsTimeUtil
 from utils.log_util import logger
@@ -326,6 +335,7 @@ async def get_ticket_statistics(
             query.statistics_mode,
             query.week_bucket_mode,
             query.automation_scope_only,
+            query.include_excluded,
         )
         return ResponseUtil.success(data=statistics)
     except Exception as e:
@@ -364,6 +374,7 @@ async def get_ticket_statistics_trend(
             query.week_bucket_mode,
             query.metric_codes,
             query.automation_scope_only,
+            query.include_excluded,
         )
         return ResponseUtil.success(data=statistics)
     except Exception as e:
@@ -383,6 +394,161 @@ async def get_ticket_statistics_metric_definitions(request: Request, query_db: A
     except Exception as e:
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))
+
+
+@ticketConfigController.post(
+    "/statistics/exclude",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:statistics:exclude"))],
+)
+async def exclude_tickets_from_statistics(
+    request: Request,
+    exclude_object: TicketStatisticsExcludeModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """
+    批量统计排除工单接口。
+    :param request: 请求对象
+    :param exclude_object: 工单ID列表和操作原因
+    :param query_db: 异步数据库会话
+    :param current_user: 当前登录用户
+    :return: 操作摘要
+    """
+    try:
+        result = await TicketStatisticsExcludeService.set_statistics_excluded(
+            query_db,
+            exclude_object.ticket_ids,
+            True,
+            current_user,
+            exclude_object.reason,
+        )
+        if result.get("isSuccess"):
+            return ResponseUtil.success(data=result, msg=result.get("message") or "统计排除成功")
+        return ResponseUtil.failure(msg=result.get("message") or "统计排除失败")
+    except Exception as e:
+        await query_db.rollback()
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketConfigController.post(
+    "/statistics/include",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:statistics:exclude"))],
+)
+async def include_tickets_in_statistics(
+    request: Request,
+    exclude_object: TicketStatisticsExcludeModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """
+    批量恢复工单参与统计接口。
+    :param request: 请求对象
+    :param exclude_object: 工单ID列表和操作原因
+    :param query_db: 异步数据库会话
+    :param current_user: 当前登录用户
+    :return: 操作摘要
+    """
+    try:
+        result = await TicketStatisticsExcludeService.set_statistics_excluded(
+            query_db,
+            exclude_object.ticket_ids,
+            False,
+            current_user,
+            exclude_object.reason,
+        )
+        if result.get("isSuccess"):
+            return ResponseUtil.success(data=result, msg=result.get("message") or "恢复统计成功")
+        return ResponseUtil.failure(msg=result.get("message") or "恢复统计失败")
+    except Exception as e:
+        await query_db.rollback()
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketConfigController.get(
+    "/statistics/excluded",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:statistics:list"))],
+)
+async def list_statistics_excluded_tickets(
+    request: Request,
+    query: TicketStatisticsExcludedQueryModel = Depends(TicketStatisticsExcludedQueryModel.as_query),
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """
+    分页查询被统计排除的工单列表接口。
+    :param request: 请求对象
+    :param query: 提交时间范围和分页参数
+    :param query_db: 异步数据库会话
+    :return: 被统计排除的工单分页列表
+    """
+    try:
+        result = await TicketStatisticsExcludeService.list_excluded_tickets(
+            query_db,
+            begin_time=query.begin_time,
+            end_time=query.end_time,
+            page_num=query.page_num,
+            page_size=query.page_size,
+        )
+        return ResponseUtil.success(data=result)
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketConfigController.post(
+    "/statistics/snapshot/rebuild",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:statistics:exclude"))],
+)
+async def rebuild_ticket_statistics_snapshots(
+    request: Request,
+    rebuild_object: TicketStatisticsSnapshotRebuildModel,
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """
+    重算历史统计快照接口，用于统计排除标记变化后修正历史数据。
+
+    实现过程：快照生成为同步重 CPU/DB 链路，这里用 run_in_threadpool 包装避免阻塞事件循环。
+    :param request: 请求对象
+    :param rebuild_object: 重算范围（daily: beginDate/endDate 或 businessWeek: beginStartTime/endStartTime）
+    :param query_db: 异步数据库会话（仅用于校验，重算走独立同步会话）
+    :return: 重算摘要
+    """
+    try:
+        mode = (rebuild_object.mode or "daily").strip().lower()
+        if mode == "daily":
+            if not rebuild_object.begin_date or not rebuild_object.end_date:
+                return ResponseUtil.failure(msg="每日快照重算必须提供 beginDate 和 endDate")
+            begin_date = datetime.strptime(str(rebuild_object.begin_date)[:10], "%Y-%m-%d").date()
+            end_date = datetime.strptime(str(rebuild_object.end_date)[:10], "%Y-%m-%d").date()
+            with SessionLocal() as sync_db:
+                result = await run_in_threadpool(
+                    TicketStatisticsSnapshotService.rebuild_daily_snapshots, sync_db, begin_date, end_date
+                )
+        elif mode == "business_week":
+            if not rebuild_object.begin_start_time or not rebuild_object.end_start_time:
+                return ResponseUtil.failure(msg="业务周快照重算必须提供 beginStartTime 和 endStartTime")
+            begin_start = datetime.fromisoformat(str(rebuild_object.begin_start_time))
+            end_start = datetime.fromisoformat(str(rebuild_object.end_start_time))
+            with SessionLocal() as sync_db:
+                result = await run_in_threadpool(
+                    TicketStatisticsSnapshotService.rebuild_business_week_snapshots,
+                    sync_db,
+                    begin_start,
+                    end_start,
+                )
+        else:
+            return ResponseUtil.failure(msg=f"不支持的重算模式：{mode}，仅支持 daily/business_week")
+        if result.get("isSuccess"):
+            return ResponseUtil.success(data=result, msg=result.get("message") or "重算完成")
+        return ResponseUtil.failure(msg=result.get("message") or "重算失败")
+    except ValueError as e:
+        return ResponseUtil.failure(msg=f"日期格式错误：{e}，请使用 YYYY-MM-DD")
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
 @ticketConfigController.get("/knowledge/list", dependencies=[Depends(CheckUserInterfaceAuth("ticket:knowledge:list"))])
 async def get_knowledge_list(
     request: Request,
