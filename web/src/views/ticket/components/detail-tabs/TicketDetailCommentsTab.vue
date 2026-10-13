@@ -127,6 +127,36 @@
   }
 
   /**
+   * 收集整条评论列表的所有图片地址（按评论顺序），用于预览层全量切换。
+   * el-image 预览层传入同一份列表后，左右箭头即可在当前工单全部图片间切换，
+   * 缩略图各自通过 initial-index 定位到自己的位置，不复制图片数据、无额外请求。
+   * @returns {Array<string>} 全部图片地址。
+   */
+  function allPreviewImages() {
+    const urls = [];
+    for (const item of commentList.value) {
+      for (const media of commentMediaItems(item)) {
+        if (media.isImage) urls.push(media.src);
+      }
+    }
+    return urls;
+  }
+
+  /**
+   * 收集工单附件区全部图片地址（跨字段分组按顺序），预览层全量切换。
+   * @returns {Array<string>} 全部附件图片地址。
+   */
+  function allAttachmentPreviewImages() {
+    const urls = [];
+    for (const group of ticketAttachmentGroups.value) {
+      for (const file of group.files) {
+        if (isImageFile(file)) urls.push(ticketAttachmentSrc(file));
+      }
+    }
+    return urls;
+  }
+
+  /**
    * 媒体下载链接显示名（文件类媒体无内置名称，按类型给默认文案）。
    * @param {object} item 评论对象。
    * @returns {string} 显示名。
@@ -137,19 +167,6 @@
     if (labels[type]) return labels[type];
     // post 富文本内嵌文件无独立 message_type，统一给文件文案
     return '查看群消息媒体';
-  }
-
-  /**
-   * 图片加载失败占位（原消息被撤回/权限不足时替换为提示文案）。
-   * @param {Event} event 错误事件。
-   * @returns {void}
-   */
-  function onMediaError(event) {
-    const target = event?.target;
-    if (target && !target.dataset.failed) {
-      target.dataset.failed = 'true';
-      target.replaceWith(document.createTextNode('（图片加载失败：原消息可能已被撤回）'));
-    }
   }
 
   /**
@@ -319,15 +336,15 @@
         <div class="attachment-group-label">{{ group.fieldLabel }}</div>
         <div class="attachment-group-files">
           <template v-for="file in group.files" :key="file.fileToken">
+            <!-- 工单附件图片：不加 lazy（理由同评论图片），预览层同样切换全量附件图片 -->
             <el-image
               v-if="isImageFile(file)"
               class="attachment-file-image"
               :src="ticketAttachmentSrc(file)"
-              :preview-src-list="[ticketAttachmentSrc(file)]"
-              :initial-index="0"
+              :preview-src-list="allAttachmentPreviewImages()"
+              :initial-index="Math.max(allAttachmentPreviewImages().indexOf(ticketAttachmentSrc(file)), 0)"
               preview-teleported
               fit="cover"
-              lazy
               :alt="file.name"
             />
             <a v-else class="attachment-file-link" :href="ticketAttachmentSrc(file)" :download="true">
@@ -356,18 +373,19 @@
           <div class="comment-content">{{ item.content || '-' }}</div>
           <div v-if="commentMediaItems(item).length" class="comment-media">
             <template v-for="(media, mediaIdx) in commentMediaItems(item)" :key="media.src">
-              <!-- 图片：内联缩略图 + 点击透明遮罩预览大图（el-image 预览，不跳新页） -->
+              <!-- 图片：内联缩略图 + 点击透明遮罩预览大图。
+                   预览列表传全工单所有图片（allPreviewImages），可在预览层左右切换；
+                   不加 lazy：详情页滚动容器内 IntersectionObserver 不触发会导致图片永不加载（实测坑），
+                   媒体数量少且后端/浏览器双层缓存兜底，直接加载。 -->
               <el-image
                 v-if="media.isImage"
                 class="comment-media-image"
                 :src="media.src"
-                :preview-src-list="[media.src]"
-                :initial-index="0"
+                :preview-src-list="allPreviewImages()"
+                :initial-index="Math.max(allPreviewImages().indexOf(media.src), 0)"
                 preview-teleported
                 fit="cover"
-                lazy
                 alt="群消息图片"
-                @error="onMediaError"
               />
               <!-- 文件类媒体：点击直接下载 -->
               <a
@@ -383,7 +401,7 @@
           </div>
           <div v-if="extractCommentFiles(item.attachments).length" class="comment-files">
             <template v-for="file in extractCommentFiles(item.attachments)" :key="file.fileToken">
-              <!-- 图片附件：内联缩略图 + 点击遮罩预览 -->
+              <!-- 图片附件：内联缩略图 + 点击遮罩预览（同样不加 lazy，理由同上） -->
               <el-image
                 v-if="isImageFile(file)"
                 class="comment-file-image"
@@ -392,7 +410,6 @@
                 :initial-index="0"
                 preview-teleported
                 fit="cover"
-                lazy
                 :alt="file.name"
               />
               <a v-else class="comment-file-link" :href="attachmentSrc(file)" :download="true">
