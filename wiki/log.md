@@ -27,6 +27,16 @@ updated: 2026-10-13
 - 数据修复：INC00002117454 那条已修复（飞书单条接口回查 mentions + 系统同款逻辑替换 content 占位符 + 同步更新 source_content_hash）。存量排查：6~10 月共 656 条同类占位符评论（mentions 与 content 均未还原，全部有 message_id 可反查修复），批量修复待用户确认。
 - 文档：`web/public/docs/changelog/2026-10-13-feishu-ws-dispatch-engine-loop-fix.md` 第 7 节。
 
+## [2026-10-13] DONE | 生产全量补录消息 + 存量 @占位符修复完成（收尾）
+
+- 背景：图片/文件展示与占位符修复功能发布生产后，用户授权"补全所有消息记录；修复存量@占位符"。
+- 补录结果：30 天窗口对账首轮 3 群 `fetched=2056, missing=440, created=271, failed=0`；收敛轮 created=0（重复 missing 的 169 条为无法匹配工单/空正文消息，预期）；365 天分段循环 12 段全部 created=0——历史已全覆盖（群数据最老至 2026-06-05 应用入群起点），**补录完成无遗漏**。
+- 占位符修复结果：存量 656 条修复 **647 条**（按 message_id 反查飞书单消息 → 归一化 mentions → `_replace_mention_keys_with_names` 替换正文 → 同步更新 content/source_content_hash/attachments.mentions）。
+- 剩余 9 条**不可修复已定论**：逐条反查飞书接口全部返回 `body={"content": "This message was recalled"}`——原消息在飞书侧已被发送人撤回，撤回后飞书不再提供 mentions 数据，占位符无法还原。评论正文保留 `@_user_N` 原样。
+- 评论时间回填：存量 2060 条已按飞书毫秒时间戳回填真实发送时间，`feishu_thread` 评论 `external_created_at` 无 NULL 残留（总量 2331 条）。
+- 临时脚本 `server/scripts/tmp_backfill_and_mention_fix.py` 已删除（用完即删，未入库）。
+- 文档：changelog 第 9 节（最终数据）。
+
 ## [2026-10-13] FIX | 对账补历史扩展 + 评论时间毫秒字符串解析 + 非文本消息落库
 
 - 触发：用户三连问——对账最多补多久（是否只能 24h）？评论列表时间是入库时间还是消息真实时间？图片消息为什么没保存图片地址（原不支持还是回归）？
