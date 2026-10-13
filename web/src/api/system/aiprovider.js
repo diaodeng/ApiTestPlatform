@@ -77,6 +77,15 @@ export function toggleAiProviderModelCatalogItem(providerId, modelId, data) {
   })
 }
 
+// 更新模型目录项的能力覆盖配置（按模型单独设置 Worker 运行时参数）
+export function updateAiProviderModelCapability(providerId, modelId, data) {
+  return request({
+    url: `/system/aiprovider/${providerId}/model-catalog/items/${modelId}/capability`,
+    method: 'put',
+    data
+  })
+}
+
 // 删除人工添加的模型目录项
 export function delAiProviderModelCatalogItem(providerId, modelId) {
   return request({

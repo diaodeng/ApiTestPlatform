@@ -2075,6 +2075,11 @@ class TicketAiAnalysisService:
             )
             snapshot["selectedWorkerModel"] = str(context_payload.get("selectedWorkerModel") or "").strip() or None
             snapshot["selectedExecutor"] = str(context_payload.get("selectedExecutor") or "").strip() or None
+            # 运行时配置随快照落库：执行阶段与重试链路从任务快照恢复，
+            # 保证重试时仍按提交时刻的 Provider/模型运行时参数执行。
+            runtime_config_snapshot = context_payload.get("workerRuntimeConfig")
+            if isinstance(runtime_config_snapshot, dict) and runtime_config_snapshot:
+                snapshot["workerRuntimeConfig"] = runtime_config_snapshot
 
         if isinstance(context_payload.get("promptLayers"), dict):
             snapshot["promptLayers"] = context_payload.get("promptLayers")
@@ -2162,6 +2167,9 @@ class TicketAiAnalysisService:
                 "selectedAiProviderProtocol",
                 "selectedWorkerModel",
                 "selectedExecutor",
+                # 运行时配置属于用户提交时刻的选择，重试/恢复时必须随快照恢复，
+                # 否则 glm 等"始终思考"渠道重试会因丢失思考档位再次失败。
+                "workerRuntimeConfig",
             )
             for key in user_config_keys:
                 compact_val = compact_context.get(key)

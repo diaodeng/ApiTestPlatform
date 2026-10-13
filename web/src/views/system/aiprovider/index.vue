@@ -151,8 +151,15 @@
                       <el-tag size="small" :type="scope.row.enabled ? 'success' : 'info'">{{ scope.row.enabled ? '启用' : '禁用' }}</el-tag>
                     </template>
                   </el-table-column>
-                  <el-table-column label="操作" align="center" width="140" v-hasPermi="['system:aiprovider:edit']">
+                  <el-table-column label="能力参数" align="center" width="90">
                     <template #default="scope">
+                      <el-tag v-if="hasModelCapability(scope.row)" size="small" type="success">已配置</el-tag>
+                      <el-tag v-else size="small" type="info">跟随Provider</el-tag>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="操作" align="center" width="180" v-hasPermi="['system:aiprovider:edit']">
+                    <template #default="scope">
+                      <el-button link size="small" type="primary" @click="handleEditModelCapability(scope.row)">能力参数</el-button>
                       <el-button link size="small" :type="scope.row.enabled ? 'warning' : 'success'" @click="handleToggleModelItem(scope.row)">{{ scope.row.enabled ? '禁用' : '启用' }}</el-button>
                       <el-button link size="small" type="danger" v-if="scope.row.source === 'manual'" @click="handleDeleteModelItem(scope.row)">删除</el-button>
                     </template>
@@ -314,6 +321,48 @@
       </template>
     </el-dialog>
 
+    <el-dialog title="模型能力参数" v-model="modelCapabilityOpen" width="640px" append-to-body>
+      <el-alert type="info" :closable="false" style="margin-bottom: 12px">
+        <template #title>
+          为模型 [{{ modelCapabilityTarget.modelId }}] 单独设置 Worker 运行时参数；留空的项跟随 Provider 级"运行时参数"，模型级配置优先于 Provider 级。
+        </template>
+      </el-alert>
+      <div class="runtime-config-grid">
+        <div class="runtime-config-item">
+          <span class="runtime-config-label">Worker传输协议</span>
+          <el-select v-model="modelCapabilityDraft.wire_protocol" placeholder="跟随Provider" clearable style="width: 100%">
+            <el-option label="OpenAI Responses（推荐，网关渠道兼容性好）" value="openai_responses" />
+            <el-option label="OpenAI Chat Completions" value="openai_chat_completions" />
+            <el-option label="Anthropic Messages" value="anthropic_messages" />
+          </el-select>
+        </div>
+        <div class="runtime-config-item">
+          <span class="runtime-config-label">思考档位</span>
+          <el-select v-model="modelCapabilityDraft.reasoning_effort" placeholder="跟随Provider" clearable style="width: 100%">
+            <el-option v-for="item in reasoningEffortOptions" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
+        </div>
+        <div class="runtime-config-item">
+          <span class="runtime-config-label">上下文窗口(tokens)</span>
+          <el-input-number v-model="modelCapabilityDraft.context_window" :min="1" :step="1024" :controls="false" placeholder="跟随Provider" style="width: 100%" />
+        </div>
+        <div class="runtime-config-item">
+          <span class="runtime-config-label">最大输出(tokens)</span>
+          <el-input-number v-model="modelCapabilityDraft.max_output_tokens" :min="1" :step="1024" :controls="false" placeholder="跟随Provider" style="width: 100%" />
+        </div>
+        <div class="runtime-config-item runtime-config-full">
+          <el-checkbox v-model="modelCapabilityDraft.thinking_required" :indeterminate="modelCapabilityDraft.thinking_required === null">强制携带思考参数</el-checkbox>
+          <span class="runtime-config-tip-inline">三态：勾选=强制开启；半选=跟随Provider；不勾=显式关闭</span>
+        </div>
+      </div>
+      <template #footer>
+        <div class="dialog-footer">
+          <el-button type="primary" :loading="modelCapabilitySaving" @click="submitModelCapability">保 存</el-button>
+          <el-button @click="modelCapabilityOpen = false">取 消</el-button>
+        </div>
+      </template>
+    </el-dialog>
+
     <el-dialog title="AI Provider 详情" v-model="detailOpen" width="900px" append-to-body>
       <el-descriptions :column="2" border>
         <el-descriptions-item label="ID">{{ detailData.providerId || '-' }}</el-descriptions-item>
@@ -367,6 +416,7 @@ import {
   testAiProviderConnection,
   toggleAiProviderModelCatalogItem,
   updateAiProvider,
+  updateAiProviderModelCapability,
   viewAiProviderSecret
 } from '@/api/system/aiprovider'
 
@@ -413,6 +463,64 @@ const reasoningEffortOptions = [
 
 // connectionConfig 中属于运行时参数的键，解析/回写 JSON 时与结构化草稿互斥分离。
 const RUNTIME_CONFIG_KEYS = ['wire_protocol', 'reasoning_effort', 'context_window', 'max_output_tokens', 'thinking_required']
+
+// ===== 模型级能力参数（capability_overrides）=====
+// 与后端 UpdateProviderModelCapabilityRequest 对应：每个模型可单独设置
+// Worker 运行时参数，未设置的键回退 Provider 级 connection_config。
+const modelCapabilityOpen = ref(false)
+const modelCapabilitySaving = ref(false)
+const modelCapabilityTarget = reactive({ providerId: null, modelId: '' })
+// thinking_required 三态与 Provider 级一致：true 开启 / false 显式关闭 / null 跟随Provider。
+const modelCapabilityDraft = reactive({
+  wire_protocol: null,
+  reasoning_effort: null,
+  context_window: undefined,
+  max_output_tokens: undefined,
+  thinking_required: null
+})
+
+// 判断模型行是否已配置能力覆盖（列表"能力参数"列展示）。
+function hasModelCapability(row) {
+  const overrides = row && row.capabilityOverrides
+  if (!overrides || typeof overrides !== 'object') return false
+  return RUNTIME_CONFIG_KEYS.some(key => overrides[key] !== undefined && overrides[key] !== null && overrides[key] !== '')
+}
+
+function handleEditModelCapability(row) {
+  if (!form.value.providerId) {
+    proxy.$modal.msgWarning('请先保存Provider后再配置模型能力参数')
+    return
+  }
+  modelCapabilityTarget.providerId = form.value.providerId
+  modelCapabilityTarget.modelId = row.modelId
+  const overrides = row.capabilityOverrides || {}
+  RUNTIME_CONFIG_KEYS.forEach(key => {
+    modelCapabilityDraft[key] = overrides[key] !== undefined ? overrides[key] : (key === 'thinking_required' ? null : null)
+  })
+  modelCapabilityOpen.value = true
+}
+
+function submitModelCapability() {
+  // 组装 payload：null/undefined/空串不下发（表示清除该键，回退 Provider 级）。
+  const payload = {}
+  RUNTIME_CONFIG_KEYS.forEach(key => {
+    const value = modelCapabilityDraft[key]
+    if (value !== null && value !== undefined && value !== '') {
+      payload[key] = value
+    }
+  })
+  modelCapabilitySaving.value = true
+  updateAiProviderModelCapability(modelCapabilityTarget.providerId, modelCapabilityTarget.modelId, {
+    capabilityOverrides: Object.keys(payload).length ? payload : null
+  }).then(() => {
+    proxy.$modal.msgSuccess(`模型 [${modelCapabilityTarget.modelId}] 能力参数已保存`)
+    modelCapabilityOpen.value = false
+    loadAllModelCatalog()
+    loadEnabledModelCatalog()
+  }).finally(() => {
+    modelCapabilitySaving.value = false
+  })
+}
 
 function syncRuntimeDraftFromConfigText() {
   let config = {}
@@ -817,5 +925,11 @@ loadMetadataOptions().then(getList)
   color: #909399;
   line-height: 1.5;
   margin-top: 4px;
+}
+
+.runtime-config-tip-inline {
+  margin-left: 8px;
+  font-size: 12px;
+  color: #909399;
 }
 </style>
