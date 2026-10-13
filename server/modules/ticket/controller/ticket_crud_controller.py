@@ -36,6 +36,7 @@ from modules.ticket.service.ai.ticket_embedding_service import TicketEmbeddingSe
 from modules.ticket.service.ai.ticket_similar_result_cache_service import TicketSimilarResultCacheService
 from modules.ticket.service.ai.ticket_similarity_case_service import TicketSimilarityCaseService
 from modules.ticket.service.attachment.ticket_attachment_url_service import TicketAttachmentUrlService
+from modules.ticket.service.attachment.ticket_comment_media_url_service import TicketCommentMediaUrlService
 from modules.ticket.service.core.ticket_import_service import TicketImportService
 from modules.ticket.service.core.ticket_read_service import TicketReadService
 from modules.ticket.service.core.ticket_service import TicketService
@@ -609,6 +610,62 @@ async def list_ticket_comments(request: Request, ticket_id: int, query_db: Async
     try:
         result = await TicketService.list_comment_services(query_db, ticket_id)
         return ResponseUtil.success(data=result) if result is not None else ResponseUtil.failure(msg="工单不存在")
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketCrudController.get(
+    "/comments/{comment_id:int}/media/url",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:ticket:timeline"))],
+)
+async def get_comment_media_url(
+    request: Request,
+    comment_id: int,
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """
+    按评论获取群消息媒体（图片/文件）内容，服务端代理流式下发。
+
+    懒加载设计：评论列表接口只返回 attachments.message_type/media_content 元信息，
+    前端渲染评论列表时 <img src>/下载 href 才指向本接口（浏览器按需触发），
+    后端实时外呼飞书 im/v1/messages/{id}/resources/{key} 取媒体二进制返回
+    （该接口直接 200 返回文件内容，非临时链接），并做 30 分钟进程内缓存，
+    避免打开详情页就并发外呼飞书与重复下载。
+    :param request: 请求对象
+    :param comment_id: 评论ID
+    :param query_db: 数据库会话
+    :return: 媒体二进制响应（按飞书返回的 content-type 透传）
+    """
+    del request
+    try:
+        comment = await TicketDao.get_comment_by_id_async(query_db, comment_id)
+        if not comment:
+            return ResponseUtil.failure(msg="评论不存在")
+        attachments = comment.attachments if isinstance(comment.attachments, dict) else {}
+        message_id = str(attachments.get("message_id") or "").strip()
+        message_type = str(attachments.get("message_type") or "").strip()
+        media_content = attachments.get("media_content")
+        resource_query = TicketCommentMediaUrlService.build_resource_query(message_type, media_content)
+        if not message_id or not resource_query:
+            return ResponseUtil.failure(msg="该评论不包含可展示的群消息媒体")
+        content_key, resource_type = resource_query
+        app_id, app_secret = await TicketCommentMediaUrlService.resolve_message_auth_async(query_db)
+        content, content_type = await TicketCommentMediaUrlService.get_media_content_async(
+            app_id=app_id,
+            app_secret=app_secret,
+            message_id=message_id,
+            content_key=content_key,
+            resource_type=resource_type,
+        )
+        if content is None:
+            return ResponseUtil.failure(msg=f"媒体获取失败（{content_type}）")
+        # 透传媒体二进制；文件类媒体附带下载头，图片类由 <img> 直接渲染
+        headers = {"Cache-Control": "private, max-age=1800"}
+        if resource_type != "image":
+            filename = f"comment_media_{comment_id}.{resource_type}"
+            headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(filename)}"
+        return Response(content=content, media_type=content_type, headers=headers)
     except Exception as e:
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))

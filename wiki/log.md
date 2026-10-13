@@ -8,6 +8,17 @@ updated: 2026-10-13
 
 # 操作日志
 
+## [2026-10-13] FEATURE | 群消息图片/文件在评论中展示（懒加载流式代理）
+
+- 需求：非文本消息落库保存的 image_key/file_key 能在系统内直接显示/下载，鉴权自动完成，不能拖慢详情页打开（用户明确要求：打开详情页不拼接，评论列表渲染时才加载）。
+- 关键实测修正：原假设 resources 接口返回 302 临时链接，实测**直接 200 流式返回文件二进制**（PNG 203KB/zip 16KB 均验证）→ 方案从 302 跳转改为服务端流式代理。
+- 实现：新子服务 `service/attachment/ticket_comment_media_url_service.py`（message_type+media_content → resources 参数解析；媒体二进制进程内缓存 30 分钟、单文件 ≤20MB 才缓存）；`TicketSyncNotifyService.request_feishu_resource_stream_async` 通用资源下载；controller `GET /ticket/comments/{id}/media/url` 流式返回（透传 content-type，文件附下载头，权限 ticket:ticket:timeline）；DAO `get_comment_by_id_async` 点查；前端评论组件图片 `<img>` lazy 直显/文件下载链接，src 指向后端接口由浏览器按需触发（详情页零媒体外呼），加载失败占位"原消息可能已被撤回"。
+- 鉴权：完全复用消息同步 feishuAuth/groupPush 配置（tenant_access_token 同源），实测 1 个月前图片/2 个月前文件均可获取，零额外配置。
+- 性能：首次约 0.5s（外呼飞书），缓存命中 0ms。
+- 验证：ruff 改动文件全过（存量 36 告警均在未改动文件）；既有测试 80 项全过；端到端真实图片获取+缓存命中通过；前端 vite build:prod 成功。
+- 边界：历史评论（上线前入库）无 media_content，需对账补录补齐（幂等，内容变化触发更新）；群消息媒体无"长期地址"概念，飞书临时链接 24h 过期故永不落库，全部走实时获取+短缓存。
+- 文档：`web/public/docs/ticket/ticket-attachment-comments.md` 新增展示小节、changelog 第 8 节。
+
 ## [2026-10-13] FIX | 长连接通道 @用户占位符未还原（SDK Mention 模型对象未转 dict）
 
 - 触发：用户发现 INC00002117454 唯一一条长连接实时入库的评论 @用户显示为 `@_user_1` 原文，对账补录的评论 @用户 显示正常。

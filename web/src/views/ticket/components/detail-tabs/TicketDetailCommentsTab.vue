@@ -68,6 +68,62 @@
   }
 
   /**
+   * 判断评论是否包含群消息媒体（图片/文件，来自飞书群消息同步）。
+   * attachments.message_type 标识消息类型，media_content 保存原始内容键。
+   * 注意：attachments 为 JSON 列，内层键保持 snake_case 原样（transform_result
+   * 只转换第一层键），故这里同时兼容两种拼写。
+   * @param {object} item 评论对象。
+   * @returns {boolean} 是否含群消息媒体。
+   */
+  function hasCommentMedia(item) {
+    const type = String(item?.attachments?.messageType || item?.attachments?.message_type || '');
+    return ['image', 'file', 'media', 'audio'].includes(type);
+  }
+
+  /**
+   * 构建评论媒体临时链接地址（后端 302 跳转飞书临时下载链接）。
+   * 浏览器请求该地址时后端才实时外呼飞书换链（懒加载，不预请求）。
+   * @param {object} item 评论对象。
+   * @returns {string} 媒体链接地址。
+   */
+  function commentMediaSrc(item) {
+    return `${import.meta.env.VITE_APP_BASE_API}/ticket/comments/${item.id}/media/url`;
+  }
+
+  /**
+   * 判断评论媒体是否为图片类型（决定内联展示或链接下载）。
+   * @param {object} item 评论对象。
+   * @returns {boolean} 是否图片。
+   */
+  function isImageMedia(item) {
+    return String(item?.attachments?.messageType || item?.attachments?.message_type || '') === 'image';
+  }
+
+  /**
+   * 媒体下载链接显示名（文件类媒体无内置名称，按类型给默认文案）。
+   * @param {object} item 评论对象。
+   * @returns {string} 显示名。
+   */
+  function mediaDisplayName(item) {
+    const type = String(item?.attachments?.messageType || item?.attachments?.message_type || '');
+    const labels = { file: '下载群消息文件', media: '查看群消息视频', audio: '播放群消息音频' };
+    return labels[type] || '查看群消息媒体';
+  }
+
+  /**
+   * 图片加载失败占位（原消息被撤回/权限不足时替换为提示文案）。
+   * @param {Event} event 错误事件。
+   * @returns {void}
+   */
+  function onMediaError(event) {
+    const target = event?.target;
+    if (target && !target.dataset.failed) {
+      target.dataset.failed = 'true';
+      target.replaceWith(document.createTextNode('（图片加载失败：原消息可能已被撤回）'));
+    }
+  }
+
+  /**
    * 判断附件是否为图片类型（用于决定内联展示或链接下载）。
    * @param {object} file 附件对象。
    * @returns {boolean} 是否图片。
@@ -199,6 +255,26 @@
             <span class="comment-time">{{ parseTime(item.createTime) }}</span>
           </div>
           <div class="comment-content">{{ item.content || '-' }}</div>
+          <div v-if="hasCommentMedia(item)" class="comment-media">
+            <a
+              v-if="isImageMedia(item)"
+              class="comment-media-image"
+              :href="commentMediaSrc(item)"
+              target="_blank"
+              rel="noopener"
+            >
+              <img
+                :src="commentMediaSrc(item)"
+                alt="群消息图片"
+                loading="lazy"
+                @error="onMediaError"
+              />
+            </a>
+            <a v-else class="comment-media-link" :href="commentMediaSrc(item)" target="_blank" rel="noopener">
+              <el-icon><Document /></el-icon>
+              {{ mediaDisplayName(item) }}
+            </a>
+          </div>
           <div v-if="extractCommentFiles(item.attachments).length" class="comment-files">
             <template v-for="file in extractCommentFiles(item.attachments)" :key="file.fileToken">
               <a
@@ -341,6 +417,30 @@
     flex-wrap: wrap;
     gap: 8px;
     margin-top: 8px;
+  }
+
+  .comment-media {
+    margin-top: 8px;
+  }
+
+  .comment-media-image img {
+    max-width: 240px;
+    max-height: 200px;
+    border: 1px solid #e4e7ed;
+    border-radius: 6px;
+    display: block;
+    background: #f8fafc;
+  }
+
+  .comment-media-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 8px;
+    color: #409eff;
+    font-size: 12px;
+    background: #f0f7ff;
+    border-radius: 4px;
   }
 
   .comment-file-image img {

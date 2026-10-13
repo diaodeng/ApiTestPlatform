@@ -82,13 +82,37 @@ lark_oapi.ws.client - handle message failed ... err: processor not found, type: 
 
 **数据修复**：INC00002117454 那条已按系统同款替换逻辑修复（mentions 回填 + content 占位符替换 + content_hash 同步更新）。存量排查发现历史各月份（6月~10月）共 **656 条**评论存在同样问题（mentions 与 content 均为占位符形态，全部有 message_id 可反查飞书修复）——因涉及批量改写正文，待确认后单独执行。
 
+### 8. 群消息图片/文件在评论中展示（懒加载 + 服务端流式代理）
+
+**需求**：非文本消息落库（第 6 节）保存的 `image_key`/`file_key` 能在系统内直接展示/下载，鉴权自动完成，且不能拖慢详情页打开。
+
+**实现前的实测修正**：原分析假设 resources 接口返回 302 临时链接，实测**直接 200 流式返回文件二进制**（PNG/zip 均验证），因此方案定为服务端代理流式下发，而非 302 跳转。
+
+**实现**：
+
+- 后端新增 `TicketCommentMediaUrlService`（`service/attachment/`）：按评论 attachments 的 `message_type`+`media_content` 解析 resources 接口参数（image→image_key、file/media/audio→file_key），实时调飞书取媒体二进制；**媒体内容进程内缓存 30 分钟**（单文件 ≤20MB 才缓存，防大文件撑爆内存）；`TicketSyncNotifyService` 新增 `request_feishu_resource_stream_async` 通用资源下载方法；
+- controller 新增 `GET /ticket/comments/{comment_id}/media/url`（权限 `ticket:ticket:timeline`），校验评论存在与媒体信息完整后流式返回二进制（透传飞书 content-type，文件类附下载头）；
+- DAO 新增 `get_comment_by_id_async` 点查；
+- 前端评论组件：`hasCommentMedia` 判定后图片内联 `<img>`（lazy）直显、文件/视频/音频显示下载链接；**`<img src>`/href 指向后端媒体接口，浏览器按需请求（懒加载），打开详情页零媒体外呼**；图片加载失败占位提示"原消息可能已被撤回"。
+
+**鉴权**：完全复用消息同步的 feishuAuth/groupPush 配置（tenant_access_token 同源缓存），实测历史消息（1 个月前图片、2 个月前文件）均可正常获取，无需任何额外飞书配置。
+
+**性能**：首次获取约 0.5s（外呼飞书），缓存命中 0ms；懒加载保证只对用户真正看到的媒体发起请求。
+
+**历史数据补全**：该能力上线前入库的评论无媒体内容键，需通过对账补录（幂等，内容变化触发更新）重新拉取才能补上——建议在补全历史消息时一并完成。
+
 ## 变更文件
 
 - `server/config/database.py` — 引擎构建函数公开化（`build_async_engine`）
 - `server/modules/ticket/service/collaboration/ticket_feishu_event_dispatch_service.py` — 专属引擎修复
 - `server/modules/ticket/service/collaboration/ticket_feishu_event_listener_service.py` — reaction 事件处理器注册
 - `server/modules/ticket/service/collaboration/ticket_feishu_message_reconcile_service.py` — 对账 sender 提取修复 + 单条失败回滚隔离 + 分段循环
-- `server/modules/ticket/service/collaboration/ticket_message_sync_service.py` — 毫秒字符串时间解析修复 + 非文本消息占位落库（同步/异步两版）
+- `server/modules/ticket/service/collaboration/ticket_message_sync_service.py` — 毫秒字符串时间解析修复 + 非文本消息占位落库（同步/异步两版）+ ws 通道 mentions 归一化
+- `server/modules/ticket/service/attachment/ticket_comment_media_url_service.py` — 新增：评论媒体内容获取服务（缓存+resources 参数解析）
+- `server/modules/ticket/service/sync/ticket_sync_notify_service.py` — 新增 `request_feishu_resource_stream_async` 资源流式下载方法
+- `server/modules/ticket/controller/ticket_crud_controller.py` — 新增评论媒体流式代理接口
+- `server/modules/ticket/dao/ticket_dao.py` — 新增 `get_comment_by_id_async`
+- `web/src/views/ticket/components/detail-tabs/TicketDetailCommentsTab.vue` — 评论图片直显与文件下载（懒加载）
 - `server/tests/test_ticket_feishu_event_dispatch_engine.py` — 新增回归测试
 - `web/public/docs/ticket/ticket-attachment-comments.md` — 用户说明同步
 
