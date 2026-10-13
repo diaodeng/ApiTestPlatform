@@ -709,6 +709,18 @@
           <template #default="scope">{{ formatProblemPattern(scope.row) }}</template>
         </el-table-column>
         <el-table-column
+          v-if="isTicketColumnVisible('statusSummary')"
+          label="状态总结"
+          prop="statusSummary"
+          min-width="220"
+          show-overflow-tooltip
+        >
+          <template #default="scope">
+            <span v-if="String(scope.row.statusSummary || '').trim()">{{ scope.row.statusSummary }}</span>
+            <span v-else>-</span>
+          </template>
+        </el-table-column>
+        <el-table-column
           v-if="isTicketColumnVisible('customerPriority')"
           label="对方优先级"
           prop="customerPriority"

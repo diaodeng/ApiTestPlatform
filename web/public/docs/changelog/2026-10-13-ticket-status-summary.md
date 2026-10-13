@@ -27,6 +27,7 @@
 
 - 工单详情 → 概览：「最新AI结论」卡新增"状态总结"描述行（总结文本 + 生成人/时间 + 生成/重新生成按钮）。
 - 工单列表：工具栏新增「批量生成总结」按钮，逐单反馈成功/失败。
+- 工单列表「列设置」新增「状态总结」可选列（默认隐藏，用户按需勾选；文本超长悬浮显示全文）；工单导出列选择同步提供该列。
 - 跳过总开关的手动生成不依赖自动链路配置；重复生成覆盖当前值，历史在快照。
 
 ## 变更文件
@@ -49,7 +50,12 @@
 - `web/src/api/ticket/ticket.js`（API 封装）
 - `web/src/views/ticket/syncAutomation/index.vue`、`hooks/useSyncConfig.js`（配置卡片）
 - `web/src/views/ticket/components/detail-tabs/TicketDetailOverviewTab.vue`（详情展示与生成）
-- `web/src/views/ticket/index.vue`（列表批量生成）
+- `web/src/views/ticket/index.vue`（列表批量生成 + 「状态总结」可选列）
+- `web/src/views/ticket/hooks/useTicketList.js`（列选项新增 `statusSummary`，`defaultHidden` 默认隐藏机制）
+
+后端补充：
+
+- `server/modules/ticket/service/export/ticket_export_service.py`（导出列定义与取值分支新增 `statusSummary`；列表/导出行数据经 `_decorate_ticket_item` 已含该字段，无额外查询）
 
 文档：
 
