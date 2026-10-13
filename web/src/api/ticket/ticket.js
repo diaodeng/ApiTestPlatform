@@ -512,9 +512,30 @@ export function getTicketAttachments(ticketId) {
   });
 }
 
+// 构建媒体直链公共参数：去 BASE_API 尾部斜杠 + 拼当前登录 token。
+// 浏览器原生请求（<img src>、<a download>、el-image 预览）不会携带 Authorization 请求头，
+// 后端鉴权在无请求头时回退读 query 参数 authorization（同一套 JWT 校验链）。
+function buildMediaUrl(path) {
+  const baseURL = String(
+    window.__APP_CONFIG__?.BASE_API || import.meta.env.VITE_APP_BASE_API || ''
+  ).replace(/\/+$/, '');
+  const token = getToken();
+  const query = token ? `?authorization=${encodeURIComponent(token)}` : '';
+  return `${baseURL}${path}${query}`;
+}
+
 // 构建附件临时下载链接地址（由后端 302 跳转到飞书临时链接，可直接用于 <img> 或下载）
+// 注意：BASE_API 生产配置尾部带 /，必须先去掉，避免 //ticket 双斜杠 404（与日志流式接口同理）
 export function buildTicketAttachmentUrl(ticketId, fileToken) {
-  return `${import.meta.env.VITE_APP_BASE_API}/ticket/${ticketId}/attachments/${fileToken}/url`;
+  return buildMediaUrl(`/ticket/${ticketId}/attachments/${fileToken}/url`);
+}
+
+// 构建评论媒体（群消息图片/文件）直链地址；mediaIndex 用于 post 富文本多内嵌媒体选择
+export function buildTicketCommentMediaUrl(commentId, mediaIndex) {
+  const path = mediaIndex !== undefined
+    ? `/ticket/comments/${commentId}/media/url?mediaIndex=${mediaIndex}`
+    : `/ticket/comments/${commentId}/media/url`;
+  return buildMediaUrl(path);
 }
 
 // 手动执行多维表格记录评论拉取

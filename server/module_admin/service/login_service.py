@@ -567,18 +567,29 @@ class LoginService:
     def __resolve_auth_credential(cls, request: Request, token: str | None) -> tuple[str, str]:
         """
         解析当前请求使用的鉴权方式及凭证值
+
+        凭证优先级：Authorization 请求头 > X-API-Key 请求头 > query 参数 authorization。
+        query 回退专为媒体直链场景设计（工单附件/评论媒体经 <img src>、<a download>
+        或 el-image 预览直接请求，浏览器原生请求无法携带 Authorization 请求头，
+        只能在 URL 上拼当前登录 token，仍走同一套 JWT 校验链）。
+
         :param request: Request对象
         :param token: Authorization请求头原始值
         :return: (鉴权类型, 凭证值) 元组，鉴权类型取值为jwt或api_key
-        :raise AuthException: 当请求头中未携带任何可用凭证时抛出
+        :raise AuthException: 当请求头与 query 中均未携带可用凭证时抛出
         """
         raw_authorization = (token or "").strip()
         if not raw_authorization:
             x_api_key = (request.headers.get("X-API-Key") or "").strip()
             if x_api_key:
                 return "api_key", x_api_key
-            logger.warning("未提供认证信息")
-            raise AuthException(data="", message="未提供认证信息")
+            # 媒体直链回退：浏览器原生请求（img/a）无法带请求头，从 query 取凭证
+            raw_authorization = (request.query_params.get("authorization") or "").strip()
+            if raw_authorization:
+                logger.info("鉴权凭证来自query参数（媒体直链场景）")
+            if not raw_authorization:
+                logger.warning("未提供认证信息")
+                raise AuthException(data="", message="未提供认证信息")
 
         scheme, separator, credential = raw_authorization.partition(" ")
         if separator:

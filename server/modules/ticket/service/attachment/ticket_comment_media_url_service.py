@@ -45,6 +45,37 @@ class TicketCommentMediaUrlService:
     }
 
     @classmethod
+    def build_post_media_queries(
+        cls, media_content: Any
+    ) -> list[tuple[str, str]]:
+        """
+        解析 post 富文本消息的内嵌媒体列表为 resources 接口参数。
+
+        post 消息的媒体与文案混排，_extract_media_content 以
+        {"post_media": [{"image_key": ...}, {"file_key": ...}, ...]} 形态保存，
+        一条评论可含多个媒体，逐个映射为 (content_key, resource_type)。
+
+        :param media_content: 评论 attachments.media_content（JSON 字符串或 dict）
+        :return: (content_key, resource_type) 列表；无内嵌媒体返回空列表
+        """
+        content = cls.parse_media_content(media_content)
+        post_media = content.get("post_media")
+        if not isinstance(post_media, list):
+            return []
+        queries: list[tuple[str, str]] = []
+        for item in post_media:
+            if not isinstance(item, dict):
+                continue
+            image_key = str(item.get("image_key") or "").strip()
+            if image_key:
+                queries.append((image_key, "image"))
+                continue
+            file_key = str(item.get("file_key") or "").strip()
+            if file_key:
+                queries.append((file_key, "file"))
+        return queries
+
+    @classmethod
     async def resolve_message_auth_async(cls, db) -> tuple[str, str]:
         """
         解析群消息资源换取所需的飞书应用凭证（与消息同步/对账同一套配置）。

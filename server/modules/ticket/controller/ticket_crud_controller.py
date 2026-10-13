@@ -1,6 +1,6 @@
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -622,6 +622,7 @@ async def list_ticket_comments(request: Request, ticket_id: int, query_db: Async
 async def get_comment_media_url(
     request: Request,
     comment_id: int,
+    request_media_index: int | None = Query(default=None, alias="mediaIndex", ge=0),
     query_db: AsyncSession = Depends(async_get_db),
 ):
     """
@@ -646,10 +647,21 @@ async def get_comment_media_url(
         message_id = str(attachments.get("message_id") or "").strip()
         message_type = str(attachments.get("message_type") or "").strip()
         media_content = attachments.get("media_content")
-        resource_query = TicketCommentMediaUrlService.build_resource_query(message_type, media_content)
-        if not message_id or not resource_query:
-            return ResponseUtil.failure(msg="该评论不包含可展示的群消息媒体")
-        content_key, resource_type = resource_query
+        # post 富文本消息可内嵌多个媒体，前端按 postMediaIndex 选择取第几个；
+        # 独立媒体消息（image/file）仍走单媒体解析
+        media_index = request_media_index if request_media_index is not None else 0
+        post_queries = TicketCommentMediaUrlService.build_post_media_queries(media_content)
+        if post_queries:
+            if not message_id:
+                return ResponseUtil.failure(msg="该评论不包含可展示的群消息媒体")
+            if media_index < 0 or media_index >= len(post_queries):
+                return ResponseUtil.failure(msg=f"媒体序号超范围（共 {len(post_queries)} 个）")
+            content_key, resource_type = post_queries[media_index]
+        else:
+            resource_query = TicketCommentMediaUrlService.build_resource_query(message_type, media_content)
+            if not message_id or not resource_query:
+                return ResponseUtil.failure(msg="该评论不包含可展示的群消息媒体")
+            content_key, resource_type = resource_query
         app_id, app_secret = await TicketCommentMediaUrlService.resolve_message_auth_async(query_db)
         content, content_type = await TicketCommentMediaUrlService.get_media_content_async(
             app_id=app_id,

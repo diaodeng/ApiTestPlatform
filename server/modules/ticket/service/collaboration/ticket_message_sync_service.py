@@ -566,6 +566,12 @@ class TicketMessageSyncService:
         后续可按 message_id + content key 经 im/v1/messages/:id/resources/:type
         换取临时下载链接（链接有有效期，须现取现用）。
 
+        2026-10-14 扩展：post 富文本消息的图片不是独立消息，而是嵌在正文
+        content[i] 段落中的 {"tag":"img","image_key":...} 元素（file 元素同理）。
+        该形态下本方法提取所有内嵌媒体键，以
+        {"post_media": [{"image_key": ..., "width":..., "height":...}, ...]}
+        结构返回，供 resources 接口换链展示。
+
         :param message: 事件体 message 字典
         :return: content JSON 字符串；解析失败返回空字符串
         """
@@ -575,12 +581,69 @@ class TicketMessageSyncService:
         if isinstance(raw_content, str):
             try:
                 parsed = json.loads(raw_content)
-                return json.dumps(parsed, ensure_ascii=False) if isinstance(parsed, dict) else ""
             except Exception:
                 return ""
-        if isinstance(raw_content, dict):
-            return json.dumps(raw_content, ensure_ascii=False)
-        return ""
+        elif isinstance(raw_content, dict):
+            parsed = raw_content
+        else:
+            return ""
+        if not isinstance(parsed, dict):
+            return ""
+        msg_type = str(message.get("message_type") or message.get("messageType") or "").strip()
+        if msg_type == "post":
+            post_media = cls._extract_post_embedded_media(parsed)
+            if post_media:
+                return json.dumps({"post_media": post_media}, ensure_ascii=False)
+            return ""
+        # text 消息正文是 {"text": ...}，无媒体键，返回空（2026-10-14 收敛：
+        # 此前原样返回 content JSON，语义上不是媒体内容且无消费方）
+        if msg_type == "text":
+            return ""
+        return json.dumps(parsed, ensure_ascii=False)
+
+    @classmethod
+    def _extract_post_embedded_media(cls, post_content: dict[str, Any]) -> list[dict[str, Any]]:
+        """
+        提取 post 富文本正文中内嵌的媒体元素（img/file/media/audio）。
+
+        post 正文结构：{"title": ..., "content": [[{tag, ...}], ...]}；
+        图片元素形如 {"tag":"img","image_key":"img_v3_...","width":305,"height":383}，
+        文件元素形如 {"tag":"file","file_key":"file_v2_..."}。媒体与文案混排时
+        文本由 _parse_post_text 正常提取，媒体键由本方法单独收集。
+
+        :param post_content: post 消息 content JSON（dict）
+        :return: 内嵌媒体元素列表（保留原始键与宽高），无媒体返回空列表
+        """
+        paragraphs = post_content.get("content")
+        if isinstance(paragraphs, dict):
+            # 兼容 content 嵌套一层 {"content": [...]} 的形态
+            paragraphs = paragraphs.get("content")
+        if not isinstance(paragraphs, list):
+            return []
+        media_elements: list[dict[str, Any]] = []
+        for paragraph in paragraphs:
+            if not isinstance(paragraph, list):
+                continue
+            for element in paragraph:
+                if not isinstance(element, dict):
+                    continue
+                tag = str(element.get("tag") or "").strip()
+                if tag == "img":
+                    image_key = str(element.get("image_key") or "").strip()
+                    if not image_key:
+                        continue
+                    item: dict[str, Any] = {"image_key": image_key}
+                    if isinstance(element.get("width"), int):
+                        item["width"] = element["width"]
+                    if isinstance(element.get("height"), int):
+                        item["height"] = element["height"]
+                    if all(existing.get("image_key") != image_key for existing in media_elements):
+                        media_elements.append(item)
+                elif tag == "file":
+                    file_key = str(element.get("file_key") or "").strip()
+                    if file_key and all(existing.get("file_key") != file_key for existing in media_elements):
+                        media_elements.append({"file_key": file_key})
+        return media_elements
 
     @classmethod
     def _extract_message_text(cls, message: dict[str, Any]) -> str:
