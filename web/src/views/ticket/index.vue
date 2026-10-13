@@ -5,9 +5,9 @@
         <el-form-item label="关键字" prop="keyword">
           <el-input
             v-model="queryParams.keyword"
-            placeholder="标题/描述/根因/方案"
+            placeholder="工单编号/标题/描述/根因/方案"
             clearable
-            style="width: 220px"
+            style="width: 260px"
             @keyup.enter="handleQuery"
           />
         </el-form-item>
@@ -100,35 +100,6 @@
               end-placeholder="结束时间"
               style="width: 360px"
             />
-          </el-form-item>
-          <el-form-item label="日志/AI进度" prop="processStatuses">
-            <el-select
-              v-model="queryParams.processStatuses"
-              placeholder="日志/AI进度"
-              multiple
-              clearable
-              collapse-tags
-              collapse-tags-tooltip
-              style="width: 200px"
-            >
-              <el-option
-                v-for="item in ticketProcessStatusOptions"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-              />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="处理结论" prop="processingConclusionStatus">
-            <el-select
-              v-model="queryParams.processingConclusionStatus"
-              placeholder="处理结论"
-              clearable
-              style="width: 140px"
-            >
-              <el-option label="已处理" value="processed" />
-              <el-option label="未处理" value="unprocessed" />
-            </el-select>
           </el-form-item>
           <el-form-item label="项目" prop="projectIds">
             <el-select
@@ -381,30 +352,11 @@
             type="warning"
             plain
             icon="Download"
-            @click="downloadTemplate"
-            v-hasPermi="['ticket:ticket:import']"
-          >
-            下载模板
-          </el-button>
-        </el-col>
-        <el-col :span="1.5">
-          <el-button
-            type="warning"
-            plain
-            icon="Download"
             @click="openTicketExportDialog"
             v-hasPermi="['ticket:ticket:export']"
           >
             导出
           </el-button>
-        </el-col>
-        <el-col :span="1.5">
-          <el-button plain icon="Setting" @click="columnConfigOpen = true">列设置</el-button>
-        </el-col>
-        <el-col :span="1.5">
-          <el-tooltip content="把当前筛选条件保存为打开页面时的默认筛选（按账号生效，web/App 共用）" placement="top">
-            <el-button plain icon="Filter" @click="handleSaveDefaultFilters">存为默认筛选</el-button>
-          </el-tooltip>
         </el-col>
         <el-col :span="1.5">
           <el-button
@@ -417,36 +369,64 @@
           </el-button>
         </el-col>
         <el-col :span="1.5">
-          <el-button
-            plain
-            icon="Connection"
-            :disabled="selectedTicketRows.length === 0"
-            @click="openIssueBatchBindDialog"
-            v-hasPermi="['ticket:issue:bind']"
-          >
-            批量关联问题
-          </el-button>
+          <el-button plain icon="Setting" @click="columnConfigOpen = true">列设置</el-button>
         </el-col>
+        <!-- 低频与批量操作收纳进「更多」下拉，避免工具栏超出宽度 -->
         <el-col :span="1.5">
-          <el-button
-            plain
-            icon="EditPen"
-            :disabled="selectedTicketRows.length === 0"
-            @click="openReleaseBatchDialog"
-            v-hasPermi="['ticket:ticket:edit']"
-          >
-            版本批量维护
-          </el-button>
-        </el-col>
-        <el-col :span="1.5">
-          <el-button
-            plain
-            icon="TrendCharts"
-            @click="openVersionStatisticsDialog"
-            v-hasPermi="['ticket:statistics:list']"
-          >
-            版本统计
-          </el-button>
+          <el-dropdown class="toolbar-more-dropdown" @command="handleToolbarMoreCommand">
+            <el-button plain icon="MoreFilled">
+              更多
+              <el-icon class="el-icon--right"><arrow-down /></el-icon>
+            </el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="downloadTemplate" v-hasPermi="['ticket:ticket:import']">
+                  下载模板
+                </el-dropdown-item>
+                <el-dropdown-item command="saveDefaultFilters" divided>存为默认筛选</el-dropdown-item>
+                <el-dropdown-item
+                  command="batchBindIssue"
+                  divided
+                  :disabled="selectedTicketRows.length === 0"
+                  v-hasPermi="['ticket:issue:bind']"
+                >
+                  批量关联问题
+                </el-dropdown-item>
+                <el-dropdown-item
+                  command="batchStatisticsExclude"
+                  :disabled="selectedTicketRows.length === 0"
+                  v-hasPermi="['ticket:statistics:exclude']"
+                >
+                  统计排除
+                </el-dropdown-item>
+                <el-dropdown-item
+                  command="batchStatisticsInclude"
+                  :disabled="selectedTicketRows.length === 0"
+                  v-hasPermi="['ticket:statistics:exclude']"
+                >
+                  恢复统计
+                </el-dropdown-item>
+                <el-dropdown-item
+                  command="batchRelease"
+                  :disabled="selectedTicketRows.length === 0"
+                  v-hasPermi="['ticket:ticket:edit']"
+                >
+                  版本批量维护
+                </el-dropdown-item>
+                <el-dropdown-item
+                  command="batchStatusSummary"
+                  divided
+                  :disabled="statusSummaryBatchLoading"
+                  v-hasPermi="['ticket:statussummary:generate']"
+                >
+                  批量生成总结
+                </el-dropdown-item>
+                <el-dropdown-item command="versionStatistics" v-hasPermi="['ticket:statistics:list']">
+                  版本统计
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </el-col>
         <right-toolbar v-model:showSearch="showSearch" @queryTable="getList" />
       </el-row>
@@ -534,7 +514,18 @@
           min-width="180"
           show-overflow-tooltip
         >
-          <template #default="scope">{{ scope.row.issueTitle || '-' }}</template>
+          <template #default="scope">
+            <!-- 已归因且有问题实例详情权限时展示链接，点击就地打开问题实例详情抽屉（含相关工单列表） -->
+            <el-link
+              v-if="scope.row.issueId && canOpenIssueDetail"
+              type="primary"
+              :underline="false"
+              @click="openIssueDetailDrawer(scope.row.issueId)"
+            >
+              {{ scope.row.issueTitle || '-' }}
+            </el-link>
+            <span v-else>{{ scope.row.issueTitle || '-' }}</span>
+          </template>
         </el-table-column>
         <el-table-column
           v-if="isTicketColumnVisible('issueRelationType')"
@@ -560,6 +551,13 @@
             <el-tag :type="getStatusTagType(scope.row.status)">
               {{ getOptionLabel(ticketStatusOptions, scope.row.status) }}
             </el-tag>
+            <el-tooltip
+              v-if="scope.row.statisticsExcluded"
+              content="该工单已被统计排除，不参与工单统计"
+              placement="top"
+            >
+              <el-tag type="info" size="small" class="ml4">统计排除</el-tag>
+            </el-tooltip>
           </template>
         </el-table-column>
         <el-table-column
@@ -680,6 +678,18 @@
           show-overflow-tooltip
         >
           <template #default="scope">{{ formatProblemPattern(scope.row) }}</template>
+        </el-table-column>
+        <el-table-column
+          v-if="isTicketColumnVisible('statusSummary')"
+          label="状态总结"
+          prop="statusSummary"
+          min-width="220"
+          show-overflow-tooltip
+        >
+          <template #default="scope">
+            <span v-if="String(scope.row.statusSummary || '').trim()">{{ scope.row.statusSummary }}</span>
+            <span v-else>-</span>
+          </template>
         </el-table-column>
         <el-table-column
           v-if="isTicketColumnVisible('customerPriority')"
@@ -1720,10 +1730,18 @@
       @changed="getList"
       @closed="handleDetailClosed"
     />
+
+    <TicketIssueDetailDrawer
+      ref="issueDrawerRef"
+      v-model="issueDrawerOpen"
+      v-model:issue-id="currentIssueId"
+      @changed="getList"
+    />
   </div>
 </template>
 
 <script setup name="TicketIndex">
+  import TicketIssueDetailDrawer from '@/views/ticket/components/TicketIssueDetailDrawer.vue';
   import { saveAs } from 'file-saver';
   import LogPullConfigFields from '@/components/ticket/LogPullConfigFields.vue';
   import LogPullNotifyConfigFields from '@/components/ticket/LogPullNotifyConfigFields.vue';
@@ -1742,6 +1760,8 @@
     listTicketIssues,
     updateTicket,
   } from '@/api/ticket/ticket';
+  import { excludeTicketsFromStatistics, includeTicketsInStatistics } from '@/api/ticket/ticket';
+  import { generateTicketStatusSummary, generateTicketStatusSummaryByQuery } from '@/api/ticket/ticket';
   import {
     getLogPullStatusTagType,
     getOptionLabel,
@@ -1762,7 +1782,7 @@
   } from './logPull.shared';
   import UserSelect from './components/UserSelect.vue';
   import TicketDetailWithList from './components/TicketDetailWithList.vue';
-  import { Delete, Edit, Link, MoreFilled, Search, SwitchButton, User, View } from '@element-plus/icons-vue';
+  import { ArrowDown, Delete, Edit, Link, MoreFilled, Search, SwitchButton, User, View } from '@element-plus/icons-vue';
   import { ElMessageBox } from 'element-plus';
   import { useRoute, useRouter } from 'vue-router';
   import { useWorkflow } from './hooks/useWorkflow';
@@ -1854,6 +1874,27 @@
   // 已提取到 hooks/useWorkflow.js — workflowConfig / ticketStatusOptions / statusTransitionOptions / getStatusTagType / loadWorkflowConfig
   const currentTicketStatus = ref('');
   const canDeleteTicket = computed(() => proxy.$auth.hasPermi('ticket:ticket:remove'));
+  // 问题实例详情打开权限：控制问题标题列是否渲染为可点击链接
+  const canOpenIssueDetail = computed(() => proxy.$auth.hasPermi('ticket:issue:query'));
+  // 问题实例详情抽屉：就地打开，不跳路由，关闭后保持列表筛选/分页状态
+  const issueDrawerOpen = ref(false);
+  const currentIssueId = ref('');
+  const issueDrawerRef = ref(null);
+
+  /**
+   * 就地打开问题实例详情抽屉。
+   * @param {string|number} issueId 问题实例ID（雪花ID以字符串透传，不做 Number() 转换）
+   */
+  function openIssueDetailDrawer(issueId) {
+    const resolvedIssueId = String(issueId || '').trim();
+    if (!/^\d+$/.test(resolvedIssueId) || resolvedIssueId === '0') {
+      proxy.$modal.msgWarning('问题实例ID无效');
+      return;
+    }
+    currentIssueId.value = resolvedIssueId;
+    issueDrawerOpen.value = true;
+    issueDrawerRef.value?.open(resolvedIssueId);
+  }
   const { ticketStatusOptions, statusTransitionOptions, getStatusTagType, loadWorkflowConfig } =
     useWorkflow(currentTicketStatus);
 
@@ -2068,6 +2109,187 @@
     issueBatchBindForm.value = createDefaultIssueBatchBindForm();
     issueBatchOptions.value = [];
     issueBatchBindOpen.value = true;
+  }
+
+  /**
+   * 批量统计排除/恢复工单。
+   * 排除后工单仍在列表正常流转，只是不再计入工单统计；
+   * 工单ID以字符串传递，避免 BIGINT 超出 JS 安全整数范围丢失精度。
+   * @param {boolean} excluded true=统计排除，false=恢复统计
+   */
+  function handleBatchStatisticsExclude(excluded) {
+    const rows = selectedTicketRows.value || [];
+    if (!rows.length) {
+      proxy.$modal.msgWarning(excluded ? '请先选择需要统计排除的工单' : '请先选择需要恢复统计的工单');
+      return;
+    }
+    const ticketIds = rows.map((item) => String(item.ticketId ?? item.ticket_id ?? '')).filter(Boolean);
+    if (!ticketIds.length) {
+      proxy.$modal.msgWarning('选中的工单缺少ID，无法操作');
+      return;
+    }
+    const actionText = excluded ? '统计排除' : '恢复统计';
+    proxy.$modal
+      .confirm(`确认对已选 ${ticketIds.length} 张工单执行「${actionText}」？排除后工单仍正常流转，仅不再计入统计。`)
+      .then(() => {
+        const request = excluded
+          ? excludeTicketsFromStatistics(ticketIds, '工单列表批量统计排除')
+          : includeTicketsInStatistics(ticketIds, '工单列表批量恢复统计');
+        return request.then((response) => {
+          const result = response.data || {};
+          proxy.$modal.msgSuccess(result.message || `${actionText}成功`);
+          selectedTicketRows.value = [];
+          getList();
+        });
+      })
+      .catch(() => {});
+  }
+
+  // 批量生成一句话总结进行中标记
+  const statusSummaryBatchLoading = ref(false);
+
+  /**
+   * 工具栏「更多」下拉命令分发。
+   * 命令与原工具栏按钮的点击行为一一对应；批量类命令先校验勾选状态。
+   * @param {string} command 下拉命令标识
+   */
+  function handleToolbarMoreCommand(command) {
+    const needSelection = ['batchBindIssue', 'batchStatisticsExclude', 'batchStatisticsInclude', 'batchRelease'];
+    if (needSelection.includes(command) && !(selectedTicketRows.value || []).length) {
+      proxy.$modal.msgWarning('请先勾选需要操作的工单');
+      return;
+    }
+    const handlers = {
+      downloadTemplate: () => downloadTemplate(),
+      saveDefaultFilters: () => handleSaveDefaultFilters(),
+      batchBindIssue: () => openIssueBatchBindDialog(),
+      batchStatisticsExclude: () => handleBatchStatisticsExclude(true),
+      batchStatisticsInclude: () => handleBatchStatisticsExclude(false),
+      batchRelease: () => openReleaseBatchDialog(),
+      batchStatusSummary: () => handleBatchStatusSummary(),
+      versionStatistics: () => openVersionStatisticsDialog(),
+    };
+    const handler = handlers[command];
+    if (typeof handler === 'function') {
+      handler();
+    }
+  }
+
+  /**
+   * 批量生成一句话总结（双模式）：
+   * 有勾选 → 按选中工单即时逐单生成（单次上限100，接口直接反馈逐单结果）；
+   * 无勾选 → 按当前列表筛选条件受理后台任务（上限2000，受理即返回，进度通过列表刷新查看）。
+   */
+  /**
+   * 批量生成一句话总结（双模式）：
+   * 有勾选 → 按选中工单即时逐单生成（单次上限100，接口直接反馈逐单结果）；
+   * 无勾选 → 按当前列表筛选条件受理后台任务（上限2000，受理即返回，进度通过列表刷新查看）。
+   * 两种模式均先弹确认：默认按内容指纹智能跳过内容未变化的工单，可选强制覆盖全部重新生成。
+   * @param {boolean} force 强制覆盖
+   */
+  function confirmBatchStatusSummary(force) {
+    return new Promise((resolve) => {
+      ElMessageBox.confirm(
+        force
+          ? '已选择强制覆盖：所有工单将无条件重新生成总结（即使内容未变化），历史版本保留在快照中。确认执行？'
+          : '默认智能模式：内容未变化的工单自动跳过（复用已有总结），只对未生成过、之前失败或内容已变化的工单生成。如需全部重新生成请取消后选择「强制覆盖」。',
+        '批量生成一句话总结',
+        {
+          type: 'info',
+          confirmButtonText: force ? '强制覆盖' : '智能跳过（推荐）',
+          cancelButtonText: force ? '返回' : '强制覆盖',
+          distinguishCancelAndClose: true,
+        }
+      )
+        .then(() => resolve(true))
+        .catch((action) => {
+          // 智能模式下点「强制覆盖」切换到强制分支再次确认；关闭/返回视为放弃
+          if (!force && action === 'cancel') {
+            confirmBatchStatusSummary(true).then(resolve);
+            return;
+          }
+          resolve(false);
+        });
+    });
+  }
+
+  function handleBatchStatusSummary() {
+    const rows = selectedTicketRows.value || [];
+    const ticketIds = rows.map((item) => String(item.ticketId ?? item.ticket_id ?? '')).filter(Boolean);
+    if (!ticketIds.length && !naturalKeyword.value && !hasActiveListFilters()) {
+      proxy.$modal.msgWarning('请先勾选工单，或设置筛选条件后按筛选批量生成');
+      return;
+    }
+    if (ticketIds.length) {
+      if (rows.length > 100) {
+        proxy.$modal.msgWarning(`已选 ${rows.length} 张超出单次上限 100 张，请减少勾选数量`);
+        return;
+      }
+      confirmBatchStatusSummary(false).then((force) => {
+        if (!force) return;
+        statusSummaryBatchLoading.value = true;
+        generateTicketStatusSummary(ticketIds, { force })
+          .then((response) => {
+            const result = response.data || {};
+            const successCount = Number(result.successCount || 0);
+            const reusedCount = Number(result.reusedCount || 0);
+            const failedCount = Number(result.failedCount || 0);
+            if (failedCount > 0) {
+              const firstFailed = (result.failedItems || [])[0];
+              proxy.$modal.alert(
+                `生成完成：新生成 ${successCount} 张` +
+                  (reusedCount ? `，内容未变化复用 ${reusedCount} 张` : '') +
+                  `，失败 ${failedCount} 张` +
+                  (firstFailed?.message ? `\n首个失败原因：${firstFailed.message}` : '')
+              );
+            } else {
+              proxy.$modal.msgSuccess(result.message || `生成完成，共处理 ${successCount + reusedCount} 张工单`);
+            }
+            selectedTicketRows.value = [];
+            getList();
+          })
+          .catch(() => {})
+          .finally(() => {
+            statusSummaryBatchLoading.value = false;
+          });
+      });
+      return;
+    }
+    // 无勾选：按当前筛选条件受理后台任务
+    confirmBatchStatusSummary(false).then((force) => {
+      if (!force) return;
+      statusSummaryBatchLoading.value = true;
+      generateTicketStatusSummaryByQuery(buildTicketListQueryParams(), { force })
+        .then((response) => {
+          const result = response.data || {};
+          proxy.$modal.msgSuccess(result.message || '已受理，后台生成中');
+        })
+        .catch(() => {})
+        .finally(() => {
+          statusSummaryBatchLoading.value = false;
+        });
+    });
+  }
+
+  /**
+   * 判断当前列表是否设置了业务筛选条件（分页与关键词以外的过滤维度）。
+   * @returns {boolean} 任一筛选维度有值返回 true
+   */
+  function hasActiveListFilters() {
+    const params = queryParams.value || {};
+    const filterKeys = [
+      'statuses', 'processStatuses', 'projectIds', 'moduleIds', 'moduleCodes',
+      'issueTypeIds', 'issueTypeId', 'isProblems', 'isProblem', 'rootCauseTypes',
+      'solutionTypes', 'resolutions', 'problemPatterns', 'internalPriorities',
+      'firstLineAssigneeName', 'internalOwnerName', 'currentAssigneeName',
+      'beginTime', 'endTime', 'submitBeginTime', 'submitEndTime',
+      'processedBeginTime', 'processedEndTime', 'storeId', 'projectId', 'moduleId',
+    ];
+    return filterKeys.some((key) => {
+      const value = params[key];
+      if (Array.isArray(value)) return value.length > 0;
+      return value !== undefined && value !== null && String(value).trim() !== '';
+    });
   }
 
   function resetIssueBatchBindForm() {
@@ -2910,6 +3132,11 @@
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 10px 16px;
+  }
+
+  /* 工具栏「更多」下拉触发按钮与内联按钮基线对齐 */
+  .toolbar-more-dropdown {
+    vertical-align: middle;
   }
 
   .ticket-summary-descriptions :deep(.el-descriptions__label) {

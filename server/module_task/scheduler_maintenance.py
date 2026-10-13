@@ -402,6 +402,134 @@ def pull_feishu_bitable_ticket_sync(
     return result
 
 
+@register_job("module_task.scheduler_maintenance.pull_feishu_bitable_record_comments")
+async def pull_feishu_bitable_record_comments(
+    *args,
+    **kwargs,
+):
+    """
+    多维表格记录评论拉取定时任务。
+
+    扫描本地带 bitableRecordId 的工单，把记录自带评论幂等同步为工单评论。
+    需要 messageSync.syncBitableRecordComments 开启，未开启时任务直接跳过。
+
+    **参数：**
+
+    | 参数 | 别名 | 类型 | 默认值 | 说明 |
+    | --- | --- | --- | --- | --- |
+    | maxTickets | maxTickets | int | 200 | 单次最大处理工单数，控制飞书 API 用量 |
+
+    **参数示例：**
+
+    ```json
+    {
+      "maxTickets": 200
+    }
+    ```
+
+    **注意事项：**
+
+    - 需要「工单同步配置 → 消息同步」中开启 syncBitableRecordComments，否则任务直接跳过。
+    - 详细文档：web/public/docs/job_tasks.md 的「多维表格记录评论拉取」小节
+    """
+    start_time = time.time()
+    logger.info(f"任务module_task.scheduler_maintenance.pull_feishu_bitable_record_comments开始执行:{start_time}")
+
+    task_id = int(kwargs.pop("_task_id", 0) or 0)
+    if task_id and is_task_stop_requested(task_id):
+        raise TaskStopRequestedError("任务已手动终止")
+    max_tickets = kwargs.pop("maxTickets", None)
+    from modules.ticket.service.sync.ticket_bitable_record_comment_service import (
+        TicketBitableRecordCommentService,
+    )
+
+    async with AsyncSessionLocal() as db:
+        result = await TicketBitableRecordCommentService.run_record_comment_pull_services_async(
+            db,
+            trigger_source="scheduler",
+            max_tickets=int(max_tickets) if max_tickets else 200,
+        )
+    logger.info(
+        f"多维表格记录评论拉取任务执行完成 | tickets={result.get('ticketCount')} "
+        f"created={result.get('created')} updated={result.get('updated')} "
+        f"skipped={result.get('skippedCount')} failures={len(result.get('failures') or [])}"
+    )
+    logger.info(
+        f"任务module_task.scheduler_maintenance.pull_feishu_bitable_record_comments执行耗时："
+        f"{time.time() - start_time}"
+    )
+    return result
+
+
+@register_job("module_task.scheduler_maintenance.reconcile_feishu_chat_messages")
+async def reconcile_feishu_chat_messages(
+    *args,
+    **kwargs,
+):
+    """
+    飞书群消息对账兜底定时任务。
+
+    按时间窗拉取配置群的飞书历史消息，与本地工单评论幂等键比对，
+    自动补录长连接漏收的群话题消息，规避长连接静默断链导致的评论缺失。
+    需要 messageSync.enabled 总开关开启，且配置了对账群（reconcileChatIds，
+    留空时回退 allowedChatIds）；两者均未配置时任务直接跳过。
+
+    **参数：**
+
+    | 参数 | 别名 | 类型 | 默认值 | 说明 |
+    | --- | --- | --- | --- | --- |
+    | lookbackMinutes | lookbackMinutes | int | 配置中心(默认120) | 回看时间窗（分钟），范围 5-1440 |
+    | chatIds | chatIds | array | 配置中心 | 对账群 chat_id 列表覆盖，留空用配置值 |
+
+    **参数示例：**
+
+    ```json
+    {
+      "lookbackMinutes": 120,
+      "chatIds": ["oc_xxx"]
+    }
+    ```
+
+    **注意事项：**
+
+    - 对账入库复用 feishu_thread 幂等键，已入库消息零成本跳过，可放心高频执行；
+    - 建议频率不低于长连接断链恢复的最坏时长（如每 30 分钟一次）；
+    - 对账群必须在 allowedChatIds 白名单内，白名单外的群会被过滤跳过；
+    - 单群单次最多拉取 2000 条消息，超出部分等下一轮时间窗覆盖。
+
+    详细文档：web/public/docs/job_tasks.md 的「飞书群消息对账兜底」小节
+    """
+    start_time = time.time()
+    logger.info(f"任务module_task.scheduler_maintenance.reconcile_feishu_chat_messages开始执行:{start_time}")
+
+    task_id = int(kwargs.pop("_task_id", 0) or 0)
+    if task_id and is_task_stop_requested(task_id):
+        raise TaskStopRequestedError("任务已手动终止")
+    lookback_minutes = kwargs.pop("lookbackMinutes", None)
+    chat_ids = kwargs.pop("chatIds", None)
+    from modules.ticket.service.collaboration.ticket_feishu_message_reconcile_service import (
+        TicketFeishuMessageReconcileService,
+    )
+
+    async with AsyncSessionLocal() as db:
+        result = await TicketFeishuMessageReconcileService.run_reconcile_async(
+            db,
+            trigger_source="scheduler",
+            lookback_minutes=int(lookback_minutes) if lookback_minutes else None,
+            chat_ids=[str(item).strip() for item in chat_ids] if chat_ids else None,
+        )
+    logger.info(
+        f"飞书群消息对账任务执行完成 | chats={result.get('chatCount')} fetched={result.get('fetched')} "
+        f"missing={result.get('missing')} created={result.get('created')} updated={result.get('updated')} "
+        f"skipped={result.get('skippedCount')} failed={result.get('failed')}"
+    )
+    logger.info(
+        f"任务module_task.scheduler_maintenance.reconcile_feishu_chat_messages执行耗时："
+        f"{time.time() - start_time}"
+    )
+    return result
+
+
 @register_job("module_task.scheduler_maintenance.ticket_person_overdue_reminder")
 def ticket_person_overdue_reminder(
     *args,
@@ -754,14 +882,14 @@ def ticket_daily_statistics_snapshot(
     工单每日统计快照任务，支持三种调用模式：
     1. 默认模式（不传参）：统计昨天的快照数据。
     2. 单日模式（传 statistics_date）：统计指定日期的快照数据。
-    3. 范围模式（传 begin_date + end_date）：逐日统计指定日期范围内的快照数据。
+    3. 范围模式（传 begin_date + end_date）：逐日统计指定日期范围内的快照数据（可用于重算历史快照）。
 
     **参数：**
 
     | 参数 | 类型 | 必填 | 默认值 | 说明 |
     | ---- | ---- | ---- | ---- | ---- |
     | statisticsDate | 字符串，YYYY-MM-DD | 否 | 无 | 单日模式目标日期；与范围模式互斥 |
-    | beginDate | 字符串，YYYY-MM-DD | 否 | 无 | 范围模式开始日期（含） |
+    | beginDate | 字符串，YYYY-MM-DD | 否 | 无 | 范围模式开始日期（含），也是重算历史快照的起点 |
     | endDate | 字符串，YYYY-MM-DD | 否 | 无 | 范围模式结束日期（含） |
 
     参数支持驼峰与下划线两种写法（statisticsDate/statistics_date 等）。
@@ -775,6 +903,8 @@ def ticket_daily_statistics_snapshot(
     **注意事项：**
     - 定时调度建议留空参数（默认统计昨天）；补数时才传日期。
     - 范围模式逐日独立提交，某天失败不影响其他天，失败日期见返回的 failedDays。
+    - 快照按当前统计排除口径生成：被标记「统计排除」的工单不参与快照；
+      排除/恢复存量工单后，可通过范围模式重算受影响日期的历史快照（每日 upsert 覆盖）。
 
     详细文档：web/public/docs/job_tasks.md 的「每日统计快照」小节
     """

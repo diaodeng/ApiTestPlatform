@@ -81,6 +81,7 @@ related_files:
 - `snapshot` 口径读取冻结快照；自然日、自然周和自然月读取 `ticket_statistics_daily` 自然日快照，业务周读取 `ticket_statistics_period_snapshot` 周期快照。无筛选时读取全局行，带项目、模块、模块 Code 或工单类型筛选时聚合叶子维度行。
 - `realtime` 口径继续按主表和事件表实时计算。
 - 汇总通知默认走快照口径，统计页可显式切换。
+- 2026-10-12 起统计链路支持「统计排除」：`ticket.statistics_excluded=true` 的工单在实时统计、快照生成、自定义统计（`TicketCustomStatisticsDao` 复用 `build_scope_filters`）中一律剔除，与 `del_flag` 软删除语义无关（被排除工单仍在列表正常流转）。排除/恢复由 `TicketStatisticsExcludeService` 提供（权限 `ticket:statistics:exclude`，单次上限 5000 张），每次操作写 `TICKET_UPDATED` 事件审计；统计接口新增 `includeExcluded` 参数（全量视角）与 `excludedCount` 响应字段（被排除且落在统计范围的工单数）。快照按生成时点的排除口径冻结，事后排除/恢复存量工单可通过每日快照任务的 `beginDate+endDate` 范围模式或 `POST /ticket/statistics/snapshot/rebuild` 重算历史快照（upsert 覆盖）。
 
 ```mermaid
 graph TD
@@ -103,6 +104,7 @@ graph TD
 - 自动化结果通知：`TicketSyncAutomationService` 读取 `ticket.sync.automation.automationNotification` 并在自动化启动时快照到 `ticket.extra_data.ticket_automation.notifyConfig` 和自动日志任务。`TicketNotifyService` 统一渲染工单、商家、门店、阶段、状态和原因变量，日志拉取与 AI 分析的成功、失败或跳过结果均可按成功/失败开关投递到既有推送配置。
 - 问题实例归因：`service/issue/TicketIssueService` 承接 Issue 创建、绑定、解绑、相似工单确认和影响工单数刷新；`TicketRelationService` 只维护补充关系。
 - 项目版本中心：`service/core/TicketVersionService` 承接版本主数据、候选版本、发布事实和工单版本关联；AI 仓库映射只维护仓库和分支配置。
+- 状态一句话总结（2026-10-13 起）：`service/ai/TicketStatusSummaryService` 面向"给人看"场景，工单流转到 `statusSummaryConfig.statusChangeTriggerStatuses`（默认 [closed]）后用轻量 AI 基于标题/描述/根因/方案/最近 30 条评论生成一句话总结；落库 `extra_data.status_summary(+meta)` + `TicketSnapshot(source_type=status_summary)` + 消息流，**不加主表字段、不参与统计口径**。触发三入口：手动流转副作用区（与 AI 分类同点）、外部同步状态变化（延后/非延后两处）、手动接口 `POST /ticket/status-summary/generate`（单条+批量统一，单次上限 100，权限 `ticket:statussummary:generate`，手动链路跳过总开关、可覆盖 Provider/模型/提示词）。超长输入按"评论尾部→描述尾部"截断（`maxInputChars` 默认 12000）；重复生成由 `regenerateOnReTrigger` 控制，历史版本在快照回溯。默认提示词模板 `ticket_status_summary_default`。
 
 ## 问题实例关联与批量归因
 
@@ -359,6 +361,13 @@ graph TD
   - `_update_execution_record` 对审计写入集中裁剪：响应文本按 `EXECUTION_TEXT_MAX_CHARS`（20000 字符）截断；`request_payload/response_payload/token_usage` 经 `_compact_execution_payload` 把超过 20000 字符的字符串字段替换为占位文本、超 200 项的列表截断。AI 分析请求载荷中的 80 万字节日志正文不再整包写入内存和审计长文本列。
   - 成功任务的 `raw_output` 写库前截断到 5000 字符，完整内容以工作区 result 文件与分析结果结构化字段为准。
 - 2026-08-30 修复 `_serialize_task_summary` 结论字段键名不匹配：`analysis_result` 入库键为 snake_case（`analysis_summary/root_cause/fix_suggestion`），摘要提取曾用驼峰键导致概览 `latestAiAnalysis` 三个结论字段恒为空；现以 snake_case 优先、驼峰兼容读取。`TicketReadService.get_summary` 的 `latestAiAnalysis` 与工单列表 `get_list_services` 摘要同源受益。注意轻量概览不返回 `latestSnapshot`，概览快照字段展示依赖独立快照接口或完整详情链路。
+- 2026-09-03 起工单附件与评论来源扩展：
+  - 工单附件（方案A）：外部字段模型新增 `ticketAttachments`/`replyAttachments` 附件类目标字段，`FeishuBitableUtil.extract_attachment_tokens` 只持久化 `fileToken/name/size/type`（飞书 API 返回的临时 URL 约 24 小时过期，不落库）；附件元信息存 `ticket.extra_data.bitable_attachments` 并参与快照哈希（替换文件会触发重同步）。新增 `service/attachment/TicketAttachmentUrlService` 按 fileToken 实时换临时下载链接（30 分钟进程内缓存），接口 `GET /ticket/{id}/attachments` 与 `GET /ticket/{id}/attachments/{fileToken}/url`（302）挂在 CRUD 控制器，权限 `ticket:ticket:query`。
+  - 一线回复评论：同步模型新增 `l1_response`（驼峰 `l1Response`）；`TicketSyncCommentService` 泛化为多字段分段评论（`SUPPORTED_SEGMENT_FIELDS`），l1Response 评论正文追加【一线回复】文案且 `attachments.sourceFieldLabel=一线回复`；幂等键 `build_step_reason_segment_key` 新增 `source_field` 参数，stepReason 保持历史键结构（不重复入库），l1Response 键拼入字段名。
+  - 评论时间边界：`parse_step_reason_date` 解析日期等于本地"今天"时返回 None（评论时间落到入库时刻），非当天维持 `00:00:00`；仅影响增量，存量不回填。
+  - 记录评论拉取（预留）：`service/sync/TicketBitableRecordCommentService` 扫描本地带 `bitableRecordId` 的工单同步飞书记录自带评论，幂等键 `sha256("bitable_comment|{record_id}|{comment_id}")`。**截至 2026-09 飞书 bitable 服务端 API 无"记录评论"接口**（官方 SDK 1.6.9 资源清单与概览文档确认仅 app/table/view/field/form/record/role/member/dashboard 八类资源，真实环境各路径探测均 404）；端点经 `messageSync.bitableRecordCommentApiPath` 可配置，404 记录警告并安全跳过，API 上线后配置路径即可启用。配置项 `syncBitableRecordComments`（默认 false）、`bitableRecordCommentMaxTickets`（默认 200）；手动接口 `POST /ticket/sync/automation/bitable-record-comments/run`，定时任务 `module_task.scheduler_maintenance.pull_feishu_bitable_record_comments`。
+  - 前端：评论列表展示一线回复标签与评论附件（图片内联、文件下载）；概览页新增"工单附件"卡片。用户说明见 `web/public/docs/ticket/ticket-attachment-comments.md`，更新记录见 `web/public/docs/updates/2026-09-03-ticket-attachment-and-comments.md`。
+- 2026-10-12 起记录评论拉取与附件换链异步化（master_params）：`TicketBitableRecordCommentService` 全量异步化并清理同步变体（异步主方法 `iter_record_comments_async`/`resolve_creator_name_async`/`sync_record_comments_for_ticket_async`/`_list_tickets_with_bitable_record_async`/`run_record_comment_pull_services_async`，飞书请求走 `_request_feishu_json_async`、评论入库走 `upsert_synced_comment_async`；纯函数助手 `build_comment_segment_key`/`parse_comment_time`/`parse_comment_content` 与 `_resolve_bitable_record_id` 保持同步共用，原 5 个同步方法确认无调用方后删除），手动接口 `POST /ticket/sync/automation/bitable-record-comments/run` 改 `AsyncSession` 直接 await（移除 `run_in_threadpool`），定时任务 `pull_feishu_bitable_record_comments` 改 `async def` + `AsyncSessionLocal`；`TicketAttachmentUrlService.get_tmp_download_url_async`（共用 30 分钟进程内缓存）供 `GET /ticket/{id}/attachments/{fileToken}/url` 302 接口直接 await。`TicketSyncCommentService`（stepReason/l1Response 字段评论）不改：外部同步入口 `sync_external_ticket` 本身同步（控制器 threadpool 包装），保持链路一致。更新记录见 `web/public/docs/updates/2026-10-12-record-comment-attachment-async.md`。
 
 ## 参见
 

@@ -2557,9 +2557,9 @@ class TicketAiAnalysisService:
         return (datetime.now() - started_at).total_seconds() > stale_after
 
     @staticmethod
-    def _download_archive(url: str, target_path: Path) -> Path | None:
+    def _download_archive_sync(url: str, target_path: Path) -> Path | None:
         """
-        下载日志压缩包到本地工作区。
+        同步下载日志压缩包到本地工作区（实现体，由 _download_archive 在线程池中调用）。
         :param url: 压缩包下载地址
         :param target_path: 本地保存路径
         :return: 保存后的路径，失败返回 None
@@ -2574,6 +2574,19 @@ class TicketAiAnalysisService:
                     if chunk:
                         file_obj.write(chunk)
         return target_path
+
+    @staticmethod
+    async def _download_archive(url: str, target_path: Path) -> Path | None:
+        """
+        下载日志压缩包到本地工作区（异步门面）。
+
+        同步 HTTP 流式下载最长可达 300 秒，必须放入线程池执行，
+        否则会阻塞 Agent 事件循环导致心跳停发、被服务端误判离线。
+        :param url: 压缩包下载地址
+        :param target_path: 本地保存路径
+        :return: 保存后的路径，失败返回 None
+        """
+        return await asyncio.to_thread(TicketAiAnalysisService._download_archive_sync, url, target_path)
 
     @staticmethod
     def _resolve_log_cache_paths(
@@ -2649,9 +2662,10 @@ class TicketAiAnalysisService:
         return None
 
     @staticmethod
-    def _extract_archive(archive_path: Path, extract_dir: Path) -> list[str]:
+    def _extract_archive_sync(archive_path: Path, extract_dir: Path) -> list[str]:
         """
-        解压日志压缩包到工作区目录。支持 zip / 7z / tar / tar.gz / tgz / bz2 / xz / gz 等常见格式。
+        同步解压日志压缩包到工作区目录（实现体，由 _extract_archive 在线程池中调用）。
+        支持 zip / 7z / tar / tar.gz / tgz / bz2 / xz / gz 等常见格式。
         :param archive_path: 压缩包路径
         :param extract_dir: 解压目录
         :return: 解压后的文件相对路径列表
@@ -2675,6 +2689,19 @@ class TicketAiAnalysisService:
             return TicketAiAnalysisService._extract_7z(archive_path, extract_dir)
         except Exception:
             return TicketAiAnalysisService._extract_by_system_7z(archive_path, extract_dir)
+
+    @staticmethod
+    async def _extract_archive(archive_path: Path, extract_dir: Path) -> list[str]:
+        """
+        解压日志压缩包到工作区目录（异步门面）。
+
+        解压属于 CPU/磁盘密集操作，大包可达分钟级，必须放入线程池执行，
+        否则会阻塞 Agent 事件循环导致心跳停发、被服务端误判离线。
+        :param archive_path: 压缩包路径
+        :param extract_dir: 解压目录
+        :return: 解压后的文件相对路径列表
+        """
+        return await asyncio.to_thread(TicketAiAnalysisService._extract_archive_sync, archive_path, extract_dir)
 
     @staticmethod
     def _extract_zip(archive_path: Path, extract_dir: Path) -> list[str]:
@@ -2852,7 +2879,7 @@ class TicketAiAnalysisService:
             return None
 
     @classmethod
-    def _extract_window_logs(
+    def _extract_window_logs_sync(
         cls,
         *,
         extract_dir: Path,
@@ -2862,7 +2889,7 @@ class TicketAiAnalysisService:
         max_chars: int = 800000,
     ) -> dict[str, Any]:
         """
-        从解压目录中按时间窗口截取日志正文。
+        同步从解压目录中按时间窗口截取日志正文（实现体，由 _extract_window_logs 在线程池中调用）。
         :param extract_dir: 解压目录
         :param extracted_files: 解压文件相对路径
         :param begin_time: 开始时间
@@ -2928,7 +2955,33 @@ class TicketAiAnalysisService:
         }
 
     @classmethod
-    def _build_log_digest(
+    async def _extract_window_logs(
+        cls,
+        *,
+        extract_dir: Path,
+        extracted_files: list[str],
+        begin_time: datetime | None,
+        end_time: datetime | None,
+        max_chars: int = 800000,
+    ) -> dict[str, Any]:
+        """
+        从解压目录中按时间窗口截取日志正文（异步门面）。
+
+        全量逐文件读取 + 逐行正则扫描属于 CPU/磁盘密集操作，日志包大时可达
+        秒级到分钟级，必须放入线程池执行，否则会阻塞 Agent 事件循环导致
+        心跳停发、被服务端误判离线。
+        """
+        return await asyncio.to_thread(
+            cls._extract_window_logs_sync,
+            extract_dir=extract_dir,
+            extracted_files=extracted_files,
+            begin_time=begin_time,
+            end_time=end_time,
+            max_chars=max_chars,
+        )
+
+    @classmethod
+    def _build_log_digest_sync(
         cls,
         *,
         extract_dir: Path,
@@ -2938,7 +2991,7 @@ class TicketAiAnalysisService:
         digest_path: Path,
     ) -> dict[str, Any]:
         """
-        从整包日志中生成受控大小的 AI 摘要，避免 Codex 默认读取全量几十 MB 日志。
+        同步从整包日志中生成受控大小的 AI 摘要（实现体，由 _build_log_digest 在线程池中调用）。
         :param extract_dir: 解压目录
         :param extracted_files: 解压出的相对文件列表
         :param ticket: 工单信息
@@ -3033,6 +3086,32 @@ class TicketAiAnalysisService:
             "matchedLines": matched_lines,
             "sourceTotalBytes": total_size,
         }
+
+    @classmethod
+    async def _build_log_digest(
+        cls,
+        *,
+        extract_dir: Path,
+        extracted_files: list[str],
+        ticket: dict[str, Any],
+        context_payload: dict[str, Any],
+        digest_path: Path,
+    ) -> dict[str, Any]:
+        """
+        从整包日志中生成受控大小的 AI 摘要（异步门面）。
+
+        全量逐文件读取 + 关键词扫描属于 CPU/磁盘密集操作，日志包大时可达
+        秒级到分钟级，必须放入线程池执行，否则会阻塞 Agent 事件循环导致
+        心跳停发、被服务端误判离线。
+        """
+        return await asyncio.to_thread(
+            cls._build_log_digest_sync,
+            extract_dir=extract_dir,
+            extracted_files=extracted_files,
+            ticket=ticket,
+            context_payload=context_payload,
+            digest_path=digest_path,
+        )
 
     @staticmethod
     def _extract_stderr_context(
@@ -3548,12 +3627,16 @@ class TicketAiAnalysisService:
 """
 
     @classmethod
-    def _resolve_ai_repo_runtime_settings(
+    def _resolve_ai_repo_runtime_settings_sync(
         cls,
         mapping: dict[str, Any],
     ) -> tuple[Path, Path, str]:
         """
-        解析 Agent 本地 AI 仓库运行目录。
+        同步解析 Agent 本地 AI 仓库运行目录（实现体，由 _resolve_ai_repo_runtime_settings 在线程池中调用）。
+
+        内部包含同步 git 子进程调用（分支校验、worktree 创建、首次场景 bare clone
+        最长 1800 秒），必须放入线程池执行，否则会阻塞 Agent 事件循环导致心跳
+        停发、被服务端误判离线。
         :param mapping: 仓库映射数据。
         :return: (工作区根目录, 实际仓库路径, 当前分支)
         """
@@ -3614,6 +3697,23 @@ class TicketAiAnalysisService:
         return workspace_root, repo_path, current_branch
 
     @classmethod
+    async def _resolve_ai_repo_runtime_settings(
+        cls,
+        mapping: dict[str, Any],
+    ) -> tuple[Path, Path, str]:
+        """
+        解析 Agent 本地 AI 仓库运行目录（异步门面）。
+
+        实现体内含同步 git 子进程调用（分支校验/worktree 创建/首次 bare clone
+        最长 1800 秒），必须放入线程池执行，否则会阻塞 Agent 事件循环导致
+        心跳停发、被服务端误判离线。mapping 的解析结果回写在线程内完成，
+        该 dict 为当前请求链路独享，无跨协程并发写。
+        :param mapping: 仓库映射数据。
+        :return: (工作区根目录, 实际仓库路径, 当前分支)
+        """
+        return await asyncio.to_thread(cls._resolve_ai_repo_runtime_settings_sync, mapping)
+
+    @classmethod
     async def handle_request(
         cls,
         req_data: dict[str, Any],
@@ -3661,7 +3761,7 @@ class TicketAiAnalysisService:
                 "error_message": "taskId 或 ticketId 不能为空",
             }
         try:
-            workspace_root, repo_path, current_branch = cls._resolve_ai_repo_runtime_settings(mapping)
+            workspace_root, repo_path, current_branch = await cls._resolve_ai_repo_runtime_settings(mapping)
             workspace_dir = workspace_root / f"ticket_{ticket_id}" / f"task_{task_id}"
             workspace_dir.mkdir(parents=True, exist_ok=True)
             schema_file = workspace_dir / "result.schema.json"
@@ -3941,11 +4041,11 @@ class TicketAiAnalysisService:
                                     archive_path=str(source_logs_zip),
                                     extract_dir=str(source_logs_dir),
                                 )
-                                active_archive_path = cls._download_archive(archive_url, source_logs_zip)
+                                active_archive_path = await cls._download_archive(archive_url, source_logs_zip)
                             if active_archive_path:
                                 if cache_manifest_path:
                                     source_logs_dir = cache_manifest_path.parent / "source_logs"
-                                extracted_files = cls._extract_archive(active_archive_path, source_logs_dir)
+                                extracted_files = await cls._extract_archive(active_archive_path, source_logs_dir)
                                 if cache_manifest_path:
                                     cache_manifest_path.parent.mkdir(parents=True, exist_ok=True)
                                     cache_manifest_path.write_text(
@@ -3965,7 +4065,7 @@ class TicketAiAnalysisService:
                         window_payload: dict[str, Any] = {}
                         if extracted_files:
                             if agent_should_extract_window and (requested_begin_time or requested_end_time):
-                                window_payload = cls._extract_window_logs(
+                                window_payload = await cls._extract_window_logs(
                                     extract_dir=source_logs_dir,
                                     extracted_files=extracted_files,
                                     begin_time=requested_begin_time,
@@ -3984,7 +4084,7 @@ class TicketAiAnalysisService:
                                     encoding="utf-8",
                                 )
                             if log_analysis_mode in {"digest", "hybrid"}:
-                                digest_payload = cls._build_log_digest(
+                                digest_payload = await cls._build_log_digest(
                                     extract_dir=source_logs_dir,
                                     extracted_files=extracted_files,
                                     ticket=ticket,

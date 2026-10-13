@@ -54,6 +54,7 @@ from modules.ticket.service.ai.ticket_light_ai_service import TicketLightAiServi
 from modules.ticket.service.ai.ticket_prompt_service import TicketPromptService
 from modules.ticket.service.ai.ticket_similarity_case_service import TicketSimilarityCaseService
 from modules.ticket.service.ai.ticket_similarity_query_service import TicketSimilarityQueryService
+from modules.ticket.service.ai.ticket_status_summary_service import TicketStatusSummaryService
 from modules.ticket.service.ai.ticket_vector_refresh_service import TicketVectorRefreshService
 from modules.ticket.service.collaboration.ticket_comment_core_service import TicketCommentCoreService
 from modules.ticket.service.collaboration.ticket_message_sync_service import TicketMessageSyncService
@@ -209,6 +210,34 @@ def _extract_ticket_sync_summary(extra_data: Any) -> dict[str, Any] | None:
         "automationStep": automation.get("current_step"),
         "automationError": automation.get("last_error"),
     }
+
+
+def _extract_ticket_store_info(extra_data: Any) -> dict[str, str]:
+    """
+    从扩展字段中提取门店展示信息。
+    数据来源与优先级：
+    1. external_sync.source.storeName/storeId（外部同步快照，storeId 为映射成功的 org_no 空间编号）；
+    2. extra_data.log_pull_hints.storeName/storeId（日志拉取提示，创建工单时携带）。
+    口径约定：只取 storeName（门店名称）与 storeId（org_no 空间编号）用于展示，
+    绝不取 sourceStoreCode（store_code/SAP 空间），避免误导用户。
+    :param extra_data: 工单扩展字段
+    :return: 门店信息字典，含 storeName/storeId，可能为空字符串
+    """
+    if not isinstance(extra_data, dict):
+        return {"storeName": "", "storeId": ""}
+    source_payload = extra_data.get("external_sync")
+    if not isinstance(source_payload, dict):
+        source_payload = extra_data.get("externalSync")
+    source_payload = source_payload.get("source") if isinstance(source_payload, dict) else None
+    if not isinstance(source_payload, dict):
+        source_payload = {}
+    hints = extra_data.get("log_pull_hints")
+    if not isinstance(hints, dict):
+        hints = extra_data.get("logPullHints")
+    hints = hints if isinstance(hints, dict) else {}
+    store_name = str(source_payload.get("storeName") or hints.get("storeName") or hints.get("store_name") or "").strip()
+    store_id = str(source_payload.get("storeId") or hints.get("storeId") or hints.get("store_id") or "").strip()
+    return {"storeName": store_name, "storeId": store_id}
 
 
 def _extract_ticket_automation_config(data: dict[str, Any]) -> tuple[bool, dict[str, Any] | None]:
@@ -492,6 +521,8 @@ class TicketService:
             item["merchantName"] = project_name
         extra_data = item.get("extraData")
         sync_summary = _extract_ticket_sync_summary(extra_data)
+        # 门店展示字段：从扩展字段提取，供工单详情与问题实例绑定工单列表展示"所属门店"
+        item.update(_extract_ticket_store_info(extra_data))
         if not str(item.get("ticketUrl") or "").strip() and isinstance(sync_summary, dict):
             item["ticketUrl"] = sync_summary.get("ticketUrl") or sync_summary.get("sourceRecordUrl")
         if isinstance(sync_summary, dict) and sync_summary.get("externalCreateTime"):
@@ -503,6 +534,10 @@ class TicketService:
         item["aiTranslationProviderCode"] = (extra_data or {}).get("ai_translation_provider_code") or ""
         item["aiTranslationPromptCode"] = (extra_data or {}).get("ai_translation_prompt_code") or ""
         item["syncSummary"] = sync_summary
+        # 一句话总结（给人看）：从扩展字段透出，未生成时为空
+        summary_meta = (extra_data or {}).get("status_summary_meta")
+        item["statusSummary"] = str((extra_data or {}).get("status_summary") or "")
+        item["statusSummaryMeta"] = summary_meta if isinstance(summary_meta, dict) else None
         return item
 
     @classmethod
@@ -1824,6 +1859,13 @@ class TicketService:
                 to_status=str(status_object.to_status or "").strip(),
                 current_user=current_user,
             )
+            cls._run_status_change_ai_summary(
+                query_db,
+                ticket_id=ticket_id,
+                from_status=str(ticket.status or "").strip(),
+                to_status=str(status_object.to_status or "").strip(),
+                current_user=current_user,
+            )
             return CrudResponseModel(is_success=True, message="状态流转成功")
         except Exception:
             query_db.rollback()
@@ -1909,6 +1951,44 @@ class TicketService:
             query_db.rollback()
             logger.warning(
                 f"工单[{ticket_id}]状态变更AI分类失败: from_status={from_status or '-'}, "
+                f"to_status={to_status or '-'}, error={exc}"
+            )
+
+    @classmethod
+    def _run_status_change_ai_summary(
+        cls,
+        query_db: Session,
+        *,
+        ticket_id: int,
+        from_status: str,
+        to_status: str,
+        current_user: CurrentUserModel,
+    ) -> None:
+        """
+        状态流转完成后按配置触发一句话总结。
+
+        与 AI 分类触发同构：只在 `ticket.sync.automation.statusSummaryConfig`
+        开启状态变更触发且目标状态命中配置列表时执行。评论可能在状态变更后
+        仍在异步同步中，因此总结按"当前已入库内容"生成，重开再关闭等再次命中
+        触发状态时会按重复生成配置重新总结。
+        :param query_db: 数据库会话。
+        :param ticket_id: 工单ID。
+        :param from_status: 原状态。
+        :param to_status: 目标状态。
+        :param current_user: 当前登录用户。
+        :return: 无。
+        """
+        try:
+            TicketStatusSummaryService.run_status_change_summary(
+                query_db,
+                ticket_id=ticket_id,
+                from_status=from_status,
+                to_status=to_status,
+                current_user=current_user,
+            )
+        except Exception as exc:
+            logger.warning(
+                f"工单[{ticket_id}]状态变更AI总结触发失败: from_status={from_status or '-'}, "
                 f"to_status={to_status or '-'}, error={exc}"
             )
 

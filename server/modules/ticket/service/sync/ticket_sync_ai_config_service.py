@@ -56,6 +56,16 @@ class TicketSyncAiConfigService:
             "modelName": "",
             "promptCode": "ticket_knowledge_extract_default",
         },
+        "statusSummaryConfig": {
+            "enabled": False,
+            "providerCode": "",
+            "modelName": "",
+            "promptCode": "ticket_status_summary_default",
+            "runOnStatusChange": True,
+            "statusChangeTriggerStatuses": ["closed"],
+            "regenerateOnReTrigger": True,
+            "maxInputChars": 12000,
+        },
     }
     BOOLEAN_FIELDS = {
         "enabled",
@@ -67,6 +77,8 @@ class TicketSyncAiConfigService:
         "remotePullEnabled",
         "bitablePullEnabled",
         "manualCreateEnabled",
+        "runOnStatusChange",
+        "regenerateOnReTrigger",
     }
 
     @classmethod
@@ -105,6 +117,20 @@ class TicketSyncAiConfigService:
                 if isinstance(extract_fields, list)
                 else list(defaults["extractFields"])
             )
+        if "statusChangeTriggerStatuses" in defaults:
+            trigger_statuses = normalized.get("statusChangeTriggerStatuses")
+            normalized["statusChangeTriggerStatuses"] = (
+                list(dict.fromkeys(str(item or "").strip() for item in trigger_statuses if str(item or "").strip()))
+                if isinstance(trigger_statuses, list)
+                else list(defaults["statusChangeTriggerStatuses"])
+            )
+        if "maxInputChars" in defaults:
+            try:
+                max_input_chars = int(normalized.get("maxInputChars") or defaults["maxInputChars"])
+            except (TypeError, ValueError):
+                max_input_chars = int(defaults["maxInputChars"])
+            # 输入截断下限保护：过小会导致提示词上下文不足，总结质量不可用。
+            normalized["maxInputChars"] = max(max_input_chars, 2000)
         return normalized
 
     @classmethod

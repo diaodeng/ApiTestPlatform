@@ -172,7 +172,18 @@
 
 ### 模型级能力覆盖
 
-Provider 级参数对所有模型生效。若同一 Provider 下个别模型需要不同参数（例如某个模型思考档位固定为 high），可在模型目录中单独配置：调用接口 `PUT /system/aiprovider/{providerId}/model-catalog/items/{modelId}/capability`（权限 `system:aiprovider:edit`），请求体 `{"capabilityOverrides": {"reasoning_effort": "high"}}`，传 `null` 或空对象表示清空覆盖。模型级取值优先于 Provider 级。
+Provider 级参数对该 Provider 下所有模型生效。由于**每个模型支持的传输协议、上下文窗口、思考档位可能不同**（如 glm 系列始终思考不支持 `minimal`/`medium`，其他模型可能只支持 Chat Completions 协议），同一 Provider 下可以为**每个模型单独设置**运行时参数：
+
+**页面入口**：Provider 编辑弹窗 →"可用模型"表格 → 对应模型行的"能力参数"按钮，在弹窗中按模型配置传输协议/思考档位/上下文窗口/最大输出/强制思考。表格"能力参数"列显示该模型是"已配置"还是"跟随Provider"。保存后未设置的项自动回退 Provider 级"运行时参数"，模型级取值始终优先于 Provider 级。
+
+**配置合并优先级**：模型级 `capability_overrides` > Provider 级 `connectionConfig` > 按 API 协议推导的默认值。合并结果随任务下发并记录在任务工作区 `context.json` 的 `workerRuntimeConfig` 字段。
+
+**接口方式**（等价）：`PUT /system/aiprovider/{providerId}/model-catalog/items/{modelId}/capability`（权限 `system:aiprovider:edit`），请求体 `{"capabilityOverrides": {"reasoning_effort": "high"}}`，传 `null` 或空对象表示清空该模型的全部覆盖。
+
+**注意事项**：
+- glm 等"始终思考"渠道的思考档位只能配 `low`/`high`/`max`，配 `medium` 会被网关拒绝（与关闭思考同报错）；本机 Codex 模板默认档位是 `minimal`，因此该渠道**必须**显式配置模型级或 Provider 级思考档位。
+- `thinking_required` 为三态：勾选=强制开启、半选（默认）=跟随 Provider 级、不勾=对该模型显式关闭。
+- 重试与恢复等待的任务会沿用提交时刻的运行时参数快照，修改配置后需重试才会按新配置执行（对失败任务重试即可生效）。
 
 ### 失败错误信息透出（同日改进）
 

@@ -94,6 +94,22 @@ class AiPromptTemplateService:
             "enabled": True,
             "remark": "工单同步时从工单信息中提取门店/POS/SCO/日期/版本号等字段，启动时会自动补齐内置内容",
         },
+        {
+            "template_code": "ticket_status_summary_default",
+            "template_name": "工单状态总结默认提示词",
+            "template_category": "common",
+            "prompt_content": (
+                "你是资深工单助手。请根据输入的工单信息（标题、描述、根因、解决方案、处理过程与评论），"
+                "用一句简洁的中文总结这张工单是什么问题、最终如何解决。要求："
+                "1) 只输出一句话，不超过80个中文字符，不要解释；"
+                "2) 优先概括问题现象与结论，保留门店/POS/SCO编号、版本号、错误码等关键信息；"
+                "3) 只依据输入内容归纳，不确定的信息不要编造；"
+                "4) 不需要输出问候语、标点前缀或Markdown格式。\n\n工单信息：\n{{content}}"
+            ),
+            "sort": 22,
+            "enabled": True,
+            "remark": "工单流转到指定状态后自动生成一句话总结、手动批量生成共用模板",
+        },
     )
 
     @classmethod

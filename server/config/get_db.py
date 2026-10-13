@@ -84,6 +84,7 @@ async def init_create_table():
     _ensure_hrm_module_business_code_column()
     _ensure_ticket_role_columns()
     _ensure_ticket_classification_columns()
+    _ensure_ticket_statistics_exclude_columns()
     _ensure_ai_provider_preferred_executor_column()
     _ensure_ai_provider_observability_columns()
     _ensure_ticket_ai_analysis_token_columns()
@@ -520,6 +521,66 @@ def _ensure_ticket_classification_columns():
                 connection.execute(text(f"ALTER TABLE ticket ADD COLUMN {column_name} {column_type}"))
     except Exception as exc:
         logger.warning(f"检查或升级 ticket 分类统计字段失败: {exc}")
+
+
+def _ensure_ticket_statistics_exclude_columns():
+    """
+    为工单主表补齐统计排除标记字段，兼容旧库。
+
+    statistics_excluded 仅影响统计口径（意外批量新增等场景的口径剔除），
+    与 del_flag 软删除语义不同：被排除工单仍在列表正常流转。
+    """
+    if DATABASE_BACKEND not in {"mysql", "sqlite"}:
+        return
+
+    column_specs = [
+        ("statistics_excluded", "TINYINT(1)", "统计排除标记，1 时所有统计链路跳过该工单", "issue_relation_type"),
+        ("statistics_excluded_at", "DATETIME", "统计排除标记时间", "statistics_excluded"),
+        ("statistics_excluded_by", "VARCHAR(100)", "统计排除标记操作人", "statistics_excluded_at"),
+    ]
+
+    try:
+        with engine.begin() as connection:
+            if DATABASE_BACKEND == "mysql":
+                existing_columns = {
+                    row["COLUMN_NAME"]
+                    for row in connection.execute(
+                        text(
+                            """
+                            SELECT COLUMN_NAME
+                            FROM information_schema.COLUMNS
+                            WHERE TABLE_SCHEMA = DATABASE()
+                              AND TABLE_NAME = 'ticket'
+                            """
+                        )
+                    )
+                    .mappings()
+                    .all()
+                }
+                for column_name, column_type, _comment, after_column in column_specs:
+                    if column_name in existing_columns:
+                        continue
+                    logger.info(f"检测到 ticket.{column_name} 缺少，自动补齐")
+                    after_clause = f" AFTER {after_column}" if after_column and after_column in existing_columns else ""
+                    default_clause = " NOT NULL DEFAULT 0" if column_name == "statistics_excluded" else ""
+                    by_default_clause = " NOT NULL DEFAULT ''" if column_name == "statistics_excluded_by" else ""
+                    alter_sql = (
+                        f"ADD COLUMN {column_name} {column_type}"
+                        f"{default_clause}{by_default_clause} NULL COMMENT '{_comment}'{after_clause}"
+                    )
+                    connection.execute(text(f"ALTER TABLE ticket {alter_sql}"))
+                    existing_columns.add(column_name)
+                return
+
+            rows = connection.execute(text("PRAGMA table_info(ticket)")).mappings().all()
+            existing_columns = {str(row.get("name") or "") for row in rows}
+            for column_name, column_type, _comment, _ in column_specs:
+                if column_name in existing_columns:
+                    continue
+                logger.info(f"检测到 sqlite ticket.{column_name} 缺少，自动补齐")
+                connection.execute(text(f"ALTER TABLE ticket ADD COLUMN {column_name} {column_type}"))
+    except Exception as exc:
+        logger.warning(f"检查或升级 ticket 统计排除字段失败: {exc}")
 
 
 def _ensure_ai_provider_preferred_executor_column():

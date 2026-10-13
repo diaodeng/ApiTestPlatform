@@ -3,10 +3,38 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-10-09
+updated: 2026-10-13
 ---
 
 # 操作日志
+
+## [2026-10-13] FIX | 对账补录全部失败（发送人字段超长 + 单条失败毒化会话）
+
+- 触发：用户反馈定时对账执行后，工单 INC00002117454 群话题 10 条消息只补回最新 1 条，历史消息没有补回。
+- 排查（生产库 + 直调飞书 API）：话题 10 条消息飞书侧全部可拉（10:00-19:00 窗口 112 条）；模拟对账复现实锤——`fetched=115, missing=99, created=0, failed=99`，错误为 `DataError 1406 Data too long for column 'user_name'`，user_name 值为整个 sender 字典字符串。
+- 根因（两层叠加）：①对账构造补录事件体时 `str(message.get("sender"))` 把 list 接口的 sender **字典**（`{"id": "ou_xxx", "id_type": "open_id", "sender_type": "user"}`）直接字符串化塞进 open_id → 显示名解析失败回退超长文本 → `ticket_comment.user_name`（varchar(100)）超长 1406；②对账循环复用同一 db 会话，第一条 1406 后会话进入 `PendingRollbackError`，同批次后续消息连锁全部失败（对账"执行完成"但 created=0 failed=99，无任何告警表象）。1 条成功者是实时 ws 通道在修复前恰好收到的消息（熊杰，19:36），与对账无关。
+- 修复：新增 `_extract_reconcile_sender_open_id`（dict 形态按 `id_type=open_id && sender_type=user` 提取 id；app 机器人消息返回空回退"飞书用户"；字符串形态历史兼容）；补录循环单条失败后 `await db.rollback()` 隔离，不再毒化后续。
+- 验证：ruff 全过；既有 dispatch/comment 测试 20 项全过；修复后生产手动重跑 24h 窗口对账 `fetched=116, missing=100, created=94, skipped=6, failed=0`，INC00002117454 话题 10 条全部补回且发送人（熊杰/李雪/龚浪/黄荣）正确解析为真实姓名。
+- 文档：`web/public/docs/ticket/ticket-attachment-comments.md` 修复记录节、`web/public/docs/changelog/2026-10-13-feishu-ws-dispatch-engine-loop-fix.md` 第 3 节。
+
+## [2026-10-13] FIX | 飞书长连接消息入库失败（跨事件循环引擎复用）与表情回复事件报错
+
+- 触发：生产 2026-10-13 16:52 起飞书群消息事件处理全部失败，每条在第一条 DB 查询（`load_sync_config → ensure_param_config_rows`）即抛 `RuntimeError: Task got Future attached to a different loop`，消息不入库仅靠对账补录；同时 SDK 持续刷 `im.message.reaction.created_v1 processor not found` 错误日志。
+- 根因：`TicketFeishuEventDispatchService` 在独立线程独立事件循环消费队列，但 `_process_payload` 复用主服务全局 `AsyncSessionLocal`（绑定全局 `async_engine`）。aiomysql 连接与创建它的事件循环绑定，派发循环从全局池取到曾绑主循环的连接时 `pool_pre_ping` 阶段即抛跨循环异常。
+- 修复：`config/database.py` 的 `_build_async_engine` 公开化为 `build_async_engine`（每次调用返回独立引擎与连接池，注释写明适用场景）；`start_consumer` 为派发循环创建专属 engine + `async_sessionmaker`，`_process_payload` 改用专属工厂。规则沉淀：**凡在独立事件循环线程中访问数据库的子系统必须创建专属引擎，禁止复用全局 async_engine**。
+- 顺带修复：`TicketFeishuEventListenerService` 注册 `register_p2_im_message_reaction_created_v1` 处理器（`_handle_reaction_event`，事件 Data 为平铺结构 message_id/reaction_type.emoji_type/user_id.open_id），仅记 debug 日志不参与业务，解析异常全吞，消除 processor not found 噪音。
+- 验证：改动文件 ruff 全过；新增回归测试 `tests/test_ticket_feishu_event_dispatch_engine.py` 3 项（专属引擎实例隔离/主循环占池连接故障现场下派发循环完成真实查询/reaction 处理器吞异常）全过；既有 test_ticket_comment_and_attachment_sync + test_ticket_sync_mapping_boundary 77 项全过。本地 dev MySQL 不可达，跨循环约束经 SQLite 等价覆盖（连接绑定事件循环的语义两驱动一致）。
+- 文档：`web/public/docs/ticket/ticket-attachment-comments.md`（修复记录节）、`web/public/docs/changelog/2026-10-13-feishu-ws-dispatch-engine-loop-fix.md`、wiki `flows/ticket-external-sync-flow.md` 步骤 15.2。
+
+## [2026-10-13] FEATURE | 工单状态一句话总结（自动触发 + 手动批量生成）
+
+- 背景：需要工单流转到指定状态（默认关闭）后自动生成"这是什么问题、怎么解决"的一句话总结供人快速了解；评审确认面向人读、不做统计维度，保留手动批量生成。
+- 方案：新增子服务 `ticket/service/ai/ticket_status_summary_service.py`（触发判断 `is_auto_summary_triggered_for_sync` / 自动入口 `run_status_change_summary` / 生成落库 `generate_summary` / 批量 `generate_for_tickets`，单次上限 100 逐单独立会话失败隔离）；轻量 AI 新增 `summarize_ticket_status`（输入=标题+描述+根因+方案+最近30条评论，`maxInputChars` 默认 12000 超长按评论尾部→描述尾部截断，支持手动 override Provider/模型/提示词与跳过总开关）；落库=extra_data.status_summary(+meta) + TicketSnapshot(source_type=status_summary) + 消息流 status_summary 记录 + TICKET_UPDATED 事件，无新表无主表新列。
+- 触发链：手动流转 `change_ticket_status` 副作用区 `_run_status_change_ai_summary`（与 AI 分类同点）；同步延后/非延后链路在分类后各挂一处；手动接口 `POST /ticket/status-summary/generate` + `GET /ticket/{id}/status-summary`（权限 `ticket:statussummary:generate`，perms.py 注册）。
+- 配置：`ticket.sync.automation.statusSummaryConfig`（enabled 默认关 / runOnStatusChange 默认开 / statusChangeTriggerStatuses 默认 [closed] / regenerateOnReTrigger 默认 true / maxInputChars 12000），`TicketSyncAiConfigService.SECTION_DEFAULTS` + 归一化支持列表/数值字段；默认提示词模板 `ticket_status_summary_default`（sys_ai_prompt_template 种子，category=common）。
+- 前端：同步自动化页新增「④b 工单状态总结」卡片；详情概览"状态总结"行（展示+生成/重新生成）；列表工具栏「批量生成总结」。详情返回经 `_decorate_ticket_item` 透出 statusSummary/statusSummaryMeta。
+- 验证：改动文件 ruff 全过（modules/ticket 存量 36 告警均在未改动文件）；导入链/路由/配置归一化/触发判断 5 断言/上下文截断验证通过；回归 ai_finalize_scene+ai_extract_safety 35、mapping_boundary 60、config 类 117、job_doc_contracts 10、no_defer 1 全过；前端 vite build:prod 成功。
+- 边界：触发时异步评论（群消息转评论/多维表格记录评论）可能未到齐，可手动重新生成；生产部署需权限注册+重启加载配置段与模板种子。文档：`web/public/docs/ticket-sync-automation.md` 5.1 节、`web/public/docs/changelog/2026-10-13-ticket-status-summary.md`。
 
 ## [2026-10-09] FIX | 定时任务锁续租 + 外部同步插入撞唯一键幂等兜底
 

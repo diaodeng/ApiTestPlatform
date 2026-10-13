@@ -504,6 +504,27 @@ export function getTicketComments(ticketId) {
   });
 }
 
+// 查询工单附件元信息列表（多维表格附件字段，含 fileToken/name/size/type）
+export function getTicketAttachments(ticketId) {
+  return request({
+    url: `/ticket/${ticketId}/attachments`,
+    method: 'get',
+  });
+}
+
+// 构建附件临时下载链接地址（由后端 302 跳转到飞书临时链接，可直接用于 <img> 或下载）
+export function buildTicketAttachmentUrl(ticketId, fileToken) {
+  return `${import.meta.env.VITE_APP_BASE_API}/ticket/${ticketId}/attachments/${fileToken}/url`;
+}
+
+// 手动执行多维表格记录评论拉取
+export function runBitableRecordCommentPull() {
+  return request({
+    url: '/ticket/sync/automation/bitable-record-comments/run',
+    method: 'post',
+  });
+}
+
 // 查询工单协同消息
 export function getTicketMessages(ticketId) {
   return request({
@@ -1123,6 +1144,42 @@ export function getTicketStatisticMetricDefinitions() {
   return request({ url: '/ticket/statistics/metric-definitions', method: 'get' });
 }
 
+// 批量统计排除工单（管理员权限 ticket:statistics:exclude），ticketIds 必须以字符串传递避免 BIGINT 精度丢失
+export function excludeTicketsFromStatistics(ticketIds, reason) {
+  return request({
+    url: '/ticket/statistics/exclude',
+    method: 'post',
+    data: { ticketIds, reason },
+  });
+}
+
+// 批量恢复工单参与统计（管理员权限 ticket:statistics:exclude）
+export function includeTicketsInStatistics(ticketIds, reason) {
+  return request({
+    url: '/ticket/statistics/include',
+    method: 'post',
+    data: { ticketIds, reason },
+  });
+}
+
+// 分页查询被统计排除的工单列表
+export function listStatisticsExcludedTickets(query) {
+  return request({
+    url: '/ticket/statistics/excluded',
+    method: 'get',
+    params: query,
+  });
+}
+
+// 重算历史统计快照（管理员权限 ticket:statistics:exclude），mode: daily/business_week
+export function rebuildTicketStatisticsSnapshots(data) {
+  return request({
+    url: '/ticket/statistics/snapshot/rebuild',
+    method: 'post',
+    data,
+  });
+}
+
 // 查询知识库列表
 export function listKnowledge(query) {
   return request({
@@ -1163,5 +1220,45 @@ export function delKnowledge(articleId) {
   return request({
     url: `/ticket/knowledge/${articleId}`,
     method: 'delete',
+  });
+}
+
+// 获取工单当前一句话总结（状态总结），未生成时 data 为 null
+export function getTicketStatusSummary(ticketId) {
+  return request({
+    url: `/ticket/${ticketId}/status-summary`,
+    method: 'get',
+  });
+}
+
+// 手动生成工单一句话总结（单条与批量统一入口；ticketId 以字符串传递避免 BIGINT 精度丢失）
+// force=true 时强制覆盖（无视内容指纹全部重新生成），默认按指纹智能跳过内容未变化的工单
+export function generateTicketStatusSummary(ticketIds, overrides = {}) {
+  return request({
+    url: '/ticket/status-summary/generate',
+    method: 'post',
+    data: {
+      ticketIds,
+      providerCode: overrides.providerCode || '',
+      modelName: overrides.modelName || '',
+      promptCode: overrides.promptCode || '',
+      force: Boolean(overrides.force),
+    },
+  });
+}
+
+// 按当前列表筛选条件批量生成一句话总结（受理模式，后台逐张执行）
+// force=true 时后台强制覆盖全部工单，默认按指纹智能跳过内容未变化的工单
+export function generateTicketStatusSummaryByQuery(query, overrides = {}) {
+  return request({
+    url: '/ticket/status-summary/generate-by-query',
+    method: 'post',
+    data: {
+      query,
+      providerCode: overrides.providerCode || '',
+      modelName: overrides.modelName || '',
+      promptCode: overrides.promptCode || '',
+      force: Boolean(overrides.force),
+    },
   });
 }

@@ -521,6 +521,19 @@ class TicketSyncService:
         except Exception as exc:
             logger.warning(f"外部工单同步自动分类执行失败: ticket_no={sync_object.ticket_no}, error={exc}")
 
+        try:
+            TicketSyncPostProcessService._run_sync_status_summary(
+                db,
+                ticket=ticket,
+                config=config,
+                previous_status=previous_status,
+                sync_scene=sync_scene,
+                ticket_no=sync_object.ticket_no,
+                current_user=current_user,
+            )
+        except Exception as exc:
+            logger.warning(f"外部工单同步状态总结触发失败: ticket_no={sync_object.ticket_no}, error={exc}")
+
         should_run_automation = bool(
             (automation and (automation.auto_identify or automation.auto_log_pull or automation.auto_ai_analysis))
             or TicketSyncPostProcessService.should_run_automation_by_config(config, sync_scene)

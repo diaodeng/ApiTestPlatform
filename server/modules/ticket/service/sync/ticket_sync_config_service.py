@@ -60,6 +60,9 @@ class TicketSyncConfigService:
         {"fieldName": "recordId", "label": "多维表格记录ID", "required": False, "category": "source"},
         {"fieldName": "reason", "label": "原因说明", "required": False, "category": "basic"},
         {"fieldName": "stepReason", "label": "排查过程", "required": False, "category": "basic"},
+        {"fieldName": "l1Response", "label": "一线回复", "required": False, "category": "basic"},
+        {"fieldName": "ticketAttachments", "label": "工单附件", "required": False, "category": "attachment"},
+        {"fieldName": "replyAttachments", "label": "答复附件", "required": False, "category": "attachment"},
     ]
     DEFAULT_TICKET_STAT_CLASSIFICATIONS = {
         "issueTypes": [
@@ -158,6 +161,7 @@ class TicketSyncConfigService:
             "translateConfig": cls.default_translate_config(),
             "titleSummaryConfig": cls.default_title_summary_config(),
             "knowledgeConfig": cls.default_knowledge_config(),
+            "statusSummaryConfig": cls.default_status_summary_config(),
             "automationConfig": cls.default_automation_config(),
             "automationNotification": cls.default_automation_notification_config(),
             "automationScope": TicketAutomationScopeService.default_config(),
@@ -247,6 +251,15 @@ class TicketSyncConfigService:
         :return: 知识提炼配置默认值。
         """
         return TicketSyncAiConfigService.default_section("knowledgeConfig")
+
+    @classmethod
+    def default_status_summary_config(cls) -> dict[str, Any]:
+        """
+        构建工单状态总结默认配置。
+
+        :return: 状态总结配置默认值。
+        """
+        return TicketSyncAiConfigService.default_section("statusSummaryConfig")
 
     # --- 自动化默认配置 ---
 
@@ -483,6 +496,12 @@ class TicketSyncConfigService:
             "syncTicketCommentToBitable": False,
             "syncTicketCommentToFeishuThread": False,
             "syncBitableNewStepToFeishuThread": False,
+            "syncBitableRecordComments": False,
+            "bitableRecordCommentMaxTickets": 200,
+            "bitableRecordCommentApiPath": "",
+            # 长连接对账兜底：定时拉取群历史消息比对补录，规避长连接静默丢消息
+            "reconcileLookbackMinutes": 120,
+            "reconcileChatIds": [],
             "bitableStepReasonField": "stepReason",
             "bitableTicketNoField": "ticketNo",
             "appendStepReasonFormat": "{date} {user}：{content}",
@@ -1554,6 +1573,14 @@ class TicketSyncConfigService:
         message_sync["feishuWsVerificationToken"] = str(
             message_sync.get("feishuWsVerificationToken") or ""
         ).strip()
+        try:
+            reconcile_minutes = int(message_sync.get("reconcileLookbackMinutes") or 120)
+        except (TypeError, ValueError):
+            reconcile_minutes = 120
+        message_sync["reconcileLookbackMinutes"] = max(5, min(reconcile_minutes, 1440))
+        message_sync["reconcileChatIds"] = TicketSyncNotifyService._normalize_chat_ids(
+            message_sync.get("reconcileChatIds")
+        )
         message_sync["allowedChatIds"] = TicketSyncNotifyService._normalize_chat_ids(
             message_sync.get("allowedChatIds")
         )
@@ -1586,6 +1613,17 @@ class TicketSyncConfigService:
             message_sync.get("syncBitableNewStepToFeishuThread"),
             False,
         )
+        message_sync["syncBitableRecordComments"] = SyncUtil.to_bool(
+            message_sync.get("syncBitableRecordComments"),
+            False,
+        )
+        message_sync["bitableRecordCommentMaxTickets"] = max(
+            SyncUtil.safe_int(message_sync.get("bitableRecordCommentMaxTickets")) or 200,
+            1,
+        )
+        message_sync["bitableRecordCommentApiPath"] = str(
+            message_sync.get("bitableRecordCommentApiPath") or ""
+        ).strip()
         message_sync["bitableStepReasonField"] = (
             str(message_sync.get("bitableStepReasonField") or "stepReason").strip() or "stepReason"
         )
@@ -1701,6 +1739,9 @@ class TicketSyncConfigService:
         )
         merged["knowledgeConfig"] = TicketSyncAiConfigService.normalize_section(
             "knowledgeConfig", merged.get("knowledgeConfig")
+        )
+        merged["statusSummaryConfig"] = TicketSyncAiConfigService.normalize_section(
+            "statusSummaryConfig", merged.get("statusSummaryConfig")
         )
 
         automation_config = merged.get("automationConfig") if isinstance(merged.get("automationConfig"), dict) else {}

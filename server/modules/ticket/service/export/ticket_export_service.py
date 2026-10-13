@@ -53,6 +53,7 @@ TICKET_EXPORT_COLUMNS: list[ExportColumn] = [
     ExportColumn(key="solutionType", label="解决方式"),
     ExportColumn(key="resolution", label="关闭结果"),
     ExportColumn(key="problemPattern", label="细分问题"),
+    ExportColumn(key="statusSummary", label="状态总结"),
     ExportColumn(key="customerPriority", label="对方优先级"),
     ExportColumn(key="internalPriority", label="内部优先级"),
     ExportColumn(key="source", label="来源"),
@@ -502,6 +503,8 @@ class TicketExportService:
             return str(
                 row.get("problemPatternName") or row.get("problemPatternCode") or row.get("problem_pattern_code") or ""
             )
+        if key == "statusSummary":
+            return str(row.get("statusSummary") or "")
         if key == "customerPriority":
             return str(row.get("customerPriority") or row.get("customer_priority") or "")
         if key == "internalPriority":

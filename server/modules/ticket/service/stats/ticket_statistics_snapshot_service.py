@@ -8,8 +8,8 @@ from sqlalchemy.orm import Session
 from modules.ticket.dao.ticket_dao import _date_end
 from modules.ticket.dao.ticket_processing_stats_dao import TicketProcessingStatsDao
 from modules.ticket.dao.ticket_statistics_daily_dao import TicketStatisticsDailyDao
-from modules.ticket.dao.ticket_statistics_period_snapshot_dao import TicketStatisticsPeriodSnapshotDao
 from modules.ticket.dao.ticket_statistics_metric_snapshot_dao import TicketStatisticsMetricSnapshotDao
+from modules.ticket.dao.ticket_statistics_period_snapshot_dao import TicketStatisticsPeriodSnapshotDao
 from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.service.stats.ticket_custom_metric_service import TicketCustomMetricService
 from modules.ticket.util.ticket_statistics_time_util import TicketStatisticsTimeUtil
@@ -345,3 +345,111 @@ class TicketStatisticsSnapshotService:
             if seconds >= 0:
                 values.append(seconds)
         return int(sum(values) / len(values)) if values else 0
+
+    @classmethod
+    def rebuild_daily_snapshots(cls, db: Session, begin_date: date, end_date: date) -> dict[str, Any]:
+        """
+        按日期范围重算每日快照（upsert 覆盖），用于统计排除标记变化后修正历史快照。
+
+        说明：历史快照生成时冻结了当时的工单集合；管理员事后对存量工单做统计排除/恢复后，
+        通过本方法对指定日期重算，使历史快照与当前排除口径对齐。
+        每日独立提交，某天失败不影响其他天。
+        :param db: 数据库会话。
+        :param begin_date: 开始日期（含）。
+        :param end_date: 结束日期（含）。
+        :return: 重算摘要。
+        """
+        if begin_date > end_date:
+            return {"isSuccess": False, "message": "开始日期不能晚于结束日期", "rebuiltDays": [], "failedDays": []}
+        days: list[dict[str, Any]] = []
+        failed_days: list[dict[str, Any]] = []
+        current = begin_date
+        total_days = (end_date - begin_date).days + 1
+        if total_days > 366:
+            return {
+                "isSuccess": False,
+                "message": f"单次重算范围不能超过 366 天（当前 {total_days} 天），请分批执行",
+                "rebuiltDays": [],
+                "failedDays": [],
+            }
+        logger.info(f"工单每日快照重算开始 | begin={begin_date}, end={end_date}, total_days={total_days}")
+        while current <= end_date:
+            try:
+                result = cls.build_daily_snapshot(db, current)
+                days.append(
+                    {
+                        "date": current.isoformat(),
+                        "submittedCount": result.get("submittedCount", result.get("submitted_count", 0)),
+                    }
+                )
+            except Exception as exc:
+                db.rollback()
+                logger.exception(f"工单每日快照重算单日失败 | date={current}")
+                failed_days.append({"date": current.isoformat(), "error": str(exc)})
+            current += timedelta(days=1)
+        logger.info(
+            f"工单每日快照重算完成 | success={len(days)}, failed={len(failed_days)}"
+        )
+        return {
+            "isSuccess": True,
+            "message": f"重算完成：成功 {len(days)} 天，失败 {len(failed_days)} 天",
+            "rebuiltDays": days,
+            "failedDays": failed_days,
+        }
+
+    @classmethod
+    def rebuild_business_week_snapshots(
+        cls,
+        db: Session,
+        begin_start_time: datetime,
+        end_start_time: datetime,
+        config: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """
+        按业务周重算周期快照（upsert 覆盖），按 7 天步进逐周重算。
+
+        :param db: 数据库会话。
+        :param begin_start_time: 第一个业务周开始时间。
+        :param end_start_time: 最后一个业务周开始时间（含）。
+        :param config: 业务周配置；为空时读取系统参数。
+        :return: 重算摘要。
+        """
+        if begin_start_time > end_start_time:
+            return {"isSuccess": False, "message": "开始时间不能晚于结束时间", "rebuiltWeeks": [], "failedWeeks": []}
+        fallback_config = TicketStatisticsTimeUtil.get_config_sync(db)
+        active_config = TicketStatisticsTimeUtil.normalize_config(config or fallback_config)
+        rebuilt_weeks: list[dict[str, Any]] = []
+        failed_weeks: list[dict[str, Any]] = []
+        current = begin_start_time
+        week_count = 0
+        while current <= end_start_time:
+            week_count += 1
+            if week_count > 160:
+                return {
+                    "isSuccess": False,
+                    "message": "单次重算范围不能超过 160 周，请分批执行",
+                    "rebuiltWeeks": rebuilt_weeks,
+                    "failedWeeks": failed_weeks,
+                }
+            try:
+                result = cls.build_business_week_snapshot(db, current, active_config)
+                rebuilt_weeks.append(
+                    {
+                        "periodKey": result.get("periodKey"),
+                        "submittedCount": result.get("submittedCount", result.get("submitted_count", 0)),
+                    }
+                )
+            except Exception as exc:
+                db.rollback()
+                logger.exception(f"工单业务周快照重算单周失败 | period_start={current}")
+                failed_weeks.append(
+                    {"periodStart": current.strftime("%Y-%m-%d %H:%M:%S"), "error": str(exc)}
+                )
+            current += timedelta(days=7)
+        logger.info(f"工单业务周快照重算完成 | success={len(rebuilt_weeks)}, failed={len(failed_weeks)}")
+        return {
+            "isSuccess": True,
+            "message": f"重算完成：成功 {len(rebuilt_weeks)} 周，失败 {len(failed_weeks)} 周",
+            "rebuiltWeeks": rebuilt_weeks,
+            "failedWeeks": failed_weeks,
+        }

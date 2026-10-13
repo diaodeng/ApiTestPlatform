@@ -8,7 +8,7 @@
           v-model="keyword"
           class="search-input"
           confirm-type="search"
-          placeholder="搜索工单编号/标题/描述"
+          placeholder="搜索工单编号/标题/描述/根因/方案"
           placeholder-class="input-placeholder"
           @confirm="onSearch"
         />

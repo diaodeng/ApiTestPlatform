@@ -123,6 +123,17 @@ class Ticket(Base):
     issue_relation_type: Mapped[str | None] = mapped_column(
         String(32), nullable=True, default="", comment="问题实例归属类型，如 primary/similar/manual"
     )
+    # 统计排除标记：仅用于统计口径剔除（意外批量新增等场景），工单本身仍在列表正常流转。
+    # 与软删除 del_flag 语义不同：del_flag=2 是数据删除，statistics_excluded=1 只影响统计取数。
+    statistics_excluded: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, comment="统计排除标记，true 时所有统计链路跳过该工单"
+    )
+    statistics_excluded_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, comment="统计排除标记时间"
+    )
+    statistics_excluded_by: Mapped[str] = mapped_column(
+        String(100), nullable=False, default="", comment="统计排除标记操作人"
+    )
     issue_confirmed: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, comment="问题归因是否人工确认"
     )

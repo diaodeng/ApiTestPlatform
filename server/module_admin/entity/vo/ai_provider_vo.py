@@ -182,6 +182,9 @@ class AiProviderModelCatalogItemModel(BaseModel):
     enabled: bool = Field(default=True, description="是否可选")
     discovered_at: datetime | None = Field(default=None, description="最近发现时间")
     last_seen_at: datetime | None = Field(default=None, description="最近见到时间")
+    # 模型级能力覆盖（wire_protocol/context_window/max_output_tokens/reasoning_effort/
+    # thinking_required），未配置时为 None，运行时参数按模型 > Provider 级合并。
+    capability_overrides: dict[str, Any] | None = Field(default=None, description="模型级能力覆盖配置")
 
 
 class PreviewAiProviderModelCatalogRequest(AiProviderBaseModel):

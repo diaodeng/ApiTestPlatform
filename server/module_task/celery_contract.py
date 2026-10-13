@@ -3,6 +3,7 @@ from typing import Any
 
 CELERY_EXECUTE_JOB_TASK = "module_task.execute_registered_job"
 CELERY_TICKET_SYNC_DEFERRED_POST_PROCESS_TASK = "module_ticket.sync_deferred_post_process"
+CELERY_TICKET_STATUS_SUMMARY_BATCH_TASK = "module_ticket.status_summary_batch"
 
 
 def normalize_args_json(value: Any) -> str:

@@ -1,6 +1,6 @@
 <script setup name="TicketDetailOverviewTab">
   import { computed, getCurrentInstance, ref, watch } from 'vue';
-  import { bindTicketIssueFromSimilar, getTicketSummary } from '@/api/ticket/ticket';
+  import { bindTicketIssueFromSimilar, buildTicketAttachmentUrl, getTicketAttachments, getTicketSummary, generateTicketStatusSummary } from '@/api/ticket/ticket';
   import TicketSimilarPanel from '../detail-shared/TicketSimilarPanel.vue';
 
   const props = defineProps({
@@ -66,6 +66,12 @@
   const loading = ref(false);
   const detail = ref({});
   const issueActionLoading = ref(false);
+  const ticketAttachments = ref([]);
+  const attachmentsLoading = ref(false);
+  // 状态一句话总结（给人看）：优先取详情透出字段，缺失时单独调接口兜底
+  const statusSummaryLoading = ref(false);
+  const statusSummaryText = ref('');
+  const statusSummaryMeta = ref(null);
   const hasExternalDetail = computed(() =>
     Boolean(props.detail?.ticketId || props.detail?.ticket_id)
   );
@@ -88,6 +94,82 @@
     owner: latestSnapshot.value?.owner || '',
   }));
   const latestSimilarTickets = computed(() => (props.similarTickets || []).slice(0, 5));
+
+  /**
+   * 同步状态总结数据：详情已有则直接取，否则调查询接口兜底。
+   * @returns {void}
+   */
+  function syncStatusSummary() {
+    const fromDetail = String(props.detail?.statusSummary || '').trim();
+    const fromDetailMeta = props.detail?.statusSummaryMeta || null;
+    if (fromDetail || fromDetailMeta) {
+      statusSummaryText.value = fromDetail;
+      statusSummaryMeta.value = fromDetailMeta;
+      return;
+    }
+    const ticketId = resolvedTicketId.value;
+    if (!ticketId) return;
+    getTicketStatusSummary(ticketId)
+      .then((response) => {
+        const data = response?.data || null;
+        statusSummaryText.value = String(data?.summaryText || '');
+        statusSummaryMeta.value = data || null;
+      })
+      .catch(() => {
+        statusSummaryText.value = '';
+        statusSummaryMeta.value = null;
+      });
+  }
+
+  /**
+   * 手动生成/重新生成一句话总结。
+   * @returns {void}
+   */
+  function handleGenerateStatusSummary() {
+    const ticketId = resolvedTicketId.value;
+    if (!ticketId) {
+      proxy.$modal.msgWarning('工单ID无效，无法生成总结');
+      return;
+    }
+    if (statusSummaryLoading.value) return;
+    const confirmText = statusSummaryText.value
+      ? '确认重新生成一句话总结？将覆盖当前总结（历史版本保留在快照中）'
+      : '确认生成一句话总结？';
+    proxy.$modal
+      .confirm(confirmText)
+      .then(() => {
+        statusSummaryLoading.value = true;
+        // 单张生成是用户显式的重新总结意图，强制覆盖（跳过内容指纹复用判断）
+        return generateTicketStatusSummary([String(ticketId)], { force: true });
+      })
+      .then((response) => {
+        const result = response?.data || {};
+        const failedItems = result.failedItems || [];
+        if (failedItems.length) {
+          proxy.$modal.msgWarning(failedItems[0]?.message || '生成失败');
+          return;
+        }
+        const item = (result.successItems || [])[0];
+        proxy.$modal.msgSuccess('一句话总结已生成');
+        if (item?.summaryText) {
+          statusSummaryText.value = String(item.summaryText);
+          statusSummaryMeta.value = {
+            ...(statusSummaryMeta.value || {}),
+            summaryText: String(item.summaryText),
+            generatedAt: new Date().toLocaleString(),
+          };
+        }
+        emit('changed');
+      })
+      .catch((error) => {
+        if (error !== 'cancel' && error?.message) {
+          proxy.$modal.msgError(error.message);
+        }
+      })
+      .finally(() => {
+        statusSummaryLoading.value = false;
+      });
+  }
   const symptomSimilarTickets = computed(() =>
     (props.symptomTickets?.length ? props.symptomTickets : latestSimilarTickets.value.filter((item) => item.matchType !== 'case')).slice(0, 5)
   );
@@ -122,6 +204,37 @@
   function refreshAiData() {
     emit('refresh-ai');
     loadOverview();
+  }
+
+  /**
+   * 加载工单附件元信息（多维表格附件字段，fileToken 结构）。
+   * @returns {Promise<void>} 附件加载完成 Promise。
+   */
+  function loadAttachments() {
+    if (!resolvedTicketId.value) return Promise.resolve();
+    attachmentsLoading.value = true;
+    return getTicketAttachments(resolvedTicketId.value)
+      .then((response) => {
+        const groups = response.data?.attachments || {};
+        ticketAttachments.value = Object.entries(groups).flatMap(([fieldLabel, files]) =>
+          (files || []).map((file) => ({ ...file, fieldLabel }))
+        );
+      })
+      .catch(() => {
+        ticketAttachments.value = [];
+      })
+      .finally(() => {
+        attachmentsLoading.value = false;
+      });
+  }
+
+  /**
+   * 构建附件临时下载链接（后端 302 跳转飞书临时链接）。
+   * @param {object} file 附件对象。
+   * @returns {string} 临时链接地址。
+   */
+  function attachmentSrc(file) {
+    return buildTicketAttachmentUrl(resolvedTicketId.value, file.fileToken);
   }
 
   /**
@@ -223,7 +336,11 @@
   watch(
     () => props.active,
     (active) => {
-      if (active) loadOverview();
+      if (active) {
+        loadOverview();
+        loadAttachments();
+        syncStatusSummary();
+      }
     },
     { immediate: true }
   );
@@ -326,6 +443,29 @@
           <el-descriptions-item label="负责人" :span="3">{{
             latestConclusion.owner || '-'
           }}</el-descriptions-item>
+          <el-descriptions-item label="状态总结" :span="3">
+            <div class="status-summary-line">
+              <div class="pre-wrap-text">
+                <template v-if="statusSummaryText">{{ statusSummaryText }}</template>
+                <span v-else class="status-summary-empty">尚未生成</span>
+              </div>
+              <div v-if="statusSummaryMeta?.generatedBy || statusSummaryMeta?.generatedAt" class="status-summary-meta">
+                {{ statusSummaryMeta?.generatedBy || '-' }} · {{ statusSummaryMeta?.generatedAt || '-' }}
+              </div>
+              <div>
+                <el-button
+                  link
+                  type="primary"
+                  size="small"
+                  :loading="statusSummaryLoading"
+                  @click="handleGenerateStatusSummary"
+                  v-hasPermi="['ticket:statussummary:generate']"
+                >
+                  {{ statusSummaryText ? '重新生成' : '生成总结' }}
+                </el-button>
+              </div>
+            </div>
+          </el-descriptions-item>
         </el-descriptions>
         <el-alert
           v-if="latestAiAnalysisTask?.errorMessage"
@@ -334,6 +474,28 @@
           :title="latestAiAnalysisTask.errorMessage"
           class="mt16"
         />
+      </el-card>
+
+      <el-card v-if="ticketAttachments.length" shadow="never" class="mb16">
+        <template #header>
+          <div class="panel-header">
+            <span>工单附件</span>
+            <span class="attachment-count">{{ ticketAttachments.length }} 个</span>
+          </div>
+        </template>
+        <div v-loading="attachmentsLoading" class="attachment-list">
+          <a
+            v-for="file in ticketAttachments"
+            :key="file.fileToken"
+            class="attachment-item"
+            :href="attachmentSrc(file)"
+            target="_blank"
+            rel="noopener"
+          >
+            <span class="attachment-name">{{ file.name }}</span>
+            <span class="attachment-meta">{{ file.fieldLabel }}</span>
+          </a>
+        </div>
       </el-card>
     </el-col>
     <el-col :span="8">
@@ -361,5 +523,63 @@
     white-space: pre-wrap;
     word-break: break-word;
     line-height: 1.65;
+  }
+
+  .status-summary-line {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .status-summary-empty {
+    color: #909399;
+  }
+
+  .status-summary-meta {
+    color: #909399;
+    font-size: 12px;
+  }
+
+  .panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .attachment-count {
+    color: #909399;
+    font-size: 12px;
+  }
+
+  .attachment-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .attachment-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 10px;
+    color: #303133;
+    background: #f8fafc;
+    border-radius: 6px;
+  }
+
+  .attachment-item:hover {
+    background: #f0f7ff;
+  }
+
+  .attachment-name {
+    font-size: 13px;
+    word-break: break-all;
+  }
+
+  .attachment-meta {
+    flex-shrink: 0;
+    color: #909399;
+    font-size: 12px;
   }
 </style>

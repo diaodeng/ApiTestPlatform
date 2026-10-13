@@ -120,7 +120,15 @@ def _sqlite_utf8_general_ci(value1: str | None, value2: str | None) -> int:
 engine = _build_engine()
 
 
-def _build_async_engine() -> AsyncEngine:
+def build_async_engine() -> AsyncEngine:
+    """
+    构建异步引擎实例（每次调用返回独立引擎与连接池）。
+
+    使用场景：主服务全局 async_engine 之外，还需要在独立事件循环中访问数据库的
+    子系统（如飞书事件派发线程）必须调用本函数创建专属引擎，禁止复用全局
+    async_engine —— aiomysql 连接与创建它的事件循环绑定，跨循环复用会抛
+    "Task got Future attached to a different loop"。
+    """
     common_kwargs = {
         "echo": DataBaseConfig.db_echo,
         "pool_pre_ping": True,
@@ -165,7 +173,7 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 # 异步引擎：MySQL 走 aiomysql（OceanBase MySQL 兼容模式协议一致），SQLite 走 aiosqlite。
 # 会话工厂 expire_on_commit=False 避免 commit 后序列化响应时触发隐式 IO（MissingGreenlet）。
 # 事务边界由 async_get_db 统一控制，语义与同步 get_db_pro 保持一致。
-async_engine = _build_async_engine()
+async_engine = build_async_engine()
 AsyncSessionLocal = async_sessionmaker(
     autocommit=False,
     autoflush=False,

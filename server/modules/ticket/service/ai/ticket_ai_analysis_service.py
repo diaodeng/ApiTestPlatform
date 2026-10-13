@@ -2075,6 +2075,11 @@ class TicketAiAnalysisService:
             )
             snapshot["selectedWorkerModel"] = str(context_payload.get("selectedWorkerModel") or "").strip() or None
             snapshot["selectedExecutor"] = str(context_payload.get("selectedExecutor") or "").strip() or None
+            # 运行时配置随快照落库：执行阶段与重试链路从任务快照恢复，
+            # 保证重试时仍按提交时刻的 Provider/模型运行时参数执行。
+            runtime_config_snapshot = context_payload.get("workerRuntimeConfig")
+            if isinstance(runtime_config_snapshot, dict) and runtime_config_snapshot:
+                snapshot["workerRuntimeConfig"] = runtime_config_snapshot
 
         if isinstance(context_payload.get("promptLayers"), dict):
             snapshot["promptLayers"] = context_payload.get("promptLayers")
@@ -2162,6 +2167,9 @@ class TicketAiAnalysisService:
                 "selectedAiProviderProtocol",
                 "selectedWorkerModel",
                 "selectedExecutor",
+                # 运行时配置属于用户提交时刻的选择，重试/恢复时必须随快照恢复，
+                # 否则 glm 等"始终思考"渠道重试会因丢失思考档位再次失败。
+                "workerRuntimeConfig",
             )
             for key in user_config_keys:
                 compact_val = compact_context.get(key)
@@ -4327,20 +4335,35 @@ class TicketAiAnalysisService:
             status=TicketAiAnalysisStatus.RUNNING.value,
             status_desc="恢复迟到结果，写回中",
         )
+        # 迟到结果存在多种回传形态（取决于写入缓存时的序列化路径）：
+        # A. AgentResponseWebUI.dump → extract() 返回"包裹层"（含 analysis_result 键，主链路同款）；
+        # B. 生产审计 payload 形态 → extract() 返回"结果本体"（顶层就是 root_cause 等字段，
+        #    INC00002105432/414 实测形态；此前对它再取 .analysis_result 恒为 None 导致必然置败）。
+        # 统一策略：extract() 拿到候选后，若候选仍含 dict 形态的 analysis_result 键则再剥一层。
         response_payload = cls._extract_agent_response_result(response_dump)
-        parsed_result = (
-            response_payload.get("analysis_result")
-            or response_payload.get("analysisResult")
-            or response_payload.get("result")
-        )
+        parsed_result = response_payload if response_payload else None
+        if parsed_result is None and isinstance(response_dump, dict):
+            # extract() 返回空时回退原始 dump 找包裹层（兼容旧版回传形态）。
+            raw_analysis = response_dump.get("analysis_result") or response_dump.get("analysisResult")
+            if isinstance(raw_analysis, dict) and raw_analysis:
+                parsed_result = raw_analysis
+        # 形态 A（包裹层）：剥掉 analysis_result 外壳取结果本体。
+        if isinstance(parsed_result, dict) and isinstance(parsed_result.get("analysis_result"), dict):
+            parsed_result = parsed_result["analysis_result"]
+        elif isinstance(parsed_result, dict) and isinstance(parsed_result.get("analysisResult"), dict):
+            parsed_result = parsed_result["analysisResult"]
         if isinstance(parsed_result, str):
             try:
                 parsed_result = json.loads(parsed_result)
             except Exception:
                 parsed_result = None
-        if not isinstance(parsed_result, dict):
+        if not isinstance(parsed_result, dict) or not parsed_result:
             # 缓存结果损坏时按中断失败处理，让用户重试真实执行。
-            failure_message = "恢复的迟到结果无法解析，任务已标记失败，请重试"
+            # 带上原始响应顶层键列表，便于排查形态错配类问题（无需再翻审计表）。
+            payload_keys = (
+                list(response_dump.keys()) if isinstance(response_dump, dict) else type(response_dump).__name__
+            )
+            failure_message = f"恢复的迟到结果无法解析（响应键: {payload_keys}），任务已标记失败，请重试"
             cls._log_task_step(task_id, "FAIL", failure_message)
             db.rollback()
             cls._mark_task_status(

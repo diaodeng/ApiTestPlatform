@@ -681,6 +681,7 @@ class TicketExternalSyncUpsertModel(TicketBaseModel):
     sync_consumer: str | None = Field(default=None, description="同步消费者名称，用于预初始化交付状态")
     raw_payload: dict[str, Any] | None = Field(default=None, description="外部工单原始载荷")
     step_reason: str | None = Field(default=None, description="外部排查过程原始文本")
+    l1_response: str | None = Field(default=None, description="外部一线回复（L1 Response）原始文本")
     detected_version_key: str | None = Field(default=None, description="外部来源识别到的版本文本，仅用于解析版本中心ID")
     ticket_no: str = Field(description="工单编号")
     title: str | None = Field(default=None, description="工单标题，可为空后由服务端自动生成")
@@ -691,6 +692,7 @@ class TicketExternalSyncUpsertModel(TicketBaseModel):
         self.title = str(self.title or "").strip() or None
         self.sync_consumer = str(self.sync_consumer or "").strip() or None
         self.step_reason = str(self.step_reason or "").strip() or None
+        self.l1_response = str(self.l1_response or "").strip() or None
         if not self.ticket_no:
             raise ValueError("ticketNo 不能为空")
         return self
@@ -1170,4 +1172,79 @@ class TicketStatisticsQueryModel(QueryModel):
     automation_scope_only: bool = Field(
         default=True,
         description="是否默认仅统计自动化关注范围内的模块；false 时统计全部模块",
+    )
+    include_excluded: bool = Field(
+        default=False,
+        description="是否包含「统计排除」工单；默认剔除（治理口径），全量视角传 true",
+    )
+
+
+@as_query
+class TicketStatisticsExcludedQueryModel(BaseModel):
+    """
+    被统计排除工单分页查询模型。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    begin_time: date | datetime | str | None = Field(default=None, description="提交开始时间")
+    end_time: date | datetime | str | None = Field(default=None, description="提交结束时间")
+    page_num: int = Field(default=1, description="页码，从1开始")
+    page_size: int = Field(default=50, description="每页数量，最大200")
+
+
+class TicketStatisticsExcludeModel(BaseModel):
+    """
+    工单统计排除/恢复操作模型。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    ticket_ids: list[str] = Field(description="工单ID列表；BIGINT 主键以字符串传递避免前端精度丢失")
+    reason: str | None = Field(default=None, description="操作原因，写入工单事件供审计")
+
+
+class TicketStatusSummaryGenerateModel(BaseModel):
+    """
+    工单一句话总结手动生成请求模型。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    ticket_ids: list[str] = Field(description="工单ID列表；BIGINT 主键以字符串传递避免前端精度丢失")
+    provider_code: str | None = Field(default=None, description="可选覆盖 Provider 编码；留空使用状态总结配置")
+    model_name: str | None = Field(default=None, description="可选覆盖模型名称；留空使用状态总结配置")
+    prompt_code: str | None = Field(default=None, description="可选覆盖提示词编码；留空使用状态总结配置")
+    force: bool = Field(default=False, description="强制覆盖；true 时无视输入指纹全部重新生成")
+
+
+class TicketStatusSummaryGenerateByQueryModel(BaseModel):
+    """
+    按筛选条件批量生成工单一句话总结请求模型（受理后后台执行）。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    query: TicketQueryModel = Field(description="当前列表筛选条件；与导出接口的 query 语义一致")
+    provider_code: str | None = Field(default=None, description="可选覆盖 Provider 编码；留空使用状态总结配置")
+    model_name: str | None = Field(default=None, description="可选覆盖模型名称；留空使用状态总结配置")
+    prompt_code: str | None = Field(default=None, description="可选覆盖提示词编码；留空使用状态总结配置")
+    force: bool = Field(default=False, description="强制覆盖；true 时后台执行无视输入指纹全部重新生成")
+
+
+class TicketStatisticsSnapshotRebuildModel(BaseModel):
+    """
+    工单统计快照重算请求模型。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    mode: str = Field(default="daily", description="重算模式：daily=每日快照，business_week=业务周快照")
+    begin_date: date | str | None = Field(default=None, description="daily 模式开始日期，YYYY-MM-DD（含）")
+    end_date: date | str | None = Field(default=None, description="daily 模式结束日期，YYYY-MM-DD（含）")
+    begin_start_time: datetime | str | None = Field(
+        default=None, description="business_week 模式第一个业务周开始时间"
+    )
+    end_start_time: datetime | str | None = Field(
+        default=None, description="business_week 模式最后一个业务周开始时间（含）"
     )

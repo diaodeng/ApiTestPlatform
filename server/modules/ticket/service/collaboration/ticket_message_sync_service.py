@@ -41,9 +41,10 @@ class TicketMessageSyncService:
         return getattr(target, name, default)
 
     @classmethod
-    def _build_payload_from_lark_sdk_event(cls, sdk_event: Any) -> dict[str, Any]:
+    def build_sdk_event_payload(cls, sdk_event: Any) -> dict[str, Any]:
         """
-        将飞书官方 SDK 长连接事件转换为 webhook 等价事件体。
+        将飞书官方 SDK 长连接事件转换为 webhook 等价事件体（公开方法，供派发服务在
+        SDK 回调线程内调用；纯内存转换，无 DB/网络副作用）。
         :param sdk_event: lark_oapi 推送的 P2ImMessageReceiveV1 事件对象
         :return: 可复用 handle_feishu_message_event 的标准事件字典
         """
@@ -92,12 +93,13 @@ class TicketMessageSyncService:
     @classmethod
     def handle_feishu_sdk_message_event(cls, db: Session, sdk_event: Any) -> dict[str, Any]:
         """
-        处理飞书官方 SDK 长连接消息事件。
+        处理飞书官方 SDK 长连接消息事件（同步兼容入口，仅供既有测试或脚本使用；
+        长连接主链路已改为经派发服务走异步版本）。
         :param db: 数据库会话
         :param sdk_event: lark_oapi 长连接回调事件对象
         :return: 处理结果摘要
         """
-        payload = cls._build_payload_from_lark_sdk_event(sdk_event)
+        payload = cls.build_sdk_event_payload(sdk_event)
         return cls.handle_feishu_message_event(db, payload, inbound_channel="ws")
 
     @classmethod
@@ -1025,10 +1027,15 @@ class TicketMessageSyncService:
 
         sync_config = TicketSyncConfigService.load_sync_config_sync(db)
         message_config = sync_config.get("messageSync") if isinstance(sync_config.get("messageSync"), dict) else {}
-        channel_enabled = bool(message_config.get("feishuWsEnabled")) if inbound_channel == "ws" else bool(
-            message_config.get("feishuEventEnabled")
-        )
-        if not bool(message_config.get("enabled")) or not channel_enabled:
+        if not bool(message_config.get("enabled")):
+            return {"skipped": True, "reason": "message_sync_disabled"}
+        if inbound_channel == "reconcile":
+            # 对账补录通道：只受总开关与群白名单约束，语义与异步版一致
+            pass
+        elif inbound_channel == "ws":
+            if not bool(message_config.get("feishuWsEnabled")):
+                return {"skipped": True, "reason": "message_sync_disabled"}
+        elif not bool(message_config.get("feishuEventEnabled")):
             return {"skipped": True, "reason": "message_sync_disabled"}
 
         chat_id = str(message.get("chat_id") or message.get("chatId") or "").strip()
@@ -1158,10 +1165,16 @@ class TicketMessageSyncService:
 
         sync_config = await TicketSyncConfigService.load_sync_config(db)
         message_config = sync_config.get("messageSync") if isinstance(sync_config.get("messageSync"), dict) else {}
-        channel_enabled = bool(message_config.get("feishuWsEnabled")) if inbound_channel == "ws" else bool(
-            message_config.get("feishuEventEnabled")
-        )
-        if not bool(message_config.get("enabled")) or not channel_enabled:
+        if not bool(message_config.get("enabled")):
+            return {"skipped": True, "reason": "message_sync_disabled"}
+        if inbound_channel == "reconcile":
+            # 对账补录通道：只受总开关与群白名单约束，不依赖 ws/webhook 开关，
+            # 保证长连接断链期间漏掉的消息始终可以通过历史拉取补录
+            pass
+        elif inbound_channel == "ws":
+            if not bool(message_config.get("feishuWsEnabled")):
+                return {"skipped": True, "reason": "message_sync_disabled"}
+        elif not bool(message_config.get("feishuEventEnabled")):
             return {"skipped": True, "reason": "message_sync_disabled"}
 
         chat_id = str(message.get("chat_id") or message.get("chatId") or "").strip()

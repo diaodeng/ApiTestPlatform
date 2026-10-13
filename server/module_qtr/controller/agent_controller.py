@@ -50,6 +50,10 @@ HEARTBEAT_INTERVAL = 30
 # 客户端每 30 秒响应一次 ping，且 AI Worker 在后台线程执行不阻塞事件循环，
 # 正常链路上该时间始终新鲜；静默死链（机器睡眠、网络中断）超过阈值必然被发现。
 HEARTBEAT_OFFLINE_SECONDS = 120
+# 单个 Agent 心跳 ping 发送超时（秒）：客户端事件循环被阻塞、TCP 缓冲打满时，
+# 无超时的 send_text 会永久挂住，整个心跳循环停摆会拖累所有 Agent 的离线判定
+# 与分片注册表清理；超时后按"发送失败"立即判定该 Agent 离线。
+HEARTBEAT_SEND_TIMEOUT_SECONDS = 5
 # 分片注册表过期时间（秒）：超过该时间的未完成分片条目视为丢失（Agent 掉线、断流或分组异常），
 # 由心跳任务定期清理，避免分片内容长期驻留内存造成缓慢泄漏。
 CHUNK_REGISTRY_EXPIRE_SECONDS = 10 * 60
@@ -585,11 +589,17 @@ class ConnectionManager:
                         if self.agents[agent_code].client_state.value == 1:
                             agent_status[agent_code]["heart_status"] = False
                             try:
-                                await self.agents[agent_code].send_text(
-                                    json.dumps({"type": "ping", "status": "ok", "message": "service is alive"})
+                                # 限时发送：客户端冻结导致 TCP 缓冲打满时 send_text 可能
+                                # 长时间不返回，无超时会挂住整个心跳循环，拖累其余 Agent
+                                # 的 ping 发送、离线判定与分片注册表清理。
+                                await asyncio.wait_for(
+                                    self.agents[agent_code].send_text(
+                                        json.dumps({"type": "ping", "status": "ok", "message": "service is alive"})
+                                    ),
+                                    timeout=HEARTBEAT_SEND_TIMEOUT_SECONDS,
                                 )
                             except Exception:
-                                # ping 发送失败说明连接已不可用，立即移除，不再等待心跳超时
+                                # ping 发送失败（含超时）说明连接已不可用，立即移除，不再等待心跳超时
                                 logger.warning(f"agent【{agent_code}】心跳发送失败，立即判定离线")
                                 await self._remove_agent_connection(current_db, agent_code)
                         else:

@@ -61,6 +61,8 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
     { key: 'solutionType', label: '解决方式' },
     { key: 'resolution', label: '关闭结果' },
     { key: 'problemPattern', label: '细分问题' },
+    // 状态总结为长文本可选列，默认不显示，用户在列设置中按需勾选
+    { key: 'statusSummary', label: '状态总结', defaultHidden: true },
     { key: 'customerPriority', label: '对方优先级' },
     { key: 'internalPriority', label: '内部优先级' },
     { key: 'source', label: '来源' },
@@ -76,7 +78,9 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
     { key: 'releasedVersion', label: '实际发版版本' },
     { key: 'createTime', label: '创建时间' }
   ]
-  const defaultTicketColumnKeys = ticketColumnOptions.map(item => item.key)
+  const defaultTicketColumnKeys = ticketColumnOptions
+    .filter(item => !item.defaultHidden)
+    .map(item => item.key)
   const requiredTicketColumnKeys = ticketColumnOptions.filter(item => item.required).map(item => item.key)
   const visibleTicketColumnKeys = ref([...defaultTicketColumnKeys])
 
@@ -228,7 +232,11 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
     })
   }
 
-  function resetTicketColumnConfig() { visibleTicketColumnKeys.value = [...defaultTicketColumnKeys] }
+  function resetTicketColumnConfig() {
+    visibleTicketColumnKeys.value = ticketColumnOptions
+      .filter(item => !item.defaultHidden)
+      .map(item => item.key)
+  }
   function isTicketColumnVisible(key) { return visibleTicketColumnKeys.value.includes(key) }
 
   // === 查询方法 ===
