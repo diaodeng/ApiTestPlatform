@@ -16,7 +16,21 @@
 - **自动链路**：`regenerateOnReTrigger=允许` 时语义从"再次流转就重生成"升级为"内容变化才重生成"；重复生成开关关闭时仍直接跳过。
 - 批量返回摘要新增 reusedCount/reusedItems，区分新生成与复用数量。
 
-### 1. 新增"工单状态总结"能力（给人看的一句话总结）
+### 0c. 按筛选批量生成"没有命中"缺陷修复（同日三次增补）
+
+用户现场（生产库）：按筛选受理报「当前筛选条件没有命中的工单」，实际页面能查出一千多条。排查确认三处缺陷，均已修复：
+
+1. **受理段行提取不识别分页模型**（本次新代码缺陷）：`generate_by_query` 从 DAO 拿到的是 `PageResponseModel`（pydantic 模型），此前按 dict/list 处理把行全部滤掉，行数恒 0 → 误报没有命中。修复：`_extract_ticket_rows` 优先取 `.rows` 属性，命中数改用分页 `total`（不受受理页 `page_size=1` 影响）。
+2. **`get_ticket_list_sync` 分页分支存量炸弹**（提交 7d2768a1 引入，影响所有调用方含导出链路）：给 `PageResponseModel` 传了未声明字段 `pages=`（被 pydantic 静默忽略）并对其属性赋值 `page_current`（pydantic v2 下必抛 ValueError）→ 同步分页查询一旦走到该分支必然 500。修复：删除无效赋值，分页语义由 page_num/page_size/has_next 完整表达。
+3. **`PageResponseModel` 分页元信息静默丢失**（存量缺陷，全项目影响）：该模型开了 `alias_generator=to_camel` 但未开 `populate_by_name`，项目内 30+ 处以 snake_case 关键字构造时 `page_num/page_size/has_next` 全部被 pydantic v2 静默置 None（前端看到的 pageNum/pageSize/hasNext 一直是 null/默认值）。修复：开启 `populate_by_name`，两种拼写均可构造，`by_alias` 序列化契约不变。
+
+修复验证（dev 库复现用户原始筛选：closed + 14 个 moduleCodes）：
+
+- 受理段 total=2、行提取 1 行不再误报；后台 query 模式解析出与受理段一致的 ID 集合（此前因载荷按 snake_case 导出、二次构造时 `moduleCodes` 等驼峰别名字段被静默丢弃，已改为 `model_dump(by_alias=True)`）。
+- `get_ticket_list_sync` 分页返回 page_num/page_size/has_next 元信息完整。
+- `PageResponseModel` snake_case 与 camelCase 双构造 + `by_alias` 序列化契约断言通过；ruff 全过；`test_post_async.py` 全文件通过（`-k` 组合跑的 SQLite 建表报错为既有套件顺序问题，与本次无关）。
+
+
 
 工单流转到指定状态（默认"关闭"，可配置多状态）后，自动用轻量 AI 基于工单标题、描述、根因、解决方案和最近 30 条评论生成一句话总结，说明"这是什么问题、怎么解决的"。同时提供手动单张/批量生成能力。
 
@@ -72,6 +86,8 @@
 后端补充：
 
 - `server/modules/ticket/service/export/ticket_export_service.py`（导出列定义与取值分支新增 `statusSummary`；列表/导出行数据经 `_decorate_ticket_item` 已含该字段，无额外查询）
+- `server/modules/ticket/dao/ticket_dao.py`（修复 `get_ticket_list_sync` 分页分支无效字段赋值）
+- `server/utils/page_util.py`（`PageResponseModel` 开启 `populate_by_name`，修复分页元信息静默丢失）
 
 文档：
 

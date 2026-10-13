@@ -16,7 +16,10 @@ class PageResponseModel(BaseModel):
     列表分页查询返回模型
     """
 
-    model_config = ConfigDict(alias_generator=to_camel)
+    # populate_by_name 必须开启：别名生成器为 camelCase，若只认别名，
+    # 项目内所有以 snake_case 关键字构造的地方（page_num/page_size/has_next）
+    # 会被 pydantic v2 静默置 None，分页元信息丢失。
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
     rows: list = Field(default_factory=lambda: [])
     page_num: Optional[int] = None

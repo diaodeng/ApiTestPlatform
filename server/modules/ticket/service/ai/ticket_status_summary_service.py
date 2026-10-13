@@ -581,7 +581,9 @@ class TicketStatusSummaryService:
         export_query = await TicketService._build_ticket_list_filter_query(query_db, export_query)
         result = await TicketDao.get_ticket_list(query_db, export_query)
         rows = cls._extract_ticket_rows(result)
-        matched_count = len(rows)
+        # 命中数取分页 total（筛选范围全量），不受受理页 page_size=1 影响
+        total = int(getattr(result, "total", 0) or 0)
+        matched_count = total if total else len(rows)
         if matched_count == 0:
             return {"isSuccess": False, "message": "当前筛选条件没有命中的工单"}
         if matched_count > MAX_QUERY_BATCH_SIZE:
@@ -592,19 +594,32 @@ class TicketStatusSummaryService:
                     f"{MAX_QUERY_BATCH_SIZE}，请缩小筛选范围后重试"
                 ),
             }
-        ticket_ids = [str(item.get("ticketId")) for item in rows if item.get("ticketId")]
+        if total and total > len(rows):
+            # 受理请求只取 1 行确认命中；全量 ID 交给后台任务按同一筛选条件自行查询，
+            # 避免受理请求一次性拉取上千行数据。
+            task_mode = "query"
+            task_ids: list[str] = []
+            # 模型字段别名为 camelCase 且未开启按名填充，必须按别名导出，
+            # 否则二次构造时 module_codes 等蛇形≠驼峰的字段会被静默丢弃。
+            task_query = query.model_dump(by_alias=True)
+        else:
+            task_mode = "ids"
+            task_ids = [str(item.get("ticketId")) for item in rows if item.get("ticketId")]
+            task_query = {}
         user_payload = current_user.model_dump()
         task_payload = {
-            "ticketIds": ticket_ids,
+            "ticketIds": task_ids,
             "providerCode": str(override_provider_code or ""),
             "modelName": str(override_model_name or ""),
             "promptCode": str(override_prompt_code or ""),
             "force": bool(force),
+            "mode": task_mode,
+            "query": task_query,
         }
         dispatch_mode = cls.dispatch_summary_batch_task(task_payload, user_payload)
         logger.info(
-            f"按筛选批量生成状态总结已受理: matched={matched_count}, force={bool(force)}, "
-            f"dispatch_mode={dispatch_mode}"
+            f"按筛选批量生成状态总结已受理: matched={matched_count}, mode={task_mode}, "
+            f"force={bool(force)}, dispatch_mode={dispatch_mode}"
         )
         mode_text = "Celery后台任务" if dispatch_mode == "celery" else "本地后台任务"
         reuse_text = "（内容未变化的工单将自动跳过）" if not force else "（强制覆盖全部工单）"
@@ -622,13 +637,25 @@ class TicketStatusSummaryService:
     @staticmethod
     def _extract_ticket_rows(result: Any) -> list[dict[str, Any]]:
         """
-        从分页查询结果中提取工单行（兼容分页与不分页两种返回形态）。
+        从查询结果中提取工单行（兼容 PageResponseModel / 列表 / 字典三种形态）。
+
+        DAO 分页查询返回 PageResponseModel（pydantic 模型），直接按 dict/list
+        处理会把行全部滤掉导致"没有命中"误报，须先取 .rows 属性。
         :param result: DAO 查询结果
         :return: 工单字典列表
         """
-        if isinstance(result, dict):
-            return [row for row in (result.get("rows") or []) if isinstance(row, dict)]
-        return [row for row in (result or []) if isinstance(row, dict)]
+        if result is None:
+            return []
+        if hasattr(result, "rows"):
+            rows = result.rows or []
+        elif isinstance(result, list):
+            rows = result
+        elif isinstance(result, dict):
+            rows = result.get("rows") or []
+        else:
+            logger.warning(f"状态总结受理: DAO 返回了不支持的结果类型 {type(result).__name__}")
+            return []
+        return [row for row in rows if isinstance(row, dict)]
 
     @classmethod
     def dispatch_summary_batch_task(
@@ -673,6 +700,70 @@ class TicketStatusSummaryService:
         return "background"
 
     @classmethod
+    def _resolve_ticket_ids_by_query(cls, db: Session, task_query: dict[str, Any]) -> list[int]:
+        """
+        按受理时的筛选条件同步查询全量工单ID（后台任务专用，上限受 MAX_QUERY_BATCH_SIZE 约束）。
+
+        筛选解析在同步会话上完成：统计枚举筛选的编码/显示名兼容展开逻辑简单
+        复刻 `_build_ticket_list_filter_query`（该方法为 async 版本，后台任务
+        不能跨事件循环调用）。
+        :param db: 同步数据库会话（由调用方传入并负责关闭）。
+        :param task_query: 受理时前端的筛选条件字典（camelCase）。
+        :return: 工单ID列表。
+        """
+        from modules.ticket.entity.vo.ticket_vo import TicketQueryModel
+        from modules.ticket.service.core.ticket_service import TicketService, _normalize_text_list
+        from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+
+        try:
+            query = TicketQueryModel(**task_query)
+        except Exception as exc:
+            logger.warning(f"状态总结批量任务筛选条件解析失败，跳过: error={exc}")
+            return []
+        # 统计枚举筛选兼容展开：与列表链路的异步构建方法保持同一语义
+        if any(
+            _normalize_text_list(value)
+            for value in (query.root_cause_types, query.root_cause_type, query.solution_types, query.solution_type)
+        ):
+            try:
+                stat_config = TicketSyncConfigService.get_ticket_stat_classification_options_sync(db)
+                query = query.model_copy(
+                    update={
+                        "root_cause_types": TicketService._expand_stat_filter_values(
+                            query.root_cause_types, stat_config.get("rootCauseTypes") or []
+                        ),
+                        "root_cause_type": TicketService._expand_stat_filter_values(
+                            query.root_cause_type, stat_config.get("rootCauseTypes") or []
+                        ),
+                        "solution_types": TicketService._expand_stat_filter_values(
+                            query.solution_types, stat_config.get("solutionTypes") or []
+                        ),
+                        "solution_type": TicketService._expand_stat_filter_values(
+                            query.solution_type, stat_config.get("solutionTypes") or []
+                        ),
+                    }
+                )
+            except Exception as exc:
+                logger.warning(f"状态总结批量任务统计枚举筛选展开失败，按原值查询: error={exc}")
+        query = query.model_copy(update={"page_num": 1, "page_size": MAX_QUERY_BATCH_SIZE + 1, "is_page": True})
+        result = TicketDao.get_ticket_list_sync(db, query)
+        rows = cls._extract_ticket_rows(result)
+        total = int(getattr(result, "total", 0) or 0)
+        if total > MAX_QUERY_BATCH_SIZE:
+            logger.warning(
+                f"状态总结批量任务命中 {total} 张超过上限 {MAX_QUERY_BATCH_SIZE}，截断处理前 {MAX_QUERY_BATCH_SIZE} 张"
+            )
+        ids = []
+        for row in rows:
+            try:
+                value = int(row.get("ticketId") or 0)
+            except (TypeError, ValueError):
+                continue
+            if value > 0:
+                ids.append(value)
+        return ids[:MAX_QUERY_BATCH_SIZE]
+
+    @classmethod
     def run_summary_batch_task(
         cls,
         task_payload: dict[str, Any],
@@ -689,7 +780,15 @@ class TicketStatusSummaryService:
         """
         from config.database import SessionLocal
 
-        ticket_ids = cls._normalize_ticket_ids(task_payload.get("ticketIds") or [])
+        raw_ids = task_payload.get("ticketIds") or []
+        task_query = task_payload.get("query")
+        ticket_ids: list[int] = []
+        if not raw_ids and isinstance(task_query, dict) and task_query:
+            # query 模式：大范围受理时只传筛选条件，后台按同一条件自行查询全量 ID
+            with SessionLocal() as query_db:
+                ticket_ids = cls._resolve_ticket_ids_by_query(query_db, task_query)
+        else:
+            ticket_ids = cls._normalize_ticket_ids(raw_ids)
         if not ticket_ids:
             logger.warning("状态总结批量任务未包含有效工单ID，跳过")
             return

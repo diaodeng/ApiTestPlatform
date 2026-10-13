@@ -1,4 +1,3 @@
-import math
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
@@ -953,16 +952,15 @@ class TicketDao:
             .scalars()
             .all()
         )
-        result = PageResponseModel(
+        # 注意：PageResponseModel 未声明 pages/page_current 字段，pydantic v2 下
+        # 属性赋值会抛 ValueError；分页语义已由 page_num/page_size/has_next 完整表达。
+        return PageResponseModel(
             rows=CamelCaseUtil.transform_result(page_rows),
             page_num=query.page_num,
             page_size=query.page_size,
             has_next=total > query.page_num * query.page_size,
             total=total,
-            pages=math.ceil(total / query.page_size),
         )
-        result.page_current = query.page_num
-        return result
 
 
     @classmethod
