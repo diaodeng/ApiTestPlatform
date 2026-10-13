@@ -87,6 +87,7 @@ from modules.ticket.controller.ticket_crud_controller import ticketCrudControlle
 from modules.ticket.controller.ticket_issue_controller import ticketIssueController
 from modules.ticket.controller.ticket_log_pull_controller import ticketLogPullController
 from modules.ticket.controller.ticket_release_controller import ticketReleaseController
+from modules.ticket.controller.ticket_status_summary_controller import ticketStatusSummaryController
 from modules.ticket.controller.ticket_sync_controller import ticketSyncController
 from modules.ticket.controller.ticket_version_controller import ticketVersionController
 from modules.ticket.perms import register as register_ticket_permission_defs
@@ -245,6 +246,7 @@ controller_list = [
     {"router": ticketAiController, "tags": ["工单AI分析"]},
     {"router": ticketAiTestController, "tags": ["工单AI测试"]},
     {"router": ticketConfigController, "tags": ["工单配置"]},
+    {"router": ticketStatusSummaryController, "tags": ["工单状态总结"]},
     {"router": ticketWebhookController, "tags": ["工单消息回调"]},
     {"router": unidataController, "tags": ["大数据查询"]},
 ]

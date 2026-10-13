@@ -1222,3 +1222,25 @@ export function delKnowledge(articleId) {
     method: 'delete',
   });
 }
+
+// 获取工单当前一句话总结（状态总结），未生成时 data 为 null
+export function getTicketStatusSummary(ticketId) {
+  return request({
+    url: `/ticket/${ticketId}/status-summary`,
+    method: 'get',
+  });
+}
+
+// 手动生成工单一句话总结（单条与批量统一入口；ticketId 以字符串传递避免 BIGINT 精度丢失）
+export function generateTicketStatusSummary(ticketIds, overrides = {}) {
+  return request({
+    url: '/ticket/status-summary/generate',
+    method: 'post',
+    data: {
+      ticketIds,
+      providerCode: overrides.providerCode || '',
+      modelName: overrides.modelName || '',
+      promptCode: overrides.promptCode || '',
+    },
+  });
+}

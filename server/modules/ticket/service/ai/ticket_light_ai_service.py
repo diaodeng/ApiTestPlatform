@@ -1645,6 +1645,229 @@ class TicketLightAiService:
             }
 
     @classmethod
+    def summarize_ticket_status(
+        cls,
+        db: Session,
+        *,
+        ticket,
+        comments: list[str] | None = None,
+        trigger_status: str = "",
+        source_type: str = "ticket",
+        source_id: int | None = None,
+        source_ref: str | None = None,
+        current_user_name: str | None = None,
+        override_provider_code: str | None = None,
+        override_model_name: str | None = None,
+        override_prompt_code: str | None = None,
+        skip_enabled_check: bool = False,
+    ) -> tuple[str, dict[str, Any]]:
+        """
+        根据工单内容（标题/描述/根因/解决方案）和评论生成一句话总结。
+
+        与标题总结不同：本方法面向"工单流转到指定状态后给人看的问题说明"，
+        输入包含评论上下文，且支持手动生成时通过 override 参数绕过自动链路配置。
+        失败不抛出异常，由调用方根据 meta 中的 status/error 决定提示方式。
+        :param db: 数据库会话
+        :param ticket: 工单数据库对象
+        :param comments: 评论上下文行（已按时间升序拼好前缀）
+        :param trigger_status: 触发总结的目标状态（用于日志与审计）
+        :param source_type: 来源类型
+        :param source_id: 来源ID
+        :param source_ref: 来源引用
+        :param current_user_name: 当前用户名称
+        :param override_provider_code: 手动生成时覆盖 Provider 编码
+        :param override_model_name: 手动生成时覆盖模型名称
+        :param override_prompt_code: 手动生成时覆盖提示词编码
+        :param skip_enabled_check: 手动生成时跳过总开关检查（自动链路传 False）
+        :return: (总结文本, 元信息)
+        """
+        config = TicketSyncAiConfigService.load_section(db, "statusSummaryConfig")
+        if not skip_enabled_check and not bool(config.get("enabled")):
+            logger.info(
+                f"工单状态总结跳过: 总开关关闭, source_type={source_type}, "
+                f"source_id={source_id}, source_ref={source_ref}, trigger_status={trigger_status or '-'}"
+            )
+            return "", {"provider_code": "", "prompt_code": "", "summary_text": "", "skipped": True,
+                        "skipReason": "状态总结总开关关闭"}
+
+        provider_code = str(override_provider_code or "").strip() or str(config.get("providerCode") or "").strip()
+        model_name = str(override_model_name or "").strip() or str(config.get("modelName") or "").strip()
+        prompt_code = str(override_prompt_code or "").strip() or str(config.get("promptCode") or "").strip()
+
+        title_text = str(getattr(ticket, "title", "") or "").strip()
+        description_text = str(getattr(ticket, "description", "") or "").strip()
+        root_cause_text = str(getattr(ticket, "root_cause", "") or "").strip()
+        solution_text = str(getattr(ticket, "solution", "") or "").strip()
+        comment_lines = [str(item or "").strip() for item in comments or [] if str(item or "").strip()]
+        if not any([title_text, description_text, root_cause_text, solution_text, comment_lines]):
+            logger.info(
+                f"工单状态总结跳过: 标题、描述、根因、解决方案和评论均为空, source_id={source_id}"
+            )
+            return "", {"provider_code": provider_code, "prompt_code": prompt_code,
+                        "summary_text": "", "skipped": True, "skipReason": "工单内容为空"}
+
+        context_text = cls._build_status_summary_context(
+            ticket=ticket,
+            comments=comment_lines,
+            max_input_chars=int(config.get("maxInputChars") or 12000),
+        )
+        request_payload = {
+            "ticketNo": getattr(ticket, "ticket_no", None),
+            "triggerStatus": trigger_status,
+            "contextText": context_text,
+        }
+        skipped_reason = ""
+        if not provider_code or not prompt_code:
+            skipped_reason = "未配置状态总结Provider或提示词"
+        else:
+            provider = AiProviderDao.get_ai_provider_by_code(db, provider_code)
+            if not provider or not bool(getattr(provider, "enabled", True)):
+                skipped_reason = "Provider不存在或已停用"
+            else:
+                prompt_templates = AiPromptTemplateService.get_prompt_template_texts_by_codes(db, [prompt_code])
+                if not prompt_templates:
+                    skipped_reason = "未找到提示词模板"
+        if skipped_reason:
+            execution_id = cls._write_execution_record(
+                execution_data=cls._build_execution_payload(
+                    task_type="ticket_status_summary",
+                    task_name="工单状态总结",
+                    source_type=source_type,
+                    source_id=source_id,
+                    source_ref=source_ref,
+                    provider_code=provider_code,
+                    prompt_code=prompt_code,
+                    status="skipped",
+                    error_message=skipped_reason,
+                    request_payload=request_payload,
+                    created_by_name=current_user_name,
+                ),
+            )
+            cls._finish_execution_record(db, execution_id, status="skipped", error_message=skipped_reason)
+            return "", {"provider_code": provider_code, "prompt_code": prompt_code,
+                        "summary_text": "", "skipped": True, "skipReason": skipped_reason}
+
+        provider = AiProviderDao.get_ai_provider_by_code(db, provider_code)
+        prompt_template = AiPromptTemplateService.get_prompt_template_texts_by_codes(db, [prompt_code])[0]
+        system_prompt = AiPromptTemplateService.render_prompt_text(
+            prompt_template["promptContent"],
+            {"content": context_text},
+        )
+        user_prompt = "请根据以上工单信息输出一句话总结，不要输出任何解释。"
+        execution_id = cls._write_execution_record(
+            execution_data=cls._build_execution_payload(
+                task_type="ticket_status_summary",
+                task_name="工单状态总结",
+                source_type=source_type,
+                source_id=source_id,
+                source_ref=source_ref,
+                provider_code=provider_code,
+                prompt_code=prompt_code,
+                model_name=model_name or str(getattr(provider, "default_model", "") or "").strip() or None,
+                base_url=str(getattr(provider, "base_url", "") or "").strip() or None,
+                request_payload={**request_payload, "systemPrompt": system_prompt, "userPrompt": user_prompt},
+                status="running",
+                created_by_name=current_user_name,
+            ),
+        )
+        try:
+            raw_text, token_usage = cls._call_model_api(
+                provider=provider,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                temperature=0.2,
+                model_name=model_name if model_name else None,
+            )
+            # 一句话总结：压平换行，防止模型输出多段文本破坏展示位
+            summary_text = str(raw_text or "").strip().replace("\r", " ").replace("\n", " ").strip()
+            cls._finish_execution_record(
+                db,
+                execution_id,
+                status="success",
+                response_text=summary_text,
+                response_payload={"summaryText": summary_text, "triggerStatus": trigger_status},
+                token_usage=token_usage,
+            )
+            return summary_text, {
+                "provider_code": provider_code,
+                "prompt_code": prompt_code,
+                "model_name": model_name,
+                "summary_text": summary_text,
+                "trigger_status": trigger_status,
+                "token_usage": token_usage,
+                "status": "success",
+            }
+        except Exception as exc:
+            logger.warning(
+                f"工单状态总结失败: source_id={source_id}, source_ref={source_ref or '-'}, error={exc}"
+            )
+            cls._finish_execution_record(db, execution_id, status="failed", error_message=str(exc))
+            return "", {"provider_code": provider_code, "prompt_code": prompt_code,
+                        "summary_text": "", "status": "failed", "error": str(exc)}
+
+    @staticmethod
+    def _build_status_summary_context(
+        *,
+        ticket,
+        comments: list[str],
+        max_input_chars: int = 12000,
+    ) -> str:
+        """
+        构建状态总结的模型输入上下文，超出长度上限时按优先级截断（评论优先丢弃尾部）。
+
+        长度护栏参照 AI 分析链路的超长教训：描述+全部评论可能极长，直接下发易触发
+        上游 429 或超时；截断顺序为 评论尾部 -> 描述尾部，标题/根因/解决方案保留完整。
+        :param ticket: 工单数据库对象
+        :param comments: 评论上下文行
+        :param max_input_chars: 输入总长度上限（字符）
+        :return: 截断后的上下文文本
+        """
+        title_text = str(getattr(ticket, "title", "") or "").strip()
+        description_text = str(getattr(ticket, "description", "") or "").strip()
+        root_cause_text = str(getattr(ticket, "root_cause", "") or "").strip()
+        solution_text = str(getattr(ticket, "solution", "") or "").strip()
+        ticket_no = str(getattr(ticket, "ticket_no", "") or "").strip()
+        status_value = str(getattr(ticket, "status", "") or "").strip()
+
+        def _truncate(text: str, limit: int) -> str:
+            text = str(text or "").strip()
+            if limit <= 0 or len(text) <= limit:
+                return text
+            return text[:limit] + f"...(已截断，原文共{len(text)}字)"
+
+        # 先给非评论部分预留空间，评论用剩余额度；不够时再收缩描述
+        fixed_sections = [
+            f"工单编号：{ticket_no or '-'}",
+            f"当前状态：{status_value or '-'}",
+            f"工单标题：{title_text or '-'}",
+            f"根因：{_truncate(root_cause_text, 2000) or '-'}",
+            f"解决方案：{_truncate(solution_text, 2000) or '-'}",
+        ]
+        comments_chars = sum(len(line) for line in comments)
+        fixed_chars = sum(len(item) for item in fixed_sections) + 20
+        desc_budget = max(int(max_input_chars) - fixed_chars - comments_chars, 1000)
+        description_text = _truncate(description_text, desc_budget)
+        sections = [
+            *fixed_sections[:3],
+            f"工单描述：\n{description_text or '-'}",
+            *fixed_sections[3:],
+        ]
+        if comments:
+            comment_budget = max(int(max_input_chars) - sum(len(item) for item in sections) - 20, 500)
+            kept_comments: list[str] = []
+            used = 0
+            for line in comments:
+                if used + len(line) + 1 > comment_budget:
+                    kept_comments.append("...(更多评论已截断)")
+                    break
+                kept_comments.append(line)
+                used += len(line) + 1
+            sections.append("处理过程与评论：\n" + "\n".join(kept_comments))
+        else:
+            sections.append("处理过程与评论：-")
+        return "\n\n".join(sections)
+
+    @classmethod
     def classify_ticket_statistics(
         cls,
         db: Session,

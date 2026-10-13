@@ -3,10 +3,20 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-10-09
+updated: 2026-10-13
 ---
 
 # 操作日志
+
+## [2026-10-13] FEATURE | 工单状态一句话总结（自动触发 + 手动批量生成）
+
+- 背景：需要工单流转到指定状态（默认关闭）后自动生成"这是什么问题、怎么解决"的一句话总结供人快速了解；评审确认面向人读、不做统计维度，保留手动批量生成。
+- 方案：新增子服务 `ticket/service/ai/ticket_status_summary_service.py`（触发判断 `is_auto_summary_triggered_for_sync` / 自动入口 `run_status_change_summary` / 生成落库 `generate_summary` / 批量 `generate_for_tickets`，单次上限 100 逐单独立会话失败隔离）；轻量 AI 新增 `summarize_ticket_status`（输入=标题+描述+根因+方案+最近30条评论，`maxInputChars` 默认 12000 超长按评论尾部→描述尾部截断，支持手动 override Provider/模型/提示词与跳过总开关）；落库=extra_data.status_summary(+meta) + TicketSnapshot(source_type=status_summary) + 消息流 status_summary 记录 + TICKET_UPDATED 事件，无新表无主表新列。
+- 触发链：手动流转 `change_ticket_status` 副作用区 `_run_status_change_ai_summary`（与 AI 分类同点）；同步延后/非延后链路在分类后各挂一处；手动接口 `POST /ticket/status-summary/generate` + `GET /ticket/{id}/status-summary`（权限 `ticket:statussummary:generate`，perms.py 注册）。
+- 配置：`ticket.sync.automation.statusSummaryConfig`（enabled 默认关 / runOnStatusChange 默认开 / statusChangeTriggerStatuses 默认 [closed] / regenerateOnReTrigger 默认 true / maxInputChars 12000），`TicketSyncAiConfigService.SECTION_DEFAULTS` + 归一化支持列表/数值字段；默认提示词模板 `ticket_status_summary_default`（sys_ai_prompt_template 种子，category=common）。
+- 前端：同步自动化页新增「④b 工单状态总结」卡片；详情概览"状态总结"行（展示+生成/重新生成）；列表工具栏「批量生成总结」。详情返回经 `_decorate_ticket_item` 透出 statusSummary/statusSummaryMeta。
+- 验证：改动文件 ruff 全过（modules/ticket 存量 36 告警均在未改动文件）；导入链/路由/配置归一化/触发判断 5 断言/上下文截断验证通过；回归 ai_finalize_scene+ai_extract_safety 35、mapping_boundary 60、config 类 117、job_doc_contracts 10、no_defer 1 全过；前端 vite build:prod 成功。
+- 边界：触发时异步评论（群消息转评论/多维表格记录评论）可能未到齐，可手动重新生成；生产部署需权限注册+重启加载配置段与模板种子。文档：`web/public/docs/ticket-sync-automation.md` 5.1 节、`web/public/docs/changelog/2026-10-13-ticket-status-summary.md`。
 
 ## [2026-10-09] FIX | 定时任务锁续租 + 外部同步插入撞唯一键幂等兜底
 

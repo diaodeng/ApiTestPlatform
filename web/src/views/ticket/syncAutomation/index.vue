@@ -423,6 +423,144 @@
           <el-card shadow="never" class="config-card mt16">
             <template #header>
               <div class="card-header">
+                <span>④b 工单状态总结</span>
+                <el-tag type="warning" effect="plain">流转到指定状态后生成一句话总结</el-tag>
+              </div>
+            </template>
+
+            <el-form :model="form.statusSummaryConfig" label-width="150px">
+              <el-row :gutter="16">
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="启用状态总结">
+                    <el-switch
+                      v-model="form.statusSummaryConfig.enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="状态变更触发">
+                    <el-switch
+                      v-model="form.statusSummaryConfig.runOnStatusChange"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-form-item label="触发状态">
+                    <el-select
+                      v-model="form.statusSummaryConfig.statusChangeTriggerStatuses"
+                      placeholder="选择流转到哪些状态后生成总结，可多选，默认关闭"
+                      multiple
+                      filterable
+                      clearable
+                      style="width: 100%"
+                    >
+                      <el-option
+                        v-for="item in workflowStatusOptions"
+                        :key="item.value"
+                        :label="item.label"
+                        :value="item.value"
+                      />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="重复生成">
+                    <el-switch
+                      v-model="form.statusSummaryConfig.regenerateOnReTrigger"
+                      inline-prompt
+                      active-text="允许"
+                      inactive-text="跳过"
+                    />
+                    <div class="mapping-desc" style="font-size: 12px">
+                      工单再次流转到触发状态（如关闭后重开再关闭）时是否重新总结；关闭时已有总结的工单跳过
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="输入长度上限">
+                    <el-input-number
+                      v-model="form.statusSummaryConfig.maxInputChars"
+                      :min="2000"
+                      :max="100000"
+                      :step="1000"
+                      controls-position="right"
+                      style="width: 100%"
+                    />
+                    <div class="mapping-desc" style="font-size: 12px">
+                      描述与评论拼接后的总字符上限，超长时按评论尾部→描述尾部顺序截断
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="Provider 编码">
+                    <el-select
+                      v-model="form.statusSummaryConfig.providerCode"
+                      placeholder="请选择状态总结 Provider"
+                      filterable
+                      clearable
+                      style="width: 100%"
+                      @change="handleProviderModelChange('statusSummaryConfig', $event)"
+                    >
+                      <el-option
+                        v-for="item in lightProviderOptions"
+                        :key="item.providerCode"
+                        :label="formatProviderOptionLabel(item)"
+                        :value="item.providerCode"
+                      />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="模型">
+                    <el-select
+                      v-model="form.statusSummaryConfig.modelName"
+                      placeholder="留空使用Provider默认模型"
+                      filterable
+                      clearable
+                      style="width: 100%"
+                      :disabled="!form.statusSummaryConfig.providerCode"
+                    >
+                      <el-option
+                        v-for="item in lightModelOptionsMap[form.statusSummaryConfig.providerCode] ||
+                        []"
+                        :key="item.modelId"
+                        :label="item.displayName || item.modelId"
+                        :value="item.modelId"
+                      />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="提示词编码">
+                    <el-select
+                      v-model="form.statusSummaryConfig.promptCode"
+                      placeholder="请选择状态总结提示词"
+                      filterable
+                      clearable
+                      style="width: 100%"
+                    >
+                      <el-option
+                        v-for="item in promptOptions"
+                        :key="item.templateCode || item.value"
+                        :label="formatPromptOptionLabel(item)"
+                        :value="item.templateCode || item.value"
+                      />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+              </el-row>
+            </el-form>
+          </el-card>
+
+          <el-card shadow="never" class="config-card mt16">
+            <template #header>
+              <div class="card-header">
                 <span>⑤ 工单翻译</span>
                 <el-tag type="warning" effect="plain">参数配置；场景开关见顶部总表</el-tag>
               </div>
@@ -5259,6 +5397,7 @@
       'aiSyncExtract',
       'translateConfig',
       'titleSummaryConfig',
+      'statusSummaryConfig',
       'knowledgeConfig',
       'aiClassification',
       'summaryReport',

@@ -116,6 +116,7 @@ MENU_DEFS: tuple[MenuConfig, ...] = (
     F("ticket.ticket.query", "工单详情", "ticket.ticket", "ticket:ticket:query", 4),
     F("ticket.ticket.assign", "工单指派", "ticket.ticket", "ticket:ticket:assign", 5),
     F("ticket.ticket.status", "状态流转", "ticket.ticket", "ticket:ticket:status", 6),
+    F("ticket.statussummary.generate", "状态总结生成", "ticket.ticket", "ticket:statussummary:generate", 6),
     F("ticket.ticket.timeline", "工单时间线", "ticket.ticket", "ticket:ticket:timeline", 7),
     F("ticket.ticket.import", "工单导入", "ticket.ticket", "ticket:ticket:import", 8),
     F("ticket.ticket.export", "工单导出", "ticket.ticket", "ticket:ticket:export", 9),

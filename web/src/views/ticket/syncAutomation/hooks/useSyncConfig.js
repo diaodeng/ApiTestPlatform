@@ -357,6 +357,16 @@ export function useSyncConfig(proxy) {
         modelName: '',
         promptCode: 'ticket_title_summary_default',
       },
+      statusSummaryConfig: {
+        enabled: false,
+        providerCode: '',
+        modelName: '',
+        promptCode: 'ticket_status_summary_default',
+        runOnStatusChange: true,
+        statusChangeTriggerStatuses: ['closed'],
+        regenerateOnReTrigger: true,
+        maxInputChars: 12000,
+      },
       knowledgeConfig: {
         enabled: false,
         providerCode: '',
@@ -903,6 +913,20 @@ export function useSyncConfig(proxy) {
       promptCode: knowledgeConfig.promptCode || 'ticket_knowledge_extract_default',
     }
 
+    const statusSummaryConfig = payload.statusSummaryConfig || {}
+    form.statusSummaryConfig = {
+      enabled: Boolean(statusSummaryConfig.enabled),
+      providerCode: statusSummaryConfig.providerCode || '',
+      modelName: statusSummaryConfig.modelName || '',
+      promptCode: statusSummaryConfig.promptCode || 'ticket_status_summary_default',
+      runOnStatusChange: statusSummaryConfig.runOnStatusChange !== false,
+      statusChangeTriggerStatuses: Array.isArray(statusSummaryConfig.statusChangeTriggerStatuses)
+        ? statusSummaryConfig.statusChangeTriggerStatuses.map((item) => String(item || '').trim()).filter(Boolean)
+        : ['closed'],
+      regenerateOnReTrigger: statusSummaryConfig.regenerateOnReTrigger !== false,
+      maxInputChars: Number(statusSummaryConfig.maxInputChars) > 0 ? Number(statusSummaryConfig.maxInputChars) : 12000,
+    }
+
     const automationConfig = payload.automationConfig || {}
     form.automationConfig = {
       autoIdentifyOnExternalSync: Boolean(automationConfig.autoIdentifyOnExternalSync),
@@ -1385,6 +1409,18 @@ export function useSyncConfig(proxy) {
         providerCode: String(payload.knowledgeConfig?.providerCode || '').trim(),
         modelName: String(payload.knowledgeConfig?.modelName || '').trim(),
         promptCode: String(payload.knowledgeConfig?.promptCode || '').trim() || 'ticket_knowledge_extract_default',
+      }
+      payload.statusSummaryConfig = {
+        enabled: Boolean(payload.statusSummaryConfig?.enabled),
+        providerCode: String(payload.statusSummaryConfig?.providerCode || '').trim(),
+        modelName: String(payload.statusSummaryConfig?.modelName || '').trim(),
+        promptCode: String(payload.statusSummaryConfig?.promptCode || '').trim() || 'ticket_status_summary_default',
+        runOnStatusChange: payload.statusSummaryConfig?.runOnStatusChange !== false,
+        statusChangeTriggerStatuses: Array.isArray(payload.statusSummaryConfig?.statusChangeTriggerStatuses)
+          ? Array.from(new Set(payload.statusSummaryConfig.statusChangeTriggerStatuses.map((item) => String(item || '').trim()).filter(Boolean)))
+          : ['closed'],
+        regenerateOnReTrigger: payload.statusSummaryConfig?.regenerateOnReTrigger !== false,
+        maxInputChars: Math.max(Number(payload.statusSummaryConfig?.maxInputChars) || 12000, 2000),
       }
       payload.automationConfig = {
         autoIdentifyOnExternalSync: Boolean(payload.automationConfig?.autoIdentifyOnExternalSync),

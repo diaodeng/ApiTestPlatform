@@ -161,6 +161,7 @@ class TicketSyncConfigService:
             "translateConfig": cls.default_translate_config(),
             "titleSummaryConfig": cls.default_title_summary_config(),
             "knowledgeConfig": cls.default_knowledge_config(),
+            "statusSummaryConfig": cls.default_status_summary_config(),
             "automationConfig": cls.default_automation_config(),
             "automationNotification": cls.default_automation_notification_config(),
             "automationScope": TicketAutomationScopeService.default_config(),
@@ -250,6 +251,15 @@ class TicketSyncConfigService:
         :return: 知识提炼配置默认值。
         """
         return TicketSyncAiConfigService.default_section("knowledgeConfig")
+
+    @classmethod
+    def default_status_summary_config(cls) -> dict[str, Any]:
+        """
+        构建工单状态总结默认配置。
+
+        :return: 状态总结配置默认值。
+        """
+        return TicketSyncAiConfigService.default_section("statusSummaryConfig")
 
     # --- 自动化默认配置 ---
 
@@ -1729,6 +1739,9 @@ class TicketSyncConfigService:
         )
         merged["knowledgeConfig"] = TicketSyncAiConfigService.normalize_section(
             "knowledgeConfig", merged.get("knowledgeConfig")
+        )
+        merged["statusSummaryConfig"] = TicketSyncAiConfigService.normalize_section(
+            "statusSummaryConfig", merged.get("statusSummaryConfig")
         )
 
         automation_config = merged.get("automationConfig") if isinstance(merged.get("automationConfig"), dict) else {}

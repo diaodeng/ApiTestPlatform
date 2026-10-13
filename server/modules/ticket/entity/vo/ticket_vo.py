@@ -1204,6 +1204,19 @@ class TicketStatisticsExcludeModel(BaseModel):
     reason: str | None = Field(default=None, description="操作原因，写入工单事件供审计")
 
 
+class TicketStatusSummaryGenerateModel(BaseModel):
+    """
+    工单一句话总结手动生成请求模型。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    ticket_ids: list[str] = Field(description="工单ID列表；BIGINT 主键以字符串传递避免前端精度丢失")
+    provider_code: str | None = Field(default=None, description="可选覆盖 Provider 编码；留空使用状态总结配置")
+    model_name: str | None = Field(default=None, description="可选覆盖模型名称；留空使用状态总结配置")
+    prompt_code: str | None = Field(default=None, description="可选覆盖提示词编码；留空使用状态总结配置")
+
+
 class TicketStatisticsSnapshotRebuildModel(BaseModel):
     """
     工单统计快照重算请求模型。

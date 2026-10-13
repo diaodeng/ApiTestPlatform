@@ -104,6 +104,7 @@ graph TD
 - 自动化结果通知：`TicketSyncAutomationService` 读取 `ticket.sync.automation.automationNotification` 并在自动化启动时快照到 `ticket.extra_data.ticket_automation.notifyConfig` 和自动日志任务。`TicketNotifyService` 统一渲染工单、商家、门店、阶段、状态和原因变量，日志拉取与 AI 分析的成功、失败或跳过结果均可按成功/失败开关投递到既有推送配置。
 - 问题实例归因：`service/issue/TicketIssueService` 承接 Issue 创建、绑定、解绑、相似工单确认和影响工单数刷新；`TicketRelationService` 只维护补充关系。
 - 项目版本中心：`service/core/TicketVersionService` 承接版本主数据、候选版本、发布事实和工单版本关联；AI 仓库映射只维护仓库和分支配置。
+- 状态一句话总结（2026-10-13 起）：`service/ai/TicketStatusSummaryService` 面向"给人看"场景，工单流转到 `statusSummaryConfig.statusChangeTriggerStatuses`（默认 [closed]）后用轻量 AI 基于标题/描述/根因/方案/最近 30 条评论生成一句话总结；落库 `extra_data.status_summary(+meta)` + `TicketSnapshot(source_type=status_summary)` + 消息流，**不加主表字段、不参与统计口径**。触发三入口：手动流转副作用区（与 AI 分类同点）、外部同步状态变化（延后/非延后两处）、手动接口 `POST /ticket/status-summary/generate`（单条+批量统一，单次上限 100，权限 `ticket:statussummary:generate`，手动链路跳过总开关、可覆盖 Provider/模型/提示词）。超长输入按"评论尾部→描述尾部"截断（`maxInputChars` 默认 12000）；重复生成由 `regenerateOnReTrigger` 控制，历史版本在快照回溯。默认提示词模板 `ticket_status_summary_default`。
 
 ## 问题实例关联与批量归因
 

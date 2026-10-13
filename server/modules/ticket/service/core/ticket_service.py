@@ -54,6 +54,7 @@ from modules.ticket.service.ai.ticket_light_ai_service import TicketLightAiServi
 from modules.ticket.service.ai.ticket_prompt_service import TicketPromptService
 from modules.ticket.service.ai.ticket_similarity_case_service import TicketSimilarityCaseService
 from modules.ticket.service.ai.ticket_similarity_query_service import TicketSimilarityQueryService
+from modules.ticket.service.ai.ticket_status_summary_service import TicketStatusSummaryService
 from modules.ticket.service.ai.ticket_vector_refresh_service import TicketVectorRefreshService
 from modules.ticket.service.collaboration.ticket_comment_core_service import TicketCommentCoreService
 from modules.ticket.service.collaboration.ticket_message_sync_service import TicketMessageSyncService
@@ -533,6 +534,10 @@ class TicketService:
         item["aiTranslationProviderCode"] = (extra_data or {}).get("ai_translation_provider_code") or ""
         item["aiTranslationPromptCode"] = (extra_data or {}).get("ai_translation_prompt_code") or ""
         item["syncSummary"] = sync_summary
+        # 一句话总结（给人看）：从扩展字段透出，未生成时为空
+        summary_meta = (extra_data or {}).get("status_summary_meta")
+        item["statusSummary"] = str((extra_data or {}).get("status_summary") or "")
+        item["statusSummaryMeta"] = summary_meta if isinstance(summary_meta, dict) else None
         return item
 
     @classmethod
@@ -1854,6 +1859,13 @@ class TicketService:
                 to_status=str(status_object.to_status or "").strip(),
                 current_user=current_user,
             )
+            cls._run_status_change_ai_summary(
+                query_db,
+                ticket_id=ticket_id,
+                from_status=str(ticket.status or "").strip(),
+                to_status=str(status_object.to_status or "").strip(),
+                current_user=current_user,
+            )
             return CrudResponseModel(is_success=True, message="状态流转成功")
         except Exception:
             query_db.rollback()
@@ -1939,6 +1951,44 @@ class TicketService:
             query_db.rollback()
             logger.warning(
                 f"工单[{ticket_id}]状态变更AI分类失败: from_status={from_status or '-'}, "
+                f"to_status={to_status or '-'}, error={exc}"
+            )
+
+    @classmethod
+    def _run_status_change_ai_summary(
+        cls,
+        query_db: Session,
+        *,
+        ticket_id: int,
+        from_status: str,
+        to_status: str,
+        current_user: CurrentUserModel,
+    ) -> None:
+        """
+        状态流转完成后按配置触发一句话总结。
+
+        与 AI 分类触发同构：只在 `ticket.sync.automation.statusSummaryConfig`
+        开启状态变更触发且目标状态命中配置列表时执行。评论可能在状态变更后
+        仍在异步同步中，因此总结按"当前已入库内容"生成，重开再关闭等再次命中
+        触发状态时会按重复生成配置重新总结。
+        :param query_db: 数据库会话。
+        :param ticket_id: 工单ID。
+        :param from_status: 原状态。
+        :param to_status: 目标状态。
+        :param current_user: 当前登录用户。
+        :return: 无。
+        """
+        try:
+            TicketStatusSummaryService.run_status_change_summary(
+                query_db,
+                ticket_id=ticket_id,
+                from_status=from_status,
+                to_status=to_status,
+                current_user=current_user,
+            )
+        except Exception as exc:
+            logger.warning(
+                f"工单[{ticket_id}]状态变更AI总结触发失败: from_status={from_status or '-'}, "
                 f"to_status={to_status or '-'}, error={exc}"
             )
 

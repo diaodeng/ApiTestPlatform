@@ -434,6 +434,20 @@
           </el-button>
         </el-col>
         <el-col :span="1.5">
+          <el-tooltip content="对选中工单用轻量AI生成一句话总结，覆盖已有总结（历史保留在快照）" placement="top">
+            <el-button
+              plain
+              icon="Document"
+              :disabled="selectedTicketRows.length === 0"
+              :loading="statusSummaryBatchLoading"
+              @click="handleBatchStatusSummary"
+              v-hasPermi="['ticket:statussummary:generate']"
+            >
+              批量生成总结
+            </el-button>
+          </el-tooltip>
+        </el-col>
+        <el-col :span="1.5">
           <el-button
             plain
             icon="TrendCharts"
@@ -1764,6 +1778,7 @@
     updateTicket,
   } from '@/api/ticket/ticket';
   import { excludeTicketsFromStatistics, includeTicketsInStatistics } from '@/api/ticket/ticket';
+  import { generateTicketStatusSummary } from '@/api/ticket/ticket';
   import {
     getLogPullStatusTagType,
     getOptionLabel,
@@ -2145,6 +2160,51 @@
         });
       })
       .catch(() => {});
+  }
+
+  // 批量生成一句话总结进行中标记
+  const statusSummaryBatchLoading = ref(false);
+
+  /**
+   * 批量生成选中工单的一句话总结。
+   * 逐单调用轻量 AI，结果按单反馈；已有总结会被覆盖，历史版本保留在快照。
+   */
+  function handleBatchStatusSummary() {
+    const rows = selectedTicketRows.value || [];
+    if (!rows.length) {
+      proxy.$modal.msgWarning('请先选择需要生成总结的工单');
+      return;
+    }
+    const ticketIds = rows.map((item) => String(item.ticketId ?? item.ticket_id ?? '')).filter(Boolean);
+    if (!ticketIds.length) {
+      proxy.$modal.msgWarning('选中的工单缺少ID，无法操作');
+      return;
+    }
+    proxy.$modal
+      .confirm(`确认对已选 ${ticketIds.length} 张工单生成一句话总结？已有总结将被覆盖（历史版本保留在快照中）。`)
+      .then(() => {
+        statusSummaryBatchLoading.value = true;
+        return generateTicketStatusSummary(ticketIds).then((response) => {
+          const result = response.data || {};
+          const successCount = Number(result.successCount || 0);
+          const failedCount = Number(result.failedCount || 0);
+          if (failedCount > 0) {
+            const firstFailed = (result.failedItems || [])[0];
+            proxy.$modal.alert(
+              `生成完成：成功 ${successCount} 张，失败 ${failedCount} 张` +
+                (firstFailed?.message ? `\n首个失败原因：${firstFailed.message}` : '')
+            );
+          } else {
+            proxy.$modal.msgSuccess(result.message || `成功生成 ${successCount} 张工单总结`);
+          }
+          selectedTicketRows.value = [];
+          getList();
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        statusSummaryBatchLoading.value = false;
+      });
   }
 
   function resetIssueBatchBindForm() {

@@ -421,6 +421,15 @@ class TicketSyncPostProcessService:
                     force_reclassify=force_reclassify,
                     enabled_by_scene=enabled_by_scene,
                 )
+            cls._run_sync_status_summary(
+                db,
+                ticket=ticket,
+                config=config,
+                previous_status=previous_status,
+                sync_scene=sync_scene,
+                ticket_no=sync_object.ticket_no,
+                current_user=current_user,
+            )
         except Exception as exc:
             logger.warning(f"外部工单同步延后自动分类失败: ticket_no={sync_object.ticket_no}, error={exc}")
 
@@ -662,6 +671,58 @@ class TicketSyncPostProcessService:
         if not stored_source_hash:
             return False
         return stored_source_hash == SyncUtil.text_sha256(normalized_source)
+
+    @classmethod
+    def _run_sync_status_summary(
+        cls,
+        db: Session,
+        *,
+        ticket,
+        config: dict[str, Any],
+        previous_status: str,
+        sync_scene: str,
+        ticket_no: str,
+        current_user,
+    ) -> None:
+        """
+        同步链路状态变化后按配置触发一句话总结。
+
+        外部推送/拉取把工单状态改到触发状态时，与 AI 分类同点触发；
+        失败仅记录日志，不阻断同步后处理主链。
+        :param db: 数据库会话。
+        :param ticket: 工单对象。
+        :param config: 同步自动化配置。
+        :param previous_status: 变更前状态。
+        :param sync_scene: 同步场景。
+        :param ticket_no: 业务工单号。
+        :param current_user: 当前用户上下文。
+        :return: 无。
+        """
+        from modules.ticket.service.ai.ticket_status_summary_service import TicketStatusSummaryService
+
+        try:
+            triggered, reason = TicketStatusSummaryService.is_auto_summary_triggered_for_sync(
+                config,
+                previous_status=str(previous_status or ""),
+                current_status=str(getattr(ticket, "status", "") or ""),
+            )
+            if not triggered:
+                logger.info(
+                    f"外部工单同步状态总结跳过: ticket_no={ticket_no or '-'}, "
+                    f"sync_scene={sync_scene}, reason={reason}"
+                )
+                return
+            TicketStatusSummaryService.generate_summary(
+                db,
+                ticket=ticket,
+                trigger_status=str(getattr(ticket, "status", "") or ""),
+                current_user=current_user,
+                source_type=f"{sync_scene}_status_change_auto_summary",
+                source_ref=ticket_no,
+            )
+            logger.info(f"外部工单同步状态总结完成: ticket_no={ticket_no or '-'}, sync_scene={sync_scene}")
+        except Exception as exc:
+            logger.warning(f"外部工单同步状态总结失败: ticket_no={ticket_no or '-'}, error={exc}")
 
     @classmethod
     def resolve_ai_classification_scene_for_sync_status(
