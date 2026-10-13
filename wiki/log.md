@@ -8,6 +8,25 @@ updated: 2026-10-13
 
 # 操作日志
 
+## [2026-10-13] FIX | 长连接通道 @用户占位符未还原（SDK Mention 模型对象未转 dict）
+
+- 触发：用户发现 INC00002117454 唯一一条长连接实时入库的评论 @用户显示为 `@_user_1` 原文，对账补录的评论 @用户 显示正常。
+- 根因：SDK 长连接事件 mentions 是 lark_oapi Mention **模型对象**（非 dict），`build_sdk_event_payload` 原样透传进事件体，下游 `_normalize_message_mentions` 及 `_extract_mention_*` 全部有 `isinstance(value, dict)` 守卫 → 模型对象全被跳过 → `attachments.mentions` 落库为空数组 → 占位符无法还原。存量 bug（非当日改造引入），违反该服务"事件体转纯 dict"设计原则。
+- 修复：`build_sdk_event_payload` 新增 `_normalize_sdk_mention`，SDK Mention 模型逐字段映射为 webhook 等价纯 dict（key/name/id.open_id/user_id/union_id/tenant_key）。单测全链路验证 `@_user_1 → @Eddie Chan`，80 项既有测试全过。
+- 数据修复：INC00002117454 那条已修复（飞书单条接口回查 mentions + 系统同款逻辑替换 content 占位符 + 同步更新 source_content_hash）。存量排查：6~10 月共 656 条同类占位符评论（mentions 与 content 均未还原，全部有 message_id 可反查修复），批量修复待用户确认。
+- 文档：`web/public/docs/changelog/2026-10-13-feishu-ws-dispatch-engine-loop-fix.md` 第 7 节。
+
+## [2026-10-13] FIX | 对账补历史扩展 + 评论时间毫秒字符串解析 + 非文本消息落库
+
+- 触发：用户三连问——对账最多补多久（是否只能 24h）？评论列表时间是入库时间还是消息真实时间？图片消息为什么没保存图片地址（原不支持还是回归）？
+- 实测：飞书 `im/v1/messages` 365 天窗口可正常返回（单群 365 天全量分页 2971 条，最老至应用入群起点 2026-06-05），24h 是代码护栏非飞书限制；`page_size=100`+超长窗口组合报 99992402，`page_size=50` 正常（现有代码默认 50 无碍）。
+- 改造一（补历史）：`MAX_LOOKBACK_MINUTES` 1440→43200（30天），窗口按单段 2000 条折算**分段循环**拉取（拆 `_reconcile_chat_messages` 复用），单群总量护栏 20000；生产 30 天窗口验证 `fetched=1505, created=788, failed=0`。
+- 改造二（评论时间）：入库链路本就优先取消息真实时间（`create_time=external_created_at or now`），但 `_parse_datetime_value` 不支持飞书 list 接口的**毫秒时间戳字符串**（`"1791888455261"`，字符串分支只走 fromisoformat 必败）→ 全部回退入库时间；补纯数字字符串分支。存量 2060 条评论按 source_record_id 回查飞书批量回填 `external_created_at`+`create_time`（限速 8/s）。
+- 改造三（非文本消息）：确认**原不支持**（非回归）——text/post 之外 msg_type=image 等被 `empty_message_id_or_text` 整条丢弃；同步/异步两版加 `NON_TEXT_MSG_TYPES`（image/file/media/audio/sticker）占位文本落评论（`[图片]` 等），原始 content JSON（image_key/file_key）存 `attachments.media_content`，不下载不存文件，后续可经 resources 接口现取现用临时链接。
+- 用户提出的"文档日期规则"（今天用当前时间/非今天只填日期 0 点）**未采纳实现**：飞书消息自带毫秒级真实时间戳，直接用真实时间比日期规则更准确；该规则仅适用于从文档提取日期的场景（多维表格记录评论已有 00:00:00 规则覆盖）。
+- 验证：ruff 全过；相关既有测试 80 项全过；30 天分段对账生产实测通过；回填脚本生产执行（幂等可重跑，NULL 标记跳过不阻塞）。
+- 文档：`web/public/docs/ticket/ticket-attachment-comments.md` 修复记录节、`web/public/docs/changelog/2026-10-13-feishu-ws-dispatch-engine-loop-fix.md` 第 4-6 节。
+
 ## [2026-10-13] FIX | 对账补录全部失败（发送人字段超长 + 单条失败毒化会话）
 
 - 触发：用户反馈定时对账执行后，工单 INC00002117454 群话题 10 条消息只补回最新 1 条，历史消息没有补回。

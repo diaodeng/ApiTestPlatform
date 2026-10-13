@@ -44,12 +44,51 @@ lark_oapi.ws.client - handle message failed ... err: processor not found, type: 
 
 **生产补录结果**（修复后手动重跑 24 小时窗口）：`fetched=116, missing=100, created=94, skipped=6, failed=0`；INC00002117454 话题 10 条消息全部补回，发送人（熊杰/李雪/龚浪/黄荣）均正确解析为真实姓名。
 
+### 4. 补历史消息能力扩展（时间窗放宽 + 分段循环）
+
+用户疑问：对账最多能补多久的数据？24 小时（1440 分钟）上限是代码护栏，非飞书限制——实测飞书 `im/v1/messages` 接口 365 天窗口可正常返回，且该群 365 天全量分页拉到 2971 条（最老至应用入群起点 2026-06-05）。
+
+**改造**：
+
+- `MAX_LOOKBACK_MINUTES` 从 1440（24h）放宽至 43200（30 天）；
+- 窗口内按**时间分段循环**拉取（每段时长按单段 2000 条上限折算），突破单次拉取条数上限；单群单任务总量护栏 20000 条；
+- 补录消息处理逻辑拆出 `_reconcile_chat_messages` 供分段循环复用。
+
+**生产验证**（30 天窗口单群）：`fetched=1505, missing=913, created=788, skipped=116, failed=0`，分段 10 段全部拉取成功。
+
+### 5. 评论时间改为飞书消息真实发送时间
+
+**根因**：入库链路本就设计为优先取消息真实时间（`create_time=external_created_at or now`），但 `_parse_datetime_value` 不支持飞书接口返回的**毫秒时间戳字符串**形态（`"1791888455261"`，字符串分支只走 `fromisoformat` 必然解析失败返回 None），全部回退为入库时间。
+
+**修复**：`_parse_datetime_value` 增加纯数字字符串分支（按秒/毫秒时间戳解析）。存量 2060 条已入库评论的 `external_created_at`/`create_time` 已按 source_record_id（message_id）回查飞书批量回填。
+
+### 6. 图片等非文本消息保留记录（原不支持，非回归）
+
+**确认**：图片消息此前就不支持——消息解析只处理 text/post 两类，`msg_type=image` 等无正文消息被 `empty_message_id_or_text` 拦截整条丢弃，图片信息从未保存过（不是功能回归）。
+
+**实现**（同步/异步两版同步改造）：
+
+- 非文本消息（image/file/media/audio/sticker）以占位文本落为评论：`[图片]`/`[文件]`/`[视频]`/`[音频]`/`[表情包]`；
+- 原始内容键（`image_key`/`file_key` 等 JSON）存评论 `attachments.media_content`，同时记录 `attachments.message_type`；
+- 系统不下载、不存储图片文件；后续如需展示，可凭 message_id + content key 经飞书 `im/v1/messages/:id/resources/:type` 换取临时下载链接（链接有有效期，须现取现用）。
+
+### 7. 长连接通道 @用户显示为占位符（`@_user_1`）
+
+**现象**：ws 长连接实时收到的评论，正文里的 @用户 显示为 `@_user_1` 原文（如 INC00002117454 的 19:36 那条），对账补录通道的评论 @用户 显示正常。
+
+**根因**：SDK 长连接事件的 `mentions` 是 lark_oapi 的 **Mention 模型对象**（非 dict），`build_sdk_event_payload` 把它们原样放进事件 dict 透传，而下游 mentions 归一化全部有 `isinstance(value, dict)` 守卫——模型对象被全部跳过，`attachments.mentions` 落库为空数组，正文 `@_user_1` 占位符无法还原。这违反了该服务"事件体转纯 dict"的自身设计原则（存量 bug，非本次改造引入）。
+
+**修复**：`build_sdk_event_payload` 新增 `_normalize_sdk_mention`，把 SDK Mention 模型对象逐字段映射为 webhook 等价纯 dict（key/name/id.open_id/user_id/union_id/tenant_key）后再放入事件体。单测验证 `@_user_1 → @Eddie Chan` 全链路替换成功，80 项既有测试全过。
+
+**数据修复**：INC00002117454 那条已按系统同款替换逻辑修复（mentions 回填 + content 占位符替换 + content_hash 同步更新）。存量排查发现历史各月份（6月~10月）共 **656 条**评论存在同样问题（mentions 与 content 均为占位符形态，全部有 message_id 可反查飞书修复）——因涉及批量改写正文，待确认后单独执行。
+
 ## 变更文件
 
 - `server/config/database.py` — 引擎构建函数公开化（`build_async_engine`）
 - `server/modules/ticket/service/collaboration/ticket_feishu_event_dispatch_service.py` — 专属引擎修复
 - `server/modules/ticket/service/collaboration/ticket_feishu_event_listener_service.py` — reaction 事件处理器注册
-- `server/modules/ticket/service/collaboration/ticket_feishu_message_reconcile_service.py` — 对账 sender 提取修复 + 单条失败回滚隔离
+- `server/modules/ticket/service/collaboration/ticket_feishu_message_reconcile_service.py` — 对账 sender 提取修复 + 单条失败回滚隔离 + 分段循环
+- `server/modules/ticket/service/collaboration/ticket_message_sync_service.py` — 毫秒字符串时间解析修复 + 非文本消息占位落库（同步/异步两版）
 - `server/tests/test_ticket_feishu_event_dispatch_engine.py` — 新增回归测试
 - `web/public/docs/ticket/ticket-attachment-comments.md` — 用户说明同步
 

@@ -25,6 +25,17 @@ class TicketMessageSyncService:
     """
 
     SOURCE_TYPE_FEISHU_THREAD = "feishu_thread"
+
+    # 非文本消息类型：无正文但需保留评论记录（文本用占位标识，原始内容键存 attachments）。
+    # 2026-10-13 起支持，此前这些消息因无文本被 empty_message_id_or_text 拦截整条丢弃
+    NON_TEXT_MSG_TYPES = {"image", "file", "media", "audio", "sticker"}
+    NON_TEXT_MSG_TYPE_LABELS = {
+        "image": "[图片]",
+        "file": "[文件]",
+        "media": "[视频]",
+        "audio": "[音频]",
+        "sticker": "[表情包]",
+    }
     META_KEY = "external_sync"
 
     @classmethod
@@ -41,6 +52,39 @@ class TicketMessageSyncService:
         return getattr(target, name, default)
 
     @classmethod
+    @classmethod
+    def _normalize_sdk_mention(cls, value: Any) -> dict[str, Any]:
+        """
+        将 SDK Mention 模型对象转换为 webhook 等价的纯 dict（公开链路均可按 dict 消费）。
+
+        实现过程：
+        - SDK 长连接事件的 mentions 是 lark_oapi Mention 模型对象（非 dict），
+          直接透传会被下游 _normalize_message_mentions 的 isinstance(value, dict)
+          守卫全部跳过，导致 @占位符不还原（2026-10-13 生产实锤：ws 通道评论
+          显示 @_user_1 原文）；
+        - webhook 事件 mentions 形态为 {"key", "name", "id": {"open_id", "user_id", "union_id"}}，
+          模型对象按 attribute_map/属性名逐字段映射为该形态。
+
+        :param value: SDK Mention 模型对象
+        :return: webhook 等价 dict；非模型对象返回空 dict
+        """
+        if isinstance(value, dict):
+            return value
+        key = str(cls._safe_getattr(value, "key", "") or "").strip()
+        if not key:
+            return {}
+        raw_id = cls._safe_getattr(value, "id", None)
+        return {
+            "key": key,
+            "name": str(cls._safe_getattr(value, "name", "") or ""),
+            "id": {
+                "open_id": str(cls._safe_getattr(raw_id, "open_id", "") or ""),
+                "user_id": str(cls._safe_getattr(raw_id, "user_id", "") or ""),
+                "union_id": str(cls._safe_getattr(raw_id, "union_id", "") or ""),
+            },
+            "tenant_key": str(cls._safe_getattr(value, "tenant_key", "") or ""),
+        }
+
     def build_sdk_event_payload(cls, sdk_event: Any) -> dict[str, Any]:
         """
         将飞书官方 SDK 长连接事件转换为 webhook 等价事件体（公开方法，供派发服务在
@@ -54,6 +98,15 @@ class TicketMessageSyncService:
         sender_id = cls._safe_getattr(sender, "sender_id", None)
         message = cls._safe_getattr(event_data, "message", None)
         message_mentions = cls._safe_getattr(message, "mentions", [])
+        # SDK 事件 mentions 是模型对象，必须转为纯 dict（纯内存事件体原则，
+        # 且下游 mentions 归一化只认 dict 形态）
+        normalized_mentions = [
+            normalized
+            for normalized in (
+                cls._normalize_sdk_mention(item) for item in (message_mentions or [])
+            )
+            if normalized
+        ]
         return {
             "schema": cls._safe_getattr(sdk_event, "schema", ""),
             "header": {
@@ -85,7 +138,7 @@ class TicketMessageSyncService:
                     "chat_type": cls._safe_getattr(message, "chat_type", ""),
                     "message_type": cls._safe_getattr(message, "message_type", ""),
                     "content": cls._safe_getattr(message, "content", ""),
-                    "mentions": message_mentions if isinstance(message_mentions, list) else [],
+                    "mentions": normalized_mentions,
                 },
             },
         }
@@ -358,8 +411,13 @@ class TicketMessageSyncService:
     def _parse_datetime_value(cls, value: Any) -> datetime | None:
         """
         解析飞书事件时间。
-        :param value: 秒/毫秒时间戳、datetime 或字符串
+        :param value: 秒/毫秒时间戳、毫秒时间戳字符串、datetime 或 ISO 字符串
         :return: datetime；解析失败返回 None
+
+        注意：飞书 list 接口返回的 create_time 是毫秒时间戳**字符串**
+        （如 "1791888455261"），纯字符串分支此前只走 fromisoformat 必然
+        解析失败返回 None，导致补录评论时间全部回退为入库时间
+        （2026-10-13 生产实锤）。此处先尝试纯数字字符串转时间戳。
         """
         if isinstance(value, datetime):
             return value
@@ -376,6 +434,15 @@ class TicketMessageSyncService:
         text = str(value or "").strip()
         if not text:
             return None
+        # 纯数字字符串：按秒/毫秒时间戳解析（飞书 list 接口 create_time 形态）
+        if text.isdigit():
+            try:
+                timestamp = float(text)
+                if timestamp > 10_000_000_000:
+                    timestamp = timestamp / 1000
+                return datetime.fromtimestamp(timestamp)
+            except Exception:
+                return None
         try:
             return datetime.fromisoformat(text.replace("Z", "+00:00")).replace(tzinfo=None)
         except Exception:
@@ -487,6 +554,33 @@ class TicketMessageSyncService:
         if resolved_name:
             return resolved_name
         return event_name
+
+    @classmethod
+    def _extract_media_content(cls, message: dict[str, Any]) -> str:
+        """
+        提取非文本消息的原始内容键（不下载文件、不换取链接）。
+
+        实现过程：飞书 image/file/media/audio/sticker 消息的 content JSON
+        形如 {"image_key": "img_v2_xxx"} / {"file_key": "file_v2_xxx"}，
+        原样返回该 JSON 字符串存 attachments.media_content；
+        后续可按 message_id + content key 经 im/v1/messages/:id/resources/:type
+        换取临时下载链接（链接有有效期，须现取现用）。
+
+        :param message: 事件体 message 字典
+        :return: content JSON 字符串；解析失败返回空字符串
+        """
+        raw_content = message.get("content")
+        if raw_content in (None, ""):
+            return ""
+        if isinstance(raw_content, str):
+            try:
+                parsed = json.loads(raw_content)
+                return json.dumps(parsed, ensure_ascii=False) if isinstance(parsed, dict) else ""
+            except Exception:
+                return ""
+        if isinstance(raw_content, dict):
+            return json.dumps(raw_content, ensure_ascii=False)
+        return ""
 
     @classmethod
     def _extract_message_text(cls, message: dict[str, Any]) -> str:
@@ -1056,6 +1150,10 @@ class TicketMessageSyncService:
         parent_id = str(message.get("parent_id") or message.get("parentId") or "").strip()
         text_bundle = cls._extract_message_text_bundle(message)
         text = str(text_bundle.get("text") or "").strip()
+        # 非文本消息（image/file/media 等）无正文但需保留记录，语义与异步版一致
+        msg_type = str(message.get("message_type") or message.get("messageType") or "").strip()
+        if not text and msg_type in cls.NON_TEXT_MSG_TYPES:
+            text = cls.NON_TEXT_MSG_TYPE_LABELS.get(msg_type, f"[{msg_type}]")
         if not message_id or not text:
             return {"skipped": True, "reason": "empty_message_id_or_text"}
 
@@ -1108,6 +1206,10 @@ class TicketMessageSyncService:
                     "mentions": text_bundle.get("mentions") or [],
                     "content_segments": text_bundle.get("segments") or [],
                     "raw_content_text": text_bundle.get("rawText") or "",
+                    # 非文本消息保留消息类型与原始内容键（image_key/file_key 等），
+                    # 不下载文件，后续可按需经 resources 接口换取临时链接
+                    "message_type": msg_type,
+                    "media_content": cls._extract_media_content(message),
                 },
                 is_internal=False,
             )
@@ -1195,6 +1297,13 @@ class TicketMessageSyncService:
         parent_id = str(message.get("parent_id") or message.get("parentId") or "").strip()
         text_bundle = cls._extract_message_text_bundle(message)
         text = str(text_bundle.get("text") or "").strip()
+        # 非文本消息（image/file/media 等）无正文但需保留记录：文本占位标识消息类型，
+        # 原始 message_key 存 attachments（2026-10-13 起，此前图片消息被整条丢弃）
+        msg_type = str(message.get("message_type") or message.get("messageType") or "").strip()
+        media_placeholder = ""
+        if not text and msg_type in cls.NON_TEXT_MSG_TYPES:
+            media_placeholder = cls.NON_TEXT_MSG_TYPE_LABELS.get(msg_type, f"[{msg_type}]")
+            text = media_placeholder
         if not message_id or not text:
             return {"skipped": True, "reason": "empty_message_id_or_text"}
 
@@ -1247,6 +1356,10 @@ class TicketMessageSyncService:
                     "mentions": text_bundle.get("mentions") or [],
                     "content_segments": text_bundle.get("segments") or [],
                     "raw_content_text": text_bundle.get("rawText") or "",
+                    # 非文本消息保留消息类型与原始内容键（image_key/file_key 等），
+                    # 不下载文件，后续可按需经 resources 接口换取临时链接
+                    "message_type": msg_type,
+                    "media_content": cls._extract_media_content(message),
                 },
                 is_internal=False,
             )
