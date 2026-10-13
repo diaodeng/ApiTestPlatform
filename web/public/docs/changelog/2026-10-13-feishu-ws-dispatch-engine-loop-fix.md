@@ -31,11 +31,25 @@ lark_oapi.ws.client - handle message failed ... err: processor not found, type: 
 
 **修复**：`ticket_feishu_event_listener_service.py` 注册 `register_p2_im_message_reaction_created_v1` 处理器（`_handle_reaction_event`），仅记录 debug 级日志（messageId/emoji/操作者），不参与业务；任何解析异常均吞掉，不阻塞 SDK 事件循环。当前业务不消费表情回复，注册空处理器只为消除报错噪音；未来若需基于表情做业务（如表情确认），在该处理器接入派发队列即可。
 
+### 3. 对账补录全部失败（发送人字段超长 + 单条失败毒化会话）
+
+用户现场（生产库）：工单 INC00002117454 话题 10 条消息只补回 1 条，其余历史消息始终没有补回。
+
+**根因**（两层叠加）：
+
+1. `TicketFeishuMessageReconcileService` 构造补录事件体时，对发送人字段 `str(message.get("sender"))` 直接字符串化。飞书 `im/v1/messages` 列表接口返回的 sender 是**字典**（`{"id": "ou_xxx", "id_type": "open_id", "sender_type": "user"}`），字符串化后整段塞进发送人 open_id → 显示名解析失败回退到这串超长文本 → `ticket_comment.user_name`（varchar(100)）插入报 `DataError 1406 Data too long`；
+2. 对账循环复用同一 db 会话，第一条 1406 后会话进入 `PendingRollbackError`，同批次后续消息**连锁全部失败**。对账任务日志显示"执行完成"但 `created=0, failed=99`，历史消息一条没补上。
+
+**修复**：新增 `_extract_reconcile_sender_open_id`（list 接口 dict 形态按 `id_type=open_id && sender_type=user` 提取，机器人 app 消息返回空、显示名回退"飞书用户"；字符串形态历史兼容）；补录循环单条失败后 `await db.rollback()` 隔离，不再毒化后续消息。
+
+**生产补录结果**（修复后手动重跑 24 小时窗口）：`fetched=116, missing=100, created=94, skipped=6, failed=0`；INC00002117454 话题 10 条消息全部补回，发送人（熊杰/李雪/龚浪/黄荣）均正确解析为真实姓名。
+
 ## 变更文件
 
 - `server/config/database.py` — 引擎构建函数公开化（`build_async_engine`）
 - `server/modules/ticket/service/collaboration/ticket_feishu_event_dispatch_service.py` — 专属引擎修复
 - `server/modules/ticket/service/collaboration/ticket_feishu_event_listener_service.py` — reaction 事件处理器注册
+- `server/modules/ticket/service/collaboration/ticket_feishu_message_reconcile_service.py` — 对账 sender 提取修复 + 单条失败回滚隔离
 - `server/tests/test_ticket_feishu_event_dispatch_engine.py` — 新增回归测试
 - `web/public/docs/ticket/ticket-attachment-comments.md` — 用户说明同步
 

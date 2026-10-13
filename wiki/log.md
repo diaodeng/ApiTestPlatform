@@ -8,6 +8,15 @@ updated: 2026-10-13
 
 # 操作日志
 
+## [2026-10-13] FIX | 对账补录全部失败（发送人字段超长 + 单条失败毒化会话）
+
+- 触发：用户反馈定时对账执行后，工单 INC00002117454 群话题 10 条消息只补回最新 1 条，历史消息没有补回。
+- 排查（生产库 + 直调飞书 API）：话题 10 条消息飞书侧全部可拉（10:00-19:00 窗口 112 条）；模拟对账复现实锤——`fetched=115, missing=99, created=0, failed=99`，错误为 `DataError 1406 Data too long for column 'user_name'`，user_name 值为整个 sender 字典字符串。
+- 根因（两层叠加）：①对账构造补录事件体时 `str(message.get("sender"))` 把 list 接口的 sender **字典**（`{"id": "ou_xxx", "id_type": "open_id", "sender_type": "user"}`）直接字符串化塞进 open_id → 显示名解析失败回退超长文本 → `ticket_comment.user_name`（varchar(100)）超长 1406；②对账循环复用同一 db 会话，第一条 1406 后会话进入 `PendingRollbackError`，同批次后续消息连锁全部失败（对账"执行完成"但 created=0 failed=99，无任何告警表象）。1 条成功者是实时 ws 通道在修复前恰好收到的消息（熊杰，19:36），与对账无关。
+- 修复：新增 `_extract_reconcile_sender_open_id`（dict 形态按 `id_type=open_id && sender_type=user` 提取 id；app 机器人消息返回空回退"飞书用户"；字符串形态历史兼容）；补录循环单条失败后 `await db.rollback()` 隔离，不再毒化后续。
+- 验证：ruff 全过；既有 dispatch/comment 测试 20 项全过；修复后生产手动重跑 24h 窗口对账 `fetched=116, missing=100, created=94, skipped=6, failed=0`，INC00002117454 话题 10 条全部补回且发送人（熊杰/李雪/龚浪/黄荣）正确解析为真实姓名。
+- 文档：`web/public/docs/ticket/ticket-attachment-comments.md` 修复记录节、`web/public/docs/changelog/2026-10-13-feishu-ws-dispatch-engine-loop-fix.md` 第 3 节。
+
 ## [2026-10-13] FIX | 飞书长连接消息入库失败（跨事件循环引擎复用）与表情回复事件报错
 
 - 触发：生产 2026-10-13 16:52 起飞书群消息事件处理全部失败，每条在第一条 DB 查询（`load_sync_config → ensure_param_config_rows`）即抛 `RuntimeError: Task got Future attached to a different loop`，消息不入库仅靠对账补录；同时 SDK 持续刷 `im.message.reaction.created_v1 processor not found` 错误日志。

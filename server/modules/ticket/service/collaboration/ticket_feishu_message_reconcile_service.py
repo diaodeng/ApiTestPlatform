@@ -95,6 +95,30 @@ class TicketFeishuMessageReconcileService:
         return {str(row[0] or "").strip() for row in rows if str(row[0] or "").strip()}
 
     @classmethod
+    def _extract_reconcile_sender_open_id(cls, message: dict[str, Any]) -> str:
+        """
+        从 list 接口消息的 sender 字段提取发送人 open_id。
+
+        实现过程：
+        - list 接口 sender 为 dict 形态：{"id": "ou_xxx", "id_type": "open_id", "sender_type": "user"}；
+        - 仅 id_type=open_id 且 sender_type=user 时返回 id（机器人 app 消息 id_type=app_id，
+          不作为 open_id，主链路显示名回退"飞书用户"）；
+        - 历史兼容：sender 直接是 open_id 字符串时原样返回。
+
+        :param message: 飞书 list 接口原始消息
+        :return: 发送人 open_id；无法提取时返回空字符串
+        """
+        sender_value = message.get("sender")
+        if isinstance(sender_value, dict):
+            sender_id = str(sender_value.get("id") or "").strip()
+            id_type = str(sender_value.get("id_type") or "").strip()
+            sender_type = str(sender_value.get("sender_type") or "").strip()
+            if sender_id and id_type == "open_id" and sender_type == "user":
+                return sender_id
+            return ""
+        return str(sender_value or "").strip()
+
+    @classmethod
     async def run_reconcile_async(
         cls,
         db: AsyncSession,
@@ -214,9 +238,16 @@ class TicketFeishuMessageReconcileService:
                             "app_id": app_id,
                         },
                         "event": {
-                            # 对账补录无真实 sender 结构，发送人解析走 open_id 查询兜底，
-                            # 查不到时展示名回退事件自带名称或"飞书用户"
-                            "sender": {"sender_id": {"open_id": str(message.get("sender") or "")}},
+                            # 对账补录按事件体 sender 语义构造：sender_id.open_id 供显示名
+                            # 解析与 @ 还原使用；list 接口 sender 为 dict，须经
+                            # _extract_reconcile_sender_open_id 提取，禁止 str() 直接
+                            # 字符串化（会把整字典塞进 user_name 触发 1406 列超长，
+                            # 2026-10-13 生产实锤导致对账 99 条全部补录失败）
+                            "sender": {
+                                "sender_id": {
+                                    "open_id": cls._extract_reconcile_sender_open_id(message)
+                                }
+                            },
                             "message": cls._convert_api_message_to_event(message, chat_id),
                         },
                     }
@@ -238,6 +269,9 @@ class TicketFeishuMessageReconcileService:
                         logger.exception(
                             f"飞书群消息对账补录失败: chat_id={chat_id}, message_id={message_id}, error={exc}"
                         )
+                        # 单条失败必须回滚，否则会话进入 PendingRollbackError 状态，
+                        # 本轮后续所有消息连锁失败（2026-10-13 生产实锤）
+                        await db.rollback()
             except Exception as exc:
                 logger.exception(f"飞书群消息对账拉取失败: chat_id={chat_id}, error={exc}")
                 summary["failed"] += 1
