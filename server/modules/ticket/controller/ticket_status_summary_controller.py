@@ -7,7 +7,10 @@ from config.get_db import async_get_db, get_db
 from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_admin.service.login_service import LoginService
-from modules.ticket.entity.vo.ticket_vo import TicketStatusSummaryGenerateModel
+from modules.ticket.entity.vo.ticket_vo import (
+    TicketStatusSummaryGenerateByQueryModel,
+    TicketStatusSummaryGenerateModel,
+)
 from modules.ticket.service.ai.ticket_status_summary_service import TicketStatusSummaryService
 from utils.log_util import logger
 from utils.response_util import ResponseUtil
@@ -68,10 +71,51 @@ async def generate_ticket_status_summary(
             override_provider_code=generate_object.provider_code,
             override_model_name=generate_object.model_name,
             override_prompt_code=generate_object.prompt_code,
+            force=generate_object.force,
         )
         if result.get("isSuccess"):
             return ResponseUtil.success(data=result, msg=result.get("message") or "生成完成")
         return ResponseUtil.failure(msg=result.get("message") or "生成失败")
+    except Exception as e:
+        await query_db.rollback()
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketStatusSummaryController.post(
+    "/status-summary/generate-by-query",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:statussummary:generate"))],
+)
+async def generate_ticket_status_summary_by_query(
+    request: Request,
+    generate_object: TicketStatusSummaryGenerateByQueryModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """
+    按筛选条件批量生成工单一句话总结接口（受理模式）。
+
+    与导出接口的 query 语义一致：接收当前列表筛选条件，后台逐张生成；
+    受理即返回，生成进度通过列表/详情数据查看。
+    :param request: 请求对象
+    :param generate_object: 筛选条件与可选 Provider/模型/提示词覆盖
+    :param query_db: 异步数据库会话
+    :param current_user: 当前登录用户
+    :return: 受理摘要（matchedCount/dispatchMode）
+    """
+    try:
+        result = await TicketStatusSummaryService.generate_by_query(
+            query_db,
+            generate_object.query,
+            current_user,
+            override_provider_code=generate_object.provider_code,
+            override_model_name=generate_object.model_name,
+            override_prompt_code=generate_object.prompt_code,
+            force=generate_object.force,
+        )
+        if result.get("isSuccess"):
+            return ResponseUtil.success(data=result, msg=result.get("message") or "已受理")
+        return ResponseUtil.failure(msg=result.get("message") or "受理失败")
     except Exception as e:
         await query_db.rollback()
         logger.exception(e)

@@ -139,7 +139,8 @@
       .confirm(confirmText)
       .then(() => {
         statusSummaryLoading.value = true;
-        return generateTicketStatusSummary([String(ticketId)]);
+        // 单张生成是用户显式的重新总结意图，强制覆盖（跳过内容指纹复用判断）
+        return generateTicketStatusSummary([String(ticketId)], { force: true });
       })
       .then((response) => {
         const result = response?.data || {};

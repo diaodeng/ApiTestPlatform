@@ -1232,6 +1232,7 @@ export function getTicketStatusSummary(ticketId) {
 }
 
 // 手动生成工单一句话总结（单条与批量统一入口；ticketId 以字符串传递避免 BIGINT 精度丢失）
+// force=true 时强制覆盖（无视内容指纹全部重新生成），默认按指纹智能跳过内容未变化的工单
 export function generateTicketStatusSummary(ticketIds, overrides = {}) {
   return request({
     url: '/ticket/status-summary/generate',
@@ -1241,6 +1242,23 @@ export function generateTicketStatusSummary(ticketIds, overrides = {}) {
       providerCode: overrides.providerCode || '',
       modelName: overrides.modelName || '',
       promptCode: overrides.promptCode || '',
+      force: Boolean(overrides.force),
+    },
+  });
+}
+
+// 按当前列表筛选条件批量生成一句话总结（受理模式，后台逐张执行）
+// force=true 时后台强制覆盖全部工单，默认按指纹智能跳过内容未变化的工单
+export function generateTicketStatusSummaryByQuery(query, overrides = {}) {
+  return request({
+    url: '/ticket/status-summary/generate-by-query',
+    method: 'post',
+    data: {
+      query,
+      providerCode: overrides.providerCode || '',
+      modelName: overrides.modelName || '',
+      promptCode: overrides.promptCode || '',
+      force: Boolean(overrides.force),
     },
   });
 }

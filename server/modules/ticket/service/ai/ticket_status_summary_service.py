@@ -16,6 +16,8 @@ from utils.log_util import logger
 
 # 手动批量生成单次上限：一句话总结是逐单调模型的轻量任务，防止误操作批量打爆 Provider 配额。
 MAX_BATCH_SIZE = 100
+# 按筛选条件批量生成的受理上限：筛选命中的工单数超过该值时拒绝受理，避免无界任务长期占用后台线程。
+MAX_QUERY_BATCH_SIZE = 2000
 
 
 class TicketStatusSummaryService:
@@ -121,7 +123,11 @@ class TicketStatusSummaryService:
     @classmethod
     def _should_regenerate(cls, query_db: Session, ticket: Ticket, summary_config: dict[str, Any]) -> bool:
         """
-        判断已有总结时是否允许重复生成。
+        判断已有总结时是否允许重复生成（自动链路）。
+
+        内容变化判断：已有总结且带输入指纹时，与当前内容指纹一致则跳过
+        （内容没变不重复总结）；无指纹的历史记录视为内容未知，仍按
+        regenerateOnReTrigger 决定是否重新生成，生成后自然补上指纹。
         :param query_db: 数据库会话
         :param ticket: 工单对象
         :param summary_config: 状态总结配置段
@@ -131,7 +137,119 @@ class TicketStatusSummaryService:
         existing_summary = str(extra_data.get("status_summary") or "").strip()
         if not existing_summary:
             return True
-        return bool(summary_config.get("regenerateOnReTrigger", True))
+        if not bool(summary_config.get("regenerateOnReTrigger", True)):
+            return False
+        stored_fingerprint = cls._stored_summary_fingerprint(extra_data)
+        if not stored_fingerprint:
+            return True
+        prompt_code = str(summary_config.get("promptCode") or "").strip()
+        current_fingerprint = cls.build_summary_fingerprint(ticket=ticket, prompt_code=prompt_code)
+        return current_fingerprint != stored_fingerprint
+
+    @staticmethod
+    def _stored_summary_fingerprint(extra_data: dict[str, Any]) -> str:
+        """
+        读取已落库的总结输入指纹。
+        :param extra_data: 工单扩展字段
+        :return: 指纹字符串；历史记录无指纹时返回空串
+        """
+        meta = extra_data.get("status_summary_meta") if isinstance(extra_data.get("status_summary_meta"), dict) else {}
+        return str(meta.get("sourceFingerprint") or "").strip()
+
+    @classmethod
+    def build_summary_fingerprint(cls, *, ticket: Ticket, prompt_code: str) -> str:
+        """
+        构建总结输入指纹：标题+描述+根因+方案+评论+提示词编码的 SHA256。
+
+        指纹口径与模型输入一致（评论由调用方在生成前组装后传入）；
+        提示词编码参与指纹——提示词换了，即使原文没变也应重新总结。
+        :param ticket: 工单对象
+        :param prompt_code: 本次使用的提示词编码
+        :return: SHA256 十六进制指纹
+        """
+        return cls.build_summary_fingerprint_from_parts(
+            title=str(getattr(ticket, "title", "") or ""),
+            description=str(getattr(ticket, "description", "") or ""),
+            root_cause=str(getattr(ticket, "root_cause", "") or ""),
+            solution=str(getattr(ticket, "solution", "") or ""),
+            prompt_code=prompt_code,
+            comments=[],
+        )
+
+    @classmethod
+    def build_summary_fingerprint_from_parts(
+        cls,
+        *,
+        title: str,
+        description: str,
+        root_cause: str,
+        solution: str,
+        prompt_code: str,
+        comments: list[str],
+    ) -> str:
+        """
+        按输入分片构建总结指纹（生成链路与复用判断共用的唯一口径）。
+        :param title: 工单标题
+        :param description: 工单描述
+        :param root_cause: 根因
+        :param solution: 解决方案
+        :param prompt_code: 提示词编码
+        :param comments: 评论上下文行（已拼好前缀）
+        :return: SHA256 十六进制指纹
+        """
+        import hashlib
+
+        fingerprint_source = "\n\x1f\n".join(
+            [
+                str(prompt_code or "").strip(),
+                str(title or "").strip(),
+                str(description or "").strip(),
+                str(root_cause or "").strip(),
+                str(solution or "").strip(),
+                "\n".join(str(item or "").strip() for item in comments),
+            ]
+        )
+        return hashlib.sha256(fingerprint_source.encode("utf-8")).hexdigest()
+
+    @classmethod
+    def find_reusable_summary(
+        cls,
+        query_db: Session,
+        *,
+        ticket: Ticket,
+        prompt_code: str,
+    ) -> str:
+        """
+        判断工单已有总结是否可直接复用：指纹一致且有效即返回总结文本。
+
+        覆盖用户明确的三个例外：之前生成失败（extra_data 无成功总结落库）、
+        从未生成过、内容已变化——三者指纹都无法命中，均会继续走真实生成。
+        :param query_db: 数据库会话
+        :param ticket: 工单对象
+        :param prompt_code: 本次使用的提示词编码
+        :return: 可复用的总结文本；不可复用返回空串
+        """
+        extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
+        existing_summary = str(extra_data.get("status_summary") or "").strip()
+        if not existing_summary:
+            return ""
+        stored_fingerprint = cls._stored_summary_fingerprint(extra_data)
+        if not stored_fingerprint:
+            return ""
+        comments = TicketAutoClassificationService.build_ticket_comment_context(
+            query_db, ticket_id=int(getattr(ticket, "ticket_id", 0) or 0), limit=30
+        )
+        current_fingerprint = cls.build_summary_fingerprint_from_parts(
+            title=str(getattr(ticket, "title", "") or ""),
+            description=str(getattr(ticket, "description", "") or ""),
+            root_cause=str(getattr(ticket, "root_cause", "") or ""),
+            solution=str(getattr(ticket, "solution", "") or ""),
+            prompt_code=prompt_code,
+            comments=comments,
+        )
+        if current_fingerprint != stored_fingerprint:
+            return ""
+        return existing_summary
 
     @classmethod
     def generate_summary(
@@ -147,16 +265,19 @@ class TicketStatusSummaryService:
         override_model_name: str | None = None,
         override_prompt_code: str | None = None,
         skip_enabled_check: bool = False,
+        force: bool = False,
     ) -> tuple[str, dict[str, Any]]:
         """
         生成一句话总结并落库（extra_data + 快照 + 消息流），提交事务。
 
         实现过程：
         1. 组装评论上下文（最近 30 条，含时间与人员前缀）；
-        2. 调用轻量 AI 生成总结文本；
-        3. 成功时写 extra_data.status_summary / status_summary_meta，
+        2. 非强制时先做指纹复用判断：已有总结且输入未变化直接返回，
+           不调模型、不写快照/消息/事件（meta 标记 reused）；
+        3. 调用轻量 AI 生成总结文本；
+        4. 成功时写 extra_data.status_summary / status_summary_meta（含输入指纹），
            并创建 TicketSnapshot(source_type=status_summary) 留版本；
-        4. 写入工单事件供时间线追溯，提交事务。
+        5. 写入工单事件供时间线追溯，提交事务。
 
         :param query_db: 数据库会话。
         :param ticket: 工单对象。
@@ -168,11 +289,34 @@ class TicketStatusSummaryService:
         :param override_model_name: 手动覆盖模型。
         :param override_prompt_code: 手动覆盖提示词。
         :param skip_enabled_check: 手动生成时跳过总开关。
+        :param force: 强制覆盖；True 时跳过指纹复用判断无条件重新生成。
         :return: (总结文本, 元信息)。
         """
+        config = TicketSyncConfigService.load_sync_config_sync(query_db)
+        summary_config = config.get("statusSummaryConfig")
+        summary_config = summary_config if isinstance(summary_config, dict) else {}
+        effective_prompt_code = str(override_prompt_code or "").strip() or str(
+            summary_config.get("promptCode") or ""
+        ).strip()
         comments = TicketAutoClassificationService.build_ticket_comment_context(
             query_db, ticket_id=int(getattr(ticket, "ticket_id", 0) or 0), limit=30
         )
+        if not force:
+            reusable = cls.find_reusable_summary(
+                query_db, ticket=ticket, prompt_code=effective_prompt_code
+            )
+            if reusable:
+                logger.info(
+                    f"工单[{getattr(ticket, 'ticket_id', '')}]状态总结指纹一致，复用已有总结: "
+                    f"summary={reusable[:60]}"
+                )
+                return reusable, {
+                    "provider_code": "",
+                    "prompt_code": effective_prompt_code,
+                    "summary_text": reusable,
+                    "reused": True,
+                    "status": "reused",
+                }
         summary_text, meta = TicketLightAiService.summarize_ticket_status(
             query_db,
             ticket=ticket,
@@ -200,6 +344,14 @@ class TicketStatusSummaryService:
             "generatedBy": cls._user_name(current_user) or "system",
             "generatedAt": now.strftime("%Y-%m-%d %H:%M:%S"),
             "sourceType": source_type,
+            "sourceFingerprint": cls.build_summary_fingerprint_from_parts(
+                title=str(getattr(ticket, "title", "") or ""),
+                description=str(getattr(ticket, "description", "") or ""),
+                root_cause=str(getattr(ticket, "root_cause", "") or ""),
+                solution=str(getattr(ticket, "solution", "") or ""),
+                prompt_code=str(meta.get("prompt_code") or effective_prompt_code),
+                comments=comments,
+            ),
         }
         extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
         extra_data["status_summary"] = summary_text
@@ -292,12 +444,15 @@ class TicketStatusSummaryService:
         override_provider_code: str | None = None,
         override_model_name: str | None = None,
         override_prompt_code: str | None = None,
+        force: bool = False,
     ) -> dict[str, Any]:
         """
         手动批量生成一句话总结（异步入口，controller 专用）。
 
         逐单走独立同步会话执行，单张工单失败不影响其余工单；
         每张工单的结果在摘要中列出，便于前端逐条展示。
+        非强制时按输入指纹复用：内容未变化的已有总结直接记 reused，
+        不调模型不写快照/消息/事件。
         :param query_db: 异步数据库会话（仅用于批量校验查询）。
         :param ticket_ids: 工单ID列表（BIGINT，前端以字符串传递）。
         :param current_user: 当前登录用户。
@@ -305,6 +460,7 @@ class TicketStatusSummaryService:
         :param override_provider_code: 覆盖 Provider 编码。
         :param override_model_name: 覆盖模型名称。
         :param override_prompt_code: 覆盖提示词编码。
+        :param force: 强制覆盖；True 时无视指纹无条件重新生成。
         :return: 操作摘要。
         """
         from config.database import SessionLocal
@@ -322,6 +478,7 @@ class TicketStatusSummaryService:
             return {"isSuccess": False, "message": "工单不存在或已删除"}
 
         success_items: list[dict[str, Any]] = []
+        reused_items: list[dict[str, Any]] = []
         failed_items: list[dict[str, Any]] = []
         for ticket_row in tickets:
             ticket_id = int(ticket_row.ticket_id)
@@ -346,8 +503,16 @@ class TicketStatusSummaryService:
                         override_model_name=override_model_name,
                         override_prompt_code=override_prompt_code,
                         skip_enabled_check=True,
+                        force=force,
                     )
-                    if summary_text:
+                    if meta.get("reused"):
+                        reused_items.append(
+                            {
+                                "ticketId": str(ticket_id),
+                                "ticketNo": str(getattr(ticket, "ticket_no", "") or ""),
+                            }
+                        )
+                    elif summary_text:
                         success_items.append(
                             {
                                 "ticketId": str(ticket_id),
@@ -366,15 +531,210 @@ class TicketStatusSummaryService:
             except Exception as exc:
                 logger.warning(f"工单[{ticket_id}]手动生成状态总结失败: error={exc}")
                 failed_items.append({"ticketId": str(ticket_id), "message": str(exc)})
-        message = f"生成完成：成功 {len(success_items)} 张，失败 {len(failed_items)} 张"
+        reused_text = f"，内容未变化复用 {len(reused_items)} 张" if reused_items else ""
+        message = f"生成完成：新生成 {len(success_items)} 张{reused_text}，失败 {len(failed_items)} 张"
         return {
             "isSuccess": True,
             "message": message,
             "successCount": len(success_items),
+            "reusedCount": len(reused_items),
             "failedCount": len(failed_items),
             "successItems": success_items,
+            "reusedItems": reused_items,
             "failedItems": failed_items,
         }
+
+    @classmethod
+    async def generate_by_query(
+        cls,
+        query_db: AsyncSession,
+        query,
+        current_user: CurrentUserModel,
+        *,
+        override_provider_code: str | None = None,
+        override_model_name: str | None = None,
+        override_prompt_code: str | None = None,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """
+        按列表筛选条件批量生成一句话总结（受理模式，后台执行）。
+
+        实现过程：
+        1. 复用导出链路的筛选查询构建方法解析当前筛选条件（不分页）；
+        2. 校验命中工单数量上限后受理任务：Celery 可用走 Celery，否则降级
+           本地后台线程（与外部同步延后处理同一降级模式）；
+        3. 受理即返回，前端轮询列表刷新查看生成进度。
+        非强制时后台执行按指纹复用，内容未变化的工单不重复调模型。
+
+        :param query_db: 异步数据库会话（仅用于筛选解析与数量校验）。
+        :param query: 当前列表筛选条件（TicketQueryModel）。
+        :param current_user: 当前登录用户。
+        :param override_provider_code: 覆盖 Provider 编码。
+        :param override_model_name: 覆盖模型名称。
+        :param override_prompt_code: 覆盖提示词编码。
+        :param force: 强制覆盖；True 时后台执行无视指纹全部重新生成。
+        :return: 受理结果摘要（matchedCount/dispatchMode）。
+        """
+        from modules.ticket.service.core.ticket_service import TicketService
+
+        export_query = query.model_copy(update={"page_num": 1, "page_size": 1, "is_page": True})
+        export_query = await TicketService._build_ticket_list_filter_query(query_db, export_query)
+        result = await TicketDao.get_ticket_list(query_db, export_query)
+        rows = cls._extract_ticket_rows(result)
+        matched_count = len(rows)
+        if matched_count == 0:
+            return {"isSuccess": False, "message": "当前筛选条件没有命中的工单"}
+        if matched_count > MAX_QUERY_BATCH_SIZE:
+            return {
+                "isSuccess": False,
+                "message": (
+                    f"当前筛选命中 {matched_count} 张工单，超过单次受理上限 "
+                    f"{MAX_QUERY_BATCH_SIZE}，请缩小筛选范围后重试"
+                ),
+            }
+        ticket_ids = [str(item.get("ticketId")) for item in rows if item.get("ticketId")]
+        user_payload = current_user.model_dump()
+        task_payload = {
+            "ticketIds": ticket_ids,
+            "providerCode": str(override_provider_code or ""),
+            "modelName": str(override_model_name or ""),
+            "promptCode": str(override_prompt_code or ""),
+            "force": bool(force),
+        }
+        dispatch_mode = cls.dispatch_summary_batch_task(task_payload, user_payload)
+        logger.info(
+            f"按筛选批量生成状态总结已受理: matched={matched_count}, force={bool(force)}, "
+            f"dispatch_mode={dispatch_mode}"
+        )
+        mode_text = "Celery后台任务" if dispatch_mode == "celery" else "本地后台任务"
+        reuse_text = "（内容未变化的工单将自动跳过）" if not force else "（强制覆盖全部工单）"
+        return {
+            "isSuccess": True,
+            "message": (
+                f"已受理，共 {matched_count} 张工单，将在后台逐张生成（{mode_text}）{reuse_text}，"
+                f"生成结果可在列表或详情中查看"
+            ),
+            "matchedCount": matched_count,
+            "dispatchMode": dispatch_mode,
+            "force": bool(force),
+        }
+
+    @staticmethod
+    def _extract_ticket_rows(result: Any) -> list[dict[str, Any]]:
+        """
+        从分页查询结果中提取工单行（兼容分页与不分页两种返回形态）。
+        :param result: DAO 查询结果
+        :return: 工单字典列表
+        """
+        if isinstance(result, dict):
+            return [row for row in (result.get("rows") or []) if isinstance(row, dict)]
+        return [row for row in (result or []) if isinstance(row, dict)]
+
+    @classmethod
+    def dispatch_summary_batch_task(
+        cls,
+        task_payload: dict[str, Any],
+        current_user_payload: dict[str, Any],
+    ) -> str:
+        """
+        分发批量生成后台任务：Celery 可用优先投递，否则降级本地后台线程。
+
+        与外部同步延后处理使用同一可用性判断；本地降级用守护线程执行，
+        避免阻塞受理请求的事件循环。
+        :param task_payload: 任务载荷（ticketIds + 覆盖配置）。
+        :param current_user_payload: 当前用户载荷字典。
+        :return: 分发模式（celery/background）。
+        """
+        try:
+            from config.celery_app import celery_app
+            from module_task.celery_contract import CELERY_TICKET_STATUS_SUMMARY_BATCH_TASK
+
+            async_result = celery_app.send_task(
+                CELERY_TICKET_STATUS_SUMMARY_BATCH_TASK,
+                args=[task_payload, current_user_payload],
+            )
+            task_id = str(getattr(async_result, "id", "") or "").strip()
+            logger.info(
+                f"状态总结批量任务已投递Celery: count={len(task_payload.get('ticketIds') or [])}, "
+                f"celery_task_id={task_id or '-'}"
+            )
+            return "celery"
+        except Exception as exc:
+            logger.warning(f"状态总结批量任务投递Celery失败，降级本地后台线程: error={exc}")
+        import threading
+
+        thread = threading.Thread(
+            target=cls.run_summary_batch_task,
+            args=(task_payload, current_user_payload),
+            name="ticket-status-summary-batch",
+            daemon=True,
+        )
+        thread.start()
+        return "background"
+
+    @classmethod
+    def run_summary_batch_task(
+        cls,
+        task_payload: dict[str, Any],
+        current_user_payload: dict[str, Any] | None,
+    ) -> None:
+        """
+        执行按筛选批量生成任务（Celery 任务与本地后台线程共用入口）。
+
+        逐单独立会话生成，与 generate_for_tickets 的单张隔离语义一致；
+        只汇总日志不逐单返回，进度通过列表/详情数据体现。
+        :param task_payload: 任务载荷。
+        :param current_user_payload: 当前用户载荷字典。
+        :return: 无。
+        """
+        from config.database import SessionLocal
+
+        ticket_ids = cls._normalize_ticket_ids(task_payload.get("ticketIds") or [])
+        if not ticket_ids:
+            logger.warning("状态总结批量任务未包含有效工单ID，跳过")
+            return
+        from modules.ticket.service.sync.ticket_sync_post_process_service import TicketSyncPostProcessService
+
+        current_user = CurrentUserModel.model_validate(
+            TicketSyncPostProcessService.normalize_current_user_payload(current_user_payload)
+        )
+        force = bool(task_payload.get("force"))
+        success_count = 0
+        reused_count = 0
+        failed_count = 0
+        for ticket_id in ticket_ids:
+            try:
+                with SessionLocal() as work_db:
+                    ticket = TicketDao.get_ticket_by_id_sync(work_db, ticket_id)
+                    if not ticket:
+                        failed_count += 1
+                        continue
+                    summary_text, _meta = cls.generate_summary(
+                        work_db,
+                        ticket=ticket,
+                        trigger_status=str(getattr(ticket, "status", "") or ""),
+                        current_user=current_user,
+                        source_type="ticket_manual_summary_batch",
+                        source_ref=str(getattr(ticket, "ticket_no", "") or ""),
+                        override_provider_code=str(task_payload.get("providerCode") or "") or None,
+                        override_model_name=str(task_payload.get("modelName") or "") or None,
+                        override_prompt_code=str(task_payload.get("promptCode") or "") or None,
+                        skip_enabled_check=True,
+                        force=force,
+                    )
+                    if _meta.get("reused"):
+                        reused_count += 1
+                    elif summary_text:
+                        success_count += 1
+                    else:
+                        failed_count += 1
+            except Exception as exc:
+                failed_count += 1
+                logger.warning(f"状态总结批量任务工单[{ticket_id}]生成失败: error={exc}")
+        logger.info(
+            f"状态总结批量任务执行完成: total={len(ticket_ids)}, success={success_count}, "
+            f"reused={reused_count}, failed={failed_count}, force={force}"
+        )
 
     @classmethod
     def get_status_summary_sync(cls, query_db: Session, ticket_id: int) -> dict[str, Any] | None:

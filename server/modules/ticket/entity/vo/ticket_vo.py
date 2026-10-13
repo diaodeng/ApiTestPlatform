@@ -1215,6 +1215,21 @@ class TicketStatusSummaryGenerateModel(BaseModel):
     provider_code: str | None = Field(default=None, description="可选覆盖 Provider 编码；留空使用状态总结配置")
     model_name: str | None = Field(default=None, description="可选覆盖模型名称；留空使用状态总结配置")
     prompt_code: str | None = Field(default=None, description="可选覆盖提示词编码；留空使用状态总结配置")
+    force: bool = Field(default=False, description="强制覆盖；true 时无视输入指纹全部重新生成")
+
+
+class TicketStatusSummaryGenerateByQueryModel(BaseModel):
+    """
+    按筛选条件批量生成工单一句话总结请求模型（受理后后台执行）。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    query: TicketQueryModel = Field(description="当前列表筛选条件；与导出接口的 query 语义一致")
+    provider_code: str | None = Field(default=None, description="可选覆盖 Provider 编码；留空使用状态总结配置")
+    model_name: str | None = Field(default=None, description="可选覆盖模型名称；留空使用状态总结配置")
+    prompt_code: str | None = Field(default=None, description="可选覆盖提示词编码；留空使用状态总结配置")
+    force: bool = Field(default=False, description="强制覆盖；true 时后台执行无视输入指纹全部重新生成")
 
 
 class TicketStatisticsSnapshotRebuildModel(BaseModel):

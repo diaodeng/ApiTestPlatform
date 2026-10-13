@@ -19,6 +19,7 @@ from context.request_context import generate_trace_id, request_id_var
 from module_task import scheduler_maintenance, scheduler_promo, scheduler_qtr, scheduler_test  # noqa: F401
 from module_task.celery_contract import (
     CELERY_EXECUTE_JOB_TASK,
+    CELERY_TICKET_STATUS_SUMMARY_BATCH_TASK,
     CELERY_TICKET_SYNC_DEFERRED_POST_PROCESS_TASK,
     parse_payload_args,
     parse_payload_kwargs,
@@ -797,6 +798,34 @@ def run_ticket_sync_deferred_post_process_task(
         return {"status": "failed", "ticketNo": ticket_no or None, "error": str(exc)}
     finally:
         request_id_var.reset(token)
+
+
+@celery_app.task(name=CELERY_TICKET_STATUS_SUMMARY_BATCH_TASK, bind=True, ignore_result=True)
+def run_ticket_status_summary_batch_task(
+    self,
+    task_payload: dict[str, Any],
+    current_user_payload: dict[str, Any],
+):
+    """
+    执行按筛选条件批量生成工单状态一句话总结任务。
+
+    :param self: Celery task 实例（bind=True 自动注入）。
+    :param task_payload: 任务载荷（ticketIds + 可选 Provider/模型/提示词覆盖）。
+    :param current_user_payload: 受理时的当前用户载荷字典。
+    :return: 执行摘要。
+    """
+    count = len(task_payload.get("ticketIds") or [])
+    try:
+        from modules.ticket.service.ai.ticket_status_summary_service import TicketStatusSummaryService
+
+        logger.info(
+            f"Celery接收状态总结批量任务: count={count}, task_id={self.request.id}"
+        )
+        TicketStatusSummaryService.run_summary_batch_task(task_payload, current_user_payload)
+        return {"status": "success", "count": count}
+    except Exception as exc:
+        logger.exception(f"Celery执行状态总结批量任务失败: count={count}, error={exc}")
+        return {"status": "failed", "count": count, "error": str(exc)}
 
 
 @worker_ready.connect

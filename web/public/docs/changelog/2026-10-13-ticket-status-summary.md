@@ -2,6 +2,20 @@
 
 ## 变更内容
 
+### 0. 按筛选批量生成与工具栏收纳（同日增补）
+
+- **按筛选批量生成**：工单列表不勾选工单、设置筛选条件后点「批量生成总结」，按当前筛选条件受理后台任务（与导出接口 query 语义一致），单次受理上限 2000 张；受理即返回，后台逐张生成（Celery 可用走 Celery 任务 `module_ticket.status_summary_batch`，否则降级本地后台守护线程），生成进度通过列表/详情数据查看。勾选工单时仍走原即时生成模式（单次上限 100）。
+- **工具栏收纳**：工单列表工具栏改为「常用区 + 更多下拉」两级结构——主区保留新增/导入/导出/问题实例管理/列设置，「下载模板、存为默认筛选、批量关联问题、统计排除、恢复统计、版本批量维护、批量生成总结、版本统计」8 个低频与批量操作收进「更多」下拉菜单（按权限显隐、按勾选状态禁用），宽度不再随功能增多无限膨胀。
+
+### 0b. 内容指纹复用与强制覆盖（同日二次增补）
+
+- **输入指纹**：每次成功生成把 标题+描述+根因+方案+评论+提示词编码 的 SHA256 存入 `status_summary_meta.sourceFingerprint`；再次生成时指纹一致直接复用已有总结（meta 标记 reused，不调模型、不写快照/消息/事件）。
+- **例外保证**：从未生成、之前失败（无总结落库）、内容已变化、提示词已更换、历史记录无指纹——均不命中指纹，正常重新生成；生成后自动补上指纹。
+- **批量确认弹窗**：勾选与按筛选两种批量模式均先弹确认——默认「智能跳过（推荐）」按指纹复用，可切「强制覆盖」无视指纹全部重新生成（force 参数贯穿 VO/controller/Celery 任务）。
+- **单张生成**保持显式覆盖语义（详情页按钮始终 force）。
+- **自动链路**：`regenerateOnReTrigger=允许` 时语义从"再次流转就重生成"升级为"内容变化才重生成"；重复生成开关关闭时仍直接跳过。
+- 批量返回摘要新增 reusedCount/reusedItems，区分新生成与复用数量。
+
 ### 1. 新增"工单状态总结"能力（给人看的一句话总结）
 
 工单流转到指定状态（默认"关闭"，可配置多状态）后，自动用轻量 AI 基于工单标题、描述、根因、解决方案和最近 30 条评论生成一句话总结，说明"这是什么问题、怎么解决的"。同时提供手动单张/批量生成能力。
@@ -34,9 +48,11 @@
 
 后端：
 
-- `server/modules/ticket/service/ai/ticket_status_summary_service.py`（新增子服务：触发判断、生成落库、批量）
+- `server/modules/ticket/service/ai/ticket_status_summary_service.py`（新增子服务：触发判断、生成落库、批量、按筛选受理与后台执行）
 - `server/modules/ticket/service/ai/ticket_light_ai_service.py`（新增 `summarize_ticket_status` 与上下文截断）
-- `server/modules/ticket/controller/ticket_status_summary_controller.py`（新增）
+- `server/modules/ticket/controller/ticket_status_summary_controller.py`（新增：单条/批量生成 + 按筛选受理）
+- `server/modules/ticket/entity/vo/ticket_vo.py`（`TicketStatusSummaryGenerateModel` + `TicketStatusSummaryGenerateByQueryModel`）
+- `server/module_task/celery_contract.py`、`celery_tasks.py`（批量任务 `module_ticket.status_summary_batch`）
 - `server/modules/ticket/service/core/ticket_service.py`（状态流转触发 + 详情透出 `statusSummary`）
 - `server/modules/ticket/service/sync/ticket_sync_post_process_service.py`、`ticket_sync_service.py`（同步链路触发）
 - `server/modules/ticket/service/sync/ticket_sync_ai_config_service.py`、`ticket_sync_config_service.py`（`statusSummaryConfig` 配置段）
@@ -50,7 +66,7 @@
 - `web/src/api/ticket/ticket.js`（API 封装）
 - `web/src/views/ticket/syncAutomation/index.vue`、`hooks/useSyncConfig.js`（配置卡片）
 - `web/src/views/ticket/components/detail-tabs/TicketDetailOverviewTab.vue`（详情展示与生成）
-- `web/src/views/ticket/index.vue`（列表批量生成 + 「状态总结」可选列）
+- `web/src/views/ticket/index.vue`（列表批量生成双模式 + 「状态总结」可选列 + 工具栏收纳为常用区+更多下拉）
 - `web/src/views/ticket/hooks/useTicketList.js`（列选项新增 `statusSummary`，`defaultHidden` 默认隐藏机制）
 
 后端补充：
