@@ -1,8 +1,11 @@
 import asyncio
+import threading
 import time
 from typing import Any
 
-from config.database import AsyncSessionLocal
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
+
+from config.database import build_async_engine
 from modules.ticket.service.collaboration.ticket_message_sync_service import TicketMessageSyncService
 from utils.log_util import logger
 
@@ -19,6 +22,10 @@ class TicketFeishuEventDispatchService:
     - 队列有界：满时丢弃最旧事件并告警（有对账兜底任务可补录），避免无限积压打爆内存。
     - 消费失败不抛回 SDK：旧实现异常被吞导致飞书不重推；现在失败只记日志，同样依赖
       对账兜底任务补录（飞书长连接协议本身对已接收事件也不保证重推）。
+    - 数据库引擎专属：派发循环必须使用独立创建的 async engine，禁止复用主服务的
+      全局 async_engine —— aiomysql 连接与创建它的事件循环绑定，跨循环取池中连接
+      会在 pre-ping 阶段抛 "Task got Future attached to a different loop"，导致所有
+      消息事件入库失败（2026-10-13 生产实锤，本次修复）。
     - 健康可观测：暴露 alive/queue_size/last_event_at/last_processed_at，供看门狗与排查。
     """
 
@@ -29,6 +36,8 @@ class TicketFeishuEventDispatchService:
     _last_event_at: float | None = None
     _last_processed_at: float | None = None
     _dropped_count: int = 0
+    _session_factory: async_sessionmaker | None = None
+    _engine: AsyncEngine | None = None
 
     MAX_QUEUE_SIZE = 1000
 
@@ -63,15 +72,23 @@ class TicketFeishuEventDispatchService:
 
         实现过程：
         1. 创建有界队列与独立事件循环（不复用 SDK 线程的循环，也不占用主服务循环）；
-        2. 用后台线程运行 loop.run_forever，消费协程提交到该循环；
-        3. 线程设为 daemon，进程退出时自动回收，无需显式 stop。
+        2. 为该循环创建专属 async engine 与会话工厂（禁止复用全局 async_engine，
+           aiomysql 连接跨事件循环使用会抛 "Future attached to a different loop"）；
+        3. 用后台线程运行 loop.run_forever，消费协程提交到该循环；
+        4. 线程设为 daemon，进程退出时自动回收，无需显式 stop。
         """
-        import threading
-
         if cls.is_alive():
             return
         cls._queue = asyncio.Queue(maxsize=cls.MAX_QUEUE_SIZE)
         cls._loop = asyncio.new_event_loop()
+        # 专属引擎：连接池中的连接只会在本派发循环上创建与使用
+        cls._engine = build_async_engine()
+        cls._session_factory = async_sessionmaker(
+            autocommit=False,
+            autoflush=False,
+            bind=cls._engine,
+            expire_on_commit=False,
+        )
 
         def _run_loop() -> None:
             loop = cls._loop
@@ -87,7 +104,7 @@ class TicketFeishuEventDispatchService:
         thread = threading.Thread(target=_run_loop, name="ticket-feishu-event-dispatch", daemon=True)
         thread.start()
         logger.info(
-            f"飞书事件派发服务已启动: queue_size={cls.MAX_QUEUE_SIZE}, "
+            f"飞书事件派发服务已启动(专属DB引擎): queue_size={cls.MAX_QUEUE_SIZE}, "
             f"health={cls.health_snapshot()}"
         )
 
@@ -186,11 +203,17 @@ class TicketFeishuEventDispatchService:
     @classmethod
     async def _process_payload(cls, payload: dict[str, Any]) -> dict[str, Any]:
         """
-        处理单条标准事件体：独立异步会话调用消息同步主链路。
+        处理单条标准事件体：用派发循环专属会话工厂开独立会话调用消息同步主链路。
+
+        注意：此处必须使用 cls._session_factory（绑定专属 engine），不能用全局
+        AsyncSessionLocal —— 全局引擎连接池中的 aiomysql 连接归属主服务事件循环。
         :param payload: 标准 feishu 事件体
         :return: 处理结果摘要
         """
-        async with AsyncSessionLocal() as db:
+        session_factory = cls._session_factory
+        if session_factory is None:
+            raise RuntimeError("飞书事件派发服务未初始化专属会话工厂，无法处理事件")
+        async with session_factory() as db:
             result = await TicketMessageSyncService.handle_feishu_message_event_async(
                 db, payload, inbound_channel="ws"
             )

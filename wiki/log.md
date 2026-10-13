@@ -8,6 +8,15 @@ updated: 2026-10-13
 
 # 操作日志
 
+## [2026-10-13] FIX | 飞书长连接消息入库失败（跨事件循环引擎复用）与表情回复事件报错
+
+- 触发：生产 2026-10-13 16:52 起飞书群消息事件处理全部失败，每条在第一条 DB 查询（`load_sync_config → ensure_param_config_rows`）即抛 `RuntimeError: Task got Future attached to a different loop`，消息不入库仅靠对账补录；同时 SDK 持续刷 `im.message.reaction.created_v1 processor not found` 错误日志。
+- 根因：`TicketFeishuEventDispatchService` 在独立线程独立事件循环消费队列，但 `_process_payload` 复用主服务全局 `AsyncSessionLocal`（绑定全局 `async_engine`）。aiomysql 连接与创建它的事件循环绑定，派发循环从全局池取到曾绑主循环的连接时 `pool_pre_ping` 阶段即抛跨循环异常。
+- 修复：`config/database.py` 的 `_build_async_engine` 公开化为 `build_async_engine`（每次调用返回独立引擎与连接池，注释写明适用场景）；`start_consumer` 为派发循环创建专属 engine + `async_sessionmaker`，`_process_payload` 改用专属工厂。规则沉淀：**凡在独立事件循环线程中访问数据库的子系统必须创建专属引擎，禁止复用全局 async_engine**。
+- 顺带修复：`TicketFeishuEventListenerService` 注册 `register_p2_im_message_reaction_created_v1` 处理器（`_handle_reaction_event`，事件 Data 为平铺结构 message_id/reaction_type.emoji_type/user_id.open_id），仅记 debug 日志不参与业务，解析异常全吞，消除 processor not found 噪音。
+- 验证：改动文件 ruff 全过；新增回归测试 `tests/test_ticket_feishu_event_dispatch_engine.py` 3 项（专属引擎实例隔离/主循环占池连接故障现场下派发循环完成真实查询/reaction 处理器吞异常）全过；既有 test_ticket_comment_and_attachment_sync + test_ticket_sync_mapping_boundary 77 项全过。本地 dev MySQL 不可达，跨循环约束经 SQLite 等价覆盖（连接绑定事件循环的语义两驱动一致）。
+- 文档：`web/public/docs/ticket/ticket-attachment-comments.md`（修复记录节）、`web/public/docs/changelog/2026-10-13-feishu-ws-dispatch-engine-loop-fix.md`、wiki `flows/ticket-external-sync-flow.md` 步骤 15.2。
+
 ## [2026-10-13] FEATURE | 工单状态一句话总结（自动触发 + 手动批量生成）
 
 - 背景：需要工单流转到指定状态（默认关闭）后自动生成"这是什么问题、怎么解决"的一句话总结供人快速了解；评审确认面向人读、不做统计维度，保留手动批量生成。

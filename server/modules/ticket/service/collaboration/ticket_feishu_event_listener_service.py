@@ -46,6 +46,36 @@ class TicketFeishuEventListenerService:
         TicketFeishuEventDispatchService.enqueue_sdk_event(event)
 
     @classmethod
+    def _handle_reaction_event(cls, event: Any) -> None:
+        """
+        处理长连接收到的表情回复（reaction）事件：仅记日志，不参与业务。
+
+        实现过程：
+        - 飞书开放平台侧订阅了 im.message.reaction.created_v1 事件后，SDK 收到该事件
+          时若未注册处理器会刷 "processor not found" 错误日志（2026-10-13 生产实锤）；
+        - 当前业务不消费表情回复，注册空处理器只为消除报错噪音并保留观测线索；
+        - 若未来需要基于表情回复做业务（如表情确认），在此处接入派发队列即可。
+        :param event: lark_oapi 长连接回调事件对象（P2ImMessageReactionCreatedV1）
+        :return: 无返回值
+        """
+        try:
+            event_data = getattr(event, "event", None)
+            message_id = str(getattr(event_data, "message_id", "") or "")
+            # 事件 Data 层为平铺结构：reaction_type 是 Emoji(emoji_type)，
+            # user_id 是 UserId(open_id/union_id/user_id)，operator_type 标识操作者类型
+            emoji = str(getattr(getattr(event_data, "reaction_type", None), "emoji_type", "") or "")
+            user = getattr(event_data, "user_id", None)
+            operator_id = str(getattr(user, "open_id", "") or "")
+            operator_type = str(getattr(event_data, "operator_type", "") or "")
+            logger.debug(
+                f"飞书表情回复事件(仅记录不处理): messageId={message_id}, "
+                f"emoji={emoji}, operator={operator_id}({operator_type})"
+            )
+        except Exception as exc:
+            # 观测性日志失败不影响 SDK 事件循环，不能向回调抛异常
+            logger.debug(f"飞书表情回复事件解析失败(忽略): error={exc}")
+
+    @classmethod
     def _run_ws_client(
         cls,
         *,
@@ -68,6 +98,7 @@ class TicketFeishuEventListenerService:
             event_handler = (
                 lark.EventDispatcherHandler.builder(encrypt_key, verification_token)
                 .register_p2_im_message_receive_v1(cls._handle_message_event)
+                .register_p2_im_message_reaction_created_v1(cls._handle_reaction_event)
                 .build()
             )
             client = lark.ws.Client(
@@ -81,7 +112,7 @@ class TicketFeishuEventListenerService:
             client.on_reconnected = cls._on_reconnected
             with cls._lock:
                 cls._client = client
-            logger.info("飞书长连接监听启动中: event=im.message.receive_v1")
+            logger.info("飞书长连接监听启动中: event=im.message.receive_v1, im.message.reaction.created_v1(仅记录)")
             client.start()
         except Exception as exc:
             logger.exception(f"飞书长连接监听异常退出（看门狗将自动拉起）: error={exc}")

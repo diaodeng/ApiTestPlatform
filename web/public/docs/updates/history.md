@@ -3,6 +3,8 @@ title: 更新历史
 ---
 
 > 本文档为历史变更记录月度总结，按时间倒序排列。
+## 2026-10-13
+- 飞书长连接消息入库失败修复（跨事件循环引擎复用）：事件派发服务在独立线程独立事件循环消费队列，却复用主服务全局异步引擎连接池，池中 aiomysql 连接与主循环绑定，每条消息处理在第一条 DB 查询即抛 `Task got Future attached to a different loop`，消息全部不入库（仅靠对账补录，生产 2026-10-13 16:52 实锤）。修复为派发循环创建专属 engine 与会话工厂（`build_async_engine` 公开化），与主服务连接池完全隔离；另注册 `im.message.reaction.created_v1` 事件处理器（仅记日志），消除 SDK "processor not found" 持续报错。详见：[飞书长连接派发引擎修复](2026-10-13-feishu-ws-dispatch-engine-loop-fix.md)，用户说明：[工单附件与评论](../ticket/ticket-attachment-comments.md)。
 ## 2026-10-12
 - AI 恢复结果解析错配修复：断线恢复链路（pending_recovery → 补交 → 恢复扫描写回）此前**结构上必然失败**——`_process_recovered_success` 对结果提取函数的返回值再取 `.analysis_result`，而该函数在恢复入参形态（model_dump dict）下返回的已是结果本体，再取恒为 None，任何断线任务恢复都报"恢复的迟到结果无法解析"（错误码 `AI_TASK_RECOVERED_RESULT_INVALID`），手动重试成功只是走了 Agent 本地缓存命中（生产 INC00002105432/414 实锤）。修复为多形态兼容解析（本体/包裹层统一收敛 + 空载荷拦截 + 置败信息带响应键列表），附 5 项形态回归测试。已置败的旧任务需手动重试（本地缓存保留，数据无损）。详见：[AI恢复结果解析错配修复](2026-10-12-ai-recovery-parse-fix.md)。
 - Agent 假离线心跳阻塞修复：工单 AI 分析下发带整包日志、Web 端远程查看/搜索客户端大日志时，client_new 的同步阻塞操作（仓库运行目录解析含 git 子进程首次 clone 最长 30 分钟/日志下载最长 300 秒/解压/关键词扫描/日志搜索最长 60 秒）直接跑在 WebSocket 事件循环上，心跳停发超过 120 秒即被服务端误判离线并断连，AI 任务进入"恢复中"；现全部阻塞操作改 `asyncio.to_thread` 线程化（同步实现体 + 异步门面，协议与响应契约不变），服务端心跳循环 ping 发送加 5 秒超时防单连接冻结拖累全局离线判定。附恢复扫描任务（`scan_pending_recovery_ai_tasks`）调度建议 60 秒~2 分钟、任务必须存在。详见：[Agent假离线心跳阻塞修复](2026-10-12-agent-heartbeat-blocking-fix.md)。
