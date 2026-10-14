@@ -1106,17 +1106,24 @@ class TicketMessageSyncService:
         user_name: str,
         created_at: datetime | None = None,
         attachments: dict[str, Any] | list[dict[str, Any]] | None = None,
+        is_internal: bool = False,
     ) -> dict[str, Any]:
         """
         本地工单评论创建后，按配置同步到多维表格和飞书话题。
+        内部评论（is_internal=true）不外发：内部评论语义为仅系统内可见，
+        写回飞书群/多维表格会暴露给群内所有人，与语义矛盾（2026-10-14 修复缺口）。
         :param db: 数据库会话
         :param ticket: 工单对象
         :param content: 评论内容
         :param user_name: 评论人
         :param created_at: 评论创建时间
         :param attachments: 评论附件或引用信息
+        :param is_internal: 是否内部评论，true 时跳过全部外发
         :return: 出站同步结果摘要
         """
+        if is_internal:
+            return {"skipped": True, "reason": "is_internal"}
+
         sync_config = TicketSyncConfigService.load_sync_config_sync(db)
         message_config = sync_config.get("messageSync") if isinstance(sync_config.get("messageSync"), dict) else {}
         if not bool(message_config.get("enabled")):
