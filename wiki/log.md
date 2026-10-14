@@ -8,6 +8,14 @@ updated: 2026-10-14
 
 # 操作日志
 
+## [2026-10-14] FEAT | 抓包页断点拦截开关外移到工具栏（快速启停）
+
+- 触发：用户要求将 mitmproxy 页「启用断点拦截」设置从弹窗外移到页面，方便快速操作。
+- 前提确认：breakpoint_enabled/breakpoint_pattern 均不在 RESTART_SENSITIVE_FIELDS，运行中 save_config 走 update 命令即时生效（MockHandle 每请求实时读 RuntimeConfig），后端零改动。
+- 实现（纯前端 `ui_web/static/js/pages/mitm.js`）：工具栏新增「断点拦截」checkbox + 关键字输入框（URL 过滤框左侧）；change 即存、输入防抖 500ms 自动存（走既有 save_config 全量保存）；开关关闭时输入框置灰不清空；config 未加载前 saveBreakpointConfig 空保护；session.breakpointPattern 保存切页草稿，init 以配置值优先恢复；设置弹窗移除两项、保存时保持 config 现值不回写断点字段。
+- 验证：node --check 过；后端重启敏感字段与运行时生效链路核对无误。前端真机交互未实测（本地无 pywebview 运行环境）。
+- 文档：`web/public/docs/client/mitm-proxy.md`（路径匹配表 + 弹窗说明 + 使用步骤）、`web/public/docs/changelog/2026-10-14-mitm-breakpoint-toolbar-quick-toggle.md`。
+
 ## [2026-10-14] FIX | 抓包页中文乱码修复 + Body 编码链与手动编码选择器
 
 - 触发：用户报告 mitmproxy 抓包页请求/响应 Body 中文乱码，仅部分同事电脑复现（用户本机正常），疑似电脑编码设置差异。

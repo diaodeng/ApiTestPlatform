@@ -12,6 +12,7 @@ const session = {
   filter: "",         // URL 过滤关键字
   showDetail: true,   // 详情区显隐
   config: null,       // 最近一次 get_state / save_config 返回的配置
+  breakpointPattern: "", // 断点关键字输入框的本地草稿（未保存前切页不丢）；实际生效值以 config.breakpoint_pattern 为准
 };
 
 // 当前页面实例的渲染函数引用（页面挂载期间有效，供常驻订阅刷新显示）。
@@ -72,6 +73,18 @@ export function mitmPage(mount) {
   const btnInstallCert = el("button", { class: "btn small", text: "安装当前用户证书" });
   const filterInput = textInput(session.filter, { placeholder: "按 URL 过滤", style: "width:200px" });
 
+  // ===== 断点拦截快捷开关（从设置弹窗外移到工具栏，变更即存即生效）=====
+  // 断点配置不在后端重启敏感字段中，保存后走 update 命令即时生效，无需重启代理。
+  const breakpointToggle = checkbox("断点拦截", !!config?.breakpoint_enabled);
+  const breakpointPatternInput = textInput(session.breakpointPattern || "", {
+    placeholder: "断点接口关键字，如 /pos/token",
+    style: "width:200px",
+  });
+  // 断点关闭时关键字输入框置灰但不清空内容（切回时恢复原值）
+  const syncBreakpointInput = () => {
+    breakpointPatternInput.disabled = !breakpointToggle.querySelector("input").checked;
+  };
+
   // ===== 流量表 =====
   const flowTbody = el("tbody", {});
   const flowTable = el(
@@ -123,7 +136,7 @@ export function mitmPage(mount) {
       el("span", { text: "mitmproxy", style: "font-weight:600;font-size:15px" }),
       stateChip, modeChip, countChip,
       el("div", { style: "flex:1" }),
-      filterInput,
+      breakpointToggle, breakpointPatternInput, filterInput,
       btnStart, btnStop, btnClear, btnToggleDetail, btnOpenWeb, btnSettings),
     el("div", { class: "toolbar" },
       certLabel, btnInstallCert, webUrlLabel),
@@ -532,6 +545,32 @@ export function mitmPage(mount) {
   });
   filterInput.addEventListener("input", () => { session.filter = filterInput.value; renderFlows(); });
 
+  // ===== 断点拦截快捷操作（变更即存，走 save_config 全量保存；断点字段非重启敏感，运行中即时生效）=====
+  let breakpointSaveTimer = null;
+  /** 合并断点两项到 config 后保存；关键字输入防抖 500ms，避免逐字符打请求 */
+  function saveBreakpointConfig() {
+    if (!config) return; // get_state 未返回前不保存（控件状态初始化在 init 中完成）
+    config.breakpoint_enabled = breakpointToggle.querySelector("input").checked;
+    config.breakpoint_pattern = breakpointPatternInput.value.trim();
+    session.breakpointPattern = breakpointPatternInput.value;
+    call("mitm", "save_config", config).then((res) => {
+      if (!res.ok) return toast(res.message, "error");
+      config = res.config;
+      session.config = res.config;
+    });
+  }
+  breakpointToggle.addEventListener("change", () => {
+    syncBreakpointInput();
+    saveBreakpointConfig();
+    const enabled = breakpointToggle.querySelector("input").checked;
+    toast(enabled ? "断点拦截已开启" : "断点拦截已关闭", "success", 1200);
+  });
+  breakpointPatternInput.addEventListener("input", () => {
+    session.breakpointPattern = breakpointPatternInput.value;
+    clearTimeout(breakpointSaveTimer);
+    breakpointSaveTimer = setTimeout(saveBreakpointConfig, 500);
+  });
+
   btnPass.addEventListener("click", () => passFlow({}));
   btnEditPass.addEventListener("click", () => { const f = getSelected(); if (f) openBreakpointEditor(f); });
   async function passFlow(payload) {
@@ -668,11 +707,7 @@ export function mitmPage(mount) {
     const addBodyArea = textArea(c.add_body, 3, "Mock 请求附加的 Body 文本，通常为 JSON");
 
     // ---- 过滤与拦截（开关与配置内容同行展示）----
-    const breakpointEnabledBox = checkbox("启用断点拦截", !!c.breakpoint_enabled);
-    const breakpointPatternInput = textInput(String(c.breakpoint_pattern || ""), {
-      placeholder: "要断点的接口关键字，如 /pos/token",
-      style: "flex:1",
-    });
+    // 断点拦截已外移到页面工具栏（快捷操作），此处不再重复提供
     const openIncludeBox = checkbox("启用包含规则", !!c.open_include);
     const includeArea = textArea(c.include, 3, "逗号或换行分隔的路径，命中才参与 Mock，如 /hrm/token,/hrm/user");
     const openExcludeBox = checkbox("启用排除规则", !!c.open_exclude);
@@ -718,7 +753,6 @@ export function mitmPage(mount) {
       el("div", { class: "form-row" }, labelWith("附加请求头", "启用 Mock 后，转发到 Mock 服务的请求会附加这些请求头，每行一条 k=v。"), addHeadersArea),
       el("div", { class: "form-row" }, labelWith("附加 Body", "启用 Mock 后，转发到 Mock 服务的请求会附加此 Body 文本。"), addBodyArea),
       el("div", { class: "form-section", text: "过滤与拦截" }),
-      el("div", { class: "form-row" }, breakpointEnabledBox, breakpointPatternInput),
       el("div", { class: "form-row" }, openIncludeBox, includeArea),
       el("div", { class: "form-row" }, openExcludeBox, excludeArea),
       el("div", { class: "form-row" }, flowFilterEnabledBox, flowFilterArea),
@@ -746,8 +780,7 @@ export function mitmPage(mount) {
           config.is_mock = isChecked(mockEnabledBox);
           config.add_headers = addHeadersArea.value;
           config.add_body = addBodyArea.value;
-          config.breakpoint_enabled = isChecked(breakpointEnabledBox);
-          config.breakpoint_pattern = breakpointPatternInput.value.trim();
+          // 断点拦截两项在页面工具栏维护，弹窗保存时保持 config 现值不覆盖
           config.open_include = isChecked(openIncludeBox);
           config.include = includeArea.value;
           config.open_exclude = isChecked(openExcludeBox);
@@ -801,6 +834,11 @@ export function mitmPage(mount) {
     state = res.state;
     webUrl = res.web_url || "";
     defaultCertPath = (res.cert && res.cert.cert_path) || "";
+    // 工具栏断点控件按配置初始化；关键字以配置值为准覆盖本地草稿
+    breakpointToggle.querySelector("input").checked = !!config.breakpoint_enabled;
+    breakpointPatternInput.value = config.breakpoint_pattern || session.breakpointPattern || "";
+    session.breakpointPattern = breakpointPatternInput.value;
+    syncBreakpointInput();
     applyState();
     call("mitm", "refresh_cert_status");
   })();
