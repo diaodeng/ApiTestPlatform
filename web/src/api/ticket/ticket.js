@@ -515,13 +515,15 @@ export function getTicketAttachments(ticketId) {
 // 构建媒体直链公共参数：去 BASE_API 尾部斜杠 + 拼当前登录 token。
 // 浏览器原生请求（<img src>、<a download>、el-image 预览）不会携带 Authorization 请求头，
 // 后端鉴权在无请求头时回退读 query 参数 authorization（同一套 JWT 校验链）。
+// path 可能已带 query（如 ?mediaIndex=0），此时用 & 追加避免出现双 ? 导致后端解析不到 token。
 function buildMediaUrl(path) {
   const baseURL = String(
     window.__APP_CONFIG__?.BASE_API || import.meta.env.VITE_APP_BASE_API || ''
   ).replace(/\/+$/, '');
   const token = getToken();
-  const query = token ? `?authorization=${encodeURIComponent(token)}` : '';
-  return `${baseURL}${path}${query}`;
+  if (!token) return `${baseURL}${path}`;
+  const separator = path.includes('?') ? '&' : '?';
+  return `${baseURL}${path}${separator}authorization=${encodeURIComponent(token)}`;
 }
 
 // 构建附件临时下载链接地址（由后端 302 跳转到飞书临时链接，可直接用于 <img> 或下载）

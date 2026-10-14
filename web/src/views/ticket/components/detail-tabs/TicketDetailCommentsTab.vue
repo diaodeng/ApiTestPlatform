@@ -547,6 +547,10 @@
   }
 
   .comment-media {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 8px;
     margin-top: 8px;
   }
 
