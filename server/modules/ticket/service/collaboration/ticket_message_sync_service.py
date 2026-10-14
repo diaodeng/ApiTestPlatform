@@ -52,7 +52,6 @@ class TicketMessageSyncService:
         return getattr(target, name, default)
 
     @classmethod
-    @classmethod
     def _normalize_sdk_mention(cls, value: Any) -> dict[str, Any]:
         """
         将 SDK Mention 模型对象转换为 webhook 等价的纯 dict（公开链路均可按 dict 消费）。
@@ -85,6 +84,7 @@ class TicketMessageSyncService:
             "tenant_key": str(cls._safe_getattr(value, "tenant_key", "") or ""),
         }
 
+    @classmethod
     def build_sdk_event_payload(cls, sdk_event: Any) -> dict[str, Any]:
         """
         将飞书官方 SDK 长连接事件转换为 webhook 等价事件体（公开方法，供派发服务在
@@ -722,7 +722,6 @@ class TicketMessageSyncService:
         match = re.search(r"\b(?:INC|TK|JD|TI)[A-Z0-9_-]*\d{3,}\b", str(text or ""), flags=re.IGNORECASE)
         return match.group(0).strip() if match else ""
 
-    @classmethod
     @classmethod
     def _match_ticket_by_message_context(
         cls,
