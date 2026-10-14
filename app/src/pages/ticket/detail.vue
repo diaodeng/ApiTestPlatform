@@ -105,6 +105,31 @@
 
       <!-- 评论 Tab -->
       <view v-if="activeTab === 'comments'" class="tab-content">
+        <!-- 工单附件（多维表格附件字段，按来源字段分组；图片点击预览可滑动切换，文件点击下载） -->
+        <view v-if="ticketAttachmentGroups.length" class="ticket-attachments-panel">
+          <view class="panel-heading">
+            <text class="panel-heading-text">工单附件</text>
+            <text class="panel-heading-count">{{ ticketAttachmentGroups.reduce((n, g) => n + g.files.length, 0) }} 个</text>
+          </view>
+          <view v-for="group in ticketAttachmentGroups" :key="group.fieldLabel" class="attachment-group">
+            <text class="attachment-group-label">{{ group.fieldLabel }}</text>
+            <view class="attachment-group-files">
+              <template v-for="file in group.files" :key="file.fileToken">
+                <image
+                  v-if="isImageFile(file)"
+                  class="attachment-file-image"
+                  :src="buildTicketAttachmentUrl(ticketId, file.fileToken)"
+                  mode="aspectFill"
+                  @click="previewAttachmentImage(file)"
+                />
+                <view v-else class="attachment-file-link" @click="openMediaUrl(buildTicketAttachmentUrl(ticketId, file.fileToken), file.name)">
+                  <text class="attachment-file-icon">📄</text>
+                  <text class="attachment-file-name">{{ file.name }}</text>
+                </view>
+              </template>
+            </view>
+          </view>
+        </view>
         <view v-if="tabLoading.comments" class="tab-loading-box">
           <text class="tab-loading-text">加载中…</text>
         </view>
@@ -112,9 +137,28 @@
           <view v-for="(item, index) in comments" :key="index" class="comment-item">
             <view class="comment-head">
               <text class="comment-user">{{ item.userName || item.createBy || '匿名' }}</text>
+              <view v-if="item.isInternal" class="internal-tag">
+                <text class="internal-tag-text">内部</text>
+              </view>
               <text class="comment-time">{{ formatTime(item.createTime) }}</text>
             </view>
             <text class="comment-content" selectable>{{ item.content }}</text>
+            <!-- 评论内媒体（群消息图片/文件）：横向排列，图片点击预览（全工单图片滑动切换），文件点击下载打开 -->
+            <view v-if="hasCommentMedia(item)" class="comment-media">
+              <template v-for="media in commentMediaItems(item)" :key="media.src">
+                <image
+                  v-if="media.isImage"
+                  class="comment-media-image"
+                  :src="media.src"
+                  mode="aspectFill"
+                  @click="previewCommentImage(item, media)"
+                />
+                <view v-else class="comment-media-link" @click="openMediaUrl(media.src)">
+                  <text class="attachment-file-icon">📎</text>
+                  <text class="comment-media-link-text">查看群消息媒体</text>
+                </view>
+              </template>
+            </view>
           </view>
           <view v-if="comments.length === 0" class="empty-box">
             <text class="empty-text">暂无评论</text>
@@ -662,6 +706,9 @@ import {
   getTicketMessagesPage,
   getTicketComments,
   addTicketComment,
+  getTicketAttachments,
+  buildTicketAttachmentUrl,
+  buildTicketCommentMediaUrl,
   changeTicketStatus,
   assignTicket,
   listTicketLogPulls,
@@ -690,6 +737,9 @@ import {
 const ticketId = ref('')
 const ticket = ref(null)
 const comments = ref([])
+// 工单附件分组（多维表格附件字段）与附件加载状态：首次进入评论 Tab 懒加载一次
+const ticketAttachmentGroups = ref([])
+const ticketAttachmentsLoaded = ref(false)
 const messages = ref([])
 const logPulls = ref([])
 const aiTasks = ref([])
@@ -946,7 +996,11 @@ async function fetchSummary() {
 function loadTabData(key) {
   if (tabLoaded.value[key]) return
   tabLoaded.value[key] = true
-  if (key === 'comments') fetchComments()
+  if (key === 'comments') {
+    fetchComments()
+    // 工单附件与评论同域展示，进入评论 Tab 一并懒加载（独立幂等标记，失败不阻塞评论）
+    fetchTicketAttachments()
+  }
   else if (key === 'messages') fetchMessages()
   else if (key === 'logpull') fetchLogPulls()
   else if (key === 'ai') fetchAiTasks()
@@ -972,6 +1026,168 @@ async function fetchComments() {
   } finally {
     tabLoading.value.comments = false
   }
+}
+
+/**
+ * 拉取工单附件分组（多维表格附件字段），评论 Tab 首次进入时调用一次。
+ * 与评论媒体互不影响；加载失败静默降级为无附件（不阻塞评论列表展示）。
+ */
+async function fetchTicketAttachments() {
+  if (ticketAttachmentsLoaded.value) return
+  try {
+    const result = await getTicketAttachments(ticketId.value)
+    const groups = (result.data && result.data.attachments) || {}
+    ticketAttachmentGroups.value = Object.keys(groups).map((fieldLabel) => ({
+      fieldLabel,
+      files: Array.isArray(groups[fieldLabel]) ? groups[fieldLabel] : []
+    }))
+    ticketAttachmentsLoaded.value = true
+  } catch (e) {
+    console.warn('[detail] 工单附件加载失败', e)
+  }
+}
+
+/**
+ * 从评论 attachments 中解析媒体展示列表（与 web 端 commentMediaItems 逻辑一致）。
+ * attachments 第一层键已被后端转驼峰，但内层 JSON 列保持 snake_case，两种拼写都兼容。
+ * @param {object} item 评论对象
+ * @returns {Array<{src: string, isImage: boolean}>} 媒体列表；无媒体返回空数组
+ */
+function commentMediaItems(item) {
+  const att = item && item.attachments ? item.attachments : {}
+  const type = String(att.messageType || att.message_type || '')
+  const mediaContent = att.mediaContent || att.media_content
+  let parsed = {}
+  if (typeof mediaContent === 'string' && mediaContent) {
+    try {
+      parsed = JSON.parse(mediaContent) || {}
+    } catch (e) {
+      parsed = {}
+    }
+  } else if (mediaContent && typeof mediaContent === 'object') {
+    parsed = mediaContent
+  }
+  const postMedia = Array.isArray(att.postMedia) && att.postMedia.length
+    ? att.postMedia
+    : (Array.isArray(parsed.post_media) ? parsed.post_media : [])
+  if (postMedia.length) {
+    return postMedia
+      .map((m, index) => {
+        const isImage = Boolean(m && (m.imageKey || m.image_key))
+        const isFile = Boolean(m && (m.fileKey || m.file_key))
+        if (!isImage && !isFile) return null
+        return { src: buildTicketCommentMediaUrl(item.id, index), isImage }
+      })
+      .filter(Boolean)
+  }
+  if (!['image', 'file', 'media', 'audio'].includes(type)) return []
+  return [{ src: buildTicketCommentMediaUrl(item.id), isImage: type === 'image' }]
+}
+
+/**
+ * 判断评论是否含可展示媒体（模板 v-if 用）。
+ * @param {object} item 评论对象
+ * @returns {boolean} 是否有媒体
+ */
+function hasCommentMedia(item) {
+  return commentMediaItems(item).length > 0
+}
+
+/**
+ * 判断附件是否为图片类型（决定 App 内预览还是下载）。
+ * @param {object} file 附件对象 {fileToken,name,size,type}
+ * @returns {boolean} 是否图片
+ */
+function isImageFile(file) {
+  const type = String(file && file.type ? file.type : '').toLowerCase()
+  const name = String(file && file.name ? file.name : '').toLowerCase()
+  return type.includes('image') || /\.(png|jpe?g|gif|bmp|webp|svg)$/.test(name)
+}
+
+/**
+ * 收集整条评论列表的所有图片地址（按评论顺序），uni.previewImage 全量切换用。
+ * @returns {Array<string>} 全部评论图片直链
+ */
+function allCommentImageUrls() {
+  const urls = []
+  for (const item of comments.value) {
+    for (const media of commentMediaItems(item)) {
+      if (media.isImage) urls.push(media.src)
+    }
+  }
+  return urls
+}
+
+/**
+ * 收集工单附件区全部图片地址（跨分组按顺序），预览切换用。
+ * @returns {Array<string>} 全部附件图片直链
+ */
+function allAttachmentImageUrls() {
+  const urls = []
+  for (const group of ticketAttachmentGroups.value) {
+    for (const file of group.files) {
+      if (isImageFile(file)) urls.push(buildTicketAttachmentUrl(ticketId.value, file.fileToken))
+    }
+  }
+  return urls
+}
+
+/**
+ * 预览评论中的图片：uni.previewImage 系统级遮罩层，支持左右滑动切换全工单图片。
+ * @param {object} item 评论对象
+ * @param {object} media 当前媒体项 {src, isImage}
+ */
+function previewCommentImage(item, media) {
+  const urls = allCommentImageUrls()
+  if (!urls.length) return
+  const current = Math.max(urls.indexOf(media.src), 0)
+  uni.previewImage({ urls, current })
+}
+
+/**
+ * 预览工单附件图片：附件区全量图片间滑动切换。
+ * @param {object} file 附件对象
+ */
+function previewAttachmentImage(file) {
+  const urls = allAttachmentImageUrls()
+  if (!urls.length) return
+  const current = Math.max(urls.indexOf(buildTicketAttachmentUrl(ticketId.value, file.fileToken)), 0)
+  uni.previewImage({ urls, current })
+}
+
+/**
+ * 打开非图片媒体/附件：
+ * 图片类走预览；文件类优先 uni.downloadFile 下载后用系统打开（App 端），
+ * H5 无下载 API 时回退新窗口打开直链（浏览器自行处理预览/下载）。
+ * @param {string} url 媒体直链
+ * @param {string} [fileName] 文件名（H5 新窗口时仅提示用途）
+ */
+function openMediaUrl(url, fileName) {
+  // #ifdef APP-PLUS
+  uni.showLoading({ title: '下载中…' })
+  uni.downloadFile({
+    url,
+    success: (res) => {
+      uni.hideLoading()
+      if (res.statusCode !== 200) {
+        uni.showToast({ title: `下载失败（${res.statusCode}）`, icon: 'none' })
+        return
+      }
+      uni.openDocument({
+        filePath: res.tempFilePath,
+        showMenu: true,
+        fail: () => uni.showToast({ title: '无法打开此文件类型', icon: 'none' })
+      })
+    },
+    fail: () => {
+      uni.hideLoading()
+      uni.showToast({ title: '下载失败', icon: 'none' })
+    }
+  })
+  // #endif
+  // #ifndef APP-PLUS
+  window.open(url, '_blank')
+  // #endif
 }
 
 /**
@@ -1939,6 +2155,113 @@ function formatAiJson(value) {
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-all;
+}
+/* 内部评论标签：与 web 端语义一致，仅系统内可见的评论标识 */
+.internal-tag {
+  margin-left: 8rpx;
+  padding: 2rpx 10rpx;
+  background: #fdf6ec;
+  border: 1rpx solid #faecd8;
+  border-radius: 6rpx;
+}
+.internal-tag-text {
+  font-size: 20rpx;
+  color: #e6a23c;
+}
+/* 工单附件面板（多维表格附件字段，按来源字段分组，横向排列可换行） */
+.ticket-attachments-panel {
+  padding: 20rpx;
+  margin-bottom: 16rpx;
+  background: #fff;
+  border: 1rpx solid #ebeef5;
+  border-radius: 16rpx;
+}
+.panel-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-bottom: 12rpx;
+  margin-bottom: 12rpx;
+  border-bottom: 1rpx solid #f0f2f5;
+}
+.panel-heading-text {
+  font-size: 26rpx;
+  font-weight: 600;
+  color: #303133;
+}
+.panel-heading-count {
+  font-size: 22rpx;
+  color: #909399;
+}
+.attachment-group {
+  margin-bottom: 16rpx;
+}
+.attachment-group:last-child {
+  margin-bottom: 0;
+}
+.attachment-group-label {
+  display: block;
+  margin-bottom: 10rpx;
+  font-size: 22rpx;
+  color: #909399;
+}
+.attachment-group-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12rpx;
+}
+.attachment-file-image {
+  width: 240rpx;
+  height: 180rpx;
+  border: 1rpx solid #e4e7ed;
+  border-radius: 10rpx;
+  background: #f8fafc;
+}
+.attachment-file-link {
+  display: flex;
+  align-items: center;
+  max-width: 460rpx;
+  padding: 12rpx 16rpx;
+  background: #f0f7ff;
+  border-radius: 8rpx;
+}
+.attachment-file-icon {
+  margin-right: 8rpx;
+  font-size: 26rpx;
+}
+.attachment-file-name {
+  font-size: 24rpx;
+  color: #409eff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 评论内媒体：与工单附件同款横向 flex 排列（web 端同款布局语义） */
+.comment-media {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12rpx;
+  margin-top: 12rpx;
+}
+.comment-media-image {
+  width: 320rpx;
+  height: 240rpx;
+  border: 1rpx solid #e4e7ed;
+  border-radius: 10rpx;
+  background: #f8fafc;
+}
+.comment-media-link {
+  display: flex;
+  align-items: center;
+  padding: 12rpx 16rpx;
+  background: #f0f7ff;
+  border-radius: 8rpx;
+}
+.comment-media-link-text {
+  font-size: 24rpx;
+  color: #409eff;
 }
 .record-item {
   padding: 20rpx 0;

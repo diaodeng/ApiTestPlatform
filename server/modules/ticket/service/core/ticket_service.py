@@ -2061,6 +2061,7 @@ class TicketService:
                         user_name=_user_name(current_user),
                         created_at=comment.create_time,
                         attachments=comment_object.attachments,
+                        is_internal=bool(comment_object.is_internal),
                     )
             except Exception as exc:
                 logger.warning(f"工单[{ticket_id}]评论出站同步失败: {exc}")
@@ -2466,6 +2467,7 @@ class TicketService:
                                 user_name=_user_name(current_user),
                                 created_at=comment.create_time,
                                 attachments=comment_object.attachments,
+                                is_internal=bool(comment_object.is_internal),
                             )
 
                     outbound_summary = await run_in_threadpool(_run_outbound_sync)

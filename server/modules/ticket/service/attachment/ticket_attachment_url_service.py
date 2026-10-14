@@ -7,7 +7,9 @@
 - 用户查看附件时由本服务实时调用飞书素材接口换取临时下载链接；
   图片等直接渲染场景返回 302 跳转即可（由 controller 决定出参方式）。
 - 临时链接做进程内短 TTL 缓存，减少高频查看时的飞书 API 调用。
+- 多维表格附件换链必须携带 extra（bitablePerm 权限上下文），见 build_bitable_extra_param。
 """
+import json
 import time
 from typing import Any
 
@@ -22,6 +24,24 @@ class TicketAttachmentUrlService:
     # 临时链接缓存秒数；飞书临时链接有效期为 24 小时，这里只缓存 30 分钟避免进程内过期链接被复用。
     CACHE_TTL_SECONDS = 30 * 60
     _cache: dict[str, tuple[float, str]] = {}
+
+    @classmethod
+    def build_bitable_extra_param(cls, config: dict[str, Any]) -> str:
+        """
+        构建多维表格附件换链的 extra 权限参数。
+
+        实测（2026-10-14）：多维表格（bitable）附件的 file_token 调用
+        drive/v1/medias/batch_get_tmp_download_url 时**必须携带 extra 参数**
+        （内含 bitablePerm.tableId 权限上下文），否则飞书返回 code=0 但
+        tmp_download_urls 为空数组（静默失败）。tableId 取当前拉取配置。
+
+        :param config: 多维表格运行时配置（含 tableId）。
+        :return: extra JSON 字符串；tableId 缺失返回空字符串。
+        """
+        table_id = str(config.get("tableId") or "").strip()
+        if not table_id:
+            return ""
+        return json.dumps({"bitablePerm": {"tableId": table_id}}, ensure_ascii=False)
 
     @classmethod
     def resolve_bitable_runtime(cls, db) -> dict[str, Any]:
@@ -79,20 +99,20 @@ class TicketAttachmentUrlService:
             return None
         try:
             token = TicketSyncNotifyService._get_tenant_access_token(app_id, app_secret)
-            # 飞书云文档素材接口：drive/v1/medias/{file_token}/download 支持批量换取临时下载链接。
+            # 飞书云文档素材接口：drive/v1/medias/batch_get_tmp_download_url 支持批量换取临时下载链接。
+            # 多维表格附件必须携带 extra（bitablePerm 权限上下文），否则返回空列表（静默失败）。
+            params_sync: dict[str, Any] = {"file_tokens": [normalized_token]}
+            extra_param = cls.build_bitable_extra_param(config)
+            if extra_param:
+                params_sync["extra"] = extra_param
             response_data = TicketSyncNotifyService.request_feishu_json(
                 method="GET",
                 url=f"{TicketSyncNotifyService.FEISHU_BASE_URL}/drive/v1/medias/batch_get_tmp_download_url",
                 tenant_access_token=token,
-                params={"file_tokens": [normalized_token]},
+                params=params_sync,
             )
             data = response_data.get("data") if isinstance(response_data.get("data"), dict) else {}
-            tmp_url = str(data.get("tmp_download_url") or "").strip()
-            if not isinstance(data.get("tmp_download_url"), str):
-                # 兼容返回结构为 {file_token: {"tmp_download_url": "..."}} 的批量形式。
-                token_result = data.get(normalized_token)
-                if isinstance(token_result, dict):
-                    tmp_url = str(token_result.get("tmp_download_url") or "").strip()
+            tmp_url = cls._extract_tmp_url_from_response(data, normalized_token)
             if not tmp_url:
                 logger.warning(
                     f"附件临时链接换取失败: file_token={normalized_token[:8]}***, "
@@ -133,20 +153,20 @@ class TicketAttachmentUrlService:
             return None
         try:
             token = await TicketSyncNotifyService._get_tenant_access_token_async(app_id, app_secret)
-            # 飞书云文档素材接口：drive/v1/medias/{file_token}/download 支持批量换取临时下载链接。
+            # 飞书云文档素材接口：drive/v1/medias/batch_get_tmp_download_url 支持批量换取临时下载链接。
+            # 多维表格附件必须携带 extra（bitablePerm 权限上下文），否则返回空列表（静默失败）。
+            params: dict[str, Any] = {"file_tokens": [normalized_token]}
+            extra_param = cls.build_bitable_extra_param(config)
+            if extra_param:
+                params["extra"] = extra_param
             response_data = await TicketSyncNotifyService._request_feishu_json_async(
                 method="GET",
                 url=f"{TicketSyncNotifyService.FEISHU_BASE_URL}/drive/v1/medias/batch_get_tmp_download_url",
                 tenant_access_token=token,
-                params={"file_tokens": [normalized_token]},
+                params=params,
             )
             data = response_data.get("data") if isinstance(response_data.get("data"), dict) else {}
-            tmp_url = str(data.get("tmp_download_url") or "").strip()
-            if not isinstance(data.get("tmp_download_url"), str):
-                # 兼容返回结构为 {file_token: {"tmp_download_url": "..."}} 的批量形式。
-                token_result = data.get(normalized_token)
-                if isinstance(token_result, dict):
-                    tmp_url = str(token_result.get("tmp_download_url") or "").strip()
+            tmp_url = cls._extract_tmp_url_from_response(data, normalized_token)
             if not tmp_url:
                 logger.warning(
                     f"附件临时链接换取失败: file_token={normalized_token[:8]}***, "
@@ -158,6 +178,37 @@ class TicketAttachmentUrlService:
         except Exception as exc:
             logger.warning(f"附件临时链接换取异常: file_token={normalized_token[:8]}***, error={exc}")
             return None
+
+    @classmethod
+    def _extract_tmp_url_from_response(cls, data: dict[str, Any], normalized_token: str) -> str:
+        """
+        从 batch_get_tmp_download_url 响应 data 中提取目标 file_token 的临时链接。
+
+        实测响应结构为复数列表形态：{"tmp_download_urls": [{"file_token": "...", "tmp_download_url": "..."}]}；
+        兼容历史假设的两种形态（单数 tmp_download_url 字符串、{file_token: {...}} 批量映射）。
+
+        :param data: 响应 data 字典
+        :param normalized_token: 目标附件 file_token
+        :return: 临时下载链接；未命中返回空字符串
+        """
+        # 复数列表形态（实测标准结构）
+        url_items = data.get("tmp_download_urls")
+        if isinstance(url_items, list):
+            for item in url_items:
+                if isinstance(item, dict) and str(item.get("file_token") or "") == normalized_token:
+                    return str(item.get("tmp_download_url") or "").strip()
+            # 容错：列表项未回填 file_token 时按唯一项取值
+            if len(url_items) == 1 and isinstance(url_items[0], dict):
+                return str(url_items[0].get("tmp_download_url") or "").strip()
+        # 单数字符串形态（历史兼容）
+        direct = data.get("tmp_download_url")
+        if isinstance(direct, str) and direct.strip():
+            return direct.strip()
+        # {file_token: {...}} 批量映射形态（历史兼容）
+        token_result = data.get(normalized_token)
+        if isinstance(token_result, dict):
+            return str(token_result.get("tmp_download_url") or "").strip()
+        return ""
 
     @classmethod
     def collect_ticket_extra_attachments(cls, ticket_extra_data: Any) -> dict[str, list[dict[str, Any]]]:

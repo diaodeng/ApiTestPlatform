@@ -4121,6 +4121,50 @@ class TicketSyncNotifyService:
             raise RuntimeError(f"飞书接口调用失败:{e}  {url}") from e
 
     @classmethod
+    async def request_feishu_resource_stream_async(
+        cls,
+        *,
+        url: str,
+        tenant_access_token: str | None = None,
+        params: dict[str, Any] | None = None,
+        timeout_sec: int = 60,
+    ) -> tuple[bytes | None, str]:
+        """调用飞书资源类接口并返回二进制内容（异步主方法）。
+
+        与 _request_feishu_json_async 的差异：im/v1/messages/{id}/resources/{key}
+        等素材接口成功时直接 200 返回文件二进制（非 JSON、非 302），故返回
+        (bytes, content_type)；失败返回 (None, 错误说明)。
+
+        :param url: 完整请求地址。
+        :param tenant_access_token: 飞书租户访问令牌，可为空。
+        :param params: URL 查询参数。
+        :param timeout_sec: 超时秒数（媒体下载较慢，默认 60）。
+        :return: (文件二进制, content_type)；失败时 bytes 为 None。
+        """
+        try:
+            headers = {}
+            if tenant_access_token:
+                headers["Authorization"] = f"Bearer {tenant_access_token}"
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(10.0, read=timeout_sec), follow_redirects=False
+            ) as client:
+                response = await client.get(url=url, params=params, headers=headers)
+            if response.status_code == 200:
+                content_type = str(response.headers.get("content-type") or "application/octet-stream")
+                return response.content, content_type
+            # 非 200：飞书以 JSON 返回错误信息
+            try:
+                data = response.json()
+                message = f"code={data.get('code')}, msg={data.get('msg')}"
+            except Exception:
+                message = f"status={response.status_code}"
+            logger.warning(f"飞书资源下载失败: {message}, url={url}")
+            return None, message
+        except Exception as e:
+            logger.warning(f"飞书资源下载异常: {e} {url}")
+            return None, str(e)
+
+    @classmethod
     async def _get_tenant_access_token_async(cls, app_id: str, app_secret: str) -> str:
         """获取飞书租户访问令牌并做内存缓存（异步主方法，缓存与同步版共享）。"""
         normalized_app_id = str(app_id or "").strip()

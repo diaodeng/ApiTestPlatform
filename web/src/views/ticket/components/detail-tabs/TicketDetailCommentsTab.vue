@@ -2,7 +2,7 @@
   import { ref, watch } from 'vue';
   import { getCurrentInstance } from 'vue';
   import { Document } from '@element-plus/icons-vue';
-  import { addTicketComment, buildTicketAttachmentUrl, getTicketComments } from '@/api/ticket/ticket';
+  import { addTicketComment, buildTicketAttachmentUrl, buildTicketCommentMediaUrl, getTicketAttachments, getTicketComments } from '@/api/ticket/ticket';
 
   const props = defineProps({
     ticketId: {
@@ -27,6 +27,10 @@
   const commentSubmitting = ref(false);
   const commentLoaded = ref(false);
   const commentList = ref([]);
+  // 多维表格附件字段（按来源字段分组，懒加载：首次进入评论页才请求）
+  const ticketAttachmentGroups = ref([]);
+  const ticketAttachmentsLoading = ref(false);
+  const ticketAttachmentsLoaded = ref(false);
   const commentForm = ref({
     content: '',
     isInternal: false,
@@ -68,6 +72,104 @@
   }
 
   /**
+   * 判断评论是否包含群消息媒体（图片/文件，来自飞书群消息同步）。
+   * attachments.message_type 标识消息类型，media_content 保存原始内容键。
+   * 注意：attachments 为 JSON 列，内层键保持 snake_case 原样（transform_result
+   * 只转换第一层键），故这里同时兼容两种拼写。
+   * @param {object} item 评论对象。
+   * @returns {boolean} 是否含群消息媒体。
+   */
+  function hasCommentMedia(item) {
+    const att = item?.attachments || {};
+    const type = String(att.messageType || att.message_type || '');
+    // post 富文本消息内嵌媒体（post_media 列表）也算媒体评论
+    if (Array.isArray(att.postMedia) && att.postMedia.length) return true;
+    const mediaContent = att.mediaContent || att.media_content;
+    if (typeof mediaContent === 'string' && mediaContent.includes('post_media')) return true;
+    return ['image', 'file', 'media', 'audio'].includes(type);
+  }
+
+  /**
+   * 提取评论的媒体展示列表：统一为 [{ src, isImage }] 结构。
+   * 独立媒体消息（message_type=image/file 等）生成单条；
+   * post 富文本内嵌媒体（media_content.post_media）生成多条。
+   * @param {object} item 评论对象。
+   * @returns {Array<{src: string, isImage: boolean}>} 媒体展示列表。
+   */
+  function commentMediaItems(item) {
+    const att = item?.attachments || {};
+    const type = String(att.messageType || att.message_type || '');
+    const mediaContent = att.mediaContent || att.media_content;
+    let parsed = {};
+    if (typeof mediaContent === 'string' && mediaContent) {
+      try {
+        parsed = JSON.parse(mediaContent) || {};
+      } catch (e) {
+        parsed = {};
+      }
+    } else if (mediaContent && typeof mediaContent === 'object') {
+      parsed = mediaContent;
+    }
+    const postMedia = Array.isArray(att.postMedia) && att.postMedia.length
+      ? att.postMedia
+      : (Array.isArray(parsed.post_media) ? parsed.post_media : []);
+    if (postMedia.length) {
+      return postMedia
+        .map((m, index) => {
+          const isImage = Boolean(m?.imageKey || m?.image_key);
+          if (!isImage && !m?.fileKey && !m?.file_key) return null;
+          return { src: buildTicketCommentMediaUrl(item.id, index), isImage };
+        })
+        .filter(Boolean);
+    }
+    if (!['image', 'file', 'media', 'audio'].includes(type)) return [];
+    return [{ src: buildTicketCommentMediaUrl(item.id), isImage: type === 'image' }];
+  }
+
+  /**
+   * 收集整条评论列表的所有图片地址（按评论顺序），用于预览层全量切换。
+   * el-image 预览层传入同一份列表后，左右箭头即可在当前工单全部图片间切换，
+   * 缩略图各自通过 initial-index 定位到自己的位置，不复制图片数据、无额外请求。
+   * @returns {Array<string>} 全部图片地址。
+   */
+  function allPreviewImages() {
+    const urls = [];
+    for (const item of commentList.value) {
+      for (const media of commentMediaItems(item)) {
+        if (media.isImage) urls.push(media.src);
+      }
+    }
+    return urls;
+  }
+
+  /**
+   * 收集工单附件区全部图片地址（跨字段分组按顺序），预览层全量切换。
+   * @returns {Array<string>} 全部附件图片地址。
+   */
+  function allAttachmentPreviewImages() {
+    const urls = [];
+    for (const group of ticketAttachmentGroups.value) {
+      for (const file of group.files) {
+        if (isImageFile(file)) urls.push(ticketAttachmentSrc(file));
+      }
+    }
+    return urls;
+  }
+
+  /**
+   * 媒体下载链接显示名（文件类媒体无内置名称，按类型给默认文案）。
+   * @param {object} item 评论对象。
+   * @returns {string} 显示名。
+   */
+  function mediaDisplayName(item) {
+    const type = String(item?.attachments?.messageType || item?.attachments?.message_type || '');
+    const labels = { file: '下载群消息文件', media: '查看群消息视频', audio: '播放群消息音频' };
+    if (labels[type]) return labels[type];
+    // post 富文本内嵌文件无独立 message_type，统一给文件文案
+    return '查看群消息媒体';
+  }
+
+  /**
    * 判断附件是否为图片类型（用于决定内联展示或链接下载）。
    * @param {object} file 附件对象。
    * @returns {boolean} 是否图片。
@@ -76,6 +178,42 @@
     const type = String(file.type || '').toLowerCase();
     const name = String(file.name || '').toLowerCase();
     return type.includes('image') || /\.(png|jpe?g|gif|bmp|webp|svg)$/.test(name);
+  }
+
+  /**
+   * 构建工单附件（多维表格附件字段）临时下载链接。
+   * @param {object} file 附件对象。
+   * @returns {string} 临时链接地址。
+   */
+  function ticketAttachmentSrc(file) {
+    return buildTicketAttachmentUrl(props.ticketId, file.fileToken);
+  }
+
+  /**
+   * 加载工单附件分组（多维表格附件字段），懒加载只请求一次。
+   * @param {boolean} force 是否强制刷新。
+   * @returns {Promise<void>} 加载完成 Promise。
+   */
+  function loadTicketAttachments(force = false) {
+    if (!props.ticketId || ticketAttachmentsLoading.value || (ticketAttachmentsLoaded.value && !force)) {
+      return Promise.resolve();
+    }
+    ticketAttachmentsLoading.value = true;
+    return getTicketAttachments(props.ticketId)
+      .then((response) => {
+        const groups = response.data?.attachments || {};
+        ticketAttachmentGroups.value = Object.entries(groups).map(([fieldLabel, files]) => ({
+          fieldLabel,
+          files: files || [],
+        }));
+        ticketAttachmentsLoaded.value = true;
+      })
+      .catch(() => {
+        ticketAttachmentGroups.value = [];
+      })
+      .finally(() => {
+        ticketAttachmentsLoading.value = false;
+      });
   }
 
   /**
@@ -127,8 +265,11 @@
       commentLoaded.value = false;
       commentList.value = [];
       commentForm.value = { content: '', isInternal: false };
+      ticketAttachmentsLoaded.value = false;
+      ticketAttachmentGroups.value = [];
       if (props.active) {
         loadComments(true);
+        loadTicketAttachments(true);
       }
     }
   );
@@ -138,6 +279,7 @@
     (active) => {
       if (active) {
         loadComments();
+        loadTicketAttachments();
       }
     },
     { immediate: true }
@@ -184,6 +326,36 @@
       </div>
     </section>
 
+    <!-- 多维表格附件字段（按来源字段分组）：图片缩略图点击遮罩预览，文件点击直接下载 -->
+    <section v-if="ticketAttachmentGroups.length" v-loading="ticketAttachmentsLoading" class="ticket-attachments-panel">
+      <div class="comment-list-heading">
+        <span>工单附件</span>
+        <span class="comment-count">{{ ticketAttachmentGroups.reduce((n, g) => n + g.files.length, 0) }} 个</span>
+      </div>
+      <div v-for="group in ticketAttachmentGroups" :key="group.fieldLabel" class="attachment-group">
+        <div class="attachment-group-label">{{ group.fieldLabel }}</div>
+        <div class="attachment-group-files">
+          <template v-for="file in group.files" :key="file.fileToken">
+            <!-- 工单附件图片：不加 lazy（理由同评论图片），预览层同样切换全量附件图片 -->
+            <el-image
+              v-if="isImageFile(file)"
+              class="attachment-file-image"
+              :src="ticketAttachmentSrc(file)"
+              :preview-src-list="allAttachmentPreviewImages()"
+              :initial-index="Math.max(allAttachmentPreviewImages().indexOf(ticketAttachmentSrc(file)), 0)"
+              preview-teleported
+              fit="cover"
+              :alt="file.name"
+            />
+            <a v-else class="attachment-file-link" :href="ticketAttachmentSrc(file)" :download="true">
+              <el-icon><Document /></el-icon>
+              <span class="attachment-file-name">{{ file.name }}</span>
+            </a>
+          </template>
+        </div>
+      </div>
+    </section>
+
     <section v-loading="commentLoading" class="comment-list-panel">
       <div class="comment-list-heading">
         <span>评论记录</span>
@@ -199,18 +371,48 @@
             <span class="comment-time">{{ parseTime(item.createTime) }}</span>
           </div>
           <div class="comment-content">{{ item.content || '-' }}</div>
+          <div v-if="commentMediaItems(item).length" class="comment-media">
+            <template v-for="(media, mediaIdx) in commentMediaItems(item)" :key="media.src">
+              <!-- 图片：内联缩略图 + 点击透明遮罩预览大图。
+                   预览列表传全工单所有图片（allPreviewImages），可在预览层左右切换；
+                   不加 lazy：详情页滚动容器内 IntersectionObserver 不触发会导致图片永不加载（实测坑），
+                   媒体数量少且后端/浏览器双层缓存兜底，直接加载。 -->
+              <el-image
+                v-if="media.isImage"
+                class="comment-media-image"
+                :src="media.src"
+                :preview-src-list="allPreviewImages()"
+                :initial-index="Math.max(allPreviewImages().indexOf(media.src), 0)"
+                preview-teleported
+                fit="cover"
+                alt="群消息图片"
+              />
+              <!-- 文件类媒体：点击直接下载 -->
+              <a
+                v-else
+                class="comment-media-link"
+                :href="media.src"
+                :download="true"
+              >
+                <el-icon><Document /></el-icon>
+                {{ mediaDisplayName(item) }}{{ commentMediaItems(item).length > 1 ? ` ${mediaIdx + 1}` : '' }}
+              </a>
+            </template>
+          </div>
           <div v-if="extractCommentFiles(item.attachments).length" class="comment-files">
             <template v-for="file in extractCommentFiles(item.attachments)" :key="file.fileToken">
-              <a
+              <!-- 图片附件：内联缩略图 + 点击遮罩预览（同样不加 lazy，理由同上） -->
+              <el-image
                 v-if="isImageFile(file)"
                 class="comment-file-image"
-                :href="attachmentSrc(file)"
-                target="_blank"
-                rel="noopener"
-              >
-                <img :src="attachmentSrc(file)" :alt="file.name" loading="lazy" />
-              </a>
-              <a v-else class="comment-file-link" :href="attachmentSrc(file)" target="_blank" rel="noopener">
+                :src="attachmentSrc(file)"
+                :preview-src-list="[attachmentSrc(file)]"
+                :initial-index="0"
+                preview-teleported
+                fit="cover"
+                :alt="file.name"
+              />
+              <a v-else class="comment-file-link" :href="attachmentSrc(file)" :download="true">
                 <el-icon><Document /></el-icon>
                 {{ file.name }}
               </a>
@@ -230,7 +432,8 @@
   }
 
   .comment-composer,
-  .comment-list-panel {
+  .comment-list-panel,
+  .ticket-attachments-panel {
     padding: 14px;
     border: 1px solid #e4e7ed;
     border-radius: 10px;
@@ -343,12 +546,43 @@
     margin-top: 8px;
   }
 
-  .comment-file-image img {
-    max-width: 180px;
-    max-height: 140px;
+  .comment-media {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+  .comment-media-image {
+    width: 240px;
+    max-width: 100%;
+    height: 160px;
     border: 1px solid #e4e7ed;
     border-radius: 6px;
     display: block;
+    background: #f8fafc;
+    cursor: zoom-in;
+  }
+
+  .comment-media-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 8px;
+    color: #409eff;
+    font-size: 12px;
+    background: #f0f7ff;
+    border-radius: 4px;
+  }
+
+  .comment-file-image {
+    width: 180px;
+    height: 120px;
+    border: 1px solid #e4e7ed;
+    border-radius: 6px;
+    display: block;
+    cursor: zoom-in;
   }
 
   .comment-file-link {
@@ -360,6 +594,55 @@
     font-size: 12px;
     background: #f0f7ff;
     border-radius: 4px;
+  }
+
+  /* 工单附件分组（多维表格附件字段） */
+  .attachment-group {
+    padding: 10px 0 4px;
+    border-bottom: 1px solid #f0f2f5;
+  }
+
+  .attachment-group:last-child {
+    border-bottom: 0;
+  }
+
+  .attachment-group-label {
+    margin-bottom: 8px;
+    color: #909399;
+    font-size: 12px;
+  }
+
+  .attachment-group-files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .attachment-file-image {
+    width: 180px;
+    height: 120px;
+    border: 1px solid #e4e7ed;
+    border-radius: 6px;
+    display: block;
+    cursor: zoom-in;
+  }
+
+  .attachment-file-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 320px;
+    padding: 6px 10px;
+    color: #409eff;
+    font-size: 12px;
+    background: #f0f7ff;
+    border-radius: 4px;
+  }
+
+  .attachment-file-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 </style>
 

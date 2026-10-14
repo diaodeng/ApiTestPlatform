@@ -1334,6 +1334,20 @@ class TicketDao:
         )
 
     @classmethod
+    async def get_comment_by_id_async(cls, db: AsyncSession, comment_id: int) -> TicketComment | None:
+        """
+        按主键查询单条评论（评论媒体临时链接换取等点查场景使用）。
+        :param db: 数据库会话
+        :param comment_id: 评论主键
+        :return: 评论实体；不存在返回 None
+        """
+        if not comment_id:
+            return None
+        return (
+            await db.execute(select(TicketComment).where(TicketComment.id == comment_id))
+        ).scalars().first()
+
+    @classmethod
     def get_comment_by_source_segment_key(
         cls,
         db: Session,

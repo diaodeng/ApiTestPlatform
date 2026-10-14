@@ -383,6 +383,16 @@ class TicketAiAnalysisService:
 
     # 运行时配置到 Codex config.toml 顶层键的映射。
     # wire_protocol -> wire_api（模型渠道实际使用的传输协议）；
+    # Codex CLI 的 wire_api 取值域只有 responses/chat，平台协议编码必须转换，
+    # 否则 Codex 读 config.toml 报 unknown variant 启动即崩（INC00002073584）。
+    # 服务端下发时已按执行器转换，此处是对历史快照/未转换下发的兜底。
+    CODEX_WIRE_API_MAP: dict[str, str] = {
+        "openai_responses": "responses",
+        "openai_chat_completions": "chat",
+        # 已是执行器原生取值时原样保留。
+        "responses": "responses",
+        "chat": "chat",
+    }
     # reasoning_effort 的 max 在 Codex 侧取值域为 xhigh，此处做映射。
     CODEX_RUNTIME_KEY_MAP: dict[str, str] = {
         "context_window": "model_context_window",
@@ -415,7 +425,11 @@ class TicketAiAnalysisService:
             updates: dict[str, Any] = {}
             wire_protocol = str(runtime_config.get("wire_protocol") or "").strip()
             if wire_protocol:
-                updates["wire_api"] = wire_protocol
+                mapped_wire = TicketAiAnalysisService.CODEX_WIRE_API_MAP.get(wire_protocol)
+                if mapped_wire:
+                    updates["wire_api"] = mapped_wire
+                # 无映射规则的协议编码（如 anthropic_messages）不写入 wire_api，
+                # 保留 config.toml 模板原值，避免写入非法变体导致启动失败。
             reasoning_effort = str(runtime_config.get("reasoning_effort") or "").strip().lower()
             if reasoning_effort:
                 mapped_effort = TicketAiAnalysisService.CODEX_REASONING_EFFORT_MAP.get(reasoning_effort)
