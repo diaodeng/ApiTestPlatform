@@ -2,6 +2,43 @@ from datetime import timedelta
 
 from celery.schedules import crontab, schedule
 
+# 各字段 Celery 展开上限（day-of-month / month 从 1 起）
+_FIELD_LIMITS = {
+    "minute": 59,
+    "hour": 23,
+    "day": 31,
+    "month": 12,
+}
+
+
+def _normalize_step_field(field: str, limit: int) -> str:
+    """
+    将字段内 Quartz 遗留的"数字/步长"形式转换为 Celery 支持的"数字-上限/步长"。
+
+    Celery crontab_parser 仅接受 `*`、`a-b`、`*/step`、`a-b/step`，
+    `0/1` 这类形式会抛 "Invalid weekday literal" 异常。
+
+    :param field: 单个字段表达式，可含逗号分隔的多段。
+    :param limit: 该字段的展开上限（分 59、时 23、日 31、月 12）。
+    :return: Celery 兼容的字段表达式。
+    """
+    parts = []
+    for piece in (field or "*").split(","):
+        value = piece.strip()
+        if "/" not in value:
+            parts.append(value)
+            continue
+        base, step = value.split("/", 1)
+        base = base.strip()
+        # `*/step` 是 Celery 原生语法；仅"数字/步长"需要补区间上限
+        if base == "*":
+            parts.append(f"*/{step.strip()}")
+        elif base.isdigit():
+            parts.append(f"{base}-{limit}/{step.strip()}")
+        else:
+            parts.append(value)
+    return ",".join(parts)
+
 
 def _normalize_day_of_month(day_of_month: str) -> str:
     """
@@ -137,6 +174,10 @@ def normalize_cron_expression(expression: str) -> str:
     values = expression.split()
     if len(values) == 5:
         minute, hour, day, month, day_of_week = values
+        minute = _normalize_step_field(minute, _FIELD_LIMITS["minute"])
+        hour = _normalize_step_field(hour, _FIELD_LIMITS["hour"])
+        day = _normalize_step_field(day, _FIELD_LIMITS["day"])
+        month = _normalize_step_field(month, _FIELD_LIMITS["month"])
         day = _normalize_day_of_month(day)
         month = "*" if month == "?" else month
         day_of_week = _normalize_celery_day_of_week(day_of_week)
@@ -152,6 +193,10 @@ def normalize_cron_expression(expression: str) -> str:
     if second != "0":
         raise ValueError("Celery crontab 不支持秒字段，需固定为 0 或使用 interval")
 
+    minute = _normalize_step_field(minute, _FIELD_LIMITS["minute"])
+    hour = _normalize_step_field(hour, _FIELD_LIMITS["hour"])
+    day = _normalize_step_field(day, _FIELD_LIMITS["day"])
+    month = _normalize_step_field(month, _FIELD_LIMITS["month"])
     day = _normalize_day_of_month(day)
     month = "*" if month == "?" else month
     day_of_week = _normalize_day_of_week(day_of_week)
@@ -170,6 +215,10 @@ def parse_cron_to_schedule(expression: str):
     values = expression.split()
     if len(values) == 5:
         minute, hour, day, month, day_of_week = values
+        minute = _normalize_step_field(minute, _FIELD_LIMITS["minute"])
+        hour = _normalize_step_field(hour, _FIELD_LIMITS["hour"])
+        day = _normalize_step_field(day, _FIELD_LIMITS["day"])
+        month = _normalize_step_field(month, _FIELD_LIMITS["month"])
         day = _normalize_day_of_month(day)
         month = "*" if month == "?" else month
         day_of_week = _normalize_celery_day_of_week(day_of_week)

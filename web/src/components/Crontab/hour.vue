@@ -66,10 +66,11 @@ const cycleTotal = computed(() => {
     cycle02.value = props.check(cycle02.value, cycle01.value + 1, 23)
     return cycle01.value + '-' + cycle02.value
 })
+// Celery crontab 不支持"数字/步长"形式（如 0/1），必须生成"起点-上限/步长"
 const averageTotal = computed(() => {
     average01.value = props.check(average01.value, 0, 22)
     average02.value = props.check(average02.value, 1, 23 - average01.value)
-    return average01.value + '/' + average02.value
+    return average01.value + '-23/' + average02.value
 })
 const checkboxString = computed(() => {
     return checkboxList.value.join(',')
@@ -79,16 +80,17 @@ watch([radioValue, cycleTotal, averageTotal, checkboxString], () => onRadioChang
 function changeRadioValue(value) {
     if (value === '*') {
         radioValue.value = 1
+    } else if (value.indexOf('/') > -1) {
+        // 兼容"起点-上限/步长"形式，取起点展示
+        const indexArr = value.split('/')
+        average01.value = Number(indexArr[0].split('-')[0])
+        average02.value = Number(indexArr[1])
+        radioValue.value = 3
     } else if (value.indexOf('-') > -1) {
         const indexArr = value.split('-')
         cycle01.value = Number(indexArr[0])
         cycle02.value = Number(indexArr[1])
         radioValue.value = 2
-    } else if (value.indexOf('/') > -1) {
-        const indexArr = value.split('/')
-        average01.value = Number(indexArr[0])
-        average02.value = Number(indexArr[1])
-        radioValue.value = 3
     } else {
         checkboxList.value = [...new Set(value.split(',').map(item => Number(item)))]
         radioValue.value = 4
