@@ -5,6 +5,7 @@
  * 列表查询参数为 camelCase（后端 TicketQueryModel alias_generator=to_camel）。
  */
 import { get, post, request } from '../utils/request'
+import { getServerUrl, getToken } from '../utils/storage'
 
 /**
  * 分页查询工单列表。
@@ -78,6 +79,56 @@ export function changeTicketStatus(ticketId, data) {
  */
 export function getTicketComments(ticketId) {
   return get(`/ticket/${ticketId}/comments`)
+}
+
+/**
+ * 查询工单附件分组（多维表格附件字段，fileToken 结构）。
+ * 权限 ticket:ticket:query；响应 data.attachments 形如 { 来源字段: [{fileToken,name,size,type}] }。
+ * @param {number|string} ticketId 工单ID
+ * @returns {Promise<object>} 统一响应体
+ */
+export function getTicketAttachments(ticketId) {
+  return get(`/ticket/${ticketId}/attachments`)
+}
+
+/**
+ * 构建媒体直链公共地址：服务器地址去尾斜杠 + 拼当前登录 token 到 query。
+ * App 内媒体走原生组件/下载器请求，无法自定义请求头，与 web 端同方案：
+ * 后端鉴权在无 Authorization 头时回退读 query 参数 authorization（同一套 JWT 校验链）。
+ * path 可能已带 query（如 ?mediaIndex=0），此时用 & 追加，避免双 ? 导致后端解析不到 token
+ * （web 端 2026-10-14 双问号缺陷同款问题，App 侧直接规避）。
+ * @param {string} path 接口路径（可含 query）
+ * @returns {string} 完整媒体直链地址
+ */
+export function buildTicketMediaUrl(path) {
+  const base = getServerUrl()
+  const token = getToken()
+  if (!token) return `${base}${path}`
+  const separator = path.includes('?') ? '&' : '?'
+  return `${base}${path}${separator}authorization=${encodeURIComponent(token)}`
+}
+
+/**
+ * 构建工单附件临时下载直链（后端 302 跳转飞书临时链接）。
+ * @param {number|string} ticketId 工单ID
+ * @param {string} fileToken 附件 fileToken
+ * @returns {string} 直链地址（带 query token）
+ */
+export function buildTicketAttachmentUrl(ticketId, fileToken) {
+  return buildTicketMediaUrl(`/ticket/${ticketId}/attachments/${fileToken}/url`)
+}
+
+/**
+ * 构建评论媒体（群消息图片/文件）直链；mediaIndex 用于 post 富文本多内嵌媒体选择。
+ * @param {number|string} commentId 评论ID
+ * @param {number} [mediaIndex] 多内嵌媒体序号
+ * @returns {string} 直链地址（带 query token）
+ */
+export function buildTicketCommentMediaUrl(commentId, mediaIndex) {
+  const path = mediaIndex !== undefined
+    ? `/ticket/comments/${commentId}/media/url?mediaIndex=${mediaIndex}`
+    : `/ticket/comments/${commentId}/media/url`
+  return buildTicketMediaUrl(path)
 }
 
 /**
