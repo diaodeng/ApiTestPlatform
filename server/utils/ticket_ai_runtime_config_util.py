@@ -21,6 +21,17 @@ WIRE_PROTOCOL_VALUES = (
 
 RUNTIME_CONFIG_KEYS = ("wire_protocol", "context_window", "max_output_tokens", "reasoning_effort")
 
+# Codex CLI 的 wire_api 取值域只有 responses/chat，与平台协议编码不同，
+# 下发 codex 执行器前必须转换，否则 Codex 读 config.toml 直接报
+# unknown variant 启动失败（INC00002073584，2026-10-14）。
+CODEX_WIRE_API_MAP = {
+    "openai_responses": "responses",
+    "openai_chat_completions": "chat",
+    # 已是执行器原生取值时原样保留，兼容旧快照/手工配置。
+    "responses": "responses",
+    "chat": "chat",
+}
+
 
 def _clean_source(source: Any) -> dict[str, Any]:
     """
@@ -62,6 +73,37 @@ def _normalize_positive_int(value: Any) -> int | None:
     except (TypeError, ValueError):
         return None
     return normalized if normalized > 0 else None
+
+
+def convert_wire_protocol_for_executor(
+    runtime_config: dict[str, Any] | None,
+    executor: str | None,
+) -> dict[str, Any]:
+    """
+    按执行器转换运行时配置中的 wire 协议取值。
+
+    平台协议编码（openai_responses 等）是 Provider 管理面的统一编码，执行器
+    各自的取值域不同：codex 的 wire_api 只认 responses/chat；claude 不消费
+    wire 协议，保持原值透传即可。服务端在任务提交时按本次选定的执行器转换，
+    快照落库即为目标值；客户端对未转换的历史快照仍会兜底转换。
+    :param runtime_config: 运行时配置字典（可为 None/空）
+    :param executor: 本次任务的执行器编码（codex/claude 等，可为空）
+    :return: 转换后的配置字典（无 wire_protocol 或无转换规则时原样返回副本）
+    """
+    config = dict(runtime_config) if isinstance(runtime_config, dict) else {}
+    wire_protocol = str(config.get("wire_protocol") or "").strip()
+    if not wire_protocol:
+        return config
+    executor_code = str(executor or "").strip().lower()
+    if executor_code == "codex":
+        converted = CODEX_WIRE_API_MAP.get(wire_protocol)
+        if converted:
+            config["wire_protocol"] = converted
+        else:
+            # codex 不认识的协议编码直接去掉，宁可回退 config.toml 模板原值
+            # 也不能写入非法变体导致 Worker 启动即崩。
+            config.pop("wire_protocol", None)
+    return config
 
 
 def build_worker_runtime_config(

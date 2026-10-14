@@ -1,6 +1,9 @@
 """AI Provider 运行时配置解析工具的单元测试。"""
 
-from utils.ticket_ai_runtime_config_util import build_worker_runtime_config
+from utils.ticket_ai_runtime_config_util import (
+    build_worker_runtime_config,
+    convert_wire_protocol_for_executor,
+)
 
 
 class TestBuildWorkerRuntimeConfig:
@@ -73,3 +76,49 @@ class TestBuildWorkerRuntimeConfig:
             "thinking_required": True,
             "context_window": 131072,
         }
+
+
+class TestConvertWireProtocolForExecutor:
+    """按执行器转换 wire 协议取值（INC00002073584 故障修复）。"""
+
+    def test_codex_converts_platform_codes(self):
+        """codex 执行器：平台协议编码转换为 wire_api 原生取值。"""
+        config = convert_wire_protocol_for_executor(
+            {"wire_protocol": "openai_responses", "reasoning_effort": "high"}, "codex"
+        )
+        assert config == {"wire_protocol": "responses", "reasoning_effort": "high"}
+        assert convert_wire_protocol_for_executor(
+            {"wire_protocol": "openai_chat_completions"}, "codex"
+        ) == {"wire_protocol": "chat"}
+
+    def test_codex_keeps_native_values(self):
+        """codex 执行器：已是原生取值的历史快照原样保留。"""
+        assert convert_wire_protocol_for_executor({"wire_protocol": "responses"}, "codex") == {
+            "wire_protocol": "responses"
+        }
+        assert convert_wire_protocol_for_executor({"wire_protocol": "chat"}, "codex") == {
+            "wire_protocol": "chat"
+        }
+
+    def test_codex_drops_unknown_variant(self):
+        """codex 执行器：无映射规则的编码直接去掉，宁可回退模板原值也不能写非法变体。"""
+        assert convert_wire_protocol_for_executor(
+            {"wire_protocol": "anthropic_messages", "context_window": 131072}, "codex"
+        ) == {"context_window": 131072}
+
+    def test_claude_keeps_platform_code(self):
+        """claude 执行器不消费 wire 协议，保持平台编码透传不误伤。"""
+        assert convert_wire_protocol_for_executor({"wire_protocol": "openai_responses"}, "claude") == {
+            "wire_protocol": "openai_responses"
+        }
+
+    def test_empty_executor_keeps_value(self):
+        """执行器未知时保持原值（客户端兜底链路仍可按映射转换）。"""
+        assert convert_wire_protocol_for_executor({"wire_protocol": "openai_responses"}, "") == {
+            "wire_protocol": "openai_responses"
+        }
+
+    def test_empty_config_passthrough(self):
+        """空配置原样返回空 dict，不报错。"""
+        assert convert_wire_protocol_for_executor(None, "codex") == {}
+        assert convert_wire_protocol_for_executor({}, "codex") == {}

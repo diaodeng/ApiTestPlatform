@@ -3,6 +3,8 @@ title: 更新历史
 ---
 
 > 本文档为历史变更记录月度总结，按时间倒序排列。
+## 2026-10-14
+- Codex wire_api 非法取值导致 Worker 启动即崩修复：2026-09-30 运行时参数链路上线后，平台协议编码 `openai_responses` 被原样写入 Codex 任务级 config.toml 的 `wire_api`，而 Codex 只认 `responses`/`chat`，Worker 启动 0.4 秒即崩（实锤 INC00002073584），模板原值反被覆盖。现服务端在任务提交时按执行器转换协议编码（`openai_responses`→`responses`、`openai_chat_completions`→`chat`，无映射编码不写入），客户端对历史任务快照兜底转换。详见：[Codex wire_api 修复](2026-10-14-codex-wire-api-invalid-variant-fix.md)，用户说明：[AI Provider 管理](../ai_provider_management.md)。
 ## 2026-10-13
 - 飞书长连接消息入库失败修复（跨事件循环引擎复用）：事件派发服务在独立线程独立事件循环消费队列，却复用主服务全局异步引擎连接池，池中 aiomysql 连接与主循环绑定，每条消息处理在第一条 DB 查询即抛 `Task got Future attached to a different loop`，消息全部不入库（仅靠对账补录，生产 2026-10-13 16:52 实锤）。修复为派发循环创建专属 engine 与会话工厂（`build_async_engine` 公开化），与主服务连接池完全隔离；另注册 `im.message.reaction.created_v1` 事件处理器（仅记日志），消除 SDK "processor not found" 持续报错。详见：[飞书长连接派发引擎修复](2026-10-13-feishu-ws-dispatch-engine-loop-fix.md)，用户说明：[工单附件与评论](../ticket/ticket-attachment-comments.md)。
 ## 2026-10-12

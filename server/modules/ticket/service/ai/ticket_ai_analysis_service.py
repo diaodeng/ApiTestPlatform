@@ -81,7 +81,7 @@ from utils.log_util import logger
 from utils.metrics.task_memory import get_task_memory_observer
 from utils.page_util import PageResponseModel
 from utils.snowflake import snowIdWorker
-from utils.ticket_ai_runtime_config_util import build_worker_runtime_config
+from utils.ticket_ai_runtime_config_util import build_worker_runtime_config, convert_wire_protocol_for_executor
 
 
 class TicketAiAnalysisService:
@@ -1113,6 +1113,7 @@ class TicketAiAnalysisService:
         selected_provider,
         requested_model_name: str,
         db: Session | AsyncSession,
+        selected_executor: str | None = None,
     ) -> dict[str, Any]:
         """
         合并 Provider 级与模型级运行时配置（wire 协议/上下文窗口/思考档位）。
@@ -1120,10 +1121,12 @@ class TicketAiAnalysisService:
         模型级 capability_overrides 需按编码查询模型目录行获取；按会话类型
         分派同步/异步 DAO（异步会话传给同步 db.query 会抛 AttributeError，
         2026-10-01 prod 第六次复现），同步/异步两条任务启动链路共用本方法，
-        保证 context 快照结构一致。
+        保证 context 快照结构一致。合并后按本次执行器转换 wire 协议取值
+        （codex 只认 responses/chat，平台协议编码直接下发会导致 Worker 启动失败）。
         :param selected_provider: 已解析的 Provider 数据库对象
         :param requested_model_name: 用户显式选择的模型名（可为空）
         :param db: 数据库会话（同步或异步，用于查询模型目录）
+        :param selected_executor: 本次任务的执行器编码（可为空，空时按平台编码透传）
         :return: 运行时配置字典，无有效配置时为空 dict
         """
         model_overrides = None
@@ -1138,11 +1141,12 @@ class TicketAiAnalysisService:
                 )
             if model_row is not None:
                 model_overrides = getattr(model_row, "capability_overrides", None)
-        return build_worker_runtime_config(
+        runtime_config = build_worker_runtime_config(
             getattr(selected_provider, "connection_config", None),
             model_overrides,
             str(getattr(selected_provider, "api_protocol", "") or ""),
         )
+        return convert_wire_protocol_for_executor(runtime_config, selected_executor)
 
     @classmethod
     def _resolve_executor(
@@ -3198,6 +3202,9 @@ class TicketAiAnalysisService:
                 model_overrides,
                 str(getattr(selected_provider, "api_protocol", "") or ""),
             )
+            # 按本次执行器转换 wire 协议取值（codex 只认 responses/chat），
+            # 快照落库即为目标值，Agent 客户端仅需对历史快照兜底。
+            runtime_config = convert_wire_protocol_for_executor(runtime_config, selected_executor)
             if runtime_config:
                 context_payload["workerRuntimeConfig"] = runtime_config
                 logger.info(
@@ -6144,7 +6151,7 @@ class TicketAiAnalysisService:
             context_payload["selectedExecutor"] = selected_executor
             # 合并 Provider/模型级运行时配置，随 context 下发 Agent（异步链路）。
             runtime_config = await cls._build_worker_runtime_config_context(
-                selected_provider, requested_model_name, db
+                selected_provider, requested_model_name, db, selected_executor=selected_executor
             )
             if runtime_config:
                 context_payload["workerRuntimeConfig"] = runtime_config

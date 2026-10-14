@@ -158,7 +158,7 @@
 
 ### 生效方式
 
-- **Codex Worker**：Agent 把 `wire_protocol`、`context_window`、`max_output_tokens`、思考档位写入任务级 `config.toml`（`wire_api`、`model_context_window`、`model_reasoning_effort` 等键），覆盖从本机 `~/.codex` 复制的模板值。`max` 档位映射为 Codex 的 `xhigh`，`off` 映射为 `minimal`。
+- **Codex Worker**：Agent 把 `wire_protocol`、`context_window`、`max_output_tokens`、思考档位写入任务级 `config.toml`（`wire_api`、`model_context_window`、`model_reasoning_effort` 等键），覆盖从本机 `~/.codex` 复制的模板值。`max` 档位映射为 Codex 的 `xhigh`，`off` 映射为 `minimal`。`wire_protocol` 使用平台协议编码，服务端下发前会按本次执行器自动转换为 Codex 的 `wire_api` 原生取值（`openai_responses` → `responses`、`openai_chat_completions` → `chat`），Agent 客户端对历史任务快照也会兜底转换；无转换规则的编码（如给 Codex Worker 配 `anthropic_messages`）不会写入 `wire_api`，保持本机模板原值。
 - **Claude Code Worker**：思考档位通过命令行 `--settings` 传入思考 token 预算（`off`≈0 / `low`≈4k / `medium`≈10k / `high`≈24k / `max`≈60k）；其余参数 Claude CLI 无对应能力，仅存档。
 - 参数下发的完整快照记录在任务工作区 `context.json` 的 `workerRuntimeConfig` 字段，排查时可直接查看。
 
