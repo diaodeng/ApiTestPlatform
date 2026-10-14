@@ -136,10 +136,11 @@ function convertWeekTokenToCelery(token) {
         return token
     }
     const num = Number(token)
-    if (num === 0 || num === 7) {
+    // UI 键 1=星期日…7=星期六；Celery 0=星期日…6=星期六
+    if (num === 0) {
         return "0"
     }
-    if (num >= 1 && num <= 6) {
+    if (num >= 1 && num <= 7) {
         return String(num - 1)
     }
     return token
@@ -150,11 +151,16 @@ function convertWeekTokenToUi(token) {
         return token
     }
     const num = Number(token)
-    if (num === 0 || num === 7) {
+    // Celery 0=星期日…6=星期六；UI 键 1=星期日…7=星期六
+    if (num === 0) {
         return "1"
     }
     if (num >= 1 && num <= 6) {
         return String(num + 1)
+    }
+    if (num === 7) {
+        // 历史遗留的 7 按星期六处理
+        return "7"
     }
     return token
 }

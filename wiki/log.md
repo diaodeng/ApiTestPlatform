@@ -3,10 +3,20 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-10-13
+updated: 2026-10-14
 ---
 
 # 操作日志
+
+## [2026-10-14] FIX | 定时任务 Cron 表达式 Celery 兼容性修复（0/1 报错 + 周六误跑周日）
+
+- 触发：用户报告定时任务表达式生成器"每小时执行"生成 `0 0/1 * * *`，Celery 解析报 `Invalid weekday literal '0/1'`，任务保存/调度失败。
+- 根因：Quartz 迁移 Celery 后生成器未改造。Celery `crontab_parser` 仅接受 `*`、`a-b`、`*/step`、`a-b/step`，"数字/步长"一律抛异常；分/时/日/月四个子组件"从X开始每Y"全生成 `X/Y` 形式。
+- 连带发现两个隐藏缺陷：① `result.vue` 预览先判 `-` 后判 `/`，区间步长形式解析出 NaN；② 周字段语义映射错误——UI 键 1=周日…7=周六（Quartz），Celery 0=周日…6=周六，原代码把 7（周六）映射成 0（周日），选"每周六"实际周日执行（前端 `index.vue` 与后端 `_normalize_day_of_week` 同错）。
+- 修复：前端生成端改产 `X-上限/Y` 等价形式并兼容反解析；`index.vue` 周字段 7↔6 正确映射；`result.vue` 支持区间步长且周字段按语义 +1 预览。后端 `celery_schedule_parser.py` 新增 `_normalize_step_field`（遗留 `X/Y` → `X-上限/Y`，`*/step` 透传）接入 normalize/parse 全部入口，**存量库中旧表达式不再导致 beat 报错**；周字段 7→6 修正。
+- 测试：新增 `server/tests/test_celery_schedule_parser.py`（遗留形式转换/语义等价/周字段映射/非法输入拒绝），连同调度相关既有套件 40 项全过；ruff 过；前端 build:prod 过。
+- 边界：秒字段仍拒绝（需用 interval 类型）、带年份 7 位仍拒绝、"周六误跑周日"存量任务修正后会按正确星期执行需知悉。
+- 文档：`web/public/docs/about_jobs.md` 新增 Cron 语法说明小节、`web/public/docs/changelog/2026-10-14-cron-expression-celery-compat-fix.md`。
 
 ## [2026-10-13] FEATURE | 群消息图片/文件在评论中展示（懒加载流式代理）
 

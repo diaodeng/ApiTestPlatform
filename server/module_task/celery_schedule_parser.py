@@ -74,9 +74,11 @@ def _normalize_day_of_week(day_of_week: str) -> str:
         if not token.isdigit():
             return token
         number = int(token)
-        if number in (0, 7):
+        # Quartz 星期 0=周日、1=周日、2=周一…7=周六；Celery 0=周日…6=周六
+        # 即 Quartz 数字 N 对应 Celery N-1（7=周六映射到 6 而非 0）
+        if number == 0:
             return "0"
-        if 1 <= number <= 6:
+        if 1 <= number <= 7:
             return str(number - 1)
         return token
 
