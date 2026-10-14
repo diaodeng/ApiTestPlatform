@@ -97,6 +97,18 @@ export function mitmPage(mount) {
   const btnCopyCurl = el("button", { class: "btn small", text: "复制 cURL" });
   // Body 卡片的显示格式（json/text），按请求/响应分别记忆，流量刷新不重置
   const bodyFormat = { request: "text", response: "text" };
+  // Body 编码选择器状态：手动选择的编码按 "flowId|stage" 记忆（流量刷新不丢），
+  // 值为空表示跟随后端自动推断（默认）；仅文本 Body 提供切换
+  const ENCODING_OPTIONS = [
+    { value: "", label: "自动" },
+    { value: "utf-8", label: "UTF-8" },
+    { value: "gb18030", label: "GB18030/GBK" },
+    { value: "big5", label: "Big5" },
+    { value: "shift_jis", label: "Shift-JIS" },
+    { value: "euc-kr", label: "EUC-KR" },
+    { value: "latin-1", label: "Latin-1" },
+  ];
+  const manualEncodings = {};
 
   const flowTableWrap = el("div", { class: "col", style: "flex:3" },
     el("div", { class: "table-wrap flex-fill" }, flowTable));
@@ -262,6 +274,8 @@ export function mitmPage(mount) {
   /**
    * 分区文本卡片（对齐旧版 StructuredTextCard 的定位）：
    * - 标题行 + 可选「复制」按钮 + 可选 JSON 格式化切换（bodyFormat 记忆状态）
+   * - 可选编码下拉（opts.encodingKey 提供时）：默认显示后端自动命中的编码，
+   *   手动切换后按指定编码向后端请求重解码并刷新显示
    * - hideIfEmpty 时内容为空不渲染整卡（对应旧版 _set_optional_text_card）
    */
   function textCard(title, text, opts = {}) {
@@ -285,6 +299,34 @@ export function mitmPage(mount) {
           renderDetail();
         },
       }));
+    }
+    // 编码下拉：后端自动推断时选中命中编码展示，手动切换后按选择重解码
+    if (opts.encodingKey) {
+      const [flowId, stage] = opts.encodingKey.split("|");
+      const manual = manualEncodings[opts.encodingKey] || "";
+      // 自动模式下显示后端命中的编码名，让用户知道当前展示用了什么编码
+      const inferred = opts.encodingName || "";
+      const options = ENCODING_OPTIONS.map((opt) => ({
+        value: opt.value,
+        label: opt.value ? opt.label : (manual ? "自动" : `自动(${inferred || "未知"})`),
+      }));
+      const encSelect = select(options, manual);
+      encSelect.title = "Body 展示编码：自动=按 Content-Type/内容推断（含 GBK/UTF-8 兜底）；也可手动指定后重解码";
+      encSelect.addEventListener("change", async () => {
+        manualEncodings[opts.encodingKey] = encSelect.value;
+        if (!encSelect.value) { renderDetail(); return; } // 切回自动：直接用原始解码结果重绘
+        const res = await call("mitm", "decode_flow_body", flowId, stage, encSelect.value);
+        if (!res.ok) {
+          toast(res.message, "error");
+          return;
+        }
+        // 用重解码结果覆盖本次展示（不回写 flow 对象，避免污染原始推断链）
+        const flow = getSelected();
+        if (!flow || flow.id !== flowId) return;
+        flow[`${stage}_body`] = res.body;
+        renderDetail();
+      });
+      head.append(encSelect);
     }
     if (opts.copyable !== false && has) {
       head.append(el("button", { class: "btn small", text: "复制", onclick: () => copyText(pre.textContent) }));
@@ -414,7 +456,12 @@ export function mitmPage(mount) {
         textCard("Form Data", f.request_form, { hideIfEmpty: true }),
         textCard("Cookies", f.request_cookies, { hideIfEmpty: true }),
         textCard("Headers", f.request_headers),
-        textCard("Body", f.request_body, { formatKey: "request" }),
+        textCard("Body", f.request_body, {
+          formatKey: "request",
+          // 仅文本 Body 提供编码切换；二进制内容（编码名为空）不渲染下拉
+          encodingKey: f.request_body_encoding ? `${f.id}|request` : null,
+          encodingName: f.request_body_encoding || "",
+        }),
       ];
       for (const card of cards) if (card) detailBody.append(card);
     } else {
@@ -426,7 +473,12 @@ export function mitmPage(mount) {
           ["大小", formatBytes(f.size)],
         ]),
         textCard("Headers", f.response_headers),
-        textCard("Body", f.response_body, { formatKey: "response" }),
+        textCard("Body", f.response_body, {
+          formatKey: "response",
+          // 仅文本 Body 提供编码切换；二进制内容（编码名为空）不渲染下拉
+          encodingKey: f.response_body_encoding ? `${f.id}|response` : null,
+          encodingName: f.response_body_encoding || "",
+        }),
       ];
       for (const card of cards) if (card) detailBody.append(card);
     }

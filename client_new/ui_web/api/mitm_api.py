@@ -91,6 +91,12 @@ class MitmApi:
         self._cert_thread: threading.Thread | None = None
         self._cert_refresh_pending = False
         self._lock = threading.Lock()
+        # decode_flow_body 请求-响应匹配：请求序号 → 等待事件/结果载荷
+        self._decode_seq = 0
+        self._decode_seq_lock = threading.Lock()
+        self._decode_waiters: dict[int, threading.Event] = {}
+        self._decode_waiters_lock = threading.Lock()
+        self._decode_results: dict[int, dict | None] = {}
         self._start_monitor()
 
     # ===== 前端调用的接口 =====
@@ -169,6 +175,63 @@ class MitmApi:
             payload=payload or {},
         )
         return self._ok()
+
+    def decode_flow_body(self, flow_id: str, stage: str, encoding: str) -> dict:
+        """
+        按用户指定编码重新解码指定流量的 Body（前端编码选择器切换时调用）。
+
+        重解码依赖 helper 内存中的原始字节，走行协议请求-响应：
+        发送 decode_flow_body 命令后在本线程等待对应 result 消息（按请求序号匹配），
+        超时或 helper 未运行直接失败，不阻塞 UI 链路。
+        """
+        normalized_flow_id = str(flow_id or "").strip()
+        normalized_stage = str(stage or "").strip().lower()
+        normalized_encoding = str(encoding or "").strip()
+        if not normalized_flow_id or normalized_stage not in {"request", "response"}:
+            return self._fail(f"参数无效 flow_id={normalized_flow_id}, stage={normalized_stage}")
+        if not normalized_encoding:
+            return self._fail("编码不能为空")
+        if not self._is_helper_running():
+            return self._fail("mitmproxy 未运行，无法重解码")
+
+        request_seq = self._next_decode_seq()
+        done = threading.Event()
+        with self._decode_waiters_lock:
+            self._decode_waiters[request_seq] = done
+        self._decode_results[request_seq] = None
+
+        try:
+            self._send_command(
+                "decode_flow_body",
+                flow_id=normalized_flow_id,
+                stage=normalized_stage,
+                encoding=normalized_encoding,
+                request_seq=request_seq,
+            )
+            if not done.wait(timeout=5.0):
+                logger.warning(
+                    f"重解码等待超时 flow_id={normalized_flow_id}, stage={normalized_stage}, encoding={normalized_encoding}"
+                )
+                return self._fail("重解码等待超时")
+            result = self._decode_results.pop(request_seq, None)
+            if result is None:
+                return self._fail("重解码失败：helper 未返回结果")
+            ok = bool(result.get("ok"))
+            if not ok:
+                return self._fail(str(result.get("message") or "重解码失败"))
+            payload = json.loads(result.get("message") or "{}")
+            return self._ok(
+                body=payload.get("body", ""),
+                encoding=payload.get("encoding", normalized_encoding),
+                content_type=payload.get("content_type", ""),
+            )
+        except Exception as e:
+            logger.exception(f"重解码流量 Body 失败 flow_id={normalized_flow_id}: {e}")
+            return self._fail(str(e))
+        finally:
+            with self._decode_waiters_lock:
+                self._decode_waiters.pop(request_seq, None)
+            self._decode_results.pop(request_seq, None)
 
     def save_config(self, data: dict) -> dict:
         """
@@ -296,6 +359,14 @@ class MitmApi:
         self._dispose_helper()
 
     # ===== 内部实现 =====
+
+    def _next_decode_seq(self) -> int:
+        """
+        生成 decode_flow_body 请求序号，用于 result 消息与等待线程的配对。
+        """
+        with self._decode_seq_lock:
+            self._decode_seq += 1
+            return self._decode_seq
 
     def _start_monitor(self):
         """
@@ -521,6 +592,16 @@ class MitmApi:
             return
 
         if msg_type == "result":
+            # decode_flow_body 的请求-响应配对：唤醒对应等待线程后不走通用分支
+            request_seq = message.get("request_seq")
+            if message.get("cmd") == "decode_flow_body" and request_seq is not None:
+                with self._decode_waiters_lock:
+                    waiter = self._decode_waiters.get(request_seq)
+                if waiter is not None:
+                    self._decode_results[request_seq] = message
+                    waiter.set()
+                return
+
             if not message.get("ok", False):
                 logger.warning(
                     f"helper 命令失败 cmd={message.get('cmd')}: {message.get('message')}"

@@ -8,6 +8,17 @@ updated: 2026-10-14
 
 # 操作日志
 
+## [2026-10-14] FIX | 抓包页中文乱码修复 + Body 编码链与手动编码选择器
+
+- 触发：用户报告 mitmproxy 抓包页请求/响应 Body 中文乱码，仅部分同事电脑复现（用户本机正常），疑似电脑编码设置差异。
+- 根因：helper 子进程 stdout 写协议 JSON（ensure_ascii=False 含中文）时未指定编码，写端跟随 Windows ANSI 代码页（GBK 机器写 GBK 字节），主进程读端固定 utf-8 解码 → 整页乱码；开启"Beta: UTF-8"（ACP=65001）的机器恰好掩盖。
+- 修复①（方案A）：helper_process.py main() 对 stdin/stdout/stderr 显式 reconfigure(encoding="utf-8", errors="replace")，管道编解码与系统设置解耦。
+- 修复②（编码链）：新增 `utils/mitm_body_encoding.py`（纯函数 util），解码优先级 = mitmproxy 内置 infer_content_encoding（BOM→charset 头→HTML meta/XML 声明→类型默认 utf-8→gb2312/gbk 升级 gb18030→latin-1 兜底）→ 失败或含 U+FFFD 时 gb18030→utf-8 兜底 → utf-8 replace 展示；不用本机系统编码参与解码。MockHandle._format_content 改返回 (text, encoding)，FlowItem 新增 request_body_encoding/response_body_encoding 随流量下发。
+- 新增（手动重解码）：MockHandle 维护存活 flow 表（原始字节只在 helper 内存），helper 新命令 decode_flow_body（按 request_seq 的行协议请求-响应配对，main() 统一回传 request_seq），MitmApi.decode_flow_body 同步等待 5s 超时；前端 mitm.js Body 卡片右上角编码下拉（自动显示命中编码名 / UTF-8 / GB18030(GBK) / Big5 / Shift-JIS / EUC-KR / Latin-1），仅文本 Body 渲染（二进制编码名为空隐藏），切换后调 decode_flow_body 覆盖本次展示不回写原始推断，按「流量id|阶段」记忆。
+- 测试：新增 `client_new/tests/test_mitm_body_encoding.py` 11 例全过（charset 命中/GBK 无 charset 兜底/手动覆盖/非法编码回退/BOM 剥离/二进制判定/重解码链/BOM 优先级）；管道编码端到端验证（GBK 写+UTF-8 读复现乱码、修复后中文完整）；既有套件 108 过、3 个存量失败（agent_file_service 断言 error_code、ticket_ai_result_retry prompt 转义）与本次文件无交集。ruff 新增文件全过（helper_process 存量 F821 tornado 为打包条件导入，未动）。
+- 边界：代理停止后历史流量无法重新解码（原始字节随会话释放）；重解码仅运行中流量可用；二进制 Body 不提供编码切换。
+- 文档：`web/public/docs/client/mitm-proxy.md` 新增「Body 编码」小节 + 乱码 FAQ；`web/public/docs/changelog/2026-10-14-mitm-encoding-fix-and-selector.md`。
+
 ## [2026-10-14] FIX | 定时任务 Cron 表达式 Celery 兼容性修复（0/1 报错 + 周六误跑周日）
 
 - 触发：用户报告定时任务表达式生成器"每小时执行"生成 `0 0/1 * * *`，Celery 解析报 `Invalid weekday literal '0/1'`，任务保存/调度失败。
