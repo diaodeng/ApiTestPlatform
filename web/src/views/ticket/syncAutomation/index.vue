@@ -4964,6 +4964,8 @@
     batchReclassifyTicketSync,
     getTicketSyncAutoCategoryStats,
     listTicketSyncNotifyPushOptions,
+    listTicketProjectOptions,
+    listTicketModuleOptions,
     previewTicketSyncBitablePullFields,
     previewTicketSyncPersonReminder,
     runTicketManualAutomation,
@@ -4975,6 +4977,7 @@
   import { listAiProviderOptions, listAiProviderModelOptions } from '@/api/system/aiprovider';
   import { listAiPromptTemplateOptions } from '@/api/system/aiprompt';
   import { all as listAllAgents } from '@/api/hrm/agent';
+  import { ticketStatusOptions, priorityOptions, sourceOptions } from '@/views/ticket/constants';
   import { useSyncConfig } from './hooks/useSyncConfig';
   import { useLogPullExternalConfig } from './hooks/useLogPullExternalConfig';
   import { useLogPullStorageConfig } from './hooks/useLogPullStorageConfig';
@@ -5094,6 +5097,7 @@
     { value: 'internalPriority', label: '内部优先级' },
     { value: 'projectId', label: '项目' },
     { value: 'moduleId', label: '模块' },
+    { value: 'moduleCode', label: '模块业务码' },
   ];
   const customStatisticsFields = [
     ...allStatisticFieldOptions,
@@ -5117,11 +5121,71 @@
     return ['is_empty', 'is_not_empty'].includes(operator);
   }
   function getCustomTrendConditionValueOptions(sourceField) {
-    if (sourceField !== 'issueTypeId') return [];
-    return (form.statClassification.issueTypes || []).map((item) => ({
-      value: item.value,
-      label: item.label ? `${item.label} (${item.value})` : item.value,
-    }));
+    if (sourceField === 'issueTypeId') {
+      return (form.statClassification.issueTypes || []).map((item) => ({
+        value: item.value,
+        label: item.label ? `${item.label} (${item.value})` : item.value,
+      }));
+    }
+    // 枚举字段联动：项目/模块取选项接口（value 存稳定ID/编码，label 显示名称），状态/优先级/来源取本地常量
+    return customTrendEnumOptions[sourceField]?.value || [];
+  }
+
+  // ===== 趋势指标条件枚举选项 =====
+  // 仅覆盖"值有固定枚举或字典来源"的字段；无枚举来源的文本字段（根因分类等）保持手工输入。
+  // value 均为匹配用的稳定值（项目/模块为内部ID，改名不受影响），label 为展示名称。
+  const customTrendEnumOptions = {
+    projectId: ref([]),
+    moduleId: ref([]),
+    moduleCode: ref([]),
+    status: ref(ticketStatusOptions.map((item) => ({ value: item.value, label: item.label }))),
+    internalPriority: ref(priorityOptions.map((item) => ({ value: item.value, label: item.label }))),
+    source: ref(sourceOptions.map((item) => ({ value: item.value, label: item.label }))),
+  };
+
+  const customTrendEnumOptionsLoaded = ref(false);
+  /** 懒加载项目/模块选项：仅在配置页首次渲染趋势指标条件时请求一次 */
+  function ensureCustomTrendEnumOptions() {
+    if (customTrendEnumOptionsLoaded.value) {
+      return;
+    }
+    customTrendEnumOptionsLoaded.value = true;
+    listTicketProjectOptions()
+      .then((response) => {
+        const rows = Array.isArray(response.data) ? response.data : [];
+        customTrendEnumOptions.projectId.value = rows.map((item) => ({
+          value: String(item.projectId ?? ''),
+          label: item.projectName || String(item.projectId ?? ''),
+        }));
+      })
+      .catch(() => {
+        customTrendEnumOptionsLoaded.value = false;
+      });
+    listTicketModuleOptions({})
+      .then((response) => {
+        const rows = Array.isArray(response.data) ? response.data : [];
+        const seenIds = new Set();
+        const idRows = [];
+        const seenCodes = new Set();
+        const codeRows = [];
+        rows.forEach((item) => {
+          const idValue = String(item.moduleId ?? '');
+          if (idValue && !seenIds.has(idValue)) {
+            seenIds.add(idValue);
+            idRows.push({ value: idValue, label: item.moduleName || idValue });
+          }
+          const code = String(item.moduleCode || '').trim();
+          if (code && !seenCodes.has(code)) {
+            seenCodes.add(code);
+            codeRows.push({ value: code, label: item.moduleName ? `${item.moduleName} (${code})` : code });
+          }
+        });
+        customTrendEnumOptions.moduleId.value = idRows;
+        customTrendEnumOptions.moduleCode.value = codeRows;
+      })
+      .catch(() => {
+        customTrendEnumOptionsLoaded.value = false;
+      });
   }
   // ===== 场景 × 步骤 开关总表 =====
   // 仅调整展示位置：字段与后端 ticket.sync.automation 的
@@ -5820,6 +5884,8 @@
     handleLoadAutoCategoryStats();
     logPullExternalLoadConfig();
     logPullStorageLoadConfig();
+    // 趋势指标条件枚举选项（项目/模块字典），失败允许重试
+    ensureCustomTrendEnumOptions();
   });
 </script>
 

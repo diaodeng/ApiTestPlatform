@@ -3,6 +3,10 @@ title: 更新历史
 ---
 
 > 本文档为历史变更记录月度总结，按时间倒序排列。
+
+## 2026-10-15
+- 自定义趋势指标增强：新增统计字段"模块业务码"（后端字段白名单与配置归一化同步放开，走 `module_code` 已有索引）；趋势指标条件匹配值枚举联动——选择项目/模块/模块业务码/工单状态/内部优先级/来源字段后，匹配值自动变为可搜索多选下拉直接勾选枚举项（项目/模块存内部ID，改名不影响命中、显示跟随新名称；下拉仍可手工输入，无枚举字段行为不变）。匹配引擎与快照链路零改动，存量配置不受影响。详见：[趋势指标枚举联动](2026-10-15-custom-trend-metric-modulecode-enum-options.md)，用户说明：[工单同步自动化](../ticket-sync-automation.md)。
+- POS 工单一线回复评论与答复附件补录：生产字段映射已配全但存量工单同步时映射未配置，且记录快照未变化时主动拉取按快照跳过，导致存量工单缺一线回复评论（`l1Response`）与附件元信息。因 bitable_pull 场景开启了自动识别/自动拉日志/自动AI分析/群推送，未走全量 forceSync（会批量触发自动化），改用定向补录脚本：按表格"系统模块"POS 系列选项 + 登记时间 ≥ 2026-05-01 过滤（表格按更新时间拉取混入 3171 条老工单已剔除），复用评论同步服务幂等入库（与正式链路同一幂等键）+ 附件元信息合并写入（不覆盖已有键），不触发任何自动化。共补录一线回复评论 1835 条（129→1965）、附件 2167 组（含附件工单 315→1840），失败 0。详见：[POS评论附件补录](2026-10-15-pos-l1-reply-attachment-backfill.md)，用户说明：[工单附件与评论](../ticket/ticket-attachment-comments.md)。
 ## 2026-10-14
 - Codex wire_api 非法取值导致 Worker 启动即崩修复：2026-09-30 运行时参数链路上线后，平台协议编码 `openai_responses` 被原样写入 Codex 任务级 config.toml 的 `wire_api`，而 Codex 只认 `responses`/`chat`，Worker 启动 0.4 秒即崩（实锤 INC00002073584），模板原值反被覆盖。现服务端在任务提交时按执行器转换协议编码（`openai_responses`→`responses`、`openai_chat_completions`→`chat`，无映射编码不写入），客户端对历史任务快照兜底转换。详见：[Codex wire_api 修复](2026-10-14-codex-wire-api-invalid-variant-fix.md)，用户说明：[AI Provider 管理](../ai_provider_management.md)。
 ## 2026-10-13

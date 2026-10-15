@@ -761,7 +761,7 @@ class TicketSyncConfigService:
     @classmethod
     def normalize_custom_trend_metrics(cls, value: Any) -> list[dict[str, Any]]:
         """归一化可配置趋势指标，拒绝未注册字段和无效分组。"""
-        allowed_fields = {"issueTypeId", "isProblem", "status", "source", "rootCauseType", "solutionType", "resolutionCode", "internalPriority", "projectId", "moduleId"}
+        allowed_fields = {"issueTypeId", "isProblem", "status", "source", "rootCauseType", "solutionType", "resolutionCode", "internalPriority", "projectId", "moduleId", "moduleCode"}
         metrics: list[dict[str, Any]] = []
         seen_codes: set[str] = set()
         for item in value if isinstance(value, list) else []:
@@ -1721,7 +1721,7 @@ class TicketSyncConfigService:
         )
         merged["statisticFieldKeys"] = [
             item for item in (merged.get("statisticFieldKeys") if isinstance(merged.get("statisticFieldKeys"), list) else [])
-            if item in {"issueTypeId", "isProblem", "status", "source", "rootCauseType", "solutionType", "resolutionCode", "internalPriority", "projectId", "moduleId"}
+            if item in {"issueTypeId", "isProblem", "status", "source", "rootCauseType", "solutionType", "resolutionCode", "internalPriority", "projectId", "moduleId", "moduleCode"}
         ]
         merged["customTrendMetrics"] = cls.normalize_custom_trend_metrics(merged.get("customTrendMetrics"))
         merged["customStatisticsProfiles"] = TicketCustomStatisticsDefinitionService.normalize_profiles(
