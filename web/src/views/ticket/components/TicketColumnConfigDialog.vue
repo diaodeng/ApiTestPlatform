@@ -85,12 +85,14 @@
 
   function snapshotFromShared() {
     editingVisible.value = [...visibleTicketColumnKeys.value];
-    // 编辑副本按全列顺序展示；对共享顺序里缺失的键（异常场景）按选项定义顺序补齐
+    // 编辑副本按全列顺序展示，元素为列选项对象 { key, label, required }（模板直接渲染 label）；
+    // 对共享顺序里缺失的键（异常场景）按选项定义顺序补齐
+    const optionMap = new Map(ticketColumnOptions.map((item) => [item.key, item]));
     const known = new Set(ticketColumnOrder.value);
     editingOrder.value = [
       ...ticketColumnOrder.value,
       ...ticketColumnOptions.map((item) => item.key).filter((key) => !known.has(key)),
-    ];
+    ].map((key) => optionMap.get(key) || { key, label: key });
   }
 
   function initSortable() {
