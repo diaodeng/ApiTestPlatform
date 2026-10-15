@@ -242,6 +242,52 @@ class TicketSyncNotificationJobService:
         )
 
     @classmethod
+    async def run_version_registration_check_services_async(
+        cls,
+        db: AsyncSession,
+        *,
+        trigger_source: str,
+        config_override: dict[str, Any] | None = None,
+        registered_ticket_nos_override: set[str] | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """
+        执行工单版本登记对账通知。
+
+        实现过程：读取同步自动化配置中的 versionRegistrationCheck 段，
+        按「本段 → bitableCommon → feishuAuth」继承公共连接配置后交给独立对账服务执行。
+
+        :param db: 异步数据库会话。
+        :param trigger_source: 触发来源 scheduler/manual。
+        :param config_override: 定时任务/接口传入的覆盖配置，非空字段优先。
+        :param registered_ticket_nos_override: 联调用已登记集合覆盖。
+        :param dry_run: 试运行开关，只对比不发送。
+        :return: 执行结果摘要。
+        """
+        from modules.ticket.service.sync.ticket_version_registration_check_service import (
+            TicketVersionRegistrationCheckService,
+        )
+
+        config = await TicketSyncConfigService.load_sync_config(db)
+        check_config = TicketSyncConfigService.resolve_bitable_runtime_config(
+            config,
+            "versionRegistrationCheck",
+            TicketSyncConfigService.default_version_registration_check_config(),
+        )
+        if isinstance(config_override, dict):
+            # 覆盖项合并后重跑一遍归一化，保证任务 kwargs 传入的字符串/别名取值可用。
+            check_config = TicketSyncConfigService.normalize_version_registration_check_config(
+                {**check_config, **{key: value for key, value in config_override.items() if value is not None}}
+            )
+        return await TicketVersionRegistrationCheckService.run_version_registration_check_async(
+            db,
+            config=check_config,
+            trigger_source=trigger_source,
+            registered_ticket_nos_override=registered_ticket_nos_override,
+            dry_run=dry_run,
+        )
+
+    @classmethod
     async def preview_mention_rule_services_async(
         cls,
         db: AsyncSession,

@@ -1526,3 +1526,54 @@ def rebuild_ticket_similarity_embeddings(*args, **kwargs):
         f"执行耗时：{time.time() - start_time}"
     )
     return result
+
+
+@register_job("module_task.scheduler_maintenance.ticket_version_registration_check")
+async def ticket_version_registration_check(*args, **kwargs):
+    """
+    工单版本登记对账定时任务。
+
+    对比本地工单「预计修复版本」与飞书多维表格版本登记表「CR# or IN# or Jira No.」
+    字段，找出已排期但未在表格登记的工单，并按配置的收件人发送飞书提醒；
+    表格链接/字段名/收件人在「工单同步配置 → 版本登记对账」中维护。
+
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | （无参数） | - | - | - | 全部使用全局配置，任务级暂不支持覆盖 |
+
+    **参数示例：**
+
+    ```json
+    {}
+    ```
+
+    **注意事项：**
+    - 配置未启用、收件人为空或表格链接/字段名不完整时任务跳过（skipReason 说明原因），不算失败。
+    - 收件人支持邮箱或姓名（姓名经系统用户表解析邮箱），飞书私聊按邮箱发送。
+    - 已关闭工单默认不参与对账，可在配置的排除状态中调整。
+
+    详细文档：web/public/docs/job_tasks.md 的「工单版本登记对账」小节
+    """
+    start_time = time.time()
+    logger.info(f"任务module_task.scheduler_maintenance.ticket_version_registration_check开始执行:{start_time}")
+    task_id = int(kwargs.pop("_task_id", 0) or 0)
+    if task_id and is_task_stop_requested(task_id):
+        raise TaskStopRequestedError("任务已手动终止")
+    # 对账链路已异步化：任务注册为协程，由 _execute_job_function 统一 asyncio.run 驱动；
+    # 异步会话必须在同一事件循环内创建和使用，不允许同步 with 持有 AsyncSession。
+    async with AsyncSessionLocal() as db:
+        result = await TicketSyncNotificationJobService.run_version_registration_check_services_async(
+            db, trigger_source="scheduler"
+        )
+    logger.info(
+        f"工单版本登记对账任务执行完成 | registered={result.get('registeredTicketNoCount')} "
+        f"missing={result.get('missingCount')} skipped={result.get('skipped')} "
+        f"skipReason={result.get('skipReason') or '-'}"
+    )
+    logger.info(
+        f"任务module_task.scheduler_maintenance.ticket_version_registration_check执行耗时："
+        f"{time.time() - start_time}"
+    )
+    return result

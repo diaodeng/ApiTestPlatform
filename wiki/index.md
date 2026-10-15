@@ -60,6 +60,7 @@ updated: 2026-09-21
 - [Host 管理功能设计（系统设置）](features/host-manage.md)
 - [日志中心功能设计（服务端/客户端/App日志查看）](features/log-viewing-center.md)
 - [工单统计排除功能设计（统计口径剔除）](features/ticket-statistics-exclude.md)
+- [工单版本登记对账功能（多维表格登记对比通知）](features/ticket-version-registration-check.md)
 
 ## 流程
 

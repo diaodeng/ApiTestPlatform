@@ -151,6 +151,7 @@ class TicketSyncConfigService:
             "messageSync": cls.default_message_sync_config(),
             "personReminder": cls.default_person_reminder_config(),
             "summaryReport": cls.default_summary_report_config(),
+            "versionRegistrationCheck": cls.default_version_registration_check_config(),
             "statClassification": cls.default_stat_classification_config(),
             "externalClassificationMappings": [],
             "statisticFieldKeys": ["issueTypeId", "isProblem", "status", "rootCauseType", "resolutionCode"],
@@ -545,8 +546,110 @@ class TicketSyncConfigService:
             "receivers": [],
         }
 
+    @classmethod
+    def default_version_registration_check_config(cls) -> dict[str, Any]:
+        """
+        构建工单版本登记对账默认配置。
+
+        实现过程：配置段对应「工单版本登记对账」通知能力，飞书连接字段留空时
+        运行时按「本段 → bitableCommon → feishuAuth」顺序继承（resolve_bitable_runtime_config）。
+
+        :return: 版本登记对账配置默认值。
+        """
+        return {
+            "enabled": False,
+            "sendMode": "feishu_app",
+            "pushIds": [],
+            "appId": "",
+            "appSecret": "",
+            # 多维表格链接：支持 wiki 链接（自动解析 obj_token）或 base 直链。
+            "spaceUrl": "",
+            "tableId": "",
+            "viewId": "",
+            # 登记工单号字段名（如「CR# or IN# or Jira No.」），与表格列名完全一致。
+            "crField": "",
+            # 表格发布版本字段名，选填：未配置时只做登记对比，不做版本一致性检查（记日志说明）。
+            "versionField": "",
+            # 仅对比这些版本键（version_key），留空=全部启用版本。
+            "versionKeys": [],
+            # 状态过滤默认关闭：留空=不过滤任何状态（含已关闭工单都参与对账）。
+            "excludedStatuses": [],
+            # 版本号范围过滤（闭区间，按点分段数字比较），如 minVersion=1.1.1.1 表示只检查
+            # 大于等于 1.1.1.1 的版本；留空=不限制。
+            "minVersion": "",
+            "maxVersion": "",
+            "pageSize": 500,
+            # 固定收件人（邮箱或姓名，姓名经系统用户表解析邮箱）。
+            "receivers": [],
+            "messageTemplate": "",
+            "rowTemplate": "",
+            # 版本不一致清单行模板，留空使用内置默认。
+            "mismatchRowTemplate": "",
+            # 消息中最多展示行数，超出截断提示。
+            "maxRowsInMessage": 100,
+        }
+
     # --- migrated from TicketSyncService._default_summary_report_config ---
 
+    @classmethod
+    def normalize_version_registration_check_config(cls, value: Any) -> dict[str, Any]:
+        """
+        归一化版本登记对账配置（供配置保存与任务覆盖合并后复用）。
+
+        实现过程：与 normalize_sync_config 中该段的归一化保持同一套规则，
+        独立成方法避免覆盖合并路径漏掉归一化。
+
+        :param value: 原始配置。
+        :return: 归一化后的配置。
+        """
+        source = value if isinstance(value, dict) else {}
+        merged = {**cls.default_version_registration_check_config(), **source}
+        merged["enabled"] = bool(merged.get("enabled"))
+        merged["sendMode"] = TicketSyncNotifyService._normalize_send_mode(merged.get("sendMode"))
+        merged["pushIds"] = TicketSyncNotifyService._normalize_push_ids(merged.get("pushIds"))
+        merged["appId"] = str(merged.get("appId") or "").strip()
+        merged["appSecret"] = str(merged.get("appSecret") or "").strip()
+        merged["spaceUrl"] = str(merged.get("spaceUrl") or "").strip()
+        merged["tableId"] = str(merged.get("tableId") or "").strip()
+        merged["viewId"] = str(merged.get("viewId") or "").strip()
+        merged["crField"] = str(merged.get("crField") or "").strip()
+        merged["versionField"] = str(merged.get("versionField") or "").strip()
+        merged["versionKeys"] = cls._normalize_version_registration_str_list(merged.get("versionKeys"))
+        # 状态过滤默认关闭：留空=不过滤任何状态；填写后才生效。
+        merged["excludedStatuses"] = cls._normalize_version_registration_str_list(
+            merged.get("excludedStatuses")
+        )
+        merged["minVersion"] = str(merged.get("minVersion") or "").strip()
+        merged["maxVersion"] = str(merged.get("maxVersion") or "").strip()
+        merged["pageSize"] = min(max(SyncUtil.safe_int(merged.get("pageSize")) or 500, 1), 500)
+        from modules.ticket.service.sync.ticket_group_mention_rule_service import TicketGroupMentionRuleService
+
+        merged["receivers"] = TicketGroupMentionRuleService.normalize_receivers(merged.get("receivers"))
+        merged["messageTemplate"] = str(merged.get("messageTemplate") or "").strip()
+        merged["rowTemplate"] = str(merged.get("rowTemplate") or "").strip()
+        merged["mismatchRowTemplate"] = str(merged.get("mismatchRowTemplate") or "").strip()
+        merged["maxRowsInMessage"] = max(SyncUtil.safe_int(merged.get("maxRowsInMessage")) or 100, 1)
+        return merged
+
+    @classmethod
+    def _normalize_version_registration_str_list(cls, value: Any) -> list[str]:
+        """
+        归一化版本登记对账的字符串列表配置（版本键/排除状态）。
+
+        :param value: 原始取值，支持列表或逗号分隔字符串。
+        :return: 去空去重后的字符串列表。
+        """
+        if isinstance(value, str):
+            items = [part.strip() for part in value.split(",")]
+        elif isinstance(value, list):
+            items = [str(item or "").strip() for item in value]
+        else:
+            items = []
+        result: list[str] = []
+        for item in items:
+            if item and item not in result:
+                result.append(item)
+        return result
     @classmethod
     def default_summary_report_config(cls) -> dict[str, Any]:
         """
@@ -1713,6 +1816,12 @@ class TicketSyncConfigService:
         summary_report["includeClosed"] = bool(summary_report.get("includeClosed", True))
         summary_report["messageTemplate"] = str(summary_report.get("messageTemplate") or "").strip()
         merged["summaryReport"] = summary_report
+
+        from modules.ticket.service.sync.ticket_group_mention_rule_service import TicketGroupMentionRuleService
+
+        merged["versionRegistrationCheck"] = cls.normalize_version_registration_check_config(
+            merged.get("versionRegistrationCheck")
+        )
 
         stat_classification = cls.normalize_stat_classification_config(merged.get("statClassification"))
         merged["statClassification"] = stat_classification
