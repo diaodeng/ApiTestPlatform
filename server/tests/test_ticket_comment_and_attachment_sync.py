@@ -1,15 +1,18 @@
 """工单评论与附件同步改造的纯函数单测：幂等键、时间边界、分段解析、附件提取与记录评论解析。"""
 import hashlib
+import json
 import unittest
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel
+from modules.ticket.service.collaboration.ticket_message_sync_service import TicketMessageSyncService
 from modules.ticket.service.sync.ticket_bitable_record_comment_service import (
     TicketBitableRecordCommentService,
 )
 from modules.ticket.service.sync.ticket_sync_comment_service import TicketSyncCommentService
+from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.util.ticket_feishu_bitable_util import FeishuBitableUtil
 
 
@@ -255,3 +258,163 @@ class TicketBitableRecordCommentServiceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PostRichTextMediaTests(unittest.TestCase):
+    """post 富文本内嵌媒体：占位符渲染与媒体键收集（2026-10-15 纯图片 post 不入库修复）。"""
+
+    def test_parse_post_text_pure_image_renders_placeholder(self):
+        """纯图片 post（无任何文本元素）应渲染 [图片] 占位，不再被 empty_message_id_or_text 丢弃。"""
+        post = {
+            "title": "",
+            "content": [[{"tag": "img", "image_key": "img_v3_0216g_db065781", "width": 646, "height": 1191}]],
+        }
+        text = TicketMessageSyncService._parse_post_text(post)
+        self.assertEqual(text, "[图片]")
+
+    def test_parse_post_text_mixed_content(self):
+        """图文混排 post 应拼接正文、@人名、链接与占位符。"""
+        post = {
+            "title": "标题",
+            "content": [
+                [
+                    {"tag": "text", "text": "请看截图 "},
+                    {"tag": "at", "user_name": "张三"},
+                    {"tag": "a", "text": "详情", "href": "https://example.com"},
+                ],
+                [{"tag": "img", "image_key": "img_v3_abc"}],
+                [{"tag": "text", "text": "以及文件"}],
+                [{"tag": "file", "file_key": "file_v2_xyz"}],
+            ],
+        }
+        text = TicketMessageSyncService._parse_post_text(post)
+        self.assertIn("请看截图 @张三详情", text)
+        self.assertIn("[图片]", text)
+        self.assertIn("以及文件\n[文件]", text)
+
+    def test_parse_post_text_media_and_audio_tags(self):
+        """media/audio 标签应渲染对应占位符；无键的媒体元素不渲染。"""
+        post = {
+            "content": [
+                [{"tag": "media", "file_key": "file_v2_video", "image_key": "img_cover"}],
+                [{"tag": "audio", "file_key": "file_v2_audio"}],
+                [{"tag": "img"}, {"tag": "file"}],
+            ],
+        }
+        text = TicketMessageSyncService._parse_post_text(post)
+        self.assertIn("[视频]", text)
+        self.assertIn("[音频]", text)
+        # 无 image_key/file_key 的空元素不产生占位符
+        self.assertEqual(text.count("["), 2)
+
+    def test_extract_post_embedded_media_collects_all_types(self):
+        """媒体键收集应覆盖 img/file/media/audio，media 保留封面键，无媒体返回空。"""
+        post_content = {
+            "content": [
+                [{"tag": "img", "image_key": "img_v3_0216g_db065781", "width": 646, "height": 1191}],
+                [{"tag": "file", "file_key": "file_v2_doc"}],
+                [{"tag": "media", "file_key": "file_v2_video", "image_key": "img_cover"}],
+                [{"tag": "audio", "file_key": "file_v2_audio"}],
+                [{"tag": "text", "text": "正文"}],
+            ],
+        }
+        media = TicketMessageSyncService._extract_post_embedded_media(post_content)
+        self.assertEqual(
+            media,
+            [
+                {"image_key": "img_v3_0216g_db065781", "width": 646, "height": 1191},
+                {"file_key": "file_v2_doc"},
+                {"file_key": "file_v2_video", "image_key": "img_cover"},
+                {"file_key": "file_v2_audio"},
+            ],
+        )
+        self.assertEqual(TicketMessageSyncService._extract_post_embedded_media({"content": []}), [])
+        self.assertEqual(TicketMessageSyncService._extract_post_embedded_media({}), [])
+
+    def test_extract_media_content_post_form(self):
+        """post 消息的 media_content 应返回 post_media 包装结构（与换链服务/前端约定一致）。"""
+        content_json = json.dumps(
+            {
+                "title": "",
+                "content": [[{"tag": "img", "image_key": "img_v3_0216g_db065781", "width": 646, "height": 1191}]],
+            },
+            ensure_ascii=False,
+        )
+        message = {"message_type": "post", "content": content_json}
+        media_content = TicketMessageSyncService._extract_media_content(message)
+        self.assertEqual(
+            json.loads(media_content),
+            {"post_media": [{"image_key": "img_v3_0216g_db065781", "width": 646, "height": 1191}]},
+        )
+
+    def test_handle_message_event_pure_image_post_produces_comment(self):
+        """端到端：纯图片 post 消息事件应入库为 [图片] 占位评论，media_content 保存 post_media。"""
+        config = TicketSyncConfigService.default_sync_config()
+        config["feishuAuth"].update({"appId": "app_id", "appSecret": "app_secret"})
+        config["messageSync"].update(
+            {
+                "enabled": True,
+                "feishuEventEnabled": True,
+                "syncFeishuCommentToTicket": True,
+                "syncFeishuCommentToBitable": False,
+            }
+        )
+        ticket = SimpleNamespace(ticket_id=2001, ticket_no="TK2001", extra_data={})
+        post_content_json = json.dumps(
+            {
+                "title": "",
+                "content": [
+                    [
+                        {
+                            "tag": "img",
+                            "image_key": "img_v3_0216g_db065781-81ce-4079-aac6-a0e9d1edc24g",
+                            "width": 646,
+                            "height": 1191,
+                        }
+                    ]
+                ],
+            },
+            ensure_ascii=False,
+        )
+        payload = {
+            "header": {"event_id": "evt_img_001", "create_time": "1792042634863"},
+            "event": {
+                "sender": {"sender_id": {"open_id": "ou_sender"}},
+                "message": {
+                    "message_id": "om_x100b62322661393cde1eaf6444e2f17",
+                    "root_id": "om_root",
+                    "thread_id": "omt_thread",
+                    "parent_id": "om_root",
+                    "chat_id": "oc_chat",
+                    "message_type": "post",
+                    "content": post_content_json,
+                },
+            },
+        }
+        with (
+            patch.object(TicketSyncConfigService, "load_sync_config_sync", return_value=config),
+            patch.object(TicketMessageSyncService, "_match_ticket_by_message_context", return_value=ticket),
+            patch.object(TicketMessageSyncService, "_resolve_sender_display_name", return_value="李四"),
+            patch(
+                "modules.ticket.service.collaboration.ticket_message_sync_service."
+                "TicketCommentCoreService.upsert_synced_comment"
+            ) as upsert,
+        ):
+            upsert.return_value = (SimpleNamespace(id=99), "created")
+            result = TicketMessageSyncService.handle_feishu_message_event(
+                SimpleNamespace(commit=lambda: None),
+                payload,
+            )
+
+        self.assertFalse(result["skipped"])
+        self.assertEqual(upsert.call_args.kwargs["content"], "[图片]")
+        attachments = upsert.call_args.kwargs["attachments"]
+        self.assertEqual(attachments["message_type"], "post")
+        self.assertEqual(
+            json.loads(attachments["media_content"]),
+            {
+                "post_media": [
+                    {"image_key": "img_v3_0216g_db065781-81ce-4079-aac6-a0e9d1edc24g", "width": 646, "height": 1191}
+                ]
+            },
+        )

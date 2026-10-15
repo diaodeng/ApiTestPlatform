@@ -608,7 +608,8 @@ class TicketMessageSyncService:
 
         post 正文结构：{"title": ..., "content": [[{tag, ...}], ...]}；
         图片元素形如 {"tag":"img","image_key":"img_v3_...","width":305,"height":383}，
-        文件元素形如 {"tag":"file","file_key":"file_v2_..."}。媒体与文案混排时
+        文件元素形如 {"tag":"file","file_key":"file_v2_..."}，视频/音频元素带
+        file_key（部分形态还带 image_key 封面）。媒体与文案混排时
         文本由 _parse_post_text 正常提取，媒体键由本方法单独收集。
 
         :param post_content: post 消息 content JSON（dict）
@@ -643,6 +644,18 @@ class TicketMessageSyncService:
                     file_key = str(element.get("file_key") or "").strip()
                     if file_key and all(existing.get("file_key") != file_key for existing in media_elements):
                         media_elements.append({"file_key": file_key})
+                elif tag in ("media", "audio"):
+                    # 视频/音频以 file_key 换链（飞书 resources 接口 file 类型），
+                    # 若带封面 image_key 一并保留便于后续展示封面
+                    file_key = str(element.get("file_key") or "").strip()
+                    if not file_key:
+                        continue
+                    item = {"file_key": file_key}
+                    cover_key = str(element.get("image_key") or "").strip()
+                    if cover_key:
+                        item["image_key"] = cover_key
+                    if all(existing.get("file_key") != file_key for existing in media_elements):
+                        media_elements.append(item)
         return media_elements
 
     @classmethod
@@ -709,6 +722,17 @@ class TicketMessageSyncService:
                     text_parts.append(f"@{element.get('user_name') or element.get('userName') or 'unknown'}")
                 elif tag in {"a", "link"}:
                     text_parts.append(str(element.get("text") or element.get("href") or ""))
+                elif tag == "img" and str(element.get("image_key") or "").strip():
+                    # 内嵌图片渲染占位符：纯图片 post 的文本提取结果不能为空，
+                    # 否则主链路按 empty_message_id_or_text 整条丢弃
+                    # （2026-10-15 生产实锤：INC00002131964 话题内图片回复未入库）
+                    text_parts.append(cls.NON_TEXT_MSG_TYPE_LABELS.get("image", "[图片]"))
+                elif tag == "file" and str(element.get("file_key") or "").strip():
+                    text_parts.append(cls.NON_TEXT_MSG_TYPE_LABELS.get("file", "[文件]"))
+                elif tag == "media" and str(element.get("file_key") or element.get("image_key") or "").strip():
+                    text_parts.append(cls.NON_TEXT_MSG_TYPE_LABELS.get("media", "[视频]"))
+                elif tag == "audio" and str(element.get("file_key") or "").strip():
+                    text_parts.append(cls.NON_TEXT_MSG_TYPE_LABELS.get("audio", "[音频]"))
             text_parts.append("\n")
         return "".join(text_parts).strip()
 
