@@ -95,7 +95,7 @@ sequenceDiagram
 | 7 | 内网将远端 pending 工单转换为本地入库模型时，会优先读取 `moduleName/module_name`，并兼容 `ticketModle/ticketModel/ticket_model` 与 `extraData.external_field_mapping.ticketModle`，避免模块文本在跨环境二次同步时丢失。 |
 | 7.1 | 远端拉取入库不会复用公网项目/模块/用户 ID，但已有本地工单会同步远端最新项目/模块文本并清空旧本地 ID；状态会使用内网本地 `statusMappings` 映射远端状态文本，并通过 `assigneeMappings`、邮箱或姓名解析当前处理人、报告人和内部负责人；未命中时保留远端文本。 |
 | 7.1.1 | 远端拉取链路由 `TicketRemoteSyncService` 和 `remoteSync.enabled` 控制，不会再次查询公网飞书多维表格；公网补齐后的邮箱会随 pending payload 带到内网，内网只做本地人员解析。该服务负责远端请求头构造、pending payload 转 `TicketExternalSyncUpsertModel`、本地 revision/time 跳过判断和 ack 回写，定时任务不再通过 `TicketSyncService` 转发。 |
-| 7.1.1.1 | 2026-09-05 起，远端拉取入库不再强制注入全 False 的任务级 automation；automation 保持 None 后与外部推送/多维表格拉取一致读取 `remote_pull` 场景开关（翻译、自动识别、自动拉日志、自动 AI）。开关默认全关，双环境部署下内网通常保持关闭，自动化结果随 pending 从公网同步；内网显式打开开关后行为与外部推送一致，仍受自动化关注范围约束。 |
+| 7.1.1.1 | 2026-09-05 起，远端拉取入库不再强制注入全 False 的任务级 automation；automation 保持 None 后与外部推送/多维表格拉取一致读取 `remote_pull` 场景开关（翻译、自动识别、自动拉日志、自动 AI）。开关默认全关，双环境部署下内网通常保持关闭，自动化结果随 pending 从公网同步；内网显式打开开关后行为与外部推送一致，仍受自动化关注范围约束。2026-10-16 起，远端拉取入库成功后与外部推送/主动拉取一致投递延后后处理执行 AI 与自动化，ack 回执只代表数据已交付。 |
 | 7.2 | 外部 `stepReason` 会按 `20260616 人员：` 或 `20260616：` 拆分为同步评论；pending payload 携带同步评论，内网按 `sourceSegmentKey` 幂等写入，保留本地评论不被覆盖。 |
 | 8 | pending 返回后，`TicketSyncDeliveryService` 先写入该消费方的 `status=pulled`、`last_revision`、`last_batch_id` 和 `last_pulled_at` 作为租约；成功 ack 后才推进 `delivered_revision`。 |
 | 9 | 如果消费方还需要把“已处理”“处理失败”“部分成功”等结果反馈回公网环境，可调用可选接口 `POST /ticket/sync/ack`；控制器直接调用 `TicketSyncDeliveryService.ack_sync_delivery`，只有成功状态会推进 `delivered_revision`，失败状态只记录错误，保留同一 revision 下次重试。 |
@@ -117,7 +117,7 @@ sequenceDiagram
 | 20 | `POST /ticket/sync/external` 的请求体读取、外部字段必填校验、人员字段拆分、`external_field_mapping` 与 `raw_payload` 构造已下沉到 `TicketExternalSyncRequestService`；`TicketSyncService` 只接收已通过模型校验的同步对象执行入库主编排。 |
 
 | 21 | `POST /ticket/sync/automation/manual-run` 是指定单工单的独立手动入口：`source=bitable` 仅按工单号查询飞书多维表格，忽略主动拉取定时开关、常规筛选和时间窗口，唯一精确匹配后复用外部同步入库与 `bitable_pull` 后处理；`source=database` 从本地 `Ticket` ORM 实体构造后处理模型，不调用同步入库，不覆盖工单字段。 |
-| 22 | 四种入库场景（`external_sync`/`remote_pull`/`bitable_pull`/`manual_create`）共用同一套后处理步骤：`external_sync`、`bitable_pull` 与 `manual_create` 走延后编排（`execute_deferred_sync_post_process`），`remote_pull` 走 `sync_external_ticket` 内联路径；内联路径在发布收敛前按 `vector_scene_map` 执行向量刷新，使 `sceneTriggers.remotePull` 生效。`TicketSyncService` 内不再保留与 `TicketSyncPostProcessService` 重复的标题/翻译/分类场景解析实现，统一调用其公开方法。 |
+| 22 | 四种入库场景（`external_sync`/`remote_pull`/`bitable_pull`/`manual_create`）共用同一套后处理步骤：2026-10-16 起 `remote_pull` 也统一走延后编排（`execute_deferred_post_process`），四种场景全部在 `sync_external_ticket` 纯数据交付入库成功后投递延后后处理（Celery 优先，不可用降级本地后台线程）。`sync_external_ticket` 已移除 `defer_post_process` 双模式参数，主链路只保留数据交付语义（字段映射、范围判定、规则分类、upsert、版本校验、评论入库、同步元数据），不再存在与 `TicketSyncPostProcessService` 重复的内联 AI/自动化尾部。远端拉取 ack 回执只代表"数据已交付"，AI/自动化完成情况由延后编排负责。 |
 | 23 | 手动创建场景（`manual_create`）由 `TicketManualCreatePostProcessService` 构造轻量同步模型（不写 `external_field_mapping`，不参与外部字段映射与邮箱补齐），表单勾选与场景开关合并为任务级 automation 快照后进入统一编排；自动 AI 需要 Agent/Provider，缺失时降级关闭并记录原因。 |
 
 ## 错误处理

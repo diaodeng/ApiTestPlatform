@@ -114,7 +114,6 @@ class TicketManualAutomationService:
             sync_object,
             current_user,
             cls.BITABLE_SYNC_SCENE,
-            True,
         )
         if not sync_result.is_success:
             raise ValueError(str(sync_result.message or "工单同步失败"))

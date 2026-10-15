@@ -103,7 +103,6 @@ async def sync_external_ticket(
             sync_object,
             current_user,
             "external_sync",
-            True,
         )
         if result.is_success:
             deferred_dispatch = await run_in_threadpool(
