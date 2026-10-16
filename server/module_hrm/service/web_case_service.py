@@ -3316,7 +3316,30 @@ class WebCaseService:
             stop_message,
         )
         if result.status_code != AgentResponseEnum.SUCCESS.value:
-            return CrudResponseModel(is_success=False, message=result.message)
+            # 停止指令没送达（Agent 离线/超时）：本地会话仍收敛到"已停止"终态，
+            # 否则录制会话永久卡在"录制中"，前端停止按钮永远不复位。
+            # 已捕获的事件保留，仍可用于录制转模板。
+            now = datetime.now()
+            WebCaseDao.update_recording_session(
+                query_db,
+                session_obj.recording_id,
+                {
+                    "status": 5,
+                    "ended_at": now,
+                    "last_event_at": now,
+                    "error_message": f"停止指令发送失败（{result.message}），录制会话已按停止处理",
+                    "update_time": now,
+                },
+            )
+            query_db.commit()
+            logger.warning(
+                f"录制停止指令发送失败，本地收敛为已停止: recording_id={session_obj.recording_id}, "
+                f"agent={agent.agent_code}, error={result.message}"
+            )
+            return CrudResponseModel(
+                is_success=False,
+                message=f"停止指令发送失败（{result.message}），录制会话已标记停止；已捕获步骤仍可转模板",
+            )
         if isinstance(result.response, AgentResponseWebUI) and result.response.success is False:
             return CrudResponseModel(
                 is_success=False,
