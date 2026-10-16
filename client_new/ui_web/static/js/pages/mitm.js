@@ -100,6 +100,8 @@ export function mitmPage(mount) {
       el("th", { text: "时间" }), el("th", { text: "方法" }), el("th", { text: "Host" }),
       el("th", { text: "Path" }), el("th", { text: "状态" }), el("th", { text: "大小" }),
       el("th", { text: "耗时" }), el("th", { text: "断点" }))));
+  // 滚动容器单独持有引用：renderFlows 整表重建时需要先记录/后还原 scrollTop（防自动滚回顶部）
+  const flowTableWrap = el("div", { class: "table-wrap flex-fill" }, flowTable);
 
   // ===== 详情区（对齐旧 PySide 版：总览/请求/响应 tab + 信息卡 + Headers/Body 分区卡片）=====
   const detailTabs = el("div", { class: "toolbar", style: "margin:0" });
@@ -124,8 +126,8 @@ export function mitmPage(mount) {
   ];
   const manualEncodings = {};
 
-  const flowTableWrap = el("div", { class: "col", style: "flex:3" },
-    el("div", { class: "table-wrap flex-fill" }, flowTable));
+  const flowListCol = el("div", { class: "col", style: "flex:3" },
+    flowTableWrap);
   // 左右分栏拖拽手柄：列表列与详情列之间的竖向分割条（拖动调整两列宽度比例，持久化 localStorage）
   const splitGrip = el("div", { class: "split-grip", title: "拖动调整左右区域大小，双击恢复默认" });
   // 详情独立成列：隐藏详情时整列（含分割条）display:none，列表列自动占满剩余空间
@@ -184,7 +186,7 @@ export function mitmPage(mount) {
       btnStart, btnStop, btnClear, btnToggleDetail, btnOpenWeb, btnSettings),
     el("div", { class: "toolbar" },
       certLabel, btnInstallCert, webUrlLabel),
-    el("div", { class: "split-v flex-fill" }, flowTableWrap, splitGrip, detailCol)
+    el("div", { class: "split-v flex-fill" }, flowListCol, splitGrip, detailCol)
   );
   flowTable.append(flowTbody);
 
@@ -287,6 +289,10 @@ export function mitmPage(mount) {
   // ===== 渲染 =====
   function renderFlows() {
     const keyword = filterInput.value.trim().toLowerCase();
+    // 整表重建前记录滚动位置：高频流量下 tbody 反复清空重建，滚动容器内容瞬时为空，
+    // 浏览器会把 scrollTop 钳回 0，用户正在查看（如断点暂停行）的条目被顶出屏幕。
+    // 重建后立即还原；新流量追加在列表尾部，还原位置后视口内容不发生跳动。
+    const prevScrollTop = flowTableWrap.scrollTop;
     clear(flowTbody);
     const list = flows.filter((f) => !keyword || (f.url || "").toLowerCase().includes(keyword) || (f.host || "").toLowerCase().includes(keyword));
     for (const f of list) {
@@ -313,6 +319,8 @@ export function mitmPage(mount) {
       flowTbody.append(tr);
     }
     countChip.textContent = `记录 ${flows.length} 条`;
+    // 重建后还原滚动位置（防高频流量下视口被钳回顶部）
+    flowTableWrap.scrollTop = prevScrollTop;
   }
 
   function formatBytes(size) {

@@ -326,6 +326,26 @@ assert.strictEqual(continueCalls.length, 1, "场景7a: 点击行内放行调用 
 assert.strictEqual(continueCalls[0][0], "flow-bp", "场景7b: 放行的是该行流量");
 assert.strictEqual(continueCalls[0][1], "response", "场景7c: 阶段取流量自带 breakpoint_stage（响应阶段）");
 
+// ---- 场景 8：新流量进入触发列表重建时，列表滚动位置保持（不自动滚回顶部） ----
+// 找到滚动容器（.table-wrap，renderFlows 记录/还原 scrollTop 的节点）
+let tableWrap = null;
+(function walk(n) { if (tableWrap) return; if (String(n.className || "").split(/\s+/).includes("table-wrap")) { tableWrap = n; return; } for (const c of n.children) walk(c); })(mount);
+assert.ok(tableWrap, "场景8: 列表滚动容器存在");
+// 先造足够多流量让内容超出视口，再模拟用户滚动到中部
+for (let i = 0; i < 30; i++) {
+  Bus.emit("mitm_flow_new", { item: pushFlow() });
+}
+await new Promise((r) => setTimeout(r, 5));
+tableWrap.scrollTop = 800; // 模拟用户已滚动到断点暂停行
+await new Promise((r) => setTimeout(r, 5));
+Bus.emit("mitm_flow_new", { item: pushFlow() }); // 新流量进入 → renderFlows 整表重建
+await new Promise((r) => setTimeout(r, 5));
+assert.strictEqual(tableWrap.scrollTop, 800, "场景8: 新流量进入重建列表后滚动位置应还原(800)");
+// 过滤输入变化（用户主动操作）时同样保持：输入框 input 事件触发的 renderFlows 也走同一路径
+Bus.emit("mitm_flow_new", { item: pushFlow() });
+await new Promise((r) => setTimeout(r, 5));
+assert.strictEqual(tableWrap.scrollTop, 800, "场景8b: 后续多次重建滚动位置持续保持");
+
 console.log("ALL PASS");
 console.log(" - 场景1 非选中流量 update：详情内容未变化 ✔");
 console.log(" - 场景2a 切换响应 tab：滚动回到顶部 ✔");
@@ -335,3 +355,4 @@ console.log(" - 场景4 折叠卡片：默认收起/点击展开/跨重绘保持
 console.log(" - 场景5 Body 放大按钮打开 fullscreen 弹窗 ✔");
 console.log(" - 场景6 左右分栏拖拽分割条存在 ✔");
 console.log(" - 场景7 断点行内放行按钮：按流量阶段放行、不依赖选中 ✔");
+console.log(" - 场景8 新流量进入重建列表：滚动位置保持不回顶 ✔");
