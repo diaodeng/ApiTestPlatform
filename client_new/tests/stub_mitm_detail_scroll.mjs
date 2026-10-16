@@ -69,7 +69,7 @@ class FakeNode {
   get cells() { return this.children.filter((c) => c.tagName === "TD" || c.tagName === "TH"); }
   addEventListener(type, fn) { (this._listeners.get(type) || this._listeners.set(type, []).get(type)).push(fn); }
   removeEventListener(type, fn) { const a = this._listeners.get(type); if (a) { const i = a.indexOf(fn); if (i >= 0) a.splice(i, 1); } }
-  dispatch(type, ev = {}) { (this._listeners.get(type) || []).forEach((fn) => fn({ preventDefault() {}, target: this, ...ev })); }
+  dispatch(type, ev = {}) { (this._listeners.get(type) || []).forEach((fn) => fn({ preventDefault() {}, stopPropagation() {}, target: this, ...ev })); }
   querySelector(sel) {
     // 支持 "input"/"select" 等简单标签选择器（checkbox 外层 label 取内部 input 用）
     const tag = String(sel).trim().toUpperCase();
@@ -105,6 +105,9 @@ let detailRenderCount = 0; // renderDetail 执行次数（经 detailBody childre
 // 简化：直接在 detailBody 的 clear 前后计数 —— 用 MutationObserver 不可用，改为记录 detailBody scrollTop setter 与子元素变化次数
 // openModal 调用记录（场景 5 断言放大弹窗用；须在 window.QTR 定义前声明）
 const zoomCalls = [];
+// continue_flow 调用记录（场景 7 断言行内放行用；call 在 mitm.js 顶部解构，事后覆盖无效，
+// 必须由初始 stub 内部记录）
+const continueCalls = [];
 const state = { renderDetailCalls: 0, scrollTopAfterRender: [] };
 
 function textInput(value, attrs = {}) {
@@ -128,6 +131,7 @@ function select(options, value) {
 window.QTR = {
   Bus,
   call: async (name, cmd, ...args) => {
+    if (name === "mitm" && cmd === "continue_flow") continueCalls.push(args);
     if (name === "mitm" && cmd === "get_state") {
       return { ok: true, state: "stopped", web_url: "", config: { flow_record_limit: 500 }, cert: { cert_path: "C:/fake.cer" } };
     }
@@ -302,6 +306,26 @@ let splitGrip = null;
 (function walk(n) { if (splitGrip) return; if (String(n.className || "").split(/\s+/).includes("split-grip")) { splitGrip = n; return; } for (const c of n.children) walk(c); })(mount);
 assert.ok(splitGrip, "场景6: 左右分栏拖拽分割条存在");
 
+// ---- 场景 7：断点暂停流量在列表断点列显示行内「放行」按钮，点击按流量自带阶段放行且不改变选中 ----
+// continueCalls 由初始 call stub 内部记录（mitm.js 顶部已解构 call，事后覆盖无效）
+Bus.emit("mitm_flow_new", { item: pushFlow({ id: "flow-bp", breakpoint_paused: true, breakpoint_stage: "response", status_code: 200 }) });
+await new Promise((r) => setTimeout(r, 5));
+let bpRow = null;
+(function walk(n) {
+  if (bpRow) return;
+  // FakeNode 的 textContent 不随子节点聚合，直接检查第 8 列（断点列）内是否有「放行」按钮
+  if (n.tagName === "TR" && n.children.length === 8 && n.children[7].children.some((c) => c.tagName === "BUTTON" && c.textContent === "放行")) { bpRow = n; return; }
+  for (const c of n.children) walk(c);
+})(mount);
+assert.ok(bpRow, "场景7: 断点暂停行的断点列存在「放行」按钮");
+const bpPassBtn = bpRow.children[7].children.find((c) => c.tagName === "BUTTON");
+assert.ok(bpPassBtn, "场景7: 断点列单元格内是按钮");
+bpPassBtn.dispatch("click");
+await new Promise((r) => setTimeout(r, 5));
+assert.strictEqual(continueCalls.length, 1, "场景7a: 点击行内放行调用 continue_flow");
+assert.strictEqual(continueCalls[0][0], "flow-bp", "场景7b: 放行的是该行流量");
+assert.strictEqual(continueCalls[0][1], "response", "场景7c: 阶段取流量自带 breakpoint_stage（响应阶段）");
+
 console.log("ALL PASS");
 console.log(" - 场景1 非选中流量 update：详情内容未变化 ✔");
 console.log(" - 场景2a 切换响应 tab：滚动回到顶部 ✔");
@@ -310,3 +334,4 @@ console.log(" - 场景3 切换选中行：回顶部且展示新流量 ✔");
 console.log(" - 场景4 折叠卡片：默认收起/点击展开/跨重绘保持 ✔");
 console.log(" - 场景5 Body 放大按钮打开 fullscreen 弹窗 ✔");
 console.log(" - 场景6 左右分栏拖拽分割条存在 ✔");
+console.log(" - 场景7 断点行内放行按钮：按流量阶段放行、不依赖选中 ✔");

@@ -301,7 +301,14 @@ export function mitmPage(mount) {
         el("td", { class: "small", text: f.status_code ? String(f.status_code) : "..." }),
         el("td", { class: "small", text: formatBytes(f.size) }),
         el("td", { class: "small", text: f.duration_ms != null ? f.duration_ms + "ms" : "-" }),
-        el("td", {}, f.breakpoint_paused ? el("span", { class: "chip warn", text: "已暂停" }) : (f.breakpoint_matched ? el("span", { class: "chip ok", text: "匹配" }) : ""))
+        el("td", {}, f.breakpoint_paused
+          // 断点暂停：行内直接提供放行按钮（阶段按该条流量记录的 breakpoint_stage），免去先选中再看详情顶部
+          ? el("button", {
+              class: "btn small primary", text: "放行",
+              title: "该流量已暂停等待断点处理，点击立即放行；编辑内容请在详情区操作",
+              onclick: (e) => { e.stopPropagation(); passFlow({}, f); },
+            })
+          : (f.breakpoint_matched ? el("span", { class: "chip ok", text: "匹配" }) : ""))
       );
       flowTbody.append(tr);
     }
@@ -707,10 +714,19 @@ export function mitmPage(mount) {
 
   btnPass.addEventListener("click", () => passFlow({}));
   btnEditPass.addEventListener("click", () => { const f = getSelected(); if (f) openBreakpointEditor(f); });
-  async function passFlow(payload) {
-    const f = getSelected();
+  /**
+   * 断点放行。
+   * @param {object} payload 放行负载（空对象=原样放行；编辑放行时带 headers/body/status_code）
+   * @param {object} [targetFlow] 要放行的流量；缺省用当前选中项（详情区按钮场景）。
+   *   列表行内按钮直接传该行流量，阶段取其 breakpoint_stage（请求/响应阶段暂停时后端已记录）。
+   */
+  async function passFlow(payload, targetFlow) {
+    const f = targetFlow || getSelected();
     if (!f) return;
-    const stage = detailTab === "response" ? "response" : "request";
+    // 详情区按钮保持原逻辑：按当前所在 tab 推断阶段；行内按钮按流量自带阶段（缺失时兜底同规则）
+    const stage = targetFlow
+      ? (f.breakpoint_stage === "response" ? "response" : "request")
+      : (detailTab === "response" ? "response" : "request");
     const res = await call("mitm", "continue_flow", f.id, stage, payload);
     if (!res.ok) toast(res.message, "error");
     else toast("断点已放行", "success", 1500);
