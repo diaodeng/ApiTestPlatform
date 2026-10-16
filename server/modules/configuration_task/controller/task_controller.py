@@ -84,6 +84,30 @@ async def create_task(
     return _result_response(result)
 
 
+@taskController.get(
+    "/runs",
+    dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:task:query"))],
+)
+async def list_all_task_runs(
+    request: Request,
+    task_run_query: TaskRunQueryModel = Depends(),
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """查询全部运行记录；任务ID为可选筛选条件。
+
+    注意：必须注册在 GET /{task_id} 之前，否则 "/runs" 会被单段
+    路径参数路由捕获，task_id="runs" 转 int 触发 422。
+    """
+    data = await ConfigurationTaskRunService.list_runs(
+        query_db,
+        task_run_query.task_id,
+        task_run_query.agent_code,
+        task_run_query.status,
+        task_run_query.limit,
+    )
+    return ResponseUtil.success(data=data)
+
+
 @taskController.get("/{task_id}", dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:task:query"))])
 async def get_task(
     request: Request,
@@ -306,26 +330,6 @@ async def list_task_runs(
         task_run_query.agent_code,
         task_run_query.status,
         task_run_query.limit,)
-    return ResponseUtil.success(data=data)
-
-
-@taskController.get(
-    "/runs",
-    dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:task:query"))],
-)
-async def list_all_task_runs(
-    request: Request,
-    task_run_query: TaskRunQueryModel = Depends(),
-    query_db: AsyncSession = Depends(async_get_db),
-):
-    """查询全部运行记录；任务ID为可选筛选条件。"""
-    data = await ConfigurationTaskRunService.list_runs(
-        query_db,
-        task_run_query.task_id,
-        task_run_query.agent_code,
-        task_run_query.status,
-        task_run_query.limit,
-    )
     return ResponseUtil.success(data=data)
 
 
