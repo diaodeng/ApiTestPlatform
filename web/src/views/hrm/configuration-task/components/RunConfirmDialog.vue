@@ -81,6 +81,12 @@
                 type="info"
                 :closable="false"
             />
+            <el-alert
+                v-if="form.manualLoginEnabled"
+                title="手动登录为两阶段：本次只会打开浏览器并等待登录，完成登录后请到「运行记录」对该运行点「确认继续」执行剩余步骤。"
+                type="warning"
+                :closable="false"
+            />
         </el-form>
         <template #footer>
             <el-button @click="visible = false">取消</el-button>
@@ -147,7 +153,11 @@ async function startRun() {
             triggerType: "manual"
         };
         const res = await createRun(props.task.taskId, payload);
-        ElMessage.success(`运行完成：${res.data?.status || "已提交"}`);
+        if (res.data?.result?.awaitingManualConfirm === true) {
+            ElMessage.success("浏览器已就绪，请在运行记录中完成登录后点「确认继续」");
+        } else {
+            ElMessage.success(`运行完成：${res.data?.status || "已提交"}`);
+        }
         emit("started", res.data);
     } catch (e) {
         ElMessage.error(e.message || "运行失败");

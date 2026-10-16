@@ -309,6 +309,41 @@ async def list_task_runs(
     return ResponseUtil.success(data=data)
 
 
+@taskController.get(
+    "/runs",
+    dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:task:query"))],
+)
+async def list_all_task_runs(
+    request: Request,
+    task_run_query: TaskRunQueryModel = Depends(),
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """查询全部运行记录；任务ID为可选筛选条件。"""
+    data = await ConfigurationTaskRunService.list_runs(
+        query_db,
+        task_run_query.task_id,
+        task_run_query.agent_code,
+        task_run_query.status,
+        task_run_query.limit,
+    )
+    return ResponseUtil.success(data=data)
+
+
+@taskController.post(
+    "/runs/{task_run_id}/confirm",
+    dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:task:run"))],
+)
+async def confirm_task_run(
+    request: Request,
+    task_run_id: int,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """手动登录确认继续：登录完成后下发 continue_run_case 续跑。"""
+    result = await ConfigurationTaskRunService.confirm_run(query_db, task_run_id, current_user)
+    return _result_response(result)
+
+
 @taskController.post(
     "/runs/{task_run_id}/stop",
     dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:task:run"))],

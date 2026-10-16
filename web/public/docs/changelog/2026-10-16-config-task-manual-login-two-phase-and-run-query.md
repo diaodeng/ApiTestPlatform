@@ -1,0 +1,51 @@
+# 2026-10-16 配置任务：手动登录两阶段修复与运行记录查询优化
+
+## 变更主题
+
+1. **修复：手动登录运行"秒回成功但页面未执行"**。开启「手动登录」发起运行时，第一阶段 `prepare_run_case` 返回的 `success=True + awaitingManualConfirm` 中间态被服务端当成了最终执行结果直接落 `SUCCESS`，生产环境表现为运行几秒就"成功"，但浏览器第一页都未加载、步骤一个没执行。
+2. **任务管理列表新增「任务ID」列**，方便复制用于运行记录查询和接口调用。
+3. **运行记录 Tab 支持全量查询**：不再强制要求先填任务ID，任务ID、状态均为可选筛选。
+
+## 根因说明（修复1）
+
+- Agent 端 `prepare_run_case` 在浏览器就绪后返回 `{"success": true, "status": "waiting_manual_login", "result": {"awaitingManualConfirm": true}}`，这是一个**等待人工确认的中间态**，不含任何步骤结果。
+- 服务端 `ConfigurationTaskRunService.create_run_and_execute` 的手动登录分支把该响应用 `_extract_webui_run_response` 判定，`success=True` 且 `steps` 为空时无法否决，直接 `_finalize_success` 落 `SUCCESS` 终态。
+- 生产验证：3 条"成功"运行的 `result_json` 均为 `steps=[]` + `awaitingManualConfirm: true`，`duration_ms` 约 9~14 秒（仅浏览器启动+goto 时间）。
+
+## 修复方案（修复1，与 HRM Web 用例域既有两阶段模式对齐）
+
+- `create_run_and_execute` 手动登录分支：prepare 响应只校验"浏览器就绪"，把等待中间态写入 `result_json`（`awaitingManualConfirm=true`），运行保持 `RUNNING`，接口返回"浏览器已就绪，请完成手动登录后在运行记录中确认继续"。
+- 新增 `ConfigurationTaskRunService.confirm_run` + 接口 `POST /configuration-tasks/runs/{taskRunId}/confirm`：校验运行处于 `RUNNING` 且 `awaitingManualConfirm=true`，清除标记并下发 `continue_run_case` 同步等待最终结果落终态；重复确认/非等待态运行被拒绝。
+- Agent 端无需改动（`continue_run_case` 协议已存在，HRM 域在用）。
+
+## 其他改动
+
+- `task_controller.py`：新增 `GET /configuration-tasks/runs`（全量运行查询，`TaskRunQueryModel.task_id` 作为可选筛选）与 `POST /runs/{taskRunId}/confirm` 两个路由。
+- 前端：
+  - `TaskTab.vue` 任务列表首列加任务ID；
+  - `RunRecordTab.vue` 去掉"必须填任务ID"拦截，任务ID留空走全量接口；操作列新增「确认继续」按钮（仅 `RUNNING + awaitingManualConfirm` 行显示），确认后刷新列表；
+  - `RunConfirmDialog.vue` 开启手动登录时显示两阶段说明警告；返回等待中间态时提示去运行记录确认；
+  - `configuration_task.js` API：`listRuns` 支持 taskId 为空走全量端点，新增 `confirmRun`。
+
+## 变更文件
+
+- server/modules/configuration_task/service/task_run_service.py
+- server/modules/configuration_task/controller/task_controller.py
+- server/tests/test_configuration_task_run_domain.py（新增 2 个回归用例）
+- web/src/api/hrm/configuration_task.js
+- web/src/views/hrm/configuration-task/components/TaskTab.vue
+- web/src/views/hrm/configuration-task/components/RunRecordTab.vue
+- web/src/views/hrm/configuration-task/components/RunConfirmDialog.vue
+- web/public/docs/configuration-task.md（同步用户说明）
+
+## 验证
+
+- `uv run ruff check modules/configuration_task/` 通过。
+- `uv run pytest tests/test_configuration_task_run_domain.py`：18 通过（含新增"prepare 中间态保持 RUNNING + 确认后续跑落 SUCCESS"、"非等待态拒绝确认"两个回归用例）；全部 configuration_task 测试 69 通过。
+- `npm run build:prod` 构建通过。
+
+## 遗留风险与说明
+
+- 存量数据：生产已有 3 条被误判 `SUCCESS` 的运行记录（2061446406327296 / 2061447236525056 / 2061460798155776，任务 2053467369917440 v1），实际未执行任何步骤，建议按需人工修正或忽略。
+- 手动登录第二阶段确认后仍占用原并发租约直至终态，确认前需先停止旧运行才能发起新运行。
+- 运行记录全量查询沿用现有 `limit≤200` 上限，未做分页。

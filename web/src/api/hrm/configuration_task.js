@@ -106,8 +106,17 @@ export function stopRun(taskRunId, data = {}) {
   return silent({ url: `/configuration-tasks/runs/${taskRunId}/stop`, method: 'post', data })
 }
 
+// 运行记录查询：taskId 为空时走全量接口，此时 taskId 仅作为可选筛选参数。
 export function listRuns(taskId, query = {}) {
-  return silent({ url: `/configuration-tasks/${taskId}/runs`, method: 'get', params: query })
+  if (taskId) {
+    return silent({ url: `/configuration-tasks/${taskId}/runs`, method: 'get', params: query })
+  }
+  return silent({ url: '/configuration-tasks/runs', method: 'get', params: query })
+}
+
+// 手动登录确认继续：登录完成后通知 Agent 续跑剩余步骤。
+export function confirmRun(taskRunId) {
+  return silent({ url: `/configuration-tasks/runs/${taskRunId}/confirm`, method: 'post' })
 }
 
 export function getRun(taskRunId) {

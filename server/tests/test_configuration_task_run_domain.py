@@ -774,3 +774,87 @@ async def test_terminal_run_ignores_late_agent_events(db_session):
     assert row.error_code == ""
     assert row.error_message == ""
     assert row.duration_ms == 12
+
+
+async def test_manual_login_run_waits_for_confirm_then_continues(db_session, monkeypatch):
+    """手动登录两阶段：prepare 中间态保持 RUNNING 不误判成功，确认后继续执行落终态。
+
+    回归背景：生产环境 prepare_run_case 返回 success=True + awaitingManualConfirm
+    的中间态曾被当成最终执行结果落 SUCCESS，造成"秒回成功但页面未执行"。
+    """
+    await _task(db_session)
+    await _resource(db_session)
+    await _version(db_session)
+    captured_commands = []
+
+    async def async_send(agent_code, message, **kwargs):
+        captured_commands.append(message["command"])
+        if message["command"] == "prepare_run_case":
+            # 模拟 Agent prepare 中间态：success=True 且无 steps。
+            return _FakeResponse(
+                success=True,
+                result={
+                    "webCaseRunId": 0,
+                    "pageUrl": "https://example.test/store",
+                    "awaitingManualConfirm": True,
+                },
+                message="浏览器已就绪，请手动登录后继续执行",
+            )
+        return _FakeResponse(success=True, result={"steps": [{"status": "passed"}]})
+
+    monkeypatch.setattr(
+        "modules.configuration_task.service.task_run_service.send_message",
+        async_send,
+    )
+    result = await ConfigurationTaskRunService.create_run_and_execute(
+            db_session, TASK_ID, TaskRunCreateModel(manualLoginEnabled=True), _current_user()
+        )
+    # prepare 阶段返回"等待确认"提示而非运行成功。
+    assert result.is_success is True
+    assert "确认继续" in result.message
+    assert captured_commands == ["prepare_run_case"]
+    run_row = await _A(db_session, ConfigurationTaskRun).one()
+    assert run_row.status == "RUNNING"
+    waiting_payload = json.loads(run_row.result_json)
+    assert waiting_payload["awaitingManualConfirm"] is True
+
+    # 确认继续：下发 continue_run_case 并落 SUCCESS 终态。
+    confirm_result = await ConfigurationTaskRunService.confirm_run(
+            db_session, run_row.task_run_id, _current_user()
+        )
+    assert confirm_result.is_success is True
+    assert confirm_result.result.status == "SUCCESS"
+    assert captured_commands == ["prepare_run_case", "continue_run_case"]
+    confirmed_row = await db_session.get(ConfigurationTaskRun, run_row.task_run_id)
+    assert confirmed_row.status == "SUCCESS"
+    assert json.loads(confirmed_row.result_json)["steps"] == [{"status": "passed"}]
+
+
+async def test_confirm_run_rejects_non_waiting_run(db_session):
+    """非等待确认状态的运行不允许确认继续。"""
+    await _task(db_session)
+    now = datetime.now()
+    db_session.add(
+        ConfigurationTaskRun(
+            task_run_id=RUN_ID,
+            task_id=TASK_ID,
+            task_version_id=VERSION_ID,
+            version_no=1,
+            agent_code="agent-01",
+            trigger_type="manual",
+            status="SUCCESS",
+            input_snapshot_json="{}",
+            run_params_json="{}",
+            started_at=now,
+            ended_at=now,
+            duration_ms=100,
+            create_by="tester",
+            create_time=now,
+            update_by="tester",
+            update_time=now,
+        )
+    )
+    await db_session.commit()
+    result = await ConfigurationTaskRunService.confirm_run(db_session, RUN_ID, _current_user())
+    assert result.is_success is False
+    assert "不处于可确认状态" in result.message

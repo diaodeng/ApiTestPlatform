@@ -2,7 +2,7 @@
     <div class="run-record-tab">
         <el-form :inline="true" class="mb8">
             <el-form-item label="任务ID">
-                <el-input v-model="queryTaskId" placeholder="按任务ID过滤（可选）" clearable style="width: 220px" />
+                <el-input v-model="queryTaskId" placeholder="按任务ID过滤，留空查全部" clearable style="width: 220px" @keyup.enter="getList" />
             </el-form-item>
             <el-form-item label="状态">
                 <el-select v-model="queryStatus" clearable placeholder="全部" style="width: 140px">
@@ -31,9 +31,17 @@
             <el-table-column label="开始时间" prop="startedAt" width="160" />
             <el-table-column label="时长(ms)" prop="durationMs" width="100" />
             <el-table-column label="错误" prop="errorMessage" min-width="180" show-overflow-tooltip />
-            <el-table-column label="操作" width="200" fixed="right">
+            <el-table-column label="操作" width="260" fixed="right">
                 <template #default="{ row }">
                     <el-button link type="primary" icon="View" @click="$emit('open-detail', row)">详情</el-button>
+                    <el-button
+                        v-if="isAwaitingManualConfirm(row)"
+                        link
+                        type="success"
+                        icon="Check"
+                        :loading="confirmingId === row.taskRunId"
+                        @click="confirmContinue(row)"
+                    >确认继续</el-button>
                     <el-button
                         v-if="row.status === 'RUNNING'"
                         link
@@ -58,12 +66,13 @@
 <script setup name="ConfigRunRecordTab">
 import { ref, onMounted } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { listRuns, stopRun, createRun } from "@/api/hrm/configuration_task";
+import { listRuns, stopRun, createRun, confirmRun } from "@/api/hrm/configuration_task";
 
 const emit = defineEmits(["open-detail"]);
 
 const loading = ref(false);
 const rerunningId = ref("");
+const confirmingId = ref("");
 const queryTaskId = ref("");
 const queryStatus = ref("");
 const runList = ref([]);
@@ -79,14 +88,11 @@ const statusOptions = [
 onMounted(() => getList());
 
 async function getList() {
-    // 运行列表接口按任务维度查询；未填任务ID时不支持全量查询，提示用户。
-    if (!queryTaskId.value.trim()) {
-        ElMessage.info("请输入任务ID查询运行记录（任务列表页可复制）");
-        return;
-    }
+    // 任务ID为可选筛选：不填时走全量查询接口，填了按任务过滤。
     loading.value = true;
     try {
-        const res = await listRuns(queryTaskId.value.trim(), { status: queryStatus.value || undefined, limit: 100 });
+        const params = { status: queryStatus.value || undefined, limit: 100 };
+        const res = await listRuns(queryTaskId.value.trim() || undefined, params);
         runList.value = res.data || [];
     } catch (e) {
         ElMessage.error(e.message || "运行记录查询失败");
@@ -98,7 +104,35 @@ async function getList() {
 function reset() {
     queryTaskId.value = "";
     queryStatus.value = "";
-    runList.value = [];
+    getList();
+}
+
+// 等待人工登录确认的运行：RUNNING 且结果标记 awaitingManualConfirm。
+function isAwaitingManualConfirm(row) {
+    return row.status === "RUNNING" && row.result?.awaitingManualConfirm === true;
+}
+
+// 手动登录两阶段第二阶段：用户在外站浏览器完成登录后，点确认继续执行剩余步骤。
+async function confirmContinue(row) {
+    try {
+        await ElMessageBox.confirm(
+            `确认已在浏览器完成登录并继续执行运行 ${row.taskRunId} 的剩余步骤？`,
+            "确认继续",
+            { type: "warning" }
+        );
+    } catch {
+        return;
+    }
+    confirmingId.value = row.taskRunId;
+    try {
+        const res = await confirmRun(row.taskRunId);
+        ElMessage.success(`继续执行完成：${res.data?.status || "已提交"}`);
+        getList();
+    } catch (e) {
+        ElMessage.error(e.message || "确认继续失败");
+    } finally {
+        confirmingId.value = "";
+    }
 }
 
 async function stop(row) {
