@@ -183,11 +183,6 @@ class ConfigurationTaskReportService:
         for item in artifacts:
             if (item.artifact_type or "") not in _EMBED_ARTIFACT_TYPES:
                 continue
-            if item.availability_status and item.availability_status != "ONLINE":
-                logger.info(
-                    f"报告嵌图跳过不可取回产物: artifact_id={item.artifact_id}, status={item.availability_status}"
-                )
-                continue
             if int(item.file_size or 0) > _EMBED_MAX_FILE_SIZE:
                 logger.info(
                     f"报告嵌图跳过超大产物: artifact_id={item.artifact_id}, size={item.file_size}"
@@ -196,6 +191,24 @@ class ConfigurationTaskReportService:
             resource = await ResourceDao.get_resource(db, item.resource_id)
             if not resource:
                 continue
+            if item.availability_status and item.availability_status != "ONLINE":
+                # 登记时探测超时标记为 AGENT_OFFLINE 的产物，Agent 回线后文件其实还在；
+                # 嵌图前先重探测自愈（与预览/下载访问链路同一实现），恢复失败才降级为清单行。
+                from modules.configuration_task.service.artifact_access_service import (
+                    ConfigurationTaskArtifactAccessService,
+                )
+
+                reprobe = await ConfigurationTaskArtifactAccessService.reprobe_offline_artifact(
+                    db, item, resource
+                )
+                if reprobe:
+                    item.availability_status = "ONLINE"
+                else:
+                    logger.info(
+                        f"报告嵌图跳过不可取回产物（重探测未恢复）: artifact_id={item.artifact_id}, "
+                        f"status={item.availability_status}"
+                    )
+                    continue
             try:
                 content = await ResourceExtendedService.read_resource_content(
                     db, resource, "report-generator"

@@ -110,7 +110,7 @@ class ConfigurationTaskArtifactAccessService:
         if artifact.availability_status != "ONLINE" or resource.status != "READY":
             # 登记时 Agent 离线/探测超时的产物，Agent 回线后文件其实还在，
             # 这里重新探测一次实现自愈；非离线类不可用（NOT_FOUND/摘要不符等）不重试。
-            reprobe = await cls._reprobe_offline_artifact(db, artifact, resource)
+            reprobe = await cls.reprobe_offline_artifact(db, artifact, resource)
             if reprobe:
                 artifact.availability_status = "ONLINE"
                 resource.status = "READY"
@@ -217,12 +217,13 @@ class ConfigurationTaskArtifactAccessService:
         return await ResourceExtendedService.read_resource_content(db, resource, operator)
 
     @classmethod
-    async def _reprobe_offline_artifact(cls, db: AsyncSession, artifact, resource) -> bool:
+    async def reprobe_offline_artifact(cls, db: AsyncSession, artifact, resource) -> bool:
         """对登记时因 Agent 离线/探测超时标记不可用的产物重新探测。
 
         探测成功则把产物与资源状态恢复为可用并落库；失败保持原状态。
         仅针对 availability 为 AGENT_OFFLINE 的 agent_local 产物：文件本体
         仍在 Agent 受控目录，Agent 回线后 file_stat 校验通过即可取回。
+        供预览/下载访问链路和报告嵌图链路共用，公开方法便于跨服务复用。
         """
         if artifact.availability_status != "AGENT_OFFLINE":
             return False

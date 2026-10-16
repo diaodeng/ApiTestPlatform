@@ -86,3 +86,12 @@
 - **注意**：其他 Agent 机器仍运行旧版 exe，需重打包分发后才能正常读取产物。
 
 涉及文件追加：client_new/services/agent_file_service.py（replace 替代原地赋值）、client_new/tests/test_agent_file_service.py（新增回归测试）、web/public/docs/configuration-task.md（file_read last_used 说明）。
+
+## 追加修复（同日六）：报告嵌图缺重探测自愈
+
+- **现象**：Agent 侧 file_read 崩溃修复并重部署后，产物预览/下载已正常，但生成报告仍提示"截图未能取回（Agent 离线或文件不可用）"——只有之前手动预览过（触发自愈恢复 ONLINE）的图能嵌入。
+- **根因**：报告嵌图 `_load_embedded_images` 对 `availability_status != "ONLINE"` 的产物直接跳过，而存量 AGENT_OFFLINE 产物要靠访问链路的重探测自愈恢复；生成报告不走访问链路，所以永远跳过。
+- **修复**：嵌图前对非 ONLINE 产物先调用重探测自愈（`reprobe_offline_artifact` 从私有改为公开方法供两链路共用），恢复成功即嵌入并把状态落库为 ONLINE；仍未恢复才降级为清单文字行。
+- **验证**：新增 tests/test_configuration_task_report_embed.py 三个用例（自愈恢复后嵌入且状态落库、自愈失败跳过并保持原状态、已 ONLINE 不触发重探测），连同既有产物访问测试 19 个全部通过。
+
+涉及文件：server/modules/configuration_task/service/{report_service,artifact_access_service}.py、tests/test_configuration_task_report_embed.py（新增）、web/public/docs/configuration-task.md。
