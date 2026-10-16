@@ -21,7 +21,10 @@ class CredentialDao:
     """
 
     @classmethod
-    async def get_credential(cls, db: AsyncSession, credential_id: int):
+    async def get_credential(cls, db: AsyncSession | Session, credential_id: int):
+        """会话类型自适应：同步 Session（未迁移域）自动走同步变体，避免 await 同步结果。"""
+        if not isinstance(db, AsyncSession):
+            return cls.get_credential_sync(db, credential_id)
         stmt = select(AuthCredential).where(
             AuthCredential.credential_id == credential_id, AuthCredential.del_flag == "0"
         )
@@ -85,7 +88,10 @@ class CredentialDao:
             db.add(AuthCredentialAuthConfig(credential_id=credential_id, **values))
 
     @classmethod
-    async def get_binding(cls, db: AsyncSession, binding_id: int):
+    async def get_binding(cls, db: AsyncSession | Session, binding_id: int):
+        """会话类型自适应：同步 Session（未迁移域）自动走同步变体，避免 await 同步结果。"""
+        if not isinstance(db, AsyncSession):
+            return cls.get_binding_sync(db, binding_id)
         stmt = select(AuthCredentialBinding).where(
             AuthCredentialBinding.binding_id == binding_id, AuthCredentialBinding.del_flag == "0"
         )
