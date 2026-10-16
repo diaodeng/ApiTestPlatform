@@ -22,3 +22,13 @@
 - web/src/views/hrm/configuration-task/composables/useStandaloneRecording.js（finished 状态）
 - web/src/views/hrm/configuration-task/components/RecordingDialog.vue（footer 按钮随终态切换）
 - server/module_hrm/service/web_case_service.py（停止指令发送失败时本地收敛终态）
+
+## 追加修复（同日）：回写接口 500——CredentialDao 其余方法同步会话自适应补全
+
+**现象**：开启「允许回写」后点停止录制，回写接口报 500：`object CursorResult can't be used in 'await' expression`（`CredentialDao.update_credential`）。
+
+**根因**：与上一单同源——上一单只自适应了 `get_credential/get_binding` 两个读方法，回写路径还会走到 `update_credential`（写方法）；「保存为新凭证」路径还会走到 `add_credential/save_auth_config/get_auth_config/add_binding`。这些都是异步化后只剩 async 实现。
+
+**修复**：`CredentialDao` 全部被同步链路触达的方法（`add_credential/update_credential/get_auth_config/save_auth_config/add_binding/update_binding/add_operation_log`）补全会话类型自适应；同步 Session 走同步 execute/flush，异步链路行为不变。
+
+**验证**：同步会话冒烟脚本对全部 8 个方法执行通过（含乐观锁 update 与 binding 更新的 rowcount 语义）；credential/configuration_task 相关 131 个测试全过；ruff 无告警。
