@@ -309,13 +309,24 @@ class ConfigurationTaskArtifactService:
         )
         if not command_result.success:
             error_code = command_result.error_code or "AGENT_STAT_FAILED"
-            availability = {
-                "AGENT_OFFLINE": "AGENT_OFFLINE",
-                "RESOURCE_NOT_FOUND": "NOT_FOUND",
-                "RESOURCE_EXPIRED": "NOT_FOUND",
-                "CHECKSUM_MISMATCH": "CHECKSUM_MISMATCH",
-                "SIZE_MISMATCH": "CHECKSUM_MISMATCH",
-            }.get(error_code, "ACCESS_DENIED")
+            # 传输层错误码形如 AGENT_TRANSPORT_5008/407（WebSocket 未连接/请求超时），
+            # 属于"暂时探测不到"而非权限拒绝；登记时若误标 ACCESS_DENIED 会导致
+            # 产物永久不可取回（文件本体其实还在 Agent 上）。这里按语义归到
+            # AGENT_OFFLINE，读取侧会对其做重新探测自愈。
+            if error_code.startswith("AGENT_TRANSPORT_") or error_code in {
+                "INVALID_AGENT_RESPONSE",
+                "AGENT_STAT_FAILED",
+                "RESOURCE_INTERNAL_ERROR",
+            }:
+                availability = "AGENT_OFFLINE"
+            else:
+                availability = {
+                    "AGENT_OFFLINE": "AGENT_OFFLINE",
+                    "RESOURCE_NOT_FOUND": "NOT_FOUND",
+                    "RESOURCE_EXPIRED": "NOT_FOUND",
+                    "CHECKSUM_MISMATCH": "CHECKSUM_MISMATCH",
+                    "SIZE_MISMATCH": "CHECKSUM_MISMATCH",
+                }.get(error_code, "ACCESS_DENIED")
             return availability, error_code, command_result.error_message or "Agent 文件状态不可用"
         actual_size = int(command_result.data.get("size") or 0)
         actual_sha256 = str(command_result.data.get("sha256") or "").lower()

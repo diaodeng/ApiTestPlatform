@@ -60,3 +60,13 @@
 - **回写凭证失效根因**：配置任务回写前把 Agent 上报的 `runtimeDebug.persistContextPath` 非空当"本地缓存启用"判据，而配置任务链路从不启用本地缓存（`persistContextEnabled` 恒不设置），判据恒为 False → 回写服务以"仅在启用本地浏览器状态缓存时允许回写"拒绝，勾选开关也永远不生效。修复：回写对象本来就是 Agent 上报的最终浏览器状态，与本地缓存文件无关，对齐 HRM 录制域语义直接传 `local_cache_enabled=True` 放行该项检查。另注意绑定上的「允许回写」开关（默认关闭）必须开启才会回写。
 
 涉及文件追加：server/modules/configuration_task/service/task_run_service.py（回写判据修复）、web/src/views/hrm/configuration-task/components/RunDetailDrawer.vue（产物操作列）、web/src/api/hrm/configuration_task.js（downloadArtifact/previewArtifact）。
+
+## 追加修复（同日三）：产物取回、报告嵌图、执行异步化与运行弹窗体验
+
+- **产物 ACCESS_DENIED 根因**：登记时 file_stat 探测超时（AGENT_TRANSPORT_407）被兜底映射为 ACCESS_DENIED（生产版本2运行 5 张截图全部如此，文件本体其实还在 Agent 上）。修复：①传输类/解析类错误码改标 AGENT_OFFLINE；②访问时对 AGENT_OFFLINE 产物重新探测自愈（file_stat 校验通过即恢复 ONLINE 并落库）。存量 ACCESS_DENIED 记录中属传输超时的，下次访问会自动恢复。
+- **报告嵌图**：运行报告新增「截图证据」章节，截图类产物以 Base64 data URI 嵌入 Word 兼容 HTML；单图读取失败/超大（>1MiB）降级为占位说明，不阻塞报告生成。生成接口返回 artifactId 可直接下载。
+- **执行异步化**：运行创建接口改为立即返回（RUNNING + 提示到运行记录查看），下发 run_case 与终态落库移至后台任务（独立 AsyncSessionLocal 会话 + 异常兜底收敛）；解决前端同步等待超时问题。手动登录两阶段语义不变。
+- **运行弹窗**：说明文案改为问号悬停提示（HintIcon 渲染函数实现）；版本号改为下拉选择（仅已发布版本，标注当前版本）；步骤超时默认 300000ms（5 分钟）、步骤等待默认 1000ms（1 秒）。
+- **预览异常图标根因**：产物访问失败响应是 HTTP 200 + JSON，前端 responseType=blob 时被当图片打开。前端 API 层按 content-type 甄别并转为错误消息。
+
+涉及文件追加：server/modules/configuration_task/service/{artifact_service,artifact_access_service,report_service,task_run_service}.py、dao/stage_artifact_dao.py（新增 update_artifact）、tests/test_configuration_task_run_domain.py 与 test_configuration_task_schedule.py（异步化适配 + 后台会话工厂指向测试引擎）、web/src/views/hrm/configuration-task/components/{RunConfirmDialog,RunDetailDrawer}.vue、web/src/api/hrm/configuration_task.js。

@@ -1,5 +1,6 @@
 """配置任务运行域最小闭环测试：任务、版本发布与运行执行。"""
 
+import asyncio
 import json
 from datetime import datetime
 from types import SimpleNamespace
@@ -37,6 +38,14 @@ async def _q_all(db, model):
 
     result = await db.execute(select(model))
     return result.scalars().all()
+
+
+async def _drain_background_tasks():
+    """等待当前事件循环中所有后台任务结束（异步化运行测试辅助）。"""
+    await asyncio.sleep(0)
+    pending = asyncio.all_tasks() - {asyncio.current_task()}
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 class _A:
@@ -111,7 +120,7 @@ def fake_registered_agent(monkeypatch):
 
 
 @pytest_asyncio.fixture
-async def db_session():
+async def db_session(monkeypatch):
     """创建运行域测试所需的 SQLite 会话。
 
     运行服务会把同步 DB 段放到 run_in_threadpool 的工作线程执行，
@@ -140,8 +149,16 @@ async def db_session():
             )
         )
     async_session_maker = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
-    async with async_session_maker() as session:
-        yield session
+    # 后台执行任务使用独立会话：把服务的会话工厂指到测试引擎（SQLite 内存库）。
+    from modules.configuration_task.service import task_run_service
+
+    monkeypatch_default = task_run_service.AsyncSessionLocal
+    task_run_service.AsyncSessionLocal = async_session_maker
+    try:
+        async with async_session_maker() as session:
+            yield session
+    finally:
+        task_run_service.AsyncSessionLocal = monkeypatch_default
     await engine.dispose()
 
 
@@ -291,8 +308,8 @@ async def test_run_rejects_resource_not_ready(db_session):
 
 
 async def test_run_success_flows_to_terminal_state(db_session, monkeypatch):
-    """运行成功路径：快照冻结、run_case 注入 resourceBindings、终态 SUCCESS。"""
-    task = await _task(db_session)
+    """运行成功路径：快照冻结、run_case 注入 resourceBindings、后台任务落 SUCCESS 终态。"""
+    await _task(db_session)
     await _resource(db_session)
     await _version(db_session)
     captured = {}
@@ -312,20 +329,24 @@ async def test_run_success_flows_to_terminal_state(db_session, monkeypatch):
     result = await ConfigurationTaskRunService.create_run_and_execute(
             db_session, TASK_ID, TaskRunCreateModel(), _current_user()
         )
+    # 异步执行：请求立即返回 RUNNING，终态由后台任务（独立会话）落库。
     assert result.is_success is True
-    assert result.result.status == "SUCCESS"
+    assert "运行记录" in result.message
+    assert result.result.status == "RUNNING"
+    await _drain_background_tasks()
     assert captured["message"]["command"] == "run_case"
     bindings = captured["message"]["runtimeOptions"]["resourceBindings"]
     assert bindings == {"price_tag": [str(RESOURCE_ID)]}
+    db_session.expire_all()
     run_row = await _A(db_session, ConfigurationTaskRun).one()
     assert run_row.task_version_id == VERSION_ID
     assert run_row.status == "SUCCESS"
     assert run_row.input_snapshot_json
-    assert run_row.task_id == task.task_id
+    assert run_row.task_id == TASK_ID
 
 
 async def test_run_agent_failure_flows_to_failed(db_session, monkeypatch):
-    """Agent 返回失败时运行必须落 FAILED 终态并保存错误信息。"""
+    """Agent 返回失败时后台任务必须落 FAILED 终态并保存错误信息。"""
     await _task(db_session)
     await _resource(db_session)
     await _version(db_session)
@@ -343,8 +364,11 @@ async def test_run_agent_failure_flows_to_failed(db_session, monkeypatch):
     result = await ConfigurationTaskRunService.create_run_and_execute(
             db_session, TASK_ID, TaskRunCreateModel(), _current_user()
         )
-    assert result.is_success is False
-    assert result.result.status == "FAILED"
+    # 异步执行：请求立即返回 RUNNING，失败终态由后台任务落库。
+    assert result.is_success is True
+    assert result.result.status == "RUNNING"
+    await _drain_background_tasks()
+    db_session.expire_all()
     run_row = await _A(db_session, ConfigurationTaskRun).one()
     assert run_row.status == "FAILED"
     assert run_row.error_message == "页面断言失败"
@@ -809,10 +833,12 @@ async def test_manual_login_run_waits_for_confirm_then_continues(db_session, mon
     result = await ConfigurationTaskRunService.create_run_and_execute(
             db_session, TASK_ID, TaskRunCreateModel(manualLoginEnabled=True), _current_user()
         )
-    # prepare 阶段返回"等待确认"提示而非运行成功。
+    # 异步 prepare：请求立即返回 RUNNING，等待确认中间态由后台任务写入。
     assert result.is_success is True
-    assert "确认继续" in result.message
+    assert "运行记录" in result.message
+    await _drain_background_tasks()
     assert captured_commands == ["prepare_run_case"]
+    db_session.expire_all()
     run_row = await _A(db_session, ConfigurationTaskRun).one()
     assert run_row.status == "RUNNING"
     waiting_payload = json.loads(run_row.result_json)

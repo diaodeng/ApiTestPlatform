@@ -117,6 +117,17 @@ class TaskArtifactDao:
         return (await db.execute(stmt)).scalars().all()
 
     @classmethod
+    async def update_artifact(cls, db: AsyncSession, artifact_id: int, values: dict) -> bool:
+        """按主键更新产物字段（如可用状态恢复），返回是否命中。"""
+        row = await db.get(TaskArtifact, artifact_id)
+        if not row:
+            return False
+        for key, value in values.items():
+            setattr(row, key, value)
+        await db.flush()
+        return True
+
+    @classmethod
     async def list_artifacts_by_resource(
         cls, db: AsyncSession, resource_id: int, limit: int = 200
     ) -> list[TaskArtifact]:

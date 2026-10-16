@@ -22,11 +22,23 @@
                 </el-select>
             </el-form-item>
             <el-form-item label="版本号">
-                <el-input-number v-model="form.versionNo" :min="1" placeholder="默认当前发布版本" />
+                <el-select
+                    v-model="form.versionNo"
+                    placeholder="默认当前发布版本"
+                    :loading="versionsLoading"
+                    style="width: 100%"
+                >
+                    <el-option
+                        v-for="item in versionOptions"
+                        :key="item.versionId"
+                        :label="versionLabel(item)"
+                        :value="item.versionNo"
+                    />
+                </el-select>
             </el-form-item>
             <el-form-item label="手动登录">
                 <el-switch v-model="form.manualLoginEnabled" />
-                <span class="hint">需要扫码/验证码时开启，先打开浏览器等待人工登录</span>
+                <HintIcon content="需要扫码/验证码时开启，先打开浏览器等待人工登录" />
             </el-form-item>
             <el-form-item label="登录等待(秒)" v-if="form.manualLoginEnabled">
                 <el-input-number v-model="form.manualLoginWaitSec" :min="1" :max="3600" />
@@ -37,9 +49,9 @@
                     :min="500"
                     :max="600000"
                     :step="1000"
-                    placeholder="默认 10000"
+                    placeholder="默认 300000"
                 />
-                <span class="hint">单步最长执行时间，留空用步骤自身配置</span>
+                <HintIcon content="单步最长执行时间，留空用步骤自身配置" />
             </el-form-item>
             <el-form-item label="步骤等待(ms)">
                 <el-input-number
@@ -47,37 +59,38 @@
                     :min="0"
                     :max="600000"
                     :step="500"
-                    placeholder="默认 0"
+                    placeholder="默认 1000"
                 />
-                <span class="hint">每步执行前/后的缓冲等待，留空用步骤自身配置</span>
+                <HintIcon content="每步执行前/后的缓冲等待，留空用步骤自身配置" />
             </el-form-item>
             <el-form-item label="应用方式">
                 <el-radio-group v-model="form.stepParamApplyMode">
                     <el-radio value="default">作为默认值</el-radio>
                     <el-radio value="force">覆盖所有步骤</el-radio>
                 </el-radio-group>
-                <span class="hint">默认值仅对未单独设置的步骤生效；覆盖会忽略步骤自身配置</span>
+                <HintIcon content="默认值仅对未单独设置的步骤生效；覆盖会忽略步骤自身配置" />
             </el-form-item>
             <el-form-item label="失败策略">
                 <el-radio-group v-model="form.failureStrategy">
                     <el-radio value="stop">失败后停止</el-radio>
                     <el-radio value="continue">继续执行后续阶段</el-radio>
                 </el-radio-group>
-                <span class="hint">继续模式下失败阶段照常标记失败，后续阶段依赖上游产出时请自行评估</span>
+                <HintIcon content="继续模式下失败阶段照常标记失败，后续阶段依赖上游产出时请自行评估" />
             </el-form-item>
             <el-form-item label="回写凭证">
                 <el-switch v-model="form.writebackCredentialEnabled" />
-                <span class="hint">执行结束后把浏览器最终登录态回写到版本绑定的凭证（需绑定允许回写）</span>
+                <HintIcon content="执行结束后把浏览器最终登录态回写到版本绑定的凭证（需绑定开启允许回写）" />
             </el-form-item>
             <el-form-item label="强制刷新登录态">
                 <el-switch v-model="form.forceRefreshSeedState" />
-                <span class="hint">忽略 Agent 本地缓存的浏览器状态，强制用本次凭证合并的登录态初始化（凭证更新后建议开启）</span>
+                <HintIcon content="忽略 Agent 本地缓存的浏览器状态，强制用本次凭证合并的登录态初始化（凭证更新后建议开启）" />
             </el-form-item>
             <el-form-item label="超时(秒)">
                 <el-input-number v-model="form.timeoutSeconds" :min="30" :max="21600" :step="60" />
+                <HintIcon content="后台执行的整体等待上限；到点未结束会按失败收敛，可按任务时长调大" />
             </el-form-item>
             <el-alert
-                title="运行会同步等待执行完成（可能持续数分钟）；同一 Agent 同时只允许一个运行。"
+                title="运行在后台执行，发起后可关闭弹窗；请到「运行记录」Tab 查看进度和结果。同一 Agent 同时只允许一个运行。"
                 type="info"
                 :closable="false"
             />
@@ -96,9 +109,10 @@
 </template>
 
 <script setup name="ConfigRunConfirmDialog">
-import { ref, reactive, computed, watch } from "vue";
-import { ElMessage } from "element-plus";
-import { createRun } from "@/api/hrm/configuration_task";
+import { ref, reactive, computed, watch, h } from "vue";
+import { ElMessage, ElTooltip, ElIcon } from "element-plus";
+import { QuestionFilled } from "@element-plus/icons-vue";
+import { createRun, listVersions } from "@/api/hrm/configuration_task";
 import { useAgentOptions } from "../composables/useAgentOptions";
 
 const props = defineProps({ modelValue: Boolean, task: Object });
@@ -106,10 +120,23 @@ const emit = defineEmits(["update:modelValue", "started"]);
 
 const { agentOptions, ensureAgentOptions, agentsLoading } = useAgentOptions();
 
+// 问号提示图标：悬停显示说明，替代占用空间的行内提示文本。
+// 项目未启用 Vue 运行时模板编译，用 render 函数实现。
+const HintIcon = (props) =>
+    h(
+        ElTooltip,
+        { content: props.content, placement: "top", showDelay: 100 },
+        { default: () => h(ElIcon, { class: "hint-icon" }, { default: () => h(QuestionFilled) }) }
+    );
+HintIcon.props = { content: String };
+
 watch(
     () => props.modelValue,
     (opened) => {
-        if (opened) ensureAgentOptions().catch(() => {});
+        if (opened) {
+            ensureAgentOptions().catch(() => {});
+            loadVersions();
+        }
     },
     { immediate: true }
 );
@@ -119,19 +146,41 @@ const visible = computed({
     set: (value) => emit("update:modelValue", value)
 });
 const running = ref(false);
+const versionsLoading = ref(false);
+const versionOptions = ref([]);
 const form = reactive({
     agentCode: "",
     versionNo: undefined,
     manualLoginEnabled: false,
     manualLoginWaitSec: 120,
     timeoutSeconds: 1800,
-    defaultStepTimeoutMs: undefined,
-    defaultStepWaitMs: undefined,
+    defaultStepTimeoutMs: 300000,
+    defaultStepWaitMs: 1000,
     stepParamApplyMode: "default",
     failureStrategy: "stop",
     writebackCredentialEnabled: false,
     forceRefreshSeedState: false
 });
+
+// 版本下拉：列出该任务的已发布版本供选择（草稿不可运行）。
+async function loadVersions() {
+    if (!props.task?.taskId) return;
+    versionsLoading.value = true;
+    try {
+        const res = await listVersions(props.task.taskId, 50);
+        versionOptions.value = (res.data || []).filter((item) => item.status === "PUBLISHED");
+    } catch {
+        versionOptions.value = [];
+    } finally {
+        versionsLoading.value = false;
+    }
+}
+
+function versionLabel(item) {
+    const base = `v${item.versionNo}`;
+    const current = item.versionId === props.task?.currentVersionId ? "（当前）" : "";
+    return `${base}${current}  ${item.publishTime ? String(item.publishTime).slice(0, 16).replace("T", " ") : ""}`;
+}
 
 async function startRun() {
     if (!props.task) return;
@@ -156,7 +205,7 @@ async function startRun() {
         if (res.data?.result?.awaitingManualConfirm === true) {
             ElMessage.success("浏览器已就绪，请在运行记录中完成登录后点「确认继续」");
         } else {
-            ElMessage.success(`运行完成：${res.data?.status || "已提交"}`);
+            ElMessage.success("运行已发起，后台执行中；请到「运行记录」查看进度和结果");
         }
         emit("started", res.data);
     } catch (e) {
@@ -168,9 +217,11 @@ async function startRun() {
 </script>
 
 <style lang="scss" scoped>
-.hint {
-    margin-left: 8px;
+.hint-icon {
+    margin-left: 6px;
     color: var(--el-text-color-secondary);
-    font-size: 12px;
+    cursor: help;
+    font-size: 14px;
+    vertical-align: middle;
 }
 </style>

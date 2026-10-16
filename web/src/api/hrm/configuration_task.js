@@ -138,28 +138,41 @@ export function generateRunReport(taskRunId, notifyFeishu = false) {
 }
 
 // 产物正文下载：返回 Blob（agent_local 实时经 Agent file_read 取回；report 读服务端归档）。
-// 用原生 axios 拿二进制，避免全局拦截器把 JSON 错误体当 Blob 吞掉时无法分辨。
-export async function downloadArtifact(artifactId) {
+// 后端失败响应是 HTTP 200 + JSON（code=601），需按 content-type 甄别转成异常。
+async function requestArtifactBlob(config) {
   const instance = await import('@/utils/request').then((m) => m.default)
   const res = await instance({
-    url: `/configuration-tasks/artifacts/${artifactId}/download`,
-    method: 'get',
+    ...config,
     responseType: 'blob',
-    headers: { showErrorMessage: false, showErrorNotification: false }
+    headers: { showErrorMessage: false, showErrorNotification: false, ...(config.headers || {}) }
   })
+  if (res && res.type === 'application/json') {
+    const text = await res.text()
+    let msg = '产物访问失败'
+    try {
+      const body = JSON.parse(text)
+      msg = body.msg || msg
+    } catch {
+      /* 保留默认消息 */
+    }
+    throw new Error(msg)
+  }
   return res
 }
 
-// 产物受控预览：仅限 png/jpeg/webp/text/json，返回 Blob 供弹层展示。
-export async function previewArtifact(artifactId) {
-  const instance = await import('@/utils/request').then((m) => m.default)
-  const res = await instance({
-    url: `/configuration-tasks/artifacts/${artifactId}/preview`,
-    method: 'get',
-    responseType: 'blob',
-    headers: { showErrorMessage: false, showErrorNotification: false }
+export function downloadArtifact(artifactId) {
+  return requestArtifactBlob({
+    url: `/configuration-tasks/artifacts/${artifactId}/download`,
+    method: 'get'
   })
-  return res
+}
+
+// 产物受控预览：仅限 png/jpeg/webp/text/json，返回 Blob 供弹层展示。
+export function previewArtifact(artifactId) {
+  return requestArtifactBlob({
+    url: `/configuration-tasks/artifacts/${artifactId}/preview`,
+    method: 'get'
+  })
 }
 
 // ---------- 定时触发 ----------

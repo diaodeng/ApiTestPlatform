@@ -9,6 +9,7 @@
 - Agent 断开或进程重启导致 `RUNNING` 孤儿时，由恢复扫描任务收敛为 `FAILED`。
 """
 
+import asyncio
 import json
 from dataclasses import dataclass
 from datetime import datetime
@@ -17,6 +18,7 @@ from typing import Any
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config.database import AsyncSessionLocal
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_hrm.dao.agent_dao import AgentDao
 from module_hrm.enums.enums import AgentResponseEnum
@@ -283,11 +285,13 @@ class ConfigurationTaskRunService:
         model: TaskRunCreateModel,
         current_user: CurrentUserModel,
     ) -> TaskRunServiceResult:
-        """创建运行实例并执行：冻结版本快照后下发 run_case。
+        """创建运行实例并后台执行：冻结版本快照后立即返回，下发与终态落库异步进行。
 
-        全链路 async：前置段（校验/建记录）、Agent 等待、终态落库均在事件循环
-        内 await 完成，不再经过线程池。手动登录场景先发 prepare_run_case
-        等待登录完成，再发 run_case 续跑。
+        配置任务执行通常持续数分钟，HTTP 同步等待会触发前端超时；改为
+        请求作用域内只做校验+建 RUNNING 记录，随后 asyncio.create_task 后台
+        下发 run_case。后台任务使用独立 AsyncSessionLocal 会话（请求会话随
+        响应关闭），终态由后台任务或 Agent 事件链路落库，二者幂等（终态
+        不回退守卫）。
         """
         operator = cls._operator(current_user)
         run, agent_code, run_id, message, prepare_error = await cls._prepare_run(
@@ -306,78 +310,142 @@ class ConfigurationTaskRunService:
             or (max(_MANUAL_LOGIN_PREPARE_BASE_SECONDS, manual_login_wait_sec + 600) + 600)
             or RUN_DEFAULT_TIMEOUT_SECONDS
         )
-
-        try:
-            if manual_login_enabled:
-                # 手动登录两阶段（与 HRM Web 用例域一致）：第一阶段 prepare 打开
-                # 浏览器并停在登录确认闸门，返回的是"等待人工登录"中间态而非执行
-                # 结果；运行保持 RUNNING，由用户确认后走 confirm_run 接口下发
-                # continue_run_case 完成第二阶段。历史上这里把 prepare 的中间态
-                # 响应当最终结果落 SUCCESS，造成"秒回成功但页面未执行"的误判。
-                prepare_timeout = max(_MANUAL_LOGIN_PREPARE_BASE_SECONDS, manual_login_wait_sec + 90)
-                response = await send_message(
-                    agent_code,
-                    {**message, "command": "prepare_run_case"},
-                    timeout_seconds=prepare_timeout,
-                )
-            else:
-                response = await send_message(
-                    agent_code,
-                    message,
-                    timeout_seconds=timeout_seconds,
-                )
-        except Exception as exc:
-            logger.exception(f"配置任务运行下发异常，task_run_id={run_id}，error={exc}")
-            return await cls._finalize_failure(db, run, "AGENT_SEND_ERROR", str(exc), operator)
-
-        if response.status_code != AgentResponseEnum.SUCCESS.value:
-            return await cls._finalize_failure(db, run, "AGENT_SEND_FAILED", response.message, operator)
-
-        if manual_login_enabled:
-            # prepare 阶段只校验"浏览器已就绪、等待确认"的中间态，不在此判终态。
-            prepare_success, prepare_result, prepare_message = WebCaseService._extract_webui_run_response(response)
-            if not prepare_success:
-                return await cls._finalize_failure(
-                    db,
-                    run,
-                    "PREPARE_FAILED",
-                    prepare_message or "运行准备失败",
-                    operator,
-                    prepare_result,
-                )
-            # 中间态快照写入 result_json，运行保持 RUNNING 等待人工确认。
-            waiting_result = dict(prepare_result or {})
-            waiting_result["awaitingManualConfirm"] = True
-            waiting_result["manualLoginStatus"] = "waiting_manual_login"
-            await ConfigurationTaskRunDao.update_run(
-                db,
-                run.task_run_id,
-                {
-                    "result_json": _dumps(waiting_result),
-                    "update_by": operator,
-                    "update_time": datetime.now(),
-                },
+        # 后台任务持有运行参数快照，请求会话关闭后独立会话内完成下发与终态。
+        background = asyncio.create_task(
+            cls._dispatch_run_background(
+                task_run_id=run.task_run_id,
+                agent_code=agent_code,
+                message=message,
+                operator=operator,
+                manual_login_enabled=manual_login_enabled,
+                manual_login_wait_sec=manual_login_wait_sec,
+                timeout_seconds=timeout_seconds,
             )
-            await db.commit()
-            refreshed = await ConfigurationTaskRunDao.get_run(db, run.task_run_id)
-            logger.info(
-                f"配置任务运行进入等待人工登录确认: task_run_id={run.task_run_id}, "
-                f"page_url={waiting_result.get('pageUrl')}"
-            )
-            message = "浏览器已就绪，请完成手动登录后在运行记录中确认继续"
-            return TaskRunServiceResult(True, message, cls.to_run_model(refreshed))
-
-        success, response_result, failure_message = WebCaseService._extract_webui_run_response(response)
-        if success:
-            return await cls._finalize_success(db, run, response_result, operator)
-        return await cls._finalize_failure(
-            db,
-            run,
-            "EXECUTION_FAILED",
-            failure_message or "执行失败",
-            operator,
-            response_result,
         )
+        background.add_done_callback(cls._log_background_task_exception)
+        refreshed = await ConfigurationTaskRunDao.get_run(db, run.task_run_id)
+        logger.info(
+            f"配置任务运行已创建并转入后台执行: task_run_id={run.task_run_id}, "
+            f"agent_code={agent_code}, manual_login={manual_login_enabled}"
+        )
+        return TaskRunServiceResult(True, "运行已创建，执行中；请到运行记录查看进度和结果", cls.to_run_model(refreshed))
+
+    @staticmethod
+    def _log_background_task_exception(task: "asyncio.Task") -> None:
+        """后台下发任务异常兜底日志，避免 unretrieved exception 静默。"""
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            logger.exception(f"配置任务运行后台任务异常退出: error={exc}")
+
+    @classmethod
+    async def _dispatch_run_background(
+        cls,
+        *,
+        task_run_id: int,
+        agent_code: str,
+        message: dict[str, Any],
+        operator: str,
+        manual_login_enabled: bool,
+        manual_login_wait_sec: int,
+        timeout_seconds: int,
+    ) -> None:
+        """后台下发 run_case 并落终态；全程使用独立会话。
+
+        手动登录两阶段第一阶段（prepare）只写等待确认中间态，第二阶段由
+        confirm_run 在用户请求作用域内完成；普通运行等待最终响应落终态。
+        """
+        try:
+            async with AsyncSessionLocal() as bg_db:
+                run = await ConfigurationTaskRunDao.get_run(bg_db, task_run_id)
+                if not run:
+                    logger.error(f"后台下发失败：运行记录不存在 task_run_id={task_run_id}")
+                    return
+                try:
+                    if manual_login_enabled:
+                        # 手动登录两阶段（与 HRM Web 用例域一致）：第一阶段 prepare 打开
+                        # 浏览器并停在登录确认闸门，返回的是"等待人工登录"中间态而非执行
+                        # 结果；运行保持 RUNNING，由用户确认后走 confirm_run 接口下发
+                        # continue_run_case 完成第二阶段。历史上这里把 prepare 的中间态
+                        # 响应当最终结果落 SUCCESS，造成"秒回成功但页面未执行"的误判。
+                        prepare_timeout = max(_MANUAL_LOGIN_PREPARE_BASE_SECONDS, manual_login_wait_sec + 90)
+                        response = await send_message(
+                            agent_code,
+                            {**message, "command": "prepare_run_case"},
+                            timeout_seconds=prepare_timeout,
+                        )
+                    else:
+                        response = await send_message(
+                            agent_code,
+                            message,
+                            timeout_seconds=timeout_seconds,
+                        )
+                except Exception as exc:
+                    logger.exception(f"配置任务运行下发异常，task_run_id={task_run_id}，error={exc}")
+                    await cls._finalize_failure(bg_db, run, "AGENT_SEND_ERROR", str(exc), operator)
+                    return
+
+                if response.status_code != AgentResponseEnum.SUCCESS.value:
+                    await cls._finalize_failure(bg_db, run, "AGENT_SEND_FAILED", response.message, operator)
+                    return
+
+                if manual_login_enabled:
+                    # prepare 阶段只校验"浏览器已就绪、等待确认"的中间态，不在此判终态。
+                    prepare_success, prepare_result, prepare_message = (
+                        WebCaseService._extract_webui_run_response(response)
+                    )
+                    if not prepare_success:
+                        await cls._finalize_failure(
+                            bg_db,
+                            run,
+                            "PREPARE_FAILED",
+                            prepare_message or "运行准备失败",
+                            operator,
+                            prepare_result,
+                        )
+                        return
+                    # 中间态快照写入 result_json，运行保持 RUNNING 等待人工确认。
+                    waiting_result = dict(prepare_result or {})
+                    waiting_result["awaitingManualConfirm"] = True
+                    waiting_result["manualLoginStatus"] = "waiting_manual_login"
+                    await ConfigurationTaskRunDao.update_run(
+                        bg_db,
+                        task_run_id,
+                        {
+                            "result_json": _dumps(waiting_result),
+                            "update_by": operator,
+                            "update_time": datetime.now(),
+                        },
+                    )
+                    await bg_db.commit()
+                    logger.info(
+                        f"配置任务运行进入等待人工登录确认: task_run_id={task_run_id}, "
+                        f"page_url={waiting_result.get('pageUrl')}"
+                    )
+                    return
+
+                success, response_result, failure_message = WebCaseService._extract_webui_run_response(response)
+                if success:
+                    await cls._finalize_success(bg_db, run, response_result, operator)
+                else:
+                    await cls._finalize_failure(
+                        bg_db,
+                        run,
+                        "EXECUTION_FAILED",
+                        failure_message or "执行失败",
+                        operator,
+                        response_result,
+                    )
+        except Exception as exc:  # noqa: BLE001 后台任务兜底：避免运行滞留 RUNNING
+            logger.exception(f"配置任务运行后台执行异常，task_run_id={task_run_id}，error={exc}")
+            try:
+                async with AsyncSessionLocal() as bg_db:
+                    run = await ConfigurationTaskRunDao.get_run(bg_db, task_run_id)
+                    if run and run.status == "RUNNING":
+                        await cls._finalize_failure(bg_db, run, "BACKGROUND_ERROR", str(exc), operator)
+            except Exception:  # noqa: BLE001 兜底失败只剩日志，孤儿恢复扫描会收敛
+                logger.exception(f"配置任务运行后台异常兜底失败，等待孤儿恢复收敛: task_run_id={task_run_id}")
 
     @classmethod
     async def confirm_run(
