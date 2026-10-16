@@ -32,3 +32,16 @@
 **修复**：`CredentialDao` 全部被同步链路触达的方法（`add_credential/update_credential/get_auth_config/save_auth_config/add_binding/update_binding/add_operation_log`）补全会话类型自适应；同步 Session 走同步 execute/flush，异步链路行为不变。
 
 **验证**：同步会话冒烟脚本对全部 8 个方法执行通过（含乐观锁 update 与 binding 更新的 rowcount 语义）；credential/configuration_task 相关 131 个测试全过；ruff 无告警。
+
+## 追加修复（同日二）：回写服务层 commit/rollback 与审计日志漏 await
+
+**现象**：上一单部署后，回写接口仍 500：`object NoneType can't be used in 'await' expression`（`CredentialWritebackService` 内 `await db.commit()`——同步 Session 的 `commit()` 返回 None）。同时日志出现 `coroutine 'CredentialDao.add_operation_log' was never awaited` 警告。
+
+**根因（两处）**：
+
+1. **服务层会话操作**：DAO 自适应了，但 `CredentialWritebackService.writeback_storage_state` 内的 3 处 `await db.commit()`（成功/两次冲突分支）仍是裸 await；「保存为新凭证」路径的 `create_credential`/`create_binding` 内 commit/rollback 同样裸 await。
+2. **审计日志漏 await（独立存量 bug）**：`add_log` 是同步方法，内部调用 async 的 `CredentialDao.add_operation_log` 却没 await——**回写审计日志自功能上线以来从未真正落库**（生产日志的 RuntimeWarning 即此警告）。
+
+**修复**：DAO 模块新增 `commit_session/rollback_session` 会话自适应辅助；`writeback_storage_state`、`create_credential`、`create_binding` 内全部 commit/rollback 改用辅助；`add_log` 改 async 并 await 调用（三处）。
+
+**验证**：同步 Session 端到端冒烟（真实建表）：回写成功 revision 2→3、storageState 密文确实更新、审计日志落库、开启 warnings-as-error 确认无 coroutine 泄漏；credential/configuration_task 相关 131 个测试全过；ruff 仅既有 E501 无新增。

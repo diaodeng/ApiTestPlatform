@@ -2,19 +2,24 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
-from modules.credential.dao.credential_dao import CredentialDao
+from modules.credential.dao.credential_dao import CredentialDao, commit_session
 from modules.credential.entity.vo.credential_vo import CredentialWritebackModel
 from modules.credential.util.credential_secret_util import decrypt_secret, encrypt_secret, mask_secret
 
 
 class CredentialWritebackService:
-    """浏览器状态回写服务，默认不参与普通 Web 执行。"""
+    """浏览器状态回写服务，默认不参与普通 Web 执行。
+
+    会话类型自适应：Web 录制域以同步 Session 调用本服务（未迁移域），
+    commit 等会话操作按 AsyncSession/Session 分流。
+    """
 
     @classmethod
     async def writeback_storage_state(
         cls,
-        db: AsyncSession,
+        db: AsyncSession | Session,
         binding_id: int,
         model: CredentialWritebackModel,
         operator: str,
@@ -38,8 +43,8 @@ class CredentialWritebackService:
         if credential.credential_type != "browser_storage":
             return {"success": False, "message": "只有浏览器状态凭证允许回写", "status": "invalid_credential"}
         if credential.revision != model.expected_revision:
-            cls.add_log(db, credential.credential_id, binding_id, "writeback", "conflict", model.expected_revision, "浏览器状态回写版本冲突", operator)
-            await db.commit()
+            await cls.add_log(db, credential.credential_id, binding_id, "writeback", "conflict", model.expected_revision, "浏览器状态回写版本冲突", operator)
+            await commit_session(db)
             return {"success": False, "message": "凭证版本冲突，服务端保留较新状态", "status": "conflict"}
 
         secret = decrypt_secret(credential.secret_cipher_text)
@@ -58,11 +63,11 @@ class CredentialWritebackService:
             model.expected_revision,
         )
         if not updated:
-            cls.add_log(db, credential.credential_id, binding_id, "writeback", "conflict", model.expected_revision, "浏览器状态回写版本冲突", operator)
-            await db.commit()
+            await cls.add_log(db, credential.credential_id, binding_id, "writeback", "conflict", model.expected_revision, "浏览器状态回写版本冲突", operator)
+            await commit_session(db)
             return {"success": False, "message": "凭证版本冲突，服务端保留较新状态", "status": "conflict"}
-        cls.add_log(db, credential.credential_id, binding_id, "writeback", "success", credential.revision + 1, "浏览器状态已安全回写", operator)
-        await db.commit()
+        await cls.add_log(db, credential.credential_id, binding_id, "writeback", "success", credential.revision + 1, "浏览器状态已安全回写", operator)
+        await commit_session(db)
         return {"success": True, "message": "浏览器状态已回写", "status": "success", "revision": credential.revision + 1}
 
     @staticmethod
@@ -77,8 +82,8 @@ class CredentialWritebackService:
         return bool(cookies or origins)
 
     @staticmethod
-    def add_log(
-        db: AsyncSession,
+    async def add_log(
+        db: AsyncSession | Session,
         credential_id: int,
         binding_id: int,
         operation_type: str,
@@ -87,8 +92,12 @@ class CredentialWritebackService:
         message: str,
         operator: str,
     ) -> None:
-        """记录不含敏感值的浏览器状态回写审计日志。"""
-        CredentialDao.add_operation_log(
+        """记录不含敏感值的浏览器状态回写审计日志。
+
+        add_operation_log 是 async 方法（db.add 本身同步），必须 await；
+        此前漏 await 导致回写审计日志从未落库（coroutine never awaited）。
+        """
+        await CredentialDao.add_operation_log(
             db,
             {
                 "credential_id": credential_id,

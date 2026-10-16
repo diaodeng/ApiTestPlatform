@@ -13,6 +13,22 @@ from modules.credential.entity.do.credential_do import (
 )
 
 
+async def commit_session(db: AsyncSession | Session) -> None:
+    """会话类型自适应提交：同步 Session 的 commit() 返回 None，不能 await。"""
+    if isinstance(db, AsyncSession):
+        await db.commit()
+    else:
+        db.commit()
+
+
+async def rollback_session(db: AsyncSession | Session) -> None:
+    """会话类型自适应回滚。"""
+    if isinstance(db, AsyncSession):
+        await db.rollback()
+    else:
+        db.rollback()
+
+
 class CredentialDao:
     """凭证管理数据访问层（异步），只承担 ORM 查询与持久化。
 
