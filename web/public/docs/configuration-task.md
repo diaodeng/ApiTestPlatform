@@ -238,7 +238,7 @@ Agent 执行失败步骤时自动截图，并通过事件上报到服务端；�
 
 - `preview` 只允许 `image/png`、`image/jpeg`、`image/webp`、`text/plain`、`application/json`，响应以内联方式返回；其他 MIME 类型请使用下载。
 - `download` 以附件方式流式返回，文件名会去除路径和不安全字符，并返回 `Content-Length`、`X-Artifact-Id`、`X-Artifact-SHA256` 和 `X-Content-Type-Options: nosniff`。
-- Agent-local 产物通过 Agent `file_read` 读取，服务端携带登记的 expected 大小和 SHA-256，并在返回前再次计算摘要；服务端报告只从固定的 `storage/configuration-task-reports/` 目录读取，SFTP 资源走 SFTP Provider，不会误走报告路径。
+- Agent-local 产物通过 Agent `file_read` 读取，服务端携带登记的 expected 大小和 SHA-256，并在返回前再次计算摘要；服务端报告只从固定的 `storage/configuration-task-reports/` 目录读取，SFTP 资源走 SFTP Provider，不会误走报告路径。读取成功会同步更新 Agent 本地资源的 last_used 记录（该记录仅用于资源活跃度维护，不影响资源有效期）。
 - preview/download 成功和失败都会写入脱敏访问审计；审计不保存图片 Base64、Cookie、Token、Agent 绝对路径或文件正文。
 - 资源为 `FAILED`/`EXPIRED`、产物不是 `ONLINE`、文件被替换或读取后摘要不一致时，访问失败并返回稳定错误码，不返回空文件。
 

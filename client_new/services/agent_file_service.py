@@ -15,7 +15,7 @@ import os
 import re
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -348,8 +348,8 @@ class AgentFileService:
             actual_sha256 = hashlib.sha256(content).hexdigest()
             self._validate_manifest_content(manifest, actual_size, actual_sha256)
             self._validate_expected_content(message, actual_size, actual_sha256)
-            manifest.last_used = utc_now_iso()
-            self.store.save(manifest)
+            # ResourceManifest 是 frozen dataclass，不能原地赋值；用 replace 生成更新 last_used 的新实例
+            self.store.save(replace(manifest, last_used=utc_now_iso()))
             import base64 as _base64
 
             return {
