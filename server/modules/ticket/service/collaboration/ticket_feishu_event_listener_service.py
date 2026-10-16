@@ -76,6 +76,36 @@ class TicketFeishuEventListenerService:
             logger.debug(f"飞书表情回复事件解析失败(忽略): error={exc}")
 
     @classmethod
+    def _handle_message_read_event(cls, event: Any) -> None:
+        """
+        处理长连接收到的消息已读回执（message read）事件：仅记日志，不参与业务。
+
+        实现过程：
+        - 飞书侧订阅了 im.message.message_read_v1 事件后，SDK 收到该事件时若未注册
+          处理器会刷 "processor not found" 错误日志（2026-10-16 生产实锤，与表情回复
+          事件同类问题）；
+        - 已读回执与消息评论同步无关（只表示群里有人读过了某条消息），当前业务不消费，
+          注册空处理器只为消除报错噪音并保留观测线索；
+        :param event: lark_oapi 长连接回调事件对象（P2ImMessageMessageReadV1，
+                      event.reader 为阅读人信息，event.message_id_list 为已读消息 ID 列表）
+        :return: 无返回值
+        """
+        try:
+            event_data = getattr(event, "event", None)
+            message_id_list = list(getattr(event_data, "message_id_list", None) or [])
+            reader = getattr(event_data, "reader", None)
+            reader_user = getattr(reader, "reader_id", None)
+            reader_id = str(getattr(reader_user, "open_id", "") or "")
+            read_time = str(getattr(reader, "read_time", "") or "")
+            logger.debug(
+                f"飞书消息已读回执事件(仅记录不处理): reader={reader_id}, "
+                f"readTime={read_time}, messageCount={len(message_id_list)}"
+            )
+        except Exception as exc:
+            # 观测性日志失败不影响 SDK 事件循环，不能向回调抛异常
+            logger.debug(f"飞书消息已读回执事件解析失败(忽略): error={exc}")
+
+    @classmethod
     def _run_ws_client(
         cls,
         *,
@@ -99,6 +129,7 @@ class TicketFeishuEventListenerService:
                 lark.EventDispatcherHandler.builder(encrypt_key, verification_token)
                 .register_p2_im_message_receive_v1(cls._handle_message_event)
                 .register_p2_im_message_reaction_created_v1(cls._handle_reaction_event)
+                .register_p2_im_message_message_read_v1(cls._handle_message_read_event)
                 .build()
             )
             client = lark.ws.Client(
@@ -112,7 +143,10 @@ class TicketFeishuEventListenerService:
             client.on_reconnected = cls._on_reconnected
             with cls._lock:
                 cls._client = client
-            logger.info("飞书长连接监听启动中: event=im.message.receive_v1, im.message.reaction.created_v1(仅记录)")
+            logger.info(
+                "飞书长连接监听启动中: event=im.message.receive_v1, "
+                "im.message.reaction.created_v1(仅记录), im.message.message_read_v1(仅记录)"
+            )
             client.start()
         except Exception as exc:
             logger.exception(f"飞书长连接监听异常退出（看门狗将自动拉起）: error={exc}")
