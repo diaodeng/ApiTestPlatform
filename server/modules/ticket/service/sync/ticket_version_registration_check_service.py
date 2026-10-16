@@ -94,11 +94,13 @@ class TicketVersionRegistrationCheckService:
             raise ValueError(f"无法从链接中识别 wiki 节点: {url_text}")
         wiki_token = wiki_match.group(1)
         token = TicketSyncNotifyService.get_tenant_access_token(app_id, app_secret)
+        # 注意：wiki 节点 token 查询时不能传 obj_type（该参数仅用于云文档实际 token），
+        # 传了会被当作 bitable 文档 token 查找而报 131005 document not found。
         response_data = TicketSyncNotifyService.request_feishu_json(
             method="GET",
             url=(
                 f"{TicketSyncNotifyService.FEISHU_BASE_URL}/wiki/v2/spaces/get_node"
-                f"?token={wiki_token}&obj_type=bitable"
+                f"?token={wiki_token}"
             ),
             tenant_access_token=token,
         )
@@ -129,11 +131,13 @@ class TicketVersionRegistrationCheckService:
             raise ValueError(f"无法从链接中识别 wiki 节点: {url_text}")
         wiki_token = wiki_match.group(1)
         token = await TicketSyncNotifyService._get_tenant_access_token_async(app_id, app_secret)
+        # 注意：wiki 节点 token 查询时不能传 obj_type（该参数仅用于云文档实际 token），
+        # 传了会被当作 bitable 文档 token 查找而报 131005 document not found。
         response_data = await TicketSyncNotifyService._request_feishu_json_async(
             method="GET",
             url=(
                 f"{TicketSyncNotifyService.FEISHU_BASE_URL}/wiki/v2/spaces/get_node"
-                f"?token={wiki_token}&obj_type=bitable"
+                f"?token={wiki_token}"
             ),
             tenant_access_token=token,
         )
@@ -364,10 +368,22 @@ class TicketVersionRegistrationCheckService:
                     space_url=space_url,
                 )
             except Exception as exc:
+                # 131006=应用无该 wiki 节点阅读权限：需要把应用加为知识库/节点可阅读成员，
+                # 或开通 wiki:wiki:readonly 权限；131005=token 不存在或 obj_type 误传。
+                error_text = str(exc)
+                hint = ""
+                if "131006" in error_text or "permission denied" in error_text:
+                    hint = (
+                        "（飞书应用无该知识库节点的阅读权限：请把应用添加为知识库成员"
+                        "（节点所在 wiki 空间 → 成员管理 → 添加应用，可阅读），"
+                        "或确认应用已开通 wiki:wiki:readonly 权限）"
+                    )
+                elif "131005" in error_text or "not found by token" in error_text:
+                    hint = "（wiki 节点 token 未找到：确认链接是 /wiki/ 分享链接且未被删除）"
                 logger.error(f"版本登记对账解析表格链接失败: trigger={trigger_source}, error={exc}")
                 return {
                     "skipped": True,
-                    "skipReason": f"表格链接解析失败: {exc}",
+                    "skipReason": f"表格链接解析失败: {exc}{hint}",
                     "triggerSource": trigger_source,
                 }
             pull_config = {
