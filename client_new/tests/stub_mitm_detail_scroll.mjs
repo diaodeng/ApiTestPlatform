@@ -55,6 +55,13 @@ class FakeNode {
     }
   }
   appendChild(n) { this.append(n); return n; }
+  prepend(...nodes) {
+    for (const n of nodes.reverse()) {
+      if (n == null) continue;
+      n.parentNode = this;
+      this.children.unshift(n);
+    }
+  }
   removeChild(n) { const i = this.children.indexOf(n); if (i >= 0) this.children.splice(i, 1); n.parentNode = null; return n; }
   get firstChild() { return this.children[0] || null; }
   get tHead() { return this.children.find((c) => c.tagName === "THEAD") || null; }
@@ -63,8 +70,19 @@ class FakeNode {
   addEventListener(type, fn) { (this._listeners.get(type) || this._listeners.set(type, []).get(type)).push(fn); }
   removeEventListener(type, fn) { const a = this._listeners.get(type); if (a) { const i = a.indexOf(fn); if (i >= 0) a.splice(i, 1); } }
   dispatch(type, ev = {}) { (this._listeners.get(type) || []).forEach((fn) => fn({ preventDefault() {}, target: this, ...ev })); }
-  querySelector() { return null; }
-  querySelectorAll() { return []; }
+  querySelector(sel) {
+    // 支持 "input"/"select" 等简单标签选择器（checkbox 外层 label 取内部 input 用）
+    const tag = String(sel).trim().toUpperCase();
+    let found = null;
+    (function walk(n) { if (found) return; for (const c of n.children) { if (c.tagName === tag) { found = c; return; } walk(c); } })(this);
+    return found;
+  }
+  querySelectorAll(sel) {
+    const tag = String(sel).trim().toUpperCase();
+    const out = [];
+    (function walk(n) { for (const c of n.children) { if (c.tagName === tag) out.push(c); walk(c); } })(this);
+    return out;
+  }
   contains(n) { return n === this || this.children.includes(n); }
   getBoundingClientRect() { return { width: 100, height: 100, top: 0, left: 0 }; }
 }
@@ -85,6 +103,8 @@ const Bus = {
 };
 let detailRenderCount = 0; // renderDetail 执行次数（经 detailBody children 清空计数：用 clear 钩子不行，改用 detailBody 引用比较）
 // 简化：直接在 detailBody 的 clear 前后计数 —— 用 MutationObserver 不可用，改为记录 detailBody scrollTop setter 与子元素变化次数
+// openModal 调用记录（场景 5 断言放大弹窗用；须在 window.QTR 定义前声明）
+const zoomCalls = [];
 const state = { renderDetailCalls: 0, scrollTopAfterRender: [] };
 
 function textInput(value, attrs = {}) {
@@ -119,7 +139,7 @@ window.QTR = {
   $: (sel, root = documentStub) => null,
   clear(node) { while (node.firstChild) node.removeChild(node.firstChild); },
   toast() {},
-  openModal() {},
+  openModal(opts) { zoomCalls.push(opts); return { close() {}, body: null }; },
   textInput,
   checkbox,
   select,
@@ -233,8 +253,60 @@ await new Promise((r) => setTimeout(r, 5));
 assert.strictEqual(detailBody.scrollTop, 0, "场景3: 切换选中行后应回到顶部");
 assert.ok(fingerprint(detailBody).includes("resp-body-2-updated"), "场景3: 切换后应展示新选中流量内容");
 
+// ---- 场景 4：响应 tab 折叠卡片默认收起（信息/Headers），点击标题展开 ----
+// 回到响应 tab（场景 3 停在默认总览 tab）
+respBtn.dispatch("click");
+await new Promise((r) => setTimeout(r, 5));
+function findCards(root) {
+  // 收集详情区内所有 .detail-card（递归），返回 {title → {card, content}}
+  const map = {};
+  (function walk(n) {
+    for (const c of n.children) {
+      if (c.className && String(c.className).split(/\s+/).includes("detail-card")) {
+        const titleNode = c.children[0] && c.children[0].children.find((x) => String(x.className || "").includes("detail-card-title"));
+        if (titleNode) map[titleNode.textContent] = { head: c.children[0], content: c.children[c.children.length - 1] };
+      }
+      walk(c);
+    }
+  })(root);
+  return map;
+}
+const respCards = findCards(detailBody);
+assert.ok(respCards["响应信息"] && respCards["Headers"] && respCards["Body"], "场景4: 响应 tab 三个卡片存在");
+assert.strictEqual(respCards["响应信息"].content.style.display, "none", "场景4a: 响应信息卡默认收起");
+assert.strictEqual(respCards["Headers"].content.style.display, "none", "场景4b: Headers 卡默认收起");
+assert.strictEqual(respCards["Body"].content.style.display, "", "场景4c: Body 卡默认展开");
+assert.ok(!respCards["Headers"].head.textContent.includes("B: c") || respCards["Headers"].content.style.display === "none", "场景4d: 收起状态内容不可见");
+// 点击 Headers 标题展开
+respCards["Headers"].head.dispatch("click");
+assert.strictEqual(respCards["Headers"].content.style.display, "", "场景4e: 点击标题后 Headers 展开");
+// 折叠状态跨重绘保持（选中流量 update 触发重绘）
+Bus.emit("mitm_flow_update", { item: { id: "flow-2", time: "10:00:02", time_full: "2026-09-23 10:00:02", method: "GET", url: "https://example.com/api/2", path: "/api/2", request_host: "example.com", status_code: 200, response_reason: "OK", duration_ms: 13, size: 103, request_headers: "A: b", request_body: "req-body-2", response_headers: "B: c2", response_body: "resp-body-2-final", breakpoint_paused: false, breakpoint_matched: false } });
+await new Promise((r) => setTimeout(r, 5));
+const respCards2 = findCards(detailBody);
+assert.strictEqual(respCards2["Headers"].content.style.display, "", "场景4f: 重绘后 Headers 保持展开（session.collapsedCards 记忆）");
+assert.strictEqual(respCards2["响应信息"].content.style.display, "none", "场景4g: 重绘后响应信息保持收起");
+
+// ---- 场景 5：Body 卡「放大」按钮打开近全屏弹窗 ----
+// openModal stub 初始即记录调用（mitm.js 顶部解构了 window.QTR，后续覆盖无效）
+const bodyCard = respCards2["Body"];
+const zoomBtn = bodyCard.head.children.find((c) => c.tagName === "BUTTON" && c.textContent === "放大");
+assert.ok(zoomBtn, "场景5: Body 卡标题行存在「放大」按钮");
+zoomBtn.dispatch("click");
+assert.strictEqual(zoomCalls.length, 1, "场景5a: 点击放大打开弹窗");
+assert.ok(zoomCalls[0].modalClass && zoomCalls[0].modalClass.includes("fullscreen"), "场景5b: 弹窗为 fullscreen 近全屏样式");
+assert.ok(JSON.stringify(zoomCalls[0].body.textContent || fingerprint(zoomCalls[0].body)).includes("resp-body-2-final"), "场景5c: 弹窗包含完整响应内容");
+
+// ---- 场景 6：左右分栏拖拽分割条存在 ----
+let splitGrip = null;
+(function walk(n) { if (splitGrip) return; if (String(n.className || "").split(/\s+/).includes("split-grip")) { splitGrip = n; return; } for (const c of n.children) walk(c); })(mount);
+assert.ok(splitGrip, "场景6: 左右分栏拖拽分割条存在");
+
 console.log("ALL PASS");
 console.log(" - 场景1 非选中流量 update：详情内容未变化 ✔");
 console.log(" - 场景2a 切换响应 tab：滚动回到顶部 ✔");
 console.log(" - 场景2b 选中流量自身 update：内容更新 + 滚动位置还原(1234) ✔");
 console.log(" - 场景3 切换选中行：回顶部且展示新流量 ✔");
+console.log(" - 场景4 折叠卡片：默认收起/点击展开/跨重绘保持 ✔");
+console.log(" - 场景5 Body 放大按钮打开 fullscreen 弹窗 ✔");
+console.log(" - 场景6 左右分栏拖拽分割条存在 ✔");

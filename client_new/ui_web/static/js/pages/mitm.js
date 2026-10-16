@@ -13,6 +13,7 @@ const session = {
   showDetail: true,   // 详情区显隐
   config: null,       // 最近一次 get_state / save_config 返回的配置
   breakpointPattern: "", // 断点关键字输入框的本地草稿（未保存前切页不丢）；实际生效值以 config.breakpoint_pattern 为准
+  collapsedCards: {}, // 详情区分区卡片折叠状态记忆（卡片 key → 是否折叠；未记录的 key 使用卡片默认值）
 };
 
 // 当前页面实例的渲染函数引用（页面挂载期间有效，供常驻订阅刷新显示）。
@@ -125,11 +126,54 @@ export function mitmPage(mount) {
 
   const flowTableWrap = el("div", { class: "col", style: "flex:3" },
     el("div", { class: "table-wrap flex-fill" }, flowTable));
-  // 详情独立成列：隐藏详情时整列 display:none，列表列自动占满剩余空间
+  // 左右分栏拖拽手柄：列表列与详情列之间的竖向分割条（拖动调整两列宽度比例，持久化 localStorage）
+  const splitGrip = el("div", { class: "split-grip", title: "拖动调整左右区域大小，双击恢复默认" });
+  // 详情独立成列：隐藏详情时整列（含分割条）display:none，列表列自动占满剩余空间
   const detailCol = el("div", { class: "col", style: "flex:2" },
     el("div", { class: "toolbar", style: "margin:0" },
       detailTabs, btnPass, btnEditPass, btnCopyRequest, btnCopyResponse, btnCopyCurl),
     detailBody);
+
+  // ===== 左右分栏拖拽 =====
+  // 分栏比例按 px 持久化（localStorage），拖动后重启客户端仍生效；双击恢复默认弹性布局
+  const SPLIT_STORE_KEY = "qtr-mitm-split-width";
+  /** 应用已保存的详情列宽度（无保存值时保持 CSS 默认弹性比例） */
+  function applySavedSplitWidth() {
+    try {
+      const saved = Number(localStorage.getItem(SPLIT_STORE_KEY));
+      if (saved > 0) {
+        detailCol.style.flex = "none";
+        detailCol.style.width = saved + "px";
+      }
+    } catch (e) { /* localStorage 不可用时忽略，保持默认布局 */ }
+  }
+  applySavedSplitWidth();
+  splitGrip.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    splitGrip.classList.add("dragging");
+    const startX = e.clientX;
+    const startW = detailCol.getBoundingClientRect().width;
+    const onMove = (ev) => {
+      // 详情列最小 260px，避免拖没；最大不超过容器一半再留列表最低可用宽度
+      const container = splitGrip.parentElement;
+      const maxW = container ? container.getBoundingClientRect().width - 300 : startW;
+      detailCol.style.flex = "none";
+      detailCol.style.width = Math.min(Math.max(260, Math.round(startW + startX - ev.clientX)), Math.max(320, maxW)) + "px";
+    };
+    const onUp = () => {
+      splitGrip.classList.remove("dragging");
+      document.removeEventListener("mousemove", onMove);
+      document.removeEventListener("mouseup", onUp);
+      localStorage.setItem(SPLIT_STORE_KEY, String(Math.round(detailCol.getBoundingClientRect().width)));
+    };
+    document.addEventListener("mousemove", onMove);
+    document.addEventListener("mouseup", onUp);
+  });
+  splitGrip.addEventListener("dblclick", () => {
+    detailCol.style.flex = "";
+    detailCol.style.width = "";
+    localStorage.removeItem(SPLIT_STORE_KEY);
+  });
 
   mount.append(
     el("div", { class: "toolbar" },
@@ -140,14 +184,15 @@ export function mitmPage(mount) {
       btnStart, btnStop, btnClear, btnToggleDetail, btnOpenWeb, btnSettings),
     el("div", { class: "toolbar" },
       certLabel, btnInstallCert, webUrlLabel),
-    el("div", { class: "split-v flex-fill" }, flowTableWrap, detailCol)
+    el("div", { class: "split-v flex-fill" }, flowTableWrap, splitGrip, detailCol)
   );
   flowTable.append(flowTbody);
 
-  // 恢复跨页面保持的详情显隐状态（session.showDetail）
+  // 恢复跨页面保持的详情显隐状态（session.showDetail）；分割条随详情列一起隐藏
   if (!showDetail) {
     btnToggleDetail.textContent = "显示详情";
     detailCol.style.display = "none";
+    splitGrip.style.display = "none";
   }
 
   // ===== 列宽拖拽调整 =====
@@ -290,12 +335,14 @@ export function mitmPage(mount) {
    * - 可选编码下拉（opts.encodingKey 提供时）：默认显示后端自动命中的编码，
    *   手动切换后按指定编码向后端请求重解码并刷新显示
    * - hideIfEmpty 时内容为空不渲染整卡（对应旧版 _set_optional_text_card）
+   * - 可折叠（opts.cardKey 提供时）：点击标题折叠/展开，状态记忆在 session.collapsedCards，
+   *   流量刷新 / 切换选中行后保持；opts.defaultCollapsed 提供未操作过的默认值
+   * - 可放大（opts.expandable）：标题行加「放大」按钮，弹窗近全屏查看完整内容
    */
   function textCard(title, text, opts = {}) {
     const has = !!(text || "").trim();
     if (opts.hideIfEmpty && !has) return null;
     const pre = el("pre", { class: "detail-body", text: has ? String(text).slice(0, 20000) : "（空）" });
-    const head = el("div", { class: "detail-card-head" }, el("span", { class: "detail-card-title", text: title }), el("span", { class: "spacer" }));
     if (opts.formatKey) {
       if (bodyFormat[opts.formatKey] === "json") {
         try {
@@ -304,6 +351,10 @@ export function mitmPage(mount) {
           pre.textContent = `JSON 格式化失败: ${e.message}\n\n原始内容:\n${String(text).slice(0, 20000)}`;
         }
       }
+    }
+    const head = el("div", { class: "detail-card-head" },
+      el("span", { class: "detail-card-title", text: title }), el("span", { class: "spacer" }));
+    if (opts.formatKey) {
       head.append(el("button", {
         class: "btn small",
         text: bodyFormat[opts.formatKey] === "json" ? "文本" : "JSON",
@@ -341,17 +392,95 @@ export function mitmPage(mount) {
       });
       head.append(encSelect);
     }
+    if (opts.expandable && has) {
+      head.append(el("button", {
+        class: "btn small", text: "放大", title: "在弹窗中放大查看完整内容",
+        // 传原始完整文本（主界面 pre 为防卡顿截断到 20000 字符，弹窗内不受此限）
+        onclick: () => openTextZoomModal(title, String(text), opts.formatKey ? opts.formatKey : null),
+      }));
+    }
     if (opts.copyable !== false && has) {
       head.append(el("button", { class: "btn small", text: "复制", onclick: () => copyText(pre.textContent) }));
     }
-    return el("div", { class: "detail-card" }, head, pre);
+    return buildCollapsibleCard(title, head, pre, opts);
   }
 
-  /** 信息卡：标题 + 键值表 */
-  function metaCard(title, rows) {
-    return el("div", { class: "detail-card" },
+  /** 信息卡：标题 + 键值表（支持折叠，参数含义同 textCard） */
+  function metaCard(title, rows, opts = {}) {
+    return buildCollapsibleCard(title,
       el("div", { class: "detail-card-head" }, el("span", { class: "detail-card-title", text: title })),
-      infoRows(rows));
+      infoRows(rows), opts);
+  }
+
+  /**
+   * 构建可折叠卡片：折叠状态记忆在 session.collapsedCards[cardKey]，
+   * 点击标题直接切换内容显隐（不整页重绘，滚动位置天然保持）。
+   * cardKey 不提供时卡片不可折叠、始终展开。
+   */
+  function buildCollapsibleCard(title, head, contentNode, opts = {}) {
+    // body 卡（cardKey 以 :body 结尾）标记 body-card：CSS 下拉伸满详情区剩余高度
+    const card = el("div", { class: opts.cardKey && opts.cardKey.endsWith(":body") ? "detail-card body-card" : "detail-card" }, head, contentNode);
+    if (!opts.cardKey) return card;
+    // 标题可点击折叠：加手型光标与箭头指示；未操作过时用卡片默认值（信息/Headers 收起、Body 展开）
+    const collapsed = session.collapsedCards[opts.cardKey] ?? (opts.defaultCollapsed === true);
+    const chevron = el("span", { class: "detail-card-chevron", text: collapsed ? "▸" : "▾", title: "点击折叠/展开" });
+    head.prepend(chevron);
+    head.classList.add("collapsible");
+    contentNode.style.display = collapsed ? "none" : "";
+    head.addEventListener("click", (e) => {
+      // 点击标题行上的按钮/下拉时不触发折叠（让按钮自身逻辑处理）
+      if (e.target && e.target.closest && e.target.closest("button, select")) return;
+      // 当前可见 → 点击折叠；当前收起 → 点击展开（display 为 "" 视为展开）
+      const collapse = contentNode.style.display !== "none";
+      session.collapsedCards[opts.cardKey] = collapse;
+      contentNode.style.display = collapse ? "none" : "";
+      chevron.textContent = collapse ? "▸" : "▾";
+    });
+    return card;
+  }
+
+  /**
+   * Body 放大弹窗：近全屏展示完整内容，支持在弹窗内继续 JSON 格式化切换。
+   * zoomFormat 与主界面 bodyFormat 共用记忆（主界面切换格式后弹窗同步，反之亦然）。
+   */
+  function openTextZoomModal(title, rawText, formatKey) {
+    const { helpTip } = window.QTR;
+    const pre = el("pre", { class: "detail-body zoom-body", text: rawText });
+    const applyFormat = () => {
+      if (!formatKey) return;
+      if (bodyFormat[formatKey] === "json") {
+        try {
+          pre.textContent = JSON.stringify(JSON.parse(rawText), null, 2);
+        } catch (e) {
+          pre.textContent = `JSON 格式化失败: ${e.message}\n\n原始内容:\n${rawText}`;
+        }
+      } else {
+        pre.textContent = rawText;
+      }
+    };
+    applyFormat();
+    const head = el("div", { class: "detail-card-head" },
+      el("span", { class: "detail-card-title", text: `${title}（放大查看）` }),
+      el("span", { class: "spacer" }));
+    if (formatKey) {
+      head.append(helpTip("「JSON / 文本」切换与主界面 Body 卡片共用状态，切换后主界面同步生效。"));
+      head.append(el("button", {
+        class: "btn small",
+        text: bodyFormat[formatKey] === "json" ? "文本" : "JSON",
+        onclick: () => {
+          bodyFormat[formatKey] = bodyFormat[formatKey] === "json" ? "text" : "json";
+          applyFormat();
+          // 同步刷新主界面按钮文案与内容（renderDetail 保持滚动位置）
+          renderDetail();
+        },
+      }));
+    }
+    head.append(el("button", { class: "btn small", text: "复制", onclick: () => copyText(pre.textContent) }));
+    openModal({
+      title: "内容放大查看",
+      modalClass: "fullscreen",
+      body: el("div", { class: "zoom-wrap" }, el("div", { class: "detail-card zoom-card" }, head, pre)),
+    });
   }
 
   /** 复制用请求文本（对齐旧版 _build_request_text） */
@@ -465,15 +594,17 @@ export function mitmPage(mount) {
           ["URL", f.url],
           ["Host", f.request_host],
           ["Content-Type", f.request_content_type],
-        ]),
-        textCard("Form Data", f.request_form, { hideIfEmpty: true }),
-        textCard("Cookies", f.request_cookies, { hideIfEmpty: true }),
-        textCard("Headers", f.request_headers),
+        ], { cardKey: "request:info", defaultCollapsed: true }),
+        textCard("Form Data", f.request_form, { hideIfEmpty: true, cardKey: "request:form", defaultCollapsed: true }),
+        textCard("Cookies", f.request_cookies, { hideIfEmpty: true, cardKey: "request:cookies", defaultCollapsed: true }),
+        textCard("Headers", f.request_headers, { cardKey: "request:headers", defaultCollapsed: true }),
         textCard("Body", f.request_body, {
+          cardKey: "request:body",
           formatKey: "request",
           // 仅文本 Body 提供编码切换；二进制内容（编码名为空）不渲染下拉
           encodingKey: f.request_body_encoding ? `${f.id}|request` : null,
           encodingName: f.request_body_encoding || "",
+          expandable: true,
         }),
       ];
       for (const card of cards) if (card) detailBody.append(card);
@@ -484,13 +615,15 @@ export function mitmPage(mount) {
           ["耗时", formatDuration(f.duration_ms)],
           ["Content-Type", f.response_content_type],
           ["大小", formatBytes(f.size)],
-        ]),
-        textCard("Headers", f.response_headers),
+        ], { cardKey: "response:info", defaultCollapsed: true }),
+        textCard("Headers", f.response_headers, { cardKey: "response:headers", defaultCollapsed: true }),
         textCard("Body", f.response_body, {
+          cardKey: "response:body",
           formatKey: "response",
           // 仅文本 Body 提供编码切换；二进制内容（编码名为空）不渲染下拉
           encodingKey: f.response_body_encoding ? `${f.id}|response` : null,
           encodingName: f.response_body_encoding || "",
+          expandable: true,
         }),
       ];
       for (const card of cards) if (card) detailBody.append(card);
@@ -531,8 +664,9 @@ export function mitmPage(mount) {
     showDetail = !showDetail;
     session.showDetail = showDetail;
     btnToggleDetail.textContent = showDetail ? "隐藏详情" : "显示详情";
-    // 整列隐藏，列表列 flex 自动占满剩余空间
+    // 整列隐藏（含分割条），列表列 flex 自动占满剩余空间
     detailCol.style.display = showDetail ? "" : "none";
+    splitGrip.style.display = showDetail ? "" : "none";
   });
   btnOpenWeb.addEventListener("click", async () => {
     const res = await call("mitm", "open_web");

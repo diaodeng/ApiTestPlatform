@@ -451,6 +451,52 @@ pre.detail-body {
   -webkit-user-select: text;
 }
 
+/* ===== mitm 详情区：折叠卡片与 Body 占满 ===== */
+/* 可折叠卡片标题：手型光标 + 悬停高亮，提示可点击折叠/展开 */
+.detail-card-head.collapsible { cursor: pointer; user-select: none; -webkit-user-select: none; }
+.detail-card-head.collapsible:hover .detail-card-title { color: var(--primary); }
+.detail-card-chevron { color: var(--text-muted); font-size: 11px; flex: none; width: 12px; }
+
+/* Body 卡占满详情区剩余高度：卡片纵向弹性伸展，内部 pre 吃满卡片剩余空间并放开 300px 限高 */
+.detail-body { position: relative; }
+.detail-card.body-card { flex: 1; display: flex; flex-direction: column; min-height: 180px; }
+.detail-card.body-card pre.detail-body { flex: 1; max-height: none; min-height: 0; }
+
+/* ===== mitm 左右分栏拖拽分割条 ===== */
+.split-grip {
+  flex: none;
+  width: 7px;
+  border-radius: 4px;
+  cursor: col-resize;
+  background: transparent;
+  position: relative;
+}
+/* 中间 2px 视觉条：默认弱化色，悬停/拖动中高亮主题色 */
+.split-grip::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 2px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--border);
+}
+.split-grip:hover::after, .split-grip.dragging::after { background: var(--primary); }
+
+/* ===== mitm Body 放大弹窗（近全屏） ===== */
+.modal.fullscreen {
+  width: 94vw;
+  max-width: none;
+  height: 92vh;
+  max-height: none;
+}
+.modal.fullscreen .modal-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* 弹窗内容整体撑满：卡片纵向占满，pre 放开限高滚动查看 */
+.zoom-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.zoom-card { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.zoom-card pre.zoom-body { flex: 1; max-height: none; min-height: 0; }
+
 /* ===== 页签（日志页等） ===== */
 .tab-btn {
   min-width: 88px;
