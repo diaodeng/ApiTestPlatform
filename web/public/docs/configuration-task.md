@@ -230,7 +230,7 @@ Agent 执行失败步骤时自动截图，并通过事件上报到服务端；�
 
 运行详情抽屉的「产物」Tab 中，每条产物提供**预览**和**下载**按钮：
 
-- **下载**：所有产物均可下载。截图/日志类产物本体保存在执行 Agent 本机受控目录（`<Agent安装目录>/storage/resources/`），点击下载时服务端实时通过 Agent `file_read` 取回正文（Agent 离线或资源过期时不可下载，列表中的"可取回状态"列会显示原因）；报告类产物保存在服务端 `storage/configuration-task-reports/`，下载不依赖 Agent。
+- **下载**：所有产物均可下载。显式截图/日志类产物本体保存在执行 Agent 本机受控目录；失败步骤自动截图由服务端直接落盘归档（不依赖 Agent 在线）；（`<Agent安装目录>/storage/resources/`），点击下载时服务端实时通过 Agent `file_read` 取回正文（Agent 离线或资源过期时不可下载，列表中的"可取回状态"列会显示原因）；报告类产物保存在服务端 `storage/configuration-task-reports/`，下载不依赖 Agent。
 - **预览**：仅 `image/png`、`image/jpeg`、`image/webp`、`text/plain`、`application/json` 五类安全 MIME 可预览（新窗口打开），Word 报告等二进制文件只能下载。
 - **生成报告**：点击后报告归档到服务端并登记为一条 report 产物，成功后浏览器会直接弹出报告文件下载。
 

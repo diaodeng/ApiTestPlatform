@@ -41,6 +41,8 @@ from modules.credential.util.credential_secret_util import decrypt_secret
 MAX_REFERENCE_CHECK = 200
 RUN_REPORTS_DIR = Path("storage") / "configuration-task-reports"
 _SERVER_REPORT_KEY = re.compile(r"^reports/(\d+)/(\w{16})$")
+# Base64 内联产物（失败步骤截图）在服务端的落盘定位键：artifacts/{run}/{type}/{idx}_{sha16}
+_SERVER_INLINE_ARTIFACT_KEY = re.compile(r"^artifacts/(\d+)/([a-z_]+)/(\d+_[0-9a-f]{16})$")
 
 
 class ResourceDownloadError(RuntimeError):
@@ -340,11 +342,25 @@ class ResourceExtendedService:
 
     @classmethod
     def _read_server_report(cls, row: ResourceObject) -> bytes:
-        """从固定报告根目录读取服务端报告，禁止信任任意 remark 路径。"""
+        """从固定目录读取服务端侧资源：Word 报告或落盘的 Base64 内联产物。
+
+        报告键形如 reports/{run}/{sha16}.doc；内联产物键形如
+        artifacts/{run}/{type}/{idx}_{sha16}.png。禁止信任任意 remark 路径。
+        """
         match = _SERVER_REPORT_KEY.fullmatch(row.object_key or "")
-        if not match:
-            raise ResourceDownloadError("REPORT_KEY_INVALID", "服务端报告定位键不合法")
-        report_path = RUN_REPORTS_DIR / f"{match.group(1)}_{match.group(2)}.doc"
+        if match:
+            report_path = RUN_REPORTS_DIR / f"{match.group(1)}_{match.group(2)}.doc"
+        else:
+            inline_match = _SERVER_INLINE_ARTIFACT_KEY.fullmatch(row.object_key or "")
+            if not inline_match:
+                raise ResourceDownloadError("REPORT_KEY_INVALID", "服务端报告定位键不合法")
+            report_path = (
+                RUN_REPORTS_DIR
+                / "inline-artifacts"
+                / inline_match.group(1)
+                / inline_match.group(2)
+                / f"{inline_match.group(3)}.png"
+            )
         try:
             resolved_root = RUN_REPORTS_DIR.resolve()
             resolved_path = report_path.resolve()

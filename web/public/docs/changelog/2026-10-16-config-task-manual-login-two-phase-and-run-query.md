@@ -70,3 +70,9 @@
 - **预览异常图标根因**：产物访问失败响应是 HTTP 200 + JSON，前端 responseType=blob 时被当图片打开。前端 API 层按 content-type 甄别并转为错误消息。
 
 涉及文件追加：server/modules/configuration_task/service/{artifact_service,artifact_access_service,report_service,task_run_service}.py、dao/stage_artifact_dao.py（新增 update_artifact）、tests/test_configuration_task_run_domain.py 与 test_configuration_task_schedule.py（异步化适配 + 后台会话工厂指向测试引擎）、web/src/views/hrm/configuration-task/components/{RunConfirmDialog,RunDetailDrawer}.vue、web/src/api/hrm/configuration_task.js。
+
+## 追加修复（同日四）：失败截图不可取回与回写凭证排查结论
+
+- **失败截图"Agent 资源定位键不合法"根因**：失败步骤自动截图走 Base64 兼容分支（正文随事件直传服务端），历史上登记为 agent 侧资源（三段式 object_key `artifacts/{run}/{type}/{idx}_{sha16}`），但正文既不在 Agent 也不在服务端——该资源天生不可取回，读取时报 OBJECT_KEY_INVALID。修复：Base64 分支正文原子落盘到服务端 `storage/configuration-task-reports/inline-artifacts/{run}/{type}/{idx}_{sha16}.png`，资源登记为 server 侧（provider_execution_side=server），读取路径 `_read_server_report` 兼容内联键；资源身份查找按 (resource_agent_code, object_key) 对齐。端到端验证：上报→落盘→按键读回字节一致、重复上报幂等。
+- **存量死数据**：历史 Base64 分支登记的资源（agent 侧三段式键）正文未保存，无法恢复，访问会一直报"产物当前不可取回"；新失败截图不受影响。
+- **回写凭证排查结论（生产实锤）**：任务 2053467369917440 的 v1/v2 版本均**未绑定登录凭证**（credential_binding_id 为空），回写在入口即跳过（"未绑定凭证"）。回写目标=版本绑定的凭证，需在版本编辑的「凭证绑定」下拉中选择一个统一凭证浏览器状态绑定，且该绑定开启「允许回写」，勾选"回写凭证"运行后才生效。
