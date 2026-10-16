@@ -127,6 +127,15 @@ DRAFT
 
 首期采用人工参数化，不要求系统自动识别所有变量。录制数据、操作模板、配置任务版本和运行实例分别保存，避免一次临时录制污染已发布任务。
 
+### 分段录制转换（2026-10-16 起）
+
+长流程支持按阶段分段录制：`POST /configuration-tasks/templates/from-recording` 的请求体除单段 `recordingId` 外，支持 `recordings` 数组（最多 20 段），每段声明 `recordingId/stageKey/stageName/mode/markVariables/uploadFileKeys`（段内索引从 0 开始）。转换语义：
+
+- 各段步骤按顺序拼接进同一个版本草稿（startUrl/browserName 取第一段）；
+- 版本创建成功后按段边界调用 `save_version_stages` 自动生成阶段（每段一个阶段，稳定 stepId 关联）；单段形态不生成阶段，保持旧语义；
+- 任一段不存在/无步骤或阶段标识重复时整体失败（版本创建前拦截，不产生半成品草稿）；自动阶段切分失败时版本草稿保留，可手工切分；
+- 回放顺序执行：段间允许断点录制（关浏览器），上一段结束的页面状态即下一段起点。
+
 ## 服务边界（当前实现）
 
 当前已按职责拆分到独立文件：

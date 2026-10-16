@@ -433,15 +433,53 @@ class AgentStepScreenshotModel(TaskBaseModel):
         return self
 
 
+class RecordingSegmentModel(TaskBaseModel):
+    """分段录制转模板的单段定义：一段录制对应转换后版本的一个阶段。"""
+
+    recording_id: str = Field(min_length=1, max_length=32)
+    stage_key: str = Field(min_length=1, max_length=128)
+    stage_name: str = Field(default="", max_length=255)
+    mode: Literal["READ", "PREPARE_WRITE", "WRITE", "VERIFY"] = "READ"
+    mark_variables: dict[str, str] = Field(
+        default_factory=dict,
+        description="段内步骤索引到变量占位符的映射，索引从 0 开始且只作用于本段",
+    )
+    upload_file_keys: dict[str, str] = Field(
+        default_factory=dict,
+        description="段内步骤索引到 fileKey 的映射，索引从 0 开始且只作用于本段",
+    )
+
+    @field_validator("recording_id", mode="before")
+    @classmethod
+    def validate_recording_id(cls, value: str) -> str:
+        """录制 ID 必须是数字字符串。"""
+        normalized = str(value or "").strip()
+        if not normalized.isdigit():
+            raise ValueError("录制 ID 必须是数字字符串")
+        return normalized
+
+    @field_validator("stage_key", mode="before")
+    @classmethod
+    def validate_stage_key(cls, value: str) -> str:
+        """阶段标识去空白且不能为空。"""
+        normalized = str(value or "").strip()
+        if not normalized:
+            raise ValueError("阶段标识不能为空")
+        return normalized
+
+
 class RecordingToTemplateModel(TaskBaseModel):
     """录制转模板请求：从录制会话生成任务版本草稿。
 
-    步骤占位符由调用方标记；服务端默认把整个录制转成单一草稿版本，
-    fileKey 绑定保持为空，由使用者在版本编辑时补充资源绑定。
+    支持两种形态：
+    - 单段：只传 recording_id（兼容旧调用），整个录制转成单一草稿版本，不生成阶段；
+    - 分段：传 recordings 列表（1~20 段），按顺序拼接各段步骤，
+      并按段边界自动生成阶段（每段一个阶段，段内标记索引互不干扰）。
+    步骤占位符由调用方标记；fileKey 绑定保持为空，由使用者在版本编辑时补充资源绑定。
     """
 
     task_id: str = Field(min_length=1, max_length=32)
-    recording_id: str = Field(min_length=1, max_length=32)
+    recording_id: str = Field(default="", max_length=32)
     version_note: str = Field(default="", max_length=500)
     mark_variables: dict[str, str] = Field(
         default_factory=dict,
@@ -451,15 +489,27 @@ class RecordingToTemplateModel(TaskBaseModel):
         default_factory=dict,
         description="步骤索引到 fileKey 的映射，用于把上传类输入步骤标记为资源引用",
     )
+    recordings: list[RecordingSegmentModel] = Field(
+        default_factory=list,
+        max_length=20,
+        description="分段录制定义；提供时忽略 recording_id/mark_variables/upload_file_keys 单段字段",
+    )
 
     @field_validator("task_id", "recording_id", mode="before")
     @classmethod
     def validate_id_text(cls, value: str) -> str:
-        """ID 必须是数字字符串。"""
+        """ID 必须是数字字符串（recording_id 允许为空，表示走分段形态）。"""
         normalized = str(value or "").strip()
-        if not normalized.isdigit():
+        if normalized and not normalized.isdigit():
             raise ValueError("ID 必须是数字字符串")
         return normalized
+
+    @model_validator(mode="after")
+    def validate_segment_choice(self) -> "RecordingToTemplateModel":
+        """单段与分段形态二选一：分段优先，未提供分段时必须有单段 recording_id。"""
+        if not self.recordings and not self.recording_id:
+            raise ValueError("请提供 recordings 分段列表或单段 recording_id")
+        return self
 
 
 class TaskScheduleModel(TaskBaseModel):
