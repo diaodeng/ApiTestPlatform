@@ -3130,13 +3130,13 @@
                     />
                   </el-form-item>
                 </el-col>
-                <el-col :xs="24" :md="12">
-                  <el-form-item label="视图 viewId">
-                    <el-input
-                      v-model="form.versionRegistrationCheck.viewId"
-                      placeholder="可选，链接中 view= 参数，如 vewxRyiBbD"
-                    />
-                  </el-form-item>
+                <el-col :span="24">
+                  <el-alert type="info" :closable="false" show-icon>
+                    <template #title>
+                      对账始终按全表数据对比，忽略视图筛选：视图自带过滤会把部分登记记录滤掉，
+                      导致「表里有却报未登记」的误报。全表数据只在后台分页拉取，消息中仅展示缺失/不一致清单。
+                    </template>
+                  </el-alert>
                 </el-col>
                 <el-col :xs="24" :md="12">
                   <el-form-item label="登记工单号字段名">

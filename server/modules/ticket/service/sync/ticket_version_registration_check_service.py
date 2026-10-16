@@ -386,12 +386,14 @@ class TicketVersionRegistrationCheckService:
                     "skipReason": f"表格链接解析失败: {exc}{hint}",
                     "triggerSource": trigger_source,
                 }
+            # 强制忽略视图（view_id）：视图自带筛选条件会把部分登记记录过滤掉，
+            # 导致"表里有却报未登记"的误报；不传 view_id 飞书按全表原始数据返回。
+            # 全表数据量由分页拉取消化（500/页），不进消息，通知只含缺失/不一致清单。
             pull_config = {
                 "appId": app_id,
                 "appSecret": app_secret,
                 "appToken": app_token,
                 "tableId": table_id,
-                "viewId": view_id,
                 "pageSize": config.get("pageSize") or 500,
             }
             try:
@@ -409,6 +411,11 @@ class TicketVersionRegistrationCheckService:
                 version_field=version_field,
             )
             bitable_count = len(records)
+            if view_id:
+                logger.info(
+                    f"版本登记对账忽略配置的视图按全表对账: trigger={trigger_source}, "
+                    f"ignored_view_id={view_id}"
+                )
             logger.info(
                 f"版本登记对账已采集登记工单号: trigger={trigger_source}, "
                 f"records={bitable_count}, registered={len(registered_ticket_nos)}, "

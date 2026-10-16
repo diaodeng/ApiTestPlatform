@@ -24,11 +24,12 @@
 ### wiki 链接解析
 
 - 配置的 `spaceUrl` 支持 `/wiki/<token>` 分享链接和 `/base/<token>` 直链。
-- wiki 链接调 `GET /wiki/v2/spaces/get_node?token=<token>&obj_type=bitable` 换 `obj_token` 作为 `app_token`；base 直链 token 即 `app_token`。
-- 解析失败不抛异常中断任务，包装为 skipReason 返回（定时任务不算失败）。
+- wiki 链接调 `GET /wiki/v2/spaces/get_node?token=<token>` 换 `obj_token` 作为 `app_token`（**不传 obj_type**：该参数仅用于云文档实际 token，误传会被当 bitable 文档查找报 131005；131006=应用无节点阅读权限，需把应用加为知识库可阅读成员）；base 直链 token 即 `app_token`。
+- 解析失败不抛异常中断任务，包装为 skipReason 返回（定时任务不算失败），131005/131006 附带可操作提示。
 
 ### 登记索引构建（build_registered_index）
 
+- **拉取强制忽略视图（2026-10-16 起）**：`pull_config` 不再传 `viewId`，视图自带的默认筛选条件会把部分登记记录滤掉（生产实测：某视图仅 29 条 vs 全表 2744 条），导致"表里有却报未登记"的误报；不传 view_id 飞书按全表原始数据返回。全表数据量由分页拉取消化（500/页），不进消息。
 - 复用 `FeishuBitableUtil.normalize_record_scalar` 把字段值归一为文本（兼容文本/富文本/数组）。
 - 按分隔符（逗号/分号/空格/斜杠/# 等）切分后，正则提取「字母前缀+数字」形片段（如 `INC00002105432`、`CR123`）；无字母前缀的纯数字编号也保留；不含数字的纯备注文本丢弃。
 - 全部大写归一；同时构建「工单号 → 表格发布版本」索引（一行多个工单号共享该行的发布版本值）。
@@ -64,7 +65,7 @@
 | pushIds | [] | 推送配置渠道 |
 | appId/appSecret | "" | 留空经 `resolve_bitable_runtime_config` 继承 bitableCommon → feishuAuth |
 | spaceUrl | "" | wiki 分享链接或 base 直链 |
-| tableId/viewId | "" | 数据表与视图（viewId 可选） |
+| tableId | "" | 数据表 ID；**拉取强制忽略视图**（viewId 已废弃：视图筛选会滤掉登记记录造成误报，不传 view_id 飞书按全表原始数据返回） |
 | crField | "" | 登记工单号字段名，需与列名完全一致；未配置跳过并记日志 |
 | versionField | "" | 表格发布版本字段名，选填；未配置不做一致性检查并记日志 |
 | versionKeys | [] | 版本键白名单，空=全部启用版本 |
