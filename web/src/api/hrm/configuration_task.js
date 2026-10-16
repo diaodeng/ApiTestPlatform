@@ -137,6 +137,31 @@ export function generateRunReport(taskRunId, notifyFeishu = false) {
   })
 }
 
+// 产物正文下载：返回 Blob（agent_local 实时经 Agent file_read 取回；report 读服务端归档）。
+// 用原生 axios 拿二进制，避免全局拦截器把 JSON 错误体当 Blob 吞掉时无法分辨。
+export async function downloadArtifact(artifactId) {
+  const instance = await import('@/utils/request').then((m) => m.default)
+  const res = await instance({
+    url: `/configuration-tasks/artifacts/${artifactId}/download`,
+    method: 'get',
+    responseType: 'blob',
+    headers: { showErrorMessage: false, showErrorNotification: false }
+  })
+  return res
+}
+
+// 产物受控预览：仅限 png/jpeg/webp/text/json，返回 Blob 供弹层展示。
+export async function previewArtifact(artifactId) {
+  const instance = await import('@/utils/request').then((m) => m.default)
+  const res = await instance({
+    url: `/configuration-tasks/artifacts/${artifactId}/preview`,
+    method: 'get',
+    responseType: 'blob',
+    headers: { showErrorMessage: false, showErrorNotification: false }
+  })
+  return res
+}
+
 // ---------- 定时触发 ----------
 
 export function getTaskSchedule(taskId) {

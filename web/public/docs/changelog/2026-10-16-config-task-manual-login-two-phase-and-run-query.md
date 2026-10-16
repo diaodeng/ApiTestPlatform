@@ -53,3 +53,10 @@
 ## 追加修复（同日）
 
 - `GET /configuration-tasks/runs` 上线后报 422：该路由原注册在 `GET /{task_id}` 之后，`/runs` 被单段路径参数路由捕获，`task_id="runs"` 转 int 校验失败。已把 `/runs` 路由挪到 `/{task_id}` 之前注册并加注释说明，OpenAPI 验证通过。
+
+## 追加修复（同日二）：产物下载入口与回写凭证
+
+- **产物下载/预览入口缺失**：后端 preview/download 接口与权限完整，但运行详情抽屉产物 Tab 只有只读表格。已加「预览」「下载」操作列（下载全部可用、预览限五类安全 MIME），API 封装走 Blob；生成报告成功后直接弹出报告文件下载。产物本体位置说明：截图/日志在 Agent 本机 `storage/resources/`（下载时实时经 Agent file_read 取回，Agent 离线不可下载），报告在服务端 `storage/configuration-task-reports/`。
+- **回写凭证失效根因**：配置任务回写前把 Agent 上报的 `runtimeDebug.persistContextPath` 非空当"本地缓存启用"判据，而配置任务链路从不启用本地缓存（`persistContextEnabled` 恒不设置），判据恒为 False → 回写服务以"仅在启用本地浏览器状态缓存时允许回写"拒绝，勾选开关也永远不生效。修复：回写对象本来就是 Agent 上报的最终浏览器状态，与本地缓存文件无关，对齐 HRM 录制域语义直接传 `local_cache_enabled=True` 放行该项检查。另注意绑定上的「允许回写」开关（默认关闭）必须开启才会回写。
+
+涉及文件追加：server/modules/configuration_task/service/task_run_service.py（回写判据修复）、web/src/views/hrm/configuration-task/components/RunDetailDrawer.vue（产物操作列）、web/src/api/hrm/configuration_task.js（downloadArtifact/previewArtifact）。

@@ -1043,14 +1043,13 @@ class ConfigurationTaskRunService:
             if not binding:
                 logger.info(f"配置任务运行回写跳过：凭证绑定不存在 binding_id={binding_id}")
                 return
-            # 本地状态缓存启用（persistContextPath 非空）才允许回写，与回写服务约束一致。
-            local_cache_enabled = bool(
-                runtime_debug.get("persistContextPath") or runtime_debug.get("persist_context_path")
-            )
+            # 回写的是 Agent 上报的最终浏览器状态（persistContextFinalState），
+            # 与 Agent 本地状态缓存文件无关；配置任务链路不启用本地缓存
+            # （persistContextPath 恒为空），这里与 HRM 录制域一致直接放行该项检查。
             model = CredentialWritebackModel(
                 expected_revision=int(binding.revision or 1),
                 storage_state=final_state,
-                local_cache_enabled=local_cache_enabled,
+                local_cache_enabled=True,
             )
             operator = run.update_by or run.create_by or "system"
             result = await CredentialWritebackService.writeback_storage_state(db, binding_id, model, operator)

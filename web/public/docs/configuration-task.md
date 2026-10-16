@@ -228,7 +228,13 @@ Agent 执行失败步骤时自动截图，并通过事件上报到服务端；�
 
 ### 产物预览、下载与访问审计
 
-运行详情中的产物访问必须使用产物自己的 `artifactId`，不能把 `resourceId` 或 `objectKey` 当作授权凭证。运行产物列表先校验任务/运行归属；预览和下载再校验产物、运行、任务、资源和当前用户权限，管理员可跨范围访问。
+运行详情抽屉的「产物」Tab 中，每条产物提供**预览**和**下载**按钮：
+
+- **下载**：所有产物均可下载。截图/日志类产物本体保存在执行 Agent 本机受控目录（`<Agent安装目录>/storage/resources/`），点击下载时服务端实时通过 Agent `file_read` 取回正文（Agent 离线或资源过期时不可下载，列表中的"可取回状态"列会显示原因）；报告类产物保存在服务端 `storage/configuration-task-reports/`，下载不依赖 Agent。
+- **预览**：仅 `image/png`、`image/jpeg`、`image/webp`、`text/plain`、`application/json` 五类安全 MIME 可预览（新窗口打开），Word 报告等二进制文件只能下载。
+- **生成报告**：点击后报告归档到服务端并登记为一条 report 产物，成功后浏览器会直接弹出报告文件下载。
+
+产物访问必须使用产物自己的 `artifactId`，不能把 `resourceId` 或 `objectKey` 当作授权凭证。运行产物列表先校验任务/运行归属；预览和下载再校验产物、运行、任务、资源和当前用户权限，管理员可跨范围访问。
 
 - `preview` 只允许 `image/png`、`image/jpeg`、`image/webp`、`text/plain`、`application/json`，响应以内联方式返回；其他 MIME 类型请使用下载。
 - `download` 以附件方式流式返回，文件名会去除路径和不安全字符，并返回 `Content-Length`、`X-Artifact-Id`、`X-Artifact-SHA256` 和 `X-Content-Type-Options: nosniff`。
@@ -298,8 +304,20 @@ Agent 执行失败步骤时自动截图，并通过事件上报到服务端；�
 
 - 报告文件为 Word 兼容 HTML（`.doc`），Word/WPS 可直接打开另存为 `.docx`，无需额外依赖；
 - 报告内容：运行信息、阶段执行结果、产物清单（文件名 + 资源 ID）；
-- 报告文件保存在服务端 `storage/configuration-task-reports/`，登记为资源并关联产物引用；
+- 报告文件保存在服务端 `storage/configuration-task-reports/`，登记为资源并关联产物引用；生成成功后浏览器直接弹出报告下载，也可在产物列表中随时再下载；
 - `notifyFeishu=true` 时推送飞书机器人通知（使用系统统一飞书配置），推送失败不影响归档。
+
+### 回写凭证（执行后保存登录态）
+
+运行确认弹窗中的「回写凭证」开关开启后，运行结束时会把浏览器**最终登录态**（Playwright storageState，由 Agent 执行结束随事件上报）覆盖写回**版本绑定的统一凭证**，下次用该凭证运行即可免登录。生效前提（缺一即跳过回写，服务端日志记录原因）：
+
+1. **版本已绑定凭证**（版本编辑中的"登录凭证"），且凭证类型为浏览器状态（`browser_storage`）；
+2. **凭证绑定开启了「允许回写」**（统一凭证管理中该绑定的开关，默认关闭）；
+3. 绑定非共享只读（`shared_read`）；
+4. 运行确实执行到了结束（失败步骤也会回写当时的浏览器状态；但停止/取消、下发失败、Agent 断线的运行不回写）；
+5. 回写带乐观锁：凭证在运行期间被刷新/编辑过（revision 变化）时保留服务端较新状态并记冲突日志。
+
+排查方法：服务端日志按 `配置任务运行凭证回写` 搜索，`success=false` 的 message 即为跳过原因（如"当前绑定未开启凭证回写"）。
 
 
 ## ID 与注意事项

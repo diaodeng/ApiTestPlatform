@@ -94,7 +94,32 @@
                             <el-table-column label="文件名" prop="originalFileName" min-width="160" />
                             <el-table-column label="资源ID" prop="resourceId" width="180" />
                             <el-table-column label="大小" prop="fileSize" width="90" />
+                            <el-table-column label="操作" width="130" fixed="right">
+                                <template #default="{ row }">
+                                    <el-button
+                                        v-if="canPreview(row)"
+                                        link
+                                        type="primary"
+                                        icon="View"
+                                        :loading="busyId === row.artifactId"
+                                        @click="previewArtifactRow(row)"
+                                    >预览</el-button>
+                                    <el-button
+                                        link
+                                        type="primary"
+                                        icon="Download"
+                                        :loading="busyId === row.artifactId"
+                                        @click="downloadArtifactRow(row)"
+                                    >下载</el-button>
+                                </template>
+                            </el-table-column>
                         </el-table>
+                        <el-alert
+                            title="截图/日志类产物本体保存在执行 Agent 本机受控目录，下载时实时从 Agent 取回（Agent 离线不可下载）；报告类产物保存在服务端。"
+                            type="info"
+                            :closable="false"
+                            class="mt8"
+                        />
                         <div class="mt8">
                             <el-button type="primary" size="small" :loading="reporting" @click="generateReport(false)">
                                 生成报告
@@ -114,13 +139,16 @@
 <script setup name="ConfigRunDetailDrawer">
 import { ref, computed, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
+import { saveAs } from "file-saver";
 import {
     getRun,
     listRunStages,
     listRunArtifacts,
     approveRunStage,
     retryRunStage,
-    generateRunReport
+    generateRunReport,
+    downloadArtifact,
+    previewArtifact
 } from "@/api/hrm/configuration_task";
 
 const props = defineProps({ modelValue: Boolean, taskRunId: String });
@@ -132,9 +160,57 @@ const visible = computed({
 });
 const loading = ref(false);
 const reporting = ref(false);
+const busyId = ref("");
 const run = ref(null);
 const stages = ref([]);
 const artifacts = ref([]);
+
+// 服务端白名单内可安全预览的 MIME：png/jpeg/webp/text/json。
+const SAFE_PREVIEW_MIMES = ["image/png", "image/jpeg", "image/webp", "text/plain", "application/json"];
+
+function canPreview(row) {
+    return SAFE_PREVIEW_MIMES.includes((row.mimeType || "").toLowerCase());
+}
+
+function safeFileName(row) {
+    const name = (row.originalFileName || "").trim();
+    return name || `${row.artifactType || "artifact"}-${row.artifactId}`;
+}
+
+function triggerSave(blob, row) {
+    saveAs(new Blob([blob]), safeFileName(row));
+}
+
+async function downloadArtifactRow(row) {
+    if (row.availabilityStatus && row.availabilityStatus !== "ONLINE") {
+        ElMessage.warning(`产物当前不可取回（${row.availabilityStatus}），Agent 离线或资源过期时无法下载`);
+        return;
+    }
+    busyId.value = row.artifactId;
+    try {
+        const blob = await downloadArtifact(row.artifactId);
+        triggerSave(blob, row);
+    } catch (e) {
+        ElMessage.error(e.message || "产物下载失败");
+    } finally {
+        busyId.value = "";
+    }
+}
+
+async function previewArtifactRow(row) {
+    busyId.value = row.artifactId;
+    try {
+        const blob = await previewArtifact(row.artifactId);
+        const url = URL.createObjectURL(new Blob([blob], { type: row.mimeType }));
+        window.open(url, "_blank");
+        // 稍后回收对象 URL，给新窗口留出加载时间。
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (e) {
+        ElMessage.error(e.message || "产物预览失败");
+    } finally {
+        busyId.value = "";
+    }
+}
 
 const stepResults = computed(() => {
     const steps = run.value?.result?.steps;
@@ -217,8 +293,14 @@ async function retry(row) {
 async function generateReport(notifyFeishu) {
     reporting.value = true;
     try {
-        await generateRunReport(props.taskRunId, notifyFeishu);
-        ElMessage.success("报告归档成功");
+        const res = await generateRunReport(props.taskRunId, notifyFeishu);
+        ElMessage.success("报告归档成功，可在产物列表中下载");
+        // 报告登记为 report 产物后可直接用返回的 artifactId 下载。
+        const artifactId = res?.data?.artifactId || res?.artifactId;
+        if (artifactId) {
+            const blob = await downloadArtifact(artifactId);
+            triggerSave(blob, { artifactId, artifactType: "report", originalFileName: res?.data?.fileName || res?.fileName });
+        }
         loadAll();
     } catch (e) {
         ElMessage.error(e.message || "报告生成失败");
@@ -267,5 +349,8 @@ function stageStatusType(status) {
 }
 .ml4 {
     margin-left: 4px;
+}
+.mt8 {
+    margin-top: 8px;
 }
 </style>
