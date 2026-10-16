@@ -136,6 +136,18 @@ DRAFT
 - 任一段不存在/无步骤或阶段标识重复时整体失败（版本创建前拦截，不产生半成品草稿）；自动阶段切分失败时版本草稿保留，可手工切分；
 - 回放顺序执行：段间允许断点录制（关浏览器），上一段结束的页面状态即下一段起点。
 
+### 录制追加为阶段与阶段排序（2026-10-17 起）
+
+已有草稿版本支持引用新录制作为新阶段，阶段执行顺序支持调整（实现位于 `ConfigurationTaskTemplateService`）：
+
+- `POST /configuration-tasks/versions/{versionId}/stages/append-recording`（body 为 `RecordingAppendStageModel`，字段语义与分段录制单段一致）：校验 DRAFT/录制存在/`stage_key` 版本内唯一/阶段数≤20 后，录制步骤经 `ensure_step_ids`（已有步骤保留原 stepId，新步骤生成稳定 ID）拼接到 `steps_json` 末尾，新阶段定义（`stage_order` = 现有最大+1，stepIds 用新步骤稳定 ID）与步骤在同一事务写入，失败整体回滚；
+- `POST /configuration-tasks/versions/{versionId}/stages/reorder`（body：`StageReorderModel.stage_keys` 全量 key 按新顺序）：校验 key 与现有阶段一一对应后 `replace_version_stages` 全量重建，仅改 `stage_order`，步骤引用/模式/证据策略不变；
+- 阶段顺序调整也可以直接复用 `save_version_stages` 全量覆盖语义（stage_order 按 rules 数组顺序 enumerate 写入，校验按 set 比较顺序无关），前端 StageEditor 上移/下移后整体保存即等效；独立 reorder 接口用于不重算步骤归属的纯排序场景；
+- 录制详情读取统一走 `_load_recording_detail`（独立同步会话 `SessionLocal` + `run_in_threadpool`）：`WebCaseService.recording_detail_services` 是同步实现（内部 `db.query`），AsyncSession 传入必然 `AttributeError` 且会阻塞事件循环——异步链路禁止直调；
+- 段内标记索引契约：`mark_variables`/`upload_file_keys` 的键是步骤在**本段列表中的位置**（0 开始）；录制重建步骤自带的 `stepIndex` 字段从 1 计数，两者口径不同，统一由 `_mark_segment_step` 按 enumerate 位置处理。
+
+同批修复两个存量 bug：`task_controller.save_version_stages` 对 `get_version` 缺 `await`（接口恒返回"版本不存在"）；录制转模板异步链路传 AsyncSession 给同步 DAO（见上条）。
+
 ## 服务边界（当前实现）
 
 当前已按职责拆分到独立文件：

@@ -16,8 +16,10 @@ from modules.configuration_task.entity.vo.task_vo import (
     AgentStepScreenshotModel,
     ConfigurationTaskCreateModel,
     ConfigurationTaskUpdateModel,
+    RecordingAppendStageModel,
     RecordingToTemplateModel,
     StageApproveModel,
+    StageReorderModel,
     StageSplitRuleModel,
     TaskCredentialMappingSaveModel,
     TaskRunCreateModel,
@@ -390,13 +392,15 @@ async def save_version_stages(
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """保存版本阶段切分；仅草稿可改。"""
-    version = ConfigurationTaskVersionDao.get_version(query_db, version_id)
+    version = await ConfigurationTaskVersionDao.get_version(query_db, version_id)
     if not version:
         return ResponseUtil.failure(msg="版本不存在")
-    result = await ConfigurationTaskStageService.save_version_stages(query_db,
+    result = await ConfigurationTaskStageService.save_version_stages(
+        query_db,
         version,
         rules,
-        ConfigurationTaskStageService._operator(current_user),)
+        ConfigurationTaskStageService._operator(current_user),
+    )
     return _result_response(result)
 
 
@@ -412,6 +416,42 @@ async def list_version_stages(
     """查询版本阶段定义。"""
     stages = await ConfigurationTaskStageDao.list_version_stages(query_db, version_id)
     return ResponseUtil.success(data=[ConfigurationTaskStageService.to_stage_def_model(row) for row in stages])
+
+
+@taskController.post(
+    "/versions/{version_id}/stages/append-recording",
+    dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:task:edit"))],
+)
+async def append_recording_stage(
+    request: Request,
+    version_id: int,
+    model: RecordingAppendStageModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """把一条录制会话追加为草稿版本的新阶段（步骤拼接到版本末尾）。"""
+    result = await ConfigurationTaskTemplateService.append_recording_stage(
+        query_db, str(version_id), model, current_user
+    )
+    return _result_response(result)
+
+
+@taskController.post(
+    "/versions/{version_id}/stages/reorder",
+    dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:task:edit"))],
+)
+async def reorder_version_stages(
+    request: Request,
+    version_id: int,
+    model: StageReorderModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """按提交顺序重排版本阶段（仅草稿；步骤归属不变）。"""
+    result = await ConfigurationTaskTemplateService.reorder_version_stages(
+        query_db, str(version_id), model.stage_keys, current_user
+    )
+    return _result_response(result)
 
 
 @taskController.get(

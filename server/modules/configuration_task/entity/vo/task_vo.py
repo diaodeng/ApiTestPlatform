@@ -371,6 +371,12 @@ class StageApproveModel(TaskBaseModel):
     comment: str = Field(default="", max_length=500)
 
 
+class StageReorderModel(TaskBaseModel):
+    """版本阶段顺序调整请求：按新顺序提交全部 stage_key。"""
+
+    stage_keys: list[str] = Field(min_length=1, max_length=20)
+
+
 class ArtifactModel(TaskBaseModel):
     """运行产物响应；ID 和资源 ID 按字符串返回。"""
 
@@ -466,6 +472,10 @@ class RecordingSegmentModel(TaskBaseModel):
         if not normalized:
             raise ValueError("阶段标识不能为空")
         return normalized
+
+
+class RecordingAppendStageModel(RecordingSegmentModel):
+    """录制追加为既有草稿版本新阶段的请求体；字段语义与分段录制的单段一致。"""
 
 
 class RecordingToTemplateModel(TaskBaseModel):

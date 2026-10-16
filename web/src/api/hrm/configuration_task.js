@@ -88,6 +88,17 @@ export function listRunStages(taskRunId) {
   return silent({ url: `/configuration-tasks/runs/${taskRunId}/stages`, method: 'get' })
 }
 
+// 把一条录制会话追加为草稿版本的新阶段（步骤拼接到版本末尾，阶段顺序在最后）
+export function appendRecordingStage(versionId, data) {
+  return silent({ url: `/configuration-tasks/versions/${versionId}/stages/append-recording`, method: 'post', data })
+}
+
+// 按提交顺序重排版本阶段（stage_keys 为全部阶段标识的新顺序）
+export function reorderVersionStages(versionId, stageKeys) {
+  return silent({ url: `/configuration-tasks/versions/${versionId}/stages/reorder`, method: 'post', data: { stageKeys } })
+}
+
+
 export function approveRunStage(runStageId, data) {
   return silent({ url: `/configuration-tasks/runs/stages/${runStageId}/approve`, method: 'post', data })
 }

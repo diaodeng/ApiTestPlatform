@@ -12,27 +12,44 @@
 
 import json
 from dataclasses import dataclass
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
+from fastapi.concurrency import run_in_threadpool
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config.database import SessionLocal
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_hrm.service.web_case_service import WebCaseService
+from modules.configuration_task.dao.stage_artifact_dao import ConfigurationTaskStageDao
 from modules.configuration_task.dao.task_dao import (
     ConfigurationTaskDao,
     ConfigurationTaskVersionDao,
     load_json_list,
 )
 from modules.configuration_task.entity.vo.task_vo import (
+    TASK_STEPS_MAX_BYTES,
+    EvidencePolicyModel,
+    RecordingSegmentModel,
     RecordingToTemplateModel,
+    StageSplitRuleModel,
     TaskRunCreateModel,
     TaskScheduleModel,
     TaskVersionCreateModel,
 )
 from modules.configuration_task.service.task_run_service import ConfigurationTaskRunService
-from modules.configuration_task.service.task_service import ConfigurationTaskService
+from modules.configuration_task.service.task_service import (
+    ConfigurationTaskService,
+    ConfigurationTaskServiceResult,
+)
+from modules.configuration_task.util.step_identity_util import ensure_step_ids, step_id_map
+
+
+def _dumps(value) -> str:
+    """序列化为紧凑 JSON。"""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 @dataclass
@@ -174,6 +191,67 @@ class ConfigurationTaskScheduleService:
 class ConfigurationTaskTemplateService:
     """录制会话到任务版本草稿的转换。"""
 
+    @staticmethod
+    def _load_recording_detail_sync(recording_id: int):
+        """在独立同步会话中读取录制详情（重建步骤）。
+
+        WebCaseService.recording_detail_services 是同步实现（内部 db.query），
+        不能传 AsyncSession；异步链路统一经 run_in_threadpool 调本方法，
+        避免事件循环阻塞与 AttributeError。
+        """
+        with SessionLocal() as sync_db:
+            return WebCaseService.recording_detail_services(sync_db, recording_id)
+
+    @classmethod
+    async def _load_recording_detail(cls, recording_id: int):
+        """异步读取录制详情：线程池执行同步读取，不阻塞事件循环。"""
+        return await run_in_threadpool(cls._load_recording_detail_sync, recording_id)
+
+    @staticmethod
+    def _mark_segment_step(index: int, step_dict: dict[str, Any], mark_variables: dict, upload_file_keys: dict) -> None:
+        """按段内标记改写单个步骤：fill/select 的值替换为变量占位符，upload_file 标注 fileKey。
+
+        index 是步骤在本段的列表位置（0 开始），与文档契约一致；
+        mark_variables / upload_file_keys 的键兼容字符串与数字索引。
+        注意不能用步骤自身的 stepIndex 字段：录制重建的 stepIndex 从 1 计数。
+        """
+        variable = mark_variables.get(str(index)) or mark_variables.get(index)
+        if variable and step_dict.get("actionType") in {"fill", "select_option"}:
+            params = step_dict.get("params") or {}
+            placeholder = "${" + variable + "}"
+            if step_dict.get("actionType") == "select_option":
+                # 下拉动作的执行器读取 values 数组，不能写入 fill 专用的 value 字段。
+                params["values"] = [placeholder]
+            else:
+                params["value"] = placeholder
+            step_dict["params"] = params
+        file_key = upload_file_keys.get(str(index)) or upload_file_keys.get(index)
+        if file_key and step_dict.get("actionType") == "upload_file":
+            params = step_dict.get("params") or {}
+            params["fileKey"] = file_key
+            step_dict["params"] = params
+
+    @classmethod
+    async def _load_marked_segment_steps(
+        cls, recording_id: str, mark_variables: dict, upload_file_keys: dict
+    ) -> tuple[list[dict[str, Any]], Any]:
+        """读取一条录制会话并按段内标记返回（步骤字典列表, 录制详情）；不可转换时抛 ValueError。"""
+        try:
+            rid = int(recording_id)
+        except (TypeError, ValueError):
+            raise ValueError("录制 ID 不合法") from None
+        detail = await cls._load_recording_detail(rid)
+        if detail is None:
+            raise ValueError(f"录制会话不存在: {recording_id}")
+        if not detail.steps:
+            raise ValueError(f"录制会话没有可转换的步骤: {recording_id}")
+        marked: list[dict[str, Any]] = []
+        for index, step in enumerate(detail.steps):
+            step_dict = step.model_dump(mode="json", by_alias=True)
+            cls._mark_segment_step(index, step_dict, mark_variables, upload_file_keys)
+            marked.append(step_dict)
+        return marked, detail
+
     @classmethod
     async def convert_recording_to_version(
         cls,
@@ -208,31 +286,14 @@ class ConfigurationTaskTemplateService:
             recording_id = int(model.recording_id)
         except (TypeError, ValueError):
             return cls._fail("录制 ID 不合法")
-        detail = WebCaseService.recording_detail_services(db, recording_id)
-        if detail is None:
-            return cls._fail("录制会话不存在")
-        if not detail.steps:
-            return cls._fail("录制会话没有可转换的步骤")
+        try:
+            marked_steps, detail = await cls._load_marked_segment_steps(
+                model.recording_id, model.mark_variables, model.upload_file_keys
+            )
+        except ValueError as exc:
+            return cls._fail(str(exc))
 
-        steps: list[dict[str, Any]] = []
-        for index, step in enumerate(detail.steps):
-            step_dict = step.model_dump(mode="json", by_alias=True)
-            variable = model.mark_variables.get(str(index)) or model.mark_variables.get(index)
-            if variable and step_dict.get("actionType") in {"fill", "select_option"}:
-                params = step_dict.get("params") or {}
-                placeholder = "${" + variable + "}"
-                if step_dict.get("actionType") == "select_option":
-                    # 下拉动作的执行器读取 values 数组，不能写入 fill 专用的 value 字段。
-                    params["values"] = [placeholder]
-                else:
-                    params["value"] = placeholder
-                step_dict["params"] = params
-            file_key = model.upload_file_keys.get(index) or model.upload_file_keys.get(str(index))
-            if file_key and step_dict.get("actionType") == "upload_file":
-                params = step_dict.get("params") or {}
-                params["fileKey"] = file_key
-                step_dict["params"] = params
-            steps.append(step_dict)
+        steps: list[dict[str, Any]] = marked_steps
 
         version_model = TaskVersionCreateModel(
             startUrl=detail.start_url or "https://example.invalid/",
@@ -262,17 +323,16 @@ class ConfigurationTaskTemplateService:
         """分段录制转模板：按顺序拼接各段步骤并按段边界自动生成阶段。
 
         实现过程：
-        1. 逐段读取录制会话并重建步骤，任一段不存在或无步骤即整体失败（不产生半成品版本）；
+        1. 逐段读取录制会话并重建步骤，任一段不可转换即整体失败（不产生半成品版本）；
         2. 每段步骤按段内 mark_variables / upload_file_keys 标记后拼接进同一版本步骤列表；
         3. 版本 startUrl/browserName 取第一段；段间允许断点录制（回放时一个浏览器顺序执行）；
         4. 版本创建成功后按段边界调用阶段切分服务生成阶段定义（每段一个阶段），
            阶段步骤用 stepIds 关联（create_version 内部已为步骤生成稳定 ID）。
         """
-        from modules.configuration_task.entity.vo.task_vo import StageSplitRuleModel
+        # 阶段服务反向依赖任务服务，模块级导入会循环，保持方法内延迟导入。
         from modules.configuration_task.service.stage_service import ConfigurationTaskStageService
-        from modules.configuration_task.util.step_identity_util import step_id_map
 
-        # 输入层预校验：阶段标识重复、模式非法等在创建版本前拦截，避免半成品草稿。
+        # 输入层预校验：阶段标识重复在创建版本前拦截，避免半成品草稿。
         stage_keys = [segment.stage_key for segment in model.recordings]
         if len(set(stage_keys)) != len(stage_keys):
             duplicated = sorted({key for key in stage_keys if stage_keys.count(key) > 1})
@@ -282,35 +342,13 @@ class ConfigurationTaskTemplateService:
         first_detail = None
         for segment in model.recordings:
             try:
-                recording_id = int(segment.recording_id)
-            except (TypeError, ValueError):
-                return cls._fail("分段录制 ID 不合法")
-            detail = WebCaseService.recording_detail_services(db, recording_id)
-            if detail is None:
-                return cls._fail(f"录制会话不存在: {segment.recording_id}")
-            if not detail.steps:
-                return cls._fail(f"录制会话没有可转换的步骤: {segment.recording_id}")
+                marked, detail = await cls._load_marked_segment_steps(
+                    segment.recording_id, segment.mark_variables, segment.upload_file_keys
+                )
+            except ValueError as exc:
+                return cls._fail(str(exc))
             if first_detail is None:
                 first_detail = detail
-            marked: list[dict[str, Any]] = []
-            for index, step in enumerate(detail.steps):
-                step_dict = step.model_dump(mode="json", by_alias=True)
-                variable = segment.mark_variables.get(str(index)) or segment.mark_variables.get(index)
-                if variable and step_dict.get("actionType") in {"fill", "select_option"}:
-                    params = step_dict.get("params") or {}
-                    placeholder = "${" + variable + "}"
-                    if step_dict.get("actionType") == "select_option":
-                        # 下拉动作的执行器读取 values 数组，不能写入 fill 专用的 value 字段。
-                        params["values"] = [placeholder]
-                    else:
-                        params["value"] = placeholder
-                    step_dict["params"] = params
-                file_key = segment.upload_file_keys.get(str(index)) or segment.upload_file_keys.get(index)
-                if file_key and step_dict.get("actionType") == "upload_file":
-                    params = step_dict.get("params") or {}
-                    params["fileKey"] = file_key
-                    step_dict["params"] = params
-                marked.append(step_dict)
             segment_steps.append(marked)
 
         steps = [step for segment in segment_steps for step in segment]
@@ -374,6 +412,163 @@ class ConfigurationTaskTemplateService:
     @staticmethod
     def _fail(message: str):
         """构造失败结果，复用任务服务结果类型。"""
-        from modules.configuration_task.service.task_service import ConfigurationTaskServiceResult
-
         return ConfigurationTaskServiceResult(False, message)
+
+    @classmethod
+    async def append_recording_stage(
+        cls,
+        db: AsyncSession,
+        version_id: str,
+        segment: RecordingSegmentModel,
+        current_user: CurrentUserModel,
+    ) -> Any:
+        """把一条录制会话追加为既有草稿版本的新阶段。
+
+        实现过程：
+        1. 校验版本存在且为 DRAFT（已发布版本快照不可变，引导用户先复制为新草稿）；
+        2. 读取录制会话并按段内 mark_variables / upload_file_keys 标记步骤；
+        3. 步骤经 ensure_step_ids 生成稳定 stepId 后追加到版本 steps_json 末尾
+           （已有步骤的 stepId 原样保留，阶段按 stepId 关联不受追加影响）；
+        4. 新阶段定义（stage_order=现有最大+1，stepIds 用新步骤稳定 ID）与步骤
+           在同一事务写入，任一步失败整体回滚，不产生半成品。
+        """
+        from modules.configuration_task.service.stage_service import MAX_STAGES_PER_VERSION
+
+        operator = current_user.user.user_name if current_user.user else "system"
+        try:
+            version_id_int = int(version_id)
+        except (TypeError, ValueError):
+            return cls._fail("版本 ID 不合法")
+
+        version = await ConfigurationTaskVersionDao.get_version(db, version_id_int)
+        if not version:
+            return cls._fail("版本不存在")
+        if version.status != "DRAFT":
+            return cls._fail(
+                f"版本当前状态不允许追加阶段：{version.status}；已发布版本请先复制为新草稿"
+            )
+
+        existing_stages = await ConfigurationTaskStageDao.list_version_stages(db, version_id_int)
+        if len(existing_stages) >= MAX_STAGES_PER_VERSION:
+            return cls._fail(f"阶段数量不能超过 {MAX_STAGES_PER_VERSION}")
+        duplicate_key = next(
+            (row.stage_key for row in existing_stages if row.stage_key == segment.stage_key), None
+        )
+        if duplicate_key is not None:
+            return cls._fail(f"阶段标识重复：{segment.stage_key}")
+
+        try:
+            marked_steps, _detail = await cls._load_marked_segment_steps(
+                segment.recording_id, segment.mark_variables, segment.upload_file_keys
+            )
+        except ValueError as exc:
+            return cls._fail(str(exc))
+
+        # 已有步骤保留原 stepId；新步骤由 ensure_step_ids 生成稳定 ID。
+        existing_steps = ensure_step_ids(load_json_list(version.steps_json))
+        appended_steps = ensure_step_ids(marked_steps)
+        merged_steps = existing_steps + appended_steps
+        steps_json = _dumps(merged_steps)
+        if len(steps_json.encode("utf-8")) > TASK_STEPS_MAX_BYTES:
+            return cls._fail("追加后 steps 超过大小限制")
+
+        existing_ids = {str(step.get("stepId") or "") for step in existing_steps}
+        new_step_ids = [
+            str(step.get("stepId") or "")
+            for step in appended_steps
+            if str(step.get("stepId") or "") and str(step.get("stepId")) not in existing_ids
+        ]
+        if not new_step_ids:
+            return cls._fail("追加的录制没有产生有效步骤")
+
+        try:
+            version.steps_json = steps_json
+            version.update_by = operator
+            version.update_time = datetime.now()
+            await db.flush()
+            stage_row = {
+                "version_id": version_id_int,
+                "stage_key": segment.stage_key,
+                "system_key": "",
+                "stage_name": segment.stage_name or segment.stage_key,
+                "mode": segment.mode,
+                "stage_order": max((row.stage_order for row in existing_stages), default=0) + 1,
+                "step_range_json": _dumps(list(range(len(existing_steps), len(merged_steps)))),
+                "step_ids_json": _dumps(new_step_ids),
+                "evidence_policy_json": _dumps(EvidencePolicyModel().model_dump(mode="json", by_alias=False)),
+                "create_time": datetime.now(),
+            }
+            # 已有阶段转纯字典（剥离 ORM 内部状态），与新阶段一起全量重建。
+            existing_stage_dicts = [
+                {
+                    key: value
+                    for key, value in row.__dict__.items()
+                    if not key.startswith("_") and key != "stage_id"
+                }
+                for row in existing_stages
+            ]
+            await ConfigurationTaskStageDao.replace_version_stages(
+                db, version_id_int, existing_stage_dicts + [stage_row]
+            )
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            raise
+        logger.info(
+            f"录制追加为版本新阶段: version_id={version_id_int}, recording_id={segment.recording_id}, "
+            f"stage_key={segment.stage_key}, steps+={len(new_step_ids)}, operator={operator}"
+        )
+        return ConfigurationTaskServiceResult(True, "录制已追加为新阶段")
+
+    @classmethod
+    async def reorder_version_stages(
+        cls,
+        db: AsyncSession,
+        version_id: str,
+        ordered_stage_keys: list[str],
+        current_user: CurrentUserModel,
+    ) -> Any:
+        """按给定 stage_key 顺序重排版本阶段（仅草稿；不改变各阶段包含的步骤）。
+
+        实现过程：校验 key 列表与现有阶段一一对应（不多不少）后，
+        replace_version_stages 全量重建，stage_order 按新顺序 1..n 写入；
+        各阶段的步骤范围、模式、证据策略原样保留。
+        """
+        from modules.configuration_task.service.stage_service import ConfigurationTaskStageService
+
+        operator = current_user.user.user_name if current_user.user else "system"
+        try:
+            version_id_int = int(version_id)
+        except (TypeError, ValueError):
+            return cls._fail("版本 ID 不合法")
+
+        version = await ConfigurationTaskVersionDao.get_version(db, version_id_int)
+        if not version:
+            return cls._fail("版本不存在")
+        if version.status != "DRAFT":
+            return cls._fail(f"版本当前状态不允许调整阶段顺序：{version.status}")
+
+        existing_stages = await ConfigurationTaskStageDao.list_version_stages(db, version_id_int)
+        existing_by_key = {row.stage_key: row for row in existing_stages}
+        if len(ordered_stage_keys) != len(existing_stages) or set(ordered_stage_keys) != set(existing_by_key):
+            return cls._fail("阶段顺序列表与当前阶段不一致，请刷新后重试")
+
+        rows = []
+        for order, stage_key in enumerate(ordered_stage_keys, start=1):
+            row = existing_by_key[stage_key]
+            stage_dict = {
+                key: value
+                for key, value in row.__dict__.items()
+                if not key.startswith("_") and key != "stage_id"
+            }
+            stage_dict["stage_order"] = order
+            rows.append(stage_dict)
+        await ConfigurationTaskStageDao.replace_version_stages(db, version_id_int, rows)
+        await db.commit()
+        logger.info(f"版本阶段顺序已调整: version_id={version_id_int}, keys={ordered_stage_keys}, operator={operator}")
+        refreshed = await ConfigurationTaskStageDao.list_version_stages(db, version_id_int)
+        return ConfigurationTaskServiceResult(
+            True,
+            "阶段顺序已保存",
+            [ConfigurationTaskStageService.to_stage_def_model(row) for row in refreshed],
+        )

@@ -43,6 +43,18 @@
                     style="width: 150px"
                     disabled
                 />
+                <el-button
+                    link
+                    icon="Top"
+                    :disabled="!editable || index === 0"
+                    @click="moveStage(index, -1)"
+                />
+                <el-button
+                    link
+                    icon="Bottom"
+                    :disabled="!editable || index === stages.length - 1"
+                    @click="moveStage(index, 1)"
+                />
                 <el-button link type="danger" icon="Delete" @click="stages.splice(index, 1)" :disabled="!editable" />
             </div>
             <el-form label-width="110px" size="small" class="stage-policy-form">
@@ -127,22 +139,110 @@
                 </el-row>
             </el-form>
         </div>
-        <el-button icon="Plus" @click="addStage" :disabled="!editable">添加阶段</el-button>
+        <div class="stage-actions">
+            <el-button icon="Plus" @click="addStage" :disabled="!editable">添加阶段</el-button>
+            <el-button icon="VideoCamera" @click="appendDialogVisible = true" :disabled="!editable">从录制追加</el-button>
+        </div>
         <template #footer>
             <el-button @click="visible = false">取消</el-button>
             <el-button type="primary" :loading="saving" :disabled="!editable" @click="save">保存切分</el-button>
         </template>
+
+        <!-- 从录制追加：选一条录制会话追加为版本末尾的新阶段，立即生效无需再点保存切分 -->
+        <el-dialog v-model="appendDialogVisible" title="从录制追加阶段" width="640px" append-to-body>
+            <el-alert
+                title="追加会把所选录制的步骤拼接到版本步骤末尾，并立即生成一个新阶段（顺序在最后）；追加成功后无需再点“保存切分”。"
+                type="info"
+                :closable="false"
+                class="mb8"
+            />
+            <el-form label-width="130px">
+                <el-form-item label="录制记录" required>
+                    <el-select
+                        v-model="appendForm.recordingId"
+                        placeholder="输入名称搜索或下拉选择录制记录"
+                        filterable
+                        remote
+                        :remote-method="searchRecordings"
+                        :loading="recordingsLoading"
+                        style="width: 100%"
+                    >
+                        <el-option
+                            v-for="item in recordingOptions"
+                            :key="item.recordingId"
+                            :label="recordingLabel(item)"
+                            :value="String(item.recordingId)"
+                        >
+                            <span>{{ recordingLabel(item) }}</span>
+                            <span class="recording-status">{{ statusLabel(item.status) }}</span>
+                        </el-option>
+                    </el-select>
+                </el-form-item>
+                <el-form-item label="阶段标识" required>
+                    <el-input v-model="appendForm.stageKey" placeholder="版本内唯一，如 logout" style="width: 240px" />
+                </el-form-item>
+                <el-form-item label="阶段名称">
+                    <el-input v-model="appendForm.stageName" placeholder="可选，默认用阶段标识" style="width: 240px" />
+                </el-form-item>
+                <el-form-item label="阶段模式">
+                    <el-select v-model="appendForm.mode" style="width: 240px">
+                        <el-option label="READ（查询）" value="READ" />
+                        <el-option label="PREPARE_WRITE（写前准备）" value="PREPARE_WRITE" />
+                        <el-option label="WRITE（写入，需审批）" value="WRITE" />
+                        <el-option label="VERIFY（校验）" value="VERIFY" />
+                    </el-select>
+                </el-form-item>
+                <el-form-item>
+                    <template #label>
+                        <span class="form-label-with-help">
+                            变量标记
+                            <PromptButton
+                                title="变量标记怎么填写"
+                                width="460"
+                                placement="top-start"
+                                class="field-help"
+                            >
+                                <div>格式为“本段步骤数组索引 → 变量名”，索引从 0 开始：第 1 步写 <code>0</code>。</div>
+                                <div>例如 <code>{"0": "store.id"}</code> 会把第 1 步的 <code>fill</code> 或 <code>select_option</code> 输入值替换为 <code>${store.id}</code> 占位符。</div>
+                            </PromptButton>
+                        </span>
+                    </template>
+                    <el-input
+                        v-model="appendForm.variablesText"
+                        type="textarea"
+                        :rows="3"
+                        placeholder='段内变量标记，如 {"0": "store.id"}（索引从 0 开始，只作用于本次追加的步骤）'
+                    />
+                </el-form-item>
+                <el-form-item label="上传fileKey标记">
+                    <el-input
+                        v-model="appendForm.fileKeysText"
+                        type="textarea"
+                        :rows="2"
+                        placeholder='段内 fileKey 标记，如 {"3": "price_tag"}（只作用于本次追加的上传步骤）'
+                    />
+                </el-form-item>
+            </el-form>
+            <template #footer>
+                <el-button @click="appendDialogVisible = false">取消</el-button>
+                <el-button type="primary" :loading="appending" @click="appendRecording">追加</el-button>
+            </template>
+        </el-dialog>
     </el-dialog>
 </template>
 
 <script setup name="ConfigStageEditor">
-import { ref, watch, computed } from "vue";
+import { ref, reactive, watch, computed } from "vue";
 import { ElMessage } from "element-plus";
 import {
     listVersionStages,
     saveVersionStages,
-    getCredentialMappings
+    getCredentialMappings,
+    appendRecordingStage,
+    getVersion
 } from "@/api/hrm/configuration_task";
+import { listWebRecording } from "@/api/hrm/web_case.js";
+import PromptButton from "@/components/PromptButton/index.vue";
 
 const props = defineProps({ modelValue: Boolean, version: Object });
 const emit = defineEmits(["update:modelValue"]);
@@ -300,6 +400,126 @@ function addStage() {
     });
 }
 
+// 上移/下移阶段：交换数组元素即可，保存时按当前数组顺序提交 stageOrder。
+function moveStage(index, delta) {
+    const target = index + delta;
+    if (target < 0 || target >= stages.value.length) return;
+    const list = stages.value;
+    [list[index], list[target]] = [list[target], list[index]];
+}
+
+// ---------- 从录制追加阶段 ----------
+const appendDialogVisible = ref(false);
+const appending = ref(false);
+const appendForm = reactive({ recordingId: "", stageKey: "", stageName: "", mode: "READ", variablesText: "", fileKeysText: "" });
+const recordingOptions = ref([]);
+const recordingsLoading = ref(false);
+
+// 录制状态枚举：与 Web 用例录制页一致（1 草稿 / 2 录制中 / 3 已完成 / 4 失败 / 5 已停止）。
+const RECORDING_STATUS = { 1: "草稿", 2: "录制中", 3: "已完成", 4: "失败", 5: "已停止" };
+
+function statusLabel(status) {
+    return RECORDING_STATUS[status] || `状态${status ?? "-"}`;
+}
+
+function recordingLabel(item) {
+    const name = item.sessionName || `录制记录 ${item.recordingId}`;
+    return `${name} (#${item.recordingId})`;
+}
+
+// 远程搜索录制记录：只回传已结束的会话（草稿/录制中没有可转换的完整步骤）。
+async function searchRecordings(keyword) {
+    recordingsLoading.value = true;
+    try {
+        const res = await listWebRecording({
+            sessionName: keyword || undefined,
+            pageNum: 1,
+            pageSize: 50,
+            isPage: false
+        });
+        const rows = Array.isArray(res.data) ? res.data : res.rows || [];
+        recordingOptions.value = rows.filter((row) => row.status !== 1 && row.status !== 2);
+    } catch (e) {
+        recordingOptions.value = [];
+        ElMessage.error(e.message || "录制记录查询失败");
+    } finally {
+        recordingsLoading.value = false;
+    }
+}
+
+watch(appendDialogVisible, (opened) => {
+    if (opened) searchRecordings("");
+});
+
+// 与 ConvertDialog 相同的标记 JSON 解析；失败提示并返回 null。
+function parseMarks(text, label) {
+    if (!text || !text.trim()) return {};
+    try {
+        const parsed = JSON.parse(text);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            ElMessage.warning(`${label}必须是 JSON 对象`);
+            return null;
+        }
+        return parsed;
+    } catch {
+        ElMessage.warning(`${label}必须是合法 JSON 对象`);
+        return null;
+    }
+}
+
+async function appendRecording() {
+    if (!props.version) return;
+    if (!appendForm.recordingId) {
+        ElMessage.warning("请选择录制记录");
+        return;
+    }
+    if (!appendForm.stageKey.trim()) {
+        ElMessage.warning("请填写阶段标识");
+        return;
+    }
+    const markVariables = parseMarks(appendForm.variablesText, "变量标记");
+    if (markVariables === null) return;
+    const uploadFileKeys = parseMarks(appendForm.fileKeysText, "fileKey 标记");
+    if (uploadFileKeys === null) return;
+    appending.value = true;
+    try {
+        await appendRecordingStage(props.version.versionId, {
+            recordingId: appendForm.recordingId,
+            stageKey: appendForm.stageKey.trim(),
+            stageName: appendForm.stageName.trim(),
+            mode: appendForm.mode,
+            markVariables,
+            uploadFileKeys
+        });
+        ElMessage.success("录制已追加为新阶段");
+        appendDialogVisible.value = false;
+        // 追加已直接落库（步骤+阶段一个事务），重新拉取阶段与版本详情保持本地状态一致。
+        Object.assign(appendForm, { recordingId: "", stageKey: "", stageName: "", mode: "READ", variablesText: "", fileKeysText: "" });
+        const [stageRes] = await Promise.all([
+            listVersionStages(props.version.versionId),
+            refreshVersionSteps()
+        ]);
+        stages.value = (stageRes.data || []).map(stageFromResponse);
+    } catch (e) {
+        ElMessage.error(e.message || "追加失败");
+    } finally {
+        appending.value = false;
+    }
+}
+
+// 追加会改变版本步骤列表，重新拉取版本详情并原位更新 props.version 的 steps，
+// 保证步骤下拉与索引展示跟落库结果一致（不触发父组件整表刷新）。
+async function refreshVersionSteps() {
+    try {
+        const res = await getVersion(props.version.versionId);
+        if (props.version && res.data) {
+            props.version.steps = Array.isArray(res.data.steps) ? res.data.steps : [];
+        }
+    } catch {
+        // 步骤刷新失败不影响阶段列表刷新；下一次打开弹窗会拿到最新版本数据。
+    }
+}
+
 function parseStrings(text) {
     return normalizeStringArray((text || "").split(","));
 }
@@ -400,6 +620,10 @@ async function save() {
     border: 1px solid var(--el-border-color-light);
     border-radius: 4px;
 }
+.stage-actions {
+    display: flex;
+    gap: 8px;
+}
 .stage-row {
     display: flex;
     gap: 8px;
@@ -414,5 +638,21 @@ async function save() {
     color: var(--el-color-warning);
     line-height: 1.5;
     font-size: 12px;
+}
+.form-label-with-help {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+.field-help {
+    vertical-align: middle;
+}
+.recording-status {
+    float: right;
+    color: var(--el-text-color-secondary);
+    font-size: 12px;
+}
+.mb8 {
+    margin-bottom: 8px;
 }
 </style>
