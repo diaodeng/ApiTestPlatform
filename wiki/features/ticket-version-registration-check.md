@@ -24,7 +24,7 @@
 ### wiki 链接解析
 
 - 配置的 `spaceUrl` 支持 `/wiki/<token>` 分享链接和 `/base/<token>` 直链。
-- wiki 链接调 `GET /wiki/v2/spaces_nodes/<token>?obj_type=bitable` 换 `obj_token` 作为 `app_token`；base 直链 token 即 `app_token`。
+- wiki 链接调 `GET /wiki/v2/spaces/get_node?token=<token>&obj_type=bitable` 换 `obj_token` 作为 `app_token`；base 直链 token 即 `app_token`。
 - 解析失败不抛异常中断任务，包装为 skipReason 返回（定时任务不算失败）。
 
 ### 登记索引构建（build_registered_index）

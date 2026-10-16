@@ -97,8 +97,8 @@ class TicketVersionRegistrationCheckService:
         response_data = TicketSyncNotifyService.request_feishu_json(
             method="GET",
             url=(
-                f"{TicketSyncNotifyService.FEISHU_BASE_URL}/wiki/v2/spaces_nodes/"
-                f"{wiki_token}?obj_type=bitable"
+                f"{TicketSyncNotifyService.FEISHU_BASE_URL}/wiki/v2/spaces/get_node"
+                f"?token={wiki_token}&obj_type=bitable"
             ),
             tenant_access_token=token,
         )
@@ -132,8 +132,8 @@ class TicketVersionRegistrationCheckService:
         response_data = await TicketSyncNotifyService._request_feishu_json_async(
             method="GET",
             url=(
-                f"{TicketSyncNotifyService.FEISHU_BASE_URL}/wiki/v2/spaces_nodes/"
-                f"{wiki_token}?obj_type=bitable"
+                f"{TicketSyncNotifyService.FEISHU_BASE_URL}/wiki/v2/spaces/get_node"
+                f"?token={wiki_token}&obj_type=bitable"
             ),
             tenant_access_token=token,
         )
