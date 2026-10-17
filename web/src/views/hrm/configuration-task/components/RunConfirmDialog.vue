@@ -36,6 +36,25 @@
                     />
                 </el-select>
             </el-form-item>
+            <el-form-item label="浏览器">
+                <el-select v-model="form.browserName" style="width: 100%">
+                    <el-option
+                        v-for="item in browserOverrideOptions"
+                        :key="item.value"
+                        :label="item.label"
+                        :value="item.value"
+                    />
+                </el-select>
+                <HintIcon content="仅本次运行生效，不修改版本快照。目标机器未装系统浏览器（如 Chrome）时选 Chromium（客户端会自动下载内置内核）" />
+            </el-form-item>
+            <el-form-item label="无头模式">
+                <el-select v-model="form.headlessMode" style="width: 100%">
+                    <el-option label="跟随版本" value="inherit" />
+                    <el-option label="有头（显示浏览器窗口）" :value="false" />
+                    <el-option label="无头（不显示窗口）" :value="true" />
+                </el-select>
+                <HintIcon content="仅本次运行生效；无头模式在服务器/无人值守环境更稳，排障时建议有头" />
+            </el-form-item>
             <el-form-item label="手动登录">
                 <el-switch v-model="form.manualLoginEnabled" />
                 <HintIcon content="需要扫码/验证码时开启，先打开浏览器等待人工登录" />
@@ -151,6 +170,9 @@ const versionOptions = ref([]);
 const form = reactive({
     agentCode: "",
     versionNo: undefined,
+    // 浏览器/无头运行级覆盖："inherit" 表示沿用版本快照值（不传给后端）。
+    browserName: "inherit",
+    headlessMode: "inherit",
     manualLoginEnabled: false,
     manualLoginWaitSec: 120,
     timeoutSeconds: 1800,
@@ -161,6 +183,15 @@ const form = reactive({
     writebackCredentialEnabled: false,
     forceRefreshSeedState: false
 });
+
+// 浏览器覆盖选项：与录制弹窗的 browserOptions 同源语义；首项"跟随版本"不传值。
+const browserOverrideOptions = [
+    { label: "跟随版本", value: "inherit" },
+    { label: "Chromium（内置内核）", value: "chromium" },
+    { label: "Chrome（需系统已装）", value: "chrome" },
+    { label: "Microsoft Edge（需系统已装）", value: "msedge" },
+    { label: "Firefox（内置内核）", value: "firefox" }
+];
 
 // 版本下拉：列出该任务的已发布版本供选择（草稿不可运行）。
 async function loadVersions() {
@@ -189,6 +220,9 @@ async function startRun() {
         const payload = {
             agentCode: form.agentCode || undefined,
             versionNo: form.versionNo || undefined,
+            // 浏览器/无头覆盖：跟随版本时不传，后端沿用版本快照值。
+            browserName: form.browserName !== "inherit" ? form.browserName : undefined,
+            headless: form.headlessMode !== "inherit" ? form.headlessMode : undefined,
             manualLoginEnabled: form.manualLoginEnabled,
             manualLoginWaitSec: form.manualLoginWaitSec,
             timeoutSeconds: form.timeoutSeconds,

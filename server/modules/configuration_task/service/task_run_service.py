@@ -208,10 +208,17 @@ class ConfigurationTaskRunService:
         # 失败策略：stop=失败后终止（Agent 默认行为）；continue=注入 continueOnFailure
         # 让 Agent 失败后继续执行后续步骤与阶段，失败阶段照常标记失败。
         failure_strategy = model.failure_strategy or "stop"
+        # 运行级浏览器/无头覆盖：仅作用于本次运行，不回写版本快照；
+        # 未传时沿用版本值，定时任务等既有链路行为不变。
+        effective_browser_name = (model.browser_name or version.browser_name or "chromium").strip().lower()
+        effective_headless = bool(version.headless) if model.headless is None else bool(model.headless)
         now = datetime.now()
         run_params = {
-            "browserName": version.browser_name,
-            "headless": bool(version.headless),
+            "browserName": effective_browser_name,
+            "headless": effective_headless,
+            # 快照对照：版本原值保留，便于追溯本次运行是否用了运行级覆盖。
+            "versionBrowserName": version.browser_name,
+            "versionHeadless": bool(version.headless),
             "startUrl": version.start_url,
             "credentialBindingId": version.credential_binding_id or "",
             "variables": {**load_json_object(task.variables_json), **load_json_object(version.variables_json)},
@@ -600,16 +607,20 @@ class ConfigurationTaskRunService:
             if ids:
                 resource_bindings[file_key] = ids
         steps = load_json_list(version.steps_json)
+        # 浏览器/无头用 run_params 的生效值（含运行级覆盖）；run_params 在运行创建时
+        # 已冻结，这里不再直读 version.browser_name，保证下发与运行记录一致。
+        browser_name = str(run_params.get("browserName") or version.browser_name or "chromium")
+        headless = bool(run_params.get("headless", version.headless))
         case_data = {
             "caseName": f"配置任务-{task.task_name}-v{version.version_no}-run{run.task_run_id}",
             "startUrl": version.start_url,
-            "browserName": version.browser_name,
-            "headless": bool(version.headless),
+            "browserName": browser_name,
+            "headless": headless,
             "steps": steps,
         }
         runtime_options = {
-            "browserName": version.browser_name,
-            "headless": bool(version.headless),
+            "browserName": browser_name,
+            "headless": headless,
             "variables": run_params.get("variables") or {},
             "resourceBindings": resource_bindings,
             "evidencePlan": run_params.get("evidencePlan") or {"version": 1, "steps": {}, "stages": {}},

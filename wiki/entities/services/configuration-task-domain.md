@@ -156,6 +156,14 @@ DRAFT
 - `task_service.update_version` 保存 `steps_json` 后同事务调用 prune；发布校验保持兜底不变；
 - 该清理只保证阶段引用与步骤集合一致，**不保证阶段仍覆盖全部步骤**（追加内容被覆盖删除后无法凭空恢复），用户文档已提示"追加后先关编辑弹窗再重开"。
 
+### 运行级浏览器/无头覆盖（2026-10-17 起）
+
+发布版本快照不可变原则保留（浏览器/步骤不可直接改已发布版本），但"内容没变、只想换浏览器或换机器跑"的场景补了运行级覆盖口子：
+
+- `TaskRunCreateModel` 新增可选 `browser_name`（枚举校验 chromium/chrome/msedge/firefox/webkit，归一化小写）与 `headless`；不传沿用版本值，定时任务等既有链路行为不变；
+- `_prepare_run` 计算生效值冻结进 `run_params`（并保留 `versionBrowserName`/`versionHeadless` 原值对照留痕）；`_build_run_case_message` 的 caseData/runtimeOptions 改从 run_params 生效值读取，保证下发载荷与运行记录一致——**下发链路不允许再直读 version.browser_name**，这是本次唯一的行为改动点；
+- 触发背景：chrome channel 由 Playwright 按 LOCALAPPDATA→PROGRAMFILES→PROGRAMFILES(X86) 顺序找系统浏览器，目标 Agent 机器没装 Chrome 时报 `Chromium distribution 'chrome' is not found`；运行时覆盖为 chromium（内置内核自动下载）即可绕开，无需复制新版本。
+
 ## 服务边界（当前实现）
 
 当前已按职责拆分到独立文件：

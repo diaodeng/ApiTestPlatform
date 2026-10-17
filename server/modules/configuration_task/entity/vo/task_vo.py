@@ -230,6 +230,28 @@ class TaskRunCreateModel(TaskBaseModel):
     # 失败策略：stop=步骤/阶段失败后终止（后续阶段不执行）；continue=继续执行后续步骤与阶段，
     # 失败的阶段照常标记失败，运行终态按是否存在失败判定。
     failure_strategy: str = Field(default="stop", pattern="^(stop|continue)$")
+    # 运行级浏览器覆盖：空值表示沿用版本快照的 browserName，仅影响本次运行不回写版本。
+    browser_name: str | None = Field(default=None, max_length=32)
+    # 运行级无头模式覆盖：None 表示沿用版本快照的 headless。
+    headless: bool | None = None
+
+    @field_validator("browser_name", mode="before")
+    @classmethod
+    def validate_browser_name(cls, value: str | None) -> str | None:
+        """浏览器覆盖值归一化：小写去空白，空串按未传处理。"""
+        normalized = str(value or "").strip().lower()
+        return normalized or None
+
+    @field_validator("browser_name")
+    @classmethod
+    def validate_browser_name_supported(cls, value: str | None) -> str | None:
+        """浏览器覆盖值必须在 Agent 支持列表内，避免下发后被 Agent 拒绝。"""
+        if value is None:
+            return None
+        supported = {"chromium", "chrome", "msedge", "firefox", "webkit"}
+        if value not in supported:
+            raise ValueError(f"不支持的浏览器：{value}，可选值：{', '.join(sorted(supported))}")
+        return value
 
     @field_validator("agent_code", "trigger_type", mode="before")
     @classmethod
