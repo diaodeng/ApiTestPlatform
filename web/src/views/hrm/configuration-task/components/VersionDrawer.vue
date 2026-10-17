@@ -2,7 +2,7 @@
     <el-drawer
         :model-value="modelValue"
         title="版本管理"
-        size="70%"
+        size="100%"
         @update:model-value="$emit('update:modelValue', $event)"
     >
         <div v-if="task">
@@ -70,8 +70,7 @@
             <el-dialog
                 v-model="editorVisible"
                 :title="`编辑版本 v${editing?.versionNo || ''}`"
-                width="72%"
-                top="5vh"
+                fullscreen
                 destroy-on-close
                 append-to-body
                 class="version-editor-dialog"

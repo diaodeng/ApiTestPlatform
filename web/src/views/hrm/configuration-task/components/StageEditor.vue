@@ -1,5 +1,5 @@
 <template>
-    <el-dialog v-model="visible" :title="`阶段切分 v${version?.versionNo || ''}`" width="980px" append-to-body>
+    <el-dialog v-model="visible" :title="`阶段切分 v${version?.versionNo || ''}`" fullscreen append-to-body>
         <el-alert
             v-if="version && version.status !== 'DRAFT'"
             title="仅草稿版本可修改阶段切分"
@@ -149,7 +149,7 @@
         </template>
 
         <!-- 从录制追加：选一条录制会话追加为版本末尾的新阶段，立即生效无需再点保存切分 -->
-        <el-dialog v-model="appendDialogVisible" title="从录制追加阶段" width="640px" append-to-body>
+        <el-dialog v-model="appendDialogVisible" title="从录制追加阶段" fullscreen append-to-body>
             <el-alert
                 title="追加会把所选录制的步骤拼接到版本步骤末尾，并立即生成一个新阶段（顺序在最后）；追加成功后无需再点“保存切分”。"
                 type="info"

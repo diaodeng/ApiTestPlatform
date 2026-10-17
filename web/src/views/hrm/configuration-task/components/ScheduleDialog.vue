@@ -1,5 +1,5 @@
 <template>
-    <el-dialog v-model="visible" title="定时触发配置" width="520px">
+    <el-dialog v-model="visible" title="定时触发配置" fullscreen>
         <el-form label-width="130px">
             <el-form-item label="任务">
                 <span>{{ task?.taskName }}</span>

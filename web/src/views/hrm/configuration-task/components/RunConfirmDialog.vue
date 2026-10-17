@@ -1,5 +1,5 @@
 <template>
-    <el-dialog v-model="visible" title="运行配置任务" width="520px">
+    <el-dialog v-model="visible" title="运行配置任务" fullscreen>
         <el-form label-width="120px">
             <el-form-item label="任务">
                 <span>{{ task?.taskName }}</span>
