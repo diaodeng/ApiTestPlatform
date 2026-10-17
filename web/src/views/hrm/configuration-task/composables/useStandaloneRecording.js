@@ -159,6 +159,8 @@ export function useStandaloneRecording({ credentialBindingOptions } = {}) {
             const response = await startWebRecording({
                 // 不关联 Web 用例：门店配置的录制只用于转版本草稿。
                 webCaseId: undefined,
+                // 标记来源为配置任务录制，供录制记录列表按来源区分展示。
+                source: "config_task",
                 agentId: form.agentId,
                 sessionName: form.sessionName || undefined,
                 browserName: form.browserName,

@@ -157,6 +157,9 @@ class WebRecordingSessionModel(CommonDataModel):
 
     recording_id: int | str | None = None
     web_case_id: int | None = None
+    # 录制来源：web_case=用例录制（默认），config_task=配置任务录制；
+    # 仅用于列表筛选与展示，不影响录制与回放执行链路。
+    source: str = "web_case"
     agent_id: int | None = None
     agent_code: str | None = None
     session_name: str | None = None
@@ -204,6 +207,8 @@ class WebRecordingDetailModel(WebRecordingSessionModel):
 class WebRecordingSessionQueryModel(QueryModel):
     recording_id: int | str | None = None
     web_case_id: int | None = None
+    # 录制来源筛选：web_case=用例录制，config_task=配置任务录制；空=不过滤（全部）。
+    source: str | None = None
     agent_id: int | None = None
     agent_code: str | None = None
     session_name: str | None = None
@@ -223,6 +228,8 @@ class WebCaseRunRecordModel(CommonDataModel):
 
     web_case_run_id: int | str | None = None
     web_case_id: int | None = None
+    # 录制回放执行记录指向来源录制会话；用例执行记录为空。
+    recording_id: int | str | None = None
     agent_id: int | None = None
     agent_code: str | None = None
     trigger_type: str = "manual"
@@ -241,6 +248,8 @@ class WebCaseRunDetailModel(WebCaseRunRecordModel):
 class WebCaseRunRecordQueryModel(QueryModel):
     web_case_run_id: int | str | None = None
     web_case_id: int | None = None
+    # 录制回放记录筛选：按来源录制会话过滤。
+    recording_id: int | str | None = None
     agent_id: int | None = None
     agent_code: str | None = None
     trigger_type: str | None = None
@@ -274,6 +283,9 @@ class WebCaseRunRequestModel(WebJsonModel):
 
 class WebRecordingStartRequestModel(WebJsonModel):
     web_case_id: int | None = None
+    # 录制来源：web_case=用例录制（默认，Web 测试管理页），config_task=配置任务录制。
+    # 仅用于列表筛选与展示；不传时按 web_case 兼容既有调用方。
+    source: str = "web_case"
     agent_id: int | None = None
     agent_code: str | None = None
     session_name: str | None = None

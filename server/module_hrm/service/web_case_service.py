@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import uuid
@@ -1744,6 +1745,7 @@ class WebCaseService:
         return WebCaseRunDetailModel(
             webCaseRunId=run_record.web_case_run_id,
             webCaseId=run_record.web_case_id,
+            recordingId=run_record.recording_id,
             caseName=case_name,
             agentId=run_record.agent_id,
             agentCode=run_record.agent_code,
@@ -2941,6 +2943,7 @@ class WebCaseService:
         return WebRecordingDetailModel(
             recordingId=session_obj.recording_id,
             webCaseId=session_obj.web_case_id,
+            source=session_obj.source or "web_case",
             agentId=session_obj.agent_id,
             agentCode=session_obj.agent_code,
             sessionName=session_obj.session_name,
@@ -3112,12 +3115,17 @@ class WebCaseService:
         recording_options_payload = request_model.recording_options.model_dump(by_alias=True)
         if runtime_options_payload:
             recording_options_payload["runtimeOptions"] = runtime_options_payload
+        # 录制来源白名单：非法值回退 web_case（仅影响筛选展示，不影响执行链路）。
+        recording_source = (request_model.source or "").strip().lower()
+        if recording_source not in {"web_case", "config_task"}:
+            recording_source = "web_case"
         recording_session = HrmWebRecordingSession(
             session_name=session_name,
             start_url=request_model.start_url,
             browser_name=request_model.browser_name,
             headless=request_model.headless,
             web_case_id=request_model.web_case_id,
+            source=recording_source,
             agent_id=agent.agent_id,
             agent_code=agent.agent_code,
             options_json=cls._dumps(recording_options_payload),
@@ -3499,7 +3507,24 @@ class WebCaseService:
         cls,
         query_db: Session,
         request_model: WebRecordingReplayRequestModel,
+        *,
+        manager: int | None = None,
+        dept_id: int | None = None,
+        user_name: str | None = None,
     ) -> CrudResponseModel:
+        """录制回放（异步两段式）：校验并创建执行记录后立即返回，后台下发执行。
+
+        此前回放是同步长请求（等 Agent 跑完全部步骤），多步录制必然触发
+        服务端/前端超时且不留任何执行记录。现对齐用例执行与配置任务运行
+        的模式：回放记录落 hrm_web_case_run（recording_id 指向来源录制、
+        trigger_type=recording_replay），创建即返回；Agent 的
+        web_run_step/status/finished/error 事件经既有事件路由实时推进该
+        记录状态，前端到「执行记录」中查看进度与结果。
+
+        :param manager: 操作人用户 ID（数据权限）
+        :param dept_id: 操作人部门 ID（数据权限）
+        :param user_name: 操作人账号（审计字段）
+        """
         session_obj = WebCaseDao.get_recording_session(query_db, request_model.recording_id)
         if session_obj is None:
             return CrudResponseModel(is_success=False, message="录制会话不存在")
@@ -3554,7 +3579,7 @@ class WebCaseService:
             request_model.persist_context_key
             or ""
         ).strip()
-        runtime_options["stateSourceType"] = "credential" if credential_binding_id else "none"
+        runtime_options["stateSourceType"] = state_source_type
         runtime_options["persistContextEnabled"] = persist_context_enabled
         runtime_options["persistContextAutoSyncSession"] = persist_context_auto_sync_session
         runtime_options["credentialBindingId"] = credential_binding_id
@@ -3575,39 +3600,120 @@ class WebCaseService:
             or merged_runtime_overrides.get("start_url")
             or recording_detail.start_url
         )
+        browser_name = request_model.browser_name or recording_detail.browser_name
+        headless = (
+            request_model.headless
+            if request_model.headless is not None
+            else recording_detail.headless
+        )
         case_data = {
             "webCaseId": recording_detail.web_case_id or 0,
             "caseName": recording_detail.session_name or f"录制回放-{recording_detail.recording_id}",
             "startUrl": start_url,
-            "browserName": request_model.browser_name or recording_detail.browser_name,
-            "headless": request_model.headless if request_model.headless is not None else recording_detail.headless,
+            "browserName": browser_name,
+            "headless": headless,
             "steps": [step.model_dump(mode="json", by_alias=True) for step in recording_detail.steps],
         }
 
-        response = await send_message(
-            agent.agent_code,
-            {
-                "requestType": TstepTypeEnum.webui.value,
-                "command": "run_case",
-                "caseData": case_data,
-                "runtimeOptions": runtime_options,
-            },
+        # 创建回放执行记录并立即返回：状态 RUNNING，Agent 事件随后推进终态。
+        # recording_id 指向来源录制会话，trigger_type 与用例执行区分。
+        started_at = datetime.now()
+        run_record = HrmWebCaseRun(
+            web_case_id=recording_detail.web_case_id,
+            recording_id=recording_detail.recording_id,
+            agent_id=agent.agent_id,
+            agent_code=agent.agent_code,
+            trigger_type="recording_replay",
+            status=CaseRunStatus.running.value,
+            started_at=started_at,
+            result_json=cls._dumps(
+                {
+                    "recordingId": recording_detail.recording_id,
+                    "recordingSessionName": recording_detail.session_name,
+                    "replay": True,
+                }
+            ),
+            manager=manager,
+            dept_id=dept_id or -1,
+            create_by=user_name or "",
+            update_by=user_name or "",
         )
-        if response.status_code != AgentResponseEnum.SUCCESS.value:
-            return CrudResponseModel(is_success=False, message=response.message)
+        WebCaseDao.create_run_record(query_db, run_record)
+        query_db.commit()
+        run_id = run_record.web_case_run_id
 
-        success, response_result, failure_message = cls._extract_webui_run_response(response)
+        # 后台任务下发执行命令：不阻塞请求返回。Agent 事件按 webCaseRunId
+        # 回流到 handle_agent_run_event，命中本记录后实时推进状态；
+        # 下发失败时直接把记录置为失败终态（无事件可依赖）。
+        async def _dispatch_replay() -> None:
+            try:
+                response = await send_message(
+                    agent.agent_code,
+                    {
+                        "requestType": TstepTypeEnum.webui.value,
+                        "command": "run_case",
+                        "webCaseRunId": run_id,
+                        "caseData": case_data,
+                        "runtimeOptions": runtime_options,
+                    },
+                    timeout_seconds=None,
+                )
+                if response.status_code != AgentResponseEnum.SUCCESS.value:
+                    cls._fail_replay_run_in_new_session(
+                        run_id,
+                        response.message or "回放下发失败",
+                        agent.agent_code,
+                    )
+            except Exception as exc:  # noqa: BLE001 下发异常同样收敛为终态
+                logger.warning(f"录制回放下发异常: run_id={run_id}, error={exc}")
+                cls._fail_replay_run_in_new_session(run_id, str(exc) or "回放下发异常", agent.agent_code)
+
+        asyncio.create_task(_dispatch_replay())
+
         return CrudResponseModel(
-            is_success=success,
-            message="回放完成" if success else (failure_message or "回放失败"),
+            is_success=True,
+            message="回放已开始，请到执行记录中查看进度与结果",
             result={
+                "webCaseRunId": str(run_id),
                 "recordingId": recording_detail.recording_id,
                 "sessionName": recording_detail.session_name,
-                "status": "passed" if success else "failed",
-                "result": response_result,
-                "errorMessage": None if success else failure_message,
+                "status": "running",
+                "async": True,
             },
         )
+
+    @classmethod
+    def _fail_replay_run_in_new_session(
+        cls, run_id: int, error_message: str, agent_code: str
+    ) -> None:
+        """回放下发失败时用独立会话把执行记录置为失败终态。
+
+        后台任务中请求会话已不可用，必须自建会话；仅在记录仍处于
+        RUNNING 时写入，避免覆盖事件已写入的终态。
+        """
+        from config.database import SessionLocal
+
+        try:
+            with SessionLocal() as db:
+                run_record = WebCaseDao.get_run_record(db, run_id)
+                if run_record is None or int(run_record.status or 0) != CaseRunStatus.running.value:
+                    return
+                now = datetime.now()
+                started_at = run_record.started_at or now
+                WebCaseDao.update_run_record(
+                    db,
+                    run_id,
+                    {
+                        "status": CaseRunStatus.failed.value,
+                        "error_message": error_message,
+                        "ended_at": now,
+                        "duration_ms": max(0, int((now - started_at).total_seconds() * 1000)),
+                        "update_time": now,
+                    },
+                )
+                db.commit()
+        except Exception as exc:  # noqa: BLE001 收敛失败只记日志
+            logger.warning(f"回放执行记录失败终态写入异常: run_id={run_id}, error={exc}")
 
     @classmethod
     def list_run_record_services(
@@ -3622,7 +3728,11 @@ class WebCaseService:
         run_record = WebCaseDao.get_run_record(query_db, web_case_run_id)
         if run_record is None:
             return None
-        web_case = WebCaseDao.get_web_case_by_id(query_db, run_record.web_case_id)
+        web_case = (
+            WebCaseDao.get_web_case_by_id(query_db, run_record.web_case_id)
+            if run_record.web_case_id
+            else None
+        )
         return cls._build_run_record_model(
             run_record,
             case_name=web_case.case_name if web_case else None,
@@ -3842,14 +3952,16 @@ class WebCaseService:
                 "update_time": datetime.now(),
             },
         )
-        cls._apply_locator_learning_to_case(
-            query_db,
-            detail,
-            response_result,
-            user_name=user_name,
-        )
-        if success:
-            cls._record_element_candidates(query_db, detail, response_result, manager, dept_id, user_name)
+        # 定位回学与元素候选记录仅对关联了用例的执行生效；录制回放记录无用例时跳过。
+        if detail is not None:
+            cls._apply_locator_learning_to_case(
+                query_db,
+                detail,
+                response_result,
+                user_name=user_name,
+            )
+            if success:
+                cls._record_element_candidates(query_db, detail, response_result, manager, dept_id, user_name)
         query_db.commit()
 
         return CrudResponseModel(
@@ -3934,7 +4046,11 @@ class WebCaseService:
                 "update_time": datetime.now(),
             },
         )
-        detail = cls.web_case_detail_services(query_db, run_record.web_case_id)
+        detail = (
+            cls.web_case_detail_services(query_db, run_record.web_case_id)
+            if run_record.web_case_id
+            else None
+        )
         if detail is not None:
             cls._apply_locator_learning_to_case(
                 query_db,
@@ -4471,7 +4587,9 @@ class WebCaseService:
             started_at = run_record.started_at or now
             update_data["duration_ms"] = max(0, int((now - started_at).total_seconds() * 1000))
             WebCaseDao.update_run_record(query_db, run_id_int, update_data)
-            if run_success and run_record.web_case_id:
+            # web_run_error 即执行失败，失败事件不做定位回学（学习发生在成功路径）；
+            # web_case_id 判空兼容录制回放记录（回放记录可能没有关联用例）。
+            if run_record.web_case_id:
                 detail = cls.web_case_detail_services(query_db, int(run_record.web_case_id))
                 if detail is not None:
                     cls._apply_locator_learning_to_case(

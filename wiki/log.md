@@ -3,10 +3,28 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-10-14
+updated: 2026-10-17
 ---
 
 # 操作日志
+
+## [2026-10-17] FEAT | 录制回放异步化：回放执行记录落库（二期）
+
+- 触发：一期方案中批准的二期——回放是同步长请求（多步必超时、失败无提示、无执行留档），改造为对齐用例执行与配置任务运行的异步模式。
+- 后端：`hrm_web_case_run` 加 `recording_id` 列+索引、`web_case_id` 改可空（迁移 SQL `20261017_web_case_run_recording_replay.sql` 需手动执行）；`replay_recording_services` 重写为两段式——创建 `trigger_type=recording_replay` 执行记录即返回 `webCaseRunId`，`asyncio.create_task` 后台下发给 Agent（timeout_seconds=None），下发失败经 `_fail_replay_run_in_new_session`（独立 SessionLocal）收敛失败终态且仅 RUNNING 时写；事件按 webCaseRunId 经既有路由回退 Web 用例链路 `handle_agent_run_event` 推进。
+- 顺带修复：`web_run_error` 分支引用未定义变量 `run_success`（HEAD 既有 bug，error 事件到达即 UnboundLocalError）；同步链路定位回学/元素候选对 `detail` 判空（回放无用例时安全）；stop/cancel、详情查询对回放记录天然兼容已核实。
+- 前端：回放弹窗提交后提示"已开始"并关闭（不再同步等结果），公共弹窗加 `replay-started` 事件；执行记录 RunTab 对回放记录显示录制会话名+「录制回放」触发标签，结果载荷兼容列表行 `resultJson` 字符串与详情行 `result` 对象双形态；useRecordingManager 注入 refreshRunTab 联动刷新。
+- 验证：test_web_recording_replay_async.py 5 用例通过（DO 可空/recording_id 与 trigger_type 筛选/脏参数兜底）；ruff 对比 stash 基线无新增（F821 由 17 降 16 即修掉的 run_success）；vite build 通过。
+- 文档：web_case_use.md（6.4 回放改异步、FAQ 7）、configuration-task.md（回放异步说明）、changelog/2026-10-17-recording-replay-async.md。
+- 坑：查询 VO `@as_query` + alias_generator=to_camel 且未开 populate_by_name，测试构造必须用 camelCase 别名（recordingId/triggerType），snake_case 会被静默置 None。
+
+## [2026-10-17] FEAT | 录制来源区分（source 列）与公共录制组件抽取（一期）
+
+- 触发：用户指出用例录制与配置任务录制混在同一录制记录表且无法区分，批准"同表加 source 字段 + 公共组件 + 默认按来源收敛"的一期方案（回放落库异步化留二期）。
+- 后端：`hrm_web_recording_session` 加 `source` 列（web_case/config_task 白名单，两端归一、非法值兜底不过滤）；启动链路写入、查询链路筛选；迁移 SQL `20261017_web_recording_source.sql`（已有环境需手动执行）。
+- 前端：新建 `components/web-recording/` 四件套（Table/DetailDrawer/ReplayDialog/useDetail）+ recordingSource.js 枚举；`RecordingTab` 改薄壳复用公共表格并插槽注入用例专属动作（expose/emit 契约不变）；配置任务页新增「录制记录」Tab（默认 config_task、无用例列）+ 公共详情抽屉与回放弹窗；转模板/追加阶段下拉默认只列配置录制、加「包含用例录制」开关（选项带 [用例] 后缀）。
+- 验证：test_web_recording_source.py 5 用例 + 既有 recording/run 套件 25 用例通过；vite build 通过；SQLite 验证 DAO 白名单过滤与脏参数兜底。dev 库不可达未执行迁移 SQL。
+- 文档：configuration-task.md（录制来源区分）、web_case_use.md（10.1.1）、changelog/2026-10-17-recording-source-and-shared-components.md、configuration-task-domain.md（来源区分约束）。
 
 ## [2026-10-14] FEAT | 抓包页断点拦截开关外移到工具栏（快速启停）
 

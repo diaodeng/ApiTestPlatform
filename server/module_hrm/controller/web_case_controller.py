@@ -705,9 +705,16 @@ async def replay_recording(
     request: Request,
     replay_request: WebRecordingReplayRequestModel,
     query_db: Session = Depends(get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     try:
-        result = await WebCaseService.replay_recording_services(query_db, replay_request)
+        result = await WebCaseService.replay_recording_services(
+            query_db,
+            replay_request,
+            manager=current_user.user.user_id,
+            dept_id=current_user.user.dept_id,
+            user_name=current_user.user.user_name,
+        )
         if result.is_success:
             return ResponseUtil.success(msg=result.message, data=result.result)
         return ResponseUtil.failure(msg=result.message, data=result.result)

@@ -99,11 +99,17 @@
                 width="170"
             />
             <el-table-column label="用例名称" min-width="220">
-                <template #default="scope">{{
-                    getCaseName(scope.row.webCaseId) ||
-                    scope.row.webCaseId ||
-                    "-"
-                }}</template>
+                <template #default="scope">
+                    <!-- 录制回放记录没有关联用例：展示录制会话名（result.recordingSessionName） -->
+                    <template
+                        v-if="isRecordingReplayRow(scope.row)"
+                    >{{ getRecordingReplayLabel(scope.row) }}</template>
+                    <template v-else>{{
+                        getCaseName(scope.row.webCaseId) ||
+                        scope.row.webCaseId ||
+                        "-"
+                    }}</template>
+                </template>
             </el-table-column>
             <el-table-column
                 label="Agent"
@@ -111,7 +117,17 @@
                 min-width="160"
                 show-overflow-tooltip
             />
-            <el-table-column label="触发方式" prop="triggerType" width="110" />
+            <el-table-column label="触发方式" width="110">
+                <template #default="scope">
+                    <el-tag
+                        v-if="isRecordingReplayRow(scope.row)"
+                        type="warning"
+                        size="small"
+                        >录制回放</el-tag
+                    >
+                    <span v-else>{{ scope.row.triggerType || "-" }}</span>
+                </template>
+            </el-table-column>
             <el-table-column label="状态" width="100">
                 <template #default="scope">
                     <el-tag :type="getRunStatusMeta(scope.row.status).type">{{
@@ -297,7 +313,9 @@ function getRunRowFailureReason(row) {
     const direct = `${row?.errorMessage ?? ""}`.trim();
     if (direct) return direct;
 
-    const steps = Array.isArray(row?.result?.steps) ? row.result.steps : [];
+    const steps = Array.isArray(getRunResultPayload(row)?.steps)
+        ? getRunResultPayload(row).steps
+        : [];
     const failedStep = steps.find(
         (item) =>
             item &&
@@ -332,12 +350,56 @@ function getRunRowFailureReason(row) {
 }
 
 /**
+ * 判断执行记录是否为录制回放记录。
+ * 录制回放记录的特征：recordingId 非空 或 triggerType=recording_replay。
+ * @param {Record<string, any>} row 执行记录
+ * @returns {boolean} 是否录制回放
+ */
+function isRecordingReplayRow(row) {
+    return (
+        Boolean(normalizeIdValue(row?.recordingId)) ||
+        `${row?.triggerType ?? ""}`.trim().toLowerCase() === "recording_replay"
+    );
+}
+
+/**
+ * 获取执行记录的结果载荷（兼容列表行 resultJson 字符串与详情行 result 对象）。
+ * @param {Record<string, any>} row 执行记录
+ * @returns {Record<string, any>} 结果对象
+ */
+function getRunResultPayload(row) {
+    if (row?.result && typeof row.result === "object") return row.result;
+    const raw = row?.resultJson;
+    if (typeof raw === "string" && raw.startsWith("{")) {
+        try {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === "object") return parsed;
+        } catch {
+            return {};
+        }
+    }
+    return {};
+}
+
+/**
+ * 获取录制回放记录的展示名称（录制会话名）。
+ * @param {Record<string, any>} row 执行记录
+ * @returns {string} 展示名称
+ */
+function getRecordingReplayLabel(row) {
+    const sessionName = `${getRunResultPayload(row)?.recordingSessionName ?? ""}`.trim();
+    if (sessionName) return `回放：${sessionName}`;
+    const recordingId = normalizeIdValue(row?.recordingId);
+    return recordingId ? `回放：录制 ${recordingId}` : "录制回放";
+}
+
+/**
  * 判断执行记录是否处于等待手动确认状态。
  * @param {Record<string, any>} row 执行记录
  * @returns {boolean} 是否等待确认
  */
 function isRunWaitingManualConfirm(row) {
-    const resultPayload = row?.result || {};
+    const resultPayload = getRunResultPayload(row);
     if (resultPayload.awaitingManualConfirm === true) return true;
 
     const directGate = resultPayload.manualLoginGate || null;

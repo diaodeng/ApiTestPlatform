@@ -14,6 +14,33 @@
             <el-tab-pane label="运行记录" name="runs">
                 <RunRecordTab ref="runTabRef" @open-detail="openRunDetailDialog" />
             </el-tab-pane>
+            <el-tab-pane label="录制记录" name="recordings">
+                <!-- 公共录制记录组件：默认只看配置任务录制，可切换查看用例录制；
+                     动作只保留通用项（查看/删除/停止/回放），用例专属动作不出现 -->
+                <WebRecordingTable
+                    ref="recordingTabRef"
+                    default-source="config_task"
+                    :show-case-filter="false"
+                    :show-case-column="false"
+                    :show-new-button="true"
+                    :action-column-width="260"
+                    @open-recording-dialog="recordingDialogVisible = true"
+                    @open-detail="openRecordingDetail"
+                    @deleted="handleRecordingsDeleted"
+                >
+                    <template #extra-actions="{ row }">
+                        <el-button
+                            link
+                            type="success"
+                            icon="VideoPlay"
+                            :disabled="![3, 4, 5].includes(Number(row.status))"
+                            @click="openRecordingReplay(row)"
+                            v-hasPermi="['hrm:webCase:run']"
+                            >回放</el-button
+                        >
+                    </template>
+                </WebRecordingTable>
+            </el-tab-pane>
         </el-tabs>
 
         <!-- 版本管理抽屉 -->
@@ -51,6 +78,21 @@
             :credential-options="credentialOptions"
         />
 
+        <!-- 录制详情抽屉：与 Web 测试管理共用同一详情接口 -->
+        <WebRecordingDetailDrawer
+            v-model="recordingDetailVisible"
+            :recording-id="currentRecordingId"
+        />
+
+        <!-- 录制回放弹窗：与 Web 测试管理共用同一回放接口；提交成功后刷新录制记录列表 -->
+        <WebRecordingReplayDialog
+            v-model="recordingReplayVisible"
+            :recording="currentRecording"
+            :agent-options="recordingAgentOptions"
+            :web-credential-binding-options="credentialOptions"
+            @replay-started="handleReplayStarted"
+        />
+
         <!-- 运行详情抽屉 -->
         <RunDetailDrawer
             v-model="runDetailVisible"
@@ -69,11 +111,15 @@ import ScheduleDialog from "./components/ScheduleDialog.vue";
 import ConvertDialog from "./components/ConvertDialog.vue";
 import RecordingDialog from "./components/RecordingDialog.vue";
 import RunDetailDrawer from "./components/RunDetailDrawer.vue";
+import WebRecordingTable from "@/components/web-recording/WebRecordingTable.vue";
+import WebRecordingDetailDrawer from "@/components/web-recording/WebRecordingDetailDrawer.vue";
+import WebRecordingReplayDialog from "@/components/web-recording/WebRecordingReplayDialog.vue";
 import { listAgentsForRecording, listWebCredentialOptions } from "./composables/recordingOptions.js";
 
 const activeTab = ref("tasks");
 const taskTabRef = ref();
 const runTabRef = ref();
+const recordingTabRef = ref();
 
 const versionDrawerVisible = ref(false);
 const runDialogVisible = ref(false);
@@ -88,6 +134,12 @@ const currentRunId = ref("");
 const recordingAgentOptions = ref([]);
 const credentialOptions = ref([]);
 
+// 录制详情抽屉与回放弹窗状态（配置任务页录制记录 Tab 专用）。
+const recordingDetailVisible = ref(false);
+const currentRecordingId = ref(undefined);
+const recordingReplayVisible = ref(false);
+const currentRecording = ref(null);
+
 onMounted(() => {
     listAgentsForRecording()
         .then((rows) => (recordingAgentOptions.value = rows))
@@ -96,6 +148,49 @@ onMounted(() => {
         .then((rows) => (credentialOptions.value = rows))
         .catch(() => (credentialOptions.value = []));
 });
+
+/**
+ * 打开录制详情抽屉。
+ * @param {Record<string, any>} row 录制记录行
+ * @returns {void}
+ */
+function openRecordingDetail(row) {
+    currentRecordingId.value = row?.recordingId;
+    recordingDetailVisible.value = true;
+}
+
+/**
+ * 打开录制回放弹窗。
+ * @param {Record<string, any>} row 录制记录行
+ * @returns {void}
+ */
+function openRecordingReplay(row) {
+    currentRecording.value = row;
+    recordingReplayVisible.value = true;
+}
+
+/**
+ * 回放提交成功后刷新录制记录列表（回放本身异步执行，执行记录在 Web 测试管理页查看）。
+ * @returns {void}
+ */
+function handleReplayStarted() {
+    recordingTabRef.value?.getRecordingList?.();
+}
+
+/**
+ * 录制记录删除后无需额外联动；预留给详情/回放状态清理。
+ * @param {Array<string>} ids 被删除的录制 ID
+ * @returns {void}
+ */
+function handleRecordingsDeleted(ids) {
+    if (
+        currentRecordingId.value &&
+        ids?.includes(`${currentRecordingId.value}`)
+    ) {
+        recordingDetailVisible.value = false;
+        currentRecordingId.value = undefined;
+    }
+}
 
 function openVersionDialog(task) {
     currentTask.value = task;

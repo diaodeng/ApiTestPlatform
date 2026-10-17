@@ -26,7 +26,7 @@
                 <el-form-item label="录制记录" required>
                     <el-select
                         v-model="form.recordingId"
-                        placeholder="输入名称搜索或下拉选择录制记录"
+                        :placeholder="includeCaseRecordings ? '输入名称搜索或下拉选择录制记录（含用例录制）' : '输入名称搜索或下拉选择配置录制'"
                         filterable
                         remote
                         :remote-method="searchRecordings"
@@ -43,6 +43,9 @@
                             <span class="recording-status">{{ statusLabel(item.status) }}</span>
                         </el-option>
                     </el-select>
+                </el-form-item>
+                <el-form-item>
+                    <el-checkbox v-model="includeCaseRecordings">包含用例录制</el-checkbox>
                 </el-form-item>
                 <el-form-item>
                     <template #label>
@@ -211,6 +214,8 @@ const visible = computed({
     set: (value) => emit("update:modelValue", value)
 });
 const converting = ref(false);
+// 是否在录制下拉中包含用例录制：默认关闭（只看配置任务录制）。
+const includeCaseRecordings = ref(false);
 // 录制模式：single 沿用旧的单段形态；segmented 为分段拼接 + 自动阶段。
 const segmentedMode = ref("single");
 const form = reactive({ recordingId: "" });
@@ -237,7 +242,9 @@ function statusLabel(status) {
 // 下拉展示文案：名称优先，带 ID 和起始地址，方便在多条同名记录间区分。
 function recordingLabel(item) {
     const name = item.sessionName || `录制记录 ${item.recordingId}`;
-    return `${name} (#${item.recordingId})`;
+    // 包含用例录制时在选项文本上标注来源，避免混选时误判
+    const sourceTag = `${item.source || "web_case"}` === "config_task" ? "" : " [用例]";
+    return `${name} (#${item.recordingId})${sourceTag}`;
 }
 
 function createSegment() {
@@ -265,11 +272,14 @@ function moveSegment(index, delta) {
 
 // 远程搜索录制记录：按会话名称模糊匹配；关键字为空时拉取最近记录。
 // 只回传已完成/已停止/失败的历史会话，草稿和录制中的会话没有可转换的完整步骤。
+// 来源收敛：默认只看配置任务录制，勾选"包含用例录制"后放开全部来源——
+// 引用一段通用的用例录制做模板是合法场景，默认收敛只是减少误选。
 async function searchRecordings(keyword) {
     recordingsLoading.value = true;
     try {
         const res = await listWebRecording({
             sessionName: keyword || undefined,
+            source: includeCaseRecordings.value ? undefined : "config_task",
             pageNum: 1,
             pageSize: 50,
             isPage: false
@@ -283,6 +293,9 @@ async function searchRecordings(keyword) {
         recordingsLoading.value = false;
     }
 }
+
+// 切换来源范围后重新搜索，已选项不在新范围内时保留值不强制清空（提交时后端仍会校验）。
+watch(includeCaseRecordings, () => searchRecordings(""));
 
 watch(
     () => props.modelValue,

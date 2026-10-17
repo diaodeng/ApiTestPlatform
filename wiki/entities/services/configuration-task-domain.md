@@ -127,6 +127,16 @@ DRAFT
 
 首期采用人工参数化，不要求系统自动识别所有变量。录制数据、操作模板、配置任务版本和运行实例分别保存，避免一次临时录制污染已发布任务。
 
+### 录制来源区分（2026-10-17 起）
+
+`HrmWebRecordingSession` 新增 `source` 列（`web_case`=用例录制 / `config_task`=配置任务录制），显式区分两类录制，替代此前"web_case_id 是否为空"的不可靠猜测。约束：
+
+- source 只用于列表筛选与展示，不参与转换/回放/凭证回写任何执行链路；转换接口不校验来源；
+- 写入与查询两端均按白名单归一，非法值兜底为 `web_case`/不过滤；
+- 前端录制列表/详情/回放抽为公共组件（`web/src/components/web-recording/`），配置任务页新增「录制记录」Tab（默认只看配置录制），转模板与追加阶段下拉默认只列配置录制，勾选「包含用例录制」放开（引用通用用例录制是合法场景）。
+
+迁移：已有环境需执行 `server/sql/20261017_web_recording_source.sql` 补列（未补列前列表接口传 source 筛选会报 Unknown column，不传不受影响）。
+
 ### 分段录制转换（2026-10-16 起）
 
 长流程支持按阶段分段录制：`POST /configuration-tasks/templates/from-recording` 的请求体除单段 `recordingId` 外，支持 `recordings` 数组（最多 20 段），每段声明 `recordingId/stageKey/stageName/mode/markVariables/uploadFileKeys`（段内索引从 0 开始）。转换语义：

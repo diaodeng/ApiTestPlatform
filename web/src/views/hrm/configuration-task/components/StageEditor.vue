@@ -160,7 +160,7 @@
                 <el-form-item label="录制记录" required>
                     <el-select
                         v-model="appendForm.recordingId"
-                        placeholder="输入名称搜索或下拉选择录制记录"
+                        :placeholder="includeCaseRecordings ? '输入名称搜索或下拉选择录制记录（含用例录制）' : '输入名称搜索或下拉选择配置录制'"
                         filterable
                         remote
                         :remote-method="searchRecordings"
@@ -177,6 +177,9 @@
                             <span class="recording-status">{{ statusLabel(item.status) }}</span>
                         </el-option>
                     </el-select>
+                </el-form-item>
+                <el-form-item>
+                    <el-checkbox v-model="includeCaseRecordings">包含用例录制</el-checkbox>
                 </el-form-item>
                 <el-form-item label="阶段标识" required>
                     <el-input v-model="appendForm.stageKey" placeholder="版本内唯一，如 logout" style="width: 240px" />
@@ -424,15 +427,22 @@ function statusLabel(status) {
 
 function recordingLabel(item) {
     const name = item.sessionName || `录制记录 ${item.recordingId}`;
-    return `${name} (#${item.recordingId})`;
+    // 包含用例录制时在选项文本上标注来源，避免混选时误判
+    const sourceTag = `${item.source || "web_case"}` === "config_task" ? "" : " [用例]";
+    return `${name} (#${item.recordingId})${sourceTag}`;
 }
 
+// 是否在录制下拉中包含用例录制：默认关闭（只看配置任务录制）。
+const includeCaseRecordings = ref(false);
+
 // 远程搜索录制记录：只回传已结束的会话（草稿/录制中没有可转换的完整步骤）。
+// 来源收敛：默认只看配置任务录制，勾选"包含用例录制"后放开全部来源。
 async function searchRecordings(keyword) {
     recordingsLoading.value = true;
     try {
         const res = await listWebRecording({
             sessionName: keyword || undefined,
+            source: includeCaseRecordings.value ? undefined : "config_task",
             pageNum: 1,
             pageSize: 50,
             isPage: false
@@ -446,6 +456,9 @@ async function searchRecordings(keyword) {
         recordingsLoading.value = false;
     }
 }
+
+// 切换来源范围后重新搜索，已选项不在新范围内时保留值不强制清空（提交时后端仍会校验）。
+watch(includeCaseRecordings, () => searchRecordings(""));
 
 watch(appendDialogVisible, (opened) => {
     if (opened) searchRecordings("");

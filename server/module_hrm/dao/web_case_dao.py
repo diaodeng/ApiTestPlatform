@@ -164,11 +164,16 @@ class WebCaseDao:
 
     @classmethod
     def list_recording_sessions(cls, db: Session, page_object: WebRecordingSessionPageQueryModel):
+        # source 白名单过滤：非空且合法值才参与筛选，非法值忽略（避免脏参数把列表清空）。
+        source = (page_object.source or "").strip().lower()
+        if source not in {"web_case", "config_task"}:
+            source = ""
         query = (
             db.query(HrmWebRecordingSession)
             .filter(
                 HrmWebRecordingSession.recording_id == page_object.recording_id if page_object.recording_id else True,
                 HrmWebRecordingSession.web_case_id == page_object.web_case_id if page_object.web_case_id else True,
+                HrmWebRecordingSession.source == source if source else True,
                 HrmWebRecordingSession.agent_code == page_object.agent_code if page_object.agent_code else True,
                 HrmWebRecordingSession.status == page_object.status if page_object.status else True,
                 HrmWebRecordingSession.session_name.like(f"%{page_object.session_name}%")
@@ -278,11 +283,19 @@ class WebCaseDao:
 
     @classmethod
     def list_run_records(cls, db: Session, page_object: WebCaseRunRecordPageQueryModel):
+        # recording_id 兼容字符串入参（前端 BIGINT 以字符串传递）。
+        recording_id_value: int | None = None
+        if page_object.recording_id not in (None, ""):
+            try:
+                recording_id_value = int(page_object.recording_id)
+            except (TypeError, ValueError):
+                recording_id_value = None
         query = (
             db.query(HrmWebCaseRun)
             .filter(
                 HrmWebCaseRun.web_case_run_id == page_object.web_case_run_id if page_object.web_case_run_id else True,
                 HrmWebCaseRun.web_case_id == page_object.web_case_id if page_object.web_case_id else True,
+                HrmWebCaseRun.recording_id == recording_id_value if recording_id_value else True,
                 HrmWebCaseRun.agent_code == page_object.agent_code if page_object.agent_code else True,
                 HrmWebCaseRun.status == page_object.status if page_object.status else True,
                 HrmWebCaseRun.trigger_type == page_object.trigger_type if page_object.trigger_type else True,
