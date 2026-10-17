@@ -335,6 +335,8 @@ export function agentPage(mount) {
       chromium: textInput(b.chromium_executable_path || "", { style: "flex:1", placeholder: "留空则使用 Playwright 的 chromium", onchange: bindInput("chromium_executable_path") }),
       firefox: textInput(b.firefox_executable_path || "", { style: "flex:1", placeholder: "留空则使用 Playwright 的 firefox", onchange: bindInput("firefox_executable_path") }),
       webkit: textInput(b.webkit_executable_path || "", { style: "flex:1", placeholder: "留空则使用 Playwright 的 webkit", onchange: bindInput("webkit_executable_path") }),
+      chrome: textInput(b.chrome_executable_path || "", { style: "flex:1", placeholder: "留空则自动查找系统 Chrome", onchange: bindInput("chrome_executable_path") }),
+      msedge: textInput(b.msedge_executable_path || "", { style: "flex:1", placeholder: "留空则自动查找系统 Edge", onchange: bindInput("msedge_executable_path") }),
     };
     const body = el(
       "div", {},
@@ -345,15 +347,15 @@ export function agentPage(mount) {
       pathRow("chromium 路径", inputs.chromium),
       pathRow("firefox 路径", inputs.firefox),
       pathRow("webkit 路径", inputs.webkit),
+      pathRow("chrome 路径", inputs.chrome),
+      pathRow("msedge 路径", inputs.msedge),
       el("div", { class: "form-row" },
         el("label", { text: "手动下载" }),
         // 与后端 playwright_browser_runtime 支持的五种内核保持一致
         el("button", { class: "btn small", text: "chromium", onclick: () => downloadBrowser("chromium") }),
         el("button", { class: "btn small", text: "firefox", onclick: () => downloadBrowser("firefox") }),
         el("button", { class: "btn small", text: "webkit", onclick: () => downloadBrowser("webkit") }),
-        el("button", { class: "btn small", text: "chrome", onclick: () => downloadBrowser("chrome") }),
-        el("button", { class: "btn small", text: "msedge", onclick: () => downloadBrowser("msedge") }),
-        el("span", { class: "hint", text: "按当前配置下载对应浏览器内核" }))
+        el("span", { class: "hint", text: "chrome/msedge 使用系统已装浏览器（可在上方指定路径），无内置内核可下载" }))
     );
     openModal({ title: "浏览器设置", body });
   });

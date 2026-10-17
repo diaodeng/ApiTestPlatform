@@ -53,14 +53,16 @@ _BROWSER_SPECS = {
         requested_name="chrome",
         launcher_name="chromium",
         install_name="chrome",
-        config_key="chromium",
+        # chrome/msedge 有独立的系统浏览器路径配置（浏览器设置中可指定本机安装路径），
+        # 不再复用 chromium 的配置键；未配置时仍走 channel 自动发现系统浏览器。
+        config_key="chrome",
         channel="chrome",
     ),
     "msedge": BrowserSpec(
         requested_name="msedge",
         launcher_name="chromium",
         install_name="msedge",
-        config_key="chromium",
+        config_key="msedge",
         channel="msedge",
     ),
     "firefox": BrowserSpec(
