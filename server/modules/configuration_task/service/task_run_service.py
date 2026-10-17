@@ -1122,11 +1122,18 @@ class ConfigurationTaskRunService:
             if not binding:
                 logger.info(f"配置任务运行回写跳过：凭证绑定不存在 binding_id={binding_id}")
                 return
+            # 期望版本号取自凭证（auth_credential.revision）而不是绑定：绑定表没有
+            # revision 列，此前误用 binding.revision 恒抛 AttributeError 被下方
+            # except 吞掉，导致配置任务自动回写从未成功且无审计痕迹。
+            credential = await CredentialDao.get_credential(db, binding.credential_id)
+            if not credential:
+                logger.info(f"配置任务运行回写跳过：绑定的凭证不存在 credential_id={binding.credential_id}")
+                return
             # 回写的是 Agent 上报的最终浏览器状态（persistContextFinalState），
             # 与 Agent 本地状态缓存文件无关；配置任务链路不启用本地缓存
             # （persistContextPath 恒为空），这里与 HRM 录制域一致直接放行该项检查。
             model = CredentialWritebackModel(
-                expected_revision=int(binding.revision or 1),
+                expected_revision=int(credential.revision or 1),
                 storage_state=final_state,
                 local_cache_enabled=True,
             )

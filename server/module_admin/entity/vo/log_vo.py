@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 from pydantic.alias_generators import to_camel
 
 from module_admin.annotation.pydantic_annotation import as_form, as_query
@@ -30,6 +30,20 @@ class OperLogModel(BaseModel):
     error_msg: Optional[str] = None
     oper_time: Optional[datetime] = None
     cost_time: Optional[int] = None
+
+    @field_validator("oper_param", "json_result", "error_msg", mode="before")
+    @classmethod
+    def _truncate_oversize_text(cls, value):
+        """超长文本按列宽截断，避免大响应接口的审计日志整条 insert 失败。
+
+        sys_oper_log 的 oper_param/json_result/error_msg 均为 varchar(2000)；
+        回放、运行详情等接口的响应 JSON 远超列宽，未截断时 insert 报错且
+        被 service 层 except 吞掉，这些接口会永远没有审计日志。中文按
+        UTF-8 3 字节估算，600 字符可安全落在 2000 字节内。
+        """
+        if isinstance(value, str) and len(value) > 600:
+            return value[:600] + "…(截断)"
+        return value
 
 
 class LogininforModel(BaseModel):
