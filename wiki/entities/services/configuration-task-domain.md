@@ -148,6 +148,14 @@ DRAFT
 
 同批修复两个存量 bug：`task_controller.save_version_stages` 对 `get_version` 缺 `await`（接口恒返回"版本不存在"）；录制转模板异步链路传 AsyncSession 给同步 DAO（见上条）。
 
+### 阶段幽灵引用清理（2026-10-17 补丁）
+
+生产实锤的时序坑：`update_version` 允许携带 `steps_json` 全量覆盖（版本编辑器持有打开时的旧快照），若覆盖发生在「从录制追加」之后，追加步骤被旧快照删除，阶段定义残留幽灵 stepId，发布校验报"包含不存在的 stepId"。修复：
+
+- `stage_service.prune_stage_refs_for_version`：剔除各阶段 `step_ids_json` 中不存在的引用并重算 `step_range_json`，引用全失效的阶段整阶段移除；
+- `task_service.update_version` 保存 `steps_json` 后同事务调用 prune；发布校验保持兜底不变；
+- 该清理只保证阶段引用与步骤集合一致，**不保证阶段仍覆盖全部步骤**（追加内容被覆盖删除后无法凭空恢复），用户文档已提示"追加后先关编辑弹窗再重开"。
+
 ## 服务边界（当前实现）
 
 当前已按职责拆分到独立文件：

@@ -154,6 +154,59 @@ class ConfigurationTaskStageService:
         return StageServiceResult(True, "阶段保存成功", [cls.to_stage_def_model(row) for row in rows])
 
     @classmethod
+    async def prune_stage_refs_for_version(cls, db: AsyncSession, version_id: int) -> None:
+        """按版本当前步骤清理阶段定义中的幽灵 stepId 引用。
+
+        版本步骤被整体保存覆盖（如编辑器持有旧快照）或删除后，阶段定义里可能残留
+        已不存在的 stepId，导致发布校验失败且用户难以自行定位。这里把各阶段
+        step_ids/step_indexes 中不存在的引用剔除；若某阶段因此变空则整阶段删除。
+        仅处理索引/ID 不一致与幽灵引用，不动合法阶段的顺序和证据策略。
+        """
+        version = await ConfigurationTaskVersionDao.get_version(db, version_id)
+        if not version:
+            return
+        steps = ensure_step_ids(load_json_list(version.steps_json))
+        if not steps:
+            return
+        valid_ids = set(step_id_map(steps))
+        definitions = await ConfigurationTaskStageDao.list_version_stages(db, version_id)
+        if not definitions:
+            return
+        changed = False
+        rebuilt_rows: list[dict[str, Any]] = []
+        for definition in definitions:
+            step_ids = [item for item in load_json_list(definition.step_ids_json) if item in valid_ids]
+            if len(step_ids) == len(load_json_list(definition.step_ids_json or "[]")):
+                # 引用完整，保留原样（转纯字典以统一重建）。
+                row_dict = {
+                    key: value
+                    for key, value in definition.__dict__.items()
+                    if not key.startswith("_") and key != "stage_id"
+                }
+                rebuilt_rows.append(row_dict)
+                continue
+            changed = True
+            logger.warning(
+                f"版本步骤变更后清理阶段幽灵引用: version_id={version_id}, stage_key={definition.stage_key}, "
+                f"removed={len(load_json_list(definition.step_ids_json)) - len(step_ids)}"
+            )
+            if not step_ids:
+                continue  # 阶段已无有效步骤，直接丢弃
+            indexes = sorted(step_id_map(steps)[step_id] for step_id in step_ids)
+            row_dict = {
+                key: value
+                for key, value in definition.__dict__.items()
+                if not key.startswith("_") and key != "stage_id"
+            }
+            row_dict["step_ids_json"] = _dumps(step_ids)
+            row_dict["step_range_json"] = _dumps(indexes)
+            rebuilt_rows.append(row_dict)
+        if not changed:
+            return
+        await ConfigurationTaskStageDao.replace_version_stages(db, version_id, rebuilt_rows)
+        logger.info(f"阶段幽灵引用清理完成: version_id={version_id}, stages={len(rebuilt_rows)}")
+
+    @classmethod
     async def validate_version_stages_for_publish(cls, db: AsyncSession, version_id: int) -> str:
         """发布前校验阶段引用和证据策略，拒绝无法映射的旧索引。"""
         version = await ConfigurationTaskVersionDao.get_version(db, version_id)
