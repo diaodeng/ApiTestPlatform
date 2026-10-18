@@ -267,7 +267,8 @@
                 </template>
             </el-dialog>
 
-            <!-- 调试运行选项弹窗：草稿有阶段切分时支持勾选部分阶段试跑 -->
+            <!-- 调试运行选项弹窗：补充运行参数（Agent/超时/登录/凭证回写等），
+                 草稿有阶段切分时支持勾选部分阶段试跑 -->
             <el-dialog
                 v-model="debugDialogVisible"
                 title="调试运行"
@@ -282,13 +283,13 @@
                     class="mb8"
                 />
                 <template v-if="debugStageOptions.length">
-                    <el-form-item label="试跑范围" label-width="90px">
+                    <el-form-item label="试跑范围" label-width="120px">
                         <el-radio-group v-model="debugScope">
                             <el-radio value="all">全部阶段（{{ debugStageOptions.length }} 个）</el-radio>
                             <el-radio value="selected">按阶段试跑</el-radio>
                         </el-radio-group>
                     </el-form-item>
-                    <el-form-item v-if="debugScope === 'selected'" label="选择阶段" label-width="90px">
+                    <el-form-item v-if="debugScope === 'selected'" label="选择阶段" label-width="120px">
                         <el-checkbox-group v-model="debugSelectedKeys">
                             <div v-for="item in debugStageOptions" :key="item.key" class="debug-stage-row">
                                 <el-checkbox :value="item.key">{{ item.label }}</el-checkbox>
@@ -301,7 +302,65 @@
                     title="当前草稿未切分阶段，将执行全部步骤。如需按阶段试跑，请先点「阶段」切分阶段。"
                     type="info"
                     :closable="false"
+                    class="mb8"
                 />
+                <el-form label-width="120px">
+                    <el-form-item label="执行Agent">
+                        <el-select
+                            v-model="debugForm.agentCode"
+                            :placeholder="task?.agentCode ? `默认任务 Agent：${task.agentCode}` : '默认任务 Agent'"
+                            clearable
+                            filterable
+                            :loading="agentsLoading"
+                            style="width: 100%"
+                        >
+                            <el-option
+                                v-for="item in agentOptions"
+                                :key="item.agentCode"
+                                :label="`${item.agentName || item.agentCode} [${item.agentCode}]`"
+                                :value="item.agentCode"
+                            />
+                        </el-select>
+                    </el-form-item>
+                    <el-form-item label="浏览器">
+                        <el-select v-model="debugForm.browserName" style="width: 100%">
+                            <el-option
+                                v-for="item in browserOverrideOptions"
+                                :key="item.value"
+                                :label="item.label"
+                                :value="item.value"
+                            />
+                        </el-select>
+                    </el-form-item>
+                    <el-form-item label="无头模式">
+                        <el-select v-model="debugForm.headlessMode" style="width: 100%">
+                            <el-option label="跟随版本" value="inherit" />
+                            <el-option label="有头（显示浏览器窗口）" :value="false" />
+                            <el-option label="无头（不显示窗口）" :value="true" />
+                        </el-select>
+                    </el-form-item>
+                    <el-form-item label="手动登录">
+                        <el-switch v-model="debugForm.manualLoginEnabled" />
+                    </el-form-item>
+                    <el-form-item v-if="debugForm.manualLoginEnabled" label="登录等待(秒)">
+                        <el-input-number v-model="debugForm.manualLoginWaitSec" :min="1" :max="3600" />
+                    </el-form-item>
+                    <el-form-item label="失败策略">
+                        <el-radio-group v-model="debugForm.failureStrategy">
+                            <el-radio value="continue">继续执行（推荐调试用）</el-radio>
+                            <el-radio value="stop">失败后停止</el-radio>
+                        </el-radio-group>
+                    </el-form-item>
+                    <el-form-item label="回写凭证">
+                        <el-switch v-model="debugForm.writebackCredentialEnabled" />
+                    </el-form-item>
+                    <el-form-item label="强制刷新登录态">
+                        <el-switch v-model="debugForm.forceRefreshSeedState" />
+                    </el-form-item>
+                    <el-form-item label="超时(秒)">
+                        <el-input-number v-model="debugForm.timeoutSeconds" :min="30" :max="21600" :step="60" />
+                    </el-form-item>
+                </el-form>
                 <template #footer>
                     <el-button @click="debugDialogVisible = false">取消</el-button>
                     <el-button
@@ -328,6 +387,7 @@ import WebStepEditor from "@/components/hrm/case/webcase/components/WebStepEdito
 import PromptButton from "@/components/PromptButton/index.vue";
 import { browserOptions } from "@/components/hrm/case/webcase/utils/shared.js";
 import { listWebCredentialOptions } from "../composables/recordingOptions.js";
+import { useAgentOptions } from "../composables/useAgentOptions";
 import {
     listVersions,
     createVersion,
@@ -354,6 +414,29 @@ const debugDialogVisible = ref(false);
 const debugStageOptions = ref([]);
 const debugScope = ref("all");
 const debugSelectedKeys = ref([]);
+// 调试运行的运行级参数：与正式运行确认弹窗（RunConfirmDialog）字段对齐，
+// Agent/浏览器/无头/手动登录/失败策略/回写凭证/超时等均可按本次调试覆盖。
+const debugForm = reactive({
+    agentCode: "",
+    browserName: "inherit",
+    headlessMode: "inherit",
+    manualLoginEnabled: false,
+    manualLoginWaitSec: 120,
+    failureStrategy: "continue",
+    writebackCredentialEnabled: false,
+    forceRefreshSeedState: false,
+    timeoutSeconds: 1800
+});
+// 浏览器覆盖选项：与运行确认弹窗同源语义；首项"跟随版本"不传值。
+const browserOverrideOptions = [
+    { label: "跟随版本", value: "inherit" },
+    { label: "Chromium（内置内核）", value: "chromium" },
+    { label: "Chrome（需系统已装）", value: "chrome" },
+    { label: "Microsoft Edge（需系统已装）", value: "msedge" },
+    { label: "Firefox（内置内核）", value: "firefox" }
+];
+// Agent 选项：模块级单例，与任务/运行/定时弹窗共享同一份列表。
+const { agentOptions, ensureAgentOptions, agentsLoading } = useAgentOptions();
 const versions = ref([]);
 // 凭证绑定选项：统一凭证的 web_case + playwright_storage 投影，弹窗打开时加载。
 const credentialOptions = ref([]);
@@ -595,6 +678,8 @@ async function saveVersionAndDebug() {
     if (!editing.value) return;
     const saved = await saveVersion();
     if (!saved) return;
+    // Agent 选项预加载（模块级单例，失败静默由提交时报错兜底）。
+    ensureAgentOptions().catch(() => {});
     // 拉取版本阶段定义，决定是否提供"按阶段试跑"选项；拉取失败按无阶段处理（全量执行）。
     let stageOptions = [];
     try {
@@ -612,7 +697,8 @@ async function saveVersionAndDebug() {
     debugDialogVisible.value = true;
 }
 
-// 确认发起调试运行：全部阶段或勾选阶段（onlyStageKeys 仅调试运行可用）。
+// 确认发起调试运行：携带运行级参数（Agent/浏览器/无头/登录/回写/超时），
+// 全部阶段或勾选阶段（onlyStageKeys 仅调试运行可用）。
 async function submitDebugRun() {
     if (!editing.value) return;
     const onlyStageKeys = debugScope.value === "selected" ? [...debugSelectedKeys.value] : [];
@@ -634,8 +720,16 @@ async function submitDebugRun() {
             versionNo: editing.value.versionNo,
             triggerType: "debug",
             debugRun: true,
-            agentCode: props.task.agentCode || undefined,
-            failureStrategy: "continue",
+            // 运行级参数：Agent 留空走任务默认；浏览器/无头"跟随版本"时不传。
+            agentCode: debugForm.agentCode || undefined,
+            browserName: debugForm.browserName !== "inherit" ? debugForm.browserName : undefined,
+            headless: debugForm.headlessMode !== "inherit" ? debugForm.headlessMode : undefined,
+            manualLoginEnabled: debugForm.manualLoginEnabled,
+            manualLoginWaitSec: debugForm.manualLoginWaitSec,
+            failureStrategy: debugForm.failureStrategy,
+            writebackCredentialEnabled: debugForm.writebackCredentialEnabled,
+            forceRefreshSeedState: debugForm.forceRefreshSeedState,
+            timeoutSeconds: debugForm.timeoutSeconds,
             ...(onlyStageKeys.length ? { onlyStageKeys } : {})
         });
         ElMessage.success(res?.msg || "调试运行已创建，执行中；请到运行记录查看进度和结果");
@@ -650,7 +744,7 @@ async function submitDebugRun() {
 }
 
 function onDebugDialogClosed() {
-    // 关闭弹窗后清理勾选状态，下次打开默认全量。
+    // 关闭弹窗后清理勾选状态，下次打开默认全量；运行参数保留上次输入便于连续调试。
     debugSelectedKeys.value = [];
     debugScope.value = "all";
 }
