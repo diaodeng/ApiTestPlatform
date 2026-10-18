@@ -2,7 +2,7 @@
     <el-dialog
         v-model="visible"
         :title="`系统凭证映射 - ${task?.taskName || ''}`"
-        fullscreen
+        width="720px"
         append-to-body
         destroy-on-close
     >

@@ -1,5 +1,5 @@
 <template>
-    <el-drawer :model-value="modelValue" title="运行详情" size="100%" @update:model-value="$emit('update:modelValue', $event)">
+    <el-drawer :model-value="modelValue" title="运行详情" size="60%" @update:model-value="$emit('update:modelValue', $event)">
         <div v-loading="loading">
             <template v-if="run">
                 <el-descriptions :column="2" border size="small" class="mb8">

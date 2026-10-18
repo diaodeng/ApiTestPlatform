@@ -52,7 +52,7 @@
         <CredentialMappingDialog v-model="mappingVisible" :task="mappingTask" />
 
         <!-- 新增/编辑任务 -->
-        <el-dialog v-model="editVisible" :title="editForm.taskId ? '编辑任务' : '新增任务'" fullscreen>
+        <el-dialog v-model="editVisible" :title="editForm.taskId ? '编辑任务' : '新增任务'" width="560px">
             <el-form :model="editForm" label-width="100px">
                 <el-form-item label="任务名称" required>
                     <el-input v-model="editForm.taskName" maxlength="128" />

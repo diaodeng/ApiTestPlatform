@@ -1,5 +1,5 @@
 <template>
-    <el-dialog v-model="visible" title="录制转模板" fullscreen>
+    <el-dialog v-model="visible" title="录制转模板" width="720px">
         <el-form label-width="130px">
             <el-form-item label="目标任务">
                 <span>{{ task?.taskName }}</span>

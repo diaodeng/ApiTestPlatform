@@ -2,7 +2,7 @@
     <el-dialog
         v-model="visible"
         title="新建录制"
-        fullscreen
+        width="720px"
         destroy-on-close
         :close-on-click-modal="false"
         @close="handleDialogClose"
