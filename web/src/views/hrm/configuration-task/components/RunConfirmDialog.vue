@@ -1,5 +1,5 @@
 <template>
-    <el-dialog v-model="visible" title="运行配置任务" width="520px" append-to-body>
+    <el-dialog v-model="visible" :title="isDebug ? '调试运行（草稿）' : '运行配置任务'" width="520px" append-to-body>
         <el-form label-width="120px">
             <el-form-item label="任务">
                 <span>{{ task?.taskName }}</span>
@@ -21,7 +21,31 @@
                     />
                 </el-select>
             </el-form-item>
-            <el-form-item label="版本号">
+            <!-- 调试模式：版本固定为传入草稿，不展示版本下拉 -->
+            <el-form-item v-if="isDebug" label="版本">
+                <span>v{{ debugVersion?.versionNo }}（草稿）</span>
+            </el-form-item>
+            <el-form-item v-if="isDebug && debugStageOptions.length" label="试跑范围">
+                <el-radio-group v-model="debugScope">
+                    <el-radio value="all">全部阶段（{{ debugStageOptions.length }} 个）</el-radio>
+                    <el-radio value="selected">按阶段试跑</el-radio>
+                </el-radio-group>
+            </el-form-item>
+            <el-form-item v-if="isDebug && debugScope === 'selected'" label="选择阶段">
+                <el-checkbox-group v-model="debugSelectedKeys">
+                    <div v-for="item in debugStageOptions" :key="item.key" class="debug-stage-row">
+                        <el-checkbox :value="item.key">{{ item.label }}</el-checkbox>
+                    </div>
+                </el-checkbox-group>
+            </el-form-item>
+            <el-alert
+                v-if="isDebug && !debugStageOptions.length"
+                title="当前草稿未切分阶段，将执行全部步骤。如需按阶段试跑，请先在版本管理中切分阶段。"
+                type="info"
+                :closable="false"
+                class="mb8"
+            />
+            <el-form-item v-if="!isDebug" label="版本号">
                 <el-select
                     v-model="form.versionNo"
                     placeholder="默认当前发布版本"
@@ -91,8 +115,9 @@
             </el-form-item>
             <el-form-item label="失败策略">
                 <el-radio-group v-model="form.failureStrategy">
+                    <el-radio v-if="isDebug" value="continue">继续执行（推荐调试用）</el-radio>
                     <el-radio value="stop">失败后停止</el-radio>
-                    <el-radio value="continue">继续执行后续阶段</el-radio>
+                    <el-radio v-if="!isDebug" value="continue">继续执行后续阶段</el-radio>
                 </el-radio-group>
                 <HintIcon content="继续模式下失败阶段照常标记失败，后续阶段依赖上游产出时请自行评估" />
             </el-form-item>
@@ -109,8 +134,10 @@
                 <HintIcon content="后台执行的整体等待上限；到点未结束会按失败收敛，可按任务时长调大" />
             </el-form-item>
             <el-alert
-                title="运行在后台执行，发起后可关闭弹窗；请到「运行记录」Tab 查看进度和结果。同一 Agent 同时只允许一个运行。"
-                type="info"
+                :title="isDebug
+                    ? '调试运行将真实执行步骤与外站操作（WRITE 阶段仍需审批）；记录在「运行记录」按类型=调试筛选，删除草稿时随草稿级联删除。'
+                    : '运行在后台执行，发起后可关闭弹窗；请到「运行记录」Tab 查看进度和结果。同一 Agent 同时只允许一个运行。'"
+                :type="isDebug ? 'warning' : 'info'"
                 :closable="false"
             />
             <el-alert
@@ -122,7 +149,9 @@
         </el-form>
         <template #footer>
             <el-button @click="visible = false">取消</el-button>
-            <el-button type="primary" :loading="running" @click="startRun">开始运行</el-button>
+            <el-button :type="isDebug ? 'warning' : 'primary'" :loading="running" @click="startRun">
+                {{ isDebug ? "开始调试" : "开始运行" }}
+            </el-button>
         </template>
     </el-dialog>
 </template>
@@ -131,13 +160,22 @@
 import { ref, reactive, computed, watch, h } from "vue";
 import { ElMessage, ElTooltip, ElIcon } from "element-plus";
 import { QuestionFilled } from "@element-plus/icons-vue";
-import { createRun, listVersions } from "@/api/hrm/configuration_task";
+import { createRun, listVersions, listVersionStages } from "@/api/hrm/configuration_task";
 import { useAgentOptions } from "../composables/useAgentOptions";
 
-const props = defineProps({ modelValue: Boolean, task: Object });
+const props = defineProps({
+    modelValue: Boolean,
+    task: Object,
+    // 调试模式：传入草稿版本（含 versionId/versionNo）后按调试运行发起。
+    debugVersion: Object
+});
 const emit = defineEmits(["update:modelValue", "started"]);
 
 const { agentOptions, ensureAgentOptions, agentsLoading } = useAgentOptions();
+
+// 调试模式标识：debugVersion 存在即按调试运行处理（版本固定、triggerType=debug、
+// 提交 debugRun 与 onlyStageKeys）。
+const isDebug = computed(() => Boolean(props.debugVersion));
 
 // 问号提示图标：悬停显示说明，替代占用空间的行内提示文本。
 // 项目未启用 Vue 运行时模板编译，用 render 函数实现。
@@ -152,8 +190,16 @@ HintIcon.props = { content: String };
 watch(
     () => props.modelValue,
     (opened) => {
-        if (opened) {
-            ensureAgentOptions().catch(() => {});
+        if (!opened) return;
+        ensureAgentOptions().catch(() => {});
+        if (isDebug.value) {
+            // 调试模式：版本固定为草稿，拉取阶段定义供试跑范围选择；重置上次勾选；
+            // 失败策略默认"继续执行"（一轮看全失败点），不覆盖用户在本次会话中的手动调整。
+            debugScope.value = "all";
+            debugSelectedKeys.value = [];
+            form.failureStrategy = "continue";
+            loadDebugStages();
+        } else {
             loadVersions();
         }
     },
@@ -167,6 +213,10 @@ const visible = computed({
 const running = ref(false);
 const versionsLoading = ref(false);
 const versionOptions = ref([]);
+// 调试模式状态：阶段选项/试跑范围/勾选的 stage_key 列表。
+const debugStageOptions = ref([]);
+const debugScope = ref("all");
+const debugSelectedKeys = ref([]);
 const form = reactive({
     agentCode: "",
     versionNo: undefined,
@@ -213,8 +263,27 @@ function versionLabel(item) {
     return `${base}${current}  ${item.publishTime ? String(item.publishTime).slice(0, 16).replace("T", " ") : ""}`;
 }
 
+// 调试模式拉取草稿的阶段定义，决定是否提供"按阶段试跑"；拉取失败按无阶段处理。
+async function loadDebugStages() {
+    debugStageOptions.value = [];
+    if (!props.debugVersion?.versionId) return;
+    try {
+        const res = await listVersionStages(props.debugVersion.versionId);
+        debugStageOptions.value = (res.data || []).map((item) => ({
+            key: item.stageKey || item.stage_key,
+            label: `${item.stageName || item.stage_key}（${item.mode}，${(item.stepIds || item.step_ids || []).length} 步）`
+        }));
+    } catch {
+        debugStageOptions.value = [];
+    }
+}
+
 async function startRun() {
     if (!props.task) return;
+    if (isDebug.value) {
+        await startDebugRun();
+        return;
+    }
     running.value = true;
     try {
         const payload = {
@@ -248,6 +317,45 @@ async function startRun() {
         running.value = false;
     }
 }
+
+// 调试运行提交：版本固定为传入草稿；按阶段试跑时携带 onlyStageKeys。
+async function startDebugRun() {
+    if (!props.task || !props.debugVersion) return;
+    const onlyStageKeys = debugScope.value === "selected" ? [...debugSelectedKeys.value] : [];
+    running.value = true;
+    try {
+        const payload = {
+            versionNo: props.debugVersion.versionNo,
+            triggerType: "debug",
+            debugRun: true,
+            agentCode: form.agentCode || undefined,
+            // 浏览器/无头覆盖：跟随版本时不传，后端沿用版本快照值。
+            browserName: form.browserName !== "inherit" ? form.browserName : undefined,
+            headless: form.headlessMode !== "inherit" ? form.headlessMode : undefined,
+            manualLoginEnabled: form.manualLoginEnabled,
+            manualLoginWaitSec: form.manualLoginWaitSec,
+            timeoutSeconds: form.timeoutSeconds,
+            defaultStepTimeoutMs: form.defaultStepTimeoutMs || undefined,
+            defaultStepWaitMs: form.defaultStepWaitMs || undefined,
+            stepParamApplyMode: form.stepParamApplyMode,
+            failureStrategy: form.failureStrategy,
+            writebackCredentialEnabled: form.writebackCredentialEnabled,
+            forceRefreshSeedState: form.forceRefreshSeedState,
+            ...(onlyStageKeys.length ? { onlyStageKeys } : {})
+        };
+        const res = await createRun(props.task.taskId, payload);
+        if (res.data?.result?.awaitingManualConfirm === true) {
+            ElMessage.success("浏览器已就绪，请在运行记录中完成登录后点「确认继续」");
+        } else {
+            ElMessage.success("调试运行已发起，后台执行中；请到「运行记录」按类型=调试查看进度和结果");
+        }
+        emit("started", res.data);
+    } catch (e) {
+        ElMessage.error(e.message || "调试运行发起失败");
+    } finally {
+        running.value = false;
+    }
+}
 </script>
 
 <style lang="scss" scoped>
@@ -257,5 +365,11 @@ async function startRun() {
     cursor: help;
     font-size: 14px;
     vertical-align: middle;
+}
+
+/* 调试模式阶段勾选行纵向排列 */
+.debug-stage-row {
+    display: block;
+    margin-bottom: 4px;
 }
 </style>
