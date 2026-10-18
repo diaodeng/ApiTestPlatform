@@ -234,6 +234,32 @@ class TaskRunCreateModel(TaskBaseModel):
     browser_name: str | None = Field(default=None, max_length=32)
     # 运行级无头模式覆盖：None 表示沿用版本快照的 headless。
     headless: bool | None = None
+    # 调试运行开关：仅显式传入且版本为 DRAFT 时允许运行草稿；trigger_type 固定为
+    # debug，正式链路（定时/重跑/常规运行）不传该字段行为不变。
+    debug_run: bool = False
+    # 按阶段试跑：只执行列出的阶段（按 stage_key），步骤与阶段快照一并裁剪，
+    # 未列出的阶段不创建运行阶段记录。仅调试运行允许，正式运行必须为空。
+    only_stage_keys: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("only_stage_keys")
+    @classmethod
+    def validate_only_stage_keys(cls, value: list[str]) -> list[str]:
+        """阶段 key 去空白去重并拒绝空项。"""
+        result: list[str] = []
+        for item in value or []:
+            key = str(item or "").strip()
+            if not key:
+                raise ValueError("onlyStageKeys 不能包含空值")
+            if key not in result:
+                result.append(key)
+        return result
+
+    @model_validator(mode="after")
+    def normalize_debug_run(self):
+        """调试运行时强制触发类型为 debug，避免请求端伪造成 manual 混入正式记录。"""
+        if self.debug_run:
+            self.trigger_type = "debug"
+        return self
 
     @field_validator("browser_name", mode="before")
     @classmethod
@@ -283,6 +309,8 @@ class TaskRunDetailModel(TaskBaseModel):
     evidence_missing: list[EvidenceMissingModel] = Field(default_factory=list)
     input_snapshot: dict[str, Any] = Field(default_factory=dict)
     result: dict[str, Any] = Field(default_factory=dict)
+    # 调试运行冻结的步骤快照：仅 trigger_type=debug 的运行返回，正式运行为空列表。
+    steps_snapshot: list[dict[str, Any]] = Field(default_factory=list)
     error_code: str = ""
     error_message: str = ""
     started_at: datetime | None = None
@@ -298,6 +326,8 @@ class TaskRunQueryModel(TaskBaseModel):
     task_id: str | None = None
     agent_code: str | None = None
     status: RunStatus | None = None
+    # 触发类型筛选：manual/scheduler/debug 等，空表示不过滤。
+    trigger_type: str | None = Field(default=None, max_length=32)
     limit: int = Field(default=50, ge=1, le=200)
 
 

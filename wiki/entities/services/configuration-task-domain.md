@@ -6,9 +6,9 @@ source_type: design
 canonical: true
 knowledge_state: current
 confidence: medium
-freshness: 2026-09-21
+freshness: 2026-10-18
 created: 2026-09-18
-updated: 2026-09-21
+updated: 2026-10-18
 related_files:
   - server/module_hrm/controller/web_case_controller.py
   - server/module_hrm/service/web_case_service.py
@@ -173,6 +173,18 @@ DRAFT
 - `TaskRunCreateModel` 新增可选 `browser_name`（枚举校验 chromium/chrome/msedge/firefox/webkit，归一化小写）与 `headless`；不传沿用版本值，定时任务等既有链路行为不变；
 - `_prepare_run` 计算生效值冻结进 `run_params`（并保留 `versionBrowserName`/`versionHeadless` 原值对照留痕）；`_build_run_case_message` 的 caseData/runtimeOptions 改从 run_params 生效值读取，保证下发载荷与运行记录一致——**下发链路不允许再直读 version.browser_name**，这是本次唯一的行为改动点；
 - 触发背景：chrome channel 由 Playwright 按 LOCALAPPDATA→PROGRAMFILES→PROGRAMFILES(X86) 顺序找系统浏览器，目标 Agent 机器没装 Chrome 时报 `Chromium distribution 'chrome' is not found`；运行时覆盖为 chromium（内置内核自动下载）即可绕开，无需复制新版本。
+
+### 草稿调试运行（2026-10-18 起）
+
+录制转模板后每轮调试不再需要"复制新版本→发布→运行"：
+
+- `TaskRunCreateModel` 新增 `debug_run` 开关；显式传入且版本为 `DRAFT` 时 `_prepare_run` 放行草稿运行，模型校验器强制 `trigger_type="debug"`（防伪造 manual 混入正式记录）；正式触发类型（manual/scheduler）仍要求 PUBLISHED，定时与重跑链路不变；
+- 调试运行创建时把草稿 `steps_json` 冻结进 `configuration_task_run.steps_snapshot_json`（新列，迁移 SQL `20261018_configuration_task_run_steps_snapshot.sql`）：草稿后续还会编辑，正式运行靠版本不可变保证可追溯，调试运行必须自持快照才能还原"当时到底跑了什么"；运行详情响应经 `stepsSnapshot` 透出；
+- WRITE 审批闸门调试运行照常生效（定位 WRITE 元素也需要调试，但不绕过审批）；资源 READY/Agent 归属/并发租约校验与正式运行一致；调试默认失败策略 continue（一轮看全失败点），由前端入口预设，协议本身不强制；
+- 草稿删除级联清理调试运行（`version_lifecycle_service.delete_version`）：运行记录、运行阶段快照（`task_run_stage`）、产物引用（`task_artifact`）一并删除；正式运行记录（manual/scheduler）存在时仍拒绝删除；
+- 前端入口：版本编辑弹窗「保存并调试运行」（仅草稿，草稿有阶段切分时弹出调试选项支持按阶段试跑）；运行列表加 trigger_type 筛选与调试标签；调试记录不支持重跑（草稿可能已变化）；
+- 按阶段试跑（`onlyStageKeys`，2026-10-18 二期）：仅调试运行可用（正式运行传该字段拒绝），`_filter_steps_and_stages_by_stage_keys` 把步骤列表与阶段定义统一裁剪为生效集合，步骤快照/运行阶段快照/凭证 seed/证据计划/run_case 下发全部消费生效值；运行阶段 `step_range_json` 按 stepId 重算到生效步骤位置（裁剪后索引口径变化，不能沿用版本全量索引）；key 不存在或版本未切分阶段时报错不静默；
+- 明确不做单步试跑：单步强依赖上一步的页面状态（登录、导航、前置表单），无可靠执行前提，"失败继续"+ 按阶段试跑等效。
 
 ## 服务边界（当前实现）
 

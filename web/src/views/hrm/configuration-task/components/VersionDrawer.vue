@@ -248,12 +248,68 @@
                 </el-form>
                 <template #footer>
                     <el-button @click="editorVisible = false">取消</el-button>
+                    <!-- 调试运行：仅草稿可用；保存草稿后按当前内容直接发起一次调试运行，
+                         元素定位等需要反复试跑的场景不用再复制新版本。 -->
+                    <el-button
+                        v-if="editing && editing.status === 'DRAFT'"
+                        type="warning"
+                        plain
+                        icon="VideoPlay"
+                        :loading="debugRunning"
+                        @click="saveVersionAndDebug"
+                    >保存并调试运行</el-button>
                     <el-button
                         type="primary"
                         :loading="saving"
                         :disabled="!editing || editing.status !== 'DRAFT'"
                         @click="saveVersion"
                     >保存草稿</el-button>
+                </template>
+            </el-dialog>
+
+            <!-- 调试运行选项弹窗：草稿有阶段切分时支持勾选部分阶段试跑 -->
+            <el-dialog
+                v-model="debugDialogVisible"
+                title="调试运行"
+                width="560px"
+                append-to-body
+                @closed="onDebugDialogClosed"
+            >
+                <el-alert
+                    title="将真实执行步骤与外站操作；WRITE 阶段仍需审批。调试记录可在「运行记录」按类型筛选查看。"
+                    type="warning"
+                    :closable="false"
+                    class="mb8"
+                />
+                <template v-if="debugStageOptions.length">
+                    <el-form-item label="试跑范围" label-width="90px">
+                        <el-radio-group v-model="debugScope">
+                            <el-radio value="all">全部阶段（{{ debugStageOptions.length }} 个）</el-radio>
+                            <el-radio value="selected">按阶段试跑</el-radio>
+                        </el-radio-group>
+                    </el-form-item>
+                    <el-form-item v-if="debugScope === 'selected'" label="选择阶段" label-width="90px">
+                        <el-checkbox-group v-model="debugSelectedKeys">
+                            <div v-for="item in debugStageOptions" :key="item.key" class="debug-stage-row">
+                                <el-checkbox :value="item.key">{{ item.label }}</el-checkbox>
+                            </div>
+                        </el-checkbox-group>
+                    </el-form-item>
+                </template>
+                <el-alert
+                    v-else
+                    title="当前草稿未切分阶段，将执行全部步骤。如需按阶段试跑，请先点「阶段」切分阶段。"
+                    type="info"
+                    :closable="false"
+                />
+                <template #footer>
+                    <el-button @click="debugDialogVisible = false">取消</el-button>
+                    <el-button
+                        type="warning"
+                        :loading="debugRunning"
+                        :disabled="debugScope === 'selected' && !debugSelectedKeys.length"
+                        @click="submitDebugRun"
+                    >开始调试</el-button>
                 </template>
             </el-dialog>
 
@@ -281,14 +337,23 @@ import {
     deleteVersion,
     deprecateVersion,
     unpublishVersion,
-    listResources
+    listResources,
+    createRun,
+    listVersionStages
 } from "@/api/hrm/configuration_task";
 
 const props = defineProps({ modelValue: Boolean, task: Object });
-const emit = defineEmits(["update:modelValue", "published"]);
+const emit = defineEmits(["update:modelValue", "published", "debug-run-started"]);
 
 const loading = ref(false);
 const saving = ref(false);
+// 调试运行提交中状态：保存草稿成功后按当前草稿内容发起 debug 运行。
+const debugRunning = ref(false);
+// 调试运行选项弹窗：阶段选项/试跑范围/勾选的 stage_key 列表。
+const debugDialogVisible = ref(false);
+const debugStageOptions = ref([]);
+const debugScope = ref("all");
+const debugSelectedKeys = ref([]);
 const versions = ref([]);
 // 凭证绑定选项：统一凭证的 web_case + playwright_storage 投影，弹窗打开时加载。
 const credentialOptions = ref([]);
@@ -471,15 +536,15 @@ function openEditor(row) {
 }
 
 async function saveVersion() {
-    if (!editing.value) return;
+    if (!editing.value) return false;
     // 版本快照不可变原则：仅草稿可保存；已发布/已废弃版本弹窗只作查看。
     if (editing.value.status !== "DRAFT") {
         ElMessage.warning("仅草稿版本可编辑保存；如需修改请复制为新草稿");
-        return;
+        return false;
     }
     // 保存前应用 JSON Tab 的编辑（不在 JSON Tab 时直接通过），失败则中止保存。
     if (!stepEditorRef.value?.flush()) {
-        return;
+        return false;
     }
     let bindings, variables;
     if (bindingAdvanced.value) {
@@ -488,7 +553,7 @@ async function saveVersion() {
             bindings = JSON.parse(bindingsText.value || "{}");
         } catch {
             ElMessage.warning("输入绑定必须是合法 JSON 对象");
-            return;
+            return false;
         }
     } else {
         // 结构化模式：按行动态表序列化（空键或空资源的行忽略）
@@ -498,7 +563,7 @@ async function saveVersion() {
         variables = JSON.parse(versionVariablesText.value || "{}");
     } catch {
         ElMessage.warning("版本变量必须是合法 JSON 对象");
-        return;
+        return false;
     }
     saving.value = true;
     try {
@@ -513,13 +578,81 @@ async function saveVersion() {
             variables
         });
         ElMessage.success("草稿已保存");
-        editorVisible.value = false;
         loadVersions();
+        return true;
     } catch (e) {
         ElMessage.error(e.message || "保存失败");
+        return false;
     } finally {
         saving.value = false;
     }
+}
+
+// 保存草稿后打开调试运行选项：草稿有阶段切分时可勾选部分阶段试跑，否则全量执行。
+// 调试运行 trigger_type=debug，与正式运行区分，记录保留在运行列表（可筛选），
+// 草稿删除时随草稿级联删除。
+async function saveVersionAndDebug() {
+    if (!editing.value) return;
+    const saved = await saveVersion();
+    if (!saved) return;
+    // 拉取版本阶段定义，决定是否提供"按阶段试跑"选项；拉取失败按无阶段处理（全量执行）。
+    let stageOptions = [];
+    try {
+        const res = await listVersionStages(editing.value.versionId);
+        stageOptions = (res.data || []).map((item) => ({
+            key: item.stageKey || item.stage_key,
+            label: `${item.stageName || item.stage_key}（${item.mode}，${(item.stepIds || item.step_ids || []).length} 步）`
+        }));
+    } catch {
+        stageOptions = [];
+    }
+    debugStageOptions.value = stageOptions;
+    debugScope.value = "all";
+    debugSelectedKeys.value = [];
+    debugDialogVisible.value = true;
+}
+
+// 确认发起调试运行：全部阶段或勾选阶段（onlyStageKeys 仅调试运行可用）。
+async function submitDebugRun() {
+    if (!editing.value) return;
+    const onlyStageKeys = debugScope.value === "selected" ? [...debugSelectedKeys.value] : [];
+    const scopeText = onlyStageKeys.length
+        ? `阶段：${onlyStageKeys.join("、")}`
+        : "全部步骤";
+    try {
+        await ElMessageBox.confirm(
+            `按草稿 v${editing.value.versionNo} 当前保存的内容发起调试运行（${scopeText}）？将真实执行外站操作（WRITE 阶段仍需审批）。`,
+            "调试运行",
+            { type: "warning" }
+        );
+    } catch {
+        return;
+    }
+    debugRunning.value = true;
+    try {
+        const res = await createRun(props.task.taskId, {
+            versionNo: editing.value.versionNo,
+            triggerType: "debug",
+            debugRun: true,
+            agentCode: props.task.agentCode || undefined,
+            failureStrategy: "continue",
+            ...(onlyStageKeys.length ? { onlyStageKeys } : {})
+        });
+        ElMessage.success(res?.msg || "调试运行已创建，执行中；请到运行记录查看进度和结果");
+        debugDialogVisible.value = false;
+        editorVisible.value = false;
+        emit("debug-run-started", res.data || null);
+    } catch (e) {
+        ElMessage.error(e.message || "调试运行发起失败");
+    } finally {
+        debugRunning.value = false;
+    }
+}
+
+function onDebugDialogClosed() {
+    // 关闭弹窗后清理勾选状态，下次打开默认全量。
+    debugSelectedKeys.value = [];
+    debugScope.value = "all";
 }
 
 async function publish(row) {
@@ -624,6 +757,12 @@ function openStages(row) {
     display: inline-flex;
     align-items: center;
     gap: 4px;
+}
+
+/* 调试运行弹窗：阶段勾选行纵向排列 */
+.debug-stage-row {
+    display: block;
+    margin-bottom: 4px;
 }
 
 /* 输入绑定结构化编辑：键 + 资源多选 + 删除按钮 一行 */

@@ -12,7 +12,10 @@
                     <el-descriptions-item label="运行ID">{{ run.taskRunId }}</el-descriptions-item>
                     <el-descriptions-item label="版本">v{{ run.versionNo }}</el-descriptions-item>
                     <el-descriptions-item label="Agent">{{ run.agentCode }}</el-descriptions-item>
-                    <el-descriptions-item label="触发方式">{{ run.triggerType }}</el-descriptions-item>
+                    <el-descriptions-item label="触发方式">
+                        <el-tag v-if="run.triggerType === 'debug'" type="warning" effect="plain" size="small">调试运行</el-tag>
+                        <span v-else>{{ run.triggerType }}</span>
+                    </el-descriptions-item>
                     <el-descriptions-item label="时长">{{ run.durationMs }} ms</el-descriptions-item>
                     <el-descriptions-item label="开始时间">{{ run.startedAt || "-" }}</el-descriptions-item>
                     <el-descriptions-item label="结束时间">{{ run.endedAt || "-" }}</el-descriptions-item>
@@ -83,6 +86,27 @@
                             <el-table-column label="状态" prop="status" width="90" />
                             <el-table-column label="耗时(ms)" prop="durationMs" width="90" />
                             <el-table-column label="消息" prop="message" min-width="180" show-overflow-tooltip />
+                        </el-table>
+                    </el-tab-pane>
+                    <el-tab-pane v-if="run.triggerType === 'debug' && (run.stepsSnapshot?.length || 0) > 0" label="运行步骤快照">
+                        <!-- 调试运行专属：运行创建时冻结的草稿步骤，草稿后续被编辑也能还原当时执行内容 -->
+                        <el-alert
+                            title="调试运行在发起时冻结了草稿当时的步骤内容；草稿随后被编辑不影响本记录的还原。"
+                            type="info"
+                            :closable="false"
+                            class="mb8"
+                        />
+                        <el-table :data="run.stepsSnapshot" border size="small">
+                            <el-table-column label="序号" width="60">
+                                <template #default="{ $index }">{{ $index + 1 }}</template>
+                            </el-table-column>
+                            <el-table-column label="动作" prop="actionType" width="130" />
+                            <el-table-column label="步骤名" min-width="140">
+                                <template #default="{ row }">{{ row.stepName || row.stepKey || row.stepId || "-" }}</template>
+                            </el-table-column>
+                            <el-table-column label="参数" min-width="260" show-overflow-tooltip>
+                                <template #default="{ row }">{{ JSON.stringify(row.params || {}) }}</template>
+                            </el-table-column>
                         </el-table>
                     </el-tab-pane>
                     <el-tab-pane label="产物">

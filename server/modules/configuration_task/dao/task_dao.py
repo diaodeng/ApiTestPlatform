@@ -127,6 +127,36 @@ class ConfigurationTaskRunDao:
         return len((await db.execute(stmt)).scalars().all())
 
     @classmethod
+    async def count_runs_by_version_and_trigger(
+        cls, db: AsyncSession, version_id: int, trigger_type: str
+    ) -> int:
+        """按触发类型统计引用指定版本的运行记录数。"""
+        stmt = select(ConfigurationTaskRun).where(
+            ConfigurationTaskRun.task_version_id == version_id,
+            ConfigurationTaskRun.trigger_type == trigger_type,
+        )
+        return len((await db.execute(stmt)).scalars().all())
+
+    @classmethod
+    async def list_debug_run_ids_by_version(cls, db: AsyncSession, version_id: int) -> list[int]:
+        """查询引用指定版本的调试运行 ID 列表，供草稿删除级联清理。"""
+        stmt = select(ConfigurationTaskRun.task_run_id).where(
+            ConfigurationTaskRun.task_version_id == version_id,
+            ConfigurationTaskRun.trigger_type == "debug",
+        )
+        return list((await db.execute(stmt)).scalars().all())
+
+    @classmethod
+    async def delete_runs(cls, db: AsyncSession, task_run_ids: list[int]) -> int:
+        """按运行 ID 列表物理删除运行记录；仅服务层确认可级联清理时调用。"""
+        if not task_run_ids:
+            return 0
+        result = await db.execute(
+            delete(ConfigurationTaskRun).where(ConfigurationTaskRun.task_run_id.in_(task_run_ids))
+        )
+        return result.rowcount
+
+    @classmethod
     async def get_active_by_agent(cls, db: AsyncSession, agent_code: str) -> ConfigurationTaskRun | None:
         """查询 Agent 当前未完成的运行，用于同 Agent 并发租约限制。"""
         stmt = (
@@ -153,8 +183,9 @@ class ConfigurationTaskRunDao:
         agent_code: str | None = None,
         status: str | None = None,
         limit: int = 50,
+        trigger_type: str | None = None,
     ) -> list[ConfigurationTaskRun]:
-        """按任务、Agent 和状态查询运行列表，创建时间倒序。"""
+        """按任务、Agent、状态和触发类型查询运行列表，创建时间倒序。"""
         stmt = select(ConfigurationTaskRun)
         if task_id:
             stmt = stmt.where(ConfigurationTaskRun.task_id == task_id)
@@ -162,6 +193,8 @@ class ConfigurationTaskRunDao:
             stmt = stmt.where(ConfigurationTaskRun.agent_code == agent_code)
         if status:
             stmt = stmt.where(ConfigurationTaskRun.status == status)
+        if trigger_type:
+            stmt = stmt.where(ConfigurationTaskRun.trigger_type == trigger_type)
         stmt = stmt.order_by(ConfigurationTaskRun.create_time.desc()).limit(limit)
         return (await db.execute(stmt)).scalars().all()
 

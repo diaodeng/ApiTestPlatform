@@ -3,10 +3,28 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-10-17
+updated: 2026-10-18
 ---
 
 # 操作日志
+
+## [2026-10-18] FEAT | 配置任务按阶段试跑（调试运行二期，onlyStageKeys）
+
+- 触发：一期草稿调试运行上线当日，用户确认阶段试跑可做（单步试跑因依赖上一步页面状态不做），补充二期。
+- 后端：`TaskRunCreateModel` 加 `onlyStageKeys`（去空白去重，仅 debug 放行，正式运行传该字段拒绝）；`_filter_steps_and_stages_by_stage_keys` 统一裁剪"步骤列表+阶段定义"为生效集合（key 不存在/未切分阶段/空阶段均报错不静默），下游步骤快照冻结、运行阶段快照、凭证 seed 合并、证据计划、run_case 下发全部消费生效值；`snapshot_run_stages` 加 `stage_definitions`/`steps_text` 可选入参（未传行为不变），运行阶段 `step_range_json` 按 stepId 重算到生效步骤位置（裁剪后版本全量索引失效）。
+- 前端：VersionDrawer 调试改为两段交互——保存草稿 → 拉 `listVersionStages` → 调试选项弹窗（全部阶段/按阶段勾选，选项显示模式与步骤数；未切分阶段提示全量执行）→ 确认发起。
+- 边界：只跑选中阶段时页面状态从起始 URL 自然到达，跳过前置阶段可能造成定位差异（用户文档已提示是"前置状态差异"而非定位器问题）。
+- 验证：test_configuration_task_run_domain.py 26 用例通过（新增 3 个：正式运行拒绝 onlyStageKeys、未知 key 拒绝、query/write 两阶段裁剪断言下发步骤/快照/阶段快照/证据计划）；配置任务全量 100 用例通过；ruff 通过；4 个改动 Vue 文件 SFC 编译通过。
+- 文档：configuration-task.md（按阶段试跑小节）、changelog/2026-10-18-config-task-draft-debug-run.md（二期小节）、configuration-task-domain.md。
+
+## [2026-10-18] FEAT | 配置任务草稿调试运行（trigger_type=debug + 步骤快照 + 草稿删除级联）
+
+- 触发：用户反馈录制转模板后每轮调试都要"复制新版本→编辑→发布→运行"，元素定位反复调整时版本号被调试垃圾刷爆；录制回放救不了（回放原始录制事件，感知不到版本里改过的定位器/变量/断言）。方案讨论后选定"草稿支持调试运行"，并确认阶段试跑可做、单步试跑不做（单步强依赖上一步页面状态，无可靠前提，"失败继续"策略等效）。
+- 后端：`TaskRunCreateModel` 加 `debugRun` 开关（model_validator 强制 trigger_type=debug，防伪造）；`_prepare_run` 放行 DRAFT（仅显式 debug_run），正式链路 manual/scheduler 仍要求 PUBLISHED；调试运行创建时把草稿 `steps_json` 冻结进新列 `configuration_task_run.steps_snapshot_json`（迁移 SQL `20261018_configuration_task_run_steps_snapshot.sql`，存量无需回填）；响应模型加 `stepsSnapshot`，运行列表 DAO/Service/Controller 加 trigger_type 筛选。草稿删除（`version_lifecycle_service.delete_version`）级联删除其调试运行 + 运行阶段快照 + 产物引用，正式运行仍阻止删除。
+- 前端：VersionDrawer 编辑弹窗加「保存并调试运行」（保存→二次确认→createRun debugRun，默认 failureStrategy=continue 一轮看全失败点）；RunRecordTab 加类型筛选（manual/scheduled/debug）+ 调试标签 + 调试记录禁重跑；RunDetailDrawer 加调试标签与「运行步骤快照」Tab。
+- 关键决策：WRITE 审批闸门调试运行照常生效（定位 WRITE 元素也需要调试，但不绕过审批）；调试记录落库保留（不落库看不清上次失败在哪），生命周期靠标签+筛选+随草稿级联删除控制。
+- 验证：pytest test_configuration_task_run_domain.py 18 用例通过（含改写后的未发布拒绝用例）；ruff 无新增告警；vite build 通过。
+- 文档：configuration-task.md（草稿调试运行小节 + 生命周期表 + 运行执行差异说明）、changelog/2026-10-18-config-task-draft-debug-run.md。
 
 ## [2026-10-17] FEAT | 录制回放异步化：回放执行记录落库（二期）
 

@@ -9,6 +9,11 @@
                     <el-option v-for="item in statusOptions" :key="item.value" :label="item.label" :value="item.value" />
                 </el-select>
             </el-form-item>
+            <el-form-item label="类型">
+                <el-select v-model="queryTriggerType" clearable placeholder="全部" style="width: 130px">
+                    <el-option v-for="item in triggerTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
+                </el-select>
+            </el-form-item>
             <el-form-item>
                 <el-button type="primary" icon="Search" @click="getList">查询</el-button>
                 <el-button icon="Refresh" @click="reset">重置</el-button>
@@ -22,7 +27,12 @@
                 <template #default="{ row }">v{{ row.versionNo }}</template>
             </el-table-column>
             <el-table-column label="Agent" prop="agentCode" width="130" show-overflow-tooltip />
-            <el-table-column label="触发" prop="triggerType" width="90" />
+            <el-table-column label="类型" width="90">
+                <template #default="{ row }">
+                    <el-tag v-if="row.triggerType === 'debug'" type="warning" effect="plain">调试</el-tag>
+                    <span v-else>{{ triggerTypeLabel(row.triggerType) }}</span>
+                </template>
+            </el-table-column>
             <el-table-column label="状态" width="110">
                 <template #default="{ row }">
                     <el-tag :type="statusType(row.status)">{{ statusLabel(row.status) }}</el-tag>
@@ -75,6 +85,8 @@ const rerunningId = ref("");
 const confirmingId = ref("");
 const queryTaskId = ref("");
 const queryStatus = ref("");
+// 触发类型筛选：manual=手动运行，scheduler=定时调度，debug=草稿调试运行。
+const queryTriggerType = ref("");
 const runList = ref([]);
 
 const statusOptions = [
@@ -85,13 +97,27 @@ const statusOptions = [
     { value: "CANCELLED", label: "已取消" }
 ];
 
+const triggerTypeOptions = [
+    { value: "manual", label: "手动运行" },
+    { value: "scheduler", label: "定时调度" },
+    { value: "debug", label: "调试" }
+];
+
+function triggerTypeLabel(value) {
+    return { manual: "手动运行", scheduler: "定时调度", debug: "调试" }[value] || value || "-";
+}
+
 onMounted(() => getList());
 
 async function getList() {
-    // 任务ID为可选筛选：不填时走全量查询接口，填了按任务过滤。
+    // 任务ID为可选筛选：不填时走全量查询接口，填了按任务过滤；类型/状态可选。
     loading.value = true;
     try {
-        const params = { status: queryStatus.value || undefined, limit: 100 };
+        const params = {
+            status: queryStatus.value || undefined,
+            triggerType: queryTriggerType.value || undefined,
+            limit: 100
+        };
         const res = await listRuns(queryTaskId.value.trim() || undefined, params);
         runList.value = res.data || [];
     } catch (e) {
@@ -104,6 +130,7 @@ async function getList() {
 function reset() {
     queryTaskId.value = "";
     queryStatus.value = "";
+    queryTriggerType.value = "";
     getList();
 }
 
@@ -152,7 +179,12 @@ async function stop(row) {
 
 // 历史记录重跑：按原版本号重新创建运行（凭证/映射取最新配置，登录态回写后重跑即生效）。
 // 注意：会真实执行外站操作，弹二次确认；与停止共用"同步等待执行完成"的交互。
+// 调试记录不支持重跑：草稿可能已变化，调试请回版本编辑器用"保存并调试运行"。
 async function rerun(row) {
+    if (row.triggerType === "debug") {
+        ElMessage.warning("调试记录不支持重跑；请到版本编辑器用「保存并调试运行」重新调试");
+        return;
+    }
     try {
         await ElMessageBox.confirm(
             `按 v${row.versionNo} 重新发起运行？将使用当前最新的凭证映射与登录态，并真实执行外站操作。`,

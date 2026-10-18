@@ -172,8 +172,18 @@ class ConfigurationTaskRunService:
         version = await cls._resolve_version(db, task, model.version_no)
         if isinstance(version, str):
             return None, "", "", {}, version
-        if version.status != "PUBLISHED":
-            return None, "", "", {}, f"版本 {version.version_no} 未发布，不能运行"
+        # 调试运行放行草稿：显式 debug_run 且版本为 DRAFT 才允许，正式触发类型
+        # （manual/scheduler）仍要求 PUBLISHED，定时与重跑链路行为不变。
+        is_debug_run = bool(model.debug_run)
+        if is_debug_run:
+            if version.status != "DRAFT":
+                return None, "", "", {}, f"调试运行仅支持草稿版本，版本 {version.version_no} 当前状态：{version.status}"
+        elif version.status != "PUBLISHED":
+            return None, "", "", {}, f"版本 {version.version_no} 未发布，不能运行；草稿调试请在版本编辑中勾选调试运行"
+        # 按阶段试跑仅调试运行可用：正式运行必须全量执行，避免半量执行被误当正式结果。
+        only_stage_keys = list(model.only_stage_keys or [])
+        if only_stage_keys and not is_debug_run:
+            return None, "", "", {}, "onlyStageKeys 仅调试运行可用；正式运行必须执行全部阶段"
 
         input_snapshot = await cls._build_input_snapshot(db, version)
         snapshot_error = cls._validate_input_snapshot(task, version, input_snapshot)
@@ -184,8 +194,17 @@ class ConfigurationTaskRunService:
         # 合并各系统凭证登录态（按域合并，同域冲突拒绝），作为浏览器初始化 seed。
         stage_definitions = await ConfigurationTaskStageDao.list_version_stages(db, version.version_id)
         mapping_rows = await ConfigurationTaskCredentialMappingDao.list_by_task(db, task_id)
+        # 按阶段试跑：先解析出本轮生效的步骤列表和阶段定义（含空步骤校验），
+        # 后续快照冻结/阶段快照/凭证 seed/证据计划/下发消息全部使用生效值。
+        effective_steps, effective_stages, stage_filter_error = cls._filter_steps_and_stages_by_stage_keys(
+            load_json_list(version.steps_json),
+            stage_definitions,
+            only_stage_keys,
+        )
+        if stage_filter_error:
+            return None, "", "", {}, stage_filter_error
         merged_seed, seed_error = await cls._merge_stage_credential_seed(
-            db, version, stage_definitions, mapping_rows
+            db, version, effective_stages, mapping_rows
         )
         if seed_error:
             return None, "", "", {}, seed_error
@@ -231,10 +250,17 @@ class ConfigurationTaskRunService:
             "writebackCredentialEnabled": writeback_credential_enabled,
             "forceRefreshSeedState": force_refresh_seed_state,
             "failureStrategy": failure_strategy,
+            "debugRun": is_debug_run,
+            "onlyStageKeys": only_stage_keys,
         }
         if merged_seed:
             # 阶段引用的系统凭证登录态合并结果（可能含多系统多域 cookies/origins）。
             run_params["persistContextSeedState"] = merged_seed
+        # 调试运行冻结草稿当时的步骤快照：草稿随后还会编辑，正式运行靠版本不可变
+        # 保证可追溯，调试运行必须自持快照，运行记录才能还原"当时到底跑了什么"。
+        # 按阶段试跑时冻结的是裁剪后的生效步骤，与实际下发内容一致。
+        steps_snapshot_json = _dumps(effective_steps) if is_debug_run else ""
+        effective_steps_text = _dumps(effective_steps)
         run = await ConfigurationTaskRunDao.add_run(
             db,
             {
@@ -249,6 +275,7 @@ class ConfigurationTaskRunService:
                 "evidence_missing_json": "[]",
                 "input_snapshot_json": _dumps(input_snapshot),
                 "run_params_json": _dumps(run_params),
+                "steps_snapshot_json": steps_snapshot_json,
                 "started_at": now,
                 "create_by": operator,
                 "create_time": now,
@@ -259,11 +286,13 @@ class ConfigurationTaskRunService:
         await db.commit()
         # commit 后属性已过期，refresh 回读一次完成消息构造，后续只用普通值。
         await db.refresh(run)
-        # 阶段快照：运行创建时从版本阶段复制；WRITE 阶段创建即挂起审批。
-        # 放在 run_case 消息构造之前，保证事件处理时阶段已存在。
-        await ConfigurationTaskStageService.snapshot_run_stages(db, run, version)
+        # 阶段快照：按阶段试跑时只快照选中阶段（按原顺序），未选阶段不创建记录；
+        # WRITE 阶段创建即挂起审批。放在 run_case 消息构造之前，保证事件处理时阶段已存在。
+        await ConfigurationTaskStageService.snapshot_run_stages(
+            db, run, version, stage_definitions=effective_stages, steps_text=effective_steps_text
+        )
         run_params["evidencePlan"] = _build_evidence_plan(
-            load_json_list(version.steps_json),
+            effective_steps,
             await ConfigurationTaskStageService.list_run_stage_entities(db, run.task_run_id),
         )
         await ConfigurationTaskRunDao.update_run(db, run.task_run_id, {"run_params_json": _dumps(run_params)})
@@ -275,11 +304,13 @@ class ConfigurationTaskRunService:
             run_params,
             manual_login_enabled=manual_login_enabled,
             manual_login_wait_sec=manual_login_wait_sec,
+            effective_steps_text=effective_steps_text,
         )
         run_id = str(run.task_run_id)
         logger.info(
             f"创建配置任务运行，task_run_id={run_id}，task_id={task_id}，"
-            f"version_no={version.version_no}，agent_code={agent_code}，"
+            f"version_no={version.version_no}，version_status={version.status}，"
+            f"debug_run={is_debug_run}，agent_code={agent_code}，"
             f"manual_login={manual_login_enabled}，timeout_seconds={timeout_seconds}，operator={operator}"
         )
         return run, agent_code, run_id, message, ""
@@ -538,6 +569,67 @@ class ConfigurationTaskRunService:
             return "任务当前版本不存在"
         return version
 
+    @staticmethod
+    def _filter_steps_and_stages_by_stage_keys(
+        steps: list[dict[str, Any]],
+        stage_definitions: list[Any],
+        only_stage_keys: list[str],
+    ) -> tuple[list[dict[str, Any]], list[Any], str]:
+        """按阶段 key 裁剪本轮生效的步骤列表和阶段定义（仅调试运行的按阶段试跑）。
+
+        裁剪规则：
+        - only_stage_keys 为空：全量返回，行为不变；
+        - 版本未声明阶段时禁止按阶段试跑（无阶段边界可裁剪，避免误以为只跑了一部分）；
+        - key 必须全部存在，拼错直接报错而不是静默全量；
+        - 步骤按原相对顺序保留（阶段之间可能有共享/交错索引），同一阶段的
+          step_ids 关联不受索引变化影响（稳定 stepId 是唯一关联键）；
+        - 保留阶段必须至少覆盖一个生效步骤，否则报错（空阶段无法执行）。
+        :return: (生效步骤列表, 生效阶段定义列表, 错误文本)；成功时错误文本为空串。
+        """
+        if not only_stage_keys:
+            return steps, list(stage_definitions or []), ""
+        if not stage_definitions:
+            return [], [], "版本未切分阶段，无法按阶段试跑；请先在阶段编辑器中切分阶段"
+        key_set = set(only_stage_keys)
+        existing_keys = {str(stage.stage_key or "") for stage in stage_definitions}
+        unknown = [key for key in only_stage_keys if key not in existing_keys]
+        if unknown:
+            known = "、".join(sorted(existing_keys))
+            return [], [], f"阶段不存在：{'、'.join(unknown[:5])}；该版本已有阶段：{known}"
+
+        # 先按原阶段顺序保留选中阶段的定义（试跑顺序与版本阶段顺序一致）。
+        selected_stages = [
+            stage for stage in stage_definitions if str(stage.stage_key or "") in key_set
+        ]
+        # 生效步骤 = 各选中阶段步骤的并集，按原步骤顺序排列；
+        # 同一 stepId 只保留一次（正常切分不重叠，防御阶段配置重叠时下发重复步骤）。
+        selected_step_ids: set[str] = set()
+        for stage in selected_stages:
+            for step_id in load_json_list(getattr(stage, "step_ids_json", "[]")):
+                text = str(step_id or "").strip()
+                if text:
+                    selected_step_ids.add(text)
+        if not selected_step_ids:
+            return [], [], "选中阶段未关联任何步骤，无法试跑；请检查阶段切分"
+        effective_steps = [
+            step
+            for step in steps
+            if isinstance(step, dict) and str(step.get("stepId") or "").strip() in selected_step_ids
+        ]
+        if not effective_steps:
+            return [], [], "选中阶段关联的步骤在版本步骤列表中不存在，请重新切分阶段"
+        # 保留阶段必须真正覆盖生效步骤：step_ids 引用与步骤集合可能失配（幽灵引用），
+        # 空阶段下发后 Agent 无步骤可执行，运行必然悬空。
+        effective_ids = {str(step.get("stepId") or "").strip() for step in effective_steps}
+        empty_stages = []
+        for stage in selected_stages:
+            stage_step_ids = {str(item) for item in load_json_list(getattr(stage, "step_ids_json", "[]")) if item}
+            if not (stage_step_ids & effective_ids):
+                empty_stages.append(str(stage.stage_key or ""))
+        if empty_stages:
+            return [], [], f"阶段 {'、'.join(empty_stages[:5])} 未覆盖任何步骤，请重新切分后再试跑"
+        return effective_steps, selected_stages, ""
+
     @classmethod
     async def _build_input_snapshot(cls, db: AsyncSession, version: ConfigurationTaskVersion) -> dict[str, Any]:
         """把版本输入绑定复制为资源快照，记录资源元数据摘要。"""
@@ -596,9 +688,12 @@ class ConfigurationTaskRunService:
         *,
         manual_login_enabled: bool = False,
         manual_login_wait_sec: int = 120,
+        effective_steps_text: str = "",
     ) -> dict[str, Any]:
         """构造 run_case 消息；输入绑定注入 runtimeOptions.resourceBindings。
 
+        effective_steps_text 是运行创建时冻结的生效步骤 JSON（按阶段试跑后）；
+        未传时回退读版本 steps_json（全量运行）。
         注意：必须在 run_in_threadpool 的同步段内调用（本方法读取 ORM 属性）。
         """
         resource_bindings: dict[str, list[str]] = {}
@@ -606,7 +701,7 @@ class ConfigurationTaskRunService:
             ids = [str(entry.get("resourceId")) for entry in entries if entry.get("resourceId")]
             if ids:
                 resource_bindings[file_key] = ids
-        steps = load_json_list(version.steps_json)
+        steps = load_json_list(effective_steps_text) if effective_steps_text else load_json_list(version.steps_json)
         # 浏览器/无头用 run_params 的生效值（含运行级覆盖）；run_params 在运行创建时
         # 已冻结，这里不再直读 version.browser_name，保证下发与运行记录一致。
         browser_name = str(run_params.get("browserName") or version.browser_name or "chromium")
@@ -1379,6 +1474,7 @@ class ConfigurationTaskRunService:
         agent_code: str | None = None,
         status: str | None = None,
         limit: int = 50,
+        trigger_type: str | None = None,
     ) -> list[TaskRunDetailModel]:
         """查询运行列表，条件为空时按未传处理。"""
         task_id_int = int(task_id) if task_id else None
@@ -1388,6 +1484,7 @@ class ConfigurationTaskRunService:
             agent_code=(agent_code or "").strip() or None,
             status=(status or "").strip() or None,
             limit=limit,
+            trigger_type=(trigger_type or "").strip() or None,
         )
         return [cls.to_run_model(row) for row in rows]
 
@@ -1409,6 +1506,8 @@ class ConfigurationTaskRunService:
             evidenceMissing=load_json_list(getattr(row, "evidence_missing_json", "[]")),
             inputSnapshot=load_json_object(row.input_snapshot_json),
             result=load_json_object(row.result_json),
+            # 调试运行冻结的步骤快照；正式运行为空列，前端据此展示"运行步骤对照"。
+            stepsSnapshot=load_json_list(getattr(row, "steps_snapshot_json", "") or "[]"),
             errorCode=row.error_code or "",
             errorMessage=row.error_message or "",
             startedAt=row.started_at,

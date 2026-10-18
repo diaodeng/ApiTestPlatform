@@ -106,6 +106,7 @@ async def list_all_task_runs(
         task_run_query.agent_code,
         task_run_query.status,
         task_run_query.limit,
+        task_run_query.trigger_type,
     )
     return ResponseUtil.success(data=data)
 
@@ -331,7 +332,8 @@ async def list_task_runs(
         str(task_id),
         task_run_query.agent_code,
         task_run_query.status,
-        task_run_query.limit,)
+        task_run_query.limit,
+        task_run_query.trigger_type,)
     return ResponseUtil.success(data=data)
 
 

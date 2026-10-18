@@ -94,6 +94,12 @@ class ConfigurationTaskStageDao:
         stmt = update(TaskRunStage).where(TaskRunStage.run_stage_id == run_stage_id).values(**update_values)
         return (await db.execute(stmt)).rowcount == 1
 
+    @classmethod
+    async def delete_run_stages(cls, db: AsyncSession, task_run_id: int) -> int:
+        """按运行删除阶段快照；仅服务层确认可级联清理（如草稿删除调试运行）时调用。"""
+        result = await db.execute(delete(TaskRunStage).where(TaskRunStage.task_run_id == task_run_id))
+        return result.rowcount
+
 
 class TaskArtifactDao:
     """运行产物数据访问。"""
@@ -165,3 +171,20 @@ class TaskArtifactDao:
         """按产物 ID 查询实体。"""
         stmt = select(TaskArtifact).where(TaskArtifact.artifact_id == artifact_id)
         return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    async def delete_artifacts_by_run(cls, db: AsyncSession, task_run_id: int) -> int:
+        """按运行删除产物引用记录；仅服务层确认可级联清理（如草稿删除调试运行）时调用。
+
+        只删除引用元数据，Agent 本地文件由保留期维护任务按资源过期策略处理。
+        """
+        result = await db.execute(delete(TaskArtifact).where(TaskArtifact.task_run_id == task_run_id))
+        return result.rowcount
+
+    @classmethod
+    async def delete_artifacts_by_run_ids(cls, db: AsyncSession, task_run_ids: list[int]) -> int:
+        """按运行 ID 列表批量删除产物引用记录；空列表直接返回 0。"""
+        if not task_run_ids:
+            return 0
+        result = await db.execute(delete(TaskArtifact).where(TaskArtifact.task_run_id.in_(task_run_ids)))
+        return result.rowcount

@@ -299,10 +299,21 @@ class ConfigurationTaskStageService:
         db: AsyncSession,
         run: ConfigurationTaskRun,
         version: ConfigurationTaskVersion,
+        *,
+        stage_definitions: list | None = None,
+        steps_text: str = "",
     ) -> list:
-        """运行创建时从版本阶段复制快照；未声明阶段时生成单一全量阶段。"""
-        definitions = await ConfigurationTaskStageDao.list_version_stages(db, version.version_id)
-        steps = ensure_step_ids(load_json_list(getattr(version, "steps_json", "[]")))
+        """运行创建时从版本阶段复制快照；未声明阶段时生成单一全量阶段。
+
+        stage_definitions/steps_text 供按阶段试跑传入裁剪后的生效阶段与步骤；
+        未传时读取版本全量阶段与 steps_json，行为与既有调用方兼容。
+        """
+        definitions = (
+            list(stage_definitions)
+            if stage_definitions is not None
+            else await ConfigurationTaskStageDao.list_version_stages(db, version.version_id)
+        )
+        steps = ensure_step_ids(load_json_list(steps_text or getattr(version, "steps_json", "[]")))
         all_step_ids = [str(step.get("stepId") or "") for step in steps if isinstance(step, dict)]
         now = datetime.now()
         if not definitions:
@@ -336,7 +347,18 @@ class ConfigurationTaskStageService:
                     "stage_name": definition.stage_name,
                     "mode": definition.mode,
                     "stage_order": definition.stage_order,
-                    "step_range_json": definition.step_range_json,
+                    # step_range_json 是步骤在版本全量列表中的索引；按阶段试跑时
+                    # 生效步骤列表已被裁剪，索引口径变化，直接沿用会指向错误步骤。
+                    # 统一按 step_ids 重算到生效列表的位置（stepId 是唯一关联键）。
+                    "step_range_json": _dumps(
+                        sorted(
+                            index
+                            for index, step in enumerate(steps)
+                            if str(step.get("stepId") or "") in {
+                                str(item) for item in load_json_list(definition.step_ids_json or "[]")
+                            }
+                        )
+                    ),
                     "step_ids_json": definition.step_ids_json or "[]",
                     "evidence_policy_json": definition.evidence_policy_json or "{}",
                     "evidence_status": "NOT_REQUIRED",

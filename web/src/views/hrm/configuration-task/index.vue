@@ -48,6 +48,7 @@
             v-model="versionDrawerVisible"
             :task="currentTask"
             @published="refreshTasks"
+            @debug-run-started="handleDebugRunStarted"
         />
 
         <!-- 运行确认弹窗 -->
@@ -223,6 +224,15 @@ function refreshTasks() {
 
 function handleRunStarted() {
     runDialogVisible.value = false;
+    activeTab.value = "runs";
+    runTabRef.value?.getList?.();
+}
+
+/**
+ * 草稿调试运行提交成功：切到运行记录 Tab 刷新，便于立即查看调试进度与失败步骤。
+ * @returns {void}
+ */
+function handleDebugRunStarted() {
     activeTab.value = "runs";
     runTabRef.value?.getList?.();
 }
