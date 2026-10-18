@@ -3,6 +3,7 @@
         v-model="visible"
         title="新建录制"
         width="720px"
+        append-to-body
         destroy-on-close
         :close-on-click-modal="false"
         @close="handleDialogClose"

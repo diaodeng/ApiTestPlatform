@@ -3,6 +3,7 @@
         :model-value="modelValue"
         title="版本管理"
         size="70%"
+        append-to-body
         @update:model-value="$emit('update:modelValue', $event)"
     >
         <div v-if="task">

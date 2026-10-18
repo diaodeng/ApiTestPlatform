@@ -4,6 +4,7 @@
         title="录制详情"
         size="70%"
         destroy-on-close
+        append-to-body
         @update:model-value="handleVisibleChange"
         @open="handleOpen"
     >
