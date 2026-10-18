@@ -94,8 +94,8 @@ export function appendRecordingStage(versionId, data) {
 }
 
 // 按提交顺序重排版本阶段（stage_keys 为全部阶段标识的新顺序）
-export function reorderVersionStages(versionId, stageKeys) {
-  return silent({ url: `/configuration-tasks/versions/${versionId}/stages/reorder`, method: 'post', data: { stageKeys } })
+export function reorderVersionStages(versionId, stageKeys, reorderSteps = false) {
+  return silent({ url: `/configuration-tasks/versions/${versionId}/stages/reorder`, method: 'post', data: { stageKeys, reorderSteps } })
 }
 
 

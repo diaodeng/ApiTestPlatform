@@ -55,7 +55,13 @@
                     :disabled="!editable || index === stages.length - 1"
                     @click="moveStage(index, 1)"
                 />
-                <el-button link type="danger" icon="Delete" @click="stages.splice(index, 1)" :disabled="!editable" />
+                <el-button
+                    link
+                    type="danger"
+                    icon="Delete"
+                    :disabled="!editable"
+                    @click="removeStage(index)"
+                />
             </div>
             <el-form label-width="110px" size="small" class="stage-policy-form">
                 <el-form-item label="阶段步骤">
@@ -236,7 +242,7 @@
 
 <script setup name="ConfigStageEditor">
 import { ref, reactive, watch, computed } from "vue";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import {
     listVersionStages,
     saveVersionStages,
@@ -256,6 +262,11 @@ const visible = computed({
 });
 const saving = ref(false);
 const stages = ref([]);
+// 删除阶段时勾选"同时删除阶段内步骤"的 stage_key 集合；
+// 保存切分时这些阶段的步骤通过 removedStepIds 从版本步骤中移除。
+const removeStepStageKeys = ref(new Set());
+// 弹窗打开时的阶段步骤归属快照：判断被删阶段包含哪些步骤的依据。
+const deletedStagesSnapshot = ref([]);
 // 任务级系统凭证映射的 systemKey 清单：阶段"目标系统"下拉的选项来源。
 const systemOptions = ref([]);
 
@@ -383,8 +394,14 @@ watch(
         try {
             const res = await listVersionStages(props.version.versionId);
             stages.value = (res.data || []).map(stageFromResponse);
+            // 快照加载时的阶段步骤归属：删除阶段"同时删除步骤"以本快照为准。
+            deletedStagesSnapshot.value = stages.value.map((stage) => ({
+                stageKey: stage.stageKey,
+                stepIds: [...normalizeStringArray(stage.stepIds)]
+            }));
         } catch (e) {
             stages.value = [];
+            deletedStagesSnapshot.value = [];
         }
     },
     { immediate: true }
@@ -403,12 +420,49 @@ function addStage() {
     });
 }
 
-// 上移/下移阶段：交换数组元素即可，保存时按当前数组顺序提交 stageOrder。
+// 上移/下移阶段：交换数组元素即可，保存时按当前数组顺序提交 stageOrder，
+// 并带 reorderSteps=true 让后端同步重排步骤序列（阶段顺序 = 执行顺序）。
 function moveStage(index, delta) {
     const target = index + delta;
     if (target < 0 || target >= stages.value.length) return;
     const list = stages.value;
     [list[index], list[target]] = [list[target], list[index]];
+}
+
+// 删除阶段：确认框可选"同时删除阶段内步骤"。默认仅解除归属（步骤保留为
+// 未分组），勾选后保存切分时把这些步骤从版本步骤中一并移除。
+async function removeStage(index) {
+    const stage = stages.value[index];
+    if (!stage) return;
+    const stepCount = normalizeStringArray(stage.stepIds).length;
+    const stageName = stage.stageName || stage.stageKey || `第${index + 1}个阶段`;
+    let removeSteps = false;
+    try {
+        await ElMessageBox.confirm(
+            `确定删除阶段「${stageName}」？默认仅解除步骤归属（${stepCount} 个步骤保留为未分组）。`,
+            "删除阶段",
+            {
+                type: "warning",
+                showCancelButton: true,
+                distinguishCancelAndClose: true,
+                confirmButtonText: "仅解除归属",
+                cancelButtonText: "同时删除步骤",
+            }
+        );
+    } catch (action) {
+        if (action === "cancel") {
+            // 用户点"同时删除步骤"：标记该阶段，保存时把其步骤一并移除。
+            removeSteps = true;
+        } else {
+            return; // 关闭弹窗放弃删除
+        }
+    }
+    if (removeSteps) {
+        removeStepStageKeys.value.add(stage.stageKey);
+    } else {
+        removeStepStageKeys.value.delete(stage.stageKey);
+    }
+    stages.value.splice(index, 1);
 }
 
 // ---------- 从录制追加阶段 ----------
@@ -610,13 +664,33 @@ async function save() {
             evidencePolicy: {
                 ...stage.evidencePolicy,
                 requiredEvidenceKeys: parseStrings(stage.evidenceKeysText)
-            }
+            },
+            removedStepIds: []
         };
     });
+    // "删除阶段时同时删除步骤"：收集被删除阶段标记的步骤 ID；
+    // 排除仍被现存阶段引用的步骤（同一步骤被挪到别的阶段时不误删）。
+    const referencedIds = new Set(payload.flatMap((stage) => stage.stepIds));
+    const removedStepIds = [];
+    removeStepStageKeys.value.forEach((stageKey) => {
+        const removedStage = deletedStagesSnapshot.value.find((item) => item.stageKey === stageKey);
+        (removedStage?.stepIds || []).forEach((id) => {
+            if (!referencedIds.has(id) && !removedStepIds.includes(id)) {
+                removedStepIds.push(id);
+            }
+        });
+    });
+    if (removedStepIds.length) {
+        payload.forEach((stage) => {
+            stage.removedStepIds = [...removedStepIds];
+        });
+    }
     saving.value = true;
     try {
         await saveVersionStages(props.version.versionId, payload);
         ElMessage.success("阶段切分已保存");
+        removeStepStageKeys.value = new Set();
+        deletedStagesSnapshot.value = [];
         visible.value = false;
     } catch (e) {
         ElMessage.error(e.message || "保存失败");

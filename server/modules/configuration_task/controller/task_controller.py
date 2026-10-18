@@ -449,9 +449,9 @@ async def reorder_version_stages(
     query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
-    """按提交顺序重排版本阶段（仅草稿；步骤归属不变）。"""
+    """按提交顺序重排版本阶段（仅草稿；reorderSteps=True 时同步重排步骤序列）。"""
     result = await ConfigurationTaskTemplateService.reorder_version_stages(
-        query_db, str(version_id), model.stage_keys, current_user
+        query_db, str(version_id), model.stage_keys, current_user, reorder_steps=model.reorder_steps
     )
     return _result_response(result)
 

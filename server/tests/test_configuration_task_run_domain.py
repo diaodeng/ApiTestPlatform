@@ -1182,3 +1182,98 @@ async def test_delete_draft_blocked_by_formal_run(db_session):
     assert "正式运行记录" in result.message
     assert await _A(db_session, ConfigurationTaskRun).count() == 1
     assert await _A(db_session, ConfigurationTaskVersion).count() == 1
+
+
+async def test_save_version_stages_reorders_steps_with_stages(db_session):
+    """保存阶段切分时按阶段顺序重排步骤序列：阶段块整体移动，未分组步骤原位保留。"""
+    from modules.configuration_task.entity.vo.task_vo import StageSplitRuleModel
+    from modules.configuration_task.service.stage_service import ConfigurationTaskStageService
+
+    await _task(db_session)
+    await _resource(db_session)
+    # 五个步骤：s1 s2(阶段A) s3(未分组) s4 s5(阶段B)；把阶段B移到最前。
+    steps = [
+        {"stepKey": "s1", "stepId": "s1", "actionType": "click", "enabled": True},
+        {"stepKey": "s2", "stepId": "s2", "actionType": "click", "enabled": True},
+        {"stepKey": "s3", "stepId": "s3", "actionType": "click", "enabled": True},
+        {"stepKey": "s4", "stepId": "s4", "actionType": "click", "enabled": True},
+        {"stepKey": "s5", "stepId": "s5", "actionType": "click", "enabled": True},
+    ]
+    now = datetime.now()
+    db_session.add(
+        ConfigurationTaskVersion(
+            version_id=VERSION_ID,
+            task_id=TASK_ID,
+            version_no=1,
+            status="DRAFT",
+            start_url="https://example.test/store",
+            browser_name="chromium",
+            headless=True,
+            credential_binding_id="",
+            variables_json="{}",
+            steps_json=json.dumps(steps),
+            input_bindings_json="{}",
+            publish_by="",
+            publish_time=None,
+            create_by="tester",
+            create_time=now,
+            update_by="tester",
+            update_time=now,
+        )
+    )
+    await db_session.commit()
+    version = await db_session.get(ConfigurationTaskVersion, VERSION_ID)
+    rules = [
+        StageSplitRuleModel(stageKey="b", stageName="阶段B", stepIds=["s4", "s5"]),
+        StageSplitRuleModel(stageKey="a", stageName="阶段A", stepIds=["s2"]),
+    ]
+    result = await ConfigurationTaskStageService.save_version_stages(db_session, version, rules, "tester")
+    assert result.is_success is True
+    await db_session.refresh(version)
+    # 新序列：未分组s1（头部间隙保持最前）→ 阶段B块(s4,s5) → 阶段A块(s2) →
+    # s3（跟随其前方块A，不被拉到序列尾部）。
+    assert [step["stepId"] for step in json.loads(version.steps_json)] == ["s1", "s4", "s5", "s2", "s3"]
+
+
+async def test_save_version_stages_removed_step_ids(db_session):
+    """删除阶段连带删除步骤：removedStepIds 从 steps_json 移除。"""
+    from modules.configuration_task.entity.vo.task_vo import StageSplitRuleModel
+    from modules.configuration_task.service.stage_service import ConfigurationTaskStageService
+
+    await _task(db_session)
+    await _resource(db_session)
+    steps = [
+        {"stepKey": "s1", "stepId": "s1", "actionType": "click", "enabled": True},
+        {"stepKey": "s2", "stepId": "s2", "actionType": "click", "enabled": True},
+        {"stepKey": "s3", "stepId": "s3", "actionType": "click", "enabled": True},
+    ]
+    now = datetime.now()
+    db_session.add(
+        ConfigurationTaskVersion(
+            version_id=VERSION_ID,
+            task_id=TASK_ID,
+            version_no=1,
+            status="DRAFT",
+            start_url="https://example.test/store",
+            browser_name="chromium",
+            headless=True,
+            credential_binding_id="",
+            variables_json="{}",
+            steps_json=json.dumps(steps),
+            input_bindings_json="{}",
+            publish_by="",
+            publish_time=None,
+            create_by="tester",
+            create_time=now,
+            update_by="tester",
+            update_time=now,
+        )
+    )
+    await db_session.commit()
+    version = await db_session.get(ConfigurationTaskVersion, VERSION_ID)
+    # 保存后只保留一个阶段（s1）；s2 被标记删除，s3 保留为未分组。
+    rules = [StageSplitRuleModel(stageKey="a", stageName="阶段A", stepIds=["s1"], removedStepIds=["s2"])]
+    result = await ConfigurationTaskStageService.save_version_stages(db_session, version, rules, "tester")
+    assert result.is_success is True
+    await db_session.refresh(version)
+    assert [step["stepId"] for step in json.loads(version.steps_json)] == ["s1", "s3"]

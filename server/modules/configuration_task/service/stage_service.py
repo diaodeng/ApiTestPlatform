@@ -79,7 +79,15 @@ class ConfigurationTaskStageService:
         rules: list[StageSplitRuleModel],
         operator: str,
     ) -> StageServiceResult:
-        """保存版本阶段切分，并把旧步骤索引转换为稳定步骤 ID。"""
+        """保存版本阶段切分，并把旧步骤索引转换为稳定步骤 ID。
+
+        语义（与前端阶段编辑器/分组视图对齐）：
+        - removed_step_ids：删除阶段时连带删除的步骤，从 steps_json 一并移除
+          （仅允许引用本次保存前已存在的步骤）；
+        - 保存后按阶段顺序重排 steps_json：各阶段步骤块整体移动、未分组步骤
+          保持在原相对位置的间隙中，保证"阶段顺序 = 执行顺序"且分组视图
+          （阶段块与未分组步骤并存）与执行序列一致。
+        """
         if version.status != "DRAFT":
             return StageServiceResult(False, f"版本当前状态不允许修改阶段：{version.status}")
         if not rules:
@@ -89,6 +97,20 @@ class ConfigurationTaskStageService:
 
         steps = ensure_step_ids(load_json_list(version.steps_json))
         id_to_index = step_id_map(steps)
+
+        # 连带删除步骤：removed_step_ids 必须引用当前已存在的步骤；这些步骤
+        # 先从生效步骤列表剔除（后续阶段校验基于剔除后的列表）。
+        removed_ids = cls._normalize_removed_step_ids(rules)
+        unknown_removed = [step_id for step_id in removed_ids if step_id not in id_to_index]
+        if unknown_removed:
+            return StageServiceResult(False, f"待删除步骤不存在：{'、'.join(unknown_removed[:3])}")
+        if removed_ids:
+            removed_set = set(removed_ids)
+            steps = [step for step in steps if str(step.get("stepId") or "") not in removed_set]
+            id_to_index = step_id_map(steps)
+            if not steps:
+                return StageServiceResult(False, "删除步骤后版本不含任何步骤，请保留至少一个步骤")
+
         covered_indexes: set[int] = set()
         keys: set[str] = set()
         stage_rows: list[dict[str, Any]] = []
@@ -143,15 +165,128 @@ class ConfigurationTaskStageService:
         if not covered_indexes:
             return StageServiceResult(False, "阶段未覆盖任何步骤")
 
+        # 按新阶段顺序重排步骤序列：阶段步骤块整体移动，未分组步骤保持在
+        # 原相对位置。重排后 step_range 需要重算到新序列的位置。
+        reordered_steps, index_remapping = cls._reorder_steps_by_stages(steps, stage_rows)
+        for row in stage_rows:
+            row["step_range_json"] = _dumps(sorted(index_remapping.get(row["stage_key"], [])))
+
         rows = await ConfigurationTaskStageDao.replace_version_stages(db, version.version_id, stage_rows)
-        if steps != load_json_list(version.steps_json):
-            version.steps_json = _dumps(steps)
+        # 连带删除/重排都会改变步骤序列，统一回写 steps_json（stepId 不变，
+        # 仅顺序与成员变化；ensure_step_ids 幂等，ID 稳定）。
+        version.steps_json = _dumps(reordered_steps)
         await db.commit()
         logger.info(
             f"保存版本阶段切分: version_id={version.version_id}, stages={len(rows)}, "
-            f"covered_steps={len(covered_indexes)}, operator={operator}"
+            f"covered_steps={len(covered_indexes)}, removed_steps={len(removed_ids)}, operator={operator}"
         )
         return StageServiceResult(True, "阶段保存成功", [cls.to_stage_def_model(row) for row in rows])
+
+    @staticmethod
+    def _normalize_removed_step_ids(rules: list[StageSplitRuleModel]) -> list[str]:
+        """收集各阶段的 removed_step_ids，去空去重保序。"""
+        result: list[str] = []
+        for rule in rules:
+            for step_id in rule.removed_step_ids or []:
+                text = str(step_id or "").strip()
+                if text and text not in result:
+                    result.append(text)
+        return result
+
+    @classmethod
+    def _reorder_steps_by_stages(
+        cls,
+        steps: list[dict[str, Any]],
+        stage_rows: list[dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], dict[str, list[int]]]:
+        """按阶段顺序重排步骤序列，未分组步骤跟随其前方块移动。
+
+        序列切分：原步骤序列按"块 + 尾随间隙"切成单元——
+        头部未分组步骤（第一个块之前的）+ 交替的 [阶段块, 尾随未分组步骤]；
+        每个阶段块移动时，紧随其后的未分组步骤（间隙）跟着该块移动。
+        例：s1 | A(s2) | s3 | B(s4,s5) 重排为 B,A → s1, s4, s5, s2, s3。
+        （s1 是头部间隙保持在最前；s3 跟随其前方块 A。）
+
+        stepId 不变，仅位置变化；阶段新索引由本函数一并返回供重算 step_range。
+
+        :return: (重排后步骤列表, stage_key -> 重排后该阶段各步骤的新索引列表)
+        """
+        n = len(steps)
+        id_to_old_index = {str(step.get("stepId") or ""): i for i, step in enumerate(steps)}
+        stage_ids_in_order: list[list[str]] = []
+        occupied: set[int] = set()
+        for row in stage_rows:
+            ids = [str(item) for item in load_json_list(row["step_ids_json"]) if item]
+            stage_ids_in_order.append(ids)
+            for step_id in ids:
+                old_index = id_to_old_index.get(step_id)
+                if old_index is not None:
+                    occupied.add(old_index)
+
+        # 按原位置顺序切分单元：head_gap（第一个块之前的未分组步骤）+ [块, 尾随间隙]。
+        head_gap: list[int] = []
+        units: list[dict[str, Any]] = []  # {stage_pos, ids, tail_gap}
+        current_stage_pos: int | None = None
+        current_tail: list[int] = []
+        for i in range(n):
+            if i in occupied:
+                # 遇到块起点：前一个单元收尾，开启新单元。块起点判定 = 该步骤
+                # 属于某阶段且它不是当前单元已收集的块成员（同一块成员连续出现）。
+                owner_pos = next(
+                    (pos for pos, ids in enumerate(stage_ids_in_order) if str(steps[i].get("stepId") or "") in ids),
+                    None,
+                )
+                if owner_pos is None:
+                    continue
+                if current_stage_pos == owner_pos:
+                    continue  # 同一块的后续成员
+                current_stage_pos = owner_pos
+                current_tail = []
+                units.append({"stage_pos": owner_pos, "ids": stage_ids_in_order[owner_pos], "tail_gap": current_tail})
+            else:
+                if current_stage_pos is None:
+                    head_gap.append(i)
+                else:
+                    current_tail.append(i)
+
+        # 输出：头部间隙 + 按新阶段顺序逐个输出块与其尾随间隙。
+        reordered: list[dict[str, Any]] = []
+        new_pos_by_old: dict[int, int] = {}
+        unit_by_stage_pos = {unit["stage_pos"]: unit for unit in units}
+        emitted_gap_units: set[int] = set()
+
+        def _emit_step(old_index: int) -> None:
+            new_pos_by_old[old_index] = len(reordered)
+            reordered.append(steps[old_index])
+
+        for old_index in head_gap:
+            _emit_step(old_index)
+        for stage_pos in range(len(stage_rows)):
+            unit = unit_by_stage_pos.get(stage_pos)
+            if unit is None:
+                continue  # 阶段步骤全为幽灵引用（校验已拦截，防御性跳过）
+            for step_id in unit["ids"]:
+                old_index = id_to_old_index.get(step_id)
+                if old_index is not None and old_index not in new_pos_by_old:
+                    _emit_step(old_index)
+            if stage_pos not in emitted_gap_units:
+                emitted_gap_units.add(stage_pos)
+                for old_index in unit["tail_gap"]:
+                    _emit_step(old_index)
+
+        # 尾部兜底：任何未覆盖的步骤（幽灵引用块成员等）按原相对顺序追加。
+        for i in range(n):
+            if i not in new_pos_by_old:
+                _emit_step(i)
+
+        stage_new_indexes: dict[str, list[int]] = {}
+        for row, ids in zip(stage_rows, stage_ids_in_order, strict=True):
+            stage_new_indexes[row["stage_key"]] = sorted(
+                new_pos_by_old[id_to_old_index[step_id]]
+                for step_id in ids
+                if step_id in id_to_old_index
+            )
+        return reordered, stage_new_indexes
 
     @classmethod
     async def prune_stage_refs_for_version(cls, db: AsyncSession, version_id: int) -> None:

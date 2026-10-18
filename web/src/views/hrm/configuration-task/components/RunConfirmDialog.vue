@@ -32,11 +32,22 @@
                 </el-radio-group>
             </el-form-item>
             <el-form-item v-if="isDebug && debugScope === 'selected'" label="选择阶段">
-                <el-checkbox-group v-model="debugSelectedKeys">
-                    <div v-for="item in debugStageOptions" :key="item.key" class="debug-stage-row">
-                        <el-checkbox :value="item.key">{{ item.label }}</el-checkbox>
-                    </div>
-                </el-checkbox-group>
+                <el-select
+                    v-model="debugSelectedKeys"
+                    multiple
+                    filterable
+                    collapse-tags
+                    collapse-tags-tooltip
+                    placeholder="选择要试跑的阶段（按版本阶段顺序执行）"
+                    style="width: 100%"
+                >
+                    <el-option
+                        v-for="item in debugStageOptions"
+                        :key="item.key"
+                        :label="item.label"
+                        :value="item.key"
+                    />
+                </el-select>
             </el-form-item>
             <el-alert
                 v-if="isDebug && !debugStageOptions.length"
@@ -365,11 +376,5 @@ async function startDebugRun() {
     cursor: help;
     font-size: 14px;
     vertical-align: middle;
-}
-
-/* 调试模式阶段勾选行纵向排列 */
-.debug-stage-row {
-    display: block;
-    margin-bottom: 4px;
 }
 </style>

@@ -342,6 +342,9 @@ class StageSplitRuleModel(TaskBaseModel):
     evidence_policy: EvidencePolicyModel = Field(default_factory=EvidencePolicyModel)
     # 目标系统标识：引用任务系统凭证映射；空表示不使用独立凭证（沿用版本默认绑定）。
     system_key: str = Field(default="", max_length=64)
+    # 删除阶段时连带删除的步骤：这些步骤从版本 steps_json 中一并移除；
+    # 只允许引用本次保存前已存在的步骤，且这些步骤必须来自被删除的阶段。
+    removed_step_ids: list[str] = Field(default_factory=list)
 
     @field_validator("stage_key", mode="before")
     @classmethod
@@ -424,9 +427,14 @@ class StageApproveModel(TaskBaseModel):
 
 
 class StageReorderModel(TaskBaseModel):
-    """版本阶段顺序调整请求：按新顺序提交全部 stage_key。"""
+    """版本阶段顺序调整请求：按新顺序提交全部 stage_key。
+
+    reorder_steps 为 True 时同步重排版本 steps_json：各阶段步骤块整体移动，
+    未归属阶段的步骤保持在原相对位置（不动），保证阶段顺序与执行顺序一致。
+    """
 
     stage_keys: list[str] = Field(min_length=1, max_length=20)
+    reorder_steps: bool = False
 
 
 class ArtifactModel(TaskBaseModel):

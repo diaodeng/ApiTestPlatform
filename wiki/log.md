@@ -8,6 +8,15 @@ updated: 2026-10-18
 
 # 操作日志
 
+## [2026-10-18] FEAT | 阶段顺序同步重排步骤 + 编辑页分组视图 + 删阶段可选删步骤（三期）
+
+- 触发：用户确认二期方案后追问"重排阶段是否同步重排步骤"——核实 `save_version_stages`/`reorder` 只写 stage_order 不动 steps_json，而执行顺序就是 steps 数组顺序，重排阶段实际没生效（语义缺口）；同时批准编辑页分组视图（阶段块+未分组步骤并存）、删阶段可选删步骤、试跑阶段改下拉。
+- 后端：`save_version_stages` 保存时按阶段顺序重排 steps_json（新算法 `_reorder_steps_by_stages`：序列切成头部未分组 + [阶段块,尾随未分组]单元，块移动时尾随间隙跟随前方块；原顺序不变输出恒等）；`StageSplitRuleModel` 加 `removed_step_ids`（保存时校验存在性后从 steps_json 移除）；`StageReorderModel` 加 `reorder_steps`（reorder 路由透传，True 时同步重排并重算 step_range）。
+- 前端：VersionDrawer 编辑弹窗步骤区分组视图——顶部阶段块（名称/模式/步骤数/动作概要）+ 下方"未分组步骤"WebStepEditor（打开编辑器时拉 listVersionStages 过滤已分组步骤，保存时 composeFullSteps 拼回完整序列，顺序以后端重排为准）；StageEditor 删阶段改确认框（仅解除归属/同时删除步骤，快照记录被删阶段步骤、排除仍被引用项），保存 payload 带 removedStepIds；RunConfirmDialog 试跑阶段改多选下拉。
+- 关键坑：重排算法第一版按"块起点前的未分组"填充，夹在两块之间的未分组步骤被错拉到前方块——修正为"尾随间隙跟随前方块"语义（s1|A|s3|B 重排BA → s1,s4,s5,s2,s3）；测试断言初版写错预期，函数行为以独立脚本三场景验证为准。
+- 验证：新增 2 用例（保存切分重排、removedStepIds 删步骤）共 28 用例通过；配置任务全量 102 用例通过；ruff 通过；3 个 Vue 文件 SFC 编译通过。
+- 文档：configuration-task.md 新增「步骤与阶段的分组视图」小节（阶段顺序=执行顺序、未分组跟随前方块、删阶段二选一）；changelog 三期小节。
+
 ## [2026-10-18] REFACTOR | 调试入口复用运行确认弹窗 + 版本列表调试按钮
 
 - 触发：用户指出自建调试弹窗缺运行参数（已补但与 RunConfirmDialog 形成两份漂移表单），并建议复用运行弹窗 + 列表直接发起调试。

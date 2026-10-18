@@ -527,12 +527,19 @@ class ConfigurationTaskTemplateService:
         version_id: str,
         ordered_stage_keys: list[str],
         current_user: CurrentUserModel,
+        *,
+        reorder_steps: bool = False,
     ) -> Any:
-        """按给定 stage_key 顺序重排版本阶段（仅草稿；不改变各阶段包含的步骤）。
+        """按给定 stage_key 顺序重排版本阶段（仅草稿）。
 
-        实现过程：校验 key 列表与现有阶段一一对应（不多不少）后，
+        reorder_steps=True 时同步重排版本 steps_json：各阶段步骤块整体移动，
+        未归属阶段的步骤保持在原相对位置不动，保证"阶段顺序 = 执行顺序"；
+        阶段的 step_ids 关联（稳定 stepId）不受影响，step_range 按新序列重算。
+        reorder_steps=False 时仅写 stage_order，步骤序列不变（历史行为）。
+
+        实现：校验 key 列表与现有阶段一一对应（不多不少）后，
         replace_version_stages 全量重建，stage_order 按新顺序 1..n 写入；
-        各阶段的步骤范围、模式、证据策略原样保留。
+        各阶段的步骤范围、模式、证据策略语义原样保留。
         """
         from modules.configuration_task.service.stage_service import ConfigurationTaskStageService
 
@@ -563,9 +570,24 @@ class ConfigurationTaskTemplateService:
             }
             stage_dict["stage_order"] = order
             rows.append(stage_dict)
+
+        if reorder_steps:
+            # 同步重排步骤序列：阶段块整体移动、未分组步骤原位保留，
+            # 并把各阶段 step_range 重算到新序列位置（stepId 关联不变）。
+            steps = ensure_step_ids(load_json_list(version.steps_json))
+            reordered_steps, stage_new_indexes = (
+                ConfigurationTaskStageService._reorder_steps_by_stages(steps, rows)
+            )
+            for row in rows:
+                row["step_range_json"] = _dumps(stage_new_indexes.get(row["stage_key"], []))
+            version.steps_json = _dumps(reordered_steps)
+
         await ConfigurationTaskStageDao.replace_version_stages(db, version_id_int, rows)
         await db.commit()
-        logger.info(f"版本阶段顺序已调整: version_id={version_id_int}, keys={ordered_stage_keys}, operator={operator}")
+        logger.info(
+            f"版本阶段顺序已调整: version_id={version_id_int}, keys={ordered_stage_keys}, "
+            f"reorder_steps={reorder_steps}, operator={operator}"
+        )
         refreshed = await ConfigurationTaskStageDao.list_version_stages(db, version_id_int)
         return ConfigurationTaskServiceResult(
             True,

@@ -134,7 +134,32 @@
                         </el-select>
                     </el-form-item>
                     <el-form-item label="步骤">
-                        <!-- 步骤编辑复用公共组件 WebStepEditor（可视化表格 + 高级 JSON + 步骤详情弹窗），
+                        <!-- 分组视图：已切分阶段按块展示（阶段名+模式+步骤概要，编辑入口在阶段编辑器），
+                             阶段之外的步骤（未分组）用 WebStepEditor 完整编辑——步骤与阶段并存于
+                             同一条执行序列，编辑器里看到的步骤就是阶段之外的步骤。
+                             无阶段切分时整表即全部步骤，与旧视图一致。 -->
+                        <div v-if="editorStages.length" class="stage-blocks">
+                            <div
+                                v-for="stage in editorStages"
+                                :key="stage.stageKey"
+                                class="stage-block"
+                            >
+                                <div class="stage-block-head">
+                                    <el-tag :type="stageModeTagType(stage.mode)" size="small">{{ stage.stageName || stage.stageKey }}</el-tag>
+                                    <span class="stage-block-mode">{{ stage.mode }}</span>
+                                    <span class="stage-block-count">{{ stage.stepIds.length }} 步</span>
+                                    <span class="stage-block-summary">{{ stageStepsSummary(stage) }}</span>
+                                </div>
+                            </div>
+                            <el-alert
+                                :title="`已按阶段分组展示：${editorStages.length} 个阶段（上移/下移顺序在「阶段」编辑器中调整，保存后同步调整步骤执行顺序）。下方表格为阶段之外的未分组步骤。`"
+                                type="info"
+                                :closable="false"
+                                class="mb8"
+                            />
+                        </div>
+                        <div class="editor-steps-label">{{ editorStages.length ? "未分组步骤" : "步骤" }}</div>
+                        <!-- 未分组步骤编辑复用公共组件 WebStepEditor（可视化表格 + 高级 JSON + 步骤详情弹窗），
                              与用例管理共用同一交互与样式；版本步骤不落指纹，隐藏指纹字段。 -->
                         <WebStepEditor
                             ref="stepEditorRef"
@@ -328,6 +353,9 @@ const stageVersion = ref(null);
 const editing = ref(null);
 const editorForm = reactive({ startUrl: "", browserName: "chromium", headless: false, credentialBindingId: "" });
 const bindingsText = ref("{}");
+// 分组视图：编辑弹窗中的阶段块定义（阶段顺序 = 执行顺序）；
+// editorSteps 只持有未分组步骤，保存时 composeFullSteps 重组完整序列。
+const editorStages = ref([]);
 
 // ---------- 输入绑定结构化编辑 ----------
 // 结构化模式按行动维护"键(fileKey) → 资源ID数组"，保存时序列化为 inputBindings JSON；
@@ -483,7 +511,7 @@ function statusLabel(status) {
     return { DRAFT: "草稿", PUBLISHED: "已发布", DEPRECATED: "已废弃" }[status] || status;
 }
 
-function openEditor(row) {
+async function openEditor(row) {
     editing.value = row;
     Object.assign(editorForm, {
         startUrl: row.startUrl,
@@ -498,6 +526,95 @@ function openEditor(row) {
     bindingAdvanced.value = false;
     versionVariablesText.value = JSON.stringify(row.variables || {}, null, 2);
     editorVisible.value = true;
+    // 分组视图：拉取版本阶段定义，把已归属阶段的步骤从编辑表格中剔除。
+    // 保存时把阶段内步骤按 editorStages 顺序拼回 editorSteps 前部/原位，
+    // 保证 steps_json 完整（阶段内步骤 + 未分组步骤 = 全部步骤）。
+    editorStages.value = [];
+    if (row.status === "DRAFT" && row.versionId) {
+        try {
+            const res = await listVersionStages(row.versionId);
+            const stageDefs = res.data || [];
+            const groupedIds = new Set(
+                stageDefs.flatMap((item) => item.stepIds || item.step_ids || [])
+            );
+            editorStages.value = stageDefs.map((item) => ({
+                stageKey: item.stageKey || item.stage_key,
+                stageName: item.stageName || item.stage_name || "",
+                mode: item.mode || "READ",
+                stepIds: (item.stepIds || item.step_ids || []).map(String)
+            }));
+            // 未分组步骤 = 全部步骤中未被任何阶段引用的部分，按原相对顺序保留。
+            editorSteps.value = editorSteps.value.filter(
+                (step) => !groupedIds.has(String(step?.stepId ?? step?.step_id ?? ""))
+            );
+        } catch {
+            // 阶段拉取失败时退化为整表编辑（不分组），保证编辑能力不丢失。
+            editorStages.value = [];
+        }
+    }
+}
+
+// 保存时重组完整步骤序列：分组视图下把阶段内步骤按阶段顺序拼回未分组步骤之前。
+// 阶段顺序即执行顺序（阶段编辑器保存时已同步重排），未分组步骤跟随其后，
+// 与后端保存阶段切分后的序列结构一致。
+function composeFullSteps() {
+    if (!editorStages.value.length) {
+        return [...editorSteps.value];
+    }
+    const byId = new Map(
+        (editing.value?.steps || []).map((step) => [String(step?.stepId ?? step?.step_id ?? ""), step])
+    );
+    const composed = [];
+    const usedIds = new Set();
+    for (const stage of editorStages.value) {
+        for (const stepId of stage.stepIds) {
+            const step = byId.get(String(stepId));
+            if (step && !usedIds.has(String(stepId))) {
+                composed.push(step);
+                usedIds.add(String(stepId));
+            }
+        }
+    }
+    for (const step of editorSteps.value) {
+        const stepId = String(step?.stepId ?? step?.step_id ?? "");
+        if (!stepId || !usedIds.has(stepId)) {
+            composed.push(step);
+            usedIds.add(stepId);
+        }
+    }
+    return composed;
+}
+
+// 阶段块概要：展示阶段内各步骤的动作类型序列（截断到前 6 个）。
+function stageStepsSummary(stage) {
+    const byId = new Map(
+        (editing.value?.steps || []).map((step) => [String(step?.stepId ?? step?.step_id ?? ""), step])
+    );
+    const labels = stage.stepIds.map((stepId) => {
+        const step = byId.get(String(stepId));
+        const actionType = String(step?.actionType || "").trim();
+        return ACTION_TYPE_LABELS[actionType] || actionType || stepId;
+    });
+    const shown = labels.slice(0, 6).join(" → ");
+    return labels.length > 6 ? `${shown} …共${labels.length}步` : shown;
+}
+
+const ACTION_TYPE_LABELS = {
+    goto: "打开页面",
+    click: "点击",
+    fill: "填写",
+    select_option: "下拉选择",
+    upload_file: "上传文件",
+    capture_screenshot: "截图",
+    wait: "等待",
+    sleep: "等待",
+    assert_page_contains: "页面断言",
+    assert_element: "元素断言",
+    press: "按键"
+};
+
+function stageModeTagType(mode) {
+    return { WRITE: "danger", PREPARE_WRITE: "warning", VERIFY: "success", READ: "info" }[mode] || "info";
 }
 
 async function saveVersion() {
@@ -538,7 +655,8 @@ async function saveVersion() {
             headless: editorForm.headless,
             // clearable 清空后为空串，后端 normalize 为空即"未绑定凭证"。
             credentialBindingId: editorForm.credentialBindingId || "",
-            steps: editorSteps.value,
+            // 分组视图：阶段内步骤按阶段顺序拼回未分组步骤之后，保持 steps_json 完整。
+            steps: composeFullSteps(),
             inputBindings: bindings,
             variables
         });
@@ -678,6 +796,52 @@ function openStages(row) {
     display: inline-flex;
     align-items: center;
     gap: 4px;
+}
+
+/* 分组视图：阶段块与未分组步骤并存 */
+.stage-blocks {
+    width: 100%;
+}
+
+.stage-block {
+    border: 1px solid var(--el-border-color-light);
+    border-radius: 6px;
+    padding: 8px 12px;
+    margin-bottom: 6px;
+    background: var(--el-fill-color-lighter);
+
+    .stage-block-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+    }
+
+    .stage-block-mode {
+        font-size: 12px;
+        color: var(--el-text-color-secondary);
+    }
+
+    .stage-block-count {
+        font-size: 12px;
+        color: var(--el-text-color-secondary);
+    }
+
+    .stage-block-summary {
+        font-size: 12px;
+        color: var(--el-text-color-regular);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        flex: 1;
+        min-width: 0;
+    }
+}
+
+.editor-steps-label {
+    font-size: 13px;
+    color: var(--el-text-color-secondary);
+    margin-bottom: 6px;
 }
 
 /* 输入绑定结构化编辑：键 + 资源多选 + 删除按钮 一行 */
