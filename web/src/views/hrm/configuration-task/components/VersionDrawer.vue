@@ -592,7 +592,8 @@ async function saveVersion() {
             credentialBindingId: editorForm.credentialBindingId || "",
             // 完整步骤列表（真实执行顺序）：阶段归属只是分组展示，步骤数据
             // 始终是 editorSteps 全量数组；步骤被删除后后端自动清理阶段幽灵引用。
-            steps: editorSteps.map((step) => step),
+            // 注意 editorSteps 是 ref，script 中必须 .value 取数组。
+            steps: editorSteps.value.map((step) => step),
             inputBindings: bindings,
             variables
         });

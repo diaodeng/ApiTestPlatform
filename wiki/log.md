@@ -8,6 +8,14 @@ updated: 2026-10-19
 
 # 操作日志
 
+## [2026-10-19] FIX | 编辑页保存草稿 F.map 报错 + 删阶段带删步骤保存索引不一致
+
+- 触发：改版后用户实测两处报错——编辑页删除分组内步骤保存草稿报 `F.map is not a function`；阶段编辑器删阶段勾选"同时删除步骤"保存切分报"阶段 ware_info 的 stepIds 与 stepIndexes 不一致"。
+- 根因一：上轮改版 `saveVersion` 写成 `steps: editorSteps.map(...)` 漏 `.value`（script 中 ref 不自动解包，editorSteps 是 ref），提交即 TypeError，压缩后成 F.map。修复为 `editorSteps.value.map(...)`。
+- 根因二：后端 `save_version_stages` 先把 removed_step_ids 从版本步骤列表剔除再校验 stepIds↔stepIndexes 映射（剔除在前校验在后），前端 stepIndexes 按完整列表算，被删步骤之后的索引全部偏大 → 集合不等被拒。修复：StageEditor 对带 removedStepIds 的 payload 按同一口径重算 stepIndexes（完整索引 - 排在前面的被删步骤数）；node 脚本验证前端调整值与后端剔除口径逐项相等。
+- 关键坑：**前后端两处各自演化出来的"索引口径"必须逐字对齐**——后端"先剔除后校验"的顺序语义只看代码能发现，前端兜口径时以剔除后的序列为准；ref 在 script 中不自动解包，模板里却会，两处混用是 map/forEach 类报错高频来源。
+- 验证：npm run build:prod 通过；索引等价性脚本验证通过；浏览器端到端待用户实测。
+
 ## [2026-10-19] FEAT | 版本编辑页改版：完整步骤列表 + 阶段分组头行（可展开/收起）
 
 - 触发：用户反馈三期分组视图"分组后看不到步骤也改不了"——要求步骤列表显示全部步骤、按真实执行顺序排列，归属阶段的可展开/收起，未分组步骤穿插真实位置。

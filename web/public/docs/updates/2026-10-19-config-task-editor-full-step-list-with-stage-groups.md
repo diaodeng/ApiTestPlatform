@@ -50,6 +50,11 @@
 - web 用例管理两个使用方不传 stageGroups，走原逻辑（displayRows 直返 steps），无行为变化；
 - 未做浏览器端到端实测：建议回归 ①编辑弹窗确认阶段头行展开/收起；②分组内步骤内联编辑/详情/删除/上下移正常；③保存草稿后重开显示一致；④无阶段版本显示与旧版一致；⑤web 用例编辑器回归冒烟。
 
+## 同日补充修复（改版后两处报错）
+
+1. **保存草稿报 `F.map is not a function`**：改版时 `saveVersion` 提交步骤误写为 `editorSteps.map(...)` 漏了 `.value`（script 中 ref 不自动解包，editorSteps 是 ref 不是数组）。修复为 `editorSteps.value.map(...)`。
+2. **阶段编辑器"删除阶段+同时删除步骤"保存报"stepIds 与 stepIndexes 不一致"**：后端保存时先把 removedStepIds 从版本步骤列表**剔除**，再按剔除后的列表校验索引映射（`stage_service.py` removed_ids 处理在前、校验在后）；前端 stepIndexes 仍按完整列表计算，被删步骤之后的步骤索引全部偏大。修复：StageEditor 保存时对带 removedStepIds 的载荷按同一口径重算 stepIndexes——完整索引减去"排在自己之前的被删步骤数"。已用脚本验证前端调整后索引与后端剔除口径逐项相等。
+
 ## 剩余风险
 
 - 头行"成员连续"假设依赖后端重排语义；用户在编辑器内把分组步骤移动到别的阶段块之间时，可能出现成员不连续，头行仍指向第一个成员，收起时未连续成员仍显示（不丢数据、不误导执行顺序，阶段归属调整以「阶段」编辑器为准）。

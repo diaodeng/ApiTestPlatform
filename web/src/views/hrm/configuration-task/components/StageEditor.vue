@@ -689,6 +689,26 @@ async function save() {
         payload.forEach((stage) => {
             stage.removedStepIds = [...removedStepIds];
         });
+        // 后端保存时先把被删步骤从版本步骤列表剔除，再按"剔除后的列表"校验
+        // stepIds 与 stepIndexes 映射一致——前端索引必须按同一口径计算：
+        // 从完整列表索引中扣掉排在自己之前的被删步骤数，否则被删步骤之后的
+        // 步骤索引全部错位，保存报"stepIds 与 stepIndexes 不一致"。
+        const removedSet = new Set(removedStepIds);
+        payload.forEach((stage) => {
+            stage.stepIndexes = stage.stepIds
+                .map((id) => indexById.get(id))
+                .filter((index) => Number.isInteger(index))
+                .map((fullIndex) => {
+                    let adjusted = fullIndex;
+                    for (const removedId of removedStepIds) {
+                        const removedIndex = indexById.get(removedId);
+                        if (Number.isInteger(removedIndex) && removedIndex < fullIndex) {
+                            adjusted -= 1;
+                        }
+                    }
+                    return adjusted;
+                });
+        });
     }
     saving.value = true;
     try {
