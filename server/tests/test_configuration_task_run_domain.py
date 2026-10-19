@@ -1277,3 +1277,57 @@ async def test_save_version_stages_removed_step_ids(db_session):
     assert result.is_success is True
     await db_session.refresh(version)
     assert [step["stepId"] for step in json.loads(version.steps_json)] == ["s1", "s3"]
+
+
+async def test_list_runs_paged(db_session):
+    """运行列表标准分页：rows 为运行详情模型、total 为全量计数、筛选口径与旧接口一致。"""
+    now = datetime.now()
+    db_session.add(
+        ConfigurationTask(
+            task_id=TASK_ID,
+            task_name="门店查询任务",
+            agent_code="agent-01",
+            variables_json="{}",
+            status="ACTIVE",
+            create_by="tester",
+            create_time=now,
+            update_by="tester",
+            update_time=now,
+        )
+    )
+    # 3 条运行：2 条成功、1 条失败，创建时间错开保证排序可预期。
+    for i, status in enumerate(["SUCCESS", "FAILED", "SUCCESS"]):
+        db_session.add(
+            ConfigurationTaskRun(
+                task_run_id=RUN_ID + 100 + i,
+                task_id=TASK_ID,
+                task_version_id=VERSION_ID,
+                version_no=1,
+                agent_code="agent-01",
+                trigger_type="manual",
+                status=status,
+                input_snapshot_json="{}",
+                result_json="{}",
+                create_time=now.replace(minute=i),
+                update_time=now.replace(minute=i),
+            )
+        )
+    await db_session.commit()
+
+    # 第一页每页 2 条：倒序应取第 3、2 条，total=3。
+    page1 = await ConfigurationTaskRunService.list_runs_paged(db_session, 1, 2)
+    assert page1.total == 3
+    assert page1.page_num == 1 and page1.page_size == 2
+    assert [row.status for row in page1.rows] == ["SUCCESS", "FAILED"]
+    assert page1.has_next is True
+    # BIGINT 主键按契约字符串化。
+    assert all(isinstance(row.task_run_id, str) for row in page1.rows)
+
+    # 第二页只剩 1 条，has_next 翻转。
+    page2 = await ConfigurationTaskRunService.list_runs_paged(db_session, 2, 2)
+    assert len(page2.rows) == 1
+    assert page2.has_next is False
+
+    # 状态筛选与旧接口口径一致：FAILED 只命中 1 条。
+    failed_page = await ConfigurationTaskRunService.list_runs_paged(db_session, 1, 10, status="FAILED")
+    assert failed_page.total == 1 and failed_page.rows[0].status == "FAILED"

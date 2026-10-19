@@ -8,6 +8,16 @@ updated: 2026-10-19
 
 # 操作日志
 
+## [2026-10-19] FIX+FEAT | 阶段保存去掉前端索引口径（根治三次翻车契约）+ 运行记录翻页
+
+- 触发：用户报删除整个阶段后保存仍报"阶段 ware_souce_check 的 stepIds 与 stepIndexes 不一致"，并要求运行记录加翻页。
+- 关键发现：当天早些时候两个修复（4c33da96 快照刷新、95cbf572 索引扣减）均为纯前端改动，用户只重新部署了服务端，前端 dist 未重建——这是报错仍在的直接原因；但"前端算索引+后端校验索引"双口径契约已三次踩坑（旧快照/剔除错位/口径漂移），本次根治。
+- 根治：StageEditor save() payload 彻底不传 stepIndexes，只带 stepIds+removedStepIds；后端 save_version_stages 本就按"剔除被删步骤后的列表"由 stepIds 单源推导索引（stepIds 为空才回退索引），双口径契约消灭。**必须重新构建部署前端（npm run build:prod）才能生效**。
+- 运行记录翻页：TaskRunQueryModel 加 isPage/pageNum/pageSize（isPage 默认 False 完全兼容旧行为）；DAO 抽 build_run_stmt 公共筛选语句；service list_runs_paged 手工 count+分页取 ORM 实体行（坑：AsyncPageUtil.paginate 会把行经 CamelCaseUtil 转 camelCase dict，而 to_run_model 需要 ORM 实体做 BIGINT 字符串化——首次实现踩此坑测试立刻暴露）；两控制器端点 isPage=true 时 ResponseUtil.success(model_content=...) 返回顶层 rows/total/pageNum/pageSize/hasNext；RunRecordTab 加 el-pagination（10/20/50/100，改条数与重置回第一页）。
+- 响应结构约定：分页模式下 rows/total 在响应顶层（与工单域分页一致），非 data 包裹；前端 res.rows/res.total 直取。
+- 验证：新增 test_list_runs_paged（分页元信息/倒序/翻页/has_next/筛选口径/BIGINT 字符串化）；配置任务域 103 用例全过；ruff 通过；npm run build:prod 通过。
+- 文档：configuration-task.md 运行记录描述更新；updates/2026-10-19-config-task-stage-index-single-source-and-run-pagination.md 新增。
+
 ## [2026-10-19] FIX | Agent ws 事件处理移出端点循环——修复调试运行三连断连死锁
 
 - 触发：生产任务 2053467369917440 v6 调试三连失败 AGENT_SEND_FAILED(5009)，用户下载服务端日志（app_20261019-2.log）后联合 Agent 本地日志定位到实锤根因并授权实施。

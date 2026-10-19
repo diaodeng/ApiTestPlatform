@@ -656,15 +656,17 @@ async function save() {
         ElMessage.warning(`第${emptyStageIndex + 1}个阶段至少选择一个步骤`);
         return;
     }
+    // stepIndexes 不再由前端提交：后端按 stepIds 在剔除被删步骤后的列表上
+    // 自动推导索引（stepIds 为空才回退用索引）。前端自己算索引需要复刻后端
+    // "先删后算"的口径，历史上已多次错位报"stepIds 与 stepIndexes 不一致"，
+    // 直接不传让后端单源推导。
     const payload = stages.value.map((stage) => {
         const stepIds = normalizeStringArray(stage.stepIds);
-        const stepIndexes = stepIds.map((id) => indexById.get(id));
         return {
             stageKey: stage.stageKey,
             stageName: stage.stageName,
             systemKey: (stage.systemKey || "").trim(),
             mode: stage.mode,
-            stepIndexes,
             stepIds,
             evidencePolicy: {
                 ...stage.evidencePolicy,
@@ -689,26 +691,8 @@ async function save() {
         payload.forEach((stage) => {
             stage.removedStepIds = [...removedStepIds];
         });
-        // 后端保存时先把被删步骤从版本步骤列表剔除，再按"剔除后的列表"校验
-        // stepIds 与 stepIndexes 映射一致——前端索引必须按同一口径计算：
-        // 从完整列表索引中扣掉排在自己之前的被删步骤数，否则被删步骤之后的
-        // 步骤索引全部错位，保存报"stepIds 与 stepIndexes 不一致"。
-        const removedSet = new Set(removedStepIds);
-        payload.forEach((stage) => {
-            stage.stepIndexes = stage.stepIds
-                .map((id) => indexById.get(id))
-                .filter((index) => Number.isInteger(index))
-                .map((fullIndex) => {
-                    let adjusted = fullIndex;
-                    for (const removedId of removedStepIds) {
-                        const removedIndex = indexById.get(removedId);
-                        if (Number.isInteger(removedIndex) && removedIndex < fullIndex) {
-                            adjusted -= 1;
-                        }
-                    }
-                    return adjusted;
-                });
-        });
+        // 索引一致性由后端按 stepIds 单源推导（见上方 payload 构造），
+        // 这里不再调整 stepIndexes。
     }
     saving.value = true;
     try {

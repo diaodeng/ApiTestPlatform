@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import Any
 
 from loguru import logger
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.database import AsyncSessionLocal
@@ -49,6 +50,7 @@ from modules.credential.dao.credential_dao import CredentialDao
 from modules.credential.entity.vo.credential_vo import CredentialWritebackModel
 from modules.credential.service.credential_resolve_service import CredentialResolveService
 from modules.credential.service.credential_writeback_service import CredentialWritebackService
+from utils.page_util import PageResponseModel
 
 # 登录失效启发式特征：失败页 URL / 错误信息命中即提示"疑似登录失效"。
 _LOGIN_PAGE_URL_FLAGS = ("login", "signin", "sign-in", "sso", "oauth", "cas/", "auth")
@@ -1487,6 +1489,46 @@ class ConfigurationTaskRunService:
             trigger_type=(trigger_type or "").strip() or None,
         )
         return [cls.to_run_model(row) for row in rows]
+
+    @classmethod
+    async def list_runs_paged(
+        cls,
+        db: AsyncSession,
+        page_num: int,
+        page_size: int,
+        task_id: str | None = None,
+        agent_code: str | None = None,
+        status: str | None = None,
+        trigger_type: str | None = None,
+    ) -> PageResponseModel:
+        """运行列表标准分页查询，返回 PageResponseModel（rows 为运行详情模型）。
+
+        BIGINT 主键字符串化沿用 to_run_model，分页元信息由 AsyncPageUtil 填充。
+        AsyncPageUtil 默认把行转成 camelCase dict（CamelCaseUtil），而 to_run_model
+        需要 ORM 实体，因此这里单独取原始实体行，分页计数复用 DAO 构建的语句。
+        """
+        task_id_int = int(task_id) if task_id else None
+        stmt = await ConfigurationTaskRunDao.build_run_stmt(
+            task_id=task_id_int,
+            agent_code=(agent_code or "").strip() or None,
+            status=(status or "").strip() or None,
+            trigger_type=(trigger_type or "").strip() or None,
+        )
+        total = (
+            await db.execute(select(func.count()).select_from(stmt.order_by(None).subquery()))
+        ).scalar() or 0
+        offset = (max(page_num, 1) - 1) * page_size
+        rows = (
+            await db.execute(stmt.offset(offset).limit(page_size))
+        ).scalars().all()
+        has_next = (offset + len(rows)) < total
+        return PageResponseModel(
+            rows=[cls.to_run_model(row) for row in rows],
+            page_num=page_num,
+            page_size=page_size,
+            total=total,
+            has_next=has_next,
+        )
 
     @staticmethod
     def to_run_model(row: ConfigurationTaskRun | None) -> TaskRunDetailModel | None:

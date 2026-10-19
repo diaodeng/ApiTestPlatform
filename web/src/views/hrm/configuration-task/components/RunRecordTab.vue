@@ -70,6 +70,18 @@
                 </template>
             </el-table-column>
         </el-table>
+
+        <div class="pagination-wrap">
+            <el-pagination
+                v-model:current-page="pageNum"
+                v-model:page-size="pageSize"
+                :page-sizes="[10, 20, 50, 100]"
+                :total="total"
+                layout="total, sizes, prev, pager, next, jumper"
+                @size-change="handleSizeChange"
+                @current-change="getList"
+            />
+        </div>
     </div>
 </template>
 
@@ -88,6 +100,10 @@ const queryStatus = ref("");
 // 触发类型筛选：manual=手动运行，scheduler=定时调度，debug=草稿调试运行。
 const queryTriggerType = ref("");
 const runList = ref([]);
+// 标准分页状态：isPage=true 走分页接口，响应顶层返回 rows/total。
+const pageNum = ref(1);
+const pageSize = ref(20);
+const total = ref(0);
 
 const statusOptions = [
     { value: "PENDING", label: "等待中" },
@@ -111,15 +127,19 @@ onMounted(() => getList());
 
 async function getList() {
     // 任务ID为可选筛选：不填时走全量查询接口，填了按任务过滤；类型/状态可选。
+    // 标准分页：isPage=true，响应顶层携带 rows/total/pageNum/pageSize。
     loading.value = true;
     try {
         const params = {
             status: queryStatus.value || undefined,
             triggerType: queryTriggerType.value || undefined,
-            limit: 100
+            isPage: true,
+            pageNum: pageNum.value,
+            pageSize: pageSize.value
         };
         const res = await listRuns(queryTaskId.value.trim() || undefined, params);
-        runList.value = res.data || [];
+        runList.value = res.rows || [];
+        total.value = res.total || 0;
     } catch (e) {
         ElMessage.error(e.message || "运行记录查询失败");
     } finally {
@@ -127,10 +147,17 @@ async function getList() {
     }
 }
 
+// 每页条数变化时回到第一页重新查询，避免停留页码超出新的总页数。
+function handleSizeChange() {
+    pageNum.value = 1;
+    getList();
+}
+
 function reset() {
     queryTaskId.value = "";
     queryStatus.value = "";
     queryTriggerType.value = "";
+    pageNum.value = 1;
     getList();
 }
 
@@ -241,3 +268,11 @@ function statusLabel(status) {
 
 defineExpose({ getList });
 </script>
+
+<style scoped>
+.pagination-wrap {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 12px;
+}
+</style>

@@ -99,7 +99,20 @@ async def list_all_task_runs(
 
     注意：必须注册在 GET /{task_id} 之前，否则 "/runs" 会被单段
     路径参数路由捕获，task_id="runs" 转 int 触发 422。
+    isPage=true 时走标准分页（rows/total/pageNum/pageSize/hasNext），
+    否则保持旧行为按 limit 返回列表。
     """
+    if task_run_query.is_page:
+        data = await ConfigurationTaskRunService.list_runs_paged(
+            query_db,
+            task_run_query.page_num,
+            task_run_query.page_size,
+            task_run_query.task_id,
+            task_run_query.agent_code,
+            task_run_query.status,
+            task_run_query.trigger_type,
+        )
+        return ResponseUtil.success(model_content=data)
     data = await ConfigurationTaskRunService.list_runs(
         query_db,
         task_run_query.task_id,
@@ -327,7 +340,18 @@ async def list_task_runs(
     task_run_query: TaskRunQueryModel = Depends(),
     query_db: AsyncSession = Depends(async_get_db),
 ):
-    """查询任务运行列表。"""
+    """查询任务运行列表。isPage=true 时走标准分页，否则按 limit 返回列表。"""
+    if task_run_query.is_page:
+        data = await ConfigurationTaskRunService.list_runs_paged(
+            query_db,
+            task_run_query.page_num,
+            task_run_query.page_size,
+            str(task_id),
+            task_run_query.agent_code,
+            task_run_query.status,
+            task_run_query.trigger_type,
+        )
+        return ResponseUtil.success(model_content=data)
     data = await ConfigurationTaskRunService.list_runs(query_db,
         str(task_id),
         task_run_query.agent_code,

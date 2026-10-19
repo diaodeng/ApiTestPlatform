@@ -3,7 +3,7 @@
 import json
 from datetime import datetime
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import Select, delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.configuration_task.entity.do.task_do import (
@@ -197,6 +197,29 @@ class ConfigurationTaskRunDao:
             stmt = stmt.where(ConfigurationTaskRun.trigger_type == trigger_type)
         stmt = stmt.order_by(ConfigurationTaskRun.create_time.desc()).limit(limit)
         return (await db.execute(stmt)).scalars().all()
+
+    @classmethod
+    async def build_run_stmt(
+        cls,
+        task_id: int | None = None,
+        agent_code: str | None = None,
+        status: str | None = None,
+        trigger_type: str | None = None,
+    ) -> Select:
+        """构造运行列表查询语句（条件为空时按未传处理，创建时间倒序）。
+
+        供普通列表与分页查询共用，保证两种查询方式的筛选口径一致。
+        """
+        stmt = select(ConfigurationTaskRun)
+        if task_id:
+            stmt = stmt.where(ConfigurationTaskRun.task_id == task_id)
+        if agent_code:
+            stmt = stmt.where(ConfigurationTaskRun.agent_code == agent_code)
+        if status:
+            stmt = stmt.where(ConfigurationTaskRun.status == status)
+        if trigger_type:
+            stmt = stmt.where(ConfigurationTaskRun.trigger_type == trigger_type)
+        return stmt.order_by(ConfigurationTaskRun.create_time.desc())
 
     @classmethod
     async def add_run(cls, db: AsyncSession, values: dict) -> ConfigurationTaskRun:

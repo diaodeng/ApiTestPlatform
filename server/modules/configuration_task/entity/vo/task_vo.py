@@ -328,7 +328,12 @@ class TaskRunQueryModel(TaskBaseModel):
     status: RunStatus | None = None
     # 触发类型筛选：manual/scheduler/debug 等，空表示不过滤。
     trigger_type: str | None = Field(default=None, max_length=32)
+    # 兼容旧 limit 参数：分页关闭（is_page=False）时作为返回条数上限。
     limit: int = Field(default=50, ge=1, le=200)
+    # 分页开关：False 保持旧行为（按 limit 返回列表），True 走标准分页。
+    is_page: bool = False
+    page_num: int = Field(default=1, ge=1)
+    page_size: int = Field(default=20, ge=1, le=200)
 
 
 class StageSplitRuleModel(TaskBaseModel):
