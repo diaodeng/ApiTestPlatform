@@ -9,18 +9,31 @@
           </div>
         </div>
         <el-table
-          :data="steps"
+          :data="displayRows"
           border
           class="step-edit-table"
           :max-height="tableMaxHeight || undefined"
           empty-text="暂无步骤，可手动新增或通过录制生成"
-          :row-class-name="getStepRowClassName"
-          @row-click="handleStepRowClick"
+          :row-class-name="getRowClassName"
+          :span-method="stageGroups.length ? stageHeaderSpanMethod : undefined"
+          @row-click="handleRowClick"
         >
           <el-table-column label="序号" width="100" fixed="left">
             <template #default="scope">
-              <div class="step-order-cell">
-                <span>#{{ scope.$index + 1 }}</span>
+              <!-- 阶段分组头行：展示展开/收起开关与阶段概要，占据整行 -->
+              <div v-if="scope.row.__isStageHeader" class="stage-header-cell">
+                <el-link
+                  :underline="false"
+                  :icon="scope.row.expanded ? 'ArrowDown' : 'ArrowRight'"
+                  @click.stop="toggleStageExpand(scope.row)"
+                >{{ scope.row.expanded ? '收起' : '展开' }}</el-link>
+                <el-tag :type="stageTagType(scope.row.mode)" size="small">{{ scope.row.stageName }}</el-tag>
+                <span class="stage-header-mode">{{ scope.row.mode }}</span>
+                <span class="stage-header-count">{{ scope.row.stepCount }} 步</span>
+                <span class="stage-header-order">执行顺序 {{ scope.row.stageOrder }}</span>
+              </div>
+              <div v-else class="step-order-cell">
+                <span>#{{ stepDisplayNo(scope.$index) }}</span>
                 <el-switch
                   v-model="scope.row.enabled"
                   size="small"
@@ -36,10 +49,10 @@
             <template #default="scope">
               <div
                 class="step-edit-cell"
-                @click.stop="startStepCellEditing(scope.$index, 'actionType')"
+                @click.stop="startStepCellEditing(realStepIndex(scope), 'actionType')"
               >
                 <el-select
-                  v-if="isStepCellEditing(scope.$index, 'actionType')"
+                  v-if="isStepCellEditing(realStepIndex(scope), 'actionType')"
                   v-model="scope.row.actionType"
                   filterable
                   style="width: 100%"
@@ -71,10 +84,10 @@
             <template #default="scope">
               <div
                 class="step-edit-cell"
-                @click.stop="startStepCellEditing(scope.$index, 'stepName')"
+                @click.stop="startStepCellEditing(realStepIndex(scope), 'stepName')"
               >
                 <el-input
-                  v-if="isStepCellEditing(scope.$index, 'stepName')"
+                  v-if="isStepCellEditing(realStepIndex(scope), 'stepName')"
                   v-model="scope.row.stepName"
                   @click.stop
                   @blur="finishStepCellEditing"
@@ -90,9 +103,9 @@
             <template #default="scope">
               <div
                 class="step-edit-cell"
-                @click.stop="startStepCellEditing(scope.$index, 'target')"
+                @click.stop="startStepCellEditing(realStepIndex(scope), 'target')"
               >
-                <template v-if="isStepCellEditing(scope.$index, 'target')">
+                <template v-if="isStepCellEditing(realStepIndex(scope), 'target')">
                   <template
                     v-if="stepNeedsTarget(scope.row.actionType) && getPrimaryLocator(scope.row)"
                   >
@@ -173,9 +186,9 @@
             <template #default="scope">
               <div
                 class="step-edit-cell"
-                @click.stop="startStepCellEditing(scope.$index, 'params')"
+                @click.stop="startStepCellEditing(realStepIndex(scope), 'params')"
               >
-                <template v-if="isStepCellEditing(scope.$index, 'params')">
+                <template v-if="isStepCellEditing(realStepIndex(scope), 'params')">
                   <template v-if="scope.row.actionType === 'goto'">
                     <el-input
                       v-model="scope.row.params.url"
@@ -339,35 +352,35 @@
                   type="primary"
                   icon="Plus"
                   title="前插"
-                  @click.stop="insertStep(scope.$index)"
+                  @click.stop="insertStep(realStepIndex(scope))"
                 />
                 <el-button
                   link
                   icon="Top"
                   title="上移"
-                  :disabled="scope.$index === 0"
-                  @click.stop="moveStep(scope.$index, -1)"
+                  :disabled="realStepIndex(scope) === 0"
+                  @click.stop="moveStep(realStepIndex(scope), -1)"
                 />
                 <el-button
                   link
                   icon="Bottom"
                   title="下移"
-                  :disabled="scope.$index === steps.length - 1"
-                  @click.stop="moveStep(scope.$index, 1)"
+                  :disabled="realStepIndex(scope) === steps.length - 1"
+                  @click.stop="moveStep(realStepIndex(scope), 1)"
                 />
                 <el-button
                   link
                   type="primary"
                   icon="EditPen"
                   title="编辑"
-                  @click.stop="openStepDetailByIndex(scope.$index)"
+                  @click.stop="openStepDetailByIndex(realStepIndex(scope))"
                 />
                 <el-button
                   link
                   type="danger"
                   icon="Delete"
                   title="删除"
-                  @click.stop="removeStep(scope.$index)"
+                  @click.stop="removeStep(realStepIndex(scope))"
                 />
               </div>
             </template>
@@ -400,7 +413,7 @@
 </template>
 
 <script setup>
-  import { computed, onMounted } from 'vue';
+  import { ref, computed, onMounted } from 'vue';
   import { ElMessage } from 'element-plus';
   import AceEditor from '@/components/hrm/common/ace-editor.vue';
   import WebStepDetailDialog from './WebStepDetailDialog.vue';
@@ -424,7 +437,120 @@
     // 表格内部滚动限高；传空值表示不限高，由外层容器（如弹窗 body）统一滚动，
     // 避免表格内滚动条与外层滚动条叠加出现两个竖向滚动条。
     tableMaxHeight: { type: [String, Number], default: 560 },
+    // 阶段分组元数据（可选，仅配置任务版本编辑器传入）：按执行顺序排列的阶段定义，
+    // 元素形如 { stageKey, stageName, mode, stageOrder, stepIds }。
+    // 传入后表格按 steps 真实顺序渲染，每个阶段的第一个成员前插入可展开/收起的
+    // 阶段头行；分组内步骤与普通步骤一样可编辑（下标换算到真实步骤序列）。
+    stageGroups: { type: Array, default: () => [] },
   });
+
+  // ---------- 阶段分组行渲染（仅 stageGroups 非空时生效） ----------
+  // 展开状态按 stageKey 记录；默认全部展开，收起只隐藏表格显示，不影响步骤数据。
+  const stageExpanded = ref({});
+
+  // 阶段头行对象：显示模型，不进入 steps 数据。
+  function buildStageHeaderRow(group) {
+    return {
+      __isStageHeader: true,
+      stageKey: group.stageKey,
+      stageName: group.stageName || group.stageKey,
+      mode: group.mode || 'READ',
+      stageOrder: group.stageOrder || 0,
+      stepCount: (group.stepIds || []).length,
+      expanded: stageExpanded.value[group.stageKey] !== false,
+    };
+  }
+
+  // 显示行 = steps 真实顺序 + 阶段第一个成员前插入头行（阶段在 steps 中
+  // 的成员按真实位置连续出现——后端保存切分时已按阶段顺序重排步骤序列）。
+  // 收起时该阶段成员行隐藏（头行保留，便于重新展开）。
+  const displayRows = computed(() => {
+    if (!props.stageGroups.length) {
+      return props.steps;
+    }
+    const groupByKey = new Map(props.stageGroups.map((group) => [group.stageKey, group]));
+    const ownerByStepId = new Map();
+    for (const group of props.stageGroups) {
+      for (const stepId of group.stepIds || []) {
+        ownerByStepId.set(String(stepId), group.stageKey);
+      }
+    }
+    const headerEmitted = new Set();
+    const hiddenStages = new Set(
+      Object.entries(stageExpanded.value)
+        .filter(([, expanded]) => expanded === false)
+        .map(([stageKey]) => stageKey),
+    );
+    const rows = [];
+    for (const step of props.steps) {
+      const stepId = String(step?.stepId ?? step?.step_id ?? '');
+      const stageKey = ownerByStepId.get(stepId);
+      if (stageKey && !headerEmitted.has(stageKey)) {
+        headerEmitted.add(stageKey);
+        rows.push(buildStageHeaderRow(groupByKey.get(stageKey) || { stageKey }));
+      }
+      if (stageKey && hiddenStages.has(stageKey)) {
+        continue;
+      }
+      rows.push(step);
+    }
+    return rows;
+  });
+
+  // 显示行下标 → steps 真实下标；阶段头行返回 -1（其操作列不会渲染步骤按钮）。
+  function realStepIndex(scope) {
+    if (scope.row.__isStageHeader) {
+      return -1;
+    }
+    return props.steps.indexOf(scope.row);
+  }
+
+  // 序号列展示：始终按真实步骤顺序编号（含收起阶段内的步骤），与执行序列一致。
+  function stepDisplayNo(displayIndex) {
+    const row = displayRows.value[displayIndex];
+    if (!row || row.__isStageHeader) {
+      return '';
+    }
+    return props.steps.indexOf(row) + 1;
+  }
+
+  function toggleStageExpand(row) {
+    stageExpanded.value = { ...stageExpanded.value, [row.stageKey]: !row.expanded };
+  }
+
+  function stageTagType(mode) {
+    return { WRITE: 'danger', PREPARE_WRITE: 'warning', VERIFY: 'success' }[mode] || 'info';
+  }
+
+  // 阶段头行整行合并（从第一列跨到最后一列），并跳过其余列的行内渲染。
+  // 列数固定 7 列（序号/动作/名称/定位/参数/操作 + 可选证据列），合并按当前
+  // 实际列数计算：有证据列 7 列，无证据列 6 列。
+  function stageHeaderSpanMethod({ row, columnIndex }) {
+    if (row.__isStageHeader) {
+      if (columnIndex === 0) {
+        return { rowspan: 1, colspan: hasEvidenceStep.value ? 7 : 6 };
+      }
+      return { rowspan: 0, colspan: 0 };
+    }
+    return { rowspan: 1, colspan: 1 };
+  }
+
+  // 行点击与选中样式：头行只切换展开，步骤行走原选中逻辑。
+  function handleRowClick(row) {
+    if (row.__isStageHeader) {
+      toggleStageExpand(row);
+      return;
+    }
+    handleStepRowClick(row);
+  }
+
+  function getRowClassName({ row }) {
+    if (row.__isStageHeader) {
+      return 'stage-header-row';
+    }
+    return getStepRowClassName({ row });
+  }
+
 
   const emit = defineEmits(['change']);
 

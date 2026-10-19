@@ -8,6 +8,16 @@ updated: 2026-10-19
 
 # 操作日志
 
+## [2026-10-19] FEAT | 版本编辑页改版：完整步骤列表 + 阶段分组头行（可展开/收起）
+
+- 触发：用户反馈三期分组视图"分组后看不到步骤也改不了"——要求步骤列表显示全部步骤、按真实执行顺序排列，归属阶段的可展开/收起，未分组步骤穿插真实位置。
+- 语义核实：运行下发（task_run_service 构造 run_case）就是整个 steps_json 按数组顺序执行，阶段只管归属/审批/试跑裁剪——编辑页显示 steps 真实顺序即执行顺序，需求语义成立。
+- WebStepEditor（公共组件）新增可选 prop `stageGroups`：displayRows 计算属性按 steps 真实顺序在每个阶段第一个成员前插入 `__isStageHeader` 头行（span-method 整行合并 7/6 列自适应证据列），stageExpanded 按 stageKey 记录展开态、收起只隐藏成员行；15 处单元格/行操作下标从 displayRows 下标换算为真实步骤下标（realStepIndex），序号列按真实顺序编号；不传 prop 时 displayRows 直返 steps，web 用例两使用方零影响。头行样式进共享 web-step-editor.scss。
+- VersionDrawer：openEditor 不再剔除已分组步骤（editorSteps 恒为全量），阶段定义作分组元数据传入；saveVersion 直接提交 editorSteps，删 composeFullSteps/stageStepsSummary/stageModeTagType 与 stage-block 样式；删步骤后幽灵引用靠后端 prune_stage_refs_for_version 兜底（既有）。
+- 关键决策：分组内步骤直接可编辑=把"编辑能力"还给表格，阶段归属调整仍以「阶段」编辑器为准；头行成员连续性依赖后端重排语义，编辑器内移动分组步骤可能造成成员不连续（不丢数据，收起时非连续成员仍显示）。
+- 验证：npm run build:prod 通过；element-plus 2.10.7 fixed 列=sticky 单表实现，与 span-method 合并兼容（源码核实）；浏览器端到端未实测，回归路径写入 docs 更新记录。
+- 文档：configuration-task.md「步骤与阶段的分组视图」小节重写；updates/2026-10-19-config-task-editor-full-step-list-with-stage-groups.md 新增。
+
 ## [2026-10-19] FIX | 分组视图失效（漏 import）+ 阶段保存 stepIds/stepIndexes 不一致
 
 - 触发：用户报两个问题——版本编辑页步骤列表没有按阶段分组（三期功能"看起来没实现"）；阶段编辑器调整阶段顺序后保存报"阶段 ware_souce_check 的 stepIds 与 stepIndexes 不一致"。
