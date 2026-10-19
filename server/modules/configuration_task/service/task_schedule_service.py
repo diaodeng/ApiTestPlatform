@@ -464,20 +464,18 @@ class ConfigurationTaskTemplateService:
         except ValueError as exc:
             return cls._fail(str(exc))
 
-        # 已有步骤保留原 stepId；新步骤由 ensure_step_ids 生成稳定 ID。
+        # 已有步骤与追加步骤合并后一次性归一化：ensure_step_ids 现在会在全量
+        # 输入内查重，追加录制自带的 stepId（录制事件序号，跨录制易撞号，如
+        # "窗口最大化"）与已有步骤冲突时会自动重新生成，保证版本内 ID 唯一。
         existing_steps = ensure_step_ids(load_json_list(version.steps_json))
-        appended_steps = ensure_step_ids(marked_steps)
-        merged_steps = existing_steps + appended_steps
+        merged_steps = ensure_step_ids(existing_steps + marked_steps)
+        appended_steps = merged_steps[len(existing_steps):]
         steps_json = _dumps(merged_steps)
         if len(steps_json.encode("utf-8")) > TASK_STEPS_MAX_BYTES:
             return cls._fail("追加后 steps 超过大小限制")
 
-        existing_ids = {str(step.get("stepId") or "") for step in existing_steps}
-        new_step_ids = [
-            str(step.get("stepId") or "")
-            for step in appended_steps
-            if str(step.get("stepId") or "") and str(step.get("stepId")) not in existing_ids
-        ]
+        new_step_ids = [str(step.get("stepId") or "") for step in appended_steps]
+        new_step_ids = [step_id for step_id in new_step_ids if step_id]
         if not new_step_ids:
             return cls._fail("追加的录制没有产生有效步骤")
 

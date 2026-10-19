@@ -1331,3 +1331,48 @@ async def test_list_runs_paged(db_session):
     # 状态筛选与旧接口口径一致：FAILED 只命中 1 条。
     failed_page = await ConfigurationTaskRunService.list_runs_paged(db_session, 1, 10, status="FAILED")
     assert failed_page.total == 1 and failed_page.rows[0].status == "FAILED"
+
+
+async def test_save_version_stages_rejects_duplicate_step_id_across_stages(db_session):
+    """同一步骤 ID 被多个阶段声明时前置拦截，报可读错误而非索引覆盖。"""
+    from modules.configuration_task.entity.vo.task_vo import StageSplitRuleModel
+    from modules.configuration_task.service.stage_service import ConfigurationTaskStageService
+
+    await _task(db_session)
+    await _resource(db_session)
+    steps = [
+        {"stepKey": "s1", "stepId": "s1", "actionType": "click", "enabled": True},
+        {"stepKey": "s2", "stepId": "s2", "actionType": "click", "enabled": True},
+    ]
+    now = datetime.now()
+    db_session.add(
+        ConfigurationTaskVersion(
+            version_id=VERSION_ID,
+            task_id=TASK_ID,
+            version_no=1,
+            status="DRAFT",
+            start_url="https://example.test/store",
+            browser_name="chromium",
+            headless=True,
+            credential_binding_id="",
+            variables_json="{}",
+            steps_json=json.dumps(steps),
+            input_bindings_json="{}",
+            publish_by="",
+            publish_time=None,
+            create_by="tester",
+            create_time=now,
+            update_by="tester",
+            update_time=now,
+        )
+    )
+    await db_session.commit()
+    version = await db_session.get(ConfigurationTaskVersion, VERSION_ID)
+    rules = [
+        StageSplitRuleModel(stageKey="a", stageName="阶段A", stepIds=["s1", "s2"]),
+        StageSplitRuleModel(stageKey="b", stageName="阶段B", stepIds=["s2"]),
+    ]
+    result = await ConfigurationTaskStageService.save_version_stages(db_session, version, rules, "tester")
+    assert result.is_success is False
+    assert "同时被阶段" in result.message
+    assert "阶段A" in result.message and "阶段B" in result.message

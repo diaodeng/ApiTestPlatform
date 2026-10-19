@@ -113,6 +113,27 @@ class ConfigurationTaskStageService:
 
         covered_indexes: set[int] = set()
         keys: set[str] = set()
+        # 前置校验：同一步骤 ID 被多个阶段声明（典型根因是录制拼接导致 stepId
+        # 撞号，前端按 ID 勾选会把同名步骤整体选中）。提前拦截并给出可操作提示，
+        # 避免落到后段"索引被重复覆盖"的费解报错。
+        owner_by_step_id: dict[str, str] = {}
+        stage_label_by_key: dict[str, str] = {}
+        for rule in rules:
+            stage_label_by_key.setdefault(
+                str(rule.stage_key), str(rule.stage_name or "").strip() or str(rule.stage_key)
+            )
+        for rule in rules:
+            for step_id in rule.step_ids or []:
+                stage_key = str(rule.stage_key)
+                previous_owner = owner_by_step_id.get(step_id)
+                if previous_owner and previous_owner != stage_key:
+                    return StageServiceResult(
+                        False,
+                        f"步骤 {step_id} 同时被阶段「{stage_label_by_key[previous_owner]}」和"
+                        f"「{stage_label_by_key[stage_key]}」声明；"
+                        "通常是步骤 ID 重复（多段录制拼接撞号）导致，请先重新保存一次版本步骤再切分阶段",
+                    )
+                owner_by_step_id[step_id] = stage_key
         stage_rows: list[dict[str, Any]] = []
         for order, rule in enumerate(rules, start=1):
             if rule.stage_key in keys:
@@ -145,7 +166,18 @@ class ConfigurationTaskStageService:
                 return StageServiceResult(False, f"阶段 {rule.stage_key} 的步骤不能重复")
             for index in indexes:
                 if index in covered_indexes:
-                    return StageServiceResult(False, f"步骤索引 {index} 被多个阶段重复覆盖")
+                    # 撞号场景的可读提示：同一步骤 ID 出现在多个阶段时，通常不是
+                    # 用户真的重复勾选，而是步骤 stepId 重复导致勾选联动放大。
+                    step_name = str(steps[index].get("stepName") or steps[index].get("step_name") or "")
+                    name_suffix = f"（{step_name}）" if step_name else ""
+                    hint = (
+                        "若同一名称的步骤被整体选中，可能是步骤 ID 重复，"
+                        "请先重新保存一次步骤（或重新追加录制）再切分阶段"
+                    )
+                    return StageServiceResult(
+                        False,
+                        f"步骤「{index}{name_suffix}」被多个阶段重复覆盖；{hint}",
+                    )
                 covered_indexes.add(index)
             policy = rule.evidence_policy.model_dump(mode="json", by_alias=False)
             stage_rows.append(

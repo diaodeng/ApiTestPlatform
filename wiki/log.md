@@ -8,6 +8,16 @@ updated: 2026-10-19
 
 # 操作日志
 
+## [2026-10-19] FIX | 录制拼接 stepId 撞号根治（ensure_step_ids 跨步骤查重）+ 阶段切分前置校验
+
+- 触发：用户报 prod 录制追加阶段后勾选"窗口最大化"会全选同名步骤、保存报"步骤索引 27 被多个阶段重复覆盖"，且编辑版本时各阶段步骤显示混乱。
+- 根因（脚本复现实锤）：录制重建步骤自带 stepId=录制事件序号（每段从 1 计数，跨录制必撞，如"窗口最大化"都是相近小序号）；ensure_step_ids 旧实现对已带 ID 的步骤一律原样保留从不查重，且 append_recording_stage 孤立调用不查版本已有步骤 → 撞号步骤进版本但被 new_step_ids 排除出阶段 → 显示"未归属"；勾选按 stepId 联动全选；两阶段引用同 ID → id_to_index 折叠 → 同一索引被两个阶段覆盖。**分段转模板同样撞号**（先拼接后全量 ensure 不查已带 ID 的重复）。
+- 方案一（根治）：ensure_step_ids 同输入内查重——已带 ID 但与前面步骤撞号时只有第一个保留原 ID，后续视同无 ID 重新生成（stepKey/指纹路径不变，结果稳定）；append_recording_stage 改为 ensure_step_ids(existing+marked) 合并后一次性归一化，阶段引用完整包含全部新步骤；分段转模板自动获得保护。
+- 方案三（前置校验）：save_version_stages 循环前检查同一步骤 ID 被多阶段声明，报"步骤 xx 同时被阶段「A」和「B」声明；通常是步骤 ID 重复（多段录制拼接撞号）导致，请先重新保存一次版本步骤再切分阶段"；循环内"索引被重复覆盖"兜底报错附带步骤名与成因提示。
+- 存量数据修复：prod v6 撞号版本在编辑器重新保存一次步骤（触发 ensure 重写 steps_json）再重新保存阶段切分即可。
+- 测试：新增 test_step_identity_util.py 4 用例 + append 撞号端到端回归 + 阶段前置校验用例；配置任务域+identity 109 用例全过；ruff 通过；纯后端改动部署服务端即可。
+- 文档：updates/2026-10-19-config-task-stepid-collision-fix-and-stage-precheck.md 新增；configuration-task.md「从录制追加阶段」小节补撞号自动处理说明。
+
 ## [2026-10-19] FIX+FEAT | 阶段保存去掉前端索引口径（根治三次翻车契约）+ 运行记录翻页
 
 - 触发：用户报删除整个阶段后保存仍报"阶段 ware_souce_check 的 stepIds 与 stepIndexes 不一致"，并要求运行记录加翻页。

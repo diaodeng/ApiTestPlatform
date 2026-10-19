@@ -308,3 +308,51 @@ async def test_reorder_version_stages_rejects_incomplete_keys(db_session):
     assert not result.is_success
     rows = await _list_stages(db_session)
     assert [row.stage_order for row in rows] == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_append_recording_stage_regen_colliding_step_id(db_session):
+    """追加录制步骤的 stepId 与版本已有步骤撞号时应自动重新生成，阶段引用完整。
+
+    回归背景：录制重建步骤自带 stepId（录制事件序号，跨录制易撞号，如多段录制
+    都有"窗口最大化"），旧实现 ensure_step_ids 孤立调用不查已有步骤，撞号步骤
+    被排除在新阶段之外且版本内出现同 ID 步骤，后续勾选联动放大、保存报
+    "步骤索引被多个阶段重复覆盖"。
+    """
+    # 版本已有步骤里有一个 stepId='901' 的历史步骤（上一段录制带入）。
+    existing_steps = [
+        {"stepId": "901", "actionType": "maximize", "stepName": "窗口最大化-旧", "stepIndex": 1},
+        {"stepId": "step-a", "actionType": "goto", "stepName": "s2", "stepIndex": 2},
+    ]
+    await _seed_draft_version(
+        db_session,
+        existing_steps,
+        [{"stage_key": "login", "indexes": [0, 1], "step_ids": ["901", "step-a"]}],
+    )
+    # 新录制重建步骤同样带 stepId='901'（撞号），再带一个正常步骤。
+    detail = _recording_detail(REC_A, ["maximize", "click"])
+
+    with patch(
+        "modules.configuration_task.service.task_schedule_service.WebCaseService.recording_detail_services",
+        return_value=detail,
+    ):
+        model = RecordingAppendStageModel(recordingId=str(REC_A), stageKey="config")
+        result = await ConfigurationTaskTemplateService.append_recording_stage(
+            db_session, str(VERSION_ID), model, _user()
+        )
+
+    assert result.is_success, result.message
+    version = await db_session.get(ConfigurationTaskVersion, VERSION_ID)
+    steps = json.loads(version.steps_json)
+    assert len(steps) == 4
+    # 撞号的新步骤被重新生成 ID，不再与旧步骤同 ID；已有步骤 ID 不变。
+    step_ids = [step["stepId"] for step in steps]
+    assert step_ids[0] == "901" and step_ids[1] == "step-a"
+    assert len(set(step_ids)) == 4, f"版本内 stepId 应全部唯一: {step_ids}"
+
+    rows = await _list_stages(db_session)
+    config_stage = next(row for row in rows if row.stage_key == "config")
+    config_ids = json.loads(config_stage.step_ids_json)
+    # 新阶段必须完整包含两个新步骤（撞号的那个也要在内）。
+    assert config_ids == [steps[2]["stepId"], steps[3]["stepId"]]
+    assert "901" not in config_ids or steps[2]["stepId"] == "901"
