@@ -326,6 +326,7 @@ import { browserOptions } from "@/components/hrm/case/webcase/utils/shared.js";
 import { listWebCredentialOptions } from "../composables/recordingOptions.js";
 import {
     listVersions,
+    listVersionStages,
     createVersion,
     updateVersion,
     publishVersion,

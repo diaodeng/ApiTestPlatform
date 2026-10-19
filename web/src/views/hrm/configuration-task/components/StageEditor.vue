@@ -391,6 +391,11 @@ watch(
         } catch {
             systemOptions.value = [];
         }
+        // 先刷新版本步骤快照：抽屉列表行的 steps 可能落后于库内 steps_json
+        // （阶段重排/编辑器保存都会重排步骤序列），旧快照算出的 stepIndexes
+        // 与库内 stepId 位置对不上，保存会报"stepIds 与 stepIndexes 不一致"。
+        // 步骤下拉（stepOptions）与 stageFromResponse 都依赖 props.version.steps。
+        await refreshVersionSteps();
         try {
             const res = await listVersionStages(props.version.versionId);
             stages.value = (res.data || []).map(stageFromResponse);
@@ -691,6 +696,9 @@ async function save() {
         ElMessage.success("阶段切分已保存");
         removeStepStageKeys.value = new Set();
         deletedStagesSnapshot.value = [];
+        // 后端保存时已按阶段顺序重排 steps_json，同步刷新本地的步骤快照，
+        // 保证列表行与后续编辑器打开时拿到重排后的顺序。
+        await refreshVersionSteps();
         visible.value = false;
     } catch (e) {
         ElMessage.error(e.message || "保存失败");

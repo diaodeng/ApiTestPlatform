@@ -3,10 +3,20 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-10-18
+updated: 2026-10-19
 ---
 
 # 操作日志
+
+## [2026-10-19] FIX | 分组视图失效（漏 import）+ 阶段保存 stepIds/stepIndexes 不一致
+
+- 触发：用户报两个问题——版本编辑页步骤列表没有按阶段分组（三期功能"看起来没实现"）；阶段编辑器调整阶段顺序后保存报"阶段 ware_souce_check 的 stepIds 与 stepIndexes 不一致"。
+- 根因一：`VersionDrawer.vue` openEditor 调用 `listVersionStages` 但 import 列表漏了它（三期提交遗漏），运行时 ReferenceError 被 `catch {}` 静默吞掉退化为不分组视图；auto-import 只覆盖 vue/router/pinia 不兜底业务 API。
+- 根因二：三期新增"保存阶段切分同步重排 steps_json"后，StageEditor 保存时仍用 `props.version.steps`（抽屉列表旧快照）算 stepIndexes；第一次保存重排后快照未刷新，第二次打开阶段编辑器再保存时旧索引与新库序映射集合不相等，命中 `stage_service.py` 一致性校验被拒。
+- 修复：VersionDrawer 补 import；StageEditor 弹窗打开时先 `refreshVersionSteps()` 再加载阶段定义（步骤下拉与索引计算基于最新库序），保存成功后再刷新一次（抽屉列表行同步重排后顺序）。
+- 关键坑：`catch {}` 兜底"阶段拉取失败退化整表编辑"同时掩盖了代码级 ReferenceError——静默兜底只应用于请求失败语义，编码错误应靠 ESLint no-def 拦截；重排语义落地后所有"按快照算索引"的调用点都要考虑快照过期问题。
+- 验证：npm run build:prod 通过；浏览器端到端未实测（需前后端+Agent 环境），回归路径已写入 docs 更新记录。
+- 文档：`web/public/docs/updates/2026-10-19-config-task-stage-grouping-and-save-fix.md` 新增；configuration-task.md 无语义变化不更新。
 
 ## [2026-10-18] FEAT | 阶段顺序同步重排步骤 + 编辑页分组视图 + 删阶段可选删步骤（三期）
 
