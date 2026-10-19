@@ -77,6 +77,43 @@ RESPONSE_CHUNK_MAX_CHARS = 20 * 1024 * 1024
 # 孤儿响应分片注册表：等待方不存在时暂存，完整后写入 Redis 结果缓存。
 orphan_response_chunks: dict[str, dict[str, Any]] = {}
 
+# ---------- Agent 事件异步处理队列 ----------
+# 背景：ws 端点循环此前在 receive 循环内直接 await 事件处理（如截图产物登记会触发
+# 最长 30 秒的 file_stat 探测），await 期间端点循环停在处理分支上不再执行 receive_text，
+# 服务端 TCP 接收缓冲被 Agent 的后续消息堆满，Agent 发送被背压挂起并连带堵死其心跳，
+# 服务端心跳 ping 也因对端不读而超时——两侧互相等待形成死锁（INC：配置任务调试运行
+# 三连失败 AGENT_SEND_FAILED）。
+# 修复：端点循环只做 receive + 入队，事件由每个 Agent 独立的后台消费协程按序处理。
+# 单 Agent 单队列保证同一 Agent 的事件处理顺序与上报顺序一致；文件锁避免
+# uvicorn 多 worker 下重复消费（与 agent_connection_sessions 的会话接管语义一致，
+# 同一 Agent 同一时刻只有一个活跃会话在投递事件）。
+AGENT_EVENT_QUEUE_MAX_SIZE = 500
+# 可分发事件类型白名单：入队判定与分发处理共用同一份集合，避免两处漂移。
+AGENT_EVENT_KNOWN_TYPES = frozenset(
+    {
+        "record_event",
+        "record_status",
+        "record_finished",
+        "record_error",
+        "web_run_step",
+        "web_run_status",
+        "web_run_finished",
+        "web_run_error",
+        "web_run_artifact",
+        "ai_analysis_step",
+        "ai_analysis_status",
+        "ai_analysis_finished",
+        "ai_analysis_error",
+        "desktop_record_event",
+        "desktop_record_status",
+        "desktop_record_finished",
+        "desktop_record_error",
+    }
+)
+_agent_event_queues: dict[str, asyncio.Queue] = {}
+_agent_event_workers: dict[str, asyncio.Task] = {}
+_agent_event_worker_lock = asyncio.Lock()
+
 
 def _sweep_stale_event_chunks(now_ts: float) -> int:
     """
@@ -332,6 +369,104 @@ async def _dispatch_configuration_task_event(
             logger.warning(f"配置任务事件处理异常（已忽略）: agent={agent_code}, type={message_type}, error={exc}")
 
 
+async def _enqueue_agent_event(agent_code: str, message_data: dict[str, Any]) -> bool:
+    """
+    把 Agent 事件投递到该 Agent 的事件队列，由独立消费协程按序处理。
+
+    ws 端点循环只调用本函数：入队是纯内存操作（队列满时立即丢弃并告警），
+    永不等待业务处理完成，保证端点循环持续执行 receive_text、持续读 socket。
+    这是修复"事件处理 await 挂起端点循环 → 双侧 TCP 缓冲互堵 → 心跳互死"死锁的关键。
+
+    :param agent_code: Agent 编码。
+    :param message_data: 完整事件消息体（已组装的分片）。
+    :return: 是否已识别为可处理事件并入队（未知类型返回 False，与原逻辑一致）。
+    """
+    message_type = message_data.get("type")
+    if message_type not in AGENT_EVENT_KNOWN_TYPES:
+        return False
+    queue = _agent_event_queues.get(agent_code)
+    if queue is not None and getattr(queue, "_closed_for_session", False):
+        # 旧会话已关闭：换新队列投递（旧队列存量由旧消费协程继续消化）。
+        queue = None
+    if queue is None:
+        queue = asyncio.Queue(maxsize=AGENT_EVENT_QUEUE_MAX_SIZE)
+        _agent_event_queues[agent_code] = queue
+    try:
+        queue.put_nowait(message_data)
+    except asyncio.QueueFull:
+        logger.warning(
+            f"Agent 事件队列已满，丢弃事件: agent={agent_code}, type={message_type}, "
+            f"maxsize={AGENT_EVENT_QUEUE_MAX_SIZE}"
+        )
+        return True
+    await _ensure_agent_event_worker(agent_code)
+    return True
+
+
+async def _ensure_agent_event_worker(agent_code: str) -> None:
+    """
+    确保该 Agent 的事件消费协程存在且存活；不存在则启动。
+
+    消费协程异常退出后由下一次事件投递自动拉起，无需额外的守护任务。
+    :param agent_code: Agent 编码。
+    """
+    async with _agent_event_worker_lock:
+        worker = _agent_event_workers.get(agent_code)
+        if worker is not None and not worker.done():
+            return
+        _agent_event_workers[agent_code] = asyncio.create_task(
+            _consume_agent_events(agent_code)
+        )
+
+
+async def _consume_agent_events(agent_code: str) -> None:
+    """
+    单 Agent 的事件消费协程：按序取出事件并调用原分发逻辑。
+
+    处理慢（如 file_stat 30 秒探测）只影响该 Agent 后续事件的处理延迟，
+    不再阻塞 ws 端点循环读 socket。退出条件：会话已关闭（teardown 打标）
+    且队列已空——断连前排队的事件会全部处理完再退出，不丢数据；
+    空转轮询间隔 1 秒，协程被取消（应用关闭）时直接退出。
+    :param agent_code: Agent 编码。
+    """
+    queue = _agent_event_queues.get(agent_code)
+    if queue is None:
+        return
+    while True:
+        try:
+            message_data = await asyncio.wait_for(queue.get(), timeout=1.0)
+        except asyncio.TimeoutError:
+            # 空转检查：会话已关闭且队列已空时自然退出；仍有存量则继续处理完。
+            if getattr(queue, "_closed_for_session", False) and queue.empty():
+                return
+            continue
+        except asyncio.CancelledError:
+            raise
+        try:
+            await _dispatch_agent_event(agent_code, message_data)
+        except Exception as exc:
+            logger.warning(
+                f"Agent 事件队列处理异常（已忽略）: agent={agent_code}, "
+                f"type={message_data.get('type')}, error={exc}"
+            )
+        finally:
+            queue.task_done()
+
+
+def _teardown_agent_event_queue(agent_code: str) -> None:
+    """
+    会话清理时关闭该 Agent 的事件队列。
+
+    给队列对象打关闭标记（不移除注册表引用，避免消费协程启动竞态下存量事件丢失）：
+    旧消费协程把存量事件处理完后按标记自然退出；旧队列不再接收新投递——
+    断连后重连的入队会新建队列并拉起新消费协程。
+    :param agent_code: Agent 编码。
+    """
+    queue = _agent_event_queues.get(agent_code)
+    if queue is not None:
+        queue._closed_for_session = True
+
+
 async def _dispatch_agent_event(agent_code: str, message_data: dict[str, Any]) -> bool:
     """
     分发 Agent 事件到对应业务处理器（使用短生命周期数据库会话）。
@@ -341,31 +476,16 @@ async def _dispatch_agent_event(agent_code: str, message_data: dict[str, Any]) -
     读不到连接建立后新写入的记录（例如新建录制会话），导致“录制会话不存在”误判。
     因此这里为每条事件创建独立会话，确保读取到最新已提交数据。
 
+    调用方式：本函数只允许在事件队列消费协程（_consume_agent_events）中调用，
+    不允许在 ws 端点循环内直接 await——事件处理可能包含长时间等待
+    （file_stat 探测最长 30 秒），会拖住端点循环读 socket 造成双侧缓冲死锁。
+
     :param agent_code: Agent 编码。
     :param message_data: Agent 上报的事件消息体。
     :return: 是否已识别并处理该事件类型。
     """
     message_type = message_data.get("type")
-    known_types = {
-        "record_event",
-        "record_status",
-        "record_finished",
-        "record_error",
-        "web_run_step",
-        "web_run_status",
-        "web_run_finished",
-        "web_run_error",
-        "web_run_artifact",
-        "ai_analysis_step",
-        "ai_analysis_status",
-        "ai_analysis_finished",
-        "ai_analysis_error",
-        "desktop_record_event",
-        "desktop_record_status",
-        "desktop_record_finished",
-        "desktop_record_error",
-    }
-    if message_type not in known_types:
+    if message_type not in AGENT_EVENT_KNOWN_TYPES:
         return False
 
     # 配置任务域（web_run_* / web_run_artifact）已异步化：使用独立异步会话在事件循环内完成；
@@ -519,6 +639,9 @@ class ConnectionManager:
         agents.pop(agent_code, None)
         agent_loops.pop(agent_code, None)
         agent_sessions.pop(agent_code, None)
+        # 事件队列随会话清理：移除注册表引用，消费协程处理完队列存量后自然退出
+        # （断连前最后上报的运行结果/产物事件仍会被处理落库，不丢数据）。
+        _teardown_agent_event_queue(agent_code)
         if websocket is None:
             return
         try:
@@ -734,7 +857,10 @@ async def websocket_endpoint(agent_code: str, websocket: WebSocket, db: AsyncSes
             logger.debug(f"收到消息：{_summarize_message(message_data)}")
             if message_data.get("type") in ("ping", "pong"):
                 agent_status[agent_code]["heart_status"] = True
-            elif await _dispatch_agent_event(agent_code, message_data):
+            elif await _enqueue_agent_event(agent_code, message_data):
+                # 事件只入队：由该 Agent 的消费协程按序处理，端点循环立即回到
+                # receive 继续读 socket——事件处理（含 file_stat 30s 探测）再慢
+                # 也不会堵住接收方向，避免与 Agent 发送侧互堵形成心跳死锁。
                 continue
             # 检查消息类型是否为分片
             elif message_data.get("type") == "response_chunk":
@@ -858,7 +984,9 @@ async def websocket_endpoint(agent_code: str, websocket: WebSocket, db: AsyncSes
                             current_event["chunks"].get(i, "") for i in range(current_event["total"])
                         )
                         event_data = decompress_str_to_dict(complete_message)
-                        if not await _dispatch_agent_event(agent_code, event_data):
+                        # 分片拼合后同样只入队：截图产物等大事件的处理（file_stat 30s 探测）
+                        # 不能占用端点循环，否则 receive 停摆会重演双侧缓冲死锁。
+                        if not await _enqueue_agent_event(agent_code, event_data):
                             logger.warning(f"收到未知事件分片类型: {event_data.get('type')}")
                     finally:
                         event_chunks.pop(chunk_id, None)

@@ -8,6 +8,16 @@ updated: 2026-10-19
 
 # 操作日志
 
+## [2026-10-19] FIX | Agent ws 事件处理移出端点循环——修复调试运行三连断连死锁
+
+- 触发：生产任务 2053467369917440 v6 调试三连失败 AGENT_SEND_FAILED(5009)，用户下载服务端日志（app_20261019-2.log）后联合 Agent 本地日志定位到实锤根因并授权实施。
+- 根因（死锁链）：ws 端点循环在 receive 循环内直接 await 事件处理→截图产物登记触发 file_stat 探测(30s)→await 期间端点循环不读 socket→Agent 后续截图事件 send 背压挂起→websockets 写锁被占、心跳/pong 停发→服务端 ping 堆缓冲。三种断法同根因：run1 服务端 ping 5s 超时(close 1011)、run2 nginx read_timeout 60s 切断(1006)、run3 Agent 看门狗 90s abort 重连→接管清理取消 Future。file_stat 必然超时=自己等自己（响应只能由停摆的端点循环读出），日志全量"迟到响应写入结果缓存"实锤。
+- 修复（module_qtr/controller/agent_controller.py）：新增每 Agent 事件队列+单消费协程（_enqueue_agent_event/_consume_agent_events/_teardown_agent_event_queue，上限 500 满则丢弃告警）；端点循环两处分发改为入队（纯内存操作，永不等待业务处理）；事件单 Agent 按序消费语义不变；disconnect 打关闭标记，旧协程消化完存量自然退出、重连新建队列（直接移除引用会丢尚未启动协程的存量事件——开发期实测发现并改为关闭标记）；白名单收敛为 AGENT_EVENT_KNOWN_TYPES。
+- 关键坑：①"await 全是异步协程"不能避免此类问题——阻塞的不是 CPU 而是结构性不读 socket，且 file_stat 响应依赖同一个停止 receive 的循环，构成自等待；②生产日志与 Agent 本机时钟差 7-14s，跨端对时间线必须先校准；③PyInstaller 3.14 包本机 3.11 无法 marshal 解 pyc，字节流扫 zlib 可比对版本常量。
+- 验证：新增 tests/test_agent_event_queue.py 5 用例（按序/慢处理不阻塞入队/teardown 不丢存量/重连新队列/队列满背压）全过；agent 域回归 24 用例全过；ruff 过；test_ticket_feishu_event_dispatch_engine 1 失败为既有问题（stash 验证）。
+- 部署：无 SQL；观察点=调试运行不再 AGENT_SEND_FAILED、file_stat 不再"迟到响应"。后续建议：Agent 端发送超时/心跳独立写通道、nginx ws proxy_read_timeout 放宽至 ≥90s。
+- 文档：updates/2026-10-19-agent-ws-event-queue-deadlock-fix.md 新增。
+
 ## [2026-10-19] FIX | 编辑页保存草稿 F.map 报错 + 删阶段带删步骤保存索引不一致
 
 - 触发：改版后用户实测两处报错——编辑页删除分组内步骤保存草稿报 `F.map is not a function`；阶段编辑器删阶段勾选"同时删除步骤"保存切分报"阶段 ware_info 的 stepIds 与 stepIndexes 不一致"。
