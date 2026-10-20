@@ -189,6 +189,15 @@
             </el-form-item>
             <div class="locator-tip">文件来源决定运行时使用的文件；资源键仅在"暂不指定"时显示，配合输入绑定在运行时换文件。</div>
           </el-col>
+          <el-col v-else-if="currentStep.actionType === 'type_text'" :span="24">
+            <el-form-item label="输入内容">
+              <el-input
+                v-model="currentStep.params.text"
+                placeholder="逐键输入内容，支持 ${变量}"
+              />
+              <div class="locator-tip">逐字符真实键盘输入，适配 Chosen 等监听键盘事件的控件；文本支持 ${变量名} 运行时变量。</div>
+            </el-form-item>
+          </el-col>
           <el-col v-else-if="currentStep.actionType === 'press'" :span="24">
             <el-form-item label="按键值">
               <el-select

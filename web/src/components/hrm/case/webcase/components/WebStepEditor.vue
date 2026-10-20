@@ -261,6 +261,14 @@
                       />
                     </el-select>
                   </template>
+                  <template v-else-if="scope.row.actionType === 'type_text'">
+                    <el-input
+                      v-model="scope.row.params.text"
+                      @click.stop
+                      @blur="finishStepCellEditing"
+                      placeholder="逐键输入内容，支持 ${变量}"
+                    />
+                  </template>
                   <template v-else-if="scope.row.actionType === 'select_option'">
                     <el-select
                       v-model="scope.row.params.values"

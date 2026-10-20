@@ -3,10 +3,29 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-10-19
+updated: 2026-10-20
 ---
 
 # 操作日志
+
+## [2026-10-20] FEATURE | 录制自动区分 type_text/fill（keydown 追踪）
+
+- 触发：用户要求录制时自动区分逐键打字与程序赋值，避免 Chosen 类控件录成 fill 后回放必败再手改。
+- 实现：RECORDER_SCRIPT 注入脚本加 keydown 监听（capture 阶段）——input/textarea 收到可打印键（含 Backspace/Delete）写入 WeakSet 标记；change 时按标记分流 type_text（params.text，步骤名"逐键输入文本"）或维持 fill（params.value）。checkbox/radio 空格快捷键、file、button/submit/reset 排除；Enter 不算打字仍走 press。rawEvent 加 inputMode 字段。
+- 测试手法：node --check 只能查语法（查不出运行时 TDZ/引用错），必须 stub DOM 真跑——新增 tests/test_recorder_type_text_distinction.py 构造 FakeElement/document/window 五场景断言（打字→type_text、赋值→fill、textarea、checkbox 不误判、Enter+change→press+fill）全过；全套件 119 过。
+- 部署：与一期同属客户端改动，Agent 重打包后一并生效，无独立部署项。
+- 文档：updates/2026-10-20-webcase-type-text-action-and-locator-variables.md 追加"二期"小节。
+
+## [2026-10-20] FEATURE | 执行器新增 type_text 逐键输入动作 + 定位器变量插值
+
+- 触发：prod v6 waire_info Chosen 下拉 fill 不触发过滤、press 单键无法表达变长门店 ID，需要"逐键输入 + 选项文本按变量过滤"。
+- 改动①：`_execute_action` 新增 `type_text` 分支（`locator.press_sequentially`，逐字符触发完整键盘事件链，适配 Chosen.js 等只听键盘事件的控件；params.text 支持 `${var}`，兼容 value 别名）。
+- 改动②：`_resolve_locator` 构建定位器前对 targetSnapshot 做变量插值（`${var}`/`{{var}}`，与 params 同源同语法），此前定位器里的变量写法不生效；定位器 css 如 `li.active-result:has-text("${storeId}")`（:has-text 即包含语义）。
+- 前端配套：shared.js 动作选项"逐键输入文本"、WebStepEditor 参数单元格、WebStepDetailDialog 表单、stepDomain 参数归一化与摘要。
+- prod v6 同步改库为 31 步形态：`type_text ${storeId}` + sleep 2500 + 点选项 `${storeId}`；版本 variables_json 给默认 storeId=7581（运行参数可覆盖）；阶段区间 [25-30] 同步。
+- 测试：client_new 新增 8 单测全过；套件 118 过、2 失败为既有问题（agent_file_service stat 重哈希、ticket_ai_result_retry，与本改动无关已用 stash 验证）；npm run build:prod 通过。
+- 文档：updates/2026-10-20-webcase-type-text-action-and-locator-variables.md。
+- ⚠️ type_text 需 Agent 客户端重打包部署后生效；headless 页面白屏需有头/系统 Chrome。
 
 ## [2026-10-19] FIX | 录制拼接 stepId 撞号根治（ensure_step_ids 跨步骤查重）+ 阶段切分前置校验
 

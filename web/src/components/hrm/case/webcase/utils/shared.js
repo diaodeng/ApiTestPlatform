@@ -37,6 +37,7 @@ export const actionOptions = [
   { label: '上传文件', value: 'upload_file' },
   { label: '清空输入', value: 'clear' },
   { label: '键盘按键', value: 'press' },
+  { label: '逐键输入文本', value: 'type_text' },
   { label: '勾选元素', value: 'check' },
   { label: '取消勾选', value: 'uncheck' },
   { label: '选择下拉项', value: 'select_option' },
