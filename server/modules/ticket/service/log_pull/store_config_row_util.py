@@ -90,7 +90,10 @@ def cell_text(value: Any) -> str:
         return value.isoformat(sep=" ")
     if isinstance(value, date):
         return value.isoformat()
-    return str(value).strip()
+    # lstrip('\ufeff')：清洗 Excel/CSV 导出时可能带入的 UTF-8 BOM。
+    # BOM 不是空白字符，strip 去不掉；不清洗会导致表头匹配不上别名（如 '\ufeffvender_no'），
+    # 整列静默丢弃且无任何失败提示（2026-10-20 生产事故根因）。
+    return str(value).lstrip("\ufeff").strip()
 
 
 def parse_datetime_value(value: Any) -> datetime | None:

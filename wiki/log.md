@@ -18,6 +18,15 @@ updated: 2026-10-20
 - 文档：changelog `2026-10-20-async-session-sync-call-fixes.md`。
 - 教训：异步方法裸调同步 DAO/commit/rollback 不报静态错误，跑到对应分支才炸；"isinstance 自适应"与"独立同步会话"是两类合法形态，扫描工具必须排除。
 
+## [2026-10-20] FIX | 门店配置导入 BOM 表头丢列根治 + 空键校验 any→all + 四元组唯一索引
+
+- 触发：用户反馈 prod 导入门店 Excel"成功"但 sap_org_no=491 查不到。实锤根因链：①xlsx 首列表头带 UTF-8 BOM（`\ufeffvender_no`），`cell_text()` 仅 strip 而 BOM 非空白字符去不掉 → 表头匹配不上别名 → vender_no 整列静默丢弃，176 行全解析成 `vender_no=''`，失败列表为空照报成功；②空键校验 `not any(match_key)` 因 environment 入口强制非空恒真，形同虚设，残缺行全放行；③表无唯一约束，判重纯靠内存 map，脏行与 `vender_no='7'` 存量 140 条同环境并存。
+- 修复：`cell_text()` 统一 `lstrip("\ufeff")`（表头+单元格同受益）；空键校验改 `not all(match_key)`（Excel 导入同步+异步两处 + 大数据同步共三处，四元组任一为空整行失败）；实体加 `UniqueConstraint(environment, vender_no, org_no, sap_org_no)`，迁移 SQL `server/sql/20261020_ticket_log_pull_store_config_unique_key.sql`（MySQL 唯一索引对 NULL 不去重，空键仍靠应用层拦截）。
+- 数据修复：prod 已删 176 条 `vender_no=''` 脏数据（created=2026-10-20 15:16:37 全 PROD，删前分布核对后执行，PROD 8378→8202）。
+- 测试：新增 3 用例（BOM 清洗单测、BOM 表头不丢列、残缺键整行失败）+ 相关 30 用例回归全过；ruff 过；用真实事故文件复演修复后 header_map 正确识别 vender_no、491 键恢复 `('PROD','7','585381','491')`。
+- 文档：`web/public/docs/ticket_log_pull.md` 注意事项补必填列/BOM 清洗/唯一约束说明；changelog `2026-10-20-store-config-import-bom-fix-and-unique-key.md`。
+- ⚠️ 部署需手动执行唯一键迁移 SQL + 后端重启；排查手法教训：`strip()` 不去 `\ufeff`、"any 校验被恒真首项架空"、导入成功数字是内存计数不回查库，抽查数据才能发现。
+
 ## [2026-10-20] FEATURE | 录制自动区分 type_text/fill（keydown 追踪）
 
 - 触发：用户要求录制时自动区分逐键打字与程序赋值，避免 Chosen 类控件录成 fill 后回放必败再手改。

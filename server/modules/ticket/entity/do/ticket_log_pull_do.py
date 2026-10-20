@@ -91,6 +91,12 @@ class TicketLogPullStoreConfig(Base):
 
     __tablename__ = "ticket_log_pull_store_config"
     __table_args__ = (
+        # 与应用层去重键一致的四元组唯一索引，数据库层兜底防重（20261020 迁移 SQL）。
+        # org_no/sap_org_no 可空，NULL 不参与 MySQL 唯一去重，空键由导入/同步的 not all(match_key) 校验拦截。
+        UniqueConstraint(
+            "environment", "vender_no", "org_no", "sap_org_no",
+            name="uk_ticket_log_pull_store_config_match_key",
+        ),
         Index("idx_ticket_log_pull_store_config_vender_no", "vender_no"),
         Index("idx_ticket_log_pull_store_config_org_no", "org_no"),
         Index("idx_ticket_log_pull_store_config_sap_org_no", "sap_org_no"),
