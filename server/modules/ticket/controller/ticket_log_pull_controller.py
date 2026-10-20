@@ -1095,7 +1095,7 @@ async def create_ticket_log_pull(
         return ResponseUtil.success(data=result) if result.is_success else ResponseUtil.failure(msg=result.message)
     except (DataError, IntegrityError) as e:
         logger.exception(e)
-        query_db.rollback()
+        await query_db.rollback()
         return ResponseUtil.error(msg="数据格式不正确，请检查门店编号是否为纯数字，或联系管理员处理")
     except Exception as e:
         logger.exception(e)
@@ -1267,7 +1267,7 @@ async def create_ticket_log_pull_manage(
         return ResponseUtil.success(data=result) if result.is_success else ResponseUtil.failure(msg=result.message)
     except (DataError, IntegrityError) as e:
         logger.exception(e)
-        query_db.rollback()
+        await query_db.rollback()
         return ResponseUtil.error(msg="数据格式不正确，请检查门店编号是否为纯数字，或联系管理员处理")
     except Exception as e:
         logger.exception(e)

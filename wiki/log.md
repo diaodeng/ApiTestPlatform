@@ -8,6 +8,16 @@ updated: 2026-10-20
 
 # 操作日志
 
+## [2026-10-20] FIX | 查看密钥 AsyncSession.query 崩溃修复 + 全服务同族隐患 AST 扫描（11 处已修）
+
+- 触发：用户反馈「API Key 管理 → 查看密钥」报错 `'AsyncSession' object has no attribute 'query'`。根因 = `api_key_service.view_api_key_services`（异步）调同步版 `UserDao.get_user_basic_by_id`（内部 `db.query`），DAO 既有异步版 `get_user_basic_by_id_async` 只是漏改。
+- 同类排查：写一次性 AST 脚本全量扫 `server/`（持有 AsyncSession 的异步函数体内：会话上裸调 query/commit/rollback/flush/refresh 未 await + 传会话给 *Dao 方法未 await），命中 85 处，逐一核实后真问题 11 处：`ticket_service.py` 的 `delete_ticket`/`assign_ticket`/`add_event` 裸调 `TicketDao.add_event_sync`（内部同步 flush 必炸）+ `add_event` 里 `_add_message`（同步链到 add_message_sync flush）+ workflow/knowledge 7 处 commit/rollback 未 await；`ticket_config_controller.py` 2 处、`ticket_log_pull_controller.py` 2 处 rollback 未 await（后者撞唯一键 IntegrityError 分支必经）。
+- 修复：api_key 改 `get_user_basic_by_id_async`；add_event_sync→`await add_event`、`_add_message`→`await TicketCommentCoreService.add_message_async`、全部裸 commit/rollback 补 await。
+- 误报三类（勿再当问题）：`db.add()` 在 AsyncSession 上合法；`credential_dao` 等双模式方法有 `isinstance(db, AsyncSession)` 自适应分支；`SessionLocal()` 独立同步会话桥接闭包（如 resend_result_reply）。
+- 测试：`test_ticket_comment_and_attachment_sync` + `test_ticket_ai_reply_resend` 30 用例、`test_no_defer_in_async_dao` 8 用例全过；ruff 过；AST 复扫真问题归零。
+- 文档：changelog `2026-10-20-async-session-sync-call-fixes.md`。
+- 教训：异步方法裸调同步 DAO/commit/rollback 不报静态错误，跑到对应分支才炸；"isinstance 自适应"与"独立同步会话"是两类合法形态，扫描工具必须排除。
+
 ## [2026-10-20] FEATURE | 录制自动区分 type_text/fill（keydown 追踪）
 
 - 触发：用户要求录制时自动区分逐键打字与程序赋值，避免 Chosen 类控件录成 fill 后回放必败再手改。
