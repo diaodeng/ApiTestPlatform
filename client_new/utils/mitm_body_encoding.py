@@ -54,46 +54,72 @@ def decode_body(
 ) -> tuple[str, str]:
     """
     将 Body 字节解码为展示文本，并给出实际使用的编码。
-    :param content: 原始字节
+
+    编码探测用采样（DECODE_SAMPLE_LIMIT 截断），**解码始终用完整字节**：
+    此前版本把采样截断后的文本直接当结果返回，超长 JSON 会被从中间切断，
+    前端 JSON 格式化报 Unterminated string / Expected ',' or '}'（position 恒
+    紧贴 20 万），而代理转发的原始数据是完整的——应用能正常使用、抓包看不全。
+
+    实现约定：
+    - 编码"命中"的判定只用采样段（成功且无替换符），避免全文多次解码；
+      采样能整段干净解码时，同一编码对全文解码几乎必然成功（多字节编码
+      恰好切在字符边界外的概率仅存在于尾部 1 个字符，属可接受误差）。
+    - 全文解码若仍失败（罕见：采样干净但全文含坏字节），按 utf-8+replace
+      兜底展示，保证永不抛异常。
+
+    :param content: 原始字节（完整）
     :param content_type: Content-Type 头
     :param preferred_encoding: 用户手动指定的编码；为空时走自动推断链
-    :return: (解码文本, 实际使用的编码名称)
+    :return: (解码文本（完整）, 实际使用的编码名称)
     """
     if not content:
         return "", "utf-8"
 
     sample = content[:DECODE_SAMPLE_LIMIT]
 
-    # 用户手动指定编码：跳过推断，按指定编码解码，失败再走统一兜底
+    # 用户手动指定编码：跳过推断，按指定编码解码全文，失败再走统一兜底
     if preferred_encoding:
         normalized = _normalize_encoding(preferred_encoding)
         if normalized:
-            return _decode_with_fallback(sample, normalized)
+            return _decode_full_with_fallback(content, sample, normalized)
         # 非法编码名按未指定处理，避免抛异常中断展示链路
 
+    # 编码推断只用采样：BOM/charset/meta 特征都在头部，采样足够
     inferred = infer_encoding(sample, content_type)
-    text = _try_decode(sample, inferred)
-    if text is not None and "\ufffd" not in text:
-        return text, inferred
+    sample_text = _try_decode(sample, inferred)
+    if sample_text is not None and "\ufffd" not in sample_text:
+        # 采样命中：同一编码对全文解码（文本类 Body 通常一次成功）
+        full_text = _try_decode(content, inferred)
+        if full_text is not None:
+            return full_text, inferred
+        # 采样干净但全文含坏字节（罕见）：utf-8+replace 兜底展示，不丢内容
+        return content.decode("utf-8", errors="replace"), inferred
 
-    # 推断编码失败或出现替换符（推断错误/编码不完整），按候选顺序兜底
-    return _decode_with_fallback(sample, inferred)
+    # 推断编码失败或采样出现替换符（推断错误/编码不完整），按候选顺序兜底
+    return _decode_full_with_fallback(content, sample, inferred)
 
 
-def _decode_with_fallback(sample: bytes, first_encoding: str) -> tuple[str, str]:
+def _decode_full_with_fallback(content: bytes, sample: bytes, first_encoding: str) -> tuple[str, str]:
     """
-    按 first_encoding → 兜底候选顺序尝试解码，全部失败时按 utf-8 + replace 展示。
-    :param sample: 参与解码的字节（已截断采样）
+    按 first_encoding → 兜底候选顺序确定可用编码，并用该编码解码**完整字节**。
+    编码可用性仍按采样段判定（成功且无替换符），避免对全文反复试错解码；
+    确定编码后全文一次解码，全文解码失败时按 utf-8+replace 展示。
+    :param content: 完整原始字节
+    :param sample: 采样字节（前 DECODE_SAMPLE_LIMIT 字节）
     :param first_encoding: 首选编码
-    :return: (解码文本, 实际使用的编码名称)
+    :return: (解码文本（完整）, 实际使用的编码名称)
     """
     tried = [first_encoding]
     tried.extend(enc for enc in FALLBACK_ENCODINGS if enc != first_encoding)
     for encoding_name in tried:
         text = _try_decode(sample, encoding_name)
         if text is not None and "\ufffd" not in text:
-            return text, encoding_name
-    return sample.decode("utf-8", errors="replace"), "utf-8"
+            full_text = _try_decode(content, encoding_name)
+            if full_text is not None:
+                return full_text, encoding_name
+            return content.decode("utf-8", errors="replace"), encoding_name
+    # 采样上全部失败：全文按 utf-8+replace 展示（与旧兜底语义一致，永不抛异常）
+    return content.decode("utf-8", errors="replace"), "utf-8"
 
 
 def _try_decode(data: bytes, encoding_name: str) -> str | None:

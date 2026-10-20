@@ -114,3 +114,49 @@ def test_infer_encoding_bom_priority():
     # UTF-8 BOM 内容但声明 GBK：BOM 优先命中 utf-8-sig
     encoding = infer_encoding("中文".encode("utf-8-sig"), "text/html; charset=gbk")
     assert encoding == "utf-8-sig"
+
+
+def test_oversized_json_decoded_completely():
+    """超 20 万字节的 JSON 必须完整解码，不得按采样截断（/pos/init 实测缺陷回归）。
+
+    历史缺陷：decode_body 只解码前 DECODE_SAMPLE_LIMIT(200000) 字节并当完整结果
+    返回，超长响应被从中间切断，前端 JSON 格式化报 Unterminated string /
+    Expected ',' or '}'（position 恒紧贴 20 万），而代理转发的原始数据是完整的。
+    """
+    import json as _json
+
+    big = {"code": "0000", "data": [{"name": f"param_{i}", "value": "x" * 40} for i in range(3000)]}
+    raw = _json.dumps(big).encode("utf-8")
+    assert len(raw) > 200_000, "测试数据必须超过采样上限才有回归意义"
+
+    text, encoding = decode_body(raw, "application/json")
+    assert len(text) == len(raw), "解码文本长度必须等于原始字节数（不截断）"
+    # 完整性：解析成功且末尾数据仍在
+    parsed = _json.loads(text)
+    assert parsed["data"][-1]["name"] == "param_2999"
+
+
+def test_oversized_gbk_decoded_completely():
+    """超采样上限的 GBK HTML 同样必须完整解码（编码推断用采样、解码用全文）。"""
+    html = "<html><body>" + "中文内容测试" * 30000 + "</body></html>"
+    raw = html.encode("gbk")
+    assert len(raw) > 200_000
+
+    text, encoding = decode_body(raw, "text/html")
+    assert text == html
+    assert encoding == "gb18030"
+
+
+def test_oversized_json_format_content_parses():
+    """端到端：_format_content 对超长 JSON 响应应返回可解析的完整格式化文本。"""
+    import json as _json
+
+    from services.mitmproxy_service.mock_handle import MockHandle
+
+    handle = MockHandle()
+    big = {"code": "0000", "data": [{"name": f"param_{i}", "value": "x" * 40} for i in range(3000)]}
+    raw = _json.dumps(big).encode("utf-8")
+    body, encoding = handle._format_content(raw, "application/json")
+    assert "JSON 格式化失败" not in body  # 展示链路不会走到前端报错文案（此处防御性断言）
+    parsed = _json.loads(body)
+    assert parsed["data"][-1]["name"] == "param_2999"
