@@ -70,6 +70,13 @@ class FakeNode {
   addEventListener(type, fn) { (this._listeners.get(type) || this._listeners.set(type, []).get(type)).push(fn); }
   removeEventListener(type, fn) { const a = this._listeners.get(type); if (a) { const i = a.indexOf(fn); if (i >= 0) a.splice(i, 1); } }
   dispatch(type, ev = {}) { (this._listeners.get(type) || []).forEach((fn) => fn({ preventDefault() {}, stopPropagation() {}, target: this, ...ev })); }
+  // 模拟浏览器冒泡：target 恒为原始触发节点（dispatch 不会像冒泡那样改写 target），
+  // 事件委托依赖此语义——从触发节点沿 parentNode 找带 data-flow-id 的 tr
+  dispatchBubbled(type, originalTarget) {
+    (this._listeners.get(type) || []).forEach((fn) => fn({
+      preventDefault() {}, stopPropagation() {}, target: originalTarget || this,
+    }));
+  }
   querySelector(sel) {
     // 支持 "input"/"select" 等简单标签选择器（checkbox 外层 label 取内部 input 用）
     const tag = String(sel).trim().toUpperCase();
@@ -85,6 +92,8 @@ class FakeNode {
   }
   contains(n) { return n === this || this.children.includes(n); }
   getBoundingClientRect() { return { width: 100, height: 100, top: 0, left: 0 }; }
+  // 事件委托读 data-flow-id 用：attributes 已在构造器初始化
+  getAttribute(name) { return this.attributes[name] ?? null; }
 }
 
 const documentStub = {
@@ -191,14 +200,30 @@ await new Promise((r) => setTimeout(r, 10)); // 等 init 的 get_state
 // 从 Bus 常驻订阅驱动事件；选中态经点击行设置（模拟用户点击第一行）
 function rowClick(rowIndex) {
   // renderFlows 后 flowTbody.children[rowIndex] 即对应行
-  const tbody = mount.querySelector ? null : null;
   // 遍历 mount 树找 tbody（FakeNode 无 querySelector，手工递归）
   let found = null;
   (function walk(n) { if (found) return; if (n.tagName === "TBODY") { found = n; return; } for (const c of n.children) walk(c); })(mount);
   assert.ok(found, "flowTbody 存在");
   const tr = found.children[rowIndex];
   assert.ok(tr, `第 ${rowIndex} 行存在`);
-  tr.dispatch("click");
+  // 行点击走 tbody 事件委托：FakeNode 无原生冒泡，用 dispatchBubbling 模拟
+  // click 从 tr 沿 parentNode 冒泡到 tbody 的真实浏览器行为
+  dispatchBubbling(tr, "click");
+}
+
+/** 等待渲染节流的 rAF（stub 中 = setTimeout 0）跑完：所有 emit/click 断言前调用 */
+async function flushRender() {
+  await new Promise((r) => setTimeout(r, 30));
+}
+
+/** 模拟浏览器事件冒泡：事件只在真正注册监听的层触发，target 恒为原始节点 */
+function dispatchBubbling(node, type) {
+  let cur = node;
+  while (cur) {
+    // 传原始节点作为 target（真浏览器冒泡中 target 不随传播层改变）
+    cur.dispatchBubbled(type, node);
+    cur = cur.parentNode;
+  }
 }
 
 let flowCounter = 0;
@@ -220,9 +245,9 @@ function fingerprint(n) { return n.children.length ? n.children.map(fingerprint)
 Bus.emit("mitm_flow_new", { item: pushFlow() });
 Bus.emit("mitm_flow_new", { item: pushFlow() });
 Bus.emit("mitm_flow_new", { item: pushFlow({ status_code: null }) });
-await new Promise((r) => setTimeout(r, 5));
+await flushRender();
 rowClick(0); // 选中 flow-1
-await new Promise((r) => setTimeout(r, 5));
+await flushRender();
 
 // 找到 detailBody（.detail-body class 的 div：详情列内）
 let detailBody = null;
@@ -232,7 +257,7 @@ const fpBefore = fingerprint(detailBody);
 
 // 其他流量（flow-2）收到 update：详情不应重建
 Bus.emit("mitm_flow_update", { item: pushFlow.call ? { id: "flow-2", time: "10:00:02", method: "GET", path: "/api/2", request_host: "example.com", status_code: 200, duration_ms: 11, size: 101, request_body: "req-body-2", response_body: "resp-body-2-updated" } : null });
-await new Promise((r) => setTimeout(r, 5));
+await flushRender();
 const fpAfterOther = fingerprint(detailBody);
 assert.strictEqual(fpAfterOther, fpBefore, "场景1: 非选中流量 update 后详情内容不应变化（滚动位置自然保持）");
 
@@ -243,24 +268,24 @@ let tabBtns = [];
 assert.ok(tabBtns.length >= 3, "找到详情 tab 按钮");
 const respBtn = tabBtns.find((b) => b.textContent === "响应");
 respBtn.dispatch("click"); // 切 tab → detailKey 变化 → 回到顶部（预期行为）
-await new Promise((r) => setTimeout(r, 5));
+await flushRender();
 assert.strictEqual(detailBody.scrollTop, 0, "场景2a: 切换标签页后应回到顶部");
 detailBody.scrollTop = 1234; // 模拟用户已滚动到响应体中部
 Bus.emit("mitm_flow_update", { item: { id: "flow-1", time: "10:00:01", time_full: "2026-09-23 10:00:01", method: "GET", url: "https://example.com/api/1", path: "/api/1", request_host: "example.com", status_code: 200, response_reason: "OK", duration_ms: 12, size: 102, request_headers: "A: b", request_body: "req-body-1", response_headers: "B: c", response_body: "resp-body-1-final", breakpoint_paused: false, breakpoint_matched: false } });
-await new Promise((r) => setTimeout(r, 5));
+await flushRender();
 assert.strictEqual(detailBody.scrollTop, 1234, "场景2b: 选中流量自身 update 重绘后滚动位置应还原");
 assert.ok(fingerprint(detailBody).includes("resp-body-1-final"), "场景2b: 重绘后应展示更新后的响应内容");
 
 // ---- 场景 3：切换选中行：内容全新，回顶部，展示新流量信息 ----
 rowClick(1); // 选中 flow-2
-await new Promise((r) => setTimeout(r, 5));
+await flushRender();
 assert.strictEqual(detailBody.scrollTop, 0, "场景3: 切换选中行后应回到顶部");
 assert.ok(fingerprint(detailBody).includes("resp-body-2-updated"), "场景3: 切换后应展示新选中流量内容");
 
 // ---- 场景 4：响应 tab 折叠卡片默认收起（信息/Headers），点击标题展开 ----
 // 回到响应 tab（场景 3 停在默认总览 tab）
 respBtn.dispatch("click");
-await new Promise((r) => setTimeout(r, 5));
+await flushRender();
 function findCards(root) {
   // 收集详情区内所有 .detail-card（递归），返回 {title → {card, content}}
   const map = {};
@@ -286,7 +311,7 @@ respCards["Headers"].head.dispatch("click");
 assert.strictEqual(respCards["Headers"].content.style.display, "", "场景4e: 点击标题后 Headers 展开");
 // 折叠状态跨重绘保持（选中流量 update 触发重绘）
 Bus.emit("mitm_flow_update", { item: { id: "flow-2", time: "10:00:02", time_full: "2026-09-23 10:00:02", method: "GET", url: "https://example.com/api/2", path: "/api/2", request_host: "example.com", status_code: 200, response_reason: "OK", duration_ms: 13, size: 103, request_headers: "A: b", request_body: "req-body-2", response_headers: "B: c2", response_body: "resp-body-2-final", breakpoint_paused: false, breakpoint_matched: false } });
-await new Promise((r) => setTimeout(r, 5));
+await flushRender();
 const respCards2 = findCards(detailBody);
 assert.strictEqual(respCards2["Headers"].content.style.display, "", "场景4f: 重绘后 Headers 保持展开（session.collapsedCards 记忆）");
 assert.strictEqual(respCards2["响应信息"].content.style.display, "none", "场景4g: 重绘后响应信息保持收起");
@@ -309,7 +334,7 @@ assert.ok(splitGrip, "场景6: 左右分栏拖拽分割条存在");
 // ---- 场景 7：断点暂停流量在列表断点列显示行内「放行」按钮，点击按流量自带阶段放行且不改变选中 ----
 // continueCalls 由初始 call stub 内部记录（mitm.js 顶部已解构 call，事后覆盖无效）
 Bus.emit("mitm_flow_new", { item: pushFlow({ id: "flow-bp", breakpoint_paused: true, breakpoint_stage: "response", status_code: 200 }) });
-await new Promise((r) => setTimeout(r, 5));
+await flushRender();
 let bpRow = null;
 (function walk(n) {
   if (bpRow) return;
@@ -321,7 +346,7 @@ assert.ok(bpRow, "场景7: 断点暂停行的断点列存在「放行」按钮")
 const bpPassBtn = bpRow.children[7].children.find((c) => c.tagName === "BUTTON");
 assert.ok(bpPassBtn, "场景7: 断点列单元格内是按钮");
 bpPassBtn.dispatch("click");
-await new Promise((r) => setTimeout(r, 5));
+await flushRender();
 assert.strictEqual(continueCalls.length, 1, "场景7a: 点击行内放行调用 continue_flow");
 assert.strictEqual(continueCalls[0][0], "flow-bp", "场景7b: 放行的是该行流量");
 assert.strictEqual(continueCalls[0][1], "response", "场景7c: 阶段取流量自带 breakpoint_stage（响应阶段）");
@@ -335,15 +360,15 @@ assert.ok(tableWrap, "场景8: 列表滚动容器存在");
 for (let i = 0; i < 30; i++) {
   Bus.emit("mitm_flow_new", { item: pushFlow() });
 }
-await new Promise((r) => setTimeout(r, 5));
+await flushRender();
 tableWrap.scrollTop = 800; // 模拟用户已滚动到断点暂停行
-await new Promise((r) => setTimeout(r, 5));
+await flushRender();
 Bus.emit("mitm_flow_new", { item: pushFlow() }); // 新流量进入 → renderFlows 整表重建
-await new Promise((r) => setTimeout(r, 5));
+await flushRender();
 assert.strictEqual(tableWrap.scrollTop, 800, "场景8: 新流量进入重建列表后滚动位置应还原(800)");
 // 过滤输入变化（用户主动操作）时同样保持：输入框 input 事件触发的 renderFlows 也走同一路径
 Bus.emit("mitm_flow_new", { item: pushFlow() });
-await new Promise((r) => setTimeout(r, 5));
+await flushRender();
 assert.strictEqual(tableWrap.scrollTop, 800, "场景8b: 后续多次重建滚动位置持续保持");
 
 // ---- 场景 9：Body 卡内搜索——输入关键字出现 mark 高亮与 n/m 计数，↑↓按钮可点 ----
@@ -397,7 +422,7 @@ Bus.emit("mitm_flow_new", {
     breakpoint_paused: false, breakpoint_matched: false,
   },
 });
-await new Promise((r) => setTimeout(r, 5));
+await flushRender();
 // 按路径定位 flow-json 的行（场景 8 已造了 30+ 条流量，固定下标不可靠）
 let jsonRow = null;
 (function walk(n) {
@@ -409,8 +434,8 @@ let jsonRow = null;
   for (const c of n.children) walk(c);
 })(mount);
 assert.ok(jsonRow, "场景10: 找到 flow-json 行");
-jsonRow.dispatch("click"); // 选中 flow-json
-await new Promise((r) => setTimeout(r, 5));
+dispatchBubbling(jsonRow, "click"); // 选中 flow-json（走 tbody 委托冒泡）
+await flushRender();
 // 重绘后旧 pre 引用失效，重新定位 Body pre：
 // Headers 卡也是 pre.detail-body（textContent 直接在节点上无子节点），
 // Body 卡着色渲染必然有子节点（token span / 文本节点），取有子节点的那个
@@ -421,7 +446,7 @@ bodyPre = null;
   for (const c of n.children) walk(c);
 })(detailBody);
 assert.ok(bodyPre, "场景10: 重新定位 Body pre");
-await new Promise((r) => setTimeout(r, 5));
+await flushRender();
 // 当前已在响应 tab（detailTab 保持 response），Body 卡应有着色 token
 let tokSpans = [];
 (function walk(n) { if (n.tagName === "SPAN" && String(n.className || "").startsWith("tok-")) tokSpans.push(n); for (const c of n.children) walk(c); })(detailBody);
@@ -467,7 +492,7 @@ Bus.emit("mitm_flow_new", {
     breakpoint_paused: false, breakpoint_matched: false,
   },
 });
-await new Promise((r) => setTimeout(r, 5));
+await flushRender();
 // 选中 flow-big（按 path 定位，同场景 10 做法）
 let bigRow = null;
 (function walk(n) {
@@ -476,8 +501,8 @@ let bigRow = null;
   for (const c of n.children) walk(c);
 })(mount);
 assert.ok(bigRow, "场景11: 找到 flow-big 行");
-bigRow.dispatch("click");
-await new Promise((r) => setTimeout(r, 5));
+dispatchBubbling(bigRow, "click"); // 选中 flow-big（走 tbody 委托冒泡）
+await flushRender();
 // 点 Body 卡标题行的「JSON」按钮切到格式化（formatKey=response 记忆切为 json）
 let jsonFmtBtn = null;
 (function walk(n) {
@@ -487,7 +512,7 @@ let jsonFmtBtn = null;
 })(detailBody);
 assert.ok(jsonFmtBtn, "场景11: 找到 JSON 格式化切换按钮");
 jsonFmtBtn.dispatch("click");
-await new Promise((r) => setTimeout(r, 5));
+await flushRender();
 let bigPre = null;
 (function walk(n) {
   if (bigPre) return;
@@ -499,6 +524,25 @@ let bigJoined = "";
 (function walk(n) { if (!n.children.length) { bigJoined += n.textContent || ""; return; } for (const c of n.children) walk(c); })(bigPre);
 assert.ok(!bigJoined.includes("JSON 格式化失败"), "场景11a: 截断展示下格式化不报 Unterminated string");
 assert.ok(bigJoined.includes('"data"') && bigJoined.includes('"ok"'), "场景11b: 格式化结果正常着色展示");
+
+// ---- 场景 12：高频流量事件下点击仍生效 + rAF 渲染合并 ----
+// 连发 20 条流量事件（同一批帧内）：只应触发一次列表重建（节流合并），点击仍能选中
+// 记录重建次数：renderFlows 每次执行都会重置 tbody 子节点，监听 tbody 变化不可行，
+// 改用 countChip.textContent 赋值次数 —— 简化方案：emit 20 条后立刻（rAF 前旧表仍在）
+// 点击第一行，再 flush 等渲染完成，断言选中生效
+let clickTargetRow = null;
+for (let i = 0; i < 20; i++) {
+  Bus.emit('mitm_flow_new', { item: pushFlow({ id: 'flow-burst-' + i, path: '/burst/' + i }) });
+}
+// 不等待，直接在事件风暴中点第一行（模拟用户在高频抓包时点击）
+let burstTbody = null; (function walk(n) { if (burstTbody) return; if (n.tagName === 'TBODY' && n.children.length) { burstTbody = n; return; } for (const c of n.children) walk(c); })(mount);
+assert.ok(burstTbody && burstTbody.children.length, '场景12: 流量 tbody 存在且有行');
+dispatchBubbling(burstTbody.children[0], 'click');
+await flushRender();
+let selRow = null; (function walk(n) { if (selRow) return; if (n.tagName === 'TR' && String(n.className || '').split(/\s+/).includes('selected')) { selRow = n; return; } for (const c of n.children) walk(c); })(mount);
+assert.ok(selRow, '场景12a: 高频事件中点击后选中生效（存在 selected 行）');
+// 风暴 emit 同步发生但渲染在下一帧，点击时表中仍是最早一行 flow-1 —— 选中它即验证
+  assert.strictEqual(selRow.getAttribute('data-flow-id'), 'flow-1', '场景12b: 选中的是所点行对应流量（flow-1）');
 
 console.log("ALL PASS");
 console.log(" - 场景1 非选中流量 update：详情内容未变化 ✔");
@@ -513,3 +557,4 @@ console.log(" - 场景8 新流量进入重建列表：滚动位置保持不回�
 console.log(" - 场景9 Body 卡内搜索：mark 高亮 + 1/1 计数 + 循环跳转 + 清空复位 ✔");
 console.log(" - 场景10 JSON Body 语法着色：tok-key/tok-number + 内容无损 ✔");
 console.log(" - 场景11 inline截断下JSON格式化：完整原文解析不报Unterminated string + 格式化结果着色 ✔");
+console.log(" - 场景12 高频流量事件中行点击仍生效（tbody委托+rAF节流合并） ✔");

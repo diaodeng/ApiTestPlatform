@@ -27,6 +27,24 @@ const session = {
 // 必须放模块级：常驻订阅只绑一次，回调永远走这里，页面销毁时置空跳过渲染。
 const renderRef = { renderFlows: null, renderDetail: null };
 
+// 渲染节流：高频抓包时每条流量事件都整表重建一次会让列表在一秒内重建几十次，
+// 拖慢界面且使用户点击的行在 mousedown 与 click 之间被替换（点击失效）。
+// 事件先入 dirty 标记，用 requestAnimationFrame 合并到下一帧只刷一次；
+// 页面未挂载时仅标记不渲染（切回时 mount 处会主动刷一次）。
+const flowRenderState = { dirty: false, frame: 0 };
+
+/** 请求一次列表重绘：同一帧内的多次事件合并为一次 renderFlows */
+function scheduleFlowRender() {
+  flowRenderState.dirty = true;
+  if (flowRenderState.frame) return;
+  flowRenderState.frame = requestAnimationFrame(() => {
+    flowRenderState.frame = 0;
+    if (!flowRenderState.dirty) return;
+    flowRenderState.dirty = false;
+    renderRef.renderFlows?.();
+  });
+}
+
 // 流量事件的常驻订阅：整个应用生命周期只绑一次（幂等）。
 // 数据始终写入 session.flows（切页期间不丢流量），仅当页面处于挂载状态时刷新视图。
 let persistentBound = false;
@@ -37,13 +55,13 @@ function bindPersistentBusOnce() {
     session.flows.push(p.item);
     const limit = session.config?.flow_record_limit || FLOW_LIMIT_DEFAULT;
     if (session.flows.length > limit) session.flows.splice(0, session.flows.length - limit);
-    renderRef.renderFlows?.();
+    scheduleFlowRender();
   });
   Bus.on("mitm_flow_update", (p) => {
     const idx = session.flows.findIndex((f) => f.id === p.item.id);
     if (idx >= 0) session.flows[idx] = p.item;
     else session.flows.push(p.item);
-    renderRef.renderFlows?.();
+    scheduleFlowRender();
     // 只有被更新的正是当前选中的那条流量时才重绘详情区（如选中请求刚拿到响应）；
     // 其他流量的更新只刷列表，避免抓包活跃时详情区被无关流量反复重建、滚动位置归零。
     if (p.item.id === session.selectedId) renderRef.renderDetail?.();
@@ -305,7 +323,10 @@ export function mitmPage(mount) {
     for (const f of list) {
       const tr = el("tr", {
         class: getSelected() && getSelected().id === f.id ? "selected" : "",
-        onclick: () => { session.selectedId = f.id; renderFlows(); renderDetail(); },
+        // 行点击走 tbody 事件委托（见下方 flowTbody click 监听）：
+        // 高频重建时行节点在 mousedown 与 click 之间被替换，逐行绑定的 onclick
+        // 会随旧节点一起被丢弃导致点击失效；委托 + data-flow-id 不依赖节点存活。
+        "data-flow-id": f.id,
       },
         el("td", { class: "mono small", text: f.time || "" }),
         el("td", { text: f.method || "" }),
@@ -329,6 +350,28 @@ export function mitmPage(mount) {
     // 重建后还原滚动位置（防高频流量下视口被钳回顶部）
     flowTableWrap.scrollTop = prevScrollTop;
   }
+
+  // 行点击事件委托：监听只绑一次在 tbody 上，行节点随 renderFlows 反复重建不影响监听。
+  // 从点击目标向上找 tr，按 data-flow-id 从 flows 解析流量——即使重建发生在
+  // mousedown 与 click 之间，click 落在 tbody 的新行上仍能正确选中。
+  flowTbody.addEventListener("click", (e) => {
+    const target = e.target;
+    // 行内放行按钮自带 onclick 并 stopPropagation，正常不会冒泡到这里；兜底跳过
+    if (target && target.closest && target.closest("button")) return;
+    let node = target;
+    while (node && node !== flowTbody) {
+      if (node.tagName === "TR") {
+        const flowId = node.getAttribute && node.getAttribute("data-flow-id");
+        if (flowId && session.flows.some((f) => f.id === flowId)) {
+          session.selectedId = flowId;
+          renderFlows();
+          renderDetail();
+        }
+        return;
+      }
+      node = node.parentNode;
+    }
+  });
 
   function formatBytes(size) {
     if (size == null) return "-";
