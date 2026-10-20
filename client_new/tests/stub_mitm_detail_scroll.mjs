@@ -430,6 +430,53 @@ let joined = "";
 (function walk(n) { if (!n.children.length) { joined += n.textContent || ""; return; } for (const c of n.children) walk(c); })(bodyPre);
 assert.ok(joined.includes('"code"') && joined.includes('"msg"'), "场景10c: 着色分段内容完整");
 
+// ---- 场景 11：inline 截断下 JSON 格式化用完整原文解析（截断文本 parse 必失败的历史 bug）----
+// 构造一个格式化后超过 20000 字符的合法 JSON：原文短于展示截断线，parse 必须成功
+const bigJson = JSON.stringify({ data: "x".repeat(30000), ok: true });
+Bus.emit("mitm_flow_new", {
+  item: {
+    id: "flow-big", time: "12:00:01", time_full: "2026-09-23 12:00:01", method: "GET",
+    url: "https://example.com/api/big", path: "/api/big", request_host: "example.com",
+    status_code: 200, response_reason: "OK", duration_ms: 5, size: bigJson.length,
+    request_headers: "A: b", request_body: "", response_headers: "Content-Type: application/json",
+    response_content_type: "application/json",
+    response_body: bigJson,
+    breakpoint_paused: false, breakpoint_matched: false,
+  },
+});
+await new Promise((r) => setTimeout(r, 5));
+// 选中 flow-big（按 path 定位，同场景 10 做法）
+let bigRow = null;
+(function walk(n) {
+  if (bigRow) return;
+  if (n.tagName === "TR" && n.children.length === 8 && n.children[3].textContent === "/api/big") { bigRow = n; return; }
+  for (const c of n.children) walk(c);
+})(mount);
+assert.ok(bigRow, "场景11: 找到 flow-big 行");
+bigRow.dispatch("click");
+await new Promise((r) => setTimeout(r, 5));
+// 点 Body 卡标题行的「JSON」按钮切到格式化（formatKey=response 记忆切为 json）
+let jsonFmtBtn = null;
+(function walk(n) {
+  if (jsonFmtBtn) return;
+  if (n.tagName === "BUTTON" && (n.textContent === "JSON" || n.textContent === "文本")) { jsonFmtBtn = n; return; }
+  for (const c of n.children) walk(c);
+})(detailBody);
+assert.ok(jsonFmtBtn, "场景11: 找到 JSON 格式化切换按钮");
+jsonFmtBtn.dispatch("click");
+await new Promise((r) => setTimeout(r, 5));
+let bigPre = null;
+(function walk(n) {
+  if (bigPre) return;
+  if (n.tagName === "PRE" && String(n.className || "").includes("detail-body") && n.children.length) { bigPre = n; return; }
+  for (const c of n.children) walk(c);
+})(detailBody);
+assert.ok(bigPre, "场景11: 格式化后 Body pre 存在");
+let bigJoined = "";
+(function walk(n) { if (!n.children.length) { bigJoined += n.textContent || ""; return; } for (const c of n.children) walk(c); })(bigPre);
+assert.ok(!bigJoined.includes("JSON 格式化失败"), "场景11a: 截断展示下格式化不报 Unterminated string");
+assert.ok(bigJoined.includes('"data"') && bigJoined.includes('"ok"'), "场景11b: 格式化结果正常着色展示");
+
 console.log("ALL PASS");
 console.log(" - 场景1 非选中流量 update：详情内容未变化 ✔");
 console.log(" - 场景2a 切换响应 tab：滚动回到顶部 ✔");
@@ -442,3 +489,4 @@ console.log(" - 场景7 断点行内放行按钮：按流量阶段放行、不�
 console.log(" - 场景8 新流量进入重建列表：滚动位置保持不回顶 ✔");
 console.log(" - 场景9 Body 卡内搜索：mark 高亮 + 1/1 计数 + 循环跳转 + 清空复位 ✔");
 console.log(" - 场景10 JSON Body 语法着色：tok-key/tok-number + 内容无损 ✔");
+console.log(" - 场景11 inline截断下JSON格式化：完整原文解析不报Unterminated string + 格式化结果着色 ✔");

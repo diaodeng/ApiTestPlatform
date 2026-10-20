@@ -29,3 +29,10 @@ mitmproxy 页面请求 / 响应 Body 展示升级：新增**零依赖语法着�
 
 - 需重打包部署客户端（spec 打包按 ui_web/static 整目录递归收集，新增 js/lib/syntax.js 自动随包，无需改 spec）。
 - Headers 卡保持纯文本（结构化 k: v 行无着色收益）；Form/Cookies 同理。
+
+## 追加修复（同日二批）
+
+首版部署后反馈两个缺陷，已修复：
+
+1. **Body 分段各占一行（key 一行、冒号一行、值一行、命中高亮独立成行）**：根因是 `.detail-body` 这个 class 同时用于详情容器 div 与 Body 的 `pre`，容器规则的 `display: flex; flex-direction: column` 一并作用到 pre——旧版纯文本渲染只有一个文本节点看不出问题，分段着色后每个 token span / mark 成了独立 flex 子项被逐个换行。修复：`pre.detail-body` 显式 `display: block` 恢复 pre 原生块级排版，命中高亮只加颜色不改布局。
+2. **点击 JSON 格式化报 "Unterminated string"**：首版误用「截断到 2 万字符后的文本」做 JSON.parse，超长 Body 必然解析失败。修复：回归旧版口径——用**完整原文**解析、只对格式化后的展示结果截断。新增 stub 场景 11（3 万字符 Body 格式化）防回归。

@@ -436,6 +436,9 @@ pre.panel {
 .detail-meta td { padding: 4px 8px 4px 0; vertical-align: top; word-break: break-all; user-select: text; -webkit-user-select: text; }
 .detail-meta td:first-child { color: var(--text-muted); width: 110px; white-space: nowrap; }
 pre.detail-body {
+  /* 覆盖 .detail-body 容器规则带来的 flex column：Body 分段着色后 span/mark 是行内子节点，
+     必须按 pre 原生块级排版，否则每个 token 会被当作独立 flex 子项各占一行 */
+  display: block;
   margin: 0;
   padding: 8px;
   background: var(--bg-subtle);

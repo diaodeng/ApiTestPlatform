@@ -376,9 +376,10 @@ export function mitmPage(mount) {
     function renderContent() {
       let content = display;
       if (opts.formatKey && bodyFormat[opts.formatKey] === "json") {
+        // 用完整原文解析（截断后的文本必然 parse 失败报 Unterminated string），
+        // 只对格式化后的展示结果截断——与旧版 textCard 行为一致
         try {
-          content = JSON.stringify(JSON.parse(display), null, 2);
-          // 格式化后的文本可能与原文本截断口径不同，保持同一截断上限防卡顿
+          content = JSON.stringify(JSON.parse(text), null, 2);
           if (isInline) content = content.slice(0, 40000);
         } catch (e) {
           content = `JSON 格式化失败: ${e.message}\n\n原始内容:\n${display}`;
