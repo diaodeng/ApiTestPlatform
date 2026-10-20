@@ -1,7 +1,13 @@
 /** mitmproxy 页面：启停控制、流量表、详情、断点放行、证书、设置。 */
+import { detectSyntaxLang, buildSegments } from "../lib/syntax.js";
 const { Bus, call, el, $, clear, toast, openModal, textInput, checkbox, select, copyText, kvTable } = window.QTR;
 
 const FLOW_LIMIT_DEFAULT = 500;
+
+// Body 语法着色的规模上限：展示文本超过该字符数时放弃着色（分段渲染易卡顿），仅保留搜索
+const SYNTAX_MAX_CHARS = 200000;
+// 行内搜索高亮的命中数上限：超过则只显示命中计数、不做逐处 mark（数千个 mark 节点会卡顿）
+const MATCH_RENDER_LIMIT = 2000;
 
 // ===== 模块级会话（跨页面切换保持，对齐 logs 页的 session 模式）=====
 // 切到其他页面再切回来时流量列表与选中项不丢失；切换期间后端推送的流量
@@ -14,6 +20,7 @@ const session = {
   config: null,       // 最近一次 get_state / save_config 返回的配置
   breakpointPattern: "", // 断点关键字输入框的本地草稿（未保存前切页不丢）；实际生效值以 config.breakpoint_pattern 为准
   collapsedCards: {}, // 详情区分区卡片折叠状态记忆（卡片 key → 是否折叠；未记录的 key 使用卡片默认值）
+  searchKeywords: {}, // Body 卡搜索关键字记忆（"request"|"response" → 关键字；放大弹窗与主界面共用）
 };
 
 // 当前页面实例的渲染函数引用（页面挂载期间有效，供常驻订阅刷新显示）。
@@ -345,8 +352,135 @@ export function mitmPage(mount) {
   }
 
   /**
+   * Body 查看器：pre 展示 + 语法着色 + 卡片内搜索（计数/上一个/下一个），放大弹窗与主界面共用。
+   * - 着色语言按 Content-Type 与内容自动判定（JSON/HTML/XML/JS/CSS），纯文本不着色；
+   * - JSON 格式化切换（formatKey 提供时）与主界面 bodyFormat 共用记忆；
+   * - 搜索关键字按 formatKey（request/response）或卡片标题记忆在 session.searchKeywords，
+   *   切页 / 重绘不丢；命中处 mark 高亮，ENTER/上下按钮循环跳转（当前命中加深底色）；
+   * - 展示文本超过 SYNTAX_MAX_CHARS 时放弃着色仅保留搜索（分段渲染防卡顿降级）。
+   * @param {string} rawText 原始完整文本（未截断）
+   * @param {object} opts {formatKey?, contentType?, inline?} inline=true 为主界面卡（截断展示）
+   * @returns {{node: HTMLElement, getCopyText: Function}} node 为 pre 元素；getCopyText 返回当前应复制的文本
+   */
+  function createBodyViewer(rawText, opts = {}) {
+    const text = String(rawText ?? "");
+    // 主界面 pre 防卡顿截断（与旧逻辑一致 20000）；放大弹窗全文
+    const isInline = opts.inline === true;
+    const display = isInline ? text.slice(0, 20000) : text;
+    const keyword = session.searchKeywords[opts.formatKey || ""] || "";
+    const state = { keyword, positions: [], current: -1 };
+
+    const pre = el("pre", { class: "detail-body" + (isInline ? "" : " zoom-body") });
+
+    /** 按当前格式化状态与搜索关键字渲染 pre 内容 */
+    function renderContent() {
+      let content = display;
+      if (opts.formatKey && bodyFormat[opts.formatKey] === "json") {
+        try {
+          content = JSON.stringify(JSON.parse(display), null, 2);
+          // 格式化后的文本可能与原文本截断口径不同，保持同一截断上限防卡顿
+          if (isInline) content = content.slice(0, 40000);
+        } catch (e) {
+          content = `JSON 格式化失败: ${e.message}\n\n原始内容:\n${display}`;
+        }
+      }
+      const lang = content.length <= SYNTAX_MAX_CHARS ? detectSyntaxLang(opts.contentType || "", content) : "";
+      const kw = state.keyword.trim();
+      const segments = buildSegments(content, lang, kw);
+      // 命中过多时（超过 MATCH_RENDER_LIMIT）退化为不着色仅首个高亮，避免海量 mark 节点
+      const matchCount = segments.reduce((acc, s) => acc + (s.match ? 1 : 0), 0);
+      state.positions = [];
+      clear(pre);
+      let nodeCursor = null;
+      for (let idx = 0; idx < segments.length; idx++) {
+        const seg = segments[idx];
+        let node;
+        if (seg.match) {
+          node = el("mark", { class: "body-match" });
+          state.positions.push(node);
+        } else if (seg.type) {
+          node = el("span", { class: "tok-" + seg.type });
+        } else {
+          // 普通文本段直接文本节点（跳过 span 包裹，减少节点数）
+          pre.append(document.createTextNode(seg.text));
+          continue;
+        }
+        node.textContent = seg.text;
+        pre.append(node);
+        nodeCursor = node;
+      }
+      // 记录当前命中下标（默认第一个），供跳转与样式刷新
+      state.current = state.positions.length ? 0 : -1;
+      if (state.current >= 0) state.positions[0].classList.add("body-match-current");
+      if (matchCount > MATCH_RENDER_LIMIT) {
+        // 命中过多：保留已渲染的 mark（buildSegments 输出量已由 MAX_SEGMENTS 控制），
+        // 仅在尾部追加提示
+        pre.append(document.createTextNode(`\n…（命中 ${matchCount} 处，仅高亮前 ${MATCH_RENDER_LIMIT} 处）`));
+      }
+      return nodeCursor;
+    }
+
+    /** 跳转到第 idx 个命中：滚动进视野并刷新当前高亮底色 */
+    function gotoMatch(idx) {
+      if (!state.positions.length) return;
+      const next = ((idx % state.positions.length) + state.positions.length) % state.positions.length;
+      if (state.current >= 0 && state.positions[state.current]) {
+        state.positions[state.current].classList.remove("body-match-current");
+      }
+      state.current = next;
+      const node = state.positions[next];
+      node.classList.add("body-match-current");
+      // scrollIntoView 在 WebView2 可用；block:nearest 避免整页跳动
+      if (node.scrollIntoView) node.scrollIntoView({ block: "nearest" });
+    }
+
+    // ===== 搜索控件行（关键字输入 + 计数 + 上一个/下一个）=====
+    const countLabel = el("span", { class: "muted small body-match-count" });
+    const searchInput = textInput(state.keyword, {
+      placeholder: "在内容中搜索（大小写不敏感）",
+      style: "width:170px",
+    });
+    let searchTimer = null;
+    searchInput.addEventListener("input", () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        state.keyword = searchInput.value;
+        // 记忆到 session：主界面与放大弹窗共用（同 formatKey 同关键字）
+        if (opts.formatKey) session.searchKeywords[opts.formatKey] = state.keyword;
+        renderContent();
+        updateCount();
+      }, 300);
+    });
+    const jump = (delta) => gotoMatch(state.current + delta);
+    const btnPrev = el("button", { class: "btn small", text: "↑", title: "上一个命中", onclick: () => jump(-1) });
+    const btnNext = el("button", { class: "btn small", text: "↓", title: "下一个命中", onclick: () => jump(1) });
+    // Enter 下一个 / Shift+Enter 上一个，对齐通用编辑器习惯
+    searchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); jump(e.shiftKey ? -1 : 1); }
+    });
+    function updateCount() {
+      const n = state.positions.length;
+      countLabel.textContent = state.keyword.trim()
+        ? (n ? `${state.current + 1}/${n}` : "无命中")
+        : "";
+    }
+    const searchRow = el("div", { class: "body-search-row" }, searchInput, countLabel, btnPrev, btnNext);
+
+    renderContent();
+    updateCount();
+
+    return {
+      node: pre,
+      searchRow,
+      /** 当前应复制的文本（跟随格式化状态；与展示一致不含搜索标记） */
+      getCopyText: () => pre.textContent,
+    };
+  }
+
+  /**
    * 分区文本卡片（对齐旧版 StructuredTextCard 的定位）：
    * - 标题行 + 可选「复制」按钮 + 可选 JSON 格式化切换（bodyFormat 记忆状态）
+   * - Body 场景（opts.bodyViewer）使用 createBodyViewer：语法着色 + 卡片内搜索
    * - 可选编码下拉（opts.encodingKey 提供时）：默认显示后端自动命中的编码，
    *   手动切换后按指定编码向后端请求重解码并刷新显示
    * - hideIfEmpty 时内容为空不渲染整卡（对应旧版 _set_optional_text_card）
@@ -357,13 +491,25 @@ export function mitmPage(mount) {
   function textCard(title, text, opts = {}) {
     const has = !!(text || "").trim();
     if (opts.hideIfEmpty && !has) return null;
-    const pre = el("pre", { class: "detail-body", text: has ? String(text).slice(0, 20000) : "（空）" });
-    if (opts.formatKey) {
-      if (bodyFormat[opts.formatKey] === "json") {
-        try {
-          pre.textContent = JSON.stringify(JSON.parse(String(text)), null, 2).slice(0, 40000);
-        } catch (e) {
-          pre.textContent = `JSON 格式化失败: ${e.message}\n\n原始内容:\n${String(text).slice(0, 20000)}`;
+    let viewer = null;
+    let pre;
+    if (opts.bodyViewer && has) {
+      // Body 卡（有内容）：语法着色 + 搜索查看器；空内容走下方普通展示「（空）」
+      viewer = createBodyViewer(text, {
+        formatKey: opts.formatKey,
+        contentType: opts.contentType,
+        inline: true,
+      });
+      pre = viewer.node;
+    } else {
+      pre = el("pre", { class: "detail-body", text: has ? String(text).slice(0, 20000) : "（空）" });
+      if (opts.formatKey) {
+        if (bodyFormat[opts.formatKey] === "json") {
+          try {
+            pre.textContent = JSON.stringify(JSON.parse(String(text)), null, 2).slice(0, 40000);
+          } catch (e) {
+            pre.textContent = `JSON 格式化失败: ${e.message}\n\n原始内容:\n${String(text).slice(0, 20000)}`;
+          }
         }
       }
     }
@@ -411,11 +557,16 @@ export function mitmPage(mount) {
       head.append(el("button", {
         class: "btn small", text: "放大", title: "在弹窗中放大查看完整内容",
         // 传原始完整文本（主界面 pre 为防卡顿截断到 20000 字符，弹窗内不受此限）
-        onclick: () => openTextZoomModal(title, String(text), opts.formatKey ? opts.formatKey : null),
+        onclick: () => openTextZoomModal(title, String(text), opts.formatKey ? opts.formatKey : null, opts.contentType || ""),
       }));
     }
     if (opts.copyable !== false && has) {
-      head.append(el("button", { class: "btn small", text: "复制", onclick: () => copyText(pre.textContent) }));
+      head.append(el("button", { class: "btn small", text: "复制", onclick: () => copyText(viewer ? viewer.getCopyText() : pre.textContent) }));
+    }
+    if (viewer) {
+      // Body 卡内容区 = 搜索行 + pre（纵向排列，搜索行固定在 pre 上方）
+      const contentWrap = el("div", { class: "body-content-wrap" }, viewer.searchRow, pre);
+      return buildCollapsibleCard(title, head, contentWrap, opts);
     }
     return buildCollapsibleCard(title, head, pre, opts);
   }
@@ -455,27 +606,17 @@ export function mitmPage(mount) {
   }
 
   /**
-   * Body 放大弹窗：近全屏展示完整内容，支持在弹窗内继续 JSON 格式化切换。
-   * zoomFormat 与主界面 bodyFormat 共用记忆（主界面切换格式后弹窗同步，反之亦然）。
+   * Body 放大弹窗：近全屏展示完整内容，复用 createBodyViewer（全文语法着色 + 搜索）。
+   * zoomFormat 与主界面 bodyFormat 共用记忆（主界面切换格式后弹窗同步，反之亦然）；
+   * 搜索关键字经 session.searchKeywords 与主界面同 formatKey 卡片共用。
    */
-  function openTextZoomModal(title, rawText, formatKey) {
+  function openTextZoomModal(title, rawText, formatKey, contentType) {
     const { helpTip } = window.QTR;
-    const pre = el("pre", { class: "detail-body zoom-body", text: rawText });
-    const applyFormat = () => {
-      if (!formatKey) return;
-      if (bodyFormat[formatKey] === "json") {
-        try {
-          pre.textContent = JSON.stringify(JSON.parse(rawText), null, 2);
-        } catch (e) {
-          pre.textContent = `JSON 格式化失败: ${e.message}\n\n原始内容:\n${rawText}`;
-        }
-      } else {
-        pre.textContent = rawText;
-      }
-    };
-    applyFormat();
+    const viewer = createBodyViewer(rawText, { formatKey, contentType, inline: false });
+    const pre = viewer.node;
     const head = el("div", { class: "detail-card-head" },
       el("span", { class: "detail-card-title", text: `${title}（放大查看）` }),
+      viewer.searchRow,
       el("span", { class: "spacer" }));
     if (formatKey) {
       head.append(helpTip("「JSON / 文本」切换与主界面 Body 卡片共用状态，切换后主界面同步生效。"));
@@ -484,13 +625,19 @@ export function mitmPage(mount) {
         text: bodyFormat[formatKey] === "json" ? "文本" : "JSON",
         onclick: () => {
           bodyFormat[formatKey] = bodyFormat[formatKey] === "json" ? "text" : "json";
-          applyFormat();
+          // 整体重建查看器（搜索行与 pre 一并替换）：格式化状态变化影响着色与搜索基准文本
+          const fresh = createBodyViewer(rawText, { formatKey, contentType, inline: false });
+          pre.replaceWith(fresh.node);
+          viewer.searchRow.replaceWith(fresh.searchRow);
+          viewer.searchRow = fresh.searchRow;
+          viewer.node = fresh.node;
+          viewer.getCopyText = fresh.getCopyText;
           // 同步刷新主界面按钮文案与内容（renderDetail 保持滚动位置）
           renderDetail();
         },
       }));
     }
-    head.append(el("button", { class: "btn small", text: "复制", onclick: () => copyText(pre.textContent) }));
+    head.append(el("button", { class: "btn small", text: "复制", onclick: () => copyText(viewer.getCopyText()) }));
     openModal({
       title: "内容放大查看",
       modalClass: "fullscreen",
@@ -616,6 +763,8 @@ export function mitmPage(mount) {
         textCard("Body", f.request_body, {
           cardKey: "request:body",
           formatKey: "request",
+          bodyViewer: true,
+          contentType: f.request_content_type,
           // 仅文本 Body 提供编码切换；二进制内容（编码名为空）不渲染下拉
           encodingKey: f.request_body_encoding ? `${f.id}|request` : null,
           encodingName: f.request_body_encoding || "",
@@ -635,6 +784,8 @@ export function mitmPage(mount) {
         textCard("Body", f.response_body, {
           cardKey: "response:body",
           formatKey: "response",
+          bodyViewer: true,
+          contentType: f.response_content_type,
           // 仅文本 Body 提供编码切换；二进制内容（编码名为空）不渲染下拉
           encodingKey: f.response_body_encoding ? `${f.id}|response` : null,
           encodingName: f.response_body_encoding || "",

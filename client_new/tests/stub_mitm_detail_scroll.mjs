@@ -346,6 +346,90 @@ Bus.emit("mitm_flow_new", { item: pushFlow() });
 await new Promise((r) => setTimeout(r, 5));
 assert.strictEqual(tableWrap.scrollTop, 800, "场景8b: 后续多次重建滚动位置持续保持");
 
+// ---- 场景 9：Body 卡内搜索——输入关键字出现 mark 高亮与 n/m 计数，↑↓按钮可点 ----
+// （承接上文：detailBody 停在 flow-2 的响应 tab，Body 内容为 resp-body-2-final）
+let searchInput = null;
+let bodyPre = null;
+(function walk(n) {
+  if (n.tagName === "INPUT" && !searchInput) searchInput = n; // 详情区内唯一的 input 即搜索框
+  if (n.tagName === "PRE" && String(n.className || "").includes("detail-body") && !bodyPre) bodyPre = n;
+  for (const c of n.children) walk(c);
+})(detailBody);
+assert.ok(searchInput, "场景9: Body 卡存在搜索输入框");
+assert.ok(bodyPre, "场景9: Body pre 存在");
+searchInput.value = "final";
+searchInput.dispatch("input");
+await new Promise((r) => setTimeout(r, 500)); // 等防抖 300ms
+let marks = [];
+(function walk(n) { if (n.tagName === "MARK") marks.push(n); for (const c of n.children) walk(c); })(detailBody);
+assert.strictEqual(marks.length, 1, "场景9a: 命中 1 处渲染 1 个 mark");
+let countLabel = null;
+(function walk(n) { if (countLabel) return; if (String(n.className || "").includes("body-match-count")) { countLabel = n; return; } for (const c of n.children) walk(c); })(detailBody);
+assert.ok(countLabel, "场景9b: 命中计数标签存在");
+assert.strictEqual(countLabel.textContent, "1/1", "场景9c: 计数显示 1/1");
+// ↓ 按钮：单命中循环跳转不报错，计数保持
+let downBtn = null;
+(function walk(n) { if (downBtn) return; if (n.tagName === "BUTTON" && n.textContent === "↓") { downBtn = n; return; } for (const c of n.children) walk(c); })(detailBody);
+assert.ok(downBtn, "场景9d: 下一个命中按钮存在");
+downBtn.dispatch("click");
+assert.strictEqual(countLabel.textContent, "1/1", "场景9e: 循环跳转后计数不变");
+// 清空搜索：mark 消失、计数清空
+searchInput.value = "";
+searchInput.dispatch("input");
+await new Promise((r) => setTimeout(r, 500));
+marks = [];
+(function walk(n) { if (n.tagName === "MARK") marks.push(n); for (const c of n.children) walk(c); })(detailBody);
+assert.strictEqual(marks.length, 0, "场景9f: 清空关键字后无 mark");
+assert.strictEqual(countLabel.textContent, "", "场景9g: 清空关键字后计数为空");
+
+// ---- 场景 10：JSON Body 语法着色——tok-key 等 token span 出现在 pre 中 ----
+Bus.emit("mitm_flow_new", {
+  item: {
+    id: "flow-json", time: "11:00:01", time_full: "2026-09-23 11:00:01", method: "GET",
+    url: "https://example.com/api/json", path: "/api/json", request_host: "example.com",
+    status_code: 200, response_reason: "OK", duration_ms: 5, size: 64,
+    request_headers: "A: b", request_body: "", response_headers: "Content-Type: application/json",
+    response_content_type: "application/json",
+    response_body: '{"code":0,"msg":"ok"}',
+    breakpoint_paused: false, breakpoint_matched: false,
+  },
+});
+await new Promise((r) => setTimeout(r, 5));
+// 按路径定位 flow-json 的行（场景 8 已造了 30+ 条流量，固定下标不可靠）
+let jsonRow = null;
+(function walk(n) {
+  if (jsonRow) return;
+  if (n.tagName === "TR" && n.children.length === 8) {
+    // FakeNode 的 text 属性直接落在节点 textContent 上（无子文本节点），td.textContent 即 path
+    if (n.children[3].textContent === "/api/json") { jsonRow = n; return; }
+  }
+  for (const c of n.children) walk(c);
+})(mount);
+assert.ok(jsonRow, "场景10: 找到 flow-json 行");
+jsonRow.dispatch("click"); // 选中 flow-json
+await new Promise((r) => setTimeout(r, 5));
+// 重绘后旧 pre 引用失效，重新定位 Body pre：
+// Headers 卡也是 pre.detail-body（textContent 直接在节点上无子节点），
+// Body 卡着色渲染必然有子节点（token span / 文本节点），取有子节点的那个
+bodyPre = null;
+(function walk(n) {
+  if (bodyPre) return;
+  if (n.tagName === "PRE" && String(n.className || "").includes("detail-body") && n.children.length) { bodyPre = n; return; }
+  for (const c of n.children) walk(c);
+})(detailBody);
+assert.ok(bodyPre, "场景10: 重新定位 Body pre");
+await new Promise((r) => setTimeout(r, 5));
+// 当前已在响应 tab（detailTab 保持 response），Body 卡应有着色 token
+let tokSpans = [];
+(function walk(n) { if (n.tagName === "SPAN" && String(n.className || "").startsWith("tok-")) tokSpans.push(n); for (const c of n.children) walk(c); })(detailBody);
+const tokClasses = new Set(tokSpans.map((s) => s.className));
+assert.ok(tokClasses.has("tok-key"), "场景10a: JSON 键着色 tok-key");
+assert.ok(tokClasses.has("tok-number"), "场景10b: JSON 数字着色 tok-number");
+// 着色后 pre 文本拼接仍完整（FakeNode textContent 不聚合，用子节点文本拼接）
+let joined = "";
+(function walk(n) { if (!n.children.length) { joined += n.textContent || ""; return; } for (const c of n.children) walk(c); })(bodyPre);
+assert.ok(joined.includes('"code"') && joined.includes('"msg"'), "场景10c: 着色分段内容完整");
+
 console.log("ALL PASS");
 console.log(" - 场景1 非选中流量 update：详情内容未变化 ✔");
 console.log(" - 场景2a 切换响应 tab：滚动回到顶部 ✔");
@@ -356,3 +440,5 @@ console.log(" - 场景5 Body 放大按钮打开 fullscreen 弹窗 ✔");
 console.log(" - 场景6 左右分栏拖拽分割条存在 ✔");
 console.log(" - 场景7 断点行内放行按钮：按流量阶段放行、不依赖选中 ✔");
 console.log(" - 场景8 新流量进入重建列表：滚动位置保持不回顶 ✔");
+console.log(" - 场景9 Body 卡内搜索：mark 高亮 + 1/1 计数 + 循环跳转 + 清空复位 ✔");
+console.log(" - 场景10 JSON Body 语法着色：tok-key/tok-number + 内容无损 ✔");

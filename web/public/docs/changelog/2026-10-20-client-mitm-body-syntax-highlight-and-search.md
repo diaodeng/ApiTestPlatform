@@ -1,0 +1,31 @@
+# 2026-10-20 客户端 mitmproxy Body 语法高亮与卡内搜索
+
+## 变更主题
+
+mitmproxy 页面请求 / 响应 Body 展示升级：新增**零依赖语法着色**（JSON / HTML / XML / JavaScript / CSS）与**卡片内搜索**（命中计数、循环跳转），主界面 Body 卡与「放大」弹窗均支持。
+
+## 背景
+
+此前 Body 仅以纯文本 `<pre>` 展示，只有 JSON 格式化切换，大响应难以定位关键字；pywebview（WebView2）不支持浏览器原生 Ctrl+F，需要自绘搜索。
+
+## 实现
+
+- 新增 `client_new/ui_web/static/js/lib/syntax.js`：零依赖轻量 tokenizer + 渲染管线。纯逻辑不碰 DOM，便于单测：
+  - `detectSyntaxLang(contentType, text)`：Content-Type 优先 + 内容启发式（JSON 需 parse 成功、HTML/XML 需开头标签特征）判定语言；
+  - `tokenize(text, lang)`：JSON（字符串转义安全、键/值区分）、HTML/XML（注释/CDATA/DOCTYPE/script 内 JSON 二次着色）、JS（关键字/注释/字符串/数字）、CSS（选择器/属性/值/注释）；
+  - `buildSegments(text, lang, keyword)`：token 分段与搜索命中区间合并，输出段数组，命中段 `match=true` 渲染为 `<mark>`，语法段渲染为 `.tok-xxx` span；段数超 `MAX_SEGMENTS`(20000) 降级为纯文本+命中标记。
+- `mitm.js` 新增 `createBodyViewer`：pre + 搜索行（输入框 300ms 防抖 / n+m 计数 / ↑↓ 按钮 / Enter、Shift+Enter 跳转 / 当前命中加深）+ 按语言着色渲染。主界面卡（inline，截断 20000 字符）与放大弹窗（全文）复用；JSON 格式化切换后整体重建查看器。搜索关键字按 `session.searchKeywords[formatKey]` 记忆（切页不丢，主界面与弹窗共用）。
+- 防卡顿降级：文本 > 20 万字符放弃着色仅搜索；渲染命中 > 2000 处时尾部提示仅高亮前 2000 处。
+- `app.css` 追加 `.tok-*` 双主题配色（浅色低饱和 / 深色 Dark+ 风格，含 auto 深色媒体查询）、`mark.body-match` 命中样式、`.body-search-row` / `.body-content-wrap` 布局。
+- 后端零改动；无新第三方依赖（此前分析过 Monaco/CodeMirror/Prism，均因体积或打包器约束放弃，自写 tokenizer 约 300 行）。
+
+## 测试
+
+- 新增 `client_new/tests/test_ui_syntax.mjs`：语言判定 / 四语言分词 / 分段无损 / 搜索区间 / 段数降级，全过。
+- 扩展 `client_new/tests/stub_mitm_detail_scroll.mjs`：场景 9（搜索 mark + 1/1 计数 + 循环跳转 + 清空复位）、场景 10（JSON 着色 tok-key/tok-number + 内容无损），既有场景 1–8 回归全过。
+- `node --check` mitm.js / syntax.js / app.js 通过；`test_mitm_body_encoding.py` 11 用例回归通过。
+
+## 注意
+
+- 需重打包部署客户端（spec 打包按 ui_web/static 整目录递归收集，新增 js/lib/syntax.js 自动随包，无需改 spec）。
+- Headers 卡保持纯文本（结构化 k: v 行无着色收益）；Form/Cookies 同理。
