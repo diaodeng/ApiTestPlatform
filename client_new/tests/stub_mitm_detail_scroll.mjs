@@ -363,6 +363,9 @@ await new Promise((r) => setTimeout(r, 500)); // 等防抖 300ms
 let marks = [];
 (function walk(n) { if (n.tagName === "MARK") marks.push(n); for (const c of n.children) walk(c); })(detailBody);
 assert.strictEqual(marks.length, 1, "场景9a: 命中 1 处渲染 1 个 mark");
+// 命中 "final" 落在纯文本 Body 里（flow-2 的响应体是纯文本无语法类型），mark 不带 tok- 前缀
+// （JSON Body 场景见场景 10 后的补充断言：搜索时 mark 叠加 tok- 类型）
+assert.ok(marks[0].textContent === "final", "场景9a-2: mark 文本为命中内容");
 let countLabel = null;
 (function walk(n) { if (countLabel) return; if (String(n.className || "").includes("body-match-count")) { countLabel = n; return; } for (const c of n.children) walk(c); })(detailBody);
 assert.ok(countLabel, "场景9b: 命中计数标签存在");
@@ -429,6 +432,26 @@ assert.ok(tokClasses.has("tok-number"), "场景10b: JSON 数字着色 tok-number
 let joined = "";
 (function walk(n) { if (!n.children.length) { joined += n.textContent || ""; return; } for (const c of n.children) walk(c); })(bodyPre);
 assert.ok(joined.includes('"code"') && joined.includes('"msg"'), "场景10c: 着色分段内容完整");
+
+// ---- 场景 10 补充：JSON Body 内搜索时 mark 叠加 tok- 类型（搜索高亮保留语法色）----
+let jsonSearchInput = null;
+(function walk(n) {
+  if (jsonSearchInput) return;
+  if (n.tagName === "INPUT") { jsonSearchInput = n; return; }
+  for (const c of n.children) walk(c);
+})(detailBody);
+assert.ok(jsonSearchInput, "场景10补充: 找到搜索输入框");
+jsonSearchInput.value = "code";
+jsonSearchInput.dispatch("input");
+await new Promise((r) => setTimeout(r, 500));
+let tokMarks = [];
+(function walk(n) { if (n.tagName === "MARK" && String(n.className || "").includes("tok-key")) tokMarks.push(n); for (const c of n.children) walk(c); })(detailBody);
+assert.strictEqual(tokMarks.length, 1, "场景10d: 搜索 code 时键 code 的 mark 带 tok-key（语法色保留）");
+assert.strictEqual(tokMarks[0].textContent, "code", "场景10e: mark 文本正确");
+// 清空搜索恢复
+jsonSearchInput.value = "";
+jsonSearchInput.dispatch("input");
+await new Promise((r) => setTimeout(r, 500));
 
 // ---- 场景 11：inline 截断下 JSON 格式化用完整原文解析（截断文本 parse 必失败的历史 bug）----
 // 构造一个格式化后超过 20000 字符的合法 JSON：原文短于展示截断线，parse 必须成功

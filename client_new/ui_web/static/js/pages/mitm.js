@@ -397,7 +397,8 @@ export function mitmPage(mount) {
         const seg = segments[idx];
         let node;
         if (seg.match) {
-          node = el("mark", { class: "body-match" });
+          // 命中段：mark 叠加所属 token 的 .tok-xxx，搜索高亮与语法着色共存
+          node = el("mark", { class: "body-match" + (seg.type ? " tok-" + seg.type : "") });
           state.positions.push(node);
         } else if (seg.type) {
           node = el("span", { class: "tok-" + seg.type });

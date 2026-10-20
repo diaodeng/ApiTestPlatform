@@ -526,7 +526,8 @@ pre.detail-body {
 .body-search-row { display: flex; align-items: center; gap: 6px; flex: none; }
 .body-search-row .input { height: 26px; font-size: 12px; }
 .body-match-count { flex: none; min-width: 40px; text-align: center; font-variant-numeric: tabular-nums; }
-/* 搜索命中：亮色底标记；当前命中加深边框便于区分 */
+/* 搜索命中：亮色底标记；当前命中加深边框便于区分。
+   mark 上会叠加 .tok-xxx（搜索时保留语法色），默认继承 token 色，仅改底色 */
 mark.body-match {
   background: rgba(255, 213, 0, 0.55);
   color: inherit;

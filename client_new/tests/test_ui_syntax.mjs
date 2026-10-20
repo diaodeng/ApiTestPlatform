@@ -72,6 +72,20 @@ const seg = buildSegments('{"Name":"valueName"}', "json", "name");
 assert.strictEqual(seg.map((t) => t.text).join(""), '{"Name":"valueName"}', "命中分段无损");
 assert.strictEqual(seg.filter((t) => t.match).length, 2, "两处命中（键 Name 与值 valueName）");
 assert.ok(seg.every((t) => !t.match || t.text.toLowerCase() === "name"), "命中段文本恰为关键字");
+// 搜索高亮保留语法色：命中段必须带所属 token 的类型（键=key、字符串值=string）
+const hitTypes = seg.filter((t) => t.match).map((t) => t.type);
+assert.deepStrictEqual(hitTypes, ["key", "string"], "命中段保留所属 token 类型（key/string）");
+// 缩进 JSON（段起点落在空白/标点上）同样保类型不串色；值 'xname' 内含第二处命中
+const pretty = JSON.stringify({ name: "xname" }, null, 2);
+const prettySegs = buildSegments(pretty, "json", "name");
+assert.strictEqual(prettySegs.map((t) => t.text).join(""), pretty, "缩进 JSON 命中分段无损");
+const prettyHits = prettySegs.filter((t) => t.match).map((t) => t.type);
+assert.deepStrictEqual(prettyHits, ["key", "string"], "缩进 JSON 命中段类型正确（起点不在命中处也保类型）");
+// 跨 token 边界的命中：命中落在多个 token 内时各子段继承各自 token 类型
+const cross = buildSegments('{"keyname":"x"}', "json", "name");
+const crossJoined = cross.map((t) => t.text).join("");
+assert.strictEqual(crossJoined, '{"keyname":"x"}', "跨 token 命中无损");
+assert.ok(cross.some((t) => t.match && t.type === "key"), "跨 token 命中：key 部分带 key 类型");
 
 // 搜索优先级：有关键字但无命中 → 保持 token 着色输出
 const noHit = buildSegments('{"a":1}', "json", "zzz");

@@ -36,3 +36,9 @@ mitmproxy 页面请求 / 响应 Body 展示升级：新增**零依赖语法着�
 
 1. **Body 分段各占一行（key 一行、冒号一行、值一行、命中高亮独立成行）**：根因是 `.detail-body` 这个 class 同时用于详情容器 div 与 Body 的 `pre`，容器规则的 `display: flex; flex-direction: column` 一并作用到 pre——旧版纯文本渲染只有一个文本节点看不出问题，分段着色后每个 token span / mark 成了独立 flex 子项被逐个换行。修复：`pre.detail-body` 显式 `display: block` 恢复 pre 原生块级排版，命中高亮只加颜色不改布局。
 2. **点击 JSON 格式化报 "Unterminated string"**：首版误用「截断到 2 万字符后的文本」做 JSON.parse，超长 Body 必然解析失败。修复：回归旧版口径——用**完整原文**解析、只对格式化后的展示结果截断。新增 stub 场景 11（3 万字符 Body 格式化）防回归。
+
+## 追加修复（同日三批）
+
+**搜索高亮时语法高亮失效**：首版实现按"段起点"查询 token 类型，起点落在空白/标点上的段整段丢色甚至串色，命中段则完全不带语法色。已重写合并算法为「token × 命中区间求交」（双指针一趟 O(token数+命中数)）：每个 token 与覆盖它的命中区间切分，子段继承所属 token 的语法类型，命中子段同时带 match 标记——搜索高亮与语法着色现在完全共存，mark 元素叠加所属 `.tok-xxx` 类、只改底色不改字色。布局不受影响。
+
+测试：syntax 单测补命中段保类型断言（含缩进 JSON、跨 token 边界命中）；stub 场景 10 补"搜索 code 时键的 mark 带 tok-key"断言。
