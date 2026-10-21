@@ -581,6 +581,30 @@ let chipAfter = null;
 (function walk(n) { if (chipAfter) return; if (String(n.className || '').includes('chip') && String(n.textContent || '').includes('待显示')) { chipAfter = n; return; } for (const c of n.children) walk(c); })(mount);
 assert.ok(!chipAfter || chipAfter.style.display === 'none' || !String(chipAfter.textContent || '').includes('+'), '场景13d: 恢复后待显示计数隐藏');
 
+// ---- 场景 14：Body 换行开关——默认不换行，勾选后切换 nowrap class ----
+// 当前详情区（响应 tab 的 Body 卡）搜索行内应有「换行」checkbox
+let wrapBox = null;
+(function walk(n) {
+  if (wrapBox) return;
+  if (n.tagName === 'LABEL' && n.children[0] && n.children[0].tagName === 'INPUT'
+      && n.children[1] && n.children[1].textContent === '换行') { wrapBox = n; return; }
+  for (const c of n.children) walk(c);
+})(detailBody);
+assert.ok(wrapBox, '场景14: 搜索行内存在换行开关');
+// 默认不换行：pre 带 body-nowrap
+let wrapPre = null;
+(function walk(n) { if (wrapPre) return; if (n.tagName === 'PRE' && String(n.className || '').includes('detail-body') && n.children.length) { wrapPre = n; return; } for (const c of n.children) walk(c); })(detailBody);
+assert.ok(wrapPre, '场景14: Body pre 存在');
+assert.ok(String(wrapPre.className || '').includes('body-nowrap'), '场景14a: 默认不换行（body-nowrap）');
+// 勾选换行：change 派发到外层 label（checkbox change 绑在返回的 label 上）
+wrapBox.children[0].checked = true;
+wrapBox.dispatch('change');
+assert.ok(!String(wrapPre.className || '').includes('body-nowrap'), '场景14b: 勾选后移除 body-nowrap（换行）');
+// 取消勾选恢复不换行
+wrapBox.children[0].checked = false;
+wrapBox.dispatch('change');
+assert.ok(String(wrapPre.className || '').includes('body-nowrap'), '场景14c: 取消后恢复不换行');
+
 console.log("ALL PASS");
 console.log(" - 场景1 非选中流量 update：详情内容未变化 ✔");
 console.log(" - 场景2a 切换响应 tab：滚动回到顶部 ✔");
@@ -596,3 +620,4 @@ console.log(" - 场景10 JSON Body 语法着色：tok-key/tok-number + 内容无
 console.log(" - 场景11 inline截断下JSON格式化：完整原文解析不报Unterminated string + 格式化结果着色 ✔");
 console.log(" - 场景12 高频流量事件中行点击仍生效（tbody委托+rAF节流合并） ✔");
 console.log(" - 场景13 实时刷新开关：暂停不渲染仅计数、恢复一次性上屏 ✔");
+console.log(" - 场景14 Body 换行开关：默认不换行、勾选换行/取消恢复 ✔");

@@ -571,3 +571,15 @@ mark.body-match.body-match-current {
   :root:not([data-theme]) mark.body-match { background: rgba(255, 180, 0, 0.4); color: inherit; }
   :root:not([data-theme]) mark.body-match.body-match-current { background: #e08a00; color: #16181d; }
 }
+
+/* ===== mitm Body 换行开关 ===== */
+/* 不换行态（默认）：white-space: pre 保持原始行、横向滚动查看长行；
+   勾选「换行」后移除本类回落到 pre.detail-body 的 pre-wrap + break-all */
+pre.detail-body.body-nowrap {
+  white-space: pre;
+  word-break: normal;
+  overflow-x: auto;
+  overflow-y: auto;
+}
+/* 搜索行内的换行开关：小号不占宽 */
+.body-search-row .body-wrap-toggle { flex: none; font-size: 12px; }

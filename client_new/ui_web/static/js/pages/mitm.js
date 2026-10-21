@@ -22,6 +22,7 @@ const session = {
   collapsedCards: {}, // 详情区分区卡片折叠状态记忆（卡片 key → 是否折叠；未记录的 key 使用卡片默认值）
   searchKeywords: {}, // Body 卡搜索关键字记忆（"request"|"response" → 关键字；放大弹窗与主界面共用）
   liveRefresh: true,  // 实时刷新开关：true=新流量即时上屏；false=只入内存，顶栏累计待显示数
+  bodyWrap: {},       // Body 换行开关记忆（"request"|"response"|"zoom" → 是否换行；默认不换行）
 };
 
 // 当前页面实例的渲染函数引用（页面挂载期间有效，供常驻订阅刷新显示）。
@@ -584,7 +585,21 @@ export function mitmPage(mount) {
         ? (n ? `${state.current + 1}/${n}` : "无命中")
         : "";
     }
-    const searchRow = el("div", { class: "body-search-row" }, searchInput, countLabel, btnPrev, btnNext);
+    // ===== 换行开关 =====
+    // 默认不换行（white-space: pre + 横向滚动），长行不折断、列对齐可读；
+    // 开启后 pre-wrap 逐词换行。状态按 "request"|"response"|"zoom" 记忆：
+    // 主界面与放大弹窗共用（放大弹窗无 formatKey，用 zoom 键）。
+    const wrapKey = opts.formatKey || "zoom";
+    const wrapToggle = checkbox("换行", session.bodyWrap[wrapKey] === true);
+    wrapToggle.title = "长行是否自动换行：默认不换行（横向滚动查看完整行）；勾选后按窗口宽度换行。主界面与放大弹窗共用状态";
+    wrapToggle.classList.add("body-wrap-toggle");
+    wrapToggle.addEventListener("change", () => {
+      session.bodyWrap[wrapKey] = wrapToggle.querySelector("input").checked;
+      pre.classList.toggle("body-nowrap", !session.bodyWrap[wrapKey]);
+    });
+    // 初始态应用（默认不换行：session.bodyWrap 无记录时 bodyWrap[wrapKey] !== true）
+    if (session.bodyWrap[wrapKey] !== true) pre.classList.add("body-nowrap");
+    const searchRow = el("div", { class: "body-search-row" }, searchInput, countLabel, wrapToggle, btnPrev, btnNext);
 
     renderContent();
     updateCount();
