@@ -51,17 +51,32 @@ let persistentBound = false;
 function bindPersistentBusOnce() {
   if (persistentBound) return;
   persistentBound = true;
-  Bus.on("mitm_flow_new", (p) => {
-    session.flows.push(p.item);
+  /** 单条流量入列表 + 触发节流渲染（new 与 update 共用） */
+  const applyFlowItem = (item) => {
+    const idx = session.flows.findIndex((f) => f.id === item.id);
+    if (idx >= 0) session.flows[idx] = item;
+    else session.flows.push(item);
     const limit = session.config?.flow_record_limit || FLOW_LIMIT_DEFAULT;
     if (session.flows.length > limit) session.flows.splice(0, session.flows.length - limit);
     scheduleFlowRender();
+  };
+  // 后端按 50ms 窗口批量推送（mitm_flow_batch，items 为事件数组）：
+  // 每窗口一次 evaluate_js，避免高频抓包时 evaluate_js 洪流灌满 WebView2 UI
+  // 线程任务队列、用户点击被延后丢失。批量事件中同一条流量按数组顺序覆盖。
+  Bus.on("mitm_flow_batch", (p) => {
+    const items = p.items || [];
+    let selectedUpdated = false;
+    for (const entry of items) {
+      applyFlowItem(entry.item);
+      if (entry.item.id === session.selectedId) selectedUpdated = true;
+    }
+    // 批内只要包含选中流量的更新就重绘一次详情（等价于原单条语义的合并）
+    if (selectedUpdated) renderRef.renderDetail?.();
   });
+  // 兼容：旧后端/直连场景的单条事件仍可用
+  Bus.on("mitm_flow_new", (p) => applyFlowItem(p.item));
   Bus.on("mitm_flow_update", (p) => {
-    const idx = session.flows.findIndex((f) => f.id === p.item.id);
-    if (idx >= 0) session.flows[idx] = p.item;
-    else session.flows.push(p.item);
-    scheduleFlowRender();
+    applyFlowItem(p.item);
     // 只有被更新的正是当前选中的那条流量时才重绘详情区（如选中请求刚拿到响应）；
     // 其他流量的更新只刷列表，避免抓包活跃时详情区被无关流量反复重建、滚动位置归零。
     if (p.item.id === session.selectedId) renderRef.renderDetail?.();

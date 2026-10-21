@@ -97,6 +97,13 @@ class MitmApi:
         self._decode_waiters: dict[int, threading.Event] = {}
         self._decode_waiters_lock = threading.Lock()
         self._decode_results: dict[int, dict | None] = {}
+        # flow 事件批量推送：高频抓包时每条流量一次 evaluate_js（同步等待 UI 线程
+        # 执行 JS）会把 WebView2 的 UI 线程任务队列灌满，用户点击等 input 事件被
+        # 洪流延后甚至错过时机——表现为"列表点击间歇性失效"。按短窗口攒批合并：
+        # 一个窗口内所有 flow 事件合成一次 evaluate_js，调用次数下降两个数量级。
+        self._flow_batch_lock = threading.Lock()
+        self._flow_batch: list[dict] = []  # [{event, item}]
+        self._flow_batch_timer: threading.Timer | None = None
         self._start_monitor()
 
     # ===== 前端调用的接口 =====
@@ -560,6 +567,47 @@ class MitmApi:
             if line:
                 logger.warning(f"mitmproxy helper: {line[:300]}")
 
+    # ===== flow 事件批量推送 =====
+
+    _FLOW_BATCH_WINDOW = 0.05  # 批量推送窗口（秒）：同窗口内的 flow 事件合并为一次 evaluate_js
+
+    def _queue_flow_event(self, event: str, item: dict):
+        """
+        flow 事件攒批：加入待推列表，窗口计时器到点后一次性推送。
+        同一 flow 的多次 update 在前端 Bus 处理语义下天然正确（后到覆盖），
+        批量下发不改变最终状态，只减少 UI 线程被打断的次数。
+        :param event: 事件名（flow_new / flow_update）
+        :param item: 归一化后的流量字典
+        """
+        flush_needed = False
+        with self._flow_batch_lock:
+            self._flow_batch.append({"event": event, "item": item})
+            if self._flow_batch_timer is None:
+                flush_needed = True
+        if flush_needed:
+            timer = threading.Timer(self._FLOW_BATCH_WINDOW, self._flush_flow_batch)
+            timer.daemon = True
+            with self._flow_batch_lock:
+                # 并发下可能已有别的线程先建了计时器，以锁内二次检查为准
+                if self._flow_batch_timer is None:
+                    self._flow_batch_timer = timer
+                    timer.start()
+                    return
+            timer.cancel()
+
+    def _flush_flow_batch(self):
+        """推送攒批窗口内积累的 flow 事件（每条事件仍独立推给前端 Bus，但共享一次 evaluate_js）。"""
+        with self._flow_batch_lock:
+            batch = self._flow_batch
+            self._flow_batch = []
+            self._flow_batch_timer = None
+        if not batch:
+            return
+        try:
+            event_bus.push("mitm_flow_batch", {"items": batch})
+        except Exception as e:
+            logger.warning(f"flow 批量事件推送失败: {e}")
+
     def _handle_helper_message(self, message: dict):
         msg_type = message.get("type")
 
@@ -583,12 +631,8 @@ class MitmApi:
                 threading.Thread(target=self.start, name="mitm-restart", daemon=True).start()
             return
 
-        if msg_type == "flow_new":
-            event_bus.push("mitm_flow_new", {"item": self._normalize_flow(message.get("item") or {})})
-            return
-
-        if msg_type == "flow_update":
-            event_bus.push("mitm_flow_update", {"item": self._normalize_flow(message.get("item") or {})})
+        if msg_type in ("flow_new", "flow_update"):
+            self._queue_flow_event(msg_type, self._normalize_flow(message.get("item") or {}))
             return
 
         if msg_type == "result":
