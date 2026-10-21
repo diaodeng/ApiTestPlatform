@@ -84,6 +84,9 @@ class AgentEvidenceFileService:
                 "fileSize": manifest.size,
                 "sha256": manifest.sha256,
                 "version": manifest.version,
+                # ISO8601 UTC 过期时间：随产物事件上报服务端落库 expires_at，
+                # 服务端据此提前判定"资源已过期"并与 Agent 清理节奏对齐。
+                "expires": manifest.expires,
             }
         except (OSError, ManifestValidationError, RuntimeError, ValueError):
             if final_path.exists() and not final_path.is_symlink():

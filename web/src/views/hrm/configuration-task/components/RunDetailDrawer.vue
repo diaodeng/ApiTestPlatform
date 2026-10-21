@@ -115,6 +115,11 @@
                             <el-table-column label="证据键" prop="evidenceKey" min-width="140" show-overflow-tooltip />
                             <el-table-column label="步骤ID" prop="stepId" min-width="150" show-overflow-tooltip />
                             <el-table-column label="可取回状态" prop="availabilityStatus" width="130" />
+                            <el-table-column label="过期时间" width="160">
+                                <template #default="{ row }">
+                                    <span>{{ formatExpires(row.expiresAt) }}</span>
+                                </template>
+                            </el-table-column>
                             <el-table-column label="文件名" prop="originalFileName" min-width="160" />
                             <el-table-column label="资源ID" prop="resourceId" width="180" />
                             <el-table-column label="大小" prop="fileSize" width="90" />
@@ -199,6 +204,15 @@ function canPreview(row) {
 function safeFileName(row) {
     const name = (row.originalFileName || "").trim();
     return name || `${row.artifactType || "artifact"}-${row.artifactId}`;
+}
+
+// 资源过期时间展示：Agent 本地保留时长到期后截图会被自动清理，空值（报告类/旧数据）显示"—"
+function formatExpires(value) {
+    if (!value) return "—";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "—";
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 function triggerSave(blob, row) {

@@ -99,7 +99,8 @@ class AgentApi:
 
     def save_config(self, data: dict) -> dict:
         """
-        保存 Agent 配置；配置拉取地址变更时重置同步标记。
+        保存 Agent 配置；配置拉取地址变更时重置同步标记，
+        证据保留天数变化时对本地存量资源立即续期。
         """
         try:
             config = AgentConfigModel.model_validate(data)
@@ -113,12 +114,32 @@ class AgentApi:
             config.config_sync_initialized = False
             config.config_sync_last_sync_at = ""
 
+        # 证据保留天数变化时同步续期存量资源：AgentFileService 持有 manifest store
+        # 与锁，方法内部幂等；续期失败不影响配置保存结果。
+        previous_ttl_days = int(getattr(self.config, "evidence_ttl_days", 0) or 0)
+        current_ttl_days = int(config.evidence_ttl_days or 0)
+        ttl_changed = current_ttl_days != previous_ttl_days
+
         AgentConfig.save_config(config)
         self.config = AgentConfig.read_config()
+        if ttl_changed:
+            renewed = self._extend_evidence_ttl(current_ttl_days * 86400)
+            logger.info(f"证据保留天数已变更: {previous_ttl_days} -> {current_ttl_days}, 存量续期 {renewed} 条")
         self.service.update_runtime_config(self.config)
         self._push_state()
         logger.info("Agent 配置已保存")
         return {"ok": True, "config": self.config.model_dump(), "message": "配置已保存"}
+
+    @staticmethod
+    def _extend_evidence_ttl(ttl_seconds: float) -> int:
+        """调用 Agent 文件服务把存量资源过期时间按新 TTL 重算，失败返回 0。"""
+        try:
+            from server.agent_server import AGENT_FILE_SERVICE
+
+            return AGENT_FILE_SERVICE.extend_evidence_ttl(ttl_seconds)
+        except Exception as e:
+            logger.warning(f"存量证据资源续期失败: {e}")
+            return 0
 
     def save_server(self, name: str, url: str, old_url: str = "") -> dict:
         """

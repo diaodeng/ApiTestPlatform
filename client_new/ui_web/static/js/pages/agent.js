@@ -22,6 +22,8 @@ export function agentPage(mount) {
   const btnBrowser = el("button", { class: "btn", text: "浏览器设置" });
   // AI 设置：工单 AI 分析使用的本地目录配置（迁移自旧版 PySide 页面的 AI 配置区）
   const btnAI = el("button", { class: "btn", text: "AI 设置" });
+  // 资源保留：截图等证据文件在 Agent 本机的保留时长配置
+  const btnEvidence = el("button", { class: "btn", text: "资源保留" });
   const btnSync = el("button", { class: "btn", text: "同步配置" });
   const btnClearLogs = el("button", { class: "btn ghost", text: "清空日志" });
 
@@ -40,7 +42,7 @@ export function agentPage(mount) {
       el("label", { text: "服务" }), serverSelect,
       showLogCheck,
       el("div", { style: "flex:1" }),
-      btnServers, btnConn, btnBrowser, btnAI, btnSync
+      btnServers, btnConn, btnBrowser, btnAI, btnEvidence, btnSync
     ),
     el("div", { class: "split-v flex-fill" },
       el("div", { class: "col", style: "flex:1" }, el("span", { class: "sub-label", text: "请求" }), requestPre),
@@ -300,6 +302,35 @@ export function agentPage(mount) {
             ticket_ai_codex_cli_path: inputs.codex_cli.value.trim(),
           };
           const res = await call("agent", "save_config", data);
+          if (res.ok) {
+            config = res.config;
+            toast("已保存", "success", 1200);
+          } else toast(res.message, "error");
+        },
+      }),
+    });
+  });
+
+  // ===== 弹窗：资源保留 =====
+  btnEvidence.addEventListener("click", () => {
+    const ttlInput = textInput(String(config.evidence_ttl_days ?? 30), {
+      type: "number", min: "1", max: "3650", style: "width:120px",
+      onchange: (e) => (config.evidence_ttl_days = e.target.value),
+    });
+    const body = el(
+      "div", {},
+      el("div", { class: "form-row" },
+        el("label", { text: "证据保留天数" }), ttlInput,
+        el("span", { class: "hint", text: "天（1-3650，默认 30）" })),
+      el("div", { class: "hint", text: "配置任务运行产生的截图等证据文件保存在 Agent 本机受控目录，超过保留时长后自动清理删除，服务端仅保存元数据。修改保存后会立即对已保留的证据文件按新时长续期。" })
+    );
+    openModal({
+      title: "资源保留",
+      body,
+      footer: el("button", {
+        class: "btn primary", text: "保存",
+        onclick: async () => {
+          const res = await call("agent", "save_config", collectData());
           if (res.ok) {
             config = res.config;
             toast("已保存", "success", 1200);

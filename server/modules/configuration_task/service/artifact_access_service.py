@@ -19,7 +19,10 @@ from modules.configuration_task.dao.stage_artifact_dao import TaskArtifactDao
 from modules.configuration_task.dao.task_dao import ConfigurationTaskDao, ConfigurationTaskRunDao
 from modules.configuration_task.entity.do.resource_object_do import ResourceObject
 from modules.configuration_task.entity.vo.task_vo import ArtifactModel
-from modules.configuration_task.service.artifact_service import ConfigurationTaskArtifactService
+from modules.configuration_task.service.artifact_service import (
+    ConfigurationTaskArtifactService,
+    _parse_agent_expires,
+)
 from modules.configuration_task.service.resource_extended_service import (
     ResourceDownloadError,
     ResourceExtendedService,
@@ -121,13 +124,18 @@ class ConfigurationTaskArtifactAccessService:
                 await cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
                 return result
         if resource.expires_at and resource.expires_at <= datetime.now():
-            result = ArtifactAccessResult(False, "产物资源已过期", error_code="RESOURCE_EXPIRED")
-            await cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
-            return result
+            # Agent 侧保留时长（TTL）可配置延长：服务端已判过期不代表 Agent 已清理，
+            # 访问时重探测一次，Agent 返回有效即按响应中的最新 expires 恢复后继续读取。
+            reprobe = await cls._reprobe_expired_agent_resource(db, artifact, resource)
+            if not reprobe:
+                result = ArtifactAccessResult(False, "产物资源已过期", error_code="RESOURCE_EXPIRED")
+                await cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
+                return result
 
         try:
             content = await cls._read_content(db, resource, operator)
         except ResourceDownloadError as exc:
+            await cls._converge_not_found_resource(db, artifact, resource, exc, operator)
             result = ArtifactAccessResult(False, str(exc), error_code=exc.code)
             await cls._audit(db, artifact_id, artifact.task_run_id, artifact.resource_id, action, operator, result)
             return result
@@ -221,41 +229,21 @@ class ConfigurationTaskArtifactAccessService:
         """对登记时因 Agent 离线/探测超时标记不可用的产物重新探测。
 
         探测成功则把产物与资源状态恢复为可用并落库；失败保持原状态。
-        仅针对 availability 为 AGENT_OFFLINE 的 agent_local 产物：文件本体
-        仍在 Agent 受控目录，Agent 回线后 file_stat 校验通过即可取回。
+        针对 availability 为 AGENT_OFFLINE 的 agent_local 产物：文件本体
+        仍在 Agent 受控目录，Agent 回线后 file_stat 校验通过即可取回；
+        服务端已被过期清理任务收敛为 EXPIRED 的 agent_local 资源同样允许
+        重探测（Agent 侧保留时长延长后文件其实还在，见 _reprobe_expired_agent_resource）。
+        NOT_FOUND/FAILED 不自愈——Agent 已明确报告文件不存在。
         供预览/下载访问链路和报告嵌图链路共用，公开方法便于跨服务复用。
         """
         if artifact.availability_status != "AGENT_OFFLINE":
             return False
         if (resource.provider_type or "agent_local") != "agent_local":
             return False
-        object_key = str(artifact.object_key or resource.object_key or "")
-        parts = object_key.split("/")
-        agent_resource_id = parts[1] if len(parts) == 2 else ""
-        if not agent_resource_id:
+        if resource.status not in {"READY", "FAILED", "EXPIRED"}:
             return False
-        command_result = await AgentFileTransferService.send_command_async(
-            artifact.agent_code or resource.agent_code,
-            "file_stat",
-            {
-                "resource_id": agent_resource_id,
-                "expected_size": artifact.file_size,
-                "expected_sha256": artifact.sha256,
-            },
-            timeout_seconds=30,
-        )
-        if not command_result.success:
-            logger.info(
-                f"产物重探测失败，保持不可用状态: artifact_id={artifact.artifact_id}, "
-                f"error_code={command_result.error_code}"
-            )
-            return False
-        actual_size = int(command_result.data.get("size") or 0)
-        actual_sha256 = str(command_result.data.get("sha256") or "").lower()
-        if actual_size != artifact.file_size or actual_sha256 != artifact.sha256.lower():
-            logger.warning(
-                f"产物重探测元数据不一致，保持不可用状态: artifact_id={artifact.artifact_id}"
-            )
+        command_result = await cls._probe_agent_file(artifact, resource)
+        if not command_result:
             return False
         now = datetime.now()
         await ResourceDao.update_resource(
@@ -281,6 +269,119 @@ class ConfigurationTaskArtifactAccessService:
             f"resource_id={resource.resource_id}"
         )
         return True
+
+    @staticmethod
+    async def _probe_agent_file(artifact, resource):
+        """按产物/资源元数据对 Agent 执行 file_stat 校验，通过返回响应，失败返回 None。"""
+        object_key = str(artifact.object_key or resource.object_key or "")
+        parts = object_key.split("/")
+        agent_resource_id = parts[1] if len(parts) == 2 else ""
+        if not agent_resource_id:
+            return None
+        command_result = await AgentFileTransferService.send_command_async(
+            artifact.agent_code or resource.agent_code,
+            "file_stat",
+            {
+                "resource_id": agent_resource_id,
+                "expected_size": artifact.file_size,
+                "expected_sha256": artifact.sha256,
+            },
+            timeout_seconds=30,
+        )
+        if not command_result.success:
+            logger.info(
+                f"产物重探测失败，保持不可用状态: artifact_id={artifact.artifact_id}, "
+                f"error_code={command_result.error_code}"
+            )
+            return None
+        actual_size = int(command_result.data.get("size") or 0)
+        actual_sha256 = str(command_result.data.get("sha256") or "").lower()
+        if actual_size != artifact.file_size or actual_sha256 != artifact.sha256.lower():
+            logger.warning(
+                f"产物重探测元数据不一致，保持不可用状态: artifact_id={artifact.artifact_id}"
+            )
+            return None
+        return command_result
+
+    @classmethod
+    async def _reprobe_expired_agent_resource(cls, db: AsyncSession, artifact, resource) -> bool:
+        """服务端已判过期的 agent_local 资源访问时重探测，Agent 仍有效则同步过期时间。
+
+        适配"Agent 端保留时长延长后，服务端存量 expires_at 仍为旧值"的场景：
+        file_stat 校验通过时把响应中的最新 expires 写回服务端 expires_at 并恢复
+        READY，本次访问继续放行；失败（Agent 也已清理/元数据不符）保持过期判定。
+        """
+        if (resource.provider_type or "agent_local") != "agent_local":
+            return False
+        if (resource.provider_execution_side or "agent") != "agent":
+            return False
+        command_result = await cls._probe_agent_file(artifact, resource)
+        if not command_result:
+            return False
+        now = datetime.now()
+        update_values = {
+            "status": "READY",
+            "error_code": "",
+            "error_message": "",
+            "last_audit_at": now,
+            "audit_message": "过期资源访问时重探测仍有效，按 Agent 最新过期时间恢复",
+            "update_by": "system",
+        }
+        agent_expires = str(command_result.data.get("expires") or "").strip()
+        if agent_expires:
+            parsed = _parse_agent_expires(agent_expires)
+            if parsed:
+                update_values["expires_at"] = parsed
+                resource.expires_at = parsed
+        await ResourceDao.update_resource(db, resource.resource_id, update_values)
+        await db.commit()
+        logger.info(
+            f"过期资源重探测仍有效，已恢复: resource_id={resource.resource_id}, "
+            f"agent_expires={agent_expires or '未知'}"
+        )
+        return True
+
+    @classmethod
+    async def _converge_not_found_resource(
+        cls, db: AsyncSession, artifact, resource, exc: ResourceDownloadError, operator: str
+    ) -> None:
+        """Agent 报告资源不存在时把资源与产物状态收敛为不可用。
+
+        此前资源恒 READY/ONLINE，Agent 端 TTL 清理删除文件后每次访问都会
+        反复打 Agent；这里按错误语义一次性收敛（仅针对 Agent 确认文件不存在
+        的 RESOURCE_NOT_FOUND，传输类/其他错误不收敛），落库失败不覆盖访问结果。
+        """
+        if exc.code != "RESOURCE_NOT_FOUND":
+            return
+        if (resource.provider_execution_side or "agent") != "agent":
+            return
+        try:
+            now = datetime.now()
+            await ResourceDao.update_resource(
+                db,
+                resource.resource_id,
+                {
+                    "status": "FAILED",
+                    "error_code": "RESOURCE_NOT_FOUND",
+                    "error_message": str(exc)[:500],
+                    "last_audit_at": now,
+                    "audit_message": "Agent 报告资源不存在，访问时收敛标记",
+                    "update_by": operator,
+                },
+            )
+            await TaskArtifactDao.update_artifact(
+                db,
+                artifact.artifact_id,
+                {"availability_status": "NOT_FOUND"},
+            )
+            await db.commit()
+            logger.info(
+                f"产物资源已被 Agent 清理，状态已收敛: artifact_id={artifact.artifact_id}, "
+                f"resource_id={resource.resource_id}"
+            )
+        except Exception as converge_exc:
+            await db.rollback()
+            logger.warning(f"产物资源状态收敛失败: artifact_id={artifact.artifact_id}, error={converge_exc}")
 
     @staticmethod
     def _safe_file_name(file_name: str, artifact_id: int) -> str:

@@ -32,6 +32,14 @@ class ResourceDao:
         return (await db.execute(stmt)).scalars().first()
 
     @classmethod
+    async def get_resources(cls, db: AsyncSession, resource_ids: list[int]) -> list[ResourceObject]:
+        """按资源 ID 批量查询资源实体，供产物列表组装过期时间等展示字段。"""
+        if not resource_ids:
+            return []
+        stmt = select(ResourceObject).where(ResourceObject.resource_id.in_(resource_ids))
+        return list((await db.execute(stmt)).scalars().all())
+
+    @classmethod
     async def get_by_identity(
         cls, db: AsyncSession, agent_code: str, object_key: str, version: int
     ) -> ResourceObject | None:

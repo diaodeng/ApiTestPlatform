@@ -61,6 +61,25 @@ def _dumps(value) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+def _parse_agent_expires(value: str) -> datetime | None:
+    """把 Agent 上报的 ISO8601 过期时间（含 UTC Z 后缀）解析为本地 datetime。
+
+    解析失败或为空返回 None，调用方按"无过期时间"处理；带时区的时间
+    转为本地时区后去掉 tzinfo，与资源表 expires_at（naive datetime）对齐。
+    """
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        logger.warning(f"Agent 过期时间解析失败，按无过期处理: {text[:64]}")
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone().replace(tzinfo=None)
+    return parsed
+
+
 def _save_inline_artifact_file(task_run_id: int, artifact_type: str, file_stem: str, content: bytes) -> bool:
     """把 Base64 内联产物正文落盘到服务端固定目录（原子写入）。
 
@@ -130,7 +149,7 @@ class ConfigurationTaskArtifactService:
                 return ArtifactServiceResult(False, "步骤不属于上报阶段")
 
         data_text = model.data
-        resource_probe = ("ONLINE", "", "")
+        resource_probe = ("ONLINE", "", "", "")
         if data_text:
             # Base64 兼容分支（失败步骤自动截图）：正文随事件上报，落盘到服务端
             # 固定目录并登记为 server 侧资源——历史上登记为 agent 侧但正文既不在
@@ -188,6 +207,13 @@ class ConfigurationTaskArtifactService:
             resource_agent_code = agent_code
         # 资源唯一身份按 (resource_agent_code, object_key, version) 定位：
         # agent 侧两者相同，内联产物登记为 server 侧，须用 server 查找。
+        # Agent 侧资源的过期时间：优先取上报值，缺省回退 file_stat 探测值；
+        # server 侧内联产物不受 Agent 清理约束，保持 NULL。
+        resource_expires_at: datetime | None = None
+        if execution_side == "agent":
+            resource_expires_at = model.expires or _parse_agent_expires(
+                resource_probe[3] if len(resource_probe) > 3 else ""
+            )
         existing_resource = await ResourceDao.get_by_identity(db, resource_agent_code, object_key, 1)
         if existing_resource:
             if existing_resource.sha256 != sha256 or existing_resource.file_size != size:
@@ -197,17 +223,22 @@ class ConfigurationTaskArtifactService:
                 resource_status, resource_error_code, resource_error_message = cls._resource_state_from_probe(
                     resource_probe
                 )
+                update_values = {
+                    "status": resource_status,
+                    "error_code": resource_error_code,
+                    "error_message": resource_error_message,
+                    "last_audit_at": datetime.now(),
+                    "audit_message": "Agent metadata-only 资源状态复核",
+                    "update_by": operator,
+                }
+                # 存量登记（expires_at 为 NULL）补写过期时间：Agent 升级前登记的
+                # 资源重报/复核时自然补齐，避免恒 NULL 导致服务端永不判过期。
+                if resource_expires_at and not existing_resource.expires_at:
+                    update_values["expires_at"] = resource_expires_at
                 await ResourceDao.update_resource(
                     db,
                     resource.resource_id,
-                    {
-                        "status": resource_status,
-                        "error_code": resource_error_code,
-                        "error_message": resource_error_message,
-                        "last_audit_at": datetime.now(),
-                        "audit_message": "Agent metadata-only 资源状态复核",
-                        "update_by": operator,
-                    },
+                    update_values,
                 )
                 await db.flush()
         else:
@@ -232,6 +263,7 @@ class ConfigurationTaskArtifactService:
                         "status": resource_status,
                         "error_code": resource_error_code,
                         "error_message": resource_error_message,
+                        "expires_at": resource_expires_at,
                         "create_by": operator,
                         "create_time": now,
                         "update_by": operator,
@@ -264,9 +296,13 @@ class ConfigurationTaskArtifactService:
             sha256,
         )
         if existing_artifact:
+            # 先用尚且存活的 ORM 实体构造响应模型，再回滚：rollback 会使事务内
+            # 实体过期，之后读属性触发同步 IO 抛 MissingGreenlet（幂等分支必现 500）。
+            # 回滚仅丢弃本次未提交的资源状态复核写入，不碰已持久化的产物行。
+            existing_artifact_model = cls.to_artifact_model(existing_artifact)
             await db.rollback()
             await ConfigurationTaskEvidenceStatusService.refresh_run_and_stages(db, task_run_id)
-            return ArtifactServiceResult(True, "产物已登记", cls.to_artifact_model(existing_artifact))
+            return ArtifactServiceResult(True, "产物已登记", existing_artifact_model)
 
         try:
             artifact = await TaskArtifactDao.add_artifact(
@@ -334,8 +370,13 @@ class ConfigurationTaskArtifactService:
         object_key: str,
         expected_size: int,
         expected_sha256: str,
-    ) -> tuple[str, str, str]:
-        """登记 metadata-only 产物前探测 Agent 本地文件，不读取文件正文。"""
+    ) -> tuple[str, str, str, str]:
+        """登记 metadata-only 产物前探测 Agent 本地文件，不读取文件正文。
+
+        返回 (availability, error_code, error_message, expires)：expires 为
+        Agent manifest 中该资源的 ISO8601 过期时间，探测失败或旧 Agent 未返回
+        时为空串；调用方据此补写服务端 expires_at。
+        """
         parts = object_key.split("/")
         agent_resource_id = parts[1] if len(parts) == 2 else ""
         command_result = await AgentFileTransferService.send_command_async(
@@ -368,19 +409,19 @@ class ConfigurationTaskArtifactService:
                     "CHECKSUM_MISMATCH": "CHECKSUM_MISMATCH",
                     "SIZE_MISMATCH": "CHECKSUM_MISMATCH",
                 }.get(error_code, "ACCESS_DENIED")
-            return availability, error_code, command_result.error_message or "Agent 文件状态不可用"
+            return availability, error_code, command_result.error_message or "Agent 文件状态不可用", ""
         actual_size = int(command_result.data.get("size") or 0)
         actual_sha256 = str(command_result.data.get("sha256") or "").lower()
         if actual_size != expected_size:
-            return "CHECKSUM_MISMATCH", "SIZE_MISMATCH", "Agent 文件大小与上报元数据不一致"
+            return "CHECKSUM_MISMATCH", "SIZE_MISMATCH", "Agent 文件大小与上报元数据不一致", ""
         if actual_sha256 != expected_sha256:
-            return "CHECKSUM_MISMATCH", "CHECKSUM_MISMATCH", "Agent 文件摘要与上报元数据不一致"
-        return "ONLINE", "", ""
+            return "CHECKSUM_MISMATCH", "CHECKSUM_MISMATCH", "Agent 文件摘要与上报元数据不一致", ""
+        return "ONLINE", "", "", str(command_result.data.get("expires") or "")
 
     @staticmethod
     def _resource_state_from_probe(probe: tuple[str, str, str]) -> tuple[str, str, str]:
         """把 Agent 探测结果转换为资源表状态和脱敏错误摘要。"""
-        availability, error_code, error_message = probe
+        availability, error_code, error_message = probe[:3]
         status = "READY" if availability == "ONLINE" else "FAILED"
         return status, error_code, error_message
 
@@ -423,12 +464,21 @@ class ConfigurationTaskArtifactService:
 
     @classmethod
     async def list_artifacts(cls, db: AsyncSession, task_run_id: int) -> list[ArtifactModel]:
-        """查询运行产物列表。"""
+        """查询运行产物列表，批量携带资源过期时间供前端展示。"""
         rows = await TaskArtifactDao.list_artifacts(db, task_run_id)
-        return [cls.to_artifact_model(row) for row in rows]
+        # 按资源 ID 批量查 expires_at，避免逐行查询；agent_local 资源过期后
+        # Agent 会清理文件，前端据此展示产物何时失效。
+        resource_ids = {row.resource_id for row in rows if row.resource_id}
+        expires_map: dict[int, datetime | None] = {}
+        if resource_ids:
+            resource_rows = await ResourceDao.get_resources(db, list(resource_ids))
+            expires_map = {r.resource_id: r.expires_at for r in resource_rows}
+        return [
+            cls.to_artifact_model(row, expires_at=expires_map.get(row.resource_id)) for row in rows
+        ]
 
     @staticmethod
-    def to_artifact_model(row) -> ArtifactModel:
+    def to_artifact_model(row, expires_at: datetime | None = None) -> ArtifactModel:
         """产物 ORM 转响应模型，BIGINT ID 字符串化。"""
         return ArtifactModel(
             artifactId=str(row.artifact_id),
@@ -453,4 +503,5 @@ class ConfigurationTaskArtifactService:
             sha256=row.sha256 or "",
             note=row.note or "",
             createTime=row.create_time,
+            expiresAt=expires_at,
         )

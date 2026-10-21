@@ -26,7 +26,7 @@ from modules.configuration_task.entity.do.artifact_access_audit_do import (
     ConfigurationTaskArtifactAccessAudit,
 )
 from modules.configuration_task.entity.do.resource_object_do import ResourceObject
-from modules.configuration_task.entity.do.stage_artifact_do import TaskArtifact
+from modules.configuration_task.entity.do.stage_artifact_do import TaskArtifact, TaskRunStage
 from modules.configuration_task.entity.do.task_do import ConfigurationTask
 from modules.configuration_task.entity.do.task_run_do import ConfigurationTaskRun
 from modules.configuration_task.entity.vo.task_vo import AgentStepScreenshotModel
@@ -127,6 +127,7 @@ async def db_session():
             ConfigurationTaskRun.__table__,
             ResourceObject.__table__,
             TaskArtifact.__table__,
+            TaskRunStage.__table__,
             ConfigurationTaskArtifactAccessAudit.__table__,
         ],
             )
@@ -719,3 +720,268 @@ async def test_metadata_only_file_stat_success_marks_ready_and_online(db_session
     artifact = await _A(db_session, TaskArtifact).one()
     assert resource.status == "READY"
     assert artifact.availability_status == "ONLINE"
+
+
+async def test_metadata_only_register_persists_expires_from_report_and_probe(db_session, monkeypatch):
+    """登记链路 expires 落库：优先取上报值，缺省回退 file_stat 响应值。"""
+    captured = {}
+
+    async def fake_send_command(agent_code, command, payload, **kwargs):
+        captured["payload"] = payload
+        return SimpleNamespace(
+            success=True,
+            data={"size": len(CONTENT), "sha256": CONTENT_SHA256, "expires": "2026-11-20T00:00:00+00:00"},
+            error_code="",
+            error_message="",
+        )
+
+    monkeypatch.setattr(
+        "modules.configuration_task.service.artifact_service.AgentFileTransferService.send_command_async",
+        staticmethod(fake_send_command),
+    )
+    now = datetime.now()
+    db_session.add(
+        ConfigurationTaskRun(
+            task_run_id=RUN_ID,
+            task_id=TASK_ID,
+            task_version_id=1,
+            version_no=1,
+            agent_code="agent-01",
+            status="RUNNING",
+            create_by="owner",
+            create_time=now,
+            update_by="owner",
+            update_time=now,
+        )
+    )
+    await db_session.commit()
+
+    # 场景1：上报带 expires（驼峰别名），优先使用上报值
+    model = AgentStepScreenshotModel(
+        taskRunId=str(RUN_ID),
+        artifactType="step_screenshot",
+        providerType="agent_local",
+        agentCode="agent-01",
+        objectKey="resources/agent-local-demo",
+        fileName="capture.png",
+        mimeType="image/png",
+        fileSize=len(CONTENT),
+        sha256=CONTENT_SHA256,
+        expires="2026-11-20T08:00:00Z",
+    )
+    result = await ConfigurationTaskArtifactService.register_agent_screenshot(
+        db_session, model, _current_user("owner")
+    )
+    assert result.is_success is True
+    resource = await _A(db_session, ResourceObject).one()
+    assert resource.expires_at is not None
+    assert resource.expires_at.year == 2026 and resource.expires_at.month == 11
+
+    # 场景2：上报不带 expires，回退 file_stat 响应中的 expires
+    # （stepId/evidenceKey 区分开，避免命中同证据身份的重复登记回查分支）
+    model2 = AgentStepScreenshotModel(
+        taskRunId=str(RUN_ID),
+        artifactType="step_screenshot",
+        providerType="agent_local",
+        agentCode="agent-01",
+        objectKey="resources/agent-local-demo-2",
+        stepId="step-second",
+        evidenceKey="step-second",
+        fileName="capture2.png",
+        mimeType="image/png",
+        fileSize=len(CONTENT),
+        sha256=CONTENT_SHA256,
+    )
+    result2 = await ConfigurationTaskArtifactService.register_agent_screenshot(
+        db_session, model2, _current_user("owner")
+    )
+    assert result2.is_success is True
+    resources = await _q_all(db_session, ResourceObject)
+    second = next(r for r in resources if r.object_key == "resources/agent-local-demo-2")
+    # 探测响应 expires 为 2026-11-20T00:00:00+00:00（UTC），落库转为本地时区的 naive datetime
+    assert second.expires_at is not None
+
+
+async def test_register_idempotent_duplicate_returns_existing_without_error(db_session, monkeypatch):
+    """相同证据身份重复上报命中幂等分支：返回"产物已登记"且不抛 MissingGreenlet。
+
+    既有缺陷回归用例：幂等分支原先先 rollback 再读 ORM 实体，rollback 使实体
+    过期触发同步 IO（MissingGreenlet 500），幂等去重实际一打就炸。
+    """
+    async def fake_send_command(agent_code, command, payload, **kwargs):
+        return SimpleNamespace(
+            success=True,
+            data={"size": len(CONTENT), "sha256": CONTENT_SHA256, "expires": "2026-11-20T00:00:00+00:00"},
+            error_code="",
+            error_message="",
+        )
+
+    monkeypatch.setattr(
+        "modules.configuration_task.service.artifact_service.AgentFileTransferService.send_command_async",
+        staticmethod(fake_send_command),
+    )
+    now = datetime.now()
+    db_session.add(
+        ConfigurationTaskRun(
+            task_run_id=RUN_ID,
+            task_id=TASK_ID,
+            task_version_id=1,
+            version_no=1,
+            agent_code="agent-01",
+            status="RUNNING",
+            create_by="owner",
+            create_time=now,
+            update_by="owner",
+            update_time=now,
+        )
+    )
+    await db_session.commit()
+
+    model = AgentStepScreenshotModel(
+        taskRunId=str(RUN_ID),
+        artifactType="step_screenshot",
+        providerType="agent_local",
+        agentCode="agent-01",
+        objectKey="resources/agent-local-demo",
+        fileName="capture.png",
+        mimeType="image/png",
+        fileSize=len(CONTENT),
+        sha256=CONTENT_SHA256,
+    )
+    first = await ConfigurationTaskArtifactService.register_agent_screenshot(
+        db_session, model, _current_user("owner")
+    )
+    assert first.is_success is True
+
+    # 完全相同证据身份再次上报：命中幂等分支，成功返回且产物不重复
+    second = await ConfigurationTaskArtifactService.register_agent_screenshot(
+        db_session, model, _current_user("owner")
+    )
+    assert second.is_success is True
+    assert second.message == "产物已登记"
+    assert second.result.artifact_id == first.result.artifact_id
+    artifacts = await _q_all(db_session, TaskArtifact)
+    assert len(artifacts) == 1
+
+
+async def test_resource_not_found_converges_status_and_blocks_repeat_agent_calls(db_session, monkeypatch):
+    """Agent 报 RESOURCE_NOT_FOUND 时收敛资源/产物状态，后续访问不再打 Agent。"""
+    call_count = {"read": 0}
+
+    async def fake_send_command(agent_code, command, payload, **kwargs):
+        if command == "file_read":
+            call_count["read"] += 1
+            return SimpleNamespace(
+                success=False,
+                data={},
+                error_code="RESOURCE_NOT_FOUND",
+                error_message="资源不存在",
+            )
+        return SimpleNamespace(success=False, data={}, error_code="AGENT_TRANSPORT_5008", error_message="离线")
+
+    monkeypatch.setattr(
+        "module_qtr.service.agent_file_transfer_service.AgentFileTransferService.send_command_async",
+        staticmethod(fake_send_command),
+    )
+    await _seed_artifact(db_session)
+
+    first = await ConfigurationTaskArtifactAccessService.access_artifact(
+        db_session, ARTIFACT_ID, _current_user("task-owner"), "download"
+    )
+    assert first.is_success is False
+    assert first.error_code == "RESOURCE_NOT_FOUND"
+    resource = await _A(db_session, ResourceObject).one()
+    artifact = await _A(db_session, TaskArtifact).one()
+    assert resource.status == "FAILED"
+    assert resource.error_code == "RESOURCE_NOT_FOUND"
+    assert artifact.availability_status == "NOT_FOUND"
+
+    # 收敛后第二次访问走"产物当前不可取回"，不再向 Agent 发 file_read
+    second = await ConfigurationTaskArtifactAccessService.access_artifact(
+        db_session, ARTIFACT_ID, _current_user("task-owner"), "download"
+    )
+    assert second.is_success is False
+    assert second.error_code == "ARTIFACT_UNAVAILABLE"
+    assert call_count["read"] == 1
+
+
+async def test_expired_agent_resource_self_heals_via_file_stat(db_session, monkeypatch):
+    """服务端已判过期的 agent_local 资源：file_stat 仍有效则同步新 expires 并放行读取。"""
+    new_expires = "2026-12-01T00:00:00Z"
+
+    async def fake_send_command(agent_code, command, payload, **kwargs):
+        assert command == "file_stat"
+        return SimpleNamespace(
+            success=True,
+            data={"size": len(CONTENT), "sha256": CONTENT_SHA256, "expires": new_expires},
+            error_code="",
+            error_message="",
+        )
+
+    monkeypatch.setattr(
+        "module_qtr.service.agent_file_transfer_service.AgentFileTransferService.send_command_async",
+        staticmethod(fake_send_command),
+    )
+    monkeypatch.setattr(
+        "modules.configuration_task.service.resource_extended_service.ResourceExtendedService.read_resource_content",
+        staticmethod(lambda db, row, operator: _async_content(CONTENT)),
+    )
+    await _seed_artifact(
+        db_session,
+        expires_at=datetime.now() - timedelta(days=1),
+    )
+
+    result = await ConfigurationTaskArtifactAccessService.access_artifact(
+        db_session, ARTIFACT_ID, _current_user("task-owner"), "download"
+    )
+    assert result.is_success is True
+    resource = await _A(db_session, ResourceObject).one()
+    assert resource.status == "READY"
+    assert resource.expires_at is not None
+    assert resource.expires_at > datetime.now()
+
+
+async def test_expired_agent_resource_stays_expired_when_agent_confirms_gone(db_session, monkeypatch):
+    """Agent 端文件已被清理（file_stat 失败）时保持过期判定，不放行读取。"""
+    read_attempts = []
+
+    async def fake_send_command(agent_code, command, payload, **kwargs):
+        return SimpleNamespace(
+            success=False,
+            data={},
+            error_code="RESOURCE_NOT_FOUND",
+            error_message="资源不存在",
+        )
+
+    monkeypatch.setattr(
+        "module_qtr.service.agent_file_transfer_service.AgentFileTransferService.send_command_async",
+        staticmethod(fake_send_command),
+    )
+
+    async def fail_read(db, row, operator):
+        read_attempts.append(1)
+        raise AssertionError("过期自愈失败后不应继续读取资源")
+
+    monkeypatch.setattr(
+        "modules.configuration_task.service.resource_extended_service.ResourceExtendedService.read_resource_content",
+        staticmethod(fail_read),
+    )
+    await _seed_artifact(
+        db_session,
+        expires_at=datetime.now() - timedelta(days=1),
+    )
+
+    result = await ConfigurationTaskArtifactAccessService.access_artifact(
+        db_session, ARTIFACT_ID, _current_user("task-owner"), "download"
+    )
+    assert result.is_success is False
+    assert result.error_code == "RESOURCE_EXPIRED"
+    assert not read_attempts
+
+
+def _async_content(content: bytes):
+    """构造 awaitable 内容，替身 read_resource_content 使用。"""
+    async def _inner():
+        return content
+
+    return _inner()

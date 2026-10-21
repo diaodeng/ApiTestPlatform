@@ -25,6 +25,7 @@ except Exception:  # pragma: no cover - optional dependency
 from services.playwright_browser_runtime import start_playwright_browser
 from services.agent_resource_storage import ManifestValidationError, ResourceManifestStore
 from services.evidence_file_service import AgentEvidenceFileService
+from server.config import AgentConfig as _AgentConfig
 
 EventSender = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -4370,6 +4371,7 @@ class WebTestService:
                         "sequenceNo",
                         "capturedAt",
                         "maskApplied",
+                        "expires",
                     )
                     if action_result.get(key) is not None
                 }
@@ -5081,7 +5083,12 @@ class WebTestService:
             or runtime_options.get("resource_application_root")
         )
         store = ResourceManifestStore(str(root_value).strip()) if str(root_value or "").strip() else ResourceManifestStore()
-        metadata = AgentEvidenceFileService(store).save_screenshot(
+        # 证据保留时长从 Agent 可视化配置读取（默认 30 天），每次截图现构造即读到最新配置
+        try:
+            evidence_ttl_seconds = int(getattr(_AgentConfig.read_config(), "evidence_ttl_days", 30) or 30) * 86400
+        except Exception:
+            evidence_ttl_seconds = 30 * 86400
+        metadata = AgentEvidenceFileService(store, manifest_ttl_seconds=evidence_ttl_seconds).save_screenshot(
             content,
             original_file_name=file_name,
             mime_type="image/png",

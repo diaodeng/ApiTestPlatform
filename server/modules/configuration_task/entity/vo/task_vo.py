@@ -467,6 +467,8 @@ class ArtifactModel(TaskBaseModel):
     sha256: str = ""
     note: str = ""
     create_time: datetime | None = None
+    # 资源过期时间（Agent 侧 TTL 到期文件被清理）：来自资源表，供前端展示
+    expires_at: datetime | None = None
 
 
 class AgentStepScreenshotModel(TaskBaseModel):
@@ -491,6 +493,9 @@ class AgentStepScreenshotModel(TaskBaseModel):
     captured_at: datetime | None = None
     mask_applied: bool = False
     data: str | None = Field(default=None, min_length=4, max_length=8 * 1024 * 1024)
+    # Agent 侧资源过期时间（ISO8601，通常为 UTC）：agent_local 资源到期会被 Agent
+    # 自动清理删除，服务端据此写 expires_at 提前判定"已过期"，避免假 READY。
+    expires: datetime | None = None
 
     @model_validator(mode="after")
     def normalize_legacy_evidence(self):
