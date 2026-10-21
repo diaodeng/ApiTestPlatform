@@ -318,5 +318,5 @@ Provider 未启用时，提交任务会直接拒绝。Provider 和 Agent 都为�
 
 - [AI Provider 管理说明](ai_provider_management.md)
 - [AI 配置中心说明](ai_config_center.md)
-- [AI 执行审计说明](ai_task_execution_page.md)
+- AI 执行审计说明（文档已下线，入口见工单 AI 分析页的审计 Tab）
 - [工单同步自动化说明](ticket-sync-automation.md)

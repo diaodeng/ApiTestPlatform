@@ -19,4 +19,4 @@
 - `web/src/views/ticket/issue/index.vue`：绑定工单操作列新增"外部地址"按钮（`v-if` 有链接才显示）及 `openExternalTicketLink` 处理函数。
 
 ## 相关说明
-- [问题实例管理](../ticket_issue.md)
+- [问题实例管理](../ticket/ticket-issue.md)

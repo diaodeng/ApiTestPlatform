@@ -1,77 +1,66 @@
-<h1 align="center" style="margin: 30px 0 30px; font-weight: bold;">TRunner</h1>
+<h1 align="center" style="margin: 30px 0 30px; font-weight: bold;">TRunner 帮助中心</h1>
 
-[//]: # (<h4 align="center">基于RuoYi-Vue3+FastAPI前后端分离的用例管理、测试、调试平台</h4>)
+平台帮助文档自动收录 `public/docs` 目录，按模块分类展示；左侧搜索框输入即过滤文档列表，**按回车可全文搜索正文内容**，点击搜索结果可直接跳转到对应章节。
 
-[//]: # (<p align="center">)
+## 平台功能导航
 
-[//]: # (	<a href="https://gitee.com/insistence2022/RuoYi-Vue3-FastAPI/stargazers"><img src="https://gitee.com/insistence2022/RuoYi-Vue3-FastAPI/badge/star.svg?theme=dark"></a>)
+### 接口测试基础
 
-[//]: # (    <a href="https://github.com/insistence/RuoYi-Vue3-FastAPI"><img src="https://img.shields.io/github/stars/insistence/RuoYi-Vue3-FastAPI?style=social"></a>)
+- [使用介绍](use_guide.md)——平台整体使用步骤：项目管理、模块管理、配置管理、用例管理、报告管理、环境管理、接口管理。
+- [用例配置](case_config.md)——用例基础信息、请求头、变量与参数化配置。
+- [执行运行](run.md)——用例的执行方式与运行配置。
+- [执行配置](configs.md)——执行相关配置项说明。
+- [Hooks](hooks.md)——用例前后置钩子的编写方法。
+- [断言](assert.md)——接口断言规则配置。
+- [Web 用例](web_case_use.md)——Web UI 用例的录制与执行。
+- [关于定时任务](about_jobs.md)——定时任务机制说明。
+- [关于转发](about_forward.md)——转发规则与变量使用。
 
-[//]: # (	<a href="https://gitee.com/insistence2022/RuoYi-Vue3-FastAPI"><img src="https://img.shields.io/badge/RuoYiVue3FastAPI-v1.1.2-brightgreen.svg"></a>)
+### 工单域（同步 / 日志 / 分析 / 通知）
 
-[//]: # (	<a href="https://gitee.com/insistence2022/RuoYi-Vue3-FastAPI/blob/master/LICENSE"><img src="https://img.shields.io/github/license/mashape/apistatus.svg"></a>)
+- [工单同步自动化](ticket-sync-automation.md)——多维表格工单同步、字段映射与自动化配置。
+- [日志拉取](ticket_log_pull.md)——门店日志拉取配置与使用。
+- [日志中心](log_center.md)——服务端日志 / 客户端日志 / App 日志在线查看。
+- [工单日志查看器](ticket_log_viewer.md)——拉取日志的在线浏览与搜索。
+- [工单深度 AI 分析](ticket_ai_analysis.md)——AI 分析任务、Provider 与执行器配置。
+- [轻量 AI 测试工作台](ticket_ai_test.md)——轻量 AI 用例的调试与执行。
+- [工单统计](ticket_statistics.md)——实时/快照统计与趋势指标配置。
+- [工单详情页](ticket_detail.md)——工单详情、评论、AI 分析入口说明。
+- [相似工单](ticket_similarity.md)——相似工单检索与向量配置。
+- [工单通知](ticket_notification.md)——通知渠道与推送配置。
+- [问题实例管理](ticket/ticket-issue.md)——问题实例归因与管理。
+- [工单附件与评论](ticket/ticket-attachment-comments.md)——附件与评论来源扩展。
+- [工单列表列设置](ticket/ticket-list-columns.md) / [工单列表导出](ticket/ticket-list-export.md)——列表自定义与导出。
 
-[//]: # (    <img src="https://img.shields.io/badge/python-≥3.8-blue">)
+### 配置任务与资源
 
-[//]: # (    <img src="https://img.shields.io/badge/MySQL-≥5.7-blue">)
+- [配置任务管理](configuration-task.md)——配置任务的录制、版本、阶段与运行。
+- [配置任务资源与 Agent 传输](configuration-task-resource.md)——Agent 本地资源管理与产物传输。
 
-[//]: # (</p>)
+### AI 与智能配置
 
+- [AI Provider 管理](ai_provider_management.md)——AI Provider、模型与可观测配置。
+- [AI 配置中心](ai_config_center.md)——AI 全局配置入口。
+- [通用提示词](module_common_prompt.md)——模块级通用提示词维护。
 
+### 系统配置与管理
 
-[//]: # (## 平台简介)
+- [API Key 管理](apikey.md)——机器调用凭证的创建、授权与调用方式。
+- [凭证管理](credential_management.md)——业务凭证的录入、刷新与绑定。
+- [二次认证（2FA）](two_factor_auth.md)——登录二次认证配置。
+- [Host 管理](host_config.md)——服务端与 Agent 执行机的 hosts 解析管理。
+- [大数据查询](unidata_query.md)——Unidata 只读 SQL 查询。
+- [定时任务总览](job_tasks.md)——平台全部定时任务的使用说明。
 
+### 桌面客户端与移动端
 
-[//]: # (RuoYi-Vue3-FastAPI是一套全部开源的快速开发平台，毫无保留给个人及企业免费使用。)
+- [抓包与 Mock（mitmproxy）](client/mitm-proxy.md)——客户端抓包、Mock、断点与语法高亮。
+- [Agent 连接](client/agent.md)——客户端 Agent 连接与浏览器配置。
+- [POS 页面](client/pos.md)——客户端 POS 功能。
+- [插件管理](client/plugins.md)——客户端插件下载与更新。
+- [桌面客户端界面（pywebview）](client/pywebview-ui.md)——client_new 界面说明。
+- [移动端 App](mobile_app.md)——移动端工单处理与大数据查询。
 
-[//]: # ()
-[//]: # (* 前端采用Vue、Element Plus，基于<u>[RuoYi-Vue3]&#40;https://github.com/yangzongzhuan/RuoYi-Vue3&#41;</u>前端项目修改。)
+## 更新记录
 
-[//]: # (* 后端采用FastAPI、sqlalchemy、MySQL、Redis、OAuth2 & Jwt。)
-
-[//]: # (* 权限认证使用OAuth2 & Jwt，支持多终端认证系统。)
-
-[//]: # (* 支持加载动态权限菜单，多方式轻松权限控制。)
-
-[//]: # (* Vue2版本：)
-
-[//]: # (  - Gitte仓库地址：https://gitee.com/insistence2022/RuoYi-Vue-FastAPI)
-
-[//]: # (  - GitHub仓库地址：https://github.com/insistence/RuoYi-Vue-FastAPI)
-[//]: # (* 原仓库地址：)
-[//]: # (  - [Gitte仓库地址]&#40;https://gitee.com/insistence2022/dash-fastapi-admin&#41;)
-[//]: # (  - [GitHub仓库地址]&#40;https://github.com/insistence/Dash-FastAPI-Admin&#41;)
-
-[//]: # (* 特别鸣谢：<u>[RuoYi-Vue3]&#40;https://github.com/yangzongzhuan/RuoYi-Vue3&#41;</u>)
-
-## 测试相关功能
-1. 项目管理
-2. 模块管理
-3. 配置管理
-4. 用例管理
-5. 测试套件
-6. 定时任务
-7. 报告管理
-8. 环境管理
-9. 客户端管理: 可以将用例执行转发到对应的客户机执行，客户机启动时会自动注册到服务端
-10. 转发规则管理： 转发规则，比如将固定开头的URL换成其他URL来请求
-11. 接口管理
-
-## 内置功能
-
-1.  用户管理：用户是系统操作者，该功能主要完成系统用户配置。
-2.  角色管理：角色菜单权限分配、设置角色按机构进行数据范围权限划分。
-3.  菜单管理：配置系统菜单，操作权限，按钮权限标识等。
-4.  部门管理：配置系统组织机构（公司、部门、小组）。
-5.  岗位管理：配置系统用户所属担任职务。
-6.  字典管理：对系统中经常使用的一些较为固定的数据进行维护。
-7.  参数管理：对系统动态配置常用参数。
-8.  通知公告：系统通知公告信息发布维护。
-9.  操作日志：系统正常操作日志记录和查询；系统异常信息日志记录和查询。
-10. 登录日志：系统登录日志记录查询包含登录异常。
-11. 在线用户：当前系统中活跃用户状态监控。
-12. 定时任务：在线（添加、修改、删除）任务调度包含执行结果日志。
-13. 服务监控：监视当前系统CPU、内存、磁盘、堆栈等相关信息。
-14. 缓存监控：对系统的缓存信息查询，命令统计等。
-15. 系统接口：根据业务代码自动生成相关的api接口文档。
+平台变更历史统一收录在 [更新记录目录](updates/history.md)，按时间倒序排列。

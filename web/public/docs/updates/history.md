@@ -1,21 +1,56 @@
----
-title: 更新历史
----
-
-> 本文档为历史变更记录月度总结，按时间倒序排列。
-
 ## 2026-10-21
+- 帮助文档目录结构整理：changelog/ 目录 102 篇并入 updates/ 收敛为唯一更新记录目录（history.md 补登 101 条并按日期重排）；分类规则修复（新增桌面客户端分类与目录前缀映射、整词匹配修 detail→ai 误判、补齐 5 篇无归类文档），343 篇文档根目录零其他文档；删除根目录 2 篇日期前缀临时文档与 1 篇同主题重复文档；重写首页为六板块功能导航；AGENTS.md 新增 AI 文档生成硬性规范 7 条防再次失序；全库死链清零。详见：[文档目录整理](2026-10-21-docs-restructure.md)。
 - 帮助中心新增全文搜索：搜索框此前只匹配标题/文件名/分类，正文内容搜不到；现按回车触发全文检索——首次搜索时前端按需拉取全部文档正文建内存索引（约 1~2 秒，之后毫秒级检索），结果展示文档标题+章节+命中片段并可点击跳转到对应章节。选择"前端按需拉取"而非"构建期索引"的原因：docs 目录的 md 经常单独修改单独部署，构建期索引会让改文档牵连重新构建前端；按需方案对文档热更新免疫且不增加构建产物体积。详见：[帮助中心全文搜索](2026-10-21-docs-fulltext-search.md)。
 - 新增 API Key 用户说明文档：系统管理 → API Key管理功能此前无用户文档，补齐功能简介、入口与权限点、新建参数、明文查看、调用方式（Authorization: ApiKey / X-API-Key / 媒体直链 query 回退）、权限交集模型与常见问题。纯文档新增无代码改动。详见：[API Key文档新增](2026-10-21-apikey-doc.md)，用户说明：[API Key使用说明](../apikey.md)。
 
+## 2026-10-20
+- 查看密钥 AsyncSession 同步调用崩溃修复与同类隐患排查。详见：[查看密钥 AsyncSession 同步调用崩溃修复与同类隐患排查](2026-10-20-async-session-sync-call-fixes.md)。
+- 客户端 mitmproxy Body 语法高亮与卡内搜索。详见：[客户端 mitmproxy Body 语法高亮与卡内搜索](2026-10-20-client-mitm-body-syntax-highlight-and-search.md)。
+- 门店配置导入 BOM 表头缺陷修复与唯一键加固。详见：[门店配置导入 BOM 表头缺陷修复与唯一键加固](2026-10-20-store-config-import-bom-fix-and-unique-key.md)。
+
+## 2026-10-18
+- 配置任务草稿调试运行（含按阶段试跑、分组视图）。详见：[配置任务草稿调试运行（含按阶段试跑、分组视图）](2026-10-18-config-task-draft-debug-run.md)。
+
+## 2026-10-17
+- 客户端：chrome/msedge 指定路径 + 手动停止立即断开。详见：[客户端：chrome/msedge 指定路径 + 手动停止立即断开](2026-10-17-client-browser-path-and-stop-connect.md)。
+- 运行级浏览器/无头覆盖。详见：[运行级浏览器/无头覆盖](2026-10-17-config-task-run-browser-override.md)。
+- 阶段编辑支持从录制追加新阶段与阶段排序。详见：[阶段编辑支持从录制追加新阶段与阶段排序](2026-10-17-config-task-stage-append-recording-and-reorder.md)。
+- 修复发布报"阶段包含不存在的 stepId"（阶段幽灵引用）。详见：[修复发布报"阶段包含不存在的 stepId"（阶段幽灵引用）](2026-10-17-config-task-stage-ghost-ref-fix.md)。
+- 配置任务回写凭证失效修复 + 录制回放超时/无记录修复。详见：[配置任务回写凭证失效修复 + 录制回放超时/无记录修复](2026-10-17-config-task-writeback-and-replay-fix.md)。
+- 录制回放异步化：回放执行记录落库。详见：[录制回放异步化：回放执行记录落库](2026-10-17-recording-replay-async.md)。
+- 录制来源区分与公共录制组件（一期）。详见：[录制来源区分与公共录制组件（一期）](2026-10-17-recording-source-and-shared-components.md)。
+- 录制回写开关禁用说明与停止按钮不复位修复。详见：[录制回写开关禁用说明与停止按钮不复位修复](2026-10-17-recording-writeback-switch-and-stop-button.md)。
+
+## 2026-10-16
+- 抓包页详情区布局优化：Body 放大、分栏拖拽、卡片折叠、断点行内放行。详见：[抓包页详情区布局优化：Body 放大、分栏拖拽、卡片折叠、断点行内放行](2026-10-16-client-mitm-detail-layout-expand.md)。
+- 配置任务：手动登录两阶段修复与运行记录查询优化。详见：[配置任务：手动登录两阶段修复与运行记录查询优化](2026-10-16-config-task-manual-login-two-phase-and-run-query.md)。
+- 配置任务支持分段录制转模板。详见：[配置任务支持分段录制转模板](2026-10-16-config-task-segmented-recording-convert.md)。
+- 修复开始录制/保存凭证/回写凭证报错。详见：[修复开始录制/保存凭证/回写凭证报错](2026-10-16-recording-start-credential-session-fix.md)。
+- 工单同步统一延后后处理（remote_pull 并轨）。详见：[工单同步统一延后后处理（remote_pull 并轨）](2026-10-16-ticket-sync-unified-deferred-post-process.md)。
+- 工单版本登记对账优化（版本一致性检查与范围过滤）。详见：[工单版本登记对账优化（版本一致性检查与范围过滤）](2026-10-16-ticket-version-registration-check-v2.md)。
+
 ## 2026-10-15
+- 自定义趋势指标支持模块业务码与条件枚举选择。详见：[自定义趋势指标支持模块业务码与条件枚举选择](2026-10-15-custom-trend-metric-modulecode-enum-options.md)。
+
 - 自定义趋势指标增强：新增统计字段"模块业务码"（后端字段白名单与配置归一化同步放开，走 `module_code` 已有索引）；趋势指标条件匹配值枚举联动——选择项目/模块/模块业务码/工单状态/内部优先级/来源字段后，匹配值自动变为可搜索多选下拉直接勾选枚举项（项目/模块存内部ID，改名不影响命中、显示跟随新名称；下拉仍可手工输入，无枚举字段行为不变）。匹配引擎与快照链路零改动，存量配置不受影响。详见：[趋势指标枚举联动](2026-10-15-custom-trend-metric-modulecode-enum-options.md)，用户说明：[工单同步自动化](../ticket-sync-automation.md)。
 - POS 工单一线回复评论与答复附件补录：生产字段映射已配全但存量工单同步时映射未配置，且记录快照未变化时主动拉取按快照跳过，导致存量工单缺一线回复评论（`l1Response`）与附件元信息。因 bitable_pull 场景开启了自动识别/自动拉日志/自动AI分析/群推送，未走全量 forceSync（会批量触发自动化），改用定向补录脚本：按表格"系统模块"POS 系列选项 + 登记时间 ≥ 2026-05-01 过滤（表格按更新时间拉取混入 3171 条老工单已剔除），复用评论同步服务幂等入库（与正式链路同一幂等键）+ 附件元信息合并写入（不覆盖已有键），不触发任何自动化。共补录一线回复评论 1835 条（129→1965）、附件 2167 组（含附件工单 315→1840），失败 0。详见：[POS评论附件补录](2026-10-15-pos-l1-reply-attachment-backfill.md)，用户说明：[工单附件与评论](../ticket/ticket-attachment-comments.md)。
 ## 2026-10-14
+- 定时任务 Cron 表达式 Celery 兼容性修复。详见：[定时任务 Cron 表达式 Celery 兼容性修复](2026-10-14-cron-expression-celery-compat-fix.md)。
+- 飞书长连接消息丢失修复（@classmethod 装饰器错位）。详见：[飞书长连接消息丢失修复（@classmethod 装饰器错位）](2026-10-14-feishu-ws-classmethod-decorator-drift-fix.md)。
+- 抓包页断点拦截开关外移到工具栏。详见：[抓包页断点拦截开关外移到工具栏](2026-10-14-mitm-breakpoint-toolbar-quick-toggle.md)。
+- 抓包页中文乱码修复与 Body 编码选择器。详见：[抓包页中文乱码修复与 Body 编码选择器](2026-10-14-mitm-encoding-fix-and-selector.md)。
+- 工单列表列顺序自定义。详见：[工单列表列顺序自定义](2026-10-14-ticket-list-column-order.md)。
+
 - Codex wire_api 非法取值导致 Worker 启动即崩修复：2026-09-30 运行时参数链路上线后，平台协议编码 `openai_responses` 被原样写入 Codex 任务级 config.toml 的 `wire_api`，而 Codex 只认 `responses`/`chat`，Worker 启动 0.4 秒即崩（实锤 INC00002073584），模板原值反被覆盖。现服务端在任务提交时按执行器转换协议编码（`openai_responses`→`responses`、`openai_chat_completions`→`chat`，无映射编码不写入），客户端对历史任务快照兜底转换。详见：[Codex wire_api 修复](2026-10-14-codex-wire-api-invalid-variant-fix.md)，用户说明：[AI Provider 管理](../ai_provider_management.md)。
 ## 2026-10-13
+- 飞书长连接消息入库失败与表情回复事件报错修复。详见：[飞书长连接消息入库失败与表情回复事件报错修复](2026-10-13-feishu-ws-dispatch-engine-loop-fix.md)。
+- 工单状态一句话总结功能说明。详见：[工单状态一句话总结功能说明](2026-10-13-ticket-status-summary.md)。
+
 - 飞书长连接消息入库失败修复（跨事件循环引擎复用）：事件派发服务在独立线程独立事件循环消费队列，却复用主服务全局异步引擎连接池，池中 aiomysql 连接与主循环绑定，每条消息处理在第一条 DB 查询即抛 `Task got Future attached to a different loop`，消息全部不入库（仅靠对账补录，生产 2026-10-13 16:52 实锤）。修复为派发循环创建专属 engine 与会话工厂（`build_async_engine` 公开化），与主服务连接池完全隔离；另注册 `im.message.reaction.created_v1` 事件处理器（仅记日志），消除 SDK "processor not found" 持续报错。详见：[飞书长连接派发引擎修复](2026-10-13-feishu-ws-dispatch-engine-loop-fix.md)，用户说明：[工单附件与评论](../ticket/ticket-attachment-comments.md)。
 ## 2026-10-12
+- 问题详情快速跳转与所属门店展示说明。详见：[问题详情快速跳转与所属门店展示说明](2026-10-12-ticket-issue-detail-jump-and-store-column.md)。
+- 工单列表搜索筛选去重与关键字搜索范围说明。详见：[工单列表搜索筛选去重与关键字搜索范围说明](2026-10-12-ticket-search-dedup-and-scope.md)。
+
 - AI 恢复结果解析错配修复：断线恢复链路（pending_recovery → 补交 → 恢复扫描写回）此前**结构上必然失败**——`_process_recovered_success` 对结果提取函数的返回值再取 `.analysis_result`，而该函数在恢复入参形态（model_dump dict）下返回的已是结果本体，再取恒为 None，任何断线任务恢复都报"恢复的迟到结果无法解析"（错误码 `AI_TASK_RECOVERED_RESULT_INVALID`），手动重试成功只是走了 Agent 本地缓存命中（生产 INC00002105432/414 实锤）。修复为多形态兼容解析（本体/包裹层统一收敛 + 空载荷拦截 + 置败信息带响应键列表），附 5 项形态回归测试。已置败的旧任务需手动重试（本地缓存保留，数据无损）。详见：[AI恢复结果解析错配修复](2026-10-12-ai-recovery-parse-fix.md)。
 - Agent 假离线心跳阻塞修复：工单 AI 分析下发带整包日志、Web 端远程查看/搜索客户端大日志时，client_new 的同步阻塞操作（仓库运行目录解析含 git 子进程首次 clone 最长 30 分钟/日志下载最长 300 秒/解压/关键词扫描/日志搜索最长 60 秒）直接跑在 WebSocket 事件循环上，心跳停发超过 120 秒即被服务端误判离线并断连，AI 任务进入"恢复中"；现全部阻塞操作改 `asyncio.to_thread` 线程化（同步实现体 + 异步门面，协议与响应契约不变），服务端心跳循环 ping 发送加 5 秒超时防单连接冻结拖累全局离线判定。附恢复扫描任务（`scan_pending_recovery_ai_tasks`）调度建议 60 秒~2 分钟、任务必须存在。详见：[Agent假离线心跳阻塞修复](2026-10-12-agent-heartbeat-blocking-fix.md)。
 - 工单统计排除功能上线：应对"意外批量新增"（外部故障批量上报、误操作导入）对新增走势的干扰。工单列表工具栏新增「统计排除」/「恢复统计」批量操作（权限 `ticket:statistics:exclude`，单次上限 5000 张），被排除工单仍在列表正常流转仅不参与统计（状态列带角标）；统计页新增「统计视角」切换（排除后/全量）与被排除数量提示（excludedCount），可查看已排除工单清单；实时/快照/自定义统计/群推送汇总通知全链路同口径。历史快照事后修正：每日快照任务传 `beginDate+endDate` 范围重算，或调用 `POST /ticket/statistics/snapshot/rebuild`。详见：[工单统计排除](2026-10-12-ticket-statistics-exclude.md)，用户说明：[工单统计](../ticket_statistics.md)。
@@ -27,31 +62,102 @@ title: 更新历史
 - App 运行日志"一直加载中"修复：日志落盘共享串行写链上的文件操作此前无超时保护，系统回调丢失（切后台/切服务时序窗口为高发）后写链永久挂起，所有日志读取排队死等，查看页只能重启 App 恢复；现全部文件操作加超时兜底（单操作 5 秒/整批落盘 15 秒/读方等待 8 秒），落盘超时自动重置写链丢弃当批，读取超时降级返回内存日志，查看页另加 15 秒护栏强制解除 loading。详见：[运行日志加载中修复](2026-10-11-app-log-loading-stuck-fix.md)，用户说明：[移动端App使用说明](../mobile_app.md)。
 - 门店大数据同步增强（同日二轮）：同步链路支持**自动分页**（用户 SQL 不写分页，按每批 maxRows 自动 LIMIT/OFFSET 循环拉取，20 批护栏，解决 prod 全商家一库超 1 万行截断问题）；新增**可视化配置页**（门店配置弹窗 →「同步配置」：链路列表 + 编辑表单 + 列映射键值对编辑器 + "测试查询"按钮回显样本列名/行，环境下拉只到分组级，数据源下拉读 unidata 配置；保存时强校验重名/唯一键映射/只读 SQL）；探明并文档化大数据维表映射链（store_id=org_no、store_code=sap_org_no、store_name=org_name/英文名、vender_id=vender_no），配置示例改为 uat→UAT 环境配对；本地 1568 条门店（58974/58954/58944/58979/58994 商家）UAT 大数据无源，维持手工导入。新增接口 3 个（配置读写 + 测试查询，权限 `ticket:logpull:config`）。详见：[门店大数据同步](2026-10-11-store-sync-from-unidata.md)，用户说明：[日志拉取](../ticket_log_pull.md)。
 - 门店配置支持从大数据平台定时同步：日志拉取门店信息此前只能刷系统导出 Excel 后手工导入，门店持续新增维护成本高；现新增同步链路，在系统参数 `ticket.logPull.storeSync` 维护同步配置（数据源编码/环境分组/只读 SQL/列映射），定时任务 `module_task.scheduler_maintenance.sync_store_from_unidata` 按链路从大数据平台（Unidata）拉取门店维表，按四元组（环境+商户+机构+SAP机构）增量合并进本地门店配置表；大数据中已消失的门店默认只记录日志不删除（`removeMissing=true` 才清理）；门店配置弹窗新增「从大数据同步」手动触发按钮（权限 `ticket:logpull:config`），单链路失败隔离、结果分链路计数。导入公共逻辑抽取 `store_config_row_util`，导入行为不变。详见：[门店大数据同步](2026-10-11-store-sync-from-unidata.md)，用户说明：[日志拉取](../ticket_log_pull.md)、[定时任务使用说明](../job_tasks.md)。
+
 ## 2026-10-10
+- 工单AI分析：失败原因被递归爆栈覆盖的修复（INC00002098632）。详见：[工单AI分析：失败原因被递归爆栈覆盖的修复（INC00002098632）](2026-10-10-ticket-ai-worker-429-recursion-fix.md)。
+
 - App 运行日志多服务归属与详细日志开关：接口失败日志此前只记接口路径不记域名，多服务切换后日志无法区分归属；现失败日志与发起日志均记录**完整 URL（含域名）**，每行日志自动附加当前服务标识 `[服务名@域名]`，落盘改为**按服务分文件**（`_doc/logs/app_runtime_<服务名>.log`，切换服务各自追加不混杂），运行日志页新增历史服务文件下拉回看；新增「详细日志」开关（本地持久化），正式包打开后可记录每次请求发起（此前 debug 级仅开发包记录，正式包看不到请求发起类日志的原因即 `process.env.NODE_ENV !== 'production'` 判断）。用户说明：[移动端App使用说明](../mobile_app.md)。
 - 日志中心上线：系统监控新增「服务端日志 / 客户端日志 / App日志」三个页面。服务端日志在线查看后端 app/error/mock 按天日志（末尾视图/分页/2秒实时/rg 搜索/命中跳转，权限 `monitor:serverlog:view`）；客户端日志经 Agent WS 新协议 requestType=9（只读、白名单锁定客户端 logs 目录）远程查看在线 client_new 本机日志，支持增量实时与客户端本机关键字搜索（日志不出客户端，权限 `qtr:agentlog:view`）；App日志为用户授权后手动上传的移动端运行日志（App 个人中心新增「允许服务端查看运行日志」开关按账号云端存储，运行日志页新增上传按钮，服务端按用户保留最近 5 次，Web 管理员按用户/批次查看，权限 `qtr:applog:view`）。三类权限默认仅授管理员。通用文件能力下沉 `server/utils/log_file_reader.py`。详见：[日志中心上线](2026-10-10-log-viewing-center.md)，用户说明：[日志中心使用说明](../log_center.md)、[移动端App使用说明](../mobile_app.md)。
 - Host 管理 Docker 写入 EBUSY 修复：容器内 /etc/hosts 是宿主机 bind-mount 文件，`os.replace` rename 替换目录项被内核拒绝（Errno 16 Device or resource busy），导致新增/启停/删除全部报错；改为优先原子替换、捕获 EBUSY/EPERM/EACCES 后退化"原文件 r+ 截断重写"（保持同一 inode，bind-mount 可用），其余错误码照常抛出；服务端与客户端镜像同步修复。未采用纯追加方案（停用/删除/托管区语义无法用追加表达），写前 5 份轮转备份不受影响。详见：[Host写入EBUSY修复](2026-10-10-host-write-ebusy-fix.md)，用户说明：[Host 管理使用说明](../host_config.md)。
-
 ## 2026-10-09
+- App 用例执行页列表筛选对齐 web 端（默认收起）。详见：[App 用例执行页列表筛选对齐 web 端（默认收起）](2026-10-09-app-case-page-filters-align-web.md)。
+- App 新增首页、工单统计面板与报告失败原因统计。详见：[App 新增首页、工单统计面板与报告失败原因统计](2026-10-09-app-dashboard-ticket-stats-error-summary.md)。
+- App 宿主页单容器架构与默认页面设置。详见：[App 宿主页单容器架构与默认页面设置](2026-10-09-app-home-container-and-default-page.md)。
+- App 用例执行结果：请求详情展示 + 响应格式化 + 日志换行切换。详见：[App 用例执行结果：请求详情展示 + 响应格式化 + 日志换行切换](2026-10-09-app-run-detail-request-and-format-toggle.md)。
+- App 用例执行明细搜索筛选（名称/ID/状态/时间范围 + 执行ID/执行方式）。详见：[App 用例执行明细搜索筛选（名称/ID/状态/时间范围 + 执行ID/执行方式）](2026-10-09-app-run-detail-search-filter.md)。
+- App 本地数据按服务隔离与错误提示跨服务泄漏修复。详见：[App 本地数据按服务隔离与错误提示跨服务泄漏修复](2026-10-09-app-server-scoped-storage-and-error-leak-fix.md)。
+- 工单列表默认筛选配置（web/App 共用，按用户隔离）。详见：[工单列表默认筛选配置（web/App 共用，按用户隔离）](2026-10-09-ticket-default-filter-config.md)。
+
 - 系统设置新增「Host管理」：集中维护服务端本机与各 Agent 执行机的 hosts 域名解析配置（数据库为唯一事实源，表 `sys_host_entry`），支持实时查看、新增、删除、启停、同域名多 IP；服务端启动、Agent 上线、页面「重新应用」三个触发点按"只增不改不删、冲突只提示"的规则自动增量恢复（解决 Docker 重建后容器内 hosts 丢失）；平台只写带标记的托管区块，手动内容绝不自动改动，删除同名手动行需页面二次确认，写前轮转备份 5 份、Windows 写后自动 flushdns。Agent 执行机需以管理员身份运行客户端才能写入（无权限降级只读）。详见：[Host管理功能上线](2026-10-09-host-management.md)，用户说明：[Host 管理使用说明](../host_config.md)。
 - 圈人规则目标解析接入表格人员对象兜底：规则"工单字段/固定姓名"解析人名此前只查系统用户，sys_user 无记录即失败回退四角色；现与四角色链路对齐，优先从工单表格原始数据（raw_payload 人员字段自带邮箱）按姓名提取，三级兜底（表格→sys_user→放弃），表格来源工单不再要求人员先有系统账号。详见：[圈人目标raw_payload兜底](2026-10-09-mention-target-raw-payload-fallback.md)，用户说明：[工单同步自动化](../ticket-sync-automation.md)。
-
 - 群推送圈人变量口径修复：规则命中后单角色 @ 变量（report_at/first_line_at/assignee_at 等）此前被清空导致"一线/当前处理人"行渲染为空；改为单角色变量始终按工单四角色解析、${mention_at} 按规则结果（未命中回退四角色），邮箱→飞书查询加 300s 短 TTL 缓存避免重复外呼。附带排查：规则"工单字段"目标解析人名需人员有系统账号，dev 库 sys_user 无龚浪记录导致规则3解析失败回退四角色（补账号后即可）。详见：[圈人变量口径修复](2026-10-09-group-push-mention-variable-split.md)，用户说明：[工单同步自动化](../ticket-sync-automation.md)。
-
 - 群推送 @ 人全空修复：2026-09-30 全链异步化时 `TicketSyncNotifyService` 6 处 `await _request_feishu_json_async(...).get("data")` 少括号（先对协程对象取 .get，必抛 AttributeError 被吞），异步链路邮箱→飞书 open_id 全部失败，手动群消息 @ 变量渲染为空；定时催办走同步版方法不受影响（因此每天正常）。补括号修复 6 处；顺带修复群推送圈人规则链路取不到 status_name（条件含 status_name 的规则永不命中）与"规则命中但 open_id 全失败不回退四角色"两处缺陷；dev 配置圈人规则邮箱笔误 .cmom→.com 已修正。详见：[群推送await修复](2026-10-09-group-push-await-fix.md)，用户说明：[工单同步自动化](../ticket-sync-automation.md)。
+## 2026-10-08
+- 工单通知圈人规则：群推送 @ 指定人 + 催办按条件圈收件人。详见：[工单通知圈人规则：群推送 @ 指定人 + 催办按条件圈收件人](2026-10-08-ticket-mention-rule.md)。
+- 前端依赖修复：rollup peer 缺失导致 Jenkins 构建失败 + 死依赖清理。详见：[前端依赖修复：rollup peer 缺失导致 Jenkins 构建失败 + 死依赖清理](2026-10-08-web-rollup-peer-lock-fix.md)。
 
+## 2026-10-07
+- 移动端App新增相似工单与日志查看。详见：[移动端App新增相似工单与日志查看](2026-10-07-app-similar-tickets-and-log-viewer.md)。
+- 移动端：登录页返回修复与服务编辑。详见：[移动端：登录页返回修复与服务编辑](2026-10-07-mobile-login-back-and-server-edit.md)。
+- 工单基础信息群推送与 AI/日志状态解耦、日志拉取失败收敛。详见：[工单基础信息群推送与 AI/日志状态解耦、日志拉取失败收敛](2026-10-07-ticket-group-push-decouple-ai-and-log-pull-convergence.md)。
+- 相似工单向量自动刷新机制补全。详见：[相似工单向量自动刷新机制补全](2026-10-07-ticket-similar-vector-auto-refresh.md)。
+
+## 2026-10-06
+- 二次认证（2FA）功能上线。详见：[二次认证（2FA）功能上线](2026-10-06-two-factor-auth.md)。
+
+## 2026-10-05
+- 工单人员解析显示名与邮箱补齐幂等修复。详见：[工单人员解析显示名与邮箱补齐幂等修复](2026-10-05-ticket-person-display-name-and-email-enrich-idempotency.md)。
+
+## 2026-10-03
+- /04 移动端App第一版（工单查看与处理）。详见：[/04 移动端App第一版（工单查看与处理）](2026-10-03-mobile-app-v1.md)。
+- pytest 存量失败测试修复（仅测试脚本，不动业务代码）。详见：[pytest 存量失败测试修复（仅测试脚本，不动业务代码）](2026-10-03-pytest-legacy-failures-testonly-fixes.md)。
+- 工单描述翻译存储口径收敛（description 只存原文）。详见：[工单描述翻译存储口径收敛（description 只存原文）](2026-10-03-ticket-description-translation-storage-normalization.md)。
+
+## 2026-10-02
+- 会话连接占用治理、SFTP 事件循环阻塞修复与翻译链路异步化。详见：[会话连接占用治理、SFTP 事件循环阻塞修复与翻译链路异步化](2026-10-02-session-hold-external-io-fixes-and-translate-async.md)。
 
 ## 2026-09-30
+- Worker 运行时参数与失败错误透出。详见：[Worker 运行时参数与失败错误透出](2026-09-30-ai-worker-runtime-config-and-error-detail.md)。
+- dev 环境完整验证：aiomysql×OceanBase 真实库闭环。详见：[dev 环境完整验证：aiomysql×OceanBase 真实库闭环](2026-09-30-async-migration-dev-oceanbase-verification.md)。
+- 后端异步化批10：AI Provider 管理域反向双态（httpx.AsyncClient 收口）。详见：[后端异步化批10：AI Provider 管理域反向双态（httpx.AsyncClient 收口）](2026-09-30-async-migration-phase3c4-batch10.md)。
+- 后端异步化批11：AI 解读与通知外发桥接拆除（sync_notify 域零线程桥接）。详见：[后端异步化批11：AI 解读与通知外发桥接拆除（sync_notify 域零线程桥接）](2026-09-30-async-migration-phase3c4-batch11.md)。
+- 工单 AI 分析全链异步化（阶段3c-4 批12）。详见：[工单 AI 分析全链异步化（阶段3c-4 批12）](2026-09-30-async-migration-phase3c4-batch12.md)。
+- 轻量AI测试工作台全链异步化（阶段3c-4 批13）。详见：[轻量AI测试工作台全链异步化（阶段3c-4 批13）](2026-09-30-async-migration-phase3c4-batch13.md)。
+- embedding写链路与Excel导入全链异步化（阶段3c-4 批14）。详见：[embedding写链路与Excel导入全链异步化（阶段3c-4 批14）](2026-09-30-async-migration-phase3c4-batch14.md)。
+- metrics采集配置全链直await+hrm用例hook脚本线程池化（阶段3c-4 批15）。详见：[metrics采集配置全链直await+hrm用例hook脚本线程池化（阶段3c-4 批15）](2026-09-30-async-migration-phase3c4-batch15.md)。
+- 工单协同链路异步化+修复快照接口故障（阶段3c-4 批16）。详见：[工单协同链路异步化+修复快照接口故障（阶段3c-4 批16）](2026-09-30-async-migration-phase3c4-batch16.md)。
+- hrm模块通用提示词全链异步化+案例状态确认接口优化（阶段3c-4 批17）。详见：[hrm模块通用提示词全链异步化+案例状态确认接口优化（阶段3c-4 批17）](2026-09-30-async-migration-phase3c4-batch17.md)。
+- 异步化阶段3c-4 批3：工单统计全链路。详见：[异步化阶段3c-4 批3：工单统计全链路](2026-09-30-async-migration-phase3c4-batch3.md)。
+- 异步化阶段3c-4 批4：工单读取/相似检索与 embedding 查询链。详见：[异步化阶段3c-4 批4：工单读取/相似检索与 embedding 查询链](2026-09-30-async-migration-phase3c4-batch4.md)。
+- 阶段3c-4批5：工单同步配置与交付链异步化。详见：[阶段3c-4批5：工单同步配置与交付链异步化](2026-09-30-async-migration-phase3c4-batch5.md)。
+- 阶段3c-4批6：飞书开放平台外发核心层与同步页查询接口异步化。详见：[阶段3c-4批6：飞书开放平台外发核心层与同步页查询接口异步化](2026-09-30-async-migration-phase3c4-batch6.md)。
+- 阶段3c-4批7：人员催办通知全链异步化。详见：[阶段3c-4批7：人员催办通知全链异步化](2026-09-30-async-migration-phase3c4-batch7.md)。
+- 阶段3c-4批8：工单日报与群消息推送全链异步化。详见：[阶段3c-4批8：工单日报与群消息推送全链异步化](2026-09-30-async-migration-phase3c4-batch8.md)。
+- 异步化批9：工单日志拉取接口层异步化。详见：[异步化批9：工单日志拉取接口层异步化](2026-09-30-async-migration-phase3c4-batch9.md)。
+- 飞书消息回调全异步化+外部工单同步架构定论（阶段5）。详见：[飞书消息回调全异步化+外部工单同步架构定论（阶段5）](2026-09-30-async-migration-phase5-feishu-webhook.md)。
+- 异步化改造收官：全局清理死代码（阶段6）。详见：[异步化改造收官：全局清理死代码（阶段6）](2026-09-30-async-migration-phase6-cleanup.md)。
+- 登录密码校验告警修复：移除 passlib 改用 bcrypt 直连。详见：[登录密码校验告警修复：移除 passlib 改用 bcrypt 直连](2026-09-30-passlib-bcrypt-compat-fix.md)。
+- prod 环境两处异步化遗留异常修复：定时任务会话误用与手动翻译会话穿透。详见：[prod 环境两处异步化遗留异常修复：定时任务会话误用与手动翻译会话穿透](2026-09-30-prod-async-session-misuse-fixes.md)。
+- 工单列表异步懒加载崩溃与外部同步链路三处修复。详见：[工单列表异步懒加载崩溃与外部同步链路三处修复](2026-09-30-ticket-async-greenlet-sync-chain-fixes.md)。
+
 - 客户端 Agent 启动自动连接：client_new 新增 `auto_connect` 配置（默认关闭）与「连接设置」弹窗开关，开启后客户端启动即自动连接所选服务器，无人值守远程机覆盖更新重启后无需有人点页面；新增 `--agent-auto-connect on|off` 命令行参数（不打开界面直接改写开关后退出，结果落日志），支持远程终端运维链路：杀旧进程 → 覆盖文件（保留 storage/）→ 计划任务启动 → 日志确认自动连接。详见：[客户端Agent启动自动连接与命令行开关](2026-09-30-client-agent-auto-connect.md)，用户说明：[Agent连接使用说明](../client/agent.md)。
 - 下线 AI Provider 本机 CLI 原生遥测：CLI 自身 OTEL SDK 的批量导出会在可观测平台按 POST 拆成多行 trace 并重复计数 Token（任务粒度上报已由 Agent 侧任务级 span 承担）；删除 Provider 的"CLI原生遥测"开关（前端表单项、后端 VO/实体/服务、数据库列清理脚本 `server/sql/20260922_ai_provider_drop_observability_cli.sql`），client_new 移除 Codex `[otel]` 托管段写入与 Claude Code OTEL 环境注入，改为重试旧工作区时自动清除残留遥测配置；任务级上报超时 5s 放宽到 15s。详见：[CLI原生遥测下线](2026-09-30-cli-native-telemetry-offline.md)，用户说明：[AI Provider 管理说明](../ai_provider_management.md)。
+## 2026-09-29
+- 后端异步化改造（阶段1+2）。详见：[后端异步化改造（阶段1+2）](2026-09-29-async-migration-phase1-2.md)。
+- 后端异步化改造（阶段3a：系统管理简单子域）。详见：[后端异步化改造（阶段3a：系统管理简单子域）](2026-09-29-async-migration-phase3a.md)。
+- 后端异步化改造（阶段3b：用户/角色/部门/菜单与鉴权链）。详见：[后端异步化改造（阶段3b：用户/角色/部门/菜单与鉴权链）](2026-09-29-async-migration-phase3b.md)。
+- 异步化阶段3c-2：credential 域全链路异步化。详见：[异步化阶段3c-2：credential 域全链路异步化](2026-09-29-async-migration-phase3c2.md)。
+- 异步化阶段3c-3：configuration_task 域全链路异步化。详见：[异步化阶段3c-3：configuration_task 域全链路异步化](2026-09-29-async-migration-phase3c3.md)。
+- 异步化阶段3c-4批1：ticket issue/version/release 核心子域异步化。详见：[异步化阶段3c-4批1：ticket issue/version/release 核心子域异步化](2026-09-29-async-migration-phase3c4-batch1.md)。
+- 异步化阶段3c-4 批2：工单 CRUD 全链路。详见：[异步化阶段3c-4 批2：工单 CRUD 全链路](2026-09-29-async-migration-phase3c4-batch2.md)。
+- 异步化阶段4：unidata 整域 + 飞书推送收口。详见：[异步化阶段4：unidata 整域 + 飞书推送收口](2026-09-29-async-migration-phase4.md)。
+- 工单AI分析 Claude 执行器连接被拒修复（CLAUDE_CONFIG_DIR 隔离 + BASE_URL 归一化 + resume 适配）。详见：[工单AI分析 Claude 执行器连接被拒修复（CLAUDE_CONFIG_DIR 隔离 + BASE_URL 归一化 + resume 适配）](2026-09-29-ticket-ai-claude-worker-claude-config-dir-isolation.md)。
+
+## 2026-09-24
+- AI 分析连接中断误判失败修复（418→5009）与客户端独立心跳。详见：[AI 分析连接中断误判失败修复（418→5009）与客户端独立心跳](2026-09-24-ticket-ai-agent-connection-lost-5009-fix.md)。
 
 ## 2026-09-23
+- mitmproxy 复制 cURL 报错修复与切页保留流量。详见：[mitmproxy 复制 cURL 报错修复与切页保留流量](2026-09-23-client-mitm-curl-fix-and-page-session.md)。
+- mitmproxy 页面初始化 ReferenceError 修复。详见：[mitmproxy 页面初始化 ReferenceError 修复](2026-09-23-client-mitm-tdz-resize-col-keys-fix.md)。
+- POS/SQLite 页面切页保留数据（对齐 mitm 会话化模式）。详见：[POS/SQLite 页面切页保留数据（对齐 mitm 会话化模式）](2026-09-23-client-pos-sqlite-page-session.md)。
+- 客户端 POS 启动链路修复与配置目录锚定。详见：[客户端 POS 启动链路修复与配置目录锚定](2026-09-23-client-pos-start-and-config-dir-fix.md)。
+
 - mitmproxy 详情区滚动位置重置修复：选中抓包记录后在详情区滚动查看时，其他流量的更新事件会无条件重绘详情区导致滚动条回顶（数据没变、阅读位置丢失）；修复为详情区仅在被更新的正是当前选中流量时才重绘（如选中请求刚拿到响应、断点状态变化），其他流量只刷列表；重绘时按「流量id+标签页」保持滚动位置，切换选中行或标签页仍回到顶部。后端无改动。详见：[mitmproxy详情区滚动位置重置修复](2026-09-23-client-mitm-detail-scroll-reset-fix.md)，用户说明：[抓包与Mock使用说明](../client/mitm-proxy.md)。
 - Mock 响应头透传修复：客户端 mitmproxy 在 Mock 命中后重建响应时只保留 Content-Type，导致 Mock 服务端的命中标记头 `mockId`（`规则id_响应id`）与用户在响应头模板中配置的全部自定义头（业务 token 头、多条 `Set-Cookie` 等）无法到达被测应用，出现"直连 Mock 正常、走客户端代理异常"且无法从应用侧定位命中规则；修复为按 `multi_items()` 全量透传（保留重复头），仅剔除 `Content-Length`（自动重算）、`Content-Encoding`（探测已解压 body，保留压缩声明会解压失败）与 `Transfer-Encoding/Connection/Keep-Alive` 逐跳头，头键值按 utf-8 显式编码（`Response.make` 元组入参不自动转 bytes）。Mock 未命中/超时放行/断点链路不受影响，Mock 服务端无改动。详见：[Mock响应头透传修复](2026-09-23-client-mock-response-header-passthrough.md)，用户说明：[抓包与Mock使用说明](../client/mitm-proxy.md)。
-
 ## 2026-09-22
-- 日志拉取门店编号空间治理（生产 INC00002013662 排查产物）：来源门店编码（store_code/SAP 编号）与日志接口机构号（org_no）在弹窗回显与 hints 落库两处混用——回显值 333 被前端三字段 OR 跨列匹配改写到 sap_org_no=333 的仓库门店（org 550944）且无告警，未匹配的来源编码会被当 org_no 落入 hints 并可被直接提交；修复为提交字段只承载 org_no（匹配收窄 org_no-only、hints 匹配失败不写并清除旧映射、来源编码仅展示映射关系），提交前对匹配不到 org_no 的值二次确认以保留手输新店 org_no 的合法场景。详见：[门店编号空间治理](2026-09-22-log-pull-store-id-space-fix.md)，用户说明：[日志拉取使用说明](../ticket_log_pull.md)。
+- 配置任务文件上传录制与回放。详见：[配置任务文件上传录制与回放](2026-09-22-configuration-task-upload-recording.md)。
 
+- 日志拉取门店编号空间治理（生产 INC00002013662 排查产物）：来源门店编码（store_code/SAP 编号）与日志接口机构号（org_no）在弹窗回显与 hints 落库两处混用——回显值 333 被前端三字段 OR 跨列匹配改写到 sap_org_no=333 的仓库门店（org 550944）且无告警，未匹配的来源编码会被当 org_no 落入 hints 并可被直接提交；修复为提交字段只承载 org_no（匹配收窄 org_no-only、hints 匹配失败不写并清除旧映射、来源编码仅展示映射关系），提交前对匹配不到 org_no 的值二次确认以保留手输新店 org_no 的合法场景。详见：[门店编号空间治理](2026-09-22-log-pull-store-id-space-fix.md)，用户说明：[日志拉取使用说明](../ticket_log_pull.md)。
 ## 2026-09-21
 - 修复配置任务证据迁移在 MySQL/MariaDB 上为 `TEXT` 字段声明默认值导致的 1101 错误：改为先允许 NULL、回填空 JSON，再收紧为 NOT NULL；同时修正基线 SQL 中 `LONG BLOB DEFAULT NULL` 定义。
 - 配置任务阶段步骤选择体验优化：阶段编辑器将稳定 `stepId` 改为“步骤序号 · 动作 · 步骤名称”多选项，用户不再需要从 JSON 手工复制 ID；保存时按稳定 ID 自动生成兼容的 `stepIndexes`，并对历史缺失步骤保留异常提示。非草稿版本的阶段控件统一只读。
@@ -118,8 +224,11 @@ title: 更新历史
 - 统一凭证新增多步认证链（第二、三期）：支持"账密登录 → 提取一次性 ticket → TOTP → Set-Cookie"两步及以上全自动认证（登录链 `loginSteps` / 刷新链 `refreshSteps`），步骤间共享会话 Cookie、multipart 请求体、`url_query`/`regex` 提取加工、语义化步骤 id、条件步骤（兼容部分账号需要 OTP 的混合场景）、临时变量与凭证写回分离，任一步失败保留旧快照；编辑页新增多步认证链开关、步骤编辑器、流程预览与"测试登录/刷新流程"按钮（真实执行、不写回凭证）；新增 `POST /system/credentials/{id}/test-login-flow` 接口；需执行 `server/sql/20260917_credential_login_steps.sql`。旧单步登录/刷新配置行为不变。详见：[多步认证链](2026-09-17-credential-multi-step-login.md)，用户说明：[统一凭证管理](../credential_management.md)。
 
 ## 2026-09-15
-- 日志拉取管理页自动拉取记录整行错位修复：`ac45a758` 新增"拉取人"列时模板调用了未定义的 `getPullSourceSceneLabel`（实际导入名为 `getLogPullSourceSceneLabel`），自动拉取记录（`pullSource=automation`）渲染"拉取人"单元格 tooltip 分支时行渲染函数抛 TypeError，生产构建下该行"拉取人" `<td>` 被渲染为注释占位节点、后续单元格整体左移一格且文字重叠（人工记录走 `v-else` 分支不受影响）；修正函数名一行修复，已用真实构建产物+模拟后端复现并验证新版后端/旧版后端/旧版后端系统账号三种数据场景均正常。详见：[日志拉取管理列错位修复](2026-09-15-log-pull-record-column-shift-fix.md)，用户说明：[日志拉取使用说明](../ticket_log_pull.md)。
+- 桌面客户端 mitmproxy 流量列表单行显示。详见：[桌面客户端 mitmproxy 流量列表单行显示](2026-09-15-client-mitm-flow-list-nowrap.md)。
+- qtr-webui 子仓库瘦身：历史清理 + dist 发布流程改造。详见：[qtr-webui 子仓库瘦身：历史清理 + dist 发布流程改造](2026-09-15-qtr-webui-repo-slim.md)。
+- 新增工单详情页数据导出脚本（只读导出为 Markdown）。详见：[新增工单详情页数据导出脚本（只读导出为 Markdown）](2026-09-15-ticket-detail-export-md-script.md)。
 
+- 日志拉取管理页自动拉取记录整行错位修复：`ac45a758` 新增"拉取人"列时模板调用了未定义的 `getPullSourceSceneLabel`（实际导入名为 `getLogPullSourceSceneLabel`），自动拉取记录（`pullSource=automation`）渲染"拉取人"单元格 tooltip 分支时行渲染函数抛 TypeError，生产构建下该行"拉取人" `<td>` 被渲染为注释占位节点、后续单元格整体左移一格且文字重叠（人工记录走 `v-else` 分支不受影响）；修正函数名一行修复，已用真实构建产物+模拟后端复现并验证新版后端/旧版后端/旧版后端系统账号三种数据场景均正常。详见：[日志拉取管理列错位修复](2026-09-15-log-pull-record-column-shift-fix.md)，用户说明：[日志拉取使用说明](../ticket_log_pull.md)。
 ## 2026-09-14
 - 工单 AI 分析 Agent 断连治理（生产 INC00001967826 排查产物）：①AI 下发快速失败——提交时或排队期间 Agent 离线立即失败并明确提示，不再空转到 1 小时总超时；②服务端心跳判离线——改为按"最后收到消息时间"判定（2 分钟阈值），删除"有未完成请求跳过判定"，修复心跳时间被无条件刷新导致判定失效的缺陷；③客户端心跳看门狗——90 秒未收到服务端消息即主动断开自动重连，解决机器睡眠唤醒后连接已死但界面显示运行中且永不重连的问题；④执行中连接中断自动恢复——新增"恢复中（等待Agent补交）"任务状态，Agent 重连补交后由恢复扫描定时任务（60 秒，需执行种子 SQL 或在任务调度页创建）自动写回成功、不重复消耗 token，超恢复期限（任务超时+15 分钟）才置败通知；恢复期间可取消、不可重试。详见：[Agent断连治理](2026-09-14-ticket-ai-agent-connection-recovery.md)，用户说明：[工单深度AI分析说明](../ticket_ai_analysis.md)。
 - 桌面客户端 Agent 页「显示请求/响应日志」勾选状态回显修复：勾选状态早已通过 save_config 持久化到后端 show_logs（日志输出正常），但页面每次挂载时勾选框硬编码为不勾选、applyConfig 未回显，导致切换页面再切回显示未勾选而日志仍在输出；修复为 applyConfig 中用 config.show_logs 回显勾选状态（初始化/配置同步/服务器保存三条路径均覆盖）。详见：[Agent日志勾选状态修复](2026-09-14-client-new-agent-log-checkbox-state.md)，用户说明：[桌面客户端pywebview界面](../client/pywebview-ui.md)。
@@ -168,16 +277,24 @@ title: 更新历史
 - 相似工单检索内存优化与监控修复（背景：当日 12:31 生产 fastapi 进程被 cgroup 内存上限 OOM Kill 重启）：相似工单检索改为「精确信号预筛 + 分页扫描」，检索文本带错误码/Trace ID/Request ID 时先按信号索引筛候选再做向量比对（生产实测约 11 秒缩短到 0.2 秒内），无信号时按 500 条/页分页扫描并逐页释放，单次检索内存增量从约 30MB 降到 10MB 级；修复 cgroup v1 环境 OOM 计数恒为 0、Worker 进程任务指标被误标 `role=api`、服务重启后 AI 迟到结果缓存查询报错三个观测缺陷；新增 RSS 阈值触发的 tracemalloc 诊断快照并支持页面可视化配置（系统监控 → 资源采集服务 → 内存诊断快照，保存后约 5 秒全进程热生效，环境变量保留为回退来源），用于归因进程内存阶跃。详见：[相似工单检索内存优化与监控修复](2026-09-07-ticket-similarity-scan-memory-optimization.md)。
 - 日志版本号提取正则收紧并支持可视化配置：日志拉取链路原先用宽松硬编码正则提取版本号，导致 `launcher_version:1.0.6.8`（启动器版本）被误提取为工单版本、`OpenGL parsed version: 4` 也有误提取风险；现默认正则锚定 `ms_h/ms_l/ls_h/ls_l` 特征行只取 `x.y.z` 起步版本号，且正则列表改为可在「同步自动化 → 来源与拉取 → 存储与资源限制」卡片可视化维护（JSON 数组），配置为空或非法时自动回退内置默认；工单标题/描述文本提取同样收紧（排除带前缀字段与单数字片段）。详见：[日志版本提取正则收紧与可配置](2026-09-07-log-version-extract-pattern-config.md)。
 
+## 2026-09-07
+- 修复 AI 分析完成后自动群推送被错误场景拦截。详见：[修复 AI 分析完成后自动群推送被错误场景拦截](2026-09-07-ai-finalize-group-push-scene-fix.md)。
+- AI 分析结果回帖工单群话题（aiResultFollowUp）。详见：[AI 分析结果回帖工单群话题（aiResultFollowUp）](2026-09-07-ai-result-thread-reply.md)。
+
 ## 2026-09-06
 - 资源采集通道配置轮询缺失修复：页面已启用采集服务但 Grafana/VictoriaMetrics 仍查不到 memory_pressure 等任何指标，根因是采集线程的通道配置注入方法（replace_profiles）没有任何周期调用方，配置从未进入采集线程，采集节拍全部空转；现采集线程启动时注入配置加载回调并每 5 秒自轮询数据库配置热生效（首轮立即加载），数据库异常时保留现有通道继续推送；修复后无需重启，页面"采集线程运行状态"的 activeProfileIds 可确认配置已加载。详见：[资源采集通道配置轮询缺失修复](2026-09-06-metrics-collector-profile-polling-fix.md)。
 - 资源指标 role 标签分层修复：机器/容器级指标（cpu、memory、cgroup）被三个进程各推一条带 role 的序列导致聚合三倍虚高，扩展指标上线前进程序列缺失 role 导致三进程互相覆盖曲线锯齿跳变；现按指标归属分层——机器/容器级强制剥离 role，进程/任务级强制携带 role；历史数据约 2026-08-27 前标签形态不同，长期对比需剔除。详见：[资源指标role标签分层修复](2026-09-06-metrics-role-label-layering-fix.md)。
 - 资源采集服务可视化配置：指标推送配置从 .env 环境配置迁移到数据库并提供「系统监控 → 资源采集服务」管理页面，支持添加多个采集服务（多推送通道）、随时启停（5 秒内热生效无需重启）、设置推送间隔/批次/超时/标签/认证（密码加密存储），可查看最近推送状态与失败次数及各进程采集线程运行状态；原 VM_URL/VM_USER/VM_PASSWORD/VM_JOB/VM_INSTANCE/VM_MERCHANT/QTR_METRICS_EXTENDED_ENABLED 环境配置失效，升级后需在页面新建并启用采集服务否则指标停止推送；采集线程重构为多通道模型，采集/推送异常全部隔离不影响主业务。详见：[资源采集服务可视化配置](2026-09-06-metrics-collector-ui.md)。
 - 统一凭证编辑语义修正与自动刷新可见性：默认登录模板仅在新增凭证时自动填入（编辑不再被反复填回），登录接口新增"恢复默认模板"按钮；已保存敏感字段清空保存即从凭证中删除（原为留空保留旧值）；凭证列表新增"自动刷新"与"最近刷新"列；定时刷新跳过原因细分并对未开启自动刷新的 HTTP 凭证每天记录一条提醒审计；编辑页新增"到期时间"字段；刷新服务删除重复定义方法与死代码。UAT 凭证过期根因：自动刷新开关未开启被定时任务静默跳过（任务本身正常），三个 UAT 凭证已开启自动刷新（间隔 7200 秒）。详见：[凭证编辑语义与自动刷新可见性](2026-09-06-credential-edit-semantics-and-auto-refresh-visibility.md)。
 
+## 2026-09-05
+- supervisor 纳入 uv 依赖管理，修复 start.sh apt 404 启动失败。详见：[supervisor 纳入 uv 依赖管理，修复 start.sh apt 404 启动失败](2026-09-05-start-sh-supervisor-uv-install.md)。
+
 ## 2026-09-04
+- 工单同步配置页面按入库执行顺序重组。详见：[工单同步配置页面按入库执行顺序重组](2026-09-04-sync-automation-page-reorg.md)。
+
 - 客户端 Agent 连接卡死修复：点击"连接服务器"后页面卡住直到连接成败，根因是 UI 线程同步执行重型模块首次导入（约 1.5 秒，含 playwright/pyautogui/cv2）与 MAC 解析；现改为点击后按钮立即置灰进入"连接中"，导入与 MAC 解析全部移入后台线程，页面全程可响应；连接准备阶段可随时点"停止"取消，失败后按钮恢复可点。详见：[Agent 连接非阻塞修复](2026-09-04-client-agent-connect-nonblocking.md)。
 - 工单AI分析重试复用缓存修复：重试新建的审计记录来源引用从系统工单ID统一为业务工单号（与首次创建同口径）；Agent 命中本地缓存结果直接回传时，服务端识别后不再把恢复出的历史 token 重复计入本次任务与审计（每次真实调用只对应一份 token 记录），任务状态明确提示"复用 Agent 缓存结果"。服务端重启即生效，旧版 Agent 由兜底识别兼容。详见：[重试复用缓存来源引用与Token修复](2026-09-04-ticket-ai-retry-cache-reuse-source-ref-and-token.md)。
-
 ## 2026-09-03
 - 工单模块映射大小写回归修复：8/28 起新入库工单 module_id/module_code 全部为空，根因是 8/27 关键字归一化统一小写后，模块映射匹配的工单文本未同步小写导致映射永远无法命中（手动多维表格拉取只是触发面）；现已修复并补回归测试，同日已执行模块映射修复脚本回填 1045 条存量工单，剩余约 725 条需补齐映射配置后重跑。详见：[工单模块映射大小写回归修复](2026-09-03-ticket-module-mapping-case-fix.md)。
 - 工单AI分析结果schema清洗与失败崩溃修复：部分模型未被 Codex 输出 schema 真实约束，会在结果中附加额外字段或把证据写成对象导致校验失败；现于校验前做保守清洗（剔除额外字段、证据对象转字符串），清洗动作留日志可审计；同时修复结果无效分支的变量先使用后赋值崩溃（此前会掩盖真实失败原因）。需更新重启 Agent 生效。详见：[AI分析结果schema清洗与崩溃修复](2026-09-03-ticket-ai-schema-sanitize-and-unbound-fix.md)。
@@ -198,42 +315,41 @@ title: 更新历史
 - 日志拉取列表操作按钮改为常显：工单详情页的重新拉取按钮、管理页的资源曲线和重新拉取按钮不再依赖行悬浮；管理页操作列扩宽至 270px，避免右侧操作按钮被截断或溢出。详见：[日志拉取记录管理页操作列](2026-09-01-ticket-log-pull-action-column.md)、[工单详情日志拉取 Tab 操作列](2026-09-01-ticket-detail-log-pull-action-column.md)。
 - 日志内存分析全面升级：扫描引擎复用 rg 搜索管道（保留降级与保护），数据点携带行号/epoch 并增加解析统计；弹窗内容区可滚动、内存面板可最小化、点日志行自动最小化；图表与日志双向联动（点曲线跳日志行、点日志行画标记线）；日志拉取记录管理页新增"曲线"独立入口（曲线+数据点列表，点击跳日志）。详见：[内存分析升级与双向联动](2026-09-01-ticket-log-resource-curve-linkage.md)。同日追加图表-日志分栏布局（宽屏左右/窄屏上下，拖拽调比例，联动不再折叠图表）。
 
-
 - 日志查看器内存分析体验修复：解析完成后进度条定格 100% 并显示成功图标与总耗时提示（约 1.5 秒后切换图表）；扫描性能优化新增 `Process cpu` 字节锚点预过滤，跳过无关行的解码与正则匹配。详见：[完成态图标与扫描性能优化](2026-09-01-ticket-log-viewer-memory-progress-and-scan-perf.md)。
 
 ## 2026-08-31
+- 工单AI分析结果未转义引号修复。详见：[工单AI分析结果未转义引号修复](2026-08-31-ticket-ai-analysis-unescaped-quote-fix.md)。
 
 - 新增轻量AI测试工作台：支持选择工单、Provider/模型和提示词（可临时编辑），对信息提取、分类统计、翻译、标题总结、知识提炼五类任务试运行；展示模型原始输出、归一化结果、机台校验告警、Token 用量和耗时，不回写工单数据。详见：[轻量AI测试工作台](../ticket_ai_test.md)、[更新说明](2026-08-31-ticket-ai-test-workbench.md)。
 - 修复相似工单向量刷新报"Column 'quality_status' cannot be null"的问题：向量刷新构造记录时未显式赋值非空列质量状态，导致已有向量的刷新（详情页相似工单、消息面板、案例索引、向量重建等）全部失败；现已在构造处显式赋值并新增回归用例，存量数据无需修复，建议执行一次全量向量重建统一到新文本方案。详见：[相似工单向量刷新quality_status非空约束报错修复](2026-08-31-ticket-similarity-quality-status-fix.md)。
 - 修复工单AI提取参数回填日志拉取提示快照：延后处理阶段AI提取出的门店、POS/SCO和日志日期现在会同步写入 `log_pull_hints`，详情页手动拉日志弹窗能正确回填日期和机台（INC00001904725场景）。手动拉取过的参数继续通过最新拉取记录回显，用户实际操作优先。详见：[工单AI提取参数回填日志拉取提示快照修复](2026-08-31-ticket-ai-extract-hints-backfill.md)。
 - 修复工单AI参数提取机台编号覆盖逻辑：模型正确提取的POS/SCO编号不再被原文正则第一个匹配无条件覆盖（INC00001899231中模型返回24被POS#05覆盖为5导致错误拉取日志）；归一化改为模型结果优先，原文候选仅在模型值无效、模型遗漏或原文唯一候选冲突时兜底纠正，多候选冲突时保留模型值并告警。详见：[工单AI参数提取机台编号覆盖逻辑修复](2026-08-31-ticket-ai-extract-machine-no-override-fix.md)。
-
 ## 2026-08-30
 
 - 修复工单概览"最新AI结论"卡片摘要、根因、解决方案恒为空的问题（任务摘要序列化键名不匹配）。详见：[工单概览AI结论显示为空修复](2026-08-30-ticket-ai-summary-conclusion-fix.md)。
 - 工单详情 Tab 职责收敛：将「协同/AI」更名为「AI分析」，隐藏角色、类型和发起AI开关，保留版本、Agent、Provider、模型及附件 JSON 配置并改为紧凑配置区；追问仍自动触发 AI，快照、知识库、任务历史统一为结果操作区。评论 Tab 保持普通评论且不触发 AI，仅优化编辑器、消息块和提交反馈。详见：[工单详情 AI分析与评论区布局优化](2026-08-30-ticket-detail-ai-followup-layout.md)。
 
 ## 2026-08-29
+- 日志拉取门店配置支持环境隔离。详见：[日志拉取门店配置支持环境隔离](2026-08-29-log-pull-store-config-environment.md)。
 
 - 协同/AI 标签页简化：移除独立“发起AI分析”按钮（提交消息即自动发起分析），任务历史按钮移入表单首行，版本/Agent、Provider/模型同行排列，附件 JSON 默认收起；消息流只展示 AI 分析相关消息，AI 结果 JSON 改为“详情”弹窗查看。详见：[协同/AI 标签页简化调整](2026-08-29-collab-tab-simplify.md)。
 - 问题实例详情页绑定工单列表的状态列、独立工单详情页顶部状态由显示状态编码改为显示状态名称（含自定义工作流状态名），标签颜色与工单列表页一致。详见：[工单状态展示为状态名称](2026-08-29-ticket-status-name-display.md)。
 - 独立工单详情页顶部新增「关联问题实例」按钮，支持在详情页内搜索并归因到指定问题实例，已归属时支持换绑（需二次确认）。详见：[独立工单详情页支持关联问题实例](2026-08-29-ticket-detail-issue-bind.md)。
 - 工单详情弹窗概览 tab 相似工单由展示 3 条调整为 5 条；协同/AI tab 移除相似工单卡片，候选查看与归因操作统一收敛到概览 tab。详见：[工单详情页相似工单展示调整](2026-08-29-ticket-detail-similar-ticket-display.md)。
-
 ## 2026-08-28
+- 工单AI分析结果校验修复。详见：[工单AI分析结果校验修复](2026-08-28-ticket-ai-analysis-schema-validate-fix.md)。
 
 - 日志拉取管理列表的「关联工单」列支持点击跳转工单详情，新标签页打开；无关联工单的记录保持原展示。详见：[日志拉取记录支持跳转工单详情](2026-08-28-ticket-log-pull-ticket-link.md)。
 - 修复日志查看弹窗关闭后再次打开重复发起下载的问题；详情页和日志拉取记录管理页复用同一记录的准备任务，并在列表恢复环形下载进度。详见：[工单日志查看准备进度复用](2026-08-28-ticket-log-viewer-prepare-progress.md)。
-
 ## 2026-08-27
+- 工单导出功能。详见：[工单导出功能](2026-08-27-ticket-export.md)。
 
 - 工单链路内存泄漏治理：修复 Agent 分片注册表泄漏，日志拉取与 AI 分析大字段改为延迟加载和超长裁剪，部署层注入 `MALLOC_ARENA_MAX=2` 缓解堆碎片；接口契约不变。详见：[工单链路内存泄漏治理](2026-08-27-ticket-memory-leak-fixes.md)。
 - 工单 AI 历史、工单概览和 AI 执行审计新增 Token 用量展示，支持查看输入 Token、输出 Token、总 Token，以及单工单维度的累计汇总。详见：[工单 AI Token 用量记录与展示](2026-08-27-ticket-ai-token-usage.md)。
-
 ## 2026-08-26
 
 - 补充工单 AI 分析 Worker 提示词约束，明确禁止用 shell/PowerShell heredoc 自行写结果文件，要求直接输出最终 JSON，降低 Windows 下 `<<`/heredoc 语法误触发概率。
-- 修复工单 AI 分析通过本机 Agent 网关回收结果时，服务端对 `HandleResponse` 误用 `model_validate_json` 导致任务被错误标记为失败，页面只看到 `Cannot check isinstance when validating from json`；现在改为先解析传输 JSON，再按 Python 对象校验，并保留 Agent 返回的真实失败信息。详见：[工单 AI Agent 响应 JSON 校验修复](2026-08-26-ticket-ai-agent-response-json-fix.md)。
+- 修复工单 AI 分析通过本机 Agent 网关回收结果时，服务端对 `HandleResponse` 误用 `model_validate_json` 导致任务被错误标记为失败，页面只看到 `Cannot check isinstance when validating from json`；现在改为先解析传输 JSON，再按 Python 对象校验，并保留 Agent 返回的真实失败信息。（详细修复记录已归档）。
 - 修复工单 AI 分析在 Agent 无活动任务时仍被历史陈旧队列头阻塞的问题；服务端现在会按排队租约、终态和总超时自动清理失效队列头，并减少排队阶段的大请求内存占用。详见：[工单 AI Agent 队列陈旧请求自动恢复](2026-08-26-ticket-ai-agent-queue-stale-recovery.md)。
 - 修复工单自动拉日志在相同拉取参数已成功时仍重复提交的问题；自动化现在会直接复用已有成功日志记录。
 - 修复只开启自动 AI 或命中历史成功日志时，未重新拉日志也无法继续自动分析的问题；系统会复用最近成功日志继续版本回填和自动 AI。
@@ -245,6 +361,19 @@ title: 更新历史
 - 修复工单 AI 分析结果回写失败后任务长期停留在“执行中”的问题；超长建议负责人字段按快照列长度安全截断，并在异常时先回滚事务再写入失败终态。
 - 新增工单 AI Agent 并发配置 `Agent 并发数`，自动 AI 通过 FastAPI 内部网关跨进程派发，超过上限的请求进入 Redis 队列等待。
 - 修复工单 AI 分析选择 Claude Code/Codex Provider 后仍使用旧 `workerEnv` 或任务工作区配置的问题，Provider 核心连接配置现在会覆盖旧值。详见：[工单 AI 分析 Provider 下发修复](2026-08-25-ticket-ai-provider-override.md)。
+
+## 2026-08-17
+- 修复工单 AI 历史任务恢复导致服务启动失败。详见：[修复工单 AI 历史任务恢复导致服务启动失败](2026-08-17-ticket-ai-startup-recovery.md)。
+
+## 2026-08-14
+- 新增工单模块映射与修复脚本。详见：[新增工单模块映射与修复脚本](2026-08-14-ticket-module-mapping-script.md)。
+
+## 2026-08-13
+- 日志拉取配置合并与并发数生效。详见：[日志拉取配置合并与并发数生效](2026-08-13-log-pull-config-merge.md)。
+
+## 2026-08-11
+- 日志拉取轮询改后台任务查询 + 停止功能落地。详见：[日志拉取轮询改后台任务查询 + 停止功能落地](2026-08-11-log-pull-background-scan.md)。
+- 日志拉取停止功能与并发配置。详见：[日志拉取停止功能与并发配置](2026-08-11-log-pull-stop.md)。
 
 ## 2026-08 月（8 天，23 项变更）
 
@@ -259,31 +388,26 @@ title: 更新历史
 - Prometheus/VictoriaMetrics 使用低基数标签，具体任务 ID 通过日志关联；补充运维说明和诊断测试。
 - 详见：[内存增长监控接入](2026-08-25-memory-growth-monitoring.md)。
 
-
 ### 工单详情页翻译内容显示修复
 - 修复工单详情页翻译区域有时显示"原文 + 【AI翻译】标记 + 译文"拼接内容的问题。
 - 后端 `ai_translation` 字段去掉了危险的 `translated_description` fallback，确保只存储纯译文。
 - 前端两个详情组件的 `detailAiTranslation` 增加防御性 `【AI翻译】` 标记剥离逻辑；`TicketDetailView.vue` 的 `detailOriginalDescription` 补齐分割处理。
 - 详见：[工单详情页翻译内容显示修复](2026-08-24-ticket-translation-display-fix.md)。
 
-
 ### 问题实例详情查询回归修复
 - 恢复问题实例按 `issue_id` 查询绑定工单的 DAO 方法，修复详情、编辑和绑定区域报 `TicketIssueDao has no attribute list_tickets_by_issue_id` 的问题。
 - 详见：[问题实例详情查询回归修复](2026-08-21-ticket-issue-dao-regression.md)。
-
 
 ### 问题实例新增可选字段校验修复
 - 修复问题实例新增时未选择负责人，空字符串 `ownerId` 触发整数参数校验错误的问题。
 - 后端归一化可选整数空值，前端提交前过滤空的可选字段。
 - 详见：[问题实例新增可选字段校验修复](2026-08-21-ticket-issue-create-optional-fields.md)。
 
-
 ### 工单问题实例关联增强
 - 问题实例绑定工单改为按业务工单号/标题搜索，首张工单不再展示内部 ID。
 - 工单详情新增直接关联或更换已有问题实例，工单列表新增当前页多选批量关联问题。
 - 批量归因默认不覆盖已有问题归属，服务端全量校验并在事务中更新；问题详情绑定工单展示四类版本信息。
 - 详见：[工单问题实例关联增强](2026-08-21-ticket-issue-association.md)。
-
 
 ### 工单模块通用提示词
 - 新增 HRM「模块通用提示词」管理入口，按 `module_code` 跨项目复用 AI 分析说明，同时保留各项目模块的专属说明。

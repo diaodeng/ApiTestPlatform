@@ -15,20 +15,32 @@ const PINNED_DOCS = [
     'about_forward.md',
     'web_case_use.md',
     'ticket-sync-automation.md',
-    'develop.md'
+    'job_tasks.md',
+    'client/mitm-proxy.md',
+    'client/agent.md'
 ]
 
+// 分类规则：按「目录前缀精确归类 → 文件名/标题整词匹配」两级判定。
+// 注意：
+// - 目录前缀优先于关键词，避免 client/、ticket/ 等子目录文档被标题关键词误分。
+// - 关键词匹配使用整词（前后为边界），修复 detail/mail 等词内含 "ai" 子串导致的误判。
 const CATEGORY_RULES = [
-    { category: '首页与入门', keywords: ['home', 'use_guide', 'develop', 'server_startup'] },
-    { category: '接口测试基础', keywords: ['case_config', 'run', 'configs', 'hooks', 'assert', 'web_case_use', 'about_jobs', 'about_forward'] },
+    { category: '首页与入门', keywords: ['home', 'use_guide', 'use guide', '简介', '入门'] },
+    { category: '接口测试基础', keywords: ['case_config', 'case config', 'run', 'configs', 'hooks', 'assert', 'web_case_use', 'web case', 'about_jobs', 'about job', 'about_forward', 'about forward', '用例配置', '定时任务', '转发'] },
     { category: '工单同步与多维表格', keywords: ['sync', 'bitable', 'pull', 'external', '多维', '同步', '拉取'] },
-    { category: '工单日志与分析', keywords: ['log', '日志', 'analysis', '分析'] },
-    { category: 'AI 与智能配置', keywords: ['ai', 'provider', 'prompt', 'translate', 'classification', 'classify', '智能', '分类', '翻译'] },
-    { category: '通知提醒与消息', keywords: ['notify', 'reminder', 'message', 'mention', 'group', '通知', '提醒', '消息'] },
-    { category: '业务说明', keywords: ['ticket', 'workflow', 'status', 'topic', 'statistics', 'module', 'store', '工单', '流程', '统计', 'mobile_app', '移动端app'] },
-    { category: '配置说明', keywords: ['config', 'apikey', 'setup', 'env', '配置'] },
-    { category: '更新记录', keywords: ['update_history', 'updates', 'changelog'] }
+    { category: '工单日志与分析', keywords: ['log_center', 'log center', 'log_viewer', 'log viewer', 'log_pull', 'log pull', 'ai_analysis', 'ai analysis', '日志中心', '日志查看', '日志拉取', '深度 ai 分析', '内存监控', '内存增长'] },
+    { category: 'AI 与智能配置', keywords: ['ai', 'provider', 'prompt', 'translate', 'translation', '翻译', '轻量ai'] },
+    { category: '通知提醒与消息', keywords: ['notify', 'notification', 'reminder', 'mention', '通知', '提醒', '消息'] },
+    { category: '桌面客户端', keywords: ['agent', 'mitm', 'pos', 'plugin', 'pywebview', '抓包', '客户端'] },
+    { category: '业务说明', keywords: ['ticket', 'workflow', 'statistics', 'store', '工单', '统计', '门店', '移动端', 'mobile'] },
+    { category: '配置说明', keywords: ['config', 'apikey', 'api key', 'setup', 'credential', '凭证', 'two_factor', '二次认证', '2fa', 'unidata', 'configuration_task', 'configuration task', '配置任务', 'host', 'job_tasks', 'job tasks', 'resource', '资源'] }
 ]
+
+// 特例：文件名精确（去掉 .md 后）命中则直接归类，优先级高于 CATEGORY_RULES，
+// 处理通用词（resource 等）在文件名上产生歧义归类的情况
+const FILE_NAME_OVERRIDES = {
+    'configuration-task-resource': '配置说明'
+}
 
 const CATEGORY_ORDER = [
     '首页与入门',
@@ -37,6 +49,7 @@ const CATEGORY_ORDER = [
     '工单日志与分析',
     'AI 与智能配置',
     '通知提醒与消息',
+    '桌面客户端',
     '业务说明',
     '配置说明',
     '更新记录',
@@ -74,13 +87,37 @@ function readDocTitle(content, filePath) {
     return path.basename(filePath, '.md').replace(/[-_]/g, ' ')
 }
 
+// 目录前缀 → 分类 直接映射：子目录文档优先按所在目录归类，不参与关键词匹配
+const DIR_CATEGORY_RULES = [
+    { prefix: 'client/', category: '桌面客户端' },
+    { prefix: 'ticket/', category: '业务说明' },
+    { prefix: 'updates/', category: '更新记录' },
+    { prefix: 'changelog/', category: '更新记录' }
+]
+
 function pickCategory(filePath, title) {
-    if (filePath.startsWith('updates/')) {
-        return '更新记录'
+    for (const rule of DIR_CATEGORY_RULES) {
+        if (filePath.startsWith(rule.prefix)) {
+            return rule.category
+        }
+    }
+
+    const fileName = filePath.replace(/\.md$/, '')
+    if (FILE_NAME_OVERRIDES[fileName]) {
+        return FILE_NAME_OVERRIDES[fileName]
     }
 
     const searchText = `${filePath} ${title}`.toLowerCase()
-    const matchedRule = CATEGORY_RULES.find((rule) => rule.keywords.some((keyword) => searchText.includes(keyword.toLowerCase())))
+    // 整词匹配：关键词两侧必须是非字母数字字符或串边界，避免 "detail" 内含 "ai" 的子串误判
+    const matchedRule = CATEGORY_RULES.find((rule) =>
+        rule.keywords.some((keyword) => {
+            if (/^[a-z0-9_\- ]+$/i.test(keyword)) {
+                const pattern = new RegExp(`(^|[^a-z0-9])${keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`, 'i')
+                return pattern.test(searchText)
+            }
+            return searchText.includes(keyword.toLowerCase())
+        })
+    )
     return matchedRule?.category || '其他文档'
 }
 
