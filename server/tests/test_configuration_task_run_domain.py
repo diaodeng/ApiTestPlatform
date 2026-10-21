@@ -1,5 +1,6 @@
 """配置任务运行域最小闭环测试：任务、版本发布与运行执行。"""
 
+import asyncio
 import json
 from datetime import datetime
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from module_hrm.dao.agent_dao import AgentDao
 from modules.configuration_task.entity.do.resource_object_do import ResourceObject
 from modules.configuration_task.entity.do.stage_artifact_do import (
     ConfigurationTaskStage,
+    TaskArtifact,
     TaskRunStage,
 )
 from modules.configuration_task.entity.do.task_do import (
@@ -37,6 +39,14 @@ async def _q_all(db, model):
 
     result = await db.execute(select(model))
     return result.scalars().all()
+
+
+async def _drain_background_tasks():
+    """等待当前事件循环中所有后台任务结束（异步化运行测试辅助）。"""
+    await asyncio.sleep(0)
+    pending = asyncio.all_tasks() - {asyncio.current_task()}
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 class _A:
@@ -111,7 +121,7 @@ def fake_registered_agent(monkeypatch):
 
 
 @pytest_asyncio.fixture
-async def db_session():
+async def db_session(monkeypatch):
     """创建运行域测试所需的 SQLite 会话。
 
     运行服务会把同步 DB 段放到 run_in_threadpool 的工作线程执行，
@@ -135,13 +145,22 @@ async def db_session():
             ResourceObject.__table__,
             ConfigurationTaskStage.__table__,
             TaskRunStage.__table__,
+            TaskArtifact.__table__,
             ConfigurationTaskCredentialMapping.__table__,
         ],
             )
         )
     async_session_maker = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
-    async with async_session_maker() as session:
-        yield session
+    # 后台执行任务使用独立会话：把服务的会话工厂指到测试引擎（SQLite 内存库）。
+    from modules.configuration_task.service import task_run_service
+
+    monkeypatch_default = task_run_service.AsyncSessionLocal
+    task_run_service.AsyncSessionLocal = async_session_maker
+    try:
+        async with async_session_maker() as session:
+            yield session
+    finally:
+        task_run_service.AsyncSessionLocal = monkeypatch_default
     await engine.dispose()
 
 
@@ -265,7 +284,7 @@ async def test_publish_version_success_updates_task_pointer(db_session):
 
 
 async def test_run_rejects_unpublished_version(db_session):
-    """运行未发布版本必须被拒绝且不创建运行记录。"""
+    """正式运行未发布版本必须被拒绝且不创建运行记录。"""
     await _task(db_session)
     await _resource(db_session)
     await _version(db_session, status="DRAFT")
@@ -275,6 +294,83 @@ async def test_run_rejects_unpublished_version(db_session):
     assert result.is_success is False
     assert "未发布" in result.message
     assert await _A(db_session, ConfigurationTaskRun).count() == 0
+
+
+async def test_debug_run_rejects_published_version(db_session):
+    """调试运行仅支持草稿：对已发布版本发起调试运行必须被拒绝。"""
+    await _task(db_session)
+    await _resource(db_session)
+    await _version(db_session, status="PUBLISHED")
+    result = await ConfigurationTaskRunService.create_run_and_execute(
+            db_session, TASK_ID, TaskRunCreateModel(versionNo=1, debugRun=True), _current_user()
+        )
+    assert result.is_success is False
+    assert "调试运行仅支持草稿" in result.message
+    assert await _A(db_session, ConfigurationTaskRun).count() == 0
+
+
+async def test_debug_run_draft_freezes_steps_snapshot(db_session, monkeypatch):
+    """调试运行草稿：放行执行、trigger_type 强制 debug、冻结草稿步骤快照。"""
+    await _task(db_session)
+    await _resource(db_session)
+    draft = await _version(db_session, status="DRAFT")
+    # commit 后 ORM 属性会过期，先取出步骤 JSON 原文供终态断言比对。
+    draft_steps_json = draft.steps_json
+    captured = {}
+
+    def fake_send(agent_code, message, **kwargs):
+        captured["message"] = message
+        return _FakeResponse(success=True, result={"steps": [{"status": "passed"}]})
+
+    async def async_send(agent_code, message, **kwargs):
+        return fake_send(agent_code, message, **kwargs)
+
+    monkeypatch.setattr(
+        "modules.configuration_task.service.task_run_service.send_message",
+        async_send,
+    )
+    result = await ConfigurationTaskRunService.create_run_and_execute(
+            db_session, TASK_ID, TaskRunCreateModel(versionNo=1, debugRun=True, triggerType="manual"),
+            _current_user(),
+        )
+    assert result.is_success is True
+    await _drain_background_tasks()
+    db_session.expire_all()
+    run_row = await _A(db_session, ConfigurationTaskRun).one()
+    # 调试运行强制 debug 触发类型，即使请求伪造成 manual；步骤快照冻结草稿当时内容。
+    assert run_row.trigger_type == "debug"
+    assert json.loads(run_row.steps_snapshot_json) == json.loads(draft_steps_json)
+    assert run_row.status == "SUCCESS"
+    # 正式运行的步骤快照列为空串。
+    run_params = json.loads(run_row.run_params_json)
+    assert run_params.get("debugRun") is True
+
+
+async def test_debug_run_formal_run_keeps_empty_snapshot(db_session, monkeypatch):
+    """正式运行的步骤快照列必须保持空串，不引入额外开销。"""
+    await _task(db_session)
+    await _resource(db_session)
+    await _version(db_session)
+
+    def fake_send(agent_code, message, **kwargs):
+        return _FakeResponse(success=True, result={"steps": []})
+
+    async def async_send(agent_code, message, **kwargs):
+        return fake_send(agent_code, message, **kwargs)
+
+    monkeypatch.setattr(
+        "modules.configuration_task.service.task_run_service.send_message",
+        async_send,
+    )
+    result = await ConfigurationTaskRunService.create_run_and_execute(
+            db_session, TASK_ID, TaskRunCreateModel(), _current_user()
+        )
+    assert result.is_success is True
+    await _drain_background_tasks()
+    db_session.expire_all()
+    run_row = await _A(db_session, ConfigurationTaskRun).one()
+    assert run_row.trigger_type == "manual"
+    assert run_row.steps_snapshot_json == ""
 
 
 async def test_run_rejects_resource_not_ready(db_session):
@@ -290,9 +386,132 @@ async def test_run_rejects_resource_not_ready(db_session):
     assert await _A(db_session, ConfigurationTaskRun).count() == 0
 
 
+async def _add_stage(db, stage_id, stage_key, step_ids, mode="READ", order=1):
+    """写入版本阶段定义（按阶段试跑测试辅助）。"""
+    now = datetime.now()
+    db.add(
+        ConfigurationTaskStage(
+            stage_id=stage_id,
+            version_id=VERSION_ID,
+            stage_key=stage_key,
+            system_key="",
+            stage_name=f"阶段-{stage_key}",
+            mode=mode,
+            stage_order=order,
+            step_range_json="[]",
+            step_ids_json=json.dumps(step_ids),
+            evidence_policy_json="{}",
+            create_time=now,
+        )
+    )
+    await db.commit()
+
+
+async def test_only_stage_keys_rejected_for_formal_run(db_session):
+    """按阶段试跑仅调试运行可用：正式运行携带 onlyStageKeys 必须被拒绝。"""
+    await _task(db_session)
+    await _resource(db_session)
+    await _version(db_session)
+    result = await ConfigurationTaskRunService.create_run_and_execute(
+            db_session, TASK_ID, TaskRunCreateModel(onlyStageKeys=["s1"]), _current_user()
+        )
+    assert result.is_success is False
+    assert "仅调试运行可用" in result.message
+    assert await _A(db_session, ConfigurationTaskRun).count() == 0
+
+
+async def test_only_stage_keys_rejects_unknown_stage(db_session):
+    """按阶段试跑：阶段 key 不存在时必须报错且不创建运行记录。"""
+    await _task(db_session)
+    await _resource(db_session)
+    await _version(db_session, status="DRAFT")
+    await _add_stage(db_session, 900000000000020, "query", ["s1"])
+    result = await ConfigurationTaskRunService.create_run_and_execute(
+            db_session, TASK_ID,
+            TaskRunCreateModel(versionNo=1, debugRun=True, onlyStageKeys=["not-exist"]),
+            _current_user(),
+        )
+    assert result.is_success is False
+    assert "阶段不存在" in result.message
+    assert await _A(db_session, ConfigurationTaskRun).count() == 0
+
+
+async def test_debug_run_only_stage_filters_steps_and_stages(db_session, monkeypatch):
+    """按阶段试跑：只执行选中阶段的步骤，运行阶段快照/证据计划/步骤快照同步裁剪。"""
+    # 版本三个步骤、两个阶段：query(s1) / write(s2,s3 WRITE)。
+    steps = [
+        {"stepKey": "s1", "stepId": "s1", "actionType": "click", "enabled": True},
+        {"stepKey": "s2", "stepId": "s2", "actionType": "click", "enabled": True},
+        {"stepKey": "s3", "stepId": "s3", "actionType": "click", "enabled": True},
+    ]
+    await _task(db_session)
+    await _resource(db_session)
+    now = datetime.now()
+    db_session.add(
+        ConfigurationTaskVersion(
+            version_id=VERSION_ID,
+            task_id=TASK_ID,
+            version_no=1,
+            status="DRAFT",
+            start_url="https://example.test/store",
+            browser_name="chromium",
+            headless=True,
+            credential_binding_id="",
+            variables_json="{}",
+            steps_json=json.dumps(steps),
+            input_bindings_json=f'{{"price_tag": ["{RESOURCE_ID}"]}}',
+            publish_by="",
+            publish_time=None,
+            create_by="tester",
+            create_time=now,
+            update_by="tester",
+            update_time=now,
+        )
+    )
+    await db_session.commit()
+    await _add_stage(db_session, 900000000000021, "query", ["s1"], mode="READ", order=1)
+    await _add_stage(db_session, 900000000000022, "write", ["s2", "s3"], mode="WRITE", order=2)
+
+    captured = {}
+
+    def fake_send(agent_code, message, **kwargs):
+        captured["message"] = message
+        return _FakeResponse(success=True, result={"steps": [{"status": "passed"}]})
+
+    async def async_send(agent_code, message, **kwargs):
+        return fake_send(agent_code, message, **kwargs)
+
+    monkeypatch.setattr(
+        "modules.configuration_task.service.task_run_service.send_message",
+        async_send,
+    )
+    result = await ConfigurationTaskRunService.create_run_and_execute(
+            db_session, TASK_ID,
+            TaskRunCreateModel(versionNo=1, debugRun=True, onlyStageKeys=["query"]),
+            _current_user(),
+        )
+    assert result.is_success is True
+    await _drain_background_tasks()
+    db_session.expire_all()
+    run_row = await _A(db_session, ConfigurationTaskRun).one()
+    # 下发消息只包含选中阶段的步骤。
+    sent_steps = captured["message"]["caseData"]["steps"]
+    assert [step["stepId"] for step in sent_steps] == ["s1"]
+    # 步骤快照与下发内容一致（调试运行自持快照）。
+    assert [step["stepId"] for step in json.loads(run_row.steps_snapshot_json)] == ["s1"]
+    # 运行阶段快照只创建选中阶段；裁剪后 step_range 重算到生效列表位置。
+    stage_rows = await _A(db_session, TaskRunStage).all()
+    assert [row.stage_key for row in stage_rows] == ["query"]
+    assert json.loads(stage_rows[0].step_range_json) == [0]
+    # 证据计划只含生效阶段，未选阶段不出现。
+    run_params = json.loads(run_row.run_params_json)
+    assert set(run_params["evidencePlan"]["stages"].keys()) == {"query"}
+    assert run_params.get("onlyStageKeys") == ["query"]
+
+
 async def test_run_success_flows_to_terminal_state(db_session, monkeypatch):
-    """运行成功路径：快照冻结、run_case 注入 resourceBindings、终态 SUCCESS。"""
-    task = await _task(db_session)
+    """运行成功路径：快照冻结、run_case 注入 resourceBindings、后台任务落 SUCCESS 终态。"""
+    await _task(db_session)
     await _resource(db_session)
     await _version(db_session)
     captured = {}
@@ -312,20 +531,24 @@ async def test_run_success_flows_to_terminal_state(db_session, monkeypatch):
     result = await ConfigurationTaskRunService.create_run_and_execute(
             db_session, TASK_ID, TaskRunCreateModel(), _current_user()
         )
+    # 异步执行：请求立即返回 RUNNING，终态由后台任务（独立会话）落库。
     assert result.is_success is True
-    assert result.result.status == "SUCCESS"
+    assert "运行记录" in result.message
+    assert result.result.status == "RUNNING"
+    await _drain_background_tasks()
     assert captured["message"]["command"] == "run_case"
     bindings = captured["message"]["runtimeOptions"]["resourceBindings"]
     assert bindings == {"price_tag": [str(RESOURCE_ID)]}
+    db_session.expire_all()
     run_row = await _A(db_session, ConfigurationTaskRun).one()
     assert run_row.task_version_id == VERSION_ID
     assert run_row.status == "SUCCESS"
     assert run_row.input_snapshot_json
-    assert run_row.task_id == task.task_id
+    assert run_row.task_id == TASK_ID
 
 
 async def test_run_agent_failure_flows_to_failed(db_session, monkeypatch):
-    """Agent 返回失败时运行必须落 FAILED 终态并保存错误信息。"""
+    """Agent 返回失败时后台任务必须落 FAILED 终态并保存错误信息。"""
     await _task(db_session)
     await _resource(db_session)
     await _version(db_session)
@@ -343,8 +566,11 @@ async def test_run_agent_failure_flows_to_failed(db_session, monkeypatch):
     result = await ConfigurationTaskRunService.create_run_and_execute(
             db_session, TASK_ID, TaskRunCreateModel(), _current_user()
         )
-    assert result.is_success is False
-    assert result.result.status == "FAILED"
+    # 异步执行：请求立即返回 RUNNING，失败终态由后台任务落库。
+    assert result.is_success is True
+    assert result.result.status == "RUNNING"
+    await _drain_background_tasks()
+    db_session.expire_all()
     run_row = await _A(db_session, ConfigurationTaskRun).one()
     assert run_row.status == "FAILED"
     assert run_row.error_message == "页面断言失败"
@@ -774,3 +1000,379 @@ async def test_terminal_run_ignores_late_agent_events(db_session):
     assert row.error_code == ""
     assert row.error_message == ""
     assert row.duration_ms == 12
+
+
+async def test_manual_login_run_waits_for_confirm_then_continues(db_session, monkeypatch):
+    """手动登录两阶段：prepare 中间态保持 RUNNING 不误判成功，确认后继续执行落终态。
+
+    回归背景：生产环境 prepare_run_case 返回 success=True + awaitingManualConfirm
+    的中间态曾被当成最终执行结果落 SUCCESS，造成"秒回成功但页面未执行"。
+    """
+    await _task(db_session)
+    await _resource(db_session)
+    await _version(db_session)
+    captured_commands = []
+
+    async def async_send(agent_code, message, **kwargs):
+        captured_commands.append(message["command"])
+        if message["command"] == "prepare_run_case":
+            # 模拟 Agent prepare 中间态：success=True 且无 steps。
+            return _FakeResponse(
+                success=True,
+                result={
+                    "webCaseRunId": 0,
+                    "pageUrl": "https://example.test/store",
+                    "awaitingManualConfirm": True,
+                },
+                message="浏览器已就绪，请手动登录后继续执行",
+            )
+        return _FakeResponse(success=True, result={"steps": [{"status": "passed"}]})
+
+    monkeypatch.setattr(
+        "modules.configuration_task.service.task_run_service.send_message",
+        async_send,
+    )
+    result = await ConfigurationTaskRunService.create_run_and_execute(
+            db_session, TASK_ID, TaskRunCreateModel(manualLoginEnabled=True), _current_user()
+        )
+    # 异步 prepare：请求立即返回 RUNNING，等待确认中间态由后台任务写入。
+    assert result.is_success is True
+    assert "运行记录" in result.message
+    await _drain_background_tasks()
+    assert captured_commands == ["prepare_run_case"]
+    db_session.expire_all()
+    run_row = await _A(db_session, ConfigurationTaskRun).one()
+    assert run_row.status == "RUNNING"
+    waiting_payload = json.loads(run_row.result_json)
+    assert waiting_payload["awaitingManualConfirm"] is True
+
+    # 确认继续：下发 continue_run_case 并落 SUCCESS 终态。
+    confirm_result = await ConfigurationTaskRunService.confirm_run(
+            db_session, run_row.task_run_id, _current_user()
+        )
+    assert confirm_result.is_success is True
+    assert confirm_result.result.status == "SUCCESS"
+    assert captured_commands == ["prepare_run_case", "continue_run_case"]
+    confirmed_row = await db_session.get(ConfigurationTaskRun, run_row.task_run_id)
+    assert confirmed_row.status == "SUCCESS"
+    assert json.loads(confirmed_row.result_json)["steps"] == [{"status": "passed"}]
+
+
+async def test_confirm_run_rejects_non_waiting_run(db_session):
+    """非等待确认状态的运行不允许确认继续。"""
+    await _task(db_session)
+    now = datetime.now()
+    db_session.add(
+        ConfigurationTaskRun(
+            task_run_id=RUN_ID,
+            task_id=TASK_ID,
+            task_version_id=VERSION_ID,
+            version_no=1,
+            agent_code="agent-01",
+            trigger_type="manual",
+            status="SUCCESS",
+            input_snapshot_json="{}",
+            run_params_json="{}",
+            started_at=now,
+            ended_at=now,
+            duration_ms=100,
+            create_by="tester",
+            create_time=now,
+            update_by="tester",
+            update_time=now,
+        )
+    )
+    await db_session.commit()
+    result = await ConfigurationTaskRunService.confirm_run(db_session, RUN_ID, _current_user())
+    assert result.is_success is False
+    assert "不处于可确认状态" in result.message
+
+
+async def _add_run(db, run_id, trigger_type, status="SUCCESS"):
+    """写入测试运行记录（草稿删除级联测试辅助）。"""
+    now = datetime.now()
+    db.add(
+        ConfigurationTaskRun(
+            task_run_id=run_id,
+            task_id=TASK_ID,
+            task_version_id=VERSION_ID,
+            version_no=1,
+            agent_code="agent-01",
+            trigger_type=trigger_type,
+            status=status,
+            input_snapshot_json="{}",
+            run_params_json="{}",
+            steps_snapshot_json='[{"stepKey":"s1"}]' if trigger_type == "debug" else "",
+            started_at=now,
+            ended_at=now,
+            duration_ms=100,
+            create_by="tester",
+            create_time=now,
+            update_by="tester",
+            update_time=now,
+        )
+    )
+    await db.commit()
+    return run_id
+
+
+async def test_delete_draft_cascades_debug_runs(db_session):
+    """删除草稿版本：调试运行及阶段快照/产物引用级联删除。"""
+    from modules.configuration_task.entity.do.stage_artifact_do import TaskArtifact
+    from modules.configuration_task.service.version_lifecycle_service import (
+        ConfigurationTaskVersionLifecycleService,
+    )
+
+    await _task(db_session)
+    await _version(db_session, status="DRAFT")
+    debug_run_id = await _add_run(db_session, RUN_ID, "debug")
+    now = datetime.now()
+    db_session.add(
+        TaskRunStage(
+            run_stage_id=900000000000001,
+            task_run_id=debug_run_id,
+            stage_id=900000000000010,
+            stage_key="s1",
+            stage_name="阶段一",
+            mode="READ",
+            stage_order=1,
+            status="SUCCESS",
+            create_time=now,
+            update_time=now,
+        )
+    )
+    db_session.add(
+        TaskArtifact(
+            artifact_id=900000000000002,
+            task_run_id=debug_run_id,
+            artifact_type="step_screenshot",
+            step_id="s1",
+            evidence_key="s1",
+            sequence_no=1,
+            resource_id=RESOURCE_ID,
+            create_time=now,
+        )
+    )
+    await db_session.commit()
+
+    result = await ConfigurationTaskVersionLifecycleService.delete_version(
+        db_session, VERSION_ID, _current_user()
+    )
+    assert result.is_success is True
+    # 运行记录、阶段快照、产物引用与版本草稿全部清理。
+    assert await _A(db_session, ConfigurationTaskRun).count() == 0
+    assert await _A(db_session, TaskRunStage).count() == 0
+    assert await _A(db_session, TaskArtifact).count() == 0
+    assert await _A(db_session, ConfigurationTaskVersion).count() == 0
+
+
+async def test_delete_draft_blocked_by_formal_run(db_session):
+    """删除草稿版本：存在正式运行记录时仍必须拒绝（保留正式执行追溯）。"""
+    from modules.configuration_task.service.version_lifecycle_service import (
+        ConfigurationTaskVersionLifecycleService,
+    )
+
+    await _task(db_session)
+    await _version(db_session, status="DRAFT")
+    await _add_run(db_session, RUN_ID, "manual")
+    result = await ConfigurationTaskVersionLifecycleService.delete_version(
+        db_session, VERSION_ID, _current_user()
+    )
+    assert result.is_success is False
+    assert "正式运行记录" in result.message
+    assert await _A(db_session, ConfigurationTaskRun).count() == 1
+    assert await _A(db_session, ConfigurationTaskVersion).count() == 1
+
+
+async def test_save_version_stages_reorders_steps_with_stages(db_session):
+    """保存阶段切分时按阶段顺序重排步骤序列：阶段块整体移动，未分组步骤原位保留。"""
+    from modules.configuration_task.entity.vo.task_vo import StageSplitRuleModel
+    from modules.configuration_task.service.stage_service import ConfigurationTaskStageService
+
+    await _task(db_session)
+    await _resource(db_session)
+    # 五个步骤：s1 s2(阶段A) s3(未分组) s4 s5(阶段B)；把阶段B移到最前。
+    steps = [
+        {"stepKey": "s1", "stepId": "s1", "actionType": "click", "enabled": True},
+        {"stepKey": "s2", "stepId": "s2", "actionType": "click", "enabled": True},
+        {"stepKey": "s3", "stepId": "s3", "actionType": "click", "enabled": True},
+        {"stepKey": "s4", "stepId": "s4", "actionType": "click", "enabled": True},
+        {"stepKey": "s5", "stepId": "s5", "actionType": "click", "enabled": True},
+    ]
+    now = datetime.now()
+    db_session.add(
+        ConfigurationTaskVersion(
+            version_id=VERSION_ID,
+            task_id=TASK_ID,
+            version_no=1,
+            status="DRAFT",
+            start_url="https://example.test/store",
+            browser_name="chromium",
+            headless=True,
+            credential_binding_id="",
+            variables_json="{}",
+            steps_json=json.dumps(steps),
+            input_bindings_json="{}",
+            publish_by="",
+            publish_time=None,
+            create_by="tester",
+            create_time=now,
+            update_by="tester",
+            update_time=now,
+        )
+    )
+    await db_session.commit()
+    version = await db_session.get(ConfigurationTaskVersion, VERSION_ID)
+    rules = [
+        StageSplitRuleModel(stageKey="b", stageName="阶段B", stepIds=["s4", "s5"]),
+        StageSplitRuleModel(stageKey="a", stageName="阶段A", stepIds=["s2"]),
+    ]
+    result = await ConfigurationTaskStageService.save_version_stages(db_session, version, rules, "tester")
+    assert result.is_success is True
+    await db_session.refresh(version)
+    # 新序列：未分组s1（头部间隙保持最前）→ 阶段B块(s4,s5) → 阶段A块(s2) →
+    # s3（跟随其前方块A，不被拉到序列尾部）。
+    assert [step["stepId"] for step in json.loads(version.steps_json)] == ["s1", "s4", "s5", "s2", "s3"]
+
+
+async def test_save_version_stages_removed_step_ids(db_session):
+    """删除阶段连带删除步骤：removedStepIds 从 steps_json 移除。"""
+    from modules.configuration_task.entity.vo.task_vo import StageSplitRuleModel
+    from modules.configuration_task.service.stage_service import ConfigurationTaskStageService
+
+    await _task(db_session)
+    await _resource(db_session)
+    steps = [
+        {"stepKey": "s1", "stepId": "s1", "actionType": "click", "enabled": True},
+        {"stepKey": "s2", "stepId": "s2", "actionType": "click", "enabled": True},
+        {"stepKey": "s3", "stepId": "s3", "actionType": "click", "enabled": True},
+    ]
+    now = datetime.now()
+    db_session.add(
+        ConfigurationTaskVersion(
+            version_id=VERSION_ID,
+            task_id=TASK_ID,
+            version_no=1,
+            status="DRAFT",
+            start_url="https://example.test/store",
+            browser_name="chromium",
+            headless=True,
+            credential_binding_id="",
+            variables_json="{}",
+            steps_json=json.dumps(steps),
+            input_bindings_json="{}",
+            publish_by="",
+            publish_time=None,
+            create_by="tester",
+            create_time=now,
+            update_by="tester",
+            update_time=now,
+        )
+    )
+    await db_session.commit()
+    version = await db_session.get(ConfigurationTaskVersion, VERSION_ID)
+    # 保存后只保留一个阶段（s1）；s2 被标记删除，s3 保留为未分组。
+    rules = [StageSplitRuleModel(stageKey="a", stageName="阶段A", stepIds=["s1"], removedStepIds=["s2"])]
+    result = await ConfigurationTaskStageService.save_version_stages(db_session, version, rules, "tester")
+    assert result.is_success is True
+    await db_session.refresh(version)
+    assert [step["stepId"] for step in json.loads(version.steps_json)] == ["s1", "s3"]
+
+
+async def test_list_runs_paged(db_session):
+    """运行列表标准分页：rows 为运行详情模型、total 为全量计数、筛选口径与旧接口一致。"""
+    now = datetime.now()
+    db_session.add(
+        ConfigurationTask(
+            task_id=TASK_ID,
+            task_name="门店查询任务",
+            agent_code="agent-01",
+            variables_json="{}",
+            status="ACTIVE",
+            create_by="tester",
+            create_time=now,
+            update_by="tester",
+            update_time=now,
+        )
+    )
+    # 3 条运行：2 条成功、1 条失败，创建时间错开保证排序可预期。
+    for i, status in enumerate(["SUCCESS", "FAILED", "SUCCESS"]):
+        db_session.add(
+            ConfigurationTaskRun(
+                task_run_id=RUN_ID + 100 + i,
+                task_id=TASK_ID,
+                task_version_id=VERSION_ID,
+                version_no=1,
+                agent_code="agent-01",
+                trigger_type="manual",
+                status=status,
+                input_snapshot_json="{}",
+                result_json="{}",
+                create_time=now.replace(minute=i),
+                update_time=now.replace(minute=i),
+            )
+        )
+    await db_session.commit()
+
+    # 第一页每页 2 条：倒序应取第 3、2 条，total=3。
+    page1 = await ConfigurationTaskRunService.list_runs_paged(db_session, 1, 2)
+    assert page1.total == 3
+    assert page1.page_num == 1 and page1.page_size == 2
+    assert [row.status for row in page1.rows] == ["SUCCESS", "FAILED"]
+    assert page1.has_next is True
+    # BIGINT 主键按契约字符串化。
+    assert all(isinstance(row.task_run_id, str) for row in page1.rows)
+
+    # 第二页只剩 1 条，has_next 翻转。
+    page2 = await ConfigurationTaskRunService.list_runs_paged(db_session, 2, 2)
+    assert len(page2.rows) == 1
+    assert page2.has_next is False
+
+    # 状态筛选与旧接口口径一致：FAILED 只命中 1 条。
+    failed_page = await ConfigurationTaskRunService.list_runs_paged(db_session, 1, 10, status="FAILED")
+    assert failed_page.total == 1 and failed_page.rows[0].status == "FAILED"
+
+
+async def test_save_version_stages_rejects_duplicate_step_id_across_stages(db_session):
+    """同一步骤 ID 被多个阶段声明时前置拦截，报可读错误而非索引覆盖。"""
+    from modules.configuration_task.entity.vo.task_vo import StageSplitRuleModel
+    from modules.configuration_task.service.stage_service import ConfigurationTaskStageService
+
+    await _task(db_session)
+    await _resource(db_session)
+    steps = [
+        {"stepKey": "s1", "stepId": "s1", "actionType": "click", "enabled": True},
+        {"stepKey": "s2", "stepId": "s2", "actionType": "click", "enabled": True},
+    ]
+    now = datetime.now()
+    db_session.add(
+        ConfigurationTaskVersion(
+            version_id=VERSION_ID,
+            task_id=TASK_ID,
+            version_no=1,
+            status="DRAFT",
+            start_url="https://example.test/store",
+            browser_name="chromium",
+            headless=True,
+            credential_binding_id="",
+            variables_json="{}",
+            steps_json=json.dumps(steps),
+            input_bindings_json="{}",
+            publish_by="",
+            publish_time=None,
+            create_by="tester",
+            create_time=now,
+            update_by="tester",
+            update_time=now,
+        )
+    )
+    await db_session.commit()
+    version = await db_session.get(ConfigurationTaskVersion, VERSION_ID)
+    rules = [
+        StageSplitRuleModel(stageKey="a", stageName="阶段A", stepIds=["s1", "s2"]),
+        StageSplitRuleModel(stageKey="b", stageName="阶段B", stepIds=["s2"]),
+    ]
+    result = await ConfigurationTaskStageService.save_version_stages(db_session, version, rules, "tester")
+    assert result.is_success is False
+    assert "同时被阶段" in result.message
+    assert "阶段A" in result.message and "阶段B" in result.message

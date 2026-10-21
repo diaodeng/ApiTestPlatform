@@ -1,5 +1,5 @@
 <template>
-    <el-drawer :model-value="modelValue" title="运行详情" size="60%" @update:model-value="$emit('update:modelValue', $event)">
+    <el-drawer :model-value="modelValue" title="运行详情" size="60%" append-to-body @update:model-value="$emit('update:modelValue', $event)">
         <div v-loading="loading">
             <template v-if="run">
                 <el-descriptions :column="2" border size="small" class="mb8">
@@ -12,7 +12,10 @@
                     <el-descriptions-item label="运行ID">{{ run.taskRunId }}</el-descriptions-item>
                     <el-descriptions-item label="版本">v{{ run.versionNo }}</el-descriptions-item>
                     <el-descriptions-item label="Agent">{{ run.agentCode }}</el-descriptions-item>
-                    <el-descriptions-item label="触发方式">{{ run.triggerType }}</el-descriptions-item>
+                    <el-descriptions-item label="触发方式">
+                        <el-tag v-if="run.triggerType === 'debug'" type="warning" effect="plain" size="small">调试运行</el-tag>
+                        <span v-else>{{ run.triggerType }}</span>
+                    </el-descriptions-item>
                     <el-descriptions-item label="时长">{{ run.durationMs }} ms</el-descriptions-item>
                     <el-descriptions-item label="开始时间">{{ run.startedAt || "-" }}</el-descriptions-item>
                     <el-descriptions-item label="结束时间">{{ run.endedAt || "-" }}</el-descriptions-item>
@@ -85,6 +88,27 @@
                             <el-table-column label="消息" prop="message" min-width="180" show-overflow-tooltip />
                         </el-table>
                     </el-tab-pane>
+                    <el-tab-pane v-if="run.triggerType === 'debug' && (run.stepsSnapshot?.length || 0) > 0" label="运行步骤快照">
+                        <!-- 调试运行专属：运行创建时冻结的草稿步骤，草稿后续被编辑也能还原当时执行内容 -->
+                        <el-alert
+                            title="调试运行在发起时冻结了草稿当时的步骤内容；草稿随后被编辑不影响本记录的还原。"
+                            type="info"
+                            :closable="false"
+                            class="mb8"
+                        />
+                        <el-table :data="run.stepsSnapshot" border size="small">
+                            <el-table-column label="序号" width="60">
+                                <template #default="{ $index }">{{ $index + 1 }}</template>
+                            </el-table-column>
+                            <el-table-column label="动作" prop="actionType" width="130" />
+                            <el-table-column label="步骤名" min-width="140">
+                                <template #default="{ row }">{{ row.stepName || row.stepKey || row.stepId || "-" }}</template>
+                            </el-table-column>
+                            <el-table-column label="参数" min-width="260" show-overflow-tooltip>
+                                <template #default="{ row }">{{ JSON.stringify(row.params || {}) }}</template>
+                            </el-table-column>
+                        </el-table>
+                    </el-tab-pane>
                     <el-tab-pane label="产物">
                         <el-table :data="artifacts" border size="small">
                             <el-table-column label="类型" prop="artifactType" width="150" />
@@ -94,7 +118,32 @@
                             <el-table-column label="文件名" prop="originalFileName" min-width="160" />
                             <el-table-column label="资源ID" prop="resourceId" width="180" />
                             <el-table-column label="大小" prop="fileSize" width="90" />
+                            <el-table-column label="操作" width="130" fixed="right">
+                                <template #default="{ row }">
+                                    <el-button
+                                        v-if="canPreview(row)"
+                                        link
+                                        type="primary"
+                                        icon="View"
+                                        :loading="busyId === row.artifactId"
+                                        @click="previewArtifactRow(row)"
+                                    >预览</el-button>
+                                    <el-button
+                                        link
+                                        type="primary"
+                                        icon="Download"
+                                        :loading="busyId === row.artifactId"
+                                        @click="downloadArtifactRow(row)"
+                                    >下载</el-button>
+                                </template>
+                            </el-table-column>
                         </el-table>
+                        <el-alert
+                            title="截图/日志类产物本体保存在执行 Agent 本机受控目录，下载时实时从 Agent 取回（Agent 离线不可下载）；报告类产物保存在服务端。"
+                            type="info"
+                            :closable="false"
+                            class="mt8"
+                        />
                         <div class="mt8">
                             <el-button type="primary" size="small" :loading="reporting" @click="generateReport(false)">
                                 生成报告
@@ -114,13 +163,16 @@
 <script setup name="ConfigRunDetailDrawer">
 import { ref, computed, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
+import { saveAs } from "file-saver";
 import {
     getRun,
     listRunStages,
     listRunArtifacts,
     approveRunStage,
     retryRunStage,
-    generateRunReport
+    generateRunReport,
+    downloadArtifact,
+    previewArtifact
 } from "@/api/hrm/configuration_task";
 
 const props = defineProps({ modelValue: Boolean, taskRunId: String });
@@ -132,9 +184,57 @@ const visible = computed({
 });
 const loading = ref(false);
 const reporting = ref(false);
+const busyId = ref("");
 const run = ref(null);
 const stages = ref([]);
 const artifacts = ref([]);
+
+// 服务端白名单内可安全预览的 MIME：png/jpeg/webp/text/json。
+const SAFE_PREVIEW_MIMES = ["image/png", "image/jpeg", "image/webp", "text/plain", "application/json"];
+
+function canPreview(row) {
+    return SAFE_PREVIEW_MIMES.includes((row.mimeType || "").toLowerCase());
+}
+
+function safeFileName(row) {
+    const name = (row.originalFileName || "").trim();
+    return name || `${row.artifactType || "artifact"}-${row.artifactId}`;
+}
+
+function triggerSave(blob, row) {
+    saveAs(new Blob([blob]), safeFileName(row));
+}
+
+async function downloadArtifactRow(row) {
+    if (row.availabilityStatus && row.availabilityStatus !== "ONLINE") {
+        ElMessage.warning(`产物当前不可取回（${row.availabilityStatus}），Agent 离线或资源过期时无法下载`);
+        return;
+    }
+    busyId.value = row.artifactId;
+    try {
+        const blob = await downloadArtifact(row.artifactId);
+        triggerSave(blob, row);
+    } catch (e) {
+        ElMessage.error(e.message || "产物下载失败");
+    } finally {
+        busyId.value = "";
+    }
+}
+
+async function previewArtifactRow(row) {
+    busyId.value = row.artifactId;
+    try {
+        const blob = await previewArtifact(row.artifactId);
+        const url = URL.createObjectURL(new Blob([blob], { type: row.mimeType }));
+        window.open(url, "_blank");
+        // 稍后回收对象 URL，给新窗口留出加载时间。
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (e) {
+        ElMessage.error(e.message || "产物预览失败");
+    } finally {
+        busyId.value = "";
+    }
+}
 
 const stepResults = computed(() => {
     const steps = run.value?.result?.steps;
@@ -217,8 +317,14 @@ async function retry(row) {
 async function generateReport(notifyFeishu) {
     reporting.value = true;
     try {
-        await generateRunReport(props.taskRunId, notifyFeishu);
-        ElMessage.success("报告归档成功");
+        const res = await generateRunReport(props.taskRunId, notifyFeishu);
+        ElMessage.success("报告归档成功，可在产物列表中下载");
+        // 报告登记为 report 产物后可直接用返回的 artifactId 下载。
+        const artifactId = res?.data?.artifactId || res?.artifactId;
+        if (artifactId) {
+            const blob = await downloadArtifact(artifactId);
+            triggerSave(blob, { artifactId, artifactType: "report", originalFileName: res?.data?.fileName || res?.fileName });
+        }
         loadAll();
     } catch (e) {
         ElMessage.error(e.message || "报告生成失败");
@@ -267,5 +373,8 @@ function stageStatusType(status) {
 }
 .ml4 {
     margin-left: 4px;
+}
+.mt8 {
+    margin-top: 8px;
 }
 </style>

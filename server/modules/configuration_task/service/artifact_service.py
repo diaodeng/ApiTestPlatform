@@ -12,6 +12,7 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from loguru import logger
@@ -42,6 +43,8 @@ _EVIDENCE_TYPES = {
 }
 _SHA256_PATTERN = re.compile(r"^[0-9a-fA-F]{64}$")
 _ALLOWED_MIME_TYPES = {"image/png", "image/jpeg", "image/webp", "text/plain", "application/json"}
+# Base64 内联产物（失败步骤截图）在服务端的落盘目录，与报告归档同根便于统一清理。
+INLINE_ARTIFACTS_DIR = Path("storage") / "configuration-task-reports" / "inline-artifacts"
 
 
 @dataclass
@@ -56,6 +59,27 @@ class ArtifactServiceResult:
 def _dumps(value) -> str:
     """序列化为紧凑 JSON。"""
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _save_inline_artifact_file(task_run_id: int, artifact_type: str, file_stem: str, content: bytes) -> bool:
+    """把 Base64 内联产物正文落盘到服务端固定目录（原子写入）。
+
+    :param file_stem: 落盘文件名（不含扩展名），与 object_key 末段一致，
+        保证按键读取时能找回文件；调用方传 {step_index}_{sha16}。
+    路径：storage/configuration-task-reports/inline-artifacts/{run}/{type}/{file_stem}.png。
+    """
+    try:
+        target_dir = INLINE_ARTIFACTS_DIR / str(task_run_id) / artifact_type
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target_path = target_dir / f"{file_stem}.png"
+        if not target_path.exists():
+            tmp_path = target_path.with_suffix(".tmp")
+            tmp_path.write_bytes(content)
+            tmp_path.replace(target_path)
+        return True
+    except OSError as exc:
+        logger.warning(f"内联产物落盘失败: task_run_id={task_run_id}, error={exc}")
+        return False
 
 
 class ConfigurationTaskArtifactService:
@@ -108,13 +132,15 @@ class ConfigurationTaskArtifactService:
         data_text = model.data
         resource_probe = ("ONLINE", "", "")
         if data_text:
-            # 旧版事件只在兼容分支解码，正文不写入运行 JSON、日志或资源索引。
+            # Base64 兼容分支（失败步骤自动截图）：正文随事件上报，落盘到服务端
+            # 固定目录并登记为 server 侧资源——历史上登记为 agent 侧但正文既不在
+            # Agent 也不在服务端，产物永远不可取回（读取报"定位键不合法"）。
             try:
                 import base64
 
                 content = base64.b64decode(data_text.encode("ascii"), validate=True)
             except Exception:
-                return ArtifactServiceResult(False, "data 必须是合法 Base64")
+                return ArtifactServiceResult(False, "data 忲须是合法 Base64")
             if not content:
                 return ArtifactServiceResult(False, "截图内容不能为空")
             sha256 = hashlib.sha256(content).hexdigest()
@@ -124,6 +150,16 @@ class ConfigurationTaskArtifactService:
                 f"{model.step_index}_{sha256[:16]}"
             )
             agent_code = run.agent_code
+            # 落盘文件名与 object_key 末段一致（{step_index}_{sha16}.png），
+            # 保证 resource_extended_service._read_server_report 按键能找回文件。
+            saved = _save_inline_artifact_file(
+                task_run_id, artifact_type, f"{model.step_index}_{sha256[:16]}", content
+            )
+            if not saved:
+                return ArtifactServiceResult(False, "产物文件落盘失败")
+            provider_type = "server"
+            execution_side = "server"
+            resource_agent_code = "server"
         else:
             if model.provider_type != "agent_local":
                 return ArtifactServiceResult(False, "metadata-only 只支持 agent_local Provider")
@@ -147,7 +183,12 @@ class ConfigurationTaskArtifactService:
             size = model.file_size
             agent_code = model.agent_code or run.agent_code
             resource_probe = await cls._probe_agent_resource(agent_code, object_key, size, sha256)
-        existing_resource = await ResourceDao.get_by_identity(db, agent_code, object_key, 1)
+            provider_type = model.provider_type or "agent_local"
+            execution_side = "agent"
+            resource_agent_code = agent_code
+        # 资源唯一身份按 (resource_agent_code, object_key, version) 定位：
+        # agent 侧两者相同，内联产物登记为 server 侧，须用 server 查找。
+        existing_resource = await ResourceDao.get_by_identity(db, resource_agent_code, object_key, 1)
         if existing_resource:
             if existing_resource.sha256 != sha256 or existing_resource.file_size != size:
                 return ArtifactServiceResult(False, "资源元数据与已有资源不一致")
@@ -178,9 +219,9 @@ class ConfigurationTaskArtifactService:
                 resource = await ResourceDao.add_resource(
                     db,
                     {
-                        "provider_type": model.provider_type or "agent_local",
-                        "provider_execution_side": "agent",
-                        "agent_code": agent_code,
+                        "provider_type": provider_type,
+                        "provider_execution_side": execution_side,
+                        "agent_code": resource_agent_code,
                         "object_key": object_key,
                         "original_file_name": model.file_name or "screenshot.png",
                         "mime_type": model.mime_type or "image/png",
@@ -205,7 +246,7 @@ class ConfigurationTaskArtifactService:
                 logger.warning(
                     f"产物资源登记冲突，回查已有记录: task_run_id={task_run_id}, error={exc}"
                 )
-                resource = await ResourceDao.get_by_identity(db, agent_code, object_key, 1)
+                resource = await ResourceDao.get_by_identity(db, resource_agent_code, object_key, 1)
                 if not resource:
                     return ArtifactServiceResult(False, "产物资源登记失败")
 
@@ -242,7 +283,7 @@ class ConfigurationTaskArtifactService:
                     "captured_at": model.captured_at,
                     "mask_applied": model.mask_applied,
                     "availability_status": artifact_availability,
-                    "provider_type": model.provider_type or "agent_local",
+                    "provider_type": provider_type,
                     "agent_code": agent_code,
                     "object_key": object_key,
                     "mime_type": model.mime_type or "image/png",
@@ -309,13 +350,24 @@ class ConfigurationTaskArtifactService:
         )
         if not command_result.success:
             error_code = command_result.error_code or "AGENT_STAT_FAILED"
-            availability = {
-                "AGENT_OFFLINE": "AGENT_OFFLINE",
-                "RESOURCE_NOT_FOUND": "NOT_FOUND",
-                "RESOURCE_EXPIRED": "NOT_FOUND",
-                "CHECKSUM_MISMATCH": "CHECKSUM_MISMATCH",
-                "SIZE_MISMATCH": "CHECKSUM_MISMATCH",
-            }.get(error_code, "ACCESS_DENIED")
+            # 传输层错误码形如 AGENT_TRANSPORT_5008/407（WebSocket 未连接/请求超时），
+            # 属于"暂时探测不到"而非权限拒绝；登记时若误标 ACCESS_DENIED 会导致
+            # 产物永久不可取回（文件本体其实还在 Agent 上）。这里按语义归到
+            # AGENT_OFFLINE，读取侧会对其做重新探测自愈。
+            if error_code.startswith("AGENT_TRANSPORT_") or error_code in {
+                "INVALID_AGENT_RESPONSE",
+                "AGENT_STAT_FAILED",
+                "RESOURCE_INTERNAL_ERROR",
+            }:
+                availability = "AGENT_OFFLINE"
+            else:
+                availability = {
+                    "AGENT_OFFLINE": "AGENT_OFFLINE",
+                    "RESOURCE_NOT_FOUND": "NOT_FOUND",
+                    "RESOURCE_EXPIRED": "NOT_FOUND",
+                    "CHECKSUM_MISMATCH": "CHECKSUM_MISMATCH",
+                    "SIZE_MISMATCH": "CHECKSUM_MISMATCH",
+                }.get(error_code, "ACCESS_DENIED")
             return availability, error_code, command_result.error_message or "Agent 文件状态不可用"
         actual_size = int(command_result.data.get("size") or 0)
         actual_sha256 = str(command_result.data.get("sha256") or "").lower()

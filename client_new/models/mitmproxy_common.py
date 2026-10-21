@@ -21,6 +21,7 @@ class FlowItem:
     request_form: str = ""
     request_body: str = ""
     request_content_type: str = ""
+    request_body_encoding: str = ""
     client_address: str = ""
     server_address: str = ""
     response_reason: str = ""
@@ -28,6 +29,7 @@ class FlowItem:
     response_headers: str = ""
     response_body: str = ""
     response_content_type: str = ""
+    response_body_encoding: str = ""
     duration_ms: int | None = None
     breakpoint_matched: bool = False
     breakpoint_stage: str = ""

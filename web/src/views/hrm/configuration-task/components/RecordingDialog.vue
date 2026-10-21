@@ -3,6 +3,7 @@
         v-model="visible"
         title="新建录制"
         width="720px"
+        append-to-body
         destroy-on-close
         :close-on-click-modal="false"
         @close="handleDialogClose"
@@ -158,14 +159,15 @@
         />
 
         <template #footer>
-            <template v-if="recordingForm.recordingId && !startFailed">
+            <template v-if="recordingForm.recordingId && !startFailed && !finished">
                 <el-button @click="visible = false">关闭弹窗（后台继续录制）</el-button>
                 <el-button type="danger" :loading="submitting" @click="stopRecording">停止录制</el-button>
             </template>
             <template v-else>
-                <el-button @click="visible = false">{{ startFailed ? "关闭" : "取消" }}</el-button>
+                <el-button v-if="finished && !startFailed" @click="visible = false">关闭</el-button>
+                <el-button v-else @click="visible = false">{{ startFailed ? "关闭" : "取消" }}</el-button>
                 <el-button type="primary" :loading="submitting" @click="startRecording">
-                    {{ startFailed ? "重新开始录制" : "开始录制" }}
+                    {{ startFailed ? "重新开始录制" : finished ? "开始新录制" : "开始录制" }}
                 </el-button>
             </template>
         </template>
@@ -202,6 +204,7 @@ const {
     liveStatusType,
     startFailed,
     startFailedReason,
+    finished,
     resetRecordingState,
     startRecording,
     stopRecording,

@@ -23,6 +23,7 @@ from modules.ticket.entity.vo.ticket_vo import (
     TicketSyncPersonReminderRunModel,
     TicketSyncPullQueryModel,
     TicketSyncSummaryRunModel,
+    TicketSyncVersionRegistrationCheckRunModel,
 )
 from modules.ticket.service.stats.ticket_custom_statistics_definition_service import (
     TicketCustomStatisticsDefinitionService,
@@ -102,7 +103,6 @@ async def sync_external_ticket(
             sync_object,
             current_user,
             "external_sync",
-            True,
         )
         if result.is_success:
             deferred_dispatch = await run_in_threadpool(
@@ -370,6 +370,47 @@ async def run_sync_person_reminder(
         return ResponseUtil.success(data=result)
     except Exception as e:
         logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketSyncController.post(
+    "/sync/notify/version-registration-check/run",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:sync:config:edit"))],
+)
+async def run_sync_version_registration_check(
+    request: Request,
+    query_object: TicketSyncVersionRegistrationCheckRunModel,
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """
+    手动执行工单版本登记对账通知。
+
+    实现过程：读取同步自动化配置中的版本登记对账段，拉取多维表格登记工单号
+    与本地工单预计修复版本对比；dryRun=true 只返回缺失明细不发送消息。
+
+    :param request: 请求对象。
+    :param query_object: 执行参数（dryRun / overrideRegisteredTicketNos）。
+    :param query_db: 数据库会话。
+    :return: 执行结果摘要（缺失明细与发送结果）。
+    """
+    logger.info(
+        f"/sync/notify/version-registration-check/run 请求参数: dryRun={query_object.dry_run}, "
+        f"overrideCount={len(query_object.override_registered_ticket_nos or [])}"
+    )
+    try:
+        result = await TicketSyncNotificationJobService.run_version_registration_check_services_async(
+            query_db,
+            trigger_source="manual",
+            registered_ticket_nos_override=(
+                set(query_object.override_registered_ticket_nos)
+                if query_object.override_registered_ticket_nos is not None
+                else None
+            ),
+            dry_run=query_object.dry_run,
+        )
+        return ResponseUtil.success(data=result)
+    except Exception as e:
+        logger.exception(f"版本登记对账手动执行失败: {e}")
         return ResponseUtil.error(msg=str(e))
 
 

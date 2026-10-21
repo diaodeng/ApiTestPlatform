@@ -16,4 +16,4 @@
 ## 相关说明
 
 - [工单详情页使用说明](../ticket_detail.md)
-- [工单轻量读取接口](../../../server/docs/ticket_read_api.md)
+- [工单轻量读取接口](../../../server/docs/ticket_read_api.md)（docs 目录内相对链接，若在帮助中心打不开请从仓库根访问 server/docs/ticket_read_api.md）

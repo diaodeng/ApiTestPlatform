@@ -3,10 +3,188 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-10-13
+updated: 2026-10-20
 ---
 
 # 操作日志
+
+## [2026-10-20] FIX | 查看密钥 AsyncSession.query 崩溃修复 + 全服务同族隐患 AST 扫描（11 处已修）
+
+- 触发：用户反馈「API Key 管理 → 查看密钥」报错 `'AsyncSession' object has no attribute 'query'`。根因 = `api_key_service.view_api_key_services`（异步）调同步版 `UserDao.get_user_basic_by_id`（内部 `db.query`），DAO 既有异步版 `get_user_basic_by_id_async` 只是漏改。
+- 同类排查：写一次性 AST 脚本全量扫 `server/`（持有 AsyncSession 的异步函数体内：会话上裸调 query/commit/rollback/flush/refresh 未 await + 传会话给 *Dao 方法未 await），命中 85 处，逐一核实后真问题 11 处：`ticket_service.py` 的 `delete_ticket`/`assign_ticket`/`add_event` 裸调 `TicketDao.add_event_sync`（内部同步 flush 必炸）+ `add_event` 里 `_add_message`（同步链到 add_message_sync flush）+ workflow/knowledge 7 处 commit/rollback 未 await；`ticket_config_controller.py` 2 处、`ticket_log_pull_controller.py` 2 处 rollback 未 await（后者撞唯一键 IntegrityError 分支必经）。
+- 修复：api_key 改 `get_user_basic_by_id_async`；add_event_sync→`await add_event`、`_add_message`→`await TicketCommentCoreService.add_message_async`、全部裸 commit/rollback 补 await。
+- 误报三类（勿再当问题）：`db.add()` 在 AsyncSession 上合法；`credential_dao` 等双模式方法有 `isinstance(db, AsyncSession)` 自适应分支；`SessionLocal()` 独立同步会话桥接闭包（如 resend_result_reply）。
+- 测试：`test_ticket_comment_and_attachment_sync` + `test_ticket_ai_reply_resend` 30 用例、`test_no_defer_in_async_dao` 8 用例全过；ruff 过；AST 复扫真问题归零。
+- 文档：changelog `2026-10-20-async-session-sync-call-fixes.md`。
+- 教训：异步方法裸调同步 DAO/commit/rollback 不报静态错误，跑到对应分支才炸；"isinstance 自适应"与"独立同步会话"是两类合法形态，扫描工具必须排除。
+
+## [2026-10-20] FIX | 门店配置导入 BOM 表头丢列根治 + 空键校验 any→all + 四元组唯一索引
+
+- 触发：用户反馈 prod 导入门店 Excel"成功"但 sap_org_no=491 查不到。实锤根因链：①xlsx 首列表头带 UTF-8 BOM（`\ufeffvender_no`），`cell_text()` 仅 strip 而 BOM 非空白字符去不掉 → 表头匹配不上别名 → vender_no 整列静默丢弃，176 行全解析成 `vender_no=''`，失败列表为空照报成功；②空键校验 `not any(match_key)` 因 environment 入口强制非空恒真，形同虚设，残缺行全放行；③表无唯一约束，判重纯靠内存 map，脏行与 `vender_no='7'` 存量 140 条同环境并存。
+- 修复：`cell_text()` 统一 `lstrip("\ufeff")`（表头+单元格同受益）；空键校验改 `not all(match_key)`（Excel 导入同步+异步两处 + 大数据同步共三处，四元组任一为空整行失败）；实体加 `UniqueConstraint(environment, vender_no, org_no, sap_org_no)`，迁移 SQL `server/sql/20261020_ticket_log_pull_store_config_unique_key.sql`（MySQL 唯一索引对 NULL 不去重，空键仍靠应用层拦截）。
+- 数据修复：prod 已删 176 条 `vender_no=''` 脏数据（created=2026-10-20 15:16:37 全 PROD，删前分布核对后执行，PROD 8378→8202）。
+- 测试：新增 3 用例（BOM 清洗单测、BOM 表头不丢列、残缺键整行失败）+ 相关 30 用例回归全过；ruff 过；用真实事故文件复演修复后 header_map 正确识别 vender_no、491 键恢复 `('PROD','7','585381','491')`。
+- 文档：`web/public/docs/ticket_log_pull.md` 注意事项补必填列/BOM 清洗/唯一约束说明；changelog `2026-10-20-store-config-import-bom-fix-and-unique-key.md`。
+- ⚠️ 部署需手动执行唯一键迁移 SQL + 后端重启；排查手法教训：`strip()` 不去 `\ufeff`、"any 校验被恒真首项架空"、导入成功数字是内存计数不回查库，抽查数据才能发现。
+
+## [2026-10-20] FEATURE | 录制自动区分 type_text/fill（keydown 追踪）
+
+- 触发：用户要求录制时自动区分逐键打字与程序赋值，避免 Chosen 类控件录成 fill 后回放必败再手改。
+- 实现：RECORDER_SCRIPT 注入脚本加 keydown 监听（capture 阶段）——input/textarea 收到可打印键（含 Backspace/Delete）写入 WeakSet 标记；change 时按标记分流 type_text（params.text，步骤名"逐键输入文本"）或维持 fill（params.value）。checkbox/radio 空格快捷键、file、button/submit/reset 排除；Enter 不算打字仍走 press。rawEvent 加 inputMode 字段。
+- 测试手法：node --check 只能查语法（查不出运行时 TDZ/引用错），必须 stub DOM 真跑——新增 tests/test_recorder_type_text_distinction.py 构造 FakeElement/document/window 五场景断言（打字→type_text、赋值→fill、textarea、checkbox 不误判、Enter+change→press+fill）全过；全套件 119 过。
+- 部署：与一期同属客户端改动，Agent 重打包后一并生效，无独立部署项。
+- 文档：updates/2026-10-20-webcase-type-text-action-and-locator-variables.md 追加"二期"小节。
+
+## [2026-10-20] FEATURE | 执行器新增 type_text 逐键输入动作 + 定位器变量插值
+
+- 触发：prod v6 waire_info Chosen 下拉 fill 不触发过滤、press 单键无法表达变长门店 ID，需要"逐键输入 + 选项文本按变量过滤"。
+- 改动①：`_execute_action` 新增 `type_text` 分支（`locator.press_sequentially`，逐字符触发完整键盘事件链，适配 Chosen.js 等只听键盘事件的控件；params.text 支持 `${var}`，兼容 value 别名）。
+- 改动②：`_resolve_locator` 构建定位器前对 targetSnapshot 做变量插值（`${var}`/`{{var}}`，与 params 同源同语法），此前定位器里的变量写法不生效；定位器 css 如 `li.active-result:has-text("${storeId}")`（:has-text 即包含语义）。
+- 前端配套：shared.js 动作选项"逐键输入文本"、WebStepEditor 参数单元格、WebStepDetailDialog 表单、stepDomain 参数归一化与摘要。
+- prod v6 同步改库为 31 步形态：`type_text ${storeId}` + sleep 2500 + 点选项 `${storeId}`；版本 variables_json 给默认 storeId=7581（运行参数可覆盖）；阶段区间 [25-30] 同步。
+- 测试：client_new 新增 8 单测全过；套件 118 过、2 失败为既有问题（agent_file_service stat 重哈希、ticket_ai_result_retry，与本改动无关已用 stash 验证）；npm run build:prod 通过。
+- 文档：updates/2026-10-20-webcase-type-text-action-and-locator-variables.md。
+- ⚠️ type_text 需 Agent 客户端重打包部署后生效；headless 页面白屏需有头/系统 Chrome。
+
+## [2026-10-19] FIX | 录制拼接 stepId 撞号根治（ensure_step_ids 跨步骤查重）+ 阶段切分前置校验
+
+- 触发：用户报 prod 录制追加阶段后勾选"窗口最大化"会全选同名步骤、保存报"步骤索引 27 被多个阶段重复覆盖"，且编辑版本时各阶段步骤显示混乱。
+- 根因（脚本复现实锤）：录制重建步骤自带 stepId=录制事件序号（每段从 1 计数，跨录制必撞，如"窗口最大化"都是相近小序号）；ensure_step_ids 旧实现对已带 ID 的步骤一律原样保留从不查重，且 append_recording_stage 孤立调用不查版本已有步骤 → 撞号步骤进版本但被 new_step_ids 排除出阶段 → 显示"未归属"；勾选按 stepId 联动全选；两阶段引用同 ID → id_to_index 折叠 → 同一索引被两个阶段覆盖。**分段转模板同样撞号**（先拼接后全量 ensure 不查已带 ID 的重复）。
+- 方案一（根治）：ensure_step_ids 同输入内查重——已带 ID 但与前面步骤撞号时只有第一个保留原 ID，后续视同无 ID 重新生成（stepKey/指纹路径不变，结果稳定）；append_recording_stage 改为 ensure_step_ids(existing+marked) 合并后一次性归一化，阶段引用完整包含全部新步骤；分段转模板自动获得保护。
+- 方案三（前置校验）：save_version_stages 循环前检查同一步骤 ID 被多阶段声明，报"步骤 xx 同时被阶段「A」和「B」声明；通常是步骤 ID 重复（多段录制拼接撞号）导致，请先重新保存一次版本步骤再切分阶段"；循环内"索引被重复覆盖"兜底报错附带步骤名与成因提示。
+- 存量数据修复：prod v6 撞号版本在编辑器重新保存一次步骤（触发 ensure 重写 steps_json）再重新保存阶段切分即可。
+- 测试：新增 test_step_identity_util.py 4 用例 + append 撞号端到端回归 + 阶段前置校验用例；配置任务域+identity 109 用例全过；ruff 通过；纯后端改动部署服务端即可。
+- 文档：updates/2026-10-19-config-task-stepid-collision-fix-and-stage-precheck.md 新增；configuration-task.md「从录制追加阶段」小节补撞号自动处理说明。
+
+## [2026-10-19] FIX+FEAT | 阶段保存去掉前端索引口径（根治三次翻车契约）+ 运行记录翻页
+
+- 触发：用户报删除整个阶段后保存仍报"阶段 ware_souce_check 的 stepIds 与 stepIndexes 不一致"，并要求运行记录加翻页。
+- 关键发现：当天早些时候两个修复（4c33da96 快照刷新、95cbf572 索引扣减）均为纯前端改动，用户只重新部署了服务端，前端 dist 未重建——这是报错仍在的直接原因；但"前端算索引+后端校验索引"双口径契约已三次踩坑（旧快照/剔除错位/口径漂移），本次根治。
+- 根治：StageEditor save() payload 彻底不传 stepIndexes，只带 stepIds+removedStepIds；后端 save_version_stages 本就按"剔除被删步骤后的列表"由 stepIds 单源推导索引（stepIds 为空才回退索引），双口径契约消灭。**必须重新构建部署前端（npm run build:prod）才能生效**。
+- 运行记录翻页：TaskRunQueryModel 加 isPage/pageNum/pageSize（isPage 默认 False 完全兼容旧行为）；DAO 抽 build_run_stmt 公共筛选语句；service list_runs_paged 手工 count+分页取 ORM 实体行（坑：AsyncPageUtil.paginate 会把行经 CamelCaseUtil 转 camelCase dict，而 to_run_model 需要 ORM 实体做 BIGINT 字符串化——首次实现踩此坑测试立刻暴露）；两控制器端点 isPage=true 时 ResponseUtil.success(model_content=...) 返回顶层 rows/total/pageNum/pageSize/hasNext；RunRecordTab 加 el-pagination（10/20/50/100，改条数与重置回第一页）。
+- 响应结构约定：分页模式下 rows/total 在响应顶层（与工单域分页一致），非 data 包裹；前端 res.rows/res.total 直取。
+- 验证：新增 test_list_runs_paged（分页元信息/倒序/翻页/has_next/筛选口径/BIGINT 字符串化）；配置任务域 103 用例全过；ruff 通过；npm run build:prod 通过。
+- 文档：configuration-task.md 运行记录描述更新；updates/2026-10-19-config-task-stage-index-single-source-and-run-pagination.md 新增。
+
+## [2026-10-19] FIX | Agent ws 事件处理移出端点循环——修复调试运行三连断连死锁
+
+- 触发：生产任务 2053467369917440 v6 调试三连失败 AGENT_SEND_FAILED(5009)，用户下载服务端日志（app_20261019-2.log）后联合 Agent 本地日志定位到实锤根因并授权实施。
+- 根因（死锁链）：ws 端点循环在 receive 循环内直接 await 事件处理→截图产物登记触发 file_stat 探测(30s)→await 期间端点循环不读 socket→Agent 后续截图事件 send 背压挂起→websockets 写锁被占、心跳/pong 停发→服务端 ping 堆缓冲。三种断法同根因：run1 服务端 ping 5s 超时(close 1011)、run2 nginx read_timeout 60s 切断(1006)、run3 Agent 看门狗 90s abort 重连→接管清理取消 Future。file_stat 必然超时=自己等自己（响应只能由停摆的端点循环读出），日志全量"迟到响应写入结果缓存"实锤。
+- 修复（module_qtr/controller/agent_controller.py）：新增每 Agent 事件队列+单消费协程（_enqueue_agent_event/_consume_agent_events/_teardown_agent_event_queue，上限 500 满则丢弃告警）；端点循环两处分发改为入队（纯内存操作，永不等待业务处理）；事件单 Agent 按序消费语义不变；disconnect 打关闭标记，旧协程消化完存量自然退出、重连新建队列（直接移除引用会丢尚未启动协程的存量事件——开发期实测发现并改为关闭标记）；白名单收敛为 AGENT_EVENT_KNOWN_TYPES。
+- 关键坑：①"await 全是异步协程"不能避免此类问题——阻塞的不是 CPU 而是结构性不读 socket，且 file_stat 响应依赖同一个停止 receive 的循环，构成自等待；②生产日志与 Agent 本机时钟差 7-14s，跨端对时间线必须先校准；③PyInstaller 3.14 包本机 3.11 无法 marshal 解 pyc，字节流扫 zlib 可比对版本常量。
+- 验证：新增 tests/test_agent_event_queue.py 5 用例（按序/慢处理不阻塞入队/teardown 不丢存量/重连新队列/队列满背压）全过；agent 域回归 24 用例全过；ruff 过；test_ticket_feishu_event_dispatch_engine 1 失败为既有问题（stash 验证）。
+- 部署：无 SQL；观察点=调试运行不再 AGENT_SEND_FAILED、file_stat 不再"迟到响应"。后续建议：Agent 端发送超时/心跳独立写通道、nginx ws proxy_read_timeout 放宽至 ≥90s。
+- 文档：updates/2026-10-19-agent-ws-event-queue-deadlock-fix.md 新增。
+
+## [2026-10-19] FIX | 编辑页保存草稿 F.map 报错 + 删阶段带删步骤保存索引不一致
+
+- 触发：改版后用户实测两处报错——编辑页删除分组内步骤保存草稿报 `F.map is not a function`；阶段编辑器删阶段勾选"同时删除步骤"保存切分报"阶段 ware_info 的 stepIds 与 stepIndexes 不一致"。
+- 根因一：上轮改版 `saveVersion` 写成 `steps: editorSteps.map(...)` 漏 `.value`（script 中 ref 不自动解包，editorSteps 是 ref），提交即 TypeError，压缩后成 F.map。修复为 `editorSteps.value.map(...)`。
+- 根因二：后端 `save_version_stages` 先把 removed_step_ids 从版本步骤列表剔除再校验 stepIds↔stepIndexes 映射（剔除在前校验在后），前端 stepIndexes 按完整列表算，被删步骤之后的索引全部偏大 → 集合不等被拒。修复：StageEditor 对带 removedStepIds 的 payload 按同一口径重算 stepIndexes（完整索引 - 排在前面的被删步骤数）；node 脚本验证前端调整值与后端剔除口径逐项相等。
+- 关键坑：**前后端两处各自演化出来的"索引口径"必须逐字对齐**——后端"先剔除后校验"的顺序语义只看代码能发现，前端兜口径时以剔除后的序列为准；ref 在 script 中不自动解包，模板里却会，两处混用是 map/forEach 类报错高频来源。
+- 验证：npm run build:prod 通过；索引等价性脚本验证通过；浏览器端到端待用户实测。
+
+## [2026-10-19] FEAT | 版本编辑页改版：完整步骤列表 + 阶段分组头行（可展开/收起）
+
+- 触发：用户反馈三期分组视图"分组后看不到步骤也改不了"——要求步骤列表显示全部步骤、按真实执行顺序排列，归属阶段的可展开/收起，未分组步骤穿插真实位置。
+- 语义核实：运行下发（task_run_service 构造 run_case）就是整个 steps_json 按数组顺序执行，阶段只管归属/审批/试跑裁剪——编辑页显示 steps 真实顺序即执行顺序，需求语义成立。
+- WebStepEditor（公共组件）新增可选 prop `stageGroups`：displayRows 计算属性按 steps 真实顺序在每个阶段第一个成员前插入 `__isStageHeader` 头行（span-method 整行合并 7/6 列自适应证据列），stageExpanded 按 stageKey 记录展开态、收起只隐藏成员行；15 处单元格/行操作下标从 displayRows 下标换算为真实步骤下标（realStepIndex），序号列按真实顺序编号；不传 prop 时 displayRows 直返 steps，web 用例两使用方零影响。头行样式进共享 web-step-editor.scss。
+- VersionDrawer：openEditor 不再剔除已分组步骤（editorSteps 恒为全量），阶段定义作分组元数据传入；saveVersion 直接提交 editorSteps，删 composeFullSteps/stageStepsSummary/stageModeTagType 与 stage-block 样式；删步骤后幽灵引用靠后端 prune_stage_refs_for_version 兜底（既有）。
+- 关键决策：分组内步骤直接可编辑=把"编辑能力"还给表格，阶段归属调整仍以「阶段」编辑器为准；头行成员连续性依赖后端重排语义，编辑器内移动分组步骤可能造成成员不连续（不丢数据，收起时非连续成员仍显示）。
+- 验证：npm run build:prod 通过；element-plus 2.10.7 fixed 列=sticky 单表实现，与 span-method 合并兼容（源码核实）；浏览器端到端未实测，回归路径写入 docs 更新记录。
+- 文档：configuration-task.md「步骤与阶段的分组视图」小节重写；updates/2026-10-19-config-task-editor-full-step-list-with-stage-groups.md 新增。
+
+## [2026-10-19] FIX | 分组视图失效（漏 import）+ 阶段保存 stepIds/stepIndexes 不一致
+
+- 触发：用户报两个问题——版本编辑页步骤列表没有按阶段分组（三期功能"看起来没实现"）；阶段编辑器调整阶段顺序后保存报"阶段 ware_souce_check 的 stepIds 与 stepIndexes 不一致"。
+- 根因一：`VersionDrawer.vue` openEditor 调用 `listVersionStages` 但 import 列表漏了它（三期提交遗漏），运行时 ReferenceError 被 `catch {}` 静默吞掉退化为不分组视图；auto-import 只覆盖 vue/router/pinia 不兜底业务 API。
+- 根因二：三期新增"保存阶段切分同步重排 steps_json"后，StageEditor 保存时仍用 `props.version.steps`（抽屉列表旧快照）算 stepIndexes；第一次保存重排后快照未刷新，第二次打开阶段编辑器再保存时旧索引与新库序映射集合不相等，命中 `stage_service.py` 一致性校验被拒。
+- 修复：VersionDrawer 补 import；StageEditor 弹窗打开时先 `refreshVersionSteps()` 再加载阶段定义（步骤下拉与索引计算基于最新库序），保存成功后再刷新一次（抽屉列表行同步重排后顺序）。
+- 关键坑：`catch {}` 兜底"阶段拉取失败退化整表编辑"同时掩盖了代码级 ReferenceError——静默兜底只应用于请求失败语义，编码错误应靠 ESLint no-def 拦截；重排语义落地后所有"按快照算索引"的调用点都要考虑快照过期问题。
+- 验证：npm run build:prod 通过；浏览器端到端未实测（需前后端+Agent 环境），回归路径已写入 docs 更新记录。
+- 文档：`web/public/docs/updates/2026-10-19-config-task-stage-grouping-and-save-fix.md` 新增；configuration-task.md 无语义变化不更新。
+
+## [2026-10-18] FEAT | 阶段顺序同步重排步骤 + 编辑页分组视图 + 删阶段可选删步骤（三期）
+
+- 触发：用户确认二期方案后追问"重排阶段是否同步重排步骤"——核实 `save_version_stages`/`reorder` 只写 stage_order 不动 steps_json，而执行顺序就是 steps 数组顺序，重排阶段实际没生效（语义缺口）；同时批准编辑页分组视图（阶段块+未分组步骤并存）、删阶段可选删步骤、试跑阶段改下拉。
+- 后端：`save_version_stages` 保存时按阶段顺序重排 steps_json（新算法 `_reorder_steps_by_stages`：序列切成头部未分组 + [阶段块,尾随未分组]单元，块移动时尾随间隙跟随前方块；原顺序不变输出恒等）；`StageSplitRuleModel` 加 `removed_step_ids`（保存时校验存在性后从 steps_json 移除）；`StageReorderModel` 加 `reorder_steps`（reorder 路由透传，True 时同步重排并重算 step_range）。
+- 前端：VersionDrawer 编辑弹窗步骤区分组视图——顶部阶段块（名称/模式/步骤数/动作概要）+ 下方"未分组步骤"WebStepEditor（打开编辑器时拉 listVersionStages 过滤已分组步骤，保存时 composeFullSteps 拼回完整序列，顺序以后端重排为准）；StageEditor 删阶段改确认框（仅解除归属/同时删除步骤，快照记录被删阶段步骤、排除仍被引用项），保存 payload 带 removedStepIds；RunConfirmDialog 试跑阶段改多选下拉。
+- 关键坑：重排算法第一版按"块起点前的未分组"填充，夹在两块之间的未分组步骤被错拉到前方块——修正为"尾随间隙跟随前方块"语义（s1|A|s3|B 重排BA → s1,s4,s5,s2,s3）；测试断言初版写错预期，函数行为以独立脚本三场景验证为准。
+- 验证：新增 2 用例（保存切分重排、removedStepIds 删步骤）共 28 用例通过；配置任务全量 102 用例通过；ruff 通过；3 个 Vue 文件 SFC 编译通过。
+- 文档：configuration-task.md 新增「步骤与阶段的分组视图」小节（阶段顺序=执行顺序、未分组跟随前方块、删阶段二选一）；changelog 三期小节。
+
+## [2026-10-18] REFACTOR | 调试入口复用运行确认弹窗 + 版本列表调试按钮
+
+- 触发：用户指出自建调试弹窗缺运行参数（已补但与 RunConfirmDialog 形成两份漂移表单），并建议复用运行弹窗 + 列表直接发起调试。
+- RunConfirmDialog 加 `debugVersion` prop 进入调试模式：标题/提示/按钮调试语义、版本固定为草稿、增加试跑范围（全部/按阶段勾选）、失败策略默认 continue、提交 debugRun+onlyStageKeys；运行参数与正式运行同源，后续新参数自动对调试生效。
+- VersionDrawer：删除自建调试表单与阶段状态；列表 DRAFT 行加「调试」按钮（不进编辑器直接调试已保存内容）；编辑器「保存并调试运行」改为先保存→打开同一弹窗。
+- 验证：两文件 SFC 编译通过；后端 100 用例回归通过（纯前端改动）。
+- 文档：configuration-task.md（双入口说明）、changelog 补丁二。
+
+## [2026-10-18] FEAT | 配置任务按阶段试跑（调试运行二期，onlyStageKeys）
+
+- 触发：一期草稿调试运行上线当日，用户确认阶段试跑可做（单步试跑因依赖上一步页面状态不做），补充二期。
+- 后端：`TaskRunCreateModel` 加 `onlyStageKeys`（去空白去重，仅 debug 放行，正式运行传该字段拒绝）；`_filter_steps_and_stages_by_stage_keys` 统一裁剪"步骤列表+阶段定义"为生效集合（key 不存在/未切分阶段/空阶段均报错不静默），下游步骤快照冻结、运行阶段快照、凭证 seed 合并、证据计划、run_case 下发全部消费生效值；`snapshot_run_stages` 加 `stage_definitions`/`steps_text` 可选入参（未传行为不变），运行阶段 `step_range_json` 按 stepId 重算到生效步骤位置（裁剪后版本全量索引失效）。
+- 前端：VersionDrawer 调试改为两段交互——保存草稿 → 拉 `listVersionStages` → 调试选项弹窗（全部阶段/按阶段勾选，选项显示模式与步骤数；未切分阶段提示全量执行）→ 确认发起。
+- 边界：只跑选中阶段时页面状态从起始 URL 自然到达，跳过前置阶段可能造成定位差异（用户文档已提示是"前置状态差异"而非定位器问题）。
+- 验证：test_configuration_task_run_domain.py 26 用例通过（新增 3 个：正式运行拒绝 onlyStageKeys、未知 key 拒绝、query/write 两阶段裁剪断言下发步骤/快照/阶段快照/证据计划）；配置任务全量 100 用例通过；ruff 通过；4 个改动 Vue 文件 SFC 编译通过。
+- 文档：configuration-task.md（按阶段试跑小节）、changelog/2026-10-18-config-task-draft-debug-run.md（二期小节）、configuration-task-domain.md。
+
+## [2026-10-18] FEAT | 配置任务草稿调试运行（trigger_type=debug + 步骤快照 + 草稿删除级联）
+
+- 触发：用户反馈录制转模板后每轮调试都要"复制新版本→编辑→发布→运行"，元素定位反复调整时版本号被调试垃圾刷爆；录制回放救不了（回放原始录制事件，感知不到版本里改过的定位器/变量/断言）。方案讨论后选定"草稿支持调试运行"，并确认阶段试跑可做、单步试跑不做（单步强依赖上一步页面状态，无可靠前提，"失败继续"策略等效）。
+- 后端：`TaskRunCreateModel` 加 `debugRun` 开关（model_validator 强制 trigger_type=debug，防伪造）；`_prepare_run` 放行 DRAFT（仅显式 debug_run），正式链路 manual/scheduler 仍要求 PUBLISHED；调试运行创建时把草稿 `steps_json` 冻结进新列 `configuration_task_run.steps_snapshot_json`（迁移 SQL `20261018_configuration_task_run_steps_snapshot.sql`，存量无需回填）；响应模型加 `stepsSnapshot`，运行列表 DAO/Service/Controller 加 trigger_type 筛选。草稿删除（`version_lifecycle_service.delete_version`）级联删除其调试运行 + 运行阶段快照 + 产物引用，正式运行仍阻止删除。
+- 前端：VersionDrawer 编辑弹窗加「保存并调试运行」（保存→二次确认→createRun debugRun，默认 failureStrategy=continue 一轮看全失败点）；RunRecordTab 加类型筛选（manual/scheduled/debug）+ 调试标签 + 调试记录禁重跑；RunDetailDrawer 加调试标签与「运行步骤快照」Tab。
+- 关键决策：WRITE 审批闸门调试运行照常生效（定位 WRITE 元素也需要调试，但不绕过审批）；调试记录落库保留（不落库看不清上次失败在哪），生命周期靠标签+筛选+随草稿级联删除控制。
+- 验证：pytest test_configuration_task_run_domain.py 18 用例通过（含改写后的未发布拒绝用例）；ruff 无新增告警；vite build 通过。
+- 文档：configuration-task.md（草稿调试运行小节 + 生命周期表 + 运行执行差异说明）、changelog/2026-10-18-config-task-draft-debug-run.md。
+
+## [2026-10-17] FEAT | 录制回放异步化：回放执行记录落库（二期）
+
+- 触发：一期方案中批准的二期——回放是同步长请求（多步必超时、失败无提示、无执行留档），改造为对齐用例执行与配置任务运行的异步模式。
+- 后端：`hrm_web_case_run` 加 `recording_id` 列+索引、`web_case_id` 改可空（迁移 SQL `20261017_web_case_run_recording_replay.sql` 需手动执行）；`replay_recording_services` 重写为两段式——创建 `trigger_type=recording_replay` 执行记录即返回 `webCaseRunId`，`asyncio.create_task` 后台下发给 Agent（timeout_seconds=None），下发失败经 `_fail_replay_run_in_new_session`（独立 SessionLocal）收敛失败终态且仅 RUNNING 时写；事件按 webCaseRunId 经既有路由回退 Web 用例链路 `handle_agent_run_event` 推进。
+- 顺带修复：`web_run_error` 分支引用未定义变量 `run_success`（HEAD 既有 bug，error 事件到达即 UnboundLocalError）；同步链路定位回学/元素候选对 `detail` 判空（回放无用例时安全）；stop/cancel、详情查询对回放记录天然兼容已核实。
+- 前端：回放弹窗提交后提示"已开始"并关闭（不再同步等结果），公共弹窗加 `replay-started` 事件；执行记录 RunTab 对回放记录显示录制会话名+「录制回放」触发标签，结果载荷兼容列表行 `resultJson` 字符串与详情行 `result` 对象双形态；useRecordingManager 注入 refreshRunTab 联动刷新。
+- 验证：test_web_recording_replay_async.py 5 用例通过（DO 可空/recording_id 与 trigger_type 筛选/脏参数兜底）；ruff 对比 stash 基线无新增（F821 由 17 降 16 即修掉的 run_success）；vite build 通过。
+- 文档：web_case_use.md（6.4 回放改异步、FAQ 7）、configuration-task.md（回放异步说明）、changelog/2026-10-17-recording-replay-async.md。
+- 坑：查询 VO `@as_query` + alias_generator=to_camel 且未开 populate_by_name，测试构造必须用 camelCase 别名（recordingId/triggerType），snake_case 会被静默置 None。
+
+## [2026-10-17] FEAT | 录制来源区分（source 列）与公共录制组件抽取（一期）
+
+- 触发：用户指出用例录制与配置任务录制混在同一录制记录表且无法区分，批准"同表加 source 字段 + 公共组件 + 默认按来源收敛"的一期方案（回放落库异步化留二期）。
+- 后端：`hrm_web_recording_session` 加 `source` 列（web_case/config_task 白名单，两端归一、非法值兜底不过滤）；启动链路写入、查询链路筛选；迁移 SQL `20261017_web_recording_source.sql`（已有环境需手动执行）。
+- 前端：新建 `components/web-recording/` 四件套（Table/DetailDrawer/ReplayDialog/useDetail）+ recordingSource.js 枚举；`RecordingTab` 改薄壳复用公共表格并插槽注入用例专属动作（expose/emit 契约不变）；配置任务页新增「录制记录」Tab（默认 config_task、无用例列）+ 公共详情抽屉与回放弹窗；转模板/追加阶段下拉默认只列配置录制、加「包含用例录制」开关（选项带 [用例] 后缀）。
+- 验证：test_web_recording_source.py 5 用例 + 既有 recording/run 套件 25 用例通过；vite build 通过；SQLite 验证 DAO 白名单过滤与脏参数兜底。dev 库不可达未执行迁移 SQL。
+- 文档：configuration-task.md（录制来源区分）、web_case_use.md（10.1.1）、changelog/2026-10-17-recording-source-and-shared-components.md、configuration-task-domain.md（来源区分约束）。
+
+## [2026-10-14] FEAT | 抓包页断点拦截开关外移到工具栏（快速启停）
+
+- 触发：用户要求将 mitmproxy 页「启用断点拦截」设置从弹窗外移到页面，方便快速操作。
+- 前提确认：breakpoint_enabled/breakpoint_pattern 均不在 RESTART_SENSITIVE_FIELDS，运行中 save_config 走 update 命令即时生效（MockHandle 每请求实时读 RuntimeConfig），后端零改动。
+- 实现（纯前端 `ui_web/static/js/pages/mitm.js`）：工具栏新增「断点拦截」checkbox + 关键字输入框（URL 过滤框左侧）；change 即存、输入防抖 500ms 自动存（走既有 save_config 全量保存）；开关关闭时输入框置灰不清空；config 未加载前 saveBreakpointConfig 空保护；session.breakpointPattern 保存切页草稿，init 以配置值优先恢复；设置弹窗移除两项、保存时保持 config 现值不回写断点字段。
+- 验证：node --check 过；后端重启敏感字段与运行时生效链路核对无误。前端真机交互未实测（本地无 pywebview 运行环境）。
+- 文档：`web/public/docs/client/mitm-proxy.md`（路径匹配表 + 弹窗说明 + 使用步骤）、`web/public/docs/changelog/2026-10-14-mitm-breakpoint-toolbar-quick-toggle.md`。
+
+## [2026-10-14] FIX | 抓包页中文乱码修复 + Body 编码链与手动编码选择器
+
+- 触发：用户报告 mitmproxy 抓包页请求/响应 Body 中文乱码，仅部分同事电脑复现（用户本机正常），疑似电脑编码设置差异。
+- 根因：helper 子进程 stdout 写协议 JSON（ensure_ascii=False 含中文）时未指定编码，写端跟随 Windows ANSI 代码页（GBK 机器写 GBK 字节），主进程读端固定 utf-8 解码 → 整页乱码；开启"Beta: UTF-8"（ACP=65001）的机器恰好掩盖。
+- 修复①（方案A）：helper_process.py main() 对 stdin/stdout/stderr 显式 reconfigure(encoding="utf-8", errors="replace")，管道编解码与系统设置解耦。
+- 修复②（编码链）：新增 `utils/mitm_body_encoding.py`（纯函数 util），解码优先级 = mitmproxy 内置 infer_content_encoding（BOM→charset 头→HTML meta/XML 声明→类型默认 utf-8→gb2312/gbk 升级 gb18030→latin-1 兜底）→ 失败或含 U+FFFD 时 gb18030→utf-8 兜底 → utf-8 replace 展示；不用本机系统编码参与解码。MockHandle._format_content 改返回 (text, encoding)，FlowItem 新增 request_body_encoding/response_body_encoding 随流量下发。
+- 新增（手动重解码）：MockHandle 维护存活 flow 表（原始字节只在 helper 内存），helper 新命令 decode_flow_body（按 request_seq 的行协议请求-响应配对，main() 统一回传 request_seq），MitmApi.decode_flow_body 同步等待 5s 超时；前端 mitm.js Body 卡片右上角编码下拉（自动显示命中编码名 / UTF-8 / GB18030(GBK) / Big5 / Shift-JIS / EUC-KR / Latin-1），仅文本 Body 渲染（二进制编码名为空隐藏），切换后调 decode_flow_body 覆盖本次展示不回写原始推断，按「流量id|阶段」记忆。
+- 测试：新增 `client_new/tests/test_mitm_body_encoding.py` 11 例全过（charset 命中/GBK 无 charset 兜底/手动覆盖/非法编码回退/BOM 剥离/二进制判定/重解码链/BOM 优先级）；管道编码端到端验证（GBK 写+UTF-8 读复现乱码、修复后中文完整）；既有套件 108 过、3 个存量失败（agent_file_service 断言 error_code、ticket_ai_result_retry prompt 转义）与本次文件无交集。ruff 新增文件全过（helper_process 存量 F821 tornado 为打包条件导入，未动）。
+- 边界：代理停止后历史流量无法重新解码（原始字节随会话释放）；重解码仅运行中流量可用；二进制 Body 不提供编码切换。
+- 文档：`web/public/docs/client/mitm-proxy.md` 新增「Body 编码」小节 + 乱码 FAQ；`web/public/docs/changelog/2026-10-14-mitm-encoding-fix-and-selector.md`。
+
+## [2026-10-14] FIX | 定时任务 Cron 表达式 Celery 兼容性修复（0/1 报错 + 周六误跑周日）
+
+- 触发：用户报告定时任务表达式生成器"每小时执行"生成 `0 0/1 * * *`，Celery 解析报 `Invalid weekday literal '0/1'`，任务保存/调度失败。
+- 根因：Quartz 迁移 Celery 后生成器未改造。Celery `crontab_parser` 仅接受 `*`、`a-b`、`*/step`、`a-b/step`，"数字/步长"一律抛异常；分/时/日/月四个子组件"从X开始每Y"全生成 `X/Y` 形式。
+- 连带发现两个隐藏缺陷：① `result.vue` 预览先判 `-` 后判 `/`，区间步长形式解析出 NaN；② 周字段语义映射错误——UI 键 1=周日…7=周六（Quartz），Celery 0=周日…6=周六，原代码把 7（周六）映射成 0（周日），选"每周六"实际周日执行（前端 `index.vue` 与后端 `_normalize_day_of_week` 同错）。
+- 修复：前端生成端改产 `X-上限/Y` 等价形式并兼容反解析；`index.vue` 周字段 7↔6 正确映射；`result.vue` 支持区间步长且周字段按语义 +1 预览。后端 `celery_schedule_parser.py` 新增 `_normalize_step_field`（遗留 `X/Y` → `X-上限/Y`，`*/step` 透传）接入 normalize/parse 全部入口，**存量库中旧表达式不再导致 beat 报错**；周字段 7→6 修正。
+- 测试：新增 `server/tests/test_celery_schedule_parser.py`（遗留形式转换/语义等价/周字段映射/非法输入拒绝），连同调度相关既有套件 40 项全过；ruff 过；前端 build:prod 过。
+- 边界：秒字段仍拒绝（需用 interval 类型）、带年份 7 位仍拒绝、"周六误跑周日"存量任务修正后会按正确星期执行需知悉。
+- 文档：`web/public/docs/about_jobs.md` 新增 Cron 语法说明小节、`web/public/docs/changelog/2026-10-14-cron-expression-celery-compat-fix.md`。
 
 ## [2026-10-13] FEATURE | 群消息图片/文件在评论中展示（懒加载流式代理）
 

@@ -1605,7 +1605,7 @@ class TicketService:
                 ticket_id,
                 {"del_flag": "2", "update_by": _user_name(current_user), "update_time": now},
             )
-            TicketDao.add_event_sync(
+            await TicketDao.add_event(
                 query_db,
                 TicketEvent(
                     ticket_id=ticket_id,
@@ -1617,10 +1617,10 @@ class TicketService:
                     create_time=now,
                 ),
             )
-            query_db.commit()
+            await query_db.commit()
             return CrudResponseModel(is_success=True, message="删除成功")
         except Exception:
-            query_db.rollback()
+            await query_db.rollback()
             raise
 
     @classmethod
@@ -1665,7 +1665,7 @@ class TicketService:
             if not ticket.first_response_at:
                 update_data["first_response_at"] = now
             await TicketDao.update_ticket(query_db, ticket_id, update_data)
-            TicketDao.add_event_sync(
+            await TicketDao.add_event(
                 query_db,
                 TicketEvent(
                     ticket_id=ticket_id,
@@ -1682,10 +1682,10 @@ class TicketService:
                     create_time=now,
                 ),
             )
-            query_db.commit()
+            await query_db.commit()
             return CrudResponseModel(is_success=True, message="指派成功")
         except Exception:
-            query_db.rollback()
+            await query_db.rollback()
             raise
 
     @classmethod
@@ -2177,7 +2177,7 @@ class TicketService:
             )
             if len(update_data) > 2:
                 await TicketDao.update_ticket(query_db, ticket_id, update_data)
-            event = TicketDao.add_event_sync(
+            event = await TicketDao.add_event(
                 query_db,
                 TicketEvent(
                     ticket_id=ticket_id,
@@ -2190,26 +2190,27 @@ class TicketService:
                 ),
             )
             if event_object.content:
-                cls._add_message(
+                await TicketCommentCoreService.add_message_async(
                     query_db,
                     ticket_id=ticket_id,
                     role="developer",
                     message_type=str(event_object.event_type or "action").lower(),
                     content=event_object.content,
-                    current_user=current_user,
+                    created_by_id=_user_id(current_user),
+                    created_by_name=_user_name(current_user),
                     attachments=event_object.event_data,
                     reference_type="event",
                     reference_id=event.id,
                     create_time=event.create_time,
                 )
-            query_db.commit()
+            await query_db.commit()
             return CrudResponseModel(
                 is_success=True,
                 message="事件记录成功",
                 result=CamelCaseUtil.transform_result(event),
             )
         except Exception:
-            query_db.rollback()
+            await query_db.rollback()
             raise
 
     @classmethod
@@ -2938,17 +2939,17 @@ class TicketService:
                 if not await TicketDao.get_workflow_status_by_id(query_db, status_id):
                     return CrudResponseModel(is_success=False, message="状态节点不存在")
                 await TicketDao.update_workflow_status(query_db, status_id, data)
-                query_db.commit()
+                await query_db.commit()
                 return CrudResponseModel(is_success=True, message="状态节点更新成功")
             status = await TicketDao.add_workflow_status(query_db, WorkflowStatus(**data))
-            query_db.commit()
+            await query_db.commit()
             return CrudResponseModel(
                 is_success=True,
                 message="状态节点新增成功",
                 result=CamelCaseUtil.transform_result(status),
             )
         except Exception:
-            query_db.rollback()
+            await query_db.rollback()
             raise
 
     @classmethod
@@ -2966,10 +2967,10 @@ class TicketService:
             return CrudResponseModel(is_success=False, message="状态已被工单、历史或流转规则引用，不能删除")
         try:
             await TicketDao.delete_workflow_status(query_db, status_id)
-            query_db.commit()
+            await query_db.commit()
             return CrudResponseModel(is_success=True, message="状态节点删除成功")
         except Exception:
-            query_db.rollback()
+            await query_db.rollback()
             raise
 
     @classmethod
@@ -3009,17 +3010,17 @@ class TicketService:
                 if not await TicketDao.get_workflow_transition_by_id(query_db, transition_id):
                     return CrudResponseModel(is_success=False, message="流转规则不存在")
                 await TicketDao.update_workflow_transition(query_db, transition_id, data)
-                query_db.commit()
+                await query_db.commit()
                 return CrudResponseModel(is_success=True, message="流转规则更新成功")
             transition = await TicketDao.add_workflow_transition(query_db, WorkflowTransition(**data))
-            query_db.commit()
+            await query_db.commit()
             return CrudResponseModel(
                 is_success=True,
                 message="流转规则新增成功",
                 result=CamelCaseUtil.transform_result(transition),
             )
         except Exception:
-            query_db.rollback()
+            await query_db.rollback()
             raise
 
     @classmethod
@@ -3034,10 +3035,10 @@ class TicketService:
             return CrudResponseModel(is_success=False, message="流转规则不存在")
         try:
             await TicketDao.delete_workflow_transition(query_db, transition_id)
-            query_db.commit()
+            await query_db.commit()
             return CrudResponseModel(is_success=True, message="流转规则删除成功")
         except Exception:
-            query_db.rollback()
+            await query_db.rollback()
             raise
 
     @classmethod
@@ -3174,14 +3175,14 @@ class TicketService:
             data["created_by_id"] = data.get("created_by_id") or _user_id(current_user)
             data["created_by_name"] = data.get("created_by_name") or _user_name(current_user)
             article = await TicketDao.add_knowledge(query_db, KnowledgeArticle(**data))
-            query_db.commit()
+            await query_db.commit()
             return CrudResponseModel(
                 is_success=True,
                 message="新增成功",
                 result=CamelCaseUtil.transform_result(article),
             )
         except Exception:
-            query_db.rollback()
+            await query_db.rollback()
             raise
 
     @classmethod
@@ -3223,10 +3224,10 @@ class TicketService:
             data.pop("article_id", None)
             data["update_time"] = datetime.now()
             await TicketDao.update_knowledge(query_db, article_object.article_id, data)
-            query_db.commit()
+            await query_db.commit()
             return CrudResponseModel(is_success=True, message="更新成功")
         except Exception:
-            query_db.rollback()
+            await query_db.rollback()
             raise
 
     @classmethod
@@ -3252,10 +3253,10 @@ class TicketService:
                     "update_time": datetime.now(),
                 },
             )
-            query_db.commit()
+            await query_db.commit()
             return CrudResponseModel(is_success=True, message="删除成功")
         except Exception:
-            query_db.rollback()
+            await query_db.rollback()
             raise
 
     @classmethod

@@ -9,14 +9,17 @@
 - Agent 断开或进程重启导致 `RUNNING` 孤儿时，由恢复扫描任务收敛为 `FAILED`。
 """
 
+import asyncio
 import json
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from loguru import logger
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config.database import AsyncSessionLocal
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_hrm.dao.agent_dao import AgentDao
 from module_hrm.enums.enums import AgentResponseEnum
@@ -47,6 +50,7 @@ from modules.credential.dao.credential_dao import CredentialDao
 from modules.credential.entity.vo.credential_vo import CredentialWritebackModel
 from modules.credential.service.credential_resolve_service import CredentialResolveService
 from modules.credential.service.credential_writeback_service import CredentialWritebackService
+from utils.page_util import PageResponseModel
 
 # 登录失效启发式特征：失败页 URL / 错误信息命中即提示"疑似登录失效"。
 _LOGIN_PAGE_URL_FLAGS = ("login", "signin", "sign-in", "sso", "oauth", "cas/", "auth")
@@ -170,8 +174,18 @@ class ConfigurationTaskRunService:
         version = await cls._resolve_version(db, task, model.version_no)
         if isinstance(version, str):
             return None, "", "", {}, version
-        if version.status != "PUBLISHED":
-            return None, "", "", {}, f"版本 {version.version_no} 未发布，不能运行"
+        # 调试运行放行草稿：显式 debug_run 且版本为 DRAFT 才允许，正式触发类型
+        # （manual/scheduler）仍要求 PUBLISHED，定时与重跑链路行为不变。
+        is_debug_run = bool(model.debug_run)
+        if is_debug_run:
+            if version.status != "DRAFT":
+                return None, "", "", {}, f"调试运行仅支持草稿版本，版本 {version.version_no} 当前状态：{version.status}"
+        elif version.status != "PUBLISHED":
+            return None, "", "", {}, f"版本 {version.version_no} 未发布，不能运行；草稿调试请在版本编辑中勾选调试运行"
+        # 按阶段试跑仅调试运行可用：正式运行必须全量执行，避免半量执行被误当正式结果。
+        only_stage_keys = list(model.only_stage_keys or [])
+        if only_stage_keys and not is_debug_run:
+            return None, "", "", {}, "onlyStageKeys 仅调试运行可用；正式运行必须执行全部阶段"
 
         input_snapshot = await cls._build_input_snapshot(db, version)
         snapshot_error = cls._validate_input_snapshot(task, version, input_snapshot)
@@ -182,8 +196,17 @@ class ConfigurationTaskRunService:
         # 合并各系统凭证登录态（按域合并，同域冲突拒绝），作为浏览器初始化 seed。
         stage_definitions = await ConfigurationTaskStageDao.list_version_stages(db, version.version_id)
         mapping_rows = await ConfigurationTaskCredentialMappingDao.list_by_task(db, task_id)
+        # 按阶段试跑：先解析出本轮生效的步骤列表和阶段定义（含空步骤校验），
+        # 后续快照冻结/阶段快照/凭证 seed/证据计划/下发消息全部使用生效值。
+        effective_steps, effective_stages, stage_filter_error = cls._filter_steps_and_stages_by_stage_keys(
+            load_json_list(version.steps_json),
+            stage_definitions,
+            only_stage_keys,
+        )
+        if stage_filter_error:
+            return None, "", "", {}, stage_filter_error
         merged_seed, seed_error = await cls._merge_stage_credential_seed(
-            db, version, stage_definitions, mapping_rows
+            db, version, effective_stages, mapping_rows
         )
         if seed_error:
             return None, "", "", {}, seed_error
@@ -206,10 +229,17 @@ class ConfigurationTaskRunService:
         # 失败策略：stop=失败后终止（Agent 默认行为）；continue=注入 continueOnFailure
         # 让 Agent 失败后继续执行后续步骤与阶段，失败阶段照常标记失败。
         failure_strategy = model.failure_strategy or "stop"
+        # 运行级浏览器/无头覆盖：仅作用于本次运行，不回写版本快照；
+        # 未传时沿用版本值，定时任务等既有链路行为不变。
+        effective_browser_name = (model.browser_name or version.browser_name or "chromium").strip().lower()
+        effective_headless = bool(version.headless) if model.headless is None else bool(model.headless)
         now = datetime.now()
         run_params = {
-            "browserName": version.browser_name,
-            "headless": bool(version.headless),
+            "browserName": effective_browser_name,
+            "headless": effective_headless,
+            # 快照对照：版本原值保留，便于追溯本次运行是否用了运行级覆盖。
+            "versionBrowserName": version.browser_name,
+            "versionHeadless": bool(version.headless),
             "startUrl": version.start_url,
             "credentialBindingId": version.credential_binding_id or "",
             "variables": {**load_json_object(task.variables_json), **load_json_object(version.variables_json)},
@@ -222,10 +252,17 @@ class ConfigurationTaskRunService:
             "writebackCredentialEnabled": writeback_credential_enabled,
             "forceRefreshSeedState": force_refresh_seed_state,
             "failureStrategy": failure_strategy,
+            "debugRun": is_debug_run,
+            "onlyStageKeys": only_stage_keys,
         }
         if merged_seed:
             # 阶段引用的系统凭证登录态合并结果（可能含多系统多域 cookies/origins）。
             run_params["persistContextSeedState"] = merged_seed
+        # 调试运行冻结草稿当时的步骤快照：草稿随后还会编辑，正式运行靠版本不可变
+        # 保证可追溯，调试运行必须自持快照，运行记录才能还原"当时到底跑了什么"。
+        # 按阶段试跑时冻结的是裁剪后的生效步骤，与实际下发内容一致。
+        steps_snapshot_json = _dumps(effective_steps) if is_debug_run else ""
+        effective_steps_text = _dumps(effective_steps)
         run = await ConfigurationTaskRunDao.add_run(
             db,
             {
@@ -240,6 +277,7 @@ class ConfigurationTaskRunService:
                 "evidence_missing_json": "[]",
                 "input_snapshot_json": _dumps(input_snapshot),
                 "run_params_json": _dumps(run_params),
+                "steps_snapshot_json": steps_snapshot_json,
                 "started_at": now,
                 "create_by": operator,
                 "create_time": now,
@@ -250,11 +288,13 @@ class ConfigurationTaskRunService:
         await db.commit()
         # commit 后属性已过期，refresh 回读一次完成消息构造，后续只用普通值。
         await db.refresh(run)
-        # 阶段快照：运行创建时从版本阶段复制；WRITE 阶段创建即挂起审批。
-        # 放在 run_case 消息构造之前，保证事件处理时阶段已存在。
-        await ConfigurationTaskStageService.snapshot_run_stages(db, run, version)
+        # 阶段快照：按阶段试跑时只快照选中阶段（按原顺序），未选阶段不创建记录；
+        # WRITE 阶段创建即挂起审批。放在 run_case 消息构造之前，保证事件处理时阶段已存在。
+        await ConfigurationTaskStageService.snapshot_run_stages(
+            db, run, version, stage_definitions=effective_stages, steps_text=effective_steps_text
+        )
         run_params["evidencePlan"] = _build_evidence_plan(
-            load_json_list(version.steps_json),
+            effective_steps,
             await ConfigurationTaskStageService.list_run_stage_entities(db, run.task_run_id),
         )
         await ConfigurationTaskRunDao.update_run(db, run.task_run_id, {"run_params_json": _dumps(run_params)})
@@ -266,11 +306,13 @@ class ConfigurationTaskRunService:
             run_params,
             manual_login_enabled=manual_login_enabled,
             manual_login_wait_sec=manual_login_wait_sec,
+            effective_steps_text=effective_steps_text,
         )
         run_id = str(run.task_run_id)
         logger.info(
             f"创建配置任务运行，task_run_id={run_id}，task_id={task_id}，"
-            f"version_no={version.version_no}，agent_code={agent_code}，"
+            f"version_no={version.version_no}，version_status={version.status}，"
+            f"debug_run={is_debug_run}，agent_code={agent_code}，"
             f"manual_login={manual_login_enabled}，timeout_seconds={timeout_seconds}，operator={operator}"
         )
         return run, agent_code, run_id, message, ""
@@ -283,11 +325,13 @@ class ConfigurationTaskRunService:
         model: TaskRunCreateModel,
         current_user: CurrentUserModel,
     ) -> TaskRunServiceResult:
-        """创建运行实例并执行：冻结版本快照后下发 run_case。
+        """创建运行实例并后台执行：冻结版本快照后立即返回，下发与终态落库异步进行。
 
-        全链路 async：前置段（校验/建记录）、Agent 等待、终态落库均在事件循环
-        内 await 完成，不再经过线程池。手动登录场景先发 prepare_run_case
-        等待登录完成，再发 run_case 续跑。
+        配置任务执行通常持续数分钟，HTTP 同步等待会触发前端超时；改为
+        请求作用域内只做校验+建 RUNNING 记录，随后 asyncio.create_task 后台
+        下发 run_case。后台任务使用独立 AsyncSessionLocal 会话（请求会话随
+        响应关闭），终态由后台任务或 Agent 事件链路落库，二者幂等（终态
+        不回退守卫）。
         """
         operator = cls._operator(current_user)
         run, agent_code, run_id, message, prepare_error = await cls._prepare_run(
@@ -306,27 +350,196 @@ class ConfigurationTaskRunService:
             or (max(_MANUAL_LOGIN_PREPARE_BASE_SECONDS, manual_login_wait_sec + 600) + 600)
             or RUN_DEFAULT_TIMEOUT_SECONDS
         )
+        # 后台任务持有运行参数快照，请求会话关闭后独立会话内完成下发与终态。
+        background = asyncio.create_task(
+            cls._dispatch_run_background(
+                task_run_id=run.task_run_id,
+                agent_code=agent_code,
+                message=message,
+                operator=operator,
+                manual_login_enabled=manual_login_enabled,
+                manual_login_wait_sec=manual_login_wait_sec,
+                timeout_seconds=timeout_seconds,
+            )
+        )
+        background.add_done_callback(cls._log_background_task_exception)
+        refreshed = await ConfigurationTaskRunDao.get_run(db, run.task_run_id)
+        logger.info(
+            f"配置任务运行已创建并转入后台执行: task_run_id={run.task_run_id}, "
+            f"agent_code={agent_code}, manual_login={manual_login_enabled}"
+        )
+        return TaskRunServiceResult(True, "运行已创建，执行中；请到运行记录查看进度和结果", cls.to_run_model(refreshed))
+
+    @staticmethod
+    def _log_background_task_exception(task: "asyncio.Task") -> None:
+        """后台下发任务异常兜底日志，避免 unretrieved exception 静默。"""
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            logger.exception(f"配置任务运行后台任务异常退出: error={exc}")
+
+    @classmethod
+    async def _dispatch_run_background(
+        cls,
+        *,
+        task_run_id: int,
+        agent_code: str,
+        message: dict[str, Any],
+        operator: str,
+        manual_login_enabled: bool,
+        manual_login_wait_sec: int,
+        timeout_seconds: int,
+    ) -> None:
+        """后台下发 run_case 并落终态；全程使用独立会话。
+
+        手动登录两阶段第一阶段（prepare）只写等待确认中间态，第二阶段由
+        confirm_run 在用户请求作用域内完成；普通运行等待最终响应落终态。
+        """
+        try:
+            async with AsyncSessionLocal() as bg_db:
+                run = await ConfigurationTaskRunDao.get_run(bg_db, task_run_id)
+                if not run:
+                    logger.error(f"后台下发失败：运行记录不存在 task_run_id={task_run_id}")
+                    return
+                try:
+                    if manual_login_enabled:
+                        # 手动登录两阶段（与 HRM Web 用例域一致）：第一阶段 prepare 打开
+                        # 浏览器并停在登录确认闸门，返回的是"等待人工登录"中间态而非执行
+                        # 结果；运行保持 RUNNING，由用户确认后走 confirm_run 接口下发
+                        # continue_run_case 完成第二阶段。历史上这里把 prepare 的中间态
+                        # 响应当最终结果落 SUCCESS，造成"秒回成功但页面未执行"的误判。
+                        prepare_timeout = max(_MANUAL_LOGIN_PREPARE_BASE_SECONDS, manual_login_wait_sec + 90)
+                        response = await send_message(
+                            agent_code,
+                            {**message, "command": "prepare_run_case"},
+                            timeout_seconds=prepare_timeout,
+                        )
+                    else:
+                        response = await send_message(
+                            agent_code,
+                            message,
+                            timeout_seconds=timeout_seconds,
+                        )
+                except Exception as exc:
+                    logger.exception(f"配置任务运行下发异常，task_run_id={task_run_id}，error={exc}")
+                    await cls._finalize_failure(bg_db, run, "AGENT_SEND_ERROR", str(exc), operator)
+                    return
+
+                if response.status_code != AgentResponseEnum.SUCCESS.value:
+                    await cls._finalize_failure(bg_db, run, "AGENT_SEND_FAILED", response.message, operator)
+                    return
+
+                if manual_login_enabled:
+                    # prepare 阶段只校验"浏览器已就绪、等待确认"的中间态，不在此判终态。
+                    prepare_success, prepare_result, prepare_message = (
+                        WebCaseService._extract_webui_run_response(response)
+                    )
+                    if not prepare_success:
+                        await cls._finalize_failure(
+                            bg_db,
+                            run,
+                            "PREPARE_FAILED",
+                            prepare_message or "运行准备失败",
+                            operator,
+                            prepare_result,
+                        )
+                        return
+                    # 中间态快照写入 result_json，运行保持 RUNNING 等待人工确认。
+                    waiting_result = dict(prepare_result or {})
+                    waiting_result["awaitingManualConfirm"] = True
+                    waiting_result["manualLoginStatus"] = "waiting_manual_login"
+                    await ConfigurationTaskRunDao.update_run(
+                        bg_db,
+                        task_run_id,
+                        {
+                            "result_json": _dumps(waiting_result),
+                            "update_by": operator,
+                            "update_time": datetime.now(),
+                        },
+                    )
+                    await bg_db.commit()
+                    logger.info(
+                        f"配置任务运行进入等待人工登录确认: task_run_id={task_run_id}, "
+                        f"page_url={waiting_result.get('pageUrl')}"
+                    )
+                    return
+
+                success, response_result, failure_message = WebCaseService._extract_webui_run_response(response)
+                if success:
+                    await cls._finalize_success(bg_db, run, response_result, operator)
+                else:
+                    await cls._finalize_failure(
+                        bg_db,
+                        run,
+                        "EXECUTION_FAILED",
+                        failure_message or "执行失败",
+                        operator,
+                        response_result,
+                    )
+        except Exception as exc:  # noqa: BLE001 后台任务兜底：避免运行滞留 RUNNING
+            logger.exception(f"配置任务运行后台执行异常，task_run_id={task_run_id}，error={exc}")
+            try:
+                async with AsyncSessionLocal() as bg_db:
+                    run = await ConfigurationTaskRunDao.get_run(bg_db, task_run_id)
+                    if run and run.status == "RUNNING":
+                        await cls._finalize_failure(bg_db, run, "BACKGROUND_ERROR", str(exc), operator)
+            except Exception:  # noqa: BLE001 兜底失败只剩日志，孤儿恢复扫描会收敛
+                logger.exception(f"配置任务运行后台异常兜底失败，等待孤儿恢复收敛: task_run_id={task_run_id}")
+
+    @classmethod
+    async def confirm_run(
+        cls,
+        db: AsyncSession,
+        task_run_id: int,
+        current_user: CurrentUserModel,
+    ) -> TaskRunServiceResult:
+        """手动登录确认继续：下发 continue_run_case 并同步等待最终执行结果。
+
+        仅允许 RUNNING 且结果标记 awaitingManualConfirm 的运行确认；确认后
+        awaitManualConfirm 标记清除，终态由 Agent 最终响应或事件链路落库。
+        """
+        operator = cls._operator(current_user)
+        run = await ConfigurationTaskRunDao.get_run(db, task_run_id)
+        if not run:
+            return TaskRunServiceResult(False, "运行记录不存在")
+        if run.status != "RUNNING":
+            return TaskRunServiceResult(False, f"当前运行不处于可确认状态：{run.status}")
+        result_payload = load_json_object(run.result_json)
+        if not isinstance(result_payload, dict) or result_payload.get("awaitingManualConfirm") is not True:
+            return TaskRunServiceResult(False, "当前运行未处于等待人工登录确认状态")
+        agent_code = run.agent_code
+        if not agent_code:
+            return TaskRunServiceResult(False, "运行记录缺少执行 Agent，无法确认继续")
+
+        # 清除等待标记并记录确认人，避免确认请求重复下发时重复触发。
+        result_payload["awaitingManualConfirm"] = False
+        result_payload["manualLoginStatus"] = "confirmed"
+        await ConfigurationTaskRunDao.update_run(
+            db,
+            run.task_run_id,
+            {
+                "result_json": _dumps(result_payload),
+                "update_by": operator,
+                "update_time": datetime.now(),
+            },
+        )
+        await db.commit()
 
         try:
-            if manual_login_enabled:
-                # 手动登录两阶段：prepare 打开浏览器并等待登录，Agent 在登录完成后
-                # 直接继续执行并返回最终结果（对应 Agent 端 _prepare_run_case 行为）。
-                prepare_timeout = max(_MANUAL_LOGIN_PREPARE_BASE_SECONDS, manual_login_wait_sec + 90)
-                response = await send_message(
-                    agent_code,
-                    {**message, "command": "prepare_run_case"},
-                    timeout_seconds=prepare_timeout,
-                )
-            else:
-                response = await send_message(
-                    agent_code,
-                    message,
-                    timeout_seconds=timeout_seconds,
-                )
+            # 确认继续后的执行可能持续较长时间，沿用运行默认超时。
+            response = await send_message(
+                agent_code,
+                {
+                    "requestType": 3,
+                    "command": "continue_run_case",
+                    "webCaseRunId": int(run.task_run_id),
+                },
+                timeout_seconds=RUN_DEFAULT_TIMEOUT_SECONDS,
+            )
         except Exception as exc:
-            logger.exception(f"配置任务运行下发异常，task_run_id={run_id}，error={exc}")
+            logger.exception(f"配置任务运行确认继续下发异常，task_run_id={task_run_id}，error={exc}")
             return await cls._finalize_failure(db, run, "AGENT_SEND_ERROR", str(exc), operator)
-
         if response.status_code != AgentResponseEnum.SUCCESS.value:
             return await cls._finalize_failure(db, run, "AGENT_SEND_FAILED", response.message, operator)
 
@@ -357,6 +570,67 @@ class ConfigurationTaskRunService:
         if not version:
             return "任务当前版本不存在"
         return version
+
+    @staticmethod
+    def _filter_steps_and_stages_by_stage_keys(
+        steps: list[dict[str, Any]],
+        stage_definitions: list[Any],
+        only_stage_keys: list[str],
+    ) -> tuple[list[dict[str, Any]], list[Any], str]:
+        """按阶段 key 裁剪本轮生效的步骤列表和阶段定义（仅调试运行的按阶段试跑）。
+
+        裁剪规则：
+        - only_stage_keys 为空：全量返回，行为不变；
+        - 版本未声明阶段时禁止按阶段试跑（无阶段边界可裁剪，避免误以为只跑了一部分）；
+        - key 必须全部存在，拼错直接报错而不是静默全量；
+        - 步骤按原相对顺序保留（阶段之间可能有共享/交错索引），同一阶段的
+          step_ids 关联不受索引变化影响（稳定 stepId 是唯一关联键）；
+        - 保留阶段必须至少覆盖一个生效步骤，否则报错（空阶段无法执行）。
+        :return: (生效步骤列表, 生效阶段定义列表, 错误文本)；成功时错误文本为空串。
+        """
+        if not only_stage_keys:
+            return steps, list(stage_definitions or []), ""
+        if not stage_definitions:
+            return [], [], "版本未切分阶段，无法按阶段试跑；请先在阶段编辑器中切分阶段"
+        key_set = set(only_stage_keys)
+        existing_keys = {str(stage.stage_key or "") for stage in stage_definitions}
+        unknown = [key for key in only_stage_keys if key not in existing_keys]
+        if unknown:
+            known = "、".join(sorted(existing_keys))
+            return [], [], f"阶段不存在：{'、'.join(unknown[:5])}；该版本已有阶段：{known}"
+
+        # 先按原阶段顺序保留选中阶段的定义（试跑顺序与版本阶段顺序一致）。
+        selected_stages = [
+            stage for stage in stage_definitions if str(stage.stage_key or "") in key_set
+        ]
+        # 生效步骤 = 各选中阶段步骤的并集，按原步骤顺序排列；
+        # 同一 stepId 只保留一次（正常切分不重叠，防御阶段配置重叠时下发重复步骤）。
+        selected_step_ids: set[str] = set()
+        for stage in selected_stages:
+            for step_id in load_json_list(getattr(stage, "step_ids_json", "[]")):
+                text = str(step_id or "").strip()
+                if text:
+                    selected_step_ids.add(text)
+        if not selected_step_ids:
+            return [], [], "选中阶段未关联任何步骤，无法试跑；请检查阶段切分"
+        effective_steps = [
+            step
+            for step in steps
+            if isinstance(step, dict) and str(step.get("stepId") or "").strip() in selected_step_ids
+        ]
+        if not effective_steps:
+            return [], [], "选中阶段关联的步骤在版本步骤列表中不存在，请重新切分阶段"
+        # 保留阶段必须真正覆盖生效步骤：step_ids 引用与步骤集合可能失配（幽灵引用），
+        # 空阶段下发后 Agent 无步骤可执行，运行必然悬空。
+        effective_ids = {str(step.get("stepId") or "").strip() for step in effective_steps}
+        empty_stages = []
+        for stage in selected_stages:
+            stage_step_ids = {str(item) for item in load_json_list(getattr(stage, "step_ids_json", "[]")) if item}
+            if not (stage_step_ids & effective_ids):
+                empty_stages.append(str(stage.stage_key or ""))
+        if empty_stages:
+            return [], [], f"阶段 {'、'.join(empty_stages[:5])} 未覆盖任何步骤，请重新切分后再试跑"
+        return effective_steps, selected_stages, ""
 
     @classmethod
     async def _build_input_snapshot(cls, db: AsyncSession, version: ConfigurationTaskVersion) -> dict[str, Any]:
@@ -416,9 +690,12 @@ class ConfigurationTaskRunService:
         *,
         manual_login_enabled: bool = False,
         manual_login_wait_sec: int = 120,
+        effective_steps_text: str = "",
     ) -> dict[str, Any]:
         """构造 run_case 消息；输入绑定注入 runtimeOptions.resourceBindings。
 
+        effective_steps_text 是运行创建时冻结的生效步骤 JSON（按阶段试跑后）；
+        未传时回退读版本 steps_json（全量运行）。
         注意：必须在 run_in_threadpool 的同步段内调用（本方法读取 ORM 属性）。
         """
         resource_bindings: dict[str, list[str]] = {}
@@ -426,17 +703,21 @@ class ConfigurationTaskRunService:
             ids = [str(entry.get("resourceId")) for entry in entries if entry.get("resourceId")]
             if ids:
                 resource_bindings[file_key] = ids
-        steps = load_json_list(version.steps_json)
+        steps = load_json_list(effective_steps_text) if effective_steps_text else load_json_list(version.steps_json)
+        # 浏览器/无头用 run_params 的生效值（含运行级覆盖）；run_params 在运行创建时
+        # 已冻结，这里不再直读 version.browser_name，保证下发与运行记录一致。
+        browser_name = str(run_params.get("browserName") or version.browser_name or "chromium")
+        headless = bool(run_params.get("headless", version.headless))
         case_data = {
             "caseName": f"配置任务-{task.task_name}-v{version.version_no}-run{run.task_run_id}",
             "startUrl": version.start_url,
-            "browserName": version.browser_name,
-            "headless": bool(version.headless),
+            "browserName": browser_name,
+            "headless": headless,
             "steps": steps,
         }
         runtime_options = {
-            "browserName": version.browser_name,
-            "headless": bool(version.headless),
+            "browserName": browser_name,
+            "headless": headless,
             "variables": run_params.get("variables") or {},
             "resourceBindings": resource_bindings,
             "evidencePlan": run_params.get("evidencePlan") or {"version": 1, "steps": {}, "stages": {}},
@@ -938,14 +1219,20 @@ class ConfigurationTaskRunService:
             if not binding:
                 logger.info(f"配置任务运行回写跳过：凭证绑定不存在 binding_id={binding_id}")
                 return
-            # 本地状态缓存启用（persistContextPath 非空）才允许回写，与回写服务约束一致。
-            local_cache_enabled = bool(
-                runtime_debug.get("persistContextPath") or runtime_debug.get("persist_context_path")
-            )
+            # 期望版本号取自凭证（auth_credential.revision）而不是绑定：绑定表没有
+            # revision 列，此前误用 binding.revision 恒抛 AttributeError 被下方
+            # except 吞掉，导致配置任务自动回写从未成功且无审计痕迹。
+            credential = await CredentialDao.get_credential(db, binding.credential_id)
+            if not credential:
+                logger.info(f"配置任务运行回写跳过：绑定的凭证不存在 credential_id={binding.credential_id}")
+                return
+            # 回写的是 Agent 上报的最终浏览器状态（persistContextFinalState），
+            # 与 Agent 本地状态缓存文件无关；配置任务链路不启用本地缓存
+            # （persistContextPath 恒为空），这里与 HRM 录制域一致直接放行该项检查。
             model = CredentialWritebackModel(
-                expected_revision=int(binding.revision or 1),
+                expected_revision=int(credential.revision or 1),
                 storage_state=final_state,
-                local_cache_enabled=local_cache_enabled,
+                local_cache_enabled=True,
             )
             operator = run.update_by or run.create_by or "system"
             result = await CredentialWritebackService.writeback_storage_state(db, binding_id, model, operator)
@@ -1189,6 +1476,7 @@ class ConfigurationTaskRunService:
         agent_code: str | None = None,
         status: str | None = None,
         limit: int = 50,
+        trigger_type: str | None = None,
     ) -> list[TaskRunDetailModel]:
         """查询运行列表，条件为空时按未传处理。"""
         task_id_int = int(task_id) if task_id else None
@@ -1198,8 +1486,49 @@ class ConfigurationTaskRunService:
             agent_code=(agent_code or "").strip() or None,
             status=(status or "").strip() or None,
             limit=limit,
+            trigger_type=(trigger_type or "").strip() or None,
         )
         return [cls.to_run_model(row) for row in rows]
+
+    @classmethod
+    async def list_runs_paged(
+        cls,
+        db: AsyncSession,
+        page_num: int,
+        page_size: int,
+        task_id: str | None = None,
+        agent_code: str | None = None,
+        status: str | None = None,
+        trigger_type: str | None = None,
+    ) -> PageResponseModel:
+        """运行列表标准分页查询，返回 PageResponseModel（rows 为运行详情模型）。
+
+        BIGINT 主键字符串化沿用 to_run_model，分页元信息由 AsyncPageUtil 填充。
+        AsyncPageUtil 默认把行转成 camelCase dict（CamelCaseUtil），而 to_run_model
+        需要 ORM 实体，因此这里单独取原始实体行，分页计数复用 DAO 构建的语句。
+        """
+        task_id_int = int(task_id) if task_id else None
+        stmt = await ConfigurationTaskRunDao.build_run_stmt(
+            task_id=task_id_int,
+            agent_code=(agent_code or "").strip() or None,
+            status=(status or "").strip() or None,
+            trigger_type=(trigger_type or "").strip() or None,
+        )
+        total = (
+            await db.execute(select(func.count()).select_from(stmt.order_by(None).subquery()))
+        ).scalar() or 0
+        offset = (max(page_num, 1) - 1) * page_size
+        rows = (
+            await db.execute(stmt.offset(offset).limit(page_size))
+        ).scalars().all()
+        has_next = (offset + len(rows)) < total
+        return PageResponseModel(
+            rows=[cls.to_run_model(row) for row in rows],
+            page_num=page_num,
+            page_size=page_size,
+            total=total,
+            has_next=has_next,
+        )
 
     @staticmethod
     def to_run_model(row: ConfigurationTaskRun | None) -> TaskRunDetailModel | None:
@@ -1219,6 +1548,8 @@ class ConfigurationTaskRunService:
             evidenceMissing=load_json_list(getattr(row, "evidence_missing_json", "[]")),
             inputSnapshot=load_json_object(row.input_snapshot_json),
             result=load_json_object(row.result_json),
+            # 调试运行冻结的步骤快照；正式运行为空列，前端据此展示"运行步骤对照"。
+            stepsSnapshot=load_json_list(getattr(row, "steps_snapshot_json", "") or "[]"),
             errorCode=row.error_code or "",
             errorMessage=row.error_message or "",
             startedAt=row.started_at,

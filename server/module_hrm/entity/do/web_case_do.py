@@ -242,6 +242,13 @@ class HrmWebRecordingSession(Base, BaseModel):
         comment="录制会话ID",
     )
     web_case_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, default=None, comment="关联Web用例ID")
+    source: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="web_case",
+        server_default="web_case",
+        comment="录制来源，web_case=用例录制 config_task=配置任务录制",
+    )
     agent_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, default=None, comment="Agent ID")
     agent_code: Mapped[str | None] = mapped_column(String(120), nullable=True, default=None, comment="Agent编码")
     session_name: Mapped[str] = mapped_column(String(500), nullable=False, comment="录制会话名称")
@@ -295,6 +302,7 @@ class HrmWebCaseRun(Base, BaseModel):
     __table_args__ = (
         Index("idx_web_case_run_case_time", "web_case_id", "started_at"),
         Index("idx_web_case_run_agent_time", "agent_code", "started_at"),
+        Index("idx_web_case_run_recording", "recording_id"),
     )
 
     web_case_run_id: Mapped[int] = mapped_column(
@@ -304,7 +312,9 @@ class HrmWebCaseRun(Base, BaseModel):
         default=snowIdWorker.get_id,
         comment="Web用例执行记录ID",
     )
-    web_case_id: Mapped[int] = mapped_column(BigInteger, nullable=False, comment="Web用例ID")
+    web_case_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, default=None, comment="Web用例ID（录制回放记录为空）")
+    # 录制回放产生的执行记录指向来源录制会话；用例执行记录为空。
+    recording_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, default=None, comment="关联录制会话ID（录制回放记录专用）")
     agent_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, default=None, comment="Agent ID")
     agent_code: Mapped[str | None] = mapped_column(String(120), nullable=True, default=None, comment="Agent编码")
     trigger_type: Mapped[str] = mapped_column(String(64), nullable=False, default="manual", comment="触发类型")

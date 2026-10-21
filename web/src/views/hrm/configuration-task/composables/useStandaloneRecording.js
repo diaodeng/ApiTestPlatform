@@ -36,6 +36,9 @@ export function useStandaloneRecording({ credentialBindingOptions } = {}) {
     // 启动/录制失败后的复位标记：弹窗回到表单态（可修改参数重新开始），保留失败原因展示。
     const startFailed = ref(false);
     const startFailedReason = ref("");
+    // 录制会话已收敛到终态（已完成/已停止/失败）：控制底部按钮从"停止录制"切回表单态。
+    // 轮询收敛后置位；不自动复位 recordingId，转模板提示语仍依赖它展示。
+    const finished = ref(false);
 
     const recordingForm = ref({
         sessionName: "",
@@ -88,6 +91,7 @@ export function useStandaloneRecording({ credentialBindingOptions } = {}) {
         liveStatusType.value = "info";
         startFailed.value = false;
         startFailedReason.value = "";
+        finished.value = false;
     }
 
     // 轮询录制会话状态：录制中每 3 秒刷新一次，收敛到终态后停止轮询；
@@ -109,6 +113,7 @@ export function useStandaloneRecording({ credentialBindingOptions } = {}) {
                     liveStatusType.value = "warning";
                 } else {
                     stopPoll();
+                    finished.value = true;
                     if (status === 3) {
                         const steps = Array.isArray(detail.steps) ? detail.steps : [];
                         recordedSteps.value = steps;
@@ -149,10 +154,13 @@ export function useStandaloneRecording({ credentialBindingOptions } = {}) {
         submitting.value = true;
         startFailed.value = false;
         startFailedReason.value = "";
+        finished.value = false;
         try {
             const response = await startWebRecording({
                 // 不关联 Web 用例：门店配置的录制只用于转版本草稿。
                 webCaseId: undefined,
+                // 标记来源为配置任务录制，供录制记录列表按来源区分展示。
+                source: "config_task",
                 agentId: form.agentId,
                 sessionName: form.sessionName || undefined,
                 browserName: form.browserName,
@@ -259,6 +267,7 @@ export function useStandaloneRecording({ credentialBindingOptions } = {}) {
         recordedSteps,
         startFailed,
         startFailedReason,
+        finished,
         resetRecordingState,
         startRecording,
         stopRecording,

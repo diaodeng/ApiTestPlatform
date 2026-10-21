@@ -3053,6 +3053,237 @@
               </el-row>
             </el-form>
           </el-card>
+
+          <el-card shadow="never" class="config-card mt16">
+            <template #header>
+              <div class="card-header">
+                <span>工单版本登记对账</span>
+                <el-tag type="warning" effect="plain">未登记提醒</el-tag>
+              </div>
+            </template>
+
+            <el-form :model="form.versionRegistrationCheck" label-width="150px">
+              <el-row :gutter="16">
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="启用版本登记对账">
+                    <el-switch
+                      v-model="form.versionRegistrationCheck.enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="发送模式">
+                    <el-select v-model="form.versionRegistrationCheck.sendMode" style="width: 100%">
+                      <el-option
+                        v-for="item in notifySendModes"
+                        :key="`version-check-mode-${item.value}`"
+                        :label="item.label"
+                        :value="item.value"
+                      />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col v-if="['push_config', 'hybrid'].includes(form.versionRegistrationCheck.sendMode)" :xs="24" :md="12">
+                  <el-form-item label="推送渠道">
+                    <el-select
+                      v-model="form.versionRegistrationCheck.pushIds"
+                      multiple
+                      filterable
+                      collapse-tags
+                      :loading="pushOptionsLoading"
+                      placeholder="push_config/hybrid 模式使用"
+                      style="width: 100%"
+                    >
+                      <el-option
+                        v-for="item in pushOptions"
+                        :key="`version-check-push-${item.pushId}`"
+                        :label="item.label"
+                        :value="item.pushId"
+                      />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="固定收件人">
+                    <el-input
+                      v-model="versionCheckReceiversText"
+                      placeholder="邮箱或姓名，多个用英文逗号分隔；姓名经系统用户表解析邮箱后飞书私聊"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-form-item label="表格链接">
+                    <el-input
+                      v-model="form.versionRegistrationCheck.spaceUrl"
+                      placeholder="支持多维表格 wiki 分享链接（自动解析节点 token）或 base 直链"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="数据表 tableId">
+                    <el-input
+                      v-model="form.versionRegistrationCheck.tableId"
+                      placeholder="链接中 table= 参数，如 tblQnG5BlbSaS5Nw"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-alert type="info" :closable="false" show-icon>
+                    <template #title>
+                      对账始终按全表数据对比，忽略视图筛选：视图自带过滤会把部分登记记录滤掉，
+                      导致「表里有却报未登记」的误报。全表数据只在后台分页拉取，消息中仅展示缺失/不一致清单。
+                    </template>
+                  </el-alert>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="登记工单号字段名">
+                    <el-input
+                      v-model="form.versionRegistrationCheck.crField"
+                      placeholder="如 CR# or IN# or Jira No.，需与表格列名完全一致"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="发布版本字段名">
+                    <el-input
+                      v-model="form.versionRegistrationCheck.versionField"
+                      placeholder="可选，如 发布版本；留空只做登记对比，不做版本一致性检查"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="最小版本号">
+                    <el-input
+                      v-model="form.versionRegistrationCheck.minVersion"
+                      placeholder="可选，如 1.1.1.1；只检查该版本及之后的版本（含）"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="最大版本号">
+                    <el-input
+                      v-model="form.versionRegistrationCheck.maxVersion"
+                      placeholder="可选，如 2.0；只检查该版本及之前的版本（含）"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="分页大小">
+                    <el-input-number
+                      v-model="form.versionRegistrationCheck.pageSize"
+                      :min="1"
+                      :max="500"
+                      style="width: 100%"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="对比版本列表">
+                    <el-input
+                      v-model="versionCheckVersionKeysText"
+                      placeholder="留空对比全部启用版本；多个版本键用英文逗号分隔"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="排除工单状态">
+                    <el-select
+                      v-model="form.versionRegistrationCheck.excludedStatuses"
+                      multiple
+                      filterable
+                      allow-create
+                      default-first-option
+                      clearable
+                      placeholder="默认不过滤任何状态（含已关闭都检查）；选择后这些状态不参与对账"
+                      style="width: 100%"
+                    >
+                      <el-option
+                        v-for="item in workflowStatusOptions"
+                        :key="`version-check-status-${item.value}`"
+                        :label="item.label"
+                        :value="item.value"
+                      />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="消息行数上限">
+                    <el-input-number
+                      v-model="form.versionRegistrationCheck.maxRowsInMessage"
+                      :min="1"
+                      :max="500"
+                      style="width: 100%"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-collapse class="override-collapse">
+                    <el-collapse-item name="version-check-override">
+                      <template #title>
+                        <span class="override-collapse__title">连接凭证覆盖（可选）</span>
+                        <span class="override-collapse__hint"
+                          >留空时依次继承：多维表格公共配置 → 统一凭证</span
+                        >
+                      </template>
+                      <el-row :gutter="16">
+                        <el-col :xs="24" :md="12">
+                          <el-form-item label="飞书 appId">
+                            <el-input
+                              v-model="form.versionRegistrationCheck.appId"
+                              placeholder="留空继承公共配置"
+                            />
+                          </el-form-item>
+                        </el-col>
+                        <el-col :xs="24" :md="12">
+                          <el-form-item label="飞书 appSecret">
+                            <el-input
+                              v-model="form.versionRegistrationCheck.appSecret"
+                              type="password"
+                              show-password
+                              placeholder="留空继承公共配置"
+                            />
+                          </el-form-item>
+                        </el-col>
+                      </el-row>
+                    </el-collapse-item>
+                  </el-collapse>
+                </el-col>
+                <el-col :span="24">
+                  <el-form-item label="明细行模板">
+                    <el-input
+                      v-model="form.versionRegistrationCheck.rowTemplate"
+                      type="textarea"
+                      :rows="3"
+                      placeholder="可选。可用变量：${index} ${ticket_no} ${title} ${version_key} ${version_name} ${registered_version} ${status} ${assignee} ${ticket_url}"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-form-item label="不一致行模板">
+                    <el-input
+                      v-model="form.versionRegistrationCheck.mismatchRowTemplate"
+                      type="textarea"
+                      :rows="3"
+                      placeholder="可选，版本不一致清单每行模板；可用变量同上，${registered_version} 为表格发布版本"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-form-item label="消息模板">
+                    <el-input
+                      v-model="form.versionRegistrationCheck.messageTemplate"
+                      type="textarea"
+                      :rows="6"
+                      placeholder="可用变量：${now_time} ${version_keys} ${missing_count} ${rows_text} ${mismatch_count} ${mismatch_rows_text}"
+                    />
+                  </el-form-item>
+                </el-col>
+              </el-row>
+            </el-form>
+          </el-card>
         </el-tab-pane>
         <el-tab-pane label="统计与分类" lazy>
           <el-alert
@@ -3909,6 +4140,55 @@
                     >
                       发送汇总统计
                     </el-button>
+                  </el-form-item>
+                  <el-divider content-position="left">版本登记对账手动执行</el-divider>
+                  <el-form-item label="执行方式">
+                    <el-radio-group v-model="versionCheckRunForm.dryRun">
+                      <el-radio :value="true">试运行（只对比不发送）</el-radio>
+                      <el-radio :value="false">正式执行（发送通知）</el-radio>
+                    </el-radio-group>
+                  </el-form-item>
+                  <el-form-item>
+                    <el-button
+                      type="primary"
+                      :loading="versionCheckRunLoading"
+                      @click="handleRunVersionRegistrationCheck"
+                    >
+                      执行版本登记对账
+                    </el-button>
+                  </el-form-item>
+                  <el-form-item v-if="versionCheckRunResult && !versionCheckRunResult.skipped">
+                    <el-alert
+                      :closable="false"
+                      :type="(versionCheckRunResult.missingCount || 0) > 0 || (versionCheckRunResult.mismatchCount || 0) > 0 ? 'warning' : 'success'"
+                    >
+                      <template #title>
+                        已登记 {{ versionCheckRunResult.registeredTicketNoCount || 0 }} 个工单号，
+                        未登记 {{ versionCheckRunResult.missingCount || 0 }} 条，
+                        版本不一致 {{ versionCheckRunResult.mismatchCount || 0 }} 条
+                        <template v-if="versionCheckRunResult.dryRun">（试运行未发送）</template>
+                      </template>
+                      <div
+                        v-for="item in (versionCheckRunResult.missingTickets || []).slice(0, 20)"
+                        :key="`m-${item.ticketNo}`"
+                      >
+                        未登记：{{ item.ticketNo }}｜{{ item.versionName }}｜{{ item.title }}
+                      </div>
+                      <div
+                        v-for="item in (versionCheckRunResult.mismatchTickets || []).slice(0, 20)"
+                        :key="`x-${item.ticketNo}`"
+                      >
+                        版本不一致：{{ item.ticketNo }}｜预计 {{ item.versionName }}｜表格 {{ item.registeredVersion }}｜{{ item.title }}
+                      </div>
+                      <div
+                        v-if="
+                          (versionCheckRunResult.missingTickets || []).length > 20 ||
+                          (versionCheckRunResult.mismatchTickets || []).length > 20
+                        "
+                      >
+                        ……其余明细见任务日志
+                      </div>
+                    </el-alert>
                   </el-form-item>
                   <el-divider content-position="left">自定义统计手动执行</el-divider>
                   <el-form-item label="统计方案">
@@ -4964,17 +5244,21 @@
     batchReclassifyTicketSync,
     getTicketSyncAutoCategoryStats,
     listTicketSyncNotifyPushOptions,
+    listTicketProjectOptions,
+    listTicketModuleOptions,
     previewTicketSyncBitablePullFields,
     previewTicketSyncPersonReminder,
     runTicketManualAutomation,
     runTicketSyncPersonReminder,
     runTicketSyncSummaryReport,
+    runTicketSyncVersionRegistrationCheck,
     runTicketCustomStatistics,
     sendTicketSyncGroupPushByTicket,
   } from '@/api/ticket/ticket';
   import { listAiProviderOptions, listAiProviderModelOptions } from '@/api/system/aiprovider';
   import { listAiPromptTemplateOptions } from '@/api/system/aiprompt';
   import { all as listAllAgents } from '@/api/hrm/agent';
+  import { ticketStatusOptions, priorityOptions, sourceOptions } from '@/views/ticket/constants';
   import { useSyncConfig } from './hooks/useSyncConfig';
   import { useLogPullExternalConfig } from './hooks/useLogPullExternalConfig';
   import { useLogPullStorageConfig } from './hooks/useLogPullStorageConfig';
@@ -4986,6 +5270,28 @@
     get: () => (form.personReminder?.receivers || []).join(','),
     set: (text) => {
       form.personReminder.receivers = String(text || '')
+        .split(/[,，]/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+    },
+  });
+
+  /** 版本登记对账固定收件人文本双向绑定：与 form.versionRegistrationCheck.receivers 数组互转。 */
+  const versionCheckReceiversText = computed({
+    get: () => (form.versionRegistrationCheck?.receivers || []).join(','),
+    set: (text) => {
+      form.versionRegistrationCheck.receivers = String(text || '')
+        .split(/[,，]/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+    },
+  });
+
+  /** 版本登记对账版本键文本双向绑定：与 form.versionRegistrationCheck.versionKeys 数组互转。 */
+  const versionCheckVersionKeysText = computed({
+    get: () => (form.versionRegistrationCheck?.versionKeys || []).join(','),
+    set: (text) => {
+      form.versionRegistrationCheck.versionKeys = String(text || '')
         .split(/[,，]/)
         .map((item) => item.trim())
         .filter(Boolean);
@@ -5094,6 +5400,7 @@
     { value: 'internalPriority', label: '内部优先级' },
     { value: 'projectId', label: '项目' },
     { value: 'moduleId', label: '模块' },
+    { value: 'moduleCode', label: '模块业务码' },
   ];
   const customStatisticsFields = [
     ...allStatisticFieldOptions,
@@ -5117,11 +5424,71 @@
     return ['is_empty', 'is_not_empty'].includes(operator);
   }
   function getCustomTrendConditionValueOptions(sourceField) {
-    if (sourceField !== 'issueTypeId') return [];
-    return (form.statClassification.issueTypes || []).map((item) => ({
-      value: item.value,
-      label: item.label ? `${item.label} (${item.value})` : item.value,
-    }));
+    if (sourceField === 'issueTypeId') {
+      return (form.statClassification.issueTypes || []).map((item) => ({
+        value: item.value,
+        label: item.label ? `${item.label} (${item.value})` : item.value,
+      }));
+    }
+    // 枚举字段联动：项目/模块取选项接口（value 存稳定ID/编码，label 显示名称），状态/优先级/来源取本地常量
+    return customTrendEnumOptions[sourceField]?.value || [];
+  }
+
+  // ===== 趋势指标条件枚举选项 =====
+  // 仅覆盖"值有固定枚举或字典来源"的字段；无枚举来源的文本字段（根因分类等）保持手工输入。
+  // value 均为匹配用的稳定值（项目/模块为内部ID，改名不受影响），label 为展示名称。
+  const customTrendEnumOptions = {
+    projectId: ref([]),
+    moduleId: ref([]),
+    moduleCode: ref([]),
+    status: ref(ticketStatusOptions.map((item) => ({ value: item.value, label: item.label }))),
+    internalPriority: ref(priorityOptions.map((item) => ({ value: item.value, label: item.label }))),
+    source: ref(sourceOptions.map((item) => ({ value: item.value, label: item.label }))),
+  };
+
+  const customTrendEnumOptionsLoaded = ref(false);
+  /** 懒加载项目/模块选项：仅在配置页首次渲染趋势指标条件时请求一次 */
+  function ensureCustomTrendEnumOptions() {
+    if (customTrendEnumOptionsLoaded.value) {
+      return;
+    }
+    customTrendEnumOptionsLoaded.value = true;
+    listTicketProjectOptions()
+      .then((response) => {
+        const rows = Array.isArray(response.data) ? response.data : [];
+        customTrendEnumOptions.projectId.value = rows.map((item) => ({
+          value: String(item.projectId ?? ''),
+          label: item.projectName || String(item.projectId ?? ''),
+        }));
+      })
+      .catch(() => {
+        customTrendEnumOptionsLoaded.value = false;
+      });
+    listTicketModuleOptions({})
+      .then((response) => {
+        const rows = Array.isArray(response.data) ? response.data : [];
+        const seenIds = new Set();
+        const idRows = [];
+        const seenCodes = new Set();
+        const codeRows = [];
+        rows.forEach((item) => {
+          const idValue = String(item.moduleId ?? '');
+          if (idValue && !seenIds.has(idValue)) {
+            seenIds.add(idValue);
+            idRows.push({ value: idValue, label: item.moduleName || idValue });
+          }
+          const code = String(item.moduleCode || '').trim();
+          if (code && !seenCodes.has(code)) {
+            seenCodes.add(code);
+            codeRows.push({ value: code, label: item.moduleName ? `${item.moduleName} (${code})` : code });
+          }
+        });
+        customTrendEnumOptions.moduleId.value = idRows;
+        customTrendEnumOptions.moduleCode.value = codeRows;
+      })
+      .catch(() => {
+        customTrendEnumOptionsLoaded.value = false;
+      });
   }
   // ===== 场景 × 步骤 开关总表 =====
   // 仅调整展示位置：字段与后端 ticket.sync.automation 的
@@ -5287,6 +5654,12 @@
     profileCodes: [],
     send: true,
   });
+  // 版本登记对账手动执行状态：dryRun 试运行只对比不发送。
+  const versionCheckRunLoading = ref(false);
+  const versionCheckRunForm = reactive({
+    dryRun: true,
+  });
+  const versionCheckRunResult = ref(null);
   const customStatisticsRunResult = ref([]);
   const autoCategoryForm = reactive({
     strategy: 'ai',
@@ -5535,6 +5908,40 @@
       })
       .finally(() => {
         summaryRunLoading.value = false;
+      });
+  }
+
+  /**
+   * 手动执行工单版本登记对账。
+   * 实现过程：dryRun=true 只对比返回缺失明细（展示在表单下方），false 时直接发送通知。
+   */
+  function handleRunVersionRegistrationCheck() {
+    versionCheckRunLoading.value = true;
+    runTicketSyncVersionRegistrationCheck({
+      dryRun: Boolean(versionCheckRunForm.dryRun),
+    })
+      .then((response) => {
+        versionCheckRunResult.value = response.data || {};
+        if (response.data?.skipped) {
+          proxy.$modal.msgWarning(`版本登记对账已跳过：${response.data.skipReason || '未启用或配置不完整'}`);
+          return;
+        }
+        const missing = response.data?.missingCount ?? 0;
+        const mismatch = response.data?.mismatchCount ?? 0;
+        if (versionCheckRunForm.dryRun) {
+          proxy.$modal.msgSuccess(`对账试运行完成（未发送），未登记工单 ${missing} 条，版本不一致 ${mismatch} 条`);
+        } else {
+          proxy.$modal.msgSuccess(
+            `版本登记对账已执行并发送通知，未登记工单 ${missing} 条，版本不一致 ${mismatch} 条`
+          );
+        }
+      })
+      .catch((error) => {
+        versionCheckRunResult.value = null;
+        proxy.$modal.msgError(error?.message || '版本登记对账执行失败');
+      })
+      .finally(() => {
+        versionCheckRunLoading.value = false;
       });
   }
 
@@ -5820,6 +6227,8 @@
     handleLoadAutoCategoryStats();
     logPullExternalLoadConfig();
     logPullStorageLoadConfig();
+    // 趋势指标条件枚举选项（项目/模块字典），失败允许重试
+    ensureCustomTrendEnumOptions();
   });
 </script>
 

@@ -288,6 +288,44 @@ class HelperRuntime:
         except concurrent.futures.TimeoutError:
             return False, "放行超时"
 
+    def decode_flow_body(self, flow_id: str, stage: str, encoding: str) -> tuple[bool, str]:
+        """
+        按用户指定编码重新解码指定流量的 Body 文本（前端编码选择器切换时调用）。
+        原始字节只存在于 helper 进程内存中的 flow 对象，主进程无法直接读取，
+        因此重解码必须在 helper 侧完成，结果经行协议返回主进程再推给前端。
+        :param flow_id: 流量id
+        :param stage: 解码目标（request/response）
+        :param encoding: 用户选择的编码名称（utf-8/gb18030 等）
+        :return: (是否成功, 结果 JSON 文本或错误信息)
+        """
+        normalized_flow_id = str(flow_id or "").strip()
+        normalized_stage = str(stage or "").strip().lower()
+        normalized_encoding = str(encoding or "").strip()
+        if not normalized_flow_id:
+            return False, "flow_id 不能为空"
+        if normalized_stage not in {"request", "response"}:
+            return False, "stage 仅支持 request 或 response"
+        if not normalized_encoding:
+            return False, "encoding 不能为空"
+
+        mock_handle = self._mock_handle
+        if mock_handle is None:
+            return False, "mitmproxy 未运行，无法重解码"
+
+        try:
+            result = mock_handle.decode_flow_body(
+                normalized_flow_id, normalized_stage, normalized_encoding
+            )
+        except Exception as e:
+            logger.exception(f"重解码流量 Body 失败 flow_id={normalized_flow_id}: {e}")
+            return False, f"重解码失败: {e}"
+        if result is None:
+            return False, "流量不存在或已结束（仅运行中的流量支持重解码）"
+        # 结果作为 message 传回：payload 含 body/encoding，由前端解析
+        import json as _json
+
+        return True, _json.dumps(result, ensure_ascii=False)
+
     def shutdown(self, timeout: float = 5.0) -> tuple[bool, str]:
         ok, message = self.stop(timeout)
 
@@ -572,13 +610,21 @@ class HelperRuntime:
         self.protocol.send(message_type, item=payload)
 
 
+# 与父进程（mitm_api.py 读取端 encoding="utf-8"）约定的固定编解码：
+# 若不显式指定，子进程管道默认编码跟随 Windows 系统 ANSI 代码页（GBK 机器写 GBK 字节），
+# 父进程按 UTF-8 解码即全部乱码；系统开启"Beta: UTF-8"的机器恰好掩盖该问题。
+STREAM_ENCODING = "utf-8"
+
+
 def main():
     protocol_stdout = getattr(sys, "__stdout__", None) or sys.stdout
     protocol_stderr = getattr(sys, "__stderr__", None) or sys.stderr
     if hasattr(protocol_stdout, "reconfigure"):
-        protocol_stdout.reconfigure(line_buffering=True)
+        protocol_stdout.reconfigure(encoding=STREAM_ENCODING, errors="replace", line_buffering=True)
     if hasattr(protocol_stderr, "reconfigure"):
-        protocol_stderr.reconfigure(line_buffering=True)
+        protocol_stderr.reconfigure(encoding=STREAM_ENCODING, errors="replace", line_buffering=True)
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding=STREAM_ENCODING, errors="replace")
 
     protocol = HelperProtocol()
     runtime = HelperRuntime(protocol)
@@ -611,6 +657,13 @@ def main():
                         command.get("stage", ""),
                         command.get("payload") or {},
                     )
+                elif cmd == "decode_flow_body":
+                    # 手动重解码：前端编码选择器切换编码后，用 helper 内存中的原始字节重解码
+                    ok, message = runtime.decode_flow_body(
+                        command.get("flow_id", ""),
+                        command.get("stage", ""),
+                        command.get("encoding", ""),
+                    )
                 elif cmd == "shutdown":
                     ok, message = runtime.shutdown(float(command.get("timeout", 10.0)))
                     protocol.send("result", cmd=cmd, ok=ok, message=message)
@@ -625,10 +678,17 @@ def main():
                     cmd=cmd or "unknown",
                     ok=False,
                     message=str(e),
+                    request_seq=command.get("request_seq"),
                     detail=traceback.format_exc(),
                 )
             else:
-                protocol.send("result", cmd=cmd, ok=ok, message=message)
+                protocol.send(
+                    "result",
+                    cmd=cmd,
+                    ok=ok,
+                    message=message,
+                    request_seq=command.get("request_seq"),
+                )
     finally:
         try:
             runtime.shutdown(5.0)

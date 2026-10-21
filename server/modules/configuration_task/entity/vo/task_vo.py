@@ -230,6 +230,54 @@ class TaskRunCreateModel(TaskBaseModel):
     # 失败策略：stop=步骤/阶段失败后终止（后续阶段不执行）；continue=继续执行后续步骤与阶段，
     # 失败的阶段照常标记失败，运行终态按是否存在失败判定。
     failure_strategy: str = Field(default="stop", pattern="^(stop|continue)$")
+    # 运行级浏览器覆盖：空值表示沿用版本快照的 browserName，仅影响本次运行不回写版本。
+    browser_name: str | None = Field(default=None, max_length=32)
+    # 运行级无头模式覆盖：None 表示沿用版本快照的 headless。
+    headless: bool | None = None
+    # 调试运行开关：仅显式传入且版本为 DRAFT 时允许运行草稿；trigger_type 固定为
+    # debug，正式链路（定时/重跑/常规运行）不传该字段行为不变。
+    debug_run: bool = False
+    # 按阶段试跑：只执行列出的阶段（按 stage_key），步骤与阶段快照一并裁剪，
+    # 未列出的阶段不创建运行阶段记录。仅调试运行允许，正式运行必须为空。
+    only_stage_keys: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("only_stage_keys")
+    @classmethod
+    def validate_only_stage_keys(cls, value: list[str]) -> list[str]:
+        """阶段 key 去空白去重并拒绝空项。"""
+        result: list[str] = []
+        for item in value or []:
+            key = str(item or "").strip()
+            if not key:
+                raise ValueError("onlyStageKeys 不能包含空值")
+            if key not in result:
+                result.append(key)
+        return result
+
+    @model_validator(mode="after")
+    def normalize_debug_run(self):
+        """调试运行时强制触发类型为 debug，避免请求端伪造成 manual 混入正式记录。"""
+        if self.debug_run:
+            self.trigger_type = "debug"
+        return self
+
+    @field_validator("browser_name", mode="before")
+    @classmethod
+    def validate_browser_name(cls, value: str | None) -> str | None:
+        """浏览器覆盖值归一化：小写去空白，空串按未传处理。"""
+        normalized = str(value or "").strip().lower()
+        return normalized or None
+
+    @field_validator("browser_name")
+    @classmethod
+    def validate_browser_name_supported(cls, value: str | None) -> str | None:
+        """浏览器覆盖值必须在 Agent 支持列表内，避免下发后被 Agent 拒绝。"""
+        if value is None:
+            return None
+        supported = {"chromium", "chrome", "msedge", "firefox", "webkit"}
+        if value not in supported:
+            raise ValueError(f"不支持的浏览器：{value}，可选值：{', '.join(sorted(supported))}")
+        return value
 
     @field_validator("agent_code", "trigger_type", mode="before")
     @classmethod
@@ -261,6 +309,8 @@ class TaskRunDetailModel(TaskBaseModel):
     evidence_missing: list[EvidenceMissingModel] = Field(default_factory=list)
     input_snapshot: dict[str, Any] = Field(default_factory=dict)
     result: dict[str, Any] = Field(default_factory=dict)
+    # 调试运行冻结的步骤快照：仅 trigger_type=debug 的运行返回，正式运行为空列表。
+    steps_snapshot: list[dict[str, Any]] = Field(default_factory=list)
     error_code: str = ""
     error_message: str = ""
     started_at: datetime | None = None
@@ -276,7 +326,14 @@ class TaskRunQueryModel(TaskBaseModel):
     task_id: str | None = None
     agent_code: str | None = None
     status: RunStatus | None = None
+    # 触发类型筛选：manual/scheduler/debug 等，空表示不过滤。
+    trigger_type: str | None = Field(default=None, max_length=32)
+    # 兼容旧 limit 参数：分页关闭（is_page=False）时作为返回条数上限。
     limit: int = Field(default=50, ge=1, le=200)
+    # 分页开关：False 保持旧行为（按 limit 返回列表），True 走标准分页。
+    is_page: bool = False
+    page_num: int = Field(default=1, ge=1)
+    page_size: int = Field(default=20, ge=1, le=200)
 
 
 class StageSplitRuleModel(TaskBaseModel):
@@ -290,6 +347,9 @@ class StageSplitRuleModel(TaskBaseModel):
     evidence_policy: EvidencePolicyModel = Field(default_factory=EvidencePolicyModel)
     # 目标系统标识：引用任务系统凭证映射；空表示不使用独立凭证（沿用版本默认绑定）。
     system_key: str = Field(default="", max_length=64)
+    # 删除阶段时连带删除的步骤：这些步骤从版本 steps_json 中一并移除；
+    # 只允许引用本次保存前已存在的步骤，且这些步骤必须来自被删除的阶段。
+    removed_step_ids: list[str] = Field(default_factory=list)
 
     @field_validator("stage_key", mode="before")
     @classmethod
@@ -371,6 +431,17 @@ class StageApproveModel(TaskBaseModel):
     comment: str = Field(default="", max_length=500)
 
 
+class StageReorderModel(TaskBaseModel):
+    """版本阶段顺序调整请求：按新顺序提交全部 stage_key。
+
+    reorder_steps 为 True 时同步重排版本 steps_json：各阶段步骤块整体移动，
+    未归属阶段的步骤保持在原相对位置（不动），保证阶段顺序与执行顺序一致。
+    """
+
+    stage_keys: list[str] = Field(min_length=1, max_length=20)
+    reorder_steps: bool = False
+
+
 class ArtifactModel(TaskBaseModel):
     """运行产物响应；ID 和资源 ID 按字符串返回。"""
 
@@ -433,15 +504,57 @@ class AgentStepScreenshotModel(TaskBaseModel):
         return self
 
 
+class RecordingSegmentModel(TaskBaseModel):
+    """分段录制转模板的单段定义：一段录制对应转换后版本的一个阶段。"""
+
+    recording_id: str = Field(min_length=1, max_length=32)
+    stage_key: str = Field(min_length=1, max_length=128)
+    stage_name: str = Field(default="", max_length=255)
+    mode: Literal["READ", "PREPARE_WRITE", "WRITE", "VERIFY"] = "READ"
+    mark_variables: dict[str, str] = Field(
+        default_factory=dict,
+        description="段内步骤索引到变量占位符的映射，索引从 0 开始且只作用于本段",
+    )
+    upload_file_keys: dict[str, str] = Field(
+        default_factory=dict,
+        description="段内步骤索引到 fileKey 的映射，索引从 0 开始且只作用于本段",
+    )
+
+    @field_validator("recording_id", mode="before")
+    @classmethod
+    def validate_recording_id(cls, value: str) -> str:
+        """录制 ID 必须是数字字符串。"""
+        normalized = str(value or "").strip()
+        if not normalized.isdigit():
+            raise ValueError("录制 ID 必须是数字字符串")
+        return normalized
+
+    @field_validator("stage_key", mode="before")
+    @classmethod
+    def validate_stage_key(cls, value: str) -> str:
+        """阶段标识去空白且不能为空。"""
+        normalized = str(value or "").strip()
+        if not normalized:
+            raise ValueError("阶段标识不能为空")
+        return normalized
+
+
+class RecordingAppendStageModel(RecordingSegmentModel):
+    """录制追加为既有草稿版本新阶段的请求体；字段语义与分段录制的单段一致。"""
+
+
 class RecordingToTemplateModel(TaskBaseModel):
     """录制转模板请求：从录制会话生成任务版本草稿。
 
-    步骤占位符由调用方标记；服务端默认把整个录制转成单一草稿版本，
-    fileKey 绑定保持为空，由使用者在版本编辑时补充资源绑定。
+    支持两种形态：
+    - 单段：只传 recording_id（兼容旧调用），整个录制转成单一草稿版本，不生成阶段；
+    - 分段：传 recordings 列表（1~20 段），按顺序拼接各段步骤，
+      并按段边界自动生成阶段（每段一个阶段，段内标记索引互不干扰）。
+    步骤占位符由调用方标记；fileKey 绑定保持为空，由使用者在版本编辑时补充资源绑定。
     """
 
     task_id: str = Field(min_length=1, max_length=32)
-    recording_id: str = Field(min_length=1, max_length=32)
+    recording_id: str = Field(default="", max_length=32)
     version_note: str = Field(default="", max_length=500)
     mark_variables: dict[str, str] = Field(
         default_factory=dict,
@@ -451,15 +564,27 @@ class RecordingToTemplateModel(TaskBaseModel):
         default_factory=dict,
         description="步骤索引到 fileKey 的映射，用于把上传类输入步骤标记为资源引用",
     )
+    recordings: list[RecordingSegmentModel] = Field(
+        default_factory=list,
+        max_length=20,
+        description="分段录制定义；提供时忽略 recording_id/mark_variables/upload_file_keys 单段字段",
+    )
 
     @field_validator("task_id", "recording_id", mode="before")
     @classmethod
     def validate_id_text(cls, value: str) -> str:
-        """ID 必须是数字字符串。"""
+        """ID 必须是数字字符串（recording_id 允许为空，表示走分段形态）。"""
         normalized = str(value or "").strip()
-        if not normalized.isdigit():
+        if normalized and not normalized.isdigit():
             raise ValueError("ID 必须是数字字符串")
         return normalized
+
+    @model_validator(mode="after")
+    def validate_segment_choice(self) -> "RecordingToTemplateModel":
+        """单段与分段形态二选一：分段优先，未提供分段时必须有单段 recording_id。"""
+        if not self.recordings and not self.recording_id:
+            raise ValueError("请提供 recordings 分段列表或单段 recording_id")
+        return self
 
 
 class TaskScheduleModel(TaskBaseModel):

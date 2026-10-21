@@ -4,13 +4,16 @@
     configuration_task_run -> configuration_task_run_stage -> configuration_task_artifact -> resource_object
 
 Word 文件采用零依赖方式生成：输出 Word 兼容的 HTML（.doc 扩展名），
-Word/WPS 可直接打开并另存为 .docx。不引入 python-docx/PIL 等新依赖，
-不把截图 Base64 嵌入报告正文，报告只引用资源 ID 和文件名。
+Word/WPS 可直接打开并另存为 .docx。不引入 python-docx/PIL 等新依赖。
+截图类产物（step_screenshot / failure_screenshot）以 Base64 data URI 嵌入
+报告正文；单个产物读取失败（Agent 离线/超时）只记日志并降级为清单行，
+不阻塞报告生成。
 
 飞书通知复用 utils.message_util.FeiShuHandler 的文本卡片能力，推送失败
 只记日志，不影响报告归档结果。
 """
 
+import base64
 import hashlib
 import html
 import json
@@ -35,6 +38,9 @@ from modules.configuration_task.dao.task_dao import (
 from modules.configuration_task.service.artifact_service import ConfigurationTaskArtifactService
 
 RUN_REPORTS_DIR = Path("storage") / "configuration-task-reports"
+# 嵌入报告的截图类产物类型与单图大小上限（1 MiB），防止离线 Agent 拖垮生成。
+_EMBED_ARTIFACT_TYPES = {"step_screenshot", "failure_screenshot"}
+_EMBED_MAX_FILE_SIZE = 1024 * 1024
 
 
 @dataclass
@@ -87,12 +93,15 @@ class ConfigurationTaskReportService:
             task = await ConfigurationTaskDao.get_task(db, run.task_id)
             stages = await ConfigurationTaskStageDao.list_run_stages(db, task_run_id)
             artifacts = await TaskArtifactDao.list_artifacts(db, task_run_id)
+            # 截图类产物正文按需取回（Agent file_read），供报告正文嵌图。
+            embedded_images = await cls._load_embedded_images(db, artifacts)
 
             report_html = cls._build_report_html(
                 task_name=task.task_name if task else str(run.task_id),
                 run=run,
                 stages=stages,
                 artifacts=artifacts,
+                embedded_images=embedded_images,
             )
             file_name = f"配置任务报告-{task_run_id}.doc"
             content = report_html.encode("utf-8")
@@ -159,15 +168,75 @@ class ConfigurationTaskReportService:
             }
 
     @classmethod
+    async def _load_embedded_images(cls, db, artifacts: list) -> dict[int, str]:
+        """取回截图类产物正文并转为 Base64 data URI，供报告嵌图。
+
+        逐图读取：单图失败（Agent 离线/超时/超过大小上限）跳过并记日志，
+        报告中该图降级为清单行，不影响其他图与报告生成。
+        """
+        from modules.configuration_task.service.resource_extended_service import (
+            ResourceDownloadError,
+            ResourceExtendedService,
+        )
+
+        embedded: dict[int, str] = {}
+        for item in artifacts:
+            if (item.artifact_type or "") not in _EMBED_ARTIFACT_TYPES:
+                continue
+            if int(item.file_size or 0) > _EMBED_MAX_FILE_SIZE:
+                logger.info(
+                    f"报告嵌图跳过超大产物: artifact_id={item.artifact_id}, size={item.file_size}"
+                )
+                continue
+            resource = await ResourceDao.get_resource(db, item.resource_id)
+            if not resource:
+                continue
+            if item.availability_status and item.availability_status != "ONLINE":
+                # 登记时探测超时标记为 AGENT_OFFLINE 的产物，Agent 回线后文件其实还在；
+                # 嵌图前先重探测自愈（与预览/下载访问链路同一实现），恢复失败才降级为清单行。
+                from modules.configuration_task.service.artifact_access_service import (
+                    ConfigurationTaskArtifactAccessService,
+                )
+
+                reprobe = await ConfigurationTaskArtifactAccessService.reprobe_offline_artifact(
+                    db, item, resource
+                )
+                if reprobe:
+                    item.availability_status = "ONLINE"
+                else:
+                    logger.info(
+                        f"报告嵌图跳过不可取回产物（重探测未恢复）: artifact_id={item.artifact_id}, "
+                        f"status={item.availability_status}"
+                    )
+                    continue
+            try:
+                content = await ResourceExtendedService.read_resource_content(
+                    db, resource, "report-generator"
+                )
+            except ResourceDownloadError as exc:
+                logger.warning(
+                    f"报告嵌图读取失败，产物降级为清单行: artifact_id={item.artifact_id}, error_code={exc.code}"
+                )
+                continue
+            except Exception as exc:  # noqa: BLE001 单图失败不影响报告
+                logger.warning(f"报告嵌图读取异常，产物降级为清单行: artifact_id={item.artifact_id}, error={exc}")
+                continue
+            mime = item.mime_type or resource.mime_type or "image/png"
+            embedded[item.artifact_id] = f"data:{mime};base64,{base64.b64encode(content).decode('ascii')}"
+        return embedded
+
+    @classmethod
     def _build_report_html(
         cls,
         task_name: str,
         run,
         stages: list,
         artifacts: list,
+        embedded_images: dict[int, str] | None = None,
     ) -> str:
-        """组装 Word 兼容 HTML 报告正文；产物只引用资源 ID 与文件名。"""
+        """组装 Word 兼容 HTML 报告正文；截图产物以 Base64 嵌入正文。"""
         escape = html.escape
+        embedded_images = embedded_images or {}
 
         def _stage_rows() -> str:
             if not stages:
@@ -191,6 +260,29 @@ class ConfigurationTaskReportService:
         result_payload = load_json_object(run.result_json) or {}
         steps_summary = result_payload.get("steps")
         step_count = len(steps_summary) if isinstance(steps_summary, list) else 0
+
+        # 截图证据段落：按产物登记顺序嵌入 base64 图片；未取回的图列占位说明。
+        evidence_blocks: list[str] = []
+        for item in artifacts:
+            if (item.artifact_type or "") not in _EMBED_ARTIFACT_TYPES:
+                continue
+            title = escape(f"{item.original_file_name or item.artifact_type}（资源ID {item.resource_id}）")
+            data_uri = embedded_images.get(item.artifact_id)
+            if data_uri:
+                evidence_blocks.append(
+                    f"<div style='margin:8px 0;'><p style='font-size:12px;color:#555;'>{title}</p>"
+                    f"<img src=\"{data_uri}\" style='max-width:900px;' /></div>"
+                )
+            else:
+                evidence_blocks.append(
+                    f"<div style='margin:8px 0;'><p style='font-size:12px;color:#999;'>{title}"
+                    f" —— 截图未能取回（Agent 离线或文件不可用），可稍后在产物列表中下载</p></div>"
+                )
+        evidence_section = (
+            "".join(f"<div>{block}</div>" for block in evidence_blocks)
+            if evidence_blocks
+            else "<p>本次运行没有截图类产物。</p>"
+        )
 
         return f"""<html xmlns:o="urn:schemas-microsoft-com:office:office"
 xmlns:w="urn:schemas-microsoft-com:office:word"
@@ -216,6 +308,8 @@ xmlns="http://www.w3.org/TR/REC-html40">
 <tr><th>顺序</th><th>阶段标识</th><th>名称</th><th>模式</th><th>状态</th></tr>
 {_stage_rows()}
 </table>
+<h2>截图证据</h2>
+{evidence_section}
 <h2>产物清单</h2>
 <table border="1" cellspacing="0" cellpadding="4">
 <tr><th>类型</th><th>文件名</th><th>资源ID</th><th>大小(字节)</th></tr>

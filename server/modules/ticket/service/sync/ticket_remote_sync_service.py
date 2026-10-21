@@ -9,6 +9,7 @@ from modules.ticket.dao.ticket_dao import TicketDao
 from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+from modules.ticket.service.sync.ticket_sync_post_process_service import TicketSyncPostProcessService
 from modules.ticket.service.sync.ticket_sync_service import TicketSyncService
 from modules.ticket.util.sync_util import SyncUtil
 from modules.ticket.util.ticket_priority_util import complete_ticket_priority_pair
@@ -19,7 +20,8 @@ class TicketRemoteSyncService:
     """
     工单远端拉取同步服务。
 
-    负责从公网工单系统拉取待交付数据、判断本地是否需要覆盖、复用外部同步入库链路并回写远端 ack。
+        负责从公网工单系统拉取待交付数据、判断本地是否需要覆盖、复用外部同步入库链路、
+        投递延后后处理并回写远端 ack。
     """
 
     META_KEY = "external_sync"
@@ -426,7 +428,7 @@ class TicketRemoteSyncService:
 
             # automation 保持 None，与外部推送/多维表格拉取一致走"场景开关"分支：
             # 翻译、自动识别、自动拉日志、自动 AI 是否执行由 ticket.sync.automation 的
-            # remote_pull 场景开关决定；双环境部署下内网通常保持关闭，自动化结果随 pending 从公网同步。
+            # remote_pull 场景开关决定；自动化步骤统一在延后后处理中执行。
             local_ticket = TicketDao.get_ticket_by_no_sync(db, upsert_model.ticket_no)
             should_apply_remote, apply_reason = cls.should_apply_remote_sync_item(
                 local_ticket=local_ticket,
@@ -452,6 +454,9 @@ class TicketRemoteSyncService:
                 continue
 
             try:
+                # 统一数据交付语义：入库成功后投递延后后处理（AI 提取/翻译/分类/自动化/
+                # 向量/群推送收敛），与 external_sync、bitable_pull 链路一致；
+                # ack 回执只代表"数据已交付"，不代表 AI 已完成。
                 sync_result = sync_handler(
                     db,
                     upsert_model,
@@ -460,6 +465,23 @@ class TicketRemoteSyncService:
                 )
                 if sync_result.is_success:
                     summary["syncedCount"] += 1
+                    deferred_dispatch = TicketSyncPostProcessService.dispatch_deferred_sync_post_process_task(
+                        upsert_model.model_dump(),
+                        TicketSyncPostProcessService.build_system_current_user_payload()
+                        if current_user is None
+                        else TicketSyncPostProcessService.normalize_current_user_payload(current_user.model_dump()),
+                        "remote_pull",
+                    )
+                    if deferred_dispatch.get("mode") != TicketSyncPostProcessService.CELERY_DISPATCH_MODE:
+                        TicketSyncPostProcessService.run_deferred_sync_post_process(
+                            upsert_model.model_dump(),
+                            TicketSyncPostProcessService.build_system_current_user_payload()
+                            if current_user is None
+                            else TicketSyncPostProcessService.normalize_current_user_payload(
+                                current_user.model_dump()
+                            ),
+                            "remote_pull",
+                        )
                     local_ticket_id = None
                     if isinstance(sync_result.result, dict):
                         local_ticket_id = sync_result.result.get("ticketId") or sync_result.result.get("ticket_id")

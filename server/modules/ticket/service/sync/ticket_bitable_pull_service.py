@@ -385,7 +385,6 @@ class TicketBitablePullService:
                     sync_object,
                     fallback_user,
                     "bitable_pull",
-                    True,
                 )
                 if result.is_success:
                     summary["syncedCount"] += 1

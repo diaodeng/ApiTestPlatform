@@ -35,11 +35,16 @@ def _step_fingerprint(step: dict[str, Any]) -> str:
 
 
 def ensure_step_ids(steps: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    """为缺少 stepId 的步骤生成稳定 ID，并保留已有 ID。
+    """为缺少 stepId 的步骤生成稳定 ID，并保证一个版本内 ID 唯一。
 
     优先使用历史 stepKey，旧数据没有 stepKey 时使用步骤业务内容摘要。完全相同的
     重复步骤会追加 occurrence 后缀以保证一个版本内唯一；第一次保存后 ID 会写回
     版本 JSON，之后步骤移动只会携带已有 ID，不会重新生成。
+
+    已带 ID 的步骤同样参与查重：同一输入里出现重复 ID（典型场景是多段录制拼接，
+    各段录制事件的 stepId 都是段内事件序号，跨段极易撞号，如"窗口最大化"），
+    只有第一个保留原 ID，后续撞号的步骤视同无 ID 重新生成——否则 step_id_map
+    会把同 ID 的多个步骤折叠成一个索引，阶段归属、勾选和覆盖校验全部错位。
     """
     normalized: list[dict[str, Any]] = []
     used_ids: set[str] = set()
@@ -49,13 +54,14 @@ def ensure_step_ids(steps: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
             continue
         item = dict(step)
         existing_id = _normalise_existing_id(item.get("stepId") or item.get("step_id"))
-        if existing_id:
+        if existing_id and existing_id not in used_ids:
             item["stepId"] = existing_id
             item.pop("step_id", None)
             used_ids.add(existing_id)
             normalized.append(item)
             continue
 
+        # 无 ID，或 ID 已被前面的步骤占用（撞号）：重新生成稳定 ID。
         legacy_key = _slug(item.get("stepKey") or item.get("step_key"))
         base_id = f"step-{legacy_key}" if legacy_key else f"step-{_step_fingerprint(item)}"
         occurrence[base_id] = occurrence.get(base_id, 0) + 1

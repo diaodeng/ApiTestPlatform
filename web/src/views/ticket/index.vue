@@ -444,15 +444,17 @@
         @selection-change="handleTicketSelectionChange"
       >
         <el-table-column type="selection" width="48" align="center" fixed="left" />
+        <!-- 列按"列设置"中配置的顺序渲染：selection 固定最左、操作列固定最右，不参与排序 -->
+        <template v-for="colKey in visibleColumnsInOrder" :key="colKey">
         <el-table-column
-          v-if="isTicketColumnVisible('index')"
+          v-if="colKey === 'index'"
           label="序号"
           type="index"
           width="60"
           align="center"
         />
         <el-table-column
-          v-if="isTicketColumnVisible('ticketNo')"
+          v-if="colKey === 'ticketNo'"
           label="工单编号"
           prop="ticketNo"
           width="190"
@@ -460,7 +462,7 @@
           show-overflow-tooltip
         />
         <el-table-column
-          v-if="isTicketColumnVisible('title')"
+          v-if="colKey === 'title'"
           label="标题"
           prop="title"
           min-width="240"
@@ -468,7 +470,7 @@
           show-overflow-tooltip
         />
         <el-table-column
-          v-if="isTicketColumnVisible('similarityScore')"
+          v-if="colKey === 'similarityScore'"
           label="相似度"
           prop="similarityScore"
           width="100"
@@ -482,7 +484,7 @@
           </template>
         </el-table-column>
         <el-table-column
-          v-if="isTicketColumnVisible('issueNo')"
+          v-if="colKey === 'issueNo'"
           label="问题编号"
           prop="issueNo"
           width="150"
@@ -492,7 +494,7 @@
           <template #default="scope">{{ scope.row.issueNo || '-' }}</template>
         </el-table-column>
         <el-table-column
-          v-if="isTicketColumnVisible('issueConfirmed')"
+          v-if="colKey === 'issueConfirmed'"
           label="归因确认"
           prop="issueConfirmed"
           width="110"
@@ -508,7 +510,7 @@
           </template>
         </el-table-column>
         <el-table-column
-          v-if="isTicketColumnVisible('issueTitle')"
+          v-if="colKey === 'issueTitle'"
           label="问题标题"
           prop="issueTitle"
           min-width="180"
@@ -528,7 +530,7 @@
           </template>
         </el-table-column>
         <el-table-column
-          v-if="isTicketColumnVisible('issueRelationType')"
+          v-if="colKey === 'issueRelationType'"
           label="归因类型"
           prop="issueRelationType"
           width="110"
@@ -540,7 +542,7 @@
           }}</template>
         </el-table-column>
         <el-table-column
-          v-if="isTicketColumnVisible('status')"
+          v-if="colKey === 'status'"
           label="状态"
           prop="status"
           width="120"
@@ -561,7 +563,7 @@
           </template>
         </el-table-column>
         <el-table-column
-          v-if="isTicketColumnVisible('processStatus')"
+          v-if="colKey === 'processStatus'"
           label="日志/AI进度"
           prop="processStatus"
           min-width="160"
@@ -579,7 +581,7 @@
           </template>
         </el-table-column>
         <el-table-column
-          v-if="isTicketColumnVisible('processingConclusionStatus')"
+          v-if="colKey === 'processingConclusionStatus'"
           label="处理结论"
           prop="processingConclusionStatus"
           width="110"
@@ -592,7 +594,7 @@
           </template>
         </el-table-column>
         <el-table-column
-          v-if="isTicketColumnVisible('project')"
+          v-if="colKey === 'project'"
           label="项目"
           prop="project"
           width="160"
@@ -604,7 +606,7 @@
           }}</template>
         </el-table-column>
         <el-table-column
-          v-if="isTicketColumnVisible('moduleName')"
+          v-if="colKey === 'moduleName'"
           label="模块"
           prop="moduleName"
           width="140"
@@ -612,7 +614,7 @@
           show-overflow-tooltip
         />
         <el-table-column
-          v-if="isTicketColumnVisible('issueType')"
+          v-if="colKey === 'issueType'"
           label="工单类型"
           prop="issueType"
           width="130"
@@ -622,7 +624,7 @@
           <template #default="scope">{{ formatIssueType(scope.row) }}</template>
         </el-table-column>
         <el-table-column
-          v-if="isTicketColumnVisible('isProblem')"
+          v-if="colKey === 'isProblem'"
           label="问题性质"
           prop="isProblem"
           width="100"
@@ -636,7 +638,7 @@
           </template>
         </el-table-column>
         <el-table-column
-          v-if="isTicketColumnVisible('rootCauseType')"
+          v-if="colKey === 'rootCauseType'"
           label="根因分类"
           prop="rootCauseType"
           width="130"
@@ -648,7 +650,7 @@
           }}</template>
         </el-table-column>
         <el-table-column
-          v-if="isTicketColumnVisible('solutionType')"
+          v-if="colKey === 'solutionType'"
           label="解决方式"
           prop="solutionType"
           width="130"
@@ -660,7 +662,7 @@
           }}</template>
         </el-table-column>
         <el-table-column
-          v-if="isTicketColumnVisible('resolution')"
+          v-if="colKey === 'resolution'"
           label="关闭结果"
           prop="resolution"
           width="130"
@@ -670,7 +672,7 @@
           <template #default="scope">{{ formatResolution(scope.row) }}</template>
         </el-table-column>
         <el-table-column
-          v-if="isTicketColumnVisible('problemPattern')"
+          v-if="colKey === 'problemPattern'"
           label="细分问题"
           prop="problemPattern"
           width="160"
@@ -680,7 +682,7 @@
           <template #default="scope">{{ formatProblemPattern(scope.row) }}</template>
         </el-table-column>
         <el-table-column
-          v-if="isTicketColumnVisible('statusSummary')"
+          v-if="colKey === 'statusSummary'"
           label="状态总结"
           prop="statusSummary"
           min-width="220"
@@ -692,7 +694,7 @@
           </template>
         </el-table-column>
         <el-table-column
-          v-if="isTicketColumnVisible('customerPriority')"
+          v-if="colKey === 'customerPriority'"
           label="对方优先级"
           prop="customerPriority"
           width="110"
@@ -700,7 +702,7 @@
           sortable="custom"
         />
         <el-table-column
-          v-if="isTicketColumnVisible('internalPriority')"
+          v-if="colKey === 'internalPriority'"
           label="内部优先级"
           prop="internalPriority"
           width="110"
@@ -708,7 +710,7 @@
           sortable="custom"
         />
         <el-table-column
-          v-if="isTicketColumnVisible('source')"
+          v-if="colKey === 'source'"
           label="来源"
           prop="source"
           width="110"
@@ -719,7 +721,7 @@
           }}</template>
         </el-table-column>
         <el-table-column
-          v-if="isTicketColumnVisible('firstLineAssigneeName')"
+          v-if="colKey === 'firstLineAssigneeName'"
           label="1线人员"
           prop="firstLineAssigneeName"
           width="130"
@@ -727,7 +729,7 @@
           show-overflow-tooltip
         />
         <el-table-column
-          v-if="isTicketColumnVisible('internalOwnerName')"
+          v-if="colKey === 'internalOwnerName'"
           label="内部负责人"
           prop="internalOwnerName"
           width="130"
@@ -735,7 +737,7 @@
           show-overflow-tooltip
         />
         <el-table-column
-          v-if="isTicketColumnVisible('currentAssigneeName')"
+          v-if="colKey === 'currentAssigneeName'"
           label="当前处理人"
           prop="currentAssigneeName"
           width="130"
@@ -743,7 +745,7 @@
           show-overflow-tooltip
         />
         <el-table-column
-          v-if="isTicketColumnVisible('submitTime')"
+          v-if="colKey === 'submitTime'"
           label="工单提交时间"
           prop="submitTime"
           width="170"
@@ -752,7 +754,7 @@
           <template #default="scope">{{ parseTime(scope.row.submitTime) }}</template>
         </el-table-column>
         <el-table-column
-          v-if="isTicketColumnVisible('firstResponseAt')"
+          v-if="colKey === 'firstResponseAt'"
           label="首次响应时间"
           prop="firstResponseAt"
           width="170"
@@ -761,7 +763,7 @@
           <template #default="scope">{{ parseTime(scope.row.firstResponseAt) }}</template>
         </el-table-column>
         <el-table-column
-          v-if="isTicketColumnVisible('processedAt')"
+          v-if="colKey === 'processedAt'"
           label="处理完成时间"
           prop="processedAt"
           width="170"
@@ -770,7 +772,7 @@
           <template #default="scope">{{ parseTime(scope.row.processedAt) }}</template>
         </el-table-column>
         <el-table-column
-          v-if="isTicketColumnVisible('affectedVersion')"
+          v-if="colKey === 'affectedVersion'"
           label="影响版本"
           prop="affectedVersion"
           width="140"
@@ -780,7 +782,7 @@
           <template #default="scope">{{ scope.row.affectedVersion || '-' }}</template>
         </el-table-column>
         <el-table-column
-          v-if="isTicketColumnVisible('plannedFixVersion')"
+          v-if="colKey === 'plannedFixVersion'"
           label="计划修复版本"
           prop="plannedFixVersion"
           width="140"
@@ -788,7 +790,7 @@
           show-overflow-tooltip
         />
         <el-table-column
-          v-if="isTicketColumnVisible('fixedVersion')"
+          v-if="colKey === 'fixedVersion'"
           label="实际修复版本"
           prop="fixedVersion"
           width="140"
@@ -796,7 +798,7 @@
           show-overflow-tooltip
         />
         <el-table-column
-          v-if="isTicketColumnVisible('releasedVersion')"
+          v-if="colKey === 'releasedVersion'"
           label="实际发版版本"
           prop="releasedVersion"
           width="140"
@@ -804,7 +806,7 @@
           show-overflow-tooltip
         />
         <el-table-column
-          v-if="isTicketColumnVisible('createTime')"
+          v-if="colKey === 'createTime'"
           label="创建时间"
           prop="createTime"
           width="170"
@@ -812,6 +814,7 @@
         >
           <template #default="scope">{{ parseTime(scope.row.createTime) }}</template>
         </el-table-column>
+        </template>
         <el-table-column label="操作" align="center" width="240" fixed="right">
           <template #default="scope">
             <div class="ticket-row-actions">
@@ -893,22 +896,7 @@
         </el-table-column>
       </el-table>
 
-      <el-dialog title="工单列表列设置" v-model="columnConfigOpen" width="560px" append-to-body>
-        <el-checkbox-group v-model="visibleTicketColumnKeys" class="ticket-column-config">
-          <el-checkbox
-            v-for="item in ticketColumnOptions"
-            :key="item.key"
-            :label="item.key"
-            :disabled="item.required"
-          >
-            {{ item.label }}
-          </el-checkbox>
-        </el-checkbox-group>
-        <template #footer>
-          <el-button @click="resetTicketColumnConfig">恢复默认</el-button>
-          <el-button type="primary" @click="saveTicketColumnConfig">保存</el-button>
-        </template>
-      </el-dialog>
+      <TicketColumnConfigDialog v-model="columnConfigOpen" />
 
       <el-dialog v-model="ticketExportDialogOpen" title="导出工单" width="580px" append-to-body>
         <el-alert
@@ -1782,6 +1770,7 @@
   } from './logPull.shared';
   import UserSelect from './components/UserSelect.vue';
   import TicketDetailWithList from './components/TicketDetailWithList.vue';
+  import TicketColumnConfigDialog from './components/TicketColumnConfigDialog.vue';
   import { ArrowDown, Delete, Edit, Link, MoreFilled, Search, SwitchButton, User, View } from '@element-plus/icons-vue';
   import { ElMessageBox } from 'element-plus';
   import { useRoute, useRouter } from 'vue-router';
@@ -1812,13 +1801,10 @@
     queryFirstLineAssigneeOption,
     queryInternalOwnerOption,
     columnConfigOpen,
-    ticketColumnOptions,
     ticketExportColumnOptions,
-    visibleTicketColumnKeys,
     loadTicketColumnConfig,
-    saveTicketColumnConfig,
-    resetTicketColumnConfig,
     isTicketColumnVisible,
+    orderedVisibleColumnKeys,
     loadTicketFilterConfig,
     saveTicketFilterConfig,
     suppressProjectLinkage,
@@ -1837,6 +1823,8 @@
     handleQueryInternalOwnerChange,
     toElementSortOrder,
   } = useTicketList(proxy, standaloneDetailMode, router);
+  // 表格按"列设置"配置的顺序渲染的显示列 key 列表（顺序与显隐同时生效）
+  const visibleColumnsInOrder = computed(() => orderedVisibleColumnKeys());
   // 选项数据 + 格式化函数 已提取到 hooks/useOptions.js
   const {
     projectOptions,
@@ -1869,7 +1857,7 @@
     formatProblemPattern,
     loadStatClassificationOptions,
   } = useOptions();
-  // ticketColumnOptions / defaultTicketColumnKeys / requiredTicketColumnKeys 已通过 useTicketList() 提供
+  // 列选项 / 显示列 / 列顺序 状态在 hooks/useTicketColumnsState.js 维护，页面经 useTicketList 透出；
   // agentOptions / providerOptions / vendorOptions / pushOptions 已通过 useOptions() 提供
   // 已提取到 hooks/useWorkflow.js — workflowConfig / ticketStatusOptions / statusTransitionOptions / getStatusTagType / loadWorkflowConfig
   const currentTicketStatus = ref('');

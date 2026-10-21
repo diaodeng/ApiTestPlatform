@@ -734,7 +734,8 @@ class WebSocketClient:
                 "retry",
                 f"连接已断开，{self.interval_time} 秒后重试 ({self.retry_num}/{self.max_retry_num})",
             )
-            await asyncio.sleep(self.interval_time)
+            if not await self._wait_retry_delay(self.interval_time):
+                return
             await self.connect(is_retry=True)
             return
         # 窗口高频重试已用尽（或未开启），进入低频永续重连阶段。
@@ -749,8 +750,28 @@ class WebSocketClient:
                 "retry",
                 f"高频重试已用尽，进入低频重连模式，{self.retry_forever_interval} 秒后重试",
             )
-            await asyncio.sleep(max(self.retry_forever_interval, 1.0))
+            if not await self._wait_retry_delay(max(self.retry_forever_interval, 1.0)):
+                return
             await self.connect(is_retry=True)
+
+    async def _wait_retry_delay(self, delay_seconds: float) -> bool:
+        """重连等待期的可中断睡眠。
+
+        整段 sleep 等待手动停止时（send_close 只置标记不打断任务），
+        客户端会一直卡在 stopping 状态直到 sleep 结束后才收敛；这里切成
+        0.5 秒小步循环，每步检查 manual_stop/running，手动停止后立即
+        退出等待并让 connect 链路收敛到 stopped。
+        :return: True 继续重连；False 已被手动停止，放弃本次重连。
+        """
+        remaining = float(delay_seconds)
+        while remaining > 0:
+            if self.manual_stop or not self.running:
+                logger.info("重连等待期间收到手动停止，取消本次重连")
+                return False
+            step = min(remaining, 0.5)
+            await asyncio.sleep(step)
+            remaining -= step
+        return not (self.manual_stop or not self.running)
 
     async def send_message(self, message):
         """
@@ -778,6 +799,10 @@ class WebSocketClient:
                 await self.websocket.close(code=1000, reason="关闭连接")
         except websockets.exceptions.ConnectionClosedOK:
             logger.info("连接已断开")
+        except Exception as e:
+            # socket 已不在可关闭状态（如正处于重连等待期）不算失败：
+            # manual_stop/running 已置位，重连等待循环会立即退出并收敛到 stopped。
+            logger.info(f"停止时无需关闭 socket（可能处于重连等待期）: {e}")
 
     def run(self):
         self.loop = asyncio.new_event_loop()

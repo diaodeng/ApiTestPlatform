@@ -819,8 +819,10 @@ class TicketLogPullService:
                     try:
                         store = cls._build_store_config_entity(row, now, environment=resolved_environment)
                         match_key = cls._build_store_config_match_key(store)
-                        if not any(match_key):
-                            raise ValueError("vender_no/org_no/sap_org_no 至少需要填写一个")
+                        # 四元组每一项都必须非空：environment 由入口强制，vender_no/org_no/sap_org_no 缺一即为残缺键。
+                        # 不能用 any——environment 恒非空会让 any 永远为真，校验形同虚设（2026-10-20 生产事故）。
+                        if not all(match_key):
+                            raise ValueError("环境/vender_no/org_no/sap_org_no 均为必填，去重键不允许存在空值")
 
                         existing = existing_store_map.get(match_key)
                         if existing:
@@ -5938,8 +5940,10 @@ class TicketLogPullService:
                     try:
                         store = cls._build_store_config_entity(row, now, environment=resolved_environment)
                         match_key = cls._build_store_config_match_key(store)
-                        if not any(match_key):
-                            raise ValueError("vender_no/org_no/sap_org_no 至少需要填写一个")
+                        # 四元组每一项都必须非空：environment 由入口强制，vender_no/org_no/sap_org_no 缺一即为残缺键。
+                        # 不能用 any——environment 恒非空会让 any 永远为真，校验形同虚设（2026-10-20 生产事故）。
+                        if not all(match_key):
+                            raise ValueError("环境/vender_no/org_no/sap_org_no 均为必填，去重键不允许存在空值")
 
                         existing = existing_store_map.get(match_key)
                         if existing:

@@ -5,10 +5,12 @@
   实时读取版本 steps_json，因此已发布版本绝不允许内容变更；
 - 需要修改时通过"复制为新草稿"派生可编辑副本（步骤保留原 stepId，阶段
   切分一并复制，复制件与源版本解耦）；
-- 草稿可物理删除（阶段定义一并清理）；已发布版本只能废弃（DEPRECATED），
-  废弃与撤销发布都会处理任务"当前发布版本"指针的回退；
-- 撤销发布仅允许从未运行过的版本（有运行记录时回退会破坏运行可追溯性，
-  应改用"废弃 + 复制"路径）。
+- 草稿可物理删除（阶段定义一并清理）；调试运行是草稿的伴生数据，草稿删除
+  时级联删除（运行记录 + 运行阶段快照 + 产物引用）；正式运行（manual/scheduler）
+  仍阻止删除，保留正式执行追溯；
+- 已发布版本只能废弃（DEPRECATED），废弃与撤销发布都会处理任务"当前发布
+  版本"指针的回退；撤销发布仅允许从未运行过的版本（有运行记录时回退会破坏
+  运行可追溯性，应改用"废弃 + 复制"路径）。
 """
 
 from datetime import datetime
@@ -16,7 +18,7 @@ from datetime import datetime
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from modules.configuration_task.dao.stage_artifact_dao import ConfigurationTaskStageDao
+from modules.configuration_task.dao.stage_artifact_dao import ConfigurationTaskStageDao, TaskArtifactDao
 from modules.configuration_task.dao.task_dao import (
     ConfigurationTaskDao,
     ConfigurationTaskRunDao,
@@ -28,6 +30,9 @@ from modules.configuration_task.service.task_service import (
 )
 
 _OPERATOR_EMPTY = ""
+# 草稿删除时允许级联清理的运行触发类型：调试运行是草稿的伴生数据，随草稿删除；
+# 正式运行（manual/scheduler 等）必须保留，存在时阻止草稿删除。
+_CASCADE_DELETE_TRIGGER_TYPES = ("debug",)
 
 
 class ConfigurationTaskVersionLifecycleService:
@@ -130,16 +135,24 @@ class ConfigurationTaskVersionLifecycleService:
 
     @classmethod
     async def delete_version(cls, db: AsyncSession, version_id: int, current_user) -> ConfigurationTaskServiceResult:
-        """删除草稿版本：仅草稿可删除，且不允许存在运行记录引用。"""
+        """删除草稿版本：仅草稿可删除；调试运行级联删除，正式运行阻止删除。"""
         operator = cls._operator(current_user)
         row = await ConfigurationTaskVersionDao.get_version(db, version_id)
         if not row:
             return ConfigurationTaskServiceResult(False, "版本不存在")
         if row.status != "DRAFT":
             return ConfigurationTaskServiceResult(False, f"仅草稿版本可删除，当前状态：{row.status}")
-        run_count = await ConfigurationTaskRunDao.count_runs_by_version(db, version_id)
-        if run_count > 0:
-            return ConfigurationTaskServiceResult(False, f"版本存在 {run_count} 条运行记录，不能删除")
+        # 调试运行是草稿的伴生数据：随草稿级联删除（运行记录 + 阶段快照 + 产物引用）。
+        debug_run_ids = await ConfigurationTaskRunDao.list_debug_run_ids_by_version(db, version_id)
+        # 正式运行必须保留追溯：存在时仍阻止草稿删除（与既有语义一致）。
+        formal_run_count = (
+            await ConfigurationTaskRunDao.count_runs_by_version(db, version_id) - len(debug_run_ids)
+        )
+        if formal_run_count > 0:
+            return ConfigurationTaskServiceResult(
+                False,
+                f"版本存在 {formal_run_count} 条正式运行记录，不能删除",
+            )
         task = await ConfigurationTaskDao.get_task(db, row.task_id)
         if task and task.current_version_id == row.version_id:
             # 草稿正常不会成为当前版本，此处为防御性清理。
@@ -148,12 +161,16 @@ class ConfigurationTaskVersionLifecycleService:
                 row.task_id,
                 {"current_version_id": None, "current_version_no": None, "update_by": operator},
             )
+        for debug_run_id in debug_run_ids:
+            await ConfigurationTaskStageDao.delete_run_stages(db, debug_run_id)
+        await TaskArtifactDao.delete_artifacts_by_run_ids(db, debug_run_ids)
+        await ConfigurationTaskRunDao.delete_runs(db, debug_run_ids)
         await ConfigurationTaskStageDao.delete_version_stages(db, version_id)
         await ConfigurationTaskVersionDao.delete_version(db, version_id)
         await db.commit()
         logger.info(
             f"删除任务版本草稿: version_id={version_id}, task_id={row.task_id}, "
-            f"version_no={row.version_no}, operator={operator}"
+            f"version_no={row.version_no}, cascade_debug_runs={len(debug_run_ids)}, operator={operator}"
         )
         return ConfigurationTaskServiceResult(True, f"草稿 v{row.version_no} 已删除")
 

@@ -246,6 +246,11 @@ class ConfigurationTaskService:
             return ConfigurationTaskServiceResult(True, "无变更", cls.to_version_model(row))
         values["update_by"] = operator
         await ConfigurationTaskVersionDao.update_version(db, version_id, values)
+        # 步骤被保存覆盖时同步收缩阶段引用：版本编辑器持有的是打开时的步骤快照，
+        # 全量保存可能删掉「从录制追加」等入口刚写入的步骤，若不清理会让阶段引用
+        # 变成幽灵 stepId，发布校验报"包含不存在的 stepId"且用户难以自行修复。
+        if "steps_json" in values:
+            await ConfigurationTaskStageService.prune_stage_refs_for_version(db, version_id)
         await db.commit()
         logger.info(f"更新任务版本草稿，version_id={version_id}，operator={operator}，fields={sorted(values)}")
         refreshed = await ConfigurationTaskVersionDao.get_version(db, version_id)

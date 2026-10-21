@@ -18,6 +18,7 @@ export function useRecordingManager(options) {
         syncCaseOptions,
         refreshRecordingTab,
         refreshCaseTab,
+        refreshRunTab,
         loadAllCaseOptions,
         handleEdit,
         cloneData,
@@ -583,6 +584,8 @@ export function useRecordingManager(options) {
         try {
             const response = await startWebRecording({
                 webCaseId: recordingForm.value.webCaseId,
+                // 用例页录制固定标记来源，供录制记录列表按来源区分展示。
+                source: "web_case",
                 agentId: recordingForm.value.agentId,
                 sessionName: recordingForm.value.sessionName || undefined,
                 browserName: recordingForm.value.browserName,
@@ -1047,11 +1050,23 @@ export function useRecordingManager(options) {
             persistContextAutoSyncSession,
             runtimeOverrides,
         })
-            .then((response) => {
-                replayResult.value = response.data || null;
+            .then(async (response) => {
+                // 回放已异步化：接口只负责创建执行记录并立即返回，真正的执行
+                // 进度与结果由 Agent 事件推进，到「执行记录」里查看。
                 showReplayDialog.value = false;
-                showReplayResultDialog.value = true;
-                ElMessage.success(response.msg || "回放完成");
+                ElMessage.success(response.msg || "回放已开始，请到执行记录中查看进度与结果");
+                await refreshRecordingTab();
+                if (typeof refreshRunTab === "function") {
+                    await refreshRunTab();
+                }
+            })
+            .catch((error) => {
+                // 提交阶段失败（校验/下发前失败）必须自己提示：本页关闭了全局错误弹窗。
+                const message =
+                    error?.message ||
+                    error?.msg ||
+                    "回放请求失败，请检查 Agent 连接后重试";
+                ElMessage.error(`回放提交失败：${message}`);
             })
             .finally(() => {
                 loading.value.replay = false;

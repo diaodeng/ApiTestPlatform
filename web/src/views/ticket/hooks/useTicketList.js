@@ -11,6 +11,7 @@ import { ref, nextTick } from 'vue'
 import { listTicket, searchTicketNaturalLanguage } from '@/api/ticket/ticket'
 import { getCurrentUserConfig, saveCurrentUserConfig } from '@/api/system/userConfig'
 import { resolveTicketDetailUrl } from '../constants'
+import * as ticketColumnsState from './useTicketColumnsState'
 
 export function useTicketList(proxy, standaloneDetailMode, router) {
   // === 列表状态 ===
@@ -40,49 +41,14 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
   const queryInternalOwnerOption = ref([])
 
   // === 列配置 ===
-  const columnConfigOpen = ref(false)
-  const ticketColumnOptions = [
-    { key: 'index', label: '序号' },
-    { key: 'ticketNo', label: '工单编号', required: true },
-    { key: 'title', label: '标题', required: true },
-    { key: 'similarityScore', label: '相似度' },
-    { key: 'issueNo', label: '问题编号' },
-    { key: 'issueConfirmed', label: '归因确认' },
-    { key: 'issueTitle', label: '问题标题' },
-    { key: 'issueRelationType', label: '归因类型' },
-    { key: 'status', label: '状态' },
-    { key: 'processStatus', label: '日志/AI进度' },
-    { key: 'processingConclusionStatus', label: '处理结论' },
-    { key: 'project', label: '项目' },
-    { key: 'moduleName', label: '模块' },
-    { key: 'issueType', label: '工单类型' },
-    { key: 'isProblem', label: '问题性质' },
-    { key: 'rootCauseType', label: '根因分类' },
-    { key: 'solutionType', label: '解决方式' },
-    { key: 'resolution', label: '关闭结果' },
-    { key: 'problemPattern', label: '细分问题' },
-    // 状态总结为长文本可选列，默认不显示，用户在列设置中按需勾选
-    { key: 'statusSummary', label: '状态总结', defaultHidden: true },
-    { key: 'customerPriority', label: '对方优先级' },
-    { key: 'internalPriority', label: '内部优先级' },
-    { key: 'source', label: '来源' },
-    { key: 'firstLineAssigneeName', label: '1线人员' },
-    { key: 'internalOwnerName', label: '内部负责人' },
-    { key: 'currentAssigneeName', label: '当前处理人' },
-    { key: 'submitTime', label: '工单提交时间' },
-    { key: 'firstResponseAt', label: '首次响应时间' },
-    { key: 'processedAt', label: '处理完成时间' },
-    { key: 'affectedVersion', label: '影响版本' },
-    { key: 'plannedFixVersion', label: '计划修复版本' },
-    { key: 'fixedVersion', label: '实际修复版本' },
-    { key: 'releasedVersion', label: '实际发版版本' },
-    { key: 'createTime', label: '创建时间' }
-  ]
-  const defaultTicketColumnKeys = ticketColumnOptions
-    .filter(item => !item.defaultHidden)
-    .map(item => item.key)
-  const requiredTicketColumnKeys = ticketColumnOptions.filter(item => item.required).map(item => item.key)
-  const visibleTicketColumnKeys = ref([...defaultTicketColumnKeys])
+  // 列选项、显示/顺序状态与加载/保存/归一化逻辑已提取到 hooks/useTicketColumnsState.js
+  // （模块级单例），供本 hook 与列设置弹窗组件 TicketColumnConfigDialog.vue 共享同一份状态。
+  const {
+    ticketColumnOptions, defaultTicketColumnKeys, requiredTicketColumnKeys,
+    visibleTicketColumnKeys, ticketColumnOrder, columnConfigOpen,
+    normalizeTicketColumnKeys, loadTicketColumnConfig, saveTicketColumnConfig,
+    resetTicketColumnConfig, isTicketColumnVisible, orderedVisibleColumnKeys
+  } = ticketColumnsState
 
   // 工单导出列配置：在显示列基础上插入 URL 导出项（URL 仅用于导出，不在表格列设置中展示）
   const ticketExportColumnOptions = ticketColumnOptions.map(item => ({ ...item }))
@@ -197,47 +163,9 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
   }
 
   // === 列配置方法 ===
-  function normalizeTicketColumnKeys(value) {
-    const rawKeys = Array.isArray(value?.visibleColumns) ? value.visibleColumns : value
-    const validKeys = new Set(ticketColumnOptions.map(item => item.key))
-    const normalized = (Array.isArray(rawKeys) ? rawKeys : defaultTicketColumnKeys)
-      .map(item => String(item || '').trim())
-      .filter(item => validKeys.has(item))
-    requiredTicketColumnKeys.forEach(key => {
-      if (!normalized.includes(key)) {
-        normalized.push(key)
-      }
-    })
-    return normalized.length ? normalized : [...defaultTicketColumnKeys]
-  }
-
-  function loadTicketColumnConfig() {
-    return getCurrentUserConfig('ticket', 'ticket_list_columns').then(response => {
-      visibleTicketColumnKeys.value = normalizeTicketColumnKeys(response.data?.configValue)
-    }).catch(() => { visibleTicketColumnKeys.value = [...defaultTicketColumnKeys] })
-  }
-
-  function saveTicketColumnConfig() {
-    visibleTicketColumnKeys.value = normalizeTicketColumnKeys(visibleTicketColumnKeys.value)
-    return saveCurrentUserConfig({
-      configType: 'ticket',
-      configKey: 'ticket_list_columns',
-      configValue: {
-        visibleColumns: visibleTicketColumnKeys.value
-      },
-      remark: '工单列表显示列配置'
-    }).then(() => {
-      columnConfigOpen.value = false
-      proxy.$modal.msgSuccess('保存成功')
-    })
-  }
-
-  function resetTicketColumnConfig() {
-    visibleTicketColumnKeys.value = ticketColumnOptions
-      .filter(item => !item.defaultHidden)
-      .map(item => item.key)
-  }
-  function isTicketColumnVisible(key) { return visibleTicketColumnKeys.value.includes(key) }
+  // normalizeTicketColumnKeys / loadTicketColumnConfig / saveTicketColumnConfig /
+  // resetTicketColumnConfig / isTicketColumnVisible 已提取到 hooks/useTicketColumnsState.js，
+  // 由本文件顶部的 ticketColumnsState 解构提供。
 
   // === 查询方法 ===
   function normalizeQueryList(value) {
@@ -410,10 +338,10 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
     showMoreSearchFilters,
     // column config
     columnConfigOpen, ticketColumnOptions, defaultTicketColumnKeys,
-    requiredTicketColumnKeys, visibleTicketColumnKeys,
+    requiredTicketColumnKeys, visibleTicketColumnKeys, ticketColumnOrder,
     ticketExportColumnOptions,
     normalizeTicketColumnKeys, loadTicketColumnConfig, saveTicketColumnConfig,
-    resetTicketColumnConfig, isTicketColumnVisible,
+    resetTicketColumnConfig, isTicketColumnVisible, orderedVisibleColumnKeys,
     // filter config（默认筛选配置：加载/保存）
     loadTicketFilterConfig, saveTicketFilterConfig, suppressProjectLinkage,
     // query

@@ -194,3 +194,20 @@ def test_read_validates_expected_size_and_sha256(tmp_path: Path):
     )
     assert valid["success"]
     assert base64.b64decode(valid["data"]["data"]) == payload
+
+
+def test_read_success_updates_last_used_without_frozen_error(tmp_path: Path):
+    """file_read 成功后应更新 last_used；ResourceManifest 为 frozen dataclass，不允许原地赋值。"""
+    payload = b"frozen-manifest-content"
+    service = AgentFileService(root=tmp_path)
+    assert _begin(service, payload)["success"]
+    assert _chunk(service, payload, 0, 0)["success"]
+    assert service.handle_command({"requestType": 7, "command": "file_publish_commit", "transfer_id": "transfer-test"})["success"]
+
+    result = service.handle_command({"requestType": 7, "command": "file_read", "resource_id": "res-test"})
+    assert result["success"], result.get("error_message")
+    assert base64.b64decode(result["data"]["data"]) == payload
+
+    manifest = ResourceManifestStore(tmp_path).get("res-test")
+    assert manifest is not None
+    assert manifest.last_used >= manifest.created

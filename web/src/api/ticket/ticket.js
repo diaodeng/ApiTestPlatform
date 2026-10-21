@@ -366,6 +366,15 @@ export function runTicketSyncSummaryReport(data) {
   });
 }
 
+// 手动执行工单版本登记对账通知（dryRun=true 时只对比不发送）
+export function runTicketSyncVersionRegistrationCheck(data) {
+  return request({
+    url: '/ticket/sync/notify/version-registration-check/run',
+    method: 'post',
+    data,
+  });
+}
+
 // 查询自定义工单统计支持的字段和时间口径
 export function getTicketCustomStatisticsDefinitions() {
   return request({

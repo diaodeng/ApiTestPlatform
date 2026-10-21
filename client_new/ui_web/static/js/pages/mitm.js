@@ -1,7 +1,13 @@
 /** mitmproxy 页面：启停控制、流量表、详情、断点放行、证书、设置。 */
+import { detectSyntaxLang, buildSegments } from "../lib/syntax.js";
 const { Bus, call, el, $, clear, toast, openModal, textInput, checkbox, select, copyText, kvTable } = window.QTR;
 
 const FLOW_LIMIT_DEFAULT = 500;
+
+// Body 语法着色的规模上限：展示文本超过该字符数时放弃着色（分段渲染易卡顿），仅保留搜索
+const SYNTAX_MAX_CHARS = 200000;
+// 行内搜索高亮的命中数上限：超过则只显示命中计数、不做逐处 mark（数千个 mark 节点会卡顿）
+const MATCH_RENDER_LIMIT = 2000;
 
 // ===== 模块级会话（跨页面切换保持，对齐 logs 页的 session 模式）=====
 // 切到其他页面再切回来时流量列表与选中项不丢失；切换期间后端推送的流量
@@ -12,11 +18,43 @@ const session = {
   filter: "",         // URL 过滤关键字
   showDetail: true,   // 详情区显隐
   config: null,       // 最近一次 get_state / save_config 返回的配置
+  breakpointPattern: "", // 断点关键字输入框的本地草稿（未保存前切页不丢）；实际生效值以 config.breakpoint_pattern 为准
+  collapsedCards: {}, // 详情区分区卡片折叠状态记忆（卡片 key → 是否折叠；未记录的 key 使用卡片默认值）
+  searchKeywords: {}, // Body 卡搜索关键字记忆（"request"|"response" → 关键字；放大弹窗与主界面共用）
+  liveRefresh: true,  // 实时刷新开关：true=新流量即时上屏；false=只入内存，顶栏累计待显示数
+  bodyWrap: {},       // Body 换行开关记忆（"request"|"response"|"zoom" → 是否换行；默认不换行）
 };
 
 // 当前页面实例的渲染函数引用（页面挂载期间有效，供常驻订阅刷新显示）。
 // 必须放模块级：常驻订阅只绑一次，回调永远走这里，页面销毁时置空跳过渲染。
 const renderRef = { renderFlows: null, renderDetail: null };
+
+// 渲染节流：高频抓包时每条流量事件都整表重建一次会让列表在一秒内重建几十次，
+// 拖慢界面且使用户点击的行在 mousedown 与 click 之间被替换（点击失效）。
+// 事件先入 dirty 标记，用 requestAnimationFrame 合并到下一帧只刷一次；
+// 页面未挂载时仅标记不渲染（切回时 mount 处会主动刷一次）。
+const flowRenderState = { dirty: false, frame: 0 };
+
+// 实时刷新开关关闭期间的待显示计数：新流量只入 session.flows 不渲染，
+// 恢复（勾选开关/点击计数 chip）时一次性刷新，期间累计的数量在此展示。
+const liveState = { pendingCount: 0 };
+
+// 详情渲染调度状态（模块级）：scheduleDetailRender 被常驻 Bus 订阅引用，
+// 状态放页面内会因 let 暂时性死区在事件早到时报 ReferenceError。
+const detailScheduleState = { frame: 0 };
+const detailLightState = { pending: false };
+
+/** 请求一次列表重绘：同一帧内的多次事件合并为一次 renderFlows */
+function scheduleFlowRender() {
+  flowRenderState.dirty = true;
+  if (flowRenderState.frame) return;
+  flowRenderState.frame = requestAnimationFrame(() => {
+    flowRenderState.frame = 0;
+    if (!flowRenderState.dirty) return;
+    flowRenderState.dirty = false;
+    renderRef.renderFlows?.();
+  });
+}
 
 // 流量事件的常驻订阅：整个应用生命周期只绑一次（幂等）。
 // 数据始终写入 session.flows（切页期间不丢流量），仅当页面处于挂载状态时刷新视图。
@@ -24,20 +62,48 @@ let persistentBound = false;
 function bindPersistentBusOnce() {
   if (persistentBound) return;
   persistentBound = true;
-  Bus.on("mitm_flow_new", (p) => {
-    session.flows.push(p.item);
-    const limit = session.config?.flow_record_limit || FLOW_LIMIT_DEFAULT;
-    if (session.flows.length > limit) session.flows.splice(0, session.flows.length - limit);
-    renderRef.renderFlows?.();
+  /** 单条流量入列表 + 触发节流渲染（new 与 update 共用） */
+  const applyFlowItem = (item) => {
+    const idx = session.flows.findIndex((f) => f.id === item.id);
+    if (idx >= 0) {
+      // 已存在的流量（update）：始终更新数据但不强制重绘——实时开关关闭时
+      // 更新多为"响应到达"，列表行内容（状态/大小）会在恢复时一并刷新
+      session.flows[idx] = item;
+    } else {
+      session.flows.push(item);
+      const limit = session.config?.flow_record_limit || FLOW_LIMIT_DEFAULT;
+      if (session.flows.length > limit) session.flows.splice(0, session.flows.length - limit);
+    }
+    if (session.liveRefresh) {
+      scheduleFlowRender();
+    } else if (idx < 0) {
+      // 实时开关关闭：新流量不渲染，累计待显示数（详情区照常更新选中项）
+      liveState.pendingCount += 1;
+      renderRef.renderPendingCount?.();
+    }
+  };
+  // 后端按 50ms 窗口批量推送（mitm_flow_batch，items 为事件数组）：
+  // 每窗口一次 evaluate_js，避免高频抓包时 evaluate_js 洪流灌满 WebView2 UI
+  // 线程任务队列、用户点击被延后丢失。批量事件中同一条流量按数组顺序覆盖。
+  Bus.on("mitm_flow_batch", (p) => {
+    const items = p.items || [];
+    let selectedUpdated = false;
+    for (const entry of items) {
+      applyFlowItem(entry.item);
+      if (entry.item.id === session.selectedId) selectedUpdated = true;
+    }
+    // 批内只要包含选中流量的更新就重绘一次详情（等价于原单条语义的合并）；
+    // 走 rAF 调度 + 降载渲染（Body 纯文本），UI 线程不出现大渲染任务。
+    // 经 renderRef 间接调用：常驻订阅（模块级）无法直接引用页面内函数
+    if (selectedUpdated) renderRef.scheduleDetailRender?.(true);
   });
+  // 兼容：旧后端/直连场景的单条事件仍可用
+  Bus.on("mitm_flow_new", (p) => applyFlowItem(p.item));
   Bus.on("mitm_flow_update", (p) => {
-    const idx = session.flows.findIndex((f) => f.id === p.item.id);
-    if (idx >= 0) session.flows[idx] = p.item;
-    else session.flows.push(p.item);
-    renderRef.renderFlows?.();
+    applyFlowItem(p.item);
     // 只有被更新的正是当前选中的那条流量时才重绘详情区（如选中请求刚拿到响应）；
     // 其他流量的更新只刷列表，避免抓包活跃时详情区被无关流量反复重建、滚动位置归零。
-    if (p.item.id === session.selectedId) renderRef.renderDetail?.();
+    if (p.item.id === session.selectedId) renderRef.scheduleDetailRender?.(true);
   });
 }
 
@@ -60,6 +126,8 @@ export function mitmPage(mount) {
   const stateChip = el("span", { class: "chip", text: "已停止" });
   const modeChip = el("span", { class: "chip", text: "模式: -" });
   const countChip = el("span", { class: "chip badge-flow-count", text: "记录 0 条" });
+  // 实时刷新开关关闭期间的待显示计数：点击恢复实时刷新并一次性渲染积压流量
+  const pendingChip = el("span", { class: "chip warn", text: "", style: "display:none", title: "实时刷新已暂停，点击加载这些新流量并恢复实时刷新" });
   const certLabel = el("span", { class: "muted small", text: "证书状态：-" });
   const webUrlLabel = el("a", { class: "muted small mono", text: "", href: "#", style: "display:none" });
 
@@ -71,6 +139,47 @@ export function mitmPage(mount) {
   const btnSettings = el("button", { class: "btn", text: "设置" });
   const btnInstallCert = el("button", { class: "btn small", text: "安装当前用户证书" });
   const filterInput = textInput(session.filter, { placeholder: "按 URL 过滤", style: "width:200px" });
+
+  // ===== 实时刷新开关 =====
+  // 高频抓包时暂停列表实时更新：新流量只入内存，顶栏显示"+N 待显示"，
+  // 点击 chip 或重新勾选一次性渲染积压流量。看包分析时暂停后界面完全静止，
+  // 点击 100% 可靠——Charles/Fiddler 暂停按钮的标准做法。
+  const liveToggle = checkbox("实时刷新", session.liveRefresh !== false);
+  liveToggle.title = "关闭后新流量只在后台记录，不再刷新列表（点击右侧「+N 待显示」恢复）；看包分析时建议关闭，避免高频刷新影响操作";
+  liveToggle.addEventListener("change", () => {
+    session.liveRefresh = liveToggle.querySelector("input").checked;
+    if (session.liveRefresh) resumeLiveRefresh();
+  });
+  pendingChip.addEventListener("click", () => {
+    liveToggle.querySelector("input").checked = true;
+    session.liveRefresh = true;
+    resumeLiveRefresh();
+  });
+  /** 恢复实时刷新：一次性渲染积压流量并复位待显示计数 */
+  function resumeLiveRefresh() {
+    liveState.pendingCount = 0;
+    renderRef.renderPendingCount?.();
+    scheduleFlowRender();
+  }
+  /** 刷新待显示计数 chip 的文案与显隐（开关关闭且有待显示流量时显示） */
+  function renderPendingCount() {
+    const show = !session.liveRefresh && liveState.pendingCount > 0;
+    pendingChip.style.display = show ? "" : "none";
+    pendingChip.textContent = `+${liveState.pendingCount} 待显示`;
+  }
+  renderRef.renderPendingCount = renderPendingCount;
+
+  // ===== 断点拦截快捷开关（从设置弹窗外移到工具栏，变更即存即生效）=====
+  // 断点配置不在后端重启敏感字段中，保存后走 update 命令即时生效，无需重启代理。
+  const breakpointToggle = checkbox("断点拦截", !!config?.breakpoint_enabled);
+  const breakpointPatternInput = textInput(session.breakpointPattern || "", {
+    placeholder: "断点接口关键字，如 /pos/token",
+    style: "width:200px",
+  });
+  // 断点关闭时关键字输入框置灰但不清空内容（切回时恢复原值）
+  const syncBreakpointInput = () => {
+    breakpointPatternInput.disabled = !breakpointToggle.querySelector("input").checked;
+  };
 
   // ===== 流量表 =====
   const flowTbody = el("tbody", {});
@@ -86,6 +195,8 @@ export function mitmPage(mount) {
       el("th", { text: "时间" }), el("th", { text: "方法" }), el("th", { text: "Host" }),
       el("th", { text: "Path" }), el("th", { text: "状态" }), el("th", { text: "大小" }),
       el("th", { text: "耗时" }), el("th", { text: "断点" }))));
+  // 滚动容器单独持有引用：renderFlows 整表重建时需要先记录/后还原 scrollTop（防自动滚回顶部）
+  const flowTableWrap = el("div", { class: "table-wrap flex-fill" }, flowTable);
 
   // ===== 详情区（对齐旧 PySide 版：总览/请求/响应 tab + 信息卡 + Headers/Body 分区卡片）=====
   const detailTabs = el("div", { class: "toolbar", style: "margin:0" });
@@ -97,32 +208,88 @@ export function mitmPage(mount) {
   const btnCopyCurl = el("button", { class: "btn small", text: "复制 cURL" });
   // Body 卡片的显示格式（json/text），按请求/响应分别记忆，流量刷新不重置
   const bodyFormat = { request: "text", response: "text" };
+  // Body 编码选择器状态：手动选择的编码按 "flowId|stage" 记忆（流量刷新不丢），
+  // 值为空表示跟随后端自动推断（默认）；仅文本 Body 提供切换
+  const ENCODING_OPTIONS = [
+    { value: "", label: "自动" },
+    { value: "utf-8", label: "UTF-8" },
+    { value: "gb18030", label: "GB18030/GBK" },
+    { value: "big5", label: "Big5" },
+    { value: "shift_jis", label: "Shift-JIS" },
+    { value: "euc-kr", label: "EUC-KR" },
+    { value: "latin-1", label: "Latin-1" },
+  ];
+  const manualEncodings = {};
 
-  const flowTableWrap = el("div", { class: "col", style: "flex:3" },
-    el("div", { class: "table-wrap flex-fill" }, flowTable));
-  // 详情独立成列：隐藏详情时整列 display:none，列表列自动占满剩余空间
+  const flowListCol = el("div", { class: "col", style: "flex:3" },
+    flowTableWrap);
+  // 左右分栏拖拽手柄：列表列与详情列之间的竖向分割条（拖动调整两列宽度比例，持久化 localStorage）
+  const splitGrip = el("div", { class: "split-grip", title: "拖动调整左右区域大小，双击恢复默认" });
+  // 详情独立成列：隐藏详情时整列（含分割条）display:none，列表列自动占满剩余空间
   const detailCol = el("div", { class: "col", style: "flex:2" },
     el("div", { class: "toolbar", style: "margin:0" },
       detailTabs, btnPass, btnEditPass, btnCopyRequest, btnCopyResponse, btnCopyCurl),
     detailBody);
 
+  // ===== 左右分栏拖拽 =====
+  // 分栏比例按 px 持久化（localStorage），拖动后重启客户端仍生效；双击恢复默认弹性布局
+  const SPLIT_STORE_KEY = "qtr-mitm-split-width";
+  /** 应用已保存的详情列宽度（无保存值时保持 CSS 默认弹性比例） */
+  function applySavedSplitWidth() {
+    try {
+      const saved = Number(localStorage.getItem(SPLIT_STORE_KEY));
+      if (saved > 0) {
+        detailCol.style.flex = "none";
+        detailCol.style.width = saved + "px";
+      }
+    } catch (e) { /* localStorage 不可用时忽略，保持默认布局 */ }
+  }
+  applySavedSplitWidth();
+  splitGrip.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    splitGrip.classList.add("dragging");
+    const startX = e.clientX;
+    const startW = detailCol.getBoundingClientRect().width;
+    const onMove = (ev) => {
+      // 详情列最小 260px，避免拖没；最大不超过容器一半再留列表最低可用宽度
+      const container = splitGrip.parentElement;
+      const maxW = container ? container.getBoundingClientRect().width - 300 : startW;
+      detailCol.style.flex = "none";
+      detailCol.style.width = Math.min(Math.max(260, Math.round(startW + startX - ev.clientX)), Math.max(320, maxW)) + "px";
+    };
+    const onUp = () => {
+      splitGrip.classList.remove("dragging");
+      document.removeEventListener("mousemove", onMove);
+      document.removeEventListener("mouseup", onUp);
+      localStorage.setItem(SPLIT_STORE_KEY, String(Math.round(detailCol.getBoundingClientRect().width)));
+    };
+    document.addEventListener("mousemove", onMove);
+    document.addEventListener("mouseup", onUp);
+  });
+  splitGrip.addEventListener("dblclick", () => {
+    detailCol.style.flex = "";
+    detailCol.style.width = "";
+    localStorage.removeItem(SPLIT_STORE_KEY);
+  });
+
   mount.append(
     el("div", { class: "toolbar" },
       el("span", { text: "mitmproxy", style: "font-weight:600;font-size:15px" }),
-      stateChip, modeChip, countChip,
+      stateChip, modeChip, countChip, pendingChip,
       el("div", { style: "flex:1" }),
-      filterInput,
+      liveToggle, breakpointToggle, breakpointPatternInput, filterInput,
       btnStart, btnStop, btnClear, btnToggleDetail, btnOpenWeb, btnSettings),
     el("div", { class: "toolbar" },
       certLabel, btnInstallCert, webUrlLabel),
-    el("div", { class: "split-v flex-fill" }, flowTableWrap, detailCol)
+    el("div", { class: "split-v flex-fill" }, flowListCol, splitGrip, detailCol)
   );
   flowTable.append(flowTbody);
 
-  // 恢复跨页面保持的详情显隐状态（session.showDetail）
+  // 恢复跨页面保持的详情显隐状态（session.showDetail）；分割条随详情列一起隐藏
   if (!showDetail) {
     btnToggleDetail.textContent = "显示详情";
     detailCol.style.display = "none";
+    splitGrip.style.display = "none";
   }
 
   // ===== 列宽拖拽调整 =====
@@ -209,6 +376,7 @@ export function mitmPage(mount) {
   const dash = (v) => (v === null || v === undefined || v === "" ? "-" : v);
   renderRef.renderFlows = renderFlows;
   renderRef.renderDetail = renderDetail;
+  renderRef.scheduleDetailRender = scheduleDetailRender;
   bindPersistentBusOnce();
   // 恢复显示历史流量与选中项详情（切页保留数据）
   renderFlows();
@@ -217,12 +385,19 @@ export function mitmPage(mount) {
   // ===== 渲染 =====
   function renderFlows() {
     const keyword = filterInput.value.trim().toLowerCase();
+    // 整表重建前记录滚动位置：高频流量下 tbody 反复清空重建，滚动容器内容瞬时为空，
+    // 浏览器会把 scrollTop 钳回 0，用户正在查看（如断点暂停行）的条目被顶出屏幕。
+    // 重建后立即还原；新流量追加在列表尾部，还原位置后视口内容不发生跳动。
+    const prevScrollTop = flowTableWrap.scrollTop;
     clear(flowTbody);
     const list = flows.filter((f) => !keyword || (f.url || "").toLowerCase().includes(keyword) || (f.host || "").toLowerCase().includes(keyword));
     for (const f of list) {
       const tr = el("tr", {
         class: getSelected() && getSelected().id === f.id ? "selected" : "",
-        onclick: () => { session.selectedId = f.id; renderFlows(); renderDetail(); },
+        // 行点击走 tbody 事件委托（见下方 flowTbody click 监听）：
+        // 高频重建时行节点在 mousedown 与 click 之间被替换，逐行绑定的 onclick
+        // 会随旧节点一起被丢弃导致点击失效；委托 + data-flow-id 不依赖节点存活。
+        "data-flow-id": f.id,
       },
         el("td", { class: "mono small", text: f.time || "" }),
         el("td", { text: f.method || "" }),
@@ -231,12 +406,43 @@ export function mitmPage(mount) {
         el("td", { class: "small", text: f.status_code ? String(f.status_code) : "..." }),
         el("td", { class: "small", text: formatBytes(f.size) }),
         el("td", { class: "small", text: f.duration_ms != null ? f.duration_ms + "ms" : "-" }),
-        el("td", {}, f.breakpoint_paused ? el("span", { class: "chip warn", text: "已暂停" }) : (f.breakpoint_matched ? el("span", { class: "chip ok", text: "匹配" }) : ""))
+        el("td", {}, f.breakpoint_paused
+          // 断点暂停：行内直接提供放行按钮（阶段按该条流量记录的 breakpoint_stage），免去先选中再看详情顶部
+          ? el("button", {
+              class: "btn small primary", text: "放行",
+              title: "该流量已暂停等待断点处理，点击立即放行；编辑内容请在详情区操作",
+              onclick: (e) => { e.stopPropagation(); passFlow({}, f); },
+            })
+          : (f.breakpoint_matched ? el("span", { class: "chip ok", text: "匹配" }) : ""))
       );
       flowTbody.append(tr);
     }
     countChip.textContent = `记录 ${flows.length} 条`;
+    // 重建后还原滚动位置（防高频流量下视口被钳回顶部）
+    flowTableWrap.scrollTop = prevScrollTop;
   }
+
+  // 行点击事件委托：监听只绑一次在 tbody 上，行节点随 renderFlows 反复重建不影响监听。
+  // 从点击目标向上找 tr，按 data-flow-id 从 flows 解析流量——即使重建发生在
+  // mousedown 与 click 之间，click 落在 tbody 的新行上仍能正确选中。
+  flowTbody.addEventListener("click", (e) => {
+    const target = e.target;
+    // 行内放行按钮自带 onclick 并 stopPropagation，正常不会冒泡到这里；兜底跳过
+    if (target && target.closest && target.closest("button")) return;
+    let node = target;
+    while (node && node !== flowTbody) {
+      if (node.tagName === "TR") {
+        const flowId = node.getAttribute && node.getAttribute("data-flow-id");
+        if (flowId && session.flows.some((f) => f.id === flowId)) {
+          session.selectedId = flowId;
+          renderFlows();
+          renderDetail();
+        }
+        return;
+      }
+      node = node.parentNode;
+    }
+  });
 
   function formatBytes(size) {
     if (size == null) return "-";
@@ -260,23 +466,193 @@ export function mitmPage(mount) {
   }
 
   /**
+   * Body 查看器：pre 展示 + 语法着色 + 卡片内搜索（计数/上一个/下一个），放大弹窗与主界面共用。
+   * - 着色语言按 Content-Type 与内容自动判定（JSON/HTML/XML/JS/CSS），纯文本不着色；
+   * - JSON 格式化切换（formatKey 提供时）与主界面 bodyFormat 共用记忆；
+   * - 搜索关键字按 formatKey（request/response）或卡片标题记忆在 session.searchKeywords，
+   *   切页 / 重绘不丢；命中处 mark 高亮，ENTER/上下按钮循环跳转（当前命中加深底色）；
+   * - 展示文本超过 SYNTAX_MAX_CHARS 时放弃着色仅保留搜索（分段渲染防卡顿降级）；
+   * - lightRender=true 时跳过分段着色直接纯文本展示（流量自动刷新触发的重绘用，
+   *   避免 UI 线程在事件风暴中反复执行 tokenize+几千个 span 的同步大任务导致
+   *   输入事件被丢弃——点击失效的残余根因；用户主动点击行后再以完整模式渲染）。
+   * @param {string} rawText 原始完整文本（未截断）
+   * @param {object} opts {formatKey?, contentType?, inline?, lightRender?} inline=true 为主界面卡（截断展示）
+   * @returns {{node: HTMLElement, getCopyText: Function}} node 为 pre 元素；getCopyText 返回当前应复制的文本
+   */
+  function createBodyViewer(rawText, opts = {}) {
+    const text = String(rawText ?? "");
+    // 主界面 pre 防卡顿截断（与旧逻辑一致 20000）；放大弹窗全文
+    const isInline = opts.inline === true;
+    const display = isInline ? text.slice(0, 20000) : text;
+    const keyword = session.searchKeywords[opts.formatKey || ""] || "";
+    const state = { keyword, positions: [], current: -1, light: opts.lightRender === true };
+
+    const pre = el("pre", { class: "detail-body" + (isInline ? "" : " zoom-body") });
+
+    /** 按当前格式化状态与搜索关键字渲染 pre 内容 */
+    function renderContent() {
+      let content = display;
+      if (opts.formatKey && bodyFormat[opts.formatKey] === "json") {
+        // 用完整原文解析（截断后的文本必然 parse 失败报 Unterminated string），
+        // 只对格式化后的展示结果截断——与旧版 textCard 行为一致
+        try {
+          content = JSON.stringify(JSON.parse(text), null, 2);
+          if (isInline) content = content.slice(0, 40000);
+        } catch (e) {
+          content = `JSON 格式化失败: ${e.message}\n\n原始内容:\n${display}`;
+        }
+      }
+      // 轻量渲染（流量自动刷新触发的重绘）：纯文本单节点，UI 线程开销最小；
+      // 用户点击行 / 切 tab / 切格式的重绘走完整模式
+      const lang = (!state.light && content.length <= SYNTAX_MAX_CHARS) ? detectSyntaxLang(opts.contentType || "", content) : "";
+      const kw = state.keyword.trim();
+      const segments = buildSegments(content, lang, kw);
+      // 命中过多时（超过 MATCH_RENDER_LIMIT）退化为不着色仅首个高亮，避免海量 mark 节点
+      const matchCount = segments.reduce((acc, s) => acc + (s.match ? 1 : 0), 0);
+      state.positions = [];
+      clear(pre);
+      let nodeCursor = null;
+      for (let idx = 0; idx < segments.length; idx++) {
+        const seg = segments[idx];
+        let node;
+        if (seg.match) {
+          // 命中段：mark 叠加所属 token 的 .tok-xxx，搜索高亮与语法着色共存
+          node = el("mark", { class: "body-match" + (seg.type ? " tok-" + seg.type : "") });
+          state.positions.push(node);
+        } else if (seg.type) {
+          node = el("span", { class: "tok-" + seg.type });
+        } else {
+          // 普通文本段直接文本节点（跳过 span 包裹，减少节点数）
+          pre.append(document.createTextNode(seg.text));
+          continue;
+        }
+        node.textContent = seg.text;
+        pre.append(node);
+        nodeCursor = node;
+      }
+      // 记录当前命中下标（默认第一个），供跳转与样式刷新
+      state.current = state.positions.length ? 0 : -1;
+      if (state.current >= 0) state.positions[0].classList.add("body-match-current");
+      if (matchCount > MATCH_RENDER_LIMIT) {
+        // 命中过多：保留已渲染的 mark（buildSegments 输出量已由 MAX_SEGMENTS 控制），
+        // 仅在尾部追加提示
+        pre.append(document.createTextNode(`\n…（命中 ${matchCount} 处，仅高亮前 ${MATCH_RENDER_LIMIT} 处）`));
+      }
+      return nodeCursor;
+    }
+
+    /** 跳转到第 idx 个命中：滚动进视野并刷新当前高亮底色 */
+    function gotoMatch(idx) {
+      if (!state.positions.length) return;
+      const next = ((idx % state.positions.length) + state.positions.length) % state.positions.length;
+      if (state.current >= 0 && state.positions[state.current]) {
+        state.positions[state.current].classList.remove("body-match-current");
+      }
+      state.current = next;
+      const node = state.positions[next];
+      node.classList.add("body-match-current");
+      // scrollIntoView 在 WebView2 可用；block:nearest 避免整页跳动
+      if (node.scrollIntoView) node.scrollIntoView({ block: "nearest" });
+    }
+
+    // ===== 搜索控件行（关键字输入 + 计数 + 上一个/下一个）=====
+    const countLabel = el("span", { class: "muted small body-match-count" });
+    const searchInput = textInput(state.keyword, {
+      placeholder: "在内容中搜索（大小写不敏感）",
+      style: "width:170px",
+    });
+    let searchTimer = null;
+    searchInput.addEventListener("input", () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        state.keyword = searchInput.value;
+        // 记忆到 session：主界面与放大弹窗共用（同 formatKey 同关键字）
+        if (opts.formatKey) session.searchKeywords[opts.formatKey] = state.keyword;
+        renderContent();
+        updateCount();
+      }, 300);
+    });
+    const jump = (delta) => gotoMatch(state.current + delta);
+    const btnPrev = el("button", { class: "btn small", text: "↑", title: "上一个命中", onclick: () => jump(-1) });
+    const btnNext = el("button", { class: "btn small", text: "↓", title: "下一个命中", onclick: () => jump(1) });
+    // Enter 下一个 / Shift+Enter 上一个，对齐通用编辑器习惯
+    searchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); jump(e.shiftKey ? -1 : 1); }
+    });
+    function updateCount() {
+      const n = state.positions.length;
+      countLabel.textContent = state.keyword.trim()
+        ? (n ? `${state.current + 1}/${n}` : "无命中")
+        : "";
+    }
+    // ===== 换行开关 =====
+    // 默认不换行（white-space: pre + 横向滚动），长行不折断、列对齐可读；
+    // 开启后 pre-wrap 逐词换行。状态按 "request"|"response"|"zoom" 记忆：
+    // 主界面与放大弹窗共用（放大弹窗无 formatKey，用 zoom 键）。
+    const wrapKey = opts.formatKey || "zoom";
+    const wrapToggle = checkbox("换行", session.bodyWrap[wrapKey] === true);
+    wrapToggle.title = "长行是否自动换行：默认不换行（横向滚动查看完整行）；勾选后按窗口宽度换行。主界面与放大弹窗共用状态";
+    wrapToggle.classList.add("body-wrap-toggle");
+    wrapToggle.addEventListener("change", () => {
+      session.bodyWrap[wrapKey] = wrapToggle.querySelector("input").checked;
+      pre.classList.toggle("body-nowrap", !session.bodyWrap[wrapKey]);
+    });
+    // 初始态应用（默认不换行：session.bodyWrap 无记录时 bodyWrap[wrapKey] !== true）
+    if (session.bodyWrap[wrapKey] !== true) pre.classList.add("body-nowrap");
+    const searchRow = el("div", { class: "body-search-row" }, searchInput, countLabel, wrapToggle, btnPrev, btnNext);
+
+    renderContent();
+    updateCount();
+
+    return {
+      node: pre,
+      searchRow,
+      /** 当前应复制的文本（跟随格式化状态；与展示一致不含搜索标记） */
+      getCopyText: () => pre.textContent,
+    };
+  }
+
+  /**
    * 分区文本卡片（对齐旧版 StructuredTextCard 的定位）：
    * - 标题行 + 可选「复制」按钮 + 可选 JSON 格式化切换（bodyFormat 记忆状态）
+   * - Body 场景（opts.bodyViewer）使用 createBodyViewer：语法着色 + 卡片内搜索
+   * - 可选编码下拉（opts.encodingKey 提供时）：默认显示后端自动命中的编码，
+   *   手动切换后按指定编码向后端请求重解码并刷新显示
    * - hideIfEmpty 时内容为空不渲染整卡（对应旧版 _set_optional_text_card）
+   * - 可折叠（opts.cardKey 提供时）：点击标题折叠/展开，状态记忆在 session.collapsedCards，
+   *   流量刷新 / 切换选中行后保持；opts.defaultCollapsed 提供未操作过的默认值
+   * - 可放大（opts.expandable）：标题行加「放大」按钮，弹窗近全屏查看完整内容
    */
   function textCard(title, text, opts = {}) {
     const has = !!(text || "").trim();
     if (opts.hideIfEmpty && !has) return null;
-    const pre = el("pre", { class: "detail-body", text: has ? String(text).slice(0, 20000) : "（空）" });
-    const head = el("div", { class: "detail-card-head" }, el("span", { class: "detail-card-title", text: title }), el("span", { class: "spacer" }));
-    if (opts.formatKey) {
-      if (bodyFormat[opts.formatKey] === "json") {
-        try {
-          pre.textContent = JSON.stringify(JSON.parse(String(text)), null, 2).slice(0, 40000);
-        } catch (e) {
-          pre.textContent = `JSON 格式化失败: ${e.message}\n\n原始内容:\n${String(text).slice(0, 20000)}`;
+    let viewer = null;
+    let pre;
+    if (opts.bodyViewer && has) {
+      // Body 卡（有内容）：语法着色 + 搜索查看器；空内容走下方普通展示「（空）」。
+      // lightRender 由 renderDetail 按触发来源传入（流量自动刷新=true 降载）
+      viewer = createBodyViewer(text, {
+        formatKey: opts.formatKey,
+        contentType: opts.contentType,
+        inline: true,
+        lightRender: opts.lightRender === true,
+      });
+      pre = viewer.node;
+    } else {
+      pre = el("pre", { class: "detail-body", text: has ? String(text).slice(0, 20000) : "（空）" });
+      if (opts.formatKey) {
+        if (bodyFormat[opts.formatKey] === "json") {
+          try {
+            pre.textContent = JSON.stringify(JSON.parse(String(text)), null, 2).slice(0, 40000);
+          } catch (e) {
+            pre.textContent = `JSON 格式化失败: ${e.message}\n\n原始内容:\n${String(text).slice(0, 20000)}`;
+          }
         }
       }
+    }
+    const head = el("div", { class: "detail-card-head" },
+      el("span", { class: "detail-card-title", text: title }), el("span", { class: "spacer" }));
+    if (opts.formatKey) {
       head.append(el("button", {
         class: "btn small",
         text: bodyFormat[opts.formatKey] === "json" ? "文本" : "JSON",
@@ -286,17 +662,124 @@ export function mitmPage(mount) {
         },
       }));
     }
-    if (opts.copyable !== false && has) {
-      head.append(el("button", { class: "btn small", text: "复制", onclick: () => copyText(pre.textContent) }));
+    // 编码下拉：后端自动推断时选中命中编码展示，手动切换后按选择重解码
+    if (opts.encodingKey) {
+      const [flowId, stage] = opts.encodingKey.split("|");
+      const manual = manualEncodings[opts.encodingKey] || "";
+      // 自动模式下显示后端命中的编码名，让用户知道当前展示用了什么编码
+      const inferred = opts.encodingName || "";
+      const options = ENCODING_OPTIONS.map((opt) => ({
+        value: opt.value,
+        label: opt.value ? opt.label : (manual ? "自动" : `自动(${inferred || "未知"})`),
+      }));
+      const encSelect = select(options, manual);
+      encSelect.title = "Body 展示编码：自动=按 Content-Type/内容推断（含 GBK/UTF-8 兜底）；也可手动指定后重解码";
+      encSelect.addEventListener("change", async () => {
+        manualEncodings[opts.encodingKey] = encSelect.value;
+        if (!encSelect.value) { renderDetail(); return; } // 切回自动：直接用原始解码结果重绘
+        const res = await call("mitm", "decode_flow_body", flowId, stage, encSelect.value);
+        if (!res.ok) {
+          toast(res.message, "error");
+          return;
+        }
+        // 用重解码结果覆盖本次展示（不回写 flow 对象，避免污染原始推断链）
+        const flow = getSelected();
+        if (!flow || flow.id !== flowId) return;
+        flow[`${stage}_body`] = res.body;
+        renderDetail();
+      });
+      head.append(encSelect);
     }
-    return el("div", { class: "detail-card" }, head, pre);
+    if (opts.expandable && has) {
+      head.append(el("button", {
+        class: "btn small", text: "放大", title: "在弹窗中放大查看完整内容",
+        // 传原始完整文本（主界面 pre 为防卡顿截断到 20000 字符，弹窗内不受此限）
+        onclick: () => openTextZoomModal(title, String(text), opts.formatKey ? opts.formatKey : null, opts.contentType || ""),
+      }));
+    }
+    if (opts.copyable !== false && has) {
+      head.append(el("button", { class: "btn small", text: "复制", onclick: () => copyText(viewer ? viewer.getCopyText() : pre.textContent) }));
+    }
+    if (viewer) {
+      // Body 卡内容区 = 搜索行 + pre（纵向排列，搜索行固定在 pre 上方）
+      const contentWrap = el("div", { class: "body-content-wrap" }, viewer.searchRow, pre);
+      return buildCollapsibleCard(title, head, contentWrap, opts);
+    }
+    return buildCollapsibleCard(title, head, pre, opts);
   }
 
-  /** 信息卡：标题 + 键值表 */
-  function metaCard(title, rows) {
-    return el("div", { class: "detail-card" },
+  /** 信息卡：标题 + 键值表（支持折叠，参数含义同 textCard） */
+  function metaCard(title, rows, opts = {}) {
+    return buildCollapsibleCard(title,
       el("div", { class: "detail-card-head" }, el("span", { class: "detail-card-title", text: title })),
-      infoRows(rows));
+      infoRows(rows), opts);
+  }
+
+  /**
+   * 构建可折叠卡片：折叠状态记忆在 session.collapsedCards[cardKey]，
+   * 点击标题直接切换内容显隐（不整页重绘，滚动位置天然保持）。
+   * cardKey 不提供时卡片不可折叠、始终展开。
+   */
+  function buildCollapsibleCard(title, head, contentNode, opts = {}) {
+    // body 卡（cardKey 以 :body 结尾）标记 body-card：CSS 下拉伸满详情区剩余高度
+    const card = el("div", { class: opts.cardKey && opts.cardKey.endsWith(":body") ? "detail-card body-card" : "detail-card" }, head, contentNode);
+    if (!opts.cardKey) return card;
+    // 标题可点击折叠：加手型光标与箭头指示；未操作过时用卡片默认值（信息/Headers 收起、Body 展开）
+    const collapsed = session.collapsedCards[opts.cardKey] ?? (opts.defaultCollapsed === true);
+    const chevron = el("span", { class: "detail-card-chevron", text: collapsed ? "▸" : "▾", title: "点击折叠/展开" });
+    head.prepend(chevron);
+    head.classList.add("collapsible");
+    contentNode.style.display = collapsed ? "none" : "";
+    head.addEventListener("click", (e) => {
+      // 点击标题行上的按钮/下拉时不触发折叠（让按钮自身逻辑处理）
+      if (e.target && e.target.closest && e.target.closest("button, select")) return;
+      // 当前可见 → 点击折叠；当前收起 → 点击展开（display 为 "" 视为展开）
+      const collapse = contentNode.style.display !== "none";
+      session.collapsedCards[opts.cardKey] = collapse;
+      contentNode.style.display = collapse ? "none" : "";
+      chevron.textContent = collapse ? "▸" : "▾";
+    });
+    return card;
+  }
+
+  /**
+   * Body 放大弹窗：近全屏展示完整内容，复用 createBodyViewer（全文语法着色 + 搜索）。
+   * zoomFormat 与主界面 bodyFormat 共用记忆（主界面切换格式后弹窗同步，反之亦然）；
+   * 搜索关键字经 session.searchKeywords 与主界面同 formatKey 卡片共用。
+   */
+  function openTextZoomModal(title, rawText, formatKey, contentType) {
+    const { helpTip } = window.QTR;
+    const viewer = createBodyViewer(rawText, { formatKey, contentType, inline: false });
+    const pre = viewer.node;
+    const head = el("div", { class: "detail-card-head" },
+      el("span", { class: "detail-card-title", text: `${title}（放大查看）` }),
+      viewer.searchRow,
+      el("span", { class: "spacer" }));
+    if (formatKey) {
+      head.append(helpTip("「JSON / 文本」切换与主界面 Body 卡片共用状态，切换后主界面同步生效。"));
+      head.append(el("button", {
+        class: "btn small",
+        text: bodyFormat[formatKey] === "json" ? "文本" : "JSON",
+        onclick: () => {
+          bodyFormat[formatKey] = bodyFormat[formatKey] === "json" ? "text" : "json";
+          // 整体重建查看器（搜索行与 pre 一并替换）：格式化状态变化影响着色与搜索基准文本
+          const fresh = createBodyViewer(rawText, { formatKey, contentType, inline: false });
+          pre.replaceWith(fresh.node);
+          viewer.searchRow.replaceWith(fresh.searchRow);
+          viewer.searchRow = fresh.searchRow;
+          viewer.node = fresh.node;
+          viewer.getCopyText = fresh.getCopyText;
+          // 同步刷新主界面按钮文案与内容（renderDetail 保持滚动位置）
+          renderDetail();
+        },
+      }));
+    }
+    head.append(el("button", { class: "btn small", text: "复制", onclick: () => copyText(viewer.getCopyText()) }));
+    openModal({
+      title: "内容放大查看",
+      modalClass: "fullscreen",
+      body: el("div", { class: "zoom-wrap" }, el("div", { class: "detail-card zoom-card" }, head, pre)),
+    });
   }
 
   /** 复制用请求文本（对齐旧版 _build_request_text） */
@@ -356,7 +839,35 @@ export function mitmPage(mount) {
   btnCopyResponse.addEventListener("click", () => { const f = getSelected(); if (f) copyText(buildResponseText(f)); });
   btnCopyCurl.addEventListener("click", () => { const f = getSelected(); if (f) copyText(buildCurl(f)); });
 
+  // ===== 详情渲染调度 =====
+  // detailLight：当前待执行/已执行的详情渲染是否为"流量自动刷新触发"的降载渲染。
+  // 用户主动操作（点击行/切tab/切格式/切编码）置 false 完整渲染（含语法着色）；
+  // 流量自动刷新置 true：Body 卡跳过 tokenize 纯文本展示，UI 线程不再出现
+  // 几十毫秒级的同步分段渲染任务——这类任务是高频抓包时输入事件被丢弃、
+  // "点击无反应需要重新点击"的残余根因。
+  /**
+   * 请求一次详情重绘（rAF 合并：同帧内多次请求只渲染一次）。
+   * @param {boolean} light true=流量自动刷新触发的降载渲染；false=用户主动操作完整渲染。
+   *   合并时取两者中更"完整"的（一次 light + 一次完整 = 完整）。
+   * 状态存模块级 detailScheduleState/detailLightState：本函数被常驻 Bus 订阅引用，
+   * 订阅注册早于页面内 let 声明的执行，放页面内会因暂时性死区报 ReferenceError。
+   */
+  function scheduleDetailRender(light) {
+    detailLightState.pending = detailLightState.pending ? (detailLightState.pending && light) : light;
+    if (detailScheduleState.frame) return;
+    detailScheduleState.frame = requestAnimationFrame(() => {
+      detailScheduleState.frame = 0;
+      if (!detailLightState.pending) return;
+      detailLightState.pending = false;
+      renderDetail();
+    });
+  }
+
   function renderDetail() {
+    // 渲染期间给 textCard 透传降载标记；渲染完成后复位（下次调用重新判定）。
+    // 主动同步调用（点击行/切tab等）未经过 scheduleDetailRender，pending 恒 false → 完整渲染
+    const lightRender = detailLightState.pending;
+    detailLightState.pending = false;
     // 重绘前记录滚动位置：detailBody 是 overflow:auto 的滚动容器，子元素整体重建后
     // scrollTop 必然归零；选中流量自身收到更新（如响应到达）需要重绘时，把位置还原，
     // 用户正在阅读的内容不跳变。换选中行 / 换 tab 时不继承旧位置。
@@ -410,11 +921,21 @@ export function mitmPage(mount) {
           ["URL", f.url],
           ["Host", f.request_host],
           ["Content-Type", f.request_content_type],
-        ]),
-        textCard("Form Data", f.request_form, { hideIfEmpty: true }),
-        textCard("Cookies", f.request_cookies, { hideIfEmpty: true }),
-        textCard("Headers", f.request_headers),
-        textCard("Body", f.request_body, { formatKey: "request" }),
+        ], { cardKey: "request:info", defaultCollapsed: true }),
+        textCard("Form Data", f.request_form, { hideIfEmpty: true, cardKey: "request:form", defaultCollapsed: true }),
+        textCard("Cookies", f.request_cookies, { hideIfEmpty: true, cardKey: "request:cookies", defaultCollapsed: true }),
+        textCard("Headers", f.request_headers, { cardKey: "request:headers", defaultCollapsed: true }),
+        textCard("Body", f.request_body, {
+          cardKey: "request:body",
+          lightRender,
+          formatKey: "request",
+          bodyViewer: true,
+          contentType: f.request_content_type,
+          // 仅文本 Body 提供编码切换；二进制内容（编码名为空）不渲染下拉
+          encodingKey: f.request_body_encoding ? `${f.id}|request` : null,
+          encodingName: f.request_body_encoding || "",
+          expandable: true,
+        }),
       ];
       for (const card of cards) if (card) detailBody.append(card);
     } else {
@@ -424,9 +945,19 @@ export function mitmPage(mount) {
           ["耗时", formatDuration(f.duration_ms)],
           ["Content-Type", f.response_content_type],
           ["大小", formatBytes(f.size)],
-        ]),
-        textCard("Headers", f.response_headers),
-        textCard("Body", f.response_body, { formatKey: "response" }),
+        ], { cardKey: "response:info", defaultCollapsed: true }),
+        textCard("Headers", f.response_headers, { cardKey: "response:headers", defaultCollapsed: true }),
+        textCard("Body", f.response_body, {
+          cardKey: "response:body",
+          lightRender,
+          formatKey: "response",
+          bodyViewer: true,
+          contentType: f.response_content_type,
+          // 仅文本 Body 提供编码切换；二进制内容（编码名为空）不渲染下拉
+          encodingKey: f.response_body_encoding ? `${f.id}|response` : null,
+          encodingName: f.response_body_encoding || "",
+          expandable: true,
+        }),
       ];
       for (const card of cards) if (card) detailBody.append(card);
     }
@@ -466,8 +997,9 @@ export function mitmPage(mount) {
     showDetail = !showDetail;
     session.showDetail = showDetail;
     btnToggleDetail.textContent = showDetail ? "隐藏详情" : "显示详情";
-    // 整列隐藏，列表列 flex 自动占满剩余空间
+    // 整列隐藏（含分割条），列表列 flex 自动占满剩余空间
     detailCol.style.display = showDetail ? "" : "none";
+    splitGrip.style.display = showDetail ? "" : "none";
   });
   btnOpenWeb.addEventListener("click", async () => {
     const res = await call("mitm", "open_web");
@@ -480,12 +1012,47 @@ export function mitmPage(mount) {
   });
   filterInput.addEventListener("input", () => { session.filter = filterInput.value; renderFlows(); });
 
+  // ===== 断点拦截快捷操作（变更即存，走 save_config 全量保存；断点字段非重启敏感，运行中即时生效）=====
+  let breakpointSaveTimer = null;
+  /** 合并断点两项到 config 后保存；关键字输入防抖 500ms，避免逐字符打请求 */
+  function saveBreakpointConfig() {
+    if (!config) return; // get_state 未返回前不保存（控件状态初始化在 init 中完成）
+    config.breakpoint_enabled = breakpointToggle.querySelector("input").checked;
+    config.breakpoint_pattern = breakpointPatternInput.value.trim();
+    session.breakpointPattern = breakpointPatternInput.value;
+    call("mitm", "save_config", config).then((res) => {
+      if (!res.ok) return toast(res.message, "error");
+      config = res.config;
+      session.config = res.config;
+    });
+  }
+  breakpointToggle.addEventListener("change", () => {
+    syncBreakpointInput();
+    saveBreakpointConfig();
+    const enabled = breakpointToggle.querySelector("input").checked;
+    toast(enabled ? "断点拦截已开启" : "断点拦截已关闭", "success", 1200);
+  });
+  breakpointPatternInput.addEventListener("input", () => {
+    session.breakpointPattern = breakpointPatternInput.value;
+    clearTimeout(breakpointSaveTimer);
+    breakpointSaveTimer = setTimeout(saveBreakpointConfig, 500);
+  });
+
   btnPass.addEventListener("click", () => passFlow({}));
   btnEditPass.addEventListener("click", () => { const f = getSelected(); if (f) openBreakpointEditor(f); });
-  async function passFlow(payload) {
-    const f = getSelected();
+  /**
+   * 断点放行。
+   * @param {object} payload 放行负载（空对象=原样放行；编辑放行时带 headers/body/status_code）
+   * @param {object} [targetFlow] 要放行的流量；缺省用当前选中项（详情区按钮场景）。
+   *   列表行内按钮直接传该行流量，阶段取其 breakpoint_stage（请求/响应阶段暂停时后端已记录）。
+   */
+  async function passFlow(payload, targetFlow) {
+    const f = targetFlow || getSelected();
     if (!f) return;
-    const stage = detailTab === "response" ? "response" : "request";
+    // 详情区按钮保持原逻辑：按当前所在 tab 推断阶段；行内按钮按流量自带阶段（缺失时兜底同规则）
+    const stage = targetFlow
+      ? (f.breakpoint_stage === "response" ? "response" : "request")
+      : (detailTab === "response" ? "response" : "request");
     const res = await call("mitm", "continue_flow", f.id, stage, payload);
     if (!res.ok) toast(res.message, "error");
     else toast("断点已放行", "success", 1500);
@@ -616,11 +1183,7 @@ export function mitmPage(mount) {
     const addBodyArea = textArea(c.add_body, 3, "Mock 请求附加的 Body 文本，通常为 JSON");
 
     // ---- 过滤与拦截（开关与配置内容同行展示）----
-    const breakpointEnabledBox = checkbox("启用断点拦截", !!c.breakpoint_enabled);
-    const breakpointPatternInput = textInput(String(c.breakpoint_pattern || ""), {
-      placeholder: "要断点的接口关键字，如 /pos/token",
-      style: "flex:1",
-    });
+    // 断点拦截已外移到页面工具栏（快捷操作），此处不再重复提供
     const openIncludeBox = checkbox("启用包含规则", !!c.open_include);
     const includeArea = textArea(c.include, 3, "逗号或换行分隔的路径，命中才参与 Mock，如 /hrm/token,/hrm/user");
     const openExcludeBox = checkbox("启用排除规则", !!c.open_exclude);
@@ -666,7 +1229,6 @@ export function mitmPage(mount) {
       el("div", { class: "form-row" }, labelWith("附加请求头", "启用 Mock 后，转发到 Mock 服务的请求会附加这些请求头，每行一条 k=v。"), addHeadersArea),
       el("div", { class: "form-row" }, labelWith("附加 Body", "启用 Mock 后，转发到 Mock 服务的请求会附加此 Body 文本。"), addBodyArea),
       el("div", { class: "form-section", text: "过滤与拦截" }),
-      el("div", { class: "form-row" }, breakpointEnabledBox, breakpointPatternInput),
       el("div", { class: "form-row" }, openIncludeBox, includeArea),
       el("div", { class: "form-row" }, openExcludeBox, excludeArea),
       el("div", { class: "form-row" }, flowFilterEnabledBox, flowFilterArea),
@@ -694,8 +1256,7 @@ export function mitmPage(mount) {
           config.is_mock = isChecked(mockEnabledBox);
           config.add_headers = addHeadersArea.value;
           config.add_body = addBodyArea.value;
-          config.breakpoint_enabled = isChecked(breakpointEnabledBox);
-          config.breakpoint_pattern = breakpointPatternInput.value.trim();
+          // 断点拦截两项在页面工具栏维护，弹窗保存时保持 config 现值不覆盖
           config.open_include = isChecked(openIncludeBox);
           config.include = includeArea.value;
           config.open_exclude = isChecked(openExcludeBox);
@@ -749,6 +1310,11 @@ export function mitmPage(mount) {
     state = res.state;
     webUrl = res.web_url || "";
     defaultCertPath = (res.cert && res.cert.cert_path) || "";
+    // 工具栏断点控件按配置初始化；关键字以配置值为准覆盖本地草稿
+    breakpointToggle.querySelector("input").checked = !!config.breakpoint_enabled;
+    breakpointPatternInput.value = config.breakpoint_pattern || session.breakpointPattern || "";
+    session.breakpointPattern = breakpointPatternInput.value;
+    syncBreakpointInput();
     applyState();
     call("mitm", "refresh_cert_status");
   })();
@@ -759,6 +1325,8 @@ export function mitmPage(mount) {
       unsubs.forEach((u) => u());
       renderRef.renderFlows = null;
       renderRef.renderDetail = null;
+      renderRef.scheduleDetailRender = null;
+      renderRef.renderPendingCount = null;
       observer.disconnect();
     }
   });

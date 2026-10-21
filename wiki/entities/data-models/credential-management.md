@@ -32,7 +32,7 @@ erDiagram
 
 Web 用例浏览器状态不再关联旧 Session/Profile 配置。`web_case` 绑定使用 `playwright_storage` 投影，运行过程仅读取凭证快照；需要保留手工登录结果时，由录制完成后的显式保存创建新凭证和绑定。
 
-`writeback_enabled` 默认关闭。开启后仍需客户端明确声明本地缓存已启用，并通过 `expectedRevision` 进行乐观锁校验；版本冲突不会覆盖服务端较新状态。
+`writeback_enabled` 默认关闭。开启后仍需客户端明确声明本地缓存已启用，并通过 `expectedRevision` 进行乐观锁校验；版本冲突不会覆盖服务端较新状态。乐观锁版本号统一取自 `auth_credential.revision`（绑定表没有 revision 列；2026-10-17 修复配置任务自动回写误读 `binding.revision` 导致每次 AttributeError 静默失败的缺陷，见 `web/public/docs/changelog/2026-10-17-config-task-writeback-and-replay-fix.md`）。
 
 已执行首版表结构的环境需额外执行 `server/sql/20260806_credential_binding_writeback.sql` 补充该字段。
 

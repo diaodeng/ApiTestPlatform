@@ -126,8 +126,16 @@ async def db_session():
             )
         )
     maker = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
-    async with maker() as session:
-        yield session
+    # 后台执行任务使用独立会话：把服务的会话工厂指到测试引擎（SQLite 内存库）。
+    import modules.configuration_task.service.task_run_service as run_module
+
+    original_local = run_module.AsyncSessionLocal
+    run_module.AsyncSessionLocal = maker
+    try:
+        async with maker() as session:
+            yield session
+    finally:
+        run_module.AsyncSessionLocal = original_local
     await engine.dispose()
 
 
@@ -243,7 +251,7 @@ async def test_trigger_skips_when_disabled(db_session, monkeypatch):
 
 
 async def test_trigger_executes_run_when_enabled(db_session, monkeypatch):
-    """启用定时触发后按调度配置执行一次运行。"""
+    """启用定时触发后按调度配置创建运行；后台任务落终态。"""
     await _task(db_session)
     # 先有已发布版本才能启用定时。
     await _published_version(db_session)
@@ -255,6 +263,8 @@ async def test_trigger_executes_run_when_enabled(db_session, monkeypatch):
     )
 
     # 拦截 Agent 下发，直接返回成功响应。
+    import asyncio
+
     import modules.configuration_task.service.task_run_service as run_module
 
     class _FakeResponse:
@@ -269,6 +279,10 @@ async def test_trigger_executes_run_when_enabled(db_session, monkeypatch):
     summary = await ConfigurationTaskScheduleService.trigger_scheduled_run(db_session, TASK_ID)
     assert summary["is_success"] is True
     assert summary["taskRunId"]
+    await asyncio.sleep(0)
+    pending = asyncio.all_tasks() - {asyncio.current_task()}
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
     run_row = await _A(db_session, ConfigurationTaskRun).one()
     assert run_row.trigger_type == "scheduled"
     assert run_row.status == "SUCCESS"

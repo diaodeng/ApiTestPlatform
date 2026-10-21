@@ -13,6 +13,22 @@ from modules.credential.entity.do.credential_do import (
 )
 
 
+async def commit_session(db: AsyncSession | Session) -> None:
+    """会话类型自适应提交：同步 Session 的 commit() 返回 None，不能 await。"""
+    if isinstance(db, AsyncSession):
+        await db.commit()
+    else:
+        db.commit()
+
+
+async def rollback_session(db: AsyncSession | Session) -> None:
+    """会话类型自适应回滚。"""
+    if isinstance(db, AsyncSession):
+        await db.rollback()
+    else:
+        db.rollback()
+
+
 class CredentialDao:
     """凭证管理数据访问层（异步），只承担 ORM 查询与持久化。
 
@@ -21,7 +37,10 @@ class CredentialDao:
     """
 
     @classmethod
-    async def get_credential(cls, db: AsyncSession, credential_id: int):
+    async def get_credential(cls, db: AsyncSession | Session, credential_id: int):
+        """会话类型自适应：同步 Session（未迁移域）自动走同步变体，避免 await 同步结果。"""
+        if not isinstance(db, AsyncSession):
+            return cls.get_credential_sync(db, credential_id)
         stmt = select(AuthCredential).where(
             AuthCredential.credential_id == credential_id, AuthCredential.del_flag == "0"
         )
@@ -47,45 +66,68 @@ class CredentialDao:
         return (await db.execute(stmt)).scalars().all()
 
     @classmethod
-    async def add_credential(cls, db: AsyncSession, values: dict) -> AuthCredential:
+    async def add_credential(cls, db: AsyncSession | Session, values: dict) -> AuthCredential:
+        """会话类型自适应：同步 Session（未迁移域）走同步 flush。"""
         row = AuthCredential(**values)
         db.add(row)
-        await db.flush()
+        if isinstance(db, AsyncSession):
+            await db.flush()
+        else:
+            db.flush()
         return row
 
     @classmethod
     async def update_credential(
-        cls, db: AsyncSession, credential_id: int, values: dict, expected_revision: int | None = None
+        cls, db: AsyncSession | Session, credential_id: int, values: dict, expected_revision: int | None = None
     ) -> bool:
+        """会话类型自适应：同步 Session（未迁移域）走同步 execute，避免 await 同步结果。"""
         stmt = update(AuthCredential).where(
             AuthCredential.credential_id == credential_id, AuthCredential.del_flag == "0"
         )
         if expected_revision is not None:
             stmt = stmt.where(AuthCredential.revision == expected_revision)
-        result = await db.execute(stmt.values(**values))
+        if isinstance(db, AsyncSession):
+            result = await db.execute(stmt.values(**values))
+        else:
+            result = db.execute(stmt.values(**values))
         return result.rowcount == 1
 
     @classmethod
-    async def get_auth_config(cls, db: AsyncSession, credential_id: int):
+    async def get_auth_config(cls, db: AsyncSession | Session, credential_id: int):
+        """会话类型自适应：同步 Session（未迁移域）走同步 query。"""
+        if not isinstance(db, AsyncSession):
+            return (
+                db.query(AuthCredentialAuthConfig)
+                .filter(AuthCredentialAuthConfig.credential_id == credential_id)
+                .first()
+            )
         stmt = select(AuthCredentialAuthConfig).where(
             AuthCredentialAuthConfig.credential_id == credential_id
         )
         return (await db.execute(stmt)).scalars().first()
 
     @classmethod
-    async def save_auth_config(cls, db: AsyncSession, credential_id: int, values: dict) -> None:
+    async def save_auth_config(cls, db: AsyncSession | Session, credential_id: int, values: dict) -> None:
+        """会话类型自适应：同步 Session（未迁移域）走同步 query/execute。"""
         row = await cls.get_auth_config(db, credential_id)
         if row:
-            await db.execute(
+            stmt = (
                 update(AuthCredentialAuthConfig)
                 .where(AuthCredentialAuthConfig.auth_config_id == row.auth_config_id)
                 .values(**{**values, "update_time": datetime.now()})
             )
+            if isinstance(db, AsyncSession):
+                await db.execute(stmt)
+            else:
+                db.execute(stmt)
         else:
             db.add(AuthCredentialAuthConfig(credential_id=credential_id, **values))
 
     @classmethod
-    async def get_binding(cls, db: AsyncSession, binding_id: int):
+    async def get_binding(cls, db: AsyncSession | Session, binding_id: int):
+        """会话类型自适应：同步 Session（未迁移域）自动走同步变体，避免 await 同步结果。"""
+        if not isinstance(db, AsyncSession):
+            return cls.get_binding_sync(db, binding_id)
         stmt = select(AuthCredentialBinding).where(
             AuthCredentialBinding.binding_id == binding_id, AuthCredentialBinding.del_flag == "0"
         )
@@ -109,23 +151,33 @@ class CredentialDao:
         return (await db.execute(stmt)).scalars().all()
 
     @classmethod
-    async def add_binding(cls, db: AsyncSession, values: dict) -> AuthCredentialBinding:
+    async def add_binding(cls, db: AsyncSession | Session, values: dict) -> AuthCredentialBinding:
+        """会话类型自适应：同步 Session（未迁移域）走同步 flush。"""
         row = AuthCredentialBinding(**values)
         db.add(row)
-        await db.flush()
+        if isinstance(db, AsyncSession):
+            await db.flush()
+        else:
+            db.flush()
         return row
 
     @classmethod
-    async def update_binding(cls, db: AsyncSession, binding_id: int, values: dict) -> bool:
-        result = await db.execute(
+    async def update_binding(cls, db: AsyncSession | Session, binding_id: int, values: dict) -> bool:
+        """会话类型自适应：同步 Session（未迁移域）走同步 execute，避免 await 同步结果。"""
+        stmt = (
             update(AuthCredentialBinding)
             .where(AuthCredentialBinding.binding_id == binding_id, AuthCredentialBinding.del_flag == "0")
             .values(**values)
         )
+        if isinstance(db, AsyncSession):
+            result = await db.execute(stmt)
+        else:
+            result = db.execute(stmt)
         return result.rowcount == 1
 
     @classmethod
-    async def add_operation_log(cls, db: AsyncSession, values: dict) -> None:
+    async def add_operation_log(cls, db: AsyncSession | Session, values: dict) -> None:
+        """审计日志写入；db.add 对两种会话语义一致，无需分流。"""
         db.add(AuthCredentialOperationLog(**values))
 
     @classmethod

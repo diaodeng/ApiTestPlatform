@@ -31,7 +31,26 @@ function expressionChange() {
     let ruleArr = props.ex.split(' ');
     if (ruleArr.length === 5) {
         // 兼容 Celery 原生 5 位表达式（分 时 日 月 周）
-        ruleArr = ['0', ruleArr[0], ruleArr[1], ruleArr[2], ruleArr[3], ruleArr[4], '*'];
+        // Celery 周字段 0-6 表示周日-周六，预览组件按 Quartz 语义（1=周日）计算，需整体 +1 转换
+        const weekRule = ruleArr[4]
+            .split(',')
+            .map((token) => {
+                const value = token.trim()
+                if (/^\d+$/.test(value)) {
+                    return String(Number(value) + 1)
+                }
+                if (value.includes('-')) {
+                    const [start, end] = value.split('-', 2)
+                    return /^\d+$/.test(start) && /^\d+$/.test(end) ? `${Number(start) + 1}-${Number(end) + 1}` : value
+                }
+                if (value.includes('/')) {
+                    const [base, step] = value.split('/', 2)
+                    return /^\d+$/.test(base) ? `${Number(base) + 1}/${step}` : value
+                }
+                return value
+            })
+            .join(',')
+        ruleArr = ['0', ruleArr[0], ruleArr[1], ruleArr[2], ruleArr[3], weekRule, '*'];
     } else if (ruleArr.length === 6) {
         // 兼容无年份 Quartz（秒 分 时 日 月 周）
         ruleArr = [...ruleArr, '*'];
@@ -370,8 +389,7 @@ function getMonthArr(rule) {
     } else if (rule !== '*') {
         dateArr.value[4] = getAssignArr(rule)
     }
-}
-// 获取"日"数组-主要为日期规则
+}// 获取"日"数组-主要为日期规则
 function getWeekArr(rule) {
     // 只有当日期规则的两个值均为“”时则表达日期是有选项的
     if (dayRule.value === '' && dayRuleSup.value === '') {
@@ -428,10 +446,11 @@ function getDayArr(rule) {
 // 获取"时"数组
 function getHourArr(rule) {
     dateArr.value[2] = getOrderArr(0, 23);
-    if (rule.indexOf('-') >= 0) {
-        dateArr.value[2] = getCycleArr(rule, 24, true)
-    } else if (rule.indexOf('/') >= 0) {
+    // 先判断"/"再判断"-"，避免"起点-上限/步长"被当作周期解析
+    if (rule.indexOf('/') >= 0) {
         dateArr.value[2] = getAverageArr(rule, 23)
+    } else if (rule.indexOf('-') >= 0) {
+        dateArr.value[2] = getCycleArr(rule, 24, true)
     } else if (rule !== '*') {
         dateArr.value[2] = getAssignArr(rule)
     }
@@ -439,10 +458,11 @@ function getHourArr(rule) {
 // 获取"分"数组
 function getMinArr(rule) {
     dateArr.value[1] = getOrderArr(0, 59);
-    if (rule.indexOf('-') >= 0) {
-        dateArr.value[1] = getCycleArr(rule, 60, true)
-    } else if (rule.indexOf('/') >= 0) {
+    // 先判断"/"再判断"-"，避免"起点-上限/步长"被当作周期解析
+    if (rule.indexOf('/') >= 0) {
         dateArr.value[1] = getAverageArr(rule, 59)
+    } else if (rule.indexOf('-') >= 0) {
+        dateArr.value[1] = getCycleArr(rule, 60, true)
     } else if (rule !== '*') {
         dateArr.value[1] = getAssignArr(rule)
     }
@@ -450,10 +470,11 @@ function getMinArr(rule) {
 // 获取"秒"数组
 function getSecondArr(rule) {
     dateArr.value[0] = getOrderArr(0, 59);
-    if (rule.indexOf('-') >= 0) {
-        dateArr.value[0] = getCycleArr(rule, 60, true)
-    } else if (rule.indexOf('/') >= 0) {
+    // 先判断"/"再判断"-"，避免"起点-上限/步长"被当作周期解析
+    if (rule.indexOf('/') >= 0) {
         dateArr.value[0] = getAverageArr(rule, 59)
+    } else if (rule.indexOf('-') >= 0) {
+        dateArr.value[0] = getCycleArr(rule, 60, true)
     } else if (rule !== '*') {
         dateArr.value[0] = getAssignArr(rule)
     }
@@ -476,13 +497,16 @@ function getAssignArr(rule) {
     arr.sort(compare)
     return arr;
 }
-// 根据一定算术规则计算返回一个数组
+// 根据一定算术规则计算返回一个数组（支持"起点/步长"与"起点-上限/步长"两种形式）
 function getAverageArr(rule, limit) {
     let arr = [];
     let agArr = rule.split('/');
-    let min = Number(agArr[0]);
+    let rangeArr = agArr[0].split('-');
+    // "起点-上限/步长"形式：步长遍历到上限为止；"起点/步长"形式：遍历到 limit 为止
+    let min = Number(rangeArr[0]);
+    let max = rangeArr.length > 1 ? Number(rangeArr[1]) : limit;
     let step = Number(agArr[1]);
-    while (min <= limit) {
+    while (min <= max) {
         arr.push(min);
         min += step;
     }

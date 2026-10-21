@@ -39,6 +39,11 @@ class ConfigurationTaskRun(Base):
     )
     input_snapshot_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}", comment="输入资源快照JSON")
     run_params_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}", comment="运行参数快照JSON")
+    # 调试运行专用：创建时冻结草稿当时的步骤快照。草稿后续还会编辑，正式运行
+    # 依赖版本不可变保证可追溯，调试运行必须自持快照才能保证"看记录还原现场"。
+    steps_snapshot_json: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", comment="步骤快照JSON（调试运行冻结草稿步骤）"
+    )
     result_json: Mapped[str] = mapped_column(Text, nullable=False, default="", comment="Agent执行结果JSON")
     business_status: Mapped[str] = mapped_column(
         String(32),

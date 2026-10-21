@@ -28,6 +28,7 @@ class TicketCustomMetricService:
         "internalPriority": {"attribute": "internal_priority", "label": "内部优先级"},
         "projectId": {"attribute": "project_id", "label": "项目"},
         "moduleId": {"attribute": "module_id", "label": "模块"},
+        "moduleCode": {"attribute": "module_code", "label": "模块业务码"},
     }
 
     @classmethod

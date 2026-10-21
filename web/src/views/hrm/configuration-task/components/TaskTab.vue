@@ -18,6 +18,7 @@
         </el-form>
 
         <el-table v-loading="loading" :data="taskList" border>
+            <el-table-column label="任务ID" prop="taskId" width="180" show-overflow-tooltip />
             <el-table-column label="任务名称" prop="taskName" min-width="160" show-overflow-tooltip />
             <el-table-column label="描述" prop="description" min-width="160" show-overflow-tooltip />
             <el-table-column label="执行Agent" prop="agentCode" width="140" show-overflow-tooltip />
@@ -51,7 +52,7 @@
         <CredentialMappingDialog v-model="mappingVisible" :task="mappingTask" />
 
         <!-- 新增/编辑任务 -->
-        <el-dialog v-model="editVisible" :title="editForm.taskId ? '编辑任务' : '新增任务'" width="560px">
+        <el-dialog v-model="editVisible" :title="editForm.taskId ? '编辑任务' : '新增任务'" width="560px" append-to-body>
             <el-form :model="editForm" label-width="100px">
                 <el-form-item label="任务名称" required>
                     <el-input v-model="editForm.taskName" maxlength="128" />

@@ -123,16 +123,17 @@
   /**
    * 打开模态框。
    * @param {object} opts {title, body(HTMLElement), footer(HTMLElement|btn[]), wide, onClose}
+   * @param {string} [opts.modalClass] 追加到 .modal 上的自定义 class（如 fullscreen 近全屏弹窗）
    * @returns {{close:Function, body:HTMLElement}}
    */
-  function openModal({ title, body, footer, wide = false, onClose }) {
+  function openModal({ title, body, footer, wide = false, modalClass = "", onClose }) {
     const root = $("#modal-root");
     const closeBtn = el("button", { class: "btn small modal-close", text: "关闭", onclick: () => close() });
     const bodyNode = el("div", { class: "modal-body" }, body);
     const footNode = footer ? el("div", { class: "modal-foot" }, footer) : null;
     const modal = el(
       "div",
-      { class: `modal${wide ? " wide" : ""}` },
+      { class: `modal${wide ? " wide" : ""}${modalClass ? " " + modalClass : ""}` },
       el("div", { class: "modal-head" }, el("span", { text: title }), closeBtn),
       bodyNode,
       footNode

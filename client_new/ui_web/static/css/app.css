@@ -436,6 +436,9 @@ pre.panel {
 .detail-meta td { padding: 4px 8px 4px 0; vertical-align: top; word-break: break-all; user-select: text; -webkit-user-select: text; }
 .detail-meta td:first-child { color: var(--text-muted); width: 110px; white-space: nowrap; }
 pre.detail-body {
+  /* 覆盖 .detail-body 容器规则带来的 flex column：Body 分段着色后 span/mark 是行内子节点，
+     必须按 pre 原生块级排版，否则每个 token 会被当作独立 flex 子项各占一行 */
+  display: block;
   margin: 0;
   padding: 8px;
   background: var(--bg-subtle);
@@ -450,6 +453,52 @@ pre.detail-body {
   user-select: text;
   -webkit-user-select: text;
 }
+
+/* ===== mitm 详情区：折叠卡片与 Body 占满 ===== */
+/* 可折叠卡片标题：手型光标 + 悬停高亮，提示可点击折叠/展开 */
+.detail-card-head.collapsible { cursor: pointer; user-select: none; -webkit-user-select: none; }
+.detail-card-head.collapsible:hover .detail-card-title { color: var(--primary); }
+.detail-card-chevron { color: var(--text-muted); font-size: 11px; flex: none; width: 12px; }
+
+/* Body 卡占满详情区剩余高度：卡片纵向弹性伸展，内部 pre 吃满卡片剩余空间并放开 300px 限高 */
+.detail-body { position: relative; }
+.detail-card.body-card { flex: 1; display: flex; flex-direction: column; min-height: 180px; }
+.detail-card.body-card pre.detail-body { flex: 1; max-height: none; min-height: 0; }
+
+/* ===== mitm 左右分栏拖拽分割条 ===== */
+.split-grip {
+  flex: none;
+  width: 7px;
+  border-radius: 4px;
+  cursor: col-resize;
+  background: transparent;
+  position: relative;
+}
+/* 中间 2px 视觉条：默认弱化色，悬停/拖动中高亮主题色 */
+.split-grip::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 2px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--border);
+}
+.split-grip:hover::after, .split-grip.dragging::after { background: var(--primary); }
+
+/* ===== mitm Body 放大弹窗（近全屏） ===== */
+.modal.fullscreen {
+  width: 94vw;
+  max-width: none;
+  height: 92vh;
+  max-height: none;
+}
+.modal.fullscreen .modal-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* 弹窗内容整体撑满：卡片纵向占满，pre 放开限高滚动查看 */
+.zoom-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.zoom-card { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.zoom-card pre.zoom-body { flex: 1; max-height: none; min-height: 0; }
 
 /* ===== 页签（日志页等） ===== */
 .tab-btn {
@@ -468,3 +517,69 @@ pre.detail-body {
 }
 
 .kv-table td:first-child { width: 130px; color: var(--text-muted); }
+
+/* ===== mitm Body 语法着色与卡内搜索 ===== */
+/* Body 卡内容区：搜索行固定上方，pre 吃满剩余高度（body-card 内的纵向布局） */
+.body-content-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 6px; }
+.body-content-wrap pre.detail-body { flex: 1; max-height: none; min-height: 0; }
+/* 搜索行：输入框 + 命中计数 + 上一个/下一个（放大弹窗内放在标题行，样式复用） */
+.body-search-row { display: flex; align-items: center; gap: 6px; flex: none; }
+.body-search-row .input { height: 26px; font-size: 12px; }
+.body-match-count { flex: none; min-width: 40px; text-align: center; font-variant-numeric: tabular-nums; }
+/* 搜索命中：亮色底标记；当前命中加深边框便于区分。
+   mark 上会叠加 .tok-xxx（搜索时保留语法色），默认继承 token 色，仅改底色 */
+mark.body-match {
+  background: rgba(255, 213, 0, 0.55);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+mark.body-match.body-match-current {
+  background: #ffb100;
+  color: #1f2430;
+  outline: 1px solid var(--warning);
+}
+/* 语法 token 配色（浅色主题）：参考 VS Code Light+ 的低饱和方案 */
+.tok-key { color: #0550ae; }        /* JSON 键 / 标签名 / CSS 选择器 / JS 关键字 */
+.tok-string { color: #0a7d3f; }     /* 字符串 */
+.tok-number { color: #a1481c; }     /* 数字 */
+.tok-bool { color: #8b2fb0; }       /* true/false/null */
+.tok-comment { color: #8a9099; font-style: italic; } /* 注释 */
+.tok-tag { color: #116329; }        /* HTML/XML 标签与括号 */
+.tok-attr { color: #8b4a04; }       /* 属性名 / CSS 属性名 */
+.tok-punct { color: #57606a; }      /* 标点 */
+/* 深色主题（显式 dark）与 auto 深色：参考 VS Code Dark+ */
+[data-theme="dark"] .tok-key { color: #569cd6; }
+[data-theme="dark"] .tok-string { color: #6a9955; }
+[data-theme="dark"] .tok-number { color: #b5cea8; }
+[data-theme="dark"] .tok-bool { color: #c586c0; }
+[data-theme="dark"] .tok-comment { color: #6a737d; }
+[data-theme="dark"] .tok-tag { color: #4ec9b0; }
+[data-theme="dark"] .tok-attr { color: #9cdcfe; }
+[data-theme="dark"] .tok-punct { color: #d4d4d4; }
+[data-theme="dark"] mark.body-match { background: rgba(255, 180, 0, 0.4); color: inherit; }
+[data-theme="dark"] mark.body-match.body-match-current { background: #e08a00; color: #16181d; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .tok-key { color: #569cd6; }
+  :root:not([data-theme]) .tok-string { color: #6a9955; }
+  :root:not([data-theme]) .tok-number { color: #b5cea8; }
+  :root:not([data-theme]) .tok-bool { color: #c586c0; }
+  :root:not([data-theme]) .tok-comment { color: #6a737d; }
+  :root:not([data-theme]) .tok-tag { color: #4ec9b0; }
+  :root:not([data-theme]) .tok-attr { color: #9cdcfe; }
+  :root:not([data-theme]) .tok-punct { color: #d4d4d4; }
+  :root:not([data-theme]) mark.body-match { background: rgba(255, 180, 0, 0.4); color: inherit; }
+  :root:not([data-theme]) mark.body-match.body-match-current { background: #e08a00; color: #16181d; }
+}
+
+/* ===== mitm Body 换行开关 ===== */
+/* 不换行态（默认）：white-space: pre 保持原始行、横向滚动查看长行；
+   勾选「换行」后移除本类回落到 pre.detail-body 的 pre-wrap + break-all */
+pre.detail-body.body-nowrap {
+  white-space: pre;
+  word-break: normal;
+  overflow-x: auto;
+  overflow-y: auto;
+}
+/* 搜索行内的换行开关：小号不占宽 */
+.body-search-row .body-wrap-toggle { flex: none; font-size: 12px; }

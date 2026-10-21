@@ -53,7 +53,7 @@ async def get_ticket_similarity_config(
         config = await TicketEmbeddingService.ensure_default_config_async(query_db)
         return ResponseUtil.success(data=config)
     except Exception as e:
-        query_db.rollback()
+        await query_db.rollback()
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))
 
@@ -85,7 +85,7 @@ async def save_ticket_similarity_config(
         )
         return ResponseUtil.success(data=saved_config, msg="保存成功")
     except Exception as e:
-        query_db.rollback()
+        await query_db.rollback()
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))
 

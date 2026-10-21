@@ -45,6 +45,24 @@ RECORDER_SCRIPT = """
   const attachAssertToPreviousStep = !["parallel_step", "parallel", "separate_step"].includes(assertionAttachMode);
   const quickAssertPickEnabled = captureAssertions;
   const isQuickAssertEvent = (event) => !!(event && event.altKey);
+  // 键盘输入追踪：真实键入（keydown+可打印字符）标记到元素上，change 时区分
+  // type_text（用户逐键打字）与 fill（粘贴/自动填充/脚本赋值）。Chosen.js 等
+  // 只监听键盘事件的控件回放必须走 type_text 逐字符触发事件链，fill 无效。
+  const typedElements = new WeakSet();
+  const isPrintableKey = (event) => {
+    if (event.key == null) return false;
+    if (event.key.length === 1) return true;
+    return event.key === "Backspace" || event.key === "Delete";
+  };
+  document.addEventListener("keydown", (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target || !isPrintableKey(event)) return;
+    const tag = (target.tagName || "").toLowerCase();
+    if (tag !== "input" && tag !== "textarea") return;
+    const inputType = (target.getAttribute("type") || "text").toLowerCase();
+    if (["checkbox", "radio", "file", "button", "submit", "reset"].includes(inputType)) return;
+    typedElements.add(target);
+  }, true);
   const DYNAMIC_CLASS_TOKENS = new Set([
     "on", "off",
     "active", "hover", "focus", "focused",
@@ -549,23 +567,35 @@ RECORDER_SCRIPT = """
         });
         return;
       }
+      // 键入与赋值区分：change 前该元素有过真实 keydown 即为用户逐键输入 → type_text
+      // （回放逐字符触发键盘事件链，Chosen 等控件依赖）；否则记 fill（粘贴/自动填充）。
+      const typed = typedElements.has(target);
       emit({
-        stepName: "填写输入框",
-        actionType: "fill",
-        params: { value: target.value || "" },
+        stepName: typed ? "逐键输入文本" : "填写输入框",
+        actionType: typed ? "type_text" : "fill",
+        params: typed ? { text: target.value || "" } : { value: target.value || "" },
         assertions: [],
-        rawEvent: { eventType: "change", tagName: target.tagName },
+        rawEvent: {
+          eventType: "change",
+          tagName: target.tagName,
+          inputMode: typed ? "type_text" : "fill"
+        },
         targetSnapshot: buildSnapshot(target)
       });
       return;
     }
     if (tag === "textarea") {
+      const typed = typedElements.has(target);
       emit({
-        stepName: "填写文本域",
-        actionType: "fill",
-        params: { value: target.value || "" },
+        stepName: typed ? "逐键输入文本" : "填写文本域",
+        actionType: typed ? "type_text" : "fill",
+        params: typed ? { text: target.value || "" } : { value: target.value || "" },
         assertions: [],
-        rawEvent: { eventType: "change", tagName: target.tagName },
+        rawEvent: {
+          eventType: "change",
+          tagName: target.tagName,
+          inputMode: typed ? "type_text" : "fill"
+        },
         targetSnapshot: buildSnapshot(target)
       });
       return;
@@ -4544,8 +4574,15 @@ class WebTestService:
         runtime_options: dict[str, Any] | None = None,
     ) -> tuple[Any, list[dict[str, Any]]]:
         """解析步骤定位器，优先真实唯一命中，其次可见唯一，最后才使用显式索引兜底。"""
+        runtime_options = _as_dict(runtime_options)
+        # 定位器值支持运行时变量插值（${var} / {{var}}），与 params 同源同语法，
+        # 用于按变量过滤文本定位（如 li.active-result:has-text("${storeId}")）
+        locator_variables = _resolve_runtime_variables(runtime_options)
         target_snapshot = _as_dict(
-            step.get("targetSnapshot") or step.get("target_snapshot")
+            _interpolate_runtime_value(
+                step.get("targetSnapshot") or step.get("target_snapshot"),
+                locator_variables,
+            )
         )
         target_text = _normalize_assert_text(
             target_snapshot.get("elementText") or target_snapshot.get("element_text")
@@ -5209,6 +5246,14 @@ class WebTestService:
             return
         if action_type == "press":
             await locator.press(str(params.get("key") or "Enter"), timeout=timeout_ms)
+            return
+        if action_type == "type_text":
+            # 逐字符真实键盘输入（触发每个字符的 keydown/keypress/keyup/input 事件链），
+            # 适配 Chosen.js 等监听键盘事件的控件；fill 只赋值不触发事件链对这类控件无效。
+            text = str(params.get("text") if params.get("text") is not None else params.get("value") or "")
+            if not text:
+                raise RuntimeError("type_text 需要 text/value 参数")
+            await locator.press_sequentially(text, timeout=timeout_ms)
             return
         if action_type == "check":
             await locator.check(timeout=timeout_ms)

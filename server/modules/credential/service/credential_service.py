@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_admin.entity.vo.common_vo import CrudResponseModel
 from module_admin.entity.vo.user_vo import CurrentUserModel
-from modules.credential.dao.credential_dao import CredentialDao
+from modules.credential.dao.credential_dao import CredentialDao, commit_session, rollback_session
 from modules.credential.entity.vo.credential_vo import (
     CredentialAuthConfigModel,
     CredentialModel,
@@ -82,11 +82,11 @@ class CredentialService:
             )
             await CredentialDao.save_auth_config(db, row.credential_id, model.auth_config.model_dump(by_alias=False))
             await CredentialDao.add_operation_log(db, {"credential_id": row.credential_id, "operation_type": "create", "status": "success", "revision": 1, "message": "已创建凭证", "operator": user_name})
-            await db.commit()
+            await commit_session(db)
             logger.info(f"已创建统一凭证，credential_id={row.credential_id}，credential_name={row.credential_name}")
             return CrudResponseModel(is_success=True, message="新增成功", result={"credentialId": str(row.credential_id)})
         except Exception:
-            await db.rollback()
+            await rollback_session(db)
             raise
 
     @classmethod

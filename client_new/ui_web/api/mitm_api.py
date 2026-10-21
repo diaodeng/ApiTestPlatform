@@ -91,6 +91,19 @@ class MitmApi:
         self._cert_thread: threading.Thread | None = None
         self._cert_refresh_pending = False
         self._lock = threading.Lock()
+        # decode_flow_body 请求-响应匹配：请求序号 → 等待事件/结果载荷
+        self._decode_seq = 0
+        self._decode_seq_lock = threading.Lock()
+        self._decode_waiters: dict[int, threading.Event] = {}
+        self._decode_waiters_lock = threading.Lock()
+        self._decode_results: dict[int, dict | None] = {}
+        # flow 事件批量推送：高频抓包时每条流量一次 evaluate_js（同步等待 UI 线程
+        # 执行 JS）会把 WebView2 的 UI 线程任务队列灌满，用户点击等 input 事件被
+        # 洪流延后甚至错过时机——表现为"列表点击间歇性失效"。按短窗口攒批合并：
+        # 一个窗口内所有 flow 事件合成一次 evaluate_js，调用次数下降两个数量级。
+        self._flow_batch_lock = threading.Lock()
+        self._flow_batch: list[dict] = []  # [{event, item}]
+        self._flow_batch_timer: threading.Timer | None = None
         self._start_monitor()
 
     # ===== 前端调用的接口 =====
@@ -169,6 +182,63 @@ class MitmApi:
             payload=payload or {},
         )
         return self._ok()
+
+    def decode_flow_body(self, flow_id: str, stage: str, encoding: str) -> dict:
+        """
+        按用户指定编码重新解码指定流量的 Body（前端编码选择器切换时调用）。
+
+        重解码依赖 helper 内存中的原始字节，走行协议请求-响应：
+        发送 decode_flow_body 命令后在本线程等待对应 result 消息（按请求序号匹配），
+        超时或 helper 未运行直接失败，不阻塞 UI 链路。
+        """
+        normalized_flow_id = str(flow_id or "").strip()
+        normalized_stage = str(stage or "").strip().lower()
+        normalized_encoding = str(encoding or "").strip()
+        if not normalized_flow_id or normalized_stage not in {"request", "response"}:
+            return self._fail(f"参数无效 flow_id={normalized_flow_id}, stage={normalized_stage}")
+        if not normalized_encoding:
+            return self._fail("编码不能为空")
+        if not self._is_helper_running():
+            return self._fail("mitmproxy 未运行，无法重解码")
+
+        request_seq = self._next_decode_seq()
+        done = threading.Event()
+        with self._decode_waiters_lock:
+            self._decode_waiters[request_seq] = done
+        self._decode_results[request_seq] = None
+
+        try:
+            self._send_command(
+                "decode_flow_body",
+                flow_id=normalized_flow_id,
+                stage=normalized_stage,
+                encoding=normalized_encoding,
+                request_seq=request_seq,
+            )
+            if not done.wait(timeout=5.0):
+                logger.warning(
+                    f"重解码等待超时 flow_id={normalized_flow_id}, stage={normalized_stage}, encoding={normalized_encoding}"
+                )
+                return self._fail("重解码等待超时")
+            result = self._decode_results.pop(request_seq, None)
+            if result is None:
+                return self._fail("重解码失败：helper 未返回结果")
+            ok = bool(result.get("ok"))
+            if not ok:
+                return self._fail(str(result.get("message") or "重解码失败"))
+            payload = json.loads(result.get("message") or "{}")
+            return self._ok(
+                body=payload.get("body", ""),
+                encoding=payload.get("encoding", normalized_encoding),
+                content_type=payload.get("content_type", ""),
+            )
+        except Exception as e:
+            logger.exception(f"重解码流量 Body 失败 flow_id={normalized_flow_id}: {e}")
+            return self._fail(str(e))
+        finally:
+            with self._decode_waiters_lock:
+                self._decode_waiters.pop(request_seq, None)
+            self._decode_results.pop(request_seq, None)
 
     def save_config(self, data: dict) -> dict:
         """
@@ -296,6 +366,14 @@ class MitmApi:
         self._dispose_helper()
 
     # ===== 内部实现 =====
+
+    def _next_decode_seq(self) -> int:
+        """
+        生成 decode_flow_body 请求序号，用于 result 消息与等待线程的配对。
+        """
+        with self._decode_seq_lock:
+            self._decode_seq += 1
+            return self._decode_seq
 
     def _start_monitor(self):
         """
@@ -489,6 +567,47 @@ class MitmApi:
             if line:
                 logger.warning(f"mitmproxy helper: {line[:300]}")
 
+    # ===== flow 事件批量推送 =====
+
+    _FLOW_BATCH_WINDOW = 0.05  # 批量推送窗口（秒）：同窗口内的 flow 事件合并为一次 evaluate_js
+
+    def _queue_flow_event(self, event: str, item: dict):
+        """
+        flow 事件攒批：加入待推列表，窗口计时器到点后一次性推送。
+        同一 flow 的多次 update 在前端 Bus 处理语义下天然正确（后到覆盖），
+        批量下发不改变最终状态，只减少 UI 线程被打断的次数。
+        :param event: 事件名（flow_new / flow_update）
+        :param item: 归一化后的流量字典
+        """
+        flush_needed = False
+        with self._flow_batch_lock:
+            self._flow_batch.append({"event": event, "item": item})
+            if self._flow_batch_timer is None:
+                flush_needed = True
+        if flush_needed:
+            timer = threading.Timer(self._FLOW_BATCH_WINDOW, self._flush_flow_batch)
+            timer.daemon = True
+            with self._flow_batch_lock:
+                # 并发下可能已有别的线程先建了计时器，以锁内二次检查为准
+                if self._flow_batch_timer is None:
+                    self._flow_batch_timer = timer
+                    timer.start()
+                    return
+            timer.cancel()
+
+    def _flush_flow_batch(self):
+        """推送攒批窗口内积累的 flow 事件（每条事件仍独立推给前端 Bus，但共享一次 evaluate_js）。"""
+        with self._flow_batch_lock:
+            batch = self._flow_batch
+            self._flow_batch = []
+            self._flow_batch_timer = None
+        if not batch:
+            return
+        try:
+            event_bus.push("mitm_flow_batch", {"items": batch})
+        except Exception as e:
+            logger.warning(f"flow 批量事件推送失败: {e}")
+
     def _handle_helper_message(self, message: dict):
         msg_type = message.get("type")
 
@@ -512,15 +631,21 @@ class MitmApi:
                 threading.Thread(target=self.start, name="mitm-restart", daemon=True).start()
             return
 
-        if msg_type == "flow_new":
-            event_bus.push("mitm_flow_new", {"item": self._normalize_flow(message.get("item") or {})})
-            return
-
-        if msg_type == "flow_update":
-            event_bus.push("mitm_flow_update", {"item": self._normalize_flow(message.get("item") or {})})
+        if msg_type in ("flow_new", "flow_update"):
+            self._queue_flow_event(msg_type, self._normalize_flow(message.get("item") or {}))
             return
 
         if msg_type == "result":
+            # decode_flow_body 的请求-响应配对：唤醒对应等待线程后不走通用分支
+            request_seq = message.get("request_seq")
+            if message.get("cmd") == "decode_flow_body" and request_seq is not None:
+                with self._decode_waiters_lock:
+                    waiter = self._decode_waiters.get(request_seq)
+                if waiter is not None:
+                    self._decode_results[request_seq] = message
+                    waiter.set()
+                return
+
             if not message.get("ok", False):
                 logger.warning(
                     f"helper 命令失败 cmd={message.get('cmd')}: {message.get('message')}"

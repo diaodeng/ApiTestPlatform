@@ -88,6 +88,17 @@ export function listRunStages(taskRunId) {
   return silent({ url: `/configuration-tasks/runs/${taskRunId}/stages`, method: 'get' })
 }
 
+// 把一条录制会话追加为草稿版本的新阶段（步骤拼接到版本末尾，阶段顺序在最后）
+export function appendRecordingStage(versionId, data) {
+  return silent({ url: `/configuration-tasks/versions/${versionId}/stages/append-recording`, method: 'post', data })
+}
+
+// 按提交顺序重排版本阶段（stage_keys 为全部阶段标识的新顺序）
+export function reorderVersionStages(versionId, stageKeys, reorderSteps = false) {
+  return silent({ url: `/configuration-tasks/versions/${versionId}/stages/reorder`, method: 'post', data: { stageKeys, reorderSteps } })
+}
+
+
 export function approveRunStage(runStageId, data) {
   return silent({ url: `/configuration-tasks/runs/stages/${runStageId}/approve`, method: 'post', data })
 }
@@ -106,8 +117,17 @@ export function stopRun(taskRunId, data = {}) {
   return silent({ url: `/configuration-tasks/runs/${taskRunId}/stop`, method: 'post', data })
 }
 
+// 运行记录查询：taskId 为空时走全量接口，此时 taskId 仅作为可选筛选参数。
 export function listRuns(taskId, query = {}) {
-  return silent({ url: `/configuration-tasks/${taskId}/runs`, method: 'get', params: query })
+  if (taskId) {
+    return silent({ url: `/configuration-tasks/${taskId}/runs`, method: 'get', params: query })
+  }
+  return silent({ url: '/configuration-tasks/runs', method: 'get', params: query })
+}
+
+// 手动登录确认继续：登录完成后通知 Agent 续跑剩余步骤。
+export function confirmRun(taskRunId) {
+  return silent({ url: `/configuration-tasks/runs/${taskRunId}/confirm`, method: 'post' })
 }
 
 export function getRun(taskRunId) {
@@ -125,6 +145,44 @@ export function generateRunReport(taskRunId, notifyFeishu = false) {
     url: `/configuration-tasks/runs/${taskRunId}/report`,
     method: 'post',
     params: { notifyFeishu }
+  })
+}
+
+// 产物正文下载：返回 Blob（agent_local 实时经 Agent file_read 取回；report 读服务端归档）。
+// 后端失败响应是 HTTP 200 + JSON（code=601），需按 content-type 甄别转成异常。
+async function requestArtifactBlob(config) {
+  const instance = await import('@/utils/request').then((m) => m.default)
+  const res = await instance({
+    ...config,
+    responseType: 'blob',
+    headers: { showErrorMessage: false, showErrorNotification: false, ...(config.headers || {}) }
+  })
+  if (res && res.type === 'application/json') {
+    const text = await res.text()
+    let msg = '产物访问失败'
+    try {
+      const body = JSON.parse(text)
+      msg = body.msg || msg
+    } catch {
+      /* 保留默认消息 */
+    }
+    throw new Error(msg)
+  }
+  return res
+}
+
+export function downloadArtifact(artifactId) {
+  return requestArtifactBlob({
+    url: `/configuration-tasks/artifacts/${artifactId}/download`,
+    method: 'get'
+  })
+}
+
+// 产物受控预览：仅限 png/jpeg/webp/text/json，返回 Blob 供弹层展示。
+export function previewArtifact(artifactId) {
+  return requestArtifactBlob({
+    url: `/configuration-tasks/artifacts/${artifactId}/preview`,
+    method: 'get'
   })
 }
 

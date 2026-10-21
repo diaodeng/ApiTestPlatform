@@ -208,6 +208,10 @@ class AgentBrowserConfigModel(BaseModel):
     chromium_executable_path: str = ""
     firefox_executable_path: str = ""
     webkit_executable_path: str = ""
+    # 系统浏览器独立路径：配置后 channel=chrome/msedge 直接用该可执行文件，
+    # 跳过 Playwright 的系统目录自动发现（机器装在非标准目录时使用）。
+    chrome_executable_path: str = ""
+    msedge_executable_path: str = ""
 
 
 class AgentConfigModel(BaseModel):

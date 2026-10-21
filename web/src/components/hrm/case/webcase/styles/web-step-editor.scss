@@ -187,3 +187,36 @@
         word-break: break-all;
     }
 }
+
+// 阶段分组头行（stageGroups 传入时渲染）：展开/收起开关 + 阶段名/模式/步骤数/执行顺序，
+// 整行跨列合并，底色区分普通步骤行。
+.step-edit-table :deep(.stage-header-row > td) {
+    background: var(--el-fill-color-light);
+}
+
+.stage-header-cell {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+
+    .el-link {
+        font-size: 12px;
+    }
+
+    .stage-header-mode {
+        font-size: 12px;
+        color: var(--el-text-color-secondary);
+    }
+
+    .stage-header-count {
+        font-size: 12px;
+        color: var(--el-text-color-secondary);
+    }
+
+    .stage-header-order {
+        font-size: 12px;
+        color: var(--el-text-color-secondary);
+        margin-left: auto;
+    }
+}

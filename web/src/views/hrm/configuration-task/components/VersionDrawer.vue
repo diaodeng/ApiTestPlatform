@@ -3,6 +3,7 @@
         :model-value="modelValue"
         title="版本管理"
         size="70%"
+        append-to-body
         @update:model-value="$emit('update:modelValue', $event)"
     >
         <div v-if="task">
@@ -29,7 +30,7 @@
                 </el-table-column>
                 <el-table-column label="发布人" prop="publishBy" width="100" />
                 <el-table-column label="发布时间" prop="publishTime" width="160" />
-                <el-table-column label="操作" width="300" fixed="right">
+                <el-table-column label="操作" width="340" fixed="right">
                     <template #default="{ row }">
                         <el-button link type="primary" icon="View" @click="openEditor(row)">编辑</el-button>
                         <el-button
@@ -39,6 +40,14 @@
                             icon="Upload"
                             @click="publish(row)"
                         >发布</el-button>
+                        <!-- 列表直接发起调试：无需打开编辑器，复用运行确认弹窗的调试模式 -->
+                        <el-button
+                            v-if="row.status === 'DRAFT'"
+                            link
+                            type="warning"
+                            icon="VideoPlay"
+                            @click="debugFromList(row)"
+                        >调试</el-button>
                         <el-button link type="primary" icon="CopyDocument" @click="copyVersionRow(row)">复制</el-button>
                         <el-button
                             v-if="row.status === 'PUBLISHED'"
@@ -125,11 +134,24 @@
                         </el-select>
                     </el-form-item>
                     <el-form-item label="步骤">
+                        <!-- 完整步骤列表（真实执行顺序）：归属阶段的步骤在其第一个成员前
+                             显示可展开/收起的阶段头行（由 WebStepEditor 按 stageGroups 渲染），
+                             未分组步骤按真实位置穿插显示；分组内步骤与普通步骤一样可直接编辑。
+                             无阶段切分时 stageGroups 为空，显示与旧视图完全一致。 -->
+                        <el-alert
+                            v-if="editorStages.length"
+                            :title="`已按阶段分组展示：${editorStages.length} 个阶段（点击阶段行可展开/收起，阶段顺序在「阶段」编辑器中调整，保存后同步调整步骤执行顺序）。表格行顺序即真实运行执行顺序。`"
+                            type="info"
+                            :closable="false"
+                            class="mb8"
+                        />
                         <!-- 步骤编辑复用公共组件 WebStepEditor（可视化表格 + 高级 JSON + 步骤详情弹窗），
-                             与用例管理共用同一交互与样式；版本步骤不落指纹，隐藏指纹字段。 -->
+                             与用例管理共用同一交互与样式；版本步骤不落指纹，隐藏指纹字段。
+                             stageGroups 传入阶段归属元数据，表格内插入阶段分组头行。 -->
                         <WebStepEditor
                             ref="stepEditorRef"
                             :steps="editorSteps"
+                            :stage-groups="editorStages"
                             :show-fingerprint="false"
                             :table-max-height="null"
                             :upload-resource-agent-code="task?.agentCode || ''"
@@ -247,6 +269,16 @@
                 </el-form>
                 <template #footer>
                     <el-button @click="editorVisible = false">取消</el-button>
+                    <!-- 调试运行：仅草稿可用；保存草稿后按当前内容直接发起一次调试运行，
+                         元素定位等需要反复试跑的场景不用再复制新版本。 -->
+                    <el-button
+                        v-if="editing && editing.status === 'DRAFT'"
+                        type="warning"
+                        plain
+                        icon="VideoPlay"
+                        :loading="debugRunning"
+                        @click="saveVersionAndDebug"
+                    >保存并调试运行</el-button>
                     <el-button
                         type="primary"
                         :loading="saving"
@@ -255,6 +287,14 @@
                     >保存草稿</el-button>
                 </template>
             </el-dialog>
+
+            <!-- 调试运行弹窗：复用运行确认弹窗的调试模式（运行参数/试跑范围在同一弹窗内） -->
+            <RunConfirmDialog
+                v-model="debugDialogVisible"
+                :task="task"
+                :debug-version="debugVersion"
+                @started="handleDebugStarted"
+            />
 
             <!-- 阶段切分 -->
             <StageEditor v-model="stageVisible" :version="stageVersion" />
@@ -267,12 +307,14 @@
 import { ref, reactive, computed, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import StageEditor from "./StageEditor.vue";
+import RunConfirmDialog from "./RunConfirmDialog.vue";
 import WebStepEditor from "@/components/hrm/case/webcase/components/WebStepEditor.vue";
 import PromptButton from "@/components/PromptButton/index.vue";
 import { browserOptions } from "@/components/hrm/case/webcase/utils/shared.js";
 import { listWebCredentialOptions } from "../composables/recordingOptions.js";
 import {
     listVersions,
+    listVersionStages,
     createVersion,
     updateVersion,
     publishVersion,
@@ -284,10 +326,13 @@ import {
 } from "@/api/hrm/configuration_task";
 
 const props = defineProps({ modelValue: Boolean, task: Object });
-const emit = defineEmits(["update:modelValue", "published"]);
+const emit = defineEmits(["update:modelValue", "published", "debug-run-started"]);
 
 const loading = ref(false);
 const saving = ref(false);
+// 调试运行弹窗（复用 RunConfirmDialog 调试模式）：debugVersion 决定当前调试的草稿。
+const debugDialogVisible = ref(false);
+const debugVersion = ref(null);
 const versions = ref([]);
 // 凭证绑定选项：统一凭证的 web_case + playwright_storage 投影，弹窗打开时加载。
 const credentialOptions = ref([]);
@@ -297,6 +342,9 @@ const stageVersion = ref(null);
 const editing = ref(null);
 const editorForm = reactive({ startUrl: "", browserName: "chromium", headless: false, credentialBindingId: "" });
 const bindingsText = ref("{}");
+// 分组元数据：编辑弹窗中的阶段定义（阶段顺序 = 执行顺序），传给 WebStepEditor
+// 渲染阶段分组头行；editorSteps 始终持有完整步骤列表（真实执行顺序）。
+const editorStages = ref([]);
 
 // ---------- 输入绑定结构化编辑 ----------
 // 结构化模式按行动维护"键(fileKey) → 资源ID数组"，保存时序列化为 inputBindings JSON；
@@ -452,7 +500,7 @@ function statusLabel(status) {
     return { DRAFT: "草稿", PUBLISHED: "已发布", DEPRECATED: "已废弃" }[status] || status;
 }
 
-function openEditor(row) {
+async function openEditor(row) {
     editing.value = row;
     Object.assign(editorForm, {
         startUrl: row.startUrl,
@@ -461,24 +509,59 @@ function openEditor(row) {
         credentialBindingId: row.credentialBindingId
     });
     // 可视化表格用独立数组持有步骤（WebStepEditor 打开时自动初始化 JSON 文本与选中行）。
+    // 始终持有完整步骤列表（真实执行顺序），阶段归属只作为分组元数据传入
+    // WebStepEditor 渲染分组头行，分组内步骤与普通步骤一样可编辑。
     editorSteps.value = Array.isArray(row.steps) ? [...row.steps] : [];
     bindingsText.value = JSON.stringify(row.inputBindings || {}, null, 2);
     syncRowsFromBindings(row.inputBindings);
     bindingAdvanced.value = false;
     versionVariablesText.value = JSON.stringify(row.variables || {}, null, 2);
     editorVisible.value = true;
+    // 分组元数据：拉取版本阶段定义（按 stageOrder 排列），交给 WebStepEditor
+    // 在每个阶段的第一个成员前插入可展开/收起的阶段头行。
+    editorStages.value = [];
+    if (row.status === "DRAFT" && row.versionId) {
+        try {
+            const res = await listVersionStages(row.versionId);
+            const stageDefs = res.data || [];
+            editorStages.value = stageDefs.map((item) => ({
+                stageKey: item.stageKey || item.stage_key,
+                stageName: item.stageName || item.stage_name || "",
+                mode: item.mode || "READ",
+                stageOrder: item.stageOrder || item.stage_order || 0,
+                stepIds: (item.stepIds || item.step_ids || []).map(String)
+            }));
+        } catch {
+            // 阶段拉取失败时退化为纯步骤列表（不分组），保证编辑能力不丢失。
+            editorStages.value = [];
+        }
+    }
 }
 
+const ACTION_TYPE_LABELS = {
+    goto: "打开页面",
+    click: "点击",
+    fill: "填写",
+    select_option: "下拉选择",
+    upload_file: "上传文件",
+    capture_screenshot: "截图",
+    wait: "等待",
+    sleep: "等待",
+    assert_page_contains: "页面断言",
+    assert_element: "元素断言",
+    press: "按键"
+};
+
 async function saveVersion() {
-    if (!editing.value) return;
+    if (!editing.value) return false;
     // 版本快照不可变原则：仅草稿可保存；已发布/已废弃版本弹窗只作查看。
     if (editing.value.status !== "DRAFT") {
         ElMessage.warning("仅草稿版本可编辑保存；如需修改请复制为新草稿");
-        return;
+        return false;
     }
     // 保存前应用 JSON Tab 的编辑（不在 JSON Tab 时直接通过），失败则中止保存。
     if (!stepEditorRef.value?.flush()) {
-        return;
+        return false;
     }
     let bindings, variables;
     if (bindingAdvanced.value) {
@@ -487,7 +570,7 @@ async function saveVersion() {
             bindings = JSON.parse(bindingsText.value || "{}");
         } catch {
             ElMessage.warning("输入绑定必须是合法 JSON 对象");
-            return;
+            return false;
         }
     } else {
         // 结构化模式：按行动态表序列化（空键或空资源的行忽略）
@@ -497,7 +580,7 @@ async function saveVersion() {
         variables = JSON.parse(versionVariablesText.value || "{}");
     } catch {
         ElMessage.warning("版本变量必须是合法 JSON 对象");
-        return;
+        return false;
     }
     saving.value = true;
     try {
@@ -507,18 +590,45 @@ async function saveVersion() {
             headless: editorForm.headless,
             // clearable 清空后为空串，后端 normalize 为空即"未绑定凭证"。
             credentialBindingId: editorForm.credentialBindingId || "",
-            steps: editorSteps.value,
+            // 完整步骤列表（真实执行顺序）：阶段归属只是分组展示，步骤数据
+            // 始终是 editorSteps 全量数组；步骤被删除后后端自动清理阶段幽灵引用。
+            // 注意 editorSteps 是 ref，script 中必须 .value 取数组。
+            steps: editorSteps.value.map((step) => step),
             inputBindings: bindings,
             variables
         });
         ElMessage.success("草稿已保存");
-        editorVisible.value = false;
         loadVersions();
+        return true;
     } catch (e) {
         ElMessage.error(e.message || "保存失败");
+        return false;
     } finally {
         saving.value = false;
     }
+}
+
+// 编辑器内调试：先保存草稿（保证试的是刚改过的内容），再打开调试运行弹窗。
+// 弹窗复用 RunConfirmDialog 调试模式（运行参数 + 按阶段试跑范围）。
+async function saveVersionAndDebug() {
+    if (!editing.value) return;
+    const saved = await saveVersion();
+    if (!saved) return;
+    debugVersion.value = editing.value;
+    debugDialogVisible.value = true;
+}
+
+// 列表直接调试：不经过编辑器，直接对草稿当前已保存内容发起调试。
+function debugFromList(row) {
+    debugVersion.value = row;
+    debugDialogVisible.value = true;
+}
+
+// 调试运行提交成功：关闭编辑器并通知外层切到运行记录。
+function handleDebugStarted() {
+    debugDialogVisible.value = false;
+    editorVisible.value = false;
+    emit("debug-run-started", null);
 }
 
 async function publish(row) {

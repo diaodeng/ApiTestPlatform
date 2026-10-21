@@ -79,6 +79,8 @@ class OperationLogService:
         from config.database import SessionLocal
 
         try:
+            # OperLogModel 的 field_validator 会按列宽截断超长文本（大响应接口
+            # 不截断会导致整条 insert 失败、审计日志缺失）。
             with SessionLocal() as db:
                 db.add(SysOperLog(**page_object.model_dump()))
                 db.commit()

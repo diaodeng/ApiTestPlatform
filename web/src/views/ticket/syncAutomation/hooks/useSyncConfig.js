@@ -300,6 +300,14 @@ export function useSyncConfig(proxy) {
         windowMinutes: 60, endDelayMinutes: 0,
         startTime: '', endTime: '', includeClosed: true, messageTemplate: '',
       },
+      // 版本登记对账：对比工单预计修复版本与多维表格 CR/IN/Jira 登记列，未登记则通知收件人。
+      versionRegistrationCheck: {
+        enabled: false, sendMode: 'feishu_app', pushIds: [], appId: '', appSecret: '',
+        spaceUrl: '', tableId: '', viewId: '', crField: '', versionField: '',
+        versionKeys: [], excludedStatuses: [],
+        minVersion: '', maxVersion: '', pageSize: 500,
+        receivers: [], messageTemplate: '', rowTemplate: '', mismatchRowTemplate: '', maxRowsInMessage: 100,
+      },
       projectMappings: [],
       moduleMappings: [],
       vendorMappings: [],
@@ -854,6 +862,38 @@ export function useSyncConfig(proxy) {
       messageTemplate: summaryReport.messageTemplate || '',
     }
 
+    const versionRegistrationCheck = payload.versionRegistrationCheck || {}
+    form.versionRegistrationCheck = {
+      enabled: Boolean(versionRegistrationCheck.enabled),
+      sendMode: versionRegistrationCheck.sendMode || 'feishu_app',
+      pushIds: Array.isArray(versionRegistrationCheck.pushIds)
+        ? versionRegistrationCheck.pushIds.map((item) => Number(item)).filter((item) => Number.isFinite(item))
+        : [],
+      appId: versionRegistrationCheck.appId || '',
+      appSecret: versionRegistrationCheck.appSecret || '',
+      spaceUrl: versionRegistrationCheck.spaceUrl || '',
+      tableId: versionRegistrationCheck.tableId || '',
+      viewId: versionRegistrationCheck.viewId || '',
+      crField: versionRegistrationCheck.crField || '',
+      versionField: versionRegistrationCheck.versionField || '',
+      versionKeys: Array.isArray(versionRegistrationCheck.versionKeys)
+        ? versionRegistrationCheck.versionKeys.map((item) => String(item || '').trim()).filter(Boolean)
+        : [],
+      excludedStatuses: Array.isArray(versionRegistrationCheck.excludedStatuses)
+        ? versionRegistrationCheck.excludedStatuses.map((item) => String(item || '').trim()).filter(Boolean)
+        : [],
+      minVersion: versionRegistrationCheck.minVersion || '',
+      maxVersion: versionRegistrationCheck.maxVersion || '',
+      pageSize: Number(versionRegistrationCheck.pageSize || 500),
+      receivers: Array.isArray(versionRegistrationCheck.receivers)
+        ? versionRegistrationCheck.receivers.map((item) => String(item || '').trim()).filter(Boolean)
+        : [],
+      messageTemplate: versionRegistrationCheck.messageTemplate || '',
+      rowTemplate: versionRegistrationCheck.rowTemplate || '',
+      mismatchRowTemplate: versionRegistrationCheck.mismatchRowTemplate || '',
+      maxRowsInMessage: Number(versionRegistrationCheck.maxRowsInMessage || 100),
+    }
+
     const aiClassification = payload.aiClassification || {}
     form.aiClassification = {
       enabled: Boolean(aiClassification.enabled),
@@ -1361,6 +1401,38 @@ export function useSyncConfig(proxy) {
       payload.summaryReport.aiProviderCode = String(payload.summaryReport?.aiProviderCode || '').trim()
       payload.summaryReport.aiModelName = String(payload.summaryReport?.aiModelName || '').trim()
       payload.summaryReport.aiPromptCode = String(payload.summaryReport?.aiPromptCode || '').trim()
+      // 版本登记对账段归一化：连接字段 trim、列表字段去空去重、数值字段夹取范围。
+      payload.versionRegistrationCheck = {
+        enabled: Boolean(payload.versionRegistrationCheck?.enabled),
+        sendMode: payload.versionRegistrationCheck?.sendMode || 'feishu_app',
+        pushIds: Array.isArray(payload.versionRegistrationCheck?.pushIds)
+          ? payload.versionRegistrationCheck.pushIds.map((item) => Number(item)).filter((item) => Number.isFinite(item))
+          : [],
+        appId: String(payload.versionRegistrationCheck?.appId || '').trim(),
+        appSecret: String(payload.versionRegistrationCheck?.appSecret || '').trim(),
+        spaceUrl: String(payload.versionRegistrationCheck?.spaceUrl || '').trim(),
+        tableId: String(payload.versionRegistrationCheck?.tableId || '').trim(),
+        viewId: String(payload.versionRegistrationCheck?.viewId || '').trim(),
+        crField: String(payload.versionRegistrationCheck?.crField || '').trim(),
+        versionField: String(payload.versionRegistrationCheck?.versionField || '').trim(),
+        versionKeys: Array.isArray(payload.versionRegistrationCheck?.versionKeys)
+          ? Array.from(new Set(payload.versionRegistrationCheck.versionKeys.map((item) => String(item || '').trim()).filter(Boolean)))
+          : [],
+        // 状态过滤默认关闭：留空=不过滤任何状态（含已关闭工单都参与对账）。
+        excludedStatuses: Array.isArray(payload.versionRegistrationCheck?.excludedStatuses)
+          ? Array.from(new Set(payload.versionRegistrationCheck.excludedStatuses.map((item) => String(item || '').trim()).filter(Boolean)))
+          : [],
+        minVersion: String(payload.versionRegistrationCheck?.minVersion || '').trim(),
+        maxVersion: String(payload.versionRegistrationCheck?.maxVersion || '').trim(),
+        pageSize: Math.min(Math.max(Number(payload.versionRegistrationCheck?.pageSize || 500), 1), 500),
+        receivers: Array.isArray(payload.versionRegistrationCheck?.receivers)
+          ? Array.from(new Set(payload.versionRegistrationCheck.receivers.flatMap((item) => String(item || '').split(',')).map((item) => item.trim()).filter(Boolean)))
+          : [],
+        messageTemplate: String(payload.versionRegistrationCheck?.messageTemplate || '').trim(),
+        rowTemplate: String(payload.versionRegistrationCheck?.rowTemplate || '').trim(),
+        mismatchRowTemplate: String(payload.versionRegistrationCheck?.mismatchRowTemplate || '').trim(),
+        maxRowsInMessage: Math.max(Number(payload.versionRegistrationCheck?.maxRowsInMessage || 100), 1),
+      }
       payload.aiClassification = {
         enabled: Boolean(payload.aiClassification?.enabled),
         runOnExternalSync: Boolean(payload.aiClassification?.runOnExternalSync),

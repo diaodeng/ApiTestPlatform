@@ -1,8 +1,9 @@
 <script lang="ts" setup>
 import { computed, nextTick, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
-import { Search } from "@element-plus/icons-vue";
+import { Loading, Search } from "@element-plus/icons-vue";
 import QtrDocsBack from "@/components/hrm/common/qtr-docs-back.vue";
+import { createDocsFullTextSearch } from "@/utils/docs-fulltext-search";
 
 const route = useRoute();
 
@@ -48,11 +49,62 @@ const loading = ref(false);
 const loadError = ref("");
 const indexGeneratedAt = ref("");
 
+// 全文搜索状态：首次搜索时懒加载建索引，之后复用内存索引
+const fullTextSearch = createDocsFullTextSearch();
+const fullTextReady = ref(false);
+const fullTextSearching = ref(false);
+const fullTextResults = ref<Array<{ docFile: string; docTitle: string; anchor: string; text: string }>>([]);
+
 function isMatchedKeyword(doc: HelpDocItem, keyword: string) {
     if (!keyword) {
         return true;
     }
     return `${doc.title} ${doc.file} ${doc.category}`.toLowerCase().includes(keyword);
+}
+
+/**
+ * 触发全文检索。
+ * 首次调用时先拉取全部文档正文建索引（预热有几秒延迟，界面显示加载状态），
+ * 之后直接走内存索引检索。标题匹配的文档仍由侧边栏过滤展示，此处只负责正文命中。
+ */
+async function runFullTextSearch() {
+    const keyword = searchKeyword.value.trim();
+    if (!keyword) {
+        fullTextResults.value = [];
+        return;
+    }
+    fullTextSearching.value = true;
+    try {
+        if (!fullTextSearch.isReady()) {
+            await fullTextSearch.warmup(docs.value);
+            fullTextReady.value = true;
+        }
+        const results = fullTextSearch.search(keyword);
+        fullTextResults.value = results.map((item) => ({
+            docFile: item.docFile,
+            docTitle: docs.value.find((doc) => doc.file === item.docFile)?.title || item.docFile,
+            anchor: item.anchor,
+            text: item.text
+        }));
+    } catch (error) {
+        console.error("全文检索失败", error);
+        fullTextResults.value = [];
+    } finally {
+        fullTextSearching.value = false;
+    }
+}
+
+/**
+ * 点击全文命中项：打开对应文档并滚动到命中片段所属的标题锚点；
+ * 无锚点信息时仅打开文档。
+ */
+async function openFullTextResult(result: { docFile: string; anchor: string }) {
+    if (activeFile.value !== result.docFile) {
+        await loadSource(result.docFile);
+    }
+    if (result.anchor) {
+        scrollToAnchor(result.anchor);
+    }
 }
 
 const pinnedDocs = computed(() => {
@@ -177,8 +229,10 @@ onMounted(() => {
                 v-model="searchKeyword"
                 :prefix-icon="Search"
                 clearable
-                placeholder="搜索标题、文件名、分类"
+                placeholder="搜索标题、文件名、分类（回车搜全文）"
                 class="help-search"
+                @keyup.enter="runFullTextSearch"
+                @clear="runFullTextSearch"
             />
             <el-alert
                 v-if="loadError"
@@ -189,7 +243,34 @@ onMounted(() => {
                 class="help-alert"
             />
             <el-scrollbar class="help-menu-scroll">
-                <el-menu class="help-menu" :default-active="activeFile">
+                <div v-if="fullTextSearching" class="help-fulltext-status">
+                    <el-icon class="is-loading"><Loading /></el-icon>
+                    <span>{{ fullTextReady ? "搜索中…" : "正在建立全文索引（首次搜索需几秒）…" }}</span>
+                </div>
+                <el-alert
+                    v-if="!fullTextSearching && fullTextResults.length"
+                    :title="`正文命中 ${fullTextResults.length} 条，点击可跳转`"
+                    type="info"
+                    :closable="false"
+                    class="help-alert"
+                />
+                <div v-if="!fullTextSearching && fullTextResults.length" class="help-fulltext-results">
+                    <div
+                        v-for="(result, resultIndex) in fullTextResults"
+                        :key="`${result.docFile}-${resultIndex}`"
+                        class="help-fulltext-item"
+                        @click="openFullTextResult(result)"
+                    >
+                        <div class="help-fulltext-item__title">{{ result.docTitle }}</div>
+                        <div v-if="result.anchor" class="help-fulltext-item__anchor">{{ result.anchor }}</div>
+                        <div class="help-fulltext-item__text">{{ result.text }}</div>
+                    </div>
+                </div>
+                <el-menu
+                    class="help-menu"
+                    :default-active="activeFile"
+                    v-show="!fullTextResults.length"
+                >
                     <el-sub-menu v-if="pinnedDocs.length" index="pinned">
                         <template #title>
                             <span>常用入口</span>
@@ -223,7 +304,7 @@ onMounted(() => {
                     </el-sub-menu>
                 </el-menu>
                 <el-empty
-                    v-if="!filteredDocs.length"
+                    v-if="!filteredDocs.length && !fullTextResults.length"
                     description="没有匹配的文档"
                     :image-size="80"
                 />
@@ -294,6 +375,56 @@ onMounted(() => {
 
 .help-menu-scroll {
     flex: 1;
+}
+
+.help-fulltext-status {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 8px 16px;
+    font-size: 12px;
+    color: #909399;
+}
+
+.help-fulltext-results {
+    padding: 4px 8px 8px;
+}
+
+.help-fulltext-item {
+    padding: 8px 10px;
+    margin-bottom: 6px;
+    cursor: pointer;
+    border: 1px solid #e4e7ed;
+    border-radius: 4px;
+
+    &:hover {
+        border-color: #409eff;
+        background: #f0f7ff;
+    }
+}
+
+.help-fulltext-item__title {
+    font-size: 13px;
+    font-weight: 600;
+    color: #1f2d3d;
+}
+
+.help-fulltext-item__anchor {
+    margin-top: 2px;
+    font-size: 12px;
+    color: #409eff;
+}
+
+.help-fulltext-item__text {
+    display: -webkit-box;
+    overflow: hidden;
+    margin-top: 4px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: #606266;
+    text-overflow: ellipsis;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
 }
 
 .help-menu {

@@ -10,6 +10,7 @@ from mitmproxy.http import HTTPFlow, Response
 
 from models.mitmproxy_common import FlowItem
 from utils.http_defaults import DEFAULT_HTTP_TIMEOUT
+from utils.mitm_body_encoding import decode_body, infer_encoding
 
 from .runtime_config import RuntimeConfig
 
@@ -37,6 +38,9 @@ class MockHandle:
         # mock 探测复用的 httpx 客户端，按代理会话（MockHandle 实例）持有
         self._mock_client: httpx.AsyncClient | None = None
         self._mock_client_loop: asyncio.AbstractEventLoop | None = None
+        # 存活的 flow 引用表（flow_id → HTTPFlow）：原始 Body 字节只在 flow 对象上，
+        # 编码选择器手动重解码时按 id 取回。会话结束随 MockHandle 一起释放。
+        self._live_flows: dict[str, HTTPFlow] = {}
 
     async def _get_mock_client(self) -> httpx.AsyncClient:
         """
@@ -135,17 +139,21 @@ class MockHandle:
                 self._iter_items(flow.request.urlencoded_form),
                 separator="=",
             ),
-            request_body=self._format_content(
-                self._resolve_message_content(flow.request),
-                flow.request.headers.get("content-type", ""),
-            ),
             request_content_type=flow.request.headers.get("content-type", ""),
             client_address=self._format_address(flow.client_conn.peername),
             server_address=self._format_address(flow.server_conn.address),
         )
+        # Body 解码放在构造后：需按 content_type 走编码链，同时回填实际编码供前端选择器默认选中
+        request_content = self._resolve_message_content(flow.request)
+        item.request_body, item.request_body_encoding = self._format_content(
+            request_content,
+            item.request_content_type,
+        )
 
         flow.metadata["ui_item"] = item
         flow.metadata["breakpoint_matched"] = False
+        # 注册存活 flow：供编码选择器手动重解码时按 id 取回原始字节
+        self._live_flows[flow.id] = flow
 
         self._emit_flow("new", item)
 
@@ -321,6 +329,7 @@ class MockHandle:
         item.response_headers = ""
         item.response_body = error_message
         item.response_content_type = "text/plain"
+        item.response_body_encoding = "utf-8"
         item.duration_ms = self._calculate_duration_ms(flow, item)
         item.breakpoint_paused = False
         item.breakpoint_stage = ""
@@ -429,8 +438,9 @@ class MockHandle:
             self._iter_items(flow.request.urlencoded_form),
             separator="=",
         )
-        item.request_body = self._format_content(
-            self._resolve_message_content(flow.request),
+        request_content = self._resolve_message_content(flow.request)
+        item.request_body, item.request_body_encoding = self._format_content(
+            request_content,
             flow.request.headers.get("content-type", ""),
         )
         item.request_content_type = flow.request.headers.get("content-type", "")
@@ -448,11 +458,12 @@ class MockHandle:
         item.response_reason = getattr(flow.response, "reason", "")
         item.response_http_version = getattr(flow.response, "http_version", "")
         item.response_headers = self._format_headers(self._iter_items(flow.response.headers))
-        item.response_body = self._format_content(
-            self._resolve_message_content(flow.response),
-            flow.response.headers.get("content-type", ""),
-        )
+        response_content = self._resolve_message_content(flow.response)
         item.response_content_type = flow.response.headers.get("content-type", "")
+        item.response_body, item.response_body_encoding = self._format_content(
+            response_content,
+            item.response_content_type,
+        )
         item.duration_ms = duration_ms
 
     def _apply_request_override(self, flow: HTTPFlow, payload: dict):
@@ -781,36 +792,79 @@ class MockHandle:
             lines.append(f"{key}{separator}{value}")
         return "\n".join(lines)
 
-    def _format_content(self, content: bytes, content_type: str) -> str:
+    def _format_content(self, content: bytes, content_type: str) -> tuple[str, str]:
         """
-        将字节内容格式化为可展示文本。
+        将字节内容按编码链解码为可展示文本，并返回实际使用的编码。
+        编码链：Content-Type charset / 内容特征推断 → gb18030、utf-8 兜底 →
+        utf-8 + replace 展示，不依赖本机系统编码（详见 utils/mitm_body_encoding.py）。
         :param content: 原始字节
         :param content_type: Content-Type
-        :return: 文本内容
+        :return: (文本内容, 实际使用的编码名称)；二进制内容编码返回空串
         """
         if not content:
-            return ""
+            return "", "utf-8"
 
         normalized_type = (content_type or "").lower()
         if self._is_textual_content(normalized_type):
-            text = content.decode("utf-8", errors="replace")
+            text, encoding_name = decode_body(content, content_type)
             if "json" in normalized_type:
                 try:
                     parsed = json.loads(text)
-                    return json.dumps(parsed, indent=2, ensure_ascii=False)
+                    return json.dumps(parsed, indent=2, ensure_ascii=False), encoding_name
                 except Exception:
-                    return text
-            return text
+                    return text, encoding_name
+            return text, encoding_name
 
+        # 非文本 Content-Type：utf-8 可解码且绝大多数为可打印字符才按文本展示，
+        # 否则判定为二进制内容，不展示 Body（编码置空，前端隐藏编码选择器）
         try:
             text = content.decode("utf-8")
             printable = sum(ch.isprintable() or ch in "\r\n\t" for ch in text)
             if printable / max(len(text), 1) > 0.9:
-                return text
+                return text, "utf-8"
         except Exception:
             pass
 
-        return f"<binary content: {len(content)} bytes>"
+        return f"<binary content: {len(content)} bytes>", ""
+
+    def _infer_body_encoding(self, content: bytes, content_type: str) -> str:
+        """
+        仅推断 Body 编码（不解码），供无需文本结果的场景复用推断口径。
+        :param content: 原始字节
+        :param content_type: Content-Type
+        :return: 推断出的编码名称
+        """
+        return infer_encoding(content or b"", content_type or "")
+
+    def decode_flow_body(self, flow_id: str, stage: str, encoding: str) -> dict | None:
+        """
+        按用户指定编码重新解码指定流量的 Body（编码选择器手动切换链路）。
+        :param flow_id: 流量id
+        :param stage: 解码目标（request/response）
+        :param encoding: 用户选择的编码名称
+        :return: {body, encoding, content_type}；流量不存在时返回 None
+        """
+        flow = self._live_flows.get(flow_id)
+        if flow is None:
+            return None
+
+        if stage == "request":
+            message = flow.request
+        else:
+            message = flow.response
+            if message is None:
+                return None
+
+        content = self._resolve_message_content(message)
+        content_type = message.headers.get("content-type", "")
+        text, used_encoding = decode_body(content, content_type, preferred_encoding=encoding)
+        if "json" in (content_type or "").lower():
+            # 与展示链路一致：JSON 按解析重排，保证切换编码后格式不回退
+            try:
+                text = json.dumps(json.loads(text), indent=2, ensure_ascii=False)
+            except Exception:
+                pass
+        return {"body": text, "encoding": used_encoding, "content_type": content_type}
 
     def _is_textual_content(self, content_type: str) -> bool:
         """

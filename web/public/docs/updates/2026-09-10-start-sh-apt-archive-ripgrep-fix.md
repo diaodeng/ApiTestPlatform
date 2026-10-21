@@ -37,4 +37,4 @@
 ## 关联
 
 - 根因分析过程见 wiki：`wiki/concepts/server-startup-env.md`（修复记录 4）。
-- 前置问题：`web/public/docs/changelog/2026-09-05-start-sh-supervisor-uv-install.md`（同一清理风暴的第一波，supervisor 404）。
+- 前置问题：`web/public/docs/updates/2026-09-05-start-sh-supervisor-uv-install.md`（同一清理风暴的第一波，supervisor 404）。

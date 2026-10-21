@@ -16,8 +16,10 @@ from modules.configuration_task.entity.vo.task_vo import (
     AgentStepScreenshotModel,
     ConfigurationTaskCreateModel,
     ConfigurationTaskUpdateModel,
+    RecordingAppendStageModel,
     RecordingToTemplateModel,
     StageApproveModel,
+    StageReorderModel,
     StageSplitRuleModel,
     TaskCredentialMappingSaveModel,
     TaskRunCreateModel,
@@ -82,6 +84,44 @@ async def create_task(
     """创建配置任务。"""
     result = await ConfigurationTaskService.create_task(query_db, model, current_user)
     return _result_response(result)
+
+
+@taskController.get(
+    "/runs",
+    dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:task:query"))],
+)
+async def list_all_task_runs(
+    request: Request,
+    task_run_query: TaskRunQueryModel = Depends(),
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """查询全部运行记录；任务ID为可选筛选条件。
+
+    注意：必须注册在 GET /{task_id} 之前，否则 "/runs" 会被单段
+    路径参数路由捕获，task_id="runs" 转 int 触发 422。
+    isPage=true 时走标准分页（rows/total/pageNum/pageSize/hasNext），
+    否则保持旧行为按 limit 返回列表。
+    """
+    if task_run_query.is_page:
+        data = await ConfigurationTaskRunService.list_runs_paged(
+            query_db,
+            task_run_query.page_num,
+            task_run_query.page_size,
+            task_run_query.task_id,
+            task_run_query.agent_code,
+            task_run_query.status,
+            task_run_query.trigger_type,
+        )
+        return ResponseUtil.success(model_content=data)
+    data = await ConfigurationTaskRunService.list_runs(
+        query_db,
+        task_run_query.task_id,
+        task_run_query.agent_code,
+        task_run_query.status,
+        task_run_query.limit,
+        task_run_query.trigger_type,
+    )
+    return ResponseUtil.success(data=data)
 
 
 @taskController.get("/{task_id}", dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:task:query"))])
@@ -300,13 +340,40 @@ async def list_task_runs(
     task_run_query: TaskRunQueryModel = Depends(),
     query_db: AsyncSession = Depends(async_get_db),
 ):
-    """查询任务运行列表。"""
+    """查询任务运行列表。isPage=true 时走标准分页，否则按 limit 返回列表。"""
+    if task_run_query.is_page:
+        data = await ConfigurationTaskRunService.list_runs_paged(
+            query_db,
+            task_run_query.page_num,
+            task_run_query.page_size,
+            str(task_id),
+            task_run_query.agent_code,
+            task_run_query.status,
+            task_run_query.trigger_type,
+        )
+        return ResponseUtil.success(model_content=data)
     data = await ConfigurationTaskRunService.list_runs(query_db,
         str(task_id),
         task_run_query.agent_code,
         task_run_query.status,
-        task_run_query.limit,)
+        task_run_query.limit,
+        task_run_query.trigger_type,)
     return ResponseUtil.success(data=data)
+
+
+@taskController.post(
+    "/runs/{task_run_id}/confirm",
+    dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:task:run"))],
+)
+async def confirm_task_run(
+    request: Request,
+    task_run_id: int,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """手动登录确认继续：登录完成后下发 continue_run_case 续跑。"""
+    result = await ConfigurationTaskRunService.confirm_run(query_db, task_run_id, current_user)
+    return _result_response(result)
 
 
 @taskController.post(
@@ -351,13 +418,15 @@ async def save_version_stages(
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """保存版本阶段切分；仅草稿可改。"""
-    version = ConfigurationTaskVersionDao.get_version(query_db, version_id)
+    version = await ConfigurationTaskVersionDao.get_version(query_db, version_id)
     if not version:
         return ResponseUtil.failure(msg="版本不存在")
-    result = await ConfigurationTaskStageService.save_version_stages(query_db,
+    result = await ConfigurationTaskStageService.save_version_stages(
+        query_db,
         version,
         rules,
-        ConfigurationTaskStageService._operator(current_user),)
+        ConfigurationTaskStageService._operator(current_user),
+    )
     return _result_response(result)
 
 
@@ -373,6 +442,42 @@ async def list_version_stages(
     """查询版本阶段定义。"""
     stages = await ConfigurationTaskStageDao.list_version_stages(query_db, version_id)
     return ResponseUtil.success(data=[ConfigurationTaskStageService.to_stage_def_model(row) for row in stages])
+
+
+@taskController.post(
+    "/versions/{version_id}/stages/append-recording",
+    dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:task:edit"))],
+)
+async def append_recording_stage(
+    request: Request,
+    version_id: int,
+    model: RecordingAppendStageModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """把一条录制会话追加为草稿版本的新阶段（步骤拼接到版本末尾）。"""
+    result = await ConfigurationTaskTemplateService.append_recording_stage(
+        query_db, str(version_id), model, current_user
+    )
+    return _result_response(result)
+
+
+@taskController.post(
+    "/versions/{version_id}/stages/reorder",
+    dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:task:edit"))],
+)
+async def reorder_version_stages(
+    request: Request,
+    version_id: int,
+    model: StageReorderModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """按提交顺序重排版本阶段（仅草稿；reorderSteps=True 时同步重排步骤序列）。"""
+    result = await ConfigurationTaskTemplateService.reorder_version_stages(
+        query_db, str(version_id), model.stage_keys, current_user, reorder_steps=model.reorder_steps
+    )
+    return _result_response(result)
 
 
 @taskController.get(

@@ -13,6 +13,7 @@ from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.entity.vo.ticket_vo import TicketSyncAutomationModel
 from modules.ticket.service.ai.ticket_ai_analysis_service import TicketAiAnalysisService
 from modules.ticket.service.ai.ticket_auto_classification_service import TicketAutoClassificationService
+from modules.ticket.service.ai.ticket_embedding_service import TicketEmbeddingService
 from modules.ticket.service.ai.ticket_light_ai_service import TicketLightAiService
 from modules.ticket.service.collaboration.ticket_message_sync_service import TicketMessageSyncService
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
@@ -25,7 +26,6 @@ from modules.ticket.service.sync.ticket_sync_ai_config_service import TicketSync
 from modules.ticket.service.sync.ticket_sync_automation_service import TicketSyncAutomationService
 from modules.ticket.service.sync.ticket_sync_comment_service import TicketSyncCommentService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
-from modules.ticket.service.sync.ticket_sync_delivery_service import TicketSyncDeliveryService
 from modules.ticket.service.sync.ticket_sync_field_mapping_service import TicketSyncFieldMappingService
 from modules.ticket.service.sync.ticket_sync_group_push_service import TicketSyncGroupPushService
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
@@ -2188,7 +2188,7 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
         self.assertEqual(result["failures"][0]["reason"], "record_to_sync_object_failed")
 
     def test_external_sync_uses_automation_translate_switch_when_present(self):
-        """外部同步传入自动化配置时，翻译开关应优先使用本次场景配置。"""
+        """外部同步传入自动化配置时，延后后处理翻译开关应优先使用任务级配置。"""
         sync_object = TicketBitablePullService.build_bitable_pull_sync_object(
             record={
                 "record_id": "rec_translate",
@@ -2225,48 +2225,89 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
                 })
             }
         )
+
+        # 任务级 automation.auto_translate=True 时，无论场景开关如何都应翻译。
+        enabled_with_task = TicketSyncPostProcessService._resolve_translate_enabled_for_scene(
+            sync_scene="external_sync",
+            automation=sync_object.automation,
+            config={},
+            translate_config={},
+        )
+        # 任务级 automation 为 None 时回退场景开关。
+        enabled_by_scene_off = TicketSyncPostProcessService._resolve_translate_enabled_for_scene(
+            sync_scene="external_sync",
+            automation=None,
+            config={},
+            translate_config={"translateOnExternalSync": False},
+        )
+        enabled_by_scene_on = TicketSyncPostProcessService._resolve_translate_enabled_for_scene(
+            sync_scene="external_sync",
+            automation=None,
+            config={},
+            translate_config={"translateOnExternalSync": True},
+        )
+
+        self.assertTrue(enabled_with_task)
+        self.assertFalse(enabled_by_scene_off)
+        self.assertTrue(enabled_by_scene_on)
+
+    def test_external_sync_main_chain_does_not_run_ai_steps(self):
+        """统一数据交付语义后，主链路不再内联执行 AI 提取/翻译/分类/自动化。"""
+        sync_object = TicketBitablePullService.build_bitable_pull_sync_object(
+            record={
+                "record_id": "rec_main",
+                "fields": {
+                    "工单号": "T-MAIN",
+                    "描述": "Checkout failed",
+                    "优先级": "P2",
+                    "项目": "海外收银",
+                    "模块": "POS - 支付",
+                    "提单人": "张三",
+                    "创建时间": "2026-06-24 09:59:00",
+                },
+            },
+            config={"sourceSystem": "feishu_bitable_pull"},
+            field_mappings=TicketSyncConfigService.normalize_bitable_field_mappings(
+                [
+                    {"sourceField": "工单号", "targetField": "ticketNo"},
+                    {"sourceField": "描述", "targetField": "description"},
+                    {"sourceField": "优先级", "targetField": "internalPriority"},
+                    {"sourceField": "项目", "targetField": "projectName"},
+                    {"sourceField": "模块", "targetField": "moduleName"},
+                    {"sourceField": "提单人", "targetField": "reporterName"},
+                    {"sourceField": "创建时间", "targetField": "createTime"},
+                ]
+            ),
+        )
         current_user = CurrentUserModel.model_validate(TicketBitablePullService.build_system_current_user_payload())
 
         with (
             patch.object(
                 TicketSyncConfigService,
                 "load_sync_config_sync",
-                return_value={
-                    **TicketSyncConfigService.default_sync_config(),
-                    "autoTranslateOnSync": False,
-                    "externalSyncBitable": {"enabled": False},
-                },
+                return_value=TicketSyncConfigService.default_sync_config(),
             ),
             patch.object(TicketSyncAutomationService, "detect_fields", return_value={}),
             patch.object(
+                TicketLightAiService, "extract_ticket_sync_fields"
+            ) as extract_fields,
+            patch.object(
                 TicketSyncPostProcessService, "translate_sync_description"
             ) as translate_description,
-            patch.object(TicketSyncPayloadService, "build_upsert_payload", return_value=({}, {}, 1)),
+            patch.object(
+                TicketAutoClassificationService, "run_auto_ticket_ai_classification"
+            ) as run_classification,
+            patch.object(TicketSyncAutomationService, "run_sync_automation") as run_automation,
+            patch.object(TicketEmbeddingService, "vectorize_ticket_for_scene") as vectorize,
+            patch.object(
+                TicketSyncPayloadService, "build_upsert_payload", return_value=({}, {}, 1)
+            ),
             patch.object(TicketSyncCommentService, "sync_step_reason_comments", return_value={}),
-            patch.object(
-                TicketAutoClassificationService,
-                "run_auto_ticket_ai_classification",
-                side_effect=lambda _db, ticket, **_kwargs: (ticket, {}),
-            ),
-            patch.object(TicketSyncAutomationService, "run_sync_automation", return_value={}),
-            patch.object(
-                TicketSyncGroupPushService,
-                "finalize_publish_state_after_post_process",
-                side_effect=lambda _db, ticket, **_kwargs: (ticket, {}, None),
-            ),
-            patch.object(TicketSyncDeliveryService, "extract_sync_summary", return_value={}),
-            patch.object(
-                TicketSyncPostProcessService,
-                "resolve_sync_title",
-                return_value=("T-TRANS", {"mode": "raw"}),
-            ),
             patch.object(
                 TicketExternalBitableEmailService,
                 "enrich_person_emails",
                 side_effect=lambda _c, obj, _t: obj,
             ),
-            patch.object(TicketLightAiService, "is_translation_enabled", return_value=True),
-            patch.object(TicketLightAiService, "extract_ticket_sync_fields", return_value=({}, {"skipped": True})),
             patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.get_ticket_by_no_sync", return_value=None),
             patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.add_ticket_sync") as add_ticket,
             patch("modules.ticket.service.sync.ticket_sync_service.TicketDao.add_status_history_sync"),
@@ -2283,8 +2324,8 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             ticket = SimpleNamespace(
                 ticket_id=1,
                 extra_data={},
-                title="T-TRANS",
-                description="已翻译",
+                title="T-MAIN",
+                description="Checkout failed",
                 status="pending",
                 # validate_ticket_version_ids_sync 首行读取 project_id，置空直接短路版本校验
                 project_id=None,
@@ -2293,23 +2334,107 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
             )
             add_ticket.return_value = ticket
             get_ticket_by_id.return_value = ticket
-            translate_description.return_value = (
-                "结账失败",
-                {"translated_text": "结账失败"},
-                "Checkout failed",
-            )
 
             result = TicketSyncService.sync_external_ticket(
                 db=SimpleNamespace(commit=lambda: None, rollback=lambda: None),
                 sync_object=sync_object,
                 current_user=current_user,
                 sync_scene="external_sync",
-                defer_post_process=False,
             )
 
         self.assertTrue(result.is_success)
-        translate_description.assert_called_once()
-        self.assertTrue(translate_description.call_args.kwargs["enabled"])
+        self.assertTrue(result.result.get("syncDeferred"))
+        extract_fields.assert_not_called()
+        translate_description.assert_not_called()
+        run_classification.assert_not_called()
+        run_automation.assert_not_called()
+        vectorize.assert_not_called()
+
+    def test_remote_pull_dispatches_deferred_post_process_after_sync(self):
+        """远端拉取入库成功后应投递延后后处理，与外部推送/主动拉取链路一致。"""
+        item = {
+            "ticketId": 9001,
+            "syncRevision": 3,
+            "ticketNo": "REMOTE-001",
+            "title": "远端工单",
+            "description": "远端工单描述",
+            "updateTime": "2026-10-16 10:00:00",
+        }
+        remote_sync = {
+            "enabled": True,
+            "pullUrl": "https://remote.example.test/pull",
+            "ackUrl": "https://remote.example.test/ack",
+            "consumer": "intranet",
+            "credentialBindingId": "cred-1",
+            "limit": 50,
+            "timeoutSec": 30,
+        }
+        pull_response = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"code": 200, "data": {"items": [item], "batchId": "b1"}},
+        )
+        ack_response = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"code": 200, "data": None},
+        )
+
+        def fake_http_get(url, **_kwargs):
+            return pull_response
+
+        def fake_http_post(url, **_kwargs):
+            return ack_response
+
+        sync_result = SimpleNamespace(
+            is_success=True,
+            message="外部工单同步成功（AI与自动化已转后台处理）",
+            result={"ticketId": 1},
+        )
+
+        with (
+            patch.object(
+                TicketSyncConfigService,
+                "load_sync_config_sync",
+                return_value={"remoteSync": remote_sync},
+            ),
+            patch.object(
+                TicketSyncConfigService, "default_remote_sync_config", return_value={}
+            ),
+            patch.object(
+                TicketRemoteSyncService, "build_request_headers", return_value={}
+            ),
+            patch("modules.ticket.service.sync.ticket_remote_sync_service.httpx.get", side_effect=fake_http_get),
+            patch("modules.ticket.service.sync.ticket_remote_sync_service.httpx.post", side_effect=fake_http_post),
+            patch.object(
+                TicketRemoteSyncService, "build_upsert_model", return_value=SimpleNamespace(
+                    ticket_no="REMOTE-001",
+                    source=SimpleNamespace(pushed_at="2026-10-16 10:00:00"),
+                    model_dump=lambda: {"ticketNo": "REMOTE-001"},
+                )
+            ),
+            patch(
+                "modules.ticket.service.sync.ticket_remote_sync_service.TicketDao.get_ticket_by_no_sync",
+                return_value=None,
+            ),
+            patch.object(
+                TicketRemoteSyncService, "should_apply_remote_sync_item", return_value=(True, "remote_revision_newer")
+            ),
+            patch(
+                "modules.ticket.service.sync.ticket_remote_sync_service.TicketSyncService.sync_external_ticket",
+                return_value=sync_result,
+            ) as sync_handler,
+            patch.object(
+                TicketSyncPostProcessService,
+                "dispatch_deferred_sync_post_process_task",
+                return_value={"mode": TicketSyncPostProcessService.CELERY_DISPATCH_MODE},
+            ) as dispatch_deferred,
+        ):
+            summary = TicketRemoteSyncService.sync_remote_pending_tickets(db=SimpleNamespace(), current_user=None)
+
+        sync_handler.assert_called_once()
+        dispatch_deferred.assert_called_once()
+        self.assertEqual(dispatch_deferred.call_args.args[2], "remote_pull")
+        self.assertEqual(summary["syncedCount"], 1)
+        self.assertEqual(summary["ackedCount"], 1)
 
     def test_system_current_user_payload_matches_current_user_model(self):
         """后台系统用户载荷应满足 CurrentUserModel 校验，避免 Celery 反序列化失败。"""

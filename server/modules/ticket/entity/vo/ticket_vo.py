@@ -826,6 +826,32 @@ class TicketSyncPersonReminderRunModel(BaseModel):
         return self
 
 
+class TicketSyncVersionRegistrationCheckRunModel(BaseModel):
+    """
+    工单版本登记对账手动执行请求模型。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    dry_run: bool = Field(default=False, description="试运行：只对比不发送消息，返回缺失明细")
+    override_registered_ticket_nos: list[str] | None = Field(
+        default=None,
+        description="覆盖已登记工单号集合（联调用）；传空列表表示表格无登记",
+    )
+
+    @model_validator(mode="after")
+    def validate_run_request(self):
+        """
+        校验执行请求参数。
+        :return: 当前模型。
+        """
+        if self.override_registered_ticket_nos is not None:
+            self.override_registered_ticket_nos = [
+                str(item or "").strip() for item in self.override_registered_ticket_nos if str(item or "").strip()
+            ]
+        return self
+
+
 class TicketSyncGroupPushSendModel(BaseModel):
     """
     按工单号手动发送群消息请求模型。

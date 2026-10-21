@@ -137,6 +137,10 @@ export function normalizeStepParams(actionType, params, stepName = '') {
   if (actionType === 'fill') {
     return { value: data.value ?? '', thinkTimeMs };
   }
+  if (actionType === 'type_text') {
+    // 逐键输入文本：text 为运行时插值主参数，value 作为兼容别名
+    return { text: data.text ?? data.value ?? '', thinkTimeMs };
+  }
   if (actionType === 'upload_file') {
     const resourceIds = Array.isArray(data.resourceIds)
       ? data.resourceIds
@@ -246,6 +250,9 @@ export function summarizeStepParams(step) {
   }
   if (step.actionType === 'press') {
     return appendThinkTime(step.params?.key || '-');
+  }
+  if (step.actionType === 'type_text') {
+    return appendThinkTime(step.params?.text || step.params?.value || '-');
   }
   if (step.actionType === 'select_option') {
     const valuesText =

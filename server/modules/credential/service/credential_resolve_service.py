@@ -61,6 +61,30 @@ class CredentialResolveService:
         return headers
 
     @classmethod
+    def resolve_playwright_storage_state_sync(
+        cls,
+        db: Session,
+        binding_id: int | str,
+        target_url: str | None = None,
+        *,
+        allow_empty_state: bool = False,
+    ) -> dict[str, Any]:
+        """同步链路变体：按绑定读取 Playwright storageState，语义与异步版一致。"""
+        binding, credential, secret = cls._resolve_binding_secret_sync(db, binding_id, "browser")
+        if binding.projection_type != "playwright_storage":
+            raise ValueError("凭证绑定未配置为浏览器 storageState 投影")
+        cls._assert_target_allowed_sync(db, binding, credential, target_url or binding.target_url)
+        storage_state = secret.get("storageState") or secret.get("storage_state")
+        if not isinstance(storage_state, dict):
+            if allow_empty_state:
+                logger.info(
+                    f"浏览器凭证暂无 storageState，按空状态继续（手动登录链路）: binding_id={binding.binding_id}"
+                )
+                return {}
+            raise ValueError("浏览器凭证未配置 storageState")
+        return storage_state
+
+    @classmethod
     def _resolve_binding_secret_sync(cls, db: Session, binding_id: int | str, channel: str):
         """同步链路变体：读取有效绑定与凭证（阶段6删除）。"""
         try:
@@ -104,7 +128,7 @@ class CredentialResolveService:
     @classmethod
     async def resolve_playwright_storage_state(
         cls,
-        db: AsyncSession,
+        db: AsyncSession | Session,
         binding_id: int | str,
         target_url: str | None = None,
         *,
@@ -112,9 +136,17 @@ class CredentialResolveService:
     ) -> dict[str, Any]:
         """按绑定读取 Playwright storageState，普通 Web 执行仅读取且不回写。
 
+        会话类型自适应：db 是 AsyncSession 时走异步 DAO，是同步 Session 时走同步 DAO。
+        Web 录制启动链路注入的是同步 Session（Depends(get_db)），此前固定走异步 DAO
+        会对同步 Session 的 ChunkedIteratorResult 做 await 而报错。
+
         :param allow_empty_state: 为 True 时凭证未配置 storageState 不再报错，
             返回空 dict；用于手动登录链路（凭证可能尚未产生浏览器状态）。
         """
+        if not isinstance(db, AsyncSession):
+            return cls.resolve_playwright_storage_state_sync(
+                db, binding_id, target_url, allow_empty_state=allow_empty_state
+            )
         binding, credential, secret = await cls._resolve_binding_secret(db, binding_id, "browser")
         if binding.projection_type != "playwright_storage":
             raise ValueError("凭证绑定未配置为浏览器 storageState 投影")

@@ -551,6 +551,7 @@ const recordingManager = useRecordingManager({
     createCredentialFromWebRecording,
     deleteWebRecordingStep,
     webCredentialBindingOptions,
+    refreshRunTab,
 });
 
 const {

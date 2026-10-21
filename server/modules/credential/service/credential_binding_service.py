@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_admin.entity.vo.common_vo import CrudResponseModel
 from module_admin.entity.vo.user_vo import CurrentUserModel
-from modules.credential.dao.credential_dao import CredentialDao
+from modules.credential.dao.credential_dao import CredentialDao, commit_session, rollback_session
 from modules.credential.entity.vo.credential_vo import (
     CredentialBindingModel,
     CredentialBindingSaveModel,
@@ -65,10 +65,10 @@ class CredentialBindingService:
                     "update_time": now,
                 },
             )
-            await db.commit()
+            await commit_session(db)
             return CrudResponseModel(is_success=True, message="新增成功", result={"bindingId": str(row.binding_id)})
         except Exception:
-            await db.rollback()
+            await rollback_session(db)
             raise
 
     @classmethod

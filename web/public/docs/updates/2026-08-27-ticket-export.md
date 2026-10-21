@@ -39,8 +39,8 @@
 - 状态字段自动映射为中文（如 `pending` → `待受理`）。
 
 ## 相关文档
-- [工单列表导出使用说明](./ticket/ticket-list-export.md)
-- [问题实例关联工单导出使用说明](./ticket/issue-ticket-export.md)
+- [工单列表导出使用说明](../ticket/ticket-list-export.md)
+- [问题实例关联工单导出使用说明](../ticket/issue-ticket-export.md)
 
 ## 2026-08-27 导出异常修复
 

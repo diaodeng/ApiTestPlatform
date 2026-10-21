@@ -139,8 +139,9 @@ class TicketStoreSyncService:
                 fields = cls._map_row_fields(row, target.column_mapping)
                 store = store_config_row_util.build_store_config_entity(fields, now, environment=target.environment)
                 match_key = store_config_row_util.build_store_config_match_key(store)
-                if not any(match_key):
-                    raise ValueError("vender_no/org_no/sap_org_no 映射结果均为空，无法落入唯一键")
+                # 四元组每一项都必须非空（与 Excel 导入一致）；any 会因 environment 恒非空而恒真，校验形同虚设。
+                if not all(match_key):
+                    raise ValueError("环境/vender_no/org_no/sap_org_no 均为必填，去重键不允许存在空值")
                 seen_keys.add(match_key)
                 existing = existing_store_map.get(match_key)
                 if existing:
