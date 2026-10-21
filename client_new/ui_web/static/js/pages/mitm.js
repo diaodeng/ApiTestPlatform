@@ -21,6 +21,7 @@ const session = {
   breakpointPattern: "", // 断点关键字输入框的本地草稿（未保存前切页不丢）；实际生效值以 config.breakpoint_pattern 为准
   collapsedCards: {}, // 详情区分区卡片折叠状态记忆（卡片 key → 是否折叠；未记录的 key 使用卡片默认值）
   searchKeywords: {}, // Body 卡搜索关键字记忆（"request"|"response" → 关键字；放大弹窗与主界面共用）
+  liveRefresh: true,  // 实时刷新开关：true=新流量即时上屏；false=只入内存，顶栏累计待显示数
 };
 
 // 当前页面实例的渲染函数引用（页面挂载期间有效，供常驻订阅刷新显示）。
@@ -32,6 +33,15 @@ const renderRef = { renderFlows: null, renderDetail: null };
 // 事件先入 dirty 标记，用 requestAnimationFrame 合并到下一帧只刷一次；
 // 页面未挂载时仅标记不渲染（切回时 mount 处会主动刷一次）。
 const flowRenderState = { dirty: false, frame: 0 };
+
+// 实时刷新开关关闭期间的待显示计数：新流量只入 session.flows 不渲染，
+// 恢复（勾选开关/点击计数 chip）时一次性刷新，期间累计的数量在此展示。
+const liveState = { pendingCount: 0 };
+
+// 详情渲染调度状态（模块级）：scheduleDetailRender 被常驻 Bus 订阅引用，
+// 状态放页面内会因 let 暂时性死区在事件早到时报 ReferenceError。
+const detailScheduleState = { frame: 0 };
+const detailLightState = { pending: false };
 
 /** 请求一次列表重绘：同一帧内的多次事件合并为一次 renderFlows */
 function scheduleFlowRender() {
@@ -54,11 +64,22 @@ function bindPersistentBusOnce() {
   /** 单条流量入列表 + 触发节流渲染（new 与 update 共用） */
   const applyFlowItem = (item) => {
     const idx = session.flows.findIndex((f) => f.id === item.id);
-    if (idx >= 0) session.flows[idx] = item;
-    else session.flows.push(item);
-    const limit = session.config?.flow_record_limit || FLOW_LIMIT_DEFAULT;
-    if (session.flows.length > limit) session.flows.splice(0, session.flows.length - limit);
-    scheduleFlowRender();
+    if (idx >= 0) {
+      // 已存在的流量（update）：始终更新数据但不强制重绘——实时开关关闭时
+      // 更新多为"响应到达"，列表行内容（状态/大小）会在恢复时一并刷新
+      session.flows[idx] = item;
+    } else {
+      session.flows.push(item);
+      const limit = session.config?.flow_record_limit || FLOW_LIMIT_DEFAULT;
+      if (session.flows.length > limit) session.flows.splice(0, session.flows.length - limit);
+    }
+    if (session.liveRefresh) {
+      scheduleFlowRender();
+    } else if (idx < 0) {
+      // 实时开关关闭：新流量不渲染，累计待显示数（详情区照常更新选中项）
+      liveState.pendingCount += 1;
+      renderRef.renderPendingCount?.();
+    }
   };
   // 后端按 50ms 窗口批量推送（mitm_flow_batch，items 为事件数组）：
   // 每窗口一次 evaluate_js，避免高频抓包时 evaluate_js 洪流灌满 WebView2 UI
@@ -70,8 +91,10 @@ function bindPersistentBusOnce() {
       applyFlowItem(entry.item);
       if (entry.item.id === session.selectedId) selectedUpdated = true;
     }
-    // 批内只要包含选中流量的更新就重绘一次详情（等价于原单条语义的合并）
-    if (selectedUpdated) renderRef.renderDetail?.();
+    // 批内只要包含选中流量的更新就重绘一次详情（等价于原单条语义的合并）；
+    // 走 rAF 调度 + 降载渲染（Body 纯文本），UI 线程不出现大渲染任务。
+    // 经 renderRef 间接调用：常驻订阅（模块级）无法直接引用页面内函数
+    if (selectedUpdated) renderRef.scheduleDetailRender?.(true);
   });
   // 兼容：旧后端/直连场景的单条事件仍可用
   Bus.on("mitm_flow_new", (p) => applyFlowItem(p.item));
@@ -79,7 +102,7 @@ function bindPersistentBusOnce() {
     applyFlowItem(p.item);
     // 只有被更新的正是当前选中的那条流量时才重绘详情区（如选中请求刚拿到响应）；
     // 其他流量的更新只刷列表，避免抓包活跃时详情区被无关流量反复重建、滚动位置归零。
-    if (p.item.id === session.selectedId) renderRef.renderDetail?.();
+    if (p.item.id === session.selectedId) renderRef.scheduleDetailRender?.(true);
   });
 }
 
@@ -102,6 +125,8 @@ export function mitmPage(mount) {
   const stateChip = el("span", { class: "chip", text: "已停止" });
   const modeChip = el("span", { class: "chip", text: "模式: -" });
   const countChip = el("span", { class: "chip badge-flow-count", text: "记录 0 条" });
+  // 实时刷新开关关闭期间的待显示计数：点击恢复实时刷新并一次性渲染积压流量
+  const pendingChip = el("span", { class: "chip warn", text: "", style: "display:none", title: "实时刷新已暂停，点击加载这些新流量并恢复实时刷新" });
   const certLabel = el("span", { class: "muted small", text: "证书状态：-" });
   const webUrlLabel = el("a", { class: "muted small mono", text: "", href: "#", style: "display:none" });
 
@@ -113,6 +138,35 @@ export function mitmPage(mount) {
   const btnSettings = el("button", { class: "btn", text: "设置" });
   const btnInstallCert = el("button", { class: "btn small", text: "安装当前用户证书" });
   const filterInput = textInput(session.filter, { placeholder: "按 URL 过滤", style: "width:200px" });
+
+  // ===== 实时刷新开关 =====
+  // 高频抓包时暂停列表实时更新：新流量只入内存，顶栏显示"+N 待显示"，
+  // 点击 chip 或重新勾选一次性渲染积压流量。看包分析时暂停后界面完全静止，
+  // 点击 100% 可靠——Charles/Fiddler 暂停按钮的标准做法。
+  const liveToggle = checkbox("实时刷新", session.liveRefresh !== false);
+  liveToggle.title = "关闭后新流量只在后台记录，不再刷新列表（点击右侧「+N 待显示」恢复）；看包分析时建议关闭，避免高频刷新影响操作";
+  liveToggle.addEventListener("change", () => {
+    session.liveRefresh = liveToggle.querySelector("input").checked;
+    if (session.liveRefresh) resumeLiveRefresh();
+  });
+  pendingChip.addEventListener("click", () => {
+    liveToggle.querySelector("input").checked = true;
+    session.liveRefresh = true;
+    resumeLiveRefresh();
+  });
+  /** 恢复实时刷新：一次性渲染积压流量并复位待显示计数 */
+  function resumeLiveRefresh() {
+    liveState.pendingCount = 0;
+    renderRef.renderPendingCount?.();
+    scheduleFlowRender();
+  }
+  /** 刷新待显示计数 chip 的文案与显隐（开关关闭且有待显示流量时显示） */
+  function renderPendingCount() {
+    const show = !session.liveRefresh && liveState.pendingCount > 0;
+    pendingChip.style.display = show ? "" : "none";
+    pendingChip.textContent = `+${liveState.pendingCount} 待显示`;
+  }
+  renderRef.renderPendingCount = renderPendingCount;
 
   // ===== 断点拦截快捷开关（从设置弹窗外移到工具栏，变更即存即生效）=====
   // 断点配置不在后端重启敏感字段中，保存后走 update 命令即时生效，无需重启代理。
@@ -220,9 +274,9 @@ export function mitmPage(mount) {
   mount.append(
     el("div", { class: "toolbar" },
       el("span", { text: "mitmproxy", style: "font-weight:600;font-size:15px" }),
-      stateChip, modeChip, countChip,
+      stateChip, modeChip, countChip, pendingChip,
       el("div", { style: "flex:1" }),
-      breakpointToggle, breakpointPatternInput, filterInput,
+      liveToggle, breakpointToggle, breakpointPatternInput, filterInput,
       btnStart, btnStop, btnClear, btnToggleDetail, btnOpenWeb, btnSettings),
     el("div", { class: "toolbar" },
       certLabel, btnInstallCert, webUrlLabel),
@@ -321,6 +375,7 @@ export function mitmPage(mount) {
   const dash = (v) => (v === null || v === undefined || v === "" ? "-" : v);
   renderRef.renderFlows = renderFlows;
   renderRef.renderDetail = renderDetail;
+  renderRef.scheduleDetailRender = scheduleDetailRender;
   bindPersistentBusOnce();
   // 恢复显示历史流量与选中项详情（切页保留数据）
   renderFlows();
@@ -415,9 +470,12 @@ export function mitmPage(mount) {
    * - JSON 格式化切换（formatKey 提供时）与主界面 bodyFormat 共用记忆；
    * - 搜索关键字按 formatKey（request/response）或卡片标题记忆在 session.searchKeywords，
    *   切页 / 重绘不丢；命中处 mark 高亮，ENTER/上下按钮循环跳转（当前命中加深底色）；
-   * - 展示文本超过 SYNTAX_MAX_CHARS 时放弃着色仅保留搜索（分段渲染防卡顿降级）。
+   * - 展示文本超过 SYNTAX_MAX_CHARS 时放弃着色仅保留搜索（分段渲染防卡顿降级）；
+   * - lightRender=true 时跳过分段着色直接纯文本展示（流量自动刷新触发的重绘用，
+   *   避免 UI 线程在事件风暴中反复执行 tokenize+几千个 span 的同步大任务导致
+   *   输入事件被丢弃——点击失效的残余根因；用户主动点击行后再以完整模式渲染）。
    * @param {string} rawText 原始完整文本（未截断）
-   * @param {object} opts {formatKey?, contentType?, inline?} inline=true 为主界面卡（截断展示）
+   * @param {object} opts {formatKey?, contentType?, inline?, lightRender?} inline=true 为主界面卡（截断展示）
    * @returns {{node: HTMLElement, getCopyText: Function}} node 为 pre 元素；getCopyText 返回当前应复制的文本
    */
   function createBodyViewer(rawText, opts = {}) {
@@ -426,7 +484,7 @@ export function mitmPage(mount) {
     const isInline = opts.inline === true;
     const display = isInline ? text.slice(0, 20000) : text;
     const keyword = session.searchKeywords[opts.formatKey || ""] || "";
-    const state = { keyword, positions: [], current: -1 };
+    const state = { keyword, positions: [], current: -1, light: opts.lightRender === true };
 
     const pre = el("pre", { class: "detail-body" + (isInline ? "" : " zoom-body") });
 
@@ -443,7 +501,9 @@ export function mitmPage(mount) {
           content = `JSON 格式化失败: ${e.message}\n\n原始内容:\n${display}`;
         }
       }
-      const lang = content.length <= SYNTAX_MAX_CHARS ? detectSyntaxLang(opts.contentType || "", content) : "";
+      // 轻量渲染（流量自动刷新触发的重绘）：纯文本单节点，UI 线程开销最小；
+      // 用户点击行 / 切 tab / 切格式的重绘走完整模式
+      const lang = (!state.light && content.length <= SYNTAX_MAX_CHARS) ? detectSyntaxLang(opts.contentType || "", content) : "";
       const kw = state.keyword.trim();
       const segments = buildSegments(content, lang, kw);
       // 命中过多时（超过 MATCH_RENDER_LIMIT）退化为不着色仅首个高亮，避免海量 mark 节点
@@ -554,11 +614,13 @@ export function mitmPage(mount) {
     let viewer = null;
     let pre;
     if (opts.bodyViewer && has) {
-      // Body 卡（有内容）：语法着色 + 搜索查看器；空内容走下方普通展示「（空）」
+      // Body 卡（有内容）：语法着色 + 搜索查看器；空内容走下方普通展示「（空）」。
+      // lightRender 由 renderDetail 按触发来源传入（流量自动刷新=true 降载）
       viewer = createBodyViewer(text, {
         formatKey: opts.formatKey,
         contentType: opts.contentType,
         inline: true,
+        lightRender: opts.lightRender === true,
       });
       pre = viewer.node;
     } else {
@@ -762,7 +824,35 @@ export function mitmPage(mount) {
   btnCopyResponse.addEventListener("click", () => { const f = getSelected(); if (f) copyText(buildResponseText(f)); });
   btnCopyCurl.addEventListener("click", () => { const f = getSelected(); if (f) copyText(buildCurl(f)); });
 
+  // ===== 详情渲染调度 =====
+  // detailLight：当前待执行/已执行的详情渲染是否为"流量自动刷新触发"的降载渲染。
+  // 用户主动操作（点击行/切tab/切格式/切编码）置 false 完整渲染（含语法着色）；
+  // 流量自动刷新置 true：Body 卡跳过 tokenize 纯文本展示，UI 线程不再出现
+  // 几十毫秒级的同步分段渲染任务——这类任务是高频抓包时输入事件被丢弃、
+  // "点击无反应需要重新点击"的残余根因。
+  /**
+   * 请求一次详情重绘（rAF 合并：同帧内多次请求只渲染一次）。
+   * @param {boolean} light true=流量自动刷新触发的降载渲染；false=用户主动操作完整渲染。
+   *   合并时取两者中更"完整"的（一次 light + 一次完整 = 完整）。
+   * 状态存模块级 detailScheduleState/detailLightState：本函数被常驻 Bus 订阅引用，
+   * 订阅注册早于页面内 let 声明的执行，放页面内会因暂时性死区报 ReferenceError。
+   */
+  function scheduleDetailRender(light) {
+    detailLightState.pending = detailLightState.pending ? (detailLightState.pending && light) : light;
+    if (detailScheduleState.frame) return;
+    detailScheduleState.frame = requestAnimationFrame(() => {
+      detailScheduleState.frame = 0;
+      if (!detailLightState.pending) return;
+      detailLightState.pending = false;
+      renderDetail();
+    });
+  }
+
   function renderDetail() {
+    // 渲染期间给 textCard 透传降载标记；渲染完成后复位（下次调用重新判定）。
+    // 主动同步调用（点击行/切tab等）未经过 scheduleDetailRender，pending 恒 false → 完整渲染
+    const lightRender = detailLightState.pending;
+    detailLightState.pending = false;
     // 重绘前记录滚动位置：detailBody 是 overflow:auto 的滚动容器，子元素整体重建后
     // scrollTop 必然归零；选中流量自身收到更新（如响应到达）需要重绘时，把位置还原，
     // 用户正在阅读的内容不跳变。换选中行 / 换 tab 时不继承旧位置。
@@ -822,6 +912,7 @@ export function mitmPage(mount) {
         textCard("Headers", f.request_headers, { cardKey: "request:headers", defaultCollapsed: true }),
         textCard("Body", f.request_body, {
           cardKey: "request:body",
+          lightRender,
           formatKey: "request",
           bodyViewer: true,
           contentType: f.request_content_type,
@@ -843,6 +934,7 @@ export function mitmPage(mount) {
         textCard("Headers", f.response_headers, { cardKey: "response:headers", defaultCollapsed: true }),
         textCard("Body", f.response_body, {
           cardKey: "response:body",
+          lightRender,
           formatKey: "response",
           bodyViewer: true,
           contentType: f.response_content_type,
@@ -1218,6 +1310,8 @@ export function mitmPage(mount) {
       unsubs.forEach((u) => u());
       renderRef.renderFlows = null;
       renderRef.renderDetail = null;
+      renderRef.scheduleDetailRender = null;
+      renderRef.renderPendingCount = null;
       observer.disconnect();
     }
   });

@@ -544,6 +544,43 @@ assert.ok(selRow, '场景12a: 高频事件中点击后选中生效（存在 sele
 // 风暴 emit 同步发生但渲染在下一帧，点击时表中仍是最早一行 flow-1 —— 选中它即验证
   assert.strictEqual(selRow.getAttribute('data-flow-id'), 'flow-1', '场景12b: 选中的是所点行对应流量（flow-1）');
 
+// ---- 场景 13：实时刷新开关——关闭时不渲染列表仅计数，恢复时一次性渲染 ----
+// 找工具栏的实时刷新 checkbox（第一个 checkbox 即实时刷新，断点拦截在后面）
+let liveBox = null;
+// FakeNode 的 textContent 不聚合子节点：checkbox 结构是 label > input + span(文本)，
+// 按「label 内 input + span 文本=实时刷新」识别
+(function walk(n) {
+  if (liveBox) return;
+  if (n.tagName === 'LABEL' && n.children[0] && n.children[0].tagName === 'INPUT'
+      && n.children[1] && n.children[1].textContent === '实时刷新') { liveBox = n.children[0]; return; }
+  for (const c of n.children) walk(c);
+})(mount);
+assert.ok(liveBox, '场景13: 工具栏存在实时刷新开关');
+
+// 关闭实时刷新（change 事件）
+liveBox.checked = false;
+liveBox.parentNode.dispatch('change'); // change 绑在外层 label（checkbox 返回值），FakeNode 无冒泡手动派发到父层
+const rowsBefore = (function () { let t = null; (function w(n) { if (t) return; if (n.tagName === 'TBODY' && n.children.length) { t = n; return; } for (const c of n.children) w(c); })(mount); return t.children.length; })();
+Bus.emit('mitm_flow_new', { item: pushFlow({ id: 'flow-paused-1', path: '/paused/1' }) });
+Bus.emit('mitm_flow_new', { item: pushFlow({ id: 'flow-paused-2', path: '/paused/2' }) });
+await flushRender();
+const rowsAfter = (function () { let t = null; (function w(n) { if (t) return; if (n.tagName === 'TBODY' && n.children.length) { t = n; return; } for (const c of n.children) w(c); })(mount); return t.children.length; })();
+assert.strictEqual(rowsAfter, rowsBefore, '场景13a: 暂停期间新流量不上屏（行数不变）');
+// 待显示 chip 显示 +2
+let pendingChipNode = null;
+(function walk(n) { if (pendingChipNode) return; if (String(n.className || '').includes('chip') && String(n.textContent || '').includes('待显示')) { pendingChipNode = n; return; } for (const c of n.children) walk(c); })(mount);
+assert.ok(pendingChipNode && pendingChipNode.textContent.includes('+2'), '场景13b: 待显示计数显示 +2');
+
+// 恢复实时刷新：勾选开关 → 一次性渲染积压流量
+liveBox.checked = true;
+liveBox.parentNode.dispatch('change');
+await flushRender();
+const rowsRestored = (function () { let t = null; (function w(n) { if (t) return; if (n.tagName === 'TBODY' && n.children.length) { t = n; return; } for (const c of n.children) w(c); })(mount); return t.children.length; })();
+assert.strictEqual(rowsRestored, rowsBefore + 2, '场景13c: 恢复后积压流量一次性上屏');
+let chipAfter = null;
+(function walk(n) { if (chipAfter) return; if (String(n.className || '').includes('chip') && String(n.textContent || '').includes('待显示')) { chipAfter = n; return; } for (const c of n.children) walk(c); })(mount);
+assert.ok(!chipAfter || chipAfter.style.display === 'none' || !String(chipAfter.textContent || '').includes('+'), '场景13d: 恢复后待显示计数隐藏');
+
 console.log("ALL PASS");
 console.log(" - 场景1 非选中流量 update：详情内容未变化 ✔");
 console.log(" - 场景2a 切换响应 tab：滚动回到顶部 ✔");
@@ -558,3 +595,4 @@ console.log(" - 场景9 Body 卡内搜索：mark 高亮 + 1/1 计数 + 循环跳
 console.log(" - 场景10 JSON Body 语法着色：tok-key/tok-number + 内容无损 ✔");
 console.log(" - 场景11 inline截断下JSON格式化：完整原文解析不报Unterminated string + 格式化结果着色 ✔");
 console.log(" - 场景12 高频流量事件中行点击仍生效（tbody委托+rAF节流合并） ✔");
+console.log(" - 场景13 实时刷新开关：暂停不渲染仅计数、恢复一次性上屏 ✔");
