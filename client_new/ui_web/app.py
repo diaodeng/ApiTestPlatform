@@ -66,6 +66,15 @@ def run_app() -> int:
     except Exception as e:
         logger.warning(f"启动自动连接调度失败（不影响主功能）: {e}")
 
+    # 开机自启路径自愈：用户挪动安装目录后 Run 键残留旧路径会导致开机启动失败，
+    # 启动时比对重写（仅打包态生效，失败只记日志不影响主功能）
+    try:
+        from utils.auto_start import repair_auto_start_path_if_needed
+
+        repair_auto_start_path_if_needed()
+    except Exception as e:
+        logger.warning(f"开机自启路径自愈调度失败（不影响主功能）: {e}")
+
     window = webview.create_window(
         "QTRClient",
         str(entry),

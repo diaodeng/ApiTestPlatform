@@ -13,11 +13,50 @@ export function aboutPage(mount) {
     text: "更新过程中不要离开当前页面。支持单文件 exe、portable zip 和连续分片文件更新，分片建议使用 .001、.002 这类命名。",
   });
 
+  // ===== 开机自启 =====
+  // 开关状态以注册表 Run 键为事实源（后端 get_auto_start），源码态返回
+  // supported=false，隐藏开关只留提示，避免用户打开一个必然失败的选项。
+  const autoStartCheck = checkbox("开机自启", false, null);
+  const autoStartTip = el("span", { class: "muted", text: "" });
+  autoStartCheck.querySelector("input").addEventListener("change", async (e) => {
+    const target = e.target;
+    const enable = target.checked;
+    target.disabled = true;
+    const res = await call("app", "set_auto_start", enable);
+    target.disabled = false;
+    if (!res.ok) {
+      // 失败回滚勾选状态，保持与注册表实际状态一致
+      target.checked = !enable;
+      toast(res.message || "设置失败", "error");
+      autoStartTip.textContent = res.message || "";
+      return;
+    }
+    toast(res.message || "已保存", "success", 1200);
+    autoStartTip.textContent = "";
+  });
+
+  (async function initAutoStart() {
+    const res = await call("app", "get_auto_start");
+    if (!res.ok) {
+      autoStartTip.textContent = res.message || "开机自启状态查询失败";
+      autoStartCheck.querySelector("input").disabled = true;
+      return;
+    }
+    if (!res.supported) {
+      // 源码运行态：隐藏开关，提示仅在打包后可用
+      autoStartCheck.style.display = "none";
+      autoStartTip.textContent = "源码运行态不支持开机自启（打包后可用）";
+      return;
+    }
+    autoStartCheck.querySelector("input").checked = !!res.enabled;
+  })();
+
   mount.append(
     el("div", { class: "toolbar" },
       el("span", { text: "QTRClient 客户端", style: "font-weight:600;font-size:15px" }),
       versionTip, checkBtn, updateBtn, forceCheck,
       el("label", { text: "下载进度" }), progressLabel),
+    el("div", { class: "toolbar" }, autoStartCheck, autoStartTip),
     tips,
     infoPre
   );
