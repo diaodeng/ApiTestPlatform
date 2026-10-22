@@ -39,7 +39,8 @@ const CATEGORY_RULES = [
 // 特例：文件名精确（去掉 .md 后）命中则直接归类，优先级高于 CATEGORY_RULES，
 // 处理通用词（resource 等）在文件名上产生歧义归类的情况
 const FILE_NAME_OVERRIDES = {
-    'configuration-task-resource': '配置说明'
+    'configuration-task-resource': '配置说明',
+    'configuration-task-step-fragment': '配置说明'
 }
 
 const CATEGORY_ORDER = [

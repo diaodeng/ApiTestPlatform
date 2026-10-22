@@ -246,3 +246,54 @@ export function commitResourceTransfer(resourceId, transferId, data) {
 export function listAgentUploadFiles(query) {
   return silent({ url: '/configuration-tasks/agent-upload-files', method: 'get', params: query })
 }
+
+// ---------- 步骤片段 ----------
+
+export function listStepFragments(query = {}) {
+  return silent({ url: '/configuration-tasks/fragments', method: 'get', params: query })
+}
+
+export function getStepFragment(fragmentId) {
+  return silent({ url: `/configuration-tasks/fragments/${fragmentId}`, method: 'get' })
+}
+
+export function addStepFragment(data) {
+  return silent({ url: '/configuration-tasks/fragments', method: 'post', data })
+}
+
+export function updateStepFragment(fragmentId, data) {
+  return silent({ url: `/configuration-tasks/fragments/${fragmentId}`, method: 'put', data })
+}
+
+export function deleteStepFragment(fragmentId) {
+  return silent({ url: `/configuration-tasks/fragments/${fragmentId}`, method: 'delete' })
+}
+
+export function listStepFragmentCategories() {
+  return silent({ url: '/configuration-tasks/fragments/categories', method: 'get' })
+}
+
+// 从版本沉淀片段：指定阶段（优先）或一组 stepIds 作为沉淀范围。
+export function createStepFragmentFromVersion(data) {
+  return silent({ url: '/configuration-tasks/fragments/from-version', method: 'post', data })
+}
+
+// 版本的片段引用状态（编辑器同步提示数据源）。
+export function listVersionFragmentRefs(versionId) {
+  return silent({ url: `/configuration-tasks/versions/${versionId}/fragment-refs`, method: 'get' })
+}
+
+// 把片段插入为草稿版本新阶段（步骤展开追加到版本末尾）。
+export function insertFragmentRef(versionId, data) {
+  return silent({ url: `/configuration-tasks/versions/${versionId}/fragment-refs/insert`, method: 'post', data })
+}
+
+// 把引用阶段步骤刷新为片段当前内容（显式同步）。
+export function refreshFragmentRef(versionId, stageKey, data = {}) {
+  return silent({ url: `/configuration-tasks/versions/${versionId}/fragment-refs/${stageKey}/refresh`, method: 'post', data })
+}
+
+// 解除片段引用：阶段降级为普通阶段，步骤原样保留。
+export function detachFragmentRef(versionId, stageKey) {
+  return silent({ url: `/configuration-tasks/versions/${versionId}/fragment-refs/${stageKey}/detach`, method: 'post' })
+}

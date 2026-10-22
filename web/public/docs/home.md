@@ -36,6 +36,7 @@
 
 - [配置任务管理](configuration-task.md)——配置任务的录制、版本、阶段与运行。
 - [配置任务资源与 Agent 传输](configuration-task-resource.md)——Agent 本地资源管理与产物传输。
+- [步骤片段](configuration-task-step-fragment.md)——跨任务复用的阶段级步骤模板：沉淀、插入引用、显式刷新与解除引用。
 
 ### AI 与智能配置
 

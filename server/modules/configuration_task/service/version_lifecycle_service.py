@@ -101,7 +101,9 @@ class ConfigurationTaskVersionLifecycleService:
                 "update_time": now,
             },
         )
-        # 阶段切分一并复制：stepId 未变，step_ids_json 可直接沿用原值。
+        # 阶段切分一并复制：stepId 未变，step_ids_json 可直接沿用原值；
+        # 片段引用列一并复制——复制件与源版本解耦，但"该阶段来自片段 X"的
+        # 溯源与后续刷新能力应该保留（副本仍是草稿，可继续刷新/解除引用）。
         stage_rows = await ConfigurationTaskStageDao.list_version_stages(db, version_id)
         if stage_rows:
             await ConfigurationTaskStageDao.replace_version_stages(
@@ -117,6 +119,9 @@ class ConfigurationTaskVersionLifecycleService:
                         "step_range_json": stage.step_range_json,
                         "step_ids_json": stage.step_ids_json,
                         "evidence_policy_json": stage.evidence_policy_json,
+                        "fragment_id": stage.fragment_id,
+                        "fragment_revision": stage.fragment_revision,
+                        "fragment_variables_json": stage.fragment_variables_json,
                     }
                     for stage in stage_rows
                 ],

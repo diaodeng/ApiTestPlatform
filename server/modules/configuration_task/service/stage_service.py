@@ -204,6 +204,24 @@ class ConfigurationTaskStageService:
                     "create_time": datetime.now(),
                 }
             )
+        # 同 stage_key 重切阶段时保留既有片段引用列（fragment_id/revision/变量覆盖）：
+        # 步骤归属性调整不应丢失"该阶段来自哪个片段"的溯源信息。
+        existing_by_key: dict[str, Any] = {}
+        if not removed_ids:
+            for existing in await ConfigurationTaskStageDao.list_version_stages(db, version.version_id):
+                existing_by_key[str(existing.stage_key)] = existing
+        for row in stage_rows:
+            existing = existing_by_key.get(str(row["stage_key"]))
+            if existing is None:
+                continue
+            old_ids = {str(item) for item in load_json_list(existing.step_ids_json) if item}
+            new_ids = {str(item) for item in load_json_list(row["step_ids_json"]) if item}
+            # 仅当步骤成员未变时才保留引用；成员变化说明用户已重组该阶段内容，
+            # 保留旧引用会让"片段已更新"提示与实际内容脱节。
+            if existing.fragment_id and old_ids == new_ids:
+                row["fragment_id"] = existing.fragment_id
+                row["fragment_revision"] = existing.fragment_revision
+                row["fragment_variables_json"] = existing.fragment_variables_json
         if not covered_indexes:
             return StageServiceResult(False, "阶段未覆盖任何步骤")
 
@@ -466,6 +484,9 @@ class ConfigurationTaskStageService:
             "evidencePolicy": EvidencePolicyModel(**(load_json_object(row.evidence_policy_json) or {})).model_dump(
                 by_alias=True
             ),
+            # 片段引用信息：前端阶段分组头据此渲染"片段"角标与来源片段名。
+            "fragmentId": str(row.fragment_id) if getattr(row, "fragment_id", 0) else "",
+            "fragmentRevision": getattr(row, "fragment_revision", 0) or 0,
         }
 
     # ---------- 运行阶段快照 ----------

@@ -42,6 +42,17 @@ class ConfigurationTaskStage(Base):
     step_range_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]", comment="阶段内步骤索引列表JSON")
     step_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]", comment="阶段内稳定步骤ID列表JSON")
     evidence_policy_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}", comment="阶段取证策略JSON")
+    # 来源片段引用：fragment_id=0 表示普通阶段；记录插入/最近刷新时的 revision，
+    # 与片段当前 revision 比对判断"片段已更新"，由使用者在编辑器显式刷新。
+    fragment_id: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, comment="来源片段ID，0表示普通阶段"
+    )
+    fragment_revision: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, comment="插入/最近刷新时的片段revision"
+    )
+    fragment_variables_json: Mapped[str] = mapped_column(
+        Text, nullable=False, default="{}", comment="片段变量覆盖JSON，空对象表示全部用片段默认值"
+    )
     create_time: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now, comment="创建时间")
 
 
