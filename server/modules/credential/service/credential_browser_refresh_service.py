@@ -16,7 +16,6 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_hrm.enums.enums import AgentResponseEnum
@@ -266,10 +265,13 @@ class CredentialBrowserRefreshService:
 
     @classmethod
     async def _pick_agent_code(cls, db: AsyncSession, credential_id: int) -> str:
-        """选择执行刷新的 Agent：最近成功运行/回写该凭证的 agent_code 优先。
+        """选择执行刷新的 Agent：最近成功运行该凭证的 agent_code 优先，回退在线 Agent。
 
         会话亲和依据：该 Agent 机器的网络出身（IP/WAF 指纹）与凭证会话一致，
         rta-os 网关按客户端出身判定（wiki §1.3），跨机出身未经实测。
+        亲和查不到（该凭证从未跑过任务）时回退第一台在线 Agent
+        （qtr_agent.status=2 在线、del_flag=1 存在），仍查不到返回空串由
+        调用方记 no_agent 跳过。
         """
         binding = await cls._get_primary_binding(db, credential_id)
         if binding:
@@ -281,7 +283,15 @@ class CredentialBrowserRefreshService:
                     return agent_code
             except Exception as exc:  # noqa: BLE001 查亲和记录失败不阻断，走在线兜底
                 logger.debug(f"查询凭证亲和运行记录失败: {exc}")
-        return ""
+        return await cls._pick_online_agent(db)
+
+    @staticmethod
+    async def _pick_online_agent(db: AsyncSession) -> str:
+        """回退选择：第一台在线 Agent（status=2 在线，del_flag=1 存在）。"""
+        from module_hrm.dao.agent_dao import AgentDao
+
+        online_agents = await AgentDao.list_online_agents(db)
+        return str(online_agents[0].agent_code) if online_agents else ""
 
     @classmethod
     async def _record_result(

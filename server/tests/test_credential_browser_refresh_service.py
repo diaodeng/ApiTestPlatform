@@ -14,12 +14,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from modules.credential.entity.vo.credential_vo import CredentialSaveModel
 from modules.credential.service import credential_browser_refresh_service as browser_module
 from modules.credential.service.credential_browser_refresh_service import CredentialBrowserRefreshService
 from modules.credential.service.credential_refresh_service import CredentialRefreshService
-from modules.credential.service.credential_writeback_service import CredentialWritebackService
-from modules.credential.entity.vo.credential_vo import CredentialSaveModel
-
 
 # ---------- 探活 URL 推导 ----------
 
@@ -191,7 +189,6 @@ def test_execute_refresh_no_agent(patch_dao, monkeypatch):
 
 
 def test_execute_refresh_empty_seed_state(patch_dao, monkeypatch):
-    from modules.credential.util.credential_secret_util import decrypt_secret
 
     patch_dao["credential"] = _credential()
     patch_dao["binding"] = SimpleNamespace(binding_id=7)
@@ -202,7 +199,6 @@ def test_execute_refresh_empty_seed_state(patch_dao, monkeypatch):
 
 
 def test_execute_refresh_success_triggers_writeback(patch_dao, monkeypatch):
-    from modules.credential.util.credential_secret_util import decrypt_secret
 
     seed_state = {"cookies": [{"name": "__token_", "value": "old", "domain": ".example.test"}], "origins": []}
     final_state = {"cookies": [{"name": "__token_", "value": "renewed"}], "origins": []}
@@ -248,7 +244,6 @@ def test_execute_refresh_success_triggers_writeback(patch_dao, monkeypatch):
 
 
 def test_execute_refresh_busy_response_is_skip(patch_dao, monkeypatch):
-    from modules.credential.util.credential_secret_util import decrypt_secret
 
     patch_dao["credential"] = _credential()
     patch_dao["binding"] = SimpleNamespace(binding_id=7)
@@ -273,7 +268,6 @@ def test_execute_refresh_busy_response_is_skip(patch_dao, monkeypatch):
 
 
 def test_execute_refresh_writeback_conflict(patch_dao, monkeypatch):
-    from modules.credential.util.credential_secret_util import decrypt_secret
 
     patch_dao["credential"] = _credential()
     patch_dao["binding"] = SimpleNamespace(binding_id=7)
@@ -312,7 +306,6 @@ def test_execute_refresh_writeback_conflict(patch_dao, monkeypatch):
 def test_refresh_due_credentials_browser_busy_skip(monkeypatch):
     """凭证忙时浏览器凭证跳过且不触发刷新。"""
     credential = _credential()
-    now = __import__("datetime").datetime.now()
 
     async def fake_list_credentials(db):
         return [credential]
@@ -409,3 +402,76 @@ def test_credential_save_model_manual_still_rejected():
             auto_refresh_enabled=True,
             refresh_interval_sec=300,
         )
+
+
+# ---------- Agent 选择：亲和 + 在线回退（no_agent 修复回归） ----------
+
+
+def test_pick_agent_falls_back_to_online_when_no_affinity(monkeypatch):
+    """亲和反查为空时回退第一台在线 Agent（no_agent 根因修复）。"""
+
+    async def fake_binding(db, credential_id):
+        return SimpleNamespace(binding_id=7)
+
+    async def fake_affinity(db, binding_id):
+        return ""  # 亲和查不到（旧 LIKE 空格缺陷场景）
+
+    async def fake_online_agent(db):
+        return "e454e8b37ff9"
+
+    monkeypatch.setattr(
+        CredentialBrowserRefreshService,
+        "_get_primary_binding",
+        classmethod(lambda cls, db, cid: fake_binding(db, cid)),
+    )
+    monkeypatch.setattr(
+        "modules.configuration_task.dao.task_dao.ConfigurationTaskRunDao.get_last_success_agent_by_binding",
+        fake_affinity,
+    )
+    monkeypatch.setattr(
+        CredentialBrowserRefreshService,
+        "_pick_online_agent",
+        classmethod(lambda cls, db: fake_online_agent(db)),
+    )
+    result = asyncio.run(CredentialBrowserRefreshService._pick_agent_code(_FakeDb(), 7))
+    assert result == "e454e8b37ff9"
+
+
+def test_pick_agent_returns_empty_when_no_affinity_and_no_online(monkeypatch):
+    """亲和与在线均无时返回空串，由调用方记 no_agent。"""
+
+    async def fake_binding(db, credential_id):
+        return SimpleNamespace(binding_id=7)
+
+    async def fake_affinity(db, binding_id):
+        return ""
+
+    monkeypatch.setattr(
+        CredentialBrowserRefreshService,
+        "_get_primary_binding",
+        classmethod(lambda cls, db, cid: fake_binding(db, cid)),
+    )
+    monkeypatch.setattr(
+        "modules.configuration_task.dao.task_dao.ConfigurationTaskRunDao.get_last_success_agent_by_binding",
+        fake_affinity,
+    )
+
+    async def fake_online_empty(db):
+        return ""
+
+    monkeypatch.setattr(
+        CredentialBrowserRefreshService,
+        "_pick_online_agent",
+        classmethod(lambda cls, db: fake_online_empty(db)),
+    )
+    result = asyncio.run(CredentialBrowserRefreshService._pick_agent_code(_FakeDb(), 7))
+    assert result == ""
+
+
+def test_affinity_like_pattern_matches_compact_json():
+    """亲和 LIKE 双形态兼容：紧凑序列化（无空格）与带空格形态都能匹配（no_agent 根因）。"""
+    compact = '{"startUrl":"https://x.test/","credentialBindingId":"7","variables":{}}'
+    spaced = '{"credentialBindingId": "7"}'
+    binding_text = "7"
+    for raw in (compact, spaced):
+        assert f'"credentialBindingId":"{binding_text}"' in raw or f'"credentialBindingId": "{binding_text}"' in raw

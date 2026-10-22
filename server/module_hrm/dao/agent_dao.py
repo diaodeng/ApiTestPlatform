@@ -1,5 +1,6 @@
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from module_admin.entity.vo.common_vo import DataScopeExpr
 from module_hrm.entity.do.agent_do import QtrAgent
@@ -44,6 +45,32 @@ class AgentDao:
 
         return db.query(QtrAgent).filter(QtrAgent.agent_code == agent_code, QtrAgent.del_flag == 1).first()
 
+
+    @classmethod
+    async def list_online_agents(cls, db: AsyncSession | Session, limit: int = 5):
+        """查询在线 Agent（status=2 在线，del_flag=1 存在），按 agent_code 排序。
+
+        供浏览器凭证自刷新等调度场景做"无亲和记录时"的回退选择；
+        DB status 由心跳维护，可能滞后于真实连接，最终以下发结果为准。
+        :return: 在线 Agent 实体列表（最多 limit 条）
+        """
+        stmt = (
+            select(QtrAgent)
+            .where(QtrAgent.status == 2, QtrAgent.del_flag == 1)
+            .order_by(QtrAgent.agent_code)
+            .limit(limit)
+        )
+        if isinstance(db, AsyncSession):
+            return list((await db.execute(stmt)).scalars().all())
+        return (
+            list(
+                db.query(QtrAgent)
+                .filter(QtrAgent.status == 2, QtrAgent.del_flag == 1)
+                .order_by(QtrAgent.agent_code)
+                .limit(limit)
+                .all()
+            )
+        )
 
     @classmethod
     async def get_agent_by_id_controller(cls, db: AsyncSession, agent_id: int):
