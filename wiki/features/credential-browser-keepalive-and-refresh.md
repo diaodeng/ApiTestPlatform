@@ -81,9 +81,10 @@
 ### 4.1 Agent 选择与下发
 
 - **下发通道复用 `send_message(agent_code, message)`**（module_qtr/service/agent_service.py:49，配置任务 run_case 同款 WebSocket 通道），新命令 `requestType=webui / command=refresh_credential`；
-- **Agent 来源：凭证不再配置 agent，取"最近一次成功回写/解析该凭证的运行所用 agent_code"**（查 configuration_task_run/hrm_web_case_run 最近 SUCCESS 记录），实现会话亲和（该 Agent 机器的 acw_tc/IP 出身与凭证会话一致，实测通过网关判定的出身）；查不到历史运行时 fallback 到在线 Agent 列表（qtr_agent.status=2）首个；均无则记 skip 原因"无可用 Agent"；
+- **⚠️ 进程边界（2026-10-22 实锤）**：「统一凭证刷新」定时任务由 **Celery worker 进程**执行（module_task/celery_tasks.py `_execute_job_function`），而 Agent 的 WS 连接注册表（`agents` dict）是 **web 进程内存数据**——Celery 进程里该注册表永远为空，进程内直发恒报 `WEBSOCKET_NOT_CONNECTED(5008)`。修复=`CredentialBrowserRefreshService._dispatch_to_agent`：先进程内直发（web 进程手动触发场景零开销），直发报 5008 时回落本机 HTTP 网关 `http://127.0.0.1:{app_port}/qtr/agent/send/{agent_code}`（POST message+timeoutSeconds），由 web 进程代为转发并返回 HandleResponse 同构结果（statusCode/response/message）。与工单 AI 分析（ticket_ai_analysis_service `_build_agent_gateway_url`）同一模式。注意 qtr_agent 表的 status=2 是 web 进程写的心跳，与 Celery 进程内存注册表无关，**心跳在线 ≠ 本进程可直发**；
+- **Agent 来源：凭证不再配置 agent，取"最近一次成功回写/解析该凭证的运行所用 agent_code"**（查 configuration_task_run/hrm_web_case_run 最近 SUCCESS 记录，LIKE 双形态兼容紧凑/带空格 JSON），实现会话亲和（该 Agent 机器的网络出身与凭证会话一致，实测通过网关判定的出身）；查不到历史运行时 fallback 到在线 Agent 列表（AgentDao.list_online_agents，qtr_agent.status=2 且 del_flag=1）首个；均无则记 skip 原因"无可用 Agent"；
 - **在线判定直接用 send_message 的 WEBSOCKET_NOT_CONNECTED 响应**，不额外维护心跳表——下发失败即视为离线，写 last_refresh_message，下轮再试；
-- 同步等待结果（timeout 60s），成功/失败都落 last_refresh_* 列。
+- 同步等待结果（timeout 240s，覆盖页面兜底模式的 3min），成功/失败都落 last_refresh_* 列。
 
 ### 4.2 Agent 端执行器：`refresh_credential` 命令（核心增量）
 

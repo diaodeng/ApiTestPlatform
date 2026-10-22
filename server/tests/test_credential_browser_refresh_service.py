@@ -475,3 +475,79 @@ def test_affinity_like_pattern_matches_compact_json():
     binding_text = "7"
     for raw in (compact, spaced):
         assert f'"credentialBindingId":"{binding_text}"' in raw or f'"credentialBindingId": "{binding_text}"' in raw
+
+
+# ---------- 派发进程适配：Celery worker 无 WS 注册表时回落本机 HTTP 网关 ----------
+
+
+def test_dispatch_returns_direct_when_connected(monkeypatch):
+    """web 进程场景：进程内直发成功即返回，不触发 HTTP 网关回落。"""
+    direct = SimpleNamespace(status_code=200, response={"result": {}}, message="ok")
+    called = {"gateway": 0}
+
+    async def fake_send_message(agent_code, message, timeout_seconds=None, request_id=None):
+        return direct
+
+    monkeypatch.setattr(browser_module, "send_message", fake_send_message)
+    result = asyncio.run(CredentialBrowserRefreshService._dispatch_to_agent("a1", {"requestType": "webui"}))
+    assert result is direct
+    assert called["gateway"] == 0
+
+
+def test_dispatch_falls_back_to_http_gateway_on_not_connected(monkeypatch):
+    """Celery worker 场景：直发报 5008（注册表空）时回落本机 HTTP 网关并还原响应结构。"""
+    not_connected = SimpleNamespace(status_code=5008, response=None, message="Agent not connected")
+    gateway_calls = []
+
+    async def fake_send_message(agent_code, message, timeout_seconds=None, request_id=None):
+        return not_connected
+
+    class _FakeAsyncResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "statusCode": 200,
+                "response": {"success": True, "status": "ok", "result": {"storageState": {"cookies": []}}},
+                "message": "",
+            }
+
+    class _FakeAsyncClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, json=None):
+            gateway_calls.append({"url": url, "json": json})
+            return _FakeAsyncResponse()
+
+    monkeypatch.setattr(browser_module, "send_message", fake_send_message)
+    monkeypatch.setattr(browser_module.httpx, "AsyncClient", _FakeAsyncClient)
+    result = asyncio.run(CredentialBrowserRefreshService._dispatch_to_agent("a1", {"requestType": "webui"}))
+    assert len(gateway_calls) == 1
+    assert gateway_calls[0]["url"].endswith("/qtr/agent/send/a1")
+    assert gateway_calls[0]["json"]["message"] == {"requestType": "webui"}
+    assert result.status_code == 200
+    assert result.response["success"] is True
+
+
+def test_dispatch_returns_direct_failure_when_gateway_also_fails(monkeypatch):
+    """网关请求异常（web 进程也未连 Agent）时保留原始 not_connected 响应，不吞错。"""
+    not_connected = SimpleNamespace(status_code=5008, response=None, message="Agent not connected")
+
+    async def fake_send_message(agent_code, message, timeout_seconds=None, request_id=None):
+        return not_connected
+
+    def _boom(**kwargs):
+        raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(browser_module, "send_message", fake_send_message)
+    monkeypatch.setattr(browser_module.httpx, "AsyncClient", _boom)
+    result = asyncio.run(CredentialBrowserRefreshService._dispatch_to_agent("a1", {"requestType": "webui"}))
+    assert result is not_connected

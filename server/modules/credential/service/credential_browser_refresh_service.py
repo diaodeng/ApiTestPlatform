@@ -13,11 +13,14 @@ storageState。机制与实测依据见 wiki/features/credential-browser-keepali
 """
 
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
 
+import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config.env import AppConfig
 from module_hrm.enums.enums import AgentResponseEnum
 from module_qtr.service.agent_service import send_message
 from modules.configuration_task.dao.task_dao import ConfigurationTaskRunDao
@@ -122,7 +125,7 @@ class CredentialBrowserRefreshService:
                 f"下发浏览器凭证刷新命令: credential_id={credential_id}, binding_id={binding.binding_id}, "
                 f"agent_code={agent_code}, mode={message['executionMode']}, probe_urls={probe_urls}"
             )
-            response = await send_message(agent_code, message, timeout_seconds=REFRESH_SEND_TIMEOUT_SECONDS)
+            response = await cls._dispatch_to_agent(agent_code, message)
             if response.status_code != AgentResponseEnum.SUCCESS.value:
                 message_text = response.message or "Agent 未连接或命令执行失败"
                 await cls._record_result(db, credential, agent_code, False, message_text, operator)
@@ -174,6 +177,41 @@ class CredentialBrowserRefreshService:
             if lease_token:
                 await CredentialLeaseService.release(db, lease_token)
                 await db.commit()
+
+    @classmethod
+    async def _dispatch_to_agent(cls, agent_code: str, message: dict[str, Any]):
+        """下发刷新命令到 Agent，自动适配所在进程。
+
+        实现过程：
+        1. 优先进程内直发（web 进程：WS 注册表在本进程内存，零开销）；
+        2. 直发报 WEBSOCKET_NOT_CONNECTED 时回落本机 HTTP 网关
+           （127.0.0.1:{port}/qtr/agent/send/），由 web 进程代为转发。
+        背景：定时任务由 Celery worker 进程执行（module_task/celery_tasks.py），
+        而 Agent 的 WS 连接注册表（agents dict）是 web 进程内存数据，Celery
+        进程里永远为空——不桥接则自动刷新恒报 not_connected。与工单 AI 分析
+        （ticket_ai_analysis_service._build_agent_gateway_url）同一模式。
+        """
+        response = await send_message(agent_code, message, timeout_seconds=REFRESH_SEND_TIMEOUT_SECONDS)
+        if response.status_code != AgentResponseEnum.WEBSOCKET_NOT_CONNECTED.value:
+            return response
+        gateway_url = f"http://127.0.0.1:{AppConfig.app_port}/qtr/agent/send/{agent_code}"
+        payload = {"message": message, "timeoutSeconds": REFRESH_SEND_TIMEOUT_SECONDS}
+        logger.info(f"进程内直发不可达，回落本机 HTTP 网关转发刷新命令 | agent_code={agent_code}, url={gateway_url}")
+        try:
+            async with httpx.AsyncClient(timeout=REFRESH_SEND_TIMEOUT_SECONDS + 30) as client:
+                resp = await client.post(gateway_url, json=payload)
+                resp.raise_for_status()
+        except Exception as exc:
+            logger.error(f"本机 HTTP 网关转发刷新命令失败 | agent_code={agent_code}, error={exc}")
+            return response
+        body = resp.json()
+        # /send 端点直接返回 handle_response 的 HandleResponse 结构
+        # （statusCode/response/message），与 send_message 返回同构，按字段映射还原。
+        return SimpleNamespace(
+            status_code=int(body.get("statusCode") or 0),
+            response=body.get("response"),
+            message=str(body.get("message") or ""),
+        )
 
     @classmethod
     def _extract_response_payload(cls, response) -> dict[str, Any]:
