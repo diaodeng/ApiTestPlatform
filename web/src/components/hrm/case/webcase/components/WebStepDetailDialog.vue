@@ -359,7 +359,7 @@
         </div>
 
         <el-row :gutter="16" class="mb16">
-          <el-col :span="8">
+          <el-col :span="24">
             <el-form-item label="元素文本" label-width="90px">
               <el-input
                 v-model="currentStep.targetSnapshot.elementText"
@@ -367,47 +367,62 @@
               />
             </el-form-item>
           </el-col>
-          <el-col v-if="showFingerprint" :span="8">
-            <el-form-item label="指纹" label-width="90px">
-              <el-input v-model="currentStep.targetSnapshot.fingerprint" placeholder="元素指纹" />
-            </el-form-item>
-          </el-col>
-          <el-col :span="showFingerprint ? 8 : 16">
-            <el-form-item label="稳定分" label-width="90px">
-              <el-input-number
-                v-model="currentStep.targetSnapshot.stableScore"
-                :min="0"
-                :step="1"
-                controls-position="right"
-                style="width: 100%"
-              />
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
-            <el-form-item label="页面URL" label-width="90px">
-              <el-input
-                v-model="currentStep.targetSnapshot.context.pageUrl"
-                placeholder="页面 URL"
-              />
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
-            <el-form-item label="Frame URL" label-width="90px">
-              <el-input
-                v-model="currentStep.targetSnapshot.context.frameUrl"
-                placeholder="Frame URL"
-              />
-            </el-form-item>
-          </el-col>
-          <el-col :span="8">
-            <el-form-item label="元素ID" label-width="90px">
-              <el-input
-                v-model="currentStep.elementId"
-                placeholder="可选，业务元素标识"
-              />
-            </el-form-item>
-          </el-col>
         </el-row>
+
+        <!-- 快照详情折叠区：录制时自动生成的辅助字段，执行只依赖定位器列表，
+             全部可留空；展开可见各字段作用说明，避免无用字段常驻干扰判断 -->
+        <div class="snapshot-detail">
+          <div class="snapshot-detail-header" @click="snapshotCollapsed = !snapshotCollapsed">
+            <el-icon class="snapshot-detail-arrow">
+              <CaretBottom v-if="!snapshotCollapsed" />
+              <CaretRight v-else />
+            </el-icon>
+            <span>快照详情</span>
+            <span class="snapshot-detail-hint">录制时自动生成的辅助信息，可留空，不影响执行</span>
+          </div>
+          <div v-show="!snapshotCollapsed" class="snapshot-detail-body">
+            <el-row :gutter="16">
+              <el-col v-if="showFingerprint" :span="12">
+                <el-form-item label="指纹" label-width="90px">
+                  <el-input v-model="currentStep.targetSnapshot.fingerprint" placeholder="元素指纹" />
+                  <div class="snapshot-field-hint">
+                    用例保存时由服务端计算入库，用于元素库匹配；版本步骤不落指纹
+                  </div>
+                </el-form-item>
+              </el-col>
+              <el-col :span="showFingerprint ? 12 : 24">
+                <el-form-item label="稳定分" label-width="90px">
+                  <el-input-number
+                    v-model="currentStep.targetSnapshot.stableScore"
+                    :min="0"
+                    :step="1"
+                    controls-position="right"
+                    style="width: 100%"
+                  />
+                  <div class="snapshot-field-hint">录制侧生成的元素稳定性评分，执行链路不使用</div>
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="页面URL" label-width="90px">
+                  <el-input
+                    v-model="currentStep.targetSnapshot.context.pageUrl"
+                    placeholder="页面 URL"
+                  />
+                  <div class="snapshot-field-hint">录制时元素所在页面地址，回放失败时对比诊断用</div>
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="Frame URL" label-width="90px">
+                  <el-input
+                    v-model="currentStep.targetSnapshot.context.frameUrl"
+                    placeholder="Frame URL"
+                  />
+                  <div class="snapshot-field-hint">录制时元素所在 iframe 上下文，回放失败时对比诊断用</div>
+                </el-form-item>
+              </el-col>
+            </el-row>
+          </div>
+        </div>
 
         <div v-if="currentStep.targetSnapshot?.locators?.length" class="locator-list">
           <div
@@ -999,11 +1014,16 @@
   // 收起时 header 显示首选定位器摘要，确认定位无需展开。
   const locatorCollapsed = ref(true);
 
+  // 快照详情折叠区状态：指纹/稳定分/页面URL/FrameURL 等辅助字段，
+  // 打开弹窗默认收起，避免低频字段干扰主要编辑动线。
+  const snapshotCollapsed = ref(true);
+
   watch(
     () => props.modelValue,
     (opened) => {
       if (opened) {
         locatorCollapsed.value = true;
+        snapshotCollapsed.value = true;
       }
     },
   );

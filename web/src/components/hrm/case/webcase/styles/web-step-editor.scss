@@ -263,6 +263,45 @@
     max-width: 55%;
 }
 
+// 快照详情折叠区：指纹/稳定分/页面URL/FrameURL 等辅助字段收拢，降低主编辑区噪音
+.snapshot-detail {
+    margin-bottom: 16px;
+    border: 1px solid var(--el-border-color-lighter);
+    border-radius: 6px;
+}
+
+.snapshot-detail-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    font-size: 13px;
+    color: var(--el-text-color-regular);
+    cursor: pointer;
+    user-select: none;
+}
+
+.snapshot-detail-arrow {
+    font-size: 14px;
+    color: var(--el-text-color-secondary);
+}
+
+.snapshot-detail-hint {
+    font-size: 12px;
+    color: var(--el-text-color-secondary);
+}
+
+.snapshot-detail-body {
+    padding: 4px 12px 12px;
+}
+
+.snapshot-field-hint {
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--el-text-color-secondary);
+    margin-top: 2px;
+}
+
 // 小屏：双栏退化为上下堆叠
 @media (max-width: 900px) {
     .action-config-row {
