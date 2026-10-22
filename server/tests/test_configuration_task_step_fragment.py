@@ -123,6 +123,22 @@ async def sample_fragment(db_session):
 
 
 @pytest.mark.asyncio
+async def test_list_fragments_and_categories(db_session, sample_fragment):
+    """列表查询（含引用计数）与分类查询——防行合并回归（@ 被解析为矩阵乘法运行期才炸）。"""
+    result = await ConfigurationTaskStepFragmentService.list_fragments(db_session)
+    # 必须是列表：若行合并类缺陷让函数返回错误类型/抛 TypeError，此处直接失败
+    assert isinstance(result, list) and len(result) == 1
+    assert result[0]["fragmentName"] == "登录片段"
+    assert result[0]["referenceCount"] == 0
+
+    categories = await ConfigurationTaskStepFragmentService.list_categories(db_session)
+    assert categories == []
+
+    detail = await ConfigurationTaskStepFragmentService.get_fragment(db_session, sample_fragment.fragment_id)
+    assert detail.is_success and detail.result["referenceCount"] == 0
+
+
+@pytest.mark.asyncio
 async def test_create_fragment_normalizes_step_ids(db_session):
     """创建片段：步骤经 stepId 归一化，重名被拒绝。"""
     result = await ConfigurationTaskStepFragmentService.create_fragment(

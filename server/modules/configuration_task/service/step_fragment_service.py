@@ -74,7 +74,9 @@ class ConfigurationTaskStepFragmentService:
             refs = await StageFragmentRefDao.list_stage_refs(db, row.fragment_id)
             item["referenceCount"] = len(refs)
             result.append(item)
-        return result    @classmethod
+        return result
+
+    @classmethod
     async def list_categories(cls, db: AsyncSession) -> list[str]:
         """查询全部已使用的分类标签。"""
         return await StepFragmentDao.list_categories(db)
