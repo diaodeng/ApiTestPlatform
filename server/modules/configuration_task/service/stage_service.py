@@ -151,6 +151,15 @@ class ConfigurationTaskStageService:
                 mapped_indexes = [id_to_index[step_id] for step_id in step_ids]
                 if indexes and set(indexes) != set(mapped_indexes):
                     return StageServiceResult(False, f"阶段 {rule.stage_key} 的 stepIds 与 stepIndexes 不一致")
+                # 勾选顺序归一：el-select 多选按用户点击顺序写入 stepIds（从下
+                # 往上选即倒序），而阶段内步骤顺序必须跟随录制顺序而非勾选顺
+                # 序。这里按 steps_json 原始位置升序重排 stepIds/indexes，跳选
+                # （中间步骤不选/被删）场景下剩余步骤同样保持原相对顺序。
+                order_pairs = sorted(
+                    zip(mapped_indexes, step_ids, strict=True), key=lambda pair: pair[0]
+                )
+                mapped_indexes = [index for index, _ in order_pairs]
+                step_ids = [step_id for _, step_id in order_pairs]
                 indexes = mapped_indexes
             else:
                 if not indexes:
@@ -162,6 +171,7 @@ class ConfigurationTaskStageService:
                         f"阶段 {rule.stage_key} 包含不存在的步骤索引：{invalid_indexes[0]}",
                     )
                 step_ids = [str(steps[index].get("stepId") or "") for index in indexes]
+                indexes = sorted(indexes)
             if len(set(indexes)) != len(indexes):
                 return StageServiceResult(False, f"阶段 {rule.stage_key} 的步骤不能重复")
             for index in indexes:
