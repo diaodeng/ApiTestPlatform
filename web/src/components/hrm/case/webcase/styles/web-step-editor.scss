@@ -133,6 +133,130 @@
     color: var(--el-text-color-secondary);
 }
 
+// ===== 步骤详情弹窗三段式布局 =====
+
+// 分区一：步骤概览行——名称 + 序号 + 启用开关，紧凑单行
+.step-overview-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 16px;
+}
+
+.step-overview-index {
+    font-weight: 600;
+    color: var(--el-color-primary);
+    font-size: 15px;
+    min-width: 34px;
+}
+
+.step-overview-name {
+    flex: 1;
+}
+
+// 分区二：动作配置——左栏类型（固定宽）+ 右栏参数（自适应），flex 不用嵌套栅格
+.action-config-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 16px;
+}
+
+.action-config-type {
+    width: 220px;
+    flex-shrink: 0;
+}
+
+.action-config-type-label {
+    font-size: 12px;
+    color: var(--el-text-color-secondary);
+    margin-bottom: 6px;
+}
+
+.action-config-type-hint {
+    margin-top: 8px;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--el-text-color-secondary);
+    padding: 8px;
+    background: var(--el-fill-color-extra-light);
+    border-radius: 6px;
+}
+
+.action-config-params {
+    flex: 1;
+    min-width: 0;
+}
+
+// 无参数类型的占位提示：占住右栏避免空白
+.action-no-params-tip {
+    padding: 16px;
+    font-size: 13px;
+    color: var(--el-text-color-secondary);
+    background: var(--el-fill-color-extra-light);
+    border-radius: 6px;
+}
+
+// 步骤通用执行参数行：相对少改，弱化样式收成一行
+.step-common-params {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 20px;
+    margin-top: 12px;
+    padding: 10px 12px;
+    background: var(--el-fill-color-extra-light);
+    border-radius: 6px;
+}
+
+.step-common-params-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--el-text-color-secondary);
+}
+
+.step-common-params-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.step-common-params-field {
+    font-size: 12px;
+    color: var(--el-text-color-secondary);
+    white-space: nowrap;
+}
+
+.step-record-origin-tag {
+    text-transform: uppercase;
+}
+
+// 分区三：定位卡片头部——上下文提示 + 步骤元素ID
+.panel-header-spacer {
+    flex: 1;
+}
+
+.locator-context-hint {
+    font-size: 12px;
+    color: var(--el-text-color-secondary);
+}
+
+.locator-element-id {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+// 小屏：双栏退化为上下堆叠
+@media (max-width: 900px) {
+    .action-config-row {
+        flex-direction: column;
+    }
+
+    .action-config-type {
+        width: 100%;
+    }
+}
+
 .assertion-edit-table :deep(.el-table__expanded-cell) {
     background: var(--el-fill-color-blank);
 }

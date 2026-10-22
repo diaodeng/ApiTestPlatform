@@ -9,295 +9,328 @@
     :close-on-press-escape="false"
   >
     <template v-if="currentStep && currentStep.params">
-      <el-form :model="currentStep" label-width="100px" class="mb16">
-        <el-row :gutter="16">
-          <el-col :span="10">
-            <el-form-item label="步骤名称">
-              <el-input v-model="currentStep.stepName" placeholder="请输入步骤名称" />
-            </el-form-item>
-          </el-col>
-          <el-col :span="6">
-            <el-form-item label="动作类型">
-              <el-select
-                v-model="currentStep.actionType"
-                filterable
-                style="width: 100%"
-                @change="handleStepActionTypeChange(currentStep)"
-              >
-                <el-option
-                  v-for="item in actionOptions"
-                  :key="item.value"
-                  :label="item.label"
-                  :value="item.value"
-                />
-              </el-select>
-            </el-form-item>
-          </el-col>
-          <el-col :span="4">
-            <el-form-item label="启用">
-              <el-switch v-model="currentStep.enabled" />
-            </el-form-item>
-          </el-col>
-          <el-col :span="4">
-            <el-form-item label="继续执行">
-              <el-switch v-model="currentStep.continueOnFailure" />
-            </el-form-item>
-          </el-col>
-          <el-col :span="6">
-            <el-form-item label="超时(ms)">
-              <el-input-number
-                v-model="currentStep.timeoutMs"
-                :min="0"
-                :step="1000"
-                controls-position="right"
-                style="width: 100%"
+      <!-- 分区一：步骤概览——只放身份信息（名称/序号/启用），永远一行，把版面让给核心区 -->
+      <div class="step-overview-row">
+        <span class="step-overview-index">#{{ stepIndex >= 0 ? stepIndex + 1 : '-' }}</span>
+        <el-input
+          v-model="currentStep.stepName"
+          class="step-overview-name"
+          placeholder="请输入步骤名称"
+        />
+        <el-switch
+          v-model="currentStep.enabled"
+          inline-prompt
+          active-text="启用"
+          inactive-text="停用"
+        />
+      </div>
+
+      <!-- 分区二：动作配置——左栏动作类型 + 右栏该类型专属参数，同一视觉分组 -->
+      <el-card class="panel-card action-config-card" shadow="never">
+        <template #header>
+          <div class="panel-header">
+            <span>动作配置</span>
+          </div>
+        </template>
+        <div class="action-config-row">
+          <div class="action-config-type">
+            <div class="action-config-type-label">动作类型</div>
+            <el-select
+              v-model="currentStep.actionType"
+              filterable
+              style="width: 100%"
+              @change="handleStepActionTypeChange(currentStep)"
+            >
+              <el-option
+                v-for="item in actionOptions"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
               />
-            </el-form-item>
-          </el-col>
-          <el-col :span="6">
-            <el-form-item label="思考(ms)">
-              <el-input-number
-                v-model="currentStep.params.thinkTimeMs"
-                :min="0"
-                :step="100"
-                controls-position="right"
-                style="width: 100%"
-              />
-            </el-form-item>
-          </el-col>
-          <el-col :span="6">
-            <el-form-item label="记录来源">
-              <el-input v-model="currentStep.recordOrigin" placeholder="manual / record" />
-            </el-form-item>
-          </el-col>
-          <el-col :span="6">
-            <el-form-item label="元素ID">
-              <el-input v-model="currentStep.elementId" placeholder="可选" />
-            </el-form-item>
-          </el-col>
-          <el-col v-if="currentStep.actionType === 'goto'" :span="24">
-            <el-form-item label="跳转地址">
-              <el-input v-model="currentStep.params.url" placeholder="https://example.com/path" />
-            </el-form-item>
-          </el-col>
-          <el-col v-else-if="currentStep.actionType === 'capture_screenshot'" :span="24">
-            <el-row :gutter="12">
-              <el-col :span="8">
-                <el-form-item label="证据类型">
-                  <el-select v-model="currentStep.params.evidenceType" style="width: 100%">
-                    <el-option
-                      v-for="item in getScreenshotEvidenceTypes()"
-                      :key="item.value"
-                      :label="item.label"
-                      :value="item.value"
+            </el-select>
+            <div class="action-config-type-hint">
+              {{ currentActionTypeHint }}
+            </div>
+          </div>
+          <div class="action-config-params">
+            <el-form :model="currentStep" label-width="100px" class="action-params-form">
+              <el-row :gutter="16">
+                <el-col v-if="currentStep.actionType === 'goto'" :span="24">
+                  <el-form-item label="跳转地址">
+                    <el-input v-model="currentStep.params.url" placeholder="https://example.com/path" />
+                  </el-form-item>
+                </el-col>
+                <el-col v-else-if="currentStep.actionType === 'capture_screenshot'" :span="24">
+                  <el-row :gutter="12">
+                    <el-col :span="8">
+                      <el-form-item label="证据类型">
+                        <el-select v-model="currentStep.params.evidenceType" style="width: 100%">
+                          <el-option
+                            v-for="item in getScreenshotEvidenceTypes()"
+                            :key="item.value"
+                            :label="item.label"
+                            :value="item.value"
+                          />
+                        </el-select>
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="8">
+                      <el-form-item label="证据键">
+                        <el-input v-model="currentStep.params.evidenceKey" placeholder="阶段策略匹配用，可选" />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="8">
+                      <el-form-item label="展示名称">
+                        <el-input v-model="currentStep.params.label" placeholder="截图在证据列表中的名称" />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="6">
+                      <el-form-item label="必需证据">
+                        <el-switch v-model="currentStep.params.required" />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="6">
+                      <el-form-item label="整页截图">
+                        <el-switch v-model="currentStep.params.fullPage" />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="6">
+                      <el-form-item label="等待(ms)">
+                        <el-input-number v-model="currentStep.params.waitMs" :min="0" :step="100" controls-position="right" style="width: 100%" />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="6">
+                      <el-form-item label="遮罩选择器">
+                        <el-input
+                          :model-value="(currentStep.params.maskSelectors || []).join(', ')"
+                          placeholder="多个 CSS 选择器用逗号分隔"
+                          @update:model-value="(value) => (currentStep.params.maskSelectors = value.split(',').map((item) => item.trim()).filter(Boolean))"
+                        />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="24">
+                      <el-form-item label="备注">
+                        <el-input v-model="currentStep.params.note" type="textarea" :rows="2" placeholder="说明该截图用于什么检查点" />
+                      </el-form-item>
+                    </el-col>
+                  </el-row>
+                  <div class="locator-tip">截图正文只保存在 Agent 受控目录，服务端仅登记资源元数据和证据引用。</div>
+                </el-col>
+                <el-col v-else-if="currentStep.actionType === 'set_window_size'" :span="24">
+                  <el-row :gutter="12">
+                    <el-col :span="12">
+                      <el-form-item label="窗口宽度">
+                        <el-input-number
+                          v-model="currentStep.params.width"
+                          :min="1"
+                          :step="100"
+                          controls-position="right"
+                          style="width: 100%"
+                        />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="12">
+                      <el-form-item label="窗口高度">
+                        <el-input-number
+                          v-model="currentStep.params.height"
+                          :min="1"
+                          :step="100"
+                          controls-position="right"
+                          style="width: 100%"
+                        />
+                      </el-form-item>
+                    </el-col>
+                  </el-row>
+                </el-col>
+                <el-col v-else-if="currentStep.actionType === 'fill'" :span="24">
+                  <el-form-item label="输入内容">
+                    <el-input
+                      v-model="currentStep.params.value"
+                      type="textarea"
+                      :rows="3"
+                      placeholder="请输入内容"
                     />
-                  </el-select>
-                </el-form-item>
-              </el-col>
-              <el-col :span="8">
-                <el-form-item label="证据键">
-                  <el-input v-model="currentStep.params.evidenceKey" placeholder="阶段策略匹配用，可选" />
-                </el-form-item>
-              </el-col>
-              <el-col :span="8">
-                <el-form-item label="展示名称">
-                  <el-input v-model="currentStep.params.label" placeholder="截图在证据列表中的名称" />
-                </el-form-item>
-              </el-col>
-              <el-col :span="6">
-                <el-form-item label="必需证据">
-                  <el-switch v-model="currentStep.params.required" />
-                </el-form-item>
-              </el-col>
-              <el-col :span="6">
-                <el-form-item label="整页截图">
-                  <el-switch v-model="currentStep.params.fullPage" />
-                </el-form-item>
-              </el-col>
-              <el-col :span="6">
-                <el-form-item label="等待(ms)">
-                  <el-input-number v-model="currentStep.params.waitMs" :min="0" :step="100" controls-position="right" style="width: 100%" />
-                </el-form-item>
-              </el-col>
-              <el-col :span="6">
-                <el-form-item label="遮罩选择器">
-                  <el-input
-                    :model-value="(currentStep.params.maskSelectors || []).join(', ')"
-                    placeholder="多个 CSS 选择器用逗号分隔"
-                    @update:model-value="(value) => (currentStep.params.maskSelectors = value.split(',').map((item) => item.trim()).filter(Boolean))"
-                  />
-                </el-form-item>
-              </el-col>
-              <el-col :span="24">
-                <el-form-item label="备注">
-                  <el-input v-model="currentStep.params.note" type="textarea" :rows="2" placeholder="说明该截图用于什么检查点" />
-                </el-form-item>
-              </el-col>
-            </el-row>
-            <div class="locator-tip">截图正文只保存在 Agent 受控目录，服务端仅登记资源元数据和证据引用。</div>
-          </el-col>
-          <el-col v-else-if="currentStep.actionType === 'set_window_size'" :span="24">
-            <el-row :gutter="12">
-              <el-col :span="12">
-                <el-form-item label="窗口宽度">
-                  <el-input-number
-                    v-model="currentStep.params.width"
-                    :min="1"
-                    :step="100"
-                    controls-position="right"
-                    style="width: 100%"
-                  />
-                </el-form-item>
-              </el-col>
-              <el-col :span="12">
-                <el-form-item label="窗口高度">
-                  <el-input-number
-                    v-model="currentStep.params.height"
-                    :min="1"
-                    :step="100"
-                    controls-position="right"
-                    style="width: 100%"
-                  />
-                </el-form-item>
-              </el-col>
-            </el-row>
-          </el-col>
-          <el-col v-else-if="currentStep.actionType === 'fill'" :span="24">
-            <el-form-item label="输入内容">
-              <el-input
-                v-model="currentStep.params.value"
-                type="textarea"
-                :rows="3"
-                placeholder="请输入内容"
-              />
-            </el-form-item>
-          </el-col>
-          <el-col v-else-if="currentStep.actionType === 'upload_file'" :span="24">
-            <el-row :gutter="12">
-              <el-col :span="8">
-                <el-form-item label="多文件">
-                  <el-switch v-model="currentStep.params.multiple" />
-                </el-form-item>
-              </el-col>
-            </el-row>
-            <el-form-item label="文件来源">
-              <UploadFileSourceEditor
-                :params="currentStep.params"
-                :agent-code="uploadResourceAgentCode"
-                @change="emitChange"
-              />
-            </el-form-item>
-            <div class="locator-tip">文件来源决定运行时使用的文件；资源键仅在"暂不指定"时显示，配合输入绑定在运行时换文件。</div>
-          </el-col>
-          <el-col v-else-if="currentStep.actionType === 'type_text'" :span="24">
-            <el-form-item label="输入内容">
-              <el-input
-                v-model="currentStep.params.text"
-                placeholder="逐键输入内容，支持 ${变量}"
-              />
-              <div class="locator-tip">逐字符真实键盘输入，适配 Chosen 等监听键盘事件的控件；文本支持 ${变量名} 运行时变量。</div>
-            </el-form-item>
-          </el-col>
-          <el-col v-else-if="currentStep.actionType === 'press'" :span="24">
-            <el-form-item label="按键值">
-              <el-select
-                v-model="currentStep.params.key"
-                filterable
-                allow-create
-                default-first-option
-                style="width: 100%"
-                placeholder="选择或输入按键"
-              >
-                <el-option
-                  v-for="item in keyboardKeyOptions"
-                  :key="item.value"
-                  :label="item.label"
-                  :value="item.value"
-                />
-              </el-select>
-            </el-form-item>
-          </el-col>
-          <el-col v-else-if="currentStep.actionType === 'select_option'" :span="24">
-            <el-form-item label="选项值">
-              <el-select
-                v-model="currentStep.params.values"
-                multiple
-                filterable
-                allow-create
-                default-first-option
-                collapse-tags
-                collapse-tags-tooltip
-                style="width: 100%"
-                placeholder="输入或选择下拉选项值"
-              />
-            </el-form-item>
-          </el-col>
-          <el-col v-else-if="['sleep', 'wait'].includes(currentStep.actionType)" :span="24">
-            <el-form-item label="等待时长(ms)">
-              <el-input-number
-                v-model="currentStep.params.waitMs"
-                :min="0"
-                :step="100"
-                controls-position="right"
-                style="width: 100%"
-              />
-            </el-form-item>
-          </el-col>
-          <el-col
-            v-else-if="
-              ['assert_page_contains', 'assert_page_not_contains'].includes(currentStep.actionType)
-            "
-            :span="24"
-          >
-            <el-form-item label="页面文本">
-              <el-input
-                v-model="currentStep.params.text"
-                type="textarea"
-                :rows="2"
-                placeholder="请输入页面中应包含/不包含的文本"
-              />
-            </el-form-item>
-          </el-col>
-          <el-col v-else-if="currentStep.actionType === 'assert_title_contains'" :span="24">
-            <el-form-item label="标题关键字">
-              <el-input v-model="currentStep.params.title" placeholder="请输入页面标题关键字" />
-            </el-form-item>
-          </el-col>
-          <el-col v-else-if="currentStep.actionType === 'assert_url_contains'" :span="24">
-            <el-form-item label="URL关键字">
-              <el-input
-                v-model="currentStep.params.urlPart"
-                placeholder="请输入 URL 中应包含的关键字"
-              />
-            </el-form-item>
-          </el-col>
-          <el-col
-            v-else-if="
-              ['assert_text_equals', 'assert_text_contains'].includes(currentStep.actionType)
-            "
-            :span="24"
-          >
-            <el-form-item label="文本期望值">
-              <el-input
-                v-model="currentStep.params.expected"
-                type="textarea"
-                :rows="2"
-                placeholder="请输入元素文本期望值"
-              />
-            </el-form-item>
-          </el-col>
-        </el-row>
-      </el-form>
+                  </el-form-item>
+                </el-col>
+                <el-col v-else-if="currentStep.actionType === 'upload_file'" :span="24">
+                  <el-row :gutter="12">
+                    <el-col :span="8">
+                      <el-form-item label="多文件">
+                        <el-switch v-model="currentStep.params.multiple" />
+                      </el-form-item>
+                    </el-col>
+                  </el-row>
+                  <el-form-item label="文件来源">
+                    <UploadFileSourceEditor
+                      :params="currentStep.params"
+                      :agent-code="uploadResourceAgentCode"
+                      @change="emitChange"
+                    />
+                  </el-form-item>
+                  <div class="locator-tip">文件来源决定运行时使用的文件；资源键仅在"暂不指定"时显示，配合输入绑定在运行时换文件。</div>
+                </el-col>
+                <el-col v-else-if="currentStep.actionType === 'type_text'" :span="24">
+                  <el-form-item label="输入内容">
+                    <el-input
+                      v-model="currentStep.params.text"
+                      placeholder="逐键输入内容，支持 ${变量}"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col v-else-if="currentStep.actionType === 'press'" :span="24">
+                  <el-form-item label="按键值">
+                    <el-select
+                      v-model="currentStep.params.key"
+                      filterable
+                      allow-create
+                      default-first-option
+                      style="width: 100%"
+                      placeholder="选择或输入按键"
+                    >
+                      <el-option
+                        v-for="item in keyboardKeyOptions"
+                        :key="item.value"
+                        :label="item.label"
+                        :value="item.value"
+                      />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col v-else-if="currentStep.actionType === 'select_option'" :span="24">
+                  <el-form-item label="选项值">
+                    <el-select
+                      v-model="currentStep.params.values"
+                      multiple
+                      filterable
+                      allow-create
+                      default-first-option
+                      collapse-tags
+                      collapse-tags-tooltip
+                      style="width: 100%"
+                      placeholder="输入或选择下拉选项值"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col v-else-if="['sleep', 'wait'].includes(currentStep.actionType)" :span="24">
+                  <el-form-item label="等待时长(ms)">
+                    <el-input-number
+                      v-model="currentStep.params.waitMs"
+                      :min="0"
+                      :step="100"
+                      controls-position="right"
+                      style="width: 100%"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col
+                  v-else-if="
+                    ['assert_page_contains', 'assert_page_not_contains'].includes(currentStep.actionType)
+                  "
+                  :span="24"
+                >
+                  <el-form-item label="页面文本">
+                    <el-input
+                      v-model="currentStep.params.text"
+                      type="textarea"
+                      :rows="2"
+                      placeholder="请输入页面中应包含/不包含的文本"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col v-else-if="currentStep.actionType === 'assert_title_contains'" :span="24">
+                  <el-form-item label="标题关键字">
+                    <el-input v-model="currentStep.params.title" placeholder="请输入页面标题关键字" />
+                  </el-form-item>
+                </el-col>
+                <el-col v-else-if="currentStep.actionType === 'assert_url_contains'" :span="24">
+                  <el-form-item label="URL关键字">
+                    <el-input
+                      v-model="currentStep.params.urlPart"
+                      placeholder="请输入 URL 中应包含的关键字"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col
+                  v-else-if="
+                    ['assert_text_equals', 'assert_text_contains'].includes(currentStep.actionType)
+                  "
+                  :span="24"
+                >
+                  <el-form-item label="文本期望值">
+                    <el-input
+                      v-model="currentStep.params.expected"
+                      type="textarea"
+                      :rows="2"
+                      placeholder="请输入元素文本期望值"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col v-else :span="24">
+                  <div class="action-no-params-tip">
+                    {{ stepNeedsTarget(currentStep.actionType)
+                      ? '本动作无需额外参数，请在下方「元素定位」配置要操作的元素。'
+                      : '本动作无需额外参数。' }}
+                  </div>
+                </el-col>
+              </el-row>
+            </el-form>
+          </div>
+        </div>
+        <!-- 步骤通用执行参数：相对少改，弱化样式收成一行 -->
+        <div class="step-common-params">
+          <span class="step-common-params-label">执行参数</span>
+          <div class="step-common-params-item">
+            <span class="step-common-params-field">超时(ms)</span>
+            <el-input-number
+              v-model="currentStep.timeoutMs"
+              :min="0"
+              :step="1000"
+              controls-position="right"
+              style="width: 130px"
+            />
+          </div>
+          <div class="step-common-params-item">
+            <span class="step-common-params-field">思考(ms)</span>
+            <el-input-number
+              v-model="currentStep.params.thinkTimeMs"
+              :min="0"
+              :step="100"
+              controls-position="right"
+              style="width: 110px"
+            />
+          </div>
+          <div class="step-common-params-item">
+            <span class="step-common-params-field">失败后继续执行</span>
+            <el-switch v-model="currentStep.continueOnFailure" />
+          </div>
+          <div class="step-common-params-item">
+            <span class="step-common-params-field">记录来源</span>
+            <el-tag size="small" type="info" class="step-record-origin-tag">
+              {{ currentStep.recordOrigin || 'manual' }}
+            </el-tag>
+          </div>
+        </div>
+      </el-card>
 
       <el-card v-if="stepNeedsTarget(currentStep.actionType)" class="panel-card" shadow="never">
         <template #header>
           <div class="panel-header">
-            <span>定位与快照</span>
+            <span>元素定位</span>
+            <span class="locator-context-hint">当前动作「{{ currentActionTypeLabel }}」将作用于以下元素</span>
+            <div class="panel-header-spacer"></div>
+            <div class="locator-element-id">
+              <span class="step-common-params-field">步骤元素ID</span>
+              <el-input v-model="currentStep.elementId" placeholder="可选" style="width: 180px" size="small" />
+            </div>
             <el-button type="primary" plain icon="Plus" @click="addLocator(currentStep)"
               >新增定位器
             </el-button>
           </div>
         </template>
+
+        <div class="locator-tip">
+          执行顺序按列表从上到下，仅尝试“启用”定位器；命中后继续下一步，可用“设为首选”快速置顶。
+        </div>
 
         <el-row :gutter="16" class="mb16">
           <el-col :span="8">
@@ -341,9 +374,6 @@
             </el-form-item>
           </el-col>
         </el-row>
-        <div class="locator-tip">
-          执行顺序按列表从上到下，仅尝试“启用”定位器；命中后继续下一步，可用“设为首选”快速置顶。
-        </div>
 
         <div v-if="currentStep.targetSnapshot?.locators?.length" class="locator-list">
           <div
@@ -856,6 +886,7 @@
   import UploadFileSourceEditor from './UploadFileSourceEditor.vue';
   import {
     actionOptions,
+    actionTypeHints,
     keyboardKeyOptions,
     safeJsonStringify,
     locatorTypeOptions,
@@ -912,6 +943,20 @@
 
   const stepDetailTitle = computed(() =>
     props.stepIndex >= 0 ? `步骤详情 - #${props.stepIndex + 1}` : '步骤详情',
+  );
+
+  // 当前动作类型的说明文案：左栏下拉下方展示，未登记类型用兜底文案。
+  // 注意 currentStep 是 prop 而非 ref，须读 props.currentStep，否则运行时 ReferenceError。
+  const currentActionTypeHint = computed(
+    () => actionTypeHints[props.currentStep?.actionType] || '选择动作类型后在此配置对应参数。',
+  );
+
+  // 当前动作类型的展示名：定位卡片头部上下文提示用。
+  const currentActionTypeLabel = computed(
+    () =>
+      actionOptions.find((item) => item.value === props.currentStep?.actionType)?.label ||
+      props.currentStep?.actionType ||
+      '-',
   );
 
   // 动作类型切换时重置参数结构并补齐定位快照，与表格内联切换行为一致。
