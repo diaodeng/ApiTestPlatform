@@ -1,0 +1,411 @@
+"""浏览器凭证自刷新（browser_refresh + Agent）单元测试。
+
+覆盖：
+- 到期扫描的浏览器分支：凭证忙/新鲜度跳过、执行分派；
+- CredentialBrowserRefreshService：探活 URL 推导、Agent 响应解析、回写触发、
+  失败/跳过状态分类；
+- 回写服务的 business_type 放宽（config_task 允许、其他仍拒绝）。
+
+不依赖真实数据库与 Agent：DAO 与 send_message 全部打桩。
+"""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from modules.credential.service import credential_browser_refresh_service as browser_module
+from modules.credential.service.credential_browser_refresh_service import CredentialBrowserRefreshService
+from modules.credential.service.credential_refresh_service import CredentialRefreshService
+from modules.credential.service.credential_writeback_service import CredentialWritebackService
+from modules.credential.entity.vo.credential_vo import CredentialSaveModel
+
+
+# ---------- 探活 URL 推导 ----------
+
+
+def _config(**kwargs):
+    defaults = {
+        "refresh_probe_urls": [],
+        "browser_start_url": "",
+        "refresh_execution_mode": "auto",
+    }
+    defaults.update(kwargs)
+    return SimpleNamespace(**defaults)
+
+
+def test_resolve_probe_urls_prefers_explicit_config():
+    config = _config(refresh_probe_urls=["https://a.test/api", " https://b.test/ "])
+    urls = CredentialBrowserRefreshService._resolve_probe_urls(config, {"origins": []})
+    assert urls == ["https://a.test/api", "https://b.test/"]
+
+
+def test_resolve_probe_urls_falls_back_to_storage_origins_and_excludes_sso():
+    config = _config()
+    seed = {
+        "origins": [
+            {"origin": "https://sso.rta-os.com"},
+            {"origin": "https://partner.rta-os.com"},
+        ]
+    }
+    urls = CredentialBrowserRefreshService._resolve_probe_urls(config, seed)
+    # sso/login 辅助域被排除，业务域保留并补全斜杠。
+    assert urls == ["https://partner.rta-os.com/"]
+
+
+def test_resolve_probe_urls_dedupes_and_limits():
+    config = _config(
+        refresh_probe_urls=[
+            "https://a.test/x",
+            "https://a.test/x/",
+            "https://b.test",
+            "https://c.test",
+            "https://d.test",
+        ]
+    )
+    urls = CredentialBrowserRefreshService._resolve_probe_urls(config, {"origins": []})
+    # a.test 去重后最多保留 3 个。
+    assert urls == ["https://a.test/x", "https://b.test", "https://c.test"]
+
+
+# ---------- Agent 响应解析 ----------
+
+
+def test_extract_response_payload_from_webui_object():
+    payload = SimpleNamespace(
+        success=True,
+        status="success",
+        message="ok",
+        result={"storageState": {"cookies": [1]}, "probeDetail": []},
+        data=None,
+    )
+    response = SimpleNamespace(response=payload)
+    body = CredentialBrowserRefreshService._extract_response_payload(response)
+    assert body["success"] is True
+    assert body["status"] == "success"
+    assert body["storageState"] == {"cookies": [1]}
+
+
+def test_extract_response_payload_from_plain_dict():
+    response = SimpleNamespace(response={"success": False, "status": "busy", "message": "忙", "result": {}})
+    body = CredentialBrowserRefreshService._extract_response_payload(response)
+    assert body["success"] is False
+    assert body["status"] == "busy"
+
+
+# ---------- execute_refresh 主流程 ----------
+
+
+class _FakeDb:
+    """最小异步桩：execute 返回可 with_for_update/scalars 的链式对象由各 DAO 桩接管，
+    这里 execute_refresh 的 DAO 全部被 monkeypatch，db 仅用于 commit/execute 透传。"""
+
+    async def commit(self):
+        return None
+
+    async def execute(self, *_args, **_kwargs):
+        return SimpleNamespace(scalars=lambda: SimpleNamespace(first=lambda: None), first=lambda: None)
+
+    async def refresh(self, *_args):
+        return None
+
+
+def _credential(**kwargs):
+    defaults = {
+        "credential_id": 7,
+        "enabled": True,
+        "auth_mode": "browser_refresh",
+        "auto_refresh_enabled": True,
+        "revision": 5,
+        "secret_cipher_text": "cipher",
+        "expire_time": None,
+        "refresh_interval_sec": 300,
+        "last_refresh_time": None,
+    }
+    defaults.update(kwargs)
+    return SimpleNamespace(**defaults)
+
+
+@pytest.fixture()
+def patch_dao(monkeypatch):
+    """拦截 CredentialBrowserRefreshService 内使用的全部 DAO 调用，按场景返回。"""
+    state: dict = {"binding": None, "agent": "", "writeback": None}
+
+    async def fake_get_credential(db, credential_id):
+        return state.get("credential")
+
+    async def fake_get_auth_config(db, credential_id):
+        return state.get("config") or _config()
+
+    async def fake_get_first_binding(db, credential_id):
+        return state.get("binding")
+
+    async def fake_pick_agent(db, credential_id):
+        return state["agent"]
+
+    async def fake_release(db, token):
+        return None
+
+    monkeypatch.setattr(browser_module.CredentialDao, "get_credential", fake_get_credential)
+    monkeypatch.setattr(browser_module.CredentialDao, "get_auth_config", fake_get_auth_config)
+    monkeypatch.setattr(browser_module.CredentialDao, "get_first_enabled_binding_by_credential", fake_get_first_binding)
+    monkeypatch.setattr(CredentialBrowserRefreshService, "_pick_agent_code", fake_pick_agent)
+    monkeypatch.setattr(browser_module.CredentialLeaseService, "acquire", _fake_lease_acquire)
+    monkeypatch.setattr(browser_module.CredentialLeaseService, "release", fake_release)
+    monkeypatch.setattr(browser_module.CredentialDao, "add_operation_log", _fake_add_log)
+    monkeypatch.setattr(browser_module.CredentialDao, "update_credential", _fake_update_credential)
+    return state
+
+
+async def _fake_lease_acquire(db, credential_id, lease_type, operator):
+    return "lease-token"
+
+
+async def _fake_add_log(db, values):
+    return None
+
+
+async def _fake_update_credential(db, credential_id, values, expected_revision=None):
+    return True
+
+
+def test_execute_refresh_requires_binding(patch_dao, monkeypatch):
+    patch_dao["credential"] = _credential()
+    patch_dao["binding"] = None
+    patch_dao["agent"] = "agent-x"
+    result = asyncio.run(CredentialBrowserRefreshService.execute_refresh(_FakeDb(), 7, "tester"))
+    assert result["status"] == "no_binding"
+
+
+def test_execute_refresh_no_agent(patch_dao, monkeypatch):
+    patch_dao["credential"] = _credential()
+    patch_dao["binding"] = SimpleNamespace(binding_id=7)
+    patch_dao["agent"] = ""
+    monkeypatch.setattr(
+        browser_module,
+        "decrypt_secret",
+        lambda _cipher: {"storageState": {"cookies": [{"name": "t", "domain": ".example.test"}], "origins": []}},
+    )
+    result = asyncio.run(CredentialBrowserRefreshService.execute_refresh(_FakeDb(), 7, "tester"))
+    assert result["status"] == "no_agent"
+
+
+def test_execute_refresh_empty_seed_state(patch_dao, monkeypatch):
+    from modules.credential.util.credential_secret_util import decrypt_secret
+
+    patch_dao["credential"] = _credential()
+    patch_dao["binding"] = SimpleNamespace(binding_id=7)
+    patch_dao["agent"] = "agent-x"
+    monkeypatch.setattr(browser_module, "decrypt_secret", lambda _cipher: {"storageState": {}})
+    result = asyncio.run(CredentialBrowserRefreshService.execute_refresh(_FakeDb(), 7, "tester"))
+    assert result["status"] == "empty_state"
+
+
+def test_execute_refresh_success_triggers_writeback(patch_dao, monkeypatch):
+    from modules.credential.util.credential_secret_util import decrypt_secret
+
+    seed_state = {"cookies": [{"name": "__token_", "value": "old", "domain": ".example.test"}], "origins": []}
+    final_state = {"cookies": [{"name": "__token_", "value": "renewed"}], "origins": []}
+    patch_dao["credential"] = _credential(revision=5)
+    patch_dao["binding"] = SimpleNamespace(binding_id=7)
+    patch_dao["agent"] = "agent-x"
+    monkeypatch.setattr(browser_module, "decrypt_secret", lambda _cipher: {"storageState": seed_state})
+
+    captured: dict = {}
+
+    async def fake_send_message(agent_code, message, timeout_seconds=None, request_id=None):
+        captured["agent_code"] = agent_code
+        captured["message"] = message
+        return SimpleNamespace(
+            status_code=200,
+            response=SimpleNamespace(
+                success=True,
+                status="success",
+                message="ok",
+                result={"storageState": final_state},
+                data=None,
+            ),
+        )
+
+    async def fake_writeback(db, binding_id, model, operator):
+        captured["writeback"] = {"binding_id": binding_id, "expected_revision": model.expected_revision}
+        return {"success": True, "message": "浏览器状态已回写", "status": "success"}
+
+    async def fake_get_credential(db, credential_id):
+        return patch_dao["credential"]
+
+    monkeypatch.setattr(browser_module, "send_message", fake_send_message)
+    monkeypatch.setattr(browser_module.CredentialWritebackService, "writeback_storage_state", fake_writeback)
+    monkeypatch.setattr(browser_module.CredentialDao, "get_credential", fake_get_credential)
+
+    result = asyncio.run(CredentialBrowserRefreshService.execute_refresh(_FakeDb(), 7, "tester"))
+    assert result["success"] is True
+    # 下发消息携带 seed 与探活 URL（由 storageState.origins 推导）。
+    assert captured["message"]["bindingId"] == 7
+    assert captured["message"]["expectedRevision"] == 5
+    assert captured["message"]["seedStorageState"] == seed_state
+    assert captured["writeback"] == {"binding_id": 7, "expected_revision": 5}
+
+
+def test_execute_refresh_busy_response_is_skip(patch_dao, monkeypatch):
+    from modules.credential.util.credential_secret_util import decrypt_secret
+
+    patch_dao["credential"] = _credential()
+    patch_dao["binding"] = SimpleNamespace(binding_id=7)
+    patch_dao["agent"] = "agent-x"
+    monkeypatch.setattr(
+        browser_module,
+        "decrypt_secret",
+        lambda _cipher: {"storageState": {"cookies": [{"name": "t", "domain": ".example.test"}], "origins": []}},
+    )
+
+    async def fake_send_message(agent_code, message, timeout_seconds=None, request_id=None):
+        return SimpleNamespace(
+            status_code=200,
+            response=SimpleNamespace(success=False, status="busy", message="凭证忙", result={}, data=None),
+        )
+
+    monkeypatch.setattr(browser_module, "send_message", fake_send_message)
+    result = asyncio.run(CredentialBrowserRefreshService.execute_refresh(_FakeDb(), 7, "tester"))
+    # busy 属于"跳过"（保活让路），不应计入失败。
+    assert result["success"] is False
+    assert result["status"] == "busy"
+
+
+def test_execute_refresh_writeback_conflict(patch_dao, monkeypatch):
+    from modules.credential.util.credential_secret_util import decrypt_secret
+
+    patch_dao["credential"] = _credential()
+    patch_dao["binding"] = SimpleNamespace(binding_id=7)
+    patch_dao["agent"] = "agent-x"
+    monkeypatch.setattr(
+        browser_module,
+        "decrypt_secret",
+        lambda _cipher: {"storageState": {"cookies": [{"name": "t", "domain": ".example.test"}], "origins": []}},
+    )
+
+    async def fake_send_message(agent_code, message, timeout_seconds=None, request_id=None):
+        return SimpleNamespace(
+            status_code=200,
+            response=SimpleNamespace(
+                success=True,
+                status="success",
+                message="ok",
+                result={"storageState": {"cookies": [{"name": "t"}], "origins": []}},
+                data=None,
+            ),
+        )
+
+    async def fake_writeback(db, binding_id, model, operator):
+        return {"success": False, "message": "凭证版本冲突", "status": "conflict"}
+
+    monkeypatch.setattr(browser_module, "send_message", fake_send_message)
+    monkeypatch.setattr(browser_module.CredentialWritebackService, "writeback_storage_state", fake_writeback)
+    result = asyncio.run(CredentialBrowserRefreshService.execute_refresh(_FakeDb(), 7, "tester"))
+    assert result["success"] is False
+    assert result["status"] == "conflict"
+
+
+# ---------- 到期扫描的浏览器分支 ----------
+
+
+def test_refresh_due_credentials_browser_busy_skip(monkeypatch):
+    """凭证忙时浏览器凭证跳过且不触发刷新。"""
+    credential = _credential()
+    now = __import__("datetime").datetime.now()
+
+    async def fake_list_credentials(db):
+        return [credential]
+
+    async def fake_check_skip(db, cred, now_value):
+        return "credential_busy"
+
+    called = {"refresh": 0}
+
+    async def fake_execute(db, credential_id, operator):
+        called["refresh"] += 1
+        return {"success": True, "message": "", "status": "success"}
+
+    monkeypatch.setattr(CredentialRefreshService, "_check_browser_refresh_skip", fake_check_skip)
+    monkeypatch.setattr(CredentialBrowserRefreshService, "execute_refresh", fake_execute)
+
+    class _FakeListDao:
+        @staticmethod
+        async def list_credentials(_db):
+            return [credential]
+
+    monkeypatch.setattr(
+        "modules.credential.service.credential_refresh_service.CredentialDao", _FakeListDao
+    )
+    summary = asyncio.run(CredentialRefreshService.refresh_due_credentials(_FakeDb()))
+    assert called["refresh"] == 0
+    assert summary["skip_reasons"].get("credential_busy") == 1
+
+
+def test_refresh_due_credentials_browser_dispatches_refresh(monkeypatch):
+    """空闲且未过新鲜度时浏览器凭证进入执行分支。"""
+    credential = _credential()
+    called = {"refresh": 0}
+
+    async def fake_check_skip(db, cred, now_value):
+        return ""
+
+    async def fake_execute(db, credential_id, operator):
+        called["refresh"] += 1
+        return {"success": True, "message": "", "status": "success"}
+
+    monkeypatch.setattr(CredentialRefreshService, "_check_browser_refresh_skip", fake_check_skip)
+    monkeypatch.setattr(CredentialBrowserRefreshService, "execute_refresh", fake_execute)
+
+    class _FakeListDao:
+        @staticmethod
+        async def list_credentials(_db):
+            return [credential]
+
+    monkeypatch.setattr(
+        "modules.credential.service.credential_refresh_service.CredentialDao", _FakeListDao
+    )
+    summary = asyncio.run(CredentialRefreshService.refresh_due_credentials(_FakeDb()))
+    assert called["refresh"] == 1
+    assert summary["refreshed"] == 1
+
+
+# ---------- 回写服务放宽 ----------
+
+
+def test_credential_save_model_allows_browser_refresh_auto():
+    """browser_refresh 允许开启自动刷新（本功能核心放开点）。"""
+    model = CredentialSaveModel(
+        credential_name="浏览器凭证",
+        credential_type="browser_storage",
+        auth_mode="browser_refresh",
+        auto_refresh_enabled=True,
+        refresh_interval_sec=300,
+        auth_config={"browser_start_url": "https://partner.example.com/"},
+    )
+    assert model.auth_config.refresh_execution_mode == "auto"
+
+
+def test_credential_save_model_probe_mode_requires_url_source():
+    """probe 模式无探活 URL 且无起始地址时拒绝保存。"""
+    with pytest.raises(ValueError, match="探活"):
+        CredentialSaveModel(
+            credential_name="浏览器凭证",
+            credential_type="browser_storage",
+            auth_mode="browser_refresh",
+            auto_refresh_enabled=True,
+            refresh_interval_sec=300,
+            auth_config={"refresh_execution_mode": "probe"},
+        )
+
+
+def test_credential_save_model_manual_still_rejected():
+    """manual 模式仍禁止自动刷新。"""
+    with pytest.raises(ValueError, match="刷新流程"):
+        CredentialSaveModel(
+            credential_name="手动凭证",
+            credential_type="browser_storage",
+            auth_mode="manual",
+            auto_refresh_enabled=True,
+            refresh_interval_sec=300,
+        )

@@ -2599,6 +2599,10 @@ class WebTestService:
             return await cls._stop_run_case(req_data)
         if command == "cancel_run_case":
             return await cls._cancel_run_case(req_data)
+        if command == "refresh_credential":
+            # 浏览器凭证自刷新（browser_refresh 调度）：有头 Chromium 纯请求探活，
+            # 续期后的 cookie 合并回 storage_state 并由服务端回写；与业务运行凭证互斥。
+            return await cls._refresh_credential(req_data)
         if command == "start_recording":
             return await cls._start_recording(req_data, event_sender)
         if command == "continue_recording":
@@ -2614,6 +2618,150 @@ class WebTestService:
             "status": "failed",
             "message": f"unsupported webui command: {command}",
         }
+
+    # ---- 浏览器凭证自刷新（browser_refresh 调度）----
+
+    # 同凭证刷新互斥锁：刷新命令与业务运行/另一次刷新不并发使用同一凭证
+    # （回写乐观锁与目标系统单会话语义都要求串行）。按 credentialId 分键。
+    _credential_refresh_locks: dict[str, asyncio.Lock] = {}
+
+    @classmethod
+    async def _refresh_credential(cls, req_data: dict[str, Any]) -> dict[str, Any]:
+        """执行浏览器凭证刷新（服务端 browser_refresh 调度下发）。
+
+        实现过程（wiki/features/credential-browser-keepalive-and-refresh.md §4.2）：
+        1. 校验参数：bindingId、seedStorageState、probeUrls 必备；
+        2. 同凭证 try-acquire 互斥锁：抢不到立即返回 busy，不排队（保活让路原则）；
+        3. 主形态 probe：有头 launch Chromium（headless 强制 False，UA 出身是过网关
+           的唯一已验证条件），`context.request` 顺序 GET 探活 URL，任一 200 即会话
+           健康；cookie jar 自动接住服务端 Set-Cookie（expires 被推后）；
+        4. 兜底形态 page（executionMode=auto 且 probe 全失败 / executionMode=page）：
+           打开 browserStartUrl 完整页面停留 30s 后采集；
+        5. 合并 seed 与最新 cookies 为完整 storage_state，直接回传服务端
+           （响应内带回写所需全部数据，服务端在处理响应时执行回写）；
+        6. 浏览器对象全量清理，总时长 <60s。
+        """
+        binding_id = str(req_data.get("bindingId") or "").strip()
+        seed_state = _as_dict(req_data.get("seedStorageState"))
+        probe_urls = [str(u or "").strip() for u in _as_list(req_data.get("probeUrls")) if str(u or "").strip()]
+        execution_mode = str(req_data.get("executionMode") or "auto").strip().lower()
+        browser_start_url = str(req_data.get("browserStartUrl") or "").strip()
+        lock_key = binding_id or "default"
+
+        if not binding_id or not seed_state or (not probe_urls and execution_mode != "page"):
+            return {
+                "request_type": 3,
+                "command": "refresh_credential",
+                "success": False,
+                "status": "failed",
+                "message": "参数不完整：bindingId、seedStorageState、probeUrls（page 模式除外）必填",
+            }
+
+        lock = cls._credential_refresh_locks.setdefault(lock_key, asyncio.Lock())
+        if lock.locked():
+            # 凭证忙（业务运行或另一次刷新持有）：立即放弃本次刷新，不等待。
+            logger.info(f"凭证刷新跳过（凭证忙）: binding_id={binding_id}")
+            return {
+                "request_type": 3,
+                "command": "refresh_credential",
+                "success": False,
+                "status": "busy",
+                "message": "凭证正在被业务运行或另一次刷新使用",
+            }
+        async with lock:
+            playwright = browser = context = page = None
+            try:
+                # headless 强制 False：无头 UA 会触发 rta-os 网关即时作废会话（实测），不接受覆盖。
+                playwright, browser = await start_playwright_browser("chromium", headless=False)
+                context = await browser.new_context(
+                    storage_state=_normalize_seed_storage_state(seed_state),
+                    ignore_https_errors=True,
+                )
+                probe_ok = False
+                probe_detail: list[dict[str, Any]] = []
+                if execution_mode in {"auto", "probe"}:
+                    for url in probe_urls:
+                        try:
+                            response = await context.request.get(url, fail_on_status_code=False)
+                            status = response.status
+                            probe_detail.append({"url": url, "status": status})
+                            logger.info(f"凭证刷新探活: binding_id={binding_id}, url={url}, status={status}")
+                            if status == 200:
+                                probe_ok = True
+                                break
+                        except Exception as exc:
+                            probe_detail.append({"url": url, "error": str(exc)[:120]})
+                            logger.warning(f"凭证刷新探活异常: binding_id={binding_id}, url={url}, error={exc}")
+
+                if not probe_ok and execution_mode in {"auto", "page"}:
+                    if not browser_start_url:
+                        return {
+                            "request_type": 3,
+                            "command": "refresh_credential",
+                            "success": False,
+                            "status": "failed",
+                            "message": f"纯请求探活失败且未配置页面起始地址，无法兜底。探活明细: {probe_detail}",
+                        }
+                    page = await context.new_page()
+                    try:
+                        await page.goto(browser_start_url, wait_until="domcontentloaded", timeout=90_000)
+                        # 停留 30s：让页面内会话请求充分发生（有头页面模式实测该时长足够续期）。
+                        await page.wait_for_timeout(30_000)
+                    except Exception as exc:
+                        logger.warning(f"凭证刷新页面兜底加载异常（继续采集状态）: binding_id={binding_id}, error={exc}")
+                    probe_ok = True  # 页面模式只要会话未中断即视为活动完成
+                    logger.info(f"凭证刷新页面兜底完成: binding_id={binding_id}, final_url={page.url[:120]}")
+
+                if not probe_ok:
+                    return {
+                        "request_type": 3,
+                        "command": "refresh_credential",
+                        "success": False,
+                        "status": "session_invalid",
+                        "message": "探活全部失败且执行形态不允许页面兜底，凭证疑似已过期需人工登录",
+                        "probeDetail": probe_detail,
+                    }
+
+                # 合并 seed 与最新 cookie jar：jar 中 cookie 已被服务端 Set-Cookie 续期。
+                merged = _normalize_seed_storage_state(
+                    await _capture_storage_state_payload(context)
+                )
+                if not (merged.get("cookies") or merged.get("origins")):
+                    # jar 空 = 会话被清（探活假阳性），视为失败不回写。
+                    return {
+                        "request_type": 3,
+                        "command": "refresh_credential",
+                        "success": False,
+                        "status": "session_invalid",
+                        "message": "会话 cookie 为空，疑似被服务端清除，不回写",
+                        "probeDetail": probe_detail,
+                    }
+                logger.info(
+                    f"凭证刷新完成: binding_id={binding_id}, cookies={len(merged.get('cookies') or [])}, "
+                    f"origins={len(merged.get('origins') or [])}, probe_detail={probe_detail}"
+                )
+                return {
+                    "request_type": 3,
+                    "command": "refresh_credential",
+                    "success": True,
+                    "status": "success",
+                    "bindingId": binding_id,
+                    "expectedRevision": req_data.get("expectedRevision"),
+                    "storageState": merged,
+                    "probeDetail": probe_detail,
+                    "message": "浏览器凭证刷新完成，状态已随响应返回",
+                }
+            except Exception as exc:
+                logger.exception(f"凭证刷新异常: binding_id={binding_id}, error={exc}")
+                return {
+                    "request_type": 3,
+                    "command": "refresh_credential",
+                    "success": False,
+                    "status": "failed",
+                    "message": str(exc) or type(exc).__name__,
+                }
+            finally:
+                await _close_playwright_objects(page, context, browser, playwright)
 
     @classmethod
     async def _emit_run_event(

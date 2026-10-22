@@ -151,6 +151,21 @@ class CredentialDao:
         return (await db.execute(stmt)).scalars().all()
 
     @classmethod
+    async def get_first_enabled_binding_by_credential(cls, db: AsyncSession, credential_id: int):
+        """取凭证第一个启用绑定，供浏览器刷新确定回写目标与凭证忙检查。"""
+        stmt = (
+            select(AuthCredentialBinding)
+            .where(
+                AuthCredentialBinding.credential_id == credential_id,
+                AuthCredentialBinding.enabled.is_(True),
+                AuthCredentialBinding.del_flag == "0",
+            )
+            .order_by(AuthCredentialBinding.binding_id)
+            .limit(1)
+        )
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
     async def add_binding(cls, db: AsyncSession | Session, values: dict) -> AuthCredentialBinding:
         """会话类型自适应：同步 Session（未迁移域）走同步 flush。"""
         row = AuthCredentialBinding(**values)

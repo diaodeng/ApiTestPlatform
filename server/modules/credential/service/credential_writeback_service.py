@@ -28,8 +28,14 @@ class CredentialWritebackService:
         binding = await CredentialDao.get_binding(db, binding_id)
         if not binding or not binding.enabled:
             return {"success": False, "message": "凭证绑定不存在或未启用", "status": "not_found"}
-        if binding.business_type != "web_case" or binding.projection_type != "playwright_storage":
+        if binding.projection_type != "playwright_storage":
             return {"success": False, "message": "当前绑定不允许写回浏览器状态", "status": "invalid_binding"}
+        # business_type 放宽：web_case（业务运行回写）与 config_task（配置任务链路凭证
+        # 绑定的业务类型，绑定 7 实测即此值）均允许；浏览器自刷新（browser_refresh
+        # 调度）也走本端点回写，来源以 local_cache_enabled+storage_state 结构校验兜底。
+        allowed_business_types = {"web_case", "config_task"}
+        if binding.business_type not in allowed_business_types:
+            return {"success": False, "message": f"业务类型 {binding.business_type} 不允许写回浏览器状态", "status": "invalid_binding"}
         if not binding.writeback_enabled:
             return {"success": False, "message": "当前绑定未开启凭证回写", "status": "writeback_disabled"}
         if not model.local_cache_enabled:

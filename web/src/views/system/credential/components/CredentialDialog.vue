@@ -816,6 +816,35 @@
               </div>
             </div>
 
+            <div v-if="isBrowserRefreshMode && form.autoRefreshEnabled" class="field-card">
+              <div class="two-col">
+                <el-form-item label="浏览器刷新方式">
+                  <el-select v-model="form.authConfig.refreshExecutionMode" style="width: 100%">
+                    <el-option
+                      v-for="item in refreshExecutionModes"
+                      :key="item.value"
+                      :label="item.label"
+                      :value="item.value"
+                    />
+                  </el-select>
+                </el-form-item>
+                <el-form-item label="浏览器起始地址">
+                  <el-input
+                    v-model="form.authConfig.browserStartUrl"
+                    placeholder="页面兜底与探活推导用，如 https://xxx.example.com/"
+                  />
+                </el-form-item>
+              </div>
+              <el-form-item label="探活 URL 列表">
+                <el-input
+                  v-model="refreshProbeUrlsText"
+                  type="textarea"
+                  :rows="2"
+                  placeholder="可选。纯请求模式顺序访问的只读接口，逗号分隔；留空时按起始地址/登录态来源自动推导"
+                />
+              </el-form-item>
+            </div>
+
             <div class="field-card">
               <div class="two-col">
                 <el-form-item label="并发策略">
@@ -961,6 +990,8 @@
   const storageStateText = ref('');
   const advancedSecretText = ref('');
   const targetHostsText = ref('');
+  /* 浏览器刷新探活 URL 文本（逗号分隔），保存时拆分为数组。 */
+  const refreshProbeUrlsText = ref('');
   const advancedPanels = ref([]);
   const additionalAuthLoaded = ref(false);
   const preservedSecretKeys = ref(new Set());
@@ -1014,7 +1045,7 @@
       value: 'browser_refresh',
       label: '浏览器刷新',
       title: '浏览器刷新',
-      desc: 'Agent 自动刷新浏览器状态',
+      desc: 'Agent 定期以有头浏览器会话访问目标站点续期并回写（支持自动维护）',
     },
   ];
   const otpTypes = [
@@ -1118,14 +1149,27 @@
     refreshIntervalSec: 0,
     sharingMode: 'shared_read',
     expireTime: '',
-    authConfig: { otpType: 'none', targetHostPatterns: [] },
+    authConfig: {
+      otpType: 'none',
+      targetHostPatterns: [],
+      refreshExecutionMode: 'auto',
+      refreshProbeUrls: [],
+      browserStartUrl: '',
+    },
     remark: '',
   });
   const form = reactive(emptyForm());
   const isHttpMode = computed(() => ['http_login', 'http_refresh'].includes(form.authMode));
   const supportsAutoRefresh = computed(() =>
-    ['http_login', 'http_refresh'].includes(form.authMode)
+    ['http_login', 'http_refresh', 'browser_refresh'].includes(form.authMode)
   );
+  const isBrowserRefreshMode = computed(() => form.authMode === 'browser_refresh');
+  /* 浏览器刷新执行形态：probe=有头纯请求（秒级、不加载页面）；page=完整页面会话；auto=先纯请求失败后页面兜底。 */
+  const refreshExecutionModes = [
+    { value: 'auto', label: '自动（纯请求优先，页面兜底）' },
+    { value: 'probe', label: '仅纯请求（有头，秒级）' },
+    { value: 'page', label: '仅完整页面会话（有头）' },
+  ];
   /* 生命周期策略：由"获取方式 + 是否自动维护"共同决定，向用户解释当前组合的实际行为。 */
   const lifecycleStrategy = computed(() => {
     if (!supportsAutoRefresh.value)
@@ -1142,6 +1186,11 @@
       return {
         label: '定时重新认证',
         desc: `每 ${form.refreshIntervalSec || 0} 秒重新执行登录流程（含多步认证链），适合无刷新接口的系统。`,
+      };
+    if (form.authMode === 'browser_refresh')
+      return {
+        label: '定时浏览器续期',
+        desc: `每 ${form.refreshIntervalSec || 0} 秒由 Agent 以有头浏览器会话访问目标站点完成续期并回写；业务运行结束的自动回写同样会计入续期。`,
       };
     return {
       label: '刷新优先，登录兜底',
@@ -1367,6 +1416,8 @@
     replaceRows(additionalHeaders, []);
     replaceRows(additionalCookies, []);
     targetHostsText.value = (form.authConfig.targetHostPatterns || []).join(', ');
+    refreshProbeUrlsText.value = (form.authConfig.refreshProbeUrls || []).join(', ');
+    if (!form.authConfig.refreshExecutionMode) form.authConfig.refreshExecutionMode = 'auto';
     resetRequest(loginRequest, form.authConfig, 'login');
     resetRequest(refreshRequest, form.authConfig, 'refresh');
     /* 多步认证链状态与步骤内容回填：已保存过步骤才默认开启，避免误导单接口用户。
@@ -1667,6 +1718,11 @@
           loginChainActive && stepsEditorRefs.login ? stepsEditorRefs.login.buildSteps() : [],
         refreshSteps:
           refreshChainActive && stepsEditorRefs.refresh ? stepsEditorRefs.refresh.buildSteps() : [],
+        refreshExecutionMode: form.authConfig.refreshExecutionMode || 'auto',
+        refreshProbeUrls: refreshProbeUrlsText.value
+          .split(',')
+          .map((v) => v.trim())
+          .filter(Boolean),
       };
       validateRequestTemplateVariables(authConfig, secret);
       validateResponseMappingTargets(authConfig);

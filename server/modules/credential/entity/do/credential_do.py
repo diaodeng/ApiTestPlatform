@@ -62,6 +62,11 @@ class AuthCredentialAuthConfig(Base):
     browser_start_url = Column(String(1000, collation="utf8_general_ci"), nullable=False, default="", comment="浏览器登录起始地址")
     otp_type = Column(String(32, collation="utf8_general_ci"), nullable=False, default="none", comment="OTP类型")
     target_host_patterns = Column(JSON, nullable=True, comment="允许投影的目标域名模式")
+    refresh_execution_mode = Column(
+        String(16, collation="utf8_general_ci"), nullable=False, default="auto",
+        comment="browser_refresh执行形态：auto=先纯请求后页面兜底/probe=纯请求/page=页面",
+    )
+    refresh_probe_urls = Column(JSON, nullable=True, comment="纯请求模式探活URL列表，空时按起始地址/storageState/cookie域推导")
     update_time = Column(DateTime, default=datetime.now, comment="更新时间")
 
 
