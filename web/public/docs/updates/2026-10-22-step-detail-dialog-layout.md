@@ -14,6 +14,12 @@
 
 计算属性 `currentActionTypeHint` / `currentActionTypeLabel` 初版误用 `currentStep.value`（`currentStep` 是 prop 而非 ref），运行时 ReferenceError 导致说明文案为空、且影响同渲染分支的参数区显示（click 步骤显示成 goto 参数区）。已改为读 `props.currentStep`。
 
+## 同日二轮调整（用户反馈后）
+
+1. **动作类型说明改为问号弹出**：原"类型下拉下方常驻说明文案块"改为 label 行内问号图标（QuestionFilled），点击弹出说明 popover——说明不再占版面，label 与问号与下拉组件同行不换行。
+2. **元素定位卡片可展开收起**：点击卡片头部切换展开/收起；打开弹窗默认收起，收起时头部显示首个启用定位器的摘要（`ID: sapId` 形态，role 形态显示 `Role: button / "名称"`），不展开即可确认定位；展开后显示完整编辑区。"新增定位器"按钮保留在头部（点击不触发折叠）。
+3. **"步骤元素ID"输入框从卡片头部移入卡片内部**快照字段区（label"元素ID"），头部减负。
+
 ## 影响范围
 
 - `web/src/components/hrm/case/webcase/components/WebStepDetailDialog.vue`（模板重构 + 计算属性修复）

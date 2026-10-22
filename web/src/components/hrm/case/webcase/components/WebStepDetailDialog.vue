@@ -34,7 +34,20 @@
         </template>
         <div class="action-config-row">
           <div class="action-config-type">
-            <div class="action-config-type-label">动作类型</div>
+            <div class="action-config-type-label">
+              <span class="action-config-type-label-text">动作类型</span>
+              <el-popover
+                placement="top-start"
+                :width="280"
+                trigger="click"
+                popper-class="action-type-hint-popover"
+              >
+                <template #reference>
+                  <el-icon class="action-config-type-help"><QuestionFilled /></el-icon>
+                </template>
+                {{ currentActionTypeHint }}
+              </el-popover>
+            </div>
             <el-select
               v-model="currentStep.actionType"
               filterable
@@ -48,9 +61,6 @@
                 :value="item.value"
               />
             </el-select>
-            <div class="action-config-type-hint">
-              {{ currentActionTypeHint }}
-            </div>
           </div>
           <div class="action-config-params">
             <el-form :model="currentStep" label-width="100px" class="action-params-form">
@@ -312,22 +322,38 @@
         </div>
       </el-card>
 
-      <el-card v-if="stepNeedsTarget(currentStep.actionType)" class="panel-card" shadow="never">
+      <el-card
+        v-if="stepNeedsTarget(currentStep.actionType)"
+        class="panel-card locator-panel-card"
+        shadow="never"
+      >
         <template #header>
-          <div class="panel-header">
+          <div class="panel-header locator-panel-header" @click="locatorCollapsed = !locatorCollapsed">
+            <el-icon class="locator-collapse-arrow">
+              <CaretBottom v-if="!locatorCollapsed" />
+              <CaretRight v-else />
+            </el-icon>
             <span>元素定位</span>
-            <span class="locator-context-hint">当前动作「{{ currentActionTypeLabel }}」将作用于以下元素</span>
+            <span v-if="!locatorCollapsed" class="locator-context-hint"
+              >当前动作「{{ currentActionTypeLabel }}」将作用于以下元素</span
+            >
+            <!-- 收起时显示首选定位器摘要，方便不展开也能确认定位 -->
+            <span v-else class="locator-collapsed-summary">{{
+              locatorPrimarySummary
+            }}</span>
             <div class="panel-header-spacer"></div>
-            <div class="locator-element-id">
-              <span class="step-common-params-field">步骤元素ID</span>
-              <el-input v-model="currentStep.elementId" placeholder="可选" style="width: 180px" size="small" />
-            </div>
-            <el-button type="primary" plain icon="Plus" @click="addLocator(currentStep)"
+            <el-button
+              type="primary"
+              plain
+              icon="Plus"
+              size="small"
+              @click.stop="addLocator(currentStep)"
               >新增定位器
             </el-button>
           </div>
         </template>
 
+        <div v-show="!locatorCollapsed">
         <div class="locator-tip">
           执行顺序按列表从上到下，仅尝试“启用”定位器；命中后继续下一步，可用“设为首选”快速置顶。
         </div>
@@ -370,6 +396,14 @@
               <el-input
                 v-model="currentStep.targetSnapshot.context.frameUrl"
                 placeholder="Frame URL"
+              />
+            </el-form-item>
+          </el-col>
+          <el-col :span="8">
+            <el-form-item label="元素ID" label-width="90px">
+              <el-input
+                v-model="currentStep.elementId"
+                placeholder="可选，业务元素标识"
               />
             </el-form-item>
           </el-col>
@@ -516,6 +550,7 @@
           </div>
         </div>
         <el-empty v-else description="当前步骤暂无定位器" :image-size="70" />
+        </div>
       </el-card>
 
       <el-card class="panel-card" shadow="never">
@@ -881,7 +916,8 @@
 </template>
 
 <script setup>
-  import { computed } from 'vue';
+  import { computed, ref, watch } from 'vue';
+  import { CaretBottom, CaretRight, QuestionFilled } from '@element-plus/icons-vue';
   import AceEditor from '@/components/hrm/common/ace-editor.vue';
   import UploadFileSourceEditor from './UploadFileSourceEditor.vue';
   import {
@@ -958,6 +994,61 @@
       props.currentStep?.actionType ||
       '-',
   );
+
+  // 元素定位卡片收起状态：每次打开弹窗重置为收起，保持弹窗紧凑；
+  // 收起时 header 显示首选定位器摘要，确认定位无需展开。
+  const locatorCollapsed = ref(true);
+
+  watch(
+    () => props.modelValue,
+    (opened) => {
+      if (opened) {
+        locatorCollapsed.value = true;
+      }
+    },
+  );
+
+  // 首选定位器摘要：收起态展示用，格式「类型: 值」；定位器值可能是对象，按类型取主值。
+  const locatorPrimarySummary = computed(() => {
+    const locators = props.currentStep?.targetSnapshot?.locators || [];
+    const locatorTypeOptionsMap = {
+      css: 'CSS',
+      xpath: 'XPath',
+      id: 'ID',
+      name: 'Name',
+      role: 'Role',
+      label: 'Label',
+      placeholder: 'Placeholder',
+      text: 'Text',
+      test_id: 'Test ID',
+    };
+    for (const locator of locators) {
+      if (locator?.enabled === false) continue;
+      const valueSource = locator?.locatorValue;
+      let value = '';
+      if (typeof valueSource === 'string') {
+        value = valueSource;
+      } else if (valueSource && typeof valueSource === 'object') {
+        value =
+          valueSource.selector ??
+          valueSource.id ??
+          valueSource.name ??
+          valueSource.text ??
+          valueSource.testId ??
+          valueSource.role ??
+          '';
+        // role 形态补充名称，如 Role: button / "Query"
+        if (valueSource.role && valueSource.name) {
+          value = `${valueSource.role} / "${valueSource.name}"`;
+        }
+      }
+      value = String(value || '').trim();
+      if (!value) continue;
+      const typeLabel = locatorTypeOptionsMap[locator?.locatorType] || locator?.locatorType || '?';
+      return `${typeLabel}: ${value}`;
+    }
+    return '暂无启用的定位器';
+  });
 
   // 动作类型切换时重置参数结构并补齐定位快照，与表格内联切换行为一致。
   function handleStepActionTypeChange(step) {

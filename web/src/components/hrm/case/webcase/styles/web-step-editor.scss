@@ -166,20 +166,24 @@
     flex-shrink: 0;
 }
 
+// 动作类型 label 与问号帮助图标同行显示，问号点击弹出说明
 .action-config-type-label {
+    display: flex;
+    align-items: center;
+    gap: 4px;
     font-size: 12px;
     color: var(--el-text-color-secondary);
     margin-bottom: 6px;
 }
 
-.action-config-type-hint {
-    margin-top: 8px;
-    font-size: 12px;
-    line-height: 1.6;
-    color: var(--el-text-color-secondary);
-    padding: 8px;
-    background: var(--el-fill-color-extra-light);
-    border-radius: 6px;
+.action-config-type-help {
+    font-size: 14px;
+    color: var(--el-color-primary);
+    cursor: pointer;
+
+    &:hover {
+        color: var(--el-color-primary-light-3);
+    }
 }
 
 .action-config-params {
@@ -230,7 +234,7 @@
     text-transform: uppercase;
 }
 
-// 分区三：定位卡片头部——上下文提示 + 步骤元素ID
+// 分区三：定位卡片——可展开收起，收起时 header 显示首选定位器摘要
 .panel-header-spacer {
     flex: 1;
 }
@@ -240,10 +244,23 @@
     color: var(--el-text-color-secondary);
 }
 
-.locator-element-id {
-    display: flex;
-    align-items: center;
-    gap: 6px;
+.locator-panel-header {
+    cursor: pointer;
+    user-select: none;
+}
+
+.locator-collapse-arrow {
+    font-size: 14px;
+    color: var(--el-text-color-secondary);
+}
+
+.locator-collapsed-summary {
+    font-size: 12px;
+    color: var(--el-color-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 55%;
 }
 
 // 小屏：双栏退化为上下堆叠
