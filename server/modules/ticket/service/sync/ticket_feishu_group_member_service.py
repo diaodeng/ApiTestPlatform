@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime
 from typing import Any
 
@@ -416,6 +417,78 @@ class TicketFeishuGroupMemberService:
         ]
 
     @classmethod
+    def replace_text_mentions_with_at_tags(cls, content: str, members: list[dict[str, Any]]) -> tuple[str, list[str]]:
+        """
+        将文本中的 @显示名 占位替换为飞书 at 标签（纯字符串工具，同步/异步链路共用）。
+
+        实现过程：
+        1. members 为候选成员（{"openId", "name"}），按**姓名长度降序**逐个替换，
+           保证"Michael Lo"这类含空格的人名先于其前缀（如"Michael"）被匹配，
+           也避免某成员姓名是另一成员姓名的前缀时短名抢先替换；
+        2. 每个占位只替换一次（replace 计数 1），同一人多次 @ 时后续占位同样逐次替换；
+        3. 替换不到的占位保持原样（由调用方决定是否提示），at 标签内嵌显示名。
+
+        :param content: 原始文本（含 @显示名 占位）。
+        :param members: 候选成员列表，元素形如 {"openId": "ou_xxx", "name": "显示名"}。
+        :return: (替换后的文本, 成功替换的 open_id 列表，按替换顺序去重)。
+        """
+        text = str(content or "")
+        replaced: list[str] = []
+        for member in sorted(members, key=lambda m: len(str(m.get("name") or "")), reverse=True):
+            open_id = str(member.get("openId") or "").strip()
+            display_name = str(member.get("name") or "").strip()
+            if not open_id or not display_name:
+                continue
+            placeholder = f"@{display_name}"
+            at_tag = f'<at user_id="{open_id}">{display_name}</at>'
+            if placeholder in text:
+                text = text.replace(placeholder, at_tag)
+                if open_id not in replaced:
+                    replaced.append(open_id)
+        return text, replaced
+
+    @classmethod
+    def extract_mention_names(cls, content: str) -> list[str]:
+        """
+        从文本中提取 @姓名 占位候选（纯函数）。
+
+        候选规则：@ 后取"非边界字符段（内部空格允许，空格两侧必须有字符）"，
+        边界为空白开头/结尾、常用中英文标点；因此 @Michael Lo 整名参与匹配，
+        而 "@Michael Lo，谢谢" 在中文逗号处截断。
+        :param content: 文本内容。
+        :return: 去重后的候选姓名列表，按长度降序（长名优先，防短名前缀抢先）。
+        """
+        text = str(content or "")
+        # 片段主体：连续非边界字符；内部空格仅在"空格两侧均为英文字母"时允许且最多一个
+        # （匹配英文名 "Michael Lo" 两段形态；中文名后接普通文本的空格不并入候选，
+        #  如 "@熊杰 关注" 只取 "熊杰"、"@唐雯雯A1 ok" 不会误吞 "ok"）
+        body = r"[^\s@，,。；;：:！!？?、\[\]()（）【】\"'”’]+"
+        gap = r"(?<=[A-Za-z]) (?=[A-Za-z])"
+        spaced = body + rf"(?:{gap}{body})?"
+        candidates = re.findall(rf"@({spaced})", text)
+        return sorted({c.strip() for c in candidates if c.strip()}, key=len, reverse=True)
+
+    @classmethod
+    def match_members_for_names(cls, rows: list, candidate: str) -> dict[str, Any] | None:
+        """
+        在群成员查询结果中为候选姓名选出成员（纯函数）。
+
+        精确同名优先；否则取姓名以候选开头的成员（容错截断名）。
+        :param rows: TicketFeishuGroupMember 实体列表。
+        :param candidate: 候选姓名。
+        :return: {"openId", "name"}；无匹配返回 None。
+        """
+        exact = next((row for row in rows if row.name.strip() == candidate), None)
+        prefix = next(
+            (row for row in rows if row.name.strip().startswith(candidate) and row.name.strip() != candidate),
+            None,
+        )
+        row = exact or prefix
+        if not row:
+            return None
+        return {"openId": row.open_id, "name": row.name}
+
+    @classmethod
     async def send_group_message_async(
         cls,
         db: AsyncSession,
@@ -450,16 +523,9 @@ class TicketFeishuGroupMemberService:
             for item in (mentions or [])
             if str(item.get("openId") or "").strip()
         ]
-        # 按正文占位顺序替换 @显示名 → at 标签；at 标签内嵌姓名，飞书侧展示即被@人的名片
+        # 按正文占位顺序替换 @显示名 → at 标签（长名优先，含空格英文名不被短名前缀抢先）
         replaced_open_ids: list[str] = []
-        for mention in normalized_mentions:
-            open_id = mention["openId"]
-            display_name = mention["name"] or open_id
-            placeholder = f"@{display_name}"
-            at_tag = f'<at user_id="{open_id}">{display_name}</at>'
-            if placeholder in message_text:
-                message_text = message_text.replace(placeholder, at_tag, 1)
-                replaced_open_ids.append(open_id)
+        message_text, replaced_open_ids = cls.replace_text_mentions_with_at_tags(message_text, normalized_mentions)
         # 未在正文中出现的 mention 追加到末尾，保证选择即生效
         appended_open_ids = [m["openId"] for m in normalized_mentions if m["openId"] not in replaced_open_ids]
         if appended_open_ids:

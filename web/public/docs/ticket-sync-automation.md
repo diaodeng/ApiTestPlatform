@@ -585,7 +585,8 @@ POST /ticket/{ticket_id}/ai-analysis/tasks/{task_id}/reply-resend
 - 手动输入的 `@文本`（不是通过搜索选择的）发送时会被校验拦截，提示删除后重新选择，避免出现无人被 @ 的假 @；
 - 通过搜索选择但未出现在正文中的成员不会发送（占位即选中，删掉占位即放弃 @ 该人）；
 - 权限：`ticket:sync:config:edit`；接口为 `POST /ticket/sync/group-members/send-message`；
-- 发送为即时同步调用，目标群多个时逐个发送，页面展示成功群数。
+- 发送为即时同步调用，目标群多个时逐个发送，页面展示成功群数；
+- **工单评论 Tab 也支持 @ 人**（2026-10-24 起）：评论输入框输入 `@` 同样拉起本缓存搜索；非内部评论提交时，评论按既有链路以话题回帖同步到工单群（需工单已有群消息锚点 + `messageSync.syncTicketCommentToFeishuThread` 开启），`@姓名` 自动替换为真实 @；回帖发送者（飞书应用）的 open_id 建议加入「评论同步 → 忽略发送者 open_id 列表」，避免应用自己发的回帖被入站同步再拉回一条机器人口径评论。详见[工单详情说明](ticket_detail.md)的「评论」小节。
 
 ---
 

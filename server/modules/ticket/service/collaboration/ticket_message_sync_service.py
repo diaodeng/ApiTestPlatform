@@ -1021,13 +1021,17 @@ class TicketMessageSyncService:
             return {"skipped": True, "reason": str(exc), "recordId": record_id}
 
     @classmethod
-    def _resolve_feishu_reply_anchor(cls, db: Session, ticket: Ticket) -> str:
+    def _resolve_feishu_reply_anchor_with_chat(cls, db: Session, ticket: Ticket) -> tuple[str, str]:
         """
-        从工单群推送锚点表解析可回复的飞书消息 ID（取最新一条锚点）。
-        2026-09 拆表：锚点从 extra_data JSON 迁移到 ticket_group_push_anchor 独立表。
-        :param db: 数据库会话
-        :param ticket: 工单对象
-        :return: 根消息 ID 或消息 ID；缺失返回空字符串
+        解析最新锚点的回复目标与所在群（mention 解析需限定成员缓存群范围）。
+
+        2026-09 拆表：锚点从 extra_data JSON 迁移到 ticket_group_push_anchor 独立表；
+        取最新一条（create_time 倒序），与拆表前"最近锚点"语义一致。
+        2026-10-24 起替代原 _resolve_feishu_reply_anchor（原仅返回 message_id 的版本已并入本方法）。
+
+        :param db: 数据库会话。
+        :param ticket: 工单对象。
+        :return: (根消息 ID 或消息 ID, 群 chat_id)；无锚点返回 ("", "")。
         """
         anchor = (
             db.query(TicketGroupPushAnchor)
@@ -1036,17 +1040,11 @@ class TicketMessageSyncService:
             .first()
         )
         if not anchor:
-            return ""
-        return str(anchor.root_id or anchor.message_id or "").strip()
-
-    @classmethod
-    async def _resolve_feishu_reply_anchor_async(cls, db: AsyncSession, ticket: Ticket) -> str:
-        """从工单群推送锚点表解析可回复的飞书消息 ID（异步主方法，取最新一条语义与同步版一致）。"""
-        anchors = await TicketGroupPushAnchorDao.list_anchors_by_ticket_id_async(db, ticket.ticket_id, limit=1)
-        if not anchors:
-            return ""
-        anchor = anchors[-1]
-        return str(anchor.root_id or anchor.message_id or "").strip()
+            return "", ""
+        return (
+            str(anchor.root_id or anchor.message_id or "").strip(),
+            str(anchor.chat_id or "").strip(),
+        )
 
     @classmethod
     async def append_comment_to_bitable_step_reason_async(
@@ -1120,6 +1118,42 @@ class TicketMessageSyncService:
             return {"skipped": True, "reason": str(exc), "recordId": record_id}
 
     @classmethod
+    def _resolve_comment_members(cls, search_fn, content: str, anchor_chat_id: str) -> list[dict[str, Any]]:
+        """
+        评论 @姓名 解析为群成员（查询函数注入，同步/异步链路共用编排）。
+
+        实现过程：
+        1. 提取正文中的 @姓名 候选（人名内部空格保留，长名优先）；
+        2. 对每个候选先限定锚点群查询，查不到再回退全部已同步群；
+        3. 精确同名优先、前缀容错次之，返回去重后的成员列表。
+
+        :param search_fn: 群成员查询函数，签名 (keyword: str, chat_ids: list[str] | None) -> rows。
+        :param content: 评论正文（含 @姓名 占位）。
+        :param anchor_chat_id: 锚点群 chat_id，为空直接查全部群。
+        :return: 成员列表，元素形如 {"openId": "ou_xxx", "name": "显示名"}。
+        """
+        from modules.ticket.service.sync.ticket_feishu_group_member_service import (
+            TicketFeishuGroupMemberService,
+        )
+
+        candidates = TicketFeishuGroupMemberService.extract_mention_names(content)
+        if not candidates:
+            return []
+        seen: dict[str, dict[str, Any]] = {}
+        for candidate in candidates:
+            if candidate in seen:
+                continue
+            scopes: list[list[str] | None] = [[anchor_chat_id]] if anchor_chat_id else []
+            scopes.append(None)
+            for chat_ids in scopes:
+                rows = search_fn(candidate, chat_ids)
+                member = TicketFeishuGroupMemberService.match_members_for_names(rows, candidate)
+                if member:
+                    seen[candidate] = member
+                    break
+        return list(seen.values())
+
+    @classmethod
     def sync_local_comment_outbound(
         cls,
         db: Session,
@@ -1166,7 +1200,7 @@ class TicketMessageSyncService:
         if bool(message_config.get("syncTicketCommentToFeishuThread")):
             group_config = sync_config.get("groupPush") if isinstance(sync_config.get("groupPush"), dict) else {}
             app_id, app_secret = TicketSyncNotifyService.resolve_feishu_auth(group_config)
-            anchor_message_id = cls._resolve_feishu_reply_anchor(db, ticket)
+            anchor_message_id, anchor_chat_id = cls._resolve_feishu_reply_anchor_with_chat(db, ticket)
             if not anchor_message_id:
                 feishu_result = {"skipped": True, "reason": "missing_group_message_anchor"}
             elif not app_id or not app_secret:
@@ -1174,6 +1208,35 @@ class TicketMessageSyncService:
             else:
                 content_segments = cls._extract_content_segments_from_attachments(attachments)
                 feishu_content = cls._build_feishu_text_from_segments(content_segments) if content_segments else content
+                # @姓名 占位解析为群成员缓存中的 open_id 并替换为 at 标签（真实@）；
+                # 优先限定锚点群，查不到回退全部已同步群；解析不出的占位保持原样（不阻断评论）。
+                mention_resolved = 0
+                try:
+                    from modules.ticket.dao.ticket_feishu_group_member_dao import (
+                        TicketFeishuGroupMemberDao,
+                    )
+                    from modules.ticket.service.sync.ticket_feishu_group_member_service import (
+                        TicketFeishuGroupMemberService,
+                    )
+
+                    members = cls._resolve_comment_members(
+                        lambda keyword, chat_ids: TicketFeishuGroupMemberDao.search_members(
+                            db, chat_ids=chat_ids, keyword=keyword, limit=5
+                        ),
+                        feishu_content,
+                        anchor_chat_id,
+                    )
+                    if members:
+                        feishu_content, mention_open_ids = (
+                            TicketFeishuGroupMemberService.replace_text_mentions_with_at_tags(
+                                feishu_content, members
+                            )
+                        )
+                        mention_resolved = len(mention_open_ids)
+                except Exception as mention_exc:
+                    logger.warning(
+                        f"评论@人解析失败，按原文回帖: ticket_no={ticket.ticket_no}, error={mention_exc}"
+                    )
                 reply_content = f"{user_name or '系统用户'}：{feishu_content}"
                 try:
                     feishu_result = TicketSyncNotifyService.send_feishu_thread_reply(
@@ -1184,6 +1247,7 @@ class TicketMessageSyncService:
                         reply_in_thread=True,
                     )
                     feishu_result["skipped"] = False
+                    feishu_result["mentionResolved"] = mention_resolved
                 except Exception as exc:
                     logger.warning(f"系统评论同步飞书话题失败: ticket_no={ticket.ticket_no}, error={exc}")
                     feishu_result = {"skipped": True, "reason": str(exc)}

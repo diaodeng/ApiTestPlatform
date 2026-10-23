@@ -3,6 +3,46 @@
   import { getCurrentInstance } from 'vue';
   import { Document } from '@element-plus/icons-vue';
   import { addTicketComment, buildTicketAttachmentUrl, buildTicketCommentMediaUrl, getTicketAttachments, getTicketComments } from '@/api/ticket/ticket';
+  import { searchTicketGroupMembers } from '@/api/ticket/sync';
+
+  // === 评论输入框 @ 人搜索（el-mention）===
+  const memberMentionOptions = ref([]);
+  const memberSearchLoading = ref(false);
+  const memberSearchTimer = ref(null);
+
+  /**
+   * @ 人搜索回调（el-mention）。
+   * 300ms 防抖后调用本地群成员缓存搜索接口（姓名/拼音全拼/拼音首字母/邮箱模糊）。
+   * @param {string} keyword @ 后的搜索串。
+   * @returns {void}
+   */
+  function handleMemberMentionSearch(keyword) {
+    const query = String(keyword || '').trim();
+    if (memberSearchTimer.value) {
+      clearTimeout(memberSearchTimer.value);
+    }
+    if (!query) {
+      memberMentionOptions.value = [];
+      return;
+    }
+    memberSearchTimer.value = setTimeout(() => {
+      memberSearchLoading.value = true;
+      searchTicketGroupMembers({ keyword: query, limit: 20 })
+        .then((response) => {
+          const rows = Array.isArray(response.data?.rows) ? response.data.rows : [];
+          memberMentionOptions.value = rows.map((row) => ({
+            value: row.name,
+            label: `${row.name}${row.email ? `（${row.email}）` : ''}`,
+          }));
+        })
+        .catch(() => {
+          memberMentionOptions.value = [];
+        })
+        .finally(() => {
+          memberSearchLoading.value = false;
+        });
+    }, 300);
+  }
 
   const props = defineProps({
     ticketId: {
@@ -296,16 +336,19 @@
         </div>
         <el-tag v-if="commentForm.isInternal" size="small" type="warning" effect="plain">内部可见</el-tag>
       </div>
-      <el-input
+      <el-mention
         v-model="commentForm.content"
         type="textarea"
         :rows="3"
         resize="none"
         maxlength="4000"
         show-word-limit
-        placeholder="输入沟通评论"
+        placeholder="输入沟通评论；输入 @ 后继续输入可搜索群成员（姓名/拼音/邮箱）并插入 @ 标记，非内部评论会以真实 @ 回帖到工单群话题"
         :disabled="commentSubmitting"
+        :options="memberMentionOptions"
+        :loading="memberSearchLoading"
         class="comment-input"
+        @search="handleMemberMentionSearch"
         @keydown.ctrl.enter.prevent="submitComment"
         @keydown.meta.enter.prevent="submitComment"
       />

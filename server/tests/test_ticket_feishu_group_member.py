@@ -350,3 +350,63 @@ class ResolveAuthAndChatIdsTests(unittest.TestCase):
         self.assertEqual(service.resolve_sync_chat_ids(config, chat_ids=["oc_x"]), ["oc_x"])
         # 全空返回空列表
         self.assertEqual(service.resolve_sync_chat_ids({}), [])
+
+
+class MentionTextParseTests(unittest.TestCase):
+    """评论 @人 解析：提取候选、含空格人名、at 替换长名优先。"""
+
+    def test_extract_mention_names_keeps_space_in_name(self):
+        """英文名内部空格保留为整名候选；中文标点/空白截断候选。"""
+        service = TicketFeishuGroupMemberService
+        names = service.extract_mention_names("请 @Michael Lo 和 @熊杰 关注 @Chung Tang，谢谢")
+        self.assertIn("Michael Lo", names)
+        self.assertIn("熊杰", names)
+        self.assertIn("Chung Tang", names)
+        # 名字后面的"，谢谢"不应被并入候选
+        for name in names:
+            # 英文名内部空格合法保留，仅断言不含中文标点边界
+            self.assertFalse(any(ch in name for ch in "，。；：！？"), msg=name)
+
+    def test_extract_mention_names_long_first(self):
+        """候选按长度降序，长名优先匹配。"""
+        service = TicketFeishuGroupMemberService
+        names = service.extract_mention_names("@Michael Lo @Michael")
+        self.assertEqual(names[0], "Michael Lo")
+
+    def test_replace_at_tags_long_name_not_shadowed(self):
+        """at 替换长名优先：@Michael Lo 不被 @Michael 抢先替换。"""
+        service = TicketFeishuGroupMemberService
+        members = [
+            {"openId": "ou_1", "name": "Michael"},
+            {"openId": "ou_2", "name": "Michael Lo"},
+        ]
+        text, replaced = service.replace_text_mentions_with_at_tags(
+            "请 @Michael Lo 和 @Michael 确认", members
+        )
+        self.assertIn('<at user_id="ou_2">Michael Lo</at>', text)
+        self.assertIn('<at user_id="ou_1">Michael</at>', text)
+        # 两人都被替换，@ 占位不再残留
+        self.assertNotIn("@Michael", text)
+        self.assertEqual(set(replaced), {"ou_1", "ou_2"})
+
+    def test_replace_at_tags_unmatched_placeholder_kept(self):
+        """解析不到的占位保持原样。"""
+        service = TicketFeishuGroupMemberService
+        text, replaced = service.replace_text_mentions_with_at_tags(
+            "请 @路人甲 确认", [{"openId": "ou_1", "name": "熊杰"}]
+        )
+        self.assertEqual(text, "请 @路人甲 确认")
+        self.assertEqual(replaced, [])
+
+    def test_match_members_for_names_exact_over_prefix(self):
+        """精确同名优先于前缀容错。"""
+        service = TicketFeishuGroupMemberService
+        from types import SimpleNamespace
+
+        rows = [
+            SimpleNamespace(open_id="ou_p", name="熊"),
+            SimpleNamespace(open_id="ou_e", name="熊杰"),
+        ]
+        self.assertEqual(service.match_members_for_names(rows, "熊杰")["openId"], "ou_e")
+        self.assertEqual(service.match_members_for_names(rows, "熊")["openId"], "ou_p")
+        self.assertIsNone(service.match_members_for_names(rows, "李四"))
