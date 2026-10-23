@@ -95,3 +95,38 @@ export function getTicketSyncAutoCategoryStats() {
   });
 }
 
+
+// 群成员本地缓存模糊搜索（@ 人下拉数据源）
+export function searchTicketGroupMembers(query) {
+  return request({
+    url: '/ticket/sync/group-members/search',
+    method: 'get',
+    params: sanitizeQueryParams(query),
+  });
+}
+
+// 查询群成员缓存状态
+export function getTicketGroupMembersStatus() {
+  return request({
+    url: '/ticket/sync/group-members/status',
+    method: 'get',
+  });
+}
+
+// 手动触发群成员同步（chatIds 留空读配置）
+export function refreshTicketGroupMembers(data) {
+  return request({
+    url: '/ticket/sync/group-members/refresh',
+    method: 'post',
+    data,
+  });
+}
+
+// 工单群手动发消息（自由文本 + @ 人）
+export function sendTicketGroupMessage(data) {
+  return request({
+    url: '/ticket/sync/group-members/send-message',
+    method: 'post',
+    data,
+  });
+}

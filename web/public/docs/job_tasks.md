@@ -149,6 +149,29 @@
   - 单群单次最多拉取 2000 条消息，超出部分由下一轮时间窗覆盖；
   - 任务以异步方式执行，飞书 API 调用均为非阻塞。配置项见[工单同步自动化说明](ticket-sync-automation.md)。
 
+### 工单飞书群成员同步
+
+- **调用方法**：`module_task.scheduler_maintenance.sync_feishu_group_members`
+- **功能**：按配置的群列表拉取飞书群成员（姓名+open_id），逐个补齐邮箱、计算姓名拼音、按邮箱匹配系统用户软关联，按群全量覆盖本地缓存表 `ticket_feishu_group_member`。作为手动发消息 @ 人下拉的本地联系人数据源。
+- **参数**：均可选。
+
+| 参数 | 类型 | 说明 |
+| ---- | ---- | ---- |
+| chatIds | 数组 | 手动指定待同步群 chat_id 列表；留空读工单同步配置 `groupMemberSync.chatIds` |
+
+- **参数示例**：
+
+```json
+{"chatIds": ["oc_15203ab07d26c830240fdb9caa8de501"]}
+```
+
+- **注意**：
+  - 需在「工单同步配置 → 通知任务 → 群成员同步」配置同步群列表，未配置时任务跳过并记日志；
+  - `groupMemberSync.enabled` 关闭时定时触发跳过（任务参数显式传 `chatIds` 或页面手动刷新不受限制）；
+  - 邮箱详情逐个查询（每次约 50ms 间隔），群越大耗时越长（58 人约 5 秒），建议每天一次；
+  - 单群失败不影响其他群，结果摘要的 `failedChats` 记录失败群与原因；
+  - 配置项详见[工单同步自动化说明](ticket-sync-automation.md)的「7.6 群成员同步」小节。
+
 ### 工单人维度催办
 
 - **调用方法**：`module_task.scheduler_maintenance.ticket_person_overdue_reminder`

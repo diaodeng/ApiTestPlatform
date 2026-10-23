@@ -1607,6 +1607,78 @@
           <el-card shadow="never" class="config-card mt16">
             <template #header>
               <div class="card-header">
+                <span>群成员同步（@ 人联系人缓存）</span>
+                <el-tag effect="plain">定时任务 sync_feishu_group_members</el-tag>
+              </div>
+            </template>
+            <el-form label-width="110px">
+              <el-row :gutter="16">
+                <el-col :xs="24" :md="8">
+                  <el-form-item label="启用定时同步">
+                    <el-switch
+                      v-model="form.groupMemberSync.enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="16">
+                  <el-form-item label="同步群列表">
+                    <el-select
+                      v-model="form.groupMemberSync.chatIds"
+                      multiple
+                      filterable
+                      allow-create
+                      default-first-option
+                      placeholder="输入飞书群 chat_id 后回车，可添加多个"
+                      style="width: 100%"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <div class="mapping-desc">
+                    按上方群列表定时拉取飞书群成员（姓名+open_id）并补齐邮箱，落到本地缓存表，
+                    供「操作」页手动发消息的 @ 人下拉查询（支持姓名/拼音全拼/拼音首字母/邮箱模糊搜索）。
+                    建议把所有需要 @ 人的工单群都加进来；被 @ 的人必须已在群里才会有红点提醒。
+                    群成员变化（新人进群/退群）后需等下一次定时同步或点击「立即刷新」。
+                  </div>
+                </el-col>
+                <el-col :span="24">
+                  <el-form-item label="缓存状态">
+                    <div class="member-sync-status">
+                      <template v-if="memberSyncStatus.chats.length">
+                        <el-tag
+                          v-for="chat in memberSyncStatus.chats"
+                          :key="chat.chatId"
+                          class="member-sync-tag"
+                          type="info"
+                          effect="plain"
+                        >
+                          {{ chat.chatId }}：{{ chat.memberCount }}人 / {{ chat.lastSyncTime || '未同步' }}
+                        </el-tag>
+                      </template>
+                      <span v-else class="mapping-desc">暂无缓存，请先配置群并刷新</span>
+                      <span v-if="memberSyncStatus.totalMembers" class="mapping-desc">
+                        共 {{ memberSyncStatus.totalMembers }} 人
+                      </span>
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-form-item label-width="110px">
+                    <el-button :loading="memberSyncRefreshing" @click="handleRefreshGroupMembers">
+                      立即刷新（按已保存配置的群列表）
+                    </el-button>
+                  </el-form-item>
+                </el-col>
+              </el-row>
+            </el-form>
+          </el-card>
+
+          <el-card shadow="never" class="config-card mt16">
+            <template #header>
+              <div class="card-header">
                 <span>旁路 · 工单知识提炼</span>
                 <el-tag type="info" effect="plain">关闭或手动提炼时执行</el-tag>
               </div>
@@ -4097,6 +4169,10 @@
                       发送工单群消息
                     </el-button>
                   </el-form-item>
+                  <el-divider content-position="left">自由消息</el-divider>
+                  <el-form-item>
+                    <el-button @click="openGroupMessageDialog">发消息到工单群（支持 @ 人）</el-button>
+                  </el-form-item>
                 </el-form>
               </el-col>
               <el-col :xs="24" :lg="12">
@@ -5218,6 +5294,49 @@
       </template>
     </el-dialog>
 
+    <el-dialog
+      v-model="groupMessageDialog.visible"
+      title="发消息到工单群"
+      width="720px"
+      append-to-body
+      destroy-on-close
+    >
+      <el-form label-width="110px">
+        <el-form-item label="目标群" required>
+          <el-select
+            v-model="groupMessageDialog.chatIds"
+            multiple
+            filterable
+            allow-create
+            default-first-option
+            placeholder="输入群 chat_id 后回车，可多选"
+            style="width: 100%"
+          />
+          <div class="mapping-desc">
+            可选项来自群成员同步配置与已缓存群；输入框输入 @ 可搜索本地联系人（姓名/拼音/邮箱）。
+          </div>
+        </el-form-item>
+        <el-form-item label="消息内容" required>
+          <el-mention
+            v-model="groupMessageDialog.content"
+            type="textarea"
+            :rows="6"
+            :options="memberMentionOptions"
+            :loading="memberSearchLoading"
+            placeholder="输入消息内容；输入 @ 后继续输入可按姓名/拼音全拼/拼音首字母/邮箱搜索群成员并插入 @ 标记"
+            style="width: 100%"
+            @search="handleMemberSearch"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="groupMessageDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="groupMessageDialog.sending" @click="handleSendGroupMessage">
+          发送
+        </el-button>
+      </template>
+    </el-dialog>
+
     <div class="action-bar">
       <el-button
         type="primary"
@@ -5247,6 +5366,12 @@
     runTicketCustomStatistics,
     sendTicketSyncGroupPushByTicket,
   } from '@/api/ticket/ticket';
+  import {
+    getTicketGroupMembersStatus,
+    refreshTicketGroupMembers,
+    searchTicketGroupMembers,
+    sendTicketGroupMessage,
+  } from '@/api/ticket/sync';
   import { listAiProviderOptions, listAiProviderModelOptions } from '@/api/system/aiprovider';
   import { listAiPromptTemplateOptions } from '@/api/system/aiprompt';
   import { ticketStatusOptions, priorityOptions, sourceOptions } from '@/views/ticket/constants';
@@ -5612,6 +5737,22 @@
   const lightModelOptionsMap = ref({});
   const promptOptions = ref([]);
   const groupSendLoading = ref(false);
+  // === 群成员同步（@ 人联系人缓存）状态 ===
+  const memberSyncStatus = ref({ chats: [], totalMembers: 0 });
+  const memberSyncRefreshing = ref(false);
+  // === 手动发消息弹窗状态 ===
+  const groupMessageDialog = reactive({
+    visible: false,
+    sending: false,
+    chatIds: [],
+    content: '',
+  });
+  // @ 人搜索：选项列表与已选 mention 的 openId 映射（提交时按 name 反查 openId）
+  const memberMentionOptions = ref([]);
+  const memberSearchLoading = ref(false);
+  const memberSearchTimer = ref(null);
+  // name → openId 映射，随每次搜索结果更新，发送时构建 mentions 列表
+  const memberOpenIdMap = ref({});
   const personPreviewLoading = ref(false);
   const personRunLoading = ref(false);
   const summaryRunLoading = ref(false);
@@ -6190,6 +6331,138 @@
       });
   }
 
+  // === 群成员同步与手动发消息 ===
+
+  /** 查询群成员缓存状态（各群人数与最近同步时间）。 */
+  function loadMemberSyncStatus() {
+    getTicketGroupMembersStatus()
+      .then((response) => {
+        const data = response.data || {};
+        memberSyncStatus.value = {
+          chats: Array.isArray(data.chats) ? data.chats : [],
+          totalMembers: Number(data.totalMembers || 0),
+        };
+      })
+      .catch(() => {
+        memberSyncStatus.value = { chats: [], totalMembers: 0 };
+      });
+  }
+
+  /** 手动触发群成员同步（按已保存配置的群列表），完成后刷新状态展示。 */
+  function handleRefreshGroupMembers() {
+    memberSyncRefreshing.value = true;
+    refreshTicketGroupMembers({})
+      .then((response) => {
+        const data = response.data || {};
+        if (data.skipped) {
+          proxy.$modal.msgWarning(data.skipReason || '同步已跳过');
+          return;
+        }
+        const failed = Array.isArray(data.failedChats) ? data.failedChats.length : 0;
+        const base = `同步完成：${data.chatCount || 0} 个群 / ${data.memberCount || 0} 人`;
+        proxy.$modal.msgSuccess(failed ? `${base}（${failed} 个群失败，详见服务端日志）` : base);
+      })
+      .catch((error) => {
+        proxy.$modal.msgError(error?.message || '群成员同步失败');
+      })
+      .finally(() => {
+        memberSyncRefreshing.value = false;
+        loadMemberSyncStatus();
+      });
+  }
+
+  /** 打开手动发消息弹窗，目标群预填群成员同步配置（已保存值）。 */
+  function openGroupMessageDialog() {
+    groupMessageDialog.visible = true;
+    groupMessageDialog.sending = false;
+    if (!groupMessageDialog.chatIds.length) {
+      const saved = Array.isArray(form.groupMemberSync?.chatIds) ? form.groupMemberSync.chatIds : [];
+      groupMessageDialog.chatIds = saved.slice(0, 1);
+    }
+  }
+
+  /**
+   * @ 人搜索回调（el-mention）。
+   * 300ms 防抖后调用本地缓存搜索接口，支持姓名/拼音全拼/拼音首字母/邮箱模糊。
+   * @param {string} keyword @ 后的搜索串。
+   */
+  function handleMemberSearch(keyword) {
+    const query = String(keyword || '').trim();
+    if (memberSearchTimer.value) {
+      clearTimeout(memberSearchTimer.value);
+    }
+    if (!query) {
+      memberMentionOptions.value = [];
+      return;
+    }
+    memberSearchTimer.value = setTimeout(() => {
+      memberSearchLoading.value = true;
+      searchTicketGroupMembers({ keyword: query, limit: 20 })
+        .then((response) => {
+          const rows = Array.isArray(response.data?.rows) ? response.data.rows : [];
+          const map = { ...memberOpenIdMap.value };
+          memberMentionOptions.value = rows.map((row) => {
+            map[row.name] = row.openId;
+            return {
+              value: row.name,
+              label: `${row.name}${row.email ? `（${row.email}）` : ''}`,
+            };
+          });
+          memberOpenIdMap.value = map;
+        })
+        .catch(() => {
+          memberMentionOptions.value = [];
+        })
+        .finally(() => {
+          memberSearchLoading.value = false;
+        });
+    }, 300);
+  }
+
+  /** 发送手动群消息：从正文提取 @显示名，按缓存映射构建 mentions 后提交。 */
+  function handleSendGroupMessage() {
+    const chatIds = (groupMessageDialog.chatIds || []).map((item) => String(item || '').trim()).filter(Boolean);
+    const content = String(groupMessageDialog.content || '').trim();
+    if (!chatIds.length) {
+      proxy.$modal.msgWarning('请选择目标群');
+      return;
+    }
+    if (!content) {
+      proxy.$modal.msgWarning('请输入消息内容');
+      return;
+    }
+    // 从正文提取 @xxx 占位，映射到 openId；映射不上的占位提示用户重新搜索选择
+    const mentionNames = [...new Set([...content.matchAll(/@([^\s@，,。；;:：!！?？]+)/g)].map((m) => m[1]))];
+    const mentions = [];
+    const unknownNames = [];
+    mentionNames.forEach((name) => {
+      const openId = memberOpenIdMap.value[name];
+      if (openId) {
+        mentions.push({ openId, name });
+      } else {
+        unknownNames.push(name);
+      }
+    });
+    if (unknownNames.length) {
+      proxy.$modal.msgWarning(`以下 @ 未匹配到联系人（请删除后重新通过搜索选择）：${unknownNames.join('、')}`);
+      return;
+    }
+    groupMessageDialog.sending = true;
+    sendTicketGroupMessage({ chatIds, content, mentions })
+      .then((response) => {
+        const data = response.data || {};
+        proxy.$modal.msgSuccess(`发送完成：成功 ${data.successCount || 0}/${data.chatCount || chatIds.length} 个群`);
+        groupMessageDialog.visible = false;
+        groupMessageDialog.content = '';
+      })
+      .catch((error) => {
+        proxy.$modal.msgError(error?.message || '发送失败');
+      })
+      .finally(() => {
+        groupMessageDialog.sending = false;
+      });
+  }
+
   function loadPushOptions() {
     pushOptionsLoading.value = true;
     listTicketSyncNotifyPushOptions()
@@ -6207,6 +6480,7 @@
     });
     loadRemoteCredentialOptions();
     loadPushOptions();
+    loadMemberSyncStatus();
     loadAiOptions();
     loadWorkflowStatuses();
     handleLoadAutoCategoryStats();

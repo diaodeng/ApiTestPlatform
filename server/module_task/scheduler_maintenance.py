@@ -1577,3 +1577,66 @@ async def ticket_version_registration_check(*args, **kwargs):
         f"{time.time() - start_time}"
     )
     return result
+
+
+@register_job("module_task.scheduler_maintenance.sync_feishu_group_members")
+async def sync_feishu_group_members(*args, **kwargs):
+    """
+    工单飞书群成员同步定时任务。
+
+    按配置（groupMemberSync.chatIds，支持手动指定多个群）拉取飞书群成员
+    （姓名+open_id），逐个补齐邮箱、计算姓名拼音、按邮箱匹配 sys_user 软关联，
+    按群全量覆盖本地缓存表 ticket_feishu_group_member。
+    用途：工单手动发消息输入框 @ 人的本地联系人查询数据源。
+
+    **参数：**
+
+    | 参数 | 别名 | 类型 | 默认值 | 说明 |
+    | --- | --- | --- | --- | --- |
+    | chatIds | chatIds | list[str] | 配置值 | 手动指定待同步群chat_id列表；留空读配置 groupMemberSync.chatIds |
+
+    **参数示例：**
+
+    ```json
+    {
+      "chatIds": ["oc_15203ab07d26c830240fdb9caa8de501"]
+    }
+    ```
+
+    **注意事项：**
+
+    - 需要「工单同步配置 → 群成员同步」中配置 chatIds，未配置时任务跳过并记日志。
+    - groupMemberSync.enabled 关闭时定时触发跳过（手动刷新接口不受影响）。
+    - 单群失败不影响其他群；邮箱详情逐个查询有间隔，群越大耗时越长。
+
+    详细文档：web/public/docs/job_tasks.md 的「工单飞书群成员同步」小节
+    """
+    start_time = time.time()
+    logger.info(f"任务module_task.scheduler_maintenance.sync_feishu_group_members开始执行:{start_time}")
+    task_id = int(kwargs.pop("_task_id", 0) or 0)
+    if task_id and is_task_stop_requested(task_id):
+        raise TaskStopRequestedError("任务已手动终止")
+    chat_ids = kwargs.pop("chatIds", None)
+
+    from modules.ticket.service.sync.ticket_feishu_group_member_service import (
+        TicketFeishuGroupMemberService,
+    )
+
+    async with AsyncSessionLocal() as db:
+        # enabled 总开关在服务内读取配置判断，定时触发统一走 trigger_source=scheduler
+        result = await TicketFeishuGroupMemberService.sync_group_members_async(
+            db,
+            chat_ids=[str(item or "").strip() for item in chat_ids] if isinstance(chat_ids, list) else None,
+            trigger_source="scheduler",
+        )
+    logger.info(
+        f"工单飞书群成员同步任务执行完成 | chats={result.get('chatCount')} "
+        f"members={result.get('memberCount')} inserted={result.get('insertedCount')} "
+        f"deleted={result.get('deletedCount')} skipped={result.get('skipped')} "
+        f"skipReason={result.get('skipReason') or '-'} failed={len(result.get('failedChats') or [])}"
+    )
+    logger.info(
+        f"任务module_task.scheduler_maintenance.sync_feishu_group_members执行耗时："
+        f"{time.time() - start_time}"
+    )
+    return result

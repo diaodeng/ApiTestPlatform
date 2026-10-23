@@ -257,6 +257,12 @@ export function useSyncConfig(proxy) {
           messageStyle: 'card', cardFields: [],
         },
       },
+      // 群成员同步：定时拉取指定群的成员到本地缓存表，供手动发消息 @ 人下拉查询。
+      groupMemberSync: {
+        enabled: true,
+        chatIds: [],
+        detailFetchIntervalSec: 0.05,
+      },
       messageSync: {
         enabled: false, feishuEventEnabled: false, feishuWsEnabled: false,
         feishuWsEncryptKey: '', feishuWsVerificationToken: '',
@@ -754,6 +760,15 @@ export function useSyncConfig(proxy) {
       ]
     }
 
+    const groupMemberSync = payload.groupMemberSync || {}
+    form.groupMemberSync = {
+      enabled: groupMemberSync.enabled !== false,
+      chatIds: Array.isArray(groupMemberSync.chatIds)
+        ? groupMemberSync.chatIds.map((item) => String(item || '').trim()).filter(Boolean)
+        : [],
+      detailFetchIntervalSec: Number(groupMemberSync.detailFetchIntervalSec) || 0.05,
+    }
+
     const messageSync = payload.messageSync || {}
     form.messageSync = {
       enabled: Boolean(messageSync.enabled),
@@ -1221,6 +1236,23 @@ export function useSyncConfig(proxy) {
             }))
             .filter((route) => route.priorities.length > 0)
         : []
+      // 群成员同步归一化：chat_id 去空去重、间隔夹取到 [0, 2] 秒。
+      payload.groupMemberSync = {
+        enabled: payload.groupMemberSync?.enabled !== false,
+        chatIds: Array.isArray(payload.groupMemberSync?.chatIds)
+          ? Array.from(
+              new Set(
+                payload.groupMemberSync.chatIds
+                  .map((item) => String(item || '').trim())
+                  .filter(Boolean)
+              )
+            )
+          : [],
+        detailFetchIntervalSec: Math.max(
+          0,
+          Math.min(Number(payload.groupMemberSync?.detailFetchIntervalSec) || 0.05, 2)
+        ),
+      }
       payload.messageSync = {
         enabled: Boolean(payload.messageSync?.enabled),
         feishuEventEnabled: Boolean(payload.messageSync?.feishuEventEnabled),

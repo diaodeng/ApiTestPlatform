@@ -1,0 +1,297 @@
+"""工单飞书群成员本地缓存与手动发消息的单元测试：DAO 全量覆盖、模糊搜索四口径、at 占位替换、VO 校验。"""
+import asyncio
+import unittest
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from config.database import Base
+from modules.ticket.dao.ticket_feishu_group_member_dao import TicketFeishuGroupMemberDao
+from modules.ticket.entity.do.ticket_feishu_group_member_do import TicketFeishuGroupMember
+from modules.ticket.entity.vo.ticket_vo import (
+    TicketGroupMemberRefreshModel,
+    TicketGroupMemberSearchModel,
+    TicketGroupMessageSendModel,
+)
+from modules.ticket.service.sync.ticket_feishu_group_member_service import (
+    TicketFeishuGroupMemberService,
+)
+from utils.name_pinyin_util import build_name_pinyin_fields
+
+
+def _make_session():
+    """构建内存 SQLite 异步会话（每个测试独立建表）。"""
+    engine = create_async_engine(
+        "sqlite+aiosqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=None,
+    )
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    return engine, factory
+
+
+async def _create_tables(conn):
+    """只建本功能表；Base 全量建表含 MySQL 专有 COLLATE 列，SQLite 不兼容。"""
+    await conn.run_sync(Base.metadata.create_all, tables=[TicketFeishuGroupMember.__table__])
+
+
+def _seed_rows(chat_id: str, sync_time=None) -> list[dict]:
+    """构造三人的群成员缓存行（覆盖中文名/英文名/有邮箱无邮箱）。"""
+    rows = [
+        {
+            "chat_id": chat_id,
+            "open_id": "ou_xiong",
+            "name": "熊杰",
+            "email": "jie.xiong@dmall.com",
+            "name_pinyin_full": "xiongjie",
+            "name_pinyin_initial": "xj",
+            "member_id_type": "open_id",
+            "sys_user_id": 2,
+            "sync_time": sync_time,
+        },
+        {
+            "chat_id": chat_id,
+            "open_id": "ou_tang",
+            "name": "Chung Tang",
+            "email": "chung.tang@rtasia.com.hk",
+            "name_pinyin_full": "chungtang",
+            "name_pinyin_initial": "ct",
+            "member_id_type": "open_id",
+            "sys_user_id": None,
+            "sync_time": sync_time,
+        },
+        {
+            "chat_id": chat_id,
+            "open_id": "ou_nobody",
+            "name": "路人甲",
+            "email": "",
+            "name_pinyin_full": "lurenjia",
+            "name_pinyin_initial": "lrj",
+            "member_id_type": "open_id",
+            "sys_user_id": None,
+            "sync_time": sync_time,
+        },
+    ]
+    return rows
+
+
+class NamePinyinUtilTests(unittest.TestCase):
+    """拼音 util：中文名/英文名/混合形态。"""
+
+    def test_chinese_name_full_and_initial(self):
+        """中文名应产出全拼与首字母。"""
+        self.assertEqual(build_name_pinyin_fields("熊杰"), ("xiongjie", "xj"))
+        self.assertEqual(build_name_pinyin_fields("李雪"), ("lixue", "lx"))
+
+    def test_english_name_strips_space(self):
+        """英文名应剔除空白并逐词取首字母。"""
+        self.assertEqual(build_name_pinyin_fields("Chung Tang"), ("chungtang", "ct"))
+        self.assertEqual(build_name_pinyin_fields("Michael Lo"), ("michaello", "ml"))
+
+    def test_empty_name(self):
+        """空名应返回空二元组。"""
+        self.assertEqual(build_name_pinyin_fields(""), ("", ""))
+        self.assertEqual(build_name_pinyin_fields(None), ("", ""))
+
+
+class GroupMemberDaoTests(unittest.TestCase):
+    """群成员 DAO：批量写入、按群删除、四口径模糊搜索。"""
+
+    def test_batch_insert_and_full_refresh(self):
+        """全量覆盖：删旧插新后行数等于新行，旧 open_id 消失。"""
+
+        async def run():
+            engine, factory = _make_session()
+            async with engine.begin() as conn:
+                await _create_tables(conn)
+            async with factory() as db:
+                await TicketFeishuGroupMemberDao.batch_insert_async(db, _seed_rows("oc_a"))
+                await db.commit()
+                # 验证 DAO 删旧插新语义：删除全部旧行后只插入一行
+                deleted = await TicketFeishuGroupMemberDao.delete_by_chat_id_async(db, "oc_a")
+                rows = _seed_rows("oc_a")[:1]
+                inserted = await TicketFeishuGroupMemberDao.batch_insert_async(db, rows)
+                await db.commit()
+                stmt = select(TicketFeishuGroupMember)
+                remaining = (await db.execute(stmt)).scalars().all()
+                self.assertEqual(deleted, 3)
+                self.assertEqual(inserted, 1)
+                self.assertEqual(len(remaining), 1)
+                self.assertEqual(remaining[0].open_id, "ou_xiong")
+            await engine.dispose()
+
+        asyncio.run(run())
+
+    def test_search_by_name_contains(self):
+        """姓名包含匹配（中文名）。"""
+
+        async def run():
+            engine, factory = _make_session()
+            async with engine.begin() as conn:
+                await _create_tables(conn)
+            async with factory() as db:
+                await TicketFeishuGroupMemberDao.batch_insert_async(db, _seed_rows("oc_a"))
+                await db.commit()
+                rows = await TicketFeishuGroupMemberDao.search_members_async(db, keyword="熊")
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0].open_id, "ou_xiong")
+            await engine.dispose()
+
+        asyncio.run(run())
+
+    def test_search_by_pinyin_full_prefix(self):
+        """拼音全拼前缀匹配：xiong 命中 熊杰。"""
+
+        async def run():
+            engine, factory = _make_session()
+            async with engine.begin() as conn:
+                await _create_tables(conn)
+            async with factory() as db:
+                await TicketFeishuGroupMemberDao.batch_insert_async(db, _seed_rows("oc_a"))
+                await db.commit()
+                rows = await TicketFeishuGroupMemberDao.search_members_async(db, keyword="xiong")
+                self.assertEqual([r.open_id for r in rows], ["ou_xiong"])
+            await engine.dispose()
+
+        asyncio.run(run())
+
+    def test_search_by_pinyin_initial(self):
+        """拼音首字母匹配：ct 命中 Chung Tang、xj 命中 熊杰。"""
+
+        async def run():
+            engine, factory = _make_session()
+            async with engine.begin() as conn:
+                await _create_tables(conn)
+            async with factory() as db:
+                await TicketFeishuGroupMemberDao.batch_insert_async(db, _seed_rows("oc_a"))
+                await db.commit()
+                rows = await TicketFeishuGroupMemberDao.search_members_async(db, keyword="ct")
+                self.assertEqual([r.open_id for r in rows], ["ou_tang"])
+                rows = await TicketFeishuGroupMemberDao.search_members_async(db, keyword="xj")
+                self.assertEqual([r.open_id for r in rows], ["ou_xiong"])
+            await engine.dispose()
+
+        asyncio.run(run())
+
+    def test_search_by_email_contains(self):
+        """邮箱包含匹配：大小写不敏感（SQLite lower 与 MySQL lower 行为一致口径）。"""
+
+        async def run():
+            engine, factory = _make_session()
+            async with engine.begin() as conn:
+                await _create_tables(conn)
+            async with factory() as db:
+                await TicketFeishuGroupMemberDao.batch_insert_async(db, _seed_rows("oc_a"))
+                await db.commit()
+                rows = await TicketFeishuGroupMemberDao.search_members_async(db, keyword="jie.xiong")
+                self.assertEqual([r.open_id for r in rows], ["ou_xiong"])
+            await engine.dispose()
+
+        asyncio.run(run())
+
+    def test_search_filter_by_chat_id(self):
+        """限定群过滤：不在此群的成员不返回。"""
+
+        async def run():
+            engine, factory = _make_session()
+            async with engine.begin() as conn:
+                await _create_tables(conn)
+            async with factory() as db:
+                rows = _seed_rows("oc_a")
+                other = _seed_rows("oc_b")[:1]
+                other[0]["open_id"] = "ou_other"
+                await TicketFeishuGroupMemberDao.batch_insert_async(db, rows + other)
+                await db.commit()
+                rows = await TicketFeishuGroupMemberDao.search_members_async(db, keyword="xiong", chat_ids=["oc_b"])
+                self.assertEqual([r.open_id for r in rows], ["ou_other"])
+                rows = await TicketFeishuGroupMemberDao.search_members_async(db, keyword="chungtang", chat_ids=["oc_b"])
+                self.assertEqual(rows, [])
+                rows = await TicketFeishuGroupMemberDao.search_members_async(db, keyword="chungtang", chat_ids=["oc_a"])
+                self.assertEqual([r.open_id for r in rows], ["ou_tang"])
+            await engine.dispose()
+
+        asyncio.run(run())
+
+
+class MentionReplaceTests(unittest.TestCase):
+    """手动发消息 at 标签替换逻辑（纯字符串部分）。"""
+
+    def test_vo_normalizes_and_dedupes(self):
+        """VO 校验：chat_id 去重、mention 归一化、空 chat_id 拒绝。"""
+        model = TicketGroupMessageSendModel(
+            chatIds=["oc_a", "oc_a", "oc_b"],
+            content="请 @熊杰 关注",
+            mentions=[{"openId": "ou_1", "name": "熊杰"}],
+        )
+        self.assertEqual(model.chat_ids, ["oc_a", "oc_b"])
+        self.assertEqual(len(model.mentions), 1)
+        from pydantic import ValidationError
+
+        with self.assertRaises(ValidationError):
+            TicketGroupMessageSendModel(chatIds=[], content="x")
+        with self.assertRaises(ValidationError):
+            TicketGroupMessageSendModel(chatIds=["oc_a"], content="   ")
+
+    def test_search_vo_normalization(self):
+        """搜索 VO：关键字去空格、limit 夹取、chat_ids 去重。"""
+        model = TicketGroupMemberSearchModel(keyword="  XJ  ", limit=999, chatIds=["oc_a", "oc_a"])
+        self.assertEqual(model.keyword, "XJ")
+        self.assertEqual(model.limit, 100)
+        self.assertEqual(model.chat_ids, ["oc_a"])
+        refresh = TicketGroupMemberRefreshModel(chatIds=["oc_a", " "])
+        self.assertEqual(refresh.chat_ids, ["oc_a"])
+
+    def test_replace_placeholder_to_at_tags(self):
+        """@显示名 占位按 mentions 替换为 at 标签；未出现 mention 追加到末尾。"""
+
+        async def run():
+            engine, factory = _make_session()
+            async with engine.begin() as conn:
+                await _create_tables(conn)
+            async with factory() as db:
+                captured = {}
+
+                async def fake_send(**kwargs):
+                    captured.update(kwargs)
+                    return [{"receiveId": "oc_a", "messageId": "om_1"}]
+
+                async def fake_config(_db):
+                    return {}
+
+                from unittest.mock import patch
+
+                service = TicketFeishuGroupMemberService
+                with patch(
+                    "modules.ticket.service.sync.ticket_feishu_group_member_service.TicketSyncConfigService.load_sync_config",
+                    new=fake_config,
+                ):
+                    with patch(
+                        "modules.ticket.service.sync.ticket_feishu_group_member_service.TicketSyncNotifyService._send_feishu_text_messages_with_details_async",
+                        new=fake_send,
+                    ):
+                        result = await service.send_group_message_async(
+                            db,
+                            chat_ids=["oc_a"],
+                            content="请 @熊杰 关注 @李雪",
+                            mentions=[
+                                {"openId": "ou_1", "name": "熊杰"},
+                                {"openId": "ou_2", "name": "李雪"},
+                                {"openId": "ou_3", "name": "王五"},
+                            ],
+                            operator="tester",
+                        )
+                text = captured.get("content", "")
+                self.assertIn('<at user_id="ou_1">熊杰</at>', text)
+                self.assertIn('<at user_id="ou_2">李雪</at>', text)
+                self.assertNotIn("@熊杰", text)
+                # 王五未出现在正文，应追加到末尾
+                self.assertIn('<at user_id="ou_3">王五</at>', text)
+                self.assertEqual(result["successCount"], 1)
+                self.assertEqual(result["mentionOpenIds"], ["ou_1", "ou_2", "ou_3"])
+            await engine.dispose()
+
+        asyncio.run(run())
+
+
+if __name__ == "__main__":
+    unittest.main()

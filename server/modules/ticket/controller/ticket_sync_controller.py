@@ -15,6 +15,8 @@ from modules.ticket.entity.vo.ticket_vo import (
     TicketBatchReclassifyRequestModel,
     TicketCustomStatisticsRunModel,
     TicketExternalSyncUpsertModel,
+    TicketGroupMemberRefreshModel,
+    TicketGroupMessageSendModel,
     TicketManualAutomationRunModel,
     TicketSyncAckRequestModel,
     TicketSyncGroupPushSendModel,
@@ -534,6 +536,148 @@ async def send_sync_group_push_by_ticket(
             message_template=query_object.message_template,
             force_push=query_object.force_push,
             update_by=str(current_user.user.user_name or "system"),
+        )
+        return ResponseUtil.success(data=result)
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketSyncController.get(
+    "/sync/group-members/search",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:sync:config:list"))],
+)
+async def search_ticket_group_members(
+    request: Request,
+    keyword: str = "",
+    chatIds: str | None = None,
+    limit: int = 20,
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """
+    群成员本地缓存模糊搜索（@ 人下拉数据源）。
+
+    匹配口径：姓名包含、邮箱包含、拼音全拼前缀、拼音首字母前缀，命中任一即返回。
+    :param request: 请求对象。
+    :param keyword: 搜索关键字。
+    :param chatIds: 逗号分隔的限定群列表；为空表示全部已同步群。
+    :param limit: 返回条数上限（默认 20，最大 100）。
+    :param query_db: 数据库会话。
+    :return: 成员列表。
+    """
+    from modules.ticket.service.sync.ticket_feishu_group_member_service import (
+        TicketFeishuGroupMemberService,
+    )
+
+    chat_id_list = [item.strip() for item in str(chatIds or "").split(",") if item.strip()]
+    try:
+        rows = await TicketFeishuGroupMemberService.search_members_async(
+            query_db, keyword=keyword, chat_ids=chat_id_list, limit=limit
+        )
+        return ResponseUtil.success(data={"rows": rows})
+    except Exception as e:
+        logger.exception(f"群成员搜索失败: keyword={keyword}, error={e}")
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketSyncController.get(
+    "/sync/group-members/status",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:sync:config:list"))],
+)
+async def get_ticket_group_members_status(
+    request: Request,
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """
+    查询群成员缓存状态（各群成员数与最近同步时间）。
+    :param request: 请求对象。
+    :param query_db: 数据库会话。
+    :return: 缓存状态摘要。
+    """
+    from modules.ticket.service.sync.ticket_feishu_group_member_service import (
+        TicketFeishuGroupMemberService,
+    )
+
+    try:
+        result = await TicketFeishuGroupMemberService.get_sync_status_async(query_db)
+        return ResponseUtil.success(data=result)
+    except Exception as e:
+        logger.exception(f"群成员缓存状态查询失败: error={e}")
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketSyncController.post(
+    "/sync/group-members/refresh",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:sync:config:edit"))],
+)
+async def refresh_ticket_group_members(
+    request: Request,
+    query_object: TicketGroupMemberRefreshModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """
+    手动触发群成员同步（可指定群列表，缺省读配置 groupMemberSync.chatIds）。
+    :param request: 请求对象。
+    :param query_object: 刷新参数（可选 chatIds）。
+    :param query_db: 数据库会话。
+    :param current_user: 当前登录用户。
+    :return: 同步结果摘要。
+    """
+    from modules.ticket.service.sync.ticket_feishu_group_member_service import (
+        TicketFeishuGroupMemberService,
+    )
+
+    logger.info(
+        f"/sync/group-members/refresh 请求参数： {query_object.model_dump_json(by_alias=True)}，"
+        f"操作人：{current_user.user.user_name}"
+    )
+    try:
+        result = await TicketFeishuGroupMemberService.sync_group_members_async(
+            query_db, chat_ids=query_object.chat_ids, trigger_source="manual"
+        )
+        return ResponseUtil.success(data=result)
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketSyncController.post(
+    "/sync/group-members/send-message",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:sync:config:edit"))],
+)
+async def send_ticket_group_message(
+    request: Request,
+    query_object: TicketGroupMessageSendModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """
+    工单群手动发消息（自由文本 + @ 人）。
+
+    服务端将正文中的 @显示名 占位替换为飞书 at 标签后按 text 消息发送到目标群。
+    :param request: 请求对象。
+    :param query_object: 发送参数（目标群、正文、mentions）。
+    :param query_db: 数据库会话。
+    :param current_user: 当前登录用户。
+    :return: 发送结果（成功群数与明细）。
+    """
+    from modules.ticket.service.sync.ticket_feishu_group_member_service import (
+        TicketFeishuGroupMemberService,
+    )
+
+    logger.info(
+        f"/sync/group-members/send-message 请求参数： chats={query_object.chat_ids}, "
+        f"mentions={len(query_object.mentions)}, content_len={len(query_object.content)}, "
+        f"操作人：{current_user.user.user_name}"
+    )
+    try:
+        result = await TicketFeishuGroupMemberService.send_group_message_async(
+            query_db,
+            chat_ids=query_object.chat_ids,
+            content=query_object.content,
+            mentions=[{"openId": item.open_id, "name": item.name} for item in query_object.mentions],
+            operator=str(current_user.user.user_name or "system"),
         )
         return ResponseUtil.success(data=result)
     except Exception as e:
