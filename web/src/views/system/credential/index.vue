@@ -61,6 +61,7 @@
             <template #default="{ row }">
               <el-button link type="primary" @click="openCredential(row)">编辑</el-button>
               <el-button v-if="row.authMode.startsWith('http_')" link type="primary" @click="refresh(row)">刷新</el-button>
+              <el-button v-if="row.authMode === 'browser_refresh'" link type="primary" :loading="browserRefreshingId === row.credentialId" @click="refreshBrowser(row)">刷新</el-button>
               <el-button link type="danger" @click="removeCredential(row)">删除</el-button>
             </template>
           </el-table-column>
@@ -145,6 +146,7 @@ import {
   delCredentialBinding,
   listCredentialBindings,
   listCredentials,
+  refreshBrowserCredential,
   refreshCredential,
   updateCredentialBinding,
 } from '@/api/system/credential'
@@ -276,6 +278,16 @@ function refresh(row) {
     return
   }
   refreshCredential(row.credentialId, { expectedRevision: row.revision }).then(() => { proxy.$modal.msgSuccess('刷新完成'); loadAll() })
+}
+// 浏览器凭证手动刷新：调度 Agent 有头续期+回写，全程约 30 秒，按钮转圈防止重复点击
+const browserRefreshingId = ref(null)
+function refreshBrowser(row) {
+  if (browserRefreshingId.value) return
+  browserRefreshingId.value = row.credentialId
+  proxy.$modal.confirm(`确认立即刷新浏览器凭证「${row.credentialName}」？执行约需 30 秒，期间凭证忙的业务运行会让路`).then(() => refreshBrowserCredential(row.credentialId))
+    .then(() => { proxy.$modal.msgSuccess('浏览器刷新完成'); loadAll() })
+    .catch(() => {})
+    .finally(() => { browserRefreshingId.value = null })
 }
 function openBinding(row) {
   Object.assign(bindingForm, emptyBinding(), row || {})

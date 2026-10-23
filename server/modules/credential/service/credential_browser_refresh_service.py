@@ -39,7 +39,27 @@ class CredentialBrowserRefreshService:
     """浏览器凭证自刷新：选 Agent → 下发命令 → 等待回写 → 落刷新状态。"""
 
     @classmethod
-    async def execute_refresh(cls, db: AsyncSession, credential_id: int, operator: str) -> dict[str, Any]:
+    async def manual_refresh(cls, db: AsyncSession, credential_id: int, operator: str) -> dict[str, Any]:
+        """手动触发浏览器刷新（页面「刷新」按钮入口），与调度链路共用 execute_refresh。
+
+        与调度的差异只有两点：
+        1. 不要求 auto_refresh_enabled——手动刷新是显式动作，未开自动刷新的
+           浏览器凭证也应允许立即续期（这正是手动按钮的主要价值）；
+        2. 不做过期间隔与新鲜度判定——用户点了就是要刷，判断交给凭证忙
+           （execute_refresh 内租约 + Agent 侧互斥锁双重保护）。
+        凭证不存在/类型不对等基础校验仍保留，避免误用。
+        """
+        credential = await CredentialDao.get_credential(db, credential_id)
+        if not credential or not credential.enabled:
+            return {"success": False, "message": "凭证不存在或未启用", "status": "not_found"}
+        if credential.auth_mode != "browser_refresh":
+            return {"success": False, "message": "非浏览器刷新凭证", "status": "invalid_mode"}
+        return await cls.execute_refresh(db, credential_id, operator, skip_auto_refresh_check=True)
+
+    @classmethod
+    async def execute_refresh(
+        cls, db: AsyncSession, credential_id: int, operator: str, *, skip_auto_refresh_check: bool = False
+    ) -> dict[str, Any]:
         """执行一次浏览器刷新，返回与 CredentialRefreshService.refresh_credential 同构的结果 dict。
 
         实现过程：
@@ -57,7 +77,7 @@ class CredentialBrowserRefreshService:
             return {"success": False, "message": "凭证不存在或未启用", "status": "not_found"}
         if credential.auth_mode != "browser_refresh":
             return {"success": False, "message": "非浏览器刷新凭证", "status": "invalid_mode"}
-        if not credential.auto_refresh_enabled:
+        if not credential.auto_refresh_enabled and not skip_auto_refresh_check:
             return {"success": False, "message": "凭证未开启自动刷新", "status": "auto_refresh_off"}
         config = await CredentialDao.get_auth_config(db, credential_id)
         if not config:

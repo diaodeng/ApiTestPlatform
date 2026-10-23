@@ -20,6 +20,7 @@ from modules.credential.entity.vo.credential_vo import (
 )
 from modules.credential.service.credential_audit_service import CredentialAuditService
 from modules.credential.service.credential_binding_service import CredentialBindingService
+from modules.credential.service.credential_browser_refresh_service import CredentialBrowserRefreshService
 from modules.credential.service.credential_login_chain_service import CredentialLoginChainService
 from modules.credential.service.credential_refresh_service import CredentialRefreshService
 from modules.credential.service.credential_service import CredentialService
@@ -125,6 +126,30 @@ async def refresh_credential(request: Request, credential_id: int, model: Creden
         model.otp_code,
     )
     return ResponseUtil.success(msg=result["message"], data=result) if result["success"] else ResponseUtil.failure(msg=result["message"], data=result)
+
+
+@credentialController.post(
+    "/{credential_id}/browser-refresh",
+    dependencies=[Depends(CheckUserInterfaceAuth("system:credential:refresh"))],
+)
+@log_decorator(title="统一凭证浏览器刷新", business_type=2)
+async def refresh_browser_credential(
+    request: Request,
+    credential_id: int,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """手工触发浏览器凭证刷新（browser_refresh）：调度 Agent 完成会话续期并回写。
+
+    手动动作不受自动刷新开关与刷新间隔限制；凭证忙（业务运行/其他刷新持有租约）
+    时返回失败原因。刷新耗时约 30 秒（Agent 冷启动+探活），前端已用长超时等待。
+    """
+    result = await CredentialBrowserRefreshService.manual_refresh(
+        query_db, credential_id, current_user.user.user_name
+    )
+    if result["success"]:
+        return ResponseUtil.success(msg=result["message"], data=result)
+    return ResponseUtil.failure(msg=result["message"], data=result)
 
 
 @credentialController.post("/{credential_id}/test-login-flow", dependencies=[Depends(CheckUserInterfaceAuth("system:credential:refresh"))])

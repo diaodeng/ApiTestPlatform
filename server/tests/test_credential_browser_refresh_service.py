@@ -203,8 +203,36 @@ def test_execute_refresh_requires_binding(patch_dao, monkeypatch):
     patch_dao["credential"] = _credential()
     patch_dao["binding"] = None
     patch_dao["agent"] = "agent-x"
-    result = asyncio.run(CredentialBrowserRefreshService.execute_refresh(_FakeDb(), 7, "tester"))
+    result = asyncio.run(CredentialBrowserRefreshService.manual_refresh(_FakeDb(), 7, "tester"))
     assert result["status"] == "no_binding"
+
+
+def test_manual_refresh_allows_auto_refresh_off(patch_dao, monkeypatch):
+    """手动刷新不受 auto_refresh_enabled 限制（手动按钮的核心价值）。"""
+    patch_dao["credential"] = _credential(auto_refresh_enabled=False)
+    patch_dao["binding"] = None  # 走到 no_binding 即证明放行进入了 execute_refresh
+    patch_dao["agent"] = "agent-x"
+    result = asyncio.run(CredentialBrowserRefreshService.manual_refresh(_FakeDb(), 7, "tester"))
+    assert result["status"] == "no_binding"
+
+
+def test_manual_refresh_rejects_non_browser_mode(patch_dao):
+    patch_dao["credential"] = _credential(auth_mode="http_refresh")
+    result = asyncio.run(CredentialBrowserRefreshService.manual_refresh(_FakeDb(), 7, "tester"))
+    assert result["status"] == "invalid_mode"
+
+
+def test_manual_refresh_rejects_missing_credential(patch_dao):
+    patch_dao["credential"] = None
+    result = asyncio.run(CredentialBrowserRefreshService.manual_refresh(_FakeDb(), 7, "tester"))
+    assert result["status"] == "not_found"
+
+
+def test_execute_refresh_requires_binding_legacy_entry(patch_dao, monkeypatch):
+    """调度链路 execute_refresh 仍要求 auto_refresh_enabled（与手动入口的差异护栏）。"""
+    patch_dao["credential"] = _credential(auto_refresh_enabled=False)
+    result = asyncio.run(CredentialBrowserRefreshService.execute_refresh(_FakeDb(), 7, "scheduler"))
+    assert result["status"] == "auto_refresh_off"
 
 
 def test_execute_refresh_no_agent(patch_dao, monkeypatch):
