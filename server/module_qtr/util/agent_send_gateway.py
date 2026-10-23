@@ -65,8 +65,12 @@ async def send_message_cross_process(
         return response
 
     gateway_url = f"http://127.0.0.1:{AppConfig.app_port}/qtr/agent/send/{agent_code}"
+    # 请求体即命令消息本身（requestType 平铺顶层，与 WS 直发消息体一致，Agent 端
+    # 靠顶层 requestType 分支）；超时经 query 传递（端点签名是裸 dict 请求体）。
     # request_id 由网关侧 send_message 重新生成即可；本侧不预生成，避免两侧不一致。
-    payload = {"message": message, "timeoutSeconds": timeout_seconds}
+    params = {}
+    if timeout_seconds not in (None, ""):
+        params["timeout_seconds"] = timeout_seconds
     transport_timeout = (float(timeout_seconds) if timeout_seconds else 0) + _GATEWAY_TRANSPORT_MARGIN_SECONDS
     logger.info(
         f"进程内直发不可达，回落本机 HTTP 网关转发 | agent_code={agent_code}, "
@@ -74,7 +78,7 @@ async def send_message_cross_process(
     )
     try:
         async with httpx.AsyncClient(timeout=transport_timeout) as client:
-            resp = await client.post(gateway_url, json=payload)
+            resp = await client.post(gateway_url, json=message, params=params)
             resp.raise_for_status()
     except Exception as exc:
         logger.error(f"本机 HTTP 网关转发失败（保留原始未连接响应）| agent_code={agent_code}, error={exc}")

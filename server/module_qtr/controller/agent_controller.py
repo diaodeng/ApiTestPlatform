@@ -1036,8 +1036,25 @@ async def websocket_endpoint(agent_code: str, websocket: WebSocket, db: AsyncSes
 
 
 @agentController.post("/send/{agent_code}")
-async def send_message(agent_code: str, message: dict, request_id: str = None):
-    return await agent_service_send_message(agent_code, message, request_id)
+async def send_message(agent_code: str, request: Request, request_id: str = None):
+    """向 Agent 转发命令（跨进程派发的网关端点，Celery worker 回落使用）。
+
+    请求体即命令消息本身（requestType/command 等平铺顶层），与 WS 直发的
+    消息体完全一致；query 参数 request_id 可选透传，timeout_seconds 可选
+    覆盖等待 Agent 响应的超时（send_message 默认 120s，凭证刷新页面兜底
+    等长命令需 300s+）。
+    """
+    body = await request.json()
+    if not isinstance(body, dict):
+        return handle_response((AgentResponseEnum.UNKNOWN_EXCEPTION.value, None, "请求体必须是JSON对象"))
+    raw_timeout = request.query_params.get("timeout_seconds")
+    timeout_seconds: float | None = None
+    if raw_timeout not in (None, ""):
+        try:
+            timeout_seconds = max(float(raw_timeout), 1.0)
+        except (TypeError, ValueError):
+            timeout_seconds = None
+    return await agent_service_send_message(agent_code, body, request_id, timeout_seconds=timeout_seconds)
 
 
 @agentController.post("/ai-analysis/send/{agent_code}")

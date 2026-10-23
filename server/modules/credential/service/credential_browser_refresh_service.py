@@ -108,7 +108,10 @@ class CredentialBrowserRefreshService:
                 return {"success": False, "message": "没有可用的在线 Agent", "status": "no_agent"}
 
             message = {
-                "requestType": "webui",
+                # requestType 必须是 TstepTypeEnum.webui 的整型值 3：客户端 Agent
+                # 与服务端 send_message 响应分支都按 int 匹配（"webui" 字符串会让
+                # 客户端弹"请求类型错误"、服务端报"响应数据类型【webui】不支持"）。
+                "requestType": 3,
                 "command": REFRESH_COMMAND,
                 "bindingId": binding.binding_id,
                 "expectedRevision": credential.revision,

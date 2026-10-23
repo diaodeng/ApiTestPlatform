@@ -240,6 +240,9 @@ def test_execute_refresh_success_triggers_writeback(patch_dao, monkeypatch):
     assert captured["message"]["bindingId"] == 7
     assert captured["message"]["expectedRevision"] == 5
     assert captured["message"]["seedStorageState"] == seed_state
+    # requestType 必须是整型 3（TstepTypeEnum.webui）：客户端与服务端都按 int
+    # 匹配，字符串 "webui" 会让命令被弹"请求类型错误"、响应被判"数据类型不支持"。
+    assert captured["message"]["requestType"] == 3
     assert captured["writeback"] == {"binding_id": 7, "expected_revision": 5}
 
 
@@ -537,8 +540,8 @@ def test_gateway_falls_back_to_http_on_not_connected(monkeypatch):
         async def __aexit__(self, *args):
             return False
 
-        async def post(self, url, json=None):
-            gateway_calls.append({"url": url, "json": json})
+        async def post(self, url, json=None, params=None):
+            gateway_calls.append({"url": url, "json": json, "params": params})
             return _FakeAsyncResponse()
 
     monkeypatch.setattr(gateway_module, "send_message", fake_send_message)
@@ -548,7 +551,9 @@ def test_gateway_falls_back_to_http_on_not_connected(monkeypatch):
     )
     assert len(gateway_calls) == 1
     assert gateway_calls[0]["url"].endswith("/qtr/agent/send/a1")
-    assert gateway_calls[0]["json"]["timeoutSeconds"] == 240
+    # 超时经 query 传递；请求体即命令消息本身（requestType 平铺顶层）
+    assert gateway_calls[0]["params"] == {"timeout_seconds": 240}
+    assert gateway_calls[0]["json"] == {"requestType": 9, "command": "refresh_credential"}
     assert result.status_code == 200
     # response 还原为 AgentResponseWebUI 模型对象，与直发形态一致
     assert result.response.success is True

@@ -19,7 +19,7 @@ from module_qtr.util.agent_send_gateway import send_message_cross_process
 
 
 def _patch_http(monkeypatch, handler):
-    """打桩 httpx.AsyncClient，handler(url, json) 返回 (status, body_dict) 或抛异常。"""
+    """打桩 httpx.AsyncClient，handler(url, json, params) 返回 (status, body_dict) 或抛异常。"""
     calls = []
 
     class _FakeAsyncResponse:
@@ -44,8 +44,8 @@ def _patch_http(monkeypatch, handler):
         async def __aexit__(self, *args):
             return False
 
-        async def post(self, url, json=None):
-            calls.append({"url": url, "json": json})
+        async def post(self, url, json=None, params=None):
+            calls.append({"url": url, "json": json, "params": params})
             status, body = handler(url, json)
             return _FakeAsyncResponse(status, body)
 
@@ -74,11 +74,15 @@ def test_not_connected_falls_back_to_gateway(monkeypatch):
         assert msg is message
         return not_connected
 
+
     def handler(url, json):
         expected_url = f"http://127.0.0.1:{AppConfig.app_port}/qtr/agent/send/a1"
         assert url == expected_url
-        assert json["message"] is message
-        assert json["timeoutSeconds"] == 60
+        # 请求体即命令消息本身（requestType 平铺顶层，与 WS 直发一致）——
+        # 此前包 {"message":...} 一层导致 Agent 收不到 requestType，
+        # 回响应 request_type=None 被服务端报"响应数据类型【None】不支持"。
+        assert json is message
+        assert json["requestType"] == 9
         return 200, {
             "statusCode": 200,
             "response": {
@@ -95,6 +99,8 @@ def test_not_connected_falls_back_to_gateway(monkeypatch):
     calls = _patch_http(monkeypatch, handler)
     result = asyncio.run(send_message_cross_process("a1", message, 60))
     assert len(calls) == 1
+    # 超时经 query 参数传递（端点请求体是裸 dict 消息，不带包裹层）
+    assert calls[0]["params"] == {"timeout_seconds": 60}
     # 还原为与直发同构的响应：response 为 AgentResponseWebUI 模型对象
     assert result.status_code == 200
     assert result.message == "操作成功"
