@@ -200,20 +200,12 @@
     </el-col>
     <el-col v-if="model.autoAiEnabled" :span="12">
       <el-form-item label="AI Agent" :prop="getProp('aiAgentCode')">
-        <el-select
+        <AgentSelect
           v-model="model.aiAgentCode"
+          value-type="agentCode"
           placeholder="请选择Agent"
-          filterable
           clearable
-          style="width: 100%"
-        >
-          <el-option
-            v-for="item in agentOptions"
-            :key="item.agentCode"
-            :label="`${item.agentName || item.agentCode} [${item.agentCode}]`"
-            :value="item.agentCode"
-          />
-        </el-select>
+        />
       </el-form-item>
     </el-col>
     <el-col v-if="model.autoAiEnabled" :span="12">
@@ -304,12 +296,9 @@
 
 <script setup>
 import { getTicketLogPullVendorStoreOptions, resolveLogPullEnvItem } from '@/api/ticket/ticket'
+import AgentSelect from '@/components/common/AgentSelect.vue'
 
 const props = defineProps({
-  agentOptions: {
-    type: Array,
-    default: () => []
-  },
   dataTypeOptions: {
     type: Array,
     default: () => []

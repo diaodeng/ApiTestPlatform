@@ -667,9 +667,7 @@
     <el-dialog v-model="showRunDialog" title="执行桌面用例" width="640px">
       <el-form :model="runForm" label-width="110px">
         <el-form-item label="执行 Agent">
-          <el-select v-model="runForm.agentId" filterable placeholder="请选择 Agent" style="width: 100%">
-            <el-option v-for="item in agentOptions" :key="item.agentId" :label="item.agentName || item.agentCode" :value="item.agentId" />
-          </el-select>
+          <AgentSelect v-model="runForm.agentId" value-type="agentId" placeholder="请选择 Agent" />
         </el-form-item>
         <el-form-item label="执行结束关闭应用">
           <el-switch v-model="runForm.closeAppOnFinish" />
@@ -829,9 +827,7 @@
           </el-col>
           <el-col :span="12">
             <el-form-item label="执行 Agent">
-              <el-select v-model="recordingForm.agentId" filterable style="width: 100%">
-                <el-option v-for="item in agentOptions" :key="item.agentId" :label="item.agentName || item.agentCode" :value="item.agentId" />
-              </el-select>
+              <AgentSelect v-model="recordingForm.agentId" value-type="agentId" only-online placeholder="请选择 Agent" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
@@ -1062,9 +1058,7 @@
     <el-dialog v-model="showReplayDialog" title="录制回放" width="640px" destroy-on-close>
       <el-form :model="replayForm" label-width="110px">
         <el-form-item label="执行 Agent">
-          <el-select v-model="replayForm.agentId" filterable style="width: 100%">
-            <el-option v-for="item in agentOptions" :key="item.agentId" :label="item.agentName || item.agentCode" :value="item.agentId" />
-          </el-select>
+          <AgentSelect v-model="replayForm.agentId" value-type="agentId" placeholder="请选择 Agent" />
         </el-form-item>
         <el-form-item label="回放结束关闭应用">
           <el-switch v-model="replayForm.closeAppOnFinish" />
@@ -1252,7 +1246,6 @@ import { computed, getCurrentInstance, onBeforeUnmount, onMounted, reactive, ref
 import { ElMessage, ElMessageBox } from 'element-plus'
 import DesktopAnnotationDialog from './components/DesktopAnnotationDialog.vue'
 
-import { all as getAllAgent } from '@/api/hrm/agent'
 import {
   addDesktopCase,
   applyDesktopRecording,
@@ -1276,6 +1269,7 @@ import {
 } from '@/api/hrm/desktop_case'
 import { showModulList } from '@/api/hrm/module'
 import { listProject } from '@/api/hrm/project'
+import AgentSelect from '@/components/common/AgentSelect.vue'
 
 const { proxy } = getCurrentInstance()
 
@@ -1434,7 +1428,6 @@ const annotationWaitModeOptions = [
 const activeTab = ref('case')
 const projectOptions = ref([])
 const moduleOptions = ref([])
-const agentOptions = ref([])
 const caseSourceOptions = ref([])
 const pageDataList = ref([])
 const runRecordList = ref([])
@@ -2127,15 +2120,14 @@ function saveStorageConfig() {
 }
 
 async function loadBaseData() {
-  const [projectRes, moduleRes, agentRes, caseRes] = await Promise.all([
+  // Agent 列表改由公共 AgentSelect 组件内部加载，这里只拉项目/模块/用例基础数据。
+  const [projectRes, moduleRes, caseRes] = await Promise.all([
     listProject({ isPage: false }),
     showModulList({ isPage: false }),
-    getAllAgent(),
     listDesktopCase({ isPage: true, pageNum: 1, pageSize: 300 })
   ])
   projectOptions.value = extractRows(projectRes)
   moduleOptions.value = extractRows(moduleRes)
-  agentOptions.value = extractRows(agentRes)
   caseSourceOptions.value = extractRows(caseRes).map((item) => normalizeCase(item))
 }
 

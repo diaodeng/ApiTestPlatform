@@ -16,6 +16,7 @@
   } from '../../hooks/useTicketAiPreference';
   import { useAiProviderModelOptions } from '../../hooks/useAiProviderModelOptions';
   import { useOptions } from '../../hooks/useOptions';
+  import AgentSelect from '@/components/common/AgentSelect.vue';
 
   const props = defineProps({
     ticketId: {
@@ -45,10 +46,8 @@
   const { proxy } = getCurrentInstance();
 
   const {
-    agentOptions,
     providerOptions,
     detailVersionOptions,
-    loadAgentOptions,
     loadProviderOptions,
     loadDetailVersionOptions,
     resolveAiAnalysisProviderAgent,
@@ -412,7 +411,6 @@
     }
   );
 
-  loadAgentOptions();
   loadProviderOptions();
 </script>
 
@@ -482,22 +480,14 @@
             </el-select>
           </el-form-item>
           <el-form-item label="Agent">
-            <el-select
+            <AgentSelect
               v-model="messageForm.agentCode"
-              size="small"
+              value-type="agentCode"
               placeholder="可选"
-              filterable
               clearable
               class="ai-config-select"
               @change="handleMessageAgentChange"
-            >
-              <el-option
-                v-for="item in agentOptions"
-                :key="item.agentCode"
-                :label="`${item.agentName || item.agentCode} [${item.agentCode}]`"
-                :value="item.agentCode"
-              />
-            </el-select>
+            />
           </el-form-item>
           <el-form-item label="Provider">
             <el-select

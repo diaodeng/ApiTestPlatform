@@ -29,18 +29,12 @@
                     </el-col>
                     <el-col :span="12">
                         <el-form-item label="执行 Agent">
-                            <el-select
+                            <AgentSelect
                                 v-model="recordingForm.agentId"
-                                filterable
-                                style="width: 100%"
-                            >
-                                <el-option
-                                    v-for="item in agentOptions"
-                                    :key="item.agentId"
-                                    :label="`${item.agentName || item.agentCode} [${item.agentCode}]`"
-                                    :value="item.agentId"
-                                />
-                            </el-select>
+                                value-type="agentId"
+                                only-online
+                                placeholder="请选择 Agent"
+                            />
                         </el-form-item>
                     </el-col>
                     <el-col :span="6">
@@ -622,6 +616,7 @@
 
 <script setup>
 import AceEditor from "@/components/hrm/common/ace-editor.vue";
+import AgentSelect from "@/components/common/AgentSelect.vue";
 
 const props = defineProps({
     context: {
@@ -636,7 +631,6 @@ const {
     stopRecordingPoll,
     recordingForm,
     recordingLinkedCaseLabel,
-    agentOptions,
     browserOptions,
     recordingAdvancedPanels,
     webCredentialBindingOptions,

@@ -39,6 +39,7 @@
   } from '../hooks/useTicketAiPreference';
   import { useAiProviderModelOptions } from '../hooks/useAiProviderModelOptions';
   import TicketIssueDetailDrawer from './TicketIssueDetailDrawer.vue';
+  import AgentSelect from '@/components/common/AgentSelect.vue';
 
   const props = defineProps({
     open: {
@@ -101,7 +102,6 @@
     projectOptions,
     rootCauseTypeOptions,
     solutionTypeOptions,
-    agentOptions,
     providerOptions,
     analysisPromptOptions,
     detailVersionOptions,
@@ -115,7 +115,6 @@
     resolveDefaultAiPromptTemplateCodesFromDetail,
     loadDetailVersionOptions,
     loadProjectOptions,
-    loadAgentOptions,
     formatStatOption,
     formatProblemFlag,
     formatIssueType,
@@ -1414,7 +1413,6 @@
 
   loadProjectOptions();
   loadProjectVendorMapOptions();
-  loadAgentOptions();
   loadProviderOptions();
   loadAnalysisPromptOptions();
   loadWorkflowConfig();
@@ -1721,21 +1719,13 @@
         </el-select>
       </el-form-item>
       <el-form-item label="Agent">
-        <el-select
+        <AgentSelect
           v-model="aiAnalysisTaskForm.agentCode"
+          value-type="agentCode"
           placeholder="可选，优先使用指定Agent"
-          filterable
           clearable
-          style="width: 100%"
           @change="handleAiAnalysisAgentChange"
-        >
-          <el-option
-            v-for="item in agentOptions"
-            :key="item.agentCode"
-            :label="`${item.agentName || item.agentCode} [${item.agentCode}]`"
-            :value="item.agentCode"
-          />
-        </el-select>
+        />
       </el-form-item>
       <el-form-item label="Provider">
         <el-select

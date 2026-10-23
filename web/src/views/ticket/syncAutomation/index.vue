@@ -4625,20 +4625,12 @@
             </el-col>
             <el-col :xs="24" :md="12">
               <el-form-item label="Agent 编码">
-                <el-select
+                <AgentSelect
                   v-model="form.logPullDefaults.aiAgentCode"
+                  value-type="agentCode"
                   placeholder="留空则走默认 Agent"
-                  filterable
                   clearable
-                  style="width: 100%"
-                >
-                  <el-option
-                    v-for="item in agentOptions"
-                    :key="item.agentCode"
-                    :label="`${item.agentName || item.agentCode} [${item.agentCode}]`"
-                    :value="item.agentCode"
-                  />
-                </el-select>
+                />
               </el-form-item>
             </el-col>
             <el-col :span="24">
@@ -5257,9 +5249,9 @@
   } from '@/api/ticket/ticket';
   import { listAiProviderOptions, listAiProviderModelOptions } from '@/api/system/aiprovider';
   import { listAiPromptTemplateOptions } from '@/api/system/aiprompt';
-  import { all as listAllAgents } from '@/api/hrm/agent';
   import { ticketStatusOptions, priorityOptions, sourceOptions } from '@/views/ticket/constants';
   import { useSyncConfig } from './hooks/useSyncConfig';
+  import AgentSelect from '@/components/common/AgentSelect.vue';
   import { useLogPullExternalConfig } from './hooks/useLogPullExternalConfig';
   import { useLogPullStorageConfig } from './hooks/useLogPullStorageConfig';
   import MentionRuleEditor from './components/MentionRuleEditor.vue';
@@ -5619,7 +5611,6 @@
   const lightProviderOptions = ref([]);
   const lightModelOptionsMap = ref({});
   const promptOptions = ref([]);
-  const agentOptions = ref([]);
   const groupSendLoading = ref(false);
   const personPreviewLoading = ref(false);
   const personRunLoading = ref(false);
@@ -5784,13 +5775,7 @@
   }
 
   function loadAiOptions() {
-    listAllAgents()
-      .then((response) => {
-        agentOptions.value = Array.isArray(response.data) ? response.data : [];
-      })
-      .catch(() => {
-        agentOptions.value = [];
-      });
+    // Agent 列表改由公共 AgentSelect 组件内部加载，这里只拉 Provider 选项。
     listAiProviderOptions({ usage: 'ticket_analysis_worker' })
       .then((response) => {
         analysisProviderOptions.value = Array.isArray(response.data) ? response.data : [];

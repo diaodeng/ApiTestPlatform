@@ -8,7 +8,6 @@
 import { ref } from 'vue';
 import { listAiProviderOptions } from '@/api/system/aiprovider';
 import { listAiPromptTemplateOptions } from '@/api/system/aiprompt';
-import { all as listAllAgents } from '@/api/hrm/agent';
 import { allPushConfig as listAllPushConfig } from '@/api/hrm/push';
 import {
   getTicketLogPullVendorStoreOptions,
@@ -33,7 +32,6 @@ export function useOptions() {
   const solutionTypeOptions = ref([]);
   const resolutionOptions = ref([]);
   const problemPatternOptions = ref([]);
-  const agentOptions = ref([]);
   const providerOptions = ref([]);
   const analysisPromptOptions = ref([]);
   const vendorOptions = ref([]);
@@ -213,12 +211,6 @@ export function useOptions() {
     });
   }
 
-  function loadAgentOptions() {
-    return listAllAgents().then((response) => {
-      agentOptions.value = Array.isArray(response.data) ? response.data : [];
-    });
-  }
-
   function normalizeQueryList(value) {
     if (Array.isArray(value)) {
       return value.filter((item) => item !== undefined && item !== null && item !== '');
@@ -368,7 +360,6 @@ export function useOptions() {
     solutionTypeOptions,
     resolutionOptions,
     problemPatternOptions,
-    agentOptions,
     providerOptions,
     analysisPromptOptions,
     vendorOptions,
@@ -398,7 +389,6 @@ export function useOptions() {
     loadPushOptions,
     // project/module functions
     loadProjectOptions,
-    loadAgentOptions,
     normalizeQueryList,
     buildModuleCodeOptions,
     loadQueryModuleOptions,

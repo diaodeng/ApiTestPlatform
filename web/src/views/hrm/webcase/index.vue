@@ -73,7 +73,6 @@ import {
     keyboardKeyOptions,
     locatorTypeOptions,
     mergeCaseOptions,
-    normalizeAgentOption,
     normalizeCaseOption,
     normalizeIdValue,
     normalizeModuleOption,
@@ -91,7 +90,6 @@ import {
     summarizeStepParams,
     getActionLabel,
 } from "@/components/hrm/case/webcase/domain/stepDomain.js";
-import { all as getAllAgent } from "@/api/hrm/agent.js";
 import { listCredentialBindingOptions } from "@/api/system/credential.js";
 import { listProject } from "@/api/hrm/project.js";
 import { showModulList } from "@/api/hrm/module.js";
@@ -124,7 +122,6 @@ const runTabRef = ref(null);
 const recordingTabRef = ref(null);
 const projectOptions = ref([]);
 const moduleOptions = ref([]);
-const agentOptions = ref([]);
 const allCaseOptions = ref([]);
 const caseSelectOptions = ref([]);
 const caseSelectLoading = ref(false);
@@ -632,7 +629,6 @@ const runDialogsContext = {
     showRunDialog,
     runForm,
     runTargetLabel,
-    agentOptions,
     browserOptions,
     webCredentialBindingOptions,
     runAdvancedPanels,
@@ -668,7 +664,6 @@ const recordingLiveDialogsContext = {
     stopRecordingPoll,
     recordingForm,
     recordingLinkedCaseLabel,
-    agentOptions,
     browserOptions,
     recordingAdvancedPanels,
     webCredentialBindingOptions,
@@ -730,7 +725,6 @@ const recordingActionDialogsContext = {
     showReplayDialog,
     replayForm,
     selectedReplayLabel,
-    agentOptions,
     submitReplay,
     showReplayResultDialog,
     replayResultTitle,
@@ -1756,14 +1750,13 @@ function canUseRecordingResult(status) {
 }
 
 async function loadBaseData() {
-    const [projectRes, moduleRes, agentRes] = await Promise.all([
+    // Agent 列表改由公共 AgentSelect 组件内部加载，这里只拉项目/模块基础数据。
+    const [projectRes, moduleRes] = await Promise.all([
         listProject({ isPage: false }),
         showModulList({ isPage: false }),
-        getAllAgent(),
     ]);
     projectOptions.value = extractRows(projectRes).map(normalizeProjectOption);
     moduleOptions.value = extractRows(moduleRes).map(normalizeModuleOption);
-    agentOptions.value = extractRows(agentRes).map(normalizeAgentOption);
 }
 
 watch(activeTab, (value) => {

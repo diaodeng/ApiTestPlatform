@@ -16,21 +16,12 @@
                     <el-input-number v-model="form.versionNo" :min="1" placeholder="默认当前发布版本" />
                 </el-form-item>
                 <el-form-item label="执行Agent">
-                    <el-select
+                    <AgentSelect
                         v-model="form.agentCode"
+                        value-type="agentCode"
                         :placeholder="task?.agentCode ? `默认任务 Agent：${task.agentCode}` : '默认任务 Agent'"
                         clearable
-                        filterable
-                        :loading="agentsLoading"
-                        style="width: 100%"
-                    >
-                        <el-option
-                            v-for="item in agentOptions"
-                            :key="item.agentCode"
-                            :label="`${item.agentName || item.agentCode} [${item.agentCode}]`"
-                            :value="item.agentCode"
-                        />
-                    </el-select>
+                    />
                 </el-form-item>
                 <el-alert
                     :title="scheduleHint"
@@ -50,12 +41,11 @@
 import { ref, reactive, computed, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { getTaskSchedule, saveTaskSchedule } from "@/api/hrm/configuration_task";
-import { useAgentOptions } from "../composables/useAgentOptions";
+import AgentSelect from "@/components/common/AgentSelect.vue";
+import { ensureAgentOptions } from "@/components/common/useAgentOptions";
 
 const props = defineProps({ modelValue: Boolean, task: Object });
 const emit = defineEmits(["update:modelValue", "saved"]);
-
-const { agentOptions, ensureAgentOptions, agentsLoading } = useAgentOptions();
 
 const visible = computed({
     get: () => props.modelValue,

@@ -1477,7 +1477,6 @@
               v-model="form.logPullConfig"
               :field-prefix="'logPullConfig'"
               :vendor-options="vendorOptions"
-              :agent-options="agentOptions"
               :provider-options="providerOptions"
               :data-type-options="logPullDataTypeOptions"
               :storage-mode-options="logPullStorageModeOptions"
@@ -1837,7 +1836,6 @@
     solutionTypeOptions,
     resolutionOptions,
     problemPatternOptions,
-    agentOptions,
     providerOptions,
     vendorOptions,
     pushOptions,
@@ -1845,7 +1843,6 @@
     loadProviderOptions,
     loadPushOptions,
     loadProjectOptions,
-    loadAgentOptions,
     loadQueryModuleOptions,
     loadFormModuleOptions,
     loadFormVersionOptions,
@@ -3096,7 +3093,6 @@
 
   loadProjectOptions();
   loadStatClassificationOptions();
-  loadAgentOptions();
   loadProviderOptions();
   loadVendorOptions();
   loadPushOptions();

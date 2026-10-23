@@ -72,10 +72,9 @@
             @converted="handleConverted"
         />
 
-        <!-- 独立录制弹窗：录制记录与 Web 测试管理共用，不关联用例 -->
+        <!-- 独立录制弹窗：录制记录与 Web 测试管理共用，不关联用例（Agent 选项由公共 AgentSelect 自取） -->
         <RecordingDialog
             v-model="recordingDialogVisible"
-            :agent-options="recordingAgentOptions"
             :credential-options="credentialOptions"
         />
 
@@ -89,7 +88,6 @@
         <WebRecordingReplayDialog
             v-model="recordingReplayVisible"
             :recording="currentRecording"
-            :agent-options="recordingAgentOptions"
             :web-credential-binding-options="credentialOptions"
             @replay-started="handleReplayStarted"
         />
@@ -115,7 +113,7 @@ import RunDetailDrawer from "./components/RunDetailDrawer.vue";
 import WebRecordingTable from "@/components/web-recording/WebRecordingTable.vue";
 import WebRecordingDetailDrawer from "@/components/web-recording/WebRecordingDetailDrawer.vue";
 import WebRecordingReplayDialog from "@/components/web-recording/WebRecordingReplayDialog.vue";
-import { listAgentsForRecording, listWebCredentialOptions } from "./composables/recordingOptions.js";
+import { listWebCredentialOptions } from "./composables/recordingOptions.js";
 
 const activeTab = ref("tasks");
 const taskTabRef = ref();
@@ -131,8 +129,7 @@ const runDetailVisible = ref(false);
 const currentTask = ref(null);
 const currentRunId = ref("");
 
-// 录制弹窗数据：Agent 选项（带 agentId，录制接口按 agentId 下发）与 Web 凭证投影绑定选项。
-const recordingAgentOptions = ref([]);
+// 录制弹窗数据：Web 凭证投影绑定选项（Agent 选项由公共 AgentSelect 组件内部加载）。
 const credentialOptions = ref([]);
 
 // 录制详情抽屉与回放弹窗状态（配置任务页录制记录 Tab 专用）。
@@ -142,9 +139,6 @@ const recordingReplayVisible = ref(false);
 const currentRecording = ref(null);
 
 onMounted(() => {
-    listAgentsForRecording()
-        .then((rows) => (recordingAgentOptions.value = rows))
-        .catch(() => (recordingAgentOptions.value = []));
     listWebCredentialOptions()
         .then((rows) => (credentialOptions.value = rows))
         .catch(() => (credentialOptions.value = []));

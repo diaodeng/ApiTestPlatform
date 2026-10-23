@@ -3,9 +3,13 @@
     <el-card shadow="never" class="mb8">
       <el-form :inline="true" :model="query" @submit.prevent>
         <el-form-item label="Agent">
-          <el-select v-model="query.agentCode" clearable filterable placeholder="全部 Agent" style="width: 200px">
-            <el-option v-for="item in agentOptions" :key="item.agentCode" :label="agentLabel(item)" :value="item.agentCode" />
-          </el-select>
+          <AgentSelect
+            v-model="query.agentCode"
+            value-type="agentCode"
+            clearable
+            placeholder="全部 Agent"
+            width="200px"
+          />
         </el-form-item>
         <el-form-item label="状态">
           <el-select v-model="query.status" clearable placeholder="全部状态" style="width: 140px">
@@ -67,9 +71,12 @@
     <el-dialog v-model="uploadVisible" title="上传资源到 Agent" width="520px" :close-on-click-modal="false">
       <el-form label-width="100px">
         <el-form-item label="目标 Agent" required>
-          <el-select v-model="uploadForm.agentCode" filterable placeholder="选择在线 Agent" style="width: 100%">
-            <el-option v-for="item in onlineAgents" :key="item.agentCode" :label="agentLabel(item)" :value="item.agentCode" />
-          </el-select>
+          <AgentSelect
+            v-model="uploadForm.agentCode"
+            value-type="agentCode"
+            only-online
+            placeholder="选择在线 Agent"
+          />
         </el-form-item>
         <el-form-item label="本地文件" required>
           <input ref="fileInputRef" type="file" style="display: none" @change="onFilePicked" />
@@ -126,7 +133,7 @@ import {
   listResources,
   sendResourceTransferChunk
 } from '@/api/hrm/configuration_task'
-import { listAgentsForRecording } from '../composables/recordingOptions'
+import AgentSelect from '@/components/common/AgentSelect.vue'
 import { bytesToBase64, formatBytes, guessMimeType, sha256Hex } from '@/utils/fileDigest'
 
 // 分片大小必须与服务端/Agent 协议限制一致（单块 512KiB，单文件 100MiB）
@@ -135,7 +142,6 @@ const MAX_FILE_SIZE = 100 * 1024 * 1024
 
 const loading = ref(false)
 const resources = ref([])
-const agentOptions = ref([])
 const statusOptions = ['PENDING', 'UPLOADING', 'READY', 'FAILED', 'EXPIRED', 'DELETING', 'DELETED']
 const query = reactive({ agentCode: '', status: '', keyword: '' })
 
@@ -148,13 +154,7 @@ const uploadProgress = reactive({ total: 0, done: 0, percentage: 0, hint: '', fa
 const detailVisible = ref(false)
 const detailRow = ref(null)
 
-const onlineAgents = computed(() => agentOptions.value.filter((item) => Number(item.status) === 2))
 const canUpload = computed(() => Boolean(uploadForm.agentCode && uploadForm.file && !uploading.value))
-
-function agentLabel(item) {
-  const online = Number(item.status) === 2
-  return `${item.agentCode}${online ? '' : '（离线）'}`
-}
 
 function shortSha(value) {
   const text = String(value || '')
@@ -171,14 +171,6 @@ function statusTagType(status) {
 function formatTime(value) {
   if (!value) return '-'
   return String(value).replace('T', ' ').slice(0, 19)
-}
-
-async function loadAgents() {
-  try {
-    agentOptions.value = await listAgentsForRecording()
-  } catch (error) {
-    agentOptions.value = []
-  }
 }
 
 async function loadResources() {
@@ -328,7 +320,6 @@ async function handleDelete(row) {
 }
 
 onMounted(() => {
-  loadAgents()
   loadResources()
 })
 </script>

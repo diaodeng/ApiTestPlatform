@@ -366,7 +366,6 @@
             :vendor-options="vendorOptions"
             :environment-options="environmentOptions"
             :parameter-examples="parameterExamples"
-            :agent-options="agentOptions"
             :provider-options="providerOptions"
             :data-type-options="logPullDataTypeOptions"
             :storage-mode-options="logPullStorageModeOptions"
@@ -538,9 +537,9 @@ import {
   stopTicketLogPull,
   syncStoreConfigsFromUnidata
 } from '@/api/ticket/ticket'
-import { all as listAllAgents } from '@/api/hrm/agent'
 import { allPushConfig as listAllPushConfig } from '@/api/hrm/push'
 import { listAiProviderOptions } from '@/api/system/aiprovider'
+import AgentSelect from '@/components/common/AgentSelect.vue'
 import { saveAs } from 'file-saver'
 import LogPullConfigFields from '@/components/ticket/LogPullConfigFields.vue'
 import LogPullNotifyConfigFields from '@/components/ticket/LogPullNotifyConfigFields.vue'
@@ -585,7 +584,6 @@ const recordList = ref([])
 const total = ref(0)
 const ticketLoading = ref(false)
 const ticketOptions = ref([])
-const agentOptions = ref([])
 const providerOptions = ref([])
 const vendorOptions = ref([])
 const queryStoreOptions = ref([])
@@ -762,13 +760,6 @@ function loadTicketOptions(keyword = '') {
 
 function searchTicketOptions(keyword) {
   loadTicketOptions(keyword)
-}
-
-function loadAgentOptions() {
-  return listAllAgents().then(response => {
-    const rows = response.data || []
-    agentOptions.value = Array.isArray(rows) ? rows : []
-  })
 }
 
 function openStoreConfigDialog() {
@@ -1532,7 +1523,6 @@ function deleteLogPull(row) {
 
 onMounted(() => {
   loadTicketOptions()
-  loadAgentOptions()
   loadProviderOptions()
   loadVendorOptions()
   loadPushOptions()

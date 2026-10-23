@@ -62,6 +62,7 @@ updated: 2026-09-21
 - [工单统计排除功能设计（统计口径剔除）](features/ticket-statistics-exclude.md)
 - [工单版本登记对账功能（多维表格登记对比通知）](features/ticket-version-registration-check.md)
 - [凭证保活与 browser_refresh 自刷新设计](features/credential-browser-keepalive-and-refresh.md)
+- [Agent 选择公共组件化（AgentSelect）](features/agent-select-common-component.md)
 
 ## 流程
 
