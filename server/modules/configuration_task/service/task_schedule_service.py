@@ -151,7 +151,11 @@ class ConfigurationTaskScheduleService:
             versionNo=int(version_no) if version_no else None,
             triggerType="scheduled",
         )
-        result = await ConfigurationTaskRunService.create_run_and_execute(db, task_id, model, fake_user)
+        # inline_dispatch=True：Celery worker 的 asyncio.run 临时循环在任务函数
+        # 返回后立即关闭，后台协程会被取消——必须内联等待下发与终态落库。
+        result = await ConfigurationTaskRunService.create_run_and_execute(
+            db, task_id, model, fake_user, inline_dispatch=True
+        )
         result_payload = result.result.model_dump(by_alias=True) if result.result else {}
         summary = {
             "is_success": result.is_success,

@@ -24,7 +24,7 @@ from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_hrm.dao.agent_dao import AgentDao
 from module_hrm.enums.enums import AgentResponseEnum
 from module_hrm.service.web_case_service import WebCaseService
-from module_qtr.service.agent_service import send_message
+from module_qtr.util.agent_send_gateway import send_message_cross_process
 from modules.configuration_task.dao.resource_dao import ResourceDao
 from modules.configuration_task.dao.stage_artifact_dao import ConfigurationTaskStageDao
 from modules.configuration_task.dao.task_dao import (
@@ -324,14 +324,24 @@ class ConfigurationTaskRunService:
         task_id: int,
         model: TaskRunCreateModel,
         current_user: CurrentUserModel,
+        inline_dispatch: bool = False,
     ) -> TaskRunServiceResult:
-        """创建运行实例并后台执行：冻结版本快照后立即返回，下发与终态落库异步进行。
+        """创建运行实例并执行：冻结版本快照后立即返回（web）或等终态后返回（定时）。
 
-        配置任务执行通常持续数分钟，HTTP 同步等待会触发前端超时；改为
-        请求作用域内只做校验+建 RUNNING 记录，随后 asyncio.create_task 后台
-        下发 run_case。后台任务使用独立 AsyncSessionLocal 会话（请求会话随
-        响应关闭），终态由后台任务或 Agent 事件链路落库，二者幂等（终态
-        不回退守卫）。
+        下发模式由 inline_dispatch 决定：
+        - False（默认，web 手动触发）：运行创建后 asyncio.create_task 后台下
+          发 run_case，HTTP 请求立即返回。FastAPI 进程的事件循环在响应后仍然
+          存活，后台协程能跑完。
+        - True（定时触发，Celery worker）：在当前协程内联等待下发与终态落库
+          后才返回。Celery 的执行模型是 asyncio.run(临时循环)，主协程返回即
+          关循环并取消所有未完成任务——后台模式在这里会刚建完 RUNNING 记录
+          就被腰斩，运行永远卡"执行中"（2026-10-22 prod 实锤）；内联等待则
+          保证终态在循环关闭前落库。
+
+        配置任务执行通常持续数分钟，HTTP 同步等待会触发前端超时；请求作用域
+        内只做校验+建 RUNNING 记录。后台/内联任务使用独立 AsyncSessionLocal
+        会话（请求会话随响应关闭），终态由下发任务或 Agent 事件链路落库，
+        二者幂等（终态不回退守卫）。
         """
         operator = cls._operator(current_user)
         run, agent_code, run_id, message, prepare_error = await cls._prepare_run(
@@ -351,8 +361,10 @@ class ConfigurationTaskRunService:
             or RUN_DEFAULT_TIMEOUT_SECONDS
         )
         # 后台任务持有运行参数快照，请求会话关闭后独立会话内完成下发与终态。
-        background = asyncio.create_task(
-            cls._dispatch_run_background(
+        if inline_dispatch:
+            # 定时链路（Celery worker）：内联等待下发与终态，asyncio.run 关循环
+            # 前必须完成落库；锁 TTL（默认 3600s）需覆盖运行超时（默认 1800s）。
+            await cls._dispatch_run_background(
                 task_run_id=run.task_run_id,
                 agent_code=agent_code,
                 message=message,
@@ -361,11 +373,22 @@ class ConfigurationTaskRunService:
                 manual_login_wait_sec=manual_login_wait_sec,
                 timeout_seconds=timeout_seconds,
             )
-        )
-        background.add_done_callback(cls._log_background_task_exception)
+        else:
+            background = asyncio.create_task(
+                cls._dispatch_run_background(
+                    task_run_id=run.task_run_id,
+                    agent_code=agent_code,
+                    message=message,
+                    operator=operator,
+                    manual_login_enabled=manual_login_enabled,
+                    manual_login_wait_sec=manual_login_wait_sec,
+                    timeout_seconds=timeout_seconds,
+                )
+            )
+            background.add_done_callback(cls._log_background_task_exception)
         refreshed = await ConfigurationTaskRunDao.get_run(db, run.task_run_id)
         logger.info(
-            f"配置任务运行已创建并转入后台执行: task_run_id={run.task_run_id}, "
+            f"配置任务运行已创建（{'内联' if inline_dispatch else '后台'}下发）: task_run_id={run.task_run_id}, "
             f"agent_code={agent_code}, manual_login={manual_login_enabled}"
         )
         return TaskRunServiceResult(True, "运行已创建，执行中；请到运行记录查看进度和结果", cls.to_run_model(refreshed))
@@ -410,13 +433,13 @@ class ConfigurationTaskRunService:
                         # continue_run_case 完成第二阶段。历史上这里把 prepare 的中间态
                         # 响应当最终结果落 SUCCESS，造成"秒回成功但页面未执行"的误判。
                         prepare_timeout = max(_MANUAL_LOGIN_PREPARE_BASE_SECONDS, manual_login_wait_sec + 90)
-                        response = await send_message(
+                        response = await send_message_cross_process(
                             agent_code,
                             {**message, "command": "prepare_run_case"},
                             timeout_seconds=prepare_timeout,
                         )
                     else:
-                        response = await send_message(
+                        response = await send_message_cross_process(
                             agent_code,
                             message,
                             timeout_seconds=timeout_seconds,
@@ -528,7 +551,7 @@ class ConfigurationTaskRunService:
 
         try:
             # 确认继续后的执行可能持续较长时间，沿用运行默认超时。
-            response = await send_message(
+            response = await send_message_cross_process(
                 agent_code,
                 {
                     "requestType": 3,
@@ -859,7 +882,7 @@ class ConfigurationTaskRunService:
 
         reason = (model.reason or "").strip() or "用户手动停止配置任务运行"
         try:
-            response = await send_message(
+            response = await send_message_cross_process(
                 agent_code,
                 {
                     "requestType": 3,

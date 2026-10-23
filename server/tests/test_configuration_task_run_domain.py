@@ -326,7 +326,7 @@ async def test_debug_run_draft_freezes_steps_snapshot(db_session, monkeypatch):
         return fake_send(agent_code, message, **kwargs)
 
     monkeypatch.setattr(
-        "modules.configuration_task.service.task_run_service.send_message",
+        "modules.configuration_task.service.task_run_service.send_message_cross_process",
         async_send,
     )
     result = await ConfigurationTaskRunService.create_run_and_execute(
@@ -359,7 +359,7 @@ async def test_debug_run_formal_run_keeps_empty_snapshot(db_session, monkeypatch
         return fake_send(agent_code, message, **kwargs)
 
     monkeypatch.setattr(
-        "modules.configuration_task.service.task_run_service.send_message",
+        "modules.configuration_task.service.task_run_service.send_message_cross_process",
         async_send,
     )
     result = await ConfigurationTaskRunService.create_run_and_execute(
@@ -482,7 +482,7 @@ async def test_debug_run_only_stage_filters_steps_and_stages(db_session, monkeyp
         return fake_send(agent_code, message, **kwargs)
 
     monkeypatch.setattr(
-        "modules.configuration_task.service.task_run_service.send_message",
+        "modules.configuration_task.service.task_run_service.send_message_cross_process",
         async_send,
     )
     result = await ConfigurationTaskRunService.create_run_and_execute(
@@ -525,7 +525,7 @@ async def test_run_success_flows_to_terminal_state(db_session, monkeypatch):
         return fake_send(agent_code, message, **kwargs)
 
     monkeypatch.setattr(
-        "modules.configuration_task.service.task_run_service.send_message",
+        "modules.configuration_task.service.task_run_service.send_message_cross_process",
         async_send,
     )
     result = await ConfigurationTaskRunService.create_run_and_execute(
@@ -560,7 +560,7 @@ async def test_run_agent_failure_flows_to_failed(db_session, monkeypatch):
         return fake_send(agent_code, message, **kwargs)
 
     monkeypatch.setattr(
-        "modules.configuration_task.service.task_run_service.send_message",
+        "modules.configuration_task.service.task_run_service.send_message_cross_process",
         async_send,
     )
     result = await ConfigurationTaskRunService.create_run_and_execute(
@@ -650,7 +650,7 @@ async def test_stop_run_marks_cancelled(db_session, monkeypatch):
     )
     await db_session.commit()
     monkeypatch.setattr(
-        "modules.configuration_task.service.task_run_service.send_message",
+        "modules.configuration_task.service.task_run_service.send_message_cross_process",
         _async_ok_stop,
     )
     result = await ConfigurationTaskRunService.stop_run(
@@ -1029,7 +1029,7 @@ async def test_manual_login_run_waits_for_confirm_then_continues(db_session, mon
         return _FakeResponse(success=True, result={"steps": [{"status": "passed"}]})
 
     monkeypatch.setattr(
-        "modules.configuration_task.service.task_run_service.send_message",
+        "modules.configuration_task.service.task_run_service.send_message_cross_process",
         async_send,
     )
     result = await ConfigurationTaskRunService.create_run_and_execute(

@@ -230,7 +230,7 @@ def test_execute_refresh_success_triggers_writeback(patch_dao, monkeypatch):
     async def fake_get_credential(db, credential_id):
         return patch_dao["credential"]
 
-    monkeypatch.setattr(browser_module, "send_message", fake_send_message)
+    monkeypatch.setattr(browser_module, "send_message_cross_process", fake_send_message)
     monkeypatch.setattr(browser_module.CredentialWritebackService, "writeback_storage_state", fake_writeback)
     monkeypatch.setattr(browser_module.CredentialDao, "get_credential", fake_get_credential)
 
@@ -260,7 +260,7 @@ def test_execute_refresh_busy_response_is_skip(patch_dao, monkeypatch):
             response=SimpleNamespace(success=False, status="busy", message="凭证忙", result={}, data=None),
         )
 
-    monkeypatch.setattr(browser_module, "send_message", fake_send_message)
+    monkeypatch.setattr(browser_module, "send_message_cross_process", fake_send_message)
     result = asyncio.run(CredentialBrowserRefreshService.execute_refresh(_FakeDb(), 7, "tester"))
     # busy 属于"跳过"（保活让路），不应计入失败。
     assert result["success"] is False
@@ -293,7 +293,7 @@ def test_execute_refresh_writeback_conflict(patch_dao, monkeypatch):
     async def fake_writeback(db, binding_id, model, operator):
         return {"success": False, "message": "凭证版本冲突", "status": "conflict"}
 
-    monkeypatch.setattr(browser_module, "send_message", fake_send_message)
+    monkeypatch.setattr(browser_module, "send_message_cross_process", fake_send_message)
     monkeypatch.setattr(browser_module.CredentialWritebackService, "writeback_storage_state", fake_writeback)
     result = asyncio.run(CredentialBrowserRefreshService.execute_refresh(_FakeDb(), 7, "tester"))
     assert result["success"] is False
@@ -477,25 +477,33 @@ def test_affinity_like_pattern_matches_compact_json():
         assert f'"credentialBindingId":"{binding_text}"' in raw or f'"credentialBindingId": "{binding_text}"' in raw
 
 
-# ---------- 派发进程适配：Celery worker 无 WS 注册表时回落本机 HTTP 网关 ----------
+# ---------- 派发进程适配：公共网关工具的凭证刷新入口（实现下沉 agent_send_gateway） ----------
 
 
-def test_dispatch_returns_direct_when_connected(monkeypatch):
-    """web 进程场景：进程内直发成功即返回，不触发 HTTP 网关回落。"""
-    direct = SimpleNamespace(status_code=200, response={"result": {}}, message="ok")
-    called = {"gateway": 0}
+def test_dispatch_to_agent_delegates_to_shared_gateway(monkeypatch):
+    """凭证刷新派发入口已下沉共享工具：验证透传 agent/message/timeout。"""
+    sent = {}
+    sentinel = SimpleNamespace(status_code=200, response={"result": {}}, message="ok")
 
-    async def fake_send_message(agent_code, message, timeout_seconds=None, request_id=None):
-        return direct
+    async def fake_cross_process(agent_code, message, timeout_seconds=None):
+        sent.update({"agent": agent_code, "message": message, "timeout": timeout_seconds})
+        return sentinel
 
-    monkeypatch.setattr(browser_module, "send_message", fake_send_message)
-    result = asyncio.run(CredentialBrowserRefreshService._dispatch_to_agent("a1", {"requestType": "webui"}))
-    assert result is direct
-    assert called["gateway"] == 0
+    monkeypatch.setattr(browser_module, "send_message_cross_process", fake_cross_process)
+    message = {"requestType": "webui", "command": "refresh_credential"}
+    result = asyncio.run(CredentialBrowserRefreshService._dispatch_to_agent("a1", message))
+    assert result is sentinel
+    assert sent == {"agent": "a1", "message": message, "timeout": 240}
 
 
-def test_dispatch_falls_back_to_http_gateway_on_not_connected(monkeypatch):
-    """Celery worker 场景：直发报 5008（注册表空）时回落本机 HTTP 网关并还原响应结构。"""
+def test_gateway_falls_back_to_http_on_not_connected(monkeypatch):
+    """公共网关工具：直发报 5008（Celery worker 注册表空）时回落本机 HTTP 网关。
+
+    网关返回 camelCase JSON（statusCode/response/message，response 内层同为
+    camelCase），经 HandleResponse 反序列化还原为与直发同构的响应对象。
+    """
+    import module_qtr.util.agent_send_gateway as gateway_module
+
     not_connected = SimpleNamespace(status_code=5008, response=None, message="Agent not connected")
     gateway_calls = []
 
@@ -509,7 +517,13 @@ def test_dispatch_falls_back_to_http_gateway_on_not_connected(monkeypatch):
         def json(self):
             return {
                 "statusCode": 200,
-                "response": {"success": True, "status": "ok", "result": {"storageState": {"cookies": []}}},
+                "response": {
+                    "requestType": 9,
+                    "command": "refresh_credential",
+                    "success": True,
+                    "status": "ok",
+                    "result": {"storageState": {"cookies": []}},
+                },
                 "message": "",
             }
 
@@ -527,18 +541,38 @@ def test_dispatch_falls_back_to_http_gateway_on_not_connected(monkeypatch):
             gateway_calls.append({"url": url, "json": json})
             return _FakeAsyncResponse()
 
-    monkeypatch.setattr(browser_module, "send_message", fake_send_message)
-    monkeypatch.setattr(browser_module.httpx, "AsyncClient", _FakeAsyncClient)
-    result = asyncio.run(CredentialBrowserRefreshService._dispatch_to_agent("a1", {"requestType": "webui"}))
+    monkeypatch.setattr(gateway_module, "send_message", fake_send_message)
+    monkeypatch.setattr(gateway_module.httpx, "AsyncClient", _FakeAsyncClient)
+    result = asyncio.run(
+        gateway_module.send_message_cross_process("a1", {"requestType": 9, "command": "refresh_credential"}, 240)
+    )
     assert len(gateway_calls) == 1
     assert gateway_calls[0]["url"].endswith("/qtr/agent/send/a1")
-    assert gateway_calls[0]["json"]["message"] == {"requestType": "webui"}
+    assert gateway_calls[0]["json"]["timeoutSeconds"] == 240
     assert result.status_code == 200
-    assert result.response["success"] is True
+    # response 还原为 AgentResponseWebUI 模型对象，与直发形态一致
+    assert result.response.success is True
+    assert result.response.result == {"storageState": {"cookies": []}}
 
 
-def test_dispatch_returns_direct_failure_when_gateway_also_fails(monkeypatch):
+def test_gateway_passes_through_non_not_connected(monkeypatch):
+    """非 5008 响应（超时/执行失败等）原样透传，不二次转发避免重复执行命令。"""
+    import module_qtr.util.agent_send_gateway as gateway_module
+
+    timeout_resp = SimpleNamespace(status_code=5009, response=None, message="timeout")
+
+    async def fake_send_message(agent_code, message, timeout_seconds=None, request_id=None):
+        return timeout_resp
+
+    monkeypatch.setattr(gateway_module, "send_message", fake_send_message)
+    result = asyncio.run(gateway_module.send_message_cross_process("a1", {"requestType": 9}, 10))
+    assert result is timeout_resp
+
+
+def test_gateway_keeps_original_response_when_gateway_fails(monkeypatch):
     """网关请求异常（web 进程也未连 Agent）时保留原始 not_connected 响应，不吞错。"""
+    import module_qtr.util.agent_send_gateway as gateway_module
+
     not_connected = SimpleNamespace(status_code=5008, response=None, message="Agent not connected")
 
     async def fake_send_message(agent_code, message, timeout_seconds=None, request_id=None):
@@ -547,7 +581,7 @@ def test_dispatch_returns_direct_failure_when_gateway_also_fails(monkeypatch):
     def _boom(**kwargs):
         raise RuntimeError("connection refused")
 
-    monkeypatch.setattr(browser_module, "send_message", fake_send_message)
-    monkeypatch.setattr(browser_module.httpx, "AsyncClient", _boom)
-    result = asyncio.run(CredentialBrowserRefreshService._dispatch_to_agent("a1", {"requestType": "webui"}))
+    monkeypatch.setattr(gateway_module, "send_message", fake_send_message)
+    monkeypatch.setattr(gateway_module.httpx, "AsyncClient", _boom)
+    result = asyncio.run(gateway_module.send_message_cross_process("a1", {"requestType": 9}, 10))
     assert result is not_connected

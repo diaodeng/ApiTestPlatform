@@ -275,7 +275,7 @@ async def test_trigger_executes_run_when_enabled(db_session, monkeypatch):
     async def fake_send(agent_code, message, **kwargs):
         return _FakeResponse()
 
-    monkeypatch.setattr(run_module, "send_message", fake_send)
+    monkeypatch.setattr(run_module, "send_message_cross_process", fake_send)
     summary = await ConfigurationTaskScheduleService.trigger_scheduled_run(db_session, TASK_ID)
     assert summary["is_success"] is True
     assert summary["taskRunId"]
