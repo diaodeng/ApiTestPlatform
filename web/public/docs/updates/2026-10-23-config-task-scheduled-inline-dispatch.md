@@ -37,3 +37,11 @@
 2. **凭证刷新命令 requestType 用了字符串 "webui"**：客户端与服务端都按整型 `3`（TstepTypeEnum.webui）匹配分支，字符串会让客户端弹"请求类型错误"。修复=改为整型 3（与配置任务 run_case 一致）。
 
 修复后直发/回落两条通道的请求契约完全一致：请求体=命令消息，`requestType` 必须是整型枚举值。
+
+## 同日第三批修复：响应契约缺陷（业务数据必须放 result 内）
+
+请求契约修好后（10:20 起生效），刷新从"数据类型不支持"变为"Agent 未返回有效浏览器状态，未回写"。prod 复盘实锤：**Agent 实际执行成功了**（有头纯请求探活 200、cookie 合并完成），但客户端把 `storageState` 放在响应**顶层**返回，而服务端 `AgentResponseWebUI` 模型只声明了 `result/data` 等固定字段——pydantic 把未声明的顶层键静默丢弃，服务端拿到的业务载荷为空，判 invalid_state。
+
+修复=客户端（client_new）把 `storageState/expectedRevision/probeDetail` 统一收进 `result` 字段返回（与 run_case 相同的既有契约，服务端 `_extract_response_payload` 本就支持从 result 合并）。**Agent 客户端需重新打包部署**，否则服务端仍判 invalid_state。
+
+> 教训：Agent webui 响应的顶层只允许协议字段（requestType/success/status/message/result/data 等），业务数据一律放 result——顶层自定义键会被 pydantic 静默丢弃且无任何告警。

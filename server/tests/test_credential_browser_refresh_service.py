@@ -84,6 +84,38 @@ def test_extract_response_payload_from_webui_object():
     assert body["storageState"] == {"cookies": [1]}
 
 
+def test_agent_response_model_keeps_result_payload():
+    """AgentResponseWebUI 契约：客户端业务数据必须在 result 内。
+
+    客户端曾把 storageState 放响应顶层，服务端 AgentResponseWebUI 模型未声明
+    该字段、pydantic 静默丢弃，导致"Agent 未返回有效浏览器状态"假失败
+    （prod 2026-10-23 10:20 实锤）。本测试用真实模型构造-解析闭环防止回归。
+    """
+    from module_qtr.service.agent_service import HandleResponse
+
+    client_resp = {
+        "request_type": 3,
+        "command": "refresh_credential",
+        "success": True,
+        "status": "success",
+        "message": "ok",
+        "result": {
+            "bindingId": "7",
+            "expectedRevision": 21,
+            "storageState": {"cookies": [{"name": "__token_"}], "origins": []},
+            "probeDetail": [],
+        },
+    }
+    validated = HandleResponse.model_validate({"statusCode": 200, "response": client_resp, "message": "操作成功"})
+    response = SimpleNamespace(
+        status_code=validated.status_code, response=validated.response, message=validated.message
+    )
+    body = CredentialBrowserRefreshService._extract_response_payload(response)
+    assert body["success"] is True
+    assert body["storageState"] == {"cookies": [{"name": "__token_"}], "origins": []}
+    assert body["expectedRevision"] == 21
+
+
 def test_extract_response_payload_from_plain_dict():
     response = SimpleNamespace(response={"success": False, "status": "busy", "message": "忙", "result": {}})
     body = CredentialBrowserRefreshService._extract_response_payload(response)

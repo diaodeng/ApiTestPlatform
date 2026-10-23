@@ -2719,7 +2719,7 @@ class WebTestService:
                         "success": False,
                         "status": "session_invalid",
                         "message": "探活全部失败且执行形态不允许页面兜底，凭证疑似已过期需人工登录",
-                        "probeDetail": probe_detail,
+                        "result": {"probeDetail": probe_detail},
                     }
 
                 # 合并 seed 与最新 cookie jar：jar 中 cookie 已被服务端 Set-Cookie 续期。
@@ -2734,7 +2734,7 @@ class WebTestService:
                         "success": False,
                         "status": "session_invalid",
                         "message": "会话 cookie 为空，疑似被服务端清除，不回写",
-                        "probeDetail": probe_detail,
+                        "result": {"probeDetail": probe_detail},
                     }
                 logger.info(
                     f"凭证刷新完成: binding_id={binding_id}, cookies={len(merged.get('cookies') or [])}, "
@@ -2745,11 +2745,16 @@ class WebTestService:
                     "command": "refresh_credential",
                     "success": True,
                     "status": "success",
-                    "bindingId": binding_id,
-                    "expectedRevision": req_data.get("expectedRevision"),
-                    "storageState": merged,
-                    "probeDetail": probe_detail,
                     "message": "浏览器凭证刷新完成，状态已随响应返回",
+                    # 业务数据必须放 result 内：服务端 AgentResponseWebUI 模型只保留
+                    # 声明字段（result/data 等），顶层自定义键会被 pydantic 静默丢弃，
+                    # 导致服务端判"未返回有效浏览器状态"（run_case 同款契约）。
+                    "result": {
+                        "bindingId": binding_id,
+                        "expectedRevision": req_data.get("expectedRevision"),
+                        "storageState": merged,
+                        "probeDetail": probe_detail,
+                    },
                 }
             except Exception as exc:
                 logger.exception(f"凭证刷新异常: binding_id={binding_id}, error={exc}")
