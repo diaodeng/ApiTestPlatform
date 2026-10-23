@@ -100,6 +100,7 @@ onMounted(() => {
         placeholder="请选择客户机"
         clearable
         width="200px"
+        :disabled="loading.debug"
         style="margin-right: 5px;margin-left: 5px"
     />
 

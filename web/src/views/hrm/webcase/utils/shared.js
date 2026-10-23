@@ -239,20 +239,6 @@ export function normalizeModuleOption(item = {}) {
 }
 
 /**
- * 标准化 Agent 选项。
- * @param {Record<string, any>} item 原始 Agent 数据
- * @returns {Record<string, any>} 标准化后的 Agent 数据
- */
-export function normalizeAgentOption(item = {}) {
-    return {
-        ...item,
-        agentId: normalizeIdValue(item.agentId ?? item.agent_id),
-        agentCode: item.agentCode || item.agent_code || "",
-        agentName: item.agentName || item.agent_name || "",
-    };
-}
-
-/**
  * 标准化用例选项。
  * @param {Record<string, any>} item 原始用例数据
  * @returns {Record<string, any>|null} 标准化后的用例

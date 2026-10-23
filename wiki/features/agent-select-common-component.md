@@ -4,7 +4,7 @@
 
 ## 背景
 
-全项目"执行 Agent / 客户机"下拉此前共 16 处、分布在门店配置（configuration-task）、Web 用例（webcase）、桌面用例（desktopcase）、工单（ticket）、旧用例域（components/hrm/common），全部是各页面手写的裸 `el-select`，存在三类问题：
+全项目"执行 Agent / 客户机"下拉此前共 17 处、分布在门店配置（configuration-task）、Web 用例（webcase）、桌面用例（desktopcase）、工单（ticket）、旧用例域（components/hrm/common），全部是各页面手写的裸 `el-select`，存在三类问题：
 
 1. **状态不可见**：多数下拉不展示 Agent 在线状态，选了离线 Agent 只能在执行失败时才发现；
 2. **加载逻辑三套**：configuration-task 模块级 `useAgentOptions`（每页面模块单例）、工单 `useOptions().loadAgentOptions`、各页面自己 `getAllAgent`，同一页面可能重复请求 `/qtr/agent/list`；
@@ -24,11 +24,11 @@
 ### 关键决策
 
 - **数据加载收敛到组件内部**：调用方不再传 `agent-options` 数组。这使一批 prop 链（webcase 三弹窗的 context 分发、RecordingDialog/WebRecordingReplayDialog/LogPullConfigFields 的 agentOptions prop）整体消失，是本次清理死代码的主要来源。
-- **run-config.vue 转发"客户机"不纳入**：qtr/job 的转发配置语义是"转发目标客户机"而非执行 Agent，且旧用例域 value 为 agentId 但 label 仅 agentName，与执行选择口径不同，保持原样待后续单独评估。
+- **run-config.vue 转发"客户机"同日追补纳入**：初次交付时以语义差异为由暂缓，复核后确认其数据源/交互与执行选择完全同构（同 `/qtr/agent/list`、同 agentId、可清空），已替换并统一口径；该组件被用例管理执行确认（hrm/case → run_dialog）、测试套件执行（qtr/suite → run_dialog）、执行计划配置页（qtr/job → run-config）三条链路复用，一处替换全覆盖。
 - **normalizeAgentOption 保留**：两份 shared.js 里的该函数已无调用方，但属于共享工具集合，按最小改动原则暂不删除。
 - 后端零改动：`/qtr/agent/list` 本就返回 `status`（1=离线/2=在线）。
 
-## 替换清单（16 处）
+## 替换清单（17 处）
 
 | 域 | 文件 | value | only-online |
 |---|---|---|---|
@@ -41,7 +41,7 @@
 | 桌面用例 | index.vue 运行/录制/回放 | agentId | 录制是 |
 | 工单 | TicketDetailWithList / CollabTab / syncAutomation | agentCode | 否 |
 | 工单 | LogPullConfigFields（含 logPullRecord 调用方） | agentCode | 否 |
-| 旧用例域 | debug_component | agentId | 否 |
+| 旧用例域 | debug_component / run-config（转发客户机） | agentId | 否 |
 
 ## 删除的旧逻辑
 

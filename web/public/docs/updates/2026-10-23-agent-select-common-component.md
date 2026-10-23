@@ -18,7 +18,7 @@
   - 值归一：清空时按 value-type 归一为 `undefined`，避免空串提交后端。
 - `web/src/components/common/useAgentOptions.js`：全局单例 composable，导出 `useAgentOptions()`（需要列表引用时）和具名 `ensureAgentOptions(force)`（只触发刷新时，如弹窗打开）。
 
-### 替换的 16 处下拉
+### 替换的 17 处下拉
 
 门店配置（configuration-task）：
 - `TaskTab.vue` 任务编辑（agentCode）
@@ -48,7 +48,7 @@ Web 用例（webcase，选项经 context 对象分发，`index.vue` 的 `agentOp
 旧用例域：
 - `debug_component.vue` 调试转发客户机（agentId）
 - `run_dialog.vue` 仅删除死代码（`getAllAgent`/`allAgent` 从未用于渲染）
-- `run-config.vue` 转发配置"客户机"下拉**本期未纳入**（语义与执行 Agent 不同，保持原样）
+- `run-config.vue` 转发配置"客户机"下拉（agentId；覆盖用例管理执行确认、测试套件执行、执行计划 qtr/job 配置页三条链路）
 
 ### 删除的旧加载逻辑
 

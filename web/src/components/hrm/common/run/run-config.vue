@@ -1,8 +1,8 @@
 <script setup>
 import EnvSelector from "@/components/hrm/common/env-selector.vue";
+import AgentSelect from "@/components/common/AgentSelect.vue";
 import {all as getAllForwardRules} from "@/api/hrm/forward";
 import {allPushConfig as getAllPushRules} from "@/api/hrm/push.js";
-import {all as getAllAgent} from "@/api/hrm/agent.js";
 import {initRunConfig} from "@/components/hrm/data-template.js";
 
 const configData = defineModel('configData');
@@ -11,7 +11,6 @@ const form = ref(JSON.parse(JSON.stringify(initRunConfig)));
 
 const allForwardRules = ref([]);
 const allPushRules = ref([]);
-const allAgent = ref([]);
 
 function getForwardRule() {
   getAllForwardRules().then(response => {
@@ -25,11 +24,7 @@ function getPushRule() {
   });
 }
 
-function getAgent() {
-  getAllAgent().then(response => {
-    allAgent.value = response.data;
-  });
-}
+// Agent 列表改由公共 AgentSelect 组件内部加载（全局单例），这里不再单独请求。
 
 // watch(() => form.value.runBySort, (newValue) => {
 //   if (form.value.runBySort) {
@@ -57,7 +52,6 @@ onMounted(() => {
   nextTick(() => {
     getForwardRule();
     getPushRule();
-    getAgent();
   });
 
 });
@@ -106,17 +100,12 @@ const runConfigRules = ref({
         <el-checkbox v-model="form.forwardConfig.forward" style="margin-right: 20px"></el-checkbox>
         <el-row style="flex-grow: 1" :gutter="10">
           <el-col :span="12">
-            <el-select placeholder="请选择客户机"
-                       v-model="form.forwardConfig.agentId"
-                       clearable
-            >
-              <el-option
-                  v-for="item in allAgent"
-                  :key="item.agentId"
-                  :label="item.agentName"
-                  :value="item.agentId"
-              />
-            </el-select>
+            <AgentSelect
+                v-model="form.forwardConfig.agentId"
+                value-type="agentId"
+                placeholder="请选择客户机"
+                clearable
+            />
           </el-col>
           <el-col :span="12">
             <el-select multiple
