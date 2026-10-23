@@ -3321,9 +3321,31 @@
                   <div class="mapping-desc">
                     按上方群列表定时拉取飞书群成员（姓名+open_id）并补齐邮箱，落到本地缓存表，
                     供「操作」页手动发消息的 @ 人下拉查询（支持姓名/拼音全拼/拼音首字母/邮箱模糊搜索）。
-                    建议把所有需要 @ 人的工单群都加进来；被 @ 的人必须已在群里才会有红点提醒。
-                    群成员变化（新人进群/退群）后需等下一次定时同步或点击「立即刷新」。
+                    同步群列表留空时自动回退「群推送 → 优先级路由」中配置的所有群；
+                    被回调用的飞书应用需在目标群的可见范围内。群成员变化（新人进群/退群）后需等下一次定时同步或点击「立即刷新」。
                   </div>
+                </el-col>
+                <el-col :span="24">
+                  <el-form-item label="独立凭证">
+                    <el-col :span="11">
+                      <el-input
+                        v-model="form.groupMemberSync.appId"
+                        placeholder="App ID（留空用统一凭证）"
+                      />
+                    </el-col>
+                    <el-col :span="12" :offset="1">
+                      <el-input
+                        v-model="form.groupMemberSync.appSecret"
+                        type="password"
+                        show-password
+                        autocomplete="new-password"
+                        placeholder="App Secret（留空用统一凭证）"
+                      />
+                    </el-col>
+                    <div class="mapping-desc">
+                      默认使用「飞书应用凭证」统一凭证；仅在群成员同步需要用另一个应用时才填写，独立凭证与统一凭证都留空时最终回退群推送配置的凭证。
+                    </div>
+                  </el-form-item>
                 </el-col>
                 <el-col :span="24">
                   <el-form-item label="缓存状态">

@@ -411,12 +411,15 @@ class TicketSyncConfigService:
         :return: 群成员同步配置默认值。
         """
         return {
-            # 手动指定的待同步群 chat_id 列表；为空时同步任务跳过并记日志
+            # 手动指定的待同步群 chat_id 列表；为空时回退群推送优先级路由中配置的群并集
             "chatIds": [],
             # 是否启用定时同步（关闭后定时任务跳过，手动刷新接口不受影响）
             "enabled": True,
             # 单次同步的邮箱详情查询间隔基数（秒），防御性配置保留默认即可
             "detailFetchIntervalSec": 0.05,
+            # 独立飞书应用凭证（可选）；留空时回退统一凭证 feishuAuth，再回退 groupPush 段凭证
+            "appId": "",
+            "appSecret": "",
         }
 
     @classmethod
@@ -438,6 +441,8 @@ class TicketSyncConfigService:
                     chat_ids.append(chat_id)
         merged["chatIds"] = chat_ids
         merged["enabled"] = bool(merged.get("enabled", True))
+        merged["appId"] = str(merged.get("appId") or "").strip()
+        merged["appSecret"] = str(merged.get("appSecret") or "").strip()
         try:
             interval = float(merged.get("detailFetchIntervalSec") or 0.05)
         except Exception:

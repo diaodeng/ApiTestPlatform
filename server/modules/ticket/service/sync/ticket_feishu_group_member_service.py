@@ -37,7 +37,8 @@ class TicketFeishuGroupMemberService:
         """
         解析本次同步的目标群列表。
 
-        优先级：显式传入 chat_ids > 配置 groupMemberSync.chatIds。
+        优先级：显式传入 chat_ids > 配置 groupMemberSync.chatIds > 群推送优先级路由群并集
+        （groupPush.priorityRoutes 各路由 chatIds 去重合并，保持配置顺序）。
         均为空时返回空列表（调用方跳过同步并记录日志）。
 
         :param config: 工单同步配置（load_sync_config 返回）。
@@ -48,11 +49,46 @@ class TicketFeishuGroupMemberService:
         if not source:
             section = config.get("groupMemberSync") if isinstance(config.get("groupMemberSync"), dict) else {}
             source = [str(item or "").strip() for item in (section.get("chatIds") or [])]
+        if not source:
+            # 回退：群推送优先级路由中配置的群并集（发消息的目标群通常就是需要 @ 人的群）
+            group_push = config.get("groupPush") if isinstance(config.get("groupPush"), dict) else {}
+            routes = group_push.get("priorityRoutes") if isinstance(group_push.get("priorityRoutes"), list) else []
+            for route in routes:
+                if not isinstance(route, dict):
+                    continue
+                for item in (route.get("chatIds") or []):
+                    chat_id = str(item or "").strip()
+                    if chat_id:
+                        source.append(chat_id)
         normalized: list[str] = []
         for item in source:
             if item and item not in normalized:
                 normalized.append(item)
         return normalized
+
+    @classmethod
+    def resolve_feishu_auth(cls, config: dict[str, Any]) -> tuple[str, str]:
+        """
+        解析群成员同步使用的飞书应用凭证。
+
+        三级回退：groupMemberSync 独立凭证（可选）→ feishuAuth 统一凭证 → groupPush 段凭证。
+        前两级取不到时最终回退群推送段，保证与群消息发送行为一致。
+
+        :param config: 工单同步配置（load_sync_config 返回）。
+        :return: (app_id, app_secret)；全部未配置返回 ("", "")。
+        """
+        section = config.get("groupMemberSync") if isinstance(config.get("groupMemberSync"), dict) else {}
+        app_id = str(section.get("appId") or "").strip()
+        app_secret = str(section.get("appSecret") or "").strip()
+        if not app_id or not app_secret:
+            feishu_auth = config.get("feishuAuth") if isinstance(config.get("feishuAuth"), dict) else {}
+            app_id = app_id or str(feishu_auth.get("appId") or "").strip()
+            app_secret = app_secret or str(feishu_auth.get("appSecret") or "").strip()
+        if not app_id or not app_secret:
+            group_push = config.get("groupPush") if isinstance(config.get("groupPush"), dict) else {}
+            app_id = app_id or str(group_push.get("appId") or "").strip()
+            app_secret = app_secret or str(group_push.get("appSecret") or "").strip()
+        return app_id, app_secret
 
     @classmethod
     async def fetch_chat_members_async(
@@ -226,7 +262,7 @@ class TicketFeishuGroupMemberService:
             }
 
         try:
-            app_id, app_secret = await TicketSyncNotifyService.resolve_feishu_auth_async(config)
+            app_id, app_secret = cls.resolve_feishu_auth(config)
         except Exception as exc:
             logger.error(f"群成员同步失败：飞书凭证解析失败（trigger={trigger_source}）: {exc}")
             raise
@@ -406,7 +442,7 @@ class TicketFeishuGroupMemberService:
         :return: 发送结果摘要（成功群数与明细）。
         """
         config = await TicketSyncConfigService.load_sync_config(db)
-        app_id, app_secret = await TicketSyncNotifyService.resolve_feishu_auth_async(config)
+        app_id, app_secret = cls.resolve_feishu_auth(config)
 
         message_text = str(content or "").strip()
         normalized_mentions = [

@@ -295,3 +295,58 @@ class MentionReplaceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResolveAuthAndChatIdsTests(unittest.TestCase):
+    """凭证三级回退与群列表回退路由并集。"""
+
+    def test_resolve_auth_prefers_independent_then_unified_then_group_push(self):
+        """独立凭证优先；缺任一项回退统一凭证；再缺回退 groupPush 段凭证。"""
+        service = TicketFeishuGroupMemberService
+        full = {
+            "groupMemberSync": {"appId": "cli_a", "appSecret": "s_a"},
+            "feishuAuth": {"appId": "cli_b", "appSecret": "s_b"},
+            "groupPush": {"appId": "cli_c", "appSecret": "s_c"},
+        }
+        self.assertEqual(service.resolve_feishu_auth(full), ("cli_a", "s_a"))
+        # 独立凭证只填一半 → 补统一凭证
+        partial = {
+            "groupMemberSync": {"appId": "cli_a", "appSecret": ""},
+            "feishuAuth": {"appId": "cli_b", "appSecret": "s_b"},
+            "groupPush": {"appId": "cli_c", "appSecret": "s_c"},
+        }
+        self.assertEqual(service.resolve_feishu_auth(partial), ("cli_a", "s_b"))
+        # 独立凭证为空 → 统一凭证
+        unified = {
+            "groupMemberSync": {},
+            "feishuAuth": {"appId": "cli_b", "appSecret": "s_b"},
+            "groupPush": {"appId": "cli_c", "appSecret": "s_c"},
+        }
+        self.assertEqual(service.resolve_feishu_auth(unified), ("cli_b", "s_b"))
+        # 统一凭证也为空 → groupPush 段兜底
+        fallback = {
+            "groupMemberSync": {},
+            "feishuAuth": {},
+            "groupPush": {"appId": "cli_c", "appSecret": "s_c"},
+        }
+        self.assertEqual(service.resolve_feishu_auth(fallback), ("cli_c", "s_c"))
+        # 全空返回空串不抛异常
+        self.assertEqual(service.resolve_feishu_auth({}), ("", ""))
+
+    def test_resolve_chat_ids_falls_back_to_priority_routes(self):
+        """配置 chatIds 优先；留空回退群推送优先级路由群并集（去重保序）。"""
+        service = TicketFeishuGroupMemberService
+        config = {
+            "groupMemberSync": {"chatIds": ["oc_a"]},
+            "groupPush": {"priorityRoutes": [{"chatIds": ["oc_b"]}, {"chatIds": ["oc_a", "oc_c"]}]},
+        }
+        self.assertEqual(service.resolve_sync_chat_ids(config), ["oc_a"])
+        fallback = {
+            "groupMemberSync": {"chatIds": []},
+            "groupPush": {"priorityRoutes": [{"chatIds": ["oc_b"]}, {"chatIds": ["oc_a", "oc_c", "oc_b"]}]},
+        }
+        self.assertEqual(service.resolve_sync_chat_ids(fallback), ["oc_b", "oc_a", "oc_c"])
+        # 显式传入优先于一切
+        self.assertEqual(service.resolve_sync_chat_ids(config, chat_ids=["oc_x"]), ["oc_x"])
+        # 全空返回空列表
+        self.assertEqual(service.resolve_sync_chat_ids({}), [])

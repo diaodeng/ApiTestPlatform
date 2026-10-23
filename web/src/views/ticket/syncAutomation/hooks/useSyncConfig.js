@@ -262,6 +262,8 @@ export function useSyncConfig(proxy) {
         enabled: true,
         chatIds: [],
         detailFetchIntervalSec: 0.05,
+        appId: '',
+        appSecret: '',
       },
       messageSync: {
         enabled: false, feishuEventEnabled: false, feishuWsEnabled: false,
@@ -767,6 +769,8 @@ export function useSyncConfig(proxy) {
         ? groupMemberSync.chatIds.map((item) => String(item || '').trim()).filter(Boolean)
         : [],
       detailFetchIntervalSec: Number(groupMemberSync.detailFetchIntervalSec) || 0.05,
+      appId: groupMemberSync.appId || '',
+      appSecret: groupMemberSync.appSecret || '',
     }
 
     const messageSync = payload.messageSync || {}
@@ -1236,7 +1240,7 @@ export function useSyncConfig(proxy) {
             }))
             .filter((route) => route.priorities.length > 0)
         : []
-      // 群成员同步归一化：chat_id 去空去重、间隔夹取到 [0, 2] 秒。
+      // 群成员同步归一化：chat_id 去空去重、间隔夹取到 [0, 2] 秒、凭证 trim。
       payload.groupMemberSync = {
         enabled: payload.groupMemberSync?.enabled !== false,
         chatIds: Array.isArray(payload.groupMemberSync?.chatIds)
@@ -1252,6 +1256,8 @@ export function useSyncConfig(proxy) {
           0,
           Math.min(Number(payload.groupMemberSync?.detailFetchIntervalSec) || 0.05, 2)
         ),
+        appId: String(payload.groupMemberSync?.appId || '').trim(),
+        appSecret: String(payload.groupMemberSync?.appSecret || '').trim(),
       }
       payload.messageSync = {
         enabled: Boolean(payload.messageSync?.enabled),
