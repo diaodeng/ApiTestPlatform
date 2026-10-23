@@ -1,6 +1,6 @@
 <script setup name="TicketDetailOverviewTab">
   import { computed, getCurrentInstance, ref, watch } from 'vue';
-  import { bindTicketIssueFromSimilar, getTicketSummary, generateTicketStatusSummary } from '@/api/ticket/ticket';
+  import { bindTicketIssueFromSimilar, getTicketStatusSummary, getTicketSummary, generateTicketStatusSummary } from '@/api/ticket/ticket';
   import TicketSimilarPanel from '../detail-shared/TicketSimilarPanel.vue';
 
   const props = defineProps({
