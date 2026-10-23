@@ -843,6 +843,53 @@
                   placeholder="可选。纯请求模式顺序访问的只读接口，逗号分隔；留空时按起始地址/登录态来源自动推导"
                 />
               </el-form-item>
+              <el-form-item label="探活有效性校验">
+                <div class="probe-assertion-block">
+                  <div class="panel-tip">
+                    可选。探活返回 200 只代表网络可达（SPA 静态壳也返回 200）；配置断言后，服务端按探活响应摘要
+                    （状态码 / Set-Cookie / 响应头 / JSON 字段）二次校验会话有效性，防止 200 假阳性。来源语法：
+                    <code>status</code>、<code>cookie:名称</code>、<code>json:字段路径</code>、<code>header:名称</code>。
+                    多个探活 URL 时任意一个通过全部断言即有效；留空保持旧行为（仅看 200）。
+                  </div>
+                  <div
+                    v-for="(item, index) in probeAssertions"
+                    :key="`probe-assertion-${index}`"
+                    class="assertion-card-row"
+                  >
+                    <el-input
+                      v-model="item.source"
+                      placeholder="来源，如 cookie:__token_、json:code、status"
+                    />
+                    <el-select v-model="item.operator" placeholder="操作符">
+                      <el-option
+                        v-for="operator in assertionOperators"
+                        :key="operator.value"
+                        :label="operator.label"
+                        :value="operator.value"
+                      />
+                    </el-select>
+                    <el-input
+                      v-model="item.expectedText"
+                      :disabled="['exists', 'not_empty'].includes(item.operator)"
+                      placeholder='期望值，例如 "success"、true'
+                    />
+                    <el-input v-model="item.message" placeholder="失败提示（可选）" />
+                    <el-button
+                      :icon="Delete"
+                      text
+                      type="danger"
+                      @click="probeAssertions.splice(index, 1)"
+                      >删除</el-button
+                    >
+                  </div>
+                  <el-button
+                    :icon="Plus"
+                    plain
+                    @click="probeAssertions.push(emptyAssertion())"
+                    >添加探活断言</el-button
+                  >
+                </div>
+              </el-form-item>
             </div>
 
             <div class="field-card">
@@ -1007,6 +1054,8 @@
   const targetHostsText = ref('');
   /* 浏览器刷新探活 URL 文本（逗号分隔），保存时拆分为数组。 */
   const refreshProbeUrlsText = ref('');
+  /* 探活有效性断言行（编辑模型）：与 HTTP 刷新成功断言同构，保存时转为 refreshProbeAssertions。 */
+  const probeAssertions = reactive([]);
   /* 最近刷新记录（操作审计）：编辑已保存凭证时加载，弹窗底部折叠区展示。 */
   const refreshLogs = ref([]);
   const refreshLogsOpen = ref(false);
@@ -1440,6 +1489,17 @@
     replaceRows(additionalCookies, []);
     targetHostsText.value = (form.authConfig.targetHostPatterns || []).join(', ');
     refreshProbeUrlsText.value = (form.authConfig.refreshProbeUrls || []).join(', ');
+    /* 探活断言回填：后端存的是 {source, operator, expected, message}，编辑模型带 expectedText。 */
+    replaceRows(
+      probeAssertions,
+      (form.authConfig.refreshProbeAssertions || []).map((item) => ({
+        source: item?.source || '',
+        operator: item?.operator || 'equals',
+        expectedText:
+          item?.expected === undefined || item?.expected === null ? '' : JSON.stringify(item.expected),
+        message: item?.message || '',
+      })),
+    );
     if (!form.authConfig.refreshExecutionMode) form.authConfig.refreshExecutionMode = 'auto';
     resetRequest(loginRequest, form.authConfig, 'login');
     resetRequest(refreshRequest, form.authConfig, 'refresh');
@@ -1653,21 +1713,21 @@
     }
     return result;
   }
-  function buildAssertions(request) {
+  function buildAssertions(request, label = '成功断言') {
     return request.assertions
       .filter((item) => item.source.trim() || item.expectedText.trim() || item.message.trim())
       .map((item, index) => {
         const source = item.source.trim();
-        if (!source) throw new Error(`第 ${index + 1} 条成功断言未填写来源`);
+        if (!source) throw new Error(`第 ${index + 1} 条${label}未填写来源`);
         const requiresExpected = !['exists', 'not_empty'].includes(item.operator);
         if (requiresExpected && !item.expectedText.trim())
-          throw new Error(`第 ${index + 1} 条成功断言未填写期望值`);
+          throw new Error(`第 ${index + 1} 条${label}未填写期望值`);
         let expected = null;
         if (requiresExpected) {
           try {
             expected = JSON.parse(item.expectedText);
           } catch (_) {
-            throw new Error(`第 ${index + 1} 条成功断言的期望值必须是合法 JSON`);
+            throw new Error(`第 ${index + 1} 条${label}的期望值必须是合法 JSON`);
           }
         }
         return { source, operator: item.operator, expected, message: item.message.trim() };
@@ -1754,6 +1814,7 @@
           .split(',')
           .map((v) => v.trim())
           .filter(Boolean),
+        refreshProbeAssertions: buildAssertions({ assertions: probeAssertions }, '探活断言'),
       };
       validateRequestTemplateVariables(authConfig, secret);
       validateResponseMappingTargets(authConfig);
@@ -2034,6 +2095,13 @@
     gap: 8px;
     align-items: center;
     flex-wrap: wrap;
+  }
+  /* 探活有效性断言块：提示与断言行纵向堆叠，行内样式复用 assertion-card-row。 */
+  .probe-assertion-block {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
   }
   code {
     font-family: ui-monospace, SFMono-Regular, Consolas, monospace;

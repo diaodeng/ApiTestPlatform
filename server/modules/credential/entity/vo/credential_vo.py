@@ -270,6 +270,9 @@ class CredentialAuthConfigModel(CredentialBaseModel):
     refresh_execution_mode: Literal["auto", "probe", "page"] = "auto"
     # 纯请求模式探活 URL 列表；为空时服务端按 browser_start_url → storageState.origins → cookie 域逐级推导。
     refresh_probe_urls: list[str] = Field(default_factory=list)
+    # 探活有效性断言（可多条，全部通过才算探活有效）：来源语法与 HTTP 刷新成功断言一致
+    # （cookie:名 / header:set-cookie[n] / json:路径 / status）。留空时保持旧行为（仅看 HTTP 200）。
+    refresh_probe_assertions: list[CredentialResponseAssertionModel] = Field(default_factory=list)
 
     @field_validator(
         "request_template",
@@ -285,7 +288,7 @@ class CredentialAuthConfigModel(CredentialBaseModel):
         """数据库旧记录中的 JSON NULL 统一转换为空对象。"""
         return {} if value is None else value
 
-    @field_validator("login_success_assertions", "refresh_success_assertions", mode="before")
+    @field_validator("login_success_assertions", "refresh_success_assertions", "refresh_probe_assertions", mode="before")
     @classmethod
     def normalize_nullable_success_assertions(cls, value):
         """数据库旧记录中的断言 JSON NULL 统一转换为空列表。"""

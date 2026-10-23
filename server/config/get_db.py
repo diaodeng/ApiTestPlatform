@@ -1091,6 +1091,27 @@ def _ensure_credential_auth_config_browser_refresh_columns():
                             "AFTER refresh_execution_mode"
                         )
                     )
+                assertions_row = connection.execute(
+                    text(
+                        """
+                        SELECT COLUMN_NAME
+                        FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = DATABASE()
+                          AND TABLE_NAME = 'auth_credential_auth_config'
+                          AND COLUMN_NAME = 'refresh_probe_assertions'
+                        """
+                    )
+                ).first()
+                if assertions_row is None:
+                    logger.info("检测到 mysql auth_credential_auth_config 缺少 refresh_probe_assertions，自动补齐")
+                    connection.execute(
+                        text(
+                            "ALTER TABLE auth_credential_auth_config "
+                            "ADD COLUMN refresh_probe_assertions JSON NULL "
+                            "COMMENT '探活有效性断言（可多条全过才算有效），留空时仅看HTTP 200' "
+                            "AFTER refresh_probe_urls"
+                        )
+                    )
                 return
             columns = {
                 str(row.get("name") or "")
@@ -1107,6 +1128,11 @@ def _ensure_credential_auth_config_browser_refresh_columns():
                 logger.info("检测到 sqlite auth_credential_auth_config 缺少 refresh_probe_urls，自动补齐")
                 connection.execute(
                     text("ALTER TABLE auth_credential_auth_config ADD COLUMN refresh_probe_urls JSON NULL")
+                )
+            if "refresh_probe_assertions" not in columns:
+                logger.info("检测到 sqlite auth_credential_auth_config 缺少 refresh_probe_assertions，自动补齐")
+                connection.execute(
+                    text("ALTER TABLE auth_credential_auth_config ADD COLUMN refresh_probe_assertions JSON NULL")
                 )
     except Exception as exc:
         logger.warning(f"检查或升级凭证认证配置浏览器刷新字段失败: {exc}")

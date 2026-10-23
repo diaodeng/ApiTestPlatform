@@ -67,6 +67,7 @@ class AuthCredentialAuthConfig(Base):
         comment="browser_refresh执行形态：auto=先纯请求后页面兜底/probe=纯请求/page=页面",
     )
     refresh_probe_urls = Column(JSON, nullable=True, comment="纯请求模式探活URL列表，空时按起始地址/storageState/cookie域推导")
+    refresh_probe_assertions = Column(JSON, nullable=True, comment="探活有效性断言（可多条全过才算有效）：source支持cookie:名/header:set-cookie/json:路径/status，操作符同HTTP刷新成功断言；留空时仅看HTTP 200")
     update_time = Column(DateTime, default=datetime.now, comment="更新时间")
 
 

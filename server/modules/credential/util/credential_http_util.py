@@ -359,6 +359,85 @@ def matches_response_assertion(actual: Any, operator: str, expected: Any) -> boo
     raise ValueError(f"不支持的响应成功断言操作符: {operator}")
 
 
+def evaluate_probe_assertions(probe_detail: list[dict[str, Any]], assertions: list[Any]) -> None:
+    """对客户端回传的探活响应摘要逐条执行探活有效性断言，任一条不通过抛异常。
+
+    探活请求由 Agent 侧浏览器执行，服务端只拿到"响应摘要"（每条 URL 的
+    status / setCookies 键值对 / headers / jsonBody 节选），不持有完整
+    httpx.Response 对象，因此不能复用 validate_response_success_assertions，
+    改为在摘要结构上按同样的来源语法取值：
+    - `status`：响应状态码；
+    - `json:路径`：JSON body 字段路径；
+    - `cookie:名称`：Set-Cookie 解析后的单个 Cookie 值；
+    - `cookies`：全部 Set-Cookie 键值对；
+    - `header:名称`：响应头（set-cookie 原始值不支持多条索引，探活摘要按名取首条）。
+    所有断言按 URL 分组评估：至少一个探活 URL 通过全部断言才有效（多 URL
+    场景下断言通常只与其中一个接口的响应结构匹配，逐 URL 全量判定会误杀）。
+    断言配置留空时不做任何校验（保持旧行为：仅看 HTTP 200）。
+    """
+    normalized = [
+        raw.model_dump() if hasattr(raw, "model_dump") else raw
+        for raw in (assertions or [])
+        if isinstance(raw, dict) or hasattr(raw, "model_dump")
+    ]
+    valid = [item for item in normalized if isinstance(item, dict) and str(item.get("source") or "").strip()]
+    if not valid:
+        return
+    if not probe_detail:
+        raise ValueError("探活响应摘要为空，无法执行探活有效性断言")
+    errors: list[str] = []
+    for entry in probe_detail:
+        url = str(entry.get("url") or "")
+        # 探活异常（error 键）或非 dict 条目直接记为该 URL 失败。
+        if not isinstance(entry, dict) or "error" in entry or "status" not in entry:
+            errors.append(f"{url or '未知URL'}: 探活请求未完成（无响应摘要）")
+            continue
+        try:
+            _check_probe_entry_assertions(entry, valid)
+        except ValueError as exc:
+            errors.append(f"{url}: {exc}")
+    if errors:
+        # 全部 URL 都有断言失败才整体判失败；至少一个 URL 全过即探活有效。
+        passed_count = len(probe_detail) - len(errors)
+        if passed_count == 0:
+            raise ValueError("探活有效性断言未通过：" + "；".join(errors))
+
+
+def _check_probe_entry_assertions(entry: dict[str, Any], assertions: list[dict[str, Any]]) -> None:
+    """对单个探活响应摘要执行全部断言，任一条不通过抛 ValueError（带断言序号与失败原因）。"""
+    set_cookie_map = entry.get("setCookies") if isinstance(entry.get("setCookies"), dict) else {}
+    headers = entry.get("headers") if isinstance(entry.get("headers"), dict) else {}
+    body = entry.get("jsonBody") if isinstance(entry.get("jsonBody"), dict) else {}
+    for index, assertion in enumerate(assertions, start=1):
+        source = str(assertion.get("source") or "").strip()
+        operator = str(assertion.get("operator") or "equals")
+        expected = assertion.get("expected")
+        text = source
+        if text == "status":
+            actual = entry.get("status")
+        elif text.startswith("json:"):
+            value: Any = body
+            for part in text[5:].split("."):
+                if not isinstance(value, dict) or part not in value:
+                    value = None
+                    break
+                value = value[part]
+            actual = value
+        elif text.startswith("cookie:"):
+            actual = set_cookie_map.get(text[7:])
+        elif text == "cookies" or text == "cookie.*":
+            actual = set_cookie_map or None
+        elif text.startswith("header:"):
+            actual = headers.get(text[7:].strip())
+        else:
+            actual = None
+        if matches_response_assertion(actual, operator, expected):
+            continue
+        message = str(assertion.get("message") or "").strip()
+        detail = message or f"断言第 {index} 条（{source} {operator} {expected!r}）实际值 {actual!r}"
+        raise ValueError(f"断言第 {index} 条未通过：{detail}")
+
+
 def merge_cookies_into_string(existing: str, new_cookies: dict[str, str]) -> str:
     """将 Set-Cookie 键值对合并到现有 cookie 字符串中，同名 key 替换值，新 key 追加到末尾。"""
     if not new_cookies:

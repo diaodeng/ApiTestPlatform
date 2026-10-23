@@ -26,6 +26,7 @@ from modules.credential.entity.do.credential_do import AuthCredentialBinding
 from modules.credential.entity.vo.credential_vo import CredentialWritebackModel
 from modules.credential.service.credential_lease_service import CredentialLeaseService
 from modules.credential.service.credential_writeback_service import CredentialWritebackService
+from modules.credential.util.credential_http_util import evaluate_probe_assertions
 from modules.credential.util.credential_secret_util import decrypt_secret
 from utils.log_util import logger
 
@@ -141,9 +142,15 @@ class CredentialBrowserRefreshService:
                 "executionMode": getattr(config, "refresh_execution_mode", None) or "auto",
                 "browserStartUrl": getattr(config, "browser_start_url", "") or "",
             }
+            # 探活有效性断言由服务端执行（客户端只回传探活响应摘要），
+            # 避免断言语义在双端各实现一份产生漂移。
+            probe_assertions = [
+                item for item in (getattr(config, "refresh_probe_assertions", None) or []) if isinstance(item, dict)
+            ]
             logger.info(
                 f"下发浏览器凭证刷新命令: credential_id={credential_id}, binding_id={binding.binding_id}, "
-                f"agent_code={agent_code}, mode={message['executionMode']}, probe_urls={probe_urls}"
+                f"agent_code={agent_code}, mode={message['executionMode']}, probe_urls={probe_urls}, "
+                f"probe_assertions={len(probe_assertions)}条"
             )
             response = await cls._dispatch_to_agent(agent_code, message)
             if response.status_code != AgentResponseEnum.SUCCESS.value:
@@ -159,6 +166,34 @@ class CredentialBrowserRefreshService:
                 status = str(body.get("status") or "agent_failed")
                 await cls._record_result(db, credential, agent_code, False, fail_text, operator)
                 return {"success": False, "message": fail_text, "status": status}
+
+            # 纯请求探活命中 200 只说明网络层可达（SPA 静态壳也是 200）；
+            # 配置了探活断言时在服务端对探活响应摘要执行断言，防探活假阳性。
+            if probe_assertions and message["executionMode"] in {"auto", "probe"}:
+                assertion_text = cls._run_probe_assertions(body, probe_assertions)
+                if assertion_text:
+                    if message["executionMode"] == "probe":
+                        fail_text = f"探活有效性校验未通过：{assertion_text}"
+                        await cls._record_result(db, credential, agent_code, False, fail_text, operator)
+                        return {"success": False, "message": fail_text, "status": "session_invalid"}
+                    # auto 模式：纯请求未拿到业务会话特征，转页面兜底重下发一次
+                    # （租约仍持有，复用同一 Agent 与同一 message，仅改执行形态）。
+                    logger.warning(
+                        f"探活断言未通过，转页面兜底重下发: credential_id={credential_id}, "
+                        f"binding_id={binding.binding_id}, reason={assertion_text}"
+                    )
+                    message["executionMode"] = "page"
+                    response = await cls._dispatch_to_agent(agent_code, message)
+                    if response.status_code != AgentResponseEnum.SUCCESS.value:
+                        message_text = response.message or "Agent 未连接或命令执行失败（页面兜底）"
+                        await cls._record_result(db, credential, agent_code, False, message_text, operator)
+                        return {"success": False, "message": message_text, "status": "agent_failed"}
+                    body = cls._extract_response_payload(response)
+                    if not body.get("success"):
+                        fail_text = str(body.get("message") or "Agent 页面兜底刷新失败")
+                        status = str(body.get("status") or "agent_failed")
+                        await cls._record_result(db, credential, agent_code, False, fail_text, operator)
+                        return {"success": False, "message": fail_text, "status": status}
 
             final_state = body.get("storageState")
             if not isinstance(final_state, dict) or not (final_state.get("cookies") or final_state.get("origins")):
@@ -197,6 +232,23 @@ class CredentialBrowserRefreshService:
             if lease_token:
                 await CredentialLeaseService.release(db, lease_token)
                 await db.commit()
+
+    @classmethod
+    def _run_probe_assertions(cls, body: dict[str, Any], assertions: list[dict[str, Any]]) -> str:
+        """对 Agent 回传的探活响应摘要执行探活有效性断言。
+
+        返回失败原因文本（空串=全部通过；摘要缺失时仅告警返回空串不拦截，
+        兼容未升级的旧 Agent 回传格式）。断言语义见 evaluate_probe_assertions。
+        """
+        probe_detail = body.get("probeDetail")
+        if not isinstance(probe_detail, list) or not probe_detail:
+            logger.warning("Agent 未回传探活响应摘要，跳过探活断言（旧版 Agent？）")
+            return ""
+        try:
+            evaluate_probe_assertions(probe_detail, assertions)
+            return ""
+        except ValueError as exc:
+            return str(exc)
 
     @classmethod
     async def _dispatch_to_agent(cls, agent_code: str, message: dict[str, Any]):

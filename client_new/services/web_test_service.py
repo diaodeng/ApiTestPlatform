@@ -2684,10 +2684,60 @@ class WebTestService:
                         try:
                             response = await context.request.get(url, fail_on_status_code=False)
                             status = response.status
-                            probe_detail.append({"url": url, "status": status})
-                            logger.info(f"凭证刷新探活: binding_id={binding_id}, url={url}, status={status}")
+                            # 采集完整响应摘要回传服务端：探活有效性断言由服务端执行
+                            # （客户端只回传原始摘要，避免断言语义双端各一份产生漂移）。
+                            # set-cookie 用 headers_array 保留多条原始值；jsonBody 只在
+                            # 可解析时保留且截断，防止大响应拖长回传。
+                            summary: dict[str, Any] = {
+                                "url": url,
+                                "status": status,
+                                "setCookies": {},
+                                "headers": {},
+                            }
+                            try:
+                                for header in await response.headers_array():
+                                    name = str(header.get("name") or "").strip()
+                                    value = str(header.get("value") or "")
+                                    if name.lower() == "set-cookie":
+                                        parsed_name = value.split("=", 1)[0].strip()
+                                        parsed_value = (
+                                            value.split("=", 1)[1].split(";", 1)[0].strip()
+                                            if "=" in value
+                                            else ""
+                                        )
+                                        if parsed_name:
+                                            summary["setCookies"][parsed_name] = parsed_value
+                                    elif name:
+                                        summary["headers"][name] = value[:200]
+                            except Exception as header_exc:
+                                logger.warning(
+                                    f"凭证刷新探活响应头解析异常（继续）: binding_id={binding_id}, "
+                                    f"url={url}, error={header_exc}"
+                                )
+                            try:
+                                body_text = await response.text()
+                                try:
+                                    parsed_body = json.loads(body_text)
+                                    if isinstance(parsed_body, dict):
+                                        summary["jsonBody"] = parsed_body
+                                    else:
+                                        summary["bodyText"] = body_text[:500]
+                                except ValueError:
+                                    summary["bodyText"] = body_text[:500]
+                            except Exception as body_exc:
+                                logger.warning(
+                                    f"凭证刷新探活响应体读取异常（继续）: binding_id={binding_id}, "
+                                    f"url={url}, error={body_exc}"
+                                )
+                            probe_detail.append(summary)
+                            logger.info(
+                                f"凭证刷新探活: binding_id={binding_id}, url={url}, status={status}, "
+                                f"set_cookies={list(summary['setCookies'].keys())}"
+                            )
                             if status == 200:
                                 probe_ok = True
+                                # 200 即停止探活：后续 URL 不必再访问（断言由服务端判定，
+                                # 摘要随响应回传，探活失败时服务端可转页面兜底）。
                                 break
                         except Exception as exc:
                             probe_detail.append({"url": url, "error": str(exc)[:120]})
