@@ -1604,77 +1604,6 @@
             </el-form>
           </el-card>
 
-          <el-card shadow="never" class="config-card mt16">
-            <template #header>
-              <div class="card-header">
-                <span>群成员同步（@ 人联系人缓存）</span>
-                <el-tag effect="plain">定时任务 sync_feishu_group_members</el-tag>
-              </div>
-            </template>
-            <el-form label-width="110px">
-              <el-row :gutter="16">
-                <el-col :xs="24" :md="8">
-                  <el-form-item label="启用定时同步">
-                    <el-switch
-                      v-model="form.groupMemberSync.enabled"
-                      inline-prompt
-                      active-text="开"
-                      inactive-text="关"
-                    />
-                  </el-form-item>
-                </el-col>
-                <el-col :xs="24" :md="16">
-                  <el-form-item label="同步群列表">
-                    <el-select
-                      v-model="form.groupMemberSync.chatIds"
-                      multiple
-                      filterable
-                      allow-create
-                      default-first-option
-                      placeholder="输入飞书群 chat_id 后回车，可添加多个"
-                      style="width: 100%"
-                    />
-                  </el-form-item>
-                </el-col>
-                <el-col :span="24">
-                  <div class="mapping-desc">
-                    按上方群列表定时拉取飞书群成员（姓名+open_id）并补齐邮箱，落到本地缓存表，
-                    供「操作」页手动发消息的 @ 人下拉查询（支持姓名/拼音全拼/拼音首字母/邮箱模糊搜索）。
-                    建议把所有需要 @ 人的工单群都加进来；被 @ 的人必须已在群里才会有红点提醒。
-                    群成员变化（新人进群/退群）后需等下一次定时同步或点击「立即刷新」。
-                  </div>
-                </el-col>
-                <el-col :span="24">
-                  <el-form-item label="缓存状态">
-                    <div class="member-sync-status">
-                      <template v-if="memberSyncStatus.chats.length">
-                        <el-tag
-                          v-for="chat in memberSyncStatus.chats"
-                          :key="chat.chatId"
-                          class="member-sync-tag"
-                          type="info"
-                          effect="plain"
-                        >
-                          {{ chat.chatId }}：{{ chat.memberCount }}人 / {{ chat.lastSyncTime || '未同步' }}
-                        </el-tag>
-                      </template>
-                      <span v-else class="mapping-desc">暂无缓存，请先配置群并刷新</span>
-                      <span v-if="memberSyncStatus.totalMembers" class="mapping-desc">
-                        共 {{ memberSyncStatus.totalMembers }} 人
-                      </span>
-                    </div>
-                  </el-form-item>
-                </el-col>
-                <el-col :span="24">
-                  <el-form-item label-width="110px">
-                    <el-button :loading="memberSyncRefreshing" @click="handleRefreshGroupMembers">
-                      立即刷新（按已保存配置的群列表）
-                    </el-button>
-                  </el-form-item>
-                </el-col>
-              </el-row>
-            </el-form>
-          </el-card>
 
           <el-card shadow="never" class="config-card mt16">
             <template #header>
@@ -3351,6 +3280,77 @@
                       :rows="6"
                       placeholder="可用变量：${now_time} ${version_keys} ${missing_count} ${rows_text} ${mismatch_count} ${mismatch_rows_text}"
                     />
+                  </el-form-item>
+                </el-col>
+              </el-row>
+            </el-form>
+          </el-card>
+          <el-card shadow="never" class="config-card mt16">
+            <template #header>
+              <div class="card-header">
+                <span>群成员同步（@ 人联系人缓存）</span>
+                <el-tag effect="plain">定时任务 sync_feishu_group_members</el-tag>
+              </div>
+            </template>
+            <el-form label-width="110px">
+              <el-row :gutter="16">
+                <el-col :xs="24" :md="8">
+                  <el-form-item label="启用定时同步">
+                    <el-switch
+                      v-model="form.groupMemberSync.enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="16">
+                  <el-form-item label="同步群列表">
+                    <el-select
+                      v-model="form.groupMemberSync.chatIds"
+                      multiple
+                      filterable
+                      allow-create
+                      default-first-option
+                      placeholder="输入飞书群 chat_id 后回车，可添加多个"
+                      style="width: 100%"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <div class="mapping-desc">
+                    按上方群列表定时拉取飞书群成员（姓名+open_id）并补齐邮箱，落到本地缓存表，
+                    供「操作」页手动发消息的 @ 人下拉查询（支持姓名/拼音全拼/拼音首字母/邮箱模糊搜索）。
+                    建议把所有需要 @ 人的工单群都加进来；被 @ 的人必须已在群里才会有红点提醒。
+                    群成员变化（新人进群/退群）后需等下一次定时同步或点击「立即刷新」。
+                  </div>
+                </el-col>
+                <el-col :span="24">
+                  <el-form-item label="缓存状态">
+                    <div class="member-sync-status">
+                      <template v-if="memberSyncStatus.chats.length">
+                        <el-tag
+                          v-for="chat in memberSyncStatus.chats"
+                          :key="chat.chatId"
+                          class="member-sync-tag"
+                          type="info"
+                          effect="plain"
+                        >
+                          {{ chat.chatId }}：{{ chat.memberCount }}人 / {{ chat.lastSyncTime || '未同步' }}
+                        </el-tag>
+                      </template>
+                      <span v-else class="mapping-desc">暂无缓存，请先配置群并刷新</span>
+                      <span v-if="memberSyncStatus.totalMembers" class="mapping-desc">
+                        共 {{ memberSyncStatus.totalMembers }} 人
+                      </span>
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-form-item label-width="110px">
+                    <el-button :loading="memberSyncRefreshing" @click="handleRefreshGroupMembers">
+                      立即刷新（按已保存配置的群列表）
+                    </el-button>
                   </el-form-item>
                 </el-col>
               </el-row>
