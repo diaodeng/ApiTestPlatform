@@ -142,6 +142,20 @@ export function addTicketComment(ticketId, data) {
 }
 
 /**
+ * 群成员本地缓存模糊搜索（评论 @ 人下拉数据源，与 web 端同接口）。
+ * 匹配口径：姓名包含、邮箱包含、拼音全拼前缀、拼音首字母前缀，命中任一即返回。
+ * 权限 ticket:sync:config:list；数据来自飞书群成员同步定时任务，未同步时返回空列表。
+ * @param {string} keyword 搜索关键字
+ * @param {object} [options] 可选项
+ * @param {number} [options.limit=20] 返回条数上限（最大 100）
+ * @returns {Promise<object>} 统一响应体，data.rows 为成员数组（name/email/chatId 等）
+ */
+export function searchTicketGroupMembers(keyword, options = {}) {
+  const limit = options.limit === undefined ? 20 : options.limit
+  return get(`/ticket/sync/group-members/search?keyword=${encodeURIComponent(String(keyword || ''))}&limit=${limit}`)
+}
+
+/**
  * 获取工单工作流配置（动态状态节点 + 流转规则）。
  * 状态节点含 code/name/orderNum，用于列表筛选与状态标签文案；
  * 权限不足时返回失败，调用方应兜底使用本地默认状态枚举。

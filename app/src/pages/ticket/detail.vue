@@ -350,9 +350,23 @@
         <textarea
           v-model="commentContent"
           class="popup-textarea tall"
-          placeholder="请输入评论内容"
+          placeholder="请输入评论内容；输入 @ 后继续输入可搜索群成员（姓名/拼音/邮箱）"
           :maxlength="2000"
+          @input="handleCommentInput"
         />
+        <!-- @ 人候选列表：@ 后输入触发防抖搜索，点选插入 @姓名 -->
+        <view v-if="mentionOptions.length || mentionLoading" class="mention-panel">
+          <view v-if="mentionLoading" class="mention-hint">搜索中...</view>
+          <view
+            v-for="(member, idx) in mentionOptions"
+            :key="`${member.name}-${idx}`"
+            class="mention-item"
+            @click="pickMention(member)"
+          >
+            <text class="mention-name">{{ member.name }}</text>
+            <text v-if="member.email" class="mention-email">{{ member.email }}</text>
+          </view>
+        </view>
         <view class="popup-check-row" @click="commentInternal = !commentInternal">
           <view class="check-box" :class="{ checked: commentInternal }">
             <text v-if="commentInternal" class="check-mark">✓</text>
@@ -706,6 +720,7 @@ import {
   getTicketMessagesPage,
   getTicketComments,
   addTicketComment,
+  searchTicketGroupMembers,
   getTicketAttachments,
   buildTicketAttachmentUrl,
   buildTicketCommentMediaUrl,
@@ -825,6 +840,12 @@ const assignReason = ref('')
 const commentPopupVisible = ref(false)
 const commentContent = ref('')
 const commentInternal = ref(false)
+// 评论 @ 人搜索状态：@ 后输入 300ms 防抖查群成员缓存（姓名/拼音全拼/拼音首字母/邮箱模糊）
+const mentionOptions = ref([])
+const mentionLoading = ref(false)
+let mentionSearchTimer = null
+// @ 触发点在文本中的位置（搜索光标往前最近的 @），选择候选后用它替换到 @ 之前
+let mentionAtPosition = -1
 
 // 日志拉取弹层状态
 const logPullPopupVisible = ref(false)
@@ -1413,7 +1434,93 @@ const storeSelectOptions = computed(() =>
 function openCommentInput() {
   commentContent.value = ''
   commentInternal.value = false
+  clearMentionState()
   commentPopupVisible.value = true
+}
+
+/**
+ * 清空 @ 人搜索状态（打开弹层/关闭弹层/替换候选后复用）。
+ */
+function clearMentionState() {
+  if (mentionSearchTimer) {
+    clearTimeout(mentionSearchTimer)
+    mentionSearchTimer = null
+  }
+  mentionOptions.value = []
+  mentionLoading.value = false
+  mentionAtPosition = -1
+}
+
+/**
+ * 评论输入事件：提取光标前最近的 @ 触发片段并防抖搜索群成员。
+ * uni-app textarea 的 input 事件在 H5 有 cursor、小程序可能没有，
+ * 无 cursor 时退化为从全文末尾往前找（多数场景等价）。
+ * @param {object} event uni-app input 事件（event.detail.value / cursor）
+ */
+function handleCommentInput(event) {
+  const detail = (event && event.detail) || {}
+  const text = String(detail.value != null ? detail.value : commentContent.value || '')
+  const cursor = typeof detail.cursor === 'number' ? detail.cursor : text.length
+  // 光标前最近的一个 @：后一个 @ 出现会覆盖前一个片段（连续 @ 人场景）
+  const before = text.slice(0, cursor)
+  const atIdx = before.lastIndexOf('@')
+  if (atIdx < 0) {
+    clearMentionState()
+    return
+  }
+  // @ 后到光标之间出现空白/逗号等分隔符视为片段结束，不再搜索
+  const fragment = before.slice(atIdx + 1)
+  if (/[\s，,。；;：:！!？?、]/.test(fragment)) {
+    clearMentionState()
+    return
+  }
+  mentionAtPosition = atIdx
+  const query = fragment.trim()
+  if (mentionSearchTimer) clearTimeout(mentionSearchTimer)
+  if (!query) {
+    mentionOptions.value = []
+    mentionLoading.value = false
+    return
+  }
+  mentionSearchTimer = setTimeout(() => {
+    mentionSearchTimer = null
+    mentionLoading.value = true
+    searchTicketGroupMembers(query, { limit: 20 })
+      .then((result) => {
+        const rows = (result && result.data && Array.isArray(result.data.rows)) ? result.data.rows : []
+        // 与 web 端一致：按姓名排重，最多 20 条
+        const seen = new Set()
+        mentionOptions.value = rows.filter((row) => {
+          const name = String(row.name || '').trim()
+          if (!name || seen.has(name)) return false
+          seen.add(name)
+          return true
+        })
+      })
+      .catch(() => {
+        // 权限不足或未同步群成员时静默降级：不影响正常评论
+        mentionOptions.value = []
+      })
+      .finally(() => {
+        mentionLoading.value = false
+      })
+  }, 300)
+}
+
+/**
+ * 点选 @ 候选：把「@片段」替换为「@姓名 」并清空候选。
+ * 服务端下发飞书前会按群成员缓存把 @姓名 解析为真实 at 标签（与 web 端同链路）。
+ * @param {object} member 命中的群成员（name/email）
+ */
+function pickMention(member) {
+  const name = String((member && member.name) || '').trim()
+  if (!name || mentionAtPosition < 0) {
+    clearMentionState()
+    return
+  }
+  const text = String(commentContent.value || '')
+  commentContent.value = `${text.slice(0, mentionAtPosition)}@${name} ${text.slice(mentionAtPosition + 1)}`
+  clearMentionState()
 }
 
 /**
@@ -1465,6 +1572,7 @@ async function submitComment() {
     })
     uni.showToast({ title: '评论成功', icon: 'success' })
     commentPopupVisible.value = false
+    clearMentionState()
     tabLoaded.value.comments = false
     fetchComments()
   } catch (e) {
@@ -2491,6 +2599,42 @@ function formatAiJson(value) {
 }
 .popup-textarea.tall {
   min-height: 240rpx;
+}
+/* 评论 @ 人候选面板：紧贴输入框下方，命中条目点击插入 */
+.mention-panel {
+  margin-top: 12rpx;
+  max-height: 320rpx;
+  overflow-y: auto;
+  border: 1rpx solid #ebeef5;
+  border-radius: 8rpx;
+  background-color: #fafafa;
+}
+.mention-hint {
+  padding: 12rpx 16rpx;
+  font-size: 24rpx;
+  color: #909399;
+}
+.mention-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  padding: 14rpx 16rpx;
+  border-bottom: 1rpx solid #f0f2f5;
+}
+.mention-item:last-child {
+  border-bottom: none;
+}
+.mention-name {
+  font-size: 26rpx;
+  color: #303133;
+  flex-shrink: 0;
+}
+.mention-email {
+  font-size: 22rpx;
+  color: #909399;
+  word-break: break-all;
+  text-align: right;
 }
 .popup-check-row {
   display: flex;
