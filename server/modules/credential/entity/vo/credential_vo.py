@@ -393,6 +393,17 @@ class CredentialQueryModel(CredentialBaseModel):
 
     keyword: str = ""
     enabled: bool | None = None
+    credential_type: str | None = None
+    auth_mode: str | None = None
+    last_refresh_status: str | None = None
+
+
+@as_query
+class CredentialPageQueryModel(CredentialQueryModel):
+    """凭证列表分页查询参数（对外 query 键为 pageNum/pageSize）。"""
+
+    page_num: int = 1
+    page_size: int = 10
 
 
 class CredentialBindingSaveModel(CredentialBaseModel):
@@ -424,7 +435,19 @@ class CredentialBindingModel(CredentialBindingSaveModel):
 class CredentialBindingQueryModel(CredentialBaseModel):
     """绑定列表查询参数。"""
 
+    keyword: str = ""
     business_type: str | None = None
+    credential_id: str | None = None
+    projection_type: str | None = None
+    enabled: bool | None = None
+
+
+@as_query
+class CredentialBindingPageQueryModel(CredentialBindingQueryModel):
+    """绑定列表分页查询参数（对外 query 键为 pageNum/pageSize）。"""
+
+    page_num: int = 1
+    page_size: int = 10
 
 
 @as_query

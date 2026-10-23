@@ -198,6 +198,7 @@ class CredentialRefreshService:
     async def _get_last_writeback_success_time(cls, db: AsyncSession, credential_id: int):
         """查询凭证最近一次成功回写时间，用于浏览器刷新的新鲜度判定。"""
         from sqlalchemy import select
+
         from modules.credential.entity.do.credential_do import AuthCredentialOperationLog
 
         stmt = (

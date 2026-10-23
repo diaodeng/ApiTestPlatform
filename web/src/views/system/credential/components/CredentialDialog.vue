@@ -907,6 +907,20 @@
         </section>
       </div>
 
+      <!-- 最近刷新记录：编辑已保存凭证时展示操作审计（手动/自动刷新、回写、版本冲突等） -->
+      <el-collapse v-if="form.credentialId && refreshLogs.length" v-model="refreshLogsOpen" class="refresh-logs">
+        <el-collapse-item name="logs" :title="`最近刷新记录（${refreshLogs.length}）`">
+          <div v-for="log in refreshLogs" :key="log.operationId" class="refresh-log-row">
+            <span class="refresh-log-time">{{ formatLogTime(log.createTime) }}</span>
+            <el-tag size="small" :type="log.status === 'success' ? 'success' : log.status === 'conflict' ? 'warning' : 'danger'">
+              {{ log.operationType === 'refresh' ? '刷新' : log.operationType === 'writeback' ? '回写' : log.operationType }}
+            </el-tag>
+            <span class="refresh-log-message" :class="{ failed: log.status === 'failed' }">{{ log.message || '-' }}</span>
+            <span class="refresh-log-operator">{{ log.operator || '-' }}</span>
+          </div>
+        </el-collapse-item>
+      </el-collapse>
+
       <div class="editor-footer">
         <div class="footer-left">
           <el-tag
@@ -978,6 +992,7 @@
   import {
     addCredential,
     getCredentialSecret,
+    listCredentialOperationLogs,
     testCredentialAuthFlow,
     updateCredential,
   } from '@/api/system/credential';
@@ -992,6 +1007,9 @@
   const targetHostsText = ref('');
   /* 浏览器刷新探活 URL 文本（逗号分隔），保存时拆分为数组。 */
   const refreshProbeUrlsText = ref('');
+  /* 最近刷新记录（操作审计）：编辑已保存凭证时加载，弹窗底部折叠区展示。 */
+  const refreshLogs = ref([]);
+  const refreshLogsOpen = ref(false);
   const advancedPanels = ref([]);
   const additionalAuthLoaded = ref(false);
   const preservedSecretKeys = ref(new Set());
@@ -1399,6 +1417,11 @@
       password: '${secret.password}',
     });
   }
+  /** 刷新记录时间格式化：ISO 字符串转 yyyy-MM-dd HH:mm:ss。 */
+  function formatLogTime(value) {
+    if (!value) return '-';
+    return String(value).replace('T', ' ').slice(0, 19);
+  }
   function open(row) {
     resetUiState();
     Object.assign(form, emptyForm(), row || {}, {
@@ -1439,6 +1462,14 @@
     visible.value = true;
     /* 编辑时从后端获取解密后的凭证明文并回填到表单，敏感字段默认 mask 可通过眼睛图标查看 */
     if (row?.credentialId) {
+      /* 最近刷新记录同步加载：失败时静默（审计接口无权限不影响编辑主流程） */
+      refreshLogs.value = [];
+      refreshLogsOpen.value = false;
+      listCredentialOperationLogs({ credentialId: row.credentialId, limit: 20 })
+        .then((response) => {
+          refreshLogs.value = response?.data || [];
+        })
+        .catch(() => {});
       getCredentialSecret(row.credentialId)
         .then((response) => {
           const secret = response?.data;
@@ -2280,6 +2311,51 @@
   .number-line span {
     color: var(--editor-muted);
     font-size: 12px;
+  }
+
+  /* 最近刷新记录折叠区：紧凑行式布局，失败消息红色强调 */
+  .refresh-logs {
+    flex: 0 0 auto;
+    margin: 0 28px 8px;
+    border-top: 1px solid var(--el-border-color-lighter);
+    border-bottom: none;
+
+    :deep(.el-collapse-item__header) {
+      font-size: 13px;
+      color: var(--el-text-color-secondary);
+    }
+  }
+
+  .refresh-log-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 0;
+    font-size: 12px;
+    line-height: 1.6;
+
+    .refresh-log-time {
+      flex: 0 0 150px;
+      color: var(--el-text-color-secondary);
+      font-family: monospace;
+    }
+
+    .refresh-log-message {
+      flex: 1 1 auto;
+      color: var(--el-text-color-regular);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+
+      &.failed {
+        color: var(--el-color-danger);
+      }
+    }
+
+    .refresh-log-operator {
+      flex: 0 0 auto;
+      color: var(--el-text-color-secondary);
+    }
   }
 
   .editor-footer {

@@ -14,6 +14,7 @@ from modules.credential.entity.vo.credential_vo import (
 )
 from modules.credential.util.credential_secret_util import decrypt_secret, encrypt_secret, mask_secret
 from utils.log_util import logger
+from utils.page_util import PageResponseModel
 
 # 完整的模板占位符（允许首尾空白）时不含密文，脱敏时原样回显：
 # ${secret.字段名} 引用凭证字段；${step.N.变量}/${step.步骤id.变量} 引用更早步骤的输出。
@@ -38,9 +39,29 @@ class CredentialService:
 
     @classmethod
     async def list_credentials(cls, db: AsyncSession, keyword: str, enabled: bool | None) -> list[CredentialModel]:
-        """获取不含明文的凭证列表。"""
+        """获取不含明文的凭证列表（全量，兼容旧签名）。"""
         rows = await CredentialDao.list_credentials(db, keyword, enabled)
         return [await cls.to_model(db, row) for row in rows]
+
+    @classmethod
+    async def page_credentials(cls, db: AsyncSession, query):
+        """凭证列表分页查询：返回 PageResponseModel（rows/total 响应顶层平铺）。
+
+        实现过程：
+        1. DAO 按筛选条件分页取当页 ORM 实体与总数（dict 重建会丢 to_model 所需
+           的 ORM 关联，因此分页取实体）；
+        2. 逐行 to_model 组装安全响应模型（含 auth_config 脱敏）；
+        3. 组装 PageResponseModel，rows 为模型 camelCase dump。
+        """
+        rows, total = await CredentialDao.page_credentials(db, query)
+        models = [await cls.to_model(db, row) for row in rows]
+        return PageResponseModel(
+            rows=[model.model_dump(by_alias=True) for model in models],
+            page_num=max(int(query.page_num), 1),
+            page_size=int(query.page_size),
+            total=total,
+            has_next=int(query.page_num) * int(query.page_size) < total,
+        )
 
     @classmethod
     async def get_credential(cls, db: AsyncSession, credential_id: int) -> CredentialModel | None:

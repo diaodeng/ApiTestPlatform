@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -56,14 +56,64 @@ class CredentialDao:
         )
 
     @classmethod
-    async def list_credentials(cls, db: AsyncSession, keyword: str = "", enabled: bool | None = None):
+    async def list_credentials(
+        cls,
+        db: AsyncSession,
+        keyword: str = "",
+        enabled: bool | None = None,
+        credential_type: str | None = None,
+        auth_mode: str | None = None,
+        last_refresh_status: str | None = None,
+    ):
+        """凭证列表查询（全量，内部链路与调度使用）。"""
+        stmt = cls._build_credential_list_stmt(keyword, enabled, credential_type, auth_mode, last_refresh_status)
+        return (await db.execute(stmt)).scalars().all()
+
+    @classmethod
+    def _build_credential_list_stmt(
+        cls,
+        keyword: str = "",
+        enabled: bool | None = None,
+        credential_type: str | None = None,
+        auth_mode: str | None = None,
+        last_refresh_status: str | None = None,
+    ):
+        """构建凭证列表查询语句：条件集中在此，全量与分页共用，避免口径漂移。"""
         stmt = select(AuthCredential).where(AuthCredential.del_flag == "0")
         if keyword:
             stmt = stmt.where(AuthCredential.credential_name.like(f"%{keyword}%"))
         if enabled is not None:
             stmt = stmt.where(AuthCredential.enabled == enabled)
-        stmt = stmt.order_by(AuthCredential.credential_id.desc())
-        return (await db.execute(stmt)).scalars().all()
+        if credential_type:
+            stmt = stmt.where(AuthCredential.credential_type == credential_type)
+        if auth_mode:
+            stmt = stmt.where(AuthCredential.auth_mode == auth_mode)
+        if last_refresh_status:
+            stmt = stmt.where(AuthCredential.last_refresh_status == last_refresh_status)
+        return stmt.order_by(AuthCredential.credential_id.desc())
+
+    @classmethod
+    async def page_credentials(
+        cls,
+        db: AsyncSession,
+        query,
+    ) -> tuple[list, int]:
+        """凭证列表分页查询：返回 (当页 ORM 实体列表, 总数)。
+
+        实体而非 dict：service 的 to_model 需要逐行查 auth_config 组装安全响应，
+        dict 重建会丢 ORM 关联能力；count 复用筛选条件、去掉 order_by。
+        """
+        stmt = cls._build_credential_list_stmt(
+            query.keyword,
+            query.enabled,
+            getattr(query, "credential_type", None),
+            getattr(query, "auth_mode", None),
+            getattr(query, "last_refresh_status", None),
+        )
+        total = (await db.execute(select(func.count()).select_from(stmt.order_by(None).subquery()))).scalar() or 0
+        page_stmt = stmt.offset((max(int(query.page_num), 1) - 1) * int(query.page_size)).limit(int(query.page_size))
+        rows = (await db.execute(page_stmt)).scalars().all()
+        return list(rows), int(total)
 
     @classmethod
     async def add_credential(cls, db: AsyncSession | Session, values: dict) -> AuthCredential:
@@ -143,12 +193,59 @@ class CredentialDao:
         )
 
     @classmethod
-    async def list_bindings(cls, db: AsyncSession, business_type: str | None = None):
+    def _build_binding_list_stmt(
+        cls,
+        keyword: str = "",
+        business_type: str | None = None,
+        credential_id: int | str | None = None,
+        projection_type: str | None = None,
+        enabled: bool | None = None,
+    ):
+        """构建绑定列表查询语句：条件集中在此，全量与分页共用，避免口径漂移。"""
         stmt = select(AuthCredentialBinding).where(AuthCredentialBinding.del_flag == "0")
+        if keyword:
+            stmt = stmt.where(AuthCredentialBinding.binding_name.like(f"%{keyword}%"))
         if business_type:
             stmt = stmt.where(AuthCredentialBinding.business_type == business_type)
-        stmt = stmt.order_by(AuthCredentialBinding.binding_id.desc())
+        if credential_id:
+            stmt = stmt.where(AuthCredentialBinding.credential_id == int(credential_id))
+        if projection_type:
+            stmt = stmt.where(AuthCredentialBinding.projection_type == projection_type)
+        if enabled is not None:
+            stmt = stmt.where(AuthCredentialBinding.enabled == enabled)
+        return stmt.order_by(AuthCredentialBinding.binding_id.desc())
+
+    @classmethod
+    async def list_bindings(
+        cls,
+        db: AsyncSession,
+        business_type: str | None = None,
+    ):
+        """绑定列表查询（全量，binding-options 等内部链路使用）。"""
+        stmt = cls._build_binding_list_stmt(business_type=business_type)
         return (await db.execute(stmt)).scalars().all()
+
+    @classmethod
+    async def page_bindings(
+        cls,
+        db: AsyncSession,
+        query,
+    ) -> tuple[list, int]:
+        """绑定列表分页查询：返回 (当页 ORM 实体列表, 总数)。
+
+        实体而非 dict：service 的 to_model 需要逐行查凭证摘要组装响应。
+        """
+        stmt = cls._build_binding_list_stmt(
+            getattr(query, "keyword", "") or "",
+            getattr(query, "business_type", None),
+            getattr(query, "credential_id", None),
+            getattr(query, "projection_type", None),
+            getattr(query, "enabled", None),
+        )
+        total = (await db.execute(select(func.count()).select_from(stmt.order_by(None).subquery()))).scalar() or 0
+        page_stmt = stmt.offset((max(int(query.page_num), 1) - 1) * int(query.page_size)).limit(int(query.page_size))
+        rows = (await db.execute(page_stmt)).scalars().all()
+        return list(rows), int(total)
 
     @classmethod
     async def get_first_enabled_binding_by_credential(cls, db: AsyncSession, credential_id: int):
