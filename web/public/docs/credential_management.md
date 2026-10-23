@@ -150,6 +150,7 @@
 | `header.cookie.UYBFEWAEE` | HTTP Header，且 Header 名称为 `Cookie` | 仅替换 Cookie Header 中 `UYBFEWAEE` 的值；不存在时静默追加。Header 名称大小写不敏感。 |
 | `cookies` | HTTP Cookie 或其他敏感字段中的结构化 Cookie | 用响应提取到的 Cookie 对象整体覆盖原 `cookies` 对象。 |
 | `cookies.SESSION` | HTTP Cookie 或其他敏感字段中的结构化 Cookie | 仅更新 `cookies` 对象中的 `SESSION`，其他 Cookie 保留。 |
+| `storageState.cookies.__token_` | **浏览器状态凭证的纯 HTTP 保活**（rta-os 等 SSO 系统实测有效） | 把响应中的新 Cookie 值写回 `storageState.cookies` 对应条目：值更新，持久 Cookie 的过期时间自动推后 15 分钟（与 SSO 滑动窗口一致），域名/路径等其他属性保留；storageState 中尚无该 Cookie 时新增兜底条目。**密文仍为浏览器状态格式**，绑定投影、配置任务/录制执行链零改动，刷新不再依赖 Agent 与浏览器。 |
 | `headerValue`、`headerName` | API Key / HTTP Header | 直接替换整个字段。 |
 
 **来源**（右）是从响应中提取值的路径，格式为 `类型:路径`：
@@ -165,6 +166,18 @@
 `cookies ← cookies` 是整组覆盖：响应中不存在的旧结构化 Cookie 会被删除；但响应中没有任何标准 `Set-Cookie` 时，不会把旧对象覆盖为空。需要保留其他 Cookie 时，请使用 `cookies.名称 ← cookie:名称` 等单项规则。提取结果只会写入配置的目标，其他未提取字段保留原值。
 
 **Cookie 写回边界**：主 Header 名称为 `Cookie` 时，系统拒绝 `cookies` 和 `cookies.名称` 写入，避免主 Cookie Header 与结构化 Cookie 同时保存后页面无法再次提交。应使用 `header.cookie` 或 `header.cookie.名称`；主 Header 不是 `Cookie` 时，Header 认证与结构化 Cookie 可以正常共存。
+
+#### 浏览器状态凭证改配 HTTP 刷新（去 Agent 化保活，rta-os 实测）
+
+适用：登录态核心是某个滑动窗口 Cookie（如 rta-os 的 `__token_`，15 分钟滑动，任意业务接口响应都会重新颁发），且业务接口可裸 GET 访问。配置后刷新由服务端纯 HTTP 完成（秒级、不开浏览器、不需要在线 Agent），密文保持浏览器状态格式，任务执行链零改动：
+
+1. 认证方式改为 **HTTP 刷新**（密文中的 storageState 会原样保留）；
+2. 刷新地址填一个**裸 GET 可访问且响应带新 Cookie** 的业务接口（rta-os 实测推荐 `https://manesc.rta-os.com/getCurrUserInfo`；不要用 SPA 主页——主页只返回静态壳不带 Set-Cookie，探活会假成功；也不要用 `nessau` 域接口——纯 HTTP 下会 302 跳 SSO）；
+3. 请求方法 GET、无需请求体；请求 Cookie 系统自动取自 storageState（含当前 token）；如网关校验 UA，在请求头模板显式加 `User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36`；
+4. 响应提取规则：`storageState.cookies.__token_` ← `cookie:__token_`；
+5. 不要配置 status=200 成功断言——实测接口偶发 500 但 Set-Cookie 照发，加断言会造成偶发误报失败。
+
+刷新间隔必须显著小于会话滑动窗口（15 分钟），建议 ≤5 分钟。原「浏览器刷新」探活 URL 与页面兜底配置保留不删：改回浏览器刷新方式时仍生效。
 
 ### 成功断言
 

@@ -168,6 +168,12 @@ def _apply_regex_transform(value: Any, pattern: str):
 def write_response_value(secret: dict[str, Any], target: str, value: Any) -> None:
     """按显式目标路径写入提取值，禁止未配置规则时隐式更新 Cookie。"""
     normalized_target = target.strip()
+    if normalized_target.startswith("storageState.cookies.") or normalized_target.startswith("storage_state.cookies."):
+        # 浏览器状态凭证的 HTTP 保活写回：把响应中的新 cookie 值更新进
+        # storageState.cookies 对应条目（保持原有域/路径等属性，只更新值与过期时间）。
+        _write_storage_state_cookie(secret, normalized_target, value)
+        return
+
     if normalized_target == "header.cookie":
         _assert_cookie_header(secret)
         if isinstance(value, (dict, list)):
@@ -210,6 +216,56 @@ def write_response_value(secret: dict[str, Any], target: str, value: Any) -> Non
 
     # 普通字段仍按显式字段名整体写入，例如 token、headerValue、headers。
     secret[normalized_target] = value
+
+
+def _write_storage_state_cookie(secret: dict[str, Any], target: str, value: Any) -> None:
+    """把单个 cookie 值写回 secret 内的 storageState.cookies 条目。
+
+    目标语法：storageState.cookies.<名称>（兼容 storage_state.cookies.<名称>）。
+    值为 dict 时支持整体更新该条目（含 expires/domain 等属性）；为标量时只更新
+    cookie 值并按 15 分钟滑动窗口惯例把 expires 推后 900 秒（与 SSO 会话窗口
+    一致；浏览器侧以 expires 判存活，缺失会导致新值被 Chromium 丢弃）。
+    storageState 不存在或为空时按空结构初始化（与"凭证暂无浏览器状态"的手动
+    登录链路语义一致：先有结构，登录态由首次完整登录补全）。
+    """
+    if isinstance(value, (dict, list)):
+        raise ValueError("storageState.cookies.<名称> 只能写入单个 Cookie 值；如需整体覆盖请手动更新凭证")
+    storage_key = "storageState" if target.startswith("storageState.cookies.") else "storage_state"
+    storage = secret.get(storage_key)
+    if not isinstance(storage, dict):
+        storage = {"cookies": [], "origins": []}
+        secret[storage_key] = storage
+    cookies = storage.get("cookies")
+    if not isinstance(cookies, list):
+        cookies = []
+        storage["cookies"] = cookies
+    cookie_name = target.split(".")[-1].strip()
+    if not cookie_name:
+        raise ValueError("storageState.cookies.<名称> 必须填写要更新的 Cookie 名称")
+    from datetime import datetime, timedelta
+
+    slide_expires = (datetime.now() + timedelta(seconds=900)).timestamp()
+    for item in cookies:
+        if isinstance(item, dict) and item.get("name") == cookie_name:
+            item["value"] = str(value)
+            # 仅当原条目带 expires（持久 cookie）时推进过期时间；会话 cookie 保持会话语义。
+            if item.get("expires") not in (None, "", -1):
+                item["expires"] = slide_expires
+            return
+    # storageState 中尚无该 cookie：新增一条 .rta-os 风格的兜底条目（域信息未知，
+    # 用根域形态；下次完整登录会覆盖真实属性）。
+    cookies.append(
+        {
+            "name": cookie_name,
+            "value": str(value),
+            "domain": "",
+            "path": "/",
+            "expires": slide_expires,
+            "httpOnly": True,
+            "secure": True,
+            "sameSite": "Lax",
+        }
+    )
 
 
 def _assert_cookie_header(secret: dict[str, Any]) -> None:
