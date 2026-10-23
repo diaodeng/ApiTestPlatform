@@ -410,3 +410,73 @@ class MentionTextParseTests(unittest.TestCase):
         self.assertEqual(service.match_members_for_names(rows, "熊杰")["openId"], "ou_e")
         self.assertEqual(service.match_members_for_names(rows, "熊")["openId"], "ou_p")
         self.assertIsNone(service.match_members_for_names(rows, "李四"))
+
+
+class OperatorPrefixTests(unittest.TestCase):
+    """评论回帖操作人前缀：邮箱反查群成员缓存 → at 形式/飞书名/站内名兜底。"""
+
+    def _run_outbound_with_mock(self, operator_email, dao_rows):
+        """构造最小出站调用：mock 配置/锚点/DAO 查询/发送，校验 reply 前缀。"""
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from modules.ticket.service.collaboration.ticket_message_sync_service import (
+            TicketMessageSyncService,
+        )
+
+        ticket = SimpleNamespace(ticket_id=1, ticket_no="INC001")
+        captured = {}
+
+        def fake_search_members(db, chat_ids=None, keyword="", limit=20):
+            # 关键字为邮箱时按邮箱命中，姓名关键字按姓名命中
+            kw = str(keyword or "").lower()
+            return [
+                SimpleNamespace(open_id=r["open_id"], name=r["name"], email=r["email"])
+                for r in dao_rows
+                if kw in str(r["email"]).lower() or kw in str(r["name"]).lower()
+            ]
+
+        def fake_send(**kwargs):
+            captured.update(kwargs)
+            return {"messageId": "om_1"}
+
+        def fake_anchor(db, ticket):
+            return "om_root_1", "oc_a"
+
+        with patch(
+            "modules.ticket.service.collaboration.ticket_message_sync_service.TicketSyncConfigService.load_sync_config_sync",
+            return_value={"messageSync": {"enabled": True, "syncTicketCommentToFeishuThread": True},
+                          "groupPush": {"appId": "cli", "appSecret": "s"}},
+        ), patch(
+            "modules.ticket.dao.ticket_feishu_group_member_dao.TicketFeishuGroupMemberDao.search_members",
+            side_effect=fake_search_members,
+        ), patch(
+            "modules.ticket.service.collaboration.ticket_message_sync_service.TicketMessageSyncService._resolve_feishu_reply_anchor_with_chat",
+            side_effect=fake_anchor,
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService.send_feishu_thread_reply",
+            side_effect=fake_send,
+        ):
+            result = TicketMessageSyncService.sync_local_comment_outbound(
+                None, ticket=ticket, content="请关注 @熊杰", user_name="panda",
+                operator_email=operator_email,
+            )
+        return captured.get("content", ""), result
+
+    def test_operator_prefix_uses_at_with_feishu_name(self):
+        """操作人邮箱命中缓存：前缀为 at 形式飞书名，正文中 @熊杰 也被替换。"""
+        content, result = self._run_outbound_with_mock(
+            "jie.xiong@dmall.com",
+            [{"open_id": "ou_op", "name": "熊杰", "email": "jie.xiong@dmall.com"}],
+        )
+        self.assertIn('<at user_id="ou_op">熊杰</at>：请关注 <at user_id="ou_op">熊杰</at>', content)
+        self.assertFalse(result["feishuThreadSync"]["skipped"])
+
+    def test_operator_prefix_fallback_to_username_without_email(self):
+        """操作人无邮箱或未命中缓存：回退站内用户名前缀，正文 @ 仍生效。"""
+        content, result = self._run_outbound_with_mock(
+            "",
+            [{"open_id": "ou_op", "name": "熊杰", "email": "jie.xiong@dmall.com"}],
+        )
+        self.assertTrue(content.startswith("panda：请关注 <at"))
+        self.assertFalse(result["feishuThreadSync"]["skipped"])

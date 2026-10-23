@@ -1164,6 +1164,7 @@ class TicketMessageSyncService:
         created_at: datetime | None = None,
         attachments: dict[str, Any] | list[dict[str, Any]] | None = None,
         is_internal: bool = False,
+        operator_email: str = "",
     ) -> dict[str, Any]:
         """
         本地工单评论创建后，按配置同步到多维表格和飞书话题。
@@ -1172,10 +1173,11 @@ class TicketMessageSyncService:
         :param db: 数据库会话
         :param ticket: 工单对象
         :param content: 评论内容
-        :param user_name: 评论人
+        :param user_name: 评论人（站内用户名，回帖前缀兜底）
         :param created_at: 评论创建时间
         :param attachments: 评论附件或引用信息
         :param is_internal: 是否内部评论，true 时跳过全部外发
+        :param operator_email: 评论人邮箱（2026-10-24 起，用于按群成员缓存反查飞书名/at 形式前缀）
         :return: 出站同步结果摘要
         """
         if is_internal:
@@ -1211,6 +1213,7 @@ class TicketMessageSyncService:
                 # @姓名 占位解析为群成员缓存中的 open_id 并替换为 at 标签（真实@）；
                 # 优先限定锚点群，查不到回退全部已同步群；解析不出的占位保持原样（不阻断评论）。
                 mention_resolved = 0
+                reply_prefix = f"{user_name or '系统用户'}"
                 try:
                     from modules.ticket.dao.ticket_feishu_group_member_dao import (
                         TicketFeishuGroupMemberDao,
@@ -1233,11 +1236,32 @@ class TicketMessageSyncService:
                             )
                         )
                         mention_resolved = len(mention_open_ids)
+                    # 操作人前缀升级：按操作人邮箱反查群成员缓存，
+                    # 命中则前缀用 at 形式（飞书名，操作人自己也收到红点提醒"我发的评论"），
+                    # 仅命中缓存未携带邮箱时用飞书名纯文本，均查不到回退站内用户名。
+                    operator_email = str(operator_email or "").strip().lower()
+                    if operator_email:
+                        operator_rows = TicketFeishuGroupMemberDao.search_members(
+                            db, chat_ids=[anchor_chat_id] if anchor_chat_id else None,
+                            keyword=operator_email, limit=5,
+                        )
+                        operator_member = next(
+                            (row for row in operator_rows if str(row.email or "").strip().lower() == operator_email),
+                            None,
+                        )
+                        if operator_member:
+                            feishu_name = str(operator_member.name or "").strip()
+                            operator_open_id = str(operator_member.open_id or "").strip()
+                            reply_prefix = (
+                                f'<at user_id="{operator_open_id}">{feishu_name}</at>'
+                                if operator_open_id
+                                else feishu_name or reply_prefix
+                            )
                 except Exception as mention_exc:
                     logger.warning(
                         f"评论@人解析失败，按原文回帖: ticket_no={ticket.ticket_no}, error={mention_exc}"
                     )
-                reply_content = f"{user_name or '系统用户'}：{feishu_content}"
+                reply_content = f"{reply_prefix}：{feishu_content}"
                 try:
                     feishu_result = TicketSyncNotifyService.send_feishu_thread_reply(
                         app_id=app_id,

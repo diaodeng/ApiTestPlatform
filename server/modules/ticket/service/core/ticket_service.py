@@ -2062,6 +2062,7 @@ class TicketService:
                         created_at=comment.create_time,
                         attachments=comment_object.attachments,
                         is_internal=bool(comment_object.is_internal),
+                        operator_email=str(getattr(current_user.user, "email", "") or ""),
                     )
             except Exception as exc:
                 logger.warning(f"工单[{ticket_id}]评论出站同步失败: {exc}")
@@ -2469,6 +2470,7 @@ class TicketService:
                                 created_at=comment.create_time,
                                 attachments=comment_object.attachments,
                                 is_internal=bool(comment_object.is_internal),
+                                operator_email=str(getattr(current_user.user, "email", "") or ""),
                             )
 
                     outbound_summary = await run_in_threadpool(_run_outbound_sync)
