@@ -7,12 +7,13 @@ from fastapi.requests import Request
 from jose import jwt
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.env import AppConfig, JwtConfig, RedisInitKeyConfig
+from config.env import JwtConfig, RedisInitKeyConfig
 from config.get_db import async_get_db
 from module_admin.annotation.log_annotation import log_decorator
 from module_admin.entity.vo.common_vo import CrudResponseModel
 from module_admin.entity.vo.login_vo import Token, UserLogin, UserRegister
 from module_admin.entity.vo.user_vo import CurrentUserModel, EditUserModel
+from module_admin.service.global_config_service import GlobalConfigService
 from module_admin.service.login_2fa_service import Login2FAService
 from module_admin.service.login_service import (
     CustomOAuth2PasswordRequestForm,
@@ -94,7 +95,8 @@ async def login(
             },
             expires_delta=access_token_expires,
         )
-        if AppConfig.app_same_time_login:
+        # 同时登录开关读全局系统配置（sys_config 缓存优先，未配置回退 env）
+        if await GlobalConfigService.is_same_time_login_enabled(request.app.state.redis):
             await request.app.state.redis.set(
                 f"{RedisInitKeyConfig.ACCESS_TOKEN.get('key')}:{session_id}",
                 access_token,

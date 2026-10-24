@@ -3340,3 +3340,27 @@ updated: 2026-10-20
 - 创建的双向链接：0 对
 - 变更传播链：`server/modules/ticket/entity/vo/ticket_log_pull_vo.py` / `server/modules/ticket/service/ticket_log_pull_service.py` / `web/src/views/ticket/index.vue` -> 工单域知识页
 - 总共涉及页面：1
+
+## [2026-10-08] FIX | App 运行日志串服泄漏 + 评论 @ 人弹窗化 + H5 开发跨域
+
+- 问题一（运行日志串服）：内存环形缓冲全局共享不分服务，`readLoggerText` 在当前服务日志文件不存在/读取超时时降级返回全文——新加服务尚无日志文件时必然读到上一服务遗留的日志行。修复：内存行带归属（{file, line}，resolveLogFileName 纯逻辑化 H5 也可用），降级路径按当前服务过滤（readMemoryLinesOf），getLoggerStats 内存条数同口径；清空语义不变（全删）。注意：两个服务条目指向同一后端的不同地址时日志内容本就相同，属数据一致非串服。
+- 问题二（@ 人残留+交互）：旧 pickMention 只删 `@` 单字符，`@` 与光标间搜索词残留（`@熊杰 xj`）。按用户要求弹窗化：输入 `@` 唤起独立弹窗（顶部搜索框+候选列表），搜索只在弹窗内进行，选中把 {@下标, 触发时光标} 整段替换为 `@姓名 ` 并关闭；取消后同位置 `@` 不再自动唤起（防输邮箱场景反复打扰），删除重输或重开评论弹层复位。
+- 问题三（H5 跨域）：.env.dev 的 APP_ORIGINS 白名单不含任何 localhost 来源（wiki 记载的 5173 已不在），HBuilderX 运行 H5 端口不固定（8080/随机）无法枚举。修复：AppSettings 新增 app_origin_regex（默认空），CORS 中间件非空时传 allow_origin_regex；.env.dev 配 `^https?://(localhost|127\.0\.0\.1)(:\d+)?$` 并补回 5173 白名单；生产不配置仅走枚举。
+- 验证：CORS 配置注入 + TestClient 预检端到端（localhost 任意端口 200 放行、外部来源 400 拒绝）；ruff 改动文件 6 错误经 stash 基线对比确认为存量 B019 零新增；app build:h5 通过。真机回归待做（日志串服复现、@ 弹窗软键盘层级、HBuilderX H5 登录）。
+- 文档：用户说明 web/public/docs/mobile_app.md（评论 @ 人/运行日志服务隔离 + FAQ 两条）、更新记录 web/public/docs/updates/2026-10-08-app-log-scope-mention-popup-cors.md。
+
+## [2026-10-24] FIX+FEATURE | App 日志清空"复活"根治 + 全局系统配置可视化（动态 CORS 热生效）
+
+- 问题一（清空慢+复活）：clearLogger 先 flushLogger 等待在途落盘链（plus.io 回调丢失时卡满 5 秒单次 IO 超时）；等待超时后批次仍在后台且写入实际可能成功，把清空前旧日志写回文件（"清空了还能看到 2026-10-14 旧日志"的根因）。修复：引入清空代数 clearGeneration（doFlush 写入前后核对，批次中清空即丢弃剩余/补删刚写文件）、clearLogger 不再等待（代数自增作废在途批次+重置链）、删除失败重试一次并返回 {removed, failed}；页面清空按钮 loading/置灰，完成后自动 loadLogs 校验。
+- 问题二（系统配置可视化）：新增「系统管理-系统配置」（system:globalConfig:list/edit，菜单经 perms.py 代码注册零 SQL；sys.global.* 种子键 ensure_param_config_rows 启动幂等补齐，未配置回退 env）。首批：跨域白名单/来源正则、验证码、注册、同时登录、IP 归属地。跨域重写为 DynamicCorsMiddleware（Redis 优先 > env 快照；进程内 30s 缓存；预检 204/拒绝 400 回显 Allow-Headers；Redis 故障/非法正则回退 env；行为对齐 CORSMiddleware）；同时登录三处读取点（login_controller/login_service.get_current_user 热路径/verify_2fa_controller）与 log_annotation IP 归属地改动态读取。
+- 验证：动态 CORS 九场景端到端（TestClient+模拟 Redis）全符合预期；GlobalConfigService 纯逻辑（布尔解析/来源与正则校验/camelCase 契约/缓存优先回退）；ruff 零新增（存量 6 个 stash 基线确认，server.py I001 已 fix）；import server 通过；app build:h5 通过；web build:prod 被存量问题阻塞（unidata 引用未安装的 sql-formatter，建议补 package.json），新增 web 文件 node --check 语法通过。
+- 风险：跨域 30s 收敛窗口多 worker 短暂不一致；同时登录切换期间部分端需重登；清空防复活未真机回归。
+- 文档：用户说明 web/public/docs/global_config.md（新增）、home.md 导航、mobile_app.md（清空交互）；更新记录 web/public/docs/updates/2026-10-24-app-log-clear-global-config.md。
+
+## [2026-10-24] FIX | App 运行日志存储底座重写（plus.io 文件 → uni storage 键值存储）
+
+- 真机复测仍复现：清空卡 5 秒、旧日志清理不掉、其他服务历史数据可见且混在一起。根因定位为存储底座：plus.io 文件 API 在真机三类系统性缺陷（回调丢失→卡满 5 秒超时；写入句柄锁死→remove 持续占用失败；remove 不可靠+失败静默→文件残留照常读取），前两轮（清空代数/删除重试/内存归属过滤）只解决竞态与归属，底座不稳无法根治；另有"按服务名分文件"的重名混写盲区。
+- 方案（用户确认：清空全部 + 保留历史服务回看）：存储层重写为 uni 键值存储（同步原子）——applog_data_<scopeId>（服务日志文本，20 万字符上限环形减半）+ applog_meta_<scopeId>（name/host/updatedAt 供切换下拉）；服务隔离改按地址哈希 scopeIdOf（与 storage.js 作用域同算法，已导出），修正重名混写；删除全部 plus.io 异步设施（超时包装/落盘链/清空代数），flush/读取/清空全同步——清空毫秒级必成功、读取永不挂起；行归属快照（scopeId/name/host）保证切服后旧批次写对归属；旧 _doc/logs/ 目录启动一次性 removeRecursively 迁移清理；H5 端顺带获得真实落盘。
+- 页面：app-log.vue 文件切换改服务切换（服务名（域名）标签）、统计改字符占用、清空语义=全部服务（确认弹窗明确）、loading/置灰与完成自动刷新保留。
+- 验证：build:h5 通过；旧标识符残留 grep 自查为零（plus.io 仅存于迁移函数/注释）；循环依赖自查无环（logger→storage→server-event）；语义走查确认清空/隔离/归属路径。真机回归项：清空毫秒级、清后列表即空、服务重名隔离、H5 落盘。
+- 文档：web/public/docs/mobile_app.md（运行日志章节）、updates/2026-10-24-app-log-clear-global-config.md（追加二）已同步。

@@ -7,15 +7,19 @@
         <text class="action-link" :class="{ loading: loading }" @click="loadLogs">{{ loading ? '加载中…' : '刷新' }}</text>
         <text class="action-link" @click="copyAll">复制全部</text>
         <text class="action-link" :class="{ loading: uploading }" @click="confirmUpload">{{ uploading ? '上传中…' : '上传到服务端' }}</text>
-        <text class="action-link danger" @click="confirmClear">清空</text>
+        <text
+          class="action-link danger"
+          :class="{ disabled: clearing }"
+          @click="confirmClear"
+        >{{ clearing ? '清空中…' : '清空' }}</text>
       </view>
     </view>
 
-    <!-- 日志文件切换（按服务分文件；历史服务文件也可回看） -->
-    <view v-if="fileOptions.length > 1" class="file-row">
-      <text class="file-label">日志文件：</text>
-      <picker :range="fileLabels" :value="fileIndex" @change="handleFileChange">
-        <text class="file-picker">{{ currentFileLabel }} ▾</text>
+    <!-- 日志服务切换（按服务地址哈希隔离；历史服务的日志也可回看） -->
+    <view v-if="serviceOptions.length > 1" class="file-row">
+      <text class="file-label">日志服务：</text>
+      <picker :range="serviceLabels" :value="serviceIndex" @change="handleServiceChange">
+        <text class="file-picker">{{ currentServiceLabel }} ▾</text>
       </picker>
     </view>
 
@@ -62,13 +66,13 @@
 /**
  * 运行日志查看页（个人中心入口）。
  * 展示 App 客户端本地运行日志：接口调用失败、全局 JS 异常、关键事件等；
- * 数据来自 utils/logger.js（App 端读落盘文件，H5 端读内存缓冲）。
- * 功能：关键字过滤、错误行高亮、复制全部、清空日志。
+ * 数据来自 utils/logger.js（键值存储：按服务地址哈希隔离，App/H5 均落盘）。
+ * 功能：服务切换（回看历史服务日志）、关键字过滤、错误行高亮、复制全部、清空全部。
  * 注意：与工单详情里的「查看日志」（服务器端日志文件）无关。
  */
 import { ref, computed } from 'vue'
 import { onShow, onHide, onPullDownRefresh } from '@dcloudio/uni-app'
-import { readLoggerText, clearLogger, getLoggerStats, flushLogger, uploadLoggerText, listLoggerFiles, readLoggerFile, setDebugEnabled } from '../../utils/logger'
+import { readLoggerText, clearLogger, getLoggerStats, flushLogger, uploadLoggerText, listLogServices, readLoggerScope, setDebugEnabled } from '../../utils/logger'
 import { copyText } from '../../utils/clipboard'
 import { getCurrentUserConfig } from '../../api/userConfig'
 import { getServerUrl, getToken } from '../../utils/storage'
@@ -80,18 +84,17 @@ const lines = ref([])
 const loading = ref(false)
 /** 关键字过滤词 */
 const keyword = ref('')
-/** 统计信息（内存条数与文件大小） */
+/** 统计信息（内存条数与当前服务存储占用） */
 const stats = ref(null)
 /** 最多渲染条数：日志可能上千行，全部渲染会卡滚动，超出部分提示用关键字过滤 */
 const displayLimit = 500
 
-/** 统计文案：内存条数 + 文件大小 */
+/** 统计文案：内存条数 + 当前服务日志占用 */
 const statsText = computed(() => {
   if (!stats.value) return ''
-  const sizeText = stats.value.fileBytes >= 1024
-    ? `${(stats.value.fileBytes / 1024).toFixed(1)}KB`
-    : `${stats.value.fileBytes}B`
-  return `内存 ${stats.value.memoryCount} 条 · ${stats.value.currentFile || '日志'} ${sizeText}`
+  const chars = stats.value.storageChars || 0
+  const sizeText = chars >= 1024 ? `${(chars / 1024).toFixed(1)}K字` : `${chars}字`
+  return `内存 ${stats.value.memoryCount} 条 · 当前服务日志 ${sizeText}`
 })
 
 /**
@@ -126,16 +129,13 @@ function lineClass(line) {
 }
 
 /**
- * 加载日志（刷新时先 flush 一次保证最新内容落盘/入内存）。
- * 底层 readLoggerFile/readLoggerText 均已带分步超时与降级，正常不会挂起；
- * 这里再加页面级护栏：即使极端情况下 Promise 迟迟不返回，也强制解除 loading，
- * 保证刷新按钮永不锁死（用户可以重试而不是重启 App）。
+ * 加载日志（刷新时先 flush 一次保证最新内容落盘）。
+ * 底层读改为键值存储同步实现：无 IO 超时/回调丢失问题，读取瞬时返回；
+ * 页面级护栏保留（15 秒兜底解除 loading），保证刷新按钮永不锁死。
  */
 async function loadLogs() {
   if (loading.value) return
   loading.value = true
-  // 页面级超时护栏：底层各步已有 5~8 秒超时，15 秒足够全部走完；
-  // 触发即视为底层异常，提示用户重试
   const guardTimer = setTimeout(() => {
     if (loading.value) {
       loading.value = false
@@ -143,11 +143,11 @@ async function loadLogs() {
     }
   }, 15000)
   try {
-    // 刷新文件清单（按服务分文件后可能有多个历史服务文件）；用户手动选中的文件保持选中
-    const files = await listLoggerFiles()
-    fileOptions.value = files
-    const text = viewingFile.value
-      ? await readLoggerFile(viewingFile.value)
+    // 刷新服务清单（含历史服务）；用户手动选中的服务保持选中
+    const services = await listLogServices()
+    serviceOptions.value = services
+    const text = viewingScope.value
+      ? await readLoggerScope(viewingScope.value)
       : await readLoggerText()
     lines.value = text ? text.split('\n').filter((line) => line.trim()) : []
     stats.value = await getLoggerStats()
@@ -159,11 +159,11 @@ async function loadLogs() {
   }
 }
 
-// ===== 日志文件切换状态（按服务分文件浏览历史服务日志） =====
-/** 日志子目录内全部文件清单（App 端有值；H5 无落盘恒为空不显示切换条） */
-const fileOptions = ref([])
-/** 当前查看的文件名；空 = 当前服务文件（readLoggerText 语义） */
-const viewingFile = ref('')
+// ===== 日志服务切换状态（按服务地址哈希隔离，历史服务日志可回看） =====
+/** 已落盘的服务清单（来自 logger 的 meta 信息） */
+const serviceOptions = ref([])
+/** 当前查看的服务标识；空 = 当前服务（readLoggerText 语义） */
+const viewingScope = ref('')
 
 // ===== 详细日志开关状态（本地存储持久化，重启保持） =====
 /** 是否记录 debug 级日志（如每次请求发起） */
@@ -198,46 +198,37 @@ function handleDebugSwitch(e) {
   uni.showToast({ title: enabled ? '已开启详细日志' : '已关闭详细日志', icon: 'none' })
 }
 
-/** 文件下拉标签列表 */
-const fileLabels = computed(() =>
-  fileOptions.value.map((f) => `${f.name}（${formatSizeText(f.size)}）`)
+/** 服务下拉标签列表 */
+const serviceLabels = computed(() =>
+  serviceOptions.value.map((s) => (s.host ? `${s.name}（${s.host}）` : s.name))
 )
 
-/** 当前选中文件的展示标签 */
-const currentFileLabel = computed(() => {
-  if (!viewingFile.value) {
-    return stats.value?.currentFile || '当前服务'
+/** 当前选中服务的展示标签 */
+const currentServiceLabel = computed(() => {
+  if (!viewingScope.value) {
+    return '当前服务'
   }
-  return viewingFile.value
+  const found = serviceOptions.value.find((s) => s.scopeId === viewingScope.value)
+  if (!found) return viewingScope.value
+  return found.host ? `${found.name}（${found.host}）` : found.name
 })
 
-/** 当前选中文件在清单中的序号（picker 回显用） */
-const fileIndex = computed(() => {
-  const idx = fileOptions.value.findIndex((f) => f.name === viewingFile.value)
+/** 当前选中服务在清单中的序号（picker 回显用） */
+const serviceIndex = computed(() => {
+  const idx = serviceOptions.value.findIndex((s) => s.scopeId === viewingScope.value)
   return idx >= 0 ? idx : 0
 })
 
 /**
- * 大小格式化（picker 标签用）。
- * @param {number} size 字节
- * @returns {string} 可读大小
- */
-function formatSizeText(size) {
-  const value = Number(size || 0)
-  return value >= 1024 ? `${(value / 1024).toFixed(1)}KB` : `${value}B`
-}
-
-/**
- * 切换查看的日志文件。
+ * 切换查看的服务日志。
  * @param {object} e picker change 事件，e.detail.value 为选中序号字符串
  */
-async function handleFileChange(e) {
+async function handleServiceChange(e) {
   const idx = Number(e.detail && e.detail.value) || 0
-  const target = fileOptions.value[idx]
+  const target = serviceOptions.value[idx]
   if (!target) return
-  viewingFile.value = target.name
+  viewingScope.value = target.scopeId
   loading.value = true
-  // 与 loadLogs 同款页面级护栏：极端挂起时强制解除 loading，切换可重试
   const guardTimer = setTimeout(() => {
     if (loading.value) {
       loading.value = false
@@ -245,10 +236,10 @@ async function handleFileChange(e) {
     }
   }, 15000)
   try {
-    const text = await readLoggerFile(target.name)
+    const text = await readLoggerScope(target.scopeId)
     lines.value = text ? text.split('\n').filter((line) => line.trim()) : []
   } catch (err) {
-    uni.showToast({ title: err.message || '读取文件失败', icon: 'none' })
+    uni.showToast({ title: err.message || '读取失败', icon: 'none' })
   } finally {
     clearTimeout(guardTimer)
     loading.value = false
@@ -329,22 +320,34 @@ async function doUpload() {
   }
 }
 
+/** 清空进行中标记：按钮置灰防重复点击，完成后恢复 */
+const clearing = ref(false)
+
 /**
- * 清空日志：二次确认后删除文件与内存缓冲。
+ * 清空日志：二次确认后删除全部服务的日志数据（键值存储同步删除，毫秒级必成功）。
+ * 清空期间按钮显示"清空中…"并置灰；完成后立即重新加载做删除校验。
  */
 function confirmClear() {
+  if (clearing.value) return
   uni.showModal({
     title: '清空运行日志',
-    content: '将删除本机记录的全部运行日志，确定继续吗？',
+    content: '将删除本机全部服务（含历史服务）的运行日志，确定继续吗？',
     success: async (res) => {
       if (!res.confirm) return
+      clearing.value = true
       try {
-        await clearLogger()
-        lines.value = []
-        stats.value = await getLoggerStats()
-        uni.showToast({ title: '已清空', icon: 'none' })
+        const result = await clearLogger()
+        if (result && result.failed && result.failed.length) {
+          uni.showToast({ title: `${result.failed.length} 项删除失败，可重试`, icon: 'none' })
+        } else {
+          uni.showToast({ title: '已清空', icon: 'none' })
+        }
       } catch (e) {
         uni.showToast({ title: e.message || '清空失败', icon: 'none' })
+      } finally {
+        clearing.value = false
+        // 无论成败都重新加载：成功时确认已清空，失败时让残留文件立刻可见（配合重试）
+        loadLogs()
       }
     }
   })
@@ -389,6 +392,9 @@ onHide(() => {
 }
 .action-link.danger {
   color: #f56c6c;
+}
+.action-link.disabled {
+  color: #c0c4cc;
 }
 .search-row {
   padding: 16rpx 24rpx;

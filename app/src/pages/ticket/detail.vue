@@ -350,23 +350,10 @@
         <textarea
           v-model="commentContent"
           class="popup-textarea tall"
-          placeholder="请输入评论内容；输入 @ 后继续输入可搜索群成员（姓名/拼音/邮箱）"
+          placeholder="请输入评论内容；输入 @ 可唤起群成员选择（姓名/拼音/邮箱搜索）"
           :maxlength="2000"
           @input="handleCommentInput"
         />
-        <!-- @ 人候选列表：@ 后输入触发防抖搜索，点选插入 @姓名 -->
-        <view v-if="mentionOptions.length || mentionLoading" class="mention-panel">
-          <view v-if="mentionLoading" class="mention-hint">搜索中...</view>
-          <view
-            v-for="(member, idx) in mentionOptions"
-            :key="`${member.name}-${idx}`"
-            class="mention-item"
-            @click="pickMention(member)"
-          >
-            <text class="mention-name">{{ member.name }}</text>
-            <text v-if="member.email" class="mention-email">{{ member.email }}</text>
-          </view>
-        </view>
         <view class="popup-check-row" @click="commentInternal = !commentInternal">
           <view class="check-box" :class="{ checked: commentInternal }">
             <text v-if="commentInternal" class="check-mark">✓</text>
@@ -378,6 +365,40 @@
           <button class="popup-btn primary" :disabled="!commentContent.trim() || submitting" @click="submitComment">
             发布
           </button>
+        </view>
+      </view>
+    </view>
+
+    <!-- @ 人选择弹窗：评论中输入 @ 唤起，顶部搜索框 + 候选列表，点选回填 @姓名 后关闭 -->
+    <view v-if="mentionPopupVisible" class="popup-mask" @click="cancelMentionPopup">
+      <view class="popup-body" @click.stop>
+        <text class="popup-title">选择@人员</text>
+        <input
+          v-model="mentionQuery"
+          class="popup-input"
+          placeholder="搜索群成员（姓名/拼音/邮箱）"
+          placeholder-class="input-placeholder"
+          confirm-type="search"
+          :focus="true"
+          @input="onMentionQueryInput"
+        />
+        <scroll-view class="mention-scroll" scroll-y>
+          <view v-if="mentionLoading" class="mention-hint">搜索中...</view>
+          <view v-else-if="!mentionOptions.length" class="mention-hint">
+            {{ mentionQuery.trim() ? '未找到匹配的群成员' : '输入关键字搜索群成员' }}
+          </view>
+          <view
+            v-for="(member, idx) in mentionOptions"
+            :key="`${member.name}-${idx}`"
+            class="mention-item"
+            @click="pickMention(member)"
+          >
+            <text class="mention-name">{{ member.name }}</text>
+            <text v-if="member.email" class="mention-email">{{ member.email }}</text>
+          </view>
+        </scroll-view>
+        <view class="popup-actions">
+          <button class="popup-btn" @click="cancelMentionPopup">取消</button>
         </view>
       </view>
     </view>
@@ -840,12 +861,20 @@ const assignReason = ref('')
 const commentPopupVisible = ref(false)
 const commentContent = ref('')
 const commentInternal = ref(false)
-// 评论 @ 人搜索状态：@ 后输入 300ms 防抖查群成员缓存（姓名/拼音全拼/拼音首字母/邮箱模糊）
+// 评论 @ 人状态：输入 @ 唤起独立选择弹窗（顶部搜索框 + 候选列表），
+// 搜索词只在弹窗内输入，选中后整段替换为「@姓名 」，textarea 不残留搜索内容
 const mentionOptions = ref([])
 const mentionLoading = ref(false)
 let mentionSearchTimer = null
-// @ 触发点在文本中的位置（搜索光标往前最近的 @），选择候选后用它替换到 @ 之前
-let mentionAtPosition = -1
+/** @ 人选择弹窗可见性 */
+const mentionPopupVisible = ref(false)
+/** 弹窗内搜索词（防抖 300ms 查群成员缓存：姓名/拼音全拼/拼音首字母/邮箱模糊） */
+const mentionQuery = ref('')
+/** 待替换的 @ 片段范围（start=@ 下标，end=触发时光标位置），-1 表示无激活片段 */
+let mentionRangeStart = -1
+let mentionRangeEnd = -1
+/** 用户已手动关闭弹窗的 @ 位置：同位置不再自动唤起（避免输入邮箱等含 @ 文本时反复打扰） */
+let mentionDismissedAt = -1
 
 // 日志拉取弹层状态
 const logPullPopupVisible = ref(false)
@@ -1435,11 +1464,14 @@ function openCommentInput() {
   commentContent.value = ''
   commentInternal.value = false
   clearMentionState()
+  mentionDismissedAt = -1
   commentPopupVisible.value = true
 }
 
 /**
- * 清空 @ 人搜索状态（打开弹层/关闭弹层/替换候选后复用）。
+ * 清空 @ 人选择状态（打开评论弹层/关闭弹层/选中后/片段结束复用）。
+ * 不重置 mentionDismissedAt：手动关闭弹窗后同一位置的 @ 不再自动唤起，
+ * 重新打开评论弹层或选中人员时才复位。
  */
 function clearMentionState() {
   if (mentionSearchTimer) {
@@ -1448,34 +1480,17 @@ function clearMentionState() {
   }
   mentionOptions.value = []
   mentionLoading.value = false
-  mentionAtPosition = -1
+  mentionQuery.value = ''
+  mentionPopupVisible.value = false
+  mentionRangeStart = -1
+  mentionRangeEnd = -1
 }
 
 /**
- * 评论输入事件：提取光标前最近的 @ 触发片段并防抖搜索群成员。
- * uni-app textarea 的 input 事件在 H5 有 cursor、小程序可能没有，
- * 无 cursor 时退化为从全文末尾往前找（多数场景等价）。
- * @param {object} event uni-app input 事件（event.detail.value / cursor）
+ * 防抖搜索群成员（弹窗搜索框与 @ 触发时共用）。
+ * @param {string} query 搜索关键字（空串时清空候选不搜索）
  */
-function handleCommentInput(event) {
-  const detail = (event && event.detail) || {}
-  const text = String(detail.value != null ? detail.value : commentContent.value || '')
-  const cursor = typeof detail.cursor === 'number' ? detail.cursor : text.length
-  // 光标前最近的一个 @：后一个 @ 出现会覆盖前一个片段（连续 @ 人场景）
-  const before = text.slice(0, cursor)
-  const atIdx = before.lastIndexOf('@')
-  if (atIdx < 0) {
-    clearMentionState()
-    return
-  }
-  // @ 后到光标之间出现空白/逗号等分隔符视为片段结束，不再搜索
-  const fragment = before.slice(atIdx + 1)
-  if (/[\s，,。；;：:！!？?、]/.test(fragment)) {
-    clearMentionState()
-    return
-  }
-  mentionAtPosition = atIdx
-  const query = fragment.trim()
+function scheduleMentionSearch(query) {
   if (mentionSearchTimer) clearTimeout(mentionSearchTimer)
   if (!query) {
     mentionOptions.value = []
@@ -1508,18 +1523,76 @@ function handleCommentInput(event) {
 }
 
 /**
- * 点选 @ 候选：把「@片段」替换为「@姓名 」并清空候选。
+ * 评论输入事件：检测光标前最近的 @ 片段并唤起人员选择弹窗。
+ * 交互：刚输入 @（片段为空）直接弹窗等待搜索；@ 后直接打字（弹窗外的旧输入习惯）
+ * 则把片段带入弹窗搜索框。@ 后出现空白/标点等分隔符视为片段结束、关闭弹窗。
+ * uni-app textarea 的 input 事件在 H5 有 cursor、小程序可能没有，
+ * 无 cursor 时退化为从全文末尾往前找（多数场景等价）。
+ * @param {object} event uni-app input 事件（event.detail.value / cursor）
+ */
+function handleCommentInput(event) {
+  const detail = (event && event.detail) || {}
+  const text = String(detail.value != null ? detail.value : commentContent.value || '')
+  const cursor = typeof detail.cursor === 'number' ? detail.cursor : text.length
+  // 光标前最近的一个 @：后一个 @ 出现会覆盖前一个片段（连续 @ 人场景）
+  const before = text.slice(0, cursor)
+  const atIdx = before.lastIndexOf('@')
+  if (atIdx < 0) {
+    clearMentionState()
+    return
+  }
+  // @ 后到光标之间出现空白/逗号等分隔符视为片段结束，不再唤起
+  const fragment = before.slice(atIdx + 1)
+  if (/[\s，,。；;：:！!？?、]/.test(fragment)) {
+    clearMentionState()
+    return
+  }
+  // 同一位置的 @ 已被用户手动关闭（如正在输入含 @ 的普通文本），不再自动唤起
+  if (atIdx === mentionDismissedAt) {
+    return
+  }
+  mentionRangeStart = atIdx
+  mentionRangeEnd = cursor
+  mentionPopupVisible.value = true
+  const query = fragment.trim()
+  if (mentionQuery.value !== query) {
+    mentionQuery.value = query
+  }
+  scheduleMentionSearch(query)
+}
+
+/**
+ * 弹窗搜索框输入：按弹窗内的搜索词重新防抖搜索。
+ */
+function onMentionQueryInput() {
+  scheduleMentionSearch(String(mentionQuery.value || '').trim())
+}
+
+/**
+ * 关闭 @ 人选择弹窗（取消语义）：保留 textarea 中已输入的 @，
+ * 记录该位置避免继续输入时同一 @ 反复唤起；选中人员或重开评论弹层时复位。
+ */
+function cancelMentionPopup() {
+  mentionDismissedAt = mentionRangeStart
+  clearMentionState()
+}
+
+/**
+ * 点选 @ 候选：把「@ + 搜索片段」整段替换为「@姓名 」并关闭弹窗。
  * 服务端下发飞书前会按群成员缓存把 @姓名 解析为真实 at 标签（与 web 端同链路）。
+ * 替换按片段范围（@ 起点 → 触发时光标）裁剪，textarea 中不残留搜索词。
  * @param {object} member 命中的群成员（name/email）
  */
 function pickMention(member) {
   const name = String((member && member.name) || '').trim()
-  if (!name || mentionAtPosition < 0) {
+  if (!name || mentionRangeStart < 0) {
     clearMentionState()
     return
   }
   const text = String(commentContent.value || '')
-  commentContent.value = `${text.slice(0, mentionAtPosition)}@${name} ${text.slice(mentionAtPosition + 1)}`
+  const end = Math.min(mentionRangeEnd, text.length)
+  commentContent.value = `${text.slice(0, mentionRangeStart)}@${name} ${text.slice(end)}`
+  mentionDismissedAt = -1
   clearMentionState()
 }
 
@@ -2600,11 +2673,10 @@ function formatAiJson(value) {
 .popup-textarea.tall {
   min-height: 240rpx;
 }
-/* 评论 @ 人候选面板：紧贴输入框下方，命中条目点击插入 */
-.mention-panel {
-  margin-top: 12rpx;
-  max-height: 320rpx;
-  overflow-y: auto;
+/* 评论 @ 人选择弹窗：顶部搜索框 + 候选滚动列表，选中回填并关闭 */
+.mention-scroll {
+  margin-top: 16rpx;
+  max-height: 480rpx;
   border: 1rpx solid #ebeef5;
   border-radius: 8rpx;
   background-color: #fafafa;

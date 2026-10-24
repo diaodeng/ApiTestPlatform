@@ -46,6 +46,7 @@
 
 ### 系统配置与管理
 
+- [系统配置](global_config.md)——跨域/验证码/同时登录/IP归属地等全局开关可视化配置（热生效）。
 - [API Key 管理](apikey.md)——机器调用凭证的创建、授权与调用方式。
 - [凭证管理](credential_management.md)——业务凭证的录入、刷新与绑定。
 - [二次认证（2FA）](two_factor_auth.md)——登录二次认证配置。

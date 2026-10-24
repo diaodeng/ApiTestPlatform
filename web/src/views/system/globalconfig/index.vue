@@ -1,0 +1,153 @@
+<template>
+  <div class="app-container">
+    <el-alert
+      type="info"
+      :closable="false"
+      show-icon
+      title="全局系统配置保存后立即生效（跨域配置最长 30 秒内收敛）；各配置项在数据库未配置时回退服务端环境变量（.env），在此保存后会以数据库配置为准。"
+      style="margin-bottom: 16px"
+    />
+
+    <el-row :gutter="16">
+      <!-- 登录与账号 -->
+      <el-col :span="12">
+        <el-card shadow="never" header="登录与账号">
+          <el-form label-width="150px">
+            <el-form-item label="登录验证码">
+              <el-switch v-model="form.captchaEnabled" />
+              <div class="config-tip">开启后登录页展示图片验证码并校验（与 App 端登录共用）</div>
+            </el-form-item>
+            <el-form-item label="允许用户注册">
+              <el-switch v-model="form.registerUser" />
+              <div class="config-tip">开启后开放注册入口；注册默认部门/角色/岗位在「参数设置」维护</div>
+            </el-form-item>
+            <el-form-item label="允许账号同时登录">
+              <el-switch v-model="form.sameTimeLogin" />
+              <div class="config-tip">
+                开启：同一账号多端同时在线；关闭：同账号后登录挤掉先登录（切换后已登录的端可能需重新登录）
+              </div>
+            </el-form-item>
+            <el-form-item label="操作日志IP归属地">
+              <el-switch v-model="form.ipLocationQuery" />
+              <div class="config-tip">开启后操作/登录日志查询并记录 IP 归属地（关闭可加快操作落库）</div>
+            </el-form-item>
+          </el-form>
+        </el-card>
+      </el-col>
+
+      <!-- 跨域配置 -->
+      <el-col :span="12">
+        <el-card shadow="never" header="跨域配置（CORS）">
+          <el-form label-width="150px">
+            <el-form-item label="来源白名单">
+              <el-input
+                v-model="corsOriginsText"
+                type="textarea"
+                :rows="6"
+                placeholder="每行一个来源，如：&#10;http://localhost:5173&#10;https://qtr.example.com"
+              />
+              <div class="config-tip">允许跨域访问后端的前端来源（协议+域名+端口，精确匹配；每行一个，留空则仅环境变量口径生效）</div>
+            </el-form-item>
+            <el-form-item label="来源正则（可选）">
+              <el-input
+                v-model="form.corsOriginRegex"
+                placeholder="如：^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
+              />
+              <div class="config-tip">正则匹配的来源同样放行（需可编译，保存时校验；适合端口不固定的本机开发调试场景）</div>
+            </el-form-item>
+          </el-form>
+        </el-card>
+      </el-col>
+    </el-row>
+
+    <div style="margin-top: 16px">
+      <el-button type="primary" :loading="saving" v-hasPermi="['system:globalConfig:edit']" @click="handleSave">
+        保存配置
+      </el-button>
+      <el-button @click="getConfig">重置</el-button>
+    </div>
+  </div>
+</template>
+
+<script setup name="GlobalConfig">
+/**
+ * 全局系统配置页（系统管理-系统配置）。
+ * 维护跨域、验证码、同时登录、IP 归属地等全局开关：
+ * - 数据落 sys_config 表（键见 GlobalConfigKey：sys.global.* / sys.account.*），
+ *   保存后刷新 Redis 缓存，各读取点热生效（跨域中间件进程内 30 秒收敛）；
+ * - 读取返回的是「当前生效值」（数据库配置优先，未配置回退环境变量），
+ *   因此表单初值即当前实际行为，保存前无需区分来源。
+ */
+import { onMounted, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { getGlobalConfig, saveGlobalConfig } from '@/api/system/globalConfig'
+
+const loading = ref(false)
+const saving = ref(false)
+
+/** 表单数据（与后端 GlobalConfigModel camelCase 字段一致） */
+const form = ref({
+  captchaEnabled: true,
+  registerUser: false,
+  sameTimeLogin: true,
+  ipLocationQuery: true,
+  corsOriginRegex: ''
+})
+
+/** 来源白名单编辑态（textarea 每行一个） */
+const corsOriginsText = ref('')
+
+/** 拉取当前生效配置并回填表单 */
+async function getConfig() {
+  loading.value = true
+  try {
+    const res = await getGlobalConfig()
+    const data = res.data || {}
+    form.value.captchaEnabled = !!data.captchaEnabled
+    form.value.registerUser = !!data.registerUser
+    form.value.sameTimeLogin = !!data.sameTimeLogin
+    form.value.ipLocationQuery = !!data.ipLocationQuery
+    form.value.corsOriginRegex = data.corsOriginRegex || ''
+    corsOriginsText.value = Array.isArray(data.corsOrigins) ? data.corsOrigins.join('\n') : ''
+  } finally {
+    loading.value = false
+  }
+}
+
+/** 保存：来源白名单按行拆分去空行，空字符串字段不提交（保持后端不修改该项语义） */
+async function handleSave() {
+  saving.value = true
+  try {
+    const corsOrigins = corsOriginsText.value
+      .split('\n')
+      .map((item) => item.trim())
+      .filter((item) => item)
+    await saveGlobalConfig({
+      captchaEnabled: form.value.captchaEnabled,
+      registerUser: form.value.registerUser,
+      sameTimeLogin: form.value.sameTimeLogin,
+      ipLocationQuery: form.value.ipLocationQuery,
+      corsOrigins,
+      corsOriginRegex: form.value.corsOriginRegex
+    })
+    ElMessage.success('保存成功')
+    await getConfig()
+  } finally {
+    saving.value = false
+  }
+}
+
+onMounted(() => {
+  getConfig()
+})
+</script>
+
+<style scoped>
+.config-tip {
+  width: 100%;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #909399;
+  margin-top: 4px;
+}
+</style>

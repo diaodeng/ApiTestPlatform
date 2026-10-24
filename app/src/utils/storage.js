@@ -173,12 +173,13 @@ const SCOPED_DEFAULT = 'default'
 let currentScopeId = ''
 
 /**
- * 由服务地址计算作用域标识。
+ * 由服务地址计算作用域标识（导出供 logger 等需要按服务隔离的模块复用，
+ * 保证各模块对"同一服务"的判定口径一致）。
  * 使用简单哈希而非原文，避免长地址直接做键名（也与凭证解耦：地址变更=新作用域）。
  * @param {string} url 服务地址
  * @returns {string} 作用域标识（djb2 哈希十六进制）
  */
-function scopeIdOf(url) {
+export function scopeIdOf(url) {
   const text = String(url || '').replace(/\/+$/, '')
   if (!text) return SCOPED_DEFAULT
   // djb2：轻量、跨端一致，仅用于区分作用域不涉及安全
