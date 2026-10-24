@@ -3364,3 +3364,11 @@ updated: 2026-10-20
 - 页面：app-log.vue 文件切换改服务切换（服务名（域名）标签）、统计改字符占用、清空语义=全部服务（确认弹窗明确）、loading/置灰与完成自动刷新保留。
 - 验证：build:h5 通过；旧标识符残留 grep 自查为零（plus.io 仅存于迁移函数/注释）；循环依赖自查无环（logger→storage→server-event）；语义走查确认清空/隔离/归属路径。真机回归项：清空毫秒级、清后列表即空、服务重名隔离、H5 落盘。
 - 文档：web/public/docs/mobile_app.md（运行日志章节）、updates/2026-10-24-app-log-clear-global-config.md（追加二）已同步。
+
+## [2026-10-24] FIX+FEATURE | 系统配置页回显空白修复 + B 类 5 键迁入（注册默认值/黑名单/初始密码）
+
+- 回显空白根因：ResponseUtil.success(model_content=...) 把 Pydantic 字段平铺到响应顶层（无 data 包裹），web 拦截器 Promise.resolve(res.data)、页面读 res.data.xxx 恒 null。修复：GET 改 success(data=result.model_dump(by_alias=True))。教训：本项目 ResponseUtil 的 model_content 语义是"顶层平铺"，结构化数据要用 data 传。
+- B 类 5 键迁入系统配置页（用户确认）：registerDefaultDeptId/RoleIds/PostIds、sys.login.blackIPList、sys.user.initPassword 加入 GlobalConfigKey/Model/GET 组装/保存 upsert/启动种子（此前仅在 apitest.sql 全量初始化落库，dev 运行库不补齐——"dev 库配置不全"的实例）；页面新增「注册与账号初始化」分组。读取方（注册流程/黑名单校验）本就走 Redis 缓存，保存后热生效。
+- 盘点发现：blackIPList 代码实际为逗号分隔精确匹配（SQL 备注的";分隔、*通配/网段"未实现，页面说明按实际口径）；sys.user.initPassword 后端无消费方（用户管理新增页 initPassword ref 恒 undefined，历史断链），配置值待接回后生效。
+- 验证：model_dump(by_alias) 序列化与回显实测（全新库回退种子口径/已保存值回显正确）；ruff 通过；import server 通过；前端语法与模板引用一致性通过。
+- 文档：web/public/docs/global_config.md（新增 5 项说明 + 注意事项 + 更新记录）、updates 同文件追加、wiki log 同步。

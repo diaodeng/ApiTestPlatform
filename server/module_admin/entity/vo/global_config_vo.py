@@ -15,6 +15,11 @@ class GlobalConfigKey:
 
     CAPTCHA_ENABLED = 'sys.account.captchaEnabled'
     REGISTER_USER = 'sys.account.registerUser'
+    REGISTER_DEFAULT_DEPT_ID = 'sys.account.registerDefaultDeptId'
+    REGISTER_DEFAULT_ROLE_IDS = 'sys.account.registerDefaultRoleIds'
+    REGISTER_DEFAULT_POST_IDS = 'sys.account.registerDefaultPostIds'
+    LOGIN_BLACK_IP_LIST = 'sys.login.blackIPList'
+    USER_INIT_PASSWORD = 'sys.user.initPassword'
     CORS_ORIGINS = 'sys.global.corsOrigins'
     CORS_ORIGIN_REGEX = 'sys.global.corsOriginRegex'
     SAME_TIME_LOGIN = 'sys.global.sameTimeLogin'
@@ -41,3 +46,8 @@ class GlobalConfigModel(BaseModel):
     ip_location_query: Optional[bool] = Field(default=None, description='操作日志 IP 归属地查询开关')
     cors_origins: Optional[list[str]] = Field(default=None, description='跨域来源白名单（http/https 列表）')
     cors_origin_regex: Optional[str] = Field(default=None, description='跨域来源正则（可选，空串表示不启用）')
+    register_default_dept_id: Optional[str] = Field(default=None, description='注册默认部门 ID（空=不设置）')
+    register_default_role_ids: Optional[str] = Field(default=None, description='注册默认角色 ID 列表（逗号分隔）')
+    register_default_post_ids: Optional[str] = Field(default=None, description='注册默认岗位 ID 列表（逗号分隔）')
+    login_black_ip_list: Optional[str] = Field(default=None, description='登录 IP 黑名单（逗号分隔，精确匹配）')
+    user_init_password: Optional[str] = Field(default=None, description='新建用户初始密码')

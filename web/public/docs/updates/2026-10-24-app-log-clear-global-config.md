@@ -110,3 +110,10 @@
 - 单服务日志上限约 20 万字符（约与旧 200KB 文件口径相近），更早日志被环形丢弃；
 - uni storage 总容量（App 端充足，H5 localStorage 约 5MB/站点）在服务数极多时仍需留意，一般几个服务 × 20 万字符远低于限额；
 - 旧 plus.io 目录清理为 fire-and-forget，个别真机若删除失败仅残留私有目录空间（不再被读取，不影响任何功能）。
+
+## 追加（同日晚）：回显空白修复 + B 类 5 键补齐
+
+- **回显空白根因**：后端 `ResponseUtil.success(model_content=...)` 把 Pydantic 字段**平铺到响应顶层**（`{code, msg, captchaEnabled, ...}`，无 data 包裹），而 web 端 request 拦截器 `Promise.resolve(res.data)`、页面读 `res.data.xxx` → data 恒 null。修复：GET 改 `ResponseUtil.success(data=result.model_dump(by_alias=True))`。
+- **B 类 5 键补齐**（用户确认迁移）：注册默认部门/角色/岗位（`sys.account.registerDefault*`）、登录 IP 黑名单（`sys.login.blackIPList`）、账号初始密码（`sys.user.initPassword`）纳入 GlobalConfigKey/Model/GET/保存/启动种子——此前这 5 键仅在 apitest.sql 全量初始化落库、dev 等运行库不补齐，正是"dev 库配置不全"的实例。页面新增「注册与账号初始化」分组。
+- **盘点结论**（写回代码注释与文档）：blackIPList 代码实际口径是**逗号分隔精确匹配**（SQL 备注的";分隔、通配/网段"未实现，页面说明按实际实现）；`sys.user.initPassword` 后端**无消费方**（用户管理新增页 initPassword ref 恒 undefined，历史断链），配置值待链路接回后生效。
+- 验证：model_dump(by_alias) 序列化与回显值实测（全新库回退种子 / 已保存值回显）；ruff 通过；import server 通过；前端语法与模板引用一致性检查通过。

@@ -60,6 +60,41 @@
       </el-col>
     </el-row>
 
+    <el-row :gutter="16" style="margin-top: 16px">
+      <!-- 注册与账号初始化 -->
+      <el-col :span="12">
+        <el-card shadow="never" header="注册与账号初始化">
+          <el-form label-width="150px">
+            <el-form-item label="注册默认部门ID">
+              <el-input v-model="form.registerDefaultDeptId" placeholder="留空则不设置，示例：103" clearable />
+              <div class="config-tip">新用户自助注册时自动归入的部门 ID（平台「部门管理」中的 ID 数值）</div>
+            </el-form-item>
+            <el-form-item label="注册默认角色ID列表">
+              <el-input v-model="form.registerDefaultRoleIds" placeholder="留空则不设置，示例：2,3" clearable />
+              <div class="config-tip">注册用户自动绑定的角色 ID，多个用英文逗号分隔</div>
+            </el-form-item>
+            <el-form-item label="注册默认岗位ID列表">
+              <el-input v-model="form.registerDefaultPostIds" placeholder="留空则不设置，示例：1,4" clearable />
+              <div class="config-tip">注册用户自动绑定的岗位 ID，多个用英文逗号分隔</div>
+            </el-form-item>
+            <el-form-item label="登录IP黑名单">
+              <el-input
+                v-model="form.loginBlackIpList"
+                type="textarea"
+                :rows="3"
+                placeholder="多个 IP 用英文逗号分隔，留空表示不限制"
+              />
+              <div class="config-tip">命中黑名单的 IP 禁止登录（按 X-Forwarded-For 精确匹配，英文逗号分隔）</div>
+            </el-form-item>
+            <el-form-item label="账号初始密码">
+              <el-input v-model="form.userInitPassword" placeholder="新建用户的初始密码" clearable show-password />
+              <div class="config-tip">管理员新建用户时的默认密码（当前用户管理新增页未自动带出，需手动填写的场景请留意）</div>
+            </el-form-item>
+          </el-form>
+        </el-card>
+      </el-col>
+    </el-row>
+
     <div style="margin-top: 16px">
       <el-button type="primary" :loading="saving" v-hasPermi="['system:globalConfig:edit']" @click="handleSave">
         保存配置
@@ -91,7 +126,12 @@ const form = ref({
   registerUser: false,
   sameTimeLogin: true,
   ipLocationQuery: true,
-  corsOriginRegex: ''
+  corsOriginRegex: '',
+  registerDefaultDeptId: '',
+  registerDefaultRoleIds: '',
+  registerDefaultPostIds: '',
+  loginBlackIpList: '',
+  userInitPassword: ''
 })
 
 /** 来源白名单编辑态（textarea 每行一个） */
@@ -108,6 +148,11 @@ async function getConfig() {
     form.value.sameTimeLogin = !!data.sameTimeLogin
     form.value.ipLocationQuery = !!data.ipLocationQuery
     form.value.corsOriginRegex = data.corsOriginRegex || ''
+    form.value.registerDefaultDeptId = data.registerDefaultDeptId ?? ''
+    form.value.registerDefaultRoleIds = data.registerDefaultRoleIds ?? ''
+    form.value.registerDefaultPostIds = data.registerDefaultPostIds ?? ''
+    form.value.loginBlackIpList = data.loginBlackIpList ?? ''
+    form.value.userInitPassword = data.userInitPassword ?? ''
     corsOriginsText.value = Array.isArray(data.corsOrigins) ? data.corsOrigins.join('\n') : ''
   } finally {
     loading.value = false
@@ -128,7 +173,12 @@ async function handleSave() {
       sameTimeLogin: form.value.sameTimeLogin,
       ipLocationQuery: form.value.ipLocationQuery,
       corsOrigins,
-      corsOriginRegex: form.value.corsOriginRegex
+      corsOriginRegex: form.value.corsOriginRegex,
+      registerDefaultDeptId: form.value.registerDefaultDeptId ?? '',
+      registerDefaultRoleIds: form.value.registerDefaultRoleIds ?? '',
+      registerDefaultPostIds: form.value.registerDefaultPostIds ?? '',
+      loginBlackIpList: form.value.loginBlackIpList ?? '',
+      userInitPassword: form.value.userInitPassword ?? ''
     })
     ElMessage.success('保存成功')
     await getConfig()

@@ -95,6 +95,13 @@ class GlobalConfigService:
         register_raw, _ = await cls._resolve_value(redis, GlobalConfigKey.REGISTER_USER, 'false')
         cors_regex, _ = await cls._resolve_value(redis, GlobalConfigKey.CORS_ORIGIN_REGEX, AppConfig.app_origin_regex)
 
+        # 注册默认值与黑名单/初始密码：无 env 对应项，未配置回退种子口径（空/'123456'）
+        register_dept_raw, _ = await cls._resolve_value(redis, GlobalConfigKey.REGISTER_DEFAULT_DEPT_ID, '')
+        register_roles_raw, _ = await cls._resolve_value(redis, GlobalConfigKey.REGISTER_DEFAULT_ROLE_IDS, '')
+        register_posts_raw, _ = await cls._resolve_value(redis, GlobalConfigKey.REGISTER_DEFAULT_POST_IDS, '')
+        black_ip_raw, _ = await cls._resolve_value(redis, GlobalConfigKey.LOGIN_BLACK_IP_LIST, '')
+        init_password_raw, _ = await cls._resolve_value(redis, GlobalConfigKey.USER_INIT_PASSWORD, '123456')
+
         return GlobalConfigModel(
             captchaEnabled=cls._parse_bool(captcha_raw, True),
             registerUser=cls._parse_bool(register_raw, False),
@@ -102,6 +109,11 @@ class GlobalConfigService:
             ipLocationQuery=cls._parse_bool(ip_location_raw, True),
             corsOrigins=cors_origins,
             corsOriginRegex=cors_regex,
+            registerDefaultDeptId=register_dept_raw,
+            registerDefaultRoleIds=register_roles_raw,
+            registerDefaultPostIds=register_posts_raw,
+            loginBlackIpList=black_ip_raw,
+            userInitPassword=init_password_raw,
         )
 
     # ===== 启动种子（幂等补齐，无需手动执行 SQL） =====
@@ -140,6 +152,38 @@ class GlobalConfigService:
                 '全局系统配置-操作日志IP归属地查询',
                 'true' if AppConfig.app_ip_location_query else 'false',
                 '操作/登录日志是否查询并记录 IP 归属地；系统配置页可视化维护',
+            ),
+            # 以下 5 键仅在 apitest.sql 全量初始化时落库，此前 dev 库启动不补齐；
+            # 纳入启动种子后保证全新库也有默认行（注册默认值/黑名单空串、初始密码 123456）
+            (
+                GlobalConfigKey.REGISTER_DEFAULT_DEPT_ID,
+                '账号自助-注册默认部门ID',
+                '',
+                '注册时默认部门ID，留空则不设置，示例：103',
+            ),
+            (
+                GlobalConfigKey.REGISTER_DEFAULT_ROLE_IDS,
+                '账号自助-注册默认角色ID列表',
+                '',
+                '注册时默认角色ID列表，逗号分隔，留空则不设置，示例：2,3',
+            ),
+            (
+                GlobalConfigKey.REGISTER_DEFAULT_POST_IDS,
+                '账号自助-注册默认岗位ID列表',
+                '',
+                '注册时默认岗位ID列表，逗号分隔，留空则不设置，示例：1,4',
+            ),
+            (
+                GlobalConfigKey.LOGIN_BLACK_IP_LIST,
+                '用户登录-黑名单列表',
+                '',
+                '登录 IP 黑名单，逗号分隔，精确匹配 X-Forwarded-For（代码实际口径）',
+            ),
+            (
+                GlobalConfigKey.USER_INIT_PASSWORD,
+                '用户管理-账号初始密码',
+                '123456',
+                '新建用户的初始密码',
             ),
         ]
         now = datetime.now()
@@ -286,6 +330,31 @@ class GlobalConfigService:
                 await cls._upsert_config(
                     query_db, GlobalConfigKey.CORS_ORIGIN_REGEX, '全局系统配置-跨域来源正则',
                     str(page_object.cors_origin_regex or '').strip(), update_by,
+                )
+            if page_object.register_default_dept_id is not None:
+                await cls._upsert_config(
+                    query_db, GlobalConfigKey.REGISTER_DEFAULT_DEPT_ID, '账号自助-注册默认部门ID',
+                    str(page_object.register_default_dept_id or '').strip(), update_by,
+                )
+            if page_object.register_default_role_ids is not None:
+                await cls._upsert_config(
+                    query_db, GlobalConfigKey.REGISTER_DEFAULT_ROLE_IDS, '账号自助-注册默认角色ID列表',
+                    str(page_object.register_default_role_ids or '').strip(), update_by,
+                )
+            if page_object.register_default_post_ids is not None:
+                await cls._upsert_config(
+                    query_db, GlobalConfigKey.REGISTER_DEFAULT_POST_IDS, '账号自助-注册默认岗位ID列表',
+                    str(page_object.register_default_post_ids or '').strip(), update_by,
+                )
+            if page_object.login_black_ip_list is not None:
+                await cls._upsert_config(
+                    query_db, GlobalConfigKey.LOGIN_BLACK_IP_LIST, '用户登录-黑名单列表',
+                    str(page_object.login_black_ip_list or '').strip(), update_by,
+                )
+            if page_object.user_init_password is not None:
+                await cls._upsert_config(
+                    query_db, GlobalConfigKey.USER_INIT_PASSWORD, '用户管理-账号初始密码',
+                    str(page_object.user_init_password or ''), update_by,
                 )
             await query_db.commit()
             # 全量刷新 sys_config 缓存：与参数管理页编辑后的刷新方式一致

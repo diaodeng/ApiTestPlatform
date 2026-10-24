@@ -26,7 +26,9 @@ async def get_global_config(request: Request):
         redis: Redis = request.app.state.redis
         result = await GlobalConfigService.get_global_config_services(redis)
         logger.info('全局系统配置获取成功')
-        return ResponseUtil.success(model_content=result)
+        # 注意：ResponseUtil.success(model_content=...) 会把字段平铺到响应顶层（无 data 包裹），
+        # 前端统一从 res.data 读取，这里必须显式用 data 传 camelCase dict，否则页面回显为空
+        return ResponseUtil.success(data=result.model_dump(by_alias=True))
     except Exception as e:
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))
