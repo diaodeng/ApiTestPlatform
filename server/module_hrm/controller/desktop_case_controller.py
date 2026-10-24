@@ -16,11 +16,11 @@ from module_hrm.entity.do.desktop_case_do import HrmDesktopCase
 from module_hrm.entity.vo.desktop_case_vo import (
     AddDesktopCaseModel,
     DesktopCaseDetailModel,
-    DesktopComparePipelineModel,
-    DesktopImageStorageConfigModel,
     DesktopCasePageQueryModel,
     DesktopCaseRunRecordPageQueryModel,
     DesktopCaseRunRequestModel,
+    DesktopComparePipelineModel,
+    DesktopImageStorageConfigModel,
     DesktopRecordingApplyRequestModel,
     DesktopRecordingEventUpdateRequestModel,
     DesktopRecordingReplayRequestModel,
@@ -114,26 +114,6 @@ async def get_desktop_case_list(
 
 
 @desktopCaseController.get(
-    "/{desktop_case_id}",
-    response_model=DesktopCaseDetailModel,
-    dependencies=[Depends(CheckUserInterfaceAuth(["hrm:desktopCase:detail", "hrm:desktopCase:edit"], False))],
-)
-async def get_desktop_case_detail(
-    request: Request,
-    desktop_case_id: int,
-    query_db: Session = Depends(get_db),
-):
-    try:
-        detail = DesktopCaseService.desktop_case_detail_services(query_db, desktop_case_id)
-        if detail is None:
-            return ResponseUtil.failure(msg="桌面用例不存在")
-        return ResponseUtil.success(data=detail.model_dump(mode="json", by_alias=True))
-    except Exception as exc:
-        logger.exception(exc)
-        return ResponseUtil.error(msg=str(exc))
-
-
-@desktopCaseController.get(
     "/storage-config",
     dependencies=[Depends(CheckUserInterfaceAuth("hrm:desktopCase:config"))],
 )
@@ -212,6 +192,32 @@ async def save_desktop_compare_config(
         if result.is_success:
             return ResponseUtil.success(msg=result.message)
         return ResponseUtil.failure(msg=result.message)
+    except Exception as exc:
+        logger.exception(exc)
+        return ResponseUtil.error(msg=str(exc))
+
+
+@desktopCaseController.get(
+    "/{desktop_case_id}",
+    response_model=DesktopCaseDetailModel,
+    dependencies=[Depends(CheckUserInterfaceAuth(["hrm:desktopCase:detail", "hrm:desktopCase:edit"], False))],
+)
+async def get_desktop_case_detail(
+    request: Request,
+    desktop_case_id: int,
+    query_db: Session = Depends(get_db),
+):
+    """
+    桌面用例详情（路径参数路由）。
+    注意：必须注册在 /storage-config、/compare-config 等静态单段路径之后——
+    FastAPI 按注册顺序匹配，若本路由在前，/xxx-config 会被 {desktop_case_id}
+    捕获并因 int 解析失败报「参数或数据异常: desktop_case_id」。
+    """
+    try:
+        detail = DesktopCaseService.desktop_case_detail_services(query_db, desktop_case_id)
+        if detail is None:
+            return ResponseUtil.failure(msg="桌面用例不存在")
+        return ResponseUtil.success(data=detail.model_dump(mode="json", by_alias=True))
     except Exception as exc:
         logger.exception(exc)
         return ResponseUtil.error(msg=str(exc))
