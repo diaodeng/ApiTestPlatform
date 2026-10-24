@@ -117,7 +117,7 @@ function showDocs() {
 
 <template>
   <div>
-    <svg-icon icon-class="question" @click="showDocs"/>
+    <svg-icon icon-class="el-icon-question-filled" @click="showDocs"/>
     <el-dialog v-model="dialogShow">
       <div ref="markdownContainer" v-html="markdownContent"></div>
       <!--      <div v-html="markdownContent"></div>-->

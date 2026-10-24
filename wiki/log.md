@@ -11,8 +11,9 @@ updated: 2026-10-24
 ## [2026-10-24] FEAT | 菜单图标全量迁移 Element Plus（双轨渲染，修复 9 个菜单图标空白）
 - 根因：侧边栏只认本地 86 个雪碧图图标，perms.py 里 9 个菜单配了 Element Plus 命名风格的图标名（cpu/document/setting/settings/calendar/terminal/document-copy）导致引用落空空白。
 - 方案：SvgIcon 双轨渲染（`el-icon-` 前缀走 EP 图标组件、其余维持雪碧图），新增 SvgIcon/elementIcons.js 映射模块；IconSelect 改双 Tab（EP 全集默认 + 本地兼容）；73 个 M/C 菜单 icon 全量替换为合法 `el-icon-*` 名，重启由权限同步自动落库。TopNav/菜单管理前缀预览共用 SvgIcon 自动生效。
+- 第二轮：全库排查页面固定图标，14 个文件统一切 EP（顶栏 Navbar/Screenfull/SizeSelect/HeaderSearch、Hamburger 内联 SVG 改 Fold/Expand、登录/注册/2FA/个人中心输入框与资料卡、qtr-docs），顺带修复 2 处死代码写法（prefix-icon 字符串传参、遗留 i 标签）；RuoYi/Git、RuoYi/Doc 为无引用死组件未动。迁移后静态雪碧图引用仅剩 IconSelect 本地兼容 Tab 与菜单动态值兜底。
 - 教训：ast 的 col_offset 是 UTF-8 字节偏移而非字符偏移，含中文的一行式调用按字符偏移做文本手术会损坏字面量（3 文件曾损坏已还原重做），AST 批量替换必须在字节流上进行。
-- 验证：8 个 perms.py 语法通过、diff 73 增 73 删、注册表 73 菜单图标 0 非法、ruff 零新增、vite build 生产构建通过。
+- 验证：8 个 perms.py 语法通过、diff 73 增 73 删、注册表 73 菜单图标 0 非法、ruff 零新增、vite build 生产构建两轮均通过。
 - 文档：设计 `features/menu-icon-element-plus.md`；用户说明 `web/public/docs/menu-icon.md`；更新记录 `2026-10-24-menu-icon-element-plus.md`。
 
 ## [2026-10-20] FIX | 查看密钥 AsyncSession.query 崩溃修复 + 全服务同族隐患 AST 扫描（11 处已修）

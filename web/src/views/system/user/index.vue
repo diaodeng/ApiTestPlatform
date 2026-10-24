@@ -8,7 +8,7 @@
             v-model="deptName"
             placeholder="请输入部门名称"
             clearable
-            prefix-icon="Search"
+            :prefix-icon="Search"
             style="margin-bottom: 20px"
           />
         </div>
@@ -437,6 +437,7 @@
 
 <script setup name="User">
   import { getToken } from '@/utils/auth';
+  import { Search } from '@element-plus/icons-vue';
   import { authUserCancel, authUserSelectAll } from '@/api/system/role';
   import {
     changeUserStatus,

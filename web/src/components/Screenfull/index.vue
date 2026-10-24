@@ -1,6 +1,6 @@
 <template>
   <div>
-    <svg-icon :icon-class="isFullscreen ? 'exit-fullscreen' : 'fullscreen'" @click="toggle" />
+    <svg-icon :icon-class="isFullscreen ? 'el-icon-scale-to-original' : 'el-icon-full-screen'" @click="toggle" />
   </div>
 </template>
 

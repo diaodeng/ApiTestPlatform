@@ -20,7 +20,7 @@
           @keyup.enter="handleVerify"
         >
           <template #prefix>
-            <svg-icon :icon-class="useRecovery ? 'key' : 'password'"/>
+            <svg-icon :icon-class="useRecovery ? 'el-icon-key' : 'el-icon-lock'"/>
           </template>
         </el-input>
       </el-form-item>

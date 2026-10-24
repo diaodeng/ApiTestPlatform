@@ -58,6 +58,27 @@ EP 无 `settings/terminal/tree` 等名字，一律用语义最近的有效名替
 - perms.py 8 文件 ruff 与改动前完全一致（7 个存量 E501），零新增；
 - 前端 `vite build` 生产构建通过（环境无法联网安装存量缺失依赖 sql-formatter，验证时临时 external，未改动项目配置）。
 
+## 第二轮：页面固定图标统一（同日追加）
+
+全库排查发现除菜单外还有约 20 处静态本地图标与 3 类非 EP 写法，已全部统一：
+
+| 位置 | 迁移前 | 迁移后 |
+|---|---|---|
+| `Navbar.vue` 顶栏帮助 | 雪碧图 question | `el-icon-question-filled` |
+| `Screenfull` 全屏切换 | fullscreen / exit-fullscreen | `el-icon-full-screen` / `el-icon-scale-to-original` |
+| `SizeSelect` 布局大小 | 雪碧图 size | `el-icon-operation` |
+| `HeaderSearch` 全局搜索 | 雪碧图 search | `el-icon-search` |
+| `Hamburger` 侧边栏折叠 | 自定义内联 SVG（含 180° 旋转样式） | `<el-icon>` + Fold/Expand 按状态切换，删除旋转样式 |
+| `login.vue` / `register.vue` / `verify2fa.vue` 输入框前缀 | user / password / validCode / key | `el-icon-user` / `el-icon-lock` / `el-icon-key` |
+| `profile/index.vue` 资料卡 7 处 | user / phone / email / tree / peoples / date | `el-icon-user` / `el-icon-iphone` / `el-icon-message` / `el-icon-office-building` / `el-icon-avatar` / `el-icon-calendar` |
+| `qtr-docs.vue` 帮助入口 | 雪碧图 question | `el-icon-question-filled` |
+| `system/user/index.vue` 搜索框 | `prefix-icon="Search"` 字符串传参（EP2 下不渲染，死代码） | `:prefix-icon="Search"` 组件传参 + 显式 import |
+| `tool/gen/genInfoForm.vue` 下拉箭头 | `<i class="el-icon-arrow-down">` 遗留标签（不渲染，死代码） | `<el-icon><arrow-down /></el-icon>` + import |
+
+排查结论：`components/RuoYi/Git`、`components/RuoYi/Doc` 为无引用死组件（Git 仅在 Navbar 注释中出现），其内部残留的 `github`/`question` 雪碧图引用未改动，建议后续清理死组件时一并删除。迁移后全库静态 `icon-class` 引用仅剩：IconSelect 本地兼容 Tab（动态 `item`）、菜单数据的动态值（`meta.icon`/`form.icon`/`scope.row.icon`，双轨渲染兜底），以及上述两个死组件。
+
+页面固定图标的迁移方式：简单属性替换统一走 `svg-icon` + `el-icon-*` 前缀名（保持既有 hover/尺寸样式零调整）；需要按状态切换或修复死代码的位置直接使用 `<el-icon><组件 /></el-icon>` + 显式 import。
+
 ## 关联文档
 
 - 用户说明：`web/public/docs/menu-icon.md`

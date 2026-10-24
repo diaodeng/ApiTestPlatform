@@ -15,7 +15,7 @@
             :style="{background: 'transparent'}"
         >
           <template #prefix>
-            <svg-icon icon-class="user" class="el-input__icon input-icon"/>
+            <svg-icon icon-class="el-icon-user" class="el-input__icon input-icon"/>
           </template>
         </el-input>
       </el-form-item>
@@ -29,7 +29,7 @@
             @keyup.enter="handleLogin"
         >
           <template #prefix>
-            <svg-icon icon-class="password" class="el-input__icon input-icon"/>
+            <svg-icon icon-class="el-icon-lock" class="el-input__icon input-icon"/>
           </template>
         </el-input>
       </el-form-item>
@@ -43,7 +43,7 @@
             @keyup.enter="handleLogin"
         >
           <template #prefix>
-            <svg-icon icon-class="validCode" class="el-input__icon input-icon"/>
+            <svg-icon icon-class="el-icon-key" class="el-input__icon input-icon"/>
           </template>
         </el-input>
         <div class="login-code">
