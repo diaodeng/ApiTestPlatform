@@ -16,6 +16,7 @@ from module_hrm.entity.do.desktop_case_do import HrmDesktopCase
 from module_hrm.entity.vo.desktop_case_vo import (
     AddDesktopCaseModel,
     DesktopCaseDetailModel,
+    DesktopComparePipelineModel,
     DesktopImageStorageConfigModel,
     DesktopCasePageQueryModel,
     DesktopCaseRunRecordPageQueryModel,
@@ -134,7 +135,7 @@ async def get_desktop_case_detail(
 
 @desktopCaseController.get(
     "/storage-config",
-    dependencies=[Depends(CheckUserInterfaceAuth(["hrm:desktopCase:detail", "hrm:desktopCase:edit"], False))],
+    dependencies=[Depends(CheckUserInterfaceAuth("hrm:desktopCase:config"))],
 )
 async def get_desktop_image_storage_config(
     request: Request,
@@ -150,7 +151,7 @@ async def get_desktop_image_storage_config(
 
 @desktopCaseController.post(
     "/storage-config",
-    dependencies=[Depends(CheckUserInterfaceAuth("hrm:desktopCase:edit"))],
+    dependencies=[Depends(CheckUserInterfaceAuth("hrm:desktopCase:config"))],
 )
 @log_decorator(title="桌面截图存储配置", business_type=2)
 async def save_desktop_image_storage_config(
@@ -163,6 +164,49 @@ async def save_desktop_image_storage_config(
         result = DesktopCaseService.save_image_storage_config_services(
             query_db,
             storage_config,
+            user_name=current_user.user.user_name,
+        )
+        if result.is_success:
+            return ResponseUtil.success(msg=result.message)
+        return ResponseUtil.failure(msg=result.message)
+    except Exception as exc:
+        logger.exception(exc)
+        return ResponseUtil.error(msg=str(exc))
+
+
+@desktopCaseController.get(
+    "/compare-config",
+    dependencies=[Depends(CheckUserInterfaceAuth("hrm:desktopCase:config"))],
+)
+async def get_desktop_compare_config(
+    request: Request,
+    query_db: Session = Depends(get_db),
+):
+    """读取图像比对默认管线配置（「桌面设置-比对配置」Tab）。"""
+    try:
+        detail = DesktopCaseService.get_compare_config_services(query_db)
+        return ResponseUtil.success(data=detail.model_dump(mode="json", by_alias=True))
+    except Exception as exc:
+        logger.exception(exc)
+        return ResponseUtil.error(msg=str(exc))
+
+
+@desktopCaseController.put(
+    "/compare-config",
+    dependencies=[Depends(CheckUserInterfaceAuth("hrm:desktopCase:config"))],
+)
+@log_decorator(title="桌面比对配置", business_type=2)
+async def save_desktop_compare_config(
+    request: Request,
+    compare_config: DesktopComparePipelineModel,
+    query_db: Session = Depends(get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """保存图像比对默认管线配置（按键 upsert sys_config，执行/步骤级可覆盖）。"""
+    try:
+        result = DesktopCaseService.save_compare_config_services(
+            query_db,
+            compare_config,
             user_name=current_user.user.user_name,
         )
         if result.is_success:

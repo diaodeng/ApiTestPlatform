@@ -277,6 +277,14 @@ MENU_DEFS: tuple[MenuConfig, ...] = (
         1,
         remark="标记工单不参与统计、恢复参与统计和重算历史快照",
     ),
+    F(
+        "ticket.statistics.time_config",
+        "统计时间口径设置",
+        "ticket.statistics",
+        "ticket:statistics:timeConfig",
+        2,
+        remark="维护工单统计页默认时间范围与周趋势分桶口径（统计页「时间口径」弹窗）",
+    ),
     C(
         "ticket.ai.test",
         "轻量AI测试",

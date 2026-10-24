@@ -1145,11 +1145,20 @@ export function listTicketModuleOptions(query) {
   });
 }
 
-// 查询工单统计
+// 查询工单统计默认时间口径（统计页初始化用）
 export function getTicketStatisticsTimeConfig() {
   return request({
     url: '/ticket/statistics/time-config',
     method: 'get',
+  });
+}
+
+// 保存工单统计默认时间口径（「时间口径」弹窗，需 ticket:statistics:timeConfig 权限）
+export function saveTicketStatisticsTimeConfig(data) {
+  return request({
+    url: '/ticket/statistics/time-config',
+    method: 'put',
+    data,
   });
 }
 

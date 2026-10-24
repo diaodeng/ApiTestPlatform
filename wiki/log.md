@@ -3379,3 +3379,12 @@ updated: 2026-10-24
 - 盘点发现：blackIPList 代码实际为逗号分隔精确匹配（SQL 备注的";分隔、*通配/网段"未实现，页面说明按实际口径）；sys.user.initPassword 后端无消费方（用户管理新增页 initPassword ref 恒 undefined，历史断链），配置值待接回后生效。
 - 验证：model_dump(by_alias) 序列化与回显实测（全新库回退种子口径/已保存值回显正确）；ruff 通过；import server 通过；前端语法与模板引用一致性通过。
 - 文档：web/public/docs/global_config.md（新增 5 项说明 + 注意事项 + 更新记录）、updates 同文件追加、wiki log 同步。
+
+## [2026-10-24] FEATURE | 桌面设置入口（存储+比对双 Tab）与统计时间口径可视化
+
+- 背景：hrm.desktop.compare.default（12 字段比对管线 JSON）只能参数页手编，记不住字段用途；ticket.statistics.time.config（统计默认时间口径）只有 GET 读取无保存入口。用户确认两键就近可视化：比对默认进桌面用例页、统计口径进统计页，均不进系统配置页、不建独立测试配置页。
+- 桌面：storage-config 与新 compare-config（GET/PUT，service get/save_compare_config_services 对齐 storage 模式）统一新权限 hrm:desktopCase:config（独立于用例编辑），工具栏「截图存储」升级「桌面设置」弹窗双 Tab（截图存储原内容 + 比对配置 12 字段表单带 tooltip 与三层覆盖说明）；perms.py 注册。
+- 统计：PUT /ticket/statistics/time-config（新权限 ticket:statistics:timeConfig，TicketStatisticsTimeConfigModel 接口校验 + TicketStatisticsTimeUtil.save_config normalize 兜底 upsert，DAO 直查库保存即生效），统计页「时间口径」弹窗（模式联动 + 保存后重拉口径刷新统计）。
+- 验证：权限注册自检、camelCase 序列化、模型校验拦截与 normalize 兜底实测；ruff 零新增（stash 基线对比，注意行号偏移导致 comm 误报需按行内容复核）；import server 通过；前端 4 文件语法检查通过。
+- 遗留：动态键治理（browser.session/runtime.profile 迁独立表+过期）另行排期；桌面用例模块整体文档缺失。
+- 文档：web/public/docs/desktop_case_settings.md（新增）、ticket_statistics.md 3.2 节、home.md 导航、updates 同文件追加。

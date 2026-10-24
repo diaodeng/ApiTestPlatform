@@ -30,6 +30,23 @@ export function saveDesktopStorageConfig(data) {
   })
 }
 
+// 读取图像比对默认管线配置（「桌面设置-比对配置」Tab）
+export function getDesktopCompareConfig() {
+  return request({
+    url: '/hrm/desktop-case/compare-config',
+    method: 'get'
+  })
+}
+
+// 保存图像比对默认管线配置（按键 upsert sys_config，步骤/执行级 compareConfig 可覆盖）
+export function saveDesktopCompareConfig(data) {
+  return request({
+    url: '/hrm/desktop-case/compare-config',
+    method: 'put',
+    data
+  })
+}
+
 export function addDesktopCase(data) {
   return request({
     url: '/hrm/desktop-case',

@@ -1132,6 +1132,42 @@ class TicketSimilarityConfigModel(BaseModel):
     scene_triggers: dict[str, bool] = Field(default_factory=dict, description="不同业务场景的自动向量化开关")
 
 
+class TicketStatisticsTimeConfigModel(BaseModel):
+    """
+    工单统计默认时间口径模型（ticket.statistics.time.config 的接口契约）。
+
+    语义：决定统计页打开时的默认查询区间与周趋势分桶口径；
+    存储格式与既有键保持一致（camelCase JSON），字段约束与
+    TicketStatisticsTimeUtil.normalize_config 的白名单/范围对齐。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    default_range_mode: str = Field(
+        default="business_week",
+        description="默认时间范围模式：rolling_days=滚动天数 / business_week=业务周",
+    )
+    rolling_days: int = Field(
+        default=7, ge=1, le=366, description="滚动天数模式的窗口大小（1-366）"
+    )
+    business_week_start_weekday: int = Field(
+        default=4, ge=1, le=7, description="业务周起始星期（1-7 对应周一到周日）"
+    )
+    business_week_start_time: str = Field(
+        default="18:00:00",
+        pattern=r"^\d{2}:\d{2}:\d{2}$",
+        description="业务周起始时刻（HH:MM:SS）",
+    )
+    business_week_default_window: str = Field(
+        default="current",
+        description="业务周默认窗口：current=当前业务周 / previous_completed=上一完整业务周",
+    )
+    trend_week_bucket_mode: str = Field(
+        default="business_week",
+        description="周趋势分桶口径：calendar_week=日历周 / business_week=业务周",
+    )
+
+
 class WorkflowStatusModel(BaseModel):
     """
     工作流状态模型。

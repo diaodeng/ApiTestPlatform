@@ -117,3 +117,10 @@
 - **B 类 5 键补齐**（用户确认迁移）：注册默认部门/角色/岗位（`sys.account.registerDefault*`）、登录 IP 黑名单（`sys.login.blackIPList`）、账号初始密码（`sys.user.initPassword`）纳入 GlobalConfigKey/Model/GET/保存/启动种子——此前这 5 键仅在 apitest.sql 全量初始化落库、dev 等运行库不补齐，正是"dev 库配置不全"的实例。页面新增「注册与账号初始化」分组。
 - **盘点结论**（写回代码注释与文档）：blackIPList 代码实际口径是**逗号分隔精确匹配**（SQL 备注的";分隔、通配/网段"未实现，页面说明按实际实现）；`sys.user.initPassword` 后端**无消费方**（用户管理新增页 initPassword ref 恒 undefined，历史断链），配置值待链路接回后生效。
 - 验证：model_dump(by_alias) 序列化与回显值实测（全新库回退种子 / 已保存值回显）；ruff 通过；import server 通过；前端语法与模板引用一致性检查通过。
+
+## 追加（同日）：桌面设置入口（存储+比对双 Tab）与统计时间口径可视化
+
+- **桌面用例页**：工具栏「截图存储」按钮升级为「桌面设置」（新权限 `hrm:desktopCase:config`，独立于用例编辑权限，经 perms.py 注册启动自动同步）——弹窗内两个 Tab：「截图存储」（原内容）与「比对配置」（`hrm.desktop.compare.default` 的 12 字段表单：算法开关/判定阈值/预处理，各字段带用途说明，顶部说明三层覆盖关系）。后端新增 GET/PUT `/hrm/desktop-case/compare-config`（service 复用 `_default_compare_config` 读取与按键 upsert 保存，对齐 storage-config 模式）；storage-config 两接口权限从 detail|edit 改为 `hrm:desktopCase:config`。用户说明新增 `web/public/docs/desktop_case_settings.md`。
+- **工单统计页**：工具栏新增「时间口径」按钮（新权限 `ticket:statistics:timeConfig`）→ 弹窗维护 `ticket.statistics.time.config`（默认范围模式/滚动天数/业务周起始星期与时刻/默认窗口/周趋势分桶，联动显示）——该键此前只有 GET 读取、无保存入口。后端新增 PUT `/ticket/statistics/time-config`（模型 `TicketStatisticsTimeConfigModel` 接口层校验 + `TicketStatisticsTimeUtil.save_config` normalize 兜底 upsert；该键走 DAO 直查库不走 Redis 缓存，保存即生效），保存成功后自动重拉口径并按新口径刷新当前统计。用户说明更新 `web/public/docs/ticket_statistics.md` 3.2 节。
+- 验证：权限码注册自检（get_all_auth_perm_codes 含两新码）；比对配置 camelCase 12 字段与 JSON 序列化实测；口径模型校验（非法天数/时刻格式被接口层拦截）与 normalize 历史脏数据兜底实测；ruff 7 文件 18 错误经 stash 基线对比零新增；import server 加载通过；前端 4 文件语法与模板引用检查通过。
+- 遗留：动态键治理（browser.session 迁 Redis/独立表 + 滚动过期、runtime.profile 迁独立表）已确认在用、另行排期；桌面用例模块整体用户文档（用例管理/执行/录制）仍缺，本次仅补设置功能文档。

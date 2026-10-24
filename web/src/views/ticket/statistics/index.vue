@@ -132,6 +132,7 @@
         <el-button type="primary" icon="Search" @click="handleQuery">查询</el-button>
         <el-button icon="Refresh" @click="resetQuery">重置</el-button>
         <el-button icon="Setting" @click="blockConfigOpen = true">显示配置</el-button>
+        <el-button icon="Timer" @click="openTimeConfigDialog" v-hasPermi="['ticket:statistics:timeConfig']">时间口径</el-button>
       </el-form-item>
     </el-form>
 
@@ -358,6 +359,52 @@
       </template>
     </el-dialog>
 
+    <!-- 时间口径设置弹窗：维护统计页默认查询区间与周趋势分桶（保存后全员生效） -->
+    <el-dialog title="统计时间口径" v-model="timeConfigDialogOpen" width="620px" append-to-body destroy-on-close>
+      <el-form :model="timeConfigForm" label-width="130px">
+        <el-form-item label="默认时间范围">
+          <el-radio-group v-model="timeConfigForm.defaultRangeMode">
+            <el-radio value="business_week">业务周</el-radio>
+            <el-radio value="rolling_days">滚动天数</el-radio>
+          </el-radio-group>
+          <div class="config-tip">统计页打开时默认查询的时间范围模式</div>
+        </el-form-item>
+        <template v-if="timeConfigForm.defaultRangeMode === 'rolling_days'">
+          <el-form-item label="滚动天数">
+            <el-input-number v-model="timeConfigForm.rollingDays" :min="1" :max="366" controls-position="right" style="width: 180px" />
+            <div class="config-tip">默认查询最近 N 天（1-366）</div>
+          </el-form-item>
+        </template>
+        <template v-else>
+          <el-form-item label="业务周起始">
+            <el-select v-model="timeConfigForm.businessWeekStartWeekday" style="width: 120px">
+              <el-option v-for="(name, idx) in ['周一', '周二', '周三', '周四', '周五', '周六', '周日']" :key="idx + 1" :label="name" :value="idx + 1" />
+            </el-select>
+            <el-time-picker v-model="timeConfigForm.businessWeekStartTime" format="HH:mm:ss" value-format="HH:mm:ss" placeholder="18:00:00" style="width: 130px; margin-left: 8px" />
+          </el-form-item>
+          <el-form-item label="默认窗口">
+            <el-radio-group v-model="timeConfigForm.businessWeekDefaultWindow">
+              <el-radio value="current">当前业务周</el-radio>
+              <el-radio value="previous_completed">上一完整业务周</el-radio>
+            </el-radio-group>
+          </el-form-item>
+        </template>
+        <el-form-item label="周趋势分桶">
+          <el-radio-group v-model="timeConfigForm.trendWeekBucketMode">
+            <el-radio value="business_week">按业务周</el-radio>
+            <el-radio value="calendar_week">按日历周</el-radio>
+          </el-radio-group>
+          <div class="config-tip">趋势图每周一个数据点的分组口径；改为日历周会改变周聚合结果</div>
+        </el-form-item>
+        <el-alert type="info" :closable="false" show-icon
+          :title="`当前口径：${timeConfigRangeLabel || '未加载'}`" />
+      </el-form>
+      <template #footer>
+        <el-button @click="timeConfigDialogOpen = false">取消</el-button>
+        <el-button type="primary" :loading="timeConfigSaving" @click="saveTimeConfig">保存</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="excludedDialogOpen" title="已排除工单（不参与统计）" width="900px" append-to-body>
       <el-table v-loading="excludedLoading" :data="excludedRows" border max-height="480">
         <el-table-column label="工单编号" prop="ticketNo" width="190" show-overflow-tooltip />
@@ -382,6 +429,7 @@
 </template>
 
 <script setup name="TicketStatistics">
+  import { ElMessage } from 'element-plus';
   import {
     getTicketStatClassificationOptions,
     getTicketStatistics,
@@ -391,6 +439,7 @@
     getTicketWorkflow,
     listStatisticsExcludedTickets,
     listTicketModuleOptions,
+    saveTicketStatisticsTimeConfig,
     listTicketProjectOptions,
   } from '@/api/ticket/ticket';
   import { getOptionLabel, sourceOptions } from '../constants';
@@ -425,6 +474,10 @@
   const excludedQuery = ref({ pageNum: 1, pageSize: 20 });
   const timeConfigPayload = ref(null);
   const timeConfigRangeLabel = ref('');
+  // 时间口径设置弹窗状态（需 ticket:statistics:timeConfig 权限）
+  const timeConfigDialogOpen = ref(false);
+  const timeConfigSaving = ref(false);
+  const timeConfigForm = ref(createTimeConfigForm());
   const issueTypeOptions = ref([]);
   const workflowStatusOptions = ref([]);
   const rootCauseTypeOptions = ref([]);
@@ -952,6 +1005,43 @@
       });
   }
 
+  /** 时间口径表单初值（与后端 ticket.statistics.time.config 的 camelCase 字段一致） */
+  function createTimeConfigForm(source = {}) {
+    return {
+      defaultRangeMode: source?.defaultRangeMode || 'business_week',
+      rollingDays: source?.rollingDays ?? 7,
+      businessWeekStartWeekday: source?.businessWeekStartWeekday ?? 4,
+      businessWeekStartTime: source?.businessWeekStartTime || '18:00:00',
+      businessWeekDefaultWindow: source?.businessWeekDefaultWindow || 'current',
+      trendWeekBucketMode: source?.trendWeekBucketMode || 'business_week'
+    };
+  }
+
+  /** 打开时间口径弹窗：用当前生效配置回填表单 */
+  function openTimeConfigDialog() {
+    timeConfigForm.value = createTimeConfigForm(timeConfigPayload.value?.config || {});
+    timeConfigDialogOpen.value = true;
+  }
+
+  /**
+   * 保存时间口径：成功后重拉口径并按新口径重置默认区间、刷新统计数据
+   * （口径影响默认查询区间与周趋势分桶，全员生效）。
+   */
+  function saveTimeConfig() {
+    timeConfigSaving.value = true;
+    saveTicketStatisticsTimeConfig({ ...timeConfigForm.value })
+      .then(() => {
+        ElMessage.success('时间口径已保存');
+        timeConfigDialogOpen.value = false;
+        loadTimeConfig().finally(() => {
+          handleQuery();
+        });
+      })
+      .finally(() => {
+        timeConfigSaving.value = false;
+      });
+  }
+
   function applyDefaultTimeConfig() {
     const defaultRange = timeConfigPayload.value?.defaultRange || {};
     if (defaultRange.beginTime && defaultRange.endTime) {
@@ -1430,5 +1520,13 @@
     color: #303133;
     font-size: 28px;
     font-weight: 700;
+  }
+
+  .config-tip {
+    width: 100%;
+    font-size: 12px;
+    line-height: 1.5;
+    color: #909399;
+    margin-top: 4px;
   }
 </style>

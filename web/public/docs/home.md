@@ -13,6 +13,7 @@
 - [Hooks](hooks.md)——用例前后置钩子的编写方法。
 - [断言](assert.md)——接口断言规则配置。
 - [Web 用例](web_case_use.md)——Web UI 用例的录制与执行。
+- [桌面用例设置](desktop_case_settings.md)——桌面测试截图存储与图像比对默认管线配置。
 - [关于定时任务](about_jobs.md)——定时任务机制说明。
 - [关于转发](about_forward.md)——转发规则与变量使用。
 

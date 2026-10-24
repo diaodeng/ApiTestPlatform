@@ -440,6 +440,7 @@ MENU_DEFS: tuple[MenuConfig, ...] = (
     F("hrm.desktop_case.run", "桌面用例执行", "hrm.desktop_case", "hrm:desktopCase:run", 5),
     F("hrm.desktop_case.record", "桌面用例录制", "hrm.desktop_case", "hrm:desktopCase:record", 6),
     F("hrm.desktop_case.history", "桌面用例历史", "hrm.desktop_case", "hrm:desktopCase:history", 7),
+    F("hrm.desktop_case.config", "桌面用例设置", "hrm.desktop_case", "hrm:desktopCase:config", 8),
 )
 
 
