@@ -50,7 +50,7 @@ MENU_DEFS: tuple[MenuConfig, ...] = (
         perm="monitor:metrics_collector:list",
         path="metricsCollector",
         component="monitor/metrics/index",
-        icon="chart",
+        icon="el-icon-trend-charts",
         order=3,
         remark="资源指标采集服务的可视化配置与启停管理",
     ),

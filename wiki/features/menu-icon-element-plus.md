@@ -1,0 +1,64 @@
+---
+title: 菜单图标全量迁移 Element Plus
+type: feature
+source_type: code
+created: 2026-10-24
+updated: 2026-10-24
+---
+
+# 菜单图标全量迁移 Element Plus
+
+## 背景
+
+侧边栏/顶部导航的菜单图标此前只认本地 SVG 雪碧图（`web/src/assets/icons/svg/*.svg`，共 86 个，经 `vite-plugin-svg-icons` 注入），后端 `perms.py` 注册的图标名一旦不在其中（如 cpu、calendar、setting、terminal 等 Element Plus 命名风格的 7 个名字、9 个菜单），`<use xlink:href="#icon-xxx">` 引用落空，菜单图标空白。
+
+排查发现 `@element-plus/icons-vue@2.3.1` 早已是依赖且在 `main.js` 全量全局注册（`web/src/components/SvgIcon/svgicon.js`），站内已有 31 个 `.vue` 页面直接使用 EP 图标；而本地 86 个雪碧图图标本身是多来源杂凑（iconfont 导出、RuoYi 原版），粗细/网格并不统一。为彻底解决并统一风格，决策全量迁移：菜单图标统一切到 Element Plus 图标，本地图标库保留兼容（页面内部固定图标仍用）。
+
+## 双轨渲染机制
+
+菜单图标名约定两种前缀形态，由 `SvgIcon` 组件统一分流：
+
+- `el-icon-` + EP 图标 kebab-case 名（如 `el-icon-cpu`、`el-icon-document-copy`）：走 `<el-icon><component :is="组件对象"/></el-icon>` 渲染；
+- 其余名字：维持雪碧图 `<use xlink:href="#icon-xxx">` 渲染（兼容历史手工配置与本地图标）。
+
+核心文件：
+
+| 文件 | 职责 |
+|---|---|
+| `web/src/components/SvgIcon/elementIcons.js` | EP 图标 kebab ↔ 组件映射表（`elementIconMap`/`elementIconNames`）、前缀判断与解析函数，SvgIcon 与 IconSelect 共用 |
+| `web/src/components/SvgIcon/index.vue` | 双轨渲染分流；EP 未知名回退雪碧图分支 |
+| `web/src/components/IconSelect/index.vue` | 菜单管理图标选择器改双 Tab：Element Plus（默认，293 个全集、搜索过滤）/ 本地图标（兼容） |
+| `server/*/perms.py`（8 个文件） | 73 个 M/C 型菜单 icon 值全部替换为 `el-icon-*` |
+
+渲染链路注意：改 `SvgIcon` 组件本身而非 `SidebarItem`，因为 `TopNav` 顶部导航同样用 svg-icon 渲染菜单图标，改组件两处同时生效；菜单管理页图标输入框前缀预览也走 svg-icon，自动获得双轨能力。
+
+## 图标映射表（73 个菜单）
+
+- 系统监控：data-line / monitor(客户端日志) / cellphone(App日志) / coin(缓存监控) / box(缓存列表) / timer(定时任务) / trend-charts(资源采集服务) / user-filled(在线用户) / odometer(服务监控) / memo(服务端日志)
+- 系统管理：setting(目录) / user / avatar(角色) / menu / office-building(部门) / postcard(岗位) / collection(字典) / edit(参数设置) / cpu(AI Provider) / chat-dot-round(AI提示词) / operation(AI配置中心) / document-checked(AI执行审计) / lock(二次认证) / bell(公告) / key(API Key) / credit-card(统一凭证) / map-location(Host管理) / tools(系统配置) / document(日志管理目录) / tickets(Logger列表) / position(登录日志) / list(操作日志)
+- 门店配置：shop(目录) / set-up(配置任务) / folder-opened(资源管理) / document-copy(步骤片段)
+- 测试管理：management(目录) / suitcase / briefcase / edit-pen(DebugTalk) / folder(模块) / chat-line-round(通用提示词) / set-up(配置管理) / notebook(用例) / stopwatch(测试计划) / folder-checked(套件) / alarm-clock(执行计划) / pie-chart(报告) / home-filled(环境组) / house(环境) / mouse(Agent) / promotion(转发) / link(接口) / view(Web用例) / monitor(桌面用例) / notification(推送) / magnet(MOCK) / compass(工具) / grid(JSON工具) / scissor(对比工具)
+- 工单管理：tickets(目录) / document(工单列表) / download(日志拉取) / connection(AI仓库映射) / calendar(版本管理) / refresh(工单同步配置) / search(相似工单配置) / reading(知识库) / share(工作流) / data-analysis(工单统计) / magic-stick(轻量AI测试)
+- 大数据：histogram(目录) / zoom-in(查询)
+
+EP 无 `settings/terminal/tree` 等名字，一律用语义最近的有效名替代（全集 293 个经运行时导出自动生成 kebab 清单校验）。
+
+## 后端同步机制
+
+`server/common/permission/sync.py` 的 `sync_registered_menus` 启动时把 `perms.py` 的 icon 全量覆盖进 `sys_menu.icon`（`_sync_menu_fields`），因此改 `perms.py` 重启服务即生效，无需手工 SQL，也无数据残留。
+
+## 实施教训（重要）
+
+用 AST 脚本批量替换 73 处 icon 时踩坑：**CPython ast 的 `col_offset`/`end_col_offset` 是 UTF-8 字节偏移，不是解码后字符串的字符偏移**。菜单名含中文的一行式调用（如 `M("ticket.root", "工单管理", ...)`），按字符偏移替换会把起点右移 2×中文字数，损坏字符串字面量（5 个多行调用文件未受影响，3 个含一行式中文调用的文件损坏）。修复：替换必须在字节流上进行（按 `b"\n"` 切行计算行起始字节偏移，行号-1 + 字节列 = 全文偏移），并从后往前替换。该教训对所有"AST 定位 + 文本手术"类批量改造适用。
+
+## 验证
+
+- 8 个 perms.py 语法全量 ast.parse 通过；diff 精确 73 增 73 删；
+- 注册表重启模拟导入后 73 个 M/C 菜单 icon 全部命中 EP 有效名清单，0 非法；
+- perms.py 8 文件 ruff 与改动前完全一致（7 个存量 E501），零新增；
+- 前端 `vite build` 生产构建通过（环境无法联网安装存量缺失依赖 sql-formatter，验证时临时 external，未改动项目配置）。
+
+## 关联文档
+
+- 用户说明：`web/public/docs/menu-icon.md`
+- 更新记录：`web/public/docs/updates/2026-10-24-menu-icon-element-plus.md`

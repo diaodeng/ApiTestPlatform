@@ -4,27 +4,45 @@
       v-model="iconName"
       class="icon-search"
       clearable
-      placeholder="请输入图标名称"
-      @clear="filterIcons"
-      @input="filterIcons"
+      placeholder="请输入图标名称搜索"
     >
-      <template #suffix><i class="el-icon-search el-input__icon" /></template>
+      <template #suffix><el-icon class="el-input__icon"><search /></el-icon></template>
     </el-input>
-    <div class="icon-list">
-      <div class="list-container">
-        <div v-for="(item, index) in iconList" class="icon-item-wrapper" :key="index" @click="selectedIcon(item)">
-          <div :class="['icon-item', { active: activeIcon === item }]">
-            <svg-icon :icon-class="item" class-name="icon" style="height: 25px;width: 16px;"/>
-            <span>{{ item }}</span>
+    <!-- 双 Tab：Element Plus 图标为默认推荐源，本地图标保留兼容历史菜单 -->
+    <el-tabs v-model="activeTab" class="icon-tabs">
+      <el-tab-pane label="Element Plus" name="element">
+        <div class="icon-list">
+          <div class="list-container">
+            <div v-for="item in elementList" :key="'ep-' + item" class="icon-item-wrapper" @click="selectElementIcon(item)">
+              <div :class="['icon-item', { active: activeIcon === ELEMENT_ICON_PREFIX + item }]">
+                <el-icon class="icon" style="height: 25px;width: 16px;">
+                  <component :is="elementIconMap[item]" />
+                </el-icon>
+                <span>{{ ELEMENT_ICON_PREFIX + item }}</span>
+              </div>
+            </div>
           </div>
         </div>
-      </div>
-    </div>
+      </el-tab-pane>
+      <el-tab-pane label="本地图标" name="local">
+        <div class="icon-list">
+          <div class="list-container">
+            <div v-for="(item, index) in localList" :key="'local-' + index" class="icon-item-wrapper" @click="selectedIcon(item)">
+              <div :class="['icon-item', { active: activeIcon === item }]">
+                <svg-icon :icon-class="item" class-name="icon" style="height: 25px;width: 16px;"/>
+                <span>{{ item }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </el-tab-pane>
+    </el-tabs>
   </div>
 </template>
 
 <script setup>
 import icons from './requireIcons'
+import { elementIconMap, elementIconNames, ELEMENT_ICON_PREFIX } from '@/components/SvgIcon/elementIcons'
 
 const props = defineProps({
   activeIcon: {
@@ -32,25 +50,40 @@ const props = defineProps({
   }
 });
 
+// 当前激活的图标来源 Tab，默认展示 Element Plus 图标全集
+const activeTab = ref('element');
 const iconName = ref('');
-const iconList = ref(icons);
+
+// 搜索过滤：两个 Tab 共用同一个关键字，忽略大小写，列表由计算属性响应式过滤
+const elementList = computed(() => {
+  const keyword = iconName.value ? iconName.value.toLowerCase() : '';
+  if (!keyword) return elementIconNames;
+  return elementIconNames.filter(item => item.indexOf(keyword) !== -1);
+});
+
+const localList = computed(() => {
+  const keyword = iconName.value || '';
+  if (!keyword) return icons;
+  return icons.filter(item => item.indexOf(keyword) !== -1);
+});
+
 const emit = defineEmits(['selected']);
 
-function filterIcons() {
-  iconList.value = icons
-  if (iconName.value) {
-    iconList.value = icons.filter(item => item.indexOf(iconName.value) !== -1)
-  }
-}
-
+// 选中本地图标：直接回传原名（雪碧图渲染）
 function selectedIcon(name) {
-  emit('selected', name)
-  document.body.click()
+  emit('selected', name);
+  document.body.click();
 }
 
+// 选中 Element Plus 图标：回传 el-icon- 前缀全名（SvgIcon 按前缀分流渲染）
+function selectElementIcon(name) {
+  emit('selected', ELEMENT_ICON_PREFIX + name);
+  document.body.click();
+}
+
+// 对外暴露重置：清空搜索关键字（与原实现契约一致，由菜单管理弹窗打开时调用）
 function reset() {
-  iconName.value = ''
-  iconList.value = icons
+  iconName.value = '';
 }
 
 defineExpose({
@@ -65,6 +98,15 @@ defineExpose({
     .icon-search {
       position: relative;
       margin-bottom: 5px;
+    }
+    .icon-tabs {
+      :deep(.el-tabs__header) {
+        margin-bottom: 5px;
+      }
+      :deep(.el-tabs__nav-next),
+      :deep(.el-tabs__nav-prev) {
+        line-height: 32px;
+      }
     }
     .icon-list {
       height: 200px;
