@@ -120,6 +120,8 @@
     };
     return {
       char: '@',
+      // 任意字符前的 @ 都唤起联想（默认仅空白符前触发，"文字后紧跟@"不生效）；与 App 端行为一致
+      allowedPrefixes: null,
       items: async ({ query }) => {
         const keyword = String(query || '').trim();
         if (!keyword) return [];
