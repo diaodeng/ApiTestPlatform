@@ -21,6 +21,12 @@ M1/M2（`2026-10-25-ticket-comment-mention-segments.md`）交付后，评论的 
 
 **composer 替换**：`TicketDetailCommentsTab.vue` 移除 el-mention/图片条/粘贴拖拽处理（全部由编辑器接管），发布按钮禁用条件改由编辑器状态驱动（空内容/图片上传中）。
 
+## 实测修复（上线当日反馈）
+
+1. **web 无法输入评论（编辑器渲染崩溃）**：`CommentRichEditor.vue` 模板第 4 行误引用了父组件才有的 `editorState.imageCount`（组件内部应为本地 `imageCount` ref），渲染即抛 `Cannot read properties of undefined (reading 'imageCount')`，导致整个评论 Tab 渲染失败（编辑器/评论列表全空、页签切换失效）。已修正引用；本地浏览器复测编辑器挂载。
+2. **图文换行变一行**：M3 一版把列表展示图片渲染为与文字同行、飞书回帖图片也混排在文字行内，与"图文换行"预期不符（App 端块级交替为正确形态）。已统一为**图片块级独立成行**：编辑器图片节点改块级（插图即独立一行）、列表展示图片块级显示、飞书回帖图片恢复独立一行（回帖图片尺寸更大）；多维表格占位符位置不变。
+3. **登录按钮颜色**：登录按钮误用 `type="info"`（灰色，可点击但观感似禁用），改为 `type="primary"` 主题蓝。
+
 ## 验证
 
 - `pytest`：M1 测试同步更新（位置感知构建用例、"@zhang test" 用例、行内混排 post 用例）+ 全部回归共 **71 passed**；`ruff` 全过；

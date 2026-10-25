@@ -1,7 +1,7 @@
 <template>
   <div class="comment-rich-editor" :class="{ 'is-disabled': disabled }">
     <div v-if="!internal" class="editor-toolbar">
-      <button type="button" class="editor-tool-btn" :disabled="disabled || editorState.imageCount >= maxImages" @click="triggerFileSelect">
+      <button type="button" class="editor-tool-btn" :disabled="disabled || imageCount >= maxImages" @click="triggerFileSelect">
         <el-icon><Picture /></el-icon>
         添加图片
       </button>
@@ -49,11 +49,12 @@
 
   const showPlaceholder = computed(() => isEmpty.value && !props.disabled);
 
-  // ===== 自定义行内图片节点：携带飞书 imageKey 与本地预览地址，上传完成原位回填 =====
+  // ===== 自定义图片节点：块级、独立成行（与列表展示、飞书回帖的"图文换行"形态一致），
+  // 携带飞书 imageKey 与本地预览地址，上传完成原位回填 =====
   const CommentImage = Node.create({
     name: 'commentImage',
-    inline: true,
-    group: 'inline',
+    inline: false,
+    group: 'block',
     atom: true,
     draggable: true,
     addAttributes() {
@@ -220,32 +221,45 @@
     if (!editor.value) {
       return { segments, content, imageKeys, mentions, uploadingCount, textLength: 0, isEmpty: true };
     }
-    editor.value.state.doc.forEach((paragraph) => {
-      if (paragraph.type.name !== 'paragraph') return;
-      paragraph.forEach((inline) => {
-        if (inline.isText && inline.text) {
-          segments.push({ type: 'text', text: inline.text });
-          content += inline.text;
-        } else if (inline.type.name === 'mention') {
-          const name = String(inline.attrs.label || '');
-          const openId = String(inline.attrs.id || '');
-          if (!name || !openId) return;
-          segments.push({ type: 'mention', text: `@${name}`, name, openId });
-          content += `@${name}`;
-          mentions.push({ name, openId });
-        } else if (inline.type.name === 'commentImage') {
-          const key = String(inline.attrs.imageKey || '');
-          if (!key) {
-            uploadingCount += 1;
-            return;
-          }
+    editor.value.state.doc.forEach((node, offset, index) => {
+      if (node.type.name === 'commentImage') {
+        const key = String(node.attrs.imageKey || '');
+        if (!key) {
+          uploadingCount += 1;
+        } else {
           segments.push({ type: 'image', imageKey: key });
           content += '[图片]';
           imageKeys.push(key);
         }
-      });
-      segments.push({ type: 'text', text: '\n' });
-      content += '\n';
+      } else if (node.type.name === 'paragraph') {
+        node.forEach((inline) => {
+          if (inline.isText && inline.text) {
+            segments.push({ type: 'text', text: inline.text });
+            content += inline.text;
+          } else if (inline.type.name === 'mention') {
+            const name = String(inline.attrs.label || '');
+            const openId = String(inline.attrs.id || '');
+            if (!name || !openId) return;
+            segments.push({ type: 'mention', text: `@${name}`, name, openId });
+            content += `@${name}`;
+            mentions.push({ name, openId });
+          } else if (inline.type.name === 'commentImage') {
+            const key = String(inline.attrs.imageKey || '');
+            if (!key) {
+              uploadingCount += 1;
+              return;
+            }
+            segments.push({ type: 'image', imageKey: key });
+            content += '[图片]';
+            imageKeys.push(key);
+          }
+        });
+      }
+      // 块与块之间补换行（最后一块由下方去尾处理）
+      if (index < editor.value.state.doc.childCount - 1) {
+        segments.push({ type: 'text', text: '\n' });
+        content += '\n';
+      }
     });
     // 去掉末尾多余换行；空文本片段剔除
     while (segments.length && segments[segments.length - 1].text === '\n') {
@@ -548,11 +562,10 @@
   }
 
   .editor-content-host :deep(.editor-comment-image) {
-    display: inline-block;
-    max-width: 180px;
-    max-height: 120px;
-    margin: 2px 4px;
-    vertical-align: middle;
+    display: block;
+    max-width: 240px;
+    max-height: 160px;
+    margin: 4px 0;
     border: 1px solid #e4e7ed;
     border-radius: 6px;
   }

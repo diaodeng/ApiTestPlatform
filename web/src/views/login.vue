@@ -61,7 +61,7 @@
         <el-button class="hover-button"
                    :loading="loading"
                    size="large"
-                   type="info"
+                   type="primary"
                    @click.prevent="handleLogin"
         >
           <span v-if="!loading">登 录</span>

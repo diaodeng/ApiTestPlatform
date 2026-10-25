@@ -1280,11 +1280,11 @@ class TicketMessageSyncService:
         cls, prefix_text: str, segments: list[dict[str, Any]]
     ) -> list[list[dict[str, Any]]]:
         """
-        按结构化片段构建 post 富文本元素行（文本/@/图片按原文顺序行内混排）。
+        按结构化片段构建 post 富文本元素行（文本/@ 按原文顺序、图片独立成行）。
 
         实现过程：前缀（可能含操作人 at 标签）作为首行起始元素；text 片段按换行拆行；
-        mention 片段转 at 元素（无 openId 回退文本）；image 片段在当前位置行内插入
-        img 元素（飞书 post 单行支持 text/at/img 混排，M3 编辑器行内图文由此保留原位）。
+        mention 片段转 at 元素（无 openId 回退文本）；image 片段独立成行
+        （与列表展示、编辑器的"图文换行"形态一致，回帖图片尺寸更大）。
 
         :param prefix_text: 回帖前缀（如 "张三："，可能含 at 标签字符串）。
         :param segments: 结构化片段列表。
@@ -1318,7 +1318,11 @@ class TicketMessageSyncService:
                 image_key = str(seg.get("imageKey") or seg.get("image_key") or "").strip()
                 if not image_key:
                     continue
-                current.append({"tag": "img", "image_key": image_key})
+                # 图片独立成行：与列表展示、编辑器的"图文换行"形态一致，回帖图片尺寸也更大
+                if current:
+                    rows.append(current)
+                    current = []
+                rows.append([{"tag": "img", "image_key": image_key}])
             else:
                 text_value = str(seg.get("text") or "")
                 if not text_value:

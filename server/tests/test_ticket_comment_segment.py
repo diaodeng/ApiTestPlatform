@@ -235,7 +235,7 @@ class OutboundSegmentsPriorityTests(unittest.TestCase):
         self.assertEqual(captured["summary"]["feishuThreadSync"]["mentionResolved"], 1)
 
     def test_segments_post_rows_interleaved(self):
-        """带图+segments 时 post 行应按原文顺序行内混排（图片原位插入）。"""
+        """带图+segments 时 post 行应按原文顺序：文本/at 同行、图片独立成行。"""
         segments = [
             {"type": "text", "text": "看截图 "},
             {"type": "mention", "text": "@张三", "name": "张三", "openId": "ou_1"},
@@ -246,11 +246,8 @@ class OutboundSegmentsPriorityTests(unittest.TestCase):
         self.assertEqual(
             post_rows,
             [
-                [
-                    {"tag": "text", "text": "测试用户：看截图 "},
-                    {"tag": "at", "user_id": "ou_1"},
-                    {"tag": "img", "image_key": "img_a"},
-                ],
+                [{"tag": "text", "text": "测试用户：看截图 "}, {"tag": "at", "user_id": "ou_1"}],
+                [{"tag": "img", "image_key": "img_a"}],
             ],
         )
 
@@ -279,8 +276,8 @@ class BuildPostRowsFromSegmentsTests(unittest.TestCase):
             [[{"tag": "text", "text": "用户：第一行"}], [{"tag": "text", "text": "第二行"}]],
         )
 
-    def test_image_inline_and_mention_fallback(self):
-        """image 片段原位行内混排；mention 无 openId 时回退文本（相邻文本合并为单元素）。"""
+    def test_image_own_row_and_mention_fallback(self):
+        """image 片段独立成行；mention 无 openId 时回退文本（相邻文本合并为单元素）。"""
         rows = TicketMessageSyncService._build_post_rows_from_segments(
             "用户：",
             [
@@ -293,11 +290,9 @@ class BuildPostRowsFromSegmentsTests(unittest.TestCase):
         self.assertEqual(
             rows,
             [
-                [
-                    {"tag": "text", "text": "用户：@张三看图"},
-                    {"tag": "img", "image_key": "img_a"},
-                    {"tag": "text", "text": "完了"},
-                ],
+                [{"tag": "text", "text": "用户：@张三看图"}],
+                [{"tag": "img", "image_key": "img_a"}],
+                [{"tag": "text", "text": "完了"}],
             ],
         )
 

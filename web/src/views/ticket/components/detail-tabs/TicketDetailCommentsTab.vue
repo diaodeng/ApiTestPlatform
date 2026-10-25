@@ -748,11 +748,11 @@
   }
 
   .comment-inline-image {
-    width: 160px;
+    display: block;
+    width: 200px;
     max-width: 100%;
-    height: 110px;
-    margin: 2px 4px;
-    vertical-align: middle;
+    height: 140px;
+    margin: 4px 0;
     border: 1px solid #e4e7ed;
     border-radius: 6px;
     cursor: zoom-in;
