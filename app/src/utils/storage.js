@@ -120,6 +120,24 @@ export function clearAuth() {
   removeStorage(STORAGE_KEYS.PENDING_TOKEN)
 }
 
+/**
+ * 标记当前服务登录失效：清空服务列表条目中的凭证快照（token/userInfo）。
+ * 401 兜底时调用：会话凭证已被 clearAuth 清除，条目快照同步清空，
+ * 服务选择面板即时显示「未登录」（条目账号文案已有空值兜底），
+ * 避免失效 token 残留误导切换逻辑（切到该服务走"未登录询问"分支）。
+ */
+export function markServerLoggedOut() {
+  const url = getServerUrl()
+  if (!url) return
+  const list = getServerList()
+  const entry = list.find((item) => item.url === url)
+  if (!entry) return
+  entry.token = ''
+  entry.userInfo = null
+  entry.savedAt = Date.now()
+  setServerList(list)
+}
+
 // ===== 多服务列表管理 =====
 // 服务列表条目结构：{ name, url, token, userInfo, savedAt }
 // - name/url：用户在设置页添加的服务标识与地址；

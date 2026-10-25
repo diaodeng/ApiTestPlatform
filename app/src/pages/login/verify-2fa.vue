@@ -154,15 +154,17 @@ function backToLogin() {
   removePendingToken()
   // 取消二次验证：仅当登录尝试开始前已有会话（切换账号场景）时，
   // 恢复当前服务条目快照的登录态回到原账号；退出登录/首次登录/401 兜底场景
-  // 本就无会话（或用户已明确退出），留在登录页。
+  // 本就无会话（或用户已明确退出），返回登录页。
   if (restoreSession.value) {
     switchServer(getServerUrl())
   }
-  // 清空页面栈（reLaunch），避免返回键回到验证页残留中间态
   if (getToken()) {
+    // 恢复出有效登录态：清空页面栈回宿主页（避免返回键回到验证页残留中间态）
     uni.reLaunch({ url: '/pages/index/index' })
   } else {
-    uni.reLaunch({ url: '/pages/login/login' })
+    // 返回上一页（登录页）：登录页由设置面板 navigateTo 进入、自身返回按钮可用，
+    // 取消后用户仍可回到服务选择面板切换其他服务，不会被困在登录页
+    uni.navigateBack()
   }
 }
 

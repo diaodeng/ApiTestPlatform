@@ -28,7 +28,15 @@
 
     <view class="header-right">
       <view class="avatar-btn" @click="onAvatarClick">
-        <text class="avatar-char">{{ avatarChar }}</text>
+        <!-- 有头像 URL 时显示图片（加载失败回退首字符），否则显示用户名首字符 -->
+        <image
+          v-if="userAvatar && !avatarLoadFailed"
+          class="avatar-img"
+          :src="userAvatar"
+          mode="aspectFill"
+          @error="avatarLoadFailed = true"
+        />
+        <text v-else class="avatar-char">{{ avatarChar }}</text>
       </view>
     </view>
   </view>
@@ -41,17 +49,25 @@
  * - 左侧菜单按钮（三横线图标）：点击展开/收起下拉菜单列表，
  *   菜单项由 menuItems 配置（label + key），点击菜单项 emit menu-select(key)；
  * - 中间标题：title 属性传入；
- * - 右侧头像：显示用户名首字符，点击 emit avatar-click，由页面决定跳转个人中心。
+ * - 右侧头像：优先显示用户头像图片（userAvatar，加载失败自动回退），
+ *   否则显示用户名首字符（userName），未登录显示 ?；
+ *   点击 emit avatar-click，由页面决定跳转个人中心。
+ * 用户信息由宿主通过 props 传入（宿主在 onShow/切换服务时刷新）：
+ * 组件自身读 storage 做成 computed 是非响应式的，登录/切服后不会重算，
+ * 会一直显示首挂载时的值（历史问号问题的根因）。
  * 菜单展开时生成全屏透明遮罩，点击页面任意区域即可收起（不阻断下层点击）。
  */
-import { ref, computed } from 'vue'
-import { getUserInfo } from '../../utils/storage'
+import { ref, computed, watch } from 'vue'
 
 const props = defineProps({
   /** 中间标题文案 */
   title: { type: String, default: '' },
   /** 菜单项配置：[{ key, label }] */
-  menuItems: { type: Array, default: () => [] }
+  menuItems: { type: Array, default: () => [] },
+  /** 当前登录用户名（未登录传空串，头像显示 ?） */
+  userName: { type: String, default: '' },
+  /** 用户头像图片完整 URL（空串表示无头像，显示首字符兜底） */
+  userAvatar: { type: String, default: '' }
 })
 
 const emit = defineEmits(['menu-select', 'avatar-click'])
@@ -59,10 +75,19 @@ const emit = defineEmits(['menu-select', 'avatar-click'])
 /** 菜单是否展开 */
 const menuVisible = ref(false)
 
-/** 头像字符：取当前登录用户名首字符（未登录显示 ?） */
+/** 头像图片是否加载失败（失败回退首字符；URL 变化时重置重试） */
+const avatarLoadFailed = ref(false)
+
+watch(
+  () => props.userAvatar,
+  () => {
+    avatarLoadFailed.value = false
+  }
+)
+
+/** 头像字符：取用户名首字符（未登录显示 ?） */
 const avatarChar = computed(() => {
-  const info = getUserInfo()
-  const name = info ? info.userName || info.username || '' : ''
+  const name = String(props.userName || '')
   return name ? name.charAt(0).toUpperCase() : '?'
 })
 
@@ -142,8 +167,11 @@ function onAvatarClick() {
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  /* 头像按钮向左收，不贴屏幕右缘 */
+  padding-right: 20rpx;
+  box-sizing: content-box;
 }
-/* 头像按钮：圆形、用户名首字符 */
+/* 头像按钮：圆形、用户头像图片或用户名首字符 */
 .avatar-btn {
   width: 60rpx;
   height: 60rpx;
@@ -152,6 +180,12 @@ function onAvatarClick() {
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
+}
+.avatar-img {
+  width: 60rpx;
+  height: 60rpx;
+  border-radius: 30rpx;
 }
 .avatar-char {
   font-size: 28rpx;

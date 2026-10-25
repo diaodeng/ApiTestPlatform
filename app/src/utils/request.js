@@ -6,8 +6,8 @@
  * - 401 时清除本地凭证并跳转登录页
  * - 登录接口本身通过 skipAuth / raw 标记控制特殊行为
  */
-import { RESPONSE_CODE, MSG_NO_SERVER, ROUTE_LOGIN } from '../constants'
-import { getServerUrl, getToken, getPendingToken, clearAuth } from './storage'
+import { RESPONSE_CODE, MSG_NO_SERVER, ROUTE_HOME_PANEL_SETTINGS } from '../constants'
+import { getServerUrl, getToken, getPendingToken, clearAuth, markServerLoggedOut } from './storage'
 import { onServerSwitchedEvent } from './server-event'
 import { logDebug, logError } from './logger'
 
@@ -31,16 +31,21 @@ onServerSwitchedEvent(() => {
 })
 
 /**
- * 跳转到登录页（清凭证 + toast + reLaunch）。
+ * 会话失效兜底（清凭证 + toast + reLaunch 宿主页设置面板）。
  * 使用 reLaunch 清空页面栈，避免返回键回到已失效的页面。
+ * 落点为设置面板（服务选择是最基础页面）：用户可重新登录当前服务，
+ * 也可切换到其他已登录服务使用，不再被困在登录页（2026-10-24 前落点为登录页且不可返回）。
  */
 function redirectToLogin() {
   if (isRedirectingLogin) return
   isRedirectingLogin = true
   clearAuth()
-  uni.showToast({ title: '登录已失效，请重新登录', icon: 'none' })
+  // 同步清当前服务的凭证快照：服务选择面板即时显示「未登录」，
+  // 避免失效 token 残留误导切换逻辑（切到该服务走"未登录询问"分支）
+  markServerLoggedOut()
+  uni.showToast({ title: '登录已失效，可重新登录或切换服务', icon: 'none' })
   setTimeout(() => {
-    uni.reLaunch({ url: ROUTE_LOGIN })
+    uni.reLaunch({ url: ROUTE_HOME_PANEL_SETTINGS })
     isRedirectingLogin = false
   }, 600)
 }
