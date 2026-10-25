@@ -6,9 +6,9 @@ source_type: code
 canonical: true
 knowledge_state: stable
 confidence: high
-freshness: 2026-08-27
+freshness: 2026-10-25
 created: 2026-05-20
-updated: 2026-08-27
+updated: 2026-10-25
 related_files:
   - server/modules/ticket/controller/ticket_controller.py
   - server/modules/ticket/service/core/ticket_read_service.py
@@ -43,6 +43,7 @@ related_files:
   - server/modules/ticket/service/log_pull/ticket_log_pull_service.py
   - server/modules/ticket/service/log_pull/ticket_log_service.py
   - server/modules/ticket/service/collaboration/ticket_comment_core_service.py
+  - server/modules/ticket/service/collaboration/ticket_comment_image_service.py
   - server/modules/ticket/service/collaboration/ticket_message_sync_service.py
   - server/modules/ticket/service/notification/ticket_notify_service.py
   - server/modules/ticket/service/stats/ticket_topic_stats_service.py

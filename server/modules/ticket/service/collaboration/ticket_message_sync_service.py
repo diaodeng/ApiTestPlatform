@@ -1154,6 +1154,49 @@ class TicketMessageSyncService:
         return list(seen.values())
 
     @classmethod
+    def _extract_comment_image_keys(cls, attachments: dict[str, Any] | list[dict[str, Any]] | None) -> list[str]:
+        """
+        从评论 attachments 中解析本地上传图片的 image_key 列表（去重、保序）。
+
+        attachments 结构由发布链路归一化：comment_images 为 [{"image_key": ...}]；
+        历史数据与外部同步评论无该键，返回空列表（走原纯文本出站路径）。
+
+        :param attachments: 评论 attachments 字段。
+        :return: image_key 列表，无图返回空列表。
+        """
+        if not isinstance(attachments, dict):
+            return []
+        images = attachments.get("comment_images")
+        if not isinstance(images, list):
+            return []
+        keys: list[str] = []
+        for item in images:
+            if not isinstance(item, dict):
+                continue
+            key = str(item.get("image_key") or item.get("imageKey") or "").strip()
+            if key and key not in keys:
+                keys.append(key)
+        return keys
+
+    @classmethod
+    def _build_bitable_comment_text(cls, content: str, image_keys: list[str]) -> str:
+        """
+        构建写回多维表格 stepReason 的评论文本。
+
+        排查过程字段为纯文本，无法承载图片，带图评论在正文末尾追加占位标记
+        （单图 [图片]，多图 [图片]xN），保证群话题图片与表格文本可对照。
+
+        :param content: 评论正文。
+        :param image_keys: 本地上传图片 image_key 列表。
+        :return: 追加占位后的文本；无图时原样返回。
+        """
+        text = str(content or "").strip()
+        if not image_keys:
+            return text
+        placeholder = "[图片]" if len(image_keys) == 1 else f"[图片]x{len(image_keys)}"
+        return f"{text}\n{placeholder}".strip() if text else placeholder
+
+    @classmethod
     def sync_local_comment_outbound(
         cls,
         db: Session,
@@ -1183,6 +1226,10 @@ class TicketMessageSyncService:
         if is_internal:
             return {"skipped": True, "reason": "is_internal"}
 
+        # 本地上传图片（发布链路归一化的 comment_images.image_key 列表）：
+        # 有图时话题回帖走 post 富文本分支，bitable 文本追加占位标记
+        image_keys = cls._extract_comment_image_keys(attachments)
+
         sync_config = TicketSyncConfigService.load_sync_config_sync(db)
         message_config = sync_config.get("messageSync") if isinstance(sync_config.get("messageSync"), dict) else {}
         if not bool(message_config.get("enabled")):
@@ -1193,7 +1240,7 @@ class TicketMessageSyncService:
             bitable_result = cls.append_comment_to_bitable_step_reason(
                 db,
                 ticket=ticket,
-                content=content,
+                content=cls._build_bitable_comment_text(content, image_keys),
                 user_name=user_name,
                 created_at=created_at,
             )
@@ -1263,15 +1310,35 @@ class TicketMessageSyncService:
                     )
                 reply_content = f"{reply_prefix}：{feishu_content}"
                 try:
+                    post_rows: list[list[dict[str, Any]]] | None = None
+                    if image_keys:
+                        # 带图评论走 post 富文本回帖分支：单条消息承载前缀+正文+全部图片；
+                        # mention 解析阶段已把 @占位替换为 <at> 标签字符串（操作人前缀同理），
+                        # post 消息不支持该字符串写法，需由 build_post_text_elements
+                        # 拆为 text/at 元素；每图独立一行 img 元素。
+                        from modules.ticket.service.sync.ticket_feishu_group_member_service import (
+                            TicketFeishuGroupMemberService as _GroupMemberService,
+                        )
+
+                        post_rows = [
+                            _GroupMemberService.build_post_text_elements(
+                                f"{reply_prefix}：{feishu_content}"
+                            )
+                        ]
+                        for image_key in image_keys:
+                            post_rows.append([{"tag": "img", "image_key": image_key}])
                     feishu_result = TicketSyncNotifyService.send_feishu_thread_reply(
                         app_id=app_id,
                         app_secret=app_secret,
                         message_id=anchor_message_id,
                         content=reply_content,
                         reply_in_thread=True,
+                        post_rows=post_rows,
                     )
                     feishu_result["skipped"] = False
                     feishu_result["mentionResolved"] = mention_resolved
+                    if image_keys:
+                        feishu_result["postImageCount"] = len(image_keys)
                 except Exception as exc:
                     logger.warning(f"系统评论同步飞书话题失败: ticket_no={ticket.ticket_no}, error={exc}")
                     feishu_result = {"skipped": True, "reason": str(exc)}

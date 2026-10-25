@@ -3,10 +3,18 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-10-24
+updated: 2026-10-25
 ---
 
 # 操作日志
+
+## [2026-10-25] FEAT | 工单评论支持发图片（飞书存储，一期）
+- 需求：评论支持发图、图随评论同步飞书、本地不落文件只存飞书内容键；产品决策一期内部评论不支持图片。
+- 前置实测：dev 应用 `im/v1/images` 上传通过（无需补权限）；image_key 上传即得且可 `GET /im/v1/images/{image_key}` 直连下载（应用自传图无需 message_id）；reply 接口同步返回 message_id（既有文本回帖已依赖）。
+- 方案：评论输入框保留 el-mention（@联想零变化）加图片条（选择/粘贴/拖拽，粘贴仅采"纯图无文本"剪贴板防误传），选图即传飞书换 image_key，允许纯图评论；发布归一化派生 `media_content`（JSON 字符串 post_media，与入站 post 评论同构，前后端渲染/媒体接口零改动兼容），不回写 reply message_id（保留出站线程"外发后不写库"不变量）；本地查看走媒体接口新增的直连下载分支（30 分钟缓存键 `direct|{key}`）；出站带图评论在工单群话题回单条 post 富文本（@占位复用既有替换产物拆 text/at 元素，每图一行 img），纯文本路径逐行未动；bitable stepReason 追加 `[图片]`/`[图片]xN` 占位。
+- 教训：静态路由必须声明在 `/{ticket_id:int}` 参数路由之前（与桌面用例详情路由同坑）；post 消息不支持文本内 `<at>` 标签写法，必须拆元素，以既有替换产物为唯一匹配源可避免双套语义漂移。
+- 验证：ruff 改动文件全过；pytest 新增 test_ticket_comment_image.py 24 例 + 既有评论同步回归共 51 passed；dev 飞书实测上传/直连下载均 200；前端生产构建见更新记录。
+- 文档：设计 `features/ticket-comment-image.md`；用户说明 `web/public/docs/ticket/ticket-attachment-comments.md`「三点六、评论发图片」；更新记录 `2026-10-25-ticket-comment-image.md`。
 
 ## [2026-10-24] FEAT | 菜单图标全量迁移 Element Plus（双轨渲染，修复 9 个菜单图标空白）
 - 根因：侧边栏只认本地 86 个雪碧图图标，perms.py 里 9 个菜单配了 Element Plus 命名风格的图标名（cpu/document/setting/settings/calendar/terminal/document-copy）导致引用落空空白。
@@ -3389,3 +3397,33 @@ updated: 2026-10-24
 - 验证：权限注册自检、camelCase 序列化、模型校验拦截与 normalize 兜底实测；ruff 零新增（stash 基线对比，注意行号偏移导致 comm 误报需按行内容复核）；import server 通过；前端 4 文件语法检查通过。
 - 遗留：动态键治理（browser.session/runtime.profile 迁独立表+过期）另行排期；桌面用例模块整体文档缺失。
 - 文档：web/public/docs/desktop_case_settings.md（新增）、ticket_statistics.md 3.2 节、home.md 导航、updates 同文件追加。
+
+## [2026-10-24] FEATURE | App 登录失效/退出统一落服务选择页（不再被困登录页）
+
+- 问题：401 兜底 reLaunch 登录页清空页面栈 → 登录页栈深 1、返回按钮不显示、物理返回键退应用，用户被强制登录失效的服务。用户期望回到服务选择页（最基础页面）切换其他服务。
+- 方案（用户确认：401 清条目快照 + 冷启动落设置面板）：统一"服务选择是最基础页面"模型——① request.js redirectToLogin：clearAuth 后新增 markServerLoggedOut（清当前服务条目凭证快照，设置面板即时显示"未登录"，失效 token 不残留误导切换），reLaunch 落 /pages/index/index?panel=settings，toast 改"可重新登录或切换服务"；② App.vue onLaunch 未登录落设置面板；③ mine.vue 退出登录同落点+快照清理；④ index.vue：onLoad 解析 ?panel=（HOME_PANELS 白名单校验，bootstrap 时优先于云端默认页面）、未登录锁定——菜单收敛仅"设置"+激活面板锁定 settings+不做 bootstrap（默认页面逻辑未登录会 401 循环），登录成功 reLaunch 页面重建走正常初始化；⑤ verify-2fa 取消无 token 分支 reLaunch 登录页（重建栈深 1 死胡同）改 navigateBack。
+- 既有能力零改动复用：panel-settings 条目"未登录"文案兜底、切换实测/未登录询问去登录/可取消链路、登录页返回按钮与"取消恢复原服务"（登录页现在只从设置面板 navigateTo 进入，栈深>1 天然可返回）。
+- 验证：build:h5 通过；grep 终检三处落点全部 ROUTE_HOME_PANEL_SETTINGS；未登录锁定分支不做 bootstrap 防 401 循环；真机回归项：401 后面板显示未登录/切服务免登录/2FA 取消返回链/冷启动落面板。
+- 文档：web/public/docs/mobile_app.md（登录失效/切换账号/退出登录/版本范围）、updates/2026-10-24-app-session-expired-to-settings.md。
+
+## [2026-10-24] FIX | 未登录锁定设置面板服务列表空白的时序 bug（上一条 FEATURE 的当日复测修复）
+
+- 现象：初始进入是"没有服务的服务切换页"，点菜单再选设置后原有多服务才出现；登录页返回后也可能空白。用户怀疑新增了空页面——实为同一 panel-settings 实例，数据初始化被跳过。
+- 根因：设置面板无 onMounted 自加载（serverList 初始空数组，完全依赖宿主激活时调 reload）；未登录锁定分支先赋值 activePanel='settings' 再调 switchPanel('settings')，后者因目标 key 已是当前面板走早退分支（跳过 await nextTick）；而 onShow 早于页面首次渲染——面板未挂载、ref 为 null，reload 被跳过 → 列表空白。点菜单再选设置时面板已挂载，同一早退分支的 reload 才真正执行。
+- 修复：锁定分支不调 switchPanel，改为 nextTick 后显式 notifyPanelShow('settings')（reload 纯读本地存储幂等）+ 延迟 80ms 二次兜底个别端渲染批次更晚。build:h5 通过。
+- 教训：宿主"先赋值 activePanel 再 switchPanel 同 key"是早退陷阱——早退分支隐含"面板已挂载"假设，onShow（早于首次渲染）场景不成立；必须发生的面板数据初始化应显式等渲染完成后再调用，不依赖 switchPanel 分支语义。
+
+## [2026-10-24] FIX | 未登录锁定态两处交互缺陷（菜单残留/失效服务点击无反应）
+
+- 问题1：锁定态下在设置面板免登录切换到其他服务（凭证有效）→ onServerSwitched 未重建菜单 → 左上角只剩"设置"。修复：onServerSwitched 开头补 buildVisiblePanels()（登录成功路径走 reLaunch 重建+onShow 重建故不受影响，仅面板内免登录切换路径漏）。
+- 问题2：handleSwitch 首行"点击当前服务直接 return"——401 后当前服务快照已清（显示未登录）但仍是激活服务，点击无任何反应。修复：当前服务+无凭证也弹"去登录"询问（取消留面板）；当前服务+有凭证仍直接返回。
+- 连带：锁定态点无凭证服务取消后 restoreServer emit switched → 宿主切工单面板 → 未登录 401 又被踢回设置面板绕圈。修复：恢复目标无有效凭证时只 refreshList 不通知宿主。
+- 教训：加"状态锁定"分支时要遍历该状态下所有可达交互路径（切换成功/取消/点击当前项），确认每条路径出口状态（菜单/面板/会话）自洽。
+- 验证：build:h5 通过。文档：updates/2026-10-24-app-session-expired-to-settings.md 修复记录二。
+
+## [2026-10-24] FIX+FEATURE | App 头部头像响应式化与图片头像支持
+
+- 问号根因：page-header 的 avatarChar 是无响应式依赖的 computed（内部读 uni storage），挂载时求值一次永久缓存；宿主单容器化后 page-header 常驻（登录/切服不重建），用户信息变化不触发重算——冷启动未登录是新增常态，历史问题显性化。
+- 修复+增强：用户名/头像改 props 传入（page-header 移除 storage 依赖），宿主 index.vue 维护 userDisplay 并在 onShow 两分支 + onServerSwitched 刷新；支持图片头像（/getInfo user.avatar 为 /profile 静态相对路径，FastAPI StaticFiles 匿名可访问，拼当前服务基址；<image> aspectFill 圆形，@error 回退首字符，URL 变化重置失败标记）；header-right 加 padding-right: 20rpx 不贴右缘。
+- 验证：build:h5 通过；grep 自查 props/宿主传参匹配、无 storage 残留。真机回归：登录后首字符/头像、切服头像跟随、头像 404 回退。
+- 文档：updates/2026-10-24-app-header-user-avatar.md。

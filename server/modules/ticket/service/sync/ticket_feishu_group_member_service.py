@@ -447,6 +447,39 @@ class TicketFeishuGroupMemberService:
                     replaced.append(open_id)
         return text, replaced
 
+    # 文本消息 at 标签的字符串形态（replace_text_mentions_with_at_tags 的产物格式）
+    AT_TAG_STRING_PATTERN = re.compile(r'<at user_id="(?P<open_id>[^"]+)">(?P<name>.*?)</at>')
+
+    @classmethod
+    def build_post_text_elements(cls, content: str) -> list[dict[str, Any]]:
+        """
+        将含 <at> 标签的文本拆分为 post 富文本元素序列（纯函数，供图文混排回帖使用）。
+
+        实现过程：post 消息不支持文本中的 <at user_id="..."> 标签写法，必须使用
+        {"tag":"at"} 元素表达真实 @。本函数以 replace_text_mentions_with_at_tags
+        的产物（或操作人前缀拼接的同格式 at 标签）为唯一匹配来源，按标签位置把
+        文本切分为 text/at 元素序列，未匹配的占位与普通文本保持原样。
+
+        :param content: 文本内容，可含零个或多个 <at user_id="ou_xxx">显示名</at> 标签。
+        :return: 元素列表，text 元素 {"tag":"text","text":...}，at 元素 {"tag":"at","user_id":...}。
+        """
+        text = str(content or "")
+        if not text:
+            return []
+        elements: list[dict[str, Any]] = []
+        cursor = 0
+        for match in cls.AT_TAG_STRING_PATTERN.finditer(text):
+            if match.start() > cursor:
+                elements.append({"tag": "text", "text": text[cursor : match.start()]})
+            open_id = str(match.group("open_id") or "").strip()
+            if open_id:
+                elements.append({"tag": "at", "user_id": open_id})
+            cursor = match.end()
+        if cursor < len(text):
+            elements.append({"tag": "text", "text": text[cursor:]})
+        # 剔除空文本元素（at 标签相邻拼接时可能产生），保留全部 at 元素
+        return [item for item in elements if item.get("tag") != "text" or str(item.get("text") or "")]
+
     @classmethod
     def extract_mention_names(cls, content: str) -> list[str]:
         """

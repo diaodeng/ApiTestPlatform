@@ -1,0 +1,42 @@
+# 2026-10-25 工单评论支持发图片（飞书存储，一期）
+
+## 背景
+
+工单详情页评论此前只支持纯文本。需求：评论支持发图片，图片同步发到飞书，本地不存储文件（平台无本地文件存储约束），存飞书内容键即可。
+
+前期已验证：dev 飞书应用具备 `im/v1/images` 上传权限；`image_key` 上传即得、可立即用 `GET /im/v1/images/{image_key}` 下载（应用自传图无需 message_id）；产品决策一期内部评论不支持图片。
+
+## 方案要点
+
+- **编辑体验零回归**：评论输入框保留 el-mention（@群成员联想不动），新增图片条（选择/粘贴/拖拽三入口，粘贴仅采集"纯图无文本"剪贴板防误传），选图即传飞书换 `image_key`，允许纯图评论；
+- **数据契约**：评论 `attachments.comment_images = [{"image_key": ...}]`；服务端归一化派生 `media_content`（JSON 字符串的 `post_media` 列表，与入站 post 富文本评论同构），前端列表渲染与媒体接口零改动兼容；不回写 reply message_id（保留出站线程"外发后不写库"不变量）；
+- **本地查看**：`GET /ticket/comments/{id}/media/url` 新增分支——post_media 命中且无 message_id 时走 `GET /im/v1/images/{image_key}` 直连下载（30 分钟进程内缓存，键前缀 `direct|`）；
+- **出站同步**：带图评论在工单群话题回帖**单条 post 富文本**（前缀+正文一行，@占位经既有成员解析产物 `<at>` 标签拆为 text/at 元素，每图一行 img 元素）；纯文本评论路径逐行未动；bitable stepReason 纯文本追加 `[图片]`/`[图片]xN` 占位；
+- **发布校验**：内部评论带图拒绝；image_key 去空去重、上限 9 张；类型 jpg/png/webp/bmp/gif、单图 ≤10MB（前后端同规则）。
+
+## 改动文件
+
+- `server/modules/ticket/service/sync/ticket_sync_notify_service.py`：`send_feishu_thread_reply` 增 `post_rows` 参数（msg_type=post）；新增 `upload_feishu_image_async`；
+- `server/modules/ticket/service/sync/ticket_feishu_group_member_service.py`：新增纯函数 `build_post_text_elements`（at 标签字符串 → post text/at 元素）；
+- `server/modules/ticket/service/collaboration/ticket_comment_image_service.py`（新增）：图片类型/大小校验、发布归一化 `normalize_comment_attachments`、上传编排 `upload_image_for_comment_async`；
+- `server/modules/ticket/service/collaboration/ticket_message_sync_service.py`：出站同步解析 `comment_images`，带图走 post 分支（`postImageCount` 摘要），bitable 占位（`_extract_comment_image_keys`/`_build_bitable_comment_text`）；
+- `server/modules/ticket/service/core/ticket_service.py`：`add_comment`/`add_comment_async` 发布入口归一化与拦截；
+- `server/modules/ticket/controller/ticket_crud_controller.py`：新增 `POST /ticket/comments/image`（`ticket:comment:add` 权限，声明在参数路由之前）；媒体接口增直连下载分支；
+- `server/modules/ticket/service/attachment/ticket_comment_media_url_service.py`：新增 `get_uploaded_image_async`（直连下载 + 缓存）；
+- `web/src/api/ticket/ticket.js`：新增 `uploadTicketCommentImage`；
+- `web/src/views/ticket/components/detail-tabs/TicketDetailCommentsTab.vue`：图片条/粘贴/拖拽/上传即传、内部评论清空图片、纯图评论放行、提交携带 `attachments.comment_images`；展示区零改动；
+- `server/tests/test_ticket_comment_image.py`（新增）：24 个单测覆盖元素拆分/归一化/校验/上传/直连缓存/post 回帖契约/出站分支与纯文本回归；
+- 文档：`web/public/docs/ticket/ticket-attachment-comments.md` 新增"三点六、评论发图片"章节；本更新记录；wiki 同步。
+
+## 验证
+
+- `uv run ruff check`（改动文件全部通过；工单模块存量 36 个告警为其他文件既有问题，与本次无关）；
+- `uv run pytest tests/test_ticket_comment_image.py tests/test_ticket_comment_and_attachment_sync.py`：51 passed（含既有回归）；
+- dev 飞书应用实测：`im/v1/images` 上传 code=0，`GET /im/v1/images/{image_key}` 同秒下载 200；
+- 待人工冒烟：web 发图 → 评论列表出图（直连代理）→ 飞书群话题收到图文 post 回帖 → bitable stepReason 出现占位。
+
+## 已知边界
+
+- 移动端（app）展示侧经同一媒体接口自动可看图；移动端发图与 web 行内图文混排编辑器（Tiptap 备选）留二期；
+- 图片上传成功但话题回帖失败时：评论本地可见（图可看），飞书侧缺一条回帖，与既有文本出站失败语义一致；
+- `resources` 接口对"应用自己发的消息"取媒体未实测（方案不依赖该路径，直连下载已实测兜底）。

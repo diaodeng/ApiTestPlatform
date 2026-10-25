@@ -521,6 +521,18 @@ export function getTicketAttachments(ticketId) {
   });
 }
 
+// 上传评论图片（即时转传飞书换 image_key，评论输入区选择/粘贴/拖拽共用）
+export function uploadTicketCommentImage(file) {
+  const formData = new FormData();
+  formData.append('file', file);
+  return request({
+    url: '/ticket/comments/image',
+    method: 'post',
+    data: formData,
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+}
+
 // 构建媒体直链公共参数：去 BASE_API 尾部斜杠 + 拼当前登录 token。
 // 浏览器原生请求（<img src>、<a download>、el-image 预览）不会携带 Authorization 请求头，
 // 后端鉴权在无请求头时回退读 query 参数 authorization（同一套 JWT 校验链）。

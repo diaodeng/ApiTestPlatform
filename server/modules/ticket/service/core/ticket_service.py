@@ -57,6 +57,7 @@ from modules.ticket.service.ai.ticket_similarity_query_service import TicketSimi
 from modules.ticket.service.ai.ticket_status_summary_service import TicketStatusSummaryService
 from modules.ticket.service.ai.ticket_vector_refresh_service import TicketVectorRefreshService
 from modules.ticket.service.collaboration.ticket_comment_core_service import TicketCommentCoreService
+from modules.ticket.service.collaboration.ticket_comment_image_service import TicketCommentImageService
 from modules.ticket.service.collaboration.ticket_message_sync_service import TicketMessageSyncService
 from modules.ticket.service.core.ticket_processing_metric_service import TicketProcessingMetricService
 from modules.ticket.service.core.ticket_version_service import TicketVersionService
@@ -2007,6 +2008,15 @@ class TicketService:
         if not TicketDao.get_ticket_by_id_sync(query_db, ticket_id):
             return CrudResponseModel(is_success=False, message="工单不存在")
         try:
+            # 图片评论归一化：内部评论带图直接拒绝；image_key 去空去重与数量上限；
+            # 由 image_key 派生 media_content 展示结构（与入站 post 评论同构）
+            comment_object.attachments = TicketCommentImageService.normalize_comment_attachments(
+                attachments=comment_object.attachments,
+                is_internal=bool(comment_object.is_internal),
+            )
+        except ValueError as exc:
+            return CrudResponseModel(is_success=False, message=str(exc))
+        try:
             comment = TicketDao.add_comment_sync(
                 query_db,
                 TicketComment(
@@ -2403,6 +2413,15 @@ class TicketService:
         """
         if not await TicketDao.get_ticket_by_id(query_db, ticket_id):
             return CrudResponseModel(is_success=False, message="工单不存在")
+        try:
+            # 图片评论归一化：内部评论带图直接拒绝；image_key 去空去重与数量上限；
+            # 由 image_key 派生 media_content 展示结构（与入站 post 评论同构）
+            comment_object.attachments = TicketCommentImageService.normalize_comment_attachments(
+                attachments=comment_object.attachments,
+                is_internal=bool(comment_object.is_internal),
+            )
+        except ValueError as exc:
+            return CrudResponseModel(is_success=False, message=str(exc))
         try:
             comment = await TicketDao.add_comment(
                 query_db,
