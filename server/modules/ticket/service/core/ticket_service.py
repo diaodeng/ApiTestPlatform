@@ -58,6 +58,7 @@ from modules.ticket.service.ai.ticket_status_summary_service import TicketStatus
 from modules.ticket.service.ai.ticket_vector_refresh_service import TicketVectorRefreshService
 from modules.ticket.service.collaboration.ticket_comment_core_service import TicketCommentCoreService
 from modules.ticket.service.collaboration.ticket_comment_image_service import TicketCommentImageService
+from modules.ticket.service.collaboration.ticket_comment_segment_service import TicketCommentSegmentService
 from modules.ticket.service.collaboration.ticket_message_sync_service import TicketMessageSyncService
 from modules.ticket.service.core.ticket_processing_metric_service import TicketProcessingMetricService
 from modules.ticket.service.core.ticket_version_service import TicketVersionService
@@ -2016,6 +2017,11 @@ class TicketService:
             )
         except ValueError as exc:
             return CrudResponseModel(is_success=False, message=str(exc))
+        # @人结构化归一化：封闭集合切分 text/mention 片段并追加尾部 image 片段（纯校验，不抛失败）
+        comment_object.attachments = TicketCommentSegmentService.normalize_comment_attachments(
+            attachments=comment_object.attachments,
+            content=comment_object.content,
+        )
         try:
             comment = TicketDao.add_comment_sync(
                 query_db,
@@ -2422,6 +2428,11 @@ class TicketService:
             )
         except ValueError as exc:
             return CrudResponseModel(is_success=False, message=str(exc))
+        # @人结构化归一化：封闭集合切分 text/mention 片段并追加尾部 image 片段（纯校验，不抛失败）
+        comment_object.attachments = TicketCommentSegmentService.normalize_comment_attachments(
+            attachments=comment_object.attachments,
+            content=comment_object.content,
+        )
         try:
             comment = await TicketDao.add_comment(
                 query_db,

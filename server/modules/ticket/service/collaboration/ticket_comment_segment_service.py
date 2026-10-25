@@ -1,0 +1,149 @@
+"""
+工单评论结构化片段服务：把发布评论的 @人（封闭集合）与图片归一为有序 segments。
+
+设计要点：
+- 前端选中 @ 人时即持有 openId（群成员搜索接口返回），随评论提交 attachments.mentions
+  （[{name, openId}]，按插入顺序）；content 保持 "@姓名" 纯文本，列表兜底展示/搜索/导出不受影响；
+- 发布归一化在**封闭集合**（提交的 mentions）内按长名优先把正文拆为 text/mention 片段，
+  并把 comment_images 追加为尾部 image 片段 → 存 attachments.segments；
+- 封闭集合切分不做开放世界正则猜测：正文里未选中的 @文本 保持原样，
+  "@zhang test 一下"（实际人名 zhang）在集合内命中 "@zhang"、" test 一下" 留为文本；
+- 出站同步读到 segments 时直接用 openId 构建真实 at（跳过 extract→search→match 猜测链路），
+  展示端读到 segments 时按片段穿插渲染并给 @人着色；无 segments 走既有回退，旧数据零迁移；
+- 已知边界：同名成员（两个"张三"）在纯文本+封闭集合下不可区分，彻底解决依赖编辑器
+  mention 节点（wiki/features/ticket-comment-interleave-mention.md M3）。
+"""
+from typing import Any
+
+from modules.ticket.service.sync.ticket_feishu_group_member_service import TicketFeishuGroupMemberService
+from utils.log_util import logger
+
+
+class TicketCommentSegmentService:
+    """工单评论 text/mention/image 结构化片段归一化（发布链路入口）。"""
+
+    @classmethod
+    def normalize_comment_mentions(cls, *, content: str, mentions: Any) -> list[dict[str, Any]]:
+        """
+        校验并过滤前端提交的 @人列表（纯校验，无副作用）。
+
+        实现过程：仅保留 name/openId 均非空的条目，按 (name, openId) 去重，
+        再过滤掉正文中实际未出现的 @姓名（用户选完又删掉的场景）。
+
+        :param content: 评论正文。
+        :param mentions: 前端提交的 mentions（[{name, openId}] 或兼容 open_id）。
+        :return: 有效 mention 列表 [{"name", "openId"}]；无有效项返回空列表。
+        """
+        text = str(content or "")
+        if not isinstance(mentions, list):
+            return []
+        result: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for item in mentions:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            open_id = str(item.get("openId") or item.get("open_id") or "").strip()
+            if not name or not open_id:
+                continue
+            if f"@{name}" not in text:
+                continue
+            key = (name, open_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            result.append({"name": name, "openId": open_id})
+        return result
+
+    @classmethod
+    def build_text_mention_segments(cls, *, content: str, mentions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """
+        在封闭集合（提交时选定的成员）内把正文拆为 text/mention 片段（纯函数）。
+
+        实现过程：复用 replace_text_mentions_with_at_tags 的长名优先替换得到含 at
+        标签的文本，再按标签位置切分为片段——匹配语义单一来源，避免两套规则漂移；
+        未选中的 @文本（含 "@zhang test" 这类英文空格形态）保持原样为 text 片段。
+
+        :param content: 评论正文（含 "@姓名" 占位）。
+        :param mentions: 封闭集合 [{"name", "openId"}]。
+        :return: 片段列表，text 形如 {"type":"text","text":...}，
+                 mention 形如 {"type":"mention","text":"@姓名","name":...,"openId":...}。
+        """
+        text = str(content or "")
+        if not text or not mentions:
+            return []
+        tagged_text, _replaced = TicketFeishuGroupMemberService.replace_text_mentions_with_at_tags(text, mentions)
+        segments: list[dict[str, Any]] = []
+        cursor = 0
+        for match in TicketFeishuGroupMemberService.AT_TAG_STRING_PATTERN.finditer(tagged_text):
+            if match.start() > cursor:
+                segments.append({"type": "text", "text": tagged_text[cursor : match.start()]})
+            name = str(match.group("name") or "").strip()
+            open_id = str(match.group("open_id") or "").strip()
+            segments.append(
+                {
+                    "type": "mention",
+                    "text": f"@{name}",
+                    "name": name,
+                    "openId": open_id,
+                }
+            )
+            cursor = match.end()
+        if cursor < len(tagged_text):
+            segments.append({"type": "text", "text": tagged_text[cursor:]})
+        return [item for item in segments if str(item.get("text") or "") or item.get("type") == "mention"]
+
+    @classmethod
+    def normalize_comment_attachments(
+        cls,
+        *,
+        attachments: dict[str, Any] | list[dict[str, Any]] | None,
+        content: str,
+    ) -> dict[str, Any] | list[dict[str, Any]] | None:
+        """
+        归一化评论 attachments 的 @人 mentions 并派生 segments（发布链路入口）。
+
+        实现过程：
+        1. 校验过滤 mentions（正文未出现的剔除、去重）；
+        2. 封闭集合切分 text/mention 片段；
+        3. 把 comment_images（图片归一化服务的产物）追加为尾部 image 片段，
+           形成单一有序数组供出站与展示消费；
+        4. 无 mentions 且无图片时原样返回，不影响纯文本与外部同步 attachments。
+
+        :param attachments: 图片归一化后的评论 attachments。
+        :param content: 评论正文。
+        :return: 归一化后的 attachments（有提及/图片时含 segments）；否则原样返回。
+        """
+        if not isinstance(attachments, dict):
+            return attachments
+        mentions = cls.normalize_comment_mentions(content=content, mentions=attachments.get("mentions"))
+        image_keys = cls._extract_image_keys(attachments)
+        if not mentions and not image_keys:
+            return attachments
+        segments = cls.build_text_mention_segments(content=content, mentions=mentions)
+        segments.extend({"type": "image", "imageKey": key} for key in image_keys)
+        normalized = dict(attachments)
+        if mentions:
+            normalized["mentions"] = mentions
+        normalized["segments"] = segments
+        logger.info(f"评论结构化片段归一化完成: mentions={len(mentions)}, images={len(image_keys)}")
+        return normalized
+
+    @classmethod
+    def _extract_image_keys(cls, attachments: dict[str, Any]) -> list[str]:
+        """
+        读取图片归一化产物 comment_images 的 image_key 列表（去重保序）。
+        :param attachments: 评论 attachments。
+        :return: image_key 列表。
+        """
+        images = attachments.get("comment_images")
+        if not isinstance(images, list):
+            return []
+        keys: list[str] = []
+        for item in images:
+            if not isinstance(item, dict):
+                continue
+            key = str(item.get("image_key") or item.get("imageKey") or "").strip()
+            if key and key not in keys:
+                keys.append(key)
+        return keys

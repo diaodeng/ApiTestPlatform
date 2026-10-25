@@ -9,6 +9,8 @@
   const memberMentionOptions = ref([]);
   const memberSearchLoading = ref(false);
   const memberSearchTimer = ref(null);
+  // 选中的 @ 人（选中即捕获 openId，随评论提交做结构化 segments，出站不再靠文本猜测）
+  const selectedMentions = ref([]);
 
   /**
    * @ 人搜索回调（el-mention）。
@@ -33,6 +35,7 @@
           memberMentionOptions.value = rows.map((row) => ({
             value: row.name,
             label: `${row.name}${row.email ? `（${row.email}）` : ''}`,
+            openId: row.openId,
           }));
         })
         .catch(() => {
@@ -42,6 +45,19 @@
           memberSearchLoading.value = false;
         });
     }, 300);
+  }
+
+  /**
+   * @ 人选中回调：记录 {name, openId}（提交时随评论走结构化 segments，出站直接用真实 openId）。
+   * @param {object} option el-mention 选中的候选（含 value/openId）。
+   * @returns {void}
+   */
+  function handleMentionSelect(option) {
+    const name = String(option?.value || '').trim();
+    const openId = String(option?.openId || '').trim();
+    if (!name || !openId) return;
+    if (selectedMentions.value.some((m) => m.name === name && m.openId === openId)) return;
+    selectedMentions.value.push({ name, openId });
   }
 
   const props = defineProps({
@@ -321,6 +337,130 @@
     return urls;
   }
 
+  // === 评论穿插展示：结构化片段 → 占位符+媒体 → legacy 三级回退 ===
+  const COMMENT_MEDIA_PLACEHOLDERS = new Set(['[图片]', '[文件]', '[视频]', '[音频]']);
+
+  /**
+   * 提取评论的 @人元信息（按出现顺序去重）。
+   * 来源：新本地评论 attachments.segments / 入站评论 attachments.content_segments。
+   * @param {object} item 评论对象。
+   * @returns {Array<{name: string, openId: string}>} @人元信息。
+   */
+  function commentMentionMeta(item) {
+    const att = item?.attachments || {};
+    const meta = [];
+    const seen = new Set();
+    for (const source of [att.segments, att.contentSegments || att.content_segments]) {
+      if (!Array.isArray(source)) continue;
+      for (const seg of source) {
+        if (String(seg?.type || '') !== 'mention') continue;
+        const name = String(seg.name || '').trim();
+        if (!name || seen.has(name)) continue;
+        seen.add(name);
+        meta.push({ name, openId: String(seg.openId || '') });
+      }
+    }
+    return meta;
+  }
+
+  /**
+   * 把文本按 @姓名（长名优先）拆为 text/mention 节点（仅用于着色，不做身份解析）。
+   * @param {string} text 文本。
+   * @param {Array<{name: string}>} mentionMeta @人元信息。
+   * @returns {Array<{type: string, text: string, name?: string}>} 节点。
+   */
+  function splitTextByMentions(text, mentionMeta) {
+    const source = String(text || '');
+    if (!source || !mentionMeta.length) return source ? [{ type: 'text', text: source }] : [];
+    const names = mentionMeta.map((m) => m.name).sort((a, b) => b.length - a.length);
+    const nodes = [];
+    let buffer = '';
+    let rest = source;
+    while (rest) {
+      let hitIdx = -1;
+      let hitName = '';
+      for (const name of names) {
+        const idx = rest.indexOf(`@${name}`);
+        if (idx >= 0 && (hitIdx < 0 || idx < hitIdx)) {
+          hitIdx = idx;
+          hitName = name;
+        }
+      }
+      if (hitIdx < 0) {
+        buffer += rest;
+        break;
+      }
+      buffer += rest.slice(0, hitIdx);
+      if (buffer) {
+        nodes.push({ type: 'text', text: buffer });
+        buffer = '';
+      }
+      nodes.push({ type: 'mention', text: `@${hitName}` });
+      rest = rest.slice(hitIdx + hitName.length + 1);
+    }
+    if (buffer) nodes.push({ type: 'text', text: buffer });
+    return nodes;
+  }
+
+  /**
+   * 评论穿插展示节点（null = 走 legacy"文上图下"渲染）。
+   * 三级回退：
+   * 1) attachments.segments（新本地评论，text/mention/image 全量穿插）；
+   * 2) content 按 [图片]/[文件] 等占位符拆分 + media_content.post_media 按序嵌回
+   *    （入站群消息富文本评论、一期本地评论；占位符数与媒体数不一致则回退）；
+   * 3) 无媒体但有 @人元信息 → 纯文本着色；
+   * 4) null。
+   * @param {object} item 评论对象。
+   * @returns {Array|null} 节点数组 [{type:'text'|'mention'|'image'|'file', ...}]。
+   */
+  function commentDisplayNodes(item) {
+    const att = item?.attachments || {};
+    const mentionMeta = commentMentionMeta(item);
+    const nodes = [];
+    if (Array.isArray(att.segments) && att.segments.length) {
+      let imageIndex = 0;
+      for (const seg of att.segments) {
+        const type = String(seg?.type || '');
+        if (type === 'image') {
+          const key = String(seg.imageKey || seg.image_key || '').trim();
+          if (!key) continue;
+          nodes.push({ type: 'image', src: buildTicketCommentMediaUrl(item.id, imageIndex), isImage: true });
+          imageIndex += 1;
+        } else if (type === 'mention') {
+          nodes.push({ type: 'mention', text: String(seg.text || `@${seg.name || ''}`) });
+        } else if (String(seg?.text || '')) {
+          nodes.push(...splitTextByMentions(String(seg.text), mentionMeta));
+        }
+      }
+      return nodes.length ? nodes : null;
+    }
+    const mediaItems = commentMediaItems(item);
+    const content = String(item.content || '');
+    if (mediaItems.length && content) {
+      const parts = content.split(/(\[图片\]|\[文件\]|\[视频\]|\[音频\])/);
+      const placeholderCount = parts.filter((part) => COMMENT_MEDIA_PLACEHOLDERS.has(part)).length;
+      if (placeholderCount === mediaItems.length) {
+        let mediaIdx = 0;
+        for (const part of parts) {
+          if (COMMENT_MEDIA_PLACEHOLDERS.has(part)) {
+            const media = mediaItems[mediaIdx];
+            mediaIdx += 1;
+            if (media) {
+              nodes.push({ type: media.isImage ? 'image' : 'file', src: media.src, isImage: Boolean(media.isImage) });
+            }
+          } else if (part) {
+            nodes.push(...splitTextByMentions(part, mentionMeta));
+          }
+        }
+        return nodes.length ? nodes : null;
+      }
+    }
+    if (mentionMeta.length && content) {
+      return splitTextByMentions(content, mentionMeta);
+    }
+    return null;
+  }
+
   /**
    * 媒体下载链接显示名（文件类媒体无内置名称，按类型给默认文案）。
    * @param {object} item 评论对象。
@@ -423,15 +563,22 @@
       return;
     }
     const payload = { ...commentForm.value, content };
-    if (commentImages.value.length) {
-      payload.attachments = {
-        comment_images: commentImages.value.map((img) => ({ image_key: img.imageKey })),
-      };
+    // mentions 按正文实际出现的 @姓名 过滤（用户选完又删掉的场景）；与图片合并进 attachments
+    const usedMentions = selectedMentions.value.filter((m) => content.includes(`@${m.name}`));
+    if (commentImages.value.length || usedMentions.length) {
+      payload.attachments = {};
+      if (commentImages.value.length) {
+        payload.attachments.comment_images = commentImages.value.map((img) => ({ image_key: img.imageKey }));
+      }
+      if (usedMentions.length) {
+        payload.attachments.mentions = usedMentions.map((m) => ({ name: m.name, openId: m.openId }));
+      }
     }
     commentSubmitting.value = true;
     addTicketComment(props.ticketId, payload).then(() => {
       proxy.$modal.msgSuccess('评论成功');
       commentForm.value = { content: '', isInternal: false };
+      selectedMentions.value = [];
       clearCommentImages();
       return loadComments(true);
     }).then(() => {
@@ -455,10 +602,11 @@
   watch(
     () => props.ticketId,
     () => {
-      commentLoaded.value = false;
-      commentList.value = [];
-      commentForm.value = { content: '', isInternal: false };
-      ticketAttachmentsLoaded.value = false;
+    commentLoaded.value = false;
+    commentList.value = [];
+    commentForm.value = { content: '', isInternal: false };
+    selectedMentions.value = [];
+    ticketAttachmentsLoaded.value = false;
       ticketAttachmentGroups.value = [];
       if (props.active) {
         loadComments(true);
@@ -508,6 +656,7 @@
         :loading="memberSearchLoading"
         class="comment-input"
         @search="handleMemberMentionSearch"
+        @select="handleMentionSelect"
         @keydown.ctrl.enter.prevent="submitComment"
         @keydown.meta.enter.prevent="submitComment"
       />
@@ -600,8 +749,29 @@
             <el-tag v-if="isL1ResponseComment(item)" size="small" type="success" effect="plain">一线回复</el-tag>
             <span class="comment-time">{{ parseTime(item.createTime) }}</span>
           </div>
-          <div class="comment-content">{{ item.content || '-' }}</div>
-          <div v-if="commentMediaItems(item).length" class="comment-media">
+          <!-- 穿插展示：结构化片段/占位符+媒体可解析时按原文顺序行内穿插（@人着色、图片行内预览）；否则 legacy 文上图下 -->
+          <div v-if="commentDisplayNodes(item)" class="comment-content comment-content-rich">
+            <template v-for="(node, nodeIdx) in commentDisplayNodes(item)" :key="nodeIdx">
+              <span v-if="node.type === 'mention'" class="comment-mention">{{ node.text }}</span>
+              <el-image
+                v-else-if="node.type === 'image'"
+                class="comment-inline-image"
+                :src="node.src"
+                :preview-src-list="allPreviewImages()"
+                :initial-index="Math.max(allPreviewImages().indexOf(node.src), 0)"
+                preview-teleported
+                fit="cover"
+                alt="评论图片"
+              />
+              <a v-else-if="node.type === 'file'" class="comment-media-link" :href="node.src" :download="true">
+                <el-icon><Document /></el-icon>
+                查看群消息文件
+              </a>
+              <span v-else>{{ node.text }}</span>
+            </template>
+          </div>
+          <div v-else class="comment-content">{{ item.content || '-' }}</div>
+          <div v-if="!commentDisplayNodes(item) && commentMediaItems(item).length" class="comment-media">
             <template v-for="(media, mediaIdx) in commentMediaItems(item)" :key="media.src">
               <!-- 图片：内联缩略图 + 点击透明遮罩预览大图。
                    预览列表传全工单所有图片（allPreviewImages），可在预览层左右切换；
@@ -821,6 +991,29 @@
     word-break: break-word;
     background: #f8fafc;
     border-radius: 6px;
+  }
+
+  /* 穿插展示：行内图片与 @人着色 */
+  .comment-content-rich {
+    line-height: 1.8;
+  }
+
+  .comment-mention {
+    padding: 0 3px;
+    color: #409eff;
+    background: #f0f7ff;
+    border-radius: 3px;
+  }
+
+  .comment-inline-image {
+    width: 160px;
+    max-width: 100%;
+    height: 110px;
+    margin: 2px 4px;
+    vertical-align: middle;
+    border: 1px solid #e4e7ed;
+    border-radius: 6px;
+    cursor: zoom-in;
   }
 
   .comment-files {

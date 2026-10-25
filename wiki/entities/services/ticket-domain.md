@@ -44,6 +44,7 @@ related_files:
   - server/modules/ticket/service/log_pull/ticket_log_service.py
   - server/modules/ticket/service/collaboration/ticket_comment_core_service.py
   - server/modules/ticket/service/collaboration/ticket_comment_image_service.py
+  - server/modules/ticket/service/collaboration/ticket_comment_segment_service.py
   - server/modules/ticket/service/collaboration/ticket_message_sync_service.py
   - server/modules/ticket/service/notification/ticket_notify_service.py
   - server/modules/ticket/service/stats/ticket_topic_stats_service.py

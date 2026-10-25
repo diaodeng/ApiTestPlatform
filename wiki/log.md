@@ -8,6 +8,15 @@ updated: 2026-10-25
 
 # 操作日志
 
+## [2026-10-25] FEAT | 工单评论 @人结构化与图文穿插展示（M1+M2，M3 待启动）
+- 动机：出站 @人靠"开放世界正则提取+模糊查询+前缀容错"猜测（"@zhang test 一下"因英文空格并名候选漏 @）；入站富文本评论的图文顺序信息（正文占位符+post_media）在展示层被丢弃；入站 segments 把占位符替换成姓名后文本反查，同名误绑/假 @ 误切。
+- 方案：三里程碑路线（wiki/features/ticket-comment-interleave-mention.md），M1+M2 本次交付，M3（web Tiptap 编辑器，App 编辑端维持选图模式）待启动。统一契约 attachments.segments（text/mention/image 有序，mention 含选定 openId），展示层三级回退（segments → 占位符+post_media 现场拆分 → legacy）。
+- M1：web el-mention/App @弹窗选中即捕获 openId 随提交（mentions 按正文出现过滤）；新增 TicketCommentSegmentService 封闭集合长名优先切分+图片追加尾部 image 片段；出站有 segments 直接用 openId 构建 at（跳过猜测链路），post 回帖 _build_post_rows_from_segments 按原文顺序穿插（图片独立成行/换行拆行/相邻文本合并）；入站 text 消息 segments 改按飞书占位符位置精确切分（同名各归其位），post 无占位符回退姓名反查。
+- M2：web commentDisplayNodes 行内穿插（@着色/图片行内预览/文件行内链接）；App commentBlocks 块级交替（文本块 selectable 内嵌着色 text、图片块独立预览、文件块链接）——拍板不用 rich-text 以保留长按复制。旧数据全部 legacy 回退零迁移。
+- 教训：封闭集合（提交时选定的人）切分是消除开放世界正则歧义的关键——正则规则再精细也敌不过"文本里 @姓名 长得一样"；uni-app 嵌套 text 可实现块内着色且保留 selectable，无需 rich-text。
+- 验证：ruff 改动文件全过；pytest 新增 test_ticket_comment_segment.py + 一期回归共 67 passed；web build:prod / app build:h5 通过。
+- 文档：设计 `features/ticket-comment-interleave-mention.md`（含 M3 路线）；用户说明 `web/public/docs/ticket/ticket-attachment-comments.md`「三点七」、`mobile_app.md`「评论 @ 人」；更新记录 `2026-10-25-ticket-comment-mention-segments.md`。
+
 ## [2026-10-25] FEAT | 工单评论发图片二期（App 端选图发布）
 - 范围决策：二期两项候选（移动端发图 / Web 行内图文编辑器）中本次只做移动端发图；Web 行内编辑器维持独立决策项（需重建 @联想 + 展示片段穿插，另行排期）。后端零改动，接口与契约一期已就绪。
 - 方案：request.js 新增 uploadFile 统一上传封装（uni.uploadFile，与 request 同语义：Bearer token、401 清凭证跳设置面板、服务纪元快照防跨服务提示泄漏、res.data 字符串 parse）；api/ticket.js 新增 uploadTicketCommentImage；detail.vue 评论弹层加图片条（chooseImage 选图即传、缩略预览/移除/续加 ≤9 张、纯图评论放行、内部评论勾选隐藏并清空——内联取反改 toggleCommentInternal 挂清空逻辑、提交按钮按"无文本且无图/上传中"禁用）；展示区零改动（commentMediaItems 本就解析 post_media）。

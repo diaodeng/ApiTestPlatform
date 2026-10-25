@@ -691,12 +691,66 @@ class TicketMessageSyncService:
         raw_text = cls._extract_message_text(message)
         mentions = cls._normalize_message_mentions(message.get("mentions"))
         display_text = cls._replace_mention_keys_with_names(raw_text, mentions)
+        # 片段切分优先按飞书原始占位符（@_user_1）位置精确切分；post 等无占位符形态
+        # （正文已直接渲染为 @姓名）回退按姓名反查（同名成员边界照旧）
+        segments = cls._build_text_segments_from_mention_keys(raw_text, mentions)
+        if not segments:
+            segments = cls._build_text_segments_from_mentions(display_text, mentions)
         return {
             "text": display_text,
             "rawText": raw_text,
             "mentions": mentions,
-            "segments": cls._build_text_segments_from_mentions(display_text, mentions),
+            "segments": segments,
         }
+
+    @classmethod
+    def _build_text_segments_from_mention_keys(
+        cls, raw_text: str, mentions: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """
+        按飞书原始占位符（如 @_user_1）在正文中的位置精确切分 text/mention 片段。
+
+        与 _build_text_segments_from_mentions（替换姓名后文本反查）的差异：
+        占位符是飞书给定的精确标记，按位置切分不存在同名误绑与手打假 @ 误判
+        （如两个同名成员各自被 @ 时 openId 能各归其位）。
+
+        :param raw_text: 含占位符的原始正文（text 消息形态）
+        :param mentions: 归一化 mention 列表（含 key/name/openId）
+        :return: 片段列表；正文无占位符（post 形态等）返回空列表由调用方回退
+        """
+        text = str(raw_text or "")
+        if not text:
+            return []
+        key_map: dict[str, dict[str, Any]] = {}
+        for mention in mentions:
+            key = str(mention.get("key") or "").strip()
+            if key:
+                key_map[key] = mention
+        if not key_map:
+            return []
+        pattern = re.compile("|".join(re.escape(key) for key in sorted(key_map, key=len, reverse=True)))
+        segments: list[dict[str, Any]] = []
+        cursor = 0
+        for match in pattern.finditer(text):
+            if match.start() > cursor:
+                segments.append({"type": "text", "text": text[cursor : match.start()]})
+            mention = key_map[match.group(0)]
+            name = str(mention.get("name") or "").strip()
+            segments.append(
+                {
+                    "type": "mention",
+                    "text": f"@{name}",
+                    "name": name,
+                    "openId": mention.get("openId"),
+                    "userId": mention.get("userId"),
+                    "unionId": mention.get("unionId"),
+                    "key": mention.get("key"),
+                }
+            )
+            cursor = match.end()
+        if cursor < len(text):
+            segments.append({"type": "text", "text": text[cursor:]})
+        return [item for item in segments if str(item.get("text") or "") or item.get("type") == "mention"]
 
     @classmethod
     def _parse_post_text(cls, post: dict[str, Any]) -> str:
@@ -1197,6 +1251,88 @@ class TicketMessageSyncService:
         return f"{text}\n{placeholder}".strip() if text else placeholder
 
     @classmethod
+    def _extract_comment_segments(
+        cls, attachments: dict[str, Any] | list[dict[str, Any]] | None
+    ) -> list[dict[str, Any]]:
+        """
+        读取发布归一化生成的结构化片段（attachments.segments，text/mention/image 有序）。
+
+        :param attachments: 评论 attachments 字段。
+        :return: 有效片段列表；无则返回空列表（出站走既有回退链路）。
+        """
+        if not isinstance(attachments, dict):
+            return []
+        segments = attachments.get("segments")
+        if not isinstance(segments, list):
+            return []
+        return [
+            item
+            for item in segments
+            if isinstance(item, dict) and str(item.get("type") or "").strip()
+        ]
+
+    @classmethod
+    def _build_post_rows_from_segments(
+        cls, prefix_text: str, segments: list[dict[str, Any]]
+    ) -> list[list[dict[str, Any]]]:
+        """
+        按结构化片段构建 post 富文本元素行（文本/@/图片按原文顺序穿插）。
+
+        实现过程：前缀（可能含操作人 at 标签）作为首行起始元素；text 片段按换行拆行；
+        mention 片段转 at 元素（无 openId 回退文本）；image 片段独立成行（与既有
+        "每图一行"视觉一致）；行内元素顺序即原文顺序。
+
+        :param prefix_text: 回帖前缀（如 "张三："，可能含 at 标签字符串）。
+        :param segments: 结构化片段列表。
+        :return: post 元素行列表。
+        """
+        from modules.ticket.service.sync.ticket_feishu_group_member_service import (
+            TicketFeishuGroupMemberService as _GroupMemberService,
+        )
+
+        rows: list[list[dict[str, Any]]] = []
+        current: list[dict[str, Any]] = _GroupMemberService.build_post_text_elements(prefix_text)
+
+        def _append_text(text_value: str) -> None:
+            """追加文本元素：与行尾相邻文本元素合并，避免碎片化元素。"""
+            if not text_value:
+                return
+            if current and str(current[-1].get("tag") or "") == "text":
+                current[-1]["text"] = f"{str(current[-1].get('text') or '')}{text_value}"
+            else:
+                current.append({"tag": "text", "text": text_value})
+
+        for seg in segments:
+            seg_type = str(seg.get("type") or "").strip()
+            if seg_type == "mention":
+                open_id = str(seg.get("openId") or "").strip()
+                if open_id:
+                    current.append({"tag": "at", "user_id": open_id})
+                else:
+                    _append_text(str(seg.get("text") or ""))
+            elif seg_type == "image":
+                image_key = str(seg.get("imageKey") or seg.get("image_key") or "").strip()
+                if not image_key:
+                    continue
+                if current:
+                    rows.append(current)
+                    current = []
+                rows.append([{"tag": "img", "image_key": image_key}])
+            else:
+                text_value = str(seg.get("text") or "")
+                if not text_value:
+                    continue
+                chunks = text_value.split("\n")
+                for idx, chunk in enumerate(chunks):
+                    if idx > 0 and current:
+                        rows.append(current)
+                        current = []
+                    _append_text(chunk)
+        if current:
+            rows.append(current)
+        return rows
+
+    @classmethod
     def sync_local_comment_outbound(
         cls,
         db: Session,
@@ -1255,12 +1391,26 @@ class TicketMessageSyncService:
             elif not app_id or not app_secret:
                 feishu_result = {"skipped": True, "reason": "missing_feishu_app_config"}
             else:
+                # 结构化片段优先：发布归一化生成的 segments（mention 含选定 openId、image 有序），
+                # 直接重建 at 标签，跳过"正则提取+模糊查询"猜测链路；无 segments 走既有回退
+                comment_segments = cls._extract_comment_segments(attachments)
                 content_segments = cls._extract_content_segments_from_attachments(attachments)
-                feishu_content = cls._build_feishu_text_from_segments(content_segments) if content_segments else content
+                reply_prefix = f"{user_name or '系统用户'}"
+                mention_resolved = 0
+                if comment_segments:
+                    feishu_content = cls._build_feishu_text_from_segments(comment_segments)
+                    mention_resolved = sum(
+                        1
+                        for seg in comment_segments
+                        if str(seg.get("type") or "") == "mention" and str(seg.get("openId") or "").strip()
+                    )
+                elif content_segments:
+                    feishu_content = cls._build_feishu_text_from_segments(content_segments)
+                else:
+                    feishu_content = content
                 # @姓名 占位解析为群成员缓存中的 open_id 并替换为 at 标签（真实@）；
                 # 优先限定锚点群，查不到回退全部已同步群；解析不出的占位保持原样（不阻断评论）。
-                mention_resolved = 0
-                reply_prefix = f"{user_name or '系统用户'}"
+                # 有 segments 时 @人已在发布期确定 openId，无需再走模糊查询。
                 try:
                     from modules.ticket.dao.ticket_feishu_group_member_dao import (
                         TicketFeishuGroupMemberDao,
@@ -1269,20 +1419,21 @@ class TicketMessageSyncService:
                         TicketFeishuGroupMemberService,
                     )
 
-                    members = cls._resolve_comment_members(
-                        lambda keyword, chat_ids: TicketFeishuGroupMemberDao.search_members(
-                            db, chat_ids=chat_ids, keyword=keyword, limit=5
-                        ),
-                        feishu_content,
-                        anchor_chat_id,
-                    )
-                    if members:
-                        feishu_content, mention_open_ids = (
-                            TicketFeishuGroupMemberService.replace_text_mentions_with_at_tags(
-                                feishu_content, members
-                            )
+                    if not comment_segments:
+                        members = cls._resolve_comment_members(
+                            lambda keyword, chat_ids: TicketFeishuGroupMemberDao.search_members(
+                                db, chat_ids=chat_ids, keyword=keyword, limit=5
+                            ),
+                            feishu_content,
+                            anchor_chat_id,
                         )
-                        mention_resolved = len(mention_open_ids)
+                        if members:
+                            feishu_content, mention_open_ids = (
+                                TicketFeishuGroupMemberService.replace_text_mentions_with_at_tags(
+                                    feishu_content, members
+                                )
+                            )
+                            mention_resolved = len(mention_open_ids)
                     # 操作人前缀升级：按操作人邮箱反查群成员缓存，
                     # 命中则前缀用 at 形式（飞书名，操作人自己也收到红点提醒"我发的评论"），
                     # 仅命中缓存未携带邮箱时用飞书名纯文本，均查不到回退站内用户名。
@@ -1312,21 +1463,23 @@ class TicketMessageSyncService:
                 try:
                     post_rows: list[list[dict[str, Any]]] | None = None
                     if image_keys:
-                        # 带图评论走 post 富文本回帖分支：单条消息承载前缀+正文+全部图片；
-                        # mention 解析阶段已把 @占位替换为 <at> 标签字符串（操作人前缀同理），
-                        # post 消息不支持该字符串写法，需由 build_post_text_elements
-                        # 拆为 text/at 元素；每图独立一行 img 元素。
-                        from modules.ticket.service.sync.ticket_feishu_group_member_service import (
-                            TicketFeishuGroupMemberService as _GroupMemberService,
-                        )
-
-                        post_rows = [
-                            _GroupMemberService.build_post_text_elements(
-                                f"{reply_prefix}：{feishu_content}"
+                        # 带图评论走 post 富文本回帖分支：单条消息承载前缀+正文+全部图片。
+                        # 有结构化片段时按原文顺序穿插构建（文本/@/图片混排，图片独立成行与既有形态一致）；
+                        # 无片段（旧数据）时 @占位已替换为 <at> 标签字符串，拆为 text/at 元素、每图独立一行。
+                        if comment_segments:
+                            post_rows = cls._build_post_rows_from_segments(f"{reply_prefix}：", comment_segments)
+                        else:
+                            from modules.ticket.service.sync.ticket_feishu_group_member_service import (
+                                TicketFeishuGroupMemberService as _GroupMemberService,
                             )
-                        ]
-                        for image_key in image_keys:
-                            post_rows.append([{"tag": "img", "image_key": image_key}])
+
+                            post_rows = [
+                                _GroupMemberService.build_post_text_elements(
+                                    f"{reply_prefix}：{feishu_content}"
+                                )
+                            ]
+                            for image_key in image_keys:
+                                post_rows.append([{"tag": "img", "image_key": image_key}])
                     feishu_result = TicketSyncNotifyService.send_feishu_thread_reply(
                         app_id=app_id,
                         app_secret=app_secret,

@@ -142,9 +142,32 @@
               </view>
               <text class="comment-time">{{ formatTime(item.createTime) }}</text>
             </view>
-            <text class="comment-content" selectable>{{ item.content }}</text>
+            <!-- 块级交替展示：结构化片段/占位符+媒体可解析时按原文顺序交替（@人着色、图片点击预览）；否则 legacy -->
+            <view v-if="commentBlocks(item)" class="comment-content-blocks">
+              <template v-for="(block, blockIdx) in commentBlocks(item)" :key="blockIdx">
+                <text v-if="block.type === 'text'" class="comment-content" selectable :user-select="true">
+                  <text
+                    v-for="(part, partIdx) in block.parts"
+                    :key="partIdx"
+                    :class="part.mention ? 'comment-mention-text' : ''"
+                  >{{ part.text }}</text>
+                </text>
+                <image
+                  v-else-if="block.type === 'image'"
+                  class="comment-block-image"
+                  :src="block.src"
+                  mode="widthFix"
+                  @click="previewCommentImage(item, { src: block.src })"
+                />
+                <view v-else-if="block.type === 'file'" class="comment-media-link" @click="openMediaUrl(block.src)">
+                  <text class="attachment-file-icon">📎</text>
+                  <text class="comment-media-link-text">查看群消息媒体</text>
+                </view>
+              </template>
+            </view>
+            <text v-else class="comment-content" selectable>{{ item.content }}</text>
             <!-- 评论内媒体（群消息图片/文件）：横向排列，图片点击预览（全工单图片滑动切换），文件点击下载打开 -->
-            <view v-if="hasCommentMedia(item)" class="comment-media">
+            <view v-if="!commentBlocks(item) && hasCommentMedia(item)" class="comment-media">
               <template v-for="media in commentMediaItems(item)" :key="media.src">
                 <image
                   v-if="media.isImage"
@@ -893,6 +916,8 @@ const commentImages = ref([])
 // 单条评论图片上限（与后端归一化校验/web 端同值）
 const MAX_COMMENT_IMAGES = 9
 const commentImagesUploading = computed(() => commentImages.value.some((img) => img.uploading || !img.imageKey))
+// 选中的 @ 人（选中即捕获 openId，随评论提交做结构化 segments，出站不再靠文本猜测）
+const commentMentions = ref([])
 // 评论 @ 人状态：输入 @ 唤起独立选择弹窗（顶部搜索框 + 候选列表），
 // 搜索词只在弹窗内输入，选中后整段替换为「@姓名 」，textarea 不残留搜索内容
 const mentionOptions = ref([])
@@ -1164,6 +1189,137 @@ function commentMediaItems(item) {
   }
   if (!['image', 'file', 'media', 'audio'].includes(type)) return []
   return [{ src: buildTicketCommentMediaUrl(item.id), isImage: type === 'image' }]
+}
+
+// === 评论块级交替展示：结构化片段 → 占位符+媒体 → legacy 三级回退 ===
+const COMMENT_MEDIA_PLACEHOLDERS = new Set(['[图片]', '[文件]', '[视频]', '[音频]'])
+
+/**
+ * 提取评论的 @人元信息（按出现顺序去重）。
+ * 来源：新本地评论 attachments.segments / 入站评论 attachments.content_segments。
+ * @param {object} item 评论对象
+ * @returns {Array<{name: string, openId: string}>} @人元信息
+ */
+function commentMentionMeta(item) {
+  const att = item && item.attachments ? item.attachments : {}
+  const meta = []
+  const seen = new Set()
+  for (const source of [att.segments, att.contentSegments || att.content_segments]) {
+    if (!Array.isArray(source)) continue
+    for (const seg of source) {
+      if (String((seg && seg.type) || '') !== 'mention') continue
+      const name = String((seg && seg.name) || '').trim()
+      if (!name || seen.has(name)) continue
+      seen.add(name)
+      meta.push({ name, openId: String((seg && seg.openId) || '') })
+    }
+  }
+  return meta
+}
+
+/**
+ * 把文本按 @姓名（长名优先）拆为 text/mention 小段（仅用于着色，不做身份解析）。
+ * @param {string} text 文本
+ * @param {Array<{name: string}>} mentionMeta @人元信息
+ * @returns {Array<{text: string, mention: boolean}>} 小段列表
+ */
+function splitTextByMentions(text, mentionMeta) {
+  const source = String(text || '')
+  if (!source || !mentionMeta.length) return source ? [{ text: source, mention: false }] : []
+  const names = mentionMeta.map((m) => m.name).sort((a, b) => b.length - a.length)
+  const parts = []
+  let buffer = ''
+  let rest = source
+  while (rest) {
+    let hitIdx = -1
+    let hitName = ''
+    for (const name of names) {
+      const idx = rest.indexOf(`@${name}`)
+      if (idx >= 0 && (hitIdx < 0 || idx < hitIdx)) {
+        hitIdx = idx
+        hitName = name
+      }
+    }
+    if (hitIdx < 0) {
+      buffer += rest
+      break
+    }
+    buffer += rest.slice(0, hitIdx)
+    if (buffer) {
+      parts.push({ text: buffer, mention: false })
+      buffer = ''
+    }
+    parts.push({ text: `@${hitName}`, mention: true })
+    rest = rest.slice(hitIdx + hitName.length + 1)
+  }
+  if (buffer) parts.push({ text: buffer, mention: false })
+  return parts
+}
+
+/**
+ * 评论块级交替展示块（null = legacy 渲染）。
+ * 与 web 端 commentDisplayNodes 三级回退一致，差异仅在产出形态：
+ * 文本块（内含着色 @人小段，保留长按复制）、图片块（独立 image，点击预览）、文件块（下载链接）。
+ * @param {object} item 评论对象
+ * @returns {Array|null} 块列表 [{type:'text'|'image'|'file', ...}]
+ */
+function commentBlocks(item) {
+  const att = item && item.attachments ? item.attachments : {}
+  const mentionMeta = commentMentionMeta(item)
+  const blocks = []
+  const flushText = () => {
+    if (textBuffer.parts.length) {
+      blocks.push(textBuffer)
+      textBuffer = { type: 'text', parts: [] }
+    }
+  }
+  let textBuffer = { type: 'text', parts: [] }
+  if (Array.isArray(att.segments) && att.segments.length) {
+    let imageIndex = 0
+    for (const seg of att.segments) {
+      const type = String((seg && seg.type) || '')
+      if (type === 'image') {
+        const key = String((seg && (seg.imageKey || seg.image_key)) || '').trim()
+        if (!key) continue
+        flushText()
+        blocks.push({ type: 'image', src: buildTicketCommentMediaUrl(item.id, imageIndex) })
+        imageIndex += 1
+      } else if (type === 'mention') {
+        textBuffer.parts.push({ text: String((seg && seg.text) || `@${(seg && seg.name) || ''}`), mention: true })
+      } else if (String((seg && seg.text) || '')) {
+        textBuffer.parts.push(...splitTextByMentions(String(seg.text), mentionMeta))
+      }
+    }
+    flushText()
+    return blocks.length ? blocks : null
+  }
+  const mediaItems = commentMediaItems(item)
+  const content = String((item && item.content) || '')
+  if (mediaItems.length && content) {
+    const parts = content.split(/(\[图片\]|\[文件\]|\[视频\]|\[音频\])/)
+    const placeholderCount = parts.filter((part) => COMMENT_MEDIA_PLACEHOLDERS.has(part)).length
+    if (placeholderCount === mediaItems.length) {
+      let mediaIdx = 0
+      for (const part of parts) {
+        if (COMMENT_MEDIA_PLACEHOLDERS.has(part)) {
+          flushText()
+          const media = mediaItems[mediaIdx]
+          mediaIdx += 1
+          if (media) {
+            blocks.push({ type: media.isImage ? 'image' : 'file', src: media.src })
+          }
+        } else if (part) {
+          textBuffer.parts.push(...splitTextByMentions(part, mentionMeta))
+        }
+      }
+      flushText()
+      return blocks.length ? blocks : null
+    }
+  }
+  if (mentionMeta.length && content) {
+    return [{ type: 'text', parts: splitTextByMentions(content, mentionMeta) }]
+  }
+  return null
 }
 
 /**
@@ -1496,6 +1652,7 @@ function openCommentInput() {
   commentContent.value = ''
   commentInternal.value = false
   clearCommentImages()
+  commentMentions.value = []
   clearMentionState()
   mentionDismissedAt = -1
   commentPopupVisible.value = true
@@ -1705,6 +1862,10 @@ function pickMention(member) {
   const text = String(commentContent.value || '')
   const end = Math.min(mentionRangeEnd, text.length)
   commentContent.value = `${text.slice(0, mentionRangeStart)}@${name} ${text.slice(end)}`
+  const openId = String((member && member.openId) || '').trim()
+  if (openId && !commentMentions.value.some((m) => m.name === name && m.openId === openId)) {
+    commentMentions.value.push({ name, openId })
+  }
   mentionDismissedAt = -1
   clearMentionState()
 }
@@ -1766,9 +1927,16 @@ async function submitComment() {
     content: commentContent.value.trim(),
     isInternal: commentInternal.value
   }
-  if (commentImages.value.length) {
-    payload.attachments = {
-      comment_images: commentImages.value.map((img) => ({ image_key: img.imageKey }))
+  // mentions 按正文实际出现的 @姓名 过滤（用户选完又删掉的场景）；与图片合并进 attachments
+  const contentText = String(payload.content || '')
+  const usedMentions = commentMentions.value.filter((m) => contentText.includes(`@${m.name}`))
+  if (commentImages.value.length || usedMentions.length) {
+    payload.attachments = {}
+    if (commentImages.value.length) {
+      payload.attachments.comment_images = commentImages.value.map((img) => ({ image_key: img.imageKey }))
+    }
+    if (usedMentions.length) {
+      payload.attachments.mentions = usedMentions.map((m) => ({ name: m.name, openId: m.openId }))
     }
   }
   submitting.value = true
@@ -1777,6 +1945,7 @@ async function submitComment() {
     uni.showToast({ title: '评论成功', icon: 'success' })
     commentPopupVisible.value = false
     clearCommentImages()
+    commentMentions.value = []
     clearMentionState()
     tabLoaded.value.comments = false
     fetchComments()
@@ -2468,6 +2637,20 @@ function formatAiJson(value) {
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-all;
+}
+/* 块级交替展示：文本块/图片块交替，@人着色（保留长按选择复制） */
+.comment-content-blocks {
+  margin-top: 4rpx;
+}
+.comment-mention-text {
+  color: #409eff;
+}
+.comment-block-image {
+  width: 100%;
+  max-width: 480rpx;
+  margin: 8rpx 0;
+  border: 2rpx solid #e4e7ed;
+  border-radius: 10rpx;
 }
 /* 内部评论标签：与 web 端语义一致，仅系统内可见的评论标识 */
 .internal-tag {
