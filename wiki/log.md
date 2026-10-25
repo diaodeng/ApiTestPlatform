@@ -11,7 +11,8 @@ updated: 2026-10-25
 ## [2026-10-25] FEAT | 工单评论发图片二期（App 端选图发布）
 - 范围决策：二期两项候选（移动端发图 / Web 行内图文编辑器）中本次只做移动端发图；Web 行内编辑器维持独立决策项（需重建 @联想 + 展示片段穿插，另行排期）。后端零改动，接口与契约一期已就绪。
 - 方案：request.js 新增 uploadFile 统一上传封装（uni.uploadFile，与 request 同语义：Bearer token、401 清凭证跳设置面板、服务纪元快照防跨服务提示泄漏、res.data 字符串 parse）；api/ticket.js 新增 uploadTicketCommentImage；detail.vue 评论弹层加图片条（chooseImage 选图即传、缩略预览/移除/续加 ≤9 张、纯图评论放行、内部评论勾选隐藏并清空——内联取反改 toggleCommentInternal 挂清空逻辑、提交按钮按"无文本且无图/上传中"禁用）；展示区零改动（commentMediaItems 本就解析 post_media）。
-- 教训：uni.uploadFile 的 res.data 是 JSON 字符串必须 parse；移动端 tempPath 由系统回收，web 端 objectURL revoke 模式不适用。
+- 教训：uni.uploadFile 的 res.data 是 JSON 字符串必须 parse；移动端 tempPath 由系统回收，web 端 objectURL revoke 模式不适用；**Vue 3 响应式陷阱**——push 进响应式数组前捕获的普通对象引用，之后直接改字段会绕过代理不触发更新（实测表现为"最后一张图一直上传中、计算属性缓存旧值致发送按钮禁用，再新增一张才恢复"），此类条目必须 `reactive()` 包裹后再 push；同陷阱还让 `img !== item`（代理 vs 原始对象）身份比较恒 false，失败移除逻辑静默失效。上传中图片已支持预览与删除（App 遮罩挂点击/删除常显，web 遮罩 pointer-events:none）。
+- 实测修复：App 最后一张图状态不翻转 + 发送按钮不可用，根因与修复见上；两端构建通过。
 - 验证：npm run build:h5 通过；后端无改动无需重跑 pytest；真机冒烟清单见更新记录。
 - 文档：设计 `features/ticket-comment-image.md` 增二期章节；用户说明 `web/public/docs/mobile_app.md`「评论发图片」；更新记录 `2026-10-25-ticket-comment-image.md` 追加二期小节。
 

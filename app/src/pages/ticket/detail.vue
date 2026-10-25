@@ -363,10 +363,11 @@
               class="comment-image-preview"
               @click="previewCommentImages(idx)"
             />
-            <view v-if="img.uploading" class="comment-image-mask">
+            <view v-if="img.uploading" class="comment-image-mask" @click="previewCommentImages(idx)">
               <text class="comment-image-mask-text">上传中</text>
             </view>
-            <view v-else class="comment-image-remove" @click="removeCommentImage(idx)">
+            <!-- 删除按钮常显：上传中也可移除（移除后该次上传结果写入孤立对象，无副作用） -->
+            <view class="comment-image-remove" @click="removeCommentImage(idx)">
               <text class="comment-image-remove-icon">×</text>
             </view>
           </view>
@@ -758,7 +759,7 @@
  * - 评论、状态流转、转派三个底部操作
  * 注意：工单ID为后端 BIGINT，路由参数保持字符串传递，不做 Number() 转换。
  */
-import { ref, computed } from 'vue'
+import { ref, reactive, computed } from 'vue'
 import { onLoad, onUnload } from '@dcloudio/uni-app'
 import {
   getTicketSummary,
@@ -1530,7 +1531,9 @@ function chooseCommentImages() {
  * @param {string} tempPath uni.chooseImage 返回的本地临时路径
  */
 async function uploadCommentImageAsync(tempPath) {
-  const item = { tempPath, imageKey: '', uploading: true }
+  // 必须用 reactive 包裹：本地引用与数组内元素为同一代理，上传完成的字段修改才能触发视图更新；
+  // 直接改 push 前捕获的普通对象会绕过响应式代理，表现为"最后一张一直显示上传中、发送按钮不可用"
+  const item = reactive({ tempPath, imageKey: '', uploading: true })
   commentImages.value.push(item)
   try {
     const result = await uploadTicketCommentImage(tempPath)

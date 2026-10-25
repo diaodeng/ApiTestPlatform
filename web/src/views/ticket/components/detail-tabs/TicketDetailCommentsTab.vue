@@ -1,5 +1,5 @@
 <script setup name="TicketDetailCommentsTab">
-  import { ref, watch } from 'vue';
+  import { ref, reactive, watch } from 'vue';
   import { getCurrentInstance } from 'vue';
   import { Document, Close } from '@element-plus/icons-vue';
   import { addTicketComment, buildTicketAttachmentUrl, buildTicketCommentMediaUrl, getTicketAttachments, getTicketComments, uploadTicketCommentImage } from '@/api/ticket/ticket';
@@ -119,7 +119,9 @@
       proxy.$modal.msgWarning('图片不能超过 10MB');
       return;
     }
-    const item = { imageKey: '', name: String(file.name || '图片'), url: URL.createObjectURL(file), uploading: true };
+    // 必须用 reactive 包裹：本地引用与数组内元素为同一代理，上传完成的字段修改才能触发视图更新；
+    // 直接改 push 前捕获的普通对象会绕过响应式代理，导致上传完成后缩略图状态不刷新
+    const item = reactive({ imageKey: '', name: String(file.name || '图片'), url: URL.createObjectURL(file), uploading: true });
     commentImages.value.push(item);
     uploadTicketCommentImage(file)
       .then((response) => {
@@ -521,7 +523,8 @@
             :alt="img.name"
           />
           <div v-if="img.uploading" class="comment-image-mask">上传中…</div>
-          <el-icon v-else class="comment-image-remove" title="移除图片" @click="removeCommentImage(img)">
+          <!-- 删除按钮常显：上传中也可移除（遮罩 pointer-events:none 不拦截点击） -->
+          <el-icon class="comment-image-remove" title="移除图片" @click="removeCommentImage(img)">
             <Close />
           </el-icon>
         </div>
@@ -759,6 +762,8 @@
     color: #fff;
     font-size: 12px;
     background: rgba(0, 0, 0, 0.45);
+    /* 上传中不拦截点击：点击缩略图仍可预览（删除按钮在其上层，不受影响） */
+    pointer-events: none;
   }
 
   .comment-image-remove {
