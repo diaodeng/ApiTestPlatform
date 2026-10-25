@@ -3452,3 +3452,10 @@ updated: 2026-10-25
 - 修复+增强：用户名/头像改 props 传入（page-header 移除 storage 依赖），宿主 index.vue 维护 userDisplay 并在 onShow 两分支 + onServerSwitched 刷新；支持图片头像（/getInfo user.avatar 为 /profile 静态相对路径，FastAPI StaticFiles 匿名可访问，拼当前服务基址；<image> aspectFill 圆形，@error 回退首字符，URL 变化重置失败标记）；header-right 加 padding-right: 20rpx 不贴右缘。
 - 验证：build:h5 通过；grep 自查 props/宿主传参匹配、无 storage 残留。真机回归：登录后首字符/头像、切服头像跟随、头像 404 回退。
 - 文档：updates/2026-10-24-app-header-user-avatar.md。
+
+## [2026-10-25] FEATURE | 日志拉取商家清单与参数示例可视化（ticket.logPull.vendors / parameterExamples）
+
+- 背景：两键（发起拉取的商家下拉来源 / 参数示例选择器数据源）只有启动种子与 options 读取，无保存入口；用户确认入口放日志拉取记录页。
+- 实现：GET/PUT /ticket/log-pull/vendor-config（一次读/存两键，复用 ticket:logpull:config 权限零新增；TicketLogPullVendorConfigSaveModel 契约；service get/save_vendor_config_services_async 复用 options normalize 清洗；DAO save_config_row_async upsert；直查库保存即生效）；logPullRecord 页「拉取配置」弹窗双块行式编辑，保存后回显清洗结果并刷新 options。
+- 验证：模型序列化/清洗逻辑（去重剔空）实测；ruff 改动文件清零；前端语法通过。
+- 文档：web/public/docs/ticket_log_pull.md 配置项章节、updates 同文件追加。

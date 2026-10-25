@@ -844,3 +844,32 @@ class TicketLogPullStoreSyncPreviewModel(TicketLogPullBaseModel):
     source_code: str = Field(min_length=1, max_length=32, description="数据源编码")
     sql: str = Field(min_length=1, max_length=20000, description="只读 SELECT 查询语句")
     engine: str = Field(default="kyuubi", max_length=20, description="查询引擎，空用数据源默认")
+
+
+class TicketLogPullVendorConfigItemModel(TicketLogPullBaseModel):
+    """
+    日志拉取商家清单条目（sys_config 键 ticket.logPull.vendors 的行结构）。
+    """
+
+    vender_no: str = Field(default="", description="商户编号，也是门店配置关联键")
+    vendor_name: str = Field(default="", description="商家名称")
+
+
+class TicketLogPullParamExampleItemModel(TicketLogPullBaseModel):
+    """
+    日志拉取参数示例条目（sys_config 键 ticket.logPull.parameterExamples 的行结构）。
+    """
+
+    name: str = Field(default="", description="示例名称")
+    value: str = Field(default="", description="示例值（选中后填入 path/modifyTime）")
+
+
+class TicketLogPullVendorConfigSaveModel(TicketLogPullBaseModel):
+    """
+    日志拉取商家清单与参数示例配置（「拉取配置」弹窗的读取响应与保存请求共用结构）。
+    """
+
+    vendors: list[TicketLogPullVendorConfigItemModel] = Field(default_factory=list, description="商家清单")
+    parameter_examples: list[TicketLogPullParamExampleItemModel] = Field(
+        default_factory=list, description="参数示例列表"
+    )

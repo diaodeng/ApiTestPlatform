@@ -124,3 +124,11 @@
 - **工单统计页**：工具栏新增「时间口径」按钮（新权限 `ticket:statistics:timeConfig`）→ 弹窗维护 `ticket.statistics.time.config`（默认范围模式/滚动天数/业务周起始星期与时刻/默认窗口/周趋势分桶，联动显示）——该键此前只有 GET 读取、无保存入口。后端新增 PUT `/ticket/statistics/time-config`（模型 `TicketStatisticsTimeConfigModel` 接口层校验 + `TicketStatisticsTimeUtil.save_config` normalize 兜底 upsert；该键走 DAO 直查库不走 Redis 缓存，保存即生效），保存成功后自动重拉口径并按新口径刷新当前统计。用户说明更新 `web/public/docs/ticket_statistics.md` 3.2 节。
 - 验证：权限码注册自检（get_all_auth_perm_codes 含两新码）；比对配置 camelCase 12 字段与 JSON 序列化实测；口径模型校验（非法天数/时刻格式被接口层拦截）与 normalize 历史脏数据兜底实测；ruff 7 文件 18 错误经 stash 基线对比零新增；import server 加载通过；前端 4 文件语法与模板引用检查通过。
 - 遗留：动态键治理（browser.session 迁 Redis/独立表 + 滚动过期、runtime.profile 迁独立表）已确认在用、另行排期；桌面用例模块整体用户文档（用例管理/执行/录制）仍缺，本次仅补设置功能文档。
+
+## 追加（10-25）：日志拉取商家清单与参数示例可视化
+
+- **背景**：`ticket.logPull.vendors`（发起拉取的商家下拉来源）与 `ticket.logPull.parameterExamples`（参数示例选择器数据源）此前只有启动种子与 options 读取，无任何保存入口，只能参数页手编 JSON。
+- **实现**（对齐桌面设置模式）：后端新增 GET/PUT `/ticket/log-pull/vendor-config`（一次读/存两个键，`TicketLogPullVendorConfigSaveModel` 契约；service `get/save_vendor_config_services_async` 复用 options 同款 normalize 清洗：trim/剔空行/商家编号去重；DAO 复用 `save_config_row_async`；DAO 直查库保存即生效）；前端日志拉取记录页工具栏新增「拉取配置」按钮 + 弹窗（商家清单与参数示例行式增删编辑），保存成功后回显清洗结果并刷新发起弹窗的商家/参数示例下拉。
+- **权限**：复用既有 `ticket:logpull:config`（日志拉取配置，与门店配置同权），零权限新增。
+- 验证：模型 camelCase 序列化与保存清洗逻辑（重复编号/空行剔除）实测；ruff 改动文件清零（含 --fix 修 import 排序与超长行）；前端语法检查通过。
+- 文档：`web/public/docs/ticket_log_pull.md` 配置项章节新增说明。
