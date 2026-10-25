@@ -1,64 +1,9 @@
 <script setup name="TicketDetailCommentsTab">
-  import { ref, reactive, watch } from 'vue';
+  import { ref, watch } from 'vue';
   import { getCurrentInstance } from 'vue';
-  import { Document, Close } from '@element-plus/icons-vue';
-  import { addTicketComment, buildTicketAttachmentUrl, buildTicketCommentMediaUrl, getTicketAttachments, getTicketComments, uploadTicketCommentImage } from '@/api/ticket/ticket';
-  import { searchTicketGroupMembers } from '@/api/ticket/sync';
-
-  // === 评论输入框 @ 人搜索（el-mention）===
-  const memberMentionOptions = ref([]);
-  const memberSearchLoading = ref(false);
-  const memberSearchTimer = ref(null);
-  // 选中的 @ 人（选中即捕获 openId，随评论提交做结构化 segments，出站不再靠文本猜测）
-  const selectedMentions = ref([]);
-
-  /**
-   * @ 人搜索回调（el-mention）。
-   * 300ms 防抖后调用本地群成员缓存搜索接口（姓名/拼音全拼/拼音首字母/邮箱模糊）。
-   * @param {string} keyword @ 后的搜索串。
-   * @returns {void}
-   */
-  function handleMemberMentionSearch(keyword) {
-    const query = String(keyword || '').trim();
-    if (memberSearchTimer.value) {
-      clearTimeout(memberSearchTimer.value);
-    }
-    if (!query) {
-      memberMentionOptions.value = [];
-      return;
-    }
-    memberSearchTimer.value = setTimeout(() => {
-      memberSearchLoading.value = true;
-      searchTicketGroupMembers({ keyword: query, limit: 20 })
-        .then((response) => {
-          const rows = Array.isArray(response.data?.rows) ? response.data.rows : [];
-          memberMentionOptions.value = rows.map((row) => ({
-            value: row.name,
-            label: `${row.name}${row.email ? `（${row.email}）` : ''}`,
-            openId: row.openId,
-          }));
-        })
-        .catch(() => {
-          memberMentionOptions.value = [];
-        })
-        .finally(() => {
-          memberSearchLoading.value = false;
-        });
-    }, 300);
-  }
-
-  /**
-   * @ 人选中回调：记录 {name, openId}（提交时随评论走结构化 segments，出站直接用真实 openId）。
-   * @param {object} option el-mention 选中的候选（含 value/openId）。
-   * @returns {void}
-   */
-  function handleMentionSelect(option) {
-    const name = String(option?.value || '').trim();
-    const openId = String(option?.openId || '').trim();
-    if (!name || !openId) return;
-    if (selectedMentions.value.some((m) => m.name === name && m.openId === openId)) return;
-    selectedMentions.value.push({ name, openId });
-  }
+  import { Document } from '@element-plus/icons-vue';
+  import { addTicketComment, buildTicketAttachmentUrl, buildTicketCommentMediaUrl, getTicketAttachments, getTicketComments } from '@/api/ticket/ticket';
+  import CommentRichEditor from './CommentRichEditor.vue';
 
   const props = defineProps({
     ticketId: {
@@ -92,129 +37,17 @@
     isInternal: false,
   });
 
-  // === 评论图片上传（选择/粘贴/拖拽共用，即时转传飞书换 image_key，平台不落地文件） ===
-  const commentImages = ref([]);
-  // 单条评论图片上限（与后端归一化校验同值）
-  const MAX_COMMENT_IMAGES = 9;
-  // 单张图片大小上限（与后端/飞书接口同值：10MB）
-  const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+  // === 评论编辑器（M3：Tiptap 行内图文，@人/图片为结构化节点，粘贴/拖拽由编辑器接管） ===
+  const editorRef = ref(null);
+  const editorState = ref({ isEmpty: true, uploadingCount: 0, textLength: 0, imageCount: 0 });
 
   /**
-   * 判断文件是否为支持的图片（jpg/png/webp/bmp/gif，按 MIME 优先、扩展名兜底）。
-   * @param {File|Blob} file 待检查文件。
-   * @returns {boolean} 是否支持。
-   */
-  function isSupportedImage(file) {
-    const type = String(file?.type || '').toLowerCase();
-    if (type.startsWith('image/')) return true;
-    return /\.(jpe?g|png|webp|bmp|gif)$/i.test(String(file?.name || ''));
-  }
-
-  /**
-   * 上传单张评论图片到飞书（选择/粘贴/拖拽统一入口）。
-   * 上传成功后缩略条记录 image_key，发布时随评论 attachments 一并提交；
-   * 上传失败自动从缩略条移除（接口层已有错误提示，这里静默清理避免重复弹窗）。
-   * @param {File|Blob} file 图片文件或剪贴板二进制。
+   * 编辑器状态回调：维护发布按钮禁用条件（空内容/图片上传中）。
+   * @param {object} state { isEmpty, uploadingCount, textLength, imageCount }。
    * @returns {void}
    */
-  function uploadCommentImageFile(file) {
-    if (!file) return;
-    if (commentForm.value.isInternal) {
-      proxy.$modal.msgWarning('内部评论暂不支持图片');
-      return;
-    }
-    if (commentImages.value.length >= MAX_COMMENT_IMAGES) {
-      proxy.$modal.msgWarning(`单条评论最多 ${MAX_COMMENT_IMAGES} 张图片`);
-      return;
-    }
-    if (!isSupportedImage(file)) {
-      proxy.$modal.msgWarning('仅支持 jpg/png/webp/bmp/gif 格式图片');
-      return;
-    }
-    if (Number(file.size || 0) > MAX_IMAGE_BYTES) {
-      proxy.$modal.msgWarning('图片不能超过 10MB');
-      return;
-    }
-    // 必须用 reactive 包裹：本地引用与数组内元素为同一代理，上传完成的字段修改才能触发视图更新；
-    // 直接改 push 前捕获的普通对象会绕过响应式代理，导致上传完成后缩略图状态不刷新
-    const item = reactive({ imageKey: '', name: String(file.name || '图片'), url: URL.createObjectURL(file), uploading: true });
-    commentImages.value.push(item);
-    uploadTicketCommentImage(file)
-      .then((response) => {
-        const imageKey = String(response.data?.imageKey || '');
-        if (!imageKey) throw new Error('缺少 imageKey');
-        item.imageKey = imageKey;
-      })
-      .catch(() => {
-        commentImages.value = commentImages.value.filter((img) => img !== item);
-        URL.revokeObjectURL(item.url);
-      })
-      .finally(() => {
-        item.uploading = false;
-      });
-  }
-
-  /**
-   * 处理 el-upload 自定义上传请求（图片选择入口）。
-   * @param {object} options el-upload http-request 参数（含 file）。
-   * @returns {void}
-   */
-  function handleUploaderRequest(options) {
-    uploadCommentImageFile(options?.file);
-  }
-
-  /**
-   * 评论输入区粘贴事件：剪贴板为纯图片（无文本）时采集上传。
-   * 截图工具（微信/QQ/Snipaste/系统截图）复制的即为此形态；
-   * 剪贴板同时含文本时不采集，避免 Word/网页富文本复制夹带的整页位图误传。
-   * @param {ClipboardEvent} event 粘贴事件。
-   * @returns {void}
-   */
-  function handleComposerPaste(event) {
-    const clipboardData = event.clipboardData;
-    if (!clipboardData) return;
-    const text = String(clipboardData.getData('text/plain') || '').trim();
-    if (text) return;
-    const imageFiles = Array.from(clipboardData.items || [])
-      .filter((item) => item.kind === 'file' && item.type && item.type.startsWith('image/'))
-      .map((item) => item.getAsFile())
-      .filter(Boolean);
-    if (!imageFiles.length) return;
-    event.preventDefault();
-    imageFiles.forEach((file) => uploadCommentImageFile(file));
-  }
-
-  /**
-   * 评论输入区拖拽释放事件：拖入的图片文件采集上传。
-   * @param {DragEvent} event 拖拽事件。
-   * @returns {void}
-   */
-  function handleComposerDrop(event) {
-    const imageFiles = Array.from(event.dataTransfer?.files || []).filter(
-      (file) => file.type && file.type.startsWith('image/')
-    );
-    if (!imageFiles.length) return;
-    event.preventDefault();
-    imageFiles.forEach((file) => uploadCommentImageFile(file));
-  }
-
-  /**
-   * 移除一张已选评论图片并释放本地预览对象 URL。
-   * @param {object} item 缩略条中的图片项。
-   * @returns {void}
-   */
-  function removeCommentImage(item) {
-    commentImages.value = commentImages.value.filter((img) => img !== item);
-    URL.revokeObjectURL(item.url);
-  }
-
-  /**
-   * 清空全部已选评论图片（切换为内部评论时调用）。
-   * @returns {void}
-   */
-  function clearCommentImages() {
-    commentImages.value.forEach((img) => URL.revokeObjectURL(img.url));
-    commentImages.value = [];
+  function handleEditorState(state) {
+    editorState.value = state;
   }
 
   /**
@@ -542,44 +375,56 @@
   }
 
   /**
-   * 提交评论并刷新评论列表。
-   * 图片随 attachments.comment_images 提交（上传阶段已换好 image_key）；
-   * 允许纯图评论（无文本但有图时放行），内部评论不允许带图。
+   * 提交评论并刷新评论列表（M3：编辑器序列化为 content + 结构化附件）。
+   * 后端按 content 占位符与 mentions 位置感知构建 segments；图片上传未完成时拦截；
+   * 允许纯图评论；内部评论不支持图片（勾选时编辑器已移除图片，此处兜底拦截）。
    * @returns {void}
    */
   function submitComment() {
     if (commentSubmitting.value) return;
-    const content = String(commentForm.value.content || '').trim();
-    if (commentImages.value.some((img) => !img.imageKey)) {
+    if (!editorRef.value) return;
+    const result = editorRef.value.serialize();
+    if (result.uploadingCount > 0) {
       proxy.$modal.msgWarning('图片正在上传，请稍候');
       return;
     }
-    if (!content && !commentImages.value.length) {
+    if (result.isEmpty) {
       proxy.$modal.msgWarning('请填写评论内容或添加图片');
       return;
     }
-    if (commentForm.value.isInternal && commentImages.value.length) {
+    if (result.textLength > 4000) {
+      proxy.$modal.msgWarning(`评论内容不能超过 4000 字（当前 ${result.textLength} 字）`);
+      return;
+    }
+    if (commentForm.value.isInternal && result.imageKeys.length) {
       proxy.$modal.msgWarning('内部评论暂不支持图片');
       return;
     }
-    const payload = { ...commentForm.value, content };
-    // mentions 按正文实际出现的 @姓名 过滤（用户选完又删掉的场景）；与图片合并进 attachments
-    const usedMentions = selectedMentions.value.filter((m) => content.includes(`@${m.name}`));
-    if (commentImages.value.length || usedMentions.length) {
-      payload.attachments = {};
-      if (commentImages.value.length) {
-        payload.attachments.comment_images = commentImages.value.map((img) => ({ image_key: img.imageKey }));
+    const payload = { ...commentForm.value, content: result.content };
+    // 编辑器 mention 节点即用户插入实体，按 name+openId 去重后提交（后端归一化再按正文出现过滤兜底）
+    const uniqueMentions = [];
+    const seenMention = new Set();
+    for (const m of result.mentions) {
+      const key = `${m.name}|${m.openId}`;
+      if (!seenMention.has(key)) {
+        seenMention.add(key);
+        uniqueMentions.push({ name: m.name, openId: m.openId });
       }
-      if (usedMentions.length) {
-        payload.attachments.mentions = usedMentions.map((m) => ({ name: m.name, openId: m.openId }));
+    }
+    if (result.imageKeys.length || uniqueMentions.length) {
+      payload.attachments = {};
+      if (result.imageKeys.length) {
+        payload.attachments.comment_images = result.imageKeys.map((key) => ({ image_key: key }));
+      }
+      if (uniqueMentions.length) {
+        payload.attachments.mentions = uniqueMentions;
       }
     }
     commentSubmitting.value = true;
     addTicketComment(props.ticketId, payload).then(() => {
       proxy.$modal.msgSuccess('评论成功');
       commentForm.value = { content: '', isInternal: false };
-      selectedMentions.value = [];
-      clearCommentImages();
+      editorRef.value?.clear();
       return loadComments(true);
     }).then(() => {
       emit('changed');
@@ -588,13 +433,13 @@
     });
   }
 
-  // 勾选内部评论时清空已选图片（内部评论语义为仅系统内可见，不支持图片）
+  // 勾选内部评论时移除编辑器内图片节点（内部评论语义为仅系统内可见，不支持图片）
   watch(
     () => commentForm.value.isInternal,
     (isInternal) => {
-      if (isInternal && commentImages.value.length) {
-        clearCommentImages();
-        proxy.$modal.msgWarning('内部评论不支持图片，已清空已选图片');
+      if (isInternal && editorState.value.imageCount > 0) {
+        editorRef.value?.removeImages();
+        proxy.$modal.msgWarning('内部评论不支持图片，已移除已插入图片');
       }
     }
   );
@@ -605,7 +450,7 @@
     commentLoaded.value = false;
     commentList.value = [];
     commentForm.value = { content: '', isInternal: false };
-    selectedMentions.value = [];
+    editorRef.value?.clear();
     ticketAttachmentsLoaded.value = false;
       ticketAttachmentGroups.value = [];
       if (props.active) {
@@ -632,9 +477,6 @@
     <section
       v-if="!readOnly"
       class="comment-composer"
-      @paste.capture="handleComposerPaste"
-      @dragover.prevent
-      @drop.prevent="handleComposerDrop"
     >
       <div class="composer-heading">
         <div>
@@ -643,51 +485,15 @@
         </div>
         <el-tag v-if="commentForm.isInternal" size="small" type="warning" effect="plain">内部可见</el-tag>
       </div>
-      <el-mention
-        v-model="commentForm.content"
-        type="textarea"
-        :rows="3"
-        resize="none"
-        maxlength="4000"
-        show-word-limit
-        placeholder="输入沟通评论；输入 @ 后继续输入可搜索群成员（姓名/拼音/邮箱）并插入 @ 标记，非内部评论会以真实 @ 回帖到工单群话题"
+      <!-- M3 行内图文编辑器：图片/@人 为结构化节点，粘贴截图/拖拽图片由编辑器接管 -->
+      <comment-rich-editor
+        ref="editorRef"
+        :internal="commentForm.isInternal"
         :disabled="commentSubmitting"
-        :options="memberMentionOptions"
-        :loading="memberSearchLoading"
-        class="comment-input"
-        @search="handleMemberMentionSearch"
-        @select="handleMentionSelect"
-        @keydown.ctrl.enter.prevent="submitComment"
-        @keydown.meta.enter.prevent="submitComment"
+        placeholder="输入沟通评论；输入 @ 可搜索群成员（姓名/拼音/邮箱）插入真实 @，支持粘贴截图与拖拽图片"
+        @state-change="handleEditorState"
+        @submit="submitComment"
       />
-      <!-- 评论图片条：选择/粘贴/拖拽共用，选图即传飞书；内部评论不支持图片，整条隐藏 -->
-      <div v-if="!commentForm.isInternal" class="comment-image-strip">
-        <div v-for="(img, idx) in commentImages" :key="img.url" class="comment-image-thumb">
-          <el-image
-            :src="img.url"
-            fit="cover"
-            :preview-src-list="commentImages.map((image) => image.url)"
-            :initial-index="idx"
-            preview-teleported
-            :alt="img.name"
-          />
-          <div v-if="img.uploading" class="comment-image-mask">上传中…</div>
-          <!-- 删除按钮常显：上传中也可移除（遮罩 pointer-events:none 不拦截点击） -->
-          <el-icon class="comment-image-remove" title="移除图片" @click="removeCommentImage(img)">
-            <Close />
-          </el-icon>
-        </div>
-        <el-upload
-          class="comment-image-uploader"
-          :show-file-list="false"
-          :auto-upload="true"
-          :http-request="handleUploaderRequest"
-          accept=".jpg,.jpeg,.png,.webp,.bmp,.gif"
-          multiple
-        >
-          <el-button icon="Picture" :disabled="commentSubmitting">添加图片</el-button>
-        </el-upload>
-      </div>
       <div class="comment-composer-footer">
         <el-checkbox v-model="commentForm.isInternal" :disabled="commentSubmitting">
           内部评论
@@ -697,7 +503,7 @@
           type="primary"
           icon="Promotion"
           :loading="commentSubmitting"
-          :disabled="commentSubmitting || (!String(commentForm.content || '').trim() && !commentImages.length)"
+          :disabled="commentSubmitting || editorState.isEmpty || editorState.uploadingCount > 0"
           @click="submitComment"
         >
           提交评论
@@ -882,74 +688,10 @@
     margin-top: 4px;
   }
 
-  .comment-input {
-    margin-top: 10px;
-  }
-
-  .comment-input :deep(.el-textarea__inner) {
-    padding: 8px 10px;
-    border-color: #dcdfe6;
-    line-height: 1.6;
-  }
-
   .comment-composer-footer {
     justify-content: space-between;
     gap: 12px;
     margin-top: 8px;
-  }
-
-  /* 评论图片条：缩略图 + 添加图片按钮（选择/粘贴/拖拽共用） */
-  .comment-image-strip {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    margin-top: 8px;
-  }
-
-  .comment-image-thumb {
-    position: relative;
-    width: 72px;
-    height: 72px;
-    overflow: hidden;
-    border: 1px solid #e4e7ed;
-    border-radius: 6px;
-  }
-
-  .comment-image-thumb .el-image {
-    display: block;
-    width: 100%;
-    height: 100%;
-    cursor: zoom-in;
-  }
-
-  .comment-image-mask {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: #fff;
-    font-size: 12px;
-    background: rgba(0, 0, 0, 0.45);
-    /* 上传中不拦截点击：点击缩略图仍可预览（删除按钮在其上层，不受影响） */
-    pointer-events: none;
-  }
-
-  .comment-image-remove {
-    position: absolute;
-    top: 2px;
-    right: 2px;
-    padding: 2px;
-    color: #fff;
-    font-size: 14px;
-    background: rgba(0, 0, 0, 0.5);
-    border-radius: 50%;
-    cursor: pointer;
-  }
-
-  .comment-image-uploader {
-    display: inline-flex;
   }
 
   .comment-list-heading {

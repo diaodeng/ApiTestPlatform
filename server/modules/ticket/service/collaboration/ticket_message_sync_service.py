@@ -1237,15 +1237,19 @@ class TicketMessageSyncService:
         """
         构建写回多维表格 stepReason 的评论文本。
 
-        排查过程字段为纯文本，无法承载图片，带图评论在正文末尾追加占位标记
-        （单图 [图片]，多图 [图片]xN），保证群话题图片与表格文本可对照。
+        排查过程字段为纯文本，无法承载图片：带图评论若正文已含 "[图片]" 占位符
+        （web 编辑器行内插图，占位在原文位置）则原样保留；无占位符形态（App 端
+        选图/一期旧数据，图片追加文末）在正文末尾追加占位标记（单图 [图片]，
+        多图 [图片]xN），保证群话题图片与表格文本可对照。
 
         :param content: 评论正文。
         :param image_keys: 本地上传图片 image_key 列表。
-        :return: 追加占位后的文本；无图时原样返回。
+        :return: 处理后的文本；无图时原样返回。
         """
         text = str(content or "").strip()
         if not image_keys:
+            return text
+        if "[图片]" in text:
             return text
         placeholder = "[图片]" if len(image_keys) == 1 else f"[图片]x{len(image_keys)}"
         return f"{text}\n{placeholder}".strip() if text else placeholder
@@ -1276,11 +1280,11 @@ class TicketMessageSyncService:
         cls, prefix_text: str, segments: list[dict[str, Any]]
     ) -> list[list[dict[str, Any]]]:
         """
-        按结构化片段构建 post 富文本元素行（文本/@/图片按原文顺序穿插）。
+        按结构化片段构建 post 富文本元素行（文本/@/图片按原文顺序行内混排）。
 
         实现过程：前缀（可能含操作人 at 标签）作为首行起始元素；text 片段按换行拆行；
-        mention 片段转 at 元素（无 openId 回退文本）；image 片段独立成行（与既有
-        "每图一行"视觉一致）；行内元素顺序即原文顺序。
+        mention 片段转 at 元素（无 openId 回退文本）；image 片段在当前位置行内插入
+        img 元素（飞书 post 单行支持 text/at/img 混排，M3 编辑器行内图文由此保留原位）。
 
         :param prefix_text: 回帖前缀（如 "张三："，可能含 at 标签字符串）。
         :param segments: 结构化片段列表。
@@ -1314,10 +1318,7 @@ class TicketMessageSyncService:
                 image_key = str(seg.get("imageKey") or seg.get("image_key") or "").strip()
                 if not image_key:
                     continue
-                if current:
-                    rows.append(current)
-                    current = []
-                rows.append([{"tag": "img", "image_key": image_key}])
+                current.append({"tag": "img", "image_key": image_key})
             else:
                 text_value = str(seg.get("text") or "")
                 if not text_value:

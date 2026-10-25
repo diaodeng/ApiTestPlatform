@@ -41,14 +41,15 @@ class NormalizeCommentMentionsTests(unittest.TestCase):
         self.assertEqual(TicketCommentSegmentService.normalize_comment_mentions(content="x", mentions=None), [])
 
 
-class BuildTextMentionSegmentsTests(unittest.TestCase):
-    """封闭集合切分：@人按选定 openId 精确成段，未选中 @文本 保持原样。"""
+class BuildCommentSegmentsTests(unittest.TestCase):
+    """位置感知片段构建：@人封闭集合精确成段、[图片] 占位符原位消费、未选中 @文本 保持原样。"""
 
     def test_zhang_test_case(self):
         """"@zhang test 一下"（实际人名 zhang）应命中 @zhang，" test 一下" 留为文本。"""
-        segments = TicketCommentSegmentService.build_text_mention_segments(
+        segments = TicketCommentSegmentService.build_comment_segments(
             content="@zhang test 一下",
             mentions=[{"name": "zhang", "openId": "ou_z"}],
+            image_keys=[],
         )
         self.assertEqual(
             segments,
@@ -60,29 +61,76 @@ class BuildTextMentionSegmentsTests(unittest.TestCase):
 
     def test_long_name_first(self):
         """长名优先：@Michael Lo 应整体命中 Michael Lo 而非 Michael。"""
-        segments = TicketCommentSegmentService.build_text_mention_segments(
+        segments = TicketCommentSegmentService.build_comment_segments(
             content="找 @Michael Lo 确认",
             mentions=[
                 {"name": "Michael", "openId": "ou_m"},
                 {"name": "Michael Lo", "openId": "ou_ml"},
             ],
+            image_keys=[],
         )
         mention_segments = [seg for seg in segments if seg["type"] == "mention"]
         self.assertEqual(len(mention_segments), 1)
         self.assertEqual(mention_segments[0]["openId"], "ou_ml")
 
-    def test_no_mentions_returns_empty(self):
-        """无 mentions 或空正文应返回空列表。"""
-        self.assertEqual(
-            TicketCommentSegmentService.build_text_mention_segments(content="@张三", mentions=[]),
-            [],
+    def test_inline_image_position(self):
+        """[图片] 占位符应按原文位置消费图片键（编辑器行内插图核心场景）。"""
+        segments = TicketCommentSegmentService.build_comment_segments(
+            content="看图[图片]完了",
+            mentions=[],
+            image_keys=["img_a"],
         )
         self.assertEqual(
-            TicketCommentSegmentService.build_text_mention_segments(
-                content="", mentions=[{"name": "张三", "openId": "ou_1"}]
-            ),
-            [],
+            segments,
+            [
+                {"type": "text", "text": "看图"},
+                {"type": "image", "imageKey": "img_a"},
+                {"type": "text", "text": "完了"},
+            ],
         )
+
+    def test_placeholder_more_than_images_keeps_text(self):
+        """占位符多于图片（异常场景）：多余占位符保留为普通文本。"""
+        segments = TicketCommentSegmentService.build_comment_segments(
+            content="看[图片]和[图片]",
+            mentions=[],
+            image_keys=["img_a"],
+        )
+        self.assertEqual(
+            segments,
+            [
+                {"type": "text", "text": "看"},
+                {"type": "image", "imageKey": "img_a"},
+                {"type": "text", "text": "和"},
+                {"type": "text", "text": "[图片]"},
+            ],
+        )
+
+    def test_images_without_placeholder_appended_tail(self):
+        """正文无占位符（App 端选图/一期旧数据）：图片尾部追加。"""
+        segments = TicketCommentSegmentService.build_comment_segments(
+            content="纯文本描述",
+            mentions=[],
+            image_keys=["img_a", "img_b"],
+        )
+        self.assertEqual(
+            segments,
+            [
+                {"type": "text", "text": "纯文本描述"},
+                {"type": "image", "imageKey": "img_a"},
+                {"type": "image", "imageKey": "img_b"},
+            ],
+        )
+
+    def test_empty_content_with_images(self):
+        """空正文纯图评论应仅返回图片片段。"""
+        segments = TicketCommentSegmentService.build_comment_segments(content="", mentions=[], image_keys=["img_a"])
+        self.assertEqual(segments, [{"type": "image", "imageKey": "img_a"}])
+
+    def test_no_mentions_no_images_single_text(self):
+        """无提及无图片应返回单个文本片段。"""
+        segments = TicketCommentSegmentService.build_comment_segments(content="纯文本", mentions=[], image_keys=[])
+        self.assertEqual(segments, [{"type": "text", "text": "纯文本"}])
 
 
 class NormalizeCommentAttachmentsSegmentsTests(unittest.TestCase):
@@ -187,7 +235,7 @@ class OutboundSegmentsPriorityTests(unittest.TestCase):
         self.assertEqual(captured["summary"]["feishuThreadSync"]["mentionResolved"], 1)
 
     def test_segments_post_rows_interleaved(self):
-        """带图+segments 时 post 行应按原文顺序穿插（图片独立成行）。"""
+        """带图+segments 时 post 行应按原文顺序行内混排（图片原位插入）。"""
         segments = [
             {"type": "text", "text": "看截图 "},
             {"type": "mention", "text": "@张三", "name": "张三", "openId": "ou_1"},
@@ -198,8 +246,11 @@ class OutboundSegmentsPriorityTests(unittest.TestCase):
         self.assertEqual(
             post_rows,
             [
-                [{"tag": "text", "text": "测试用户：看截图 "}, {"tag": "at", "user_id": "ou_1"}],
-                [{"tag": "img", "image_key": "img_a"}],
+                [
+                    {"tag": "text", "text": "测试用户：看截图 "},
+                    {"tag": "at", "user_id": "ou_1"},
+                    {"tag": "img", "image_key": "img_a"},
+                ],
             ],
         )
 
@@ -228,8 +279,8 @@ class BuildPostRowsFromSegmentsTests(unittest.TestCase):
             [[{"tag": "text", "text": "用户：第一行"}], [{"tag": "text", "text": "第二行"}]],
         )
 
-    def test_image_own_row_and_mention_fallback(self):
-        """image 片段独立成行；mention 无 openId 时回退文本（相邻文本合并为单元素）。"""
+    def test_image_inline_and_mention_fallback(self):
+        """image 片段原位行内混排；mention 无 openId 时回退文本（相邻文本合并为单元素）。"""
         rows = TicketMessageSyncService._build_post_rows_from_segments(
             "用户：",
             [
@@ -242,9 +293,11 @@ class BuildPostRowsFromSegmentsTests(unittest.TestCase):
         self.assertEqual(
             rows,
             [
-                [{"tag": "text", "text": "用户：@张三看图"}],
-                [{"tag": "img", "image_key": "img_a"}],
-                [{"tag": "text", "text": "完了"}],
+                [
+                    {"tag": "text", "text": "用户：@张三看图"},
+                    {"tag": "img", "image_key": "img_a"},
+                    {"tag": "text", "text": "完了"},
+                ],
             ],
         )
 

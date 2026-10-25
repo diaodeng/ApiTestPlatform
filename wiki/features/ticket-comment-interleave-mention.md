@@ -52,13 +52,15 @@ related:
 - **App（拍板：块级交替）**：按占位符/segments 把内容切块——文本块 `<text selectable>`（内嵌着色 `<text>` 实现 @着色，保留长按复制）、图片块独立 `<image>`（点击预览复用全单切换）、文件块下载链接；不用 rich-text（会牺牲 selectable 且预览事件兼容性参差）；
 - legacy 分支对旧数据零迁移。
 
-## M3 web 编辑器（Tiptap，待 M1/M2 交付后启动）
+## M3 web 编辑器（2026-10-25 已实施 ✅）
 
-- `@tiptap/vue-3 + starter-kit + image + mention`（gzip 约 100-130KB）替换 el-mention：图片节点插在光标处（上传复用 `/ticket/comments/image`，节点存 imageKey）、@人为 mention 节点（联想接群成员搜索，弹层自绘）；
-- 发布序列化：按文档序生成 `segments` + 派生 content 占位符 + comment_images；粘贴截图/拖拽由 Tiptap 原生接管；maxlength 自接 characterCount；Ctrl+Enter 快捷键插件；
-- 后端出站 post 构建升级为按 segments 逐段穿插（飞书 post 单行支持 text/at/img 混排）→ 群话题真行内图文；bitable 正文占位原位内联；
-- 回归重点：IME 输入、文本粘贴、maxlength、@联想弹层定位/关闭、mention 节点删除、Ctrl+Enter、纯图评论、内部评论；
-- 编辑器落地后，纯文本"占位符+封闭集合"方案成为其降级与序列化目标，不废弃。
+- `@tiptap/vue-3 + starter-kit + extension-mention`（2.27.3，gzip 约 +100KB）替换 el-mention：仅保留段落/文本/撤销（禁用标题/加粗/列表/硬换行），评论语义纯文本；
+- **图片节点**（自定义 `commentImage` 行内原子节点）：插入即上传（复用 `/ticket/comments/image`），本地 objectURL 预览 → 成功原位回填 imageKey / 失败自动删节点；粘贴截图/拖拽由 `handlePaste/handleDrop` 原生接管（仅"纯图无文本"剪贴板）；
+- **@人节点**（mention 扩展 + 自绘联想弹层）：`@` 触发、300ms 防抖接群成员搜索、↑↓/Enter/Escape 导航（Escape=deleteRange 关闭）；
+- 发布序列化：按文档序导出 content（mention→"@姓名"、image→"[图片]" 占位，段落间换行）+ comment_images + mentions（去重）——**提交契约与 M1 一致**，行内位置由 content 占位符精确保留，后端位置感知构建 segments；
+- 后端配套：`build_comment_segments` 重写为位置感知（占位符原位消费 image_keys、多于保留文本、少则尾部追加）；`_build_post_rows_from_segments` 图片改当前行内插入（飞书 post 单行 text/at/img 混排）→ 群话题真行内图文；`_build_bitable_comment_text` 正文已含占位符时原样保留；
+- composer：`CommentRichEditor.vue` 组件化（serialize/clear/removeImages/focus 暴露），发布按钮禁用由编辑器状态驱动（空内容/图片上传中）；
+- 回归：pytest 71 passed（位置感知/行内混排用例）；build:prod 通过；人工冒烟清单见更新记录。
 
 ## 实施状态
 
@@ -66,4 +68,4 @@ related:
 |---|---|---|
 | M1 圈人结构化 | ✅ 2026-10-25 | segments 契约+出站优先+入站占位符切分 |
 | M2 展示穿插 | ✅ 2026-10-25 | web 行内穿插+@着色；App 块级交替+@着色 |
-| M3 web 编辑器 | ⏳ 待启动 | Tiptap + 出站行内穿插 |
+| M3 web 编辑器 | ✅ 2026-10-25 | Tiptap 行内图文 + 出站真行内混排 |

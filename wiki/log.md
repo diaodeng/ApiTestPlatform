@@ -8,6 +8,14 @@ updated: 2026-10-25
 
 # 操作日志
 
+## [2026-10-25] FEAT | 工单评论 web 编辑器升级（M3：Tiptap 行内图文）
+- 范围：M1/M2 交付后启动 M3——web 编辑器替换 el-mention/图片条（App 编辑端维持选图模式），完成三里程碑路线全量交付。
+- 方案：新增 CommentRichEditor.vue（@tiptap/vue-3+starter-kit+extension-mention 2.27.3），仅保留段落/文本/撤销（禁用其余富标记）；图片为自定义行内原子节点（插入即传飞书、objectURL 预览、成功原位回填 imageKey/失败自动删除），粘贴截图与拖拽由 handlePaste/handleDrop 原生接管（仅"纯图无文本"剪贴板防误传）；@人为 mention 节点+自绘联想弹层（300ms 防抖接群成员搜索，↑↓/Enter/Escape 导航）。序列化按文档序导出 content（占位符/@"姓名"）+comment_images+mentions，提交契约与 M1 完全一致。
+- 后端配套：build_comment_segments 重写为位置感知（[图片] 占位原位消费 image_keys，多退少补）；_build_post_rows_from_segments 图片改当前行内插入（post 单行 text/at/img 混排）→群话题真行内图文；_build_bitable_comment_text 正文含占位符时原样保留。composer 发布禁用条件由编辑器状态驱动。
+- 教训：编辑器图片预览用 objectURL 时不可在成功回调立即 revoke（节点仍在展示），须随节点删除/清空统一回收；ProseMirror 文档序列化按段落 forEach 遍历而非 descendants 递归，段落边界即换行语义；starter-kit 需显式禁用硬换行（hardBreak）否则 Shift+Enter 产生 <br> 破坏换行约定。
+- 验证：pytest 71 passed（位置感知/行内混排用例更新）；ruff 全过；build:prod 通过；人工冒烟清单见更新记录。
+- 文档：设计 `features/ticket-comment-interleave-mention.md`（M3 状态更新）；用户说明 `ticket-attachment-comments.md` 三点六/三点七；更新记录 `2026-10-25-ticket-comment-editor-m3.md`。
+
 ## [2026-10-25] FEAT | 工单评论 @人结构化与图文穿插展示（M1+M2，M3 待启动）
 - 动机：出站 @人靠"开放世界正则提取+模糊查询+前缀容错"猜测（"@zhang test 一下"因英文空格并名候选漏 @）；入站富文本评论的图文顺序信息（正文占位符+post_media）在展示层被丢弃；入站 segments 把占位符替换成姓名后文本反查，同名误绑/假 @ 误切。
 - 方案：三里程碑路线（wiki/features/ticket-comment-interleave-mention.md），M1+M2 本次交付，M3（web Tiptap 编辑器，App 编辑端维持选图模式）待启动。统一契约 attachments.segments（text/mention/image 有序，mention 含选定 openId），展示层三级回退（segments → 占位符+post_media 现场拆分 → legacy）。
