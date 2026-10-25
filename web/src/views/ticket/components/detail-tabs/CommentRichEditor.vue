@@ -108,7 +108,8 @@
       items.forEach((item, idx) => {
         const item_el = document.createElement('div');
         item_el.className = `tc-mention-popup-item${idx === selectedIndex ? ' is-active' : ''}`;
-        item_el.textContent = item.label;
+        // 列表展示"姓名（邮箱）"便于同名区分；插入正文的仍是 @姓名（label）
+        item_el.textContent = item.display || item.label;
         item_el.addEventListener('mousedown', (event) => {
           // mousedown 避免 blur 先于 click 触发导致联想中断
           event.preventDefault();
@@ -130,7 +131,12 @@
               const rows = (response.data && response.data.rows) || [];
               resolve(
                 rows
-                  .map((row) => ({ id: String(row.openId || ''), label: String(row.name || '') }))
+                  .map((row) => ({
+                    id: String(row.openId || ''),
+                    label: String(row.name || ''),
+                    email: String(row.email || ''),
+                    display: String(row.name || '') + (row.email ? `（${row.email}）` : ''),
+                  }))
                   .filter((item) => item.id && item.label)
               );
             } catch (e) {
@@ -589,8 +595,8 @@
   .tc-mention-popup {
     position: fixed;
     z-index: 3000;
-    min-width: 200px;
-    max-width: 320px;
+    min-width: 240px;
+    max-width: 400px;
     max-height: 240px;
     overflow-y: auto;
     background: #ffffff;
