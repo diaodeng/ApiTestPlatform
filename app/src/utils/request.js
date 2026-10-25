@@ -205,6 +205,101 @@ export function request(options) {
 }
 
 /**
+ * 文件上传统一封装（multipart/form-data，基于 uni.uploadFile）。
+ * - 与 request() 同语义：自动拼接服务器地址、携带 Bearer token、
+ *   401（HTTP/业务码）清凭证跳设置面板、服务纪元快照（切服后旧响应静默丢弃）、
+ *   网络与业务失败 toast 并 reject；
+ * - 注意 uni.uploadFile 的 res.data 是 JSON 字符串，此处统一 parse 后按
+ *   { code, msg, data } 结构 resolve（resolve 条件与 request 一致：业务成功码）。
+ * @param {object} options 上传参数
+ * @param {string} options.url 接口路径，以 / 开头，如 /ticket/comments/image
+ * @param {string} options.filePath 本地文件路径（uni.chooseImage 等返回的临时路径）
+ * @param {string} [options.name] 表单文件字段名，默认 file
+ * @param {object} [options.formData] 附加表单字段
+ * @param {number} [options.timeout] 超时毫秒数，默认 60000（图片上传比普通接口宽松）
+ * @returns {Promise<object>} 统一响应体 { code, msg, data? }
+ */
+export function uploadFile(options) {
+  const { url, filePath, name = 'file', formData = {}, timeout = 60000 } = options || {}
+  // 快照发起时刻的服务纪元：回调执行时纪元已变 = 用户已切走，响应按过期静默丢弃
+  const epochAtStart = serverEpoch
+  const startedAt = Date.now()
+  const baseUrlResolved = getServerUrl().replace(/\/+$/, '')
+  const promise = new Promise((resolve, reject) => {
+    if (!baseUrlResolved) {
+      uni.showToast({ title: MSG_NO_SERVER, icon: 'none' })
+      return reject(new Error(MSG_NO_SERVER))
+    }
+    const fullUrl = `${baseUrlResolved}${url}`
+    logDebug('request', `UPLOAD ${fullUrl} 发起`)
+    const header = { 'Content-Type': 'multipart/form-data' }
+    const token = getToken()
+    if (token) header.Authorization = `Bearer ${token}`
+    uni.uploadFile({
+      url: fullUrl,
+      filePath,
+      name,
+      formData,
+      header,
+      timeout,
+      sslVerify: false,
+      success: (res) => {
+        // 服务已切换：响应属于旧服务，静默丢弃（不 toast、不清会话）
+        if (epochAtStart !== serverEpoch) {
+          return reject(new Error('已切换服务，忽略旧服务响应'))
+        }
+        const statusCode = res.statusCode
+        // HTTP 401：会话失效，与 request() 同链路清凭证跳设置面板
+        if (statusCode === 401) {
+          logError('request', `UPLOAD ${fullUrl} HTTP 401（${Date.now() - startedAt}ms），已触发重新登录`)
+          redirectToLogin()
+          return reject(createAuthError('登录已失效'))
+        }
+        // 非 2xx：直接报 HTTP 层错误
+        if (statusCode < 200 || statusCode >= 300) {
+          const msg = `上传失败(HTTP ${statusCode})`
+          logError('request', `UPLOAD ${fullUrl} HTTP ${statusCode}（${Date.now() - startedAt}ms）`)
+          uni.showToast({ title: msg, icon: 'none' })
+          return reject(new Error(msg))
+        }
+        // uni.uploadFile 成功回调的 data 是 JSON 字符串，统一 parse
+        let body = {}
+        try {
+          body = typeof res.data === 'string' ? JSON.parse(res.data) : res.data || {}
+        } catch (e) {
+          logError('request', `UPLOAD ${fullUrl} 响应解析失败（${Date.now() - startedAt}ms）${e && e.message}`)
+          uni.showToast({ title: '上传响应解析失败', icon: 'none' })
+          return reject(new Error('上传响应解析失败'))
+        }
+        if (body.code === RESPONSE_CODE.SUCCESS) {
+          return resolve(body)
+        }
+        if (body.code === RESPONSE_CODE.UNAUTHORIZED) {
+          logError('request', `UPLOAD ${fullUrl} 业务 401（${Date.now() - startedAt}ms）${body.msg || ''}，已触发重新登录`)
+          redirectToLogin()
+          return reject(createAuthError(body.msg || '登录已失效'))
+        }
+        logError('request', `UPLOAD ${fullUrl} 业务失败 code=${body.code}（${Date.now() - startedAt}ms）${body.msg || ''}`)
+        uni.showToast({ title: body.msg || '上传失败', icon: 'none' })
+        reject(new Error(body.msg || '上传失败'))
+      },
+      fail: (err) => {
+        // 服务已切换：旧服务的网络失败不提示，避免弹到新服务页面
+        if (epochAtStart !== serverEpoch) {
+          return reject(new Error('已切换服务，忽略旧服务响应'))
+        }
+        const msg = `上传失败：${err.errMsg || '未知错误'}`
+        logError('request', `UPLOAD ${fullUrl} 网络失败（${Date.now() - startedAt}ms）${err.errMsg || ''}`)
+        uni.showToast({ title: msg, icon: 'none' })
+        reject(new Error(msg))
+      }
+    })
+  })
+
+  return promise
+}
+
+/**
  * GET 请求快捷方法。
  * @param {string} url 接口路径
  * @param {object} [params] 查询参数

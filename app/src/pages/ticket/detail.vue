@@ -354,7 +354,27 @@
           :maxlength="2000"
           @input="handleCommentInput"
         />
-        <view class="popup-check-row" @click="commentInternal = !commentInternal">
+        <!-- 评论图片条：选图后即时上传飞书换 image_key；内部评论不支持图片，整条隐藏 -->
+        <view v-if="!commentInternal" class="comment-image-strip">
+          <view v-for="(img, idx) in commentImages" :key="img.tempPath" class="comment-image-thumb">
+            <image
+              :src="img.tempPath"
+              mode="aspectFill"
+              class="comment-image-preview"
+              @click="previewCommentImages(idx)"
+            />
+            <view v-if="img.uploading" class="comment-image-mask">
+              <text class="comment-image-mask-text">上传中</text>
+            </view>
+            <view v-else class="comment-image-remove" @click="removeCommentImage(idx)">
+              <text class="comment-image-remove-icon">×</text>
+            </view>
+          </view>
+          <view v-if="commentImages.length < MAX_COMMENT_IMAGES" class="comment-image-add" @click="chooseCommentImages">
+            <text class="comment-image-add-icon">＋</text>
+          </view>
+        </view>
+        <view class="popup-check-row" @click="toggleCommentInternal">
           <view class="check-box" :class="{ checked: commentInternal }">
             <text v-if="commentInternal" class="check-mark">✓</text>
           </view>
@@ -362,7 +382,11 @@
         </view>
         <view class="popup-actions">
           <button class="popup-btn" @click="commentPopupVisible = false">取消</button>
-          <button class="popup-btn primary" :disabled="!commentContent.trim() || submitting" @click="submitComment">
+          <button
+            class="popup-btn primary"
+            :disabled="(!commentContent.trim() && !commentImages.length) || commentImagesUploading || submitting"
+            @click="submitComment"
+          >
             发布
           </button>
         </view>
@@ -741,6 +765,7 @@ import {
   getTicketMessagesPage,
   getTicketComments,
   addTicketComment,
+  uploadTicketCommentImage,
   searchTicketGroupMembers,
   getTicketAttachments,
   buildTicketAttachmentUrl,
@@ -861,6 +886,12 @@ const assignReason = ref('')
 const commentPopupVisible = ref(false)
 const commentContent = ref('')
 const commentInternal = ref(false)
+// 评论图片（一期 web 端同款能力）：选图后立即上传飞书换 image_key，平台不落地文件；
+// 项结构 { tempPath: 本地预览路径, imageKey: 飞书内容键(上传成功后回填), uploading }
+const commentImages = ref([])
+// 单条评论图片上限（与后端归一化校验/web 端同值）
+const MAX_COMMENT_IMAGES = 9
+const commentImagesUploading = computed(() => commentImages.value.some((img) => img.uploading || !img.imageKey))
 // 评论 @ 人状态：输入 @ 唤起独立选择弹窗（顶部搜索框 + 候选列表），
 // 搜索词只在弹窗内输入，选中后整段替换为「@姓名 」，textarea 不残留搜索内容
 const mentionOptions = ref([])
@@ -1463,9 +1494,88 @@ const storeSelectOptions = computed(() =>
 function openCommentInput() {
   commentContent.value = ''
   commentInternal.value = false
+  clearCommentImages()
   clearMentionState()
   mentionDismissedAt = -1
   commentPopupVisible.value = true
+}
+
+/**
+ * 评论弹层选择图片（相册/拍摄），选图后逐张即时上传飞书换 image_key。
+ * 上传失败自动从图片条移除（request 层已 toast 失败原因，这里静默清理避免重复提示）。
+ */
+function chooseCommentImages() {
+  if (commentInternal.value) {
+    uni.showToast({ title: '内部评论暂不支持图片', icon: 'none' })
+    return
+  }
+  const remaining = MAX_COMMENT_IMAGES - commentImages.value.length
+  if (remaining <= 0) {
+    uni.showToast({ title: `单条评论最多 ${MAX_COMMENT_IMAGES} 张图片`, icon: 'none' })
+    return
+  }
+  uni.chooseImage({
+    count: remaining,
+    sizeType: ['compressed'],
+    success: (res) => {
+      const paths = Array.isArray(res.tempFilePaths) ? res.tempFilePaths : []
+      paths.forEach((tempPath) => uploadCommentImageAsync(tempPath))
+    }
+  })
+}
+
+/**
+ * 上传单张评论图片：先在图片条占位（本地临时路径预览 + 上传中遮罩），
+ * 成功后回填 image_key；失败从图片条移除。
+ * @param {string} tempPath uni.chooseImage 返回的本地临时路径
+ */
+async function uploadCommentImageAsync(tempPath) {
+  const item = { tempPath, imageKey: '', uploading: true }
+  commentImages.value.push(item)
+  try {
+    const result = await uploadTicketCommentImage(tempPath)
+    const imageKey = String((result && result.data && result.data.imageKey) || '').trim()
+    if (!imageKey) throw new Error('缺少 imageKey')
+    item.imageKey = imageKey
+    item.uploading = false
+  } catch (e) {
+    commentImages.value = commentImages.value.filter((img) => img !== item)
+  }
+}
+
+/**
+ * 移除一张已选评论图片。
+ * @param {number} index 图片条序号
+ */
+function removeCommentImage(index) {
+  commentImages.value.splice(index, 1)
+}
+
+/**
+ * 预览已选评论图片（发布前预览本地临时文件）。
+ * @param {number} index 当前点击的图片序号
+ */
+function previewCommentImages(index) {
+  const urls = commentImages.value.map((img) => img.tempPath)
+  if (!urls.length) return
+  uni.previewImage({ urls, current: index })
+}
+
+/** 清空全部已选评论图片（打开弹层/切换内部评论时调用） */
+function clearCommentImages() {
+  commentImages.value = []
+}
+
+/**
+ * 切换内部评论勾选：内部评论语义为仅系统内可见、不外发，
+ * 不支持图片（与 web 端一期口径一致），勾选时清空已选图片并提示。
+ */
+function toggleCommentInternal() {
+  commentInternal.value = !commentInternal.value
+  if (commentInternal.value && commentImages.value.length) {
+    clearCommentImages()
+    uni.showToast({ title: '内部评论不支持图片，已清空', icon: 'none' })
+  }
 }
 
 /**
@@ -1635,16 +1745,35 @@ function copyDescription() {
   copyText(text)
 }
 
-/** 提交评论 */
+/**
+ * 提交评论。
+ * 图片随 attachments.comment_images 提交（选图阶段已换好 image_key）；
+ * 允许纯图评论（无文本有图放行），内部评论不支持图片。
+ */
 async function submitComment() {
+  if (commentImagesUploading.value) {
+    uni.showToast({ title: '图片正在上传，请稍候', icon: 'none' })
+    return
+  }
+  if (commentInternal.value && commentImages.value.length) {
+    uni.showToast({ title: '内部评论暂不支持图片', icon: 'none' })
+    return
+  }
+  const payload = {
+    content: commentContent.value.trim(),
+    isInternal: commentInternal.value
+  }
+  if (commentImages.value.length) {
+    payload.attachments = {
+      comment_images: commentImages.value.map((img) => ({ image_key: img.imageKey }))
+    }
+  }
   submitting.value = true
   try {
-    await addTicketComment(ticketId.value, {
-      content: commentContent.value.trim(),
-      isInternal: commentInternal.value
-    })
+    await addTicketComment(ticketId.value, payload)
     uni.showToast({ title: '评论成功', icon: 'success' })
     commentPopupVisible.value = false
+    clearCommentImages()
     clearMentionState()
     tabLoaded.value.comments = false
     fetchComments()
@@ -2734,6 +2863,73 @@ function formatAiJson(value) {
   margin-left: 12rpx;
   font-size: 26rpx;
   color: #606266;
+}
+/* 评论图片条：缩略图 + 继续添加按钮（选图后即时上传飞书） */
+.comment-image-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 16rpx;
+}
+.comment-image-thumb {
+  position: relative;
+  width: 120rpx;
+  height: 120rpx;
+  margin: 8rpx 16rpx 8rpx 0;
+  border: 2rpx solid #e4e7ed;
+  border-radius: 10rpx;
+  overflow: hidden;
+}
+.comment-image-preview {
+  width: 100%;
+  height: 100%;
+}
+.comment-image-mask {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: rgba(0, 0, 0, 0.45);
+}
+.comment-image-mask-text {
+  color: #ffffff;
+  font-size: 20rpx;
+}
+.comment-image-remove {
+  position: absolute;
+  top: 4rpx;
+  right: 4rpx;
+  width: 36rpx;
+  height: 36rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: rgba(0, 0, 0, 0.5);
+  border-radius: 50%;
+}
+.comment-image-remove-icon {
+  color: #ffffff;
+  font-size: 26rpx;
+  line-height: 26rpx;
+}
+.comment-image-add {
+  width: 120rpx;
+  height: 120rpx;
+  margin: 8rpx 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2rpx dashed #c0c4cc;
+  border-radius: 10rpx;
+}
+.comment-image-add-icon {
+  color: #909399;
+  font-size: 48rpx;
+  line-height: 48rpx;
 }
 .popup-actions {
   display: flex;

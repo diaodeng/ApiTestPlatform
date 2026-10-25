@@ -59,10 +59,28 @@ web 评论输入区（el-mention + 图片条，选择/粘贴/拖拽）
 - 前端：`api/ticket/ticket.js`（uploadTicketCommentImage）、`TicketDetailCommentsTab.vue`（图片条/粘贴/拖拽/内部评论清空/纯图放行；展示区零改动）。
 - 测试：`server/tests/test_ticket_comment_image.py`（元素拆分/归一化/校验/上传/直连缓存/post 契约/出站分支 + 纯文本回归）。
 
-## 边界与二期
+## 二期：移动端发图（2026-10-25 同日）
 
+App 端评论弹层补齐发图（此前只能看图；展示侧 `commentMediaItems` 本就解析 post_media 字符串，零改动）：
+
+```
+评论弹层「＋」 → uni.chooseImage(count=剩余额度, sizeType=compressed)
+  └─ uploadTicketCommentImage(filePath)
+       └─ utils/request.uploadFile（uni.uploadFile 封装：Bearer token、401 清凭证跳设置面板、
+          服务纪元快照防跨服务提示泄漏、res.data JSON 字符串 parse、业务失败 toast）
+            └─ POST /ticket/comments/image → image_key 回填图片条
+提交 → attachments.comment_images=[{image_key}]（与 web 同契约，后端零改动）
+```
+
+- 允许纯图评论；内部评论勾选时图片条隐藏并清空（`commentInternal = !commentInternal` 内联写法改为 `toggleCommentInternal()` 以挂清空逻辑）；
+- 无本地存储清理负担：tempPath 为 uni 临时文件，由系统回收；web 端的 objectURL revoke 在移动端不适用；
+- 上限/类型/大小校验全部复用后端（移动端不做前置 MIME 判断，compressed 由 uni 压缩）。
+
+## 边界与二期（更新）
+
+- ~~移动端发图留二期~~：已完成（本篇二期章节）；移动端展示侧经同一媒体接口自动可看图；
+- Web 行内图文混排编辑器（Tiptap 备选）仍为独立决策项：需重建 @群成员联想并把评论展示改为片段穿插渲染，另行排期；
 - 上传成功但回帖失败：评论本地可见（图可看），飞书缺一条回帖，与文本出站失败语义一致；
-- 移动端展示侧经同一媒体接口自动可看图；移动端发图、行内图文混排编辑器（Tiptap 首选）留二期；
 - `resources` 接口对应用自发消息取媒体未实测（方案不依赖，直连下载已实测兜底）。
 
 ## 用户文档

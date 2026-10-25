@@ -35,8 +35,19 @@
 - dev 飞书应用实测：`im/v1/images` 上传 code=0，`GET /im/v1/images/{image_key}` 同秒下载 200；
 - 待人工冒烟：web 发图 → 评论列表出图（直连代理）→ 飞书群话题收到图文 post 回帖 → bitable stepReason 出现占位。
 
+## 二期：移动端发图（同日追加）
+
+App 端评论弹层补齐发图能力（此前移动端只能看图，展示侧本就兼容 post_media 结构、零改动）：
+
+- `app/src/utils/request.js`：新增 `uploadFile` 统一上传封装（uni.uploadFile，与 request 同语义：Bearer token、401 清凭证跳设置面板、服务纪元快照防跨服务提示泄漏、网络/业务失败 toast）；
+- `app/src/api/ticket.js`：新增 `uploadTicketCommentImage(filePath)`；
+- `app/src/pages/ticket/detail.vue`：评论弹层新增图片条——`uni.chooseImage`（相册/拍摄，compressed）选图即传飞书、缩略图预览（uni.previewImage）/移除/继续添加（≤9 张）、允许纯图评论、勾选内部评论隐藏图片条并清空、提交按钮按"无文本且无图/上传中"禁用；提交携带 `attachments.comment_images`；
+- 文档：`mobile_app.md` 新增「评论发图片」小节并更新评论能力行；
+- 验证：`npm run build:h5` 构建通过；后端零改动（接口与契约一期已就绪）；
+- 待人工冒烟：真机选图/拍摄 → 上传 → 纯图与图文评论发布 → 评论列表出图 → 飞书群话题图文回帖 → 勾选内部评论图片条隐藏并清空 → 超 10MB/非图片拦截。
+
 ## 已知边界
 
-- 移动端（app）展示侧经同一媒体接口自动可看图；移动端发图与 web 行内图文混排编辑器（Tiptap 备选）留二期；
+- ~~移动端展示侧经同一媒体接口自动可看图；移动端发图与 web 行内图文混排编辑器（Tiptap 备选）留二期~~：**移动端发图已随二期同日完成**（见上节）；Web 行内图文混排编辑器（Tiptap 备选）仍为独立决策项，需重建 @群成员联想并把评论展示改为片段穿插渲染，另行排期；
 - 图片上传成功但话题回帖失败时：评论本地可见（图可看），飞书侧缺一条回帖，与既有文本出站失败语义一致；
 - `resources` 接口对"应用自己发的消息"取媒体未实测（方案不依赖该路径，直连下载已实测兜底）。

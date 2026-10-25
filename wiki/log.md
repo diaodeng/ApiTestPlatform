@@ -8,6 +8,13 @@ updated: 2026-10-25
 
 # 操作日志
 
+## [2026-10-25] FEAT | 工单评论发图片二期（App 端选图发布）
+- 范围决策：二期两项候选（移动端发图 / Web 行内图文编辑器）中本次只做移动端发图；Web 行内编辑器维持独立决策项（需重建 @联想 + 展示片段穿插，另行排期）。后端零改动，接口与契约一期已就绪。
+- 方案：request.js 新增 uploadFile 统一上传封装（uni.uploadFile，与 request 同语义：Bearer token、401 清凭证跳设置面板、服务纪元快照防跨服务提示泄漏、res.data 字符串 parse）；api/ticket.js 新增 uploadTicketCommentImage；detail.vue 评论弹层加图片条（chooseImage 选图即传、缩略预览/移除/续加 ≤9 张、纯图评论放行、内部评论勾选隐藏并清空——内联取反改 toggleCommentInternal 挂清空逻辑、提交按钮按"无文本且无图/上传中"禁用）；展示区零改动（commentMediaItems 本就解析 post_media）。
+- 教训：uni.uploadFile 的 res.data 是 JSON 字符串必须 parse；移动端 tempPath 由系统回收，web 端 objectURL revoke 模式不适用。
+- 验证：npm run build:h5 通过；后端无改动无需重跑 pytest；真机冒烟清单见更新记录。
+- 文档：设计 `features/ticket-comment-image.md` 增二期章节；用户说明 `web/public/docs/mobile_app.md`「评论发图片」；更新记录 `2026-10-25-ticket-comment-image.md` 追加二期小节。
+
 ## [2026-10-25] FEAT | 工单评论支持发图片（飞书存储，一期）
 - 需求：评论支持发图、图随评论同步飞书、本地不落文件只存飞书内容键；产品决策一期内部评论不支持图片。
 - 前置实测：dev 应用 `im/v1/images` 上传通过（无需补权限）；image_key 上传即得且可 `GET /im/v1/images/{image_key}` 直连下载（应用自传图无需 message_id）；reply 接口同步返回 message_id（既有文本回帖已依赖）。
