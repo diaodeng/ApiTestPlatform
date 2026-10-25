@@ -25,6 +25,11 @@ except Exception:  # pragma: no cover - optional dependency
 from services.playwright_browser_runtime import start_playwright_browser
 from services.agent_resource_storage import ManifestValidationError, ResourceManifestStore
 from services.evidence_file_service import AgentEvidenceFileService
+from services.upload_content_renderer import (
+    SUPPORTED_UPLOAD_INTERP_SUFFIXES,
+    UploadContentRenderError,
+    render_upload_file_content,
+)
 from server.config import AgentConfig as _AgentConfig
 
 EventSender = Callable[[dict[str, Any]], Awaitable[None]]
@@ -1905,25 +1910,41 @@ def _resolve_agent_upload_path(agent_path: str, runtime_options: dict[str, Any])
     return [candidate]
 
 
-def _stage_upload_files(entries: list[tuple[Path, str | None]]) -> list[Path]:
+def _stage_upload_files(
+    entries: list[tuple[Path, str | None]],
+    *,
+    interpolate: bool = False,
+    variables: dict[str, Any] | None = None,
+) -> list[Path]:
     """把受控文件准备成保留原始文件名的上传路径，返回实际注入页面的路径列表。
 
     manifest 落盘文件名是 resourceId，而被测页面常按文件名/扩展名处理上传文件，
     因此 manifest 模式需要以 original_file_name 命名临时副本后再注入；文件名已经
     一致（agentPath 模式、拿不到原始名）时直接使用原路径。副本放在系统临时目录，
     注入完成且浏览器读取后由调用方清理（清理失败不阻断步骤，交由系统回收）。
+
+    :param interpolate: 开启内容插值时，副本中的 `${var}`/`{{var}}` 占位符按
+        variables 渲染（xlsx 逐单元格 / csv 文本替换）；受控原件绝不修改，
+        渲染失败抛 UploadContentRenderError 使步骤失败并给出可读提示。
+    :param variables: 运行时变量字典（任务/版本/运行级合并结果）。
     """
     staged: list[Path] = []
     staging_dir: Path | None = None
     for path, upload_name in entries:
         name = str(upload_name or "").strip()
-        if not name or name == path.name or "/" in name or "\\" in name or name in {".", ".."}:
+        needs_copy = interpolate or bool(
+            name and name != path.name and "/" not in name and "\\" not in name and name not in {".", ".."}
+        )
+        if not needs_copy:
             staged.append(path)
             continue
         if staging_dir is None:
             staging_dir = Path(tempfile.mkdtemp(prefix="qtr-upload-"))
-        target = staging_dir / name
-        shutil.copyfile(path, target)
+        target = staging_dir / (name or path.name)
+        if interpolate:
+            render_upload_file_content(path, target, dict(variables or {}))
+        else:
+            shutil.copyfile(path, target)
         staged.append(target)
     return staged
 
@@ -5365,8 +5386,22 @@ class WebTestService:
             multiple = _as_bool(params.get("multiple"), False)
             if not multiple and len(upload_paths) > 1:
                 raise UploadFileResolutionError("上传动作未启用多文件")
-            # 以原始文件名准备临时副本再注入，保证页面收到的 File.name 与登记资源一致
-            staged_paths = _stage_upload_files(upload_entries)
+            # 内容插值：步骤配置 interpolateContent=true 时对副本做占位符渲染，
+            # 变量与步骤参数插值同源（任务/版本/运行级合并）；受控原件不变。
+            interpolate = _as_bool(params.get("interpolateContent"), False)
+            if interpolate:
+                for path in upload_paths:
+                    if path.suffix.lower() not in SUPPORTED_UPLOAD_INTERP_SUFFIXES:
+                        raise UploadContentRenderError(
+                            f"文件 {path.name} 不支持内容插值，仅支持 "
+                            f"{'、'.join(sorted(SUPPORTED_UPLOAD_INTERP_SUFFIXES))}；"
+                            "如无需替换内容请关闭「内容插值」开关"
+                        )
+            staged_paths = _stage_upload_files(
+                upload_entries,
+                interpolate=interpolate,
+                variables=_resolve_runtime_variables(_as_dict(runtime_options)),
+            )
             try:
                 await locator.set_input_files(
                     [str(path) for path in staged_paths],

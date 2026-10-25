@@ -67,7 +67,7 @@ name = "argon2-cffi"
 version = "23.1.0"
 source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }
 dependencies = [
-    { name = "argon2-cffi-bindings" },
+    { name = "argon2-cffi-bindings", marker = "python_full_version >= '3.12'" },
 ]
 sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/31/fa/57ec2c6d16ecd2ba0cf15f3c7d1c3c2e7b5fcb83555ff56d7ab10888ec8f/argon2_cffi-23.1.0.tar.gz", hash = "sha256:879c3e79a2729ce768ebb7d36d4609e3a78a4ca2ec3a9f12286ca057e3d0db08", size = 42798, upload-time = "2023-08-15T14:13:12.711Z" }
 wheels = [
@@ -79,7 +79,7 @@ name = "argon2-cffi-bindings"
 version = "26.1.0"
 source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }
 dependencies = [
-    { name = "cffi" },
+    { name = "cffi", marker = "python_full_version >= '3.12'" },
 ]
 sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/0b/43/bb8b6e8708d49a5ab36781333af092d9f483b198a2710d01281204640055/argon2_cffi_bindings-26.1.0.tar.gz", hash = "sha256:63505c71542a44b68b1e38060450fb006404170da375feb31af153e7f9c6205d", size = 1790807, upload-time = "2026-08-20T07:44:22.492Z" }
 wheels = [
@@ -566,6 +566,7 @@ dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.2", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "opencv-python-headless" },
+    { name = "openpyxl" },
     { name = "pillow" },
     { name = "playwright" },
     { name = "psutil" },
@@ -591,6 +592,7 @@ requires-dist = [
     { name = "mitmproxy", specifier = ">=11.0.2" },
     { name = "numpy", specifier = ">=2.2.6" },
     { name = "opencv-python-headless", specifier = ">=4.12.0.88" },
+    { name = "openpyxl", specifier = ">=3.1.5" },
     { name = "pillow", specifier = ">=11.3.0" },
     { name = "playwright", specifier = ">=1.54.0" },
     { name = "psutil", specifier = ">=7.2.2" },
@@ -677,6 +679,15 @@ dependencies = [
 ]
 wheels = [
     { url = "https://pypi.tuna.tsinghua.edu.cn/packages/b2/b7/545d2c10c1fc15e48653c91efde329a790f2eecfbbf2bd16003b5db2bab0/dotenv-0.9.9-py2.py3-none-any.whl", hash = "sha256:29cf74a087b31dafdb5a446b6d7e11cbce8ed2741540e2339c69fbef92c94ce9", size = 1892, upload-time = "2025-02-19T22:15:01.647Z" },
+]
+
+[[package]]
+name = "et-xmlfile"
+version = "2.0.0"
+source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }
+sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/d3/38/af70d7ab1ae9d4da450eeec1fa3918940a5fafb9055e934af8d6eb0c2313/et_xmlfile-2.0.0.tar.gz", hash = "sha256:dab3f4764309081ce75662649be815c4c9081e88f0837825f90fd28317d4da54", size = 17234, upload-time = "2024-10-25T17:25:40.039Z" }
+wheels = [
+    { url = "https://pypi.tuna.tsinghua.edu.cn/packages/c1/8b/5fe2cc11fee489817272089c4203e679c63b570a5aaeb18d852ae3cbba6a/et_xmlfile-2.0.0-py3-none-any.whl", hash = "sha256:7a91720bc756843502c3b7504c77b8fe44217c85c537d85037f0f536151b2caa", size = 18059, upload-time = "2024-10-25T17:25:39.051Z" },
 ]
 
 [[package]]
@@ -813,8 +824,8 @@ resolution-markers = [
     "python_full_version < '3.12'",
 ]
 dependencies = [
-    { name = "hpack" },
-    { name = "hyperframe", version = "6.0.1", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version != '3.12.*'" },
+    { name = "hpack", marker = "python_full_version < '3.13'" },
+    { name = "hyperframe", version = "6.0.1", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.12'" },
     { name = "hyperframe", version = "6.1.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version == '3.12.*'" },
 ]
 sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/2a/32/fec683ddd10629ea4ea46d206752a95a2d8a48c22521edd70b142488efe1/h2-4.1.0.tar.gz", hash = "sha256:a83aca08fbe7aacb79fec788c9c0bac936343560ed9ec18b82a13a12c28d2abb", size = 2145593, upload-time = "2021-10-05T18:27:47.18Z" }
@@ -831,8 +842,8 @@ resolution-markers = [
     "python_full_version == '3.13.*'",
 ]
 dependencies = [
-    { name = "hpack" },
-    { name = "hyperframe", version = "6.1.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
+    { name = "hpack", marker = "python_full_version >= '3.13'" },
+    { name = "hyperframe", version = "6.1.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version >= '3.13'" },
 ]
 sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/1d/17/afa56379f94ad0fe8defd37d6eb3f89a25404ffc71d4d848893d270325fc/h2-4.3.0.tar.gz", hash = "sha256:6c59efe4323fa18b47a632221a1888bd7fde6249819beda254aeca909f221bf1", size = 2152026, upload-time = "2025-08-23T18:12:19.778Z" }
 wheels = [
@@ -857,8 +868,8 @@ resolution-markers = [
     "python_full_version < '3.12'",
 ]
 dependencies = [
-    { name = "certifi" },
-    { name = "h11", version = "0.14.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
+    { name = "certifi", marker = "python_full_version < '3.13'" },
+    { name = "h11", version = "0.14.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.13'" },
 ]
 sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/9f/45/ad3e1b4d448f22c0cff4f5692f5ed0666658578e358b8d58a19846048059/httpcore-1.0.8.tar.gz", hash = "sha256:86e94505ed24ea06514883fd44d2bc02d90e77e7979c8eb71b90f41d364a1bad", size = 85385, upload-time = "2025-04-11T14:42:46.661Z" }
 wheels = [
@@ -874,8 +885,8 @@ resolution-markers = [
     "python_full_version == '3.13.*'",
 ]
 dependencies = [
-    { name = "certifi" },
-    { name = "h11", version = "0.16.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
+    { name = "certifi", marker = "python_full_version >= '3.13'" },
+    { name = "h11", version = "0.16.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version >= '3.13'" },
 ]
 sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/06/94/82699a10bca87a5556c9c59b5963f2d039dbd239f25bc2a63907a05a14cb/httpcore-1.0.9.tar.gz", hash = "sha256:6e34463af53fd2ab5d807f399a9b45ea31c3dfa2276f15a2c3f00afff6e176e8", size = 85484, upload-time = "2025-04-24T22:06:22.219Z" }
 wheels = [
@@ -1140,31 +1151,31 @@ resolution-markers = [
     "python_full_version < '3.12'",
 ]
 dependencies = [
-    { name = "aioquic" },
-    { name = "asgiref" },
-    { name = "brotli", version = "1.1.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "certifi" },
-    { name = "cryptography" },
-    { name = "flask" },
-    { name = "h11", version = "0.14.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "h2", version = "4.1.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "hyperframe", version = "6.0.1", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "kaitaistruct" },
-    { name = "ldap3" },
-    { name = "mitmproxy-rs", version = "0.10.7", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "msgpack", version = "1.1.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "passlib" },
-    { name = "publicsuffix2" },
-    { name = "pydivert", marker = "sys_platform == 'win32'" },
-    { name = "pyopenssl", version = "24.3.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "pyparsing", version = "3.2.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "pyperclip" },
-    { name = "ruamel-yaml", version = "0.18.6", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "sortedcontainers" },
-    { name = "tornado", version = "6.4.2", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "urwid" },
-    { name = "wsproto" },
-    { name = "zstandard", version = "0.23.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
+    { name = "aioquic", marker = "python_full_version < '3.12'" },
+    { name = "asgiref", marker = "python_full_version < '3.12'" },
+    { name = "brotli", version = "1.1.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "certifi", marker = "python_full_version < '3.12'" },
+    { name = "cryptography", marker = "python_full_version < '3.12'" },
+    { name = "flask", marker = "python_full_version < '3.12'" },
+    { name = "h11", version = "0.14.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "h2", version = "4.1.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "hyperframe", version = "6.0.1", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "kaitaistruct", marker = "python_full_version < '3.12'" },
+    { name = "ldap3", marker = "python_full_version < '3.12'" },
+    { name = "mitmproxy-rs", version = "0.10.7", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "msgpack", version = "1.1.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "passlib", marker = "python_full_version < '3.12'" },
+    { name = "publicsuffix2", marker = "python_full_version < '3.12'" },
+    { name = "pydivert", marker = "python_full_version < '3.12' and sys_platform == 'win32'" },
+    { name = "pyopenssl", version = "24.3.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "pyparsing", version = "3.2.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "pyperclip", marker = "python_full_version < '3.12'" },
+    { name = "ruamel-yaml", version = "0.18.6", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "sortedcontainers", marker = "python_full_version < '3.12'" },
+    { name = "tornado", version = "6.4.2", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "urwid", marker = "python_full_version < '3.12'" },
+    { name = "wsproto", marker = "python_full_version < '3.12'" },
+    { name = "zstandard", version = "0.23.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.12'" },
 ]
 wheels = [
     { url = "https://pypi.tuna.tsinghua.edu.cn/packages/66/88/5f503d5dd63aa8e0e6d788380e8e8b5d172b682eb5770da625bf70a5f0a7/mitmproxy-11.0.2-py3-none-any.whl", hash = "sha256:95db7b57b21320a0c76e59e1d6644daaa431291cdf89419608301424651199b4", size = 1658730, upload-time = "2024-12-05T09:38:10.269Z" },
@@ -1178,32 +1189,32 @@ resolution-markers = [
     "python_full_version == '3.12.*'",
 ]
 dependencies = [
-    { name = "aioquic" },
-    { name = "argon2-cffi" },
-    { name = "asgiref" },
-    { name = "brotli", version = "1.1.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "certifi" },
-    { name = "cryptography" },
-    { name = "flask" },
-    { name = "h11", version = "0.14.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "h2", version = "4.1.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "hyperframe", version = "6.1.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "kaitaistruct" },
-    { name = "ldap3" },
-    { name = "mitmproxy-rs", version = "0.11.5", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "msgpack", version = "1.1.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "passlib" },
-    { name = "publicsuffix2" },
-    { name = "pydivert", marker = "sys_platform == 'win32'" },
-    { name = "pyopenssl", version = "25.0.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "pyparsing", version = "3.2.1", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "pyperclip" },
-    { name = "ruamel-yaml", version = "0.18.10", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "sortedcontainers" },
-    { name = "tornado", version = "6.4.2", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "urwid" },
-    { name = "wsproto" },
-    { name = "zstandard", version = "0.23.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
+    { name = "aioquic", marker = "python_full_version == '3.12.*'" },
+    { name = "argon2-cffi", marker = "python_full_version == '3.12.*'" },
+    { name = "asgiref", marker = "python_full_version == '3.12.*'" },
+    { name = "brotli", version = "1.1.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version == '3.12.*'" },
+    { name = "certifi", marker = "python_full_version == '3.12.*'" },
+    { name = "cryptography", marker = "python_full_version == '3.12.*'" },
+    { name = "flask", marker = "python_full_version == '3.12.*'" },
+    { name = "h11", version = "0.14.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version == '3.12.*'" },
+    { name = "h2", version = "4.1.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version == '3.12.*'" },
+    { name = "hyperframe", version = "6.1.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version == '3.12.*'" },
+    { name = "kaitaistruct", marker = "python_full_version == '3.12.*'" },
+    { name = "ldap3", marker = "python_full_version == '3.12.*'" },
+    { name = "mitmproxy-rs", version = "0.11.5", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version == '3.12.*'" },
+    { name = "msgpack", version = "1.1.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version == '3.12.*'" },
+    { name = "passlib", marker = "python_full_version == '3.12.*'" },
+    { name = "publicsuffix2", marker = "python_full_version == '3.12.*'" },
+    { name = "pydivert", marker = "python_full_version == '3.12.*' and sys_platform == 'win32'" },
+    { name = "pyopenssl", version = "25.0.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version == '3.12.*'" },
+    { name = "pyparsing", version = "3.2.1", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version == '3.12.*'" },
+    { name = "pyperclip", marker = "python_full_version == '3.12.*'" },
+    { name = "ruamel-yaml", version = "0.18.10", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version == '3.12.*'" },
+    { name = "sortedcontainers", marker = "python_full_version == '3.12.*'" },
+    { name = "tornado", version = "6.4.2", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version == '3.12.*'" },
+    { name = "urwid", marker = "python_full_version == '3.12.*'" },
+    { name = "wsproto", marker = "python_full_version == '3.12.*'" },
+    { name = "zstandard", version = "0.23.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version == '3.12.*'" },
 ]
 wheels = [
     { url = "https://pypi.tuna.tsinghua.edu.cn/packages/14/07/0a8528ea8d4e08a7cf19bf41158d3fcd0baad3686059ae54ee2d647d81db/mitmproxy-11.1.3-py3-none-any.whl", hash = "sha256:2305880b46465d1a9bdcdac369655826f588d05f382b082249a3e532a0e52952", size = 1662554, upload-time = "2025-02-17T12:10:28.138Z" },
@@ -1218,32 +1229,32 @@ resolution-markers = [
     "python_full_version == '3.13.*'",
 ]
 dependencies = [
-    { name = "aioquic" },
-    { name = "argon2-cffi" },
-    { name = "asgiref" },
-    { name = "bcrypt" },
-    { name = "brotli", version = "1.2.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "certifi" },
-    { name = "cryptography" },
-    { name = "flask" },
-    { name = "h11", version = "0.16.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "h2", version = "4.3.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "hyperframe", version = "6.1.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "kaitaistruct" },
-    { name = "ldap3" },
-    { name = "mitmproxy-rs", version = "0.12.11", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "msgpack", version = "1.1.2", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "publicsuffix2" },
-    { name = "pydivert", marker = "sys_platform == 'win32'" },
-    { name = "pyopenssl", version = "25.0.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "pyparsing", version = "3.2.1", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "pyperclip" },
-    { name = "ruamel-yaml", version = "0.18.10", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "sortedcontainers" },
-    { name = "tornado", version = "6.5.5", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "urwid" },
-    { name = "wsproto" },
-    { name = "zstandard", version = "0.25.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
+    { name = "aioquic", marker = "python_full_version >= '3.13'" },
+    { name = "argon2-cffi", marker = "python_full_version >= '3.13'" },
+    { name = "asgiref", marker = "python_full_version >= '3.13'" },
+    { name = "bcrypt", marker = "python_full_version >= '3.13'" },
+    { name = "brotli", version = "1.2.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version >= '3.13'" },
+    { name = "certifi", marker = "python_full_version >= '3.13'" },
+    { name = "cryptography", marker = "python_full_version >= '3.13'" },
+    { name = "flask", marker = "python_full_version >= '3.13'" },
+    { name = "h11", version = "0.16.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version >= '3.13'" },
+    { name = "h2", version = "4.3.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version >= '3.13'" },
+    { name = "hyperframe", version = "6.1.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version >= '3.13'" },
+    { name = "kaitaistruct", marker = "python_full_version >= '3.13'" },
+    { name = "ldap3", marker = "python_full_version >= '3.13'" },
+    { name = "mitmproxy-rs", version = "0.12.11", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version >= '3.13'" },
+    { name = "msgpack", version = "1.1.2", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version >= '3.13'" },
+    { name = "publicsuffix2", marker = "python_full_version >= '3.13'" },
+    { name = "pydivert", marker = "python_full_version >= '3.13' and sys_platform == 'win32'" },
+    { name = "pyopenssl", version = "25.0.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version >= '3.13'" },
+    { name = "pyparsing", version = "3.2.1", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version >= '3.13'" },
+    { name = "pyperclip", marker = "python_full_version >= '3.13'" },
+    { name = "ruamel-yaml", version = "0.18.10", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version >= '3.13'" },
+    { name = "sortedcontainers", marker = "python_full_version >= '3.13'" },
+    { name = "tornado", version = "6.5.5", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version >= '3.13'" },
+    { name = "urwid", marker = "python_full_version >= '3.13'" },
+    { name = "wsproto", marker = "python_full_version >= '3.13'" },
+    { name = "zstandard", version = "0.25.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version >= '3.13'" },
 ]
 wheels = [
     { url = "https://pypi.tuna.tsinghua.edu.cn/packages/e0/56/0df365a56624472c397b45788b64a5c10ecabf0de3858bf538b42875a268/mitmproxy-12.2.3-py3-none-any.whl", hash = "sha256:df75ccd15ccb39ab55ce9dd4130312270e8ba208eb927a7cbe50cb52678ec722", size = 1652028, upload-time = "2026-05-12T14:09:49.694Z" },
@@ -1320,8 +1331,8 @@ resolution-markers = [
     "python_full_version < '3.12'",
 ]
 dependencies = [
-    { name = "mitmproxy-macos", version = "0.10.7", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "sys_platform == 'darwin'" },
-    { name = "mitmproxy-windows", version = "0.10.7", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "os_name == 'nt'" },
+    { name = "mitmproxy-macos", version = "0.10.7", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.12' and sys_platform == 'darwin'" },
+    { name = "mitmproxy-windows", version = "0.10.7", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.12' and os_name == 'nt'" },
 ]
 sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/7a/64/114311494f8fb689343ce348b7f046bbc67a88247ffc655dc4c3440286fb/mitmproxy_rs-0.10.7.tar.gz", hash = "sha256:0959a540766403222464472b64122ac8ccbca66b5f019154496b98e62482277f", size = 1183834, upload-time = "2024-10-28T11:56:39.622Z" }
 wheels = [
@@ -1339,9 +1350,9 @@ resolution-markers = [
     "python_full_version == '3.12.*'",
 ]
 dependencies = [
-    { name = "mitmproxy-linux", version = "0.11.5", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "sys_platform == 'linux'" },
-    { name = "mitmproxy-macos", version = "0.11.5", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "sys_platform == 'darwin'" },
-    { name = "mitmproxy-windows", version = "0.11.5", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "os_name == 'nt'" },
+    { name = "mitmproxy-linux", version = "0.11.5", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version == '3.12.*' and sys_platform == 'linux'" },
+    { name = "mitmproxy-macos", version = "0.11.5", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version == '3.12.*' and sys_platform == 'darwin'" },
+    { name = "mitmproxy-windows", version = "0.11.5", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version == '3.12.*' and os_name == 'nt'" },
 ]
 sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/06/fc/a944a0efa89606efde1f8d8acfd763b69b8d13d5d84d8f8ea79939682204/mitmproxy_rs-0.11.5.tar.gz", hash = "sha256:05f0da03165c2ee2803f91e6648bc9409692f42d796cbaf3fec5a20754ca8c39", size = 1296760, upload-time = "2025-02-17T11:54:43.933Z" }
 wheels = [
@@ -1360,9 +1371,9 @@ resolution-markers = [
     "python_full_version == '3.13.*'",
 ]
 dependencies = [
-    { name = "mitmproxy-linux", version = "0.12.11", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "sys_platform == 'linux'" },
-    { name = "mitmproxy-macos", version = "0.12.11", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "sys_platform == 'darwin'" },
-    { name = "mitmproxy-windows", version = "0.12.11", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "os_name == 'nt'" },
+    { name = "mitmproxy-linux", version = "0.12.11", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version >= '3.13' and sys_platform == 'linux'" },
+    { name = "mitmproxy-macos", version = "0.12.11", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version >= '3.13' and sys_platform == 'darwin'" },
+    { name = "mitmproxy-windows", version = "0.12.11", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version >= '3.13' and os_name == 'nt'" },
 ]
 sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/40/9e/d7fd3722ceea010e5ee8aaebe92f8dd635a814c5862379723ffab3c12b50/mitmproxy_rs-0.12.11.tar.gz", hash = "sha256:6f5ecf3dd3c21e56191b84fc90364dc4d1dc95c660beedab4c816a0119ecb785", size = 1329685, upload-time = "2026-07-20T22:02:10.863Z" }
 wheels = [
@@ -1709,6 +1720,18 @@ wheels = [
 ]
 
 [[package]]
+name = "openpyxl"
+version = "3.1.5"
+source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }
+dependencies = [
+    { name = "et-xmlfile" },
+]
+sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/3d/f9/88d94a75de065ea32619465d2f77b29a0469500e99012523b91cc4141cd1/openpyxl-3.1.5.tar.gz", hash = "sha256:cf0e3cf56142039133628b5acffe8ef0c12bc902d2aadd3e0fe5878dc08d1050", size = 186464, upload-time = "2024-06-28T14:03:44.161Z" }
+wheels = [
+    { url = "https://pypi.tuna.tsinghua.edu.cn/packages/c0/da/977ded879c29cbd04de313843e76868e6e13408a94ed6b987245dc7c8506/openpyxl-3.1.5-py2.py3-none-any.whl", hash = "sha256:5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2", size = 250910, upload-time = "2024-06-28T14:03:41.161Z" },
+]
+
+[[package]]
 name = "packaging"
 version = "26.3"
 source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }
@@ -1891,16 +1914,16 @@ resolution-markers = [
     "python_full_version < '3.12'",
 ]
 dependencies = [
-    { name = "brotli", version = "1.1.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "platform_python_implementation == 'CPython'" },
-    { name = "brotlicffi", marker = "platform_python_implementation == 'PyPy'" },
-    { name = "inflate64" },
-    { name = "multivolumefile" },
-    { name = "psutil", marker = "sys_platform != 'cygwin'" },
-    { name = "pybcj" },
-    { name = "pycryptodomex" },
-    { name = "pyppmd", version = "1.2.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "pyzstd" },
-    { name = "texttable" },
+    { name = "brotli", version = "1.1.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.13' and platform_python_implementation == 'CPython'" },
+    { name = "brotlicffi", marker = "python_full_version < '3.13' and platform_python_implementation == 'PyPy'" },
+    { name = "inflate64", marker = "python_full_version < '3.13'" },
+    { name = "multivolumefile", marker = "python_full_version < '3.13'" },
+    { name = "psutil", marker = "python_full_version < '3.13' and sys_platform != 'cygwin'" },
+    { name = "pybcj", marker = "python_full_version < '3.13'" },
+    { name = "pycryptodomex", marker = "python_full_version < '3.13'" },
+    { name = "pyppmd", version = "1.2.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.13'" },
+    { name = "pyzstd", marker = "python_full_version < '3.13'" },
+    { name = "texttable", marker = "python_full_version < '3.13'" },
 ]
 sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/97/62/d6f18967875aa60182198a0dd287d3a50d8aea1d844239ea00c016f7be88/py7zr-1.0.0.tar.gz", hash = "sha256:f6bfee81637c9032f6a9f0eb045a4bfc7a7ff4138becfc42d7cb89b54ffbfef1", size = 4965058, upload-time = "2025-06-02T11:03:37.472Z" }
 wheels = [
@@ -1916,16 +1939,16 @@ resolution-markers = [
     "python_full_version == '3.13.*'",
 ]
 dependencies = [
-    { name = "backports-zstd", marker = "python_full_version < '3.14'" },
-    { name = "brotli", version = "1.2.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "platform_python_implementation == 'CPython'" },
-    { name = "brotlicffi", marker = "platform_python_implementation == 'PyPy'" },
-    { name = "inflate64" },
-    { name = "multivolumefile" },
-    { name = "psutil", marker = "sys_platform != 'cygwin'" },
-    { name = "pybcj" },
-    { name = "pycryptodomex" },
-    { name = "pyppmd", version = "1.3.1", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" } },
-    { name = "texttable" },
+    { name = "backports-zstd", marker = "python_full_version == '3.13.*'" },
+    { name = "brotli", version = "1.2.0", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version >= '3.13' and platform_python_implementation == 'CPython'" },
+    { name = "brotlicffi", marker = "python_full_version >= '3.13' and platform_python_implementation == 'PyPy'" },
+    { name = "inflate64", marker = "python_full_version >= '3.13'" },
+    { name = "multivolumefile", marker = "python_full_version >= '3.13'" },
+    { name = "psutil", marker = "python_full_version >= '3.13' and sys_platform != 'cygwin'" },
+    { name = "pybcj", marker = "python_full_version >= '3.13'" },
+    { name = "pycryptodomex", marker = "python_full_version >= '3.13'" },
+    { name = "pyppmd", version = "1.3.1", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version >= '3.13'" },
+    { name = "texttable", marker = "python_full_version >= '3.13'" },
 ]
 sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/59/3f/ac248f25f3901d3d6cf80ac99d5bac6fd1e5e6543c1812c79b02b6074c60/py7zr-1.1.3.tar.gz", hash = "sha256:8d51894abb38355bf14881088bb97f01fe4cb5b14ebe22f66d6297668c7e1a74", size = 71695, upload-time = "2026-06-19T09:28:29.339Z" }
 wheels = [
@@ -2451,7 +2474,7 @@ resolution-markers = [
     "python_full_version < '3.12'",
 ]
 dependencies = [
-    { name = "cryptography" },
+    { name = "cryptography", marker = "python_full_version < '3.12'" },
 ]
 sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/c1/d4/1067b82c4fc674d6f6e9e8d26b3dff978da46d351ca3bac171544693e085/pyopenssl-24.3.0.tar.gz", hash = "sha256:49f7a019577d834746bc55c5fce6ecbcec0f2b4ec5ce1cf43a9a173b8138bb36", size = 178944, upload-time = "2024-11-27T20:43:12.755Z" }
 wheels = [
@@ -2468,8 +2491,8 @@ resolution-markers = [
     "python_full_version == '3.12.*'",
 ]
 dependencies = [
-    { name = "cryptography" },
-    { name = "typing-extensions", marker = "python_full_version < '3.13'" },
+    { name = "cryptography", marker = "python_full_version >= '3.12'" },
+    { name = "typing-extensions", marker = "python_full_version == '3.12.*'" },
 ]
 sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/9f/26/e25b4a374b4639e0c235527bbe31c0524f26eda701d79456a7e1877f4cc5/pyopenssl-25.0.0.tar.gz", hash = "sha256:cd2cef799efa3936bb08e8ccb9433a575722b9dd986023f1cabc4ae64e9dac16", size = 179573, upload-time = "2025-01-12T17:22:48.897Z" }
 wheels = [
@@ -2746,8 +2769,8 @@ name = "pyzstd"
 version = "0.19.1"
 source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }
 dependencies = [
-    { name = "backports-zstd" },
-    { name = "typing-extensions" },
+    { name = "backports-zstd", marker = "python_full_version < '3.13'" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13'" },
 ]
 sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/4c/66/59fed71d0d2065e02974b40296f836a237c364c8bbe07295f2d0dc33c278/pyzstd-0.19.1.tar.gz", hash = "sha256:36723d3c915b3981de9198d0a2c82b2f5fe3eaa36e4d8d586937830a8afc7d72", size = 69531, upload-time = "2025-12-13T08:15:33.455Z" }
 wheels = [
@@ -2774,7 +2797,7 @@ resolution-markers = [
     "python_full_version < '3.12'",
 ]
 dependencies = [
-    { name = "ruamel-yaml-clib", marker = "platform_python_implementation == 'CPython'" },
+    { name = "ruamel-yaml-clib", marker = "python_full_version < '3.12' and platform_python_implementation == 'CPython'" },
 ]
 sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/29/81/4dfc17eb6ebb1aac314a3eb863c1325b907863a1b8b1382cdffcb6ac0ed9/ruamel.yaml-0.18.6.tar.gz", hash = "sha256:8b27e6a217e786c6fbe5634d8f3f11bc63e0f80f6a5890f28863d9c45aac311b", size = 143362, upload-time = "2024-02-07T06:47:20.283Z" }
 wheels = [
@@ -2791,7 +2814,7 @@ resolution-markers = [
     "python_full_version == '3.12.*'",
 ]
 dependencies = [
-    { name = "ruamel-yaml-clib", marker = "python_full_version < '3.13' and platform_python_implementation == 'CPython'" },
+    { name = "ruamel-yaml-clib", marker = "python_full_version == '3.12.*' and platform_python_implementation == 'CPython'" },
 ]
 sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/ea/46/f44d8be06b85bc7c4d8c95d658be2b68f27711f279bf9dd0612a5e4794f5/ruamel.yaml-0.18.10.tar.gz", hash = "sha256:20c86ab29ac2153f80a428e1254a8adf686d3383df04490514ca3b79a362db58", size = 143447, upload-time = "2025-01-06T14:08:51.334Z" }
 wheels = [
@@ -2901,9 +2924,9 @@ wheels = [
 name = "texttable"
 version = "1.7.0"
 source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }
-sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/1c/dc/0aff23d6036a4d3bf4f1d8c8204c5c79c4437e25e0ae94ffe4bbb55ee3c2/texttable-1.7.0.tar.gz", hash = "sha256:2d2068fb55115807d3ac77a4ca68fa48803e84ebb0ee2340f858107a36522638" }
+sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/1c/dc/0aff23d6036a4d3bf4f1d8c8204c5c79c4437e25e0ae94ffe4bbb55ee3c2/texttable-1.7.0.tar.gz", hash = "sha256:2d2068fb55115807d3ac77a4ca68fa48803e84ebb0ee2340f858107a36522638", size = 12831, upload-time = "2023-10-03T09:48:12.272Z" }
 wheels = [
-    { url = "https://pypi.tuna.tsinghua.edu.cn/packages/24/99/4772b8e00a136f3e01236de33b0efda31ee7077203ba5967fcc76da94d65/texttable-1.7.0-py2.py3-none-any.whl", hash = "sha256:72227d592c82b3d7f672731ae73e4d1f88cd8e2ef5b075a7a7f01a23a3743917" },
+    { url = "https://pypi.tuna.tsinghua.edu.cn/packages/24/99/4772b8e00a136f3e01236de33b0efda31ee7077203ba5967fcc76da94d65/texttable-1.7.0-py2.py3-none-any.whl", hash = "sha256:72227d592c82b3d7f672731ae73e4d1f88cd8e2ef5b075a7a7f01a23a3743917", size = 10768, upload-time = "2023-10-03T09:48:10.434Z" },
 ]
 
 [[package]]
@@ -3150,7 +3173,7 @@ resolution-markers = [
     "python_full_version < '3.12'",
 ]
 dependencies = [
-    { name = "cffi", marker = "platform_python_implementation == 'PyPy'" },
+    { name = "cffi", marker = "python_full_version < '3.13' and platform_python_implementation == 'PyPy'" },
 ]
 sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/ed/f6/2ac0287b442160a89d726b17a9184a4c615bb5237db763791a7fd16d9df1/zstandard-0.23.0.tar.gz", hash = "sha256:b2d8c62d08e7255f68f7a740bae85b3c9b8e5466baa9cbf7f57f1cde0ac6bc09", size = 681701, upload-time = "2024-07-15T00:18:06.141Z" }
 wheels = [

@@ -56,6 +56,15 @@
     <div v-if="sampleNames.length" class="upload-sample">
       样本：{{ sampleNames.join('、') }}（仅占位展示，运行时使用所选文件来源）
     </div>
+    <!-- 内容插值：上传副本中的 ${var} 占位符按运行时变量渲染，受控原件不变；
+         仅 xlsx/csv 支持且需要已有文件来源（暂不指定时无文件可渲染） -->
+    <div v-if="agentCode && sourceMode !== 'none'" class="upload-interpolate-row">
+      <el-checkbox
+        :model-value="interpolateContent"
+        @update:model-value="onInterpolateChange"
+      >内容插值</el-checkbox>
+      <span class="upload-interpolate-hint">上传前按运行时变量替换文件内 ${var} 占位符（仅 xlsx/csv，原件不变）</span>
+    </div>
   </div>
 </template>
 
@@ -124,6 +133,19 @@ const sampleNames = computed(() => {
   const names = props.params?.fileNames;
   return Array.isArray(names) ? names.filter((item) => `${item ?? ''}`.trim()) : [];
 });
+
+const interpolateContent = computed(() => props.params?.interpolateContent === true);
+
+function onInterpolateChange(value) {
+  if (!props.params) return;
+  if (value) {
+    props.params.interpolateContent = true;
+  } else {
+    // 关闭即删除键，避免步骤 JSON 里长期携带无意义的 false
+    delete props.params.interpolateContent;
+  }
+  emit('change');
+}
 
 function onModeChange(value) {
   if (!props.params) return;
@@ -261,5 +283,22 @@ function formatSize(size) {
   color: #909399;
   line-height: 1.4;
   word-break: break-all;
+}
+
+.upload-interpolate-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.upload-interpolate-row .el-checkbox {
+  height: auto;
+  margin-right: 0;
+}
+
+.upload-interpolate-hint {
+  font-size: 12px;
+  color: #909399;
+  line-height: 1.4;
 }
 </style>
