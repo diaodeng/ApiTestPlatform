@@ -5,6 +5,8 @@
     <page-header
       :title="activePanelLabel"
       :menu-items="menuItems"
+      :user-name="userDisplay.name"
+      :user-avatar="userDisplay.avatar"
       @menu-select="onMenuSelect"
       @avatar-click="goMine"
     />
@@ -94,14 +96,20 @@
  * - 设置面板切换服务成功（switched 事件）后宿主切回工单管理面板。
  */
 import { ref, computed, nextTick } from 'vue'
-import { onShow, onPullDownRefresh } from '@dcloudio/uni-app'
-import { isLoggedIn, getServerUrl } from '../../utils/storage'
+import { onLoad, onShow, onPullDownRefresh } from '@dcloudio/uni-app'
+import { isLoggedIn, getServerUrl, getUserInfo } from '../../utils/storage'
 import { buildVisiblePanels } from '../../utils/home-panels'
 import { loadRemoteDefaultPage } from '../../utils/default-page'
-import { ROUTE_MINE } from '../../constants'
+import { HOME_PANELS, ROUTE_MINE } from '../../constants'
 
 /** 当前激活面板 key（默认工单管理，onShow 时按用户默认页面设置修正） */
 const activePanel = ref('ticket')
+
+/**
+ * URL 参数指定的落地面板（onLoad 解析，首次 onShow bootstrap 时消费一次）。
+ * 用于外部 reLaunch 定位：登录失效/退出登录统一落设置面板（服务选择是最基础页面）。
+ */
+let pendingPanel = ''
 
 /** 上次 onShow 时的激活服务地址（服务变化检测；空值表示首次进入） */
 let lastSeenServerUrl = ''
@@ -128,6 +136,24 @@ const panelRefs = {
 
 /** 头部菜单项（按登录用户权限过滤的面板清单，onShow 时重建以响应登录/切服变化） */
 const menuItems = ref([])
+
+/** 头部头像展示信息（用户名首字符 + 头像图片 URL），props 传给 page-header */
+const userDisplay = ref({ name: '', avatar: '' })
+
+/**
+ * 刷新头部头像展示信息（onShow/切换服务时调用）。
+ * page-header 不再自己读 storage（computed 非响应式，登录/切服后不会重算，
+ * 会一直显示首挂载时的值——历史问号问题根因）；由宿主在状态变化点主动刷新传入。
+ * 头像 URL：后端 /getInfo 的 user.avatar 为 /profile/... 静态相对路径
+ * （FastAPI StaticFiles 匿名可访问），拼当前服务基址即为完整图片地址。
+ */
+function refreshUserDisplay() {
+  const info = getUserInfo()
+  const name = info ? String(info.userName || info.username || '') : ''
+  const base = getServerUrl()
+  const avatar = info && info.avatar && base ? `${base}${info.avatar}` : ''
+  userDisplay.value = { name, avatar }
+}
 
 /** 当前激活面板的中文名（头部标题） */
 const activePanelLabel = computed(() => {
@@ -222,8 +248,13 @@ function resetAllPanelsForServerSwitch() {
 
 /**
  * 设置面板切换服务成功：切回工单管理面板并全面重置各面板数据。
+ * 菜单必须同步重建：未登录锁定态下免登录切换服务（目标服务凭证有效）也会走到这里，
+ * 此时菜单还是锁定时的"仅设置"，不重建则左上角菜单缺失全部功能入口。
  */
 function onServerSwitched() {
+  menuItems.value = buildVisiblePanels()
+  // 切服后用户与头像随服务变化，头部展示同步刷新
+  refreshUserDisplay()
   switchPanel('ticket').then(() => {
     resetAllPanelsForServerSwitch()
   })
@@ -268,14 +299,39 @@ function onPanelReachBottom() {
   }
 }
 
-// 页面显示：未登录兜底跳登录；首次进入应用默认页面并初始化首个面板
+// 页面加载：解析 URL 参数指定的落地面板（仅接受已定义的面板 key，防注入随意值）
+onLoad((options) => {
+  const requested = options && String(options.panel || '').trim()
+  if (requested && HOME_PANELS.some((item) => item.key === requested)) {
+    pendingPanel = requested
+  }
+})
+
+// 页面显示：未登录锁定设置面板（服务选择）；首次进入应用默认页面（或 URL 参数指定面板）
 onShow(() => {
   if (!isLoggedIn()) {
-    uni.reLaunch({ url: '/pages/login/login' })
+    // 未登录：锁定设置面板（服务选择是最基础页面）。其余面板未登录时请求必然 401，
+    // 不展示；菜单同步收敛为仅"设置"。不做 bootstrap（默认页面逻辑需请求后端），
+    // 登录成功 reLaunch 宿主页后会走正常初始化。
+    refreshUserDisplay()
+    menuItems.value = [{ key: 'settings', label: '设置' }]
+    activePanel.value = 'settings'
+    // 时序要点：onShow 早于页面首次渲染，此时设置面板尚未挂载、组件引用为空；
+    // 若直接调 switchPanel('settings') 会因 activePanel 已等于目标 key 走早退分支
+    // （跳过 await nextTick），reload 拿不到实例被跳过 → 服务列表空白
+    // （表现为"初始进入是一个没有服务的服务切换页"，点菜单再选设置后才出数据）。
+    // 因此等渲染批次完成后再刷新面板数据；reload 为纯读本地存储、幂等无害，
+    // 二次延迟补一拍兜底个别端渲染批次更晚的情况。
+    nextTick(() => {
+      notifyPanelShow('settings')
+      setTimeout(() => notifyPanelShow('settings'), 80)
+    })
     return
   }
   // 重建菜单（登录/切服后权限变化时自动生效）
   menuItems.value = buildVisiblePanels()
+  // 刷新头部头像展示（登录成功快照更新/切服后用户与头像都可能变化）
+  refreshUserDisplay()
   // 激活面板可能不在可见清单内（权限收缩/默认页无权限），回退到第一个可见面板
   if (!menuItems.value.some((item) => item.key === activePanel.value)) {
     activePanel.value = menuItems.value.length ? menuItems.value[0].key : 'ticket'
@@ -293,7 +349,15 @@ onShow(() => {
     return
   }
   bootstrapped = true
-  // 首次进入：云端读取默认页面设置（本地缓存加速），落到对应面板后懒初始化
+  // 首次进入：URL 参数指定的面板优先（如登录失效/退出登录落设置面板），
+  // 未指定时云端读取默认页面设置（本地缓存加速），落到对应面板后懒初始化
+  const requestedPanel = pendingPanel
+  pendingPanel = ''
+  if (requestedPanel && menuItems.value.some((item) => item.key === requestedPanel)) {
+    activePanel.value = requestedPanel
+    nextTick(() => lazyInitPanel(activePanel.value))
+    return
+  }
   loadRemoteDefaultPage().then((key) => {
     if (key && menuItems.value.some((item) => item.key === key)) {
       activePanel.value = key

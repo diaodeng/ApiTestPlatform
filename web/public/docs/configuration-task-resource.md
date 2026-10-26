@@ -29,7 +29,7 @@ Agent 本地资源协议使用 `requestType=7` 的小 JSON 控制命令维护受
 菜单入口：**门店配置 → 资源管理**（需要 `configuration_task:resource:list` 权限）。页面按 Agent 区分展示资源，提供：
 
 - **查询筛选**：按 Agent、状态（`PENDING/UPLOADING/READY/FAILED/EXPIRED/DELETING/DELETED`）、关键字（文件名/备注）过滤；
-- **上传资源**：选择目标在线 Agent 与本地文件（单文件上限 100MiB），前端计算 SHA-256 后自动走「登记元数据 → begin → 分片（512KiB/块）→ commit」流程，Agent 校验完整大小与摘要后原子落盘为 `READY`；上传过程有进度显示；
+- **上传资源**：选择目标在线 Agent 与本地文件（单文件上限 100MiB）；目标 Agent 下拉只显示在线 Agent（离线项置灰），前端计算 SHA-256 后自动走「登记元数据 → begin → 分片（512KiB/块）→ commit」流程，Agent 校验完整大小与摘要后原子落盘为 `READY`；上传过程有进度显示；
 - **详情**：查看资源 ID、存储键、SHA-256、MIME、版本、状态与最近错误等元数据；
 - **删除**：提交删除请求后通知 Agent 清理本地文件（带引用保护，被运行引用的资源不允许删除）。
 

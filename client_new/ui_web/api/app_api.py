@@ -1,10 +1,10 @@
 import threading
 
 from loguru import logger
-
 from managers.pos_manager import PosManager
 from plugins.manager import PLUGIN_DEFINITIONS, plugin_manager
 from server.config import ThemeConfig
+
 from ui_web.dialog_bridge import WebDialogService
 from ui_web.event_bus import event_bus
 from utils import VERSION
@@ -231,6 +231,50 @@ class AppApi:
             pattern = pattern.replace(")", "").strip() or "*.*"
             filters.append(f"{(desc.strip() or '文件')} ({pattern})")
         return filters
+
+    # ===== 开机自启 =====
+
+    def get_auto_start(self) -> dict:
+        """
+        查询开机自启状态。
+
+        :param 无
+        :return: ok / enabled（是否已启用）/ supported（当前运行态是否支持设置）
+        """
+        from utils.auto_start import get_auto_start_enabled
+        from utils.common import is_frozen_client_runtime
+
+        supported = is_frozen_client_runtime()
+        if not supported:
+            # 源码态不读注册表（值无意义），直接报不支持
+            return {"ok": True, "supported": False, "enabled": False}
+        try:
+            return {"ok": True, "supported": True, "enabled": get_auto_start_enabled()}
+        except Exception as e:
+            logger.error(f"查询开机自启状态失败: {e}")
+            return {"ok": False, "supported": True, "enabled": False, "message": str(e)}
+
+    def set_auto_start(self, enabled: bool) -> dict:
+        """
+        设置开机自启开关（写/删 HKCU Run 键，无管理员权限要求）。
+
+        :param enabled: True 启用（写入当前 exe 路径），False 停用（删除值，幂等）
+        :return: ok / message（失败原因，供前端 toast）
+        """
+        from utils.auto_start import disable_auto_start, enable_auto_start
+        from utils.common import is_frozen_client_runtime
+
+        if not is_frozen_client_runtime():
+            return {"ok": False, "message": "源码运行态不支持设置开机自启（打包后才可用）"}
+        try:
+            if enabled:
+                enable_auto_start()
+                return {"ok": True, "message": "开机自启已启用"}
+            disable_auto_start()
+            return {"ok": True, "message": "开机自启已停用"}
+        except Exception as e:
+            logger.exception(f"设置开机自启失败 enabled={enabled}: {e}")
+            return {"ok": False, "message": str(e)}
 
     # ===== 弹窗应答与退出 =====
 

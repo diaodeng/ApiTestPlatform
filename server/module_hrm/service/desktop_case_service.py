@@ -75,6 +75,7 @@ class DesktopCaseService:
     DEFAULT_COMPARE_CONFIG_KEY = "hrm.desktop.compare.default"
     IMAGE_STORAGE_CONFIG_KEY = "hrm.desktop.asset.storage"
     IMAGE_STORAGE_CONFIG_NAME = "桌面截图存储配置"
+    COMPARE_CONFIG_NAME = "桌面测试-默认视觉比对配置"
     VIEWPORT_RUNTIME_KEYS = (
         "viewportMode",
         "viewportX",
@@ -196,6 +197,70 @@ class DesktopCaseService:
                 )
             query_db.commit()
             return CrudResponseModel(is_success=True, message="截图存储配置已保存")
+        except Exception as exc:
+            query_db.rollback()
+            raise exc
+
+    @classmethod
+    def get_compare_config_services(cls, query_db: Session) -> DesktopComparePipelineModel:
+        """
+        读取图像比对默认管线配置（「桌面设置-比对配置」弹窗用）。
+        返回规范化后的完整默认值：sys_config 键（hrm.desktop.compare.default）覆盖模型默认值；
+        步骤级 compareConfig 与执行/回放弹窗的 compareConfig 再覆盖此处。
+        :param query_db: 同步 orm 会话
+        :return: 比对管线配置模型（camelCase 序列化由 controller 负责）
+        """
+        return DesktopComparePipelineModel.model_validate(cls._default_compare_config(query_db))
+
+    @classmethod
+    def save_compare_config_services(
+        cls,
+        query_db: Session,
+        config_model: DesktopComparePipelineModel,
+        *,
+        user_name: str | None,
+    ) -> CrudResponseModel:
+        """
+        保存图像比对默认管线配置（按键 upsert sys_config，与截图存储保存同模式）。
+        :param query_db: 同步 orm 会话
+        :param config_model: 比对管线配置模型
+        :param user_name: 操作人（审计字段）
+        :return: CrudResponseModel 校验结果
+        """
+        config_value = json.dumps(config_model.model_dump(by_alias=True), ensure_ascii=False)
+        existing = ConfigDao.get_config_detail_by_info(
+            query_db, ConfigModel(config_key=cls.DEFAULT_COMPARE_CONFIG_KEY)
+        )
+        try:
+            if existing:
+                ConfigDao.edit_config_dao(
+                    query_db,
+                    {
+                        "config_id": existing.config_id,
+                        "config_name": existing.config_name or cls.COMPARE_CONFIG_NAME,
+                        "config_key": cls.DEFAULT_COMPARE_CONFIG_KEY,
+                        "config_value": config_value,
+                        "config_type": existing.config_type or "Y",
+                        "update_by": user_name or existing.update_by or "system",
+                        "update_time": datetime.now(),
+                        "remark": "桌面测试默认视觉比对配置，桌面设置页可视化维护",
+                    },
+                )
+            else:
+                ConfigDao.add_config_dao(
+                    query_db,
+                    ConfigModel(
+                        config_name=cls.COMPARE_CONFIG_NAME,
+                        config_key=cls.DEFAULT_COMPARE_CONFIG_KEY,
+                        config_value=config_value,
+                        config_type="Y",
+                        create_by=user_name or "system",
+                        update_by=user_name or "system",
+                        remark="桌面测试默认视觉比对配置，桌面设置页可视化维护",
+                    ),
+                )
+            query_db.commit()
+            return CrudResponseModel(is_success=True, message="比对配置已保存")
         except Exception as exc:
             query_db.rollback()
             raise exc

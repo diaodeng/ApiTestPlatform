@@ -109,6 +109,11 @@
           门店配置
         </el-button>
       </el-col>
+      <el-col :span="1.5">
+        <el-button type="warning" plain icon="Tools" @click="openVendorConfigDialog" v-hasPermi="['ticket:logpull:config']">
+          拉取配置
+        </el-button>
+      </el-col>
       <right-toolbar v-model:showSearch="showSearch" @queryTable="getList" />
     </el-row>
 
@@ -366,7 +371,6 @@
             :vendor-options="vendorOptions"
             :environment-options="environmentOptions"
             :parameter-examples="parameterExamples"
-            :agent-options="agentOptions"
             :provider-options="providerOptions"
             :data-type-options="logPullDataTypeOptions"
             :storage-mode-options="logPullStorageModeOptions"
@@ -518,6 +522,70 @@
         <el-button type="primary" :loading="storeConfigImporting" @click="submitStoreConfigImport">开始导入</el-button>
       </template>
     </el-dialog>
+
+    <!-- 拉取配置弹窗：商家清单（发起拉取的商家下拉来源）+ 参数示例（path/modifyTime 快捷输入） -->
+    <el-dialog title="拉取配置" v-model="vendorConfigDialogOpen" width="760px" destroy-on-close>
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 12px"
+        title="商家清单是「发起拉取」弹窗里商家下拉的数据来源；项目与商家的归属映射在门店配置的项目映射中维护。保存后立即生效。"
+      />
+      <el-tabs v-model="vendorConfigActiveTab">
+        <!-- Tab1：商家清单 -->
+        <el-tab-pane label="商家清单" name="vendors">
+      <el-table :data="vendorConfigForm.vendors" size="small" border>
+        <el-table-column label="商户编号" min-width="160">
+          <template #default="{ row }">
+            <el-input v-model="row.venderNo" placeholder="如 12345678" />
+          </template>
+        </el-table-column>
+        <el-table-column label="商家名称" min-width="200">
+          <template #default="{ row }">
+            <el-input v-model="row.vendorName" placeholder="商家名称" />
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="70" align="center">
+          <template #default="{ $index }">
+            <el-button link type="danger" @click="vendorConfigForm.vendors.splice($index, 1)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-button class="mt8" size="small" plain icon="Plus" @click="vendorConfigForm.vendors.push({ venderNo: '', vendorName: '' })">
+        添加商家
+      </el-button>
+        </el-tab-pane>
+        <!-- Tab2：参数示例 -->
+        <el-tab-pane label="参数示例" name="examples">
+      <el-table :data="vendorConfigForm.parameterExamples" size="small" border>
+        <el-table-column label="示例名称" min-width="180">
+          <template #default="{ row }">
+            <el-input v-model="row.name" placeholder="如 modifyTime 日期示例" />
+          </template>
+        </el-table-column>
+        <el-table-column label="示例值" min-width="260">
+          <template #default="{ row }">
+            <el-input v-model="row.value" placeholder="选中后填入 path/modifyTime 输入框" />
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="70" align="center">
+          <template #default="{ $index }">
+            <el-button link type="danger" @click="vendorConfigForm.parameterExamples.splice($index, 1)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-button class="mt8" size="small" plain icon="Plus" @click="vendorConfigForm.parameterExamples.push({ name: '', value: '' })">
+        添加示例
+      </el-button>
+        </el-tab-pane>
+      </el-tabs>
+
+      <template #footer>
+        <el-button @click="vendorConfigDialogOpen = false">取消</el-button>
+        <el-button type="primary" :loading="vendorConfigSaving" @click="saveVendorConfig">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -538,9 +606,10 @@ import {
   stopTicketLogPull,
   syncStoreConfigsFromUnidata
 } from '@/api/ticket/ticket'
-import { all as listAllAgents } from '@/api/hrm/agent'
+import { getTicketLogPullVendorConfig, saveTicketLogPullVendorConfig } from '@/api/ticket/logPull'
 import { allPushConfig as listAllPushConfig } from '@/api/hrm/push'
 import { listAiProviderOptions } from '@/api/system/aiprovider'
+import AgentSelect from '@/components/common/AgentSelect.vue'
 import { saveAs } from 'file-saver'
 import LogPullConfigFields from '@/components/ticket/LogPullConfigFields.vue'
 import LogPullNotifyConfigFields from '@/components/ticket/LogPullNotifyConfigFields.vue'
@@ -581,11 +650,15 @@ const viewerRecord = ref(null)
 const curveVisible = ref(false)
 const curveRecord = ref(null)
 const showSearch = ref(true)
+// 拉取配置弹窗状态（商家清单 + 参数示例，ticket:logpull:config 权限）
+const vendorConfigDialogOpen = ref(false)
+const vendorConfigSaving = ref(false)
+const vendorConfigActiveTab = ref('vendors')
+const vendorConfigForm = ref({ vendors: [], parameterExamples: [] })
 const recordList = ref([])
 const total = ref(0)
 const ticketLoading = ref(false)
 const ticketOptions = ref([])
-const agentOptions = ref([])
 const providerOptions = ref([])
 const vendorOptions = ref([])
 const queryStoreOptions = ref([])
@@ -762,13 +835,6 @@ function loadTicketOptions(keyword = '') {
 
 function searchTicketOptions(keyword) {
   loadTicketOptions(keyword)
-}
-
-function loadAgentOptions() {
-  return listAllAgents().then(response => {
-    const rows = response.data || []
-    agentOptions.value = Array.isArray(rows) ? rows : []
-  })
 }
 
 function openStoreConfigDialog() {
@@ -961,6 +1027,44 @@ function loadVendorOptions() {
       ? response.data.parameterExamples
       : []
   })
+}
+
+/** 打开拉取配置弹窗：拉取当前生效的商家清单与参数示例回填 */
+function openVendorConfigDialog() {
+  vendorConfigSaving.value = true
+  vendorConfigDialogOpen.value = true
+  getTicketLogPullVendorConfig()
+    .then(response => {
+      const data = response.data || {}
+      vendorConfigForm.value = {
+        vendors: (data.vendors || []).map(item => ({ venderNo: item.venderNo || '', vendorName: item.vendorName || '' })),
+        parameterExamples: (data.parameterExamples || []).map(item => ({ name: item.name || '', value: item.value || '' }))
+      }
+    })
+    .finally(() => {
+      vendorConfigSaving.value = false
+    })
+}
+
+/**
+ * 保存拉取配置：成功后用清洗回显更新表单，并刷新发起弹窗的商家/参数示例下拉
+ * （vendor-store-options 与保存接口同一数据源，保存即生效）。
+ */
+function saveVendorConfig() {
+  vendorConfigSaving.value = true
+  saveTicketLogPullVendorConfig({ ...vendorConfigForm.value })
+    .then(response => {
+      const data = response.data || {}
+      vendorConfigForm.value = {
+        vendors: (data.vendors || []).map(item => ({ venderNo: item.venderNo || '', vendorName: item.vendorName || '' })),
+        parameterExamples: (data.parameterExamples || []).map(item => ({ name: item.name || '', value: item.value || '' }))
+      }
+      proxy.$modal.msgSuccess('拉取配置已保存')
+      loadVendorOptions()
+    })
+    .finally(() => {
+      vendorConfigSaving.value = false
+    })
 }
 
 function loadQueryStoreOptions(venderNo) {
@@ -1532,7 +1636,6 @@ function deleteLogPull(row) {
 
 onMounted(() => {
   loadTicketOptions()
-  loadAgentOptions()
   loadProviderOptions()
   loadVendorOptions()
   loadPushOptions()

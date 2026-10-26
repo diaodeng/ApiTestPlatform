@@ -18,18 +18,11 @@
                     />
                 </el-form-item>
                 <el-form-item label="执行 Agent">
-                    <el-select
+                    <AgentSelect
                         v-model="runForm.agentId"
-                        filterable
-                        style="width: 100%"
-                    >
-                        <el-option
-                            v-for="item in agentOptions"
-                            :key="item.agentId"
-                            :label="`${item.agentName || item.agentCode} [${item.agentCode}]`"
-                            :value="item.agentId"
-                        />
-                    </el-select>
+                        value-type="agentId"
+                        placeholder="请选择 Agent"
+                    />
                 </el-form-item>
                 <el-form-item label="浏览器">
                     <el-select
@@ -323,6 +316,7 @@
 
 <script setup>
 import AceEditor from "@/components/hrm/common/ace-editor.vue";
+import AgentSelect from "@/components/common/AgentSelect.vue";
 
 const props = defineProps({
     context: {
@@ -335,7 +329,6 @@ const {
     showRunDialog,
     runForm,
     runTargetLabel,
-    agentOptions,
     browserOptions,
     webCredentialBindingOptions,
     runAdvancedPanels,

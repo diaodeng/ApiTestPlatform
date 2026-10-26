@@ -555,6 +555,38 @@ class AgentFileService:
                     logger.warning(f"清理过期 Agent 资源失败: resource_id={resource_id}")
             return removed_transfers, removed_resources
 
+    def extend_evidence_ttl(self, ttl_seconds: float) -> int:
+        """把本地全部存量资源的过期时间重算为「当前时间 + ttl_seconds」。
+
+        供可视化配置修改保留时长后立即对已保留资源生效：幂等可重复执行，
+        只重写 manifest 的 expires 字段，不触碰文件本体。返回续期条数。
+        """
+        try:
+            ttl = max(1.0, float(ttl_seconds))
+        except (TypeError, ValueError):
+            logger.warning("存量资源续期失败: ttl_seconds 不合法")
+            return 0
+        from datetime import datetime, timedelta, timezone
+
+        next_expires = (datetime.now(timezone.utc) + timedelta(seconds=ttl)).isoformat(
+            timespec="seconds"
+        ).replace("+00:00", "Z")
+        renewed = 0
+        with self._lock:
+            manifest = self.store.read()
+            for resource_id, raw in list(manifest.items()):
+                if not isinstance(raw, dict) or str(raw.get("expires") or "") == next_expires:
+                    continue
+                try:
+                    updated = dict(raw)
+                    updated["expires"] = next_expires
+                    self.store.save(updated)
+                    renewed += 1
+                except (ManifestValidationError, OSError, TypeError) as exc:
+                    logger.warning(f"存量资源续期失败: resource_id={resource_id}, error={exc}")
+        logger.info(f"存量 Agent 资源已按新保留时长续期: count={renewed}, ttl_seconds={ttl}")
+        return renewed
+
     @staticmethod
     def _parse_time(value: Any) -> float:
         from datetime import datetime

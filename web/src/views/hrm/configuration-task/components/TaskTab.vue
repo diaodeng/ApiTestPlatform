@@ -61,25 +61,11 @@
                     <el-input v-model="editForm.description" type="textarea" :rows="2" maxlength="500" />
                 </el-form-item>
                 <el-form-item label="执行Agent" required>
-                    <el-select
+                    <AgentSelect
                         v-model="editForm.agentCode"
+                        value-type="agentCode"
                         placeholder="请选择执行 Agent"
-                        filterable
-                        :loading="agentsLoading"
-                        style="width: 100%"
-                    >
-                        <el-option
-                            v-for="item in agentOptions"
-                            :key="item.agentCode"
-                            :label="`${item.agentName || item.agentCode} [${item.agentCode}]`"
-                            :value="item.agentCode"
-                        >
-                            <span>{{ item.agentName || item.agentCode }} [{{ item.agentCode }}]</span>
-                            <span class="agent-status" :class="item.status === 2 ? 'is-online' : 'is-offline'">
-                                {{ item.status === 2 ? "在线" : "离线" }}
-                            </span>
-                        </el-option>
-                    </el-select>
+                    />
                 </el-form-item>
                 <el-form-item label="业务变量">
                     <el-input
@@ -111,7 +97,7 @@
 import { ref, reactive, onMounted } from "vue";
 import { ElMessage } from "element-plus";
 import { listTasks, addTask, updateTask } from "@/api/hrm/configuration_task";
-import { useAgentOptions } from "../composables/useAgentOptions";
+import AgentSelect from "@/components/common/AgentSelect.vue";
 import CredentialMappingDialog from "./CredentialMappingDialog.vue";
 
 defineEmits(["open-versions", "open-run", "open-schedule", "open-convert", "open-recording"]);
@@ -131,11 +117,9 @@ const editVisible = ref(false);
 const saving = ref(false);
 const variablesText = ref("{}");
 const editForm = reactive({ taskId: "", taskName: "", description: "", agentCode: "", status: "ACTIVE", remark: "" });
-const { agentOptions, ensureAgentOptions, agentsLoading } = useAgentOptions();
 
 onMounted(() => {
     getList();
-    ensureAgentOptions().catch((e) => ElMessage.error(e.message || "Agent 列表查询失败"));
 });
 
 async function getList() {
@@ -201,18 +185,3 @@ async function saveTask() {
 
 defineExpose({ getList });
 </script>
-
-<style lang="scss" scoped>
-.agent-status {
-    float: right;
-    font-size: 12px;
-
-    &.is-online {
-        color: var(--el-color-success);
-    }
-
-    &.is-offline {
-        color: var(--el-color-danger);
-    }
-}
-</style>

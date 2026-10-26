@@ -816,6 +816,82 @@
               </div>
             </div>
 
+            <div v-if="isBrowserRefreshMode && form.autoRefreshEnabled" class="field-card">
+              <div class="two-col">
+                <el-form-item label="浏览器刷新方式">
+                  <el-select v-model="form.authConfig.refreshExecutionMode" style="width: 100%">
+                    <el-option
+                      v-for="item in refreshExecutionModes"
+                      :key="item.value"
+                      :label="item.label"
+                      :value="item.value"
+                    />
+                  </el-select>
+                </el-form-item>
+                <el-form-item label="浏览器起始地址">
+                  <el-input
+                    v-model="form.authConfig.browserStartUrl"
+                    placeholder="页面兜底与探活推导用，如 https://xxx.example.com/"
+                  />
+                </el-form-item>
+              </div>
+              <el-form-item label="探活 URL 列表">
+                <el-input
+                  v-model="refreshProbeUrlsText"
+                  type="textarea"
+                  :rows="2"
+                  placeholder="可选。纯请求模式顺序访问的只读接口，逗号分隔；留空时按起始地址/登录态来源自动推导"
+                />
+              </el-form-item>
+              <el-form-item label="探活有效性校验">
+                <div class="probe-assertion-block">
+                  <div class="panel-tip">
+                    可选。探活返回 200 只代表网络可达（SPA 静态壳也返回 200）；配置断言后，服务端按探活响应摘要
+                    （状态码 / Set-Cookie / 响应头 / JSON 字段）二次校验会话有效性，防止 200 假阳性。来源语法：
+                    <code>status</code>、<code>cookie:名称</code>、<code>json:字段路径</code>、<code>header:名称</code>。
+                    多个探活 URL 时任意一个通过全部断言即有效；留空保持旧行为（仅看 200）。
+                  </div>
+                  <div
+                    v-for="(item, index) in probeAssertions"
+                    :key="`probe-assertion-${index}`"
+                    class="assertion-card-row"
+                  >
+                    <el-input
+                      v-model="item.source"
+                      placeholder="来源，如 cookie:__token_、json:code、status"
+                    />
+                    <el-select v-model="item.operator" placeholder="操作符">
+                      <el-option
+                        v-for="operator in assertionOperators"
+                        :key="operator.value"
+                        :label="operator.label"
+                        :value="operator.value"
+                      />
+                    </el-select>
+                    <el-input
+                      v-model="item.expectedText"
+                      :disabled="['exists', 'not_empty'].includes(item.operator)"
+                      placeholder='期望值，例如 "success"、true'
+                    />
+                    <el-input v-model="item.message" placeholder="失败提示（可选）" />
+                    <el-button
+                      :icon="Delete"
+                      text
+                      type="danger"
+                      @click="probeAssertions.splice(index, 1)"
+                      >删除</el-button
+                    >
+                  </div>
+                  <el-button
+                    :icon="Plus"
+                    plain
+                    @click="probeAssertions.push(emptyAssertion())"
+                    >添加探活断言</el-button
+                  >
+                </div>
+              </el-form-item>
+            </div>
+
             <div class="field-card">
               <div class="two-col">
                 <el-form-item label="并发策略">
@@ -877,6 +953,20 @@
           </el-form>
         </section>
       </div>
+
+      <!-- 最近刷新记录：编辑已保存凭证时展示操作审计（手动/自动刷新、回写、版本冲突等） -->
+      <el-collapse v-if="form.credentialId && refreshLogs.length" v-model="refreshLogsOpen" class="refresh-logs">
+        <el-collapse-item name="logs" :title="`最近刷新记录（${refreshLogs.length}）`">
+          <div v-for="log in refreshLogs" :key="log.operationId" class="refresh-log-row">
+            <span class="refresh-log-time">{{ formatLogTime(log.createTime) }}</span>
+            <el-tag size="small" :type="log.status === 'success' ? 'success' : log.status === 'conflict' ? 'warning' : 'danger'">
+              {{ log.operationType === 'refresh' ? '刷新' : log.operationType === 'writeback' ? '回写' : log.operationType }}
+            </el-tag>
+            <span class="refresh-log-message" :class="{ failed: log.status === 'failed' }">{{ log.message || '-' }}</span>
+            <span class="refresh-log-operator">{{ log.operator || '-' }}</span>
+          </div>
+        </el-collapse-item>
+      </el-collapse>
 
       <div class="editor-footer">
         <div class="footer-left">
@@ -949,6 +1039,7 @@
   import {
     addCredential,
     getCredentialSecret,
+    listCredentialOperationLogs,
     testCredentialAuthFlow,
     updateCredential,
   } from '@/api/system/credential';
@@ -961,6 +1052,13 @@
   const storageStateText = ref('');
   const advancedSecretText = ref('');
   const targetHostsText = ref('');
+  /* 浏览器刷新探活 URL 文本（逗号分隔），保存时拆分为数组。 */
+  const refreshProbeUrlsText = ref('');
+  /* 探活有效性断言行（编辑模型）：与 HTTP 刷新成功断言同构，保存时转为 refreshProbeAssertions。 */
+  const probeAssertions = reactive([]);
+  /* 最近刷新记录（操作审计）：编辑已保存凭证时加载，弹窗底部折叠区展示。 */
+  const refreshLogs = ref([]);
+  const refreshLogsOpen = ref(false);
   const advancedPanels = ref([]);
   const additionalAuthLoaded = ref(false);
   const preservedSecretKeys = ref(new Set());
@@ -1014,7 +1112,7 @@
       value: 'browser_refresh',
       label: '浏览器刷新',
       title: '浏览器刷新',
-      desc: 'Agent 自动刷新浏览器状态',
+      desc: 'Agent 定期以有头浏览器会话访问目标站点续期并回写（支持自动维护）',
     },
   ];
   const otpTypes = [
@@ -1118,14 +1216,27 @@
     refreshIntervalSec: 0,
     sharingMode: 'shared_read',
     expireTime: '',
-    authConfig: { otpType: 'none', targetHostPatterns: [] },
+    authConfig: {
+      otpType: 'none',
+      targetHostPatterns: [],
+      refreshExecutionMode: 'auto',
+      refreshProbeUrls: [],
+      browserStartUrl: '',
+    },
     remark: '',
   });
   const form = reactive(emptyForm());
   const isHttpMode = computed(() => ['http_login', 'http_refresh'].includes(form.authMode));
   const supportsAutoRefresh = computed(() =>
-    ['http_login', 'http_refresh'].includes(form.authMode)
+    ['http_login', 'http_refresh', 'browser_refresh'].includes(form.authMode)
   );
+  const isBrowserRefreshMode = computed(() => form.authMode === 'browser_refresh');
+  /* 浏览器刷新执行形态：probe=有头纯请求（秒级、不加载页面）；page=完整页面会话；auto=先纯请求失败后页面兜底。 */
+  const refreshExecutionModes = [
+    { value: 'auto', label: '自动（纯请求优先，页面兜底）' },
+    { value: 'probe', label: '仅纯请求（有头，秒级）' },
+    { value: 'page', label: '仅完整页面会话（有头）' },
+  ];
   /* 生命周期策略：由"获取方式 + 是否自动维护"共同决定，向用户解释当前组合的实际行为。 */
   const lifecycleStrategy = computed(() => {
     if (!supportsAutoRefresh.value)
@@ -1142,6 +1253,11 @@
       return {
         label: '定时重新认证',
         desc: `每 ${form.refreshIntervalSec || 0} 秒重新执行登录流程（含多步认证链），适合无刷新接口的系统。`,
+      };
+    if (form.authMode === 'browser_refresh')
+      return {
+        label: '定时浏览器续期',
+        desc: `每 ${form.refreshIntervalSec || 0} 秒由 Agent 以有头浏览器会话访问目标站点完成续期并回写；业务运行结束的自动回写同样会计入续期。`,
       };
     return {
       label: '刷新优先，登录兜底',
@@ -1350,6 +1466,11 @@
       password: '${secret.password}',
     });
   }
+  /** 刷新记录时间格式化：ISO 字符串转 yyyy-MM-dd HH:mm:ss。 */
+  function formatLogTime(value) {
+    if (!value) return '-';
+    return String(value).replace('T', ' ').slice(0, 19);
+  }
   function open(row) {
     resetUiState();
     Object.assign(form, emptyForm(), row || {}, {
@@ -1367,6 +1488,19 @@
     replaceRows(additionalHeaders, []);
     replaceRows(additionalCookies, []);
     targetHostsText.value = (form.authConfig.targetHostPatterns || []).join(', ');
+    refreshProbeUrlsText.value = (form.authConfig.refreshProbeUrls || []).join(', ');
+    /* 探活断言回填：后端存的是 {source, operator, expected, message}，编辑模型带 expectedText。 */
+    replaceRows(
+      probeAssertions,
+      (form.authConfig.refreshProbeAssertions || []).map((item) => ({
+        source: item?.source || '',
+        operator: item?.operator || 'equals',
+        expectedText:
+          item?.expected === undefined || item?.expected === null ? '' : JSON.stringify(item.expected),
+        message: item?.message || '',
+      })),
+    );
+    if (!form.authConfig.refreshExecutionMode) form.authConfig.refreshExecutionMode = 'auto';
     resetRequest(loginRequest, form.authConfig, 'login');
     resetRequest(refreshRequest, form.authConfig, 'refresh');
     /* 多步认证链状态与步骤内容回填：已保存过步骤才默认开启，避免误导单接口用户。
@@ -1388,6 +1522,14 @@
     visible.value = true;
     /* 编辑时从后端获取解密后的凭证明文并回填到表单，敏感字段默认 mask 可通过眼睛图标查看 */
     if (row?.credentialId) {
+      /* 最近刷新记录同步加载：失败时静默（审计接口无权限不影响编辑主流程） */
+      refreshLogs.value = [];
+      refreshLogsOpen.value = false;
+      listCredentialOperationLogs({ credentialId: row.credentialId, limit: 20 })
+        .then((response) => {
+          refreshLogs.value = response?.data || [];
+        })
+        .catch(() => {});
       getCredentialSecret(row.credentialId)
         .then((response) => {
           const secret = response?.data;
@@ -1571,21 +1713,21 @@
     }
     return result;
   }
-  function buildAssertions(request) {
+  function buildAssertions(request, label = '成功断言') {
     return request.assertions
       .filter((item) => item.source.trim() || item.expectedText.trim() || item.message.trim())
       .map((item, index) => {
         const source = item.source.trim();
-        if (!source) throw new Error(`第 ${index + 1} 条成功断言未填写来源`);
+        if (!source) throw new Error(`第 ${index + 1} 条${label}未填写来源`);
         const requiresExpected = !['exists', 'not_empty'].includes(item.operator);
         if (requiresExpected && !item.expectedText.trim())
-          throw new Error(`第 ${index + 1} 条成功断言未填写期望值`);
+          throw new Error(`第 ${index + 1} 条${label}未填写期望值`);
         let expected = null;
         if (requiresExpected) {
           try {
             expected = JSON.parse(item.expectedText);
           } catch (_) {
-            throw new Error(`第 ${index + 1} 条成功断言的期望值必须是合法 JSON`);
+            throw new Error(`第 ${index + 1} 条${label}的期望值必须是合法 JSON`);
           }
         }
         return { source, operator: item.operator, expected, message: item.message.trim() };
@@ -1667,6 +1809,12 @@
           loginChainActive && stepsEditorRefs.login ? stepsEditorRefs.login.buildSteps() : [],
         refreshSteps:
           refreshChainActive && stepsEditorRefs.refresh ? stepsEditorRefs.refresh.buildSteps() : [],
+        refreshExecutionMode: form.authConfig.refreshExecutionMode || 'auto',
+        refreshProbeUrls: refreshProbeUrlsText.value
+          .split(',')
+          .map((v) => v.trim())
+          .filter(Boolean),
+        refreshProbeAssertions: buildAssertions({ assertions: probeAssertions }, '探活断言'),
       };
       validateRequestTemplateVariables(authConfig, secret);
       validateResponseMappingTargets(authConfig);
@@ -1948,6 +2096,13 @@
     align-items: center;
     flex-wrap: wrap;
   }
+  /* 探活有效性断言块：提示与断言行纵向堆叠，行内样式复用 assertion-card-row。 */
+  .probe-assertion-block {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
   code {
     font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
     background: var(--el-fill-color-darker);
@@ -2224,6 +2379,51 @@
   .number-line span {
     color: var(--editor-muted);
     font-size: 12px;
+  }
+
+  /* 最近刷新记录折叠区：紧凑行式布局，失败消息红色强调 */
+  .refresh-logs {
+    flex: 0 0 auto;
+    margin: 0 28px 8px;
+    border-top: 1px solid var(--el-border-color-lighter);
+    border-bottom: none;
+
+    :deep(.el-collapse-item__header) {
+      font-size: 13px;
+      color: var(--el-text-color-secondary);
+    }
+  }
+
+  .refresh-log-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 0;
+    font-size: 12px;
+    line-height: 1.6;
+
+    .refresh-log-time {
+      flex: 0 0 150px;
+      color: var(--el-text-color-secondary);
+      font-family: monospace;
+    }
+
+    .refresh-log-message {
+      flex: 1 1 auto;
+      color: var(--el-text-color-regular);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+
+      &.failed {
+        color: var(--el-color-danger);
+      }
+    }
+
+    .refresh-log-operator {
+      flex: 0 0 auto;
+      color: var(--el-text-color-secondary);
+    }
   }
 
   .editor-footer {

@@ -113,7 +113,7 @@
               <el-dropdown>
                 <el-button type="primary">
                   最近路径快速选择
-                  <i class="el-icon-arrow-down el-icon--right"></i>
+                  <el-icon class="el-icon--right"><arrow-down /></el-icon>
                 </el-button>
                 <template #dropdown>
                   <el-dropdown-menu>
@@ -234,6 +234,7 @@
 
 <script setup>
 import { listMenu } from "@/api/system/menu";
+import { ArrowDown } from '@element-plus/icons-vue';
 
 const subColumns = ref([]);
 const menuOptions = ref([]);

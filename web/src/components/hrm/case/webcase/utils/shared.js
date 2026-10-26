@@ -54,6 +54,38 @@ export const actionOptions = [
 ];
 
 /**
+ * 动作类型说明文案：步骤详情弹窗左栏类型下拉下方展示，
+ * 帮助用户不背 24 种类型的差异；缺省类型显示通用兜底文案。
+ * @type {Record<string, string>}
+ */
+export const actionTypeHints = {
+  goto: '打开指定 URL；支持 ${变量名} 运行时变量。',
+  window_maximize: '将当前窗口最大化，无需额外参数。',
+  set_window_size: '按宽 × 高设置浏览器窗口尺寸。',
+  click: '点击定位到的元素；请在下方「元素定位」配置定位器。',
+  double_click: '双击定位到的元素；请在下方「元素定位」配置定位器。',
+  hover: '鼠标悬停到定位到的元素上，常用于展开菜单；请配置定位器。',
+  fill: '先清空再整体填入内容，适配普通输入框；支持 ${变量名}。',
+  upload_file: '向文件输入框上传文件；文件来源支持资源绑定或 Agent 目录文件。',
+  clear: '清空定位到的输入框内容；请配置定位器。',
+  press: '发送单个键盘按键（如 Enter/Tab/Esc）；需要定位器接收焦点。',
+  type_text: '逐字符真实键盘输入，适配 Chosen 等监听键盘事件的控件；支持 ${变量名}。',
+  check: '勾选复选框/单选框；请配置定位器。',
+  uncheck: '取消勾选；请配置定位器。',
+  select_option: '在原生 select 下拉中按选项值选择，可多选。',
+  wait_visible: '等待定位到的元素变为可见；请配置定位器。',
+  wait_hidden: '等待定位到的元素隐藏或消失；请配置定位器。',
+  sleep: '固定等待指定毫秒数，与元素无关。',
+  capture_screenshot: '采集业务证据截图；截图正文保存在 Agent 受控目录。',
+  assert_page_contains: '断言页面正文包含指定文本，无需定位器。',
+  assert_page_not_contains: '断言页面正文不包含指定文本，无需定位器。',
+  assert_text_equals: '断言定位元素的文本与期望值完全相等；请配置定位器。',
+  assert_text_contains: '断言定位元素的文本包含期望值；请配置定位器。',
+  assert_title_contains: '断言页面标题包含关键字，无需定位器。',
+  assert_url_contains: '断言当前 URL 包含关键字，无需定位器。',
+};
+
+/**
  * 定位器类型选项。
  * @type {Array<{label: string, value: string}>}
  */
@@ -241,19 +273,7 @@ export function normalizeModuleOption(item = {}) {
   };
 }
 
-/**
- * 标准化 Agent 选项。
- * @param {Record<string, any>} item 原始 Agent 数据
- * @returns {Record<string, any>} 标准化后的 Agent 数据
- */
-export function normalizeAgentOption(item = {}) {
-  return {
-    ...item,
-    agentId: normalizeIdValue(item.agentId ?? item.agent_id),
-    agentCode: item.agentCode || item.agent_code || '',
-    agentName: item.agentName || item.agent_name || '',
-  };
-}
+
 
 /**
  * 标准化用例选项。

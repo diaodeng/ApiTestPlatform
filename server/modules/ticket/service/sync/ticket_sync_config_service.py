@@ -148,6 +148,7 @@ class TicketSyncConfigService:
             "remoteSync": cls.default_remote_sync_config(),
             "bitablePull": cls.default_bitable_pull_config(),
             "groupPush": cls.default_group_push_config(),
+            "groupMemberSync": cls.default_group_member_sync_config(),
             "messageSync": cls.default_message_sync_config(),
             "personReminder": cls.default_person_reminder_config(),
             "summaryReport": cls.default_summary_report_config(),
@@ -397,6 +398,57 @@ class TicketSyncConfigService:
         }
 
     # --- migrated from TicketSyncService._default_group_push_config ---
+
+    @classmethod
+    def default_group_member_sync_config(cls) -> dict[str, Any]:
+        """
+        构建工单飞书群成员同步默认配置。
+
+        群成员定时拉取到本地缓存表，供工单手动发消息输入框 @ 人（本地联系人查询）使用。
+        支持手动指定多个群（chatIds），不与群推送的群配置联动（两处群集合语义不同：
+        推送群是发消息目标，成员同步群是联系人来源，后者通常包含前者）。
+
+        :return: 群成员同步配置默认值。
+        """
+        return {
+            # 手动指定的待同步群 chat_id 列表；为空时回退群推送优先级路由中配置的群并集
+            "chatIds": [],
+            # 是否启用定时同步（关闭后定时任务跳过，手动刷新接口不受影响）
+            "enabled": True,
+            # 单次同步的邮箱详情查询间隔基数（秒），防御性配置保留默认即可
+            "detailFetchIntervalSec": 0.05,
+            # 独立飞书应用凭证（可选）；留空时回退统一凭证 feishuAuth，再回退 groupPush 段凭证
+            "appId": "",
+            "appSecret": "",
+        }
+
+    @classmethod
+    def normalize_group_member_sync_config(cls, value: Any) -> dict[str, Any]:
+        """
+        归一化群成员同步配置。
+
+        :param value: 原始配置（可能为空或结构不完整）。
+        :return: 归一化后的 groupMemberSync 配置。
+        """
+        config = value if isinstance(value, dict) else {}
+        merged = {**cls.default_group_member_sync_config(), **config}
+        chat_ids: list[str] = []
+        raw_ids = merged.get("chatIds")
+        if isinstance(raw_ids, list):
+            for item in raw_ids:
+                chat_id = str(item or "").strip()
+                if chat_id and chat_id not in chat_ids:
+                    chat_ids.append(chat_id)
+        merged["chatIds"] = chat_ids
+        merged["enabled"] = bool(merged.get("enabled", True))
+        merged["appId"] = str(merged.get("appId") or "").strip()
+        merged["appSecret"] = str(merged.get("appSecret") or "").strip()
+        try:
+            interval = float(merged.get("detailFetchIntervalSec") or 0.05)
+        except Exception:
+            interval = 0.05
+        merged["detailFetchIntervalSec"] = max(0.0, min(interval, 2.0))
+        return merged
 
     @classmethod
     def default_group_push_config(cls) -> dict[str, Any]:
@@ -1518,6 +1570,7 @@ class TicketSyncConfigService:
             feishu_auth=feishu_auth,
         )
         merged["externalFieldModel"] = cls.normalize_external_field_model_config(merged.get("externalFieldModel"))
+        merged["groupMemberSync"] = cls.normalize_group_member_sync_config(merged.get("groupMemberSync"))
         if not isinstance(merged.get("logPullDefaults"), dict):
             merged["logPullDefaults"] = cls.default_sync_config()["logPullDefaults"]
         else:

@@ -57,7 +57,6 @@ import LogViewerDialog from '@/components/ticket/LogViewerDialog.vue';
   });
 
   const {
-    agentOptions,
     providerOptions,
     vendorOptions,
     environmentOptions,
@@ -67,7 +66,6 @@ import LogViewerDialog from '@/components/ticket/LogViewerDialog.vue';
     loadProjectVendorMapOptions,
     loadProviderOptions,
     loadPushOptions,
-    loadAgentOptions,
     getProjectVendorNo,
   } = useOptions();
 
@@ -532,7 +530,6 @@ import LogViewerDialog from '@/components/ticket/LogViewerDialog.vue';
     stopLogPullAutoRefresh();
   });
 
-  loadAgentOptions();
   loadProviderOptions();
   loadVendorOptions();
   loadPushOptions();
@@ -740,7 +737,6 @@ import LogViewerDialog from '@/components/ticket/LogViewerDialog.vue';
         :vendor-options="vendorOptions"
         :environment-options="environmentOptions"
         :parameter-examples="parameterExamples"
-        :agent-options="agentOptions"
         :provider-options="providerOptions"
         :data-type-options="logPullDataTypeOptions"
         :storage-mode-options="logPullStorageModeOptions"

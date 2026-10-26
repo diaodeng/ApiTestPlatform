@@ -13,6 +13,7 @@
 - [Hooks](hooks.md)——用例前后置钩子的编写方法。
 - [断言](assert.md)——接口断言规则配置。
 - [Web 用例](web_case_use.md)——Web UI 用例的录制与执行。
+- [桌面用例设置](desktop_case_settings.md)——桌面测试截图存储与图像比对默认管线配置。
 - [关于定时任务](about_jobs.md)——定时任务机制说明。
 - [关于转发](about_forward.md)——转发规则与变量使用。
 
@@ -36,6 +37,7 @@
 
 - [配置任务管理](configuration-task.md)——配置任务的录制、版本、阶段与运行。
 - [配置任务资源与 Agent 传输](configuration-task-resource.md)——Agent 本地资源管理与产物传输。
+- [步骤片段](configuration-task-step-fragment.md)——跨任务复用的阶段级步骤模板：沉淀、插入引用、显式刷新与解除引用。
 
 ### AI 与智能配置
 
@@ -45,10 +47,12 @@
 
 ### 系统配置与管理
 
+- [系统配置](global_config.md)——跨域/验证码/同时登录/IP归属地等全局开关可视化配置（热生效）。
 - [API Key 管理](apikey.md)——机器调用凭证的创建、授权与调用方式。
 - [凭证管理](credential_management.md)——业务凭证的录入、刷新与绑定。
 - [二次认证（2FA）](two_factor_auth.md)——登录二次认证配置。
 - [Host 管理](host_config.md)——服务端与 Agent 执行机的 hosts 解析管理。
+- [菜单图标](menu-icon.md)——菜单图标双体系（Element Plus / 本地）与图标选择器使用说明。
 - [大数据查询](unidata_query.md)——Unidata 只读 SQL 查询。
 - [定时任务总览](job_tasks.md)——平台全部定时任务的使用说明。
 

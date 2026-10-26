@@ -142,9 +142,32 @@
               </view>
               <text class="comment-time">{{ formatTime(item.createTime) }}</text>
             </view>
-            <text class="comment-content" selectable>{{ item.content }}</text>
+            <!-- 块级交替展示：结构化片段/占位符+媒体可解析时按原文顺序交替（@人着色、图片点击预览）；否则 legacy -->
+            <view v-if="commentBlocks(item)" class="comment-content-blocks">
+              <template v-for="(block, blockIdx) in commentBlocks(item)" :key="blockIdx">
+                <text v-if="block.type === 'text'" class="comment-content" selectable :user-select="true">
+                  <text
+                    v-for="(part, partIdx) in block.parts"
+                    :key="partIdx"
+                    :class="part.mention ? 'comment-mention-text' : ''"
+                  >{{ part.text }}</text>
+                </text>
+                <image
+                  v-else-if="block.type === 'image'"
+                  class="comment-block-image"
+                  :src="block.src"
+                  mode="widthFix"
+                  @click="previewCommentImage(item, { src: block.src })"
+                />
+                <view v-else-if="block.type === 'file'" class="comment-media-link" @click="openMediaUrl(block.src)">
+                  <text class="attachment-file-icon">📎</text>
+                  <text class="comment-media-link-text">查看群消息媒体</text>
+                </view>
+              </template>
+            </view>
+            <text v-else class="comment-content" selectable>{{ item.content }}</text>
             <!-- 评论内媒体（群消息图片/文件）：横向排列，图片点击预览（全工单图片滑动切换），文件点击下载打开 -->
-            <view v-if="hasCommentMedia(item)" class="comment-media">
+            <view v-if="!commentBlocks(item) && hasCommentMedia(item)" class="comment-media">
               <template v-for="media in commentMediaItems(item)" :key="media.src">
                 <image
                   v-if="media.isImage"
@@ -350,10 +373,32 @@
         <textarea
           v-model="commentContent"
           class="popup-textarea tall"
-          placeholder="请输入评论内容"
+          placeholder="请输入评论内容；输入 @ 可唤起群成员选择（姓名/拼音/邮箱搜索）"
           :maxlength="2000"
+          @input="handleCommentInput"
         />
-        <view class="popup-check-row" @click="commentInternal = !commentInternal">
+        <!-- 评论图片条：选图后即时上传飞书换 image_key；内部评论不支持图片，整条隐藏 -->
+        <view v-if="!commentInternal" class="comment-image-strip">
+          <view v-for="(img, idx) in commentImages" :key="img.tempPath" class="comment-image-thumb">
+            <image
+              :src="img.tempPath"
+              mode="aspectFill"
+              class="comment-image-preview"
+              @click="previewCommentImages(idx)"
+            />
+            <view v-if="img.uploading" class="comment-image-mask" @click="previewCommentImages(idx)">
+              <text class="comment-image-mask-text">上传中</text>
+            </view>
+            <!-- 删除按钮常显：上传中也可移除（移除后该次上传结果写入孤立对象，无副作用） -->
+            <view class="comment-image-remove" @click="removeCommentImage(idx)">
+              <text class="comment-image-remove-icon">×</text>
+            </view>
+          </view>
+          <view v-if="commentImages.length < MAX_COMMENT_IMAGES" class="comment-image-add" @click="chooseCommentImages">
+            <text class="comment-image-add-icon">＋</text>
+          </view>
+        </view>
+        <view class="popup-check-row" @click="toggleCommentInternal">
           <view class="check-box" :class="{ checked: commentInternal }">
             <text v-if="commentInternal" class="check-mark">✓</text>
           </view>
@@ -361,9 +406,47 @@
         </view>
         <view class="popup-actions">
           <button class="popup-btn" @click="commentPopupVisible = false">取消</button>
-          <button class="popup-btn primary" :disabled="!commentContent.trim() || submitting" @click="submitComment">
+          <button
+            class="popup-btn primary"
+            :disabled="(!commentContent.trim() && !commentImages.length) || commentImagesUploading || submitting"
+            @click="submitComment"
+          >
             发布
           </button>
+        </view>
+      </view>
+    </view>
+
+    <!-- @ 人选择弹窗：评论中输入 @ 唤起，顶部搜索框 + 候选列表，点选回填 @姓名 后关闭 -->
+    <view v-if="mentionPopupVisible" class="popup-mask" @click="cancelMentionPopup">
+      <view class="popup-body" @click.stop>
+        <text class="popup-title">选择@人员</text>
+        <input
+          v-model="mentionQuery"
+          class="popup-input"
+          placeholder="搜索群成员（姓名/拼音/邮箱）"
+          placeholder-class="input-placeholder"
+          confirm-type="search"
+          :focus="true"
+          @input="onMentionQueryInput"
+        />
+        <scroll-view class="mention-scroll" scroll-y>
+          <view v-if="mentionLoading" class="mention-hint">搜索中...</view>
+          <view v-else-if="!mentionOptions.length" class="mention-hint">
+            {{ mentionQuery.trim() ? '未找到匹配的群成员' : '输入关键字搜索群成员' }}
+          </view>
+          <view
+            v-for="(member, idx) in mentionOptions"
+            :key="`${member.name}-${idx}`"
+            class="mention-item"
+            @click="pickMention(member)"
+          >
+            <text class="mention-name">{{ member.name }}</text>
+            <text v-if="member.email" class="mention-email">{{ member.email }}</text>
+          </view>
+        </scroll-view>
+        <view class="popup-actions">
+          <button class="popup-btn" @click="cancelMentionPopup">取消</button>
         </view>
       </view>
     </view>
@@ -699,13 +782,15 @@
  * - 评论、状态流转、转派三个底部操作
  * 注意：工单ID为后端 BIGINT，路由参数保持字符串传递，不做 Number() 转换。
  */
-import { ref, computed } from 'vue'
+import { ref, reactive, computed } from 'vue'
 import { onLoad, onUnload } from '@dcloudio/uni-app'
 import {
   getTicketSummary,
   getTicketMessagesPage,
   getTicketComments,
   addTicketComment,
+  uploadTicketCommentImage,
+  searchTicketGroupMembers,
   getTicketAttachments,
   buildTicketAttachmentUrl,
   buildTicketCommentMediaUrl,
@@ -825,6 +910,28 @@ const assignReason = ref('')
 const commentPopupVisible = ref(false)
 const commentContent = ref('')
 const commentInternal = ref(false)
+// 评论图片（一期 web 端同款能力）：选图后立即上传飞书换 image_key，平台不落地文件；
+// 项结构 { tempPath: 本地预览路径, imageKey: 飞书内容键(上传成功后回填), uploading }
+const commentImages = ref([])
+// 单条评论图片上限（与后端归一化校验/web 端同值）
+const MAX_COMMENT_IMAGES = 9
+const commentImagesUploading = computed(() => commentImages.value.some((img) => img.uploading || !img.imageKey))
+// 选中的 @ 人（选中即捕获 openId，随评论提交做结构化 segments，出站不再靠文本猜测）
+const commentMentions = ref([])
+// 评论 @ 人状态：输入 @ 唤起独立选择弹窗（顶部搜索框 + 候选列表），
+// 搜索词只在弹窗内输入，选中后整段替换为「@姓名 」，textarea 不残留搜索内容
+const mentionOptions = ref([])
+const mentionLoading = ref(false)
+let mentionSearchTimer = null
+/** @ 人选择弹窗可见性 */
+const mentionPopupVisible = ref(false)
+/** 弹窗内搜索词（防抖 300ms 查群成员缓存：姓名/拼音全拼/拼音首字母/邮箱模糊） */
+const mentionQuery = ref('')
+/** 待替换的 @ 片段范围（start=@ 下标，end=触发时光标位置），-1 表示无激活片段 */
+let mentionRangeStart = -1
+let mentionRangeEnd = -1
+/** 用户已手动关闭弹窗的 @ 位置：同位置不再自动唤起（避免输入邮箱等含 @ 文本时反复打扰） */
+let mentionDismissedAt = -1
 
 // 日志拉取弹层状态
 const logPullPopupVisible = ref(false)
@@ -1082,6 +1189,137 @@ function commentMediaItems(item) {
   }
   if (!['image', 'file', 'media', 'audio'].includes(type)) return []
   return [{ src: buildTicketCommentMediaUrl(item.id), isImage: type === 'image' }]
+}
+
+// === 评论块级交替展示：结构化片段 → 占位符+媒体 → legacy 三级回退 ===
+const COMMENT_MEDIA_PLACEHOLDERS = new Set(['[图片]', '[文件]', '[视频]', '[音频]'])
+
+/**
+ * 提取评论的 @人元信息（按出现顺序去重）。
+ * 来源：新本地评论 attachments.segments / 入站评论 attachments.content_segments。
+ * @param {object} item 评论对象
+ * @returns {Array<{name: string, openId: string}>} @人元信息
+ */
+function commentMentionMeta(item) {
+  const att = item && item.attachments ? item.attachments : {}
+  const meta = []
+  const seen = new Set()
+  for (const source of [att.segments, att.contentSegments || att.content_segments]) {
+    if (!Array.isArray(source)) continue
+    for (const seg of source) {
+      if (String((seg && seg.type) || '') !== 'mention') continue
+      const name = String((seg && seg.name) || '').trim()
+      if (!name || seen.has(name)) continue
+      seen.add(name)
+      meta.push({ name, openId: String((seg && seg.openId) || '') })
+    }
+  }
+  return meta
+}
+
+/**
+ * 把文本按 @姓名（长名优先）拆为 text/mention 小段（仅用于着色，不做身份解析）。
+ * @param {string} text 文本
+ * @param {Array<{name: string}>} mentionMeta @人元信息
+ * @returns {Array<{text: string, mention: boolean}>} 小段列表
+ */
+function splitTextByMentions(text, mentionMeta) {
+  const source = String(text || '')
+  if (!source || !mentionMeta.length) return source ? [{ text: source, mention: false }] : []
+  const names = mentionMeta.map((m) => m.name).sort((a, b) => b.length - a.length)
+  const parts = []
+  let buffer = ''
+  let rest = source
+  while (rest) {
+    let hitIdx = -1
+    let hitName = ''
+    for (const name of names) {
+      const idx = rest.indexOf(`@${name}`)
+      if (idx >= 0 && (hitIdx < 0 || idx < hitIdx)) {
+        hitIdx = idx
+        hitName = name
+      }
+    }
+    if (hitIdx < 0) {
+      buffer += rest
+      break
+    }
+    buffer += rest.slice(0, hitIdx)
+    if (buffer) {
+      parts.push({ text: buffer, mention: false })
+      buffer = ''
+    }
+    parts.push({ text: `@${hitName}`, mention: true })
+    rest = rest.slice(hitIdx + hitName.length + 1)
+  }
+  if (buffer) parts.push({ text: buffer, mention: false })
+  return parts
+}
+
+/**
+ * 评论块级交替展示块（null = legacy 渲染）。
+ * 与 web 端 commentDisplayNodes 三级回退一致，差异仅在产出形态：
+ * 文本块（内含着色 @人小段，保留长按复制）、图片块（独立 image，点击预览）、文件块（下载链接）。
+ * @param {object} item 评论对象
+ * @returns {Array|null} 块列表 [{type:'text'|'image'|'file', ...}]
+ */
+function commentBlocks(item) {
+  const att = item && item.attachments ? item.attachments : {}
+  const mentionMeta = commentMentionMeta(item)
+  const blocks = []
+  const flushText = () => {
+    if (textBuffer.parts.length) {
+      blocks.push(textBuffer)
+      textBuffer = { type: 'text', parts: [] }
+    }
+  }
+  let textBuffer = { type: 'text', parts: [] }
+  if (Array.isArray(att.segments) && att.segments.length) {
+    let imageIndex = 0
+    for (const seg of att.segments) {
+      const type = String((seg && seg.type) || '')
+      if (type === 'image') {
+        const key = String((seg && (seg.imageKey || seg.image_key)) || '').trim()
+        if (!key) continue
+        flushText()
+        blocks.push({ type: 'image', src: buildTicketCommentMediaUrl(item.id, imageIndex) })
+        imageIndex += 1
+      } else if (type === 'mention') {
+        textBuffer.parts.push({ text: String((seg && seg.text) || `@${(seg && seg.name) || ''}`), mention: true })
+      } else if (String((seg && seg.text) || '')) {
+        textBuffer.parts.push(...splitTextByMentions(String(seg.text), mentionMeta))
+      }
+    }
+    flushText()
+    return blocks.length ? blocks : null
+  }
+  const mediaItems = commentMediaItems(item)
+  const content = String((item && item.content) || '')
+  if (mediaItems.length && content) {
+    const parts = content.split(/(\[图片\]|\[文件\]|\[视频\]|\[音频\])/)
+    const placeholderCount = parts.filter((part) => COMMENT_MEDIA_PLACEHOLDERS.has(part)).length
+    if (placeholderCount === mediaItems.length) {
+      let mediaIdx = 0
+      for (const part of parts) {
+        if (COMMENT_MEDIA_PLACEHOLDERS.has(part)) {
+          flushText()
+          const media = mediaItems[mediaIdx]
+          mediaIdx += 1
+          if (media) {
+            blocks.push({ type: media.isImage ? 'image' : 'file', src: media.src })
+          }
+        } else if (part) {
+          textBuffer.parts.push(...splitTextByMentions(part, mentionMeta))
+        }
+      }
+      flushText()
+      return blocks.length ? blocks : null
+    }
+  }
+  if (mentionMeta.length && content) {
+    return [{ type: 'text', parts: splitTextByMentions(content, mentionMeta) }]
+  }
+  return null
 }
 
 /**
@@ -1413,7 +1651,223 @@ const storeSelectOptions = computed(() =>
 function openCommentInput() {
   commentContent.value = ''
   commentInternal.value = false
+  clearCommentImages()
+  commentMentions.value = []
+  clearMentionState()
+  mentionDismissedAt = -1
   commentPopupVisible.value = true
+}
+
+/**
+ * 评论弹层选择图片（相册/拍摄），选图后逐张即时上传飞书换 image_key。
+ * 上传失败自动从图片条移除（request 层已 toast 失败原因，这里静默清理避免重复提示）。
+ */
+function chooseCommentImages() {
+  if (commentInternal.value) {
+    uni.showToast({ title: '内部评论暂不支持图片', icon: 'none' })
+    return
+  }
+  const remaining = MAX_COMMENT_IMAGES - commentImages.value.length
+  if (remaining <= 0) {
+    uni.showToast({ title: `单条评论最多 ${MAX_COMMENT_IMAGES} 张图片`, icon: 'none' })
+    return
+  }
+  uni.chooseImage({
+    count: remaining,
+    sizeType: ['compressed'],
+    success: (res) => {
+      const paths = Array.isArray(res.tempFilePaths) ? res.tempFilePaths : []
+      paths.forEach((tempPath) => uploadCommentImageAsync(tempPath))
+    }
+  })
+}
+
+/**
+ * 上传单张评论图片：先在图片条占位（本地临时路径预览 + 上传中遮罩），
+ * 成功后回填 image_key；失败从图片条移除。
+ * @param {string} tempPath uni.chooseImage 返回的本地临时路径
+ */
+async function uploadCommentImageAsync(tempPath) {
+  // 必须用 reactive 包裹：本地引用与数组内元素为同一代理，上传完成的字段修改才能触发视图更新；
+  // 直接改 push 前捕获的普通对象会绕过响应式代理，表现为"最后一张一直显示上传中、发送按钮不可用"
+  const item = reactive({ tempPath, imageKey: '', uploading: true })
+  commentImages.value.push(item)
+  try {
+    const result = await uploadTicketCommentImage(tempPath)
+    const imageKey = String((result && result.data && result.data.imageKey) || '').trim()
+    if (!imageKey) throw new Error('缺少 imageKey')
+    item.imageKey = imageKey
+    item.uploading = false
+  } catch (e) {
+    commentImages.value = commentImages.value.filter((img) => img !== item)
+  }
+}
+
+/**
+ * 移除一张已选评论图片。
+ * @param {number} index 图片条序号
+ */
+function removeCommentImage(index) {
+  commentImages.value.splice(index, 1)
+}
+
+/**
+ * 预览已选评论图片（发布前预览本地临时文件）。
+ * @param {number} index 当前点击的图片序号
+ */
+function previewCommentImages(index) {
+  const urls = commentImages.value.map((img) => img.tempPath)
+  if (!urls.length) return
+  uni.previewImage({ urls, current: index })
+}
+
+/** 清空全部已选评论图片（打开弹层/切换内部评论时调用） */
+function clearCommentImages() {
+  commentImages.value = []
+}
+
+/**
+ * 切换内部评论勾选：内部评论语义为仅系统内可见、不外发，
+ * 不支持图片（与 web 端一期口径一致），勾选时清空已选图片并提示。
+ */
+function toggleCommentInternal() {
+  commentInternal.value = !commentInternal.value
+  if (commentInternal.value && commentImages.value.length) {
+    clearCommentImages()
+    uni.showToast({ title: '内部评论不支持图片，已清空', icon: 'none' })
+  }
+}
+
+/**
+ * 清空 @ 人选择状态（打开评论弹层/关闭弹层/选中后/片段结束复用）。
+ * 不重置 mentionDismissedAt：手动关闭弹窗后同一位置的 @ 不再自动唤起，
+ * 重新打开评论弹层或选中人员时才复位。
+ */
+function clearMentionState() {
+  if (mentionSearchTimer) {
+    clearTimeout(mentionSearchTimer)
+    mentionSearchTimer = null
+  }
+  mentionOptions.value = []
+  mentionLoading.value = false
+  mentionQuery.value = ''
+  mentionPopupVisible.value = false
+  mentionRangeStart = -1
+  mentionRangeEnd = -1
+}
+
+/**
+ * 防抖搜索群成员（弹窗搜索框与 @ 触发时共用）。
+ * @param {string} query 搜索关键字（空串时清空候选不搜索）
+ */
+function scheduleMentionSearch(query) {
+  if (mentionSearchTimer) clearTimeout(mentionSearchTimer)
+  if (!query) {
+    mentionOptions.value = []
+    mentionLoading.value = false
+    return
+  }
+  mentionSearchTimer = setTimeout(() => {
+    mentionSearchTimer = null
+    mentionLoading.value = true
+    searchTicketGroupMembers(query, { limit: 20 })
+      .then((result) => {
+        const rows = (result && result.data && Array.isArray(result.data.rows)) ? result.data.rows : []
+        // 与 web 端一致：按姓名排重，最多 20 条
+        const seen = new Set()
+        mentionOptions.value = rows.filter((row) => {
+          const name = String(row.name || '').trim()
+          if (!name || seen.has(name)) return false
+          seen.add(name)
+          return true
+        })
+      })
+      .catch(() => {
+        // 权限不足或未同步群成员时静默降级：不影响正常评论
+        mentionOptions.value = []
+      })
+      .finally(() => {
+        mentionLoading.value = false
+      })
+  }, 300)
+}
+
+/**
+ * 评论输入事件：检测光标前最近的 @ 片段并唤起人员选择弹窗。
+ * 交互：刚输入 @（片段为空）直接弹窗等待搜索；@ 后直接打字（弹窗外的旧输入习惯）
+ * 则把片段带入弹窗搜索框。@ 后出现空白/标点等分隔符视为片段结束、关闭弹窗。
+ * uni-app textarea 的 input 事件在 H5 有 cursor、小程序可能没有，
+ * 无 cursor 时退化为从全文末尾往前找（多数场景等价）。
+ * @param {object} event uni-app input 事件（event.detail.value / cursor）
+ */
+function handleCommentInput(event) {
+  const detail = (event && event.detail) || {}
+  const text = String(detail.value != null ? detail.value : commentContent.value || '')
+  const cursor = typeof detail.cursor === 'number' ? detail.cursor : text.length
+  // 光标前最近的一个 @：后一个 @ 出现会覆盖前一个片段（连续 @ 人场景）
+  const before = text.slice(0, cursor)
+  const atIdx = before.lastIndexOf('@')
+  if (atIdx < 0) {
+    clearMentionState()
+    return
+  }
+  // @ 后到光标之间出现空白/逗号等分隔符视为片段结束，不再唤起
+  const fragment = before.slice(atIdx + 1)
+  if (/[\s，,。；;：:！!？?、]/.test(fragment)) {
+    clearMentionState()
+    return
+  }
+  // 同一位置的 @ 已被用户手动关闭（如正在输入含 @ 的普通文本），不再自动唤起
+  if (atIdx === mentionDismissedAt) {
+    return
+  }
+  mentionRangeStart = atIdx
+  mentionRangeEnd = cursor
+  mentionPopupVisible.value = true
+  const query = fragment.trim()
+  if (mentionQuery.value !== query) {
+    mentionQuery.value = query
+  }
+  scheduleMentionSearch(query)
+}
+
+/**
+ * 弹窗搜索框输入：按弹窗内的搜索词重新防抖搜索。
+ */
+function onMentionQueryInput() {
+  scheduleMentionSearch(String(mentionQuery.value || '').trim())
+}
+
+/**
+ * 关闭 @ 人选择弹窗（取消语义）：保留 textarea 中已输入的 @，
+ * 记录该位置避免继续输入时同一 @ 反复唤起；选中人员或重开评论弹层时复位。
+ */
+function cancelMentionPopup() {
+  mentionDismissedAt = mentionRangeStart
+  clearMentionState()
+}
+
+/**
+ * 点选 @ 候选：把「@ + 搜索片段」整段替换为「@姓名 」并关闭弹窗。
+ * 服务端下发飞书前会按群成员缓存把 @姓名 解析为真实 at 标签（与 web 端同链路）。
+ * 替换按片段范围（@ 起点 → 触发时光标）裁剪，textarea 中不残留搜索词。
+ * @param {object} member 命中的群成员（name/email）
+ */
+function pickMention(member) {
+  const name = String((member && member.name) || '').trim()
+  if (!name || mentionRangeStart < 0) {
+    clearMentionState()
+    return
+  }
+  const text = String(commentContent.value || '')
+  const end = Math.min(mentionRangeEnd, text.length)
+  commentContent.value = `${text.slice(0, mentionRangeStart)}@${name} ${text.slice(end)}`
+  const openId = String((member && member.openId) || '').trim()
+  if (openId && !commentMentions.value.some((m) => m.name === name && m.openId === openId)) {
+    commentMentions.value.push({ name, openId })
+  }
+  mentionDismissedAt = -1
+  clearMentionState()
 }
 
 /**
@@ -1455,16 +1909,44 @@ function copyDescription() {
   copyText(text)
 }
 
-/** 提交评论 */
+/**
+ * 提交评论。
+ * 图片随 attachments.comment_images 提交（选图阶段已换好 image_key）；
+ * 允许纯图评论（无文本有图放行），内部评论不支持图片。
+ */
 async function submitComment() {
+  if (commentImagesUploading.value) {
+    uni.showToast({ title: '图片正在上传，请稍候', icon: 'none' })
+    return
+  }
+  if (commentInternal.value && commentImages.value.length) {
+    uni.showToast({ title: '内部评论暂不支持图片', icon: 'none' })
+    return
+  }
+  const payload = {
+    content: commentContent.value.trim(),
+    isInternal: commentInternal.value
+  }
+  // mentions 按正文实际出现的 @姓名 过滤（用户选完又删掉的场景）；与图片合并进 attachments
+  const contentText = String(payload.content || '')
+  const usedMentions = commentMentions.value.filter((m) => contentText.includes(`@${m.name}`))
+  if (commentImages.value.length || usedMentions.length) {
+    payload.attachments = {}
+    if (commentImages.value.length) {
+      payload.attachments.comment_images = commentImages.value.map((img) => ({ image_key: img.imageKey }))
+    }
+    if (usedMentions.length) {
+      payload.attachments.mentions = usedMentions.map((m) => ({ name: m.name, openId: m.openId }))
+    }
+  }
   submitting.value = true
   try {
-    await addTicketComment(ticketId.value, {
-      content: commentContent.value.trim(),
-      isInternal: commentInternal.value
-    })
+    await addTicketComment(ticketId.value, payload)
     uni.showToast({ title: '评论成功', icon: 'success' })
     commentPopupVisible.value = false
+    clearCommentImages()
+    commentMentions.value = []
+    clearMentionState()
     tabLoaded.value.comments = false
     fetchComments()
   } catch (e) {
@@ -2156,6 +2638,20 @@ function formatAiJson(value) {
   white-space: pre-wrap;
   word-break: break-all;
 }
+/* 块级交替展示：文本块/图片块交替，@人着色（保留长按选择复制） */
+.comment-content-blocks {
+  margin-top: 4rpx;
+}
+.comment-mention-text {
+  color: #409eff;
+}
+.comment-block-image {
+  width: 100%;
+  max-width: 480rpx;
+  margin: 8rpx 0;
+  border: 2rpx solid #e4e7ed;
+  border-radius: 10rpx;
+}
 /* 内部评论标签：与 web 端语义一致，仅系统内可见的评论标识 */
 .internal-tag {
   margin-left: 8rpx;
@@ -2492,6 +2988,41 @@ function formatAiJson(value) {
 .popup-textarea.tall {
   min-height: 240rpx;
 }
+/* 评论 @ 人选择弹窗：顶部搜索框 + 候选滚动列表，选中回填并关闭 */
+.mention-scroll {
+  margin-top: 16rpx;
+  max-height: 480rpx;
+  border: 1rpx solid #ebeef5;
+  border-radius: 8rpx;
+  background-color: #fafafa;
+}
+.mention-hint {
+  padding: 12rpx 16rpx;
+  font-size: 24rpx;
+  color: #909399;
+}
+.mention-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  padding: 14rpx 16rpx;
+  border-bottom: 1rpx solid #f0f2f5;
+}
+.mention-item:last-child {
+  border-bottom: none;
+}
+.mention-name {
+  font-size: 26rpx;
+  color: #303133;
+  flex-shrink: 0;
+}
+.mention-email {
+  font-size: 22rpx;
+  color: #909399;
+  word-break: break-all;
+  text-align: right;
+}
 .popup-check-row {
   display: flex;
   align-items: center;
@@ -2518,6 +3049,73 @@ function formatAiJson(value) {
   margin-left: 12rpx;
   font-size: 26rpx;
   color: #606266;
+}
+/* 评论图片条：缩略图 + 继续添加按钮（选图后即时上传飞书） */
+.comment-image-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 16rpx;
+}
+.comment-image-thumb {
+  position: relative;
+  width: 120rpx;
+  height: 120rpx;
+  margin: 8rpx 16rpx 8rpx 0;
+  border: 2rpx solid #e4e7ed;
+  border-radius: 10rpx;
+  overflow: hidden;
+}
+.comment-image-preview {
+  width: 100%;
+  height: 100%;
+}
+.comment-image-mask {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: rgba(0, 0, 0, 0.45);
+}
+.comment-image-mask-text {
+  color: #ffffff;
+  font-size: 20rpx;
+}
+.comment-image-remove {
+  position: absolute;
+  top: 4rpx;
+  right: 4rpx;
+  width: 36rpx;
+  height: 36rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: rgba(0, 0, 0, 0.5);
+  border-radius: 50%;
+}
+.comment-image-remove-icon {
+  color: #ffffff;
+  font-size: 26rpx;
+  line-height: 26rpx;
+}
+.comment-image-add {
+  width: 120rpx;
+  height: 120rpx;
+  margin: 8rpx 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2rpx dashed #c0c4cc;
+  border-radius: 10rpx;
+}
+.comment-image-add-icon {
+  color: #909399;
+  font-size: 48rpx;
+  line-height: 48rpx;
 }
 .popup-actions {
   display: flex;

@@ -168,6 +168,12 @@ def _apply_regex_transform(value: Any, pattern: str):
 def write_response_value(secret: dict[str, Any], target: str, value: Any) -> None:
     """按显式目标路径写入提取值，禁止未配置规则时隐式更新 Cookie。"""
     normalized_target = target.strip()
+    if normalized_target.startswith("storageState.cookies.") or normalized_target.startswith("storage_state.cookies."):
+        # 浏览器状态凭证的 HTTP 保活写回：把响应中的新 cookie 值更新进
+        # storageState.cookies 对应条目（保持原有域/路径等属性，只更新值与过期时间）。
+        _write_storage_state_cookie(secret, normalized_target, value)
+        return
+
     if normalized_target == "header.cookie":
         _assert_cookie_header(secret)
         if isinstance(value, (dict, list)):
@@ -210,6 +216,56 @@ def write_response_value(secret: dict[str, Any], target: str, value: Any) -> Non
 
     # 普通字段仍按显式字段名整体写入，例如 token、headerValue、headers。
     secret[normalized_target] = value
+
+
+def _write_storage_state_cookie(secret: dict[str, Any], target: str, value: Any) -> None:
+    """把单个 cookie 值写回 secret 内的 storageState.cookies 条目。
+
+    目标语法：storageState.cookies.<名称>（兼容 storage_state.cookies.<名称>）。
+    值为 dict 时支持整体更新该条目（含 expires/domain 等属性）；为标量时只更新
+    cookie 值并按 15 分钟滑动窗口惯例把 expires 推后 900 秒（与 SSO 会话窗口
+    一致；浏览器侧以 expires 判存活，缺失会导致新值被 Chromium 丢弃）。
+    storageState 不存在或为空时按空结构初始化（与"凭证暂无浏览器状态"的手动
+    登录链路语义一致：先有结构，登录态由首次完整登录补全）。
+    """
+    if isinstance(value, (dict, list)):
+        raise ValueError("storageState.cookies.<名称> 只能写入单个 Cookie 值；如需整体覆盖请手动更新凭证")
+    storage_key = "storageState" if target.startswith("storageState.cookies.") else "storage_state"
+    storage = secret.get(storage_key)
+    if not isinstance(storage, dict):
+        storage = {"cookies": [], "origins": []}
+        secret[storage_key] = storage
+    cookies = storage.get("cookies")
+    if not isinstance(cookies, list):
+        cookies = []
+        storage["cookies"] = cookies
+    cookie_name = target.split(".")[-1].strip()
+    if not cookie_name:
+        raise ValueError("storageState.cookies.<名称> 必须填写要更新的 Cookie 名称")
+    from datetime import datetime, timedelta
+
+    slide_expires = (datetime.now() + timedelta(seconds=900)).timestamp()
+    for item in cookies:
+        if isinstance(item, dict) and item.get("name") == cookie_name:
+            item["value"] = str(value)
+            # 仅当原条目带 expires（持久 cookie）时推进过期时间；会话 cookie 保持会话语义。
+            if item.get("expires") not in (None, "", -1):
+                item["expires"] = slide_expires
+            return
+    # storageState 中尚无该 cookie：新增一条 .rta-os 风格的兜底条目（域信息未知，
+    # 用根域形态；下次完整登录会覆盖真实属性）。
+    cookies.append(
+        {
+            "name": cookie_name,
+            "value": str(value),
+            "domain": "",
+            "path": "/",
+            "expires": slide_expires,
+            "httpOnly": True,
+            "secure": True,
+            "sameSite": "Lax",
+        }
+    )
 
 
 def _assert_cookie_header(secret: dict[str, Any]) -> None:
@@ -301,6 +357,85 @@ def matches_response_assertion(actual: Any, operator: str, expected: Any) -> boo
     if operator == "in":
         return isinstance(expected, list) and actual in expected
     raise ValueError(f"不支持的响应成功断言操作符: {operator}")
+
+
+def evaluate_probe_assertions(probe_detail: list[dict[str, Any]], assertions: list[Any]) -> None:
+    """对客户端回传的探活响应摘要逐条执行探活有效性断言，任一条不通过抛异常。
+
+    探活请求由 Agent 侧浏览器执行，服务端只拿到"响应摘要"（每条 URL 的
+    status / setCookies 键值对 / headers / jsonBody 节选），不持有完整
+    httpx.Response 对象，因此不能复用 validate_response_success_assertions，
+    改为在摘要结构上按同样的来源语法取值：
+    - `status`：响应状态码；
+    - `json:路径`：JSON body 字段路径；
+    - `cookie:名称`：Set-Cookie 解析后的单个 Cookie 值；
+    - `cookies`：全部 Set-Cookie 键值对；
+    - `header:名称`：响应头（set-cookie 原始值不支持多条索引，探活摘要按名取首条）。
+    所有断言按 URL 分组评估：至少一个探活 URL 通过全部断言才有效（多 URL
+    场景下断言通常只与其中一个接口的响应结构匹配，逐 URL 全量判定会误杀）。
+    断言配置留空时不做任何校验（保持旧行为：仅看 HTTP 200）。
+    """
+    normalized = [
+        raw.model_dump() if hasattr(raw, "model_dump") else raw
+        for raw in (assertions or [])
+        if isinstance(raw, dict) or hasattr(raw, "model_dump")
+    ]
+    valid = [item for item in normalized if isinstance(item, dict) and str(item.get("source") or "").strip()]
+    if not valid:
+        return
+    if not probe_detail:
+        raise ValueError("探活响应摘要为空，无法执行探活有效性断言")
+    errors: list[str] = []
+    for entry in probe_detail:
+        url = str(entry.get("url") or "")
+        # 探活异常（error 键）或非 dict 条目直接记为该 URL 失败。
+        if not isinstance(entry, dict) or "error" in entry or "status" not in entry:
+            errors.append(f"{url or '未知URL'}: 探活请求未完成（无响应摘要）")
+            continue
+        try:
+            _check_probe_entry_assertions(entry, valid)
+        except ValueError as exc:
+            errors.append(f"{url}: {exc}")
+    if errors:
+        # 全部 URL 都有断言失败才整体判失败；至少一个 URL 全过即探活有效。
+        passed_count = len(probe_detail) - len(errors)
+        if passed_count == 0:
+            raise ValueError("探活有效性断言未通过：" + "；".join(errors))
+
+
+def _check_probe_entry_assertions(entry: dict[str, Any], assertions: list[dict[str, Any]]) -> None:
+    """对单个探活响应摘要执行全部断言，任一条不通过抛 ValueError（带断言序号与失败原因）。"""
+    set_cookie_map = entry.get("setCookies") if isinstance(entry.get("setCookies"), dict) else {}
+    headers = entry.get("headers") if isinstance(entry.get("headers"), dict) else {}
+    body = entry.get("jsonBody") if isinstance(entry.get("jsonBody"), dict) else {}
+    for index, assertion in enumerate(assertions, start=1):
+        source = str(assertion.get("source") or "").strip()
+        operator = str(assertion.get("operator") or "equals")
+        expected = assertion.get("expected")
+        text = source
+        if text == "status":
+            actual = entry.get("status")
+        elif text.startswith("json:"):
+            value: Any = body
+            for part in text[5:].split("."):
+                if not isinstance(value, dict) or part not in value:
+                    value = None
+                    break
+                value = value[part]
+            actual = value
+        elif text.startswith("cookie:"):
+            actual = set_cookie_map.get(text[7:])
+        elif text == "cookies" or text == "cookie.*":
+            actual = set_cookie_map or None
+        elif text.startswith("header:"):
+            actual = headers.get(text[7:].strip())
+        else:
+            actual = None
+        if matches_response_assertion(actual, operator, expected):
+            continue
+        message = str(assertion.get("message") or "").strip()
+        detail = message or f"断言第 {index} 条（{source} {operator} {expected!r}）实际值 {actual!r}"
+        raise ValueError(f"断言第 {index} 条未通过：{detail}")
 
 
 def merge_cookies_into_string(existing: str, new_cookies: dict[str, str]) -> str:

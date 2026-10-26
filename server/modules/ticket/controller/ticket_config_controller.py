@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.get_db import async_get_db
 from config.database import SessionLocal
 from context.request_context import get_current_trace_id
+from module_admin.annotation.log_annotation import log_decorator
 from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_admin.service.login_service import LoginService
@@ -20,6 +21,7 @@ from modules.ticket.entity.vo.ticket_vo import (
     TicketStatisticsExcludedQueryModel,
     TicketStatisticsQueryModel,
     TicketStatisticsSnapshotRebuildModel,
+    TicketStatisticsTimeConfigModel,
     WorkflowStatusModel,
     WorkflowTransitionModel,
 )
@@ -301,6 +303,38 @@ async def get_ticket_statistics_time_config(request: Request, query_db: AsyncSes
     try:
         config = await TicketStatisticsTimeUtil.ensure_default_config(query_db)
         return ResponseUtil.success(data=config)
+    except Exception as e:
+        await query_db.rollback()
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketConfigController.put(
+    "/statistics/time-config",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:statistics:timeConfig"))],
+)
+@log_decorator(title="工单统计时间口径", business_type=2)
+async def save_ticket_statistics_time_config(
+    request: Request,
+    time_config: TicketStatisticsTimeConfigModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """
+    保存工单统计页默认时间口径接口（统计页「时间口径」弹窗）。
+    字段约束由 TicketStatisticsTimeConfigModel 承担（模式白名单、天数 1-366、
+    星期 1-7、时刻格式），保存时再次 normalize 兜底，保存后即生效。
+    :param request: 请求对象
+    :param time_config: 默认时间范围模式、滚动天数、业务周起始星期/时刻、默认窗口和趋势分桶
+    :param query_db: 异步数据库会话
+    :param current_user: 当前登录用户（审计字段）
+    :return: 保存后的规范化配置
+    """
+    try:
+        config = await TicketStatisticsTimeUtil.save_config(
+            query_db, time_config, update_by=current_user.user.user_name
+        )
+        return ResponseUtil.success(data=config, msg="时间口径已保存")
     except Exception as e:
         await query_db.rollback()
         logger.exception(e)

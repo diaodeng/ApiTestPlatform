@@ -4,7 +4,7 @@
  * 所有接口要求 Bearer token，返回统一结构 { code, msg, data? / rows?, total? }。
  * 列表查询参数为 camelCase（后端 TicketQueryModel alias_generator=to_camel）。
  */
-import { get, post, request } from '../utils/request'
+import { get, post, request, uploadFile } from '../utils/request'
 import { getServerUrl, getToken } from '../utils/storage'
 
 /**
@@ -134,11 +134,35 @@ export function buildTicketCommentMediaUrl(commentId, mediaIndex) {
 /**
  * 新增工单评论。
  * @param {number|string} ticketId 工单ID
- * @param {object} data 评论内容（后端 TicketCommentCreateModel：content / isInternal）
+ * @param {object} data 评论内容（后端 TicketCommentCreateModel：content / isInternal，
+ *   发图时附 attachments.comment_images=[{image_key}]）
  * @returns {Promise<object>} 统一响应体
  */
 export function addTicketComment(ticketId, data) {
   return post(`/ticket/${ticketId}/comments`, data)
+}
+
+/**
+ * 上传评论图片（评论弹层选图后即时转传飞书换 image_key，平台不落地文件）。
+ * @param {string} filePath 本地图片临时路径（uni.chooseImage 返回）
+ * @returns {Promise<object>} 统一响应体，data 为 { imageKey: 'img_v3_...' }
+ */
+export function uploadTicketCommentImage(filePath) {
+  return uploadFile({ url: '/ticket/comments/image', filePath, name: 'file' })
+}
+
+/**
+ * 群成员本地缓存模糊搜索（评论 @ 人下拉数据源，与 web 端同接口）。
+ * 匹配口径：姓名包含、邮箱包含、拼音全拼前缀、拼音首字母前缀，命中任一即返回。
+ * 权限 ticket:sync:config:list；数据来自飞书群成员同步定时任务，未同步时返回空列表。
+ * @param {string} keyword 搜索关键字
+ * @param {object} [options] 可选项
+ * @param {number} [options.limit=20] 返回条数上限（最大 100）
+ * @returns {Promise<object>} 统一响应体，data.rows 为成员数组（name/email/chatId 等）
+ */
+export function searchTicketGroupMembers(keyword, options = {}) {
+  const limit = options.limit === undefined ? 20 : options.limit
+  return get(`/ticket/sync/group-members/search?keyword=${encodeURIComponent(String(keyword || ''))}&limit=${limit}`)
 }
 
 /**

@@ -25,6 +25,12 @@ except Exception:  # pragma: no cover - optional dependency
 from services.playwright_browser_runtime import start_playwright_browser
 from services.agent_resource_storage import ManifestValidationError, ResourceManifestStore
 from services.evidence_file_service import AgentEvidenceFileService
+from services.upload_content_renderer import (
+    SUPPORTED_UPLOAD_INTERP_SUFFIXES,
+    UploadContentRenderError,
+    render_upload_file_content,
+)
+from server.config import AgentConfig as _AgentConfig
 
 EventSender = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -1904,25 +1910,41 @@ def _resolve_agent_upload_path(agent_path: str, runtime_options: dict[str, Any])
     return [candidate]
 
 
-def _stage_upload_files(entries: list[tuple[Path, str | None]]) -> list[Path]:
+def _stage_upload_files(
+    entries: list[tuple[Path, str | None]],
+    *,
+    interpolate: bool = False,
+    variables: dict[str, Any] | None = None,
+) -> list[Path]:
     """把受控文件准备成保留原始文件名的上传路径，返回实际注入页面的路径列表。
 
     manifest 落盘文件名是 resourceId，而被测页面常按文件名/扩展名处理上传文件，
     因此 manifest 模式需要以 original_file_name 命名临时副本后再注入；文件名已经
     一致（agentPath 模式、拿不到原始名）时直接使用原路径。副本放在系统临时目录，
     注入完成且浏览器读取后由调用方清理（清理失败不阻断步骤，交由系统回收）。
+
+    :param interpolate: 开启内容插值时，副本中的 `${var}`/`{{var}}` 占位符按
+        variables 渲染（xlsx 逐单元格 / csv 文本替换）；受控原件绝不修改，
+        渲染失败抛 UploadContentRenderError 使步骤失败并给出可读提示。
+    :param variables: 运行时变量字典（任务/版本/运行级合并结果）。
     """
     staged: list[Path] = []
     staging_dir: Path | None = None
     for path, upload_name in entries:
         name = str(upload_name or "").strip()
-        if not name or name == path.name or "/" in name or "\\" in name or name in {".", ".."}:
+        needs_copy = interpolate or bool(
+            name and name != path.name and "/" not in name and "\\" not in name and name not in {".", ".."}
+        )
+        if not needs_copy:
             staged.append(path)
             continue
         if staging_dir is None:
             staging_dir = Path(tempfile.mkdtemp(prefix="qtr-upload-"))
-        target = staging_dir / name
-        shutil.copyfile(path, target)
+        target = staging_dir / (name or path.name)
+        if interpolate:
+            render_upload_file_content(path, target, dict(variables or {}))
+        else:
+            shutil.copyfile(path, target)
         staged.append(target)
     return staged
 
@@ -2598,6 +2620,10 @@ class WebTestService:
             return await cls._stop_run_case(req_data)
         if command == "cancel_run_case":
             return await cls._cancel_run_case(req_data)
+        if command == "refresh_credential":
+            # 浏览器凭证自刷新（browser_refresh 调度）：有头 Chromium 纯请求探活，
+            # 续期后的 cookie 合并回 storage_state 并由服务端回写；与业务运行凭证互斥。
+            return await cls._refresh_credential(req_data)
         if command == "start_recording":
             return await cls._start_recording(req_data, event_sender)
         if command == "continue_recording":
@@ -2613,6 +2639,205 @@ class WebTestService:
             "status": "failed",
             "message": f"unsupported webui command: {command}",
         }
+
+    # ---- 浏览器凭证自刷新（browser_refresh 调度）----
+
+    # 同凭证刷新互斥锁：刷新命令与业务运行/另一次刷新不并发使用同一凭证
+    # （回写乐观锁与目标系统单会话语义都要求串行）。按 credentialId 分键。
+    _credential_refresh_locks: dict[str, asyncio.Lock] = {}
+
+    @classmethod
+    async def _refresh_credential(cls, req_data: dict[str, Any]) -> dict[str, Any]:
+        """执行浏览器凭证刷新（服务端 browser_refresh 调度下发）。
+
+        实现过程（wiki/features/credential-browser-keepalive-and-refresh.md §4.2）：
+        1. 校验参数：bindingId、seedStorageState、probeUrls 必备；
+        2. 同凭证 try-acquire 互斥锁：抢不到立即返回 busy，不排队（保活让路原则）；
+        3. 主形态 probe：有头 launch Chromium（headless 强制 False，UA 出身是过网关
+           的唯一已验证条件），`context.request` 顺序 GET 探活 URL，任一 200 即会话
+           健康；cookie jar 自动接住服务端 Set-Cookie（expires 被推后）；
+        4. 兜底形态 page（executionMode=auto 且 probe 全失败 / executionMode=page）：
+           打开 browserStartUrl 完整页面停留 30s 后采集；
+        5. 合并 seed 与最新 cookies 为完整 storage_state，直接回传服务端
+           （响应内带回写所需全部数据，服务端在处理响应时执行回写）；
+        6. 浏览器对象全量清理，总时长 <60s。
+        """
+        binding_id = str(req_data.get("bindingId") or "").strip()
+        seed_state = _as_dict(req_data.get("seedStorageState"))
+        probe_urls = [str(u or "").strip() for u in _as_list(req_data.get("probeUrls")) if str(u or "").strip()]
+        execution_mode = str(req_data.get("executionMode") or "auto").strip().lower()
+        browser_start_url = str(req_data.get("browserStartUrl") or "").strip()
+        lock_key = binding_id or "default"
+
+        if not binding_id or not seed_state or (not probe_urls and execution_mode != "page"):
+            return {
+                "request_type": 3,
+                "command": "refresh_credential",
+                "success": False,
+                "status": "failed",
+                "message": "参数不完整：bindingId、seedStorageState、probeUrls（page 模式除外）必填",
+            }
+
+        lock = cls._credential_refresh_locks.setdefault(lock_key, asyncio.Lock())
+        if lock.locked():
+            # 凭证忙（业务运行或另一次刷新持有）：立即放弃本次刷新，不等待。
+            logger.info(f"凭证刷新跳过（凭证忙）: binding_id={binding_id}")
+            return {
+                "request_type": 3,
+                "command": "refresh_credential",
+                "success": False,
+                "status": "busy",
+                "message": "凭证正在被业务运行或另一次刷新使用",
+            }
+        async with lock:
+            playwright = browser = context = page = None
+            try:
+                # headless 强制 False：无头 UA 会触发 rta-os 网关即时作废会话（实测），不接受覆盖。
+                playwright, browser = await start_playwright_browser("chromium", headless=False)
+                context = await browser.new_context(
+                    storage_state=_normalize_seed_storage_state(seed_state),
+                    ignore_https_errors=True,
+                )
+                probe_ok = False
+                probe_detail: list[dict[str, Any]] = []
+                if execution_mode in {"auto", "probe"}:
+                    for url in probe_urls:
+                        try:
+                            response = await context.request.get(url, fail_on_status_code=False)
+                            status = response.status
+                            # 采集完整响应摘要回传服务端：探活有效性断言由服务端执行
+                            # （客户端只回传原始摘要，避免断言语义双端各一份产生漂移）。
+                            # set-cookie 用 headers_array 保留多条原始值；jsonBody 只在
+                            # 可解析时保留且截断，防止大响应拖长回传。
+                            summary: dict[str, Any] = {
+                                "url": url,
+                                "status": status,
+                                "setCookies": {},
+                                "headers": {},
+                            }
+                            try:
+                                for header in await response.headers_array():
+                                    name = str(header.get("name") or "").strip()
+                                    value = str(header.get("value") or "")
+                                    if name.lower() == "set-cookie":
+                                        parsed_name = value.split("=", 1)[0].strip()
+                                        parsed_value = (
+                                            value.split("=", 1)[1].split(";", 1)[0].strip()
+                                            if "=" in value
+                                            else ""
+                                        )
+                                        if parsed_name:
+                                            summary["setCookies"][parsed_name] = parsed_value
+                                    elif name:
+                                        summary["headers"][name] = value[:200]
+                            except Exception as header_exc:
+                                logger.warning(
+                                    f"凭证刷新探活响应头解析异常（继续）: binding_id={binding_id}, "
+                                    f"url={url}, error={header_exc}"
+                                )
+                            try:
+                                body_text = await response.text()
+                                try:
+                                    parsed_body = json.loads(body_text)
+                                    if isinstance(parsed_body, dict):
+                                        summary["jsonBody"] = parsed_body
+                                    else:
+                                        summary["bodyText"] = body_text[:500]
+                                except ValueError:
+                                    summary["bodyText"] = body_text[:500]
+                            except Exception as body_exc:
+                                logger.warning(
+                                    f"凭证刷新探活响应体读取异常（继续）: binding_id={binding_id}, "
+                                    f"url={url}, error={body_exc}"
+                                )
+                            probe_detail.append(summary)
+                            logger.info(
+                                f"凭证刷新探活: binding_id={binding_id}, url={url}, status={status}, "
+                                f"set_cookies={list(summary['setCookies'].keys())}"
+                            )
+                            if status == 200:
+                                probe_ok = True
+                                # 200 即停止探活：后续 URL 不必再访问（断言由服务端判定，
+                                # 摘要随响应回传，探活失败时服务端可转页面兜底）。
+                                break
+                        except Exception as exc:
+                            probe_detail.append({"url": url, "error": str(exc)[:120]})
+                            logger.warning(f"凭证刷新探活异常: binding_id={binding_id}, url={url}, error={exc}")
+
+                if not probe_ok and execution_mode in {"auto", "page"}:
+                    if not browser_start_url:
+                        return {
+                            "request_type": 3,
+                            "command": "refresh_credential",
+                            "success": False,
+                            "status": "failed",
+                            "message": f"纯请求探活失败且未配置页面起始地址，无法兜底。探活明细: {probe_detail}",
+                        }
+                    page = await context.new_page()
+                    try:
+                        await page.goto(browser_start_url, wait_until="domcontentloaded", timeout=90_000)
+                        # 停留 30s：让页面内会话请求充分发生（有头页面模式实测该时长足够续期）。
+                        await page.wait_for_timeout(30_000)
+                    except Exception as exc:
+                        logger.warning(f"凭证刷新页面兜底加载异常（继续采集状态）: binding_id={binding_id}, error={exc}")
+                    probe_ok = True  # 页面模式只要会话未中断即视为活动完成
+                    logger.info(f"凭证刷新页面兜底完成: binding_id={binding_id}, final_url={page.url[:120]}")
+
+                if not probe_ok:
+                    return {
+                        "request_type": 3,
+                        "command": "refresh_credential",
+                        "success": False,
+                        "status": "session_invalid",
+                        "message": "探活全部失败且执行形态不允许页面兜底，凭证疑似已过期需人工登录",
+                        "result": {"probeDetail": probe_detail},
+                    }
+
+                # 合并 seed 与最新 cookie jar：jar 中 cookie 已被服务端 Set-Cookie 续期。
+                merged = _normalize_seed_storage_state(
+                    await _capture_storage_state_payload(context)
+                )
+                if not (merged.get("cookies") or merged.get("origins")):
+                    # jar 空 = 会话被清（探活假阳性），视为失败不回写。
+                    return {
+                        "request_type": 3,
+                        "command": "refresh_credential",
+                        "success": False,
+                        "status": "session_invalid",
+                        "message": "会话 cookie 为空，疑似被服务端清除，不回写",
+                        "result": {"probeDetail": probe_detail},
+                    }
+                logger.info(
+                    f"凭证刷新完成: binding_id={binding_id}, cookies={len(merged.get('cookies') or [])}, "
+                    f"origins={len(merged.get('origins') or [])}, probe_detail={probe_detail}"
+                )
+                return {
+                    "request_type": 3,
+                    "command": "refresh_credential",
+                    "success": True,
+                    "status": "success",
+                    "message": "浏览器凭证刷新完成，状态已随响应返回",
+                    # 业务数据必须放 result 内：服务端 AgentResponseWebUI 模型只保留
+                    # 声明字段（result/data 等），顶层自定义键会被 pydantic 静默丢弃，
+                    # 导致服务端判"未返回有效浏览器状态"（run_case 同款契约）。
+                    "result": {
+                        "bindingId": binding_id,
+                        "expectedRevision": req_data.get("expectedRevision"),
+                        "storageState": merged,
+                        "probeDetail": probe_detail,
+                    },
+                }
+            except Exception as exc:
+                logger.exception(f"凭证刷新异常: binding_id={binding_id}, error={exc}")
+                return {
+                    "request_type": 3,
+                    "command": "refresh_credential",
+                    "success": False,
+                    "status": "failed",
+                    "message": str(exc) or type(exc).__name__,
+                }
+            finally:
+                await _close_playwright_objects(page, context, browser, playwright)
 
     @classmethod
     async def _emit_run_event(
@@ -4370,6 +4595,7 @@ class WebTestService:
                         "sequenceNo",
                         "capturedAt",
                         "maskApplied",
+                        "expires",
                     )
                     if action_result.get(key) is not None
                 }
@@ -5081,7 +5307,12 @@ class WebTestService:
             or runtime_options.get("resource_application_root")
         )
         store = ResourceManifestStore(str(root_value).strip()) if str(root_value or "").strip() else ResourceManifestStore()
-        metadata = AgentEvidenceFileService(store).save_screenshot(
+        # 证据保留时长从 Agent 可视化配置读取（默认 30 天），每次截图现构造即读到最新配置
+        try:
+            evidence_ttl_seconds = int(getattr(_AgentConfig.read_config(), "evidence_ttl_days", 30) or 30) * 86400
+        except Exception:
+            evidence_ttl_seconds = 30 * 86400
+        metadata = AgentEvidenceFileService(store, manifest_ttl_seconds=evidence_ttl_seconds).save_screenshot(
             content,
             original_file_name=file_name,
             mime_type="image/png",
@@ -5155,8 +5386,22 @@ class WebTestService:
             multiple = _as_bool(params.get("multiple"), False)
             if not multiple and len(upload_paths) > 1:
                 raise UploadFileResolutionError("上传动作未启用多文件")
-            # 以原始文件名准备临时副本再注入，保证页面收到的 File.name 与登记资源一致
-            staged_paths = _stage_upload_files(upload_entries)
+            # 内容插值：步骤配置 interpolateContent=true 时对副本做占位符渲染，
+            # 变量与步骤参数插值同源（任务/版本/运行级合并）；受控原件不变。
+            interpolate = _as_bool(params.get("interpolateContent"), False)
+            if interpolate:
+                for path in upload_paths:
+                    if path.suffix.lower() not in SUPPORTED_UPLOAD_INTERP_SUFFIXES:
+                        raise UploadContentRenderError(
+                            f"文件 {path.name} 不支持内容插值，仅支持 "
+                            f"{'、'.join(sorted(SUPPORTED_UPLOAD_INTERP_SUFFIXES))}；"
+                            "如无需替换内容请关闭「内容插值」开关"
+                        )
+            staged_paths = _stage_upload_files(
+                upload_entries,
+                interpolate=interpolate,
+                variables=_resolve_runtime_variables(_as_dict(runtime_options)),
+            )
             try:
                 await locator.set_input_files(
                     [str(path) for path in staged_paths],

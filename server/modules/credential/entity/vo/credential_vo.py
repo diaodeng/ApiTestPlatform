@@ -265,6 +265,14 @@ class CredentialAuthConfigModel(CredentialBaseModel):
     browser_start_url: str = ""
     otp_type: Literal["none", "totp", "sms", "email", "manual"] = "none"
     target_host_patterns: list[str] = Field(default_factory=list)
+    # browser_refresh 自动刷新执行形态：auto=先纯请求失败再完整页面兜底；probe=仅纯请求；page=仅完整页面。
+    # 无头形态不提供：rta-os 实测网关按 UA 出身（HeadlessChrome）判定并即时作废会话（wiki 凭证保活设计 §4.3）。
+    refresh_execution_mode: Literal["auto", "probe", "page"] = "auto"
+    # 纯请求模式探活 URL 列表；为空时服务端按 browser_start_url → storageState.origins → cookie 域逐级推导。
+    refresh_probe_urls: list[str] = Field(default_factory=list)
+    # 探活有效性断言（可多条，全部通过才算探活有效）：来源语法与 HTTP 刷新成功断言一致
+    # （cookie:名 / header:set-cookie[n] / json:路径 / status）。留空时保持旧行为（仅看 HTTP 200）。
+    refresh_probe_assertions: list[CredentialResponseAssertionModel] = Field(default_factory=list)
 
     @field_validator(
         "request_template",
@@ -280,7 +288,7 @@ class CredentialAuthConfigModel(CredentialBaseModel):
         """数据库旧记录中的 JSON NULL 统一转换为空对象。"""
         return {} if value is None else value
 
-    @field_validator("login_success_assertions", "refresh_success_assertions", mode="before")
+    @field_validator("login_success_assertions", "refresh_success_assertions", "refresh_probe_assertions", mode="before")
     @classmethod
     def normalize_nullable_success_assertions(cls, value):
         """数据库旧记录中的断言 JSON NULL 统一转换为空列表。"""
@@ -292,7 +300,7 @@ class CredentialAuthConfigModel(CredentialBaseModel):
         """数据库旧记录中的多步链 JSON NULL 统一转换为空列表。"""
         return [] if value is None else value
 
-    @field_validator("target_host_patterns", mode="before")
+    @field_validator("target_host_patterns", "refresh_probe_urls", mode="before")
     @classmethod
     def normalize_nullable_host_patterns(cls, value):
         """数据库旧记录中的域名范围 NULL 统一转换为空列表。"""
@@ -326,10 +334,20 @@ class CredentialSaveModel(CredentialBaseModel):
     @model_validator(mode="after")
     def validate_refresh_configuration(self):
         """校验自动刷新与认证方式关系，静态 API Key 不会被误加入刷新队列。"""
-        if self.auto_refresh_enabled and self.auth_mode in {"manual", "browser_login", "browser_refresh"}:
+        if self.auto_refresh_enabled and self.auth_mode in {"manual", "browser_login"}:
             raise ValueError("当前认证方式没有可执行的刷新流程，请选择 HTTP 刷新或浏览器刷新方式")
         if self.auto_refresh_enabled and self.refresh_interval_sec <= 0:
             raise ValueError("开启自动刷新时必须设置刷新间隔")
+        if self.auto_refresh_enabled and self.auth_mode == "browser_refresh":
+            # browser_refresh 由 Agent 执行浏览器纯请求/页面会话完成续期；
+            # probe 模式必须能推导探活 URL：显式列表、页面起始地址、storageState.origins
+            # 三级来源至少其一；全部为空时仅剩 cookie 域推导，明确拒绝以免误配。
+            if (
+                self.auth_config.refresh_execution_mode == "probe"
+                and not self.auth_config.refresh_probe_urls
+                and not self.auth_config.browser_start_url
+            ):
+                raise ValueError("纯请求模式必须配置探活 URL 或浏览器起始地址（否则无法确定探活目标）")
         if self.auto_refresh_enabled and self.auth_mode == "http_login" and self.auth_config.otp_type not in {"none", "totp"}:
             raise ValueError("短信、邮箱或人工确认 OTP 不能由定时任务自动完成")
         if self.auto_refresh_enabled and self.auth_mode == "http_login":
@@ -378,6 +396,17 @@ class CredentialQueryModel(CredentialBaseModel):
 
     keyword: str = ""
     enabled: bool | None = None
+    credential_type: str | None = None
+    auth_mode: str | None = None
+    last_refresh_status: str | None = None
+
+
+@as_query
+class CredentialPageQueryModel(CredentialQueryModel):
+    """凭证列表分页查询参数（对外 query 键为 pageNum/pageSize）。"""
+
+    page_num: int = 1
+    page_size: int = 10
 
 
 class CredentialBindingSaveModel(CredentialBaseModel):
@@ -409,7 +438,19 @@ class CredentialBindingModel(CredentialBindingSaveModel):
 class CredentialBindingQueryModel(CredentialBaseModel):
     """绑定列表查询参数。"""
 
+    keyword: str = ""
     business_type: str | None = None
+    credential_id: str | None = None
+    projection_type: str | None = None
+    enabled: bool | None = None
+
+
+@as_query
+class CredentialBindingPageQueryModel(CredentialBindingQueryModel):
+    """绑定列表分页查询参数（对外 query 键为 pageNum/pageSize）。"""
+
+    page_num: int = 1
+    page_size: int = 10
 
 
 @as_query

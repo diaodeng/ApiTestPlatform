@@ -38,6 +38,10 @@ export const ROUTE_LOGIN = '/pages/login/login'
 // 宿主页面路由路径（登录成功/切换服务后的落地页，含固定头部与模块面板切换）
 export const ROUTE_HOME = '/pages/index/index'
 
+// 宿主页设置面板路由路径（服务选择）：登录失效/退出登录的统一落点——
+// 会话失效后用户可重新登录当前服务，也可切换到其他已登录服务，不再被困在登录页
+export const ROUTE_HOME_PANEL_SETTINGS = '/pages/index/index?panel=settings'
+
 // 宿主页模块面板定义（菜单顺序即展示顺序；label 同时用于头部菜单与个人中心默认页下拉）。
 // admin 固定显示全部；权限过滤在 home-panels.js 中按 hasPermi 处理。
 export const HOME_PANELS = [

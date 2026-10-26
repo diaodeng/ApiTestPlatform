@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.credential.dao.credential_dao import CredentialDao
 from modules.credential.entity.do.credential_do import AuthCredentialOperationLog
+from modules.credential.service.credential_browser_refresh_service import CredentialBrowserRefreshService
 from modules.credential.service.credential_lease_service import CredentialLeaseService
 from modules.credential.service.credential_login_chain_service import CredentialLoginChainService
 from modules.credential.util.credential_http_util import (
@@ -21,6 +22,16 @@ from modules.credential.util.credential_http_util import (
 )
 from modules.credential.util.credential_secret_util import decrypt_secret, encrypt_secret, mask_secret
 from utils.log_util import logger
+
+# 浏览器刷新结果中视为"跳过"（非失败）的状态集合：配置/资源类问题，下轮再试。
+_BROWSER_REFRESH_SKIP_STATUSES = {
+    "lease_conflict",
+    "no_agent",
+    "no_binding",
+    "empty_state",
+    "invalid_config",
+    "auto_refresh_off",
+}
 
 
 class CredentialRefreshService:
@@ -98,8 +109,11 @@ class CredentialRefreshService:
         """定时任务入口：判断是否到期刷新，手工、浏览器和未到期凭证均明确记录跳过原因。
 
         跳过原因细分为 auto_refresh_off（未开启自动刷新）、not_due（未到间隔）、
+        credential_busy（浏览器凭证业务运行中）/fresh_enough（浏览器凭证刚被业务回写续期）/
         manual_required / invalid_config / lease_conflict（配置或并发问题），
         便于从任务日志直接判断凭证为何没有被刷新。
+        browser_refresh 凭证到期时走 CredentialBrowserRefreshService 由 Agent
+        执行浏览器会话续期（纯请求主形态/页面兜底），不走 HTTP 刷新链路。
         """
         now = datetime.now()
         summary: dict[str, Any] = {"checked": 0, "refreshed": 0, "failed": 0, "skipped": 0, "skip_reasons": {}}
@@ -116,6 +130,28 @@ class CredentialRefreshService:
                 summary["skipped"] += 1
                 summary["skip_reasons"]["not_due"] = summary["skip_reasons"].get("not_due", 0) + 1
                 continue
+            if credential.auth_mode == "browser_refresh":
+                # 浏览器凭证在到期后还需过两道跳过检查（业务运行本身就是保活，
+                # 调度只补位空闲期）：凭证忙与新鲜度检查。
+                skip_reason = await cls._check_browser_refresh_skip(db, credential, now)
+                if skip_reason:
+                    summary["skipped"] += 1
+                    summary["skip_reasons"][skip_reason] = summary["skip_reasons"].get(skip_reason, 0) + 1
+                    logger.info(
+                        f"浏览器凭证刷新跳过: credential_id={credential.credential_id}, reason={skip_reason}"
+                    )
+                    continue
+                result = await CredentialBrowserRefreshService.execute_refresh(
+                    db, credential.credential_id, "credential_scheduler"
+                )
+                if result["success"]:
+                    summary["refreshed"] += 1
+                elif result["status"] in _BROWSER_REFRESH_SKIP_STATUSES:
+                    summary["skipped"] += 1
+                    summary["skip_reasons"][result["status"]] = summary["skip_reasons"].get(result["status"], 0) + 1
+                else:
+                    summary["failed"] += 1
+                continue
             result = await cls.refresh_credential(
                 db, credential.credential_id, credential.revision, "credential_scheduler"
             )
@@ -131,6 +167,52 @@ class CredentialRefreshService:
             f"skipped={summary['skipped']}，failed={summary['failed']}，跳过原因={summary['skip_reasons']}"
         )
         return summary
+
+    @classmethod
+    async def _check_browser_refresh_skip(cls, db: AsyncSession, credential, now: datetime) -> str:
+        """浏览器凭证刷新前的两道跳过检查；返回空串表示可以刷新。
+
+        1. 凭证忙：该凭证绑定存在 RUNNING 配置任务运行时跳过——业务运行结束
+           自带回写续期，刷新命令此时下发只会在 Agent 侧撞锁；
+        2. 新鲜度：最近回写成功时间在刷新间隔一半以内时跳过——token 刚被
+           业务运行续期过，本次调度刷新纯属浪费（含冷启动窗口开销）。
+        """
+        from modules.configuration_task.dao.task_dao import ConfigurationTaskRunDao
+
+        binding = await CredentialDao.get_first_enabled_binding_by_credential(db, credential.credential_id)
+        if binding is None:
+            # 无绑定无法定向回写，交给 execute_refresh 返回明确的 no_binding 状态。
+            return ""
+        if await ConfigurationTaskRunDao.has_running_run_by_binding(db, binding.binding_id):
+            return "credential_busy"
+        last_writeback_time = await cls._get_last_writeback_success_time(db, credential.credential_id)
+        if (
+            last_writeback_time
+            and credential.refresh_interval_sec > 0
+            and (now - last_writeback_time).total_seconds() < credential.refresh_interval_sec / 2
+        ):
+            return "fresh_enough"
+        return ""
+
+    @classmethod
+    async def _get_last_writeback_success_time(cls, db: AsyncSession, credential_id: int):
+        """查询凭证最近一次成功回写时间，用于浏览器刷新的新鲜度判定。"""
+        from sqlalchemy import select
+
+        from modules.credential.entity.do.credential_do import AuthCredentialOperationLog
+
+        stmt = (
+            select(AuthCredentialOperationLog.create_time)
+            .where(
+                AuthCredentialOperationLog.credential_id == credential_id,
+                AuthCredentialOperationLog.operation_type == "writeback",
+                AuthCredentialOperationLog.status == "success",
+            )
+            .order_by(AuthCredentialOperationLog.create_time.desc())
+            .limit(1)
+        )
+        row = (await db.execute(stmt)).first()
+        return row[0] if row else None
 
     @classmethod
     async def _log_auto_refresh_off_once(cls, db: AsyncSession, credential, now: datetime) -> None:

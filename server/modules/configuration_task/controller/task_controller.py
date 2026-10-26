@@ -21,6 +21,11 @@ from modules.configuration_task.entity.vo.task_vo import (
     StageApproveModel,
     StageReorderModel,
     StageSplitRuleModel,
+    StepFragmentCreateFromVersionModel,
+    StepFragmentCreateModel,
+    StepFragmentInsertRefModel,
+    StepFragmentRefreshRefModel,
+    StepFragmentUpdateModel,
     TaskCredentialMappingSaveModel,
     TaskRunCreateModel,
     TaskRunQueryModel,
@@ -38,6 +43,7 @@ from modules.configuration_task.service.credential_mapping_service import (
 )
 from modules.configuration_task.service.report_service import ConfigurationTaskReportService
 from modules.configuration_task.service.stage_service import ConfigurationTaskStageService
+from modules.configuration_task.service.step_fragment_service import ConfigurationTaskStepFragmentService
 from modules.configuration_task.service.task_run_service import ConfigurationTaskRunService
 from modules.configuration_task.service.task_schedule_service import (
     ConfigurationTaskScheduleService,
@@ -122,6 +128,236 @@ async def list_all_task_runs(
         task_run_query.trigger_type,
     )
     return ResponseUtil.success(data=data)
+
+
+@taskController.get(
+    "/fragments",
+    dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:fragment:list"))],
+)
+async def list_step_fragments(
+    request: Request,
+    keyword: str = "",
+    category: str = "",
+    status: str = "",
+    limit: int = 100,
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """查询步骤片段列表（含引用计数）。
+
+    注意：必须注册在 GET /{task_id} 之前，否则 "/fragments" 会被单段
+    路径参数路由捕获，task_id="fragments" 转 int 触发 422。
+    """
+    data = await ConfigurationTaskStepFragmentService.list_fragments(
+        query_db, keyword=keyword, category=category, status=status, limit=limit
+    )
+    return ResponseUtil.success(data=data)
+
+
+@taskController.get(
+    "/fragments/categories",
+    dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:fragment:list"))],
+)
+async def list_step_fragment_categories(
+    request: Request,
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """查询片段已使用的分类标签（筛选下拉）。"""
+    data = await ConfigurationTaskStepFragmentService.list_categories(query_db)
+    return ResponseUtil.success(data=data)
+
+
+@taskController.get(
+    "/fragments/{fragment_id}",
+    dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:fragment:query"))],
+)
+async def get_step_fragment(
+    request: Request,
+    fragment_id: int,
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """查询片段详情（含引用位置）。"""
+    result = await ConfigurationTaskStepFragmentService.get_fragment(query_db, fragment_id)
+    return _result_response(result)
+
+
+@taskController.post(
+    "/fragments",
+    dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:fragment:add"))],
+)
+async def create_step_fragment(
+    request: Request,
+    model: StepFragmentCreateModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """手工创建步骤片段。"""
+    result = await ConfigurationTaskStepFragmentService.create_fragment(
+        query_db,
+        fragment_name=model.fragment_name,
+        steps=model.steps,
+        category=model.category,
+        description=model.description,
+        mode=model.mode,
+        variables=model.variables,
+        remark=model.remark,
+        operator=ConfigurationTaskStepFragmentService._operator(current_user),
+    )
+    return _result_response(result)
+
+
+@taskController.put(
+    "/fragments/{fragment_id}",
+    dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:fragment:edit"))],
+)
+async def update_step_fragment(
+    request: Request,
+    fragment_id: int,
+    model: StepFragmentUpdateModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """更新片段；steps/variables 变化会递增 revision 供引用方检测。"""
+    result = await ConfigurationTaskStepFragmentService.update_fragment(
+        query_db,
+        fragment_id,
+        fragment_name=model.fragment_name,
+        category=model.category,
+        description=model.description,
+        mode=model.mode,
+        steps=model.steps,
+        variables=model.variables,
+        status=model.status,
+        remark=model.remark,
+        operator=ConfigurationTaskStepFragmentService._operator(current_user),
+    )
+    return _result_response(result)
+
+
+@taskController.delete(
+    "/fragments/{fragment_id}",
+    dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:fragment:delete"))],
+)
+async def delete_step_fragment(
+    request: Request,
+    fragment_id: int,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """删除片段；存在版本阶段引用时拒绝。"""
+    result = await ConfigurationTaskStepFragmentService.delete_fragment(
+        query_db, fragment_id, operator=ConfigurationTaskStepFragmentService._operator(current_user)
+    )
+    return _result_response(result)
+
+
+@taskController.post(
+    "/fragments/from-version",
+    dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:fragment:add"))],
+)
+async def create_step_fragment_from_version(
+    request: Request,
+    model: StepFragmentCreateFromVersionModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """把版本中某个阶段（或一组 stepIds）沉淀为片段（复制语义，与源版本解耦）。"""
+    try:
+        version_id = int(model.version_id)
+    except (TypeError, ValueError):
+        return ResponseUtil.failure(msg="版本 ID 不合法")
+    result = await ConfigurationTaskStepFragmentService.create_from_version(
+        query_db,
+        version_id=version_id,
+        fragment_name=model.fragment_name,
+        stage_key=model.stage_key,
+        step_ids=model.step_ids,
+        category=model.category,
+        description=model.description,
+        operator=ConfigurationTaskStepFragmentService._operator(current_user),
+    )
+    return _result_response(result)
+
+
+@taskController.get(
+    "/versions/{version_id}/fragment-refs",
+    dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:task:query"))],
+)
+async def list_version_fragment_refs(
+    request: Request,
+    version_id: int,
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """查询版本的片段引用状态（编辑器同步提示数据源）。"""
+    data = await ConfigurationTaskStepFragmentService.list_version_fragment_refs(query_db, version_id)
+    return ResponseUtil.success(data=data)
+
+
+@taskController.post(
+    "/versions/{version_id}/fragment-refs/insert",
+    dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:task:edit"))],
+)
+async def insert_fragment_ref(
+    request: Request,
+    version_id: int,
+    model: StepFragmentInsertRefModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """把片段作为草稿版本的新阶段插入（步骤展开追加到版本末尾）。"""
+    result = await ConfigurationTaskStepFragmentService.insert_fragment_ref(
+        query_db,
+        version_id=version_id,
+        fragment_id=int(model.fragment_id),
+        stage_key=model.stage_key,
+        stage_name=model.stage_name,
+        variables_override=model.variables_override,
+        operator=ConfigurationTaskStepFragmentService._operator(current_user),
+    )
+    return _result_response(result)
+
+
+@taskController.post(
+    "/versions/{version_id}/fragment-refs/{stage_key}/refresh",
+    dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:task:edit"))],
+)
+async def refresh_fragment_ref(
+    request: Request,
+    version_id: int,
+    stage_key: str,
+    model: StepFragmentRefreshRefModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """把引用阶段的步骤刷新为片段当前内容（显式同步）。"""
+    result = await ConfigurationTaskStepFragmentService.refresh_fragment_ref(
+        query_db,
+        version_id=version_id,
+        stage_key=stage_key,
+        variables_override=model.variables_override,
+        operator=ConfigurationTaskStepFragmentService._operator(current_user),
+    )
+    return _result_response(result)
+
+
+@taskController.post(
+    "/versions/{version_id}/fragment-refs/{stage_key}/detach",
+    dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:task:edit"))],
+)
+async def detach_fragment_ref(
+    request: Request,
+    version_id: int,
+    stage_key: str,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """解除片段引用：阶段降级为普通阶段，步骤原样保留。"""
+    result = await ConfigurationTaskStepFragmentService.detach_fragment_ref(
+        query_db,
+        version_id=version_id,
+        stage_key=stage_key,
+        operator=ConfigurationTaskStepFragmentService._operator(current_user),
+    )
+    return _result_response(result)
 
 
 @taskController.get("/{task_id}", dependencies=[Depends(CheckUserInterfaceAuth("configuration_task:task:query"))])

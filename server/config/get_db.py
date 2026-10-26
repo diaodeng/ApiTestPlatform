@@ -74,6 +74,11 @@ async def init_create_table():
         task_run_do as _configuration_task_task_run_do,  # noqa: F401
     )
 
+    # 工单飞书群成员本地缓存表：显式注册模型保证 create_all 能建出该表。
+    from modules.ticket.entity.do import (
+        ticket_feishu_group_member_do as _ticket_feishu_group_member_do,  # noqa: F401
+    )
+
     Base.metadata.create_all(bind=engine)
     _ensure_large_sys_config_value_column()
     _ensure_ticket_log_pull_ticket_id_nullable()
@@ -93,6 +98,7 @@ async def init_create_table():
     _ensure_ticket_ai_analysis_active_lock()
     _ensure_user_config_unique_index()
     _ensure_unidata_export_task_engine_column()
+    _ensure_credential_auth_config_browser_refresh_columns()
     logger.info("数据库连接成功")
     auto_seed_current_sqlite_if_needed()
 
@@ -1032,6 +1038,109 @@ def _ensure_unidata_export_task_engine_column():
                 )
     except Exception as exc:
         logger.warning(f"检查或升级 unidata_export_task 引擎字段失败: {exc}")
+
+
+def _ensure_credential_auth_config_browser_refresh_columns():
+    """
+    为凭证认证配置表补齐 browser_refresh 自动刷新所需的两列，兼容旧库。
+
+    refresh_execution_mode：浏览器刷新执行形态（auto=先纯请求后页面兜底/probe=纯请求/page=页面）；
+    refresh_probe_urls：纯请求模式探活 URL 列表（JSON 数组），为空时服务端按
+    browser_start_url → storageState.origins → cookie 域逐级推导。
+    """
+    if DATABASE_BACKEND not in {"mysql", "sqlite"}:
+        return
+
+    try:
+        with engine.begin() as connection:
+            if DATABASE_BACKEND == "mysql":
+                column_row = connection.execute(
+                    text(
+                        """
+                        SELECT COLUMN_NAME
+                        FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = DATABASE()
+                          AND TABLE_NAME = 'auth_credential_auth_config'
+                          AND COLUMN_NAME = 'refresh_execution_mode'
+                        """
+                    )
+                ).first()
+                if column_row is None:
+                    logger.info("检测到 mysql auth_credential_auth_config 缺少 refresh_execution_mode，自动补齐")
+                    connection.execute(
+                        text(
+                            "ALTER TABLE auth_credential_auth_config "
+                            "ADD COLUMN refresh_execution_mode VARCHAR(16) NOT NULL DEFAULT 'auto' "
+                            "COMMENT 'browser_refresh执行形态：auto=先纯请求后页面兜底/probe=纯请求/page=页面' "
+                            "AFTER target_host_patterns"
+                        )
+                    )
+                probe_row = connection.execute(
+                    text(
+                        """
+                        SELECT COLUMN_NAME
+                        FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = DATABASE()
+                          AND TABLE_NAME = 'auth_credential_auth_config'
+                          AND COLUMN_NAME = 'refresh_probe_urls'
+                        """
+                    )
+                ).first()
+                if probe_row is None:
+                    logger.info("检测到 mysql auth_credential_auth_config 缺少 refresh_probe_urls，自动补齐")
+                    connection.execute(
+                        text(
+                            "ALTER TABLE auth_credential_auth_config "
+                            "ADD COLUMN refresh_probe_urls JSON NULL "
+                            "COMMENT '纯请求模式探活URL列表，空时按起始地址/storageState/cookie域推导' "
+                            "AFTER refresh_execution_mode"
+                        )
+                    )
+                assertions_row = connection.execute(
+                    text(
+                        """
+                        SELECT COLUMN_NAME
+                        FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = DATABASE()
+                          AND TABLE_NAME = 'auth_credential_auth_config'
+                          AND COLUMN_NAME = 'refresh_probe_assertions'
+                        """
+                    )
+                ).first()
+                if assertions_row is None:
+                    logger.info("检测到 mysql auth_credential_auth_config 缺少 refresh_probe_assertions，自动补齐")
+                    connection.execute(
+                        text(
+                            "ALTER TABLE auth_credential_auth_config "
+                            "ADD COLUMN refresh_probe_assertions JSON NULL "
+                            "COMMENT '探活有效性断言（可多条全过才算有效），留空时仅看HTTP 200' "
+                            "AFTER refresh_probe_urls"
+                        )
+                    )
+                return
+            columns = {
+                str(row.get("name") or "")
+                for row in connection.execute(
+                    text("PRAGMA table_info(auth_credential_auth_config)")
+                ).mappings().all()
+            }
+            if "refresh_execution_mode" not in columns:
+                logger.info("检测到 sqlite auth_credential_auth_config 缺少 refresh_execution_mode，自动补齐")
+                connection.execute(
+                    text("ALTER TABLE auth_credential_auth_config ADD COLUMN refresh_execution_mode VARCHAR(16) NOT NULL DEFAULT 'auto'")
+                )
+            if "refresh_probe_urls" not in columns:
+                logger.info("检测到 sqlite auth_credential_auth_config 缺少 refresh_probe_urls，自动补齐")
+                connection.execute(
+                    text("ALTER TABLE auth_credential_auth_config ADD COLUMN refresh_probe_urls JSON NULL")
+                )
+            if "refresh_probe_assertions" not in columns:
+                logger.info("检测到 sqlite auth_credential_auth_config 缺少 refresh_probe_assertions，自动补齐")
+                connection.execute(
+                    text("ALTER TABLE auth_credential_auth_config ADD COLUMN refresh_probe_assertions JSON NULL")
+                )
+    except Exception as exc:
+        logger.warning(f"检查或升级凭证认证配置浏览器刷新字段失败: {exc}")
 
 
 def _ensure_user_config_unique_index():

@@ -57,6 +57,45 @@ class TicketStatisticsTimeUtil:
         }
 
     @classmethod
+    async def save_config(
+        cls,
+        query_db: AsyncSession,
+        config_model: Any,
+        update_by: str = "system",
+    ) -> dict[str, Any]:
+        """
+        保存统计时间口径（按键 upsert ticket.statistics.time.config，保存后即生效）。
+        该键读取走 DAO 直查库、不经过 Redis 配置缓存，无需缓存刷新。
+        :param query_db: 异步数据库会话。
+        :param config_model: TicketStatisticsTimeConfigModel（接口契约，字段已含范围校验）。
+        :param update_by: 操作人（审计字段）。
+        :return: 保存后的规范化配置。
+        """
+        payload = config_model.model_dump(by_alias=True)
+        normalized = cls.normalize_config({**cls.DEFAULT_CONFIG, **payload})
+        config_value = json.dumps(normalized, ensure_ascii=False, indent=2)
+        config_info = await ConfigDao.get_config_detail_by_key(query_db, cls.CONFIG_KEY)
+        if config_info:
+            config_info.config_value = config_value
+            config_info.update_by = update_by or "system"
+            config_info.update_time = datetime.now()
+        else:
+            query_db.add(
+                SysConfig(
+                    config_name="工单统计默认时间配置",
+                    config_key=cls.CONFIG_KEY,
+                    config_value=config_value,
+                    config_type="Y",
+                    create_by=update_by or "system",
+                    update_by=update_by or "system",
+                    remark="配置工单统计页默认时间范围和周趋势分桶口径",
+                )
+            )
+        await query_db.flush()
+        await query_db.commit()
+        return await cls.get_config(query_db)
+
+    @classmethod
     def ensure_default_config_sync(cls, query_db: Session, now: datetime | None = None) -> dict[str, Any]:
         """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
         config_info = ConfigDao.get_config_detail_by_key_sync(query_db, cls.CONFIG_KEY)

@@ -326,7 +326,7 @@ async def test_debug_run_draft_freezes_steps_snapshot(db_session, monkeypatch):
         return fake_send(agent_code, message, **kwargs)
 
     monkeypatch.setattr(
-        "modules.configuration_task.service.task_run_service.send_message",
+        "modules.configuration_task.service.task_run_service.send_message_cross_process",
         async_send,
     )
     result = await ConfigurationTaskRunService.create_run_and_execute(
@@ -359,7 +359,7 @@ async def test_debug_run_formal_run_keeps_empty_snapshot(db_session, monkeypatch
         return fake_send(agent_code, message, **kwargs)
 
     monkeypatch.setattr(
-        "modules.configuration_task.service.task_run_service.send_message",
+        "modules.configuration_task.service.task_run_service.send_message_cross_process",
         async_send,
     )
     result = await ConfigurationTaskRunService.create_run_and_execute(
@@ -482,7 +482,7 @@ async def test_debug_run_only_stage_filters_steps_and_stages(db_session, monkeyp
         return fake_send(agent_code, message, **kwargs)
 
     monkeypatch.setattr(
-        "modules.configuration_task.service.task_run_service.send_message",
+        "modules.configuration_task.service.task_run_service.send_message_cross_process",
         async_send,
     )
     result = await ConfigurationTaskRunService.create_run_and_execute(
@@ -525,7 +525,7 @@ async def test_run_success_flows_to_terminal_state(db_session, monkeypatch):
         return fake_send(agent_code, message, **kwargs)
 
     monkeypatch.setattr(
-        "modules.configuration_task.service.task_run_service.send_message",
+        "modules.configuration_task.service.task_run_service.send_message_cross_process",
         async_send,
     )
     result = await ConfigurationTaskRunService.create_run_and_execute(
@@ -560,7 +560,7 @@ async def test_run_agent_failure_flows_to_failed(db_session, monkeypatch):
         return fake_send(agent_code, message, **kwargs)
 
     monkeypatch.setattr(
-        "modules.configuration_task.service.task_run_service.send_message",
+        "modules.configuration_task.service.task_run_service.send_message_cross_process",
         async_send,
     )
     result = await ConfigurationTaskRunService.create_run_and_execute(
@@ -650,7 +650,7 @@ async def test_stop_run_marks_cancelled(db_session, monkeypatch):
     )
     await db_session.commit()
     monkeypatch.setattr(
-        "modules.configuration_task.service.task_run_service.send_message",
+        "modules.configuration_task.service.task_run_service.send_message_cross_process",
         _async_ok_stop,
     )
     result = await ConfigurationTaskRunService.stop_run(
@@ -1029,7 +1029,7 @@ async def test_manual_login_run_waits_for_confirm_then_continues(db_session, mon
         return _FakeResponse(success=True, result={"steps": [{"status": "passed"}]})
 
     monkeypatch.setattr(
-        "modules.configuration_task.service.task_run_service.send_message",
+        "modules.configuration_task.service.task_run_service.send_message_cross_process",
         async_send,
     )
     result = await ConfigurationTaskRunService.create_run_and_execute(
@@ -1233,6 +1233,68 @@ async def test_save_version_stages_reorders_steps_with_stages(db_session):
     # 新序列：未分组s1（头部间隙保持最前）→ 阶段B块(s4,s5) → 阶段A块(s2) →
     # s3（跟随其前方块A，不被拉到序列尾部）。
     assert [step["stepId"] for step in json.loads(version.steps_json)] == ["s1", "s4", "s5", "s2", "s3"]
+
+
+async def test_save_version_stages_normalizes_step_selection_order(db_session):
+    """阶段内步骤顺序按录制顺序归一：乱序勾选（倒序/跳选）不改变保存顺序。
+
+    el-select 多选按点击顺序写入 stepIds，用户从下往上勾选时提交的 stepIds
+    是倒序的；服务端必须按 steps_json 原始位置升序归一后再落库重排，
+    保证"无论怎么勾选，阶段内步骤顺序 = 录制顺序"。
+    """
+    from modules.configuration_task.entity.vo.task_vo import StageSplitRuleModel
+    from modules.configuration_task.service.stage_service import ConfigurationTaskStageService
+
+    await _task(db_session)
+    await _resource(db_session)
+    steps = [
+        {"stepKey": f"s{i}", "stepId": f"s{i}", "actionType": "click", "enabled": True}
+        for i in range(1, 6)
+    ]
+    now = datetime.now()
+    db_session.add(
+        ConfigurationTaskVersion(
+            version_id=VERSION_ID,
+            task_id=TASK_ID,
+            version_no=1,
+            status="DRAFT",
+            start_url="https://example.test/store",
+            browser_name="chromium",
+            headless=True,
+            credential_binding_id="",
+            variables_json="{}",
+            steps_json=json.dumps(steps),
+            input_bindings_json="{}",
+            publish_by="",
+            publish_time=None,
+            create_by="tester",
+            create_time=now,
+            update_by="tester",
+            update_time=now,
+        )
+    )
+    await db_session.commit()
+    version = await db_session.get(ConfigurationTaskVersion, VERSION_ID)
+    # 阶段A 倒序勾选 s5→s4→s2（模拟从下往上选）；阶段B 倒序勾选 s3→s1。
+    rules = [
+        StageSplitRuleModel(stageKey="a", stageName="阶段A", stepIds=["s5", "s4", "s2"]),
+        StageSplitRuleModel(stageKey="b", stageName="阶段B", stepIds=["s3", "s1"]),
+    ]
+    result = await ConfigurationTaskStageService.save_version_stages(db_session, version, rules, "tester")
+    assert result.is_success is True
+    await db_session.refresh(version)
+    # 阶段A 成员内部恢复录制顺序 s2,s4,s5；阶段B 恢复 s1,s3；
+    # 阶段顺序（A 先于 B）仍按阶段定义生效。
+    assert [step["stepId"] for step in json.loads(version.steps_json)] == [
+        "s2", "s4", "s5", "s1", "s3",
+    ]
+    # 阶段定义的 step_range 也按归一后的新索引落库（升序）。
+    from modules.configuration_task.dao.stage_artifact_dao import ConfigurationTaskStageDao
+
+    stage_rows = await ConfigurationTaskStageDao.list_version_stages(db_session, VERSION_ID)
+    range_by_key = {row.stage_key: json.loads(row.step_range_json) for row in stage_rows}
+    assert range_by_key["a"] == [0, 1, 2]
+    assert range_by_key["b"] == [3, 4]
 
 
 async def test_save_version_stages_removed_step_ids(db_session):

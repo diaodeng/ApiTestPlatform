@@ -92,6 +92,20 @@
                     :closable="false"
                     class="mb8"
                 />
+                <!-- 片段引用状态：片段更新后不自动同步，这里提示过期引用并支持逐个刷新/解除 -->
+                <el-alert v-if="outdatedFragmentRefs.length" type="warning" :closable="false" class="mb8">
+                    <template #title>
+                        <span>
+                            有 {{ outdatedFragmentRefs.length }} 个片段引用已过期（片段内容更新后需手动刷新）：
+                            <template v-for="(refItem, index) in outdatedFragmentRefs" :key="refItem.stageKey">
+                                <span v-if="index > 0">、</span>
+                                <b>{{ refItem.stageName || refItem.stageKey }}</b>
+                                <el-button link type="primary" size="small" @click="handleRefreshFragmentRef(refItem)">刷新</el-button>
+                                <el-button link type="info" size="small" @click="handleDetachFragmentRef(refItem)">解除引用</el-button>
+                            </template>
+                        </span>
+                    </template>
+                </el-alert>
                 <el-form label-width="110px">
                     <el-row :gutter="16">
                         <el-col :span="12">
@@ -134,6 +148,11 @@
                         </el-select>
                     </el-form-item>
                     <el-form-item label="步骤">
+                        <div v-if="editing && editing.status === 'DRAFT'" class="fragment-toolbar mb8">
+                            <el-button type="primary" plain icon="DocumentCopy" size="small" @click="openInsertFragmentDialog">插入片段</el-button>
+                            <el-button type="success" plain icon="Star" size="small" @click="openCreateFragmentDialog">沉淀为片段</el-button>
+                            <span class="fragment-toolbar-hint">插入片段：把复用片段展开为新阶段；沉淀为片段：把当前版本的某个阶段保存为可复用片段</span>
+                        </div>
                         <!-- 完整步骤列表（真实执行顺序）：归属阶段的步骤在其第一个成员前
                              显示可展开/收起的阶段头行（由 WebStepEditor 按 stageGroups 渲染），
                              未分组步骤按真实位置穿插显示；分组内步骤与普通步骤一样可直接编辑。
@@ -298,6 +317,110 @@
 
             <!-- 阶段切分 -->
             <StageEditor v-model="stageVisible" :version="stageVersion" />
+
+            <!-- 插入片段：选择片段 + 阶段标识 + 变量覆盖，提交后片段步骤展开为新阶段 -->
+            <el-dialog
+                v-model="fragmentInsertVisible"
+                title="插入片段"
+                width="620px"
+                append-to-body
+                :close-on-click-modal="false"
+            >
+                <el-form label-width="100px">
+                    <el-form-item label="选择片段" required>
+                        <el-select
+                            v-model="fragmentInsertForm.fragmentId"
+                            filterable
+                            placeholder="选择要插入的片段"
+                            style="width: 100%"
+                            @change="onInsertFragmentChange"
+                        >
+                            <el-option
+                                v-for="item in fragmentOptions"
+                                :key="item.fragmentId"
+                                :label="`${item.fragmentName}（${(item.steps || []).length}步 · ${modeLabel(item.mode)}）`"
+                                :value="item.fragmentId"
+                                :disabled="item.status !== 'ACTIVE'"
+                            >
+                                <span>{{ item.fragmentName }}</span>
+                                <span class="fragment-option-meta">{{ (item.steps || []).length }}步 · {{ item.category || '未分类' }}</span>
+                            </el-option>
+                        </el-select>
+                    </el-form-item>
+                    <el-form-item v-if="insertFragmentSelection" label="片段变量">
+                        <div v-if="insertFragmentVariableRows.length" class="fragment-variable-rows">
+                            <div v-for="rowItem in insertFragmentVariableRows" :key="rowItem.name" class="fragment-variable-row">
+                                <span class="fragment-variable-name">{{ "$" + "{" + rowItem.name + "}" }}</span>
+                                <el-input
+                                    v-model="rowItem.value"
+                                    :placeholder="`默认：${rowItem.defaultValue || '空'}`"
+                                    size="small"
+                                />
+                                <span v-if="rowItem.remark" class="fragment-variable-remark">{{ rowItem.remark }}</span>
+                            </div>
+                            <div class="fragment-variable-hint">留空使用片段默认值；同名变量若版本变量中已有值则不覆盖</div>
+                        </div>
+                        <span v-else class="text-muted">该片段未声明变量</span>
+                    </el-form-item>
+                    <el-form-item label="阶段标识" required>
+                        <el-input v-model="fragmentInsertForm.stageKey" maxlength="128" placeholder="版本内唯一，如 login-stage" />
+                    </el-form-item>
+                    <el-form-item label="阶段名称">
+                        <el-input v-model="fragmentInsertForm.stageName" maxlength="255" placeholder="留空使用片段名称" />
+                    </el-form-item>
+                    <el-form-item v-if="insertFragmentSelection && insertFragmentSelection.mode === 'WRITE'" label="审批提醒">
+                        <el-alert type="warning" :closable="false" title="该片段建议模式为 WRITE：插入的阶段运行前需要审批通过才执行" />
+                    </el-form-item>
+                </el-form>
+                <template #footer>
+                    <el-button @click="fragmentInsertVisible = false">取消</el-button>
+                    <el-button type="primary" :loading="fragmentInserting" @click="submitInsertFragment">插入</el-button>
+                </template>
+            </el-dialog>
+
+            <!-- 沉淀片段：把选中阶段保存为可复用片段 -->
+            <el-dialog
+                v-model="fragmentCreateVisible"
+                title="沉淀为片段"
+                width="520px"
+                append-to-body
+                :close-on-click-modal="false"
+            >
+                <el-form label-width="100px">
+                    <el-form-item label="来源阶段">
+                        <el-select v-model="fragmentCreateForm.stageKey" style="width: 100%" @change="onCreateFragmentStageChange">
+                            <el-option
+                                v-for="item in createFragmentStageOptions"
+                                :key="item.stageKey"
+                                :label="`${item.stageName || item.stageKey}（${item.stepCount}步）`"
+                                :value="item.stageKey"
+                            />
+                        </el-select>
+                    </el-form-item>
+                    <el-form-item label="片段名称" required>
+                        <el-input v-model="fragmentCreateForm.fragmentName" maxlength="128" placeholder="如：门店登录" />
+                    </el-form-item>
+                    <el-form-item label="分类">
+                        <el-select v-model="fragmentCreateForm.category" clearable filterable allow-create placeholder="选择或输入分类" style="width: 100%">
+                            <el-option v-for="item in fragmentCategoryOptions" :key="item" :label="item" :value="item" />
+                        </el-select>
+                    </el-form-item>
+                    <el-form-item label="用途说明">
+                        <el-input v-model="fragmentCreateForm.description" maxlength="500" placeholder="片段的用途、适用场景" />
+                    </el-form-item>
+                    <el-form-item>
+                        <el-alert
+                            type="info"
+                            :closable="false"
+                            title="沉淀是复制语义：片段创建后与当前版本解耦；步骤中的 ${var} 占位符会保留并自动生成变量声明，可在片段管理中补充默认值"
+                        />
+                    </el-form-item>
+                </el-form>
+                <template #footer>
+                    <el-button @click="fragmentCreateVisible = false">取消</el-button>
+                    <el-button type="primary" :loading="fragmentCreating" @click="submitCreateFragment">沉淀</el-button>
+                </template>
+            </el-dialog>
         </div>
         <el-empty v-else description="请选择任务" />
     </el-drawer>
@@ -315,6 +438,7 @@ import { listWebCredentialOptions } from "../composables/recordingOptions.js";
 import {
     listVersions,
     listVersionStages,
+    getVersion,
     createVersion,
     updateVersion,
     publishVersion,
@@ -322,7 +446,14 @@ import {
     deleteVersion,
     deprecateVersion,
     unpublishVersion,
-    listResources
+    listResources,
+    listStepFragments,
+    listStepFragmentCategories,
+    createStepFragmentFromVersion,
+    listVersionFragmentRefs,
+    insertFragmentRef,
+    refreshFragmentRef,
+    detachFragmentRef
 } from "@/api/hrm/configuration_task";
 
 const props = defineProps({ modelValue: Boolean, task: Object });
@@ -535,6 +666,8 @@ async function openEditor(row) {
             // 阶段拉取失败时退化为纯步骤列表（不分组），保证编辑能力不丢失。
             editorStages.value = [];
         }
+        // 片段引用状态：有过期引用时在编辑器顶部提示刷新/解除。
+        loadFragmentRefs(row.versionId);
     }
 }
 
@@ -726,6 +859,264 @@ function openStages(row) {
     stageVersion.value = row;
     stageVisible.value = true;
 }
+
+// ---------- 步骤片段：插入 / 沉淀 / 同步提示 ----------
+
+const FRAGMENT_MODE_LABELS = {
+    READ: "读取",
+    PREPARE_WRITE: "写前准备",
+    WRITE: "写入",
+    VERIFY: "验证"
+};
+
+function modeLabel(mode) {
+    return FRAGMENT_MODE_LABELS[mode] || mode;
+}
+
+// 版本的片段引用状态（编辑器打开时加载），outdated 项在编辑器顶部提示刷新。
+const fragmentRefs = ref([]);
+const outdatedFragmentRefs = computed(() => (fragmentRefs.value || []).filter((item) => item.outdated));
+const fragmentOptions = ref([]);
+const fragmentCategoryOptions = ref([]);
+
+const fragmentInsertVisible = ref(false);
+const fragmentInserting = ref(false);
+const fragmentInsertForm = reactive({ fragmentId: "", stageKey: "", stageName: "" });
+const insertFragmentVariableRows = ref([]);
+const insertFragmentSelection = computed(() =>
+    fragmentOptions.value.find((item) => item.fragmentId === fragmentInsertForm.fragmentId) || null
+);
+
+const fragmentCreateVisible = ref(false);
+const fragmentCreating = ref(false);
+const fragmentCreateForm = reactive({ stageKey: "", fragmentName: "", category: "", description: "" });
+
+// 可沉淀的阶段选项：来自编辑器当前的阶段分组元数据（含步骤数）。
+const createFragmentStageOptions = computed(() =>
+    (editorStages.value || []).map((item) => ({
+        stageKey: item.stageKey,
+        stageName: item.stageName,
+        stepCount: (item.stepIds || []).length
+    }))
+);
+
+async function loadFragmentRefs(versionId) {
+    fragmentRefs.value = [];
+    if (!versionId) return;
+    try {
+        const res = await listVersionFragmentRefs(versionId);
+        fragmentRefs.value = res.data || [];
+    } catch {
+        fragmentRefs.value = [];
+    }
+}
+
+async function loadFragmentOptions() {
+    try {
+        const res = await listStepFragments({ limit: 200 });
+        fragmentOptions.value = res.data || [];
+    } catch {
+        fragmentOptions.value = [];
+    }
+    if (!fragmentCategoryOptions.value.length) {
+        try {
+            const res = await listStepFragmentCategories();
+            fragmentCategoryOptions.value = res.data || [];
+        } catch {
+            fragmentCategoryOptions.value = [];
+        }
+    }
+}
+
+// ---------- 插入片段 ----------
+
+function openInsertFragmentDialog() {
+    if (!editing.value || editing.value.status !== "DRAFT") {
+        ElMessage.warning("仅草稿版本可插入片段");
+        return;
+    }
+    fragmentInsertForm.fragmentId = "";
+    fragmentInsertForm.stageKey = "";
+    fragmentInsertForm.stageName = "";
+    insertFragmentVariableRows.value = [];
+    fragmentInsertVisible.value = true;
+    loadFragmentOptions();
+}
+
+function onInsertFragmentChange(fragmentId) {
+    const selection = fragmentOptions.value.find((item) => item.fragmentId === fragmentId) || null;
+    // 默认阶段标识：用片段名生成 slug，冲突时由后端校验拦截
+    fragmentInsertForm.stageKey = selection ? `frag-${Date.now().toString(36)}` : "";
+    fragmentInsertForm.stageName = selection?.fragmentName || "";
+    insertFragmentVariableRows.value = Object.entries(selection?.variables || {}).map(([name, spec]) => ({
+        name,
+        defaultValue: spec?.default || "",
+        remark: spec?.remark || "",
+        value: ""
+    }));
+}
+
+async function submitInsertFragment() {
+    if (!editing.value) return;
+    if (!fragmentInsertForm.fragmentId) {
+        ElMessage.warning("请选择要插入的片段");
+        return;
+    }
+    if (!`${fragmentInsertForm.stageKey || ""}`.trim()) {
+        ElMessage.warning("阶段标识不能为空");
+        return;
+    }
+    const variablesOverride = {};
+    for (const rowItem of insertFragmentVariableRows.value) {
+        const value = `${rowItem.value ?? ""}`.trim();
+        if (value) variablesOverride[rowItem.name] = value;
+    }
+    fragmentInserting.value = true;
+    try {
+        await insertFragmentRef(editing.value.versionId, {
+            fragmentId: fragmentInsertForm.fragmentId,
+            stageKey: `${fragmentInsertForm.stageKey}`.trim(),
+            stageName: `${fragmentInsertForm.stageName || ""}`.trim(),
+            variablesOverride
+        });
+        ElMessage.success("片段已插入为新阶段（步骤已展开到版本末尾）");
+        fragmentInsertVisible.value = false;
+        await reloadEditingVersion();
+    } catch (e) {
+        ElMessage.error(e.message || "插入片段失败");
+    } finally {
+        fragmentInserting.value = false;
+    }
+}
+
+// ---------- 沉淀片段 ----------
+
+function openCreateFragmentDialog() {
+    if (!editing.value || editing.value.status !== "DRAFT") {
+        ElMessage.warning("仅草稿版本的阶段可沉淀为片段");
+        return;
+    }
+    if (!createFragmentStageOptions.value.length) {
+        ElMessage.warning("当前版本还没有阶段切分，请先在「阶段」编辑器中切分阶段");
+        return;
+    }
+    fragmentCreateForm.stageKey = "";
+    fragmentCreateForm.fragmentName = "";
+    fragmentCreateForm.category = "";
+    fragmentCreateForm.description = "";
+    fragmentCreateVisible.value = true;
+    loadFragmentOptions();
+}
+
+function onCreateFragmentStageChange(stageKey) {
+    const selection = createFragmentStageOptions.value.find((item) => item.stageKey === stageKey);
+    if (selection && !fragmentCreateForm.fragmentName) {
+        fragmentCreateForm.fragmentName = selection.stageName || selection.stageKey;
+    }
+}
+
+async function submitCreateFragment() {
+    if (!editing.value) return;
+    if (!fragmentCreateForm.stageKey) {
+        ElMessage.warning("请选择要沉淀的阶段");
+        return;
+    }
+    if (!`${fragmentCreateForm.fragmentName || ""}`.trim()) {
+        ElMessage.warning("片段名称不能为空");
+        return;
+    }
+    fragmentCreating.value = true;
+    try {
+        await createStepFragmentFromVersion({
+            versionId: editing.value.versionId,
+            fragmentName: `${fragmentCreateForm.fragmentName}`.trim(),
+            stageKey: fragmentCreateForm.stageKey,
+            category: `${fragmentCreateForm.category || ""}`.trim(),
+            description: `${fragmentCreateForm.description || ""}`.trim()
+        });
+        ElMessage.success("片段已沉淀，可在其他任务版本中「插入片段」引用");
+        fragmentCreateVisible.value = false;
+        loadFragmentOptions();
+    } catch (e) {
+        ElMessage.error(e.message || "沉淀片段失败");
+    } finally {
+        fragmentCreating.value = false;
+    }
+}
+
+// ---------- 刷新 / 解除引用 ----------
+
+async function handleRefreshFragmentRef(refItem) {
+    if (!editing.value) return;
+    try {
+        await ElMessageBox.confirm(
+            `把阶段「${refItem.stageName || refItem.stageKey}」的步骤刷新为片段「${refItem.fragmentName}」当前内容？该阶段的手工修改会被覆盖。`,
+            "刷新片段引用",
+            { type: "warning" }
+        );
+    } catch {
+        return;
+    }
+    try {
+        await refreshFragmentRef(editing.value.versionId, refItem.stageKey, {});
+        ElMessage.success("片段引用已刷新到最新内容");
+        await reloadEditingVersion();
+    } catch (e) {
+        ElMessage.error(e.message || "刷新失败");
+    }
+}
+
+async function handleDetachFragmentRef(refItem) {
+    if (!editing.value) return;
+    try {
+        await ElMessageBox.confirm(
+            `解除后阶段「${refItem.stageName || refItem.stageKey}」不再随片段更新同步（步骤保留为独立内容）。确定解除？`,
+            "解除片段引用",
+            { type: "warning" }
+        );
+    } catch {
+        return;
+    }
+    try {
+        await detachFragmentRef(editing.value.versionId, refItem.stageKey);
+        ElMessage.success("已解除引用，该阶段步骤现为独立内容");
+        await reloadEditingVersion();
+    } catch (e) {
+        ElMessage.error(e.message || "解除引用失败");
+    }
+}
+
+// 片段操作后重载版本与阶段：重新拉版本行（步骤/变量已变）+ 阶段定义 + 引用状态。
+async function reloadEditingVersion() {
+    if (!editing.value) return;
+    try {
+        const res = await getVersion(editing.value.versionId);
+        if (res.data) {
+            editing.value = res.data;
+            editorSteps.value = Array.isArray(res.data.steps) ? [...res.data.steps] : [];
+        }
+    } catch {
+        // 版本重载失败时保留当前编辑态，仅刷新引用状态
+    }
+    await loadFragmentRefs(editing.value.versionId);
+    // 重新拉阶段定义（阶段 stepIds 可能已变）
+    try {
+        const stageRes = await listVersionStages(editing.value.versionId);
+        editorStages.value = (stageRes.data || []).map((item) => ({
+            stageKey: item.stageKey || item.stage_key,
+            stageName: item.stageName || item.stage_name || "",
+            mode: item.mode || "READ",
+            stageOrder: item.stageOrder || item.stage_order || 0,
+            stepIds: (item.stepIds || item.step_ids || []).map(String),
+            fragmentId: item.fragmentId || "",
+            fragmentRevision: item.fragmentRevision || 0
+        }));
+    } catch {
+        editorStages.value = [];
+    }
+    loadVersions();
+}
+
 </script>
 
 <style lang="scss" scoped>
@@ -775,6 +1166,72 @@ function openStages(row) {
     display: flex;
     gap: 8px;
 }
+
+/* 片段工具行：插入/沉淀按钮 + 说明文字 */
+.fragment-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+
+    .fragment-toolbar-hint {
+        font-size: 12px;
+        color: var(--el-text-color-secondary);
+    }
+}
+
+/* 插入片段弹窗：片段下拉元信息与变量行 */
+.fragment-option-meta {
+    float: right;
+    font-size: 12px;
+    color: var(--el-text-color-secondary);
+}
+
+.fragment-variable-rows {
+    width: 100%;
+}
+
+.fragment-variable-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+
+    .fragment-variable-name {
+        width: 150px;
+        flex-shrink: 0;
+        font-family: monospace;
+        font-size: 12px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .el-input {
+        flex: 1;
+        min-width: 0;
+    }
+
+    .fragment-variable-remark {
+        font-size: 12px;
+        color: var(--el-text-color-secondary);
+        flex-shrink: 0;
+        max-width: 140px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+}
+
+.fragment-variable-hint {
+    font-size: 12px;
+    color: var(--el-text-color-secondary);
+}
+
+.text-muted {
+    color: var(--el-text-color-placeholder);
+}
+
 /* 步骤编辑区：公共组件 WebStepEditor 占满表单宽度。 */
 :deep(.web-step-editor) {
     width: 100%;

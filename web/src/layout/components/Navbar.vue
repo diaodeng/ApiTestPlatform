@@ -15,7 +15,7 @@
 
         <el-tooltip content="文档地址" effect="dark" placement="bottom">
           <div id="qtr-doc" class="right-menu-item hover-effect">
-            <svg-icon icon-class="question" @click="openNewPage('/about')"/>
+            <svg-icon icon-class="el-icon-question-filled" @click="openNewPage('/about')"/>
           </div>
           <!--          <router-link to="/about">文档</router-link>-->
           <!--          <QtrDocsBack id="qtr-doc" class="right-menu-item hover-effect"></QtrDocsBack>-->

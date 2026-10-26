@@ -129,7 +129,8 @@ import {
   getUserInfo as readStoredUser,
   getServerUrl,
   isLoggedIn,
-  clearAuth
+  clearAuth,
+  markServerLoggedOut
 } from '../../utils/storage'
 import {
   getDefaultPageOptions,
@@ -138,7 +139,7 @@ import {
   setLocalDefaultPage
 } from '../../utils/default-page'
 import { hasPermi } from '../../utils/permission'
-import { getHomePanel } from '../../constants'
+import { getHomePanel, ROUTE_HOME_PANEL_SETTINGS } from '../../constants'
 
 const userName = ref('')
 const userNickName = ref('')
@@ -308,7 +309,7 @@ function handleSwitchAccount() {
   })
 }
 
-/** 退出登录：先调后端（失败忽略），本地清凭证后回登录页 */
+/** 退出登录：先调后端（失败忽略），本地清凭证后落宿主页设置面板（可切换其他服务或重新登录） */
 function handleLogout() {
   uni.showModal({
     title: '提示',
@@ -317,8 +318,10 @@ function handleLogout() {
       if (!res.confirm) return
       await logoutApi()
       clearAuth()
+      // 服务端会话已吊销：同步清该服务的凭证快照，设置面板即时显示「未登录」
+      markServerLoggedOut()
       isLoggedInNow.value = false
-      uni.reLaunch({ url: '/pages/login/login' })
+      uni.reLaunch({ url: ROUTE_HOME_PANEL_SETTINGS })
     }
   })
 }

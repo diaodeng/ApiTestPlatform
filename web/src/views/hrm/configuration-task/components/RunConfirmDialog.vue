@@ -5,21 +5,12 @@
                 <span>{{ task?.taskName }}</span>
             </el-form-item>
             <el-form-item label="执行Agent">
-                <el-select
+                <AgentSelect
                     v-model="form.agentCode"
+                    value-type="agentCode"
                     :placeholder="task?.agentCode ? `默认任务 Agent：${task.agentCode}` : '默认任务 Agent'"
                     clearable
-                    filterable
-                    :loading="agentsLoading"
-                    style="width: 100%"
-                >
-                    <el-option
-                        v-for="item in agentOptions"
-                        :key="item.agentCode"
-                        :label="`${item.agentName || item.agentCode} [${item.agentCode}]`"
-                        :value="item.agentCode"
-                    />
-                </el-select>
+                />
             </el-form-item>
             <!-- 调试模式：版本固定为传入草稿，不展示版本下拉 -->
             <el-form-item v-if="isDebug" label="版本">
@@ -172,7 +163,8 @@ import { ref, reactive, computed, watch, h } from "vue";
 import { ElMessage, ElTooltip, ElIcon } from "element-plus";
 import { QuestionFilled } from "@element-plus/icons-vue";
 import { createRun, listVersions, listVersionStages } from "@/api/hrm/configuration_task";
-import { useAgentOptions } from "../composables/useAgentOptions";
+import AgentSelect from "@/components/common/AgentSelect.vue";
+import { ensureAgentOptions } from "@/components/common/useAgentOptions";
 
 const props = defineProps({
     modelValue: Boolean,
@@ -181,8 +173,6 @@ const props = defineProps({
     debugVersion: Object
 });
 const emit = defineEmits(["update:modelValue", "started"]);
-
-const { agentOptions, ensureAgentOptions, agentsLoading } = useAgentOptions();
 
 // 调试模式标识：debugVersion 存在即按调试运行处理（版本固定、triggerType=debug、
 // 提交 debugRun 与 onlyStageKeys）。

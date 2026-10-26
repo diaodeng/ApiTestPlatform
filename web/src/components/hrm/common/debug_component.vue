@@ -1,11 +1,11 @@
 <script setup name="debug_coomponent">
 
 import EnvSelector from "@/components/hrm/common/env-selector.vue";
+import AgentSelect from "@/components/common/AgentSelect.vue";
 import {RunTypeEnum} from "@/components/hrm/enum";
 import {debugCase} from "@/api/hrm/case";
 import {ElMessage} from "element-plus";
 import {all as getAllForwardRules} from "@/api/hrm/forward";
-import {all as getAllAgent} from "@/api/hrm/agent";
 
 const props = defineProps({
   caseData: {
@@ -32,7 +32,6 @@ watch(props, (newData)=>{
   debugForm.value.caseData = props.caseData;
 }, {deep:true});
 
-const allAgent = ref([]);
 const allForwardRules = ref([]);
 
 const loading = ref({
@@ -42,12 +41,6 @@ const loading = ref({
 function getForwardRule() {
   getAllForwardRules().then(response => {
     allForwardRules.value = response.data;
-  });
-}
-
-function getAgent() {
-  getAllAgent().then(response => {
-    allAgent.value = response.data;
   });
 }
 
@@ -84,7 +77,6 @@ function debug() {
 
 onMounted(() => {
   getForwardRule();
-  getAgent();
 });
 
 </script>
@@ -102,20 +94,15 @@ onMounted(() => {
     </el-button>
     <EnvSelector v-model:selected-env="debugForm.env" :disable="loading.debug"></EnvSelector>
 
-    <el-select placeholder="请选择客户机"
-               v-model="debugForm.forwardConfig.agentId"
-               clearable
-               style="width: 200px;margin-right: 5px;margin-left: 5px"
-               :disabled="loading.debug"
-
-    >
-      <el-option
-          v-for="item in allAgent"
-          :key="item.agentId"
-          :label="item.agentName"
-          :value="item.agentId"
-      />
-    </el-select>
+    <AgentSelect
+        v-model="debugForm.forwardConfig.agentId"
+        value-type="agentId"
+        placeholder="请选择客户机"
+        clearable
+        width="200px"
+        :disabled="loading.debug"
+        style="margin-right: 5px;margin-left: 5px"
+    />
 
     <el-select multiple
                placeholder="请选择转发规则"

@@ -1477,7 +1477,6 @@
               v-model="form.logPullConfig"
               :field-prefix="'logPullConfig'"
               :vendor-options="vendorOptions"
-              :agent-options="agentOptions"
               :provider-options="providerOptions"
               :data-type-options="logPullDataTypeOptions"
               :storage-mode-options="logPullStorageModeOptions"
@@ -1837,7 +1836,6 @@
     solutionTypeOptions,
     resolutionOptions,
     problemPatternOptions,
-    agentOptions,
     providerOptions,
     vendorOptions,
     pushOptions,
@@ -1845,7 +1843,6 @@
     loadProviderOptions,
     loadPushOptions,
     loadProjectOptions,
-    loadAgentOptions,
     loadQueryModuleOptions,
     loadFormModuleOptions,
     loadFormVersionOptions,
@@ -1858,7 +1855,7 @@
     loadStatClassificationOptions,
   } = useOptions();
   // 列选项 / 显示列 / 列顺序 状态在 hooks/useTicketColumnsState.js 维护，页面经 useTicketList 透出；
-  // agentOptions / providerOptions / vendorOptions / pushOptions 已通过 useOptions() 提供
+  // providerOptions / vendorOptions / pushOptions 已通过 useOptions() 提供（Agent 选项由公共 AgentSelect 组件自取）
   // 已提取到 hooks/useWorkflow.js — workflowConfig / ticketStatusOptions / statusTransitionOptions / getStatusTagType / loadWorkflowConfig
   const currentTicketStatus = ref('');
   const canDeleteTicket = computed(() => proxy.$auth.hasPermi('ticket:ticket:remove'));
@@ -3096,7 +3093,6 @@
 
   loadProjectOptions();
   loadStatClassificationOptions();
-  loadAgentOptions();
   loadProviderOptions();
   loadVendorOptions();
   loadPushOptions();

@@ -31,19 +31,12 @@
                 </el-col>
                 <el-col :span="12">
                     <el-form-item label="执行Agent" required>
-                        <el-select
+                        <AgentSelect
                             v-model="recordingForm.agentId"
+                            value-type="agentId"
+                            only-online
                             placeholder="请选择执行 Agent"
-                            filterable
-                            style="width: 100%"
-                        >
-                            <el-option
-                                v-for="item in agentOptions"
-                                :key="item.agentId"
-                                :label="`${item.agentName || item.agentCode} [${item.agentCode}]`"
-                                :value="item.agentId"
-                            />
-                        </el-select>
+                        />
                     </el-form-item>
                 </el-col>
                 <el-col :span="12">
@@ -177,13 +170,13 @@
 <script setup name="ConfigRecordingDialog">
 import { computed, watch } from "vue";
 import { browserOptions } from "@/components/hrm/case/webcase/utils/shared.js";
+import AgentSelect from "@/components/common/AgentSelect.vue";
 import {
     useStandaloneRecording
 } from "../composables/useStandaloneRecording.js";
 
 const props = defineProps({
     modelValue: Boolean,
-    agentOptions: { type: Array, default: () => [] },
     credentialOptions: { type: Array, default: () => [] }
 });
 const emit = defineEmits(["update:modelValue"]);

@@ -19,6 +19,8 @@ RUN npm run build:prod
 # Stage 4 — 最终运行阶段，前端（干净镜像）
 ########################################
 FROM nginx:alpine-slim
+RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.aliyun.com/g' /etc/apk/repositories \
+    && apk add --no-cache gettext
 RUN apk add --no-cache gettext
 
 COPY --from=frontend-build /qtr-frontend/dist /usr/share/nginx/html

@@ -101,6 +101,23 @@ export function saveLogPullExternalConfig(data) {
   });
 }
 
+// 读取日志拉取商家清单与参数示例配置（「拉取配置」弹窗）
+export function getTicketLogPullVendorConfig() {
+  return request({
+    url: '/ticket/log-pull/vendor-config',
+    method: 'get',
+  });
+}
+
+// 保存日志拉取商家清单与参数示例配置（保存时清洗：trim/剔空行/商家编号去重）
+export function saveTicketLogPullVendorConfig(data) {
+  return request({
+    url: '/ticket/log-pull/vendor-config',
+    method: 'put',
+    data,
+  });
+}
+
 // 下载门店配置导入模板
 export function downloadTicketLogPullStoreConfigTemplate() {
   return request({

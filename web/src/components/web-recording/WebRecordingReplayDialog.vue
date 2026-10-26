@@ -14,18 +14,11 @@
                 <el-input :model-value="recordingLabel" readonly />
             </el-form-item>
             <el-form-item label="执行 Agent">
-                <el-select
+                <AgentSelect
                     v-model="form.agentId"
-                    filterable
-                    style="width: 100%"
-                >
-                    <el-option
-                        v-for="item in agentOptions"
-                        :key="item.agentId"
-                        :label="`${item.agentName || item.agentCode} [${item.agentCode}]`"
-                        :value="item.agentId"
-                    />
-                </el-select>
+                    value-type="agentId"
+                    placeholder="请选择 Agent"
+                />
             </el-form-item>
             <el-form-item label="浏览器">
                 <el-select v-model="form.browserName" style="width: 100%">
@@ -83,6 +76,7 @@
 import { computed, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { replayWebRecording } from "@/api/hrm/web_case.js";
+import AgentSelect from "@/components/common/AgentSelect.vue";
 import { browserOptions } from "../../views/hrm/webcase/utils/shared.js";
 
 /**
@@ -93,14 +87,12 @@ import { browserOptions } from "../../views/hrm/webcase/utils/shared.js";
  *
  * @property {boolean} modelValue 弹窗显隐
  * @property {Object} recording 录制记录（列表行或详情）
- * @property {Array} agentOptions 执行 Agent 选项
  * @property {Array} webCredentialBindingOptions Web 凭证绑定选项
  * @emits replay-started 回放提交成功（payload 为接口返回 result）
  */
 const props = defineProps({
     modelValue: { type: Boolean, default: false },
     recording: { type: Object, default: null },
-    agentOptions: { type: Array, default: () => [] },
     webCredentialBindingOptions: { type: Array, default: () => [] },
 });
 

@@ -3,6 +3,7 @@
   import { getCurrentInstance } from 'vue';
   import { Document } from '@element-plus/icons-vue';
   import { addTicketComment, buildTicketAttachmentUrl, buildTicketCommentMediaUrl, getTicketAttachments, getTicketComments } from '@/api/ticket/ticket';
+  import CommentRichEditor from './CommentRichEditor.vue';
 
   const props = defineProps({
     ticketId: {
@@ -35,6 +36,19 @@
     content: '',
     isInternal: false,
   });
+
+  // === 评论编辑器（M3：Tiptap 行内图文，@人/图片为结构化节点，粘贴/拖拽由编辑器接管） ===
+  const editorRef = ref(null);
+  const editorState = ref({ isEmpty: true, uploadingCount: 0, textLength: 0, imageCount: 0 });
+
+  /**
+   * 编辑器状态回调：维护发布按钮禁用条件（空内容/图片上传中）。
+   * @param {object} state { isEmpty, uploadingCount, textLength, imageCount }。
+   * @returns {void}
+   */
+  function handleEditorState(state) {
+    editorState.value = state;
+  }
 
   /**
    * 判断评论是否来自一线回复字段（l1Response）。
@@ -156,6 +170,130 @@
     return urls;
   }
 
+  // === 评论穿插展示：结构化片段 → 占位符+媒体 → legacy 三级回退 ===
+  const COMMENT_MEDIA_PLACEHOLDERS = new Set(['[图片]', '[文件]', '[视频]', '[音频]']);
+
+  /**
+   * 提取评论的 @人元信息（按出现顺序去重）。
+   * 来源：新本地评论 attachments.segments / 入站评论 attachments.content_segments。
+   * @param {object} item 评论对象。
+   * @returns {Array<{name: string, openId: string}>} @人元信息。
+   */
+  function commentMentionMeta(item) {
+    const att = item?.attachments || {};
+    const meta = [];
+    const seen = new Set();
+    for (const source of [att.segments, att.contentSegments || att.content_segments]) {
+      if (!Array.isArray(source)) continue;
+      for (const seg of source) {
+        if (String(seg?.type || '') !== 'mention') continue;
+        const name = String(seg.name || '').trim();
+        if (!name || seen.has(name)) continue;
+        seen.add(name);
+        meta.push({ name, openId: String(seg.openId || '') });
+      }
+    }
+    return meta;
+  }
+
+  /**
+   * 把文本按 @姓名（长名优先）拆为 text/mention 节点（仅用于着色，不做身份解析）。
+   * @param {string} text 文本。
+   * @param {Array<{name: string}>} mentionMeta @人元信息。
+   * @returns {Array<{type: string, text: string, name?: string}>} 节点。
+   */
+  function splitTextByMentions(text, mentionMeta) {
+    const source = String(text || '');
+    if (!source || !mentionMeta.length) return source ? [{ type: 'text', text: source }] : [];
+    const names = mentionMeta.map((m) => m.name).sort((a, b) => b.length - a.length);
+    const nodes = [];
+    let buffer = '';
+    let rest = source;
+    while (rest) {
+      let hitIdx = -1;
+      let hitName = '';
+      for (const name of names) {
+        const idx = rest.indexOf(`@${name}`);
+        if (idx >= 0 && (hitIdx < 0 || idx < hitIdx)) {
+          hitIdx = idx;
+          hitName = name;
+        }
+      }
+      if (hitIdx < 0) {
+        buffer += rest;
+        break;
+      }
+      buffer += rest.slice(0, hitIdx);
+      if (buffer) {
+        nodes.push({ type: 'text', text: buffer });
+        buffer = '';
+      }
+      nodes.push({ type: 'mention', text: `@${hitName}` });
+      rest = rest.slice(hitIdx + hitName.length + 1);
+    }
+    if (buffer) nodes.push({ type: 'text', text: buffer });
+    return nodes;
+  }
+
+  /**
+   * 评论穿插展示节点（null = 走 legacy"文上图下"渲染）。
+   * 三级回退：
+   * 1) attachments.segments（新本地评论，text/mention/image 全量穿插）；
+   * 2) content 按 [图片]/[文件] 等占位符拆分 + media_content.post_media 按序嵌回
+   *    （入站群消息富文本评论、一期本地评论；占位符数与媒体数不一致则回退）；
+   * 3) 无媒体但有 @人元信息 → 纯文本着色；
+   * 4) null。
+   * @param {object} item 评论对象。
+   * @returns {Array|null} 节点数组 [{type:'text'|'mention'|'image'|'file', ...}]。
+   */
+  function commentDisplayNodes(item) {
+    const att = item?.attachments || {};
+    const mentionMeta = commentMentionMeta(item);
+    const nodes = [];
+    if (Array.isArray(att.segments) && att.segments.length) {
+      let imageIndex = 0;
+      for (const seg of att.segments) {
+        const type = String(seg?.type || '');
+        if (type === 'image') {
+          const key = String(seg.imageKey || seg.image_key || '').trim();
+          if (!key) continue;
+          nodes.push({ type: 'image', src: buildTicketCommentMediaUrl(item.id, imageIndex), isImage: true });
+          imageIndex += 1;
+        } else if (type === 'mention') {
+          nodes.push({ type: 'mention', text: String(seg.text || `@${seg.name || ''}`) });
+        } else if (String(seg?.text || '')) {
+          nodes.push(...splitTextByMentions(String(seg.text), mentionMeta));
+        }
+      }
+      return nodes.length ? nodes : null;
+    }
+    const mediaItems = commentMediaItems(item);
+    const content = String(item.content || '');
+    if (mediaItems.length && content) {
+      const parts = content.split(/(\[图片\]|\[文件\]|\[视频\]|\[音频\])/);
+      const placeholderCount = parts.filter((part) => COMMENT_MEDIA_PLACEHOLDERS.has(part)).length;
+      if (placeholderCount === mediaItems.length) {
+        let mediaIdx = 0;
+        for (const part of parts) {
+          if (COMMENT_MEDIA_PLACEHOLDERS.has(part)) {
+            const media = mediaItems[mediaIdx];
+            mediaIdx += 1;
+            if (media) {
+              nodes.push({ type: media.isImage ? 'image' : 'file', src: media.src, isImage: Boolean(media.isImage) });
+            }
+          } else if (part) {
+            nodes.push(...splitTextByMentions(part, mentionMeta));
+          }
+        }
+        return nodes.length ? nodes : null;
+      }
+    }
+    if (mentionMeta.length && content) {
+      return splitTextByMentions(content, mentionMeta);
+    }
+    return null;
+  }
+
   /**
    * 媒体下载链接显示名（文件类媒体无内置名称，按类型给默认文案）。
    * @param {object} item 评论对象。
@@ -237,20 +375,56 @@
   }
 
   /**
-   * 提交评论并刷新评论列表。
+   * 提交评论并刷新评论列表（M3：编辑器序列化为 content + 结构化附件）。
+   * 后端按 content 占位符与 mentions 位置感知构建 segments；图片上传未完成时拦截；
+   * 允许纯图评论；内部评论不支持图片（勾选时编辑器已移除图片，此处兜底拦截）。
    * @returns {void}
    */
   function submitComment() {
     if (commentSubmitting.value) return;
-    const content = String(commentForm.value.content || '').trim();
-    if (!content) {
-      proxy.$modal.msgWarning('请填写评论内容');
+    if (!editorRef.value) return;
+    const result = editorRef.value.serialize();
+    if (result.uploadingCount > 0) {
+      proxy.$modal.msgWarning('图片正在上传，请稍候');
       return;
     }
+    if (result.isEmpty) {
+      proxy.$modal.msgWarning('请填写评论内容或添加图片');
+      return;
+    }
+    if (result.textLength > 4000) {
+      proxy.$modal.msgWarning(`评论内容不能超过 4000 字（当前 ${result.textLength} 字）`);
+      return;
+    }
+    if (commentForm.value.isInternal && result.imageKeys.length) {
+      proxy.$modal.msgWarning('内部评论暂不支持图片');
+      return;
+    }
+    const payload = { ...commentForm.value, content: result.content };
+    // 编辑器 mention 节点即用户插入实体，按 name+openId 去重后提交（后端归一化再按正文出现过滤兜底）
+    const uniqueMentions = [];
+    const seenMention = new Set();
+    for (const m of result.mentions) {
+      const key = `${m.name}|${m.openId}`;
+      if (!seenMention.has(key)) {
+        seenMention.add(key);
+        uniqueMentions.push({ name: m.name, openId: m.openId });
+      }
+    }
+    if (result.imageKeys.length || uniqueMentions.length) {
+      payload.attachments = {};
+      if (result.imageKeys.length) {
+        payload.attachments.comment_images = result.imageKeys.map((key) => ({ image_key: key }));
+      }
+      if (uniqueMentions.length) {
+        payload.attachments.mentions = uniqueMentions;
+      }
+    }
     commentSubmitting.value = true;
-    addTicketComment(props.ticketId, { ...commentForm.value, content }).then(() => {
+    addTicketComment(props.ticketId, payload).then(() => {
       proxy.$modal.msgSuccess('评论成功');
       commentForm.value = { content: '', isInternal: false };
+      editorRef.value?.clear();
       return loadComments(true);
     }).then(() => {
       emit('changed');
@@ -259,13 +433,25 @@
     });
   }
 
+  // 勾选内部评论时移除编辑器内图片节点（内部评论语义为仅系统内可见，不支持图片）
+  watch(
+    () => commentForm.value.isInternal,
+    (isInternal) => {
+      if (isInternal && editorState.value.imageCount > 0) {
+        editorRef.value?.removeImages();
+        proxy.$modal.msgWarning('内部评论不支持图片，已移除已插入图片');
+      }
+    }
+  );
+
   watch(
     () => props.ticketId,
     () => {
-      commentLoaded.value = false;
-      commentList.value = [];
-      commentForm.value = { content: '', isInternal: false };
-      ticketAttachmentsLoaded.value = false;
+    commentLoaded.value = false;
+    commentList.value = [];
+    commentForm.value = { content: '', isInternal: false };
+    editorRef.value?.clear();
+    ticketAttachmentsLoaded.value = false;
       ticketAttachmentGroups.value = [];
       if (props.active) {
         loadComments(true);
@@ -288,7 +474,10 @@
 
 <template>
   <div class="comments-tab">
-    <section v-if="!readOnly" class="comment-composer">
+    <section
+      v-if="!readOnly"
+      class="comment-composer"
+    >
       <div class="composer-heading">
         <div>
           <div class="composer-title">发表评论</div>
@@ -296,18 +485,14 @@
         </div>
         <el-tag v-if="commentForm.isInternal" size="small" type="warning" effect="plain">内部可见</el-tag>
       </div>
-      <el-input
-        v-model="commentForm.content"
-        type="textarea"
-        :rows="3"
-        resize="none"
-        maxlength="4000"
-        show-word-limit
-        placeholder="输入沟通评论"
+      <!-- M3 行内图文编辑器：图片/@人 为结构化节点，粘贴截图/拖拽图片由编辑器接管 -->
+      <comment-rich-editor
+        ref="editorRef"
+        :internal="commentForm.isInternal"
         :disabled="commentSubmitting"
-        class="comment-input"
-        @keydown.ctrl.enter.prevent="submitComment"
-        @keydown.meta.enter.prevent="submitComment"
+        placeholder="输入沟通评论；输入 @ 可搜索群成员（姓名/拼音/邮箱）插入真实 @，支持粘贴截图与拖拽图片"
+        @state-change="handleEditorState"
+        @submit="submitComment"
       />
       <div class="comment-composer-footer">
         <el-checkbox v-model="commentForm.isInternal" :disabled="commentSubmitting">
@@ -318,7 +503,7 @@
           type="primary"
           icon="Promotion"
           :loading="commentSubmitting"
-          :disabled="commentSubmitting || !String(commentForm.content || '').trim()"
+          :disabled="commentSubmitting || editorState.isEmpty || editorState.uploadingCount > 0"
           @click="submitComment"
         >
           提交评论
@@ -370,8 +555,29 @@
             <el-tag v-if="isL1ResponseComment(item)" size="small" type="success" effect="plain">一线回复</el-tag>
             <span class="comment-time">{{ parseTime(item.createTime) }}</span>
           </div>
-          <div class="comment-content">{{ item.content || '-' }}</div>
-          <div v-if="commentMediaItems(item).length" class="comment-media">
+          <!-- 穿插展示：结构化片段/占位符+媒体可解析时按原文顺序行内穿插（@人着色、图片行内预览）；否则 legacy 文上图下 -->
+          <div v-if="commentDisplayNodes(item)" class="comment-content comment-content-rich">
+            <template v-for="(node, nodeIdx) in commentDisplayNodes(item)" :key="nodeIdx">
+              <span v-if="node.type === 'mention'" class="comment-mention">{{ node.text }}</span>
+              <el-image
+                v-else-if="node.type === 'image'"
+                class="comment-inline-image"
+                :src="node.src"
+                :preview-src-list="allPreviewImages()"
+                :initial-index="Math.max(allPreviewImages().indexOf(node.src), 0)"
+                preview-teleported
+                fit="cover"
+                alt="评论图片"
+              />
+              <a v-else-if="node.type === 'file'" class="comment-media-link" :href="node.src" :download="true">
+                <el-icon><Document /></el-icon>
+                查看群消息文件
+              </a>
+              <span v-else>{{ node.text }}</span>
+            </template>
+          </div>
+          <div v-else class="comment-content">{{ item.content || '-' }}</div>
+          <div v-if="!commentDisplayNodes(item) && commentMediaItems(item).length" class="comment-media">
             <template v-for="(media, mediaIdx) in commentMediaItems(item)" :key="media.src">
               <!-- 图片：内联缩略图 + 点击透明遮罩预览大图。
                    预览列表传全工单所有图片（allPreviewImages），可在预览层左右切换；
@@ -482,16 +688,6 @@
     margin-top: 4px;
   }
 
-  .comment-input {
-    margin-top: 10px;
-  }
-
-  .comment-input :deep(.el-textarea__inner) {
-    padding: 8px 10px;
-    border-color: #dcdfe6;
-    line-height: 1.6;
-  }
-
   .comment-composer-footer {
     justify-content: space-between;
     gap: 12px;
@@ -537,6 +733,29 @@
     word-break: break-word;
     background: #f8fafc;
     border-radius: 6px;
+  }
+
+  /* 穿插展示：行内图片与 @人着色 */
+  .comment-content-rich {
+    line-height: 1.8;
+  }
+
+  .comment-mention {
+    padding: 0 3px;
+    color: #409eff;
+    background: #f0f7ff;
+    border-radius: 3px;
+  }
+
+  .comment-inline-image {
+    display: block;
+    width: 200px;
+    max-width: 100%;
+    height: 140px;
+    margin: 4px 0;
+    border: 1px solid #e4e7ed;
+    border-radius: 6px;
+    cursor: zoom-in;
   }
 
   .comment-files {

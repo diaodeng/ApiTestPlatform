@@ -30,6 +30,7 @@ from modules.ticket.entity.vo.ticket_log_pull_vo import (
     TicketLogPullStoreConfigQueryModel,
     TicketLogPullStoreSyncConfigSaveModel,
     TicketLogPullStoreSyncPreviewModel,
+    TicketLogPullVendorConfigSaveModel,
     TicketLogSearchRequestModel,
     TicketLogSearchTimeRequestModel,
 )
@@ -77,6 +78,60 @@ async def save_ticket_log_pull_external_config(
         if result.is_success
         else ResponseUtil.failure(msg=result.message)
     )
+
+
+@ticketLogPullController.get(
+    "/log-pull/vendor-config",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:logpull:config"))],
+)
+async def get_ticket_log_pull_vendor_config(
+    request: Request,
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """
+    读取日志拉取商家清单与参数示例配置（「拉取配置」弹窗，管理口径原始数据）。
+    :param request: 请求对象
+    :param query_db: 异步数据库会话
+    :return: vendors（商家清单）与 parameterExamples（参数示例）两个键的清洗后配置
+    """
+    try:
+        result = await TicketLogPullService.get_vendor_config_services_async(query_db)
+        return ResponseUtil.success(data=result.model_dump(by_alias=True))
+    except Exception as e:
+        await query_db.rollback()
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketLogPullController.put(
+    "/log-pull/vendor-config",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:logpull:config"))],
+)
+@log_decorator(title="日志拉取配置", business_type=2)
+async def save_ticket_log_pull_vendor_config(
+    request: Request,
+    config: TicketLogPullVendorConfigSaveModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """
+    保存日志拉取商家清单与参数示例配置（按键 upsert 两个 sys_config 键，保存后即生效）。
+    保存时清洗：trim、剔除空行、商家编号去重。
+    :param request: 请求对象
+    :param config: 商家清单与参数示例
+    :param query_db: 异步数据库会话
+    :param current_user: 当前登录用户（审计字段）
+    :return: 清洗后回显的配置
+    """
+    try:
+        result = await TicketLogPullService.save_vendor_config_services_async(
+            query_db, config, user_name=current_user.user.user_name
+        )
+        return ResponseUtil.success(data=result.model_dump(by_alias=True), msg="拉取配置已保存")
+    except Exception as e:
+        await query_db.rollback()
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
 
 
 def _report_ticket_log_prepare_download_progress(

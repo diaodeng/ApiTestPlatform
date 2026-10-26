@@ -467,6 +467,8 @@ class ArtifactModel(TaskBaseModel):
     sha256: str = ""
     note: str = ""
     create_time: datetime | None = None
+    # 资源过期时间（Agent 侧 TTL 到期文件被清理）：来自资源表，供前端展示
+    expires_at: datetime | None = None
 
 
 class AgentStepScreenshotModel(TaskBaseModel):
@@ -491,6 +493,9 @@ class AgentStepScreenshotModel(TaskBaseModel):
     captured_at: datetime | None = None
     mask_applied: bool = False
     data: str | None = Field(default=None, min_length=4, max_length=8 * 1024 * 1024)
+    # Agent 侧资源过期时间（ISO8601，通常为 UTC）：agent_local 资源到期会被 Agent
+    # 自动清理删除，服务端据此写 expires_at 提前判定"已过期"，避免假 READY。
+    expires: datetime | None = None
 
     @model_validator(mode="after")
     def normalize_legacy_evidence(self):
@@ -625,3 +630,129 @@ class TaskCredentialMappingSaveModel(TaskBaseModel):
     """批量替换式保存任务的系统凭证映射。"""
 
     mappings: list[TaskCredentialMappingModel] = Field(default_factory=list, max_length=50)
+
+
+# ---------- 步骤片段 ----------
+
+
+class StepFragmentVariableSpecModel(TaskBaseModel):
+    """片段变量声明：默认值与说明；步骤内用 ${变量名} 引用。"""
+
+    default: str = Field(default="", max_length=2000)
+    remark: str = Field(default="", max_length=255)
+
+
+class StepFragmentCreateModel(TaskBaseModel):
+    """手工创建步骤片段请求。"""
+
+    fragment_name: str = Field(min_length=1, max_length=128)
+    category: str = Field(default="", max_length=64)
+    description: str = Field(default="", max_length=500)
+    mode: Literal["READ", "PREPARE_WRITE", "WRITE", "VERIFY"] = "READ"
+    steps: list[dict[str, Any]] = Field(min_length=1, max_length=200)
+    variables: dict[str, StepFragmentVariableSpecModel] = Field(default_factory=dict)
+    remark: str = Field(default="", max_length=500)
+
+    @field_validator("fragment_name", mode="before")
+    @classmethod
+    def validate_fragment_name(cls, value: str) -> str:
+        """片段名称去空白且不能为空。"""
+        normalized = str(value or "").strip()
+        if not normalized:
+            raise ValueError("片段名称不能为空")
+        return normalized
+
+
+class StepFragmentUpdateModel(TaskBaseModel):
+    """更新步骤片段请求；None 字段保持不变，steps/variables 变化会递增 revision。"""
+
+    fragment_name: str | None = Field(default=None, min_length=1, max_length=128)
+    category: str | None = Field(default=None, max_length=64)
+    description: str | None = Field(default=None, max_length=500)
+    mode: Literal["READ", "PREPARE_WRITE", "WRITE", "VERIFY"] | None = None
+    steps: list[dict[str, Any]] | None = None
+    variables: dict[str, StepFragmentVariableSpecModel] | None = None
+    status: Literal["ACTIVE", "DISABLED"] | None = None
+    remark: str | None = Field(default=None, max_length=500)
+
+
+class StepFragmentCreateFromVersionModel(TaskBaseModel):
+    """从版本沉淀片段请求：指定阶段（优先）或一组 stepIds 作为沉淀范围。"""
+
+    version_id: str = Field(min_length=1, max_length=32)
+    fragment_name: str = Field(min_length=1, max_length=128)
+    stage_key: str = Field(default="", max_length=128)
+    step_ids: list[str] = Field(default_factory=list, max_length=200)
+    category: str = Field(default="", max_length=64)
+    description: str = Field(default="", max_length=500)
+
+    @field_validator("version_id", "fragment_name", mode="before")
+    @classmethod
+    def validate_required_text(cls, value: str) -> str:
+        """必填文本去空白。"""
+        normalized = str(value or "").strip()
+        if not normalized:
+            raise ValueError("必填字段不能为空")
+        return normalized
+
+    @field_validator("step_ids")
+    @classmethod
+    def validate_step_ids(cls, value: list[str]) -> list[str]:
+        """stepIds 去空去重。"""
+        result: list[str] = []
+        for item in value or []:
+            step_id = str(item or "").strip()
+            if step_id and step_id not in result:
+                result.append(step_id)
+        return result
+
+
+class StepFragmentInsertRefModel(TaskBaseModel):
+    """把片段插入为草稿版本新阶段请求：片段步骤展开追加到版本末尾。"""
+
+    fragment_id: str = Field(min_length=1, max_length=32)
+    stage_key: str = Field(min_length=1, max_length=128)
+    stage_name: str = Field(default="", max_length=255)
+    variables_override: dict[str, str] = Field(
+        default_factory=dict, description="片段变量覆盖值；未覆盖的变量用片段默认值"
+    )
+
+    @field_validator("fragment_id", mode="before")
+    @classmethod
+    def validate_fragment_id(cls, value: str) -> str:
+        """片段 ID 必须是数字字符串。"""
+        normalized = str(value or "").strip()
+        if not normalized.isdigit():
+            raise ValueError("fragmentId 必须是数字字符串")
+        return normalized
+
+    @field_validator("stage_key", mode="before")
+    @classmethod
+    def validate_stage_key(cls, value: str) -> str:
+        """阶段标识去空白且不能为空。"""
+        normalized = str(value or "").strip()
+        if not normalized:
+            raise ValueError("stageKey 不能为空")
+        return normalized
+
+
+class StepFragmentRefreshRefModel(TaskBaseModel):
+    """刷新片段引用请求：把引用阶段步骤更新为片段当前内容。"""
+
+    variables_override: dict[str, str] | None = Field(
+        default=None, description="None 表示沿用阶段已有覆盖配置；传对象则以传入为准"
+    )
+
+
+class StepFragmentRefStateModel(TaskBaseModel):
+    """版本片段引用状态行：编辑器同步提示的数据源。"""
+
+    stage_key: str
+    stage_name: str
+    fragment_id: str
+    fragment_name: str = ""
+    stored_revision: int = 0
+    current_revision: int | None = None
+    fragment_status: str = "ACTIVE"
+    variables_override: dict[str, Any] = Field(default_factory=dict)
+    outdated: bool = False

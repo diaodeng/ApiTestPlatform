@@ -3,7 +3,7 @@
 import json
 from datetime import datetime
 
-from sqlalchemy import Select, delete, select, update
+from sqlalchemy import Select, delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.configuration_task.entity.do.task_do import (
@@ -168,6 +168,55 @@ class ConfigurationTaskRunDao:
             .order_by(ConfigurationTaskRun.create_time.desc())
         )
         return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    async def get_last_success_agent_by_binding(
+        cls, db: AsyncSession, binding_id: int | str
+    ) -> str:
+        """查询最近一次成功使用该凭证绑定的运行的 agent_code，供浏览器刷新做会话亲和。
+
+        运行的 run_params_json.credentialBindingId 记录了本次运行使用的绑定；
+        取最新一条 SUCCESS 运行的 agent_code，表示该 Agent 机器的网络出身
+        与凭证会话一致（rta-os 网关按客户端出身判定）。查不到返回空串。
+        JSON 匹配双形态兼容：项目统一紧凑序列化（`"key":"v"`，无空格），
+        兼容带空格形态防历史数据差异。
+        """
+        binding_text = str(binding_id)
+        markers = (
+            f'"credentialBindingId":"{binding_text}"',
+            f'"credentialBindingId": "{binding_text}"',
+        )
+        conditions = [ConfigurationTaskRun.run_params_json.like(f"%{m}%") for m in markers]
+        stmt = (
+            select(ConfigurationTaskRun.agent_code)
+            .where(
+                ConfigurationTaskRun.status == "SUCCESS",
+                or_(*conditions),
+            )
+            .order_by(ConfigurationTaskRun.create_time.desc())
+            .limit(1)
+        )
+        row = (await db.execute(stmt)).first()
+        return str(row[0]) if row and row[0] else ""
+
+    @classmethod
+    async def has_running_run_by_binding(cls, db: AsyncSession, binding_id: int | str) -> bool:
+        """查询该凭证绑定是否存在运行中的配置任务，供浏览器刷新做"凭证忙"跳过检查。"""
+        binding_text = str(binding_id)
+        markers = (
+            f'"credentialBindingId":"{binding_text}"',
+            f'"credentialBindingId": "{binding_text}"',
+        )
+        conditions = [ConfigurationTaskRun.run_params_json.like(f"%{m}%") for m in markers]
+        stmt = (
+            select(ConfigurationTaskRun.task_run_id)
+            .where(
+                ConfigurationTaskRun.status == "RUNNING",
+                or_(*conditions),
+            )
+            .limit(1)
+        )
+        return (await db.execute(stmt)).first() is not None
 
     @classmethod
     async def get_run(cls, db: AsyncSession, task_run_id: int) -> ConfigurationTaskRun | None:

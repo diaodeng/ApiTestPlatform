@@ -26,6 +26,10 @@ class AppSettings(BaseSettings):
     app_same_time_login: bool = True
     worker_num: int = 1
     app_origins: str = '[]'
+    # CORS 来源正则（可选）：匹配 allow_origins 枚举不便覆盖的动态端口来源，
+    # 如本地 H5 开发调试（npm dev 5173 / HBuilderX 运行到浏览器 8080 或随机端口）。
+    # 空串表示不启用；生产环境保持为空，仅枚举白名单。
+    app_origin_regex: str = ''
 
 
 class JwtSettings(BaseSettings):

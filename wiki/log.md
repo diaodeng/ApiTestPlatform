@@ -3,10 +3,51 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-10-20
+updated: 2026-10-25
 ---
 
 # 操作日志
+
+## [2026-10-25] FEAT | 工单评论 web 编辑器升级（M3：Tiptap 行内图文）
+- 范围：M1/M2 交付后启动 M3——web 编辑器替换 el-mention/图片条（App 编辑端维持选图模式），完成三里程碑路线全量交付。
+- 方案：新增 CommentRichEditor.vue（@tiptap/vue-3+starter-kit+extension-mention 2.27.3），仅保留段落/文本/撤销（禁用其余富标记）；图片为自定义行内原子节点（插入即传飞书、objectURL 预览、成功原位回填 imageKey/失败自动删除），粘贴截图与拖拽由 handlePaste/handleDrop 原生接管（仅"纯图无文本"剪贴板防误传）；@人为 mention 节点+自绘联想弹层（300ms 防抖接群成员搜索，↑↓/Enter/Escape 导航）。序列化按文档序导出 content（占位符/@"姓名"）+comment_images+mentions，提交契约与 M1 完全一致。
+- 后端配套：build_comment_segments 重写为位置感知（[图片] 占位原位消费 image_keys，多退少补）；_build_post_rows_from_segments 图片改当前行内插入（post 单行 text/at/img 混排）→群话题真行内图文；_build_bitable_comment_text 正文含占位符时原样保留。composer 发布禁用条件由编辑器状态驱动。
+- 教训：编辑器图片预览用 objectURL 时不可在成功回调立即 revoke（节点仍在展示），须随节点删除/清空统一回收；ProseMirror 文档序列化按段落 forEach 遍历而非 descendants 递归，段落边界即换行语义；starter-kit 需显式禁用硬换行（hardBreak）否则 Shift+Enter 产生 <br> 破坏换行约定；**组件模板不得引用父组件态**——模板里误写父组件的 editorState.imageCount（组件内为本地 imageCount）导致渲染即抛错、整个评论 Tab 渲染失败（表现为"无法输入"），控制台报错栈是定位这类问题的第一入口；图片展示形态三端（编辑器/列表/飞书回帖）应一次性对齐"块级独立成行"，行内混排与用户预期的换行不符。
+- 实测修复：web 无法输入（模板引用错态渲染崩溃）+ 图文一行改块级换行 + 登录按钮 info 灰改 primary 蓝；pytest 71 passed、build:prod 通过；人工冒烟清单见更新记录。
+- 文档：设计 `features/ticket-comment-interleave-mention.md`（M3 状态更新）；用户说明 `ticket-attachment-comments.md` 三点六/三点七；更新记录 `2026-10-25-ticket-comment-editor-m3.md`。
+
+## [2026-10-25] FEAT | 工单评论 @人结构化与图文穿插展示（M1+M2，M3 待启动）
+- 动机：出站 @人靠"开放世界正则提取+模糊查询+前缀容错"猜测（"@zhang test 一下"因英文空格并名候选漏 @）；入站富文本评论的图文顺序信息（正文占位符+post_media）在展示层被丢弃；入站 segments 把占位符替换成姓名后文本反查，同名误绑/假 @ 误切。
+- 方案：三里程碑路线（wiki/features/ticket-comment-interleave-mention.md），M1+M2 本次交付，M3（web Tiptap 编辑器，App 编辑端维持选图模式）待启动。统一契约 attachments.segments（text/mention/image 有序，mention 含选定 openId），展示层三级回退（segments → 占位符+post_media 现场拆分 → legacy）。
+- M1：web el-mention/App @弹窗选中即捕获 openId 随提交（mentions 按正文出现过滤）；新增 TicketCommentSegmentService 封闭集合长名优先切分+图片追加尾部 image 片段；出站有 segments 直接用 openId 构建 at（跳过猜测链路），post 回帖 _build_post_rows_from_segments 按原文顺序穿插（图片独立成行/换行拆行/相邻文本合并）；入站 text 消息 segments 改按飞书占位符位置精确切分（同名各归其位），post 无占位符回退姓名反查。
+- M2：web commentDisplayNodes 行内穿插（@着色/图片行内预览/文件行内链接）；App commentBlocks 块级交替（文本块 selectable 内嵌着色 text、图片块独立预览、文件块链接）——拍板不用 rich-text 以保留长按复制。旧数据全部 legacy 回退零迁移。
+- 教训：封闭集合（提交时选定的人）切分是消除开放世界正则歧义的关键——正则规则再精细也敌不过"文本里 @姓名 长得一样"；uni-app 嵌套 text 可实现块内着色且保留 selectable，无需 rich-text。
+- 验证：ruff 改动文件全过；pytest 新增 test_ticket_comment_segment.py + 一期回归共 67 passed；web build:prod / app build:h5 通过。
+- 文档：设计 `features/ticket-comment-interleave-mention.md`（含 M3 路线）；用户说明 `web/public/docs/ticket/ticket-attachment-comments.md`「三点七」、`mobile_app.md`「评论 @ 人」；更新记录 `2026-10-25-ticket-comment-mention-segments.md`。
+
+## [2026-10-25] FEAT | 工单评论发图片二期（App 端选图发布）
+- 范围决策：二期两项候选（移动端发图 / Web 行内图文编辑器）中本次只做移动端发图；Web 行内编辑器维持独立决策项（需重建 @联想 + 展示片段穿插，另行排期）。后端零改动，接口与契约一期已就绪。
+- 方案：request.js 新增 uploadFile 统一上传封装（uni.uploadFile，与 request 同语义：Bearer token、401 清凭证跳设置面板、服务纪元快照防跨服务提示泄漏、res.data 字符串 parse）；api/ticket.js 新增 uploadTicketCommentImage；detail.vue 评论弹层加图片条（chooseImage 选图即传、缩略预览/移除/续加 ≤9 张、纯图评论放行、内部评论勾选隐藏并清空——内联取反改 toggleCommentInternal 挂清空逻辑、提交按钮按"无文本且无图/上传中"禁用）；展示区零改动（commentMediaItems 本就解析 post_media）。
+- 教训：uni.uploadFile 的 res.data 是 JSON 字符串必须 parse；移动端 tempPath 由系统回收，web 端 objectURL revoke 模式不适用；**Vue 3 响应式陷阱**——push 进响应式数组前捕获的普通对象引用，之后直接改字段会绕过代理不触发更新（实测表现为"最后一张图一直上传中、计算属性缓存旧值致发送按钮禁用，再新增一张才恢复"），此类条目必须 `reactive()` 包裹后再 push；同陷阱还让 `img !== item`（代理 vs 原始对象）身份比较恒 false，失败移除逻辑静默失效。上传中图片已支持预览与删除（App 遮罩挂点击/删除常显，web 遮罩 pointer-events:none）。
+- 实测修复：App 最后一张图状态不翻转 + 发送按钮不可用，根因与修复见上；两端构建通过。
+- 验证：npm run build:h5 通过；后端无改动无需重跑 pytest；真机冒烟清单见更新记录。
+- 文档：设计 `features/ticket-comment-image.md` 增二期章节；用户说明 `web/public/docs/mobile_app.md`「评论发图片」；更新记录 `2026-10-25-ticket-comment-image.md` 追加二期小节。
+
+## [2026-10-25] FEAT | 工单评论支持发图片（飞书存储，一期）
+- 需求：评论支持发图、图随评论同步飞书、本地不落文件只存飞书内容键；产品决策一期内部评论不支持图片。
+- 前置实测：dev 应用 `im/v1/images` 上传通过（无需补权限）；image_key 上传即得且可 `GET /im/v1/images/{image_key}` 直连下载（应用自传图无需 message_id）；reply 接口同步返回 message_id（既有文本回帖已依赖）。
+- 方案：评论输入框保留 el-mention（@联想零变化）加图片条（选择/粘贴/拖拽，粘贴仅采"纯图无文本"剪贴板防误传），选图即传飞书换 image_key，允许纯图评论；发布归一化派生 `media_content`（JSON 字符串 post_media，与入站 post 评论同构，前后端渲染/媒体接口零改动兼容），不回写 reply message_id（保留出站线程"外发后不写库"不变量）；本地查看走媒体接口新增的直连下载分支（30 分钟缓存键 `direct|{key}`）；出站带图评论在工单群话题回单条 post 富文本（@占位复用既有替换产物拆 text/at 元素，每图一行 img），纯文本路径逐行未动；bitable stepReason 追加 `[图片]`/`[图片]xN` 占位。
+- 教训：静态路由必须声明在 `/{ticket_id:int}` 参数路由之前（与桌面用例详情路由同坑）；post 消息不支持文本内 `<at>` 标签写法，必须拆元素，以既有替换产物为唯一匹配源可避免双套语义漂移。
+- 验证：ruff 改动文件全过；pytest 新增 test_ticket_comment_image.py 24 例 + 既有评论同步回归共 51 passed；dev 飞书实测上传/直连下载均 200；前端生产构建见更新记录。
+- 文档：设计 `features/ticket-comment-image.md`；用户说明 `web/public/docs/ticket/ticket-attachment-comments.md`「三点六、评论发图片」；更新记录 `2026-10-25-ticket-comment-image.md`。
+
+## [2026-10-24] FEAT | 菜单图标全量迁移 Element Plus（双轨渲染，修复 9 个菜单图标空白）
+- 根因：侧边栏只认本地 86 个雪碧图图标，perms.py 里 9 个菜单配了 Element Plus 命名风格的图标名（cpu/document/setting/settings/calendar/terminal/document-copy）导致引用落空空白。
+- 方案：SvgIcon 双轨渲染（`el-icon-` 前缀走 EP 图标组件、其余维持雪碧图），新增 SvgIcon/elementIcons.js 映射模块；IconSelect 改双 Tab（EP 全集默认 + 本地兼容）；73 个 M/C 菜单 icon 全量替换为合法 `el-icon-*` 名，重启由权限同步自动落库。TopNav/菜单管理前缀预览共用 SvgIcon 自动生效。
+- 第二轮：全库排查页面固定图标，14 个文件统一切 EP（顶栏 Navbar/Screenfull/SizeSelect/HeaderSearch、Hamburger 内联 SVG 改 Fold/Expand、登录/注册/2FA/个人中心输入框与资料卡、qtr-docs），顺带修复 2 处死代码写法（prefix-icon 字符串传参、遗留 i 标签）；RuoYi/Git、RuoYi/Doc 为无引用死组件未动。迁移后静态雪碧图引用仅剩 IconSelect 本地兼容 Tab 与菜单动态值兜底。
+- 教训：ast 的 col_offset 是 UTF-8 字节偏移而非字符偏移，含中文的一行式调用按字符偏移做文本手术会损坏字面量（3 文件曾损坏已还原重做），AST 批量替换必须在字节流上进行。
+- 验证：8 个 perms.py 语法通过、diff 73 增 73 删、注册表 73 菜单图标 0 非法、ruff 零新增、vite build 生产构建两轮均通过。
+- 文档：设计 `features/menu-icon-element-plus.md`；用户说明 `web/public/docs/menu-icon.md`；更新记录 `2026-10-24-menu-icon-element-plus.md`。
 
 ## [2026-10-20] FIX | 查看密钥 AsyncSession.query 崩溃修复 + 全服务同族隐患 AST 扫描（11 处已修）
 
@@ -3340,3 +3381,81 @@ updated: 2026-10-20
 - 创建的双向链接：0 对
 - 变更传播链：`server/modules/ticket/entity/vo/ticket_log_pull_vo.py` / `server/modules/ticket/service/ticket_log_pull_service.py` / `web/src/views/ticket/index.vue` -> 工单域知识页
 - 总共涉及页面：1
+
+## [2026-10-08] FIX | App 运行日志串服泄漏 + 评论 @ 人弹窗化 + H5 开发跨域
+
+- 问题一（运行日志串服）：内存环形缓冲全局共享不分服务，`readLoggerText` 在当前服务日志文件不存在/读取超时时降级返回全文——新加服务尚无日志文件时必然读到上一服务遗留的日志行。修复：内存行带归属（{file, line}，resolveLogFileName 纯逻辑化 H5 也可用），降级路径按当前服务过滤（readMemoryLinesOf），getLoggerStats 内存条数同口径；清空语义不变（全删）。注意：两个服务条目指向同一后端的不同地址时日志内容本就相同，属数据一致非串服。
+- 问题二（@ 人残留+交互）：旧 pickMention 只删 `@` 单字符，`@` 与光标间搜索词残留（`@熊杰 xj`）。按用户要求弹窗化：输入 `@` 唤起独立弹窗（顶部搜索框+候选列表），搜索只在弹窗内进行，选中把 {@下标, 触发时光标} 整段替换为 `@姓名 ` 并关闭；取消后同位置 `@` 不再自动唤起（防输邮箱场景反复打扰），删除重输或重开评论弹层复位。
+- 问题三（H5 跨域）：.env.dev 的 APP_ORIGINS 白名单不含任何 localhost 来源（wiki 记载的 5173 已不在），HBuilderX 运行 H5 端口不固定（8080/随机）无法枚举。修复：AppSettings 新增 app_origin_regex（默认空），CORS 中间件非空时传 allow_origin_regex；.env.dev 配 `^https?://(localhost|127\.0\.0\.1)(:\d+)?$` 并补回 5173 白名单；生产不配置仅走枚举。
+- 验证：CORS 配置注入 + TestClient 预检端到端（localhost 任意端口 200 放行、外部来源 400 拒绝）；ruff 改动文件 6 错误经 stash 基线对比确认为存量 B019 零新增；app build:h5 通过。真机回归待做（日志串服复现、@ 弹窗软键盘层级、HBuilderX H5 登录）。
+- 文档：用户说明 web/public/docs/mobile_app.md（评论 @ 人/运行日志服务隔离 + FAQ 两条）、更新记录 web/public/docs/updates/2026-10-08-app-log-scope-mention-popup-cors.md。
+
+## [2026-10-24] FIX+FEATURE | App 日志清空"复活"根治 + 全局系统配置可视化（动态 CORS 热生效）
+
+- 问题一（清空慢+复活）：clearLogger 先 flushLogger 等待在途落盘链（plus.io 回调丢失时卡满 5 秒单次 IO 超时）；等待超时后批次仍在后台且写入实际可能成功，把清空前旧日志写回文件（"清空了还能看到 2026-10-14 旧日志"的根因）。修复：引入清空代数 clearGeneration（doFlush 写入前后核对，批次中清空即丢弃剩余/补删刚写文件）、clearLogger 不再等待（代数自增作废在途批次+重置链）、删除失败重试一次并返回 {removed, failed}；页面清空按钮 loading/置灰，完成后自动 loadLogs 校验。
+- 问题二（系统配置可视化）：新增「系统管理-系统配置」（system:globalConfig:list/edit，菜单经 perms.py 代码注册零 SQL；sys.global.* 种子键 ensure_param_config_rows 启动幂等补齐，未配置回退 env）。首批：跨域白名单/来源正则、验证码、注册、同时登录、IP 归属地。跨域重写为 DynamicCorsMiddleware（Redis 优先 > env 快照；进程内 30s 缓存；预检 204/拒绝 400 回显 Allow-Headers；Redis 故障/非法正则回退 env；行为对齐 CORSMiddleware）；同时登录三处读取点（login_controller/login_service.get_current_user 热路径/verify_2fa_controller）与 log_annotation IP 归属地改动态读取。
+- 验证：动态 CORS 九场景端到端（TestClient+模拟 Redis）全符合预期；GlobalConfigService 纯逻辑（布尔解析/来源与正则校验/camelCase 契约/缓存优先回退）；ruff 零新增（存量 6 个 stash 基线确认，server.py I001 已 fix）；import server 通过；app build:h5 通过；web build:prod 被存量问题阻塞（unidata 引用未安装的 sql-formatter，建议补 package.json），新增 web 文件 node --check 语法通过。
+- 风险：跨域 30s 收敛窗口多 worker 短暂不一致；同时登录切换期间部分端需重登；清空防复活未真机回归。
+- 文档：用户说明 web/public/docs/global_config.md（新增）、home.md 导航、mobile_app.md（清空交互）；更新记录 web/public/docs/updates/2026-10-24-app-log-clear-global-config.md。
+
+## [2026-10-24] FIX | App 运行日志存储底座重写（plus.io 文件 → uni storage 键值存储）
+
+- 真机复测仍复现：清空卡 5 秒、旧日志清理不掉、其他服务历史数据可见且混在一起。根因定位为存储底座：plus.io 文件 API 在真机三类系统性缺陷（回调丢失→卡满 5 秒超时；写入句柄锁死→remove 持续占用失败；remove 不可靠+失败静默→文件残留照常读取），前两轮（清空代数/删除重试/内存归属过滤）只解决竞态与归属，底座不稳无法根治；另有"按服务名分文件"的重名混写盲区。
+- 方案（用户确认：清空全部 + 保留历史服务回看）：存储层重写为 uni 键值存储（同步原子）——applog_data_<scopeId>（服务日志文本，20 万字符上限环形减半）+ applog_meta_<scopeId>（name/host/updatedAt 供切换下拉）；服务隔离改按地址哈希 scopeIdOf（与 storage.js 作用域同算法，已导出），修正重名混写；删除全部 plus.io 异步设施（超时包装/落盘链/清空代数），flush/读取/清空全同步——清空毫秒级必成功、读取永不挂起；行归属快照（scopeId/name/host）保证切服后旧批次写对归属；旧 _doc/logs/ 目录启动一次性 removeRecursively 迁移清理；H5 端顺带获得真实落盘。
+- 页面：app-log.vue 文件切换改服务切换（服务名（域名）标签）、统计改字符占用、清空语义=全部服务（确认弹窗明确）、loading/置灰与完成自动刷新保留。
+- 验证：build:h5 通过；旧标识符残留 grep 自查为零（plus.io 仅存于迁移函数/注释）；循环依赖自查无环（logger→storage→server-event）；语义走查确认清空/隔离/归属路径。真机回归项：清空毫秒级、清后列表即空、服务重名隔离、H5 落盘。
+- 文档：web/public/docs/mobile_app.md（运行日志章节）、updates/2026-10-24-app-log-clear-global-config.md（追加二）已同步。
+
+## [2026-10-24] FIX+FEATURE | 系统配置页回显空白修复 + B 类 5 键迁入（注册默认值/黑名单/初始密码）
+
+- 回显空白根因：ResponseUtil.success(model_content=...) 把 Pydantic 字段平铺到响应顶层（无 data 包裹），web 拦截器 Promise.resolve(res.data)、页面读 res.data.xxx 恒 null。修复：GET 改 success(data=result.model_dump(by_alias=True))。教训：本项目 ResponseUtil 的 model_content 语义是"顶层平铺"，结构化数据要用 data 传。
+- B 类 5 键迁入系统配置页（用户确认）：registerDefaultDeptId/RoleIds/PostIds、sys.login.blackIPList、sys.user.initPassword 加入 GlobalConfigKey/Model/GET 组装/保存 upsert/启动种子（此前仅在 apitest.sql 全量初始化落库，dev 运行库不补齐——"dev 库配置不全"的实例）；页面新增「注册与账号初始化」分组。读取方（注册流程/黑名单校验）本就走 Redis 缓存，保存后热生效。
+- 盘点发现：blackIPList 代码实际为逗号分隔精确匹配（SQL 备注的";分隔、*通配/网段"未实现，页面说明按实际口径）；sys.user.initPassword 后端无消费方（用户管理新增页 initPassword ref 恒 undefined，历史断链），配置值待接回后生效。
+- 验证：model_dump(by_alias) 序列化与回显实测（全新库回退种子口径/已保存值回显正确）；ruff 通过；import server 通过；前端语法与模板引用一致性通过。
+- 文档：web/public/docs/global_config.md（新增 5 项说明 + 注意事项 + 更新记录）、updates 同文件追加、wiki log 同步。
+
+## [2026-10-24] FEATURE | 桌面设置入口（存储+比对双 Tab）与统计时间口径可视化
+
+- 背景：hrm.desktop.compare.default（12 字段比对管线 JSON）只能参数页手编，记不住字段用途；ticket.statistics.time.config（统计默认时间口径）只有 GET 读取无保存入口。用户确认两键就近可视化：比对默认进桌面用例页、统计口径进统计页，均不进系统配置页、不建独立测试配置页。
+- 桌面：storage-config 与新 compare-config（GET/PUT，service get/save_compare_config_services 对齐 storage 模式）统一新权限 hrm:desktopCase:config（独立于用例编辑），工具栏「截图存储」升级「桌面设置」弹窗双 Tab（截图存储原内容 + 比对配置 12 字段表单带 tooltip 与三层覆盖说明）；perms.py 注册。
+- 统计：PUT /ticket/statistics/time-config（新权限 ticket:statistics:timeConfig，TicketStatisticsTimeConfigModel 接口校验 + TicketStatisticsTimeUtil.save_config normalize 兜底 upsert，DAO 直查库保存即生效），统计页「时间口径」弹窗（模式联动 + 保存后重拉口径刷新统计）。
+- 验证：权限注册自检、camelCase 序列化、模型校验拦截与 normalize 兜底实测；ruff 零新增（stash 基线对比，注意行号偏移导致 comm 误报需按行内容复核）；import server 通过；前端 4 文件语法检查通过。
+- 遗留：动态键治理（browser.session/runtime.profile 迁独立表+过期）另行排期；桌面用例模块整体文档缺失。
+- 文档：web/public/docs/desktop_case_settings.md（新增）、ticket_statistics.md 3.2 节、home.md 导航、updates 同文件追加。
+
+## [2026-10-24] FEATURE | App 登录失效/退出统一落服务选择页（不再被困登录页）
+
+- 问题：401 兜底 reLaunch 登录页清空页面栈 → 登录页栈深 1、返回按钮不显示、物理返回键退应用，用户被强制登录失效的服务。用户期望回到服务选择页（最基础页面）切换其他服务。
+- 方案（用户确认：401 清条目快照 + 冷启动落设置面板）：统一"服务选择是最基础页面"模型——① request.js redirectToLogin：clearAuth 后新增 markServerLoggedOut（清当前服务条目凭证快照，设置面板即时显示"未登录"，失效 token 不残留误导切换），reLaunch 落 /pages/index/index?panel=settings，toast 改"可重新登录或切换服务"；② App.vue onLaunch 未登录落设置面板；③ mine.vue 退出登录同落点+快照清理；④ index.vue：onLoad 解析 ?panel=（HOME_PANELS 白名单校验，bootstrap 时优先于云端默认页面）、未登录锁定——菜单收敛仅"设置"+激活面板锁定 settings+不做 bootstrap（默认页面逻辑未登录会 401 循环），登录成功 reLaunch 页面重建走正常初始化；⑤ verify-2fa 取消无 token 分支 reLaunch 登录页（重建栈深 1 死胡同）改 navigateBack。
+- 既有能力零改动复用：panel-settings 条目"未登录"文案兜底、切换实测/未登录询问去登录/可取消链路、登录页返回按钮与"取消恢复原服务"（登录页现在只从设置面板 navigateTo 进入，栈深>1 天然可返回）。
+- 验证：build:h5 通过；grep 终检三处落点全部 ROUTE_HOME_PANEL_SETTINGS；未登录锁定分支不做 bootstrap 防 401 循环；真机回归项：401 后面板显示未登录/切服务免登录/2FA 取消返回链/冷启动落面板。
+- 文档：web/public/docs/mobile_app.md（登录失效/切换账号/退出登录/版本范围）、updates/2026-10-24-app-session-expired-to-settings.md。
+
+## [2026-10-24] FIX | 未登录锁定设置面板服务列表空白的时序 bug（上一条 FEATURE 的当日复测修复）
+
+- 现象：初始进入是"没有服务的服务切换页"，点菜单再选设置后原有多服务才出现；登录页返回后也可能空白。用户怀疑新增了空页面——实为同一 panel-settings 实例，数据初始化被跳过。
+- 根因：设置面板无 onMounted 自加载（serverList 初始空数组，完全依赖宿主激活时调 reload）；未登录锁定分支先赋值 activePanel='settings' 再调 switchPanel('settings')，后者因目标 key 已是当前面板走早退分支（跳过 await nextTick）；而 onShow 早于页面首次渲染——面板未挂载、ref 为 null，reload 被跳过 → 列表空白。点菜单再选设置时面板已挂载，同一早退分支的 reload 才真正执行。
+- 修复：锁定分支不调 switchPanel，改为 nextTick 后显式 notifyPanelShow('settings')（reload 纯读本地存储幂等）+ 延迟 80ms 二次兜底个别端渲染批次更晚。build:h5 通过。
+- 教训：宿主"先赋值 activePanel 再 switchPanel 同 key"是早退陷阱——早退分支隐含"面板已挂载"假设，onShow（早于首次渲染）场景不成立；必须发生的面板数据初始化应显式等渲染完成后再调用，不依赖 switchPanel 分支语义。
+
+## [2026-10-24] FIX | 未登录锁定态两处交互缺陷（菜单残留/失效服务点击无反应）
+
+- 问题1：锁定态下在设置面板免登录切换到其他服务（凭证有效）→ onServerSwitched 未重建菜单 → 左上角只剩"设置"。修复：onServerSwitched 开头补 buildVisiblePanels()（登录成功路径走 reLaunch 重建+onShow 重建故不受影响，仅面板内免登录切换路径漏）。
+- 问题2：handleSwitch 首行"点击当前服务直接 return"——401 后当前服务快照已清（显示未登录）但仍是激活服务，点击无任何反应。修复：当前服务+无凭证也弹"去登录"询问（取消留面板）；当前服务+有凭证仍直接返回。
+- 连带：锁定态点无凭证服务取消后 restoreServer emit switched → 宿主切工单面板 → 未登录 401 又被踢回设置面板绕圈。修复：恢复目标无有效凭证时只 refreshList 不通知宿主。
+- 教训：加"状态锁定"分支时要遍历该状态下所有可达交互路径（切换成功/取消/点击当前项），确认每条路径出口状态（菜单/面板/会话）自洽。
+- 验证：build:h5 通过。文档：updates/2026-10-24-app-session-expired-to-settings.md 修复记录二。
+
+## [2026-10-24] FIX+FEATURE | App 头部头像响应式化与图片头像支持
+
+- 问号根因：page-header 的 avatarChar 是无响应式依赖的 computed（内部读 uni storage），挂载时求值一次永久缓存；宿主单容器化后 page-header 常驻（登录/切服不重建），用户信息变化不触发重算——冷启动未登录是新增常态，历史问题显性化。
+- 修复+增强：用户名/头像改 props 传入（page-header 移除 storage 依赖），宿主 index.vue 维护 userDisplay 并在 onShow 两分支 + onServerSwitched 刷新；支持图片头像（/getInfo user.avatar 为 /profile 静态相对路径，FastAPI StaticFiles 匿名可访问，拼当前服务基址；<image> aspectFill 圆形，@error 回退首字符，URL 变化重置失败标记）；header-right 加 padding-right: 20rpx 不贴右缘。
+- 验证：build:h5 通过；grep 自查 props/宿主传参匹配、无 storage 残留。真机回归：登录后首字符/头像、切服头像跟随、头像 404 回退。
+- 文档：updates/2026-10-24-app-header-user-avatar.md。
+
+## [2026-10-25] FEATURE | 日志拉取商家清单与参数示例可视化（ticket.logPull.vendors / parameterExamples）
+
+- 背景：两键（发起拉取的商家下拉来源 / 参数示例选择器数据源）只有启动种子与 options 读取，无保存入口；用户确认入口放日志拉取记录页。
+- 实现：GET/PUT /ticket/log-pull/vendor-config（一次读/存两键，复用 ticket:logpull:config 权限零新增；TicketLogPullVendorConfigSaveModel 契约；service get/save_vendor_config_services_async 复用 options normalize 清洗；DAO save_config_row_async upsert；直查库保存即生效）；logPullRecord 页「拉取配置」弹窗双块行式编辑，保存后回显清洗结果并刷新 options。
+- 验证：模型序列化/清洗逻辑（去重剔空）实测；ruff 改动文件清零；前端语法通过。
+- 文档：web/public/docs/ticket_log_pull.md 配置项章节、updates 同文件追加。

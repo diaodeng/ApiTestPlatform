@@ -28,6 +28,11 @@ PERM_DEFS: tuple[PermDef, ...] = (
     PermDef("configuration_task:resource:sftp", "配置任务SFTP资源上传"),
     PermDef("configuration_task:resource:download", "配置任务资源下载"),
     PermDef("configuration_task:resource:delete", "配置任务资源删除"),
+    PermDef("configuration_task:fragment:list", "步骤片段列表"),
+    PermDef("configuration_task:fragment:query", "步骤片段详情"),
+    PermDef("configuration_task:fragment:add", "步骤片段新增"),
+    PermDef("configuration_task:fragment:edit", "步骤片段编辑"),
+    PermDef("configuration_task:fragment:delete", "步骤片段删除"),
 )
 
 
@@ -68,7 +73,7 @@ MENU_DEFS: tuple[MenuConfig, ...] = (
         "M",
         None,
         path="configtask",
-        icon="shopping",
+        icon="el-icon-shop",
         order=30,
         remark="门店配置任务目录（生产配置类数据独立存放）",
     ),
@@ -80,7 +85,7 @@ MENU_DEFS: tuple[MenuConfig, ...] = (
         perm="configuration_task:task:list",
         path="configuration-task",
         component="hrm/configuration-task/index",
-        icon="build",
+        icon="el-icon-set-up",
         order=1,
         remark="门店配置任务管理：任务/版本/运行/审批/报告",
     ),
@@ -92,9 +97,21 @@ MENU_DEFS: tuple[MenuConfig, ...] = (
         perm="configuration_task:resource:list",
         path="configuration-task-resource",
         component="hrm/configuration-task/resource/index",
-        icon="upload",
+        icon="el-icon-folder-opened",
         order=2,
         remark="手动维护上传到 Agent 的文件资源，按 Agent 区分存储与使用",
+    ),
+    _menu(
+        "configtask.fragment.page",
+        "步骤片段",
+        "C",
+        "configtask.root",
+        perm="configuration_task:fragment:list",
+        path="configuration-task-fragment",
+        component="hrm/configuration-task/fragment/index",
+        icon="el-icon-document-copy",
+        order=3,
+        remark="跨任务复用的阶段级步骤模板：沉淀、引用、同步与解除引用",
     ),
     # 任务管理按钮权限
     _menu("configtask.task.query", "任务详情", "F", "configtask.task",
@@ -137,6 +154,15 @@ MENU_DEFS: tuple[MenuConfig, ...] = (
           perm="configuration_task:artifact:download", order=18),
     _menu("configtask.report.generate", "报告归档", "F", "configtask.task",
           perm="configuration_task:report:generate", order=19),
+    # 步骤片段按钮权限
+    _menu("configtask.fragment.query", "片段详情", "F", "configtask.fragment.page",
+          perm="configuration_task:fragment:query", order=1),
+    _menu("configtask.fragment.add", "片段新增", "F", "configtask.fragment.page",
+          perm="configuration_task:fragment:add", order=2),
+    _menu("configtask.fragment.edit", "片段编辑", "F", "configtask.fragment.page",
+          perm="configuration_task:fragment:edit", order=3),
+    _menu("configtask.fragment.delete", "片段删除", "F", "configtask.fragment.page",
+          perm="configuration_task:fragment:delete", order=4),
 )
 
 

@@ -10,6 +10,7 @@ from modules.credential.entity.vo.credential_vo import (
     CredentialBindingSaveModel,
     CredentialOptionModel,
 )
+from utils.page_util import PageResponseModel
 
 
 class CredentialBindingService:
@@ -17,9 +18,28 @@ class CredentialBindingService:
 
     @classmethod
     async def list_bindings(cls, db: AsyncSession, business_type: str | None = None) -> list[CredentialBindingModel]:
-        """获取绑定清单及其对应凭证的非敏感摘要。"""
+        """获取绑定清单及其对应凭证的非敏感摘要（全量，兼容旧签名）。"""
         rows = await CredentialDao.list_bindings(db, business_type)
         return [await cls.to_model(db, row) for row in rows]
+
+    @classmethod
+    async def page_bindings(cls, db: AsyncSession, query):
+        """绑定列表分页查询：返回 PageResponseModel（rows/total 响应顶层平铺）。
+
+        实现过程：
+        1. DAO 按筛选条件分页取当页 ORM 实体与总数；
+        2. 逐行 to_model 组装响应（含凭证名称/类型摘要查询）；
+        3. 组装 PageResponseModel，rows 为模型 camelCase dump。
+        """
+        rows, total = await CredentialDao.page_bindings(db, query)
+        models = [await cls.to_model(db, row) for row in rows]
+        return PageResponseModel(
+            rows=[model.model_dump(by_alias=True) for model in models],
+            page_num=max(int(query.page_num), 1),
+            page_size=int(query.page_size),
+            total=total,
+            has_next=int(query.page_num) * int(query.page_size) < total,
+        )
 
     @classmethod
     async def list_options(cls, db: AsyncSession, business_type: str) -> list[CredentialOptionModel]:

@@ -10,8 +10,8 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, ORJSONResponse, UJSONResponse
 from user_agents import parse
 
-from config.env import AppConfig
 from module_admin.entity.vo.log_vo import LogininforModel, OperLogModel
+from module_admin.service.global_config_service import GlobalConfigService
 from module_admin.service.log_service import LoginLogService, OperationLogService
 from module_admin.service.login_service import LoginService
 
@@ -81,7 +81,8 @@ def log_decorator(title: str, business_type: int, log_type: str | None = "operat
             elif request.client:
                 oper_ip = request.client.host
             oper_location = "内网IP"
-            if AppConfig.app_ip_location_query:
+            # IP 归属地查询开关读全局系统配置（sys_config 缓存优先，未配置回退 env）
+            if await GlobalConfigService.is_ip_location_query_enabled(request.app.state.redis):
                 oper_location = await get_ip_location(oper_ip)
             # 根据不同的请求类型使用不同的方法获取请求参数
             content_type = request.headers.get("Content-Type")

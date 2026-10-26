@@ -1,0 +1,628 @@
+<template>
+  <div class="comment-rich-editor" :class="{ 'is-disabled': disabled }">
+    <div v-if="!internal" class="editor-toolbar">
+      <button type="button" class="editor-tool-btn" :disabled="disabled || imageCount >= maxImages" @click="triggerFileSelect">
+        <el-icon><Picture /></el-icon>
+        添加图片
+      </button>
+      <span class="editor-toolbar-tip">支持粘贴截图 / 拖拽图片，最多 {{ maxImages }} 张；输入 @ 搜索群成员插入真实 @</span>
+    </div>
+    <div class="editor-body">
+      <editor-content :editor="editor" class="editor-content-host" />
+      <span v-if="showPlaceholder" class="editor-placeholder">{{ placeholder }}</span>
+    </div>
+    <input ref="fileInputRef" type="file" accept=".jpg,.jpeg,.png,.webp,.bmp,.gif" multiple hidden @change="handleFileInputChange" />
+  </div>
+</template>
+
+<script setup name="CommentRichEditor">
+  import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+  import { Editor, EditorContent } from '@tiptap/vue-3';
+  import StarterKit from '@tiptap/starter-kit';
+  import Mention from '@tiptap/extension-mention';
+  import { Node } from '@tiptap/core';
+  import { ElMessage } from 'element-plus';
+  import { Picture } from '@element-plus/icons-vue';
+  import { uploadTicketCommentImage } from '@/api/ticket/ticket';
+  import { searchTicketGroupMembers } from '@/api/ticket/sync';
+
+  const props = defineProps({
+    // 内部评论：不支持图片（隐藏插图入口，已有图片由父组件调用 removeImages 清除）
+    internal: { type: Boolean, default: false },
+    disabled: { type: Boolean, default: false },
+    placeholder: { type: String, default: '输入沟通评论…' },
+    maxImages: { type: Number, default: 9 },
+    maxLength: { type: Number, default: 4000 },
+  });
+  const emit = defineEmits(['submit', 'state-change']);
+
+  const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+  const editor = shallowRef(null);
+  const fileInputRef = ref(null);
+  const isEmpty = ref(true);
+  const imageCount = ref(0);
+  const uploadingCount = ref(0);
+  const textLength = ref(0);
+  // 编辑器内图片节点引用的本地预览地址（节点删除/清空时统一回收，避免 objectURL 泄漏）
+  const activePreviews = new Set();
+  let mentionSearchTimer = null;
+
+  const showPlaceholder = computed(() => isEmpty.value && !props.disabled);
+
+  // ===== 自定义图片节点：块级、独立成行（与列表展示、飞书回帖的"图文换行"形态一致），
+  // 携带飞书 imageKey 与本地预览地址，上传完成原位回填 =====
+  const CommentImage = Node.create({
+    name: 'commentImage',
+    inline: false,
+    group: 'block',
+    atom: true,
+    draggable: true,
+    addAttributes() {
+      return {
+        imageKey: { default: '' },
+        preview: { default: '' },
+        uploading: { default: false },
+      };
+    },
+    parseHTML() {
+      return [{ tag: 'img[data-comment-image]' }];
+    },
+    renderHTML({ node }) {
+      return [
+        'img',
+        {
+          src: node.attrs.preview,
+          'data-comment-image': node.attrs.imageKey,
+          class: `editor-comment-image${node.attrs.uploading ? ' is-uploading' : ''}`,
+        },
+      ];
+    },
+  });
+
+  // ===== @人联想：数据源同群成员缓存搜索（含 openId），普通 DOM 弹层 =====
+  function createMentionSuggestion() {
+    let popup = null;
+    let currentProps = null;
+    let items = [];
+    let selectedIndex = 0;
+
+    const closePopup = () => {
+      if (popup) {
+        popup.remove();
+        popup = null;
+      }
+      currentProps = null;
+      items = [];
+      selectedIndex = 0;
+    };
+    const renderItems = () => {
+      if (!popup) return;
+      popup.innerHTML = '';
+      if (!items.length) {
+        const empty = document.createElement('div');
+        empty.className = 'tc-mention-popup-empty';
+        empty.textContent = currentProps && String(currentProps.query || '').trim() ? '未找到匹配的群成员' : '输入关键字搜索群成员';
+        popup.appendChild(empty);
+        return;
+      }
+      items.forEach((item, idx) => {
+        const item_el = document.createElement('div');
+        item_el.className = `tc-mention-popup-item${idx === selectedIndex ? ' is-active' : ''}`;
+        // 列表展示"姓名（邮箱）"便于同名区分；插入正文的仍是 @姓名（label）
+        item_el.textContent = item.display || item.label;
+        item_el.addEventListener('mousedown', (event) => {
+          // mousedown 避免 blur 先于 click 触发导致联想中断
+          event.preventDefault();
+          currentProps.command(item);
+        });
+        popup.appendChild(item_el);
+      });
+    };
+    return {
+      char: '@',
+      // 任意字符前的 @ 都唤起联想（默认仅空白符前触发，"文字后紧跟@"不生效）；与 App 端行为一致
+      allowedPrefixes: null,
+      items: async ({ query }) => {
+        const keyword = String(query || '').trim();
+        if (!keyword) return [];
+        if (mentionSearchTimer) clearTimeout(mentionSearchTimer);
+        return await new Promise((resolve) => {
+          mentionSearchTimer = setTimeout(async () => {
+            try {
+              const response = await searchTicketGroupMembers({ keyword, limit: 20 });
+              const rows = (response.data && response.data.rows) || [];
+              resolve(
+                rows
+                  .map((row) => ({
+                    id: String(row.openId || ''),
+                    label: String(row.name || ''),
+                    email: String(row.email || ''),
+                    display: String(row.name || '') + (row.email ? `（${row.email}）` : ''),
+                  }))
+                  .filter((item) => item.id && item.label)
+              );
+            } catch (e) {
+              resolve([]);
+            }
+          }, 300);
+        });
+      },
+      render: () => ({
+        onStart: (props) => {
+          currentProps = props;
+          items = props.items || [];
+          popup = document.createElement('div');
+          popup.className = 'tc-mention-popup';
+          document.body.appendChild(popup);
+          const rect = props.clientRect ? props.clientRect() : null;
+          if (rect) {
+            popup.style.left = `${rect.left}px`;
+            popup.style.top = `${rect.bottom + 4}px`;
+          }
+          renderItems();
+        },
+        onUpdate: (props) => {
+          currentProps = props;
+          items = props.items || [];
+          selectedIndex = 0;
+          const rect = props.clientRect ? props.clientRect() : null;
+          if (popup && rect) {
+            popup.style.left = `${rect.left}px`;
+            popup.style.top = `${rect.bottom + 4}px`;
+          }
+          renderItems();
+        },
+        onKeyDown: (props) => {
+          if (props.event.key === 'ArrowDown' && items.length) {
+            selectedIndex = (selectedIndex + 1) % items.length;
+            renderItems();
+            return true;
+          }
+          if (props.event.key === 'ArrowUp' && items.length) {
+            selectedIndex = (selectedIndex - 1 + items.length) % items.length;
+            renderItems();
+            return true;
+          }
+          if (props.event.key === 'Enter' && items.length) {
+            props.command(items[selectedIndex]);
+            return true;
+          }
+          if (props.event.key === 'Escape') {
+            // 删除 @查询串并关闭弹层（标准做法：deleteRange 后联想自动 Exit）
+            props.editor.chain().focus().deleteRange(props.range).run();
+            closePopup();
+            return true;
+          }
+          return false;
+        },
+        onExit: () => closePopup(),
+      }),
+    };
+  }
+
+  const emitState = () => {
+    const result = serialize();
+    isEmpty.value = result.isEmpty;
+    imageCount.value = result.imageKeys.length;
+    uploadingCount.value = result.uploadingCount;
+    textLength.value = result.textLength;
+    emit('state-change', {
+      isEmpty: result.isEmpty,
+      uploadingCount: result.uploadingCount,
+      textLength: result.textLength,
+      imageCount: result.imageKeys.length,
+    });
+  };
+
+  /**
+   * 序列化编辑器文档为结构化数据（发布提交用）。
+   * 段落间以换行连接；mention 序列化为 "@姓名"、图片序列化为 "[图片]" 占位，
+   * 与后端 segments 位置感知构建约定一致。
+   * @returns {object} { segments, content, imageKeys, mentions, uploadingCount, textLength, isEmpty }
+   */
+  function serialize() {
+    const segments = [];
+    let content = '';
+    const imageKeys = [];
+    const mentions = [];
+    let uploadingCount = 0;
+    if (!editor.value) {
+      return { segments, content, imageKeys, mentions, uploadingCount, textLength: 0, isEmpty: true };
+    }
+    editor.value.state.doc.forEach((node, offset, index) => {
+      if (node.type.name === 'commentImage') {
+        const key = String(node.attrs.imageKey || '');
+        if (!key) {
+          uploadingCount += 1;
+        } else {
+          segments.push({ type: 'image', imageKey: key });
+          content += '[图片]';
+          imageKeys.push(key);
+        }
+      } else if (node.type.name === 'paragraph') {
+        node.forEach((inline) => {
+          if (inline.isText && inline.text) {
+            segments.push({ type: 'text', text: inline.text });
+            content += inline.text;
+          } else if (inline.type.name === 'mention') {
+            const name = String(inline.attrs.label || '');
+            const openId = String(inline.attrs.id || '');
+            if (!name || !openId) return;
+            segments.push({ type: 'mention', text: `@${name}`, name, openId });
+            content += `@${name}`;
+            mentions.push({ name, openId });
+          } else if (inline.type.name === 'commentImage') {
+            const key = String(inline.attrs.imageKey || '');
+            if (!key) {
+              uploadingCount += 1;
+              return;
+            }
+            segments.push({ type: 'image', imageKey: key });
+            content += '[图片]';
+            imageKeys.push(key);
+          }
+        });
+      }
+      // 块与块之间补换行（最后一块由下方去尾处理）
+      if (index < editor.value.state.doc.childCount - 1) {
+        segments.push({ type: 'text', text: '\n' });
+        content += '\n';
+      }
+    });
+    // 去掉末尾多余换行；空文本片段剔除
+    while (segments.length && segments[segments.length - 1].text === '\n') {
+      segments.pop();
+      content = content.replace(/\n$/, '');
+    }
+    const cleaned = segments.filter((seg) => seg.type !== 'text' || seg.text !== '');
+    const trimmedContent = content.replace(/^\n+/, '').replace(/\n+$/, '');
+    return {
+      segments: cleaned,
+      content: trimmedContent,
+      imageKeys,
+      mentions,
+      uploadingCount,
+      textLength: trimmedContent.length,
+      isEmpty: !trimmedContent.trim() && imageKeys.length === 0,
+    };
+  }
+
+  /** 遍历文档定位首个匹配预览地址的图片节点并执行操作（更新/删除）。 */
+  function mutateImageNode(preview, mutate) {
+    if (!editor.value) return false;
+    let done = false;
+    const state = editor.value.state;
+    const targets = [];
+    state.doc.descendants((node, pos) => {
+      if (done) return false;
+      if (node.type.name === 'commentImage' && node.attrs.preview === preview) {
+        targets.push({ node, pos });
+        done = true;
+        return false;
+      }
+      return true;
+    });
+    if (!targets.length) return false;
+    const { node, pos } = targets[0];
+    mutate(node, pos);
+    return true;
+  }
+
+  function updateImageNode(preview, attrs) {
+    mutateImageNode(preview, (node, pos) => {
+      editor.value.view.dispatch(editor.value.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...attrs }));
+    });
+  }
+
+  function removeImageNode(preview) {
+    mutateImageNode(preview, (node, pos) => {
+      editor.value.view.dispatch(editor.value.state.tr.delete(pos, pos + node.nodeSize));
+      if (activePreviews.has(preview)) {
+        URL.revokeObjectURL(preview);
+        activePreviews.delete(preview);
+      }
+    });
+  }
+
+  function revokeAllPreviews() {
+    activePreviews.forEach((preview) => URL.revokeObjectURL(preview));
+    activePreviews.clear();
+  }
+
+  /**
+   * 插入并上传一张图片：节点先以本地预览占位（上传中），成功后原位回填 imageKey，
+   * 失败自动删除节点（request 层已有错误提示，这里静默清理避免重复弹窗）。
+   * @param {File|Blob} file 图片文件。
+   * @returns {Promise<void>}
+   */
+  async function insertImageFile(file) {
+    if (!file || !editor.value) return;
+    if (props.internal) {
+      ElMessage.warning('内部评论暂不支持图片');
+      return;
+    }
+    if (imageCount.value >= props.maxImages) {
+      ElMessage.warning(`单条评论最多 ${props.maxImages} 张图片`);
+      return;
+    }
+    if (!String(file.type || '').startsWith('image/')) {
+      ElMessage.warning('仅支持 jpg/png/webp/bmp/gif 格式图片');
+      return;
+    }
+    if (Number(file.size || 0) > MAX_IMAGE_BYTES) {
+      ElMessage.warning('图片不能超过 10MB');
+      return;
+    }
+    const preview = URL.createObjectURL(file);
+    activePreviews.add(preview);
+    editor.value.chain().focus().insertContent({ type: 'commentImage', attrs: { imageKey: '', preview, uploading: true } }).run();
+    emitState();
+    try {
+      const response = await uploadTicketCommentImage(file);
+      const imageKey = String(response.data?.imageKey || '');
+      if (!imageKey) throw new Error('缺少 imageKey');
+      updateImageNode(preview, { imageKey, uploading: false });
+    } catch (e) {
+      removeImageNode(preview);
+    }
+    emitState();
+  }
+
+  function triggerFileSelect() {
+    if (fileInputRef.value) fileInputRef.value.click();
+  }
+
+  function handleFileInputChange(event) {
+    const files = Array.from(event.target?.files || []);
+    files.forEach((file) => insertImageFile(file));
+    event.target.value = '';
+  }
+
+  /**
+   * 粘贴/拖拽的剪贴板文件处理：仅接管"纯图片无文本"的剪贴板
+   * （截图粘贴主场景；Word/网页富文本复制夹带的位图不采集，防误传）。
+   * @param {DataTransfer} dataTransfer 剪贴板/拖拽数据。
+   * @param {Event} event 原生事件。
+   * @returns {boolean} 是否已接管（true 阻止编辑器默认行为）。
+   */
+  function handleClipboardFiles(dataTransfer, event) {
+    const text = String(dataTransfer?.getData?.('text/plain') || '').trim();
+    const files = Array.from(dataTransfer?.files || []).filter((file) => file.type && file.type.startsWith('image/'));
+    if (!files.length || text) return false;
+    event.preventDefault();
+    files.forEach((file) => insertImageFile(file));
+    return true;
+  }
+
+  onMounted(() => {
+    editor.value = new Editor({
+      content: '',
+      editable: !props.disabled,
+      extensions: [
+        // 仅保留段落/文本/撤销重做：评论不需要标题、列表、加粗等富文本标记
+        StarterKit.configure({
+          heading: false,
+          bold: false,
+          italic: false,
+          strike: false,
+          code: false,
+          codeBlock: false,
+          blockquote: false,
+          bulletList: false,
+          orderedList: false,
+          listItem: false,
+          horizontalRule: false,
+          hardBreak: false,
+        }),
+        CommentImage,
+        Mention.configure({
+          HTMLAttributes: { class: 'editor-mention' },
+          suggestion: createMentionSuggestion(),
+        }),
+      ],
+      editorProps: {
+        attributes: { class: 'ticket-comment-prosemirror' },
+        handlePaste: (view, event) => handleClipboardFiles(event.clipboardData, event),
+        handleDrop: (view, event, slice, moved) => {
+          if (moved) return false;
+          return handleClipboardFiles(event.dataTransfer, event);
+        },
+        handleKeyDown: (view, event) => {
+          if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+            event.preventDefault();
+            emit('submit');
+            return true;
+          }
+          return false;
+        },
+      },
+      onUpdate: () => emitState(),
+    });
+    emitState();
+  });
+
+  onBeforeUnmount(() => {
+    if (mentionSearchTimer) clearTimeout(mentionSearchTimer);
+    if (editor.value) {
+      editor.value.destroy();
+      editor.value = null;
+    }
+    revokeAllPreviews();
+  });
+
+  watch(
+    () => props.disabled,
+    (disabled) => {
+      if (editor.value) editor.value.setEditable(!disabled);
+    }
+  );
+
+  /** 清空编辑器内容（评论成功/切换工单时调用）。 */
+  function clear() {
+    if (editor.value) {
+      editor.value.commands.clearContent(true);
+      revokeAllPreviews();
+      emitState();
+    }
+  }
+
+  /** 移除全部图片节点（勾选内部评论时调用，内部评论不支持图片）。 */
+  function removeImages() {
+    if (!editor.value) return;
+    const previews = [];
+    editor.value.state.doc.descendants((node) => {
+      if (node.type.name === 'commentImage' && node.attrs.preview) previews.push(node.attrs.preview);
+      return true;
+    });
+    previews.forEach((preview) => removeImageNode(preview));
+    emitState();
+  }
+
+  function focus() {
+    if (editor.value) editor.value.commands.focus();
+  }
+
+  defineExpose({ serialize, clear, removeImages, focus });
+</script>
+
+<style scoped>
+  .comment-rich-editor {
+    border: 1px solid #dcdfe6;
+    border-radius: 6px;
+    background: #ffffff;
+  }
+
+  .comment-rich-editor:focus-within {
+    border-color: #409eff;
+  }
+
+  .comment-rich-editor.is-disabled {
+    background: #f5f7fa;
+    cursor: not-allowed;
+  }
+
+  .editor-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 10px;
+    border-bottom: 1px solid #f0f2f5;
+  }
+
+  .editor-tool-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 10px;
+    color: #606266;
+    font-size: 12px;
+    background: #f5f7fa;
+    border: 1px solid #e4e7ed;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+
+  .editor-tool-btn:hover:not(:disabled) {
+    color: #409eff;
+    border-color: #c6e2ff;
+    background: #f0f7ff;
+  }
+
+  .editor-tool-btn:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+
+  .editor-toolbar-tip {
+    color: #a8abb2;
+    font-size: 12px;
+  }
+
+  .editor-body {
+    position: relative;
+  }
+
+  .editor-content-host :deep(.ticket-comment-prosemirror) {
+    min-height: 84px;
+    max-height: 260px;
+    overflow-y: auto;
+    padding: 8px 10px;
+    font-size: 14px;
+    line-height: 1.65;
+    color: #303133;
+    outline: none;
+    word-break: break-word;
+  }
+
+  .editor-content-host :deep(.ticket-comment-prosemirror p) {
+    margin: 0 0 4px;
+  }
+
+  .editor-content-host :deep(.ticket-comment-prosemirror p:last-child) {
+    margin-bottom: 0;
+  }
+
+  .editor-content-host :deep(.editor-mention) {
+    padding: 0 3px;
+    color: #409eff;
+    background: #f0f7ff;
+    border-radius: 3px;
+  }
+
+  .editor-content-host :deep(.editor-comment-image) {
+    display: block;
+    max-width: 240px;
+    max-height: 160px;
+    margin: 4px 0;
+    border: 1px solid #e4e7ed;
+    border-radius: 6px;
+  }
+
+  .editor-content-host :deep(.editor-comment-image.is-uploading) {
+    opacity: 0.5;
+  }
+
+  .editor-placeholder {
+    position: absolute;
+    top: 8px;
+    left: 10px;
+    color: #a8abb2;
+    font-size: 14px;
+    pointer-events: none;
+  }
+</style>
+
+<style>
+  /* @人联想弹层：渲染在 body 下的普通 DOM，不能用 scoped */
+  .tc-mention-popup {
+    position: fixed;
+    z-index: 3000;
+    min-width: 240px;
+    max-width: 400px;
+    max-height: 240px;
+    overflow-y: auto;
+    background: #ffffff;
+    border: 1px solid #e4e7ed;
+    border-radius: 6px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+  }
+
+  .tc-mention-popup-item {
+    padding: 6px 12px;
+    color: #303133;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .tc-mention-popup-item:hover,
+  .tc-mention-popup-item.is-active {
+    color: #409eff;
+    background: #f0f7ff;
+  }
+
+  .tc-mention-popup-empty {
+    padding: 10px 12px;
+    color: #a8abb2;
+    font-size: 13px;
+  }
+</style>

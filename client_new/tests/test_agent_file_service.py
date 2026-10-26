@@ -142,7 +142,33 @@ def test_stat_returns_metadata_without_file_content(tmp_path: Path):
     assert result["success"]
     assert result["data"]["size"] == len(payload)
 def test_stat_rehashes_file_and_rejects_modified_content(tmp_path: Path):
-    """文件正文被替换后，file_stat 和 file_read 都不能继续返回旧摘要。"""
+    """等长替换（大小不变、内容被改）时，file_stat 和 file_read 都必须拒绝。
+
+    校验顺序是先比大小再比摘要，等长替换是唯一能命中 CHECKSUM_MISMATCH
+    的场景，也是更隐蔽的篡改形态（长度不变但内容不同）。
+    """
+    payload = b"original-content"
+    service = AgentFileService(root=tmp_path)
+    assert _begin(service, payload)["success"]
+    assert _chunk(service, payload, 0, 0)["success"]
+    assert service.handle_command({"requestType": 7, "command": "file_publish_commit", "transfer_id": "transfer-test"})["success"]
+
+    resource_path = tmp_path / "storage" / "resources" / "res-test"
+    # 等长替换：16 字节换 16 字节，绕过大小校验直达摘要校验
+    resource_path.write_bytes(b"modified-content")
+
+    stat = service.handle_command({"requestType": 7, "command": "file_stat", "resource_id": "res-test"})
+    assert not stat["success"]
+    assert stat["error_code"] == "CHECKSUM_MISMATCH"
+
+    read = service.handle_command({"requestType": 7, "command": "file_read", "resource_id": "res-test"})
+    assert not read["success"]
+    assert read["error_code"] == "CHECKSUM_MISMATCH"
+    assert "data" not in read
+
+
+def test_stat_rejects_size_changed_content(tmp_path: Path):
+    """文件长度变化时先命中大小校验，返回 SIZE_MISMATCH。"""
     payload = b"original-content"
     service = AgentFileService(root=tmp_path)
     assert _begin(service, payload)["success"]
@@ -154,12 +180,7 @@ def test_stat_rehashes_file_and_rejects_modified_content(tmp_path: Path):
 
     stat = service.handle_command({"requestType": 7, "command": "file_stat", "resource_id": "res-test"})
     assert not stat["success"]
-    assert stat["error_code"] == "CHECKSUM_MISMATCH"
-
-    read = service.handle_command({"requestType": 7, "command": "file_read", "resource_id": "res-test"})
-    assert not read["success"]
-    assert read["error_code"] == "CHECKSUM_MISMATCH"
-    assert "data" not in read
+    assert stat["error_code"] == "SIZE_MISMATCH"
 
 
 def test_read_validates_expected_size_and_sha256(tmp_path: Path):
@@ -211,3 +232,38 @@ def test_read_success_updates_last_used_without_frozen_error(tmp_path: Path):
     manifest = ResourceManifestStore(tmp_path).get("res-test")
     assert manifest is not None
     assert manifest.last_used >= manifest.created
+
+
+def test_extend_evidence_ttl_renews_and_is_idempotent(tmp_path: Path):
+    """存量资源续期：expires 重算为 now+TTL，幂等重复执行结果一致。"""
+    service = AgentFileService(root=tmp_path)
+    payload = b"evidence-bytes"
+    assert _begin(service, payload)["success"]
+    assert _chunk(service, payload, 0, 0)["success"]
+    assert service.handle_command(
+        {"requestType": 7, "command": "file_publish_commit", "transfer_id": "transfer-test"}
+    )["success"]
+
+    store = ResourceManifestStore(tmp_path)
+    before = store.get("res-test")
+    assert before is not None
+
+    renewed = service.extend_evidence_ttl(30 * 86400)
+    assert renewed == 1
+    after = store.get("res-test")
+    assert after.expires != before.expires
+
+    # 幂等：同一 expires 再次执行不再计数
+    second = service.extend_evidence_ttl(30 * 86400)
+    assert second == 0
+    assert store.get("res-test").expires == after.expires
+
+    # 文件本体不被触碰
+    assert (tmp_path / "storage" / "resources" / "res-test").read_bytes() == payload
+
+
+def test_extend_evidence_ttl_empty_manifest_returns_zero(tmp_path: Path):
+    """空 manifest 续期直接返回 0，不报错。"""
+    service = AgentFileService(root=tmp_path)
+    assert service.extend_evidence_ttl(30 * 86400) == 0
+    assert service.extend_evidence_ttl("not-a-number") == 0

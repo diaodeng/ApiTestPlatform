@@ -46,6 +46,7 @@ from modules.ticket.entity.vo.ticket_log_pull_vo import (
     TicketLogPullEnvironmentOptionModel,
     TicketLogPullEnvResolveResultModel,
     TicketLogPullListItemModel,
+    TicketLogPullParamExampleItemModel,
     TicketLogPullPostProcessConfigModel,
     TicketLogPullProjectVendorMapModel,
     TicketLogPullProjectVendorMapQueryModel,
@@ -55,6 +56,8 @@ from modules.ticket.entity.vo.ticket_log_pull_vo import (
     TicketLogPullStoreConfigQueryModel,
     TicketLogPullStoreOptionModel,
     TicketLogPullSummaryModel,
+    TicketLogPullVendorConfigItemModel,
+    TicketLogPullVendorConfigSaveModel,
     TicketLogPullVendorOptionModel,
     TicketLogPullVendorStoreOptionsModel,
 )
@@ -5808,6 +5811,83 @@ class TicketLogPullService:
             stores=stores,
             parameter_examples=cls._normalize_parameter_examples(raw_examples),
         )
+
+    @classmethod
+    async def get_vendor_config_services_async(cls, query_db: AsyncSession) -> TicketLogPullVendorConfigSaveModel:
+        """
+        读取商家清单与参数示例配置（「拉取配置」弹窗用，管理口径返回原始数据）。
+        :param query_db: 异步数据库会话
+        :return: vendors 与 parameterExamples 两个键的清洗后配置
+        """
+        await cls.ensure_param_config_rows_async(query_db)
+        vendor_row = await TicketLogPullDao.get_vendor_config_row_async(query_db)
+        example_row = await TicketLogPullDao.get_param_example_config_row_async(query_db)
+        # 复用 options 的清洗逻辑（trim/去重/剔空行），保证返回项即生效项
+        vendors = [
+            TicketLogPullVendorConfigItemModel(vender_no=item.vender_no, vendor_name=item.vendor_name)
+            for item in cls._normalize_vendor_options(cls._json_loads(getattr(vendor_row, "config_value", None), []))
+        ]
+        examples = [
+            TicketLogPullParamExampleItemModel(name=item.get("name", ""), value=item.get("value", ""))
+            for item in cls._normalize_parameter_examples(
+                cls._json_loads(getattr(example_row, "config_value", None), [])
+            )
+            if isinstance(item, dict)
+        ]
+        return TicketLogPullVendorConfigSaveModel(vendors=vendors, parameter_examples=examples)
+
+    @classmethod
+    async def save_vendor_config_services_async(
+        cls,
+        query_db: AsyncSession,
+        save_model: TicketLogPullVendorConfigSaveModel,
+        *,
+        user_name: str | None,
+    ) -> TicketLogPullVendorConfigSaveModel:
+        """
+        保存商家清单与参数示例配置（按键 upsert 两个 sys_config 键，保存后即生效）。
+        保存时统一清洗：trim、剔除空行、商家编号去重（与 options 读取口径一致）。
+        :param query_db: 异步数据库会话
+        :param save_model: 待保存的商家清单与参数示例
+        :param user_name: 操作人（审计字段）
+        :return: 保存后的配置（清洗结果回显）
+        """
+        vendors_payload: list[dict[str, str]] = []
+        seen_vender_nos: set[str] = set()
+        for item in save_model.vendors:
+            vender_no = str(item.vender_no or "").strip()
+            vendor_name = str(item.vendor_name or "").strip()
+            if not vender_no or not vendor_name or vender_no in seen_vender_nos:
+                continue
+            seen_vender_nos.add(vender_no)
+            vendors_payload.append({"venderNo": vender_no, "vendorName": vendor_name})
+
+        examples_payload: list[dict[str, str]] = []
+        for item in save_model.parameter_examples:
+            name = str(item.name or "").strip()
+            value = str(item.value or "").strip()
+            if not name or not value:
+                continue
+            examples_payload.append({"name": name, "value": value})
+
+        await TicketLogPullDao.save_config_row_async(
+            query_db,
+            config_key=TicketLogPullDao.VENDOR_CONFIG_KEY,
+            config_name=TicketLogPullDao.VENDOR_CONFIG_NAME,
+            config_value=cls._json_dumps(vendors_payload),
+            user_name=user_name or "system",
+            remark='工单日志拉取商家配置，格式：[{"venderNo": "商户编号", "vendorName": "商家名称"}]',
+        )
+        await TicketLogPullDao.save_config_row_async(
+            query_db,
+            config_key=TicketLogPullDao.PARAM_EXAMPLE_CONFIG_KEY,
+            config_name=TicketLogPullDao.PARAM_EXAMPLE_CONFIG_NAME,
+            config_value=cls._json_dumps(examples_payload),
+            user_name=user_name or "system",
+            remark="工单日志拉取 modifyTime/path 参数示例配置",
+        )
+        await query_db.commit()
+        return await cls.get_vendor_config_services_async(query_db)
 
     @classmethod
     async def resolve_env_item_services_async(

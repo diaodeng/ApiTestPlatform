@@ -255,13 +255,20 @@ function confirmEdit(url) {
  * 恢复到指定的服务（取消切换/取消登录时回滚激活关系）。
  * switchServer 内部会派发服务切换事件（request 层纪元自增）并更新作用域；
  * 恢复后通知宿主重置各面板（切换期间目标服务可能已被短暂激活并刷新过面板数据）。
+ * 注意：恢复的目标服务无有效凭证时（如登录失效后快照被清）只刷新列表、
+ * 不通知宿主——未登录锁定态下切回工单面板会立刻 401 又被踢回设置面板，绕圈无意义。
  * @param {string} url 要恢复为当前服务的地址；空值表示恢复为切换前记录的服务
  */
 function restoreServer(url) {
   const target = url || previousUrl.value
   if (target && switchServer(target)) {
     currentUrl.value = getServerUrl()
-    emit('switched')
+    const entry = serverList.value.find((item) => item.url === target)
+    if (entry && entry.token) {
+      emit('switched')
+    } else {
+      refreshList()
+    }
   }
 }
 
@@ -276,22 +283,28 @@ const previousUrl = ref('')
  *    - 成功：免登录直接回工单列表；
  *    - 401：该服务保存的登录态已过期，弹窗让用户选择「去登录」或「取消」，
  *      取消则恢复切换前的服务；
- *    - 无凭证（未登录过）：询问是否去登录，可取消（恢复原服务）；
+ *    - 无凭证（未登录过 / 登录失效后快照被清）：询问是否去登录，可取消（恢复原服务）；
  *    - 其他错误（网络不通等）：切回原服务并提示，留在设置页可重试。
+ * 特例：点击的是**当前激活服务**——有凭证时无需切换直接返回；无凭证（登录失效）
+ * 时仍需弹窗引导去登录（2026-10-24 前直接 return，导致失效服务点击无任何反应）。
  * @param {object} item 目标服务条目
  */
 async function handleSwitch(item) {
-  if (item.url === currentUrl.value) return
-  previousUrl.value = currentUrl.value
-  const switched = switchServer(item.url)
-  if (!switched) {
-    uni.showToast({ title: '切换失败，请重试', icon: 'none' })
-    return
-  }
-  currentUrl.value = item.url
+  const isCurrent = item.url === currentUrl.value
   const hasToken = !!item.token
+  if (isCurrent && hasToken) return
+  if (!isCurrent) {
+    previousUrl.value = currentUrl.value
+    const switched = switchServer(item.url)
+    if (!switched) {
+      uni.showToast({ title: '切换失败，请重试', icon: 'none' })
+      return
+    }
+    currentUrl.value = item.url
+  }
   if (!hasToken) {
-    // 该服务尚未登录过：询问是否去登录（navigateTo，可返回）
+    // 该服务未登录（含当前服务登录失效、快照已被清）：询问是否去登录（可返回）。
+    // 取消时：非当前服务恢复切换前的服务；当前服务本就激活着，留在面板即可。
     uni.showModal({
       title: '提示',
       content: `「${item.name}」尚未登录，是否现在去登录？`,
@@ -299,7 +312,7 @@ async function handleSwitch(item) {
       success: (res) => {
         if (res.confirm) {
           uni.navigateTo({ url: ROUTE_LOGIN })
-        } else {
+        } else if (!isCurrent) {
           restoreServer()
         }
       }

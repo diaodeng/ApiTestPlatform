@@ -33,13 +33,14 @@ const CATEGORY_RULES = [
     { category: '通知提醒与消息', keywords: ['notify', 'notification', 'reminder', 'mention', '通知', '提醒', '消息'] },
     { category: '桌面客户端', keywords: ['agent', 'mitm', 'pos', 'plugin', 'pywebview', '抓包', '客户端'] },
     { category: '业务说明', keywords: ['ticket', 'workflow', 'statistics', 'store', '工单', '统计', '门店', '移动端', 'mobile'] },
-    { category: '配置说明', keywords: ['config', 'apikey', 'api key', 'setup', 'credential', '凭证', 'two_factor', '二次认证', '2fa', 'unidata', 'configuration_task', 'configuration task', '配置任务', 'host', 'job_tasks', 'job tasks', 'resource', '资源'] }
+    { category: '配置说明', keywords: ['config', 'apikey', 'api key', 'setup', 'credential', '凭证', 'two_factor', '二次认证', '2fa', 'unidata', 'configuration_task', 'configuration task', '配置任务', 'host', 'job_tasks', 'job tasks', 'resource', '资源', 'menu-icon', '菜单图标'] }
 ]
 
 // 特例：文件名精确（去掉 .md 后）命中则直接归类，优先级高于 CATEGORY_RULES，
 // 处理通用词（resource 等）在文件名上产生歧义归类的情况
 const FILE_NAME_OVERRIDES = {
-    'configuration-task-resource': '配置说明'
+    'configuration-task-resource': '配置说明',
+    'configuration-task-step-fragment': '配置说明'
 }
 
 const CATEGORY_ORDER = [

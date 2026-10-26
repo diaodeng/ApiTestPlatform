@@ -21,6 +21,7 @@ from module_admin.controller.common_controller import commonController
 from module_admin.controller.config_controller import configController
 from module_admin.controller.dept_controller import deptController
 from module_admin.controller.dict_controller import dictController
+from module_admin.controller.global_config_controller import globalConfigController
 from module_admin.controller.host_manage_controller import hostAgentBootstrapController, hostManageController
 from module_admin.controller.job_controller import jobController
 from module_admin.controller.log_controller import logController
@@ -38,6 +39,7 @@ from module_admin.controller.user_controller import userController
 from module_admin.controller.verify_2fa_controller import verify2faController
 from module_admin.perms import register as register_admin_permission_defs
 from module_admin.service.ai_prompt_template_service import AiPromptTemplateService
+from module_admin.service.global_config_service import GlobalConfigService as GlobalConfigSeedService
 from module_admin.service.host_manage_recover_service import schedule_server_recover
 from module_admin.service.login_2fa_service import Login2FAService
 from module_hrm.controller.agent_controller import agentController as agentManagerController
@@ -133,6 +135,8 @@ async def lifespan(app: FastAPI):
             AiPromptTemplateService.ensure_default_prompt_templates(db)
             # 二次认证系统参数默认值自动补齐（幂等，按 config_key 判重），无需手动执行种子SQL
             Login2FAService.ensure_param_config_rows(db)
+            # 全局系统配置参数种子自动补齐（幂等，跨域/同时登录/IP归属地等 sys.global.* 键）
+            GlobalConfigSeedService.ensure_param_config_rows(db)
             db.commit()
         TicketLogPullService.resume_pending_records()
         TicketAiAnalysisService.resume_pending_tasks()
@@ -192,6 +196,7 @@ controller_list = [
     {"router": postController, "tags": ["系统管理-岗位管理"]},
     {"router": dictController, "tags": ["系统管理-字典管理"]},
     {"router": configController, "tags": ["系统管理-参数管理"]},
+    {"router": globalConfigController, "tags": ["系统管理-系统配置"]},
     {"router": aiConfigController, "tags": ["系统管理-AI配置中心"]},
     {"router": aiProviderController, "tags": ["系统管理-AI Provider管理"]},
     {"router": aiTaskExecutionController, "tags": ["系统管理-AI执行审计管理"]},

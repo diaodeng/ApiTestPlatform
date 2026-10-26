@@ -120,6 +120,24 @@ export function clearAuth() {
   removeStorage(STORAGE_KEYS.PENDING_TOKEN)
 }
 
+/**
+ * 标记当前服务登录失效：清空服务列表条目中的凭证快照（token/userInfo）。
+ * 401 兜底时调用：会话凭证已被 clearAuth 清除，条目快照同步清空，
+ * 服务选择面板即时显示「未登录」（条目账号文案已有空值兜底），
+ * 避免失效 token 残留误导切换逻辑（切到该服务走"未登录询问"分支）。
+ */
+export function markServerLoggedOut() {
+  const url = getServerUrl()
+  if (!url) return
+  const list = getServerList()
+  const entry = list.find((item) => item.url === url)
+  if (!entry) return
+  entry.token = ''
+  entry.userInfo = null
+  entry.savedAt = Date.now()
+  setServerList(list)
+}
+
 // ===== 多服务列表管理 =====
 // 服务列表条目结构：{ name, url, token, userInfo, savedAt }
 // - name/url：用户在设置页添加的服务标识与地址；
@@ -173,12 +191,13 @@ const SCOPED_DEFAULT = 'default'
 let currentScopeId = ''
 
 /**
- * 由服务地址计算作用域标识。
+ * 由服务地址计算作用域标识（导出供 logger 等需要按服务隔离的模块复用，
+ * 保证各模块对"同一服务"的判定口径一致）。
  * 使用简单哈希而非原文，避免长地址直接做键名（也与凭证解耦：地址变更=新作用域）。
  * @param {string} url 服务地址
  * @returns {string} 作用域标识（djb2 哈希十六进制）
  */
-function scopeIdOf(url) {
+export function scopeIdOf(url) {
   const text = String(url || '').replace(/\/+$/, '')
   if (!text) return SCOPED_DEFAULT
   // djb2：轻量、跨端一致，仅用于区分作用域不涉及安全

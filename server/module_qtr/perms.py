@@ -49,7 +49,7 @@ MENU_DEFS: tuple[MenuConfig, ...] = (
         perm=AGENT_LOG_PERM,
         path="agentLog",
         component="monitor/agentLog/index",
-        icon="terminal",
+        icon="el-icon-monitor",
         order=8,
         remark="Agent（client_new）运行日志远程查看菜单（清单/增量/搜索）",
     ),

@@ -632,6 +632,7 @@ class TicketSyncNotifyService:
         content: str,
         reply_in_thread: bool = True,
         card: dict[str, Any] | None = None,
+        post_rows: list[list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         """
         通过飞书应用身份回复指定消息或话题。
@@ -639,9 +640,12 @@ class TicketSyncNotifyService:
         :param app_id: 飞书应用 app_id。
         :param app_secret: 飞书应用 app_secret。
         :param message_id: 根消息、父消息或话题内消息 ID。
-        :param content: 回帖正文；card 传入时该参数不再参与发送。
+        :param content: 回帖正文；card 或 post_rows 传入时该参数不再参与发送。
         :param reply_in_thread: 是否按话题内回复发送。
         :param card: 可选飞书交互卡片，传入后按 msg_type=interactive 发送卡片回帖；不传保持纯文本回帖。
+        :param post_rows: 可选 post 富文本元素行（每行为元素列表，元素如
+            {"tag":"text","text":...} / {"tag":"at","user_id":...} / {"tag":"img","image_key":...}），
+            传入后按 msg_type=post 发送图文混排回帖，优先级低于 card。
         :return: 飞书响应中的消息明细。
         """
         normalized_message_id = str(message_id or "").strip()
@@ -649,7 +653,8 @@ class TicketSyncNotifyService:
         if not normalized_message_id:
             raise ValueError("飞书回复 message_id 不能为空")
         use_card = isinstance(card, dict) and bool(card)
-        if not use_card and not message_text:
+        use_post = isinstance(post_rows, list) and bool(post_rows) and not use_card
+        if not use_card and not use_post and not message_text:
             raise ValueError("飞书回复内容不能为空")
         token = cls._get_tenant_access_token(app_id, app_secret)
         url = f"{cls.FEISHU_BASE_URL}/im/v1/messages/{normalized_message_id}/reply"
@@ -657,6 +662,10 @@ class TicketSyncNotifyService:
             # 卡片回帖：飞书要求 interactive 消息的 content 是序列化后的卡片 JSON 文本。
             reply_content = json.dumps(card, ensure_ascii=False)
             reply_msg_type = "interactive"
+        elif use_post:
+            # post 富文本回帖：content 为序列化的 post 结构（zh_cn 内容行），文本与图片可混排。
+            reply_content = json.dumps({"post": {"zh_cn": {"content": post_rows}}}, ensure_ascii=False)
+            reply_msg_type = "post"
         else:
             reply_content = json.dumps({"text": message_text}, ensure_ascii=False)
             reply_msg_type = "text"
@@ -4163,6 +4172,62 @@ class TicketSyncNotifyService:
         except Exception as e:
             logger.warning(f"飞书资源下载异常: {e} {url}")
             return None, str(e)
+
+    @classmethod
+    async def upload_feishu_image_async(
+        cls,
+        *,
+        app_id: str,
+        app_secret: str,
+        image_bytes: bytes,
+        filename: str = "image.png",
+        content_type: str = "image/png",
+    ) -> str:
+        """上传图片到飞书并返回 image_key（异步主方法，供工单评论发图等场景使用）。
+
+        实现过程：走 im/v1/images 接口（image_type=message），multipart 表单携带
+        图片二进制；成功响应 data.image_key 即图片内容键，可立即用于 post 消息
+        img 元素或 GET /im/v1/images/{image_key} 下载。
+
+        :param app_id: 飞书应用 app_id。
+        :param app_secret: 飞书应用 app_secret。
+        :param image_bytes: 图片二进制内容。
+        :param filename: 上传文件名（仅用于表单描述，飞书按二进制识别图片）。
+        :param content_type: 图片 MIME 类型。
+        :return: 飞书 image_key。
+        :raises RuntimeError: 凭证缺失、接口失败或响应缺少 image_key。
+        """
+        normalized_app_id = str(app_id or "").strip()
+        normalized_secret = str(app_secret or "").strip()
+        if not normalized_app_id or not normalized_secret:
+            raise RuntimeError("飞书应用 app_id/app_secret 未配置，无法上传评论图片")
+        if not image_bytes:
+            raise RuntimeError("评论图片内容为空，已跳过上传")
+        token = await cls._get_tenant_access_token_async(normalized_app_id, normalized_secret)
+        url = f"{cls.FEISHU_BASE_URL}/im/v1/images"
+        headers = {"Authorization": f"Bearer {token}"}
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, read=60)) as client:
+                response = await client.post(
+                    url=url,
+                    headers=headers,
+                    data={"image_type": "message"},
+                    files={"image": (filename or "image.png", image_bytes, content_type or "image/png")},
+                )
+        except Exception as exc:
+            raise RuntimeError(f"飞书图片上传请求异常: {exc}") from exc
+        if response.status_code != 200:
+            raise RuntimeError(f"飞书图片上传失败: http={response.status_code}, body={response.text[:300]}")
+        try:
+            data = response.json()
+        except Exception as exc:
+            raise RuntimeError(f"飞书图片上传响应解析失败: {response.text[:300]}") from exc
+        if int(data.get("code") or 0) != 0:
+            raise RuntimeError(f"飞书图片上传失败: code={data.get('code')}, msg={data.get('msg')}")
+        image_key = str((data.get("data") or {}).get("image_key") or "").strip()
+        if not image_key:
+            raise RuntimeError(f"飞书图片上传响应缺少 image_key: {data}")
+        return image_key
 
     @classmethod
     async def _get_tenant_access_token_async(cls, app_id: str, app_secret: str) -> str:

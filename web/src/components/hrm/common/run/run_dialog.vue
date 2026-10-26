@@ -4,14 +4,12 @@ import EnvSelector from "@/components/hrm/common/env-selector.vue";
 import RunCofig from "@/components/hrm/common/run/run-config.vue";
 import {testRun} from "@/api/hrm/run_detail.js";
 import {all as getAllForwardRules} from "@/api/hrm/forward";
-import {all as getAllAgent} from "@/api/hrm/agent.js";
 import {RunTypeEnum} from "@/components/hrm/enum.js";
 
 
 const dialogVisible = defineModel("dialogVisible");
 const runIds = defineModel("runIds");
 const allForwardRules = ref([]);
-const allAgent = ref([]);
 
 const props = defineProps({
   runType: Number,

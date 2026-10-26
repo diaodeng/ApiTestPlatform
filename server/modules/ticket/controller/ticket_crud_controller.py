@@ -37,6 +37,7 @@ from modules.ticket.service.ai.ticket_similar_result_cache_service import Ticket
 from modules.ticket.service.ai.ticket_similarity_case_service import TicketSimilarityCaseService
 from modules.ticket.service.attachment.ticket_attachment_url_service import TicketAttachmentUrlService
 from modules.ticket.service.attachment.ticket_comment_media_url_service import TicketCommentMediaUrlService
+from modules.ticket.service.collaboration.ticket_comment_image_service import TicketCommentImageService
 from modules.ticket.service.core.ticket_import_service import TicketImportService
 from modules.ticket.service.core.ticket_read_service import TicketReadService
 from modules.ticket.service.core.ticket_service import TicketService
@@ -570,6 +571,45 @@ async def change_ticket_status(
 
 
 @ticketCrudController.post(
+    "/comments/image", dependencies=[Depends(CheckUserInterfaceAuth("ticket:comment:add"))]
+)
+async def upload_ticket_comment_image(
+    request: Request,
+    file: UploadFile = File(...),
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """
+    上传评论图片接口（评论输入区选择/粘贴/拖拽共用，即时转传飞书换 image_key）。
+
+    说明：本系统不落地图片文件，图片二进制校验类型与大小后直接上传飞书
+    im/v1/images（image_type=message），返回 image_key 由前端随评论发布一并提交；
+    服务方法为原生异步（httpx.AsyncClient），事件循环内直接 await 不阻塞。
+    注意：静态路由必须声明在 /{ticket_id:int} 参数路由之前，避免被参数路由捕获。
+
+    :param request: 请求对象
+    :param file: 图片文件（jpg/png/webp/bmp/gif，单图不超过 10MB）
+    :param query_db: 异步数据库会话（读取同步配置中的飞书应用凭证）
+    :return: {"imageKey": "img_v3_..."}
+    """
+    del request
+    try:
+        image_bytes = await file.read()
+        result = await TicketCommentImageService.upload_image_for_comment_async(
+            query_db,
+            image_bytes=image_bytes,
+            filename=str(file.filename or ""),
+            content_type=str(file.content_type or ""),
+        )
+        return ResponseUtil.success(data=result, msg="上传成功")
+    except ValueError as e:
+        # 类型/大小等校验失败：消息可直接展示给用户
+        return ResponseUtil.failure(msg=str(e))
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketCrudController.post(
     "/{ticket_id:int}/comments", dependencies=[Depends(CheckUserInterfaceAuth("ticket:comment:add"))]
 )
 async def add_ticket_comment(
@@ -652,8 +692,6 @@ async def get_comment_media_url(
         media_index = request_media_index if request_media_index is not None else 0
         post_queries = TicketCommentMediaUrlService.build_post_media_queries(media_content)
         if post_queries:
-            if not message_id:
-                return ResponseUtil.failure(msg="该评论不包含可展示的群消息媒体")
             if media_index < 0 or media_index >= len(post_queries):
                 return ResponseUtil.failure(msg=f"媒体序号超范围（共 {len(post_queries)} 个）")
             content_key, resource_type = post_queries[media_index]
@@ -663,13 +701,23 @@ async def get_comment_media_url(
                 return ResponseUtil.failure(msg="该评论不包含可展示的群消息媒体")
             content_key, resource_type = resource_query
         app_id, app_secret = await TicketCommentMediaUrlService.resolve_message_auth_async(query_db)
-        content, content_type = await TicketCommentMediaUrlService.get_media_content_async(
-            app_id=app_id,
-            app_secret=app_secret,
-            message_id=message_id,
-            content_key=content_key,
-            resource_type=resource_type,
-        )
+        if post_queries and not message_id:
+            # 本地评论自传图分支：评论由 web 发布、图片经本应用 im/v1/images 上传，
+            # attachments 只存 image_key 无承载消息 message_id，走
+            # GET /im/v1/images/{image_key} 直连下载（入站群消息图片必有 message_id，走 resources 路径）
+            content, content_type = await TicketCommentMediaUrlService.get_uploaded_image_async(
+                app_id=app_id,
+                app_secret=app_secret,
+                image_key=content_key,
+            )
+        else:
+            content, content_type = await TicketCommentMediaUrlService.get_media_content_async(
+                app_id=app_id,
+                app_secret=app_secret,
+                message_id=message_id,
+                content_key=content_key,
+                resource_type=resource_type,
+            )
         if content is None:
             return ResponseUtil.failure(msg=f"媒体获取失败（{content_type}）")
         # 透传媒体二进制；文件类媒体附带下载头，图片类由 <img> 直接渲染

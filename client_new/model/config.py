@@ -6,6 +6,8 @@ from pydantic import BaseModel, Field, field_validator
 
 
 DEFAULT_AGENT_MAX_SEND_SIZE = 5 * 1024
+# 证据资源默认保留天数：与 AgentConfigModel.evidence_ttl_days 的兜底值保持一致。
+DEFAULT_EVIDENCE_TTL_DAYS = 30
 
 
 class SearchConfigModel(BaseModel):
@@ -236,6 +238,9 @@ class AgentConfigModel(BaseModel):
     ticket_ai_workspace_root: str = ""
     ticket_ai_local_repo_path: str = ""
     ticket_ai_codex_cli_path: str = ""
+    # 截图等证据资源在 Agent 本机的保留天数：到期由 cleanup_expired 自动删除文件
+    # 并清出 manifest；默认 30 天（此前硬编码 24h 导致历史截图次日即不可取回）。
+    evidence_ttl_days: int = 30
     browser: AgentBrowserConfigModel = AgentBrowserConfigModel()
 
     @field_validator("max_send_size", mode="before")
@@ -248,6 +253,22 @@ class AgentConfigModel(BaseModel):
         if resolved <= 0:
             return DEFAULT_AGENT_MAX_SEND_SIZE
         return resolved
+
+    @field_validator("evidence_ttl_days", mode="before")
+    @classmethod
+    def normalize_evidence_ttl_days(cls, value):
+        """证据保留天数非法值兜底：非整数、非正或不可解析回退默认 30，上限 3650（10 年）。"""
+        if isinstance(value, bool):
+            return DEFAULT_EVIDENCE_TTL_DAYS
+        if isinstance(value, float) and not value.is_integer():
+            return DEFAULT_EVIDENCE_TTL_DAYS
+        try:
+            resolved = int(value)
+        except Exception:
+            return DEFAULT_EVIDENCE_TTL_DAYS
+        if resolved <= 0:
+            return DEFAULT_EVIDENCE_TTL_DAYS
+        return min(resolved, 3650)
 
 
 class SqliteScannedDatabaseModel(BaseModel):

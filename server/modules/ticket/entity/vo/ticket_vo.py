@@ -1132,6 +1132,42 @@ class TicketSimilarityConfigModel(BaseModel):
     scene_triggers: dict[str, bool] = Field(default_factory=dict, description="不同业务场景的自动向量化开关")
 
 
+class TicketStatisticsTimeConfigModel(BaseModel):
+    """
+    工单统计默认时间口径模型（ticket.statistics.time.config 的接口契约）。
+
+    语义：决定统计页打开时的默认查询区间与周趋势分桶口径；
+    存储格式与既有键保持一致（camelCase JSON），字段约束与
+    TicketStatisticsTimeUtil.normalize_config 的白名单/范围对齐。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    default_range_mode: str = Field(
+        default="business_week",
+        description="默认时间范围模式：rolling_days=滚动天数 / business_week=业务周",
+    )
+    rolling_days: int = Field(
+        default=7, ge=1, le=366, description="滚动天数模式的窗口大小（1-366）"
+    )
+    business_week_start_weekday: int = Field(
+        default=4, ge=1, le=7, description="业务周起始星期（1-7 对应周一到周日）"
+    )
+    business_week_start_time: str = Field(
+        default="18:00:00",
+        pattern=r"^\d{2}:\d{2}:\d{2}$",
+        description="业务周起始时刻（HH:MM:SS）",
+    )
+    business_week_default_window: str = Field(
+        default="current",
+        description="业务周默认窗口：current=当前业务周 / previous_completed=上一完整业务周",
+    )
+    trend_week_bucket_mode: str = Field(
+        default="business_week",
+        description="周趋势分桶口径：calendar_week=日历周 / business_week=业务周",
+    )
+
+
 class WorkflowStatusModel(BaseModel):
     """
     工作流状态模型。
@@ -1274,3 +1310,118 @@ class TicketStatisticsSnapshotRebuildModel(BaseModel):
     end_start_time: datetime | str | None = Field(
         default=None, description="business_week 模式最后一个业务周开始时间（含）"
     )
+
+
+class TicketGroupMentionItemModel(BaseModel):
+    """
+    手动发消息 @ 人条目模型。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    open_id: str = Field(description="飞书成员open_id")
+    name: str = Field(default="", description="显示名（用于正文占位替换）")
+
+
+class TicketGroupMemberSearchModel(BaseModel):
+    """
+    群成员本地缓存搜索请求模型（@ 人下拉数据源）。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    keyword: str = Field(default="", description="搜索关键字：姓名/拼音全拼/拼音首字母/邮箱模糊匹配")
+    chat_ids: list[str] | None = Field(default=None, description="限定群chat_id列表；为空表示全部已同步群")
+    limit: int = Field(default=20, description="返回条数上限，默认20，最大100")
+
+    @model_validator(mode="after")
+    def validate_group_member_search(self):
+        """
+        归一化搜索参数。
+        :return: 当前模型。
+        """
+        self.keyword = str(self.keyword or "").strip()
+        if isinstance(self.chat_ids, list):
+            normalized = []
+            for item in self.chat_ids:
+                chat_id = str(item or "").strip()
+                if chat_id and chat_id not in normalized:
+                    normalized.append(chat_id)
+            self.chat_ids = normalized or None
+        try:
+            self.limit = max(1, min(int(self.limit or 20), 100))
+        except Exception:
+            self.limit = 20
+        return self
+
+
+class TicketGroupMessageSendModel(BaseModel):
+    """
+    工单群手动发消息请求模型（自由文本 + @ 人）。
+
+    mentions 提供被 @ 成员的 open_id 与显示名；正文中的占位标记由前端以
+    `@显示名` 形式嵌入，服务端按 open_id 顺序将占位替换为飞书 at 标签。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    chat_ids: list[str] = Field(description="目标群chat_id列表")
+    content: str = Field(description="消息正文，@ 人位置以 @显示名 占位")
+    mentions: list[TicketGroupMentionItemModel] = Field(
+        default_factory=list, description="被@成员列表（openId+name），按正文占位顺序排列"
+    )
+
+    @model_validator(mode="after")
+    def validate_group_message_send(self):
+        """
+        校验手动发消息参数：chat_id 去重非空、正文非空、mention 字段归一化。
+        :return: 当前模型。
+        """
+        normalized_chats: list[str] = []
+        for item in self.chat_ids or []:
+            chat_id = str(item or "").strip()
+            if chat_id and chat_id not in normalized_chats:
+                normalized_chats.append(chat_id)
+        if not normalized_chats:
+            raise ValueError("chatIds 不能为空")
+        self.chat_ids = normalized_chats
+        self.content = str(self.content or "").strip()
+        if not self.content:
+            raise ValueError("content 不能为空")
+        normalized_mentions: list[TicketGroupMentionItemModel] = []
+        for item in self.mentions or []:
+            if isinstance(item, TicketGroupMentionItemModel):
+                open_id = str(item.open_id or "").strip()
+                name = str(item.name or "").strip()
+            else:
+                open_id = str((item or {}).get("openId") or (item or {}).get("open_id") or "").strip()
+                name = str((item or {}).get("name") or "").strip()
+            if open_id:
+                normalized_mentions.append(TicketGroupMentionItemModel(openId=open_id, name=name))
+        self.mentions = normalized_mentions
+        return self
+
+
+class TicketGroupMemberRefreshModel(BaseModel):
+    """
+    手动刷新群成员缓存请求模型。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    chat_ids: list[str] | None = Field(default=None, description="手动指定的群chat_id列表；为空读配置")
+
+    @model_validator(mode="after")
+    def validate_group_member_refresh(self):
+        """
+        归一化刷新参数。
+        :return: 当前模型。
+        """
+        if isinstance(self.chat_ids, list):
+            normalized = []
+            for item in self.chat_ids:
+                chat_id = str(item or "").strip()
+                if chat_id and chat_id not in normalized:
+                    normalized.append(chat_id)
+            self.chat_ids = normalized or None
+        return self

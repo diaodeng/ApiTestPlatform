@@ -30,7 +30,7 @@
             <el-button type="warning" plain icon="VideoPlay" @click="openRecordingDialog()" v-hasPermi="['hrm:desktopCase:record']">独立录制</el-button>
           </el-col>
           <el-col :span="1.5">
-            <el-button type="info" plain icon="Picture" @click="openStorageConfigDialog" v-hasPermi="['hrm:desktopCase:edit']">截图存储</el-button>
+            <el-button type="info" plain icon="Setting" @click="openDesktopSettingsDialog" v-hasPermi="['hrm:desktopCase:config']">桌面设置</el-button>
           </el-col>
           <el-col :span="1.5">
             <el-button type="default" plain icon="Refresh" @click="getList">刷新</el-button>
@@ -667,9 +667,7 @@
     <el-dialog v-model="showRunDialog" title="执行桌面用例" width="640px">
       <el-form :model="runForm" label-width="110px">
         <el-form-item label="执行 Agent">
-          <el-select v-model="runForm.agentId" filterable placeholder="请选择 Agent" style="width: 100%">
-            <el-option v-for="item in agentOptions" :key="item.agentId" :label="item.agentName || item.agentCode" :value="item.agentId" />
-          </el-select>
+          <AgentSelect v-model="runForm.agentId" value-type="agentId" placeholder="请选择 Agent" />
         </el-form-item>
         <el-form-item label="执行结束关闭应用">
           <el-switch v-model="runForm.closeAppOnFinish" />
@@ -829,9 +827,7 @@
           </el-col>
           <el-col :span="12">
             <el-form-item label="执行 Agent">
-              <el-select v-model="recordingForm.agentId" filterable style="width: 100%">
-                <el-option v-for="item in agentOptions" :key="item.agentId" :label="item.agentName || item.agentCode" :value="item.agentId" />
-              </el-select>
+              <AgentSelect v-model="recordingForm.agentId" value-type="agentId" only-online placeholder="请选择 Agent" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
@@ -1062,9 +1058,7 @@
     <el-dialog v-model="showReplayDialog" title="录制回放" width="640px" destroy-on-close>
       <el-form :model="replayForm" label-width="110px">
         <el-form-item label="执行 Agent">
-          <el-select v-model="replayForm.agentId" filterable style="width: 100%">
-            <el-option v-for="item in agentOptions" :key="item.agentId" :label="item.agentName || item.agentCode" :value="item.agentId" />
-          </el-select>
+          <AgentSelect v-model="replayForm.agentId" value-type="agentId" placeholder="请选择 Agent" />
         </el-form-item>
         <el-form-item label="回放结束关闭应用">
           <el-switch v-model="replayForm.closeAppOnFinish" />
@@ -1129,7 +1123,10 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="showStorageConfigDialog" title="桌面截图存储配置" width="760px" destroy-on-close>
+    <el-dialog v-model="showDesktopSettingsDialog" title="桌面设置" width="780px" destroy-on-close>
+      <el-tabs v-model="settingsActiveTab">
+        <!-- Tab1：截图存储（原截图存储弹窗内容） -->
+        <el-tab-pane label="截图存储" name="storage">
       <el-form :model="storageConfigForm" label-width="120px">
         <el-form-item label="存储方式">
           <el-radio-group v-model="storageConfigForm.mode">
@@ -1228,9 +1225,99 @@
           </el-row>
         </template>
       </el-form>
+        </el-tab-pane>
+        <!-- Tab2：图像比对默认管线（hrm.desktop.compare.default，执行/步骤级可覆盖） -->
+        <el-tab-pane label="比对配置" name="compare">
+          <el-alert type="info" :closable="false" show-icon style="margin-bottom: 12px"
+            title="此处为系统默认值：执行/回放弹窗与步骤 JSON 中的 compareConfig 会覆盖这里设置的字段；留空的覆盖项使用本默认值。" />
+          <el-form :model="compareConfigForm" label-width="150px">
+            <el-divider content-position="left">比对算法开关</el-divider>
+            <el-row :gutter="12">
+              <el-col :span="12">
+                <el-form-item label="感知哈希比对">
+                  <el-switch v-model="compareConfigForm.useHash" />
+                  <div class="form-tip">快速粗筛：哈希距离超阈值判定差异</div>
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="SSIM 结构相似度">
+                  <el-switch v-model="compareConfigForm.useSsim" />
+                  <div class="form-tip">结构级精细比对，误报更少但更慢</div>
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="OCR 文字比对">
+                  <el-switch v-model="compareConfigForm.useOcr" />
+                  <div class="form-tip">提取图中文字差异（依赖 OCR，较慢）</div>
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="局部差异标注">
+                  <el-switch v-model="compareConfigForm.useLocalDiff" />
+                  <div class="form-tip">在结果图上框出差异区域</div>
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="全图差异图">
+                  <el-switch v-model="compareConfigForm.useFullDiff" />
+                  <div class="form-tip">生成整图 diff 对比图</div>
+                </el-form-item>
+              </el-col>
+            </el-row>
+            <el-divider content-position="left">判定阈值（越小/越高越严格）</el-divider>
+            <el-row :gutter="12">
+              <el-col :span="12">
+                <el-form-item label="哈希距离容差">
+                  <el-input-number v-model="compareConfigForm.hashThreshold" :min="0" :max="64" controls-position="right" style="width: 100%" />
+                  <div class="form-tip">感知哈希汉明距离容忍上限，超过判为差异</div>
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="SSIM 相似度阈值">
+                  <el-input-number v-model="compareConfigForm.ssimThreshold" :min="0" :max="1" :step="0.001" :precision="3" controls-position="right" style="width: 100%" />
+                  <div class="form-tip">低于该相似度判为差异（1 为完全一致）</div>
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="像素差异率阈值">
+                  <el-input-number v-model="compareConfigForm.pixelDiffThreshold" :min="0" :max="1" :step="0.001" :precision="3" controls-position="right" style="width: 100%" />
+                  <div class="form-tip">差异像素占比超过该值判为差异</div>
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="模板匹配阈值">
+                  <el-input-number v-model="compareConfigForm.templateThreshold" :min="0" :max="1" :step="0.01" :precision="2" controls-position="right" style="width: 100%" />
+                  <div class="form-tip">模板元素匹配置信度下限</div>
+                </el-form-item>
+              </el-col>
+            </el-row>
+            <el-divider content-position="left">图像预处理</el-divider>
+            <el-row :gutter="12">
+              <el-col :span="12">
+                <el-form-item label="灰度化">
+                  <el-switch v-model="compareConfigForm.preprocessGrayscale" />
+                  <div class="form-tip">比对前转灰度，降低颜色噪声干扰</div>
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="高斯模糊">
+                  <el-switch v-model="compareConfigForm.preprocessBlur" />
+                  <div class="form-tip">比对前模糊降噪</div>
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="模糊核大小">
+                  <el-input-number v-model="compareConfigForm.blurKernel" :min="1" :max="31" :step="2" controls-position="right" style="width: 100%" />
+                  <div class="form-tip">高斯模糊核尺寸（奇数），越大降噪越强</div>
+                </el-form-item>
+              </el-col>
+            </el-row>
+          </el-form>
+        </el-tab-pane>
+      </el-tabs>
       <template #footer>
-        <el-button @click="showStorageConfigDialog = false">取消</el-button>
-        <el-button type="primary" :loading="loading.storageConfig" @click="saveStorageConfig">保存</el-button>
+        <el-button @click="showDesktopSettingsDialog = false">取消</el-button>
+        <el-button type="primary" :loading="loading.storageConfig || loading.compareConfig" @click="saveDesktopSettings">保存</el-button>
       </template>
     </el-dialog>
 
@@ -1252,12 +1339,12 @@ import { computed, getCurrentInstance, onBeforeUnmount, onMounted, reactive, ref
 import { ElMessage, ElMessageBox } from 'element-plus'
 import DesktopAnnotationDialog from './components/DesktopAnnotationDialog.vue'
 
-import { all as getAllAgent } from '@/api/hrm/agent'
 import {
   addDesktopCase,
   applyDesktopRecording,
   delDesktopCase,
   getDesktopCase,
+  getDesktopCompareConfig,
   getDesktopStorageConfig,
   getDesktopRecording,
   getDesktopRun,
@@ -1268,6 +1355,7 @@ import {
   replayDesktopRecording,
   runDesktopCase,
   saveDesktopRecordingAsCase,
+  saveDesktopCompareConfig,
   saveDesktopStorageConfig,
   startDesktopRecording,
   stopDesktopRecording,
@@ -1276,6 +1364,7 @@ import {
 } from '@/api/hrm/desktop_case'
 import { showModulList } from '@/api/hrm/module'
 import { listProject } from '@/api/hrm/project'
+import AgentSelect from '@/components/common/AgentSelect.vue'
 
 const { proxy } = getCurrentInstance()
 
@@ -1434,7 +1523,6 @@ const annotationWaitModeOptions = [
 const activeTab = ref('case')
 const projectOptions = ref([])
 const moduleOptions = ref([])
-const agentOptions = ref([])
 const caseSourceOptions = ref([])
 const pageDataList = ref([])
 const runRecordList = ref([])
@@ -1447,6 +1535,7 @@ const loading = reactive({
   page: false,
   save: false,
   storageConfig: false,
+  compareConfig: false,
   stepSave: false,
   run: false,
   runPage: false,
@@ -1491,7 +1580,8 @@ const showRecordingDialog = ref(false)
 const showRecordingDetailDialog = ref(false)
 const showRecordingActionDialog = ref(false)
 const showReplayDialog = ref(false)
-const showStorageConfigDialog = ref(false)
+const showDesktopSettingsDialog = ref(false)
+const settingsActiveTab = ref('storage')
 const showAnnotationDialog = ref(false)
 
 function createViewportFields(source = {}) {
@@ -1714,6 +1804,25 @@ const recordingActionMode = ref('create')
 const recordingActionForm = ref(createRecordingActionForm())
 const replayForm = ref(createReplayForm())
 const storageConfigForm = ref(createStorageConfigForm())
+
+/** 图像比对默认管线表单（后端 DesktopComparePipelineModel 的 camelCase 字段） */
+function createCompareConfigForm(source = {}) {
+  return {
+    useHash: source?.useHash ?? true,
+    useSsim: source?.useSsim ?? true,
+    useOcr: source?.useOcr ?? false,
+    useLocalDiff: source?.useLocalDiff ?? true,
+    useFullDiff: source?.useFullDiff ?? true,
+    hashThreshold: source?.hashThreshold ?? 6,
+    ssimThreshold: source?.ssimThreshold ?? 0.995,
+    pixelDiffThreshold: source?.pixelDiffThreshold ?? 0.01,
+    templateThreshold: source?.templateThreshold ?? 0.9,
+    preprocessGrayscale: source?.preprocessGrayscale ?? true,
+    preprocessBlur: source?.preprocessBlur ?? true,
+    blurKernel: source?.blurKernel ?? 3
+  }
+}
+const compareConfigForm = ref(createCompareConfigForm())
 
 let recordingTimer = null
 let annotationApplyHandler = null
@@ -2103,14 +2212,25 @@ function normalizeStorageConfig(data) {
   }
 }
 
-function openStorageConfigDialog() {
+function openDesktopSettingsDialog() {
+  // 并行拉取两个 Tab 的配置；单个失败不阻塞另一个（各自回退默认表单）
   loading.storageConfig = true
-  getDesktopStorageConfig().then((response) => {
-    storageConfigForm.value = normalizeStorageConfig(response.data || {})
-    showStorageConfigDialog.value = true
-  }).finally(() => {
-    loading.storageConfig = false
-  })
+  loading.compareConfig = true
+  showDesktopSettingsDialog.value = true
+  getDesktopStorageConfig()
+    .then((response) => {
+      storageConfigForm.value = normalizeStorageConfig(response.data || {})
+    })
+    .finally(() => {
+      loading.storageConfig = false
+    })
+  getDesktopCompareConfig()
+    .then((response) => {
+      compareConfigForm.value = createCompareConfigForm(response.data || {})
+    })
+    .finally(() => {
+      loading.compareConfig = false
+    })
 }
 
 function saveStorageConfig() {
@@ -2120,22 +2240,38 @@ function saveStorageConfig() {
   delete payload.sftpAvailable
   saveDesktopStorageConfig(payload).then((response) => {
     ElMessage.success(response.msg || '存储配置已保存')
-    showStorageConfigDialog.value = false
   }).finally(() => {
     loading.storageConfig = false
   })
 }
 
+function saveCompareConfig() {
+  loading.compareConfig = true
+  saveDesktopCompareConfig(cloneData(compareConfigForm.value)).then((response) => {
+    ElMessage.success(response.msg || '比对配置已保存')
+  }).finally(() => {
+    loading.compareConfig = false
+  })
+}
+
+/** 桌面设置弹窗保存：按当前激活 Tab 保存对应配置 */
+function saveDesktopSettings() {
+  if (settingsActiveTab.value === 'compare') {
+    saveCompareConfig()
+  } else {
+    saveStorageConfig()
+  }
+}
+
 async function loadBaseData() {
-  const [projectRes, moduleRes, agentRes, caseRes] = await Promise.all([
+  // Agent 列表改由公共 AgentSelect 组件内部加载，这里只拉项目/模块/用例基础数据。
+  const [projectRes, moduleRes, caseRes] = await Promise.all([
     listProject({ isPage: false }),
     showModulList({ isPage: false }),
-    getAllAgent(),
     listDesktopCase({ isPage: true, pageNum: 1, pageSize: 300 })
   ])
   projectOptions.value = extractRows(projectRes)
   moduleOptions.value = extractRows(moduleRes)
-  agentOptions.value = extractRows(agentRes)
   caseSourceOptions.value = extractRows(caseRes).map((item) => normalizeCase(item))
 }
 

@@ -185,3 +185,53 @@ class TicketCommentMediaUrlService:
                 f"评论媒体内容获取异常: message_id={message_id[:16]}***, error={exc}"
             )
             return None, str(exc)
+
+    @classmethod
+    async def get_uploaded_image_async(
+        cls,
+        *,
+        app_id: str,
+        app_secret: str,
+        image_key: str,
+    ) -> tuple[bytes | None, str]:
+        """
+        获取应用自传图片的二进制内容（直连下载，带进程内缓存）。
+
+        与 get_media_content_async 的差异：本地评论图片由本应用经 im/v1/images
+        上传，可直接用 GET /im/v1/images/{image_key} 下载，无需承载消息的
+        message_id（该能力仅适用于应用自传图；入站群消息图片仍走 resources 接口）。
+
+        :param app_id: 飞书应用 app_id
+        :param app_secret: 飞书应用 app_secret
+        :param image_key: 飞书图片内容键（img_v3_...）
+        :return: (文件二进制, content_type)；失败时 bytes 为 None、content_type 为错误说明
+        """
+        cache_key = f"direct|{image_key}"
+        cached = cls._cache.get(cache_key)
+        if cached and cached[0] > time.time():
+            return cached[1], cached[2]
+        if not app_id or not app_secret:
+            logger.warning(
+                f"应用自传图片下载跳过: 缺少飞书应用配置, image_key={image_key[:16]}***"
+            )
+            return None, "缺少飞书应用配置"
+        try:
+            token = await TicketSyncNotifyService._get_tenant_access_token_async(app_id, app_secret)
+            url = f"{TicketSyncNotifyService.FEISHU_BASE_URL}/im/v1/images/{image_key}"
+            content, content_type = await TicketSyncNotifyService.request_feishu_resource_stream_async(
+                url=url,
+                tenant_access_token=token,
+            )
+            if content is None:
+                logger.warning(
+                    f"应用自传图片下载失败: image_key={image_key[:16]}***, reason={content_type}"
+                )
+                return None, content_type
+            if len(content) <= cls.CACHE_MAX_BYTES:
+                cls._cache[cache_key] = (time.time() + cls.CACHE_TTL_SECONDS, content, content_type)
+            return content, content_type
+        except Exception as exc:
+            logger.warning(
+                f"应用自传图片下载异常: image_key={image_key[:16]}***, error={exc}"
+            )
+            return None, str(exc)

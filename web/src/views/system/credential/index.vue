@@ -3,21 +3,48 @@
     <el-tabs v-model="activeTab" class="credential-tabs">
       <el-tab-pane name="credentials">
         <template #label><span>凭证</span></template>
+        <el-form :model="credentialQueryParams" ref="credentialQueryRef" :inline="true" label-width="68px" class="query-form">
+          <el-form-item label="关键字" prop="keyword">
+            <el-input v-model="credentialQueryParams.keyword" placeholder="凭证名称" clearable style="width: 180px" @keyup.enter="handleCredentialQuery" />
+          </el-form-item>
+          <el-form-item label="认证方式" prop="authMode">
+            <el-select v-model="credentialQueryParams.authMode" placeholder="全部" clearable style="width: 150px">
+              <el-option v-for="item in authModes" :key="item.value" :label="item.label" :value="item.value" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="刷新状态" prop="lastRefreshStatus">
+            <el-select v-model="credentialQueryParams.lastRefreshStatus" placeholder="全部" clearable style="width: 130px">
+              <el-option v-for="item in refreshStatuses" :key="item.value" :label="item.label" :value="item.value" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="启用" prop="enabled">
+            <el-select v-model="credentialQueryParams.enabled" placeholder="全部" clearable style="width: 100px">
+              <el-option label="是" :value="true" /><el-option label="否" :value="false" />
+            </el-select>
+          </el-form-item>
+          <el-form-item>
+            <el-button type="primary" icon="Search" @click="handleCredentialQuery">搜索</el-button>
+            <el-button icon="Refresh" @click="resetCredentialQuery">重置</el-button>
+          </el-form-item>
+        </el-form>
         <div class="table-toolbar">
           <el-button v-hasPermi="['system:credential:add']" type="primary" icon="Plus" @click="openCredential()">新增凭证</el-button>
         </div>
         <el-table v-loading="credentialLoading" :data="credentials" border>
           <el-table-column prop="credentialId" label="ID" width="100" />
-          <el-table-column prop="credentialName" label="凭证名称" min-width="180" show-overflow-tooltip />
-          <el-table-column label="类型" width="150"><template #default="{ row }">{{ credentialTypeLabel(row.credentialType) }}</template></el-table-column>
-          <el-table-column label="认证方式" width="150"><template #default="{ row }">{{ authModeLabel(row.authMode) }}</template></el-table-column>
-          <el-table-column prop="secretMask" label="敏感字段" min-width="180" show-overflow-tooltip />
-          <el-table-column label="刷新状态" width="150">
+          <el-table-column prop="credentialName" label="凭证名称" min-width="160" show-overflow-tooltip />
+          <el-table-column label="类型" width="140"><template #default="{ row }">{{ credentialTypeLabel(row.credentialType) }}</template></el-table-column>
+          <el-table-column label="认证方式" width="140"><template #default="{ row }">{{ authModeLabel(row.authMode) }}</template></el-table-column>
+          <el-table-column prop="secretMask" label="敏感字段" min-width="140" show-overflow-tooltip />
+          <el-table-column label="刷新状态" width="110">
             <template #default="{ row }">
-              <el-tag :type="row.lastRefreshStatus === 'success' ? 'success' : 'info'">{{ refreshStatusLabel(row.lastRefreshStatus) }}</el-tag>
+              <el-tag :type="refreshStatusTagType(row.lastRefreshStatus)">{{ refreshStatusLabel(row.lastRefreshStatus) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="自动刷新" width="190">
+          <el-table-column label="失败原因" min-width="200" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.lastRefreshStatus === 'failed' ? row.lastRefreshMessage || '-' : '' }}</template>
+          </el-table-column>
+          <el-table-column label="自动刷新" width="170">
             <template #default="{ row }">
               <el-tag v-if="row.autoRefreshEnabled" type="success">每 {{ row.refreshIntervalSec }} 秒</el-tag>
               <el-tag v-else :type="supportsAutoRefreshMode(row.authMode) ? 'warning' : 'info'">{{ supportsAutoRefreshMode(row.authMode) ? '未开启' : '不支持' }}</el-tag>
@@ -25,7 +52,7 @@
           </el-table-column>
           <el-table-column label="最近刷新" width="160">
             <template #default="{ row }">
-              <span v-if="row.lastRefreshTime" :title="row.lastRefreshMessage">{{ formatTime(row.lastRefreshTime) }}</span>
+              <span v-if="row.lastRefreshTime">{{ formatTime(row.lastRefreshTime) }}</span>
               <span v-else>-</span>
             </template>
           </el-table-column>
@@ -34,14 +61,40 @@
             <template #default="{ row }">
               <el-button link type="primary" @click="openCredential(row)">编辑</el-button>
               <el-button v-if="row.authMode.startsWith('http_')" link type="primary" @click="refresh(row)">刷新</el-button>
+              <el-button v-if="row.authMode === 'browser_refresh'" link type="primary" :loading="browserRefreshingId === row.credentialId" @click="refreshBrowser(row)">刷新</el-button>
               <el-button link type="danger" @click="removeCredential(row)">删除</el-button>
             </template>
           </el-table-column>
         </el-table>
+        <pagination v-show="credentialTotal > 0" :total="credentialTotal" v-model:page="credentialQueryParams.pageNum" v-model:limit="credentialQueryParams.pageSize" @pagination="loadCredentials" />
       </el-tab-pane>
 
       <el-tab-pane name="bindings" lazy>
         <template #label><span>业务绑定</span></template>
+        <el-form :model="bindingQueryParams" ref="bindingQueryRef" :inline="true" label-width="68px" class="query-form">
+          <el-form-item label="关键字" prop="keyword">
+            <el-input v-model="bindingQueryParams.keyword" placeholder="绑定名称" clearable style="width: 180px" @keyup.enter="handleBindingQuery" />
+          </el-form-item>
+          <el-form-item label="业务场景" prop="businessType">
+            <el-select v-model="bindingQueryParams.businessType" placeholder="全部" clearable style="width: 150px">
+              <el-option v-for="item in businessTypes" :key="item.value" :label="item.label" :value="item.value" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="投影方式" prop="projectionType">
+            <el-select v-model="bindingQueryParams.projectionType" placeholder="全部" clearable style="width: 180px">
+              <el-option v-for="item in projectionOptions" :key="item.value" :label="item.label" :value="item.value" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="启用" prop="enabled">
+            <el-select v-model="bindingQueryParams.enabled" placeholder="全部" clearable style="width: 100px">
+              <el-option label="是" :value="true" /><el-option label="否" :value="false" />
+            </el-select>
+          </el-form-item>
+          <el-form-item>
+            <el-button type="primary" icon="Search" @click="handleBindingQuery">搜索</el-button>
+            <el-button icon="Refresh" @click="resetBindingQuery">重置</el-button>
+          </el-form-item>
+        </el-form>
         <div class="table-toolbar">
           <el-button v-hasPermi="['system:credential:add']" type="primary" icon="Plus" @click="openBinding()">新增绑定</el-button>
         </div>
@@ -60,6 +113,7 @@
             </template>
           </el-table-column>
         </el-table>
+        <pagination v-show="bindingTotal > 0" :total="bindingTotal" v-model:page="bindingQueryParams.pageNum" v-model:limit="bindingQueryParams.pageSize" @pagination="loadBindings" />
       </el-tab-pane>
     </el-tabs>
 
@@ -68,7 +122,7 @@
     <el-dialog v-model="bindingOpen" :title="bindingForm.bindingId ? '编辑绑定' : '新增绑定'" width="680px" append-to-body>
       <el-form :model="bindingForm" label-width="120px">
         <el-form-item label="绑定名称" required><el-input v-model="bindingForm.bindingName" /></el-form-item>
-        <el-form-item label="凭证" required><el-select v-model="bindingForm.credentialId" filterable style="width: 100%"><el-option v-for="item in credentials" :key="item.credentialId" :label="`${item.credentialName}（${credentialTypeLabel(item.credentialType)}）`" :value="item.credentialId" /></el-select></el-form-item>
+        <el-form-item label="凭证" required><el-select v-model="bindingForm.credentialId" filterable style="width: 100%"><el-option v-for="item in credentialOptions" :key="item.credentialId" :label="`${item.credentialName}（${credentialTypeLabel(item.credentialType)}）`" :value="item.credentialId" /></el-select></el-form-item>
         <el-row :gutter="16">
           <el-col :span="12"><el-form-item label="业务场景"><el-select v-model="bindingForm.businessType" style="width: 100%" @change="resetProjection"><el-option v-for="item in businessTypes" :key="item.value" :label="item.label" :value="item.value" /></el-select></el-form-item></el-col>
           <el-col :span="12"><el-form-item label="投影方式"><el-select v-model="bindingForm.projectionType" style="width: 100%"><el-option v-for="item in bindingProjections" :key="item.value" :label="item.label" :value="item.value" /></el-select></el-form-item></el-col>
@@ -92,6 +146,7 @@ import {
   delCredentialBinding,
   listCredentialBindings,
   listCredentials,
+  refreshBrowserCredential,
   refreshCredential,
   updateCredentialBinding,
 } from '@/api/system/credential'
@@ -103,9 +158,16 @@ const credentialLoading = ref(false)
 const bindingLoading = ref(false)
 const credentials = ref([])
 const bindings = ref([])
+const credentialTotal = ref(0)
+const bindingTotal = ref(0)
 const credentialDialogRef = ref()
 const bindingOpen = ref(false)
 const targetHostPatternsText = ref('')
+const credentialQueryRef = ref()
+const bindingQueryRef = ref()
+
+const credentialQueryParams = ref({ pageNum: 1, pageSize: 10, keyword: '', authMode: undefined, lastRefreshStatus: undefined, enabled: undefined })
+const bindingQueryParams = ref({ pageNum: 1, pageSize: 10, keyword: '', businessType: undefined, projectionType: undefined, enabled: undefined })
 
 const credentialTypes = [
   { value: 'browser_storage', label: '浏览器状态' }, { value: 'http_cookie', label: 'HTTP Cookie' },
@@ -114,6 +176,14 @@ const credentialTypes = [
 const authModes = [
   { value: 'manual', label: '手工录入' }, { value: 'http_login', label: 'HTTP 登录' }, { value: 'http_refresh', label: 'HTTP 刷新' },
   { value: 'browser_login', label: '浏览器登录' }, { value: 'browser_refresh', label: '浏览器刷新' },
+]
+const refreshStatuses = [
+  { value: 'never', label: '未刷新' }, { value: 'success', label: '成功' },
+  { value: 'failed', label: '失败' }, { value: 'conflict', label: '版本冲突' },
+]
+const projectionOptions = [
+  { value: 'playwright_storage', label: 'Playwright storageState' },
+  { value: 'http_header', label: 'HTTP Header' }, { value: 'http_cookie', label: 'HTTP Cookie' },
 ]
 const sharingModes = [
   { value: 'shared_read', label: '共享读取' }, { value: 'exclusive_refresh', label: '独占刷新' }, { value: 'exclusive_use', label: '独占使用' },
@@ -133,21 +203,65 @@ const authModeLabel = value => authModes.find(item => item.value === value)?.lab
 const businessTypeLabel = value => businessTypes.find(item => item.value === value)?.label || value || '-'
 const projectionTypeLabel = value => ({ playwright_storage: 'Playwright storageState', http_header: 'HTTP Header', http_cookie: 'HTTP Cookie' })[value] || value || '-'
 const refreshStatusLabel = value => ({ never: '未刷新', success: '成功', failed: '失败', conflict: '版本冲突' })[value] || value || '-'
+const refreshStatusTagType = value => ({ success: 'success', failed: 'danger', conflict: 'warning' })[value] || 'info'
 const supportsAutoRefreshMode = mode => ['http_login', 'http_refresh'].includes(mode)
+// 绑定编辑弹窗的凭证下拉：全量拉取（不分页），避免搜索关键字影响候选列表
+const credentialOptions = ref([])
 function formatTime(value) {
   if (!value) return '-'
   return String(value).replace('T', ' ').slice(0, 19)
 }
 
+function buildQueryParams(params) {
+  // 清除空值筛选：undefined/null/'' 都不传，避免后端把空串当精确条件
+  const query = { pageNum: params.pageNum, pageSize: params.pageSize }
+  Object.entries(params).forEach(([key, value]) => {
+    if (key === 'pageNum' || key === 'pageSize') return
+    if (value !== undefined && value !== null && value !== '') query[key] = value
+  })
+  return query
+}
 function loadCredentials() {
   credentialLoading.value = true
-  return listCredentials().then(response => { credentials.value = response.data || [] }).finally(() => { credentialLoading.value = false })
+  return listCredentials(buildQueryParams(credentialQueryParams.value))
+    .then(response => {
+      credentials.value = response.rows || []
+      credentialTotal.value = response.total || 0
+    })
+    .finally(() => { credentialLoading.value = false })
 }
 function loadBindings() {
   bindingLoading.value = true
-  return listCredentialBindings().then(response => { bindings.value = response.data || [] }).finally(() => { bindingLoading.value = false })
+  return listCredentialBindings(buildQueryParams(bindingQueryParams.value))
+    .then(response => {
+      bindings.value = response.rows || []
+      bindingTotal.value = response.total || 0
+    })
+    .finally(() => { bindingLoading.value = false })
 }
-function loadAll() { return Promise.all([loadCredentials(), loadBindings()]) }
+// 绑定编辑弹窗的凭证候选：单独全量拉取（pageSize 足够大），不受当前查询条件影响
+function loadCredentialOptions() {
+  return listCredentials({ pageNum: 1, pageSize: 500 }).then(response => { credentialOptions.value = response.rows || [] })
+}
+function handleCredentialQuery() {
+  credentialQueryParams.value.pageNum = 1
+  loadCredentials()
+}
+function resetCredentialQuery() {
+  proxy.resetForm('credentialQueryRef')
+  credentialQueryParams.value.pageNum = 1
+  loadCredentials()
+}
+function handleBindingQuery() {
+  bindingQueryParams.value.pageNum = 1
+  loadBindings()
+}
+function resetBindingQuery() {
+  proxy.resetForm('bindingQueryRef')
+  bindingQueryParams.value.pageNum = 1
+  loadBindings()
+}
+function loadAll() { return Promise.all([loadCredentials(), loadBindings(), loadCredentialOptions()]) }
 function openCredential(row) {
   credentialDialogRef.value?.open(row)
 }
@@ -160,10 +274,20 @@ function refresh(row) {
     proxy.$prompt(otpType === 'manual' ? '请输入人工确认值' : '请输入本次 OTP 验证码', '手工刷新凭证', {
       confirmButtonText: '刷新', cancelButtonText: '取消', inputPattern: /^.{1,32}$/, inputErrorMessage: '请输入 1-32 位内容',
     }).then(({ value }) => refreshCredential(row.credentialId, { expectedRevision: row.revision, otpCode: value }))
-      .then(() => { proxy.$modal.msgSuccess('刷新完成'); loadCredentials() }).catch(() => {})
+      .then(() => { proxy.$modal.msgSuccess('刷新完成'); loadAll() }).catch(() => {})
     return
   }
-  refreshCredential(row.credentialId, { expectedRevision: row.revision }).then(() => { proxy.$modal.msgSuccess('刷新完成'); loadCredentials() })
+  refreshCredential(row.credentialId, { expectedRevision: row.revision }).then(() => { proxy.$modal.msgSuccess('刷新完成'); loadAll() })
+}
+// 浏览器凭证手动刷新：调度 Agent 有头续期+回写，全程约 30 秒，按钮转圈防止重复点击
+const browserRefreshingId = ref(null)
+function refreshBrowser(row) {
+  if (browserRefreshingId.value) return
+  browserRefreshingId.value = row.credentialId
+  proxy.$modal.confirm(`确认立即刷新浏览器凭证「${row.credentialName}」？执行约需 30 秒，期间凭证忙的业务运行会让路`).then(() => refreshBrowserCredential(row.credentialId))
+    .then(() => { proxy.$modal.msgSuccess('浏览器刷新完成'); loadAll() })
+    .catch(() => {})
+    .finally(() => { browserRefreshingId.value = null })
 }
 function openBinding(row) {
   Object.assign(bindingForm, emptyBinding(), row || {})
@@ -180,7 +304,7 @@ function saveBinding() {
   request.then(() => { proxy.$modal.msgSuccess('保存成功'); bindingOpen.value = false; loadBindings() })
 }
 function removeBinding(row) {
-  proxy.$modal.confirm(`确认删除绑定「${row.bindingName}」？`).then(() => delCredentialBinding(row.bindingId)).then(() => { proxy.$modal.msgSuccess('删除成功'); loadBindings() }).catch(() => {})
+  proxy.$modal.confirm(`确认删除绑定「${row.bindingName}」？`).then(() => delCredentialBinding(row.bindingId)).then(() => { proxy.$modal.msgSuccess('保存成功'); loadBindings(); loadCredentialOptions() }).catch(() => {})
 }
 
 loadAll()
@@ -189,5 +313,6 @@ loadAll()
 <style scoped>
 .table-toolbar { display: flex; justify-content: flex-end; margin-bottom: 12px; }
 .credential-tabs :deep(.el-tabs__header) { margin-bottom: 16px; }
+.query-form { margin-bottom: 4px; }
 .unit-text { color: var(--el-text-color-secondary); font-size: 13px; }
 </style>

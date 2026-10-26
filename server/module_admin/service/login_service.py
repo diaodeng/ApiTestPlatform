@@ -13,6 +13,7 @@ from config.env import AppConfig, JwtConfig, RedisInitKeyConfig
 from config.get_db import async_get_db
 from exceptions.exception import AuthException, LoginException
 from module_admin.service.api_key_service import ApiKeyService
+from module_admin.service.global_config_service import GlobalConfigService
 from module_admin.dao.dept_dao import DeptDao
 from module_admin.dao.login_dao import login_by_account
 from module_admin.dao.post_dao import PostDao
@@ -501,7 +502,12 @@ class LoginService:
             logger.warning("用户token不合法")
             raise AuthException(data="", message="用户token不合法")
 
-        if AppConfig.app_same_time_login:
+        # 同时登录开关读全局系统配置（sys_config 缓存优先，未配置回退 env），
+        # 开关变化只影响 token 的存取键口径，切换前后签发的令牌各自按其签发口径校验
+        same_time_login = await GlobalConfigService.is_same_time_login_enabled(
+            request.app.state.redis
+        )
+        if same_time_login:
             redis_token = await request.app.state.redis.get(f"{RedisInitKeyConfig.ACCESS_TOKEN.get('key')}:{session_id}")
         else:
             redis_token = await request.app.state.redis.get(
@@ -512,7 +518,7 @@ class LoginService:
             logger.warning("用户token已失效，请重新登录")
             raise AuthException(data="", message="用户token已失效，请重新登录")
 
-        if AppConfig.app_same_time_login:
+        if same_time_login:
             await request.app.state.redis.set(
                 f"{RedisInitKeyConfig.ACCESS_TOKEN.get('key')}:{session_id}",
                 redis_token,

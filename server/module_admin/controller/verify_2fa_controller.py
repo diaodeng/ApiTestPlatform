@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.env import AppConfig, RedisInitKeyConfig
+from config.env import RedisInitKeyConfig
 from config.get_db import async_get_db
 from module_admin.entity.vo.user_2fa_vo import (
     TWO_FA_METHOD_EMAIL,
@@ -9,6 +9,7 @@ from module_admin.entity.vo.user_2fa_vo import (
     TwoFaLoginChallengeModel,
     TwoFaVerifyLoginModel,
 )
+from module_admin.service.global_config_service import GlobalConfigService
 from module_admin.service.login_2fa_service import Login2FAService
 from module_admin.service.login_service import LoginService
 from utils.log_util import logger
@@ -64,10 +65,11 @@ async def verify_2fa_login(
             await Login2FAService.record_verify_error(redis, user_id)
             return ResponseUtil.failure(msg='验证码不正确')
         await Login2FAService.clear_verify_error(redis, user_id)
-        # 中间态token替换为正式token：按 app_same_time_login 写入对应 Redis 键，
-        # 与登录接口的写入逻辑保持一致（False 时键为 access_token:{user_id}）
+        # 中间态token替换为正式token：按「允许账号同时登录」开关写入对应 Redis 键，
+        # 与登录接口的写入逻辑保持一致（关闭时键为 access_token:{user_id}）；
+        # 开关读全局系统配置（sys_config 缓存优先，未配置回退 env）
         access_token = LoginService.issue_formal_token_after_2fa(user_id=user_id, session_id=session_id)
-        if AppConfig.app_same_time_login:
+        if await GlobalConfigService.is_same_time_login_enabled(redis):
             await redis.set(
                 f"{RedisInitKeyConfig.ACCESS_TOKEN.get('key')}:{session_id}",
                 access_token,
