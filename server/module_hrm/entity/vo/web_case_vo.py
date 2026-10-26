@@ -383,3 +383,53 @@ class WebRecordingReplayRequestModel(WebJsonModel):
     runtime_overrides: dict[str, Any] = Field(default_factory=dict)
     save_screenshot_on_failure: bool = True
     continue_on_failure: bool = False
+
+
+class WebLocatorProbeItemModel(WebJsonModel):
+    """定位器探针的单个候选：与步骤定位器快照同构（type+value）。"""
+
+    locator_type: str
+    locator_value: dict[str, Any] = Field(default_factory=dict)
+
+
+class WebLocatorProbeRequestModel(WebJsonModel):
+    """定位器探针请求（编辑器生成器"验证"按钮下发）。
+
+    agent_id/agent_code 与执行/录制同一套 AgentSelect 双值形态，至少传一个。
+    url 可选：探针浏览器先导航到该地址再解析（免登录页面场景）；
+    browser_session_id 可选：复用该录制会话的活跃页面（有登录态，URL 不生效）。
+    """
+
+    agent_id: int | None = None
+    agent_code: str | None = None
+    url: str | None = Field(default=None, max_length=2048)
+    browser_session_id: str | None = None
+    selectors: list[WebLocatorProbeItemModel] = Field(min_length=1, max_length=10)
+    timeout_ms: int = Field(default=3000, ge=500, le=10000)
+
+
+class WebLocatorProbeSampleModel(WebJsonModel):
+    """探针命中元素的摘要（前 5 个）。"""
+
+    index: int
+    text: str = ""
+    visible: bool = False
+
+
+class WebLocatorProbeResultItemModel(WebJsonModel):
+    """单个选择器的探针结果：count=None 表示解析异常（见 error）。"""
+
+    locator_type: str
+    locator_value: dict[str, Any] = Field(default_factory=dict)
+    count: int | None = None
+    samples: list[WebLocatorProbeSampleModel] = Field(default_factory=list)
+    error: str | None = None
+
+
+class WebLocatorProbeResponseModel(WebJsonModel):
+    """探针响应：page_url 为实际解析页面（与请求 url 不一致说明被重定向）。"""
+
+    probe_id: str = ""
+    page_url: str = ""
+    reused_session: bool = False
+    results: list[WebLocatorProbeResultItemModel] = Field(default_factory=list)

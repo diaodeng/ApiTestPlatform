@@ -30,8 +30,10 @@ from module_hrm.entity.vo.web_case_vo import (
     WebRecordingStartRequestModel,
     WebRecordingStepDeleteRequestModel,
     WebRecordingStopRequestModel,
+    WebLocatorProbeRequestModel,
 )
 from module_hrm.service.web_case_service import WebCaseService
+from module_hrm.service.web_locator_probe_service import WebLocatorProbeService
 from utils.log_util import logger
 from utils.page_util import PageResponseModel
 from utils.response_util import ResponseUtil
@@ -772,6 +774,38 @@ async def save_recording_as_case(
         if result.is_success:
             return ResponseUtil.success(msg=result.message, data=result.result)
         return ResponseUtil.failure(msg=result.message, data=result.result)
+    except Exception as exc:
+        logger.exception(exc)
+        return ResponseUtil.error(msg=str(exc))
+
+
+@webCaseController.post(
+    "/locator-probe",
+    dependencies=[Depends(CheckUserInterfaceAuth("hrm:webCase:locatorProbe"))],
+)
+@log_decorator(title="Web定位器探针", business_type=0)
+async def locator_probe(
+    request: Request,
+    probe_request: WebLocatorProbeRequestModel,
+    query_db: Session = Depends(get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """定位器探针：把编辑器生成器里的选择器下发 Agent 实测命中并返回摘要。
+
+    只读动作（解析选择器统计命中数），不下发步骤、不写库；审计走 log_decorator。
+    探针是编辑器交互动作，前端长超时等待；Agent 离线/超时/解析失败都在响应里
+    给明确原因，不静默。
+    """
+    try:
+        result = await WebLocatorProbeService.probe(
+            query_db,
+            probe_request,
+            user_name=current_user.user.user_name,
+        )
+        return ResponseUtil.success(msg="探针完成", data=result.model_dump(by_alias=True))
+    except ValueError as exc:
+        # 参数/Agent 可用性问题：明确失败原因（探针接口不静默吞错）
+        return ResponseUtil.failure(msg=str(exc))
     except Exception as exc:
         logger.exception(exc)
         return ResponseUtil.error(msg=str(exc))

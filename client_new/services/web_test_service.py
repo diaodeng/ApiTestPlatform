@@ -2790,6 +2790,10 @@ class WebTestService:
             # 浏览器凭证自刷新（browser_refresh 调度）：有头 Chromium 纯请求探活，
             # 续期后的 cookie 合并回 storage_state 并由服务端回写；与业务运行凭证互斥。
             return await cls._refresh_credential(req_data)
+        if command == "locator_probe":
+            # 定位器探针（编辑器"验证"按钮）：临时浏览器解析选择器返回命中摘要，
+            # 只读不落快照不进录制事件流；支持可选登录态会话复用。
+            return await cls._locator_probe(req_data)
         if command == "start_recording":
             return await cls._start_recording(req_data, event_sender)
         if command == "continue_recording":
@@ -3004,6 +3008,153 @@ class WebTestService:
                 }
             finally:
                 await _close_playwright_objects(page, context, browser, playwright)
+
+    @classmethod
+    async def _locator_probe(cls, req_data: dict[str, Any]) -> dict[str, Any]:
+        """执行定位器探针（编辑器生成器"验证"按钮下发）。
+
+        实现过程（wiki/features/web-locator-health-and-builder.md §3.1）：
+        1. 校验参数：selectors 非空（单次 ≤10 个）、timeout_ms 合法；
+        2. 可选复用浏览器会话（browserSessionId 有登录态）或临时开无头 Chromium
+           （无登录态，仅适合免登录页面）；可选先导航到 url；
+        3. 逐个选择器用 _build_locator 构建 Playwright Locator（与回放同款解析，
+           :has-text 等 Playwright 专属伪类原生支持），收集 count 与前 5 个元素摘要
+           （innerText 截断 60 字 + 可见性）；解析异常以 error 字段逐条回传不中断；
+        4. 探针 page 用完即关，不进录制事件流、不落步骤快照；
+        5. 业务数据放 result 内（服务端 AgentResponseWebUI 契约，顶层自定义键
+           会被 pydantic 静默丢弃）。
+        :param req_data: 服务端下发的命令消息，selectors 必备。
+        :return: webui 响应 dict，result 内含逐选择器命中结果与实际 pageUrl。
+        """
+        raw_selectors = req_data.get("selectors")
+        selectors = raw_selectors if isinstance(raw_selectors, list) else []
+        selectors = [item for item in selectors if isinstance(item, dict)][:10]
+        timeout_ms = req_data.get("timeoutMs") or req_data.get("timeout_ms") or 3000
+        try:
+            timeout_ms = max(500, min(int(timeout_ms), 10000))
+        except (TypeError, ValueError):
+            timeout_ms = 3000
+        url = str(req_data.get("url") or "").strip()
+        browser_session_id = str(req_data.get("browserSessionId") or req_data.get("browser_session_id") or "").strip()
+
+        if not selectors:
+            return {
+                "request_type": 3,
+                "command": "locator_probe",
+                "success": False,
+                "status": "failed",
+                "message": "参数不完整：selectors 不能为空",
+            }
+
+        playwright = browser = context = page = None
+        reused_session = False
+        try:
+            session = cls._get_browser_session(browser_session_id) if browser_session_id else None
+            if session is not None:
+                # 复用已有浏览器会话（有登录态）：直接在会话当前页上探。
+                page = session.page
+                reused_session = True
+            else:
+                # 无会话：临时无头 Chromium（探针只读页面，无头不影响解析结果；
+                # 与凭证刷新强制有头的场景不同——那是要向网关发请求续期）。
+                playwright, browser = await start_playwright_browser("chromium", headless=True)
+                context = await browser.new_context(ignore_https_errors=True)
+                page = await context.new_page()
+
+            if url:
+                await page.goto(url, wait_until="domcontentloaded", timeout=15000)
+
+            results: list[dict[str, Any]] = []
+            for item in selectors:
+                locator_type = str(item.get("locatorType") or item.get("locator_type") or "").strip()
+                locator_value = _as_dict(item.get("locatorValue") or item.get("locator_value"))
+                entry: dict[str, Any] = {"locatorType": locator_type, "locatorValue": locator_value}
+                try:
+                    locator = cls._build_locator(page, locator_type, locator_value, apply_index=False)
+                    count = await locator.count()
+                    samples: list[dict[str, Any]] = []
+                    if count > 0:
+                        for index in range(min(count, 5)):
+                            target = locator.nth(index)
+                            text = ""
+                            visible = False
+                            try:
+                                text = await target.inner_text(timeout=timeout_ms)
+                            except Exception:
+                                # 元素不可见/已销毁时 inner_text 可能超时，降级取 textContent
+                                try:
+                                    text = await target.text_content(timeout=timeout_ms) or ""
+                                except Exception:
+                                    text = ""
+                            try:
+                                visible = await target.is_visible()
+                            except Exception:
+                                visible = False
+                            samples.append(
+                                {
+                                    "index": index,
+                                    "text": (text or "").replace("\n", " ").strip()[:60],
+                                    "visible": visible,
+                                }
+                            )
+                    entry.update({"count": count, "samples": samples, "error": None})
+                except Exception as exc:
+                    # 单个选择器解析失败不影响其余候选（如语法错误/不支持类型）
+                    entry.update({"count": None, "samples": [], "error": str(exc) or type(exc).__name__})
+                results.append(entry)
+
+            page_url = ""
+            try:
+                page_url = page.url or ""
+            except Exception:
+                page_url = ""
+            logger.info(
+                f"定位器探针完成: selectors={len(results)}, page_url={page_url}, reused_session={reused_session}"
+            )
+            return {
+                "request_type": 3,
+                "command": "locator_probe",
+                "success": True,
+                "status": "success",
+                "message": "探针完成",
+                "result": {
+                    "probeId": req_data.get("probeId") or req_data.get("probe_id") or "",
+                    "pageUrl": page_url,
+                    "reusedSession": reused_session,
+                    "results": results,
+                },
+            }
+        except Exception as exc:
+            logger.exception(f"定位器探针异常: error={exc}")
+            return {
+                "request_type": 3,
+                "command": "locator_probe",
+                "success": False,
+                "status": "failed",
+                "message": str(exc) or type(exc).__name__,
+            }
+        finally:
+            # 只清理自建的浏览器对象；复用的会话页归会话管理，探针不碰
+            if not reused_session:
+                await _close_playwright_objects(page, context, browser, playwright)
+
+    @classmethod
+    def _get_browser_session(cls, session_id: str):
+        """按会话 ID 查找活跃浏览器会话（复用其页面做探针，拿到登录态）。
+
+        复用对象限定为仍活跃且页面存活的录制会话；已结束/已禁用采集的会话
+        页面可能正在关闭，复用会造成探针与关闭流程竞争，视为不可用。
+        """
+        candidates = list(cls._recorders.values()) + list(cls._retained_sessions.values())
+        for session in candidates:
+            if str(getattr(session, "recording_id", "")) != session_id:
+                continue
+            if not getattr(session, "active", False):
+                return None
+            page = getattr(session, "page", None)
+            if page is not None and not page.is_closed():
+                return session
+        return None
 
     @classmethod
     async def _emit_run_event(
