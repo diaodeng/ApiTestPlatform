@@ -63,6 +63,7 @@ updated: 2026-09-21
 - [工单版本登记对账功能（多维表格登记对比通知）](features/ticket-version-registration-check.md)
 - [凭证保活与 browser_refresh 自刷新设计](features/credential-browser-keepalive-and-refresh.md)
 - [Agent 选择公共组件化（AgentSelect）](features/agent-select-common-component.md)
+- [定位器健康度标记与CSS定位器生成器设计](features/web-locator-health-and-builder.md)
 - [菜单图标全量迁移 Element Plus（双轨渲染）](features/menu-icon-element-plus.md)
 
 ## 流程
