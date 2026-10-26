@@ -73,25 +73,34 @@ class TicketFeishuEventDispatchEngineTests(unittest.TestCase):
         """
         # sys_config 表须先存在（SQLite 内存库无迁移）
         Base.metadata.create_all(engine, tables=[SysConfig.__table__])
+        # config_type 列为 String(1)（Y/N，系统内置标记），SQLite 不校验长度而 MySQL
+        # 严格校验——字面值必须是单字符，否则 MySQL 环境下种子数据插入即 1406 失败。
+        # 种子 value 用合法 JSON 以外的"测试专属标记"值：派发服务读到任何已存在配置都会
+        # 尝试解析，真实库中同名 config_key 可能有业务行，种子必须可区分且清理后无影响。
         with SessionLocal() as db:
-            db.add(SysConfig(config_key="ticket.sync.automation", config_value="{}", config_type="system"))
+            seed = SysConfig(
+                config_key="ticket.sync.automation.__engine_test__",
+                config_value="{}",
+                config_type="N",
+            )
+            db.add(seed)
             db.commit()
-
-        # 主循环占用全局池连接，复现生产故障现场
-        main_loop = asyncio.new_event_loop()
-
-        async def _hold_global_conn():
-            from config.database import AsyncSessionLocal
-
-            async with AsyncSessionLocal() as session:
-                await session.execute(sqlalchemy.text("SELECT 1"))
-
-        holder = threading.Thread(target=lambda: main_loop.run_until_complete(_hold_global_conn()))
-        holder.start()
-        holder.join()
-
-        TicketFeishuEventDispatchService.start_consumer()
+            seed_id = seed.config_id
         try:
+            # 主循环占用全局池连接，复现生产故障现场
+            main_loop = asyncio.new_event_loop()
+
+            async def _hold_global_conn():
+                from config.database import AsyncSessionLocal
+
+                async with AsyncSessionLocal() as session:
+                    await session.execute(sqlalchemy.text("SELECT 1"))
+
+            holder = threading.Thread(target=lambda: main_loop.run_until_complete(_hold_global_conn()))
+            holder.start()
+            holder.join()
+
+            TicketFeishuEventDispatchService.start_consumer()
             dedicated = TicketFeishuEventDispatchService._engine
             # :memory: SQLite 每个引擎是独立数据库，需在专属引擎上补建表；
             # MySQL/文件型 SQLite 下两个引擎指向同一库，无需处理
@@ -120,6 +129,12 @@ class TicketFeishuEventDispatchEngineTests(unittest.TestCase):
             loop = TicketFeishuEventDispatchService._loop
             if loop is not None and loop.is_running():
                 loop.call_soon_threadsafe(loop.stop)
+            # 清理测试种子行：MySQL/文件型 SQLite 下本测试连真实库，不得残留
+            # （config_key 无唯一约束，按 id 精确删本次插入行，避免误删既有同名配置）
+            if seed_id is not None:
+                with SessionLocal() as db:
+                    db.query(SysConfig).filter(SysConfig.config_id == seed_id).delete()
+                    db.commit()
 
     def test_handle_reaction_event_logs_without_raising(self):
         """表情回复事件处理器必须吞掉一切异常，仅记日志。"""

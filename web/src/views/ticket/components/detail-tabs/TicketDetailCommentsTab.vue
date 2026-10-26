@@ -37,13 +37,13 @@
     isInternal: false,
   });
 
-  // === 评论编辑器（M3：Tiptap 行内图文，@人/图片为结构化节点，粘贴/拖拽由编辑器接管） ===
+  // === 评论编辑器（M3：Tiptap 行内图文，@人/图片为结构化节点，粘贴/拖拽由编辑器接管；文件附件为编辑器外挂芯片） ===
   const editorRef = ref(null);
-  const editorState = ref({ isEmpty: true, uploadingCount: 0, textLength: 0, imageCount: 0 });
+  const editorState = ref({ isEmpty: true, uploadingCount: 0, textLength: 0, imageCount: 0, fileCount: 0, fileUploadingCount: 0 });
 
   /**
-   * 编辑器状态回调：维护发布按钮禁用条件（空内容/图片上传中）。
-   * @param {object} state { isEmpty, uploadingCount, textLength, imageCount }。
+   * 编辑器状态回调：维护发布按钮禁用条件（空内容/图片或文件上传中）。
+   * @param {object} state { isEmpty, uploadingCount, textLength, imageCount, fileCount, fileUploadingCount }。
    * @returns {void}
    */
   function handleEditorState(state) {
@@ -104,11 +104,13 @@
   }
 
   /**
-   * 提取评论的媒体展示列表：统一为 [{ src, isImage }] 结构。
+   * 提取评论的媒体展示列表：统一为 [{ src, isImage, fileName }] 结构。
    * 独立媒体消息（message_type=image/file 等）生成单条；
    * post 富文本内嵌媒体（media_content.post_media）生成多条。
+   * fileName 来源：本地评论发布归一化的 comment_files（file_key→file_name 映射），
+   * 下载链接据此还原原始文件名；入站群消息文件无该映射回退空（调用方给默认文案）。
    * @param {object} item 评论对象。
-   * @returns {Array<{src: string, isImage: boolean}>} 媒体展示列表。
+   * @returns {Array<{src: string, isImage: boolean, fileName: string}>} 媒体展示列表。
    */
   function commentMediaItems(item) {
     const att = item?.attachments || {};
@@ -124,20 +126,39 @@
     } else if (mediaContent && typeof mediaContent === 'object') {
       parsed = mediaContent;
     }
+    // 本地评论文件名映射：comment_files 的 file_key → file_name（发布归一化持久化）
+    const fileNameMap = new Map();
+    if (Array.isArray(att.commentFiles)) {
+      for (const f of att.commentFiles) {
+        const key = String(f?.fileKey || f?.file_key || '');
+        if (key) fileNameMap.set(key, String(f?.fileName || f?.file_name || ''));
+      }
+    } else if (Array.isArray(att.comment_files)) {
+      for (const f of att.comment_files) {
+        const key = String(f?.file_key || f?.fileKey || '');
+        if (key) fileNameMap.set(key, String(f?.file_name || f?.fileName || ''));
+      }
+    }
     const postMedia = Array.isArray(att.postMedia) && att.postMedia.length
       ? att.postMedia
       : (Array.isArray(parsed.post_media) ? parsed.post_media : []);
     if (postMedia.length) {
       return postMedia
         .map((m, index) => {
-          const isImage = Boolean(m?.imageKey || m?.image_key);
-          if (!isImage && !m?.fileKey && !m?.file_key) return null;
-          return { src: buildTicketCommentMediaUrl(item.id, index), isImage };
+          const imageKey = String(m?.imageKey || m?.image_key || '');
+          const fileKey = String(m?.fileKey || m?.file_key || '');
+          const isImage = Boolean(imageKey);
+          if (!isImage && !fileKey) return null;
+          return {
+            src: buildTicketCommentMediaUrl(item.id, index),
+            isImage,
+            fileName: isImage ? '' : fileNameMap.get(fileKey) || '',
+          };
         })
         .filter(Boolean);
     }
     if (!['image', 'file', 'media', 'audio'].includes(type)) return [];
-    return [{ src: buildTicketCommentMediaUrl(item.id), isImage: type === 'image' }];
+    return [{ src: buildTicketCommentMediaUrl(item.id), isImage: type === 'image', fileName: '' }];
   }
 
   /**
@@ -278,6 +299,13 @@
           nodes.push(...splitTextByMentions(String(seg.text), mentionMeta));
         }
       }
+      // 文件附件不进 segments（飞书 post 不支持 file 元素，发送时独立成条），
+      // 展示时按 post_media 序号追加在正文/图片之后（mediaItems 中非图片项即本地文件，序号已含图前缀）
+      for (const media of commentMediaItems(item)) {
+        if (!media.isImage) {
+          nodes.push({ type: 'file', src: media.src, isImage: false, fileName: media.fileName || '' });
+        }
+      }
       return nodes.length ? nodes : null;
     }
     const mediaItems = commentMediaItems(item);
@@ -292,7 +320,12 @@
             const media = mediaItems[mediaIdx];
             mediaIdx += 1;
             if (media) {
-              nodes.push({ type: media.isImage ? 'image' : 'file', src: media.src, isImage: Boolean(media.isImage) });
+              nodes.push({
+                type: media.isImage ? 'image' : 'file',
+                src: media.src,
+                isImage: Boolean(media.isImage),
+                fileName: media.fileName || '',
+              });
             }
           } else if (part) {
             nodes.push(...splitTextByMentions(part, mentionMeta));
@@ -389,70 +422,110 @@
 
   /**
    * 提交评论并刷新评论列表（M3：编辑器序列化为 content + 结构化附件）。
-   * 后端按 content 占位符与 mentions 位置感知构建 segments；图片上传未完成时拦截；
-   * 允许纯图评论；内部评论不支持图片（勾选时编辑器已移除图片，此处兜底拦截）。
+   * 后端按 content 占位符与 mentions 位置感知构建 segments；图片/文件上传未完成时拦截；
+   * 允许纯图/纯文件评论；内部评论不支持图片与文件（勾选时编辑器已移除，此处兜底拦截）；
+   * 文件与文字/图片混排时先确认（飞书 post 富文本不支持 file 元素，发送拆分为多条消息）。
    * @returns {void}
    */
   function submitComment() {
     if (commentSubmitting.value) return;
     if (!editorRef.value) return;
     const result = editorRef.value.serialize();
-    if (result.uploadingCount > 0) {
-      proxy.$modal.msgWarning('图片正在上传，请稍候');
+    const fileUploading = (result.commentFiles || []).length !== editorState.value.fileCount;
+    if (result.uploadingCount > 0 || fileUploading) {
+      proxy.$modal.msgWarning('图片/文件正在上传，请稍候');
       return;
     }
     if (result.isEmpty) {
-      proxy.$modal.msgWarning('请填写评论内容或添加图片');
+      proxy.$modal.msgWarning('请填写评论内容或添加图片/文件');
       return;
     }
     if (result.textLength > 4000) {
       proxy.$modal.msgWarning(`评论内容不能超过 4000 字（当前 ${result.textLength} 字）`);
       return;
     }
-    if (commentForm.value.isInternal && result.imageKeys.length) {
-      proxy.$modal.msgWarning('内部评论暂不支持图片');
+    if (commentForm.value.isInternal && (result.imageKeys.length || (result.commentFiles || []).length)) {
+      proxy.$modal.msgWarning('内部评论暂不支持图片与文件附件');
       return;
     }
-    const payload = { ...commentForm.value, content: result.content };
-    // 编辑器 mention 节点即用户插入实体，按 name+openId 去重后提交（后端归一化再按正文出现过滤兜底）
-    const uniqueMentions = [];
-    const seenMention = new Set();
-    for (const m of result.mentions) {
-      const key = `${m.name}|${m.openId}`;
-      if (!seenMention.has(key)) {
-        seenMention.add(key);
-        uniqueMentions.push({ name: m.name, openId: m.openId });
-      }
-    }
-    if (result.imageKeys.length || uniqueMentions.length) {
-      payload.attachments = {};
-      if (result.imageKeys.length) {
-        payload.attachments.comment_images = result.imageKeys.map((key) => ({ image_key: key }));
-      }
-      if (uniqueMentions.length) {
-        payload.attachments.mentions = uniqueMentions;
-      }
-    }
-    commentSubmitting.value = true;
-    addTicketComment(props.ticketId, payload).then(() => {
-      proxy.$modal.msgSuccess('评论成功');
-      commentForm.value = { content: '', isInternal: false };
-      editorRef.value?.clear();
-      return loadComments(true);
-    }).then(() => {
-      emit('changed');
-    }).finally(() => {
-      commentSubmitting.value = false;
-    });
+    const commentFiles = result.commentFiles || [];
+    payloadAttachmentsThenSubmit(result, commentFiles);
   }
 
-  // 勾选内部评论时移除编辑器内图片节点（内部评论语义为仅系统内可见，不支持图片）
+  /**
+   * 组装 attachments 并提交；文件与正文/图片混排时先弹最终确认（拆分发送说明），
+   * 取消则回到编辑态（已上传 file_key 保留在附件区，不丢失）。
+   * @param {object} result 编辑器序列化结果。
+   * @param {Array<{fileKey:string, fileName:string, fileType:string}>} commentFiles 文件附件。
+   * @returns {void}
+   */
+  function payloadAttachmentsThenSubmit(result, commentFiles) {
+    const doSubmit = () => {
+      const payload = { ...commentForm.value, content: result.content };
+      // 编辑器 mention 节点即用户插入实体，按 name+openId 去重后提交（后端归一化再按正文出现过滤兜底）
+      const uniqueMentions = [];
+      const seenMention = new Set();
+      for (const m of result.mentions) {
+        const key = `${m.name}|${m.openId}`;
+        if (!seenMention.has(key)) {
+          seenMention.add(key);
+          uniqueMentions.push({ name: m.name, openId: m.openId });
+        }
+      }
+      if (result.imageKeys.length || uniqueMentions.length || commentFiles.length) {
+        payload.attachments = {};
+        if (result.imageKeys.length) {
+          payload.attachments.comment_images = result.imageKeys.map((key) => ({ image_key: key }));
+        }
+        if (commentFiles.length) {
+          payload.attachments.comment_files = commentFiles.map((item) => ({
+            file_key: item.fileKey,
+            file_name: item.fileName,
+            file_type: item.fileType,
+          }));
+        }
+        if (uniqueMentions.length) {
+          payload.attachments.mentions = uniqueMentions;
+        }
+      }
+      commentSubmitting.value = true;
+      addTicketComment(props.ticketId, payload).then(() => {
+        proxy.$modal.msgSuccess('评论成功');
+        commentForm.value = { content: '', isInternal: false };
+        editorRef.value?.clear();
+        return loadComments(true);
+      }).then(() => {
+        emit('changed');
+      }).finally(() => {
+        commentSubmitting.value = false;
+      });
+    };
+    if (!commentFiles.length) {
+      doSubmit();
+      return;
+    }
+    // 混排最终确认：文件与正文/图片/@同时存在时，飞书话题将收到多条消息（正文 post 一条 + 文件各一条）；
+    // 纯文件无正文直接发送。同步未开启时拆分自然不发生，提示文案按通用场景描述。
+    const hasOther = Boolean(String(result.content || '').trim()) || result.imageKeys.length > 0;
+    if (!hasOther) {
+      doSubmit();
+      return;
+    }
+    proxy.$modal
+      .confirm(
+        `文件附件无法与文字/图片合并在同一条消息中，发送时将拆分为 ${1 + commentFiles.length} 条消息（正文一条、文件各一条）。是否立即发送？`
+      )
+      .then(doSubmit)
+      .catch(() => {});
+  }
+
+  // 勾选内部评论时移除编辑器内图片节点与文件附件（内部评论语义为仅系统内可见，不支持图片与文件）
   watch(
     () => commentForm.value.isInternal,
     (isInternal) => {
-      if (isInternal && editorState.value.imageCount > 0) {
+      if (isInternal && (editorState.value.imageCount > 0 || editorState.value.fileCount > 0)) {
         editorRef.value?.removeImages();
-        proxy.$modal.msgWarning('内部评论不支持图片，已移除已插入图片');
+        proxy.$modal.msgWarning('内部评论不支持图片与文件附件，已移除');
       }
     }
   );
@@ -517,7 +590,7 @@
           type="primary"
           icon="Promotion"
           :loading="commentSubmitting"
-          :disabled="commentSubmitting || editorState.isEmpty || editorState.uploadingCount > 0"
+          :disabled="commentSubmitting || editorState.isEmpty || editorState.uploadingCount > 0 || editorState.fileUploadingCount > 0"
           @click="submitComment"
         >
           提交评论
@@ -583,9 +656,9 @@
                 fit="cover"
                 alt="评论图片"
               />
-              <a v-else-if="node.type === 'file'" class="comment-media-link" :href="node.src" :download="true">
+              <a v-else-if="node.type === 'file'" class="comment-media-link" :href="node.src" :download="true" :title="node.fileName || ''">
                 <el-icon><Document /></el-icon>
-                查看群消息文件
+                {{ node.fileName || '查看群消息文件' }}
               </a>
               <span v-else>{{ node.text }}</span>
             </template>
@@ -607,15 +680,16 @@
                 fit="cover"
                 alt="群消息图片"
               />
-              <!-- 文件类媒体：点击直接下载 -->
+              <!-- 文件类媒体：点击直接下载（本地评论文件按 comment_files 还原原始文件名） -->
               <a
                 v-else
                 class="comment-media-link"
                 :href="media.src"
                 :download="true"
+                :title="media.fileName || ''"
               >
                 <el-icon><Document /></el-icon>
-                {{ mediaDisplayName(item) }}{{ commentMediaItems(item).length > 1 ? ` ${mediaIdx + 1}` : '' }}
+                {{ media.fileName || (mediaDisplayName(item) + (commentMediaItems(item).length > 1 ? ` ${mediaIdx + 1}` : '')) }}
               </a>
             </template>
           </div>

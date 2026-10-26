@@ -57,6 +57,7 @@ from modules.ticket.service.ai.ticket_similarity_query_service import TicketSimi
 from modules.ticket.service.ai.ticket_status_summary_service import TicketStatusSummaryService
 from modules.ticket.service.ai.ticket_vector_refresh_service import TicketVectorRefreshService
 from modules.ticket.service.collaboration.ticket_comment_core_service import TicketCommentCoreService
+from modules.ticket.service.collaboration.ticket_comment_file_service import TicketCommentFileService
 from modules.ticket.service.collaboration.ticket_comment_image_service import TicketCommentImageService
 from modules.ticket.service.collaboration.ticket_comment_segment_service import TicketCommentSegmentService
 from modules.ticket.service.collaboration.ticket_message_sync_service import TicketMessageSyncService
@@ -2017,6 +2018,15 @@ class TicketService:
             )
         except ValueError as exc:
             return CrudResponseModel(is_success=False, message=str(exc))
+        try:
+            # 文件附件归一化：内部评论带文件直接拒绝；file_key 去空去重与数量上限；
+            # 由 file_key 追加派生 media_content（与入站 post 评论同构，图片项在前）
+            comment_object.attachments = TicketCommentFileService.normalize_comment_attachments(
+                attachments=comment_object.attachments,
+                is_internal=bool(comment_object.is_internal),
+            )
+        except ValueError as exc:
+            return CrudResponseModel(is_success=False, message=str(exc))
         # @人结构化归一化：封闭集合切分 text/mention 片段并追加尾部 image 片段（纯校验，不抛失败）
         comment_object.attachments = TicketCommentSegmentService.normalize_comment_attachments(
             attachments=comment_object.attachments,
@@ -2423,6 +2433,15 @@ class TicketService:
             # 图片评论归一化：内部评论带图直接拒绝；image_key 去空去重与数量上限；
             # 由 image_key 派生 media_content 展示结构（与入站 post 评论同构）
             comment_object.attachments = TicketCommentImageService.normalize_comment_attachments(
+                attachments=comment_object.attachments,
+                is_internal=bool(comment_object.is_internal),
+            )
+        except ValueError as exc:
+            return CrudResponseModel(is_success=False, message=str(exc))
+        try:
+            # 文件附件归一化：内部评论带文件直接拒绝；file_key 去空去重与数量上限；
+            # 由 file_key 追加派生 media_content（与入站 post 评论同构，图片项在前）
+            comment_object.attachments = TicketCommentFileService.normalize_comment_attachments(
                 attachments=comment_object.attachments,
                 is_internal=bool(comment_object.is_internal),
             )

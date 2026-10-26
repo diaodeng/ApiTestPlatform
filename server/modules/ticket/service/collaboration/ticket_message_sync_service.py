@@ -13,6 +13,7 @@ from modules.ticket.dao.ticket_group_push_anchor_dao import TicketGroupPushAncho
 from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.entity.do.ticket_group_push_anchor_do import TicketGroupPushAnchor
 from modules.ticket.service.collaboration.ticket_comment_core_service import TicketCommentCoreService
+from modules.ticket.service.collaboration.ticket_comment_file_service import TicketCommentFileService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
 from modules.ticket.util.ticket_feishu_bitable_util import FeishuBitableUtil
@@ -1239,26 +1240,39 @@ class TicketMessageSyncService:
         return keys
 
     @classmethod
-    def _build_bitable_comment_text(cls, content: str, image_keys: list[str]) -> str:
+    def _build_bitable_comment_text(
+        cls,
+        content: str,
+        image_keys: list[str],
+        comment_files: list[dict[str, str]] | None = None,
+    ) -> str:
         """
         构建写回多维表格 stepReason 的评论文本。
 
-        排查过程字段为纯文本，无法承载图片：带图评论若正文已含 "[图片]" 占位符
+        排查过程字段为纯文本，无法承载图片/文件：带媒体评论若正文已含对应占位符
         （web 编辑器行内插图，占位在原文位置）则原样保留；无占位符形态（App 端
         选图/一期旧数据，图片追加文末）在正文末尾追加占位标记（单图 [图片]，
-        多图 [图片]xN），保证群话题图片与表格文本可对照。
+        多图 [图片]xN），文件占位符 [文件] 与图片占位符独立判断，保证群话题
+        媒体与表格文本可对照。
 
         :param content: 评论正文。
         :param image_keys: 本地上传图片 image_key 列表。
-        :return: 处理后的文本；无图时原样返回。
+        :param comment_files: 本地上传文件列表（file_key/file_name/file_type），可空。
+        :return: 处理后的文本；无媒体时原样返回。
         """
         text = str(content or "").strip()
-        if not image_keys:
+        has_files = bool(comment_files)
+        if "[图片]" in text and (not has_files or "[文件]" in text):
             return text
-        if "[图片]" in text:
+        placeholders: list[str] = []
+        if image_keys and "[图片]" not in text:
+            placeholders.append("[图片]" if len(image_keys) == 1 else f"[图片]x{len(image_keys)}")
+        if has_files and "[文件]" not in text:
+            placeholders.append("[文件]" if len(comment_files) == 1 else f"[文件]x{len(comment_files)}")
+        if not placeholders:
             return text
-        placeholder = "[图片]" if len(image_keys) == 1 else f"[图片]x{len(image_keys)}"
-        return f"{text}\n{placeholder}".strip() if text else placeholder
+        suffix = " ".join(placeholders)
+        return f"{text}\n{suffix}".strip() if text else suffix
 
     @classmethod
     def _extract_comment_segments(
@@ -1344,6 +1358,55 @@ class TicketMessageSyncService:
         return rows
 
     @classmethod
+    def _send_comment_files_outbound(
+        cls,
+        *,
+        app_id: str,
+        app_secret: str,
+        anchor_message_id: str,
+        comment_files: list[dict[str, str]],
+    ) -> list[dict[str, Any]]:
+        """
+        把本地评论文件逐个以 msg_type=file 独立话题回复发送（正文 post 回帖之后）。
+
+        实现过程：post 富文本不支持 file 元素（dev 实测 230001），文件不能与正文
+        合并；逐个调 send_feishu_file_reply 发送，单个文件失败仅记录该文件结果
+        继续发送后续文件（部分成功优于整体失败，与正文回帖不回滚语义一致）。
+
+        :param app_id: 飞书应用 app_id。
+        :param app_secret: 飞书应用 app_secret。
+        :param anchor_message_id: 话题锚点消息 ID。
+        :param comment_files: 发布归一化的评论文件列表（file_key/file_name/file_type）。
+        :return: 每个文件的发送结果列表 [{"fileName", "fileKey", "sent", "messageId"/"reason"}]。
+        """
+        results: list[dict[str, Any]] = []
+        for item in comment_files:
+            file_key = str(item.get("file_key") or "").strip()
+            file_name = str(item.get("file_name") or "").strip()
+            entry: dict[str, Any] = {"fileName": file_name, "fileKey": file_key[:24]}
+            if not file_key:
+                entry.update({"sent": False, "reason": "missing_file_key"})
+                results.append(entry)
+                continue
+            try:
+                reply_result = TicketSyncNotifyService.send_feishu_file_reply(
+                    app_id=app_id,
+                    app_secret=app_secret,
+                    message_id=anchor_message_id,
+                    file_key=file_key,
+                    reply_in_thread=True,
+                )
+                entry.update({"sent": True, "messageId": reply_result.get("messageId")})
+                logger.info(
+                    f"评论文件回帖发送成功: name={file_name}, file_key={file_key[:16]}***"
+                )
+            except Exception as exc:
+                entry.update({"sent": False, "reason": str(exc)[:200]})
+                logger.warning(f"评论文件回帖发送失败: name={file_name}, error={exc}")
+            results.append(entry)
+        return results
+
+    @classmethod
     def sync_local_comment_outbound(
         cls,
         db: Session,
@@ -1376,6 +1439,10 @@ class TicketMessageSyncService:
         # 本地上传图片（发布链路归一化的 comment_images.image_key 列表）：
         # 有图时话题回帖走 post 富文本分支，bitable 文本追加占位标记
         image_keys = cls._extract_comment_image_keys(attachments)
+        # 本地上传文件（发布链路归一化的 comment_files 列表）：飞书 post 富文本不支持
+        # file 元素（dev 实测错误码 230001），文件以独立 msg_type=file 话题回复发送，
+        # 正文（含@与图片）仍走 post 一条；bitable 文本追加 [文件] 占位标记
+        comment_files = TicketCommentFileService.extract_comment_files(attachments)
 
         sync_config = TicketSyncConfigService.load_sync_config_sync(db)
         message_config = sync_config.get("messageSync") if isinstance(sync_config.get("messageSync"), dict) else {}
@@ -1387,7 +1454,7 @@ class TicketMessageSyncService:
             bitable_result = cls.append_comment_to_bitable_step_reason(
                 db,
                 ticket=ticket,
-                content=cls._build_bitable_comment_text(content, image_keys),
+                content=cls._build_bitable_comment_text(content, image_keys, comment_files),
                 user_name=user_name,
                 created_at=created_at,
             )
@@ -1503,6 +1570,17 @@ class TicketMessageSyncService:
                     feishu_result["mentionResolved"] = mention_resolved
                     if image_keys:
                         feishu_result["postImageCount"] = len(image_keys)
+                    # 本地上传文件：post 富文本不支持 file 元素（dev 实测 230001），
+                    # 文件逐个以 msg_type=file 独立话题回复发送（在正文回帖之后），
+                    # 单个失败仅记录该文件结果，不回滚已发出的正文回帖
+                    if comment_files:
+                        file_results = cls._send_comment_files_outbound(
+                            app_id=app_id,
+                            app_secret=app_secret,
+                            anchor_message_id=anchor_message_id,
+                            comment_files=comment_files,
+                        )
+                        feishu_result["fileResults"] = file_results
                 except Exception as exc:
                     logger.warning(f"系统评论同步飞书话题失败: ticket_no={ticket.ticket_no}, error={exc}")
                     feishu_result = {"skipped": True, "reason": str(exc)}

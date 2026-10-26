@@ -533,6 +533,18 @@ export function uploadTicketCommentImage(file) {
   });
 }
 
+// 上传评论文件（任意类型即时转传飞书换 file_key，单文件 ≤30MB；类型/大小前端预校验通过后再调，避免无效文件白白传飞书）
+export function uploadTicketCommentFile(file) {
+  const formData = new FormData();
+  formData.append('file', file);
+  return request({
+    url: '/ticket/comments/file',
+    method: 'post',
+    data: formData,
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+}
+
 // 构建媒体直链公共参数：去 BASE_API 尾部斜杠 + 拼当前登录 token。
 // 浏览器原生请求（<img src>、<a download>、el-image 预览）不会携带 Authorization 请求头，
 // 后端鉴权在无请求头时回退读 query 参数 authorization（同一套 JWT 校验链）。
