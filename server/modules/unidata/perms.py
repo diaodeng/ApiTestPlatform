@@ -66,6 +66,18 @@ MENU_DEFS: tuple[MenuConfig, ...] = (
         order=1,
         remark="大数据（Unidata）只读查询：数据源切换、权限库表浏览与 SQL 执行",
     ),
+    _menu(
+        "unidata.datasource",
+        "数据查询配置",
+        "C",
+        "unidata.root",
+        perm="unidata:datasource:list",
+        path="datasource-config",
+        component="unidata/datasource",
+        icon="el-icon-set-up",
+        order=2,
+        remark="数据查询数据源配置：Unidata 网关与 MySQL/Oracle/OceanBase/Doris 直连数据源维护、测试连接",
+    ),
 )
 
 

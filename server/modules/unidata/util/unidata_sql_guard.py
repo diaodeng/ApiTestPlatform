@@ -72,10 +72,11 @@ def _mask_comments_and_literals(sql: str) -> str:
     return "".join(chars)
 
 
-def ensure_single_readonly_statement(sql: str) -> None:
+def ensure_single_readonly_statement(sql: str, *, allow_show_create: bool = True) -> None:
     """校验 SQL 为单条只读语句，不合法抛 ValueError（中文业务提示，控制器转业务错误）。
 
     :param sql: 原始 SQL 文本（只校验不改写，上游收到的仍是原文）
+    :param allow_show_create: 是否允许 SHOW CREATE TABLE；Oracle 无 SHOW 语句，直连 Oracle 传 False
     """
     if not sql or not sql.strip():
         raise ValueError("SQL 不能为空")
@@ -90,6 +91,8 @@ def ensure_single_readonly_statement(sql: str) -> None:
     tokens = body.split()
     leading = tokens[0].upper()
     if leading == "SHOW":
+        if not allow_show_create:
+            raise ValueError("当前数据源不支持 SHOW 语句，请使用 SELECT 查询系统视图")
         if len(tokens) < 2 or tokens[1].upper() not in _ALLOWED_SHOW_FOLLOWERS:
             raise ValueError("SHOW 仅支持 SHOW CREATE TABLE")
         return
@@ -100,10 +103,11 @@ def ensure_single_readonly_statement(sql: str) -> None:
         )
 
 
-def ensure_parseable_sql(sql: str) -> None:
-    """用 Spark 方言做本地语法解析（parse 不执行、不访问元数据），语法错误抛 ValueError。
+def ensure_parseable_sql(sql: str, dialect: str = _SPARK_DIALECT) -> None:
+    """用指定 sqlglot 方言做本地语法解析（parse 不执行、不访问元数据），语法错误抛 ValueError。
 
     :param sql: 原始 SQL 文本
+    :param dialect: sqlglot 方言标识；unidata 网关为 spark，MySQL 系为 mysql，Oracle 为 oracle
     :raises ValueError: 语法解析失败时抛出，附带解析器给出的位置与原因（截断展示）
     """
     stripped = sql.strip()
@@ -111,7 +115,7 @@ def ensure_parseable_sql(sql: str) -> None:
     if stripped.endswith(";"):
         stripped = stripped[:-1]
     try:
-        sqlglot.parse_one(stripped, dialect=_SPARK_DIALECT)
+        sqlglot.parse_one(stripped, dialect=dialect)
     except ParseError as exc:
         # ParseError 文本自带 "Line x, Col: y" 与原因：剥 ANSI 转义、压成单行展示
         detail = _ANSI_ESCAPE_RE.sub("", " ".join(str(exc).split()))

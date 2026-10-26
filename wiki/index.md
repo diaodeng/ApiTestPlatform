@@ -64,6 +64,7 @@ updated: 2026-09-21
 - [凭证保活与 browser_refresh 自刷新设计](features/credential-browser-keepalive-and-refresh.md)
 - [Agent 选择公共组件化（AgentSelect）](features/agent-select-common-component.md)
 - [菜单图标全量迁移 Element Plus（双轨渲染）](features/menu-icon-element-plus.md)
+- [数据查询数据源管理（网关+DB直连）](features/unidata-datasource-management.md)
 
 ## 流程
 

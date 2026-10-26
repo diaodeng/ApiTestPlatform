@@ -5,6 +5,7 @@ from modules.unidata.dao.unidata_export_task_dao import UnidataExportTaskDao
 from modules.unidata.entity.vo.unidata_vo import UnidataBatchExportCreateModel
 from modules.unidata.service import unidata_batch_export_runner as runner
 from modules.unidata.service.unidata_batch_export_service import UnidataBatchExportService
+from modules.unidata.service.unidata_datasource_service import UnidataDatasourceService
 from modules.unidata.util.unidata_export_util import (
     build_count_sql,
     build_first_batch_sql,
@@ -78,6 +79,11 @@ def _patch_dao(monkeypatch, active_count=0, task_row=None):
     def fake_schedule(task_id):
         state["scheduled"] = task_id
 
+    # 数据源类型校验打桩：批量导出仅支持 unidata 网关类型，测试聚焦任务编排本身
+    async def fake_unidata_source(cls, db, source_code):
+        return None
+
+    monkeypatch.setattr(UnidataDatasourceService, "get_enabled_unidata_source", classmethod(fake_unidata_source))
     monkeypatch.setattr(UnidataExportTaskDao, "add_task", classmethod(fake_add))
     monkeypatch.setattr(UnidataExportTaskDao, "count_active_by_owner", classmethod(fake_count_active))
     monkeypatch.setattr(UnidataExportTaskDao, "get_task", classmethod(fake_get))

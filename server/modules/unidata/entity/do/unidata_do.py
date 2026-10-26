@@ -78,3 +78,74 @@ class UnidataExportTask(Base):
     create_time = Column(DateTime, default=datetime.now, comment="创建时间")
     finish_time = Column(DateTime, nullable=True, comment="结束时间")
     update_time = Column(DateTime, default=datetime.now, onupdate=datetime.now, comment="更新时间")
+
+
+class UnidataDatasource(Base):
+    """数据查询数据源配置（可视化配置页维护，替代 sys_config 的 unidata.query.sources JSON）。
+
+    source_type 区分两类数据源：
+    - unidata：Unidata OpenAPI HTTP 网关（baseUrl + workbenchCode + 统一凭证绑定，无密码）
+    - mysql / doris / oceanbase / oracle：DBAPI 直连（host/port/dbName/username/密码密文）
+    密码只存密文（password_cipher，ApiKeyUtil 加密），任何对外响应都不回传。
+    DO 属性名刻意与列名解耦（code/name 等短名），保持与网关链路既有字段命名一致。
+    """
+
+    __tablename__ = "unidata_datasource"
+
+    # 字符集跟随库默认（显式 collation 会导致 sqlite 单测建表报 no such collation）
+
+    datasource_id = Column(BigIntPK, primary_key=True, autoincrement=True, comment="数据源主键")
+    code = Column(
+        "source_code",
+        String(32),
+        nullable=False,
+        unique=True,
+        comment="数据源编码（唯一，查询链路引用）",
+    )
+    name = Column("source_name", String(64), nullable=False, comment="数据源显示名称")
+    source_type = Column(
+        String(16),
+        nullable=False,
+        default="mysql",
+        comment="类型：unidata/mysql/oracle/oceanbase/doris",
+    )
+    # ---- unidata 网关类型字段（其余类型为空串）----
+    base_url = Column(String(256), nullable=False, default="", comment="Unidata 网关地址")
+    workbench_code = Column(String(64), nullable=False, default="", comment="工作台编码")
+    credential_binding_id = Column(String(32), nullable=False, default="", comment="统一凭证绑定 ID")
+    default_engine = Column(
+        String(16),
+        nullable=False,
+        default="",
+        comment="默认引擎（kyuubi/starrocks，仅 unidata）",
+    )
+    # ---- DB 直连类型字段（unidata 类型为空/None）----
+    host = Column(String(128), nullable=False, default="", comment="数据库主机")
+    port = Column(Integer, nullable=True, comment="数据库端口")
+    db_name = Column(
+        String(128),
+        nullable=False,
+        default="",
+        comment="默认库（MySQL 系）/服务名（Oracle）",
+    )
+    username = Column(String(64), nullable=False, default="", comment="数据库用户名")
+    password_cipher = Column(
+        String(1024),
+        nullable=False,
+        default="",
+        comment="密码密文（ApiKeyUtil 加密，不回传）",
+    )
+    connect_params_json = Column(
+        "connect_params",
+        Text,
+        nullable=False,
+        default="{}",
+        comment="扩展连接参数 JSON（charset/showSystemDatabases 等）",
+    )
+    # ---- 通用字段 ----
+    enabled = Column(String(1), nullable=False, default="1", comment="是否启用：1 启用 / 0 停用")
+    remark = Column(String(500), nullable=False, default="", comment="备注")
+    create_by = Column(String(64), nullable=False, default="", comment="创建人账号")
+    create_time = Column(DateTime, default=datetime.now, comment="创建时间")
+    update_time = Column(DateTime, default=datetime.now, onupdate=datetime.now, comment="更新时间")
+    del_flag = Column(String(1), nullable=False, default="0", comment="删除标志")

@@ -18,6 +18,7 @@ from modules.unidata.entity.vo.unidata_vo import (
     UnidataExportTaskModel,
 )
 from modules.unidata.service import unidata_batch_export_runner as runner
+from modules.unidata.service.unidata_datasource_service import UnidataDatasourceService
 from modules.unidata.util.unidata_sql_guard import ensure_parseable_sql, ensure_single_readonly_statement
 from utils.log_util import logger
 
@@ -40,6 +41,8 @@ class UnidataBatchExportService:
             raise ValueError(f"目标行数需在 10000 ~ {MAX_TARGET_ROWS:,} 之间")
         # 与在线查询同一套本地预校验（单条只读白名单 + Spark 方言语法解析），不合法直接拒绝
         ensure_sql_checks(model.sql)
+        # 批量导出执行器按 Unidata 网关分批协议实现，直连类型数据源暂不支持（创建时提前失败并给指引）
+        await UnidataDatasourceService.get_enabled_unidata_source(db, model.source_code)
         if await UnidataExportTaskDao.count_active_by_owner(db, owner):
             raise ValueError("已有进行中的导出任务，请等待完成或取消后再试")
         await cls.purge_expired_artifacts(db)

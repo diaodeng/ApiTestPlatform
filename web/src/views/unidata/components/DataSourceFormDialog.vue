@@ -1,0 +1,321 @@
+<template>
+  <el-dialog
+    v-model="visible"
+    :title="isEdit ? '编辑数据源' : '新增数据源'"
+    width="640px"
+    :close-on-click-modal="false"
+    @closed="resetForm"
+  >
+    <el-form ref="formRef" :model="form" :rules="rules" label-width="110px">
+      <el-row :gutter="12">
+        <el-col :span="12">
+          <el-form-item label="数据源类型" prop="sourceType">
+            <el-select v-model="form.sourceType" style="width: 100%" :disabled="typeLocked" @change="onTypeChange">
+              <el-option v-for="item in typeOptions" :key="item.value" :label="item.label" :value="item.value" />
+            </el-select>
+          </el-form-item>
+        </el-col>
+        <el-col :span="12">
+          <el-form-item label="状态" prop="enabled">
+            <el-switch v-model="form.enabled" active-text="启用" inactive-text="停用" />
+          </el-form-item>
+        </el-col>
+      </el-row>
+      <el-row :gutter="12">
+        <el-col :span="12">
+          <el-form-item label="数据源编码" prop="sourceCode">
+            <el-input v-model="form.sourceCode" placeholder="唯一编码，如 uat / local_mysql" maxlength="32" />
+          </el-form-item>
+        </el-col>
+        <el-col :span="12">
+          <el-form-item label="显示名称" prop="sourceName">
+            <el-input v-model="form.sourceName" placeholder="如 UAT 大数据 / 本地 MySQL" maxlength="64" />
+          </el-form-item>
+        </el-col>
+      </el-row>
+
+      <!-- Unidata 网关类型：网关地址 / 工作台 / 凭证绑定 / 默认引擎 -->
+      <template v-if="isUnidataType">
+        <el-form-item label="网关地址" prop="baseUrl">
+          <el-input v-model="form.baseUrl" placeholder="https://uatopen-d.rta-os.com" maxlength="256" />
+        </el-form-item>
+        <el-row :gutter="12">
+          <el-col :span="12">
+            <el-form-item label="工作台编码" prop="workbenchCode">
+              <el-input v-model="form.workbenchCode" placeholder="如 ddw_trade" maxlength="64" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="默认引擎" prop="defaultEngine">
+              <el-select v-model="form.defaultEngine" clearable style="width: 100%" placeholder="kyuubi / starrocks">
+                <el-option label="kyuubi（Spark SQL）" value="kyuubi" />
+                <el-option label="starrocks" value="starrocks" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-form-item label="凭证绑定" prop="credentialBindingId">
+          <el-select v-model="form.credentialBindingId" filterable style="width: 100%" placeholder="选择统一凭证绑定（Authorization 头来源）">
+            <el-option
+              v-for="item in bindingOptions"
+              :key="item.bindingId"
+              :label="item.credentialName ? `${item.bindingName}（${item.credentialName}）` : item.bindingName"
+              :value="item.bindingId"
+            />
+          </el-select>
+          <div class="form-tip">凭证明文在「系统管理 → 统一凭证管理」维护，此处仅引用绑定关系</div>
+        </el-form-item>
+      </template>
+
+      <!-- DB 直连类型：主机 / 端口 / 库 / 账号密码 -->
+      <template v-else>
+        <el-row :gutter="12">
+          <el-col :span="14">
+            <el-form-item label="主机" prop="host">
+              <el-input v-model="form.host" placeholder="IP 或主机名（需与部署服务器网络可达）" maxlength="128" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="10">
+            <el-form-item label="端口" prop="port">
+              <el-input-number v-model="form.port" :min="1" :max="65535" :controls="false" style="width: 100%" placeholder="3306" />
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-row :gutter="12">
+          <el-col :span="14">
+            <el-form-item :label="dbLabel" prop="dbName" :rules="isOracleType ? rules.dbName : []">
+              <el-input v-model="form.dbName" :placeholder="isOracleType ? 'Oracle 服务名，如 orcl' : '默认库（可留空，查询时按库浏览）'" maxlength="128" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="10">
+            <el-form-item label="字符集" prop="charset">
+              <el-select v-model="form.charset" clearable style="width: 100%" placeholder="默认 utf8mb4">
+                <el-option label="utf8mb4" value="utf8mb4" />
+                <el-option label="utf8" value="utf8" />
+                <el-option label="gbk" value="gbk" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-row :gutter="12">
+          <el-col :span="12">
+            <el-form-item label="用户名" prop="username">
+              <el-input v-model="form.username" maxlength="64" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="密码" prop="password">
+              <el-input
+                v-model="form.password"
+                type="password"
+                show-password
+                :placeholder="isEdit ? '留空表示沿用旧密码' : '数据库密码'"
+                maxlength="128"
+                autocomplete="new-password"
+              />
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <div class="form-tip">
+          连接账号建议使用只读账号；平台侧执行前会做单条只读 SQL 校验（SELECT / WITH / EXPLAIN），密码加密存储且不回显。
+        </div>
+      </template>
+
+      <el-form-item label="备注" prop="remark">
+        <el-input v-model="form.remark" type="textarea" :rows="2" maxlength="256" placeholder="用途、环境说明等" />
+      </el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button :loading="testing" @click="onTestConnection">测试连接</el-button>
+      <el-button @click="visible = false">取消</el-button>
+      <el-button type="primary" :loading="submitting" @click="onSubmit">保存</el-button>
+    </template>
+  </el-dialog>
+</template>
+
+<script setup name="DataSourceFormDialog">
+import { computed, reactive, ref } from 'vue'
+import { createDatasource, testDatasourceConnection, updateDatasource } from '@/api/unidata'
+import { listCredentialBindingOptions } from '@/api/system/credential'
+
+const { proxy } = getCurrentInstance()
+
+const emit = defineEmits(['saved'])
+
+const visible = ref(false)
+const isEdit = ref(false)
+const submitting = ref(false)
+const testing = ref(false)
+const formRef = ref()
+const bindingOptions = ref([])
+/** 编辑已保存的 unidata 数据源时锁定类型，避免编码被其他链路引用后类型漂移 */
+const typeLocked = ref(false)
+
+const typeOptions = [
+  { value: 'unidata', label: 'Unidata 网关（UAT 大数据）' },
+  { value: 'mysql', label: 'MySQL' },
+  { value: 'oracle', label: 'Oracle' },
+  { value: 'oceanbase', label: 'OceanBase（MySQL 租户）' },
+  { value: 'doris', label: 'Doris' },
+]
+
+const defaultForm = () => ({
+  datasourceId: '',
+  sourceType: 'mysql',
+  sourceCode: '',
+  sourceName: '',
+  baseUrl: '',
+  workbenchCode: '',
+  credentialBindingId: '',
+  defaultEngine: '',
+  host: '',
+  port: 3306,
+  dbName: '',
+  charset: '',
+  username: '',
+  password: '',
+  enabled: true,
+  remark: '',
+  /** 表单不展示的扩展连接参数原样保留（如 showSystemDatabases），保存时合并回去避免被覆盖丢失 */
+  extraConnectParams: {},
+})
+
+const form = reactive(defaultForm())
+
+const isUnidataType = computed(() => form.sourceType === 'unidata')
+const isOracleType = computed(() => form.sourceType === 'oracle')
+const dbLabel = computed(() => (isOracleType.value ? '服务名' : '默认库'))
+
+const rules = {
+  sourceCode: [{ required: true, message: '请输入数据源编码', trigger: 'blur' }],
+  sourceName: [{ required: true, message: '请输入显示名称', trigger: 'blur' }],
+  baseUrl: [{ required: true, message: '请输入 Unidata 网关地址', trigger: 'blur' }],
+  workbenchCode: [{ required: true, message: '请输入工作台编码', trigger: 'blur' }],
+  credentialBindingId: [{ required: true, message: '请选择统一凭证绑定', trigger: 'change' }],
+  host: [{ required: true, message: '请输入数据库主机', trigger: 'blur' }],
+  port: [{ required: true, message: '请输入端口', trigger: 'blur' }],
+  username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
+  dbName: [{ required: true, message: '请输入 Oracle 服务名', trigger: 'blur' }],
+}
+
+function onTypeChange() {
+  // 切换类型时联动默认端口，减少手输成本；不影响其他已填字段
+  if (form.sourceType === 'oracle') form.port = 1521
+  else if (form.sourceType === 'doris') form.port = 9030
+  else if (form.sourceType !== 'unidata') form.port = 3306
+}
+
+async function loadBindingOptions() {
+  // 仅 unidata 类型需要凭证绑定下拉；失败不阻塞表单，只是下拉为空
+  if (!isUnidataType.value) return
+  try {
+    const response = await listCredentialBindingOptions()
+    bindingOptions.value = response.data || []
+  } catch (error) {
+    bindingOptions.value = []
+  }
+}
+
+function open(record) {
+  visible.value = true
+  isEdit.value = Boolean(record?.datasourceId)
+  typeLocked.value = isEdit.value && record?.sourceType === 'unidata'
+  Object.assign(form, defaultForm(), record || {})
+  // 响应不含密码，编辑态固定为空（占位文案提示沿用旧密码）
+  form.password = ''
+  // 扩展参数回填：charset 回到表单字段，其余键原样保留（否则编辑保存会把未展示参数清空）
+  const params = { ...(record?.connectParams || {}) }
+  form.charset = params.charset || ''
+  delete params.charset
+  form.extraConnectParams = params
+  loadBindingOptions()
+}
+
+function resetForm() {
+  Object.assign(form, defaultForm())
+  formRef.value?.clearValidate?.()
+}
+
+/** 组装提交/测试连接载荷：扩展参数保留既有键，字符集按当前表单值覆盖 */
+function buildPayload() {
+  const connectParams = isUnidataType.value ? {} : { ...(form.extraConnectParams || {}) }
+  if (!isUnidataType.value) {
+    if (form.charset) connectParams.charset = form.charset
+    else delete connectParams.charset
+  }
+  return {
+    sourceCode: form.sourceCode,
+    sourceName: form.sourceName,
+    sourceType: form.sourceType,
+    baseUrl: form.baseUrl,
+    workbenchCode: form.workbenchCode,
+    credentialBindingId: form.credentialBindingId,
+    defaultEngine: isUnidataType.value ? form.defaultEngine || null : null,
+    host: form.host,
+    port: form.port,
+    dbName: form.dbName,
+    username: form.username,
+    password: form.password,
+    connectParams,
+    enabled: form.enabled,
+    remark: form.remark,
+    datasourceId: form.datasourceId || '',
+  }
+}
+
+async function validateForm() {
+  await formRef.value?.validate?.()
+}
+
+async function onTestConnection() {
+  await validateForm()
+  testing.value = true
+  try {
+    const response = await testDatasourceConnection(buildPayload())
+    const data = response.data || {}
+    if (data.success) {
+      proxy.$modal.msgSuccess(`连接成功（${data.elapsedMs ?? '-'} ms）`)
+    } else {
+      proxy.$modal.msgError(`连接失败：${data.message || '未知原因'}`)
+    }
+  } catch (error) {
+    proxy.$modal.msgError(error?.message || '测试连接失败')
+  } finally {
+    testing.value = false
+  }
+}
+
+async function onSubmit() {
+  await validateForm()
+  if (!isUnidataType.value && !isEdit.value && !form.password) {
+    return proxy.$modal.msgWarning('新增直连数据源必须设置数据库密码')
+  }
+  submitting.value = true
+  try {
+    if (isEdit.value) {
+      await updateDatasource(form.datasourceId, buildPayload())
+      proxy.$modal.msgSuccess('更新成功')
+    } else {
+      await createDatasource(buildPayload())
+      proxy.$modal.msgSuccess('保存成功')
+    }
+    visible.value = false
+    emit('saved')
+  } catch (error) {
+    proxy.$modal.msgError(error?.message || '保存失败')
+  } finally {
+    submitting.value = false
+  }
+}
+
+defineExpose({ open })
+</script>
+
+<style scoped>
+.form-tip {
+  margin: -6px 0 10px 110px;
+  color: var(--el-text-color-placeholder);
+  font-size: 12px;
+  line-height: 1.5;
+}
+</style>

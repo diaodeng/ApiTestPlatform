@@ -74,3 +74,35 @@ export function cancelBatchExportTask(taskId) {
 export function downloadBatchExportTask(taskId) {
   return request({ url: `/unidata/export-tasks/${taskId}/download`, method: 'get', responseType: 'blob' })
 }
+
+// ===================== 数据查询数据源配置 =====================
+
+// 数据源配置：分页列表（响应不含密码，仅 hasPassword 标记）
+export function listDatasources(query) {
+  return request({ url: '/unidata/datasources', method: 'get', params: query })
+}
+
+// 数据源配置：启用数据源下拉（查询页用，含 sourceType）
+export function listDatasourceOptions() {
+  return request({ url: '/unidata/datasources/options', method: 'get' })
+}
+
+// 数据源配置：新增（密码加密落库，响应不回传）
+export function createDatasource(data) {
+  return request({ url: '/unidata/datasources', method: 'post', data })
+}
+
+// 数据源配置：编辑（password 留空表示沿用旧密码）
+export function updateDatasource(datasourceId, data) {
+  return request({ url: `/unidata/datasources/${datasourceId}`, method: 'put', data })
+}
+
+// 数据源配置：删除（软删）
+export function removeDatasource(datasourceId) {
+  return request({ url: `/unidata/datasources/${datasourceId}`, method: 'delete' })
+}
+
+// 数据源配置：测试连通性（已保存数据源缺密码时沿用库存密文）
+export function testDatasourceConnection(data) {
+  return request({ url: '/unidata/datasources/test-connection', method: 'post', data })
+}

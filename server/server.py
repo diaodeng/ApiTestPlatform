@@ -98,6 +98,7 @@ from modules.ticket.service.collaboration.ticket_feishu_event_listener_service i
 from modules.ticket.service.core.ticket_service import TicketService
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from modules.unidata.controller.unidata_controller import unidataController
+from modules.unidata.controller.unidata_datasource_controller import datasourceController
 from modules.unidata.perms import register as register_unidata_permission_defs
 from modules.unidata.service.unidata_batch_export_service import UnidataBatchExportService
 from sub_applications.handle import handle_sub_applications
@@ -254,6 +255,7 @@ controller_list = [
     {"router": ticketStatusSummaryController, "tags": ["工单状态总结"]},
     {"router": ticketWebhookController, "tags": ["工单消息回调"]},
     {"router": unidataController, "tags": ["大数据查询"]},
+    {"router": datasourceController, "tags": ["大数据查询-数据源配置"]},
 ]
 
 for controller in controller_list:

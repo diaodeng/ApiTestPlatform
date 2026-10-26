@@ -4,8 +4,8 @@
     <el-card shadow="never" class="toolbar-card">
       <el-alert
         v-if="!sources.length && !sourcesLoading"
-        title="暂未配置大数据查询数据源"
-        description="请在「系统管理 → 参数设置」中维护 unidata.query.sources（sources[].code/name/baseUrl/workbenchCode/credentialBindingId），保存后刷新本页。"
+        title="暂未配置数据查询数据源"
+        description="请到「大数据 → 数据查询配置」新增数据源（支持 Unidata 网关与 MySQL / Oracle / OceanBase / Doris 直连），保存后刷新本页。"
         type="warning"
         show-icon
         :closable="false"
@@ -15,10 +15,10 @@
         <div class="toolbar-item">
           <span class="toolbar-label">数据源</span>
           <el-select v-model="activeSource" size="small" style="width: 200px" @change="onSourceChange">
-            <el-option v-for="item in sources" :key="item.code" :label="item.name" :value="item.code" />
+            <el-option v-for="item in sources" :key="item.code" :label="`${item.name}（${sourceTypeLabel(item.sourceType)}）`" :value="item.code" />
           </el-select>
         </div>
-        <div class="toolbar-item">
+        <div v-if="isUnidataSource" class="toolbar-item">
           <span class="toolbar-label">引擎</span>
           <el-select v-model="engine" size="small" style="width: 150px" :disabled="engineLoading || !engineOptions.length" :loading="engineLoading">
             <el-option v-for="option in engineOptions" :key="option.value" :label="option.label" :value="option.value" />
@@ -222,6 +222,17 @@ const engineStatuses = ref([])
 const maxRows = ref(200)
 const timeoutSeconds = ref(180)
 
+/* 当前数据源类型：unidata 走网关（引擎选择/权限库树/大批量导出），直连类型共用查询与导出能力 */
+const isUnidataSource = computed(() => {
+  const source = sources.value.find(item => item.code === activeSource.value)
+  return (source?.sourceType || 'unidata') === 'unidata'
+})
+
+function sourceTypeLabel(type) {
+  const labels = { unidata: '网关', mysql: 'MySQL', oracle: 'Oracle', oceanbase: 'OB', doris: 'Doris' }
+  return labels[type] || type || '网关'
+}
+
 const databases = ref([])
 const dbLoading = ref(false)
 const dbFilter = ref('')
@@ -303,6 +314,10 @@ const batchDialogVisible = ref(false)
 
 function onResultExport(command) {
   if (command === 'xlsx' || command === 'csv') return exportResult(command)
+  // 大批量导出走 Unidata 网关分批协议，直连类型数据源不支持
+  if ((command === 'batch' || command === 'tasks') && !isUnidataSource.value) {
+    return proxy.$modal.msgWarning('大批量导出暂仅支持 Unidata 网关类型数据源，直连数据源请使用已加载结果导出')
+  }
   if (command === 'batch') {
     if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请先在编辑器输入要导出的 SQL')
     batchDialogVisible.value = true
@@ -335,11 +350,18 @@ function collapseAllNodes() {
   if (root) walk(root)
 }
 
-/* 格式化 SQL：sql-formatter 按 Spark 方言美化整段编辑器内容，解析失败给出提示。 */
+/* 格式化 SQL：按数据源类型选方言美化（unidata 为 Spark，MySQL 系为 mysql，Oracle 为 oracle），
+   解析失败给出提示。 */
+const formatLanguages = { unidata: 'spark', mysql: 'mysql', doris: 'mysql', oceanbase: 'mysql', oracle: 'oracle' }
+const formatLanguage = computed(() => {
+  const source = sources.value.find(item => item.code === activeSource.value)
+  return formatLanguages[source?.sourceType] || 'spark'
+})
+
 function formatSql() {
   if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请输入 SQL')
   try {
-    sqlText.value = format(sqlText.value, { language: 'spark', keywordCase: 'upper', tabWidth: 2, linesBetweenQueries: 2 })
+    sqlText.value = format(sqlText.value, { language: formatLanguage.value, keywordCase: 'upper', tabWidth: 2, linesBetweenQueries: 2 })
   } catch (error) {
     proxy.$modal.msgError('格式化失败：' + (error?.message || '语法无法解析'))
   }
@@ -520,13 +542,15 @@ function loadSources() {
 function onSourceChange(code) {
   engineStatuses.value = []
   engine.value = ''
-  loadEngines()
+  // 仅 Unidata 网关类型需要引擎探测；直连类型直接刷新库树
+  if (isUnidataSource.value) loadEngines()
   refreshTree()
 }
 
-/* 动态探测当前数据源可用的引擎：只展示可用项，默认选中数据源配置的 defaultEngine。 */
+/* 动态探测当前数据源可用的引擎：只展示可用项，默认选中数据源配置的 defaultEngine。
+   直连类型无引擎概念，不发起探测请求。 */
 function loadEngines() {
-  if (!activeSource.value) return
+  if (!activeSource.value || !isUnidataSource.value) return
   engineLoading.value = true
   listUnidataEngines(activeSource.value)
     .then(response => {

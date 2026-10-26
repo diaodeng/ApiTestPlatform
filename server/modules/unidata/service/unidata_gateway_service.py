@@ -7,7 +7,8 @@
 import httpx
 
 from modules.credential.service.credential_resolve_service import CredentialResolveService
-from modules.unidata.service.unidata_config_service import UnidataConfigService
+from modules.unidata.entity.do.unidata_do import UnidataDatasource
+from modules.unidata.service.unidata_datasource_service import UnidataDatasourceService
 from utils.log_util import logger
 
 from ..util.unidata_format_util import extract_payload_rows, strip_highlight
@@ -29,19 +30,35 @@ class UnidataGatewayService:
     """Unidata OpenAPI 调用网关。"""
 
     @classmethod
-    async def build_source_client(cls, db, source_code: str) -> tuple[httpx.AsyncClient, object]:
+    async def build_source_client(
+        cls, db, source_code: str
+    ) -> tuple[httpx.AsyncClient, UnidataDatasource]:
         """按数据源编码解析凭证并构造带鉴权的 HTTP 客户端，供各业务服务共享。
+
+        仅接受 unidata 网关类型数据源（直连类型走 DBAPI 适配器，不进入本链路）。
 
         :param db: 数据库会话
         :param source_code: 数据源编码
-        :return: (httpx 异步客户端, 数据源模型)
-        :raises ValueError: 数据源未配置、凭证未绑定、凭证不可用或域名不在白名单时抛出明确错误
+        :return: (httpx 异步客户端, 数据源 ORM 实体)
+        :raises ValueError: 数据源未配置、类型不符、凭证未绑定、凭证不可用或域名不在白名单时抛出明确错误
         """
-        source = await UnidataConfigService.get_enabled_source(db, source_code)
+        source = await UnidataDatasourceService.get_enabled_unidata_source(db, source_code)
+        return await cls.build_client_for_source(db, source)
+
+    @classmethod
+    async def build_client_for_source(
+        cls, db, source: UnidataDatasource
+    ) -> tuple[httpx.AsyncClient, UnidataDatasource]:
+        """按已加载数据源实体解析凭证并构造带鉴权的 HTTP 客户端（查询编排分流后复用，避免重复查库）。
+
+        :param db: 数据库会话
+        :param source: 数据源 ORM 实体（unidata 网关类型）
+        :return: (httpx 异步客户端, 数据源 ORM 实体)
+        """
         if not source.credential_binding_id:
             raise ValueError(
-                f"大数据查询数据源 '{source.code}' 未绑定统一凭证，"
-                "请在系统参数 unidata.query.sources 中维护 credentialBindingId"
+                f"数据查询数据源 '{source.code}' 未绑定统一凭证，"
+                "请在「大数据 → 数据查询配置」中维护凭证绑定"
             )
         auth_headers = await CredentialResolveService.resolve_http_headers(
             db, source.credential_binding_id, source.base_url

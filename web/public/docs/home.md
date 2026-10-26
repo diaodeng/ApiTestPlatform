@@ -53,7 +53,8 @@
 - [二次认证（2FA）](two_factor_auth.md)——登录二次认证配置。
 - [Host 管理](host_config.md)——服务端与 Agent 执行机的 hosts 解析管理。
 - [菜单图标](menu-icon.md)——菜单图标双体系（Element Plus / 本地）与图标选择器使用说明。
-- [大数据查询](unidata_query.md)——Unidata 只读 SQL 查询。
+- [大数据查询](unidata_query.md)——Unidata 网关与 MySQL/Oracle/OceanBase/Doris 直连的只读 SQL 查询。
+- [数据查询配置](unidata_datasource.md)——数据源（网关/直连）维护、测试连接与密码安全说明。
 - [定时任务总览](job_tasks.md)——平台全部定时任务的使用说明。
 
 ### 桌面客户端与移动端
