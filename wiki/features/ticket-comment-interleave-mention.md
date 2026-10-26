@@ -62,6 +62,14 @@ related:
 - composer：`CommentRichEditor.vue` 组件化（serialize/clear/removeImages/focus 暴露），发布按钮禁用由编辑器状态驱动（空内容/图片上传中）；
 - 回归：pytest 71 passed（位置感知/行内混排用例）；build:prod 通过；人工冒烟清单见更新记录。
 
+## 2026-10-26 追补：入站 post 切分回归修复 + 搜索聚合去重与锚点群标识
+
+- **入站回归根因**：M1 引入的 `_build_text_segments_from_mention_keys` 对 post 富文本（mentions 带 `@_user_N` key 但正文渲染 `@姓名` 无占位符）返回"整段 text"非空列表，bundle 的按姓名回退（`_build_text_segments_from_mentions`）永不执行——10-25 后 post 消息 @ 人全部丢失片段着色（prod 实锤）。修复：构建 pattern 后先 `pattern.search(text)` 预检，无占位符返回空列表走回退。
+- **前端兜底**：两端 `commentMentionMeta` 增加 `attachments.mentions` 数组第三数据源（key/name/openId 原始元数据），存量 post 消息不重放也能着色。
+- **搜索聚合**：`search_members_async` 按 open_id 聚合（缓存表唯一键 chat_id+open_id，同一人多群多行），每行汇总 `chats`；响应行 `chatId` 字段移除、新增 `chats`/`inAnchorChat`。出站链路 `_resolve_comment_members` 直调 DAO 不受影响。
+- **锚点群标识**：搜索接口可选 `ticketId` → `get_ticket_anchor_chat_id_async`（复用锚点 DAO 取最新一条，与出站回帖同口径）→ `inAnchorChat` true/false/null（null=工单无锚点不显示标识）。web 编辑器（CommentRichEditor 新增 ticketId prop）与 App @ 弹窗均传工单 ID；`inAnchorChat === false` 显示「不在本群」提示，仅提示不拦截（话题评论 @ 群外成员本就不产生红点）。
+- 测试：pytest 95 passed（segment 23 + 群成员 21 + 评论同步/图片等）；web build:prod / app build:h5 通过。
+
 ## 实施状态
 
 | 里程碑 | 状态 | 交付物 |

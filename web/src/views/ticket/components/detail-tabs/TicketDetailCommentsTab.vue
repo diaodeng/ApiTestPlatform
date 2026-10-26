@@ -175,7 +175,10 @@
 
   /**
    * 提取评论的 @人元信息（按出现顺序去重）。
-   * 来源：新本地评论 attachments.segments / 入站评论 attachments.content_segments。
+   * 来源（按优先级）：
+   * 1) 新本地评论 attachments.segments / 入站评论 attachments.content_segments 的 mention 片段；
+   * 2) 入站评论 attachments.mentions 数组兜底（存量 post 媒体消息的 content_segments
+   *    是整段 text 无 mention 片段，mention 元信息只在该数组中）。
    * @param {object} item 评论对象。
    * @returns {Array<{name: string, openId: string}>} @人元信息。
    */
@@ -183,14 +186,24 @@
     const att = item?.attachments || {};
     const meta = [];
     const seen = new Set();
+    const pushMeta = (name, openId) => {
+      const trimmed = String(name || '').trim();
+      if (!trimmed || seen.has(trimmed)) return;
+      seen.add(trimmed);
+      meta.push({ name: trimmed, openId: String(openId || '') });
+    };
     for (const source of [att.segments, att.contentSegments || att.content_segments]) {
       if (!Array.isArray(source)) continue;
       for (const seg of source) {
         if (String(seg?.type || '') !== 'mention') continue;
-        const name = String(seg.name || '').trim();
-        if (!name || seen.has(name)) continue;
-        seen.add(name);
-        meta.push({ name, openId: String(seg.openId || '') });
+        pushMeta(seg.name, seg.openId);
+      }
+    }
+    // mentions 数组兜底：飞书原始 mention 元数据（key/name/openId），segments 无 mention 片段时启用
+    if (Array.isArray(att.mentions)) {
+      for (const mention of att.mentions) {
+        if (!mention || typeof mention !== 'object') continue;
+        pushMeta(mention.name, mention.openId || mention.open_id);
       }
     }
     return meta;
@@ -490,6 +503,7 @@
         ref="editorRef"
         :internal="commentForm.isInternal"
         :disabled="commentSubmitting"
+        :ticket-id="ticketId"
         placeholder="输入沟通评论；输入 @ 可搜索群成员（姓名/拼音/邮箱）插入真实 @，支持粘贴截图与拖拽图片"
         @state-change="handleEditorState"
         @submit="submitComment"

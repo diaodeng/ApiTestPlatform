@@ -552,16 +552,20 @@ async def search_ticket_group_members(
     keyword: str = "",
     chatIds: str | None = None,
     limit: int = 20,
+    ticketId: int | None = None,
     query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     群成员本地缓存模糊搜索（@ 人下拉数据源）。
 
     匹配口径：姓名包含、邮箱包含、拼音全拼前缀、拼音首字母前缀，命中任一即返回。
+    同一人在多个已同步群会聚合为一行（chats 汇总所在群），不按群重复展示。
     :param request: 请求对象。
     :param keyword: 搜索关键字。
     :param chatIds: 逗号分隔的限定群列表；为空表示全部已同步群。
-    :param limit: 返回条数上限（默认 20，最大 100）。
+    :param limit: 返回条数上限（默认 20，最大 100，按去重后人数计）。
+    :param ticketId: 工单 ID；提供时按该工单最新锚点群为每个成员附加 inAnchorChat
+        标识（是否在本群；工单无锚点为 null），供前端提示"不在本群"。
     :param query_db: 数据库会话。
     :return: 成员列表。
     """
@@ -572,7 +576,7 @@ async def search_ticket_group_members(
     chat_id_list = [item.strip() for item in str(chatIds or "").split(",") if item.strip()]
     try:
         rows = await TicketFeishuGroupMemberService.search_members_async(
-            query_db, keyword=keyword, chat_ids=chat_id_list, limit=limit
+            query_db, keyword=keyword, chat_ids=chat_id_list, limit=limit, ticket_id=ticketId
         )
         return ResponseUtil.success(data={"rows": rows})
     except Exception as e:

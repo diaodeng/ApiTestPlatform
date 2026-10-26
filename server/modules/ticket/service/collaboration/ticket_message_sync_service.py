@@ -729,6 +729,12 @@ class TicketMessageSyncService:
         if not key_map:
             return []
         pattern = re.compile("|".join(re.escape(key) for key in sorted(key_map, key=len, reverse=True)))
+        # 先确认正文确实含占位符再切分：post 富文本的 mentions 有 key 但正文渲染的是
+        # @姓名（无 @_user_N 占位符），若不预检会返回"整段 text"非空列表，
+        # 调用方按"非空=切分成功"跳过按姓名回退，post 消息 @ 人从此丢失片段着色
+        # （2026-10-26 生产实锤：post 带 @ 全部整段 text）
+        if not pattern.search(text):
+            return []
         segments: list[dict[str, Any]] = []
         cursor = 0
         for match in pattern.finditer(text):

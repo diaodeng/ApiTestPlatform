@@ -437,11 +437,14 @@
           </view>
           <view
             v-for="(member, idx) in mentionOptions"
-            :key="`${member.name}-${idx}`"
+            :key="`${member.openId || member.name}-${idx}`"
             class="mention-item"
             @click="pickMention(member)"
           >
-            <text class="mention-name">{{ member.name }}</text>
+            <view class="mention-item-main">
+              <text class="mention-name">{{ member.name }}</text>
+              <text v-if="member.inAnchorChat === false" class="mention-not-in-chat">不在本群</text>
+            </view>
             <text v-if="member.email" class="mention-email">{{ member.email }}</text>
           </view>
         </scroll-view>
@@ -1196,7 +1199,10 @@ const COMMENT_MEDIA_PLACEHOLDERS = new Set(['[图片]', '[文件]', '[视频]', 
 
 /**
  * 提取评论的 @人元信息（按出现顺序去重）。
- * 来源：新本地评论 attachments.segments / 入站评论 attachments.content_segments。
+ * 来源（按优先级）：
+ * 1) 新本地评论 attachments.segments / 入站评论 attachments.content_segments 的 mention 片段；
+ * 2) 入站评论 attachments.mentions 数组兜底（存量 post 媒体消息的 content_segments
+ *    是整段 text 无 mention 片段，mention 元信息只在该数组中）。
  * @param {object} item 评论对象
  * @returns {Array<{name: string, openId: string}>} @人元信息
  */
@@ -1204,14 +1210,24 @@ function commentMentionMeta(item) {
   const att = item && item.attachments ? item.attachments : {}
   const meta = []
   const seen = new Set()
+  const pushMeta = (name, openId) => {
+    const trimmed = String(name || '').trim()
+    if (!trimmed || seen.has(trimmed)) return
+    seen.add(trimmed)
+    meta.push({ name: trimmed, openId: String(openId || '') })
+  }
   for (const source of [att.segments, att.contentSegments || att.content_segments]) {
     if (!Array.isArray(source)) continue
     for (const seg of source) {
       if (String((seg && seg.type) || '') !== 'mention') continue
-      const name = String((seg && seg.name) || '').trim()
-      if (!name || seen.has(name)) continue
-      seen.add(name)
-      meta.push({ name, openId: String((seg && seg.openId) || '') })
+      pushMeta(seg && seg.name, seg && seg.openId)
+    }
+  }
+  // mentions 数组兜底：飞书原始 mention 元数据（key/name/openId），segments 无 mention 片段时启用
+  if (Array.isArray(att.mentions)) {
+    for (const mention of att.mentions) {
+      if (!mention || typeof mention !== 'object') continue
+      pushMeta(mention.name, mention.openId || mention.open_id)
     }
   }
   return meta
@@ -1758,6 +1774,8 @@ function clearMentionState() {
 
 /**
  * 防抖搜索群成员（弹窗搜索框与 @ 触发时共用）。
+ * 服务端已按 openId 聚合去重（同一人多群只返回一行，chats 汇总所在群），
+ * 前端仅做 openId 兜底排重与无效行过滤，并携带 ticketId 获取"不在本群"标识。
  * @param {string} query 搜索关键字（空串时清空候选不搜索）
  */
 function scheduleMentionSearch(query) {
@@ -1770,15 +1788,19 @@ function scheduleMentionSearch(query) {
   mentionSearchTimer = setTimeout(() => {
     mentionSearchTimer = null
     mentionLoading.value = true
-    searchTicketGroupMembers(query, { limit: 20 })
+    searchTicketGroupMembers(query, { limit: 20, ticketId: ticketId.value })
       .then((result) => {
         const rows = (result && result.data && Array.isArray(result.data.rows)) ? result.data.rows : []
-        // 与 web 端一致：按姓名排重，最多 20 条
+        // 按 openId 兜底排重（同名不同人是不同 open_id，保留区分；后端已按 openId 聚合，正常不会重复）
         const seen = new Set()
         mentionOptions.value = rows.filter((row) => {
+          const openId = String(row.openId || '').trim()
           const name = String(row.name || '').trim()
-          if (!name || seen.has(name)) return false
-          seen.add(name)
+          if (!name) return false
+          // openId 缺失（异常数据）退化为按姓名排重
+          const key = openId || `name:${name}`
+          if (seen.has(key)) return false
+          seen.add(key)
           return true
         })
       })
@@ -3015,6 +3037,22 @@ function formatAiJson(value) {
 .mention-name {
   font-size: 26rpx;
   color: #303133;
+  flex-shrink: 0;
+}
+/* 姓名与"不在本群"标识同行展示 */
+.mention-item-main {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  flex-shrink: 0;
+}
+/* 不在本群标识：该人不在工单锚点群，@ 了群内无红点提醒（仅提示不拦截） */
+.mention-not-in-chat {
+  font-size: 20rpx;
+  color: #e6a23c;
+  border: 1rpx solid #e6a23c;
+  border-radius: 6rpx;
+  padding: 2rpx 8rpx;
   flex-shrink: 0;
 }
 .mention-email {

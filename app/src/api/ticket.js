@@ -158,11 +158,17 @@ export function uploadTicketCommentImage(filePath) {
  * @param {string} keyword 搜索关键字
  * @param {object} [options] 可选项
  * @param {number} [options.limit=20] 返回条数上限（最大 100）
- * @returns {Promise<object>} 统一响应体，data.rows 为成员数组（name/email/chatId 等）
+ * @param {number|string} [options.ticketId] 工单ID；提供时每个成员附加 inAnchorChat
+ *   标识（是否在该工单最新锚点群，null=无锚点），供 @ 候选展示"不在本群"提示
+ * @returns {Promise<object>} 统一响应体，data.rows 为成员数组（name/email/chats/inAnchorChat 等）
  */
 export function searchTicketGroupMembers(keyword, options = {}) {
   const limit = options.limit === undefined ? 20 : options.limit
-  return get(`/ticket/sync/group-members/search?keyword=${encodeURIComponent(String(keyword || ''))}&limit=${limit}`)
+  let url = `/ticket/sync/group-members/search?keyword=${encodeURIComponent(String(keyword || ''))}&limit=${limit}`
+  if (options.ticketId !== undefined && options.ticketId !== null && options.ticketId !== '') {
+    url += `&ticketId=${encodeURIComponent(String(options.ticketId))}`
+  }
+  return get(url)
 }
 
 /**

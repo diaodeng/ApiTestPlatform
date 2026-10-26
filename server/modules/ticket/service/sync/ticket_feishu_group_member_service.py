@@ -388,33 +388,78 @@ class TicketFeishuGroupMemberService:
         keyword: str = "",
         chat_ids: list[str] | None = None,
         limit: int = 20,
+        ticket_id: int | None = None,
     ) -> list[dict[str, Any]]:
         """
         本地群成员模糊查询（@ 人下拉数据源）。
 
         匹配口径：姓名包含、邮箱包含、拼音全拼前缀、拼音首字母前缀，命中任一即返回。
 
+        聚合语义：缓存表唯一键是 (chat_id, open_id)，同一人在多个已同步群会有多行；
+        此处按 open_id 聚合去重（同一飞书应用下 open_id 全群相同），每行汇总 chats
+        列表（该人所在的已同步群）。去重后再截 limit，避免同名多行挤占名额。
+
         :param db: 异步数据库会话。
         :param keyword: 搜索关键字。
         :param chat_ids: 限定群列表，为空表示全部已同步群。
-        :param limit: 返回条数上限（默认 20，最大 100）。
-        :return: 成员列表（camelCase 键）。
+        :param limit: 返回条数上限（默认 20，最大 100，按去重后人数计）。
+        :param ticket_id: 工单 ID；提供时解析该工单最新锚点群，为每个成员附加
+            inAnchorChat 标识（是否在锚点群，null=工单无锚点），供前端展示
+            "不在本群"提示。口径与出站话题回帖一致（回不到的群标出来才有意义）。
+        :return: 成员列表（camelCase 键，含 chats 与可选 inAnchorChat）。
         """
         rows: list[TicketFeishuGroupMember] = await TicketFeishuGroupMemberDao.search_members_async(
-            db, chat_ids=chat_ids, keyword=keyword, limit=limit
+            db, chat_ids=chat_ids, keyword=keyword, limit=limit * 10
         )
-        return [
-            {
-                "openId": row.open_id,
-                "name": row.name,
-                "email": row.email,
-                "chatId": row.chat_id,
-                "memberIdType": row.member_id_type,
-                "sysUserId": row.sys_user_id,
-                "syncTime": row.sync_time.strftime("%Y-%m-%d %H:%M:%S") if row.sync_time else "",
-            }
-            for row in rows
-        ]
+        # 按 open_id 聚合：同一人多群多行合并为一行，chats 汇总所在群
+        merged: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            open_id = str(row.open_id or "").strip()
+            if not open_id:
+                continue
+            entry = merged.get(open_id)
+            if entry is None:
+                # DAO 已按姓名升序 + limit 截断，首个出现的行为代表行
+                entry = {
+                    "openId": open_id,
+                    "name": row.name,
+                    "email": row.email,
+                    "memberIdType": row.member_id_type,
+                    "sysUserId": row.sys_user_id,
+                    "syncTime": row.sync_time.strftime("%Y-%m-%d %H:%M:%S") if row.sync_time else "",
+                    "chats": [],
+                }
+                merged[open_id] = entry
+            if row.chat_id and row.chat_id not in entry["chats"]:
+                entry["chats"].append(row.chat_id)
+        result = list(merged.values())[: max(1, min(int(limit or 20), 100))]
+        # 工单锚点群标识：解析最新锚点的 chat_id，标记每个成员是否在该群
+        if ticket_id:
+            anchor_chat_id = await cls.get_ticket_anchor_chat_id_async(db, ticket_id)
+            for item in result:
+                # 无锚点 null（前端不显示标识）；有锚点时按成员所在群判断
+                item["inAnchorChat"] = None if not anchor_chat_id else anchor_chat_id in item["chats"]
+        return result
+
+    @classmethod
+    async def get_ticket_anchor_chat_id_async(cls, db: AsyncSession, ticket_id: int) -> str:
+        """
+        解析工单最新群消息锚点所在的群 chat_id（搜索接口"是否在本群"标识的口径来源）。
+
+        与出站话题回帖取锚点同源：均为最新一条锚点（create_time 倒序），
+        保证"标了在本群"就一定回帖得到。
+
+        :param db: 异步数据库会话。
+        :param ticket_id: 工单 ID。
+        :return: 锚点群 chat_id；无锚点返回空字符串。
+        """
+        from modules.ticket.dao.ticket_group_push_anchor_dao import TicketGroupPushAnchorDao
+
+        anchors = await TicketGroupPushAnchorDao.list_anchors_by_ticket_id_async(db, ticket_id, limit=1)
+        # DAO 按 create_time 升序取最近 limit 条，最后一条即最新锚点
+        if not anchors:
+            return ""
+        return str(anchors[-1].chat_id or "").strip()
 
     @classmethod
     def replace_text_mentions_with_at_tags(cls, content: str, members: list[dict[str, Any]]) -> tuple[str, list[str]]:

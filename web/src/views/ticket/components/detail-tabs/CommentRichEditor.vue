@@ -33,6 +33,8 @@
     placeholder: { type: String, default: '输入沟通评论…' },
     maxImages: { type: Number, default: 9 },
     maxLength: { type: Number, default: 4000 },
+    // 工单 ID：传给群成员搜索接口解析锚点群，@ 候选展示"不在本群"标识（可选）
+    ticketId: { type: [Number, String], default: undefined },
   });
   const emit = defineEmits(['submit', 'state-change']);
 
@@ -109,7 +111,12 @@
         const item_el = document.createElement('div');
         item_el.className = `tc-mention-popup-item${idx === selectedIndex ? ' is-active' : ''}`;
         // 列表展示"姓名（邮箱）"便于同名区分；插入正文的仍是 @姓名（label）
-        item_el.textContent = item.display || item.label;
+        // inAnchorChat=false 附加"不在本群"提示：该人不在工单锚点群，@ 了群内无红点提醒
+        let text = item.display || item.label;
+        if (item.inAnchorChat === false) {
+          text += '　⚠ 不在本群';
+        }
+        item_el.textContent = text;
         item_el.addEventListener('mousedown', (event) => {
           // mousedown 避免 blur 先于 click 触发导致联想中断
           event.preventDefault();
@@ -129,7 +136,11 @@
         return await new Promise((resolve) => {
           mentionSearchTimer = setTimeout(async () => {
             try {
-              const response = await searchTicketGroupMembers({ keyword, limit: 20 });
+              const params = { keyword, limit: 20 };
+              if (props.ticketId !== undefined && props.ticketId !== null && props.ticketId !== '') {
+                params.ticketId = props.ticketId;
+              }
+              const response = await searchTicketGroupMembers(params);
               const rows = (response.data && response.data.rows) || [];
               resolve(
                 rows
@@ -138,6 +149,7 @@
                     label: String(row.name || ''),
                     email: String(row.email || ''),
                     display: String(row.name || '') + (row.email ? `（${row.email}）` : ''),
+                    inAnchorChat: typeof row.inAnchorChat === 'boolean' ? row.inAnchorChat : undefined,
                   }))
                   .filter((item) => item.id && item.label)
               );
