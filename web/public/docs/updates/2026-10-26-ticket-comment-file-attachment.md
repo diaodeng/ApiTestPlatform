@@ -33,6 +33,16 @@
 - `server/tests/test_ticket_comment_file.py`（新增）：29 个单测覆盖 file_type 归一化/文件校验/发布归一化（含图片合并形态）/上传/直连缓存/file 回复契约/出站拆分发送与部分失败/纯文本回归/bitable 占位；
 - 文档：`web/public/docs/ticket_detail.md` 评论节补"文件附件"说明；本更新记录。
 
+## 二期：App 端发文件（2026-10-26 同日追加）
+
+App 端评论弹层补齐发文件（此前移动端只能看图与文件，展示侧本就兼容 post_media 结构）：
+
+- 评论弹层图片条末尾新增「📎 文件」入口：App-Plus 走系统文件选择器（ACTION_GET_CONTENT 任意类型，content:// 地址经 ContentResolver 复制为应用临时文件再上传），H5 走 input[type=file]；
+- 与 web 同规则：本地先预校验名称与大小（≤30MB，App 端取不到文件大小时放行交后端兜底）、混排两级确认（uni.showModal）、纯文件评论直接发送、内部评论清空、单条 ≤9 个；
+- 上传链路复用 uni.uploadFile 封装（Bearer token、401 清凭证、服务纪元快照、JSON parse），超时放宽 120 秒；
+- 展示侧补 fileName 透传（commentMediaItems/commentBlocks/下载链接显示名），App 评论列表按原始文件名展示、点击下载；
+- 实测坑：JS 注释中写 `mime */*` 提前闭合块注释，app-plus 构建语法错（H5 正常，条件编译差异所致）。
+
 ## 验证
 
 - `uv run ruff check`（本次改动文件全部通过；工单模块存量 36 个告警为其他文件既有问题）；
@@ -40,7 +50,7 @@
 - 全量套件 583 passed（`test_ticket_feishu_event_dispatch_engine` 1 个用例失败为存量问题，stash 本次改动后同样失败，与本次无关）；
 - 前端 `vite build` 生产构建通过；
 - dev 环境实测（仅 dev 群，未触 prod）：`im/v1/files` 上传 code=0（csv→stream）；post 含 file 元素发送被飞书 400 拒绝（契约坐实）；`msg_type=file` 消息发到 dev 群 code=0 且话题回复成功；`GET /im/v1/files/{file_key}` 直连下载字节一致；
-- 待人工冒烟：web 发文件评论 → 评论列表文件名展示与下载 → 飞书话题收到正文 post + 独立文件消息 → bitable stepReason 出现 `[文件]` 占位。
+- 待人工冒烟：web/App 发文件评论 → 评论列表文件名展示与下载 → 飞书话题收到正文 post + 独立文件消息 → bitable stepReason 出现 `[文件]` 占位；App 端真机（Android 文件选择器 + content 复制链路）未实测，H5 构建通过。
 
 ## 注意事项
 

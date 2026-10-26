@@ -62,9 +62,29 @@ web 编辑器「添加文件」按钮 → 附件芯片区（外挂，不进 Tipt
 - 测试：`server/tests/test_ticket_comment_file.py`（29 用例）。
 - 用户文档：`web/public/docs/ticket_detail.md` 评论节；更新记录 `web/public/docs/updates/2026-10-26-ticket-comment-file-attachment.md`。
 
+## 二期：App 端发文件（2026-10-26 同日）
+
+App 端评论弹层补齐发文件（展示侧 `commentMediaItems` 本就解析 post_media 的 file_key 项，仅补 fileName 透传）：
+
+```
+评论弹层图片条「📎 文件」→ chooseCommentFiles（条件编译）
+  ├─ APP-PLUS：ACTION_GET_CONTENT 系统文件选择器（mime */*，任意类型）→ content:// 协议地址
+  │    └─ resolveContentUriToTemp：ContentResolver 查 _display_name + openInputStream
+  │       复制到 _doc/comment_upload/（uni.uploadFile 只认本地路径；目录先用 plus.io getDirectory 确保）
+  └─ H5：动态 input[type=file] → URL.createObjectURL → 上传后 revoke
+  └─ 本地预校验（名称非空/≤30MB，App 端 plus.io entry.file 取 size，取不到放行走后端兜底）
+       └─ uploadCommentFileAsync → POST /ticket/comments/file → {fileKey,fileName,fileType} 回填芯片
+提交 → attachments.comment_files=[{file_key,file_name,file_type}]（与 web 同契约，后端零改动）
+```
+
+- 混排两级确认用 `uni.showModal` 实现（添加时 + 发送时，文案与 web 端一致）；纯文件评论直接发送；
+- 内部评论勾选清空图片与文件（与 web 口径一致）；上传中计数并入发布按钮禁用条件；
+- 关键坑：JS 注释里写 `mime */*` 会提前闭合块注释导致 vue/compiler-sfc 语法错（app 构建失败、H5 正常——条件编译差异），注释必须避开 `*/` 序列；
+- App 端 content:// 复制为同步 Android 流式读，大文件在 JS 线程有耗时，超时上限给 120s（H5 默认 60s）。
+
 ## 边界与后续
 
-- 混排评论在群内视觉为 1 条 post + N 条文件消息；App 端发文件留二期（展示侧经同一媒体接口自动可看文件）；
+- 混排评论在群内视觉为 1 条 post + N 条文件消息；App 端发文件已完成（本篇二期章节）；
 - 飞书若放开 post 的 file 元素契约，仅需放出站同步行为，前端确认提示独立演进；
 - `file_type` 传对（pdf/doc/xls/ppt）可获飞书端在线预览，stream 仅原样存储；
 - 回流防重：机器人发出的 file 消息经 `ignoreBotOpenIds` 挡回（与图片一期同机制，待线上观察）。
