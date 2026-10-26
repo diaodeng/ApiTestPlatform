@@ -5,10 +5,12 @@
 import { listCredentialBindings } from "@/api/system/credential";
 
 // 加载 Web 凭证投影绑定选项：只保留 playwright_storage 类型（浏览器登录态投影）。
+// /bindings 接口为分页契约（rows/total 响应顶层平铺），须读 response.rows；
+// 显式传大 pageSize 避免默认 10 条截断导致下拉缺项。
 // 返回完整绑定对象（含 writebackEnabled/credentialName），供弹窗按回写能力控制开关。
 export function listWebCredentialOptions() {
-    return listCredentialBindings({ businessType: "web_case" }).then(
+    return listCredentialBindings({ businessType: "web_case", pageNum: 1, pageSize: 500 }).then(
         (response) =>
-            (response.data || []).filter((item) => item.projectionType === "playwright_storage")
+            (response.rows || []).filter((item) => item.projectionType === "playwright_storage")
     );
 }
