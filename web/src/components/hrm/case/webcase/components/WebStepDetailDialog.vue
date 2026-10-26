@@ -345,6 +345,14 @@
             <el-button
               type="primary"
               plain
+              icon="MagicStick"
+              size="small"
+              @click.stop="openBuilder(null)"
+              >生成器新增
+            </el-button>
+            <el-button
+              type="primary"
+              plain
               icon="Plus"
               size="small"
               @click.stop="addLocator(currentStep)"
@@ -437,8 +445,25 @@
               <div class="locator-title">
                 <span>定位器 {{ locatorIndex + 1 }}</span>
                 <el-tag v-if="locatorIndex === 0" size="small" type="success">首选</el-tag>
+                <!-- 健康度徽标：录制快照 uniqueness 或最近运行 rawCount 推导 -->
+                <el-tooltip
+                  v-if="locatorHealth(locator).level"
+                  :content="locatorHealth(locator).tooltip"
+                  placement="top"
+                >
+                  <el-tag size="small" :type="locatorHealth(locator).tagType" effect="plain">
+                    {{ locatorHealth(locator).label }}
+                  </el-tag>
+                </el-tooltip>
               </div>
               <div class="locator-actions">
+                <el-button
+                  link
+                  type="primary"
+                  icon="MagicStick"
+                  @click="openBuilder(locator)"
+                  >生成器
+                </el-button>
                 <el-switch
                   v-model="locator.enabled"
                   inline-prompt
@@ -928,10 +953,19 @@
       <el-button @click="visible = false">关闭 </el-button>
     </template>
   </el-dialog>
+
+  <!-- 定位器生成器抽屉：分四段拼接选择器 + Agent 实测命中（append-to-body 跟随弹窗层级规范） -->
+  <LocatorBuilder
+    v-model="builderVisible"
+    :target-text="currentStep?.targetSnapshot?.elementText || ''"
+    :initial-locator="builderInitialLocator"
+    :on-save="handleBuilderSave"
+  />
 </template>
 
 <script setup>
   import { computed, ref, watch } from 'vue';
+  import { ElMessage } from 'element-plus';
   import { CaretBottom, CaretRight, QuestionFilled } from '@element-plus/icons-vue';
   import AceEditor from '@/components/hrm/common/ace-editor.vue';
   import UploadFileSourceEditor from './UploadFileSourceEditor.vue';
@@ -967,7 +1001,45 @@
     handleLocatorTypeChange,
     resolveLocatorIndex,
     updateLocatorNth,
+    insertLocator,
   } from '../domain/locatorDomain.js';
+  import LocatorBuilder from './LocatorBuilder.vue';
+
+  // ---------- 定位器生成器接入 ----------
+  // 生成器抽屉显隐与预填目标：编辑既有候选时传该定位器对象，新增传 null。
+  const builderVisible = ref(false);
+  const builderInitialLocator = ref(null);
+
+  function openBuilder(locator) {
+    builderInitialLocator.value = locator;
+    builderVisible.value = true;
+  }
+
+  // 生成器保存回调：编辑既有候选时原位替换；新增时追加；设为首选时同时置顶。
+  function handleBuilderSave(locator, setPrimary) {
+    if (!props.currentStep?.targetSnapshot) return;
+    insertLocator(props.currentStep, locator, setPrimary, builderInitialLocator.value);
+    emit('change', props.currentStep);
+    ElMessage.success(setPrimary ? '已保存并设为首选' : '已保存定位器');
+  }
+
+  // ---------- 定位器健康度徽标 ----------
+  // 数据源两层：录制快照 uniqueness（锚点功能已落）优先；无快照信息时
+  // 不显示徽标（运行记录 rawCount 回填属后续增强，需要运行详情接口联动）。
+  const LOCATOR_HEALTH_META = {
+    unique: { label: '唯一命中', tagType: 'success', tooltip: '定位器在录制页面上可唯一命中目标元素' },
+    indexed: { label: '靠序号', tagType: 'warning', tooltip: '多个元素匹配，回放按序号取第 N 个——页面结构变化时可能点错，建议改用语义定位（生成器）' },
+    ambiguous: { label: '多命中', tagType: 'warning', tooltip: '多个元素匹配该定位器，回放会按序号兜底取第 N 个' },
+    missing: { label: '未命中', tagType: 'danger', tooltip: '录制时该定位器在页面上未命中任何元素' },
+  };
+
+  function locatorHealth(locator) {
+    const uniqueness = locator?.uniqueness;
+    if (!uniqueness) return { level: '' };
+    const meta = LOCATOR_HEALTH_META[uniqueness];
+    if (!meta) return { level: '' };
+    return { level: uniqueness, ...meta };
+  }
 
   const props = defineProps({
     // 弹窗显隐（v-model）
