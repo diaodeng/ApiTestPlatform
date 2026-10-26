@@ -236,7 +236,19 @@ RECORDER_SCRIPT = """
   };
   const analyzeLocator = (target, locatorType, locatorValue) => {
     const value = locatorValue && typeof locatorValue === "object" ? { ...locatorValue } : {};
-    const matches = resolveLocatorMatches(locatorType, value);
+    // 含 :has-text 的锚点选择器：原生 querySelectorAll 解析不了（Playwright 专属
+    // 伪类），走 resolveAnchorSelector 的三段拆解模拟，语义与回放端一致（子串匹配）。
+    const selectorText = String((value && value.selector) || "");
+    const isAnchorCss = locatorType === "css" && selectorText.includes(":has-text(");
+    let matches = [];
+    if (isAnchorCss) {
+      const anchorParsed = parseAnchorSelector(selectorText);
+      matches = anchorParsed
+        ? resolveAnchorSelector(anchorParsed.baseSelector, anchorParsed.anchorText, anchorParsed.descendantSelector)
+        : [];
+    } else {
+      matches = resolveLocatorMatches(locatorType, value);
+    }
     const matchCount = matches.length;
     const targetIndex = locateTargetIndex(target, matches);
     let uniqueness = "missing";
@@ -263,6 +275,25 @@ RECORDER_SCRIPT = """
       uniqueness,
       usable
     };
+  };
+  // 把 "{base}:has-text(\"{text}\") {descendant}" 拆回三段（resolveAnchorSelector
+  // 的逆过程），供 analyzeLocator 对锚点选择器做录制端验证。
+  const parseAnchorSelector = (selector) => {
+    const text = String(selector || "");
+    const hasTextIdx = text.indexOf(':has-text("');
+    if (hasTextIdx < 0) return null;
+    const closeIdx = text.indexOf('")', hasTextIdx);
+    if (closeIdx < 0) return null;
+    // base 段截到 :has-text 前；锚文本在引号内；后代段在 ") 之后的剩余部分
+    let baseSelector = text.slice(0, hasTextIdx).trim();
+    const anchorText = text.slice(hasTextIdx + ':has-text("'.length, closeIdx);
+    let descendantSelector = text.slice(closeIdx + 2).trim();
+    // base 段可能以 " 祖先记号 中间层" 组合出现，取最后一个空格前的整段
+    // （构建时 base 是单记号，这里兼容将来扩展的中间层写法）
+    const spaceIdx = baseSelector.lastIndexOf(" ");
+    if (spaceIdx >= 0) baseSelector = baseSelector.slice(spaceIdx + 1);
+    if (!baseSelector || !anchorText) return null;
+    return { baseSelector, anchorText, descendantSelector: descendantSelector || "" };
   };
   const cssPath = (el) => {
     if (!(el instanceof Element)) return "";
@@ -299,6 +330,123 @@ RECORDER_SCRIPT = """
     }
     return parts.join(" > ");
   };
+  // 目标元素自身的"单层 css 记号"（不含祖先链与 nth-of-type）：
+  // 锚点选择器的后半段用，范围收敛交给祖先锚点，自身层保持简短稳定。
+  const cssSelfToken = (el) => {
+    if (!(el instanceof Element)) return "";
+    const stableId = attr(el, "id");
+    if (isStableToken(stableId)) return `#${cssEscape(stableId)}`;
+    const testId = attr(el, "data-testid") || attr(el, "data-test");
+    if (isStableToken(testId)) return `[data-testid="${cssEscape(testId)}"]`;
+    const tagName = (el.tagName || "").toLowerCase();
+    if (!tagName || tagName === "body" || tagName === "html") return "";
+    const stableClass = Array.from(el.classList || []).find((item) => isStableToken(item) && !isDynamicClassToken(item));
+    const nameAttr = attr(el, "name");
+    if (isStableToken(nameAttr)) {
+      return `${tagName}[name="${cssEscape(nameAttr)}"]`;
+    }
+    if (stableClass) {
+      return `${tagName}.${cssEscape(stableClass)}`;
+    }
+    return tagName;
+  };
+  // 锚点候选文本采集：只在祖先容器自身（含其直接 label 子元素）上找
+  // "字段名"类静态短文本，不深入业务内容区，避免锚到会变化的业务数据。
+  const collectAnchorTexts = (ancestor) => {
+    const texts = [];
+    const push = (value) => {
+      const t = cleanText(value);
+      if (t && t.length >= 2 && t.length <= 30 && !texts.includes(t)) texts.push(t);
+    };
+    push(attr(ancestor, "aria-label"));
+    // 直接子级 label / 字段名元素（Ant Design 表单的 label 节点）
+    Array.from(ancestor.children || []).forEach((child) => {
+      if (!(child instanceof Element)) return;
+      const tag = (child.tagName || "").toLowerCase();
+      const cls = String(child.className || "");
+      if (tag === "label" || /label/i.test(cls)) push(child.innerText || child.textContent);
+    });
+    // 祖先容器自身的 title 属性
+    push(attr(ancestor, "title"));
+    return texts;
+  };
+  // 录制端锚点选择器验证：原生 querySelectorAll 不认识 Playwright 专属的
+  // :has-text()，这里把选择器拆成"基础祖先CSS + 锚点文本 + 后代CSS"三段，
+  // 用 textContent 包含匹配模拟 :has-text 语义，保证录制端验证与回放端
+  // Playwright 解析行为一致（子串匹配）。
+  // 后代段在命中节点内解析：优先用节点自身 querySelectorAll（Scoped 查询），
+  // 不可用时退化为全量查询后按 contains 收敛，保证无头验证环境同样可跑。
+  const resolveAnchorSelector = (baseSelector, anchorText, descendantSelector) => {
+    let bases = [];
+    try {
+      bases = Array.from(document.querySelectorAll(baseSelector));
+    } catch (_error) {
+      return [];
+    }
+    const matched = bases.filter((node) => {
+      if (!(node instanceof Element)) return false;
+      return cleanText(node.textContent || "").includes(anchorText);
+    });
+    if (!descendantSelector) return matched;
+    const results = [];
+    matched.forEach((node) => {
+      let scoped = [];
+      if (typeof node.querySelectorAll === "function") {
+        try {
+          scoped = Array.from(node.querySelectorAll(descendantSelector));
+        } catch (_error) {
+          return;
+        }
+      } else {
+        try {
+          scoped = Array.from(document.querySelectorAll(descendantSelector)).filter((item) => item instanceof Element && node.contains(item));
+        } catch (_error) {
+          return;
+        }
+      }
+      scoped.forEach((item) => {
+        if (item instanceof Element && !results.includes(item)) results.push(item);
+      });
+    });
+    return results;
+  };
+  // 从 target 向上最多 anchorMaxDepth 层找锚点：每层尝试该层的"稳定 CSS 记号
+  // + 锚点文本"组合，命中数恰好为 1 且包含 target 才采纳（宁缺毋滥，不生成
+  // 会点错元素的假锚点）。
+  const buildAnchorSelector = (target, selfToken) => {
+    // Ant Design 等 UI 库的表单控件内部嵌套普遍 4~5 层（如
+    // search-form-item > item-control > ant-select > selection > rendered > input），
+    // 字段名 label 挂在最外层容器上，深度上限需要覆盖到 6 层。
+    const anchorMaxDepth = 6;
+    let current = target.parentElement;
+    for (let depth = 1; current && current.nodeType === 1 && depth <= anchorMaxDepth; depth += 1) {
+      const tag = (current.tagName || "").toLowerCase();
+      if (tag && tag !== "body" && tag !== "html") {
+        const stableId = attr(current, "id");
+        const stableClass = Array.from(current.classList || []).find((item) => isStableToken(item) && !isDynamicClassToken(item));
+        // 祖先记号：优先 id，其次首个稳定 class，退化到裸标签名
+        let baseSelector = "";
+        if (isStableToken(stableId)) baseSelector = `#${cssEscape(stableId)}`;
+        else if (stableClass) baseSelector = `${tag}.${cssEscape(stableClass)}`;
+        else baseSelector = tag;
+        if (baseSelector) {
+          const anchorTexts = collectAnchorTexts(current);
+          // 长文本优先：更长的标签文案更不容易被子串误命中（"Store Name" 优于 "Store"）
+          anchorTexts.sort((a, b) => b.length - a.length);
+          for (const anchorText of anchorTexts) {
+            const fullSelector = `${baseSelector}:has-text("${anchorText.replace(/"/g, '\\"')}") ${selfToken}`;
+            const matches = resolveAnchorSelector(baseSelector, anchorText, selfToken);
+            const unique = matches.length === 1 && matches[0] === target;
+            if (unique) {
+              return fullSelector;
+            }
+          }
+        }
+      }
+      current = current.parentElement;
+    }
+    return "";
+  };
   const buildLocators = (el, mode = {}) => {
     const preferStableLocators = mode && mode.preferStableLocators === true;
     const locators = [];
@@ -331,10 +479,28 @@ RECORDER_SCRIPT = """
     if (preferStableLocators && !locators.length && text && text.length <= 80) {
       pushLocator(locators, "text", { text, exact: true });
     }
-    const analyzed = locators.map((item, index) => ({
+    let analyzed = locators.map((item, index) => ({
       ...analyzeLocator(el, item.locatorType, item.locatorValue),
       sourcePriority: index
     }));
+    // 锚点定位器：仅当常规候选里没有任何"唯一命中"（回放将依赖 nth 序号兜底，
+    // 页面结构一变就会点错）时，才尝试从祖先容器上找"字段名/标签"类静态文本
+    // 做语义锚点，生成 "{祖先CSS}:has-text(\"{锚点文本}\") {目标自身CSS}" 形态
+    // 的 css 候选，让回放按业务语义收敛范围而不是按位置序号碰运气。
+    const hasUnique = analyzed.some((item) => item.usable && item.uniqueness === "unique");
+    if (!hasUnique) {
+      const cssSelfPart = cssSelfToken(el);
+      if (cssSelfPart) {
+        const anchorSelector = buildAnchorSelector(el, cssSelfPart);
+        if (anchorSelector) {
+          pushLocator(locators, "css", { selector: anchorSelector });
+          analyzed = locators.map((item, index) => ({
+            ...analyzeLocator(el, item.locatorType, item.locatorValue),
+            sourcePriority: index
+          }));
+        }
+      }
+    }
     analyzed.sort((a, b) => {
       const scoreA = a.usable ? (a.uniqueness === "unique" ? 0 : 1) : 2;
       const scoreB = b.usable ? (b.uniqueness === "unique" ? 0 : 1) : 2;
