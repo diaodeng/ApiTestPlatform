@@ -5403,6 +5403,16 @@ class WebTestService:
 
         elapsed_ms = int((time.perf_counter() - started_at) * 1000)
         if indexed_fallback is not None:
+            # 防御：所有候选都解析到了元素但可见元素数全为 0 时，目标必然不可见
+            #（典型场景：Ant Design 搜索下拉已关闭，搜索框隐藏但仍留在 DOM 里）。
+            # 此时索引兜底会把内容敲进/点到隐藏元素上——无效动作却报 passed，
+            # 还要硬等满步超时（实测 300s）。这里直接按定位失败抛错，
+            # 让 fail_before/continue_on_failure 语义接管，日志给出真实原因。
+            if cls._all_candidates_invisible(attempts):
+                raise RuntimeError(
+                    "步骤元素全部候选均无可见元素（元素在 DOM 中但处于隐藏状态，"
+                    f"常见于下拉已关闭/页面结构变化），不做索引兜底: {json.dumps(attempts, ensure_ascii=False)}"
+                )
             for item in attempts:
                 if item.get("fallbackIndex") is not None:
                     item["message"] = (
@@ -5501,6 +5511,32 @@ class WebTestService:
             if index >= 0:
                 return index
         return None
+
+    @staticmethod
+    def _all_candidates_invisible(attempts: list[dict[str, Any]]) -> bool:
+        """判断本轮全部候选是否"解析到元素但可见数为 0"。
+
+        判定口径：至少存在一个候选产生过 rawCount（说明选择器语义有效、
+        元素在 DOM 中），且所有产生了 rawCount 的候选 visibleCount 均为 0。
+        visibleCount 只在 raw_count>1 时统计（唯一命中早 return 了），
+        rawCount==1 的候选说明已唯一命中不可能走到兜底，因此不参与判定、
+        也不影响"全隐藏"结论。没有 rawCount 的候选（attached 等待超时，
+        元素根本不存在）视为无信息，不阻断判定。
+        """
+        has_resolved = False
+        for item in attempts:
+            raw_count = _as_int(item.get("rawCount"), 0)
+            if raw_count <= 0:
+                continue
+            has_resolved = True
+            if item.get("visibleCount") is None:
+                # rawCount==1 的候选在唯一命中分支已返回；走到这里的候选
+                # 都做过 :visible 统计，缺失说明该轮被异常打断，信息不足
+                # 时保守放行（维持既有索引兜底行为）。
+                return False
+            if _as_int(item.get("visibleCount"), 0) > 0:
+                return False
+        return has_resolved
 
     @staticmethod
     def _resolve_locator_index_mode(runtime_options: dict[str, Any] | None) -> str:
