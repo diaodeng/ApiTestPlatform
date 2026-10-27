@@ -29,9 +29,21 @@
 
       <!-- ② 分段拼接 / 各模式输入 -->
       <div class="builder-section">
-        <div class="builder-section-title">{{ mode === 'css' ? '分段拼接' : '定位参数' }}</div>
+        <div class="builder-section-title">{{ mode === 'css' ? '选择器构造' : '定位参数' }}</div>
 
         <template v-if="mode === 'css'">
+          <el-radio-group v-model="cssStyle" size="small">
+            <el-radio-button value="segments">分段拼接</el-radio-button>
+            <el-radio-button value="custom">手写选择器</el-radio-button>
+          </el-radio-group>
+          <div v-if="cssStyle === 'custom'" class="builder-mode-hint">
+            直接输入完整 CSS 选择器（Playwright 语法），支持运行时变量
+            ${var}（执行前按任务/版本/运行级变量替换）、多级组合（ul.x &gt; li.y）、
+            :has-text("文字")、[属性="值"] 等；建议填好后点「验证」确认命中数。
+          </div>
+        </template>
+
+        <template v-if="mode === 'css' && cssStyle === 'segments'">
           <div class="segment-row">
             <div class="segment-label">
               锚点容器
@@ -85,6 +97,23 @@
               <el-input v-if="segment.filterKind === 'textContains'" v-model="segment.filterText" placeholder="目标自身包含的文字" clearable />
               <el-input-number v-if="segment.filterKind === 'nth'" v-model="segment.filterNth" :min="1" controls-position="right" class="segment-nth" />
             </div>
+          </div>
+        </template>
+
+        <template v-if="mode === 'css' && cssStyle === 'custom'">
+          <div class="segment-row">
+            <div class="segment-label">完整选择器</div>
+            <el-input
+              v-model="customSelector"
+              type="textarea"
+              :rows="3"
+              placeholder='如：ul.ant-select-dropdown-menu > li.ant-select-dropdown-menu-item:has-text("${storeId}")'
+              class="builder-full builder-custom-input"
+            />
+          </div>
+          <div v-if="snapshotCss" class="segment-row">
+            <div class="segment-label">录制快照</div>
+            <el-link type="primary" @click="copySnapshotCss">{{ snapshotCss }}</el-link>
           </div>
         </template>
 
@@ -159,9 +188,13 @@
       <div class="builder-section">
         <div class="builder-section-title">验证</div>
         <div class="builder-probe-row">
-          <el-select v-model="probeAgent" placeholder="选择在线 Agent" class="builder-agent" filterable>
-            <el-option v-for="item in agentOptions" :key="item.agentCode" :label="`${item.agentName || item.agentCode}${item.online ? '' : '（离线）'}`" :value="item.agentCode" :disabled="!item.online" />
-          </el-select>
+          <AgentSelect
+            v-model="probeAgent"
+            value-type="agentCode"
+            only-online
+            placeholder="选择在线 Agent"
+            class="builder-agent"
+          />
           <el-button type="primary" :loading="probing" :disabled="!isSelectorPresent || !probeAgent" @click="handleProbe">验证</el-button>
         </div>
         <div v-if="probeResult" class="builder-probe-result" :class="probeLevel">
@@ -195,7 +228,8 @@
 import { computed, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { QuestionFilled } from '@element-plus/icons-vue';
-import { useAgentOptions } from '@/components/common/useAgentOptions';
+import AgentSelect from '@/components/common/AgentSelect.vue';
+import { ensureAgentOptions } from '@/components/common/useAgentOptions';
 import { probeLocator } from '@/api/hrm/web_case';
 
 const props = defineProps({
@@ -243,9 +277,13 @@ const ATTR_PLACEHOLDERS = {
 };
 
 // ---------- 状态 ----------
-const { agentOptions, ensureAgentOptions } = useAgentOptions();
-
+// Agent 选择复用公共 AgentSelect（在线排前/离线置灰/在线状态口径与全站一致）；
+// value-type="agentCode" 与探针接口的 agentCode 契约对齐。
 const mode = ref('css');
+// CSS 子模式：segments=四段拼接；custom=手写完整选择器（支持 ${var} 变量、
+// 任意层级组合、:has-text 等 Playwright 语法，覆盖分段模型拼不出的形态）。
+const cssStyle = ref('segments');
+const customSelector = ref('');
 // CSS 四段
 const segment = reactive({
   anchorTag: '',
@@ -298,9 +336,24 @@ const cssSelector = computed(() => {
 
 const roleSelector = computed(() => null); // role 走 locatorType=role，不拼 css
 const selector = computed(() => {
-  if (mode.value === 'css') return cssSelector.value;
+  if (mode.value === 'css') {
+    return cssStyle.value === 'custom' ? customSelector.value.trim() : cssSelector.value;
+  }
   return null;
 });
+
+// 录制快照的首选 css 定位器（手写模式一键带入参考）
+const snapshotCss = computed(() => {
+  const locators = props.initialLocator ? [] : (props.snapshotContext?.locators || []);
+  const cssItem = (locators || []).find((item) => item?.locatorType === 'css' && item?.locatorValue?.selector);
+  return cssItem?.locatorValue?.selector || '';
+});
+
+function copySnapshotCss() {
+  if (!snapshotCss.value) return;
+  customSelector.value = snapshotCss.value;
+  ElMessage.success('已带入录制快照选择器，可直接修改');
+}
 
 // ---------- 语义解释 ----------
 const explainText = computed(() => {
@@ -317,6 +370,12 @@ const explainText = computed(() => {
 });
 
 function explainCss() {
+  if (cssStyle.value === 'custom') {
+    if (!customSelector.value.trim()) return '输入完整选择器后即可验证与保存；支持 ${var} 运行时变量与 :has-text 文案匹配。';
+    const hasVar = /\$\{[^}]+\}/.test(customSelector.value);
+    const suffix = hasVar ? '选择器中的 ${var} 在执行前按运行时变量替换。' : '建议点「验证」确认命中数后再保存。';
+    return `手写选择器：${suffix}`;
+  }
   const selectorText = cssSelector.value;
   if (!selectorText) return '完成各段输入后自动生成选择器与解释。';
   const parts = [];
@@ -344,6 +403,12 @@ function explainCss() {
 // ---------- 构建定位器对象 ----------
 function buildLocator() {
   if (mode.value === 'css') {
+    if (cssStyle.value === 'custom') {
+      // 手写模式：原样保存完整选择器（含 ${var} 变量由执行端插值，nth 由
+      // 执行端 _resolve_locator_index 消费——手写串里写 >> nth=N 时 Playwright
+      // 原生解析，两链路都成立）
+      return { locatorType: 'css', locatorValue: { selector: customSelector.value.trim() }, enabled: true };
+    }
     const locator = { locatorType: 'css', locatorValue: { selector: cssSelector.value }, enabled: true };
     // nth 附加条件映射为 locatorValue.nth（执行端 _resolve_locator_index 消费）
     if (segment.filterKind === 'nth' && segment.filterNth > 1) {
@@ -375,6 +440,8 @@ watch(
   (opened) => {
     if (!opened) return;
     probeResult.value = null;
+    // AgentSelect 内部经 useAgentOptions 单例加载，展开下拉时按需刷新，
+    // 打开抽屉时强制刷一次保证在线状态新鲜。
     ensureAgentOptions(true);
     if (props.initialLocator) {
       fillFromLocator(props.initialLocator);
@@ -386,6 +453,8 @@ watch(
 
 function resetForm() {
   mode.value = 'css';
+  cssStyle.value = 'segments';
+  customSelector.value = '';
   Object.assign(segment, {
     anchorTag: '',
     anchorClass: '',
@@ -408,8 +477,18 @@ function fillFromLocator(locator) {
   const value = locator?.locatorValue || {};
   if (type === 'css') {
     mode.value = 'css';
-    const parsed = parseAnchorCss(value.selector || '');
+    const rawSelector = String(value.selector || '').trim();
+    // 含变量/多级组合/child combinator 的选择器分段模型拆不回，落手写模式；
+    // 锚点形态（"div.x:has-text("t") input.y"）走分段回填
+    const isAnchorLike = /^[a-zA-Z][^ >]*(:has-text\()/.test(rawSelector) && rawSelector.includes(' ');
+    if (!isAnchorLike || /\$\{/.test(rawSelector) || />/.test(rawSelector) || /\]\s*[\[>:\.\s]/.test(rawSelector)) {
+      cssStyle.value = 'custom';
+      customSelector.value = rawSelector;
+      return;
+    }
+    const parsed = parseAnchorCss(rawSelector);
     if (parsed) {
+      cssStyle.value = 'segments';
       segment.anchorTag = parsed.anchorTag;
       segment.anchorClass = parsed.anchorClass;
       segment.anchorText = parsed.anchorText;
@@ -419,6 +498,9 @@ function fillFromLocator(locator) {
         segment.filterKind = 'nth';
         segment.filterNth = parsed.nth + 1;
       }
+    } else {
+      cssStyle.value = 'custom';
+      customSelector.value = rawSelector;
     }
   } else if (type === 'role') {
     mode.value = 'role';
@@ -654,6 +736,11 @@ function handleFilterKindChange() {
 
 .builder-full {
   width: 100%;
+}
+
+.builder-custom-input :deep(.el-textarea__inner) {
+  font-family: Consolas, Monaco, monospace;
+  font-size: 13px;
 }
 
 .builder-selector {

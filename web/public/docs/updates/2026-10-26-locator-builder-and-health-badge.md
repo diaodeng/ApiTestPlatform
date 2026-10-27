@@ -1,6 +1,6 @@
 # 定位器生成器与健康度徽标（PR-2 前端）
 
-- 日期：2026-10-26
+- 日期：2026-10-26（10-27 追补：Agent 下拉换公共组件 + CSS 手写选择器子模式）
 - 前置：PR-1 服务端探针接口 + Agent locator_probe 命令已合入（`6c064cab`），wiki 设计文档 `wiki/features/web-locator-health-and-builder.md`
 - 影响范围：Web 用例编辑器与门店配置版本编辑器共用的步骤详情弹窗；纯前端改动需重建 dist + 部署新服务端（探针接口）+ 重打包 Agent（locator_probe 命令）
 
@@ -10,8 +10,10 @@
 
 步骤详情弹窗「元素定位」卡片的新入口：头部「生成器新增」、每条定位器行尾「生成器」（编辑既有候选，原位替换）。
 
-- **四种定位方式**（radio 切换，带中文说明）：CSS 选择器（默认，四段拼接）、角色 Role、文本 Text、属性（id/name/data-testid/placeholder）；
+- **四种定位方式**（radio 切换，带中文说明）：CSS 选择器（默认，四段拼接/手写）、角色 Role、文本 Text、属性（id/name/data-testid/placeholder）；
 - **CSS 四段拼接**：锚点容器（tag+class）→ 容器文字（`:has-text`）→ 目标元素（tag+class）→ 附加条件（文本包含 / 取第 N 个映射为 `>> nth=N-1` 与 `locatorValue.nth`）；
+- **CSS 手写选择器**（10-27 追补）：分段模型拼不出的形态（多级子代组合、`ul.x > li.y:has-text("${storeId}")` 这类带运行时变量的下拉项定位）可切「手写选择器」直接输入完整 Playwright CSS，原样保存（`${var}` 由执行端插值链替换）；提供录制快照首选 CSS 一键带入；验证/保存护栏与分段模式一致；编辑既有候选时含变量/子代组合/属性链的选择器自动落手写模式回填，锚点形态仍回分段；
+- **Agent 选择用公共组件**（10-27 修正）：验证区下拉直接复用 `AgentSelect`（`value-type="agentCode"` + `only-online`），在线状态口径与调试/运行一致。此前自写下拉猜错在线字段（`online` vs `status===2`）导致全部显示离线，即"重复造轮子"的实际代价；
 - **实时拼接与中文语义解释**：输入变化即重拼选择器并更新解释文案（"在 class 为 search-form-item 的容器内，该容器包含文字 Store，找 class 为 ant-select-search__field 的 input 元素"）；
 - **Agent 实测验证**：`POST /hrm/web-case/locator-probe`（30s 前端超时），Agent 临时无头浏览器解析选择器返回 count + 前 5 个元素文本/可见性摘要；
 - **保存护栏**：命中 0 → 红条、禁止"保存并设为首选"；命中 >1 → "保存并设为首选"弹确认框（回放取第 1 个）；命中 1 → 直接过；
