@@ -66,6 +66,7 @@ updated: 2026-09-21
 - [定位器健康度标记与CSS定位器生成器设计](features/web-locator-health-and-builder.md)
 - [菜单图标全量迁移 Element Plus（双轨渲染）](features/menu-icon-element-plus.md)
 - [数据查询数据源管理（网关+DB直连）](features/unidata-datasource-management.md)
+- [列表页满高布局约定（分页固定底部/表格内部滚动）](features/list-page-pagination-layout.md)
 
 ## 流程
 

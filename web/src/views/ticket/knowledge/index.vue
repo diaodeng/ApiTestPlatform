@@ -1,5 +1,5 @@
 <template>
-  <div class="app-container">
+  <div class="app-container list-page">
     <el-form :model="queryParams" ref="queryRef" :inline="true" v-show="showSearch">
       <el-form-item label="关键字" prop="keyword">
         <el-input
@@ -34,7 +34,8 @@
       <right-toolbar v-model:showSearch="showSearch" @queryTable="getList" />
     </el-row>
 
-    <el-table v-loading="loading" :data="articleList" row-key="articleId">
+    <div class="list-page__table">
+      <el-table v-loading="loading" :data="articleList" row-key="articleId" height="100%">
       <el-table-column label="文章ID" prop="articleId" width="190" />
       <el-table-column label="标题" prop="title" min-width="260" show-overflow-tooltip />
       <el-table-column label="分类" prop="category" width="140" />
@@ -69,14 +70,17 @@
         </template>
       </el-table-column>
     </el-table>
+    </div>
 
-    <pagination
-      v-show="total > 0"
-      :total="total"
-      v-model:page="queryParams.pageNum"
-      v-model:limit="queryParams.pageSize"
-      @pagination="getList"
-    />
+    <div class="list-page__pager">
+      <pagination
+        v-show="total > 0"
+        :total="total"
+        v-model:page="queryParams.pageNum"
+        v-model:limit="queryParams.pageSize"
+        @pagination="getList"
+      />
+    </div>
 
     <el-dialog :title="title" v-model="open" width="920px" append-to-body>
       <el-form ref="articleRef" :model="form" :rules="rules" label-width="100px">

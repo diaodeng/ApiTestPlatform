@@ -1,5 +1,5 @@
 <template>
-  <div class="app-container ticket-log-pull-record-page">
+  <div class="app-container list-page ticket-log-pull-record-page">
     <el-form ref="queryRef" :model="queryParams" :inline="true" v-show="showSearch" class="mb16">
       <el-form-item label="关联工单" prop="ticketId">
         <el-select
@@ -117,13 +117,15 @@
       <right-toolbar v-model:showSearch="showSearch" @queryTable="getList" />
     </el-row>
 
-    <el-table
-      v-loading="loading"
-      :data="recordList"
-      row-key="id"
-      class="log-pull-record-table"
-      scrollbar-always-on
-    >
+    <div class="list-page__table">
+      <el-table
+        v-loading="loading"
+        :data="recordList"
+        row-key="id"
+        class="log-pull-record-table"
+        scrollbar-always-on
+        height="100%"
+      >
       <el-table-column label="记录ID" prop="id" width="180" show-overflow-tooltip />
       <el-table-column label="环境" width="110" align="center" show-overflow-tooltip>
         <template #default="scope">{{ scope.row.environment || '-' }}</template>
@@ -304,15 +306,18 @@
           </div>
         </template>
       </el-table-column>
-    </el-table>
+      </el-table>
+    </div>
 
-    <pagination
-      v-show="total > 0"
-      :total="total"
-      v-model:page="queryParams.pageNum"
-      v-model:limit="queryParams.pageSize"
-      @pagination="getList"
-    />
+    <div class="list-page__pager">
+      <pagination
+        v-show="total > 0"
+        :total="total"
+        v-model:page="queryParams.pageNum"
+        v-model:limit="queryParams.pageSize"
+        @pagination="getList"
+      />
+    </div>
 
     <el-dialog
       v-model="createOpen"

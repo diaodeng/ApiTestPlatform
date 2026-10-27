@@ -1,5 +1,5 @@
 <template>
-  <div class="app-container ticket-version-page">
+  <div class="app-container list-page ticket-version-page">
     <el-form :model="queryParams" :inline="true" class="mb16">
       <el-form-item label="项目">
         <el-select v-model="queryParams.projectId" clearable filterable placeholder="全部项目" style="width: 220px">
@@ -23,7 +23,8 @@
       </el-form-item>
     </el-form>
 
-    <el-table v-loading="loading" :data="versionList" border row-key="versionId">
+    <div class="list-page__table">
+      <el-table v-loading="loading" :data="versionList" border row-key="versionId" height="100%">
       <el-table-column label="项目" prop="projectName" min-width="150" show-overflow-tooltip />
       <el-table-column label="版本号" prop="versionKey" min-width="140" show-overflow-tooltip />
       <el-table-column label="展示名称" prop="versionName" min-width="160" show-overflow-tooltip />
@@ -41,7 +42,10 @@
         </template>
       </el-table-column>
     </el-table>
-    <pagination v-show="total > 0" :total="total" v-model:page="queryParams.pageNum" v-model:limit="queryParams.pageSize" @pagination="getList" />
+    </div>
+    <div class="list-page__pager">
+      <pagination v-show="total > 0" :total="total" v-model:page="queryParams.pageNum" v-model:limit="queryParams.pageSize" @pagination="getList" />
+    </div>
 
     <el-dialog v-model="versionOpen" :title="versionForm.versionId ? '维护项目版本' : '新增项目版本'" width="680px" append-to-body destroy-on-close>
       <el-form ref="versionFormRef" :model="versionForm" :rules="versionRules" label-width="100px">
