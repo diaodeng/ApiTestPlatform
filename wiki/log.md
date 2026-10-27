@@ -3,10 +3,21 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-10-25
+updated: 2026-10-27
 ---
 
 # 操作日志
+
+## [2026-10-27] FIX | 飞书卡片/任务消息入站正文为原始 JSON 修复（interactive/todo/merge_forward 解析补齐）
+
+- 现象（prod 实锤）：SCTASK000000630733 话题内任务消息、INC00002189233 话题内 AI 分析回帖卡（interactive 卡片）落为评论后正文是一大坨原始 JSON；全量统计 interactive 55 条、todo 5 条、merge_forward 2 条均此形态。消息本身都入库了（未丢），纯解析层缺口。
+- 根因：`TicketMessageSyncService._extract_message_text` 只特殊处理 text/post，其余结构化类型兜底 `json.dumps(content)` 直接把 JSON 当正文；`NON_TEXT_MSG_TYPES` 占位清单不含 interactive/todo/merge_forward。实时（webhook/WS）与对账补录两通道共用该函数，行为一致。
+- 修复：新增 `_parse_todo_text`（解析 summary.content 段落 + due_time 毫秒转截止日期）、`_parse_interactive_text`（顶层 title 或 header.title + elements/i18n_elements/data/extra 段落，text/a/at/markdown 标签取文本骨架）、`_parse_post_rich_segments`（与 post 同构二维段落的公共拼接，todo/卡片共用）；未知结构化类型兜底改 `[未知消息类型: xxx]` 占位不再落 JSON。原始 content JSON 始终存 attachments.media_content 备查。**prod 卡片标题实际在顶层 `title` 字段而非 `header.title`（自家 AI 回帖卡形态），两处都兼容**。
+- 存量修正：临时脚本按 `source_type=feishu_thread` + `attachments.message_type in (interactive,todo,merge_forward)` + content 以 `{` 开头筛选，复用线上同一提取函数重算 content 与 source_content_hash，apply 60 条成功（2 条 merge_forward 本就是纯文本 "Merged and Forwarded Message" 跳过），复验残留 0；幂等可重跑（正文非 JSON 自动跳过）。脚本用完即删。
+- 决策：卡片消息正常展示不过滤机器人消息——55 条 interactive 绝大多数是自家 AI 回帖卡，卡片文本骨架有阅读价值；过滤需实时+对账两通道分别补 sender 判断，影响面大收益低。
+- 验证：pytest `test_ticket_comment_and_attachment_sync.py` 30 passed（新增 8 用例：todo 带截止/无截止/空回退、interactive 带标题/解析失败回退、未知类型占位、bundle 链路）；ruff 清零。
+- 教训：飞书 list 接口对 merge_forward 返回的 content 本身就是纯文本（"Merged and Forwarded Message"），不是所有非 text/post 类型都是 JSON——存量修正的"content 以 { 开头"判据把这类天然可读记录正确排除；结构性缺口修复（新消息类型）应同时在 NON_TEXT_MSG_TYPE_LABELS 登记占位符，解析失败也有可读兜底。
+- 文档：用户说明 `ticket-attachment-comments.md` 三点五缺陷清单追加；更新记录 `updates/2026-10-27-feishu-card-task-message-parse.md`。
 
 ## [2026-10-25] FEAT | 工单评论 web 编辑器升级（M3：Tiptap 行内图文）
 - 范围：M1/M2 交付后启动 M3——web 编辑器替换 el-mention/图片条（App 编辑端维持选图模式），完成三里程碑路线全量交付。
