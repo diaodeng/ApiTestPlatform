@@ -1,5 +1,5 @@
 <template>
-  <div class="app-container ticket-page">
+  <div class="app-container list-page ticket-page">
     <template v-if="!standaloneDetailMode">
       <el-form :model="queryParams" ref="queryRef" :inline="true" v-show="showSearch">
         <el-form-item label="关键字" prop="keyword">
@@ -431,11 +431,13 @@
         <right-toolbar v-model:showSearch="showSearch" @queryTable="getList" />
       </el-row>
 
+      <div class="list-page__table">
       <el-table
         v-loading="loading"
         border
         :data="ticketList"
         row-key="ticketId"
+        height="100%"
         :default-sort="{
           prop: queryParams.sortField,
           order: toElementSortOrder(queryParams.sortOrder),
@@ -895,6 +897,7 @@
           </template>
         </el-table-column>
       </el-table>
+      </div>
 
       <TicketColumnConfigDialog v-model="columnConfigOpen" />
 
@@ -1162,13 +1165,15 @@
         </el-tabs>
       </el-dialog>
 
-      <pagination
-        v-show="total > 0"
-        :total="total"
-        v-model:page="queryParams.pageNum"
-        v-model:limit="queryParams.pageSize"
-        @pagination="getList"
-      />
+      <div class="list-page__pager">
+        <pagination
+          v-show="total > 0"
+          :total="total"
+          v-model:page="queryParams.pageNum"
+          v-model:limit="queryParams.pageSize"
+          @pagination="getList"
+        />
+      </div>
     </template>
 
     <el-dialog :title="title" v-model="open" width="980px" append-to-body @closed="reset">

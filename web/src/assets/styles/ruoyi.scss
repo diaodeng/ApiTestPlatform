@@ -109,6 +109,37 @@
     padding: 10px 20px !important;
 }
 
+/**
+ * 列表页满高布局（表格区内部滚动 + 分页固定底部）
+ * 用法：页面根节点加 .list-page，主表格包一层 .list-page__table，分页包一层 .list-page__pager。
+ * 效果：表头固定、数据区自带滚动条（滚动条出现在表格内，而不是整页滚动），
+ *      分页永远贴在页面底部，不会因为数据只有一行就上移、数据多就下沉。
+ */
+.list-page {
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.list-page .list-page__table {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.list-page .list-page__pager {
+    flex: 0 0 auto;
+}
+
+/* 覆盖全局分页容器的固定高度与上外边距，避免挤压表格区 */
+.list-page .pagination-container {
+    margin: 4px 0 6px;
+    padding: 4px 0 !important;
+    height: auto;
+}
+
 .el-dialog .pagination-container {
     position: static !important;
 }

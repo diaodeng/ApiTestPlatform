@@ -1,5 +1,5 @@
 <template>
-  <div class="app-container ticket-ai-repo-mapping-page">
+  <div class="app-container list-page ticket-ai-repo-mapping-page">
     <el-form ref="queryRef" :model="queryParams" :inline="true" label-width="90px" class="mb16">
       <el-form-item label="项目" prop="projectId">
         <el-select v-model="queryParams.projectId" placeholder="请选择项目" clearable filterable style="width: 220px" @change="handleQueryProjectChange">
@@ -26,7 +26,8 @@
       </el-form-item>
     </el-form>
 
-    <el-table v-loading="loading" :data="mappingList" row-key="mappingId">
+    <div class="list-page__table">
+      <el-table v-loading="loading" :data="mappingList" row-key="mappingId" height="100%">
       <el-table-column label="项目" prop="projectName" min-width="180" show-overflow-tooltip />
       <el-table-column label="版本号" prop="versionKey" width="150" show-overflow-tooltip />
       <el-table-column label="仓库地址" prop="repoUrl" min-width="240" show-overflow-tooltip />
@@ -55,14 +56,17 @@
         </template>
       </el-table-column>
     </el-table>
+    </div>
 
-    <pagination
-      v-show="total > 0"
-      :total="total"
-      v-model:page="queryParams.pageNum"
-      v-model:limit="queryParams.pageSize"
-      @pagination="getList"
-    />
+    <div class="list-page__pager">
+      <pagination
+        v-show="total > 0"
+        :total="total"
+        v-model:page="queryParams.pageNum"
+        v-model:limit="queryParams.pageSize"
+        @pagination="getList"
+      />
+    </div>
 
     <el-dialog
       v-model="open"
