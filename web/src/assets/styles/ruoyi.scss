@@ -116,7 +116,9 @@
  *      分页永远贴在页面底部，不会因为数据只有一行就上移、数据多就下沉。
  */
 .list-page {
-    height: 100%;
+    /* 用视口高度固定页面高度：百分比高度在 app-main(overflow:auto + contain:size) 下不可靠，
+       会退化为内容高度，导致整页滚动条。120px = 顶部导航+标签栏+容器上下内边距的实测余量。 */
+    height: calc(100vh - 120px);
     min-height: 0;
     display: flex;
     flex-direction: column;

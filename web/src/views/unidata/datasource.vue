@@ -1,5 +1,5 @@
 <template>
-  <div class="app-container">
+  <div class="app-container list-page">
     <el-card shadow="never" class="toolbar-card">
       <div class="toolbar">
         <el-input
@@ -182,8 +182,8 @@ loadPage()
 </script>
 
 <style scoped>
-/* 满高布局：工具栏固定 + 表格区内部滚动 + 分页固定在底部（不随数据量上下浮动） */
-.app-container { height: 100%; min-height: 0; overflow: hidden; }
+/* 满高布局：工具栏固定 + 表格区内部滚动 + 分页固定在底部（不随数据量上下浮动）
+   页面高度统一由全局 .list-page（calc(100vh - 120px)）提供，这里不再覆盖根高度 */
 .toolbar-card { flex: 0 0 auto; }
 .toolbar-card :deep(.el-card__body) { padding: 14px 16px; }
 .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
