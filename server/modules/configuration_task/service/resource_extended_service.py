@@ -375,15 +375,17 @@ class ResourceExtendedService:
 
     @classmethod
     async def _read_agent_resource(cls, row: ResourceObject, operator: str) -> bytes:
-        """通过 Agent 受控 file_read 读取正文，并携带登记摘要进行二次校验。"""
-        parts = (row.object_key or "").split("/")
-        if len(parts) != 2 or parts[0] != "resources" or not parts[1]:
-            raise ResourceDownloadError("OBJECT_KEY_INVALID", "Agent 资源定位键不合法")
+        """通过 Agent 受控 file_read 读取正文，并携带登记摘要进行二次校验。
+
+        Agent manifest 落盘定位键固定为 resources/{resourceId}（agent_resource_storage
+        只接受该两段形态），登记时 objectKey 仅作幂等身份使用，读取与删除一律按行
+        主键下发资源 ID，避免登记端自定义 key 形态导致链路断裂。
+        """
         command_result = await AgentFileTransferService.send_command_async(
             row.agent_code,
             "file_read",
             {
-                "resource_id": parts[1],
+                "resource_id": str(row.resource_id),
                 "expected_size": row.file_size,
                 "expected_sha256": row.sha256,
             },
@@ -418,14 +420,11 @@ class ResourceExtendedService:
             except SftpProviderError as exc:
                 return exc.args[0] if exc.args else "SFTP 删除失败"
             return ""
-        # agent_local：通过 Agent file_delete 命令清理受控文件。
-        parts = (row.object_key or "").split("/")
-        if len(parts) != 2 or parts[0] != "resources" or not parts[1]:
-            return "Agent 资源定位键不合法"
+        # agent_local：通过 Agent file_delete 命令清理受控文件（幂等：资源不存在视为已删除）。
         command_result = await AgentFileTransferService.send_command_async(
             row.agent_code,
             "file_delete",
-            {"resource_id": parts[1]},
+            {"resource_id": str(row.resource_id)},
             timeout_seconds=30,
         )
         if not command_result.success:
