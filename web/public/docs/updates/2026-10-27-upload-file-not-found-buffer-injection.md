@@ -48,3 +48,13 @@ storage/upload_history/{运行ID}/step-{步骤序号}/{序号}_{注入文件名}
 - Agent：重打包 client_new 并分发（`upload_history` 目录首次运行自动创建）；
 - 前端：重建 dist 部署后才看得到步骤结果里的上传摘要展开行；
 - 服务端：零改动。
+
+## 追加修复（同日）：manifest 资源插值扩展名误判
+
+用户把文件第一列改为 `${storeId}` 变量并勾上「内容插值」后报错：「文件 2065489922399232 不支持内容插值，仅支持 .csv、.xlsx」——文件实际是 xlsx。
+
+根因：Agent 受控目录里资源落盘文件名就是**资源 ID 本身**（`storage/resources/2065489922399232`，无扩展名），真实文件名（cash_reason_HNB.xlsx）在 manifest 的 `original_file_name` 里；插值扩展名校验与渲染类型判断用的却是受控路径 `path.suffix`——空串不在支持集合里，合法 xlsx 被误拒。此前没暴露是因为 10-25 功能验证时用的是"Agent 目录文件"模式（落盘名天然带扩展名）。
+
+修复：插值扩展名校验与渲染类型判断统一改用**注入文件名**（`original_file_name`，即临时副本的命名），无原始名时才回退受控路径名。涉及 `web_test_service.py`（校验段 + `_stage_upload_files`）与 `upload_content_renderer.py`（`render_upload_file_content` 新增 `type_name` 参数）。新增回归用例 2 个（资源 ID 落盘名 + 不支持类型仍拦截）。
+
+仅 Agent 端改动，需重打包部署。

@@ -67,3 +67,16 @@ storage/upload_history/{run_id}/step-{step_index}/{order:02d}_{注入文件名}
 1. **录制多余 click 步骤**：录制把隐藏 file input 生成了 click 步骤，`_resolve_locator` 唯一命中分支（rawCount==1）不查可见性 → click 等可见重试卡满步超时（187s 手动取消）。修复=编辑器禁用该步骤；upload_file 的 set_input_files 本就不需要先点击。代码级防御（唯一命中加 is_visible 短检查）未做，`_all_candidates_invisible` 全隐藏防御（5d6c0652）只覆盖索引兜底路径的口径未变。
 2. **步骤 13 断言配置错误**：`text_contains 跳至頁` 挂了分页跳页输入框的录制 css（长链 nth-of-type），断言先定位该元素再读 innerText——元素定位不到卡 60s，且该元素文本本就不含「跳至頁」（那是旁边的 label）。应改整页文本断言（page_contains）。
 3. **凭证无 seed 无回写**：`version.credential_binding_id=''` 且阶段 `system_key=''`（阶段未选目标系统）→ run_params.credentialBindingId='' → 既不下发登录态 seed（每次裸启浏览器要手动登录），结束后 `_writeback_credential_after_finish` 首行判空直接跳过（**回写不看运行成败，只看开关+绑定**）。任务级凭证映射（rta→绑定8）配了但无人引用。修复=阶段切分选目标系统 rta 或版本抽屉设默认绑定 8；回写还要求绑定 business_type∈{web_case,config_task}+writeback_enabled=1。
+
+## 追加（同日晚）：manifest 资源插值扩展名误判
+
+- 现象：资源绑定模式 + 插值开关，报「文件 2065489922399232 不支持内容插值」（文件实际是 xlsx）。
+- 根因：Agent 落盘资源文件名 = 资源 ID（无扩展名），`path.suffix` 为空；真实扩展名在 manifest `original_file_name`。10-25 验证时用的 agentPath 模式（真实文件名）未暴露。
+- 修复：`_execute_action` 校验段、`_stage_upload_files`、`render_upload_file_content`（新增 `type_name` 参数）统一按注入文件名判断类型，回退受控路径名。回归 2 用例（资源 ID 名 + 拦截仍生效）。
+- 教训：**受控落盘名（resourceId）与注入名（originalFileName）是两套命名**，所有按文件名/扩展名的判断必须用注入名口径。
+
+## 「暂不指定」模式为何不给插值开关（设计说明，维持现状）
+
+- 「暂不指定」= 步骤不落资源引用，运行时靠输入绑定（fileKey→资源ID）注入，**编辑器此刻无法知道将来绑定的是什么类型文件**；
+- 开关显示条件 `agentCode && sourceMode !== 'none'`：有明确文件来源才显示；
+- 实际可用性不受影响：勾选与否是步骤参数（`interpolateContent`），运行时 Agent 对输入绑定注入的资源同样执行插值；只是 UI 上必须先选一种文件来源才出现开关。若用户只想用输入绑定，选「资源绑定」后不点具体资源保持占位即可（保存空 resourceIds 仍走输入绑定兜底）。

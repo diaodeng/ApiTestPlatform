@@ -44,19 +44,30 @@ def _interpolate_text(text: str, variables: dict[str, Any]) -> str:
     return _INTERP_PATTERN.sub(_replace, text)
 
 
-def render_upload_file_content(source: Path, target: Path, variables: dict[str, Any]) -> Path:
+def render_upload_file_content(
+    source: Path,
+    target: Path,
+    variables: dict[str, Any],
+    *,
+    type_name: str | None = None,
+) -> Path:
     """把受控文件按占位符插值渲染到 target 路径，返回渲染后的路径。
 
     :param source: 受控原件路径（只读，绝不修改）。
     :param target: 临时副本输出路径（应已位于 qtr-upload- 临时目录内）。
     :param variables: 运行时变量字典（任务/版本/运行级合并结果）。
+    :param type_name: 插值类型判断用的文件名。manifest 落盘文件名是资源 ID
+        （无扩展名），真实扩展名在 original_file_name 上；调用方传注入文件名
+        时按它判断类型，未传则回退 source.name。
     :raises UploadContentRenderError: 扩展名不支持或渲染失败时抛出，
         消息只含文件名不含本地绝对路径。
     """
-    suffix = source.suffix.lower()
+    # 类型判断基准：优先注入文件名（含真实扩展名），回退受控路径名
+    type_source_name = str(type_name or "").strip() or source.name
+    suffix = Path(type_source_name).suffix.lower()
     if suffix not in SUPPORTED_UPLOAD_INTERP_SUFFIXES:
         raise UploadContentRenderError(
-            f"文件 {source.name} 不支持内容插值，仅支持 {'、'.join(sorted(SUPPORTED_UPLOAD_INTERP_SUFFIXES))}"
+            f"文件 {type_source_name} 不支持内容插值，仅支持 {'、'.join(sorted(SUPPORTED_UPLOAD_INTERP_SUFFIXES))}"
         )
     try:
         if suffix == ".xlsx":
@@ -67,8 +78,8 @@ def render_upload_file_content(source: Path, target: Path, variables: dict[str, 
         raise
     except Exception as error:
         # 渲染失败统一收敛为上传解析错误，避免把内部异常细节暴露到运行记录
-        logger.error(f"上传文件内容插值失败: file={source.name}, error={error}")
-        raise UploadContentRenderError(f"文件 {source.name} 内容插值失败，请检查文件格式与占位符") from None
+        logger.error(f"上传文件内容插值失败: file={type_source_name}, error={error}")
+        raise UploadContentRenderError(f"文件 {type_source_name} 内容插值失败，请检查文件格式与占位符") from None
     return target
 
 

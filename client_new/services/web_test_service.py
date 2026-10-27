@@ -2109,7 +2109,11 @@ def _stage_upload_files(
             staging_dir = Path(tempfile.mkdtemp(prefix="qtr-upload-"))
         target = staging_dir / (name or path.name)
         if interpolate:
-            render_upload_file_content(path, target, dict(variables or {}))
+            # 类型判断用注入文件名：manifest 落盘名是资源 ID（无扩展名），
+            # 真实扩展名在 original_file_name 上，按受控路径判断会误判
+            render_upload_file_content(
+                path, target, dict(variables or {}), type_name=name or path.name
+            )
         else:
             shutil.copyfile(path, target)
         staged.append(target)
@@ -5807,10 +5811,15 @@ class WebTestService:
             # 变量与步骤参数插值同源（任务/版本/运行级合并）；受控原件不变。
             interpolate = _as_bool(params.get("interpolateContent"), False)
             if interpolate:
-                for path in upload_paths:
-                    if path.suffix.lower() not in SUPPORTED_UPLOAD_INTERP_SUFFIXES:
+                for path, upload_name in upload_entries:
+                    # 扩展名按"注入文件名"判断：manifest 落盘文件名是资源 ID
+                    # （如 storage/resources/2065489922399232，无扩展名），
+                    # 真实扩展名在 original_file_name 上；按受控路径判断会把
+                    # 合法 xlsx 误判为不支持插值。没有原始名时才回退受控路径名。
+                    interp_name = str(upload_name or "").strip() or path.name
+                    if Path(interp_name).suffix.lower() not in SUPPORTED_UPLOAD_INTERP_SUFFIXES:
                         raise UploadContentRenderError(
-                            f"文件 {path.name} 不支持内容插值，仅支持 "
+                            f"文件 {interp_name} 不支持内容插值，仅支持 "
                             f"{'、'.join(sorted(SUPPORTED_UPLOAD_INTERP_SUFFIXES))}；"
                             "如无需替换内容请关闭「内容插值」开关"
                         )

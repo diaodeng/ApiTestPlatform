@@ -183,6 +183,85 @@ def test_execute_action_upload_file_interpolated_history(tmp_path: Path, monkeyp
     ]
 
 
+def test_execute_action_upload_file_interpolate_manifest_resource_id_name(
+    tmp_path: Path, monkeypatch
+):
+    """manifest 资源 ID 落盘名（无扩展名）+ original_file_name=xlsx 不再误判。
+
+    回归：此前插值扩展名校验用受控路径 suffix（资源 ID 落盘名无扩展名），
+    合法 xlsx 被报「不支持内容插值」；现按注入文件名（original_file_name）判断。
+    """
+    from services import web_test_service as svc
+
+    # 模拟 manifest 落盘形态：文件名就是资源 ID，无扩展名
+    source = tmp_path / "2065489922399232"
+    source.write_text("store,code\n${storeId},100\n", encoding="utf-8")
+    page, locator = _make_page_with_input()
+
+    monkeypatch.setattr(
+        svc,
+        "_resolve_upload_file_entries",
+        lambda params, options: [(source, "cash_reason_HNB.csv")],
+    )
+    monkeypatch.setattr(
+        svc,
+        "ResourceManifestStore",
+        lambda root=None: ResourceManifestStore(tmp_path),
+    )
+
+    result = _run_execute_upload_action(
+        svc,
+        page,
+        locator,
+        params={"interpolateContent": True},
+        runtime_options={"variables": {"storeId": "S002"}},
+        step={"stepIndex": 12},
+        run_id=2,
+    )
+
+    # 未抛"不支持内容插值"，且按 csv 渲染成功
+    payload = locator.set_input_files.call_args.args[0]
+    assert payload[0]["name"] == "cash_reason_HNB.csv"
+    assert payload[0]["buffer"].decode("utf-8-sig").splitlines() == [
+        "store,code",
+        "S002,100",
+    ]
+    assert result["uploadFiles"][0]["interpolated"] is True
+
+
+def test_execute_action_upload_file_interpolate_rejects_unsupported_type(
+    tmp_path: Path, monkeypatch
+):
+    """注入文件名扩展名不支持时仍报错（防护不因基准切换而失效）。"""
+    from services import web_test_service as svc
+    from services.upload_content_renderer import UploadContentRenderError
+
+    source = tmp_path / "2065489922399233"
+    source.write_bytes(b"binary")
+    page, locator = _make_page_with_input()
+
+    monkeypatch.setattr(
+        svc,
+        "_resolve_upload_file_entries",
+        lambda params, options: [(source, "case.pdf")],
+    )
+    monkeypatch.setattr(
+        svc,
+        "ResourceManifestStore",
+        lambda root=None: ResourceManifestStore(tmp_path),
+    )
+
+    with pytest.raises(UploadContentRenderError, match="不支持内容插值"):
+        _run_execute_upload_action(
+            svc,
+            page,
+            locator,
+            params={"interpolateContent": True},
+            step={"stepIndex": 1},
+            run_id=3,
+        )
+
+
 def test_persist_upload_history_survives_single_file_failure(
     tmp_path: Path, monkeypatch
 ):
