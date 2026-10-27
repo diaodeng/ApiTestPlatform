@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import mimetypes
 import re
 import shutil
 import tempfile
@@ -2122,6 +2123,65 @@ def _cleanup_upload_staging(staged: list[Path]) -> None:
             shutil.rmtree(directory, ignore_errors=True)
         except OSError as error:
             logger.warning(f"清理上传临时副本失败（忽略）: {directory}, error={error}")
+
+
+def _guess_upload_mime_type(file_name: str) -> str:
+    """按文件名推断 MIME 类型；推断不出时回退通用二进制流类型。"""
+    guessed = mimetypes.guess_type(file_name)[0]
+    return guessed or "application/octet-stream"
+
+
+def _persist_upload_history(
+    staged_paths: list[tuple[Path, str | None]],
+    *,
+    run_id: int,
+    step_index: int,
+    interpolate: bool,
+) -> list[dict[str, Any]]:
+    """把本次实际注入页面的上传文件留存到 storage/upload_history/，供事后核对。
+
+    留存动机：buffer 注入后磁盘临时副本即刻清理，且页面网络层读盘失败
+    （net::ERR_FILE_NOT_FOUND）在步骤结果里不可见，需要一份"实际传了什么"
+    的持久凭证。插值场景留存的是渲染后文件，直接打开即可核对变量替换结果。
+
+    目录形态：upload_history/{run_id}/step-{step_index}/{序号}_{注入文件名}；
+    同时返回每个文件的摘要（名称/大小/SHA-256/是否插值）写入步骤结果，
+    运行记录前端无需读 Agent 磁盘即可核对内容指纹。留存失败只记日志，
+    不阻断上传主流程。
+    """
+    summaries: list[dict[str, Any]] = []
+    if not staged_paths:
+        return summaries
+    store = ResourceManifestStore(None)
+    history_dir = store.storage_root / "upload_history" / str(run_id) / f"step-{step_index}"
+    try:
+        history_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        logger.warning(f"创建上传文件留存目录失败（跳过留存）: error={error}")
+        return summaries
+    for order, (path, upload_name) in enumerate(staged_paths, start=1):
+        name = str(upload_name or "").strip() or path.name
+        try:
+            content = path.read_bytes()
+            target = history_dir / f"{order:02d}_{name}"
+            # 序号前缀避免同一步骤内同名文件互相覆盖；写失败不影响下一个文件
+            target.write_bytes(content)
+            summaries.append(
+                {
+                    "fileName": name,
+                    "fileSize": len(content),
+                    "sha256": hashlib.sha256(content).hexdigest(),
+                    "interpolated": interpolate,
+                    "historyPath": f"upload_history/{run_id}/step-{step_index}/{target.name}",
+                }
+            )
+            logger.info(
+                f"上传文件已留存: run_id={run_id}, step={step_index}, file={target.name}, "
+                f"size={len(content)}, interpolated={interpolate}"
+            )
+        except OSError as error:
+            logger.warning(f"上传文件留存失败（忽略单文件）: file={name}, error={error}")
+    return summaries
 
 
 def _resolve_upload_file_paths(
@@ -4916,6 +4976,10 @@ class WebTestService:
                     )
                     if action_result.get(key) is not None
                 }
+            if isinstance(action_result, dict) and action_type == "upload_file":
+                # 上传文件留存摘要（名称/大小/SHA-256/是否插值/留存相对路径），
+                # 供运行记录核对"实际注入了什么文件"与插值替换结果。
+                result_payload["uploadFiles"] = action_result.get("uploadFiles") or []
             return result_payload
         except Exception as exc:
             logger.exception(exc)
@@ -5756,13 +5820,40 @@ class WebTestService:
                 variables=_resolve_runtime_variables(_as_dict(runtime_options)),
             )
             try:
-                await locator.set_input_files(
-                    [str(path) for path in staged_paths],
-                    timeout=timeout_ms,
+                # buffer 形态注入：Chromium 直接内嵌文件字节，与磁盘临时副本的
+                # 生命周期彻底解耦。此前按路径注入后 finally 毫秒级清理副本，
+                # 而页面 fileUpload 请求构建请求体时才真正读盘，读到的文件已被
+                # 删除 → net::ERR_FILE_NOT_FOUND（步骤 passed 但实际没传上去）。
+                # _stage_upload_files 对"无需复制"的条目直接返回受控原件路径，
+                # 此时同样读成 buffer，保证任意来源都不依赖注入后的磁盘状态。
+                files_payload = []
+                for staged_path, staged_name in zip(
+                    staged_paths,
+                    [name for _path, name in upload_entries],
+                ):
+                    file_name = str(staged_name or "").strip() or staged_path.name
+                    files_payload.append(
+                        {
+                            "name": file_name,
+                            "mimeType": _guess_upload_mime_type(file_name),
+                            "buffer": staged_path.read_bytes(),
+                        }
+                    )
+                await locator.set_input_files(files_payload, timeout=timeout_ms)
+                # 留存实际注入的文件（含插值渲染结果）供事后核对，失败不阻断。
+                upload_history = _persist_upload_history(
+                    list(zip(staged_paths, [name for _path, name in upload_entries])),
+                    run_id=run_id,
+                    step_index=max(_as_int((step or {}).get("stepIndex"), 0), 0),
+                    interpolate=interpolate,
                 )
+                # 摘要随步骤结果上报：运行记录里可直接核对每个文件的
+                # SHA-256 与是否经过插值；buffer 注入下磁盘副本已无必要。
+                if upload_history:
+                    return {"uploadFiles": upload_history}
+                return None
             finally:
                 _cleanup_upload_staging(staged_paths)
-            return
         if action_type in {"sleep", "wait"}:
             wait_ms = _as_int(
                 params.get("waitMs")

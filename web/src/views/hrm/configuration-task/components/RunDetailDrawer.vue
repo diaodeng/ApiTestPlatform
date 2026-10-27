@@ -80,7 +80,23 @@
                         </el-table>
                     </el-tab-pane>
                     <el-tab-pane label="步骤结果">
-                        <el-table :data="stepResults" border size="small">
+                        <!-- 上传文件步骤：展开行展示实际注入的文件摘要（留存于执行 Agent，SHA-256 供核对插值结果） -->
+                        <el-table :data="stepResults" border size="small" row-key="stepIndex">
+                            <el-table-column type="expand">
+                                <template #default="{ row }">
+                                    <div v-if="(row.uploadFiles || []).length" class="upload-files-expand">
+                                        <div v-for="file in row.uploadFiles" :key="file.historyPath" class="upload-file-item">
+                                            <span class="upload-file-name">{{ file.fileName }}</span>
+                                            <el-tag size="small" :type="file.interpolated ? 'warning' : 'info'">
+                                                {{ file.interpolated ? '已插值' : '原始内容' }}
+                                            </el-tag>
+                                            <span class="upload-file-meta">{{ formatFileSize(file.fileSize) }} · SHA-256 {{ String(file.sha256 || '').slice(0, 8) }}…</span>
+                                        </div>
+                                        <div class="upload-file-tip">文件本体留存于执行 Agent 的 storage/upload_history/ 目录（按运行ID/步骤序号归档），可直接打开核对变量替换结果。</div>
+                                    </div>
+                                    <span v-else class="upload-file-none">本步骤无上传文件留存</span>
+                                </template>
+                            </el-table-column>
                             <el-table-column label="序号" prop="stepIndex" width="60" />
                             <el-table-column label="步骤" prop="stepName" min-width="140" />
                             <el-table-column label="状态" prop="status" width="90" />
@@ -255,6 +271,15 @@ const stepResults = computed(() => {
     return Array.isArray(steps) ? steps : [];
 });
 
+// 上传文件大小格式化（摘要里存的是字节数）
+function formatFileSize(size) {
+    const bytes = Number(size);
+    if (!Number.isFinite(bytes) || bytes < 0) return "-";
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
+}
+
 watch(
     () => [props.modelValue, props.taskRunId],
     async ([opened]) => {
@@ -390,5 +415,31 @@ function stageStatusType(status) {
 }
 .mt8 {
     margin-top: 8px;
+}
+.upload-files-expand {
+    padding: 4px 12px;
+}
+.upload-file-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 0;
+}
+.upload-file-name {
+    font-weight: 600;
+}
+.upload-file-meta {
+    color: #909399;
+    font-size: 12px;
+}
+.upload-file-tip {
+    margin-top: 6px;
+    color: #909399;
+    font-size: 12px;
+}
+.upload-file-none {
+    color: #c0c4cc;
+    font-size: 12px;
+    padding-left: 12px;
 }
 </style>
