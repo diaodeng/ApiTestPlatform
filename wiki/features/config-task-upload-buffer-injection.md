@@ -80,3 +80,10 @@ storage/upload_history/{run_id}/step-{step_index}/{order:02d}_{注入文件名}
 - 「暂不指定」= 步骤不落资源引用，运行时靠输入绑定（fileKey→资源ID）注入，**编辑器此刻无法知道将来绑定的是什么类型文件**；
 - 开关显示条件 `agentCode && sourceMode !== 'none'`：有明确文件来源才显示；
 - 实际可用性不受影响：勾选与否是步骤参数（`interpolateContent`），运行时 Agent 对输入绑定注入的资源同样执行插值；只是 UI 上必须先选一种文件来源才出现开关。若用户只想用输入绑定，选「资源绑定」后不点具体资源保持占位即可（保存空 resourceIds 仍走输入绑定兜底）。
+
+## 追加（同日夜）：openpyxl 按扩展名拒开资源 ID 落盘文件
+
+- 扩展名判断修复后，插值仍失败：`openpyxl does not support file format`。openpyxl 的 `load_workbook` **按文件扩展名做入口校验**（`inspect_format` 检查后缀，不看内容字节），资源 ID 落盘名无后缀直接拒绝；文件内容本身合法（ZIP 完好、可替换）。
+- 修复：`_render_xlsx` / `collect_placeholders` 打开前复制为带 `.xlsx` 后缀的临时输入文件（内容零改动），`TemporaryDirectory` 自动回收。csv 分支不受影响（纯文本读取无后缀校验）。
+- 实测：prod 真实资源 2065489922399232 渲染成功，10 个 `${storeId}` 全部替换为 S396。
+- 口径总结：**资源绑定链路上，文件名有两个口径（受控落盘名=资源ID / 注入名=originalFileName）+ openpyxl 有入口后缀校验**——凡按文件名/扩展名处理的逻辑必须用注入名，凡 openpyxl 入口必须经带后缀路径。

@@ -58,3 +58,11 @@ storage/upload_history/{运行ID}/step-{步骤序号}/{序号}_{注入文件名}
 修复：插值扩展名校验与渲染类型判断统一改用**注入文件名**（`original_file_name`，即临时副本的命名），无原始名时才回退受控路径名。涉及 `web_test_service.py`（校验段 + `_stage_upload_files`）与 `upload_content_renderer.py`（`render_upload_file_content` 新增 `type_name` 参数）。新增回归用例 2 个（资源 ID 落盘名 + 不支持类型仍拦截）。
 
 仅 Agent 端改动，需重打包部署。
+
+## 追加修复（同日二）：openpyxl 拒开无扩展名资源文件
+
+扩展名判断修复后（报错变为真实文件名 cash_reason_HNB.xlsx），插值仍失败，Agent 日志实锤 `openpyxl does not support file format`——**openpyxl 按文件扩展名做入口校验（不看内容）**，直接 `load_workbook(资源ID落盘文件)` 被拒，而文件内容本身完全合法（ZIP 结构完好、可逐单元格替换）。
+
+修复：`_render_xlsx` 与 `collect_placeholders` 在打开前把受控文件复制为带 `.xlsx` 扩展名的临时输入文件（内容零改动），再交给 openpyxl。已用 prod 真实资源文件（2065489922399232）实测渲染成功：10 个 `${storeId}` 单元格全部替换为 S396。
+
+至此「资源绑定 + 内容插值」链路两连坑全修：①扩展名判断口径（用注入文件名）②openpyxl 入口校验（经带扩展名副本打开）。均仅 Agent 端改动，需重打包。

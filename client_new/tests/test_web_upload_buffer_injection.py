@@ -284,3 +284,62 @@ def test_persist_upload_history_survives_single_file_failure(
     assert len(summaries) == 1
     assert summaries[0]["fileName"] == "ok.txt"
     assert (tmp_path / "storage" / "upload_history" / "9" / "step-2" / "01_ok.txt").exists()
+
+
+def test_execute_action_upload_file_interpolate_xlsx_manifest_resource_id_name(
+    tmp_path: Path, monkeypatch
+):
+    """xlsx 渲染：manifest 资源 ID 落盘名（无扩展名）不再被 openpyxl 拒开。
+
+    回归：openpyxl 按扩展名做入口校验（不看内容），直接 load_workbook
+    无扩展名的落盘文件报「openpyxl does not support file format」；
+    现渲染前经带 .xlsx 扩展名的临时副本打开。
+    """
+    from openpyxl import Workbook
+
+    from services import web_test_service as svc
+
+    # 构造真实 xlsx 内容，落盘为资源 ID 名（无扩展名）
+    source = tmp_path / "2065489922399232"
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["門店編碼", "原因編碼"])
+    ws.append(["${storeId}", "101"])
+    ws.append(["${storeId}", "100"])
+    wb.save(source)
+    page, locator = _make_page_with_input()
+
+    monkeypatch.setattr(
+        svc,
+        "_resolve_upload_file_entries",
+        lambda params, options: [(source, "cash_reason_HNB.xlsx")],
+    )
+    monkeypatch.setattr(
+        svc,
+        "ResourceManifestStore",
+        lambda root=None: ResourceManifestStore(tmp_path),
+    )
+
+    result = _run_execute_upload_action(
+        svc,
+        page,
+        locator,
+        params={"interpolateContent": True},
+        runtime_options={"variables": {"storeId": "S396"}},
+        step={"stepIndex": 12},
+        run_id=4,
+    )
+
+    payload = locator.set_input_files.call_args.args[0]
+    assert payload[0]["name"] == "cash_reason_HNB.xlsx"
+    # 渲染产物是合法 xlsx 且第一列已替换
+    from io import BytesIO
+
+    wb_out = Workbook()  # noqa: F841 占位避免误读
+    from openpyxl import load_workbook
+
+    rendered = load_workbook(BytesIO(payload[0]["buffer"]))
+    rows = list(rendered.active.iter_rows(values_only=True))
+    assert rows[1][0] == "S396"
+    assert rows[2][0] == "S396"
+    assert result["uploadFiles"][0]["interpolated"] is True
