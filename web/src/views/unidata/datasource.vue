@@ -18,8 +18,9 @@
       </div>
     </el-card>
 
-    <el-card shadow="never">
-      <el-table v-loading="loading" :data="rows" stripe>
+    <el-card shadow="never" class="table-card">
+      <div class="table-wrap">
+        <el-table v-loading="loading" :data="rows" stripe height="100%">
         <el-table-column label="编码" prop="sourceCode" min-width="110" show-overflow-tooltip />
         <el-table-column label="名称" prop="sourceName" min-width="130" show-overflow-tooltip />
         <el-table-column label="类型" width="150">
@@ -64,13 +65,17 @@
           </template>
         </el-table-column>
       </el-table>
-      <pagination
-        v-show="total > 0"
-        v-model:page="query.pageNo"
-        v-model:limit="query.pageSize"
-        :total="total"
-        @pagination="loadPage()"
-      />
+      </div>
+      <!-- 分页固定在卡片底部：表格区域内部滚动，数据多少都不会让分页上下浮动 -->
+      <div class="pager-bar">
+        <pagination
+          v-show="total > 0"
+          v-model:page="query.pageNo"
+          v-model:limit="query.pageSize"
+          :total="total"
+          @pagination="loadPage()"
+        />
+      </div>
     </el-card>
 
     <DataSourceFormDialog ref="formDialogRef" @saved="loadPage()" />
@@ -177,8 +182,18 @@ loadPage()
 </script>
 
 <style scoped>
+/* 满高布局：工具栏固定 + 表格区内部滚动 + 分页固定在底部（不随数据量上下浮动） */
+.app-container { height: 100%; min-height: 0; overflow: hidden; }
+.toolbar-card { flex: 0 0 auto; }
 .toolbar-card :deep(.el-card__body) { padding: 14px 16px; }
 .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .add-btn { margin-left: 12px; }
 .toolbar-hint { color: var(--el-text-color-placeholder); font-size: 12px; margin-left: auto; }
+
+.table-card { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.table-card :deep(.el-card__body) { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding: 12px 16px 0; }
+.table-wrap { flex: 1 1 auto; min-height: 0; overflow: hidden; }
+/* 覆盖全局 .pagination-container 的固定高度与上外边距，避免压缩表格区 */
+.pager-bar { flex: 0 0 auto; }
+.pager-bar :deep(.pagination-container) { margin: 4px 0 6px; padding: 4px 0 !important; height: auto; }
 </style>

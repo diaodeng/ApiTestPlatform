@@ -59,7 +59,8 @@
             <el-option
               v-for="item in bindingOptions"
               :key="item.bindingId"
-              :label="item.credentialName ? `${item.bindingName}（${item.credentialName}）` : item.bindingName"
+              :label="bindingLabel(item)"
+              :title="bindingLabel(item)"
               :value="item.bindingId"
             />
           </el-select>
@@ -116,7 +117,7 @@
             </el-form-item>
           </el-col>
         </el-row>
-        <div class="form-tip">
+        <div class="form-tip form-tip-block">
           连接账号建议使用只读账号；平台侧执行前会做单条只读 SQL 校验（SELECT / WITH / EXPLAIN），密码加密存储且不回显。
         </div>
       </template>
@@ -221,6 +222,14 @@ async function loadBindingOptions() {
   }
 }
 
+/** 绑定下拉文案：绑定名与凭证名相同时不重复拼接（避免过长被截断），完整内容由 title 悬浮展示 */
+function bindingLabel(item) {
+  const name = item?.bindingName || ''
+  const credential = item?.credentialName || ''
+  if (!credential || credential === name) return name || `绑定 #${item?.bindingId || ''}`
+  return `${name}（${credential}）`
+}
+
 function open(record) {
   visible.value = true
   isEdit.value = Boolean(record?.datasourceId)
@@ -317,10 +326,17 @@ defineExpose({ open })
 </script>
 
 <style scoped>
+/* 表单项内的说明文字：占满整行、紧贴控件下方（原负外边距会与下拉框重叠导致显示不全） */
 .form-tip {
-  margin: -6px 0 10px 110px;
+  width: 100%;
+  margin: 4px 0 0;
   color: var(--el-text-color-placeholder);
   font-size: 12px;
   line-height: 1.5;
+}
+/* 非表单项内的整段说明：左侧让出 label 宽度 */
+.form-tip-block {
+  margin: -2px 0 10px 110px;
+  width: auto;
 }
 </style>
