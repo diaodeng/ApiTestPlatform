@@ -126,7 +126,8 @@
       </el-form-item>
     </el-form>
     <template #footer>
-      <el-button :loading="testing" @click="onTestConnection">测试连接</el-button>
+      <!-- 测试连接仅对直连类型有意义：网关类型连通性由查询页引擎探测覆盖 -->
+      <el-button v-if="!isUnidataType" :loading="testing" @click="onTestConnection">测试连接</el-button>
       <el-button @click="visible = false">取消</el-button>
       <el-button type="primary" :loading="submitting" @click="onSubmit">保存</el-button>
     </template>
@@ -203,16 +204,20 @@ function onTypeChange() {
   if (form.sourceType === 'oracle') form.port = 1521
   else if (form.sourceType === 'doris') form.port = 9030
   else if (form.sourceType !== 'unidata') form.port = 3306
+  // 新建时从直连类型切到网关类型，需要即时拉取凭证绑定下拉（否则绑定列表为空无法选择）
+  if (isUnidataType.value) loadBindingOptions()
 }
 
 async function loadBindingOptions() {
   // 仅 unidata 类型需要凭证绑定下拉；失败不阻塞表单，只是下拉为空
   if (!isUnidataType.value) return
   try {
-    const response = await listCredentialBindingOptions()
+    // businessType 必填：大数据查询场景对应 external_data_query（后端 Literal 校验，漏传会报“参数或数据异常: businessType”）
+    const response = await listCredentialBindingOptions('external_data_query')
     bindingOptions.value = response.data || []
   } catch (error) {
     bindingOptions.value = []
+    proxy.$modal.msgWarning(error?.message || '凭证绑定列表加载失败，请检查凭证管理配置')
   }
 }
 
