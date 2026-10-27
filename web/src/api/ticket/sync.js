@@ -97,6 +97,7 @@ export function getTicketSyncAutoCategoryStats() {
 
 
 // 群成员本地缓存模糊搜索（@ 人下拉数据源）
+// query 可含 ticketId：服务端按该工单最新锚点群为每个成员附加 inAnchorChat 标识（不在本群提示）
 export function searchTicketGroupMembers(query) {
   return request({
     url: '/ticket/sync/group-members/search',

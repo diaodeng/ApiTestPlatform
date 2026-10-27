@@ -418,3 +418,86 @@ class PostRichTextMediaTests(unittest.TestCase):
                 ]
             },
         )
+
+
+class TodoAndInteractiveMessageTests(unittest.TestCase):
+    """任务（todo）与卡片（interactive）消息正文解析（2026-10-27 原始 JSON 落库修复）。"""
+
+    def test_extract_todo_text_with_summary_and_due(self):
+        """todo 消息应解析 summary 段落文本并追加截止日期。"""
+        message = {
+            "message_type": "todo",
+            "content": json.dumps(
+                {
+                    "task_id": "bf5eb034-7d85-469e-886e-b4d36857f901",
+                    "summary": {"title": "", "content": [[{"tag": "text", "text": "20261024 配置分类", "style": []}]]},
+                    "due_time": "1792800000000",
+                }
+            ),
+        }
+        text = TicketMessageSyncService._extract_message_text(message)
+        self.assertIn("20261024 配置分类", text)
+        self.assertIn("（截止 ", text)
+        self.assertFalse(text.lstrip().startswith("{"))
+
+    def test_extract_todo_text_without_due(self):
+        """todo 消息无截止时间时只返回任务标题。"""
+        message = {
+            "message_type": "todo",
+            "content": json.dumps({"task_id": "t1", "summary": {"content": [[{"tag": "text", "text": "发版确认"}]]}}),
+        }
+        text = TicketMessageSyncService._extract_message_text(message)
+        self.assertEqual(text, "发版确认")
+
+    def test_extract_todo_text_empty_falls_back_placeholder(self):
+        """todo 解析不出正文时回退 [任务] 占位符，不落 JSON。"""
+        message = {"message_type": "todo", "content": json.dumps({"task_id": "t1"})}
+        text = TicketMessageSyncService._extract_message_text(message)
+        self.assertEqual(text, "[任务]")
+
+    def test_extract_interactive_text_with_title_and_elements(self):
+        """interactive 卡片应提取标题与 elements 文本/链接骨架。"""
+        message = {
+            "message_type": "interactive",
+            "content": json.dumps(
+                {
+                    "title": "🤖 AI 分析成功",
+                    "elements": [
+                        [
+                            {"tag": "text", "text": "工单号"},
+                            {"tag": "text", "text": "\n"},
+                            {"tag": "a", "href": "https://duodian.feishu.cn/record/x1", "text": "INC00002189233"},
+                        ]
+                    ],
+                }
+            ),
+        }
+        text = TicketMessageSyncService._extract_message_text(message)
+        self.assertIn("🤖 AI 分析成功", text)
+        self.assertIn("工单号", text)
+        self.assertIn("INC00002189233", text)
+        self.assertFalse(text.lstrip().startswith("{"))
+
+    def test_extract_interactive_text_unparseable_falls_back_placeholder(self):
+        """卡片无任何可提取文本时回退 [卡片消息] 占位符。"""
+        message = {"message_type": "interactive", "content": json.dumps({"config": {"a": 1}})}
+        text = TicketMessageSyncService._extract_message_text(message)
+        self.assertEqual(text, "[卡片消息]")
+
+    def test_extract_unknown_structured_message_placeholder(self):
+        """未知结构化消息（merge_forward 等）渲染占位符而非原始 JSON。"""
+        message = {"message_type": "merge_forward", "content": json.dumps({"sub_msgs": [1, 2, 3]})}
+        text = TicketMessageSyncService._extract_message_text(message)
+        self.assertEqual(text, "[未知消息类型: merge_forward]")
+
+    def test_extract_message_text_bundle_marks_message_type(self):
+        """完整 bundle 链路：todo 消息正文为可读文本且 message_type 原样保留。"""
+        message = {
+            "message_type": "todo",
+            "content": json.dumps(
+                {"task_id": "t2", "summary": {"content": [[{"tag": "text", "text": "回归验证"}]]}, "due_time": "0"}
+            ),
+            "mentions": [],
+        }
+        bundle = TicketMessageSyncService._extract_message_text_bundle(message)
+        self.assertEqual(bundle["text"], "回归验证")

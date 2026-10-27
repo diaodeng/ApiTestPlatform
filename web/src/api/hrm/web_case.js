@@ -221,3 +221,14 @@ export function listWebRun(query) {
   })
 }
 
+
+// 定位器探针：把编辑器生成器里的选择器下发 Agent 实测命中并返回摘要。
+// data: { agentId, agentCode, url?, browserSessionId?, selectors: [{locatorType, locatorValue}], timeoutMs }
+export function probeLocator(data) {
+  return webCaseRequest({
+    url: '/hrm/web-case/locator-probe',
+    method: 'post',
+    data,
+    timeout: 30000
+  })
+}

@@ -688,6 +688,57 @@ class TicketSyncNotifyService:
         }
 
     @classmethod
+    def send_feishu_file_reply(
+        cls,
+        *,
+        app_id: str,
+        app_secret: str,
+        message_id: str,
+        file_key: str,
+        reply_in_thread: bool = True,
+    ) -> dict[str, Any]:
+        """通过飞书应用身份以 file 消息回复指定消息或话题。
+
+        场景：工单评论本地上传文件回帖——post 富文本不支持 file 元素（发送契约
+        仅 text/a/at/img/media/emotion，dev 群实测含 file 元素回帖报错 230001），
+        文件须以独立 msg_type=file 消息承载，与正文 post 回帖拆分发送。
+
+        :param app_id: 飞书应用 app_id。
+        :param app_secret: 飞书应用 app_secret。
+        :param message_id: 根消息、父消息或话题内消息 ID。
+        :param file_key: 飞书文件内容键（im/v1/files 上传返回的 file_v3_...）。
+        :param reply_in_thread: 是否按话题内回复发送。
+        :return: 飞书响应中的消息明细。
+        :raises ValueError: message_id 或 file_key 为空。
+        :raises RuntimeError: 飞书接口失败。
+        """
+        normalized_message_id = str(message_id or "").strip()
+        normalized_file_key = str(file_key or "").strip()
+        if not normalized_message_id:
+            raise ValueError("飞书回复 message_id 不能为空")
+        if not normalized_file_key:
+            raise ValueError("飞书文件 file_key 不能为空")
+        token = cls._get_tenant_access_token(app_id, app_secret)
+        url = f"{cls.FEISHU_BASE_URL}/im/v1/messages/{normalized_message_id}/reply"
+        response_data = cls._request_feishu_json(
+            method="POST",
+            url=url,
+            tenant_access_token=token,
+            json_body={
+                "msg_type": "file",
+                "content": json.dumps({"file_key": normalized_file_key}, ensure_ascii=False),
+                "reply_in_thread": bool(reply_in_thread),
+            },
+        )
+        message_data = response_data.get("data") if isinstance(response_data.get("data"), dict) else {}
+        return {
+            "messageId": str(message_data.get("message_id") or message_data.get("messageId") or "").strip(),
+            "rootId": str(message_data.get("root_id") or message_data.get("rootId") or "").strip(),
+            "threadId": str(message_data.get("thread_id") or message_data.get("threadId") or "").strip(),
+            "chatId": str(message_data.get("chat_id") or message_data.get("chatId") or "").strip(),
+        }
+
+    @classmethod
     def _join_list_fields(cls, value: Any, *, max_items: int = 5) -> str:
         """
         把 AI 结果中的列表字段转为可读行文本（超出条数截断）。
@@ -4228,6 +4279,99 @@ class TicketSyncNotifyService:
         if not image_key:
             raise RuntimeError(f"飞书图片上传响应缺少 image_key: {data}")
         return image_key
+
+    # 飞书 im/v1/files 接口 file_type 白名单 → 默认文件名（stream 为通用二进制兜底）
+    FEISHU_FILE_TYPES: set[str] = {
+        "opus", "mp4", "pdf", "doc", "xls", "ppt", "stream",
+    }
+
+    @classmethod
+    def normalize_feishu_file_type(cls, *, filename: str, content_type: str) -> str:
+        """
+        归一化飞书文件上传的 file_type 参数（纯函数，无副作用）。
+
+        实现过程：优先按原始扩展名映射到飞书 file_type 白名单（pdf/doc/xls/ppt
+        传对类型可获得飞书端在线预览），命中白名单外的扩展名（csv/txt/zip/json/
+        word 等一切其他文件）统一回退 stream 通用二进制类型，飞书仅按原样存储。
+
+        :param filename: 原始文件名。
+        :param content_type: MIME 类型（当前飞书以扩展名判定 file_type，MIME 仅兜底参考）。
+        :return: 飞书 file_type（pdf/doc/xls/ppt/mp4/opus/stream 之一）。
+        """
+        del content_type
+        lower_name = str(filename or "").lower().strip()
+        known_map = {
+            "pdf": "pdf",
+            "doc": "doc", "docx": "doc",
+            "xls": "xls", "xlsx": "xls",
+            "ppt": "ppt", "pptx": "ppt",
+            "mp4": "mp4",
+            "opus": "opus",
+        }
+        suffix = lower_name.rsplit(".", 1)[-1] if "." in lower_name else ""
+        return known_map.get(suffix, "stream")
+
+    @classmethod
+    async def upload_feishu_file_async(
+        cls,
+        *,
+        app_id: str,
+        app_secret: str,
+        file_bytes: bytes,
+        filename: str,
+        file_type: str = "stream",
+    ) -> str:
+        """上传任意文件到飞书并返回 file_key（异步主方法，供工单评论发文件等场景使用）。
+
+        实现过程：走 im/v1/files 接口，multipart 表单携带 file_type（pdf/doc/
+        xls/ppt/mp4/opus/stream 白名单，其余文件一律 stream）、file_name 与
+        文件二进制；成功响应 data.file_key 即文件内容键，可用于 file 消息发送
+        （post 富文本不支持 file 元素，需独立消息承载）与 GET /im/v1/files/{file_key}
+        下载（仅应用自传文件可用）。
+
+        :param app_id: 飞书应用 app_id。
+        :param app_secret: 飞书应用 app_secret。
+        :param file_bytes: 文件二进制内容。
+        :param filename: 原始文件名（飞书按该名称在聊天中展示）。
+        :param file_type: 飞书 file_type（见 normalize_feishu_file_type）。
+        :return: 飞书 file_key。
+        :raises RuntimeError: 凭证缺失、file_type 非法、接口失败或响应缺少 file_key。
+        """
+        normalized_app_id = str(app_id or "").strip()
+        normalized_secret = str(app_secret or "").strip()
+        if not normalized_app_id or not normalized_secret:
+            raise RuntimeError("飞书应用 app_id/app_secret 未配置，无法上传评论文件")
+        if not file_bytes:
+            raise RuntimeError("评论文件内容为空，已跳过上传")
+        normalized_type = str(file_type or "stream").strip() or "stream"
+        if normalized_type not in cls.FEISHU_FILE_TYPES:
+            raise RuntimeError(f"飞书文件类型非法: {normalized_type}")
+        normalized_name = str(filename or "").strip() or "file"
+        token = await cls._get_tenant_access_token_async(normalized_app_id, normalized_secret)
+        url = f"{cls.FEISHU_BASE_URL}/im/v1/files"
+        headers = {"Authorization": f"Bearer {token}"}
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, read=120)) as client:
+                response = await client.post(
+                    url=url,
+                    headers=headers,
+                    data={"file_type": normalized_type, "file_name": normalized_name},
+                    files={"file": (normalized_name, file_bytes, "application/octet-stream")},
+                )
+        except Exception as exc:
+            raise RuntimeError(f"飞书文件上传请求异常: {exc}") from exc
+        if response.status_code != 200:
+            raise RuntimeError(f"飞书文件上传失败: http={response.status_code}, body={response.text[:300]}")
+        try:
+            data = response.json()
+        except Exception as exc:
+            raise RuntimeError(f"飞书文件上传响应解析失败: {response.text[:300]}") from exc
+        if int(data.get("code") or 0) != 0:
+            raise RuntimeError(f"飞书文件上传失败: code={data.get('code')}, msg={data.get('msg')}")
+        file_key = str((data.get("data") or {}).get("file_key") or "").strip()
+        if not file_key:
+            raise RuntimeError(f"飞书文件上传响应缺少 file_key: {data}")
+        return file_key
 
     @classmethod
     async def _get_tenant_access_token_async(cls, app_id: str, app_secret: str) -> str:

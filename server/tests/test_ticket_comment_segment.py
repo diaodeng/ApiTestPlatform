@@ -327,6 +327,48 @@ class InboundMentionKeysSegmentsTests(unittest.TestCase):
             [],
         )
 
+    def test_post_body_without_placeholder_returns_empty(self):
+        """mentions 带 key 但正文无占位符（post 富文本形态）应返回空列表走按姓名回退。
+
+        2026-10-26 生产实锤：post 消息 mentions 带 @_user_N key 但正文渲染的是 @姓名，
+        修复前本方法返回"整段 text"非空列表，调用方误判切分成功跳过按姓名回退，
+        post 消息 @ 人全部丢失片段着色。
+        """
+        segments = TicketMessageSyncService._build_text_segments_from_mention_keys(
+            "@张三@李四 看下这个问题",
+            [
+                {"key": "@_user_1", "name": "张三", "openId": "ou_1"},
+                {"key": "@_user_2", "name": "李四", "openId": "ou_2"},
+            ],
+        )
+        self.assertEqual(segments, [])
+
+    def test_bundle_post_falls_back_to_name_matching(self):
+        """端到端：post 无占位符时 bundle 应回退按姓名切分出 mention 片段。"""
+        message = {
+            "message_type": "post",
+            "content": '{"content":[[{"tag":"at","user_name":"张三"},{"tag":"text","text":" 看下这个"}]]}',
+            "mentions": [{"key": "@_user_1", "name": "张三", "id": {"open_id": "ou_1"}}],
+        }
+        bundle = TicketMessageSyncService._extract_message_text_bundle(message)
+        self.assertEqual(bundle["text"], "@张三 看下这个")
+        types = [seg["type"] for seg in bundle["segments"]]
+        self.assertIn("mention", types)
+        mention_seg = next(seg for seg in bundle["segments"] if seg["type"] == "mention")
+        self.assertEqual(mention_seg["openId"], "ou_1")
+
+    def test_bundle_text_still_uses_placeholder_split(self):
+        """端到端：text 占位符消息仍走占位符精确切分（修复不回归既有路径）。"""
+        message = {
+            "message_type": "text",
+            "content": '{"text":"@_user_1 看下这个"}',
+            "mentions": [{"key": "@_user_1", "name": "张三", "id": {"open_id": "ou_1"}}],
+        }
+        bundle = TicketMessageSyncService._extract_message_text_bundle(message)
+        types = [seg["type"] for seg in bundle["segments"]]
+        self.assertEqual(types[0], "mention")
+        self.assertEqual(bundle["segments"][0]["openId"], "ou_1")
+
 
 if __name__ == "__main__":
     unittest.main()

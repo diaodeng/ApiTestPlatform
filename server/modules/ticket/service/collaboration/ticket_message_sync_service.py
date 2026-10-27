@@ -13,6 +13,7 @@ from modules.ticket.dao.ticket_group_push_anchor_dao import TicketGroupPushAncho
 from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.entity.do.ticket_group_push_anchor_do import TicketGroupPushAnchor
 from modules.ticket.service.collaboration.ticket_comment_core_service import TicketCommentCoreService
+from modules.ticket.service.collaboration.ticket_comment_file_service import TicketCommentFileService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
 from modules.ticket.util.ticket_feishu_bitable_util import FeishuBitableUtil
@@ -35,6 +36,11 @@ class TicketMessageSyncService:
         "media": "[视频]",
         "audio": "[音频]",
         "sticker": "[表情包]",
+        # 2026-10-27 扩展：卡片/任务/合并转发有正文解析器（interactive/todo 解析失败
+        # 时回退这些占位符），merge_forward 无解析器直接占位
+        "interactive": "[卡片消息]",
+        "todo": "[任务]",
+        "merge_forward": "[合并转发]",
     }
     META_KEY = "external_sync"
 
@@ -661,7 +667,18 @@ class TicketMessageSyncService:
     @classmethod
     def _extract_message_text(cls, message: dict[str, Any]) -> str:
         """
-        从飞书 text/post 消息中提取纯文本内容。
+        从飞书消息中提取纯文本内容。
+
+        实现过程：
+        - text 直接取 content.text；
+        - post 富文本走 _parse_post_text；
+        - todo（任务）解析 summary 段落取任务标题（2026-10-27 生产实锤：
+          SCTASK000000630733 话题内任务消息正文是原始 JSON）；
+        - interactive（卡片）从 elements/i18n_elements 提取文本与链接
+          （2026-10-27 生产实锤：INC00002189233 卡片消息正文是原始 JSON）；
+        - 其余未知类型给 [未知消息类型: xxx] 占位符，不再把原始 JSON 当正文
+          （原始 content JSON 始终存 attachments.media_content 备查）。
+
         :param message: 飞书 message 对象
         :return: 纯文本内容
         """
@@ -677,9 +694,122 @@ class TicketMessageSyncService:
             return str(content or "").strip()
         if msg_type == "post" and isinstance(content, dict):
             return cls._parse_post_text(content).strip()
+        if msg_type == "todo" and isinstance(content, dict):
+            return cls._parse_todo_text(content)
+        if msg_type == "interactive" and isinstance(content, dict):
+            return cls._parse_interactive_text(content)
         if isinstance(content, dict):
-            return json.dumps(content, ensure_ascii=False)
+            # 未知结构化消息（merge_forward 等）不再把 JSON 当正文展示，
+            # 只给占位符；原始 JSON 由调用方存 attachments.media_content 备查
+            return cls.NON_TEXT_MSG_TYPE_LABELS.get(
+                "unknown", "[未知消息类型]"
+            ).replace("未知消息类型", f"未知消息类型: {msg_type or 'unknown'}")
         return str(content or "").strip()
+
+    @classmethod
+    def _parse_todo_text(cls, todo: dict[str, Any]) -> str:
+        """
+        将飞书任务（todo）消息解析为纯文本。
+
+        实现过程：content JSON 形如
+        {"task_id": "...", "summary": {"title": "", "content": [[{"tag": "text", "text": "任务标题"}]]},
+        "due_time": "毫秒时间戳"}，
+        summary.content 是与 post 同构的二维段落结构，复用段落文本拼接；
+        due_time 存在时追加截止时间（毫秒转可读日期）。
+
+        :param todo: todo 消息 content JSON
+        :return: 形如 "[任务] 任务标题（截止 2026-11-21）" 的文本；解析不出正文回退占位符
+        """
+        summary = todo.get("summary") if isinstance(todo.get("summary"), dict) else {}
+        text = cls._parse_post_rich_segments(summary).strip()
+        if not text:
+            return cls.NON_TEXT_MSG_TYPE_LABELS.get("todo", "[任务]")
+        due_ms = str(todo.get("due_time") or "").strip()
+        if due_ms.isdigit() and int(due_ms) > 0:
+            try:
+                due_date = datetime.fromtimestamp(int(due_ms) / 1000).strftime("%Y-%m-%d")
+                return f"{text}（截止 {due_date}）"
+            except Exception:
+                logger.warning(f"todo 消息截止时间解析失败: due_time={due_ms}")
+        return text
+
+    @classmethod
+    def _parse_post_rich_segments(cls, rich: dict[str, Any]) -> str:
+        """
+        拼接与 post 同构的富文本段落（summary.content / 卡片 elements 等）中的文本。
+
+        实现过程：二维数组遍历，text 取 text 字段，a/link 取 text 或 href，
+        at 取 user_name，其余 tag 忽略；段落间以空格衔接、行尾换行由调用方 strip。
+        与 _parse_post_text 的差异：不追加图片/文件/音视频占位符（卡片/任务的
+        内嵌媒体无法经 resources 换链展示，只保留文本骨架）。
+
+        :param rich: 含 content 或 elements 二维段落的字典
+        :return: 拼接后的文本（可能为空）
+        """
+        paragraphs = rich.get("content")
+        if not isinstance(paragraphs, list):
+            paragraphs = rich.get("elements")
+        if not isinstance(paragraphs, list):
+            return ""
+        text_parts: list[str] = []
+        for paragraph in paragraphs:
+            if not isinstance(paragraph, list):
+                continue
+            line_parts: list[str] = []
+            for element in paragraph:
+                if not isinstance(element, dict):
+                    continue
+                tag = str(element.get("tag") or "").strip()
+                if tag == "text":
+                    line_parts.append(str(element.get("text") or ""))
+                elif tag in {"a", "link"}:
+                    line_parts.append(str(element.get("text") or element.get("href") or ""))
+                elif tag == "at":
+                    line_parts.append(f"@{element.get('user_name') or element.get('userName') or 'unknown'}")
+                elif tag == "markdown" and str(element.get("content") or "").strip():
+                    line_parts.append(str(element.get("content")))
+            text_parts.append("".join(line_parts))
+        return "\n".join(part for part in text_parts if part).strip()
+
+    @classmethod
+    def _parse_interactive_text(cls, card: dict[str, Any]) -> str:
+        """
+        将飞书卡片（interactive）消息解析为纯文本。
+
+        实现过程：卡片 JSON 存在多种形态，逐层兼容——
+        1) 顶层 elements/i18n_elements（经典卡片 2.0 之前的主流形态）；
+        2) data/extra 内嵌 elements；
+        3) 解析不出任何文本时回退 [卡片消息] 占位符，
+           原始 JSON 始终存 attachments.media_content 备查。
+
+        :param card: interactive 消息 content JSON
+        :return: 卡片文本骨架；无文本回退占位符
+        """
+        text = cls._parse_post_rich_segments(card)
+        if not text and isinstance(card.get("data"), dict):
+            text = cls._parse_post_rich_segments(card["data"])
+        if not text and isinstance(card.get("extra"), dict):
+            text = cls._parse_post_rich_segments(card["extra"])
+        if not text:
+            return cls.NON_TEXT_MSG_TYPE_LABELS.get("interactive", "[卡片消息]")
+        # 卡片标题：经典卡片在顶层 title（2026-10-27 prod 实锤形态）或
+        # header.title（{"tag": "plain_text", "content": "标题"}），取到即拼在正文前
+        title_text = ""
+        title = card.get("title")
+        if isinstance(title, str) and title.strip():
+            title_text = title.strip()
+        elif isinstance(title, dict):
+            title_text = str(title.get("content") or title.get("text") or "").strip()
+        if not title_text:
+            header = card.get("header") if isinstance(card.get("header"), dict) else {}
+            header_title = header.get("title")
+            if isinstance(header_title, dict):
+                title_text = str(header_title.get("content") or header_title.get("text") or "").strip()
+            elif isinstance(header_title, str):
+                title_text = header_title.strip()
+        if title_text:
+            return f"{title_text}\n{text}"
+        return text
 
     @classmethod
     def _extract_message_text_bundle(cls, message: dict[str, Any]) -> dict[str, Any]:
@@ -729,6 +859,12 @@ class TicketMessageSyncService:
         if not key_map:
             return []
         pattern = re.compile("|".join(re.escape(key) for key in sorted(key_map, key=len, reverse=True)))
+        # 先确认正文确实含占位符再切分：post 富文本的 mentions 有 key 但正文渲染的是
+        # @姓名（无 @_user_N 占位符），若不预检会返回"整段 text"非空列表，
+        # 调用方按"非空=切分成功"跳过按姓名回退，post 消息 @ 人从此丢失片段着色
+        # （2026-10-26 生产实锤：post 带 @ 全部整段 text）
+        if not pattern.search(text):
+            return []
         segments: list[dict[str, Any]] = []
         cursor = 0
         for match in pattern.finditer(text):
@@ -1233,26 +1369,39 @@ class TicketMessageSyncService:
         return keys
 
     @classmethod
-    def _build_bitable_comment_text(cls, content: str, image_keys: list[str]) -> str:
+    def _build_bitable_comment_text(
+        cls,
+        content: str,
+        image_keys: list[str],
+        comment_files: list[dict[str, str]] | None = None,
+    ) -> str:
         """
         构建写回多维表格 stepReason 的评论文本。
 
-        排查过程字段为纯文本，无法承载图片：带图评论若正文已含 "[图片]" 占位符
+        排查过程字段为纯文本，无法承载图片/文件：带媒体评论若正文已含对应占位符
         （web 编辑器行内插图，占位在原文位置）则原样保留；无占位符形态（App 端
         选图/一期旧数据，图片追加文末）在正文末尾追加占位标记（单图 [图片]，
-        多图 [图片]xN），保证群话题图片与表格文本可对照。
+        多图 [图片]xN），文件占位符 [文件] 与图片占位符独立判断，保证群话题
+        媒体与表格文本可对照。
 
         :param content: 评论正文。
         :param image_keys: 本地上传图片 image_key 列表。
-        :return: 处理后的文本；无图时原样返回。
+        :param comment_files: 本地上传文件列表（file_key/file_name/file_type），可空。
+        :return: 处理后的文本；无媒体时原样返回。
         """
         text = str(content or "").strip()
-        if not image_keys:
+        has_files = bool(comment_files)
+        if "[图片]" in text and (not has_files or "[文件]" in text):
             return text
-        if "[图片]" in text:
+        placeholders: list[str] = []
+        if image_keys and "[图片]" not in text:
+            placeholders.append("[图片]" if len(image_keys) == 1 else f"[图片]x{len(image_keys)}")
+        if has_files and "[文件]" not in text:
+            placeholders.append("[文件]" if len(comment_files) == 1 else f"[文件]x{len(comment_files)}")
+        if not placeholders:
             return text
-        placeholder = "[图片]" if len(image_keys) == 1 else f"[图片]x{len(image_keys)}"
-        return f"{text}\n{placeholder}".strip() if text else placeholder
+        suffix = " ".join(placeholders)
+        return f"{text}\n{suffix}".strip() if text else suffix
 
     @classmethod
     def _extract_comment_segments(
@@ -1338,6 +1487,55 @@ class TicketMessageSyncService:
         return rows
 
     @classmethod
+    def _send_comment_files_outbound(
+        cls,
+        *,
+        app_id: str,
+        app_secret: str,
+        anchor_message_id: str,
+        comment_files: list[dict[str, str]],
+    ) -> list[dict[str, Any]]:
+        """
+        把本地评论文件逐个以 msg_type=file 独立话题回复发送（正文 post 回帖之后）。
+
+        实现过程：post 富文本不支持 file 元素（dev 实测 230001），文件不能与正文
+        合并；逐个调 send_feishu_file_reply 发送，单个文件失败仅记录该文件结果
+        继续发送后续文件（部分成功优于整体失败，与正文回帖不回滚语义一致）。
+
+        :param app_id: 飞书应用 app_id。
+        :param app_secret: 飞书应用 app_secret。
+        :param anchor_message_id: 话题锚点消息 ID。
+        :param comment_files: 发布归一化的评论文件列表（file_key/file_name/file_type）。
+        :return: 每个文件的发送结果列表 [{"fileName", "fileKey", "sent", "messageId"/"reason"}]。
+        """
+        results: list[dict[str, Any]] = []
+        for item in comment_files:
+            file_key = str(item.get("file_key") or "").strip()
+            file_name = str(item.get("file_name") or "").strip()
+            entry: dict[str, Any] = {"fileName": file_name, "fileKey": file_key[:24]}
+            if not file_key:
+                entry.update({"sent": False, "reason": "missing_file_key"})
+                results.append(entry)
+                continue
+            try:
+                reply_result = TicketSyncNotifyService.send_feishu_file_reply(
+                    app_id=app_id,
+                    app_secret=app_secret,
+                    message_id=anchor_message_id,
+                    file_key=file_key,
+                    reply_in_thread=True,
+                )
+                entry.update({"sent": True, "messageId": reply_result.get("messageId")})
+                logger.info(
+                    f"评论文件回帖发送成功: name={file_name}, file_key={file_key[:16]}***"
+                )
+            except Exception as exc:
+                entry.update({"sent": False, "reason": str(exc)[:200]})
+                logger.warning(f"评论文件回帖发送失败: name={file_name}, error={exc}")
+            results.append(entry)
+        return results
+
+    @classmethod
     def sync_local_comment_outbound(
         cls,
         db: Session,
@@ -1370,6 +1568,10 @@ class TicketMessageSyncService:
         # 本地上传图片（发布链路归一化的 comment_images.image_key 列表）：
         # 有图时话题回帖走 post 富文本分支，bitable 文本追加占位标记
         image_keys = cls._extract_comment_image_keys(attachments)
+        # 本地上传文件（发布链路归一化的 comment_files 列表）：飞书 post 富文本不支持
+        # file 元素（dev 实测错误码 230001），文件以独立 msg_type=file 话题回复发送，
+        # 正文（含@与图片）仍走 post 一条；bitable 文本追加 [文件] 占位标记
+        comment_files = TicketCommentFileService.extract_comment_files(attachments)
 
         sync_config = TicketSyncConfigService.load_sync_config_sync(db)
         message_config = sync_config.get("messageSync") if isinstance(sync_config.get("messageSync"), dict) else {}
@@ -1381,7 +1583,7 @@ class TicketMessageSyncService:
             bitable_result = cls.append_comment_to_bitable_step_reason(
                 db,
                 ticket=ticket,
-                content=cls._build_bitable_comment_text(content, image_keys),
+                content=cls._build_bitable_comment_text(content, image_keys, comment_files),
                 user_name=user_name,
                 created_at=created_at,
             )
@@ -1497,6 +1699,17 @@ class TicketMessageSyncService:
                     feishu_result["mentionResolved"] = mention_resolved
                     if image_keys:
                         feishu_result["postImageCount"] = len(image_keys)
+                    # 本地上传文件：post 富文本不支持 file 元素（dev 实测 230001），
+                    # 文件逐个以 msg_type=file 独立话题回复发送（在正文回帖之后），
+                    # 单个失败仅记录该文件结果，不回滚已发出的正文回帖
+                    if comment_files:
+                        file_results = cls._send_comment_files_outbound(
+                            app_id=app_id,
+                            app_secret=app_secret,
+                            anchor_message_id=anchor_message_id,
+                            comment_files=comment_files,
+                        )
+                        feishu_result["fileResults"] = file_results
                 except Exception as exc:
                     logger.warning(f"系统评论同步飞书话题失败: ticket_no={ticket.ticket_no}, error={exc}")
                     feishu_result = {"skipped": True, "reason": str(exc)}

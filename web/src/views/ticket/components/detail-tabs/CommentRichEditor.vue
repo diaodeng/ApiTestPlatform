@@ -5,13 +5,28 @@
         <el-icon><Picture /></el-icon>
         添加图片
       </button>
-      <span class="editor-toolbar-tip">支持粘贴截图 / 拖拽图片，最多 {{ maxImages }} 张；输入 @ 搜索群成员插入真实 @</span>
+      <button type="button" class="editor-tool-btn" :disabled="disabled || files.length >= maxFiles" @click="triggerFileAttachmentSelect">
+        <el-icon><Paperclip /></el-icon>
+        添加文件
+      </button>
+      <span class="editor-toolbar-tip">支持粘贴截图 / 拖拽图片，最多 {{ maxImages }} 张；文件最多 {{ maxFiles }} 个（单个 ≤30MB），与文字混排时将拆分发送；输入 @ 搜索群成员插入真实 @</span>
     </div>
     <div class="editor-body">
       <editor-content :editor="editor" class="editor-content-host" />
       <span v-if="showPlaceholder" class="editor-placeholder">{{ placeholder }}</span>
     </div>
+    <!-- 文件附件区：文件不能与正文/图片合并为一条消息（飞书 post 不支持 file 元素），发送时拆分为独立文件消息 -->
+    <div v-if="files.length" class="editor-file-attachments">
+      <div v-for="(item, idx) in files" :key="item.fileKey || item.previewId" class="editor-file-chip" :class="{ 'is-uploading': item.uploading }">
+        <el-icon class="editor-file-chip-icon"><Document /></el-icon>
+        <span class="editor-file-chip-name" :title="item.fileName">{{ item.fileName }}</span>
+        <span v-if="item.uploading" class="editor-file-chip-status">上传中…</span>
+        <span v-else-if="hasMixedContent" class="editor-file-chip-status is-mixed">将拆分发送</span>
+        <button type="button" class="editor-file-chip-remove" :disabled="disabled" @click="removeFile(idx)">×</button>
+      </div>
+    </div>
     <input ref="fileInputRef" type="file" accept=".jpg,.jpeg,.png,.webp,.bmp,.gif" multiple hidden @change="handleFileInputChange" />
+    <input ref="fileAttachmentInputRef" type="file" multiple hidden @change="handleFileAttachmentInputChange" />
   </div>
 </template>
 
@@ -21,9 +36,9 @@
   import StarterKit from '@tiptap/starter-kit';
   import Mention from '@tiptap/extension-mention';
   import { Node } from '@tiptap/core';
-  import { ElMessage } from 'element-plus';
-  import { Picture } from '@element-plus/icons-vue';
-  import { uploadTicketCommentImage } from '@/api/ticket/ticket';
+  import { ElMessage, ElMessageBox } from 'element-plus';
+  import { Document, Paperclip, Picture } from '@element-plus/icons-vue';
+  import { uploadTicketCommentFile, uploadTicketCommentImage } from '@/api/ticket/ticket';
   import { searchTicketGroupMembers } from '@/api/ticket/sync';
 
   const props = defineProps({
@@ -32,22 +47,36 @@
     disabled: { type: Boolean, default: false },
     placeholder: { type: String, default: '输入沟通评论…' },
     maxImages: { type: Number, default: 9 },
+    maxFiles: { type: Number, default: 9 },
     maxLength: { type: Number, default: 4000 },
+    // 工单 ID：传给群成员搜索接口解析锚点群，@ 候选展示"不在本群"标识（可选）
+    ticketId: { type: [Number, String], default: undefined },
   });
   const emit = defineEmits(['submit', 'state-change']);
 
   const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+  // 与后端 TicketCommentFileService.MAX_FILE_BYTES 对齐：本地先拦截，避免超限/不支持文件白传飞书
+  const MAX_FILE_BYTES = 30 * 1024 * 1024;
   const editor = shallowRef(null);
   const fileInputRef = ref(null);
+  const fileAttachmentInputRef = ref(null);
   const isEmpty = ref(true);
   const imageCount = ref(0);
   const uploadingCount = ref(0);
   const textLength = ref(0);
+  // 文件附件列表：[{fileKey, fileName, fileType, uploading, previewId}]，
+  // 与正文/图片分离承载（飞书 post 富文本不支持 file 元素，发送时拆分独立消息）
+  const files = ref([]);
   // 编辑器内图片节点引用的本地预览地址（节点删除/清空时统一回收，避免 objectURL 泄漏）
   const activePreviews = new Set();
+  let filePreviewSeq = 0;
   let mentionSearchTimer = null;
 
   const showPlaceholder = computed(() => isEmpty.value && !props.disabled);
+  // 混排判定：有文件且（有正文文本/图片/@）→ 发送时拆分为多条消息，附件芯片持续提示
+  const hasMixedContent = computed(
+    () => files.value.length > 0 && (!isEmpty.value || imageCount.value > 0)
+  );
 
   // ===== 自定义图片节点：块级、独立成行（与列表展示、飞书回帖的"图文换行"形态一致），
   // 携带飞书 imageKey 与本地预览地址，上传完成原位回填 =====
@@ -109,7 +138,12 @@
         const item_el = document.createElement('div');
         item_el.className = `tc-mention-popup-item${idx === selectedIndex ? ' is-active' : ''}`;
         // 列表展示"姓名（邮箱）"便于同名区分；插入正文的仍是 @姓名（label）
-        item_el.textContent = item.display || item.label;
+        // inAnchorChat=false 附加"不在本群"提示：该人不在工单锚点群，@ 了群内无红点提醒
+        let text = item.display || item.label;
+        if (item.inAnchorChat === false) {
+          text += '　⚠ 不在本群';
+        }
+        item_el.textContent = text;
         item_el.addEventListener('mousedown', (event) => {
           // mousedown 避免 blur 先于 click 触发导致联想中断
           event.preventDefault();
@@ -129,7 +163,11 @@
         return await new Promise((resolve) => {
           mentionSearchTimer = setTimeout(async () => {
             try {
-              const response = await searchTicketGroupMembers({ keyword, limit: 20 });
+              const params = { keyword, limit: 20 };
+              if (props.ticketId !== undefined && props.ticketId !== null && props.ticketId !== '') {
+                params.ticketId = props.ticketId;
+              }
+              const response = await searchTicketGroupMembers(params);
               const rows = (response.data && response.data.rows) || [];
               resolve(
                 rows
@@ -138,6 +176,7 @@
                     label: String(row.name || ''),
                     email: String(row.email || ''),
                     display: String(row.name || '') + (row.email ? `（${row.email}）` : ''),
+                    inAnchorChat: typeof row.inAnchorChat === 'boolean' ? row.inAnchorChat : undefined,
                   }))
                   .filter((item) => item.id && item.label)
               );
@@ -211,6 +250,9 @@
       uploadingCount: result.uploadingCount,
       textLength: result.textLength,
       imageCount: result.imageKeys.length,
+      fileCount: files.value.length,
+      fileUploadingCount: files.value.filter((item) => item.uploading).length,
+      hasFileMixed: files.value.length > 0 && (!result.isEmpty || result.imageKeys.length > 0),
     });
   };
 
@@ -276,14 +318,18 @@
     }
     const cleaned = segments.filter((seg) => seg.type !== 'text' || seg.text !== '');
     const trimmedContent = content.replace(/^\n+/, '').replace(/\n+$/, '');
+    const commentFiles = files.value
+      .filter((item) => item.fileKey)
+      .map((item) => ({ fileKey: item.fileKey, fileName: item.fileName, fileType: item.fileType || 'stream' }));
     return {
       segments: cleaned,
       content: trimmedContent,
       imageKeys,
       mentions,
+      commentFiles,
       uploadingCount,
       textLength: trimmedContent.length,
-      isEmpty: !trimmedContent.trim() && imageKeys.length === 0,
+      isEmpty: !trimmedContent.trim() && imageKeys.length === 0 && commentFiles.length === 0,
     };
   }
 
@@ -378,6 +424,85 @@
     event.target.value = '';
   }
 
+  // ===== 文件附件：类型/大小前端预校验通过后才上传（避免不支持文件白传飞书）；
+  // 与正文/图片混排时先确认（文件不能合并进 post 富文本，发送将拆分多条消息） =====
+
+  function triggerFileAttachmentSelect() {
+    if (fileAttachmentInputRef.value) fileAttachmentInputRef.value.click();
+  }
+
+  function handleFileAttachmentInputChange(event) {
+    const selected = Array.from(event.target?.files || []);
+    event.target.value = '';
+    if (!selected.length) return;
+    if (props.internal) {
+      ElMessage.warning('内部评论暂不支持文件附件');
+      return;
+    }
+    const remain = props.maxFiles - files.value.length;
+    if (selected.length > remain) {
+      ElMessage.warning(`单条评论最多 ${props.maxFiles} 个文件，已忽略超出部分`);
+    }
+    selected.slice(0, Math.max(remain, 0)).forEach((file) => insertCommentFile(file));
+  }
+
+  /**
+   * 添加一个文件附件：先本地预校验名称与大小（不支持的文件不上传），混排时先确认，
+   * 再上传飞书换 file_key，成功后回填；失败从附件区移除（request 层已有错误提示）。
+   * @param {File} file 任意类型文件。
+   * @returns {Promise<void>}
+   */
+  async function insertCommentFile(file) {
+    if (!file) return;
+    const fileName = String(file.name || '').trim();
+    if (!fileName || fileName.startsWith('.')) {
+      ElMessage.warning('文件名不能为空，请重命名后再上传');
+      return;
+    }
+    if (Number(file.size || 0) > MAX_FILE_BYTES) {
+      ElMessage.warning(`「${fileName}」超过 30MB，未上传`);
+      return;
+    }
+    // 混排确认：文件无法与文字/图片合并为一条消息，发送时将拆分为多条（用户确认或取消，
+    // 取消则不上传，避免已传 file_key 后放弃造成无用存储）
+    if (hasMixedContent.value) {
+      try {
+        await ElMessageBox.confirm(
+          `「${fileName}」无法与文字/图片合并在同一条消息中，发送时将拆分为独立消息（正文一条、文件一条）。仍要添加吗？`,
+          '文件将拆分发送',
+          { confirmButtonText: '仍要添加', cancelButtonText: '取消', type: 'warning' }
+        );
+      } catch (e) {
+        return;
+      }
+    }
+    const previewId = `file_local_${Date.now()}_${filePreviewSeq}`;
+    filePreviewSeq += 1;
+    files.value.push({ fileKey: '', fileName, fileType: '', uploading: true, previewId });
+    emitState();
+    try {
+      const response = await uploadTicketCommentFile(file);
+      const fileKey = String(response.data?.fileKey || '');
+      const fileType = String(response.data?.fileType || 'stream');
+      if (!fileKey) throw new Error('缺少 fileKey');
+      const target = files.value.find((item) => item.previewId === previewId);
+      if (target) {
+        target.fileKey = fileKey;
+        target.fileType = fileType;
+        target.uploading = false;
+      }
+    } catch (e) {
+      files.value = files.value.filter((item) => item.previewId !== previewId);
+    }
+    emitState();
+  }
+
+  /** 移除一个文件附件（已上传的 file_key 不作废，飞书侧无成本）。 */
+  function removeFile(index) {
+    files.value.splice(index, 1);
+    emitState();
+  }
+
   /**
    * 粘贴/拖拽的剪贴板文件处理：仅接管"纯图片无文本"的剪贴板
    * （截图粘贴主场景；Word/网页富文本复制夹带的位图不采集，防误传）。
@@ -462,11 +587,12 @@
     if (editor.value) {
       editor.value.commands.clearContent(true);
       revokeAllPreviews();
+      files.value = [];
       emitState();
     }
   }
 
-  /** 移除全部图片节点（勾选内部评论时调用，内部评论不支持图片）。 */
+  /** 移除全部图片节点与文件附件（勾选内部评论时调用，内部评论不支持图片与文件）。 */
   function removeImages() {
     if (!editor.value) return;
     const previews = [];
@@ -475,6 +601,10 @@
       return true;
     });
     previews.forEach((preview) => removeImageNode(preview));
+    if (files.value.length) {
+      files.value = [];
+      ElMessage.warning('内部评论不支持文件附件，已移除已添加文件');
+    }
     emitState();
   }
 
@@ -589,6 +719,74 @@
     color: #a8abb2;
     font-size: 14px;
     pointer-events: none;
+  }
+
+  /* 文件附件区：文件芯片（图标+文件名+状态+移除），与正文分离承载 */
+  .editor-file-attachments {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 10px;
+    border-top: 1px solid #f0f2f5;
+  }
+
+  .editor-file-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 260px;
+    padding: 3px 8px;
+    font-size: 12px;
+    color: #606266;
+    background: #f5f7fa;
+    border: 1px solid #e4e7ed;
+    border-radius: 4px;
+  }
+
+  .editor-file-chip.is-uploading {
+    opacity: 0.6;
+  }
+
+  .editor-file-chip-icon {
+    color: #909399;
+    flex-shrink: 0;
+  }
+
+  .editor-file-chip-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .editor-file-chip-status {
+    color: #a8abb2;
+    flex-shrink: 0;
+  }
+
+  .editor-file-chip-status.is-mixed {
+    color: #e6a23c;
+  }
+
+  .editor-file-chip-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    color: #909399;
+    font-size: 14px;
+    line-height: 1;
+    background: transparent;
+    border: none;
+    border-radius: 3px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .editor-file-chip-remove:hover {
+    color: #f56c6c;
+    background: #fef0f0;
   }
 </style>
 

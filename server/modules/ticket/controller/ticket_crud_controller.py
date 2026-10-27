@@ -37,6 +37,7 @@ from modules.ticket.service.ai.ticket_similar_result_cache_service import Ticket
 from modules.ticket.service.ai.ticket_similarity_case_service import TicketSimilarityCaseService
 from modules.ticket.service.attachment.ticket_attachment_url_service import TicketAttachmentUrlService
 from modules.ticket.service.attachment.ticket_comment_media_url_service import TicketCommentMediaUrlService
+from modules.ticket.service.collaboration.ticket_comment_file_service import TicketCommentFileService
 from modules.ticket.service.collaboration.ticket_comment_image_service import TicketCommentImageService
 from modules.ticket.service.core.ticket_import_service import TicketImportService
 from modules.ticket.service.core.ticket_read_service import TicketReadService
@@ -610,6 +611,46 @@ async def upload_ticket_comment_image(
 
 
 @ticketCrudController.post(
+    "/comments/file", dependencies=[Depends(CheckUserInterfaceAuth("ticket:comment:add"))]
+)
+async def upload_ticket_comment_file(
+    request: Request,
+    file: UploadFile = File(...),
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """
+    上传评论文件接口（评论输入区选择文件后调用，即时转传飞书换 file_key）。
+
+    说明：本系统不落地文件，文件二进制校验名称与大小后直接上传飞书
+    im/v1/files（file_type 按扩展名映射 pdf/doc/xls/ppt/mp4/opus，其余统一
+    stream），返回 file_key 与原始文件名由前端随评论发布一并提交；
+    服务方法为原生异步（httpx.AsyncClient），事件循环内直接 await 不阻塞。
+    注意：静态路由必须声明在 /{ticket_id:int} 参数路由之前，避免被参数路由捕获。
+
+    :param request: 请求对象
+    :param file: 任意类型文件（单文件不超过 30MB，名称不能为空）
+    :param query_db: 异步数据库会话（读取同步配置中的飞书应用凭证）
+    :return: {"fileKey": "file_v3_...", "fileName": "report.pdf", "fileType": "pdf"}
+    """
+    del request
+    try:
+        file_bytes = await file.read()
+        result = await TicketCommentFileService.upload_file_for_comment_async(
+            query_db,
+            file_bytes=file_bytes,
+            filename=str(file.filename or ""),
+            content_type=str(file.content_type or ""),
+        )
+        return ResponseUtil.success(data=result, msg="上传成功")
+    except ValueError as e:
+        # 名称/大小等校验失败：消息可直接展示给用户
+        return ResponseUtil.failure(msg=str(e))
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketCrudController.post(
     "/{ticket_id:int}/comments", dependencies=[Depends(CheckUserInterfaceAuth("ticket:comment:add"))]
 )
 async def add_ticket_comment(
@@ -701,15 +742,49 @@ async def get_comment_media_url(
                 return ResponseUtil.failure(msg="该评论不包含可展示的群消息媒体")
             content_key, resource_type = resource_query
         app_id, app_secret = await TicketCommentMediaUrlService.resolve_message_auth_async(query_db)
+        # 本地评论自传媒体分支的文件名还原：attachments.comment_images/comment_files
+        # 由发布链路归一化（image_key/file_key + 文件名），post_media 按序与之一一对应，
+        # 下载响应头按持久化文件名还原（图片无关紧要，文件名是文件的信息本体）
+        media_file_name = ""
         if post_queries and not message_id:
-            # 本地评论自传图分支：评论由 web 发布、图片经本应用 im/v1/images 上传，
-            # attachments 只存 image_key 无承载消息 message_id，走
-            # GET /im/v1/images/{image_key} 直连下载（入站群消息图片必有 message_id，走 resources 路径）
-            content, content_type = await TicketCommentMediaUrlService.get_uploaded_image_async(
-                app_id=app_id,
-                app_secret=app_secret,
-                image_key=content_key,
-            )
+            post_media = TicketCommentMediaUrlService.parse_media_content(media_content).get("post_media")
+            if isinstance(post_media, list) and 0 <= media_index < len(post_media) and isinstance(
+                post_media[media_index], dict
+            ):
+                media_item = post_media[media_index]
+                image_key = str(media_item.get("image_key") or "").strip()
+                file_key = str(media_item.get("file_key") or "").strip()
+                if image_key:
+                    # 本地评论自传图分支：评论由 web 发布、图片经本应用 im/v1/images 上传，
+                    # attachments 只存 image_key 无承载消息 message_id，走
+                    # GET /im/v1/images/{image_key} 直连下载（入站群消息图片必有 message_id，走 resources 路径）
+                    media_file_name = f"comment_image_{comment_id}.png"
+                    for item in attachments.get("comment_images") or []:
+                        if isinstance(item, dict) and str(item.get("image_key") or "") == image_key:
+                            media_file_name = str(item.get("file_name") or "").strip() or media_file_name
+                            break
+                    content, content_type = await TicketCommentMediaUrlService.get_uploaded_image_async(
+                        app_id=app_id,
+                        app_secret=app_secret,
+                        image_key=image_key,
+                    )
+                elif file_key:
+                    # 本地评论自传文件分支：文件经 im/v1/files 上传，走
+                    # GET /im/v1/files/{file_key} 直连下载，文件名由 comment_files 还原
+                    media_file_name = f"comment_file_{comment_id}"
+                    for item in attachments.get("comment_files") or []:
+                        if isinstance(item, dict) and str(item.get("file_key") or "") == file_key:
+                            media_file_name = str(item.get("file_name") or "").strip() or media_file_name
+                            break
+                    content, content_type = await TicketCommentMediaUrlService.get_uploaded_file_async(
+                        app_id=app_id,
+                        app_secret=app_secret,
+                        file_key=file_key,
+                    )
+                else:
+                    content, content_type = None, "post_media 项缺少内容键"
+            else:
+                content, content_type = None, "媒体序号解析失败"
         else:
             content, content_type = await TicketCommentMediaUrlService.get_media_content_async(
                 app_id=app_id,
@@ -720,10 +795,14 @@ async def get_comment_media_url(
             )
         if content is None:
             return ResponseUtil.failure(msg=f"媒体获取失败（{content_type}）")
-        # 透传媒体二进制；文件类媒体附带下载头，图片类由 <img> 直接渲染
+        # 透传媒体二进制；文件类媒体附带下载头，图片类由 <img> 直接渲染；
+        # 本地自传媒体按持久化的原始文件名还原（入站媒体保持既有编号命名）
         headers = {"Cache-Control": "private, max-age=1800"}
         if resource_type != "image":
-            filename = f"comment_media_{comment_id}.{resource_type}"
+            if post_queries and not message_id and media_file_name:
+                filename = media_file_name
+            else:
+                filename = f"comment_media_{comment_id}.{resource_type}"
             headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(filename)}"
         return Response(content=content, media_type=content_type, headers=headers)
     except Exception as e:

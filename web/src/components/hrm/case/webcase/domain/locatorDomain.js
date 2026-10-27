@@ -153,6 +153,35 @@ export function addLocator(step) {
   step.targetSnapshot.locators.push(createDefaultLocator());
 }
 
+/**
+ * 写入生成器产出的定位器：编辑既有候选时原位替换；新增时追加。
+ * @param {Object} step 步骤对象
+ * @param {Object} locator 生成器构建的定位器 {locatorType, locatorValue, enabled}
+ * @param {boolean} setPrimary 是否置顶为首选（编辑态替换的是首选时保持位置）
+ * @param {Object|null} editing 编辑中的原定位器对象（传入则原位替换）
+ */
+export function insertLocator(step, locator, setPrimary = false, editing = null) {
+  if (!step.targetSnapshot) {
+    step.targetSnapshot = createDefaultTargetSnapshot();
+  }
+  if (!Array.isArray(step.targetSnapshot.locators)) {
+    step.targetSnapshot.locators = [];
+  }
+  const locators = step.targetSnapshot.locators;
+  if (editing) {
+    const index = locators.indexOf(editing);
+    if (index >= 0) {
+      locators.splice(index, 1, locator);
+      if (setPrimary && index > 0) setPrimaryLocator(step, index);
+      return;
+    }
+  }
+  locators.push(locator);
+  if (setPrimary && locators.length > 1) {
+    setPrimaryLocator(step, locators.length - 1);
+  }
+}
+
 export function moveLocator(step, index, direction) {
   if (!step?.targetSnapshot?.locators) return;
   const targetIndex = index + direction;

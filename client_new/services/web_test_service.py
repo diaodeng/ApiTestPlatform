@@ -236,7 +236,19 @@ RECORDER_SCRIPT = """
   };
   const analyzeLocator = (target, locatorType, locatorValue) => {
     const value = locatorValue && typeof locatorValue === "object" ? { ...locatorValue } : {};
-    const matches = resolveLocatorMatches(locatorType, value);
+    // 含 :has-text 的锚点选择器：原生 querySelectorAll 解析不了（Playwright 专属
+    // 伪类），走 resolveAnchorSelector 的三段拆解模拟，语义与回放端一致（子串匹配）。
+    const selectorText = String((value && value.selector) || "");
+    const isAnchorCss = locatorType === "css" && selectorText.includes(":has-text(");
+    let matches = [];
+    if (isAnchorCss) {
+      const anchorParsed = parseAnchorSelector(selectorText);
+      matches = anchorParsed
+        ? resolveAnchorSelector(anchorParsed.baseSelector, anchorParsed.anchorText, anchorParsed.descendantSelector)
+        : [];
+    } else {
+      matches = resolveLocatorMatches(locatorType, value);
+    }
     const matchCount = matches.length;
     const targetIndex = locateTargetIndex(target, matches);
     let uniqueness = "missing";
@@ -263,6 +275,25 @@ RECORDER_SCRIPT = """
       uniqueness,
       usable
     };
+  };
+  // 把 "{base}:has-text(\"{text}\") {descendant}" 拆回三段（resolveAnchorSelector
+  // 的逆过程），供 analyzeLocator 对锚点选择器做录制端验证。
+  const parseAnchorSelector = (selector) => {
+    const text = String(selector || "");
+    const hasTextIdx = text.indexOf(':has-text("');
+    if (hasTextIdx < 0) return null;
+    const closeIdx = text.indexOf('")', hasTextIdx);
+    if (closeIdx < 0) return null;
+    // base 段截到 :has-text 前；锚文本在引号内；后代段在 ") 之后的剩余部分
+    let baseSelector = text.slice(0, hasTextIdx).trim();
+    const anchorText = text.slice(hasTextIdx + ':has-text("'.length, closeIdx);
+    let descendantSelector = text.slice(closeIdx + 2).trim();
+    // base 段可能以 " 祖先记号 中间层" 组合出现，取最后一个空格前的整段
+    // （构建时 base 是单记号，这里兼容将来扩展的中间层写法）
+    const spaceIdx = baseSelector.lastIndexOf(" ");
+    if (spaceIdx >= 0) baseSelector = baseSelector.slice(spaceIdx + 1);
+    if (!baseSelector || !anchorText) return null;
+    return { baseSelector, anchorText, descendantSelector: descendantSelector || "" };
   };
   const cssPath = (el) => {
     if (!(el instanceof Element)) return "";
@@ -299,6 +330,123 @@ RECORDER_SCRIPT = """
     }
     return parts.join(" > ");
   };
+  // 目标元素自身的"单层 css 记号"（不含祖先链与 nth-of-type）：
+  // 锚点选择器的后半段用，范围收敛交给祖先锚点，自身层保持简短稳定。
+  const cssSelfToken = (el) => {
+    if (!(el instanceof Element)) return "";
+    const stableId = attr(el, "id");
+    if (isStableToken(stableId)) return `#${cssEscape(stableId)}`;
+    const testId = attr(el, "data-testid") || attr(el, "data-test");
+    if (isStableToken(testId)) return `[data-testid="${cssEscape(testId)}"]`;
+    const tagName = (el.tagName || "").toLowerCase();
+    if (!tagName || tagName === "body" || tagName === "html") return "";
+    const stableClass = Array.from(el.classList || []).find((item) => isStableToken(item) && !isDynamicClassToken(item));
+    const nameAttr = attr(el, "name");
+    if (isStableToken(nameAttr)) {
+      return `${tagName}[name="${cssEscape(nameAttr)}"]`;
+    }
+    if (stableClass) {
+      return `${tagName}.${cssEscape(stableClass)}`;
+    }
+    return tagName;
+  };
+  // 锚点候选文本采集：只在祖先容器自身（含其直接 label 子元素）上找
+  // "字段名"类静态短文本，不深入业务内容区，避免锚到会变化的业务数据。
+  const collectAnchorTexts = (ancestor) => {
+    const texts = [];
+    const push = (value) => {
+      const t = cleanText(value);
+      if (t && t.length >= 2 && t.length <= 30 && !texts.includes(t)) texts.push(t);
+    };
+    push(attr(ancestor, "aria-label"));
+    // 直接子级 label / 字段名元素（Ant Design 表单的 label 节点）
+    Array.from(ancestor.children || []).forEach((child) => {
+      if (!(child instanceof Element)) return;
+      const tag = (child.tagName || "").toLowerCase();
+      const cls = String(child.className || "");
+      if (tag === "label" || /label/i.test(cls)) push(child.innerText || child.textContent);
+    });
+    // 祖先容器自身的 title 属性
+    push(attr(ancestor, "title"));
+    return texts;
+  };
+  // 录制端锚点选择器验证：原生 querySelectorAll 不认识 Playwright 专属的
+  // :has-text()，这里把选择器拆成"基础祖先CSS + 锚点文本 + 后代CSS"三段，
+  // 用 textContent 包含匹配模拟 :has-text 语义，保证录制端验证与回放端
+  // Playwright 解析行为一致（子串匹配）。
+  // 后代段在命中节点内解析：优先用节点自身 querySelectorAll（Scoped 查询），
+  // 不可用时退化为全量查询后按 contains 收敛，保证无头验证环境同样可跑。
+  const resolveAnchorSelector = (baseSelector, anchorText, descendantSelector) => {
+    let bases = [];
+    try {
+      bases = Array.from(document.querySelectorAll(baseSelector));
+    } catch (_error) {
+      return [];
+    }
+    const matched = bases.filter((node) => {
+      if (!(node instanceof Element)) return false;
+      return cleanText(node.textContent || "").includes(anchorText);
+    });
+    if (!descendantSelector) return matched;
+    const results = [];
+    matched.forEach((node) => {
+      let scoped = [];
+      if (typeof node.querySelectorAll === "function") {
+        try {
+          scoped = Array.from(node.querySelectorAll(descendantSelector));
+        } catch (_error) {
+          return;
+        }
+      } else {
+        try {
+          scoped = Array.from(document.querySelectorAll(descendantSelector)).filter((item) => item instanceof Element && node.contains(item));
+        } catch (_error) {
+          return;
+        }
+      }
+      scoped.forEach((item) => {
+        if (item instanceof Element && !results.includes(item)) results.push(item);
+      });
+    });
+    return results;
+  };
+  // 从 target 向上最多 anchorMaxDepth 层找锚点：每层尝试该层的"稳定 CSS 记号
+  // + 锚点文本"组合，命中数恰好为 1 且包含 target 才采纳（宁缺毋滥，不生成
+  // 会点错元素的假锚点）。
+  const buildAnchorSelector = (target, selfToken) => {
+    // Ant Design 等 UI 库的表单控件内部嵌套普遍 4~5 层（如
+    // search-form-item > item-control > ant-select > selection > rendered > input），
+    // 字段名 label 挂在最外层容器上，深度上限需要覆盖到 6 层。
+    const anchorMaxDepth = 6;
+    let current = target.parentElement;
+    for (let depth = 1; current && current.nodeType === 1 && depth <= anchorMaxDepth; depth += 1) {
+      const tag = (current.tagName || "").toLowerCase();
+      if (tag && tag !== "body" && tag !== "html") {
+        const stableId = attr(current, "id");
+        const stableClass = Array.from(current.classList || []).find((item) => isStableToken(item) && !isDynamicClassToken(item));
+        // 祖先记号：优先 id，其次首个稳定 class，退化到裸标签名
+        let baseSelector = "";
+        if (isStableToken(stableId)) baseSelector = `#${cssEscape(stableId)}`;
+        else if (stableClass) baseSelector = `${tag}.${cssEscape(stableClass)}`;
+        else baseSelector = tag;
+        if (baseSelector) {
+          const anchorTexts = collectAnchorTexts(current);
+          // 长文本优先：更长的标签文案更不容易被子串误命中（"Store Name" 优于 "Store"）
+          anchorTexts.sort((a, b) => b.length - a.length);
+          for (const anchorText of anchorTexts) {
+            const fullSelector = `${baseSelector}:has-text("${anchorText.replace(/"/g, '\\"')}") ${selfToken}`;
+            const matches = resolveAnchorSelector(baseSelector, anchorText, selfToken);
+            const unique = matches.length === 1 && matches[0] === target;
+            if (unique) {
+              return fullSelector;
+            }
+          }
+        }
+      }
+      current = current.parentElement;
+    }
+    return "";
+  };
   const buildLocators = (el, mode = {}) => {
     const preferStableLocators = mode && mode.preferStableLocators === true;
     const locators = [];
@@ -331,10 +479,28 @@ RECORDER_SCRIPT = """
     if (preferStableLocators && !locators.length && text && text.length <= 80) {
       pushLocator(locators, "text", { text, exact: true });
     }
-    const analyzed = locators.map((item, index) => ({
+    let analyzed = locators.map((item, index) => ({
       ...analyzeLocator(el, item.locatorType, item.locatorValue),
       sourcePriority: index
     }));
+    // 锚点定位器：仅当常规候选里没有任何"唯一命中"（回放将依赖 nth 序号兜底，
+    // 页面结构一变就会点错）时，才尝试从祖先容器上找"字段名/标签"类静态文本
+    // 做语义锚点，生成 "{祖先CSS}:has-text(\"{锚点文本}\") {目标自身CSS}" 形态
+    // 的 css 候选，让回放按业务语义收敛范围而不是按位置序号碰运气。
+    const hasUnique = analyzed.some((item) => item.usable && item.uniqueness === "unique");
+    if (!hasUnique) {
+      const cssSelfPart = cssSelfToken(el);
+      if (cssSelfPart) {
+        const anchorSelector = buildAnchorSelector(el, cssSelfPart);
+        if (anchorSelector) {
+          pushLocator(locators, "css", { selector: anchorSelector });
+          analyzed = locators.map((item, index) => ({
+            ...analyzeLocator(el, item.locatorType, item.locatorValue),
+            sourcePriority: index
+          }));
+        }
+      }
+    }
     analyzed.sort((a, b) => {
       const scoreA = a.usable ? (a.uniqueness === "unique" ? 0 : 1) : 2;
       const scoreB = b.usable ? (b.uniqueness === "unique" ? 0 : 1) : 2;
@@ -2624,6 +2790,10 @@ class WebTestService:
             # 浏览器凭证自刷新（browser_refresh 调度）：有头 Chromium 纯请求探活，
             # 续期后的 cookie 合并回 storage_state 并由服务端回写；与业务运行凭证互斥。
             return await cls._refresh_credential(req_data)
+        if command == "locator_probe":
+            # 定位器探针（编辑器"验证"按钮）：临时浏览器解析选择器返回命中摘要，
+            # 只读不落快照不进录制事件流；支持可选登录态会话复用。
+            return await cls._locator_probe(req_data)
         if command == "start_recording":
             return await cls._start_recording(req_data, event_sender)
         if command == "continue_recording":
@@ -2838,6 +3008,153 @@ class WebTestService:
                 }
             finally:
                 await _close_playwright_objects(page, context, browser, playwright)
+
+    @classmethod
+    async def _locator_probe(cls, req_data: dict[str, Any]) -> dict[str, Any]:
+        """执行定位器探针（编辑器生成器"验证"按钮下发）。
+
+        实现过程（wiki/features/web-locator-health-and-builder.md §3.1）：
+        1. 校验参数：selectors 非空（单次 ≤10 个）、timeout_ms 合法；
+        2. 可选复用浏览器会话（browserSessionId 有登录态）或临时开无头 Chromium
+           （无登录态，仅适合免登录页面）；可选先导航到 url；
+        3. 逐个选择器用 _build_locator 构建 Playwright Locator（与回放同款解析，
+           :has-text 等 Playwright 专属伪类原生支持），收集 count 与前 5 个元素摘要
+           （innerText 截断 60 字 + 可见性）；解析异常以 error 字段逐条回传不中断；
+        4. 探针 page 用完即关，不进录制事件流、不落步骤快照；
+        5. 业务数据放 result 内（服务端 AgentResponseWebUI 契约，顶层自定义键
+           会被 pydantic 静默丢弃）。
+        :param req_data: 服务端下发的命令消息，selectors 必备。
+        :return: webui 响应 dict，result 内含逐选择器命中结果与实际 pageUrl。
+        """
+        raw_selectors = req_data.get("selectors")
+        selectors = raw_selectors if isinstance(raw_selectors, list) else []
+        selectors = [item for item in selectors if isinstance(item, dict)][:10]
+        timeout_ms = req_data.get("timeoutMs") or req_data.get("timeout_ms") or 3000
+        try:
+            timeout_ms = max(500, min(int(timeout_ms), 10000))
+        except (TypeError, ValueError):
+            timeout_ms = 3000
+        url = str(req_data.get("url") or "").strip()
+        browser_session_id = str(req_data.get("browserSessionId") or req_data.get("browser_session_id") or "").strip()
+
+        if not selectors:
+            return {
+                "request_type": 3,
+                "command": "locator_probe",
+                "success": False,
+                "status": "failed",
+                "message": "参数不完整：selectors 不能为空",
+            }
+
+        playwright = browser = context = page = None
+        reused_session = False
+        try:
+            session = cls._get_browser_session(browser_session_id) if browser_session_id else None
+            if session is not None:
+                # 复用已有浏览器会话（有登录态）：直接在会话当前页上探。
+                page = session.page
+                reused_session = True
+            else:
+                # 无会话：临时无头 Chromium（探针只读页面，无头不影响解析结果；
+                # 与凭证刷新强制有头的场景不同——那是要向网关发请求续期）。
+                playwright, browser = await start_playwright_browser("chromium", headless=True)
+                context = await browser.new_context(ignore_https_errors=True)
+                page = await context.new_page()
+
+            if url:
+                await page.goto(url, wait_until="domcontentloaded", timeout=15000)
+
+            results: list[dict[str, Any]] = []
+            for item in selectors:
+                locator_type = str(item.get("locatorType") or item.get("locator_type") or "").strip()
+                locator_value = _as_dict(item.get("locatorValue") or item.get("locator_value"))
+                entry: dict[str, Any] = {"locatorType": locator_type, "locatorValue": locator_value}
+                try:
+                    locator = cls._build_locator(page, locator_type, locator_value, apply_index=False)
+                    count = await locator.count()
+                    samples: list[dict[str, Any]] = []
+                    if count > 0:
+                        for index in range(min(count, 5)):
+                            target = locator.nth(index)
+                            text = ""
+                            visible = False
+                            try:
+                                text = await target.inner_text(timeout=timeout_ms)
+                            except Exception:
+                                # 元素不可见/已销毁时 inner_text 可能超时，降级取 textContent
+                                try:
+                                    text = await target.text_content(timeout=timeout_ms) or ""
+                                except Exception:
+                                    text = ""
+                            try:
+                                visible = await target.is_visible()
+                            except Exception:
+                                visible = False
+                            samples.append(
+                                {
+                                    "index": index,
+                                    "text": (text or "").replace("\n", " ").strip()[:60],
+                                    "visible": visible,
+                                }
+                            )
+                    entry.update({"count": count, "samples": samples, "error": None})
+                except Exception as exc:
+                    # 单个选择器解析失败不影响其余候选（如语法错误/不支持类型）
+                    entry.update({"count": None, "samples": [], "error": str(exc) or type(exc).__name__})
+                results.append(entry)
+
+            page_url = ""
+            try:
+                page_url = page.url or ""
+            except Exception:
+                page_url = ""
+            logger.info(
+                f"定位器探针完成: selectors={len(results)}, page_url={page_url}, reused_session={reused_session}"
+            )
+            return {
+                "request_type": 3,
+                "command": "locator_probe",
+                "success": True,
+                "status": "success",
+                "message": "探针完成",
+                "result": {
+                    "probeId": req_data.get("probeId") or req_data.get("probe_id") or "",
+                    "pageUrl": page_url,
+                    "reusedSession": reused_session,
+                    "results": results,
+                },
+            }
+        except Exception as exc:
+            logger.exception(f"定位器探针异常: error={exc}")
+            return {
+                "request_type": 3,
+                "command": "locator_probe",
+                "success": False,
+                "status": "failed",
+                "message": str(exc) or type(exc).__name__,
+            }
+        finally:
+            # 只清理自建的浏览器对象；复用的会话页归会话管理，探针不碰
+            if not reused_session:
+                await _close_playwright_objects(page, context, browser, playwright)
+
+    @classmethod
+    def _get_browser_session(cls, session_id: str):
+        """按会话 ID 查找活跃浏览器会话（复用其页面做探针，拿到登录态）。
+
+        复用对象限定为仍活跃且页面存活的录制会话；已结束/已禁用采集的会话
+        页面可能正在关闭，复用会造成探针与关闭流程竞争，视为不可用。
+        """
+        candidates = list(cls._recorders.values()) + list(cls._retained_sessions.values())
+        for session in candidates:
+            if str(getattr(session, "recording_id", "")) != session_id:
+                continue
+            if not getattr(session, "active", False):
+                return None
+            page = getattr(session, "page", None)
+            if page is not None and not page.is_closed():
+                return session
+        return None
 
     @classmethod
     async def _emit_run_event(
@@ -5086,6 +5403,16 @@ class WebTestService:
 
         elapsed_ms = int((time.perf_counter() - started_at) * 1000)
         if indexed_fallback is not None:
+            # 防御：所有候选都解析到了元素但可见元素数全为 0 时，目标必然不可见
+            #（典型场景：Ant Design 搜索下拉已关闭，搜索框隐藏但仍留在 DOM 里）。
+            # 此时索引兜底会把内容敲进/点到隐藏元素上——无效动作却报 passed，
+            # 还要硬等满步超时（实测 300s）。这里直接按定位失败抛错，
+            # 让 fail_before/continue_on_failure 语义接管，日志给出真实原因。
+            if cls._all_candidates_invisible(attempts):
+                raise RuntimeError(
+                    "步骤元素全部候选均无可见元素（元素在 DOM 中但处于隐藏状态，"
+                    f"常见于下拉已关闭/页面结构变化），不做索引兜底: {json.dumps(attempts, ensure_ascii=False)}"
+                )
             for item in attempts:
                 if item.get("fallbackIndex") is not None:
                     item["message"] = (
@@ -5184,6 +5511,32 @@ class WebTestService:
             if index >= 0:
                 return index
         return None
+
+    @staticmethod
+    def _all_candidates_invisible(attempts: list[dict[str, Any]]) -> bool:
+        """判断本轮全部候选是否"解析到元素但可见数为 0"。
+
+        判定口径：至少存在一个候选产生过 rawCount（说明选择器语义有效、
+        元素在 DOM 中），且所有产生了 rawCount 的候选 visibleCount 均为 0。
+        visibleCount 只在 raw_count>1 时统计（唯一命中早 return 了），
+        rawCount==1 的候选说明已唯一命中不可能走到兜底，因此不参与判定、
+        也不影响"全隐藏"结论。没有 rawCount 的候选（attached 等待超时，
+        元素根本不存在）视为无信息，不阻断判定。
+        """
+        has_resolved = False
+        for item in attempts:
+            raw_count = _as_int(item.get("rawCount"), 0)
+            if raw_count <= 0:
+                continue
+            has_resolved = True
+            if item.get("visibleCount") is None:
+                # rawCount==1 的候选在唯一命中分支已返回；走到这里的候选
+                # 都做过 :visible 统计，缺失说明该轮被异常打断，信息不足
+                # 时保守放行（维持既有索引兜底行为）。
+                return False
+            if _as_int(item.get("visibleCount"), 0) > 0:
+                return False
+        return has_resolved
 
     @staticmethod
     def _resolve_locator_index_mode(runtime_options: dict[str, Any] | None) -> str:

@@ -161,7 +161,7 @@
                 />
                 <view v-else-if="block.type === 'file'" class="comment-media-link" @click="openMediaUrl(block.src)">
                   <text class="attachment-file-icon">📎</text>
-                  <text class="comment-media-link-text">查看群消息媒体</text>
+                  <text class="comment-media-link-text">{{ block.fileName || '查看群消息媒体' }}</text>
                 </view>
               </template>
             </view>
@@ -178,7 +178,7 @@
                 />
                 <view v-else class="comment-media-link" @click="openMediaUrl(media.src)">
                   <text class="attachment-file-icon">📎</text>
-                  <text class="comment-media-link-text">查看群消息媒体</text>
+                  <text class="comment-media-link-text">{{ media.fileName || '查看群消息媒体' }}</text>
                 </view>
               </template>
             </view>
@@ -397,6 +397,24 @@
           <view v-if="commentImages.length < MAX_COMMENT_IMAGES" class="comment-image-add" @click="chooseCommentImages">
             <text class="comment-image-add-icon">＋</text>
           </view>
+          <view v-if="commentFiles.length < MAX_COMMENT_FILES" class="comment-file-add" @click="chooseCommentFiles">
+            <text class="comment-file-add-icon">📎</text>
+            <text class="comment-file-add-text">文件</text>
+          </view>
+        </view>
+        <!-- 评论文件条：选文件后即时上传飞书换 file_key；内部评论不支持文件，整条隐藏。
+             文件无法与文字/图片合并为一条消息（飞书 post 不支持 file 元素），发送时拆分为
+             独立文件消息，芯片上持续显示"将拆分发送"提示 -->
+        <view v-if="!commentInternal && commentFiles.length" class="comment-file-strip">
+          <view v-for="(file, idx) in commentFiles" :key="file.previewId" class="comment-file-chip" :class="{ uploading: file.uploading }">
+            <text class="comment-file-chip-icon">📄</text>
+            <text class="comment-file-chip-name">{{ file.fileName }}</text>
+            <text v-if="file.uploading" class="comment-file-chip-status">上传中</text>
+            <text v-else-if="hasFileMixedContent" class="comment-file-chip-status mixed">将拆分发送</text>
+            <view class="comment-file-chip-remove" @click="removeCommentFile(idx)">
+              <text class="comment-image-remove-icon">×</text>
+            </view>
+          </view>
         </view>
         <view class="popup-check-row" @click="toggleCommentInternal">
           <view class="check-box" :class="{ checked: commentInternal }">
@@ -408,7 +426,7 @@
           <button class="popup-btn" @click="commentPopupVisible = false">取消</button>
           <button
             class="popup-btn primary"
-            :disabled="(!commentContent.trim() && !commentImages.length) || commentImagesUploading || submitting"
+            :disabled="(!commentContent.trim() && !commentImages.length && !commentFiles.length) || commentImagesUploading || commentFilesUploading || submitting"
             @click="submitComment"
           >
             发布
@@ -437,11 +455,14 @@
           </view>
           <view
             v-for="(member, idx) in mentionOptions"
-            :key="`${member.name}-${idx}`"
+            :key="`${member.openId || member.name}-${idx}`"
             class="mention-item"
             @click="pickMention(member)"
           >
-            <text class="mention-name">{{ member.name }}</text>
+            <view class="mention-item-main">
+              <text class="mention-name">{{ member.name }}</text>
+              <text v-if="member.inAnchorChat === false" class="mention-not-in-chat">不在本群</text>
+            </view>
             <text v-if="member.email" class="mention-email">{{ member.email }}</text>
           </view>
         </scroll-view>
@@ -790,6 +811,7 @@ import {
   getTicketComments,
   addTicketComment,
   uploadTicketCommentImage,
+  uploadTicketCommentFile,
   searchTicketGroupMembers,
   getTicketAttachments,
   buildTicketAttachmentUrl,
@@ -916,6 +938,19 @@ const commentImages = ref([])
 // 单条评论图片上限（与后端归一化校验/web 端同值）
 const MAX_COMMENT_IMAGES = 9
 const commentImagesUploading = computed(() => commentImages.value.some((img) => img.uploading || !img.imageKey))
+// 评论文件（二期）：选文件后立即上传飞书换 file_key，平台不落地文件；
+// 项结构 { previewId: 本地标识, filePath: 上传用路径, fileKey, fileName, fileType, uploading }
+const commentFiles = ref([])
+// 单条评论文件上限（与后端归一化校验/web 端同值）
+const MAX_COMMENT_FILES = 9
+// 单文件大小上限 30MB（与后端 MAX_FILE_BYTES 同值，本地预校验避免不支持的文件白传飞书）
+const MAX_COMMENT_FILE_BYTES = 30 * 1024 * 1024
+const commentFilesUploading = computed(() => commentFiles.value.some((file) => file.uploading || !file.fileKey))
+// 混排判定：有文件且（有正文文本/图片）→ 发送时拆分为多条消息，芯片持续提示
+const hasFileMixedContent = computed(
+  () => commentFiles.value.length > 0 && (Boolean(commentContent.value.trim()) || commentImages.value.length > 0)
+)
+let commentFileSeq = 0
 // 选中的 @ 人（选中即捕获 openId，随评论提交做结构化 segments，出站不再靠文本猜测）
 const commentMentions = ref([])
 // 评论 @ 人状态：输入 @ 唤起独立选择弹窗（顶部搜索框 + 候选列表），
@@ -1157,8 +1192,10 @@ async function fetchTicketAttachments() {
 /**
  * 从评论 attachments 中解析媒体展示列表（与 web 端 commentMediaItems 逻辑一致）。
  * attachments 第一层键已被后端转驼峰，但内层 JSON 列保持 snake_case，两种拼写都兼容。
+ * fileName 来源：本地评论发布归一化的 comment_files（file_key→file_name 映射），
+ * 下载链接据此还原原始文件名；入站群消息文件无该映射回退空（调用方给默认文案）。
  * @param {object} item 评论对象
- * @returns {Array<{src: string, isImage: boolean}>} 媒体列表；无媒体返回空数组
+ * @returns {Array<{src: string, isImage: boolean, fileName: string}>} 媒体列表；无媒体返回空数组
  */
 function commentMediaItems(item) {
   const att = item && item.attachments ? item.attachments : {}
@@ -1174,6 +1211,14 @@ function commentMediaItems(item) {
   } else if (mediaContent && typeof mediaContent === 'object') {
     parsed = mediaContent
   }
+  // 本地评论文件名映射：comment_files 的 file_key → file_name（发布归一化持久化）
+  const fileNameMap = new Map()
+  const rawFiles = Array.isArray(att.commentFiles) ? att.commentFiles : (Array.isArray(att.comment_files) ? att.comment_files : [])
+  for (const f of rawFiles) {
+    const key = String((f && (f.fileKey || f.file_key)) || '').trim()
+    const name = String((f && (f.fileName || f.file_name)) || '').trim()
+    if (key) fileNameMap.set(key, name)
+  }
   const postMedia = Array.isArray(att.postMedia) && att.postMedia.length
     ? att.postMedia
     : (Array.isArray(parsed.post_media) ? parsed.post_media : [])
@@ -1181,14 +1226,19 @@ function commentMediaItems(item) {
     return postMedia
       .map((m, index) => {
         const isImage = Boolean(m && (m.imageKey || m.image_key))
-        const isFile = Boolean(m && (m.fileKey || m.file_key))
+        const fileKey = String((m && (m.fileKey || m.file_key)) || '').trim()
+        const isFile = Boolean(!isImage && fileKey)
         if (!isImage && !isFile) return null
-        return { src: buildTicketCommentMediaUrl(item.id, index), isImage }
+        return {
+          src: buildTicketCommentMediaUrl(item.id, index),
+          isImage,
+          fileName: isFile ? fileNameMap.get(fileKey) || '' : ''
+        }
       })
       .filter(Boolean)
   }
   if (!['image', 'file', 'media', 'audio'].includes(type)) return []
-  return [{ src: buildTicketCommentMediaUrl(item.id), isImage: type === 'image' }]
+  return [{ src: buildTicketCommentMediaUrl(item.id), isImage: type === 'image', fileName: '' }]
 }
 
 // === 评论块级交替展示：结构化片段 → 占位符+媒体 → legacy 三级回退 ===
@@ -1196,7 +1246,10 @@ const COMMENT_MEDIA_PLACEHOLDERS = new Set(['[图片]', '[文件]', '[视频]', 
 
 /**
  * 提取评论的 @人元信息（按出现顺序去重）。
- * 来源：新本地评论 attachments.segments / 入站评论 attachments.content_segments。
+ * 来源（按优先级）：
+ * 1) 新本地评论 attachments.segments / 入站评论 attachments.content_segments 的 mention 片段；
+ * 2) 入站评论 attachments.mentions 数组兜底（存量 post 媒体消息的 content_segments
+ *    是整段 text 无 mention 片段，mention 元信息只在该数组中）。
  * @param {object} item 评论对象
  * @returns {Array<{name: string, openId: string}>} @人元信息
  */
@@ -1204,14 +1257,24 @@ function commentMentionMeta(item) {
   const att = item && item.attachments ? item.attachments : {}
   const meta = []
   const seen = new Set()
+  const pushMeta = (name, openId) => {
+    const trimmed = String(name || '').trim()
+    if (!trimmed || seen.has(trimmed)) return
+    seen.add(trimmed)
+    meta.push({ name: trimmed, openId: String(openId || '') })
+  }
   for (const source of [att.segments, att.contentSegments || att.content_segments]) {
     if (!Array.isArray(source)) continue
     for (const seg of source) {
       if (String((seg && seg.type) || '') !== 'mention') continue
-      const name = String((seg && seg.name) || '').trim()
-      if (!name || seen.has(name)) continue
-      seen.add(name)
-      meta.push({ name, openId: String((seg && seg.openId) || '') })
+      pushMeta(seg && seg.name, seg && seg.openId)
+    }
+  }
+  // mentions 数组兜底：飞书原始 mention 元数据（key/name/openId），segments 无 mention 片段时启用
+  if (Array.isArray(att.mentions)) {
+    for (const mention of att.mentions) {
+      if (!mention || typeof mention !== 'object') continue
+      pushMeta(mention.name, mention.openId || mention.open_id)
     }
   }
   return meta
@@ -1291,6 +1354,13 @@ function commentBlocks(item) {
       }
     }
     flushText()
+    // 文件附件不进 segments（飞书 post 不支持 file 元素，发送时独立成条），
+    // 展示时按 post_media 序号追加在正文/图片之后（mediaItems 中非图片项即本地文件，序号已含图前缀）
+    for (const media of commentMediaItems(item)) {
+      if (!media.isImage) {
+        blocks.push({ type: 'file', src: media.src, fileName: media.fileName || '' })
+      }
+    }
     return blocks.length ? blocks : null
   }
   const mediaItems = commentMediaItems(item)
@@ -1306,7 +1376,7 @@ function commentBlocks(item) {
           const media = mediaItems[mediaIdx]
           mediaIdx += 1
           if (media) {
-            blocks.push({ type: media.isImage ? 'image' : 'file', src: media.src })
+            blocks.push({ type: media.isImage ? 'image' : 'file', src: media.src, fileName: media.fileName || '' })
           }
         } else if (part) {
           textBuffer.parts.push(...splitTextByMentions(part, mentionMeta))
@@ -1652,6 +1722,7 @@ function openCommentInput() {
   commentContent.value = ''
   commentInternal.value = false
   clearCommentImages()
+  clearCommentFiles()
   commentMentions.value = []
   clearMentionState()
   mentionDismissedAt = -1
@@ -1727,14 +1798,259 @@ function clearCommentImages() {
 }
 
 /**
+ * 评论弹层选择文件（二期）：
+ * - App-Plus（Android/iOS）：uni.chooseFile 不支持，走 plus.gallery/plus.io 不可行，
+ *   实际用 uni.chooseFile 仅 H5 可用——App 端用 plus.android 意图过重，收敛为
+ *   条件编译：APP-PLUS 用 plus.io 选择器（ACTION_GET_CONTENT），H5 用 input[type=file]；
+ * - 本地先预校验文件名与大小（≤30MB），不支持的文件不上传飞书；
+ * - 文件与文字/图片混排时弹确认（发送时将拆分为多条消息），用户可取消。
+ */
+function chooseCommentFiles() {
+  if (commentInternal.value) {
+    uni.showToast({ title: '内部评论暂不支持文件', icon: 'none' })
+    return
+  }
+  const remaining = MAX_COMMENT_FILES - commentFiles.value.length
+  if (remaining <= 0) {
+    uni.showToast({ title: `单条评论最多 ${MAX_COMMENT_FILES} 个文件`, icon: 'none' })
+    return
+  }
+  // #ifdef APP-PLUS
+  chooseCommentFilePlus(remaining)
+  // #endif
+  // #ifndef APP-PLUS
+  chooseCommentFileH5(remaining)
+  // #endif
+}
+
+// #ifdef APP-PLUS
+/**
+ * App 端文件选择：走系统文件选择器（ACTION_GET_CONTENT，mime 为"任意类型"通配，
+ * 任意扩展名可选）。选取结果为 content:// 协议地址，需复制到应用临时目录
+ * 才能被 uni.uploadFile 读取（plus.io 解析 content 协议）。
+ * @param {number} remaining 剩余可选文件数
+ */
+function chooseCommentFilePlus(remaining) {
+  if (remaining < 1) return
+  if (typeof plus === 'undefined' || !plus || !plus.android) {
+    uni.showToast({ title: '当前环境不支持选择文件', icon: 'none' })
+    return
+  }
+  // 确保上传临时目录存在（convertLocalFileSystemURL 对不存在目录的 FileOutputStream 会抛 FileNotFoundException）
+  plus.io.resolveLocalFileSystemURL('_doc/', (docEntry) => {
+    docEntry.getDirectory('comment_upload', { create: true }, () => {
+      const main = plus.android.runtimeMainActivity()
+      const Intent = plus.android.importClass('android.content.Intent')
+      const intent = new Intent(Intent.ACTION_GET_CONTENT)
+      intent.setType('*/*')
+      intent.addCategory(Intent.CATEGORY_OPENABLE)
+      plus.android.importClass(intent)
+      main.startActivityForResult(
+        plus.android.invoke('android.content.Intent', 'createChooser', intent, '选择文件'),
+        (event) => {
+          const uri = event && event.uri
+          if (!uri) return
+          resolveContentUriToTemp(uri, (tempPath, fileName) => {
+            if (tempPath) uploadCommentFileAsync(tempPath, fileName)
+          })
+        }
+      )
+    }, () => {
+      uni.showToast({ title: '创建上传目录失败', icon: 'none' })
+    })
+  }, () => {
+    uni.showToast({ title: '存储不可用', icon: 'none' })
+  })
+}
+
+/**
+ * 把 content:// 协议地址复制为应用临时文件（uni.uploadFile 只认本地路径）。
+ * 文件名优先从查询参数 displayName 取，取不到用时间戳兜底（扩展名保留）。
+ * @param {string} contentUri content:// 开头的系统文件地址
+ * @param {Function} callback 回调 (tempPath, fileName)
+ */
+function resolveContentUriToTemp(contentUri, callback) {
+  if (typeof plus === 'undefined' || !plus || !plus.android) {
+    uni.showToast({ title: '当前环境不支持读取文件', icon: 'none' })
+    callback(null, null)
+    return
+  }
+  try {
+    const Activity = plus.android.runtimeMainActivity()
+    const resolver = Activity.getContentResolver()
+    const JavaUri = plus.android.invoke('android.net.Uri', 'parse', contentUri)
+    // 查询显示名
+    let displayName = ''
+    try {
+      const cursor = resolver.query(JavaUri, null, null, null, null)
+      if (cursor && cursor.moveToFirst()) {
+        displayName = String(cursor.getString(cursor.getColumnIndex('_display_name')) || '')
+      }
+      if (cursor) cursor.close()
+    } catch (e) {
+      displayName = ''
+    }
+    if (!displayName) {
+      const tail = String(contentUri).split('/').pop() || ''
+      displayName = tail.includes('.') ? tail : `file_${Date.now()}`
+    }
+    // 打开输入流复制到临时目录
+    const stream = resolver.openInputStream(JavaUri)
+    const tempName = `comment_file_${Date.now()}_${displayName}`
+    const savePath = `_doc/comment_upload/${tempName}`
+    const outFile = plus.io.convertLocalFileSystemURL(savePath)
+    const FileOutputStream = plus.android.invoke('java.io.FileOutputStream', 'new', outFile)
+    const buffer = plus.android.invoke('java.lang.reflect.Array', 'newInstance', plus.android.invoke('java.lang.Byte', 'TYPE'), 8192)
+    let len = 0
+    // eslint-disable-next-line no-constant-condition
+    while (true) {
+      len = stream.read(buffer)
+      if (len <= 0) break
+      FileOutputStream.write(buffer, 0, len)
+    }
+    FileOutputStream.flush()
+    FileOutputStream.close()
+    stream.close()
+    callback(savePath, displayName)
+  } catch (e) {
+    console.warn('content uri resolve failed', e)
+    uni.showToast({ title: '读取文件失败，请重试', icon: 'none' })
+    callback(null, null)
+  }
+}
+// #endif
+
+// #ifndef APP-PLUS
+/**
+ * H5 端文件选择：动态 input[type=file]，选择即上传（uni.uploadFile 兼容 H5 Blob 路径）。
+ * @param {number} remaining 剩余可选文件数
+ */
+function chooseCommentFileH5(remaining) {
+  if (remaining < 1) return
+  const input = document.createElement('input')
+  input.type = 'file'
+  input.multiple = remaining > 1
+  input.onchange = () => {
+    const files = Array.from(input.files || []).slice(0, remaining)
+    files.forEach((file) => {
+      const path = URL.createObjectURL(file)
+      uploadCommentFileAsync(path, file.name, () => URL.revokeObjectURL(path))
+    })
+  }
+  input.click()
+}
+// #endif
+
+/**
+ * 上传一个评论文件：本地预校验名称与大小 → 混排确认 → 芯片占位上传中 →
+ * 成功回填 file_key；失败从文件条移除（request 层已 toast 失败原因）。
+ * @param {string} filePath 本地文件路径
+ * @param {string} fileName 原始文件名（App 端由 content 协议解析，H5 端由 File.name 取）
+ * @param {Function} [onCleanup] 上传结束后的本地资源清理回调（H5 revoke objectURL）
+ */
+async function uploadCommentFileAsync(filePath, fileName, onCleanup) {
+  const cleanName = String(fileName || '').trim()
+  if (!cleanName || cleanName.startsWith('.')) {
+    uni.showToast({ title: '文件名不能为空，请重命名后再上传', icon: 'none' })
+    if (onCleanup) onCleanup()
+    return
+  }
+  const fileSize = await getCommentFileSize(filePath)
+  if (fileSize > MAX_COMMENT_FILE_BYTES) {
+    uni.showToast({ title: `「${cleanName}」超过 30MB，未上传`, icon: 'none' })
+    if (onCleanup) onCleanup()
+    return
+  }
+  if (hasFileMixedContent.value) {
+    const confirmed = await new Promise((resolve) => {
+      uni.showModal({
+        title: '文件将拆分发送',
+        content: `「${cleanName}」无法与文字/图片合并在同一条消息中，发送时将拆分为独立消息（正文一条、文件一条）。仍要添加吗？`,
+        confirmText: '仍要添加',
+        cancelText: '取消',
+        success: (res) => resolve(Boolean(res.confirm)),
+        fail: () => resolve(false)
+      })
+    })
+    if (!confirmed) {
+      if (onCleanup) onCleanup()
+      return
+    }
+  }
+  const previewId = `file_local_${Date.now()}_${commentFileSeq}`
+  commentFileSeq += 1
+  // 必须用 reactive 包裹（同图片上传：直接改普通对象绕过响应式代理会"最后上传的一直转圈"）
+  const item = reactive({ previewId, filePath, fileKey: '', fileName: cleanName, fileType: '', uploading: true })
+  commentFiles.value.push(item)
+  try {
+    const result = await uploadTicketCommentFile(filePath)
+    const fileKey = String((result && result.data && result.data.fileKey) || '').trim()
+    const fileType = String((result && result.data && result.data.fileType) || 'stream').trim()
+    if (!fileKey) throw new Error('缺少 fileKey')
+    item.fileKey = fileKey
+    item.fileType = fileType || 'stream'
+    item.uploading = false
+  } catch (e) {
+    commentFiles.value = commentFiles.value.filter((file) => file !== item)
+  } finally {
+    if (onCleanup) onCleanup()
+  }
+}
+
+/**
+ * 读取本地文件大小（字节）：H5 端 fetch Blob 取 size；App 端 plus.io 属性；
+ * 取不到（环境不支持）返回 0 放行，交给后端 30MB 校验兜底。
+ * @param {string} filePath 本地文件路径
+ * @returns {Promise<number>} 文件字节数；取不到返回 0
+ */
+async function getCommentFileSize(filePath) {
+  // #ifndef APP-PLUS
+  try {
+    const response = await fetch(filePath)
+    const blob = await response.blob()
+    return Number(blob.size || 0)
+  } catch (e) {
+    return 0
+  }
+  // #endif
+  // #ifdef APP-PLUS
+  try {
+    return await new Promise((resolve) => {
+      const plus = window.plus || (typeof plus !== 'undefined' ? plus : null)
+      if (!plus) return resolve(0)
+      plus.io.resolveLocalFileSystemURL(filePath, (entry) => {
+        entry.file((fileInfo) => resolve(Number(fileInfo.size || 0)), () => resolve(0))
+      }, () => resolve(0))
+    })
+  } catch (e) {
+    return 0
+  }
+  // #endif
+}
+
+/**
+ * 移除一个已选评论文件（已上传的 file_key 不作废，飞书侧无成本）。
+ * @param {number} index 文件条序号
+ */
+function removeCommentFile(index) {
+  commentFiles.value.splice(index, 1)
+}
+
+/** 清空全部已选评论文件（打开弹层/切换内部评论/提交成功时调用） */
+function clearCommentFiles() {
+  commentFiles.value = []
+}
+
+/**
  * 切换内部评论勾选：内部评论语义为仅系统内可见、不外发，
- * 不支持图片（与 web 端一期口径一致），勾选时清空已选图片并提示。
+ * 不支持图片与文件（与 web 端口径一致），勾选时清空已选媒体并提示。
  */
 function toggleCommentInternal() {
   commentInternal.value = !commentInternal.value
-  if (commentInternal.value && commentImages.value.length) {
+  if (commentInternal.value && (commentImages.value.length || commentFiles.value.length)) {
     clearCommentImages()
-    uni.showToast({ title: '内部评论不支持图片，已清空', icon: 'none' })
+    clearCommentFiles()
+    uni.showToast({ title: '内部评论不支持图片与文件，已清空', icon: 'none' })
   }
 }
 
@@ -1758,6 +2074,8 @@ function clearMentionState() {
 
 /**
  * 防抖搜索群成员（弹窗搜索框与 @ 触发时共用）。
+ * 服务端已按 openId 聚合去重（同一人多群只返回一行，chats 汇总所在群），
+ * 前端仅做 openId 兜底排重与无效行过滤，并携带 ticketId 获取"不在本群"标识。
  * @param {string} query 搜索关键字（空串时清空候选不搜索）
  */
 function scheduleMentionSearch(query) {
@@ -1770,15 +2088,19 @@ function scheduleMentionSearch(query) {
   mentionSearchTimer = setTimeout(() => {
     mentionSearchTimer = null
     mentionLoading.value = true
-    searchTicketGroupMembers(query, { limit: 20 })
+    searchTicketGroupMembers(query, { limit: 20, ticketId: ticketId.value })
       .then((result) => {
         const rows = (result && result.data && Array.isArray(result.data.rows)) ? result.data.rows : []
-        // 与 web 端一致：按姓名排重，最多 20 条
+        // 按 openId 兜底排重（同名不同人是不同 open_id，保留区分；后端已按 openId 聚合，正常不会重复）
         const seen = new Set()
         mentionOptions.value = rows.filter((row) => {
+          const openId = String(row.openId || '').trim()
           const name = String(row.name || '').trim()
-          if (!name || seen.has(name)) return false
-          seen.add(name)
+          if (!name) return false
+          // openId 缺失（异常数据）退化为按姓名排重
+          const key = openId || `name:${name}`
+          if (seen.has(key)) return false
+          seen.add(key)
           return true
         })
       })
@@ -1911,29 +2233,55 @@ function copyDescription() {
 
 /**
  * 提交评论。
- * 图片随 attachments.comment_images 提交（选图阶段已换好 image_key）；
- * 允许纯图评论（无文本有图放行），内部评论不支持图片。
+ * 图片随 attachments.comment_images、文件随 attachments.comment_files 提交
+ * （选图/选文件阶段已换好内容键）；允许纯图/纯文件评论（无文本有媒体放行），
+ * 内部评论不支持图片与文件；
+ * 文件与文字/图片混排时先弹最终确认（飞书 post 不支持 file 元素，
+ * 发送时拆分为 1 条正文 + N 条文件消息），取消则留在编辑态。
  */
 async function submitComment() {
-  if (commentImagesUploading.value) {
-    uni.showToast({ title: '图片正在上传，请稍候', icon: 'none' })
+  if (commentImagesUploading.value || commentFilesUploading.value) {
+    uni.showToast({ title: '图片/文件正在上传，请稍候', icon: 'none' })
     return
   }
-  if (commentInternal.value && commentImages.value.length) {
-    uni.showToast({ title: '内部评论暂不支持图片', icon: 'none' })
+  if (commentInternal.value && (commentImages.value.length || commentFiles.value.length)) {
+    uni.showToast({ title: '内部评论暂不支持图片与文件', icon: 'none' })
     return
+  }
+  const trimmedFiles = commentFiles.value.filter((file) => file.fileKey)
+  const trimmedContent = commentContent.value.trim()
+  const mixed = trimmedFiles.length > 0 && (Boolean(trimmedContent) || commentImages.value.length > 0)
+  if (mixed) {
+    const confirmed = await new Promise((resolve) => {
+      uni.showModal({
+        title: '文件将拆分发送',
+        content: `文件附件无法与文字/图片合并在同一条消息中，发送时将拆分为 ${1 + trimmedFiles.length} 条消息（正文一条、文件各一条）。是否立即发送？`,
+        confirmText: '立即发送',
+        cancelText: '取消',
+        success: (res) => resolve(Boolean(res.confirm)),
+        fail: () => resolve(false)
+      })
+    })
+    if (!confirmed) return
   }
   const payload = {
-    content: commentContent.value.trim(),
+    content: trimmedContent,
     isInternal: commentInternal.value
   }
-  // mentions 按正文实际出现的 @姓名 过滤（用户选完又删掉的场景）；与图片合并进 attachments
+  // mentions 按正文实际出现的 @姓名 过滤（用户选完又删掉的场景）；与媒体合并进 attachments
   const contentText = String(payload.content || '')
   const usedMentions = commentMentions.value.filter((m) => contentText.includes(`@${m.name}`))
-  if (commentImages.value.length || usedMentions.length) {
+  if (commentImages.value.length || usedMentions.length || trimmedFiles.length) {
     payload.attachments = {}
     if (commentImages.value.length) {
       payload.attachments.comment_images = commentImages.value.map((img) => ({ image_key: img.imageKey }))
+    }
+    if (trimmedFiles.length) {
+      payload.attachments.comment_files = trimmedFiles.map((file) => ({
+        file_key: file.fileKey,
+        file_name: file.fileName,
+        file_type: file.fileType || 'stream'
+      }))
     }
     if (usedMentions.length) {
       payload.attachments.mentions = usedMentions.map((m) => ({ name: m.name, openId: m.openId }))
@@ -1945,6 +2293,7 @@ async function submitComment() {
     uni.showToast({ title: '评论成功', icon: 'success' })
     commentPopupVisible.value = false
     clearCommentImages()
+    clearCommentFiles()
     commentMentions.value = []
     clearMentionState()
     tabLoaded.value.comments = false
@@ -3017,6 +3366,22 @@ function formatAiJson(value) {
   color: #303133;
   flex-shrink: 0;
 }
+/* 姓名与"不在本群"标识同行展示 */
+.mention-item-main {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  flex-shrink: 0;
+}
+/* 不在本群标识：该人不在工单锚点群，@ 了群内无红点提醒（仅提示不拦截） */
+.mention-not-in-chat {
+  font-size: 20rpx;
+  color: #e6a23c;
+  border: 1rpx solid #e6a23c;
+  border-radius: 6rpx;
+  padding: 2rpx 8rpx;
+  flex-shrink: 0;
+}
 .mention-email {
   font-size: 22rpx;
   color: #909399;
@@ -3116,6 +3481,74 @@ function formatAiJson(value) {
   color: #909399;
   font-size: 48rpx;
   line-height: 48rpx;
+}
+/* 评论文件条：文件芯片（图标+文件名+状态+移除），横向换行排列（二期） */
+.comment-file-add {
+  width: 120rpx;
+  height: 120rpx;
+  margin: 8rpx 0 8rpx 12rpx;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border: 2rpx dashed #c0c4cc;
+  border-radius: 10rpx;
+}
+.comment-file-add-icon {
+  font-size: 40rpx;
+  line-height: 44rpx;
+}
+.comment-file-add-text {
+  color: #909399;
+  font-size: 20rpx;
+  line-height: 28rpx;
+}
+.comment-file-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10rpx;
+  margin: 12rpx 0 0;
+}
+.comment-file-chip {
+  display: flex;
+  align-items: center;
+  max-width: 440rpx;
+  padding: 8rpx 16rpx;
+  background-color: #f5f7fa;
+  border: 2rpx solid #e4e7ed;
+  border-radius: 8rpx;
+}
+.comment-file-chip.uploading {
+  opacity: 0.6;
+}
+.comment-file-chip-icon {
+  font-size: 26rpx;
+  margin-right: 8rpx;
+}
+.comment-file-chip-name {
+  color: #606266;
+  font-size: 24rpx;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.comment-file-chip-status {
+  color: #a8abb2;
+  font-size: 20rpx;
+  margin-left: 10rpx;
+  flex-shrink: 0;
+}
+.comment-file-chip-status.mixed {
+  color: #e6a23c;
+}
+.comment-file-chip-remove {
+  width: 40rpx;
+  height: 40rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 6rpx;
+  flex-shrink: 0;
 }
 .popup-actions {
   display: flex;

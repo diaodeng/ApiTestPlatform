@@ -152,17 +152,34 @@ export function uploadTicketCommentImage(filePath) {
 }
 
 /**
+ * 上传评论文件（评论弹层选文件后即时转传飞书换 file_key，平台不落地文件）。
+ * 任意类型文件（csv/excel/word/pdf/txt/zip 等），单文件 ≤30MB、文件名不能为空；
+ * 类型/大小应先在本地预校验（避免不支持的文件白传飞书），与 web 端同规则。
+ * @param {string} filePath 本地文件路径（uni.chooseFile/chooseMessageFile 等返回）
+ * @returns {Promise<object>} 统一响应体，data 为 { fileKey, fileName, fileType }
+ */
+export function uploadTicketCommentFile(filePath) {
+  return uploadFile({ url: '/ticket/comments/file', filePath, name: 'file', timeout: 120000 })
+}
+
+/**
  * 群成员本地缓存模糊搜索（评论 @ 人下拉数据源，与 web 端同接口）。
  * 匹配口径：姓名包含、邮箱包含、拼音全拼前缀、拼音首字母前缀，命中任一即返回。
  * 权限 ticket:sync:config:list；数据来自飞书群成员同步定时任务，未同步时返回空列表。
  * @param {string} keyword 搜索关键字
  * @param {object} [options] 可选项
  * @param {number} [options.limit=20] 返回条数上限（最大 100）
- * @returns {Promise<object>} 统一响应体，data.rows 为成员数组（name/email/chatId 等）
+ * @param {number|string} [options.ticketId] 工单ID；提供时每个成员附加 inAnchorChat
+ *   标识（是否在该工单最新锚点群，null=无锚点），供 @ 候选展示"不在本群"提示
+ * @returns {Promise<object>} 统一响应体，data.rows 为成员数组（name/email/chats/inAnchorChat 等）
  */
 export function searchTicketGroupMembers(keyword, options = {}) {
   const limit = options.limit === undefined ? 20 : options.limit
-  return get(`/ticket/sync/group-members/search?keyword=${encodeURIComponent(String(keyword || ''))}&limit=${limit}`)
+  let url = `/ticket/sync/group-members/search?keyword=${encodeURIComponent(String(keyword || ''))}&limit=${limit}`
+  if (options.ticketId !== undefined && options.ticketId !== null && options.ticketId !== '') {
+    url += `&ticketId=${encodeURIComponent(String(options.ticketId))}`
+  }
+  return get(url)
 }
 
 /**
