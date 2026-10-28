@@ -122,6 +122,7 @@ SQLite 可能返回 `bytes`（BLOB），不能直接 JSON 序列化：先按 UTF
 
 - **表树默认折叠**：只列「表/视图 + 行数」，字段按需点箭头展开（`expandAll=false` + `treeKey` 递增重渲染实现一键展开/折叠），几百张表时不会一次性铺满左栏；过滤框仍会同时匹配表名与字段名。
 - **双击表才加载数据**：表树一次拿到全量目录（含字段），单击只高亮；避免用户翻树时误触发大表查询。
+- **宽表横向滚动收敛在表格内部**：弹窗内容 → 网格 `1fr` 列 → 主区域 → 页签内容 → 表格容器全链路补 `min-width: 0`（否则 `1fr` 列按内容撑开），并覆盖全屏弹窗 `.ticket-db-viewer-dialog .el-dialog__body { overflow: hidden }`；横向滚动条只出现在 `el-table` 底部、序号列 `fixed="left"`，不再出现整页/弹窗级横向滚动。
 - **服务端排序**：表头 `sortable="custom"` → `orderBy/order` 传后端，避免"只排当前页"的假排序。
 - **总数未知也能翻页**：COUNT 超时返回 `total=None`，前端按"当前页 + hasNext"估算分页总数。
 - **准备进度复用**：`useLogPrepareProgress().prepareWithDownloadProgress` + 400ms 轮询

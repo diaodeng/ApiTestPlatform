@@ -764,6 +764,10 @@ onBeforeUnmount(() => {
   gap: 10px;
   height: calc(100vh - 140px);
   min-height: 420px;
+  /* 内容宽度必须收敛在弹窗内：否则宽表会把整页撑出横向滚动条 */
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
 }
 .db-viewer-toolbar {
   display: flex;
@@ -789,6 +793,8 @@ onBeforeUnmount(() => {
 .db-viewer-body {
   flex: 1;
   min-height: 0;
+  /* 网格列的最小宽度必须为 0，否则 1fr 列会被宽表按内容撑开（横向滚动跑到页面级） */
+  min-width: 0;
   display: grid;
   grid-template-columns: 320px 1fr;
   gap: 12px;
@@ -797,6 +803,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 4px;
 }
@@ -847,6 +854,9 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  /* 宽表横向滚动收敛在表格内部，主区域不允许被内容撑宽 */
+  min-width: 0;
+  overflow: hidden;
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 4px;
   padding: 0 10px;
@@ -856,13 +866,17 @@ onBeforeUnmount(() => {
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  min-width: 0;
 }
 .db-viewer-tabs :deep(.el-tabs__content) {
   flex: 1;
   min-height: 0;
+  min-width: 0;
+  overflow: hidden;
 }
 .db-viewer-tabs :deep(.el-tab-pane) {
   height: 100%;
+  min-width: 0;
 }
 .db-data-pane,
 .db-sql-pane {
@@ -871,6 +885,7 @@ onBeforeUnmount(() => {
   gap: 8px;
   height: 100%;
   min-height: 0;
+  min-width: 0;
 }
 .db-data-toolbar,
 .db-sql-toolbar {
@@ -891,6 +906,8 @@ onBeforeUnmount(() => {
 .db-sql-grid {
   flex: 1;
   min-height: 0;
+  min-width: 0;
+  overflow: hidden;
 }
 .db-sql-editor {
   flex: none;
@@ -949,5 +966,19 @@ onBeforeUnmount(() => {
   max-width: 420px;
   text-align: center;
   word-break: break-all;
+}
+</style>
+
+<style>
+/*
+ * DB 查看弹窗：全屏弹窗的 .el-dialog__body 默认是 overflow:auto，
+ * 宽表把内容撑宽后就会出现"整页/弹窗级横向滚动条"（滚动条落在窗口底部，而不是表格上）。
+ * 这里固定弹窗内容高度并禁止弹窗级滚动，让横向滚动只发生在表格内部；
+ * 与 LogViewerDialog 的 .ticket-log-viewer-dialog 处理方式保持一致。
+ */
+.ticket-db-viewer-dialog .el-dialog__body {
+  position: relative;
+  height: calc(100vh - 56px);
+  overflow: hidden;
 }
 </style>

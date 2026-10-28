@@ -141,12 +141,16 @@ function handleSortChange(payload) {
   gap: 8px;
   height: 100%;
   min-height: 0;
+  /* 宽表必须由表格自身横向滚动，容器宽度不能被内容撑开 */
+  min-width: 0;
+  overflow: hidden;
 }
 .db-result-toolbar {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 .db-result-meta {
   color: var(--el-text-color-secondary);
@@ -161,6 +165,7 @@ function handleSortChange(payload) {
 .db-result-table {
   flex: 1;
   min-height: 0;
+  min-width: 0;
 }
 .db-result-table :deep(th.el-table__cell) {
   background: var(--el-fill-color-lighter);
