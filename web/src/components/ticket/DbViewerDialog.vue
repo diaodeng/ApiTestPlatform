@@ -208,7 +208,8 @@ const { prepareWithDownloadProgress, getDownloadProgress } = useLogPrepareProgre
 
 const treeRef = ref(null)
 const treeFilter = ref('')
-const expandAll = ref(true)
+// 表树默认折叠：只展示表/视图清单，字段按需点箭头展开，避免几百张表时一次性铺满
+const expandAll = ref(false)
 const treeKey = ref(0)
 const treeProps = { label: 'name', children: 'children' }
 
@@ -738,7 +739,8 @@ function resetState() {
   sqlResult.value = null
   sqlMaxRows.value = 500
   treeFilter.value = ''
-  expandAll.value = true
+  // 与打开时保持一致：下次打开仍默认折叠
+  expandAll.value = false
 }
 
 /**
