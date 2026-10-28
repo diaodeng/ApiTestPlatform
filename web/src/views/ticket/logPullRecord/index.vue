@@ -225,6 +225,17 @@
                 :stroke-width="3"
               />
             </el-tooltip>
+            <!-- 高频主操作：DB 记录打开 DB 在线查看，日志记录打开日志查看器 -->
+            <el-button
+              v-else-if="isDbPullRecord(scope.row)"
+              link
+              type="primary"
+              icon="Coin"
+              title="在线查看 DB"
+              aria-label="在线查看 DB"
+              @click="openDbViewer(scope.row)"
+              v-hasPermi="['ticket:logpull:query']"
+            >DB</el-button>
             <!-- 高频主操作：查看日志，保持常显 -->
             <el-button
               v-else
@@ -395,6 +406,7 @@
     </el-dialog>
 
     <LogViewerDialog v-model="viewerVisible" :record="viewerRecord" />
+    <DbViewerDialog v-model="dbViewerVisible" :record="dbViewerRecord" />
     <LogResourceCurveDialog v-model="curveVisible" :record="curveRecord" />
     <StoreSyncConfigDialog v-model="storeSyncConfigVisible" :environment-options="environmentOptions" @saved="loadStoreConfigList" />
 
@@ -619,6 +631,7 @@ import { saveAs } from 'file-saver'
 import LogPullConfigFields from '@/components/ticket/LogPullConfigFields.vue'
 import LogPullNotifyConfigFields from '@/components/ticket/LogPullNotifyConfigFields.vue'
 import LogViewerDialog from '@/components/ticket/LogViewerDialog.vue'
+import DbViewerDialog from '@/components/ticket/DbViewerDialog.vue'
 import LogResourceCurveDialog from '@/components/ticket/LogResourceCurveDialog.vue'
 import StoreSyncConfigDialog from '@/components/ticket/StoreSyncConfigDialog.vue'
 import { getLogPullStatusTagType, getOptionLabel, getLogPullSourceSceneLabel, logPullDataTypeOptions, logPullStatusOptions, logPullStorageModeOptions } from '../constants'
@@ -651,6 +664,9 @@ const actionLoading = ref(false)
 const createOpen = ref(false)
 const viewerVisible = ref(false)
 const viewerRecord = ref(null)
+// DB 在线查看弹窗状态
+const dbViewerVisible = ref(false)
+const dbViewerRecord = ref(null)
 // 资源曲线弹窗状态
 const curveVisible = ref(false)
 const curveRecord = ref(null)
@@ -761,6 +777,29 @@ function createDefaultForm() {
 function openLogViewer(row) {
   viewerRecord.value = row
   viewerVisible.value = true
+}
+
+/**
+ * 判断日志拉取记录是否为 DB 数据类型（commandDataType=2）。
+ * @param {object} row 日志拉取记录行数据
+ * @returns {boolean} 是否为 DB 类型
+ */
+function isDbPullRecord(row) {
+  return Number(row?.commandDataType ?? row?.command_data_type ?? 1) === 2
+}
+
+/**
+ * 打开 DB 在线查看弹窗（表树 + 分页数据 + 只读 SQL）。
+ * @param {object} row 日志拉取记录行数据
+ * @returns {void} 无返回值
+ */
+function openDbViewer(row) {
+  if (!row?.id) {
+    proxy.$modal.msgWarning('当前记录缺少记录ID，无法查看 DB')
+    return
+  }
+  dbViewerRecord.value = row
+  dbViewerVisible.value = true
 }
 
 /**
@@ -1631,6 +1670,7 @@ function deleteLogPull(row) {
     proxy.$modal.msgSuccess('日志拉取记录已删除')
     if (selectedRecord.value?.id === row.id) {
       viewerVisible.value = false
+      dbViewerVisible.value = false
       selectedRecord.value = null
     }
     return getList()

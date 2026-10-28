@@ -2594,6 +2594,18 @@ class LogService:
         return cls._ticket_dir(ticket_id, record_id) / "extract"
 
     @classmethod
+    def extract_dir(cls, ticket_id: int, record_id: int | None = None) -> Path:
+        """
+        获取工单日志解压目录（对外复用入口）。
+
+        DB 在线查看等下游能力复用同一份解压目录，避免各自推导目录结构导致路径漂移。
+        :param ticket_id: 工单ID
+        :param record_id: 日志拉取记录ID，为空时使用工单级目录
+        :return: 解压目录
+        """
+        return cls._extract_dir(ticket_id, record_id)
+
+    @classmethod
     def read_line_content(
         cls, ticket_id: int, file_path: str, line_no: int, record_id: int | None = None
     ) -> str:

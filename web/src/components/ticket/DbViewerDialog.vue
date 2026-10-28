@@ -1,0 +1,951 @@
+<template>
+  <el-dialog
+    v-model="visible"
+    :title="dialogTitle"
+    fullscreen
+    append-to-body
+    destroy-on-close
+    :close-on-click-modal="false"
+    class="ticket-db-viewer-dialog"
+    @closed="handleClosed"
+  >
+    <div class="db-viewer-content" v-loading="exporting" element-loading-text="正在导出…">
+      <!-- 顶部工具栏：数据库文件选择 + 基本信息 + 刷新 -->
+      <div class="db-viewer-toolbar">
+        <span class="db-viewer-label">数据库</span>
+        <el-select
+          v-model="activeFile"
+          size="small"
+          class="db-file-select"
+          :disabled="preparing || !dbFiles.length"
+          placeholder="未发现数据库文件"
+          @change="handleFileChange"
+        >
+          <el-option v-for="item in dbFiles" :key="item.file" :label="item.label" :value="item.file" />
+        </el-select>
+        <el-tag v-if="activeFileMeta" size="small" type="info">{{ activeFileMeta.sizeText }}</el-tag>
+        <el-tag v-if="activeFileMeta" size="small" type="info">{{ activeFileMeta.tableCount }} 个对象</el-tag>
+        <el-button size="small" icon="Refresh" :disabled="!activeFile || catalogLoading" @click="reloadCatalog">
+          刷新
+        </el-button>
+        <span class="db-viewer-hint">双击左侧表名查看数据；SQL 仅支持只读查询</span>
+      </div>
+
+      <el-alert
+        v-if="!preparing && !dbFiles.length"
+        class="db-viewer-alert"
+        type="warning"
+        show-icon
+        :closable="false"
+        title="当前拉取记录未发现 SQLite 数据库文件"
+        description="请确认拉取数据类型为 DB、压缩包内含 .db / .sqlite 文件，且解压已完成；若记录还在拉取中，请等待成功后再打开。"
+      />
+
+      <div class="db-viewer-body">
+        <!-- 左侧：表 / 字段树 -->
+        <div class="db-viewer-tree-pane">
+          <div class="db-tree-header">
+            <el-input v-model="treeFilter" size="small" placeholder="过滤表名或字段名" clearable />
+            <el-button link type="primary" size="small" :disabled="!treeData.length" @click="toggleExpandAll">
+              {{ expandAll ? '折叠' : '展开' }}
+            </el-button>
+          </div>
+          <div class="db-tree-scroll" v-loading="catalogLoading">
+            <el-tree
+              ref="treeRef"
+              :key="treeKey"
+              :data="treeData"
+              :props="treeProps"
+              node-key="key"
+              highlight-current
+              :default-expand-all="expandAll"
+              :expand-on-click-node="false"
+              :filter-node-method="filterNode"
+              @node-click="handleNodeClick"
+            >
+              <template #default="{ data }">
+                <span v-if="data.type === 'column'" class="db-node db-node-column" :title="`${data.name} ${data.columnType}`">
+                  <span class="db-node-icon">•</span>
+                  <span class="db-node-name">{{ data.name }}</span>
+                  <span class="db-node-type">{{ data.columnType }}</span>
+                  <el-tag v-if="data.primaryKey" size="small" type="warning" effect="plain">PK</el-tag>
+                </span>
+                <span v-else class="db-node" :title="data.name" @dblclick.stop="handleNodeDblClick(data)">
+                  <el-icon class="db-node-icon"><Grid /></el-icon>
+                  <span class="db-node-name">{{ data.name }}</span>
+                  <el-tag v-if="data.type === 'view'" size="small" type="success" effect="plain">视图</el-tag>
+                  <span class="db-node-extra">{{ data.rowCountText }}</span>
+                </span>
+              </template>
+            </el-tree>
+            <el-empty
+              v-if="!catalogLoading && !treeData.length && activeFile"
+              description="该数据库没有可展示的表或视图"
+              :image-size="70"
+            />
+          </div>
+        </div>
+
+        <!-- 右侧：数据浏览 / SQL 查询 -->
+        <div class="db-viewer-main">
+          <el-tabs v-model="activeTab" class="db-viewer-tabs">
+            <el-tab-pane label="数据浏览" name="data">
+              <div class="db-data-pane">
+                <div class="db-data-toolbar">
+                  <span class="db-table-name" :title="activeTable">{{ activeTable || '未选择表' }}</span>
+                  <el-tag v-if="activeTable" size="small" type="info">{{ totalText }}</el-tag>
+                  <el-button size="small" icon="Refresh" :disabled="!activeTable || tableLoading" @click="loadRows">
+                    刷新
+                  </el-button>
+                </div>
+                <DbResultGrid
+                  class="db-data-grid"
+                  :columns="tableColumns"
+                  :rows="tableRows"
+                  :loading="tableLoading"
+                  :sortable="true"
+                  :meta-text="rowsMetaText"
+                  @sort-change="handleSortChange"
+                  @export="format => handleExport(format, 'table')"
+                />
+                <pagination
+                  v-show="activeTable && paginationTotal > 0"
+                  v-model:page="page"
+                  v-model:limit="pageSize"
+                  :page-sizes="[20, 50, 100, 200]"
+                  :total="paginationTotal"
+                  @pagination="loadRows"
+                />
+              </div>
+            </el-tab-pane>
+
+            <el-tab-pane label="SQL 查询" name="sql">
+              <div class="db-sql-pane">
+                <div class="db-sql-toolbar">
+                  <el-button type="primary" size="small" :loading="sqlLoading" @click="runSql">执行查询</el-button>
+                  <el-button size="small" icon="MagicStick" :disabled="!activeTable" @click="fillTableSql">
+                    生成模板
+                  </el-button>
+                  <el-button size="small" icon="Delete" @click="clearSql">清空</el-button>
+                  <el-input-number
+                    v-model="sqlMaxRows"
+                    size="small"
+                    :min="1"
+                    :max="5000"
+                    :step="100"
+                    :controls="false"
+                    class="db-sql-limit"
+                  />
+                  <span class="db-sql-hint">最大行数 · Ctrl+Enter 执行 · 仅支持 SELECT / WITH / EXPLAIN</span>
+                </div>
+                <el-input
+                  v-model="sqlText"
+                  type="textarea"
+                  class="db-sql-editor"
+                  placeholder='输入只读 SQL，例如：SELECT * FROM "pos_order" LIMIT 100'
+                  resize="none"
+                  @keydown.ctrl.enter.prevent="runSql"
+                />
+                <el-alert
+                  v-if="sqlError"
+                  class="db-sql-error"
+                  type="error"
+                  show-icon
+                  :closable="false"
+                  :title="sqlError"
+                />
+                <DbResultGrid
+                  class="db-sql-grid"
+                  :columns="sqlColumns"
+                  :rows="sqlRows"
+                  :loading="sqlLoading"
+                  :truncated="Boolean(sqlResult?.truncated)"
+                  :meta-text="sqlMetaText"
+                  @export="format => handleExport(format, 'sql')"
+                />
+              </div>
+            </el-tab-pane>
+          </el-tabs>
+        </div>
+      </div>
+
+      <!-- 准备中遮罩：远程下载与解压阶段 -->
+      <div v-if="preparing" class="db-viewer-overlay">
+        <div class="db-viewer-overlay-content">
+          <el-icon class="db-viewer-overlay-spinner" :size="42"><Loading /></el-icon>
+          <span class="db-viewer-overlay-title">正在准备数据库文件…</span>
+          <el-progress :percentage="prepareProgress" :stroke-width="8" class="db-viewer-overlay-progress" />
+          <span class="db-viewer-overlay-hint">{{ prepareMessage || '正在解压拉取归档，请稍候' }}</span>
+        </div>
+      </div>
+    </div>
+  </el-dialog>
+</template>
+
+<script setup name="DbViewerDialog">
+import { saveAs } from 'file-saver'
+import { ElMessage } from 'element-plus'
+import { prepareTicketLogs } from '@/api/ticket/logPull'
+import {
+  exportTicketDb,
+  getTicketDbCatalog,
+  listTicketDbFiles,
+  listTicketDbRows,
+  queryTicketDb
+} from '@/api/ticket/ticketDb'
+import { useLogPrepareProgress } from '@/views/ticket/hooks/useLogPrepareProgress'
+import DbResultGrid from './DbResultGrid.vue'
+
+const props = defineProps({
+  /** 弹窗显隐 */
+  modelValue: { type: Boolean, default: false },
+  /** 日志拉取记录：{ id, ticketId, ticketNo } */
+  record: { type: Object, default: () => ({}) }
+})
+const emit = defineEmits(['update:modelValue'])
+
+const { prepareWithDownloadProgress, getDownloadProgress } = useLogPrepareProgress()
+
+const treeRef = ref(null)
+const treeFilter = ref('')
+const expandAll = ref(true)
+const treeKey = ref(0)
+const treeProps = { label: 'name', children: 'children' }
+
+const preparing = ref(false)
+const prepareProgress = ref(0)
+const prepareMessage = ref('')
+const dbFiles = ref([])
+const activeFile = ref('')
+const catalog = ref({ tables: [] })
+const catalogLoading = ref(false)
+
+const activeTab = ref('data')
+const activeTable = ref('')
+const tableColumns = ref([])
+const tableRows = ref([])
+const tableTotal = ref(null)
+const tableHasNext = ref(false)
+const tableLoading = ref(false)
+const page = ref(1)
+const pageSize = ref(50)
+const orderBy = ref('')
+const order = ref('asc')
+const rowsElapsedMs = ref(0)
+
+const sqlText = ref('')
+const sqlLoading = ref(false)
+const sqlError = ref('')
+const sqlResult = ref(null)
+const sqlMaxRows = ref(500)
+const exporting = ref(false)
+
+let progressTimer = null
+
+const visible = computed({
+  get: () => props.modelValue,
+  set: (value) => emit('update:modelValue', value)
+})
+
+const dialogTitle = computed(() => {
+  const ticketNo = String(props.record?.ticketNo || '').trim()
+  return ticketNo ? `DB 在线查看 · ${ticketNo}` : 'DB 在线查看'
+})
+
+const activeFileMeta = computed(() => dbFiles.value.find(item => item.file === activeFile.value) || null)
+
+/**
+ * 表/视图/字段树数据：表在前、视图在后，字段挂在表节点下。
+ * @returns {Array<object>} el-tree 数据
+ */
+const treeData = computed(() =>
+  (catalog.value?.tables || []).map(table => ({
+    key: `${table.type}:${table.name}`,
+    type: table.type === 'view' ? 'view' : 'table',
+    name: table.name,
+    rowCountText: table.rowCount === null || table.rowCount === undefined ? '行数未知' : `${table.rowCount} 行`,
+    children: (table.columns || []).map(column => ({
+      key: `${table.type}:${table.name}:${column.name}`,
+      type: 'column',
+      name: column.name,
+      columnType: column.type || '-',
+      primaryKey: Boolean(column.primaryKey)
+    }))
+  }))
+)
+
+/**
+ * 分页总数：后端行数统计超时（null）时按当前页与是否有下一页估算，保证翻页可用。
+ * @returns {number} 分页组件使用的总数
+ */
+const paginationTotal = computed(() => {
+  if (tableTotal.value !== null && tableTotal.value !== undefined) return tableTotal.value
+  const base = (page.value - 1) * pageSize.value + tableRows.value.length
+  return tableHasNext.value ? base + 1 : base
+})
+
+const totalText = computed(() => {
+  if (tableTotal.value === null || tableTotal.value === undefined) return '总行数未知'
+  return `共 ${tableTotal.value} 行`
+})
+
+const rowsMetaText = computed(() => {
+  if (!activeTable.value) return ''
+  const parts = [`本页 ${tableRows.value.length} 行`]
+  if (rowsElapsedMs.value) parts.push(`耗时 ${rowsElapsedMs.value} ms`)
+  parts.push('点击表头可服务端排序')
+  return parts.join(' · ')
+})
+
+const sqlColumns = computed(() => sqlResult.value?.columns || [])
+const sqlRows = computed(() => sqlResult.value?.rows || [])
+
+const sqlMetaText = computed(() => {
+  if (!sqlResult.value) return '执行 SQL 后在此查看结果'
+  const parts = []
+  if (sqlResult.value.sqlType) parts.push(sqlResult.value.sqlType)
+  parts.push(`${sqlResult.value.rowCount} 行`)
+  parts.push(`耗时 ${sqlResult.value.elapsedMs} ms`)
+  if (sqlResult.value.truncated) parts.push('已按最大行数截断')
+  return parts.join(' · ')
+})
+
+/**
+ * 打开弹窗：先复用日志准备链路下载并解压归档，再加载 DB 文件与目录。
+ */
+watch(
+  () => props.modelValue,
+  (open) => {
+    if (!open) return
+    startSession()
+  }
+)
+
+/**
+ * 监听表树过滤输入，实时过滤表名与字段名。
+ */
+watch(treeFilter, (value) => {
+  treeRef.value?.filter(String(value || ''))
+})
+
+/**
+ * 启动一次 DB 查看会话：准备目录 -> 文件列表 -> 目录 -> 默认表数据。
+ * @returns {Promise<void>} 完成后的 Promise
+ */
+async function startSession() {
+  const ticketId = Number(props.record?.ticketId || 0)
+  const recordId = props.record?.id
+  resetState()
+  if (!recordId) {
+    ElMessage.warning('缺少日志拉取记录ID，无法打开数据库')
+    return
+  }
+  preparing.value = true
+  prepareProgress.value = 0
+  prepareMessage.value = '正在准备数据库文件…'
+  startProgressTimer(ticketId, recordId)
+  try {
+    await prepareWithDownloadProgress(ticketId, recordId, () => prepareTicketLogs(ticketId, recordId))
+    if (!visible.value) return
+    await loadDbFiles(ticketId, recordId)
+  } catch (error) {
+    ElMessage.error(error?.message || '数据库文件准备失败，请稍后重试')
+  } finally {
+    stopProgressTimer()
+    preparing.value = false
+  }
+}
+
+/**
+ * 轮询日志准备进度，把远程下载百分比同步到遮罩进度条。
+ * @param {number} ticketId 工单ID
+ * @param {number|string} recordId 日志拉取记录ID
+ * @returns {void} 无返回值
+ */
+function startProgressTimer(ticketId, recordId) {
+  stopProgressTimer()
+  progressTimer = window.setInterval(() => {
+    const progress = getDownloadProgress(ticketId, recordId)
+    if (!progress) return
+    prepareProgress.value = Number(progress.percentage || 0)
+    prepareMessage.value = progress.message || '正在下载日志归档…'
+  }, 400)
+}
+
+/**
+ * 停止进度轮询。
+ * @returns {void} 无返回值
+ */
+function stopProgressTimer() {
+  if (progressTimer) {
+    window.clearInterval(progressTimer)
+    progressTimer = null
+  }
+}
+
+/**
+ * 加载解析目录中的数据库文件，默认选中第一个并读取目录。
+ * @param {number} ticketId 工单ID
+ * @param {number|string} recordId 日志拉取记录ID
+ * @returns {Promise<void>} 完成后的 Promise
+ */
+async function loadDbFiles(ticketId, recordId) {
+  const response = await listTicketDbFiles(ticketId, recordId)
+  if (!visible.value) return
+  const files = response?.data || []
+  dbFiles.value = files.map(item => ({
+    ...item,
+    label: `${item.file}（${formatSize(item.size)}，${item.tableCount ?? 0} 个对象）`
+  }))
+  if (!dbFiles.value.length) {
+    activeFile.value = ''
+    catalog.value = { tables: [] }
+    return
+  }
+  activeFile.value = dbFiles.value[0].file
+  await loadCatalog()
+}
+
+/**
+ * 读取当前数据库文件的表/字段目录，并加载目标表（默认第一张表）的数据。
+ * @param {string} preferredTable 优先保留的表名，空值时取第一张表
+ * @returns {Promise<void>} 完成后的 Promise
+ */
+async function loadCatalog(preferredTable = '') {
+  if (!activeFile.value) return
+  catalogLoading.value = true
+  try {
+    const response = await getTicketDbCatalog(buildBaseParams())
+    if (!visible.value) return
+    catalog.value = response?.data || { tables: [] }
+    const tables = catalog.value.tables || []
+    const target = preferredTable && tables.some(table => table.name === preferredTable)
+      ? preferredTable
+      : tables[0]?.name || ''
+    if (target) {
+      activeTable.value = target
+      page.value = 1
+      orderBy.value = ''
+      await loadRows()
+    } else {
+      activeTable.value = ''
+      tableColumns.value = []
+      tableRows.value = []
+      tableTotal.value = null
+    }
+  } catch (error) {
+    catalog.value = { tables: [] }
+    ElMessage.error(error?.message || '读取数据库目录失败')
+  } finally {
+    catalogLoading.value = false
+  }
+}
+
+/**
+ * 刷新目录（保留当前选中的表）。
+ * @returns {Promise<void>} 完成后的 Promise
+ */
+async function reloadCatalog() {
+  await loadCatalog(activeTable.value)
+}
+
+/**
+ * 数据库文件切换：重新读取目录并清空 SQL 结果。
+ * @returns {Promise<void>} 完成后的 Promise
+ */
+async function handleFileChange() {
+  activeTable.value = ''
+  tableColumns.value = []
+  tableRows.value = []
+  tableTotal.value = null
+  sqlResult.value = null
+  sqlError.value = ''
+  await loadCatalog()
+}
+
+/**
+ * 分页读取当前表数据。
+ * @returns {Promise<void>} 完成后的 Promise
+ */
+async function loadRows() {
+  if (!activeTable.value || !activeFile.value) return
+  tableLoading.value = true
+  try {
+    const response = await listTicketDbRows({
+      ...buildBaseParams(),
+      table: activeTable.value,
+      page: page.value,
+      pageSize: pageSize.value,
+      orderBy: orderBy.value || undefined,
+      order: order.value
+    })
+    if (!visible.value) return
+    const data = response?.data || {}
+    tableColumns.value = (data.columns || []).map(column => ({ name: column.name, type: column.type }))
+    tableRows.value = data.rows || []
+    tableTotal.value = data.total ?? null
+    tableHasNext.value = Boolean(data.hasNext)
+    rowsElapsedMs.value = data.elapsedMs || 0
+  } catch (error) {
+    ElMessage.error(error?.message || '读取表数据失败')
+  } finally {
+    tableLoading.value = false
+  }
+}
+
+/**
+ * 点击表节点：仅高亮，不加载数据（双击才加载，避免误触发大表查询）。
+ * @param {object} data 树节点数据
+ * @returns {void} 无返回值
+ */
+function handleNodeClick(data) {
+  if (data?.type === 'column') return
+}
+
+/**
+ * 双击表/视图节点：切换到数据浏览并加载第一页。
+ * @param {object} data 树节点数据
+ * @returns {Promise<void>} 完成后的 Promise
+ */
+async function handleNodeDblClick(data) {
+  if (!data || data.type === 'column') return
+  activeTab.value = 'data'
+  activeTable.value = data.name
+  page.value = 1
+  orderBy.value = ''
+  order.value = 'asc'
+  await loadRows()
+}
+
+/**
+ * 表头排序：交给后端按字段排序（避免只排当前页）。
+ * @param {object} payload Element Plus 排序事件参数
+ * @returns {void} 无返回值
+ */
+function handleSortChange(payload) {
+  const { prop, order: sortOrder } = payload || {}
+  if (!sortOrder) {
+    orderBy.value = ''
+    order.value = 'asc'
+  } else {
+    orderBy.value = prop || ''
+    order.value = sortOrder === 'descending' ? 'desc' : 'asc'
+  }
+  page.value = 1
+  loadRows()
+}
+
+/**
+ * 展开/折叠全部表节点。
+ * @returns {void} 无返回值
+ */
+function toggleExpandAll() {
+  expandAll.value = !expandAll.value
+  treeKey.value += 1
+}
+
+/**
+ * 表树过滤：同时匹配表名与字段名。
+ * @param {string} value 过滤关键字
+ * @param {object} data 节点数据
+ * @returns {boolean} 是否命中
+ */
+function filterNode(value, data) {
+  const keyword = String(value || '').trim().toLowerCase()
+  if (!keyword) return true
+  return String(data?.name || '').toLowerCase().includes(keyword)
+}
+
+/**
+ * 执行只读 SQL。
+ * @returns {Promise<void>} 完成后的 Promise
+ */
+async function runSql() {
+  const sql = String(sqlText.value || '').trim()
+  if (!activeFile.value) {
+    ElMessage.warning('请先选择数据库文件')
+    return
+  }
+  if (!sql) {
+    ElMessage.warning('请输入要执行的 SQL')
+    return
+  }
+  sqlLoading.value = true
+  sqlError.value = ''
+  try {
+    const response = await queryTicketDb({
+      ...buildBaseParams(),
+      sql,
+      maxRows: sqlMaxRows.value,
+      timeoutSeconds: 15
+    })
+    const data = response?.data || {}
+    sqlResult.value = {
+      columns: (data.columns || []).map((name, index) => ({
+        name,
+        type: (data.columnTypes || [])[index] || ''
+      })),
+      rows: data.rows || [],
+      rowCount: data.rowCount || 0,
+      truncated: Boolean(data.truncated),
+      elapsedMs: data.elapsedMs || 0,
+      sqlType: data.sqlType || ''
+    }
+  } catch (error) {
+    sqlResult.value = null
+    sqlError.value = error?.message || 'SQL 执行失败'
+  } finally {
+    sqlLoading.value = false
+  }
+}
+
+/**
+ * 用当前选中表生成一条 SELECT 模板，降低手写 SQL 成本。
+ * @returns {void} 无返回值
+ */
+function fillTableSql() {
+  if (!activeTable.value) return
+  sqlText.value = `SELECT * FROM "${String(activeTable.value).replace(/"/g, '""')}" LIMIT 200;`
+  activeTab.value = 'sql'
+}
+
+/**
+ * 清空 SQL 与结果。
+ * @returns {void} 无返回值
+ */
+function clearSql() {
+  sqlText.value = ''
+  sqlResult.value = null
+  sqlError.value = ''
+}
+
+/**
+ * 导出当前表数据或 SQL 结果。
+ * @param {string} format 导出格式：xlsx / csv
+ * @param {string} source 数据来源：table / sql
+ * @returns {Promise<void>} 完成后的 Promise
+ */
+async function handleExport(format, source) {
+  if (!activeFile.value) return
+  const payload = { ...buildBaseParams(), fileFormat: format }
+  if (source === 'table') {
+    if (!activeTable.value) {
+      ElMessage.warning('请先选择要导出的表')
+      return
+    }
+    payload.table = activeTable.value
+    payload.orderBy = orderBy.value || undefined
+    payload.order = order.value
+  } else {
+    const sql = String(sqlText.value || '').trim()
+    if (!sql) {
+      ElMessage.warning('请先输入要导出的 SQL')
+      return
+    }
+    payload.sql = sql
+  }
+  exporting.value = true
+  try {
+    const response = await exportTicketDb(payload)
+    const blob = response instanceof Blob
+      ? response
+      : new Blob([response], { type: format === 'csv' ? 'text/csv' : 'application/octet-stream' })
+    // 后端业务错误会以 JSON 返回，Blob 请求下需要先解析出可读原因
+    if ((blob.type || '').includes('json')) {
+      const body = JSON.parse(await blob.text())
+      throw new Error(body.msg || '导出失败')
+    }
+    saveAs(blob, buildFileName(format, source))
+  } catch (error) {
+    ElMessage.error(error?.message || '导出失败，请稍后重试')
+  } finally {
+    exporting.value = false
+  }
+}
+
+/**
+ * 构造所有接口共用的 ticketId/recordId/file 参数。
+ * @returns {object} 基础参数
+ */
+function buildBaseParams() {
+  return {
+    ticketId: Number(props.record?.ticketId || 0),
+    recordId: props.record?.id,
+    file: activeFile.value
+  }
+}
+
+/**
+ * 生成下载文件名：库名_表名或 query_时间戳.扩展名。
+ * @param {string} format 导出格式
+ * @param {string} source 数据来源
+ * @returns {string} 文件名
+ */
+function buildFileName(format, source) {
+  const rawStem = String(activeFile.value || 'db').split('/').pop()
+  const stem = rawStem.replace(/\.(db|sqlite3?|db3|s3db|sl3)$/i, '')
+  const subject = source === 'table' ? activeTable.value || 'table' : 'query'
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')
+  return `${sanitizeFileName(stem)}_${sanitizeFileName(subject)}_${stamp}.${format}`
+}
+
+/**
+ * 清洗文件名中的非法字符。
+ * @param {string} value 原始片段
+ * @returns {string} 安全片段
+ */
+function sanitizeFileName(value) {
+  return String(value || '').replace(/[\\/:*?"<>|\s]+/g, '_') || 'db'
+}
+
+/**
+ * 字节数格式化。
+ * @param {number} size 字节数
+ * @returns {string} 易读文本
+ */
+function formatSize(size) {
+  const value = Number(size || 0)
+  if (value < 1024) return `${value} B`
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
+  if (value < 1024 * 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`
+  return `${(value / 1024 / 1024 / 1024).toFixed(2)} GB`
+}
+
+/**
+ * 重置弹窗内的全部查看状态。
+ * @returns {void} 无返回值
+ */
+function resetState() {
+  stopProgressTimer()
+  prepareProgress.value = 0
+  prepareMessage.value = ''
+  dbFiles.value = []
+  activeFile.value = ''
+  catalog.value = { tables: [] }
+  activeTab.value = 'data'
+  activeTable.value = ''
+  tableColumns.value = []
+  tableRows.value = []
+  tableTotal.value = null
+  tableHasNext.value = false
+  page.value = 1
+  pageSize.value = 50
+  orderBy.value = ''
+  order.value = 'asc'
+  rowsElapsedMs.value = 0
+  sqlText.value = ''
+  sqlError.value = ''
+  sqlResult.value = null
+  sqlMaxRows.value = 500
+  treeFilter.value = ''
+  expandAll.value = true
+}
+
+/**
+ * 弹窗关闭：停止轮询并清理状态。
+ * @returns {void} 无返回值
+ */
+function handleClosed() {
+  resetState()
+}
+
+onBeforeUnmount(() => {
+  stopProgressTimer()
+})
+</script>
+
+<style scoped>
+.db-viewer-content {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: calc(100vh - 140px);
+  min-height: 420px;
+}
+.db-viewer-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.db-viewer-label {
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+.db-file-select {
+  width: 360px;
+}
+.db-viewer-hint {
+  margin-left: auto;
+  color: var(--el-text-color-placeholder);
+  font-size: 12px;
+}
+.db-viewer-alert {
+  flex: none;
+}
+.db-viewer-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 320px 1fr;
+  gap: 12px;
+}
+.db-viewer-tree-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 4px;
+}
+.db-tree-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+.db-tree-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 6px 8px;
+}
+.db-node {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+}
+.db-node-column {
+  font-size: 12px;
+  color: var(--el-text-color-regular);
+}
+.db-node-icon {
+  color: var(--el-color-primary);
+  font-size: 12px;
+}
+.db-node-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.db-node-type {
+  color: var(--el-text-color-placeholder);
+  font-size: 11px;
+}
+.db-node-extra {
+  margin-left: auto;
+  color: var(--el-text-color-placeholder);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.db-viewer-main {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 4px;
+  padding: 0 10px;
+}
+.db-viewer-tabs {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.db-viewer-tabs :deep(.el-tabs__content) {
+  flex: 1;
+  min-height: 0;
+}
+.db-viewer-tabs :deep(.el-tab-pane) {
+  height: 100%;
+}
+.db-data-pane,
+.db-sql-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  min-height: 0;
+}
+.db-data-toolbar,
+.db-sql-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.db-table-name {
+  font-weight: 600;
+  font-size: 13px;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.db-data-grid,
+.db-sql-grid {
+  flex: 1;
+  min-height: 0;
+}
+.db-sql-editor {
+  flex: none;
+}
+.db-sql-editor :deep(textarea) {
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  min-height: 120px;
+}
+.db-sql-limit {
+  width: 90px;
+}
+.db-sql-hint {
+  color: var(--el-text-color-placeholder);
+  font-size: 12px;
+}
+.db-sql-error {
+  flex: none;
+}
+.db-viewer-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.92);
+}
+.db-viewer-overlay-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  min-width: 320px;
+}
+.db-viewer-overlay-spinner {
+  color: var(--el-color-primary);
+  animation: db-viewer-spin 1s linear infinite;
+}
+@keyframes db-viewer-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.db-viewer-overlay-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+.db-viewer-overlay-progress {
+  width: 280px;
+}
+.db-viewer-overlay-hint {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  max-width: 420px;
+  text-align: center;
+  word-break: break-all;
+}
+</style>
