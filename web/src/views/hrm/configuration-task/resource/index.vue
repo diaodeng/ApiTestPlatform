@@ -234,9 +234,14 @@ async function handleUpload() {
   uploadProgress.percentage = 0
   uploadProgress.hint = '正在计算 SHA-256…'
   try {
-    // 1. 登记元数据（服务端生成 resourceId，objectKey 用摘要前缀保证幂等与可识别）
+    // 1. 登记元数据（服务端生成 resourceId）。objectKey 用「摘要前缀 + 摘要命名」：
+    //    服务端校验只允许 ASCII 安全字符，中文等非 ASCII 文件名不能拼进 key，
+    //    原始文件名保存在 originalFileName（详情展示与运行时注入副本命名都用它）；
+    //    同一文件 SHA-256 相同 → objectKey 相同 → 重复上传幂等命中。
     const sha256 = await sha256Hex(await file.arrayBuffer())
-    const objectKey = `manual/${sha256.slice(0, 16)}/${file.name}`
+    const extMatch = /\.([A-Za-z0-9]{1,16})$/.exec(file.name)
+    const safeExt = extMatch ? `.${extMatch[1]}` : ''
+    const objectKey = `manual/${sha256.slice(0, 16)}/${sha256.slice(0, 16)}${safeExt}`
     const createResponse = await addResource({
       providerType: 'agent_local',
       providerExecutionSide: 'agent',

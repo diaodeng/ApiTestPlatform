@@ -248,15 +248,8 @@ class ConfigurationTaskReportService:
                 for stage in stages
             )
 
-        def _artifact_rows() -> str:
-            if not artifacts:
-                return "<tr><td colspan='4'>无产物</td></tr>"
-            return "".join(
-                f"<tr><td>{escape(item.artifact_type)}</td><td>{escape(item.original_file_name)}</td>"
-                f"<td>{item.resource_id}</td><td>{item.file_size}</td></tr>"
-                for item in artifacts
-            )
-
+        # 产物清单不再输出：截图证据段落已按产物逐条展示（文件名+资源ID+图或占位说明），
+        # 单独列表与其重复；产物完整管理（含下载）走运行详情「产物」页签。
         result_payload = load_json_object(run.result_json) or {}
         steps_summary = result_payload.get("steps")
         step_count = len(steps_summary) if isinstance(steps_summary, list) else 0
@@ -310,11 +303,6 @@ xmlns="http://www.w3.org/TR/REC-html40">
 </table>
 <h2>截图证据</h2>
 {evidence_section}
-<h2>产物清单</h2>
-<table border="1" cellspacing="0" cellpadding="4">
-<tr><th>类型</th><th>文件名</th><th>资源ID</th><th>大小(字节)</th></tr>
-{_artifact_rows()}
-</table>
 <p>报告生成时间：{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}</p>
 </body></html>"""
 

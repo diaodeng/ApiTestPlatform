@@ -141,6 +141,17 @@ class ConfigurationTaskArtifactService:
             stage = await ConfigurationTaskStageDao.get_run_stage_by_run_and_key(
                 db, task_run_id, model.stage_key
             )
+            if not stage and model.stage_key == "all":
+                # 宽松路由：无归属阶段的步骤（如录制后追加的截图步骤）由证据计划
+                # 下发 stageKey="all"，登记时路由到运行的实际阶段——单阶段直接
+                # 归入，多阶段归入第一个阶段，保证产物不因缺少阶段归属而丢失。
+                run_stages = await ConfigurationTaskStageDao.list_run_stages(db, task_run_id)
+                if run_stages:
+                    stage = run_stages[0]
+                    logger.info(
+                        f"产物阶段宽松路由: stageKey=all → {stage.stage_key} | "
+                        f"task_run_id={task_run_id}, step_id={model.step_id}"
+                    )
             if not stage:
                 return ArtifactServiceResult(False, "阶段不存在或不属于当前运行")
             run_stage_id = stage.run_stage_id

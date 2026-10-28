@@ -585,8 +585,10 @@ async def test_agent_provider_sends_expected_size_and_sha256(monkeypatch, db_ses
     )
     assert result.is_success is True
     assert calls[0][1] == "file_read"
+    # 资源 ID 按登记行主键下发（Agent 定位键固定 resources/{resourceId}），
+    # 不再从 objectKey 末段解析。
     assert calls[0][2] == {
-        "resource_id": "agent-local-demo",
+        "resource_id": str(RESOURCE_ID),
         "expected_size": len(CONTENT),
         "expected_sha256": CONTENT_SHA256,
     }

@@ -129,7 +129,9 @@ export function mitmPage(mount) {
   // 实时刷新开关关闭期间的待显示计数：点击恢复实时刷新并一次性渲染积压流量
   const pendingChip = el("span", { class: "chip warn", text: "", style: "display:none", title: "实时刷新已暂停，点击加载这些新流量并恢复实时刷新" });
   const certLabel = el("span", { class: "muted small", text: "证书状态：-" });
-  const webUrlLabel = el("a", { class: "muted small mono", text: "", href: "#", style: "display:none" });
+  // href 留空占位，运行后由 syncState 填入真实地址；target=_blank 触发 pywebview
+  // 的 on_new_window_request → 系统浏览器打开，避免当前窗口被导航覆盖无法返回
+  const webUrlLabel = el("a", { class: "muted small mono", text: "", href: "#", target: "_blank", rel: "noopener", style: "display:none" });
 
   const btnStart = el("button", { class: "btn primary", text: "启动" });
   const btnStop = el("button", { class: "btn", text: "停止", disabled: true });

@@ -8,6 +8,16 @@ updated: 2026-10-28
 
 # 操作日志
 
+## [2026-10-28] FIX | Chosen 下拉点选录制漏步骤（定制版站点 click 不派发，mouseup capture 兜底）
+
+- 现象：配置任务「价签初始化」版本1 第4/12步（type_text 输入 ${storeId}）后无"选择下拉项"步骤，录制记录同样缺失；回放下拉选不上。
+- 根因（testpartner 真机探针实锤）：站点定制版 Chosen 点选结果项时 mouseup 处理器立即移除重建结果项 DOM 且 preventDefault，浏览器根本不派发 click（mouseup 冒泡末尾 target 已 connected:false 且 defaultPrevented:true）；录制器 RECORDER_SCRIPT 只监听 click/change 故永久漏录。本地标准 Chosen 1.8.7/1.4.2 复现 click 正常派发不丢，证实为站点定制行为差异。
+- 修复（client_new/services/web_test_service.py RECORDER_SCRIPT）：① mouseup capture 阶段命中 li.active-result（向上找 classList）即保存待定点击（元素文本+preferStableLocators 快照，此刻元素尚在 DOM）；② 80ms 兜底定时器发现待定记录未被消费（click 未派发）则补发「选择下拉项 <文本>」（trigger=chosen_result_pick，eventType=mouseup）；③ click 去重按**文本比对**（不能按 DOM 类——click 时结果项类名已被 Chosen 改为 result-selected）：与待定记录一致仅消费记录继续走正常 click 记录（标准版一条），指向其他元素且超 500ms 丢弃过期待定记录。
+- 测试：test_recorder_type_text_distinction.py 新增场景6/7/8（定制版兜底1条/标准版去重1条由click分支记/Alt+点击断言拾取不触发兜底），stub 的 window.setTimeout 改真实调度；Playwright+标准 Chosen 1.8.7 实浏览器回归不双记录；testpartner 真机终验（S001-Centrepoint Basement）捕获1条 chosen_result_pick 且无双记录、页面实际选中正确。
+- 排查手法：注入 RECORDER_SCRIPT 前注入探针脚本（mousedown/mouseup/click 的 capture+bubble 双阶段记录 target.isConnected/defaultPrevented/isTrusted），一次点击即可定位事件链断点。⚠️ 兜底定时器与去重耦合：去重逻辑误吞 click 记录曾致标准版 0 条——去重只能"消费待定+继续正常记录"，不能 return。
+- 关联实锤：门店编号 test 环境是 S001 非 7565（${storeId} 按环境配）；partner SSO 会话服务端作废后 Cookie（__token_）未过期也免登录无效（种子 Cookie 注入仍跳登录页），testpartner 凭证种子有效；testpartner 首开可能被 Chrome 本地网络访问权限弹窗拦截（脚本化需 --disable-features=PrivateNetworkAccessRespect,LocalNetworkAccessBlock + goto commit 模式）。
+- 部署：仅 Agent 端改动，需重打包 client_new；服务端/前端 dist 零改动。文档：web/public/docs/configuration-task.md「Chosen 下拉选择的录制」、updates/2026-10-28-chosen-dropdown-recording-fix.md。
+
 ## [2026-10-28] FEAT | 工单 DB 在线查看（SQLite 表树 + 分页 + 只读 SQL + 导出）
 
 - 动机：DB 类型拉取记录（`commandDataType=2`）的压缩包能下载能解压，但服务端 `_extract_archive_content` 对 DB 记录直接返回"当前版本不解析"，`LogService.files` 只收 `.log/.txt/.out`，导致 DB 归档"拉得下来打不开"，用户只能下压缩包本地用 SQLiteStudio。
@@ -3481,3 +3491,10 @@ updated: 2026-10-28
 - 实现：GET/PUT /ticket/log-pull/vendor-config（一次读/存两键，复用 ticket:logpull:config 权限零新增；TicketLogPullVendorConfigSaveModel 契约；service get/save_vendor_config_services_async 复用 options normalize 清洗；DAO save_config_row_async upsert；直查库保存即生效）；logPullRecord 页「拉取配置」弹窗双块行式编辑，保存后回显清洗结果并刷新 options。
 - 验证：模型序列化/清洗逻辑（去重剔空）实测；ruff 改动文件清零；前端语法通过。
 - 文档：web/public/docs/ticket_log_pull.md 配置项章节、updates 同文件追加。
+
+## [2026-10-28] FIX+ANALYSIS | 配置任务产物 stageKey=all 宽松路由与步骤断言"疑似跳过"排查
+
+- 产物宽松路由：录制后追加、未入阶段的步骤证据计划下发 stageKey="all"，register_agent_screenshot 按 key 查不到阶段直接拒登（截图执行了却无产物）。修复=stage_key=="all" 查不到时列运行阶段快照归入第一个阶段（info 日志留痕），其他未知 key 仍拒绝；测试新增 2 例（all 路由成功 / 未知 key 仍拒），文件 16 例全过。仅服务端改动重启即生效。
+- 断言"被跳过"排查（无代码改动，纯结论）：14:35+ 运行 step2/step6 断言 passed 几十毫秒，疑似未执行。静态排查（payload/快照/exe 代码/执行链/13:37 对照）全排除后，经生产网关 /qtr/agent/send 下发三组裁剪诊断运行（webCaseRunId 990001-990003，只读到 Query 避免重复 Do Init）实锤：① 必败断言 failed 300s actual=Tools——执行链正常且 test 环境页面是英文；② 原版"Not Found Data"断言 passed——断言在点击 Query 后 101ms 内完成检查，异步查询结果未渲染，读到的是点击前默认空态文本；③ Agent 本地留存截图证实英文界面+S001 有 1 条数据。结论=断言全部真实执行并通过，属检查时机/界面语言语义问题；13:37 那次失败（actual=工具集）只是当时页面中文。
+- 用户文档：configuration-task.md 新增「步骤断言的执行语义与常见误区」（界面语言/检查时机/耗时判别三点）+ 产物登记节补宽松路由说明。
+- 方法论沉淀：跨网关直接下发 run_case 消息是配置任务执行链的最强诊断手段——绕开服务端运行记录落库，Agent 返回 result 即原始执行结果；裁剪步骤可安全规避写操作重放。
