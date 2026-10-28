@@ -1,4 +1,5 @@
 ## 2026-10-28
+- 运行报告去掉产物清单板块：报告「截图证据」段已按产物逐条展示（文件名+资源ID+截图本体/取回失败占位），产物清单表格与其重复，予以移除；产物的预览/下载/过期管理仍在运行详情「产物」页签。服务端改动重启即生效，历史报告文件不重生成保持旧版式。详见：[运行报告去掉产物清单](2026-10-28-run-report-remove-artifact-list.md)，用户说明：[配置任务](../configuration-task.md)。
 - Chosen 下拉点选录制漏步骤修复：rta-os 门户页（partner/testpartner）的 Chosen 多选下拉是定制版行为——点选下拉结果项时页面瞬间移除并重建结果项 DOM 且对事件 preventDefault，浏览器根本不派发 click（test 环境真机探针实测），录制器只监听 click 会永久漏录"选择下拉项"步骤（录制里只有点搜索框+逐键输入，回放下拉永远选不上）。现录制器在 mouseup 捕获阶段识别结果项（元素尚在 DOM 可生成完整定位器快照）：定制版站点自动补发「选择下拉项 <选项文本>」步骤（trigger=chosen_result_pick），标准版 Chosen 站点去重窗口保证只记一条不双记录。历史录制如漏步骤需在版本编辑器手动补 click 步骤（定位器 `li.active-result:has-text("${变量名}")`）或重录。仅 Agent 端改动，需重打包部署。详见：[Chosen下拉点选录制修复](2026-10-28-chosen-dropdown-recording-fix.md)，用户说明：[配置任务](../configuration-task.md)。
 - mitmweb 地址链接外开修复：桌面客户端「mitmproxy」页 Web 模式下，证书状态旁的 mitmweb 地址链接缺少 `target="_blank"`，点击后属于当前窗口导航，客户端整个界面被 mitmweb 页面替换且无法返回（pywebview 主窗口无地址栏与后退按钮）；现补充 `target="_blank"` 与「打开 Web 页面」按钮行为统一——mitmweb 始终在系统浏览器新标签页打开，客户端界面不再被覆盖。仅前端静态资源单处改动，需重新构建客户端。详见：[mitmweb地址链接外开修复](2026-10-28-mitm-web-url-open-in-browser.md)，用户说明：[抓包与Mock使用说明](../client/mitm-proxy.md)。
 ## 2026-10-27
