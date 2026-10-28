@@ -51,6 +51,7 @@ server/modules/ticket/
 | GET | `/db/catalog` | `ticketId`、`recordId`、`file` | `{file,size,modifiedAt,tables:[{name,type,rowCount,columns:[...]}],elapsedMs}` |
 | GET | `/db/rows` | `ticketId`、`recordId`、`file`、`table`、`page`、`pageSize`、`orderBy`、`order` | `{table,columns,rows,total,page,pageSize,hasNext,elapsedMs}` |
 | POST | `/db/query` | `{ticketId,recordId,file,sql,maxRows,timeoutSeconds}` | `{columns,columnTypes,rows,rowCount,truncated,elapsedMs,sqlType}` |
+| POST | `/db/cell` | `{ticketId,recordId,file,table,column,rowId,maxChars}` | `{column,value,length,truncated}` |
 | POST | `/db/export` | `{ticketId,recordId,file,table\|sql,orderBy,order,fileFormat}` | xlsx/csv 文件流 |
 
 说明：`/db/files`、`/db/catalog` 用 `Query(alias=...)` 接收 camelCase；
@@ -123,6 +124,8 @@ SQLite 可能返回 `bytes`（BLOB），不能直接 JSON 序列化：先按 UTF
 - **表树默认折叠**：只列「表/视图 + 行数」，字段按需点箭头展开（`expandAll=false` + `treeKey` 递增重渲染实现一键展开/折叠），几百张表时不会一次性铺满左栏；过滤框仍会同时匹配表名与字段名。
 - **双击表才加载数据**：表树一次拿到全量目录（含字段），单击只高亮；避免用户翻树时误触发大表查询。
 - **宽表横向滚动收敛在表格内部**：弹窗内容 → 网格 `1fr` 列 → 主区域 → 页签内容 → 表格容器全链路补 `min-width: 0`（否则 `1fr` 列按内容撑开），并覆盖全屏弹窗 `.ticket-db-viewer-dialog .el-dialog__body { overflow: hidden }`；横向滚动条只出现在 `el-table` 底部、序号列 `fixed="left"`，不再出现整页/弹窗级横向滚动。
+- **单元格不挂悬浮 tooltip**：`show-overflow-tooltip` 在大 JSON 场景会铺满十几行遮挡数据，改为单元格单行省略 + 双击弹窗；弹窗内 JSON 自动缩进、可切原始文本、可复制、可切自动换行。
+- **超长值按 rowid 补全**：列表接口按 4096 字符截断控制响应体积，`rows` 接口同时下发 `rowIdKey`（表有 rowid 时为 `__rowid__`），双击截断单元格时调 `POST /db/cell` 取全文（上限 20 万字符）；视图/`WITHOUT ROWID` 表与 SQL 结果没有来源行，弹窗提示原因而不是静默给截断值。
 - **服务端排序**：表头 `sortable="custom"` → `orderBy/order` 传后端，避免"只排当前页"的假排序。
 - **总数未知也能翻页**：COUNT 超时返回 `total=None`，前端按"当前页 + hasNext"估算分页总数。
 - **准备进度复用**：`useLogPrepareProgress().prepareWithDownloadProgress` + 400ms 轮询
@@ -145,6 +148,7 @@ SQLite 可能返回 `bytes`（BLOB），不能直接 JSON 序列化：先按 UTF
   第三方驱动才能支持，暂不排期；
 - `.sql` 文本 dump 不是数据库文件，应按日志文本查看；
 - 表数据页暂不做关键字过滤（SQL 页可覆盖），后续可在 `/db/rows` 增加 `keyword` 参数；
+- 视图与 `WITHOUT ROWID` 表没有 rowid，单元格完整内容无法按行补全（列表值上限 4096 字符），SQL 结果同理；
 - 移动端（uni-app）与桌面客户端未接入；若接入，建议只保留"表列表 + 分页 + 单表查看"，
   不做 SQL 编辑；
 - 只读语义下不提供"改数据/保存"，如后续要做必须在副本上操作并显式标注"副本"。

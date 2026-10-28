@@ -13,6 +13,8 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from modules.ticket.entity.vo.ticket_db_vo import (
+    TicketDbCellModel,
+    TicketDbCellQueryModel,
     TicketDbColumnModel,
     TicketDbQueryResultModel,
     TicketDbRowPageModel,
@@ -23,7 +25,12 @@ from modules.ticket.service.db_browse.ticket_db_catalog_service import TicketDbC
 from modules.ticket.service.db_browse.ticket_db_file_service import TicketDbFileService
 from modules.ticket.util.ticket_db_path_util import quote_identifier
 from modules.ticket.util.ticket_db_sql_util import detect_statement_type, ensure_readonly_sql
-from modules.ticket.util.ticket_db_sqlite_util import execute, infer_column_types, open_readonly_session
+from modules.ticket.util.ticket_db_sqlite_util import (
+    execute,
+    fetch_first_row,
+    infer_column_types,
+    open_readonly_session,
+)
 from utils.log_util import logger
 
 
@@ -38,6 +45,10 @@ class TicketDbQueryService:
     DEFAULT_SQL_TIMEOUT_SECONDS = 15
     # 导出时的整表读取超时，比交互查询宽松
     EXPORT_TIMEOUT_SECONDS = 60
+    # 分页结果里行标识的键名：仅在表具备 rowid 时返回，供前端按行拉取单元格完整内容
+    ROW_ID_KEY = "__rowid__"
+    # 行标识探测超时
+    ROW_ID_PROBE_TIMEOUT_SECONDS = 3
 
     @classmethod
     def fetch_rows(cls, db: Session, query: TicketDbRowsQueryModel) -> TicketDbRowPageModel:
@@ -56,8 +67,12 @@ class TicketDbQueryService:
             column_names = [column.name for column in columns]
             order_column = cls._resolve_order_column(query.order_by, column_names)
             total = TicketDbCatalogService.count_rows(session, query.table)
+            # 视图与 WITHOUT ROWID 表没有 rowid：探测失败时不下发 row_id_key，前端据此提示"无法加载完整内容"
+            has_row_id = cls._has_row_id(session, query.table)
 
-            select_list = ", ".join(quote_identifier(name) for name in column_names) or "*"
+            select_parts = [f'_rowid_ AS "{cls.ROW_ID_KEY}"'] if has_row_id else []
+            select_parts.extend(quote_identifier(name) for name in column_names)
+            select_list = ", ".join(select_parts) or "*"
             sql = f"SELECT {select_list} FROM {quote_identifier(query.table)}"
             if order_column:
                 direction = "DESC" if str(query.order).lower() == "desc" else "ASC"
@@ -77,7 +92,7 @@ class TicketDbQueryService:
         logger.info(
             f"工单 DB 表数据分页完成，ticket_id={query.ticket_id}，record_id={query.record_id}，"
             f"file={query.file}，table={query.table}，page={query.page}，page_size={query.page_size}，"
-            f"row_count={len(rows)}，total={total}，elapsed_ms={elapsed_ms}"
+            f"row_count={len(rows)}，total={total}，has_row_id={has_row_id}，elapsed_ms={elapsed_ms}"
         )
         return TicketDbRowPageModel(
             table=query.table,
@@ -88,6 +103,7 @@ class TicketDbQueryService:
             page_size=int(query.page_size),
             has_next=has_next,
             elapsed_ms=elapsed_ms,
+            row_id_key=cls.ROW_ID_KEY if has_row_id else "",
         )
 
     @classmethod
@@ -168,6 +184,99 @@ class TicketDbQueryService:
         return (result_columns or column_names), rows[: int(row_limit)]
 
     @classmethod
+    def fetch_cell(cls, db: Session, model: TicketDbCellQueryModel) -> TicketDbCellModel:
+        """
+        按行标识读取单元格完整内容（列表接口会按 4096 字符截断，双击查看时用本接口取全文）。
+
+        :param db: 数据库会话
+        :param model: 单元格参数（文件、表、字段、行标识、最大字符数）
+        :return: 单元格完整内容
+        :raises ValueError: 表/字段不存在、表无 rowid、行不存在或超时时抛出
+        """
+        path = TicketDbFileService.resolve_path(db, model.ticket_id, model.record_id, model.file)
+        with open_readonly_session(path, cls.ROWS_TIMEOUT_SECONDS) as session:
+            TicketDbCatalogService.ensure_object_exists(session, model.table)
+            column_name = cls._resolve_column_name(
+                TicketDbCatalogService.load_columns(session, model.table), model.column
+            )
+            if not cls._has_row_id(session, model.table):
+                raise ValueError("当前表或视图不支持按行定位（无 rowid），请用 SQL 查询该字段完整值")
+            sql = (
+                f"SELECT {quote_identifier(column_name)} FROM {quote_identifier(model.table)} "
+                "WHERE _rowid_ = ? LIMIT 1"
+            )
+            session.arm(cls.ROWS_TIMEOUT_SECONDS)
+            row = fetch_first_row(session, sql, (int(model.row_id),))
+
+        if row is None:
+            raise ValueError("未找到指定行，数据可能已变化，请刷新后重试")
+        value, length, truncated = cls._build_cell_value(row[0], int(model.max_chars))
+        logger.info(
+            f"工单 DB 单元格完整内容读取完成，ticket_id={model.ticket_id}，file={model.file}，"
+            f"table={model.table}，column={column_name}，length={length}，truncated={truncated}"
+        )
+        return TicketDbCellModel(column=column_name, value=value, length=length, truncated=truncated)
+
+    @classmethod
+    def _build_cell_value(cls, raw: Any, max_chars: int) -> tuple[str | None, int, bool]:
+        """
+        把原始值转成文本并计算长度/是否截断。
+
+        :param raw: SQLite 原始值
+        :param max_chars: 最大返回字符数
+        :return: (文本, 原始字符长度, 是否截断)
+        """
+        if raw is None:
+            return None, 0, False
+        if isinstance(raw, (bytes, bytearray, memoryview)):
+            raw_bytes = bytes(raw)
+            try:
+                text = raw_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                text = f"0x{raw_bytes.hex()}"
+        else:
+            text = raw if isinstance(raw, str) else str(raw)
+        length = len(text)
+        truncated = length > max_chars
+        if truncated:
+            text = f"{text[:max_chars]}…（已截断，原长度 {length}）"
+        return text, length, truncated
+
+    @classmethod
+    def _resolve_column_name(cls, columns: list[TicketDbColumnModel], column: str) -> str:
+        """
+        校验字段存在并返回原始列名（大小写不敏感），避免把任意标识符拼进 SQL。
+
+        :param columns: 表字段列表
+        :param column: 前端提交的字段名
+        :return: 原始列名
+        :raises ValueError: 字段不存在时抛出
+        """
+        target = str(column or "").strip()
+        if not target:
+            raise ValueError("字段名不能为空")
+        for item in columns:
+            if item.name.lower() == target.lower():
+                return item.name
+        raise ValueError(f"字段不存在：{target}")
+
+    @classmethod
+    def _has_row_id(cls, session, table: str) -> bool:
+        """
+        探测表是否具备 rowid（视图与 WITHOUT ROWID 表返回 False）。
+
+        :param session: 只读会话
+        :param table: 表名或视图名
+        :return: 是否支持按 rowid 定位行
+        """
+        session.arm(cls.ROW_ID_PROBE_TIMEOUT_SECONDS)
+        try:
+            fetch_first_row(session, f"SELECT _rowid_ FROM {quote_identifier(table)} LIMIT 1")
+            return True
+        except ValueError:
+            return False
+
+    @classmethod
     def _resolve_order_column(cls, order_by: str | None, column_names: list[str]) -> str | None:
         """
         校验排序字段必须存在于表中（大小写不敏感匹配，返回原始列名）。
@@ -195,7 +304,9 @@ class TicketDbQueryService:
         """
         if not rows:
             return []
+        # 行标识是内部列，不进入展示列
+        column_names = [name for name in rows[0].keys() if name != cls.ROW_ID_KEY]
         return [
             TicketDbColumnModel(ordinal=index + 1, name=name, type="")
-            for index, name in enumerate(rows[0].keys())
+            for index, name in enumerate(column_names)
         ]

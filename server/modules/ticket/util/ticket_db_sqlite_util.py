@@ -267,6 +267,7 @@ def execute(
     sql: str,
     params: tuple[Any, ...] = (),
     max_rows: int | None = None,
+    max_cell_length: int = MAX_CELL_TEXT_LENGTH,
 ) -> tuple[list[str], list[dict[str, Any]], bool]:
     """
     执行只读语句并按需限制返回行数。
@@ -275,6 +276,7 @@ def execute(
     :param sql: 单条只读 SQL
     :param params: 绑定参数，禁止用字符串拼接传值
     :param max_rows: 最大返回行数，None 表示读取全部（调用方需自行控制）
+    :param max_cell_length: 单个单元格文本最大保留长度，超出会截断并标注原长度
     :return: (列名列表, 行字典列表, 是否被截断)
     :raises ValueError: SQL 被拒绝、超时或语法错误时抛出中文提示
     """
@@ -296,7 +298,10 @@ def execute(
                 truncated = True
                 fetched = fetched[: int(max_rows)]
         rows = [
-            {columns[index]: normalize_cell(record[index]) for index in range(len(columns))}
+            {
+                columns[index]: normalize_cell(record[index], max_length=max_cell_length)
+                for index in range(len(columns))
+            }
             for record in fetched
         ]
     except sqlite3.DatabaseError as exc:
@@ -333,15 +338,46 @@ def _format_sql_error(exc: BaseException, session: ReadonlySqliteSession) -> str
     return f"SQL 执行失败：{detail or '未知错误'}"
 
 
-def normalize_cell(value: Any) -> Any:
+def fetch_first_row(
+    session: ReadonlySqliteSession,
+    sql: str,
+    params: tuple[Any, ...] = (),
+) -> tuple[Any, ...] | None:
+    """
+    执行只读语句并返回首行原始元组，不做长度截断（供单元格详情按需取完整值）。
+
+    :param session: 只读会话
+    :param sql: 单条只读 SQL
+    :param params: 绑定参数
+    :return: 首行元组；无数据时返回 None
+    :raises ValueError: SQL 被拒绝、超时或语法错误时抛出中文提示
+    """
+    cursor = None
+    try:
+        cursor = session.connection.execute(sql, params)
+        return cursor.fetchone()
+    except sqlite3.DatabaseError as exc:
+        raise ValueError(_format_sql_error(exc, session)) from exc
+    finally:
+        if cursor is not None:
+            try:
+                cursor.close()
+            except Exception:
+                pass
+
+
+def normalize_cell(value: Any, max_length: int = MAX_CELL_TEXT_LENGTH) -> Any:
     """
     把 SQLite 原始值转成可安全 JSON 序列化的值。
+
     :param value: SQLite 返回值（None/int/float/str/bytes）
+    :param max_length: 文本最大保留长度，超出时截断并标注原长度
     :return: 归一化后的值
     """
+    limit = max(int(max_length or MAX_CELL_TEXT_LENGTH), 1)
     if value is None or isinstance(value, (int, float, str)):
-        if isinstance(value, str) and len(value) > MAX_CELL_TEXT_LENGTH:
-            return f"{value[:MAX_CELL_TEXT_LENGTH]}…（已截断，原长度 {len(value)}）"
+        if isinstance(value, str) and len(value) > limit:
+            return f"{value[:limit]}…（已截断，原长度 {len(value)}）"
         return value
     if isinstance(value, (bytes, bytearray, memoryview)):
         raw = bytes(value)
@@ -349,8 +385,8 @@ def normalize_cell(value: Any) -> Any:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
             return f"0x{raw.hex()}"
-        if len(text) > MAX_CELL_TEXT_LENGTH:
-            return f"{text[:MAX_CELL_TEXT_LENGTH]}…（已截断，原长度 {len(text)}）"
+        if len(text) > limit:
+            return f"{text[:limit]}…（已截断，原长度 {len(text)}）"
         return text
     return str(value)
 

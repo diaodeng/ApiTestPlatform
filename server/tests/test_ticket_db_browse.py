@@ -17,6 +17,7 @@ from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
 from module_admin.service.login_service import LoginService
 from modules.ticket.controller.ticket_db_controller import ticketDbController
 from modules.ticket.entity.vo.ticket_db_vo import (
+    TicketDbCellQueryModel,
     TicketDbExportModel,
     TicketDbRowsQueryModel,
     TicketDbSqlQueryModel,
@@ -190,6 +191,55 @@ class TicketDbBrowseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             resolve_db_path(self.extract_dir, "notes.txt")
 
+    def test_rows_expose_row_id_and_fetch_cell_returns_full_text(self):
+        """分页结果应带行标识；按行取单元格时返回未截断的长文本。"""
+        long_json = '{"k": "' + ("x" * 5000) + '"}'
+        connection = sqlite3.connect(self.db_path)
+        try:
+            connection.execute("CREATE TABLE payload (id INTEGER PRIMARY KEY, body TEXT)")
+            connection.execute("INSERT INTO payload (body) VALUES (?)", (long_json,))
+            connection.commit()
+        finally:
+            connection.close()
+
+        query = TicketDbRowsQueryModel(
+            ticket_id=1, file="sample.db", table="payload", page=1, page_size=10
+        )
+        with patch.object(LogService, "BASE_DIR", self.base_dir):
+            page = TicketDbQueryService.fetch_rows(None, query)
+            self.assertEqual(page.row_id_key, "__rowid__")
+            self.assertIn("已截断", page.rows[0]["body"])
+            cell = TicketDbQueryService.fetch_cell(
+                None,
+                TicketDbCellQueryModel(
+                    ticket_id=1,
+                    file="sample.db",
+                    table="payload",
+                    column="body",
+                    row_id=page.rows[0]["__rowid__"],
+                ),
+            )
+
+        self.assertEqual(cell.length, len(long_json))
+        self.assertFalse(cell.truncated)
+        self.assertEqual(cell.value, long_json)
+
+    def test_view_has_no_row_id(self):
+        """视图没有 rowid：分页不下发行标识，取单元格完整内容应报错提示。"""
+        query = TicketDbRowsQueryModel(
+            ticket_id=1, file="sample.db", table="v_order", page=1, page_size=5
+        )
+        with patch.object(LogService, "BASE_DIR", self.base_dir):
+            page = TicketDbQueryService.fetch_rows(None, query)
+            self.assertEqual(page.row_id_key, "")
+            with self.assertRaises(ValueError):
+                TicketDbQueryService.fetch_cell(
+                    None,
+                    TicketDbCellQueryModel(
+                        ticket_id=1, file="sample.db", table="v_order", column="name", row_id=1
+                    ),
+                )
+
     def test_record_ownership_is_validated(self):
         """拉取记录属于其他工单时，应拒绝读取该记录目录。"""
         with patch.object(LogService, "BASE_DIR", self.base_dir), patch(
@@ -269,6 +319,20 @@ class TicketDbApiContractTests(unittest.TestCase):
         self.assertEqual(rows["data"]["total"], 2)
         self.assertEqual(rows["data"]["rows"][0]["name"], "beta")
         self.assertTrue(rows["data"]["hasNext"])
+
+        row_id = rows["data"]["rows"][0]["__rowid__"]
+        cell = self.client.post(
+            "/ticket/db/cell",
+            json={
+                "ticketId": 1,
+                "file": "sample.db",
+                "table": "pos_order",
+                "column": "name",
+                "rowId": row_id,
+            },
+        ).json()
+        self.assertEqual(cell["code"], 200)
+        self.assertEqual(cell["data"]["value"], "beta")
 
         query = self.client.post(
             "/ticket/db/query",

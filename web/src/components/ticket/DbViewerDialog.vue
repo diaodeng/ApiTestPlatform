@@ -105,6 +105,7 @@
                   :loading="tableLoading"
                   :sortable="true"
                   :meta-text="rowsMetaText"
+                  :cell-context="tableCellContext"
                   @sort-change="handleSortChange"
                   @export="format => handleExport(format, 'table')"
                 />
@@ -161,6 +162,7 @@
                   :loading="sqlLoading"
                   :truncated="Boolean(sqlResult?.truncated)"
                   :meta-text="sqlMetaText"
+                  :cell-context="sqlCellContext"
                   @export="format => handleExport(format, 'sql')"
                 />
               </div>
@@ -227,6 +229,8 @@ const tableColumns = ref([])
 const tableRows = ref([])
 const tableTotal = ref(null)
 const tableHasNext = ref(false)
+// 后端返回的行标识键（表有 rowid 时非空），双击单元格补全完整内容时使用
+const tableRowIdKey = ref('')
 const tableLoading = ref(false)
 const page = ref(1)
 const pageSize = ref(50)
@@ -295,8 +299,31 @@ const rowsMetaText = computed(() => {
   const parts = [`本页 ${tableRows.value.length} 行`]
   if (rowsElapsedMs.value) parts.push(`耗时 ${rowsElapsedMs.value} ms`)
   parts.push('点击表头可服务端排序')
+  parts.push('双击单元格查看完整内容')
   return parts.join(' · ')
 })
+
+/**
+ * 表数据页的单元格补全上下文（含行标识键，供双击时按行拉取完整内容）。
+ */
+const tableCellContext = computed(() => ({
+  ticketId: Number(props.record?.ticketId || 0),
+  recordId: props.record?.id,
+  file: activeFile.value,
+  table: activeTable.value,
+  rowIdKey: tableRowIdKey.value
+}))
+
+/**
+ * SQL 结果页没有来源表与行标识，仅支持查看已有值（双击会提示原因）。
+ */
+const sqlCellContext = computed(() => ({
+  ticketId: Number(props.record?.ticketId || 0),
+  recordId: props.record?.id,
+  file: activeFile.value,
+  table: '',
+  rowIdKey: ''
+}))
 
 const sqlColumns = computed(() => sqlResult.value?.columns || [])
 const sqlRows = computed(() => sqlResult.value?.rows || [])
@@ -308,6 +335,7 @@ const sqlMetaText = computed(() => {
   parts.push(`${sqlResult.value.rowCount} 行`)
   parts.push(`耗时 ${sqlResult.value.elapsedMs} ms`)
   if (sqlResult.value.truncated) parts.push('已按最大行数截断')
+  parts.push('双击单元格查看完整内容')
   return parts.join(' · ')
 })
 
@@ -433,6 +461,7 @@ async function loadCatalog(preferredTable = '') {
       tableColumns.value = []
       tableRows.value = []
       tableTotal.value = null
+      tableRowIdKey.value = ''
     }
   } catch (error) {
     catalog.value = { tables: [] }
@@ -459,6 +488,7 @@ async function handleFileChange() {
   tableColumns.value = []
   tableRows.value = []
   tableTotal.value = null
+  tableRowIdKey.value = ''
   sqlResult.value = null
   sqlError.value = ''
   await loadCatalog()
@@ -486,6 +516,7 @@ async function loadRows() {
     tableRows.value = data.rows || []
     tableTotal.value = data.total ?? null
     tableHasNext.value = Boolean(data.hasNext)
+    tableRowIdKey.value = data.rowIdKey || ''
     rowsElapsedMs.value = data.elapsedMs || 0
   } catch (error) {
     ElMessage.error(error?.message || '读取表数据失败')
@@ -729,6 +760,7 @@ function resetState() {
   tableRows.value = []
   tableTotal.value = null
   tableHasNext.value = false
+  tableRowIdKey.value = ''
   page.value = 1
   pageSize.value = 50
   orderBy.value = ''

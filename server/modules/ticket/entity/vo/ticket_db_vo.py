@@ -93,6 +93,35 @@ class TicketDbRowPageModel(TicketDbModel):
     page_size: int = Field(default=50, description="每页行数")
     has_next: bool = Field(default=False, description="是否还有下一页")
     elapsed_ms: int = Field(default=0, description="查询耗时毫秒数")
+    row_id_key: str = Field(
+        default="",
+        description="行标识在行数据中的键名；为空表示该表/视图不支持按行定位（无法加载单元格完整内容）",
+    )
+
+
+class TicketDbCellQueryModel(TicketDbModel):
+    """
+    单元格完整内容读取参数模型（列表展示会按 4096 字符截断，双击查看时单独取完整值）。
+    """
+
+    ticket_id: int = Field(default=0, description="工单ID，0 表示未关联工单的独立记录")
+    record_id: int | None = Field(default=None, description="日志拉取记录ID")
+    file: str = Field(description="数据库文件相对路径")
+    table: str = Field(description="表名或视图名")
+    column: str = Field(description="字段名")
+    row_id: int = Field(description="分页结果中的行标识（row_id_key 对应值）")
+    max_chars: int = Field(default=200000, ge=1, le=1000000, description="最大返回字符数，1-1000000")
+
+
+class TicketDbCellModel(TicketDbModel):
+    """
+    单元格完整内容。
+    """
+
+    column: str = Field(description="字段名")
+    value: str | None = Field(default=None, description="字段完整内容，二进制按 UTF-8 或十六进制呈现")
+    length: int = Field(default=0, description="原始字符长度")
+    truncated: bool = Field(default=False, description="是否超过 max_chars 被截断")
 
 
 class TicketDbSqlQueryModel(TicketDbModel):

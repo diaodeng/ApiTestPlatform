@@ -45,6 +45,15 @@ export function queryTicketDb(data) {
   });
 }
 
+// 按行读取单元格完整内容（列表按 4096 字符截断，双击查看时补全）
+export function fetchTicketDbCell(data) {
+  return request({
+    url: '/ticket/db/cell',
+    method: 'post',
+    data,
+  });
+}
+
 // 导出表数据或 SQL 结果为 xlsx/csv
 export function exportTicketDb(data) {
   return request({

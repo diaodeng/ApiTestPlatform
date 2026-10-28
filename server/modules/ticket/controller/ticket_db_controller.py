@@ -8,6 +8,7 @@
 - GET  /db/catalog  读取单库的表/视图/字段/行数目录
 - GET  /db/rows     分页读取指定表数据
 - POST /db/query    执行单条只读 SQL
+- POST /db/cell     读取单元格完整内容（列表按 4096 字符截断时的补全）
 - POST /db/export   导出表数据或 SQL 结果为 xlsx/csv
 """
 from __future__ import annotations
@@ -22,6 +23,7 @@ from config.get_db import get_db
 from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
 from module_admin.service.login_service import LoginService
 from modules.ticket.entity.vo.ticket_db_vo import (
+    TicketDbCellQueryModel,
     TicketDbExportModel,
     TicketDbRowsQueryModel,
     TicketDbSqlQueryModel,
@@ -165,6 +167,37 @@ async def execute_ticket_db_query(
     except Exception as exc:
         logger.exception(exc)
         return ResponseUtil.error(msg=f"SQL 查询失败：{exc}")
+
+
+@ticketDbController.post(
+    "/db/cell",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:logpull:query"))],
+)
+async def get_ticket_db_cell(
+    request: Request,
+    model: TicketDbCellQueryModel,
+    query_db: Session = Depends(get_db),
+):
+    """
+    读取单元格完整内容（列表接口按 4096 字符截断，双击查看时按需取全文）。
+
+    :param request: 请求对象
+    :param model: 单元格参数（文件、表、字段、行标识、最大字符数）
+    :param query_db: 数据库会话
+    :return: 单元格完整内容与长度
+    """
+    try:
+        cell = await run_in_threadpool(TicketDbQueryService.fetch_cell, query_db, model)
+        return ResponseUtil.success(data=cell.model_dump(by_alias=True))
+    except ValueError as exc:
+        logger.warning(
+            f"工单 DB 单元格读取失败，ticket_id={model.ticket_id}，file={model.file}，"
+            f"table={model.table}，column={model.column}，原因：{exc}"
+        )
+        return ResponseUtil.failure(msg=str(exc))
+    except Exception as exc:
+        logger.exception(exc)
+        return ResponseUtil.error(msg=f"读取单元格内容失败：{exc}")
 
 
 @ticketDbController.post(

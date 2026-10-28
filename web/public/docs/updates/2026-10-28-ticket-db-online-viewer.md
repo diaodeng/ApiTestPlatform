@@ -41,6 +41,7 @@
 | GET | `/ticket/db/catalog` | 表/视图/字段/行数目录 |
 | GET | `/ticket/db/rows` | 表数据分页（`page`/`pageSize`/`orderBy`/`order`） |
 | POST | `/ticket/db/query` | 单条只读 SQL 执行（`maxRows`/`timeoutSeconds`） |
+| POST | `/ticket/db/cell` | 按行标识（rowid）读取单元格完整内容（默认上限 20 万字符） |
 | POST | `/ticket/db/export` | 按表或按 SQL 导出 xlsx/csv |
 
 所有阻塞操作经 `run_in_threadpool` 执行，异步接口不阻塞事件循环。
@@ -48,7 +49,7 @@
 ### 前端
 
 - 新增 `web/src/components/ticket/DbViewerDialog.vue`：全屏弹窗，左侧「表 → 字段」树（过滤、展开/折叠全部、行数、PK 标记），右侧「数据浏览 / SQL 查询」两个页签；打开时复用 `useLogPrepareProgress` + `POST /ticket/logs/prepare` 完成下载解压并显示进度。
-- 新增 `web/src/components/ticket/DbResultGrid.vue`：动态列结果表（列名+类型双行表头、单元格双击复制、整表复制 TSV、导出下拉）。
+- 新增 `web/src/components/ticket/DbResultGrid.vue`：动态列结果表（列名+类型双行表头、双击单元格弹出详情、整表复制 TSV、导出下拉）；单元格不再使用 `show-overflow-tooltip`（大 JSON 悬浮框会遮挡大片数据），改为双击弹窗查看完整内容，JSON 自动格式化，超 4096 字符的列表值按 rowid 自动补全。
 - 新增 `web/src/api/ticket/ticketDb.js`。
 - 入口：`logPullRecord/index.vue` 与 `TicketDetailLogPullTab.vue` 操作列，DB 类型记录显示 **DB** 按钮（日志记录仍显示"查看"）。
 
@@ -76,6 +77,7 @@
 
 - **表树默认折叠**：打开弹窗时左列表树只展示表/视图名称与行数，字段按需点箭头展开（「展开」按钮仍可一键全展开），关闭重开保持折叠，避免几百张表时左栏一次铺满。
 - **宽表横向滚动收敛到表格内部**：此前列很多的表（如 `sale` 30+ 列）会把弹窗内容撑宽，横向滚动条落到浏览器窗口底部、整页左右滚动；现补全 `min-width: 0` 约束链（弹窗内容 → 网格列 → 主区域 → 页签 → 表格容器）并覆盖全屏弹窗 `.el-dialog__body` 的 `overflow`，横向滚动只出现在表格底部，左侧序号列固定、表头保持可读。
+- **单元格改为双击弹窗查看**：去掉 `show-overflow-tooltip`（大内容悬浮框会盖住十几行数据），单元格保持单行省略；双击打开详情弹窗，JSON 自动缩进格式化、可切回原始文本、可复制、可切自动换行/不换行。列表值超过 4096 字符被截断时，弹窗按 `rowid` 调 `POST /ticket/db/cell` 自动补全完整值（上限 20 万字符）；视图/`WITHOUT ROWID` 表与 SQL 结果无法定位来源行，会提示原因而不是静默展示截断值。
 
 ## 已知限制
 
