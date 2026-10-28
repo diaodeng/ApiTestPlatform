@@ -658,6 +658,17 @@ RECORDER_SCRIPT = """
     }, true);
   }
   document.addEventListener("click", (event) => {
+    // 下拉点选去重：click 与 mouseup 待定记录指向同一结果项时，仅消费待定记录
+    // （防止兜底定时器补发重复步骤），随后继续走正常 click 记录流程；
+    // 定制版 Chosen click 根本不派发，此分支不执行，由 mouseup 兜底定时器补发。
+    if (pendingResultClick) {
+      if (isSameResultClick(event, pendingResultClick)) {
+        pendingResultClick = null;
+      } else if (Date.now() - pendingResultClick.at > 500) {
+        // click 指向其他元素：丢弃过期待定记录，按普通点击继续
+        pendingResultClick = null;
+      }
+    }
     const target = resolveClickTarget(event);
     if (!target) return;
     const text = cleanText(target.innerText || target.textContent || "");
@@ -700,6 +711,72 @@ RECORDER_SCRIPT = """
       rawEvent: { eventType: "click", tagName: target.tagName },
       targetSnapshot: buildSnapshot(target)
     });
+  }, true);
+  // Chosen.js 下拉点选兼容：站点定制版 Chosen 在点选结果项（li.active-result）时，
+  // mouseup 处理器会立即移除并重建结果项 DOM 且对事件 preventDefault，导致浏览器
+  // 根本不派发 click（真机探针实测：mouseup 冒泡末尾 target 已 connected:false 且
+  // defaultPrevented:true，click 事件序列中不存在），仅监听 click 的录制器会永久
+  // 丢失"选择下拉项"步骤。标准 Chosen（click 正常派发）与定制版需要统一兼容：
+  // 在 mouseup capture 阶段（此刻目标元素尚在 DOM 中）记录待定点击，click 随后
+  // 正常到达则由去重窗口跳过（标准版只记一次），未到达则延迟兜底补发一条 click。
+  let pendingResultClick = null;
+  const findResultElement = (el) => {
+    let node = el instanceof Element ? el : null;
+    while (node) {
+      if (node.classList && typeof node.classList.contains === "function"
+        && node.classList.contains("active-result")) return node;
+      node = node.parentElement;
+    }
+    return null;
+  };
+  const isSameResultClick = (event, pending) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return false;
+    // click 派发时结果项可能已被 Chosen 重建（active-result 类被移除/替换），
+    // 不能再用 classList 找回；直接比对 click 目标文本与 mouseup 时保存的文本。
+    // 目标内部子元素（如 <em> 高亮片段）会向上取到结果项容器，用其文本或父链文本兜底。
+    const pendingText = cleanText(pending.elementText);
+    if (!pendingText) return false;
+    let node = target;
+    for (let depth = 0; node && depth < 4; depth += 1) {
+      const currentText = cleanText(node.innerText || node.textContent || "");
+      if (currentText === pendingText) return true;
+      node = node.parentElement;
+    }
+    return false;
+  };
+  const emitResultClickStep = (pending, eventType) => {
+    const text = cleanText(pending.elementText);
+    emit({
+      stepName: text ? `选择下拉项 ${text}` : "选择下拉项",
+      actionType: "click",
+      params: {},
+      assertions: [],
+      rawEvent: { eventType, tagName: pending.tagName, trigger: "chosen_result_pick" },
+      targetSnapshot: pending.snapshot
+    });
+  };
+  document.addEventListener("mouseup", (event) => {
+    // Alt+点击是断言拾取，不属于下拉点选
+    if (isQuickAssertEvent(event)) return;
+    const resultEl = findResultElement(event.target instanceof Element ? event.target : null);
+    if (!resultEl) return;
+    pendingResultClick = {
+      elementText: resultEl.innerText || resultEl.textContent || "",
+      tagName: resultEl.tagName,
+      snapshot: buildSnapshot(resultEl, { preferStableLocators: true }),
+      at: Date.now()
+    };
+    // click 正常派发时该监听会消费待定记录；定时器触发时待定记录仍在，
+    // 说明 click 被吞（定制版 Chosen），兜底补发一条下拉点选步骤。
+    // 去重完全依赖 click 分支将 pendingResultClick 置空，此处不再做时间阈值判断，
+    // 避免定时器提前触发时误拦兜底。
+    window.setTimeout(() => {
+      if (pendingResultClick) {
+        emitResultClickStep(pendingResultClick, "mouseup");
+        pendingResultClick = null;
+      }
+    }, 80);
   }, true);
   document.addEventListener("change", (event) => {
     const target = event.target instanceof Element ? event.target : null;

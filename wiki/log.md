@@ -3,10 +3,20 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-10-27
+updated: 2026-10-28
 ---
 
 # 操作日志
+
+## [2026-10-28] FIX | Chosen 下拉点选录制漏步骤（定制版站点 click 不派发，mouseup capture 兜底）
+
+- 现象：配置任务「价签初始化」版本1 第4/12步（type_text 输入 ${storeId}）后无"选择下拉项"步骤，录制记录同样缺失；回放下拉选不上。
+- 根因（testpartner 真机探针实锤）：站点定制版 Chosen 点选结果项时 mouseup 处理器立即移除重建结果项 DOM 且 preventDefault，浏览器根本不派发 click（mouseup 冒泡末尾 target 已 connected:false 且 defaultPrevented:true）；录制器 RECORDER_SCRIPT 只监听 click/change 故永久漏录。本地标准 Chosen 1.8.7/1.4.2 复现 click 正常派发不丢，证实为站点定制行为差异。
+- 修复（client_new/services/web_test_service.py RECORDER_SCRIPT）：① mouseup capture 阶段命中 li.active-result（向上找 classList）即保存待定点击（元素文本+preferStableLocators 快照，此刻元素尚在 DOM）；② 80ms 兜底定时器发现待定记录未被消费（click 未派发）则补发「选择下拉项 <文本>」（trigger=chosen_result_pick，eventType=mouseup）；③ click 去重按**文本比对**（不能按 DOM 类——click 时结果项类名已被 Chosen 改为 result-selected）：与待定记录一致仅消费记录继续走正常 click 记录（标准版一条），指向其他元素且超 500ms 丢弃过期待定记录。
+- 测试：test_recorder_type_text_distinction.py 新增场景6/7/8（定制版兜底1条/标准版去重1条由click分支记/Alt+点击断言拾取不触发兜底），stub 的 window.setTimeout 改真实调度；Playwright+标准 Chosen 1.8.7 实浏览器回归不双记录；testpartner 真机终验（S001-Centrepoint Basement）捕获1条 chosen_result_pick 且无双记录、页面实际选中正确。
+- 排查手法：注入 RECORDER_SCRIPT 前注入探针脚本（mousedown/mouseup/click 的 capture+bubble 双阶段记录 target.isConnected/defaultPrevented/isTrusted），一次点击即可定位事件链断点。⚠️ 兜底定时器与去重耦合：去重逻辑误吞 click 记录曾致标准版 0 条——去重只能"消费待定+继续正常记录"，不能 return。
+- 关联实锤：门店编号 test 环境是 S001 非 7565（${storeId} 按环境配）；partner SSO 会话服务端作废后 Cookie（__token_）未过期也免登录无效（种子 Cookie 注入仍跳登录页），testpartner 凭证种子有效；testpartner 首开可能被 Chrome 本地网络访问权限弹窗拦截（脚本化需 --disable-features=PrivateNetworkAccessRespect,LocalNetworkAccessBlock + goto commit 模式）。
+- 部署：仅 Agent 端改动，需重打包 client_new；服务端/前端 dist 零改动。文档：web/public/docs/configuration-task.md「Chosen 下拉选择的录制」、updates/2026-10-28-chosen-dropdown-recording-fix.md。
 
 ## [2026-10-27] FIX | 飞书卡片/任务消息入站正文为原始 JSON 修复（interactive/todo/merge_forward 解析补齐）
 
