@@ -73,6 +73,7 @@
 
 ## 注意事项与常见问题
 
+- **MySQL 系「默认库」可以留空**：留空时连接不带默认库，进入大数据查询页后在左侧库表树里选库即可；只有 Oracle 的服务名（`dbName`）是必填项。
 - **测试连接提示“无法连接数据库主机”**：部署服务器到目标库的网络不通（跨网段需开通白名单），或 host/port 填错。
 - **提示“认证失败”**：用户名或密码错误；OceanBase 注意用户名要带租户（`用户@租户`）。
 - **提示“Oracle 服务名不存在”**：服务名（`dbName`）与数据库监听注册名不一致。
@@ -84,3 +85,4 @@
 ## 更新记录
 
 - 2026-10-13：数据源配置从系统参数 JSON 独立为可视化菜单，新增 MySQL / Oracle / OceanBase / Doris 直连查询（见 `updates/2026-10-13-unidata-datasource-config.md`）。
+- 2026-10-28：修复选 MySQL 时「默认库」被误判必填并提示“请输入 Oracle 服务名”的问题，改为仅 Oracle 必填服务名（见 `updates/2026-10-28-unidata-datasource-dbname-required-rule-fix.md`）。

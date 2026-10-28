@@ -1,3 +1,5 @@
+## 2026-10-28
+- 数据源表单「默认库」误判必填修复：新增数据源选 MySQL 时未填默认库会提示"请输入 Oracle 服务名"（默认库本可留空、查询时按库浏览）。原因是 dbName 必填规则写死在表单级 rules 且文案固定为 Oracle 语义，表单项上 `:rules="isOracleType ? rules.dbName : []"` 无法抵消表单级规则（Element Plus 会合并 Form 与 FormItem 两级 rules）；现改为按类型动态收敛规则，仅 Oracle 必填服务名，并在切换类型时清掉残留校验提示。纯前端改动，重建 dist 部署即愈。详见：[数据源表单默认库必填规则修复](2026-10-28-unidata-datasource-dbname-required-rule-fix.md)，用户说明：[数据查询配置](../unidata_datasource.md)。
 ## 2026-10-27
 - 飞书卡片/任务消息正文修复：群话题里的卡片消息（如 AI 分析结果回帖卡）与任务消息（飞书任务）此前同步为评论后正文是一大坨原始 JSON（卡片 55 条、任务 5 条存量），现已支持解析为可读文本（卡片显示标题+文本骨架如「🤖 AI 分析成功 | 工单号 | …」、任务显示「任务标题（截止 日期）」），合并转发/未知类型显示占位符不再落 JSON；存量 60 条已重算为可读文本（评论时间/人不变）。服务端改动，重启即生效，前端无需重建。详见：[飞书卡片/任务消息正文修复](2026-10-27-feishu-card-task-message-parse.md)，用户说明：[工单附件与评论](../ticket/ticket-attachment-comments.md)。
 - 定位器生成器追补：① 验证区 Agent 下拉换回公共 AgentSelect 组件（此前自写下拉猜错在线字段导致全部显示离线，现在与调试/运行同一口径）；② CSS 模式新增「手写选择器」子模式——分段模型拼不出的形态（如 `ul.ant-select-dropdown-menu > li.ant-select-dropdown-menu-item:has-text("${storeId}")` 这类多级组合+运行时变量的下拉项定位）可直接输入完整选择器原样保存，`${var}` 执行前按运行时变量替换，附录制快照 CSS 一键带入，验证/保存护栏与分段模式一致；编辑既有候选时复杂选择器自动落手写模式回填。纯前端改动，重建 dist 部署。
