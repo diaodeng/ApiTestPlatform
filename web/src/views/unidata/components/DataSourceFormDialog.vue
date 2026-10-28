@@ -83,12 +83,15 @@
           </el-col>
         </el-row>
         <el-row :gutter="12">
-          <el-col :span="14">
-            <el-form-item :label="dbLabel" prop="dbName" :rules="isOracleType ? rules.dbName : []">
+          <!-- Oracle 无字符集配置项，故库名独占整行；其余类型与字符集左右分栏 -->
+          <el-col :span="isOracleType ? 24 : 14">
+            <el-form-item :label="dbLabel" prop="dbName">
               <el-input v-model="form.dbName" :placeholder="isOracleType ? 'Oracle 服务名，如 orcl' : '默认库（可留空，查询时按库浏览）'" maxlength="128" />
             </el-form-item>
           </el-col>
-          <el-col :span="10">
+          <!-- 字符集只对 MySQL 系连接生效（后端仅 mysql 协议分支读取 connectParams.charset），Oracle 下隐藏；
+               隐藏只是不展示，form.charset 原值保留，切回 MySQL 系时自动恢复显示，不会被清空 -->
+          <el-col v-if="!isOracleType" :span="10">
             <el-form-item label="字符集" prop="charset">
               <el-select v-model="form.charset" clearable style="width: 100%" placeholder="默认 utf8mb4">
                 <el-option label="utf8mb4" value="utf8mb4" />
@@ -188,7 +191,8 @@ const isUnidataType = computed(() => form.sourceType === 'unidata')
 const isOracleType = computed(() => form.sourceType === 'oracle')
 const dbLabel = computed(() => (isOracleType.value ? '服务名' : '默认库'))
 
-const rules = {
+/** 与数据源类型无关的固定必填规则 */
+const baseRules = {
   sourceCode: [{ required: true, message: '请输入数据源编码', trigger: 'blur' }],
   sourceName: [{ required: true, message: '请输入显示名称', trigger: 'blur' }],
   baseUrl: [{ required: true, message: '请输入 Unidata 网关地址', trigger: 'blur' }],
@@ -197,14 +201,30 @@ const rules = {
   host: [{ required: true, message: '请输入数据库主机', trigger: 'blur' }],
   port: [{ required: true, message: '请输入端口', trigger: 'blur' }],
   username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
-  dbName: [{ required: true, message: '请输入 Oracle 服务名', trigger: 'blur' }],
 }
+
+/**
+ * 表单校验规则：仅 Oracle 的服务名（dbName）必填，MySQL 系的默认库可留空（查询时按库浏览）。
+ * 注意：ElForm 的 rules 会与 FormItem 的 rules 合并（item 传 [] 无法抵消表单级规则），
+ * 因此 dbName 的必填必须在这里按类型动态收敛，不能只在 FormItem 上做判断。
+ */
+const rules = computed(() => {
+  const merged = { ...baseRules }
+  if (isOracleType.value) {
+    merged.dbName = [{ required: true, message: '请输入 Oracle 服务名', trigger: 'blur' }]
+  }
+  return merged
+})
 
 function onTypeChange() {
   // 切换类型时联动默认端口，减少手输成本；不影响其他已填字段
+  // OceanBase 为 MySQL 协议但默认端口是 2881（非 3306），与用户说明中的类型默认端口保持一致
   if (form.sourceType === 'oracle') form.port = 1521
   else if (form.sourceType === 'doris') form.port = 9030
+  else if (form.sourceType === 'oceanbase') form.port = 2881
   else if (form.sourceType !== 'unidata') form.port = 3306
+  // 规则随类型变化：清掉库名/服务名上残留的校验结果，避免 MySQL 下仍展示“请输入 Oracle 服务名”
+  formRef.value?.clearValidate?.(['dbName'])
   // 新建时从直连类型切到网关类型，需要即时拉取凭证绑定下拉（否则绑定列表为空无法选择）
   if (isUnidataType.value) loadBindingOptions()
 }

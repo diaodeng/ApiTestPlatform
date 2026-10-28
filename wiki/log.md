@@ -18,6 +18,17 @@ updated: 2026-10-28
 - 关联实锤：门店编号 test 环境是 S001 非 7565（${storeId} 按环境配）；partner SSO 会话服务端作废后 Cookie（__token_）未过期也免登录无效（种子 Cookie 注入仍跳登录页），testpartner 凭证种子有效；testpartner 首开可能被 Chrome 本地网络访问权限弹窗拦截（脚本化需 --disable-features=PrivateNetworkAccessRespect,LocalNetworkAccessBlock + goto commit 模式）。
 - 部署：仅 Agent 端改动，需重打包 client_new；服务端/前端 dist 零改动。文档：web/public/docs/configuration-task.md「Chosen 下拉选择的录制」、updates/2026-10-28-chosen-dropdown-recording-fix.md。
 
+## [2026-10-28] FEAT | 工单 DB 在线查看（SQLite 表树 + 分页 + 只读 SQL + 导出）
+
+- 动机：DB 类型拉取记录（`commandDataType=2`）的压缩包能下载能解压，但服务端 `_extract_archive_content` 对 DB 记录直接返回"当前版本不解析"，`LogService.files` 只收 `.log/.txt/.out`，导致 DB 归档"拉得下来打不开"，用户只能下压缩包本地用 SQLiteStudio。
+- 方案：不引入 sqlite CLI/独立服务，服务端用标准库 `sqlite3` 只读打开解压目录里的 `.db`；新增 `modules/ticket/service/db_browse/` 四个子服务（file/catalog/query/export）＋三个 util（path/sqlite/sql）＋`ticket_db_controller.py`（`/ticket/db/{files,catalog,rows,query,export}`，权限复用 `ticket:logpull:query`）；前端新增 `DbViewerDialog.vue`（左表树/右数据+SQL 双页签）与 `DbResultGrid.vue`，日志拉取记录页与工单详情日志拉取 Tab 的 DB 记录显示「DB」入口。
+- 只读四层：`mode=ro` 连接 + `PRAGMA query_only=1`（先于 authorizer 设置）+ `set_authorizer` 仅放行 SELECT/READ/FUNCTION/RECURSIVE 与白名单 PRAGMA + SQL 文本首关键字/PRAGMA 名称预校验（只为可读报错）。
+- 关键坑：① 超时必须 `set_progress_handler` + 每语句 `arm(seconds)` 重置，否则目录构建的多条短查询共用一次性截止时间会误杀；② WAL 库 `mode=ro` 可能 connect 成功但读 schema 失败，加 `sqlite_master` 试探 + `db/-wal/-shm` 复制副本兜底并在会话关闭时清理；③ COUNT 3 秒超时降级 `rowCount=None`（前端显示"行数未知"并按 hasNext 估算分页总数），避免大表拖死目录；④ `files` 阶段必须按文件头过滤伪装 `.db`，否则用户点到打不开的条目。
+- 安全：路径拒绝绝对路径/`..`/符号链接/非白名单后缀；带 `recordId` 时校验记录归属当前工单；单元格 bytes→utf8/hex 且 4096 字符截断；单文件 2GB、单库 500 对象、SQL 500 行/15 秒、导出 5000 行。
+- 验证：新增 `server/tests/test_ticket_db_browse.py` 11 用例（含 `WITH ... DELETE` 与 `PRAGMA writable_schema` 拒绝、路径穿越、跨工单）；与 `test_ticket_log_service.py` 合跑 22 passed；ruff 清零；`npm run build:prod`（临时 outDir 后清理）通过，组件进入 `logPull.shared` 分包。
+- 教训：日志准备链路（下载+解压+Redis 进度）可以直接被非文本产物复用，DB 查看不需要另建下载通道；"在线打开"类需求的安全边界应落在连接与语句层（authorizer/query_only），文本黑名单只负责体验。
+- 文档：设计 `wiki/features/ticket-db-online-viewer.md`；用户说明 `web/public/docs/ticket_log_viewer.md` 第六章；更新记录 `web/public/docs/updates/2026-10-28-ticket-db-online-viewer.md`。
+
 ## [2026-10-27] FIX | 飞书卡片/任务消息入站正文为原始 JSON 修复（interactive/todo/merge_forward 解析补齐）
 
 - 现象（prod 实锤）：SCTASK000000630733 话题内任务消息、INC00002189233 话题内 AI 分析回帖卡（interactive 卡片）落为评论后正文是一大坨原始 JSON；全量统计 interactive 55 条、todo 5 条、merge_forward 2 条均此形态。消息本身都入库了（未丢），纯解析层缺口。

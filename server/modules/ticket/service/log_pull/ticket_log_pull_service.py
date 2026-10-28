@@ -3877,7 +3877,7 @@ class TicketLogPullService:
                 "content_truncated": False,
                 "compressed_content": None,
                 "text": "" if return_text else None,
-                "content_summary": "DB 拉取完成，当前版本不解析数据库文件文本内容。",
+                "content_summary": "DB 拉取完成，可在记录操作列点击「DB」在线查看表结构与数据。",
             }
 
         config = cls._get_storage_config_dict(db)
@@ -4012,7 +4012,7 @@ class TicketLogPullService:
                 "matched_entry_count": 0,
                 "content_char_count": 0,
                 "content_truncated": False,
-                "content_summary": "DB 拉取完成，当前版本不解析数据库文件文本内容。",
+                "content_summary": "DB 拉取完成，可在记录操作列点击「DB」在线查看表结构与数据。",
             }
 
         config = cls._get_storage_config_dict(db)

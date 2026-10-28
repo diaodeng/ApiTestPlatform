@@ -1,4 +1,4 @@
-﻿<script setup name="TicketDetailLogPullTab">
+<script setup name="TicketDetailLogPullTab">
   import {
     computed,
     getCurrentInstance,
@@ -11,6 +11,7 @@
   import LogPullConfigFields from '@/components/ticket/LogPullConfigFields.vue';
   import LogPullNotifyConfigFields from '@/components/ticket/LogPullNotifyConfigFields.vue'
 import LogViewerDialog from '@/components/ticket/LogViewerDialog.vue';
+import DbViewerDialog from '@/components/ticket/DbViewerDialog.vue';
   import { getTicketSummary } from '@/api/ticket/ticket';
   import {
     getLogPullStatusTagType,
@@ -46,6 +47,9 @@ import LogViewerDialog from '@/components/ticket/LogViewerDialog.vue';
   const { proxy } = getCurrentInstance();
   const currentTicketId = ref();
   const detail = ref({});
+  // DB 在线查看弹窗状态
+  const dbViewerVisible = ref(false);
+  const dbViewerRecord = ref(null);
   const detailRef = computed(() => detail.value || {});
   const detailOpenRef = computed(() => Boolean(props.detailOpen));
   const hasExternalDetail = computed(() =>
@@ -281,6 +285,33 @@ import LogViewerDialog from '@/components/ticket/LogViewerDialog.vue';
       title: ticketMeta.title,
     }
     logPullContentOpen.value = true
+  }
+
+  /**
+   * 判断日志拉取记录是否为 DB 数据类型（commandDataType=2）。
+   * @param {object} row 日志拉取记录行数据。
+   * @returns {boolean} 是否为 DB 类型
+   */
+  function isDbPullRecord(row) {
+    return Number(row?.commandDataType ?? row?.command_data_type ?? 1) === 2;
+  }
+
+  /**
+   * 打开 DB 在线查看弹窗（复用日志准备链路下载并解压 DB 压缩包）。
+   * @param {object} row 日志拉取记录行数据。
+   * @returns {void}
+   */
+  function handleOpenDbViewer(row) {
+    if (!row?.id) {
+      proxy.$modal.msgWarning('当前日志记录缺少记录ID，无法查看 DB');
+      return;
+    }
+    dbViewerRecord.value = {
+      ...(row || {}),
+      ticketId: row?.ticketId || currentTicketId.value || detail.value?.ticketId || 0,
+      ticketNo: row?.ticketNo || detail.value?.ticketNo || '',
+    };
+    dbViewerVisible.value = true;
   }
 
   /**
@@ -643,6 +674,17 @@ import LogViewerDialog from '@/components/ticket/LogViewerDialog.vue';
               :stroke-width="3"
             />
           </el-tooltip>
+          <!-- DB 数据类型记录：直接打开 DB 在线查看，避免进到空日志查看器 -->
+          <el-button
+            v-else-if="isDbPullRecord(scope.row)"
+            link
+            type="primary"
+            icon="Coin"
+            title="在线查看 DB"
+            aria-label="在线查看 DB"
+            :disabled="logPullActionLoading"
+            @click="handleOpenDbViewer(scope.row)"
+          >DB</el-button>
           <!-- 高频主操作：查看日志，保持常显 -->
           <el-button
             v-else
@@ -778,6 +820,9 @@ import LogViewerDialog from '@/components/ticket/LogViewerDialog.vue';
       </el-button>
     </template>
   </LogViewerDialog>
+
+  <!-- DB 在线查看：表树 + 分页数据 + 只读 SQL -->
+  <DbViewerDialog v-model="dbViewerVisible" :record="dbViewerRecord" />
 </template>
 
 <style scoped lang="scss">
