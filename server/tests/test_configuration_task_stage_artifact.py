@@ -568,8 +568,44 @@ async def test_register_agent_screenshot_reference_is_idempotent(db_session):
 
     first = await ConfigurationTaskArtifactService.register_agent_screenshot(db_session, model, _current_user())
     second = await ConfigurationTaskArtifactService.register_agent_screenshot(db_session, model, _current_user())
-
     assert first.is_success is True
     assert second.is_success is True
     assert second.result.model_dump(by_alias=True)["resourceId"] == first.result.model_dump(by_alias=True)["resourceId"]
     assert await _A(db_session, TaskArtifact).count() == 1
+
+
+async def test_register_agent_screenshot_stage_key_all_routes_to_first_run_stage(db_session):
+    """stageKey="all"（无归属阶段步骤）宽松路由到运行第一个阶段，产物不因无阶段归属而丢失。"""
+    stages = await _run_with_stages(db_session, write_mode=False)
+    payload = base64.b64encode(b"lenient-route-screenshot").decode("ascii")
+    model = AgentStepScreenshotModel(
+        taskRunId=str(RUN_ID),
+        stepIndex=2,
+        stepName="追加截图",
+        artifactType="step_screenshot",
+        stageKey="all",
+        data=payload,
+    )
+    result = await ConfigurationTaskArtifactService.register_agent_screenshot(db_session, model, _current_user())
+    assert result.is_success is True
+    artifacts = await _A(db_session, TaskArtifact).all()
+    assert len(artifacts) == 1
+    # 路由到运行第一个阶段（query），而不是报"阶段不存在或不属于当前运行"。
+    assert artifacts[0].run_stage_id == stages[0].run_stage_id
+
+
+async def test_register_agent_screenshot_unknown_stage_key_still_rejected(db_session):
+    """非 all 的未知 stageKey 仍拒绝，宽松路由仅收敛无归属场景。"""
+    await _run_with_stages(db_session, write_mode=False)
+    payload = base64.b64encode(b"unknown-stage-screenshot").decode("ascii")
+    model = AgentStepScreenshotModel(
+        taskRunId=str(RUN_ID),
+        stepIndex=2,
+        stepName="未知阶段截图",
+        artifactType="step_screenshot",
+        stageKey="no_such_stage",
+        data=payload,
+    )
+    result = await ConfigurationTaskArtifactService.register_agent_screenshot(db_session, model, _current_user())
+    assert result.is_success is False
+    assert "阶段不存在" in (result.message or "")

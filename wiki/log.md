@@ -3480,3 +3480,10 @@ updated: 2026-10-28
 - 实现：GET/PUT /ticket/log-pull/vendor-config（一次读/存两键，复用 ticket:logpull:config 权限零新增；TicketLogPullVendorConfigSaveModel 契约；service get/save_vendor_config_services_async 复用 options normalize 清洗；DAO save_config_row_async upsert；直查库保存即生效）；logPullRecord 页「拉取配置」弹窗双块行式编辑，保存后回显清洗结果并刷新 options。
 - 验证：模型序列化/清洗逻辑（去重剔空）实测；ruff 改动文件清零；前端语法通过。
 - 文档：web/public/docs/ticket_log_pull.md 配置项章节、updates 同文件追加。
+
+## [2026-10-28] FIX+ANALYSIS | 配置任务产物 stageKey=all 宽松路由与步骤断言"疑似跳过"排查
+
+- 产物宽松路由：录制后追加、未入阶段的步骤证据计划下发 stageKey="all"，register_agent_screenshot 按 key 查不到阶段直接拒登（截图执行了却无产物）。修复=stage_key=="all" 查不到时列运行阶段快照归入第一个阶段（info 日志留痕），其他未知 key 仍拒绝；测试新增 2 例（all 路由成功 / 未知 key 仍拒），文件 16 例全过。仅服务端改动重启即生效。
+- 断言"被跳过"排查（无代码改动，纯结论）：14:35+ 运行 step2/step6 断言 passed 几十毫秒，疑似未执行。静态排查（payload/快照/exe 代码/执行链/13:37 对照）全排除后，经生产网关 /qtr/agent/send 下发三组裁剪诊断运行（webCaseRunId 990001-990003，只读到 Query 避免重复 Do Init）实锤：① 必败断言 failed 300s actual=Tools——执行链正常且 test 环境页面是英文；② 原版"Not Found Data"断言 passed——断言在点击 Query 后 101ms 内完成检查，异步查询结果未渲染，读到的是点击前默认空态文本；③ Agent 本地留存截图证实英文界面+S001 有 1 条数据。结论=断言全部真实执行并通过，属检查时机/界面语言语义问题；13:37 那次失败（actual=工具集）只是当时页面中文。
+- 用户文档：configuration-task.md 新增「步骤断言的执行语义与常见误区」（界面语言/检查时机/耗时判别三点）+ 产物登记节补宽松路由说明。
+- 方法论沉淀：跨网关直接下发 run_case 消息是配置任务执行链的最强诊断手段——绕开服务端运行记录落库，Agent 返回 result 即原始执行结果；裁剪步骤可安全规避写操作重放。
