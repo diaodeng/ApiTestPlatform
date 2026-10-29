@@ -3525,3 +3525,11 @@ updated: 2026-10-29
 - 原因：默认折叠宽表列会被误读为"查询结果缺字段"（用户反馈），折叠应是用户主动选择而非默认行为。
 - 文档同步：`unidata_query.md`（宽表浏览 + FAQ）、`updates/2026-10-28-unidata-result-table-scrollbar.md` 顶部补后续调整说明。
 - 验证：`npx vite build` exit 0；逻辑走查（新结果仍会重置为全选、勾选状态仅影响展示不影响复制/导出）。
+
+## [2026-10-29] FIX | 大数据查询移除顶部镜像横向滚动条（只留底部原生条）
+
+- 现象：上线顶部镜像滚动条后用户截图反馈"怎么 2 个滚动条"——顶部一条（表头上方常显的镜像条）+ 底部一条（表格原生横向条），同一滚动行为两个入口，视觉重复。
+- 处理：经确认用户选择**只保留底部原生条**。删除 `.table-top-scrollbar` 镜像条及配套的 scrollLeft 双向同步逻辑（resolveScrollWrap/bindScrollWrap/syncTopScroll/onTopScroll/onBodyScroll、syncing 锁、scrollWidth 探测），`measure()` 收敛为纯高度实测（`tableHeight = wrap.clientHeight`）；表格仍由 `ResizeObserver` 实测像素高度下发，高度链修复不受影响。
+- 保留：横向滚动条加粗（12px、thumb 最小 48px）、列设置默认全选、单元格浮层限宽。
+- 文档：`unidata_query.md` 宽表浏览措辞、`updates/2026-10-28-unidata-result-table-scrollbar.md` 后续调整补第 2 条。
+- 验证：`npx vite build` exit 0。教训：镜像滚动条属于"加东西"型优化，双入口虽功能增强但违背用户对滚动条数量的直觉，同类增强先确认交互偏好再上。

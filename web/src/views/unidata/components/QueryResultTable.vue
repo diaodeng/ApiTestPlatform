@@ -52,13 +52,9 @@
         </el-tooltip>
       </div>
     </div>
-    <!-- 表格容器：flex 剩余高度 + 顶部镜像滚动条，表格高度由脚本按容器实测像素下发，避免 height:100% 与 flex:1 相互打架 -->
+    <!-- 表格容器：占满剩余高度，表格高度由脚本按容器实测像素下发，避免 height:100% 与 flex:1 相互打架 -->
     <div v-if="result.columns.length" ref="tableWrapRef" class="result-table-wrap">
-      <div v-show="showTopScrollbar" ref="topScrollRef" class="table-top-scrollbar" @scroll.passive="onTopScroll">
-        <div class="table-top-scrollbar-inner" :style="{ width: `${scrollContentWidth}px` }" />
-      </div>
       <el-table
-        ref="tableRef"
         :data="tableRows"
         border
         :height="tableHeight"
@@ -125,8 +121,6 @@ function onHeaderDragend(newWidth, oldWidth, column) {
   if (!column?.property) return
   savedWidths.value = { ...savedWidths.value, [column.property]: Math.round(newWidth) }
   localStorage.setItem(WIDTHS_KEY, JSON.stringify(savedWidths.value))
-  // 拖宽会改变内容总宽，重新量一次滚动条与表格高度
-  nextTick(() => measure())
 }
 
 /* 长文本列：这些字段最容易把表格撑到两三千像素，给固定中等宽度，全文靠浮层查看 */
@@ -195,84 +189,21 @@ function showKeyColumns() {
   visibleNames.value = (props.result?.columns || []).slice(0, KEY_COLUMN_LIMIT).map(column => column.name)
 }
 
-/* ---------------- 顶部镜像横向滚动条 + 表格高度实测 ---------------- */
+/* ---------------- 表格高度实测 ---------------- */
 
-/* 顶部滚动条高度（与全局 ::-webkit-scrollbar 高度对齐） */
-const TOP_SCROLLBAR_HEIGHT = 12
-
-const tableRef = ref(null)
 const tableWrapRef = ref(null)
-const topScrollRef = ref(null)
 const tableHeight = ref(240)
-const scrollContentWidth = ref(0)
-const showTopScrollbar = ref(false)
 
-let scrollWrap = null
 let resizeObserver = null
 let observedEl = null
-let syncing = false
 
-/* 找到 el-table 内部真正承载横向滚动的容器（固定表头时由 el-scrollbar 承载） */
-function resolveScrollWrap() {
-  const root = tableRef.value?.$el
-  if (!root?.querySelector) return null
-  return root.querySelector('.el-scrollbar__wrap') || root.querySelector('.el-table__body-wrapper')
-}
-
-/* 绑定内部滚动容器的 scroll 事件，用于和顶部滚动条双向同步 */
-function bindScrollWrap() {
-  const wrap = resolveScrollWrap()
-  if (wrap === scrollWrap) return scrollWrap
-  if (scrollWrap) {
-    scrollWrap.removeEventListener('scroll', onBodyScroll)
-    // 解绑上一次容器时重置标记，避免旧容器残留 scrollLeft 同步
-    syncing = false
-  }
-  scrollWrap = wrap
-  if (scrollWrap) scrollWrap.addEventListener('scroll', onBodyScroll, { passive: true })
-  return scrollWrap
-}
-
-/* 实测容器尺寸：算出表格可用高度 + 是否需要顶部滚动条 + 内容总宽 */
-function measure(retry = true) {
+/* 实测容器高度：表格高度按容器像素下发（横向滚动只保留表格底部原生条，无顶部滚动条占位扣减） */
+function measure() {
   const wrapEl = tableWrapRef.value
   if (!wrapEl) return
   // 高度为 0 说明还在过渡动画/隐藏态，此时不量，等 ResizeObserver 再次触发
   if (wrapEl.clientHeight <= 0) return
-  const wrap = bindScrollWrap()
-  if (!wrap) return
-  const needBar = wrap.scrollWidth - wrap.clientWidth > 4
-  const barToggled = showTopScrollbar.value !== needBar
-  showTopScrollbar.value = needBar
-  scrollContentWidth.value = wrap.scrollWidth
-  // 表格高度按容器实测像素下发，顶部滚动条占位要扣掉，避免表格底部被裁
-  tableHeight.value = Math.max(0, wrapEl.clientHeight - (needBar ? TOP_SCROLLBAR_HEIGHT : 0))
-  syncTopScroll()
-  // 滚动条显隐会改变表格可用宽/高，可能反过来影响是否需要滚动条，因此再量一次（只重试一次，避免抖动）
-  if (barToggled && retry) requestAnimationFrame(() => measure(false))
-}
-
-function syncTopScroll() {
-  if (!topScrollRef.value || !scrollWrap) return
-  syncing = true
-  topScrollRef.value.scrollLeft = scrollWrap.scrollLeft
-  requestAnimationFrame(() => { syncing = false })
-}
-
-/* 顶部滚动条 -> 表身 */
-function onTopScroll() {
-  if (syncing || !scrollWrap || !topScrollRef.value) return
-  syncing = true
-  scrollWrap.scrollLeft = topScrollRef.value.scrollLeft
-  requestAnimationFrame(() => { syncing = false })
-}
-
-/* 表身 -> 顶部滚动条（纵向滚动也会触发，值相同无副作用） */
-function onBodyScroll() {
-  if (syncing || !topScrollRef.value || !scrollWrap) return
-  syncing = true
-  topScrollRef.value.scrollLeft = scrollWrap.scrollLeft
-  requestAnimationFrame(() => { syncing = false })
+  tableHeight.value = wrapEl.clientHeight
 }
 
 /* 表格容器尺寸变化（窗口缩放、分隔条拖动、全屏切换）时重新实测 */
@@ -297,8 +228,6 @@ onBeforeUnmount(() => {
   if (resizeObserver) resizeObserver.disconnect()
   resizeObserver = null
   observedEl = null
-  if (scrollWrap) scrollWrap.removeEventListener('scroll', onBodyScroll)
-  scrollWrap = null
 })
 
 /* 每次新结果都按默认规则重置可见列，避免沿用上一份结果的列选择 */
@@ -310,7 +239,7 @@ watch(() => props.result?.columns, () => {
   })
 })
 
-/* 勾选/取消列后表头表体都会重排，重新实测内容宽度 */
+/* 勾选/取消列后表头表体重排，重新实测一次高度兜底 */
 watch(displayColumns, () => nextTick(() => measure()))
 </script>
 
@@ -324,10 +253,6 @@ watch(displayColumns, () => nextTick(() => measure()))
 /* 表格容器：占满剩余高度，超出的部分一律裁剪，绝不允许把页面撑宽 */
 .result-table-wrap { flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; display: flex; flex-direction: column; }
 .result-table { width: 100%; flex: 0 0 auto; }
-
-/* 顶部镜像横向滚动条：表头之上常显，宽表不用滚到最底下就能左右拖 */
-.table-top-scrollbar { flex: 0 0 auto; height: 12px; overflow-x: auto; overflow-y: hidden; border-bottom: 1px solid var(--el-border-color-lighter); }
-.table-top-scrollbar-inner { height: 1px; }
 
 /* 表头两行式：列名为主、类型弱化为辅助小字，降低表头阅读负担 */
 .col-header { display: flex; flex-direction: column; line-height: 1.3; }
