@@ -3518,3 +3518,10 @@ updated: 2026-10-29
 - 连带清理：`views/ticket/index.vue`、`views/ticket/components/TicketDetailWithList.vue` 里 `.ticket-page :deep(.ticket-log-viewer-dialog .el-dialog__body) { height: calc(100vh - 56px) }` 是特异性更高的重复覆盖，会把修好的规则压回去，已删 height 只留 `overflow: hidden`。
 - 验证：`npx vite build --logLevel warn` 通过（首次跑出现一次 worker 崩溃非零退出，重跑 exit 0）；EP 2.10.7 主题变量推导 16px 差值与截图"滑块占满轨道"现象吻合。未做浏览器实操回归（无 headless 浏览器 + 需登录态/真实拉取记录）。
 - 文档：`web/public/docs/ticket_log_viewer.md`（2.1、6.2、Q8）、`web/public/docs/updates/2026-10-29-log-dialog-height-scrollbar.md`。
+
+## [2026-10-29] FIX | 大数据查询「列设置」默认改为勾选全部列
+
+- 调整：`QueryResultTable.resetVisibleColumns` 不再按「列数 > 12 默认只展开前 12 列」折叠，改为**默认勾选全部列**；`KEY_COLUMN_LIMIT=12` 仅保留为「前 12 列」快捷操作。「已折叠 N 列」提示只在用户确实隐藏了列时出现。
+- 原因：默认折叠宽表列会被误读为"查询结果缺字段"（用户反馈），折叠应是用户主动选择而非默认行为。
+- 文档同步：`unidata_query.md`（宽表浏览 + FAQ）、`updates/2026-10-28-unidata-result-table-scrollbar.md` 顶部补后续调整说明。
+- 验证：`npx vite build` exit 0；逻辑走查（新结果仍会重置为全选、勾选状态仅影响展示不影响复制/导出）。

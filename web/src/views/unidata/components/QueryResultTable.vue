@@ -6,7 +6,7 @@
       <span class="meta-item">耗时：{{ result.elapsedMs }} ms</span>
       <el-tag v-if="result.truncated" type="warning" size="small">结果已截断（达到 maxRows 上限）</el-tag>
       <span v-if="!result.columns.length" class="meta-item">无返回列</span>
-      <!-- 宽表默认只展开前若干列，这里显式提示被折叠的列数，避免误以为字段缺失 -->
+      <!-- 列设置取消勾选后提示被折叠的列数，避免误以为字段缺失 -->
       <el-tag v-if="hiddenColumnCount > 0" size="small" type="info" class="col-folded-tag">已折叠 {{ hiddenColumnCount }} 列</el-tag>
       <!-- 结果区操作：复制/导出/全屏，与查询编辑类操作分离 -->
       <div v-if="result.columns.length" class="result-actions">
@@ -174,7 +174,7 @@ function copyAll() {
 
 /* ---------------- 列设置（宽表折叠） ---------------- */
 
-/* 列数超过该阈值时默认只展开前 N 列，其余进「列设置」，先给一眼看得完的信息 */
+/* 快捷操作阈值：「前 N 列」一键只看前 N 列；默认仍勾选全部列，折叠只作为用户主动选择 */
 const KEY_COLUMN_LIMIT = 12
 const visibleNames = ref([])
 
@@ -184,13 +184,9 @@ const displayColumns = computed(() => {
 })
 const hiddenColumnCount = computed(() => (props.result?.columns?.length || 0) - displayColumns.value.length)
 
-/* 默认可见列：列数不多则全展开，宽表只展开前 KEY_COLUMN_LIMIT 列 */
+/* 默认可见列：勾选全部列，避免默认丢列造成"查询结果缺字段"的误读 */
 function resetVisibleColumns() {
-  const columns = props.result?.columns || []
-  const names = columns.length > KEY_COLUMN_LIMIT
-    ? columns.slice(0, KEY_COLUMN_LIMIT).map(column => column.name)
-    : columns.map(column => column.name)
-  visibleNames.value = names
+  visibleNames.value = (props.result?.columns || []).map(column => column.name)
 }
 function showAllColumns() {
   visibleNames.value = (props.result?.columns || []).map(column => column.name)
