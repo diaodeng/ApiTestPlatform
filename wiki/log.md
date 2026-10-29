@@ -3588,3 +3588,13 @@ updated: 2026-10-29
 - 验证：新增 3 用例（三代客户端探测判定 + 缓存不重复探测 / 查询前自动登记 / ping 不发网关请求）；agent+unidata 域 165 passed、client 6 passed；ruff 通过；导入冒烟通过。
 - 意义：**不需要再发客户端版本**即可让已升级的机器立即可用；客户端后续发版还能补上主机名展示。
 - 文档：`updates/2026-10-29-unidata-grid-worker.md`、`wiki/features/unidata-grid-worker.md` §11.13、`unidata_query.md` FAQ。
+
+## [2026-10-29] FIX | 生产网关 401 根因：API Key 已被吊销（并补鉴权错误转译）
+
+- 现场：执行节点链路已完全打通（客户端收到 requestType=10 并真实请求 open-d.rta-os.com），但网关返回 401。用日志中的 Key 直连对比验证：
+  - PROD + Key → `{"code":"UNAUTHORIZED","message":"api key has been revoked"}`（密钥已吊销）
+  - PROD 无 Key → `missing api key`（对照组，证明 Key 确实带上了）
+  - UAT + 同一把 Key → `invalid api key`（证明该 Key 是生产签发，UAT/生产互不通用）
+- 结论：平台代码无需改动，需在大数据平台重新生成/启用 API Key，并更新统一凭证的 Authorization 值。
+- 同时补齐错误转译：`unidataErrorTips.js`（web + app 两份镜像）新增鉴权错误优先分支——revoked → 提示重新生成 Key 并更新凭证；missing → 提示检查凭证绑定；invalid → 提示 UAT/生产 Key 互不通用。放在所有其它模式之前判断，避免 401 被误判成权限不足。
+- 验证：`npm run build:prod` 通过；转译规则走查（三种 message 分支）。

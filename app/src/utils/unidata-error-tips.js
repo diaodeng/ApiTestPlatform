@@ -14,6 +14,26 @@ export function describeUnidataError(message) {
   const raw = String(message || '')
   if (!raw.trim()) return { summary: '', advice: '' }
 
+  // 0) 鉴权失败（网关 UNAUTHORIZED）：密钥被吊销/无效/未启用是最常见原因，必须优先于其他模式判断
+  if (/api key has been revoked|invalid api key|missing api key|UNAUTHORIZED/i.test(raw)) {
+    if (/revoked/i.test(raw)) {
+      return {
+        summary: 'API Key 已被吊销（网关拒绝鉴权）',
+        advice: '请到大数据平台重新生成 API Key，再到「系统管理 → 统一凭证管理」更新凭证的 Authorization 值（Bearer <新Key>），保存后重试'
+      }
+    }
+    if (/missing/i.test(raw)) {
+      return {
+        summary: '请求未携带 API Key（凭证未生效）',
+        advice: '请检查「大数据 → 数据查询配置」里该数据源是否绑定了统一凭证，且凭证值为 Bearer <API Key>'
+      }
+    }
+    return {
+      summary: 'API Key 无效（可能不是当前环境的密钥）',
+      advice: 'UAT 与生产的 API Key 互不通用，请确认凭证绑定的是目标环境签发的 Key，必要时重新生成'
+    }
+  }
+
   // 1) 扫描分区数超限（kyuubi watchdog MaxPartitionExceedException）：提示加分区过滤
   const scan = /scan data source partition:\s*(\d+)/i.exec(raw)
   const maxPartition = /scan max partition\s*(\d+)/i.exec(raw)
