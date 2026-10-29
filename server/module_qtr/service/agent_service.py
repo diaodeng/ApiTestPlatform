@@ -25,6 +25,9 @@ CHUNK_SIZE = 5 * 1024
 FILE_RESOURCE_REQUEST_TYPE = 7
 # client_new 运行日志只读查看（log_files/log_read/log_search），与 client_new RequestTypeEnum.client_log 对齐
 CLIENT_LOG_REQUEST_TYPE = 9
+# 生产查询执行节点（unidata_grid）：大数据网关请求经 client_new 在用户电脑上代执行，
+# 与 client_new RequestTypeEnum.unidata_grid 对齐（见 modules/unidata/service/unidata_grid_agent_service.py）
+UNIDATA_GRID_REQUEST_TYPE = 10
 
 
 def _sanitize_log_value(value, *, key: str | None = None):
@@ -182,6 +185,7 @@ async def _send_message_on_agent_loop(
                 TstepTypeEnum.ai_analysis.value,
                 FILE_RESOURCE_REQUEST_TYPE,
                 CLIENT_LOG_REQUEST_TYPE,
+                UNIDATA_GRID_REQUEST_TYPE,
             ):
                 response = AgentResponseWebUI(**response_data)
             else:
@@ -244,6 +248,7 @@ async def _send_message_on_agent_loop(
                 TstepTypeEnum.ai_analysis.value,
                 FILE_RESOURCE_REQUEST_TYPE,
                 CLIENT_LOG_REQUEST_TYPE,
+                UNIDATA_GRID_REQUEST_TYPE,
             ):
                 response = handle_response(
                     (AgentResponseEnum.OPERATION_TIMEOUT.value, None, f"wobsocket请求超时{e}，request_id：{request_id}")

@@ -25,6 +25,7 @@ from modules.unidata.entity.vo.unidata_datasource_vo import (
 from modules.unidata.service.unidata_db_adapter import UnidataDbAdapter
 from modules.unidata.util.unidata_dialect_util import (
     DATASOURCE_TYPE_UNIDATA,
+    DATASOURCE_TYPE_UNIDATA_GRID,
     is_db_source_type,
 )
 from utils.api_key_util import ApiKeyUtil
@@ -80,8 +81,17 @@ class UnidataDatasourceService:
 
     @classmethod
     async def get_enabled_unidata_source(cls, db: AsyncSession, source_code: str) -> UnidataDatasource:
-        """网关链路专用：取启用且类型为 unidata 的数据源，其他类型给明确指引。"""
+        """服务端网关链路专用：取启用且类型为 unidata 的数据源，其他类型给明确指引。
+
+        unidata_grid（执行节点）类型的网关请求由在线客户端代执行，服务端不持有
+        网关客户端；引擎探测与大批量导出等服务端网关操作对其给出专属指引。
+        """
         row = await cls.get_enabled_datasource(db, source_code)
+        if row.source_type == DATASOURCE_TYPE_UNIDATA_GRID:
+            raise ValueError(
+                f"数据源 '{source_code}' 是执行节点类型，服务端不支持网关操作（引擎探测/大批量导出）；"
+                "查询请走大数据查询页执行节点链路"
+            )
         if row.source_type != DATASOURCE_TYPE_UNIDATA:
             raise ValueError(
                 f"数据源 '{source_code}' 是 {row.source_type} 直连类型，不支持 Unidata 网关操作（引擎探测/大批量导出）"
@@ -224,7 +234,7 @@ class UnidataDatasourceService:
                 f"success={success} elapsedMs={elapsed_ms}"
             )
             return {"success": success, "message": message, "elapsedMs": elapsed_ms}
-        raise ValueError("Unidata 网关类型数据源无需测试连接，连通性以查询页引擎探测结果为准")
+        raise ValueError("Unidata 网关/执行节点类型数据源无需测试连接，连通性以查询页引擎探测结果为准")
 
     # ---------------------------------------------------------------- 内部辅助
 
@@ -257,7 +267,7 @@ class UnidataDatasourceService:
     @classmethod
     def validate_typed_fields(cls, model: UnidataDatasourceSaveModel) -> None:
         """按数据源类型联动校验必填连接信息（配置页只展示当前类型字段，这里兜底校验）。"""
-        if model.source_type == DATASOURCE_TYPE_UNIDATA:
+        if model.source_type in (DATASOURCE_TYPE_UNIDATA, DATASOURCE_TYPE_UNIDATA_GRID):
             if not model.base_url.strip().startswith(("http://", "https://")):
                 raise ValueError("Unidata 网关地址必须以 http:// 或 https:// 开头")
             if not model.workbench_code.strip():

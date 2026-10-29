@@ -1,6 +1,6 @@
 # 数据查询配置
 
-数据查询配置用于集中维护大数据查询页面的所有数据源：既有走统一凭证的 **Unidata 网关（UAT 大数据）**，也支持直连本地或网络可达的 **MySQL、Oracle、OceanBase（MySQL 租户）、Doris** 数据库。配置从旧版「系统管理 → 参数设置」的 JSON 中独立出来，改为可视化页面维护，不再需要手工编辑 JSON。
+数据查询配置用于集中维护大数据查询页面的所有数据源：既有走统一凭证的 **Unidata 网关（UAT 大数据）**、**执行节点（生产大数据，网关请求由在线 client_new 客户端代执行）**，也支持直连本地或网络可达的 **MySQL、Oracle、OceanBase（MySQL 租户）、Doris** 数据库。配置从旧版「系统管理 → 参数设置」的 JSON 中独立出来，改为可视化页面维护，不再需要手工编辑 JSON。
 
 入口：左侧菜单「大数据」→「数据查询配置」（路由 `/bigdata/datasource-config`）。
 
@@ -22,7 +22,7 @@
 
 | 配置项 | 必填 | 默认值 | 说明 |
 |---|---|---|---|
-| 数据源类型 | 是 | mysql | `unidata` / `mysql` / `oracle` / `oceanbase` / `doris`；已保存的 Unidata 数据源编辑时锁定类型 |
+| 数据源类型 | 是 | mysql | `unidata` / `unidata_grid` / `mysql` / `oracle` / `oceanbase` / `doris`；已保存的网关家族（unidata/unidata_grid）数据源编辑时锁定类型 |
 | 数据源编码 | 是 | - | 全局唯一（如 `uat`、`local_mysql`），查询链路引用键；重复编码会被拒绝 |
 | 显示名称 | 是 | - | 查询页下拉展示名 |
 | 状态 | 是 | 启用 | 停用后查询页不展示 |
@@ -30,12 +30,16 @@
 
 ### Unidata 网关类型配置项
 
+适用于 `unidata`（服务端直连网关）与 `unidata_grid`（执行节点代执行）两种类型，字段一致：
+
 | 配置项 | 必填 | 默认值 | 说明 |
 |---|---|---|---|
-| 网关地址 | 是 | - | 以 `http(s)://` 开头，如 `https://uatopen-d.rta-os.com` |
-| 工作台编码 | 是 | - | Unidata 工作台，如 `ddw_trade` |
+| 网关地址 | 是 | - | 以 `http(s)://` 开头，UAT 如 `https://uatopen-d.rta-os.com`，生产如 `https://open-d.rta-os.com` |
+| 工作台编码 | 是 | - | Unidata 工作台，如 `ddw_trade`（UAT）、`ddw_order`（生产销售订单） |
 | 统一凭证绑定 | 是 | - | 下拉选择「系统管理 → 统一凭证管理」里的业务绑定；请求头由绑定解析，凭证明文不入本配置 |
-| 默认引擎 | 否 | 空 | `kyuubi`（Spark SQL）或 `starrocks`；留空时查询页按探测结果自动选择 |
+| 默认引擎 | 否 | 空 | 仅 `unidata` 类型展示；`kyuubi`（Spark SQL）或 `starrocks`，留空时查询页按探测结果自动选择。`unidata_grid` 引擎始终按探测结果选择 |
+
+两类类型的差异：`unidata` 的网关请求由平台服务端直发（要求部署服务器与网关网络可达）；`unidata_grid` 的网关请求由在线的 client_new 客户端在用户电脑上代执行（适用于部署服务器被网络政策禁止访问目标网关、而用户电脑可达的场景，如生产大数据）。`unidata_grid` 无「测试连接」按钮，连通性以查询页引擎探测为准；大批量导出不支持 `unidata_grid`。
 
 ### 直连类型配置项（MySQL / Oracle / OceanBase / Doris）
 
@@ -64,13 +68,13 @@
 
 ## 能力差异（网关 vs 直连）
 
-| 能力 | Unidata 网关 | 直连（MySQL/Oracle/OB/Doris） |
-|---|---|---|
-| 库表浏览 | 权限驱动 + 分层标签 | information_schema / ALL_* 视图（默认隐藏系统库） |
-| 引擎选择 | kyuubi / starrocks 探测 | 无（后端按方言执行） |
-| 单次结果导出（xlsx/csv） | 支持 | 支持 |
-| 大批量导出（>1 万行） | 支持 | 暂不支持（执行器按网关分批协议实现） |
-| 常用 SQL / 执行历史 | 支持 | 支持 |
+| 能力 | Unidata 网关 | 执行节点 | 直连（MySQL/Oracle/OB/Doris） |
+|---|---|---|---|
+| 库表浏览 | 权限驱动 + 分层标签 | 权限驱动 + 分层标签（经节点代执行） | information_schema / ALL_* 视图（默认隐藏系统库） |
+| 引擎选择 | kyuubi / starrocks 探测 | kyuubi / starrocks 探测（经节点代执行） | 无（后端按方言执行） |
+| 单次结果导出（xlsx/csv） | 支持 | 支持 | 支持 |
+| 大批量导出（>1 万行） | 支持 | 暂不支持 | 暂不支持（执行器按网关分批协议实现） |
+| 常用 SQL / 执行历史 | 支持 | 支持 | 支持 |
 
 ## 注意事项与常见问题
 
@@ -87,3 +91,4 @@
 
 - 2026-10-13：数据源配置从系统参数 JSON 独立为可视化菜单，新增 MySQL / Oracle / OceanBase / Doris 直连查询（见 `updates/2026-10-13-unidata-datasource-config.md`）。
 - 2026-10-28：修复数据源表单三处类型联动缺陷——① 选 MySQL 时「默认库」被误判必填并提示“请输入 Oracle 服务名”，改为仅 Oracle 必填服务名；② 选 Oracle 时仍展示 MySQL 专有的「字符集」，改为隐藏且不丢原值；③ 选 OceanBase 时默认端口错带 `3306`，改为 `2881`（见 `updates/2026-10-28-unidata-datasource-type-linkage-fixes.md`）。
+- 2026-10-29：新增「执行节点」（`unidata_grid`）数据源类型：网关请求由在线 client_new 客户端在用户电脑上代执行，用于接入部署服务器网络不可达的生产大数据网关；无测试连接按钮、无默认引擎、不支持大批量导出（见 `updates/2026-10-29-unidata-grid-worker.md`）。

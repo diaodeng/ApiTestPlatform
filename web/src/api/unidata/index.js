@@ -30,6 +30,11 @@ export function executeUnidataQuery(sourceCode, data) {
   return request({ url: `/unidata/sources/${sourceCode}/query`, method: 'post', data })
 }
 
+// 执行节点池：当前在线的 client_new 执行节点数（unidata_grid 数据源徽标展示）
+export function getGridOnlineCount() {
+  return request({ url: '/unidata/grid/online-count', method: 'get' })
+}
+
 // 大数据查询：导出当前查询结果（blob 响应，由页面负责触发保存）
 export function exportUnidataResult(data) {
   return request({ url: '/unidata/export', method: 'post', data, responseType: 'blob' })

@@ -1,0 +1,340 @@
+"""生产查询执行节点池服务（unidata_grid 数据源）。
+
+背景（见 wiki/features/unidata-grid-worker.md）：测试服务器到生产网关被网络政策禁止，
+但 client_new 所在的用户电脑可达生产网关（与用户直接访问大数据平台页面同一网络区）。
+本服务把网关 HTTP 请求封装为 Agent 命令（requestType=UNIDATA_GRID_REQUEST_TYPE，由
+module_qtr 的 Agent WebSocket 通道承载），随机派发给在线 client_new 执行并等待结果。
+
+分层：本服务只负责「选节点 + 派发 + 响应校验 + 审计」；网关请求的组装与结果映射仍由
+unidata_query_service / unidata_engine_service 编排（与 unidata 网关分支共享映射代码）。
+失败语义与 UnidataGatewayService._request_json 对齐，保证上层分支无需区分两类数据源。
+"""
+import json
+import random
+import time
+from datetime import datetime, timedelta
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from module_qtr.service.agent_service import (
+    UNIDATA_GRID_REQUEST_TYPE,
+    AgentResponseEnum,
+    AgentResponseWebUI,
+    agents,
+    send_message,
+)
+from modules.credential.service.credential_resolve_service import CredentialResolveService
+from modules.unidata.dao.unidata_grid_dao import UnidataGridJobDao
+from modules.unidata.util.unidata_format_util import extract_payload_rows, strip_highlight
+from utils.log_util import logger
+
+# 审计记录保留时长（DONE/FAILED 行，惰性清理）
+JOB_RETENTION_HOURS = 24
+# 派单等待结果的额外缓冲（秒）：查询超时上限 600 + 传输/建连余量
+DISPATCH_BUFFER_SECONDS = 60.0
+# 引擎探测用最小查询的超时（与网关链路 _PROBE_TIMEOUT_SECONDS 对齐）
+PROBE_TIMEOUT_SECONDS = 30
+# 单次请求分页上限与翻页保护（与网关链路常量对齐）
+_PAGE_SIZE_LIMIT = 100
+_MAX_PAGES = 20
+# 无在线节点时的明确指引
+NO_WORKER_MESSAGE = "当前没有在线的生产查询执行节点，请启动 client_new 客户端后重试"
+
+
+class UnidataGridAgentService:
+    """执行节点池编排：在线节点选择、网关请求代执行、结果校验与审计落表。"""
+
+    # ---------------------------------------------------------------- 在线节点
+
+    @classmethod
+    def list_online_agent_codes(cls) -> list[str]:
+        """当前在线的客户端节点编码（Agent WebSocket 注册表，含去重后的空值过滤）。"""
+        return [code for code in agents.keys() if code]
+
+    @classmethod
+    def _pick_agent(cls, exclude: set[str]) -> str:
+        """从在线节点里随机挑一台（排除已尝试失败的编码）；无可选节点抛中文错误。"""
+        candidates = [code for code in cls.list_online_agent_codes() if code not in exclude]
+        if not candidates:
+            raise ValueError(NO_WORKER_MESSAGE)
+        return random.choice(candidates)
+
+    # ---------------------------------------------------------------- 底层派发
+
+    @classmethod
+    async def request_gateway(
+        cls,
+        db: AsyncSession,
+        source,
+        requester: str,
+        *,
+        job_kind: str,
+        method: str,
+        path: str,
+        params: dict | None = None,
+        json_body: dict | None = None,
+        read_timeout_seconds: float = 600.0,
+        sql_text: str = "",
+    ) -> dict:
+        """把一次网关请求派发给随机在线节点执行，返回网关 JSON 载荷。
+
+        :param db: 数据库会话（凭证投影解析 + 审计落表）
+        :param source: unidata_grid 类型数据源 ORM 实体
+        :param requester: 发起查询的登录账号（审计）
+        :param job_kind: 审计类别（databases/tables/columns/query/engine_probe）
+        :param read_timeout_seconds: 网关读超时（执行节点侧与派单等待共用）
+        :return: 网关统一响应 dict（顶层含 success/message/data）
+        :raises ValueError: 无在线节点、派发失败、HTTP 非 200 或网关业务失败
+        """
+        if not source.credential_binding_id:
+            raise ValueError(
+                f"数据查询数据源 '{source.code}' 未绑定统一凭证，请在「大数据 → 数据查询配置」中维护凭证绑定"
+            )
+        # 凭证投影：由统一凭证绑定解析鉴权头（如 Authorization: Bearer <API Key>），仅经 TLS 下发到节点内存
+        auth_headers = await CredentialResolveService.resolve_http_headers(
+            db, source.credential_binding_id, source.base_url
+        )
+        started_at = time.monotonic()
+        job_row = await UnidataGridJobDao.add_job(
+            db,
+            {
+                "request_user": requester or "",
+                "source_code": source.code,
+                "job_kind": job_kind,
+                "sql_text": sql_text or "",
+                "status": "RUNNING",
+                "attempt": 1,
+            },
+        )
+        await db.commit()
+        try:
+            payload, attempts = await cls._dispatch_with_retry(
+                source, auth_headers, job_row.job_id, method, path, params, json_body, read_timeout_seconds
+            )
+            elapsed_ms = int((time.monotonic() - started_at) * 1000)
+            await UnidataGridJobDao.finish_job(
+                db, job_row.job_id, {"status": "DONE", "elapsed_ms": elapsed_ms, "attempt": attempts}
+            )
+            await db.commit()
+            # 惰性清理过期审计（每次派发顺带执行，DELETE 代价远低于查询本身）
+            await UnidataGridJobDao.delete_expired_jobs(db, datetime.now() - timedelta(hours=JOB_RETENTION_HOURS))
+            await db.commit()
+            return payload
+        except Exception as exc:
+            elapsed_ms = int((time.monotonic() - started_at) * 1000)
+            await UnidataGridJobDao.finish_job(
+                db,
+                job_row.job_id,
+                {"status": "FAILED", "elapsed_ms": elapsed_ms, "error_text": str(exc)[:1000]},
+            )
+            await db.commit()
+            raise
+
+    @classmethod
+    async def _dispatch_with_retry(
+        cls,
+        source,
+        auth_headers: dict[str, str],
+        job_id: int,
+        method: str,
+        path: str,
+        params: dict | None,
+        json_body: dict | None,
+        read_timeout_seconds: float,
+    ) -> dict:
+        """派发并等待结果：节点未连接（5008）时换一台重试一次，其余失败直接抛出。"""
+        tried: set[str] = set()
+        last_error: ValueError | None = None
+        for attempt in (1, 2):
+            try:
+                agent_code = cls._pick_agent(tried)
+            except ValueError:
+                if last_error is not None:
+                    # 转派后仍无节点：抛出第一次的更具体原因（节点掉线），屏蔽当前"无节点"选择异常的上下文
+                    raise last_error from None
+                raise
+            tried.add(agent_code)
+            result = await send_message(
+                agent_code,
+                {
+                    "requestType": UNIDATA_GRID_REQUEST_TYPE,
+                    "action": "gateway_request",
+                    "gateway_request": {
+                        "base_url": source.base_url,
+                        "headers": auth_headers,
+                        "method": method,
+                        "path": path,
+                        "params": params or {},
+                        "json": json_body,
+                        "timeout_seconds": read_timeout_seconds,
+                    },
+                },
+                timeout_seconds=read_timeout_seconds + DISPATCH_BUFFER_SECONDS,
+            )
+            if result.status_code == AgentResponseEnum.SUCCESS.value:
+                response = result.response if isinstance(result.response, AgentResponseWebUI) else None
+                if response is None:
+                    raise ValueError("执行节点返回了无法解析的结果")
+                if not response.success:
+                    raise ValueError(f"执行节点代执行失败：{response.error_message or response.message or '未知错误'}")
+                data = response.data if isinstance(response.data, dict) else {}
+                logger.info(
+                    f"执行节点网关请求完成: source={source.code} job={job_id} agent={agent_code} "
+                    f"method={method} path={path} attempts={attempt} elapsedMs={data.get('elapsed_ms')}"
+                )
+                return cls._validate_gateway_payload(data), attempt
+            if result.status_code == AgentResponseEnum.WEBSOCKET_NOT_CONNECTED.value and attempt == 1:
+                # 节点恰好掉线：换一台再试一次（审计行记录最终实际尝试次数）
+                last_error = ValueError(f"执行节点 {agent_code} 已掉线")
+                logger.warning(f"执行节点派发时已掉线，尝试其他节点: job={job_id} agent={agent_code}")
+                continue
+            raise ValueError(f"执行节点派发失败：{result.message}")
+        raise ValueError("执行节点派发失败：无可用节点")
+
+    @classmethod
+    def _validate_gateway_payload(cls, data: dict) -> dict:
+        """校验执行节点回传的网关响应（语义与 UnidataGatewayService._request_json 一致）。"""
+        status_code = data.get("status_code")
+        body = data.get("body")
+        if status_code != 200:
+            message = cls._extract_error_message(body)
+            logger.warning(f"执行节点回传网关错误响应: status={status_code} message={message}")
+            raise ValueError(f"Unidata 接口调用失败（HTTP {status_code}）：{message}")
+        payload = body if isinstance(body, dict) else None
+        if payload is None:
+            try:
+                payload = json.loads(body) if isinstance(body, str) else None
+            except (TypeError, ValueError):
+                payload = None
+        if not isinstance(payload, dict):
+            raise ValueError("Unidata 查询响应缺少统一结构，无法解析结果")
+        if payload.get("success") is False:
+            message = str(payload.get("message") or "未知业务错误")
+            logger.warning(f"执行节点回传网关业务失败: code={payload.get('code')} message={message}")
+            raise ValueError(f"Unidata 业务失败：{message}")
+        return payload
+
+    @classmethod
+    def _extract_error_message(cls, body) -> str:
+        """从错误响应体提取可读信息（优先统一结构的 message 字段）。"""
+        if isinstance(body, dict) and body.get("message"):
+            return str(body["message"])
+        if isinstance(body, str):
+            return body[:300]
+        return str(body)[:300]
+
+    # ---------------------------------------------------------------- 语义化网关请求（供编排层使用，与网关分支同构）
+
+    @classmethod
+    async def list_database_permissions(cls, db: AsyncSession, source, requester: str) -> list[dict]:
+        """分页拉取当前账号的表权限清单（原始行，含 dbName/tableName/authType）。"""
+        rows: list[dict] = []
+        for page in range(1, _MAX_PAGES + 1):
+            payload = await cls.request_gateway(
+                db,
+                source,
+                requester,
+                job_kind="databases",
+                method="GET",
+                path="/api/v1/assets/table-privileges/my",
+                params={"workbenchCode": source.workbench_code, "pageNo": page, "pageSize": _PAGE_SIZE_LIMIT},
+            )
+            page_rows = extract_payload_rows(payload)
+            rows.extend(row for row in page_rows if isinstance(row, dict))
+            if len(page_rows) < _PAGE_SIZE_LIMIT:
+                break
+        return rows
+
+    @classmethod
+    async def list_tables_by_database(
+        cls, db: AsyncSession, source, requester: str, db_name: str, max_rows: int = 1000
+    ) -> list[dict]:
+        """按精确库名枚举表清单（keyword 子串搜索 + 剥高亮精确过滤，语义同网关链路）。"""
+        collected: list[dict] = []
+        for page in range(1, _MAX_PAGES + 1):
+            payload = await cls.request_gateway(
+                db,
+                source,
+                requester,
+                job_kind="tables",
+                method="GET",
+                path="/api/v1/assets/tables",
+                params={
+                    "workbenchCode": source.workbench_code,
+                    "keyword": db_name,
+                    "searchScope": "库名",
+                    "pageNo": page,
+                    "pageSize": _PAGE_SIZE_LIMIT,
+                },
+            )
+            page_rows = extract_payload_rows(payload)
+            if not page_rows:
+                break
+            for row in page_rows:
+                if not isinstance(row, dict):
+                    continue
+                if strip_highlight(row.get("dbName") or row.get("databaseName")) == db_name:
+                    collected.append(row)
+                    if len(collected) >= max_rows:
+                        return collected
+            if len(page_rows) < _PAGE_SIZE_LIMIT:
+                break
+        return collected
+
+    @classmethod
+    async def get_table_detail(cls, db: AsyncSession, source, requester: str, table_full_name: str) -> dict:
+        """获取表详情（含字段清单 fields，字段含 name/type/comment）。"""
+        payload = await cls.request_gateway(
+            db,
+            source,
+            requester,
+            job_kind="columns",
+            method="GET",
+            path="/api/v1/assets/table-detail",
+            params={"workbenchCode": source.workbench_code, "tableFullName": table_full_name},
+        )
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
+            raise ValueError("Unidata 表详情响应缺少 data 结构，无法解析")
+        return data
+
+    @classmethod
+    async def execute_query(
+        cls,
+        db: AsyncSession,
+        source,
+        requester: str,
+        sql: str,
+        max_rows: int,
+        timeout_seconds: int,
+        engine: str | None,
+    ) -> dict:
+        """执行只读 SQL（仅支持单条 SELECT/WITH/EXPLAIN/SHOW CREATE TABLE），返回网关 data 结构。"""
+        body: dict = {"sql": sql, "maxRows": max_rows, "timeoutSeconds": timeout_seconds}
+        if engine:
+            body["engine"] = engine
+        payload = await cls.request_gateway(
+            db,
+            source,
+            requester,
+            job_kind="query",
+            method="POST",
+            path="/api/v1/assets/query/execute",
+            params={"workbenchCode": source.workbench_code},
+            json_body=body,
+            read_timeout_seconds=float(timeout_seconds),
+            sql_text=sql,
+        )
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
+            raise ValueError("Unidata 查询响应缺少 data 结构，无法解析结果")
+        return data
+
+    @classmethod
+    async def probe_engine(cls, db: AsyncSession, source, requester: str, engine: str) -> tuple[bool, str]:
+        """用最小查询（SELECT 1）探测指定引擎是否真正可用（语义同网关链路）。"""
+        try:
+            await cls.execute_query(db, source, requester, "SELECT 1", 1, PROBE_TIMEOUT_SECONDS, engine)
+            return True, ""
+        except ValueError as exc:
+            return False, str(exc)

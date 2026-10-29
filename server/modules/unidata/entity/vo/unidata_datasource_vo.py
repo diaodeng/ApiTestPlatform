@@ -27,8 +27,8 @@ class UnidataDatasourceSaveModel(UnidataDatasourceBaseModel):
 
     source_code: str = Field(min_length=1, max_length=32, description="数据源编码，唯一，查询链路引用")
     source_name: str = Field(min_length=1, max_length=64, description="数据源显示名称")
-    source_type: Literal["unidata", "mysql", "oracle", "oceanbase", "doris"] = Field(
-        description="数据源类型"
+    source_type: Literal["unidata", "unidata_grid", "mysql", "oracle", "oceanbase", "doris"] = Field(
+        description="数据源类型（unidata_grid=执行节点代执行网关请求）"
     )
     # ---- unidata 网关字段 ----
     base_url: str = Field(default="", max_length=256, description="Unidata 网关地址（unidata 类型必填）")

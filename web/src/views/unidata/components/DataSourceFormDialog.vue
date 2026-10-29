@@ -34,18 +34,18 @@
         </el-col>
       </el-row>
 
-      <!-- Unidata 网关类型：网关地址 / 工作台 / 凭证绑定 / 默认引擎 -->
-      <template v-if="isUnidataType">
+      <!-- Unidata 网关 / 执行节点类型：网关地址 / 工作台 / 凭证绑定（默认引擎仅服务端直连的 unidata 类型） -->
+      <template v-if="isGatewayFamilyType">
         <el-form-item label="网关地址" prop="baseUrl">
-          <el-input v-model="form.baseUrl" placeholder="https://uatopen-d.rta-os.com" maxlength="256" />
+          <el-input v-model="form.baseUrl" :placeholder="isGridType ? 'https://open-d.rta-os.com' : 'https://uatopen-d.rta-os.com'" maxlength="256" />
         </el-form-item>
         <el-row :gutter="12">
-          <el-col :span="12">
+          <el-col :span="isUnidataType ? 12 : 24">
             <el-form-item label="工作台编码" prop="workbenchCode">
-              <el-input v-model="form.workbenchCode" placeholder="如 ddw_trade" maxlength="64" />
+              <el-input v-model="form.workbenchCode" placeholder="如 ddw_trade / ddw_order" maxlength="64" />
             </el-form-item>
           </el-col>
-          <el-col :span="12">
+          <el-col v-if="isUnidataType" :span="12">
             <el-form-item label="默认引擎" prop="defaultEngine">
               <el-select v-model="form.defaultEngine" clearable style="width: 100%" placeholder="kyuubi / starrocks">
                 <el-option label="kyuubi（Spark SQL）" value="kyuubi" />
@@ -54,6 +54,12 @@
             </el-form-item>
           </el-col>
         </el-row>
+        <el-form-item v-if="isGridType" label="">
+          <div class="form-tip form-tip-block" style="margin-left: 0">
+            执行节点类型：网关请求由在线的 client_new 客户端在用户电脑上代执行（服务端不直连生产网关），
+            连通性以查询页引擎探测为准；大批量导出暂不支持。
+          </div>
+        </el-form-item>
         <el-form-item label="凭证绑定" prop="credentialBindingId">
           <el-select v-model="form.credentialBindingId" filterable style="width: 100%" placeholder="选择统一凭证绑定（Authorization 头来源）">
             <el-option
@@ -130,8 +136,8 @@
       </el-form-item>
     </el-form>
     <template #footer>
-      <!-- 测试连接仅对直连类型有意义：网关类型连通性由查询页引擎探测覆盖 -->
-      <el-button v-if="!isUnidataType" :loading="testing" @click="onTestConnection">测试连接</el-button>
+      <!-- 测试连接仅对直连类型有意义：网关/执行节点类型连通性由查询页引擎探测覆盖 -->
+      <el-button v-if="!isGatewayFamilyType" :loading="testing" @click="onTestConnection">测试连接</el-button>
       <el-button @click="visible = false">取消</el-button>
       <el-button type="primary" :loading="submitting" @click="onSubmit">保存</el-button>
     </template>
@@ -158,6 +164,7 @@ const typeLocked = ref(false)
 
 const typeOptions = [
   { value: 'unidata', label: 'Unidata 网关（UAT 大数据）' },
+  { value: 'unidata_grid', label: '执行节点（客户端代执行）' },
   { value: 'mysql', label: 'MySQL' },
   { value: 'oracle', label: 'Oracle' },
   { value: 'oceanbase', label: 'OceanBase（MySQL 租户）' },
@@ -187,7 +194,10 @@ const defaultForm = () => ({
 
 const form = reactive(defaultForm())
 
+/** 网关协议家族：unidata（服务端直连网关）与 unidata_grid（执行节点代执行），表单字段同构 */
+const isGatewayFamilyType = computed(() => ['unidata', 'unidata_grid'].includes(form.sourceType))
 const isUnidataType = computed(() => form.sourceType === 'unidata')
+const isGridType = computed(() => form.sourceType === 'unidata_grid')
 const isOracleType = computed(() => form.sourceType === 'oracle')
 const dbLabel = computed(() => (isOracleType.value ? '服务名' : '默认库'))
 
@@ -218,20 +228,21 @@ const rules = computed(() => {
 
 function onTypeChange() {
   // 切换类型时联动默认端口，减少手输成本；不影响其他已填字段
-  // OceanBase 为 MySQL 协议但默认端口是 2881（非 3306），与用户说明中的类型默认端口保持一致
+  // OceanBase 为 MySQL 协议但默认端口是 2881（非 3306），与用户说明中的类型默认端口保持一致；
+  // 网关家族（unidata/unidata_grid）无端口字段，不参与端口联动
   if (form.sourceType === 'oracle') form.port = 1521
   else if (form.sourceType === 'doris') form.port = 9030
   else if (form.sourceType === 'oceanbase') form.port = 2881
-  else if (form.sourceType !== 'unidata') form.port = 3306
+  else if (!isGatewayFamilyType.value) form.port = 3306
   // 规则随类型变化：清掉库名/服务名上残留的校验结果，避免 MySQL 下仍展示“请输入 Oracle 服务名”
   formRef.value?.clearValidate?.(['dbName'])
-  // 新建时从直连类型切到网关类型，需要即时拉取凭证绑定下拉（否则绑定列表为空无法选择）
-  if (isUnidataType.value) loadBindingOptions()
+  // 新建时从直连类型切到网关家族类型，需要即时拉取凭证绑定下拉（否则绑定列表为空无法选择）
+  if (isGatewayFamilyType.value) loadBindingOptions()
 }
 
 async function loadBindingOptions() {
-  // 仅 unidata 类型需要凭证绑定下拉；失败不阻塞表单，只是下拉为空
-  if (!isUnidataType.value) return
+  // 仅网关家族类型需要凭证绑定下拉；失败不阻塞表单，只是下拉为空
+  if (!isGatewayFamilyType.value) return
   try {
     // businessType 必填：大数据查询场景对应 external_data_query（后端 Literal 校验，漏传会报“参数或数据异常: businessType”）
     const response = await listCredentialBindingOptions('external_data_query')
@@ -253,7 +264,8 @@ function bindingLabel(item) {
 function open(record) {
   visible.value = true
   isEdit.value = Boolean(record?.datasourceId)
-  typeLocked.value = isEdit.value && record?.sourceType === 'unidata'
+  // 编辑已保存的网关家族数据源时锁定类型，避免编码被其他链路引用后类型漂移
+  typeLocked.value = isEdit.value && ['unidata', 'unidata_grid'].includes(record?.sourceType)
   Object.assign(form, defaultForm(), record || {})
   // 响应不含密码，编辑态固定为空（占位文案提示沿用旧密码）
   form.password = ''
@@ -272,8 +284,8 @@ function resetForm() {
 
 /** 组装提交/测试连接载荷：扩展参数保留既有键，字符集按当前表单值覆盖 */
 function buildPayload() {
-  const connectParams = isUnidataType.value ? {} : { ...(form.extraConnectParams || {}) }
-  if (!isUnidataType.value) {
+  const connectParams = isGatewayFamilyType.value ? {} : { ...(form.extraConnectParams || {}) }
+  if (!isGatewayFamilyType.value) {
     if (form.charset) connectParams.charset = form.charset
     else delete connectParams.charset
   }

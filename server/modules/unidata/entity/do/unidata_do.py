@@ -80,6 +80,45 @@ class UnidataExportTask(Base):
     update_time = Column(DateTime, default=datetime.now, onupdate=datetime.now, comment="更新时间")
 
 
+class UnidataGridJob(Base):
+    """生产查询执行节点池任务审计表。
+
+    执行节点类型（unidata_grid）数据源的每次网关代执行请求落一行：记录请求人、
+    执行节点（agent_code）、请求类型与 SQL（只读查询，便于排障）及结果状态。
+    任务本身不做持久化队列（派发/等待由 Agent WebSocket 通道同步完成），
+    本表仅作审计与排障；DONE/FAILED 记录保留 24 小时后由惰性清理删除。
+    """
+
+    __tablename__ = "unidata_grid_job"
+
+    job_id = Column(BigIntPK, primary_key=True, autoincrement=True, comment="任务审计主键")
+    request_user = Column(
+        String(64, collation="utf8_general_ci"), nullable=False, default="", comment="发起查询的登录账号"
+    )
+    source_code = Column(String(32, collation="utf8_general_ci"), nullable=False, default="", comment="数据源编码")
+    job_kind = Column(
+        String(32, collation="utf8_general_ci"),
+        nullable=False,
+        default="",
+        comment="任务类别：databases/tables/columns/query/engine_probe",
+    )
+    agent_code = Column(
+        String(64, collation="utf8_general_ci"), nullable=False, default="", comment="实际执行的客户端节点编码"
+    )
+    sql_text = Column(Text, nullable=False, comment="SQL 全文（仅 execute_query 类别，其余为空）")
+    status = Column(
+        String(16, collation="utf8_general_ci"),
+        nullable=False,
+        default="RUNNING",
+        comment="状态：RUNNING/DONE/FAILED",
+    )
+    attempt = Column(Integer, nullable=False, default=1, comment="实际尝试的节点次数（转派+1）")
+    elapsed_ms = Column(BigInteger, nullable=False, default=0, comment="总耗时（毫秒，含派发等待）")
+    error_text = Column(String(1000, collation="utf8_general_ci"), nullable=False, default="", comment="失败原因")
+    create_time = Column(DateTime, default=datetime.now, comment="创建时间")
+    update_time = Column(DateTime, default=datetime.now, onupdate=datetime.now, comment="更新时间")
+
+
 class UnidataDatasource(Base):
     """数据查询数据源配置（可视化配置页维护，替代 sys_config 的 unidata.query.sources JSON）。
 

@@ -3,7 +3,7 @@ title: 内容目录
 type: index
 source_type: code
 created: 2026-05-20
-updated: 2026-09-21
+updated: 2026-10-29
 ---
 
 # 内容目录
@@ -68,6 +68,8 @@ updated: 2026-09-21
 - [菜单图标全量迁移 Element Plus（双轨渲染）](features/menu-icon-element-plus.md)
 - [工单 DB 在线查看（SQLite）功能设计](features/ticket-db-online-viewer.md)
 - [数据查询数据源管理（网关+DB直连）](features/unidata-datasource-management.md)
+- [生产查询执行节点池（client_new 直连，已实施）](features/unidata-grid-worker.md)
+- [大数据本机桥接直连方案（prod 接入，已替代）](features/unidata-local-bridge.md)
 - [列表页满高布局约定（分页固定底部/表格内部滚动）](features/list-page-pagination-layout.md)
 
 ## 流程

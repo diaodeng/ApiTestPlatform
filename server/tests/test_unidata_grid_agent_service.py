@@ -1,0 +1,416 @@
+"""生产查询执行节点池单元测试：类型归一、节点选择、派发重试、响应校验与编排分流（Agent 通道全部打桩）。"""
+import pytest
+
+from module_qtr.service import agent_service as agent_service_module
+from module_qtr.service.agent_service import AgentResponseEnum, AgentResponseWebUI, HandleResponse
+from modules.unidata.entity.do.unidata_do import UnidataDatasource
+from modules.unidata.entity.vo.unidata_datasource_vo import UnidataDatasourceSaveModel
+from modules.unidata.entity.vo.unidata_vo import UnidataQueryRequestModel, UnidataQueryResultModel
+from modules.unidata.service import unidata_grid_agent_service as grid_module
+from modules.unidata.service.unidata_datasource_service import UnidataDatasourceService
+from modules.unidata.service.unidata_engine_service import UnidataEngineService
+from modules.unidata.service.unidata_query_service import UnidataQueryService
+from modules.unidata.util.unidata_dialect_util import (
+    DATASOURCE_TYPE_UNIDATA_GRID,
+    is_db_source_type,
+    is_gateway_request_type,
+    sqlglot_dialect_of,
+)
+
+
+class _FakeDb:
+    """审计 DAO 桩：捕获 add 对象与 execute 语句，用于断言审计状态流转。"""
+
+    def __init__(self):
+        self.added = []
+        self.executed = []
+        self.commits = 0
+
+    def add(self, obj):
+        self.added.append(obj)
+
+    async def flush(self):
+        return None
+
+    async def commit(self):
+        self.commits += 1
+
+    async def execute(self, stmt):
+        self.executed.append(stmt)
+
+        class _Result:
+            rowcount = 1
+
+        return _Result()
+
+
+def _grid_source() -> UnidataDatasource:
+    """构造不入库的执行节点类型数据源实体桩。"""
+    return UnidataDatasource(
+        code="prod",
+        name="生产大数据",
+        source_type=DATASOURCE_TYPE_UNIDATA_GRID,
+        base_url="https://open-d.rta-os.com",
+        workbench_code="ddw_order",
+        credential_binding_id="7",
+    )
+
+
+def _set_online_agents(*codes):
+    """重写 Agent 在线注册表内容（grid 服务按引用共享同一 dict 对象）。"""
+    agent_service_module.agents.clear()
+    agent_service_module.agents.update({code: object() for code in codes})
+
+
+def _stub_credential(monkeypatch, headers=None):
+    """打桩统一凭证投影：返回固定鉴权头。"""
+
+    async def _fake(cls, db, binding_id, target_url=None):
+        return headers if headers is not None else {"Authorization": "Bearer test-key"}
+
+    monkeypatch.setattr(grid_module.CredentialResolveService, "resolve_http_headers", staticmethod(_fake))
+
+
+def _ok_response(payload: dict) -> HandleResponse:
+    """构造节点执行成功（网关 HTTP 200）的 HandleResponse（统一走生产构造器 handle_response）。"""
+    return agent_service_module.handle_response(
+        (
+            AgentResponseEnum.SUCCESS.value,
+            AgentResponseWebUI(success=True, data={"status_code": 200, "body": payload, "elapsed_ms": 5}),
+            "操作成功",
+        )
+    )
+
+
+def _stmt_params(stmt):
+    """提取语句的绑定参数（用于断言审计回写状态）；无法编译时返回空 dict。"""
+    try:
+        return dict(stmt.compile().params or {})
+    except Exception:
+        return {}
+
+
+def _finish_params(db: _FakeDb):
+    """从捕获的语句中筛出审计回写（UPDATE）参数列表。"""
+    return [_stmt_params(stmt) for stmt in db.executed if "UPDATE" in str(stmt).upper()]
+
+
+# ---------------------------------------------------------------- 类型归一与配置校验
+
+
+def test_grid_type_is_gateway_request_type():
+    """执行节点类型属网关协议家族（引擎探测/权限树开放），非 DBAPI 直连，方言为 Spark。"""
+    assert is_gateway_request_type(DATASOURCE_TYPE_UNIDATA_GRID) is True
+    assert is_gateway_request_type("unidata") is True
+    assert is_gateway_request_type("mysql") is False
+    assert is_db_source_type(DATASOURCE_TYPE_UNIDATA_GRID) is False
+    assert sqlglot_dialect_of(DATASOURCE_TYPE_UNIDATA_GRID) == "spark"
+
+
+def test_validate_typed_fields_grid_requires_gateway_fields():
+    """执行节点类型按网关字段校验（地址/工作台/凭证绑定），默认引擎非必填。"""
+    base = {"sourceCode": "prod", "sourceName": "生产大数据", "sourceType": "unidata_grid"}
+    with pytest.raises(ValueError, match="网关地址"):
+        UnidataDatasourceService.validate_typed_fields(UnidataDatasourceSaveModel(**base))
+    with pytest.raises(ValueError, match="工作台"):
+        UnidataDatasourceService.validate_typed_fields(
+            UnidataDatasourceSaveModel(**{**base, "baseUrl": "https://open-d.rta-os.com"})
+        )
+    with pytest.raises(ValueError, match="凭证绑定"):
+        UnidataDatasourceService.validate_typed_fields(
+            UnidataDatasourceSaveModel(**{**base, "baseUrl": "https://open-d.rta-os.com", "workbenchCode": "ddw_order"})
+        )
+    UnidataDatasourceService.validate_typed_fields(
+        UnidataDatasourceSaveModel(
+            **{**base, "baseUrl": "https://open-d.rta-os.com", "workbenchCode": "ddw_order", "credentialBindingId": "7"}
+        )
+    )
+
+
+# ---------------------------------------------------------------- 节点选择与派发
+
+
+def test_pick_agent_excludes_tried_and_requires_online(monkeypatch):
+    _set_online_agents("agent-a", "agent-b")
+    monkeypatch.setattr(grid_module.random, "choice", lambda seq: seq[0])
+    assert grid_module.UnidataGridAgentService._pick_agent({"agent-a"}) == "agent-b"
+    with pytest.raises(ValueError, match="没有在线"):
+        grid_module.UnidataGridAgentService._pick_agent({"agent-a", "agent-b"})
+    _set_online_agents()
+    with pytest.raises(ValueError, match="没有在线"):
+        grid_module.UnidataGridAgentService._pick_agent(set())
+
+
+async def test_request_gateway_happy_path_writes_audit(monkeypatch):
+    """派发成功：载荷透传、鉴权头进网关请求、审计行 DONE 收尾。"""
+    db = _FakeDb()
+    _set_online_agents("agent-a")
+    _stub_credential(monkeypatch)
+    captured = {}
+
+    async def fake_send(agent_code, message, request_id=None, timeout_seconds=None):
+        captured.update({"agent": agent_code, "message": message, "timeout": timeout_seconds})
+        return _ok_response({"success": True, "message": "", "data": {"columns": [], "rows": []}})
+
+    monkeypatch.setattr(grid_module, "send_message", fake_send)
+    payload = await grid_module.UnidataGridAgentService.request_gateway(
+        db,
+        _grid_source(),
+        "zhangsan",
+        job_kind="query",
+        method="POST",
+        path="/api/v1/assets/query/execute",
+        params={"workbenchCode": "ddw_order"},
+        json_body={"sql": "SELECT 1"},
+        read_timeout_seconds=30,
+        sql_text="SELECT 1",
+    )
+    assert payload["success"] is True
+    assert captured["agent"] == "agent-a"
+    assert captured["message"]["requestType"] == 10
+    gateway_request = captured["message"]["gateway_request"]
+    assert gateway_request["headers"] == {"Authorization": "Bearer test-key"}
+    assert gateway_request["base_url"] == "https://open-d.rta-os.com"
+    assert gateway_request["path"] == "/api/v1/assets/query/execute"
+    assert captured["timeout"] >= 30
+    assert len(db.added) == 1
+    assert db.added[0].status == "RUNNING" and db.added[0].request_user == "zhangsan"
+    assert any(params.get("status") == "DONE" for params in _finish_params(db))
+
+
+async def test_request_gateway_requires_credential_binding(monkeypatch):
+    """未绑定统一凭证的执行节点数据源直接拒绝，且不产生审计行。"""
+    db = _FakeDb()
+    source = _grid_source()
+    source.credential_binding_id = ""
+    _set_online_agents("agent-a")
+    with pytest.raises(ValueError, match="未绑定统一凭证"):
+        await grid_module.UnidataGridAgentService.request_gateway(
+            db, source, "zhangsan", job_kind="query", method="GET", path="/api/v1/assets/databases"
+        )
+    assert db.added == []
+
+
+async def test_request_gateway_no_online_nodes_marks_failed(monkeypatch):
+    """无在线节点：立即给中文指引并把审计行标记 FAILED。"""
+    db = _FakeDb()
+    _set_online_agents()
+    _stub_credential(monkeypatch)
+    with pytest.raises(ValueError, match="没有在线的生产查询执行节点"):
+        await grid_module.UnidataGridAgentService.request_gateway(
+            db,
+            _grid_source(),
+            "zhangsan",
+            job_kind="databases",
+            method="GET",
+            path="/api/v1/assets/table-privileges/my",
+        )
+    assert len(db.added) == 1
+    assert any(params.get("status") == "FAILED" for params in _finish_params(db))
+
+
+async def test_request_gateway_retries_on_disconnected_node(monkeypatch):
+    """派发时节点恰好掉线（5008）：换一台重试一次并在审计行记录实际尝试次数。"""
+    db = _FakeDb()
+    _set_online_agents("agent-a", "agent-b")
+    _stub_credential(monkeypatch)
+    monkeypatch.setattr(grid_module.random, "choice", lambda seq: seq[0])
+    calls = []
+
+    async def fake_send(agent_code, message, request_id=None, timeout_seconds=None):
+        calls.append(agent_code)
+        if agent_code == "agent-a":
+            return agent_service_module.handle_response(
+                (AgentResponseEnum.WEBSOCKET_NOT_CONNECTED.value, None, "not connected")
+            )
+        return _ok_response({"success": True, "message": "", "data": {}})
+
+    monkeypatch.setattr(grid_module, "send_message", fake_send)
+    payload = await grid_module.UnidataGridAgentService.request_gateway(
+        db, _grid_source(), "zhangsan", job_kind="databases", method="GET", path="/api/v1/assets/databases"
+    )
+    assert payload["success"] is True
+    assert calls[0] == "agent-a" and "agent-b" in calls
+    assert any(params.get("attempt") == 2 for params in _finish_params(db))
+
+
+# ---------------------------------------------------------------- 响应校验（与网关链路失败语义对齐）
+
+
+async def test_request_gateway_translates_http_error(monkeypatch):
+    """节点回传网关 HTTP 非 200：按网关链路口径转译为带 message 的业务错误。"""
+    db = _FakeDb()
+    _set_online_agents("agent-a")
+    _stub_credential(monkeypatch)
+
+    async def fake_send(agent_code, message, request_id=None, timeout_seconds=None):
+        return agent_service_module.handle_response(
+            (
+                AgentResponseEnum.SUCCESS.value,
+                AgentResponseWebUI(
+                    success=True,
+                    data={
+                        "status_code": 502,
+                        "body": {
+                            "success": False,
+                            "code": "UPSTREAM_BAD_RESPONSE",
+                            "message": "当前用户无权限查看表样例数据",
+                        },
+                        "elapsed_ms": 3,
+                    },
+                ),
+                "操作成功",
+            )
+        )
+
+    monkeypatch.setattr(grid_module, "send_message", fake_send)
+    with pytest.raises(ValueError, match="HTTP 502.*当前用户无权限"):
+        await grid_module.UnidataGridAgentService.request_gateway(
+            db, _grid_source(), "zhangsan", job_kind="databases", method="GET", path="/api/v1/assets/databases"
+        )
+
+
+async def test_request_gateway_translates_business_error(monkeypatch):
+    """网关 HTTP 200 但业务 success=false：按业务失败口径报错。"""
+    db = _FakeDb()
+    _set_online_agents("agent-a")
+    _stub_credential(monkeypatch)
+
+    async def fake_send(agent_code, message, request_id=None, timeout_seconds=None):
+        return _ok_response({"success": False, "message": "仅支持单条 SELECT", "data": None})
+
+    monkeypatch.setattr(grid_module, "send_message", fake_send)
+    with pytest.raises(ValueError, match="Unidata 业务失败：仅支持单条 SELECT"):
+        await grid_module.UnidataGridAgentService.request_gateway(
+            db, _grid_source(), "zhangsan", job_kind="query", method="POST", path="/api/v1/assets/query/execute"
+        )
+
+
+async def test_request_gateway_translates_node_failure(monkeypatch):
+    """节点本机执行失败（如到网关网络不通）：报执行节点代执行失败并带原因。"""
+    db = _FakeDb()
+    _set_online_agents("agent-a")
+    _stub_credential(monkeypatch)
+
+    async def fake_send(agent_code, message, request_id=None, timeout_seconds=None):
+        return agent_service_module.handle_response(
+            (
+                AgentResponseEnum.SUCCESS.value,
+                AgentResponseWebUI(success=False, error_message="无法访问大数据网关（ConnectError）"),
+                "Agent 执行失败",
+            )
+        )
+
+    monkeypatch.setattr(grid_module, "send_message", fake_send)
+    with pytest.raises(ValueError, match="执行节点代执行失败：无法访问大数据网关"):
+        await grid_module.UnidataGridAgentService.request_gateway(
+            db, _grid_source(), "zhangsan", job_kind="databases", method="GET", path="/api/v1/assets/databases"
+        )
+
+
+# ---------------------------------------------------------------- 语义化请求与编排分流
+
+
+async def test_list_database_permissions_pages_until_short_page(monkeypatch):
+    """权限清单分页：整页（100 行）继续翻页，短页停止。"""
+    db = _FakeDb()
+    _set_online_agents("agent-a")
+    _stub_credential(monkeypatch)
+    seen_pages = []
+
+    async def fake_send(agent_code, message, request_id=None, timeout_seconds=None):
+        page = message["gateway_request"]["params"]["pageNo"]
+        seen_pages.append(page)
+        rows = (
+            [{"dbName": "db", "tableName": "t", "authType": "R"}] * 100
+            if page == 1
+            else [{"dbName": "db2", "tableName": "t", "authType": "R"}]
+        )
+        return _ok_response({"success": True, "message": "", "data": {"list": rows}})
+
+    monkeypatch.setattr(grid_module, "send_message", fake_send)
+    rows = await grid_module.UnidataGridAgentService.list_database_permissions(db, _grid_source(), "zhangsan")
+    assert seen_pages == [1, 2]
+    assert len(rows) == 101
+
+
+async def test_engine_service_grid_branch_probes_via_agent(monkeypatch):
+    """执行节点数据源的引擎探测走节点代执行，且探测结果带缓存语义。"""
+    UnidataEngineService.reset_cache()
+    probes = []
+
+    async def fake_get_enabled(cls, db, code):
+        return _grid_source()
+
+    async def fake_probe(cls, db, source, requester, engine):
+        probes.append((source.code, requester, engine))
+        return (True, "") if engine == "kyuubi" else (False, "StarRocks 未配置")
+
+    monkeypatch.setattr(UnidataDatasourceService, "get_enabled_datasource", classmethod(fake_get_enabled))
+    monkeypatch.setattr(grid_module.UnidataGridAgentService, "probe_engine", classmethod(fake_probe))
+    statuses = await UnidataEngineService.list_engine_statuses(db=None, source_code="prod", requester="zhangsan")
+    UnidataEngineService.reset_cache()
+    assert [item.engine for item in statuses] == ["kyuubi", "starrocks"]
+    assert statuses[0].available is True and statuses[1].available is False
+    assert probes == [("prod", "zhangsan", "kyuubi"), ("prod", "zhangsan", "starrocks")]
+
+
+async def test_query_service_grid_list_databases(monkeypatch):
+    """执行节点数据源的库清单：经节点取权限行后与网关链路共用映射（剥高亮/分层/排序）。"""
+
+    async def fake_get_enabled(cls, db, code):
+        return _grid_source()
+
+    async def fake_permissions(cls, db, source, requester):
+        assert source.code == "prod" and requester == "zhangsan"
+        return [
+            {"dbName": "dmall_order", "tableName": "*", "authType": "R"},
+            {"dbName": "<span style='color:red'>dim_dm</span>", "tableName": "*", "authType": "R"},
+        ]
+
+    monkeypatch.setattr(UnidataDatasourceService, "get_enabled_datasource", classmethod(fake_get_enabled))
+    monkeypatch.setattr(grid_module.UnidataGridAgentService, "list_database_permissions", classmethod(fake_permissions))
+    result = await UnidataQueryService.list_databases(db=None, source_code="prod", requester="zhangsan")
+    assert [item.name for item in result] == ["dim_dm", "dmall_order"]
+    assert result[0].layer == "stable"
+
+
+async def test_query_service_grid_execute_query(monkeypatch):
+    """执行节点数据源的查询执行：结果映射与网关链路一致；多条语句仍被本地预校验拦截。"""
+
+    async def fake_get_enabled(cls, db, code):
+        return _grid_source()
+
+    async def fake_execute(cls, db, source, requester, sql, max_rows, timeout_seconds, engine):
+        assert requester == "zhangsan" and max_rows == 50
+        return {
+            "sqlType": "SELECT",
+            "columns": [{"name": "id", "type": "bigint"}],
+            "rows": [{"id": 1}],
+            "rowCount": 1,
+            "truncated": False,
+            "elapsedMs": 12,
+        }
+
+    monkeypatch.setattr(UnidataDatasourceService, "get_enabled_datasource", classmethod(fake_get_enabled))
+    monkeypatch.setattr(grid_module.UnidataGridAgentService, "execute_query", classmethod(fake_execute))
+    result = await UnidataQueryService.execute_query(
+        db=None,
+        source_code="prod",
+        model=UnidataQueryRequestModel(sql="SELECT 1", max_rows=50),
+        requester="zhangsan",
+    )
+    assert isinstance(result, UnidataQueryResultModel)
+    assert result.row_count == 1 and result.elapsed_ms == 12
+
+    def _unexpected(cls, *args, **kwargs):
+        raise AssertionError("多条语句应在本地预校验被拦截，不应派发到执行节点")
+
+    monkeypatch.setattr(grid_module.UnidataGridAgentService, "execute_query", classmethod(_unexpected))
+    with pytest.raises(ValueError, match="单条"):
+        await UnidataQueryService.execute_query(
+            db=None,
+            source_code="prod",
+            model=UnidataQueryRequestModel(sql="SELECT 1; DELETE FROM t", max_rows=10),
+            requester="zhangsan",
+        )

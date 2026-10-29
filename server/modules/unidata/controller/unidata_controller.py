@@ -44,10 +44,16 @@ async def list_sources(request: Request, query_db: AsyncSession = Depends(async_
 
 
 @unidataController.get("/sources/{source_code}/databases")
-async def list_databases(request: Request, source_code: str, query_db: AsyncSession = Depends(async_get_db)):
+async def list_databases(
+    request: Request,
+    source_code: str,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user=Depends(LoginService.get_current_user),
+):
     """获取当前账号有权限的数据库清单（权限驱动，附分层信息）。"""
+    owner = current_user.user.user_name if current_user.user else ""
     try:
-        data = await UnidataQueryService.list_databases(query_db, source_code)
+        data = await UnidataQueryService.list_databases(query_db, source_code, owner)
     except ValueError as exc:
         return ResponseUtil.failure(msg=str(exc))
     return ResponseUtil.success(data=[item.model_dump(by_alias=True) for item in data])
@@ -55,11 +61,16 @@ async def list_databases(request: Request, source_code: str, query_db: AsyncSess
 
 @unidataController.get("/sources/{source_code}/engines")
 async def list_engines(
-    request: Request, source_code: str, refresh: bool = False, query_db: AsyncSession = Depends(async_get_db)
+    request: Request,
+    source_code: str,
+    refresh: bool = False,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user=Depends(LoginService.get_current_user),
 ):
     """动态探测数据源可用的查询引擎（带缓存，refresh=true 强制重新探测）。"""
+    owner = current_user.user.user_name if current_user.user else ""
     try:
-        data = await UnidataEngineService.list_engine_statuses(query_db, source_code, refresh)
+        data = await UnidataEngineService.list_engine_statuses(query_db, source_code, refresh, owner)
     except ValueError as exc:
         return ResponseUtil.failure(msg=str(exc))
     return ResponseUtil.success(data=[item.model_dump(by_alias=True) for item in data])
@@ -71,8 +82,10 @@ async def list_tables(
     source_code: str,
     query: UnidataTableQueryModel = Depends(UnidataTableQueryModel.as_query),
     query_db: AsyncSession = Depends(async_get_db),
+    current_user=Depends(LoginService.get_current_user),
 ):
     """获取指定库下的表清单（支持表名/中文名过滤与分页）。"""
+    owner = current_user.user.user_name if current_user.user else ""
     try:
         data = await UnidataQueryService.list_tables(
             query_db,
@@ -81,6 +94,7 @@ async def list_tables(
             query.keyword,
             query.page_no,
             query.page_size,
+            owner,
         )
     except ValueError as exc:
         return ResponseUtil.failure(msg=str(exc))
@@ -94,10 +108,12 @@ async def list_table_columns(
     source_code: str,
     query: UnidataColumnQueryModel = Depends(UnidataColumnQueryModel.as_query),
     query_db: AsyncSession = Depends(async_get_db),
+    current_user=Depends(LoginService.get_current_user),
 ):
     """获取表的字段清单（字段名/类型/备注），供左侧树展开表节点使用。"""
+    owner = current_user.user.user_name if current_user.user else ""
     try:
-        data = await UnidataQueryService.list_columns(query_db, source_code, query.table_full_name)
+        data = await UnidataQueryService.list_columns(query_db, source_code, query.table_full_name, owner)
     except ValueError as exc:
         return ResponseUtil.failure(msg=str(exc))
     return ResponseUtil.success(data=[item.model_dump(by_alias=True) for item in data])
@@ -109,13 +125,23 @@ async def execute_query(
     source_code: str,
     model: UnidataQueryRequestModel,
     query_db: AsyncSession = Depends(async_get_db),
+    current_user=Depends(LoginService.get_current_user),
 ):
     """执行只读 SQL 查询，返回列结构与数据行。"""
+    owner = current_user.user.user_name if current_user.user else ""
     try:
-        result = await UnidataQueryService.execute_query(query_db, source_code, model)
+        result = await UnidataQueryService.execute_query(query_db, source_code, model, owner)
     except ValueError as exc:
         return ResponseUtil.failure(msg=str(exc))
     return ResponseUtil.success(data=result.model_dump(by_alias=True))
+
+
+@unidataController.get("/grid/online-count")
+async def get_grid_online_count(request: Request):
+    """查询当前在线的生产查询执行节点数（client_new Agent WebSocket 注册表）。"""
+    from modules.unidata.service.unidata_grid_agent_service import UnidataGridAgentService
+
+    return ResponseUtil.success(data={"online": len(UnidataGridAgentService.list_online_agent_codes())})
 
 
 @unidataController.post("/export")

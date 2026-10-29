@@ -13,7 +13,10 @@ import time
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.unidata.entity.vo.unidata_vo import UnidataEngineStatusModel
+from modules.unidata.service.unidata_datasource_service import UnidataDatasourceService
 from modules.unidata.service.unidata_gateway_service import UnidataGatewayService
+from modules.unidata.service.unidata_grid_agent_service import UnidataGridAgentService
+from modules.unidata.util.unidata_dialect_util import DATASOURCE_TYPE_UNIDATA_GRID
 from utils.log_util import logger
 
 # Unidata 契约定义的候选引擎全集（协议级约定）
@@ -31,15 +34,23 @@ class UnidataEngineService:
 
     @classmethod
     async def list_engine_statuses(
-        cls, db: AsyncSession, source_code: str, refresh: bool = False
+        cls, db: AsyncSession, source_code: str, refresh: bool = False, requester: str = ""
     ) -> list[UnidataEngineStatusModel]:
         """探测数据源各候选引擎的可用性（带缓存）。
 
         :param db: 数据库会话
         :param source_code: 数据源编码
         :param refresh: True 时跳过缓存强制重新探测
+        :param requester: 发起查询的登录账号（执行节点链路审计用）
         :return: 各引擎可用性状态列表（顺序与候选引擎一致）
         """
+        source = await UnidataDatasourceService.get_enabled_datasource(db, source_code)
+        # 执行节点类型：探测请求同样经在线 client_new 代执行（服务端不直连生产网关）
+        if source.source_type == DATASOURCE_TYPE_UNIDATA_GRID:
+            return [
+                await cls._get_grid_status(db, source, requester or "", engine, refresh)
+                for engine in CANDIDATE_ENGINES
+            ]
         client, source = await UnidataGatewayService.build_source_client(db, source_code)
         try:
             statuses = [
@@ -49,6 +60,27 @@ class UnidataEngineService:
         finally:
             await client.aclose()
         return statuses
+
+    @classmethod
+    async def _get_grid_status(
+        cls, db: AsyncSession, source, requester: str, engine: str, refresh: bool
+    ) -> UnidataEngineStatusModel:
+        """执行节点链路的单引擎探测：优先取未过期缓存，否则经节点真实探测后写回。"""
+        key = (source.code, engine)
+        now = time.monotonic()
+        with cls._lock:
+            cached = cls._cache.get(key)
+            if cached and not refresh and cached[0] > now:
+                return cached[1]
+        available, message = await UnidataGridAgentService.probe_engine(db, source, requester, engine)
+        status = UnidataEngineStatusModel(engine=engine, available=available, message=message)
+        with cls._lock:
+            cls._cache[key] = (now + _CACHE_TTL_SECONDS, status)
+        logger.info(
+            f"Unidata 引擎探测完成（执行节点链路）: source={source.code} engine={engine} "
+            f"available={available} message={message}"
+        )
+        return status
 
     @classmethod
     async def _get_status(

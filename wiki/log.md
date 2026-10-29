@@ -3533,3 +3533,11 @@ updated: 2026-10-29
 - 保留：横向滚动条加粗（12px、thumb 最小 48px）、列设置默认全选、单元格浮层限宽。
 - 文档：`unidata_query.md` 宽表浏览措辞、`updates/2026-10-28-unidata-result-table-scrollbar.md` 后续调整补第 2 条。
 - 验证：`npx vite build` exit 0。教训：镜像滚动条属于"加东西"型优化，双入口虽功能增强但违背用户对滚动条数量的直觉，同类增强先确认交互偏好再上。
+
+## [2026-10-29] FEATURE | 生产查询执行节点池（client_new 代执行接入生产大数据）
+
+- 背景：测试服务器到生产网关 `open-d.rta-os.com` 被网络政策禁止（代理/hosts 均不允许），浏览器直连被生产网关 CORS 白名单拦截（实测预检 403、无 ACAO 头）；用户电脑与生产网关网络可达（curl 实测 401/接口路径存在）。方案定案：client_new 升级为「生产查询执行节点」，网关请求经在线客户端代执行（设计：`wiki/features/unidata-grid-worker.md`，备选排查：`unidata-local-bridge.md`）。
+- 实现：`module_qtr/service/agent_service.py` 新增 `UNIDATA_GRID_REQUEST_TYPE=10` 响应类型映射；`modules/unidata/` 新增 `unidata_grid_agent_service.py`（随机选在线节点、派发、5008 换节点重试一次、网关响应校验与网关链路同语义、`unidata_grid_job` 审计表惰性清理 24h）与 `unidata_grid_dao.py`；查询编排/引擎探测按 `unidata_grid` 类型分流（`is_gateway_request_type` 家族判定，映射代码与网关链路共享）；数据源类型契约新增 `unidata_grid`（validate 与网关同构、get_enabled_unidata_source 给专属指引拦截服务端网关操作）；新端点 `GET /unidata/grid/online-count`。client_new：`services/unidata_grid_service.py`（仅允许 `/api/v1/` 前缀、鉴权头仅内存、日志脱敏）+ `agent_server.py` 分发接入。Web：数据源类型/表单（执行节点无默认引擎、无测试按钮、编辑锁类型）/列表，查询页「执行节点在线 N」徽标（30s 轮询）与大批量导出禁用。
+- 关键决策：节点资格不再按权限码门控（Agent 通道无用户绑定，任何在线 client_new 均为节点，密钥经 TLS 下发节点内存、不落盘不写日志已在用户文档明示）；Key 下发方式从"注册时拉取"改为"随派发载荷下发"（无状态、免缓存失效）；HandleResponse 契约必须用 `handle_response()` 构造（直接 kwargs 传 snake 字段会被别名静默忽略，测试踩坑已沉淀）。
+- 验证：新增 `test_unidata_grid_agent_service.py` 14 用例（类型归一/节点选择/派发重试/HTTP 与业务错误转译/分页/引擎探测/编排分流）+ `client_new/tests/test_unidata_grid_service.py` 5 用例（action 分发/路径白名单/MockTransport 转发/网络错误/非 JSON 回退）全过；unidata 域回归 91 passed、门店同步 52 passed；ruff 通过；`npm run build:prod` 通过；整应用导入冒烟确认 `GET /unidata/grid/online-count` 注册。未验证：真实生产网关端到端（需用户在环境内选执行节点数据源实测）。
+- 文档：用户说明 `web/public/docs/unidata_query.md`（执行节点章节 + FAQ）、`web/public/docs/unidata_datasource.md`（类型说明/能力差异表）、更新记录 `web/public/docs/updates/2026-10-29-unidata-grid-worker.md`。

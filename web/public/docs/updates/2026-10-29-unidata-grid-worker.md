@@ -1,0 +1,28 @@
+- 2026-10-29：大数据查询新增「执行节点」（`unidata_grid`）数据源类型，接入生产大数据网关（`https://open-d.rta-os.com`，工作台 `ddw_order`）。
+
+## 背景
+
+平台部署在测试环境，测试服务器到生产网关被网络政策禁止（运维代理/hosts 均不允许），浏览器直连又被生产网关的 CORS 白名单拦截（实测预检 403、无 `Access-Control-Allow-Origin`）。唯一政策允许且技术可行的通路：**用户电脑上的 client_new 客户端与生产网关网络可达**（与用户直接访问大数据平台页面同一网络区）。因此把 client_new 升级为「生产查询执行节点」，网关请求经在线客户端代执行。
+
+实测依据（2026-10-29）：用户电脑 `curl` 到生产/UAT 网关均可达；生产网关 `/api/v1/assets/databases`、`/table-privileges/my`、`/query/execute` 均存在（401 鉴权拦截而非 404），契约与 UAT 一致。
+
+## 工作方式
+
+1. 管理员在「大数据 → 数据查询配置」新增**执行节点**（`unidata_grid`）类型数据源：网关地址 / 工作台编码 / 凭证绑定（与网关类型字段一致，无默认引擎）；
+2. 用户打开大数据查询页选中该数据源即用：库/表/字段树、引擎探测、SQL 执行与网关类型体验一致，下拉旁显示「执行节点在线 N」徽标（30 秒刷新）；
+3. 每次请求由后端**随机派发给一台在线 client_new**（复用现有 Agent WebSocket 通道，`requestType=10`）执行并回传；节点恰好掉线自动换一台重试一次；无在线节点立即报中文提示；
+4. API Key 从统一凭证库解密后随派发经加密通道下发到节点**内存**（不落盘、不写客户端日志、不进浏览器），每次代执行落服务端审计记录（请求人/节点/耗时/状态）。
+
+## 使用前提与限制
+
+- 查询时需有在线的 client_new（任一用户开着即可）；
+- **大批量导出（>1 万行）不支持**执行节点类型（分批执行器在服务端，服务端无法直连生产网关）；结果导出 xlsx/csv、常用 SQL、执行历史不受影响；
+- 门店大数据同步等服务器侧能力对生产数据源不可用（同因）；
+- 网关类型（`unidata`）数据源行为完全不变，本变更对其零影响。
+
+## 涉及改动
+
+- 后端：`modules/unidata/` 新增 `unidata_grid_agent_service.py`（节点池编排）与 `unidata_grid_dao.py` + `unidata_grid_job` 审计表；查询编排/引擎探测按 `unidata_grid` 类型分流（映射代码与网关链路共享）；Agent 通道（`module_qtr/service/agent_service.py`）新增 `UNIDATA_GRID_REQUEST_TYPE=10` 响应类型；新增 `GET /unidata/grid/online-count`。
+- 客户端：`client_new/services/unidata_grid_service.py`（网关请求代执行器，仅允许 `/api/v1/` 前缀）+ `agent_server.py` 命令分发接入。
+- 前端：数据源类型/表单/列表支持执行节点类型；查询页在线徽标与大批量导出禁用提示。
+- 设计文档：`wiki/features/unidata-grid-worker.md`（含备选方案 `unidata-local-bridge.md` 的排查证据）。

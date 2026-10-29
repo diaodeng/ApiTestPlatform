@@ -5,7 +5,7 @@
       <el-alert
         v-if="!sources.length && !sourcesLoading"
         title="暂未配置数据查询数据源"
-        description="请到「大数据 → 数据查询配置」新增数据源（支持 Unidata 网关与 MySQL / Oracle / OceanBase / Doris 直连），保存后刷新本页。"
+        description="请到「大数据 → 数据查询配置」新增数据源（支持 Unidata 网关、执行节点与 MySQL / Oracle / OceanBase / Doris 直连），保存后刷新本页。"
         type="warning"
         show-icon
         :closable="false"
@@ -17,6 +17,12 @@
           <el-select v-model="activeSource" size="small" style="width: 200px" @change="onSourceChange">
             <el-option v-for="item in sources" :key="item.code" :label="`${item.name}（${sourceTypeLabel(item.sourceType)}）`" :value="item.code" />
           </el-select>
+          <!-- 执行节点数据源：展示当前在线的 client_new 节点数（无节点时查询会立即报错） -->
+          <el-tooltip v-if="isGridSource" content="查询请求由在线的 client_new 客户端代为执行，服务端不直连生产网关" placement="top">
+            <el-tag size="small" :type="gridOnlineWorkers > 0 ? 'success' : 'danger'" class="grid-badge">
+              执行节点在线 {{ gridOnlineWorkers }}
+            </el-tag>
+          </el-tooltip>
         </div>
         <div v-if="isUnidataSource" class="toolbar-item">
           <span class="toolbar-label">引擎</span>
@@ -202,7 +208,7 @@
 <script setup name="Unidata">
 import { format } from 'sql-formatter'
 import { saveAs } from 'file-saver'
-import { executeUnidataQuery, exportUnidataResult, listUnidataColumns, listUnidataDatabases, listUnidataEngines, listUnidataSources, listUnidataTables } from '@/api/unidata'
+import { executeUnidataQuery, exportUnidataResult, getGridOnlineCount, listUnidataColumns, listUnidataDatabases, listUnidataEngines, listUnidataSources, listUnidataTables } from '@/api/unidata'
 import { validateReadonlySql } from '@/utils/unidataSqlGuard'
 import { describeUnidataError } from '@/utils/unidataErrorTips'
 import QueryResultTable from './components/QueryResultTable.vue'
@@ -222,14 +228,41 @@ const engineStatuses = ref([])
 const maxRows = ref(200)
 const timeoutSeconds = ref(180)
 
-/* 当前数据源类型：unidata 走网关（引擎选择/权限库树/大批量导出），直连类型共用查询与导出能力 */
-const isUnidataSource = computed(() => {
-  const source = sources.value.find(item => item.code === activeSource.value)
-  return (source?.sourceType || 'unidata') === 'unidata'
-})
+/* 当前数据源类型：unidata/unidata_grid 走网关协议（引擎选择/权限库树），unidata_grid 的
+   网关请求由在线 client_new 执行节点代执行；直连类型共用查询与导出能力 */
+const activeSourceMeta = computed(() => sources.value.find(item => item.code === activeSource.value) || {})
+const isUnidataSource = computed(() => ['unidata', 'unidata_grid'].includes(activeSourceMeta.value.sourceType || 'unidata'))
+const isGridSource = computed(() => activeSourceMeta.value.sourceType === 'unidata_grid')
+/* 大批量导出依赖服务端直连网关分批执行，仅 unidata 网关类型支持（执行节点/直连不支持） */
+const isGatewaySource = computed(() => (activeSourceMeta.value.sourceType || 'unidata') === 'unidata')
+
+/* 执行节点在线数：切换到执行节点数据源时刷新（30 秒轮询，避免长驻定时器） */
+const gridOnlineWorkers = ref(0)
+let gridOnlineTimer = null
+
+function refreshGridOnlineCount() {
+  if (!isGridSource.value) return
+  getGridOnlineCount()
+    .then(response => { gridOnlineWorkers.value = (response.data || {}).online || 0 })
+    .catch(() => { gridOnlineWorkers.value = 0 })
+}
+
+watch(
+  () => [activeSource.value, isGridSource.value],
+  () => {
+    if (gridOnlineTimer) { clearInterval(gridOnlineTimer); gridOnlineTimer = null }
+    if (isGridSource.value) {
+      refreshGridOnlineCount()
+      gridOnlineTimer = setInterval(refreshGridOnlineCount, 30000)
+    }
+  },
+  { immediate: true }
+)
+
+onBeforeUnmount(() => { if (gridOnlineTimer) clearInterval(gridOnlineTimer) })
 
 function sourceTypeLabel(type) {
-  const labels = { unidata: '网关', mysql: 'MySQL', oracle: 'Oracle', oceanbase: 'OB', doris: 'Doris' }
+  const labels = { unidata: '网关', unidata_grid: '执行节点', mysql: 'MySQL', oracle: 'Oracle', oceanbase: 'OB', doris: 'Doris' }
   return labels[type] || type || '网关'
 }
 
@@ -314,9 +347,9 @@ const batchDialogVisible = ref(false)
 
 function onResultExport(command) {
   if (command === 'xlsx' || command === 'csv') return exportResult(command)
-  // 大批量导出走 Unidata 网关分批协议，直连类型数据源不支持
-  if ((command === 'batch' || command === 'tasks') && !isUnidataSource.value) {
-    return proxy.$modal.msgWarning('大批量导出暂仅支持 Unidata 网关类型数据源，直连数据源请使用已加载结果导出')
+  // 大批量导出走服务端网关分批协议，执行节点（网关请求由客户端代执行）与直连类型数据源不支持
+  if ((command === 'batch' || command === 'tasks') && !isGatewaySource.value) {
+    return proxy.$modal.msgWarning('大批量导出暂仅支持 Unidata 网关类型数据源，当前数据源请使用已加载结果导出')
   }
   if (command === 'batch') {
     if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请先在编辑器输入要导出的 SQL')
@@ -352,7 +385,7 @@ function collapseAllNodes() {
 
 /* 格式化 SQL：按数据源类型选方言美化（unidata 为 Spark，MySQL 系为 mysql，Oracle 为 oracle），
    解析失败给出提示。 */
-const formatLanguages = { unidata: 'spark', mysql: 'mysql', doris: 'mysql', oceanbase: 'mysql', oracle: 'oracle' }
+const formatLanguages = { unidata: 'spark', unidata_grid: 'spark', mysql: 'mysql', doris: 'mysql', oceanbase: 'mysql', oracle: 'oracle' }
 const formatLanguage = computed(() => {
   const source = sources.value.find(item => item.code === activeSource.value)
   return formatLanguages[source?.sourceType] || 'spark'
@@ -738,6 +771,7 @@ loadSources()
 .source-alert { margin-bottom: 10px; }
 .toolbar { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
 .toolbar-item { display: flex; align-items: center; gap: 8px; }
+.grid-badge { margin-left: 4px; cursor: default; }
 .toolbar-label { color: var(--el-text-color-secondary); font-size: 13px; }
 .toolbar-hint { color: var(--el-text-color-placeholder); font-size: 12px; }
 .query-setting-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }

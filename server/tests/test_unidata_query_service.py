@@ -251,6 +251,8 @@ async def test_engine_service_probes_candidates_and_uses_cache(monkeypatch):
         # kyuubi 可用，starrocks 未配置（模拟 UAT 现状）
         return (True, "") if engine == "kyuubi" else (False, "Unidata 业务失败：当前公司未配置可用的StarRocks资源")
 
+    # 引擎探测入口先解析数据源类型（区分网关/执行节点链路），需打桩数据源解析
+    _patch_datasource_loader(monkeypatch)
     _patch_build_client(monkeypatch)
     monkeypatch.setattr(UnidataGatewayService, "probe_engine", classmethod(fake_probe))
     first = await UnidataEngineService.list_engine_statuses(db=None, source_code="uat")
@@ -272,6 +274,7 @@ async def test_engine_service_refresh_forces_reprobe(monkeypatch):
         probe_calls.append(engine)
         return True, ""
 
+    _patch_datasource_loader(monkeypatch)
     _patch_build_client(monkeypatch)
     monkeypatch.setattr(UnidataGatewayService, "probe_engine", classmethod(fake_probe))
     await UnidataEngineService.list_engine_statuses(db=None, source_code="uat")

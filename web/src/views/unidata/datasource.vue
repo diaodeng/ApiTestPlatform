@@ -13,7 +13,7 @@
         <el-button icon="Refresh" @click="onReset">重置</el-button>
         <el-button type="primary" icon="Plus" class="add-btn" @click="openCreate">新增数据源</el-button>
         <span class="toolbar-hint">
-          支持 Unidata 网关与 MySQL / Oracle / OceanBase / Doris 直连；直连密码加密存储、接口不回显
+          支持 Unidata 网关、执行节点与 MySQL / Oracle / OceanBase / Doris 直连；直连密码加密存储、接口不回显
         </span>
       </div>
     </el-card>
@@ -30,13 +30,13 @@
         </el-table-column>
         <el-table-column label="连接信息" min-width="230" show-overflow-tooltip>
           <template #default="{ row }">
-            <span v-if="row.sourceType === 'unidata'">{{ row.baseUrl }} · {{ row.workbenchCode }}</span>
+            <span v-if="isGatewayFamily(row.sourceType)">{{ row.baseUrl }} · {{ row.workbenchCode }}</span>
             <span v-else>{{ row.host }}:{{ row.port }}/{{ row.dbName || '-' }}</span>
           </template>
         </el-table-column>
         <el-table-column label="账号 / 凭证" min-width="120" show-overflow-tooltip>
           <template #default="{ row }">
-            <span v-if="row.sourceType === 'unidata'">凭证绑定 #{{ row.credentialBindingId }}</span>
+            <span v-if="isGatewayFamily(row.sourceType)">凭证绑定 #{{ row.credentialBindingId }}</span>
             <span v-else>{{ row.username }}{{ row.hasPassword ? '（已设密码）' : '' }}</span>
           </template>
         </el-table-column>
@@ -52,7 +52,7 @@
         <el-table-column label="操作" width="210" fixed="right">
           <template #default="{ row }">
             <el-button
-              v-if="row.sourceType !== 'unidata'"
+              v-if="!isGatewayFamily(row.sourceType)"
               link
               type="primary"
               icon="Connection"
@@ -95,11 +95,17 @@ const total = ref(0)
 const query = reactive({ keyword: '', pageNo: 1, pageSize: 20 })
 const formDialogRef = ref()
 
-const typeTagMap = { unidata: 'warning', mysql: 'success', oracle: 'danger', oceanbase: 'primary', doris: 'info' }
+const typeTagMap = { unidata: 'warning', unidata_grid: 'warning', mysql: 'success', oracle: 'danger', oceanbase: 'primary', doris: 'info' }
+
+/* 网关协议家族：unidata（服务端直连）与 unidata_grid（执行节点代执行）共用网关连接信息展示，且无测试按钮 */
+function isGatewayFamily(sourceType) {
+  return sourceType === 'unidata' || sourceType === 'unidata_grid'
+}
 
 function typeLabel(type) {
   const labels = {
     unidata: 'Unidata 网关',
+    unidata_grid: '执行节点',
     mysql: 'MySQL',
     oracle: 'Oracle',
     oceanbase: 'OceanBase',

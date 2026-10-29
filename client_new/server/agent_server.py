@@ -23,6 +23,7 @@ from services.agent_log_service import AgentLogService
 from services.desktop_test_service import DesktopTestService
 from services.host_manage_service import HostManageService
 from services.ticket_ai_analysis_service import TicketAiAnalysisService
+from services.unidata_grid_service import UnidataGridService
 from services.web_test_service import WebTestService
 from utils.common import compress_dict_to_str, decompress_str_to_dict, get_client_root_dir
 
@@ -250,6 +251,16 @@ class RequestByInput:
             except Exception as e:
                 logger.exception(e)
                 res_data = {"success": False, "message": f"日志查看执行异常：{e}"}
+            res_data["request_id"] = request_id
+            res_data["request_type"] = request_type
+            return res_data, client_status
+        elif request_type == RequestTypeEnum.unidata_grid.value:
+            # 生产查询执行节点：代执行大数据网关请求（鉴权头服务端下发、仅内存使用，见 unidata_grid_service）
+            try:
+                res_data = await UnidataGridService.handle_request(message_data_dict)
+            except Exception as e:
+                logger.exception(e)
+                res_data = {"success": False, "message": f"执行节点执行异常：{e}"}
             res_data["request_id"] = request_id
             res_data["request_type"] = request_type
             return res_data, client_status
@@ -934,6 +945,8 @@ class RequestTypeEnum(Enum):
     hosts_manage = 8
     # 运行日志只读查看：服务端 Web 远程查看 client_new 日志（log_files/log_read/log_search）
     client_log = 9
+    # 生产查询执行节点：代执行大数据网关请求（unidata_grid 数据源链路，见 unidata_grid_service）
+    unidata_grid = 10
 
 
 # 根据枚举值获取枚举名称
