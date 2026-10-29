@@ -59,13 +59,14 @@ def _grid_source() -> UnidataDatasource:
 def _set_online_agents(*codes, capable: bool = True):
     """重写 Agent 在线注册表内容（grid 服务按引用共享同一 dict/set 对象）。
 
-    :param capable: True 时同步注册执行节点能力（模拟新版客户端连接后上报 grid_register）
+    :param capable: True 时同步注册执行节点能力（模拟新版客户端连接后上报 grid_register，
+                    主机名暂空，由「在线 ∩ 已注册」过滤逻辑覆盖）
     """
     agent_service_module.agents.clear()
     agent_service_module.agents.update({code: object() for code in codes})
     agent_service_module.grid_capable_agents.clear()
     if capable:
-        agent_service_module.grid_capable_agents.update(codes)
+        agent_service_module.grid_capable_agents.update(dict.fromkeys(codes, ""))
 
 
 def _stub_credential(monkeypatch, headers=None):
@@ -171,7 +172,7 @@ async def test_request_gateway_happy_path_writes_audit(monkeypatch):
         return _ok_response({"success": True, "message": "", "data": {"columns": [], "rows": []}})
 
     monkeypatch.setattr(grid_module, "send_message", fake_send)
-    payload = await grid_module.UnidataGridAgentService.request_gateway(
+    payload, meta = await grid_module.UnidataGridAgentService.request_gateway(
         db,
         _grid_source(),
         "zhangsan",
@@ -184,6 +185,7 @@ async def test_request_gateway_happy_path_writes_audit(monkeypatch):
         sql_text="SELECT 1",
     )
     assert payload["success"] is True
+    assert meta["agent_code"] == "agent-a" and meta["attempts"] == 1
     assert captured["agent"] == "agent-a"
     assert captured["message"]["requestType"] == 10
     gateway_request = captured["message"]["gateway_request"]
@@ -193,7 +195,8 @@ async def test_request_gateway_happy_path_writes_audit(monkeypatch):
     assert captured["timeout"] >= 30
     assert len(db.added) == 1
     assert db.added[0].status == "RUNNING" and db.added[0].request_user == "zhangsan"
-    assert any(params.get("status") == "DONE" for params in _finish_params(db))
+    finish_rows = [params for params in _finish_params(db) if params.get("status") == "DONE"]
+    assert finish_rows and finish_rows[0].get("agent_code") == "agent-a"
 
 
 async def test_request_gateway_requires_credential_binding(monkeypatch):
@@ -267,10 +270,11 @@ async def test_request_gateway_retries_on_disconnected_node(monkeypatch):
         return _ok_response({"success": True, "message": "", "data": {}})
 
     monkeypatch.setattr(grid_module, "send_message", fake_send)
-    payload = await grid_module.UnidataGridAgentService.request_gateway(
+    payload, meta = await grid_module.UnidataGridAgentService.request_gateway(
         db, _grid_source(), "zhangsan", job_kind="databases", method="GET", path="/api/v1/assets/databases"
     )
     assert payload["success"] is True
+    assert meta["agent_code"] == "agent-b" and meta["attempts"] == 2
     assert calls[0] == "agent-a" and "agent-b" in calls
     assert any(params.get("attempt") == 2 for params in _finish_params(db))
 
@@ -417,24 +421,29 @@ async def test_query_service_grid_list_databases(monkeypatch):
 
 
 async def test_query_service_grid_execute_query(monkeypatch):
-    """执行节点数据源的查询执行：结果映射与网关链路一致；多条语句仍被本地预校验拦截。"""
+    """执行节点数据源的查询执行：结果映射与网关链路一致，且结果携带执行节点描述。"""
 
     async def fake_get_enabled(cls, db, code):
         return _grid_source()
 
     async def fake_execute(cls, db, source, requester, sql, max_rows, timeout_seconds, engine):
         assert requester == "zhangsan" and max_rows == 50
-        return {
-            "sqlType": "SELECT",
-            "columns": [{"name": "id", "type": "bigint"}],
-            "rows": [{"id": 1}],
-            "rowCount": 1,
-            "truncated": False,
-            "elapsedMs": 12,
-        }
+        return (
+            {
+                "sqlType": "SELECT",
+                "columns": [{"name": "id", "type": "bigint"}],
+                "rows": [{"id": 1}],
+                "rowCount": 1,
+                "truncated": False,
+                "elapsedMs": 12,
+            },
+            {"agent_code": "agent-a", "attempts": 1},
+        )
 
     monkeypatch.setattr(UnidataDatasourceService, "get_enabled_datasource", classmethod(fake_get_enabled))
     monkeypatch.setattr(grid_module.UnidataGridAgentService, "execute_query", classmethod(fake_execute))
+    # 注册节点主机名：执行节点描述应为「主机名（编码）」（setitem 避免跨用例泄漏）
+    monkeypatch.setitem(agent_service_module.grid_capable_agents, "agent-a", "PC-ZHANG")
     result = await UnidataQueryService.execute_query(
         db=None,
         source_code="prod",
@@ -443,6 +452,7 @@ async def test_query_service_grid_execute_query(monkeypatch):
     )
     assert isinstance(result, UnidataQueryResultModel)
     assert result.row_count == 1 and result.elapsed_ms == 12
+    assert result.executor_agent == "PC-ZHANG（agent-a）"
 
     def _unexpected(cls, *args, **kwargs):
         raise AssertionError("多条语句应在本地预校验被拦截，不应派发到执行节点")

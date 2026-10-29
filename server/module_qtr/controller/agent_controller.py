@@ -861,9 +861,11 @@ async def websocket_endpoint(agent_code: str, websocket: WebSocket, db: AsyncSes
             elif message_data.get("type") == "grid_register":
                 # 生产查询执行节点能力注册：新版 client_new 连接后上报（支持 requestType=10）。
                 # 只在「在线 ∩ 已注册」集合内派发，旧版本客户端不上报、永不被选中；断开时移除。
-                grid_capable_agents.add(agent_code)
+                # 主机名随注册上报，供查询结果展示「本次由哪台节点执行」。
+                grid_capable_agents[agent_code] = str(message_data.get("hostname") or "")
                 logger.info(
-                    f"Agent 已注册生产查询执行节点能力: agent={agent_code} version={message_data.get('version', '')}"
+                    f"Agent 已注册生产查询执行节点能力: agent={agent_code} "
+                    f"version={message_data.get('version', '')} hostname={grid_capable_agents[agent_code] or '-'}"
                 )
             elif await _enqueue_agent_event(agent_code, message_data):
                 # 事件只入队：由该 Agent 的消费协程按序处理，端点循环立即回到

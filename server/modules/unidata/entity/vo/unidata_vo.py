@@ -135,6 +135,8 @@ class UnidataQueryResultModel(UnidataBaseModel):
     row_count: int = 0
     truncated: bool = False
     elapsed_ms: int = 0
+    # 执行节点描述（如「主机名（编码）」）：仅 unidata_grid 类型返回，其余类型为空串
+    executor_agent: str = ""
 
 
 class UnidataExportRequestModel(UnidataBaseModel):

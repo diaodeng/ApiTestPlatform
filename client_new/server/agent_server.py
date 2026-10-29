@@ -1,5 +1,6 @@
 import asyncio
 import json
+import socket
 import time
 import traceback
 import uuid
@@ -930,9 +931,12 @@ class WebSocketClient:
 
         服务端据此维护 grid_capable_agents 集合，随机派发只会在「在线 ∩ 已注册」内选择；
         旧版本客户端没有本逻辑，永不会被派发。服务端重启后随重连自动重发。
+        hostname 随注册上报，供查询结果展示「本次由哪台节点执行」。
         """
         try:
-            await self.websocket.send(json.dumps({"type": "grid_register", "version": __version__}))
+            await self.websocket.send(
+                json.dumps({"type": "grid_register", "version": __version__, "hostname": socket.gethostname()})
+            )
             logger.info(f"已上报执行节点能力: agent_code={self.agent_code}, version={__version__}")
         except Exception as e:
             # 注册失败只影响生产查询派发，不影响连接、心跳与其余命令通道

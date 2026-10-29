@@ -119,18 +119,25 @@ class UnidataGridAgentService:
         )
         await db.commit()
         try:
-            payload, attempts = await cls._dispatch_with_retry(
+            payload, meta = await cls._dispatch_with_retry(
                 source, auth_headers, job_row.job_id, method, path, params, json_body, read_timeout_seconds
             )
             elapsed_ms = int((time.monotonic() - started_at) * 1000)
             await UnidataGridJobDao.finish_job(
-                db, job_row.job_id, {"status": "DONE", "elapsed_ms": elapsed_ms, "attempt": attempts}
+                db,
+                job_row.job_id,
+                {
+                    "status": "DONE",
+                    "elapsed_ms": elapsed_ms,
+                    "attempt": meta["attempts"],
+                    "agent_code": meta["agent_code"],
+                },
             )
             await db.commit()
             # 惰性清理过期审计（每次派发顺带执行，DELETE 代价远低于查询本身）
             await UnidataGridJobDao.delete_expired_jobs(db, datetime.now() - timedelta(hours=JOB_RETENTION_HOURS))
             await db.commit()
-            return payload
+            return payload, meta
         except Exception as exc:
             elapsed_ms = int((time.monotonic() - started_at) * 1000)
             await UnidataGridJobDao.finish_job(
@@ -152,8 +159,11 @@ class UnidataGridAgentService:
         params: dict | None,
         json_body: dict | None,
         read_timeout_seconds: float,
-    ) -> dict:
-        """派发并等待结果：节点未连接（5008）时换一台重试一次，其余失败直接抛出。"""
+    ) -> tuple[dict, dict]:
+        """派发并等待结果：节点未连接（5008）时换一台重试一次，其余失败直接抛出。
+
+        :return: (网关统一响应 payload, 派发元信息 {agent_code, attempts})
+        """
         tried: set[str] = set()
         last_error: ValueError | None = None
         for attempt in (1, 2):
@@ -193,7 +203,7 @@ class UnidataGridAgentService:
                     f"执行节点网关请求完成: source={source.code} job={job_id} agent={agent_code} "
                     f"method={method} path={path} attempts={attempt} elapsedMs={data.get('elapsed_ms')}"
                 )
-                return cls._validate_gateway_payload(data), attempt
+                return cls._validate_gateway_payload(data), {"agent_code": agent_code, "attempts": attempt}
             if result.status_code == AgentResponseEnum.WEBSOCKET_NOT_CONNECTED.value and attempt == 1:
                 # 节点恰好掉线：换一台再试一次（审计行记录最终实际尝试次数）
                 last_error = ValueError(f"执行节点 {agent_code} 已掉线")
@@ -241,7 +251,7 @@ class UnidataGridAgentService:
         """分页拉取当前账号的表权限清单（原始行，含 dbName/tableName/authType）。"""
         rows: list[dict] = []
         for page in range(1, _MAX_PAGES + 1):
-            payload = await cls.request_gateway(
+            payload, _ = await cls.request_gateway(
                 db,
                 source,
                 requester,
@@ -263,7 +273,7 @@ class UnidataGridAgentService:
         """按精确库名枚举表清单（keyword 子串搜索 + 剥高亮精确过滤，语义同网关链路）。"""
         collected: list[dict] = []
         for page in range(1, _MAX_PAGES + 1):
-            payload = await cls.request_gateway(
+            payload, _ = await cls.request_gateway(
                 db,
                 source,
                 requester,
@@ -295,7 +305,7 @@ class UnidataGridAgentService:
     @classmethod
     async def get_table_detail(cls, db: AsyncSession, source, requester: str, table_full_name: str) -> dict:
         """获取表详情（含字段清单 fields，字段含 name/type/comment）。"""
-        payload = await cls.request_gateway(
+        payload, _ = await cls.request_gateway(
             db,
             source,
             requester,
@@ -319,12 +329,15 @@ class UnidataGridAgentService:
         max_rows: int,
         timeout_seconds: int,
         engine: str | None,
-    ) -> dict:
-        """执行只读 SQL（仅支持单条 SELECT/WITH/EXPLAIN/SHOW CREATE TABLE），返回网关 data 结构。"""
+    ) -> tuple[dict, dict]:
+        """执行只读 SQL（仅支持单条 SELECT/WITH/EXPLAIN/SHOW CREATE TABLE）。
+
+        :return: (网关 data 结构, 派发元信息)，meta 供查询结果展示「本次由哪台节点执行」
+        """
         body: dict = {"sql": sql, "maxRows": max_rows, "timeoutSeconds": timeout_seconds}
         if engine:
             body["engine"] = engine
-        payload = await cls.request_gateway(
+        payload, meta = await cls.request_gateway(
             db,
             source,
             requester,
@@ -339,7 +352,7 @@ class UnidataGridAgentService:
         data = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(data, dict):
             raise ValueError("Unidata 查询响应缺少 data 结构，无法解析结果")
-        return data
+        return data, meta
 
     @classmethod
     async def probe_engine(cls, db: AsyncSession, source, requester: str, engine: str) -> tuple[bool, str]:
@@ -349,3 +362,13 @@ class UnidataGridAgentService:
             return True, ""
         except ValueError as exc:
             return False, str(exc)
+
+    @classmethod
+    def describe_executor(cls, agent_code: str) -> str:
+        """执行节点展示文案：优先「主机名（编码）」，无主机名回退编码本身。"""
+        if not agent_code:
+            return ""
+        hostname = str(grid_capable_agents.get(agent_code) or "")
+        if hostname and hostname != agent_code:
+            return f"{hostname}（{agent_code}）"
+        return agent_code

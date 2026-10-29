@@ -163,9 +163,10 @@ class UnidataQueryService:
             ensure_parseable_sql(model.sql)
             if ds.source_type == DATASOURCE_TYPE_UNIDATA_GRID:
                 # 执行节点类型：网关请求经在线 client_new 代执行（服务端不直连生产网关）
-                data = await UnidataGridAgentService.execute_query(
+                data, dispatch_meta = await UnidataGridAgentService.execute_query(
                     db, ds, requester, model.sql, model.max_rows, model.timeout_seconds, model.engine or None
                 )
+                executor_agent = UnidataGridAgentService.describe_executor(dispatch_meta.get("agent_code") or "")
             else:
                 client, source = await UnidataGatewayService.build_client_for_source(db, ds)
                 try:
@@ -179,7 +180,8 @@ class UnidataQueryService:
                     )
                 finally:
                     await client.aclose()
-            result = cls._build_query_result(data, started_at)
+                executor_agent = ""
+            result = cls._build_query_result(data, started_at, executor_agent)
             logger.info(
                 f"大数据查询执行完成: source={source_code} type={ds.source_type} engine={model.engine or ''} "
                 f"rowCount={result.row_count} elapsedMs={result.elapsed_ms} truncated={result.truncated}"
@@ -234,8 +236,8 @@ class UnidataQueryService:
             await client.aclose()
 
     @classmethod
-    def _build_query_result(cls, data: dict, started_at: float) -> UnidataQueryResultModel:
-        """网关 data 结构 -> 查询结果 VO（网关/执行节点两分支共用）。"""
+    def _build_query_result(cls, data: dict, started_at: float, executor_agent: str = "") -> UnidataQueryResultModel:
+        """网关 data 结构 -> 查询结果 VO（网关/执行节点两分支共用；executor_agent 仅执行节点链路有值）。"""
         columns = [
             UnidataQueryColumnModel(name=str(item.get("name") or ""), type=str(item.get("type") or ""))
             for item in (data.get("columns") or [])
@@ -249,4 +251,5 @@ class UnidataQueryService:
             row_count=int(data.get("rowCount") or len(rows)),
             truncated=bool(data.get("truncated")),
             elapsed_ms=int(data.get("elapsedMs") or (time.monotonic() - started_at) * 1000),
+            executor_agent=executor_agent,
         )

@@ -3548,3 +3548,10 @@ updated: 2026-10-29
 - 修复：新版 client_new 连接建立后自动上报 `{"type":"grid_register","version":...}`，服务端在 `agent_service.grid_capable_agents` 集合登记（Agent WS 端点处理，断开/被接管时移除，`owns_connection` 守卫防误删新会话注册）；派发与 `GET /unidata/grid/online-count` 徽标只统计「在线 ∩ 已注册」；无节点错误文案区分「未启动客户端」与「在线但需升级」。
 - 验证：新增 2 用例（在线未注册不派发并审计 FAILED / 混合在线只选已注册）；grid+query+agent 会话回归 43 passed；ruff 通过；client 编译检查通过。
 - 文档：`unidata_query.md`（执行节点章节 + FAQ 升级指引）、`updates/2026-10-29-unidata-grid-worker.md`（后续调整节）、`wiki/features/unidata-grid-worker.md` §11.9。
+
+## [2026-10-29] FEATURE | 执行节点查询结果显示「本次由哪台节点执行」
+
+- 背景：用户提问 PROD 查询由哪个 agent 代理执行、界面是否可见——此前节点编码仅落服务端审计表（无查询入口），界面只有在线数徽标。
+- 实现：客户端 `grid_register` 同步上报主机名，服务端 `grid_capable_agents` 升级为 code→hostname 映射；派发元信息（agent_code/attempts）从 `request_gateway`→`execute_query` 透出，查询结果 VO 新增 `executorAgent` 字段（网关/直连类型为空串不显示）；前端结果摘要区新增「执行节点：主机名（编码）」绿色标签（tooltip 说明代执行语义）；审计表 DONE 行补记 agent_code。
+- 验证：grid+query 单测 34 passed（含执行节点描述「PC-ZHANG（agent-a）」断言）；ruff 通过；`npm run build:prod` 通过；client 编译检查通过。
+- 文档：`unidata_query.md` 执行节点章节第 6 点、`updates/2026-10-29-unidata-grid-worker.md` 后续调整、`wiki/features/unidata-grid-worker.md` §11.10。

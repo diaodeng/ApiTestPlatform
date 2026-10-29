@@ -4,6 +4,10 @@
       <el-tag v-if="result.sqlType" size="small">{{ result.sqlType }}</el-tag>
       <span class="meta-item">行数：{{ result.rowCount }}</span>
       <span class="meta-item">耗时：{{ result.elapsedMs }} ms</span>
+      <!-- 执行节点（仅执行节点类型数据源返回）：显示本次代执行查询的客户端主机名与编码 -->
+      <el-tooltip v-if="result.executorAgent" content="本次查询由该客户端在本机代为执行（服务端不直连生产网关）" placement="top">
+        <el-tag size="small" type="success" effect="plain">执行节点：{{ result.executorAgent }}</el-tag>
+      </el-tooltip>
       <el-tag v-if="result.truncated" type="warning" size="small">结果已截断（达到 maxRows 上限）</el-tag>
       <span v-if="!result.columns.length" class="meta-item">无返回列</span>
       <!-- 列设置取消勾选后提示被折叠的列数，避免误以为字段缺失 -->
@@ -91,7 +95,7 @@
 import { ElMessage } from 'element-plus'
 
 const props = defineProps({
-  result: { type: Object, default: () => ({ columns: [], rows: [], rowCount: 0, truncated: false, elapsedMs: 0, sqlType: '' }) },
+  result: { type: Object, default: () => ({ columns: [], rows: [], rowCount: 0, truncated: false, elapsedMs: 0, sqlType: '', executorAgent: '' }) },
   canExport: { type: Boolean, default: false },
 })
 const emit = defineEmits(['export'])
