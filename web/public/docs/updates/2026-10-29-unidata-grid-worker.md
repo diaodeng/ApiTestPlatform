@@ -26,3 +26,7 @@
 - 客户端：`client_new/services/unidata_grid_service.py`（网关请求代执行器，仅允许 `/api/v1/` 前缀）+ `agent_server.py` 命令分发接入。
 - 前端：数据源类型/表单/列表支持执行节点类型；查询页在线徽标与大批量导出禁用提示。
 - 设计文档：`wiki/features/unidata-grid-worker.md`（含备选方案 `unidata-local-bridge.md` 的排查证据）。
+
+## 后续调整（同日）
+
+- **执行节点能力注册**（用户反馈：旧版本 client_new 在线时会被随机选中，但其没有 `requestType=10` 处理分支，转发必然失败）：新版客户端连接建立后自动上报 `grid_register`（携带版本号），服务端维护 `grid_capable_agents` 集合，派发只在「在线 ∩ 已注册」内选择，断开/被新连接接管时移除；旧版本客户端不上报、永不被选中。无节点错误文案区分「未启动客户端」与「在线但需升级」两种情况；查询页「执行节点在线 N」徽标同步改为统计「在线且已注册能力」的节点。

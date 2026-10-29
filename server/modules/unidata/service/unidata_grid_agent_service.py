@@ -21,6 +21,7 @@ from module_qtr.service.agent_service import (
     AgentResponseEnum,
     AgentResponseWebUI,
     agents,
+    grid_capable_agents,
     send_message,
 )
 from modules.credential.service.credential_resolve_service import CredentialResolveService
@@ -37,25 +38,35 @@ PROBE_TIMEOUT_SECONDS = 30
 # 单次请求分页上限与翻页保护（与网关链路常量对齐）
 _PAGE_SIZE_LIMIT = 100
 _MAX_PAGES = 20
-# 无在线节点时的明确指引
-NO_WORKER_MESSAGE = "当前没有在线的生产查询执行节点，请启动 client_new 客户端后重试"
+# 无可派发节点时的明确指引（覆盖两类情况：无在线客户端 / 在线均为不支持执行节点的旧版本）
+NO_WORKER_MESSAGE = (
+    "当前没有支持生产查询的在线执行节点：请确认 client_new 已启动，并升级到支持执行节点的版本（连接后自动注册）"
+)
 
 
 class UnidataGridAgentService:
-    """执行节点池编排：在线节点选择、网关请求代执行、结果校验与审计落表。"""
+    """执行节点池编排：可派发节点选择、网关请求代执行、结果校验与审计落表。"""
 
     # ---------------------------------------------------------------- 在线节点
 
     @classmethod
     def list_online_agent_codes(cls) -> list[str]:
-        """当前在线的客户端节点编码（Agent WebSocket 注册表，含去重后的空值过滤）。"""
-        return [code for code in agents.keys() if code]
+        """当前可派发的执行节点编码（在线 Agent ∩ 已注册执行节点能力的客户端）。
+
+        能力注册由新版 client_new 连接后上报 `grid_register` 维护：旧版本客户端没有
+        requestType=10 的处理分支，即使在线也不会被派发（否则只会收到"请求类型错误"）。
+        """
+        return [code for code in agents.keys() if code and code in grid_capable_agents]
 
     @classmethod
     def _pick_agent(cls, exclude: set[str]) -> str:
-        """从在线节点里随机挑一台（排除已尝试失败的编码）；无可选节点抛中文错误。"""
+        """从可派发节点里随机挑一台（排除已尝试失败的编码）；无可选节点抛中文错误。"""
         candidates = [code for code in cls.list_online_agent_codes() if code not in exclude]
         if not candidates:
+            # 排障辅助：区分「完全没有在线客户端」与「在线了但都是不支持执行节点的旧版本」
+            online_all = [code for code in agents.keys() if code]
+            if online_all:
+                logger.warning(f"在线客户端均未注册执行节点能力（需升级 client_new）: {online_all}")
             raise ValueError(NO_WORKER_MESSAGE)
         return random.choice(candidates)
 

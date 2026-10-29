@@ -21,6 +21,9 @@ agents: dict = {}
 agent_loops: dict[str, asyncio.AbstractEventLoop] = {}
 agent_sessions: dict[str, str] = {}
 response_futures = defaultdict(dict)
+# 已注册生产查询执行节点能力的在线 Agent 集合：新版 client_new 连接后上报 grid_register 维护，
+# 断开/被新连接接管时移除；随机派发只会在「在线 ∩ 已注册」内选择，旧版本客户端不上报、永不被选中
+grid_capable_agents: set[str] = set()
 CHUNK_SIZE = 5 * 1024
 FILE_RESOURCE_REQUEST_TYPE = 7
 # client_new 运行日志只读查看（log_files/log_read/log_search），与 client_new RequestTypeEnum.client_log 对齐

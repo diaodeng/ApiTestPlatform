@@ -26,6 +26,7 @@ from services.ticket_ai_analysis_service import TicketAiAnalysisService
 from services.unidata_grid_service import UnidataGridService
 from services.web_test_service import WebTestService
 from utils.common import compress_dict_to_str, decompress_str_to_dict, get_client_root_dir
+from version import __version__
 
 # websocket发送数据分片大小
 DEFAULT_MESSAGE_SIZE = 5 * 1024
@@ -427,6 +428,9 @@ class WebSocketClient:
             # 启动独立周期心跳：无论是否收到服务端 ping 都主动上报存活，
             # 保证 server→client 单向断（pong 永远不会被动触发）时服务端仍能收到消息
             self._start_proactive_heartbeat()
+            # 上报执行节点能力：服务端只把生产查询派发给注册过能力的客户端，
+            # 旧版本客户端不上报、永不被选中（服务端重启后随重连自动重发）
+            asyncio.create_task(self._register_grid_capability())
             # 连接建立后先补交断连期间未送达的响应，再进入正常消息循环。
             await self._flush_pending_responses()
             # Host 增量恢复：上线即从服务端拉取本 Agent 的启用条目并本机应用（后台任务，
@@ -920,6 +924,19 @@ class WebSocketClient:
             self.status = True
         except Exception as e:
             logger.error(f"客户端向服务端发送心跳发送异常：{e}")
+
+    async def _register_grid_capability(self):
+        """连接建立后上报本客户端支持生产查询执行节点命令（requestType=10）。
+
+        服务端据此维护 grid_capable_agents 集合，随机派发只会在「在线 ∩ 已注册」内选择；
+        旧版本客户端没有本逻辑，永不会被派发。服务端重启后随重连自动重发。
+        """
+        try:
+            await self.websocket.send(json.dumps({"type": "grid_register", "version": __version__}))
+            logger.info(f"已上报执行节点能力: agent_code={self.agent_code}, version={__version__}")
+        except Exception as e:
+            # 注册失败只影响生产查询派发，不影响连接、心跳与其余命令通道
+            logger.warning(f"执行节点能力上报失败（不影响连接与心跳）: {e}")
 
     def _notify_status(self, event_type: str, message: str):
         if not self.status_callback:

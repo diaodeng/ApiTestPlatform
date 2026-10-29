@@ -27,6 +27,7 @@ from module_qtr.service.agent_service import (
     agent_loops,
     agent_sessions,
     agents,
+    grid_capable_agents,
     handle_response,
     response_futures,
 )
@@ -857,6 +858,13 @@ async def websocket_endpoint(agent_code: str, websocket: WebSocket, db: AsyncSes
             logger.debug(f"收到消息：{_summarize_message(message_data)}")
             if message_data.get("type") in ("ping", "pong"):
                 agent_status[agent_code]["heart_status"] = True
+            elif message_data.get("type") == "grid_register":
+                # 生产查询执行节点能力注册：新版 client_new 连接后上报（支持 requestType=10）。
+                # 只在「在线 ∩ 已注册」集合内派发，旧版本客户端不上报、永不被选中；断开时移除。
+                grid_capable_agents.add(agent_code)
+                logger.info(
+                    f"Agent 已注册生产查询执行节点能力: agent={agent_code} version={message_data.get('version', '')}"
+                )
             elif await _enqueue_agent_event(agent_code, message_data):
                 # 事件只入队：由该 Agent 的消费协程按序处理，端点循环立即回到
                 # receive 继续读 socket——事件处理（含 file_stat 30s 探测）再慢
@@ -1021,6 +1029,8 @@ async def websocket_endpoint(agent_code: str, websocket: WebSocket, db: AsyncSes
         except Exception:
             pass
         if owns_connection:
+            # 连接退出且仍是当前会话：移除执行节点能力注册（新连接接管时 owns_connection=False，不误删新会话的注册）
+            grid_capable_agents.discard(agent_code)
             await manager.disconnect(
                 agent_code,
                 close_code=1000,

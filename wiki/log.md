@@ -3541,3 +3541,10 @@ updated: 2026-10-29
 - 关键决策：节点资格不再按权限码门控（Agent 通道无用户绑定，任何在线 client_new 均为节点，密钥经 TLS 下发节点内存、不落盘不写日志已在用户文档明示）；Key 下发方式从"注册时拉取"改为"随派发载荷下发"（无状态、免缓存失效）；HandleResponse 契约必须用 `handle_response()` 构造（直接 kwargs 传 snake 字段会被别名静默忽略，测试踩坑已沉淀）。
 - 验证：新增 `test_unidata_grid_agent_service.py` 14 用例（类型归一/节点选择/派发重试/HTTP 与业务错误转译/分页/引擎探测/编排分流）+ `client_new/tests/test_unidata_grid_service.py` 5 用例（action 分发/路径白名单/MockTransport 转发/网络错误/非 JSON 回退）全过；unidata 域回归 91 passed、门店同步 52 passed；ruff 通过；`npm run build:prod` 通过；整应用导入冒烟确认 `GET /unidata/grid/online-count` 注册。未验证：真实生产网关端到端（需用户在环境内选执行节点数据源实测）。
 - 文档：用户说明 `web/public/docs/unidata_query.md`（执行节点章节 + FAQ）、`web/public/docs/unidata_datasource.md`（类型说明/能力差异表）、更新记录 `web/public/docs/updates/2026-10-29-unidata-grid-worker.md`。
+
+## [2026-10-29] FIX | 执行节点派发增加能力注册，旧版本 client_new 不再被选中
+
+- 背景：执行节点池按「所有在线 client_new」随机派发，但旧版本客户端没有 `requestType=10` 处理分支，被选中只会回"请求类型错误"（用户反馈）。
+- 修复：新版 client_new 连接建立后自动上报 `{"type":"grid_register","version":...}`，服务端在 `agent_service.grid_capable_agents` 集合登记（Agent WS 端点处理，断开/被接管时移除，`owns_connection` 守卫防误删新会话注册）；派发与 `GET /unidata/grid/online-count` 徽标只统计「在线 ∩ 已注册」；无节点错误文案区分「未启动客户端」与「在线但需升级」。
+- 验证：新增 2 用例（在线未注册不派发并审计 FAILED / 混合在线只选已注册）；grid+query+agent 会话回归 43 passed；ruff 通过；client 编译检查通过。
+- 文档：`unidata_query.md`（执行节点章节 + FAQ 升级指引）、`updates/2026-10-29-unidata-grid-worker.md`（后续调整节）、`wiki/features/unidata-grid-worker.md` §11.9。

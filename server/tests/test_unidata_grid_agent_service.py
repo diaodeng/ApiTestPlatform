@@ -56,10 +56,16 @@ def _grid_source() -> UnidataDatasource:
     )
 
 
-def _set_online_agents(*codes):
-    """重写 Agent 在线注册表内容（grid 服务按引用共享同一 dict 对象）。"""
+def _set_online_agents(*codes, capable: bool = True):
+    """重写 Agent 在线注册表内容（grid 服务按引用共享同一 dict/set 对象）。
+
+    :param capable: True 时同步注册执行节点能力（模拟新版客户端连接后上报 grid_register）
+    """
     agent_service_module.agents.clear()
     agent_service_module.agents.update({code: object() for code in codes})
+    agent_service_module.grid_capable_agents.clear()
+    if capable:
+        agent_service_module.grid_capable_agents.update(codes)
 
 
 def _stub_credential(monkeypatch, headers=None):
@@ -134,10 +140,22 @@ def test_pick_agent_excludes_tried_and_requires_online(monkeypatch):
     _set_online_agents("agent-a", "agent-b")
     monkeypatch.setattr(grid_module.random, "choice", lambda seq: seq[0])
     assert grid_module.UnidataGridAgentService._pick_agent({"agent-a"}) == "agent-b"
-    with pytest.raises(ValueError, match="没有在线"):
+    with pytest.raises(ValueError, match="没有支持生产查询"):
         grid_module.UnidataGridAgentService._pick_agent({"agent-a", "agent-b"})
     _set_online_agents()
-    with pytest.raises(ValueError, match="没有在线"):
+    with pytest.raises(ValueError, match="没有支持生产查询"):
+        grid_module.UnidataGridAgentService._pick_agent(set())
+
+
+def test_pick_agent_skips_online_but_uncapable_clients(monkeypatch):
+    """旧版本客户端在线但未注册能力：不参与派发（用户反馈场景：找到了也转发不了）。"""
+    _set_online_agents("new-agent")
+    agent_service_module.agents["old-agent"] = object()  # 在线但未注册执行节点能力
+    monkeypatch.setattr(grid_module.random, "choice", lambda seq: seq[0])
+    assert grid_module.UnidataGridAgentService._pick_agent(set()) == "new-agent"
+    assert set(grid_module.UnidataGridAgentService.list_online_agent_codes()) == {"new-agent"}
+    agent_service_module.grid_capable_agents.clear()
+    with pytest.raises(ValueError, match="升级到支持执行节点的版本"):
         grid_module.UnidataGridAgentService._pick_agent(set())
 
 
@@ -196,7 +214,7 @@ async def test_request_gateway_no_online_nodes_marks_failed(monkeypatch):
     db = _FakeDb()
     _set_online_agents()
     _stub_credential(monkeypatch)
-    with pytest.raises(ValueError, match="没有在线的生产查询执行节点"):
+    with pytest.raises(ValueError, match="没有支持生产查询的在线执行节点"):
         await grid_module.UnidataGridAgentService.request_gateway(
             db,
             _grid_source(),
@@ -204,6 +222,29 @@ async def test_request_gateway_no_online_nodes_marks_failed(monkeypatch):
             job_kind="databases",
             method="GET",
             path="/api/v1/assets/table-privileges/my",
+        )
+    assert len(db.added) == 1
+    assert any(params.get("status") == "FAILED" for params in _finish_params(db))
+
+
+async def test_request_gateway_skips_online_but_uncapable_clients(monkeypatch):
+    """旧版本客户端在线但未注册能力：不派发、直接给升级指引并审计 FAILED。"""
+    db = _FakeDb()
+    _set_online_agents("old-agent", capable=False)
+    _stub_credential(monkeypatch)
+
+    def _unexpected(agent_code, message, request_id=None, timeout_seconds=None):
+        raise AssertionError("不应向未注册能力的旧版本客户端派发")
+
+    monkeypatch.setattr(grid_module, "send_message", _unexpected)
+    with pytest.raises(ValueError, match="升级到支持执行节点的版本"):
+        await grid_module.UnidataGridAgentService.request_gateway(
+            db,
+            _grid_source(),
+            "zhangsan",
+            job_kind="databases",
+            method="GET",
+            path="/api/v1/assets/databases",
         )
     assert len(db.added) == 1
     assert any(params.get("status") == "FAILED" for params in _finish_params(db))

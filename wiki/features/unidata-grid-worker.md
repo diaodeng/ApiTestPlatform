@@ -105,3 +105,4 @@ Web 用户（浏览器，大数据查询页选「生产（执行节点）」数�
 6. **踩坑沉淀**：`HandleResponse` 是 camelCase 别名契约（`statusCode`），测试直接 `HandleResponse(status_code=...)` 传 snake 字段会被 pydantic **静默忽略**并落到默认值 200——测试必须用生产构造器 `handle_response((code, response, message))`。
 7. **客户端状态展示**：一期仅实现进程内累计执行计数与日志脱敏，设置页「已连接（累计执行 N 次）」卡片留待后续（client UI 为独立前端工程）。
 8. **验证**：新增服务端 14 用例 + 客户端 5 用例；unidata 域回归 91 passed；门店同步回归 52 passed；ruff 通过；`npm run build:prod` 通过；整应用导入冒烟确认路由注册。**待办**：真实生产网关端到端联调（需在环境内选执行节点数据源实测，依赖至少一台在线客户端）。
+9. **执行节点能力注册（同日补充）**：用户指出旧版本 client_new 在线时会被随机选中，但其无 `requestType=10` 分支，转发必然失败。补齐能力注册机制——新版 client_new 连接后自动上报 `{"type":"grid_register","version":...}`，服务端在 `agent_service` 维护 `grid_capable_agents` 集合（Agent WS 端点收消息时登记，断开/被接管时移除——`owns_connection` 守卫防止误删新会话的注册），派发与在线徽标都只统计「在线 ∩ 已注册」；无节点错误文案区分「未启动客户端」与「在线但需升级」两种情况。新增 2 个测试用例（在线未注册不派发 / 混合在线只选已注册）。
