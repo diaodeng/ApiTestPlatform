@@ -3572,3 +3572,10 @@ updated: 2026-10-29
 - 验证：新增 2 用例（注册/移除幂等、空编码不产脏数据；单节点断开不影响其他节点可见性），agent+unidata 域 163 passed；ruff 通过；整应用导入冒烟通过。
 - 教训：共享可变注册表的结构变更（set→dict）必须同时改**所有**读写点；`finally` 清理链上的每条语句都必须异常安全，否则一条失败会连带跳过后续清理，产生"在线状态与真实连接不一致"的次生故障。
 - 文档：`updates/2026-10-29-unidata-grid-worker.md`、`wiki/features/unidata-grid-worker.md` §11.12。
+
+## [2026-10-29] FEATURE | 执行节点空列表原因可视化（在线但未注册 / 完全没连）
+
+- 背景：用户截图显示「执行节点在线 0 + 暂无可用节点」，无法判断是客户端没连上还是客户端版本不支持执行节点。
+- 实现：`GET /unidata/grid/nodes` 返回体由数组改为 `{nodes, onlineCount, registeredCount, unregisteredCount}`；查询页执行节点下拉占位与旁边标签直接给出结论——「暂无在线客户端」/「有 N 台客户端在线但未注册执行节点能力（请升级客户端）」，前者提示启动客户端、后者提示升级。
+- 验证：更新诊断字段断言用例；agent+unidata 域 163 passed；ruff 通过；`npm run build:prod` 通过。
+- 文档：`updates/2026-10-29-unidata-grid-worker.md`、`unidata_query.md` FAQ。

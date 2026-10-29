@@ -579,6 +579,10 @@ def test_unregister_keeps_other_agents_capability():
     agent_service_module.register_grid_capability("agent-a", "PC-A")
     agent_service_module.register_grid_capability("agent-b", "PC-B")
     agent_service_module.unregister_grid_capability("agent-a")
-    nodes = grid_module.UnidataGridAgentService.list_online_nodes()
-    assert [node["agentCode"] for node in nodes] == ["agent-b"]
-    assert nodes[0]["label"] == "PC-B（agent-b）"
+    payload = grid_module.UnidataGridAgentService.list_online_nodes()
+    assert [node["agentCode"] for node in payload["nodes"]] == ["agent-b"]
+    assert payload["nodes"][0]["label"] == "PC-B（agent-b）"
+    # 诊断字段：在线 2 台、已注册 1 台、未注册 1 台（前端据此区分「没连上」与「需升级客户端」）
+    assert payload["onlineCount"] == 2
+    assert payload["registeredCount"] == 1
+    assert payload["unregisteredCount"] == 1

@@ -150,7 +150,7 @@ async def execute_query(
 
 @unidataController.get("/grid/nodes")
 async def list_grid_nodes(request: Request):
-    """可派发的执行节点清单（含主机名），供查询页「执行节点」下拉手动选择。"""
+    """执行节点清单与诊断信息（节点/在线数/未注册数），供查询页下拉与无节点提示使用。"""
     return ResponseUtil.success(data=UnidataGridAgentService.list_online_nodes())
 
 

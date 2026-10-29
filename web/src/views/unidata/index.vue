@@ -30,12 +30,18 @@
               size="small"
               style="width: 220px"
               :loading="agentNodesLoading"
-              :placeholder="agentNodes.length ? '自动选择' : '暂无可用节点'"
+              :placeholder="agentPlaceholder"
               @change="onAgentChange"
             >
               <el-option label="自动选择（随机可用节点）" value="" />
               <el-option v-for="node in agentNodes" :key="node.agentCode" :label="node.label" :value="node.agentCode" />
             </el-select>
+            <!-- 无可用节点时把原因说清楚：没客户端在线 vs 在线但版本过旧 -->
+            <el-tooltip v-if="!agentNodes.length && !agentNodesLoading" :content="unregisteredWorkers > 0 ? '客户端已连接但未上报执行节点能力，需要升级到支持执行节点的客户端版本' : '请先在需要代执行的电脑上启动并连接 client_new 客户端'" placement="top">
+              <el-tag size="small" type="danger" effect="plain">
+                {{ unregisteredWorkers > 0 ? `需升级客户端（${unregisteredWorkers} 台在线）` : '请启动客户端' }}
+              </el-tag>
+            </el-tooltip>
           </template>
         </div>
         <div v-if="isUnidataSource" class="toolbar-item">
@@ -257,20 +263,35 @@ const isGatewaySource = computed(
 const gridOnlineWorkers = ref(0)
 const agentNodes = ref([])
 const agentNodesLoading = ref(false)
+/* 在线但未注册执行节点能力的客户端数（>0 说明客户端版本过旧，需升级） */
+const unregisteredWorkers = ref(0)
 /* 用户手动选择的执行节点编码；空串表示自动随机选择 */
 const selectedAgent = ref('')
 let gridOnlineTimer = null
 
+/* 执行节点下拉占位文案：把「没有节点」的原因直接说清楚（是否有客户端在线） */
+const agentPlaceholder = computed(() => {
+  if (agentNodesLoading.value) return '加载中…'
+  if (agentNodes.value.length) return '自动选择（随机可用节点）'
+  if (unregisteredWorkers.value > 0) {
+    return `有 ${unregisteredWorkers.value} 台客户端在线但未注册执行节点能力（请升级客户端）`
+  }
+  return '暂无在线客户端'
+})
+
 function loadAgentNodes() {
   if (!isProxySource.value) {
     agentNodes.value = []
+    unregisteredWorkers.value = 0
     gridOnlineWorkers.value = 0
     return Promise.resolve()
   }
   agentNodesLoading.value = true
   return listGridNodes()
     .then(response => {
-      agentNodes.value = response.data || []
+      const data = response.data || {}
+      agentNodes.value = data.nodes || []
+      unregisteredWorkers.value = data.unregisteredCount || 0
       gridOnlineWorkers.value = agentNodes.value.length
       // 已选节点离线时清空选择，回落到自动模式，避免后续请求反复报「节点不可用」
       if (selectedAgent.value && !agentNodes.value.some(node => node.agentCode === selectedAgent.value)) {
@@ -279,6 +300,7 @@ function loadAgentNodes() {
     })
     .catch(() => {
       agentNodes.value = []
+      unregisteredWorkers.value = 0
       gridOnlineWorkers.value = 0
     })
     .finally(() => { agentNodesLoading.value = false })

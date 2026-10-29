@@ -59,16 +59,29 @@ class UnidataGridAgentService:
         return [code for code in agents.keys() if code and code in grid_capable_agents]
 
     @classmethod
-    def list_online_nodes(cls) -> list[dict]:
-        """可派发节点清单（含主机名），供查询页「执行节点」下拉手动选择。"""
-        return [
+    def list_online_nodes(cls) -> dict:
+        """执行节点清单与诊断信息，供查询页「执行节点」下拉与无节点提示使用。
+
+        :return: {"nodes": [{agentCode, hostname, label}], "onlineCount": 在线客户端总数,
+                  "registeredCount": 其中已注册执行节点能力的数量, "unregisteredCount": 未注册数量}
+                onlineCount > registeredCount 说明有客户端在线但版本不支持执行节点（需升级）。
+        """
+        registered_codes = cls.list_online_agent_codes()
+        nodes = [
             {
                 "agentCode": code,
                 "hostname": str(grid_capable_agents.get(code) or ""),
                 "label": cls.describe_executor(code),
             }
-            for code in cls.list_online_agent_codes()
+            for code in registered_codes
         ]
+        online_codes = [code for code in agents.keys() if code]
+        return {
+            "nodes": nodes,
+            "onlineCount": len(online_codes),
+            "registeredCount": len(registered_codes),
+            "unregisteredCount": max(len(online_codes) - len(registered_codes), 0),
+        }
 
     @classmethod
     def _resolve_agent(cls, excluded: set[str], prefer_agent: str = "") -> str:
