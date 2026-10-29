@@ -23,6 +23,7 @@ from modules.unidata.service.unidata_export_service import UnidataExportService
 from modules.unidata.service.unidata_grid_agent_service import UnidataGridAgentService
 from modules.unidata.service.unidata_query_service import UnidataQueryService
 from modules.unidata.service.unidata_snippet_service import UnidataSnippetService
+from utils.log_util import logger
 from utils.response_util import ResponseUtil
 
 # 各导出格式的响应 Content-Type
@@ -150,7 +151,14 @@ async def execute_query(
 
 @unidataController.get("/grid/nodes")
 async def list_grid_nodes(request: Request):
-    """执行节点清单与诊断信息（节点/在线数/未注册数），供查询页下拉与无节点提示使用。"""
+    """执行节点清单与诊断信息（节点/在线数/未支持数），供查询页下拉与无节点提示使用。
+
+    先对「在线但未登记能力」的客户端做惰性探测：部分支持代执行的客户端构建未主动上报
+    grid_register，此处在用户打开页面时补确认，避免出现「在线却无可用节点」。
+    """
+    added = await UnidataGridAgentService.sync_capabilities()
+    if added:
+        logger.info(f"打开执行节点下拉时探测到 {added} 台客户端支持代执行，已自动登记")
     return ResponseUtil.success(data=UnidataGridAgentService.list_online_nodes())
 
 

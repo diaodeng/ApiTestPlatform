@@ -22,6 +22,7 @@ from module_qtr.service.agent_service import (
     AgentResponseWebUI,
     agents,
     grid_capable_agents,
+    register_grid_capability,
     send_message,
 )
 from modules.credential.service.credential_resolve_service import CredentialResolveService
@@ -38,6 +39,12 @@ PROBE_TIMEOUT_SECONDS = 30
 # 单次请求分页上限与翻页保护（与网关链路常量对齐）
 _PAGE_SIZE_LIMIT = 100
 _MAX_PAGES = 20
+# 能力探测超时：只发一条最轻量的 ping，正常 1 秒内回；留 3 秒容忍弱网
+CAPABILITY_PROBE_TIMEOUT_SECONDS = 3.0
+# 探测结果缓存（秒）：避免每次查询都对同一条不支持的连接重复探测
+_CAPABILITY_CACHE_SECONDS = 300
+# 客户端不支持该命令时返回的固定前缀（agent_server 的 requestType 兜底分支）
+_UNSUPPORTED_REQUEST_TYPE_PREFIX = "请求类型错误"
 # 无可派发节点时的明确指引（覆盖两类情况：无在线客户端 / 在线均为不支持执行节点的旧版本）
 NO_WORKER_MESSAGE = (
     "当前没有支持生产查询的在线执行节点：请确认 client_new 已启动，并升级到支持执行节点的版本（连接后自动注册）"
@@ -47,23 +54,79 @@ NO_WORKER_MESSAGE = (
 class UnidataGridAgentService:
     """执行节点池编排：可派发节点选择、网关请求代执行、结果校验与审计落表。"""
 
+    # 能力探测缓存：agent_code -> (过期时间单调值, 是否支持执行节点)
+    _capability_cache: dict[str, tuple[float, bool]] = {}
+
     # ---------------------------------------------------------------- 在线节点
 
     @classmethod
     def list_online_agent_codes(cls) -> list[str]:
-        """当前可派发的执行节点编码（在线 Agent ∩ 已注册执行节点能力的客户端）。
-
-        能力注册由新版 client_new 连接后上报 `grid_register` 维护：旧版本客户端没有
-        requestType=10 的处理分支，即使在线也不会被派发（否则只会收到"请求类型错误"）。
-        """
+        """当前可派发的执行节点编码（在线 Agent ∩ 已具备执行节点能力的客户端）。"""
         return [code for code in agents.keys() if code and code in grid_capable_agents]
+
+    @classmethod
+    async def sync_capabilities(cls) -> int:
+        """探测「在线但未登记能力」的客户端，支持则自动登记，返回本次新增登记数。
+
+        为什么需要探测：客户端能力登记依赖客户端主动上报 `grid_register`，但**支持代执行的
+        客户端从第一版就有 `requestType=10` 分支**，只是某些构建没带主动上报。这里用一条
+        最轻量的 ping 命令主动确认，避免「机器已升级、功能却用不了」。
+        探测是惰性的（只在存在未登记节点时发生），失败结果缓存 5 分钟。
+        """
+        pending = [code for code in agents.keys() if code and code not in grid_capable_agents]
+        if not pending:
+            return 0
+        now = time.monotonic()
+        registered = 0
+        for code in pending:
+            cached = cls._capability_cache.get(code)
+            if cached and cached[0] > now:
+                supported = cached[1]
+            else:
+                supported = await cls._probe_capability(code)
+                cls._capability_cache[code] = (now + _CAPABILITY_CACHE_SECONDS, supported)
+                logger.info(f"执行节点能力探测完成: agent={code} supported={supported}")
+            if supported:
+                register_grid_capability(code, grid_capable_agents.get(code) or "")
+                registered += 1
+        return registered
+
+    @classmethod
+    async def _probe_capability(cls, agent_code: str) -> bool:
+        """用最轻量 ping 判断客户端是否支持执行节点命令（requestType=10）。
+
+        判定口径（兼容三代客户端）：
+        - 新版：实现了 ping，返回 success=True → 支持；
+        - 中间版本（有 requestType=10 但没有 ping 分支）：返回 success=False + "未知 action" → 支持；
+        - 老版本（无 requestType=10 分支）：返回 message 以「请求类型错误」开头 → 不支持。
+        """
+        try:
+            result = await send_message(
+                agent_code,
+                {"requestType": UNIDATA_GRID_REQUEST_TYPE, "action": "ping"},
+                timeout_seconds=CAPABILITY_PROBE_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:
+            logger.warning(f"执行节点能力探测异常: agent={agent_code} error={exc}")
+            return False
+        if result.status_code != AgentResponseEnum.SUCCESS.value:
+            # 连接不可用/超时：不下结论（不写缓存由调用方控制），本轮视为不支持
+            logger.info(f"执行节点能力探测未得到响应: agent={agent_code} message={result.message}")
+            return False
+        response = result.response if isinstance(result.response, AgentResponseWebUI) else None
+        if response is None:
+            return False
+        message = str(response.message or "")
+        if message.startswith(_UNSUPPORTED_REQUEST_TYPE_PREFIX):
+            return False
+        return True
 
     @classmethod
     def list_online_nodes(cls) -> dict:
         """执行节点清单与诊断信息，供查询页「执行节点」下拉与无节点提示使用。
 
         :return: {"nodes": [{agentCode, hostname, label}], "onlineCount": 在线客户端总数,
-                  "registeredCount": 其中已注册执行节点能力的数量, "unregisteredCount": 未注册数量}
+                  "registeredCount": 其中已具备执行节点能力的数量, "unregisteredCount": 未支持数量}
                 onlineCount > registeredCount 说明有客户端在线但版本不支持执行节点（需升级）。
         """
         registered_codes = cls.list_online_agent_codes()
@@ -141,6 +204,8 @@ class UnidataGridAgentService:
             raise ValueError(
                 f"数据查询数据源 '{source.code}' 未绑定统一凭证，请在「大数据 → 数据查询配置」中维护凭证绑定"
             )
+        # 先对「在线但未登记能力」的客户端做一次惰性探测，兼容未主动上报的客户端构建
+        await cls.sync_capabilities()
         # 凭证投影：由统一凭证绑定解析鉴权头（如 Authorization: Bearer <API Key>），仅经 TLS 下发到节点内存
         auth_headers = await CredentialResolveService.resolve_http_headers(
             db, source.credential_binding_id, source.base_url

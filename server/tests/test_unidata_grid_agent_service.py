@@ -586,3 +586,73 @@ def test_unregister_keeps_other_agents_capability():
     assert payload["onlineCount"] == 2
     assert payload["registeredCount"] == 1
     assert payload["unregisteredCount"] == 1
+
+
+async def test_sync_capabilities_detects_client_without_register(monkeypatch):
+    """服务端主动探测兜底：客户端在线但没上报 grid_register，也要能被识别为执行节点。
+
+    判定口径覆盖三代客户端：新版返回 pong（success=True）；中间版本返回「未知 action」；
+    老版本返回「请求类型错误」→ 只有最后一种不被登记。
+    """
+    agent_service_module.agents.clear()
+    agent_service_module.grid_capable_agents.clear()
+    agent_service_module.agents.update({"new-agent": object(), "mid-agent": object(), "old-agent": object()})
+    grid_module.UnidataGridAgentService._capability_cache.clear()
+    calls = []
+
+    def _resp(success: bool, message: str) -> object:
+        return agent_service_module.handle_response(
+            (AgentResponseEnum.SUCCESS.value, AgentResponseWebUI(success=success, message=message), "ok")
+        )
+
+    async def fake_send(agent_code, message, request_id=None, timeout_seconds=None):
+        calls.append((agent_code, message.get("action")))
+        if agent_code == "new-agent":
+            return _resp(True, "pong")
+        if agent_code == "mid-agent":
+            return _resp(False, "未知 action: ping")
+        return _resp(True, "请求类型错误:None")
+
+    monkeypatch.setattr(grid_module, "send_message", fake_send)
+    added = await grid_module.UnidataGridAgentService.sync_capabilities()
+    assert added == 2
+    assert set(agent_service_module.grid_capable_agents) == {"new-agent", "mid-agent"}
+    assert all(action == "ping" for _, action in calls)
+    # 已登记的不再重复探测；不支持的结果命中缓存也不重复探测
+    calls.clear()
+    assert await grid_module.UnidataGridAgentService.sync_capabilities() == 0
+    assert calls == []
+    agent_service_module.grid_capable_agents.clear()
+    agent_service_module.agents.clear()
+    grid_module.UnidataGridAgentService._capability_cache.clear()
+
+
+async def test_request_gateway_auto_registers_undiscovered_client(monkeypatch):
+    """查询前先做惰性探测：未上报的客户端在首次查询时被自动登记并正常接单。"""
+    db = _FakeDb()
+    agent_service_module.agents.clear()
+    agent_service_module.grid_capable_agents.clear()
+    agent_service_module.agents["mid-agent"] = object()
+    grid_module.UnidataGridAgentService._capability_cache.clear()
+    _stub_credential(monkeypatch)
+    seen = []
+
+    async def fake_send(agent_code, message, request_id=None, timeout_seconds=None):
+        action = message.get("action")
+        seen.append(action)
+        if action == "ping":
+            return agent_service_module.handle_response(
+                (AgentResponseEnum.SUCCESS.value, AgentResponseWebUI(success=False, message="未知 action: ping"), "ok")
+            )
+        return _ok_response({"success": True, "message": "", "data": {}})
+
+    monkeypatch.setattr(grid_module, "send_message", fake_send)
+    payload, meta = await grid_module.UnidataGridAgentService.request_gateway(
+        db, _grid_source(), "zhangsan", job_kind="databases", method="GET", path="/api/v1/assets/databases"
+    )
+    assert payload["success"] is True
+    assert meta["agent_code"] == "mid-agent"
+    assert seen == ["ping", "gateway_request"]
+    agent_service_module.grid_capable_agents.clear()
+    agent_service_module.agents.clear()
+    grid_module.UnidataGridAgentService._capability_cache.clear()

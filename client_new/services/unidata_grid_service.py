@@ -34,6 +34,9 @@ class UnidataGridService:
         :return: {success, message, data: {status_code, body, elapsed_ms}}
         """
         action = (message_data or {}).get("action", "")
+        if action == "ping":
+            # 服务端能力探测：只回一个最轻量的存活应答，不访问任何网关
+            return {"success": True, "message": "pong"}
         if action != "gateway_request":
             logger.warning(f"执行节点收到未知 action: {action}")
             return {"success": False, "message": f"未知 action: {action}"}

@@ -3579,3 +3579,12 @@ updated: 2026-10-29
 - 实现：`GET /unidata/grid/nodes` 返回体由数组改为 `{nodes, onlineCount, registeredCount, unregisteredCount}`；查询页执行节点下拉占位与旁边标签直接给出结论——「暂无在线客户端」/「有 N 台客户端在线但未注册执行节点能力（请升级客户端）」，前者提示启动客户端、后者提示升级。
 - 验证：更新诊断字段断言用例；agent+unidata 域 163 passed；ruff 通过；`npm run build:prod` 通过。
 - 文档：`updates/2026-10-29-unidata-grid-worker.md`、`unidata_query.md` FAQ。
+
+## [2026-10-29] FIX | 执行节点改为服务端主动探测能力，兼容未主动上报的客户端构建
+
+- 现场：日志 `在线客户端均未注册执行节点能力（需升级 client_new）: ['e454e8b37ff9']` —— 机器确实升级了客户端，但该构建只有 `requestType=10` 代执行分支、没有 `grid_register` 主动上报（我第一版 grid 提交打的包），于是"在线却无可用节点"。
+- 修复：`UnidataGridAgentService.sync_capabilities()` 对「在线但未登记」的客户端发一条最轻量 `ping`（requestType=10）主动确认能力，成功则自动登记；三代客户端判定口径——新版回 pong / 中间版本回「未知 action」= 支持，老版本回「请求类型错误」= 不支持；不支持结果缓存 5 分钟避免重复探测。调用点：`/unidata/grid/nodes`（打开查询页）与每次 `request_gateway`（惰性兜底）。
+- 客户端：`unidata_grid_service` 增加 `action=ping` 分支（只回 pong，不访问网关），供新版构建直接应答。
+- 验证：新增 3 用例（三代客户端探测判定 + 缓存不重复探测 / 查询前自动登记 / ping 不发网关请求）；agent+unidata 域 165 passed、client 6 passed；ruff 通过；导入冒烟通过。
+- 意义：**不需要再发客户端版本**即可让已升级的机器立即可用；客户端后续发版还能补上主机名展示。
+- 文档：`updates/2026-10-29-unidata-grid-worker.md`、`wiki/features/unidata-grid-worker.md` §11.13、`unidata_query.md` FAQ。

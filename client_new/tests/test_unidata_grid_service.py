@@ -151,3 +151,14 @@ def test_non_json_body_falls_back_to_text(monkeypatch):
     assert result["success"] is True
     assert result["data"]["status_code"] == 500
     assert "<html>oops</html>" in result["data"]["body"]
+
+
+def test_ping_action_returns_pong_without_gateway(monkeypatch):
+    """ping 是服务端能力探测用的最轻量命令：不构造任何网关请求。"""
+
+    def _unexpected(**kwargs):
+        raise AssertionError("ping 不应发起网关请求")
+
+    monkeypatch.setattr(httpx, "AsyncClient", _unexpected)
+    result = asyncio.run(UnidataGridService.handle_request({"action": "ping"}))
+    assert result == {"success": True, "message": "pong"}
