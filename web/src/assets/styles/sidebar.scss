@@ -66,6 +66,15 @@
       margin-right: 16px;
     }
 
+    // EP 图标与雪碧图几何归一：EP 菜单默认给 .el-icon 设 18px 字号 + 24px 槽宽，
+    // 雪碧图是 1em(14px)，混用时图标大小不一、文字起点错位；统一收敛为 14px 方形
+    .svg-icon.el-icon {
+      width: 14px;
+      min-width: 14px;
+      height: 14px;
+      font-size: 14px;
+    }
+
     .el-menu {
       border: none;
       height: 100%;
@@ -158,7 +167,9 @@
             visibility: hidden;
             display: inline-block;
           }
-          &>i {
+          // 只隐藏 EP 展开箭头（el-icon 内含 svg，不能用裸 i 选择器，
+          // 否则会连带隐藏菜单图标 SvgIcon 的 el-icon 分支渲染出的 <i class="el-icon">）
+          &>i.el-sub-menu__icon-arrow {
             height: 0;
             width: 0;
             overflow: hidden;
