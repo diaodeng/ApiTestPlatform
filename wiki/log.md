@@ -3563,3 +3563,12 @@ updated: 2026-10-29
 - 前端：数据源表单新增「走代理」开关（网关家族展示、unidata_grid 固定开启）、列表新增「走代理」列；查询页对开代理数据源展示「执行节点」下拉（自动选择/具体节点，切换后重建库树并强制重探引擎），api 层 5 个方法透传 agentCode。
 - 验证：新增 6 用例（双条件判定/开关校验/指定节点透传/指定节点探测不入缓存/在线未注册不派发等）；unidata 域 97 passed；全量 1097 passed（存量 test_post_async 6 errors + 飞书 1 failed 与本次无关，已基线确认）；ruff 通过；`npm run build:prod` 通过；路由冒烟确认 `/unidata/grid/nodes` 注册。
 - 文档：`unidata_datasource.md`（走代理参数+两类类型关系）、`unidata_query.md`（执行节点下拉与手动选择 FAQ）、`updates/2026-10-29-unidata-grid-worker.md`、`wiki/features/unidata-grid-worker.md` §11.11。
+
+## [2026-10-29] FIX | 客户端断开时报 AttributeError: 'dict' object has no attribute 'discard'
+
+- 现象：线上日志 `agent_controller.py:1035 grid_capable_agents.discard(agent_code)` 抛 AttributeError，Android/ASGI 报 `Exception in ASGI application`；同时用户反馈"客户端在线但网站没有可用执行节点"。
+- 根因：改「结果显示执行节点」时把 `grid_capable_agents` 从 set 升级为 dict（code→主机名），注册侧改成下标赋值，但**断开清理侧漏改为 pop**，仍在调 set 的 `discard`。更严重的是该行位于 WebSocket 端点 `finally` 的 `owns_connection` 分支**最前面**，抛错后其后的 `manager.disconnect(...)` 与在线状态回写全部被跳过 → `agents` 残留死连接、DB 状态停在在线，节点清单不可信。
+- 修复：`agent_service` 新增 `register_grid_capability(agent_code, hostname)` / `unregister_grid_capability(agent_code)` 两个公开服务函数（后者用 `pop(..., None)` 且 try/except 兜底、幂等、绝不抛异常），controller 改为调用服务函数，清理链不再是裸字典操作。
+- 验证：新增 2 用例（注册/移除幂等、空编码不产脏数据；单节点断开不影响其他节点可见性），agent+unidata 域 163 passed；ruff 通过；整应用导入冒烟通过。
+- 教训：共享可变注册表的结构变更（set→dict）必须同时改**所有**读写点；`finally` 清理链上的每条语句都必须异常安全，否则一条失败会连带跳过后续清理，产生"在线状态与真实连接不一致"的次生故障。
+- 文档：`updates/2026-10-29-unidata-grid-worker.md`、`wiki/features/unidata-grid-worker.md` §11.12。

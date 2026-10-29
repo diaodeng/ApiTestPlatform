@@ -113,3 +113,4 @@ Web 用户（浏览器，大数据查询页选「生产（执行节点）」数�
     - 节点选择：`_resolve_agent(excluded, prefer_agent)` —— 指定节点必须在「在线 ∩ 已注册」内否则报错（**不做静默改派**，与自动模式的掉线转派刻意区分）；手动指定时只尝试一次、不转派；引擎探测在指定节点时**不读也不写缓存**（各节点网关可达性不同，缓存会掩盖真实结果）。
     - 接口：5 个查询相关接口新增可选 `agentCode`（GET 用查询参数、POST query 用 `?agentCode=`），新增 `GET /unidata/grid/nodes` 返回 `[{agentCode, hostname, label}]`。
     - 前端：数据源表单「走代理」开关 + 列表「走代理」列；查询页对开代理的数据源展示「执行节点」下拉（自动选择/具体节点），切换节点重建库树并强制重探引擎；结果区仍展示实际执行的节点。
+12. **踩坑修复：断开清理用错集合方法（线上报错）**：`grid_capable_agents` 从 set 升级 dict（code→主机名）后，注册侧改为下标赋值，但端点 `finally` 里的清理仍是 `grid_capable_agents.discard(...)` → `AttributeError`。因该行位于 `owns_connection` 分支最前面，抛错使后续 `manager.disconnect` 与 Agent 离线状态回写全部跳过，`agents` 残留死连接、节点在线状态失真（用户表现为「客户端在线但网站没有可用执行节点」）。修复：抽出 `register_grid_capability` / `unregister_grid_capability`（pop + try/except，幂等、异常安全），controller 不再直接操作注册字典。**规则沉淀：共享可变注册表结构变更必须同步改所有读写点；`finally` 清理链每条语句必须异常安全。**

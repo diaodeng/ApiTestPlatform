@@ -34,6 +34,33 @@ CLIENT_LOG_REQUEST_TYPE = 9
 UNIDATA_GRID_REQUEST_TYPE = 10
 
 
+def register_grid_capability(agent_code: str, hostname: str = "") -> None:
+    """登记 Agent 的生产查询执行节点能力（收到 grid_register 时调用）。
+
+    :param agent_code: Agent 编码
+    :param hostname: 客户端上报的主机名（用于查询结果展示「本次由哪台节点执行」）
+    """
+    if not agent_code:
+        return
+    grid_capable_agents[agent_code] = str(hostname or "")
+
+
+def unregister_grid_capability(agent_code: str) -> None:
+    """移除 Agent 的执行节点能力登记（连接退出时调用）。
+
+    必须幂等且不抛异常：本函数在 WebSocket 端点的 finally 清理链上游执行，
+    一旦抛出会中断后续的 manager.disconnect 与在线状态回写，导致 agents 残留死连接、
+    DB 状态停在在线（线上曾因 set 的 discard 被误用于 dict 而报 AttributeError）。
+    """
+    if not agent_code:
+        return
+    try:
+        grid_capable_agents.pop(agent_code, None)
+    except Exception as exc:
+        # 兜底：理论上 pop 不会失败，这里只做防御，绝不能影响断连清理
+        logger.warning(f"移除执行节点能力登记失败（不阻断断连清理）: agent={agent_code} error={exc}")
+
+
 def _sanitize_log_value(value, *, key: str | None = None):
     normalized_key = str(key or "").lower()
     if normalized_key in {"imagebase64", "image_base64"}:

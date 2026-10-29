@@ -35,3 +35,4 @@
   - 数据源表新增 `use_agent_proxy` 列（启动幂等补列，存量 `unidata_grid` 类型按「类型或开关」双条件判定，无需数据迁移）；数据源表单新增「走代理」开关（仅网关家族展示，`unidata_grid` 固定开启不可改），列表新增「走代理」列。
   - 查询页对开代理的数据源展示「执行节点」下拉：可选「自动选择（随机可用节点）」或指定某台在线客户端（主机名+编码）；选择会透传到库表树、引擎探测、SQL 执行的每一步（查询参数 `agentCode`），**指定节点离线时明确报错、不改派到其他电脑**；切换节点会强制重新探测引擎（不同节点网关可达性可能不同，单节点结果不入缓存）。
   - 新增接口 `GET /unidata/grid/nodes`（可派发节点清单）；查询/库表/引擎等 5 个接口新增可选 `agentCode` 参数。
+- **修复：客户端断开报 AttributeError（`'dict' object has no attribute 'discard'`）**：`grid_capable_agents` 由 set 升级为 dict 时，断开清理仍在调 set 的 `discard`；该行位于 WebSocket 端点 finally 清理链最前面，抛错后 `manager.disconnect` 与在线状态回写被跳过，导致 `agents` 残留死连接、节点在线状态不准（表现为「客户端在线但网站没有可用执行节点」）。修复为幂等且异常安全的 `register_grid_capability` / `unregister_grid_capability` 服务函数，清理链不再直接操作字典。

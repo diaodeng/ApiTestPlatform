@@ -29,7 +29,9 @@ from module_qtr.service.agent_service import (
     agents,
     grid_capable_agents,
     handle_response,
+    register_grid_capability,
     response_futures,
+    unregister_grid_capability,
 )
 from module_qtr.service.agent_service import (
     send_message as agent_service_send_message,
@@ -862,10 +864,10 @@ async def websocket_endpoint(agent_code: str, websocket: WebSocket, db: AsyncSes
                 # 生产查询执行节点能力注册：新版 client_new 连接后上报（支持 requestType=10）。
                 # 只在「在线 ∩ 已注册」集合内派发，旧版本客户端不上报、永不被选中；断开时移除。
                 # 主机名随注册上报，供查询结果展示「本次由哪台节点执行」。
-                grid_capable_agents[agent_code] = str(message_data.get("hostname") or "")
+                register_grid_capability(agent_code, message_data.get("hostname") or "")
                 logger.info(
                     f"Agent 已注册生产查询执行节点能力: agent={agent_code} "
-                    f"version={message_data.get('version', '')} hostname={grid_capable_agents[agent_code] or '-'}"
+                    f"version={message_data.get('version', '')} hostname={grid_capable_agents.get(agent_code) or '-'}"
                 )
             elif await _enqueue_agent_event(agent_code, message_data):
                 # 事件只入队：由该 Agent 的消费协程按序处理，端点循环立即回到
@@ -1031,8 +1033,9 @@ async def websocket_endpoint(agent_code: str, websocket: WebSocket, db: AsyncSes
         except Exception:
             pass
         if owns_connection:
-            # 连接退出且仍是当前会话：移除执行节点能力注册（新连接接管时 owns_connection=False，不误删新会话的注册）
-            grid_capable_agents.discard(agent_code)
+            # 连接退出且仍是当前会话：移除执行节点能力登记（新连接接管时 owns_connection=False，不误删新会话的登记）。
+            # 该函数幂等且异常安全，避免中断后续断连清理（否则 agents 残留死连接、在线状态不回写）
+            unregister_grid_capability(agent_code)
             await manager.disconnect(
                 agent_code,
                 close_code=1000,

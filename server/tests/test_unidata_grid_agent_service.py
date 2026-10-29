@@ -546,3 +546,39 @@ def test_validate_typed_fields_grid_rejects_blank_gateway_fields_for_proxy_sourc
                 useAgentProxy=True,
             )
         )
+
+
+def test_register_and_unregister_grid_capability_is_idempotent():
+    """能力登记的注册/移除必须幂等：移除走 pop（grid_capable_agents 是 dict 存主机名）。
+
+    回归：该清理曾用 set 的 discard，dict 上抛 AttributeError，进而中断 WebSocket 端点
+    finally 中的 manager.disconnect 与在线状态回写（线上报错）。
+    """
+    agent_service_module.grid_capable_agents.clear()
+    agent_service_module.register_grid_capability("agent-a", "PC-A")
+    agent_service_module.register_grid_capability("agent-b", "")
+    assert agent_service_module.grid_capable_agents == {"agent-a": "PC-A", "agent-b": ""}
+    # 重复注册（客户端重连重发 grid_register）不重复、不报错
+    agent_service_module.register_grid_capability("agent-a", "PC-A")
+    assert len(agent_service_module.grid_capable_agents) == 2
+    # 移除幂等且不抛异常（同一 Agent 多次断开/未注册时移除）
+    agent_service_module.unregister_grid_capability("agent-a")
+    agent_service_module.unregister_grid_capability("agent-a")
+    agent_service_module.unregister_grid_capability("not-exist")
+    assert agent_service_module.grid_capable_agents == {"agent-b": ""}
+    # 空编码不产生脏数据
+    agent_service_module.register_grid_capability("", "PC-X")
+    assert "" not in agent_service_module.grid_capable_agents
+
+
+def test_unregister_keeps_other_agents_capability():
+    """一台客户端断开不影响其他节点的能力登记与派发可见性。"""
+    agent_service_module.agents.clear()
+    agent_service_module.agents.update({"agent-a": object(), "agent-b": object()})
+    agent_service_module.grid_capable_agents.clear()
+    agent_service_module.register_grid_capability("agent-a", "PC-A")
+    agent_service_module.register_grid_capability("agent-b", "PC-B")
+    agent_service_module.unregister_grid_capability("agent-a")
+    nodes = grid_module.UnidataGridAgentService.list_online_nodes()
+    assert [node["agentCode"] for node in nodes] == ["agent-b"]
+    assert nodes[0]["label"] == "PC-B（agent-b）"
