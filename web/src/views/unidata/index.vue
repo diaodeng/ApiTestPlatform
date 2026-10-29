@@ -730,7 +730,10 @@ loadSources()
 </script>
 
 <style scoped>
-.unidata-page { display: flex; flex-direction: column; gap: 12px; height: calc(100vh - 120px); }
+/* 页面高度交给 flex 拉伸：app-main 是 grid 1fr + display:flex，.app-container 自带 flex:1 会自动撑满剩余高度，
+   不再用 calc(100vh - 120px) 猜顶栏高度，避免差几像素就把整页挤出外层滚动条；
+   横向溢出用 overflow-x: clip 直接裁掉（不产生滚动容器），保证页面上只剩表格自己那一条横向滚动条 */
+.unidata-page { display: flex; flex-direction: column; gap: 12px; min-height: 0; min-width: 0; overflow-x: clip; }
 .toolbar-card :deep(.el-card__body) { padding: 12px 16px; }
 .source-alert { margin-bottom: 10px; }
 .toolbar { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
@@ -774,7 +777,7 @@ loadSources()
 
 /* 视觉统一：操作按钮间距交给 flex gap，去掉 el-button 默认级联 margin */
 .sql-actions .el-button + .el-button { margin-left: 0; }
-.main-layout { display: flex; gap: 12px; flex: 1; min-height: 0; }
+.main-layout { display: flex; gap: 12px; flex: 1; min-height: 0; min-width: 0; }
 .browser-card { width: 320px; flex-shrink: 0; display: flex; flex-direction: column; }
 .browser-card :deep(.el-card__body) { flex: 1; overflow: auto; display: flex; flex-direction: column; }
 .browser-header { display: flex; align-items: center; justify-content: space-between; }
@@ -793,7 +796,8 @@ loadSources()
 .node-more-line { color: var(--el-color-primary); cursor: pointer; }
 .node-more { font-size: 13px; }
 .sql-card { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-.sql-card :deep(.el-card__body) { flex: 1; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+/* min-width/min-height: 0 + overflow:hidden：编辑器与结果区任何一处变宽都只在自己的框里滚动，不会撑宽页面 */
+.sql-card :deep(.el-card__body) { flex: 1; display: flex; flex-direction: column; gap: 10px; overflow: hidden; min-width: 0; min-height: 0; }
 .sql-actions { display: flex; gap: 8px; }
 /* 查询错误面板：结论+建议置顶，原始堆栈折叠可滚动（不再整面糊屏） */
 .query-error-panel {
@@ -821,6 +825,7 @@ loadSources()
   border-radius: 4px;
   padding: 8px;
 }
-.result-container { flex: 1; min-height: 0; }
+/* 结果区只在这里裁剪：表格自身的横向滚动条保留，多余的溢出不再传导到页面 */
+.result-container { flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 .empty-tip { color: var(--el-text-color-placeholder); font-size: 13px; text-align: center; padding: 16px 0; }
 </style>
