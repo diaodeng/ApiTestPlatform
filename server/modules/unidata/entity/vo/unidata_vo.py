@@ -45,6 +45,14 @@ class UnidataEngineStatusModel(UnidataBaseModel):
     message: str = Field(default="", max_length=500, description="不可用时的原因（来自 Unidata 报错）")
 
 
+class UnidataGridNodeModel(UnidataBaseModel):
+    """可派发的执行节点条目（查询页手动选择执行节点用）。"""
+
+    agent_code: str = Field(description="节点编码（客户端连接标识）")
+    hostname: str = Field(default="", description="节点主机名（客户端注册时上报）")
+    label: str = Field(default="", description="展示文案：主机名（编码）")
+
+
 class UnidataDatabaseModel(UnidataBaseModel):
     """权限驱动的数据库条目。"""
 
@@ -110,6 +118,11 @@ class UnidataQueryRequestModel(UnidataBaseModel):
     max_rows: int = Field(default=200, ge=1, le=10000, description="最大返回行数")
     timeout_seconds: int = Field(default=180, ge=1, le=600, description="查询超时秒数")
     engine: Literal["kyuubi", "starrocks"] | None = Field(default=None, description="查询引擎，缺省用数据源默认引擎")
+    agent_code: str = Field(
+        default="",
+        max_length=64,
+        description="手动指定的执行节点编码（仅开启代理的数据源有效；留空表示自动随机选择）",
+    )
 
     @model_validator(mode="after")
     def validate_sql_not_blank(self):

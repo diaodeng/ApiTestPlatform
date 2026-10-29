@@ -20,6 +20,7 @@ from modules.unidata.entity.vo.unidata_vo import (
 from modules.unidata.service.unidata_batch_export_service import UnidataBatchExportService
 from modules.unidata.service.unidata_engine_service import UnidataEngineService
 from modules.unidata.service.unidata_export_service import UnidataExportService
+from modules.unidata.service.unidata_grid_agent_service import UnidataGridAgentService
 from modules.unidata.service.unidata_query_service import UnidataQueryService
 from modules.unidata.service.unidata_snippet_service import UnidataSnippetService
 from utils.response_util import ResponseUtil
@@ -47,13 +48,17 @@ async def list_sources(request: Request, query_db: AsyncSession = Depends(async_
 async def list_databases(
     request: Request,
     source_code: str,
+    agent_code: str = "",
     query_db: AsyncSession = Depends(async_get_db),
     current_user=Depends(LoginService.get_current_user),
 ):
-    """获取当前账号有权限的数据库清单（权限驱动，附分层信息）。"""
+    """获取当前账号有权限的数据库清单（权限驱动，附分层信息）。
+
+    agent_code：手动指定的执行节点编码（仅开启代理的数据源生效，留空自动选择）。
+    """
     owner = current_user.user.user_name if current_user.user else ""
     try:
-        data = await UnidataQueryService.list_databases(query_db, source_code, owner)
+        data = await UnidataQueryService.list_databases(query_db, source_code, owner, agent_code)
     except ValueError as exc:
         return ResponseUtil.failure(msg=str(exc))
     return ResponseUtil.success(data=[item.model_dump(by_alias=True) for item in data])
@@ -64,13 +69,14 @@ async def list_engines(
     request: Request,
     source_code: str,
     refresh: bool = False,
+    agent_code: str = "",
     query_db: AsyncSession = Depends(async_get_db),
     current_user=Depends(LoginService.get_current_user),
 ):
     """动态探测数据源可用的查询引擎（带缓存，refresh=true 强制重新探测）。"""
     owner = current_user.user.user_name if current_user.user else ""
     try:
-        data = await UnidataEngineService.list_engine_statuses(query_db, source_code, refresh, owner)
+        data = await UnidataEngineService.list_engine_statuses(query_db, source_code, refresh, owner, agent_code)
     except ValueError as exc:
         return ResponseUtil.failure(msg=str(exc))
     return ResponseUtil.success(data=[item.model_dump(by_alias=True) for item in data])
@@ -81,6 +87,7 @@ async def list_tables(
     request: Request,
     source_code: str,
     query: UnidataTableQueryModel = Depends(UnidataTableQueryModel.as_query),
+    agent_code: str = "",
     query_db: AsyncSession = Depends(async_get_db),
     current_user=Depends(LoginService.get_current_user),
 ):
@@ -95,6 +102,7 @@ async def list_tables(
             query.page_no,
             query.page_size,
             owner,
+            agent_code,
         )
     except ValueError as exc:
         return ResponseUtil.failure(msg=str(exc))
@@ -107,13 +115,16 @@ async def list_table_columns(
     request: Request,
     source_code: str,
     query: UnidataColumnQueryModel = Depends(UnidataColumnQueryModel.as_query),
+    agent_code: str = "",
     query_db: AsyncSession = Depends(async_get_db),
     current_user=Depends(LoginService.get_current_user),
 ):
     """获取表的字段清单（字段名/类型/备注），供左侧树展开表节点使用。"""
     owner = current_user.user.user_name if current_user.user else ""
     try:
-        data = await UnidataQueryService.list_columns(query_db, source_code, query.table_full_name, owner)
+        data = await UnidataQueryService.list_columns(
+            query_db, source_code, query.table_full_name, owner, agent_code
+        )
     except ValueError as exc:
         return ResponseUtil.failure(msg=str(exc))
     return ResponseUtil.success(data=[item.model_dump(by_alias=True) for item in data])
@@ -124,23 +135,28 @@ async def execute_query(
     request: Request,
     source_code: str,
     model: UnidataQueryRequestModel,
+    agent_code: str = "",
     query_db: AsyncSession = Depends(async_get_db),
     current_user=Depends(LoginService.get_current_user),
 ):
     """执行只读 SQL 查询，返回列结构与数据行。"""
     owner = current_user.user.user_name if current_user.user else ""
     try:
-        result = await UnidataQueryService.execute_query(query_db, source_code, model, owner)
+        result = await UnidataQueryService.execute_query(query_db, source_code, model, owner, agent_code)
     except ValueError as exc:
         return ResponseUtil.failure(msg=str(exc))
     return ResponseUtil.success(data=result.model_dump(by_alias=True))
 
 
+@unidataController.get("/grid/nodes")
+async def list_grid_nodes(request: Request):
+    """可派发的执行节点清单（含主机名），供查询页「执行节点」下拉手动选择。"""
+    return ResponseUtil.success(data=UnidataGridAgentService.list_online_nodes())
+
+
 @unidataController.get("/grid/online-count")
 async def get_grid_online_count(request: Request):
     """查询当前在线的生产查询执行节点数（client_new Agent WebSocket 注册表）。"""
-    from modules.unidata.service.unidata_grid_agent_service import UnidataGridAgentService
-
     return ResponseUtil.success(data={"online": len(UnidataGridAgentService.list_online_agent_codes())})
 
 

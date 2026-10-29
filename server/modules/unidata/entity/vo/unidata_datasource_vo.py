@@ -35,6 +35,10 @@ class UnidataDatasourceSaveModel(UnidataDatasourceBaseModel):
     workbench_code: str = Field(default="", max_length=64, description="工作台编码（unidata 类型必填）")
     credential_binding_id: str = Field(default="", max_length=32, description="统一凭证绑定 ID（unidata 类型必填）")
     default_engine: Literal["kyuubi", "starrocks"] | None = Field(default=None, description="默认引擎（仅 unidata）")
+    use_agent_proxy: bool = Field(
+        default=False,
+        description="是否走执行节点代理：开启后网关请求由在线 client_new 客户端代执行（网关家族类型有效）",
+    )
     # ---- DB 直连字段 ----
     host: str = Field(default="", max_length=128, description="数据库主机（直连类型必填）")
     port: int | None = Field(default=None, ge=1, le=65535, description="数据库端口（直连类型必填）")
@@ -69,6 +73,7 @@ class UnidataDatasourceModel(UnidataDatasourceBaseModel):
     workbench_code: str = ""
     credential_binding_id: str = ""
     default_engine: str = ""
+    use_agent_proxy: bool = False
     host: str = ""
     port: int | None = None
     db_name: str = ""
@@ -83,12 +88,13 @@ class UnidataDatasourceModel(UnidataDatasourceBaseModel):
 
 
 class UnidataDatasourceOptionModel(UnidataDatasourceBaseModel):
-    """查询页数据源下拉项（含类型，前端据此收敛 Unidata 专属 UI）。"""
+    """查询页数据源下拉项（含类型与代理开关，前端据此收敛 Unidata 专属 UI 与执行节点选择器）。"""
 
     code: str
     name: str
     source_type: str
     default_engine: str = ""
+    use_agent_proxy: bool = False
 
 
 class UnidataDatasourcePageModel(UnidataDatasourceBaseModel):

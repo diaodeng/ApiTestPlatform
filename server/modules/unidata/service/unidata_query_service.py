@@ -24,10 +24,10 @@ from modules.unidata.service.unidata_db_adapter import UnidataDbAdapter
 from modules.unidata.service.unidata_gateway_service import UnidataGatewayService
 from modules.unidata.service.unidata_grid_agent_service import UnidataGridAgentService
 from modules.unidata.util.unidata_dialect_util import (
-    DATASOURCE_TYPE_UNIDATA_GRID,
     allow_show_create_of,
     is_gateway_request_type,
     sqlglot_dialect_of,
+    uses_agent_proxy,
 )
 from modules.unidata.util.unidata_format_util import resolve_db_layer, strip_highlight
 from modules.unidata.util.unidata_sql_guard import ensure_parseable_sql, ensure_single_readonly_statement
@@ -44,7 +44,7 @@ class UnidataQueryService:
 
     @classmethod
     async def list_databases(
-        cls, db: AsyncSession, source_code: str, requester: str = ""
+        cls, db: AsyncSession, source_code: str, requester: str = "", agent_code: str = ""
     ) -> list[UnidataDatabaseModel]:
         """库清单：网关/执行节点走权限驱动库清单；直连类型枚举 information_schema / all_tables。"""
         ds = await UnidataDatasourceService.get_enabled_datasource(db, source_code)
@@ -53,7 +53,7 @@ class UnidataQueryService:
             databases = await run_in_threadpool(UnidataDbAdapter.list_databases_sync, ds)
             logger.info(f"已获取直连数据源库清单: source={source_code} databases={len(databases)}")
             return databases
-        permission_rows = await cls._fetch_permission_rows(db, ds, requester)
+        permission_rows = await cls._fetch_permission_rows(db, ds, requester, agent_code)
         databases: dict[str, UnidataDatabaseModel] = {}
         for row in permission_rows:
             name = strip_highlight(row.get("dbName") or row.get("databaseName"))
@@ -82,6 +82,7 @@ class UnidataQueryService:
         page_no: int,
         page_size: int,
         requester: str = "",
+        agent_code: str = "",
     ):
         """枚举指定库下的表：网关/执行节点为内存过滤分页；直连类型为 SQL 端 LIKE 过滤 + LIMIT 分页。"""
         ds = await UnidataDatasourceService.get_enabled_datasource(db, source_code)
@@ -93,7 +94,7 @@ class UnidataQueryService:
         normalized_db_name = strip_highlight(db_name)
         if not normalized_db_name:
             raise ValueError("库名不能为空")
-        raw_rows = await cls._fetch_table_rows(db, ds, requester, normalized_db_name)
+        raw_rows = await cls._fetch_table_rows(db, ds, requester, normalized_db_name, agent_code)
         filtered_keyword = strip_highlight(keyword).lower()
         tables: list[UnidataTableModel] = []
         for row in raw_rows:
@@ -121,7 +122,7 @@ class UnidataQueryService:
 
     @classmethod
     async def list_columns(
-        cls, db: AsyncSession, source_code: str, table_full_name: str, requester: str = ""
+        cls, db: AsyncSession, source_code: str, table_full_name: str, requester: str = "", agent_code: str = ""
     ) -> list[UnidataColumnModel]:
         """表字段清单：网关/执行节点走表详情；直连类型走 information_schema / all_tab_columns。"""
         # 表全名格式校验对两类数据源统一（直连分支 adapter 内另有缺库兜底）
@@ -133,7 +134,7 @@ class UnidataQueryService:
             columns = await run_in_threadpool(UnidataDbAdapter.list_columns_sync, ds, normalized_table)
             logger.info(f"已获取直连数据源表字段: source={source_code} table={table_full_name} columns={len(columns)}")
             return columns
-        detail = await cls._fetch_table_detail(db, ds, requester, normalized_table)
+        detail = await cls._fetch_table_detail(db, ds, requester, normalized_table, agent_code)
         fields = detail.get("fields") if isinstance(detail, dict) else None
         columns = [
             UnidataColumnModel(
@@ -149,7 +150,12 @@ class UnidataQueryService:
 
     @classmethod
     async def execute_query(
-        cls, db: AsyncSession, source_code: str, model: UnidataQueryRequestModel, requester: str = ""
+        cls,
+        db: AsyncSession,
+        source_code: str,
+        model: UnidataQueryRequestModel,
+        requester: str = "",
+        agent_code: str = "",
     ) -> UnidataQueryResultModel:
         """执行只读 SQL 并归一结果：按数据源类型分流到网关 / 执行节点 / DBAPI 直连。
 
@@ -161,10 +167,18 @@ class UnidataQueryService:
         if is_gateway_request_type(ds.source_type):
             ensure_single_readonly_statement(model.sql)
             ensure_parseable_sql(model.sql)
-            if ds.source_type == DATASOURCE_TYPE_UNIDATA_GRID:
-                # 执行节点类型：网关请求经在线 client_new 代执行（服务端不直连生产网关）
+            if uses_agent_proxy(ds):
+                # 走执行节点代理：网关请求经在线 client_new 代执行（服务端不直连该网关）
                 data, dispatch_meta = await UnidataGridAgentService.execute_query(
-                    db, ds, requester, model.sql, model.max_rows, model.timeout_seconds, model.engine or None
+                    db,
+                    ds,
+                    requester,
+                    model.sql,
+                    model.max_rows,
+                    model.timeout_seconds,
+                    model.engine or None,
+                    # 手动选择的执行节点优先于请求体里的 agentCode（控制层用查询参数统一传递）
+                    agent_code or model.agent_code or "",
                 )
                 executor_agent = UnidataGridAgentService.describe_executor(dispatch_meta.get("agent_code") or "")
             else:
@@ -203,10 +217,10 @@ class UnidataQueryService:
     # ------------------------------------------------- 网关类数据源取数（unidata 直连 / unidata_grid 代执行）
 
     @classmethod
-    async def _fetch_permission_rows(cls, db: AsyncSession, ds, requester: str) -> list[dict]:
-        """权限清单原始行：unidata 走服务端网关客户端，unidata_grid 经执行节点代执行。"""
-        if ds.source_type == DATASOURCE_TYPE_UNIDATA_GRID:
-            return await UnidataGridAgentService.list_database_permissions(db, ds, requester)
+    async def _fetch_permission_rows(cls, db: AsyncSession, ds, requester: str, agent_code: str = "") -> list[dict]:
+        """权限清单原始行：不开代理走服务端网关客户端，开代理经执行节点代执行。"""
+        if uses_agent_proxy(ds):
+            return await UnidataGridAgentService.list_database_permissions(db, ds, requester, agent_code)
         client, source = await UnidataGatewayService.build_client_for_source(db, ds)
         try:
             return await UnidataGatewayService.list_database_permissions(client, source.workbench_code)
@@ -214,10 +228,14 @@ class UnidataQueryService:
             await client.aclose()
 
     @classmethod
-    async def _fetch_table_rows(cls, db: AsyncSession, ds, requester: str, db_name: str) -> list[dict]:
+    async def _fetch_table_rows(
+        cls, db: AsyncSession, ds, requester: str, db_name: str, agent_code: str = ""
+    ) -> list[dict]:
         """库下表原始行（网关链路含剥高亮精确过滤语义）。"""
-        if ds.source_type == DATASOURCE_TYPE_UNIDATA_GRID:
-            return await UnidataGridAgentService.list_tables_by_database(db, ds, requester, db_name)
+        if uses_agent_proxy(ds):
+            return await UnidataGridAgentService.list_tables_by_database(
+                db, ds, requester, db_name, agent_code=agent_code
+            )
         client, source = await UnidataGatewayService.build_client_for_source(db, ds)
         try:
             return await UnidataGatewayService.list_tables_by_database(client, source.workbench_code, db_name)
@@ -225,10 +243,14 @@ class UnidataQueryService:
             await client.aclose()
 
     @classmethod
-    async def _fetch_table_detail(cls, db: AsyncSession, ds, requester: str, table_full_name: str) -> dict:
+    async def _fetch_table_detail(
+        cls, db: AsyncSession, ds, requester: str, table_full_name: str, agent_code: str = ""
+    ) -> dict:
         """表详情（含字段清单）。"""
-        if ds.source_type == DATASOURCE_TYPE_UNIDATA_GRID:
-            return await UnidataGridAgentService.get_table_detail(db, ds, requester, table_full_name)
+        if uses_agent_proxy(ds):
+            return await UnidataGridAgentService.get_table_detail(
+                db, ds, requester, table_full_name, prefer_agent=agent_code
+            )
         client, source = await UnidataGatewayService.build_client_for_source(db, ds)
         try:
             return await UnidataGatewayService.get_table_detail(client, source.workbench_code, table_full_name)

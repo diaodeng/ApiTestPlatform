@@ -52,6 +52,22 @@ def is_gateway_request_type(source_type: str) -> bool:
     return source_type in (DATASOURCE_TYPE_UNIDATA, DATASOURCE_TYPE_UNIDATA_GRID)
 
 
+def uses_agent_proxy(datasource) -> bool:
+    """判断数据源的网关请求是否经执行节点（在线 client_new）代执行。
+
+    双条件判定：
+    - 类型为 unidata_grid（类型本身即代表走代理，兼容历史配置）；
+    - 或类型为 unidata 且勾选了「是否走代理」开关（use_agent_proxy='1'）。
+    DB 直连类型不支持代理，恒为 False。
+    """
+    source_type = getattr(datasource, "source_type", "")
+    if source_type == DATASOURCE_TYPE_UNIDATA_GRID:
+        return True
+    if source_type != DATASOURCE_TYPE_UNIDATA:
+        return False
+    return str(getattr(datasource, "use_agent_proxy", "0") or "0") == "1"
+
+
 def is_mysql_protocol_type(source_type: str) -> bool:
     """判断是否为 MySQL 协议兼容类型（共用 pymysql 驱动与 information_schema 元数据）。"""
     return source_type in MYSQL_PROTOCOL_TYPES

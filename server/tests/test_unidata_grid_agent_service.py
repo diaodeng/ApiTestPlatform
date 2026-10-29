@@ -387,8 +387,8 @@ async def test_engine_service_grid_branch_probes_via_agent(monkeypatch):
     async def fake_get_enabled(cls, db, code):
         return _grid_source()
 
-    async def fake_probe(cls, db, source, requester, engine):
-        probes.append((source.code, requester, engine))
+    async def fake_probe(cls, db, source, requester, engine, prefer_agent=""):
+        probes.append((source.code, requester, engine, prefer_agent))
         return (True, "") if engine == "kyuubi" else (False, "StarRocks 未配置")
 
     monkeypatch.setattr(UnidataDatasourceService, "get_enabled_datasource", classmethod(fake_get_enabled))
@@ -397,7 +397,31 @@ async def test_engine_service_grid_branch_probes_via_agent(monkeypatch):
     UnidataEngineService.reset_cache()
     assert [item.engine for item in statuses] == ["kyuubi", "starrocks"]
     assert statuses[0].available is True and statuses[1].available is False
-    assert probes == [("prod", "zhangsan", "kyuubi"), ("prod", "zhangsan", "starrocks")]
+    assert probes == [("prod", "zhangsan", "kyuubi", ""), ("prod", "zhangsan", "starrocks", "")]
+
+
+async def test_engine_service_grid_branch_honors_preferred_agent(monkeypatch):
+    """手动指定执行节点：探测派发到该节点，且结果不写缓存（各节点可达性可能不同）。"""
+    UnidataEngineService.reset_cache()
+    probes = []
+
+    async def fake_get_enabled(cls, db, code):
+        return _grid_source()
+
+    async def fake_probe(cls, db, source, requester, engine, prefer_agent=""):
+        probes.append((engine, prefer_agent))
+        return True, ""
+
+    monkeypatch.setattr(UnidataDatasourceService, "get_enabled_datasource", classmethod(fake_get_enabled))
+    monkeypatch.setattr(grid_module.UnidataGridAgentService, "probe_engine", classmethod(fake_probe))
+    statuses = await UnidataEngineService.list_engine_statuses(
+        db=None, source_code="prod", requester="zhangsan", agent_code="agent-a"
+    )
+    assert [item.available for item in statuses] == [True, True]
+    assert probes == [("kyuubi", "agent-a"), ("starrocks", "agent-a")]
+    # 指定节点的结果不入缓存：切回自动选择时应重新探测
+    assert UnidataEngineService._cache == {}
+    UnidataEngineService.reset_cache()
 
 
 async def test_query_service_grid_list_databases(monkeypatch):
@@ -406,7 +430,7 @@ async def test_query_service_grid_list_databases(monkeypatch):
     async def fake_get_enabled(cls, db, code):
         return _grid_source()
 
-    async def fake_permissions(cls, db, source, requester):
+    async def fake_permissions(cls, db, source, requester, prefer_agent=""):
         assert source.code == "prod" and requester == "zhangsan"
         return [
             {"dbName": "dmall_order", "tableName": "*", "authType": "R"},
@@ -426,7 +450,7 @@ async def test_query_service_grid_execute_query(monkeypatch):
     async def fake_get_enabled(cls, db, code):
         return _grid_source()
 
-    async def fake_execute(cls, db, source, requester, sql, max_rows, timeout_seconds, engine):
+    async def fake_execute(cls, db, source, requester, sql, max_rows, timeout_seconds, engine, prefer_agent=""):
         assert requester == "zhangsan" and max_rows == 50
         return (
             {
@@ -464,4 +488,61 @@ async def test_query_service_grid_execute_query(monkeypatch):
             source_code="prod",
             model=UnidataQueryRequestModel(sql="SELECT 1; DELETE FROM t", max_rows=10),
             requester="zhangsan",
+        )
+
+
+async def test_query_service_honors_agent_code_selection(monkeypatch):
+    """查询页手动选择的执行节点必须透传到派发链路（控制层查询参数优先）。"""
+    captured = {}
+
+    async def fake_get_enabled(cls, db, code):
+        return _grid_source()
+
+    async def fake_execute(cls, db, source, requester, sql, max_rows, timeout_seconds, engine, prefer_agent=""):
+        captured["prefer_agent"] = prefer_agent
+        return (
+            {"sqlType": "SELECT", "columns": [], "rows": [], "rowCount": 0, "truncated": False, "elapsedMs": 1},
+            {"agent_code": prefer_agent or "auto-agent", "attempts": 1},
+        )
+
+    monkeypatch.setattr(UnidataDatasourceService, "get_enabled_datasource", classmethod(fake_get_enabled))
+    monkeypatch.setattr(grid_module.UnidataGridAgentService, "execute_query", classmethod(fake_execute))
+    result = await UnidataQueryService.execute_query(
+        db=None,
+        source_code="prod",
+        model=UnidataQueryRequestModel(sql="SELECT 1", max_rows=10),
+        requester="zhangsan",
+        agent_code="agent-a",
+    )
+    assert captured["prefer_agent"] == "agent-a"
+    assert result.executor_agent == "agent-a"
+
+
+def test_uses_agent_proxy_follows_flag_and_type():
+    """「是否走代理」双条件判定：unidata_grid 恒真；unidata 看开关；直连类型恒假。"""
+    from modules.unidata.util.unidata_dialect_util import uses_agent_proxy
+
+    class _Row:
+        def __init__(self, source_type, flag="0"):
+            self.source_type = source_type
+            self.use_agent_proxy = flag
+
+    assert uses_agent_proxy(_Row("unidata_grid")) is True
+    assert uses_agent_proxy(_Row("unidata", "1")) is True
+    assert uses_agent_proxy(_Row("unidata", "0")) is False
+    assert uses_agent_proxy(_Row("mysql", "1")) is False
+
+
+def test_validate_typed_fields_grid_rejects_blank_gateway_fields_for_proxy_source():
+    """开启代理的 unidata 数据源仍按网关字段校验（代理不改变连接信息要求）。"""
+    with pytest.raises(ValueError, match="统一凭证绑定"):
+        UnidataDatasourceService.validate_typed_fields(
+            UnidataDatasourceSaveModel(
+                sourceCode="prod",
+                sourceName="PROD",
+                sourceType="unidata",
+                baseUrl="https://open-d.rta-os.com",
+                workbenchCode="ddw_order",
+                useAgentProxy=True,
+            )
         )

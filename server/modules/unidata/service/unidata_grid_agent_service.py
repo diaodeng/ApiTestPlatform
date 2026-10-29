@@ -59,6 +59,31 @@ class UnidataGridAgentService:
         return [code for code in agents.keys() if code and code in grid_capable_agents]
 
     @classmethod
+    def list_online_nodes(cls) -> list[dict]:
+        """可派发节点清单（含主机名），供查询页「执行节点」下拉手动选择。"""
+        return [
+            {
+                "agentCode": code,
+                "hostname": str(grid_capable_agents.get(code) or ""),
+                "label": cls.describe_executor(code),
+            }
+            for code in cls.list_online_agent_codes()
+        ]
+
+    @classmethod
+    def _resolve_agent(cls, excluded: set[str], prefer_agent: str = "") -> str:
+        """确定本次承接任务的节点：指定节点优先（必须在线且已注册），否则从可派发节点随机挑。"""
+        candidates = cls.list_online_agent_codes()
+        if prefer_agent:
+            if prefer_agent in candidates and prefer_agent not in excluded:
+                return prefer_agent
+            # 指定节点不可用（已离线/未注册能力）时明确报错，而不是静默改派到其他电脑
+            raise ValueError(
+                f"所选执行节点「{cls.describe_executor(prefer_agent)}」当前离线或不可用，请重新选择（可切换为「自动选择」）"
+            )
+        return cls._pick_agent(excluded)
+
+    @classmethod
     def _pick_agent(cls, exclude: set[str]) -> str:
         """从可派发节点里随机挑一台（排除已尝试失败的编码）；无可选节点抛中文错误。"""
         candidates = [code for code in cls.list_online_agent_codes() if code not in exclude]
@@ -86,16 +111,18 @@ class UnidataGridAgentService:
         json_body: dict | None = None,
         read_timeout_seconds: float = 600.0,
         sql_text: str = "",
-    ) -> dict:
-        """把一次网关请求派发给随机在线节点执行，返回网关 JSON 载荷。
+        prefer_agent: str = "",
+    ) -> tuple[dict, dict]:
+        """把一次网关请求派发给执行节点执行，返回网关 JSON 载荷与派发元信息。
 
         :param db: 数据库会话（凭证投影解析 + 审计落表）
-        :param source: unidata_grid 类型数据源 ORM 实体
+        :param source: 走执行节点代理的数据源 ORM 实体
         :param requester: 发起查询的登录账号（审计）
         :param job_kind: 审计类别（databases/tables/columns/query/engine_probe）
         :param read_timeout_seconds: 网关读超时（执行节点侧与派单等待共用）
-        :return: 网关统一响应 dict（顶层含 success/message/data）
-        :raises ValueError: 无在线节点、派发失败、HTTP 非 200 或网关业务失败
+        :param prefer_agent: 用户在查询页手动指定的执行节点编码；为空表示自动随机选择
+        :return: (网关统一响应 dict, 派发元信息 {agent_code, attempts})
+        :raises ValueError: 无可用节点、指定节点不可用、派发失败、HTTP 非 200 或网关业务失败
         """
         if not source.credential_binding_id:
             raise ValueError(
@@ -120,7 +147,15 @@ class UnidataGridAgentService:
         await db.commit()
         try:
             payload, meta = await cls._dispatch_with_retry(
-                source, auth_headers, job_row.job_id, method, path, params, json_body, read_timeout_seconds
+                source,
+                auth_headers,
+                job_row.job_id,
+                method,
+                path,
+                params,
+                json_body,
+                read_timeout_seconds,
+                prefer_agent,
             )
             elapsed_ms = int((time.monotonic() - started_at) * 1000)
             await UnidataGridJobDao.finish_job(
@@ -159,16 +194,22 @@ class UnidataGridAgentService:
         params: dict | None,
         json_body: dict | None,
         read_timeout_seconds: float,
+        prefer_agent: str = "",
     ) -> tuple[dict, dict]:
         """派发并等待结果：节点未连接（5008）时换一台重试一次，其余失败直接抛出。
+
+        指定了 prefer_agent 时只派发给该节点（不随机、不转派到其他电脑，避免用户在
+        自己的机器上选了节点却被悄悄换到别人机器执行）。
 
         :return: (网关统一响应 payload, 派发元信息 {agent_code, attempts})
         """
         tried: set[str] = set()
         last_error: ValueError | None = None
-        for attempt in (1, 2):
+        # 手动指定节点时只尝试一次；自动选择时允许一次掉线转派
+        attempts_range = (1,) if prefer_agent else (1, 2)
+        for attempt in attempts_range:
             try:
-                agent_code = cls._pick_agent(tried)
+                agent_code = cls._resolve_agent(tried, prefer_agent)
             except ValueError:
                 if last_error is not None:
                     # 转派后仍无节点：抛出第一次的更具体原因（节点掉线），屏蔽当前"无节点"选择异常的上下文
@@ -247,7 +288,9 @@ class UnidataGridAgentService:
     # ---------------------------------------------------------------- 语义化网关请求（供编排层使用，与网关分支同构）
 
     @classmethod
-    async def list_database_permissions(cls, db: AsyncSession, source, requester: str) -> list[dict]:
+    async def list_database_permissions(
+        cls, db: AsyncSession, source, requester: str, prefer_agent: str = ""
+    ) -> list[dict]:
         """分页拉取当前账号的表权限清单（原始行，含 dbName/tableName/authType）。"""
         rows: list[dict] = []
         for page in range(1, _MAX_PAGES + 1):
@@ -259,6 +302,7 @@ class UnidataGridAgentService:
                 method="GET",
                 path="/api/v1/assets/table-privileges/my",
                 params={"workbenchCode": source.workbench_code, "pageNo": page, "pageSize": _PAGE_SIZE_LIMIT},
+                prefer_agent=prefer_agent,
             )
             page_rows = extract_payload_rows(payload)
             rows.extend(row for row in page_rows if isinstance(row, dict))
@@ -268,7 +312,7 @@ class UnidataGridAgentService:
 
     @classmethod
     async def list_tables_by_database(
-        cls, db: AsyncSession, source, requester: str, db_name: str, max_rows: int = 1000
+        cls, db: AsyncSession, source, requester: str, db_name: str, max_rows: int = 1000, prefer_agent: str = ""
     ) -> list[dict]:
         """按精确库名枚举表清单（keyword 子串搜索 + 剥高亮精确过滤，语义同网关链路）。"""
         collected: list[dict] = []
@@ -287,6 +331,7 @@ class UnidataGridAgentService:
                     "pageNo": page,
                     "pageSize": _PAGE_SIZE_LIMIT,
                 },
+                prefer_agent=prefer_agent,
             )
             page_rows = extract_payload_rows(payload)
             if not page_rows:
@@ -303,7 +348,9 @@ class UnidataGridAgentService:
         return collected
 
     @classmethod
-    async def get_table_detail(cls, db: AsyncSession, source, requester: str, table_full_name: str) -> dict:
+    async def get_table_detail(
+        cls, db: AsyncSession, source, requester: str, table_full_name: str, prefer_agent: str = ""
+    ) -> dict:
         """获取表详情（含字段清单 fields，字段含 name/type/comment）。"""
         payload, _ = await cls.request_gateway(
             db,
@@ -313,6 +360,7 @@ class UnidataGridAgentService:
             method="GET",
             path="/api/v1/assets/table-detail",
             params={"workbenchCode": source.workbench_code, "tableFullName": table_full_name},
+            prefer_agent=prefer_agent,
         )
         data = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(data, dict):
@@ -329,6 +377,7 @@ class UnidataGridAgentService:
         max_rows: int,
         timeout_seconds: int,
         engine: str | None,
+        prefer_agent: str = "",
     ) -> tuple[dict, dict]:
         """执行只读 SQL（仅支持单条 SELECT/WITH/EXPLAIN/SHOW CREATE TABLE）。
 
@@ -348,6 +397,7 @@ class UnidataGridAgentService:
             json_body=body,
             read_timeout_seconds=float(timeout_seconds),
             sql_text=sql,
+            prefer_agent=prefer_agent,
         )
         data = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(data, dict):
@@ -355,10 +405,14 @@ class UnidataGridAgentService:
         return data, meta
 
     @classmethod
-    async def probe_engine(cls, db: AsyncSession, source, requester: str, engine: str) -> tuple[bool, str]:
+    async def probe_engine(
+        cls, db: AsyncSession, source, requester: str, engine: str, prefer_agent: str = ""
+    ) -> tuple[bool, str]:
         """用最小查询（SELECT 1）探测指定引擎是否真正可用（语义同网关链路）。"""
         try:
-            await cls.execute_query(db, source, requester, "SELECT 1", 1, PROBE_TIMEOUT_SECONDS, engine)
+            await cls.execute_query(
+                db, source, requester, "SELECT 1", 1, PROBE_TIMEOUT_SECONDS, engine, prefer_agent
+            )
             return True, ""
         except ValueError as exc:
             return False, str(exc)

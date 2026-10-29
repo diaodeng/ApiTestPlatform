@@ -3555,3 +3555,11 @@ updated: 2026-10-29
 - 实现：客户端 `grid_register` 同步上报主机名，服务端 `grid_capable_agents` 升级为 code→hostname 映射；派发元信息（agent_code/attempts）从 `request_gateway`→`execute_query` 透出，查询结果 VO 新增 `executorAgent` 字段（网关/直连类型为空串不显示）；前端结果摘要区新增「执行节点：主机名（编码）」绿色标签（tooltip 说明代执行语义）；审计表 DONE 行补记 agent_code。
 - 验证：grid+query 单测 34 passed（含执行节点描述「PC-ZHANG（agent-a）」断言）；ruff 通过；`npm run build:prod` 通过；client 编译检查通过。
 - 文档：`unidata_query.md` 执行节点章节第 6 点、`updates/2026-10-29-unidata-grid-worker.md` 后续调整、`wiki/features/unidata-grid-worker.md` §11.10。
+
+## [2026-10-29] FEATURE | 数据源「走代理」开关 + 查询页手动选择执行节点
+
+- 需求：① 数据查询配置新增「是否走代理」，UAT/PROD 各自决定（UAT 不走、PROD 走）；② 查询界面可手动选择用哪台 client_new 代执行，仅开代理的数据源才展示选择器。
+- 后端：`unidata_datasource` 新增 `use_agent_proxy` 列（`get_db.py` 幂等补列，存量 unidata_grid 类型零迁移）；`unidata_dialect_util.uses_agent_proxy()` 双条件判定（类型或开关）；查询/引擎/库/表/字段编排全部改用该判定；`UnidataGridAgentService._resolve_agent` 支持指定节点（必须在「在线 ∩ 已注册」内，否则明确报错、**不静默改派**；手动指定只尝试一次不转派）；指定节点时引擎探测不读不写缓存；5 个查询接口新增可选 `agentCode`；新增 `GET /unidata/grid/nodes`。
+- 前端：数据源表单新增「走代理」开关（网关家族展示、unidata_grid 固定开启）、列表新增「走代理」列；查询页对开代理数据源展示「执行节点」下拉（自动选择/具体节点，切换后重建库树并强制重探引擎），api 层 5 个方法透传 agentCode。
+- 验证：新增 6 用例（双条件判定/开关校验/指定节点透传/指定节点探测不入缓存/在线未注册不派发等）；unidata 域 97 passed；全量 1097 passed（存量 test_post_async 6 errors + 飞书 1 failed 与本次无关，已基线确认）；ruff 通过；`npm run build:prod` 通过；路由冒烟确认 `/unidata/grid/nodes` 注册。
+- 文档：`unidata_datasource.md`（走代理参数+两类类型关系）、`unidata_query.md`（执行节点下拉与手动选择 FAQ）、`updates/2026-10-29-unidata-grid-worker.md`、`wiki/features/unidata-grid-worker.md` §11.11。

@@ -27,6 +27,7 @@ from modules.unidata.util.unidata_dialect_util import (
     DATASOURCE_TYPE_UNIDATA,
     DATASOURCE_TYPE_UNIDATA_GRID,
     is_db_source_type,
+    uses_agent_proxy,
 )
 from utils.api_key_util import ApiKeyUtil
 from utils.log_util import logger
@@ -55,7 +56,7 @@ class UnidataDatasourceService:
 
     @classmethod
     async def list_enabled_options(cls, db: AsyncSession) -> list[UnidataDatasourceOptionModel]:
-        """查询页数据源下拉选项（仅启用，含类型供前端收敛 Unidata 专属 UI）。"""
+        """查询页数据源下拉选项（仅启用，含类型与代理开关，供前端收敛 UI 与执行节点选择器）。"""
         await cls.ensure_migrated_from_sys_config(db)
         rows = await UnidataDatasourceDao.list_enabled(db)
         return [
@@ -64,6 +65,7 @@ class UnidataDatasourceService:
                 name=row.name,
                 source_type=row.source_type,
                 default_engine=row.default_engine or "",
+                use_agent_proxy=uses_agent_proxy(row),
             )
             for row in rows
         ]
@@ -131,6 +133,7 @@ class UnidataDatasourceService:
             workbench_code=model.workbench_code.strip(),
             credential_binding_id=model.credential_binding_id.strip(),
             default_engine=model.default_engine or "",
+            use_agent_proxy="1" if model.use_agent_proxy else "0",
             host=model.host.strip(),
             port=model.port,
             db_name=model.db_name.strip(),
@@ -173,6 +176,7 @@ class UnidataDatasourceService:
             "workbench_code": model.workbench_code.strip(),
             "credential_binding_id": model.credential_binding_id.strip(),
             "default_engine": model.default_engine or "",
+            "use_agent_proxy": "1" if model.use_agent_proxy else "0",
             "host": model.host.strip(),
             "port": model.port,
             "db_name": model.db_name.strip(),
@@ -275,6 +279,7 @@ class UnidataDatasourceService:
             if not model.credential_binding_id.strip():
                 raise ValueError("请选择统一凭证绑定（网关鉴权头来源）")
             return
+        # DB 直连类型不支持执行节点代理：开关只对网关家族类型生效，这里不做报错（前端已按类型隐藏）
         if not model.host.strip():
             raise ValueError("数据库主机不能为空")
         if model.port is None:
@@ -300,6 +305,7 @@ class UnidataDatasourceService:
             workbenchCode=row.workbench_code or "",
             credentialBindingId=row.credential_binding_id or "",
             defaultEngine=row.default_engine or "",
+            useAgentProxy=uses_agent_proxy(row),
             host=row.host or "",
             port=row.port,
             dbName=row.db_name or "",

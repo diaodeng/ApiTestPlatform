@@ -98,6 +98,7 @@ async def init_create_table():
     _ensure_ticket_ai_analysis_active_lock()
     _ensure_user_config_unique_index()
     _ensure_unidata_export_task_engine_column()
+    _ensure_unidata_datasource_agent_proxy_column()
     _ensure_credential_auth_config_browser_refresh_columns()
     logger.info("数据库连接成功")
     auto_seed_current_sqlite_if_needed()
@@ -1038,6 +1039,52 @@ def _ensure_unidata_export_task_engine_column():
                 )
     except Exception as exc:
         logger.warning(f"检查或升级 unidata_export_task 引擎字段失败: {exc}")
+
+
+def _ensure_unidata_datasource_agent_proxy_column():
+    """
+    为数据查询数据源表补齐 use_agent_proxy 列（是否走执行节点代理），兼容已按旧结构建表的环境。
+
+    存量 unidata_grid 类型（类型即代表走代理）在读取时按「类型或开关」双条件判定，
+    因此补列后无需数据迁移即可保持既有行为。
+    """
+    if DATABASE_BACKEND not in {"mysql", "sqlite"}:
+        return
+
+    try:
+        with engine.begin() as connection:
+            if DATABASE_BACKEND == "mysql":
+                column_row = connection.execute(
+                    text(
+                        """
+                        SELECT COLUMN_NAME
+                        FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = DATABASE()
+                          AND TABLE_NAME = 'unidata_datasource'
+                          AND COLUMN_NAME = 'use_agent_proxy'
+                        """
+                    )
+                ).first()
+                if column_row is None:
+                    logger.info("检测到 mysql unidata_datasource 缺少 use_agent_proxy，自动补齐")
+                    connection.execute(
+                        text(
+                            "ALTER TABLE unidata_datasource "
+                            "ADD COLUMN use_agent_proxy VARCHAR(1) NOT NULL DEFAULT '0'"
+                        )
+                    )
+                return
+            columns = {
+                str(row.get("name") or "")
+                for row in connection.execute(text("PRAGMA table_info(unidata_datasource)")).mappings().all()
+            }
+            if "use_agent_proxy" not in columns:
+                logger.info("检测到 sqlite unidata_datasource 缺少 use_agent_proxy，自动补齐")
+                connection.execute(
+                    text("ALTER TABLE unidata_datasource ADD COLUMN use_agent_proxy VARCHAR(1) NOT NULL DEFAULT '0'")
+                )
+    except Exception as exc:
+        logger.warning(f"检查或升级 unidata_datasource 执行节点代理字段失败: {exc}")
 
 
 def _ensure_credential_auth_config_browser_refresh_columns():

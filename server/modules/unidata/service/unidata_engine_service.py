@@ -16,7 +16,7 @@ from modules.unidata.entity.vo.unidata_vo import UnidataEngineStatusModel
 from modules.unidata.service.unidata_datasource_service import UnidataDatasourceService
 from modules.unidata.service.unidata_gateway_service import UnidataGatewayService
 from modules.unidata.service.unidata_grid_agent_service import UnidataGridAgentService
-from modules.unidata.util.unidata_dialect_util import DATASOURCE_TYPE_UNIDATA_GRID
+from modules.unidata.util.unidata_dialect_util import uses_agent_proxy
 from utils.log_util import logger
 
 # Unidata 契约定义的候选引擎全集（协议级约定）
@@ -34,7 +34,7 @@ class UnidataEngineService:
 
     @classmethod
     async def list_engine_statuses(
-        cls, db: AsyncSession, source_code: str, refresh: bool = False, requester: str = ""
+        cls, db: AsyncSession, source_code: str, refresh: bool = False, requester: str = "", agent_code: str = ""
     ) -> list[UnidataEngineStatusModel]:
         """探测数据源各候选引擎的可用性（带缓存）。
 
@@ -42,13 +42,14 @@ class UnidataEngineService:
         :param source_code: 数据源编码
         :param refresh: True 时跳过缓存强制重新探测
         :param requester: 发起查询的登录账号（执行节点链路审计用）
+        :param agent_code: 手动指定的执行节点编码（仅开代理的数据源有效，留空自动选择）
         :return: 各引擎可用性状态列表（顺序与候选引擎一致）
         """
         source = await UnidataDatasourceService.get_enabled_datasource(db, source_code)
-        # 执行节点类型：探测请求同样经在线 client_new 代执行（服务端不直连生产网关）
-        if source.source_type == DATASOURCE_TYPE_UNIDATA_GRID:
+        # 走执行节点代理：探测请求同样经在线 client_new 代执行（服务端不直连该网关）
+        if uses_agent_proxy(source):
             return [
-                await cls._get_grid_status(db, source, requester or "", engine, refresh)
+                await cls._get_grid_status(db, source, requester or "", engine, refresh, agent_code)
                 for engine in CANDIDATE_ENGINES
             ]
         client, source = await UnidataGatewayService.build_source_client(db, source_code)
@@ -63,22 +64,30 @@ class UnidataEngineService:
 
     @classmethod
     async def _get_grid_status(
-        cls, db: AsyncSession, source, requester: str, engine: str, refresh: bool
+        cls, db: AsyncSession, source, requester: str, engine: str, refresh: bool, agent_code: str = ""
     ) -> UnidataEngineStatusModel:
-        """执行节点链路的单引擎探测：优先取未过期缓存，否则经节点真实探测后写回。"""
+        """执行节点链路的单引擎探测：优先取未过期缓存，否则经节点真实探测后写回。
+
+        手动指定节点时不读缓存：不同节点的网络可达性可能不同，缓存会掩盖所选节点的真实结果。
+        """
         key = (source.code, engine)
         now = time.monotonic()
-        with cls._lock:
-            cached = cls._cache.get(key)
-            if cached and not refresh and cached[0] > now:
-                return cached[1]
-        available, message = await UnidataGridAgentService.probe_engine(db, source, requester, engine)
+        if not agent_code:
+            with cls._lock:
+                cached = cls._cache.get(key)
+                if cached and not refresh and cached[0] > now:
+                    return cached[1]
+        available, message = await UnidataGridAgentService.probe_engine(
+            db, source, requester, engine, agent_code
+        )
         status = UnidataEngineStatusModel(engine=engine, available=available, message=message)
-        with cls._lock:
-            cls._cache[key] = (now + _CACHE_TTL_SECONDS, status)
+        # 手动指定节点的探测结果不写缓存，避免把单节点结果当成数据源整体结论
+        if not agent_code:
+            with cls._lock:
+                cls._cache[key] = (now + _CACHE_TTL_SECONDS, status)
         logger.info(
             f"Unidata 引擎探测完成（执行节点链路）: source={source.code} engine={engine} "
-            f"available={available} message={message}"
+            f"agent={agent_code or 'auto'} available={available} message={message}"
         )
         return status
 

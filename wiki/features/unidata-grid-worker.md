@@ -107,3 +107,9 @@ Web 用户（浏览器，大数据查询页选「生产（执行节点）」数�
 8. **验证**：新增服务端 14 用例 + 客户端 5 用例；unidata 域回归 91 passed；门店同步回归 52 passed；ruff 通过；`npm run build:prod` 通过；整应用导入冒烟确认路由注册。**待办**：真实生产网关端到端联调（需在环境内选执行节点数据源实测，依赖至少一台在线客户端）。
 9. **执行节点能力注册（同日补充）**：用户指出旧版本 client_new 在线时会被随机选中，但其无 `requestType=10` 分支，转发必然失败。补齐能力注册机制——新版 client_new 连接后自动上报 `{"type":"grid_register","version":...}`，服务端在 `agent_service` 维护 `grid_capable_agents` 集合（Agent WS 端点收消息时登记，断开/被接管时移除——`owns_connection` 守卫防止误删新会话的注册），派发与在线徽标都只统计「在线 ∩ 已注册」；无节点错误文案区分「未启动客户端」与「在线但需升级」两种情况。新增 2 个测试用例（在线未注册不派发 / 混合在线只选已注册）。
 10. **结果显示执行节点（同日补充）**：`grid_capable_agents` 由 set 升级为 dict（code → 主机名，随 grid_register 上报）；派发元信息（agent_code/attempts）从派发链路透出，`execute_query` 返回 (data, meta)，查询结果 VO 新增 `executor_agent` 字段（网关/直连类型为空），前端结果摘要区展示「执行节点：主机名（编码）」标签；审计表 DONE 行同步记录 agent_code。
+11. **「走代理」开关 + 手动选择节点（同日补充，最终形态）**：用户要求按数据源决定是否走代理（UAT 不走、PROD 走），并要求查询时可手动选节点。落地方式：
+    - **不再需要专门的 `unidata_grid` 类型**——`unidata_datasource` 新增 `use_agent_proxy` 列（`config/get_db.py` 幂等补列），`uses_agent_proxy(ds)` 纯函数按「类型=unidata_grid 或 (类型=unidata 且开关=1)」双条件判定，存量配置零迁移；`unidata_grid` 类型保留兼容（表单里固定开启、不可关闭）。
+    - 编排层（查询/引擎/库/表/字段）一律用 `uses_agent_proxy` 分流，DB 直连类型恒 false。
+    - 节点选择：`_resolve_agent(excluded, prefer_agent)` —— 指定节点必须在「在线 ∩ 已注册」内否则报错（**不做静默改派**，与自动模式的掉线转派刻意区分）；手动指定时只尝试一次、不转派；引擎探测在指定节点时**不读也不写缓存**（各节点网关可达性不同，缓存会掩盖真实结果）。
+    - 接口：5 个查询相关接口新增可选 `agentCode`（GET 用查询参数、POST query 用 `?agentCode=`），新增 `GET /unidata/grid/nodes` 返回 `[{agentCode, hostname, label}]`。
+    - 前端：数据源表单「走代理」开关 + 列表「走代理」列；查询页对开代理的数据源展示「执行节点」下拉（自动选择/具体节点），切换节点重建库树并强制重探引擎；结果区仍展示实际执行的节点。

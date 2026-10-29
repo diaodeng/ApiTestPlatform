@@ -17,12 +17,26 @@
           <el-select v-model="activeSource" size="small" style="width: 200px" @change="onSourceChange">
             <el-option v-for="item in sources" :key="item.code" :label="`${item.name}（${sourceTypeLabel(item.sourceType)}）`" :value="item.code" />
           </el-select>
-          <!-- 执行节点数据源：展示当前在线的 client_new 节点数（无节点时查询会立即报错） -->
-          <el-tooltip v-if="isGridSource" content="查询请求由在线的 client_new 客户端代为执行，服务端不直连生产网关" placement="top">
+          <!-- 开启代理的数据源：展示在线节点数，并可选「自动选择」或指定某台节点 -->
+          <el-tooltip v-if="isProxySource" content="查询请求由在线的 client_new 客户端代为执行，服务端不直连该网关" placement="top">
             <el-tag size="small" :type="gridOnlineWorkers > 0 ? 'success' : 'danger'" class="grid-badge">
               执行节点在线 {{ gridOnlineWorkers }}
             </el-tag>
           </el-tooltip>
+          <template v-if="isProxySource">
+            <span class="toolbar-label">执行节点</span>
+            <el-select
+              v-model="selectedAgent"
+              size="small"
+              style="width: 220px"
+              :loading="agentNodesLoading"
+              :placeholder="agentNodes.length ? '自动选择' : '暂无可用节点'"
+              @change="onAgentChange"
+            >
+              <el-option label="自动选择（随机可用节点）" value="" />
+              <el-option v-for="node in agentNodes" :key="node.agentCode" :label="node.label" :value="node.agentCode" />
+            </el-select>
+          </template>
         </div>
         <div v-if="isUnidataSource" class="toolbar-item">
           <span class="toolbar-label">引擎</span>
@@ -208,7 +222,7 @@
 <script setup name="Unidata">
 import { format } from 'sql-formatter'
 import { saveAs } from 'file-saver'
-import { executeUnidataQuery, exportUnidataResult, getGridOnlineCount, listUnidataColumns, listUnidataDatabases, listUnidataEngines, listUnidataSources, listUnidataTables } from '@/api/unidata'
+import { executeUnidataQuery, exportUnidataResult, listGridNodes, listUnidataColumns, listUnidataDatabases, listUnidataEngines, listUnidataSources, listUnidataTables } from '@/api/unidata'
 import { validateReadonlySql } from '@/utils/unidataSqlGuard'
 import { describeUnidataError } from '@/utils/unidataErrorTips'
 import QueryResultTable from './components/QueryResultTable.vue'
@@ -228,38 +242,71 @@ const engineStatuses = ref([])
 const maxRows = ref(200)
 const timeoutSeconds = ref(180)
 
-/* 当前数据源类型：unidata/unidata_grid 走网关协议（引擎选择/权限库树），unidata_grid 的
-   网关请求由在线 client_new 执行节点代执行；直连类型共用查询与导出能力 */
+/* 当前数据源类型：网关家族（unidata/unidata_grid）走网关协议（引擎选择/权限库树）；
+   是否走执行节点代理由数据源的「走代理」开关决定（unidata_grid 类型恒为开启） */
 const activeSourceMeta = computed(() => sources.value.find(item => item.code === activeSource.value) || {})
 const isUnidataSource = computed(() => ['unidata', 'unidata_grid'].includes(activeSourceMeta.value.sourceType || 'unidata'))
-const isGridSource = computed(() => activeSourceMeta.value.sourceType === 'unidata_grid')
-/* 大批量导出依赖服务端直连网关分批执行，仅 unidata 网关类型支持（执行节点/直连不支持） */
-const isGatewaySource = computed(() => (activeSourceMeta.value.sourceType || 'unidata') === 'unidata')
+/* 是否走代理：后台已按「类型或开关」归一好（unidata_grid 恒 true），前端直接用 */
+const isProxySource = computed(() => Boolean(activeSourceMeta.value.useAgentProxy))
+/* 大批量导出依赖服务端直连网关分批执行，仅未开代理的 unidata 网关类型支持 */
+const isGatewaySource = computed(
+  () => (activeSourceMeta.value.sourceType || 'unidata') === 'unidata' && !isProxySource.value
+)
 
-/* 执行节点在线数：切换到执行节点数据源时刷新（30 秒轮询，避免长驻定时器） */
+/* 执行节点：在线数 + 节点清单（手动选择执行节点）。开代理的数据源才展示与加载 */
 const gridOnlineWorkers = ref(0)
+const agentNodes = ref([])
+const agentNodesLoading = ref(false)
+/* 用户手动选择的执行节点编码；空串表示自动随机选择 */
+const selectedAgent = ref('')
 let gridOnlineTimer = null
 
-function refreshGridOnlineCount() {
-  if (!isGridSource.value) return
-  getGridOnlineCount()
-    .then(response => { gridOnlineWorkers.value = (response.data || {}).online || 0 })
-    .catch(() => { gridOnlineWorkers.value = 0 })
+function loadAgentNodes() {
+  if (!isProxySource.value) {
+    agentNodes.value = []
+    gridOnlineWorkers.value = 0
+    return Promise.resolve()
+  }
+  agentNodesLoading.value = true
+  return listGridNodes()
+    .then(response => {
+      agentNodes.value = response.data || []
+      gridOnlineWorkers.value = agentNodes.value.length
+      // 已选节点离线时清空选择，回落到自动模式，避免后续请求反复报「节点不可用」
+      if (selectedAgent.value && !agentNodes.value.some(node => node.agentCode === selectedAgent.value)) {
+        selectedAgent.value = ''
+      }
+    })
+    .catch(() => {
+      agentNodes.value = []
+      gridOnlineWorkers.value = 0
+    })
+    .finally(() => { agentNodesLoading.value = false })
 }
 
 watch(
-  () => [activeSource.value, isGridSource.value],
+  () => [activeSource.value, isProxySource.value],
   () => {
     if (gridOnlineTimer) { clearInterval(gridOnlineTimer); gridOnlineTimer = null }
-    if (isGridSource.value) {
-      refreshGridOnlineCount()
-      gridOnlineTimer = setInterval(refreshGridOnlineCount, 30000)
-    }
+    selectedAgent.value = ''
+    loadAgentNodes()
+    if (isProxySource.value) gridOnlineTimer = setInterval(loadAgentNodes, 30000)
   },
   { immediate: true }
 )
 
 onBeforeUnmount(() => { if (gridOnlineTimer) clearInterval(gridOnlineTimer) })
+
+/* 切换执行节点：库表树与引擎探测结果都依赖具体节点的网络可达性，需整体重建 */
+function onAgentChange() {
+  engineStatuses.value = []
+  engine.value = ''
+  if (isUnidataSource.value) {
+    // 手动指定节点时强制重新探测（不同节点的网关可达性可能不同，缓存会掩盖真实结果）
+    loadEngines(true)
+  }
+  refreshTree()
+}
 
 function sourceTypeLabel(type) {
   const labels = { unidata: '网关', unidata_grid: '执行节点', mysql: 'MySQL', oracle: 'Oracle', oceanbase: 'OB', doris: 'Doris' }
@@ -581,11 +628,11 @@ function onSourceChange(code) {
 }
 
 /* 动态探测当前数据源可用的引擎：只展示可用项，默认选中数据源配置的 defaultEngine。
-   直连类型无引擎概念，不发起探测请求。 */
-function loadEngines() {
+   直连类型无引擎概念，不发起探测请求；forceRefresh 用于切换执行节点后强制重新探测。 */
+function loadEngines(forceRefresh = false) {
   if (!activeSource.value || !isUnidataSource.value) return
   engineLoading.value = true
-  listUnidataEngines(activeSource.value)
+  listUnidataEngines(activeSource.value, forceRefresh || undefined, selectedAgent.value || undefined)
     .then(response => {
       engineStatuses.value = response.data || []
       const available = engineStatuses.value.filter(item => item.available).map(item => item.engine)
@@ -611,7 +658,7 @@ function loadNode(node, resolve) {
     // 数据源未就绪时直接返回空，避免拼出 /unidata/sources//databases 的 404 请求
     if (!activeSource.value) { resolve([]); return }
     dbLoading.value = true
-    listUnidataDatabases(activeSource.value)
+    listUnidataDatabases(activeSource.value, selectedAgent.value || undefined)
       .then(response => {
         databases.value = response.data || []
         resolve(databases.value.map(d => ({ key: `db:${d.name}`, type: 'db', label: d.name, layer: d.layer, isLeaf: false })))
@@ -622,7 +669,7 @@ function loadNode(node, resolve) {
     return
   }
   if (node.data.type === 'db') {
-    listUnidataTables(activeSource.value, { dbName: node.data.label, pageNo: 1, pageSize: TABLE_CHUNK })
+    listUnidataTables(activeSource.value, { dbName: node.data.label, pageNo: 1, pageSize: TABLE_CHUNK }, selectedAgent.value || undefined)
       .then(response => {
         const data = response.data || {}
         const rows = data.rows || []
@@ -635,7 +682,7 @@ function loadNode(node, resolve) {
     return
   }
   if (node.data.type === 'table') {
-    listUnidataColumns(activeSource.value, node.data.fullName)
+    listUnidataColumns(activeSource.value, node.data.fullName, selectedAgent.value || undefined)
       .then(response => {
         const columns = response.data || []
         resolve(columns.map(c => ({ key: `col:${node.data.fullName}.${c.name}`, type: 'column', label: c.name, colType: c.type, comment: c.comment, isLeaf: true })))
@@ -663,7 +710,7 @@ function onNodeClick(data) {
   if (!dbNode) return
   data.loading = true
   const pageNo = Math.floor(data.loaded / TABLE_CHUNK) + 1
-  listUnidataTables(activeSource.value, { dbName: data.dbName, pageNo, pageSize: TABLE_CHUNK })
+  listUnidataTables(activeSource.value, { dbName: data.dbName, pageNo, pageSize: TABLE_CHUNK }, selectedAgent.value || undefined)
     .then(response => {
       const result = response.data || {}
       const rows = result.rows || []
@@ -703,12 +750,16 @@ function runQuery() {
   queryError.value = ''
   errorRawVisible.value = false
   queryResult.value = null
-  executeUnidataQuery(activeSource.value, {
-    sql,
-    maxRows: maxRows.value,
-    timeoutSeconds: timeoutSeconds.value,
-    engine: engine.value || null,
-  })
+  executeUnidataQuery(
+    activeSource.value,
+    {
+      sql,
+      maxRows: maxRows.value,
+      timeoutSeconds: timeoutSeconds.value,
+      engine: engine.value || null,
+    },
+    selectedAgent.value || undefined
+  )
     .then(response => {
       queryResult.value = response.data
       pushHistory(true, sql, response.data)

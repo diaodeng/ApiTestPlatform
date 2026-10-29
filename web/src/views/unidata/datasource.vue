@@ -40,6 +40,12 @@
             <span v-else>{{ row.username }}{{ row.hasPassword ? '（已设密码）' : '' }}</span>
           </template>
         </el-table-column>
+        <el-table-column label="走代理" width="90" align="center">
+          <template #default="{ row }">
+            <el-tag v-if="row.useAgentProxy" type="success" effect="plain" size="small">代理</el-tag>
+            <span v-else class="text-muted">-</span>
+          </template>
+        </el-table-column>
         <el-table-column label="默认引擎" width="100">
           <template #default="{ row }">{{ row.defaultEngine || '-' }}</template>
         </el-table-column>
@@ -202,4 +208,5 @@ loadPage()
 /* 覆盖全局 .pagination-container 的固定高度与上外边距，避免压缩表格区 */
 .pager-bar { flex: 0 0 auto; }
 .pager-bar :deep(.pagination-container) { margin: 4px 0 6px; padding: 4px 0 !important; height: auto; }
+.text-muted { color: var(--el-text-color-placeholder); }
 </style>

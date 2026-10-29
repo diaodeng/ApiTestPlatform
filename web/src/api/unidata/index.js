@@ -5,34 +5,43 @@ export function listUnidataSources() {
   return request({ url: '/unidata/sources', method: 'get' })
 }
 
-// 大数据查询：权限驱动的库清单
-export function listUnidataDatabases(sourceCode) {
-  return request({ url: `/unidata/sources/${sourceCode}/databases`, method: 'get' })
+// 大数据查询：权限驱动的库清单（agentCode 仅对开启代理的数据源生效）
+export function listUnidataDatabases(sourceCode, agentCode) {
+  return request({ url: `/unidata/sources/${sourceCode}/databases`, method: 'get', params: { agentCode } })
 }
 
 // 大数据查询：动态探测数据源可用的查询引擎
-export function listUnidataEngines(sourceCode, refresh) {
-  return request({ url: `/unidata/sources/${sourceCode}/engines`, method: 'get', params: { refresh } })
+export function listUnidataEngines(sourceCode, refresh, agentCode) {
+  return request({ url: `/unidata/sources/${sourceCode}/engines`, method: 'get', params: { refresh, agentCode } })
 }
 
 // 大数据查询：库下表清单（分页 + 关键字过滤）
-export function listUnidataTables(sourceCode, query) {
-  return request({ url: `/unidata/sources/${sourceCode}/tables`, method: 'get', params: query })
+export function listUnidataTables(sourceCode, query, agentCode) {
+  return request({ url: `/unidata/sources/${sourceCode}/tables`, method: 'get', params: { ...query, agentCode } })
 }
 
 // 大数据查询：表字段清单（字段名/类型/备注）
-export function listUnidataColumns(sourceCode, tableFullName) {
-  return request({ url: `/unidata/sources/${sourceCode}/table-columns`, method: 'get', params: { tableFullName } })
+export function listUnidataColumns(sourceCode, tableFullName, agentCode) {
+  return request({
+    url: `/unidata/sources/${sourceCode}/table-columns`,
+    method: 'get',
+    params: { tableFullName, agentCode },
+  })
 }
 
-// 大数据查询：只读 SQL 执行
-export function executeUnidataQuery(sourceCode, data) {
-  return request({ url: `/unidata/sources/${sourceCode}/query`, method: 'post', data })
+// 大数据查询：只读 SQL 执行（agentCode 指定执行节点，留空自动选择）
+export function executeUnidataQuery(sourceCode, data, agentCode) {
+  return request({ url: `/unidata/sources/${sourceCode}/query`, method: 'post', data, params: { agentCode } })
 }
 
-// 执行节点池：当前在线的 client_new 执行节点数（unidata_grid 数据源徽标展示）
+// 执行节点池：当前在线的 client_new 执行节点数（开启代理的数据源徽标展示）
 export function getGridOnlineCount() {
   return request({ url: '/unidata/grid/online-count', method: 'get' })
+}
+
+// 执行节点池：可派发节点清单（含主机名），供查询页手动选择执行节点
+export function listGridNodes() {
+  return request({ url: '/unidata/grid/nodes', method: 'get' })
 }
 
 // 大数据查询：导出当前查询结果（blob 响应，由页面负责触发保存）

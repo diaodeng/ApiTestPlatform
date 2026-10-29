@@ -60,6 +60,20 @@
             连通性以查询页引擎探测为准；大批量导出暂不支持。
           </div>
         </el-form-item>
+        <!-- 是否走代理：开启后网关请求由在线 client_new 代执行（服务端不直连该网关）。
+             unidata_grid 类型本身即代表走代理，此处仅展示为已开启且不可关闭 -->
+        <el-form-item label="走代理">
+          <el-switch
+            v-model="form.useAgentProxy"
+            :disabled="isGridType"
+            active-text="是"
+            inactive-text="否"
+          />
+          <div class="form-tip">
+            开启后查询请求由**在线 client_new 客户端**在用户电脑上代执行（适用于部署服务器到该网关网络不可达的情况，
+            如生产环境）；关闭则由平台服务端直连网关。{{ isGridType ? '执行节点类型固定走代理。' : '' }}
+          </div>
+        </el-form-item>
         <el-form-item label="凭证绑定" prop="credentialBindingId">
           <el-select v-model="form.credentialBindingId" filterable style="width: 100%" placeholder="选择统一凭证绑定（Authorization 头来源）">
             <el-option
@@ -180,6 +194,7 @@ const defaultForm = () => ({
   workbenchCode: '',
   credentialBindingId: '',
   defaultEngine: '',
+  useAgentProxy: false,
   host: '',
   port: 3306,
   dbName: '',
@@ -297,6 +312,8 @@ function buildPayload() {
     workbenchCode: form.workbenchCode,
     credentialBindingId: form.credentialBindingId,
     defaultEngine: isUnidataType.value ? form.defaultEngine || null : null,
+    // 走代理开关只对网关家族类型生效；执行节点类型恒为开启（由类型本身表达）
+    useAgentProxy: isGatewayFamilyType.value ? (isGridType.value ? true : Boolean(form.useAgentProxy)) : false,
     host: form.host,
     port: form.port,
     dbName: form.dbName,

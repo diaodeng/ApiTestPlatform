@@ -37,9 +37,10 @@
 | 网关地址 | 是 | - | 以 `http(s)://` 开头，UAT 如 `https://uatopen-d.rta-os.com`，生产如 `https://open-d.rta-os.com` |
 | 工作台编码 | 是 | - | Unidata 工作台，如 `ddw_trade`（UAT）、`ddw_order`（生产销售订单） |
 | 统一凭证绑定 | 是 | - | 下拉选择「系统管理 → 统一凭证管理」里的业务绑定；请求头由绑定解析，凭证明文不入本配置 |
-| 默认引擎 | 否 | 空 | 仅 `unidata` 类型展示；`kyuubi`（Spark SQL）或 `starrocks`，留空时查询页按探测结果自动选择。`unidata_grid` 引擎始终按探测结果选择 |
+| 走代理 | 否 | 否 | **开启后网关请求由在线的 client_new 客户端在用户电脑上代执行**（服务端不直连该网关）。适用于部署服务器到该网关网络不可达的场景（如生产环境）；关闭则由平台服务端直连网关（如 UAT）。`unidata_grid` 类型固定走代理、开关不可关闭 |
+| 默认引擎 | 否 | 空 | 仅 `unidata` 类型展示；`kyuubi`（Spark SQL）或 `starrocks`，留空时查询页按探测结果自动选择。走代理时引擎始终按探测结果选择 |
 
-两类类型的差异：`unidata` 的网关请求由平台服务端直发（要求部署服务器与网关网络可达）；`unidata_grid` 的网关请求由在线的 client_new 客户端在用户电脑上代执行（适用于部署服务器被网络政策禁止访问目标网关、而用户电脑可达的场景，如生产大数据）。`unidata_grid` 无「测试连接」按钮，连通性以查询页引擎探测为准；大批量导出不支持 `unidata_grid`。
+两类类型的关系：「走代理」开关是推荐用法——UAT 与 PROD 都配成 `unidata` 类型，**UAT 不开代理**（部署服务器 hosts 已通）、**PROD 开启代理**（服务器到生产网关被网络政策禁止，只能由用户电脑代执行）。`unidata_grid` 是早期的等价写法（类型本身即代表走代理），保留兼容；两者在查询页行为一致。走代理的数据源无「测试连接」按钮（连通性以查询页引擎探测为准），且不支持大批量导出。
 
 ### 直连类型配置项（MySQL / Oracle / OceanBase / Doris）
 
@@ -92,3 +93,4 @@
 - 2026-10-13：数据源配置从系统参数 JSON 独立为可视化菜单，新增 MySQL / Oracle / OceanBase / Doris 直连查询（见 `updates/2026-10-13-unidata-datasource-config.md`）。
 - 2026-10-28：修复数据源表单三处类型联动缺陷——① 选 MySQL 时「默认库」被误判必填并提示“请输入 Oracle 服务名”，改为仅 Oracle 必填服务名；② 选 Oracle 时仍展示 MySQL 专有的「字符集」，改为隐藏且不丢原值；③ 选 OceanBase 时默认端口错带 `3306`，改为 `2881`（见 `updates/2026-10-28-unidata-datasource-type-linkage-fixes.md`）。
 - 2026-10-29：新增「执行节点」（`unidata_grid`）数据源类型：网关请求由在线 client_new 客户端在用户电脑上代执行，用于接入部署服务器网络不可达的生产大数据网关；无测试连接按钮、无默认引擎、不支持大批量导出（见 `updates/2026-10-29-unidata-grid-worker.md`）。
+- 2026-10-29（后续）：网关类型新增**「走代理」开关**——UAT/PROD 都可统一配成 `unidata` 类型，只给 PROD 开代理即可；查询页对开代理的数据源提供「执行节点」下拉，可选自动或指定某台在线客户端（见 `updates/2026-10-29-unidata-grid-worker.md` 后续调整节）。
