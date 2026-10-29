@@ -3598,3 +3598,11 @@ updated: 2026-10-29
 - 结论：平台代码无需改动，需在大数据平台重新生成/启用 API Key，并更新统一凭证的 Authorization 值。
 - 同时补齐错误转译：`unidataErrorTips.js`（web + app 两份镜像）新增鉴权错误优先分支——revoked → 提示重新生成 Key 并更新凭证；missing → 提示检查凭证绑定；invalid → 提示 UAT/生产 Key 互不通用。放在所有其它模式之前判断，避免 401 被误判成权限不足。
 - 验证：`npm run build:prod` 通过；转译规则走查（三种 message 分支）。
+
+## [2026-10-29] FIX | 点开库节点 500：_fetch_table_rows 传错关键字参数名
+
+- 现象：线上 `unidata_query_service.py:236` → `UnidataGridAgentService.list_tables_by_database() got an unexpected keyword argument 'agent_code'`，点开库节点即 500。
+- 根因：加「手动选择执行节点」时，`_fetch_table_rows` 用 `agent_code=agent_code` 调用，而 grid 服务的形参名是 `prefer_agent`（`_fetch_table_detail` 当时写对了，两条路径不一致）。单测只 mock 了 `list_database_permissions`，没覆盖 list_tables 路径，故未拦住。
+- 修复：改为 `prefer_agent=agent_code`；并逐条核对全部 5 个 grid 服务调用的形参（list_database_permissions/list_tables_by_database/get_table_detail/execute_query/probe_engine）现已一致。
+- 验证：新增用例 `test_query_service_grid_list_tables_and_columns_real_signature`——**不 mock grid 服务**，只桩 `send_message`，真实走 list_tables + list_columns 两条链路（参数名不匹配会立即 TypeError），并断言派发到指定节点；agent+unidata 域 166 passed；ruff 通过；签名断言冒烟通过。
+- 教训：跨服务调用宁可**多写一条走真实签名的集成型单测**，也不要全量 mock——mock 掉被调方法等于把参数错误从测试网里漏出去。

@@ -234,7 +234,7 @@ class UnidataQueryService:
         """库下表原始行（网关链路含剥高亮精确过滤语义）。"""
         if uses_agent_proxy(ds):
             return await UnidataGridAgentService.list_tables_by_database(
-                db, ds, requester, db_name, agent_code=agent_code
+                db, ds, requester, db_name, prefer_agent=agent_code
             )
         client, source = await UnidataGatewayService.build_client_for_source(db, ds)
         try:
