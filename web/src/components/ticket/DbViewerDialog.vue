@@ -794,8 +794,9 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  height: calc(100vh - 140px);
-  min-height: 420px;
+  /* 高度由弹窗 body（flex 1 1 auto）分配，不再用 calc(100vh - 140px) 估算，避免多出十几像素顶出滚动条 */
+  height: 100%;
+  min-height: 0;
   /* 内容宽度必须收敛在弹窗内：否则宽表会把整页撑出横向滚动条 */
   width: 100%;
   max-width: 100%;
@@ -1003,14 +1004,25 @@ onBeforeUnmount(() => {
 
 <style>
 /*
- * DB 查看弹窗：全屏弹窗的 .el-dialog__body 默认是 overflow:auto，
- * 宽表把内容撑宽后就会出现"整页/弹窗级横向滚动条"（滚动条落在窗口底部，而不是表格上）。
- * 这里固定弹窗内容高度并禁止弹窗级滚动，让横向滚动只发生在表格内部；
+ * DB 查看弹窗：全屏弹窗改为「头部固定 + body 撑满剩余高度」的 flex 列布局，同时解决两个弹窗级滚动条问题：
+ * 1）横向：.el-dialog__body 默认 overflow:auto，宽表把内容撑宽后会出现弹窗级横向滚动条（落在窗口底部而不是表格上）；
+ * 2）纵向：原先用 height: calc(100vh - 56px) 猜 body 高度，比真实可用高度多出约 16px
+ *    （.el-dialog 上下内边距 32px + 头部约 40px），于是全屏弹窗右侧会多出一条只能滚十几像素的整列滚动条
+ *    （2026-10-29 用户反馈"右侧怎么有个滚动条"）。改由 flex 分配高度后不再需要估算 magic number。
  * 与 LogViewerDialog 的 .ticket-log-viewer-dialog 处理方式保持一致。
  */
-.ticket-db-viewer-dialog .el-dialog__body {
+.el-dialog.is-fullscreen.ticket-db-viewer-dialog {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.el-dialog.is-fullscreen.ticket-db-viewer-dialog .el-dialog__header {
+  flex: none;
+}
+.el-dialog.is-fullscreen.ticket-db-viewer-dialog .el-dialog__body {
   position: relative;
-  height: calc(100vh - 56px);
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: hidden;
 }
 </style>

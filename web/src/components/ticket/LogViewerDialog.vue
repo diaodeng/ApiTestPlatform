@@ -2435,10 +2435,23 @@ body.log-viewer-column-resizing * {
 ::highlight(ticket-log-context-highlight-17) { color: #111827; background: #7dd3fc; }
 ::highlight(ticket-log-context-highlight-18) { color: #111827; background: #f9a8d4; }
 ::highlight(ticket-log-context-highlight-19) { color: #111827; background: #ecfccb; }
-/* LogViewerDialog 弹窗全屏高度适配 */
-.ticket-log-viewer-dialog .el-dialog__body {
+/*
+ * LogViewerDialog 弹窗全屏高度适配：头部固定 + body 由 flex 撑满剩余高度。
+ * 原先写 height: calc(100vh - 56px) 比真实可用高度多约 16px（.el-dialog 上下内边距 + 头部），
+ * 会让全屏弹窗右侧多出一条只能滚十几像素的整列滚动条；改由 flex 分配后不再需要估算。
+ */
+.el-dialog.is-fullscreen.ticket-log-viewer-dialog {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.el-dialog.is-fullscreen.ticket-log-viewer-dialog .el-dialog__header {
+  flex: none;
+}
+.el-dialog.is-fullscreen.ticket-log-viewer-dialog .el-dialog__body {
   position: relative;
-  height: calc(100vh - 56px);
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: hidden;
 }
 

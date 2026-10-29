@@ -3,7 +3,7 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-10-28
+updated: 2026-10-29
 ---
 
 # 操作日志
@@ -3498,3 +3498,23 @@ updated: 2026-10-28
 - 断言"被跳过"排查（无代码改动，纯结论）：14:35+ 运行 step2/step6 断言 passed 几十毫秒，疑似未执行。静态排查（payload/快照/exe 代码/执行链/13:37 对照）全排除后，经生产网关 /qtr/agent/send 下发三组裁剪诊断运行（webCaseRunId 990001-990003，只读到 Query 避免重复 Do Init）实锤：① 必败断言 failed 300s actual=Tools——执行链正常且 test 环境页面是英文；② 原版"Not Found Data"断言 passed——断言在点击 Query 后 101ms 内完成检查，异步查询结果未渲染，读到的是点击前默认空态文本；③ Agent 本地留存截图证实英文界面+S001 有 1 条数据。结论=断言全部真实执行并通过，属检查时机/界面语言语义问题；13:37 那次失败（actual=工具集）只是当时页面中文。
 - 用户文档：configuration-task.md 新增「步骤断言的执行语义与常见误区」（界面语言/检查时机/耗时判别三点）+ 产物登记节补宽松路由说明。
 - 方法论沉淀：跨网关直接下发 run_case 消息是配置任务执行链的最强诊断手段——绕开服务端运行记录落库，Agent 返回 result 即原始执行结果；裁剪步骤可安全规避写操作重放。
+
+## [2026-10-28] FIX+FEATURE | 大数据查询结果区双层横向滚动条 + 宽表显示优化
+
+- 现象：`SELECT *` 出十几列后，表格内部一条横向滚动条之外，窗口底部又多一条几乎占满整宽、只能拖十几像素的横向滚动条；长文本 tooltip 横穿整屏盖住结果行。
+- 根因一（页面）：`unidata/index.vue` 根节点写死 `height: calc(100vh - 120px)` 猜顶栏高度，与真实可用高度差十几像素即让 `.app-main`（overflow: auto）出现整页滚动条。改法=删 calc，靠 `.app-main`（grid 1fr + display:flex）的 `align-items: stretch` 拉伸 `.app-container`（flex:1 1 auto），配 `min-height/min-width: 0` + `overflow-x: clip`（clip 不产生滚动容器），并把 `min-width: 0` 沿高度链下沉到 `.main-layout` / `.sql-card__body` / `.result-container`。
+- 根因二（表格）：`QueryResultTable.vue` 同时用 `height="100%"` 与 `.result-table{flex:1}`，EP 把 height 写成行内 `height:100%`，解析基准是整个 `.query-result`（未扣 `.result-meta` 那一行），表格比可用区高出一行 → 自带横向滚动条被卡片 `overflow:hidden` 裁到边缘。改法=新增 `.result-table-wrap`（flex:1 / min-height:0 / overflow:hidden），表格高度改为 `ResizeObserver` 实测容器像素下发。
+- 宽表体验：列数 > 12 默认只展开前 12 列 +「已折叠 N 列」提示 + 右上角「列设置」Popover（逐列勾选 / 全部 / 前 12 列；隐藏列只影响展示，复制与导出仍用完整列）；表头上方常显镜像横向滚动条并与表身双向同步（scrollLeft + rAF syncing 锁）；横向滚动条 12px、thumb min-width 48px；列宽分档（长文本 220 / 短列 120 / 其余 130~180，替代原「字符数×12+50、上限 280」）；`el-table` 的 `tooltip-options` 注入 `unidata-cell-tooltip` 全局类，限制 max-width 420px + pre-wrap + break-all。
+- 边界：`.list-page` 的 `calc(100vh - 120px)` 约定未动，`wiki/features/list-page-pagination-layout.md` 补「例外」章节说明 unidata 查询页为何不适用，并给出 `--app-main-height` 运行时变量的后续方案。
+- 验证：`cd web && npx vite build --logLevel info` 通过（exit 0，dist 为构建产物、未被 git 跟踪）；代码走查（结果变化重置可见列、同步锁、RO 卸载 disconnect、tooltip 类全局生效）。未做浏览器实操回归（本地无 headless 浏览器，页面需登录态与真实数据源）。
+- 风险：若个别浏览器把 flex 拉伸退化为内容高度，页面会回到纵向滚动（不会再出现第二条横向滚动条）；「列设置」选择不跨查询记忆（每次新结果按列数规则重置）。
+- 文档：`web/public/docs/unidata_query.md`（结果表格 / 宽表浏览 / 高度自适应 + 3 条 FAQ）、`web/public/docs/updates/2026-10-28-unidata-result-table-scrollbar.md`。
+
+## [2026-10-29] FIX | 全屏弹窗右侧多出一条竖向滚动条（DB 在线查看 / 日志查看器）
+
+- 现象：`DB 在线查看`全屏弹窗右侧有一条竖向滚动条，滑块几乎占满整列、只能拖十几像素；`LogViewerDialog` 同构同问题。
+- 根因：两个组件都写 `.xxx-dialog .el-dialog__body { height: calc(100vh - 56px) }`。EP 全屏弹窗（`.el-dialog.is-fullscreen`）是 `height:100%` + `padding:16px` + `overflow:auto`，内容盒为 `100vh-32`，头部约 40px（标题行高 24 + padding-bottom 16），真实可用高度是 `100vh - 72px`：56px 少了 16px → 内容撑出 16px → 弹窗自带 `overflow:auto` 生效，画出一条只能滚 16px 的整列滚动条。与 10-28「大数据查询」外层 calc 属同类（magic number 猜视口高度）。
+- 修复：`.el-dialog.is-fullscreen.ticket-db-viewer-dialog` / `.ticket-log-viewer-dialog` 改 `display:flex; flex-direction:column; overflow:hidden`，`.el-dialog__header{flex:none}`，`.el-dialog__body{flex:1 1 auto; min-height:0; overflow:hidden}`；选择器带 `.el-dialog.is-fullscreen` 是为了压过 EP 同属性规则，不依赖打包顺序。`DbViewerDialog` 的 `.db-viewer-content` 由 `height: calc(100vh - 140px); min-height:420px` 改 `height:100%; min-height:0`。
+- 连带清理：`views/ticket/index.vue`、`views/ticket/components/TicketDetailWithList.vue` 里 `.ticket-page :deep(.ticket-log-viewer-dialog .el-dialog__body) { height: calc(100vh - 56px) }` 是特异性更高的重复覆盖，会把修好的规则压回去，已删 height 只留 `overflow: hidden`。
+- 验证：`npx vite build --logLevel warn` 通过（首次跑出现一次 worker 崩溃非零退出，重跑 exit 0）；EP 2.10.7 主题变量推导 16px 差值与截图"滑块占满轨道"现象吻合。未做浏览器实操回归（无 headless 浏览器 + 需登录态/真实拉取记录）。
+- 文档：`web/public/docs/ticket_log_viewer.md`（2.1、6.2、Q8）、`web/public/docs/updates/2026-10-29-log-dialog-height-scrollbar.md`。

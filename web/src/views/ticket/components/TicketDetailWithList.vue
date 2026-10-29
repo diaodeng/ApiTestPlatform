@@ -2534,8 +2534,9 @@
     align-items: center;
   }
 
+  /* 全屏日志查看弹窗的高度由 LogViewerDialog 内部的 flex 布局分配，
+     不再覆盖 height: calc(100vh - 56px)：猜高会多出十几像素，弹窗右侧多出一条整列滚动条 */
   .ticket-page :deep(.ticket-log-viewer-dialog .el-dialog__body) {
-    height: calc(100vh - 56px);
     overflow: hidden;
   }
 
