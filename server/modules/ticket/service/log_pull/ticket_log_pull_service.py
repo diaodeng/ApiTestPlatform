@@ -43,6 +43,7 @@ from modules.ticket.entity.vo.ticket_log_pull_vo import (
     TicketLogPullContentModel,
     TicketLogPullContentQueryModel,
     TicketLogPullCreateModel,
+    TicketLogPullEnvironmentItemOptionModel,
     TicketLogPullEnvironmentOptionModel,
     TicketLogPullEnvResolveResultModel,
     TicketLogPullListItemModel,
@@ -2062,11 +2063,18 @@ class TicketLogPullService:
     def list_log_pull_management_records_services(cls, query_db: Session, query: TicketLogPullQueryModel):
         """
         查询日志拉取管理页记录。
+
+        环境筛选按「分组 key / 分组:子环境 / 该分组下的历史子环境 key」匹配，
+        与记录表实际存储口径对齐，避免选了环境却查不到数据。
+
         :param query_db: 数据库会话
         :param query: 查询参数
         :return: 分页结果或列表
         """
-        result = TicketLogPullDao.list_log_pull_records(query_db, query)
+        environment_legacy_values = cls.resolve_environment_legacy_values(query_db, query.environment)
+        result = TicketLogPullDao.list_log_pull_records(
+            query_db, query, environment_legacy_values=environment_legacy_values
+        )
         if query.is_page:
             result.rows = cls._enrich_record_list_items(query_db, result.rows)
             return result
@@ -5149,21 +5157,77 @@ class TicketLogPullService:
         )
 
     @classmethod
-    def _get_environment_options(cls, db: Session) -> list[TicketLogPullEnvironmentOptionModel]:
+    def _load_normalized_external_config(cls, db: Session) -> dict[str, Any]:
         """
-        获取所有可用环境分组选项列表。
+        读取并归一化日志拉取外部接口配置（统一分组格式）。
+
+        环境选项、环境过滤的历史值展开等只读场景统一走这里，避免各处重复
+        “确保配置行 → 读 sys_config → JSON 解析 → 归一化”的步骤。
+
         :param db: 数据库会话
-        :return: 环境分组选项列表
+        :return: 归一化后的分组配置 {group_key: {label, items, defaultItem}}
         """
         cls.ensure_param_config_rows(db)
         config_row = TicketLogPullDao.get_external_config_row(db)
         payload = cls._json_loads(getattr(config_row, "config_value", None), {})
-        normalized = cls._normalize_external_config(payload)
+        return cls._normalize_external_config(payload)
+
+    @classmethod
+    def _get_environment_options(cls, db: Session) -> list[TicketLogPullEnvironmentOptionModel]:
+        """
+        获取所有可用环境分组选项列表，并带上各分组下的子环境选项。
+
+        子环境选项供前端把记录中的 `分组:子环境` 还原成中文名，避免表格里直接
+        展示被截断的原始复合值。
+
+        :param db: 数据库会话
+        :return: 环境分组选项列表
+        """
+        normalized = cls._load_normalized_external_config(db)
         options: list[TicketLogPullEnvironmentOptionModel] = []
         for group_key, group_config in normalized.items():
             label = str(group_config.get("label") or group_key)
-            options.append(TicketLogPullEnvironmentOptionModel(key=group_key, label=label))
+            items_config = (
+                group_config.get("items") if isinstance(group_config.get("items"), dict) else {}
+            )
+            options.append(
+                TicketLogPullEnvironmentOptionModel(
+                    key=group_key,
+                    label=label,
+                    items=[
+                        TicketLogPullEnvironmentItemOptionModel(
+                            key=str(item_key),
+                            label=str(item_config.get("label") or item_key),
+                        )
+                        for item_key, item_config in items_config.items()
+                        if isinstance(item_config, dict)
+                    ],
+                )
+            )
         return options
+
+    @classmethod
+    def resolve_environment_legacy_values(cls, db: Session, environment: str | None) -> list[str]:
+        """
+        解析环境分组下的子环境 key，供记录列表按环境过滤时兼容历史记录。
+
+        环境分组改造前的记录 environment 只存子环境 key（如 uat2），按分组 uat
+        过滤必须把这些 key 一并纳入匹配；改造后的记录存 uat:uat2，由 DAO 的
+        前缀匹配覆盖，因此这里只返回子环境 key 本身。
+
+        :param db: 数据库会话
+        :param environment: 环境分组 key，包含 ":" 的复合值无需展开
+        :return: 该分组下的子环境 key 列表；未传环境或分组不存在时返回空列表
+        """
+        env_key = str(environment or "").strip()
+        if not env_key or ":" in env_key:
+            return []
+        group_config = cls._load_normalized_external_config(db).get(env_key)
+        if not isinstance(group_config, dict):
+            logger.debug(f"日志拉取记录按环境过滤：环境分组 {env_key} 不在外部接口配置中，仅按原值匹配")
+            return []
+        items_config = group_config.get("items") if isinstance(group_config.get("items"), dict) else {}
+        return [str(item_key).strip() for item_key in items_config if str(item_key).strip()]
 
     @classmethod
     def resolve_env_item_services(
@@ -5762,21 +5826,66 @@ class TicketLogPullService:
             raise
 
     @classmethod
+    async def _load_normalized_external_config_async(cls, db: AsyncSession) -> dict[str, Any]:
+        """
+        读取并归一化日志拉取外部接口配置（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :return: 归一化后的分组配置
+        """
+        await cls.ensure_param_config_rows_async(db)
+        config_row = await TicketLogPullDao.get_external_config_row_async(db)
+        payload = cls._json_loads(getattr(config_row, "config_value", None), {})
+        return cls._normalize_external_config(payload)
+
+    @classmethod
     async def _get_environment_options_async(cls, db: AsyncSession) -> list[TicketLogPullEnvironmentOptionModel]:
         """
         获取所有可用环境分组选项列表（异步主方法，语义与同步版一致）。
         :param db: 异步数据库会话
         :return: 环境分组选项列表
         """
-        await cls.ensure_param_config_rows_async(db)
-        config_row = await TicketLogPullDao.get_external_config_row_async(db)
-        payload = cls._json_loads(getattr(config_row, "config_value", None), {})
-        normalized = cls._normalize_external_config(payload)
+        normalized = await cls._load_normalized_external_config_async(db)
         options: list[TicketLogPullEnvironmentOptionModel] = []
         for group_key, group_config in normalized.items():
             label = str(group_config.get("label") or group_key)
-            options.append(TicketLogPullEnvironmentOptionModel(key=group_key, label=label))
+            items_config = (
+                group_config.get("items") if isinstance(group_config.get("items"), dict) else {}
+            )
+            options.append(
+                TicketLogPullEnvironmentOptionModel(
+                    key=group_key,
+                    label=label,
+                    items=[
+                        TicketLogPullEnvironmentItemOptionModel(
+                            key=str(item_key),
+                            label=str(item_config.get("label") or item_key),
+                        )
+                        for item_key, item_config in items_config.items()
+                        if isinstance(item_config, dict)
+                    ],
+                )
+            )
         return options
+
+    @classmethod
+    async def resolve_environment_legacy_values_async(
+        cls, db: AsyncSession, environment: str | None
+    ) -> list[str]:
+        """
+        解析环境分组下的子环境 key（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param environment: 环境分组 key，包含 ":" 的复合值无需展开
+        :return: 该分组下的子环境 key 列表
+        """
+        env_key = str(environment or "").strip()
+        if not env_key or ":" in env_key:
+            return []
+        group_config = (await cls._load_normalized_external_config_async(db)).get(env_key)
+        if not isinstance(group_config, dict):
+            logger.debug(f"日志拉取记录按环境过滤：环境分组 {env_key} 不在外部接口配置中，仅按原值匹配")
+            return []
+        items_config = group_config.get("items") if isinstance(group_config.get("items"), dict) else {}
+        return [str(item_key).strip() for item_key in items_config if str(item_key).strip()]
 
     @classmethod
     async def get_vendor_store_options_services_async(
@@ -6209,11 +6318,18 @@ class TicketLogPullService:
     ):
         """
         查询日志拉取管理页记录（异步主方法，语义与同步版一致）。
+
+        环境筛选同样按「分组 key / 分组:子环境 / 该分组下的历史子环境 key」匹配。
         :param query_db: 异步数据库会话
         :param query: 查询参数
         :return: 分页结果或列表
         """
-        result = await TicketLogPullDao.list_log_pull_records_async(query_db, query)
+        environment_legacy_values = await cls.resolve_environment_legacy_values_async(
+            query_db, query.environment
+        )
+        result = await TicketLogPullDao.list_log_pull_records_async(
+            query_db, query, environment_legacy_values=environment_legacy_values
+        )
         if query.is_page:
             result.rows = await cls._enrich_record_list_items_async(query_db, result.rows)
             return result

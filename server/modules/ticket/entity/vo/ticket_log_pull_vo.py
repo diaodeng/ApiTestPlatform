@@ -142,11 +142,22 @@ class TicketLogPullEnvResolveResultModel(TicketLogPullBaseModel):
     credential_binding_id: str = Field(default="", description="子环境关联的凭证绑定ID")
 
 
+class TicketLogPullEnvironmentItemOptionModel(TicketLogPullBaseModel):
+    """环境子环境选项，用于前端展示“分组 / 子环境”中文名。"""
+
+    key: str = Field(description="子环境 key")
+    label: str = Field(description="子环境展示名称")
+
+
 class TicketLogPullEnvironmentOptionModel(TicketLogPullBaseModel):
     """环境分组选项，用于前端下拉框展示。"""
 
     key: str = Field(description="环境分组 key")
     label: str = Field(description="环境分组展示名称")
+    items: list[TicketLogPullEnvironmentItemOptionModel] = Field(
+        default_factory=list,
+        description="该分组下的子环境选项，供前端把记录里的“分组:子环境”还原成中文名",
+    )
 
 
 class TicketLogPullStoreOptionModel(TicketLogPullBaseModel):
