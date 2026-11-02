@@ -3,10 +3,20 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-10-29
+updated: 2026-11-02
 ---
 
 # 操作日志
+
+## [2026-11-02] FIX | 工单评论编辑器 IME 组合期退格重复输入与 @人回车选中失效双修复
+
+- 现象（用户实锤）：① 中文拼音组合期（候选词未确认）按退格想删拼音，反而把前面的拼音重复打进输入框；② @圈人弹层只能鼠标点选，上下键能移动高亮但回车从不选中。
+- 根因一（IME 退格重复）：prosemirror-view 1.42.8 及以前，组合期（view.composing）的 keydown 会穿透到 keymap 插件链——Chrome 在组合期退格时会先删组合文本再触发一次 keydown，ProseMirror 把该次按键当真实编辑分发（undoInputRule/splitBlock 等），叠加 DOM 同步造成拼音重复。**1.42.9（2026-10-31 发布）新增 `dispatchKey` 守卫：`input.lastKeyDispatched || view.composing` 时直接 return false**，组合期按键不再分发；diff 对比 1.42.8→1.42.9 实锤该守卫正是此场景修复。升级 `prosemirror-view@1.42.9`（@tiptap/pm ^1.42.3 范围内，全树 dedupe 一致）。
+- 根因二（回车不选中）：`createMentionSuggestion` 的 `onKeyDown` Enter 分支调用 `props.command(items[selectedIndex])`——但 **@tiptap/suggestion 的 onKeyDown props 约定只有 `{view, event, range}`，不含 `command`**（command 仅在 onStart/onUpdate 的 props 里）。调用恒抛 `props.command is not a function` TypeError，事件链中断：弹层不关、mention 不插入，M3 上线以来回车选中从未生效过。harness 页直调插件 handleKeyDown 复现实锤。
+- 修复：① 升级 prosemirror-view 1.42.9；② `onStart`/`onUpdate` 缓存 `props.command` 到闭包 `currentCommand`，`onKeyDown` 用缓存值调用（弹层 mouse点选路径不受影响，其走 currentProps.command 原本就有）；③ onKeyDown 首行加 `event.isComposing || keyCode===229` 守卫——组合期回车是"确认拼音"（标准 IME 行为），放行给输入法，防止拼音候选未确认时被联想误消费（双保险，防御未来 suggestion 插件行为变化）。
+- 验证（harness 独立页 + importmap 引生产同款 node_modules + 合成 KeyboardEvent）：非组合期 Enter 选中✓（@张→@张三+mention 节点+弹层关闭）；组合期 Enter 放行✓（不误选，弹层由后续确认流程关闭）；组合期 Backspace 守卫✓（hasGuard=true，文本不变不重复）；build:prod 通过。IME 真实组合路径无法用合成事件完全复现（ProseMirror 依赖 MutationObserver 读真实 DOM 变更），组合期退格的端到端效果以 1.42.9 官方守卫代码为准，待用户真机复测。
+- 教训：**第三方包装层的回调 props 是"按约定裁剪"的子集**，onKeyDown 没有 command 不是 bug 是约定——写联想类渲染器必须在 onStart/onUpdate 缓存 command；Tiptap 插件优先级排序（priority 降序）决定 onKeyDown vs keymap 的消费顺序，但 TypeError 中断会让"看起来没生效"的根因藏在控制台报错里，行为异常先看控制台；升级依赖前先 diff 相邻版本源码（dispatchKey 守卫 3 行代码直接实锤根因，比翻 issue 快）。
+- 文档：updates/2026-11-02-comment-editor-ime-enter-fix.md；用户说明 ticket_detail.md 评论输入区。
 
 ## [2026-10-28] FIX | Chosen 下拉点选录制漏步骤（定制版站点 click 不派发，mouseup capture 兜底）
 

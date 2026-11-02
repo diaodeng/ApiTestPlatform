@@ -79,6 +79,15 @@ EP 无 `settings/terminal/tree` 等名字，一律用语义最近的有效名替
 
 页面固定图标的迁移方式：简单属性替换统一走 `svg-icon` + `el-icon-*` 前缀名（保持既有 hover/尺寸样式零调整）；需要按状态切换或修复死代码的位置直接使用 `<el-icon><组件 /></el-icon>` + 显式 import。
 
+## 后续修复：侧边栏收起图标消失与展开对齐（2026-10-29）
+
+迁移后暴露两个侧边栏样式回归，均已修复（`web/src/assets/styles/sidebar.scss`）：
+
+1. **收起态 EP 图标全部消失**：收起态老规则 `.el-menu--collapse .el-sub-menu > .el-sub-menu__title > i` 原本隐藏 Element UI 时代的展开箭头 `<i>`；EP 图标经 SvgIcon 渲染的正是 `<i class="el-icon">`，被连带 `visibility:hidden`+宽高归零。雪碧图菜单渲染 `<svg>` 不受影响 → 收起后只剩雪碧图菜单（首页、手工建的 CPOS 目录）可见。修复：选择器收窄为 `&>i.el-sub-menu__icon-arrow`，只隐藏真正的 EP 箭头。**教训：菜单图标同时存在 `<svg>`（雪碧图）与 `<i>`（EP 组件）两种 DOM 形态，写图标相关 CSS 不能再假设只有 svg 一种标签。**
+2. **展开态图标大小不一/文字错位**：EP 菜单组件自带 `.el-sub-menu .el-icon { width: var(--el-menu-icon-width)=24px; font-size:18px }`，雪碧图是 `1em=14px`，混排时图标 14 vs 24 宽、文字起点 50 vs 60 错位。修复：侧边栏作用域内新增 `.svg-icon.el-icon { width/min-width/height/font-size: 14px }` 几何归一。作用域仅限 `.sidebar-container`，IconSelect（内联 style 控制尺寸）与顶栏不受影响。
+
+实测（dev 起后端+前端，浏览器 evaluate 几何测量）：收起态 7 个顶级菜单图标全部可见、展开态两类图标统一 14x14、iconCenterOffset 全 0、文字左缘一致。CPOS 双目录为 prod 库 2025-11-20 手工创建的重复死菜单（menu_id 1001202/1001203，无子菜单/权限/角色绑定，仅超管可见），非代码注册问题，由管理员手工删除。
+
 ## 关联文档
 
 - 用户说明：`web/public/docs/menu-icon.md`

@@ -38,6 +38,7 @@
     "nprogress": "0.2.0",
     "pako": "^2.1.0",
     "pinia": "2.1.7",
+    "prosemirror-view": "1.42.9",
     "qrcode": "^1.5.4",
     "sortablejs": "^1.15.3",
     "sql-formatter": "^15.9.0",
