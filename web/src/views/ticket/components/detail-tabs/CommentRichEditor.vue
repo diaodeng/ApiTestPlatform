@@ -112,6 +112,11 @@
   function createMentionSuggestion() {
     let popup = null;
     let currentProps = null;
+    // onKeyDown 回调收到的 props 只有 {view, event, range}（@tiptap/suggestion 约定），
+    // 不含 command；command 仅在 onStart/onUpdate 的 props 里，须缓存供 Enter 选中使用
+    // （2026-11-02 用户实锤：回车选中 @ 人从未生效，props.command undefined 抛 TypeError
+    //  中断事件链，弹层不关、mention 不插入，只能鼠标点选）
+    let currentCommand = null;
     let items = [];
     let selectedIndex = 0;
 
@@ -121,6 +126,7 @@
         popup = null;
       }
       currentProps = null;
+      currentCommand = null;
       items = [];
       selectedIndex = 0;
     };
@@ -189,6 +195,7 @@
       render: () => ({
         onStart: (props) => {
           currentProps = props;
+          currentCommand = props.command || null;
           items = props.items || [];
           popup = document.createElement('div');
           popup.className = 'tc-mention-popup';
@@ -202,6 +209,7 @@
         },
         onUpdate: (props) => {
           currentProps = props;
+          currentCommand = props.command || null;
           items = props.items || [];
           selectedIndex = 0;
           const rect = props.clientRect ? props.clientRect() : null;
@@ -212,6 +220,13 @@
           renderItems();
         },
         onKeyDown: (props) => {
+          // IME 组合期（拼音候选未确认）按键不参与 @ 联想导航：
+          // 此时回车是"确认拼音"（标准输入法行为），若被联想消费会把半截拼音
+          // 直接变成 @人（2026-11-02 用户实锤）；event.isComposing 由
+          // prosemirror-view 原生事件透传，组合期统一放行给输入法
+          if (props.event.isComposing || props.event.keyCode === 229) {
+            return false;
+          }
           if (props.event.key === 'ArrowDown' && items.length) {
             selectedIndex = (selectedIndex + 1) % items.length;
             renderItems();
@@ -223,8 +238,11 @@
             return true;
           }
           if (props.event.key === 'Enter' && items.length) {
-            props.command(items[selectedIndex]);
-            return true;
+            if (currentCommand) {
+              currentCommand(items[selectedIndex]);
+              return true;
+            }
+            return false;
           }
           if (props.event.key === 'Escape') {
             // 删除 @查询串并关闭弹层（标准做法：deleteRange 后联想自动 Exit）
