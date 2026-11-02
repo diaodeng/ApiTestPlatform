@@ -6,7 +6,7 @@ source_type: code
 knowledge_state: stable
 confidence: high
 created: 2026-08-12
-updated: 2026-10-11
+updated: 2026-10-29
 related_files:
   - server/modules/ticket/entity/vo/ticket_log_pull_vo.py
   - server/modules/ticket/controller/ticket_log_pull_controller.py
@@ -26,6 +26,7 @@ related_files:
   - web/src/views/ticket/syncAutomation/hooks/useLogPullExternalConfig.js
   - web/src/api/ticket/logPull.js
   - web/src/api/ticket/ticket.js
+  - server/tests/test_ticket_log_pull_record_environment_filter.py
 ---
 
 # 日志拉取环境分组配置
@@ -103,6 +104,31 @@ related_files:
 
 - `TicketLogPullRecord.environment` 字段存储 `group_key:item_key` 格式（如 `uat:uat2`）
 - 历史记录存储旧环境 key 仍可兼容，`_get_external_config_dict` 会遍历分组查找匹配
+
+### 记录列表的环境筛选口径（2026-10-29 修复）
+
+**缺陷背景**：查询区「环境」下拉的选项来自外部接口配置的环境**分组**（`_get_environment_options` 返回 `key=group_key`），
+而记录表存的是 `group_key:item_key`；早期 DAO 用等值匹配 `environment == 'UAT'`，对 `UAT:UAT1` 恒不成立，
+导致「日志拉取管理页选环境后查询恒为空、选全部环境正常」。
+
+**现行口径**（`TicketLogPullDao.build_environment_filter(environment, extra_values)`）：
+
+| 匹配类型 | 命中值示例 | 覆盖场景 |
+| --- | --- | --- |
+| 分组等值 | `UAT` | 早期只存分组 key 的记录 |
+| `分组key:` 前缀 | `UAT:UAT1`、`UAT:UAT2` | 当前口径；子环境后来从配置删除也能查到 |
+| 历史子环境等值 | `uat2` | 环境分组改造前只存子环境 key 的旧记录，由 `extra_values` 传入 |
+
+- 前缀匹配使用 `startswith(..., autoescape=True)`，分组 key 中的 `_`/`%` 按字面处理，不会误命中相似分组（如 `UAT` 不会命中 `UATX:...`）
+- 传入值本身已含 `:` 时按精确复合值匹配，避免把 `uat` 当成 `uat1` 的前缀
+- 历史子环境 key 由 `TicketLogPullService.resolve_environment_legacy_values(_async)` 按外部接口配置展开（仅在选择分组且分组存在时读配置）；分组被删除后返回空列表，只按原值匹配并留 debug 日志
+- 生效范围：`list_log_pull_records(_async)`（管理页，带 `environment_legacy_values`）与 `list_ticket_records(_async)`（工单详情 Tab，无历史展开）；两个接口的 `environment` 参数行为因此一致
+
+**配套变更**：
+
+- `TicketLogPullEnvironmentOptionModel` 新增 `items: [{key, label}]`，`vendor-store-options` 的 `environments` 返回子环境信息，前端「环境」列按「分组名 / 子环境名」展示（`getEnvironmentLabel` + `environmentLabelMap`），历史值回退原始值
+- 配置读取收敛到 `_load_normalized_external_config(_async)`，环境选项、历史值展开复用同一入口
+- 回归测试：`server/tests/test_ticket_log_pull_record_environment_filter.py`（sqlite 内存库，覆盖三种口径、全部环境、LIKE 转义与异步链路）
 
 ## 门店编号空间治理（2026-09-22 新增，INC00002013662）
 

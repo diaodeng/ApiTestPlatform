@@ -127,8 +127,8 @@
         height="100%"
       >
       <el-table-column label="记录ID" prop="id" width="180" show-overflow-tooltip />
-      <el-table-column label="环境" width="110" align="center" show-overflow-tooltip>
-        <template #default="scope">{{ scope.row.environment || '-' }}</template>
+      <el-table-column label="环境" width="150" align="center" show-overflow-tooltip>
+        <template #default="scope">{{ getEnvironmentLabel(scope.row.environment) }}</template>
       </el-table-column>
       <el-table-column label="关联工单" min-width="220" show-overflow-tooltip>
         <template #default="scope">
@@ -686,6 +686,8 @@ const queryStoreOptions = ref([])
 const queryStoreLoading = ref(false)
 const parameterExamples = ref([])
 const environmentOptions = ref([])
+// 环境展示名映射：{ 分组key: 分组名, '分组:子环境': '分组名 / 子环境名' }
+const environmentLabelMap = ref({})
 const pushOptions = ref([])
 const selectedRecord = ref(null)
 const storeConfigOpen = ref(false)
@@ -919,15 +921,40 @@ function resetStoreConfigQuery() {
 }
 
 /**
- * 环境分组 key 转展示名称，未匹配时回退原始 key，空值显示占位符。
- * @param {string} environment 环境分组 key
+ * 环境值转展示名称，未匹配时回退原始值，空值显示占位符。
+ *
+ * 同时兼容两种来源：
+ * 1. 日志拉取记录里的 `分组:子环境` 复合值（如 UAT:UAT1）→ 显示「分组名 / 子环境名」；
+ * 2. 门店配置里的环境分组 key（如 UAT）→ 显示分组名。
+ * @param {string} environment 环境值（分组 key 或 分组:子环境）
  * @returns {string} 展示名称
  */
 function getEnvironmentLabel(environment) {
   const key = String(environment || '').trim()
   if (!key) return '-'
-  const matched = environmentOptions.value.find(item => item.key === key)
-  return matched?.label || key
+  return environmentLabelMap.value[key] || key
+}
+
+/**
+ * 根据环境分组/子环境选项重建展示名映射，选项加载完成后调用。
+ * 键包含分组 key 与 `分组:子环境` 复合值，值为对应中文名。
+ */
+function rebuildEnvironmentLabelMap() {
+  const map = {}
+  environmentOptions.value.forEach(group => {
+    const groupKey = String(group?.key || '').trim()
+    if (!groupKey) return
+    const groupLabel = String(group?.label || groupKey).trim()
+    map[groupKey] = groupLabel
+    const items = Array.isArray(group?.items) ? group.items : []
+    items.forEach(item => {
+      const itemKey = String(item?.key || '').trim()
+      if (!itemKey) return
+      const itemLabel = String(item?.label || itemKey).trim()
+      map[`${groupKey}:${itemKey}`] = `${groupLabel} / ${itemLabel}`
+    })
+  })
+  environmentLabelMap.value = map
 }
 
 function resetStoreConfigImportDialog() {
@@ -1067,6 +1094,8 @@ function loadVendorOptions() {
     environmentOptions.value = Array.isArray(response.data?.environments)
       ? response.data.environments
       : []
+    // 环境下拉与列表展示共用同一份选项，选项刷新后同步重建展示名映射
+    rebuildEnvironmentLabelMap()
     parameterExamples.value = Array.isArray(response.data?.parameterExamples)
       ? response.data.parameterExamples
       : []

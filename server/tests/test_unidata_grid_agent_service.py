@@ -656,3 +656,67 @@ async def test_request_gateway_auto_registers_undiscovered_client(monkeypatch):
     agent_service_module.grid_capable_agents.clear()
     agent_service_module.agents.clear()
     grid_module.UnidataGridAgentService._capability_cache.clear()
+
+
+async def test_query_service_grid_list_tables_and_columns_real_signature(monkeypatch):
+    """库下表清单/表字段走执行节点链路时，必须真实调用到 grid 服务（参数名不匹配会立即 TypeError）。
+
+    回归：`_fetch_table_rows` 曾用 `agent_code=` 调 `list_tables_by_database`（形参是 prefer_agent），
+    线上表现为点开库节点即 500；此前测试只 mock 了 list_database_permissions，没覆盖这两条路径。
+    """
+    captured = []
+
+    async def fake_get_enabled(cls, db, code):
+        return _grid_source()
+
+    async def fake_send(agent_code, message, request_id=None, timeout_seconds=None):
+        captured.append((agent_code, message["gateway_request"]["path"]))
+        path = message["gateway_request"]["path"]
+        if path == "/api/v1/assets/tables":
+            body = {
+                "success": True,
+                "message": "",
+                "data": {
+                    "list": [
+                        {
+                            "dbName": "dmall_order",
+                            "tableName": "wm_order",
+                            "fullName": "dmall_order.wm_order",
+                            "chineseName": "订单",
+                        }
+                    ]
+                },
+            }
+        else:
+            body = {"success": True, "message": "", "data": {"fields": [{"name": "id", "type": "bigint"}]}}
+        return _ok_response(body)
+
+    monkeypatch.setattr(UnidataDatasourceService, "get_enabled_datasource", classmethod(fake_get_enabled))
+    _stub_credential(monkeypatch)
+    monkeypatch.setattr(grid_module, "send_message", fake_send)
+    _set_online_agents("agent-a")
+
+    tables = await UnidataQueryService.list_tables(
+        db=_FakeDb(),
+        source_code="prod",
+        db_name="dmall_order",
+        keyword="",
+        page_no=1,
+        page_size=20,
+        requester="zhangsan",
+        agent_code="agent-a",
+    )
+    assert tables["total"] == 1
+    assert tables["rows"][0].table_name == "wm_order"
+    assert tables["rows"][0].chinese_name == "订单"
+
+    columns = await UnidataQueryService.list_columns(
+        db=_FakeDb(),
+        source_code="prod",
+        table_full_name="dmall_order.wm_order",
+        requester="zhangsan",
+        agent_code="agent-a",
+    )
+    assert [column.name for column in columns] == ["id"]
+    # 两次调用都派发到用户指定的节点
+    assert [agent for agent, _ in captured] == ["agent-a", "agent-a"]

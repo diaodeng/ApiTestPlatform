@@ -256,6 +256,41 @@ class TicketLogPullDao:
         )
 
     @classmethod
+    def build_environment_filter(
+        cls, environment: str | None, extra_values: Iterable[str] | None = None
+    ):
+        """
+        构造日志拉取记录的环境过滤条件。
+
+        记录表 environment 列存的是 `分组:子环境` 复合值（如 `UAT:UAT1`），而查询区下拉
+        传的是环境分组 key（如 `UAT`），因此不能用等值匹配，必须同时命中三类值：
+
+        1. 分组 key 本身（早期录入、未拼子环境的记录）；
+        2. 以 `分组 key:` 开头的复合值（当前口径；历史子环境即使已从配置中删除也仍能命中）；
+        3. extra_values（环境分组改造前只存子环境 key 的历史记录，由调用方按配置展开）。
+
+        :param environment: 环境分组 key，为空表示不按环境过滤
+        :param extra_values: 额外参与等值匹配的历史环境值，可为空
+        :return: SQLAlchemy 过滤条件；未传环境时返回 None
+        """
+        env_key = str(environment or "").strip()
+        if not env_key:
+            return None
+        equal_values = [env_key]
+        for value in extra_values or ():
+            normalized = str(value or "").strip()
+            if normalized and normalized not in equal_values:
+                equal_values.append(normalized)
+        # 调用方显式传了 group:item 时按精确复合值匹配，避免把 uat 当成 uat1 的前缀
+        if ":" in env_key:
+            return TicketLogPullRecord.environment.in_(equal_values)
+        return or_(
+            TicketLogPullRecord.environment.in_(equal_values),
+            # autoescape 防止分组 key 里的 %、_ 被当成 LIKE 通配符
+            TicketLogPullRecord.environment.startswith(f"{env_key}:", autoescape=True),
+        )
+
+    @classmethod
     def list_ticket_records(cls, db: Session, query: TicketLogPullQueryModel):
         """
         分页查询指定工单的日志拉取记录。
@@ -263,6 +298,8 @@ class TicketLogPullDao:
         :param query: 查询参数
         :return: 分页结果
         """
+        # 查询模型允许传 environment，这里按同一口径过滤，避免参数“传了但不生效”
+        environment_condition = cls.build_environment_filter(query.environment)
         record_query = (
             db.query(TicketLogPullRecord)
             .options(
@@ -272,17 +309,24 @@ class TicketLogPullDao:
             .filter(
                 TicketLogPullRecord.ticket_id == query.ticket_id,
                 TicketLogPullRecord.status == query.status if query.status else True,
+                environment_condition if environment_condition is not None else True,
             )
             .order_by(TicketLogPullRecord.create_time.desc(), TicketLogPullRecord.id.desc())
         )
         return PageUtil.paginate(record_query, query.page_num, query.page_size, query.is_page)
 
     @classmethod
-    def list_log_pull_records(cls, db: Session, query: TicketLogPullQueryModel):
+    def list_log_pull_records(
+        cls,
+        db: Session,
+        query: TicketLogPullQueryModel,
+        environment_legacy_values: Iterable[str] | None = None,
+    ):
         """
         分页查询日志拉取管理记录。
         :param db: 数据库会话
         :param query: 查询参数
+        :param environment_legacy_values: 环境分组下的历史子环境 key，用于兼容旧记录的环境过滤
         :return: 分页结果或列表
         """
         keyword = str(query.keyword or "").strip()
@@ -309,6 +353,10 @@ class TicketLogPullDao:
                 ]
             )
 
+        # 环境过滤：兼容分组 key、分组:子环境复合值以及历史子环境 key
+        environment_condition = cls.build_environment_filter(
+            query.environment, environment_legacy_values
+        )
         record_query = (
             db.query(TicketLogPullRecord)
             .options(
@@ -319,9 +367,7 @@ class TicketLogPullDao:
             .filter(
                 TicketLogPullRecord.ticket_id == query.ticket_id if query.ticket_id is not None else True,
                 TicketLogPullRecord.status == query.status if query.status else True,
-                TicketLogPullRecord.environment == query.environment
-                if query.environment
-                else True,
+                environment_condition if environment_condition is not None else True,
                 TicketLogPullRecord.vendor_id == query.vendor_id if query.vendor_id is not None else True,
                 TicketLogPullRecord.store_id == query.store_id if query.store_id is not None else True,
                 TicketLogPullRecord.pos_no == query.pos_no if query.pos_no is not None else True,
@@ -1307,6 +1353,10 @@ class TicketLogPullDao:
             TicketLogPullRecord.ticket_id == query.ticket_id,
             TicketLogPullRecord.status == query.status if query.status else True,
         ]
+        # 与同步版口径一致：传了 environment 就按分组/复合值过滤
+        environment_condition = cls.build_environment_filter(query.environment)
+        if environment_condition is not None:
+            conditions.append(environment_condition)
         stmt = (
             select(TicketLogPullRecord)
             .where(*conditions)
@@ -1315,7 +1365,12 @@ class TicketLogPullDao:
         return await AsyncPageUtil.paginate(db, stmt, query.page_num, query.page_size, query.is_page)
 
     @classmethod
-    async def list_log_pull_records_async(cls, db: AsyncSession, query: TicketLogPullQueryModel):
+    async def list_log_pull_records_async(
+        cls,
+        db: AsyncSession,
+        query: TicketLogPullQueryModel,
+        environment_legacy_values: Iterable[str] | None = None,
+    ):
         """
         分页查询日志拉取管理记录（异步主方法，语义与同步版一致）。
 
@@ -1325,6 +1380,7 @@ class TicketLogPullDao:
         实际加载大列，因此不 defer 与同步版执行语义一致。
         :param db: 异步数据库会话
         :param query: 查询参数
+        :param environment_legacy_values: 环境分组下的历史子环境 key，用于兼容旧记录的环境过滤
         :return: 分页结果或列表
         """
         keyword = str(query.keyword or "").strip()
@@ -1351,15 +1407,17 @@ class TicketLogPullDao:
                 ]
             )
 
+        # 环境过滤：兼容分组 key、分组:子环境复合值以及历史子环境 key
+        environment_condition = cls.build_environment_filter(
+            query.environment, environment_legacy_values
+        )
         stmt = (
             select(TicketLogPullRecord)
             .outerjoin(Ticket, Ticket.ticket_id == TicketLogPullRecord.ticket_id)
             .where(
                 TicketLogPullRecord.ticket_id == query.ticket_id if query.ticket_id is not None else True,
                 TicketLogPullRecord.status == query.status if query.status else True,
-                TicketLogPullRecord.environment == query.environment
-                if query.environment
-                else True,
+                environment_condition if environment_condition is not None else True,
                 TicketLogPullRecord.vendor_id == query.vendor_id if query.vendor_id is not None else True,
                 TicketLogPullRecord.store_id == query.store_id if query.store_id is not None else True,
                 TicketLogPullRecord.pos_no == query.pos_no if query.pos_no is not None else True,
