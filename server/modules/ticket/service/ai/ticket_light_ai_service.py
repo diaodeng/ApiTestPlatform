@@ -26,6 +26,12 @@ class TicketLightAiService:
     """
 
     DEFAULT_TIMEOUT_SEC = 60
+    # 结构化错误码：超时类失败统一标记，供审计筛选和后续补偿任务判定使用
+    ERROR_CODE_TIMEOUT = "AI_TIMEOUT"
+    # httpx 超时异常类型名集合：协议层未包装异常，按类型名判定超时类失败
+    TIMEOUT_EXCEPTION_NAMES = frozenset(
+        {"TimeoutException", "ConnectTimeout", "ReadTimeout", "WriteTimeout", "PoolTimeout"}
+    )
     JSON_BLOCK_PATTERN = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.IGNORECASE | re.DOTALL)
     TICKET_CATEGORY_CANDIDATES = (
         "促销",
@@ -677,26 +683,26 @@ class TicketLightAiService:
         return ""
 
     @classmethod
-    def _resolve_task_settings(cls, db: Session, section_name: str) -> tuple[str, str, str]:
+    def _resolve_task_settings(cls, db: Session, section_name: str) -> tuple[str, str, str, int]:
         """
-        解析轻量 AI 任务使用的 Provider、模型和提示词编码。
+        解析轻量 AI 任务使用的 Provider、模型、提示词编码和调用超时秒数。
         :param db: 数据库会话
         :param section_name: 工单同步配置中的任务配置段名称
-        :return: (provider_code, model_name, prompt_code)
+        :return: (provider_code, model_name, prompt_code, timeout_sec)
         """
         return TicketSyncAiConfigService.resolve_task_settings(db, section_name)
 
     @classmethod
-    def _resolve_classification_task_settings(cls, db: Session) -> tuple[str, str, str]:
+    def _resolve_classification_task_settings(cls, db: Session) -> tuple[str, str, str, int]:
         """
-        解析工单分类统计使用的 Provider、模型和提示词编码。
+        解析工单分类统计使用的 Provider、模型、提示词编码和调用超时秒数。
         :param db: 数据库会话。
-        :return: (provider_code, model_name, prompt_code)。
+        :return: (provider_code, model_name, prompt_code, timeout_sec)。
         """
-        provider_code, model_name, prompt_code = cls._resolve_task_settings(db, "aiClassification")
+        provider_code, model_name, prompt_code, timeout_sec = cls._resolve_task_settings(db, "aiClassification")
         if not prompt_code or prompt_code == "ticket_category_classify_default":
             prompt_code = "ticket_stat_classify_default"
-        return provider_code, model_name, prompt_code
+        return provider_code, model_name, prompt_code, timeout_sec
 
     @staticmethod
     def _json_safe_value(value: Any) -> Any:
@@ -871,6 +877,7 @@ class TicketLightAiService:
         token_usage: dict[str, Any] | None = None,
         status: str = "pending",
         error_message: str | None = None,
+        error_code: str | None = None,
         created_by_name: str | None = None,
     ) -> dict[str, Any]:
         """
@@ -890,6 +897,7 @@ class TicketLightAiService:
         :param token_usage: Token用量
         :param status: 执行状态
         :param error_message: 错误信息
+        :param error_code: 结构化错误码（如 AI_TIMEOUT），仅失败态写入
         :param created_by_name: 创建人名称
         :return: 审计记录数据
         """
@@ -909,8 +917,26 @@ class TicketLightAiService:
             "response_text": response_text,
             "token_usage": cls._json_safe_value(token_usage) if token_usage is not None else None,
             "error_message": error_message,
+            # 错误码仅在失败态写入，成功/跳过态显式置空防止残留旧值
+            "error_code": error_code if status == "failed" else None,
             "created_by_name": created_by_name or "system",
         }
+
+    @classmethod
+    def _resolve_error_code(cls, exc: Exception) -> str | None:
+        """
+        按异常类型判定结构化错误码：超时类异常返回 AI_TIMEOUT，其余返回 None。
+        协议层 httpx 超时异常未被包装直接上抛，按异常类型名集合判定可同时覆盖同步与异步调用链。
+        :param exc: 捕获到的异常
+        :return: 结构化错误码或 None
+        """
+        current: BaseException | None = exc
+        # 逐层解包异常链（raise from / implicit context），任一层命中超时即判定
+        while current is not None:
+            if type(current).__name__ in cls.TIMEOUT_EXCEPTION_NAMES:
+                return cls.ERROR_CODE_TIMEOUT
+            current = current.__cause__ or current.__context__
+        return None
 
     @classmethod
     def generate_ticket_knowledge_case(
@@ -934,7 +960,7 @@ class TicketLightAiService:
                 f"工单知识提炼AI跳过: 总开关关闭, ticket_no={getattr(ticket, 'ticket_no', '') or '-'}"
             )
             return {}, {"provider_code": "", "prompt_code": "", "skipped": True}
-        provider_code, model_name, prompt_code = cls._resolve_task_settings(db, "knowledgeConfig")
+        provider_code, model_name, prompt_code, timeout_sec = cls._resolve_task_settings(db, "knowledgeConfig")
         context_text = cls._build_knowledge_context(ticket, timeline)
         # 口径约定（2026-10-03 起）：description 即原文，不再读 extra_data.origin_description
         request_payload = {
@@ -1036,6 +1062,7 @@ class TicketLightAiService:
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
                 temperature=0.2,
+                timeout_sec=timeout_sec,
                 model_name=model_name if model_name else None,
             )
             parsed_data = cls._normalize_knowledge_case_data(cls._extract_json_object(raw_text))
@@ -1057,7 +1084,9 @@ class TicketLightAiService:
             }
         except Exception as exc:
             logger.warning(f"工单知识库提炼失败，已回退规则提炼: {exc}")
-            cls._finish_execution_record(db, execution_id, status="failed", error_message=str(exc))
+            cls._finish_execution_record(
+                db, execution_id, status="failed", error_message=str(exc), error_code=cls._resolve_error_code(exc)
+            )
             return {}, {
                 "provider_code": provider_code,
                 "prompt_code": prompt_code,
@@ -1094,6 +1123,7 @@ class TicketLightAiService:
         response_text: str | None = None,
         token_usage: dict[str, Any] | None = None,
         error_message: str | None = None,
+        error_code: str | None = None,
     ) -> None:
         """
         更新轻量 AI 审计记录。
@@ -1104,6 +1134,7 @@ class TicketLightAiService:
         :param response_text: 原始响应文本
         :param token_usage: Token用量
         :param error_message: 错误信息
+        :param error_code: 结构化错误码（如 AI_TIMEOUT）
         :return: 无
         """
         if not execution_id:
@@ -1121,6 +1152,7 @@ class TicketLightAiService:
                         "response_text": response_text,
                         "token_usage": cls._json_safe_value(token_usage) if token_usage is not None else None,
                         "error_message": error_message,
+                        "error_code": error_code,
                     },
                 )
         except Exception as exc:
@@ -1224,6 +1256,8 @@ class TicketLightAiService:
         provider_code = str(ai_sync_extract.get("providerCode") or "").strip()
         model_name = str(ai_sync_extract.get("modelName") or "").strip()
         prompt_code = str(ai_sync_extract.get("promptCode") or "").strip()
+        # 调用超时秒数：从统一提取配置段读取，非法值回退全局默认
+        timeout_sec = TicketSyncAiConfigService.normalize_timeout_sec(ai_sync_extract.get("timeoutSec"))
         if not provider_code:
             execution_id = cls._write_execution_record(
                 execution_data=cls._build_execution_payload(
@@ -1361,6 +1395,7 @@ class TicketLightAiService:
                 provider=provider,
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
+                timeout_sec=timeout_sec,
                 model_name=model_name if model_name else None,
             )
             parsed_payload = cls._extract_json_object(response_text)
@@ -1452,7 +1487,9 @@ class TicketLightAiService:
                 "token_usage": token_usage,
             }
         except Exception as exc:
-            cls._finish_execution_record(db, execution_id, status="failed", error_message=str(exc))
+            cls._finish_execution_record(
+                db, execution_id, status="failed", error_message=str(exc), error_code=cls._resolve_error_code(exc)
+            )
             logger.warning(f"工单同步统一提取失败: {exc}")
             return empty_result, {
                 "provider_code": provider_code,
@@ -1495,7 +1532,7 @@ class TicketLightAiService:
             )
             return "", {"provider_code": "", "prompt_code": "", "summary_title": "", "skipped": True}
 
-        provider_code, model_name, prompt_code = cls._resolve_task_settings(db, "titleSummaryConfig")
+        provider_code, model_name, prompt_code, timeout_sec = cls._resolve_task_settings(db, "titleSummaryConfig")
         if not provider_code or not prompt_code:
             execution_id = cls._write_execution_record(
                 execution_data=cls._build_execution_payload(
@@ -1616,6 +1653,7 @@ class TicketLightAiService:
                 provider=provider,
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
+                timeout_sec=timeout_sec,
                 model_name=model_name if model_name else None,
             )
             summary_title = str(raw_summary or "").strip()
@@ -1636,7 +1674,9 @@ class TicketLightAiService:
             }
         except Exception as exc:
             logger.warning(f"工单标题总结失败，已回退描述截断: {exc}")
-            cls._finish_execution_record(db, execution_id, status="failed", error_message=str(exc))
+            cls._finish_execution_record(
+                db, execution_id, status="failed", error_message=str(exc), error_code=cls._resolve_error_code(exc)
+            )
             return "", {
                 "provider_code": provider_code,
                 "prompt_code": prompt_code,
@@ -1693,6 +1733,8 @@ class TicketLightAiService:
         provider_code = str(override_provider_code or "").strip() or str(config.get("providerCode") or "").strip()
         model_name = str(override_model_name or "").strip() or str(config.get("modelName") or "").strip()
         prompt_code = str(override_prompt_code or "").strip() or str(config.get("promptCode") or "").strip()
+        # 调用超时秒数：状态总结配置段独立维护，非法值回退全局默认
+        timeout_sec = TicketSyncAiConfigService.normalize_timeout_sec(config.get("timeoutSec"))
 
         title_text = str(getattr(ticket, "title", "") or "").strip()
         description_text = str(getattr(ticket, "description", "") or "").strip()
@@ -1776,6 +1818,7 @@ class TicketLightAiService:
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
                 temperature=0.2,
+                timeout_sec=timeout_sec,
                 model_name=model_name if model_name else None,
             )
             # 一句话总结：压平换行，防止模型输出多段文本破坏展示位
@@ -1801,7 +1844,9 @@ class TicketLightAiService:
             logger.warning(
                 f"工单状态总结失败: source_id={source_id}, source_ref={source_ref or '-'}, error={exc}"
             )
-            cls._finish_execution_record(db, execution_id, status="failed", error_message=str(exc))
+            cls._finish_execution_record(
+                db, execution_id, status="failed", error_message=str(exc), error_code=cls._resolve_error_code(exc)
+            )
             return "", {"provider_code": provider_code, "prompt_code": prompt_code,
                         "summary_text": "", "status": "failed", "error": str(exc)}
 
@@ -1916,9 +1961,12 @@ class TicketLightAiService:
                 "skipReason": "标题和描述为空",
             }
 
-        default_provider_code, default_model_name, default_prompt_code = cls._resolve_classification_task_settings(db)
+        default_provider_code, default_model_name, default_prompt_code, default_timeout_sec = (
+            cls._resolve_classification_task_settings(db)
+        )
         provider_code = str(override_provider_code or "").strip() or default_provider_code
         prompt_code = str(override_prompt_code or "").strip() or default_prompt_code
+        timeout_sec = default_timeout_sec
         if not prompt_code or prompt_code == "ticket_category_classify_default":
             prompt_code = "ticket_stat_classify_default"
         options = stat_options if isinstance(stat_options, dict) else {}
@@ -2037,6 +2085,7 @@ class TicketLightAiService:
         try:
             response_text, token_usage = cls._call_model_api(
                 provider=provider, system_prompt=system_prompt, user_prompt=user_prompt,
+                timeout_sec=timeout_sec,
                 model_name=default_model_name if default_model_name else None,
             )
             response_text = response_text.strip()
@@ -2068,7 +2117,9 @@ class TicketLightAiService:
             }
         except Exception as exc:
             logger.warning(f"工单AI分类统计失败: {exc}")
-            cls._finish_execution_record(db, execution_id, status="failed", error_message=str(exc))
+            cls._finish_execution_record(
+                db, execution_id, status="failed", error_message=str(exc), error_code=cls._resolve_error_code(exc)
+            )
             return empty_result, {
                 "provider_code": provider_code,
                 "prompt_code": prompt_code,
@@ -2111,7 +2162,7 @@ class TicketLightAiService:
                 f"source_id={source_id}, source_ref={source_ref}"
             )
             return origin_text, {"provider_code": "", "prompt_code": "", "translated_text": "", "skipped": True}
-        provider_code, model_name, prompt_code = cls._resolve_task_settings(db, "translateConfig")
+        provider_code, model_name, prompt_code, timeout_sec = cls._resolve_task_settings(db, "translateConfig")
         if not provider_code or not prompt_code:
             logger.info(
                 f"工单轻量翻译跳过: provider/prompt 未配置, provider={provider_code or '-'}, "
@@ -2207,6 +2258,7 @@ class TicketLightAiService:
                 provider=provider,
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
+                timeout_sec=timeout_sec,
                 model_name=model_name if model_name else None,
             )
             cls._finish_execution_record(
@@ -2219,7 +2271,9 @@ class TicketLightAiService:
             )
         except Exception as exc:
             logger.warning(f"工单翻译失败，已回退原文: {exc}")
-            cls._finish_execution_record(db, execution_id, status="failed", error_message=str(exc))
+            cls._finish_execution_record(
+                db, execution_id, status="failed", error_message=str(exc), error_code=cls._resolve_error_code(exc)
+            )
             return origin_text, {
                 "provider_code": provider_code,
                 "prompt_code": prompt_code,
@@ -2265,6 +2319,7 @@ class TicketLightAiService:
         response_text: str | None = None,
         token_usage: dict[str, Any] | None = None,
         error_message: str | None = None,
+        error_code: str | None = None,
     ) -> None:
         """
         更新轻量 AI 审计记录（异步版），使用独立异步短会话，失败仅告警。
@@ -2275,6 +2330,7 @@ class TicketLightAiService:
         :param response_text: 原始响应文本
         :param token_usage: Token用量
         :param error_message: 错误信息
+        :param error_code: 结构化错误码（如 AI_TIMEOUT）
         :return: 无
         """
         if not execution_id:
@@ -2292,6 +2348,7 @@ class TicketLightAiService:
                         "response_text": response_text,
                         "token_usage": cls._json_safe_value(token_usage) if token_usage is not None else None,
                         "error_message": error_message,
+                        "error_code": error_code,
                     },
                 )
         except Exception as exc:
@@ -2336,9 +2393,8 @@ class TicketLightAiService:
                 f"source_id={source_id}, source_ref={source_ref}"
             )
             return origin_text, {"provider_code": "", "prompt_code": "", "translated_text": "", "skipped": True}
-        provider_code, model_name, prompt_code = await TicketSyncAiConfigService.resolve_task_settings_async(
-            db, "translateConfig"
-        )
+        task_settings = await TicketSyncAiConfigService.resolve_task_settings_async(db, "translateConfig")
+        provider_code, model_name, prompt_code, timeout_sec = task_settings
         if not provider_code or not prompt_code:
             logger.info(
                 f"工单轻量翻译跳过: provider/prompt 未配置, provider={provider_code or '-'}, "
@@ -2438,6 +2494,7 @@ class TicketLightAiService:
                 provider=provider,
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
+                timeout_sec=timeout_sec,
                 model_name=model_name if model_name else None,
             )
             await cls._finish_execution_record_async(
@@ -2449,7 +2506,9 @@ class TicketLightAiService:
             )
         except Exception as exc:
             logger.warning(f"工单翻译失败，已回退原文: {exc}")
-            await cls._finish_execution_record_async(execution_id, status="failed", error_message=str(exc))
+            await cls._finish_execution_record_async(
+                execution_id, status="failed", error_message=str(exc), error_code=cls._resolve_error_code(exc)
+            )
             return origin_text, {
                 "provider_code": provider_code,
                 "prompt_code": prompt_code,

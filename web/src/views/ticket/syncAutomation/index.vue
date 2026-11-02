@@ -317,6 +317,21 @@
                     </el-select>
                   </el-form-item>
                 </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="调用超时(秒)">
+                    <el-input-number
+                      v-model="form.aiSyncExtract.timeoutSec"
+                      :min="10"
+                      :max="600"
+                      :step="10"
+                      controls-position="right"
+                      style="width: 100%"
+                    />
+                    <div class="mapping-desc" style="font-size: 12px">
+                      统一提取调用AI的超时秒数，超时后本次提取失败并记审计（错误码 AI_TIMEOUT）；10~600，默认90
+                    </div>
+                  </el-form-item>
+                </el-col>
               </el-row>
 
               <el-divider content-position="left">提取字段配置</el-divider>
@@ -416,6 +431,21 @@
                     </el-select>
                   </el-form-item>
                 </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="调用超时(秒)">
+                    <el-input-number
+                      v-model="form.titleSummaryConfig.timeoutSec"
+                      :min="10"
+                      :max="600"
+                      :step="10"
+                      controls-position="right"
+                      style="width: 100%"
+                    />
+                    <div class="mapping-desc" style="font-size: 12px">
+                      标题总结调用AI的超时秒数；10~600，默认90
+                    </div>
+                  </el-form-item>
+                </el-col>
               </el-row>
             </el-form>
           </el-card>
@@ -494,6 +524,21 @@
                     />
                     <div class="mapping-desc" style="font-size: 12px">
                       描述与评论拼接后的总字符上限，超长时按评论尾部→描述尾部顺序截断
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="调用超时(秒)">
+                    <el-input-number
+                      v-model="form.statusSummaryConfig.timeoutSec"
+                      :min="10"
+                      :max="600"
+                      :step="10"
+                      controls-position="right"
+                      style="width: 100%"
+                    />
+                    <div class="mapping-desc" style="font-size: 12px">
+                      状态总结调用AI的超时秒数；10~600，默认90
                     </div>
                   </el-form-item>
                 </el-col>
@@ -629,6 +674,21 @@
                     </el-select>
                   </el-form-item>
                 </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="调用超时(秒)">
+                    <el-input-number
+                      v-model="form.translateConfig.timeoutSec"
+                      :min="10"
+                      :max="600"
+                      :step="10"
+                      controls-position="right"
+                      style="width: 100%"
+                    />
+                    <div class="mapping-desc" style="font-size: 12px">
+                      翻译调用AI的超时秒数；10~600，默认90
+                    </div>
+                  </el-form-item>
+                </el-col>
               </el-row>
             </el-form>
           </el-card>
@@ -743,6 +803,21 @@
                         :value="item.templateCode || item.value"
                       />
                     </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="调用超时(秒)">
+                    <el-input-number
+                      v-model="form.aiClassification.timeoutSec"
+                      :min="10"
+                      :max="600"
+                      :step="10"
+                      controls-position="right"
+                      style="width: 100%"
+                    />
+                    <div class="mapping-desc" style="font-size: 12px">
+                      AI分类统计调用AI的超时秒数；10~600，默认90
+                    </div>
                   </el-form-item>
                 </el-col>
               </el-row>
@@ -1680,6 +1755,21 @@
                         :value="item.templateCode || item.value"
                       />
                     </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="调用超时(秒)">
+                    <el-input-number
+                      v-model="form.knowledgeConfig.timeoutSec"
+                      :min="10"
+                      :max="600"
+                      :step="10"
+                      controls-position="right"
+                      style="width: 100%"
+                    />
+                    <div class="mapping-desc" style="font-size: 12px">
+                      知识提炼调用AI的超时秒数；10~600，默认90
+                    </div>
                   </el-form-item>
                 </el-col>
               </el-row>

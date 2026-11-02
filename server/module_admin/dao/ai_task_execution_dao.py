@@ -44,6 +44,8 @@ class AiTaskExecutionDao:
             query = query.filter(SysAiTaskExecution.provider_code == query_object.provider_code)
         if query_object.status:
             query = query.filter(SysAiTaskExecution.status == query_object.status)
+        if query_object.error_code:
+            query = query.filter(SysAiTaskExecution.error_code == query_object.error_code)
         if query_object.keyword:
             like_keyword = f"%{query_object.keyword}%"
             query = query.filter(

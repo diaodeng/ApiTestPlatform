@@ -216,6 +216,7 @@ Provider 未启用时，提交任务会直接拒绝。Provider 和 Agent 都为�
 | 响应内容 | AI 返回的响应 |
 | Token 用量 | 消耗的 Token 数量 |
 | 状态 | `pending` / `running` / `success` / `failed` / `skipped` |
+| 错误码 | 失败的结构化错误码（超时类失败为 `AI_TIMEOUT`） |
 | 错误信息 | 失败原因 |
 
 ### 7.2 任务类型与来源类型说明
@@ -242,7 +243,27 @@ Provider 未启用时，提交任务会直接拒绝。Provider 和 Agent 都为�
 - 固定来源：`ticket`（工单）、`ai_test`（AI测试）、`ai_analysis`（AI分析）、`feishu_topic`（飞书专题）、`ticket_batch_reclassify`（批量重分类）、`ticket_manual_translate`（手动翻译）。
 - 同步场景拼接来源：格式为 `{同步场景}_{动作}`，页面显示为“场景-动作”中文，例如 `external_sync_sync_extract` 显示为“外部同步-统一提取”。同步场景有：`external_sync`（外部同步）、`bitable_pull`（多维表格同步）、`remote_pull`（远程同步）；动作有：`sync_extract`（统一提取）、`auto_category`（自动分类）、`status_change_auto_category`（状态变更自动分类）。
 
-### 7.3 Token 用量统计口径
+### 7.3 超时时间配置（2026-11-02 起）
+
+每类轻量 AI 任务的调用超时时间（秒）支持在 **工单同步配置** 页面的对应配置段中设置，配置项为"调用超时(秒)"：
+
+| 任务 | 配置段 | 默认值 | 可配置范围 |
+|------|--------|--------|-----------|
+| 同步统一提取 | AI 提取配置 | 90 | 10 ~ 600 |
+| 工单翻译 | 翻译配置 | 90 | 10 ~ 600 |
+| 标题总结 | 标题总结配置 | 90 | 10 ~ 600 |
+| 状态总结 | 状态总结配置 | 90 | 10 ~ 600 |
+| AI 分类统计 | AI 分类统计配置 | 90 | 10 ~ 600 |
+| 知识提炼 | 知识提炼配置 | 90 | 10 ~ 600 |
+
+说明：
+
+- 2026-11-02 之前超时为写死的 60 秒，未配置时新默认值为 90 秒；已保存过的配置不含该字段时同样按 90 秒生效。
+- 超时后本次调用失败，工单保存/同步不受影响；审计记录状态为 `failed`，错误码为 `AI_TIMEOUT`，可在 AI 执行审计中按错误码筛选。
+- 若生产环境大量出现 `AI_TIMEOUT` 失败，优先在对应任务配置段调大超时时间（如 120~180 秒），观察审计失败率后再回调。
+- 历史版本产生的失败记录错误码为空，仍可通过错误信息关键字（如 timed out）检索。
+
+### 7.4 Token 用量统计口径
 
 - 轻量 AI 每次成功调用（翻译、知识提炼、分类统计、同步提取、标题总结）都会把上游返回的 Token 用量记录到审计记录的 `token_usage` 字段：OpenAI Chat 协议为 `prompt_tokens/completion_tokens/total_tokens`，Responses 协议为 `input_tokens/output_tokens/total_tokens`，Anthropic 协议为 `input_tokens/output_tokens`。
 - 上游未返回用量时 `token_usage` 为空，不影响调用本身。
@@ -250,7 +271,7 @@ Provider 未启用时，提交任务会直接拒绝。Provider 和 Agent 都为�
 - 外部向量化（Embedding）调用同样进入审计，任务类型为 `ticket_embedding`，用量记录上游返回的 `prompt_tokens`；本地哈希向量化不调外部接口，不产生审计记录。
 - 专题工单 AI 分类（独立于工单分类统计的飞书群链路）新增批次审计：每个批次（一次统计任务执行）真实发生 AI 调用时写入一条汇总审计记录，任务类型 `ticket_topic_classify`，`token_usage` 为批次内所有 AI 分类调用用量的累加值；批次内全部调用失败落 `failed` 记录；关键词模式等零调用场景不落库（批次执行情况见任务日志）。
 
-### 7.4 页面功能与权限
+### 7.5 页面功能与权限
 
 - 按任务类型、来源类型、Provider、状态和关键字分页查询
 - 查看单条审计详情（请求/响应/Token/错误）

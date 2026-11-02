@@ -55,6 +55,7 @@ class AiTaskExecutionQueryModel(QueryModel):
     source_ref: str | None = Field(default=None, description="来源引用")
     provider_code: str | None = Field(default=None, description="Provider编码")
     status: str | None = Field(default=None, description="执行状态")
+    error_code: str | None = Field(default=None, description="失败错误码，如 AI_TIMEOUT")
     keyword: str | None = Field(default=None, description="关键字，匹配任务名、来源和错误信息")
 
 
