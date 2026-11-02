@@ -2739,6 +2739,43 @@
     }
   }
 
+  /**
+   * 版本下拉兜底：将编辑详情返回、但不在选项列表中的已选版本追加为兜底选项。
+   * 场景：工单引用的版本属于其他项目（如项目变更后遗留），选项接口按当前项目
+   * 过滤后该版本缺失，el-select 匹配不上会直接显示一串版本ID数字。
+   * 兜底项带"(当前项目外)"后缀提示用户该版本归属异常，重新选择后即被正常选项覆盖。
+   * :param ticketData: 编辑详情接口返回的工单数据（含 affectedVersion 等版本名标签）
+   */
+  function appendMissingVersionOptions(ticketData) {
+    if (!Array.isArray(formVersionOptions.value)) {
+      formVersionOptions.value = [];
+    }
+    const versionFieldPairs = [
+      ['affectedVersionId', 'affectedVersion', 'affected_version_id', 'affected_version'],
+      ['plannedFixVersionId', 'plannedFixVersion', 'planned_fix_version_id', 'planned_fix_version'],
+      ['fixedVersionId', 'fixedVersion', 'fixed_version_id', 'fixed_version'],
+      ['releasedVersionId', 'releasedVersion', 'released_version_id', 'released_version'],
+    ];
+    versionFieldPairs.forEach(([idField, nameField, idFieldSnake, nameFieldSnake]) => {
+      const versionId = String(ticketData[idField] || ticketData[idFieldSnake] || '').trim();
+      if (!versionId) {
+        return;
+      }
+      const exists = formVersionOptions.value.some((item) => String(item.value) === versionId);
+      if (exists) {
+        return;
+      }
+      const versionName = String(
+        ticketData[nameField] || ticketData[nameFieldSnake] || versionId
+      ).trim();
+      formVersionOptions.value.push({
+        value: versionId,
+        label: `${versionName}(当前项目外)`,
+        lifecycleStatus: '',
+      });
+    });
+  }
+
   function handleUpdate(row) {
     reset();
     // 使用轻量编辑详情接口：仅回填表单所需字段，避免加载消息、快照和相似工单导致弹窗打开缓慢
@@ -2806,7 +2843,12 @@
         loadFormModuleOptions(form.value.projectId).finally(() => {
           suppressProjectWatcher = false;
         });
-        loadFormVersionOptions(form.value.projectId);
+        loadFormVersionOptions(form.value.projectId).then(() => {
+          // 兜底：工单可能引用其他项目的版本（如项目变更后遗留），该版本不在当前项目
+          // 选项列表中，el-select 匹配不上会直接显示原始ID；此处用编辑详情返回的版本名
+          // 追加兜底选项，保证回显语义（版本名）而不是一串数字ID
+          appendMissingVersionOptions(ticketData);
+        });
         open.value = true;
         title.value = '编辑工单';
       })
