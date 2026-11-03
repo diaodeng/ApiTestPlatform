@@ -1640,3 +1640,71 @@ async def sync_feishu_group_members(*args, **kwargs):
         f"{time.time() - start_time}"
     )
     return result
+
+
+@register_job("module_task.scheduler_maintenance.retry_light_ai_timeout")
+def retry_light_ai_timeout(*args, **kwargs):
+    """
+    工单轻量AI超时失败补偿任务。
+
+    周期性执行：扫描最近时间窗内 AI 执行审计中错误码为 AI_TIMEOUT 的失败记录，
+    按工单聚合去重（同一工单同任务类型只补最新一次失败）后重新执行对应轻量 AI
+    任务（统一提取/翻译/标题总结），补跑使用工单当前数据而非旧请求回放。多层幂
+    等防重：已有更晚成功记录跳过、工单侧同源缓存命中跳过、近期活跃工单跳过、补
+    偿次数达上限跳过。
+
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | windowHours | int | 否 | 48 | 失败扫描时间窗（小时），只补偿最近N小时内的超时失败 |
+    | batchSize | int | 否 | 50 | 单轮最大补偿工单数，防止单轮打爆AI Provider |
+    | maxRetryPerTicket | int | 否 | 3 | 单工单单任务最大补偿次数，超限留人工处理 |
+    | activeMinutes | int | 否 | 30 | 活跃保护窗口（分钟），最近N分钟更新过的工单本轮跳过，防与同步链路并发写覆盖 |
+    | syncScene | string | 否 | external_sync | 统一提取重跑使用的同步场景，场景开关按当前配置判定 |
+
+    **参数示例：**
+
+    ```json
+    {"windowHours": 48, "batchSize": 50, "maxRetryPerTicket": 3, "activeMinutes": 30, "syncScene": "external_sync"}
+    ```
+
+    **注意事项：**
+    - 补偿只重跑AI调用与字段写回，不触发群通知/多维表格自动化等同步副作用；
+    - 失败审计记录保持历史不变，补偿结果以新审计记录呈现（来源类型 light_ai_retry）；
+    - 达到补偿上限的工单需人工在 AI 执行审计中排查后再手动处理；
+    - 建议调度周期 1~2 小时，时间窗设为调度周期的 2 倍以上避免漏扫。
+
+    详细文档：web/public/docs/job_tasks.md 的「轻量AI超时补偿」小节
+    """
+    from modules.ticket.service.ai.ticket_light_ai_retry_service import TicketLightAiRetryService
+
+    task_id = int(kwargs.pop("_task_id", 0) or 0)
+    if task_id and is_task_stop_requested(task_id):
+        raise TaskStopRequestedError("任务已手动终止")
+    start_time = time.time()
+
+    def _as_int(value: Any, default: int) -> int:
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            return default
+        return parsed if parsed > 0 else default
+
+    window_hours = _as_int(kwargs.get("windowHours"), 48)
+    batch_size = min(_as_int(kwargs.get("batchSize"), 50), 200)
+    max_retry_per_ticket = _as_int(kwargs.get("maxRetryPerTicket"), 3)
+    active_minutes = _as_int(kwargs.get("activeMinutes"), 30)
+    sync_scene = str(kwargs.get("syncScene") or "external_sync").strip() or "external_sync"
+
+    result = TicketLightAiRetryService.run_light_ai_retry(
+        window_hours=window_hours,
+        batch_size=batch_size,
+        max_retry_per_ticket=max_retry_per_ticket,
+        active_minutes=active_minutes,
+        sync_scene=sync_scene,
+    )
+    logger.info(
+        f"任务module_task.scheduler_maintenance.retry_light_ai_timeout执行耗时：{time.time() - start_time}"
+    )
+    return result

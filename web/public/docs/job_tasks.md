@@ -351,6 +351,28 @@
 - **参数**：无业务参数，示例 `{}`。
 - **注意**：恢复期限由 AI 分析服务内部配置决定。
 
+### 轻量AI超时补偿
+
+- **调用方法**：`module_task.scheduler_maintenance.retry_light_ai_timeout`
+- **功能**：扫描最近时间窗内 AI 执行审计中错误码为 `AI_TIMEOUT` 的轻量 AI 失败记录（统一提取/翻译/标题总结三类），按工单聚合去重后用工单当前数据重新执行。多层防重：已有更晚成功记录跳过、工单侧缓存命中跳过、近期活跃工单跳过、补偿次数达上限跳过；只重跑 AI 与字段写回，不触发群通知/自动化等同步副作用。
+- **参数**：
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+| ---- | ---- | ---- | ---- | ---- |
+| windowHours | 数字 | 否 | 48 | 失败扫描时间窗（小时） |
+| batchSize | 数字 | 否 | 50 | 单轮最大补偿工单数（上限200） |
+| maxRetryPerTicket | 数字 | 否 | 3 | 单工单单任务最大补偿次数，超限留人工处理 |
+| activeMinutes | 数字 | 否 | 30 | 活跃保护窗口（分钟），近期更新过的工单本轮跳过 |
+| syncScene | 字符串 | 否 | external_sync | 统一提取重跑使用的同步场景语义，场景开关按当前配置判定 |
+
+- **参数示例**：
+
+```json
+{"windowHours": 48, "batchSize": 50, "maxRetryPerTicket": 3, "activeMinutes": 30, "syncScene": "external_sync"}
+```
+
+- **注意**：补偿结果以新审计记录呈现（来源类型 light_ai_retry），失败审计保持历史不变；建议调度周期 1~2 小时，windowHours 设为调度周期 2 倍以上；持续超时的工单达上限后需在 AI 执行审计排查根因（多为 Provider 稳定性问题）。
+
 ### 配置任务资源清理
 
 - **调用方法**：`module_task.scheduler_maintenance.cleanup_configuration_task_resources`

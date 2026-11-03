@@ -984,12 +984,17 @@ class TicketSyncConfigService:
                 source.get("statusChangeForceReclassify", source.get("status_change_force_reclassify", False))
             ),
             "providerCode": str(source.get("providerCode") or source.get("provider_code") or "").strip(),
+            "modelName": str(source.get("modelName") or source.get("model_name") or "").strip(),
             "promptCode": str(
                 source.get("promptCode")
                 or source.get("prompt_code")
                 or defaults["promptCode"]
                 or ""
             ).strip(),
+            # 调用超时秒数：与轻量AI其他配置段一致可配置化（2026-11-03），非法值回退默认
+            "timeoutSec": TicketSyncAiConfigService.normalize_timeout_sec(
+                source.get("timeoutSec", defaults.get("timeoutSec"))
+            ),
         }
 
     # --- migrated from TicketSyncService._normalize_ai_classification_status_triggers ---

@@ -1,4 +1,6 @@
-from sqlalchemy import select, update
+from datetime import datetime, timedelta
+
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -140,4 +142,110 @@ class AiTaskExecutionDao:
             update(SysAiTaskExecution)
             .where(SysAiTaskExecution.execution_id == execution_id, SysAiTaskExecution.del_flag == "0")
             .values(execution_data)
+        )
+
+    # ------------------------------------------------------------------
+    # 轻量AI失败补偿（方案B）：失败候选扫描、后继成功判定、重试次数计数
+    # 审计表为追加式历史，"是否已补偿"由记录序列自描述，不改写旧失败记录
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def get_timeout_failed_candidates(
+        cls,
+        db: Session,
+        *,
+        window_hours: int,
+        batch_size: int,
+        task_types: tuple[str, ...],
+        error_code: str = "AI_TIMEOUT",
+    ) -> list[SysAiTaskExecution]:
+        """
+        扫描时间窗内的超时失败审计记录作为补偿候选。
+
+        按 (task_type, source_ref) 聚合语义由服务层完成：同一工单同任务可能有多条
+        失败记录，此处按创建时间倒序返回窗口内全部失败记录，服务层只取每个分组的
+        最新一条作为补偿对象，更早的失败视为被新失败覆盖。
+        :param db: 同步orm对象
+        :param window_hours: 时间窗小时数，只扫描最近N小时内的失败
+        :param batch_size: 单轮最大候选记录数（分批防全量拉取）
+        :param task_types: 允许补偿的任务类型白名单
+        :param error_code: 失败错误码，默认AI_TIMEOUT
+        :return: 失败审计记录列表（按create_time倒序）
+        """
+        window_start = datetime.now() - timedelta(hours=window_hours)
+        return (
+            db.query(SysAiTaskExecution)
+            .filter(
+                SysAiTaskExecution.del_flag == "0",
+                SysAiTaskExecution.status == "failed",
+                SysAiTaskExecution.error_code == error_code,
+                SysAiTaskExecution.task_type.in_(task_types),
+                SysAiTaskExecution.source_ref.isnot(None),
+                SysAiTaskExecution.source_ref != "",
+                SysAiTaskExecution.create_time >= window_start,
+            )
+            .order_by(SysAiTaskExecution.create_time.desc(), SysAiTaskExecution.execution_id.desc())
+            .limit(batch_size)
+            .all()
+        )
+
+    @classmethod
+    def has_later_success(
+        cls,
+        db: Session,
+        *,
+        task_type: str,
+        source_ref: str,
+        after_time: datetime,
+    ) -> bool:
+        """
+        判断同工单同任务在该失败记录之后是否存在成功记录（补偿已成功的判据）。
+        :param db: 同步orm对象
+        :param task_type: 任务类型编码
+        :param source_ref: 来源引用（工单号）
+        :param after_time: 只查该时间之后的成功记录
+        :return: 存在更晚成功记录返回True
+        """
+        exists_row = (
+            db.query(SysAiTaskExecution.execution_id)
+            .filter(
+                SysAiTaskExecution.del_flag == "0",
+                SysAiTaskExecution.task_type == task_type,
+                SysAiTaskExecution.source_ref == source_ref,
+                SysAiTaskExecution.status == "success",
+                SysAiTaskExecution.create_time > after_time,
+            )
+            .first()
+        )
+        return exists_row is not None
+
+    @classmethod
+    def count_retry_executions(
+        cls,
+        db: Session,
+        *,
+        task_type: str,
+        source_ref: str,
+        retry_source_type: str,
+    ) -> int:
+        """
+        统计同工单同任务的历史补偿执行次数（重试上限的天然计数器）。
+
+        每次补偿执行本身也写审计（source_type=重试来源标识），计数即历史补偿次数。
+        :param db: 同步orm对象
+        :param task_type: 任务类型编码
+        :param source_ref: 来源引用（工单号）
+        :param retry_source_type: 补偿执行使用的来源类型标识
+        :return: 历史补偿执行次数
+        """
+        return (
+            db.query(func.count(SysAiTaskExecution.execution_id))
+            .filter(
+                SysAiTaskExecution.del_flag == "0",
+                SysAiTaskExecution.task_type == task_type,
+                SysAiTaskExecution.source_ref == source_ref,
+                SysAiTaskExecution.source_type == retry_source_type,
+            )
+            .scalar()
+            or 0
         )
