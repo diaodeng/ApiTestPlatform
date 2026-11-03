@@ -729,6 +729,8 @@ export function useSyncConfig(proxy) {
       mentionRuleHitStrategy: groupPush.mentionRuleHitStrategy === 'all' ? 'all' : 'first',
       priorityRoutes: Array.isArray(groupPush.priorityRoutes)
         ? groupPush.priorityRoutes.map((route) => ({
+            // 条件路由：condition 非空时优先按表达式匹配，priorities 仅作存量兼容。
+            condition: route?.condition || '',
             priorities: Array.isArray(route?.priorities)
               ? route.priorities.map((item) => String(item).trim()).filter(Boolean)
               : [],
@@ -1240,6 +1242,8 @@ export function useSyncConfig(proxy) {
       payload.groupPush.priorityRoutes = Array.isArray(payload.groupPush?.priorityRoutes)
         ? payload.groupPush.priorityRoutes
             .map((route) => ({
+              // 条件路由：condition 非空时后端按表达式匹配，priorities 可为空。
+              condition: (route?.condition || '').trim(),
               priorities: Array.isArray(route?.priorities)
                 ? route.priorities.map((item) => String(item || '').trim().toUpperCase()).filter(Boolean)
                 : [],
@@ -1250,7 +1254,7 @@ export function useSyncConfig(proxy) {
                 ? route.chatIds.map((item) => String(item || '').trim()).filter(Boolean)
                 : [],
             }))
-            .filter((route) => route.priorities.length > 0)
+            .filter((route) => route.condition || route.priorities.length > 0)
         : []
       // 群成员同步归一化：chat_id 去空去重、间隔夹取到 [0, 2] 秒、凭证 trim。
       payload.groupMemberSync = {

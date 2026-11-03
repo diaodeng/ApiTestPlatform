@@ -8,6 +8,7 @@
 - 空值判断: is None, is not None
 - 逻辑运算: and, or, not
 - 函数: has(field) — 字段有值（非 None 且非空字符串）
+- 函数: contains(field, keyword) — 字段值包含关键字（大小写不敏感，字符串子串匹配）
 - 字面量: 字符串(单/双引号)、数字、None、True/False
 - 列表: [值1, 值2, ...]
 
@@ -51,6 +52,7 @@ class TokenType:
     OR = "OR"
     NOT = "NOT"
     HAS = "HAS"  # has(field) 函数
+    CONTAINS = "CONTAINS"  # contains(field, keyword) 函数
     EOF = "EOF"
 
 
@@ -151,6 +153,8 @@ class Lexer:
             self.pos = saved_pos
         if lower == "has":
             return Token(TokenType.HAS, "has", start)
+        if lower == "contains":
+            return Token(TokenType.CONTAINS, "contains", start)
 
         return Token(TokenType.FIELD, ident, start)
 
@@ -346,6 +350,16 @@ class Parser:
             self._expect(TokenType.RPAREN)
             return FunctionCallNode(name="has", args=[arg])
 
+        if token.type == TokenType.CONTAINS:
+            self._advance()
+            self._expect(TokenType.LPAREN)
+            # contains(field, keyword)：第一个参数必须是字段名，第二个参数是字符串字面量。
+            arg = FieldNode(name=self._expect(TokenType.FIELD).value)
+            self._expect(TokenType.COMMA)
+            keyword = self._expect(TokenType.STRING).value
+            self._expect(TokenType.RPAREN)
+            return FunctionCallNode(name="contains", args=[arg, LiteralNode(value=keyword)])
+
         if token.type == TokenType.STRING:
             self._advance()
             return LiteralNode(value=token.value)
@@ -423,6 +437,24 @@ class Evaluator:
             if isinstance(value, str) and value.strip() == "":
                 return False
             return True
+        if node.name == "contains":
+            # contains(field, keyword)：字段值转字符串后做大小写不敏感的子串匹配。
+            # 字段无值时视为不包含（与 has() 的空值语义一致）。
+            if len(node.args) != 2:
+                raise SyntaxError("contains() 函数需要两个参数: contains(字段名, '关键字')")
+            arg, keyword_node = node.args[0], node.args[1]
+            if not isinstance(arg, FieldNode):
+                raise SyntaxError("contains() 函数的第一个参数必须是字段名")
+            if not isinstance(keyword_node, LiteralNode) or not isinstance(keyword_node.value, str):
+                raise SyntaxError("contains() 函数的第二个参数必须是字符串字面量")
+            value = self.fields.get(arg.name)
+            if value is None:
+                return False
+            keyword = keyword_node.value
+            if not keyword:
+                # 空关键字视为恒包含（与 Python '' in s 语义一致），但字段无值仍返回 False。
+                return True
+            return keyword.casefold() in str(value).casefold()
         raise SyntaxError(f"未知函数: {node.name}")
 
     def _eval_binary(self, node: BinaryOpNode) -> bool:

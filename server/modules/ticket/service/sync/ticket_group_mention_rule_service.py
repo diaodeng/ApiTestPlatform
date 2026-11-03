@@ -192,11 +192,10 @@ class TicketGroupMentionRuleService:
         """
         if not rules:
             return [], []
-        # 延迟导入：_ticket_to_condition_fields 位于群推送服务，模块级导入会形成
-        # 规则服务→群推送→配置服务→规则服务的循环依赖。
-        from modules.ticket.service.sync.ticket_sync_group_push_service import _ticket_to_condition_fields
+        # 字段字典构建已下沉到 util 层，条件引擎、群推送与圈人规则共用同一份实现。
+        from modules.ticket.util.ticket_condition_fields_util import ticket_to_condition_fields
 
-        ticket_fields = _ticket_to_condition_fields(ticket, status_name=status_name)
+        ticket_fields = ticket_to_condition_fields(ticket, status_name=status_name)
         matched: list[dict[str, Any]] = []
         evaluation_details: list[dict[str, Any]] = []
         for rule in rules:
