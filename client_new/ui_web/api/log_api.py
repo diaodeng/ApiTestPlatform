@@ -1,11 +1,11 @@
 import os
 import threading
 import time
-from pathlib import Path
 
 from loguru import logger
 
 from ui_web.event_bus import event_bus
+from utils.common import get_client_root_dir
 
 # 日志 tail 轮询间隔（秒），与原 _FileTailThread 一致。
 _POLL_INTERVAL = 0.25
@@ -93,7 +93,8 @@ class LogApi:
         """
         列出应用 logs 目录下的日志文件（名称、路径、大小、修改时间）。
         """
-        logs_dir = Path("logs")
+        # 锚定程序根目录（与 logger 写入路径一致），避免自启动等方式导致 cwd 漂移后找不到 logs
+        logs_dir = get_client_root_dir() / "logs"
         files = []
         if logs_dir.is_dir():
             for item in sorted(logs_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
@@ -119,7 +120,8 @@ class LogApi:
         优先取当天日期命名的日志（logs/YYYY-MM-DD.log，与原版一致）；
         不存在时回退最新的 .log 文件；目录为空返回 ok=False。
         """
-        logs_dir = Path("logs")
+        # 锚定程序根目录（与 logger 写入路径一致），避免自启动等方式导致 cwd 漂移后找不到 logs
+        logs_dir = get_client_root_dir() / "logs"
         if not logs_dir.is_dir():
             return {"ok": False, "message": "logs 目录不存在"}
 
