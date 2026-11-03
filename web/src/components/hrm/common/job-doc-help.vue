@@ -190,4 +190,81 @@ function openFullDoc() {
   line-height: 1.7;
   word-break: break-word;
 }
+
+/* v-html 渲染的 Markdown 内容不带 scoped 属性，须用 :deep() 穿透；
+   浏览器默认样式下表格无边框、段落 margin 1em 偏大，这里统一收紧 */
+.job-doc-help-content :deep(p) {
+  margin: 0 0 6px;
+}
+
+.job-doc-help-content :deep(h1),
+.job-doc-help-content :deep(h2),
+.job-doc-help-content :deep(h3),
+.job-doc-help-content :deep(h4),
+.job-doc-help-content :deep(h5),
+.job-doc-help-content :deep(h6) {
+  margin: 10px 0 6px;
+  font-weight: 600;
+}
+
+.job-doc-help-content :deep(h1) {
+  font-size: 16px;
+}
+
+.job-doc-help-content :deep(h2),
+.job-doc-help-content :deep(h3) {
+  font-size: 14px;
+}
+
+.job-doc-help-content :deep(h4),
+.job-doc-help-content :deep(h5),
+.job-doc-help-content :deep(h6) {
+  font-size: 13px;
+}
+
+/* 参数表：补表格线 + 表头底色 + 紧凑内边距 */
+.job-doc-help-content :deep(table) {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 4px 0 10px;
+}
+
+.job-doc-help-content :deep(th),
+.job-doc-help-content :deep(td) {
+  border: 1px solid #dcdfe6;
+  padding: 4px 8px;
+  text-align: left;
+}
+
+.job-doc-help-content :deep(th) {
+  background-color: #f5f7fa;
+  font-weight: 600;
+}
+
+.job-doc-help-content :deep(ul),
+.job-doc-help-content :deep(ol) {
+  margin: 0 0 8px;
+  padding-left: 20px;
+}
+
+.job-doc-help-content :deep(li) {
+  margin: 0 0 2px;
+}
+
+.job-doc-help-content :deep(pre) {
+  margin: 4px 0 10px;
+}
+
+.job-doc-help-content :deep(blockquote) {
+  margin: 4px 0 8px;
+  padding: 2px 10px;
+  border-left: 3px solid #dcdfe6;
+  color: #909399;
+}
+
+.job-doc-help-content :deep(hr) {
+  margin: 10px 0;
+  border: none;
+  border-top: 1px solid #ebeef5;
+}
 </style>
