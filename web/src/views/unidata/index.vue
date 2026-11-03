@@ -226,19 +226,41 @@
       :default-sql="exportDefaultSql"
       :source-code="activeSource"
       :engine="engine"
+      :agent-code="selectedAgent"
+      :agent-label="selectedAgentLabel"
       @apply="applySnippet"
     />
-    <!-- 树节点右键菜单：跟随鼠标定位，点击任意处关闭 -->
-    <div
-      v-if="contextMenu.visible"
-      class="tree-context-menu"
-      :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
-    >
-      <div class="ctx-item" @click="onCtxCopyName">复制名称</div>
-      <div v-if="contextMenu.data?.type === 'table'" class="ctx-item" @click="onCtxInsertTemplate">插入查询模板</div>
-      <div v-if="contextMenu.data?.type === 'table'" class="ctx-item" @click="onCtxCopyTableFullName">复制表全名</div>
-      <div v-if="contextMenu.data?.type === 'column'" class="ctx-item" @click="onCtxCopyColumnWithTable">复制 表.字段</div>
-    </div>
+    <!-- 表结构弹窗：右键表节点「查看表结构」时展示字段清单 -->
+    <el-dialog v-model="structureDialogVisible" :title="`表结构 · ${structureTable.label || ''}`" width="720px" append-to-body>
+      <div class="structure-head">
+        <span class="structure-fullname">{{ structureTable.fullName }}</span>
+        <span class="structure-count">共 {{ structureColumns.length }} 个字段</span>
+      </div>
+      <el-table v-loading="structureLoading" :data="structureColumns" size="small" border max-height="420">
+        <el-table-column type="index" label="#" width="50" />
+        <el-table-column prop="name" label="字段名" min-width="180" show-overflow-tooltip />
+        <el-table-column prop="type" label="类型" width="150" show-overflow-tooltip />
+        <el-table-column prop="comment" label="备注" min-width="220" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.comment || '-' }}</template>
+        </el-table-column>
+      </el-table>
+      <el-empty v-if="!structureLoading && !structureColumns.length" description="暂无字段信息" :image-size="70" />
+    </el-dialog>
+    <!-- 树节点右键菜单：跟随鼠标定位，点击任意处关闭。
+         Teleport 到 body：app-main 带 contain: layout，会让 position: fixed 相对内容区偏移 -->
+    <Teleport to="body">
+      <div
+        v-if="contextMenu.visible"
+        class="tree-context-menu"
+        :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
+      >
+        <div class="ctx-item" @click="onCtxCopyName">复制名称</div>
+        <div v-if="contextMenu.data?.type === 'table'" class="ctx-item" @click="onCtxInsertTemplate">插入查询模板</div>
+        <div v-if="contextMenu.data?.type === 'table'" class="ctx-item" @click="onCtxCopyTableFullName">复制表全名</div>
+        <div v-if="contextMenu.data?.type === 'table'" class="ctx-item" @click="onCtxViewStructure">查看表结构</div>
+        <div v-if="contextMenu.data?.type === 'column'" class="ctx-item" @click="onCtxCopyColumnWithTable">复制 表.字段</div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -272,10 +294,6 @@ const activeSourceMeta = computed(() => sources.value.find(item => item.code ===
 const isUnidataSource = computed(() => ['unidata', 'unidata_grid'].includes(activeSourceMeta.value.sourceType || 'unidata'))
 /* 是否走代理：后台已按「类型或开关」归一好（unidata_grid 恒 true），前端直接用 */
 const isProxySource = computed(() => Boolean(activeSourceMeta.value.useAgentProxy))
-/* 大批量导出依赖服务端直连网关分批执行，仅未开代理的 unidata 网关类型支持 */
-const isGatewaySource = computed(
-  () => (activeSourceMeta.value.sourceType || 'unidata') === 'unidata' && !isProxySource.value
-)
 
 /* 执行节点：在线数 + 节点清单（手动选择执行节点）。开代理的数据源才展示与加载 */
 const gridOnlineWorkers = ref(0)
@@ -448,11 +466,18 @@ function applyHistorySql(sql) {
 const batchDialogRef = ref()
 const batchDialogVisible = ref(false)
 
+/* 指定执行节点展示名（编码兜底），批量导出弹窗用于提示导出期间固定使用该节点 */
+const selectedAgentLabel = computed(() => {
+  if (!selectedAgent.value) return ''
+  return agentNodes.value.find(node => node.agentCode === selectedAgent.value)?.label || selectedAgent.value
+})
+
 function onResultExport(command) {
   if (command === 'xlsx' || command === 'csv') return exportResult(command)
-  // 大批量导出走服务端网关分批协议，执行节点（网关请求由客户端代执行）与直连类型数据源不支持
-  if ((command === 'batch' || command === 'tasks') && !isGatewaySource.value) {
-    return proxy.$modal.msgWarning('大批量导出暂仅支持 Unidata 网关类型数据源，当前数据源请使用已加载结果导出')
+  // 大批量导出走服务端分批协议：网关直连与执行节点代理两类都支持（分批请求经客户端代执行），
+  // 仅直连数据库类型不支持，提示改用已加载结果导出
+  if ((command === 'batch' || command === 'tasks') && !isUnidataSource.value) {
+    return proxy.$modal.msgWarning('大批量导出暂仅支持 Unidata 网关/执行节点类型数据源，直连数据库请使用已加载结果导出')
   }
   if (command === 'batch') {
     if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请先在编辑器输入要导出的 SQL')
@@ -524,8 +549,14 @@ function collectTreeWords() {
   editorWords.value = words
 }
 
-/* 树右键菜单：复制名称/表全名/表.字段、插入查询模板。 */
+/* 树右键菜单：复制名称/表全名/表.字段、插入查询模板、查看表结构。 */
 const contextMenu = reactive({ visible: false, x: 0, y: 0, data: null, treeNode: null })
+/* 菜单尺寸估算：贴近窗口右下角时上移/左移，避免菜单被裁掉（项高约 32px + 上下 padding） */
+const CONTEXT_MENU_WIDTH = 170
+function contextMenuHeight(data) {
+  const itemCount = data?.type === 'table' ? 4 : data?.type === 'column' ? 2 : 1
+  return itemCount * 32 + 10
+}
 
 function onTreeContextmenu(event, data, treeNode) {
   event.preventDefault()
@@ -533,8 +564,8 @@ function onTreeContextmenu(event, data, treeNode) {
   nextTick(() => {
     contextMenu.data = data
     contextMenu.treeNode = treeNode
-    contextMenu.x = Math.min(event.clientX, window.innerWidth - 170)
-    contextMenu.y = Math.min(event.clientY, window.innerHeight - 130)
+    contextMenu.x = Math.max(4, Math.min(event.clientX, window.innerWidth - CONTEXT_MENU_WIDTH - 8))
+    contextMenu.y = Math.max(4, Math.min(event.clientY, window.innerHeight - contextMenuHeight(data) - 8))
     contextMenu.visible = true
   })
 }
@@ -578,6 +609,28 @@ function onCtxCopyColumnWithTable() {
   const tableFullName = findTableFullName(contextMenu.treeNode)
   copyText(tableFullName ? `${tableFullName}.${contextMenu.data?.label || ''}` : contextMenu.data?.label || '', '已复制 表.字段')
   closeContextMenu()
+}
+
+/* 表结构弹窗：右键表节点时按需拉取字段清单（不依赖该表节点是否已在树里展开）。 */
+const structureDialogVisible = ref(false)
+const structureLoading = ref(false)
+const structureTable = ref({ label: '', fullName: '' })
+const structureColumns = ref([])
+
+function onCtxViewStructure() {
+  const data = contextMenu.data
+  if (!data) return
+  const fullName = data.fullName || findTableFullName(contextMenu.treeNode)
+  structureTable.value = { label: data.label || fullName, fullName }
+  structureColumns.value = []
+  structureDialogVisible.value = true
+  closeContextMenu()
+  if (!fullName || !activeSource.value) return
+  structureLoading.value = true
+  listUnidataColumns(activeSource.value, fullName, selectedAgent.value || undefined)
+    .then(response => { structureColumns.value = response.data || [] })
+    .catch(error => { proxy.$modal.msgError(error?.message || '加载表结构失败') })
+    .finally(() => { structureLoading.value = false })
 }
 
 onMounted(() => { document.addEventListener('click', closeContextMenu) })
@@ -940,15 +993,16 @@ loadSources()
 .browser-header-actions { display: flex; align-items: center; gap: 2px; }
 .db-filter { margin-bottom: 8px; }
 .tree-wrap { flex: 1; overflow: auto; }
-.db-tree { background: transparent; }
+/* 横向可滚动：树按内容最大宽度展开，长字段名/类型/备注不再用省略号截断 */
+.db-tree { background: transparent; width: max-content; min-width: 100%; }
 .db-tree :deep(.el-tree-node__content) { height: 28px; border-radius: 4px; }
-.node-line { display: flex; align-items: center; gap: 6px; overflow: hidden; flex: 1; padding-right: 4px; }
-.node-main { flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.node-extra { color: var(--el-text-color-secondary); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node-line { display: flex; align-items: center; gap: 6px; padding-right: 4px; }
+.node-main { flex-shrink: 0; white-space: nowrap; }
+.node-extra { color: var(--el-text-color-secondary); font-size: 12px; white-space: nowrap; flex-shrink: 0; }
 .node-type { color: var(--el-color-primary); flex-shrink: 0; }
 .node-comment { color: var(--el-text-color-placeholder); }
-.node-action { display: none; flex-shrink: 0; }
-.el-tree-node__content:hover .node-action { display: inline-flex; }
+.node-action { visibility: hidden; flex-shrink: 0; }
+.el-tree-node__content:hover .node-action { visibility: visible; }
 .node-more-line { color: var(--el-color-primary); cursor: pointer; }
 .node-more { font-size: 13px; }
 .sql-card { flex: 1; display: flex; flex-direction: column; min-width: 0; }
@@ -987,6 +1041,11 @@ loadSources()
   border-radius: 4px;
   padding: 8px;
 }
+/* 表结构弹窗头部：表全名 + 字段数 */
+.structure-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.structure-fullname { font-family: Consolas, Monaco, monospace; font-size: 12px; color: var(--el-text-color-secondary); }
+.structure-count { font-size: 12px; color: var(--el-text-color-placeholder); flex-shrink: 0; }
+
 /* 结果区只在这里裁剪：表格自身的横向滚动条保留，多余的溢出不再传导到页面 */
 .result-container { flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 .empty-tip { color: var(--el-text-color-placeholder); font-size: 13px; text-align: center; padding: 16px 0; }

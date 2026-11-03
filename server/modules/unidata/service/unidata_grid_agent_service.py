@@ -194,7 +194,7 @@ class UnidataGridAgentService:
         :param db: 数据库会话（凭证投影解析 + 审计落表）
         :param source: 走执行节点代理的数据源 ORM 实体
         :param requester: 发起查询的登录账号（审计）
-        :param job_kind: 审计类别（databases/tables/columns/query/engine_probe）
+        :param job_kind: 审计类别（databases/tables/columns/query/batch_export/engine_probe）
         :param read_timeout_seconds: 网关读超时（执行节点侧与派单等待共用）
         :param prefer_agent: 用户在查询页手动指定的执行节点编码；为空表示自动随机选择
         :return: (网关统一响应 dict, 派发元信息 {agent_code, attempts})
@@ -456,9 +456,11 @@ class UnidataGridAgentService:
         timeout_seconds: int,
         engine: str | None,
         prefer_agent: str = "",
+        job_kind: str = "query",
     ) -> tuple[dict, dict]:
         """执行只读 SQL（仅支持单条 SELECT/WITH/EXPLAIN/SHOW CREATE TABLE）。
 
+        :param job_kind: 审计类别，在线查询为 query，批量导出分批查询为 batch_export
         :return: (网关 data 结构, 派发元信息)，meta 供查询结果展示「本次由哪台节点执行」
         """
         body: dict = {"sql": sql, "maxRows": max_rows, "timeoutSeconds": timeout_seconds}
@@ -468,7 +470,7 @@ class UnidataGridAgentService:
             db,
             source,
             requester,
-            job_kind="query",
+            job_kind=job_kind,
             method="POST",
             path="/api/v1/assets/query/execute",
             params={"workbenchCode": source.workbench_code},

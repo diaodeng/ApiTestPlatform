@@ -86,7 +86,8 @@ class UnidataDatasourceService:
         """服务端网关链路专用：取启用且类型为 unidata 的数据源，其他类型给明确指引。
 
         unidata_grid（执行节点）类型的网关请求由在线客户端代执行，服务端不持有
-        网关客户端；引擎探测与大批量导出等服务端网关操作对其给出专属指引。
+        网关客户端；引擎探测等服务端网关操作对其给出专属指引（大批量导出已支持
+        该类型：分批查询经执行节点代执行，不走本方法）。
         """
         row = await cls.get_enabled_datasource(db, source_code)
         if row.source_type == DATASOURCE_TYPE_UNIDATA_GRID:

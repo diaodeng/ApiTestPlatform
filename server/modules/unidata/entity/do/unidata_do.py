@@ -50,6 +50,12 @@ class UnidataExportTask(Base):
     engine = Column(
         String(16, collation="utf8_general_ci"), nullable=False, default="", comment="执行引擎（空则用数据源默认引擎）"
     )
+    agent_code = Column(
+        String(64, collation="utf8_general_ci"),
+        nullable=False,
+        default="",
+        comment="指定执行节点编码（空则每批自动随机选择；仅执行节点代理类型使用）",
+    )
     sql_text = Column(Text, nullable=False, comment="导出 SQL")
     export_format = Column(
         String(8, collation="utf8_general_ci"), nullable=False, default="csv", comment="导出格式（当前仅 csv）"
@@ -100,7 +106,7 @@ class UnidataGridJob(Base):
         String(32, collation="utf8_general_ci"),
         nullable=False,
         default="",
-        comment="任务类别：databases/tables/columns/query/engine_probe",
+        comment="任务类别：databases/tables/columns/query/batch_export/engine_probe",
     )
     agent_code = Column(
         String(64, collation="utf8_general_ci"), nullable=False, default="", comment="实际执行的客户端节点编码"

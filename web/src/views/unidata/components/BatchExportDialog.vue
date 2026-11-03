@@ -25,6 +25,10 @@
             <span class="batch-engine">{{ props.engine || '数据源默认引擎' }}</span>
             <span class="batch-note">跟随页面顶部选择，UAT 下 kyuubi（Spark SQL）；StarRocks 未配置不可选</span>
           </el-form-item>
+          <el-form-item v-if="props.agentCode" label="执行节点">
+            <span class="batch-engine">{{ props.agentLabel || props.agentCode }}</span>
+            <span class="batch-note">导出期间固定使用该节点；节点离线会导致任务失败</span>
+          </el-form-item>
           <el-form-item label="目标行数">
             <el-input-number v-model="form.targetRows" :min="10000" :max="1000000" :step="10000" style="width: 160px" />
             <span class="batch-note">10,000 ~ 1,000,000（每批 1 万行 = 一次 Spark 查询）</span>
@@ -102,6 +106,9 @@ const props = defineProps({
   defaultSql: { type: String, default: '' },
   sourceCode: { type: String, default: '' },
   engine: { type: String, default: '' },
+  // 页面手动指定的执行节点：导出期间固定用它（空则每批自动随机选择在线节点）
+  agentCode: { type: String, default: '' },
+  agentLabel: { type: String, default: '' },
 })
 const emit = defineEmits(['update:modelValue', 'apply'])
 
@@ -221,6 +228,7 @@ function submit() {
     sql: form.value.sql,
     sourceCode: props.sourceCode,
     engine: props.engine || null,
+    agentCode: props.agentCode || '',
     format: form.value.format,
     targetRows: form.value.targetRows,
     truncateWhenOver: form.value.truncateWhenOver,

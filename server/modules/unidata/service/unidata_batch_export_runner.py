@@ -4,7 +4,9 @@
 - UAT 引擎（老版本 Spark）不支持 OFFSET/Hive 双参 LIMIT，分批用「ROW_NUMBER() OVER
   (ORDER BY ...)」形态：有 `_unidata_id` 列时单列排序（代价小），否则全列排序；
 - 每批都是一次独立的 Spark 作业（无会话/游标），基础查询会被重算，大表必须带过滤条件；
-- 进度推进用独立的短会话（AsyncSessionLocal），凭证解析与网关客户端每个任务只构建一次。
+- 取数执行器按数据源分流：网关直连复用任务级 httpx 客户端；执行节点代理类型每批经
+  在线 client_new 代执行（结果经 WebSocket 压缩分片回传，客户端不落盘）；
+- 进度推进用独立的短会话（AsyncSessionLocal）。
 
 并发与取消：模块级 Semaphore(1) 保证全局同时只有一个任务在跑，其余排队；
 取消通过内存登记（cancel 端点置位），执行协程在批次边界检查。
@@ -19,7 +21,10 @@ from pathlib import Path
 
 from config.database import AsyncSessionLocal
 from modules.unidata.dao.unidata_export_task_dao import UnidataExportTaskDao
+from modules.unidata.service.unidata_datasource_service import UnidataDatasourceService
 from modules.unidata.service.unidata_gateway_service import UnidataGatewayService
+from modules.unidata.service.unidata_grid_agent_service import UnidataGridAgentService
+from modules.unidata.util.unidata_dialect_util import uses_agent_proxy
 from modules.unidata.util.unidata_export_util import (
     build_count_sql,
     build_first_batch_sql,
@@ -53,6 +58,48 @@ def schedule_task(task_id: int) -> None:
     background_task.add_done_callback(_BACKGROUND_TASKS.discard)
 
 
+class _GatewayQueryExecutor:
+    """网关直连执行器：复用任务级 httpx 客户端，避免每批重复建连与凭证解析。"""
+
+    def __init__(self, client, workbench_code: str):
+        self._client = client
+        self._workbench_code = workbench_code
+
+    async def execute(self, sql: str, max_rows: int, timeout_seconds: int, engine: str | None) -> dict:
+        return await UnidataGatewayService.execute_query(
+            self._client, self._workbench_code, sql, max_rows, timeout_seconds, engine
+        )
+
+
+class _AgentQueryExecutor:
+    """执行节点执行器：每批派发给在线 client_new 代执行，结果经 WebSocket 压缩分片回传。
+
+    每次请求使用独立短会话：凭证投影与审计落表都在 request_gateway 内完成，
+    避免长任务长期持有数据库会话。数据只在客户端内存中透传、不落盘，
+    服务端仍负责写 CSV 分片与打包 ZIP。
+    """
+
+    def __init__(self, source, requester: str, agent_code: str = ""):
+        self._source = source
+        self._requester = requester
+        self._agent_code = agent_code
+
+    async def execute(self, sql: str, max_rows: int, timeout_seconds: int, engine: str | None) -> dict:
+        async with AsyncSessionLocal() as db:
+            data, _ = await UnidataGridAgentService.execute_query(
+                db,
+                self._source,
+                self._requester,
+                sql,
+                max_rows,
+                timeout_seconds,
+                engine,
+                self._agent_code,
+                job_kind="batch_export",
+            )
+            return data
+
+
 def request_cancel(task_id: int) -> None:
     """登记取消请求：执行协程在下一个批次边界退出。"""
     _CANCELLED_TASK_IDS.add(task_id)
@@ -81,20 +128,25 @@ async def run_task(task_id: int) -> None:
     # 不传 engine 时 Unidata 会落到 StarRocks 导致 502，已踩坑）
     engine = None
     try:
-        # 凭证解析与网关客户端每个任务只构建一次（跨批复用）
+        # 数据源与执行器每个任务只构建一次（网关客户端/凭证跨批复用）
         async with AsyncSessionLocal() as db:
             task = await UnidataExportTaskDao.get_task(db, task_id)
             if task is None or task.status != "PENDING":
                 logger.warning(f"批量导出任务跳过执行: id={task_id} status={task.status if task else '不存在'}")
                 return
-            client, source = await UnidataGatewayService.build_source_client(db, task.source_code)
+            source = await UnidataDatasourceService.get_enabled_datasource(db, task.source_code)
             engine = task.engine or source.default_engine
+            # 执行节点代理类型：每批经在线 client_new 代执行网关请求，结果经 WebSocket 回传；
+            # 其余网关类型：服务端直连网关，复用同一 httpx 客户端。
+            if uses_agent_proxy(source):
+                executor = _AgentQueryExecutor(source, task.create_by or "", getattr(task, "agent_code", "") or "")
+            else:
+                client, source = await UnidataGatewayService.build_client_for_source(db, source)
+                executor = _GatewayQueryExecutor(client, source.workbench_code)
         await _update_task(task_id, {"status": "COUNTING", "update_time": datetime.now()})
 
         # 阶段一：统计总行数（COUNT 也是一次 Spark 作业）
-        count_result = await UnidataGatewayService.execute_query(
-            client, source.workbench_code, build_count_sql(task.sql_text), 1, COUNT_TIMEOUT_SECONDS, engine
-        )
+        count_result = await executor.execute(build_count_sql(task.sql_text), 1, COUNT_TIMEOUT_SECONDS, engine)
         count_rows = count_result.get("rows") or []
         if not count_rows:
             raise ValueError("总行数统计没有返回数据，无法确定分批方案")
@@ -115,8 +167,8 @@ async def run_task(task_id: int) -> None:
 
         total_batches = (effective_rows + BATCH_SIZE - 1) // BATCH_SIZE
         # 首批取列：LIMIT 1 只为拿列清单（真实数据批统一走 ROW_NUMBER 分页，保证跨批确定性）
-        schema_result = await UnidataGatewayService.execute_query(
-            client, source.workbench_code, build_first_batch_sql(task.sql_text, 1), 1, COUNT_TIMEOUT_SECONDS, engine
+        schema_result = await executor.execute(
+            build_first_batch_sql(task.sql_text, 1), 1, COUNT_TIMEOUT_SECONDS, engine
         )
         schema_rows = schema_result.get("rows") or []
         if not schema_rows:
@@ -149,9 +201,7 @@ async def run_task(task_id: int) -> None:
                 return
             offset = (batch_no - 1) * BATCH_SIZE
             batch_sql = build_paged_batch_sql(task.sql_text, columns, offset, BATCH_SIZE)
-            batch_result = await UnidataGatewayService.execute_query(
-                client, source.workbench_code, batch_sql, BATCH_SIZE, BATCH_TIMEOUT_SECONDS, engine
-            )
+            batch_result = await executor.execute(batch_sql, BATCH_SIZE, BATCH_TIMEOUT_SECONDS, engine)
             rows = batch_result.get("rows") or []
             for row in rows:
                 if part_rows % PART_ROWS == 0:
