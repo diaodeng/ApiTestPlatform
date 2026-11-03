@@ -3616,3 +3616,12 @@ updated: 2026-11-02
 - 修复：改为 `prefer_agent=agent_code`；并逐条核对全部 5 个 grid 服务调用的形参（list_database_permissions/list_tables_by_database/get_table_detail/execute_query/probe_engine）现已一致。
 - 验证：新增用例 `test_query_service_grid_list_tables_and_columns_real_signature`——**不 mock grid 服务**，只桩 `send_message`，真实走 list_tables + list_columns 两条链路（参数名不匹配会立即 TypeError），并断言派发到指定节点；agent+unidata 域 166 passed；ruff 通过；签名断言冒烟通过。
 - 教训：跨服务调用宁可**多写一条走真实签名的集成型单测**，也不要全量 mock——mock 掉被调方法等于把参数错误从测试网里漏出去。
+
+## [2026-11-03] FIX | AI分析恢复链路：孤儿补交空壳缓存 + 缓存复用Token永久丢失
+
+- 现场：服务端重启期间 AI 分析任务的真实调用已由 Agent 完成，任务却一直「恢复中（等待Agent补交）」；手动跑恢复扫描后置败，日志「恢复的迟到结果无法解析（响应键: []）」。手动重试成功但 Token=0。
+- 根因一（空壳缓存）：Agent 补交的是业务裸响应，正常链路缓存的是 handle_response 信封（statusCode/response/message）。孤儿补交路径 `_stash_orphan_response_chunk` 把裸响应直接塞给 `HandleResponse.validate_transport_payload`，业务字段被 Pydantic 当 extra 静默丢弃 → 缓存实存 `response:null` 空壳 → 恢复必然置败。测试按 `_store_result` 信封链构造，恰好没覆盖这条写入口径不同的路径。
+- 根因二（Token 永久丢失）：重试命中 Agent 本地缓存（cache_hit=true，响应内含恢复出的 token_usage）时服务端无条件丢弃 Token。防翻倍只在「原始审计已记过」时成立；补交超期置败后重试的场景原始消耗从未入库 → 丢弃即永久缺失。
+- 修复：① 孤儿路径按 request_type 装配 AgentResponseWebUI 后包装同构信封再落缓存；② `_load_recovered_agent_response` 对 response 缺失的脏缓存按无缓存处理；③ 新增 `_audit_chain_has_token_recorded` 沿 `prior_audit_execution_id` 回溯（200 层护栏防成环），两处缓存命中点统一为「链上已记→丢弃，从未记→计入」。
+- 验证：`test_agent_chunk_registry.py` 信封口径回归、新增 `test_ticket_ai_recovery_dirty_cache_and_token.py`（脏缓存/链回溯/成环/双分支）、既有 recovery_parse 与 token_usage 全过，ruff 通过。
+- 教训：同一数据两条写路径（正常 `_store_result` vs 孤儿补交）时，序列化口径必须同构或抽公共函数；「防重复计入」类丢弃逻辑必须先确认原始记录真的存在，否则从防翻倍变成防 recovery 的反向缺陷。

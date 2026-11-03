@@ -14,6 +14,7 @@ from starlette.websockets import WebSocketDisconnect
 from config.database import AsyncSessionLocal, SessionLocal
 from config.get_db import async_get_db
 from module_hrm.entity.vo.agent_vo import AgentModel
+from module_hrm.enums.enums import TstepTypeEnum
 from module_hrm.service.agent_service import AgentService
 from module_hrm.service.desktop_case_service import DesktopCaseService
 from module_hrm.service.web_case_service import WebCaseService
@@ -22,8 +23,11 @@ from module_qtr.entity.vo.agent_dispatch_vo import AgentAiDispatchRequestModel
 from module_qtr.service.agent_bootstrap_service import AgentBootstrapService
 from module_qtr.service.agent_dispatch_service import AgentDispatchService
 from module_qtr.service.agent_service import (
+    CLIENT_LOG_REQUEST_TYPE,
+    FILE_RESOURCE_REQUEST_TYPE,
+    UNIDATA_GRID_REQUEST_TYPE,
     AgentResponseEnum,
-    HandleResponse,
+    AgentResponseWebUI,
     agent_loops,
     agent_sessions,
     agents,
@@ -262,21 +266,44 @@ async def _stash_orphan_response_chunk(
     if not message_data.get("finished") or len(entry["chunks"]) < total:
         return
 
-    # 已凑齐：解压并写入 Redis 结果缓存，随后清理内存条目。
+    # 已凑齐：解压后按调度侧信封口径写入 Redis 结果缓存，随后清理内存条目。
+    # Agent 补交的是业务裸响应（request_type/result/token_usage 等顶层键），
+    # 调度侧 _store_result 缓存的则是 handle_response 包装的信封
+    # （statusCode/response/message，response 内才是业务载荷）。恢复读取方
+    # _load_recovered_agent_response 按 validate_transport_payload 还原信封，
+    # 这里必须包装成同构信封再落缓存，否则 Pydantic 会把业务字段当 extra
+    # 静默丢弃，缓存变成 response:null 的空壳，任务恢复必然解析失败
+    # （2026-11-03 生产"恢复的迟到结果无法解析（响应键: []）"根因）。
     orphan_response_chunks.pop(request_id, None)
     try:
         complete_payload = "".join(entry["chunks"].get(i, "") for i in range(total))
         response_data = decompress_str_to_dict(complete_payload)
-        validated = HandleResponse.validate_transport_payload(response_data)
+        # 与调度侧 agent_service 正常等待路径相同：按 request_type 装配内层响应模型，
+        # 保证 cache_hit/token_usage 等字段经 alias 校验后仍在缓存载荷内。
+        request_type = response_data.get("request_type")
+        if request_type in (
+            TstepTypeEnum.webui.value,
+            TstepTypeEnum.desktopui.value,
+            TstepTypeEnum.ai_analysis.value,
+            FILE_RESOURCE_REQUEST_TYPE,
+            CLIENT_LOG_REQUEST_TYPE,
+            UNIDATA_GRID_REQUEST_TYPE,
+        ):
+            inner_response: Any = AgentResponseWebUI(**response_data)
+        else:
+            # 非结构化业务响应（如 http/websocket 形态）：保底塞入 dict，
+            # 恢复读取方对 dict 形态已兼容处理。
+            inner_response = response_data
+        envelope = handle_response((AgentResponseEnum.SUCCESS.value, inner_response, "迟到响应补交"))
         # 与调度侧 _store_result 保持相同序列化方式，确保缓存格式一致。
-        serialized = json.dumps(jsonable_encoder(validated), ensure_ascii=False)
+        serialized = json.dumps(jsonable_encoder(envelope), ensure_ascii=False)
         await redis.set(
             AgentDispatchService._result_key(request_id),
             serialized,
             # 与调度侧正常结果缓存使用同一 TTL，保证恢复窗口内均可读取。
             ex=AGENT_AI_ANALYSIS_RESULT_TTL_SECONDS,
         )
-        logger.info(f"迟到响应已写入结果缓存，等待任务恢复读取: agent={agent_code}, request_id={request_id}")
+        logger.info(f"迟到响应已按信封口径写入结果缓存，等待任务恢复读取: agent={agent_code}, request_id={request_id}")
     except Exception as exc:
         logger.warning(f"迟到响应写入结果缓存失败，已丢弃: agent={agent_code}, request_id={request_id}, error={exc}")
 

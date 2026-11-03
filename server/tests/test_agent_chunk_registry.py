@@ -157,9 +157,16 @@ def test_orphan_response_chunk_stashed_without_redis(monkeypatch, caplog):
 
 
 def test_orphan_response_chunk_assembles_and_caches(monkeypatch):
-    """孤儿分片攒齐后应写入 Redis 结果缓存并清理内存条目。"""
+    """孤儿分片攒齐后应按调度侧信封口径写入 Redis 结果缓存并清理内存条目。
+
+    回归 2026-11-03 生产缺陷：旧实现把业务裸响应直接塞给 HandleResponse 校验，
+    业务字段被 Pydantic 静默丢弃，缓存实际存的是 response:null 空壳，恢复读取
+    必然报"恢复的迟到结果无法解析（响应键: []）"。修复后必须包装成
+    statusCode/response/message 信封，response 内保留完整业务载荷。
+    """
     import asyncio
-    import json
+
+    from module_qtr.service.agent_service import HandleResponse
 
     controller.orphan_response_chunks.clear()
     stored = {}
@@ -168,11 +175,19 @@ def test_orphan_response_chunk_assembles_and_caches(monkeypatch):
         async def set(self, key, value, ex=None):
             stored[key] = (value, ex)
 
-    serialized = json.dumps(
-        {"statusCode": 200, "response": {"success": True, "result": {}}, "message": "ok"}
-    )
+    # Agent 补交的是业务裸响应（request_type=6 ai_analysis 形态），非信封。
+    business_payload = {
+        "request_type": 6,
+        "command": "run_ticket_ai_analysis",
+        "success": True,
+        "status": "success",
+        "message": "AI 分析已完成",
+        "cache_hit": True,
+        "token_usage": {"total_token_count": 12345},
+        "result": {"analysis_result": {"root_cause": "网关故障"}},
+    }
     # 压缩格式由 decompress_str_to_dict 解开：直接 monkeypatch 解压返回结构化 dict。
-    monkeypatch.setattr(controller, "decompress_str_to_dict", lambda raw: json.loads(serialized))
+    monkeypatch.setattr(controller, "decompress_str_to_dict", lambda raw: dict(business_payload))
     websocket = type("WS", (), {})()
     websocket.app = type("App", (), {})()
     websocket.app.state = type("State", (), {})()
@@ -200,5 +215,15 @@ def test_orphan_response_chunk_assembles_and_caches(monkeypatch):
         asyncio.run(controller._stash_orphan_response_chunk("agent-a", "req-y", message_last, websocket))
         assert "req-y" not in controller.orphan_response_chunks
         assert stored, "完整响应应写入 Redis 结果缓存"
+
+        # 写入的必须是信封格式，且恢复读取方 validate_transport_payload 能还原出业务载荷。
+        cached_raw = next(iter(stored.values()))[0]
+        cached = HandleResponse.validate_transport_payload(cached_raw)
+        assert cached.status_code == 200
+        assert cached.response is not None, "信封内必须保留业务响应，不允许 response:null 空壳"
+        response_dump = cached.response.model_dump() if hasattr(cached.response, "model_dump") else cached.response
+        assert response_dump.get("cache_hit") is True
+        assert response_dump.get("token_usage") == {"total_token_count": 12345}
+        assert response_dump.get("result", {}).get("analysis_result", {}).get("root_cause") == "网关故障"
     finally:
         controller.orphan_response_chunks.clear()
