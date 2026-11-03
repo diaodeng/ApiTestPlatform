@@ -131,11 +131,28 @@
           v-model="sqlText"
           :height="`${editorHeight}px`"
           :words="editorWords"
-          placeholder="输入只读 SQL，例如：SELECT * FROM dim_dm.dim_supplier LIMIT 10（Ctrl+Enter 执行；选中部分语句可只执行选中内容）"
+          placeholder="输入只读 SQL，例如：SELECT * FROM dim_dm.dim_supplier WHERE dt = '${dt}' LIMIT 10（支持 ${变量} 占位符，执行前自动替换；Ctrl+Enter 执行；选中部分语句可只执行选中内容）"
           @execute="runQuery"
           @format="formatSql"
           @save="saveCurrentSqlAsSnippet"
         />
+        <!-- 变量区：SQL 中识别到 ${变量} 占位符时出现，一行一个变量；执行前全量替换 -->
+        <div v-if="variableNames.length" class="sql-vars-panel">
+          <span class="sql-vars-title">识别到 {{ variableNames.length }} 个变量，填入后执行</span>
+          <div class="sql-vars-list">
+            <el-input
+              v-for="name in variableNames"
+              :key="name"
+              v-model="variableValues[name]"
+              size="small"
+              class="sql-var-input"
+              :placeholder="`请输入 ${name} 的值`"
+              @keydown.enter="onVariableEnter"
+            >
+              <template #prepend>{{ name }}</template>
+            </el-input>
+          </div>
+        </div>
         <div class="sql-actions">
           <el-tooltip content="Ctrl+Enter 亦可执行；有选区时只执行选中部分" placement="top">
             <el-button type="primary" icon="CaretRight" :loading="queryLoading" @click="runQuery">执行查询</el-button>
@@ -206,7 +223,7 @@
     <BatchExportDialog
       ref="batchDialogRef"
       v-model="batchDialogVisible"
-      :default-sql="sqlText"
+      :default-sql="exportDefaultSql"
       :source-code="activeSource"
       :engine="engine"
       @apply="applySnippet"
@@ -230,6 +247,7 @@ import { format } from 'sql-formatter'
 import { saveAs } from 'file-saver'
 import { executeUnidataQuery, exportUnidataResult, listGridNodes, listUnidataColumns, listUnidataDatabases, listUnidataEngines, listUnidataSources, listUnidataTables } from '@/api/unidata'
 import { validateReadonlySql } from '@/utils/unidataSqlGuard'
+import { applySqlVariables, extractSqlVariables, validateSqlTemplate } from '@/utils/unidataSqlVariables'
 import { describeUnidataError } from '@/utils/unidataErrorTips'
 import QueryResultTable from './components/QueryResultTable.vue'
 import SqlAceEditor from './components/SqlAceEditor.vue'
@@ -345,6 +363,22 @@ const treeProps = { label: 'label', children: 'children', isLeaf: 'isLeaf' }
 const TABLE_CHUNK = 200
 
 const sqlText = ref('')
+/* SQL 模板变量：编辑器里写 ${name} 占位符，自动识别后逐变量填值，执行前全量替换成普通 SQL
+   （与 App 端 app/src/utils/unidata-sql.js 同规则；后端收到的仍是普通只读 SQL）。
+   变量值按名字记忆在本机 localStorage，刷新后回填。 */
+const VARIABLE_VALUES_KEY = 'unidata.queryVariables'
+const variableNames = computed(() => extractSqlVariables(sqlText.value))
+const storedVariableValues = loadLocalJson(VARIABLE_VALUES_KEY, {})
+const variableValues = ref(
+  storedVariableValues && typeof storedVariableValues === 'object' && !Array.isArray(storedVariableValues) ? storedVariableValues : {}
+)
+watch(variableValues, values => { localStorage.setItem(VARIABLE_VALUES_KEY, JSON.stringify(values)) }, { deep: true })
+/* 大批量导出默认 SQL：变量全部填好时给替换后的文本，否则保留模板由用户在弹窗内补全 */
+const exportDefaultSql = computed(() => {
+  const template = sqlText.value
+  const missing = extractSqlVariables(template).filter(name => !String(variableValues.value[name] ?? '').trim())
+  return missing.length ? template : applySqlVariables(template, variableValues.value)
+})
 const queryLoading = ref(false)
 const queryResult = ref(null)
 const queryError = ref('')
@@ -759,12 +793,27 @@ function insertTableToSql(data) {
   sqlText.value = `${sqlText.value.replace(/\s+$/, '')}\n\n${template}\n`
 }
 
-/* 执行只读 SQL；Ctrl+Enter 亦可触发。先本地校验格式（单条只读白名单+语法），不合法直接报错不发请求。
-   有选区时只执行选中部分（编辑器组件负责取选区），否则执行全部内容；执行记录进本机查询历史。 */
+/* 变量输入框回车执行：IME 组合期（中文输入法选词）的回车不触发查询，避免选词即执行。 */
+function onVariableEnter(event) {
+  if (event?.isComposing || event?.keyCode === 229) return
+  runQuery()
+}
+
+/* 执行只读 SQL；Ctrl+Enter 亦可触发。先做模板变量校验与替换，再本地校验格式（单条只读白名单+语法），
+   不合法直接报错不发请求。有选区时只执行选中部分（编辑器组件负责取选区），否则执行全部内容；
+   执行记录进本机查询历史（存模板、保留占位符，便于换值复跑）。 */
 function runQuery() {
   if (!activeSource.value) return proxy.$modal.msgWarning('请先选择数据源')
-  const sql = sqlEditorRef.value?.getExecSql() ?? sqlText.value.trim()
-  if (!sql) return proxy.$modal.msgWarning('请输入 SQL')
+  const templateSql = sqlEditorRef.value?.getExecSql() ?? sqlText.value.trim()
+  if (!templateSql) return proxy.$modal.msgWarning('请输入 SQL')
+  // 模板合法性：空占位符（${}）直接拦下
+  const templateMessage = validateSqlTemplate(templateSql)
+  if (templateMessage) return proxy.$modal.msgError(templateMessage)
+  // 变量必填：只校验本次要执行的 SQL（有选区时可能不包含编辑器里的全部变量）
+  const missing = extractSqlVariables(templateSql).filter(name => !String(variableValues.value[name] ?? '').trim())
+  if (missing.length) return proxy.$modal.msgWarning(`请先填写变量：${missing.join('、')}`)
+  // 全量替换后本地只读预校验（后端仍会兜底）
+  const sql = applySqlVariables(templateSql, variableValues.value)
   const validationMessage = validateReadonlySql(sql)
   if (validationMessage) return proxy.$modal.msgError(validationMessage)
   sqlEditorRef.value?.clearErrorMarkers?.()
@@ -784,11 +833,11 @@ function runQuery() {
   )
     .then(response => {
       queryResult.value = response.data
-      pushHistory(true, sql, response.data)
+      pushHistory(true, templateSql, response.data)
     })
     .catch(error => {
       queryError.value = error?.message || '查询失败'
-      pushHistory(false, sql, null, queryError.value)
+      pushHistory(false, templateSql, null, queryError.value)
       // sqlglot 语法错误带 Line/Col：跳转到编辑器对应行并打错误标注
       const match = /Line (\d+),\s*Col:?\s*(\d+)/.exec(queryError.value)
       if (match) sqlEditorRef.value?.markError?.(Number(match[1]), Number(match[2]), queryError.value)
@@ -906,6 +955,12 @@ loadSources()
 /* min-width/min-height: 0 + overflow:hidden：编辑器与结果区任何一处变宽都只在自己的框里滚动，不会撑宽页面 */
 .sql-card :deep(.el-card__body) { flex: 1; display: flex; flex-direction: column; gap: 10px; overflow: hidden; min-width: 0; min-height: 0; }
 .sql-actions { display: flex; gap: 8px; }
+/* 变量区：识别到 ${变量} 占位符后出现在编辑器下方，变量名作为输入框前置标签 */
+.sql-vars-panel { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sql-vars-title { color: var(--el-text-color-secondary); font-size: 12px; flex-shrink: 0; }
+.sql-vars-list { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sql-var-input { width: 240px; }
+.sql-var-input :deep(.el-input-group__prepend) { padding: 0 10px; }
 /* 查询错误面板：结论+建议置顶，原始堆栈折叠可滚动（不再整面糊屏） */
 .query-error-panel {
   border: 1px solid var(--el-color-danger-light-5);
