@@ -161,6 +161,7 @@
                   filterable
                   :filter-method="filterTaskKeyOption"
                   @visible-change="handleTaskKeyDropdownToggle"
+                  popper-class="taskkey-select-dropdown"
                   placeholder="请选择任务（可按中文名或注册键搜索）"
                 >
                   <el-option
@@ -851,5 +852,16 @@ getList();
   font-size: 12px;
   color: #909399;
   word-break: break-all;
+}
+</style>
+
+<style>
+/* 下拉菜单挂载在 body 下，scoped 样式覆盖不到，须用 popper-class 全局样式修正：
+   默认 .el-select-dropdown__item 固定 34px 高且 overflow 裁切，双行内容下半截会被切掉 */
+.taskkey-select-dropdown .el-select-dropdown__item {
+  height: auto;
+  overflow: visible;
+  padding-top: 4px;
+  padding-bottom: 4px;
 }
 </style>
