@@ -156,8 +156,24 @@
           <el-col :span="12">
             <el-form-item label="任务注册键" prop="taskKey">
               <div class="taskkey-with-help">
-                <el-select v-model="form.taskKey" filterable placeholder="请选择任务注册键">
-                  <el-option v-for="item in taskKeyOptions" :key="item.value" :label="item.label" :value="item.value" />
+                <el-select
+                  v-model="form.taskKey"
+                  filterable
+                  :filter-method="filterTaskKeyOption"
+                  @visible-change="handleTaskKeyDropdownToggle"
+                  placeholder="请选择任务（可按中文名或注册键搜索）"
+                >
+                  <el-option
+                    v-for="item in filteredTaskKeyOptions"
+                    :key="item.value"
+                    :label="item.label"
+                    :value="item.value"
+                  >
+                    <div class="taskkey-option">
+                      <div class="taskkey-option-label">{{ item.label }}</div>
+                      <div class="taskkey-option-key">{{ item.value }}</div>
+                    </div>
+                  </el-option>
                 </el-select>
                 <JobDocHelp :task-key="form.taskKey" @fill-example="handleFillExample" />
               </div>
@@ -541,10 +557,42 @@ function statusTagType(status) {
 function getTaskKeyOptions() {
   listTaskKeyOptions().then((response) => {
     taskKeyOptions.value = response.data || [];
+    filteredTaskKeyOptions.value = taskKeyOptions.value;
     if (!form.value.taskId && !form.value.taskKey) {
       form.value.taskKey = defaultTaskKey();
     }
   });
+}
+
+/** 任务下拉当前展示的选项（受关键字过滤） */
+const filteredTaskKeyOptions = ref([]);
+
+/**
+ * 任务下拉自定义过滤：同时匹配中文名与任务注册键（不区分大小写）。
+ * 输入"清理"或"cleanup"都能命中同一个任务。
+ * 说明：element-plus 传入 filter-method 后不再做内置过滤，
+ * 必须自行维护渲染列表（filteredTaskKeyOptions）。
+ */
+function filterTaskKeyOption(query) {
+  const keyword = (query || "").trim().toLowerCase();
+  const source = taskKeyOptions.value || [];
+  filteredTaskKeyOptions.value = keyword
+    ? source.filter(
+        (item) =>
+          (item.label || "").toLowerCase().includes(keyword) ||
+          (item.value || "").toLowerCase().includes(keyword)
+      )
+    : source;
+}
+
+/**
+ * 下拉展开/收起回调：展开时重置为全量列表，
+ * 避免上次输入的过滤条件残留导致选项缺失。
+ */
+function handleTaskKeyDropdownToggle(visible) {
+  if (visible) {
+    filteredTaskKeyOptions.value = taskKeyOptions.value || [];
+  }
 }
 
 function getList() {
@@ -786,5 +834,22 @@ getList();
 .taskkey-with-help :deep(.el-select) {
   flex: 1;
   min-width: 0;
+}
+
+/* 任务下拉选项双行展示：上行中文名，下行灰色注册键 */
+.taskkey-option {
+  line-height: 1.4;
+  padding: 2px 0;
+}
+
+.taskkey-option-label {
+  font-size: 14px;
+  color: #303133;
+}
+
+.taskkey-option-key {
+  font-size: 12px;
+  color: #909399;
+  word-break: break-all;
 }
 </style>

@@ -49,16 +49,16 @@ async def get_system_job_list(
 @jobController.get("/job/taskKeys", dependencies=[Depends(CheckUserInterfaceAuth("monitor:job:query"))])
 async def get_system_task_key_options(request: Request):
     """
-    获取系统任务可选注册键列表。
+    获取系统任务可选注册键列表（中文名为主、注册键辅助）。
+
+    label 取任务 docstring 首行标题，无说明的任务回退为注册键本身。
 
     :param request: FastAPI 请求对象。
-    :return: 任务注册键选项列表。
+    :return: 任务选项列表，元素形如 {"label": 中文标题, "value": 注册键}。
     """
     try:
-        task_keys = JobService.list_registered_task_keys()
-        return ResponseUtil.success(
-            data=[{"label": key, "value": key} for key in task_keys]
-        )
+        task_options = JobService.list_registered_task_options()
+        return ResponseUtil.success(data=task_options)
     except Exception as e:
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))

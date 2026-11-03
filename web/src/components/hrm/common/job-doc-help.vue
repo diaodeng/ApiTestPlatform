@@ -77,7 +77,9 @@ const md = new MarkdownIt({
   // 后端返回的是任务 docstring 的 Markdown 原文，不包含也不需要 raw HTML，
   // 关闭 html 渲染避免任何注入风险
   html: false,
-  breaks: true,
+  // 单个换行合并为同一段落（标准 Markdown 语义）：docstring 按代码风格硬换行书写，
+  // 之前 breaks:true 把每个硬换行都渲染成 <br>，叠加段落间距导致整篇大面积空白
+  breaks: false,
   linkify: false,
   highlight(str, lang) {
     if (lang && hljs.getLanguage(lang)) {
