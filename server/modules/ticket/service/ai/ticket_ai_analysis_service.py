@@ -243,6 +243,42 @@ class TicketAiAnalysisService:
         return str(context.get("selectedAiProviderCode") or "").strip() or None
 
     @classmethod
+    def _audit_chain_has_token_recorded(cls, audit_execution_id: int | None) -> bool:
+        """
+        沿任务的重试审计链回溯检查是否已有任何一条审计记录了 token 用量。
+
+        缓存命中（Agent 回传工作区历史 result.json）时恢复出的 token 属于历史真实
+        消耗：若链上已记过（如取消/结果校验失败路径收到过含 token 的响应），本次
+        再记会统计翻倍；若链上从未记过（如补交超期置败，原始消耗从未入库），丢弃
+        会让这次真实消耗永久丢失。以链上是否存在 token_usage 作为唯一判据。
+        :param audit_execution_id: 当前审计记录ID（沿 prior_audit_execution_id 回溯）
+        :return: 链上任一记录含 token_usage 返回 True；无链或遍历失败返回 False（保守放行计入）
+        """
+        visited_ids: set[int] = set()
+        current_id = audit_execution_id
+        # 深度护栏：正常重试链只有几层，200 层足够覆盖并防脏数据成环死循环。
+        for _ in range(200):
+            if not current_id or int(current_id) in visited_ids:
+                return False
+            visited_ids.add(int(current_id))
+            try:
+                with SessionLocal() as audit_db:
+                    execution = AiTaskExecutionDao.get_ai_task_execution_by_id(audit_db, int(current_id))
+            except Exception as exc:
+                logger.warning(f"回溯审计链查询token失败，按未记录处理: execution_id={current_id}, error={exc}")
+                return False
+            if execution is None:
+                return False
+            if getattr(execution, "token_usage", None):
+                return True
+            payload = getattr(execution, "request_payload", None)
+            if isinstance(payload, str):
+                payload = cls._loads(payload, {})
+            current_id = (payload or {}).get("prior_audit_execution_id") if isinstance(payload, dict) else None
+        logger.warning(f"回溯审计链超过深度护栏，按未记录处理: start_id={audit_execution_id}")
+        return False
+
+    @classmethod
     def _resolve_task_model_name(cls, task: TicketAiAnalysisTask) -> str | None:
         """从任务上下文快照解析模型名，供重试审计记录沿用原配置。"""
         context = task.analysis_context if isinstance(task.analysis_context, dict) else {}
@@ -4304,6 +4340,17 @@ class TicketAiAnalysisService:
                     f"request_id={request_id}"
                 )
                 return None
+            if response_object is None:
+                # 历史 bug 兜底：旧版孤儿补交路径曾把业务裸响应错当信封解析，
+                # 业务字段被 Pydantic 静默丢弃后缓存实际存的是 response:null 的空壳
+                # （生产"恢复的迟到结果无法解析（响应键: []）"根因）。
+                # 这类脏缓存不含任何业务载荷，按无缓存处理交由正常流程执行，
+                # 避免走到 _process_recovered_success 必然置败。
+                logger.warning(
+                    f"AI分析任务[{task_id}] 迟到结果缓存为空壳（response 缺失，"
+                    f"疑为历史口径写入的脏数据），按无缓存处理: request_id={request_id}"
+                )
+                return None
             logger.info(
                 f"AI分析任务[{task_id}] 命中迟到结果缓存，跳过重新调用直接写回: request_id={request_id}"
             )
@@ -4392,18 +4439,28 @@ class TicketAiAnalysisService:
             db.commit()
             return
         token_usage_payload = cls._extract_token_usage_payload(response_payload, response_dump)
-        # 与主执行链路同口径：Agent 回传的是本地缓存结果时，恢复出的 token 属于历史尝试，
-        # 本次审计不再重复计入，避免服务重启恢复把同一次消耗再记一遍。
+        # 与主执行链路同口径：Agent 回传的是本地缓存结果时，恢复出的 token 属于历史尝试。
+        # 审计链上已有记录则丢弃（防翻倍）；链上从未记过则计入本次审计，
+        # 避免补交场景下真实模型消耗永久丢失。
         recovered_cache_hit = bool(
             response_dump.get("cache_hit")
             or response_payload.get("cache_hit")
             or str(response_payload.get("command_line") or "").strip() == "cached:result.json"
         )
-        if recovered_cache_hit:
-            logger.info(
-                f"AI分析任务[{task_id}] 恢复的迟到结果来自 Agent 本地缓存，不重复计入 Token"
-            )
-            token_usage_payload = None
+        if recovered_cache_hit and token_usage_payload is not None:
+            if cls._audit_chain_has_token_recorded(audit_execution_id):
+                logger.info(
+                    f"AI分析任务[{task_id}] 恢复的迟到结果来自 Agent 本地缓存且审计链已记录token，"
+                    f"不重复计入: recovered_token_usage={token_usage_payload}"
+                )
+                token_usage_payload = None
+            else:
+                logger.info(
+                    f"AI分析任务[{task_id}] 恢复的迟到结果来自 Agent 本地缓存且审计链无token记录，"
+                    f"恢复出的历史消耗计入本次审计: token_usage={token_usage_payload}"
+                )
+        elif recovered_cache_hit:
+            logger.info(f"AI分析任务[{task_id}] 恢复的迟到结果来自 Agent 本地缓存，响应未携带token用量")
         normalized_token_usage = cls._normalize_token_usage(token_usage_payload)
         mapping = TicketAiDao.get_repo_mapping_by_id(db, getattr(task, "mapping_id", None) or 0)
         version_key = cls._get_version_key(db, task.version_id)
@@ -4444,8 +4501,9 @@ class TicketAiAnalysisService:
             status="success",
             response_payload=response_payload,
             response_text=result_text,
-            # 缓存命中时不写 token_usage，避免把历史尝试的消耗重复计入本次恢复。
-            token_usage=None if recovered_cache_hit else token_usage_payload,
+            # token_usage 已按上方审计链判定收敛：链上已记录（recovered_cache_hit 且判定重复）
+            # 时为 None 防翻倍；链上无记录或非缓存形态时写入真实消耗。
+            token_usage=token_usage_payload if token_usage_payload is not None else None,
         )
         db.commit()
 
@@ -4963,8 +5021,9 @@ class TicketAiAnalysisService:
                 raise ValueError(failure_message)
             token_usage_payload = cls._extract_token_usage_payload(response_payload, response_dump, response_object)
             # 缓存命中（Agent 直接回传工作区历史 result.json）说明本次没有发生新的模型调用。
-            # 恢复出的 token 属于历史尝试的真实消耗（已随原失败/中断审计留痕），本次不再重复计入，
-            # 否则重试一次就会把同一次消耗在"失败审计"和"缓存成功审计"各记一遍，Token 统计翻倍。
+            # 恢复出的 token 属于历史尝试的真实消耗：仅当审计链上已有记录时丢弃（防翻倍）；
+            # 链上从未记过（如补交超期置败后重试，原始消耗未入库）则计入本次审计，
+            # 避免真实模型消耗永久丢失（token 统计口径见 web/public/docs/ticket_ai_analysis.md）。
             cache_hit = bool(
                 getattr(response_object, "cache_hit", False)
                 or response_dump.get("cache_hit")
@@ -4973,12 +5032,22 @@ class TicketAiAnalysisService:
                 # command_line 固定为 cached:result.json（真实执行时是完整命令行）。
                 or str(response_payload.get("command_line") or "").strip() == "cached:result.json"
             )
-            if cache_hit:
+            if cache_hit and token_usage_payload is not None:
+                if cls._audit_chain_has_token_recorded(audit_execution_id):
+                    logger.info(
+                        f"AI分析任务[{task_id}] Agent 命中本地缓存结果且审计链已记录token，"
+                        f"本次不重复计入: recovered_token_usage={token_usage_payload}"
+                    )
+                    token_usage_payload = None
+                else:
+                    logger.info(
+                        f"AI分析任务[{task_id}] Agent 命中本地缓存结果且审计链无token记录，"
+                        f"恢复出的历史消耗计入本次审计: token_usage={token_usage_payload}"
+                    )
+            elif cache_hit:
                 logger.info(
-                    f"AI分析任务[{task_id}] Agent 命中本地缓存结果，本次未发生模型调用，"
-                    f"不重复计入 Token: recovered_token_usage={token_usage_payload}"
+                    f"AI分析任务[{task_id}] Agent 命中本地缓存结果，本次未发生模型调用且响应未携带token用量"
                 )
-                token_usage_payload = None
             # Schema 校验前先做保守清洗：部分模型未被 --output-schema 真实约束，
             # 会输出 schema 外字段或把 evidence 写成对象数组，清洗后再校验可挽救此类结果。
             parsed_result, sanitize_actions = TicketAiResultSchemaUtil.sanitize_result_payload(

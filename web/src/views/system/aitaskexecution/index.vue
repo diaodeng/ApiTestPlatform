@@ -61,6 +61,9 @@
       <el-table-column label="总 Token" align="center" min-width="120">
         <template #default="scope">{{ formatTokenCount(scope.row.totalTokenCount) }}</template>
       </el-table-column>
+      <el-table-column label="执行时长" align="center" min-width="110">
+        <template #default="scope">{{ formatDuration(scope.row.durationMillis) }}</template>
+      </el-table-column>
       <el-table-column label="创建时间" align="center" prop="createTime" min-width="180">
         <template #default="scope">{{ parseTime(scope.row.createTime) }}</template>
       </el-table-column>
@@ -98,6 +101,7 @@
           <el-tag :type="statusTagType(detailData.status)">{{ formatStatus(detailData.status) }}</el-tag>
         </el-descriptions-item>
         <el-descriptions-item label="总 Token">{{ formatTokenCount(detailData.totalTokenCount) }}</el-descriptions-item>
+        <el-descriptions-item label="执行时长">{{ formatDuration(detailData.durationMillis) }}</el-descriptions-item>
         <el-descriptions-item label="创建时间">{{ detailData.createTime ? parseTime(detailData.createTime) : '-' }}</el-descriptions-item>
         <el-descriptions-item label="更新时间">{{ detailData.updateTime ? parseTime(detailData.updateTime) : '-' }}</el-descriptions-item>
         <el-descriptions-item label="错误信息">{{ detailData.errorMessage || '-' }}</el-descriptions-item>
@@ -243,6 +247,28 @@ function statusTagType(status) {
 
 function formatTokenCount(value) {
   return Number.isFinite(Number(value)) ? String(Number(value)) : '-'
+}
+
+// 执行时长人性化展示：毫秒入参，1秒内显示毫秒，1小时内显示秒，超过1小时显示分秒
+function formatDuration(value) {
+  const millis = Number(value)
+  if (!Number.isFinite(millis) || millis < 0) {
+    return '-'
+  }
+  if (millis < 1000) {
+    return `${Math.round(millis)}ms`
+  }
+  const totalSeconds = millis / 1000
+  if (totalSeconds < 60) {
+    return `${totalSeconds.toFixed(1)}s`
+  }
+  const totalMinutes = Math.floor(totalSeconds / 60)
+  const remainSeconds = Math.round(totalSeconds % 60)
+  if (totalMinutes < 60) {
+    return `${totalMinutes}m${remainSeconds}s`
+  }
+  const hours = Math.floor(totalMinutes / 60)
+  return `${hours}h${totalMinutes % 60}m`
 }
 
 function formatJson(value) {

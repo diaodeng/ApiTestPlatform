@@ -36,6 +36,7 @@ class AiTaskExecutionBaseModel(BaseModel):
     response_text: str | None = Field(default=None, description="原始响应文本")
     token_usage: dict[str, Any] | None = Field(default=None, description="Token用量")
     total_token_count: int | None = Field(default=None, description="总Token数")
+    duration_millis: int | None = Field(default=None, description="执行时长毫秒数（终态更新时间-创建时间）")
     error_code: str | None = Field(default=None, description="失败错误码")
     error_message: str | None = Field(default=None, description="错误信息")
     created_by_id: int | None = Field(default=None, description="创建人ID")
@@ -55,6 +56,7 @@ class AiTaskExecutionQueryModel(QueryModel):
     source_ref: str | None = Field(default=None, description="来源引用")
     provider_code: str | None = Field(default=None, description="Provider编码")
     status: str | None = Field(default=None, description="执行状态")
+    error_code: str | None = Field(default=None, description="失败错误码，如 AI_TIMEOUT")
     keyword: str | None = Field(default=None, description="关键字，匹配任务名、来源和错误信息")
 
 

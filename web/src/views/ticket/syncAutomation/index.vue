@@ -317,6 +317,21 @@
                     </el-select>
                   </el-form-item>
                 </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="调用超时(秒)">
+                    <el-input-number
+                      v-model="form.aiSyncExtract.timeoutSec"
+                      :min="10"
+                      :max="600"
+                      :step="10"
+                      controls-position="right"
+                      style="width: 100%"
+                    />
+                    <div class="mapping-desc" style="font-size: 12px">
+                      统一提取调用AI的超时秒数，超时后本次提取失败并记审计（错误码 AI_TIMEOUT）；10~600，默认90
+                    </div>
+                  </el-form-item>
+                </el-col>
               </el-row>
 
               <el-divider content-position="left">提取字段配置</el-divider>
@@ -416,6 +431,21 @@
                     </el-select>
                   </el-form-item>
                 </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="调用超时(秒)">
+                    <el-input-number
+                      v-model="form.titleSummaryConfig.timeoutSec"
+                      :min="10"
+                      :max="600"
+                      :step="10"
+                      controls-position="right"
+                      style="width: 100%"
+                    />
+                    <div class="mapping-desc" style="font-size: 12px">
+                      标题总结调用AI的超时秒数；10~600，默认90
+                    </div>
+                  </el-form-item>
+                </el-col>
               </el-row>
             </el-form>
           </el-card>
@@ -494,6 +524,21 @@
                     />
                     <div class="mapping-desc" style="font-size: 12px">
                       描述与评论拼接后的总字符上限，超长时按评论尾部→描述尾部顺序截断
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="调用超时(秒)">
+                    <el-input-number
+                      v-model="form.statusSummaryConfig.timeoutSec"
+                      :min="10"
+                      :max="600"
+                      :step="10"
+                      controls-position="right"
+                      style="width: 100%"
+                    />
+                    <div class="mapping-desc" style="font-size: 12px">
+                      状态总结调用AI的超时秒数；10~600，默认90
                     </div>
                   </el-form-item>
                 </el-col>
@@ -629,6 +674,21 @@
                     </el-select>
                   </el-form-item>
                 </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="调用超时(秒)">
+                    <el-input-number
+                      v-model="form.translateConfig.timeoutSec"
+                      :min="10"
+                      :max="600"
+                      :step="10"
+                      controls-position="right"
+                      style="width: 100%"
+                    />
+                    <div class="mapping-desc" style="font-size: 12px">
+                      翻译调用AI的超时秒数；10~600，默认90
+                    </div>
+                  </el-form-item>
+                </el-col>
               </el-row>
             </el-form>
           </el-card>
@@ -743,6 +803,21 @@
                         :value="item.templateCode || item.value"
                       />
                     </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="调用超时(秒)">
+                    <el-input-number
+                      v-model="form.aiClassification.timeoutSec"
+                      :min="10"
+                      :max="600"
+                      :step="10"
+                      controls-position="right"
+                      style="width: 100%"
+                    />
+                    <div class="mapping-desc" style="font-size: 12px">
+                      AI分类统计调用AI的超时秒数；10~600，默认90
+                    </div>
                   </el-form-item>
                 </el-col>
               </el-row>
@@ -1142,7 +1217,7 @@
                             <el-select
                               v-model="route.priorities"
                               multiple
-                              placeholder="优先级"
+                              :placeholder="route.condition ? '已用条件表达式，优先级不参与匹配' : '优先级'"
                               style="width: 100%"
                             >
                               <el-option label="P1" value="P1" />
@@ -1181,6 +1256,62 @@
                             />
                           </el-col>
                         </el-row>
+                        <el-row :gutter="12" class="priority-route-condition-row">
+                          <el-col :span="24">
+                            <el-input
+                              v-model="route.condition"
+                              type="textarea"
+                              :rows="1"
+                              autosize
+                              placeholder="可选；条件表达式（按从上到下首条命中即生效）。例: internal_priority in ['P0','P1'] or contains(module_name, 'POS')。填写后本条路由按表达式匹配，优先级不再参与。"
+                            />
+                            <PromptButton placement="top" width="700" button-text="可用字段">
+                              <div class="condition-help-popover">
+                                <div class="condition-help-subtitle" style="margin-top: 0">语法速查</div>
+                                <table class="condition-help-table">
+                                  <thead>
+                                    <tr>
+                                      <th>写法</th>
+                                      <th>说明</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    <tr>
+                                      <td><code>contains(module_name, 'POS')</code></td>
+                                      <td>字段值包含关键字（大小写不敏感）</td>
+                                    </tr>
+                                    <tr>
+                                      <td><code>internal_priority in ['P0','P1']</code></td>
+                                      <td>成员判断</td>
+                                    </tr>
+                                    <tr>
+                                      <td><code>module_name == 'POS'</code></td>
+                                      <td>等值判断</td>
+                                    </tr>
+                                    <tr>
+                                      <td><code>has(internal_owner_name)</code></td>
+                                      <td>字段有值（非 None 非空串）</td>
+                                    </tr>
+                                    <tr>
+                                      <td><code>and / or / not</code> + 括号</td>
+                                      <td>逻辑组合</td>
+                                    </tr>
+                                    <tr>
+                                      <td>条件留空</td>
+                                      <td>回退按优先级匹配；优先级也留空则为兜底路由</td>
+                                    </tr>
+                                  </tbody>
+                                </table>
+                                <div class="condition-help-note">
+                                  与「推送条件」共用同一套字段集和引擎（含 contains 函数），完整字段列表可参考上方「推送条件」的可用字段表。按从上到下取第一条命中的路由，命中即停止匹配。
+                                </div>
+                              </div>
+                            </PromptButton>
+                          </el-col>
+                        </el-row>
+                      </div>
+                      <div>
+                        <el-button size="small" plain @click="addPriorityRoute()">添加条件路由</el-button>
                       </div>
                     </div>
                   </el-form-item>
@@ -1680,6 +1811,21 @@
                         :value="item.templateCode || item.value"
                       />
                     </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="调用超时(秒)">
+                    <el-input-number
+                      v-model="form.knowledgeConfig.timeoutSec"
+                      :min="10"
+                      :max="600"
+                      :step="10"
+                      controls-position="right"
+                      style="width: 100%"
+                    />
+                    <div class="mapping-desc" style="font-size: 12px">
+                      知识提炼调用AI的超时秒数；10~600，默认90
+                    </div>
                   </el-form-item>
                 </el-col>
               </el-row>
@@ -5828,6 +5974,16 @@
   // mappingTexts 已通过 useSyncConfig() 提供
 
   /**
+   * 新增一条空的优先级/条件路由。
+   * 实现过程：向 form.groupPush.priorityRoutes 追加一条 condition/priorities 均为空的
+   * 路由对象，用户可只填条件表达式或只选优先级；condition 与 priorities 都留空时
+   * 作为兜底路由（匹配所有工单）。
+   */
+  const addPriorityRoute = () => {
+    form.groupPush.priorityRoutes.push({ condition: '', priorities: [], pushIds: [], chatIds: [] });
+  };
+
+  /**
    * 创建远端同步字段的条件必填校验器。
    * 仅在启用远端同步时校验字段是否为空。
    * @param {string} message 校验失败提示文案。
@@ -6738,6 +6894,11 @@
     border-radius: 10px;
     padding: 10px;
     background: var(--el-fill-color-blank);
+  }
+
+  /* 条件路由表达式行：与上方渠道选择行留出间距 */
+  .priority-route-condition-row {
+    margin-top: 8px;
   }
 
   .mention-rule-block {

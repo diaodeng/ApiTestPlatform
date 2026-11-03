@@ -19,6 +19,7 @@ from modules.ticket.service.sync.ticket_automation_scope_service import TicketAu
 from modules.ticket.service.sync.ticket_sync_condition_evaluator import evaluate_ticket_condition
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
+from modules.ticket.util.ticket_condition_fields_util import ticket_to_condition_fields
 from modules.ticket.util.sync_util import SyncUtil
 from modules.ticket.util.ticket_common_util import user_name as _user_name
 from utils.log_util import logger
@@ -1299,7 +1300,7 @@ class TicketSyncGroupPushService:
 
         workflow_status = TicketDao.get_workflow_status_by_code_sync(db, str(ticket.status or "").strip())
         status_name = str(getattr(workflow_status, "name", "") or "").strip()
-        ticket_fields = _ticket_to_condition_fields(ticket, status_name=status_name)
+        ticket_fields = ticket_to_condition_fields(ticket, status_name=status_name)
         try:
             matched = evaluate_ticket_condition(auto_push_condition, ticket_fields)
         except SyntaxError as e:
@@ -1642,88 +1643,5 @@ class TicketSyncGroupPushService:
             "forcePush": force_push_enabled,
             "groupPushSentOnceUpdated": group_push_state_updated,
         }
-
-
-def _ticket_to_condition_fields(ticket: Ticket, *, status_name: str = "") -> dict:
-    """
-    将工单对象转为条件表达式求值用的字段字典。
-    包含 Ticket 表所有业务字段，字段名与表达式中的引用名一致。
-
-    :param ticket: 工单对象。
-    :param status_name: 工作流状态显示名。
-    :return: 条件表达式字段字典。
-
-    注意：datetime/date 类型字段统一转为 ISO 字符串，确保与条件表达式中的
-    字符串字面量（如 submit_time >= "2026-07-20"）可正常比较。
-    ISO 格式字符串字典序等于时间序，>= / <= 比较结果正确。
-    """
-    from datetime import date, datetime
-
-    raw = {
-        "ticket_id": ticket.ticket_id,
-        "ticket_no": ticket.ticket_no,
-        "ticket_url": ticket.ticket_url,
-        "title": ticket.title,
-        "description": ticket.description,
-        "project_id": ticket.project_id,
-        "merchant_name": ticket.merchant_name,
-        "module_id": ticket.module_id,
-        "module_name": ticket.module_name,
-        "category_id": ticket.category_id,
-        "category_name": ticket.category_name,
-        "issue_type_id": ticket.issue_type_id,
-        "issue_type_name": ticket.issue_type_name,
-        "status": ticket.status,
-        "status_name": str(status_name or "").strip(),
-        "customer_priority": ticket.customer_priority,
-        "internal_priority": ticket.internal_priority,
-        "severity": ticket.severity,
-        "source": ticket.source,
-        "reporter_id": ticket.reporter_id,
-        "reporter_name": ticket.reporter_name,
-        "current_assignee_id": ticket.current_assignee_id,
-        "current_assignee_name": ticket.current_assignee_name,
-        "first_line_assignee_id": ticket.first_line_assignee_id,
-        "first_line_assignee_name": ticket.first_line_assignee_name,
-        "internal_owner_id": ticket.internal_owner_id,
-        "internal_owner_name": ticket.internal_owner_name,
-        "is_problem": ticket.is_problem,
-        "root_cause_type": ticket.root_cause_type,
-        "solution_type": ticket.solution_type,
-        "resolution_code": ticket.resolution_code,
-        "resolution_name": ticket.resolution_name,
-        "problem_pattern_code": ticket.problem_pattern_code,
-        "problem_pattern_name": ticket.problem_pattern_name,
-        "problem_pattern_confidence": ticket.problem_pattern_confidence,
-        "problem_pattern_source": ticket.problem_pattern_source,
-        "problem_pattern_verified": ticket.problem_pattern_verified,
-        "issue_id": ticket.issue_id,
-        "issue_relation_type": ticket.issue_relation_type,
-        "issue_confirmed": ticket.issue_confirmed,
-        "affected_version_id": ticket.affected_version_id,
-        "planned_fix_version_id": ticket.planned_fix_version_id,
-        "fixed_version_id": ticket.fixed_version_id,
-        "released_version_id": ticket.released_version_id,
-        "root_cause": ticket.root_cause,
-        "solution": ticket.solution,
-        "submit_time": ticket.submit_time,
-        "started_at": ticket.started_at,
-        "resolved_at": ticket.resolved_at,
-        "closed_at": ticket.closed_at,
-        "first_response_at": ticket.first_response_at,
-        "processed_at": ticket.processed_at,
-        "released_at": ticket.released_at,
-        "verified_at": ticket.verified_at,
-        "total_process_seconds": ticket.total_process_seconds,
-        "tags": ticket.tags,
-        "del_flag": ticket.del_flag,
-        "create_by": ticket.create_by,
-        "update_by": ticket.update_by,
-    }
-    # 将 datetime/date 类型字段转为 ISO 字符串，确保与条件表达式中的字符串比较正常
-    for key, value in raw.items():
-        if isinstance(value, (datetime, date)):
-            raw[key] = value.isoformat()
-    return raw
 
 

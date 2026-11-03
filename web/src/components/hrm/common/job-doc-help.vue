@@ -77,7 +77,9 @@ const md = new MarkdownIt({
   // 后端返回的是任务 docstring 的 Markdown 原文，不包含也不需要 raw HTML，
   // 关闭 html 渲染避免任何注入风险
   html: false,
-  breaks: true,
+  // 单个换行合并为同一段落（标准 Markdown 语义）：docstring 按代码风格硬换行书写，
+  // 之前 breaks:true 把每个硬换行都渲染成 <br>，叠加段落间距导致整篇大面积空白
+  breaks: false,
   linkify: false,
   highlight(str, lang) {
     if (lang && hljs.getLanguage(lang)) {
@@ -187,5 +189,82 @@ function openFullDoc() {
   font-size: 12px;
   line-height: 1.7;
   word-break: break-word;
+}
+
+/* v-html 渲染的 Markdown 内容不带 scoped 属性，须用 :deep() 穿透；
+   浏览器默认样式下表格无边框、段落 margin 1em 偏大，这里统一收紧 */
+.job-doc-help-content :deep(p) {
+  margin: 0 0 6px;
+}
+
+.job-doc-help-content :deep(h1),
+.job-doc-help-content :deep(h2),
+.job-doc-help-content :deep(h3),
+.job-doc-help-content :deep(h4),
+.job-doc-help-content :deep(h5),
+.job-doc-help-content :deep(h6) {
+  margin: 10px 0 6px;
+  font-weight: 600;
+}
+
+.job-doc-help-content :deep(h1) {
+  font-size: 16px;
+}
+
+.job-doc-help-content :deep(h2),
+.job-doc-help-content :deep(h3) {
+  font-size: 14px;
+}
+
+.job-doc-help-content :deep(h4),
+.job-doc-help-content :deep(h5),
+.job-doc-help-content :deep(h6) {
+  font-size: 13px;
+}
+
+/* 参数表：补表格线 + 表头底色 + 紧凑内边距 */
+.job-doc-help-content :deep(table) {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 4px 0 10px;
+}
+
+.job-doc-help-content :deep(th),
+.job-doc-help-content :deep(td) {
+  border: 1px solid #dcdfe6;
+  padding: 4px 8px;
+  text-align: left;
+}
+
+.job-doc-help-content :deep(th) {
+  background-color: #f5f7fa;
+  font-weight: 600;
+}
+
+.job-doc-help-content :deep(ul),
+.job-doc-help-content :deep(ol) {
+  margin: 0 0 8px;
+  padding-left: 20px;
+}
+
+.job-doc-help-content :deep(li) {
+  margin: 0 0 2px;
+}
+
+.job-doc-help-content :deep(pre) {
+  margin: 4px 0 10px;
+}
+
+.job-doc-help-content :deep(blockquote) {
+  margin: 4px 0 8px;
+  padding: 2px 10px;
+  border-left: 3px solid #dcdfe6;
+  color: #909399;
+}
+
+.job-doc-help-content :deep(hr) {
+  margin: 10px 0;
+  border: none;
+  border-top: 1px solid #ebeef5;
 }
 </style>

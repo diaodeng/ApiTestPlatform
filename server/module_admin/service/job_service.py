@@ -209,3 +209,12 @@ class JobService:
         :return: 任务注册键字符串列表。
         """
         return CeleryJobService.list_registered_task_keys()
+
+    @staticmethod
+    def list_registered_task_options() -> list[dict[str, str]]:
+        """
+        获取任务选择下拉选项（中文名为主、注册键辅助）。
+
+        :return: 选项列表，元素形如 {"value": 注册键, "label": 中文标题}。
+        """
+        return CeleryJobService.list_registered_task_options()

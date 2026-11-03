@@ -120,6 +120,17 @@ class CeleryJobService:
         return sorted(JOB_REGISTRY.keys())
 
     @classmethod
+    def list_registered_task_options(cls) -> list[dict[str, str]]:
+        """
+        获取任务选择下拉选项（中文名为主、注册键辅助）。
+
+        :return: 选项列表，元素形如 {"value": 注册键, "label": 中文标题}。
+        """
+        from module_task.job_doc_util import list_registered_task_options
+
+        return list_registered_task_options()
+
+    @classmethod
     def get_task_doc(cls, task_key: str) -> TaskDocModel:
         """
         获取指定任务的使用说明。

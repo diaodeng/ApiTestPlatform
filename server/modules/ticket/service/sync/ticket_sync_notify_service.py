@@ -20,6 +20,8 @@ from module_hrm.entity.vo.push_vo import PushModel
 from module_hrm.utils.parser import parse_string
 from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.service.ai.ticket_light_ai_service import TicketLightAiService
+from modules.ticket.service.sync.ticket_sync_condition_evaluator import evaluate_ticket_condition
+from modules.ticket.util.ticket_condition_fields_util import ticket_to_condition_fields
 from utils.log_util import logger
 from utils.message_util import MessageHandler
 
@@ -894,14 +896,25 @@ class TicketSyncNotifyService:
         ticket_priority: str,
         override_push_ids: list[int] | None = None,
         override_chat_ids: list[str] | None = None,
+        ticket: Ticket | None = None,
+        status_name: str = "",
     ) -> tuple[list[int], list[str], dict[str, Any]]:
         """
         按优先级解析群推送目标（推送配置ID/群chat_id）。
+
+        路由匹配规则（按配置顺序，首条命中即生效）：
+        - 路由 condition 非空：对工单字段执行条件表达式求值，命中即选中该路由，
+          priorities 不再参与该条路由的匹配（表达式优先）；
+        - condition 为空：回退到既有 priorities 白名单匹配（向后兼容存量配置），
+          与存量语义一致——priorities 为空的路由仅在工单优先级无法解析时命中；
+        - 表达式语法错误按不命中处理并记录告警，避免配置错误阻断推送主链路。
 
         :param group_config: 群推送配置。
         :param ticket_priority: 当前工单优先级。
         :param override_push_ids: 覆盖 pushIds。
         :param override_chat_ids: 覆盖 chatIds。
+        :param ticket: 工单 ORM 实体；配置了 condition 路由时必传，缺失时条件路由按不命中处理。
+        :param status_name: 工作流状态显示名，供条件表达式引用 status_name 字段。
         :return: (push_ids, chat_ids, 路由命中信息)。
         """
         base_push_ids = cls._normalize_push_ids(group_config.get("pushIds"))
@@ -917,6 +930,45 @@ class TicketSyncNotifyService:
         for route in routes:
             if not isinstance(route, dict):
                 continue
+            route_condition = str(route.get("condition") or "").strip()
+            # 条件表达式路由：对工单字段求值，语法错误按不命中处理。
+            if route_condition:
+                if ticket is None:
+                    logger.warning(
+                        "群推送条件路由缺少工单对象，按不命中处理: "
+                        f"condition={route_condition!r}"
+                    )
+                    continue
+                ticket_fields = ticket_to_condition_fields(ticket, status_name=status_name)
+                try:
+                    condition_matched = evaluate_ticket_condition(route_condition, ticket_fields)
+                except SyntaxError as exc:
+                    logger.warning(
+                        "群推送条件路由表达式语法错误，按不命中处理: "
+                        f"condition={route_condition!r}, error={exc}"
+                    )
+                    continue
+                except Exception as exc:
+                    logger.error(
+                        f"群推送条件路由表达式求值异常，按不命中处理: condition={route_condition!r}, error={exc}"
+                    )
+                    continue
+                if not condition_matched:
+                    continue
+                route_push_ids = cls._normalize_push_ids(route.get("pushIds"))
+                route_chat_ids = cls._normalize_chat_ids(route.get("chatIds") or route.get("appChatIds"))
+                if route_push_ids:
+                    base_push_ids = route_push_ids
+                if route_chat_ids:
+                    base_chat_ids = route_chat_ids
+                route_hit = {
+                    "matchedBy": "condition",
+                    "condition": route_condition,
+                    "pushIds": route_push_ids,
+                    "chatIds": route_chat_ids,
+                }
+                break
+            # 兼容存量：无 condition 时按优先级白名单匹配。
             priorities = route.get("priorities")
             if isinstance(priorities, str):
                 candidate_priorities = [cls._normalize_priority(item) for item in priorities.split(",")]
@@ -934,6 +986,7 @@ class TicketSyncNotifyService:
             if route_chat_ids:
                 base_chat_ids = route_chat_ids
             route_hit = {
+                "matchedBy": "priority" if candidate_priorities else "fallback",
                 "priorities": candidate_priorities,
                 "pushIds": route_push_ids,
                 "chatIds": route_chat_ids,
@@ -3568,11 +3621,19 @@ class TicketSyncNotifyService:
         send_mode = cls._normalize_send_mode(group_config.get("sendMode"))
         app_id, app_secret = cls._resolve_feishu_auth(group_config)
         ticket_priority = cls._resolve_priority_from_ticket(ticket)
+        # 条件路由需要 status_name 引用工作流状态显示名；实时查工作流，
+        # 与推送条件（should_skip_auto_group_push_by_condition）取值口径一致。
+        from modules.ticket.dao.ticket_dao import TicketDao
+
+        workflow_status = TicketDao.get_workflow_status_by_code_sync(db, str(ticket.status or "").strip())
+        route_status_name = str(getattr(workflow_status, "name", "") or "").strip()
         push_ids, chat_ids, route_info = cls._resolve_group_route_targets(
             group_config=group_config,
             ticket_priority=ticket_priority,
             override_push_ids=override_push_ids,
             override_chat_ids=override_chat_ids,
+            ticket=ticket,
+            status_name=route_status_name,
         )
         configured_routes = (
             group_config.get("priorityRoutes") if isinstance(group_config.get("priorityRoutes"), list) else []
@@ -6196,11 +6257,19 @@ class TicketSyncNotifyService:
         send_mode = cls._normalize_send_mode(group_config.get("sendMode"))
         app_id, app_secret = cls._resolve_feishu_auth(group_config)
         ticket_priority = cls._resolve_priority_from_ticket(ticket)
+        # 条件路由需要 status_name 引用工作流状态显示名；实时查工作流，
+        # 与推送条件（should_skip_auto_group_push_by_condition）取值口径一致。
+        from modules.ticket.dao.ticket_dao import TicketDao
+
+        workflow_status = await TicketDao.get_workflow_status_by_code(db, str(ticket.status or "").strip())
+        route_status_name = str(getattr(workflow_status, "name", "") or "").strip()
         push_ids, chat_ids, route_info = cls._resolve_group_route_targets(
             group_config=group_config,
             ticket_priority=ticket_priority,
             override_push_ids=override_push_ids,
             override_chat_ids=override_chat_ids,
+            ticket=ticket,
+            status_name=route_status_name,
         )
         require_push_channel = send_mode in {cls.SEND_MODE_PUSH_CONFIG, cls.SEND_MODE_HYBRID}
         require_feishu_app = send_mode in {cls.SEND_MODE_FEISHU_APP, cls.SEND_MODE_HYBRID}

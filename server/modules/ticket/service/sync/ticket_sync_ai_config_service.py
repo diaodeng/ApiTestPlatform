@@ -17,12 +17,17 @@ class TicketSyncAiConfigService:
     """工单同步轻量 AI 配置解析服务。"""
 
     CONFIG_KEY = "ticket.sync.automation"
+    # 轻量AI调用超时的全局默认值与可配置边界（秒）：过小会放大超时失败率，过大阻塞同步链路。
+    DEFAULT_TIMEOUT_SEC = 90
+    MIN_TIMEOUT_SEC = 10
+    MAX_TIMEOUT_SEC = 600
     SECTION_DEFAULTS: dict[str, dict[str, Any]] = {
         "translateConfig": {
             "enabled": False,
             "providerCode": "",
             "modelName": "",
             "promptCode": "ticket_translate_default",
+            "timeoutSec": DEFAULT_TIMEOUT_SEC,
             "translateOnExternalSync": True,
             "translateOnRemotePull": True,
             "translateOnBitablePull": True,
@@ -33,12 +38,14 @@ class TicketSyncAiConfigService:
             "providerCode": "",
             "modelName": "",
             "promptCode": "ticket_title_summary_default",
+            "timeoutSec": DEFAULT_TIMEOUT_SEC,
         },
         "aiClassification": {
             "enabled": False,
             "providerCode": "",
             "modelName": "",
             "promptCode": "ticket_stat_classify_default",
+            "timeoutSec": DEFAULT_TIMEOUT_SEC,
         },
         "aiSyncExtract": {
             "externalPushEnabled": False,
@@ -48,6 +55,7 @@ class TicketSyncAiConfigService:
             "providerCode": "",
             "modelName": "",
             "promptCode": "ticket_sync_extract_default",
+            "timeoutSec": DEFAULT_TIMEOUT_SEC,
             "extractFields": ["storeName", "posNo", "scoNo", "logDate", "versionKey"],
         },
         "knowledgeConfig": {
@@ -55,12 +63,14 @@ class TicketSyncAiConfigService:
             "providerCode": "",
             "modelName": "",
             "promptCode": "ticket_knowledge_extract_default",
+            "timeoutSec": DEFAULT_TIMEOUT_SEC,
         },
         "statusSummaryConfig": {
             "enabled": False,
             "providerCode": "",
             "modelName": "",
             "promptCode": "ticket_status_summary_default",
+            "timeoutSec": DEFAULT_TIMEOUT_SEC,
             "runOnStatusChange": True,
             "statusChangeTriggerStatuses": ["closed"],
             "regenerateOnReTrigger": True,
@@ -131,7 +141,23 @@ class TicketSyncAiConfigService:
                 max_input_chars = int(defaults["maxInputChars"])
             # 输入截断下限保护：过小会导致提示词上下文不足，总结质量不可用。
             normalized["maxInputChars"] = max(max_input_chars, 2000)
+        if "timeoutSec" in defaults:
+            normalized["timeoutSec"] = cls.normalize_timeout_sec(normalized.get("timeoutSec"))
         return normalized
+
+    @classmethod
+    def normalize_timeout_sec(cls, value: Any) -> int:
+        """
+        归一化轻量AI超时秒数：非法输入回退全局默认值，并限制在可配置边界内。
+
+        :param value: 待归一化的原始超时秒数。
+        :return: 归一化后的超时秒数（整数）。
+        """
+        try:
+            timeout_sec = int(value)
+        except (TypeError, ValueError):
+            timeout_sec = cls.DEFAULT_TIMEOUT_SEC
+        return max(cls.MIN_TIMEOUT_SEC, min(cls.MAX_TIMEOUT_SEC, timeout_sec))
 
     @classmethod
     def load_section(cls, db: Session, section_name: str) -> dict[str, Any]:
@@ -174,19 +200,20 @@ class TicketSyncAiConfigService:
         return bool((await cls.load_section_async(db, section_name)).get("enabled"))
 
     @classmethod
-    async def resolve_task_settings_async(cls, db: AsyncSession, section_name: str) -> tuple[str, str, str]:
+    async def resolve_task_settings_async(cls, db: AsyncSession, section_name: str) -> tuple[str, str, str, int]:
         """
-        解析指定轻量 AI 任务使用的 Provider、模型和提示词编码（异步主方法，语义与同步版一致）。
+        解析指定轻量 AI 任务使用的 Provider、模型、提示词编码和调用超时秒数（异步主方法，语义与同步版一致）。
 
         :param db: 异步数据库会话。
         :param section_name: 配置段名称。
-        :return: Provider 编码、模型名称和提示词编码。
+        :return: (Provider 编码, 模型名称, 提示词编码, 超时秒数)。
         """
         section = await cls.load_section_async(db, section_name)
         return (
             str(section.get("providerCode") or "").strip(),
             str(section.get("modelName") or "").strip(),
             str(section.get("promptCode") or "").strip(),
+            cls.normalize_timeout_sec(section.get("timeoutSec")),
         )
 
     @classmethod
@@ -201,20 +228,43 @@ class TicketSyncAiConfigService:
         return bool(cls.load_section(db, section_name).get("enabled"))
 
     @classmethod
-    def resolve_task_settings(cls, db: Session, section_name: str) -> tuple[str, str, str]:
+    def resolve_task_settings(cls, db: Session, section_name: str) -> tuple[str, str, str, int]:
         """
-        解析指定轻量 AI 任务使用的 Provider、模型和提示词编码。
+        解析指定轻量 AI 任务使用的 Provider、模型、提示词编码和调用超时秒数。
 
         :param db: 数据库会话。
         :param section_name: 配置段名称。
-        :return: Provider 编码、模型名称和提示词编码。
+        :return: (Provider 编码, 模型名称, 提示词编码, 超时秒数)。
         """
         section = cls.load_section(db, section_name)
         return (
             str(section.get("providerCode") or "").strip(),
             str(section.get("modelName") or "").strip(),
             str(section.get("promptCode") or "").strip(),
+            cls.normalize_timeout_sec(section.get("timeoutSec")),
         )
+
+    @classmethod
+    def resolve_task_timeout_sec(cls, db: Session, section_name: str) -> int:
+        """
+        解析指定轻量 AI 任务的调用超时秒数（同步主方法）。
+
+        :param db: 数据库会话。
+        :param section_name: 配置段名称。
+        :return: 归一化后的超时秒数。
+        """
+        return cls.normalize_timeout_sec(cls.load_section(db, section_name).get("timeoutSec"))
+
+    @classmethod
+    async def resolve_task_timeout_sec_async(cls, db: AsyncSession, section_name: str) -> int:
+        """
+        解析指定轻量 AI 任务的调用超时秒数（异步主方法，语义与同步版一致）。
+
+        :param db: 异步数据库会话。
+        :param section_name: 配置段名称。
+        :return: 归一化后的超时秒数。
+        """
+        return cls.normalize_timeout_sec((await cls.load_section_async(db, section_name)).get("timeoutSec"))
 
     @classmethod
     def is_sync_extract_enabled_for_scene(cls, db: Session, sync_scene: str) -> bool:

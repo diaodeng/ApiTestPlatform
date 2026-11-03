@@ -13,7 +13,9 @@ from module_task.job_doc_util import (
     REQUIRED_DOC_MARKERS,
     TEST_STUB_TASK_PREFIXES,
     extract_doc_example_json,
+    extract_doc_title,
     get_task_doc,
+    list_registered_task_options,
 )
 from module_task.task_register import JOB_REGISTRY
 
@@ -103,6 +105,30 @@ def test_stub_tasks_have_brief_doc():
     assert not problems, f"以下测试桩任务缺少一句话说明：{problems}"
 
 
+def test_business_tasks_doc_first_line_is_title():
+    """业务任务 docstring 首行必须是任务标题（用户可读中文名），供下拉展示，不得以模板标记开头。"""
+    problems = []
+    for key, func in _all_business_tasks():
+        doc = get_task_doc(func)
+        title = extract_doc_title(doc)
+        if not title:
+            problems.append(f"{key} 首行未提取到标题（首行不能是 **参数：** 等模板标记）")
+    assert not problems, "任务 docstring 缺少首行标题：\n" + "\n".join(problems)
+
+
+def test_list_registered_task_options_cover_registry():
+    """任务下拉选项必须覆盖全部注册键且 value/label 齐全。"""
+    options = list_registered_task_options()
+    option_map = {opt["value"]: opt["label"] for opt in options}
+    missing = [key for key in JOB_REGISTRY if key not in option_map]
+    assert not missing, f"下拉选项缺少任务：{missing}"
+    bad_shape = [
+        opt for opt in options
+        if not isinstance(opt.get("label"), str) or not opt.get("label").strip()
+    ]
+    assert not bad_shape, f"下拉选项 label 非法：{bad_shape}"
+
+
 @pytest.mark.parametrize("doc,expected", [
     ("说明 ```json\n{\"a\": 1}\n``` 结束", '{"a": 1}'),
     ("无代码块", None),
@@ -112,3 +138,15 @@ def test_stub_tasks_have_brief_doc():
 def test_extract_doc_example_json(doc, expected):
     """提取第一个 json 代码块的基础行为。"""
     assert extract_doc_example_json(doc) == expected
+
+
+@pytest.mark.parametrize("doc,expected", [
+    ("清理测试报告定时任务。\n\n按报告 ID 删除。", "清理测试报告定时任务"),
+    ("同步工单数据\n\n**参数：**", "同步工单数据"),
+    ("**参数：**\n| 参数 |", None),
+    ("", None),
+    (None, None),
+])
+def test_extract_doc_title(doc, expected):
+    """标题提取：取第一个非空行并去掉行尾句号，模板标记开头视为未写标题。"""
+    assert extract_doc_title(doc) == expected

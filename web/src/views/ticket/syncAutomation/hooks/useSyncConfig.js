@@ -346,6 +346,7 @@ export function useSyncConfig(proxy) {
         providerCode: '',
         modelName: '',
         promptCode: 'ticket_stat_classify_default',
+        timeoutSec: 90,
       },
       aiSyncExtract: {
         externalPushEnabled: false,
@@ -356,6 +357,7 @@ export function useSyncConfig(proxy) {
         modelName: '',
         promptCode: 'ticket_sync_extract_default',
         extractFields: ['storeName', 'posNo', 'scoNo', 'logDate', 'versionKey'],
+        timeoutSec: 90,
       },
       translateConfig: {
         enabled: false,
@@ -366,12 +368,14 @@ export function useSyncConfig(proxy) {
         translateOnRemotePull: true,
         translateOnBitablePull: true,
         translateOnManualCreate: false,
+        timeoutSec: 90,
       },
       titleSummaryConfig: {
         enabled: false,
         providerCode: '',
         modelName: '',
         promptCode: 'ticket_title_summary_default',
+        timeoutSec: 90,
       },
       statusSummaryConfig: {
         enabled: false,
@@ -382,12 +386,14 @@ export function useSyncConfig(proxy) {
         statusChangeTriggerStatuses: ['closed'],
         regenerateOnReTrigger: true,
         maxInputChars: 12000,
+        timeoutSec: 90,
       },
       knowledgeConfig: {
         enabled: false,
         providerCode: '',
         modelName: '',
         promptCode: 'ticket_knowledge_extract_default',
+        timeoutSec: 90,
       },
       automationConfig: {
         autoIdentifyOnExternalSync: false,
@@ -723,6 +729,8 @@ export function useSyncConfig(proxy) {
       mentionRuleHitStrategy: groupPush.mentionRuleHitStrategy === 'all' ? 'all' : 'first',
       priorityRoutes: Array.isArray(groupPush.priorityRoutes)
         ? groupPush.priorityRoutes.map((route) => ({
+            // 条件路由：condition 非空时优先按表达式匹配，priorities 仅作存量兼容。
+            condition: route?.condition || '',
             priorities: Array.isArray(route?.priorities)
               ? route.priorities.map((item) => String(item).trim()).filter(Boolean)
               : [],
@@ -928,6 +936,7 @@ export function useSyncConfig(proxy) {
       providerCode: aiClassification.providerCode || '',
       modelName: aiClassification.modelName || '',
       promptCode: aiClassification.promptCode || 'ticket_stat_classify_default',
+      timeoutSec: Number(aiClassification.timeoutSec) > 0 ? Number(aiClassification.timeoutSec) : 90,
     }
 
     const aiSyncExtract = payload.aiSyncExtract || {}
@@ -942,6 +951,7 @@ export function useSyncConfig(proxy) {
       extractFields: Array.isArray(aiSyncExtract.extractFields)
         ? aiSyncExtract.extractFields.map((item) => String(item || '').trim()).filter(Boolean)
         : ['storeName', 'posNo', 'scoNo', 'logDate', 'versionKey'],
+      timeoutSec: Number(aiSyncExtract.timeoutSec) > 0 ? Number(aiSyncExtract.timeoutSec) : 90,
     }
 
     const translateConfig = payload.translateConfig || {}
@@ -954,6 +964,7 @@ export function useSyncConfig(proxy) {
       translateOnRemotePull: translateConfig.translateOnRemotePull !== false,
       translateOnBitablePull: translateConfig.translateOnBitablePull !== false,
       translateOnManualCreate: Boolean(translateConfig.translateOnManualCreate),
+      timeoutSec: Number(translateConfig.timeoutSec) > 0 ? Number(translateConfig.timeoutSec) : 90,
     }
 
     const titleSummaryConfig = payload.titleSummaryConfig || {}
@@ -962,6 +973,7 @@ export function useSyncConfig(proxy) {
       providerCode: titleSummaryConfig.providerCode || '',
       modelName: titleSummaryConfig.modelName || '',
       promptCode: titleSummaryConfig.promptCode || 'ticket_title_summary_default',
+      timeoutSec: Number(titleSummaryConfig.timeoutSec) > 0 ? Number(titleSummaryConfig.timeoutSec) : 90,
     }
 
     const knowledgeConfig = payload.knowledgeConfig || {}
@@ -970,6 +982,7 @@ export function useSyncConfig(proxy) {
       providerCode: knowledgeConfig.providerCode || '',
       modelName: knowledgeConfig.modelName || '',
       promptCode: knowledgeConfig.promptCode || 'ticket_knowledge_extract_default',
+      timeoutSec: Number(knowledgeConfig.timeoutSec) > 0 ? Number(knowledgeConfig.timeoutSec) : 90,
     }
 
     const statusSummaryConfig = payload.statusSummaryConfig || {}
@@ -984,6 +997,7 @@ export function useSyncConfig(proxy) {
         : ['closed'],
       regenerateOnReTrigger: statusSummaryConfig.regenerateOnReTrigger !== false,
       maxInputChars: Number(statusSummaryConfig.maxInputChars) > 0 ? Number(statusSummaryConfig.maxInputChars) : 12000,
+      timeoutSec: Number(statusSummaryConfig.timeoutSec) > 0 ? Number(statusSummaryConfig.timeoutSec) : 90,
     }
 
     const automationConfig = payload.automationConfig || {}
@@ -1228,6 +1242,8 @@ export function useSyncConfig(proxy) {
       payload.groupPush.priorityRoutes = Array.isArray(payload.groupPush?.priorityRoutes)
         ? payload.groupPush.priorityRoutes
             .map((route) => ({
+              // 条件路由：condition 非空时后端按表达式匹配，priorities 可为空。
+              condition: (route?.condition || '').trim(),
               priorities: Array.isArray(route?.priorities)
                 ? route.priorities.map((item) => String(item || '').trim().toUpperCase()).filter(Boolean)
                 : [],
@@ -1238,7 +1254,7 @@ export function useSyncConfig(proxy) {
                 ? route.chatIds.map((item) => String(item || '').trim()).filter(Boolean)
                 : [],
             }))
-            .filter((route) => route.priorities.length > 0)
+            .filter((route) => route.condition || route.priorities.length > 0)
         : []
       // 群成员同步归一化：chat_id 去空去重、间隔夹取到 [0, 2] 秒、凭证 trim。
       payload.groupMemberSync = {
@@ -1485,6 +1501,7 @@ export function useSyncConfig(proxy) {
         providerCode: String(payload.aiClassification?.providerCode || '').trim(),
         modelName: String(payload.aiClassification?.modelName || '').trim(),
         promptCode: String(payload.aiClassification?.promptCode || '').trim() || 'ticket_stat_classify_default',
+        timeoutSec: Math.min(Math.max(Number(payload.aiClassification?.timeoutSec) || 90, 10), 600),
       }
       payload.aiSyncExtract = {
         externalPushEnabled: Boolean(payload.aiSyncExtract?.externalPushEnabled),
@@ -1497,6 +1514,7 @@ export function useSyncConfig(proxy) {
         extractFields: Array.isArray(payload.aiSyncExtract?.extractFields)
           ? Array.from(new Set(payload.aiSyncExtract.extractFields.map((item) => String(item || '').trim()).filter(Boolean)))
           : ['storeName', 'posNo', 'scoNo', 'logDate', 'versionKey'],
+        timeoutSec: Math.min(Math.max(Number(payload.aiSyncExtract?.timeoutSec) || 90, 10), 600),
       }
       payload.translateConfig = {
         enabled: Boolean(payload.translateConfig?.enabled),
@@ -1507,18 +1525,21 @@ export function useSyncConfig(proxy) {
         translateOnRemotePull: payload.translateConfig?.translateOnRemotePull !== false,
         translateOnBitablePull: payload.translateConfig?.translateOnBitablePull !== false,
         translateOnManualCreate: Boolean(payload.translateConfig?.translateOnManualCreate),
+        timeoutSec: Math.min(Math.max(Number(payload.translateConfig?.timeoutSec) || 90, 10), 600),
       }
       payload.titleSummaryConfig = {
         enabled: Boolean(payload.titleSummaryConfig?.enabled),
         providerCode: String(payload.titleSummaryConfig?.providerCode || '').trim(),
         modelName: String(payload.titleSummaryConfig?.modelName || '').trim(),
         promptCode: String(payload.titleSummaryConfig?.promptCode || '').trim() || 'ticket_title_summary_default',
+        timeoutSec: Math.min(Math.max(Number(payload.titleSummaryConfig?.timeoutSec) || 90, 10), 600),
       }
       payload.knowledgeConfig = {
         enabled: Boolean(payload.knowledgeConfig?.enabled),
         providerCode: String(payload.knowledgeConfig?.providerCode || '').trim(),
         modelName: String(payload.knowledgeConfig?.modelName || '').trim(),
         promptCode: String(payload.knowledgeConfig?.promptCode || '').trim() || 'ticket_knowledge_extract_default',
+        timeoutSec: Math.min(Math.max(Number(payload.knowledgeConfig?.timeoutSec) || 90, 10), 600),
       }
       payload.statusSummaryConfig = {
         enabled: Boolean(payload.statusSummaryConfig?.enabled),
@@ -1531,6 +1552,7 @@ export function useSyncConfig(proxy) {
           : ['closed'],
         regenerateOnReTrigger: payload.statusSummaryConfig?.regenerateOnReTrigger !== false,
         maxInputChars: Math.max(Number(payload.statusSummaryConfig?.maxInputChars) || 12000, 2000),
+        timeoutSec: Math.min(Math.max(Number(payload.statusSummaryConfig?.timeoutSec) || 90, 10), 600),
       }
       payload.automationConfig = {
         autoIdentifyOnExternalSync: Boolean(payload.automationConfig?.autoIdentifyOnExternalSync),

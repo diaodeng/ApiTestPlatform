@@ -82,8 +82,28 @@ class AiTaskExecutionService:
         """
         model = AiTaskExecutionDetailModel.model_validate(execution_info)
         return model.model_copy(
-            update={"total_token_count": cls._resolve_total_token_count(model.token_usage)}
+            update={
+                "total_token_count": cls._resolve_total_token_count(model.token_usage),
+                "duration_millis": cls._resolve_duration_millis(model.create_time, model.update_time),
+            }
         )
+
+    @classmethod
+    def _resolve_duration_millis(cls, create_time: datetime | None, update_time: datetime | None) -> int | None:
+        """
+        计算执行时长（毫秒）：终态更新时间减创建时间。
+
+        审计记录创建于调用发起（pending），状态收尾时更新，两者差值即一次轻量AI调用的
+        实际耗时（含HTTP等待与解析）。未收尾（如仍为pending）或时间缺失时返回None不显示。
+        :param create_time: 记录创建时间
+        :param update_time: 记录最后更新时间
+        :return: 时长毫秒数，无法计算时为None
+        """
+        if create_time is None or update_time is None:
+            return None
+        duration = (update_time - create_time).total_seconds() * 1000
+        # 时钟回拨等异常场景出现负值时不展示，避免误导
+        return int(duration) if duration >= 0 else None
 
     @classmethod
     def get_ai_task_execution_list_services(

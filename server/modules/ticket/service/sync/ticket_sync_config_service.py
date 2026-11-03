@@ -19,6 +19,7 @@ from modules.ticket.service.stats.ticket_custom_statistics_definition_service im
 from modules.ticket.service.sync.ticket_ai_result_reply_card_service import TicketAiResultReplyCardService
 from modules.ticket.service.sync.ticket_automation_scope_service import TicketAutomationScopeService
 from modules.ticket.service.sync.ticket_sync_ai_config_service import TicketSyncAiConfigService
+from modules.ticket.service.sync.ticket_sync_condition_evaluator import validate_ticket_condition_syntax
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
 from modules.ticket.util.sync_util import SyncUtil
 from modules.ticket.util.ticket_feishu_bitable_util import FeishuBitableUtil
@@ -984,12 +985,17 @@ class TicketSyncConfigService:
                 source.get("statusChangeForceReclassify", source.get("status_change_force_reclassify", False))
             ),
             "providerCode": str(source.get("providerCode") or source.get("provider_code") or "").strip(),
+            "modelName": str(source.get("modelName") or source.get("model_name") or "").strip(),
             "promptCode": str(
                 source.get("promptCode")
                 or source.get("prompt_code")
                 or defaults["promptCode"]
                 or ""
             ).strip(),
+            # 调用超时秒数：与轻量AI其他配置段一致可配置化（2026-11-03），非法值回退默认
+            "timeoutSec": TicketSyncAiConfigService.normalize_timeout_sec(
+                source.get("timeoutSec", defaults.get("timeoutSec"))
+            ),
         }
 
     # --- migrated from TicketSyncService._normalize_ai_classification_status_triggers ---
@@ -1691,6 +1697,7 @@ class TicketSyncConfigService:
         for route in priority_routes:
             if not isinstance(route, dict):
                 continue
+            route_condition = str(route.get("condition") or "").strip()
             priorities_raw = route.get("priorities")
             if isinstance(priorities_raw, str):
                 priorities = [TicketSyncNotifyService._normalize_priority(item) for item in priorities_raw.split(",")]
@@ -1701,10 +1708,16 @@ class TicketSyncConfigService:
             priorities = [item for item in priorities if item]
             push_ids = TicketSyncNotifyService._normalize_push_ids(route.get("pushIds"))
             chat_ids = TicketSyncNotifyService._normalize_chat_ids(route.get("chatIds") or route.get("appChatIds"))
-            if not priorities:
+            # 条件路由：condition 非空时保存前校验语法，错误直接抛错（与推送条件、圈人规则同口径），
+            # 避免路由被静默丢弃让用户误以为保存成功；条件路由允许不配 priorities。
+            if route_condition:
+                validate_ticket_condition_syntax(route_condition)
+            elif not priorities:
+                # 兼容存量：无 condition 的路由仍必须有 priorities 才保留（兜底路由由主推送目标承担）。
                 continue
             normalized_priority_routes.append(
                 {
+                    "condition": route_condition,
                     "priorities": priorities,
                     "pushIds": push_ids,
                     "chatIds": chat_ids,
