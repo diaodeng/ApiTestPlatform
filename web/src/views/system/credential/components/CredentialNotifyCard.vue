@@ -59,7 +59,11 @@
       // appSecret 不回显，仅保留"已配置"标记
       form.value.appSecret = '';
       form.value.appSecretConfigured = Boolean(config.appSecretConfigured);
-      pushOptions.value = (pushRes?.rows || []).map(row => ({ label: row.name || row.pushName || `推送配置 ${row.pushId || row.id}`, value: row.pushId ?? row.id }));
+      // /hrm/pushManager/all 返回 data 顶层数组（行字段 pushId/name，与工单日志拉取通知配置同款解析）
+      const pushRows = pushRes?.data || pushRes?.rows || [];
+      pushOptions.value = (Array.isArray(pushRows) ? pushRows : []).map(
+        row => ({ label: `${row.name || `推送配置 ${row.pushId}`} [${row.pushId}]`, value: row.pushId })
+      );
     } catch (e) {
       proxy.$modal.msgError('加载凭证提醒配置失败');
     } finally {
