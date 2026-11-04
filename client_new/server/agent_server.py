@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import json
 import socket
 import time
@@ -119,10 +120,15 @@ def _split_payload(payload: str, chunk_size: int) -> list[str]:
 
 
 def _safe_request_log_payload(message_data_dict: dict[str, Any]) -> str:
-    """生成脱敏请求日志，避免资源分片 Base64 内容与探查凭证 Cookie 进入日志。"""
+    """生成脱敏请求日志，避免资源分片 Base64 内容与探查凭证 Cookie 进入日志。
+
+    ⚠️ 必须在深拷贝上脱敏：浅拷贝下直接改 payload 内嵌 dict 会污染原请求
+    （实测事故：runtime.credential 被改成占位串后下发执行器，探查全量
+    'str' object has no attribute 'get' 崩溃）。
+    """
     if not isinstance(message_data_dict, dict):
         return json.dumps(message_data_dict, ensure_ascii=True)
-    payload = dict(message_data_dict)
+    payload = copy.deepcopy(message_data_dict)
     command = str(payload.get("command") or "").strip()
     if command == "file_chunk" or payload.get("requestType") == FILE_RESOURCE_REQUEST_TYPE:
         if "data" in payload:
