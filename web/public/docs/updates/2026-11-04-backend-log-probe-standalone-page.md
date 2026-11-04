@@ -48,3 +48,7 @@
 1. **model_content 传 dict**：probe 与 GET config 端点 `ResponseUtil.success(model_content=)` 要求 BaseModel，传 dict 直接 AttributeError 500——dict 改走 `data=` 分支；
 2. **凭证提醒配置模板变量**：`TEMPLATE_VARIABLES` 是模块级常量，controller 误以类属性引用，进"提醒配置"页签即 500——改模块导入 + AST 回归测试；
 3. **绑定列表 500**：探查专用绑定（business_type=ticket_backend_log_probe）入库后，`CredentialBindingModel` Literal 枚举不含该值，凭证管理列表页 ValidationError 500——保存/响应模型枚举补齐，前端业务场景下拉补显示名。
+
+## 追补（同日）：凭证提醒推送位置下拉无数据修复（0b25d813）
+
+`/hrm/pushManager/all` 返回 **data 顶层数组**（行字段 `pushId`/`name`），提醒配置卡误按 `rows` 解析且兜底字段链含不存在的 `row.id`，导致"推送位置"下拉恒为空。改为 `data||rows` 双形态解析，label 格式与工单日志拉取通知配置统一（`名称 [pushId]`）。仅前端改动，重建 dist 生效。
