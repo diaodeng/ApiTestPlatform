@@ -1,6 +1,12 @@
-"""工单后端应用日志探查 controller：只做协议、鉴权与编排调用，不堆业务规则。"""
+"""工单后端应用日志探查 controller：只做协议、鉴权与编排调用，不堆业务规则。
 
-from fastapi import APIRouter, Depends
+⚠️ @log_decorator 契约：被装饰函数的 `request` 参数必须是 Starlette 的
+`Request` 对象（装饰器经 kwargs.get("request") 取请求上下文记审计日志），
+body 模型必须用其他参数名（如 `model`/`config`），否则装饰器取到 None 直接
+AttributeError 500（业务代码一行不执行、无业务日志）。
+"""
+
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.get_db import async_get_db
@@ -21,27 +27,29 @@ ticketBackendLogController = APIRouter(prefix="/ticket", dependencies=[Depends(L
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:logpull:query"))],
 )
 @log_decorator(title="工单管理", business_type=0)
-async def probe_backend_log(request: TicketBackendLogProbeRequestModel, query_db: AsyncSession = Depends(async_get_db),
+async def probe_backend_log(request: Request, model: TicketBackendLogProbeRequestModel,
+                            query_db: AsyncSession = Depends(async_get_db),
                             current_user: CurrentUserModel = Depends(LoginService.get_current_user)):
     """
     后端应用日志探查（下发 Agent 执行，同步等待结果）。
 
-    :param request: 探查请求（agentCode/action/tid/apps/maxLines/includeLarge）
+    :param request: HTTP 请求上下文（log_decorator 审计用）
+    :param model: 探查请求（agentCode/action/tid/apps/maxLines/includeLarge）
     :param query_db: 异步会话
     :param current_user: 当前登录用户
     :return: Agent 端统一结果（locate 参与图谱 / fetch 拉取结果 / list-apps 应用清单）
     """
-    request.normalize()
+    model.normalize()
     try:
         result = await TicketBackendLogProbeService.probe(
             query_db,
-            agent_code=request.agent_code,
-            action=request.action,
-            tid=request.tid,
-            apps=request.apps,
-            use_all=request.use_all,
-            max_lines=request.max_lines,
-            include_large=request.include_large,
+            agent_code=model.agent_code,
+            action=model.action,
+            tid=model.tid,
+            apps=model.apps,
+            use_all=model.use_all,
+            max_lines=model.max_lines,
+            include_large=model.include_large,
         )
         return ResponseUtil.success(model_content=result)
     except ValueError as exc:
@@ -58,10 +66,12 @@ async def probe_backend_log(request: TicketBackendLogProbeRequestModel, query_db
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:logpull:query"))],
 )
 @log_decorator(title="工单管理", business_type=0)
-async def get_backend_log_config(query_db: AsyncSession = Depends(async_get_db),
+async def get_backend_log_config(request: Request, query_db: AsyncSession = Depends(async_get_db),
                                  current_user: CurrentUserModel = Depends(LoginService.get_current_user)):
     """
     返回后端日志探查配置（脱敏：不含凭证内容，仅回显端点/应用清单/限额，供前端展示与校验）。
+
+    :param request: HTTP 请求上下文（log_decorator 审计用）
     """
     try:
         config = await TicketBackendLogProbeService.get_runtime_config(query_db)
@@ -79,17 +89,19 @@ async def get_backend_log_config(query_db: AsyncSession = Depends(async_get_db),
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:logpull:config"))],
 )
 @log_decorator(title="工单管理", business_type=2)
-async def save_backend_log_config(request: dict,
+async def save_backend_log_config(request: Request, config: dict,
                                   query_db: AsyncSession = Depends(async_get_db),
                                   current_user: CurrentUserModel = Depends(LoginService.get_current_user)):
     """
     保存后端日志探查配置（配置可视化页入口，含校验）。
 
     凭证绑定字段不下发（GET 脱敏接口不回传），保存时缺省沿用原值，不会误清空。
+    :param request: HTTP 请求上下文（log_decorator 审计用）
+    :param config: 配置 JSON（body）
     """
     try:
         await TicketBackendLogProbeService.save_runtime_config(
-            query_db, request, getattr(current_user, "user_name", "") or "system"
+            query_db, config, getattr(current_user, "user_name", "") or "system"
         )
         await query_db.commit()
         return ResponseUtil.success(msg="保存成功")
