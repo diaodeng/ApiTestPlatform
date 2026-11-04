@@ -1,6 +1,12 @@
 # 工单后端日志拉取（AI 取证扩展）详细设计
 
-> **实施状态（2026-11-04）：一期+二期已实施并通过验证；一期已提交（3c81b7f1），二期未提交。**
+> **实施状态（2026-11-04）：一期+二期+独立菜单页/关键字模式已实施并提交（3c81b7f1 一期 / e1117c2c 二期 / f8cb1f6d prod 500 修复 / 7e8c3189 独立页+关键字）。**
+>
+> 独立菜单页与关键字模式（2026-11-04，7e8c3189）：
+> - **独立菜单页**：`web/src/views/ticket/backendLogProbe/index.vue`，菜单 key `ticket.backendlog.probe`（perms.py C 菜单注册，lifespan 自动同步，权限复用 `ticket:logpull:query`）——用户诉求"后端日志查看不依赖工单，任意 tid/关键字都能查，后端是同一套"；
+> - **关键字模式**：`probe_service.build_keyword_keys`（去重剔空/单键≤128/最多 5 个）→ locate/fetch 新增 `grep_keys` 参数（优先于 tid），纯固定串走既有 plain 键路径（`grep -F` `-e` 多键 OR 合并，引号保护天然安全）；fetch 落盘名用首键摘要、locate 缓存键按关键字集合；Agent 路由 `backend_log_query_service` 透传 keywords 并放宽校验（tid 与 keywords 至少其一）；
+> - **服务端**：VO `keywords` 字段+归一化、编排/controller 透传（纯增量兼容）；
+> - 测试：client_new 22 用例（关键字 6 例）+ 服务端探查回归 14 用例全过；`npm run build:prod` 通过。
 >
 > 二期（2026-11-04）落地内容：
 > - **AI 取证准备（服务端）**：`server/modules/ticket/service/ai/ticket_ai_backend_log_evidence_service.py`（配置读取/tid 提取/LOG_PROBE_RUNTIME 组装/提示词段）；`ticket_ai_analysis_service.py` `_process_task` 接入（旁路语义：功能未开/未提取 tid/凭证失败 → 跳过该数据源不阻断分析），LOG_PROBE_RUNTIME 并入 providerEnv 下发，`backendLogTid` 顶层随 payload 下发。
@@ -19,7 +25,7 @@
 >
 > **实测关键修正（实施中发现，已回写 §9）**：联合键管道顺序必须"毫秒窗过滤在 head 之前"（否则 -m 名额被同设备其他请求行耗尽、过滤输出恒空）。
 >
-> 待实施（三期）：凭证临期提醒（JWT 解码预判）；locate 参与图谱按 tid 跨任务缓存复用；AI result evidence 字段与 INDEX.md 引用格式对齐增强。
+> 待实施（三期可选增强）：locate 参与图谱按 tid 跨任务缓存复用；AI result evidence 字段与 INDEX.md 引用格式对齐增强。（原三期"凭证临期提醒"已按用户要求升级为凭证域通用能力，独立实现见 `wiki/features/credential-alert.md`，提交 4f4c4ac6。）
 
 > 2026-11-03 设计稿。背景：工单 AI 分析目前只有 POS 日志 + 版本号两类证据，
 > 纯后端问题（POS 日志正常但后端服务异常）无料可析。本设计引入"后端应用日志"作为第三类
