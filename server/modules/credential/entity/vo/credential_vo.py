@@ -414,7 +414,9 @@ class CredentialBindingSaveModel(CredentialBaseModel):
 
     binding_name: str = Field(min_length=1, max_length=128)
     credential_id: str
-    business_type: Literal["web_case", "ticket_log_pull", "ticket_remote_sync", "external_data_query"]
+    business_type: Literal[
+        "web_case", "ticket_log_pull", "ticket_remote_sync", "external_data_query", "ticket_backend_log_probe"
+    ]
     projection_type: Literal["playwright_storage", "http_cookie", "http_header"]
     target_url: str = ""
     target_host_patterns: list[str] = Field(default_factory=list)
