@@ -24,6 +24,7 @@ import ssl
 import time
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -43,7 +44,7 @@ DEFAULT_CAPS = {
     "totalBytesPerTask": 2 * 1024 * 1024,  # 单任务日志总字节上限（超限截断）
     "podTimeoutSec": 30,          # 单 Pod 命令硬超时（秒）
     "idleTimeoutSec": 15,         # 终端输出空闲判定兜底（秒；仅 CMD_END 丢失时兜底）
-    "concurrency": 5,             # Pod 级并行上限
+    "concurrency": 3,             # Pod 级并行上限（终端 WebSocket 并发连接数，真机验证 3 稳定，可调 5）
     "podListTtlMinutes": 10,      # Pod 枚举结果缓存时长（分钟）
     "locateTimeoutSec": 40,       # locate 远程 grep 的 timeout 前缀秒数
     "smallFileMaxBytes": 209715200,  # Tier1 小文件阈值（200M）；大文件仅 fetch 追加当天分片
@@ -585,6 +586,28 @@ class BackendLogProbeService:
             # 单 Pod 终端失败不阻断应用级探查（其他 Pod 可正常探测）
             return []
 
+    def _run_pods_parallel(self, pods: list[PodInfo], worker):
+        """Pod 级并发执行（caps.concurrency 线程池，保持提交顺序聚合结果）。
+
+        :param worker: callable(pod) -> T（各 Pod 独立、无共享状态；内部自行吞掉
+            单 Pod 异常返回失败形态，本方法只兜底防御性捕获）
+        :return: 按 pods 提交顺序排列的结果列表（失败 Pod 的槽位为 None）
+        """
+        if not pods:
+            return []
+        max_workers = max(1, min(int(self.caps.get("concurrency", 3)), len(pods)))
+        results: list[Any] = [None] * len(pods)
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            future_map = {pool.submit(worker, pod): i for i, pod in enumerate(pods)}
+            for future in as_completed(future_map):
+                idx = future_map[future]
+                try:
+                    results[idx] = future.result()
+                except Exception as exc:  # pragma: no cover - worker 已吞异常，防御兜底
+                    logger.warning(f"Pod 探测任务异常 pod={pods[idx].name}: {type(exc).__name__}: {exc}")
+                    results[idx] = None
+        return results
+
     def _probe_app_dirs(self, app: AppConfig) -> tuple[list[PodInfo], list[str], list[str]]:
         """兼容保留：枚举 Pod + 从首个 Pod 视角发现目录（旧调用方逐步迁移）。
 
@@ -628,21 +651,31 @@ class BackendLogProbeService:
                     result.skippedApps.append({"app": app.appCode, "reason": "无存活实例"})
                     continue
                 # 挂载视图差异（2026-11-04 实测）：每个 Pod 只能看到部分目录——
-                # 必须逐 Pod 在其自身视角 grep 自己 IP 的目录，单 Pod 扫全目录会漏
-                hit_files: list[str] = []
-                seen_dirs: list[str] = []
-                reason = ""
-                for pod in pods[: self.caps.get("maxProbePodsPerApp", 12)]:
+                # 必须逐 Pod 在其自身视角 grep 自己 IP 的目录，单 Pod 扫全目录会漏。
+                # Pod 间任务独立，走线程池并发（caps.concurrency，默认 3）。
+                probe_pods = pods[: self.caps.get("maxProbePodsPerApp", 12)]
+
+                def _locate_pod(pod: PodInfo) -> tuple[list[str], list[str], str]:
                     dirs = self._own_active_dir(pod, app)
                     if not dirs:
-                        continue
-                    seen_dirs.extend(dirs)
+                        return [], [], ""
                     cmd = self._grep_cmd(dirs, keys_ere, self.caps["locateFilesPerPod"],
                                          self.caps["locateTimeoutSec"], list_mode=True,
                                          max_lines=0, context=0, scan_large=False)
                     out, reason = self.exec_in_pod(pod, cmd)
-                    hit_files.extend(line.strip().lstrip("./") for line in out.splitlines()
-                                     if line.strip() and ".log" in line)
+                    files = [line.strip().lstrip("./") for line in out.splitlines()
+                             if line.strip() and ".log" in line]
+                    return dirs, files, reason
+
+                hit_files: list[str] = []
+                seen_dirs: list[str] = []
+                reason = ""
+                for dirs, files, pod_reason in self._run_pods_parallel(probe_pods, _locate_pod):
+                    if pod_reason:
+                        reason = pod_reason
+                    if dirs:
+                        seen_dirs.extend(dirs)
+                        hit_files.extend(files)
                 if not seen_dirs:
                     base = f"{self.log_base}/{app.projectCode or app.sysCode}/{app.appCode}"
                     result.skippedApps.append({
@@ -693,28 +726,36 @@ class BackendLogProbeService:
                 if not pods:
                     result.skippedApps.append({"app": app.appCode, "reason": "无存活实例"})
                     continue
-                # 挂载视图差异：逐 Pod 在其自身视角 grep 自己 IP 的目录（同 locate）
+                # 挂载视图差异：逐 Pod 在其自身视角 grep 自己 IP 的目录（同 locate）。
                 # 联合键（第一段+毫秒窗）在大分片上是全文件扫，代价过高：
                 # include_large 时仅 plain 键（完整 tid）参与大分片扫描。
+                # Pod 间任务独立，走线程池并发（caps.concurrency，默认 3）。
                 plain_only_keys = [k for k in keys_ere if "\x1f" not in k] if include_large else keys_ere
-                content_parts: list[str] = []
-                reason = ""
-                for pod in pods[: self.caps.get("maxProbePodsPerApp", 12)]:
+                grep_sec = self.caps["locateTimeoutSec"] if not include_large else \
+                    max(self.caps["locateTimeoutSec"], 120)
+                # 大文件链路放宽连接硬超时（1.8G 单遍 grep 实测 17s+，30s 默认会掐断）
+                exec_sec = self.caps["podTimeoutSec"] if not include_large else \
+                    max(self.caps["podTimeoutSec"], grep_sec + 30)
+                probe_pods = pods[: self.caps.get("maxProbePodsPerApp", 12)]
+
+                def _fetch_pod(pod: PodInfo) -> tuple[str, str]:
                     dirs = self._own_active_dir(pod, app)
                     if not dirs:
-                        continue
-                    grep_sec = self.caps["locateTimeoutSec"] if not include_large else \
-                        max(self.caps["locateTimeoutSec"], 120)
+                        return "", ""
                     cmd = self._grep_cmd(dirs, plain_only_keys, self.caps["locateFilesPerPod"],
                                          grep_sec, list_mode=False,
                                          max_lines=per_pod_lines, context=self.caps["contextLines"],
                                          scan_large=include_large)
-                    # 大文件链路放宽连接硬超时（1.8G 单遍 grep 实测 17s+，30s 默认会掐断）
-                    exec_sec = self.caps["podTimeoutSec"] if not include_large else \
-                        max(self.caps["podTimeoutSec"], grep_sec + 30)
                     out, reason = self.exec_in_pod(pod, cmd, timeout_sec=exec_sec)
-                    if out.rstrip():
-                        content_parts.append(out.rstrip())
+                    return out.rstrip(), reason
+
+                content_parts: list[str] = []
+                reason = ""
+                for out, pod_reason in self._run_pods_parallel(probe_pods, _fetch_pod):
+                    if pod_reason:
+                        reason = pod_reason
+                    if out:
+                        content_parts.append(out)
                 content = "\n".join(content_parts)
                 # 行数/字节统计与 evidence 落盘解耦（旧实现仅在落盘分支累加，
                 # 页面无 evidence 目录时 ok 恒 False、显示"无命中内容"）

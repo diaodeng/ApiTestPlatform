@@ -37,6 +37,11 @@ def _make_service() -> BackendLogProbeService:
     return BackendLogProbeService(runtime=json.loads(json.dumps(_RUNTIME)))
 
 
+def _make_pod(idx: int = 0) -> "ps.PodInfo":
+    return ps.PodInfo(group="blue", name=f"pod-{idx}", podIP=f"10.0.0.{idx}",
+                      clusterCode="c1", namespace="ns", container="app")
+
+
 # ---------- 配置加载 ----------
 
 def test_runtime_from_env(monkeypatch):
@@ -202,3 +207,39 @@ def test_locate_with_keyword_keys_uses_plain_path():
     # 关键字作为固定串 -e 键参与合并 grep（plain 路径），无联合键管道
     assert '-e "OutOfMemoryError"' in cmd
     assert "grep -E" not in cmd  # 无毫秒窗二级过滤
+
+
+# ---------- Pod 级并发执行 ----------
+
+def test_run_pods_parallel_preserves_order_and_values():
+    service = _make_service()
+    pods = [_make_pod(i) for i in range(5)]
+    # worker 返回 pod 在列表中的序号（通过 podIP 区分），验证结果按提交顺序聚合
+    ip_map = {p.podIP: i for i, p in enumerate(pods)}
+    results = service._run_pods_parallel(pods, lambda p: ip_map[p.podIP])
+    assert results == [0, 1, 2, 3, 4]
+
+
+def test_run_pods_parallel_isolates_failures():
+    service = _make_service()
+    pods = [_make_pod(i) for i in range(4)]
+
+    def worker(pod):
+        if pod.podIP == pods[2].podIP:
+            raise RuntimeError("boom")
+        return pod.podIP
+
+    results = service._run_pods_parallel(pods, worker)
+    assert results[0] == pods[0].podIP and results[1] == pods[1].podIP
+    assert results[2] is None  # 失败槽位为 None，不影响其他 Pod
+    assert results[3] == pods[3].podIP
+
+
+def test_run_pods_parallel_empty():
+    service = _make_service()
+    assert service._run_pods_parallel([], lambda p: p) == []
+
+
+def test_concurrency_default_is_three():
+    """concurrency 默认 3（终端网关并发压力控制，真机验证 3 稳定）。"""
+    assert ps.DEFAULT_CAPS["concurrency"] == 3

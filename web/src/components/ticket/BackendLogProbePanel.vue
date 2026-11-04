@@ -272,6 +272,16 @@
         <el-table-column label="命中行数" prop="lines" width="90" align="center" />
         <el-table-column label="字节数" prop="bytes" width="110" align="center" />
         <el-table-column label="证据文件" prop="contentFile" min-width="280" show-overflow-tooltip />
+        <el-table-column label="结束原因" width="110" align="center">
+          <template #default="scope">
+            <el-tag v-if="scope.row.endReason === 'cmd_end'" type="success" size="small">正常完成</el-tag>
+            <el-tag v-else-if="scope.row.endReason === 'idle'" type="warning" size="small">空闲超时</el-tag>
+            <el-tag v-else-if="scope.row.endReason === 'hard_timeout'" type="danger" size="small">硬超时</el-tag>
+            <el-tag v-else-if="scope.row.endReason === 'closed'" type="info" size="small">连接关闭</el-tag>
+            <span v-else-if="scope.row.endReason">{{ scope.row.endReason }}</span>
+            <span v-else>-</span>
+          </template>
+        </el-table-column>
       </el-table>
       <el-alert
         v-if="(fetchResult.skippedApps || []).length"
