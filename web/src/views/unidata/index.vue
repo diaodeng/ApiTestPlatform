@@ -131,11 +131,28 @@
           v-model="sqlText"
           :height="`${editorHeight}px`"
           :words="editorWords"
-          placeholder="输入只读 SQL，例如：SELECT * FROM dim_dm.dim_supplier LIMIT 10（Ctrl+Enter 执行；选中部分语句可只执行选中内容）"
+          placeholder="输入只读 SQL，例如：SELECT * FROM dim_dm.dim_supplier WHERE dt = '${dt}' LIMIT 10（支持 ${变量} 占位符，执行前自动替换；Ctrl+Enter 执行；选中部分语句可只执行选中内容）"
           @execute="runQuery"
           @format="formatSql"
           @save="saveCurrentSqlAsSnippet"
         />
+        <!-- 变量区：SQL 中识别到 ${变量} 占位符时出现，一行一个变量；执行前全量替换 -->
+        <div v-if="variableNames.length" class="sql-vars-panel">
+          <span class="sql-vars-title">识别到 {{ variableNames.length }} 个变量，填入后执行</span>
+          <div class="sql-vars-list">
+            <el-input
+              v-for="name in variableNames"
+              :key="name"
+              v-model="variableValues[name]"
+              size="small"
+              class="sql-var-input"
+              :placeholder="`请输入 ${name} 的值`"
+              @keydown.enter="onVariableEnter"
+            >
+              <template #prepend>{{ name }}</template>
+            </el-input>
+          </div>
+        </div>
         <div class="sql-actions">
           <el-tooltip content="Ctrl+Enter 亦可执行；有选区时只执行选中部分" placement="top">
             <el-button type="primary" icon="CaretRight" :loading="queryLoading" @click="runQuery">执行查询</el-button>
@@ -206,22 +223,44 @@
     <BatchExportDialog
       ref="batchDialogRef"
       v-model="batchDialogVisible"
-      :default-sql="sqlText"
+      :default-sql="exportDefaultSql"
       :source-code="activeSource"
       :engine="engine"
+      :agent-code="selectedAgent"
+      :agent-label="selectedAgentLabel"
       @apply="applySnippet"
     />
-    <!-- 树节点右键菜单：跟随鼠标定位，点击任意处关闭 -->
-    <div
-      v-if="contextMenu.visible"
-      class="tree-context-menu"
-      :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
-    >
-      <div class="ctx-item" @click="onCtxCopyName">复制名称</div>
-      <div v-if="contextMenu.data?.type === 'table'" class="ctx-item" @click="onCtxInsertTemplate">插入查询模板</div>
-      <div v-if="contextMenu.data?.type === 'table'" class="ctx-item" @click="onCtxCopyTableFullName">复制表全名</div>
-      <div v-if="contextMenu.data?.type === 'column'" class="ctx-item" @click="onCtxCopyColumnWithTable">复制 表.字段</div>
-    </div>
+    <!-- 表结构弹窗：右键表节点「查看表结构」时展示字段清单 -->
+    <el-dialog v-model="structureDialogVisible" :title="`表结构 · ${structureTable.label || ''}`" width="720px" append-to-body>
+      <div class="structure-head">
+        <span class="structure-fullname">{{ structureTable.fullName }}</span>
+        <span class="structure-count">共 {{ structureColumns.length }} 个字段</span>
+      </div>
+      <el-table v-loading="structureLoading" :data="structureColumns" size="small" border max-height="420">
+        <el-table-column type="index" label="#" width="50" />
+        <el-table-column prop="name" label="字段名" min-width="180" show-overflow-tooltip />
+        <el-table-column prop="type" label="类型" width="150" show-overflow-tooltip />
+        <el-table-column prop="comment" label="备注" min-width="220" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.comment || '-' }}</template>
+        </el-table-column>
+      </el-table>
+      <el-empty v-if="!structureLoading && !structureColumns.length" description="暂无字段信息" :image-size="70" />
+    </el-dialog>
+    <!-- 树节点右键菜单：跟随鼠标定位，点击任意处关闭。
+         Teleport 到 body：app-main 带 contain: layout，会让 position: fixed 相对内容区偏移 -->
+    <Teleport to="body">
+      <div
+        v-if="contextMenu.visible"
+        class="tree-context-menu"
+        :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
+      >
+        <div class="ctx-item" @click="onCtxCopyName">复制名称</div>
+        <div v-if="contextMenu.data?.type === 'table'" class="ctx-item" @click="onCtxInsertTemplate">插入查询模板</div>
+        <div v-if="contextMenu.data?.type === 'table'" class="ctx-item" @click="onCtxCopyTableFullName">复制表全名</div>
+        <div v-if="contextMenu.data?.type === 'table'" class="ctx-item" @click="onCtxViewStructure">查看表结构</div>
+        <div v-if="contextMenu.data?.type === 'column'" class="ctx-item" @click="onCtxCopyColumnWithTable">复制 表.字段</div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -230,6 +269,7 @@ import { format } from 'sql-formatter'
 import { saveAs } from 'file-saver'
 import { executeUnidataQuery, exportUnidataResult, listGridNodes, listUnidataColumns, listUnidataDatabases, listUnidataEngines, listUnidataSources, listUnidataTables } from '@/api/unidata'
 import { validateReadonlySql } from '@/utils/unidataSqlGuard'
+import { applySqlVariables, extractSqlVariables, validateSqlTemplate } from '@/utils/unidataSqlVariables'
 import { describeUnidataError } from '@/utils/unidataErrorTips'
 import QueryResultTable from './components/QueryResultTable.vue'
 import SqlAceEditor from './components/SqlAceEditor.vue'
@@ -254,10 +294,6 @@ const activeSourceMeta = computed(() => sources.value.find(item => item.code ===
 const isUnidataSource = computed(() => ['unidata', 'unidata_grid'].includes(activeSourceMeta.value.sourceType || 'unidata'))
 /* 是否走代理：后台已按「类型或开关」归一好（unidata_grid 恒 true），前端直接用 */
 const isProxySource = computed(() => Boolean(activeSourceMeta.value.useAgentProxy))
-/* 大批量导出依赖服务端直连网关分批执行，仅未开代理的 unidata 网关类型支持 */
-const isGatewaySource = computed(
-  () => (activeSourceMeta.value.sourceType || 'unidata') === 'unidata' && !isProxySource.value
-)
 
 /* 执行节点：在线数 + 节点清单（手动选择执行节点）。开代理的数据源才展示与加载 */
 const gridOnlineWorkers = ref(0)
@@ -345,6 +381,22 @@ const treeProps = { label: 'label', children: 'children', isLeaf: 'isLeaf' }
 const TABLE_CHUNK = 200
 
 const sqlText = ref('')
+/* SQL 模板变量：编辑器里写 ${name} 占位符，自动识别后逐变量填值，执行前全量替换成普通 SQL
+   （与 App 端 app/src/utils/unidata-sql.js 同规则；后端收到的仍是普通只读 SQL）。
+   变量值按名字记忆在本机 localStorage，刷新后回填。 */
+const VARIABLE_VALUES_KEY = 'unidata.queryVariables'
+const variableNames = computed(() => extractSqlVariables(sqlText.value))
+const storedVariableValues = loadLocalJson(VARIABLE_VALUES_KEY, {})
+const variableValues = ref(
+  storedVariableValues && typeof storedVariableValues === 'object' && !Array.isArray(storedVariableValues) ? storedVariableValues : {}
+)
+watch(variableValues, values => { localStorage.setItem(VARIABLE_VALUES_KEY, JSON.stringify(values)) }, { deep: true })
+/* 大批量导出默认 SQL：变量全部填好时给替换后的文本，否则保留模板由用户在弹窗内补全 */
+const exportDefaultSql = computed(() => {
+  const template = sqlText.value
+  const missing = extractSqlVariables(template).filter(name => !String(variableValues.value[name] ?? '').trim())
+  return missing.length ? template : applySqlVariables(template, variableValues.value)
+})
 const queryLoading = ref(false)
 const queryResult = ref(null)
 const queryError = ref('')
@@ -414,11 +466,18 @@ function applyHistorySql(sql) {
 const batchDialogRef = ref()
 const batchDialogVisible = ref(false)
 
+/* 指定执行节点展示名（编码兜底），批量导出弹窗用于提示导出期间固定使用该节点 */
+const selectedAgentLabel = computed(() => {
+  if (!selectedAgent.value) return ''
+  return agentNodes.value.find(node => node.agentCode === selectedAgent.value)?.label || selectedAgent.value
+})
+
 function onResultExport(command) {
   if (command === 'xlsx' || command === 'csv') return exportResult(command)
-  // 大批量导出走服务端网关分批协议，执行节点（网关请求由客户端代执行）与直连类型数据源不支持
-  if ((command === 'batch' || command === 'tasks') && !isGatewaySource.value) {
-    return proxy.$modal.msgWarning('大批量导出暂仅支持 Unidata 网关类型数据源，当前数据源请使用已加载结果导出')
+  // 大批量导出走服务端分批协议：网关直连与执行节点代理两类都支持（分批请求经客户端代执行），
+  // 仅直连数据库类型不支持，提示改用已加载结果导出
+  if ((command === 'batch' || command === 'tasks') && !isUnidataSource.value) {
+    return proxy.$modal.msgWarning('大批量导出暂仅支持 Unidata 网关/执行节点类型数据源，直连数据库请使用已加载结果导出')
   }
   if (command === 'batch') {
     if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请先在编辑器输入要导出的 SQL')
@@ -490,8 +549,14 @@ function collectTreeWords() {
   editorWords.value = words
 }
 
-/* 树右键菜单：复制名称/表全名/表.字段、插入查询模板。 */
+/* 树右键菜单：复制名称/表全名/表.字段、插入查询模板、查看表结构。 */
 const contextMenu = reactive({ visible: false, x: 0, y: 0, data: null, treeNode: null })
+/* 菜单尺寸估算：贴近窗口右下角时上移/左移，避免菜单被裁掉（项高约 32px + 上下 padding） */
+const CONTEXT_MENU_WIDTH = 170
+function contextMenuHeight(data) {
+  const itemCount = data?.type === 'table' ? 4 : data?.type === 'column' ? 2 : 1
+  return itemCount * 32 + 10
+}
 
 function onTreeContextmenu(event, data, treeNode) {
   event.preventDefault()
@@ -499,8 +564,8 @@ function onTreeContextmenu(event, data, treeNode) {
   nextTick(() => {
     contextMenu.data = data
     contextMenu.treeNode = treeNode
-    contextMenu.x = Math.min(event.clientX, window.innerWidth - 170)
-    contextMenu.y = Math.min(event.clientY, window.innerHeight - 130)
+    contextMenu.x = Math.max(4, Math.min(event.clientX, window.innerWidth - CONTEXT_MENU_WIDTH - 8))
+    contextMenu.y = Math.max(4, Math.min(event.clientY, window.innerHeight - contextMenuHeight(data) - 8))
     contextMenu.visible = true
   })
 }
@@ -544,6 +609,28 @@ function onCtxCopyColumnWithTable() {
   const tableFullName = findTableFullName(contextMenu.treeNode)
   copyText(tableFullName ? `${tableFullName}.${contextMenu.data?.label || ''}` : contextMenu.data?.label || '', '已复制 表.字段')
   closeContextMenu()
+}
+
+/* 表结构弹窗：右键表节点时按需拉取字段清单（不依赖该表节点是否已在树里展开）。 */
+const structureDialogVisible = ref(false)
+const structureLoading = ref(false)
+const structureTable = ref({ label: '', fullName: '' })
+const structureColumns = ref([])
+
+function onCtxViewStructure() {
+  const data = contextMenu.data
+  if (!data) return
+  const fullName = data.fullName || findTableFullName(contextMenu.treeNode)
+  structureTable.value = { label: data.label || fullName, fullName }
+  structureColumns.value = []
+  structureDialogVisible.value = true
+  closeContextMenu()
+  if (!fullName || !activeSource.value) return
+  structureLoading.value = true
+  listUnidataColumns(activeSource.value, fullName, selectedAgent.value || undefined)
+    .then(response => { structureColumns.value = response.data || [] })
+    .catch(error => { proxy.$modal.msgError(error?.message || '加载表结构失败') })
+    .finally(() => { structureLoading.value = false })
 }
 
 onMounted(() => { document.addEventListener('click', closeContextMenu) })
@@ -759,12 +846,27 @@ function insertTableToSql(data) {
   sqlText.value = `${sqlText.value.replace(/\s+$/, '')}\n\n${template}\n`
 }
 
-/* 执行只读 SQL；Ctrl+Enter 亦可触发。先本地校验格式（单条只读白名单+语法），不合法直接报错不发请求。
-   有选区时只执行选中部分（编辑器组件负责取选区），否则执行全部内容；执行记录进本机查询历史。 */
+/* 变量输入框回车执行：IME 组合期（中文输入法选词）的回车不触发查询，避免选词即执行。 */
+function onVariableEnter(event) {
+  if (event?.isComposing || event?.keyCode === 229) return
+  runQuery()
+}
+
+/* 执行只读 SQL；Ctrl+Enter 亦可触发。先做模板变量校验与替换，再本地校验格式（单条只读白名单+语法），
+   不合法直接报错不发请求。有选区时只执行选中部分（编辑器组件负责取选区），否则执行全部内容；
+   执行记录进本机查询历史（存模板、保留占位符，便于换值复跑）。 */
 function runQuery() {
   if (!activeSource.value) return proxy.$modal.msgWarning('请先选择数据源')
-  const sql = sqlEditorRef.value?.getExecSql() ?? sqlText.value.trim()
-  if (!sql) return proxy.$modal.msgWarning('请输入 SQL')
+  const templateSql = sqlEditorRef.value?.getExecSql() ?? sqlText.value.trim()
+  if (!templateSql) return proxy.$modal.msgWarning('请输入 SQL')
+  // 模板合法性：空占位符（${}）直接拦下
+  const templateMessage = validateSqlTemplate(templateSql)
+  if (templateMessage) return proxy.$modal.msgError(templateMessage)
+  // 变量必填：只校验本次要执行的 SQL（有选区时可能不包含编辑器里的全部变量）
+  const missing = extractSqlVariables(templateSql).filter(name => !String(variableValues.value[name] ?? '').trim())
+  if (missing.length) return proxy.$modal.msgWarning(`请先填写变量：${missing.join('、')}`)
+  // 全量替换后本地只读预校验（后端仍会兜底）
+  const sql = applySqlVariables(templateSql, variableValues.value)
   const validationMessage = validateReadonlySql(sql)
   if (validationMessage) return proxy.$modal.msgError(validationMessage)
   sqlEditorRef.value?.clearErrorMarkers?.()
@@ -784,11 +886,11 @@ function runQuery() {
   )
     .then(response => {
       queryResult.value = response.data
-      pushHistory(true, sql, response.data)
+      pushHistory(true, templateSql, response.data)
     })
     .catch(error => {
       queryError.value = error?.message || '查询失败'
-      pushHistory(false, sql, null, queryError.value)
+      pushHistory(false, templateSql, null, queryError.value)
       // sqlglot 语法错误带 Line/Col：跳转到编辑器对应行并打错误标注
       const match = /Line (\d+),\s*Col:?\s*(\d+)/.exec(queryError.value)
       if (match) sqlEditorRef.value?.markError?.(Number(match[1]), Number(match[2]), queryError.value)
@@ -891,21 +993,28 @@ loadSources()
 .browser-header-actions { display: flex; align-items: center; gap: 2px; }
 .db-filter { margin-bottom: 8px; }
 .tree-wrap { flex: 1; overflow: auto; }
-.db-tree { background: transparent; }
+/* 横向可滚动：树按内容最大宽度展开，长字段名/类型/备注不再用省略号截断 */
+.db-tree { background: transparent; width: max-content; min-width: 100%; }
 .db-tree :deep(.el-tree-node__content) { height: 28px; border-radius: 4px; }
-.node-line { display: flex; align-items: center; gap: 6px; overflow: hidden; flex: 1; padding-right: 4px; }
-.node-main { flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.node-extra { color: var(--el-text-color-secondary); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node-line { display: flex; align-items: center; gap: 6px; padding-right: 4px; }
+.node-main { flex-shrink: 0; white-space: nowrap; }
+.node-extra { color: var(--el-text-color-secondary); font-size: 12px; white-space: nowrap; flex-shrink: 0; }
 .node-type { color: var(--el-color-primary); flex-shrink: 0; }
 .node-comment { color: var(--el-text-color-placeholder); }
-.node-action { display: none; flex-shrink: 0; }
-.el-tree-node__content:hover .node-action { display: inline-flex; }
+.node-action { visibility: hidden; flex-shrink: 0; }
+.el-tree-node__content:hover .node-action { visibility: visible; }
 .node-more-line { color: var(--el-color-primary); cursor: pointer; }
 .node-more { font-size: 13px; }
 .sql-card { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 /* min-width/min-height: 0 + overflow:hidden：编辑器与结果区任何一处变宽都只在自己的框里滚动，不会撑宽页面 */
 .sql-card :deep(.el-card__body) { flex: 1; display: flex; flex-direction: column; gap: 10px; overflow: hidden; min-width: 0; min-height: 0; }
 .sql-actions { display: flex; gap: 8px; }
+/* 变量区：识别到 ${变量} 占位符后出现在编辑器下方，变量名作为输入框前置标签 */
+.sql-vars-panel { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sql-vars-title { color: var(--el-text-color-secondary); font-size: 12px; flex-shrink: 0; }
+.sql-vars-list { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sql-var-input { width: 240px; }
+.sql-var-input :deep(.el-input-group__prepend) { padding: 0 10px; }
 /* 查询错误面板：结论+建议置顶，原始堆栈折叠可滚动（不再整面糊屏） */
 .query-error-panel {
   border: 1px solid var(--el-color-danger-light-5);
@@ -932,6 +1041,11 @@ loadSources()
   border-radius: 4px;
   padding: 8px;
 }
+/* 表结构弹窗头部：表全名 + 字段数 */
+.structure-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.structure-fullname { font-family: Consolas, Monaco, monospace; font-size: 12px; color: var(--el-text-color-secondary); }
+.structure-count { font-size: 12px; color: var(--el-text-color-placeholder); flex-shrink: 0; }
+
 /* 结果区只在这里裁剪：表格自身的横向滚动条保留，多余的溢出不再传导到页面 */
 .result-container { flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 .empty-tip { color: var(--el-text-color-placeholder); font-size: 13px; text-align: center; padding: 16px 0; }

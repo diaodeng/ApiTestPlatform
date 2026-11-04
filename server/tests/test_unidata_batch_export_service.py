@@ -1,4 +1,6 @@
 """大数据批量导出单元测试：分批 SQL 构建、任务创建约束与归属校验（DAO/执行器全部打桩）。"""
+from types import SimpleNamespace
+
 import pytest
 
 from modules.unidata.dao.unidata_export_task_dao import UnidataExportTaskDao
@@ -6,6 +8,11 @@ from modules.unidata.entity.vo.unidata_vo import UnidataBatchExportCreateModel
 from modules.unidata.service import unidata_batch_export_runner as runner
 from modules.unidata.service.unidata_batch_export_service import UnidataBatchExportService
 from modules.unidata.service.unidata_datasource_service import UnidataDatasourceService
+from modules.unidata.util.unidata_dialect_util import (
+    DATASOURCE_TYPE_MYSQL,
+    DATASOURCE_TYPE_UNIDATA,
+    DATASOURCE_TYPE_UNIDATA_GRID,
+)
 from modules.unidata.util.unidata_export_util import (
     build_count_sql,
     build_first_batch_sql,
@@ -59,7 +66,7 @@ def _model(**overrides):
     return UnidataBatchExportCreateModel(**payload)
 
 
-def _patch_dao(monkeypatch, active_count=0, task_row=None):
+def _patch_dao(monkeypatch, active_count=0, task_row=None, source_type=DATASOURCE_TYPE_UNIDATA):
     state = {"added": None, "scheduled": None, "cancelled": None, "updated": None}
 
     async def fake_add(cls, db, values):
@@ -79,11 +86,11 @@ def _patch_dao(monkeypatch, active_count=0, task_row=None):
     def fake_schedule(task_id):
         state["scheduled"] = task_id
 
-    # 数据源类型校验打桩：批量导出仅支持 unidata 网关类型，测试聚焦任务编排本身
-    async def fake_unidata_source(cls, db, source_code):
-        return None
+    # 数据源类型校验打桩：网关/执行节点类型放行，直连类型由用例显式指定
+    async def fake_enabled_source(cls, db, source_code):
+        return SimpleNamespace(source_type=source_type)
 
-    monkeypatch.setattr(UnidataDatasourceService, "get_enabled_unidata_source", classmethod(fake_unidata_source))
+    monkeypatch.setattr(UnidataDatasourceService, "get_enabled_datasource", classmethod(fake_enabled_source))
     monkeypatch.setattr(UnidataExportTaskDao, "add_task", classmethod(fake_add))
     monkeypatch.setattr(UnidataExportTaskDao, "count_active_by_owner", classmethod(fake_count_active))
     monkeypatch.setattr(UnidataExportTaskDao, "get_task", classmethod(fake_get))
@@ -133,6 +140,27 @@ async def test_create_task_schedules_runner(monkeypatch):
     assert state["added"]["status"] == "PENDING"
     assert state["scheduled"] == 99
     assert db.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_create_task_accepts_agent_proxy_source_and_stores_agent_code(monkeypatch):
+    """执行节点代理类型放行，并把页面指定的执行节点固定到任务上。"""
+    state = _patch_dao(monkeypatch, source_type=DATASOURCE_TYPE_UNIDATA_GRID)
+    result = await UnidataBatchExportService.create_task(
+        _FakeDb(), "zhangsan", _model(agentCode="node-1")
+    )
+    assert result == {"taskId": "99"}
+    assert state["added"]["agent_code"] == "node-1"
+    assert state["scheduled"] == 99
+
+
+@pytest.mark.asyncio
+async def test_create_task_rejects_db_source(monkeypatch):
+    """直连数据库类型仍不支持批量导出，创建时提前失败并给出指引。"""
+    _patch_dao(monkeypatch, source_type=DATASOURCE_TYPE_MYSQL)
+    with pytest.raises(ValueError) as exc:
+        await UnidataBatchExportService.create_task(_FakeDb(), "zhangsan", _model())
+    assert "直连类型" in str(exc.value)
 
 
 @pytest.mark.asyncio

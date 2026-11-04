@@ -19,6 +19,7 @@ from modules.unidata.entity.vo.unidata_vo import (
 )
 from modules.unidata.service import unidata_batch_export_runner as runner
 from modules.unidata.service.unidata_datasource_service import UnidataDatasourceService
+from modules.unidata.util.unidata_dialect_util import is_gateway_request_type
 from modules.unidata.util.unidata_sql_guard import ensure_parseable_sql, ensure_single_readonly_statement
 from utils.log_util import logger
 
@@ -41,8 +42,14 @@ class UnidataBatchExportService:
             raise ValueError(f"目标行数需在 10000 ~ {MAX_TARGET_ROWS:,} 之间")
         # 与在线查询同一套本地预校验（单条只读白名单 + Spark 方言语法解析），不合法直接拒绝
         ensure_sql_checks(model.sql)
-        # 批量导出执行器按 Unidata 网关分批协议实现，直连类型数据源暂不支持（创建时提前失败并给指引）
-        await UnidataDatasourceService.get_enabled_unidata_source(db, model.source_code)
+        # 网关协议类型（unidata 服务端直连 / unidata_grid 执行节点代理）走同一套分批协议；
+        # 直连数据库类型仍不支持（创建时提前失败并给指引）。
+        source = await UnidataDatasourceService.get_enabled_datasource(db, model.source_code)
+        if not is_gateway_request_type(source.source_type):
+            raise ValueError(
+                f"数据源 '{model.source_code}' 是 {source.source_type} 直连类型，"
+                "大批量导出暂仅支持 Unidata 网关/执行节点类型；直连数据源请使用已加载结果导出"
+            )
         if await UnidataExportTaskDao.count_active_by_owner(db, owner):
             raise ValueError("已有进行中的导出任务，请等待完成或取消后再试")
         await cls.purge_expired_artifacts(db)
@@ -53,6 +60,7 @@ class UnidataBatchExportService:
                 "create_by": owner,
                 "source_code": model.source_code,
                 "engine": model.engine or "",
+                "agent_code": (model.agent_code or "").strip(),
                 "sql_text": model.sql,
                 "export_format": model.format,
                 "target_rows": model.target_rows,

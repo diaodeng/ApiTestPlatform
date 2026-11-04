@@ -1,13 +1,28 @@
 <template>
   <el-dialog v-model="visible" title="常用 SQL" width="880px" append-to-body class="snippet-dialog">
     <div class="snippet-toolbar">
-      <el-radio-group v-model="scope" size="small" @change="loadList">
-        <el-radio-button value="mine">仅我的</el-radio-button>
-        <el-radio-button value="all">全部用户</el-radio-button>
-      </el-radio-group>
-      <el-button type="primary" size="small" icon="Plus" @click="openCreate()">新增</el-button>
+      <div class="snippet-toolbar-left">
+        <el-radio-group v-model="scope" size="small" @change="loadList">
+          <el-radio-button value="mine">仅我的</el-radio-button>
+          <el-radio-button value="all">全部用户</el-radio-button>
+        </el-radio-group>
+        <el-input
+          v-model="keyword"
+          size="small"
+          clearable
+          prefix-icon="Search"
+          placeholder="搜索名称 / 备注 / SQL"
+          class="snippet-search"
+        />
+      </div>
+      <div class="snippet-toolbar-right">
+        <el-tooltip content="刷新列表" placement="top">
+          <el-button size="small" icon="Refresh" @click="loadList" />
+        </el-tooltip>
+        <el-button type="primary" size="small" icon="Plus" @click="openCreate()">新增</el-button>
+      </div>
     </div>
-    <el-table v-loading="loading" :data="list" size="small" border max-height="380" class="snippet-table">
+    <el-table v-loading="loading" :data="filteredList" size="small" border max-height="380" class="snippet-table">
       <el-table-column prop="snippetName" label="名称" width="150" show-overflow-tooltip />
       <el-table-column prop="remark" label="备注" width="160" show-overflow-tooltip>
         <template #default="{ row }">{{ row.remark || '-' }}</template>
@@ -25,7 +40,7 @@
         </template>
       </el-table-column>
     </el-table>
-    <el-empty v-if="!loading && !list.length" description="暂无常用 SQL，点「新增」或把编辑器里的 SQL 保存为常用" :image-size="70" />
+    <el-empty v-if="!loading && !filteredList.length" :description="emptyText" :image-size="70" />
 
     <el-dialog v-model="formVisible" :title="form.snippetId ? '编辑常用 SQL' : '新增常用 SQL'" width="600px" append-to-body>
       <el-form label-width="64px">
@@ -71,10 +86,21 @@ const visible = computed({
 
 const scope = ref('mine')
 const list = ref([])
+const keyword = ref('')
 const loading = ref(false)
 const formVisible = ref(false)
 const saving = ref(false)
 const form = ref({ snippetId: '', snippetName: '', remark: '', sql: '' })
+
+/* 列表搜索：按名称/备注/SQL/创建人做本机过滤（常用 SQL 数量小，无需服务端分页）。 */
+const filteredList = computed(() => {
+  const kw = keyword.value.trim().toLowerCase()
+  if (!kw) return list.value
+  return list.value.filter(row =>
+    [row.snippetName, row.remark, row.sql, row.creator].some(value => String(value || '').toLowerCase().includes(kw))
+  )
+})
+const emptyText = computed(() => (keyword.value.trim() ? '没有匹配的常用 SQL' : '暂无常用 SQL，点「新增」或把编辑器里的 SQL 保存为常用'))
 
 /* 拉取常用 SQL 列表；scope 切换或弹窗打开时都会触发。 */
 function loadList() {
@@ -84,6 +110,14 @@ function loadList() {
     .catch(error => { ElMessage.error(error?.message || '加载常用 SQL 失败') })
     .finally(() => { loading.value = false })
 }
+
+/* 弹窗每次打开都拉一次列表：此前只在切换范围时加载，导致首次打开看到空列表；
+   同时清空上次的搜索词。 */
+watch(visible, value => {
+  if (!value) return
+  keyword.value = ''
+  loadList()
+})
 
 /* 新增（可预填当前编辑器 SQL）或进入编辑态，打开内层表单弹窗。 */
 function openCreate(prefillSql = '') {
@@ -138,7 +172,11 @@ defineExpose({ openCreate })
 </script>
 
 <style scoped>
-.snippet-toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.snippet-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; }
+.snippet-toolbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.snippet-toolbar-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.snippet-toolbar-right .el-button + .el-button { margin-left: 0; }
+.snippet-search { width: 220px; }
 .snippet-sql { font-family: Consolas, Monaco, monospace; }
 .snippet-form-sql :deep(textarea) { font-family: Consolas, Monaco, monospace; }
 </style>

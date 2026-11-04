@@ -98,6 +98,7 @@ async def init_create_table():
     _ensure_ticket_ai_analysis_active_lock()
     _ensure_user_config_unique_index()
     _ensure_unidata_export_task_engine_column()
+    _ensure_unidata_export_task_agent_code_column()
     _ensure_unidata_datasource_agent_proxy_column()
     _ensure_credential_auth_config_browser_refresh_columns()
     logger.info("数据库连接成功")
@@ -1039,6 +1040,49 @@ def _ensure_unidata_export_task_engine_column():
                 )
     except Exception as exc:
         logger.warning(f"检查或升级 unidata_export_task 引擎字段失败: {exc}")
+
+
+def _ensure_unidata_export_task_agent_code_column():
+    """
+    为批量导出任务表补齐 agent_code 列（指定执行节点），兼容已按旧结构建表的环境。
+
+    执行节点代理类型的大批量导出需要把「页面手动指定的节点」固定下来，
+    避免每批随机换机器；空串表示每批自动随机选择在线节点。
+    """
+    if DATABASE_BACKEND not in {"mysql", "sqlite"}:
+        return
+
+    try:
+        with engine.begin() as connection:
+            if DATABASE_BACKEND == "mysql":
+                column_row = connection.execute(
+                    text(
+                        """
+                        SELECT COLUMN_NAME
+                        FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = DATABASE()
+                          AND TABLE_NAME = 'unidata_export_task'
+                          AND COLUMN_NAME = 'agent_code'
+                        """
+                    )
+                ).first()
+                if column_row is None:
+                    logger.info("检测到 mysql unidata_export_task 缺少 agent_code，自动补齐")
+                    connection.execute(
+                        text("ALTER TABLE unidata_export_task ADD COLUMN agent_code VARCHAR(64) NOT NULL DEFAULT ''")
+                    )
+                return
+            columns = {
+                str(row.get("name") or "")
+                for row in connection.execute(text("PRAGMA table_info(unidata_export_task)")).mappings().all()
+            }
+            if "agent_code" not in columns:
+                logger.info("检测到 sqlite unidata_export_task 缺少 agent_code，自动补齐")
+                connection.execute(
+                    text("ALTER TABLE unidata_export_task ADD COLUMN agent_code VARCHAR(64) NOT NULL DEFAULT ''")
+                )
+    except Exception as exc:
+        logger.warning(f"检查或升级 unidata_export_task 执行节点字段失败: {exc}")
 
 
 def _ensure_unidata_datasource_agent_proxy_column():
