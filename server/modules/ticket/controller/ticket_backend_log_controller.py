@@ -76,9 +76,12 @@ async def get_backend_log_config(request: Request, query_db: AsyncSession = Depe
     """
     try:
         config = await TicketBackendLogProbeService.get_runtime_config(query_db)
-        # 脱敏：凭证相关字段绝不出网
+        # 脱敏：凭证相关字段绝不出网——回显绑定 ID 与名称（前端下拉可改绑），Cookie 永不回传
         config.pop("credential", None)
-        config.pop("credentialBindingId", None)
+        config["credentialBindingId"] = str(config.get("credentialBindingId") or "")
+        config["credentialBindingName"] = await TicketBackendLogProbeService.get_binding_display_name(
+            query_db, config["credentialBindingId"]
+        )
         # dict 结果必须走 data=（model_content 要求 BaseModel，传 dict 会 AttributeError）
         return ResponseUtil.success(data=config)
     except Exception as exc:

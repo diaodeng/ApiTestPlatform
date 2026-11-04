@@ -11,11 +11,26 @@
     getTicketBackendLogConfig,
     probeTicketBackendLog,
   } from '@/api/ticket/logPull';
+  import { listCredentialBindingOptions } from '@/api/system/credential';
 
   const { proxy } = getCurrentInstance();
 
   const loading = ref(false);
   const saving = ref(false);
+
+  // ---------- 凭证绑定下拉（探查专用绑定，HTTP 投影可解析出 Cookie） ----------
+  const bindingOptions = ref([]);
+  const bindingInvalid = ref(false); // 已保存的绑定被删除/失效时置真，提示重新选择
+  const loadBindingOptions = async () => {
+    try {
+      const res = await listCredentialBindingOptions();
+      bindingOptions.value = (res?.data || res || []).filter(
+        b => b.projectionType === 'http_cookie' || b.projectionType === 'http_header'
+      );
+    } catch (e) {
+      bindingOptions.value = [];
+    }
+  };
 
   // ---------- 表单状态（与配置 schema 字段一一对应） ----------
   const form = ref({
@@ -99,8 +114,9 @@
         enumBaseUrl: cfg.endpoints?.enumBaseUrl || '',
         terminalWsBaseUrl: cfg.endpoints?.terminalWsBaseUrl || '',
       },
-      // GET 脱敏接口不下发 credentialBindingId（仅回显已绑定与否由后端判断），保存缺省沿用原值
+      // GET 回显 credentialBindingId 与名称；保存时显式回传（服务端校验存在/启用/HTTP 投影）
       credentialBindingId: cfg.credentialBindingId || '',
+      credentialBindingName: cfg.credentialBindingName || '',
       enumParams: {
         versionType: cfg.enumParams?.versionType || '',
         zone: cfg.enumParams?.zone || '',
@@ -114,12 +130,17 @@
       moduleCandidates: cfg.moduleCandidates || {},
       caps: cfg.caps || {},
     };
+    // 已保存绑定不在可选列表（被删除/停用）→ 标记失效，提示重新选择
+    bindingInvalid.value = Boolean(form.value.credentialBindingId) &&
+      !bindingOptions.value.some(b => b.bindingId === form.value.credentialBindingId);
     apps.value = (cfg.apps || []).map(a => ({ ...a }));
   };
 
   const loadConfig = async () => {
     loading.value = true;
     try {
+      // 先拉绑定下拉再 applyConfig，bindingInvalid 判定依赖 options 已就绪
+      await loadBindingOptions();
       const res = await getTicketBackendLogConfig();
       applyConfig(res?.data || res || {});
     } catch (e) {
@@ -132,7 +153,8 @@
   const buildPayload = () => ({
     enabled: form.value.enabled,
     endpoints: { ...form.value.endpoints },
-    // credentialBindingId 不回传（脱敏接口拿不到，服务端保存时沿用原值）
+    // 凭证绑定显式回传（GET 已回显 ID，服务端校验存在/启用/HTTP 投影后才落库）
+    credentialBindingId: form.value.credentialBindingId || undefined,
     enumParams: { ...form.value.enumParams },
     logBase: form.value.logBase,
     logGlobs: form.value.logGlobs,
@@ -218,11 +240,31 @@
       <el-row :gutter="24">
         <el-col :xs="24" :lg="12">
           <el-form-item label="凭证绑定">
-            <el-input
-              :model-value="form.credentialBindingId || '（沿用已保存的绑定，不回显）'"
-              disabled
+            <el-select
+              v-model="form.credentialBindingId"
+              class="w100"
+              clearable
+              filterable
+              placeholder="选择探查专用凭证绑定（HTTP 投影）"
+            >
+              <el-option
+                v-for="opt in bindingOptions"
+                :key="opt.bindingId"
+                :label="`${opt.bindingName}（${opt.credentialName}）`"
+                :value="opt.bindingId"
+              />
+            </el-select>
+            <el-alert
+              v-if="bindingInvalid"
+              type="warning"
+              :closable="false"
+              class="mt4"
+              show-icon
+              title="当前绑定的凭证已被删除或停用，请重新选择绑定（原 Cookie 内容请在凭证管理新建 http_cookie 凭证后绑定）"
             />
-            <span class="form-tip">凭证在统一凭证管理维护（http_cookie 投影），此处仅展示占位，不会被清空</span>
+            <span class="form-tip">
+              Cookie 在统一凭证管理维护（http_cookie 投影），此处只选绑定不接触明文；绑定被删后在此重新选择即可
+            </span>
           </el-form-item>
         </el-col>
         <el-col :xs="24" :lg="12">

@@ -455,9 +455,15 @@ class CredentialBindingPageQueryModel(CredentialBindingQueryModel):
 
 @as_query
 class CredentialBindingOptionQueryModel(CredentialBaseModel):
-    """绑定选项查询参数；业务类型使用 camelCase 对外暴露。"""
+    """绑定选项查询参数；业务类型使用 camelCase 对外暴露。
 
-    business_type: Literal["web_case", "ticket_log_pull", "ticket_remote_sync", "external_data_query"]
+    business_type 可选：不传返回全部启用绑定（后端日志探查等新业务在配置页
+    按 projection_type 自行过滤），传值时按业务精确过滤。
+    """
+
+    business_type: Literal[
+        "web_case", "ticket_log_pull", "ticket_remote_sync", "external_data_query", "ticket_backend_log_probe"
+    ] | None = None
 
 
 class CredentialRefreshRequestModel(CredentialBaseModel):

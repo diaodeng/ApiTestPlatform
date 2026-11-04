@@ -58,6 +58,55 @@ class TicketBackendLogProbeService:
         ("endpoints.terminalWsBaseUrl", "终端 WebSocket 网关地址（endpoints.terminalWsBaseUrl）"),
     )
 
+    # 探查凭证绑定的业务类型（与 auth_credential_binding.business_type 一致）
+    PROBE_BINDING_BUSINESS_TYPE = "ticket_backend_log_probe"
+
+    @classmethod
+    async def get_binding_display_name(cls, db: AsyncSession, binding_id: str) -> str:
+        """按绑定 ID 返回展示名（绑定名 + 凭证名），供 GET 配置回显；查不到返回空串。
+
+        绑定被删除时返回空串——前端据此提示"绑定已失效，请重新选择"，
+        而不是让用户对着一个悬空 ID 困惑。
+        """
+        if not binding_id:
+            return ""
+        from modules.credential.dao.credential_dao import CredentialDao
+
+        binding = await CredentialDao.get_binding(db, binding_id)
+        if not binding:
+            return ""
+        credential = await CredentialDao.get_credential(db, binding.credential_id)
+        if credential:
+            return f"{binding.binding_name}（凭证：{credential.credential_name}）"
+        return str(binding.binding_name)
+
+    @classmethod
+    async def validate_binding_for_probe(cls, db: AsyncSession, binding_id: str) -> None:
+        """校验凭证绑定可用于探查（存在、启用、HTTP 投影），保存配置与探查前共用。
+
+        :raises ValueError: 不满足时的明确原因（含修复指引）
+        """
+        if not str(binding_id or "").strip():
+            raise ValueError("未配置凭证绑定（credentialBindingId），请在配置中选择探查专用凭证绑定")
+        from modules.credential.dao.credential_dao import CredentialDao
+
+        binding = await CredentialDao.get_binding(db, binding_id)
+        if not binding:
+            raise ValueError(
+                f"凭证绑定 {binding_id} 不存在或已删除（可能绑定被清理后未重新选择），"
+                "请在凭证管理中为探查新建绑定后，在配置页重新选择"
+            )
+        if not binding.enabled:
+            raise ValueError(f"凭证绑定 {binding.binding_name} 已停用，请启用后再探查")
+        if binding.projection_type not in {"http_header", "http_cookie"}:
+            raise ValueError(
+                f"凭证绑定 {binding.binding_name} 投影类型为 {binding.projection_type}，"
+                "探查需要 HTTP 投影（http_cookie/http_header）才能解析出 Cookie"
+            )
+        credential = await CredentialDao.get_credential(db, binding.credential_id)
+        if not credential or not credential.enabled:
+            raise ValueError(f"凭证绑定 {binding.binding_name} 关联的凭证不存在或已停用")
+
     @classmethod
     async def save_runtime_config(cls, db: AsyncSession, config: dict[str, Any], user_name: str) -> None:
         """校验并保存运行时配置（配置可视化页保存入口）。
@@ -70,8 +119,11 @@ class TicketBackendLogProbeService:
 
         if not isinstance(config, dict):
             raise ValueError("配置必须是 JSON 对象")
-        # 保留原配置中的凭证绑定（GET 脱敏接口不下发该字段，保存时若缺省则沿用原值）
-        if not config.get("credentialBindingId"):
+        # 保留原配置中的凭证绑定（GET 脱敏接口不下发该字段时沿用原值）；
+        # 显式传值时校验绑定可用（存在/启用/HTTP 投影），防保存时静默落一个悬空 ID
+        if config.get("credentialBindingId"):
+            await cls.validate_binding_for_probe(db, str(config["credentialBindingId"]))
+        else:
             existing = await cls.get_runtime_config(db)
             if existing.get("credentialBindingId"):
                 config["credentialBindingId"] = existing["credentialBindingId"]
@@ -152,6 +204,8 @@ class TicketBackendLogProbeService:
         config = await cls.get_runtime_config(db)
         if not config.get("enabled", True):
             raise ValueError("后端日志探查功能未开启（ticket.logPull.backendLog.enabled）")
+        # 探查前校验凭证绑定仍可用（绑定可能被删除/停用，报错要能直接指向修复动作）
+        await cls.validate_binding_for_probe(db, str(config.get("credentialBindingId") or ""))
         runtime = await cls.build_agent_runtime(db, config)
         message = {
             "requestType": BACKEND_LOG_REQUEST_TYPE,
