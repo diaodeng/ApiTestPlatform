@@ -36,3 +36,9 @@
 
 - 用户说明：[ticket_backend_log_probe.md](../ticket_backend_log_probe.md)
 - 权限：`ticket:logpull:query`（与工单详情面板共用，无需新授权）
+
+## 追补（同日）：凭证配置闭环
+
+- **prod 已配置探查专用凭证**：新增 http_cookie 凭证「后端日志探查-CMDB」（credential_id=10）+ 绑定（binding_id=10，业务类型 ticket_backend_log_probe），完整 Cookie 已加密入库；`ticket.logPull.backendLog.credentialBindingId` 已指向该绑定。
+- **配置页凭证可回显可修改**（提交 cfabe9ab）：GET config 回显 credentialBindingId 与绑定展示名（Cookie 仍不出网）；配置卡凭证占位输入改为绑定下拉（HTTP 投影过滤），保存显式回传并经服务端校验（存在/启用/HTTP 投影）；绑定被删除/停用时页面警示 + 探查报错明确指向修复动作。
+- **Cookie 更新方式**：凭证管理 → 编辑探查凭证 → 替换 secret.cookie 为新的整行 Cookie；探查配置无需改动。

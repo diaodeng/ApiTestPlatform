@@ -86,7 +86,7 @@
 | `enabled` | `true` | 总开关，关闭时 probe 接口直接拒绝 |
 | `endpoints.enumBaseUrl` | 无 | 实例枚举接口完整 URL（Pod 列表查询） |
 | `endpoints.terminalWsBaseUrl` | 无 | 终端 WebSocket 网关基础地址（`wss://` 前缀） |
-| `credentialBindingId` | 无 | **统一凭证绑定 ID**（http_cookie 投影类型）；服务端每次探查时解析出 Cookie 随任务下发 Agent，仅内存使用、不落盘、不写日志 |
+| `credentialBindingId` | 无 | **统一凭证绑定 ID**（http_cookie/http_header 投影类型）；服务端每次探查时解析出 Cookie 随任务下发 Agent，仅内存使用、不落盘、不写日志。配置页以下拉选择绑定（回显绑定名与凭证名），Cookie 明文任何时候不可见 |
 | `enumParams.versionType` / `zone` / `groups` | 环境相关 | 实例枚举的版本类型、机房、分组（通常 blue/gray/green） |
 | `logBase` | `/web/logs/app` | 容器内日志根目录（目录发现起点；实际目录=根目录/{projectCode}/{appCode}/，按"最近 60 分钟有写入"过滤活跃目录） |
 | `tidGrepMode` | `auto` | tid 匹配策略：`full`=完整三段精确匹配（推荐，零噪声）；`segment`=仅按第一段（设备标识，噪声大，仅特殊场景）；`auto`=先完整匹配、无命中再用"第一段+毫秒时间窗（±5 秒，`tidTimestampWindowMs` 可调）"兜底 |
@@ -94,6 +94,23 @@
 | `caps.*` | 见下 | 限额：`locateFilesPerPod`（locate 每应用最多列出文件数，20）、`fetchLinesPerPod`（fetch 每应用行数，200）、`smallFileMaxBytes`（小文件阈值 200M——小于它的文件才会被默认扫描，实测大于它的 2G 级文件 grep 一遍需 8-40 秒）、`activeDirMinutes`（活跃目录判定窗口 60 分钟）、`podTimeoutSec`（单 Pod 命令超时 30 秒）、`podListTtlMinutes`（Pod 列表缓存 10 分钟） |
 
 > **凭证有效性**：实例枚举接口要求登录态（完整 Cookie），有效期通常较短（如 7 天），过期后探查会返回"实例枚举请求失败"并附凭证指纹。需要到凭证管理中更新对应凭证内容。
+
+### 凭证怎么配（完整 Cookie）
+
+探查要求**完整的 Cookie 请求头**（不是只取某个 token 字段——实例枚举接口校验整套登录态）。推荐配置方式：
+
+1. 在浏览器登录目标系统后，F12 → 网络（Network）→ 任一请求 → 复制请求头里**整行 Cookie 的值**；
+2. **统一凭证管理 → 新增凭证**：类型选 `http_cookie`，认证方式 `manual`（手工维护），secret 填 `{"cookie": "<整行Cookie值>"}`；
+3. **凭证绑定**：为该凭证新建绑定，业务类型选探查专用（`ticket_backend_log_probe`），投影类型 `http_cookie`；
+4. **探查配置页**：凭证绑定下拉选中该绑定并保存。
+
+服务端每次探查时实时解析绑定得到 Cookie，**配置里只存绑定 ID**——Cookie 更新、换凭证都只动凭证管理，探查配置不用改。
+
+### 凭证更新与"删除后新增"场景
+
+- **Cookie 过期更新**：打开凭证管理找到探查凭证 → 编辑 → 把 secret 里的 `cookie` 值换成新的整行 Cookie，保存即可（探查配置无需改动）；
+- **凭证/绑定被删除**：配置页重新打开会显示黄色警示"当前绑定的凭证已被删除或停用"，凭证绑定下拉重新选择（或新建后选择）并保存即可；探查执行时也会得到明确报错（"凭证绑定 x 不存在或已删除……请在凭证管理中为探查新建绑定后，在配置页重新选择"），不会悬空失败；
+- **换用别的凭证**：配置页下拉直接切换到其他 HTTP 投影绑定，保存即生效。
 
 ## 工作原理（简要）
 
