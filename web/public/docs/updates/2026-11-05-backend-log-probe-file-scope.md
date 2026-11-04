@@ -16,6 +16,14 @@
 - 结果区改 el-tabs 页签互斥展示（探测结果/拉取结果），跳过应用收进各页签内折叠区；
 - 独立页专属的"从工单提取 tid"（工单号搜索）移到卡片头部工具区。
 
+### 3. locate 命中策略（locateHitPolicy）
+
+- 新增 `caps.locateHitPolicy`（`auto`/`first`/`list`，默认 `auto`）；
+- `first`：每实例首个命中文件即收（head -1，grep 被 SIGPIPE 提前终止，省掉继续扫其余文件找第 2~20 个文件名的时间）——依据是同一请求（tid）只落在一个实例，首个文件已足以证明应用参与；
+- `list`：保持原行为（每实例最多列 20 个命中文件，关键字探索看分布）；
+- `auto`（默认）：tid 模式自动 first、关键字模式自动 list；显式配置可强制覆盖；
+- locate 结果每应用新增 `hitPolicy` 字段回显实际生效策略。
+
 ## 部署
 
 - **服务端重启**（probe 契约新增 files 字段与 list-files 动作）；

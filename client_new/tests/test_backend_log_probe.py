@@ -298,3 +298,53 @@ def test_locate_with_files_bypasses_cache():
 def test_list_files_caps_default():
     """listFilesMaxPerApp 默认上限存在。"""
     assert ps.DEFAULT_CAPS["listFilesMaxPerApp"] == 100
+
+
+# ---------- locate 命中策略（locateHitPolicy） ----------
+
+def test_resolve_hit_policy_auto_by_mode():
+    """auto 策略按查询模式自适应：tid→first，关键字→list。"""
+    assert BackendLogProbeService._resolve_hit_policy("auto", keyword_mode=False) == "first"
+    assert BackendLogProbeService._resolve_hit_policy("auto", keyword_mode=True) == "list"
+    assert BackendLogProbeService._resolve_hit_policy(None, keyword_mode=False) == "first"
+    assert BackendLogProbeService._resolve_hit_policy("", keyword_mode=True) == "list"
+
+
+def test_resolve_hit_policy_explicit_override():
+    """显式 caps 配置覆盖自适应（含非法值兜底 auto）。"""
+    assert BackendLogProbeService._resolve_hit_policy("first", keyword_mode=True) == "first"
+    assert BackendLogProbeService._resolve_hit_policy("list", keyword_mode=False) == "list"
+    assert BackendLogProbeService._resolve_hit_policy("FIRST", keyword_mode=False) == "first"
+    # 非法值回落 auto 语义
+    assert BackendLogProbeService._resolve_hit_policy("weird", keyword_mode=False) == "first"
+
+
+def test_locate_tid_mode_uses_head_one():
+    """tid 模式（first 策略）远程命令 head -1：首个命中文件后 grep 被 SIGPIPE 终止。"""
+    service = _make_service()
+    dirs = ["/logs/proj-a/app-a/10.0.0.1:8080"]
+    keys = service.build_grep_keys("abcdef0123456789.128.1793673961853")
+    # 模拟 locate 内部：tid 模式无 grep_keys → first → per_pod_file_cap=1
+    cap = 1 if service._resolve_hit_policy(service.caps.get("locateHitPolicy"), keyword_mode=False) == "first" else 20
+    cmd = service._grep_cmd(dirs, keys, cap, 40, list_mode=True, max_lines=0, context=0, scan_large=False)
+    assert "| head -1" in cmd  # 完整 tid 键与联合键分支都是 head -1
+    assert "| head -20" not in cmd
+
+
+def test_locate_keyword_mode_keeps_head_n():
+    """关键字模式（list 策略）保持 head -20 清单。"""
+    service = _make_service()
+    dirs = ["/logs/proj-a/app-a/10.0.0.1:8080"]
+    cap = 1 if service._resolve_hit_policy(service.caps.get("locateHitPolicy"), keyword_mode=True) == "first" else \
+        service.caps["locateFilesPerPod"]
+    cmd = service._grep_cmd(dirs, ["SomeError"], cap, 40, list_mode=True, max_lines=0, context=0, scan_large=False)
+    assert "| head -20" in cmd
+    assert "| head -1" not in cmd
+
+
+def test_locate_hit_policy_caps_override():
+    """运行时 caps.locateHitPolicy=first 可强制关键字模式也走首个命中即收。"""
+    runtime = json.loads(json.dumps(_RUNTIME))
+    runtime["caps"] = {"locateHitPolicy": "first"}
+    service = BackendLogProbeService(runtime=runtime)
+    assert service._resolve_hit_policy(service.caps.get("locateHitPolicy"), keyword_mode=True) == "first"

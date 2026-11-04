@@ -98,7 +98,15 @@
 | `logBase` | `/web/logs/app` | 容器内日志根目录（目录发现起点；实际目录=根目录/{projectCode}/{appCode}/，按"最近 60 分钟有写入"过滤活跃目录） |
 | `tidGrepMode` | `auto` | tid 匹配策略：`full`=完整三段精确匹配（推荐，零噪声）；`segment`=仅按第一段（设备标识，噪声大，仅特殊场景）；`auto`=先完整匹配、无命中再用"第一段+毫秒时间窗（±5 秒，`tidTimestampWindowMs` 可调）"兜底 |
 | `apps` | `[]` | 应用注册表：每个应用含 `appCode`（应用编码）、`name`（显示名）、`sysCode`/`rdmsCode`/`domain`/`projectCode`（实例枚举与日志目录推导参数）、`defaultCandidate`（是否默认候选）、`enabled` |
-| `caps.*` | 见下 | 限额：`locateFilesPerPod`（locate 每应用最多列出文件数，20）、`fetchLinesPerPod`（fetch 每应用行数，200）、`smallFileMaxBytes`（小文件阈值 200M——小于它的文件才会被默认扫描，实测大于它的 2G 级文件 grep 一遍需 8-40 秒）、`activeDirMinutes`（活跃目录判定窗口 60 分钟）、`podTimeoutSec`（单 Pod 命令超时 30 秒）、`podListTtlMinutes`（Pod 列表缓存 10 分钟） |
+| `caps.*` | 见下 | 限额：`locateFilesPerPod`（locate 每应用最多列出文件数，20）、`fetchLinesPerPod`（fetch 每应用行数，200）、`smallFileMaxBytes`（小文件阈值 200M——小于它的文件才会被默认扫描，实测大于它的 2G 级文件 grep 一遍需 8-40 秒）、`activeDirMinutes`（活跃目录判定窗口 60 分钟）、`podTimeoutSec`（单 Pod 命令超时 30 秒）、`podListTtlMinutes`（Pod 列表缓存 10 分钟）、`locateHitPolicy`（locate 命中策略，见下） |
+
+**locate 命中策略（`caps.locateHitPolicy`）**：控制探测时每个实例最多列出几个命中文件。
+
+| 取值 | 行为 | 适用 |
+|---|---|---|
+| `auto`（默认） | 按查询模式自适应：**tid 模式→first，关键字模式→list** | 推荐保持默认 |
+| `first` | 每实例首个命中文件即收（grep 在输出首个文件名后被管道终止，不再继续扫其余文件找更多命中文件）——同一请求（tid）只落在一个实例，首个文件已足以证明"该应用参与" | tid 排障、AI 自动取证（省掉无价值的继续扫描） |
+| `list` | 每实例最多列 `locateFilesPerPod`（20）个命中文件 | 关键字探索：要看命中分布在哪些文件、再从中圈定细查 |
 
 > **凭证有效性**：实例枚举接口要求登录态（完整 Cookie），有效期通常较短（如 7 天），过期后探查会返回"实例枚举请求失败"并附凭证指纹。需要到凭证管理中更新对应凭证内容。
 

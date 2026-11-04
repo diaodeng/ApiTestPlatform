@@ -50,6 +50,11 @@ DEFAULT_CAPS = {
     "smallFileMaxBytes": 209715200,  # Tier1 小文件阈值（200M）；大文件仅 fetch 追加当天分片
     "activeDirMinutes": 60,       # 活跃目录判定窗口（分钟）：目录内存在此窗口内写入的日志才算活跃
     "listFilesMaxPerApp": 100,    # list-files 每应用最多返回的文件条目数（同名跨实例聚合后）
+    # locate 命中策略：first=每 Pod 首个命中文件即收（grep 被 SIGPIPE 提前终止，
+    # tid 模式下"同一请求只落在一个实例"时列 19 个额外文件名无价值）；
+    # list=每 Pod 列最多 locateFilesPerPod 个文件（关键字探索要看分布）；
+    # auto=按查询模式自适应（tid→first，关键字→list）。可被运行时 caps 覆盖。
+    "locateHitPolicy": "auto",
 }
 
 # 允许在容器内执行的命令关键字（防御：配置被篡改时限制远程命令形态）
@@ -512,6 +517,21 @@ class BackendLogProbeService:
 
     # ---------- locate / fetch ----------
 
+    @classmethod
+    def _resolve_hit_policy(cls, caps_value: str | None, keyword_mode: bool) -> str:
+        """解析 locate 命中策略。
+
+        :param caps_value: 运行时 caps.locateHitPolicy（first/list/auto/空）
+        :param keyword_mode: 是否关键字模式
+        :return: 生效策略 "first"（每 Pod 首个命中文件即收）或 "list"（列满 locateFilesPerPod）
+        """
+        policy = str(caps_value or "auto").strip().lower()
+        if policy in ("first", "list"):
+            return policy
+        # auto（含非法值兜底）：tid 模式同一请求只落在一个实例，首个命中文件已足够
+        # 证明"该应用参与"；关键字模式可能命中多文件，保留清单供用户看分布/圈定。
+        return "list" if keyword_mode else "first"
+
     # 显式文件名约束：防通配符/路径分隔符/引号注入 find -name 参数
     FILE_NAME_MAX_LENGTH = 128
     FILE_NAME_MAX_COUNT = 20
@@ -696,6 +716,12 @@ class BackendLogProbeService:
             return ProbeResult(**{k: v for k, v in cached.items() if k in ProbeResult.__dataclass_fields__})
         keys_ere = self.build_keyword_keys(grep_keys) if grep_keys else self.build_grep_keys(tid_full)
         selected_files = self.build_file_names(file_names) if file_names else None
+        # 命中策略（2026-11-05）：tid 模式同一请求只落在一个实例，每 Pod 首个命中文件
+        # 即可证明"该应用参与"——grep 管道 head -1 会在首个文件名输出后被 SIGPIPE
+        # 提前终止，省掉继续扫其余文件找第 2~20 个文件名的时间；关键字模式保留清单
+        # （用户要看命中分布、从清单圈定文件）。caps.locateHitPolicy 可强制覆盖。
+        hit_policy = self._resolve_hit_policy(self.caps.get("locateHitPolicy"), keyword_mode=bool(grep_keys))
+        per_pod_file_cap = 1 if hit_policy == "first" else self.caps["locateFilesPerPod"]
         for app in self.resolve_apps(app_codes, use_all):
             try:
                 pods = self.enum_pods(app)
@@ -711,7 +737,7 @@ class BackendLogProbeService:
                     dirs = self._own_active_dir(pod, app)
                     if not dirs:
                         return [], [], ""
-                    cmd = self._grep_cmd(dirs, keys_ere, self.caps["locateFilesPerPod"],
+                    cmd = self._grep_cmd(dirs, keys_ere, per_pod_file_cap,
                                          self.caps["locateTimeoutSec"], list_mode=True,
                                          max_lines=0, context=0, scan_large=False,
                                          file_names=selected_files)
@@ -736,11 +762,12 @@ class BackendLogProbeService:
                         "reason": f"全部 {len(pods)} 实例均未发现自己 IP 的活跃日志目录（base={base}）",
                     })
                     continue
-                # 去重保序
+                # 去重保序（first 策略下每 Pod 最多 1 个文件，聚合后即"命中实例数"上限）
                 dedup_files = list(dict.fromkeys(hit_files))
                 result.probedApps.append({
                     "app": app.appCode, "name": app.name, "pods": len(pods),
-                    "hitFiles": dedup_files[:self.caps["locateFilesPerPod"]],
+                    "hitFiles": dedup_files[:per_pod_file_cap],
+                    "hitPolicy": hit_policy,
                     "dirs": list(dict.fromkeys(seen_dirs)),
                     "endReason": reason,
                 })
