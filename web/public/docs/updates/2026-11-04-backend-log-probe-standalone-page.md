@@ -79,3 +79,7 @@ agent_server.py 请求日志把探查任务下发的 `runtime.credential`（完�
 ## 追补（同日）：脱敏浅拷贝污染原请求修复
 
 43b9d1ac 的日志脱敏在浅拷贝上修改 `runtime.credential`，直接污染了下发的原请求（执行器拿到占位字符串崩溃，requestType=11 全量失败）。改在 `copy.deepcopy` 上脱敏，并新增"原请求不受污染"防回归断言。
+
+## 追补（同日晚）：服务端响应路由漏 request_type=11 修复
+
+Agent 已是最新版且实际执行成功（Agent 日志可见命中行、请求日志脱敏正常），但服务端 `agent_service.py` 收到响应后按 `request_type` 白名单装配响应模型，白名单只到 `UNIDATA_GRID(10)`，`backend_log_query(11)` 掉进 else 兜底被误报"响应数据类型【11】不支持"。已新增 `BACKEND_LOG_QUERY_REQUEST_TYPE=11` 纳入白名单，并同步补齐 `agent_controller.py` 迟到响应补交（孤儿分片恢复链路）的同款白名单。**判别修正：报"数据类型【N】不支持"不一定是 Agent 旧版——若 Agent 日志显示已执行成功，则是服务端响应路由未同步更新。**
