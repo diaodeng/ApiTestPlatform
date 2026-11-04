@@ -27,6 +27,8 @@ export function useOptions() {
   const formVersionOptions = ref([]);
   const queryModuleOptions = ref([]);
   const queryModuleCodeOptions = ref([]);
+  // moduleId → projectId 映射（字符串键），供项目联动"减少项目时只剔除对应模块"使用
+  const moduleProjectMap = ref(new Map());
   const issueTypeOptions = ref([]);
   const rootCauseTypeOptions = ref([]);
   const solutionTypeOptions = ref([]);
@@ -236,13 +238,50 @@ export function useOptions() {
     return Array.from(codeMap.values());
   }
 
-  function loadQueryModuleOptions(projectIds) {
+  /**
+   * 列表筛选模块候选加载（带全量缓存与精细联动支持）。
+   *
+   * 候选收敛规则：
+   * - 已选项目 → 只显示所选项目的模块（下拉按项目名排序，同项目模块相邻）；
+   * - 未选项目但模块条件有值（默认筛选配置回填场景）→ 回退全量候选，
+   *   避免把用户保存的默认筛选变成"看不到选项的孤儿值"；
+   * - 未选项目且模块条件为空（纯手动操作）→ 空候选，引导先选项目。
+   *
+   * 同时维护 moduleId → projectId 映射（moduleProjectMap），供项目联动
+   * "减少项目时只剔除对应项目的模块"使用；映射始终基于全量模块构建。
+   * @param {Array} projectIds 当前选中的项目 ID 列表
+   * @param {object} currentValues 当前已选模块条件 { moduleIds, moduleCodes }，用于空态判定
+   * @returns {Promise<void>}
+   */
+  let allQueryModulesCache = null;
+  function loadQueryModuleOptions(projectIds, currentValues = {}) {
     const selectedProjectIds = normalizeQueryList(projectIds).map((item) => String(item));
-    return listTicketModuleOptions({}).then((response) => {
-      const allModules = response.data || [];
+    // 全量模块只拉一次，之后联动收敛/映射构建全部走缓存
+    const ensureAllModules = allQueryModulesCache
+      ? Promise.resolve(allQueryModulesCache)
+      : listTicketModuleOptions({}).then((response) => {
+          allQueryModulesCache = response.data || [];
+          return allQueryModulesCache;
+        });
+    return ensureAllModules.then((allModules) => {
+      // moduleId → projectId 映射：始终基于全量构建，减少项目时据此剔除模块
+      moduleProjectMap.value = new Map(
+        allModules
+          .filter((item) => item.moduleId !== undefined && item.moduleId !== null)
+          .map((item) => [String(item.moduleId), String(item.projectId || '')])
+      );
+      const hasSelectedValues =
+        normalizeQueryList(currentValues.moduleIds).length > 0 ||
+        normalizeQueryList(currentValues.moduleCodes).length > 0;
+      // 候选收敛：选了项目按项目过滤；未选项目时仅在"条件已有值"时回退全量，否则为空
       queryModuleOptions.value = selectedProjectIds.length
-        ? allModules.filter((item) => selectedProjectIds.includes(String(item.projectId)))
-        : allModules;
+        ? allModules
+            .filter((item) => selectedProjectIds.includes(String(item.projectId)))
+            .slice()
+            .sort((a, b) => String(a.projectId).localeCompare(String(b.projectId), 'zh-Hans-CN'))
+        : hasSelectedValues
+          ? allModules
+          : [];
       queryModuleCodeOptions.value = buildModuleCodeOptions(queryModuleOptions.value);
     });
   }
@@ -355,6 +394,7 @@ export function useOptions() {
     formVersionOptions,
     queryModuleOptions,
     queryModuleCodeOptions,
+    moduleProjectMap,
     issueTypeOptions,
     rootCauseTypeOptions,
     solutionTypeOptions,

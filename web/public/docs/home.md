@@ -33,6 +33,7 @@
 - [问题实例管理](ticket/ticket-issue.md)——问题实例归因与管理。
 - [工单附件与评论](ticket/ticket-attachment-comments.md)——附件与评论来源扩展。
 - [工单列表列设置](ticket/ticket-list-columns.md) / [工单列表导出](ticket/ticket-list-export.md)——列表自定义与导出。
+- [工单列表筛选与显示设置](ticket/ticket-list-filters.md)——项目/模块联动规则、更多筛选折叠区与常驻外显设置。
 
 ### 配置任务与资源
 

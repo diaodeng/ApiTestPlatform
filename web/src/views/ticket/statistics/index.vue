@@ -40,7 +40,7 @@
           collapse-tags
           collapse-tags-tooltip
           filterable
-          placeholder="所属模块"
+          :placeholder="selectedProjectIds.length ? '所属模块' : '请先选择项目'"
           style="width: 280px"
         >
           <el-option
@@ -456,6 +456,8 @@
   const moduleOptions = ref([]);
   const moduleCodeOptions = ref([]);
   const selectedProjectIds = ref([]);
+  // 上一次项目选中集合的快照：项目变更时据此做增/减 diff（减少项目时只剔除对应模块）
+  const selectedProjectIdsBeforeChange = ref([]);
   const selectedModuleIds = ref([]);
   const selectedModuleCodes = ref([]);
   const selectedIssueTypeIds = ref([]);
@@ -934,7 +936,7 @@
     });
   }
 
-  async function loadModuleOptions(projectIds = []) {
+  async function loadModuleOptions(projectIds = [], currentValues = {}) {
     const ids = Array.isArray(projectIds) ? projectIds.filter(Boolean) : [];
     const requests = ids.length
       ? ids.map((projectId) => listTicketModuleOptions({ projectId }))
@@ -949,8 +951,17 @@
         }
       });
     });
-    moduleOptions.value = Array.from(moduleMap.values());
-    moduleCodeOptions.value = buildModuleCodeOptions(moduleOptions.value);
+    let options = Array.from(moduleMap.values());
+    // 空态规则（与工单列表页一致）：未选项目且模块条件为空时不展示候选，引导先选项目；
+    // 未选项目但条件有值（如先选条件后清空项目）时回退全量候选，避免已选项变成孤儿值
+    const hasSelectedValues =
+      (Array.isArray(currentValues.moduleIds) && currentValues.moduleIds.length > 0) ||
+      (Array.isArray(currentValues.moduleCodes) && currentValues.moduleCodes.length > 0);
+    if (ids.length === 0 && !hasSelectedValues) {
+      options = [];
+    }
+    moduleOptions.value = options;
+    moduleCodeOptions.value = buildModuleCodeOptions(options);
     const validModuleIds = new Set(moduleOptions.value.map((item) => item.moduleId));
     selectedModuleIds.value = selectedModuleIds.value.filter((moduleId) =>
       validModuleIds.has(moduleId)
@@ -961,8 +972,39 @@
     );
   }
 
+  /**
+   * 项目筛选变化（与工单列表页同一联动语义）：
+   * - 清空项目：系统模块全清，模块Code 保留（跨项目字符串条件）；
+   * - 减少项目：仅剔除属于被移除项目的模块；
+   * - 增加项目：不自动增删模块，仅重载候选。
+   * 有效性收敛放在候选重载完成之后执行（依赖新的候选范围）。
+   * @param {Array} projectIds 新的项目 ID 列表
+   */
   function handleProjectChange(projectIds) {
-    loadModuleOptions(projectIds);
+    const oldList = (selectedProjectIdsBeforeChange.value || []).map(String);
+    const newList = (Array.isArray(projectIds) ? projectIds : []).map(String);
+    const oldSet = new Set(oldList);
+    const newSet = new Set(newList);
+    const removed = oldList.filter((id) => !newSet.has(id));
+    if (newList.length === 0) {
+      // 清空项目：系统模块全清；模块Code 为跨项目字符串条件，保留不删
+      selectedModuleIds.value = [];
+    } else if (removed.length > 0) {
+      // 减少项目：仅剔除属于被移除项目的模块
+      const removedSet = new Set(removed);
+      const projectMap = new Map(
+        moduleOptions.value.map((item) => [String(item.moduleId), String(item.projectId || '')])
+      );
+      selectedModuleIds.value = selectedModuleIds.value.filter(
+        (moduleId) => !removedSet.has(projectMap.get(String(moduleId)) || '')
+      );
+    }
+    // 记录本次项目集合，供下次变更做增减 diff
+    selectedProjectIdsBeforeChange.value = [...newList];
+    loadModuleOptions(projectIds, {
+      moduleIds: selectedModuleIds.value,
+      moduleCodes: selectedModuleCodes.value,
+    });
   }
 
   function handleQuery() {
@@ -984,6 +1026,7 @@
     );
     statisticsMode.value = 'realtime';
     automationScopeOnly.value = true;
+    selectedProjectIdsBeforeChange.value = [];
     loadModuleOptions([]);
     getStatistics();
   }

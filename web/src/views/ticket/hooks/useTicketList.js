@@ -59,7 +59,8 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
   )
 
   // === 默认筛选配置（sys_user_config，按用户隔离；web/app 共用同一配置） ===
-  // configValue 结构：{ filters: {仅存筛选类字段}, submitTimeRange: [begin,end], processedTimeRange: [begin,end] }
+  // configValue 结构：{ filters: {仅存筛选类字段}, submitTimeRange: [begin,end], processedTimeRange: [begin,end],
+  //   pinnedFilters: [默认外显在折叠区外的条件 key 列表], autoExpandMoreFilters: 布尔，配置回填有值时自动展开更多筛选区 }
   // 不保存 keyword/naturalKeyword/pageNum/pageSize/sortField/sortOrder（临时性/分页/排序不属默认筛选）
   const FILTER_CONFIG_TYPE = 'ticket'
   const FILTER_CONFIG_KEY = 'ticket_list_filters'
@@ -78,6 +79,10 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
    * 联动的模块选项重载仍由页面 watch 内执行（按新 projectIds 收敛候选）。
    */
   const suppressProjectLinkage = ref(false)
+  // 默认外显在折叠区外的更多筛选条件 key 列表（用户可配置，随默认筛选配置一起保存）
+  const pinnedFilters = ref([])
+  // 配置回填有值时是否自动展开更多筛选区（默认关闭，收起时靠徽标数字感知生效条件）
+  const autoExpandMoreFilters = ref(false)
 
   /**
    * 从 queryParams 中提取白名单内字段，归一化为可保存结构（数组空选存空数组）。
@@ -133,12 +138,20 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
     suppressProjectLinkage.value = true
     return getCurrentUserConfig(FILTER_CONFIG_TYPE, FILTER_CONFIG_KEY).then(response => {
       applyFilterConfigValue(response.data?.configValue)
-      // 配置中含筛选条件时默认展开更多筛选区，保证用户能看到已生效条件
-      const hasMore = ['projectIds', 'moduleIds', 'moduleCodes', 'issueTypeIds', 'rootCauseTypes',
-        'solutionTypes', 'resolutionCodes', 'problemPatternCodes', 'isProblems', 'internalPriorities',
-        'sources', 'reporterNames', 'currentAssigneeIds', 'firstLineAssigneeIds', 'internalOwnerIds']
-        .some(key => Array.isArray(queryParams.value[key]) ? queryParams.value[key].length : !!queryParams.value[key])
-      if (hasMore) showMoreSearchFilters.value = true
+      // 配置回填的更多筛选区外显设置与自动展开开关
+      const configValue = response.data?.configValue || {}
+      pinnedFilters.value = Array.isArray(configValue.pinnedFilters)
+        ? configValue.pinnedFilters.filter(key => typeof key === 'string')
+        : []
+      autoExpandMoreFilters.value = configValue.autoExpandMoreFilters === true
+      // 自动展开开关开启且配置中含更多区筛选条件时才展开（默认关闭，靠徽标感知）
+      if (autoExpandMoreFilters.value) {
+        const hasMore = ['projectIds', 'moduleIds', 'moduleCodes', 'issueTypeIds', 'rootCauseTypes',
+          'solutionTypes', 'resolutionCodes', 'problemPatternCodes', 'isProblems', 'internalPriorities',
+          'sources', 'reporterNames', 'currentAssigneeIds', 'firstLineAssigneeIds', 'internalOwnerIds']
+          .some(key => Array.isArray(queryParams.value[key]) ? queryParams.value[key].length : !!queryParams.value[key])
+        if (hasMore) showMoreSearchFilters.value = true
+      }
     }).catch(() => { /* 配置缺失/接口异常按内置默认处理 */ }).finally(() => {
       // 等项目联动 watch（flush 后触发）跑完再恢复联动，避免恢复过早导致 moduleCodes 被清空
       nextTick(() => { suppressProjectLinkage.value = false })
@@ -146,7 +159,7 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
   }
 
   /**
-   * 保存当前筛选条件为用户默认配置（覆盖保存；筛选字段 + 两个时间范围）。
+   * 保存当前筛选条件为用户默认配置（覆盖保存；筛选字段 + 两个时间范围 + 折叠区外显设置）。
    * @returns {Promise<object>} 保存结果
    */
   function saveTicketFilterConfig() {
@@ -156,7 +169,9 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
       configValue: {
         filters: collectFilterConfigValue(),
         submitTimeRange: Array.isArray(submitTimeRange.value) ? submitTimeRange.value : [],
-        processedTimeRange: Array.isArray(processedTimeRange.value) ? processedTimeRange.value : []
+        processedTimeRange: Array.isArray(processedTimeRange.value) ? processedTimeRange.value : [],
+        pinnedFilters: [...pinnedFilters.value],
+        autoExpandMoreFilters: autoExpandMoreFilters.value === true
       },
       remark: '工单列表默认筛选配置（web/app 共用）'
     })
@@ -335,7 +350,7 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
     // state
     loading, showSearch, ticketList, total, naturalKeyword, submitTimeRange, processedTimeRange,
     queryParams, queryCurrentAssigneeOption, queryFirstLineAssigneeOption, queryInternalOwnerOption,
-    showMoreSearchFilters,
+    showMoreSearchFilters, pinnedFilters, autoExpandMoreFilters,
     // column config
     columnConfigOpen, ticketColumnOptions, defaultTicketColumnKeys,
     requiredTicketColumnKeys, visibleTicketColumnKeys, ticketColumnOrder,
