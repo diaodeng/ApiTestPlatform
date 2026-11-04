@@ -52,6 +52,57 @@ class TicketBackendLogProbeService:
             config = {}
         return config
 
+    # 保存配置时的必填校验规则：字段 -> 校验说明（错误信息直接展示给配置人）
+    _REQUIRED_SAVE_CHECKS = (
+        ("endpoints.enumBaseUrl", "实例枚举接口地址（endpoints.enumBaseUrl）"),
+        ("endpoints.terminalWsBaseUrl", "终端 WebSocket 网关地址（endpoints.terminalWsBaseUrl）"),
+    )
+
+    @classmethod
+    async def save_runtime_config(cls, db: AsyncSession, config: dict[str, Any], user_name: str) -> None:
+        """校验并保存运行时配置（配置可视化页保存入口）。
+
+        校验项：enabled 布尔、endpoints 必填、apps 数组且 appCode 唯一、
+        credentialBindingId 保留原值（前端不回传凭证字段时不清空）。
+        :raises ValueError: 校验失败原因（展示给配置人）
+        """
+        from modules.ticket.dao.ticket_log_pull_dao import TicketLogPullDao
+
+        if not isinstance(config, dict):
+            raise ValueError("配置必须是 JSON 对象")
+        # 保留原配置中的凭证绑定（GET 脱敏接口不下发该字段，保存时若缺省则沿用原值）
+        if not config.get("credentialBindingId"):
+            existing = await cls.get_runtime_config(db)
+            if existing.get("credentialBindingId"):
+                config["credentialBindingId"] = existing["credentialBindingId"]
+        for field_path, desc in cls._REQUIRED_SAVE_CHECKS:
+            node: Any = config
+            for part in field_path.split("."):
+                node = node.get(part) if isinstance(node, dict) else None
+                if node is None:
+                    break
+            if not str(node or "").strip():
+                raise ValueError(f"缺少必填配置：{desc}")
+        apps = config.get("apps")
+        if apps is not None:
+            if not isinstance(apps, list):
+                raise ValueError("apps 必须是数组")
+            codes = [str(a.get("appCode") or "").strip() for a in apps if isinstance(a, dict)]
+            empty = [i for i, c in enumerate(codes) if not c]
+            if empty:
+                raise ValueError(f"apps 第 {empty} 项缺少 appCode")
+            duplicated = {c for c in codes if codes.count(c) > 1}
+            if duplicated:
+                raise ValueError(f"apps 中 appCode 重复: {sorted(duplicated)}")
+        await TicketLogPullDao.save_config_row_async(
+            db,
+            config_key=BACKEND_LOG_CONFIG_KEY,
+            config_name="工单后端日志探查配置",
+            config_value=json.dumps(config, ensure_ascii=False, indent=2),
+            user_name=user_name,
+            remark="后端日志探查（AI 取证扩展）运行时配置：端点/应用清单/匹配策略/限额",
+        )
+
     @classmethod
     async def build_agent_runtime(cls, db: AsyncSession, config: dict[str, Any]) -> dict[str, Any]:
         """组装下发给 Agent 的运行时配置：配置透传 + 凭证解析出的 Cookie 注入。

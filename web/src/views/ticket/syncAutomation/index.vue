@@ -2409,6 +2409,8 @@
               </el-row>
             </el-form>
           </el-card>
+          <!-- 后端日志探查配置（AI 取证扩展）：独立读写 sys_config ticket.logPull.backendLog -->
+          <BackendLogConfigCard />
         </el-tab-pane>
         <el-tab-pane label="评论同步" lazy>
           <el-card shadow="never" class="config-card mt16">
@@ -5548,6 +5550,7 @@
   import { useLogPullExternalConfig } from './hooks/useLogPullExternalConfig';
   import { useLogPullStorageConfig } from './hooks/useLogPullStorageConfig';
   import MentionRuleEditor from './components/MentionRuleEditor.vue';
+  import BackendLogConfigCard from './components/BackendLogConfigCard.vue';
 
   /** 圈人规则"工单字段"目标的常用候选（下拉可自由输入其他 Ticket 字段名）。 */
   /** 固定收件人文本双向绑定：与 form.personReminder.receivers 数组互转（逗号分隔）。 */

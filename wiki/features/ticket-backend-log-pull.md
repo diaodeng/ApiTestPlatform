@@ -1,17 +1,25 @@
 # 工单后端日志拉取（AI 取证扩展）详细设计
 
-> **实施状态（2026-11-03）：一期（执行器核心 + CLI + Agent 路由 + 服务端下发服务/HTTP 入口）已实施并通过本机实测。**
-> 已落地代码：
+> **实施状态（2026-11-04）：一期+二期已实施并通过验证；一期已提交（3c81b7f1），二期未提交。**
+>
+> 二期（2026-11-04）落地内容：
+> - **AI 取证准备（服务端）**：`server/modules/ticket/service/ai/ticket_ai_backend_log_evidence_service.py`（配置读取/tid 提取/LOG_PROBE_RUNTIME 组装/提示词段）；`ticket_ai_analysis_service.py` `_process_task` 接入（旁路语义：功能未开/未提取 tid/凭证失败 → 跳过该数据源不阻断分析），LOG_PROBE_RUNTIME 并入 providerEnv 下发，`backendLogTid` 顶层随 payload 下发。
+> - **预拉取（Agent 端，方案②）**：`client_new/services/backend_log_evidence_prefetch.py`——worker 启动前在 Agent 进程内（沙箱外）执行 fetch 落 `workspace/evidence/backend_logs/`（INDEX.md 索引 + 按应用日志文件），随后立即从 providerEnv **剥离** LOG_PROBE_RUNTIME（Cookie 绝不进 worker 进程环境——claude 分支会把 providerEnv 全量并入进程环境）。AI 在沙箱内只读 evidence 文件。
+> - **保存端点**：`PUT /ticket/backend-log/config`（权限 ticket:logpull:config，校验 endpoints 必填/apps 数组且 appCode 唯一；credentialBindingId 缺省沿用原值不清空）。
+> - **前端**：工单详情-日志拉取页签新增"后端日志探查"折叠面板（`web/src/components/ticket/BackendLogProbePanel.vue`，tid 从工单内容快捷提取/应用范围/locate 图谱/fetch 结果）；同步自动化页"来源与拉取"页签新增配置卡（`web/src/views/ticket/syncAutomation/components/BackendLogConfigCard.vue`，主开关/端点/匹配策略/应用注册表表格编辑）；API 封装 `web/src/api/ticket/logPull.js`。`npm run build:prod` 通过。
+> - 测试：Agent 端预拉取单测 8 用例（`client_new/tests/test_backend_log_evidence_prefetch.py`）+ 服务端取证准备单测 14 用例（`server/tests/test_ticket_ai_backend_log_evidence.py`）+ 一期 16 回归 + AI 分析回归 24 全过；ruff 新文件零错误。
+>
+> 已落地代码（一期）：
 > - Agent 端执行器核心：`client_new/services/backend_log_probe/probe_service.py`（配置加载/Pod 枚举/终端 WS/locate/fetch/目录活性过滤/分级扫描）；
 > - Agent 端 CLI：`client_new/services/backend_log_probe/log_probe.py`（locate/fetch/list-apps，退出码 0/2/3/4）；
 > - Agent 端请求处理：`client_new/services/backend_log_query_service.py` + `agent_server.py` 路由 `RequestTypeEnum.backend_log_query = 11`；
 > - 服务端编排：`server/modules/ticket/service/log_pull/ticket_backend_log_probe_service.py`（sys_config 配置读取 + 凭证解析 + `send_message_cross_process` 下发）；
-> - 服务端 HTTP 入口：`server/modules/ticket/controller/ticket_backend_log_controller.py`（POST `/ticket/backend-log/probe`、GET `/ticket/backend-log/config` 脱敏，权限复用 `ticket:logpull:query`）；
+> - 服务端 HTTP 入口：`server/modules/ticket/controller/ticket_backend_log_controller.py`（POST `/ticket/backend-log/probe`、GET/PUT `/ticket/backend-log/config` 脱敏，权限复用 `ticket:logpull:query`/`ticket:logpull:config`）；
 > - 单测：`client_new/tests/test_backend_log_probe.py`（16 用例，命令构造/键生成/白名单/配置加载，不触网）。
 >
 > **实测关键修正（实施中发现，已回写 §9）**：联合键管道顺序必须"毫秒窗过滤在 head 之前"（否则 -m 名额被同设备其他请求行耗尽、过滤输出恒空）。
 >
-> 待实施：AI worker 工具注册（Codex `-c network_access=true` / Claude allowedTools）、evidence 进 AI payload、前端查询页面、sys_config 配置页可视化。
+> 待实施（三期）：凭证临期提醒（JWT 解码预判）；locate 参与图谱按 tid 跨任务缓存复用；AI result evidence 字段与 INDEX.md 引用格式对齐增强。
 
 > 2026-11-03 设计稿。背景：工单 AI 分析目前只有 POS 日志 + 版本号两类证据，
 > 纯后端问题（POS 日志正常但后端服务异常）无料可析。本设计引入"后端应用日志"作为第三类

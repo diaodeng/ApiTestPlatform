@@ -72,3 +72,29 @@ async def get_backend_log_config(query_db: AsyncSession = Depends(async_get_db),
     except Exception as exc:
         logger.exception(f"获取后端日志探查配置异常: {exc}")
         return ResponseUtil.error(msg=f"获取配置异常：{exc}")
+
+
+@ticketBackendLogController.put(
+    "/backend-log/config",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:logpull:config"))],
+)
+@log_decorator(title="工单管理", business_type=2)
+async def save_backend_log_config(request: dict,
+                                  query_db: AsyncSession = Depends(async_get_db),
+                                  current_user: CurrentUserModel = Depends(LoginService.get_current_user)):
+    """
+    保存后端日志探查配置（配置可视化页入口，含校验）。
+
+    凭证绑定字段不下发（GET 脱敏接口不回传），保存时缺省沿用原值，不会误清空。
+    """
+    try:
+        await TicketBackendLogProbeService.save_runtime_config(
+            query_db, request, getattr(current_user, "user_name", "") or "system"
+        )
+        await query_db.commit()
+        return ResponseUtil.success(msg="保存成功")
+    except ValueError as exc:
+        return ResponseUtil.failure(msg=str(exc))
+    except Exception as exc:
+        logger.exception(f"保存后端日志探查配置异常: {exc}")
+        return ResponseUtil.error(msg=f"保存配置异常：{exc}")
