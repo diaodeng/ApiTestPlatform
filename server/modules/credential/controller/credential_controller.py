@@ -19,7 +19,7 @@ from modules.credential.entity.vo.credential_vo import (
     CredentialUpdateModel,
     CredentialWritebackModel,
 )
-from modules.credential.service.credential_alert_service import CredentialAlertService
+from modules.credential.service.credential_alert_service import CredentialAlertService, TEMPLATE_VARIABLES
 from modules.credential.service.credential_audit_service import CredentialAuditService
 from modules.credential.service.credential_binding_service import CredentialBindingService
 from modules.credential.service.credential_browser_refresh_service import CredentialBrowserRefreshService
@@ -59,7 +59,7 @@ async def get_credential_notify_config(request: Request, query_db: AsyncSession 
     else:
         config["appSecretConfigured"] = False
     return ResponseUtil.success(
-        data={"config": config, "templateVariables": CredentialAlertService.TEMPLATE_VARIABLES}
+        data={"config": config, "templateVariables": TEMPLATE_VARIABLES}
     )
 
 

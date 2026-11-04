@@ -269,3 +269,29 @@ def test_check_and_notify_sends_and_throttles():
         assert any("凭证刷新失败" in c for c in sent_contents)
 
     anyio.run(_run)
+
+
+# ---------- controller 引用完整性（防 TEMPLATE_VARIABLES 类属性误引用回归） ----------
+
+def test_controller_template_variables_reference_resolves():
+    """controller 必须以模块常量方式引用模板变量说明，而不是类属性。
+
+    prod 曾因 CredentialAlertService.TEMPLATE_VARIABLES（实际是模块级常量）
+    AttributeError 500；用 AST 静态检查避免导入 controller 拖入重型依赖链。
+    """
+    import ast
+
+    from modules.credential.service.credential_alert_service import TEMPLATE_VARIABLES
+
+    assert TEMPLATE_VARIABLES, "模板变量说明不能为空"
+    assert "credential_name" in TEMPLATE_VARIABLES
+    assert "event_detail" in TEMPLATE_VARIABLES
+
+    controller_path = Path(__file__).resolve().parents[1] / "modules/credential/controller/credential_controller.py"
+    tree = ast.parse(controller_path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "TEMPLATE_VARIABLES":
+            owner = node.value
+            assert not (isinstance(owner, ast.Name) and owner.id == "CredentialAlertService"), (
+                "TEMPLATE_VARIABLES 是模块级常量，禁止以 CredentialAlertService 类属性引用"
+            )
