@@ -52,7 +52,7 @@ async def probe_backend_log(request: Request, model: TicketBackendLogProbeReques
             include_large=model.include_large,
             keywords=model.keywords,
         )
-        return ResponseUtil.success(model_content=result)
+        return ResponseUtil.success(data=result)
     except ValueError as exc:
         # 配置缺失/参数不合法：可预期业务错误，返回明确原因
         logger.warning(f"后端日志探查请求被拒绝: {exc}")
@@ -79,7 +79,8 @@ async def get_backend_log_config(request: Request, query_db: AsyncSession = Depe
         # 脱敏：凭证相关字段绝不出网
         config.pop("credential", None)
         config.pop("credentialBindingId", None)
-        return ResponseUtil.success(model_content=config)
+        # dict 结果必须走 data=（model_content 要求 BaseModel，传 dict 会 AttributeError）
+        return ResponseUtil.success(data=config)
     except Exception as exc:
         logger.exception(f"获取后端日志探查配置异常: {exc}")
         return ResponseUtil.error(msg=f"获取配置异常：{exc}")
