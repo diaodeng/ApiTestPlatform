@@ -71,3 +71,7 @@ locate/fetch 的逐 Pod 探测改为线程池并发（`caps.concurrency`，默�
 ## 追补（同日）：配置卡「执行限额」可视化
 
 后端日志探查配置卡新增「执行限额（高级）」折叠区，caps 常用字段表单化编辑（此前整块透传不可见不可改）：Pod 并发数（concurrency，默认 3）/每应用探测上限（12）/大文件扫描窗口（30 分钟）/拉取行数上限（200）/活跃目录窗口（60 分钟）。留空回退执行器内置默认，未可视化键原样保留。纯前端改动，重建 dist 生效。
+
+## 追补（同日）：Agent 请求日志凭证泄露修复（43b9d1ac）
+
+agent_server.py 请求日志把探查任务下发的 `runtime.credential`（完整 Cookie 登录态）整段明文打印到客户端日志。`_safe_request_log_payload` 补脱敏：`runtime.credential` 整体替换为 `<redacted:credential>`（与 file_chunk Base64 脱敏同一入口）。**线上 Agent 日志已泄露过 Cookie 明文，部署本版后请到凭证管理更新探查凭证的 Cookie。**
