@@ -1,0 +1,74 @@
+"""工单后端应用日志探查 controller：只做协议、鉴权与编排调用，不堆业务规则。"""
+
+from fastapi import APIRouter, Depends
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from config.get_db import async_get_db
+from module_admin.annotation.log_annotation import log_decorator
+from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
+from module_admin.entity.vo.user_vo import CurrentUserModel
+from module_admin.service.login_service import LoginService
+from modules.ticket.entity.vo.ticket_backend_log_vo import TicketBackendLogProbeRequestModel
+from modules.ticket.service.log_pull.ticket_backend_log_probe_service import TicketBackendLogProbeService
+from utils.log_util import logger
+from utils.response_util import ResponseUtil
+
+ticketBackendLogController = APIRouter(prefix="/ticket", dependencies=[Depends(LoginService.get_current_user)])
+
+
+@ticketBackendLogController.post(
+    "/backend-log/probe",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:logpull:query"))],
+)
+@log_decorator(title="工单管理", business_type=0)
+async def probe_backend_log(request: TicketBackendLogProbeRequestModel, query_db: AsyncSession = Depends(async_get_db),
+                            current_user: CurrentUserModel = Depends(LoginService.get_current_user)):
+    """
+    后端应用日志探查（下发 Agent 执行，同步等待结果）。
+
+    :param request: 探查请求（agentCode/action/tid/apps/maxLines/includeLarge）
+    :param query_db: 异步会话
+    :param current_user: 当前登录用户
+    :return: Agent 端统一结果（locate 参与图谱 / fetch 拉取结果 / list-apps 应用清单）
+    """
+    request.normalize()
+    try:
+        result = await TicketBackendLogProbeService.probe(
+            query_db,
+            agent_code=request.agent_code,
+            action=request.action,
+            tid=request.tid,
+            apps=request.apps,
+            use_all=request.use_all,
+            max_lines=request.max_lines,
+            include_large=request.include_large,
+        )
+        return ResponseUtil.success(model_content=result)
+    except ValueError as exc:
+        # 配置缺失/参数不合法：可预期业务错误，返回明确原因
+        logger.warning(f"后端日志探查请求被拒绝: {exc}")
+        return ResponseUtil.failure(msg=str(exc))
+    except Exception as exc:
+        logger.exception(f"后端日志探查执行异常: {exc}")
+        return ResponseUtil.error(msg=f"后端日志探查执行异常：{exc}")
+
+
+@ticketBackendLogController.get(
+    "/backend-log/config",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:logpull:query"))],
+)
+@log_decorator(title="工单管理", business_type=0)
+async def get_backend_log_config(query_db: AsyncSession = Depends(async_get_db),
+                                 current_user: CurrentUserModel = Depends(LoginService.get_current_user)):
+    """
+    返回后端日志探查配置（脱敏：不含凭证内容，仅回显端点/应用清单/限额，供前端展示与校验）。
+    """
+    try:
+        config = await TicketBackendLogProbeService.get_runtime_config(query_db)
+        # 脱敏：凭证相关字段绝不出网
+        config.pop("credential", None)
+        config.pop("credentialBindingId", None)
+        return ResponseUtil.success(model_content=config)
+    except Exception as exc:
+        logger.exception(f"获取后端日志探查配置异常: {exc}")
+        return ResponseUtil.error(msg=f"获取配置异常：{exc}")

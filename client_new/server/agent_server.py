@@ -21,6 +21,7 @@ from services.agent_file_service import (
     AgentFileService,
 )
 from services.agent_log_service import AgentLogService
+from services.backend_log_query_service import BackendLogQueryService
 from services.desktop_test_service import DesktopTestService
 from services.host_manage_service import HostManageService
 from services.ticket_ai_analysis_service import TicketAiAnalysisService
@@ -263,6 +264,17 @@ class RequestByInput:
             except Exception as e:
                 logger.exception(e)
                 res_data = {"success": False, "message": f"执行节点执行异常：{e}"}
+            res_data["request_id"] = request_id
+            res_data["request_type"] = request_type
+            return res_data, client_status
+        elif request_type == RequestTypeEnum.backend_log_query.value:
+            # 后端应用日志探查：按 tid 到后端应用容器内 grep 日志（locate/fetch/list-apps）；
+            # 运行时配置（含凭证 Cookie）随请求临时下发仅内存使用，见 backend_log_query_service
+            try:
+                res_data = await BackendLogQueryService.handle_request(message_data_dict)
+            except Exception as e:
+                logger.exception(e)
+                res_data = {"success": False, "message": f"后端日志探查执行异常：{e}"}
             res_data["request_id"] = request_id
             res_data["request_type"] = request_type
             return res_data, client_status
@@ -968,6 +980,9 @@ class RequestTypeEnum(Enum):
     client_log = 9
     # 生产查询执行节点：代执行大数据网关请求（unidata_grid 数据源链路，见 unidata_grid_service）
     unidata_grid = 10
+    # 后端应用日志探查：按 tid 到后端应用容器内 grep 日志（locate/fetch/list-apps，
+    # 见 services/backend_log_probe/ 执行器核心与 backend_log_query_service）
+    backend_log_query = 11
 
 
 # 根据枚举值获取枚举名称

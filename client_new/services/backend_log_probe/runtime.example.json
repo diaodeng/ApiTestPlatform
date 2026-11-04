@@ -1,0 +1,42 @@
+{
+  "_comment": "本机开发用运行时配置样例（勿提交真实凭证到 git）。字段与 sys_config ticket.logPull.backendLog 服务端配置同构。",
+  "endpoints": {
+    "enumBaseUrl": "",
+    "terminalWsBaseUrl": ""
+  },
+  "credential": {
+    "cookie": ""
+  },
+  "enumParams": {
+    "versionType": "",
+    "zone": "",
+    "groups": ["blue", "gray", "green"]
+  },
+  "logBase": "/web/logs/app",
+  "logGlobs": "*.log",
+  "tidGrepMode": "auto",
+  "tidTimestampWindowMs": 5000,
+  "apps": [
+    {
+      "appCode": "示例应用编码",
+      "name": "示例应用名",
+      "sysCode": "",
+      "rdmsCode": "",
+      "domain": "",
+      "projectCode": "",
+      "defaultCandidate": false,
+      "enabled": false
+    }
+  ],
+  "caps": {
+    "locateFilesPerPod": 20,
+    "fetchLinesPerPod": 200,
+    "contextLines": 0,
+    "totalBytesPerTask": 2097152,
+    "podTimeoutSec": 30,
+    "idleTimeoutSec": 15,
+    "concurrency": 5,
+    "podListTtlMinutes": 10,
+    "locateTimeoutSec": 40
+  }
+}

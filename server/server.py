@@ -83,6 +83,7 @@ from modules.monitor_log.controller.server_log_controller import serverLogContro
 from modules.monitor_log.perms import register as register_monitor_log_permission_defs
 from modules.ticket.controller.ticket_ai_controller import ticketAiController
 from modules.ticket.controller.ticket_ai_test_controller import ticketAiTestController
+from modules.ticket.controller.ticket_backend_log_controller import ticketBackendLogController
 from modules.ticket.controller.ticket_config_controller import ticketConfigController
 from modules.ticket.controller.ticket_controller import ticketWebhookController
 from modules.ticket.controller.ticket_crud_controller import ticketCrudController
@@ -249,6 +250,7 @@ controller_list = [
     {"router": ticketSyncController, "tags": ["工单同步"]},
     {"router": ticketLogPullController, "tags": ["工单日志拉取"]},
     {"router": ticketDbController, "tags": ["工单DB在线查看"]},
+    {"router": ticketBackendLogController, "tags": ["工单后端日志探查"]},
     {"router": ticketReleaseController, "tags": ["工单版本治理"]},
     {"router": ticketVersionController, "tags": ["工单版本中心"]},
     {"router": ticketAiController, "tags": ["工单AI分析"]},

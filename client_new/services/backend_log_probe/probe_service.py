@@ -1,0 +1,656 @@
+"""后端应用日志探查执行器核心（backend_log_probe）。
+
+职责（对应 wiki/features/ticket-backend-log-pull.md 设计）：
+- 从运行时配置（环境变量 LOG_PROBE_RUNTIME 或本地 JSON 文件）加载端点/凭证/应用清单；
+- 通过实例枚举接口查应用全部 Pod（blue/gray/green 分组）；
+- 通过终端 WebSocket 在容器内执行只读命令（ls 定位日志目录 / grep 探测与拉取）；
+- locate 产出"参与图谱"（app → pods/hitPods/files），fetch 拉取命中日志并落 evidence 目录。
+
+开源合规硬约束：本模块代码零公司内容——端点、应用、目录、tid 正则全部来自运行时配置，
+代码只实现通用"实例枚举 + 终端命令执行 + 日志探查"协议。
+
+线程模型：同步实现体（socket/阻塞 IO），由上层服务用 asyncio.to_thread 包装，
+禁止直接跑在 Agent 事件循环上（与 host_manage_service 同一约定）。
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import socket
+import ssl
+import time
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Any
+
+from loguru import logger
+
+# 运行时配置环境变量名（AI 分析任务链路由服务端经 workerEnv 注入）
+RUNTIME_ENV_KEY = "LOG_PROBE_RUNTIME"
+
+# 终端命令结束标记（服务端->客户端输出中识别）
+CMD_END_MARK = "__CMD_END__"
+
+# 默认能力上限（可被运行时配置 caps 覆盖）
+DEFAULT_CAPS = {
+    "locateFilesPerPod": 20,      # locate 每 Pod 最多列出的命中文件数
+    "fetchLinesPerPod": 200,      # fetch 每 Pod 最多拉取的行数
+    "contextLines": 0,            # fetch 命中行前后的上下文行数
+    "totalBytesPerTask": 2 * 1024 * 1024,  # 单任务日志总字节上限（超限截断）
+    "podTimeoutSec": 30,          # 单 Pod 命令硬超时（秒）
+    "idleTimeoutSec": 15,         # 终端输出空闲判定兜底（秒；仅 CMD_END 丢失时兜底）
+    "concurrency": 5,             # Pod 级并行上限
+    "podListTtlMinutes": 10,      # Pod 枚举结果缓存时长（分钟）
+    "locateTimeoutSec": 40,       # locate 远程 grep 的 timeout 前缀秒数
+    "smallFileMaxBytes": 209715200,  # Tier1 小文件阈值（200M）；大文件仅 fetch 追加当天分片
+    "activeDirMinutes": 60,       # 活跃目录判定窗口（分钟）：目录内存在此窗口内写入的日志才算活跃
+}
+
+# 允许在容器内执行的命令关键字（防御：配置被篡改时限制远程命令形态）
+_ALLOWED_REMOTE_KEYWORDS = (
+    "grep", "ls", "find", "head", "tail", "timeout", "cd", "export", "echo", "basename", "wc", "du", "sort",
+)
+
+
+def _mask_secret(value: str | None, visible: int = 8) -> str:
+    """凭证脱敏：仅保留前 visible 字符指纹，用于日志与异常信息。"""
+    if not value:
+        return "(empty)"
+    return value[:visible] + "…" if len(value) > visible else value[:visible]
+
+
+def _validate_remote_command(cmd: str) -> None:
+    """远程命令白名单校验：必须只包含允许的只读探查命令。
+
+    校验策略（防御配置注入写命令，同时容忍 grep 参数中的任意字符串）：
+    - 先把引号串与反斜杠转义序列替换为占位符（它们是数据不是命令语法，
+      避免 grep 模式里的 \\|、日期数字等被误判为管道/命令词）；
+    - 再按管道/逻辑符/分号切片段，只校验每段"命令位置"的首词。
+    """
+    for raw_line in cmd.splitlines():
+        line = raw_line.strip().rstrip(";")
+        if not line or line.startswith("#"):
+            continue
+        # 1) 保护引号串（'...' 与 "..." 不跨行）与反斜杠转义序列
+        masked = re.sub(r'"[^"\n]*"', '""', line)
+        masked = re.sub(r"'[^'\n]*'", "''", masked)
+        masked = re.sub(r"\\.", "XX", masked)
+        # 2) 切片段并校验首词
+        for seg in re.split(r"\|\||&&|[|;]", masked):
+            seg = seg.strip()
+            if not seg or seg.startswith("$") or seg.startswith("("):
+                continue
+            tokens = seg.split()
+            if not tokens:
+                continue
+            first_word = tokens[0]
+            # 变量赋值（D=xxx / FILES=$(...)）与 shell 结构词允许
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", first_word) or first_word in (
+                "if", "then", "else", "elif", "fi", "for", "do", "done", "while",
+                "read", "[", "[[", "test",
+            ):
+                continue
+            base = os.path.basename(first_word.strip('"\''))
+            if base not in _ALLOWED_REMOTE_KEYWORDS:
+                raise ValueError(f"远程命令包含未白名单的关键字: {base}（仅允许只读探查命令）")
+
+
+@dataclass
+class AppConfig:
+    """单个后端应用的枚举与日志目录参数（全部来自运行时配置，代码零具体值）。"""
+
+    appCode: str
+    sysCode: str
+    rdmsCode: str
+    domain: str
+    projectCode: str = ""
+    name: str = ""
+    zone: str = "gz01"
+    domainType: int = 1
+    defaultCandidate: bool = False
+    enabled: bool = True
+
+
+@dataclass
+class PodInfo:
+    """枚举得到的单实例信息（构造终端 WS 连接所需字段）。"""
+
+    group: str
+    name: str
+    podIP: str
+    clusterCode: str
+    namespace: str
+    container: str
+
+
+@dataclass
+class ProbeResult:
+    """locate/fetch 的统一结果（JSON 序列化后返回调用方/AI）。"""
+
+    action: str
+    ok: bool = False
+    probedApps: list[dict] = field(default_factory=list)
+    skippedApps: list[dict] = field(default_factory=list)
+    pods: list[dict] = field(default_factory=list)
+    totalLines: int = 0
+    totalBytes: int = 0
+    truncated: bool = False
+    cacheHit: bool = False
+    elapsedMs: int = 0
+    error: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            "action": self.action,
+            "ok": self.ok,
+            "probedApps": self.probedApps,
+            "skippedApps": self.skippedApps,
+            "pods": self.pods,
+            "totalLines": self.totalLines,
+            "totalBytes": self.totalBytes,
+            "truncated": self.truncated,
+            "cacheHit": self.cacheHit,
+            "elapsedMs": self.elapsedMs,
+            "error": self.error,
+        }
+
+
+class BackendLogProbeConfigError(Exception):
+    """配置缺失/非法（对应 CLI 退出码 3）。"""
+
+
+class BackendLogProbeNetworkError(Exception):
+    """网络/握手失败（对应 CLI 退出码 4）。"""
+
+
+class BackendLogProbeService:
+    """执行器核心：配置加载 → Pod 枚举 → 终端命令执行 → locate/fetch 编排。"""
+
+    def __init__(self, runtime: dict[str, Any] | None = None):
+        """
+        :param runtime: 运行时配置 dict；None 时从环境变量/本地文件加载。
+        """
+        self.runtime = runtime if runtime is not None else self.load_runtime()
+        endpoints = self.runtime.get("endpoints") or {}
+        self.enum_base_url = (endpoints.get("enumBaseUrl") or "").rstrip("/")
+        ws_base = (endpoints.get("terminalWsBaseUrl") or "")
+        self.terminal_ws_host = ws_base.replace("wss://", "").replace("https://", "").rstrip("/")
+        if not self.enum_base_url or not self.terminal_ws_host:
+            raise BackendLogProbeConfigError("endpoints.enumBaseUrl / endpoints.terminalWsBaseUrl 未配置")
+        cookie = (self.runtime.get("credential") or {}).get("cookie") or ""
+        if not cookie:
+            raise BackendLogProbeConfigError("credential.cookie 未配置（实例枚举需要完整登录 Cookie）")
+        self.cookie = cookie
+        self.enum_params = self.runtime.get("enumParams") or {}
+        self.log_base = (self.runtime.get("logBase") or "/web/logs/app").rstrip("/")
+        self.log_globs = self.runtime.get("logGlobs") or "*.log"
+        self.tid_grep_mode = self.runtime.get("tidGrepMode") or "auto"
+        self.tid_timestamp_window_ms = int(self.runtime.get("tidTimestampWindowMs") or 5000)
+        caps = dict(DEFAULT_CAPS)
+        caps.update(self.runtime.get("caps") or {})
+        self.caps = caps
+        self.apps = self._load_apps()
+        # Pod 枚举缓存：{appCode: (时间戳, [PodInfo])}
+        self._pod_cache: dict[str, tuple[float, list[PodInfo]]] = {}
+
+    # ---------- 配置加载 ----------
+
+    @classmethod
+    def load_runtime(cls) -> dict[str, Any]:
+        """运行时配置加载：优先环境变量 LOG_PROBE_RUNTIME（JSON），回退本地文件。"""
+        raw = os.environ.get(RUNTIME_ENV_KEY, "").strip()
+        if raw:
+            try:
+                return json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise BackendLogProbeConfigError(f"{RUNTIME_ENV_KEY} 环境变量不是合法 JSON: {exc}") from exc
+        # 本地开发回退：模块目录旁 runtime.json（不提交 git，见 .gitignore 约定）
+        local = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runtime.json")
+        if os.path.exists(local):
+            with open(local, encoding="utf-8") as fh:
+                return json.load(fh)
+        raise BackendLogProbeConfigError(
+            f"未找到运行时配置：请设置环境变量 {RUNTIME_ENV_KEY} 或提供 {local}"
+        )
+
+    def _load_apps(self) -> list[AppConfig]:
+        apps_raw = self.runtime.get("apps") or []
+        apps = []
+        for item in apps_raw:
+            if not item.get("enabled", True):
+                continue
+            apps.append(AppConfig(
+                appCode=str(item.get("appCode") or ""),
+                sysCode=str(item.get("sysCode") or ""),
+                rdmsCode=str(item.get("rdmsCode") or item.get("appCode") or ""),
+                domain=str(item.get("domain") or ""),
+                projectCode=str(item.get("projectCode") or ""),
+                name=str(item.get("name") or ""),
+                zone=str(item.get("zone") or self.enum_params.get("zone") or "gz01"),
+                domainType=int(item.get("domainType", 1)),
+                defaultCandidate=bool(item.get("defaultCandidate", False)),
+            ))
+        if not apps:
+            raise BackendLogProbeConfigError("apps 应用清单为空（运行时配置 apps 数组）")
+        return apps
+
+    def resolve_apps(self, app_codes: list[str] | None = None, use_all: bool = False) -> list[AppConfig]:
+        """按显式列表解析应用；未指定时取 defaultCandidate 全集。"""
+        if app_codes:
+            by_code = {a.appCode: a for a in self.apps}
+            unknown = [c for c in app_codes if c not in by_code]
+            if unknown:
+                raise BackendLogProbeConfigError(f"未注册的应用: {unknown}（可用: {sorted(by_code)}）")
+            return [by_code[c] for c in app_codes]
+        if use_all:
+            return list(self.apps)
+        defaults = [a for a in self.apps if a.defaultCandidate]
+        return defaults or list(self.apps)
+
+    # ---------- Pod 枚举 ----------
+
+    def enum_pods(self, app: AppConfig) -> list[PodInfo]:
+        """查询应用全部实例（分组来自 enumParams.groups，默认 blue/gray/green）。"""
+        cached = self._pod_cache.get(app.appCode)
+        ttl = self.caps["podListTtlMinutes"] * 60
+        if cached and time.time() - cached[0] < ttl:
+            return cached[1]
+        groups = self.enum_params.get("groups") or ["blue", "gray", "green"]
+        version_type = self.enum_params.get("versionType") or "RTA"
+        pods: list[PodInfo] = []
+        for group in groups:
+            params = {
+                "versionType": version_type,
+                "app_code": app.appCode,
+                "sys_code": app.sysCode,
+                "rdms_code": app.rdmsCode,
+                "domain": app.domain,
+                "domain_type": str(app.domainType),
+                "zone": app.zone,
+                "group": group,
+                "podIP": "",
+                "phase": "",
+                "env": "prod",
+                "_t": str(int(time.time() * 1000)),
+            }
+            url = f"{self.enum_base_url}?{urllib.parse.urlencode(params)}"
+            req = urllib.request.Request(url, headers={
+                "Accept": "application/json",
+                "Cookie": self.cookie,
+                "Origin": f"https://{urllib.parse.urlparse(self.enum_base_url).netloc}",
+                "User-Agent": "Mozilla/5.0",
+            })
+            try:
+                with urllib.request.urlopen(req, timeout=20, context=ssl.create_default_context()) as resp:
+                    data = json.loads(resp.read())
+            except Exception as exc:
+                # 401/过期等：抛网络错误（CLI 退出码 4），上层可明确提示凭证问题
+                logger.warning(f"实例枚举失败 app={app.appCode} group={group}: {type(exc).__name__}")
+                fingerprint = _mask_secret(self.cookie)
+                raise BackendLogProbeNetworkError(
+                    f"实例枚举请求失败 app={app.appCode} group={group}: {exc}（凭证 fingerprint={fingerprint}）"
+                ) from exc
+            if str(data.get("flag")) not in ("20000", "200"):
+                raise BackendLogProbeNetworkError(
+                    f"实例枚举业务失败 app={app.appCode} group={group}: flag={data.get('flag')} msg={data.get('msg')}"
+                )
+            for inst in (data.get("data") or {}).get("results") or []:
+                container = ((inst.get("containers") or [{}])[0].get("name")
+                             or (inst.get("labels") or {}).get("app") or "")
+                pods.append(PodInfo(
+                    group=group,
+                    name=inst.get("name") or "",
+                    podIP=inst.get("podIP") or "",
+                    clusterCode=inst.get("clusterCode") or "",
+                    namespace=inst.get("namespace") or "",
+                    container=container,
+                ))
+        self._pod_cache[app.appCode] = (time.time(), pods)
+        return pods
+
+    # ---------- 终端 WS 执行 ----------
+
+    def exec_in_pod(self, pod: PodInfo, shell_cmd: str) -> tuple[str, str]:
+        """在容器内执行 shell 命令，返回 (输出文本, 结束原因)。
+
+        实现：RFC6455 最小客户端（文本帧），CMD_END 标记优先，空闲/硬超时兜底。
+        同步阻塞实现，上层负责 to_thread 包装。
+        """
+        _validate_remote_command(shell_cmd)
+        host = self.terminal_ws_host
+        qs = "cmd=sh&cmd=-c&cmd=" + urllib.parse.quote(shell_cmd)
+        path = (f"/api/cluster/{pod.clusterCode}/terminal?namespace={pod.namespace}"
+                f"&pod={urllib.parse.quote(pod.name)}&container={urllib.parse.quote(pod.container)}&{qs}")
+        timeout_s = self.caps["podTimeoutSec"]
+        idle_s = self.caps["idleTimeoutSec"]
+        try:
+            sock = socket.create_connection((host, 443), timeout=timeout_s)
+        except Exception as exc:
+            raise BackendLogProbeNetworkError(f"终端连接失败 pod={pod.name}: {exc}") from exc
+        try:
+            tls = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+            key = base64.b64encode(os.urandom(16)).decode()
+            tls.sendall((
+                f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
+                f"Origin: https://{host}\r\n\r\n"
+            ).encode())
+            handshake = b""
+            tls.settimeout(timeout_s)
+            while b"\r\n\r\n" not in handshake:
+                chunk = tls.recv(4096)
+                if not chunk:
+                    raise BackendLogProbeNetworkError(f"终端握手连接关闭 pod={pod.name}")
+                handshake += chunk
+            status = handshake.split(b"\r\n")[0].decode("utf-8", "replace")
+            if " 101 " not in status:
+                raise BackendLogProbeNetworkError(f"终端握手被拒 pod={pod.name}: {status}")
+            buf = handshake.split(b"\r\n\r\n", 1)[1]
+            deadline = time.time() + timeout_s
+            last_data = time.time()
+            reason = ""
+            tls.settimeout(1.0)
+            while True:
+                if CMD_END_MARK.encode() in buf:
+                    reason = "cmd_end"
+                    break
+                if time.time() > deadline:
+                    reason = "hard_timeout"
+                    break
+                if buf and time.time() - last_data > idle_s:
+                    reason = "idle"
+                    break
+                try:
+                    chunk = tls.recv(65536)
+                    if not chunk:
+                        reason = "closed"
+                        break
+                    buf += chunk
+                    last_data = time.time()
+                except TimeoutError:
+                    # Python 3.10+: socket.timeout 是 TimeoutError 别名（ruff UP041）
+                    continue
+            output = self._strip_ws_frames(buf).split(CMD_END_MARK)[0]
+            return output, reason
+        finally:
+            try:
+                sock.close()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _strip_ws_frames(raw: bytes) -> str:
+        """解析服务端->客户端未掩码帧，拼接文本 payload（close 帧停止）。"""
+        out: list[str] = []
+        i, n = 0, len(raw)
+        while i + 2 <= n:
+            b0, b1 = raw[i], raw[i + 1]
+            opcode = b0 & 0x0F
+            masked = (b1 & 0x80) != 0
+            ln = b1 & 0x7F
+            i += 2
+            if ln == 126:
+                if i + 2 > n:
+                    break
+                ln = int.from_bytes(raw[i:i + 2], "big")
+                i += 2
+            elif ln == 127:
+                if i + 8 > n:
+                    break
+                ln = int.from_bytes(raw[i:i + 8], "big")
+                i += 8
+            if masked:
+                i += 4
+            if i + ln > n:
+                out.append(raw[i:].decode("utf-8", "replace"))
+                break
+            payload = raw[i:i + ln]
+            i += ln
+            if opcode in (0x1, 0x0, 0x2):
+                out.append(payload.decode("utf-8", "replace"))
+            elif opcode == 0x8:
+                break
+        return "".join(out)
+
+    # ---------- 目录发现 ----------
+
+    def discover_log_dirs(self, pod: PodInfo, app: AppConfig) -> list[str]:
+        """定位该应用的**活跃**日志目录列表（等价 Pod 内 `log` 命令的实现思路 + 活性过滤）。
+
+        实测依据（2026-11-03）：共享存储下目录清单含大量已死 Pod 的空目录残留
+        （每应用同时只有 2 个活跃目录：blue 一个 + green 一个），死目录 grep 会触发
+        NFS 停顿（25s+）。因此列出后按"最近写入"过滤（find -mmin，默认 60 分钟），
+        只保留活跃目录。
+        """
+        base = f"{self.log_base}/{app.projectCode or app.sysCode}/{app.appCode}"
+        active_min = self.caps.get("activeDirMinutes", 60)
+        cmd = (
+            "export LC_ALL=C\n"
+            f'if [ ! -d "{base}" ]; then echo BASE_MISS; '
+            f"else ls -1t \"{base}\" | head -30 | while read -r D; do "
+            f"N=$(find \"{base}/$D\" -maxdepth 1 -name \"*.log*\" -mmin -{active_min} 2>/dev/null | wc -l); "
+            f'[ "$N" -gt 0 ] && echo "$D"; done; fi\n'
+            f"echo {CMD_END_MARK}"
+        )
+        out, _ = self.exec_in_pod(pod, cmd)
+        entries = [line.strip() for line in out.splitlines() if line.strip()]
+        if "BASE_MISS" in entries:
+            return []
+        dirs = [f"{base}/{entry}" for entry in entries if entry]
+        # 按 podIp 精确匹配优先排序
+        exact = [d for d in dirs if d.startswith(f"{base}/{pod.podIP}")]
+        others = [d for d in dirs if d not in exact]
+        return exact + others
+
+    # ---------- grep 键构造 ----------
+
+    def build_grep_keys(self, tid_full: str) -> list[str]:
+        """按 tidGrepMode 构造 grep 键序列。
+
+        返回键统一为固定字符串（配合 grep -F），其中"第一段+毫秒窗"联合键用两级
+        过滤表达：先按第一段 grep，再管道过滤毫秒前缀（见 _grep_cmd 的 chained 处理）。
+        键格式约定：普通键=固定串；联合键=元组字符串 "primary\\x1ffilter"（\\x1f 分隔）。
+        """
+        parts = tid_full.split(".")
+        if len(parts) != 3:
+            raise ValueError(f"tid 必须是三段式（设备标识.span.毫秒）: {tid_full}")
+        seg1, _span, ts = parts
+        mode = self.tid_grep_mode
+        if mode == "full":
+            return [tid_full]
+        if mode == "segment":
+            return [seg1]
+        # auto：完整 tid 精确 → 第一段 + 毫秒窗两级过滤（±windowMs，秒级前缀固定串）
+        keys = [tid_full]
+        try:
+            ts13 = int(ts[:13])
+        except ValueError:
+            return keys
+        low = (ts13 - self.tid_timestamp_window_ms) // 1000
+        high = (ts13 + self.tid_timestamp_window_ms) // 1000
+        # 联合键：第一段固定串 \x1f 毫秒前缀固定串（grep -F 两级管道）
+        window = f"{low}|{high}" if low != high else str(low)
+        keys.append(f"{seg1}\x1f{window}")
+        return keys
+
+    # ---------- locate / fetch ----------
+
+    def _build_file_scope_expr(self, dirs: list[str], scan_large: bool) -> str:
+        """构造文件集合表达式（分级扫描的性能护栏）。
+
+        实测依据（2026-11-03）：单目录 138 文件 88G，其中 >200M 大文件约 8 个占 95% 体积，
+        全量 grep 物理 40-60s；限 <200M 小文件后 93-692ms。因此：
+        - Tier1（默认）：find -size -{smallMaxBytes} 取小文件集合，秒级；
+        - Tier2（scan_large=true）：追加大文件中"当天分片"（按文件名含日期），仅 fetch 需要。
+        返回 shell 表达式（$FILES 就绪的形式，调用方拼入 grep 参数位）。
+        """
+        max_bytes = self.caps.get("smallFileMaxBytes", 200 * 1024 * 1024)
+        mb = max_bytes // (1024 * 1024)
+        dir_args = " ".join(f'"{d}"' for d in dirs[:6])
+        expr = (f'find {dir_args} -maxdepth 1 -name "*.log*" -size -{mb}M 2>/dev/null | head -60')
+        if scan_large:
+            # 大文件的当天分片按名字含当前日期过滤（活动大文件一般只在需要时按名单查）
+            today = time.strftime("%Y-%m-%d")
+            expr += (f'; find {dir_args} -maxdepth 1 -name "*.log.{today}-*" '
+                     f"-size +{mb}M 2>/dev/null | head -10")
+        return expr
+
+    def _grep_cmd(self, dirs: list[str], keys: list[str], max_files: int, timeout_sec: int,
+                  list_mode: bool, max_lines: int, context: int, scan_large: bool = False) -> str:
+        """构造多目录 grep 命令（只读白名单命令拼接 + 分级文件集合）。
+
+        keys 元素两种形态（build_grep_keys 约定）：
+        - 固定串：作为 -e 键参与合并 grep；
+        - "primary\\x1ffilter"：第一段 + 毫秒窗两级过滤（无法合并进 -F 多键，单独一条）。
+        性能依据（2026-11-03 实测）：小文件(<200M)集合 grep 秒级；大分片 2.1G 单文件 8-12s，
+        逐文件 -m 提前终止，命中行越靠前越快。
+        """
+        lines = ["export LC_ALL=C"]
+        files_expr = self._build_file_scope_expr(dirs, scan_large)
+        lines.append(f"FILES=$({files_expr})")
+        head = f"| head -{max_files}" if list_mode else f"| head -{max_lines}"
+
+        # 1) 固定串键合并为一次 grep（-e 多键），只扫一遍文件集合
+        plain_keys = [k for k in keys if "\x1f" not in k]
+        if plain_keys:
+            e_args = " ".join(f'-e "{k}"' for k in plain_keys)
+            flags = "-rlF" if list_mode else f"-m {max_lines} -nHF"
+            lines.append(f'timeout {timeout_sec} grep {flags} {e_args} $FILES 2>/dev/null {head}')
+
+        # 2) 联合键（第一段+毫秒窗）：第一段 grep 管道过滤毫秒前缀。
+        # 管道顺序必须是"过滤在 head 之前"：head 先满会吃掉未过滤的行，
+        # 同设备的其他请求行会把 -m 名额耗尽，毫秒窗过滤后输出恒空。
+        for key in keys:
+            if "\x1f" not in key:
+                continue
+            primary, window = key.split("\x1f", 1)
+            alt = window.replace("|", "\\|")
+            flags = "-rlF" if list_mode else f"-m {max_lines} -nHF"
+            line = f'timeout {timeout_sec} grep {flags} "{primary}" $FILES 2>/dev/null'
+            if not list_mode:
+                line += f' | grep -E "{alt}"'
+            line += head
+            lines.append(line)
+
+        lines.append(f"echo {CMD_END_MARK}")
+        return "\n".join(lines)
+
+    def _probe_app_dirs(self, app: AppConfig) -> tuple[list[PodInfo], list[str], list[str]]:
+        """枚举 Pod → 发现共享目录集合（去重）。返回 (pods, dirs, errors)。"""
+        pods = self.enum_pods(app)
+        if not pods:
+            return pods, [], [f"app={app.appCode} 无存活实例"]
+        # 共享存储场景：同组 Pod 日志目录相同，取首个 Pod 探测目录清单即可
+        errors: list[str] = []
+        try:
+            dirs = self.discover_log_dirs(pods[0], app)
+        except BackendLogProbeNetworkError as exc:
+            return pods, [], [str(exc)]
+        if not dirs:
+            base = f"{self.log_base}/{app.projectCode or app.sysCode}/{app.appCode}"
+            errors.append(f"app={app.appCode} 未发现活跃日志目录（base={base}，窗口内无写入）")
+        return pods, dirs, errors
+
+    def locate(self, tid_full: str, app_codes: list[str] | None = None,
+               use_all: bool = False, cache: dict | None = None) -> ProbeResult:
+        """参与图谱探测：全候选应用逐个 grep -rl，不提前退出。"""
+        t0 = time.time()
+        result = ProbeResult(action="locate")
+        if cache is not None and tid_full in cache:
+            cached = cache[tid_full]
+            cached["cacheHit"] = True
+            return ProbeResult(**{k: v for k, v in cached.items() if k in ProbeResult.__dataclass_fields__})
+        keys_ere = self.build_grep_keys(tid_full)
+        for app in self.resolve_apps(app_codes, use_all):
+            try:
+                pods, dirs, errors = self._probe_app_dirs(app)
+                if errors:
+                    result.skippedApps.append({"app": app.appCode, "reason": "；".join(errors)})
+                    continue
+                cmd = self._grep_cmd(dirs, keys_ere, self.caps["locateFilesPerPod"],
+                                     self.caps["locateTimeoutSec"], list_mode=True,
+                                     max_lines=0, context=0, scan_large=False)
+                out, reason = self.exec_in_pod(pods[0], cmd)
+                files = [line.strip().lstrip("./") for line in out.splitlines()
+                         if line.strip() and ".log" in line]
+                result.probedApps.append({
+                    "app": app.appCode, "name": app.name, "pods": len(pods),
+                    "hitFiles": files[:self.caps["locateFilesPerPod"]],
+                    "dirs": dirs,
+                    "endReason": reason,
+                })
+            except (BackendLogProbeConfigError, BackendLogProbeNetworkError, ValueError) as exc:
+                result.skippedApps.append({"app": app.appCode, "reason": str(exc)})
+        result.ok = any(a.get("hitFiles") for a in result.probedApps)
+        result.elapsedMs = int((time.time() - t0) * 1000)
+        if cache is not None:
+            cache[tid_full] = result.to_dict()
+        return result
+
+    def fetch(self, tid_full: str, app_codes: list[str] | None = None,
+              evidence_dir: str | None = None, max_lines: int | None = None,
+              include_large: bool = False) -> ProbeResult:
+        """拉取命中日志（行数上限 caps 控制）。
+
+        :param include_large: 是否追加扫描大文件当天分片（2G 级文件单遍 8-40s，
+            默认关闭——小文件 Tier1 已覆盖业务日志；入口拦截层日志在大分片里，
+            需要时由 AI/调用方显式开启并接受分钟级耗时）。
+        """
+        t0 = time.time()
+        result = ProbeResult(action="fetch")
+        per_pod_lines = min(max_lines or self.caps["fetchLinesPerPod"], 1000)
+        keys_ere = self.build_grep_keys(tid_full)
+        tid_safe = re.sub(r"[^A-Za-z0-9._-]", "_", tid_full)[:60]
+        for app in self.resolve_apps(app_codes):
+            try:
+                pods, dirs, errors = self._probe_app_dirs(app)
+                if errors:
+                    result.skippedApps.append({"app": app.appCode, "reason": "；".join(errors)})
+                    continue
+                # 联合键（第一段+毫秒窗）在大分片上是全文件扫，代价过高：
+                # include_large 时仅 plain 键（完整 tid）参与大分片扫描。
+                plain_only_keys = [k for k in keys_ere if "\x1f" not in k] if include_large else keys_ere
+                cmd = self._grep_cmd(dirs, plain_only_keys, self.caps["locateFilesPerPod"],
+                                     self.caps["locateTimeoutSec"], list_mode=False,
+                                     max_lines=per_pod_lines, context=self.caps["contextLines"],
+                                     scan_large=include_large)
+                out, reason = self.exec_in_pod(pods[0], cmd)
+                content = out.rstrip()
+                if content and evidence_dir:
+                    app_dir = os.path.join(evidence_dir, app.appCode)
+                    os.makedirs(app_dir, exist_ok=True)
+                    file_path = os.path.join(app_dir, f"tid-{tid_safe}.log")
+                    with open(file_path, "w", encoding="utf-8") as fh:
+                        fh.write(content + "\n")
+                    rel = os.path.relpath(file_path, os.path.dirname(evidence_dir))
+                    result.pods.append({
+                        "app": app.appCode, "lines": content.count("\n") + 1,
+                        "bytes": len(content.encode("utf-8")), "endReason": reason,
+                        "contentFile": rel,
+                    })
+                    result.totalLines += content.count("\n") + 1
+                    result.totalBytes += len(content.encode("utf-8"))
+                    if result.totalBytes > self.caps["totalBytesPerTask"]:
+                        result.truncated = True
+                elif content:
+                    result.pods.append({"app": app.appCode, "lines": content.count("\n") + 1,
+                                        "bytes": len(content.encode("utf-8")), "endReason": reason})
+            except (BackendLogProbeConfigError, BackendLogProbeNetworkError, ValueError) as exc:
+                result.skippedApps.append({"app": app.appCode, "reason": str(exc)})
+        result.ok = result.totalLines > 0
+        result.elapsedMs = int((time.time() - t0) * 1000)
+        return result
+
+    # ---------- list-apps ----------
+
+    def list_apps(self) -> list[dict]:
+        """应用清单（供 AI 决策与前端下拉）。"""
+        return [{
+            "appCode": a.appCode, "name": a.name, "sysCode": a.sysCode,
+            "projectCode": a.projectCode, "domain": a.domain,
+            "defaultCandidate": a.defaultCandidate,
+        } for a in self.apps]

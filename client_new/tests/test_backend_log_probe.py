@@ -1,0 +1,169 @@
+"""后端日志探查执行器核心单测（不触网：命令构造/键生成/白名单/配置加载）。"""
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from services.backend_log_probe import probe_service as ps
+from services.backend_log_probe.probe_service import (
+    BackendLogProbeConfigError,
+    BackendLogProbeService,
+    _mask_secret,
+    _validate_remote_command,
+)
+
+# 最小合法运行时配置（占位值，零公司内容）
+_RUNTIME = {
+    "endpoints": {"enumBaseUrl": "https://enum.example.com/api", "terminalWsBaseUrl": "wss://term.example.com"},
+    "credential": {"cookie": "c=1"},
+    "enumParams": {"versionType": "V1", "zone": "z1", "groups": ["g1"]},
+    "logBase": "/logs",
+    "tidGrepMode": "auto",
+    "tidTimestampWindowMs": 5000,
+    "apps": [
+        {"appCode": "app-a", "sysCode": "sys-a", "rdmsCode": "app-a", "domain": "a.example.com",
+         "projectCode": "proj-a", "defaultCandidate": True},
+        {"appCode": "app-b", "sysCode": "sys-b", "rdmsCode": "app-b", "domain": "b.example.com",
+         "projectCode": "proj-b", "defaultCandidate": False},
+    ],
+}
+
+
+def _make_service() -> BackendLogProbeService:
+    return BackendLogProbeService(runtime=json.loads(json.dumps(_RUNTIME)))
+
+
+# ---------- 配置加载 ----------
+
+def test_runtime_from_env(monkeypatch):
+    monkeypatch.setenv(ps.RUNTIME_ENV_KEY, json.dumps(_RUNTIME))
+    service = BackendLogProbeService()
+    assert service.enum_base_url == "https://enum.example.com/api"
+    assert service.terminal_ws_host == "term.example.com"
+
+
+def test_runtime_missing_raises(monkeypatch):
+    monkeypatch.delenv(ps.RUNTIME_ENV_KEY, raising=False)
+    monkeypatch.setattr(ps.BackendLogProbeService, "load_runtime",
+                        classmethod(lambda cls: (_ for _ in ()).throw(BackendLogProbeConfigError("未找到运行时配置"))))
+    with pytest.raises(BackendLogProbeConfigError):
+        BackendLogProbeService(runtime=None)
+
+
+def test_apps_empty_raises():
+    bad = dict(_RUNTIME, apps=[])
+    with pytest.raises(BackendLogProbeConfigError):
+        BackendLogProbeService(runtime=bad)
+
+
+# ---------- 应用解析 ----------
+
+def test_resolve_apps_default_candidates():
+    service = _make_service()
+    assert [a.appCode for a in service.resolve_apps()] == ["app-a"]
+
+
+def test_resolve_apps_explicit_with_unknown():
+    service = _make_service()
+    with pytest.raises(BackendLogProbeConfigError):
+        service.resolve_apps(["app-a", "nope"])
+    assert [a.appCode for a in service.resolve_apps(["app-b"])] == ["app-b"]
+
+
+# ---------- grep 键生成 ----------
+
+def test_build_grep_keys_full_mode():
+    service = _make_service()
+    service.tid_grep_mode = "full"
+    assert service.build_grep_keys("abcdef01.12.1700000000000") == ["abcdef01.12.1700000000000"]
+
+
+def test_build_grep_keys_segment_mode():
+    service = _make_service()
+    service.tid_grep_mode = "segment"
+    assert service.build_grep_keys("abcdef01.12.1700000000000") == ["abcdef01"]
+
+
+def test_build_grep_keys_auto_two_level():
+    service = _make_service()
+    keys = service.build_grep_keys("abcdef01.12.1700000000000")
+    assert keys[0] == "abcdef01.12.1700000000000"
+    primary, window = keys[1].split("\x1f")
+    assert primary == "abcdef01"
+    # ±5s 窗口：两个 10 位秒级候选（1700000000-5 .. 1700000000+5 → 1699999995|1700000005）
+    assert window == "1699999995|1700000005"
+
+
+def test_build_grep_keys_invalid_tid():
+    service = _make_service()
+    with pytest.raises(ValueError):
+        service.build_grep_keys("not-a-tid")
+
+
+# ---------- 远程命令白名单 ----------
+
+def test_validate_remote_command_allows_readonly():
+    cmd = (
+        "export LC_ALL=C\n"
+        'FILES=$(find "/logs/app" -maxdepth 1 -name "*.log*" -size -200M 2>/dev/null | head -60)\n'
+        'timeout 40 grep -m 20 -nHF -e "abc.123.1700000000000" $FILES 2>/dev/null | head -20\n'
+        'timeout 40 grep -rlF "abc" $FILES 2>/dev/null | head -20 | grep -E "1700000000\\|1700000001"\n'
+        "echo __CMD_END__"
+    )
+    _validate_remote_command(cmd)
+
+
+def test_validate_remote_command_rejects_write():
+    with pytest.raises(ValueError):
+        _validate_remote_command("grep -F abc /logs && rm -rf /logs")
+
+
+def test_validate_remote_command_rejects_unknown_binary():
+    with pytest.raises(ValueError):
+        _validate_remote_command("curl http://evil.example.com")
+
+
+def test_validate_remote_command_tolerates_escaped_pipe_in_pattern():
+    # grep 模式中的 \| 是数据不是命令管道（历史误报回归）
+    _validate_remote_command('grep -E "1700000000\\|1700000001" /logs/app/x.log')
+
+
+# ---------- 凭证脱敏 ----------
+
+def test_mask_secret():
+    assert _mask_secret("abcdefghijklmnop").endswith("…")
+    assert _mask_secret("abc") == "abc"
+    assert _mask_secret("") == "(empty)"
+
+
+# ---------- 命令构造 ----------
+
+def test_grep_cmd_locate_small_files_only():
+    service = _make_service()
+    dirs = ["/logs/proj-a/app-a"]
+    cmd = service._grep_cmd(dirs, ["abc"], max_files=20, timeout_sec=40,
+                            list_mode=True, max_lines=0, context=0, scan_large=False)
+    assert "-rlF" in cmd
+    assert "-size -200M" in cmd
+    assert ".log.2026" not in cmd.split("FILES=")[1].split(")")[0]  # Tier1 不含大分片查找
+
+
+def test_grep_cmd_fetch_with_large_shards():
+    service = _make_service()
+    dirs = ["/logs/proj-a/app-a"]
+    keys = service.build_grep_keys("abc.12.1700000000000")
+    cmd = service._grep_cmd(dirs, keys, max_files=20, timeout_sec=40,
+                            list_mode=False, max_lines=50, context=0, scan_large=True)
+    # 完整 tid 单条 grep（多键 -e 合并）
+    assert '-e "abc.12.1700000000000"' in cmd
+    # 大分片查找存在（当天日期）
+    import time as _time
+    today = _time.strftime("%Y-%m-%d")
+    assert f'*.log.{today}-*' in cmd
+    # 联合键管道顺序：毫秒过滤在 head 之前
+    lines = [l for l in cmd.splitlines() if "grep -E" in l]
+    assert lines and lines[0].index("grep -E") < lines[0].index("head")
