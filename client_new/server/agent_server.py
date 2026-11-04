@@ -119,7 +119,7 @@ def _split_payload(payload: str, chunk_size: int) -> list[str]:
 
 
 def _safe_request_log_payload(message_data_dict: dict[str, Any]) -> str:
-    """生成脱敏请求日志，避免资源分片 Base64 内容进入日志。"""
+    """生成脱敏请求日志，避免资源分片 Base64 内容与探查凭证 Cookie 进入日志。"""
     if not isinstance(message_data_dict, dict):
         return json.dumps(message_data_dict, ensure_ascii=True)
     payload = dict(message_data_dict)
@@ -131,6 +131,10 @@ def _safe_request_log_payload(message_data_dict: dict[str, Any]) -> str:
         for key in ("content", "fileContent", "file_content"):
             if key in payload:
                 payload[key] = "<redacted>"
+    # 后端日志探查（requestType=11）：runtime.credential 是随任务临时下发的登录态，绝不进日志
+    runtime = payload.get("runtime")
+    if isinstance(runtime, dict) and runtime.get("credential"):
+        runtime["credential"] = "<redacted:credential>"
     return json.dumps(payload, ensure_ascii=True)
 
 
