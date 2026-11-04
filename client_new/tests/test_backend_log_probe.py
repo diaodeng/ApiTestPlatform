@@ -243,3 +243,58 @@ def test_run_pods_parallel_empty():
 def test_concurrency_default_is_three():
     """concurrency 默认 3（终端网关并发压力控制，真机验证 3 稳定）。"""
     assert ps.DEFAULT_CAPS["concurrency"] == 3
+
+
+# ---------- 文件圈定（list-files / files 参数） ----------
+
+def test_build_file_names_basic():
+    """合法裸文件名去重保序通过。"""
+    names = BackendLogProbeService.build_file_names(["app.log", " app.log ", "b.log"])
+    assert names == ["app.log", "b.log"]
+
+
+def test_build_file_names_rejects_path_and_injection():
+    """路径分隔符/引号/管道等注入形态一律拒绝。"""
+    for bad in ["../app.log", "a/b.log", "a\b.log", 'a".log', "a;b.log", "a|b.log", "a$b.log", "`id`.log"]:
+        with pytest.raises(ValueError, match="文件名不合法|不支持的字符"):
+            BackendLogProbeService.build_file_names([bad])
+
+
+def test_build_file_names_empty_rejected():
+    with pytest.raises(ValueError, match="文件选择列表为空"):
+        BackendLogProbeService.build_file_names(["", "  "])
+
+
+def test_build_file_names_too_many():
+    with pytest.raises(ValueError, match="最多"):
+        BackendLogProbeService.build_file_names([f"f{i}.log" for i in range(21)])
+
+
+def test_grep_cmd_with_file_names_uses_explicit_scope():
+    """files 非空时文件集合退化为 -name 显式匹配（不再按大小分级）。"""
+    service = _make_service()
+    dirs = ["/logs/proj-a/app-a/10.0.0.1:8080"]
+    cmd = service._grep_cmd(dirs, ["kw"], max_files=20, timeout_sec=40,
+                            list_mode=False, max_lines=200, context=0,
+                            scan_large=False, file_names=["app.log", "coupon.log"])
+    # 显式文件名形态：-name 逐个 OR 合并，无 -size 分级
+    assert '-name "app.log"' in cmd and '-name "coupon.log"' in cmd
+    assert "-size" not in cmd.split("\n")[1]
+    assert "grep -m 200 -nHF -e \"kw\"" in cmd
+
+
+def test_locate_with_files_bypasses_cache():
+    """文件圈定改变扫描范围，locate 必须绕开结果缓存。"""
+    service = _make_service()
+    cache = {}
+    cached = {"action": "locate", "ok": True, "probedApps": [{"app": "app-a", "hitFiles": ["x"]}],
+              "skippedApps": [], "pods": [], "totalLines": 0, "totalBytes": 0,
+              "truncated": False, "cacheHit": False, "elapsedMs": 1, "error": ""}
+    cache["999.1.1700000000000"] = cached
+    result = service.locate("999.1.1700000000000", cache=cache, file_names=["app.log"])
+    assert result.cacheHit is False  # 未走缓存
+
+
+def test_list_files_caps_default():
+    """listFilesMaxPerApp 默认上限存在。"""
+    assert ps.DEFAULT_CAPS["listFilesMaxPerApp"] == 100

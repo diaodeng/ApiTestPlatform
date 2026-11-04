@@ -24,6 +24,11 @@ class TicketBackendLogProbeRequestModel(BaseModel):
     max_lines: int | None = Field(default=None, alias="maxLines", description="fetch 每应用最大行数（上限 1000）")
     include_large: bool = Field(default=False, alias="includeLarge",
                                 description="fetch 是否追加扫描大文件当天分片（分钟级耗时）")
+    files: list[str] | None = Field(
+        default=None,
+        description="圈定的日志文件名列表（裸文件名不含目录，最多 20 个；"
+                    "空=默认分级文件集合；list-files 动作返回的可选项）",
+    )
 
     def normalize(self) -> None:
         """提交前归一化：去空白、校验 action。"""
@@ -32,3 +37,5 @@ class TicketBackendLogProbeRequestModel(BaseModel):
         self.tid = str(self.tid or "").strip() or None
         # 关键字逐个去空白、剔空
         self.keywords = [k.strip() for k in (self.keywords or []) if str(k).strip()] or None
+        # 文件名逐个去空白、剔空（合法性由执行器统一校验：路径分隔符/引号注入拒绝）
+        self.files = [f.strip() for f in (self.files or []) if str(f).strip()] or None

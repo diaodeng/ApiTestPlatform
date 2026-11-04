@@ -22,7 +22,7 @@ from services.backend_log_probe.probe_service import (
 )
 
 # requestType=backend_log_query 的 action 白名单
-_SUPPORTED_ACTIONS = ("locate", "fetch", "list-apps")
+_SUPPORTED_ACTIONS = ("locate", "fetch", "list-apps", "list-files")
 
 
 class BackendLogQueryService:
@@ -32,9 +32,10 @@ class BackendLogQueryService:
     async def handle_request(cls, message_data: dict) -> dict:
         """处理服务端下发的探查请求，返回统一结构结果。
 
-        请求参数：action（locate/fetch/list-apps）、tid、keywords（关键字模式，与 tid
-        二选一且优先）、apps、all、maxLines、includeLarge、evidenceDir（可选，Agent
-        本地证据目录）、runtime（可选，运行时配置）。
+        请求参数：action（locate/fetch/list-apps/list-files）、tid、keywords（关键字模式，与 tid
+        二选一且优先）、apps、all、maxLines、includeLarge、files（用户圈定的文件名列表，
+        裸文件名；空=默认分级文件集合）、evidenceDir（可选，Agent 本地证据目录）、
+        runtime（可选，运行时配置）。
         """
         action = str(message_data.get("action") or "").strip()
         runtime = message_data.get("runtime") or None
@@ -46,22 +47,28 @@ class BackendLogQueryService:
             service = BackendLogProbeService(runtime=runtime)
             if action == "list-apps":
                 return {"success": True, "apps": service.list_apps()}
+            if action == "list-files":
+                return service.list_files(
+                    app_codes=message_data.get("apps") or None,
+                    use_all=bool(message_data.get("all")),
+                )
             tid = str(message_data.get("tid") or "").strip()
             keywords = [str(k).strip() for k in (message_data.get("keywords") or []) if str(k).strip()] or None
             if not tid and not keywords:
                 return {"success": False, "message": "tid 与 keywords 至少提供一个"}
             app_codes = message_data.get("apps") or None
+            file_names = [str(f).strip() for f in (message_data.get("files") or []) if str(f).strip()] or None
             if action == "locate":
                 result = service.locate(tid, app_codes=app_codes,
                                         use_all=bool(message_data.get("all")),
-                                        grep_keys=keywords)
+                                        grep_keys=keywords, file_names=file_names)
             else:
                 result = service.fetch(
                     tid, app_codes=app_codes,
                     evidence_dir=message_data.get("evidenceDir"),
                     max_lines=message_data.get("maxLines"),
                     include_large=bool(message_data.get("includeLarge")),
-                    grep_keys=keywords,
+                    grep_keys=keywords, file_names=file_names,
                 )
             return {"success": result.ok, **result.to_dict()}
 
