@@ -24,6 +24,13 @@
 - `auto`（默认）：tid 模式自动 first、关键字模式自动 list；显式配置可强制覆盖；
 - locate 结果每应用新增 `hitPolicy` 字段回显实际生效策略。
 
+### 4. 应用内提前收（locateAppEarlyStop）
+
+- first 策略（tid 模式默认）下增强：应用内**首个实例命中**即确认"该应用参与"——其余实例立即终止（排队任务撤销、在跑任务经 stop_event 约 1 秒内中断），不再陪跑全量空扫；
+- Pod 级 first（45b45cb2）只省了命中 Pod 自己的 grep 时间，其余未命中 Pod 仍要扫完整个文件集合；本改动砍掉这段尾巴——命中应用的耗时 ≈ 命中 Pod 返回时间；
+- 未命中的应用行为不变（无人触发提前收，各 Pod 照常扫完）；应用间不提前退出保持不变（防漏参与图谱）；
+- 新增 `caps.locateAppEarlyStop`（默认 `true`）；locate 结果命中应用标注 `earlyStop: true`。
+
 ## 部署
 
 - **服务端重启**（probe 契约新增 files 字段与 list-files 动作）；

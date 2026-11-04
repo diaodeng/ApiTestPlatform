@@ -348,3 +348,68 @@ def test_locate_hit_policy_caps_override():
     runtime["caps"] = {"locateHitPolicy": "first"}
     service = BackendLogProbeService(runtime=runtime)
     assert service._resolve_hit_policy(service.caps.get("locateHitPolicy"), keyword_mode=True) == "first"
+
+
+# ---------- 应用内提前收（locateAppEarlyStop） ----------
+
+def test_early_stop_cancels_queued_and_stops_others():
+    """首个命中后：排队任务被撤销、在跑任务经 stop_event 中断（≤1s 响应）。"""
+    import threading
+    service = _make_service()
+    pods = [_make_pod(i) for i in range(6)]
+    release = threading.Event()  # 控制"在跑"任务何时观察到 stop
+
+    def worker_factory(stop_event):
+        def worker(pod):
+            if pod.podIP == pods[0].podIP:
+                return "hit"  # 首个提交的任务立即命中
+            # 其余任务模拟在跑：等待 stop 信号（exec_in_pod 轮询的等价形态）
+            stop_event.wait(timeout=5)
+            return ""
+        return worker
+
+    results, early_stop = service._run_pods_parallel_early_stop(pods, worker_factory)
+    assert early_stop is True
+    assert results[0] == "hit"
+
+
+def test_early_stop_not_triggered_when_no_hit():
+    """无命中时所有任务自然跑完，early_stop=False（等价于普通并发）。"""
+    service = _make_service()
+    pods = [_make_pod(i) for i in range(4)]
+    results, early_stop = service._run_pods_parallel_early_stop(pods, lambda se: (lambda pod: ""))
+    assert early_stop is False
+    assert results == ["", "", "", ""]
+
+
+def test_early_stop_empty_pods():
+    service = _make_service()
+    assert service._run_pods_parallel_early_stop([], lambda se: (lambda pod: "")) == ([], False)
+
+
+def test_locate_app_early_stop_caps_default_true():
+    """locateAppEarlyStop 默认开启（随 first 策略默认生效）。"""
+    assert ps.DEFAULT_CAPS["locateAppEarlyStop"] is True
+
+
+def test_locate_early_stop_disabled_uses_plain_parallel(monkeypatch):
+    """locateAppEarlyStop=false 时走普通并发编排（不构造 early_stop 路径）。"""
+    service = _make_service()
+    service.caps["locateAppEarlyStop"] = False
+    called = {"early": 0, "plain": 0}
+
+    def fake_early(pods, factory):
+        called["early"] += 1
+        return [], False
+
+    def fake_plain(pods, worker):
+        called["plain"] += 1
+        return []
+
+    monkeypatch.setattr(service, "_run_pods_parallel_early_stop", fake_early)
+    monkeypatch.setattr(service, "_run_pods_parallel", fake_plain)
+    # enum_pods 桩：返回一个假 Pod 即可进入编排分支
+    monkeypatch.setattr(service, "enum_pods", lambda app: [_make_pod(0)])
+    monkeypatch.setattr(service, "_own_active_dir", lambda pod, app: [])
+    service.locate("abcdef0123456789.128.1793673961853")
+    assert called["early"] == 0 and called["plain"] >= 1

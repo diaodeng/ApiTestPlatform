@@ -21,6 +21,7 @@ import os
 import re
 import socket
 import ssl
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -55,6 +56,9 @@ DEFAULT_CAPS = {
     # list=每 Pod 列最多 locateFilesPerPod 个文件（关键字探索要看分布）；
     # auto=按查询模式自适应（tid→first，关键字→list）。可被运行时 caps 覆盖。
     "locateHitPolicy": "auto",
+    # 应用内提前收（仅 first 策略生效）：首个实例命中后终止同应用其余实例
+    # （排队撤销+在跑中断）。默认开；想确认同应用其他实例确实没有时关掉。
+    "locateAppEarlyStop": True,
 }
 
 # 允许在容器内执行的命令关键字（防御：配置被篡改时限制远程命令形态）
@@ -321,13 +325,18 @@ class BackendLogProbeService:
 
     # ---------- 终端 WS 执行 ----------
 
-    def exec_in_pod(self, pod: PodInfo, shell_cmd: str, timeout_sec: int | None = None) -> tuple[str, str]:
+    def exec_in_pod(self, pod: PodInfo, shell_cmd: str, timeout_sec: int | None = None,
+                    stop_event: threading.Event | None = None) -> tuple[str, str]:
         """在容器内执行 shell 命令，返回 (输出文本, 结束原因)。
 
         实现：RFC6455 最小客户端（文本帧），CMD_END 标记优先，空闲/硬超时兜底。
         同步阻塞实现，上层负责 to_thread 包装。
         :param timeout_sec: 覆盖 caps.podTimeoutSec 的本次连接硬超时（大文件 grep
             单遍 17-40s，30s 默认硬超时会掐断，include_large 链路须放宽）。
+        :param stop_event: 外部终止信号（应用内提前收：首个 Pod 命中后中断其余
+            在跑任务）。读循环本就是 1 秒超时轮询，置位后立即关 socket 返回
+            "stopped"；远端终端会话随连接关闭被服务端回收，与 idle/hard_timeout
+            中断同一机制，无残留进程。
         """
         _validate_remote_command(shell_cmd)
         host = self.terminal_ws_host
@@ -364,6 +373,9 @@ class BackendLogProbeService:
             reason = ""
             tls.settimeout(1.0)
             while True:
+                if stop_event is not None and stop_event.is_set():
+                    reason = "stopped"
+                    break
                 if CMD_END_MARK.encode() in buf:
                     reason = "cmd_end"
                     break
@@ -675,6 +687,55 @@ class BackendLogProbeService:
                     results[idx] = None
         return results
 
+    def _run_pods_parallel_early_stop(self, pods: list[PodInfo], worker_factory):
+        """Pod 级并发执行 + 应用内提前收（locateHitPolicy=first 的 tid 场景专用）。
+
+        语义：任一 Pod 返回命中（worker 返回值真值为真，如非空 hit_files）即视为
+        "该应用已确认参与"——tid 只落在一个实例，其余实例的结果（大概率全量空扫）
+        无价值，立即终止：
+        - 未开跑任务：future.cancel()（线程池排队任务直接撤销）；
+        - 在跑任务：worker_factory 创建 worker 时绑定的 stop_event 被置位，
+          exec_in_pod 读循环轮询到后关 socket 返回（≤1s 延迟）。
+
+        :param worker_factory: callable(stop_event) -> worker(pod) -> T；
+            每个应用调用一次，worker 闭包内须响应 stop_event（exec_in_pod 透传）。
+        :return: (results, early_stop)——results 同 _run_pods_parallel 保序（未完成
+            任务槽位 None）；early_stop=True 表示发生了提前收。
+        """
+        if not pods:
+            return [], False
+        max_workers = max(1, min(int(self.caps.get("concurrency", 3)), len(pods)))
+        results: list[Any] = [None] * len(pods)
+        early_stop = False
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            future_map = {}
+            stop_event = threading.Event()
+            worker = worker_factory(stop_event)
+            for i, pod in enumerate(pods):
+                future_map[pool.submit(worker, pod)] = i
+            for future in as_completed(future_map):
+                idx = future_map[future]
+                try:
+                    value = future.result()
+                except Exception as exc:  # pragma: no cover - worker 已吞异常，防御兜底
+                    logger.warning(f"Pod 探测任务异常 pod={pods[idx].name}: {type(exc).__name__}: {exc}")
+                    results[idx] = None
+                    continue
+                results[idx] = value
+                # 首个命中：确认应用参与，终止其余任务（含排队与在跑）
+                if value and not early_stop:
+                    early_stop = True
+                    stop_event.set()
+                    cancelled = sum(1 for f in future_map if f is not future and f.cancel())
+                    remaining = sum(1 for f in future_map if f is not future and not f.cancel()
+                                    and not f.done())
+                    if cancelled or remaining:
+                        logger.info(
+                            f"应用内提前收：首个实例已命中，取消排队任务 {cancelled} 个、"
+                            f"中断在跑任务 {remaining} 个"
+                        )
+        return results, early_stop
+
     def _probe_app_dirs(self, app: AppConfig) -> tuple[list[PodInfo], list[str], list[str]]:
         """兼容保留：枚举 Pod + 从首个 Pod 视角发现目录（旧调用方逐步迁移）。
 
@@ -722,6 +783,11 @@ class BackendLogProbeService:
         # （用户要看命中分布、从清单圈定文件）。caps.locateHitPolicy 可强制覆盖。
         hit_policy = self._resolve_hit_policy(self.caps.get("locateHitPolicy"), keyword_mode=bool(grep_keys))
         per_pod_file_cap = 1 if hit_policy == "first" else self.caps["locateFilesPerPod"]
+        # 应用内提前收（2026-11-05）：first 策略下首个实例命中即确认"该应用参与"，
+        # 其余实例（大概率全量空扫）立即终止——排队任务撤销、在跑任务经 stop_event
+        # 中断（exec_in_pod 读循环 ≤1s 响应）。caps.locateAppEarlyStop 可关闭
+        #（排查需求：想确认同应用其他实例确实没有时关掉）。
+        app_early_stop = hit_policy == "first" and bool(self.caps.get("locateAppEarlyStop", True))
         for app in self.resolve_apps(app_codes, use_all):
             try:
                 pods = self.enum_pods(app)
@@ -733,23 +799,33 @@ class BackendLogProbeService:
                 # Pod 间任务独立，走线程池并发（caps.concurrency，默认 3）。
                 probe_pods = pods[: self.caps.get("maxProbePodsPerApp", 12)]
 
-                def _locate_pod(pod: PodInfo) -> tuple[list[str], list[str], str]:
-                    dirs = self._own_active_dir(pod, app)
-                    if not dirs:
-                        return [], [], ""
-                    cmd = self._grep_cmd(dirs, keys_ere, per_pod_file_cap,
-                                         self.caps["locateTimeoutSec"], list_mode=True,
-                                         max_lines=0, context=0, scan_large=False,
-                                         file_names=selected_files)
-                    out, reason = self.exec_in_pod(pod, cmd)
-                    files = [line.strip().lstrip("./") for line in out.splitlines()
-                             if line.strip() and ".log" in line]
-                    return dirs, files, reason
+                def _make_worker(stop_event):
+                    def _locate_pod(pod: PodInfo) -> tuple[list[str], list[str], str]:
+                        dirs = self._own_active_dir(pod, app)
+                        if not dirs:
+                            return [], [], ""
+                        cmd = self._grep_cmd(dirs, keys_ere, per_pod_file_cap,
+                                             self.caps["locateTimeoutSec"], list_mode=True,
+                                             max_lines=0, context=0, scan_large=False,
+                                             file_names=selected_files)
+                        out, reason = self.exec_in_pod(pod, cmd, stop_event=stop_event)
+                        files = [line.strip().lstrip("./") for line in out.splitlines()
+                                 if line.strip() and ".log" in line]
+                        return dirs, files, reason
+                    return _locate_pod
 
                 hit_files: list[str] = []
                 seen_dirs: list[str] = []
                 reason = ""
-                for dirs, files, pod_reason in self._run_pods_parallel(probe_pods, _locate_pod):
+                early_stop = False
+                if app_early_stop:
+                    pod_results, early_stop = self._run_pods_parallel_early_stop(probe_pods, _make_worker)
+                else:
+                    pod_results = self._run_pods_parallel(probe_pods, _make_worker(threading.Event()))
+                for pod_item in pod_results:
+                    if pod_item is None:
+                        continue
+                    dirs, files, pod_reason = pod_item
                     if pod_reason:
                         reason = pod_reason
                     if dirs:
@@ -768,6 +844,7 @@ class BackendLogProbeService:
                     "app": app.appCode, "name": app.name, "pods": len(pods),
                     "hitFiles": dedup_files[:per_pod_file_cap],
                     "hitPolicy": hit_policy,
+                    "earlyStop": early_stop,
                     "dirs": list(dict.fromkeys(seen_dirs)),
                     "endReason": reason,
                 })
