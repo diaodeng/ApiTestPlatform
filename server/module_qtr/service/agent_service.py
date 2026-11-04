@@ -32,6 +32,9 @@ CLIENT_LOG_REQUEST_TYPE = 9
 # 生产查询执行节点（unidata_grid）：大数据网关请求经 client_new 在用户电脑上代执行，
 # 与 client_new RequestTypeEnum.unidata_grid 对齐（见 modules/unidata/service/unidata_grid_agent_service.py）
 UNIDATA_GRID_REQUEST_TYPE = 10
+# 后端日志探查（工单 AI 取证扩展）：服务端下发 locate/fetch 指令，client_new 经 CMDB 枚举
+# + Symphony 终端 WS 到集群 Pod 上执行 grep，与 client_new RequestTypeEnum.backend_log_query 对齐
+BACKEND_LOG_QUERY_REQUEST_TYPE = 11
 
 
 def register_grid_capability(agent_code: str, hostname: str = "") -> None:
@@ -217,6 +220,7 @@ async def _send_message_on_agent_loop(
                 FILE_RESOURCE_REQUEST_TYPE,
                 CLIENT_LOG_REQUEST_TYPE,
                 UNIDATA_GRID_REQUEST_TYPE,
+                BACKEND_LOG_QUERY_REQUEST_TYPE,
             ):
                 response = AgentResponseWebUI(**response_data)
             else:
