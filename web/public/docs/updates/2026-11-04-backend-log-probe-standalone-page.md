@@ -75,3 +75,7 @@ locate/fetch 的逐 Pod 探测改为线程池并发（`caps.concurrency`，默�
 ## 追补（同日）：Agent 请求日志凭证泄露修复（43b9d1ac）
 
 agent_server.py 请求日志把探查任务下发的 `runtime.credential`（完整 Cookie 登录态）整段明文打印到客户端日志。`_safe_request_log_payload` 补脱敏：`runtime.credential` 整体替换为 `<redacted:credential>`（与 file_chunk Base64 脱敏同一入口）。**线上 Agent 日志已泄露过 Cookie 明文，部署本版后请到凭证管理更新探查凭证的 Cookie。**
+
+## 追补（同日）：脱敏浅拷贝污染原请求修复
+
+43b9d1ac 的日志脱敏在浅拷贝上修改 `runtime.credential`，直接污染了下发的原请求（执行器拿到占位字符串崩溃，requestType=11 全量失败）。改在 `copy.deepcopy` 上脱敏，并新增"原请求不受污染"防回归断言。
