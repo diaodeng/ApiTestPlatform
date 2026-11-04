@@ -160,10 +160,8 @@ def test_grep_cmd_fetch_with_large_shards():
                             list_mode=False, max_lines=50, context=0, scan_large=True)
     # 完整 tid 单条 grep（多键 -e 合并）
     assert '-e "abc.12.1700000000000"' in cmd
-    # 大分片查找存在（当天日期）
-    import time as _time
-    today = _time.strftime("%Y-%m-%d")
-    assert f'*.log.{today}-*' in cmd
+    # 大文件全量纳入（活跃主文件无日期后缀 + 当天分片，2026-11-04 修复漏扫活跃大文件）
+    assert '-size +200M' in cmd
     # 联合键管道顺序：毫秒过滤在 head 之前
     lines = [seg for seg in cmd.splitlines() if "grep -E" in seg]
     assert lines and lines[0].index("grep -E") < lines[0].index("head")

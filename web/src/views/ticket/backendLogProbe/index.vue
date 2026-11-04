@@ -41,12 +41,11 @@
   };
 
   // ---------- 查询表单 ----------
+  // 查询内容自动识别：三段式 trace 标识走 tid 增强链（完整精确→毫秒窗兜底），其余按关键字处理
   const TID_PATTERN = /^[0-9a-fA-F]{8,32}\.\d{1,5}\.\d{13,14}$/;
-  const queryMode = ref('tid'); // tid | keyword
   const form = ref({
     agentCode: '',
-    tid: '',
-    keywordsText: '',
+    queryText: '',
     ticketNo: '',
     apps: [],
     useAllApps: false,
@@ -54,16 +53,30 @@
     includeLarge: false,
   });
 
-  // 关键字文本 → 数组（逗号/空格/换行分隔）
-  const keywordList = computed(() =>
-    (form.value.keywordsText || '')
+  // 拆分为条目（逗号/空格/换行分隔）
+  const queryItems = computed(() =>
+    (form.value.queryText || '')
       .split(/[,，\s]+/)
       .map(k => k.trim())
       .filter(Boolean)
   );
 
-  const tidValid = computed(() => TID_PATTERN.test((form.value.tid || '').trim()));
-  const keywordCountValid = computed(() => queryMode.value !== 'keyword' || (keywordList.value.length >= 1 && keywordList.value.length <= 5));
+  // 自动识别结果：全部条目都是三段式 → tid 模式（取第一个），否则关键字模式
+  const detectedMode = computed(() =>
+    queryItems.value.length && queryItems.value.every(k => TID_PATTERN.test(k)) ? 'tid' : 'keyword'
+  );
+  const detectedTid = computed(() => (detectedMode.value === 'tid' ? queryItems.value[0] : ''));
+  const detectedKeywords = computed(() => (detectedMode.value === 'keyword' ? queryItems.value : []));
+
+  const queryValid = computed(() => {
+    if (!queryItems.value.length) return false;
+    if (detectedMode.value === 'tid') return true;
+    return queryItems.value.length >= 1 && queryItems.value.length <= 5 &&
+      queryItems.value.every(k => k.length <= 128);
+  });
+  const modeLabel = computed(() =>
+    detectedMode.value === 'tid' ? '按 TraceID（已自动识别）' : '按关键字（已自动识别）'
+  );
 
   // ---------- 从工单反查 tid ----------
   const ticketLoading = ref(false);
@@ -99,11 +112,10 @@
       const row = (res?.rows || [])[0];
       const tid = extractTidFromText(`${row?.title || ''}\n${row?.description || ''}`);
       if (tid) {
-        queryMode.value = 'tid';
-        form.value.tid = tid;
+        form.value.queryText = tid;
         proxy.$modal.msgSuccess(`已从工单提取 tid: ${tid}`);
       } else {
-        proxy.$modal.msgWarning('该工单标题/描述中未找到三段式 tid，可改用关键字模式');
+        proxy.$modal.msgWarning('该工单标题/描述中未找到三段式 tid，可改用关键字检索');
       }
     } catch (e) {
       proxy.$modal.msgError('查询工单详情失败');
@@ -116,8 +128,8 @@
   const buildPayload = action => ({
     agentCode: (form.value.agentCode || '').trim(),
     action,
-    tid: queryMode.value === 'tid' ? (form.value.tid || '').trim() : undefined,
-    keywords: queryMode.value === 'keyword' ? keywordList.value : undefined,
+    tid: detectedMode.value === 'tid' ? detectedTid.value : undefined,
+    keywords: detectedMode.value === 'keyword' ? detectedKeywords.value : undefined,
     apps: form.value.useAllApps ? undefined : form.value.apps,
     all: form.value.useAllApps || undefined,
     maxLines: form.value.maxLines || undefined,
@@ -126,8 +138,8 @@
 
   const validateForm = () => {
     if (!form.value.agentCode) return '请选择执行探查的 Agent';
-    if (queryMode.value === 'tid' && !tidValid.value) return 'tid 必须是三段式（设备标识.span.毫秒时间戳）';
-    if (queryMode.value === 'keyword' && !keywordCountValid.value) return '关键字需 1~5 个（逗号/空格分隔）';
+    if (!queryItems.value.length) return '请输入 TraceID 或关键字';
+    if (!queryValid.value) return '查询内容不合法：tid 需三段式；关键字需 1~5 个、单个不超过 128 字符';
     return '';
   };
 
@@ -211,59 +223,47 @@
             </el-form-item>
           </el-col>
           <el-col :xs="24" :lg="12">
-            <el-form-item label="查询模式">
-              <el-radio-group v-model="queryMode">
-                <el-radio-button value="tid">按 TraceID</el-radio-button>
-                <el-radio-button value="keyword">按关键字</el-radio-button>
-              </el-radio-group>
+            <el-form-item label="识别模式">
+              <el-tag :type="detectedMode === 'tid' ? 'success' : 'primary'" size="small">{{ modeLabel }}</el-tag>
             </el-form-item>
           </el-col>
         </el-row>
 
-        <template v-if="queryMode === 'tid'">
-          <el-row :gutter="16">
-            <el-col :xs="24" :lg="12">
-              <el-form-item label="TraceID">
-                <el-input
-                  v-model="form.tid"
-                  placeholder="三段式：设备标识.span.毫秒时间戳"
-                  clearable
-                  :class="{ 'tid-invalid': form.tid && !tidValid }"
-                />
-              </el-form-item>
-            </el-col>
-            <el-col :xs="24" :lg="12">
-              <el-form-item label="从工单提取">
-                <el-select
-                  v-model="form.ticketNo"
-                  filterable
-                  remote
-                  reserve-keyword
-                  :remote-method="searchTicketOptions"
-                  :loading="ticketLoading"
-                  placeholder="输入工单号搜索，选中后自动提取 tid"
-                  clearable
-                  style="width: 100%"
-                  @change="handleTicketChange"
-                >
-                  <el-option v-for="item in ticketOptions" :key="item.ticketNo" :label="item.label" :value="item.ticketNo" />
-                </el-select>
-              </el-form-item>
-            </el-col>
-          </el-row>
-        </template>
-
-        <el-form-item v-else label="关键字">
-          <el-input
-            v-model="form.keywordsText"
-            placeholder="任意日志内容固定串，逗号/空格分隔（最多 5 个，OR 合并），如：OutOfMemoryError, 连接超时"
-            type="textarea"
-            :rows="2"
-          />
-          <div class="form-tip">
-            已填 {{ keywordList.length }} / 5 个；关键字按原文精确匹配（grep -F，非正则），适合无 tid 的报错关键字检索
-          </div>
-        </el-form-item>
+        <el-row :gutter="16">
+          <el-col :xs="24" :lg="12">
+            <el-form-item label="TraceID/关键字">
+              <el-input
+                v-model="form.queryText"
+                placeholder="三段式 TraceID，或日志内容固定串（逗号/空格分隔，最多 5 个）"
+                clearable
+                type="textarea"
+                :rows="2"
+              />
+              <div class="form-tip">
+                三段式（设备标识.span.毫秒）自动按 TraceID 检索（含毫秒窗兜底）；其余按关键字精确匹配（grep -F，非正则）。
+                从工单提取的 tid 也会填到这里。
+              </div>
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :lg="12">
+            <el-form-item label="从工单提取">
+              <el-select
+                v-model="form.ticketNo"
+                filterable
+                remote
+                reserve-keyword
+                :remote-method="searchTicketOptions"
+                :loading="ticketLoading"
+                placeholder="输入工单号搜索，选中后自动提取 tid"
+                clearable
+                style="width: 100%"
+                @change="handleTicketChange"
+              >
+                <el-option v-for="item in ticketOptions" :key="item.ticketNo" :label="item.label" :value="item.ticketNo" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+        </el-row>
 
         <el-row :gutter="16">
           <el-col :xs="24" :lg="12">
@@ -297,7 +297,7 @@
           </el-col>
           <el-col :xs="24" :lg="12">
             <el-form-item label="">
-              <el-checkbox v-model="form.includeLarge">追加扫描大文件当天分片（分钟级耗时）</el-checkbox>
+              <el-checkbox v-model="form.includeLarge">追加扫描近期大文件（2G 级活跃日志与刚轮转分片，分钟级耗时）</el-checkbox>
             </el-form-item>
           </el-col>
         </el-row>
@@ -364,9 +364,6 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-  }
-  .tid-invalid :deep(.el-input__wrapper) {
-    box-shadow: 0 0 0 1px var(--el-color-danger) inset;
   }
   .form-tip {
     width: 100%;

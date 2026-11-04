@@ -30,8 +30,10 @@ BACKEND_LOG_REQUEST_TYPE = 11
 # 支持的探查动作（与 Agent 端 BackendLogQueryService 白名单一致）
 SUPPORTED_ACTIONS = ("locate", "fetch", "list-apps")
 
-# 默认同步等待时长：fetch 可能包含大分片扫描（分钟级），locate/list-apps 秒级
+# 默认同步等待时长：fetch 可能包含大分片扫描（分钟级），locate/list-apps 秒级；
+# includeLarge 时逐 Pod 扫大文件（实测 11 Pod 串行 ~10 分钟），等待上限放宽到 900s
 _ACTION_TIMEOUT_SECONDS = {"locate": 90, "fetch": 180, "list-apps": 30}
+_FETCH_INCLUDE_LARGE_TIMEOUT_SECONDS = 900
 
 
 class TicketBackendLogProbeService:
@@ -225,6 +227,9 @@ class TicketBackendLogProbeService:
         if include_large:
             message["includeLarge"] = True
         timeout = _ACTION_TIMEOUT_SECONDS.get(action, 90)
+        if action == "fetch" and include_large:
+            # 逐 Pod 扫大文件实测可达 10 分钟级，默认 180s 会同步超时
+            timeout = _FETCH_INCLUDE_LARGE_TIMEOUT_SECONDS
         logger.info(
             f"下发后端日志探查 | agent_code={agent_code}, action={action}, "
             f"tid={tid or '-'}, keywords={keywords or '-'}, apps={apps or 'default'}, timeout={timeout}s"
