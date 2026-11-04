@@ -165,5 +165,42 @@ def test_grep_cmd_fetch_with_large_shards():
     today = _time.strftime("%Y-%m-%d")
     assert f'*.log.{today}-*' in cmd
     # 联合键管道顺序：毫秒过滤在 head 之前
-    lines = [l for l in cmd.splitlines() if "grep -E" in l]
+    lines = [seg for seg in cmd.splitlines() if "grep -E" in seg]
     assert lines and lines[0].index("grep -E") < lines[0].index("head")
+
+
+# ---------- 关键字模式（独立探查页） ----------
+
+def test_build_keyword_keys_basic():
+    keys = ps.BackendLogProbeService.build_keyword_keys(["OutOfMemoryError", " 连接超时 "])
+    assert keys == ["OutOfMemoryError", "连接超时"]
+
+
+def test_build_keyword_keys_dedup_and_empty():
+    keys = ps.BackendLogProbeService.build_keyword_keys(["err", "err", "", "  "])
+    assert keys == ["err"]
+
+
+def test_build_keyword_keys_too_many():
+    with pytest.raises(ValueError, match="最多"):
+        ps.BackendLogProbeService.build_keyword_keys([f"k{i}" for i in range(6)])
+
+
+def test_build_keyword_keys_too_long():
+    with pytest.raises(ValueError, match="长度超过"):
+        ps.BackendLogProbeService.build_keyword_keys(["x" * 129])
+
+
+def test_build_keyword_keys_empty_rejected():
+    with pytest.raises(ValueError, match="不能为空"):
+        ps.BackendLogProbeService.build_keyword_keys(["", " "])
+
+
+def test_locate_with_keyword_keys_uses_plain_path():
+    service = _make_service()
+    keys = ps.BackendLogProbeService.build_keyword_keys(["OutOfMemoryError"])
+    cmd = service._grep_cmd(["/logs/proj-a/app-a"], keys, max_files=20, timeout_sec=40,
+                            list_mode=True, max_lines=0, context=0, scan_large=False)
+    # 关键字作为固定串 -e 键参与合并 grep（plain 路径），无联合键管道
+    assert '-e "OutOfMemoryError"' in cmd
+    assert "grep -E" not in cmd  # 无毫秒窗二级过滤

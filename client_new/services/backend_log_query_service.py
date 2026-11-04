@@ -32,8 +32,9 @@ class BackendLogQueryService:
     async def handle_request(cls, message_data: dict) -> dict:
         """处理服务端下发的探查请求，返回统一结构结果。
 
-        请求参数：action（locate/fetch/list-apps）、tid、apps、all、maxLines、
-        includeLarge、evidenceDir（可选，Agent 本地证据目录）、runtime（可选，运行时配置）。
+        请求参数：action（locate/fetch/list-apps）、tid、keywords（关键字模式，与 tid
+        二选一且优先）、apps、all、maxLines、includeLarge、evidenceDir（可选，Agent
+        本地证据目录）、runtime（可选，运行时配置）。
         """
         action = str(message_data.get("action") or "").strip()
         runtime = message_data.get("runtime") or None
@@ -46,18 +47,21 @@ class BackendLogQueryService:
             if action == "list-apps":
                 return {"success": True, "apps": service.list_apps()}
             tid = str(message_data.get("tid") or "").strip()
-            if not tid:
-                return {"success": False, "message": "tid 不能为空"}
+            keywords = [str(k).strip() for k in (message_data.get("keywords") or []) if str(k).strip()] or None
+            if not tid and not keywords:
+                return {"success": False, "message": "tid 与 keywords 至少提供一个"}
             app_codes = message_data.get("apps") or None
             if action == "locate":
                 result = service.locate(tid, app_codes=app_codes,
-                                        use_all=bool(message_data.get("all")))
+                                        use_all=bool(message_data.get("all")),
+                                        grep_keys=keywords)
             else:
                 result = service.fetch(
                     tid, app_codes=app_codes,
                     evidence_dir=message_data.get("evidenceDir"),
                     max_lines=message_data.get("maxLines"),
                     include_large=bool(message_data.get("includeLarge")),
+                    grep_keys=keywords,
                 )
             return {"success": result.ok, **result.to_dict()}
 

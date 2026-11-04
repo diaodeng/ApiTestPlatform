@@ -50,6 +50,7 @@ async def probe_backend_log(request: Request, model: TicketBackendLogProbeReques
             use_all=model.use_all,
             max_lines=model.max_lines,
             include_large=model.include_large,
+            keywords=model.keywords,
         )
         return ResponseUtil.success(model_content=result)
     except ValueError as exc:

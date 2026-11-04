@@ -136,18 +136,19 @@ class TicketBackendLogProbeService:
     async def probe(cls, db: AsyncSession, agent_code: str, action: str,
                     tid: str | None = None, apps: list[str] | None = None,
                     use_all: bool = False, max_lines: int | None = None,
-                    include_large: bool = False) -> dict[str, Any]:
+                    include_large: bool = False, keywords: list[str] | None = None) -> dict[str, Any]:
         """下发探查请求并等待 Agent 结果（同步语义的异步编排）。
 
         :param agent_code: 目标 Agent 编码（探查在网络可达的客户端上执行）
         :param action: locate / fetch / list-apps
-        :param tid: 三段式 trace 标识（locate/fetch 必填）
+        :param tid: 三段式 trace 标识（locate/fetch 时与 keywords 二选一）
+        :param keywords: 关键字模式键（独立探查页任意内容检索；给出时优先于 tid）
         :return: Agent 端统一结果（success/action/probedApps/pods/...）
         """
         if action not in SUPPORTED_ACTIONS:
             raise ValueError(f"不支持的探查动作: {action}（可选 {SUPPORTED_ACTIONS}）")
-        if action in ("locate", "fetch") and not (tid or "").strip():
-            raise ValueError(f"action={action} 需要 tid 参数")
+        if action in ("locate", "fetch") and not (tid or "").strip() and not (keywords or []):
+            raise ValueError(f"action={action} 需要 tid 或 keywords 参数")
         config = await cls.get_runtime_config(db)
         if not config.get("enabled", True):
             raise ValueError("后端日志探查功能未开启（ticket.logPull.backendLog.enabled）")
@@ -159,6 +160,8 @@ class TicketBackendLogProbeService:
         }
         if tid:
             message["tid"] = tid.strip()
+        if keywords:
+            message["keywords"] = keywords
         if apps:
             message["apps"] = apps
         if use_all:
@@ -170,7 +173,7 @@ class TicketBackendLogProbeService:
         timeout = _ACTION_TIMEOUT_SECONDS.get(action, 90)
         logger.info(
             f"下发后端日志探查 | agent_code={agent_code}, action={action}, "
-            f"tid={tid or '-'}, apps={apps or 'default'}, timeout={timeout}s"
+            f"tid={tid or '-'}, keywords={keywords or '-'}, apps={apps or 'default'}, timeout={timeout}s"
         )
         response = await send_message_cross_process(agent_code, message, timeout_seconds=timeout)
         return cls._normalize_response(response, agent_code, action)

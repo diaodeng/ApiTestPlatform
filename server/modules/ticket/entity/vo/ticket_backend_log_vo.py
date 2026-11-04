@@ -14,7 +14,11 @@ class TicketBackendLogProbeRequestModel(BaseModel):
 
     agent_code: str = Field(alias="agentCode", description="执行探查的 Agent 编码")
     action: str = Field(description="探查动作：locate / fetch / list-apps")
-    tid: str | None = Field(default=None, description="三段式 trace 标识（locate/fetch 必填）")
+    tid: str | None = Field(default=None, description="三段式 trace 标识（与 keywords 二选一；locate/fetch 需其一）")
+    keywords: list[str] | None = Field(
+        default=None, alias="keywords",
+        description="关键字模式（任意日志内容固定串，最多 5 个 OR 合并，与 tid 二选一且优先）",
+    )
     apps: list[str] | None = Field(default=None, description="限定应用编码列表；缺省用 defaultCandidate 全集")
     use_all: bool = Field(default=False, alias="all", description="探测注册表全部应用")
     max_lines: int | None = Field(default=None, alias="maxLines", description="fetch 每应用最大行数（上限 1000）")
@@ -26,3 +30,5 @@ class TicketBackendLogProbeRequestModel(BaseModel):
         self.agent_code = str(self.agent_code or "").strip()
         self.action = str(self.action or "").strip().lower()
         self.tid = str(self.tid or "").strip() or None
+        # 关键字逐个去空白、剔空
+        self.keywords = [k.strip() for k in (self.keywords or []) if str(k).strip()] or None

@@ -477,6 +477,38 @@ class BackendLogProbeService:
         keys.append(f"{seg1}\x1f{window}")
         return keys
 
+    # ---------- 关键字模式（独立探查页：任意 tid/关键字检索，不依赖工单） ----------
+
+    # 关键字单键长度上限（防超长串撑爆命令行；日志行级匹配无需长键）
+    KEYWORD_MAX_LENGTH = 128
+    # 关键字模式单次最多并查的键数（多关键字=OR 语义，由 -e 多键合并实现）
+    KEYWORD_MAX_COUNT = 5
+
+    @classmethod
+    def build_keyword_keys(cls, keywords: list[str]) -> list[str]:
+        """构造关键字模式的 grep 键（纯固定串，-e 多键 OR 合并，走 plain 键路径）。
+
+        与 tid 模式的区别：无三段校验、无毫秒窗联合键、原样作为 grep -F 固定串。
+        安全性：键经 _grep_cmd 的引号包裹 + _validate_remote_command 白名单校验
+        （引号串先被占位符保护再切分，键内容不参与命令语法）。
+        """
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in keywords or []:
+            key = str(raw or "").strip()
+            if not key:
+                continue
+            if len(key) > cls.KEYWORD_MAX_LENGTH:
+                raise ValueError(f"关键字长度超过 {cls.KEYWORD_MAX_LENGTH} 字符上限: {key[:20]}…")
+            if key not in seen:
+                seen.add(key)
+                cleaned.append(key)
+        if not cleaned:
+            raise ValueError("关键字不能为空")
+        if len(cleaned) > cls.KEYWORD_MAX_COUNT:
+            raise ValueError(f"关键字最多 {cls.KEYWORD_MAX_COUNT} 个: {cleaned}")
+        return cleaned
+
     # ---------- locate / fetch ----------
 
     def _build_file_scope_expr(self, dirs: list[str], scan_large: bool) -> str:
@@ -556,15 +588,22 @@ class BackendLogProbeService:
         return pods, dirs, errors
 
     def locate(self, tid_full: str, app_codes: list[str] | None = None,
-               use_all: bool = False, cache: dict | None = None) -> ProbeResult:
-        """参与图谱探测：全候选应用逐个 grep -rl，不提前退出。"""
+               use_all: bool = False, cache: dict | None = None,
+               grep_keys: list[str] | None = None) -> ProbeResult:
+        """参与图谱探测：全候选应用逐个 grep -rl，不提前退出。
+
+        :param tid_full: 三段式 tid（与 grep_keys 二选一；同时给定时 grep_keys 优先）
+        :param grep_keys: 关键字模式键（build_keyword_keys 产物，纯固定串 OR 合并）
+        """
         t0 = time.time()
         result = ProbeResult(action="locate")
-        if cache is not None and tid_full in cache:
-            cached = cache[tid_full]
+        # 缓存键：关键字模式用键串（同 tid 互不冲突）
+        cache_key = ";".join(sorted(grep_keys)) if grep_keys else tid_full
+        if cache is not None and cache_key in cache:
+            cached = cache[cache_key]
             cached["cacheHit"] = True
             return ProbeResult(**{k: v for k, v in cached.items() if k in ProbeResult.__dataclass_fields__})
-        keys_ere = self.build_grep_keys(tid_full)
+        keys_ere = self.build_keyword_keys(grep_keys) if grep_keys else self.build_grep_keys(tid_full)
         for app in self.resolve_apps(app_codes, use_all):
             try:
                 pods, dirs, errors = self._probe_app_dirs(app)
@@ -588,23 +627,30 @@ class BackendLogProbeService:
         result.ok = any(a.get("hitFiles") for a in result.probedApps)
         result.elapsedMs = int((time.time() - t0) * 1000)
         if cache is not None:
-            cache[tid_full] = result.to_dict()
+            cache[cache_key] = result.to_dict()
         return result
 
     def fetch(self, tid_full: str, app_codes: list[str] | None = None,
               evidence_dir: str | None = None, max_lines: int | None = None,
-              include_large: bool = False) -> ProbeResult:
+              include_large: bool = False, grep_keys: list[str] | None = None) -> ProbeResult:
         """拉取命中日志（行数上限 caps 控制）。
 
         :param include_large: 是否追加扫描大文件当天分片（2G 级文件单遍 8-40s，
             默认关闭——小文件 Tier1 已覆盖业务日志；入口拦截层日志在大分片里，
             需要时由 AI/调用方显式开启并接受分钟级耗时）。
+        :param tid_full: 三段式 tid（与 grep_keys 二选一；同时给定时 grep_keys 优先）
+        :param grep_keys: 关键字模式键（build_keyword_keys 产物）
         """
         t0 = time.time()
         result = ProbeResult(action="fetch")
         per_pod_lines = min(max_lines or self.caps["fetchLinesPerPod"], 1000)
-        keys_ere = self.build_grep_keys(tid_full)
-        tid_safe = re.sub(r"[^A-Za-z0-9._-]", "_", tid_full)[:60]
+        if grep_keys:
+            keys_ere = self.build_keyword_keys(grep_keys)
+            # 落盘文件名：多关键字取首键摘要（安全字符约束同 tid）
+            id_label = re.sub(r"[^A-Za-z0-9._-]", "_", grep_keys[0])[:40] or "kw"
+        else:
+            keys_ere = self.build_grep_keys(tid_full)
+            id_label = re.sub(r"[^A-Za-z0-9._-]", "_", tid_full)[:60]
         for app in self.resolve_apps(app_codes):
             try:
                 pods, dirs, errors = self._probe_app_dirs(app)
@@ -623,7 +669,7 @@ class BackendLogProbeService:
                 if content and evidence_dir:
                     app_dir = os.path.join(evidence_dir, app.appCode)
                     os.makedirs(app_dir, exist_ok=True)
-                    file_path = os.path.join(app_dir, f"tid-{tid_safe}.log")
+                    file_path = os.path.join(app_dir, f"tid-{id_label}.log")
                     with open(file_path, "w", encoding="utf-8") as fh:
                         fh.write(content + "\n")
                     rel = os.path.relpath(file_path, os.path.dirname(evidence_dir))
