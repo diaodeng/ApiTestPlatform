@@ -42,3 +42,9 @@
 - **prod 已配置探查专用凭证**：新增 http_cookie 凭证「后端日志探查-CMDB」（credential_id=10）+ 绑定（binding_id=10，业务类型 ticket_backend_log_probe），完整 Cookie 已加密入库；`ticket.logPull.backendLog.credentialBindingId` 已指向该绑定。
 - **配置页凭证可回显可修改**（提交 cfabe9ab）：GET config 回显 credentialBindingId 与绑定展示名（Cookie 仍不出网）；配置卡凭证占位输入改为绑定下拉（HTTP 投影过滤），保存显式回传并经服务端校验（存在/启用/HTTP 投影）；绑定被删除/停用时页面警示 + 探查报错明确指向修复动作。
 - **Cookie 更新方式**：凭证管理 → 编辑探查凭证 → 替换 secret.cookie 为新的整行 Cookie；探查配置无需改动。
+
+## 追补（同日）：三连修复（de8d0e58 / 298d5472 / 4d079c20）
+
+1. **model_content 传 dict**：probe 与 GET config 端点 `ResponseUtil.success(model_content=)` 要求 BaseModel，传 dict 直接 AttributeError 500——dict 改走 `data=` 分支；
+2. **凭证提醒配置模板变量**：`TEMPLATE_VARIABLES` 是模块级常量，controller 误以类属性引用，进"提醒配置"页签即 500——改模块导入 + AST 回归测试；
+3. **绑定列表 500**：探查专用绑定（business_type=ticket_backend_log_probe）入库后，`CredentialBindingModel` Literal 枚举不含该值，凭证管理列表页 ValidationError 500——保存/响应模型枚举补齐，前端业务场景下拉补显示名。
