@@ -47,6 +47,38 @@
     caps: {},
   });
 
+  // ---------- 执行限额（caps 可视化字段；留空用执行器内置默认） ----------
+  const capsForm = ref({
+    concurrency: undefined,
+    maxProbePodsPerApp: undefined,
+    largeScanMtimeMinutes: undefined,
+    fetchLinesPerPod: undefined,
+    activeDirMinutes: undefined,
+  });
+  const capsFields = [
+    { key: 'concurrency', label: 'Pod 并发数', min: 1, max: 10, def: 3, tip: '同时探测的 Pod 数（即终端连接并发）' },
+    { key: 'maxProbePodsPerApp', label: '每应用探测上限', min: 1, max: 50, def: 12, tip: '单应用最多探测多少个实例（防超大应用失控）' },
+    { key: 'largeScanMtimeMinutes', label: '大文件扫描窗口', min: 5, max: 1440, def: 30, tip: '追加扫描"最近 N 分钟有写入"的大文件（分钟）' },
+    { key: 'fetchLinesPerPod', label: '拉取行数上限', min: 10, max: 1000, def: 200, tip: 'fetch 每应用最大行数（页面单次可临时调低）' },
+    { key: 'activeDirMinutes', label: '活跃目录窗口', min: 10, max: 720, def: 60, tip: '目录内最近 N 分钟有日志写入才参与扫描' },
+  ];
+  const applyCaps = caps => {
+    // 只可视化这 5 个常用字段，caps 其余键原样保留（保存时合并回传，不丢失）
+    capsFields.forEach(f => {
+      const v = Number(caps?.[f.key]);
+      capsForm.value[f.key] = Number.isFinite(v) && v > 0 ? v : undefined;
+    });
+  };
+  const buildCaps = () => {
+    const merged = { ...(form.value.caps || {}) };
+    capsFields.forEach(f => {
+      const v = capsForm.value[f.key];
+      if (Number.isFinite(v) && v > 0) merged[f.key] = v;
+      else delete merged[f.key]; // 清空=用执行器内置默认
+    });
+    return merged;
+  };
+
   const grepModeOptions = [
     { label: '自动（完整 tid 优先，无命中用第一段+毫秒窗兜底）', value: 'auto' },
     { label: '完整 tid 精确匹配', value: 'full' },
@@ -130,6 +162,7 @@
       moduleCandidates: cfg.moduleCandidates || {},
       caps: cfg.caps || {},
     };
+    applyCaps(cfg.caps || {});
     // 已保存绑定不在可选列表（被删除/停用）→ 标记失效，提示重新选择
     bindingInvalid.value = Boolean(form.value.credentialBindingId) &&
       !bindingOptions.value.some(b => b.bindingId === form.value.credentialBindingId);
@@ -162,7 +195,7 @@
     tidTimestampWindowMs: form.value.tidTimestampWindowMs,
     tidPatterns: form.value.tidPatterns,
     moduleCandidates: form.value.moduleCandidates,
-    caps: form.value.caps,
+    caps: buildCaps(),
     apps: apps.value,
   });
 
@@ -295,6 +328,28 @@
           </el-form-item>
         </el-col>
       </el-row>
+
+      <el-collapse class="caps-collapse">
+        <el-collapse-item name="caps">
+          <template #title>
+            <span class="caps-title">执行限额（高级，留空用内置默认）</span>
+          </template>
+          <el-row :gutter="24">
+            <el-col v-for="f in capsFields" :key="f.key" :xs="24" :lg="12">
+              <el-form-item :label="f.label">
+                <el-input-number
+                  v-model="capsForm[f.key]"
+                  :min="f.min"
+                  :max="f.max"
+                  :placeholder="`默认 ${f.def}`"
+                  clearable
+                />
+                <span class="form-tip">{{ f.tip }}；内置默认 {{ f.def }}</span>
+              </el-form-item>
+            </el-col>
+          </el-row>
+        </el-collapse-item>
+      </el-collapse>
     </el-form>
 
     <el-divider content-position="left">
@@ -394,5 +449,13 @@
   }
   .mt16 {
     margin-top: 16px;
+  }
+  .caps-collapse {
+    margin-top: 8px;
+    border-top: none;
+  }
+  .caps-title {
+    font-weight: 600;
+    color: var(--el-text-color-regular);
   }
 </style>
