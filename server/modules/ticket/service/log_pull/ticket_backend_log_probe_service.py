@@ -244,17 +244,29 @@ class TicketBackendLogProbeService:
 
     @classmethod
     def _normalize_response(cls, response: Any, agent_code: str, action: str) -> dict[str, Any]:
-        """归一化网关响应为统一结果 dict（不吞错，保留原始状态码便于排障）。"""
+        """归一化网关响应为统一结果 dict（不吞错，保留原始状态码便于排障）。
+
+        response.response 有三种形态（必须都兼容，2026-11-05 线上实锤漏了第三种）：
+        - dict：跨进程 HTTP 网关链路 json.loads 后的载荷；
+        - AgentResponseBackendLog：同进程链路 handle_response 装配的专属模型
+          （探查业务字段 probedApps/skippedApps/apps 在这里，缺了就成空壳）；
+        - str：历史形态兜底（尝试 JSON 解析）。
+        """
         status_code = getattr(response, "status_code", None)
         if status_code == AgentResponseEnum.SUCCESS.value:
             payload = getattr(response, "response", None)
+            if isinstance(payload, dict):
+                return payload
+            if hasattr(payload, "model_dump"):
+                # AgentResponseBackendLog（by_alias=True 还原 camelCase 键，探查前端按 camelCase 消费）
+                return payload.model_dump(by_alias=True, exclude_none=True)
             if isinstance(payload, str):
                 try:
                     payload = json.loads(payload)
                 except json.JSONDecodeError:
                     payload = {"success": False, "message": f"Agent 响应非 JSON: {payload[:200]}"}
-            if isinstance(payload, dict):
-                return payload
+                if isinstance(payload, dict):
+                    return payload
             return {"success": False, "message": "Agent 响应为空或结构异常"}
         message = getattr(response, "message", None) or getattr(response, "response", None) or ""
         return {
