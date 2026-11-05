@@ -15,7 +15,7 @@
    */
   import { computed, getCurrentInstance, onMounted, ref } from 'vue';
   import AgentSelect from '@/components/common/AgentSelect.vue';
-  import { getTicketBackendLogConfig, probeTicketBackendLog } from '@/api/ticket/logPull';
+  import { getTicketBackendLogConfig, getTicketBackendLogContent, probeTicketBackendLog } from '@/api/ticket/logPull';
 
   const props = defineProps({
     /** 展示密度：page=独立页平铺；compact=工单 tab 收紧（高级项折叠） */
@@ -173,6 +173,8 @@
     maxLines: form.value.maxLines || undefined,
     includeLarge: form.value.includeLarge || undefined,
     files: form.value.files.length ? form.value.files : undefined,
+    // fetch 产物登记为 Agent 受控资源，结果行回传 resourceId 供"查看"取回正文
+    registerContent: action === 'fetch' || undefined,
   });
 
   const validateForm = () => {
@@ -246,6 +248,37 @@
       proxy.$modal.msgSuccess(`已从工单内容提取 tid: ${match[0]}`);
     } else {
       proxy.$modal.msgWarning('工单标题/描述中未找到三段式 tid');
+    }
+  };
+
+  // ---------- 产物正文查看（fetch 结果行的"查看"） ----------
+  const contentViewOpen = ref(false);
+  const contentViewLoading = ref(false);
+  const contentViewData = ref(null); // { fileName, size, content }
+
+  const handleViewContent = async row => {
+    if (!row?.resourceId || !row?.sha256) return;
+    contentViewOpen.value = true;
+    contentViewLoading.value = true;
+    contentViewData.value = null;
+    try {
+      const res = await getTicketBackendLogContent({
+        agentCode: (form.value.agentCode || '').trim(),
+        resourceId: row.resourceId,
+        sha256: row.sha256,
+      });
+      const data = res?.data || res || {};
+      if (data.success === false) {
+        proxy.$modal.msgError(data.message || '产物正文读取失败');
+        contentViewOpen.value = false;
+        return;
+      }
+      contentViewData.value = data;
+    } catch (e) {
+      proxy.$modal.msgError(e?.message || '产物正文读取失败');
+      contentViewOpen.value = false;
+    } finally {
+      contentViewLoading.value = false;
     }
   };
 
@@ -443,12 +476,23 @@
             <el-table-column label="应用" prop="app" width="160" />
             <el-table-column label="命中行数" prop="lines" width="90" align="center" />
             <el-table-column label="字节数" prop="bytes" width="110" align="center" />
-            <el-table-column label="证据文件" prop="contentFile" min-width="280" show-overflow-tooltip />
-            <el-table-column label="结束原因" width="110" align="center">
+            <el-table-column label="证据文件" prop="contentFile" min-width="220" show-overflow-tooltip />
+            <el-table-column label="结束原因" width="100" align="center">
               <template #default="scope">
                 <el-tag v-if="scope.row.endReason" :type="endReasonTagType(scope.row.endReason)" size="small">
                   {{ endReasonLabel(scope.row.endReason) }}
                 </el-tag>
+                <span v-else>-</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="80" align="center">
+              <template #default="scope">
+                <el-button
+                  v-if="scope.row.resourceId"
+                  link
+                  type="primary"
+                  @click="handleViewContent(scope.row)"
+                >查看</el-button>
                 <span v-else>-</span>
               </template>
             </el-table-column>
@@ -505,6 +549,27 @@
         <el-button type="primary" @click="confirmFileSelection">
           确定（已选 {{ selectedFileCount }} 个）
         </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 产物正文查看弹窗 -->
+    <el-dialog
+      v-model="contentViewOpen"
+      :title="`探查日志 - ${contentViewData?.fileName || ''}`"
+      width="900px"
+      append-to-body
+      destroy-on-close
+    >
+      <div v-loading="contentViewLoading" class="content-view-body">
+        <template v-if="contentViewData">
+          <div class="content-view-meta">
+            {{ contentViewData.fileName }} · {{ contentViewData.size }} 字节
+          </div>
+          <pre class="content-view-pre">{{ contentViewData.content }}</pre>
+        </template>
+      </div>
+      <template #footer>
+        <el-button @click="contentViewOpen = false">关闭</el-button>
       </template>
     </el-dialog>
   </div>
@@ -580,6 +645,27 @@
     margin-left: 6px;
     color: var(--el-text-color-secondary);
     font-size: 12px;
+  }
+  .content-view-body {
+    min-height: 200px;
+  }
+  .content-view-meta {
+    margin-bottom: 8px;
+    color: var(--el-text-color-secondary);
+    font-size: 12px;
+  }
+  .content-view-pre {
+    max-height: 60vh;
+    overflow: auto;
+    margin: 0;
+    padding: 12px;
+    background: var(--el-fill-color-light);
+    border-radius: 4px;
+    font-family: monospace;
+    font-size: 12px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    word-break: break-all;
   }
   .w100 {
     width: 100%;

@@ -413,3 +413,35 @@ def test_locate_early_stop_disabled_uses_plain_parallel(monkeypatch):
     monkeypatch.setattr(service, "_own_active_dir", lambda pod, app: [])
     service.locate("abcdef0123456789.128.1793673961853")
     assert called["early"] == 0 and called["plain"] >= 1
+
+
+def test_early_stop_empty_hit_tuple_does_not_trigger():
+    """回归（2026-11-05 线上实锤）：worker 返回 (dirs, [], reason) 空命中元组
+    是真值，不能用真值判断触发提前收——否则首个完成的 Pod（零命中）会停掉
+    尚未执行的命中实例，locate 全量零命中。"""
+    service = _make_service()
+    pods = [_make_pod(i) for i in range(5)]
+    # pods[4]（最后一个）持有命中，但并发 3 下 pods[0] 先完成且零命中
+    def worker_factory(stop_event):
+        def worker(pod):
+            if pod.podIP == pods[4].podIP:
+                return (["/logs/d1"], ["app.log"], "cmd_end")  # 真命中
+            return ([f"/logs/d{pod.podIP[-1]}"], [], "")  # 空命中元组（真值！）
+        return worker
+
+    hit_check = lambda v: bool(v and v[1])  # 与 locate 调用点同款谓词
+    results, early_stop = service._run_pods_parallel_early_stop(pods, worker_factory, hit_check=hit_check)
+    assert early_stop is True
+    # 空命中 Pod 的结果不丢失，命中的 pods[4] 结果保留
+    assert results[4] == (["/logs/d1"], ["app.log"], "cmd_end")
+    assert results[0] is not None
+
+
+def test_early_stop_hit_check_none_falls_back_truthy():
+    """未传 hit_check 时退回真值判断（兼容返回标量值的 worker）。"""
+    service = _make_service()
+    pods = [_make_pod(i) for i in range(3)]
+    results, early_stop = service._run_pods_parallel_early_stop(
+        pods, lambda se: (lambda pod: "hit" if pod.podIP == pods[1].podIP else ""))
+    assert early_stop is True
+    assert results[1] == "hit"

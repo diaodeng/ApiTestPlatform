@@ -8,7 +8,7 @@ from collections import defaultdict
 from typing import Any
 
 import httpx
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 from pydantic.alias_generators import to_camel
 from websockets import WebSocketClientProtocol
 
@@ -213,6 +213,11 @@ async def _send_message_on_agent_loop(
             elif response_data.get("request_type") == TstepTypeEnum.websocket.value:
                 response = AgentResponseWebSocket(response_data)
                 # logger.info(f"ws响应数据：{response}")
+            elif response_data.get("request_type") == BACKEND_LOG_QUERY_REQUEST_TYPE:
+                # 探查专属契约：probedApps/skippedApps/apps 等业务字段不在
+                # AgentResponseWebUI 中，用 WebUI 装配会静默丢成空壳
+                #（2026-11-05 线上实锤"Agent 响应为空或结构异常"根因之一）
+                response = AgentResponseBackendLog(**response_data)
             elif response_data.get("request_type") in (
                 TstepTypeEnum.webui.value,
                 TstepTypeEnum.desktopui.value,
@@ -220,7 +225,6 @@ async def _send_message_on_agent_loop(
                 FILE_RESOURCE_REQUEST_TYPE,
                 CLIENT_LOG_REQUEST_TYPE,
                 UNIDATA_GRID_REQUEST_TYPE,
-                BACKEND_LOG_QUERY_REQUEST_TYPE,
             ):
                 response = AgentResponseWebUI(**response_data)
             else:
@@ -237,6 +241,9 @@ async def _send_message_on_agent_loop(
             response_message = "操作成功"
             if isinstance(response, AgentResponseWebUI) and not response.success:
                 response_message = response.error_message or response.message or "Agent 执行失败"
+            elif isinstance(response, AgentResponseBackendLog) and not response.success:
+                # 探查契约没有 error_message 字段（失败原因在 skippedApps/message 里）
+                response_message = response.message or response.error or "Agent 执行失败"
             response = handle_response((AgentResponseEnum.SUCCESS.value, response, response_message))
             return response
         except asyncio.CancelledError:
@@ -495,11 +502,77 @@ class AgentResponseWebUI(BaseModel):
     cache_hit: bool = False
 
 
+class AgentResponseBackendLog(BaseModel):
+    """后端日志探查（requestType=11）响应契约。
+
+    ⚠️ 不能复用 AgentResponseWebUI：探查的业务字段（probedApps/skippedApps/apps/
+    totalLines 等）不在其中，pydantic 默认忽略额外键会**静默丢弃**，探查服务端
+    拿到空壳后报"Agent 响应为空或结构异常"（2026-11-05 线上实锤：Cookie 过期时
+    Agent 返回的结构化 skippedApps 原因被吞）。本模型按 Agent 端 ProbeResult/
+    list_files 的实际返回形态定义（to_camel 别名），HandleResponse.response 联合
+    类型中必须排在 AgentResponseWebUI 之前——否则探查载荷会先被 AgentResponseWebUI
+    （全字段可选）吃掉、业务键被丢。
+    """
+
+    model_config = ConfigDict(
+        alias_generator=to_camel,
+        from_attributes=True,
+        populate_by_name=True,
+    )
+
+    request_type: int | None = None
+    request_id: str | None = None
+    # 顶层成败：handle_request 异常兜底只有 success/message；正常执行 success=ok 语义
+    success: bool = True
+    ok: bool | None = None
+    action: str | None = None
+    message: str | None = None
+    error: str | None = None
+    error_code: str | None = None
+    # locate 参与图谱（probedApps: app/name/pods/hitFiles/hitPolicy/earlyStop/dirs/endReason）
+    probed_apps: list[dict[str, Any]] | None = None
+    # locate/fetch/list-files 通用的跳过原因（app/reason——凭证过期等会写在这里，
+    # 必须透传到页面，不能因模型转换丢失）
+    skipped_apps: list[dict[str, Any]] | None = None
+    # fetch 结果
+    pods: list[dict[str, Any]] | None = None
+    total_lines: int | None = None
+    total_bytes: int | None = None
+    truncated: bool | None = None
+    cache_hit: bool | None = None
+    elapsed_ms: int | None = None
+    # list-apps 应用清单 / list-files 文件清单（files: [{name,sizeBytes,large}]）
+    apps: list[dict[str, Any]] | None = None
+
+
 class HandleResponse(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, from_attributes=True, arbitrary_types_allowed=True)
     status_code: int = 200
-    response: AgentResponse | AgentResponseWebSocket | AgentResponseWebUI | dict | None = None
+    response: AgentResponse | AgentResponseWebSocket | AgentResponseBackendLog | AgentResponseWebUI | dict | None = None
     message: str = None
+
+    @field_validator("response", mode="before")
+    @classmethod
+    def _dispatch_response_model(cls, v: Any) -> Any:
+        """按 request_type 精确分派响应模型（联合类型顺序分派不可靠）。
+
+        联合类型按声明顺序尝试：AgentResponseBackendLog 与 AgentResponseWebUI 均
+        全字段可选，探查载荷会被 WebUI 吃掉丢业务字段、客户端日志载荷（requestType=9）
+        又会被探查模型抢先——两者都曾线上实锤。改为显式按 request_type 分派：
+        - 11 → AgentResponseBackendLog（探查专属契约）；
+        - 其余 dict → AgentResponseWebUI 路径（webui/desktopui/ai/7/9/10 等共享）；
+        - 非 dict（AgentResponse/WebSocket 模型、None）原样放行。
+        ⚠️ validator 必须直接返回目标模型实例：仅放行 dict 的话，pydantic 仍会按
+        联合类型声明顺序重试，BackendLog（声明在前）会抢走所有 dict 载荷。
+        ⚠️ 键名双兼容：同进程直发载荷是 snake_case（request_type），跨进程 HTTP/
+        Redis 序列化信封是 camelCase（requestType，jsonable_encoder by_alias）。
+        """
+        if isinstance(v, dict):
+            request_type = v.get("request_type", v.get("requestType"))
+            if request_type == 11:
+                return AgentResponseBackendLog(**v)
+            return AgentResponseWebUI(**v)
+        return v
 
     @classmethod
     def validate_transport_payload(cls, payload: str | bytes | bytearray | dict[str, Any]) -> "HandleResponse":

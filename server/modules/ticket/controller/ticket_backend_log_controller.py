@@ -7,6 +7,7 @@ AttributeError 500（业务代码一行不执行、无业务日志）。
 """
 
 from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.get_db import async_get_db
@@ -22,6 +23,23 @@ from utils.response_util import ResponseUtil
 ticketBackendLogController = APIRouter(prefix="/ticket", dependencies=[Depends(LoginService.get_current_user)])
 
 
+class TicketBackendLogContentModel(BaseModel):
+    """探查产物正文查看请求（POST /ticket/backend-log/content）。
+
+    resourceId/sha256 均来自 fetch 结果（Agent 登记受控资源时生成），
+    服务端不做落库，仅按形态校验后转发 Agent file_read。
+    """
+
+    agent_code: str = Field(alias="agentCode", description="fetch 执行时使用的 Agent 编码")
+    resource_id: str = Field(alias="resourceId", description="探查产物资源 ID（evidlog_ 前缀）")
+    sha256: str = Field(description="登记时的内容摘要（Agent 端二次校验防错位）")
+
+    def normalize(self) -> None:
+        self.agent_code = str(self.agent_code or "").strip()
+        self.resource_id = str(self.resource_id or "").strip()
+        self.sha256 = str(self.sha256 or "").strip().lower()
+
+
 @ticketBackendLogController.post(
     "/backend-log/probe",
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:logpull:query"))],
@@ -34,7 +52,7 @@ async def probe_backend_log(request: Request, model: TicketBackendLogProbeReques
     后端应用日志探查（下发 Agent 执行，同步等待结果）。
 
     :param request: HTTP 请求上下文（log_decorator 审计用）
-    :param model: 探查请求（agentCode/action/tid/apps/maxLines/includeLarge/files）
+    :param model: 探查请求（agentCode/action/tid/apps/maxLines/includeLarge/files/registerContent）
     :param query_db: 异步会话
     :param current_user: 当前登录用户
     :return: Agent 端统一结果（locate 参与图谱 / fetch 拉取结果 / list-apps 应用清单 / list-files 文件清单）
@@ -52,6 +70,7 @@ async def probe_backend_log(request: Request, model: TicketBackendLogProbeReques
             include_large=model.include_large,
             keywords=model.keywords,
             files=model.files,
+            register_content=model.register_content,
         )
         return ResponseUtil.success(data=result)
     except ValueError as exc:
@@ -61,6 +80,38 @@ async def probe_backend_log(request: Request, model: TicketBackendLogProbeReques
     except Exception as exc:
         logger.exception(f"后端日志探查执行异常: {exc}")
         return ResponseUtil.error(msg=f"后端日志探查执行异常：{exc}")
+
+
+@ticketBackendLogController.post(
+    "/backend-log/content",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:logpull:query"))],
+)
+@log_decorator(title="工单管理", business_type=0)
+async def get_backend_log_content(request: Request, model: TicketBackendLogContentModel,
+                                  query_db: AsyncSession = Depends(async_get_db),
+                                  current_user: CurrentUserModel = Depends(LoginService.get_current_user)):
+    """
+    探查产物正文查看：凭 fetch 结果回传的 resourceId+sha256 走 Agent 受控 file_read 取回。
+
+    ⚠️ query_db 必须显式注入（本方法不使用数据库，但 @log_decorator 经
+    kwargs.get("query_db") 取会话传给 get_current_user 记审计——缺依赖拿到
+    None 会 AttributeError 500，业务一行不执行）。
+    :param request: HTTP 请求上下文（log_decorator 审计用）
+    :param model: 正文查看请求（agentCode/resourceId/sha256）
+    :param query_db: 异步会话（log_decorator 审计链路用，业务不消费）
+    """
+    model.normalize()
+    try:
+        result = await TicketBackendLogProbeService.get_fetch_content(
+            model.agent_code, model.resource_id, model.sha256
+        )
+        # dict 结果必须走 data=（model_content 要求 BaseModel，传 dict 会 AttributeError）
+        return ResponseUtil.success(data=result)
+    except ValueError as exc:
+        return ResponseUtil.failure(msg=str(exc))
+    except Exception as exc:
+        logger.exception(f"探查产物正文查看异常: {exc}")
+        return ResponseUtil.error(msg=f"探查产物正文查看异常：{exc}")
 
 
 @ticketBackendLogController.get(

@@ -2,7 +2,8 @@
   <div class="app-container list-page ticket-page">
     <template v-if="!standaloneDetailMode">
       <el-form :model="queryParams" ref="queryRef" :inline="true" v-show="showSearch">
-        <el-form-item label="关键字" prop="keyword">
+        <!-- 常驻区条件：与更多筛选区同一套外显逻辑——pinnedFilters 勾选则显示，未勾选隐藏（值仍保留生效） -->
+        <el-form-item v-show="isMoreFilterVisible('keyword')" label="关键字" prop="keyword">
           <el-input
             v-model="queryParams.keyword"
             placeholder="工单编号/标题/描述/根因/方案"
@@ -11,7 +12,7 @@
             @keyup.enter="handleQuery"
           />
         </el-form-item>
-        <el-form-item label="自然语言">
+        <el-form-item v-show="isMoreFilterVisible('naturalKeyword')" label="自然语言">
           <el-input
             v-model="naturalKeyword"
             placeholder="如：支付超时且根因是下游接口"
@@ -20,7 +21,7 @@
             @keyup.enter="handleNaturalSearch"
           />
         </el-form-item>
-        <el-form-item label="状态" prop="statuses">
+        <el-form-item v-show="isMoreFilterVisible('statuses')" label="状态" prop="statuses">
           <el-select
             v-model="queryParams.statuses"
             placeholder="工单状态"
@@ -38,7 +39,7 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="外部工单号" prop="ticketNo">
+        <el-form-item v-show="isMoreFilterVisible('ticketNo')" label="外部工单号" prop="ticketNo">
           <el-input
             v-model="queryParams.ticketNo"
             placeholder="请输入外部工单号"
@@ -47,7 +48,7 @@
             @keyup.enter="handleQuery"
           />
         </el-form-item>
-        <el-form-item label="日志/AI进度" prop="processStatuses">
+        <el-form-item v-show="isMoreFilterVisible('processStatuses')" label="日志/AI进度" prop="processStatuses">
           <el-select
             v-model="queryParams.processStatuses"
             placeholder="日志/AI进度"
@@ -65,7 +66,7 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="处理结论" prop="processingConclusionStatus">
+        <el-form-item v-show="isMoreFilterVisible('processingConclusionStatus')" label="处理结论" prop="processingConclusionStatus">
           <el-select
             v-model="queryParams.processingConclusionStatus"
             placeholder="处理结论"
@@ -76,7 +77,7 @@
             <el-option label="未处理" value="unprocessed" />
           </el-select>
         </el-form-item>
-        <el-form-item label="提交时间">
+        <el-form-item v-show="isMoreFilterVisible('submitTime')" label="提交时间">
           <el-date-picker
             v-model="submitTimeRange"
             type="datetimerange"
@@ -913,22 +914,22 @@
 
       <TicketColumnConfigDialog v-model="columnConfigOpen" />
 
-      <!-- 更多筛选外显设置弹窗：勾选默认外显在折叠区外的条件 + 首次进入自动展开开关 -->
+      <!-- 筛选显示设置弹窗：统一勾选清单——勾选常驻显示、不勾选收纳进更多筛选折叠区 -->
       <el-dialog v-model="filterSettingsOpen" title="筛选显示设置" width="560px" append-to-body>
-        <el-alert
-          title="勾选的条件会常驻显示在筛选栏（即使「更多筛选」收起）；未勾选的条件收起时通过「展开更多筛选」按钮上的数字提示是否有生效条件。"
-          type="info"
-          :closable="false"
-          show-icon
-          class="mb12"
-        />
+        <el-alert type="info" :closable="false" show-icon class="mb12 filter-settings-tip">
+          <template #title>
+            勾选的条件常驻显示在筛选栏，不勾选的收纳进「更多筛选」折叠区（展开时仍可见）。
+            <br />
+            至少保留一个筛选项，不能全部取消。
+          </template>
+        </el-alert>
         <el-checkbox-group v-model="filterSettingsForm.pinnedFilters" class="ticket-column-config">
           <el-checkbox v-for="item in moreFilterMeta" :key="item.key" :value="item.key">
             {{ item.label }}
           </el-checkbox>
         </el-checkbox-group>
         <el-divider />
-        <el-checkbox v-model="filterSettingsForm.autoExpandMoreFilters">
+        <el-checkbox v-model="filterSettingsForm.autoExpandMoreFilters" class="filter-settings-expand-option">
           首次进入页面时，默认筛选配置中有更多筛选条件则自动展开（当前默认收起，仅以数字提示）
         </el-checkbox>
         <template #footer>
@@ -1917,11 +1918,23 @@
   // 弹窗内的临时勾选副本（确认时才写回，取消不生效）
   const filterSettingsForm = ref({ pinnedFilters: [], autoExpandMoreFilters: false });
 
+  /** 未配置外显设置时的默认常驻条件（关键字、状态、外部工单号） */
+  const DEFAULT_PINNED_FILTERS = ['keyword', 'statuses', 'ticketNo'];
+
   /**
-   * 更多筛选条件元数据：key 与模板中 isMoreFilterVisible/pinnedFilters 使用的键一致。
-   * processedTime 无独立查询参数（值在 processedTimeRange），取值走专用函数。
+   * 筛选条件元数据（设置弹窗/徽标/可见性的单一来源）：
+   * 所有条件统一一套外显逻辑——pinnedFilters 勾选则常驻显示，未勾选收纳进
+   * "更多筛选"折叠区（展开时全部可见；收起时仅 pinned 条件可见）。
+   * processedTime/submitTime 无独立查询参数（值在 *TimeRange ref），取值走专用函数。
    */
   const MORE_FILTER_META = [
+    { key: 'keyword', label: '关键字', value: () => queryParams.value.keyword },
+    { key: 'naturalKeyword', label: '自然语言', value: () => naturalKeyword.value },
+    { key: 'statuses', label: '状态', value: () => queryParams.value.statuses },
+    { key: 'ticketNo', label: '外部工单号', value: () => queryParams.value.ticketNo },
+    { key: 'processStatuses', label: '日志/AI进度', value: () => queryParams.value.processStatuses },
+    { key: 'processingConclusionStatus', label: '处理结论', value: () => queryParams.value.processingConclusionStatus },
+    { key: 'submitTime', label: '提交时间', value: () => submitTimeRange.value },
     { key: 'processedTime', label: '处理时间', prop: 'processedTimeRange', value: () => processedTimeRange.value },
     { key: 'projectIds', label: '项目', prop: 'projectIds', value: () => queryParams.value.projectIds },
     { key: 'moduleIds', label: '模块', prop: 'moduleIds', value: () => queryParams.value.moduleIds },
@@ -1941,34 +1954,29 @@
   const moreFilterMeta = MORE_FILTER_META;
 
   /**
-   * 判断更多筛选区某个条件当前是否可见：
-   * 更多区展开时全部可见；收起时仅"默认外显"（pinnedFilters 勾选的）条件可见。
-   * @param {string} key 条件键（MORE_FILTER_META.key）
-   * @returns {boolean} 是否可见
+   * 打开外显设置弹窗：未配置过外显时按默认三项（关键字/状态/外部工单号）初始化；
+   * 旧配置为空数组视为"用户未设置"（同样走默认三项），避免历史空配置导致全部隐藏。
    */
-  function isMoreFilterVisible(key) {
-    return showMoreSearchFilters.value || pinnedFilters.value.includes(key);
-  }
-
-  // 收起状态下生效的更多筛选条件数（展开按钮徽标；展开时徽标隐藏）
-  const moreFilterActiveCount = computed(() =>
-    MORE_FILTER_META.filter((item) => {
-      const value = item.value();
-      return Array.isArray(value) ? value.length > 0 : !!value;
-    }).length
-  );
-
-  /** 打开外显设置弹窗：以当前生效配置初始化临时副本 */
   function openFilterSettings() {
     filterSettingsForm.value = {
-      pinnedFilters: [...pinnedFilters.value],
+      pinnedFilters: pinnedFilters.value.length
+        ? [...pinnedFilters.value]
+        : [...DEFAULT_PINNED_FILTERS],
       autoExpandMoreFilters: autoExpandMoreFilters.value === true,
     };
     filterSettingsOpen.value = true;
   }
 
-  /** 确认外显设置：写回状态并随默认筛选配置一起持久化 */
+  /**
+   * 确认外显设置：至少保留一个筛选项可见（常显勾选 + 折叠区外显勾选合计），
+   * 校验通过后写回状态并随默认筛选配置一起持久化。
+   */
   function saveFilterSettings() {
+    const visibleCount = filterSettingsForm.value.pinnedFilters.length;
+    if (visibleCount === 0) {
+      proxy.$modal.msgWarning('至少保留一个筛选项，不能全部取消');
+      return;
+    }
     pinnedFilters.value = [...filterSettingsForm.value.pinnedFilters];
     autoExpandMoreFilters.value = filterSettingsForm.value.autoExpandMoreFilters === true;
     filterSettingsOpen.value = false;
@@ -1976,6 +1984,47 @@
       proxy.$modal.msgError('筛选外显设置保存失败');
     });
   }
+
+  /**
+   * 判断某个筛选条件当前是否可见：
+   * 更多筛选区展开时全部可见；收起时仅"常驻外显"（pinnedFilters 勾选的）条件可见。
+   * pinnedFilters 为空（用户未设置过外显）时回退默认三项（关键字/状态/外部工单号）。
+   * @param {string} key 条件键（MORE_FILTER_META.key）
+   * @returns {boolean} 是否可见
+   */
+  function isMoreFilterVisible(key) {
+    const pinned = pinnedFilters.value.length ? pinnedFilters.value : DEFAULT_PINNED_FILTERS;
+    return showMoreSearchFilters.value || pinned.includes(key);
+  }
+
+  /**
+   * 判断单个条件值是否"有值"（参与徽标计数）：
+   * 数组需含非空元素（时间范围清空后残留 ['',''] 不算有值），字符串需非空白；
+   * 其余按真值判断。
+   * @param {*} value 条件当前值
+   * @returns {boolean} 是否有值
+   */
+  function isFilterValueActive(value) {
+    if (Array.isArray(value)) {
+      return value.some((item) => item !== undefined && item !== null && String(item).trim() !== '');
+    }
+    if (typeof value === 'string') {
+      return value.trim() !== '';
+    }
+    return !!value;
+  }
+
+  // 收起状态下"被折叠隐藏且生效"的条件数（展开按钮徽标；展开时徽标隐藏）。
+  // 只统计当前不可见的条件：已外显（pinned）的条件不计入，
+  // 无隐藏生效条件时不显示数字。
+  const moreFilterActiveCount = computed(() =>
+    MORE_FILTER_META.filter((item) => {
+      if (isMoreFilterVisible(item.key)) {
+        return false;
+      }
+      return isFilterValueActive(item.value());
+    }).length
+  );
 
   /**
    * 就地打开问题实例详情抽屉。
@@ -3269,7 +3318,10 @@
   loadVendorOptions();
   loadPushOptions();
   loadTicketColumnConfig();
-  loadQueryModuleOptions();
+  // 注意：这里不能无参预热 loadQueryModuleOptions()——未选项目无值时会清空候选，
+  // 若其晚于配置回填收尾完成，回填收尾会把已回填的模块/模块Code当"失效值"剔除，
+  // 导致刷新页面后模块条件无法回显（配置里仍在，页面状态被清）。
+  // 首次候选加载统一由 loadTicketFilterConfig 之后的回填收尾执行。
   loadWorkflowConfig().finally(() => {
     if (standaloneDetailMode.value && standaloneRouteTicketId.value) {
       currentTicketId.value = standaloneRouteTicketId.value;
@@ -3280,19 +3332,27 @@
     loadTicketFilterConfig().finally(() => {
       // 回填收尾：等模块候选按回填的 projectIds 重载完成后，剔除不在候选内的
       // 模块/模块Code（配置里可能存了项目范围外的失效值）；联动 watch 被
-      // suppressProjectLinkage 抑制，此处的收敛是配置回填路径的唯一有效性校验
+      // suppressProjectLinkage 抑制，此处的收敛是配置回填路径的唯一有效性校验。
+      // 注意候选必须先提取原始值（moduleId/value）：候选是对象数组，
+      // 直接 String(对象) 得到 "[object Object]"，任何已选值都匹配不上，
+      // 会把回填的有效值全部误剔除（模块/模块Code 刷新不回显的根因）。
+      // 候选重载失败时跳过收敛直接拉列表（不因选项接口偶发异常导致列表空白）
       loadQueryModuleOptions(queryParams.value.projectIds, {
         moduleIds: queryParams.value.moduleIds,
         moduleCodes: queryParams.value.moduleCodes,
-      }).then(() => {
-        queryParams.value.moduleIds = filterInvalidQueryValues(
-          queryParams.value.moduleIds,
-          queryModuleOptions.value
-        );
-        queryParams.value.moduleCodes = filterInvalidQueryValues(
-          queryParams.value.moduleCodes,
-          queryModuleCodeOptions.value
-        );
+      }).then(
+        () => {
+          queryParams.value.moduleIds = filterInvalidQueryValues(
+            queryParams.value.moduleIds,
+            queryModuleOptions.value.map((item) => item.moduleId)
+          );
+          queryParams.value.moduleCodes = filterInvalidQueryValues(
+            queryParams.value.moduleCodes,
+            queryModuleCodeOptions.value.map((item) => item.value)
+          );
+        },
+        () => { /* 模块选项加载失败：跳过失效值收敛，按回填原值查询 */ }
+      ).finally(() => {
         getList();
       });
     });
@@ -3625,5 +3685,28 @@
 
   .log-pull-record-table :deep(.el-scrollbar__bar.is-horizontal .el-scrollbar__thumb) {
     min-width: 48px;
+  }
+
+  /* 筛选显示设置弹窗：提示语换行显示、复选项文本换行（el-checkbox 默认 nowrap 会溢出弹窗） */
+  .filter-settings-tip :deep(.el-alert__title) {
+    white-space: normal;
+    line-height: 1.6;
+  }
+
+  .filter-settings-expand-option {
+    height: auto;
+    align-items: flex-start;
+  }
+
+  .filter-settings-expand-option :deep(.el-checkbox__label) {
+    white-space: normal;
+    line-height: 1.6;
+  }
+
+  .filter-settings-group-title {
+    margin: 4px 0 8px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--el-text-color-secondary);
   }
 </style>

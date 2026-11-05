@@ -687,23 +687,32 @@ class BackendLogProbeService:
                     results[idx] = None
         return results
 
-    def _run_pods_parallel_early_stop(self, pods: list[PodInfo], worker_factory):
+    def _run_pods_parallel_early_stop(self, pods: list[PodInfo], worker_factory,
+                                      hit_check=None):
         """Pod 级并发执行 + 应用内提前收（locateHitPolicy=first 的 tid 场景专用）。
 
-        语义：任一 Pod 返回命中（worker 返回值真值为真，如非空 hit_files）即视为
-        "该应用已确认参与"——tid 只落在一个实例，其余实例的结果（大概率全量空扫）
-        无价值，立即终止：
+        语义：任一 Pod 返回**命中**结果即视为"该应用已确认参与"——tid 只落在一个
+        实例，其余实例的结果（大概率全量空扫）无价值，立即终止：
         - 未开跑任务：future.cancel()（线程池排队任务直接撤销）；
         - 在跑任务：worker_factory 创建 worker 时绑定的 stop_event 被置位，
           exec_in_pod 读循环轮询到后关 socket 返回（≤1s 延迟）。
 
+        ⚠️ 命中判定必须用 hit_check 显式谓词，不能用返回值真值判断——worker 返回
+        元组 (dirs, files, reason)，空命中元组也是真值，会导致首个完成的 Pod
+        （哪怕零命中）误触发提前收（2026-11-05 线上实锤：tid 所在实例还没轮到
+        执行就被停，locate 全量零命中）。
+
         :param worker_factory: callable(stop_event) -> worker(pod) -> T；
             每个应用调用一次，worker 闭包内须响应 stop_event（exec_in_pod 透传）。
+        :param hit_check: callable(value) -> bool 命中判定谓词；None 时退回真值判断
+            （仅适合 worker 返回非容器/非元形态值的场景）。
         :return: (results, early_stop)——results 同 _run_pods_parallel 保序（未完成
             任务槽位 None）；early_stop=True 表示发生了提前收。
         """
         if not pods:
             return [], False
+        if hit_check is None:
+            hit_check = bool
         max_workers = max(1, min(int(self.caps.get("concurrency", 3)), len(pods)))
         results: list[Any] = [None] * len(pods)
         early_stop = False
@@ -723,7 +732,7 @@ class BackendLogProbeService:
                     continue
                 results[idx] = value
                 # 首个命中：确认应用参与，终止其余任务（含排队与在跑）
-                if value and not early_stop:
+                if not early_stop and hit_check(value):
                     early_stop = True
                     stop_event.set()
                     cancelled = sum(1 for f in future_map if f is not future and f.cancel())
@@ -819,7 +828,10 @@ class BackendLogProbeService:
                 reason = ""
                 early_stop = False
                 if app_early_stop:
-                    pod_results, early_stop = self._run_pods_parallel_early_stop(probe_pods, _make_worker)
+                    # 显式命中谓词：files 非空才算命中——(dirs, [], "stopped") 等
+                    # 空命中元组不能触发提前收（否则会停掉尚未执行的命中实例）
+                    pod_results, early_stop = self._run_pods_parallel_early_stop(
+                        probe_pods, _make_worker, hit_check=lambda v: bool(v and v[1]))
                 else:
                     pod_results = self._run_pods_parallel(probe_pods, _make_worker(threading.Event()))
                 for pod_item in pod_results:
@@ -859,7 +871,8 @@ class BackendLogProbeService:
     def fetch(self, tid_full: str, app_codes: list[str] | None = None,
               evidence_dir: str | None = None, max_lines: int | None = None,
               include_large: bool = False, grep_keys: list[str] | None = None,
-              file_names: list[str] | None = None) -> ProbeResult:
+              file_names: list[str] | None = None,
+              register_content: bool = False) -> ProbeResult:
         """拉取命中日志（行数上限 caps 控制）。
 
         :param include_large: 是否追加扫描大文件当天分片（2G 级文件单遍 8-40s，
@@ -869,6 +882,9 @@ class BackendLogProbeService:
         :param grep_keys: 关键字模式键（build_keyword_keys 产物）
         :param file_names: 用户圈定的文件名列表（裸文件名；显式选择含大文件时
             应配合 include_large=True 放宽超时链）
+        :param register_content: 是否把产物登记为 Agent 受控资源（页面查看链路：
+            pods 行回传 resourceId/sha256/expires，服务端凭此走 file_read 取回正文；
+            AI 取证链路走 evidence_dir 落盘，不需要本开关）
         """
         t0 = time.time()
         result = ProbeResult(action="fetch")
@@ -942,6 +958,23 @@ class BackendLogProbeService:
                 elif content:
                     result.pods.append({"app": app.appCode, "lines": content.count("\n") + 1,
                                         "bytes": len(content.encode("utf-8")), "endReason": reason})
+                # 页面查看链路：产物登记为 Agent 受控资源（manifest + resources/{id}），
+                # 服务端/前端凭 resourceId+sha256 走 file_read 取回正文。登记失败只
+                # 记日志不阻断 fetch 结果（页面仍显示行数，只是无"查看"入口）。
+                if content and register_content:
+                    try:
+                        from services.evidence_file_service import AgentEvidenceFileService
+
+                        meta = AgentEvidenceFileService().save_text_file(
+                            content.encode("utf-8"),
+                            original_file_name=f"{app.appCode}-{id_label}.log",
+                        )
+                        if result.pods:
+                            result.pods[-1]["resourceId"] = meta["resourceId"]
+                            result.pods[-1]["sha256"] = meta["sha256"]
+                            result.pods[-1]["expires"] = meta["expires"]
+                    except Exception as exc:  # pragma: no cover - 登记失败旁路
+                        logger.warning(f"探查产物资源登记失败（忽略，页面无查看入口）: app={app.appCode}, error={exc}")
             except (BackendLogProbeConfigError, BackendLogProbeNetworkError, ValueError) as exc:
                 result.skippedApps.append({"app": app.appCode, "reason": str(exc)})
         result.ok = result.totalLines > 0

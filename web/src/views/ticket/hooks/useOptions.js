@@ -241,11 +241,14 @@ export function useOptions() {
   /**
    * 列表筛选模块候选加载（带全量缓存与精细联动支持）。
    *
-   * 候选收敛规则：
-   * - 已选项目 → 只显示所选项目的模块（下拉按项目名排序，同项目模块相邻）；
+   * 模块候选收敛规则：
+   * - 已选项目 → 只显示所选项目的模块（按项目排序，同项目模块相邻）；
    * - 未选项目但模块条件有值（默认筛选配置回填场景）→ 回退全量候选，
    *   避免把用户保存的默认筛选变成"看不到选项的孤儿值"；
    * - 未选项目且模块条件为空（纯手动操作）→ 空候选，引导先选项目。
+   *
+   * 模块Code 候选始终基于全量模块构建，不随项目选择收敛（模块Code 是跨项目
+   * 字符串条件，与项目独立）。
    *
    * 同时维护 moduleId → projectId 映射（moduleProjectMap），供项目联动
    * "减少项目时只剔除对应项目的模块"使用；映射始终基于全量模块构建。
@@ -253,36 +256,37 @@ export function useOptions() {
    * @param {object} currentValues 当前已选模块条件 { moduleIds, moduleCodes }，用于空态判定
    * @returns {Promise<void>}
    */
-  let allQueryModulesCache = null;
+  // 全量模块请求 Promise 缓存：缓存 Promise 而非结果，避免并发调用在响应到达前
+  // 各自发起重复请求（初始化时联动 watch 与配置回填收尾会先后各调一次）
+  let allQueryModulesPromise = null;
+  function ensureAllQueryModules() {
+    if (!allQueryModulesPromise) {
+      allQueryModulesPromise = listTicketModuleOptions({}).then((response) => response.data || []);
+    }
+    return allQueryModulesPromise;
+  }
   function loadQueryModuleOptions(projectIds, currentValues = {}) {
     const selectedProjectIds = normalizeQueryList(projectIds).map((item) => String(item));
-    // 全量模块只拉一次，之后联动收敛/映射构建全部走缓存
-    const ensureAllModules = allQueryModulesCache
-      ? Promise.resolve(allQueryModulesCache)
-      : listTicketModuleOptions({}).then((response) => {
-          allQueryModulesCache = response.data || [];
-          return allQueryModulesCache;
-        });
-    return ensureAllModules.then((allModules) => {
+    return ensureAllQueryModules().then((allModules) => {
       // moduleId → projectId 映射：始终基于全量构建，减少项目时据此剔除模块
       moduleProjectMap.value = new Map(
         allModules
           .filter((item) => item.moduleId !== undefined && item.moduleId !== null)
           .map((item) => [String(item.moduleId), String(item.projectId || '')])
       );
-      const hasSelectedValues =
-        normalizeQueryList(currentValues.moduleIds).length > 0 ||
-        normalizeQueryList(currentValues.moduleCodes).length > 0;
-      // 候选收敛：选了项目按项目过滤；未选项目时仅在"条件已有值"时回退全量，否则为空
+      // 模块条件是否有值：仅影响"模块"候选的空态规则，模块Code 不受影响
+      const hasSelectedModuleValues = normalizeQueryList(currentValues.moduleIds).length > 0;
+      // 模块候选收敛：选了项目按项目过滤；未选项目时仅在"条件已有值"时回退全量，否则为空
       queryModuleOptions.value = selectedProjectIds.length
         ? allModules
             .filter((item) => selectedProjectIds.includes(String(item.projectId)))
             .slice()
             .sort((a, b) => String(a.projectId).localeCompare(String(b.projectId), 'zh-Hans-CN'))
-        : hasSelectedValues
+        : hasSelectedModuleValues
           ? allModules
           : [];
-      queryModuleCodeOptions.value = buildModuleCodeOptions(queryModuleOptions.value);
+      // 模块Code 候选始终全量，与项目选择独立
+      queryModuleCodeOptions.value = buildModuleCodeOptions(allModules);
     });
   }
 

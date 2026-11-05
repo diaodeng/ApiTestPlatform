@@ -54,6 +54,11 @@ class MitmProxyConfigModel(BaseModel):
     breakpoint_pattern: str = ""
     flow_record_limit: int = 500
 
+    # 本地文件 Mock：命中规则直接读本地文件构造响应，短路远程 mock 探测；
+    # 保存即热生效（不在重启敏感字段内），文件内容按 mtime+size 缓存避免重复读盘
+    local_mock_enabled: bool = False
+    local_mock_rules: list[LocalMockRuleModel] = []
+
     # 流量记录过滤：命中规则的流量完全放行，不写入 UI 列表、不参与 mock 探测与延迟
     # 规则以逗号或换行分隔，以 . 开头按路径后缀匹配，否则按路径子串匹配
     flow_filter_enabled: bool = True
@@ -65,6 +70,27 @@ class MitmProxyConfigModel(BaseModel):
     model_config = {
         "extra": "allow"  # 允许未知字段
     }
+
+
+class LocalMockRuleModel(BaseModel):
+    """
+    本地文件 Mock 规则：命中后直接返回本地文件内容，不探测远程 mock 服务。
+    用于大数据量响应模板（如十几 MB 的商品/套餐 JSON），避免超大模板入库。
+    """
+
+    id: str = ""  # 规则ID，前端生成（时间戳+随机串），空值时保存链路会补
+    name: str = ""  # 规则名，仅用于 UI 展示与辨识
+    enabled: bool = True  # 规则启停；停用后跳过该规则继续走原链路
+    match_type: str = "contains"  # 路径匹配方式：exact/prefix/contains/regex
+    method: str = "ANY"  # 请求方法匹配：ANY 或具体方法（大写比较）
+    path: str = ""  # 匹配路径；query 不参与匹配，与流量过滤口径一致
+    status_code: int = 200  # 返回的响应状态码
+    content_type: str = "application/json"  # 响应 Content-Type（响应格式）
+    extra_headers: str = ""  # 附加响应头，每行一条 k=v 或 k: v
+    delay_ms: int = 0  # 响应延迟毫秒数，模拟慢接口用
+    file_path: str = ""  # 本地文件绝对路径，响应体直接读该文件内容
+
+    model_config = {"extra": "allow"}
 
 
 class PaymentMockConfigModel(BaseModel):

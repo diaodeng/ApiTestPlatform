@@ -936,12 +936,27 @@
     });
   }
 
+  // 全量模块缓存：模块Code 候选始终基于全量构建（与项目选择独立），避免重复请求
+  let allModulesCache = null;
+  async function ensureAllModules() {
+    if (!allModulesCache) {
+      const response = await listTicketModuleOptions({});
+      allModulesCache = response.data || [];
+    }
+    return allModulesCache;
+  }
+
   async function loadModuleOptions(projectIds = [], currentValues = {}) {
     const ids = Array.isArray(projectIds) ? projectIds.filter(Boolean) : [];
-    const requests = ids.length
-      ? ids.map((projectId) => listTicketModuleOptions({ projectId }))
-      : [listTicketModuleOptions({})];
-    const responses = await Promise.all(requests);
+    // 全量列表只拉一次（模块Code 候选恒定全量）；按项目收敛的模块候选按需并发拉取
+    const [allModules, responses] = await Promise.all([
+      ensureAllModules(),
+      Promise.all(
+        ids.length
+          ? ids.map((projectId) => listTicketModuleOptions({ projectId }))
+          : [Promise.resolve({ data: allModulesCache || (await ensureAllModules()) })]
+      ),
+    ]);
     const moduleMap = new Map();
     responses.forEach((response) => {
       (response.data || []).forEach((item) => {
@@ -954,21 +969,16 @@
     let options = Array.from(moduleMap.values());
     // 空态规则（与工单列表页一致）：未选项目且模块条件为空时不展示候选，引导先选项目；
     // 未选项目但条件有值（如先选条件后清空项目）时回退全量候选，避免已选项变成孤儿值
-    const hasSelectedValues =
-      (Array.isArray(currentValues.moduleIds) && currentValues.moduleIds.length > 0) ||
-      (Array.isArray(currentValues.moduleCodes) && currentValues.moduleCodes.length > 0);
+    const hasSelectedValues = Array.isArray(currentValues.moduleIds) && currentValues.moduleIds.length > 0;
     if (ids.length === 0 && !hasSelectedValues) {
       options = [];
     }
     moduleOptions.value = options;
-    moduleCodeOptions.value = buildModuleCodeOptions(options);
+    // 模块Code 候选始终基于全量模块构建，不随项目选择收敛（跨项目字符串条件，与项目独立）
+    moduleCodeOptions.value = buildModuleCodeOptions(allModules);
     const validModuleIds = new Set(moduleOptions.value.map((item) => item.moduleId));
     selectedModuleIds.value = selectedModuleIds.value.filter((moduleId) =>
       validModuleIds.has(moduleId)
-    );
-    const validModuleCodes = new Set(moduleCodeOptions.value.map((item) => item.value));
-    selectedModuleCodes.value = selectedModuleCodes.value.filter((moduleCode) =>
-      validModuleCodes.has(moduleCode)
     );
   }
 
