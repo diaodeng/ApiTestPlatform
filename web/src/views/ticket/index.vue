@@ -913,17 +913,24 @@
 
       <TicketColumnConfigDialog v-model="columnConfigOpen" />
 
-      <!-- 更多筛选外显设置弹窗：勾选默认外显在折叠区外的条件 + 首次进入自动展开开关 -->
+      <!-- 更多筛选外显设置弹窗：勾选常驻显示的条件 + 首次进入自动展开开关 -->
       <el-dialog v-model="filterSettingsOpen" title="筛选显示设置" width="560px" append-to-body>
-        <el-alert
-          title="勾选的条件会常驻显示在筛选栏（即使「更多筛选」收起）；未勾选的条件收起时通过「展开更多筛选」按钮上的数字提示是否有生效条件。"
-          type="info"
-          :closable="false"
-          show-icon
-          class="mb12"
-        />
+        <el-alert type="info" :closable="false" show-icon class="mb12 filter-settings-tip">
+          <template #title>
+            勾选的条件会常驻显示在筛选栏；「更多筛选」未勾选的条件收起时通过按钮上的数字提示是否有生效条件。
+            <br />
+            至少保留一个筛选项，不能全部取消。
+          </template>
+        </el-alert>
+        <div class="filter-settings-group-title">常驻筛选区</div>
         <el-checkbox-group v-model="filterSettingsForm.pinnedFilters" class="ticket-column-config">
-          <el-checkbox v-for="item in moreFilterMeta" :key="item.key" :value="item.key">
+          <el-checkbox v-for="item in alwaysVisibleFilterMeta" :key="item.key" :value="item.key">
+            {{ item.label }}
+          </el-checkbox>
+        </el-checkbox-group>
+        <div class="filter-settings-group-title">更多筛选折叠区（勾选后收起时也显示）</div>
+        <el-checkbox-group v-model="filterSettingsForm.pinnedFilters" class="ticket-column-config">
+          <el-checkbox v-for="item in collapsibleFilterMeta" :key="item.key" :value="item.key">
             {{ item.label }}
           </el-checkbox>
         </el-checkbox-group>
@@ -1918,10 +1925,19 @@
   const filterSettingsForm = ref({ pinnedFilters: [], autoExpandMoreFilters: false });
 
   /**
-   * 更多筛选条件元数据：key 与模板中 isMoreFilterVisible/pinnedFilters 使用的键一致。
-   * processedTime 无独立查询参数（值在 processedTimeRange），取值走专用函数。
+   * 筛选条件元数据（设置弹窗与徽标计数的单一来源）：
+   * - alwaysVisible: 常显条件（不在更多筛选折叠区内，模板位置固定，仅参与设置勾选与计数）；
+   * - 其余为更多筛选区条件，key 与模板中 isMoreFilterVisible/pinnedFilters 使用的键一致；
+   * - processedTime/submitTime 无独立查询参数（值在 *TimeRange ref），取值走专用函数。
    */
   const MORE_FILTER_META = [
+    { key: 'keyword', label: '关键字', alwaysVisible: true, value: () => queryParams.value.keyword },
+    { key: 'naturalKeyword', label: '自然语言', alwaysVisible: true, value: () => naturalKeyword.value },
+    { key: 'statuses', label: '状态', alwaysVisible: true, value: () => queryParams.value.statuses },
+    { key: 'ticketNo', label: '外部工单号', alwaysVisible: true, value: () => queryParams.value.ticketNo },
+    { key: 'processStatuses', label: '日志/AI进度', alwaysVisible: true, value: () => queryParams.value.processStatuses },
+    { key: 'processingConclusionStatus', label: '处理结论', alwaysVisible: true, value: () => queryParams.value.processingConclusionStatus },
+    { key: 'submitTime', label: '提交时间', alwaysVisible: true, value: () => submitTimeRange.value },
     { key: 'processedTime', label: '处理时间', prop: 'processedTimeRange', value: () => processedTimeRange.value },
     { key: 'projectIds', label: '项目', prop: 'projectIds', value: () => queryParams.value.projectIds },
     { key: 'moduleIds', label: '模块', prop: 'moduleIds', value: () => queryParams.value.moduleIds },
@@ -1937,8 +1953,43 @@
     { key: 'firstLineAssigneeIds', label: '1线人员', prop: 'firstLineAssigneeIds', value: () => queryParams.value.firstLineAssigneeIds },
     { key: 'internalOwnerIds', label: '内部负责人', prop: 'internalOwnerIds', value: () => queryParams.value.internalOwnerIds },
   ];
-  // 模板弹窗渲染用的条件清单（与 MORE_FILTER_META 同源，避免模板直接读大写常量）
-  const moreFilterMeta = MORE_FILTER_META;
+  // 常显条件子集（设置弹窗"常驻筛选区"分组）
+  const alwaysVisibleFilterMeta = MORE_FILTER_META.filter((item) => item.alwaysVisible);
+  // 更多筛选区条件子集（设置弹窗"更多筛选折叠区"分组）
+  const collapsibleFilterMeta = MORE_FILTER_META.filter((item) => !item.alwaysVisible);
+
+  /**
+   * 打开外显设置弹窗：常显条件默认全部勾选（首次无配置时）；以当前生效配置初始化临时副本。
+   * 常显条件勾选值也存 pinnedFilters（同一清单），渲染上常显条件不受 pinnedFilters 影响
+   * （模板位置固定），仅在弹窗内呈现"常驻筛选区"分组供用户调整感知。
+   */
+  function openFilterSettings() {
+    filterSettingsForm.value = {
+      pinnedFilters: pinnedFilters.value.length
+        ? [...pinnedFilters.value]
+        : alwaysVisibleFilterMeta.map((item) => item.key),
+      autoExpandMoreFilters: autoExpandMoreFilters.value === true,
+    };
+    filterSettingsOpen.value = true;
+  }
+
+  /**
+   * 确认外显设置：至少保留一个筛选项可见（常显勾选 + 折叠区外显勾选合计），
+   * 校验通过后写回状态并随默认筛选配置一起持久化。
+   */
+  function saveFilterSettings() {
+    const visibleCount = filterSettingsForm.value.pinnedFilters.length;
+    if (visibleCount === 0) {
+      proxy.$modal.msgWarning('至少保留一个筛选项，不能全部取消');
+      return;
+    }
+    pinnedFilters.value = [...filterSettingsForm.value.pinnedFilters];
+    autoExpandMoreFilters.value = filterSettingsForm.value.autoExpandMoreFilters === true;
+    filterSettingsOpen.value = false;
+    saveTicketFilterConfig().catch(() => {
+      proxy.$modal.msgError('筛选外显设置保存失败');
+    });
+  }
 
   /**
    * 判断更多筛选区某个条件当前是否可见：
@@ -1957,25 +2008,6 @@
       return Array.isArray(value) ? value.length > 0 : !!value;
     }).length
   );
-
-  /** 打开外显设置弹窗：以当前生效配置初始化临时副本 */
-  function openFilterSettings() {
-    filterSettingsForm.value = {
-      pinnedFilters: [...pinnedFilters.value],
-      autoExpandMoreFilters: autoExpandMoreFilters.value === true,
-    };
-    filterSettingsOpen.value = true;
-  }
-
-  /** 确认外显设置：写回状态并随默认筛选配置一起持久化 */
-  function saveFilterSettings() {
-    pinnedFilters.value = [...filterSettingsForm.value.pinnedFilters];
-    autoExpandMoreFilters.value = filterSettingsForm.value.autoExpandMoreFilters === true;
-    filterSettingsOpen.value = false;
-    saveTicketFilterConfig().catch(() => {
-      proxy.$modal.msgError('筛选外显设置保存失败');
-    });
-  }
 
   /**
    * 就地打开问题实例详情抽屉。
@@ -3625,5 +3657,18 @@
 
   .log-pull-record-table :deep(.el-scrollbar__bar.is-horizontal .el-scrollbar__thumb) {
     min-width: 48px;
+  }
+
+  /* 筛选显示设置弹窗：提示语换行显示、条件分组标题 */
+  .filter-settings-tip :deep(.el-alert__title) {
+    white-space: normal;
+    line-height: 1.6;
+  }
+
+  .filter-settings-group-title {
+    margin: 4px 0 8px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--el-text-color-secondary);
   }
 </style>

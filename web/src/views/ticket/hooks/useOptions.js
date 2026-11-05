@@ -241,11 +241,14 @@ export function useOptions() {
   /**
    * 列表筛选模块候选加载（带全量缓存与精细联动支持）。
    *
-   * 候选收敛规则：
-   * - 已选项目 → 只显示所选项目的模块（下拉按项目名排序，同项目模块相邻）；
+   * 模块候选收敛规则：
+   * - 已选项目 → 只显示所选项目的模块（按项目排序，同项目模块相邻）；
    * - 未选项目但模块条件有值（默认筛选配置回填场景）→ 回退全量候选，
    *   避免把用户保存的默认筛选变成"看不到选项的孤儿值"；
    * - 未选项目且模块条件为空（纯手动操作）→ 空候选，引导先选项目。
+   *
+   * 模块Code 候选始终基于全量模块构建，不随项目选择收敛（模块Code 是跨项目
+   * 字符串条件，与项目独立）。
    *
    * 同时维护 moduleId → projectId 映射（moduleProjectMap），供项目联动
    * "减少项目时只剔除对应项目的模块"使用；映射始终基于全量模块构建。
@@ -270,19 +273,19 @@ export function useOptions() {
           .filter((item) => item.moduleId !== undefined && item.moduleId !== null)
           .map((item) => [String(item.moduleId), String(item.projectId || '')])
       );
-      const hasSelectedValues =
-        normalizeQueryList(currentValues.moduleIds).length > 0 ||
-        normalizeQueryList(currentValues.moduleCodes).length > 0;
-      // 候选收敛：选了项目按项目过滤；未选项目时仅在"条件已有值"时回退全量，否则为空
+      // 模块条件是否有值：仅影响"模块"候选的空态规则，模块Code 不受影响
+      const hasSelectedModuleValues = normalizeQueryList(currentValues.moduleIds).length > 0;
+      // 模块候选收敛：选了项目按项目过滤；未选项目时仅在"条件已有值"时回退全量，否则为空
       queryModuleOptions.value = selectedProjectIds.length
         ? allModules
             .filter((item) => selectedProjectIds.includes(String(item.projectId)))
             .slice()
             .sort((a, b) => String(a.projectId).localeCompare(String(b.projectId), 'zh-Hans-CN'))
-        : hasSelectedValues
+        : hasSelectedModuleValues
           ? allModules
           : [];
-      queryModuleCodeOptions.value = buildModuleCodeOptions(queryModuleOptions.value);
+      // 模块Code 候选始终全量，与项目选择独立
+      queryModuleCodeOptions.value = buildModuleCodeOptions(allModules);
     });
   }
 
