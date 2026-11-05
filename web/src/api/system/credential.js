@@ -18,3 +18,6 @@ export const delCredentialBinding = (id) => request({ url: `/system/credentials/
 export const writebackCredentialStorage = (id, data) => request({ url: `/system/credentials/bindings/${id}/writeback`, method: 'post', data })
 export const listCredentialOperationLogs = (params) => request({ url: '/system/credentials/operation-logs', method: 'get', params })
 export const listActiveCredentialLeases = (params) => request({ url: '/system/credentials/leases', method: 'get', params })
+// 凭证提醒配置（通用：临期/刷新失败提醒，渠道走推送配置管理）
+export const getCredentialNotifyConfig = () => request({ url: '/system/credentials/notify-config', method: 'get' })
+export const saveCredentialNotifyConfig = (data) => request({ url: '/system/credentials/notify-config', method: 'put', data })

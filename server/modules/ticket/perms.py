@@ -154,6 +154,17 @@ MENU_DEFS: tuple[MenuConfig, ...] = (
         remark="工单日志拉取记录管理菜单",
     ),
     C(
+        "ticket.backendlog.probe",
+        "后端日志探查",
+        "ticket.root",
+        "backendLogProbe",
+        "ticket/backendLogProbe/index",
+        "ticket:logpull:query",
+        "el-icon-search",
+        7,
+        remark="后端应用日志探查独立页（tid/关键字任意检索，不依赖工单）",
+    ),
+    C(
         "ticket.ai.repo-mapping",
         "AI仓库映射",
         "ticket.root",

@@ -88,239 +88,251 @@
             style="width: 360px"
           />
         </el-form-item>
-        <template v-if="showMoreSearchFilters">
-          <el-form-item label="处理时间">
-            <el-date-picker
-              v-model="processedTimeRange"
-              type="datetimerange"
-              value-format="YYYY-MM-DD HH:mm:ss"
-              format="YYYY-MM-DD HH:mm:ss"
-              range-separator="至"
-              start-placeholder="开始时间"
-              end-placeholder="结束时间"
-              style="width: 360px"
+        <!--
+          更多筛选区：由整体 v-if 改为逐条件 v-show（组件保活，折叠不丢状态）。
+          每个条件的可见性 = 更多筛选区展开中 || 该条件被配置为"默认外显"(pinnedFilters)；
+          收起时外显条件仍可操作，其余条件通过展开按钮上的徽标数字感知是否有值。
+        -->
+        <el-form-item v-show="isMoreFilterVisible('processedTime')" label="处理时间">
+          <el-date-picker
+            v-model="processedTimeRange"
+            type="datetimerange"
+            value-format="YYYY-MM-DD HH:mm:ss"
+            format="YYYY-MM-DD HH:mm:ss"
+            range-separator="至"
+            start-placeholder="开始时间"
+            end-placeholder="结束时间"
+            style="width: 360px"
+          />
+        </el-form-item>
+        <el-form-item v-show="isMoreFilterVisible('projectIds')" label="项目" prop="projectIds">
+          <el-select
+            v-model="queryParams.projectIds"
+            placeholder="所属项目"
+            multiple
+            clearable
+            collapse-tags
+            collapse-tags-tooltip
+            filterable
+            style="width: 220px"
+          >
+            <el-option
+              v-for="item in projectOptions"
+              :key="item.projectId"
+              :label="item.projectName"
+              :value="item.projectId"
             />
-          </el-form-item>
-          <el-form-item label="项目" prop="projectIds">
-            <el-select
-              v-model="queryParams.projectIds"
-              placeholder="所属项目"
-              multiple
-              clearable
-              collapse-tags
-              collapse-tags-tooltip
-              filterable
-              style="width: 220px"
-            >
-              <el-option
-                v-for="item in projectOptions"
-                :key="item.projectId"
-                :label="item.projectName"
-                :value="item.projectId"
-              />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="模块" prop="moduleIds">
-            <el-select
-              v-model="queryParams.moduleIds"
-              placeholder="所属模块"
-              multiple
-              clearable
-              collapse-tags
-              collapse-tags-tooltip
-              filterable
-              style="width: 220px"
-            >
-              <el-option
-                v-for="item in queryModuleOptions"
-                :key="item.moduleId"
-                :label="item.moduleName"
-                :value="item.moduleId"
-              />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="模块Code" prop="moduleCodes">
-            <el-select
-              v-model="queryParams.moduleCodes"
-              placeholder="模块Code"
-              multiple
-              clearable
-              collapse-tags
-              collapse-tags-tooltip
-              filterable
-              style="width: 200px"
-            >
-              <el-option
-                v-for="item in queryModuleCodeOptions"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-              />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="工单类型" prop="issueTypeIds">
-            <el-select
-              v-model="queryParams.issueTypeIds"
-              placeholder="工单类型"
-              multiple
-              clearable
-              collapse-tags
-              collapse-tags-tooltip
-              filterable
-              style="width: 180px"
-            >
-              <el-option
-                v-for="item in issueTypeOptions"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-              />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="根因分类" prop="rootCauseTypes">
-            <el-select
-              v-model="queryParams.rootCauseTypes"
-              placeholder="根因分类"
-              multiple
-              clearable
-              collapse-tags
-              collapse-tags-tooltip
-              filterable
-              style="width: 180px"
-            >
-              <el-option
-                v-for="item in rootCauseTypeOptions"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-              />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="解决方式" prop="solutionTypes">
-            <el-select
-              v-model="queryParams.solutionTypes"
-              placeholder="解决方式"
-              multiple
-              clearable
-              collapse-tags
-              collapse-tags-tooltip
-              filterable
-              style="width: 180px"
-            >
-              <el-option
-                v-for="item in solutionTypeOptions"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-              />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="关闭结果" prop="resolutionCodes">
-            <el-select
-              v-model="queryParams.resolutionCodes"
-              placeholder="关闭结果"
-              multiple
-              clearable
-              collapse-tags
-              collapse-tags-tooltip
-              filterable
-              style="width: 180px"
-            >
-              <el-option
-                v-for="item in resolutionOptions"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-              />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="细分问题" prop="problemPatternCodes">
-            <el-select
-              v-model="queryParams.problemPatternCodes"
-              placeholder="细分问题"
-              multiple
-              clearable
-              collapse-tags
-              collapse-tags-tooltip
-              filterable
-              style="width: 220px"
-            >
-              <el-option
-                v-for="item in problemPatternOptions"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-              />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="是否问题" prop="isProblems">
-            <el-select
-              v-model="queryParams.isProblems"
-              placeholder="是否问题"
-              multiple
-              clearable
-              collapse-tags
-              collapse-tags-tooltip
-              style="width: 160px"
-            >
-              <el-option label="真实问题" :value="true" />
-              <el-option label="非问题" :value="false" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="内部优先级" prop="internalPriorities">
-            <el-select
-              v-model="queryParams.internalPriorities"
-              placeholder="内部优先级"
-              multiple
-              clearable
-              collapse-tags
-              collapse-tags-tooltip
-              style="width: 160px"
-            >
-              <el-option
-                v-for="item in priorityOptions"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-              />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="当前处理人" prop="currentAssigneeIds">
-            <UserSelect
-              v-model="queryParams.currentAssigneeIds"
-              multiple
-              :initial-option="queryCurrentAssigneeOption"
-              @change="handleQueryCurrentAssigneeChange"
+          </el-select>
+        </el-form-item>
+        <el-form-item v-show="isMoreFilterVisible('moduleIds')" label="模块" prop="moduleIds">
+          <el-select
+            v-model="queryParams.moduleIds"
+            :placeholder="queryParams.projectIds.length ? '所属模块' : '请先选择项目'"
+            multiple
+            clearable
+            collapse-tags
+            collapse-tags-tooltip
+            filterable
+            style="width: 220px"
+          >
+            <el-option
+              v-for="item in queryModuleOptions"
+              :key="item.moduleId"
+              :label="item.moduleName"
+              :value="item.moduleId"
             />
-          </el-form-item>
-          <el-form-item label="1线人员" prop="firstLineAssigneeIds">
-            <UserSelect
-              v-model="queryParams.firstLineAssigneeIds"
-              multiple
-              :initial-option="queryFirstLineAssigneeOption"
-              @change="handleQueryFirstLineAssigneeChange"
+          </el-select>
+        </el-form-item>
+        <el-form-item v-show="isMoreFilterVisible('moduleCodes')" label="模块Code" prop="moduleCodes">
+          <el-select
+            v-model="queryParams.moduleCodes"
+            placeholder="模块Code"
+            multiple
+            clearable
+            collapse-tags
+            collapse-tags-tooltip
+            filterable
+            style="width: 200px"
+          >
+            <el-option
+              v-for="item in queryModuleCodeOptions"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
             />
-          </el-form-item>
-          <el-form-item label="内部负责人" prop="internalOwnerIds">
-            <UserSelect
-              v-model="queryParams.internalOwnerIds"
-              multiple
-              :initial-option="queryInternalOwnerOption"
-              @change="handleQueryInternalOwnerChange"
+          </el-select>
+        </el-form-item>
+        <el-form-item v-show="isMoreFilterVisible('issueTypeIds')" label="工单类型" prop="issueTypeIds">
+          <el-select
+            v-model="queryParams.issueTypeIds"
+            placeholder="工单类型"
+            multiple
+            clearable
+            collapse-tags
+            collapse-tags-tooltip
+            filterable
+            style="width: 180px"
+          >
+            <el-option
+              v-for="item in issueTypeOptions"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
             />
-          </el-form-item>
-        </template>
+          </el-select>
+        </el-form-item>
+        <el-form-item v-show="isMoreFilterVisible('rootCauseTypes')" label="根因分类" prop="rootCauseTypes">
+          <el-select
+            v-model="queryParams.rootCauseTypes"
+            placeholder="根因分类"
+            multiple
+            clearable
+            collapse-tags
+            collapse-tags-tooltip
+            filterable
+            style="width: 180px"
+          >
+            <el-option
+              v-for="item in rootCauseTypeOptions"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-show="isMoreFilterVisible('solutionTypes')" label="解决方式" prop="solutionTypes">
+          <el-select
+            v-model="queryParams.solutionTypes"
+            placeholder="解决方式"
+            multiple
+            clearable
+            collapse-tags
+            collapse-tags-tooltip
+            filterable
+            style="width: 180px"
+          >
+            <el-option
+              v-for="item in solutionTypeOptions"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-show="isMoreFilterVisible('resolutionCodes')" label="关闭结果" prop="resolutionCodes">
+          <el-select
+            v-model="queryParams.resolutionCodes"
+            placeholder="关闭结果"
+            multiple
+            clearable
+            collapse-tags
+            collapse-tags-tooltip
+            filterable
+            style="width: 180px"
+          >
+            <el-option
+              v-for="item in resolutionOptions"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-show="isMoreFilterVisible('problemPatternCodes')" label="细分问题" prop="problemPatternCodes">
+          <el-select
+            v-model="queryParams.problemPatternCodes"
+            placeholder="细分问题"
+            multiple
+            clearable
+            collapse-tags
+            collapse-tags-tooltip
+            filterable
+            style="width: 220px"
+          >
+            <el-option
+              v-for="item in problemPatternOptions"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-show="isMoreFilterVisible('isProblems')" label="是否问题" prop="isProblems">
+          <el-select
+            v-model="queryParams.isProblems"
+            placeholder="是否问题"
+            multiple
+            clearable
+            collapse-tags
+            collapse-tags-tooltip
+            style="width: 160px"
+          >
+            <el-option label="真实问题" :value="true" />
+            <el-option label="非问题" :value="false" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-show="isMoreFilterVisible('internalPriorities')" label="内部优先级" prop="internalPriorities">
+          <el-select
+            v-model="queryParams.internalPriorities"
+            placeholder="内部优先级"
+            multiple
+            clearable
+            collapse-tags
+            collapse-tags-tooltip
+            style="width: 160px"
+          >
+            <el-option
+              v-for="item in priorityOptions"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-show="isMoreFilterVisible('currentAssigneeIds')" label="当前处理人" prop="currentAssigneeIds">
+          <UserSelect
+            v-model="queryParams.currentAssigneeIds"
+            multiple
+            :initial-option="queryCurrentAssigneeOption"
+            @change="handleQueryCurrentAssigneeChange"
+          />
+        </el-form-item>
+        <el-form-item v-show="isMoreFilterVisible('firstLineAssigneeIds')" label="1线人员" prop="firstLineAssigneeIds">
+          <UserSelect
+            v-model="queryParams.firstLineAssigneeIds"
+            multiple
+            :initial-option="queryFirstLineAssigneeOption"
+            @change="handleQueryFirstLineAssigneeChange"
+          />
+        </el-form-item>
+        <el-form-item v-show="isMoreFilterVisible('internalOwnerIds')" label="内部负责人" prop="internalOwnerIds">
+          <UserSelect
+            v-model="queryParams.internalOwnerIds"
+            multiple
+            :initial-option="queryInternalOwnerOption"
+            @change="handleQueryInternalOwnerChange"
+          />
+        </el-form-item>
         <el-form-item>
           <el-button type="primary" icon="Search" @click="handleSearch">搜索</el-button>
           <el-button icon="Refresh" @click="resetQuery">重置</el-button>
-          <el-button
-            type="primary"
-            link
-            :icon="showMoreSearchFilters ? 'ArrowUp' : 'ArrowDown'"
-            @click="showMoreSearchFilters = !showMoreSearchFilters"
+          <el-badge
+            :value="moreFilterActiveCount"
+            :hidden="moreFilterActiveCount === 0 || showMoreSearchFilters"
+            type="warning"
           >
-            {{ showMoreSearchFilters ? '收起更多筛选' : '展开更多筛选' }}
-          </el-button>
+            <el-button
+              type="primary"
+              link
+              :icon="showMoreSearchFilters ? 'ArrowUp' : 'ArrowDown'"
+              @click="showMoreSearchFilters = !showMoreSearchFilters"
+            >
+              {{ showMoreSearchFilters ? '收起更多筛选' : '展开更多筛选' }}
+            </el-button>
+          </el-badge>
+          <el-tooltip content="设置默认外显的筛选条件与首次进入展开行为" placement="top">
+            <el-button icon="Setting" link @click="openFilterSettings" />
+          </el-tooltip>
         </el-form-item>
       </el-form>
 
@@ -900,6 +912,30 @@
       </div>
 
       <TicketColumnConfigDialog v-model="columnConfigOpen" />
+
+      <!-- 更多筛选外显设置弹窗：勾选默认外显在折叠区外的条件 + 首次进入自动展开开关 -->
+      <el-dialog v-model="filterSettingsOpen" title="筛选显示设置" width="560px" append-to-body>
+        <el-alert
+          title="勾选的条件会常驻显示在筛选栏（即使「更多筛选」收起）；未勾选的条件收起时通过「展开更多筛选」按钮上的数字提示是否有生效条件。"
+          type="info"
+          :closable="false"
+          show-icon
+          class="mb12"
+        />
+        <el-checkbox-group v-model="filterSettingsForm.pinnedFilters" class="ticket-column-config">
+          <el-checkbox v-for="item in moreFilterMeta" :key="item.key" :value="item.key">
+            {{ item.label }}
+          </el-checkbox>
+        </el-checkbox-group>
+        <el-divider />
+        <el-checkbox v-model="filterSettingsForm.autoExpandMoreFilters">
+          首次进入页面时，默认筛选配置中有更多筛选条件则自动展开（当前默认收起，仅以数字提示）
+        </el-checkbox>
+        <template #footer>
+          <el-button @click="filterSettingsOpen = false">取消</el-button>
+          <el-button type="primary" @click="saveFilterSettings">确定</el-button>
+        </template>
+      </el-dialog>
 
       <el-dialog v-model="ticketExportDialogOpen" title="导出工单" width="580px" append-to-body>
         <el-alert
@@ -1812,6 +1848,8 @@
     loadTicketFilterConfig,
     saveTicketFilterConfig,
     suppressProjectLinkage,
+    pinnedFilters,
+    autoExpandMoreFilters,
     getList,
     handleTicketSortChange,
     resolveTicketDetailUrl,
@@ -1836,6 +1874,7 @@
     formVersionOptions,
     queryModuleOptions,
     queryModuleCodeOptions,
+    moduleProjectMap,
     issueTypeOptions,
     rootCauseTypeOptions,
     solutionTypeOptions,
@@ -1848,6 +1887,7 @@
     loadProviderOptions,
     loadPushOptions,
     loadProjectOptions,
+    normalizeQueryList,
     loadQueryModuleOptions,
     loadFormModuleOptions,
     loadFormVersionOptions,
@@ -1870,6 +1910,72 @@
   const issueDrawerOpen = ref(false);
   const currentIssueId = ref('');
   const issueDrawerRef = ref(null);
+
+  // === 更多筛选区外显设置（齿轮弹窗） ===
+  // 弹窗可见性；pinnedFilters/autoExpandMoreFilters 状态本体在 useTicketList 中维护
+  const filterSettingsOpen = ref(false);
+  // 弹窗内的临时勾选副本（确认时才写回，取消不生效）
+  const filterSettingsForm = ref({ pinnedFilters: [], autoExpandMoreFilters: false });
+
+  /**
+   * 更多筛选条件元数据：key 与模板中 isMoreFilterVisible/pinnedFilters 使用的键一致。
+   * processedTime 无独立查询参数（值在 processedTimeRange），取值走专用函数。
+   */
+  const MORE_FILTER_META = [
+    { key: 'processedTime', label: '处理时间', prop: 'processedTimeRange', value: () => processedTimeRange.value },
+    { key: 'projectIds', label: '项目', prop: 'projectIds', value: () => queryParams.value.projectIds },
+    { key: 'moduleIds', label: '模块', prop: 'moduleIds', value: () => queryParams.value.moduleIds },
+    { key: 'moduleCodes', label: '模块Code', prop: 'moduleCodes', value: () => queryParams.value.moduleCodes },
+    { key: 'issueTypeIds', label: '工单类型', prop: 'issueTypeIds', value: () => queryParams.value.issueTypeIds },
+    { key: 'rootCauseTypes', label: '根因分类', prop: 'rootCauseTypes', value: () => queryParams.value.rootCauseTypes },
+    { key: 'solutionTypes', label: '解决方式', prop: 'solutionTypes', value: () => queryParams.value.solutionTypes },
+    { key: 'resolutionCodes', label: '关闭结果', prop: 'resolutionCodes', value: () => queryParams.value.resolutionCodes },
+    { key: 'problemPatternCodes', label: '细分问题', prop: 'problemPatternCodes', value: () => queryParams.value.problemPatternCodes },
+    { key: 'isProblems', label: '是否问题', prop: 'isProblems', value: () => queryParams.value.isProblems },
+    { key: 'internalPriorities', label: '内部优先级', prop: 'internalPriorities', value: () => queryParams.value.internalPriorities },
+    { key: 'currentAssigneeIds', label: '当前处理人', prop: 'currentAssigneeIds', value: () => queryParams.value.currentAssigneeIds },
+    { key: 'firstLineAssigneeIds', label: '1线人员', prop: 'firstLineAssigneeIds', value: () => queryParams.value.firstLineAssigneeIds },
+    { key: 'internalOwnerIds', label: '内部负责人', prop: 'internalOwnerIds', value: () => queryParams.value.internalOwnerIds },
+  ];
+  // 模板弹窗渲染用的条件清单（与 MORE_FILTER_META 同源，避免模板直接读大写常量）
+  const moreFilterMeta = MORE_FILTER_META;
+
+  /**
+   * 判断更多筛选区某个条件当前是否可见：
+   * 更多区展开时全部可见；收起时仅"默认外显"（pinnedFilters 勾选的）条件可见。
+   * @param {string} key 条件键（MORE_FILTER_META.key）
+   * @returns {boolean} 是否可见
+   */
+  function isMoreFilterVisible(key) {
+    return showMoreSearchFilters.value || pinnedFilters.value.includes(key);
+  }
+
+  // 收起状态下生效的更多筛选条件数（展开按钮徽标；展开时徽标隐藏）
+  const moreFilterActiveCount = computed(() =>
+    MORE_FILTER_META.filter((item) => {
+      const value = item.value();
+      return Array.isArray(value) ? value.length > 0 : !!value;
+    }).length
+  );
+
+  /** 打开外显设置弹窗：以当前生效配置初始化临时副本 */
+  function openFilterSettings() {
+    filterSettingsForm.value = {
+      pinnedFilters: [...pinnedFilters.value],
+      autoExpandMoreFilters: autoExpandMoreFilters.value === true,
+    };
+    filterSettingsOpen.value = true;
+  }
+
+  /** 确认外显设置：写回状态并随默认筛选配置一起持久化 */
+  function saveFilterSettings() {
+    pinnedFilters.value = [...filterSettingsForm.value.pinnedFilters];
+    autoExpandMoreFilters.value = filterSettingsForm.value.autoExpandMoreFilters === true;
+    filterSettingsOpen.value = false;
+    saveTicketFilterConfig().catch(() => {
+      proxy.$modal.msgError('筛选外显设置保存失败');
+    });
+  }
 
   /**
    * 就地打开问题实例详情抽屉。
@@ -3109,14 +3215,33 @@
 
   watch(
     () => queryParams.value.projectIds,
-    (value) => {
-      // 应用默认筛选配置期间不清空模块条件（清空会吞掉配置回填的 moduleIds/moduleCodes），
-      // 模块选项仍按新项目范围重载；有效性校验由 loadTicketFilterConfig 收尾时统一处理
+    (value, oldValue) => {
+      // 应用默认筛选配置期间跳过联动收敛（清空会吞掉配置回填的模块条件），
+      // 模块选项仍按新项目范围重载；有效性收敛由 loadTicketFilterConfig 收尾统一处理
       if (!suppressProjectLinkage.value) {
-        queryParams.value.moduleIds = [];
-        queryParams.value.moduleCodes = [];
+        const oldList = normalizeQueryList(oldValue).map(String);
+        const newList = normalizeQueryList(value).map(String);
+        const oldSet = new Set(oldList);
+        const newSet = new Set(newList);
+        const removed = oldList.filter((id) => !newSet.has(id));
+        const added = newList.filter((id) => !oldSet.has(id));
+        if (newList.length === 0) {
+          // 清空项目：系统模块全清；模块Code 为跨项目字符串条件，保留不删
+          queryParams.value.moduleIds = [];
+        } else if (removed.length > 0) {
+          // 减少项目：仅剔除属于被移除项目的模块；增加项目时不自动补模块
+          const removedSet = new Set(removed);
+          const projectMap = moduleProjectMap.value || new Map();
+          queryParams.value.moduleIds = normalizeQueryList(queryParams.value.moduleIds).filter(
+            (moduleId) => !removedSet.has(String(projectMap.get(String(moduleId)) || ''))
+          );
+        }
+        // added.length > 0 且无减少：新增项目不自动增删模块，仅刷新下方候选
       }
-      loadQueryModuleOptions(value);
+      loadQueryModuleOptions(value, {
+        moduleIds: queryParams.value.moduleIds,
+        moduleCodes: queryParams.value.moduleCodes,
+      });
     },
     { deep: true }
   );
@@ -3153,7 +3278,23 @@
     }
     // 先应用用户默认筛选配置（按账号隔离，web/App 共用），再拉取列表
     loadTicketFilterConfig().finally(() => {
-      getList();
+      // 回填收尾：等模块候选按回填的 projectIds 重载完成后，剔除不在候选内的
+      // 模块/模块Code（配置里可能存了项目范围外的失效值）；联动 watch 被
+      // suppressProjectLinkage 抑制，此处的收敛是配置回填路径的唯一有效性校验
+      loadQueryModuleOptions(queryParams.value.projectIds, {
+        moduleIds: queryParams.value.moduleIds,
+        moduleCodes: queryParams.value.moduleCodes,
+      }).then(() => {
+        queryParams.value.moduleIds = filterInvalidQueryValues(
+          queryParams.value.moduleIds,
+          queryModuleOptions.value
+        );
+        queryParams.value.moduleCodes = filterInvalidQueryValues(
+          queryParams.value.moduleCodes,
+          queryModuleCodeOptions.value
+        );
+        getList();
+      });
     });
   });
 </script>

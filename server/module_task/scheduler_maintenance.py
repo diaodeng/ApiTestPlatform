@@ -9,6 +9,7 @@ from module_hrm.entity.vo.report_vo import ReportDelModel
 from module_hrm.service.report_service import ReportService
 from module_task.celery_job_models import CeleryPeriodicTask
 from module_task.runtime_control import TaskStopRequestedError, is_task_stop_requested
+from modules.credential.service.credential_alert_service import CredentialAlertService
 from modules.credential.service.credential_refresh_service import CredentialRefreshService
 from modules.ticket.service.ai.ticket_embedding_service import TicketEmbeddingService
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
@@ -735,6 +736,47 @@ async def refresh_credentials(*args, **kwargs):
     logger.info(
         f"统一凭证刷新任务执行完成 | checked={result['checked']} refreshed={result['refreshed']} "
         f"skipped={result['skipped']} failed={result['failed']}"
+    )
+    return result
+
+
+@register_job("module_task.scheduler_maintenance.check_credential_alerts")
+async def check_credential_alerts(*args, **kwargs):
+    """
+    凭证通用提醒任务：扫描凭证临期与刷新失败并按配置推送提醒。
+
+    按凭证提醒配置（credential.notify）扫描全部凭证：expire_time 进入提前量窗口
+    的凭证发送临期提醒；最近刷新状态为失败的凭证发送刷新失败提醒。提醒走推送
+    配置管理中的渠道（pushIds 多选）或飞书应用直发，模板可自定义；同一凭证同一
+    事件在节流窗口内只发一次。本任务无业务参数。
+
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | （无业务参数） | - | - | - | 扫描范围与提醒配置全部来自 credential.notify 配置 |
+
+    **参数示例：**
+
+    ```json
+    {}
+    ```
+
+    **注意事项：**
+    - 需先在凭证管理页面的提醒配置卡开启总开关并选择推送渠道，否则任务空跑。
+    - 建议执行周期 1~6 小时；节流窗口（默认 24 小时）保证不会重复轰炸。
+    - 临期判定以凭证的 expire_time 字段为准（手动填写或刷新链路回写）。
+
+    详细文档：web/public/docs/job_tasks.md 的「凭证提醒」小节
+    """
+    task_id = int(kwargs.pop("_task_id", 0) or 0)
+    if task_id and is_task_stop_requested(task_id):
+        raise TaskStopRequestedError("任务已手动终止")
+    async with AsyncSessionLocal() as db:
+        result = await CredentialAlertService.check_and_notify(db)
+    logger.info(
+        f"凭证提醒任务执行完成 | checked={result['checked']} sent={result['sent']} "
+        f"throttled={result['throttled']} sendFailed={result['sendFailed']}"
     )
     return result
 

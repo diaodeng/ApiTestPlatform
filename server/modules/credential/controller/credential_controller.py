@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, Request
+from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.get_db import async_get_db
@@ -18,6 +19,7 @@ from modules.credential.entity.vo.credential_vo import (
     CredentialUpdateModel,
     CredentialWritebackModel,
 )
+from modules.credential.service.credential_alert_service import CredentialAlertService, TEMPLATE_VARIABLES
 from modules.credential.service.credential_audit_service import CredentialAuditService
 from modules.credential.service.credential_binding_service import CredentialBindingService
 from modules.credential.service.credential_browser_refresh_service import CredentialBrowserRefreshService
@@ -41,6 +43,50 @@ async def list_credential_operation_logs(request: Request, query: CredentialOper
 async def list_credential_leases(request: Request, query: CredentialOperationLogQueryModel = Depends(CredentialOperationLogQueryModel.as_query), query_db: AsyncSession = Depends(async_get_db)):
     """查询当前有效凭证租约摘要。"""
     return ResponseUtil.success(data=await CredentialAuditService.list_active_leases(query_db, query.credential_id))
+
+
+@credentialController.get(
+    "/notify-config",
+    dependencies=[Depends(CheckUserInterfaceAuth("system:credential:list"))],
+)
+async def get_credential_notify_config(request: Request, query_db: AsyncSession = Depends(async_get_db)):
+    """查询凭证提醒配置（含模板变量说明，供前端配置卡展示）。"""
+    config = await CredentialAlertService.get_notify_config(query_db)
+    # appSecret 不回显明文（与凭证密文同等对待），仅回显是否已配置
+    if config.get("appSecret"):
+        config["appSecretConfigured"] = True
+        config["appSecret"] = ""
+    else:
+        config["appSecretConfigured"] = False
+    return ResponseUtil.success(
+        data={"config": config, "templateVariables": TEMPLATE_VARIABLES}
+    )
+
+
+@credentialController.put(
+    "/notify-config",
+    dependencies=[Depends(CheckUserInterfaceAuth("system:credential:list"))],
+)
+@log_decorator(title="统一凭证管理", business_type=2)
+async def save_credential_notify_config(request: Request, config: dict, query_db: AsyncSession = Depends(async_get_db),
+                                        current_user: CurrentUserModel = Depends(LoginService.get_current_user)):
+    """保存凭证提醒配置（服务端校验渠道/提前量/模板；appSecret 空值沿用原配置防误清空）。"""
+    try:
+        # appSecret 前端不回显：提交为空且原配置已有值时沿用原值
+        if not str(config.get("appSecret") or "").strip():
+            existing = await CredentialAlertService.get_notify_config(query_db)
+            if existing.get("appSecret"):
+                config["appSecret"] = existing["appSecret"]
+        await CredentialAlertService.save_notify_config(
+            query_db, config, getattr(current_user, "user_name", "") or "system"
+        )
+        await query_db.commit()
+        return ResponseUtil.success(msg="保存成功")
+    except ValueError as exc:
+        return ResponseUtil.failure(msg=str(exc))
+    except Exception as exc:
+        logger.exception(f"保存凭证提醒配置异常: {exc}")
+        return ResponseUtil.error(msg=f"保存配置异常：{exc}")
 
 
 @credentialController.get(

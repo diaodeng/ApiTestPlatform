@@ -23,6 +23,7 @@ from loguru import logger
 import httpx
 
 from server.config import AgentConfig
+from services.backend_log_evidence_prefetch import BackendLogEvidencePrefetchService
 from services.ticket_ai_codex_config_service import TicketAiCodexConfigService
 from services.ticket_ai_observability_service import TicketAiObservabilityService
 from services.ticket_ai_result_schema_service import TicketAiResultSchemaService
@@ -3938,6 +3939,36 @@ class TicketAiAnalysisService:
                 ticket_file.write_text(cls._dumps(ticket), encoding="utf-8")
                 timeline_file.write_text(cls._dumps(timeline_payload), encoding="utf-8")
                 context_file.write_text(cls._dumps(context_payload), encoding="utf-8")
+                # --- 后端日志证据预拉取（旁路能力，方案②服务层预执行）---
+                # 服务端按取证配置在 providerEnv 注入 LOG_PROBE_RUNTIME（含凭证 Cookie）+
+                # 顶层 backendLogTid。此处（Agent 进程内、worker 沙箱外）预拉取落 evidence/
+                # 目录，随后立即把 LOG_PROBE_RUNTIME 从 provider_env_overrides 中剥离：
+                # Cookie 绝不进入 worker 进程环境（claude 分支会把 providerEnv 全量并入进程环境）。
+                backend_log_prefetch_summary: dict[str, Any] | None = None
+                prefetch_params = BackendLogEvidencePrefetchService.extract_runtime(req_data)
+                if prefetch_params:
+                    await cls._emit_event(
+                        event_sender,
+                        "ai_analysis_status",
+                        task_id,
+                        "预拉取后端应用日志证据",
+                        tid=prefetch_params["tid"],
+                    )
+                    backend_log_prefetch_summary = await asyncio.to_thread(
+                        BackendLogEvidencePrefetchService.run_prefetch,
+                        str(workspace_dir),
+                        prefetch_params["tid"],
+                        prefetch_params["runtime"],
+                    )
+                    provider_env_overrides.pop("LOG_PROBE_RUNTIME", None)
+                    await cls._emit_event(
+                        event_sender,
+                        "ai_analysis_status",
+                        task_id,
+                        "后端日志证据预拉取" + ("完成" if backend_log_prefetch_summary else "无命中/跳过"),
+                        index_file=(backend_log_prefetch_summary or {}).get("indexFile"),
+                        elapsed_ms=(backend_log_prefetch_summary or {}).get("elapsedMs"),
+                    )
                 source_log_pull = context_payload.get("sourceLogPull") or {}
                 logs_text = str(source_log_pull.get("text") or "")
                 command_result_url = str(source_log_pull.get("commandResultUrl") or "").strip()

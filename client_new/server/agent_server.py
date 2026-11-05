@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import json
 import socket
 import time
@@ -21,6 +22,7 @@ from services.agent_file_service import (
     AgentFileService,
 )
 from services.agent_log_service import AgentLogService
+from services.backend_log_query_service import BackendLogQueryService
 from services.desktop_test_service import DesktopTestService
 from services.host_manage_service import HostManageService
 from services.ticket_ai_analysis_service import TicketAiAnalysisService
@@ -118,10 +120,15 @@ def _split_payload(payload: str, chunk_size: int) -> list[str]:
 
 
 def _safe_request_log_payload(message_data_dict: dict[str, Any]) -> str:
-    """生成脱敏请求日志，避免资源分片 Base64 内容进入日志。"""
+    """生成脱敏请求日志，避免资源分片 Base64 内容与探查凭证 Cookie 进入日志。
+
+    ⚠️ 必须在深拷贝上脱敏：浅拷贝下直接改 payload 内嵌 dict 会污染原请求
+    （实测事故：runtime.credential 被改成占位串后下发执行器，探查全量
+    'str' object has no attribute 'get' 崩溃）。
+    """
     if not isinstance(message_data_dict, dict):
         return json.dumps(message_data_dict, ensure_ascii=True)
-    payload = dict(message_data_dict)
+    payload = copy.deepcopy(message_data_dict)
     command = str(payload.get("command") or "").strip()
     if command == "file_chunk" or payload.get("requestType") == FILE_RESOURCE_REQUEST_TYPE:
         if "data" in payload:
@@ -130,6 +137,10 @@ def _safe_request_log_payload(message_data_dict: dict[str, Any]) -> str:
         for key in ("content", "fileContent", "file_content"):
             if key in payload:
                 payload[key] = "<redacted>"
+    # 后端日志探查（requestType=11）：runtime.credential 是随任务临时下发的登录态，绝不进日志
+    runtime = payload.get("runtime")
+    if isinstance(runtime, dict) and runtime.get("credential"):
+        runtime["credential"] = "<redacted:credential>"
     return json.dumps(payload, ensure_ascii=True)
 
 
@@ -263,6 +274,17 @@ class RequestByInput:
             except Exception as e:
                 logger.exception(e)
                 res_data = {"success": False, "message": f"执行节点执行异常：{e}"}
+            res_data["request_id"] = request_id
+            res_data["request_type"] = request_type
+            return res_data, client_status
+        elif request_type == RequestTypeEnum.backend_log_query.value:
+            # 后端应用日志探查：按 tid 到后端应用容器内 grep 日志（locate/fetch/list-apps）；
+            # 运行时配置（含凭证 Cookie）随请求临时下发仅内存使用，见 backend_log_query_service
+            try:
+                res_data = await BackendLogQueryService.handle_request(message_data_dict)
+            except Exception as e:
+                logger.exception(e)
+                res_data = {"success": False, "message": f"后端日志探查执行异常：{e}"}
             res_data["request_id"] = request_id
             res_data["request_type"] = request_type
             return res_data, client_status
@@ -968,6 +990,9 @@ class RequestTypeEnum(Enum):
     client_log = 9
     # 生产查询执行节点：代执行大数据网关请求（unidata_grid 数据源链路，见 unidata_grid_service）
     unidata_grid = 10
+    # 后端应用日志探查：按 tid 到后端应用容器内 grep 日志（locate/fetch/list-apps，
+    # 见 services/backend_log_probe/ 执行器核心与 backend_log_query_service）
+    backend_log_query = 11
 
 
 # 根据枚举值获取枚举名称

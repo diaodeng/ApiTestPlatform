@@ -235,6 +235,16 @@
 - **参数**：无业务参数，示例 `{}`。
 - **注意**：单凭证失败不影响其他凭证；http_refresh 模式未配置 refresh_response_mapping 必然失败，见《凭证管理》。
 
+### 凭证提醒
+
+- **调用方法**：`module_task.scheduler_maintenance.check_credential_alerts`
+- **功能**：扫描凭证临期与刷新失败并按配置推送提醒。临期=凭证的 `expire_time` 进入提前量窗口（默认 48 小时）；刷新失败=最近刷新状态为 `failed`。提醒内容按模板渲染（变量：`$credential_name`/`$event_label`/`$event_detail`/`$expire_time`/`$remaining_hours`/`$refresh_message`/`$now` 等），发送到凭证管理页"提醒配置"卡选择的渠道（推送配置多选或飞书应用直发）。
+- **参数**：无业务参数，示例 `{}`。扫描范围与提醒行为全部来自系统参数 `credential.notify`（凭证管理页 → 提醒配置页签维护）。
+- **注意**：
+  - 需先在凭证管理页开启提醒总开关并选择推送渠道，否则任务空跑（日志提示"凭证提醒未开启"）。
+  - 同一凭证同一事件在节流窗口（默认 24 小时）内只发一次，不会重复轰炸；提醒发送留痕在凭证操作审计（operation_type=credential_alert）。
+  - 建议执行周期 1~6 小时；临期判定以 `expire_time` 字段为准（手动填写或刷新链路回写），无该字段的凭证不会触发临期提醒。
+
 ### 门店大数据同步
 
 - **调用方法**：`module_task.scheduler_maintenance.sync_store_from_unidata`

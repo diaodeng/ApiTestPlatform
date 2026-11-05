@@ -115,6 +115,11 @@
         </el-table>
         <pagination v-show="bindingTotal > 0" :total="bindingTotal" v-model:page="bindingQueryParams.pageNum" v-model:limit="bindingQueryParams.pageSize" @pagination="loadBindings" />
       </el-tab-pane>
+
+      <el-tab-pane name="notify" lazy>
+        <template #label><span>提醒配置</span></template>
+        <CredentialNotifyCard />
+      </el-tab-pane>
     </el-tabs>
 
     <CredentialDialog ref="credentialDialogRef" @saved="loadAll" />
@@ -151,6 +156,7 @@ import {
   updateCredentialBinding,
 } from '@/api/system/credential'
 import CredentialDialog from './components/CredentialDialog.vue'
+import CredentialNotifyCard from './components/CredentialNotifyCard.vue'
 
 const { proxy } = getCurrentInstance()
 const activeTab = ref('credentials')
@@ -190,7 +196,7 @@ const sharingModes = [
 ]
 const businessTypes = [
   { value: 'ticket_remote_sync', label: '远端工单同步' }, { value: 'ticket_log_pull', label: '工单日志拉取' }, { value: 'web_case', label: 'Web 用例' },
-  { value: 'external_data_query', label: '大数据查询' },
+  { value: 'external_data_query', label: '大数据查询' }, { value: 'ticket_backend_log_probe', label: '后端日志探查' },
 ]
 const bindingProjections = computed(() => bindingForm.businessType === 'web_case'
   ? [{ value: 'playwright_storage', label: 'Playwright storageState' }]

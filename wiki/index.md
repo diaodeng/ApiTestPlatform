@@ -67,6 +67,8 @@ updated: 2026-10-29
 - [定位器健康度标记与CSS定位器生成器设计](features/web-locator-health-and-builder.md)
 - [菜单图标全量迁移 Element Plus（双轨渲染）](features/menu-icon-element-plus.md)
 - [工单 DB 在线查看（SQLite）功能设计](features/ticket-db-online-viewer.md)
+- [工单后端日志拉取（AI 取证扩展）详细设计](features/ticket-backend-log-pull.md)
+- [凭证通用提醒（临期/刷新失败）设计](features/credential-alert.md)
 - [数据查询数据源管理（网关+DB直连）](features/unidata-datasource-management.md)
 - [生产查询执行节点池（client_new 直连，已实施）](features/unidata-grid-worker.md)
 - [大数据本机桥接直连方案（prod 接入，已替代）](features/unidata-local-bridge.md)

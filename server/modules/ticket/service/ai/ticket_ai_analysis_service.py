@@ -67,6 +67,9 @@ from modules.ticket.entity.vo.ticket_vo import (
     TicketAiRepoMappingUpdateModel,
 )
 from modules.ticket.enums.ticket_enums import TicketAiAnalysisStatus, TicketEventType
+from modules.ticket.service.ai.ticket_ai_backend_log_evidence_service import (
+    TicketAiBackendLogEvidenceService,
+)
 from modules.ticket.service.ai.ticket_ai_observability_service import TicketAiObservabilityService
 from modules.ticket.service.ai.ticket_embedding_service import TicketEmbeddingService
 from modules.ticket.service.ai.ticket_prompt_service import TicketPromptService
@@ -1325,6 +1328,7 @@ class TicketAiAnalysisService:
         resume_from_workspace_path: str | None = None,
         submitted_by_name: str | None = None,
         submitted_by_id: int | None = None,
+        backend_log_tid: str = "",
     ) -> dict[str, Any]:
         """
         构建发送给 Agent 的 AI 分析请求体。
@@ -1377,6 +1381,9 @@ class TicketAiAnalysisService:
             payload["submittedByName"] = submitted_by_name
         if submitted_by_id:
             payload["submittedById"] = submitted_by_id
+        # 后端日志取证目标 tid（顶层下发；Agent 端据此预拉取 evidence。tid 无敏感内容）
+        if backend_log_tid:
+            payload["backendLogTid"] = backend_log_tid
         if resume:
             payload["resume"] = True
         if resume_from_workspace_path:
@@ -4738,6 +4745,26 @@ class TicketAiAnalysisService:
             )
         else:
             provider_env_overrides = {}
+        # 后端日志取证准备（旁路能力）：按 sys_config 开关 + tid 提取结果决定是否启用。
+        # 启用时把 LOG_PROBE_RUNTIME（含凭证 Cookie，仅内存）并入 providerEnv，
+        # Agent 端 worker 启动前预拉取落 evidence；失败只跳过该数据源，不阻断分析。
+        backend_log_evidence = None
+        try:
+            backend_log_evidence = TicketAiBackendLogEvidenceService.prepare_evidence_context(db, ticket)
+        except Exception as evidence_exc:
+            logger.warning(f"AI分析任务[{task_id}] 后端日志取证准备异常（跳过该数据源）: {evidence_exc}")
+        if backend_log_evidence:
+            provider_env_overrides = dict(provider_env_overrides or {})
+            provider_env_overrides["LOG_PROBE_RUNTIME"] = json.dumps(
+                backend_log_evidence["logProbeRuntime"], ensure_ascii=False
+            )
+            # 提示词追加"后端日志证据"段（Agent 端预拉取后才真正有内容；
+            # 占位符 {workspace_path} 由 Agent 端解析，INDEX.md 不存在时 AI 自行忽略）
+            prompt_template = (
+                prompt_template
+                + TicketAiBackendLogEvidenceService.build_prompt_block(True, "{workspace_path}")
+            )
+        backend_log_tid = str((backend_log_evidence or {}).get("tid") or "").strip()
         requested_agent_code = str((context_payload or {}).get("selectedAgentCode") or "").strip()
         if not requested_agent_code and selected_provider and str(selected_provider.preferred_agent_code or "").strip():
             requested_agent_code = str(selected_provider.preferred_agent_code).strip()
@@ -4843,6 +4870,7 @@ class TicketAiAnalysisService:
                 timeout_sec=timeout_sec,
                 submitted_by_name=getattr(task, "submitted_by_name", None),
                 submitted_by_id=getattr(task, "submitted_by_id", None),
+                backend_log_tid=backend_log_tid,
             )
             request_id = cls._build_agent_request_id(task_id)
             # request_id 是本次真实 Agent 调用的唯一标识，写入审计 payload 后

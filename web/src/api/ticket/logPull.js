@@ -358,3 +358,23 @@ export function getTicketLogLineContent(query) {
   });
 }
 
+
+// ==================== 后端日志探查（AI 取证扩展） ====================
+
+// 查询后端日志探查配置（脱敏，不含凭证）
+export function getTicketBackendLogConfig() {
+  return request({
+    url: '/ticket/backend-log/config',
+    method: 'get',
+  });
+}
+
+// 执行后端日志探查（locate=探测哪些应用有该 tid 日志 / fetch=拉取日志内容 / list-apps=列出可用应用）
+export function probeTicketBackendLog(data) {
+  return request({
+    url: '/ticket/backend-log/probe',
+    method: 'post',
+    data,
+    timeout: 200000,
+  });
+}

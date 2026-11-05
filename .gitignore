@@ -183,3 +183,6 @@ client_new/build_webview/
 client_new/dist_webview/
 client_new/build_log*.txt
 .codeweaver/
+
+# 后端日志探查本机运行时配置（含凭证，不入库；样例见 runtime.example.json）
+client_new/services/backend_log_probe/runtime.json

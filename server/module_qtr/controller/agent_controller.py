@@ -23,6 +23,7 @@ from module_qtr.entity.vo.agent_dispatch_vo import AgentAiDispatchRequestModel
 from module_qtr.service.agent_bootstrap_service import AgentBootstrapService
 from module_qtr.service.agent_dispatch_service import AgentDispatchService
 from module_qtr.service.agent_service import (
+    BACKEND_LOG_QUERY_REQUEST_TYPE,
     CLIENT_LOG_REQUEST_TYPE,
     FILE_RESOURCE_REQUEST_TYPE,
     UNIDATA_GRID_REQUEST_TYPE,
@@ -288,6 +289,7 @@ async def _stash_orphan_response_chunk(
             FILE_RESOURCE_REQUEST_TYPE,
             CLIENT_LOG_REQUEST_TYPE,
             UNIDATA_GRID_REQUEST_TYPE,
+            BACKEND_LOG_QUERY_REQUEST_TYPE,
         ):
             inner_response: Any = AgentResponseWebUI(**response_data)
         else:

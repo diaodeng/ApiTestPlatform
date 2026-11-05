@@ -12,6 +12,7 @@
   import LogPullNotifyConfigFields from '@/components/ticket/LogPullNotifyConfigFields.vue'
 import LogViewerDialog from '@/components/ticket/LogViewerDialog.vue';
 import DbViewerDialog from '@/components/ticket/DbViewerDialog.vue';
+import BackendLogProbePanel from '@/components/ticket/BackendLogProbePanel.vue';
   import { getTicketSummary } from '@/api/ticket/ticket';
   import {
     getLogPullStatusTagType,
@@ -821,6 +822,17 @@ import DbViewerDialog from '@/components/ticket/DbViewerDialog.vue';
     </template>
   </LogViewerDialog>
 
+  <!-- 后端日志探查：按 tid 探测/拉取后端应用容器内日志（AI 取证扩展，工单全生命周期可用） -->
+  <el-collapse class="mb16 backend-log-collapse">
+    <el-collapse-item name="backendLog">
+      <template #title>
+        <span class="backend-log-title">后端日志探查（按 TraceID 检索后端应用日志）</span>
+        <el-tag size="small" type="info" class="ml8">AI 取证扩展</el-tag>
+      </template>
+      <BackendLogProbePanel :ticket="detailRef" />
+    </el-collapse-item>
+  </el-collapse>
+
   <!-- DB 在线查看：表树 + 分页数据 + 只读 SQL -->
   <DbViewerDialog v-model="dbViewerVisible" :record="dbViewerRecord" />
 </template>
@@ -830,6 +842,14 @@ import DbViewerDialog from '@/components/ticket/DbViewerDialog.vue';
     display: flex;
     justify-content: start;
     gap: 12px;
+  }
+
+  .backend-log-title {
+    font-weight: 500;
+  }
+
+  .ml8 {
+    margin-left: 8px;
   }
 
   .panel-inline {
