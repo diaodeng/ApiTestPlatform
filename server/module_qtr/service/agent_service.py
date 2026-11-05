@@ -239,8 +239,11 @@ async def _send_message_on_agent_loop(
             # 200 仅表示 Agent 网关已完成传输；业务执行失败时透传内层错误，
             # 避免统一的“操作成功”覆盖 Worker 的真实失败原因。
             response_message = "操作成功"
-            if isinstance(response, (AgentResponseWebUI, AgentResponseBackendLog)) and not response.success:
+            if isinstance(response, AgentResponseWebUI) and not response.success:
                 response_message = response.error_message or response.message or "Agent 执行失败"
+            elif isinstance(response, AgentResponseBackendLog) and not response.success:
+                # 探查契约没有 error_message 字段（失败原因在 skippedApps/message 里）
+                response_message = response.message or response.error or "Agent 执行失败"
             response = handle_response((AgentResponseEnum.SUCCESS.value, response, response_message))
             return response
         except asyncio.CancelledError:
