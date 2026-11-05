@@ -88,12 +88,17 @@ async def probe_backend_log(request: Request, model: TicketBackendLogProbeReques
 )
 @log_decorator(title="工单管理", business_type=0)
 async def get_backend_log_content(request: Request, model: TicketBackendLogContentModel,
+                                  query_db: AsyncSession = Depends(async_get_db),
                                   current_user: CurrentUserModel = Depends(LoginService.get_current_user)):
     """
     探查产物正文查看：凭 fetch 结果回传的 resourceId+sha256 走 Agent 受控 file_read 取回。
 
+    ⚠️ query_db 必须显式注入（本方法不使用数据库，但 @log_decorator 经
+    kwargs.get("query_db") 取会话传给 get_current_user 记审计——缺依赖拿到
+    None 会 AttributeError 500，业务一行不执行）。
     :param request: HTTP 请求上下文（log_decorator 审计用）
     :param model: 正文查看请求（agentCode/resourceId/sha256）
+    :param query_db: 异步会话（log_decorator 审计链路用，业务不消费）
     """
     model.normalize()
     try:
