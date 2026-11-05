@@ -54,3 +54,11 @@
 修复：新增探查专属响应契约 `AgentResponseBackendLog`，装配与跨进程分派均按 request_type 精确路由（键名双兼容同进程/跨进程两种序列化形态）。修复后页面与文件圈定弹窗可直接看到"实例枚举业务失败 flag=40001 msg=SSO 返回用户token过期"这类可行动的错误原因。
 
 **Cookie 过期是预期行为**（JWT 有效期约 7 天）：到 统一凭证管理 更新「后端日志探查-CMDB」凭证的 Cookie 即恢复。
+
+### 6. 追补（同日）：提前收误触发修复（f41ebd7f，需 Agent 重打包）
+
+线上实锤：locate 返回 `hitFiles: []` 但 `earlyStop: true` 且全量零命中——提前收的命中判定用了返回值真值判断，而 worker 返回元组 `(dirs, files, reason)`，**空命中元组也是真值**，首个完成的 Pod（零命中）就停掉了同应用其余实例（含 tid 所在的、还没轮到执行的实例）。
+
+修复：命中判定改显式谓词 `hit_check`（files 非空才算命中）。同批修复服务端探查失败响应装配访问不存在的 `error_message` 字段导致的 AttributeError（被兜底吞成 UNKNOWN_EXCEPTION）。
+
+**部署：服务端重启 + Agent 重打包**（两个修复分别涉及两端）。
