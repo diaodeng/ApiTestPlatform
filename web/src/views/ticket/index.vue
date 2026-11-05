@@ -1997,16 +1997,32 @@
     return showMoreSearchFilters.value || pinned.includes(key);
   }
 
+  /**
+   * 判断单个条件值是否"有值"（参与徽标计数）：
+   * 数组需含非空元素（时间范围清空后残留 ['',''] 不算有值），字符串需非空白；
+   * 其余按真值判断。
+   * @param {*} value 条件当前值
+   * @returns {boolean} 是否有值
+   */
+  function isFilterValueActive(value) {
+    if (Array.isArray(value)) {
+      return value.some((item) => item !== undefined && item !== null && String(item).trim() !== '');
+    }
+    if (typeof value === 'string') {
+      return value.trim() !== '';
+    }
+    return !!value;
+  }
+
   // 收起状态下"被折叠隐藏且生效"的条件数（展开按钮徽标；展开时徽标隐藏）。
-  // 只统计当前不可见的条件：已外显（pinned）或有值的常显条件不计入，
+  // 只统计当前不可见的条件：已外显（pinned）的条件不计入，
   // 无隐藏生效条件时不显示数字。
   const moreFilterActiveCount = computed(() =>
     MORE_FILTER_META.filter((item) => {
       if (isMoreFilterVisible(item.key)) {
         return false;
       }
-      const value = item.value();
-      return Array.isArray(value) ? value.length > 0 : !!value;
+      return isFilterValueActive(item.value());
     }).length
   );
 
@@ -3316,19 +3332,24 @@
     loadTicketFilterConfig().finally(() => {
       // 回填收尾：等模块候选按回填的 projectIds 重载完成后，剔除不在候选内的
       // 模块/模块Code（配置里可能存了项目范围外的失效值）；联动 watch 被
-      // suppressProjectLinkage 抑制，此处的收敛是配置回填路径的唯一有效性校验
+      // suppressProjectLinkage 抑制，此处的收敛是配置回填路径的唯一有效性校验。
+      // 候选重载失败时跳过收敛直接拉列表（不因选项接口偶发异常导致列表空白）
       loadQueryModuleOptions(queryParams.value.projectIds, {
         moduleIds: queryParams.value.moduleIds,
         moduleCodes: queryParams.value.moduleCodes,
-      }).then(() => {
-        queryParams.value.moduleIds = filterInvalidQueryValues(
-          queryParams.value.moduleIds,
-          queryModuleOptions.value
-        );
-        queryParams.value.moduleCodes = filterInvalidQueryValues(
-          queryParams.value.moduleCodes,
-          queryModuleCodeOptions.value
-        );
+      }).then(
+        () => {
+          queryParams.value.moduleIds = filterInvalidQueryValues(
+            queryParams.value.moduleIds,
+            queryModuleOptions.value
+          );
+          queryParams.value.moduleCodes = filterInvalidQueryValues(
+            queryParams.value.moduleCodes,
+            queryModuleCodeOptions.value
+          );
+        },
+        () => { /* 模块选项加载失败：跳过失效值收敛，按回填原值查询 */ }
+      ).finally(() => {
         getList();
       });
     });

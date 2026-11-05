@@ -256,17 +256,18 @@ export function useOptions() {
    * @param {object} currentValues 当前已选模块条件 { moduleIds, moduleCodes }，用于空态判定
    * @returns {Promise<void>}
    */
-  let allQueryModulesCache = null;
+  // 全量模块请求 Promise 缓存：缓存 Promise 而非结果，避免并发调用在响应到达前
+  // 各自发起重复请求（初始化时联动 watch 与配置回填收尾会先后各调一次）
+  let allQueryModulesPromise = null;
+  function ensureAllQueryModules() {
+    if (!allQueryModulesPromise) {
+      allQueryModulesPromise = listTicketModuleOptions({}).then((response) => response.data || []);
+    }
+    return allQueryModulesPromise;
+  }
   function loadQueryModuleOptions(projectIds, currentValues = {}) {
     const selectedProjectIds = normalizeQueryList(projectIds).map((item) => String(item));
-    // 全量模块只拉一次，之后联动收敛/映射构建全部走缓存
-    const ensureAllModules = allQueryModulesCache
-      ? Promise.resolve(allQueryModulesCache)
-      : listTicketModuleOptions({}).then((response) => {
-          allQueryModulesCache = response.data || [];
-          return allQueryModulesCache;
-        });
-    return ensureAllModules.then((allModules) => {
+    return ensureAllQueryModules().then((allModules) => {
       // moduleId → projectId 映射：始终基于全量构建，减少项目时据此剔除模块
       moduleProjectMap.value = new Map(
         allModules
