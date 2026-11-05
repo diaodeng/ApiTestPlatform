@@ -35,3 +35,5 @@ class FlowItem:
     breakpoint_stage: str = ""
     breakpoint_paused: bool = False
     breakpoint_status_text: str = ""
+    # 响应来源标记：空串=真实/远程mock响应；local-file(文件名)=本地文件Mock命中；错误时为 local-file(错误: 原因)
+    mock_source: str = ""

@@ -415,7 +415,11 @@ export function mitmPage(mount) {
               title: "该流量已暂停等待断点处理，点击立即放行；编辑内容请在详情区操作",
               onclick: (e) => { e.stopPropagation(); passFlow({}, f); },
             })
-          : (f.breakpoint_matched ? el("span", { class: "chip ok", text: "匹配" }) : ""))
+          : (f.breakpoint_matched ? el("span", { class: "chip ok", text: "匹配" }) : ""),
+          // 本地文件 Mock 命中标记：便于与远程 mock / 真实响应区分
+          f.mock_source && f.mock_source.startsWith("local-file")
+            ? el("span", { class: "chip", text: "本地", title: `本地文件 Mock：${f.mock_source}` })
+            : "")
       );
       flowTbody.append(tr);
     }
@@ -1184,6 +1188,189 @@ export function mitmPage(mount) {
     const addHeadersArea = textArea(c.add_headers, 3, "每行一个，格式：Content-Type=application/json");
     const addBodyArea = textArea(c.add_body, 3, "Mock 请求附加的 Body 文本，通常为 JSON");
 
+    // ---- 本地文件 Mock 规则 ----
+    // 规则值直接指向本地文件，命中后返回文件内容，不探测远程 mock；
+    // 适合十几 MB 级别的大响应模板（不宜入库的场景）。
+    // 设置表单只保留总开关与「管理本地规则」入口，列表与增删改在管理弹窗内进行。
+    const localMockEnabledBox = checkbox("启用本地文件 Mock", !!c.local_mock_enabled);
+    // 深拷贝一份工作副本：管理弹窗内的增删改先落工作副本，「保存配置」时统一提交
+    const localMockRules = Array.isArray(c.local_mock_rules) ? JSON.parse(JSON.stringify(c.local_mock_rules)) : [];
+
+    // 打开单条规则编辑弹窗；done 回调带回编辑后的规则对象（含 id）
+    const openRuleEditor = (rule, done) => {
+      const r = rule || {};
+      const nameInput = textInput(String(r.name || ""), { placeholder: "规则名，如 获取套餐商品", style: "flex:1" });
+      const matchTypeSelect = select(
+        [
+          { value: "contains", label: "包含（子串）" },
+          { value: "exact", label: "精确匹配" },
+          { value: "prefix", label: "前缀匹配" },
+          { value: "regex", label: "正则匹配" },
+        ],
+        r.match_type || "contains");
+      const methodSelect = select(
+        ["ANY", "GET", "POST", "PUT", "DELETE", "PATCH"].map((m) => ({ value: m, label: m === "ANY" ? "ANY（不限）" : m })),
+        (r.method || "ANY").toUpperCase());
+      const pathInput = textInput(String(r.path || ""), {
+        placeholder: "匹配路径（不含 query），如 /pos/v6/goods/querySetMealGoods",
+        style: "flex:1",
+      });
+      const statusCodeInput = textInput(String(r.status_code ?? 200), { type: "number", style: "width:100px" });
+      const contentTypeSelect = select(
+        [
+          { value: "application/json", label: "JSON（application/json）" },
+          { value: "text/html", label: "HTML（text/html）" },
+          { value: "text/plain", label: "纯文本（text/plain）" },
+          { value: "application/octet-stream", label: "二进制（application/octet-stream）" },
+          { value: "application/xml", label: "XML（application/xml）" },
+        ],
+        r.content_type || "application/json");
+      const extraHeadersArea = textArea(r.extra_headers, 2, "可选，每行一条响应头，格式 k=v 或 k: v");
+      const delayInput = textInput(String(r.delay_ms ?? 0), { type: "number", style: "width:100px" });
+      const filePathInput = textInput(String(r.file_path || ""), {
+        placeholder: "响应体来源文件绝对路径",
+        style: "flex:1",
+      });
+      const enabledBox = checkbox("启用该规则", r.enabled !== false);
+      const filePickBtn = el("button", {
+        class: "btn small", text: "选择文件",
+        onclick: async () => {
+          // choose_file 返回 {ok, path}，ok=false 表示用户取消或窗口不可用；
+          // 过滤串只传一段：'|' 会拆成多个过滤器，第二段缺括号会被拼成非法描述导致 pywebview 抛错
+          const res = await call("choose_file", "选择 Mock 响应文件", "所有文件 (*.*)");
+          if (!res.ok) return;
+          filePathInput.value = String(res.path || "");
+        },
+      });
+      const body = el(
+        "div", {},
+        el("div", { class: "form-section", text: "匹配条件" }),
+        el("div", { class: "form-row" }, labelWith("规则名", "仅用于列表辨识，不参与匹配。"), nameInput),
+        el("div", { class: "form-row" },
+          labelWith("匹配方式", "路径匹配口径：包含=路径含关键字；精确=完全相等；前缀=以关键字开头；正则=按正则表达式 search 匹配。均忽略大小写，query 不参与匹配。"),
+          matchTypeSelect),
+        el("div", { class: "form-row" }, labelWith("请求方法", "ANY 不限方法；选择具体方法时严格按大写比较。"), methodSelect),
+        el("div", { class: "form-row" }, labelWith("路径", "要拦截的请求路径关键字。"), pathInput),
+        el("div", { class: "form-section", text: "响应定义" }),
+        el("div", { class: "form-row" },
+          labelWith("状态码", "返回给客户端的 HTTP 状态码，默认 200。"), statusCodeInput),
+        el("div", { class: "form-row" },
+          labelWith("响应格式", "响应 Content-Type。文件内容不会做格式转换，按文件实际内容选择。"), contentTypeSelect),
+        el("div", { class: "form-row" }, labelWith("附加响应头", "可选，追加到响应中的自定义头。Content-Type 以「响应格式」为准，此处同名配置会被忽略。"), extraHeadersArea),
+        el("div", { class: "form-row" },
+          labelWith("响应延迟(毫秒)", "命中后等待指定毫秒数再返回，模拟慢接口；0 不延迟。"), delayInput),
+        el("div", { class: "form-row" }, labelWith("响应文件", "响应体直接读该文件内容，文件变更后下一次请求自动使用新内容。"), filePathInput, filePickBtn),
+        el("div", { class: "form-row" }, enabledBox),
+      );
+      const editorModal = openModal({
+        title: rule ? "编辑本地 Mock 规则" : "新增本地 Mock 规则", body,
+        footer: el("button", {
+          class: "btn primary", text: "确定",
+          onclick: () => {
+            const path = pathInput.value.trim();
+            const filePath = filePathInput.value.trim();
+            if (!path) return toast("路径不能为空", "error");
+            if (!filePath) return toast("响应文件不能为空", "error");
+            editorModal.close();
+            done({
+              id: r.id || `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+              name: nameInput.value.trim() || path,
+              match_type: matchTypeSelect.value,
+              method: methodSelect.value,
+              path,
+              status_code: Number(statusCodeInput.value || 200),
+              content_type: contentTypeSelect.value,
+              extra_headers: extraHeadersArea.value,
+              delay_ms: Number(delayInput.value || 0),
+              file_path: filePath,
+              enabled: isChecked(enabledBox),
+            });
+          },
+        }),
+      });
+    };
+
+    // 打开「管理本地规则」弹窗：规则列表、新增/编辑/删除/启停都在弹窗内操作，
+    // 变更实时写回 localMockRules 工作副本，最终随设置弹窗「保存配置」统一提交生效。
+    const openRulesManager = () => {
+      const rulesTableWrap = el("div", {});
+      const countLabel = el("span", { class: "sub", text: "" });
+      const syncCount = () => {
+        countLabel.textContent = `共 ${localMockRules.length} 条规则（变更将在设置弹窗点「保存配置」后生效）`;
+      };
+      const renderRulesTable = () => {
+        clear(rulesTableWrap);
+        syncCount();
+        if (!localMockRules.length) {
+          rulesTableWrap.append(el("div", { class: "sub", text: "暂无规则。新增规则后，命中请求将直接返回本地文件内容，不再请求远程 Mock 服务。" }));
+          return;
+        }
+        const table = el("table", { class: "kv-table", style: "width:100%" });
+        table.append(el("tr", {},
+          el("th", { text: "状态" }), el("th", { text: "规则名" }),
+          el("th", { text: "匹配" }), el("th", { text: "路径" }),
+          el("th", { text: "状态码" }), el("th", { text: "响应文件" }),
+          el("th", { text: "操作" })));
+        localMockRules.forEach((rule, index) => {
+          const enableBtn = el("button", {
+            class: "btn small", text: rule.enabled === false ? "启用" : "停用",
+            title: rule.enabled === false ? "当前已停用，点击启用" : "当前已启用，点击停用",
+            onclick: () => { rule.enabled = rule.enabled === false; renderRulesTable(); },
+          });
+          const editBtn = el("button", {
+            class: "btn small", text: "编辑",
+            onclick: () => openRuleEditor(rule, (updated) => {
+              localMockRules[index] = updated;
+              renderRulesTable();
+            }),
+          });
+          const delBtn = el("button", {
+            class: "btn small", text: "删除",
+            onclick: () => {
+              const confirmModal = openModal({
+                title: "删除确认",
+                body: el("div", { text: `确定删除规则「${rule.name || rule.path}」？` }),
+                footer: [
+                  el("button", { class: "btn", text: "取消", onclick: () => confirmModal.close() }),
+                  el("button", {
+                    class: "btn primary", text: "删除",
+                    onclick: () => {
+                      localMockRules.splice(index, 1);
+                      renderRulesTable();
+                      confirmModal.close();
+                    },
+                  }),
+                ],
+              });
+            },
+          });
+          table.append(el("tr", {},
+            el("td", {}, el("span", { class: "chip" + (rule.enabled === false ? "" : " ok"), text: rule.enabled === false ? "停用" : "启用" })),
+            el("td", { text: rule.name || "-" }),
+            el("td", { text: `${rule.method || "ANY"} ${rule.match_type || "contains"}` }),
+            el("td", { class: "mono small", text: rule.path || "-" }),
+            el("td", { text: String(rule.status_code ?? 200) }),
+            el("td", { class: "mono small", text: rule.file_path || "-", title: rule.file_path || "" }),
+            el("td", {}, enableBtn, " ", editBtn, " ", delBtn)));
+        });
+        rulesTableWrap.append(table);
+      };
+      renderRulesTable();
+      const addBtn = el("button", {
+        class: "btn small primary", text: "新增规则",
+        onclick: () => openRuleEditor(null, (rule) => { localMockRules.push(rule); renderRulesTable(); }),
+      });
+      openModal({
+        title: "管理本地 Mock 规则", body: el("div", {}, countLabel, rulesTableWrap), wide: true,
+        footer: addBtn,
+      });
+    };
+    const manageRulesBtn = el("button", {
+      class: "btn", text: "管理本地规则",
+      title: "打开本地 Mock 规则列表，进行新增、编辑、删除与启停",
+      onclick: openRulesManager,
+    });
+
     // ---- 过滤与拦截（开关与配置内容同行展示）----
     // 断点拦截已外移到页面工具栏（快捷操作），此处不再重复提供
     const openIncludeBox = checkbox("启用包含规则", !!c.open_include);
@@ -1230,6 +1417,10 @@ export function mitmPage(mount) {
       el("div", { class: "form-row" }, mockEnabledBox, mockServerInput),
       el("div", { class: "form-row" }, labelWith("附加请求头", "启用 Mock 后，转发到 Mock 服务的请求会附加这些请求头，每行一条 k=v。"), addHeadersArea),
       el("div", { class: "form-row" }, labelWith("附加 Body", "启用 Mock 后，转发到 Mock 服务的请求会附加此 Body 文本。"), addBodyArea),
+      el("div", { class: "form-section", text: "本地文件 Mock" }),
+      el("div", { class: "form-row" },
+        labelWith("本地规则", "规则值直接指向本地文件，命中后直接返回文件内容，不请求远程 Mock 服务；适合十几 MB 级别的大响应模板。优先级高于远程 Mock。保存配置后立即生效（无需重启代理）。"),
+        localMockEnabledBox, manageRulesBtn),
       el("div", { class: "form-section", text: "过滤与拦截" }),
       el("div", { class: "form-row" }, openIncludeBox, includeArea),
       el("div", { class: "form-row" }, openExcludeBox, excludeArea),
@@ -1258,6 +1449,8 @@ export function mitmPage(mount) {
           config.is_mock = isChecked(mockEnabledBox);
           config.add_headers = addHeadersArea.value;
           config.add_body = addBodyArea.value;
+          config.local_mock_enabled = isChecked(localMockEnabledBox);
+          config.local_mock_rules = localMockRules;
           // 断点拦截两项在页面工具栏维护，弹窗保存时保持 config 现值不覆盖
           config.open_include = isChecked(openIncludeBox);
           config.include = includeArea.value;

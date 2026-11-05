@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -13,6 +14,12 @@ from utils.http_defaults import DEFAULT_HTTP_TIMEOUT
 from utils.mitm_body_encoding import decode_body, infer_encoding
 
 from .runtime_config import RuntimeConfig
+from .local_mock import (
+    build_local_mock_headers,
+    format_local_mock_file_error,
+    load_local_mock_content,
+    match_local_mock_rule,
+)
 
 
 class MockHandle:
@@ -209,6 +216,19 @@ class MockHandle:
         if config.open_exclude and path in exclude_paths:
             return
 
+        # ===== 本地文件 Mock：命中规则直接返回本地文件内容，短路远程 mock 探测 =====
+        # 大数据量响应模板（十几MB级别）不宜入库，规则值直接指向本地文件；
+        # 命中本地规则后不再探测远程 mock 服务，未命中落回远程探测链路。
+        if getattr(config, "local_mock_enabled", False):
+            local_rule = match_local_mock_rule(
+                getattr(config, "local_mock_rules", None) or [],
+                flow.request.method,
+                path,
+            )
+            if local_rule is not None:
+                await self._apply_local_mock(flow, item, local_rule)
+                return
+
         try:
             probe_timeout = DEFAULT_HTTP_TIMEOUT
             if flow.metadata.get("breakpoint_matched"):
@@ -254,6 +274,48 @@ class MockHandle:
             return
         except Exception as e:
             logger.exception(e)
+
+    async def _apply_local_mock(self, flow: HTTPFlow, item: FlowItem, rule):
+        """
+        执行本地文件 Mock：读本地文件内容构造响应并直接返回。
+
+        处理顺序：规则延迟 → 线程池读文件（带 mtime 缓存）→ Response.make 构造响应。
+        文件读取失败时不放行真实请求也不探测远程 mock（规则已命中，语义上是"这个
+        路径就该被 mock"），返回 500 并在 UI 标注原因，便于发现文件被移动/删除。
+
+        :param flow: mitmproxy 请求流
+        :param item: UI 流量对象
+        :param rule: 命中的本地 mock 规则
+        """
+        if rule.delay_ms and rule.delay_ms > 0:
+            await asyncio.sleep(rule.delay_ms / 1000.0)
+
+        try:
+            content = await load_local_mock_content(rule.file_path)
+        except Exception as e:
+            message = format_local_mock_file_error(rule.file_path, e)
+            logger.error(message)
+            if item:
+                item.mock_source = f"local-file(错误: {e})"
+                self._emit_flow("update", item)
+            flow.response = Response.make(
+                500,
+                message.encode("utf-8"),
+                {"content-type": "text/plain; charset=utf-8"},
+            )
+            return
+
+        flow.response = Response.make(
+            rule.status_code,
+            content,
+            build_local_mock_headers(rule),
+        )
+        if item:
+            item.mock_source = f"local-file({os.path.basename(rule.file_path)})"
+        logger.info(
+            f"本地mock命中 rule={rule.name}, path={flow.request.path}, "
+            f"file={rule.file_path}, bytes={len(content)}, status={rule.status_code}"
+        )
 
     async def response(self, flow: HTTPFlow):
         """
