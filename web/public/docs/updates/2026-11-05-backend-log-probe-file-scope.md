@@ -62,3 +62,13 @@
 修复：命中判定改显式谓词 `hit_check`（files 非空才算命中）。同批修复服务端探查失败响应装配访问不存在的 `error_message` 字段导致的 AttributeError（被兜底吞成 UNKNOWN_EXCEPTION）。
 
 **部署：服务端重启 + Agent 重打包**（两个修复分别涉及两端）。
+
+### 7. 追补（同日）：fetch 结果页面可查看正文
+
+- fetch 请求新增 `registerContent` 开关（页面链路默认开）：产物登记为 **Agent 受控资源**（复用 evidence 截图同款 manifest 通道，`evidlog_` 前缀），结果行回传 `resourceId/sha256/expires`；
+- 服务端新增 `POST /ticket/backend-log/content`：凭 resourceId+sha256 走 Agent 受控 `file_read` 取回正文（摘要二次校验防错位；resourceId 形态白名单只接受探查产物前缀，拒绝注入）；
+- 前端 fetch 结果表新增「查看」操作：弹窗展示日志正文（等宽字体+自动换行，证据文件名+字节数元信息）；
+- 产物过期（Agent 清理节奏约 24h）后查看会提示"已过期被清理，请重新拉取"；
+- AI 取证链路（evidenceDir 落盘）不受影响，不传该开关避免双写。
+
+**部署：服务端重启 + Agent 重打包 + 前端重建 dist。**

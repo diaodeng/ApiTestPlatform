@@ -871,7 +871,8 @@ class BackendLogProbeService:
     def fetch(self, tid_full: str, app_codes: list[str] | None = None,
               evidence_dir: str | None = None, max_lines: int | None = None,
               include_large: bool = False, grep_keys: list[str] | None = None,
-              file_names: list[str] | None = None) -> ProbeResult:
+              file_names: list[str] | None = None,
+              register_content: bool = False) -> ProbeResult:
         """拉取命中日志（行数上限 caps 控制）。
 
         :param include_large: 是否追加扫描大文件当天分片（2G 级文件单遍 8-40s，
@@ -881,6 +882,9 @@ class BackendLogProbeService:
         :param grep_keys: 关键字模式键（build_keyword_keys 产物）
         :param file_names: 用户圈定的文件名列表（裸文件名；显式选择含大文件时
             应配合 include_large=True 放宽超时链）
+        :param register_content: 是否把产物登记为 Agent 受控资源（页面查看链路：
+            pods 行回传 resourceId/sha256/expires，服务端凭此走 file_read 取回正文；
+            AI 取证链路走 evidence_dir 落盘，不需要本开关）
         """
         t0 = time.time()
         result = ProbeResult(action="fetch")
@@ -954,6 +958,23 @@ class BackendLogProbeService:
                 elif content:
                     result.pods.append({"app": app.appCode, "lines": content.count("\n") + 1,
                                         "bytes": len(content.encode("utf-8")), "endReason": reason})
+                # 页面查看链路：产物登记为 Agent 受控资源（manifest + resources/{id}），
+                # 服务端/前端凭 resourceId+sha256 走 file_read 取回正文。登记失败只
+                # 记日志不阻断 fetch 结果（页面仍显示行数，只是无"查看"入口）。
+                if content and register_content:
+                    try:
+                        from services.evidence_file_service import AgentEvidenceFileService
+
+                        meta = AgentEvidenceFileService().save_text_file(
+                            content.encode("utf-8"),
+                            original_file_name=f"{app.appCode}-{id_label}.log",
+                        )
+                        if result.pods:
+                            result.pods[-1]["resourceId"] = meta["resourceId"]
+                            result.pods[-1]["sha256"] = meta["sha256"]
+                            result.pods[-1]["expires"] = meta["expires"]
+                    except Exception as exc:  # pragma: no cover - 登记失败旁路
+                        logger.warning(f"探查产物资源登记失败（忽略，页面无查看入口）: app={app.appCode}, error={exc}")
             except (BackendLogProbeConfigError, BackendLogProbeNetworkError, ValueError) as exc:
                 result.skippedApps.append({"app": app.appCode, "reason": str(exc)})
         result.ok = result.totalLines > 0

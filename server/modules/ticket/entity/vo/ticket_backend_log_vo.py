@@ -29,6 +29,10 @@ class TicketBackendLogProbeRequestModel(BaseModel):
         description="圈定的日志文件名列表（裸文件名不含目录，最多 20 个；"
                     "空=默认分级文件集合；list-files 动作返回的可选项）",
     )
+    register_content: bool = Field(
+        default=False, alias="registerContent",
+        description="fetch 是否把产物登记为 Agent 受控资源（回传 resourceId，供页面查看正文）",
+    )
 
     def normalize(self) -> None:
         """提交前归一化：去空白、校验 action。"""

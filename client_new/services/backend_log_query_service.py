@@ -69,6 +69,10 @@ class BackendLogQueryService:
                     max_lines=message_data.get("maxLines"),
                     include_large=bool(message_data.get("includeLarge")),
                     grep_keys=keywords, file_names=file_names,
+                    # 页面查看链路：产物登记为 Agent 受控资源（resourceId 随结果回传，
+                    # 服务端凭此走 file_read 取回正文）。AI 取证链路（evidenceDir 落盘）
+                    # 不传本开关，避免同一份产物双写。
+                    register_content=bool(message_data.get("registerContent")),
                 )
             return {"success": result.ok, **result.to_dict()}
 

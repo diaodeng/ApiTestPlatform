@@ -378,3 +378,13 @@ export function probeTicketBackendLog(data) {
     timeout: 200000,
   });
 }
+
+// 探查产物正文查看（凭 fetch 回传的 resourceId+sha256 走 Agent 受控 file_read 取回）
+export function getTicketBackendLogContent(data) {
+  return request({
+    url: '/ticket/backend-log/content',
+    method: 'post',
+    data,
+    timeout: 90000,
+  });
+}

@@ -40,18 +40,23 @@ class AgentEvidenceFileService:
         self.store = store or ResourceManifestStore()
         self.manifest_ttl_seconds = max(1.0, float(manifest_ttl_seconds))
 
-    def save_screenshot(
+    def save_text_file(
         self,
         content: bytes,
         *,
         original_file_name: str,
-        mime_type: str = "image/png",
+        mime_type: str = "text/plain",
     ) -> dict[str, Any]:
-        """原子写入截图并登记 manifest，返回不含正文的受控元数据。"""
-        if not isinstance(content, bytes) or not content:
-            raise ValueError("截图正文为空")
+        """原子写入文本类产物（如探查日志证据）并登记 manifest，返回受控元数据。
 
-        resource_id = f"evidence_{uuid.uuid4().hex}"
+        与 save_screenshot 同一受控存储通道（resources/{resourceId} + manifest），
+        差异仅在 resource_id 前缀（evidlog 文本类）与默认 MIME；服务端后续凭
+        resourceId + sha256 走 file_read 取回正文（摘要二次校验防错位）。
+        """
+        if not isinstance(content, bytes) or not content:
+            raise ValueError("文本产物正文为空")
+
+        resource_id = f"evidlog_{uuid.uuid4().hex}"
         file_name = self._safe_file_name(original_file_name)
         final_path = self.store.resource_path(resource_id)
         temporary_path: Path | None = None
@@ -59,7 +64,7 @@ class AgentEvidenceFileService:
             temporary_path = self._write_temporary_file(content)
             file_size, sha256 = self._hash_file(temporary_path)
             if final_path.exists():
-                raise RuntimeError("截图资源标识冲突")
+                raise RuntimeError("文本产物资源标识冲突")
             os.replace(temporary_path, final_path)
             temporary_path = None
             now = utc_now_iso()
@@ -67,7 +72,7 @@ class AgentEvidenceFileService:
                 resource_id=resource_id,
                 locator=self.store.locator_for(resource_id),
                 original_file_name=file_name,
-                mime_type=str(mime_type or "image/png"),
+                mime_type=str(mime_type or "text/plain"),
                 size=file_size,
                 sha256=sha256,
                 version=1,
@@ -84,8 +89,6 @@ class AgentEvidenceFileService:
                 "fileSize": manifest.size,
                 "sha256": manifest.sha256,
                 "version": manifest.version,
-                # ISO8601 UTC 过期时间：随产物事件上报服务端落库 expires_at，
-                # 服务端据此提前判定"资源已过期"并与 Agent 清理节奏对齐。
                 "expires": manifest.expires,
             }
         except (OSError, ManifestValidationError, RuntimeError, ValueError):

@@ -191,7 +191,8 @@ class TicketBackendLogProbeService:
                     tid: str | None = None, apps: list[str] | None = None,
                     use_all: bool = False, max_lines: int | None = None,
                     include_large: bool = False, keywords: list[str] | None = None,
-                    files: list[str] | None = None) -> dict[str, Any]:
+                    files: list[str] | None = None,
+                    register_content: bool = False) -> dict[str, Any]:
         """下发探查请求并等待 Agent 结果（同步语义的异步编排）。
 
         :param agent_code: 目标 Agent 编码（探查在网络可达的客户端上执行）
@@ -199,6 +200,7 @@ class TicketBackendLogProbeService:
         :param tid: 三段式 trace 标识（locate/fetch 时与 keywords 二选一）
         :param keywords: 关键字模式键（独立探查页任意内容检索；给出时优先于 tid）
         :param files: 圈定的文件名列表（裸文件名；locate/fetch 有效，list-files 忽略）
+        :param register_content: fetch 是否登记产物资源（页面查看链路）
         :return: Agent 端统一结果（success/action/probedApps/pods/...）
         """
         if action not in SUPPORTED_ACTIONS:
@@ -230,6 +232,8 @@ class TicketBackendLogProbeService:
             message["includeLarge"] = True
         if files:
             message["files"] = files
+        if register_content:
+            message["registerContent"] = True
         timeout = _ACTION_TIMEOUT_SECONDS.get(action, 90)
         if action == "fetch" and include_large:
             # 逐 Pod 扫大文件实测可达 10 分钟级，默认 180s 会同步超时
@@ -273,4 +277,69 @@ class TicketBackendLogProbeService:
             "success": False,
             "errorCode": f"AGENT_STATUS_{status_code}",
             "message": f"Agent 探查失败（status={status_code}）: {message}",
+        }
+
+    # ---------- 产物正文查看（fetch 登记的 Agent 受控资源回读） ----------
+
+    # 正文查看的 Base64 载荷大小上限（Agent file_read 的 FILE_TOO_LARGE 拒绝更早触发，
+    # 这里是服务端再校验：探查产物本受 totalBytesPerTask 约束，正常远小于此值）
+    CONTENT_VIEW_MAX_BYTES = 8 * 1024 * 1024
+    # resourceId 前缀约束：探查产物登记走 evidlog_ 前缀（evidence_file_service.save_text_file），
+    # 不接受其他前缀——file_read 受控通道只对本域资源开放
+    _RESOURCE_ID_PATTERN_STR = r"^evidlog_[A-Za-z0-9]{32}$"
+
+    @classmethod
+    async def get_fetch_content(cls, agent_code: str, resource_id: str,
+                                sha256: str) -> dict[str, Any]:
+        """按 resourceId 取回探查产物正文（Agent 受控 file_read，摘要二次校验）。
+
+        与 configuration_task 的 _read_agent_resource 同款通道：resourceId/sha256
+        均来自 fetch 结果（Agent 登记时生成），服务端只做形态校验与转发，不落盘。
+        :param agent_code: fetch 执行时使用的 Agent（资源在该 Agent 的受控存储中）
+        :param resource_id: evidlog_ 前缀的受控资源 ID
+        :param sha256: 登记时的摘要（file_read expected_sha256 二次校验防错位）
+        :return: {success, content, fileName, size, truncated} 或 {success: False, message}
+        """
+        import re
+
+        resource_id = str(resource_id or "").strip()
+        sha256 = str(sha256 or "").strip().lower()
+        if not re.fullmatch(cls._RESOURCE_ID_PATTERN_STR, resource_id):
+            return {"success": False, "message": "resourceId 形态不合法（仅接受探查产物 evidlog_ 前缀）"}
+        if not re.fullmatch(r"^[a-f0-9]{64}$", sha256):
+            return {"success": False, "message": "sha256 形态不合法"}
+
+        from module_qtr.service.agent_file_transfer_service import AgentFileTransferService
+
+        try:
+            command_result = await AgentFileTransferService.send_command_async(
+                agent_code,
+                "file_read",
+                {"resource_id": resource_id, "expected_sha256": sha256},
+                timeout_seconds=60,
+            )
+        except Exception as exc:
+            logger.warning(f"探查产物正文读取失败（网关异常）: resource_id={resource_id}, error={exc}")
+            return {"success": False, "message": f"Agent 资源读取失败：{exc}"}
+        if not command_result.success:
+            return {
+                "success": False,
+                "message": command_result.error_message or "Agent 资源读取失败（可能已过期被清理，请重新拉取）",
+            }
+        data_text = str((command_result.data or {}).get("data") or "")
+        try:
+            import base64 as _b64
+
+            content = _b64.b64decode(data_text.encode("ascii"), validate=True)
+        except Exception:
+            return {"success": False, "message": "Agent 返回的产物内容不合法"}
+        if len(content) > cls.CONTENT_VIEW_MAX_BYTES:
+            return {"success": False, "message": "产物内容超过服务端查看大小上限"}
+        file_name = str((command_result.data or {}).get("original_file_name") or "")
+        return {
+            "success": True,
+            "fileName": file_name,
+            "size": len(content),
+            # 文本内容按 UTF-8 解码（探查产物由执行器以 UTF-8 写入）；个别非法字节替换显示
+            "content": content.decode("utf-8", errors="replace"),
         }
