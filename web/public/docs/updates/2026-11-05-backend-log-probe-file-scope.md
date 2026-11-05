@@ -76,3 +76,7 @@
 ### 8. 追补（同日）：controller 漏透传 registerContent 修复
 
 fetch 响应 pods 行无 resourceId（查看按钮不出现）：controller 调 probe() 时漏传 register_content（VO 契约与 service 签名均已有，唯独调用点没接）。已补齐并端到端验证消息组装包含 registerContent=true。**只需服务端重启**。
+
+### 9. 追补（同日）：content 接口缺 query_db 注入修复
+
+查看正文接口 500（Agent file_read 实际已成功）：`@log_decorator` 审计链路经 `kwargs.get("query_db")` 取会话传给 get_current_user，新接口因业务不用数据库没注入该依赖，拿到 None 后 db.query 崩。已显式注入（业务不消费，仅供审计），并新增 AST 静态检查防回归。**只需服务端重启。**
