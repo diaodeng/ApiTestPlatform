@@ -3,7 +3,6 @@ from pathlib import Path
 
 from loguru import logger
 
-
 def get_static_dir() -> Path:
     """
     前端静态资源目录：源码运行时在包内 static/；打包（PyInstaller）时
@@ -46,6 +45,18 @@ def run_app() -> int:
     if not entry.exists():
         logger.error(f"前端入口不存在: {entry}")
         return 1
+
+    # 渲染环境探测：WebView2 Runtime 缺失时 pywebview 会静默降级 IE 内核导致整页
+    # 空白且无报错（见 ui_web/utils/render_env.py 模块注释），启动前主动探测并落日志
+    from ui_web.utils.render_env import confirm_continue_without_webview2, log_render_environment
+
+    env_info = log_render_environment()
+    if not env_info["available"]:
+        # 用户选择"仍然继续"则保持降级行为（页面空白但至少窗口能开）；
+        # 选择"退出"直接返回，不进入窗口创建
+        if not confirm_continue_without_webview2(env_info):
+            logger.info("用户选择退出：未安装 WebView2 Runtime，终止启动")
+            return 1
 
     bridge_holder = {"window": None, "bridge": None}
 
@@ -98,8 +109,16 @@ def run_app() -> int:
     # 通过内置 HTTP 服务托管静态资源才能正常加载前端模块。
     debug = os.environ.get("QTRCLIENT_WEBVIEW_DEBUG") == "1"
     logger.info("启动 pywebview 主窗口")
+    # 窗口创建阶段（start 内部）pywebview 才实际选择渲染引擎；此处无法提前读到
+    # 最终值，但降级事实（无 WebView2）已在启动前探测落日志，标准 logging 拦接
+    # 会把 pywebview 的 DEBUG 级引擎选择日志送入 loguru（INFO 级文件 sink 会过滤
+    # DEBUG），故窗口关闭后由 log_gui_renderer 显式补一行 INFO 引擎结果。
     try:
         webview.start(debug=debug, http_server=True)
+        # start 正常返回（窗口关闭）后记录最终使用的渲染引擎，固化排障依据
+        from ui_web.utils.render_env import log_gui_renderer
+
+        log_gui_renderer()
     except Exception as e:
         logger.exception(f"pywebview 运行异常: {e}")
         bridge.shutdown()

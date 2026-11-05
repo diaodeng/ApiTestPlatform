@@ -89,10 +89,22 @@
 | 桌面录制覆盖层 | Agent 桌面测试的屏幕高亮/框选/批注覆盖层已用 pywebview 透明窗口补齐：录制视口描边为整窗点击穿透（不遮挡自动化操作），录制中可暂停并框选验证区域/忽略区域/新增断言（与原版交互一致） |
 | 打包 | 打包 spec 已同步更新（静态资源打入 `ui_web_static/`，移除 Qt 裁剪脚本），主程序不再携带 PySide6 |
 
+## 运行环境要求（重要）
+
+界面由 **Microsoft Edge WebView2 Runtime** 渲染（注意：这不是 Chrome/Edge 浏览器，是独立的系统运行时组件）：
+
+- **Windows 10/11 一般自带**（随 Edge 浏览器安装）；部分精简系统、LTSC、企业裁剪版可能没有；
+- **缺少时的表现**：启动弹窗提示，或页面整页空白——此时渲染引擎降级为 IE 内核，无法执行现代页面脚本；
+- **安装只需一次**：下载 Evergreen 独立安装器（无需安装 Edge 浏览器），安装完成后重新启动客户端即可；
+- **官方下载地址**：<https://developer.microsoft.com/microsoft-edge/webview2/>（选择 "Evergreen Standalone Installer" x64 版本）；
+- 同时要求 .NET Framework 4.6.2 及以上（Windows 10/11 自带满足）。
+
+客户端启动时会自动探测渲染环境并把结果写入日志（`logs/<日期>.log` 搜索「渲染环境探测」），包含 WebView2 版本、通道与最终使用的渲染引擎；缺少 WebView2 时启动前会弹窗提示下载地址，页面侧 8 秒未完成启动也会在窗口顶部显示同样的提示条。
+
 ## 常见问题
 
 **Q: 页面空白或启动失败？**
-查看 `logs/<日期>.log` 与 `logs/fatal_error.log`；前端运行时错误会以「前端js_error / js_rejection」关键字写入应用日志。
+先确认 WebView2 Runtime 是否安装（见上文「运行环境要求」，日志搜索「渲染环境探测」）。其余情况查看 `logs/<日期>.log` 与 `logs/fatal_error.log`；前端运行时错误会以「前端js_error / js_rejection / boot_watchdog」关键字写入应用日志。
 
 **Q: 双击多次启动会开多个窗口吗？**
 不会。通过命名互斥体保证单实例，重复启动时会自动把已运行的窗口带到前台。
