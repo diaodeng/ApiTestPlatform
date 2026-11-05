@@ -3333,6 +3333,9 @@
       // 回填收尾：等模块候选按回填的 projectIds 重载完成后，剔除不在候选内的
       // 模块/模块Code（配置里可能存了项目范围外的失效值）；联动 watch 被
       // suppressProjectLinkage 抑制，此处的收敛是配置回填路径的唯一有效性校验。
+      // 注意候选必须先提取原始值（moduleId/value）：候选是对象数组，
+      // 直接 String(对象) 得到 "[object Object]"，任何已选值都匹配不上，
+      // 会把回填的有效值全部误剔除（模块/模块Code 刷新不回显的根因）。
       // 候选重载失败时跳过收敛直接拉列表（不因选项接口偶发异常导致列表空白）
       loadQueryModuleOptions(queryParams.value.projectIds, {
         moduleIds: queryParams.value.moduleIds,
@@ -3341,11 +3344,11 @@
         () => {
           queryParams.value.moduleIds = filterInvalidQueryValues(
             queryParams.value.moduleIds,
-            queryModuleOptions.value
+            queryModuleOptions.value.map((item) => item.moduleId)
           );
           queryParams.value.moduleCodes = filterInvalidQueryValues(
             queryParams.value.moduleCodes,
-            queryModuleCodeOptions.value
+            queryModuleCodeOptions.value.map((item) => item.value)
           );
         },
         () => { /* 模块选项加载失败：跳过失效值收敛，按回填原值查询 */ }
