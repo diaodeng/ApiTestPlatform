@@ -72,3 +72,7 @@
 - AI 取证链路（evidenceDir 落盘）不受影响，不传该开关避免双写。
 
 **部署：服务端重启 + Agent 重打包 + 前端重建 dist。**
+
+### 8. 追补（同日）：controller 漏透传 registerContent 修复
+
+fetch 响应 pods 行无 resourceId（查看按钮不出现）：controller 调 probe() 时漏传 register_content（VO 契约与 service 签名均已有，唯独调用点没接）。已补齐并端到端验证消息组装包含 registerContent=true。**只需服务端重启**。
