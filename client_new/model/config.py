@@ -139,6 +139,21 @@ class MitmProxyConfigModel(BaseModel):
     passthrough_enabled: bool = False
     passthrough_domains: str = ""
 
+    # 请求净化（mitmproxy 自带 anticache/anticomp addon，选项热更新）：
+    # anticache 剥条件缓存头（If-None-Match 等），强制服务器返回完整响应，避免 304 空响应；
+    # anticomp 剥 Accept-Encoding，上游返回未压缩明文，Body 查看/搜索/Mock 探测更直接
+    anticache_enabled: bool = False
+    anticomp_enabled: bool = False
+
+    # 规则化改写（mitmproxy 自带 modify_headers/modify_body addon，先于断点与 Mock 执行，热生效）。
+    # spec 格式（mitmproxy 约定）：分隔符 = 规则的第一个字符，其后按该字符切 2~3 段：
+    #   头规则：/头部名/值              （无过滤表达式=全部流量；值留空删除该头；值以 @ 开头从文件读取）
+    #           |过滤表达式|头部名|值    （过滤表达式含 / 时换用 | 等分隔符）
+    #   体规则：/正则/替换文本          （支持 \1 组引用与 @文件路径）
+    # 过滤表达式语法：~d 域名、~m 方法、~u 路径等，可用 & | ! 组合
+    modify_headers_rules: str = ""
+    modify_body_rules: str = ""
+
     # 流式透传：大请求/响应体不整包缓冲，边收边转发；命中流量 Body 在 UI 不可见。
     # 决策在 requestheaders/responseheaders 钩子完成，保存即热生效（不在重启敏感字段内）
     stream_passthrough: StreamPassthroughConfigModel = StreamPassthroughConfigModel()

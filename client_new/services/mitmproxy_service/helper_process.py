@@ -242,9 +242,26 @@ class HelperRuntime:
             state=state or "stopped",
             **self._runtime_state_payload(config=config, master=master),
         )
-        # 直通域名清单变更后无需重启：直接热更新 mitmproxy 的 ignore_hosts
-        self._apply_ignore_hosts(master, config)
+        # 直通域名/请求净化/改写规则变更后无需重启：热更新 mitmproxy 运行时选项
+        self._apply_runtime_options(master, config)
         return True, "配置已更新"
+
+    @staticmethod
+    def _parse_modify_rules(raw: str) -> list[str]:
+        """
+        解析改写规则文本为 mitmproxy modify_headers/modify_body 选项列表。
+
+        每行一条规则（`过滤表达式|头部名|值` 或 `过滤表达式|正则|替换文本`），
+        去空白、跳过空行与 # 注释行。
+        :param raw: 用户输入的规则文本
+        :return: 规则字符串列表
+        """
+        rules: list[str] = []
+        for line in (raw or "").splitlines():
+            rule = line.strip()
+            if rule and not rule.startswith("#"):
+                rules.append(rule)
+        return rules
 
     @staticmethod
     def _resolve_ignore_hosts(config: MitmProxyConfigModel) -> list[str]:
@@ -262,10 +279,13 @@ class HelperRuntime:
             return []
         return build_ignore_hosts(str(getattr(config, "passthrough_domains", "") or ""))
 
-    def _apply_ignore_hosts(self, master, config: MitmProxyConfigModel):
+    def _apply_runtime_options(self, master, config: MitmProxyConfigModel):
         """
-        运行中热更新 ignore_hosts（需在 helper 事件循环线程执行）。
+        运行中热更新 mitmproxy 运行时选项（需在 helper 事件循环线程执行）。
 
+        覆盖：直通域名（ignore_hosts）、请求净化（anticache/anticomp）、
+        规则化改写（modify_headers/modify_body）。均不在重启敏感字段内，
+        保存即生效；非法规则（如坏正则）会触发 OptionsError 并以 error 消息上报。
         :param master: 当前 mitmproxy master（未运行时为 None）
         :param config: 最新配置
         """
@@ -274,13 +294,23 @@ class HelperRuntime:
         loop = self._loop
         if loop is None:
             return
-        ignore_hosts = self._resolve_ignore_hosts(config)
+        updates = {
+            "ignore_hosts": self._resolve_ignore_hosts(config),
+            "anticache": bool(getattr(config, "anticache_enabled", False)),
+            "anticomp": bool(getattr(config, "anticomp_enabled", False)),
+            "modify_headers": self._parse_modify_rules(
+                str(getattr(config, "modify_headers_rules", "") or "")
+            ),
+            "modify_body": self._parse_modify_rules(
+                str(getattr(config, "modify_body_rules", "") or "")
+            ),
+        }
 
         def _update():
             try:
-                master.options.update(ignore_hosts=ignore_hosts)
+                master.options.update(**updates)
             except Exception as e:
-                self.protocol.send("error", message=f"更新 ignore_hosts 失败: {e}")
+                self.protocol.send("error", message=f"更新运行时选项失败: {e}")
 
         try:
             loop.call_soon_threadsafe(_update)
@@ -523,6 +553,16 @@ class HelperRuntime:
             listen_port=config.port,
             ssl_insecure=bool(config.ssl_insecure),
             ignore_hosts=passthrough_regexes,
+            # 请求净化与规则化改写：mitmproxy 自带 addon 消费这些选项（已在默认插件集内），
+            # 构建时传入 + 运行中经 _apply_runtime_options 热更新
+            anticache=bool(getattr(config, "anticache_enabled", False)),
+            anticomp=bool(getattr(config, "anticomp_enabled", False)),
+            modify_headers=self._parse_modify_rules(
+                str(getattr(config, "modify_headers_rules", "") or "")
+            ),
+            modify_body=self._parse_modify_rules(
+                str(getattr(config, "modify_body_rules", "") or "")
+            ),
             mode=mode,
             confdir=config_dir or os.path.join(os.path.expanduser("~"), ".mitmproxy"),
         )

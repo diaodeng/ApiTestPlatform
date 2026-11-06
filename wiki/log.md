@@ -8,6 +8,17 @@ updated: 2026-11-02
 
 # 操作日志
 
+## [2026-11-07] FEATURE | client_new mitmproxy 请求净化 / 规则化改写 / 断点过滤表达式
+
+- 背景：mitmproxy 自带能力盘点后选定三项增量接入（均为选项级，addon 已在 DumpMaster 默认插件集，无需自研）：anticache/anticomp（请求净化）、modify_headers/modify_body（规则化改写）、flowfilter（断点表达式）。录制回放（save+replay）工作量最大，按规划单独立项。
+- 源码核实：①modify_headers 在 requestheaders/responseheaders 钩子执行（modifybody 在 request/response）——默认插件先于自研 addon 触发，故改写先于断点/Mock/记录，断点编辑与 mock 探测负载看到的是改写后内容；②**spec 格式关键坑：分隔符=规则第一个字符**（utils/spec.py `sep, rem = option[0], option[1:]`），`~u /api|X-Debug|1` 这类"直觉写法"会因首字符 ~ 成分隔符而解析失败——正确写法 `/头部名/值` 或 `|过滤表达式|头部名|值`（表达式含 / 时换分隔符），以 parse_modify_spec 单测锁定契约；③anticache/anticomp 是 request 钩子里调 flow.request.anticache()/anticomp()，选项热更新即生效。
+- 实现：配置 anticache_enabled/anticomp_enabled/modify_headers_rules/modify_body_rules（默认空/关）；helper `_parse_modify_rules`（按行、跳空行与 # 注释）+ Options 构建传入；`_apply_ignore_hosts` 升级为 `_apply_runtime_options`（统一热更新 ignore_hosts/anticache/anticomp/modify_headers/modify_body），非法规则触发 OptionsError 经 error 消息上报不中断代理。
+- 断点表达式：`~` 开头的行走 mitmproxy flowfilter.parse（模块级编译缓存 + 64 条上限，跨请求复用），与旧关键字子串口径按行混用向后兼容；解析失败/匹配异常按不命中处理（与本地 Mock 正则容错同口径）。
+- UI：设置弹窗新增「请求净化」「规则化改写」两组（含作用/边界说明：净化只影响请求头语义不影响转发、改写先于断点与 Mock、流式流量体改写不生效、非法正则报错提示）；链路优先级表插入"请求净化(2)/规则化改写(3)"两行并重排编号（0~7）；工具栏断点输入框 title 补双语法说明。
+- 文档：用户说明新增「请求净化」「规则化改写」两节 + 断点规则行重写（双语法）+ 链路总览更新为 ①~⑭、更新记录 2026-11-07-mitm-sanitize-modify-breakpoint-filter.md（history.md 已加条目）。
+- 验证：新增 test_breakpoint_filter.py 10 用例（关键字兼容/表达式命中/混合行/非法表达式容错/规则解析/spec 契约锁定）；全量 303 过 / 12 失败为合并前基线；node --check 通过。
+- 遗留：录制回放三件套（save_stream_file + client_replay + server_replay）单独立项；流式透传流量体改写不生效为已知边界（文档已说明）。
+
 ## [2026-11-07] MERGE | master 合入 master_params：直通域名/流量过滤分层定案
 
 - master 带入两处同域改动：①流量过滤支持按 host 匹配（utils/flow_filter.py，观察层增强，有价值，保留）；②把"形如域名的过滤规则"同步到 mitmproxy ignore_hosts（derive_ignore_hosts）——将 TLS 直通混进流量过滤配置。

@@ -193,9 +193,13 @@ export function mitmPage(mount) {
   // 断点配置不在后端重启敏感字段中，保存后走 update 命令即时生效，无需重启代理。
   const breakpointToggle = checkbox("断点拦截", !!config?.breakpoint_enabled);
   const breakpointPatternInput = textInput(session.breakpointPattern || "", {
-    placeholder: "断点接口关键字，如 /pos/token",
+    placeholder: "断点接口关键字或过滤表达式，如 /pos/token",
     style: "width:200px",
   });
+  breakpointPatternInput.title =
+    "断点匹配规则（任一行命中即暂停）：\n" +
+    "① 普通关键字：URL/路径子串匹配，逗号分隔多个，如 /pos/token,/hrm/user；\n" +
+    "② 过滤表达式：以 ~ 开头的行，如 ~d api.example.com & ~m POST，支持 ~d 域名 / ~m 方法 / ~u 路径 / ~b 内容，可用 & | ! 组合";
   // 断点关闭时关键字输入框置灰但不清空内容（切回时恢复原值）
   const syncBreakpointInput = () => {
     breakpointPatternInput.disabled = !breakpointToggle.querySelector("input").checked;
@@ -1598,6 +1602,17 @@ export function mitmPage(mount) {
     };
     ptEnabledBox.addEventListener("change", syncPassthroughDomains);
 
+    // ---- 请求净化（缓存与压缩）----
+    // mitmproxy 自带 anticache/anticomp addon：剥条件缓存头 / 剥 Accept-Encoding，热生效。
+    const anticacheBox = checkbox("剥除缓存条件头", !!c.anticache_enabled);
+    anticacheBox.title = "剥掉 If-Modified-Since / If-None-Match 等条件请求头，强制服务器返回完整响应";
+    const anticompBox = checkbox("禁用响应压缩", !!c.anticomp_enabled);
+    anticompBox.title = "改写 Accept-Encoding，让服务器返回未压缩明文";
+
+    // ---- 规则化改写（内核层，先于断点与 Mock）----
+    const modifyHeadersArea = textArea(c.modify_headers_rules, 3, "每行一条，以分隔符开头：/头部名/值 或 |过滤表达式|头部名|值；值留空删除该头。例：/X-Debug/1");
+    const modifyBodyArea = textArea(c.modify_body_rules, 3, "每行一条，以分隔符开头：/正则/替换文本；支持 \\1 组引用与 @文件路径");
+
     // ---- 处理链路与优先级表（弹窗首屏）----
     // 交互设计：一眼看清每个配置作用在链路哪个环节、先命中先生效、命中后哪些环节不再执行；
     // 下方分组即按该顺序排列，组名标注作用层。
@@ -1611,15 +1626,21 @@ export function mitmPage(mount) {
         el("td", { text: "流量过滤（观察层）" }), el("td", { text: "「流量过滤」" }),
         el("td", { text: "正常解密转发，但不记录、不参与断点/延迟/Mock" })),
       el("tr", {}, el("td", { text: "2" }),
-        el("td", { text: "断点拦截" }), el("td", { text: "页面顶部工具栏" }),
-        el("td", { text: "请求/响应暂停等待人工处理，放行后继续后续环节" })),
+        el("td", { text: "请求净化（开关）" }), el("td", { text: "「请求净化」" }),
+        el("td", { text: "剥缓存条件头 / 禁压缩：强制完整明文响应，不影响转发语义" })),
       el("tr", {}, el("td", { text: "3" }),
+        el("td", { text: "规则化改写（内核层）" }), el("td", { text: "「规则化改写」" }),
+        el("td", { text: "按规则改请求/响应头与 Body；先于断点与 Mock，断点/mock 看到的是改写后内容" })),
+      el("tr", {}, el("td", { text: "4" }),
+        el("td", { text: "断点拦截（支持 ~ 过滤表达式）" }), el("td", { text: "页面顶部工具栏" }),
+        el("td", { text: "请求/响应暂停等待人工处理，放行后继续后续环节" })),
+      el("tr", {}, el("td", { text: "5" }),
         el("td", { text: "Mock 链路：包含→排除→本地规则→远程探测" }), el("td", { text: "「Mock 链路」" }),
         el("td", { text: "命中返回 Mock 响应；未命中（505/超时）放行真实请求" })),
-      el("tr", {}, el("td", { text: "4" }),
+      el("tr", {}, el("td", { text: "6" }),
         el("td", { text: "流式透传（Body 层，仅未进 Mock 链路的流量）" }), el("td", { text: "「流式透传」" }),
-        el("td", { text: "Body 不缓冲直转真实服务器，列表可见但无 Body" })),
-      el("tr", {}, el("td", { text: "5" }),
+        el("td", { text: "Body 不缓冲直转真实服务器，列表可见但无 Body；体改写规则对其不生效" })),
+      el("tr", {}, el("td", { text: "7" }),
         el("td", { text: "请求/响应延迟" }), el("td", { text: "「延迟设置」" }),
         el("td", { text: "注入固定延迟" })),
     );
@@ -1672,6 +1693,20 @@ export function mitmPage(mount) {
       el("div", { class: "form-row" },
         labelWith("流量过滤", "与 Mock 开关无关的全链路跳过：命中规则的请求不记录到列表、不参与断点/延迟/Mock（本地与远程都不参与），但流量仍正常解密转发，目标应用无感知。适合彻底不想看到的静态资源等无关流量；既想留记录又想跳过 Mock 的场景请用下方排除规则。"),
         flowFilterEnabledBox, flowFilterEditor.node),
+      el("div", { class: "form-section", text: "请求净化（缓存与压缩，热生效）" }),
+      el("div", { class: "form-row" },
+        labelWith("剥除缓存条件头", "开启后自动剥掉请求中的 If-Modified-Since / If-None-Match / If-None-Match 等条件缓存头，强制服务器返回完整响应——避免调试时反复看到 304 空响应或命中本地缓存的旧数据。适合反复调用同一接口的调试场景。"),
+        anticacheBox),
+      el("div", { class: "form-row" },
+        labelWith("禁用响应压缩", "开启后改写请求的 Accept-Encoding，让服务器返回未压缩明文：Body 查看、卡内搜索与 Mock 探测负载都更干净（mitmproxy 本身会自动解压展示，此开关解决的是上游不再发压缩数据的场景）。注意上游不再压缩会略增流量，仅建议测试环境开启。"),
+        anticompBox),
+      el("div", { class: "form-section", text: "规则化改写（先于断点与 Mock，热生效）" }),
+      el("div", { class: "form-row" },
+        labelWith("请求/响应头改写", "每行一条规则，规则以分隔符字符开头（mitmproxy 约定：首字符即分隔符），其后按同一字符切分：/头部名/值 = 全部流量生效；|过滤表达式|头部名|值 = 按条件生效（过滤表达式含 / 时换用 | 等分隔符）。值为空删除该头，值以 @ 开头时从文件读取。示例：/X-Debug/1（全部请求加调试头）、|~u /api/login|X-Trace|abc（按条件加头）。改写在链路最前执行——断点编辑与 Mock 探测看到的都是改写后的内容。运行中修改规则即时生效。"),
+        modifyHeadersArea),
+      el("div", { class: "form-row" },
+        labelWith("请求/响应体改写", "每行一条规则，以分隔符开头：/正则/替换文本，或 |过滤表达式|正则|替换文本。正则命中的部分被替换，替换文本支持 \\1 组引用与 @文件路径；正则/替换文本中不能出现所选分隔符。先于断点与 Mock 执行；流式透传的流量 Body 未在代理缓冲，体改写对其不生效（头改写不受影响）。非法正则会导致启动/保存报错，请先用简单规则验证。"),
+        modifyBodyArea),
       el("div", { class: "form-section", text: "Mock 链路（按以下顺序判定，先命中先生效）" }),
       el("div", { class: "form-row" },
         labelWith("启用 Mock", "开启后，通过下方包含/排除筛选的每个请求都会先 POST 到 Mock 服务器探测是否命中（未命中返回 505 或超时即放行真实请求）。探测会把请求体按 JSON/表单原样附上（multipart 文件类解析不出则不带文件体）。大文件类路径建议加入排除规则或用包含白名单收敛，避免探测链路的传输与内存开销。"),
@@ -1720,6 +1755,10 @@ export function mitmPage(mount) {
           config.ssl_insecure = isChecked(sslInsecureBox);
           config.passthrough_enabled = isChecked(ptEnabledBox);
           config.passthrough_domains = ptDomainsArea.value;
+          config.anticache_enabled = isChecked(anticacheBox);
+          config.anticomp_enabled = isChecked(anticompBox);
+          config.modify_headers_rules = modifyHeadersArea.value;
+          config.modify_body_rules = modifyBodyArea.value;
           config.is_mock = isChecked(mockEnabledBox);
           config.add_headers = addHeadersArea.value;
           config.add_body = addBodyArea.value;

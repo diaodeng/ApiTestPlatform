@@ -25,6 +25,44 @@ from .local_mock import (
 )
 from .stream_passthrough import should_stream_request, should_stream_response
 
+# mitmproxy 过滤表达式编译缓存：断点规则每个请求都会判定，避免逐请求重复解析；
+# 上限截断防膨胀（规则数远小于此，clear 即简单回收）
+_FLOWFILTER_CACHE: dict[str, Any] = {}
+_FLOWFILTER_CACHE_LOCK = threading.Lock()
+
+
+def _flowfilter_matches(expr: str, flow: HTTPFlow) -> bool:
+    """
+    编译并匹配 mitmproxy 过滤表达式（如 ``~d api.example.com & ~m POST``）。
+
+    解析失败记日志并按不命中处理（不因规则写错中断整体链路，与本地 Mock 的
+    正则容错口径一致）。
+    :param expr: 以 ~ 开头的过滤表达式
+    :param flow: mitmproxy 请求流
+    :return: 是否命中
+    """
+    with _FLOWFILTER_CACHE_LOCK:
+        compiled = _FLOWFILTER_CACHE.get(expr)
+    if compiled is None:
+        try:
+            from mitmproxy.flowfilter import parse as _parse_flowfilter
+
+            compiled = _parse_flowfilter(expr)
+        except Exception as e:
+            logger.warning(f"断点过滤表达式解析失败 expr={expr}: {e}")
+            compiled = False
+        with _FLOWFILTER_CACHE_LOCK:
+            if len(_FLOWFILTER_CACHE) >= 64:
+                _FLOWFILTER_CACHE.clear()
+            _FLOWFILTER_CACHE[expr] = compiled
+    if not compiled:
+        return False
+    try:
+        return bool(compiled(flow))
+    except Exception as e:
+        logger.warning(f"断点过滤表达式匹配异常 expr={expr}: {e}")
+        return False
+
 # Body 展示文本截断上限（字符）：列表链路（FlowItem → IPC → 前端）只传截断文本，
 # 避免大响应把 IPC 与前端渲染链路整份复制；完整内容仍按需经 decode_flow_body
 # 从 helper 内存原始字节取回（UI「查看完整 Body」按钮），不丢失查看能力。
@@ -657,6 +695,11 @@ class MockHandle:
     def _is_breakpoint_match(self, config: Any, flow: HTTPFlow) -> bool:
         """
         判断当前请求是否命中断点规则。
+
+        支持两种写法（按行混合使用，任一命中即暂停）：
+        - 普通关键字（兼容旧口径）：按行/逗号分隔，URL 或路径子串匹配，如 ``/pos/token``；
+        - mitmproxy 过滤表达式：以 ``~`` 开头的行，如 ``~d api.example.com & ~m POST``，
+          支持 ~d 域名 / ~m 方法 / ~u 路径 / ~b 内容等，可用 & | ! 与括号组合。
         :param config: 运行时配置
         :param flow: mitmproxy 请求流
         :return: 是否命中
@@ -666,15 +709,22 @@ class MockHandle:
         if not enabled or not raw_pattern:
             return False
 
-        patterns = self._split_paths(raw_pattern)
-        if not patterns:
-            return False
-
         url = str(flow.request.pretty_url or "")
         path = str(flow.request.path or "")
-        for pattern in patterns:
-            if pattern and (pattern in url or pattern in path):
-                return True
+        for line in raw_pattern.splitlines():
+            expr = line.strip()
+            if not expr:
+                continue
+            if expr.startswith("~"):
+                # 过滤表达式行：整行作为一条表达式参与匹配
+                if _flowfilter_matches(expr, flow):
+                    return True
+            else:
+                # 关键字行：兼容旧口径，行内逗号分隔多个关键字，子串匹配
+                for keyword in expr.split(","):
+                    keyword = keyword.strip()
+                    if keyword and (keyword in url or keyword in path):
+                        return True
         return False
 
     def _update_request_item(self, item: FlowItem, flow: HTTPFlow):
