@@ -60,7 +60,9 @@ class MitmProxyConfigModel(BaseModel):
     local_mock_rules: list[LocalMockRuleModel] = []
 
     # 流量记录过滤：命中规则的流量完全放行，不写入 UI 列表、不参与 mock 探测与延迟
-    # 规则以逗号或换行分隔，以 . 开头按路径后缀匹配，否则按路径子串匹配
+    # 规则以逗号或换行分隔：以 . 开头按路径后缀匹配，形如域名的按 host 匹配
+    # （如 img.rtacdn-os.com，同时同步到 mitmproxy ignore_hosts，连接不解密不抓包），
+    # 其余按路径子串匹配
     flow_filter_enabled: bool = True
     flow_filter_pattern: str = (
         ".png,.jpg,.jpeg,.gif,.webp,.bmp,.ico,.css,.js,.map,"

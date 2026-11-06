@@ -139,7 +139,11 @@ export function mitmPage(mount) {
   const btnToggleDetail = el("button", { class: "btn", text: "隐藏详情", disabled: true });
   const btnOpenWeb = el("button", { class: "btn", text: "打开 Web 页面" });
   const btnSettings = el("button", { class: "btn", text: "设置" });
-  const btnInstallCert = el("button", { class: "btn small", text: "安装当前用户证书" });
+  const btnInstallCert = el("button", {
+    class: "btn small",
+    text: "安装当前用户证书",
+    title: "导入当前用户根证书库、追加到被拦截程序的 certifi/cacert.pem，并导入本地计算机根证书库（会弹 UAC）；被拦截程序需先启动才能定位 certifi",
+  });
   const filterInput = textInput(session.filter, { placeholder: "按 URL 过滤", style: "width:200px" });
 
   // ===== 实时刷新开关 =====
@@ -1379,7 +1383,7 @@ export function mitmPage(mount) {
     const excludeArea = textArea(c.exclude, 3, "逗号或换行分隔的路径，命中则跳过 Mock，如 /hrm/heartbeat");
     const flowFilterEnabledBox = checkbox("启用流量过滤", !!c.flow_filter_enabled);
     const flowFilterArea = textArea(c.flow_filter_pattern, 3,
-      "逗号或换行分隔；以 . 开头按路径后缀匹配（如 .png），否则按路径子串匹配；命中后不记录到列表、不参与 Mock 与延迟");
+      "逗号或换行分隔；以 . 开头按路径后缀匹配（如 .png），形如域名的按 host 匹配（如 img.rtacdn-os.com，连接不解密不抓包），其余按路径子串匹配；命中后不记录到列表、不参与 Mock 与延迟");
 
     // ---- 延迟设置 ----
     const delayBoxes = {};

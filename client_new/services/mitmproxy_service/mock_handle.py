@@ -10,6 +10,7 @@ from loguru import logger
 from mitmproxy.http import HTTPFlow, Response
 
 from models.mitmproxy_common import FlowItem
+from utils.flow_filter import match_flow_rule
 from utils.http_defaults import DEFAULT_HTTP_TIMEOUT
 from utils.mitm_body_encoding import decode_body, infer_encoding
 
@@ -119,7 +120,9 @@ class MockHandle:
         # ===== 流量过滤：命中规则的流量完全放行，不记录、不 mock、不延迟 =====
         # 系统代理模式下全机器流量都会进入这里，静态资源等无关请求直接放行，
         # 避免每条流量全量构造 FlowItem 拖慢代理与 UI 链路。
-        if config and self._is_flow_filtered(config, path):
+        # 规则同时支持按路径与按 host 匹配（host 规则还会同步到 ignore_hosts）。
+        request_host = self._resolve_request_host(flow)
+        if config and self._is_flow_filtered(config, path, request_host):
             flow.metadata["flow_filtered"] = True
             return
 
@@ -423,35 +426,24 @@ class MockHandle:
             logger.warning(f"断点等待异常 flow_id={flow_id}, stage={stage}, err={e}")
             return {}
 
-    def _is_flow_filtered(self, config: Any, path: str) -> bool:
+    def _is_flow_filtered(self, config: Any, path: str, host: str = "") -> bool:
         """
         判断当前请求是否命中流量过滤规则。
 
-        规则按逗号或换行分隔；以 . 开头的规则按路径后缀匹配（忽略大小写），
-        其余规则按路径子串匹配；query 部分不参与匹配。
+        规则按逗号或换行分隔：
+        - 以 . 开头：按请求路径后缀匹配（忽略大小写）；
+        - 形如域名：按 host 子串匹配（如 img.rtacdn-os.com）；
+        - 其余：按请求路径子串匹配。query 部分不参与匹配。
         :param config: 运行时配置
         :param path: 请求路径（可含 query）
+        :param host: 请求 host
         :return: 是否命中过滤（命中则完全放行，不记录）
         """
         enabled = bool(getattr(config, "flow_filter_enabled", False))
         raw_pattern = str(getattr(config, "flow_filter_pattern", "") or "").strip()
         if not enabled or not raw_pattern:
             return False
-
-        normalized_path = path.split("?", 1)[0].lower()
-        if not normalized_path:
-            return False
-
-        for token in self._split_paths(raw_pattern):
-            rule = token.lower()
-            if not rule:
-                continue
-            if rule.startswith("."):
-                if normalized_path.endswith(rule):
-                    return True
-            elif rule in normalized_path:
-                return True
-        return False
+        return match_flow_rule(path, host, raw_pattern)
 
     def _is_breakpoint_match(self, config: Any, flow: HTTPFlow) -> bool:
         """

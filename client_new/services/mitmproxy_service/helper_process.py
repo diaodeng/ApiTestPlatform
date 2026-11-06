@@ -26,6 +26,7 @@ from services.mitmproxy_service.runtime_config import RuntimeConfig
 from services.mitmproxy_service.windows_redirector_util import (
     ensure_windows_redirector_gui_subsystem,
 )
+from utils.flow_filter import derive_ignore_hosts
 
 
 class ManagedWebMaster(WebMaster):
@@ -240,7 +241,46 @@ class HelperRuntime:
             state=state or "stopped",
             **self._runtime_state_payload(config=config, master=master),
         )
+        # 过滤规则里的域名变更后无需重启：直接热更新 mitmproxy 的 ignore_hosts
+        self._apply_ignore_hosts(master, config)
         return True, "配置已更新"
+
+    @staticmethod
+    def _resolve_ignore_hosts(config: MitmProxyConfigModel) -> list[str]:
+        """
+        从流量过滤规则中提取域名规则，作为 mitmproxy ignore_hosts。
+
+        :param config: mitmproxy 配置
+        :return: 正则列表；过滤未启用时为空
+        """
+        if not bool(getattr(config, "flow_filter_enabled", False)):
+            return []
+        return derive_ignore_hosts(str(getattr(config, "flow_filter_pattern", "") or ""))
+
+    def _apply_ignore_hosts(self, master, config: MitmProxyConfigModel):
+        """
+        运行中热更新 ignore_hosts（需在 helper 事件循环线程执行）。
+
+        :param master: 当前 mitmproxy master（未运行时为 None）
+        :param config: 最新配置
+        """
+        if master is None:
+            return
+        loop = self._loop
+        if loop is None:
+            return
+        ignore_hosts = self._resolve_ignore_hosts(config)
+
+        def _update():
+            try:
+                master.options.update(ignore_hosts=ignore_hosts)
+            except Exception as e:
+                self.protocol.send("error", message=f"更新 ignore_hosts 失败: {e}")
+
+        try:
+            loop.call_soon_threadsafe(_update)
+        except RuntimeError:
+            pass
 
     def continue_flow(
         self,
@@ -472,6 +512,9 @@ class HelperRuntime:
             ssl_insecure=bool(config.ssl_insecure),
             mode=mode,
             confdir=config_dir or os.path.join(os.path.expanduser("~"), ".mitmproxy"),
+            # 过滤规则中的域名同步到 ignore_hosts：这些主机完全不参与 TLS 解密与抓包，
+            # 既避免图片等无关流量拖慢代理，也省去客户端校验证书的麻烦。
+            ignore_hosts=self._resolve_ignore_hosts(config),
         )
 
         startup_mode = self._normalize_startup_mode(config.startup_mode)
