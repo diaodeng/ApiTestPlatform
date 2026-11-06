@@ -10,8 +10,8 @@
 本模块职责：
 1. 启动前探测 WebView2 Runtime / .NET Framework / pywebview 将选择的渲染引擎，
    结果落日志（排障依据，对应 pywebview winforms.py 的同款注册表逻辑）；
-2. 缺少 WebView2 时弹原生 MessageBox 给出人话提示与官方下载地址，
-   用户可选择仍然继续（保持降级行为）或退出；
+2. 探测 Edge 浏览器路径：WebView2 缺失时，浏览器回退模式（ui_web/fallback）
+   用 `msedge --app` 托管前端窗口；
 3. 提供 pywebview 渲染引擎就绪探针 URL（index.html ES5 兜底脚本回跳用）。
 """
 
@@ -147,6 +147,50 @@ def _version_at_least(version: str, minimum: str) -> bool:
     return True
 
 
+# Edge 浏览器常见安装路径（WebView2 缺失时的回退渲染宿主候选）
+_EDGE_COMMON_PATHS = [
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+]
+
+
+def detect_edge_browser() -> str:
+    """
+    探测本机 Edge 浏览器可执行文件路径（浏览器回退模式用）。
+
+    背景：Edge 浏览器是 Win10/11 的系统组件，覆盖面远大于 WebView2 Runtime
+    （LTSC/精简系统往往只有 Edge 没有 WebView2）。WebView2 缺失时，应用改为
+    用 `msedge --app=<本地地址>` 打开本地 HTTP 服务托管的前端页面，观感与
+    pywebview 窗口几乎一致。
+
+    探测顺序：
+    1. 注册表 App Paths 键（覆盖自定义安装位置）；
+    2. Program Files 常见安装路径。
+
+    :return: msedge.exe 绝对路径；未找到返回空字符串
+    """
+    if not sys.platform.startswith("win"):
+        return ""
+    import winreg
+
+    # App Paths 注册表键：Edge 安装/更新时会登记实际路径
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        try:
+            with winreg.OpenKey(
+                hive, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe"
+            ) as reg_key:
+                value, _ = winreg.QueryValueEx(reg_key, None)  # 默认值
+                path = str(value).strip().strip('"')
+                if path and Path(path).is_file():
+                    return path
+        except Exception:
+            continue
+    for raw_path in _EDGE_COMMON_PATHS:
+        if Path(raw_path).is_file():
+            return raw_path
+    return ""
+
+
 def log_render_environment() -> dict:
     """
     探测渲染环境并落日志（启动时调用，在 webview.start 之前）。
@@ -168,39 +212,6 @@ def log_render_environment() -> dict:
             "前端页面将无法渲染（白屏）。提示用户安装 WebView2 Runtime 后重启。"
         )
     return result
-
-
-def confirm_continue_without_webview2(info: dict) -> bool:
-    """
-    缺少 WebView2 时弹原生 MessageBox 询问是否仍然继续。
-
-    用 ctypes 直接调 user32.MessageBoxW（不依赖 pythonnet/winforms，
-    探测阶段 pywebview 还没完成装配，避免引入额外依赖）。
-    非打包开发态同样生效；MB_ICONWARNING + MB_YESNO。
-
-    :param info: detect_webview2_runtime() 的探测结果
-    :return: True=仍然继续；False=退出应用
-    """
-    message = (
-        "缺少 Microsoft Edge WebView2 运行时，页面将无法显示（空白）。\n\n"
-        "请先安装 WebView2 Runtime（独立安装器，无需安装 Edge 浏览器），"
-        "安装完成后重新启动本程序：\n"
-        f"{WEBVIEW2_DOWNLOAD_URL}\n\n"
-        f"探测详情：WebView2 版本={info['version'] or '未检出'}，"
-        f".NET Release={info['net_release'] if info['net_release'] is not None else '未检出'}\n\n"
-        "是否仍然继续启动（页面将持续空白）？"
-    )
-    logger.warning("弹出 WebView2 缺失提示对话框")
-    try:
-        import ctypes
-
-        # MB_YESNO=0x4, MB_ICONWARNING=0x30；IDYES=6
-        result = ctypes.windll.user32.MessageBoxW(None, message, "QTRClient 运行环境提示", 0x4 | 0x30)
-        return result == 6
-    except Exception as e:
-        # 弹窗本身失败（如非 Windows 环境）只记日志，默认放行继续启动
-        logger.error(f"WebView2 缺失提示弹窗失败: {e}")
-        return True
 
 
 def log_gui_renderer():

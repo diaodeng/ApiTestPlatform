@@ -1,4 +1,4 @@
-"""渲染环境探测测试：版本比较口径、探测结构、提示文本含下载地址。"""
+"""渲染环境探测测试：版本比较口径、探测结构、Edge 路径探测。"""
 
 import sys
 from pathlib import Path
@@ -9,7 +9,7 @@ from ui_web.utils.render_env import (
     WEBVIEW2_DOWNLOAD_URL,
     WEBVIEW2_MIN_VERSION,
     _version_at_least,
-    confirm_continue_without_webview2,
+    detect_edge_browser,
     detect_webview2_runtime,
 )
 
@@ -35,45 +35,16 @@ def test_detect_runtime_returns_expected_shape():
     assert isinstance(info["available"], bool)
 
 
-def test_confirm_dialog_message_contains_download_url(monkeypatch):
-    """弹窗文案必须包含官方下载地址（用户要求给出下载地址）。"""
-    captured = {}
-
-    class FakeUser32:
-        @staticmethod
-        def MessageBoxW(hwnd, text, title, style):
-            captured["text"] = text
-            return 6  # IDYES
-
-    import types
-
-    fake_ctypes = types.SimpleNamespace(windll=types.SimpleNamespace(user32=FakeUser32()))
-    monkeypatch.setitem(sys.modules, "ctypes", fake_ctypes)
-
-    info = {
-        "available": False, "version": "0", "channel": "",
-        "via_env": False, "net_release": None, "net_ok": False,
-    }
-    assert confirm_continue_without_webview2(info) is True
-    assert WEBVIEW2_DOWNLOAD_URL in captured["text"]
-    assert "Evergreen" not in captured["text"] or "WebView2" in captured["text"]
+def test_detect_edge_browser_returns_string():
+    """Edge 路径探测：返回字符串，未安装时为空串（本机装有 Edge 则为合法 exe 路径）。"""
+    path = detect_edge_browser()
+    assert isinstance(path, str)
+    if path:
+        assert path.lower().endswith("msedge.exe")
+        assert Path(path).is_file()
 
 
-def test_confirm_dialog_cancel_returns_false(monkeypatch):
-    """用户选否（IDNO=7）时返回 False，调用方应退出启动。"""
-
-    class FakeUser32:
-        @staticmethod
-        def MessageBoxW(hwnd, text, title, style):
-            return 7  # IDNO
-
-    import types
-
-    fake_ctypes = types.SimpleNamespace(windll=types.SimpleNamespace(user32=FakeUser32()))
-    monkeypatch.setitem(sys.modules, "ctypes", fake_ctypes)
-
-    info = {
-        "available": False, "version": "0", "channel": "",
-        "via_env": False, "net_release": None, "net_ok": False,
-    }
-    assert confirm_continue_without_webview2(info) is False
+def test_download_url_constant_valid():
+    """官方下载地址常量保持可引用（日志与文档共用）。"""
+    assert WEBVIEW2_DOWNLOAD_URL.startswith("https://")
+    assert WEBVIEW2_MIN_VERSION.count(".") == 3

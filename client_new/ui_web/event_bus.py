@@ -19,6 +19,7 @@ class EventBus:
 
     def __init__(self):
         self._window = None
+        self._fallback_sink = None
         self._lock = threading.Lock()
 
     def bind(self, window) -> None:
@@ -31,6 +32,19 @@ class EventBus:
     def unbind(self) -> None:
         with self._lock:
             self._window = None
+            self._fallback_sink = None
+
+    def bind_fallback(self, sink) -> None:
+        """
+        绑定浏览器回退模式的事件出口（ui_web/fallback 模式）。
+
+        回退模式下没有 pywebview 窗口，事件经 sink.push_json(event, payload_json)
+        走 SSE 长连接推给前端页面，事件名与 pywebview 模式完全一致。
+
+        :param sink: 需提供 push_json(event: str, payload_json: str) 方法的对象
+        """
+        with self._lock:
+            self._fallback_sink = sink
 
     @property
     def window(self):
@@ -45,7 +59,21 @@ class EventBus:
         :param payload: 任意可 JSON 序列化的数据，非序列化字段用 str 兜底。
         """
         window = self.window
+        # 浏览器回退模式：无窗口，事件走 SSE 出口（payload 序列化逻辑与下方一致）
         if window is None:
+            with self._lock:
+                sink = self._fallback_sink
+            if sink is None:
+                return
+            try:
+                payload_json = json.dumps(payload or {}, ensure_ascii=False, default=str)
+            except Exception as e:
+                logger.warning(f"事件序列化失败 event={event}: {e}")
+                return
+            try:
+                sink.push_json(event, payload_json)
+            except Exception as e:
+                logger.debug(f"回退事件推送失败 event={event}: {e}")
             return
 
         try:

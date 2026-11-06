@@ -8,6 +8,17 @@ updated: 2026-11-02
 
 # 操作日志
 
+## [2026-11-06] FEATURE | client_new 浏览器回退模式（缺 WebView2 不再白屏，零新增依赖）
+
+- 背景：pywebview 迁移后真实遇到不带 WebView2 Runtime 的机器（LTSC/精简系统），此前只能弹窗提示下载或白屏，用户质疑迁移价值；要求实现回退且硬性约束零新增依赖。
+- 方案：启动决策链 WebView2 可用→pywebview 正常路径（不变）；缺失→浏览器回退——本机有 Edge 则 `msedge --app=<本地地址>` 开独立应用窗口（Edge 是 Win10/11 系统组件，覆盖面远大于 WebView2 Runtime），无 Edge 用系统默认浏览器。复用"pywebview 模式前端本就走内置 HTTP 服务"的事实：自建标准库 http.server 服务（`ui_web/fallback/server.py`）托管静态资源 + POST /bridge 反射分发 Bridge（白名单 + 异常转 ok:false）+ GET /bridge/events SSE 推事件；前端垫片（`fallback/shim.py`）构造同构 window.pywebview.api（方法转 fetch、EventSource 转 __qtrDispatch），core.js 与页面模块零改动；event_bus 新增 bind_fallback(sink)，无窗口时 push 走 SSE（ui_dialog/ui_toast 弹窗桥自动兼容）。
+- 生命周期：Edge/Chrome 启动器进程会移交后秒退（proc.wait() 失效，实测 rc=0 但进程树存活）——改用 SSE 连接数监视：页面全部断开超 10s 宽限期即退出（刷新重连不误退）；SSE 写线程每秒 MSG_PEEK 探测对端关闭实现"关窗即感知"。
+- 踩坑：①同一 ThreadingHTTPServer 跑两个 serve_forever 循环，shutdown() 只能停先退出的那个，另一个永久 select 已关 socket（WinError 10038）——循环只在 start() 线程跑一份，serve_forever() 包装改等停止事件；②客户端关连接后服务端写未必立刻失败——MSG_PEEK 主动探测。
+- 降级项（均有既有约定）：choose_file/choose_dir 返回"窗口不可用"；desktop_overlay 经 QTRCLIENT_RENDER_MODE=browser 置 None；quit_app 无窗口走退出钩子（前端 about.js 退出后补 window.close()）；删除被取代的 confirm_continue_without_webview2。
+- 文档：更新记录 `2026-11-06-client-new-browser-fallback.md`（history.md 已加条目）、用户说明 pywebview-ui.md 新增「浏览器回退模式」专节与 FAQ。
+- 验证：新增 tests/test_fallback_server.py 19 用例全过（白名单拦截内部方法/垫片唯一注入且先于业务脚本/目录穿越 403/SSE 与 event_bus 联动/生命周期触发与不触发/Edge 探测）；全量测试仅 3 个基线既有失败文件（git stash 对照确认无关）；真实冒烟：强制走回退分支，Edge --app 窗口拉起、页面完整渲染、get_bootstrap/状态栏轮询经 HTTP 桥全 200、SSE 连接、HTTP quit_app→清理→run_app 返回 0 无线程异常；ruff 与基线一致。
+- 遗留：默认浏览器模式下用户始终不打开页面则进程驻留（日志已提示手动访问）；个别 Edge 版本策略可能拦截 window.close()，由 SSE 生命周期监视宽限期兜底退出；打包 spec 无需改动（新模块经 import 自动收集）。
+
 ## [2026-11-02] FIX | 工单评论编辑器 IME 组合期退格重复输入与 @人回车选中失效双修复
 
 - 现象（用户实锤）：① 中文拼音组合期（候选词未确认）按退格想删拼音，反而把前面的拼音重复打进输入框；② @圈人弹层只能鼠标点选，上下键能移动高亮但回车从不选中。

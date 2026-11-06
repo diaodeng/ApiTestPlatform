@@ -27,9 +27,9 @@ class Bridge:
     事件推送统一经 ui_web.event_bus.event_bus，事件名约定见各子 API 注释。
     """
 
-    def __init__(self, window_holder):
+    def __init__(self, window_holder, exit_hook=None):
         self.dialog_service = WebDialogService()
-        self.app = AppApi(self.dialog_service, window_holder)
+        self.app = AppApi(self.dialog_service, window_holder, exit_hook=exit_hook)
         self.agent = AgentApi()
         # 传入全局唯一弹窗桥实例：前端 resolve_dialog 只应答 Bridge 持有的实例，
         # 各子 API 必须共享它，否则引擎等待在另一份 pending 表上永远收不到应答

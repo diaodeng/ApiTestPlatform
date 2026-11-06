@@ -90,7 +90,9 @@ export function aboutPage(mount) {
       toast(p.message || (p.ok ? "更新完成" : "更新失败"), p.ok ? "success" : "error");
       updateBtn.disabled = false;
       checkBtn.disabled = false;
-      if (p.ok) call("quit_app");
+      // 退出后尝试 window.close()：pywebview 模式窗口已由 quit_app 销毁（无副作用），
+      // 浏览器回退模式下关闭 --app 窗口/标签页（进程退出由后端 SSE 生命周期监视兜底）
+      if (p.ok) call("quit_app").then(() => window.close());
     };
     Bus.on("update_progress", onProgress);
     Bus.on("update_done", onDone);
