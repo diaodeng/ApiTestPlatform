@@ -8,6 +8,30 @@ updated: 2026-11-02
 
 # 操作日志
 
+## [2026-11-06] FEATURE | client_new mitmproxy 直通域名（TLS 层 ignore_hosts）与设置链路化改版
+
+- 背景：证书固定（pinning）/mTLS/自带证书库应用经 MITM 代理必然握手失败（密码学上无法解密）；业界标准解法按域名直通——代理不解密不缓冲，TCP 原样转发让真实客户端与服务端直接握手。mitmproxy 原生支持 ignore_hosts，客户端此前未暴露。用户同时要求设置交互能快速看清各配置的作用域/优先级/条件。
+- 源码核实（mitmproxy 12.2.3 addons/next_layer.py）：ignore_hosts 候选串固定为 host:port（服务器 IP、Host 头、SNI），re.search + IGNORECASE 匹配；决策在 TLS 握手前，唯一依据是域名（SNI）或 IP，按数据类型判断原理上不可能（内容是密文）。因此用户输入 example.com 必须转 (^|\.)example\.com(?::\d+)?$：(^|\.) 保证域边界且天然含子域，端口锚定兼容候选串后缀——否则永远匹配不到。
+- 实现：配置 passthrough_enabled/passthrough_domains（默认关）；纯函数模块 passthrough_domains.py（normalize_domain_token 剥通配/前导点/协议头/路径/端口；build_ignore_hosts 转正则、* 段通配转 [^.]*、去重保序）；helper _build_master 传入 Options(ignore_hosts=...)；登记 mitm_api RESTART_SENSITIVE_FIELDS（保存后自动重启）。
+- 设置弹窗链路化改版：首屏「处理链路与优先级」表（0~5 环节/作用层/配置位置/命中后效果，先命中先生效）；分组按链路顺序重排并标注作用层——基础配置→直通域名（TLS 层）→流量过滤（观察层）→Mock 链路（包含/排除/本地规则统一归组，从"过滤与拦截"迁入）→流式透传（Body 层）→WebSocket 监控→延迟设置。
+- 决策：域名自动含全部子域、*.a.com 与裸域等价（简单可预测）；重启敏感而非热更（与 port 同套生效语义，避免两套机制）；直通流量不显示（无解密内容，"占位行"列为可选二期）；数据类型判断不支持（TLS 层无内容，属流式透传职责）。
+- 文档：wiki/features/mitm-passthrough-domains.md、用户说明 mitm-proxy.md 新增「直通域名」专节 + 链路总览加入 TLS 层环节 + FAQ 更新、更新记录 updates/2026-11-06-mitm-passthrough-domains.md（history.md 已加条目）。
+- 验证：新增 test_passthrough_domains.py 8 用例全过（含按 mitmproxy 匹配语义的 re.search 验证）；相关回归 67/67；mitm.js node --check 通过；helper master 装配 ignore_hosts 断言冒烟通过。
+- 遗留：直通连接的"占位显示"（挂连接层钩子，让用户在列表看到"已直通"记录）未做，需要时按二期启动。
+
+## [2026-11-06] FEATURE | client_new mitmproxy 流式透传 / WebSocket 监控 / 内存治理
+
+- 背景：mitmproxy 链路能力边界分析确认三类问题——大文件上传/下载整包缓冲（mitmproxy 默认收完 body 才触发钩子，本地 Mock 也整读内存，GB 级文件打爆代理）；WebSocket 帧级流量静默透传（MockHandle 未挂 ws 钩子，UI 不可见且 flow.websocket.messages 无限累积）；`_live_flows` 只增不清（所有流量含完整原始 Body 常驻 helper 内存直到代理重启，P0）。
+- 源码核实（mitmproxy 12.2.3）：`Message.stream` 必须在 requestheaders/responseheaders 钩子设置（http.py 注释明示，request/response 里设置已晚）；两个 headers 钩子均在 stream 判定之前触发（proxy/layers/http/__init__.py），决策前移可行；ws 帧转发在 websocket 层完成，messages 列表仅 hook 顺序保真与 UI 历史，清理不影响连接。
+- 流式透传：决策纯函数独立模块 stream_passthrough.py（阈值/类型子串匹配/方向），MockHandle 编排接入 requestheaders/responseheaders；硬排除断点命中、远程 mock 链路活跃（探测需整包 JSON）、本地规则命中、mock_applied——mock/断点与透传天然互斥；请求侧加"body 已流式则跳过远程探测"防御守卫（配置热变更极端时序）。配置 stream_passthrough 四项（总开关默认关/体积阈值 1MB/文件类类型默认开含 multipart/方向分别开关），均热生效不进 RESTART_SENSITIVE_FIELDS；命中流量标 request_streamed/response_streamed（「流式」徽标，Body 不可见，响应大小按 Content-Length 头展示）。
+- WebSocket 监控：独立 addon websocket_monitor.py 与 MockHandle 同挂 master；复用同一 flow 的 ui_item 打 is_websocket（ws 升级请求本身是 HTTP 请求，避免列表重复行），计数/字节/预览（最近 30 条、单帧 500 字符、二进制占位），message_limit（默认 500）超限清 messages 最早记录；过滤命中/关闭/旧配置全空操作。
+- 大 Body 截断 + 按需完整：BODY_DISPLAY_LIMIT=100_000 字符截断 FlowItem 展示文本，request/response_body_truncated 标记；「查看完整」复用 decode_flow_body（helper 内存原始字节按需重解码）并扩展 auto/空编码（自动推断链）；放大/复制请求响应 cURL/断点编辑全走按需链路，断点编辑对截断 Body 后台回填、加载完成前禁止放行（防截断文本覆盖原值）。
+- LRU 治理：_live_flows 改 OrderedDict + threading.Lock（钩子在 helper 事件循环线程、decode_flow_body 由 stdin 线程调用的跨线程访问），双约束淘汰 200 条 / 256MB（按请求+响应 raw_content 估算），注册/响应到达/访问三时机重估淘汰。
+- 决策：本地文件 Mock 的大文件流式（内嵌文件服务方案）按用户决定搁置——mitmproxy 流式数据源只能是上游连接，本地 mock 无上游；截断不丢查看能力（全文按需取回，仅 LRU 淘汰/代理停止后不可取）。
+- 文档：wiki/features/mitm-stream-passthrough-ws-monitor.md、用户说明 client/mitm-proxy.md 三节+FAQ、更新记录 updates/2026-11-06-mitm-stream-ws-memory.md（history.md 已加条目）。
+- 验证：新增 3 个测试文件 27 用例全过；存量 local_mock/body_encoding 回归全过（59/59）；全量套件 12 个失败经 git stash 对照确认为基线既有（p0_async_facade/ticket_ai 域）；mitm.js node --check 通过；ruff 与基线一致（新文件仅剩与既有风格一致的 datetime.now 无 tz）。
+- 遗留：大文件本地 Mock 流式（内嵌文件服务）暂不做；QUIC/HTTP3 绕过代理问题不在本次范围（阻断 UDP 443 才能保证流量进 TCP 代理）。
+
 ## [2026-11-06] FEATURE | client_new 浏览器回退模式（缺 WebView2 不再白屏，零新增依赖）
 
 - 背景：pywebview 迁移后真实遇到不带 WebView2 Runtime 的机器（LTSC/精简系统），此前只能弹窗提示下载或白屏，用户质疑迁移价值；要求实现回退且硬性约束零新增依赖。

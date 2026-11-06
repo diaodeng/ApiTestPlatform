@@ -22,6 +22,8 @@ if str(ROOT) not in sys.path:
 
 from model.config import MitmProxyConfigModel
 from services.mitmproxy_service.mock_handle import MockHandle
+from services.mitmproxy_service.passthrough_domains import build_ignore_hosts
+from services.mitmproxy_service.websocket_monitor import WebsocketMonitor
 from services.mitmproxy_service.runtime_config import RuntimeConfig
 from services.mitmproxy_service.windows_redirector_util import (
     ensure_windows_redirector_gui_subsystem,
@@ -305,8 +307,7 @@ class HelperRuntime:
             return False, "flow_id 不能为空"
         if normalized_stage not in {"request", "response"}:
             return False, "stage 仅支持 request 或 response"
-        if not normalized_encoding:
-            return False, "encoding 不能为空"
+        # 编码允许 auto/空串：按 Content-Type 与内容特征自动推断（查看完整 Body 默认走该链路）
 
         mock_handle = self._mock_handle
         if mock_handle is None:
@@ -466,10 +467,23 @@ class HelperRuntime:
         if config_dir and not os.path.exists(config_dir):
             os.makedirs(config_dir)
 
+        # 直通域名（TLS 层）：命中的连接不解密不缓冲原样转发，用于证书固定等无法解密的应用；
+        # 规则在 master 构建时传入 ignore_hosts（修改属重启敏感字段，保存后自动重启生效）
+        passthrough_regexes = (
+            build_ignore_hosts(config.passthrough_domains)
+            if getattr(config, "passthrough_enabled", False)
+            else []
+        )
+        if passthrough_regexes:
+            logger.info(
+                f"直通域名已启用 {len(passthrough_regexes)} 条（TLS 层不解密直通，列表不可见）"
+            )
+
         opts = Options(
             listen_host="127.0.0.1",
             listen_port=config.port,
             ssl_insecure=bool(config.ssl_insecure),
+            ignore_hosts=passthrough_regexes,
             mode=mode,
             confdir=config_dir or os.path.join(os.path.expanduser("~"), ".mitmproxy"),
         )
@@ -494,7 +508,9 @@ class HelperRuntime:
             flow_dispatcher=self._dispatch_flow,
             breakpoint_manager=self._breakpoint_manager,
         )
-        master.addons.add(mock_handle)
+        # WebSocket 帧级监控：旁路记录不影响转发，与 MockHandle 共用投递链路
+        ws_monitor = WebsocketMonitor(flow_dispatcher=self._dispatch_flow)
+        master.addons.add(mock_handle, ws_monitor)
         self._mock_handle = mock_handle
         return master
 

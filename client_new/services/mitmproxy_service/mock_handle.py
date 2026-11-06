@@ -1,6 +1,8 @@
 import asyncio
 import json
 import os
+import threading
+from collections import OrderedDict
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -20,6 +22,17 @@ from .local_mock import (
     load_local_mock_content,
     match_local_mock_rule,
 )
+from .stream_passthrough import should_stream_request, should_stream_response
+
+# Body 展示文本截断上限（字符）：列表链路（FlowItem → IPC → 前端）只传截断文本，
+# 避免大响应把 IPC 与前端渲染链路整份复制；完整内容仍按需经 decode_flow_body
+# 从 helper 内存原始字节取回（UI「查看完整 Body」按钮），不丢失查看能力。
+BODY_DISPLAY_LIMIT = 100_000
+
+# 存活 flow 保留策略（编码选择器/查看完整 Body 依赖 helper 内存中的原始字节）：
+# 条数上限 + 总字节预算双约束，超限从最早记录开始淘汰，防止会话越长内存越涨。
+LIVE_FLOW_MAX_COUNT = 200
+LIVE_FLOW_MAX_BYTES = 256 * 1024 * 1024
 
 
 class MockHandle:
@@ -47,7 +60,76 @@ class MockHandle:
         self._mock_client_loop: asyncio.AbstractEventLoop | None = None
         # 存活的 flow 引用表（flow_id → HTTPFlow）：原始 Body 字节只在 flow 对象上，
         # 编码选择器手动重解码时按 id 取回。会话结束随 MockHandle 一起释放。
-        self._live_flows: dict[str, HTTPFlow] = {}
+        self._live_flows: OrderedDict[str, HTTPFlow] = OrderedDict()
+        self._live_flows_lock = threading.Lock()
+        self._live_flow_sizes: dict[str, int] = {}  # flow_id → 估算字节数（请求+响应体）
+        self._live_flow_total_bytes = 0
+
+    # ===== 存活 flow 生命周期管理（LRU + 字节预算淘汰） =====
+
+    def _estimate_flow_bytes(self, flow: HTTPFlow) -> int:
+        """
+        估算 flow 占用的 Body 字节量（请求+响应原始体）。
+        :param flow: mitmproxy 流量
+        :return: 估算字节数
+        """
+        request_bytes = len(getattr(flow.request, "raw_content", None) or b"")
+        response_bytes = len(getattr(flow.response, "raw_content", None) or b"") if flow.response else 0
+        return request_bytes + response_bytes
+
+    def _evict_live_flows_locked(self):
+        """
+        淘汰存活 flow（调用方需持有 _live_flows_lock）：
+        先按字节预算淘汰最早记录，再按条数上限兜底。被淘汰的 flow 不再支持
+        编码选择器重解码与查看完整 Body（前端提示"流量已过期"）。
+        """
+        while self._live_flows and (
+            self._live_flow_total_bytes > LIVE_FLOW_MAX_BYTES
+            or len(self._live_flows) > LIVE_FLOW_MAX_COUNT
+        ):
+            flow_id, _ = self._live_flows.popitem(last=False)  # LRU：淘汰最早访问/注册的
+            self._live_flow_total_bytes -= self._live_flow_sizes.pop(flow_id, 0)
+
+    def _register_live_flow(self, flow: HTTPFlow):
+        """
+        注册存活 flow（请求阶段调用），随后按预算执行淘汰。
+        :param flow: mitmproxy 流量
+        """
+        with self._live_flows_lock:
+            # 重复注册（同 id 重入）先摘除旧记录再插到队尾，保持 LRU 语义
+            if flow.id in self._live_flows:
+                self._live_flow_total_bytes -= self._live_flow_sizes.pop(flow.id, 0)
+                del self._live_flows[flow.id]
+            self._live_flows[flow.id] = flow
+            self._live_flow_sizes[flow.id] = self._estimate_flow_bytes(flow)
+            self._live_flow_total_bytes += self._live_flow_sizes[flow.id]
+            self._evict_live_flows_locked()
+
+    def _refresh_live_flow_size(self, flow: HTTPFlow):
+        """
+        流量更新（响应到达/断点改写）后重估字节数并重新淘汰。
+        :param flow: mitmproxy 流量
+        """
+        with self._live_flows_lock:
+            if flow.id not in self._live_flows:
+                return
+            self._live_flows.move_to_end(flow.id)
+            new_size = self._estimate_flow_bytes(flow)
+            self._live_flow_total_bytes += new_size - self._live_flow_sizes.get(flow.id, 0)
+            self._live_flow_sizes[flow.id] = new_size
+            self._evict_live_flows_locked()
+
+    def _touch_live_flow(self, flow_id: str) -> HTTPFlow | None:
+        """
+        按 id 取存活 flow 并刷新 LRU 顺序。
+        :param flow_id: 流量 id
+        :return: flow 对象；不存在（已淘汰或未注册）返回 None
+        """
+        with self._live_flows_lock:
+            flow = self._live_flows.get(flow_id)
+            if flow is not None:
+                self._live_flows.move_to_end(flow_id)
+            return flow
 
     async def _get_mock_client(self) -> httpx.AsyncClient:
         """
@@ -107,6 +189,82 @@ class MockHandle:
         # 无分发器时（如 helper 子进程内直接运行 mock）事件无处投递，仅保留调试日志。
         logger.debug(f"flow 事件无分发器，已丢弃 event_type={event_type}, flow_id={getattr(item, 'id', '')}")
 
+    async def requestheaders(self, flow: HTTPFlow):
+        """
+        请求头阶段（body 到达前）：流量过滤前移 + 流式透传决策。
+
+        mitmproxy 12 约定：request.stream 必须在本钩子设置（request 钩子里设置已晚，
+        body 已缓冲完）。决策规则：
+        - 断点命中 / mock 链路会消费该路径请求体（远程探测需整包 JSON、断点需编辑）
+          → 不透传；
+        - 本地 Mock 规则命中 → 不透传（响应将被本地替换，避免流式请求与替换响应叠加）；
+        - 其余按配置判定：Content-Length 超阈值 或 Content-Type 命中文件类关键词 → 透传。
+        :param flow: mitmproxy 请求流
+        """
+        config = RuntimeConfig.get()
+        if not config:
+            return
+        path = str(flow.request.path or "")
+
+        # 流量过滤前移到 headers 阶段：命中规则完全放行（request 钩子里的同款检查保留兜底）
+        if self._is_flow_filtered(config, path):
+            flow.metadata["flow_filtered"] = True
+            return
+
+        sp = getattr(config, "stream_passthrough", None)
+        if not sp or not sp.enabled or not sp.stream_request:
+            return
+        # 断点命中：请求体需要支持编辑，必须整包缓冲
+        if self._is_breakpoint_match(config, flow):
+            return
+        # 远程 mock 探测链路会消费请求体（_build_mock_payload 需要 JSON/form），不透传
+        if self._is_mock_chain_active(config, path):
+            return
+        # 本地 Mock 规则命中：响应将被本地替换，不透传（避免流式与替换响应叠加的边界行为）
+        if getattr(config, "local_mock_enabled", False) and match_local_mock_rule(
+            getattr(config, "local_mock_rules", None) or [],
+            flow.request.method,
+            path,
+        ):
+            return
+
+        content_length = flow.request.headers.get("content-length", "")
+        content_type = flow.request.headers.get("content-type", "")
+        if should_stream_request(sp, content_length, content_type):
+            flow.request.stream = True
+            flow.metadata["request_streamed"] = True
+            logger.info(
+                f"请求体透传 flow_id={flow.id}, path={path}, "
+                f"content_length={content_length or 'chunked'}, content_type={content_type}"
+            )
+
+    def _is_mock_chain_active(self, config: Any, path: str) -> bool:
+        """
+        判断该路径是否会走远程 mock 探测链路（与 request 钩子的 include/exclude 口径一致）。
+        :param config: 运行时配置
+        :param path: 请求路径
+        :return: True=会进入远程 mock 探测（请求体需整包缓冲）
+        """
+        if not config.is_mock:
+            return False
+        include_paths = self._split_paths(config.include)
+        exclude_paths = self._split_paths(config.exclude)
+        if config.open_include and path not in include_paths:
+            return False
+        if config.open_exclude and path in exclude_paths:
+            return False
+        return True
+
+    def _mark_streamed_request_item(self, item: FlowItem, flow: HTTPFlow):
+        """
+        请求体已流式透传时刷新展示字段：Body 不可得（未缓冲），仅标注状态。
+        :param item: UI 流量对象
+        :param flow: mitmproxy 请求流
+        """
+        item.request_streamed = True
+        item.request_body = ""
+        item.request_body_encoding = ""
+
     async def request(self, flow: HTTPFlow):
         """
         处理请求阶段：记录流量、按规则执行断点、再执行 mock/真实请求逻辑。
@@ -150,17 +308,24 @@ class MockHandle:
             client_address=self._format_address(flow.client_conn.peername),
             server_address=self._format_address(flow.server_conn.address),
         )
-        # Body 解码放在构造后：需按 content_type 走编码链，同时回填实际编码供前端选择器默认选中
-        request_content = self._resolve_message_content(flow.request)
-        item.request_body, item.request_body_encoding = self._format_content(
-            request_content,
-            item.request_content_type,
-        )
+        # Body 解码放在构造后：需按 content_type 走编码链，同时回填实际编码供前端选择器默认选中；
+        # 请求体已流式透传时不解 Body（未缓冲，无字节可得），仅标注"已流式"
+        if flow.metadata.get("request_streamed") or flow.request.stream:
+            self._mark_streamed_request_item(item, flow)
+        else:
+            request_content = self._resolve_message_content(flow.request)
+            item.request_body, item.request_body_encoding = self._format_content(
+                request_content,
+                item.request_content_type,
+            )
+            if len(item.request_body) > BODY_DISPLAY_LIMIT:
+                item.request_body = item.request_body[:BODY_DISPLAY_LIMIT]
+                item.request_body_truncated = True
 
         flow.metadata["ui_item"] = item
         flow.metadata["breakpoint_matched"] = False
-        # 注册存活 flow：供编码选择器手动重解码时按 id 取回原始字节
-        self._live_flows[flow.id] = flow
+        # 注册存活 flow：供编码选择器/查看完整 Body 时按 id 取回原始字节（LRU 淘汰管理）
+        self._register_live_flow(flow)
 
         self._emit_flow("new", item)
 
@@ -233,6 +398,11 @@ class MockHandle:
             probe_timeout = DEFAULT_HTTP_TIMEOUT
             if flow.metadata.get("breakpoint_matched"):
                 probe_timeout = self.BREAKPOINT_MOCK_PROBE_TIMEOUT_SECONDS
+            # 防御守卫：决策钩子判定流式后配置热变更为启用 mock 的极端时序下，
+            # 请求体已不在内存（流式转发），无法构造探测负载，跳过远程 mock 探测
+            if flow.metadata.get("request_streamed") or flow.request.stream:
+                logger.info(f"请求体已流式透传，跳过远程 mock 探测: {path}")
+                return
             json_data, form_data = self._build_mock_payload(flow, config.add_body)
             headers = self._parse_key_values(config.add_headers)
 
@@ -266,6 +436,8 @@ class MockHandle:
                 resp.content,
                 passthrough_headers,
             )
+            # 远程 mock 命中同样标记：responseheaders 钩子据此跳过流式透传决策
+            flow.metadata["mock_applied"] = True
 
         except httpx.TimeoutException:
             logger.info(
@@ -310,12 +482,47 @@ class MockHandle:
             content,
             build_local_mock_headers(rule),
         )
+        # 标记 mock 已生效：responseheaders 钩子据此跳过流式透传决策（响应已被替换）
+        flow.metadata["mock_applied"] = True
         if item:
             item.mock_source = f"local-file({os.path.basename(rule.file_path)})"
         logger.info(
             f"本地mock命中 rule={rule.name}, path={flow.request.path}, "
             f"file={rule.file_path}, bytes={len(content)}, status={rule.status_code}"
         )
+
+    async def responseheaders(self, flow: HTTPFlow):
+        """
+        响应头阶段（body 到达前）：流式透传决策。
+
+        mitmproxy 12 约定：response.stream 必须在本钩子设置。决策规则：
+        - mock 已生效（本地/远程替换响应）→ 不透传（响应体已在内存）；
+        - 断点命中 → 不透传（响应体需要支持编辑放行）；
+        - 按配置判定：Content-Length 超阈值 或 Content-Type 命中文件类关键词 → 透传；
+          分块响应（无 Content-Length）仅类型命中可透传。
+        :param flow: mitmproxy 请求流
+        """
+        config = RuntimeConfig.get()
+        if not config or flow.metadata.get("flow_filtered"):
+            return
+        sp = getattr(config, "stream_passthrough", None)
+        if not sp or not sp.enabled or not sp.stream_response:
+            return
+        # mock 已替换响应 / 断点需要编辑：整包缓冲，不透传
+        if flow.metadata.get("mock_applied") or flow.metadata.get("breakpoint_matched"):
+            return
+        if flow.response is None:
+            return
+
+        content_length = flow.response.headers.get("content-length", "")
+        content_type = flow.response.headers.get("content-type", "")
+        if should_stream_response(sp, content_length, content_type):
+            flow.response.stream = True
+            flow.metadata["response_streamed"] = True
+            logger.info(
+                f"响应体透传 flow_id={flow.id}, path={flow.request.path}, "
+                f"content_length={content_length or 'chunked'}, content_type={content_type}"
+            )
 
     async def response(self, flow: HTTPFlow):
         """
@@ -334,6 +541,8 @@ class MockHandle:
         if item:
             self._update_response_item(item, flow)
             self._emit_flow("update", item)
+        # 响应体已完整到达：重估该 flow 的内存占用并按预算淘汰（LRU 管理）
+        self._refresh_live_flow_size(flow)
 
         config = RuntimeConfig.get()
         if not config:
@@ -505,6 +714,9 @@ class MockHandle:
             request_content,
             flow.request.headers.get("content-type", ""),
         )
+        if len(item.request_body) > BODY_DISPLAY_LIMIT:
+            item.request_body = item.request_body[:BODY_DISPLAY_LIMIT]
+            item.request_body_truncated = True
         item.request_content_type = flow.request.headers.get("content-type", "")
 
     def _update_response_item(self, item: FlowItem, flow: HTTPFlow):
@@ -516,16 +728,30 @@ class MockHandle:
         """
         duration_ms = self._calculate_duration_ms(flow, item)
         item.status_code = flow.response.status_code
-        item.size = len(flow.response.content or b"")
         item.response_reason = getattr(flow.response, "reason", "")
         item.response_http_version = getattr(flow.response, "http_version", "")
         item.response_headers = self._format_headers(self._iter_items(flow.response.headers))
-        response_content = self._resolve_message_content(flow.response)
         item.response_content_type = flow.response.headers.get("content-type", "")
-        item.response_body, item.response_body_encoding = self._format_content(
-            response_content,
-            item.response_content_type,
-        )
+        if flow.metadata.get("response_streamed") or flow.response.stream:
+            # 流式透传响应：Body 未在代理缓冲（不可得），大小按 Content-Length 头展示，
+            # 分块响应无该头时显示 0；仅标注"已流式"，不影响其他展示字段
+            item.response_streamed = True
+            try:
+                item.size = int(flow.response.headers.get("content-length", "0") or 0)
+            except ValueError:
+                item.size = 0
+            item.response_body = ""
+            item.response_body_encoding = ""
+        else:
+            item.size = len(flow.response.content or b"")
+            response_content = self._resolve_message_content(flow.response)
+            item.response_body, item.response_body_encoding = self._format_content(
+                response_content,
+                item.response_content_type,
+            )
+            if len(item.response_body) > BODY_DISPLAY_LIMIT:
+                item.response_body = item.response_body[:BODY_DISPLAY_LIMIT]
+                item.response_body_truncated = True
         item.duration_ms = duration_ms
 
     def _apply_request_override(self, flow: HTTPFlow, payload: dict):
@@ -900,13 +1126,15 @@ class MockHandle:
 
     def decode_flow_body(self, flow_id: str, stage: str, encoding: str) -> dict | None:
         """
-        按用户指定编码重新解码指定流量的 Body（编码选择器手动切换链路）。
+        按指定编码重新解码指定流量的 Body 全文（编码选择器/查看完整 Body 共用链路）。
+        编码传 auto/空串时按 Content-Type 与内容特征自动推断（默认链路）；
+        传具体编码时按用户选择重解码。流量已被 LRU 淘汰或不存在时返回 None。
         :param flow_id: 流量id
         :param stage: 解码目标（request/response）
-        :param encoding: 用户选择的编码名称
+        :param encoding: 编码名称（utf-8/gb18030 等），auto 或空串表示自动推断
         :return: {body, encoding, content_type}；流量不存在时返回 None
         """
-        flow = self._live_flows.get(flow_id)
+        flow = self._touch_live_flow(flow_id)
         if flow is None:
             return None
 
@@ -919,7 +1147,12 @@ class MockHandle:
 
         content = self._resolve_message_content(message)
         content_type = message.headers.get("content-type", "")
-        text, used_encoding = decode_body(content, content_type, preferred_encoding=encoding)
+        normalized_encoding = (encoding or "").strip()
+        if normalized_encoding.lower() in ("", "auto"):
+            # 自动链路：按 Content-Type charset / 内容特征推断（含 GBK 兜底）
+            text, used_encoding = decode_body(content, content_type)
+        else:
+            text, used_encoding = decode_body(content, content_type, preferred_encoding=normalized_encoding)
         if "json" in (content_type or "").lower():
             # 与展示链路一致：JSON 按解析重排，保证切换编码后格式不回退
             try:

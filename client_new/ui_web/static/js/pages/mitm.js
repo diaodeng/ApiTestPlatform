@@ -416,6 +416,12 @@ export function mitmPage(mount) {
               onclick: (e) => { e.stopPropagation(); passFlow({}, f); },
             })
           : (f.breakpoint_matched ? el("span", { class: "chip ok", text: "匹配" }) : ""),
+          // WebSocket 连接标记：响应体字段承载最近消息预览
+          f.is_websocket ? el("span", { class: "chip", text: "WS", title: "WebSocket 连接，消息数见详情" }) : "",
+          // 流式透传标记：Body 未在代理缓冲，详情不可见 Body
+          (f.request_streamed || f.response_streamed)
+            ? el("span", { class: "chip warn", text: "流式", title: "Body 已流式透传：不整包缓冲，详情不展示 Body" })
+            : "",
           // 本地文件 Mock 命中标记：便于与远程 mock / 真实响应区分
           f.mock_source && f.mock_source.startsWith("local-file")
             ? el("span", { class: "chip", text: "本地", title: `本地文件 Mock：${f.mock_source}` })
@@ -645,7 +651,8 @@ export function mitmPage(mount) {
       });
       pre = viewer.node;
     } else {
-      pre = el("pre", { class: "detail-body", text: has ? String(text).slice(0, 20000) : "（空）" });
+      // emptyText：自定义空态文案（如流式透传提示），缺省「（空）」
+      pre = el("pre", { class: "detail-body", text: has ? String(text).slice(0, 20000) : (opts.emptyText || "（空）") });
       if (opts.formatKey) {
         if (bodyFormat[opts.formatKey] === "json") {
           try {
@@ -658,6 +665,26 @@ export function mitmPage(mount) {
     }
     const head = el("div", { class: "detail-card-head" },
       el("span", { class: "detail-card-title", text: title }), el("span", { class: "spacer" }));
+    // 截断标记：展示文本被后端截断（IPC/渲染降载），点按需取完整 Body（helper 内存原始字节）
+    if (opts.truncated && opts.encodingKey) {
+      head.append(el("span", { class: "chip", text: "已截断", title: "大 Body 仅展示前一部分，完整内容请点「查看完整」" }));
+      head.append(el("button", {
+        class: "btn small",
+        text: "查看完整",
+        title: "从客户端内存取回完整 Body（流量已过期时无法取回）",
+        onclick: async () => {
+          const [flowId, stage] = opts.encodingKey.split("|");
+          const enc = manualEncodings[opts.encodingKey] || "auto";
+          const res = await call("mitm", "decode_flow_body", flowId, stage, enc);
+          if (!res.ok) return toast(res.message, "error");
+          const flow = getSelected();
+          if (!flow || flow.id !== flowId) return;
+          flow[`${stage}_body`] = res.body;
+          flow[`${stage}_body_truncated`] = false;
+          renderDetail();
+        },
+      }));
+    }
     if (opts.formatKey) {
       head.append(el("button", {
         class: "btn small",
@@ -699,8 +726,18 @@ export function mitmPage(mount) {
     if (opts.expandable && has) {
       head.append(el("button", {
         class: "btn small", text: "放大", title: "在弹窗中放大查看完整内容",
-        // 传原始完整文本（主界面 pre 为防卡顿截断到 20000 字符，弹窗内不受此限）
-        onclick: () => openTextZoomModal(title, String(text), opts.formatKey ? opts.formatKey : null, opts.contentType || ""),
+        // 传原始完整文本（主界面 pre 为防卡顿截断到 20000 字符，弹窗内不受此限）；
+        // 后端已截断的大 Body 先按需取完整内容再弹窗（取不回时提示）
+        onclick: async () => {
+          let fullText = String(text);
+          if (opts.truncated && opts.encodingKey) {
+            const [flowId, stage] = opts.encodingKey.split("|");
+            const res = await call("mitm", "decode_flow_body", flowId, stage, manualEncodings[opts.encodingKey] || "auto");
+            if (!res.ok) return toast(res.message, "error");
+            fullText = res.body;
+          }
+          openTextZoomModal(title, fullText, opts.formatKey ? opts.formatKey : null, opts.contentType || "");
+        },
       }));
     }
     if (opts.copyable !== false && has) {
@@ -841,9 +878,23 @@ export function mitmPage(mount) {
     return [lines[0], ...lines.slice(1).map((l) => "  " + l)].join(" `\n");
   }
 
-  btnCopyRequest.addEventListener("click", () => { const f = getSelected(); if (f) copyText(buildRequestText(f)); });
-  btnCopyResponse.addEventListener("click", () => { const f = getSelected(); if (f) copyText(buildResponseText(f)); });
-  btnCopyCurl.addEventListener("click", () => { const f = getSelected(); if (f) copyText(buildCurl(f)); });
+  btnCopyRequest.addEventListener("click", async () => { const f = getSelected(); if (f) copyText(buildRequestText({ ...f, request_body: await getFlowBodyText(f, "request") })); });
+  btnCopyResponse.addEventListener("click", async () => { const f = getSelected(); if (f) copyText(buildResponseText({ ...f, response_body: await getFlowBodyText(f, "response") })); });
+  btnCopyCurl.addEventListener("click", async () => { const f = getSelected(); if (f) copyText(buildCurl({ ...f, request_body: await getFlowBodyText(f, "request") })); });
+
+  /**
+   * 取流量某阶段的 Body 文本：未截断直接返回展示文本；
+   * 已截断时按需从客户端内存取完整内容（取不回时降级返回截断文本）。
+   * @param {object} f 流量对象
+   * @param {string} stage "request"|"response"
+   * @returns {Promise<string>} Body 文本
+   */
+  async function getFlowBodyText(f, stage) {
+    const body = f[`${stage}_body`] || "";
+    if (!f[`${stage}_body_truncated`]) return body;
+    const res = await call("mitm", "decode_flow_body", f.id, stage, manualEncodings[`${f.id}|${stage}`] || "auto");
+    return res.ok ? (res.body || "") : body;
+  }
 
   // ===== 详情渲染调度 =====
   // detailLight：当前待执行/已执行的详情渲染是否为"流量自动刷新触发"的降载渲染。
@@ -919,6 +970,8 @@ export function mitmPage(mount) {
           ["响应版本", f.response_http_version],
           ["请求类型", f.request_content_type],
           ["响应类型", f.response_content_type],
+          ["流式透传", (f.request_streamed || f.response_streamed) ? "是（Body 未缓冲，不可见）" : "-"],
+          ["WebSocket", f.is_websocket ? `是（${f.ws_message_count || 0} 条消息）` : "-"],
         ]));
     } else if (detailTab === "request") {
       const cards = [
@@ -941,6 +994,8 @@ export function mitmPage(mount) {
           encodingKey: f.request_body_encoding ? `${f.id}|request` : null,
           encodingName: f.request_body_encoding || "",
           expandable: true,
+          truncated: !!f.request_body_truncated,
+          emptyText: f.request_streamed ? "（已流式透传，Body 不在代理缓冲，不展示）" : undefined,
         }),
       ];
       for (const card of cards) if (card) detailBody.append(card);
@@ -963,6 +1018,8 @@ export function mitmPage(mount) {
           encodingKey: f.response_body_encoding ? `${f.id}|response` : null,
           encodingName: f.response_body_encoding || "",
           expandable: true,
+          truncated: !!f.response_body_truncated,
+          emptyText: f.response_streamed ? "（已流式透传，Body 不在代理缓冲，不展示）" : undefined,
         }),
       ];
       for (const card of cards) if (card) detailBody.append(card);
@@ -1071,11 +1128,20 @@ export function mitmPage(mount) {
     headersArea.value = flow[`${stage}_headers`] || "";
     const bodyArea = el("textarea", { class: "input mono", rows: 8, style: "width:100%" });
     bodyArea.value = flow[`${stage}_body`] || "";
+    // 大 Body 展示文本已被截断：后台按需取完整内容回填编辑框，避免"编辑放行"把截断文本当完整 Body 覆盖原值
+    let bodyFullLoaded = !flow[`${stage}_body_truncated`];
+    if (!bodyFullLoaded) {
+      call("mitm", "decode_flow_body", flow.id, stage, "auto").then((res) => {
+        if (res.ok) { bodyArea.value = res.body; bodyFullLoaded = true; }
+      });
+    }
     const statusInput = textInput(String(flow.status_code || ""), { type: "number", style: "width:100px" });
     const body = el(
       "div", {},
       el("div", { class: "form-section", text: `编辑${stage === "request" ? "请求" : "响应"}（放行时生效）` }),
       el("div", { class: "hint", text: "headers / body 为文本编辑，空则保持原值" }),
+      // 截断 Body 场景：完整内容后台加载中，加载完成前放行会以截断文本覆盖原值，需阻止
+      bodyFullLoaded ? null : el("div", { class: "hint warn", text: "大 Body 完整内容正在后台加载，加载完成前请勿放行" }),
       el("div", { class: "sub-label", text: "Headers" }), headersArea,
       stage === "response" ? el("div", { class: "form-row" }, el("label", { text: "状态码" }), statusInput) : null,
       el("div", { class: "sub-label", text: "Body" }), bodyArea
@@ -1085,6 +1151,7 @@ export function mitmPage(mount) {
       footer: el("button", {
         class: "btn primary", text: "继续放行",
         onclick: async () => {
+          if (!bodyFullLoaded) return toast("大 Body 完整内容尚未加载完成，请稍候再放行", "error");
           const payload = { headers: headersArea.value, body: bodyArea.value };
           if (stage === "response") payload.status_code = Number(statusInput.value || 0);
           const res = await call("mitm", "continue_flow", flow.id, stage, payload);
@@ -1381,6 +1448,80 @@ export function mitmPage(mount) {
     const flowFilterArea = textArea(c.flow_filter_pattern, 3,
       "逗号或换行分隔；以 . 开头按路径后缀匹配（如 .png），否则按路径子串匹配；命中后不记录到列表、不参与 Mock 与延迟");
 
+    // ---- 流式透传 ----
+    // 大请求/响应体不整包缓冲、边收边转发；命中流量 Body 不可见（用户已确认的取舍）。
+    const spCfg = c.stream_passthrough || {};
+    const spEnabledBox = checkbox("启用流式透传", !!spCfg.enabled);
+    spEnabledBox.title = "开启后超过阈值或命中文件类型的请求/响应体不整包缓冲，边收边转发；该类流量 Body 在详情中不可见";
+    const spThresholdInput = textInput(String(spCfg.size_threshold_mb ?? 1), { type: "number", step: "0.1", style: "width:110px" });
+    const spFileTypesBox = checkbox("文件类类型全部透传", spCfg.file_types_enabled !== false);
+    const spFileTypesArea = textArea(spCfg.file_types, 2, "逗号或换行分隔关键词，与 Content-Type 做子串匹配，如 video/,application/zip");
+    const spRequestBox = checkbox("请求侧（上传）透传", spCfg.stream_request !== false);
+    const spResponseBox = checkbox("响应侧（下载）透传", spCfg.stream_response !== false);
+    // 主开关联动：仅启用透传时展示细化配置（隐藏字段不清空，切回恢复原值）
+    const spDetailRows = el("div", {},
+      el("div", { class: "form-row" },
+        labelWith("体积阈值(MB)", "Content-Length 超过该值的请求/响应体直接透传；分块传输（无 Content-Length）仅类型命中时透传。"),
+        spThresholdInput),
+      el("div", { class: "form-row" },
+        labelWith("文件类类型", "命中关键词的 Content-Type 不分大小直接透传，适合视频/安装包下载与 multipart 大文件上传。"),
+        spFileTypesBox),
+      el("div", { class: "form-row" }, spFileTypesArea),
+      el("div", { class: "form-row" }, labelWith("生效方向", "分别控制大文件上传（请求体）与下载（响应体）是否透传。"), spRequestBox, spResponseBox),
+    );
+    const syncStreamPassthrough = () => {
+      spDetailRows.style.display = isChecked(spEnabledBox) ? "" : "none";
+    };
+    spEnabledBox.addEventListener("change", syncStreamPassthrough);
+
+    // ---- WebSocket 监控 ----
+    // 帧级流量在 UI 展示 + 消息条数上限；只影响查看，不影响连接转发。
+    const wsCfg = c.websocket_monitor || {};
+    const wsEnabledBox = checkbox("UI 展示 WebSocket 消息", wsCfg.enabled !== false);
+    wsEnabledBox.title = "开启后 WebSocket 帧级消息在流量列表与详情中展示（旁路记录，不影响连接）";
+    const wsLimitInput = textInput(String(wsCfg.message_limit ?? 500), { type: "number", style: "width:110px" });
+
+    // ---- 直通域名（TLS 层）----
+    // 命中的连接不解密不缓冲原样转发，用于证书固定等无法解密的应用；重启敏感（保存后自动重启代理）。
+    const ptEnabledBox = checkbox("启用直通域名", !!c.passthrough_enabled);
+    ptEnabledBox.title = "开启后清单中的域名/IP 整条连接不解密，流量列表不可见；Mock/断点/流量过滤全部无效";
+    const ptDomainsArea = textArea(c.passthrough_domains, 2, "逗号或换行分隔；域名自动含全部子域，也支持 *.example.com、IP 字面量，如 pinned.example.com,10.1.2.3");
+    const ptDetailRows = el("div", {},
+      el("div", { class: "form-row" },
+        labelWith("直通域名清单", "在 TLS 握手前按目标域名（SNI）或 IP 匹配——无法按数据类型判断，此时内容还是密文。命中后连接原样转发：不解密、不缓冲，流量列表不可见，Mock/断点/流量过滤全部不生效。典型场景：证书固定(certificate pinning)、mTLS 等开启代理后握手失败的应用。修改后保存会自动重启代理。"),
+        ptDomainsArea),
+    );
+    const syncPassthroughDomains = () => {
+      ptDetailRows.style.display = isChecked(ptEnabledBox) ? "" : "none";
+    };
+    ptEnabledBox.addEventListener("change", syncPassthroughDomains);
+
+    // ---- 处理链路与优先级表（弹窗首屏）----
+    // 交互设计：一眼看清每个配置作用在链路哪个环节、先命中先生效、命中后哪些环节不再执行；
+    // 下方分组即按该顺序排列，组名标注作用层。
+    const chainNote = el("div", { class: "hint", text: "一条请求自上而下经过以下环节，先命中的环节生效后不再进入后续环节；下方分组即按此顺序排列，组名标注作用层。" });
+    const chainTable = el("table", { class: "kv-table chain-table", style: "width:100%" },
+      el("tr", {}, el("th", { text: "顺序" }), el("th", { text: "环节（作用层）" }), el("th", { text: "配置位置" }), el("th", { text: "命中后效果" })),
+      el("tr", {}, el("td", { text: "0" }),
+        el("td", { text: "直通域名（TLS 连接层）" }), el("td", { text: "「直通域名」" }),
+        el("td", { text: "整条连接不解密不缓冲，列表不可见；Mock/断点/过滤全部无效" })),
+      el("tr", {}, el("td", { text: "1" }),
+        el("td", { text: "流量过滤（观察层）" }), el("td", { text: "「流量过滤」" }),
+        el("td", { text: "正常解密转发，但不记录、不参与断点/延迟/Mock" })),
+      el("tr", {}, el("td", { text: "2" }),
+        el("td", { text: "断点拦截" }), el("td", { text: "页面顶部工具栏" }),
+        el("td", { text: "请求/响应暂停等待人工处理，放行后继续后续环节" })),
+      el("tr", {}, el("td", { text: "3" }),
+        el("td", { text: "Mock 链路：包含→排除→本地规则→远程探测" }), el("td", { text: "「Mock 链路」" }),
+        el("td", { text: "命中返回 Mock 响应；未命中（505/超时）放行真实请求" })),
+      el("tr", {}, el("td", { text: "4" }),
+        el("td", { text: "流式透传（Body 层，仅未进 Mock 链路的流量）" }), el("td", { text: "「流式透传」" }),
+        el("td", { text: "Body 不缓冲直转真实服务器，列表可见但无 Body" })),
+      el("tr", {}, el("td", { text: "5" }),
+        el("td", { text: "请求/响应延迟" }), el("td", { text: "「延迟设置」" }),
+        el("td", { text: "注入固定延迟" })),
+    );
+
     // ---- 延迟设置 ----
     const delayBoxes = {};
     const delayRows = el("div", {});
@@ -1398,6 +1539,9 @@ export function mitmPage(mount) {
 
     const body = el(
       "div", {},
+      el("div", { class: "form-section", text: "处理链路与优先级（自上而下，先命中先生效）" }),
+      chainNote,
+      chainTable,
       el("div", { class: "form-section", text: "基础配置" }),
       el("div", { class: "form-row" }, labelWith("代理端口", "mitmproxy 代理监听端口，客户端需将代理指向 127.0.0.1:该端口，默认 9080。运行中修改会自动重启生效。"), portInput),
       el("div", { class: "form-row" }, labelWith("Web端口", "启动方式为 web 时 mitmweb 页面的监听端口，默认 9081。"), webPortInput),
@@ -1413,18 +1557,42 @@ export function mitmPage(mount) {
       el("div", { class: "form-row" }, labelWith("证书路径", "自定义 mitmproxy CA 证书路径，留空时使用默认目录下的 mitmproxy-ca-cert.cer（见输入框占位提示）。"), certPathInput),
       el("div", { class: "form-row" }, labelWith("脚本路径", "自定义 mitmproxy 附加脚本（.py）路径，留空使用客户端内置脚本。"), scriptPathInput),
       el("div", { class: "form-row" }, sslInsecureBox),
-      el("div", { class: "form-section", text: "Mock 与请求改写" }),
-      el("div", { class: "form-row" }, mockEnabledBox, mockServerInput),
-      el("div", { class: "form-row" }, labelWith("附加请求头", "启用 Mock 后，转发到 Mock 服务的请求会附加这些请求头，每行一条 k=v。"), addHeadersArea),
-      el("div", { class: "form-row" }, labelWith("附加 Body", "启用 Mock 后，转发到 Mock 服务的请求会附加此 Body 文本。"), addBodyArea),
-      el("div", { class: "form-section", text: "本地文件 Mock" }),
+      // 分组按「处理链路与优先级」表顺序排列，组名标注作用层——
+      // 用户对照首屏表格即可理解每个配置的作用域与先后关系
+      el("div", { class: "form-section", text: "直通域名（TLS 层：整条连接不解密）" }),
+      el("div", { class: "form-row" },
+        labelWith("启用直通", "仅对清单中的域名/IP 生效；命中后整条连接不解密、列表不可见，Mock/断点/流量过滤全部无效。修改后保存会自动重启代理。"),
+        ptEnabledBox),
+      ptDetailRows,
+      el("div", { class: "form-section", text: "流量过滤（观察层：解密但不记录）" }),
+      el("div", { class: "form-row" },
+        labelWith("流量过滤", "与 Mock 开关无关的全链路跳过：命中规则的请求不记录到列表、不参与断点/延迟/Mock（本地与远程都不参与），但流量仍正常解密转发，目标应用无感知。适合彻底不想看到的静态资源等无关流量；既想留记录又想跳过 Mock 的场景请用下方排除规则。"),
+        flowFilterEnabledBox, flowFilterArea),
+      el("div", { class: "form-section", text: "Mock 链路（按以下顺序判定，先命中先生效）" }),
+      el("div", { class: "form-row" },
+        labelWith("启用 Mock", "开启后，通过下方包含/排除筛选的每个请求都会先 POST 到 Mock 服务器探测是否命中（未命中返回 505 或超时即放行真实请求）。探测会把请求体按 JSON/表单原样附上（multipart 文件类解析不出则不带文件体）。大文件类路径建议加入排除规则或用包含白名单收敛，避免探测链路的传输与内存开销。"),
+        mockEnabledBox, mockServerInput),
+      el("div", { class: "form-row" },
+        labelWith("包含规则(白名单)", "开启后只有路径命中本列表的请求才进入 Mock 链路（本地规则与远程探测），其余直接放行真实请求——连本地文件 Mock 规则也不判定。适合只 mock 少量接口的场景，未列入的路径（含文件类）自动不参与探测。"),
+        openIncludeBox, includeArea),
+      el("div", { class: "form-row" },
+        labelWith("排除规则(黑名单)", "开启后路径命中本列表的请求直接放行真实请求：不判定本地规则、不探测远程 Mock。大文件上传/下载路径加入此处后，配合「流式透传」可实现可见且不缓冲的正常转发。"),
+        openExcludeBox, excludeArea),
       el("div", { class: "form-row" },
         labelWith("本地规则", "规则值直接指向本地文件，命中后直接返回文件内容，不请求远程 Mock 服务；适合十几 MB 级别的大响应模板。优先级高于远程 Mock。保存配置后立即生效（无需重启代理）。"),
         localMockEnabledBox, manageRulesBtn),
-      el("div", { class: "form-section", text: "过滤与拦截" }),
-      el("div", { class: "form-row" }, openIncludeBox, includeArea),
-      el("div", { class: "form-row" }, openExcludeBox, excludeArea),
-      el("div", { class: "form-row" }, flowFilterEnabledBox, flowFilterArea),
+      el("div", { class: "form-row" }, labelWith("附加请求头", "启用 Mock 后，转发到 Mock 服务的请求会附加这些请求头，每行一条 k=v。"), addHeadersArea),
+      el("div", { class: "form-row" }, labelWith("附加 Body", "启用 Mock 后，转发到 Mock 服务的请求会附加此 Body 文本。"), addBodyArea),
+      el("div", { class: "form-section", text: "流式透传（Body 层：仅未进 Mock 链路的流量）" }),
+      el("div", { class: "form-row" },
+        labelWith("总开关", "开启后，超过体积阈值或命中文件类型的请求/响应体不再整包缓冲，边收边转发，避免大文件把代理内存打爆。注意：命中的流量 Body 在详情中不可见、不能改写、不能重放；Mock/断点命中的流量自动不透传。与 Mock 链路互斥——能走到 Mock 探测的流量不会透传，需要透传的文件类路径请加入上方「排除规则」或用「包含规则」把 Mock 收敛到指定接口。保存配置后立即生效（无需重启代理）。"),
+        spEnabledBox),
+      spDetailRows,
+      el("div", { class: "form-section", text: "WebSocket 监控（观察层旁路，不影响转发）" }),
+      el("div", { class: "form-row" }, wsEnabledBox),
+      el("div", { class: "form-row" },
+        labelWith("消息条数上限", "每条 WebSocket 连接最多保留的帧记录数，超限丢弃最早记录；只影响 UI 历史查看，不影响连接转发。"),
+        wsLimitInput),
       el("div", { class: "form-section", text: "延迟设置" }),
       delayRows
     );
@@ -1446,11 +1614,25 @@ export function mitmPage(mount) {
           config.cert_path = certPathInput.value.trim();
           config.script_path = scriptPathInput.value.trim();
           config.ssl_insecure = isChecked(sslInsecureBox);
+          config.passthrough_enabled = isChecked(ptEnabledBox);
+          config.passthrough_domains = ptDomainsArea.value;
           config.is_mock = isChecked(mockEnabledBox);
           config.add_headers = addHeadersArea.value;
           config.add_body = addBodyArea.value;
           config.local_mock_enabled = isChecked(localMockEnabledBox);
           config.local_mock_rules = localMockRules;
+          config.stream_passthrough = {
+            enabled: isChecked(spEnabledBox),
+            size_threshold_mb: Number(spThresholdInput.value || 1),
+            file_types_enabled: isChecked(spFileTypesBox),
+            file_types: spFileTypesArea.value,
+            stream_request: isChecked(spRequestBox),
+            stream_response: isChecked(spResponseBox),
+          };
+          config.websocket_monitor = {
+            enabled: isChecked(wsEnabledBox),
+            message_limit: Number(wsLimitInput.value || 500),
+          };
           // 断点拦截两项在页面工具栏维护，弹窗保存时保持 config 现值不覆盖
           config.open_include = isChecked(openIncludeBox);
           config.include = includeArea.value;
@@ -1478,6 +1660,8 @@ export function mitmPage(mount) {
     });
     syncStartupMode();
     syncProxyModel();
+    syncStreamPassthrough();
+    syncPassthroughDomains();
   });
 
   // ===== 事件订阅 =====

@@ -69,6 +69,9 @@ class MitmApi:
         "startup_mode": "启动方式",
         "proxy_model": "代理模式",
         "proxy_model_value": "代理模式值",
+        # 直通域名经 ignore_hosts 在 master 构建时传入，修改需重启代理重建 Options
+        "passthrough_enabled": "直通开关",
+        "passthrough_domains": "直通域名",
     }
 
     def __init__(self):

@@ -1,3 +1,4 @@
+import math
 import os.path
 from collections import defaultdict
 from typing import Optional
@@ -8,6 +9,19 @@ from pydantic import BaseModel, Field, field_validator
 DEFAULT_AGENT_MAX_SEND_SIZE = 5 * 1024
 # 证据资源默认保留天数：与 AgentConfigModel.evidence_ttl_days 的兜底值保持一致。
 DEFAULT_EVIDENCE_TTL_DAYS = 30
+# 流式透传体积阈值默认值（MB）：请求/响应体超过该值时不再整包缓冲，边收边转发。
+# 1MB 对常规 JSON 接口无感，同时拦住大文件上传/下载的整包内存积压。
+DEFAULT_STREAM_THRESHOLD_MB = 1.0
+# 流式透传默认按 Content-Type 关键词透传的文件类型清单（逗号/换行分隔，子串匹配、忽略大小写）。
+# 覆盖常见二进制下载与 multipart 大文件上传，避免按体积判断时无 Content-Length 的流式响应漏判。
+DEFAULT_STREAM_FILE_TYPES = (
+    "video/,audio/,application/octet-stream,application/zip,"
+    "application/gzip,application/x-tar,application/pdf,"
+    "application/vnd.android.package-archive,application/x-msdownload,"
+    "multipart/form-data"
+)
+# WebSocket 监控默认消息条数上限：每条 ws 连接最多保留的帧记录数（UI 展示与 flow 内存占用）。
+DEFAULT_WS_MESSAGE_LIMIT = 500
 
 
 class SearchConfigModel(BaseModel):
@@ -21,6 +35,65 @@ class ProxyDelayConfigModel(BaseModel):
     enabled: bool = False
     delay: float = 0.0
     delay_path: list[str] = []
+
+
+class StreamPassthroughConfigModel(BaseModel):
+    """
+    流式透传配置：命中的请求/响应体不整包缓冲在代理内存，边收边转发。
+
+    语义约定：
+    - 命中透传的流量 Body 在 UI 不可见（只显示头/状态/字节数，标注"已流式"），
+      不能改写 Body、不能重放——用查看能力换内存与吞吐；
+    - mock / 断点命中的流量自动不透传（需要整包缓冲替换响应），由钩子决策保证；
+    - 决策在 requestheaders / responseheaders 钩子完成（mitmproxy 12 约定，
+      在 request / response 钩子里设置 stream 已晚，body 已缓冲完）。
+    """
+
+    enabled: bool = False  # 总开关：关闭时保持旧行为（全量缓冲、Body 可见）
+    size_threshold_mb: float = DEFAULT_STREAM_THRESHOLD_MB  # 体积阈值：超过该 MB 数直接透传
+    file_types_enabled: bool = True  # 文件类类型全部透传：命中类型关键词的不分大小直接透传
+    file_types: str = DEFAULT_STREAM_FILE_TYPES  # 类型关键词清单，逗号/换行分隔，对 Content-Type 做子串匹配
+    stream_request: bool = True  # 请求侧（大文件上传）是否透传
+    stream_response: bool = True  # 响应侧（大文件下载）是否透传
+
+    model_config = {"extra": "allow"}
+
+    @field_validator("size_threshold_mb", mode="before")
+    @classmethod
+    def normalize_size_threshold_mb(cls, value):
+        """体积阈值非法值兜底：不可解析回退默认 1MB，允许范围 0.01~10240 MB。"""
+        if isinstance(value, bool):
+            return DEFAULT_STREAM_THRESHOLD_MB
+        try:
+            resolved = float(value)
+        except Exception:
+            return DEFAULT_STREAM_THRESHOLD_MB
+        if math.isnan(resolved) or resolved <= 0:
+            return DEFAULT_STREAM_THRESHOLD_MB
+        return min(resolved, 10_240.0)
+
+
+class WebsocketMonitorConfigModel(BaseModel):
+    """WebSocket 监控配置：帧级流量在 UI 展示 + 消息条数上限（只影响查看，不影响连接）。"""
+
+    enabled: bool = True  # 是否在 UI 展示 WebSocket 帧级流量（旁路记录，不影响转发）
+    message_limit: int = DEFAULT_WS_MESSAGE_LIMIT  # 每条 ws 连接保留的帧记录上限，超限丢弃最早记录
+
+    model_config = {"extra": "allow"}
+
+    @field_validator("message_limit", mode="before")
+    @classmethod
+    def normalize_message_limit(cls, value):
+        """消息条数上限非法值兜底：非整数或非正回退默认 500，上限 100000。"""
+        if isinstance(value, bool):
+            return DEFAULT_WS_MESSAGE_LIMIT
+        try:
+            resolved = int(value)
+        except Exception:
+            return DEFAULT_WS_MESSAGE_LIMIT
+        if resolved <= 0:
+            return DEFAULT_WS_MESSAGE_LIMIT
+        return min(resolved, 100_000)
 
 
 class MitmProxyConfigModel(BaseModel):
@@ -58,6 +131,19 @@ class MitmProxyConfigModel(BaseModel):
     # 保存即热生效（不在重启敏感字段内），文件内容按 mtime+size 缓存避免重复读盘
     local_mock_enabled: bool = False
     local_mock_rules: list[LocalMockRuleModel] = []
+
+    # 直通域名（TLS 层）：命中的连接不解密、不缓冲、原样转发，列表不可见；
+    # 用于证书固定/mTLS/ECH 等无法解密的应用。规则经 passthrough_domains.build_ignore_hosts
+    # 转为 ignore_hosts 正则在 master 构建时传入，属重启敏感字段（修改后自动重启生效）。
+    passthrough_enabled: bool = False
+    passthrough_domains: str = ""
+
+    # 流式透传：大请求/响应体不整包缓冲，边收边转发；命中流量 Body 在 UI 不可见。
+    # 决策在 requestheaders/responseheaders 钩子完成，保存即热生效（不在重启敏感字段内）
+    stream_passthrough: StreamPassthroughConfigModel = StreamPassthroughConfigModel()
+
+    # WebSocket 监控：帧级流量在 UI 展示 + 消息条数上限；旁路记录不影响连接转发
+    websocket_monitor: WebsocketMonitorConfigModel = WebsocketMonitorConfigModel()
 
     # 流量记录过滤：命中规则的流量完全放行，不写入 UI 列表、不参与 mock 探测与延迟
     # 规则以逗号或换行分隔，以 . 开头按路径后缀匹配，否则按路径子串匹配
