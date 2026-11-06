@@ -8,6 +8,17 @@ updated: 2026-11-02
 
 # 操作日志
 
+## [2026-11-07] MERGE | master 合入 master_params：直通域名/流量过滤分层定案
+
+- master 带入两处同域改动：①流量过滤支持按 host 匹配（utils/flow_filter.py，观察层增强，有价值，保留）；②把"形如域名的过滤规则"同步到 mitmproxy ignore_hosts（derive_ignore_hosts）——将 TLS 直通混进流量过滤配置。
+- 冲突分析（为何不按 master 口径）：①语义污染：往"过滤"填域名会静默从"解密但不记录"变成"不解密不可见"，同名字段两种行为，与链路化设计冲突；②转换精度：derive_ignore_hosts 是 re.escape 后子串 search，无域边界（a.com 误伤 b-a.com）无端口锚定；③直通域名在本分支已有独立配置（passthrough_domains）+ 域边界/端口锚定正则 + 单测锁定。
+- 合并口径：**保留 master 的 host 匹配过滤，移除其 ignore_hosts 同步**；直通域名职责收归独立配置。
+- 采纳 master 更优机制：其 _apply_ignore_hosts 用 master.options.update 热更新 ignore_hosts（next_layer 监听选项变更重编译）——数据源从过滤规则换成直通域名清单，**直通从重启敏感改为热生效**（mitm_api RESTART_SENSITIVE_FIELDS 移除 passthrough 两项）。
+- 自动合并踩坑：merge 把两套来源叠进同一 Options 调用产生重复 ignore_hosts kwarg（Python 语法错误级），且热更新链路仍指向过滤规则——逐一手工修正；requestheaders 过滤调用点补 host 参数（否则 host 规则在 headers 阶段漏判）。
+- mitm.js 冲突：保留 master 的标签块编辑器（include/exclude/filter 三处 tagEditor）+ 自动滚动开关 + 本地文件 Mock 路径标签编辑，叠加本分支链路化布局（首屏优先级表/组名作用层/直通域名组）；flowFilterEditor 占位语"域名会完全绕过代理"改为"按 host 匹配，连接仍解密"。
+- 测试：test_flow_filter.py 移除 derive_ignore_hosts 用例（死代码清理，职责移交注释说明）；全量 293 过 / 12 失败均为合并前基线（p0_async_facade / p0_resolve_settings_threaded / ticket_ai_result_retry）；node --check 通过。
+- 文档：mitm-proxy.md 过滤路径字段补 host 匹配口径与"过滤=不想看/直通=解不了"区分、直通改热生效、补 master 缺失的自动滚动/证书三来源说明。
+
 ## [2026-11-06] FEATURE | client_new mitmproxy 直通域名（TLS 层 ignore_hosts）与设置链路化改版
 
 - 背景：证书固定（pinning）/mTLS/自带证书库应用经 MITM 代理必然握手失败（密码学上无法解密）；业界标准解法按域名直通——代理不解密不缓冲，TCP 原样转发让真实客户端与服务端直接握手。mitmproxy 原生支持 ignore_hosts，客户端此前未暴露。用户同时要求设置交互能快速看清各配置的作用域/优先级/条件。

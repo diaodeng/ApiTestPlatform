@@ -605,6 +605,42 @@ wrapBox.children[0].checked = false;
 wrapBox.dispatch('change');
 assert.ok(String(wrapPre.className || '').includes('body-nowrap'), '场景14c: 取消后恢复不换行');
 
+// ---- 场景 15：自动滚动开关——默认开启跟随最新流量；取消后保持位置 ----
+// FakeNode 不模拟布局，这里显式给列表滚动容器一个可视视口（内容 2000 / 视口 600）
+tableWrap.scrollHeight = 2000;
+tableWrap.clientHeight = 600;
+// 默认勾选：视口在底部（1400 + 600 >= 2000）时，新流量进入后应跟随到新的底部
+tableWrap.scrollTop = 1400;
+Bus.emit("mitm_flow_new", { item: pushFlow() });
+await flushRender();
+assert.strictEqual(tableWrap.scrollTop, 2000, "场景15a: 自动滚动开启且视口在底部时应跟随到底部");
+// 用户向上翻看：即使自动滚动开启，也不强行拽回底部
+tableWrap.scrollTop = 800;
+Bus.emit("mitm_flow_new", { item: pushFlow() });
+await flushRender();
+assert.strictEqual(tableWrap.scrollTop, 800, "场景15b: 用户向上翻看时保持当前位置");
+// 工具栏找到「自动滚动」开关，默认应为勾选
+let autoScrollBox = null;
+(function walk(n) {
+  if (autoScrollBox) return;
+  if (n.tagName === 'LABEL' && n.children[0] && n.children[0].tagName === 'INPUT'
+      && n.children[1] && n.children[1].textContent === '自动滚动') { autoScrollBox = n; return; }
+  for (const c of n.children) walk(c);
+})(mount);
+assert.ok(autoScrollBox, "场景15c: 工具栏存在自动滚动开关");
+assert.strictEqual(autoScrollBox.children[0].checked, true, "场景15d: 自动滚动默认勾选");
+// 取消勾选：即使视口在底部，也不跟随
+autoScrollBox.children[0].checked = false;
+autoScrollBox.dispatch('change');
+tableWrap.scrollTop = 1400;
+Bus.emit("mitm_flow_new", { item: pushFlow() });
+await flushRender();
+assert.strictEqual(tableWrap.scrollTop, 1400, "场景15e: 取消自动滚动后即使视口在底部也不跟随");
+// 重新勾选：立即滚到底部
+autoScrollBox.children[0].checked = true;
+autoScrollBox.dispatch('change');
+assert.strictEqual(tableWrap.scrollTop, 2000, "场景15f: 重新勾选自动滚动立即滚到底部");
+
 console.log("ALL PASS");
 console.log(" - 场景1 非选中流量 update：详情内容未变化 ✔");
 console.log(" - 场景2a 切换响应 tab：滚动回到顶部 ✔");
@@ -621,3 +657,4 @@ console.log(" - 场景11 inline截断下JSON格式化：完整原文解析不报
 console.log(" - 场景12 高频流量事件中行点击仍生效（tbody委托+rAF节流合并） ✔");
 console.log(" - 场景13 实时刷新开关：暂停不渲染仅计数、恢复一次性上屏 ✔");
 console.log(" - 场景14 Body 换行开关：默认不换行、勾选换行/取消恢复 ✔");
+console.log(" - 场景15 自动滚动开关：默认勾选跟随底部、取消后保持位置 ✔");

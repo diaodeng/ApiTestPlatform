@@ -242,7 +242,50 @@ class HelperRuntime:
             state=state or "stopped",
             **self._runtime_state_payload(config=config, master=master),
         )
+        # 直通域名清单变更后无需重启：直接热更新 mitmproxy 的 ignore_hosts
+        self._apply_ignore_hosts(master, config)
         return True, "配置已更新"
+
+    @staticmethod
+    def _resolve_ignore_hosts(config: MitmProxyConfigModel) -> list[str]:
+        """
+        从直通域名清单构建 mitmproxy ignore_hosts 正则。
+
+        注意：直通是独立的 TLS 层配置（passthrough_domains），不从流量过滤规则
+        提取——过滤是观察层（解密但不记录），直通是不解密直连，两者语义不同，
+        混用会让同名字段产生两种行为。
+
+        :param config: mitmproxy 配置
+        :return: 正则列表；直通未启用时为空
+        """
+        if not bool(getattr(config, "passthrough_enabled", False)):
+            return []
+        return build_ignore_hosts(str(getattr(config, "passthrough_domains", "") or ""))
+
+    def _apply_ignore_hosts(self, master, config: MitmProxyConfigModel):
+        """
+        运行中热更新 ignore_hosts（需在 helper 事件循环线程执行）。
+
+        :param master: 当前 mitmproxy master（未运行时为 None）
+        :param config: 最新配置
+        """
+        if master is None:
+            return
+        loop = self._loop
+        if loop is None:
+            return
+        ignore_hosts = self._resolve_ignore_hosts(config)
+
+        def _update():
+            try:
+                master.options.update(ignore_hosts=ignore_hosts)
+            except Exception as e:
+                self.protocol.send("error", message=f"更新 ignore_hosts 失败: {e}")
+
+        try:
+            loop.call_soon_threadsafe(_update)
+        except RuntimeError:
+            pass
 
     def continue_flow(
         self,
@@ -468,12 +511,8 @@ class HelperRuntime:
             os.makedirs(config_dir)
 
         # 直通域名（TLS 层）：命中的连接不解密不缓冲原样转发，用于证书固定等无法解密的应用；
-        # 规则在 master 构建时传入 ignore_hosts（修改属重启敏感字段，保存后自动重启生效）
-        passthrough_regexes = (
-            build_ignore_hosts(config.passthrough_domains)
-            if getattr(config, "passthrough_enabled", False)
-            else []
-        )
+        # 规则在 master 构建时传入 ignore_hosts，运行中经 _apply_ignore_hosts 热更新（免重启）
+        passthrough_regexes = self._resolve_ignore_hosts(config)
         if passthrough_regexes:
             logger.info(
                 f"直通域名已启用 {len(passthrough_regexes)} 条（TLS 层不解密直通，列表不可见）"

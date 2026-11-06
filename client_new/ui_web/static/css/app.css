@@ -188,6 +188,53 @@ html, body {
 .chip.warn { background: color-mix(in srgb, var(--warning) 20%, transparent); color: var(--warning); }
 .chip.err { background: color-mix(in srgb, var(--danger) 18%, transparent); color: var(--danger); }
 
+/* ===== 标签式规则编辑器（Clash 风格）===== */
+.tag-editor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 260px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+}
+.tag-editor:focus-within { outline: 1px solid var(--primary); }
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px 2px 10px;
+  border-radius: 999px;
+  background: var(--chip-bg);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.tag-chip-remove {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 5px;
+  border-radius: 999px;
+}
+.tag-chip-remove:hover { color: var(--danger); background: color-mix(in srgb, var(--danger) 15%, transparent); }
+.tag-editor .tag-input {
+  flex: 1;
+  min-width: 140px;
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  font-size: 12.5px;
+}
+.tag-editor .tag-input:focus { outline: none; }
+
 /* ===== 表格 ===== */
 table.data {
   width: 100%;

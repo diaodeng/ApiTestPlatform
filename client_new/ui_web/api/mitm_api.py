@@ -11,8 +11,12 @@ from loguru import logger
 from server.config import MitmproxyConfig
 from ui_web.event_bus import event_bus
 from utils.mitmproxy_cert import (
+    append_mitmproxy_cert_to_certifi,
     describe_windows_cert_status,
     install_mitmproxy_cert_for_current_user,
+    install_mitmproxy_cert_for_local_machine,
+    is_mitmproxy_cert_trusted_for_local_machine,
+    resolve_certifi_paths_for_processes,
     resolve_mitmproxy_cert_path,
 )
 
@@ -69,9 +73,8 @@ class MitmApi:
         "startup_mode": "启动方式",
         "proxy_model": "代理模式",
         "proxy_model_value": "代理模式值",
-        # 直通域名经 ignore_hosts 在 master 构建时传入，修改需重启代理重建 Options
-        "passthrough_enabled": "直通开关",
-        "passthrough_domains": "直通域名",
+        # 直通域名（passthrough_*）经 helper 的 _apply_ignore_hosts 热更新
+        # mitmproxy ignore_hosts，非重启敏感字段
     }
 
     def __init__(self):
@@ -275,7 +278,14 @@ class MitmApi:
 
     def install_cert(self) -> dict:
         """
-        为当前用户安装 mitmproxy CA 证书。
+        安装 mitmproxy CA 证书到三种信任来源，覆盖不同运行时的校验方式。
+
+        三步覆盖不同运行时的信任来源：
+        1. 导入当前用户根证书库：浏览器与读取用户证书库的运行时生效；
+        2. 追加到「拦截应用」进程的 certifi/cacert.pem：requests 只信任 certifi
+           自带 CA，不读 Windows 证书库；
+        3. 导入本地计算机根证书库（需管理员，会弹 UAC）：Python 3.6 的默认 SSL
+           上下文只加载机器级证书库，aiohttp 等依赖这一步。
         """
         try:
             self.config = MitmproxyConfig.read()
@@ -285,10 +295,77 @@ class MitmApi:
                 logger.info(message)
             else:
                 logger.warning(message)
-            return {"ok": ok, "message": message}
+
+            certifi_message, certifi_ok = self._append_cert_to_certifi()
+            if certifi_message:
+                message = f"{message}；{certifi_message}"
+
+            machine_message = self._install_cert_for_local_machine()
+            if machine_message:
+                message = f"{message}；{machine_message}"
+            return {"ok": ok or certifi_ok, "message": message}
         except Exception as e:
             logger.exception(f"安装 mitmproxy 证书失败: {e}")
             return self._fail(str(e))
+
+    def _install_cert_for_local_machine(self) -> str:
+        """
+        将 mitmproxy CA 导入本地计算机根证书库（需管理员，会弹 UAC）。
+
+        已信任时直接跳过，避免每次点击都弹授权框。该步骤失败（如用户取消 UAC）
+        不影响前两步的结果，只作为提示信息返回。
+        """
+        try:
+            if is_mitmproxy_cert_trusted_for_local_machine():
+                return "本地计算机证书库已信任 mitmproxy CA"
+            ok, message, _cert_path = install_mitmproxy_cert_for_local_machine(self.config)
+            if ok:
+                logger.info(message)
+            else:
+                logger.warning(message)
+            return message
+        except Exception as e:
+            logger.exception(f"导入本地计算机证书库失败: {e}")
+            return f"导入本地计算机证书库失败：{e}"
+
+    def _append_cert_to_certifi(self) -> tuple[str, bool]:
+        """
+        把 mitmproxy CA 追加到「拦截应用」进程使用的 certifi/cacert.pem。
+
+        目标文件按配置的拦截进程名定位：找到正在运行的进程后，由其可执行文件
+        推导 certifi 路径（标准安装 / venv / PyInstaller 打包三种布局）。
+        目标进程未启动时无法定位，返回提示由用户先启动程序再点一次。
+
+        :return: (结果说明, 是否成功定位并处理了 certifi)
+        """
+        process_names = [
+            name.strip()
+            for name in str(getattr(self.config, "proxy_model_value", "") or "").split(",")
+            if name.strip()
+        ]
+        if not process_names:
+            return "未配置拦截应用，certifi 未追加", False
+
+        targets = resolve_certifi_paths_for_processes(process_names)
+        if not targets:
+            names = "/".join(process_names)
+            return (
+                f"未找到运行中的 {names} 进程，certifi 未追加"
+                "（请先启动被拦截程序，再点一次「安装当前用户证书」）",
+                False,
+            )
+
+        cert_path = resolve_mitmproxy_cert_path(self.config)
+        appended, already, failed = append_mitmproxy_cert_to_certifi(cert_path, targets)
+
+        parts = []
+        if appended:
+            parts.append("已追加 certifi：" + "、".join(appended))
+        if already:
+            parts.append("certifi 已存在，无需追加：" + "、".join(already))
+        if failed:
+            parts.append("certifi 追加失败：" + "、".join(failed))
+        return "；".join(parts), bool(appended or already)
 
     def open_web(self) -> dict:
         """

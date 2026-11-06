@@ -134,7 +134,8 @@ class MitmProxyConfigModel(BaseModel):
 
     # 直通域名（TLS 层）：命中的连接不解密、不缓冲、原样转发，列表不可见；
     # 用于证书固定/mTLS/ECH 等无法解密的应用。规则经 passthrough_domains.build_ignore_hosts
-    # 转为 ignore_hosts 正则在 master 构建时传入，属重启敏感字段（修改后自动重启生效）。
+    # 转为 ignore_hosts 正则：master 构建时传入，运行中经 helper 的 _apply_ignore_hosts
+    # 热更新（mitmproxy options 支持，免重启）。
     passthrough_enabled: bool = False
     passthrough_domains: str = ""
 
@@ -146,7 +147,10 @@ class MitmProxyConfigModel(BaseModel):
     websocket_monitor: WebsocketMonitorConfigModel = WebsocketMonitorConfigModel()
 
     # 流量记录过滤：命中规则的流量完全放行，不写入 UI 列表、不参与 mock 探测与延迟
-    # 规则以逗号或换行分隔，以 . 开头按路径后缀匹配，否则按路径子串匹配
+    # 规则以逗号或换行分隔：以 . 开头按路径后缀匹配，形如域名的按 host 匹配
+    # （如 img.rtacdn-os.com），其余按路径子串匹配。
+    # 注意：过滤是观察层（命中流量仍正常解密转发）；需要连接级直通（不解密）的
+    # 域名请使用独立的 passthrough_domains（TLS 层），两者语义不同不混用
     flow_filter_enabled: bool = True
     flow_filter_pattern: str = (
         ".png,.jpg,.jpeg,.gif,.webp,.bmp,.ico,.css,.js,.map,"

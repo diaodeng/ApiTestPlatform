@@ -22,6 +22,7 @@ const session = {
   collapsedCards: {}, // 详情区分区卡片折叠状态记忆（卡片 key → 是否折叠；未记录的 key 使用卡片默认值）
   searchKeywords: {}, // Body 卡搜索关键字记忆（"request"|"response" → 关键字；放大弹窗与主界面共用）
   liveRefresh: true,  // 实时刷新开关：true=新流量即时上屏；false=只入内存，顶栏累计待显示数
+  autoScroll: true,   // 自动滚动开关：true=列表跟随最新流量滚到底部；false=保持当前查看位置
   bodyWrap: {},       // Body 换行开关记忆（"request"|"response"|"zoom" → 是否换行；默认不换行）
 };
 
@@ -139,7 +140,11 @@ export function mitmPage(mount) {
   const btnToggleDetail = el("button", { class: "btn", text: "隐藏详情", disabled: true });
   const btnOpenWeb = el("button", { class: "btn", text: "打开 Web 页面" });
   const btnSettings = el("button", { class: "btn", text: "设置" });
-  const btnInstallCert = el("button", { class: "btn small", text: "安装当前用户证书" });
+  const btnInstallCert = el("button", {
+    class: "btn small",
+    text: "安装当前用户证书",
+    title: "导入当前用户根证书库、追加到被拦截程序的 certifi/cacert.pem，并导入本地计算机根证书库（会弹 UAC）；被拦截程序需先启动才能定位 certifi",
+  });
   const filterInput = textInput(session.filter, { placeholder: "按 URL 过滤", style: "width:200px" });
 
   // ===== 实时刷新开关 =====
@@ -157,6 +162,19 @@ export function mitmPage(mount) {
     session.liveRefresh = true;
     resumeLiveRefresh();
   });
+  // 自动滚动开关：与实时刷新配套。勾选时列表跟随最新流量滚到底部；
+  // 取消后保持用户当前查看位置（即使实时刷新仍在追加新行）。
+  // 仅当视口原本就在底部时才跟随，用户主动向上翻看时不会被强行拽回底部。
+  const autoScrollToggle = checkbox("自动滚动", session.autoScroll !== false);
+  autoScrollToggle.title = "勾选后列表自动跟随最新流量滚动到底部；取消后保持当前查看位置，便于翻看历史流量";
+  autoScrollToggle.addEventListener("change", () => {
+    session.autoScroll = autoScrollToggle.querySelector("input").checked;
+    if (session.autoScroll) scrollFlowsToBottom();
+  });
+  /** 把流量列表滚动到底部（自动滚动开启时使用） */
+  function scrollFlowsToBottom() {
+    flowTableWrap.scrollTop = flowTableWrap.scrollHeight;
+  }
   /** 恢复实时刷新：一次性渲染积压流量并复位待显示计数 */
   function resumeLiveRefresh() {
     liveState.pendingCount = 0;
@@ -279,7 +297,7 @@ export function mitmPage(mount) {
       el("span", { text: "mitmproxy", style: "font-weight:600;font-size:15px" }),
       stateChip, modeChip, countChip, pendingChip,
       el("div", { style: "flex:1" }),
-      liveToggle, breakpointToggle, breakpointPatternInput, filterInput,
+      liveToggle, autoScrollToggle, breakpointToggle, breakpointPatternInput, filterInput,
       btnStart, btnStop, btnClear, btnToggleDetail, btnOpenWeb, btnSettings),
     el("div", { class: "toolbar" },
       certLabel, btnInstallCert, webUrlLabel),
@@ -391,6 +409,9 @@ export function mitmPage(mount) {
     // 浏览器会把 scrollTop 钳回 0，用户正在查看（如断点暂停行）的条目被顶出屏幕。
     // 重建后立即还原；新流量追加在列表尾部，还原位置后视口内容不发生跳动。
     const prevScrollTop = flowTableWrap.scrollTop;
+    // 自动滚动：仅当开关打开且重建前视口已在底部时才跟随到底部；
+    // 用户主动向上翻看时保持原位置，不被新流量强行拽回。
+    const wasAtBottom = prevScrollTop + flowTableWrap.clientHeight >= flowTableWrap.scrollHeight - 4;
     clear(flowTbody);
     const list = flows.filter((f) => !keyword || (f.url || "").toLowerCase().includes(keyword) || (f.host || "").toLowerCase().includes(keyword));
     for (const f of list) {
@@ -430,8 +451,12 @@ export function mitmPage(mount) {
       flowTbody.append(tr);
     }
     countChip.textContent = `记录 ${flows.length} 条`;
-    // 重建后还原滚动位置（防高频流量下视口被钳回顶部）
-    flowTableWrap.scrollTop = prevScrollTop;
+    // 自动滚动开启且原本在底部：跟随最新流量滚到底；否则还原原位置，避免打断用户查看
+    if (session.autoScroll !== false && wasAtBottom) {
+      scrollFlowsToBottom();
+    } else {
+      flowTableWrap.scrollTop = prevScrollTop;
+    }
   }
 
   // 行点击事件委托：监听只绑一次在 tbody 上，行节点随 renderFlows 反复重建不影响监听。
@@ -1180,6 +1205,82 @@ export function mitmPage(mount) {
     // 读取 checkbox 组件（外层 label 包裹 input）的勾选状态
     const isChecked = (box) => box.querySelector("input").checked;
 
+    /**
+     * 标签式规则编辑器（Clash 风格）：每条规则一个可删除 chip。
+     * 输入框回车 / 逗号添加，支持逗号或换行批量粘贴；对外仍以逗号分隔
+     * 字符串提交，保持与后端解析口径一致。
+     */
+    const tagEditor = (initialValue, placeholder) => {
+      const values = [];
+      const seen = new Set();
+      const wrap = el("div", { class: "tag-editor" });
+      const input = el("input", {
+        class: "input tag-input",
+        type: "text",
+        placeholder: placeholder || "输入后回车添加，支持逗号/换行粘贴",
+      });
+
+      const render = () => {
+        [...wrap.children].forEach((node) => { if (node !== input) node.remove(); });
+        values.forEach((value, index) => {
+          const removeBtn = el("button", {
+            class: "tag-chip-remove", type: "button", text: "×", title: "删除该规则",
+            onclick: (e) => {
+              e.stopPropagation();
+              seen.delete(value.toLowerCase());
+              values.splice(index, 1);
+              render();
+            },
+          });
+          wrap.insertBefore(
+            el("span", { class: "tag-chip" }, el("span", { text: value }), removeBtn),
+            input,
+          );
+        });
+        if (input.parentNode !== wrap) wrap.append(input);
+      };
+
+      const add = (raw) => {
+        let changed = false;
+        for (const part of String(raw || "").split(/[,\n]/)) {
+          const value = part.trim();
+          if (!value) continue;
+          const key = value.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          values.push(value);
+          changed = true;
+        }
+        if (changed) render();
+        input.value = "";
+      };
+
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === ",") {
+          e.preventDefault();
+          add(input.value);
+        } else if (e.key === "Backspace" && !input.value && values.length) {
+          const removed = values.pop();
+          seen.delete(removed.toLowerCase());
+          render();
+        }
+      });
+      // 粘贴含逗号/换行的多值：直接拆分添加，避免整段变成一个 chip
+      input.addEventListener("paste", (e) => {
+        const text = e.clipboardData && e.clipboardData.getData("text");
+        if (text && /[,\n]/.test(text)) {
+          e.preventDefault();
+          add(text);
+        }
+      });
+      // 失焦时把未回车的内容也收进来，避免用户以为已保存
+      input.addEventListener("blur", () => { if (input.value.trim()) add(input.value); });
+
+      wrap.append(input);
+      add(initialValue);
+      return { node: wrap, getValue: () => values.join(","), getList: () => [...values] };
+    };
+
     // ---- 基础配置 ----
     const portInput = textInput(String(c.port ?? 9080), { type: "number", style: "width:120px" });
     const webPortInput = textInput(String(c.web_port ?? 9081), { type: "number", style: "width:120px" });
@@ -1441,12 +1542,13 @@ export function mitmPage(mount) {
     // ---- 过滤与拦截（开关与配置内容同行展示）----
     // 断点拦截已外移到页面工具栏（快捷操作），此处不再重复提供
     const openIncludeBox = checkbox("启用包含规则", !!c.open_include);
-    const includeArea = textArea(c.include, 3, "逗号或换行分隔的路径，命中才参与 Mock，如 /hrm/token,/hrm/user");
+    const includeEditor = tagEditor(c.include, "输入路径后回车添加，如 /hrm/token");
     const openExcludeBox = checkbox("启用排除规则", !!c.open_exclude);
-    const excludeArea = textArea(c.exclude, 3, "逗号或换行分隔的路径，命中则跳过 Mock，如 /hrm/heartbeat");
+    const excludeEditor = tagEditor(c.exclude, "输入路径后回车添加，如 /hrm/heartbeat");
     const flowFilterEnabledBox = checkbox("启用流量过滤", !!c.flow_filter_enabled);
-    const flowFilterArea = textArea(c.flow_filter_pattern, 3,
-      "逗号或换行分隔；以 . 开头按路径后缀匹配（如 .png），否则按路径子串匹配；命中后不记录到列表、不参与 Mock 与延迟");
+    const flowFilterEditor = tagEditor(
+      c.flow_filter_pattern,
+      "输入规则后回车添加：.png 后缀 / /health 路径 / feishu.cn 域名（域名规则按 host 匹配，连接仍正常解密；需连接级直通用「直通域名」）");
 
     // ---- 流式透传 ----
     // 大请求/响应体不整包缓冲、边收边转发；命中流量 Body 不可见（用户已确认的取舍）。
@@ -1482,13 +1584,13 @@ export function mitmPage(mount) {
     const wsLimitInput = textInput(String(wsCfg.message_limit ?? 500), { type: "number", style: "width:110px" });
 
     // ---- 直通域名（TLS 层）----
-    // 命中的连接不解密不缓冲原样转发，用于证书固定等无法解密的应用；重启敏感（保存后自动重启代理）。
+    // 命中的连接不解密不缓冲原样转发，用于证书固定等无法解密的应用；热生效（运行中经 ignore_hosts 更新，免重启）。
     const ptEnabledBox = checkbox("启用直通域名", !!c.passthrough_enabled);
     ptEnabledBox.title = "开启后清单中的域名/IP 整条连接不解密，流量列表不可见；Mock/断点/流量过滤全部无效";
     const ptDomainsArea = textArea(c.passthrough_domains, 2, "逗号或换行分隔；域名自动含全部子域，也支持 *.example.com、IP 字面量，如 pinned.example.com,10.1.2.3");
     const ptDetailRows = el("div", {},
       el("div", { class: "form-row" },
-        labelWith("直通域名清单", "在 TLS 握手前按目标域名（SNI）或 IP 匹配——无法按数据类型判断，此时内容还是密文。命中后连接原样转发：不解密、不缓冲，流量列表不可见，Mock/断点/流量过滤全部不生效。典型场景：证书固定(certificate pinning)、mTLS 等开启代理后握手失败的应用。修改后保存会自动重启代理。"),
+        labelWith("直通域名清单", "在 TLS 握手前按目标域名（SNI）或 IP 匹配——无法按数据类型判断，此时内容还是密文。命中后连接原样转发：不解密、不缓冲，流量列表不可见，Mock/断点/流量过滤全部不生效。典型场景：证书固定(certificate pinning)、mTLS 等开启代理后握手失败的应用。保存配置后立即生效（运行中免重启）。"),
         ptDomainsArea),
     );
     const syncPassthroughDomains = () => {
@@ -1530,11 +1632,13 @@ export function mitmPage(mount) {
       const d = c[key] || { enabled: false, delay: 0, delay_path: [] };
       const enabledBox = checkbox(`启用${name}延迟`, !!d.enabled);
       const delayInput = textInput(String(d.delay ?? 0), { type: "number", step: "0.1", style: "width:100px" });
-      const pathText = textArea((d.delay_path || []).join("\n"), 2, `每行一个路径关键字，留空对全部${name}生效`);
-      delayBoxes[key] = { enabledBox, delayInput, pathText };
+      const pathEditor = tagEditor(
+        (d.delay_path || []).join(","),
+        `输入路径关键字后回车添加，留空对全部${name}生效`);
+      delayBoxes[key] = { enabledBox, delayInput, pathEditor };
       delayRows.append(
         el("div", { class: "form-row" }, enabledBox, el("label", { text: "延迟(秒)" }), delayInput),
-        el("div", { class: "form-row" }, pathText));
+        el("div", { class: "form-row" }, pathEditor.node));
     }
 
     const body = el(
@@ -1561,23 +1665,23 @@ export function mitmPage(mount) {
       // 用户对照首屏表格即可理解每个配置的作用域与先后关系
       el("div", { class: "form-section", text: "直通域名（TLS 层：整条连接不解密）" }),
       el("div", { class: "form-row" },
-        labelWith("启用直通", "仅对清单中的域名/IP 生效；命中后整条连接不解密、列表不可见，Mock/断点/流量过滤全部无效。修改后保存会自动重启代理。"),
+        labelWith("启用直通", "仅对清单中的域名/IP 生效；命中后整条连接不解密、列表不可见，Mock/断点/流量过滤全部无效。保存配置后立即生效（运行中免重启）。"),
         ptEnabledBox),
       ptDetailRows,
       el("div", { class: "form-section", text: "流量过滤（观察层：解密但不记录）" }),
       el("div", { class: "form-row" },
         labelWith("流量过滤", "与 Mock 开关无关的全链路跳过：命中规则的请求不记录到列表、不参与断点/延迟/Mock（本地与远程都不参与），但流量仍正常解密转发，目标应用无感知。适合彻底不想看到的静态资源等无关流量；既想留记录又想跳过 Mock 的场景请用下方排除规则。"),
-        flowFilterEnabledBox, flowFilterArea),
+        flowFilterEnabledBox, flowFilterEditor.node),
       el("div", { class: "form-section", text: "Mock 链路（按以下顺序判定，先命中先生效）" }),
       el("div", { class: "form-row" },
         labelWith("启用 Mock", "开启后，通过下方包含/排除筛选的每个请求都会先 POST 到 Mock 服务器探测是否命中（未命中返回 505 或超时即放行真实请求）。探测会把请求体按 JSON/表单原样附上（multipart 文件类解析不出则不带文件体）。大文件类路径建议加入排除规则或用包含白名单收敛，避免探测链路的传输与内存开销。"),
         mockEnabledBox, mockServerInput),
       el("div", { class: "form-row" },
         labelWith("包含规则(白名单)", "开启后只有路径命中本列表的请求才进入 Mock 链路（本地规则与远程探测），其余直接放行真实请求——连本地文件 Mock 规则也不判定。适合只 mock 少量接口的场景，未列入的路径（含文件类）自动不参与探测。"),
-        openIncludeBox, includeArea),
+        openIncludeBox, includeEditor.node),
       el("div", { class: "form-row" },
         labelWith("排除规则(黑名单)", "开启后路径命中本列表的请求直接放行真实请求：不判定本地规则、不探测远程 Mock。大文件上传/下载路径加入此处后，配合「流式透传」可实现可见且不缓冲的正常转发。"),
-        openExcludeBox, excludeArea),
+        openExcludeBox, excludeEditor.node),
       el("div", { class: "form-row" },
         labelWith("本地规则", "规则值直接指向本地文件，命中后直接返回文件内容，不请求远程 Mock 服务；适合十几 MB 级别的大响应模板。优先级高于远程 Mock。保存配置后立即生效（无需重启代理）。"),
         localMockEnabledBox, manageRulesBtn),
@@ -1635,17 +1739,17 @@ export function mitmPage(mount) {
           };
           // 断点拦截两项在页面工具栏维护，弹窗保存时保持 config 现值不覆盖
           config.open_include = isChecked(openIncludeBox);
-          config.include = includeArea.value;
+          config.include = includeEditor.getValue();
           config.open_exclude = isChecked(openExcludeBox);
-          config.exclude = excludeArea.value;
+          config.exclude = excludeEditor.getValue();
           config.flow_filter_enabled = isChecked(flowFilterEnabledBox);
-          config.flow_filter_pattern = flowFilterArea.value;
+          config.flow_filter_pattern = flowFilterEditor.getValue();
           for (const key of ["request_delay", "response_delay"]) {
             const d = delayBoxes[key];
             config[key] = {
               enabled: isChecked(d.enabledBox),
               delay: Number(d.delayInput.value || 0),
-              delay_path: d.pathText.value.split("\n").map((s) => s.trim()).filter(Boolean),
+              delay_path: d.pathEditor.getList(),
             };
           }
           const res = await call("mitm", "save_config", config);
