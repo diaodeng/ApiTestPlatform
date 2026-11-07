@@ -8,6 +8,14 @@ updated: 2026-11-02
 
 # 操作日志
 
+## [2026-11-07] FIX | client_new mitm.js 语法错误导致前端启动失败与"WebView2 缺失"误报
+
+- 现象（用户实锤）：仓库 `python main.py` 启动后弹"WebView2 缺失"提示， morning 前一直正常；agent 日志显示真实根因是 `Uncaught SyntaxError: missing ) after argument list @ mitm.js:1621`，随后 boot_watchdog 8 秒看门狗把"模块加载失败"误判为"疑似 IE 内核降级"——render_env 日志明确 WebView2 156 / edgechromium 正常，提示为**误报**。
+- 根因：直通白名单功能（9289eb47）的设置弹窗提示文案里，`可实现"白名单内再排除"` 用了 ASCII 双引号嵌在 JS 双引号字符串内，字符串被截断。上午正常是因为该提交在上午运行之后才落库。
+- 验证盲区复盘（重要教训）：`node --check`（Script/CommonJS 模式，V8 12.4）对坏文件**假阴性通过**，而浏览器按 **ES Module** 加载（WebView2 156 / esbuild 同口径）精确报 1621:320 `Expected ")"`——两种解析模式/版本对这行的判定存在分歧。**JS 语法校验门槛从 node --check 升级为 esbuild**（web/node_modules/.bin/esbuild --minify，与浏览器同为严格 Module 口径）；单行抽取法（sed -n Np → node --check）可作为快速定位手段。
+- 修复：内层引号改为全角「白名单内再排除」；esbuild + node 双解析器验证通过；确认为唯一语法错误（esbuild 全文件无第二处）。
+- 误报链改进备忘：boot_watchdog 的降级猜测文案可考虑在 js_error 为 SyntaxError 时不注入"WebView2 缺失"话术（本次未改，避免扩大改动面）。
+
 ## [2026-11-07] FEATURE | client_new mitmproxy 拦截白名单 / 上游客户端证书 / 上游校验 CA / 本地目录映射
 
 - 背景：mitmproxy 自带能力盘点第二批四项，均为选项级接入（addon/消费方在默认集），无需自研。

@@ -1618,7 +1618,7 @@ export function mitmPage(mount) {
     const allowDomainsArea = textArea(c.intercept_allow_domains, 2, "逗号或换行分隔；域名自动含全部子域，也支持 *.example.com、IP 字面量，如 api.example.com,*.uat.example.com");
     const allowDetailRows = el("div", {},
       el("div", { class: "form-row" },
-        labelWith("白名单清单", "TLS 握手前按目标域名（SNI）或 IP 匹配，口径与「直通域名」一致。开启后：白名单内正常解密抓包（Mock/断点可用），白名单外连接全部直通、列表不可见——与直通域名的判定顺序为 allow 优先，两者组合可实现"白名单内再排除"。适合机器/进程流量杂、只关心少数域名的场景。保存配置后立即生效（运行中免重启）。"),
+        labelWith("白名单清单", "TLS 握手前按目标域名（SNI）或 IP 匹配，口径与「直通域名」一致。开启后：白名单内正常解密抓包（Mock/断点可用），白名单外连接全部直通、列表不可见——与直通域名的判定顺序为 allow 优先，两者组合可实现「白名单内再排除」。适合机器/进程流量杂、只关心少数域名的场景。保存配置后立即生效（运行中免重启）。"),
         allowDomainsArea),
     );
     const syncAllowDomains = () => {
