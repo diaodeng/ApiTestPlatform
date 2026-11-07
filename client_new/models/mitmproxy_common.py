@@ -50,3 +50,5 @@ class FlowItem:
     # 流量过滤命中标记：flow_filter_record 开启时过滤流量仍记录到列表（仅展示，
     # 不参与断点/延迟/Mock），UI 显示「滤」徽标
     flow_filtered: bool = False
+    # TCP 直通占位标记：passthrough_tcp_visible 开启时直通连接以 TCP 行展示（密文透传）
+    is_tcp: bool = False

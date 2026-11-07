@@ -23,6 +23,7 @@ if str(ROOT) not in sys.path:
 from model.config import MitmProxyConfigModel
 from services.mitmproxy_service.mock_handle import MockHandle
 from services.mitmproxy_service.passthrough_domains import build_ignore_hosts
+from services.mitmproxy_service.tcp_monitor import TcpMonitor
 from services.mitmproxy_service.websocket_monitor import WebsocketMonitor
 from services.mitmproxy_service.runtime_config import RuntimeConfig
 from services.mitmproxy_service.windows_redirector_util import (
@@ -287,14 +288,21 @@ class HelperRuntime:
         覆盖：直通域名/拦截白名单（ignore_hosts/allow_hosts，TLS 层）、
         请求净化（anticache/anticomp）、规则化改写（modify_headers/modify_body）、
         上游 mTLS 客户端证书（client_certs）、上游校验 CA
-        （ssl_verify_upstream_trusted_ca）、本地目录映射（map_local）。
-        均不在重启敏感字段内，保存即生效；非法规则（如坏正则、不存在的映射路径）
-        会触发 OptionsError 并以 error 消息上报。
+        （ssl_verify_upstream_trusted_ca）、本地目录映射（map_local）、
+        自定义脚本（scripts）、直通可见性（tcp_hosts）。
+        均不在重启敏感字段内，保存即生效；非法规则（如坏正则、不存在的映射路径、
+        不存在的脚本文件）会触发 OptionsError 并以 error 消息上报。
         :param config: mitmproxy 配置
         :return: 选项名 → 值的字典
         """
+        # 直通可见性开关：开启时直通域名改走 tcp_hosts（产生 TCP 流量对象，列表可见），
+        # 关闭走 ignore_hosts（最轻路径）；两者互斥使用，避免同一连接双重处理
+        passthrough = HelperRuntime._resolve_ignore_hosts(config)
+        tcp_visible = bool(getattr(config, "passthrough_tcp_visible", False))
+        script_entries = getattr(config, "script_entries", None) or []
         return {
-            "ignore_hosts": HelperRuntime._resolve_ignore_hosts(config),
+            "ignore_hosts": [] if tcp_visible else passthrough,
+            "tcp_hosts": passthrough if tcp_visible else [],
             "allow_hosts": (
                 build_ignore_hosts(str(getattr(config, "intercept_allow_domains", "") or ""))
                 if bool(getattr(config, "intercept_allow_enabled", False))
@@ -316,6 +324,13 @@ class HelperRuntime:
             "map_local": HelperRuntime._parse_modify_rules(
                 str(getattr(config, "map_local_rules", "") or "")
             ),
+            # 自定义脚本：仅启用条目进入 scripts（mitmproxy ScriptLoader 热加载/卸载）
+            "scripts": [
+                str(getattr(entry, "path", "") or "").strip()
+                for entry in script_entries
+                if bool(getattr(entry, "enabled", False))
+                and str(getattr(entry, "path", "") or "").strip()
+            ],
         }
 
     def _apply_runtime_options(self, master, config: MitmProxyConfigModel):
@@ -569,16 +584,19 @@ class HelperRuntime:
             os.makedirs(config_dir)
 
         # 直通域名（TLS 层）：命中的连接不解密不缓冲原样转发，用于证书固定等无法解密的应用；
-        # 规则在 master 构建时传入 ignore_hosts，运行中经 _apply_runtime_options 热更新（免重启）
-        passthrough_regexes = self._resolve_ignore_hosts(config)
+        # passthrough_tcp_visible 开启时改走 tcp_hosts（列表显示 TCP 占位行），
+        # ignore_hosts 置空避免同一连接双重处理；构建与热更新共用 _runtime_options_updates 口径
+        runtime_options = self._runtime_options_updates(config)
+        passthrough_regexes = runtime_options["ignore_hosts"]
         if passthrough_regexes:
             logger.info(
                 f"直通域名已启用 {len(passthrough_regexes)} 条（TLS 层不解密直通，列表不可见）"
             )
-
-        # 运行时选项集（直通/白名单/净化/改写/上游证书/本地映射）：
-        # 构建时传入与热更新共用同一口径（_runtime_options_updates）
-        runtime_options = self._runtime_options_updates(config)
+        if runtime_options["tcp_hosts"]:
+            logger.info(
+                f"直通可见性已启用 {len(runtime_options['tcp_hosts'])} 条"
+                "（TLS 密文透传，列表显示 TCP 占位行）"
+            )
         if runtime_options["allow_hosts"]:
             logger.info(
                 f"拦截白名单已启用 {len(runtime_options['allow_hosts'])} 条"
@@ -591,6 +609,7 @@ class HelperRuntime:
             ssl_insecure=bool(config.ssl_insecure),
             ignore_hosts=passthrough_regexes,
             allow_hosts=runtime_options["allow_hosts"],
+            tcp_hosts=runtime_options["tcp_hosts"],
             # 请求净化与规则化改写：mitmproxy 自带 addon 消费这些选项（已在默认插件集内），
             # 构建时传入 + 运行中经 _apply_runtime_options 热更新
             anticache=runtime_options["anticache"],
@@ -600,6 +619,7 @@ class HelperRuntime:
             client_certs=runtime_options["client_certs"],
             ssl_verify_upstream_trusted_ca=runtime_options["ssl_verify_upstream_trusted_ca"],
             map_local=runtime_options["map_local"],
+            scripts=runtime_options["scripts"],
             mode=mode,
             confdir=config_dir or os.path.join(os.path.expanduser("~"), ".mitmproxy"),
         )
@@ -624,9 +644,10 @@ class HelperRuntime:
             flow_dispatcher=self._dispatch_flow,
             breakpoint_manager=self._breakpoint_manager,
         )
-        # WebSocket 帧级监控：旁路记录不影响转发，与 MockHandle 共用投递链路
+        # WebSocket 帧级监控 + 直通可见性 TCP 监控：旁路记录不影响转发，共用投递链路
         ws_monitor = WebsocketMonitor(flow_dispatcher=self._dispatch_flow)
-        master.addons.add(mock_handle, ws_monitor)
+        tcp_monitor = TcpMonitor(flow_dispatcher=self._dispatch_flow)
+        master.addons.add(mock_handle, ws_monitor, tcp_monitor)
         self._mock_handle = mock_handle
         return master
 

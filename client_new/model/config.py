@@ -106,7 +106,10 @@ class MitmProxyConfigModel(BaseModel):
     web_show_in_app: bool = True
     ssl_insecure: bool = True  # 是否忽略ssl校验
     cert_path: str = ""
-    script_path: str = ""
+    # 自定义脚本列表（mitmproxy scripts 机制，ScriptLoader 热加载）：
+    # 每条含路径/备注/启停；启用条目经 options.update(scripts=[...]) 热生效。
+    # 历史说明：原 script_path 单文件字段从未被消费（死配置），已由本列表取代。
+    script_entries: list[ScriptEntryModel] = []
     is_mock: bool = False
     mitmproxy_config_dir: str = os.path.join(os.path.expanduser("~"), ".mitmproxy")
     proxy_client: str = ""
@@ -134,10 +137,14 @@ class MitmProxyConfigModel(BaseModel):
 
     # 直通域名（TLS 层）：命中的连接不解密、不缓冲、原样转发，列表不可见；
     # 用于证书固定/mTLS/ECH 等无法解密的应用。规则经 passthrough_domains.build_ignore_hosts
-    # 转为 ignore_hosts 正则：master 构建时传入，运行中经 helper 的 _apply_ignore_hosts
+    # 转为 ignore_hosts 正则：master 构建时传入，运行中经 helper 的 _apply_runtime_options
     # 热更新（mitmproxy options 支持，免重启）。
     passthrough_enabled: bool = False
     passthrough_domains: str = ""
+    # 直通可见性：开启后直通域名改走 tcp_hosts（TLS 仍不解密透传，但产生 TCP 流量对象，
+    # 列表显示域名/字节数的占位行）；关闭走 ignore_hosts（最轻路径，列表不可见）。
+    # TCP 消息条数由 TcpMonitor 内置上限清理，防长传输内存累积。
+    passthrough_tcp_visible: bool = False
 
     # TLS 拦截白名单（allow_hosts）：与直通域名同一转换器与热更新路径，判定顺序 allow 优先——
     # 设置后仅命中清单的域名/IP 被解密拦截，其余连接全部直通（不解密不记录）。
@@ -221,6 +228,22 @@ class LocalMockRuleModel(BaseModel):
     extra_headers: str = ""  # 附加响应头，每行一条 k=v 或 k: v
     delay_ms: int = 0  # 响应延迟毫秒数，模拟慢接口用
     file_path: str = ""  # 本地文件绝对路径，响应体直接读该文件内容
+
+    model_config = {"extra": "allow"}
+
+
+class ScriptEntryModel(BaseModel):
+    """
+    自定义脚本条目：mitmproxy scripts 机制的单条脚本配置。
+
+    备注仅用于 UI 辨识，不传给 mitmproxy；enabled=False 的条目不进入
+    scripts 选项（mitmproxy 侧表现为脚本未加载）。
+    """
+
+    id: str = ""  # 条目ID，前端生成（时间戳+随机串）
+    path: str = ""  # 脚本文件绝对路径
+    remark: str = ""  # 备注，仅用于列表辨识
+    enabled: bool = True  # 启停；停用后该脚本从 scripts 选项移除（热卸载）
 
     model_config = {"extra": "allow"}
 

@@ -8,6 +8,15 @@ updated: 2026-11-02
 
 # 操作日志
 
+## [2026-11-07] FEATURE | client_new 自定义脚本列表管理 + 直通连接可见性（tcp_hosts）
+
+- 背景：①盘点确认 script_path 是死配置（声明/重启表/UI 齐全但 helper 零消费）；②用户要求直通连接"记录到列表"——ignore_hosts 机制上无流量对象不可行，评估后采用 tcp_hosts（同走 TCPLayer，ignore=True 不建 flow 纯 SendData；tcp 路径每块构造 TCPMessage+flow.messages.append+hook 派发，测试平台吞吐下开销无感，真正风险是 messages 无限累积→沿用 ws 监控的上限清理模式）。
+- 实现：①ScriptEntryModel（id/path/remark/enabled）列表 + helper scripts 选项（仅启用条目、空路径跳过）经 _runtime_options_updates 热加载/卸载（ScriptLoader 默认集内），UI 按本地 Mock 弹窗模式做列表管理（路径+选择文件/备注/启停，工作副本统一提交）；移除 script_path 字段与重启敏感登记；②passthrough_tcp_visible 开关：开启时 _runtime_options_updates 把直通正则从 ignore_hosts 切到 tcp_hosts（互斥，避免同一连接双重处理，_build_master 同口径修正），新增 TcpMonitor addon（tcp_start 建 TCP 占位行：method=TCP/host/端口，tcp_message 累加字节+上限 500 清理，tcp_end 收尾；过滤 host 规则命中不记录；可见性关闭时空转）；FlowItem 加 is_tcp，UI「TCP」芯片。
+- 语义边界（文档已写明）：TCP 占位行仅连接级信息（域名/端口/透传字节数），数据仍密文——不解密不可 Mock 不变；tcp_start 占位行不受 Mock 开关/包含排除控制（内核层），受流量过滤 host 规则约束。
+- 验证：新增 test_scripts_and_tcp_monitor.py 9 用例（scripts 启停过滤/空路径跳过/tcp 可见性互斥切换/占位行/字节累计+上限清理/关闭空转/过滤 host 跳过）；esbuild 门槛通过；全量 323 过 / 12 失败为合并前基线。
+- 文档：用户说明基础配置表"自定义脚本"行重写 + 直通节补可见性开关说明；更新记录 2026-11-07-mitm-scripts-list-tcp-visibility.md（history.md 已加条目）。
+- 遗留：脚本错误经 mitmproxy ScriptLoader 隔离（日志可见），UI 暂无脚本级错误状态展示——需要时再加。
+
 ## [2026-11-07] FEATURE | client_new 过滤流量记录开关 + 设置分组顺序修正
 
 - 用户两点反馈：①"allow 优先于直通"应把白名单配置放前面；②直通/白名单/流量过滤增加"是否记录到列表"开关。

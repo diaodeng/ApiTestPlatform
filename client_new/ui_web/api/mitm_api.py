@@ -69,7 +69,6 @@ class MitmApi:
         "ssl_insecure": "忽略 SSL 校验",
         "mitmproxy_config_dir": "配置目录",
         "cert_path": "证书路径",
-        "script_path": "脚本路径",
         "startup_mode": "启动方式",
         "proxy_model": "代理模式",
         "proxy_model_value": "代理模式值",

@@ -451,6 +451,10 @@ export function mitmPage(mount) {
           f.flow_filtered
             ? el("span", { class: "chip", text: "滤", title: "流量过滤命中：仅记录展示，不参与断点/延迟/Mock" })
             : "",
+          // TCP 直通占位标记：passthrough_tcp_visible 开启时直通连接以 TCP 行展示
+          f.is_tcp
+            ? el("span", { class: "chip", text: "TCP", title: "直通连接（TLS 密文透传，未解密不可 Mock），字节数为透传量" })
+            : "",
           // 本地文件 Mock 命中标记：便于与远程 mock / 真实响应区分
           f.mock_source && f.mock_source.startsWith("local-file")
             ? el("span", { class: "chip", text: "本地", title: `本地文件 Mock：${f.mock_source}` })
@@ -1333,11 +1337,10 @@ export function mitmPage(mount) {
       placeholder: defaultCertPath ? `留空使用默认证书：${defaultCertPath}` : "留空使用默认证书路径",
       style: "flex:1",
     });
-    const scriptPathInput = textInput(String(c.script_path || ""), {
-      placeholder: "留空使用客户端内置脚本",
-      style: "flex:1",
-    });
     const sslInsecureBox = checkbox("忽略 SSL 校验（目标服务证书无效时仍抓包）", !!c.ssl_insecure);
+    // 自定义脚本列表工作副本：管理弹窗内增删改启停先落副本，「保存配置」统一提交；
+    // mitmproxy ScriptLoader 按启用条目热加载/卸载（脚本文件变更也会自动重载）
+    const scriptEntries = Array.isArray(c.script_entries) ? JSON.parse(JSON.stringify(c.script_entries)) : [];
     // 上游连接级配置：mTLS 客户端证书与上游校验 CA（mitmproxy 每次上游握手读取，热生效）
     const clientCertsInput = textInput(String(c.client_certs_path || ""), {
       placeholder: "留空不使用，如 D:\\certs\\client.pem 或目录",
@@ -1556,6 +1559,123 @@ export function mitmPage(mount) {
       onclick: openRulesManager,
     });
 
+    // ---- 自定义脚本（mitmproxy scripts 机制，列表式管理）----
+    // 单条脚本编辑弹窗：路径（支持选择文件）+ 备注 + 启停；done 回调带回编辑结果
+    const openScriptEditor = (entry, done) => {
+      const e = entry || {};
+      const pathInput = textInput(String(e.path || ""), {
+        placeholder: "脚本文件绝对路径（.py）",
+        style: "flex:1",
+      });
+      const pickBtn = el("button", {
+        class: "btn small", text: "选择文件",
+        onclick: async () => {
+          const res = await call("choose_file", "选择 mitmproxy 脚本", "Python 脚本 (*.py)|*.py");
+          if (!res.ok) return;
+          pathInput.value = String(res.path || "");
+        },
+      });
+      const remarkInput = textInput(String(e.remark || ""), {
+        placeholder: "备注，仅用于列表辨识，如 加调试头脚本",
+        style: "flex:1",
+      });
+      const enabledBox = checkbox("启用该脚本", e.enabled !== false);
+      const body = el(
+        "div", {},
+        el("div", { class: "form-section", text: "脚本定义" }),
+        el("div", { class: "form-row" }, labelWith("脚本文件", "mitmproxy 附加脚本（.py），模块级 addons 列表会被加载；脚本文件变更自动重载，无需重启代理。路径不存在时保存会报错。"), pathInput, pickBtn),
+        el("div", { class: "form-row" }, labelWith("备注", "仅用于列表辨识，不传给代理内核。"), remarkInput),
+        el("div", { class: "form-row" }, enabledBox),
+      );
+      const editorModal = openModal({
+        title: entry ? "编辑脚本" : "新增脚本", body,
+        footer: el("button", {
+          class: "btn primary", text: "确定",
+          onclick: () => {
+            const path = pathInput.value.trim();
+            if (!path) return toast("脚本路径不能为空", "error");
+            editorModal.close();
+            done({
+              id: e.id || `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+              path,
+              remark: remarkInput.value.trim(),
+              enabled: isChecked(enabledBox),
+            });
+          },
+        }),
+      });
+    };
+
+    // 脚本列表管理弹窗：列表（路径/备注/启停）+ 新增/编辑/删除/启停，变更写回工作副本
+    const openScriptsManager = () => {
+      const tableWrap = el("div", {});
+      const countLabel = el("span", { class: "sub", text: "" });
+      const syncCount = () => {
+        countLabel.textContent = `共 ${scriptEntries.length} 条（变更将在设置弹窗点「保存配置」后生效）`;
+      };
+      const renderTable = () => {
+        clear(tableWrap);
+        syncCount();
+        if (!scriptEntries.length) {
+          tableWrap.append(el("div", { class: "sub", text: "暂无脚本。新增脚本后，mitmproxy 会自动加载并在脚本变更时热重载。" }));
+          return;
+        }
+        const table = el("table", { class: "kv-table", style: "width:100%" });
+        table.append(el("tr", {},
+          el("th", { text: "状态" }), el("th", { text: "脚本文件" }),
+          el("th", { text: "备注" }), el("th", { text: "操作" })));
+        scriptEntries.forEach((entry, index) => {
+          const enableBtn = el("button", {
+            class: "btn small", text: entry.enabled === false ? "启用" : "停用",
+            onclick: () => { entry.enabled = entry.enabled === false; renderTable(); },
+          });
+          const editBtn = el("button", {
+            class: "btn small", text: "编辑",
+            onclick: () => openScriptEditor(entry, (updated) => {
+              scriptEntries[index] = updated;
+              renderTable();
+            }),
+          });
+          const delBtn = el("button", {
+            class: "btn small", text: "删除",
+            onclick: () => {
+              const confirmModal = openModal({
+                title: "删除确认",
+                body: el("div", { text: `确定删除脚本「${entry.remark || entry.path}」？` }),
+                footer: [
+                  el("button", { class: "btn", text: "取消", onclick: () => confirmModal.close() }),
+                  el("button", {
+                    class: "btn primary", text: "删除",
+                    onclick: () => { scriptEntries.splice(index, 1); renderTable(); confirmModal.close(); },
+                  }),
+                ],
+              });
+            },
+          });
+          table.append(el("tr", {},
+            el("td", {}, el("span", { class: "chip" + (entry.enabled === false ? "" : " ok"), text: entry.enabled === false ? "停用" : "启用" })),
+            el("td", { class: "mono small", text: entry.path || "-", title: entry.path || "" }),
+            el("td", { class: "small", text: entry.remark || "-" }),
+            el("td", {}, enableBtn, " ", editBtn, " ", delBtn)));
+        });
+        tableWrap.append(table);
+      };
+      renderTable();
+      const addBtn = el("button", {
+        class: "btn small primary", text: "新增脚本",
+        onclick: () => openScriptEditor(null, (entry) => { scriptEntries.push(entry); renderTable(); }),
+      });
+      openModal({
+        title: "管理自定义脚本", body: el("div", {}, countLabel, tableWrap), wide: true,
+        footer: addBtn,
+      });
+    };
+    const manageScriptsBtn = el("button", {
+      class: "btn", text: "管理脚本",
+      title: "打开自定义脚本列表，进行新增、编辑、删除与启停",
+      onclick: openScriptsManager,
+    });
+
     // ---- 过滤与拦截（开关与配置内容同行展示）----
     // 断点拦截已外移到页面工具栏（快捷操作），此处不再重复提供
     const openIncludeBox = checkbox("启用包含规则", !!c.open_include);
@@ -1607,10 +1727,15 @@ export function mitmPage(mount) {
     const ptEnabledBox = checkbox("启用直通域名", !!c.passthrough_enabled);
     ptEnabledBox.title = "开启后清单中的域名/IP 整条连接不解密，流量列表不可见；Mock/断点/流量过滤全部无效";
     const ptDomainsArea = textArea(c.passthrough_domains, 2, "逗号或换行分隔；域名自动含全部子域，也支持 *.example.com、IP 字面量，如 pinned.example.com,10.1.2.3");
+    const ptTcpVisibleBox = checkbox("直通连接可见性（TCP 占位行）", !!c.passthrough_tcp_visible);
+    ptTcpVisibleBox.title = "开启后直通域名改走 TCP 透传：仍不解密，但列表显示 TCP 占位行（域名/端口/字节数）";
     const ptDetailRows = el("div", {},
       el("div", { class: "form-row" },
         labelWith("直通域名清单", "在 TLS 握手前按目标域名（SNI）或 IP 匹配——无法按数据类型判断，此时内容还是密文。命中后连接原样转发：不解密、不缓冲，流量列表不可见，Mock/断点/流量过滤全部不生效。典型场景：证书固定(certificate pinning)、mTLS 等开启代理后握手失败的应用。保存配置后立即生效（运行中免重启）。"),
         ptDomainsArea),
+      el("div", { class: "form-row" },
+        labelWith("直通连接可见性", "开启后直通域名改走 TCP 透传通道：仍不解密、不可 Mock，但列表会显示 TCP 占位行（域名/端口/字节数，带「TCP」标记），用于确认直通连接的活跃情况；每条连接最多保留 500 条消息记录（仅影响统计展示）。关闭时走最轻路径，列表完全不可见。"),
+        ptTcpVisibleBox),
     );
     const syncPassthroughDomains = () => {
       ptDetailRows.style.display = isChecked(ptEnabledBox) ? "" : "none";
@@ -1716,7 +1841,9 @@ export function mitmPage(mount) {
       proxyValueRow,
       el("div", { class: "form-row" }, labelWith("配置目录", "mitmproxy 配置与证书所在目录，留空使用当前用户目录下的 .mitmproxy。"), configDirInput),
       el("div", { class: "form-row" }, labelWith("证书路径", "自定义 mitmproxy CA 证书路径，留空时使用默认目录下的 mitmproxy-ca-cert.cer（见输入框占位提示）。"), certPathInput),
-      el("div", { class: "form-row" }, labelWith("脚本路径", "自定义 mitmproxy 附加脚本（.py）路径，留空使用客户端内置脚本。"), scriptPathInput),
+      el("div", { class: "form-row" },
+        labelWith("自定义脚本", "mitmproxy 附加脚本（.py）列表：适合规则化改写/开关覆盖不了的一次性逻辑（自定义协议解析、特殊统计等）。脚本按模块级 addons 列表加载，文件变更自动重载，启停/增删保存后热生效（无需重启代理）；脚本异常会被隔离，不影响代理转发。"),
+        manageScriptsBtn),
       el("div", { class: "form-row" }, sslInsecureBox),
       el("div", { class: "form-row" },
         labelWith("上游客户端证书", "mitmproxy 连接上游服务器时出示的 mTLS 客户端证书（服务端校验客户端身份时使用）。填单文件（pem，含私钥+证书链）或目录（目录下按 <域名>.pem 自动匹配目标 SNI）。想保留解密/Mock/断点能力的服务端 mTLS 场景用此项；证书不可得时改用「直通域名」。保存配置后立即生效（运行中免重启）。"),
@@ -1810,6 +1937,7 @@ export function mitmPage(mount) {
           config.ssl_insecure = isChecked(sslInsecureBox);
           config.passthrough_enabled = isChecked(ptEnabledBox);
           config.passthrough_domains = ptDomainsArea.value;
+          config.passthrough_tcp_visible = isChecked(ptTcpVisibleBox);
           config.intercept_allow_enabled = isChecked(allowEnabledBox);
           config.intercept_allow_domains = allowDomainsArea.value;
           config.anticache_enabled = isChecked(anticacheBox);
@@ -1819,6 +1947,7 @@ export function mitmPage(mount) {
           config.client_certs_path = clientCertsInput.value.trim();
           config.upstream_verify_ca_path = upstreamCaInput.value.trim();
           config.map_local_rules = mapLocalArea.value;
+          config.script_entries = scriptEntries;
           config.is_mock = isChecked(mockEnabledBox);
           config.add_headers = addHeadersArea.value;
           config.add_body = addBodyArea.value;
