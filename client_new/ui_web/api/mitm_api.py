@@ -245,6 +245,51 @@ class MitmApi:
                 self._decode_waiters.pop(request_seq, None)
             self._decode_results.pop(request_seq, None)
 
+    def read_script_file(self, path: str) -> dict:
+        """
+        读取脚本文件内容（脚本内容编辑链路：编辑已有脚本时回填编辑框）。
+        :param path: 脚本文件绝对路径
+        :return: {ok, content}
+        """
+        normalized = str(path or "").strip()
+        if not normalized:
+            return self._fail("路径不能为空")
+        target = Path(normalized)
+        if not target.is_file():
+            return self._fail(f"文件不存在：{normalized}")
+        try:
+            content = target.read_text(encoding="utf-8", errors="replace")
+        except Exception as e:
+            logger.exception(f"读取脚本文件失败 {normalized}: {e}")
+            return self._fail(f"读取失败：{e}")
+        return self._ok(content=content)
+
+    def save_script_file(self, path: str, content: str, overwrite: bool = False) -> dict:
+        """
+        保存脚本文件：新建脚本（模板落盘）或写回编辑后的内容（UTF-8）。
+
+        :param path: 脚本文件绝对路径，必须以 .py 结尾
+        :param content: 文件内容
+        :param overwrite: 是否允许覆盖已存在文件（新建脚本 False；编辑内容写回 True）
+        :return: {ok, path}
+        """
+        normalized = str(path or "").strip()
+        if not normalized:
+            return self._fail("路径不能为空")
+        if not normalized.lower().endswith(".py"):
+            return self._fail("脚本文件必须以 .py 结尾")
+        target = Path(normalized)
+        if target.exists() and not overwrite:
+            return self._fail("文件已存在：请换一个文件名，或直接用「编辑内容」修改已有脚本")
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(str(content or ""), encoding="utf-8")
+        except Exception as e:
+            logger.exception(f"保存脚本文件失败 {normalized}: {e}")
+            return self._fail(f"写入失败：{e}")
+        logger.info(f"脚本文件已保存：{normalized}")
+        return self._ok(path=normalized)
+
     def save_config(self, data: dict) -> dict:
         """
         保存配置；运行中且修改了重启敏感字段时自动重启 helper。

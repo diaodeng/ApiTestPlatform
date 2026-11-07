@@ -8,6 +8,13 @@ updated: 2026-11-02
 
 # 操作日志
 
+## [2026-11-07] FIX | client_new 脚本管理编辑器增强：选择文件修复 + 新建模板落盘 + 内容编辑
+
+- 用户反馈三个问题：①「选择文件」无响应——过滤器串 `"Python 脚本 (*.py)|*.py"` 第二段缺括号，`_parse_file_types` 按 | 拆分后 pywebview 校验抛错（本地 Mock 编辑器注释里踩过的同款坑），改为单段；②新增脚本要能选已有/新建；③新增脚本需落盘、已有脚本支持再编辑。
+- 实现：①编辑器新增「从已登记脚本选择」下拉（复制路径与备注，引用同一文件）；②「新建脚本」= choose_dir 选目录 + 文件名 → 后端 `mitm.save_script_file`（UTF-8、.py 后缀校验、新建拒绝覆盖已存在文件）写入内置模板（SCRIPT_TEMPLATE：慢请求日志+条件加头示例）后回填路径；③「编辑内容」= `mitm.read_script_file` 读取回填 textarea + 「保存内容」写回（overwrite=true），保存后 ScriptLoader 自动重载。
+- 验证：node --check + esbuild 双门槛通过；read/save_script_file 为薄 IO 封装（MitmApi 构造依赖运行环境，未加单测），交互链路待实机验证。
+- 遗留：choose_file 取消时 pywebview 返回空元组 → ok:false，编辑器内已静默处理（窗口不可用时会 toast 提示）。
+
 ## [2026-11-07] FEATURE | client_new 自定义脚本列表管理 + 直通连接可见性（tcp_hosts）
 
 - 背景：①盘点确认 script_path 是死配置（声明/重启表/UI 齐全但 helper 零消费）；②用户要求直通连接"记录到列表"——ignore_hosts 机制上无流量对象不可行，评估后采用 tcp_hosts（同走 TCPLayer，ignore=True 不建 flow 纯 SendData；tcp 路径每块构造 TCPMessage+flow.messages.append+hook 派发，测试平台吞吐下开销无感，真正风险是 messages 无限累积→沿用 ws 监控的上限清理模式）。

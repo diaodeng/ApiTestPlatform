@@ -4,6 +4,47 @@ const { Bus, call, el, $, clear, toast, openModal, textInput, checkbox, select, 
 
 const FLOW_LIMIT_DEFAULT = 500;
 
+// 新建脚本的初始模板：演示 mitmproxy addon 基本结构（慢请求日志 + 条件加头），
+// 保存后可直接启用运行，再按需修改
+const SCRIPT_TEMPLATE = `"""mitmproxy 自定义脚本模板：慢请求日志 + 条件注入响应头。
+
+脚本文件变更自动重载，无需重启代理；钩子内异常会被隔离，不影响代理转发。
+"""
+import time
+
+from mitmproxy import ctx, http
+
+
+class DebugHelper:
+    def load(self, loader):
+        loader.add_option(
+            "slow_ms", int, 2000,
+            "超过该毫秒数的请求在日志中标记为慢请求",
+        )
+
+    def request(self, flow: http.HTTPFlow):
+        # metadata 会随 flow 保留到响应阶段，用于计时
+        flow.metadata["start_ts"] = time.time()
+
+    def response(self, flow: http.HTTPFlow):
+        # 1) 慢请求日志：ctx.log 输出进入客户端日志链路
+        start = flow.metadata.get("start_ts")
+        if start and (time.time() - start) * 1000 > ctx.options.slow_ms:
+            ctx.log.warn(
+                f"[慢请求] {flow.request.method} {flow.request.url} "
+                f"耗时 {time.time() - start:.2f}s"
+            )
+        # 2) 演示：给登录接口的响应加排查头（按需修改条件）
+        if flow.request.path.startswith("/api/login"):
+            flow.response.headers["X-Debug-Node"] = "mitm"
+
+    def done(self):
+        ctx.log.info("debug_helper 已卸载")
+
+
+addons = [DebugHelper()]
+`;
+
 // Body 语法着色的规模上限：展示文本超过该字符数时放弃着色（分段渲染易卡顿），仅保留搜索
 const SYNTAX_MAX_CHARS = 200000;
 // 行内搜索高亮的命中数上限：超过则只显示命中计数、不做逐处 mark（数千个 mark 节点会卡顿）
@@ -1567,12 +1608,69 @@ export function mitmPage(mount) {
         placeholder: "脚本文件绝对路径（.py）",
         style: "flex:1",
       });
+      // 从已登记脚本条目复制路径与备注（新增引用同一脚本文件时使用）
+      const existingSelect = scriptEntries.length
+        ? select(
+            [{ value: "", label: "从已登记脚本选择…" }].concat(
+              scriptEntries.map((s, i) => ({
+                value: String(i),
+                label: `${s.remark || s.path}（${s.enabled === false ? "停用" : "启用"}）`,
+              })),
+            ),
+            "",
+          )
+        : null;
+      if (existingSelect) {
+        existingSelect.addEventListener("change", () => {
+          const idx = Number(existingSelect.value);
+          const source = scriptEntries[idx];
+          if (!source) return;
+          pathInput.value = String(source.path || "");
+          if (!remarkInput.value.trim()) remarkInput.value = String(source.remark || "");
+        });
+      }
       const pickBtn = el("button", {
-        class: "btn small", text: "选择文件",
+        class: "btn small", text: "选择已有文件",
+        // 过滤串只能传一段且必须带括号（pywebview 约定，多段经 | 拆分后每段都要有括号）
         onclick: async () => {
-          const res = await call("choose_file", "选择 mitmproxy 脚本", "Python 脚本 (*.py)|*.py");
-          if (!res.ok) return;
+          const res = await call("choose_file", "选择 mitmproxy 脚本", "Python 脚本 (*.py)");
+          if (!res || !res.ok) {
+            if (res && res.message) toast(res.message, "error");
+            return;
+          }
           pathInput.value = String(res.path || "");
+        },
+      });
+      // 新建脚本：选目录 + 文件名，写入内置模板后回填路径
+      const createBtn = el("button", {
+        class: "btn small", text: "新建脚本",
+        onclick: async () => {
+          const dirRes = await call("choose_dir", "选择脚本保存目录");
+          if (!dirRes || !dirRes.ok) return;
+          const dir = String(dirRes.path || "").replace(/[\\/]+$/, "");
+          const nameInput = textInput("my_script.py", { placeholder: "文件名（.py 结尾）", style: "flex:1" });
+          const nameModal = openModal({
+            title: "新建脚本文件",
+            body: el("div", {},
+              el("div", { class: "form-row" }, el("label", { text: "保存目录" }), el("span", { class: "mono small", text: dir })),
+              el("div", { class: "form-row" }, el("label", { text: "文件名" }), nameInput),
+              el("div", { class: "hint", text: "将以内置模板创建文件（慢请求日志 + 条件加头示例），创建后可直接编辑内容。" })),
+            footer: el("button", {
+              class: "btn primary", text: "创建",
+              onclick: async () => {
+                const name = nameInput.value.trim();
+                if (!name || !name.toLowerCase().endsWith(".py")) {
+                  return toast("文件名必须以 .py 结尾", "error");
+                }
+                const newPath = `${dir}\\${name}`;
+                const res = await call("mitm", "save_script_file", newPath, SCRIPT_TEMPLATE, false);
+                if (!res.ok) return toast(res.message, "error");
+                nameModal.close();
+                pathInput.value = res.path;
+                toast("脚本文件已创建", "success");
+              },
+            }),
+          });
         },
       });
       const remarkInput = textInput(String(e.remark || ""), {
@@ -1580,15 +1678,47 @@ export function mitmPage(mount) {
         style: "flex:1",
       });
       const enabledBox = checkbox("启用该脚本", e.enabled !== false);
+      // 脚本内容编辑区：点「编辑内容」读取文件回填，保存写回（覆盖）
+      const contentArea = el("textarea", { class: "input mono", rows: 14, style: "width:100%" });
+      const contentWrap = el("div", { style: "display:none" },
+        el("div", { class: "form-section", text: "脚本内容" }),
+        el("div", { class: "hint", text: "编辑后点「保存内容」写回文件；保存后 mitmproxy 会自动重载脚本。" }),
+        contentArea,
+        el("div", { class: "form-row", style: "margin-top:6px" },
+          el("button", {
+            class: "btn small primary", text: "保存内容",
+            onclick: async () => {
+              const path = pathInput.value.trim();
+              if (!path) return toast("请先填写脚本路径", "error");
+              const res = await call("mitm", "save_script_file", path, contentArea.value, true);
+              toast(res.ok ? "脚本内容已保存" : res.message, res.ok ? "success" : "error");
+            },
+          })),
+      );
+      const editContentBtn = el("button", {
+        class: "btn small", text: "编辑内容",
+        onclick: async () => {
+          const path = pathInput.value.trim();
+          if (!path) return toast("请先选择或填写脚本路径", "error");
+          const res = await call("mitm", "read_script_file", path);
+          if (!res.ok) return toast(res.message, "error");
+          contentArea.value = String(res.content || "");
+          contentWrap.style.display = "";
+        },
+      });
       const body = el(
         "div", {},
         el("div", { class: "form-section", text: "脚本定义" }),
-        el("div", { class: "form-row" }, labelWith("脚本文件", "mitmproxy 附加脚本（.py），模块级 addons 列表会被加载；脚本文件变更自动重载，无需重启代理。路径不存在时保存会报错。"), pathInput, pickBtn),
+        existingSelect ? el("div", { class: "form-row" }, labelWith("从已登记脚本选择", "复制已有条目的路径与备注（引用同一脚本文件，可再编辑）。"), existingSelect) : null,
+        el("div", { class: "form-row" },
+          labelWith("脚本文件", "mitmproxy 附加脚本（.py），模块级 addons 列表会被加载；脚本文件变更自动重载，无需重启代理。可从已登记脚本选择、选择已有文件、或新建脚本（内置模板落盘）。"),
+          pathInput, pickBtn, createBtn, editContentBtn),
         el("div", { class: "form-row" }, labelWith("备注", "仅用于列表辨识，不传给代理内核。"), remarkInput),
         el("div", { class: "form-row" }, enabledBox),
+        contentWrap,
       );
       const editorModal = openModal({
-        title: entry ? "编辑脚本" : "新增脚本", body,
+        title: entry ? "编辑脚本" : "新增脚本", body, wide: true,
         footer: el("button", {
           class: "btn primary", text: "确定",
           onclick: () => {
