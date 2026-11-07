@@ -1334,6 +1334,15 @@ export function mitmPage(mount) {
       style: "flex:1",
     });
     const sslInsecureBox = checkbox("忽略 SSL 校验（目标服务证书无效时仍抓包）", !!c.ssl_insecure);
+    // 上游连接级配置：mTLS 客户端证书与上游校验 CA（mitmproxy 每次上游握手读取，热生效）
+    const clientCertsInput = textInput(String(c.client_certs_path || ""), {
+      placeholder: "留空不使用，如 D:\\certs\\client.pem 或目录",
+      style: "flex:1",
+    });
+    const upstreamCaInput = textInput(String(c.upstream_verify_ca_path || ""), {
+      placeholder: "留空不使用，如 D:\\certs\\internal-root-ca.pem",
+      style: "flex:1",
+    });
 
     // 启动方式联动：仅 web 模式下可配置浏览器/应用内展示
     const syncStartupMode = () => {
@@ -1602,6 +1611,21 @@ export function mitmPage(mount) {
     };
     ptEnabledBox.addEventListener("change", syncPassthroughDomains);
 
+    // ---- 拦截白名单（TLS 层，allow_hosts）----
+    // 与直通域名同层反向：仅白名单内解密抓包，其余全部直通；判定顺序 allow 优先于 ignore。
+    const allowEnabledBox = checkbox("启用拦截白名单", !!c.intercept_allow_enabled);
+    allowEnabledBox.title = "开启后仅清单中的域名/IP 被解密抓包，其余连接全部直通（不解密不记录）";
+    const allowDomainsArea = textArea(c.intercept_allow_domains, 2, "逗号或换行分隔；域名自动含全部子域，也支持 *.example.com、IP 字面量，如 api.example.com,*.uat.example.com");
+    const allowDetailRows = el("div", {},
+      el("div", { class: "form-row" },
+        labelWith("白名单清单", "TLS 握手前按目标域名（SNI）或 IP 匹配，口径与「直通域名」一致。开启后：白名单内正常解密抓包（Mock/断点可用），白名单外连接全部直通、列表不可见——与直通域名的判定顺序为 allow 优先，两者组合可实现"白名单内再排除"。适合机器/进程流量杂、只关心少数域名的场景。保存配置后立即生效（运行中免重启）。"),
+        allowDomainsArea),
+    );
+    const syncAllowDomains = () => {
+      allowDetailRows.style.display = isChecked(allowEnabledBox) ? "" : "none";
+    };
+    allowEnabledBox.addEventListener("change", syncAllowDomains);
+
     // ---- 请求净化（缓存与压缩）----
     // mitmproxy 自带 anticache/anticomp addon：剥条件缓存头 / 剥 Accept-Encoding，热生效。
     const anticacheBox = checkbox("剥除缓存条件头", !!c.anticache_enabled);
@@ -1613,6 +1637,9 @@ export function mitmPage(mount) {
     const modifyHeadersArea = textArea(c.modify_headers_rules, 3, "每行一条，以分隔符开头：/头部名/值 或 |过滤表达式|头部名|值；值留空删除该头。例：/X-Debug/1");
     const modifyBodyArea = textArea(c.modify_body_rules, 3, "每行一条，以分隔符开头：/正则/替换文本；支持 \\1 组引用与 @文件路径");
 
+    // ---- 本地目录映射（map_local，内核层先于 Mock 链路）----
+    const mapLocalArea = textArea(c.map_local_rules, 3, "每行一条，以分隔符开头：|过滤表达式|URL正则|本地目录 或 |URL正则|本地文件。例：|~u cdn.example.com|D:\\local\\static");
+
     // ---- 处理链路与优先级表（弹窗首屏）----
     // 交互设计：一眼看清每个配置作用在链路哪个环节、先命中先生效、命中后哪些环节不再执行；
     // 下方分组即按该顺序排列，组名标注作用层。
@@ -1620,8 +1647,8 @@ export function mitmPage(mount) {
     const chainTable = el("table", { class: "kv-table chain-table", style: "width:100%" },
       el("tr", {}, el("th", { text: "顺序" }), el("th", { text: "环节（作用层）" }), el("th", { text: "配置位置" }), el("th", { text: "命中后效果" })),
       el("tr", {}, el("td", { text: "0" }),
-        el("td", { text: "直通域名（TLS 连接层）" }), el("td", { text: "「直通域名」" }),
-        el("td", { text: "整条连接不解密不缓冲，列表不可见；Mock/断点/过滤全部无效" })),
+        el("td", { text: "直通域名 / 拦截白名单（TLS 连接层）" }), el("td", { text: "「直通域名」「拦截白名单」" }),
+        el("td", { text: "直通=整条连接不解密不可见；白名单=仅清单内解密（判定顺序 allow 优先）" })),
       el("tr", {}, el("td", { text: "1" }),
         el("td", { text: "流量过滤（观察层）" }), el("td", { text: "「流量过滤」" }),
         el("td", { text: "正常解密转发，但不记录、不参与断点/延迟/Mock" })),
@@ -1632,15 +1659,18 @@ export function mitmPage(mount) {
         el("td", { text: "规则化改写（内核层）" }), el("td", { text: "「规则化改写」" }),
         el("td", { text: "按规则改请求/响应头与 Body；先于断点与 Mock，断点/mock 看到的是改写后内容" })),
       el("tr", {}, el("td", { text: "4" }),
+        el("td", { text: "本地目录映射（内核层）" }), el("td", { text: "「Mock 链路→本地目录映射」" }),
+        el("td", { text: "URL 正则映射本地文件/目录并短路；先于 Mock 链路，不受 Mock 开关与包含/排除控制" })),
+      el("tr", {}, el("td", { text: "5" }),
         el("td", { text: "断点拦截（支持 ~ 过滤表达式）" }), el("td", { text: "页面顶部工具栏" }),
         el("td", { text: "请求/响应暂停等待人工处理，放行后继续后续环节" })),
-      el("tr", {}, el("td", { text: "5" }),
+      el("tr", {}, el("td", { text: "6" }),
         el("td", { text: "Mock 链路：包含→排除→本地规则→远程探测" }), el("td", { text: "「Mock 链路」" }),
         el("td", { text: "命中返回 Mock 响应；未命中（505/超时）放行真实请求" })),
-      el("tr", {}, el("td", { text: "6" }),
+      el("tr", {}, el("td", { text: "7" }),
         el("td", { text: "流式透传（Body 层，仅未进 Mock 链路的流量）" }), el("td", { text: "「流式透传」" }),
         el("td", { text: "Body 不缓冲直转真实服务器，列表可见但无 Body；体改写规则对其不生效" })),
-      el("tr", {}, el("td", { text: "7" }),
+      el("tr", {}, el("td", { text: "8" }),
         el("td", { text: "请求/响应延迟" }), el("td", { text: "「延迟设置」" }),
         el("td", { text: "注入固定延迟" })),
     );
@@ -1682,6 +1712,12 @@ export function mitmPage(mount) {
       el("div", { class: "form-row" }, labelWith("证书路径", "自定义 mitmproxy CA 证书路径，留空时使用默认目录下的 mitmproxy-ca-cert.cer（见输入框占位提示）。"), certPathInput),
       el("div", { class: "form-row" }, labelWith("脚本路径", "自定义 mitmproxy 附加脚本（.py）路径，留空使用客户端内置脚本。"), scriptPathInput),
       el("div", { class: "form-row" }, sslInsecureBox),
+      el("div", { class: "form-row" },
+        labelWith("上游客户端证书", "mitmproxy 连接上游服务器时出示的 mTLS 客户端证书（服务端校验客户端身份时使用）。填单文件（pem，含私钥+证书链）或目录（目录下按 <域名>.pem 自动匹配目标 SNI）。想保留解密/Mock/断点能力的服务端 mTLS 场景用此项；证书不可得时改用「直通域名」。保存配置后立即生效（运行中免重启）。"),
+        clientCertsInput),
+      el("div", { class: "form-row" },
+        labelWith("上游校验 CA", "mitmproxy 校验上游服务器证书所用的 CA（PEM 文件或 OpenSSL hash 目录）。需配合关闭上方「忽略 SSL 校验」使用（忽略开启时本项不生效）。用于内网自签服务多、又要保留上游校验的精细化场景；日常测试保持忽略即可。"),
+        upstreamCaInput),
       // 分组按「处理链路与优先级」表顺序排列，组名标注作用层——
       // 用户对照首屏表格即可理解每个配置的作用域与先后关系
       el("div", { class: "form-section", text: "直通域名（TLS 层：整条连接不解密）" }),
@@ -1689,6 +1725,11 @@ export function mitmPage(mount) {
         labelWith("启用直通", "仅对清单中的域名/IP 生效；命中后整条连接不解密、列表不可见，Mock/断点/流量过滤全部无效。保存配置后立即生效（运行中免重启）。"),
         ptEnabledBox),
       ptDetailRows,
+      el("div", { class: "form-section", text: "拦截白名单（TLS 层：仅抓白名单内）" }),
+      el("div", { class: "form-row" },
+        labelWith("启用白名单", "与直通域名同层反向：开启后仅清单内域名/IP 被解密抓包（Mock/断点可用），其余连接全部直通、列表不可见；判定顺序 allow 优先于直通。适合机器/进程流量杂、只关心少数域名的场景。保存配置后立即生效（运行中免重启）。"),
+        allowEnabledBox),
+      allowDetailRows,
       el("div", { class: "form-section", text: "流量过滤（观察层：解密但不记录）" }),
       el("div", { class: "form-row" },
         labelWith("流量过滤", "与 Mock 开关无关的全链路跳过：命中规则的请求不记录到列表、不参与断点/延迟/Mock（本地与远程都不参与），但流量仍正常解密转发，目标应用无感知。适合彻底不想看到的静态资源等无关流量；既想留记录又想跳过 Mock 的场景请用下方排除规则。"),
@@ -1720,6 +1761,9 @@ export function mitmPage(mount) {
       el("div", { class: "form-row" },
         labelWith("本地规则", "规则值直接指向本地文件，命中后直接返回文件内容，不请求远程 Mock 服务；适合十几 MB 级别的大响应模板。优先级高于远程 Mock。保存配置后立即生效（无需重启代理）。"),
         localMockEnabledBox, manageRulesBtn),
+      el("div", { class: "form-row" },
+        labelWith("本地目录映射", "map_local：把 URL 正则映射到本地文件或**整目录树**（正则捕获路径后缀自动对应本地文件，含 index.html 回退），Content-Type 自动识别。适合静态资源整站离线。注意：它在内核层执行，**先于本组其他环节且不受 Mock 开关与包含/排除控制**；响应固定 200、Content-Type 自动识别，不可自定义状态码/附加头（单接口语义请用上方本地规则）。配置时校验本地路径必须存在。每行一条，以 | 分隔符开头（路径含 / 不冲突）：|过滤表达式|URL正则|本地目录 或 |URL正则|本地文件。"),
+        mapLocalArea),
       el("div", { class: "form-row" }, labelWith("附加请求头", "启用 Mock 后，转发到 Mock 服务的请求会附加这些请求头，每行一条 k=v。"), addHeadersArea),
       el("div", { class: "form-row" }, labelWith("附加 Body", "启用 Mock 后，转发到 Mock 服务的请求会附加此 Body 文本。"), addBodyArea),
       el("div", { class: "form-section", text: "流式透传（Body 层：仅未进 Mock 链路的流量）" }),
@@ -1755,10 +1799,15 @@ export function mitmPage(mount) {
           config.ssl_insecure = isChecked(sslInsecureBox);
           config.passthrough_enabled = isChecked(ptEnabledBox);
           config.passthrough_domains = ptDomainsArea.value;
+          config.intercept_allow_enabled = isChecked(allowEnabledBox);
+          config.intercept_allow_domains = allowDomainsArea.value;
           config.anticache_enabled = isChecked(anticacheBox);
           config.anticomp_enabled = isChecked(anticompBox);
           config.modify_headers_rules = modifyHeadersArea.value;
           config.modify_body_rules = modifyBodyArea.value;
+          config.client_certs_path = clientCertsInput.value.trim();
+          config.upstream_verify_ca_path = upstreamCaInput.value.trim();
+          config.map_local_rules = mapLocalArea.value;
           config.is_mock = isChecked(mockEnabledBox);
           config.add_headers = addHeadersArea.value;
           config.add_body = addBodyArea.value;
@@ -1805,6 +1854,7 @@ export function mitmPage(mount) {
     syncProxyModel();
     syncStreamPassthrough();
     syncPassthroughDomains();
+    syncAllowDomains();
   });
 
   // ===== 事件订阅 =====

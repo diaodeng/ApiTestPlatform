@@ -279,13 +279,51 @@ class HelperRuntime:
             return []
         return build_ignore_hosts(str(getattr(config, "passthrough_domains", "") or ""))
 
+    @staticmethod
+    def _runtime_options_updates(config: MitmProxyConfigModel) -> dict:
+        """
+        由配置计算 mitmproxy 运行时选项集（构建时传入与热更新共用同一口径）。
+
+        覆盖：直通域名/拦截白名单（ignore_hosts/allow_hosts，TLS 层）、
+        请求净化（anticache/anticomp）、规则化改写（modify_headers/modify_body）、
+        上游 mTLS 客户端证书（client_certs）、上游校验 CA
+        （ssl_verify_upstream_trusted_ca）、本地目录映射（map_local）。
+        均不在重启敏感字段内，保存即生效；非法规则（如坏正则、不存在的映射路径）
+        会触发 OptionsError 并以 error 消息上报。
+        :param config: mitmproxy 配置
+        :return: 选项名 → 值的字典
+        """
+        return {
+            "ignore_hosts": HelperRuntime._resolve_ignore_hosts(config),
+            "allow_hosts": (
+                build_ignore_hosts(str(getattr(config, "intercept_allow_domains", "") or ""))
+                if bool(getattr(config, "intercept_allow_enabled", False))
+                else []
+            ),
+            "anticache": bool(getattr(config, "anticache_enabled", False)),
+            "anticomp": bool(getattr(config, "anticomp_enabled", False)),
+            "modify_headers": HelperRuntime._parse_modify_rules(
+                str(getattr(config, "modify_headers_rules", "") or "")
+            ),
+            "modify_body": HelperRuntime._parse_modify_rules(
+                str(getattr(config, "modify_body_rules", "") or "")
+            ),
+            # 上游连接级：客户端证书与校验 CA，空值传 None（mitmproxy Optional[str] 语义）
+            "client_certs": str(getattr(config, "client_certs_path", "") or "").strip() or None,
+            "ssl_verify_upstream_trusted_ca": str(
+                getattr(config, "upstream_verify_ca_path", "") or ""
+            ).strip() or None,
+            "map_local": HelperRuntime._parse_modify_rules(
+                str(getattr(config, "map_local_rules", "") or "")
+            ),
+        }
+
     def _apply_runtime_options(self, master, config: MitmProxyConfigModel):
         """
         运行中热更新 mitmproxy 运行时选项（需在 helper 事件循环线程执行）。
 
-        覆盖：直通域名（ignore_hosts）、请求净化（anticache/anticomp）、
-        规则化改写（modify_headers/modify_body）。均不在重启敏感字段内，
-        保存即生效；非法规则（如坏正则）会触发 OptionsError 并以 error 消息上报。
+        选项集见 _runtime_options_updates。均不在重启敏感字段内，保存即生效；
+        非法规则（如坏正则、不存在的映射路径）会触发 OptionsError 并以 error 消息上报。
         :param master: 当前 mitmproxy master（未运行时为 None）
         :param config: 最新配置
         """
@@ -294,17 +332,7 @@ class HelperRuntime:
         loop = self._loop
         if loop is None:
             return
-        updates = {
-            "ignore_hosts": self._resolve_ignore_hosts(config),
-            "anticache": bool(getattr(config, "anticache_enabled", False)),
-            "anticomp": bool(getattr(config, "anticomp_enabled", False)),
-            "modify_headers": self._parse_modify_rules(
-                str(getattr(config, "modify_headers_rules", "") or "")
-            ),
-            "modify_body": self._parse_modify_rules(
-                str(getattr(config, "modify_body_rules", "") or "")
-            ),
-        }
+        updates = self._runtime_options_updates(config)
 
         def _update():
             try:
@@ -541,11 +569,20 @@ class HelperRuntime:
             os.makedirs(config_dir)
 
         # 直通域名（TLS 层）：命中的连接不解密不缓冲原样转发，用于证书固定等无法解密的应用；
-        # 规则在 master 构建时传入 ignore_hosts，运行中经 _apply_ignore_hosts 热更新（免重启）
+        # 规则在 master 构建时传入 ignore_hosts，运行中经 _apply_runtime_options 热更新（免重启）
         passthrough_regexes = self._resolve_ignore_hosts(config)
         if passthrough_regexes:
             logger.info(
                 f"直通域名已启用 {len(passthrough_regexes)} 条（TLS 层不解密直通，列表不可见）"
+            )
+
+        # 运行时选项集（直通/白名单/净化/改写/上游证书/本地映射）：
+        # 构建时传入与热更新共用同一口径（_runtime_options_updates）
+        runtime_options = self._runtime_options_updates(config)
+        if runtime_options["allow_hosts"]:
+            logger.info(
+                f"拦截白名单已启用 {len(runtime_options['allow_hosts'])} 条"
+                "（仅白名单内解密抓包，其余直通）"
             )
 
         opts = Options(
@@ -553,16 +590,16 @@ class HelperRuntime:
             listen_port=config.port,
             ssl_insecure=bool(config.ssl_insecure),
             ignore_hosts=passthrough_regexes,
+            allow_hosts=runtime_options["allow_hosts"],
             # 请求净化与规则化改写：mitmproxy 自带 addon 消费这些选项（已在默认插件集内），
             # 构建时传入 + 运行中经 _apply_runtime_options 热更新
-            anticache=bool(getattr(config, "anticache_enabled", False)),
-            anticomp=bool(getattr(config, "anticomp_enabled", False)),
-            modify_headers=self._parse_modify_rules(
-                str(getattr(config, "modify_headers_rules", "") or "")
-            ),
-            modify_body=self._parse_modify_rules(
-                str(getattr(config, "modify_body_rules", "") or "")
-            ),
+            anticache=runtime_options["anticache"],
+            anticomp=runtime_options["anticomp"],
+            modify_headers=runtime_options["modify_headers"],
+            modify_body=runtime_options["modify_body"],
+            client_certs=runtime_options["client_certs"],
+            ssl_verify_upstream_trusted_ca=runtime_options["ssl_verify_upstream_trusted_ca"],
+            map_local=runtime_options["map_local"],
             mode=mode,
             confdir=config_dir or os.path.join(os.path.expanduser("~"), ".mitmproxy"),
         )

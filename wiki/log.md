@@ -8,6 +8,17 @@ updated: 2026-11-02
 
 # 操作日志
 
+## [2026-11-07] FEATURE | client_new mitmproxy 拦截白名单 / 上游客户端证书 / 上游校验 CA / 本地目录映射
+
+- 背景：mitmproxy 自带能力盘点第二批四项，均为选项级接入（addon/消费方在默认集），无需自研。
+- 源码核实：①allow_hosts 与 ignore_hosts 同在 next_layer 判定，**allow 优先**（不在白名单直接 ignore，再查 ignore_hosts）——可组合"白名单内再排除"；②client_certs 在 tlsconfig 每次上游握手读取（单文件或 `<SNI>.pem` 目录匹配），可热更新；③ssl_verify_upstream_trusted_ca 与 ssl_insecure 互斥语义（insecure=true 时 verify 关闭）；④map_local 在 request 钩子短路（flow.response 直接构造，不上游），目录映射按正则捕获后缀→本地文件（index.html 回退/URL 解码/safe_join 防穿越），Content-Type 走 mimetypes，配置时 strict resolve 校验路径存在。
+- 实现：配置 intercept_allow_enabled/intercept_allow_domains（复用 build_ignore_hosts 转换器）、client_certs_path、upstream_verify_ca_path（空→None，Optional[str] 关闭语义）、map_local_rules（_parse_modify_rules 同款按行解析）；抽取 `_runtime_options_updates` 统一十项运行时选项口径（_build_master 传入与 _apply_runtime_options 热更新共用），避免两端口径漂移。
+- UI：直通域名组后新增「拦截白名单（TLS 层）」分组（主开关联动清单显隐）；基础配置 ssl_insecure 后加「上游客户端证书」「上游校验 CA」两行；Mock 链路组本地规则后加「本地目录映射」文本域（tip 明确：内核层先于本组其他环节、不受 Mock 开关与包含/排除控制、固定 200 与本地 Mock 的差异）；链路表行 0 改为"直通/白名单"合并表述、插入映射环节（0~8 重排）。
+- spec 格式坑补充：map_local 与 modify 同为"首字符即分隔符"——单文件映射示例 `/URL正则|D:\x` 会被 Windows 路径中的 / 截断，统一建议 `|` 分隔符（`|URL正则|本地文件`），单测以 parse_map_local_spec 锁定。
+- 文档：用户说明新增「拦截白名单」「本地目录映射」两节 + 基础配置表两行 + 链路总览更新为 ①~⑮（白名单并入①、映射⑥）、更新记录 2026-11-07-mitm-allow-clientcerts-maplocal.md（history.md 已加条目）。
+- 验证：新增 test_runtime_options.py 9 用例（选项集默认值/allow 转换复用/None 归一化/映射解析/map_local spec 三态契约）；全量 310 过 / 12 失败为合并前基线；node --check 通过。
+- 遗留：录制回放三件套单独立项；白名单与直通组合行为（allow 内再 ignore）建议实际验证一轮。
+
 ## [2026-11-07] FEATURE | client_new mitmproxy 请求净化 / 规则化改写 / 断点过滤表达式
 
 - 背景：mitmproxy 自带能力盘点后选定三项增量接入（均为选项级，addon 已在 DumpMaster 默认插件集，无需自研）：anticache/anticomp（请求净化）、modify_headers/modify_body（规则化改写）、flowfilter（断点表达式）。录制回放（save+replay）工作量最大，按规划单独立项。

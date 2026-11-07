@@ -139,6 +139,29 @@ class MitmProxyConfigModel(BaseModel):
     passthrough_enabled: bool = False
     passthrough_domains: str = ""
 
+    # TLS 拦截白名单（allow_hosts）：与直通域名同一转换器与热更新路径，判定顺序 allow 优先——
+    # 设置后仅命中清单的域名/IP 被解密拦截，其余连接全部直通（不解密不记录）。
+    # 用于"机器流量杂、只抓少数域名"的场景；与直通域名组合可实现"白名单内再排除"。
+    intercept_allow_enabled: bool = False
+    intercept_allow_domains: str = ""
+
+    # 上游 mTLS 客户端证书（client_certs）：mitmproxy 连接上游时出示，用于
+    # "服务端校验客户端证书 + 需要解密抓包"的场景（否则用直通域名）。
+    # 单文件（pem，含私钥+证书链）或目录（目录下按 <SNI>.pem 自动匹配）。热生效。
+    client_certs_path: str = ""
+
+    # 上游校验 CA（ssl_verify_upstream_trusted_ca）：mitmproxy 校验上游服务证书所用 CA
+    # （PEM 文件或 OpenSSL hash 目录），需配合关闭"忽略 SSL 校验"使用（ssl_insecure=true 时本项不生效）。
+    # 用于内网自签服务多、又要保留上游校验的精细化场景。热生效。
+    upstream_verify_ca_path: str = ""
+
+    # 本地目录映射（map_local，mitmproxy 自带 addon，内核层先于 Mock 链路执行、
+    # 不受 Mock 开关与包含/排除控制）：命中请求短路返回本地文件内容。
+    # 每行一条 spec，首字符为分隔符（与改写规则同约定）：
+    #   |~u ^https://cdn\.example\.com/static/|D:\local\static   目录映射（正则捕获路径后缀→本地文件）
+    #   /~u \.js$|D:\local\app.js                                单文件映射
+    map_local_rules: str = ""
+
     # 请求净化（mitmproxy 自带 anticache/anticomp addon，选项热更新）：
     # anticache 剥条件缓存头（If-None-Match 等），强制服务器返回完整响应，避免 304 空响应；
     # anticomp 剥 Accept-Encoding，上游返回未压缩明文，Body 查看/搜索/Mock 探测更直接

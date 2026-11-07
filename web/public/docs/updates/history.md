@@ -1,4 +1,5 @@
 ## 2026-11-07
+- mitmproxy 拦截白名单 / 上游客户端证书 / 上游校验 CA / 本地目录映射：新增「拦截白名单」（TLS 层 allow_hosts，直通域名的反向——仅清单内域名/IP 解密抓包、其余直通，判定顺序 allow 优先，可与直通组合"白名单内再排除"）；基础配置新增「上游客户端证书」（mTLS 场景 mitmproxy 出示客户端证书，单文件或按 SNI 命名目录）与「上游校验 CA」（配合关闭忽略 SSL 校验实现内网自签精细化校验）；Mock 链路新增「本地目录映射」（map_local：URL 正则映射本地文件/整目录树，正则捕获后缀自动对应本地文件，内核层执行不受 Mock 开关与包含/排除控制，响应固定 200，静态资源整站离线用）。实现抽取 _runtime_options_updates 统一十项运行时选项口径（构建传入与热更新共用），全部热生效免重启。仅客户端改动，client_new 需重新打包。详见：[白名单/证书/映射](2026-11-07-mitm-allow-clientcerts-maplocal.md)，用户说明：[抓包与Mock使用说明](../client/mitm-proxy.md)。
 - mitmproxy 请求净化 / 规则化改写 / 断点过滤表达式：新增「请求净化」开关组（anticache 剥条件缓存头强制完整响应避免 304、anticomp 剥 Accept-Encoding 让上游返回明文）；新增「规则化改写」（modify_headers/modify_body 规则文本，规则以分隔符字符开头的 mitmproxy spec 格式，支持过滤表达式条件、\1 组引用与 @文件路径，改写先于断点与 Mock 执行）；断点规则升级支持 `~` 开头的 mitmproxy 过滤表达式（~d 域名/~m 方法/~u 路径/~b 内容，可用 & | ! 组合），与旧关键字子串口径按行混用向后兼容，非法表达式按不命中处理；三项均热生效（helper 统一为 _apply_runtime_options 热更新运行时选项）。设置弹窗链路表同步插入净化/改写环节。录制回放（save+replay）按规划单独立项。仅客户端改动，client_new 需重新打包。详见：[净化/改写/断点表达式](2026-11-07-mitm-sanitize-modify-breakpoint-filter.md)，用户说明：[抓包与Mock使用说明](../client/mitm-proxy.md)。
 
 ## 2026-11-06
