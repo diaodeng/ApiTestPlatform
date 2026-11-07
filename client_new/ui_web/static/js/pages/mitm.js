@@ -447,6 +447,10 @@ export function mitmPage(mount) {
           (f.request_streamed || f.response_streamed)
             ? el("span", { class: "chip warn", text: "流式", title: "Body 已流式透传：不整包缓冲，详情不展示 Body" })
             : "",
+          // 流量过滤记录标记：flow_filter_record 开启时过滤流量仍入列表（仅展示）
+          f.flow_filtered
+            ? el("span", { class: "chip", text: "滤", title: "流量过滤命中：仅记录展示，不参与断点/延迟/Mock" })
+            : "",
           // 本地文件 Mock 命中标记：便于与远程 mock / 真实响应区分
           f.mock_source && f.mock_source.startsWith("local-file")
             ? el("span", { class: "chip", text: "本地", title: `本地文件 Mock：${f.mock_source}` })
@@ -1562,6 +1566,8 @@ export function mitmPage(mount) {
     const flowFilterEditor = tagEditor(
       c.flow_filter_pattern,
       "输入规则后回车添加：.png 后缀 / /health 路径 / feishu.cn 域名（域名规则按 host 匹配，连接仍正常解密；需连接级直通用「直通域名」）");
+    const flowFilterRecordBox = checkbox("过滤流量记录到列表", !!c.flow_filter_record);
+    flowFilterRecordBox.title = "开启后命中过滤规则的流量仍显示在列表（带「滤」徽标，仅展示不参与断点/延迟/Mock）";
 
     // ---- 流式透传 ----
     // 大请求/响应体不整包缓冲、边收边转发；命中流量 Body 不可见（用户已确认的取舍）。
@@ -1651,7 +1657,7 @@ export function mitmPage(mount) {
         el("td", { text: "直通=整条连接不解密不可见；白名单=仅清单内解密（判定顺序 allow 优先）" })),
       el("tr", {}, el("td", { text: "1" }),
         el("td", { text: "流量过滤（观察层）" }), el("td", { text: "「流量过滤」" }),
-        el("td", { text: "正常解密转发，但不记录、不参与断点/延迟/Mock" })),
+        el("td", { text: "正常解密转发，不参与断点/延迟/Mock；是否记录到列表由「过滤流量记录到列表」开关决定" })),
       el("tr", {}, el("td", { text: "2" }),
         el("td", { text: "请求净化（开关）" }), el("td", { text: "「请求净化」" }),
         el("td", { text: "剥缓存条件头 / 禁压缩：强制完整明文响应，不影响转发语义" })),
@@ -1720,20 +1726,25 @@ export function mitmPage(mount) {
         upstreamCaInput),
       // 分组按「处理链路与优先级」表顺序排列，组名标注作用层——
       // 用户对照首屏表格即可理解每个配置的作用域与先后关系
-      el("div", { class: "form-section", text: "直通域名（TLS 层：整条连接不解密）" }),
-      el("div", { class: "form-row" },
-        labelWith("启用直通", "仅对清单中的域名/IP 生效；命中后整条连接不解密、列表不可见，Mock/断点/流量过滤全部无效。保存配置后立即生效（运行中免重启）。"),
-        ptEnabledBox),
-      ptDetailRows,
+      // 分组按链路顺序排列：TLS 层判定顺序 allow（白名单）优先于 ignore（直通），
+      // 故白名单组在前；用户对照首屏表格即可理解每个配置的作用域与先后关系
       el("div", { class: "form-section", text: "拦截白名单（TLS 层：仅抓白名单内）" }),
       el("div", { class: "form-row" },
-        labelWith("启用白名单", "与直通域名同层反向：开启后仅清单内域名/IP 被解密抓包（Mock/断点可用），其余连接全部直通、列表不可见；判定顺序 allow 优先于直通。适合机器/进程流量杂、只关心少数域名的场景。保存配置后立即生效（运行中免重启）。"),
+        labelWith("启用白名单", "与直通域名同层反向、且判定顺序在前：开启后仅清单内域名/IP 被解密抓包（Mock/断点可用），其余连接全部直通、列表不可见。适合机器/进程流量杂、只关心少数域名的场景。注意：直通与白名单外的连接不解密，机制上不产生流量记录（列表无该连接）。保存配置后立即生效（运行中免重启）。"),
         allowEnabledBox),
       allowDetailRows,
-      el("div", { class: "form-section", text: "流量过滤（观察层：解密但不记录）" }),
+      el("div", { class: "form-section", text: "直通域名（TLS 层：整条连接不解密）" }),
       el("div", { class: "form-row" },
-        labelWith("流量过滤", "与 Mock 开关无关的全链路跳过：命中规则的请求不记录到列表、不参与断点/延迟/Mock（本地与远程都不参与），但流量仍正常解密转发，目标应用无感知。适合彻底不想看到的静态资源等无关流量；既想留记录又想跳过 Mock 的场景请用下方排除规则。"),
+        labelWith("启用直通", "仅对清单中的域名/IP 生效；命中后整条连接不解密、列表不可见（未解密无内容，机制上不产生流量记录），Mock/断点/流量过滤全部无效。保存配置后立即生效（运行中免重启）。"),
+        ptEnabledBox),
+      ptDetailRows,
+      el("div", { class: "form-section", text: "流量过滤（观察层：解密转发）" }),
+      el("div", { class: "form-row" },
+        labelWith("流量过滤", "与 Mock 开关无关的全链路跳过：命中规则的请求不参与断点/延迟/Mock（本地与远程都不参与），但流量仍正常解密转发，目标应用无感知。适合静态资源等无关流量；既想留记录又想跳过 Mock 的场景也可勾选下方「记录到列表」（比排除规则省心）。"),
         flowFilterEnabledBox, flowFilterEditor.node),
+      el("div", { class: "form-row" },
+        labelWith("过滤流量记录到列表", "开启后，命中过滤规则的流量仍会记录到列表（带「滤」徽标，仅展示不参与断点/延迟/Mock），用于确认过滤规则是否按预期命中；默认关闭保持完全静音。注意：记录模式下过滤流量会整包缓冲，大文件场景注意。"),
+        flowFilterRecordBox),
       el("div", { class: "form-section", text: "请求净化（缓存与压缩，热生效）" }),
       el("div", { class: "form-row" },
         labelWith("剥除缓存条件头", "开启后自动剥掉请求中的 If-Modified-Since / If-None-Match / If-None-Match 等条件缓存头，强制服务器返回完整响应——避免调试时反复看到 304 空响应或命中本地缓存的旧数据。适合反复调用同一接口的调试场景。"),
@@ -1832,6 +1843,7 @@ export function mitmPage(mount) {
           config.exclude = excludeEditor.getValue();
           config.flow_filter_enabled = isChecked(flowFilterEnabledBox);
           config.flow_filter_pattern = flowFilterEditor.getValue();
+          config.flow_filter_record = isChecked(flowFilterRecordBox);
           for (const key of ["request_delay", "response_delay"]) {
             const d = delayBoxes[key];
             config[key] = {

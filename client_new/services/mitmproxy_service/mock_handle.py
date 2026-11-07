@@ -313,14 +313,17 @@ class MockHandle:
         config = RuntimeConfig.get()
         path = str(flow.request.path or "")
 
-        # ===== 流量过滤：命中规则的流量完全放行，不记录、不 mock、不延迟 =====
+        # ===== 流量过滤：命中规则的流量放行（不 mock、不延迟、不参与断点）=====
         # 系统代理模式下全机器流量都会进入这里，静态资源等无关请求直接放行，
         # 避免每条流量全量构造 FlowItem 拖慢代理与 UI 链路。
         # 规则同时支持按路径与按 host 匹配（过滤是观察层：命中流量仍正常解密转发）。
+        # flow_filter_record 开启时命中流量仍记录到列表（仅展示，带「滤」徽标）。
         request_host = self._resolve_request_host(flow)
-        if config and self._is_flow_filtered(config, path, request_host):
+        filtered = bool(config and self._is_flow_filtered(config, path, request_host))
+        if filtered:
             flow.metadata["flow_filtered"] = True
-            return
+            if not bool(getattr(config, "flow_filter_record", False)):
+                return
 
         item = FlowItem(
             id=flow.id,
@@ -365,12 +368,18 @@ class MockHandle:
 
         flow.metadata["ui_item"] = item
         flow.metadata["breakpoint_matched"] = False
+        if filtered:
+            # 记录模式：过滤流量仅展示（带「滤」徽标），跳过断点/延迟/Mock 全部后续环节
+            item.flow_filtered = True
         # 注册存活 flow：供编码选择器/查看完整 Body 时按 id 取回原始字节（LRU 淘汰管理）
         self._register_live_flow(flow)
 
         self._emit_flow("new", item)
 
         if not config:
+            return
+
+        if filtered:
             return
 
         if self._is_breakpoint_match(config, flow):
@@ -571,8 +580,15 @@ class MockHandle:
         :param flow: mitmproxy 请求流
         :return:
         """
-        # 请求阶段已过滤的流量，响应阶段同样完全放行
+        # 请求阶段已过滤的流量：记录模式更新响应展示（不参与延迟/断点），静音模式完全放行
         if flow.metadata.get("flow_filtered"):
+            if not bool(getattr(RuntimeConfig.get(), "flow_filter_record", False)):
+                return
+            item = flow.metadata.get("ui_item")
+            if item:
+                self._update_response_item(item, flow)
+                self._emit_flow("update", item)
+            self._refresh_live_flow_size(flow)
             return
 
         logger.info(

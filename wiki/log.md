@@ -8,6 +8,14 @@ updated: 2026-11-02
 
 # 操作日志
 
+## [2026-11-07] FEATURE | client_new 过滤流量记录开关 + 设置分组顺序修正
+
+- 用户两点反馈：①"allow 优先于直通"应把白名单配置放前面；②直通/白名单/流量过滤增加"是否记录到列表"开关。
+- 实现：①设置弹窗分组顺序按 TLS 层判定顺序调整为「拦截白名单 → 直通域名」，链路表行 0 合并表述；②新增 flow_filter_record（默认关）：mock_handle 的 request/response 钩子按开关分流——关=完全静音（旧行为），开=过滤命中流量仍建 FlowItem（item.flow_filtered 标记 + 「滤」徽标）并更新响应展示，但断点/延迟/Mock 全部跳过（filtered 检查前置于各环节）。FlowItem 新增 flow_filtered 字段随 asdict 透传。
+- 能力边界（写进提示与文档）：直通/白名单外连接在 TLS 握手前被内核直通，无流量对象（addon 无事件），"记录"与"不解密"机制互斥、无法开关改变——若需"看到直通连接存在"，可评估 tcp_hosts 方案（TLS 透传但产生 TCP 流量对象），单独立项。
+- 验证：新增 test_flow_filter_record.py 4 用例（静音/记录+响应更新/跳过断点与 Mock/未命中不受影响，tflow + RuntimeConfig 注入）；esbuild 语法门槛通过；全量 314 过 / 12 失败为合并前基线。
+- 文档：用户说明过滤节补记录开关行与直通/白名单"不产生流量记录"边界说明、链路总览 ② 更新；更新记录 2026-11-07-mitm-filter-record-switch.md（history.md 已加条目）。
+
 ## [2026-11-07] FIX | client_new mitm.js 语法错误导致前端启动失败与"WebView2 缺失"误报
 
 - 现象（用户实锤）：仓库 `python main.py` 启动后弹"WebView2 缺失"提示， morning 前一直正常；agent 日志显示真实根因是 `Uncaught SyntaxError: missing ) after argument list @ mitm.js:1621`，随后 boot_watchdog 8 秒看门狗把"模块加载失败"误判为"疑似 IE 内核降级"——render_env 日志明确 WebView2 156 / edgechromium 正常，提示为**误报**。

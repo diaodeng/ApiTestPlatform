@@ -47,3 +47,6 @@ class FlowItem:
     # WebSocket 监控：is_websocket=True 表示该流量是 ws 连接（响应体字段承载帧预览）
     is_websocket: bool = False
     ws_message_count: int = 0
+    # 流量过滤命中标记：flow_filter_record 开启时过滤流量仍记录到列表（仅展示，
+    # 不参与断点/延迟/Mock），UI 显示「滤」徽标
+    flow_filtered: bool = False

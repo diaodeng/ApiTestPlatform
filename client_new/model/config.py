@@ -194,6 +194,10 @@ class MitmProxyConfigModel(BaseModel):
         ".png,.jpg,.jpeg,.gif,.webp,.bmp,.ico,.css,.js,.map,"
         ".woff,.woff2,.ttf,.otf,.eot,.svg,.mp4,.mp3,.webm,.avi"
     )
+    # 过滤命中流量是否记录到列表：关（默认）=完全静音（旧行为）；开=仅记录展示
+    # （列表带「滤」徽标），但仍跳过断点/延迟/Mock——记录模式下过滤流量会整包缓冲，
+    # 大文件场景注意配合体积阈值
+    flow_filter_record: bool = False
 
     model_config = {
         "extra": "allow"  # 允许未知字段
