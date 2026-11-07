@@ -1,3 +1,4 @@
+import math
 import os.path
 from collections import defaultdict
 from typing import Optional
@@ -8,6 +9,19 @@ from pydantic import BaseModel, Field, field_validator
 DEFAULT_AGENT_MAX_SEND_SIZE = 5 * 1024
 # 证据资源默认保留天数：与 AgentConfigModel.evidence_ttl_days 的兜底值保持一致。
 DEFAULT_EVIDENCE_TTL_DAYS = 30
+# 流式透传体积阈值默认值（MB）：请求/响应体超过该值时不再整包缓冲，边收边转发。
+# 1MB 对常规 JSON 接口无感，同时拦住大文件上传/下载的整包内存积压。
+DEFAULT_STREAM_THRESHOLD_MB = 1.0
+# 流式透传默认按 Content-Type 关键词透传的文件类型清单（逗号/换行分隔，子串匹配、忽略大小写）。
+# 覆盖常见二进制下载与 multipart 大文件上传，避免按体积判断时无 Content-Length 的流式响应漏判。
+DEFAULT_STREAM_FILE_TYPES = (
+    "video/,audio/,application/octet-stream,application/zip,"
+    "application/gzip,application/x-tar,application/pdf,"
+    "application/vnd.android.package-archive,application/x-msdownload,"
+    "multipart/form-data"
+)
+# WebSocket 监控默认消息条数上限：每条 ws 连接最多保留的帧记录数（UI 展示与 flow 内存占用）。
+DEFAULT_WS_MESSAGE_LIMIT = 500
 
 
 class SearchConfigModel(BaseModel):
@@ -23,6 +37,65 @@ class ProxyDelayConfigModel(BaseModel):
     delay_path: list[str] = []
 
 
+class StreamPassthroughConfigModel(BaseModel):
+    """
+    流式透传配置：命中的请求/响应体不整包缓冲在代理内存，边收边转发。
+
+    语义约定：
+    - 命中透传的流量 Body 在 UI 不可见（只显示头/状态/字节数，标注"已流式"），
+      不能改写 Body、不能重放——用查看能力换内存与吞吐；
+    - mock / 断点命中的流量自动不透传（需要整包缓冲替换响应），由钩子决策保证；
+    - 决策在 requestheaders / responseheaders 钩子完成（mitmproxy 12 约定，
+      在 request / response 钩子里设置 stream 已晚，body 已缓冲完）。
+    """
+
+    enabled: bool = False  # 总开关：关闭时保持旧行为（全量缓冲、Body 可见）
+    size_threshold_mb: float = DEFAULT_STREAM_THRESHOLD_MB  # 体积阈值：超过该 MB 数直接透传
+    file_types_enabled: bool = True  # 文件类类型全部透传：命中类型关键词的不分大小直接透传
+    file_types: str = DEFAULT_STREAM_FILE_TYPES  # 类型关键词清单，逗号/换行分隔，对 Content-Type 做子串匹配
+    stream_request: bool = True  # 请求侧（大文件上传）是否透传
+    stream_response: bool = True  # 响应侧（大文件下载）是否透传
+
+    model_config = {"extra": "allow"}
+
+    @field_validator("size_threshold_mb", mode="before")
+    @classmethod
+    def normalize_size_threshold_mb(cls, value):
+        """体积阈值非法值兜底：不可解析回退默认 1MB，允许范围 0.01~10240 MB。"""
+        if isinstance(value, bool):
+            return DEFAULT_STREAM_THRESHOLD_MB
+        try:
+            resolved = float(value)
+        except Exception:
+            return DEFAULT_STREAM_THRESHOLD_MB
+        if math.isnan(resolved) or resolved <= 0:
+            return DEFAULT_STREAM_THRESHOLD_MB
+        return min(resolved, 10_240.0)
+
+
+class WebsocketMonitorConfigModel(BaseModel):
+    """WebSocket 监控配置：帧级流量在 UI 展示 + 消息条数上限（只影响查看，不影响连接）。"""
+
+    enabled: bool = True  # 是否在 UI 展示 WebSocket 帧级流量（旁路记录，不影响转发）
+    message_limit: int = DEFAULT_WS_MESSAGE_LIMIT  # 每条 ws 连接保留的帧记录上限，超限丢弃最早记录
+
+    model_config = {"extra": "allow"}
+
+    @field_validator("message_limit", mode="before")
+    @classmethod
+    def normalize_message_limit(cls, value):
+        """消息条数上限非法值兜底：非整数或非正回退默认 500，上限 100000。"""
+        if isinstance(value, bool):
+            return DEFAULT_WS_MESSAGE_LIMIT
+        try:
+            resolved = int(value)
+        except Exception:
+            return DEFAULT_WS_MESSAGE_LIMIT
+        if resolved <= 0:
+            return DEFAULT_WS_MESSAGE_LIMIT
+        return min(resolved, 100_000)
+
+
 class MitmProxyConfigModel(BaseModel):
     """mitmproxy 配置"""
 
@@ -33,7 +106,10 @@ class MitmProxyConfigModel(BaseModel):
     web_show_in_app: bool = True
     ssl_insecure: bool = True  # 是否忽略ssl校验
     cert_path: str = ""
-    script_path: str = ""
+    # 自定义脚本列表（mitmproxy scripts 机制，ScriptLoader 热加载）：
+    # 每条含路径/备注/启停；启用条目经 options.update(scripts=[...]) 热生效。
+    # 历史说明：原 script_path 单文件字段从未被消费（死配置），已由本列表取代。
+    script_entries: list[ScriptEntryModel] = []
     is_mock: bool = False
     mitmproxy_config_dir: str = os.path.join(os.path.expanduser("~"), ".mitmproxy")
     proxy_client: str = ""
@@ -59,15 +135,76 @@ class MitmProxyConfigModel(BaseModel):
     local_mock_enabled: bool = False
     local_mock_rules: list[LocalMockRuleModel] = []
 
+    # 直通域名（TLS 层）：命中的连接不解密、不缓冲、原样转发，列表不可见；
+    # 用于证书固定/mTLS/ECH 等无法解密的应用。规则经 passthrough_domains.build_ignore_hosts
+    # 转为 ignore_hosts 正则：master 构建时传入，运行中经 helper 的 _apply_runtime_options
+    # 热更新（mitmproxy options 支持，免重启）。
+    passthrough_enabled: bool = False
+    passthrough_domains: str = ""
+    # 直通可见性：开启后直通域名改走 tcp_hosts（TLS 仍不解密透传，但产生 TCP 流量对象，
+    # 列表显示域名/字节数的占位行）；关闭走 ignore_hosts（最轻路径，列表不可见）。
+    # TCP 消息条数由 TcpMonitor 内置上限清理，防长传输内存累积。
+    passthrough_tcp_visible: bool = False
+
+    # TLS 拦截白名单（allow_hosts）：与直通域名同一转换器与热更新路径，判定顺序 allow 优先——
+    # 设置后仅命中清单的域名/IP 被解密拦截，其余连接全部直通（不解密不记录）。
+    # 用于"机器流量杂、只抓少数域名"的场景；与直通域名组合可实现"白名单内再排除"。
+    intercept_allow_enabled: bool = False
+    intercept_allow_domains: str = ""
+
+    # 上游 mTLS 客户端证书（client_certs）：mitmproxy 连接上游时出示，用于
+    # "服务端校验客户端证书 + 需要解密抓包"的场景（否则用直通域名）。
+    # 单文件（pem，含私钥+证书链）或目录（目录下按 <SNI>.pem 自动匹配）。热生效。
+    client_certs_path: str = ""
+
+    # 上游校验 CA（ssl_verify_upstream_trusted_ca）：mitmproxy 校验上游服务证书所用 CA
+    # （PEM 文件或 OpenSSL hash 目录），需配合关闭"忽略 SSL 校验"使用（ssl_insecure=true 时本项不生效）。
+    # 用于内网自签服务多、又要保留上游校验的精细化场景。热生效。
+    upstream_verify_ca_path: str = ""
+
+    # 本地目录映射（map_local，mitmproxy 自带 addon，内核层先于 Mock 链路执行、
+    # 不受 Mock 开关与包含/排除控制）：命中请求短路返回本地文件内容。
+    # 每行一条 spec，首字符为分隔符（与改写规则同约定）：
+    #   |~u ^https://cdn\.example\.com/static/|D:\local\static   目录映射（正则捕获路径后缀→本地文件）
+    #   /~u \.js$|D:\local\app.js                                单文件映射
+    map_local_rules: str = ""
+
+    # 请求净化（mitmproxy 自带 anticache/anticomp addon，选项热更新）：
+    # anticache 剥条件缓存头（If-None-Match 等），强制服务器返回完整响应，避免 304 空响应；
+    # anticomp 剥 Accept-Encoding，上游返回未压缩明文，Body 查看/搜索/Mock 探测更直接
+    anticache_enabled: bool = False
+    anticomp_enabled: bool = False
+
+    # 规则化改写（mitmproxy 自带 modify_headers/modify_body addon，先于断点与 Mock 执行，热生效）。
+    # spec 格式（mitmproxy 约定）：分隔符 = 规则的第一个字符，其后按该字符切 2~3 段：
+    #   头规则：/头部名/值              （无过滤表达式=全部流量；值留空删除该头；值以 @ 开头从文件读取）
+    #           |过滤表达式|头部名|值    （过滤表达式含 / 时换用 | 等分隔符）
+    #   体规则：/正则/替换文本          （支持 \1 组引用与 @文件路径）
+    # 过滤表达式语法：~d 域名、~m 方法、~u 路径等，可用 & | ! 组合
+    modify_headers_rules: str = ""
+    modify_body_rules: str = ""
+
+    # 流式透传：大请求/响应体不整包缓冲，边收边转发；命中流量 Body 在 UI 不可见。
+    # 决策在 requestheaders/responseheaders 钩子完成，保存即热生效（不在重启敏感字段内）
+    stream_passthrough: StreamPassthroughConfigModel = StreamPassthroughConfigModel()
+
+    # WebSocket 监控：帧级流量在 UI 展示 + 消息条数上限；旁路记录不影响连接转发
+    websocket_monitor: WebsocketMonitorConfigModel = WebsocketMonitorConfigModel()
+
     # 流量记录过滤：命中规则的流量完全放行，不写入 UI 列表、不参与 mock 探测与延迟
     # 规则以逗号或换行分隔：以 . 开头按路径后缀匹配，形如域名的按 host 匹配
-    # （如 img.rtacdn-os.com，同时同步到 mitmproxy ignore_hosts，连接不解密不抓包），
-    # 其余按路径子串匹配
+    # （如 img.rtacdn-os.com），其余按路径子串匹配。
+    # 注意：过滤是观察层（命中流量仍正常解密转发）；需要连接级直通（不解密）的
+    # 域名请使用独立的 passthrough_domains（TLS 层），两者语义不同不混用
     flow_filter_enabled: bool = True
     flow_filter_pattern: str = (
         ".png,.jpg,.jpeg,.gif,.webp,.bmp,.ico,.css,.js,.map,"
         ".woff,.woff2,.ttf,.otf,.eot,.svg,.mp4,.mp3,.webm,.avi"
     )
+    # 过滤命中流量是否记录到列表：关（默认）=完全静音（旧行为）；开=仅记录展示
+    # （列表带「滤」徽标），但仍跳过断点/延迟/Mock——记录模式下过滤流量会整包缓冲，
+    # 大文件场景注意配合体积阈值
+    flow_filter_record: bool = False
 
     model_config = {
         "extra": "allow"  # 允许未知字段
@@ -91,6 +228,22 @@ class LocalMockRuleModel(BaseModel):
     extra_headers: str = ""  # 附加响应头，每行一条 k=v 或 k: v
     delay_ms: int = 0  # 响应延迟毫秒数，模拟慢接口用
     file_path: str = ""  # 本地文件绝对路径，响应体直接读该文件内容
+
+    model_config = {"extra": "allow"}
+
+
+class ScriptEntryModel(BaseModel):
+    """
+    自定义脚本条目：mitmproxy scripts 机制的单条脚本配置。
+
+    备注仅用于 UI 辨识，不传给 mitmproxy；enabled=False 的条目不进入
+    scripts 选项（mitmproxy 侧表现为脚本未加载）。
+    """
+
+    id: str = ""  # 条目ID，前端生成（时间戳+随机串）
+    path: str = ""  # 脚本文件绝对路径
+    remark: str = ""  # 备注，仅用于列表辨识
+    enabled: bool = True  # 启停；停用后该脚本从 scripts 选项移除（热卸载）
 
     model_config = {"extra": "allow"}
 

@@ -4,6 +4,47 @@ const { Bus, call, el, $, clear, toast, openModal, textInput, checkbox, select, 
 
 const FLOW_LIMIT_DEFAULT = 500;
 
+// 新建脚本的初始模板：演示 mitmproxy addon 基本结构（慢请求日志 + 条件加头），
+// 保存后可直接启用运行，再按需修改
+const SCRIPT_TEMPLATE = `"""mitmproxy 自定义脚本模板：慢请求日志 + 条件注入响应头。
+
+脚本文件变更自动重载，无需重启代理；钩子内异常会被隔离，不影响代理转发。
+"""
+import time
+
+from mitmproxy import ctx, http
+
+
+class DebugHelper:
+    def load(self, loader):
+        loader.add_option(
+            "slow_ms", int, 2000,
+            "超过该毫秒数的请求在日志中标记为慢请求",
+        )
+
+    def request(self, flow: http.HTTPFlow):
+        # metadata 会随 flow 保留到响应阶段，用于计时
+        flow.metadata["start_ts"] = time.time()
+
+    def response(self, flow: http.HTTPFlow):
+        # 1) 慢请求日志：ctx.log 输出进入客户端日志链路
+        start = flow.metadata.get("start_ts")
+        if start and (time.time() - start) * 1000 > ctx.options.slow_ms:
+            ctx.log.warn(
+                f"[慢请求] {flow.request.method} {flow.request.url} "
+                f"耗时 {time.time() - start:.2f}s"
+            )
+        # 2) 演示：给登录接口的响应加排查头（按需修改条件）
+        if flow.request.path.startswith("/api/login"):
+            flow.response.headers["X-Debug-Node"] = "mitm"
+
+    def done(self):
+        ctx.log.info("debug_helper 已卸载")
+
+
+addons = [DebugHelper()]
+`;
+
 // Body 语法着色的规模上限：展示文本超过该字符数时放弃着色（分段渲染易卡顿），仅保留搜索
 const SYNTAX_MAX_CHARS = 200000;
 // 行内搜索高亮的命中数上限：超过则只显示命中计数、不做逐处 mark（数千个 mark 节点会卡顿）
@@ -193,9 +234,13 @@ export function mitmPage(mount) {
   // 断点配置不在后端重启敏感字段中，保存后走 update 命令即时生效，无需重启代理。
   const breakpointToggle = checkbox("断点拦截", !!config?.breakpoint_enabled);
   const breakpointPatternInput = textInput(session.breakpointPattern || "", {
-    placeholder: "断点接口关键字，如 /pos/token",
+    placeholder: "断点接口关键字或过滤表达式，如 /pos/token",
     style: "width:200px",
   });
+  breakpointPatternInput.title =
+    "断点匹配规则（任一行命中即暂停）：\n" +
+    "① 普通关键字：URL/路径子串匹配，逗号分隔多个，如 /pos/token,/hrm/user；\n" +
+    "② 过滤表达式：以 ~ 开头的行，如 ~d api.example.com & ~m POST，支持 ~d 域名 / ~m 方法 / ~u 路径 / ~b 内容，可用 & | ! 组合";
   // 断点关闭时关键字输入框置灰但不清空内容（切回时恢复原值）
   const syncBreakpointInput = () => {
     breakpointPatternInput.disabled = !breakpointToggle.querySelector("input").checked;
@@ -437,6 +482,20 @@ export function mitmPage(mount) {
               onclick: (e) => { e.stopPropagation(); passFlow({}, f); },
             })
           : (f.breakpoint_matched ? el("span", { class: "chip ok", text: "匹配" }) : ""),
+          // WebSocket 连接标记：响应体字段承载最近消息预览
+          f.is_websocket ? el("span", { class: "chip", text: "WS", title: "WebSocket 连接，消息数见详情" }) : "",
+          // 流式透传标记：Body 未在代理缓冲，详情不可见 Body
+          (f.request_streamed || f.response_streamed)
+            ? el("span", { class: "chip warn", text: "流式", title: "Body 已流式透传：不整包缓冲，详情不展示 Body" })
+            : "",
+          // 流量过滤记录标记：flow_filter_record 开启时过滤流量仍入列表（仅展示）
+          f.flow_filtered
+            ? el("span", { class: "chip", text: "滤", title: "流量过滤命中：仅记录展示，不参与断点/延迟/Mock" })
+            : "",
+          // TCP 直通占位标记：passthrough_tcp_visible 开启时直通连接以 TCP 行展示
+          f.is_tcp
+            ? el("span", { class: "chip", text: "TCP", title: "直通连接（TLS 密文透传，未解密不可 Mock），字节数为透传量" })
+            : "",
           // 本地文件 Mock 命中标记：便于与远程 mock / 真实响应区分
           f.mock_source && f.mock_source.startsWith("local-file")
             ? el("span", { class: "chip", text: "本地", title: `本地文件 Mock：${f.mock_source}` })
@@ -670,7 +729,8 @@ export function mitmPage(mount) {
       });
       pre = viewer.node;
     } else {
-      pre = el("pre", { class: "detail-body", text: has ? String(text).slice(0, 20000) : "（空）" });
+      // emptyText：自定义空态文案（如流式透传提示），缺省「（空）」
+      pre = el("pre", { class: "detail-body", text: has ? String(text).slice(0, 20000) : (opts.emptyText || "（空）") });
       if (opts.formatKey) {
         if (bodyFormat[opts.formatKey] === "json") {
           try {
@@ -683,6 +743,26 @@ export function mitmPage(mount) {
     }
     const head = el("div", { class: "detail-card-head" },
       el("span", { class: "detail-card-title", text: title }), el("span", { class: "spacer" }));
+    // 截断标记：展示文本被后端截断（IPC/渲染降载），点按需取完整 Body（helper 内存原始字节）
+    if (opts.truncated && opts.encodingKey) {
+      head.append(el("span", { class: "chip", text: "已截断", title: "大 Body 仅展示前一部分，完整内容请点「查看完整」" }));
+      head.append(el("button", {
+        class: "btn small",
+        text: "查看完整",
+        title: "从客户端内存取回完整 Body（流量已过期时无法取回）",
+        onclick: async () => {
+          const [flowId, stage] = opts.encodingKey.split("|");
+          const enc = manualEncodings[opts.encodingKey] || "auto";
+          const res = await call("mitm", "decode_flow_body", flowId, stage, enc);
+          if (!res.ok) return toast(res.message, "error");
+          const flow = getSelected();
+          if (!flow || flow.id !== flowId) return;
+          flow[`${stage}_body`] = res.body;
+          flow[`${stage}_body_truncated`] = false;
+          renderDetail();
+        },
+      }));
+    }
     if (opts.formatKey) {
       head.append(el("button", {
         class: "btn small",
@@ -724,8 +804,18 @@ export function mitmPage(mount) {
     if (opts.expandable && has) {
       head.append(el("button", {
         class: "btn small", text: "放大", title: "在弹窗中放大查看完整内容",
-        // 传原始完整文本（主界面 pre 为防卡顿截断到 20000 字符，弹窗内不受此限）
-        onclick: () => openTextZoomModal(title, String(text), opts.formatKey ? opts.formatKey : null, opts.contentType || ""),
+        // 传原始完整文本（主界面 pre 为防卡顿截断到 20000 字符，弹窗内不受此限）；
+        // 后端已截断的大 Body 先按需取完整内容再弹窗（取不回时提示）
+        onclick: async () => {
+          let fullText = String(text);
+          if (opts.truncated && opts.encodingKey) {
+            const [flowId, stage] = opts.encodingKey.split("|");
+            const res = await call("mitm", "decode_flow_body", flowId, stage, manualEncodings[opts.encodingKey] || "auto");
+            if (!res.ok) return toast(res.message, "error");
+            fullText = res.body;
+          }
+          openTextZoomModal(title, fullText, opts.formatKey ? opts.formatKey : null, opts.contentType || "");
+        },
       }));
     }
     if (opts.copyable !== false && has) {
@@ -866,9 +956,23 @@ export function mitmPage(mount) {
     return [lines[0], ...lines.slice(1).map((l) => "  " + l)].join(" `\n");
   }
 
-  btnCopyRequest.addEventListener("click", () => { const f = getSelected(); if (f) copyText(buildRequestText(f)); });
-  btnCopyResponse.addEventListener("click", () => { const f = getSelected(); if (f) copyText(buildResponseText(f)); });
-  btnCopyCurl.addEventListener("click", () => { const f = getSelected(); if (f) copyText(buildCurl(f)); });
+  btnCopyRequest.addEventListener("click", async () => { const f = getSelected(); if (f) copyText(buildRequestText({ ...f, request_body: await getFlowBodyText(f, "request") })); });
+  btnCopyResponse.addEventListener("click", async () => { const f = getSelected(); if (f) copyText(buildResponseText({ ...f, response_body: await getFlowBodyText(f, "response") })); });
+  btnCopyCurl.addEventListener("click", async () => { const f = getSelected(); if (f) copyText(buildCurl({ ...f, request_body: await getFlowBodyText(f, "request") })); });
+
+  /**
+   * 取流量某阶段的 Body 文本：未截断直接返回展示文本；
+   * 已截断时按需从客户端内存取完整内容（取不回时降级返回截断文本）。
+   * @param {object} f 流量对象
+   * @param {string} stage "request"|"response"
+   * @returns {Promise<string>} Body 文本
+   */
+  async function getFlowBodyText(f, stage) {
+    const body = f[`${stage}_body`] || "";
+    if (!f[`${stage}_body_truncated`]) return body;
+    const res = await call("mitm", "decode_flow_body", f.id, stage, manualEncodings[`${f.id}|${stage}`] || "auto");
+    return res.ok ? (res.body || "") : body;
+  }
 
   // ===== 详情渲染调度 =====
   // detailLight：当前待执行/已执行的详情渲染是否为"流量自动刷新触发"的降载渲染。
@@ -944,6 +1048,8 @@ export function mitmPage(mount) {
           ["响应版本", f.response_http_version],
           ["请求类型", f.request_content_type],
           ["响应类型", f.response_content_type],
+          ["流式透传", (f.request_streamed || f.response_streamed) ? "是（Body 未缓冲，不可见）" : "-"],
+          ["WebSocket", f.is_websocket ? `是（${f.ws_message_count || 0} 条消息）` : "-"],
         ]));
     } else if (detailTab === "request") {
       const cards = [
@@ -966,6 +1072,8 @@ export function mitmPage(mount) {
           encodingKey: f.request_body_encoding ? `${f.id}|request` : null,
           encodingName: f.request_body_encoding || "",
           expandable: true,
+          truncated: !!f.request_body_truncated,
+          emptyText: f.request_streamed ? "（已流式透传，Body 不在代理缓冲，不展示）" : undefined,
         }),
       ];
       for (const card of cards) if (card) detailBody.append(card);
@@ -988,6 +1096,8 @@ export function mitmPage(mount) {
           encodingKey: f.response_body_encoding ? `${f.id}|response` : null,
           encodingName: f.response_body_encoding || "",
           expandable: true,
+          truncated: !!f.response_body_truncated,
+          emptyText: f.response_streamed ? "（已流式透传，Body 不在代理缓冲，不展示）" : undefined,
         }),
       ];
       for (const card of cards) if (card) detailBody.append(card);
@@ -1096,11 +1206,20 @@ export function mitmPage(mount) {
     headersArea.value = flow[`${stage}_headers`] || "";
     const bodyArea = el("textarea", { class: "input mono", rows: 8, style: "width:100%" });
     bodyArea.value = flow[`${stage}_body`] || "";
+    // 大 Body 展示文本已被截断：后台按需取完整内容回填编辑框，避免"编辑放行"把截断文本当完整 Body 覆盖原值
+    let bodyFullLoaded = !flow[`${stage}_body_truncated`];
+    if (!bodyFullLoaded) {
+      call("mitm", "decode_flow_body", flow.id, stage, "auto").then((res) => {
+        if (res.ok) { bodyArea.value = res.body; bodyFullLoaded = true; }
+      });
+    }
     const statusInput = textInput(String(flow.status_code || ""), { type: "number", style: "width:100px" });
     const body = el(
       "div", {},
       el("div", { class: "form-section", text: `编辑${stage === "request" ? "请求" : "响应"}（放行时生效）` }),
       el("div", { class: "hint", text: "headers / body 为文本编辑，空则保持原值" }),
+      // 截断 Body 场景：完整内容后台加载中，加载完成前放行会以截断文本覆盖原值，需阻止
+      bodyFullLoaded ? null : el("div", { class: "hint warn", text: "大 Body 完整内容正在后台加载，加载完成前请勿放行" }),
       el("div", { class: "sub-label", text: "Headers" }), headersArea,
       stage === "response" ? el("div", { class: "form-row" }, el("label", { text: "状态码" }), statusInput) : null,
       el("div", { class: "sub-label", text: "Body" }), bodyArea
@@ -1110,6 +1229,7 @@ export function mitmPage(mount) {
       footer: el("button", {
         class: "btn primary", text: "继续放行",
         onclick: async () => {
+          if (!bodyFullLoaded) return toast("大 Body 完整内容尚未加载完成，请稍候再放行", "error");
           const payload = { headers: headersArea.value, body: bodyArea.value };
           if (stage === "response") payload.status_code = Number(statusInput.value || 0);
           const res = await call("mitm", "continue_flow", flow.id, stage, payload);
@@ -1258,11 +1378,19 @@ export function mitmPage(mount) {
       placeholder: defaultCertPath ? `留空使用默认证书：${defaultCertPath}` : "留空使用默认证书路径",
       style: "flex:1",
     });
-    const scriptPathInput = textInput(String(c.script_path || ""), {
-      placeholder: "留空使用客户端内置脚本",
+    const sslInsecureBox = checkbox("忽略 SSL 校验（目标服务证书无效时仍抓包）", !!c.ssl_insecure);
+    // 自定义脚本列表工作副本：管理弹窗内增删改启停先落副本，「保存配置」统一提交；
+    // mitmproxy ScriptLoader 按启用条目热加载/卸载（脚本文件变更也会自动重载）
+    const scriptEntries = Array.isArray(c.script_entries) ? JSON.parse(JSON.stringify(c.script_entries)) : [];
+    // 上游连接级配置：mTLS 客户端证书与上游校验 CA（mitmproxy 每次上游握手读取，热生效）
+    const clientCertsInput = textInput(String(c.client_certs_path || ""), {
+      placeholder: "留空不使用，如 D:\\certs\\client.pem 或目录",
       style: "flex:1",
     });
-    const sslInsecureBox = checkbox("忽略 SSL 校验（目标服务证书无效时仍抓包）", !!c.ssl_insecure);
+    const upstreamCaInput = textInput(String(c.upstream_verify_ca_path || ""), {
+      placeholder: "留空不使用，如 D:\\certs\\internal-root-ca.pem",
+      style: "flex:1",
+    });
 
     // 启动方式联动：仅 web 模式下可配置浏览器/应用内展示
     const syncStartupMode = () => {
@@ -1472,6 +1600,212 @@ export function mitmPage(mount) {
       onclick: openRulesManager,
     });
 
+    // ---- 自定义脚本（mitmproxy scripts 机制，列表式管理）----
+    // 单条脚本编辑弹窗：路径（支持选择文件）+ 备注 + 启停；done 回调带回编辑结果
+    const openScriptEditor = (entry, done) => {
+      const e = entry || {};
+      const pathInput = textInput(String(e.path || ""), {
+        placeholder: "脚本文件绝对路径（.py）",
+        style: "flex:1",
+      });
+      // 从已登记脚本条目复制路径与备注（新增引用同一脚本文件时使用）
+      const existingSelect = scriptEntries.length
+        ? select(
+            [{ value: "", label: "从已登记脚本选择…" }].concat(
+              scriptEntries.map((s, i) => ({
+                value: String(i),
+                label: `${s.remark || s.path}（${s.enabled === false ? "停用" : "启用"}）`,
+              })),
+            ),
+            "",
+          )
+        : null;
+      if (existingSelect) {
+        existingSelect.addEventListener("change", () => {
+          const idx = Number(existingSelect.value);
+          const source = scriptEntries[idx];
+          if (!source) return;
+          pathInput.value = String(source.path || "");
+          if (!remarkInput.value.trim()) remarkInput.value = String(source.remark || "");
+        });
+      }
+      const pickBtn = el("button", {
+        class: "btn small", text: "选择已有文件",
+        // 过滤串只能传一段且必须带括号（pywebview 约定，多段经 | 拆分后每段都要有括号）
+        onclick: async () => {
+          const res = await call("choose_file", "选择 mitmproxy 脚本", "Python 脚本 (*.py)");
+          if (!res || !res.ok) {
+            if (res && res.message) toast(res.message, "error");
+            return;
+          }
+          pathInput.value = String(res.path || "");
+        },
+      });
+      // 新建脚本：选目录 + 文件名，写入内置模板后回填路径
+      const createBtn = el("button", {
+        class: "btn small", text: "新建脚本",
+        onclick: async () => {
+          const dirRes = await call("choose_dir", "选择脚本保存目录");
+          if (!dirRes || !dirRes.ok) return;
+          const dir = String(dirRes.path || "").replace(/[\\/]+$/, "");
+          const nameInput = textInput("my_script.py", { placeholder: "文件名（.py 结尾）", style: "flex:1" });
+          const nameModal = openModal({
+            title: "新建脚本文件",
+            body: el("div", {},
+              el("div", { class: "form-row" }, el("label", { text: "保存目录" }), el("span", { class: "mono small", text: dir })),
+              el("div", { class: "form-row" }, el("label", { text: "文件名" }), nameInput),
+              el("div", { class: "hint", text: "将以内置模板创建文件（慢请求日志 + 条件加头示例），创建后可直接编辑内容。" })),
+            footer: el("button", {
+              class: "btn primary", text: "创建",
+              onclick: async () => {
+                const name = nameInput.value.trim();
+                if (!name || !name.toLowerCase().endsWith(".py")) {
+                  return toast("文件名必须以 .py 结尾", "error");
+                }
+                const newPath = `${dir}\\${name}`;
+                const res = await call("mitm", "save_script_file", newPath, SCRIPT_TEMPLATE, false);
+                if (!res.ok) return toast(res.message, "error");
+                nameModal.close();
+                pathInput.value = res.path;
+                toast("脚本文件已创建", "success");
+              },
+            }),
+          });
+        },
+      });
+      const remarkInput = textInput(String(e.remark || ""), {
+        placeholder: "备注，仅用于列表辨识，如 加调试头脚本",
+        style: "flex:1",
+      });
+      const enabledBox = checkbox("启用该脚本", e.enabled !== false);
+      // 脚本内容编辑区：点「编辑内容」读取文件回填，保存写回（覆盖）
+      const contentArea = el("textarea", { class: "input mono", rows: 14, style: "width:100%" });
+      const contentWrap = el("div", { style: "display:none" },
+        el("div", { class: "form-section", text: "脚本内容" }),
+        el("div", { class: "hint", text: "编辑后点「保存内容」写回文件；保存后 mitmproxy 会自动重载脚本。" }),
+        contentArea,
+        el("div", { class: "form-row", style: "margin-top:6px" },
+          el("button", {
+            class: "btn small primary", text: "保存内容",
+            onclick: async () => {
+              const path = pathInput.value.trim();
+              if (!path) return toast("请先填写脚本路径", "error");
+              const res = await call("mitm", "save_script_file", path, contentArea.value, true);
+              toast(res.ok ? "脚本内容已保存" : res.message, res.ok ? "success" : "error");
+            },
+          })),
+      );
+      const editContentBtn = el("button", {
+        class: "btn small", text: "编辑内容",
+        onclick: async () => {
+          const path = pathInput.value.trim();
+          if (!path) return toast("请先选择或填写脚本路径", "error");
+          const res = await call("mitm", "read_script_file", path);
+          if (!res.ok) return toast(res.message, "error");
+          contentArea.value = String(res.content || "");
+          contentWrap.style.display = "";
+        },
+      });
+      const body = el(
+        "div", {},
+        el("div", { class: "form-section", text: "脚本定义" }),
+        existingSelect ? el("div", { class: "form-row" }, labelWith("从已登记脚本选择", "复制已有条目的路径与备注（引用同一脚本文件，可再编辑）。"), existingSelect) : null,
+        el("div", { class: "form-row" },
+          labelWith("脚本文件", "mitmproxy 附加脚本（.py），模块级 addons 列表会被加载；脚本文件变更自动重载，无需重启代理。可从已登记脚本选择、选择已有文件、或新建脚本（内置模板落盘）。"),
+          pathInput, pickBtn, createBtn, editContentBtn),
+        el("div", { class: "form-row" }, labelWith("备注", "仅用于列表辨识，不传给代理内核。"), remarkInput),
+        el("div", { class: "form-row" }, enabledBox),
+        contentWrap,
+      );
+      const editorModal = openModal({
+        title: entry ? "编辑脚本" : "新增脚本", body, wide: true,
+        footer: el("button", {
+          class: "btn primary", text: "确定",
+          onclick: () => {
+            const path = pathInput.value.trim();
+            if (!path) return toast("脚本路径不能为空", "error");
+            editorModal.close();
+            done({
+              id: e.id || `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+              path,
+              remark: remarkInput.value.trim(),
+              enabled: isChecked(enabledBox),
+            });
+          },
+        }),
+      });
+    };
+
+    // 脚本列表管理弹窗：列表（路径/备注/启停）+ 新增/编辑/删除/启停，变更写回工作副本
+    const openScriptsManager = () => {
+      const tableWrap = el("div", {});
+      const countLabel = el("span", { class: "sub", text: "" });
+      const syncCount = () => {
+        countLabel.textContent = `共 ${scriptEntries.length} 条（变更将在设置弹窗点「保存配置」后生效）`;
+      };
+      const renderTable = () => {
+        clear(tableWrap);
+        syncCount();
+        if (!scriptEntries.length) {
+          tableWrap.append(el("div", { class: "sub", text: "暂无脚本。新增脚本后，mitmproxy 会自动加载并在脚本变更时热重载。" }));
+          return;
+        }
+        const table = el("table", { class: "kv-table", style: "width:100%" });
+        table.append(el("tr", {},
+          el("th", { text: "状态" }), el("th", { text: "脚本文件" }),
+          el("th", { text: "备注" }), el("th", { text: "操作" })));
+        scriptEntries.forEach((entry, index) => {
+          const enableBtn = el("button", {
+            class: "btn small", text: entry.enabled === false ? "启用" : "停用",
+            onclick: () => { entry.enabled = entry.enabled === false; renderTable(); },
+          });
+          const editBtn = el("button", {
+            class: "btn small", text: "编辑",
+            onclick: () => openScriptEditor(entry, (updated) => {
+              scriptEntries[index] = updated;
+              renderTable();
+            }),
+          });
+          const delBtn = el("button", {
+            class: "btn small", text: "删除",
+            onclick: () => {
+              const confirmModal = openModal({
+                title: "删除确认",
+                body: el("div", { text: `确定删除脚本「${entry.remark || entry.path}」？` }),
+                footer: [
+                  el("button", { class: "btn", text: "取消", onclick: () => confirmModal.close() }),
+                  el("button", {
+                    class: "btn primary", text: "删除",
+                    onclick: () => { scriptEntries.splice(index, 1); renderTable(); confirmModal.close(); },
+                  }),
+                ],
+              });
+            },
+          });
+          table.append(el("tr", {},
+            el("td", {}, el("span", { class: "chip" + (entry.enabled === false ? "" : " ok"), text: entry.enabled === false ? "停用" : "启用" })),
+            el("td", { class: "mono small", text: entry.path || "-", title: entry.path || "" }),
+            el("td", { class: "small", text: entry.remark || "-" }),
+            el("td", {}, enableBtn, " ", editBtn, " ", delBtn)));
+        });
+        tableWrap.append(table);
+      };
+      renderTable();
+      const addBtn = el("button", {
+        class: "btn small primary", text: "新增脚本",
+        onclick: () => openScriptEditor(null, (entry) => { scriptEntries.push(entry); renderTable(); }),
+      });
+      openModal({
+        title: "管理自定义脚本", body: el("div", {}, countLabel, tableWrap), wide: true,
+        footer: addBtn,
+      });
+    };
+    const manageScriptsBtn = el("button", {
+      class: "btn", text: "管理脚本",
+      title: "打开自定义脚本列表，进行新增、编辑、删除与启停",
+      onclick: openScriptsManager,
+    });
+
     // ---- 过滤与拦截（开关与配置内容同行展示）----
     // 断点拦截已外移到页面工具栏（快捷操作），此处不再重复提供
     const openIncludeBox = checkbox("启用包含规则", !!c.open_include);
@@ -1481,7 +1815,126 @@ export function mitmPage(mount) {
     const flowFilterEnabledBox = checkbox("启用流量过滤", !!c.flow_filter_enabled);
     const flowFilterEditor = tagEditor(
       c.flow_filter_pattern,
-      "输入规则后回车添加：.png 后缀 / /health 路径 / feishu.cn 域名（域名会完全绕过代理）");
+      "输入规则后回车添加：.png 后缀 / /health 路径 / feishu.cn 域名（域名规则按 host 匹配，连接仍正常解密；需连接级直通用「直通域名」）");
+    const flowFilterRecordBox = checkbox("过滤流量记录到列表", !!c.flow_filter_record);
+    flowFilterRecordBox.title = "开启后命中过滤规则的流量仍显示在列表（带「滤」徽标，仅展示不参与断点/延迟/Mock）";
+
+    // ---- 流式透传 ----
+    // 大请求/响应体不整包缓冲、边收边转发；命中流量 Body 不可见（用户已确认的取舍）。
+    const spCfg = c.stream_passthrough || {};
+    const spEnabledBox = checkbox("启用流式透传", !!spCfg.enabled);
+    spEnabledBox.title = "开启后超过阈值或命中文件类型的请求/响应体不整包缓冲，边收边转发；该类流量 Body 在详情中不可见";
+    const spThresholdInput = textInput(String(spCfg.size_threshold_mb ?? 1), { type: "number", step: "0.1", style: "width:110px" });
+    const spFileTypesBox = checkbox("文件类类型全部透传", spCfg.file_types_enabled !== false);
+    const spFileTypesArea = textArea(spCfg.file_types, 2, "逗号或换行分隔关键词，与 Content-Type 做子串匹配，如 video/,application/zip");
+    const spRequestBox = checkbox("请求侧（上传）透传", spCfg.stream_request !== false);
+    const spResponseBox = checkbox("响应侧（下载）透传", spCfg.stream_response !== false);
+    // 主开关联动：仅启用透传时展示细化配置（隐藏字段不清空，切回恢复原值）
+    const spDetailRows = el("div", {},
+      el("div", { class: "form-row" },
+        labelWith("体积阈值(MB)", "Content-Length 超过该值的请求/响应体直接透传；分块传输（无 Content-Length）仅类型命中时透传。"),
+        spThresholdInput),
+      el("div", { class: "form-row" },
+        labelWith("文件类类型", "命中关键词的 Content-Type 不分大小直接透传，适合视频/安装包下载与 multipart 大文件上传。"),
+        spFileTypesBox),
+      el("div", { class: "form-row" }, spFileTypesArea),
+      el("div", { class: "form-row" }, labelWith("生效方向", "分别控制大文件上传（请求体）与下载（响应体）是否透传。"), spRequestBox, spResponseBox),
+    );
+    const syncStreamPassthrough = () => {
+      spDetailRows.style.display = isChecked(spEnabledBox) ? "" : "none";
+    };
+    spEnabledBox.addEventListener("change", syncStreamPassthrough);
+
+    // ---- WebSocket 监控 ----
+    // 帧级流量在 UI 展示 + 消息条数上限；只影响查看，不影响连接转发。
+    const wsCfg = c.websocket_monitor || {};
+    const wsEnabledBox = checkbox("UI 展示 WebSocket 消息", wsCfg.enabled !== false);
+    wsEnabledBox.title = "开启后 WebSocket 帧级消息在流量列表与详情中展示（旁路记录，不影响连接）";
+    const wsLimitInput = textInput(String(wsCfg.message_limit ?? 500), { type: "number", style: "width:110px" });
+
+    // ---- 直通域名（TLS 层）----
+    // 命中的连接不解密不缓冲原样转发，用于证书固定等无法解密的应用；热生效（运行中经 ignore_hosts 更新，免重启）。
+    const ptEnabledBox = checkbox("启用直通域名", !!c.passthrough_enabled);
+    ptEnabledBox.title = "开启后清单中的域名/IP 整条连接不解密，流量列表不可见；Mock/断点/流量过滤全部无效";
+    const ptDomainsArea = textArea(c.passthrough_domains, 2, "逗号或换行分隔；域名自动含全部子域，也支持 *.example.com、IP 字面量，如 pinned.example.com,10.1.2.3");
+    const ptTcpVisibleBox = checkbox("直通连接可见性（TCP 占位行）", !!c.passthrough_tcp_visible);
+    ptTcpVisibleBox.title = "开启后直通域名改走 TCP 透传：仍不解密，但列表显示 TCP 占位行（域名/端口/字节数）";
+    const ptDetailRows = el("div", {},
+      el("div", { class: "form-row" },
+        labelWith("直通域名清单", "在 TLS 握手前按目标域名（SNI）或 IP 匹配——无法按数据类型判断，此时内容还是密文。命中后连接原样转发：不解密、不缓冲，流量列表不可见，Mock/断点/流量过滤全部不生效。典型场景：证书固定(certificate pinning)、mTLS 等开启代理后握手失败的应用。保存配置后立即生效（运行中免重启）。"),
+        ptDomainsArea),
+      el("div", { class: "form-row" },
+        labelWith("直通连接可见性", "开启后直通域名改走 TCP 透传通道：仍不解密、不可 Mock，但列表会显示 TCP 占位行（域名/端口/字节数，带「TCP」标记），用于确认直通连接的活跃情况；每条连接最多保留 500 条消息记录（仅影响统计展示）。关闭时走最轻路径，列表完全不可见。"),
+        ptTcpVisibleBox),
+    );
+    const syncPassthroughDomains = () => {
+      ptDetailRows.style.display = isChecked(ptEnabledBox) ? "" : "none";
+    };
+    ptEnabledBox.addEventListener("change", syncPassthroughDomains);
+
+    // ---- 拦截白名单（TLS 层，allow_hosts）----
+    // 与直通域名同层反向：仅白名单内解密抓包，其余全部直通；判定顺序 allow 优先于 ignore。
+    const allowEnabledBox = checkbox("启用拦截白名单", !!c.intercept_allow_enabled);
+    allowEnabledBox.title = "开启后仅清单中的域名/IP 被解密抓包，其余连接全部直通（不解密不记录）";
+    const allowDomainsArea = textArea(c.intercept_allow_domains, 2, "逗号或换行分隔；域名自动含全部子域，也支持 *.example.com、IP 字面量，如 api.example.com,*.uat.example.com");
+    const allowDetailRows = el("div", {},
+      el("div", { class: "form-row" },
+        labelWith("白名单清单", "TLS 握手前按目标域名（SNI）或 IP 匹配，口径与「直通域名」一致。开启后：白名单内正常解密抓包（Mock/断点可用），白名单外连接全部直通、列表不可见——与直通域名的判定顺序为 allow 优先，两者组合可实现「白名单内再排除」。适合机器/进程流量杂、只关心少数域名的场景。保存配置后立即生效（运行中免重启）。"),
+        allowDomainsArea),
+    );
+    const syncAllowDomains = () => {
+      allowDetailRows.style.display = isChecked(allowEnabledBox) ? "" : "none";
+    };
+    allowEnabledBox.addEventListener("change", syncAllowDomains);
+
+    // ---- 请求净化（缓存与压缩）----
+    // mitmproxy 自带 anticache/anticomp addon：剥条件缓存头 / 剥 Accept-Encoding，热生效。
+    const anticacheBox = checkbox("剥除缓存条件头", !!c.anticache_enabled);
+    anticacheBox.title = "剥掉 If-Modified-Since / If-None-Match 等条件请求头，强制服务器返回完整响应";
+    const anticompBox = checkbox("禁用响应压缩", !!c.anticomp_enabled);
+    anticompBox.title = "改写 Accept-Encoding，让服务器返回未压缩明文";
+
+    // ---- 规则化改写（内核层，先于断点与 Mock）----
+    const modifyHeadersArea = textArea(c.modify_headers_rules, 3, "每行一条，以分隔符开头：/头部名/值 或 |过滤表达式|头部名|值；值留空删除该头。例：/X-Debug/1");
+    const modifyBodyArea = textArea(c.modify_body_rules, 3, "每行一条，以分隔符开头：/正则/替换文本；支持 \\1 组引用与 @文件路径");
+
+    // ---- 本地目录映射（map_local，内核层先于 Mock 链路）----
+    const mapLocalArea = textArea(c.map_local_rules, 3, "每行一条，以分隔符开头：|过滤表达式|URL正则|本地目录 或 |URL正则|本地文件。例：|~u cdn.example.com|D:\\local\\static");
+
+    // ---- 处理链路与优先级表（弹窗首屏）----
+    // 交互设计：一眼看清每个配置作用在链路哪个环节、先命中先生效、命中后哪些环节不再执行；
+    // 下方分组即按该顺序排列，组名标注作用层。
+    const chainNote = el("div", { class: "hint", text: "一条请求自上而下经过以下环节，先命中的环节生效后不再进入后续环节；下方分组即按此顺序排列，组名标注作用层。" });
+    const chainTable = el("table", { class: "kv-table chain-table", style: "width:100%" },
+      el("tr", {}, el("th", { text: "顺序" }), el("th", { text: "环节（作用层）" }), el("th", { text: "配置位置" }), el("th", { text: "命中后效果" })),
+      el("tr", {}, el("td", { text: "0" }),
+        el("td", { text: "直通域名 / 拦截白名单（TLS 连接层）" }), el("td", { text: "「直通域名」「拦截白名单」" }),
+        el("td", { text: "直通=整条连接不解密不可见；白名单=仅清单内解密（判定顺序 allow 优先）" })),
+      el("tr", {}, el("td", { text: "1" }),
+        el("td", { text: "流量过滤（观察层）" }), el("td", { text: "「流量过滤」" }),
+        el("td", { text: "正常解密转发，不参与断点/延迟/Mock；是否记录到列表由「过滤流量记录到列表」开关决定" })),
+      el("tr", {}, el("td", { text: "2" }),
+        el("td", { text: "请求净化（开关）" }), el("td", { text: "「请求净化」" }),
+        el("td", { text: "剥缓存条件头 / 禁压缩：强制完整明文响应，不影响转发语义" })),
+      el("tr", {}, el("td", { text: "3" }),
+        el("td", { text: "规则化改写（内核层）" }), el("td", { text: "「规则化改写」" }),
+        el("td", { text: "按规则改请求/响应头与 Body；先于断点与 Mock，断点/mock 看到的是改写后内容" })),
+      el("tr", {}, el("td", { text: "4" }),
+        el("td", { text: "本地目录映射（内核层）" }), el("td", { text: "「Mock 链路→本地目录映射」" }),
+        el("td", { text: "URL 正则映射本地文件/目录并短路；先于 Mock 链路，不受 Mock 开关与包含/排除控制" })),
+      el("tr", {}, el("td", { text: "5" }),
+        el("td", { text: "断点拦截（支持 ~ 过滤表达式）" }), el("td", { text: "页面顶部工具栏" }),
+        el("td", { text: "请求/响应暂停等待人工处理，放行后继续后续环节" })),
+      el("tr", {}, el("td", { text: "6" }),
+        el("td", { text: "Mock 链路：包含→排除→本地规则→远程探测" }), el("td", { text: "「Mock 链路」" }),
+        el("td", { text: "命中返回 Mock 响应；未命中（505/超时）放行真实请求" })),
+      el("tr", {}, el("td", { text: "7" }),
+        el("td", { text: "流式透传（Body 层，仅未进 Mock 链路的流量）" }), el("td", { text: "「流式透传」" }),
+        el("td", { text: "Body 不缓冲直转真实服务器，列表可见但无 Body；体改写规则对其不生效" })),
+      el("tr", {}, el("td", { text: "8" }),
+        el("td", { text: "请求/响应延迟" }), el("td", { text: "「延迟设置」" }),
+        el("td", { text: "注入固定延迟" })),
+    );
 
     // ---- 延迟设置 ----
     const delayBoxes = {};
@@ -1502,6 +1955,9 @@ export function mitmPage(mount) {
 
     const body = el(
       "div", {},
+      el("div", { class: "form-section", text: "处理链路与优先级（自上而下，先命中先生效）" }),
+      chainNote,
+      chainTable,
       el("div", { class: "form-section", text: "基础配置" }),
       el("div", { class: "form-row" }, labelWith("代理端口", "mitmproxy 代理监听端口，客户端需将代理指向 127.0.0.1:该端口，默认 9080。运行中修改会自动重启生效。"), portInput),
       el("div", { class: "form-row" }, labelWith("Web端口", "启动方式为 web 时 mitmweb 页面的监听端口，默认 9081。"), webPortInput),
@@ -1515,20 +1971,79 @@ export function mitmPage(mount) {
       proxyValueRow,
       el("div", { class: "form-row" }, labelWith("配置目录", "mitmproxy 配置与证书所在目录，留空使用当前用户目录下的 .mitmproxy。"), configDirInput),
       el("div", { class: "form-row" }, labelWith("证书路径", "自定义 mitmproxy CA 证书路径，留空时使用默认目录下的 mitmproxy-ca-cert.cer（见输入框占位提示）。"), certPathInput),
-      el("div", { class: "form-row" }, labelWith("脚本路径", "自定义 mitmproxy 附加脚本（.py）路径，留空使用客户端内置脚本。"), scriptPathInput),
+      el("div", { class: "form-row" },
+        labelWith("自定义脚本", "mitmproxy 附加脚本（.py）列表：适合规则化改写/开关覆盖不了的一次性逻辑（自定义协议解析、特殊统计等）。脚本按模块级 addons 列表加载，文件变更自动重载，启停/增删保存后热生效（无需重启代理）；脚本异常会被隔离，不影响代理转发。"),
+        manageScriptsBtn),
       el("div", { class: "form-row" }, sslInsecureBox),
-      el("div", { class: "form-section", text: "Mock 与请求改写" }),
-      el("div", { class: "form-row" }, mockEnabledBox, mockServerInput),
-      el("div", { class: "form-row" }, labelWith("附加请求头", "启用 Mock 后，转发到 Mock 服务的请求会附加这些请求头，每行一条 k=v。"), addHeadersArea),
-      el("div", { class: "form-row" }, labelWith("附加 Body", "启用 Mock 后，转发到 Mock 服务的请求会附加此 Body 文本。"), addBodyArea),
-      el("div", { class: "form-section", text: "本地文件 Mock" }),
+      el("div", { class: "form-row" },
+        labelWith("上游客户端证书", "mitmproxy 连接上游服务器时出示的 mTLS 客户端证书（服务端校验客户端身份时使用）。填单文件（pem，含私钥+证书链）或目录（目录下按 <域名>.pem 自动匹配目标 SNI）。想保留解密/Mock/断点能力的服务端 mTLS 场景用此项；证书不可得时改用「直通域名」。保存配置后立即生效（运行中免重启）。"),
+        clientCertsInput),
+      el("div", { class: "form-row" },
+        labelWith("上游校验 CA", "mitmproxy 校验上游服务器证书所用的 CA（PEM 文件或 OpenSSL hash 目录）。需配合关闭上方「忽略 SSL 校验」使用（忽略开启时本项不生效）。用于内网自签服务多、又要保留上游校验的精细化场景；日常测试保持忽略即可。"),
+        upstreamCaInput),
+      // 分组按「处理链路与优先级」表顺序排列，组名标注作用层——
+      // 用户对照首屏表格即可理解每个配置的作用域与先后关系
+      // 分组按链路顺序排列：TLS 层判定顺序 allow（白名单）优先于 ignore（直通），
+      // 故白名单组在前；用户对照首屏表格即可理解每个配置的作用域与先后关系
+      el("div", { class: "form-section", text: "拦截白名单（TLS 层：仅抓白名单内）" }),
+      el("div", { class: "form-row" },
+        labelWith("启用白名单", "与直通域名同层反向、且判定顺序在前：开启后仅清单内域名/IP 被解密抓包（Mock/断点可用），其余连接全部直通、列表不可见。适合机器/进程流量杂、只关心少数域名的场景。注意：直通与白名单外的连接不解密，机制上不产生流量记录（列表无该连接）。保存配置后立即生效（运行中免重启）。"),
+        allowEnabledBox),
+      allowDetailRows,
+      el("div", { class: "form-section", text: "直通域名（TLS 层：整条连接不解密）" }),
+      el("div", { class: "form-row" },
+        labelWith("启用直通", "仅对清单中的域名/IP 生效；命中后整条连接不解密、列表不可见（未解密无内容，机制上不产生流量记录），Mock/断点/流量过滤全部无效。保存配置后立即生效（运行中免重启）。"),
+        ptEnabledBox),
+      ptDetailRows,
+      el("div", { class: "form-section", text: "流量过滤（观察层：解密转发）" }),
+      el("div", { class: "form-row" },
+        labelWith("流量过滤", "与 Mock 开关无关的全链路跳过：命中规则的请求不参与断点/延迟/Mock（本地与远程都不参与），但流量仍正常解密转发，目标应用无感知。适合静态资源等无关流量；既想留记录又想跳过 Mock 的场景也可勾选下方「记录到列表」（比排除规则省心）。"),
+        flowFilterEnabledBox, flowFilterEditor.node),
+      el("div", { class: "form-row" },
+        labelWith("过滤流量记录到列表", "开启后，命中过滤规则的流量仍会记录到列表（带「滤」徽标，仅展示不参与断点/延迟/Mock），用于确认过滤规则是否按预期命中；默认关闭保持完全静音。注意：记录模式下过滤流量会整包缓冲，大文件场景注意。"),
+        flowFilterRecordBox),
+      el("div", { class: "form-section", text: "请求净化（缓存与压缩，热生效）" }),
+      el("div", { class: "form-row" },
+        labelWith("剥除缓存条件头", "开启后自动剥掉请求中的 If-Modified-Since / If-None-Match / If-None-Match 等条件缓存头，强制服务器返回完整响应——避免调试时反复看到 304 空响应或命中本地缓存的旧数据。适合反复调用同一接口的调试场景。"),
+        anticacheBox),
+      el("div", { class: "form-row" },
+        labelWith("禁用响应压缩", "开启后改写请求的 Accept-Encoding，让服务器返回未压缩明文：Body 查看、卡内搜索与 Mock 探测负载都更干净（mitmproxy 本身会自动解压展示，此开关解决的是上游不再发压缩数据的场景）。注意上游不再压缩会略增流量，仅建议测试环境开启。"),
+        anticompBox),
+      el("div", { class: "form-section", text: "规则化改写（先于断点与 Mock，热生效）" }),
+      el("div", { class: "form-row" },
+        labelWith("请求/响应头改写", "每行一条规则，规则以分隔符字符开头（mitmproxy 约定：首字符即分隔符），其后按同一字符切分：/头部名/值 = 全部流量生效；|过滤表达式|头部名|值 = 按条件生效（过滤表达式含 / 时换用 | 等分隔符）。值为空删除该头，值以 @ 开头时从文件读取。示例：/X-Debug/1（全部请求加调试头）、|~u /api/login|X-Trace|abc（按条件加头）。改写在链路最前执行——断点编辑与 Mock 探测看到的都是改写后的内容。运行中修改规则即时生效。"),
+        modifyHeadersArea),
+      el("div", { class: "form-row" },
+        labelWith("请求/响应体改写", "每行一条规则，以分隔符开头：/正则/替换文本，或 |过滤表达式|正则|替换文本。正则命中的部分被替换，替换文本支持 \\1 组引用与 @文件路径；正则/替换文本中不能出现所选分隔符。先于断点与 Mock 执行；流式透传的流量 Body 未在代理缓冲，体改写对其不生效（头改写不受影响）。非法正则会导致启动/保存报错，请先用简单规则验证。"),
+        modifyBodyArea),
+      el("div", { class: "form-section", text: "Mock 链路（按以下顺序判定，先命中先生效）" }),
+      el("div", { class: "form-row" },
+        labelWith("启用 Mock", "开启后，通过下方包含/排除筛选的每个请求都会先 POST 到 Mock 服务器探测是否命中（未命中返回 505 或超时即放行真实请求）。探测会把请求体按 JSON/表单原样附上（multipart 文件类解析不出则不带文件体）。大文件类路径建议加入排除规则或用包含白名单收敛，避免探测链路的传输与内存开销。"),
+        mockEnabledBox, mockServerInput),
+      el("div", { class: "form-row" },
+        labelWith("包含规则(白名单)", "开启后只有路径命中本列表的请求才进入 Mock 链路（本地规则与远程探测），其余直接放行真实请求——连本地文件 Mock 规则也不判定。适合只 mock 少量接口的场景，未列入的路径（含文件类）自动不参与探测。"),
+        openIncludeBox, includeEditor.node),
+      el("div", { class: "form-row" },
+        labelWith("排除规则(黑名单)", "开启后路径命中本列表的请求直接放行真实请求：不判定本地规则、不探测远程 Mock。大文件上传/下载路径加入此处后，配合「流式透传」可实现可见且不缓冲的正常转发。"),
+        openExcludeBox, excludeEditor.node),
       el("div", { class: "form-row" },
         labelWith("本地规则", "规则值直接指向本地文件，命中后直接返回文件内容，不请求远程 Mock 服务；适合十几 MB 级别的大响应模板。优先级高于远程 Mock。保存配置后立即生效（无需重启代理）。"),
         localMockEnabledBox, manageRulesBtn),
-      el("div", { class: "form-section", text: "过滤与拦截" }),
-      el("div", { class: "form-row" }, openIncludeBox, includeEditor.node),
-      el("div", { class: "form-row" }, openExcludeBox, excludeEditor.node),
-      el("div", { class: "form-row" }, flowFilterEnabledBox, flowFilterEditor.node),
+      el("div", { class: "form-row" },
+        labelWith("本地目录映射", "map_local：把 URL 正则映射到本地文件或**整目录树**（正则捕获路径后缀自动对应本地文件，含 index.html 回退），Content-Type 自动识别。适合静态资源整站离线。注意：它在内核层执行，**先于本组其他环节且不受 Mock 开关与包含/排除控制**；响应固定 200、Content-Type 自动识别，不可自定义状态码/附加头（单接口语义请用上方本地规则）。配置时校验本地路径必须存在。每行一条，以 | 分隔符开头（路径含 / 不冲突）：|过滤表达式|URL正则|本地目录 或 |URL正则|本地文件。"),
+        mapLocalArea),
+      el("div", { class: "form-row" }, labelWith("附加请求头", "启用 Mock 后，转发到 Mock 服务的请求会附加这些请求头，每行一条 k=v。"), addHeadersArea),
+      el("div", { class: "form-row" }, labelWith("附加 Body", "启用 Mock 后，转发到 Mock 服务的请求会附加此 Body 文本。"), addBodyArea),
+      el("div", { class: "form-section", text: "流式透传（Body 层：仅未进 Mock 链路的流量）" }),
+      el("div", { class: "form-row" },
+        labelWith("总开关", "开启后，超过体积阈值或命中文件类型的请求/响应体不再整包缓冲，边收边转发，避免大文件把代理内存打爆。注意：命中的流量 Body 在详情中不可见、不能改写、不能重放；Mock/断点命中的流量自动不透传。与 Mock 链路互斥——能走到 Mock 探测的流量不会透传，需要透传的文件类路径请加入上方「排除规则」或用「包含规则」把 Mock 收敛到指定接口。保存配置后立即生效（无需重启代理）。"),
+        spEnabledBox),
+      spDetailRows,
+      el("div", { class: "form-section", text: "WebSocket 监控（观察层旁路，不影响转发）" }),
+      el("div", { class: "form-row" }, wsEnabledBox),
+      el("div", { class: "form-row" },
+        labelWith("消息条数上限", "每条 WebSocket 连接最多保留的帧记录数，超限丢弃最早记录；只影响 UI 历史查看，不影响连接转发。"),
+        wsLimitInput),
       el("div", { class: "form-section", text: "延迟设置" }),
       delayRows
     );
@@ -1550,11 +2065,36 @@ export function mitmPage(mount) {
           config.cert_path = certPathInput.value.trim();
           config.script_path = scriptPathInput.value.trim();
           config.ssl_insecure = isChecked(sslInsecureBox);
+          config.passthrough_enabled = isChecked(ptEnabledBox);
+          config.passthrough_domains = ptDomainsArea.value;
+          config.passthrough_tcp_visible = isChecked(ptTcpVisibleBox);
+          config.intercept_allow_enabled = isChecked(allowEnabledBox);
+          config.intercept_allow_domains = allowDomainsArea.value;
+          config.anticache_enabled = isChecked(anticacheBox);
+          config.anticomp_enabled = isChecked(anticompBox);
+          config.modify_headers_rules = modifyHeadersArea.value;
+          config.modify_body_rules = modifyBodyArea.value;
+          config.client_certs_path = clientCertsInput.value.trim();
+          config.upstream_verify_ca_path = upstreamCaInput.value.trim();
+          config.map_local_rules = mapLocalArea.value;
+          config.script_entries = scriptEntries;
           config.is_mock = isChecked(mockEnabledBox);
           config.add_headers = addHeadersArea.value;
           config.add_body = addBodyArea.value;
           config.local_mock_enabled = isChecked(localMockEnabledBox);
           config.local_mock_rules = localMockRules;
+          config.stream_passthrough = {
+            enabled: isChecked(spEnabledBox),
+            size_threshold_mb: Number(spThresholdInput.value || 1),
+            file_types_enabled: isChecked(spFileTypesBox),
+            file_types: spFileTypesArea.value,
+            stream_request: isChecked(spRequestBox),
+            stream_response: isChecked(spResponseBox),
+          };
+          config.websocket_monitor = {
+            enabled: isChecked(wsEnabledBox),
+            message_limit: Number(wsLimitInput.value || 500),
+          };
           // 断点拦截两项在页面工具栏维护，弹窗保存时保持 config 现值不覆盖
           config.open_include = isChecked(openIncludeBox);
           config.include = includeEditor.getValue();
@@ -1562,6 +2102,7 @@ export function mitmPage(mount) {
           config.exclude = excludeEditor.getValue();
           config.flow_filter_enabled = isChecked(flowFilterEnabledBox);
           config.flow_filter_pattern = flowFilterEditor.getValue();
+          config.flow_filter_record = isChecked(flowFilterRecordBox);
           for (const key of ["request_delay", "response_delay"]) {
             const d = delayBoxes[key];
             config[key] = {
@@ -1582,6 +2123,9 @@ export function mitmPage(mount) {
     });
     syncStartupMode();
     syncProxyModel();
+    syncStreamPassthrough();
+    syncPassthroughDomains();
+    syncAllowDomains();
   });
 
   // ===== 事件订阅 =====

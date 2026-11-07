@@ -47,29 +47,6 @@ def is_host_rule(rule: str) -> bool:
     return bool(_HOST_RULE_RE.match(text))
 
 
-def derive_ignore_hosts(raw: str) -> list[str]:
-    """
-    从过滤规则中提取域名规则，转换为 mitmproxy ignore_hosts 正则。
-
-    mitmproxy 用 re.search 匹配 `host:port` 与 TLS SNI，因此转义后的
-    域名子串即可命中该主机下的所有请求。
-
-    :param raw: 原始规则文本
-    :return: 去重保序的正则列表
-    """
-    patterns: list[str] = []
-    seen: set[str] = set()
-    for rule in split_rules(raw):
-        if not is_host_rule(rule):
-            continue
-        text = rule[2:] if rule.startswith("*.") else rule
-        pattern = re.escape(text)
-        if pattern not in seen:
-            seen.add(pattern)
-            patterns.append(pattern)
-    return patterns
-
-
 def match_flow_rule(path: str, host: str, raw: str) -> bool:
     """
     判断请求是否命中流量过滤规则。

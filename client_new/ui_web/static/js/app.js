@@ -123,6 +123,9 @@ async function boot() {
 
   // 默认进入 POS 页
   switchPage(navKeys.includes("pos") ? "pos" : navKeys[0]);
+  // 置位启动完成标志：index.html 的 ES5 看门狗据此判断模块是否成功执行，
+  // 超时未置位会注入 WebView2 缺失提示（IE 内核降级场景）
+  window.__QTR_BOOTED = true;
   console.log("QTRClient 前端就绪");
 }
 

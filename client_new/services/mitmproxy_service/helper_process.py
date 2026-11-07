@@ -22,11 +22,13 @@ if str(ROOT) not in sys.path:
 
 from model.config import MitmProxyConfigModel
 from services.mitmproxy_service.mock_handle import MockHandle
+from services.mitmproxy_service.passthrough_domains import build_ignore_hosts
+from services.mitmproxy_service.tcp_monitor import TcpMonitor
+from services.mitmproxy_service.websocket_monitor import WebsocketMonitor
 from services.mitmproxy_service.runtime_config import RuntimeConfig
 from services.mitmproxy_service.windows_redirector_util import (
     ensure_windows_redirector_gui_subsystem,
 )
-from utils.flow_filter import derive_ignore_hosts
 
 
 class ManagedWebMaster(WebMaster):
@@ -241,26 +243,102 @@ class HelperRuntime:
             state=state or "stopped",
             **self._runtime_state_payload(config=config, master=master),
         )
-        # 过滤规则里的域名变更后无需重启：直接热更新 mitmproxy 的 ignore_hosts
-        self._apply_ignore_hosts(master, config)
+        # 直通域名/请求净化/改写规则变更后无需重启：热更新 mitmproxy 运行时选项
+        self._apply_runtime_options(master, config)
         return True, "配置已更新"
+
+    @staticmethod
+    def _parse_modify_rules(raw: str) -> list[str]:
+        """
+        解析改写规则文本为 mitmproxy modify_headers/modify_body 选项列表。
+
+        每行一条规则（`过滤表达式|头部名|值` 或 `过滤表达式|正则|替换文本`），
+        去空白、跳过空行与 # 注释行。
+        :param raw: 用户输入的规则文本
+        :return: 规则字符串列表
+        """
+        rules: list[str] = []
+        for line in (raw or "").splitlines():
+            rule = line.strip()
+            if rule and not rule.startswith("#"):
+                rules.append(rule)
+        return rules
 
     @staticmethod
     def _resolve_ignore_hosts(config: MitmProxyConfigModel) -> list[str]:
         """
-        从流量过滤规则中提取域名规则，作为 mitmproxy ignore_hosts。
+        从直通域名清单构建 mitmproxy ignore_hosts 正则。
+
+        注意：直通是独立的 TLS 层配置（passthrough_domains），不从流量过滤规则
+        提取——过滤是观察层（解密但不记录），直通是不解密直连，两者语义不同，
+        混用会让同名字段产生两种行为。
 
         :param config: mitmproxy 配置
-        :return: 正则列表；过滤未启用时为空
+        :return: 正则列表；直通未启用时为空
         """
-        if not bool(getattr(config, "flow_filter_enabled", False)):
+        if not bool(getattr(config, "passthrough_enabled", False)):
             return []
-        return derive_ignore_hosts(str(getattr(config, "flow_filter_pattern", "") or ""))
+        return build_ignore_hosts(str(getattr(config, "passthrough_domains", "") or ""))
 
-    def _apply_ignore_hosts(self, master, config: MitmProxyConfigModel):
+    @staticmethod
+    def _runtime_options_updates(config: MitmProxyConfigModel) -> dict:
         """
-        运行中热更新 ignore_hosts（需在 helper 事件循环线程执行）。
+        由配置计算 mitmproxy 运行时选项集（构建时传入与热更新共用同一口径）。
 
+        覆盖：直通域名/拦截白名单（ignore_hosts/allow_hosts，TLS 层）、
+        请求净化（anticache/anticomp）、规则化改写（modify_headers/modify_body）、
+        上游 mTLS 客户端证书（client_certs）、上游校验 CA
+        （ssl_verify_upstream_trusted_ca）、本地目录映射（map_local）、
+        自定义脚本（scripts）、直通可见性（tcp_hosts）。
+        均不在重启敏感字段内，保存即生效；非法规则（如坏正则、不存在的映射路径、
+        不存在的脚本文件）会触发 OptionsError 并以 error 消息上报。
+        :param config: mitmproxy 配置
+        :return: 选项名 → 值的字典
+        """
+        # 直通可见性开关：开启时直通域名改走 tcp_hosts（产生 TCP 流量对象，列表可见），
+        # 关闭走 ignore_hosts（最轻路径）；两者互斥使用，避免同一连接双重处理
+        passthrough = HelperRuntime._resolve_ignore_hosts(config)
+        tcp_visible = bool(getattr(config, "passthrough_tcp_visible", False))
+        script_entries = getattr(config, "script_entries", None) or []
+        return {
+            "ignore_hosts": [] if tcp_visible else passthrough,
+            "tcp_hosts": passthrough if tcp_visible else [],
+            "allow_hosts": (
+                build_ignore_hosts(str(getattr(config, "intercept_allow_domains", "") or ""))
+                if bool(getattr(config, "intercept_allow_enabled", False))
+                else []
+            ),
+            "anticache": bool(getattr(config, "anticache_enabled", False)),
+            "anticomp": bool(getattr(config, "anticomp_enabled", False)),
+            "modify_headers": HelperRuntime._parse_modify_rules(
+                str(getattr(config, "modify_headers_rules", "") or "")
+            ),
+            "modify_body": HelperRuntime._parse_modify_rules(
+                str(getattr(config, "modify_body_rules", "") or "")
+            ),
+            # 上游连接级：客户端证书与校验 CA，空值传 None（mitmproxy Optional[str] 语义）
+            "client_certs": str(getattr(config, "client_certs_path", "") or "").strip() or None,
+            "ssl_verify_upstream_trusted_ca": str(
+                getattr(config, "upstream_verify_ca_path", "") or ""
+            ).strip() or None,
+            "map_local": HelperRuntime._parse_modify_rules(
+                str(getattr(config, "map_local_rules", "") or "")
+            ),
+            # 自定义脚本：仅启用条目进入 scripts（mitmproxy ScriptLoader 热加载/卸载）
+            "scripts": [
+                str(getattr(entry, "path", "") or "").strip()
+                for entry in script_entries
+                if bool(getattr(entry, "enabled", False))
+                and str(getattr(entry, "path", "") or "").strip()
+            ],
+        }
+
+    def _apply_runtime_options(self, master, config: MitmProxyConfigModel):
+        """
+        运行中热更新 mitmproxy 运行时选项（需在 helper 事件循环线程执行）。
+
+        选项集见 _runtime_options_updates。均不在重启敏感字段内，保存即生效；
+        非法规则（如坏正则、不存在的映射路径）会触发 OptionsError 并以 error 消息上报。
         :param master: 当前 mitmproxy master（未运行时为 None）
         :param config: 最新配置
         """
@@ -269,13 +347,13 @@ class HelperRuntime:
         loop = self._loop
         if loop is None:
             return
-        ignore_hosts = self._resolve_ignore_hosts(config)
+        updates = self._runtime_options_updates(config)
 
         def _update():
             try:
-                master.options.update(ignore_hosts=ignore_hosts)
+                master.options.update(**updates)
             except Exception as e:
-                self.protocol.send("error", message=f"更新 ignore_hosts 失败: {e}")
+                self.protocol.send("error", message=f"更新运行时选项失败: {e}")
 
         try:
             loop.call_soon_threadsafe(_update)
@@ -345,8 +423,7 @@ class HelperRuntime:
             return False, "flow_id 不能为空"
         if normalized_stage not in {"request", "response"}:
             return False, "stage 仅支持 request 或 response"
-        if not normalized_encoding:
-            return False, "encoding 不能为空"
+        # 编码允许 auto/空串：按 Content-Type 与内容特征自动推断（查看完整 Body 默认走该链路）
 
         mock_handle = self._mock_handle
         if mock_handle is None:
@@ -506,15 +583,45 @@ class HelperRuntime:
         if config_dir and not os.path.exists(config_dir):
             os.makedirs(config_dir)
 
+        # 直通域名（TLS 层）：命中的连接不解密不缓冲原样转发，用于证书固定等无法解密的应用；
+        # passthrough_tcp_visible 开启时改走 tcp_hosts（列表显示 TCP 占位行），
+        # ignore_hosts 置空避免同一连接双重处理；构建与热更新共用 _runtime_options_updates 口径
+        runtime_options = self._runtime_options_updates(config)
+        passthrough_regexes = runtime_options["ignore_hosts"]
+        if passthrough_regexes:
+            logger.info(
+                f"直通域名已启用 {len(passthrough_regexes)} 条（TLS 层不解密直通，列表不可见）"
+            )
+        if runtime_options["tcp_hosts"]:
+            logger.info(
+                f"直通可见性已启用 {len(runtime_options['tcp_hosts'])} 条"
+                "（TLS 密文透传，列表显示 TCP 占位行）"
+            )
+        if runtime_options["allow_hosts"]:
+            logger.info(
+                f"拦截白名单已启用 {len(runtime_options['allow_hosts'])} 条"
+                "（仅白名单内解密抓包，其余直通）"
+            )
+
         opts = Options(
             listen_host="127.0.0.1",
             listen_port=config.port,
             ssl_insecure=bool(config.ssl_insecure),
+            ignore_hosts=passthrough_regexes,
+            allow_hosts=runtime_options["allow_hosts"],
+            tcp_hosts=runtime_options["tcp_hosts"],
+            # 请求净化与规则化改写：mitmproxy 自带 addon 消费这些选项（已在默认插件集内），
+            # 构建时传入 + 运行中经 _apply_runtime_options 热更新
+            anticache=runtime_options["anticache"],
+            anticomp=runtime_options["anticomp"],
+            modify_headers=runtime_options["modify_headers"],
+            modify_body=runtime_options["modify_body"],
+            client_certs=runtime_options["client_certs"],
+            ssl_verify_upstream_trusted_ca=runtime_options["ssl_verify_upstream_trusted_ca"],
+            map_local=runtime_options["map_local"],
+            scripts=runtime_options["scripts"],
             mode=mode,
             confdir=config_dir or os.path.join(os.path.expanduser("~"), ".mitmproxy"),
-            # 过滤规则中的域名同步到 ignore_hosts：这些主机完全不参与 TLS 解密与抓包，
-            # 既避免图片等无关流量拖慢代理，也省去客户端校验证书的麻烦。
-            ignore_hosts=self._resolve_ignore_hosts(config),
         )
 
         startup_mode = self._normalize_startup_mode(config.startup_mode)
@@ -537,7 +644,10 @@ class HelperRuntime:
             flow_dispatcher=self._dispatch_flow,
             breakpoint_manager=self._breakpoint_manager,
         )
-        master.addons.add(mock_handle)
+        # WebSocket 帧级监控 + 直通可见性 TCP 监控：旁路记录不影响转发，共用投递链路
+        ws_monitor = WebsocketMonitor(flow_dispatcher=self._dispatch_flow)
+        tcp_monitor = TcpMonitor(flow_dispatcher=self._dispatch_flow)
+        master.addons.add(mock_handle, ws_monitor, tcp_monitor)
         self._mock_handle = mock_handle
         return master
 

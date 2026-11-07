@@ -630,3 +630,7 @@ pre.detail-body.body-nowrap {
 }
 /* 搜索行内的换行开关：小号不占宽 */
 .body-search-row .body-wrap-toggle { flex: none; font-size: 12px; }
+
+/* mitmproxy 设置弹窗「处理链路与优先级」表：覆盖 kv-table 首列定宽，整体紧凑可读 */
+.chain-table td:first-child { width: 42px; }
+.chain-table th, .chain-table td { font-size: 12px; padding: 4px 8px; text-align: left; vertical-align: top; }

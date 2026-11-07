@@ -25,6 +25,7 @@ from __future__ import annotations
 import ctypes
 import concurrent.futures
 import json
+import os
 import sys
 import threading
 from typing import Any
@@ -581,6 +582,10 @@ def _get_runtime() -> _OverlayRuntime | None:
     """
     global _runtime
     if not sys.platform.startswith("win"):
+        return None
+    # 浏览器回退模式（ui_web/fallback）：无 pywebview 主循环在跑，覆盖层窗口
+    # 无法渲染，按"能力缺失"降级（与原 Qt 版缺能力的 None 降级口径一致）
+    if os.environ.get("QTRCLIENT_RENDER_MODE") == "browser":
         return None
     with _runtime_lock:
         if _runtime is None:

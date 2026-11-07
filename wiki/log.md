@@ -8,6 +8,106 @@ updated: 2026-11-02
 
 # 操作日志
 
+## [2026-11-07] FIX | client_new 脚本管理编辑器增强：选择文件修复 + 新建模板落盘 + 内容编辑
+
+- 用户反馈三个问题：①「选择文件」无响应——过滤器串 `"Python 脚本 (*.py)|*.py"` 第二段缺括号，`_parse_file_types` 按 | 拆分后 pywebview 校验抛错（本地 Mock 编辑器注释里踩过的同款坑），改为单段；②新增脚本要能选已有/新建；③新增脚本需落盘、已有脚本支持再编辑。
+- 实现：①编辑器新增「从已登记脚本选择」下拉（复制路径与备注，引用同一文件）；②「新建脚本」= choose_dir 选目录 + 文件名 → 后端 `mitm.save_script_file`（UTF-8、.py 后缀校验、新建拒绝覆盖已存在文件）写入内置模板（SCRIPT_TEMPLATE：慢请求日志+条件加头示例）后回填路径；③「编辑内容」= `mitm.read_script_file` 读取回填 textarea + 「保存内容」写回（overwrite=true），保存后 ScriptLoader 自动重载。
+- 验证：node --check + esbuild 双门槛通过；read/save_script_file 为薄 IO 封装（MitmApi 构造依赖运行环境，未加单测），交互链路待实机验证。
+- 遗留：choose_file 取消时 pywebview 返回空元组 → ok:false，编辑器内已静默处理（窗口不可用时会 toast 提示）。
+
+## [2026-11-07] FEATURE | client_new 自定义脚本列表管理 + 直通连接可见性（tcp_hosts）
+
+- 背景：①盘点确认 script_path 是死配置（声明/重启表/UI 齐全但 helper 零消费）；②用户要求直通连接"记录到列表"——ignore_hosts 机制上无流量对象不可行，评估后采用 tcp_hosts（同走 TCPLayer，ignore=True 不建 flow 纯 SendData；tcp 路径每块构造 TCPMessage+flow.messages.append+hook 派发，测试平台吞吐下开销无感，真正风险是 messages 无限累积→沿用 ws 监控的上限清理模式）。
+- 实现：①ScriptEntryModel（id/path/remark/enabled）列表 + helper scripts 选项（仅启用条目、空路径跳过）经 _runtime_options_updates 热加载/卸载（ScriptLoader 默认集内），UI 按本地 Mock 弹窗模式做列表管理（路径+选择文件/备注/启停，工作副本统一提交）；移除 script_path 字段与重启敏感登记；②passthrough_tcp_visible 开关：开启时 _runtime_options_updates 把直通正则从 ignore_hosts 切到 tcp_hosts（互斥，避免同一连接双重处理，_build_master 同口径修正），新增 TcpMonitor addon（tcp_start 建 TCP 占位行：method=TCP/host/端口，tcp_message 累加字节+上限 500 清理，tcp_end 收尾；过滤 host 规则命中不记录；可见性关闭时空转）；FlowItem 加 is_tcp，UI「TCP」芯片。
+- 语义边界（文档已写明）：TCP 占位行仅连接级信息（域名/端口/透传字节数），数据仍密文——不解密不可 Mock 不变；tcp_start 占位行不受 Mock 开关/包含排除控制（内核层），受流量过滤 host 规则约束。
+- 验证：新增 test_scripts_and_tcp_monitor.py 9 用例（scripts 启停过滤/空路径跳过/tcp 可见性互斥切换/占位行/字节累计+上限清理/关闭空转/过滤 host 跳过）；esbuild 门槛通过；全量 323 过 / 12 失败为合并前基线。
+- 文档：用户说明基础配置表"自定义脚本"行重写 + 直通节补可见性开关说明；更新记录 2026-11-07-mitm-scripts-list-tcp-visibility.md（history.md 已加条目）。
+- 遗留：脚本错误经 mitmproxy ScriptLoader 隔离（日志可见），UI 暂无脚本级错误状态展示——需要时再加。
+
+## [2026-11-07] FEATURE | client_new 过滤流量记录开关 + 设置分组顺序修正
+
+- 用户两点反馈：①"allow 优先于直通"应把白名单配置放前面；②直通/白名单/流量过滤增加"是否记录到列表"开关。
+- 实现：①设置弹窗分组顺序按 TLS 层判定顺序调整为「拦截白名单 → 直通域名」，链路表行 0 合并表述；②新增 flow_filter_record（默认关）：mock_handle 的 request/response 钩子按开关分流——关=完全静音（旧行为），开=过滤命中流量仍建 FlowItem（item.flow_filtered 标记 + 「滤」徽标）并更新响应展示，但断点/延迟/Mock 全部跳过（filtered 检查前置于各环节）。FlowItem 新增 flow_filtered 字段随 asdict 透传。
+- 能力边界（写进提示与文档）：直通/白名单外连接在 TLS 握手前被内核直通，无流量对象（addon 无事件），"记录"与"不解密"机制互斥、无法开关改变——若需"看到直通连接存在"，可评估 tcp_hosts 方案（TLS 透传但产生 TCP 流量对象），单独立项。
+- 验证：新增 test_flow_filter_record.py 4 用例（静音/记录+响应更新/跳过断点与 Mock/未命中不受影响，tflow + RuntimeConfig 注入）；esbuild 语法门槛通过；全量 314 过 / 12 失败为合并前基线。
+- 文档：用户说明过滤节补记录开关行与直通/白名单"不产生流量记录"边界说明、链路总览 ② 更新；更新记录 2026-11-07-mitm-filter-record-switch.md（history.md 已加条目）。
+
+## [2026-11-07] FIX | client_new mitm.js 语法错误导致前端启动失败与"WebView2 缺失"误报
+
+- 现象（用户实锤）：仓库 `python main.py` 启动后弹"WebView2 缺失"提示， morning 前一直正常；agent 日志显示真实根因是 `Uncaught SyntaxError: missing ) after argument list @ mitm.js:1621`，随后 boot_watchdog 8 秒看门狗把"模块加载失败"误判为"疑似 IE 内核降级"——render_env 日志明确 WebView2 156 / edgechromium 正常，提示为**误报**。
+- 根因：直通白名单功能（9289eb47）的设置弹窗提示文案里，`可实现"白名单内再排除"` 用了 ASCII 双引号嵌在 JS 双引号字符串内，字符串被截断。上午正常是因为该提交在上午运行之后才落库。
+- 验证盲区复盘（重要教训）：`node --check`（Script/CommonJS 模式，V8 12.4）对坏文件**假阴性通过**，而浏览器按 **ES Module** 加载（WebView2 156 / esbuild 同口径）精确报 1621:320 `Expected ")"`——两种解析模式/版本对这行的判定存在分歧。**JS 语法校验门槛从 node --check 升级为 esbuild**（web/node_modules/.bin/esbuild --minify，与浏览器同为严格 Module 口径）；单行抽取法（sed -n Np → node --check）可作为快速定位手段。
+- 修复：内层引号改为全角「白名单内再排除」；esbuild + node 双解析器验证通过；确认为唯一语法错误（esbuild 全文件无第二处）。
+- 误报链改进备忘：boot_watchdog 的降级猜测文案可考虑在 js_error 为 SyntaxError 时不注入"WebView2 缺失"话术（本次未改，避免扩大改动面）。
+
+## [2026-11-07] FEATURE | client_new mitmproxy 拦截白名单 / 上游客户端证书 / 上游校验 CA / 本地目录映射
+
+- 背景：mitmproxy 自带能力盘点第二批四项，均为选项级接入（addon/消费方在默认集），无需自研。
+- 源码核实：①allow_hosts 与 ignore_hosts 同在 next_layer 判定，**allow 优先**（不在白名单直接 ignore，再查 ignore_hosts）——可组合"白名单内再排除"；②client_certs 在 tlsconfig 每次上游握手读取（单文件或 `<SNI>.pem` 目录匹配），可热更新；③ssl_verify_upstream_trusted_ca 与 ssl_insecure 互斥语义（insecure=true 时 verify 关闭）；④map_local 在 request 钩子短路（flow.response 直接构造，不上游），目录映射按正则捕获后缀→本地文件（index.html 回退/URL 解码/safe_join 防穿越），Content-Type 走 mimetypes，配置时 strict resolve 校验路径存在。
+- 实现：配置 intercept_allow_enabled/intercept_allow_domains（复用 build_ignore_hosts 转换器）、client_certs_path、upstream_verify_ca_path（空→None，Optional[str] 关闭语义）、map_local_rules（_parse_modify_rules 同款按行解析）；抽取 `_runtime_options_updates` 统一十项运行时选项口径（_build_master 传入与 _apply_runtime_options 热更新共用），避免两端口径漂移。
+- UI：直通域名组后新增「拦截白名单（TLS 层）」分组（主开关联动清单显隐）；基础配置 ssl_insecure 后加「上游客户端证书」「上游校验 CA」两行；Mock 链路组本地规则后加「本地目录映射」文本域（tip 明确：内核层先于本组其他环节、不受 Mock 开关与包含/排除控制、固定 200 与本地 Mock 的差异）；链路表行 0 改为"直通/白名单"合并表述、插入映射环节（0~8 重排）。
+- spec 格式坑补充：map_local 与 modify 同为"首字符即分隔符"——单文件映射示例 `/URL正则|D:\x` 会被 Windows 路径中的 / 截断，统一建议 `|` 分隔符（`|URL正则|本地文件`），单测以 parse_map_local_spec 锁定。
+- 文档：用户说明新增「拦截白名单」「本地目录映射」两节 + 基础配置表两行 + 链路总览更新为 ①~⑮（白名单并入①、映射⑥）、更新记录 2026-11-07-mitm-allow-clientcerts-maplocal.md（history.md 已加条目）。
+- 验证：新增 test_runtime_options.py 9 用例（选项集默认值/allow 转换复用/None 归一化/映射解析/map_local spec 三态契约）；全量 310 过 / 12 失败为合并前基线；node --check 通过。
+- 遗留：录制回放三件套单独立项；白名单与直通组合行为（allow 内再 ignore）建议实际验证一轮。
+
+## [2026-11-07] FEATURE | client_new mitmproxy 请求净化 / 规则化改写 / 断点过滤表达式
+
+- 背景：mitmproxy 自带能力盘点后选定三项增量接入（均为选项级，addon 已在 DumpMaster 默认插件集，无需自研）：anticache/anticomp（请求净化）、modify_headers/modify_body（规则化改写）、flowfilter（断点表达式）。录制回放（save+replay）工作量最大，按规划单独立项。
+- 源码核实：①modify_headers 在 requestheaders/responseheaders 钩子执行（modifybody 在 request/response）——默认插件先于自研 addon 触发，故改写先于断点/Mock/记录，断点编辑与 mock 探测负载看到的是改写后内容；②**spec 格式关键坑：分隔符=规则第一个字符**（utils/spec.py `sep, rem = option[0], option[1:]`），`~u /api|X-Debug|1` 这类"直觉写法"会因首字符 ~ 成分隔符而解析失败——正确写法 `/头部名/值` 或 `|过滤表达式|头部名|值`（表达式含 / 时换分隔符），以 parse_modify_spec 单测锁定契约；③anticache/anticomp 是 request 钩子里调 flow.request.anticache()/anticomp()，选项热更新即生效。
+- 实现：配置 anticache_enabled/anticomp_enabled/modify_headers_rules/modify_body_rules（默认空/关）；helper `_parse_modify_rules`（按行、跳空行与 # 注释）+ Options 构建传入；`_apply_ignore_hosts` 升级为 `_apply_runtime_options`（统一热更新 ignore_hosts/anticache/anticomp/modify_headers/modify_body），非法规则触发 OptionsError 经 error 消息上报不中断代理。
+- 断点表达式：`~` 开头的行走 mitmproxy flowfilter.parse（模块级编译缓存 + 64 条上限，跨请求复用），与旧关键字子串口径按行混用向后兼容；解析失败/匹配异常按不命中处理（与本地 Mock 正则容错同口径）。
+- UI：设置弹窗新增「请求净化」「规则化改写」两组（含作用/边界说明：净化只影响请求头语义不影响转发、改写先于断点与 Mock、流式流量体改写不生效、非法正则报错提示）；链路优先级表插入"请求净化(2)/规则化改写(3)"两行并重排编号（0~7）；工具栏断点输入框 title 补双语法说明。
+- 文档：用户说明新增「请求净化」「规则化改写」两节 + 断点规则行重写（双语法）+ 链路总览更新为 ①~⑭、更新记录 2026-11-07-mitm-sanitize-modify-breakpoint-filter.md（history.md 已加条目）。
+- 验证：新增 test_breakpoint_filter.py 10 用例（关键字兼容/表达式命中/混合行/非法表达式容错/规则解析/spec 契约锁定）；全量 303 过 / 12 失败为合并前基线；node --check 通过。
+- 遗留：录制回放三件套（save_stream_file + client_replay + server_replay）单独立项；流式透传流量体改写不生效为已知边界（文档已说明）。
+
+## [2026-11-07] MERGE | master 合入 master_params：直通域名/流量过滤分层定案
+
+- master 带入两处同域改动：①流量过滤支持按 host 匹配（utils/flow_filter.py，观察层增强，有价值，保留）；②把"形如域名的过滤规则"同步到 mitmproxy ignore_hosts（derive_ignore_hosts）——将 TLS 直通混进流量过滤配置。
+- 冲突分析（为何不按 master 口径）：①语义污染：往"过滤"填域名会静默从"解密但不记录"变成"不解密不可见"，同名字段两种行为，与链路化设计冲突；②转换精度：derive_ignore_hosts 是 re.escape 后子串 search，无域边界（a.com 误伤 b-a.com）无端口锚定；③直通域名在本分支已有独立配置（passthrough_domains）+ 域边界/端口锚定正则 + 单测锁定。
+- 合并口径：**保留 master 的 host 匹配过滤，移除其 ignore_hosts 同步**；直通域名职责收归独立配置。
+- 采纳 master 更优机制：其 _apply_ignore_hosts 用 master.options.update 热更新 ignore_hosts（next_layer 监听选项变更重编译）——数据源从过滤规则换成直通域名清单，**直通从重启敏感改为热生效**（mitm_api RESTART_SENSITIVE_FIELDS 移除 passthrough 两项）。
+- 自动合并踩坑：merge 把两套来源叠进同一 Options 调用产生重复 ignore_hosts kwarg（Python 语法错误级），且热更新链路仍指向过滤规则——逐一手工修正；requestheaders 过滤调用点补 host 参数（否则 host 规则在 headers 阶段漏判）。
+- mitm.js 冲突：保留 master 的标签块编辑器（include/exclude/filter 三处 tagEditor）+ 自动滚动开关 + 本地文件 Mock 路径标签编辑，叠加本分支链路化布局（首屏优先级表/组名作用层/直通域名组）；flowFilterEditor 占位语"域名会完全绕过代理"改为"按 host 匹配，连接仍解密"。
+- 测试：test_flow_filter.py 移除 derive_ignore_hosts 用例（死代码清理，职责移交注释说明）；全量 293 过 / 12 失败均为合并前基线（p0_async_facade / p0_resolve_settings_threaded / ticket_ai_result_retry）；node --check 通过。
+- 文档：mitm-proxy.md 过滤路径字段补 host 匹配口径与"过滤=不想看/直通=解不了"区分、直通改热生效、补 master 缺失的自动滚动/证书三来源说明。
+
+## [2026-11-06] FEATURE | client_new mitmproxy 直通域名（TLS 层 ignore_hosts）与设置链路化改版
+
+- 背景：证书固定（pinning）/mTLS/自带证书库应用经 MITM 代理必然握手失败（密码学上无法解密）；业界标准解法按域名直通——代理不解密不缓冲，TCP 原样转发让真实客户端与服务端直接握手。mitmproxy 原生支持 ignore_hosts，客户端此前未暴露。用户同时要求设置交互能快速看清各配置的作用域/优先级/条件。
+- 源码核实（mitmproxy 12.2.3 addons/next_layer.py）：ignore_hosts 候选串固定为 host:port（服务器 IP、Host 头、SNI），re.search + IGNORECASE 匹配；决策在 TLS 握手前，唯一依据是域名（SNI）或 IP，按数据类型判断原理上不可能（内容是密文）。因此用户输入 example.com 必须转 (^|\.)example\.com(?::\d+)?$：(^|\.) 保证域边界且天然含子域，端口锚定兼容候选串后缀——否则永远匹配不到。
+- 实现：配置 passthrough_enabled/passthrough_domains（默认关）；纯函数模块 passthrough_domains.py（normalize_domain_token 剥通配/前导点/协议头/路径/端口；build_ignore_hosts 转正则、* 段通配转 [^.]*、去重保序）；helper _build_master 传入 Options(ignore_hosts=...)；登记 mitm_api RESTART_SENSITIVE_FIELDS（保存后自动重启）。
+- 设置弹窗链路化改版：首屏「处理链路与优先级」表（0~5 环节/作用层/配置位置/命中后效果，先命中先生效）；分组按链路顺序重排并标注作用层——基础配置→直通域名（TLS 层）→流量过滤（观察层）→Mock 链路（包含/排除/本地规则统一归组，从"过滤与拦截"迁入）→流式透传（Body 层）→WebSocket 监控→延迟设置。
+- 决策：域名自动含全部子域、*.a.com 与裸域等价（简单可预测）；重启敏感而非热更（与 port 同套生效语义，避免两套机制）；直通流量不显示（无解密内容，"占位行"列为可选二期）；数据类型判断不支持（TLS 层无内容，属流式透传职责）。
+- 文档：wiki/features/mitm-passthrough-domains.md、用户说明 mitm-proxy.md 新增「直通域名」专节 + 链路总览加入 TLS 层环节 + FAQ 更新、更新记录 updates/2026-11-06-mitm-passthrough-domains.md（history.md 已加条目）。
+- 验证：新增 test_passthrough_domains.py 8 用例全过（含按 mitmproxy 匹配语义的 re.search 验证）；相关回归 67/67；mitm.js node --check 通过；helper master 装配 ignore_hosts 断言冒烟通过。
+- 遗留：直通连接的"占位显示"（挂连接层钩子，让用户在列表看到"已直通"记录）未做，需要时按二期启动。
+
+## [2026-11-06] FEATURE | client_new mitmproxy 流式透传 / WebSocket 监控 / 内存治理
+
+- 背景：mitmproxy 链路能力边界分析确认三类问题——大文件上传/下载整包缓冲（mitmproxy 默认收完 body 才触发钩子，本地 Mock 也整读内存，GB 级文件打爆代理）；WebSocket 帧级流量静默透传（MockHandle 未挂 ws 钩子，UI 不可见且 flow.websocket.messages 无限累积）；`_live_flows` 只增不清（所有流量含完整原始 Body 常驻 helper 内存直到代理重启，P0）。
+- 源码核实（mitmproxy 12.2.3）：`Message.stream` 必须在 requestheaders/responseheaders 钩子设置（http.py 注释明示，request/response 里设置已晚）；两个 headers 钩子均在 stream 判定之前触发（proxy/layers/http/__init__.py），决策前移可行；ws 帧转发在 websocket 层完成，messages 列表仅 hook 顺序保真与 UI 历史，清理不影响连接。
+- 流式透传：决策纯函数独立模块 stream_passthrough.py（阈值/类型子串匹配/方向），MockHandle 编排接入 requestheaders/responseheaders；硬排除断点命中、远程 mock 链路活跃（探测需整包 JSON）、本地规则命中、mock_applied——mock/断点与透传天然互斥；请求侧加"body 已流式则跳过远程探测"防御守卫（配置热变更极端时序）。配置 stream_passthrough 四项（总开关默认关/体积阈值 1MB/文件类类型默认开含 multipart/方向分别开关），均热生效不进 RESTART_SENSITIVE_FIELDS；命中流量标 request_streamed/response_streamed（「流式」徽标，Body 不可见，响应大小按 Content-Length 头展示）。
+- WebSocket 监控：独立 addon websocket_monitor.py 与 MockHandle 同挂 master；复用同一 flow 的 ui_item 打 is_websocket（ws 升级请求本身是 HTTP 请求，避免列表重复行），计数/字节/预览（最近 30 条、单帧 500 字符、二进制占位），message_limit（默认 500）超限清 messages 最早记录；过滤命中/关闭/旧配置全空操作。
+- 大 Body 截断 + 按需完整：BODY_DISPLAY_LIMIT=100_000 字符截断 FlowItem 展示文本，request/response_body_truncated 标记；「查看完整」复用 decode_flow_body（helper 内存原始字节按需重解码）并扩展 auto/空编码（自动推断链）；放大/复制请求响应 cURL/断点编辑全走按需链路，断点编辑对截断 Body 后台回填、加载完成前禁止放行（防截断文本覆盖原值）。
+- LRU 治理：_live_flows 改 OrderedDict + threading.Lock（钩子在 helper 事件循环线程、decode_flow_body 由 stdin 线程调用的跨线程访问），双约束淘汰 200 条 / 256MB（按请求+响应 raw_content 估算），注册/响应到达/访问三时机重估淘汰。
+- 决策：本地文件 Mock 的大文件流式（内嵌文件服务方案）按用户决定搁置——mitmproxy 流式数据源只能是上游连接，本地 mock 无上游；截断不丢查看能力（全文按需取回，仅 LRU 淘汰/代理停止后不可取）。
+- 文档：wiki/features/mitm-stream-passthrough-ws-monitor.md、用户说明 client/mitm-proxy.md 三节+FAQ、更新记录 updates/2026-11-06-mitm-stream-ws-memory.md（history.md 已加条目）。
+- 验证：新增 3 个测试文件 27 用例全过；存量 local_mock/body_encoding 回归全过（59/59）；全量套件 12 个失败经 git stash 对照确认为基线既有（p0_async_facade/ticket_ai 域）；mitm.js node --check 通过；ruff 与基线一致（新文件仅剩与既有风格一致的 datetime.now 无 tz）。
+- 遗留：大文件本地 Mock 流式（内嵌文件服务）暂不做；QUIC/HTTP3 绕过代理问题不在本次范围（阻断 UDP 443 才能保证流量进 TCP 代理）。
+
+## [2026-11-06] FEATURE | client_new 浏览器回退模式（缺 WebView2 不再白屏，零新增依赖）
+
+- 背景：pywebview 迁移后真实遇到不带 WebView2 Runtime 的机器（LTSC/精简系统），此前只能弹窗提示下载或白屏，用户质疑迁移价值；要求实现回退且硬性约束零新增依赖。
+- 方案：启动决策链 WebView2 可用→pywebview 正常路径（不变）；缺失→浏览器回退——本机有 Edge 则 `msedge --app=<本地地址>` 开独立应用窗口（Edge 是 Win10/11 系统组件，覆盖面远大于 WebView2 Runtime），无 Edge 用系统默认浏览器。复用"pywebview 模式前端本就走内置 HTTP 服务"的事实：自建标准库 http.server 服务（`ui_web/fallback/server.py`）托管静态资源 + POST /bridge 反射分发 Bridge（白名单 + 异常转 ok:false）+ GET /bridge/events SSE 推事件；前端垫片（`fallback/shim.py`）构造同构 window.pywebview.api（方法转 fetch、EventSource 转 __qtrDispatch），core.js 与页面模块零改动；event_bus 新增 bind_fallback(sink)，无窗口时 push 走 SSE（ui_dialog/ui_toast 弹窗桥自动兼容）。
+- 生命周期：Edge/Chrome 启动器进程会移交后秒退（proc.wait() 失效，实测 rc=0 但进程树存活）——改用 SSE 连接数监视：页面全部断开超 10s 宽限期即退出（刷新重连不误退）；SSE 写线程每秒 MSG_PEEK 探测对端关闭实现"关窗即感知"。
+- 踩坑：①同一 ThreadingHTTPServer 跑两个 serve_forever 循环，shutdown() 只能停先退出的那个，另一个永久 select 已关 socket（WinError 10038）——循环只在 start() 线程跑一份，serve_forever() 包装改等停止事件；②客户端关连接后服务端写未必立刻失败——MSG_PEEK 主动探测。
+- 降级项（均有既有约定）：choose_file/choose_dir 返回"窗口不可用"；desktop_overlay 经 QTRCLIENT_RENDER_MODE=browser 置 None；quit_app 无窗口走退出钩子（前端 about.js 退出后补 window.close()）；删除被取代的 confirm_continue_without_webview2。
+- 文档：更新记录 `2026-11-06-client-new-browser-fallback.md`（history.md 已加条目）、用户说明 pywebview-ui.md 新增「浏览器回退模式」专节与 FAQ。
+- 验证：新增 tests/test_fallback_server.py 19 用例全过（白名单拦截内部方法/垫片唯一注入且先于业务脚本/目录穿越 403/SSE 与 event_bus 联动/生命周期触发与不触发/Edge 探测）；全量测试仅 3 个基线既有失败文件（git stash 对照确认无关）；真实冒烟：强制走回退分支，Edge --app 窗口拉起、页面完整渲染、get_bootstrap/状态栏轮询经 HTTP 桥全 200、SSE 连接、HTTP quit_app→清理→run_app 返回 0 无线程异常；ruff 与基线一致。
+- 遗留：默认浏览器模式下用户始终不打开页面则进程驻留（日志已提示手动访问）；个别 Edge 版本策略可能拦截 window.close()，由 SSE 生命周期监视宽限期兜底退出；打包 spec 无需改动（新模块经 import 自动收集）。
+
 ## [2026-11-02] FIX | 工单评论编辑器 IME 组合期退格重复输入与 @人回车选中失效双修复
 
 - 现象（用户实锤）：① 中文拼音组合期（候选词未确认）按退格想删拼音，反而把前面的拼音重复打进输入框；② @圈人弹层只能鼠标点选，上下键能移动高亮但回车从不选中。

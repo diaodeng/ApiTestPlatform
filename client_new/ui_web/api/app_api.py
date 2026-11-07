@@ -17,10 +17,13 @@ class AppApi:
     对应原主窗口头部区域与插件管理对话框的后端逻辑。
     """
 
-    def __init__(self, dialog_service: WebDialogService, window_holder):
+    def __init__(self, dialog_service: WebDialogService, window_holder, exit_hook=None):
         self._dialog_service = dialog_service
         # window_holder 为可调用对象，返回当前 pywebview 窗口（用于文件对话框）
         self._window_holder = window_holder
+        # 退出钩子：浏览器回退模式下无窗口可销毁，quit_app 经此退出应用
+        # （如关闭回退 HTTP 服务并结束进程），pywebview 模式保持 None
+        self._exit_hook = exit_hook
         self._installing_plugins: set[str] = set()
         self._lock = threading.Lock()
 
@@ -308,4 +311,7 @@ class AppApi:
                 window.destroy()
             except Exception as e:
                 logger.warning(f"关闭窗口失败: {e}")
+        elif self._exit_hook is not None:
+            # 回退模式：延迟触发退出钩子，先让本次 HTTP 响应返回前端再退出
+            threading.Timer(0.3, self._exit_hook).start()
         return {"ok": True}

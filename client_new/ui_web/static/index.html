@@ -44,6 +44,28 @@
       window.addEventListener("unhandledrejection", function (e) {
         reportError("js_rejection", e.reason && e.reason.message ? e.reason.message : String(e.reason), "", 0);
       });
+
+      // 启动看门狗（ES5，保证 IE 内核降级场景也能执行）：模块脚本 app.js 装配
+      // 完成后会置 window.__QTR_BOOTED = true；超时未置位说明模块没有执行——
+      // 典型原因是缺 WebView2 Runtime 导致 pywebview 降级 IE 内核（不支持 ES
+      // module），此时注入一条可见提示，避免用户面对整页空白不知所措。
+      window.__QTR_BOOTED = false;
+      setTimeout(function () {
+        if (window.__QTR_BOOTED) return;
+        var tip = document.createElement("div");
+        tip.style.cssText = "position:fixed;left:0;top:0;right:0;z-index:99999;" +
+          "padding:16px 24px;background:#fff7ed;color:#9a3412;border-bottom:2px solid #ea580c;" +
+          "font:14px/1.6 'Microsoft YaHei',sans-serif;";
+        tip.innerHTML =
+          "页面未能启动。最常见原因：本机缺少 <b>Microsoft Edge WebView2 运行时</b>，" +
+          "渲染引擎降级为 IE 内核，无法执行现代页面脚本。<br>" +
+          "请下载安装 WebView2 Runtime（独立安装器，无需安装 Edge 浏览器）后重启本程序：<br>" +
+          '<a href="https://developer.microsoft.com/microsoft-edge/webview2/" style="color:#9a3412">' +
+          "https://developer.microsoft.com/microsoft-edge/webview2/</a>" +
+          "（详细日志见程序目录 logs/ 下当天日志文件）";
+        document.body.insertBefore(tip, document.body.firstChild);
+        reportError("boot_watchdog", "前端模块 8 秒内未完成启动，已注入 WebView2 缺失提示（疑似 IE 内核降级）", "", 0);
+      }, 8000);
     })();
   </script>
 </head>

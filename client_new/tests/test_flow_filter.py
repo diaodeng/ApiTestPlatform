@@ -1,13 +1,16 @@
-"""流量过滤规则测试：规则拆分、host 判定、ignore_hosts 推导、匹配。"""
+"""流量过滤规则测试：规则拆分、host 判定、匹配。
 
-import re
+历史说明：master 曾在此将域名规则同步到 mitmproxy ignore_hosts（derive_ignore_hosts），
+合并后该职责移交给独立的直通域名配置（services/mitmproxy_service/passthrough_domains.py）——
+过滤是观察层（解密但不记录），直通是不解密直连，语义不混用。
+"""
+
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from utils.flow_filter import (
-    derive_ignore_hosts,
     is_host_rule,
     match_flow_rule,
     split_rules,
@@ -29,15 +32,6 @@ def test_is_host_rule():
     assert is_host_rule(".png") is False
     assert is_host_rule("/health") is False
     assert is_host_rule("health") is False
-
-
-def test_derive_ignore_hosts_only_host_rules():
-    patterns = derive_ignore_hosts(".png,/health,img.rtacdn-os.com,*.uat-src.rtacdn-os.com")
-    assert len(patterns) == 2
-    # 按 mitmproxy 的匹配方式（re.search 匹配 host:port）验证行为，不锁定转义细节
-    assert any(re.search(p, "img.rtacdn-os.com:443", re.I) for p in patterns)
-    assert any(re.search(p, "uat-src.rtacdn-os.com:443", re.I) for p in patterns)
-    assert not any(re.search(p, "/health:443", re.I) for p in patterns)
 
 
 def test_match_flow_rule_path_suffix():
