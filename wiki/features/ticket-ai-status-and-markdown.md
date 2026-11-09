@@ -91,6 +91,14 @@
 - 前端重建 dist；服务端重启（骨架提示词 + 卡片服务）。无库表变更、Agent 零改动、无新接口。
 - prod 模板 `ticket_analysis_append_default` 尾部"最终输出格式约束"段建议删除（页面操作即可，无部署成本）；不删则选中该模板时旧"禁 Markdown"约束会重新注入。
 
+## 追加：占位行内嵌消息流 + 追问发起人显示（2026-11-09 同日三次追加）
+
+用户反馈两点：顶部独立占位卡视觉割裂；追问消息全显示"我的追问"。
+
+- **占位行内嵌**：模板位置从记录区顶部移入 `messageItems` 渲染流末尾（`v-if="activeAiTask"` 独立 article，与普通记录同构 + `ai-record--pending` 虚线样式）；终态替换复用既有 `watch(activeAiTask)` 有值→null → `handleActiveTaskFinished` 链路，零新增判断；**停止按钮按用户要求从占位行移除**（`cancelActiveAiTask` 仍由底部主按钮承担）；占位行出现时 `nextTick + scrollIntoView`（`activeTaskRowRef`，article 原生元素直接调用）。多条活跃任务仍只显最新一条 + extraCount 附注。
+- **追问发起人**：`role==='user'` 显示 `createdByName || '追问'`。数据链路核实：接口已返回（`ticket_read_vo.py` TicketMessagePageItemModel），写入点两处均带真实登录人（`ticket_service._add_message` 走 current_user；AI 服务 3457/6461 走请求上下文），prod 实证 92 条 question 全有姓名；飞书入站写 `external_comment` 类型（不在白名单）不影响。
+- 状态机/轮询逻辑零改动。
+
 ## 追加：同步工单群勾选项（2026-11-09 同日二次追加）
 
 需求：用户在 AI分析tab 反复追问但不想频繁向工单群发消息；"发起AI分析"弹窗已有三态下拉但消息链路没透传。

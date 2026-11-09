@@ -1,5 +1,5 @@
 <script setup name="TicketDetailCollabTab">
-  import { computed, onBeforeUnmount, ref, watch } from 'vue';
+  import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
   import { getCurrentInstance } from 'vue';
   import { Loading, Operation, Setting, VideoPause } from '@element-plus/icons-vue';
   import {
@@ -246,12 +246,22 @@
   // 轮询发现活跃任务消失（被其他页面终态处理）时主动刷新一次消息流。
   // 实现方式：watch activeAiTask，从有值变为 null 且非本地取消时刷新。
   const prevActiveTaskId = ref(null);
+  // 占位行 DOM 引用：出现/更新时滚动到可见，保证用户看到"正在分析"状态
+  const activeTaskRowRef = ref(null);
   watch(activeAiTask, (task) => {
     const prevId = prevActiveTaskId.value;
     prevActiveTaskId.value = task?.taskId || null;
     // 上一轮有活跃任务、这一轮消失：说明任务到达终态（轮询刷新所致），触发完成处理
     if (prevId && !task) {
       handleActiveTaskFinished();
+      return;
+    }
+    // 新占位行出现时滚动到列表末尾，让用户看到分析进行中的状态
+    if (task && !prevId) {
+      nextTick(() => {
+        activeTaskRowRef.value?.$el?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+          ?? activeTaskRowRef.value?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      });
     }
   });
 
@@ -606,52 +616,17 @@
       </div>
 
       <el-card shadow="never" class="ai-records-card">
-        <!-- 活跃任务占位卡：有进行中的分析时置顶展示实时状态 -->
-        <div v-if="activeAiTask" class="ai-active-task" :class="`ai-active-task--${activeAiTask.status}`">
-          <div class="record-head">
-            <span class="record-author">AI分析</span>
-            <el-tag size="small" :type="resolveAiStatusMeta(activeAiTask.status).tagType" effect="light">
-              {{ resolveAiStatusMeta(activeAiTask.status).label }}
-            </el-tag>
-            <span v-if="activeAiTask.versionKey" class="record-time">{{ activeAiTask.versionKey }}</span>
-            <span class="record-time">{{ parseTime(activeAiTask.createTime) }}</span>
-            <el-icon v-if="activeAiTask.status === 'running'" class="is-loading ai-active-task-spinner">
-              <Loading />
-            </el-icon>
-            <el-button
-              v-if="!['canceled', 'failed'].includes(activeAiTask.status)"
-              link
-              type="danger"
-              size="small"
-              :loading="cancelingAiTask"
-              @click="cancelActiveAiTask"
-              v-hasPermi="['ticket:ai:analysis:cancel']"
-            >
-              停止分析
-            </el-button>
-          </div>
-          <div class="ai-active-task-desc">
-            <template v-if="activeAiTask.status === 'created'">分析任务已提交，等待执行…</template>
-            <template v-else-if="activeAiTask.status === 'running'">AI 正在分析，完成后结果将出现在下方记录中</template>
-            <template v-else-if="activeAiTask.status === 'pending_recovery'">连接中断，等待恢复…</template>
-            <template v-else-if="activeAiTask.status === 'canceled'">本次分析已停止</template>
-            <template v-else-if="activeAiTask.status === 'failed'">
-              分析失败{{ activeAiTask.errorMessage ? `：${activeAiTask.errorMessage}` : '' }}
-            </template>
-          </div>
-          <div v-if="activeAiTaskExtraCount > 0" class="ai-active-task-extra">
-            另有 {{ activeAiTaskExtraCount }} 条分析任务正在执行
-          </div>
-        </div>
+        <!-- 消息流内嵌活跃任务占位行：紧跟最新追问之后，任务终态（含失败/取消）后被真实结果消息替换 -->
         <el-empty v-if="!messageItems.length && !activeAiTask" description="暂无AI分析记录，输入追问后发送" />
-        <div v-else-if="messageItems.length" class="ai-record-list">
+        <div v-else class="ai-record-list">
           <article
             v-for="item in messageItems"
             :key="item.id"
             :class="['ai-record', item.role === 'ai' ? 'ai-record--assistant' : 'ai-record--user']"
           >
             <div class="record-head">
-              <span class="record-author">{{ item.role === 'ai' ? 'AI分析' : '我的追问' }}</span>
+              <!-- 追问显示真实发起人（后端 createdByName），AI 消息固定"AI分析" -->
+              <span class="record-author">{{ item.role === 'ai' ? 'AI分析' : (item.createdByName || '追问') }}</span>
               <el-tag v-if="item.role === 'ai'" size="small" type="success" effect="plain">
                 {{ item.typeLabel }}
               </el-tag>
@@ -669,6 +644,28 @@
             <!-- AI 结论按 Markdown 渲染；用户追问保持纯文本 -->
             <MarkdownView v-if="item.role === 'ai'" class="record-content" :content="item.content" />
             <div v-else class="record-content">{{ item.content || '-' }}</div>
+          </article>
+          <!-- 活跃任务占位行：作为最新一条 AI 消息的占位展示在流末尾，纯展示不承载停止操作 -->
+          <article v-if="activeAiTask" ref="activeTaskRowRef" class="ai-record ai-record--assistant ai-record--pending">
+            <div class="record-head">
+              <span class="record-author">AI分析</span>
+              <el-tag size="small" :type="resolveAiStatusMeta(activeAiTask.status).tagType" effect="light">
+                {{ resolveAiStatusMeta(activeAiTask.status).label }}
+              </el-tag>
+              <span v-if="activeAiTask.versionKey" class="record-time">{{ activeAiTask.versionKey }}</span>
+              <span class="record-time">{{ parseTime(activeAiTask.createTime) }}</span>
+              <el-icon v-if="activeAiTask.status === 'running'" class="is-loading ai-active-task-spinner">
+                <Loading />
+              </el-icon>
+            </div>
+            <div class="ai-active-task-desc">
+              <template v-if="activeAiTask.status === 'created'">分析任务已提交，等待执行…</template>
+              <template v-else-if="activeAiTask.status === 'running'">AI 正在分析，完成后结果将显示出来</template>
+              <template v-else-if="activeAiTask.status === 'pending_recovery'">连接中断，等待恢复…</template>
+            </div>
+            <div v-if="activeAiTaskExtraCount > 0" class="ai-active-task-extra">
+              另有 {{ activeAiTaskExtraCount }} 条分析任务正在执行
+            </div>
           </article>
         </div>
       </el-card>
@@ -911,32 +908,17 @@
     border-radius: 0 0 10px 10px;
   }
 
-  .ai-active-task {
-    max-width: 88%;
-    margin-bottom: 12px;
-    padding: 11px 13px;
+  /* 活跃任务占位行：内嵌消息流末尾，与普通 AI 记录同构，虚线边框区分"尚未落定"的占位语义 */
+  .ai-record--pending {
     border: 1px dashed #c6e2ff;
-    border-radius: 8px;
     background: #f0f7ff;
   }
 
-  .ai-active-task--running {
-    border-color: #f3d19e;
-    background: #fdf6ec;
+  .ai-record--pending.ai-record--pending {
+    max-width: 88%;
   }
 
-  .ai-active-task--pending_recovery {
-    border-color: #f3d19e;
-    background: #fdf6ec;
-  }
-
-  .ai-active-task--canceled,
-  .ai-active-task--failed {
-    border-color: #fab6b6;
-    background: #fef0f0;
-  }
-
-  .ai-active-task .record-head {
+  .ai-record--pending .record-head {
     margin-bottom: 4px;
   }
 
