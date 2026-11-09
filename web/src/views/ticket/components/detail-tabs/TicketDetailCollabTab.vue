@@ -270,6 +270,10 @@
       agentCode: '',
       aiProviderCode: '',
       aiModelName: '',
+      // 本次分析结果是否同步回帖工单群话题：默认不同步（off），勾选后本次回帖（on）。
+      // 与发起AI分析弹窗的三态下拉不同，此处只有"回帖/不回帖"两态，且默认不回帖，
+      // 便于在同一话题内反复追问时不频繁向工单群发消息。
+      syncResultToGroup: false,
     };
   }
 
@@ -467,6 +471,8 @@
       runAi: true,
       content,
       attachments,
+      // 勾选"同步工单群"=本次回帖(on)；默认不勾=本次不回帖(off)，避免反复追问时频繁向工单群发消息
+      aiResultFollowUp: messageForm.value.syncResultToGroup ? 'on' : 'off',
     }).then((response) => {
       const payload = response.data || response || {};
       const aiResult = payload.result || {};
@@ -772,6 +778,19 @@
             {{ activeAiTask && activeAiTask.status !== 'canceled' ? 'AI 正在分析中，可停止后再发起新分析' : 'Enter 换行，Ctrl/⌘ + Enter 发送并分析' }}
           </span>
           <div class="ai-composer-actions">
+            <!-- 默认不勾选：反复追问时不向工单群回帖；勾选后仅本次分析结果回帖工单群话题 -->
+            <el-tooltip
+              content="勾选后，本次分析结果会回帖到该工单在工单群的话题；默认不勾选，适合在同一话题内反复追问而不打扰群"
+              placement="top"
+            >
+              <el-checkbox
+                v-model="messageForm.syncResultToGroup"
+                :disabled="messageSubmitting"
+                class="sync-group-checkbox"
+              >
+                同步工单群
+              </el-checkbox>
+            </el-tooltip>
             <el-button link :disabled="messageSubmitting" @click="resetMessageForm">重置</el-button>
             <!-- 有活跃分析任务时主按钮切换为"停止分析"，避免同一任务重复提交 -->
             <el-button
@@ -1106,6 +1125,14 @@
     display: flex;
     align-items: center;
     gap: 4px;
+  }
+
+  .sync-group-checkbox {
+    margin-right: 10px;
+  }
+
+  .sync-group-checkbox :deep(.el-checkbox__label) {
+    font-size: 13px;
   }
 
   .ai-actions-bar {

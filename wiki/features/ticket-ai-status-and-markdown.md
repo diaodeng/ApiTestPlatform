@@ -91,6 +91,14 @@
 - 前端重建 dist；服务端重启（骨架提示词 + 卡片服务）。无库表变更、Agent 零改动、无新接口。
 - prod 模板 `ticket_analysis_append_default` 尾部"最终输出格式约束"段建议删除（页面操作即可，无部署成本）；不删则选中该模板时旧"禁 Markdown"约束会重新注入。
 
+## 追加：同步工单群勾选项（2026-11-09 同日二次追加）
+
+需求：用户在 AI分析tab 反复追问但不想频繁向工单群发消息；"发起AI分析"弹窗已有三态下拉但消息链路没透传。
+
+- **后端接线（能力本已存在，只补链路）**：`TicketMessageCreateModel` 新增 `ai_result_follow_up`（follow/on/off，默认 follow，非法值由 `TicketAiAnalysisRequestModel` 的 validator 归一）→ `ticket_service.py` `add_comment`/`add_comment_async` 两处 `ai_request` 构造透传 `aiResultFollowUp` → 既有 `aiResultFollowUpOverride` 任务快照 → `finalize_sync_after_ai(override=...)`，`off` 时明确跳过回帖（`send_ai_result_thread_reply` 既有语义）。
+- **前端**：`messageForm.syncResultToGroup` checkbox（默认 false）放按钮旁，tooltip 说明用途；提交时映射 `syncResultToGroup ? 'on' : 'off'`（方案 A：不勾=off 而非 follow，按用户"默认不发群"意图拍板）。重置表单恢复默认不勾。
+- **边界**：发起弹窗三态下拉不动；同步自动化链路快照无 override 按 follow 全局处理（`ticket_ai_analysis_service.py` 终态回帖注释明确）；`forceRefresh=True` 是消息链路既有语义，本次未动。
+
 ## 遗留与后续可选
 
 - 真机验证项：占位卡轮询/停止交互体验；2.0 卡片表格在飞书群实际渲染。

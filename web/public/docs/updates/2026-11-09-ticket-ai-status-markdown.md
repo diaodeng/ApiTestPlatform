@@ -1,5 +1,14 @@
 # 工单AI分析记录实时状态与结果Markdown渲染
 
+## 追加：同步工单群勾选项（2026-11-09 同日二次追加）
+
+「发送并分析」按钮旁新增「同步工单群」勾选（默认不勾）：
+
+- 默认不勾 → 本次追问任务快照 `aiResultFollowUpOverride=off`，分析结果只留 AI分析记录、不回帖工单群；勾选 → `on` 本次回帖。适合同一话题内反复追问不频繁打扰群。
+- 后端接线：`TicketMessageCreateModel` 新增 `ai_result_follow_up`（follow/on/off，默认 follow）→ `ticket_service.py` 同步/异步两处 `TicketAiAnalysisRequestModel` 构造透传 → 复用既有 `aiResultFollowUpOverride` 终态回帖判定链（`finalize_sync_after_ai(override=...)`，off 明确跳过回帖）。
+- 前端：`messageForm.syncResultToGroup`（默认 false，重置表单后恢复默认），提交时映射 `on/off`。
+- 边界不变：发起 AI 分析弹窗的三态下拉不动；同步自动化触发链路快照无 override，仍按全局群推送配置。
+
 ## 变更概述
 
 工单详情页「AI分析」tab 三项增强：
