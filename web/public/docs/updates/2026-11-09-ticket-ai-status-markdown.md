@@ -1,5 +1,13 @@
 # 工单AI分析记录实时状态与结果Markdown渲染
 
+## 追加：代码块配色修复（2026-11-09 同日四次追加）
+
+用户反馈 AI 结果中日志代码块淡灰不显眼（prod 工单 INC00002245653B 实证，raw_output 代码块标注 ```log）：
+
+- **根因（两个叠加）**：① `main.js` 全局引入 highlight.js monokai 主题（深色主题，`.hljs { background:#272822; color:#ddd }`），MarkdownView scoped 样式设浅色底 `pre { background:#f6f8fa }`，两者叠加后文字 `#ddd` 浅灰对浅底对比度极低；② `log` 语言不在 `highlight.js/lib/common` 语法集，`getLanguage('log')` 为 false 走 `escapeHtml` 纯文本路径，文字继承 `.hljs` 浅灰且无语法着色。
+- **修复**：MarkdownView 接管代码块配色——`pre.hljs` / `pre code.hljs` 双类 + `!important` 强制浅底 `#f6f8fa` / 深字 `#24292f`，`pre code` 与行内 `code` 同步设深字色；hljs 语法着色的 span 不受影响（识别语言如 sql/json 仍有高亮色）。
+- 纯样式改动，MarkdownView 单文件；monokai 全局主题未动（hrm 组件深色代码块场景不受影响）。
+
 ## 追加：占位行内嵌消息流 + 追问发起人显示（2026-11-09 同日三次追加）
 
 用户反馈顶部独立占位卡显示不友好、追问全部显示"我的追问"无法区分发起人：

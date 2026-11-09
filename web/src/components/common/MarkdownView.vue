@@ -123,6 +123,7 @@
     border-radius: 3px;
     font-size: 12px;
     font-family: 'JetBrains Mono', Consolas, Monaco, monospace;
+    color: #24292f;
   }
 
   .markdown-view :deep(pre) {
@@ -134,12 +135,27 @@
     display: block;
   }
 
+  /*
+   * 代码块配色由本组件完全接管：全局引入的 monokai 主题（main.js）给 .hljs
+   * 设了深色底/浅灰字（color:#ddd），与本组件浅色底叠加后文字变成看不清的淡灰。
+   * 这里用更高优先级（pre.hljs 双类 + !important）把底色和文字色强制回浅底深字，
+   * 保证日志/代码在浅色页面上高对比可读；hljs 语法着色 span 不受影响正常显示。
+   */
+  .markdown-view :deep(pre.hljs),
+  .markdown-view :deep(pre code.hljs) {
+    background: #f6f8fa !important;
+    color: #24292f !important;
+  }
+
   /* 代码块整体重置内边距，避免外层 pre 与内层 code 双重留白 */
   .markdown-view :deep(pre code) {
     display: block;
     padding: 0;
     background: transparent;
     line-height: 1.6;
+    /* 日志等未识别语言走 escapeHtml 纯文本路径，无 hljs span 包裹，
+       文字色继承自 .hljs——同样强制深色，避免淡灰不可读 */
+    color: #24292f;
   }
 
   .markdown-view :deep(blockquote) {

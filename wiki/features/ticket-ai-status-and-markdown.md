@@ -2,6 +2,7 @@
 
 > **实施状态（2026-11-09）：已实施，前端构建通过、后端相关测试通过（49+12 subtests），待提交。**
 > 2026-11-09 追加：**代码骨架提示词已直接写入** Markdown 输出格式要求（第 7 条）与 JSON 字符串编码约束（第 8 条，整合自 prod 模板 `ticket_analysis_append_default` 的"最终输出格式约束"1~10 条），原重复编号"4"顺带修正为 1~10 连续；`ticket_analysis_append_default` 不再承担格式约束职责，仅保留业务经验类内容（offlineDataPush 链路、pos.log 日志格式、内存判断阈值等），prod 中该模板与骨架冲突的"最终输出格式约束"段**建议用户删除**（骨架已全覆盖，模板再写一遍会在选中时重复注入且两处维护易漂移）。
+> 同日四次追加（代码块配色修复）：全局 monokai 主题 `.hljs` 深底浅字与 MarkdownView 浅底叠加 → 日志代码块淡灰不可读（prod INC00002245653B 实证，```log 不在 hljs common 语法集走纯文本路径继承浅灰）；修复 = MarkdownView 接管配色（`pre.hljs` 双类 + !important 浅底深字 #f6f8fa/#24292f，`pre code` 与行内 code 同步深字），monokai 全局主题未动（hrm 组件不受影响）。教训：**全局引入 hljs 主题 CSS 会渗入所有 .hljs 消费组件**，新组件用 hljs 时必须显式接管底色/字色或评估主题适配。
 
 ## 需求背景
 
