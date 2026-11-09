@@ -1,0 +1,36 @@
+# 工单AI分析记录实时状态与结果Markdown渲染
+
+## 变更概述
+
+工单详情页「AI分析」tab 三项增强：
+
+1. **AI分析记录实时状态**：存在进行中的分析任务时，记录区顶部显示状态占位卡（等待执行/执行中/恢复中），每 3 秒条件轮询，终态自动停轮询并加载结果；刷新页面/切换工单后状态依然正确（状态源自服务端 `ticket_ai_analysis_task.status`，非前端临时态）。
+2. **页内快速停止**：「发送并分析」按钮在有活跃任务时自动切换为「停止分析」（danger plain），调用既有取消接口 `POST /ticket/{ticketId}/ai-analysis/tasks/{taskId}/cancel`，取消后立即恢复可发送状态，无需进任务历史弹窗。
+3. **AI 结果 Markdown 渲染**：新增公共组件 `web/src/components/common/MarkdownView.vue`（markdown-it + hljs common 高亮 + 链接新页签 + `html:false` 防 XSS），接入四处渲染点：AI分析记录 AI 消息、任务历史弹窗"原始输出"/"分析结果"（按字段分区 + 保留"原始JSON"页签）、概览 tab 结论字段（摘要/根因/解决方案/预防/风险）。
+
+配套后端：AI 结果飞书回帖卡片从经典结构升级为 **schema 2.0**（`ticket_ai_result_reply_card_service.py`），分区正文由 `lark_md` div 改为 2.0 `markdown` 组件——经典 markdown 组件不支持表格语法，2.0 支持（项目内先例：专题统计卡片）。新增 `_sanitize_markdown` 剥除正文中一级标题（与区块标题冲突）。卡片结构变化：`elements` → `body.elements`，工单信息区从 `div.fields` 双列改为单 markdown 纵排。
+
+## 关键实现
+
+- CollabTab 状态跟踪：`activeAiTask` ref + `listTicketAiAnalysisTasks` 首页查询过滤非终态（created/running/pending_recovery）；轮询代次（`aiTaskPollGeneration`）防切工单串号；`watch(activeAiTask)` 从有值变 null 时触发 `handleActiveTaskFinished`（停轮询 + 刷消息流 + emit changed）；`onBeforeUnmount` 与 tab 切走时清理定时器。
+- 占位卡语义：`created`=等待执行（线程池排队不落库、无独立 queued 态）、`running`=执行中、`pending_recovery`=恢复中；本地取消立即置 canceled 不等轮询。
+- 按钮状态机：活跃任务（非 canceled）→ 停止分析按钮；否则发送并分析。发送成功（`aiSuccess`）后立即 `refreshActiveAiTask()` 进占位态。
+- 任务历史"分析结果"页签：`analysisResultDisplayFields` computed 按白名单键抽取字符串字段，数组字段拼 `- item` 列表后逐块 markdown 渲染。
+
+## 提示词配套（代码骨架，2026-11-09 追加已实施）
+
+- **骨架已改**：`_build_prompt`（`ticket_ai_analysis_service.py`）新增第 7 条【Markdown 输出格式】与第 8 条【JSON 字符串编码约束】（后者整合自 prod 模板 `ticket_analysis_append_default` 的"最终输出格式约束"段），原重复编号"4"修正为 1~10 连续。格式约束属系统级规则放骨架，无论追加哪些模板都必须满足。
+- **模板职责收敛**：`ticket_analysis_append_default` 不再承担格式约束，仅保留业务经验类内容；prod 该模板尾部旧"最终输出格式约束"段（含"不得输出 Markdown"）与骨架冲突，**建议在 prod 提示词模板管理中删除该段**——不删则选中该模板时旧约束重新注入，会再次压过骨架要求。该模板非自动追加（仅请求参数/偏好记忆选中），prod 最近 10 任务仅 1 次被选中。
+- prompt_text 参与请求指纹，骨架变更后新任务指纹全变，历史幂等缓存自然失效，属预期。
+
+## 部署
+
+- 前端重建 dist；服务端重启（卡片服务）。
+- 提示词两处修改生效后，新任务请求指纹变化（prompt_text 参与指纹），历史幂等缓存自然失效，属预期。
+- 无库表变更，Agent 零改动。
+
+## 验证
+
+- 后端：`test_ticket_ai_result_follow_up.py` 44 passed + 12 subtests（含新增 schema 2.0/markdown 元素/H1 剥除断言）；ruff 通过；全量回归中 `test_post_async` 6 errors 与 dispatch engine 超时在无改动基线上同样失败（dev 库不可达），与本次无关。
+- 前端：`npm run build:prod` 构建通过。
+- 待真机验证：占位卡轮询/停止交互、2.0 卡片在飞书群实际渲染效果（表格语法）。

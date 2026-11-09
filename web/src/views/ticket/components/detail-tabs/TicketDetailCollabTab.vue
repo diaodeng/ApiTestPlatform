@@ -1,14 +1,16 @@
 <script setup name="TicketDetailCollabTab">
-  import { computed, ref, watch } from 'vue';
+  import { computed, onBeforeUnmount, ref, watch } from 'vue';
   import { getCurrentInstance } from 'vue';
-  import { Operation, Setting } from '@element-plus/icons-vue';
+  import { Loading, Operation, Setting, VideoPause } from '@element-plus/icons-vue';
   import {
     addTicketMessage,
     addTicketSnapshot,
+    cancelTicketAiAnalysis,
     extractTicketKnowledge,
     getTicketMessagesPage,
     getTicketSnapshotsPage,
     getTicketSummary,
+    listTicketAiAnalysisTasks,
   } from '@/api/ticket/ticket';
   import {
     buildTicketAiPreferenceDefaults,
@@ -17,6 +19,7 @@
   import { useAiProviderModelOptions } from '../../hooks/useAiProviderModelOptions';
   import { useOptions } from '../../hooks/useOptions';
   import AgentSelect from '@/components/common/AgentSelect.vue';
+  import MarkdownView from '@/components/common/MarkdownView.vue';
 
   const props = defineProps({
     ticketId: {
@@ -102,6 +105,155 @@
         typeLabel: item.messageType || 'question',
       }))
   );
+
+  // === 活跃AI任务状态跟踪 ===
+  // AI 任务状态枚举与后端 TicketAiAnalysisStatus 对齐；终态集合用于判断轮询是否停止。
+  const AI_TERMINAL_STATUSES = ['success', 'failed', 'canceled'];
+  const AI_STATUS_META = {
+    created: { label: '等待执行', tagType: 'info' },
+    running: { label: '执行中', tagType: 'warning' },
+    pending_recovery: { label: '恢复中', tagType: 'warning' },
+    success: { label: '执行成功', tagType: 'success' },
+    failed: { label: '执行失败', tagType: 'danger' },
+    canceled: { label: '已取消', tagType: 'info' },
+  };
+  // 轮询间隔（毫秒）：仅存在活跃任务时轮询，终态即停
+  const AI_TASK_POLL_INTERVAL = 3000;
+  // 当前最新一条活跃任务（created/running/pending_recovery），无活跃任务时为 null
+  const activeAiTask = ref(null);
+  // 活跃任务同时可能有多条（线程池并发），占位卡只展开最新一条，其余折叠提示
+  const activeAiTaskExtraCount = ref(0);
+  let aiTaskPollTimer = null;
+  // 轮询代次标记：切换工单/取消后旧定时器回调直接丢弃，防止串号
+  let aiTaskPollGeneration = 0;
+  // 取消请求进行中标记
+  const cancelingAiTask = ref(false);
+
+  /**
+   * 解析任务状态的展示元信息（文案 + tag 类型）。
+   * @param {string} status 任务状态编码。
+   * @returns {{label: string, tagType: string}} 状态元信息。
+   */
+  function resolveAiStatusMeta(status) {
+    return AI_STATUS_META[status] || { label: status || '未知', tagType: 'info' };
+  }
+
+  /**
+   * 判断任务是否处于活跃（非终态）状态。
+   * @param {object} task 任务对象（驼峰字段）。
+   * @returns {boolean} 是否活跃。
+   */
+  function isActiveAiTask(task) {
+    const status = String(task?.status || '').trim();
+    return Boolean(status) && !AI_TERMINAL_STATUSES.includes(status);
+  }
+
+  /**
+   * 拉取最新任务列表并刷新活跃任务占位卡。
+   * 只取第一页第一条活跃任务展示；全部终态时清空占位卡并停轮询。
+   * @returns {Promise<void>} 加载完成 Promise。
+   */
+  function refreshActiveAiTask() {
+    if (!resolvedTicketId.value) {
+      activeAiTask.value = null;
+      activeAiTaskExtraCount.value = 0;
+      stopAiTaskPolling();
+      return Promise.resolve();
+    }
+    const generation = aiTaskPollGeneration;
+    return listTicketAiAnalysisTasks(resolvedTicketId.value, { pageNum: 1, pageSize: 20 })
+      .then((response) => {
+        // 代次不一致说明期间已切换工单，丢弃本次结果
+        if (generation !== aiTaskPollGeneration) return;
+        const rows = response?.rows || response?.data?.rows || response?.data?.items || [];
+        const activeTasks = (rows || []).filter((task) => isActiveAiTask(task));
+        activeAiTask.value = activeTasks[0] || null;
+        activeAiTaskExtraCount.value = Math.max(activeTasks.length - 1, 0);
+        if (activeAiTask.value) {
+          startAiTaskPolling();
+        } else {
+          stopAiTaskPolling();
+        }
+      })
+      .catch(() => {
+        // 查询失败不打断页面，保留上一次占位卡状态
+      });
+  }
+
+  /**
+   * 启动活跃任务轮询（已有定时器则复用）。
+   * @returns {void}
+   */
+  function startAiTaskPolling() {
+    if (aiTaskPollTimer) return;
+    aiTaskPollTimer = setInterval(() => {
+      refreshActiveAiTask();
+    }, AI_TASK_POLL_INTERVAL);
+  }
+
+  /**
+   * 停止活跃任务轮询。
+   * @returns {void}
+   */
+  function stopAiTaskPolling() {
+    if (aiTaskPollTimer) {
+      clearInterval(aiTaskPollTimer);
+      aiTaskPollTimer = null;
+    }
+  }
+
+  /**
+   * 活跃任务到达终态后的统一处理：停轮询、刷新消息流和详情，
+   * 让占位卡被真实分析记录取代。
+   * @returns {void}
+   */
+  function handleActiveTaskFinished() {
+    stopAiTaskPolling();
+    refreshDetail();
+    emit('changed');
+  }
+
+  /**
+   * 从本页快速取消当前活跃分析任务（原任务历史弹窗同款接口，协作式取消）。
+   * @returns {void}
+   */
+  function cancelActiveAiTask() {
+    const task = activeAiTask.value;
+    if (!task || cancelingAiTask.value) return;
+    proxy.$modal
+      .confirm('确认停止当前AI分析？取消后执行中的分析将停止，已消耗的 Token 会计入统计。')
+      .then(() => {
+        cancelingAiTask.value = true;
+        return cancelTicketAiAnalysis(resolvedTicketId.value, task.taskId).then(() => {
+          proxy.$modal.msgSuccess('已停止AI分析');
+          // 本地立即置为已取消展示，不等下一次轮询确认
+          activeAiTask.value = { ...task, status: 'canceled', statusDesc: '任务由用户手动取消' };
+          stopAiTaskPolling();
+          refreshDetail();
+          emit('changed');
+        });
+      })
+      .catch((error) => {
+        if (error && error !== 'cancel' && error?.message) {
+          proxy.$modal.msgError(error.message);
+        }
+      })
+      .finally(() => {
+        cancelingAiTask.value = false;
+      });
+  }
+
+  // 轮询发现活跃任务消失（被其他页面终态处理）时主动刷新一次消息流。
+  // 实现方式：watch activeAiTask，从有值变为 null 且非本地取消时刷新。
+  const prevActiveTaskId = ref(null);
+  watch(activeAiTask, (task) => {
+    const prevId = prevActiveTaskId.value;
+    prevActiveTaskId.value = task?.taskId || null;
+    // 上一轮有活跃任务、这一轮消失：说明任务到达终态（轮询刷新所致），触发完成处理
+    if (prevId && !task) {
+      handleActiveTaskFinished();
+    }
+  });
 
   /**
    * 创建协同消息默认表单。
@@ -216,6 +368,8 @@
   function refreshDetail() {
     if (hasExternalDetail.value) {
       detail.value = props.detail || {};
+      // 活跃任务状态独立于消息流，每次刷新都同步一次
+      refreshActiveAiTask();
       return Promise.all([
         getTicketMessagesPage(resolvedTicketId.value, { limit: 20 }),
         getTicketSnapshotsPage(resolvedTicketId.value, { limit: 10 }),
@@ -227,6 +381,7 @@
     }
     if (!resolvedTicketId.value) return Promise.resolve();
     loading.value = true;
+    refreshActiveAiTask();
     return getTicketSummary(resolvedTicketId.value)
       .then((response) => {
         detail.value = response.data || {};
@@ -324,6 +479,10 @@
       }
       resetMessageForm();
       refreshAfterChanged();
+      // 提交成功触发AI追问后立即同步活跃任务，占位卡与按钮马上进入"停止分析"形态
+      if (aiResult.aiSuccess) {
+        refreshActiveAiTask();
+      }
     }).finally(() => {
       messageSubmitting.value = false;
     });
@@ -394,6 +553,11 @@
   watch(
     resolvedTicketId,
     () => {
+      // 切换工单：终止旧工单的在途轮询回调，清空活跃任务占位卡
+      aiTaskPollGeneration += 1;
+      stopAiTaskPolling();
+      activeAiTask.value = null;
+      activeAiTaskExtraCount.value = 0;
       detail.value = hasExternalDetail.value ? props.detail || {} : {};
       if (props.active) {
         refreshDetail();
@@ -407,9 +571,20 @@
   watch(
     () => props.active,
     (active) => {
-      if (active) refreshDetail();
+      if (active) {
+        refreshDetail();
+      } else {
+        // 切走 tab 时停止轮询，避免后台空转；回到 tab 时 refreshDetail 会重建
+        stopAiTaskPolling();
+      }
     }
   );
+
+  // 组件卸载时清理轮询定时器
+  onBeforeUnmount(() => {
+    aiTaskPollGeneration += 1;
+    stopAiTaskPolling();
+  });
 
   loadProviderOptions();
 </script>
@@ -425,8 +600,45 @@
       </div>
 
       <el-card shadow="never" class="ai-records-card">
-        <el-empty v-if="!messageItems.length" description="暂无AI分析记录，输入追问后发送" />
-        <div v-else class="ai-record-list">
+        <!-- 活跃任务占位卡：有进行中的分析时置顶展示实时状态 -->
+        <div v-if="activeAiTask" class="ai-active-task" :class="`ai-active-task--${activeAiTask.status}`">
+          <div class="record-head">
+            <span class="record-author">AI分析</span>
+            <el-tag size="small" :type="resolveAiStatusMeta(activeAiTask.status).tagType" effect="light">
+              {{ resolveAiStatusMeta(activeAiTask.status).label }}
+            </el-tag>
+            <span v-if="activeAiTask.versionKey" class="record-time">{{ activeAiTask.versionKey }}</span>
+            <span class="record-time">{{ parseTime(activeAiTask.createTime) }}</span>
+            <el-icon v-if="activeAiTask.status === 'running'" class="is-loading ai-active-task-spinner">
+              <Loading />
+            </el-icon>
+            <el-button
+              v-if="!['canceled', 'failed'].includes(activeAiTask.status)"
+              link
+              type="danger"
+              size="small"
+              :loading="cancelingAiTask"
+              @click="cancelActiveAiTask"
+              v-hasPermi="['ticket:ai:analysis:cancel']"
+            >
+              停止分析
+            </el-button>
+          </div>
+          <div class="ai-active-task-desc">
+            <template v-if="activeAiTask.status === 'created'">分析任务已提交，等待执行…</template>
+            <template v-else-if="activeAiTask.status === 'running'">AI 正在分析，完成后结果将出现在下方记录中</template>
+            <template v-else-if="activeAiTask.status === 'pending_recovery'">连接中断，等待恢复…</template>
+            <template v-else-if="activeAiTask.status === 'canceled'">本次分析已停止</template>
+            <template v-else-if="activeAiTask.status === 'failed'">
+              分析失败{{ activeAiTask.errorMessage ? `：${activeAiTask.errorMessage}` : '' }}
+            </template>
+          </div>
+          <div v-if="activeAiTaskExtraCount > 0" class="ai-active-task-extra">
+            另有 {{ activeAiTaskExtraCount }} 条分析任务正在执行
+          </div>
+        </div>
+        <el-empty v-if="!messageItems.length && !activeAiTask" description="暂无AI分析记录，输入追问后发送" />
+        <div v-else-if="messageItems.length" class="ai-record-list">
           <article
             v-for="item in messageItems"
             :key="item.id"
@@ -448,7 +660,9 @@
                 查看详情
               </el-button>
             </div>
-            <div class="record-content">{{ item.content || '-' }}</div>
+            <!-- AI 结论按 Markdown 渲染；用户追问保持纯文本 -->
+            <MarkdownView v-if="item.role === 'ai'" class="record-content" :content="item.content" />
+            <div v-else class="record-content">{{ item.content || '-' }}</div>
           </article>
         </div>
       </el-card>
@@ -554,10 +768,25 @@
           </el-collapse-item>
         </el-collapse>
         <div class="ai-composer-footer">
-          <span class="ai-composer-tip">Enter 换行，Ctrl/⌘ + Enter 发送并分析</span>
+          <span class="ai-composer-tip">
+            {{ activeAiTask && activeAiTask.status !== 'canceled' ? 'AI 正在分析中，可停止后再发起新分析' : 'Enter 换行，Ctrl/⌘ + Enter 发送并分析' }}
+          </span>
           <div class="ai-composer-actions">
             <el-button link :disabled="messageSubmitting" @click="resetMessageForm">重置</el-button>
+            <!-- 有活跃分析任务时主按钮切换为"停止分析"，避免同一任务重复提交 -->
             <el-button
+              v-if="activeAiTask && activeAiTask.status !== 'canceled'"
+              type="danger"
+              plain
+              :icon="VideoPause"
+              :loading="cancelingAiTask"
+              @click="cancelActiveAiTask"
+              v-hasPermi="['ticket:ai:analysis:cancel']"
+            >
+              停止分析
+            </el-button>
+            <el-button
+              v-else
               type="primary"
               :icon="Promotion"
               :loading="messageSubmitting"
@@ -661,6 +890,53 @@
     border: 0;
     border-top: 1px solid #f0f2f5;
     border-radius: 0 0 10px 10px;
+  }
+
+  .ai-active-task {
+    max-width: 88%;
+    margin-bottom: 12px;
+    padding: 11px 13px;
+    border: 1px dashed #c6e2ff;
+    border-radius: 8px;
+    background: #f0f7ff;
+  }
+
+  .ai-active-task--running {
+    border-color: #f3d19e;
+    background: #fdf6ec;
+  }
+
+  .ai-active-task--pending_recovery {
+    border-color: #f3d19e;
+    background: #fdf6ec;
+  }
+
+  .ai-active-task--canceled,
+  .ai-active-task--failed {
+    border-color: #fab6b6;
+    background: #fef0f0;
+  }
+
+  .ai-active-task .record-head {
+    margin-bottom: 4px;
+  }
+
+  .ai-active-task-spinner {
+    color: #e6a23c;
+    font-size: 14px;
+  }
+
+  .ai-active-task-desc {
+    color: #606266;
+    font-size: 13px;
+    line-height: 1.5;
+    word-break: break-word;
+  }
+
+  .ai-active-task-extra {
+    margin-top: 4px;
+    color: #a8abb2;
+    font-size: 12px;
   }
 
   .ai-record-list {

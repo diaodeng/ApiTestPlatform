@@ -2,6 +2,7 @@
   import { computed, getCurrentInstance, ref, watch } from 'vue';
   import { bindTicketIssueFromSimilar, getTicketStatusSummary, getTicketSummary, generateTicketStatusSummary } from '@/api/ticket/ticket';
   import TicketSimilarPanel from '../detail-shared/TicketSimilarPanel.vue';
+  import MarkdownView from '@/components/common/MarkdownView.vue';
 
   const props = defineProps({
     ticketId: {
@@ -392,19 +393,25 @@
             {{ aiTokenSummary ? formatTokenCount(aiTokenSummary.totalTokenCount) : '-' }}
           </el-descriptions-item>
           <el-descriptions-item label="摘要" :span="3">
-            <div class="pre-wrap-text">{{ latestConclusion.summary || '-' }}</div>
+            <!-- AI 结论字段按 Markdown 渲染（快照来源为纯文本时同样兼容） -->
+            <MarkdownView v-if="latestConclusion.summary" :content="latestConclusion.summary" />
+            <div v-else class="pre-wrap-text">-</div>
           </el-descriptions-item>
           <el-descriptions-item label="根因" :span="3">
-            <div class="pre-wrap-text">{{ latestConclusion.rootCause || '-' }}</div>
+            <MarkdownView v-if="latestConclusion.rootCause" :content="latestConclusion.rootCause" />
+            <div v-else class="pre-wrap-text">-</div>
           </el-descriptions-item>
           <el-descriptions-item label="解决方案" :span="3">
-            <div class="pre-wrap-text">{{ latestConclusion.solution || '-' }}</div>
+            <MarkdownView v-if="latestConclusion.solution" :content="latestConclusion.solution" />
+            <div v-else class="pre-wrap-text">-</div>
           </el-descriptions-item>
           <el-descriptions-item label="预防建议" :span="3">
-            <div class="pre-wrap-text">{{ latestConclusion.prevention || '-' }}</div>
+            <MarkdownView v-if="latestConclusion.prevention" :content="latestConclusion.prevention" />
+            <div v-else class="pre-wrap-text">-</div>
           </el-descriptions-item>
           <el-descriptions-item label="风险说明" :span="3">
-            <div class="pre-wrap-text">{{ latestConclusion.risk || '-' }}</div>
+            <MarkdownView v-if="latestConclusion.risk" :content="latestConclusion.risk" />
+            <div v-else class="pre-wrap-text">-</div>
           </el-descriptions-item>
           <el-descriptions-item label="负责人" :span="3">{{
             latestConclusion.owner || '-'

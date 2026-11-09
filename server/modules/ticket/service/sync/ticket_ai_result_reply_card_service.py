@@ -3,6 +3,11 @@
 AI 分析结果话题回帖（aiResultFollowUp）默认从纯文本改为飞书交互卡片：
 结论、根因、修复建议等区块在卡片中独立展示，提升群内可读性。
 
+2026-11-09 升级：卡片从经典结构升级为 schema 2.0 结构，分区正文由
+lark_md 改为 2.0 markdown 组件——AI 输出提示词已要求 Markdown 格式
+（表格/列表/代码块），经典 markdown 组件不支持表格语法，2.0 markdown
+组件支持；项目内 schema 2.0 卡片已有生产先例（专题统计卡片）。
+
 边界说明：
 - 本服务只做"结果载荷 -> 卡片 JSON"的纯格式化构造，不访问数据库、不发网络请求；
 - 卡片 JSON 由调用方（ticket_sync_group_push_service）经
@@ -13,6 +18,7 @@ AI 分析结果话题回帖（aiResultFollowUp）默认从纯文本改为飞书�
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from modules.ticket.entity.do.ticket_do import Ticket
@@ -20,6 +26,10 @@ from utils.log_util import logger
 
 # 卡片单区块文本最大长度：超出截断，防止个别超长 AI 结果撑爆飞书卡片（卡片整体上限 30k 字符）
 _SECTION_MAX_CHARS = 3000
+
+# 飞书 2.0 卡片 markdown 组件支持的行内语法之外需要过滤的内容：
+# 一级标题（# ）在卡片中渲染过大且与区块标题冲突，提示词已禁止，这里兜底剥除。
+_H1_LINE_PATTERN = re.compile(r"^#\s+", flags=re.MULTILINE)
 
 
 class TicketAiResultReplyCardService:
@@ -72,11 +82,12 @@ class TicketAiResultReplyCardService:
         card_fields: list[str] | None = None,
     ) -> dict[str, Any]:
         """
-        构造 AI 分析结果回帖卡片（飞书经典 interactive 卡片结构）。
+        构造 AI 分析结果回帖卡片（飞书 schema 2.0 交互卡片结构）。
 
         成功卡片按"工单信息 / 结论 / 根因 / 修复建议"等区块展示，展示哪些区块由
         card_fields 决定（留空展示全部；配置了字段则只渲染对应区块）；
         失败卡片展示工单信息与失败原因（失败原因是失败卡片的唯一内容，始终展示）。
+        正文统一使用 2.0 markdown 组件，AI 输出的表格/列表/代码块可直接渲染。
 
         :param ticket: 工单 ORM 实体。
         :param ai_task_status: AI 任务终态状态（success/failed 等）。
@@ -103,6 +114,7 @@ class TicketAiResultReplyCardService:
             selected_fields = list(cls.CARD_FIELD_KEYS)
         show = {key: key in selected_fields for key in cls.CARD_FIELD_KEYS}
 
+        # 2.0 卡片：body.elements 容器，分区用 markdown 组件 + 分隔线
         elements: list[dict[str, Any]] = []
         if show["ticket_info"]:
             elements.append(cls._build_ticket_info_element(ticket_no=ticket_no, ticket_title=ticket_title,
@@ -160,13 +172,19 @@ class TicketAiResultReplyCardService:
 
         header_template = "red" if is_failed else "green"
         header_title = "🤖 AI 分析失败" if is_failed else "🤖 AI 分析成功"
+        # schema 2.0 卡片结构：header + body.elements；header 字段与经典结构同名兼容
         return {
-            "config": {"wide_screen_mode": True},
+            "schema": "2.0",
+            "config": {"wide_screen_mode": True, "update_multi": True},
             "header": {
-                "template": header_template,
                 "title": {"tag": "plain_text", "content": header_title},
+                "template": header_template,
             },
-            "elements": elements,
+            "body": {
+                "direction": "vertical",
+                "padding": "12px 12px 12px 12px",
+                "elements": elements,
+            },
         }
 
     @classmethod
@@ -180,51 +198,51 @@ class TicketAiResultReplyCardService:
         merchant_name: str,
     ) -> dict[str, Any]:
         """
-        构造卡片顶部工单基础信息区块（两列字段布局）。
+        构造卡片顶部工单基础信息区块。
+
+        2.0 卡片采用 column_set 两列布局承载工单号/标题/模块/商家字段。
 
         :param ticket_no: 工单号，配置了工单链接时会渲染为可点击链接。
         :param ticket_title: 工单标题。
         :param ticket_url: 工单详情链接。
         :param module_name: 模块名称。
         :param merchant_name: 商家名称。
-        :return: 飞书卡片 div 元素。
+        :return: 飞书 2.0 卡片 column_set 元素。
         """
         if ticket_url and ticket_url.startswith(("http://", "https://")):
             ticket_no_text = f"[{ticket_no}]({ticket_url})"
         else:
             ticket_no_text = ticket_no
-        fields: list[dict[str, Any]] = [
-            {
-                "is_short": True,
-                "text": {"tag": "lark_md", "content": f"**工单号**\n{ticket_no_text}"},
-            },
-            {
-                "is_short": True,
-                "text": {"tag": "lark_md", "content": f"**标题**\n{cls._truncate(ticket_title)}"},
-            },
+        info_lines = [
+            f"**工单号**：{ticket_no_text}",
+            f"**标题**：{cls._truncate(ticket_title)}",
         ]
         if module_name and module_name != "-":
-            fields.append(
-                {"is_short": True, "text": {"tag": "lark_md", "content": f"**模块**\n{module_name}"}}
-            )
+            info_lines.append(f"**模块**：{module_name}")
         if merchant_name and merchant_name != "-":
-            fields.append(
-                {"is_short": True, "text": {"tag": "lark_md", "content": f"**商家**\n{merchant_name}"}}
-            )
-        return {"tag": "div", "fields": fields}
+            info_lines.append(f"**商家**：{merchant_name}")
+        # 2.0 卡片信息区用单个 markdown 区块纵排展示，字段数量不固定无需双列布局
+        return {
+            "tag": "markdown",
+            "content": "\n".join(info_lines),
+            "text_align": "left",
+            "text_size": "normal_v2",
+        }
 
     @classmethod
     def _build_markdown_element(cls, section_title: str, content: str) -> dict[str, Any]:
         """
-        构造卡片正文 Markdown 区块元素。
+        构造卡片正文 Markdown 区块元素（2.0 markdown 组件）。
 
         :param section_title: 区块标题（含 emoji 前缀）。
-        :param content: 区块正文，超长时截断。
-        :return: 飞书卡片 div 元素。
+        :param content: 区块正文（Markdown 文本），超长时截断并剥除一级标题。
+        :return: 飞书 2.0 卡片 markdown 元素。
         """
         return {
-            "tag": "div",
-            "text": {"tag": "lark_md", "content": f"**{section_title}**\n{cls._truncate(content)}"},
+            "tag": "markdown",
+            "content": f"**{section_title}**\n{cls._sanitize_markdown(cls._truncate(content))}",
+            "text_align": "left",
+            "text_size": "normal_v2",
         }
 
     @classmethod
@@ -233,15 +251,29 @@ class TicketAiResultReplyCardService:
         构造卡片底部备注元素（置信度等补充信息）。
 
         :param payload: AI 分析结果载荷。
-        :return: 飞书卡片 note 元素。
+        :return: 飞书 2.0 卡片 note 元素。
         """
         note_parts: list[str] = []
         confidence = payload.get("confidence")
         if confidence is not None:
             note_parts.append(f"置信度：{cls._format_confidence(confidence)}")
-        if not note_parts:
-            return {"tag": "note", "elements": [{"tag": "plain_text", "content": "由 AI 自动生成，仅供参考"}]}
+        note_parts.append("由 AI 自动生成，仅供参考")
         return {"tag": "note", "elements": [{"tag": "plain_text", "content": " · ".join(note_parts)}]}
+
+    @classmethod
+    def _sanitize_markdown(cls, text: str) -> str:
+        """
+        清洗区块正文 Markdown，剥除飞书 2.0 卡片不兼容或与区块标题冲突的语法。
+
+        处理规则：
+        - 剥除一级标题行（# ）：卡片分区已有加粗标题，正文一级标题渲染过大且冲突；
+          二级及以下标题保留。
+        - 代码块围栏（```）保留：2.0 markdown 组件支持代码块渲染。
+
+        :param text: 原始 Markdown 文本。
+        :return: 清洗后的 Markdown 文本。
+        """
+        return _H1_LINE_PATTERN.sub("", str(text or ""))
 
     @classmethod
     def _join_list_fields(cls, value: Any, *, max_items: int = 5) -> str:

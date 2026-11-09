@@ -40,6 +40,7 @@
   import { useAiProviderModelOptions } from '../hooks/useAiProviderModelOptions';
   import TicketIssueDetailDrawer from './TicketIssueDetailDrawer.vue';
   import AgentSelect from '@/components/common/AgentSelect.vue';
+  import MarkdownView from '@/components/common/MarkdownView.vue';
 
   const props = defineProps({
     open: {
@@ -356,6 +357,37 @@
     return labelMap[relationType] || relationType || '-';
   }
   const aiTaskDetailPayload = computed(() => selectedAiTask.value || {});
+  // 分析结果详情弹窗中按 markdown 渲染的结构化字段白名单（snake_case 原样展示为标题）
+  const analysisResultDisplayFields = computed(() => {
+    const result = aiTaskDetailPayload.value.analysisResult;
+    if (!result || typeof result !== 'object') return {};
+    const allowedKeys = [
+      'analysis_summary',
+      'root_cause',
+      'fix_suggestion',
+      'symptom',
+      'investigation_steps',
+      'evidence',
+      'risk_items',
+      'next_steps',
+      'prevention_actions',
+      'similar_cases',
+      'sop_suggestion',
+      'owner_suggestion',
+      'monitoring_suggestion',
+    ];
+    const fields = {};
+    for (const key of allowedKeys) {
+      const value = result[key];
+      // 数组字段拼接为 markdown 列表后渲染
+      if (Array.isArray(value) && value.length) {
+        fields[key] = value.map((item) => `- ${String(item)}`).join('\n');
+      } else if (typeof value === 'string' && value.trim()) {
+        fields[key] = value;
+      }
+    }
+    return fields;
+  });
   const aiPromptLayers = computed(() => detail.value.aiPromptLayers || {});
   const aiPromptLayerItems = computed(() => [
     { key: 'project', label: '项目默认提示词', layer: aiPromptLayers.value.project },
@@ -2084,9 +2116,23 @@
         <pre class="json-block task-detail-block">{{ aiTaskDetailPayload.promptText || '-' }}</pre>
       </el-tab-pane>
       <el-tab-pane label="原始输出">
-        <pre class="json-block task-detail-block">{{ aiTaskDetailPayload.rawOutput || '-' }}</pre>
+        <MarkdownView class="task-detail-markdown" :content="aiTaskDetailPayload.rawOutput || '-'" />
       </el-tab-pane>
       <el-tab-pane label="分析结果">
+        <!-- 结构化结果按字段名逐块 markdown 渲染，纯 JSON 视图保留在"原始JSON"页签 -->
+        <div v-if="aiTaskDetailPayload.analysisResult" class="task-detail-result">
+          <div
+            v-for="(value, key) in analysisResultDisplayFields"
+            :key="key"
+            class="task-detail-result__item"
+          >
+            <div class="task-detail-result__label">{{ key }}</div>
+            <MarkdownView :content="String(value || '')" />
+          </div>
+        </div>
+        <pre v-else class="json-block task-detail-block">-</pre>
+      </el-tab-pane>
+      <el-tab-pane label="原始JSON">
         <pre class="json-block task-detail-block">{{
           aiTaskDetailPayload.analysisResult ? formatJson(aiTaskDetailPayload.analysisResult) : '-'
         }}</pre>
@@ -2679,6 +2725,29 @@
 
   .task-detail-block {
     max-height: 46vh;
+  }
+
+  .task-detail-markdown {
+    max-height: 46vh;
+    overflow-y: auto;
+    padding: 4px 2px;
+  }
+
+  .task-detail-result {
+    max-height: 46vh;
+    overflow-y: auto;
+    padding-right: 4px;
+  }
+
+  .task-detail-result__item {
+    margin-bottom: 12px;
+  }
+
+  .task-detail-result__label {
+    margin-bottom: 4px;
+    color: #909399;
+    font-size: 12px;
+    font-weight: 600;
   }
 
   .time-range-inline {

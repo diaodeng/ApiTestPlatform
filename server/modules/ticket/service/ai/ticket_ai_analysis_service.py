@@ -2320,17 +2320,38 @@ class TicketAiAnalysisService:
 4. 如果 `sourceLogPull.agentShouldExtractWindow` 为 true，请按 `requestedBeginTime/requestedEndTime`
    在 {resolved_source_logs_path}/ 中筛选对应时间窗口；内存问题必须检索 MemoryError、OOM、
    OutOfMemory、out of memory、heap、GC overhead、内存不足等关键词。
-4. 工单不是一次性分析，请结合 messages、snapshots 和 similarTickets：
+5. 工单不是一次性分析，请结合 messages、snapshots 和 similarTickets：
    - messages 是持续追问和协同排查上下文，必须优先参考最新用户追问。
    - snapshots 是历史 ACR 版本，新的结论需要说明相对上一版的变化。
    - similarTickets 是历史相似工单，若可复用经验，请写入 similar_cases、sop_suggestion、
      owner_suggestion、monitoring_suggestion。
-5. 输出严格 JSON，不要输出多余说明文本。不要调用 shell、python 或 PowerShell
+6. 输出严格 JSON，不要输出多余说明文本。不要调用 shell、python 或 PowerShell
    去创建、写入、拼接任何结果文件；尤其不要使用 heredoc（如 `<<EOF`、`@'...'@`）
    写 JSON。直接把最终 JSON 作为最后一条回复输出，系统会自动保存结果文件。
-   注意：JSON 字符串值内部的英文双引号必须写成 \" 转义；描述中引用中文术语请使用
-   中文引号（“”），不要直接输出未转义的英文双引号，否则结果无法通过解析校验。
-6. 结果必须包含以下核心字段，输出严格按 schema 返回：
+7. 【Markdown 输出格式】root_cause、analysis_summary、fix_suggestion 以及 risk_items、
+   next_steps、evidence 的每一项都必须使用 Markdown 语法书写，最终会在网页和飞书卡片中渲染：
+   - root_cause：用二级标题（## 现象 / ## 根因）分节叙述，根因结论放在最前面。
+   - analysis_summary：先给 2~3 句话的结论段，再用有序列表展开排查过程要点。
+   - fix_suggestion：按“操作步骤”用有序列表编号，每步一句话；涉及命令或代码时用行内代码
+     `...` 或代码块包裹。
+   - 多要素对比（如不同门店/环境/版本的表现差异、参数对照）优先使用 Markdown 表格，表头一行、
+     数据行紧凑，避免在单元格内堆长文本；无对比关系时不要硬造表格。
+   - 日志摘录必须用代码块（```）包裹并标注语言（如 ```log 或 ```text），保留关键日志的完整行，
+     不要截断成省略号；代码块内的日志原文保留英文原文不作翻译。
+   - 全文禁止使用一级标题（#）和 HTML 标签；引用文件路径、函数名、配置键一律用行内代码。
+   - Markdown 的换行在 JSON 字符串中表示为 \n，表格每行末尾同样用 \n 分隔，不要输出真实换行。
+8. 【JSON 字符串编码约束】最终结果必须能够被标准 JSON parser 直接解析（json.loads 成功），
+   字符串字段特别注意：
+   1) 字符串内部出现英文双引号 " 时，必须进行 JSON 转义为 \"。
+   2) 字符串内部出现反斜杠 \ 时，必须进行 JSON 转义为 \\。
+   3) 字符串内部不得包含裸换行，换行必须编码为 \n；Markdown 表格、列表的每行同样以 \n 分隔。
+   4) 字符串内部不得包含裸制表符，制表符必须编码为 \t。
+   5) 如果需要引用 HTTP JSON 请求体、响应体、Python dict、日志内容等，必须保证这些内容作为
+      字符串值时符合 JSON 编码规则；不要输出未转义的 JSON/字典文本作为字符串内容。
+   6) 中文双引号（“”）不需要进行 JSON 转义；描述中引用中文术语请优先使用中文引号，
+      不要直接输出未转义的英文双引号，否则结果无法通过解析校验。
+   7) 所有输出结果除了原始日志以外都以简体中文输出。
+9. 结果必须包含以下核心字段，输出严格按 schema 返回：
    - ticket_id
    - project_id
    - version_key
@@ -2348,8 +2369,9 @@ class TicketAiAnalysisService:
    除上述字段和 schema 中的扩展字段外，**禁止输出任何其他字段**（如 ticket_no、
    merchant_name、version、root_cause_type 等 schema 外字段），多出的字段会导致结果校验失败。
    evidence 必须是字符串数组：每条证据是一个字符串，格式为"来源文件路径:行号: 证据内容摘要"，
+   路径部分保持纯文本便于系统解析，摘要部分可用行内代码包裹日志片段；
    禁止把证据写成 {{source, content}} 之类的 JSON 对象。
-7. 如果你能从上下文中推断协同增强信息，可在分析内容里自然体现；服务端会负责把缺省增强字段补为空值。
+10. 如果你能从上下文中推断协同增强信息，可在分析内容里自然体现；服务端会负责把缺省增强字段补为空值。
 
 工单基础信息:
 - ticket_id: {ticket.ticket_id}

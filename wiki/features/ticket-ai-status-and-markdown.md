@@ -1,0 +1,98 @@
+# 工单AI分析记录实时状态与结果Markdown渲染设计
+
+> **实施状态（2026-11-09）：已实施，前端构建通过、后端相关测试通过（49+12 subtests），待提交。**
+> 2026-11-09 追加：**代码骨架提示词已直接写入** Markdown 输出格式要求（第 7 条）与 JSON 字符串编码约束（第 8 条，整合自 prod 模板 `ticket_analysis_append_default` 的"最终输出格式约束"1~10 条），原重复编号"4"顺带修正为 1~10 连续；`ticket_analysis_append_default` 不再承担格式约束职责，仅保留业务经验类内容（offlineDataPush 链路、pos.log 日志格式、内存判断阈值等），prod 中该模板与骨架冲突的"最终输出格式约束"段**建议用户删除**（骨架已全覆盖，模板再写一遍会在选中时重复注入且两处维护易漂移）。
+
+## 需求背景
+
+用户三点诉求：
+
+1. 工单详情页「AI分析」tab 看不到进行中分析的状态，要去概览页刷新或列表页查看——希望直接显示等待执行/执行中/成功/失败，且刷新页面后状态仍正确。
+2. 发起分析后无法在页内快速停止，要去任务历史弹窗——希望按钮随状态切换（活跃时=停止分析）。
+3. AI 结果是纯文本，希望 Markdown 输出并在网页与飞书消息中正确渲染（用户拍板：**支持表格**）。
+
+## 现状结论（实施前探查）
+
+- 任务状态完整落库 `ticket_ai_analysis_task.status`（created/running/pending_recovery/success/failed/canceled），每节点即时 commit——**刷新恢复天然成立，纯前端改造即可**。
+- 取消接口已存在且按单任务设计（协作式取消 + 迟到结果防护），只藏在任务历史弹窗。
+- AI分析 tab 数据源是消息流接口（非任务接口），无状态、无轮询；发送按钮 `:loading` 只覆盖 HTTP 提交瞬间。
+- markdown-it + highlight.js 依赖已引入（hrm 组件在用），工单域未使用。
+- 飞书卡片服务 `ticket_ai_result_reply_card_service.py` 为经典 interactive 结构，`lark_md` div 分区——**经典 markdown 组件不支持表格**。
+
+## 方案与决策记录
+
+| 决策点 | 用户拍板 |
+|---|---|
+| 占位卡位置 | 记录列表**顶部** |
+| 轮询间隔 | 3 秒（仅活跃期，可接受） |
+| 表格 | **用表格** → 驱动飞书卡片升级 2.0 |
+| 概览页结论字段 | 同步换 markdown 渲染 |
+
+备选方案"taskId 挂到消息上让每条记录带终态 tag"被否：消息流与任务无可靠关联字段，需后端写入补挂，收益不成比例。占位行方案零后端改动。
+
+## 前端实现
+
+### MarkdownView 公共组件（`web/src/components/common/MarkdownView.vue`）
+
+- markdown-it（`html:false` 防 XSS / `linkify` / `breaks:true`）+ `highlight.js/lib/common` 按需高亮（hljs 失败退回转义纯文本）。
+- `link_open` 规则统一 `target=_blank rel=noopener`。
+- 纯文本旧数据基本无损渲染（`breaks:true` 保留换行语义）。
+
+### CollabTab（`TicketDetailCollabTab.vue`）状态跟踪
+
+- `activeAiTask`：调 `listTicketAiAnalysisTasks` 首页（pageSize 20）过滤非终态取第一条；并发多任务时占位卡只显最新一条，`activeAiTaskExtraCount` 提示余量。
+- 条件轮询：`startAiTaskPolling` 仅在存在活跃任务时启动（3s interval）；代次 `aiTaskPollGeneration` 在切工单/卸载时自增，旧定时器回调按代次丢弃防串号；终态/取消/切走 tab/卸载均 `stopAiTaskPolling`。
+- 终态检测：`watch(activeAiTask)` 上一轮有值→本轮 null 时 `handleActiveTaskFinished`（停轮询+refreshDetail+emit changed），真实分析消息顶替占位卡。
+- 按钮状态机：活跃任务（status≠canceled）→「停止分析」（danger plain + VideoPause 图标 + `ticket:ai:analysis:cancel` 权限）；否则「发送并分析」原行为。取消走 `cancelActiveAiTask`（confirm 弹窗文案与任务历史弹窗一致），成功后本地立即置 canceled 不等轮询。
+- 提交成功（`aiResult.aiSuccess`）后立即 `refreshActiveAiTask()`，占位态即时出现。
+- 状态元信息表 `AI_STATUS_META`（created=等待执行/running=执行中/pending_recovery=恢复中/终态文案），与列表页 `ticketProcessStatusOptions` 口径一致。
+- 语义注意：`created` 到真正 running 之间是进程内线程池排队（max_workers=2），不落库、无独立 queued 态，"等待执行"即 created。
+
+### 渲染接入点
+
+1. CollabTab AI 消息（`item.role==='ai'` 用 MarkdownView，用户追问保持纯文本）。
+2. 任务历史弹窗（`TicketDetailWithList.vue`）："原始输出"（rawOutput）直接渲染；"分析结果"按 `analysisResultDisplayFields` 白名单（13 个结构化字段）逐块渲染，数组拼 `- item` 列表；新增"原始JSON"页签保留纯 JSON 视图。
+3. 概览 tab（`TicketDetailOverviewTab.vue`）：摘要/根因/解决方案/预防建议/风险说明五个结论字段（快照来源为纯文本时同样兼容）。
+
+## 后端实现：飞书卡片升级 schema 2.0
+
+`ticket_ai_result_reply_card_service.py`：
+
+- 卡片根：`{schema:"2.0", config, header, body:{direction,padding,elements}}`（原 `elements` 顶层 → `body.elements`）。
+- 分区元素：`div + lark_md` → `markdown` 组件（`text_size: normal_v2`），**表格/列表/代码块语法可直接渲染**（2.0 markdown 组件支持；经典 lark_md 不支持表格）。
+- 工单信息区：`div.fields` 双列 → 单 markdown 纵排（字段数量不固定，双列布局无必要）。
+- 新增 `_sanitize_markdown`：剥除正文一级标题行（`^#\s+`，与区块加粗标题冲突；二级及以下保留）。代码块围栏保留。
+- note 元素结构调整：置信度缺省时也附加"由 AI 自动生成，仅供参考"兜底（合并为一条 note）。
+- 先例依据：`ticket_topic_stats_service.py` 的专题统计卡片已是 schema 2.0 + markdown + table 组件生产投递验证。
+- 发送路径零改动：`send_feishu_thread_reply` 的 interactive content 本就是序列化卡片 JSON，2.0 结构同样走该通道。
+
+### 卡片兼容性注意
+
+- 2.0 卡片要求飞书客户端版本支持；项目内专题统计卡片已生产使用，风险可控。
+- 回帖场景（im/v1/messages/{id}/reply，msg_type=interactive）传 2.0 卡 JSON 与发群场景一致。
+
+## 测试与验证
+
+- `tests/test_ticket_ai_result_follow_up.py`：适配 `_card_text`（body.elements + markdown content + note elements）、新增 `test_card_is_schema_2_0_with_markdown_elements`（schema 断言 + 表格语法保留）、`test_sanitize_removes_h1_titles`；44 passed + 12 subtests。
+- ruff 通过；`npm run build:prod` 通过。
+- 全量回归中 `test_post_async` 6 errors 与 `test_ticket_feishu_event_dispatch_engine` 1 超时失败已做**基线对照**（git stash 后同样失败，dev 库不可达所致），与本次无关。
+
+## 配套提示词（2026-11-09 追加：骨架已改入代码）
+
+1. **代码骨架已改** `_build_prompt`（`ticket_ai_analysis_service.py`）：
+   - 第 7 条【Markdown 输出格式】：root_cause 二级标题分节 / analysis_summary 结论段+有序列表 / fix_suggestion 有序步骤 / 对比用表格 / 日志代码块保留完整行且不翻译 / 禁一级标题与 HTML / JSON 内 `\n` 换行。
+   - 第 8 条【JSON 字符串编码约束】：整合自 prod 模板 `ticket_analysis_append_default` 的"最终输出格式约束"段（引号/反斜杠/裸换行/制表符转义、json.loads 可解析、中文引号豁免、除原始日志外简体中文）——格式约束属系统级规则，放骨架后无论追加哪些模板都必须满足，不会被模板内容对抗。
+   - 原编号 bug（两个"4"）顺带修正，现为 1~10 连续。
+   - ⚠️ prompt_text 参与请求指纹，骨架变更后新任务指纹全变（幂等缓存自然失效，预期行为）。
+2. **prod 模板 `sys_ai_prompt_template.ticket_analysis_append_default`**：定位收敛为"业务经验追加模板"（offlineDataPush dataType 语义、pos.log 日志格式、挂单 uuid 链路、32 位内存 1.3G 判断等）。其尾部的"最终输出格式约束"整段与骨架第 7/8 条重复且旧文本含"不得输出 Markdown"直接冲突——**建议用户在 prod 删除该段**（不删则选中该模板时旧约束重新注入，会再次压过骨架的 Markdown 要求）。模板非自动追加（`selectedPromptTemplateCodes` 仅来自请求参数/偏好记忆），prod 最近 10 任务仅 1 次选中。
+
+## 部署清单
+
+- 前端重建 dist；服务端重启（骨架提示词 + 卡片服务）。无库表变更、Agent 零改动、无新接口。
+- prod 模板 `ticket_analysis_append_default` 尾部"最终输出格式约束"段建议删除（页面操作即可，无部署成本）；不删则选中该模板时旧"禁 Markdown"约束会重新注入。
+
+## 遗留与后续可选
+
+- 真机验证项：占位卡轮询/停止交互体验；2.0 卡片表格在飞书群实际渲染。
+- 独立详情页 `TicketDetailView.vue` 概览的 `analysisSummary` 纯文本展示未接入 MarkdownView（只读页面，低优先级）。
+- 轮询为 tab 内聚实现；若未来多处需要任务状态订阅，可考虑下沉共享 composable（当前单一消费方不做）。
