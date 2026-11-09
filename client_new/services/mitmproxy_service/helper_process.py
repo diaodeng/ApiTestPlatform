@@ -6,6 +6,7 @@ import os
 import sys
 import threading
 import traceback
+import uuid
 from dataclasses import asdict
 from pathlib import Path
 
@@ -405,6 +406,70 @@ class HelperRuntime:
             return result_future.result(timeout=2.0)
         except concurrent.futures.TimeoutError:
             return False, "放行超时"
+
+    def replay_flow(self, flow_id: str) -> tuple[bool, str]:
+        """
+        重放指定流量：把 helper 内存中的原 flow 复制一份重新发送给真实服务器
+        （mitmproxy Client Replay 机制），回放流量会重新走完整钩子链
+        （净化→改写→Mock→断点→记录），列表新增一条新 id 的记录。
+
+        仅支持运行中且仍在内存（未被 LRU 淘汰）的 HTTP 流量；
+        WebSocket/TCP/流式透传流量由 ClientPlayback.check 原生拒绝。
+
+        :param flow_id: 流量id
+        :return: (是否成功, 提示信息)
+        """
+        normalized_flow_id = str(flow_id or "").strip()
+        if not normalized_flow_id:
+            return False, "flow_id 不能为空"
+
+        mock_handle = self._mock_handle
+        if mock_handle is None:
+            return False, "mitmproxy 未运行，无法重放"
+
+        # 从 LRU 注册表取原 flow（不动原对象的 LRU 顺序语义由 _touch_live_flow 维护）
+        source_flow = mock_handle._touch_live_flow(normalized_flow_id)
+        if source_flow is None:
+            return False, "流量不存在或已过期（仅运行中未被淘汰的流量支持重放）"
+
+        with self._lock:
+            loop = self._loop
+            state = self._state
+
+        if not loop or state != "running":
+            return False, "mitmproxy 未运行"
+
+        result_future: concurrent.futures.Future = concurrent.futures.Future()
+
+        def _replay():
+            try:
+                master = self._master
+                if master is None:
+                    result_future.set_result((False, "mitmproxy 未运行"))
+                    return
+                playback = master.addons.get("clientplayback")
+                if playback is None:
+                    result_future.set_result((False, "回放插件未加载"))
+                    return
+                # 复制原 flow 再置回放标记：不污染原条目（响应保留在列表里可对比）
+                replay_flow_obj = source_flow.copy()
+                replay_flow_obj.id = f"replay-{uuid.uuid4().hex}"
+                replay_flow_obj.is_replay = "request"
+                replay_flow_obj.response = None
+                replay_flow_obj.error = None
+                # start_replay 内部会再走一次 check（live/intercepted/ws 等原生校验），
+                # 不合法的流量被跳过并在 helper 日志提示
+                playback.start_replay([replay_flow_obj])
+                result_future.set_result((True, "重放请求已发送"))
+            except Exception as e:
+                logger.exception(f"重放流量失败 flow_id={normalized_flow_id}: {e}")
+                result_future.set_result((False, f"重放失败: {e}"))
+
+        loop.call_soon_threadsafe(_replay)
+        try:
+            return result_future.result(timeout=5.0)
+        except concurrent.futures.TimeoutError:
+            return False, "重放请求超时"
 
     def decode_flow_body(self, flow_id: str, stage: str, encoding: str) -> tuple[bool, str]:
         """
@@ -818,6 +883,9 @@ def main():
                         command.get("stage", ""),
                         command.get("payload") or {},
                     )
+                elif cmd == "replay_flow":
+                    # 单条重放：复制内存 flow 走 ClientPlayback 重新发送（Client Replay）
+                    ok, message = runtime.replay_flow(command.get("flow_id", ""))
                 elif cmd == "decode_flow_body":
                     # 手动重解码：前端编码选择器切换编码后，用 helper 内存中的原始字节重解码
                     ok, message = runtime.decode_flow_body(

@@ -188,6 +188,48 @@ class MitmApi:
         )
         return self._ok()
 
+    def replay_flow(self, flow_id: str) -> dict:
+        """
+        重放指定流量（Client Replay）：helper 复制内存 flow 重新发送给真实服务器。
+
+        走行协议请求-响应：发送 replay_flow 命令后在本线程等待对应 result 消息
+        （按请求序号匹配，复用 decode_flow_body 的等待机制），超时或 helper 未
+        运行直接失败，不阻塞 UI 链路。
+        :param flow_id: 流量id
+        :return: 标准结果字典（ok/message）
+        """
+        normalized_flow_id = str(flow_id or "").strip()
+        if not normalized_flow_id:
+            return self._fail("flow_id 不能为空")
+        if not self._is_helper_running() or self.helper_state not in {"starting", "running"}:
+            return self._fail("mitmproxy 未运行，无法重放")
+
+        request_seq = self._next_decode_seq()
+        done = threading.Event()
+        with self._decode_waiters_lock:
+            self._decode_waiters[request_seq] = done
+        self._decode_results[request_seq] = None
+
+        try:
+            self._send_command("replay_flow", flow_id=normalized_flow_id, request_seq=request_seq)
+            if not done.wait(timeout=8.0):
+                logger.warning(f"重放等待超时 flow_id={normalized_flow_id}")
+                return self._fail("重放请求超时")
+            result = self._decode_results.pop(request_seq, None)
+            if result is None:
+                return self._fail("重放失败：helper 未返回结果")
+            ok = bool(result.get("ok"))
+            if not ok:
+                return self._fail(str(result.get("message") or "重放失败"))
+            return self._ok(message=str(result.get("message") or "重放请求已发送"))
+        except Exception as e:
+            logger.exception(f"重放流量失败 flow_id={normalized_flow_id}: {e}")
+            return self._fail(str(e))
+        finally:
+            with self._decode_waiters_lock:
+                self._decode_waiters.pop(request_seq, None)
+            self._decode_results.pop(request_seq, None)
+
     def decode_flow_body(self, flow_id: str, stage: str, encoding: str) -> dict:
         """
         按用户指定编码重新解码指定流量的 Body（前端编码选择器切换时调用）。
@@ -760,9 +802,9 @@ class MitmApi:
             return
 
         if msg_type == "result":
-            # decode_flow_body 的请求-响应配对：唤醒对应等待线程后不走通用分支
+            # 行协议请求-响应配对（decode_flow_body/replay_flow）：唤醒对应等待线程后不走通用分支
             request_seq = message.get("request_seq")
-            if message.get("cmd") == "decode_flow_body" and request_seq is not None:
+            if message.get("cmd") in {"decode_flow_body", "replay_flow"} and request_seq is not None:
                 with self._decode_waiters_lock:
                     waiter = self._decode_waiters.get(request_seq)
                 if waiter is not None:

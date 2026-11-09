@@ -3733,3 +3733,12 @@ updated: 2026-11-02
 - 修复：`_build_master` 中 Options 构造只传核心选项；六个 addon 选项收敛为 addon_options，Master 构造完成后 `master.options.update(**addon_options)` 写入（web 分支并入既有 web_host update 调用）；热更新 `_apply_runtime_options` 语义不变。
 - 验证：真实 12.2.3 DumpMaster 全链路复演通过；mitm 四个测试文件 30 passed；全量 334 passed + 1 failed（ticket_ai_result_retry 基线同样失败，与本次无关）。
 - 教训：mitmproxy 选项分核心选项（构造期可用）与 addon 动态注册选项（Master 构造后可用）；「构建与热更新共用口径」统一时不能把 addon 选项提前到构造期。判别手法：报错选项名是否全部是某次提交新加入 Options 构造的参数且报错在 Master 构造前。
+
+## [2026-11-10] FEATURE | mitmproxy 流量重放一期（Client Replay 行内重放）
+
+- 背景：11-07 mitm 能力盘点时规划"录制回放三件套单独立项"；用户确认一期先做"列表点重放=再次运行该请求"（对齐 mitmproxy 自带 web 页面行为），二期再做文件录制回放。
+- 方案核实：ClientPlayback/ServerPlayback/Save 三个 addon 均已在 DumpMaster 默认插件集（12.2.3 实证），无需自研回放引擎；helper 内存 MockHandle._live_flows 本就持有完整 HTTPFlow（LRU 按字节/条数淘汰），一期"未淘汰即可重放"零额外存储。
+- 实现：helper `HelperRuntime.replay_flow`（flow.copy + 新 id replay-前缀 + is_replay="request" + 清 response/error 与原生 start_replay 同构 → playback.start_replay，call_soon_threadsafe 切回事件循环与 continue_flow 同模式）+ main() 分派 replay_flow 分支；mitm_api `replay_flow` 复用 decode_flow_body 的 request_seq 等待机制（result 配对分支扩为 {decode_flow_body, replay_flow}）；前端行内状态列重放按钮（canReplayFlow=非ws/非TCP/非流式才显示）+ replayFlow toast 反馈。
+- 语义要点：回放流量重新走完整钩子链（净化→改写→Mock→断点→记录），当前断点/Mock 规则对重放生效；重放产生新 id 新记录与原条目并存；带副作用请求会真实再次执行（文档已提示）。
+- 验证：新增 test_replay_flow.py 7 用例（校验分支/复制契约/插件缺失/命令接线）；node --check 通过。
+- 遗留：二期=save_stream_file 录制开关 + io.read_flows_from_paths 文件回放；三期=server_replay 整会话离线回放（与现有 Mock 重叠按需后置）。

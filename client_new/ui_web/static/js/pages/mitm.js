@@ -482,6 +482,15 @@ export function mitmPage(mount) {
               onclick: (e) => { e.stopPropagation(); passFlow({}, f); },
             })
           : (f.breakpoint_matched ? el("span", { class: "chip ok", text: "匹配" }) : ""),
+          // 重放按钮：可重放流量（HTTP、非 ws/非 TCP/非流式）行内直接触发 Client Replay，
+          // 结果为新流量行；不可重放行不显示（置灰意义不大，容易误点击失败）
+          canReplayFlow(f)
+            ? el("button", {
+                class: "btn small", text: "重放",
+                title: "重新发送该请求到服务器（走当前净化/改写/Mock/断点链路），结果为新流量记录",
+                onclick: (e) => { e.stopPropagation(); replayFlow(f); },
+              })
+            : "",
           // WebSocket 连接标记：响应体字段承载最近消息预览
           f.is_websocket ? el("span", { class: "chip", text: "WS", title: "WebSocket 连接，消息数见详情" }) : "",
           // 流式透传标记：Body 未在代理缓冲，详情不可见 Body
@@ -1187,6 +1196,24 @@ export function mitmPage(mount) {
    * @param {object} [targetFlow] 要放行的流量；缺省用当前选中项（详情区按钮场景）。
    *   列表行内按钮直接传该行流量，阶段取其 breakpoint_stage（请求/响应阶段暂停时后端已记录）。
    */
+  /** 判断流量是否可重放：仅 HTTP 流量；ws/TCP/流式透传不可重放（helper 侧 ClientPlayback 也会原生拒绝）。 */
+  function canReplayFlow(f) {
+    return !f.is_websocket && !f.is_tcp && !f.request_streamed && !f.response_streamed;
+  }
+
+  /** 行内重放：复制该流量请求重新发送给服务器（Client Replay），结果为新流量记录。 */
+  async function replayFlow(targetFlow) {
+    const f = targetFlow || getSelected();
+    if (!f) return;
+    if (!canReplayFlow(f)) {
+      toast("该流量不支持重放（WebSocket/TCP/流式透传流量不可重放）", "error");
+      return;
+    }
+    const res = await call("mitm", "replay_flow", f.id);
+    if (!res.ok) toast(res.message, "error");
+    else toast("重放请求已发送，结果见新流量记录", "success", 1500);
+  }
+
   async function passFlow(payload, targetFlow) {
     const f = targetFlow || getSelected();
     if (!f) return;

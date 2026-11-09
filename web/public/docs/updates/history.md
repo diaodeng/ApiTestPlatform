@@ -1,3 +1,6 @@
+## 2026-11-10
+- mitmproxy 流量重放（Client Replay 一期）：流量列表「状态」列新增「重放」按钮——把抓到的流量请求原样重新发送给真实服务器（与 mitmproxy 自带 web 页面 replay 行为一致），无需前置操作；结果为新流量记录（与原条目并存可对比），重放流量重新走完整处理链路（净化/改写/Mock/断点均生效）；仅 HTTP 流量可重放（WS/TCP/流式行不显示按钮），仅运行期间未淘汰的流量可重放。带副作用请求（POST/DELETE）重放会真实再次执行，请先确认。仅客户端改动，client_new 需重新打包。详见：[变更记录](2026-11-10-mitm-replay-flow.md)，用户说明：[抓包与Mock使用说明](../client/mitm-proxy.md)。
+
 ## 2026-11-09
 - AI分析结果代码块配色修复：MarkdownView 代码块文字淡灰不显眼（prod 工单 INC00002245653B 日志代码块实证）——根因是全局引入的 highlight.js monokai 主题给 `.hljs` 设深色底/浅灰字（color:#ddd），与组件浅色底叠加后文字与背景对比度极低；且日志代码块标注 `log` 语言不在 hljs common 语法集内走纯文本转义路径，文字继承浅灰。修复为 MarkdownView 内部接管代码块配色（`pre.hljs` 双类 + !important 强制浅底 #f6f8fa / 深字 #24292f），hljs 语法着色 span 正常显示，行内 code 同步设深字色。纯前端改动，重建 dist 生效。详见：[变更记录](2026-11-09-ticket-ai-status-markdown.md)，用户说明：[工单深度AI分析](../ticket_ai_analysis.md)。
 - AI分析记录占位行内嵌消息流 + 追问发起人显示：活跃任务占位从记录区顶部独立卡片改为内嵌消息流末尾（紧跟最新追问之后，与普通 AI 记录同构、虚线边框区分），任务终态（成功/失败/取消）后被真实结果消息自然替换；占位行不再承载停止按钮（停止分析仍由发送按钮状态切换承担），出现时列表自动滚动到末尾保证状态可见；追问消息发起人从写死"我的追问"改为显示真实姓名（消息 createdByName，后端本就返回，prod 实证 question 消息 92 条全有真实姓名），AI 消息固定"AI分析"。纯前端改动，重建 dist 生效。详见：[变更记录](2026-11-09-ticket-ai-status-markdown.md)，用户说明：[工单深度AI分析](../ticket_ai_analysis.md)。
