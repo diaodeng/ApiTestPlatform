@@ -206,6 +206,14 @@ class MitmProxyConfigModel(BaseModel):
     # 大文件场景注意配合体积阈值
     flow_filter_record: bool = False
 
+    # 流量文件录制（save_stream_file，mitmproxy 自带 Save addon，选项热更新）：
+    # 开启后抓到的流量实时流式写入指定文件（mitmproxy 二进制格式），
+    # 供后续「从文件回放」使用。文件内容含完整请求+响应，退出前会落盘收尾。
+    # 注意：仅记录 HTTP 流量（ws/TCP 直通无 flow 对象不写入）；文件随录制追加增长，
+    # 长期开启注意磁盘占用。
+    record_to_file_enabled: bool = False
+    record_to_file_path: str = ""
+
     model_config = {
         "extra": "allow"  # 允许未知字段
     }

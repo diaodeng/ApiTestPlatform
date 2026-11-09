@@ -1,4 +1,5 @@
 ## 2026-11-10
+- mitmproxy 流量文件录制 + 从文件回放（Client Replay 二期）：设置弹窗新增「流量文件录制」组——开启后流量实时写入指定 .flows 文件（mitmproxy Save addon 机制，开关/路径保存即热生效，关闭即落盘收尾，仅记录 HTTP 流量，同文件重复录制为追加）；工具栏新增「从文件回放」——选择录制文件后其中全部 HTTP 请求按录制顺序批量重新发送（走当前完整处理链路，WS/TCP 自动跳过），兼容 mitmproxy 官方 -w 保存的文件。带副作用请求回放会真实再次执行，请确认文件内容。仅客户端改动，client_new 需重新打包。详见：[变更记录](2026-11-10-mitm-record-replay-file.md)，用户说明：[抓包与Mock使用说明](../client/mitm-proxy.md)。
 - mitmproxy 流量重放（Client Replay 一期）：流量列表「状态」列新增「重放」按钮——把抓到的流量请求原样重新发送给真实服务器（与 mitmproxy 自带 web 页面 replay 行为一致），无需前置操作；结果为新流量记录（与原条目并存可对比），重放流量重新走完整处理链路（净化/改写/Mock/断点均生效）；仅 HTTP 流量可重放（WS/TCP/流式行不显示按钮），仅运行期间未淘汰的流量可重放。带副作用请求（POST/DELETE）重放会真实再次执行，请先确认。仅客户端改动，client_new 需重新打包。详见：[变更记录](2026-11-10-mitm-replay-flow.md)，用户说明：[抓包与Mock使用说明](../client/mitm-proxy.md)。
 
 ## 2026-11-09

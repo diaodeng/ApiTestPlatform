@@ -11,7 +11,9 @@ from dataclasses import asdict
 from pathlib import Path
 
 from loguru import logger
+from mitmproxy import io as io_mitm
 from mitmproxy import master as mitm_master
+from mitmproxy.http import HTTPFlow as MitmHTTPFlow
 from mitmproxy.options import Options
 from mitmproxy.tools.dump import DumpMaster
 from mitmproxy.tools.web.master import WebMaster
@@ -301,6 +303,10 @@ class HelperRuntime:
         passthrough = HelperRuntime._resolve_ignore_hosts(config)
         tcp_visible = bool(getattr(config, "passthrough_tcp_visible", False))
         script_entries = getattr(config, "script_entries", None) or []
+        # 流量文件录制：开启且路径非空才下发 save_stream_file（Save addon 热更新，
+        # 关闭时置 None 触发 addon 收尾落盘）；路径为空视为未配置不录制
+        record_enabled = bool(getattr(config, "record_to_file_enabled", False))
+        record_path = str(getattr(config, "record_to_file_path", "") or "").strip()
         return {
             "ignore_hosts": [] if tcp_visible else passthrough,
             "tcp_hosts": passthrough if tcp_visible else [],
@@ -309,6 +315,7 @@ class HelperRuntime:
                 if bool(getattr(config, "intercept_allow_enabled", False))
                 else []
             ),
+            "save_stream_file": (record_path if record_enabled else None) or None,
             "anticache": bool(getattr(config, "anticache_enabled", False)),
             "anticomp": bool(getattr(config, "anticomp_enabled", False)),
             "modify_headers": HelperRuntime._parse_modify_rules(
@@ -470,6 +477,77 @@ class HelperRuntime:
             return result_future.result(timeout=5.0)
         except concurrent.futures.TimeoutError:
             return False, "重放请求超时"
+
+    def replay_file(self, file_path: str) -> tuple[bool, str]:
+        """
+        从流量文件回放（Client Replay 二期）：读取 mitmproxy 录制文件
+        （流量文件录制产出或 mitmproxy -w 保存的文件），把其中的 HTTP 流量
+        重新发送给真实服务器。
+
+        文件里的 WebSocket/TCP 流量由 ClientPlayback.check 原生跳过（helper 日志提示）；
+        大文件一次性读入内存后进入回放队列（ClientPlayback 内部串行发送）。
+
+        :param file_path: 流量文件路径
+        :return: (是否成功, 提示信息)
+        """
+        normalized_path = str(file_path or "").strip()
+        if not normalized_path:
+            return False, "文件路径不能为空"
+        if not os.path.isfile(normalized_path):
+            return False, f"文件不存在: {normalized_path}"
+
+        with self._lock:
+            loop = self._loop
+            state = self._state
+
+        if not loop or state != "running":
+            return False, "mitmproxy 未运行"
+
+        result_future: concurrent.futures.Future = concurrent.futures.Future()
+
+        def _replay_file():
+            try:
+                master = self._master
+                if master is None:
+                    result_future.set_result((False, "mitmproxy 未运行"))
+                    return
+                playback = master.addons.get("clientplayback")
+                if playback is None:
+                    result_future.set_result((False, "回放插件未加载"))
+                    return
+                # 读取录制文件（FlowReadException/OSError 直接失败并提示）
+                flows = io_mitm.read_flows_from_paths([normalized_path])
+                # 只取 HTTP 流量并逐条复制置回放标记（与 replay_flow 同构）；
+                # ws/TCP 流量 start_replay 的 check 也会拒绝，这里先过滤减少噪音
+                prepared = []
+                skipped = 0
+                for f in flows:
+                    if not isinstance(f, MitmHTTPFlow) or f.websocket is not None:
+                        skipped += 1
+                        continue
+                    rf = f.copy()
+                    rf.is_replay = "request"
+                    rf.response = None
+                    rf.error = None
+                    prepared.append(rf)
+                if not prepared:
+                    result_future.set_result(
+                        (False, f"文件中没有可回放的 HTTP 流量（共 {len(flows)} 条，跳过 {skipped} 条）")
+                    )
+                    return
+                playback.start_replay(prepared)
+                suffix = f"，跳过 {skipped} 条不可回放流量" if skipped else ""
+                result_future.set_result((True, f"已开始回放 {len(prepared)} 条流量{suffix}"))
+            except Exception as e:
+                logger.exception(f"从文件回放失败 path={normalized_path}: {e}")
+                result_future.set_result((False, f"文件回放失败: {e}"))
+
+        loop.call_soon_threadsafe(_replay_file)
+        try:
+            # 大文件读取可能耗时，放宽等待
+            return result_future.result(timeout=30.0)
+        except concurrent.futures.TimeoutError:
+            return False, "文件回放请求超时"
 
     def decode_flow_body(self, flow_id: str, stage: str, encoding: str) -> tuple[bool, str]:
         """
@@ -886,6 +964,9 @@ def main():
                 elif cmd == "replay_flow":
                     # 单条重放：复制内存 flow 走 ClientPlayback 重新发送（Client Replay）
                     ok, message = runtime.replay_flow(command.get("flow_id", ""))
+                elif cmd == "replay_file":
+                    # 文件回放：读取录制文件中的 HTTP 流量批量重放（Client Replay 二期）
+                    ok, message = runtime.replay_file(command.get("file_path", ""))
                 elif cmd == "decode_flow_body":
                     # 手动重解码：前端编码选择器切换编码后，用 helper 内存中的原始字节重解码
                     ok, message = runtime.decode_flow_body(

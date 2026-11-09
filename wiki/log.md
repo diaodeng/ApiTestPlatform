@@ -3742,3 +3742,12 @@ updated: 2026-11-02
 - 语义要点：回放流量重新走完整钩子链（净化→改写→Mock→断点→记录），当前断点/Mock 规则对重放生效；重放产生新 id 新记录与原条目并存；带副作用请求会真实再次执行（文档已提示）。
 - 验证：新增 test_replay_flow.py 7 用例（校验分支/复制契约/插件缺失/命令接线）；node --check 通过。
 - 遗留：二期=save_stream_file 录制开关 + io.read_flows_from_paths 文件回放；三期=server_replay 整会话离线回放（与现有 Mock 重叠按需后置）。
+
+## [2026-11-10] FEATURE | mitmproxy 流量文件录制 + 从文件回放（Client Replay 二期）
+
+- 背景：一期行内重放交付后用户确认继续二期；录制=save_stream_file（Save addon 默认插件集内、选项热更新），回放=read_flows_from_paths + 逐条置标记后 start_replay（与一期 replay_flow 同构）。
+- 实现：config 加 record_to_file_enabled/record_to_file_path；_runtime_options_updates 加 save_stream_file（None 触发 Save addon done() 收尾落盘；开但路径空=不录制，前端另拦保存）；helper replay_file（路径/运行态校验 → 事件循环内读文件 → MitmHTTPFlow 非 ws 过滤 → copy+is_replay+清 response/error → start_replay，30s 等待）；mitm_api replay_file 复用 request_seq 等待（配对分支扩为三命令）；前端工具栏「从文件回放」+ 设置弹窗录制组（开关联动置灰/空路径拦截）。
+- 坑一：HTTPFlow 在 mitmproxy.http 而非 mitmproxy.flow（模块无该属性，AttributeError 实证）。
+- 坑二：Flow.copy() 12.x 生成新 id——回放=新记录语义的基础，测试断言「id 保留」错误已修正为按 request.url 匹配。
+- 验证：test_record_and_replay_file.py 11 用例（三态契约/校验/正常路径写读回放/空文件提示/接线）+ 一期 7 用例全过；FlowWriter→FlowReader id 保真、copy 新 id 均实证；全量 352 passed（1 failed 基线）；node --check 通过。
+- 遗留：三期 server_replay（离线应答）与现有 Mock 重叠按需后置；录制文件管理（历史列表）待需求。

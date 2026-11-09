@@ -178,6 +178,10 @@ export function mitmPage(mount) {
   const btnStart = el("button", { class: "btn primary", text: "启动" });
   const btnStop = el("button", { class: "btn", text: "停止", disabled: true });
   const btnClear = el("button", { class: "btn", text: "清空", disabled: true });
+  const btnReplayFile = el("button", {
+    class: "btn", text: "从文件回放",
+    title: "选择 mitmproxy 流量录制文件（.flows），把其中的 HTTP 请求重新发送给服务器；录制文件通过「设置 → 流量文件录制」生成",
+  });
   const btnToggleDetail = el("button", { class: "btn", text: "隐藏详情", disabled: true });
   const btnOpenWeb = el("button", { class: "btn", text: "打开 Web 页面" });
   const btnSettings = el("button", { class: "btn", text: "设置" });
@@ -343,7 +347,7 @@ export function mitmPage(mount) {
       stateChip, modeChip, countChip, pendingChip,
       el("div", { style: "flex:1" }),
       liveToggle, autoScrollToggle, breakpointToggle, breakpointPatternInput, filterInput,
-      btnStart, btnStop, btnClear, btnToggleDetail, btnOpenWeb, btnSettings),
+      btnReplayFile, btnStart, btnStop, btnClear, btnToggleDetail, btnOpenWeb, btnSettings),
     el("div", { class: "toolbar" },
       certLabel, btnInstallCert, webUrlLabel),
     el("div", { class: "split-v flex-fill" }, flowListCol, splitGrip, detailCol)
@@ -1190,6 +1194,22 @@ export function mitmPage(mount) {
 
   btnPass.addEventListener("click", () => passFlow({}));
   btnEditPass.addEventListener("click", () => { const f = getSelected(); if (f) openBreakpointEditor(f); });
+
+  // 从文件回放：选 mitmproxy 流量录制文件 → helper 读取其中 HTTP 流量批量重放
+  btnReplayFile.addEventListener("click", async () => {
+    if (state !== "running") {
+      toast("mitmproxy 未运行，无法回放（请先启动）", "error");
+      return;
+    }
+    // choose_file 返回 {ok, path}，ok=false 表示用户取消；过滤串只传一段（'|' 多段缺括号会致 pywebview 抛错）
+    const res = await call("choose_file", "选择流量录制文件", "流量文件 (*.flows)");
+    if (!res.ok) return;
+    const filePath = String(res.path || "").trim();
+    if (!filePath) return;
+    const replayRes = await call("mitm", "replay_file", filePath);
+    if (!replayRes.ok) toast(replayRes.message, "error");
+    else toast(replayRes.message || "已开始回放，结果将陆续出现在列表", "success", 2500);
+  });
   /**
    * 断点放行。
    * @param {object} payload 放行负载（空对象=原样放行；编辑放行时带 headers/body/status_code）
@@ -1846,6 +1866,29 @@ export function mitmPage(mount) {
     const flowFilterRecordBox = checkbox("过滤流量记录到列表", !!c.flow_filter_record);
     flowFilterRecordBox.title = "开启后命中过滤规则的流量仍显示在列表（带「滤」徽标，仅展示不参与断点/延迟/Mock）";
 
+    // ---- 流量文件录制（save_stream_file，Save addon 热生效）----
+    // 开启后流量实时写入文件供「从文件回放」；关闭即收尾落盘（Save addon 原生行为）
+    const recordEnabledBox = checkbox("启用流量文件录制", !!c.record_to_file_enabled);
+    recordEnabledBox.title = "开启后抓到的流量实时写入下方文件（mitmproxy 二进制格式），供「从文件回放」使用";
+    const recordPathInput = textInput(String(c.record_to_file_path || ""), {
+      placeholder: "录制文件完整路径，如 D:\\records\\test.flows（手动输入，目录需已存在）",
+      style: "flex:1",
+    });
+    // 录制详情行：开关关闭时置灰但不清空路径（切回恢复原值）
+    const recordDetailRows = el("div", { class: "form-row" },
+      labelWith("录制文件", "流量录制文件完整路径（.flows 后缀便于辨识，所在目录需已存在）。运行中开启/修改路径立即生效；关闭开关停止写入并落盘收尾。注意文件随录制持续增长，长期开启注意磁盘占用。"),
+      recordPathInput);
+    const syncRecordRows = () => {
+      const enabled = isChecked(recordEnabledBox);
+      recordPathInput.disabled = !enabled;
+    };
+    recordEnabledBox.addEventListener("change", () => {
+      syncRecordRows();
+      if (isChecked(recordEnabledBox) && !recordPathInput.value.trim()) {
+        toast("请先填写录制文件路径", "warn");
+      }
+    });
+
     // ---- 流式透传 ----
     // 大请求/响应体不整包缓冲、边收边转发；命中流量 Body 不可见（用户已确认的取舍）。
     const spCfg = c.stream_passthrough || {};
@@ -2029,6 +2072,11 @@ export function mitmPage(mount) {
       el("div", { class: "form-row" },
         labelWith("过滤流量记录到列表", "开启后，命中过滤规则的流量仍会记录到列表（带「滤」徽标，仅展示不参与断点/延迟/Mock），用于确认过滤规则是否按预期命中；默认关闭保持完全静音。注意：记录模式下过滤流量会整包缓冲，大文件场景注意。"),
         flowFilterRecordBox),
+      el("div", { class: "form-section", text: "流量文件录制（供从文件回放）" }),
+      el("div", { class: "form-row" },
+        labelWith("启用流量文件录制", "开启后抓到的流量实时写入下方文件（mitmproxy 二进制 .flows 格式，含完整请求+响应），配合工具栏「从文件回放」可跨会话重放录制内容。仅记录 HTTP 流量（WS/TCP 直通无流量对象不写入）。运行中开关/路径保存即生效（免重启）。"),
+        recordEnabledBox),
+      recordDetailRows,
       el("div", { class: "form-section", text: "请求净化（缓存与压缩，热生效）" }),
       el("div", { class: "form-row" },
         labelWith("剥除缓存条件头", "开启后自动剥掉请求中的 If-Modified-Since / If-None-Match / If-None-Match 等条件缓存头，强制服务器返回完整响应——避免调试时反复看到 304 空响应或命中本地缓存的旧数据。适合反复调用同一接口的调试场景。"),
@@ -2130,6 +2178,13 @@ export function mitmPage(mount) {
           config.flow_filter_enabled = isChecked(flowFilterEnabledBox);
           config.flow_filter_pattern = flowFilterEditor.getValue();
           config.flow_filter_record = isChecked(flowFilterRecordBox);
+          // 流量文件录制：开启但路径为空时阻止保存（save_stream_file 空路径等于关闭，静默失效会误导用户）
+          config.record_to_file_enabled = isChecked(recordEnabledBox);
+          config.record_to_file_path = recordPathInput.value.trim();
+          if (config.record_to_file_enabled && !config.record_to_file_path) {
+            toast("已启用流量文件录制，请填写录制文件路径", "error");
+            return;
+          }
           for (const key of ["request_delay", "response_delay"]) {
             const d = delayBoxes[key];
             config[key] = {
@@ -2153,6 +2208,7 @@ export function mitmPage(mount) {
     syncStreamPassthrough();
     syncPassthroughDomains();
     syncAllowDomains();
+    syncRecordRows();
   });
 
   // ===== 事件订阅 =====
