@@ -3725,3 +3725,11 @@ updated: 2026-11-02
 - 修复：① 孤儿路径按 request_type 装配 AgentResponseWebUI 后包装同构信封再落缓存；② `_load_recovered_agent_response` 对 response 缺失的脏缓存按无缓存处理；③ 新增 `_audit_chain_has_token_recorded` 沿 `prior_audit_execution_id` 回溯（200 层护栏防成环），两处缓存命中点统一为「链上已记→丢弃，从未记→计入」。
 - 验证：`test_agent_chunk_registry.py` 信封口径回归、新增 `test_ticket_ai_recovery_dirty_cache_and_token.py`（脏缓存/链回溯/成环/双分支）、既有 recovery_parse 与 token_usage 全过，ruff 通过。
 - 教训：同一数据两条写路径（正常 `_store_result` vs 孤儿补交）时，序列化口径必须同构或抽公共函数；「防重复计入」类丢弃逻辑必须先确认原始记录真的存在，否则从防翻倍变成防 recovery 的反向缺陷。
+
+## [2026-11-09] FIX | mitmproxy 启动 Unknown options：addon 动态选项误入 Options 构造
+
+- 现场：mitmproxy 启动秒退，helper 日志 `'Unknown options: anticache, anticomp, modify_headers, modify_body, map_local, scripts'`。
+- 根因：这六个选项不是核心选项，由默认插件集 addon 在 `addons.add()` 时动态注册；周末四连提交（a125691d→e670d9eb）把它们挪进 `_build_master` 的 `Options(...)` 构造参数，而构造发生在 DumpMaster/WebMaster 构造之前（插件集未装载、选项表为空），optmanager 直接抛 Unknown options。与 mitmproxy 版本无关（11.x/12.x 均如此，12.2.3 本机实证）；报错列表恰好不含构造期可用的核心选项（ignore_hosts/allow_hosts/tcp_hosts 等），即为佐证。
+- 修复：`_build_master` 中 Options 构造只传核心选项；六个 addon 选项收敛为 addon_options，Master 构造完成后 `master.options.update(**addon_options)` 写入（web 分支并入既有 web_host update 调用）；热更新 `_apply_runtime_options` 语义不变。
+- 验证：真实 12.2.3 DumpMaster 全链路复演通过；mitm 四个测试文件 30 passed；全量 334 passed + 1 failed（ticket_ai_result_retry 基线同样失败，与本次无关）。
+- 教训：mitmproxy 选项分核心选项（构造期可用）与 addon 动态注册选项（Master 构造后可用）；「构建与热更新共用口径」统一时不能把 addon 选项提前到构造期。判别手法：报错选项名是否全部是某次提交新加入 Options 构造的参数且报错在 Master 构造前。

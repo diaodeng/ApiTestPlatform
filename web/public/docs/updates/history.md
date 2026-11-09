@@ -1,4 +1,5 @@
 ## 2026-11-09
+- mitmproxy 启动异常修复（Unknown options）：周末提交把 anticache/anticomp/modify_headers/modify_body/map_local/scripts 六个 addon 动态注册选项提前到了 Options 构造参数，而默认插件集在 Master 构造时才装载注册选项表，构造即抛 Unknown options 导致 mitmproxy 会话秒退；修复为仅核心选项走构造参数，六个 addon 选项在 Master 构造完成后 options.update 写入（与热更新共用同一口径）。仅客户端改动，client_new 需重新打包。详见：[变更记录](2026-11-09-mitm-addon-options-unknown-fix.md)。
 - 工单AI分析记录实时状态与页内停止 + 结果Markdown渲染：工单详情「AI分析」tab 新增活跃任务占位卡（等待执行/执行中/恢复中，3秒条件轮询仅活跃期产生请求，刷新页面状态不丢），「发送并分析」按钮在有进行中分析时自动切换为「停止分析」（复用既有取消接口，无需进任务历史弹窗）；AI 结果按 Markdown 渲染（新增公共 MarkdownView 组件），接入 AI分析记录/任务历史"原始输出"与"分析结果"分区渲染（保留"原始JSON"页签）/概览页结论字段；飞书结果回帖卡片升级为 schema 2.0 结构（markdown 组件支持表格/代码块渲染，正文一级标题自动剥除）；AI 分析提示词骨架同步新增 Markdown 输出格式与 JSON 编码约束（原模板中与之冲突的格式要求段建议在 prod 模板管理中删除）。前端重建 dist + 服务端重启生效，无库表变更、Agent 零改动。详见：[变更记录](2026-11-09-ticket-ai-status-markdown.md)，用户说明：[工单深度AI分析](../ticket_ai_analysis.md)。
 
 ## 2026-11-07

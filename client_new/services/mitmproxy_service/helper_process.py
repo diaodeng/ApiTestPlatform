@@ -603,6 +603,9 @@ class HelperRuntime:
                 "（仅白名单内解密抓包，其余直通）"
             )
 
+        # 仅核心选项在 Options 构造时传入；anticache/anticomp/modify_headers/
+        # modify_body/map_local/scripts 是 addon 动态注册选项（mitmproxy 11/12 均如此），
+        # 必须等 Master 构造装载默认插件集后再 update，否则抛 Unknown options
         opts = Options(
             listen_host="127.0.0.1",
             listen_port=config.port,
@@ -610,19 +613,22 @@ class HelperRuntime:
             ignore_hosts=passthrough_regexes,
             allow_hosts=runtime_options["allow_hosts"],
             tcp_hosts=runtime_options["tcp_hosts"],
-            # 请求净化与规则化改写：mitmproxy 自带 addon 消费这些选项（已在默认插件集内），
-            # 构建时传入 + 运行中经 _apply_runtime_options 热更新
-            anticache=runtime_options["anticache"],
-            anticomp=runtime_options["anticomp"],
-            modify_headers=runtime_options["modify_headers"],
-            modify_body=runtime_options["modify_body"],
             client_certs=runtime_options["client_certs"],
             ssl_verify_upstream_trusted_ca=runtime_options["ssl_verify_upstream_trusted_ca"],
-            map_local=runtime_options["map_local"],
-            scripts=runtime_options["scripts"],
             mode=mode,
             confdir=config_dir or os.path.join(os.path.expanduser("~"), ".mitmproxy"),
         )
+
+        # addon 注册的运行时选项：Master 构造后写入（默认插件集已在 addons.add 时注册选项表），
+        # 与 _apply_runtime_options 热更新共用 _runtime_options_updates 口径
+        addon_options = {
+            "anticache": runtime_options["anticache"],
+            "anticomp": runtime_options["anticomp"],
+            "modify_headers": runtime_options["modify_headers"],
+            "modify_body": runtime_options["modify_body"],
+            "map_local": runtime_options["map_local"],
+            "scripts": runtime_options["scripts"],
+        }
 
         startup_mode = self._normalize_startup_mode(config.startup_mode)
         if startup_mode == "web":
@@ -631,6 +637,7 @@ class HelperRuntime:
                 web_host="127.0.0.1",
                 web_port=config.web_port,
                 web_open_browser=bool(config.web_open_browser),
+                **addon_options,
             )
         else:
             master = DumpMaster(
@@ -639,6 +646,7 @@ class HelperRuntime:
                 with_termlog=False,
                 with_dumper=False,
             )
+            master.options.update(**addon_options)
 
         mock_handle = MockHandle(
             flow_dispatcher=self._dispatch_flow,
