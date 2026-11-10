@@ -565,6 +565,41 @@ pre.detail-body {
 
 .kv-table td:first-child { width: 130px; color: var(--text-muted); }
 
+/* ===== mitmproxy 管理本地 Mock 规则弹窗 =====
+   宽度 90% 主窗口；表格全边框、单元格不换行（路径/文件列溢出省略+悬停看全）；
+   操作列 position:sticky 固定右侧，横向滚动时不被隐藏 */
+.modal.rules-modal { width: 90vw; max-width: none; }
+.rules-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.rules-table th,
+.rules-table td {
+  border: 1px solid var(--border);
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: middle;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+.rules-table th { background: var(--bg-subtle); font-weight: 600; }
+/* 列宽分配：状态 56 / 规则名 18% / 匹配 14% / 路径 30% / 状态码 60 / 响应文件 auto / 操作 150 固定 */
+.rules-table th:nth-child(1), .rules-table td:nth-child(1) { width: 56px; }
+.rules-table th:nth-child(2), .rules-table td:nth-child(2) { width: 18%; }
+.rules-table th:nth-child(3), .rules-table td:nth-child(3) { width: 14%; }
+.rules-table th:nth-child(4), .rules-table td:nth-child(4) { width: 30%; }
+.rules-table th:nth-child(5), .rules-table td:nth-child(5) { width: 60px; }
+/* 操作列固定右侧：背景不透明遮住滚动经过的内容；换行按钮组时不省略 */
+.rules-table th:nth-child(7), .rules-table td:nth-child(7) {
+  position: sticky;
+  right: 0;
+  width: 150px;
+  background: var(--bg-panel);
+  white-space: normal;
+  overflow: visible;
+}
+/* 启停 chip 与 mono 路径列的省略兼容（chip 内容短不受影响） */
+.rules-table td .chip { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+
 /* ===== mitm Body 语法着色与卡内搜索 ===== */
 /* Body 卡内容区：搜索行固定上方，pre 吃满剩余高度（body-card 内的纵向布局） */
 .body-content-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 6px; }

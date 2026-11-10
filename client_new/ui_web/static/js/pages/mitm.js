@@ -1791,7 +1791,7 @@ export function mitmPage(mount) {
           rulesTableWrap.append(el("div", { class: "sub", text: "暂无规则。新增规则后，命中请求将直接返回本地文件内容，不再请求远程 Mock 服务。" }));
           return;
         }
-        const table = el("table", { class: "kv-table", style: "width:100%" });
+        const table = el("table", { class: "rules-table" });
         table.append(el("tr", {},
           el("th", { text: "状态" }), el("th", { text: "规则名" }),
           el("th", { text: "匹配" }), el("th", { text: "路径" }),
@@ -1832,11 +1832,11 @@ export function mitmPage(mount) {
           });
           table.append(el("tr", {},
             el("td", {}, el("span", { class: "chip" + (rule.enabled === false ? "" : " ok"), text: rule.enabled === false ? "停用" : "启用" })),
-            el("td", { text: rule.name || "-" }),
-            el("td", { text: `${rule.method || "ANY"} ${rule.match_type || "contains"}` }),
-            el("td", { class: "mono small", text: rule.path || "-" }),
+            el("td", { text: rule.name || "-", title: rule.name || "" }),
+            el("td", { text: `${rule.method || "ANY"} ${rule.match_type || "contains"}`, title: `${rule.method || "ANY"} ${rule.match_type || "contains"}` }),
+            el("td", { class: "mono", text: rule.path || "-", title: rule.path || "" }),
             el("td", { text: String(rule.status_code ?? 200) }),
-            el("td", { class: "mono small", text: rule.file_path || "-", title: rule.file_path || "" }),
+            el("td", { class: "mono", text: rule.file_path || "-", title: rule.file_path || "" }),
             el("td", {}, enableBtn, " ", editBtn, " ", delBtn)));
         });
         rulesTableWrap.append(table);
@@ -1847,7 +1847,8 @@ export function mitmPage(mount) {
         onclick: () => openRuleEditor(null, (rule) => { localMockRules.push(rule); renderRulesTable(); }),
       });
       openModal({
-        title: "管理本地 Mock 规则", body: el("div", {}, countLabel, rulesTableWrap), wide: true,
+        title: "管理本地 Mock 规则", body: el("div", {}, countLabel, rulesTableWrap),
+        modalClass: "rules-modal", // 90% 主窗口宽：表格列多（路径/文件完整展示）需要更宽空间
         footer: addBtn,
       });
     };
