@@ -358,7 +358,7 @@
             </el-button-group>
           </div>
         </template>
-        <el-descriptions :column="3" border>
+        <el-descriptions :column="3" border class="overview-conclusion-desc">
           <el-descriptions-item label="最新执行状态">
             <el-tag
               v-if="latestAiAnalysisTask?.status"
@@ -469,6 +469,21 @@
 </template>
 
 <style scoped>
+  /*
+   * el-descriptions 内嵌 Markdown 渲染的 AI 结论，宽表格/长日志会把
+   * descriptions 的 table 布局撑破（右侧被相似工单面板遮挡）。
+   * 对所有单元格内容容器做 min-width:0 约束，让内部内容按容器宽度收敛、
+   * MarkdownView 表格自身横向滚动。
+   */
+  .overview-conclusion-desc :deep(.el-descriptions__cell) {
+    min-width: 0;
+    max-width: 0;
+  }
+
+  .overview-conclusion-desc :deep(.el-descriptions__body) {
+    table-layout: fixed;
+  }
+
   /* AI 结论类文本保留换行与空格，避免多段文案挤成一行 */
   .pre-wrap-text {
     white-space: pre-wrap;

@@ -101,6 +101,9 @@
     font-size: 12px;
     display: block;
     overflow-x: auto;
+    /* 宽表格不再撑破外层容器：宽度收敛为 100%，超出部分表内横向滚动。
+       display:block + max-width 保证在 el-descriptions 等窄容器内不把父级撑宽 */
+    max-width: 100%;
   }
 
   .markdown-view :deep(th),
