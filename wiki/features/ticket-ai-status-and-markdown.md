@@ -1,6 +1,7 @@
 # 工单AI分析记录实时状态与结果Markdown渲染设计
 
 > **实施状态（2026-11-09）：已实施，前端构建通过、后端相关测试通过（49+12 subtests），待提交。**
+> 2026-11-10 追加：**消息接口按类型过滤+游标翻页**（messageTypes/beforeId 纯增量）、失败/取消终态消息入流、AI 消息提交人归属修复——详见文末"五次追加"章节。
 > 2026-11-09 追加：**代码骨架提示词已直接写入** Markdown 输出格式要求（第 7 条）与 JSON 字符串编码约束（第 8 条，整合自 prod 模板 `ticket_analysis_append_default` 的"最终输出格式约束"1~10 条），原重复编号"4"顺带修正为 1~10 连续；`ticket_analysis_append_default` 不再承担格式约束职责，仅保留业务经验类内容（offlineDataPush 链路、pos.log 日志格式、内存判断阈值等），prod 中该模板与骨架冲突的"最终输出格式约束"段**建议用户删除**（骨架已全覆盖，模板再写一遍会在选中时重复注入且两处维护易漂移）。
 > 同日四次追加（代码块配色修复）：全局 monokai 主题 `.hljs` 深底浅字与 MarkdownView 浅底叠加 → 日志代码块淡灰不可读（prod INC00002245653B 实证，```log 不在 hljs common 语法集走纯文本路径继承浅灰）；修复 = MarkdownView 接管配色（`pre.hljs` 双类 + !important 浅底深字 #f6f8fa/#24292f，`pre code` 与行内 code 同步深字），monokai 全局主题未动（hrm 组件不受影响）。教训：**全局引入 hljs 主题 CSS 会渗入所有 .hljs 消费组件**，新组件用 hljs 时必须显式接管底色/字色或评估主题适配。
 
@@ -107,6 +108,24 @@
 - **后端接线（能力本已存在，只补链路）**：`TicketMessageCreateModel` 新增 `ai_result_follow_up`（follow/on/off，默认 follow，非法值由 `TicketAiAnalysisRequestModel` 的 validator 归一）→ `ticket_service.py` `add_comment`/`add_comment_async` 两处 `ai_request` 构造透传 `aiResultFollowUp` → 既有 `aiResultFollowUpOverride` 任务快照 → `finalize_sync_after_ai(override=...)`，`off` 时明确跳过回帖（`send_ai_result_thread_reply` 既有语义）。
 - **前端**：`messageForm.syncResultToGroup` checkbox（默认 false）放按钮旁，tooltip 说明用途；提交时映射 `syncResultToGroup ? 'on' : 'off'`（方案 A：不勾=off 而非 follow，按用户"默认不发群"意图拍板）。重置表单恢复默认不勾。
 - **边界**：发起弹窗三态下拉不动；同步自动化链路快照无 override 按 follow 全局处理（`ticket_ai_analysis_service.py` 终态回帖注释明确）；`forceRefresh=True` 是消息链路既有语义，本次未动。
+
+## 追加：完整展示所有人追问与结果 + 按类型分页（2026-11-10 五次追加）
+
+用户反馈 AI分析tab 只能看到自己的提问与结果（prod INC00002245653B 实证）。
+
+- **根因**：消息接口无类型过滤，`limit=20` 时间倒序窗口被 `external_comment`（飞书双向同步镜像）挤占——该工单 31 条消息中镜像占 17 条，早期 question/analysis 被挤出窗口。**并非按用户过滤**，所有人的消息都在同一窗口，只是空间不够。
+- **接口扩展（纯增量兼容，App 端零影响）**：`GET /ticket/{id}/messages/page` 新增两个可选参数：
+  - `messageTypes`（逗号分隔类型白名单）：VO `TicketMessagesPageQueryModel` 加字段 + `normalize_message_page_filters` validator（小写去重）；DAO 抽出共用 `_build_messages_page_stmt`（类型 IN 过滤 + `id < before_id` 游标 + limit 倒序/全量正序双模式），`list_messages`/`list_messages_sync` 同步加参。
+  - `beforeId`（向前翻页游标）：字符串主键形态传 VO（BIGINT 超 JS 安全整数），isdigit 校验后转 int。
+  - Controller 解析 query 透传服务层；不传参数时行为与旧版完全一致。
+- **失败/取消终态消息入流**：此前 catch 块只更新任务表不写消息流，失败/取消在前端"看不到任何痕迹"。新增 `_write_terminal_ai_message`（统一封装，attachments 含 taskStatus/taskId/errorMessage，异常只告警不影响终态主流程）+ `_resolve_message_owner`（任务提交人 ID/名称 > 仅名称兜底 > (None,"system")）；调用点：`_process_task` 失败 catch 块（rollback 之后 commit 之前）、`cancel_analysis_task_services` 同步版与异步版。`_persist_success_result` AI 消息创建人同步改用 owner resolver——修复 prod AI 消息 `created_by_name` 全为 system 的遗留问题（自动化任务 `submitted_by_id` 为 None，占位模型短路）。
+- **前端 CollabTab**：
+  - 按 `messageTypes=question,analysis,conclusion` 拉取，窗口全留给链路消息；
+  - `hasMore` 时列表顶部显示「加载更早记录」按钮，`loadEarlierMessages()` 用 `beforeId`（当前最旧一条 ID）游标追加头部；
+  - AI 消息按 `attachments.taskStatus` 显示状态 tag（failed=分析失败 danger / canceled=已取消 info / 其余=分析完成 success，历史成功消息无 taskStatus 按完成展示）；
+  - `resolveMessageAuthor`：AI 消息 owner 为 system/空 → "自动分析" + 「系统」tag；追问显示 `createdByName || '追问'`。
+- **边界**：评论 tab 与 AI分析 tab 数据源本就分离（评论表 / 消息流表两个接口），本次只改 AI分析 tab 拉取方式，评论 tab 行为不变；`status_summary` 等其他消息类型不进 AI 记录白名单。
+- 测试：`test_ticket_read_service` stub 适配新签名（`fake_list_messages_sync(db, tid, limit, message_types=None, before_id=None)`）并补透传断言；消息域+AI域 49 passed + 12 subtests；ruff、build:prod 通过。
 
 ## 遗留与后续可选
 

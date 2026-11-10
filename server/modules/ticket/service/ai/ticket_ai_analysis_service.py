@@ -165,6 +165,92 @@ class TicketAiAnalysisService:
         )
 
     @classmethod
+    def _resolve_message_owner(cls, task: TicketAiAnalysisTask | None) -> tuple[int | None, str]:
+        """
+        解析 AI 消息流的发起人归属（任务终态写消息统一使用）。
+
+        归属优先级：任务提交人（手动发起）> 自动化发起标识（system）。
+        自动化链路创建任务时 current_user=None，submitted_by_id/name 为空，
+        此时消息创建人写 "system"，前端据此渲染"自动分析"标识。
+
+        :param task: AI 分析任务
+        :return: (创建人ID, 创建人名称)
+        """
+        placeholder = cls._submission_user_placeholder(task)
+        if placeholder is not None:
+            return cls._user_id(placeholder), cls._user_name(placeholder)
+        # 提交人只有名称没有ID的兜底（防御 submitted_by_id 缺失但名称存在的历史数据）
+        submitted_name = str(getattr(task, "submitted_by_name", "") or "").strip() if task else ""
+        if submitted_name:
+            return None, submitted_name
+        return None, "system"
+
+    @classmethod
+    def _write_terminal_ai_message(
+        cls,
+        db: Session,
+        *,
+        task: TicketAiAnalysisTask,
+        ticket_id: int,
+        task_status: str,
+        content: str,
+        result_payload: dict[str, Any] | None = None,
+        error_message: str = "",
+    ) -> None:
+        """
+        写入 AI 分析终态消息（成功/失败/取消统一入口）。
+
+        - 成功消息沿用 _persist_success_result 既有写入（本方法主要服务失败/取消）；
+        - 写入失败只告警不抛出，保证不影响失败/取消终态主流程；
+        - 调用方需保证当前会话可用且自行提交事务。
+
+        :param db: 数据库会话
+        :param task: AI 分析任务
+        :param ticket_id: 工单ID
+        :param task_status: 任务终态（success/failed/canceled）
+        :param content: 消息正文（失败为错误摘要、取消为提示语）
+        :param result_payload: 成功结果载荷（失败/取消传 None）
+        :param error_message: 错误信息（失败时写入 attachments 供前端展示）
+        """
+        try:
+            now = datetime.now()
+            owner_id, owner_name = cls._resolve_message_owner(task)
+            attachments: dict[str, Any] = {
+                "taskStatus": task_status,
+                "taskId": str(task.task_id) if task else "",
+            }
+            if error_message:
+                attachments["errorMessage"] = str(error_message)[:500]
+            if result_payload is not None:
+                attachments["result"] = cls._json_safe_value(result_payload)
+            TicketDao.add_message_sync(
+                db,
+                TicketMessage(
+                    ticket_id=ticket_id,
+                    role="ai",
+                    message_type="analysis",
+                    content=str(content or "").strip() or "AI分析任务结束",
+                    attachments=attachments,
+                    reference_type="ai_analysis",
+                    reference_id=task.task_id if task else None,
+                    created_by_id=owner_id,
+                    created_by_name=owner_name,
+                    create_time=now,
+                ),
+            )
+            cls._log_task_step(
+                task.task_id if task else None,
+                "MESSAGE",
+                f"AI终态消息已写入消息流: task_status={task_status}",
+            )
+        except Exception as exc:
+            # 终态消息是辅助展示，写入失败不影响任务终态主流程
+            logger.warning(
+                f"AI终态消息写入失败(不影响任务状态): task_id={getattr(task, 'task_id', None)}, "
+                f"task_status={task_status}, error={exc}"
+            )
+
+    @classmethod
     def _record_reuse_event(
         cls,
         db: Session,
@@ -2989,6 +3075,8 @@ class TicketAiAnalysisService:
         :return: 无
         """
         now = datetime.now()
+        # AI 消息发起人归属任务提交人（自动化任务无提交人时写 system）
+        owner_id, owner_name = cls._resolve_message_owner(task)
         TicketDao.update_ticket_sync(
             db,
             ticket.ticket_id,
@@ -3008,8 +3096,9 @@ class TicketAiAnalysisService:
                 attachments=cls._json_safe_value(result_payload),
                 reference_type="ai_analysis",
                 reference_id=task.task_id,
-                created_by_id=cls._user_id(current_user) if current_user else None,
-                created_by_name=cls._user_name(current_user) if current_user else "system",
+                # 发起人归属任务提交人；自动化任务（无提交人）写 system，前端渲染"自动分析"标识
+                created_by_id=owner_id,
+                created_by_name=owner_name,
                 create_time=now,
             ),
         )
@@ -3739,6 +3828,14 @@ class TicketAiAnalysisService:
                 },
                 create_time=now,
             ),
+        )
+        # 取消结果写入消息流：AI分析记录无论成败/取消都完整展示（写入失败不影响取消主流程）
+        cls._write_terminal_ai_message(
+            db,
+            task=task,
+            ticket_id=ticket_id,
+            task_status=TicketAiAnalysisStatus.CANCELED.value,
+            content=f"AI 分析已取消（任务由 {cls._user_name(current_user)} 手动取消）",
         )
         db.commit()
         logger.info(
@@ -5241,6 +5338,18 @@ class TicketAiAnalysisService:
                 finished_at=datetime.now(),
                 command_line=f"agent:{agent_code}",
             )
+            # 失败结果写入消息流：前端AI分析记录无论成败都完整展示（终态消息写入失败不影响主流程）
+            task_for_message = locals().get("task") or TicketAiDao.get_task_by_id(db, task_id)
+            if "ticket" in locals() and ticket:
+                failure_detail = str(failure_message or "").strip() or "执行异常，请查看任务历史获取详情"
+                cls._write_terminal_ai_message(
+                    db,
+                    task=task_for_message,
+                    ticket_id=ticket.ticket_id,
+                    task_status=TicketAiAnalysisStatus.FAILED.value,
+                    content=f"AI 分析失败：{failure_code}\n{failure_detail}",
+                    error_message=f"{failure_code}: {failure_message}",
+                )
             cls._update_execution_record(
                 db,
                 audit_execution_id,
@@ -6738,6 +6847,15 @@ class TicketAiAnalysisService:
                 },
                 create_time=now,
             ),
+        )
+        # 取消结果写入消息流：AI分析记录无论成败/取消都完整展示（写入失败不影响取消主流程）。
+        # 异步链路复用同步写入器（DAO add_message_sync 走同一会话，提交由下方 commit 统一完成）。
+        cls._write_terminal_ai_message(
+            db,
+            task=task,
+            ticket_id=ticket_id,
+            task_status=TicketAiAnalysisStatus.CANCELED.value,
+            content=f"AI 分析已取消（任务由 {cls._user_name(current_user)} 手动取消）",
         )
         await db.commit()
         logger.info(

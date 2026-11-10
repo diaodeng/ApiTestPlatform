@@ -59,16 +59,23 @@ def test_similar_item_projects_match_details():
 
 
 def test_messages_page_returns_latest_limit_and_has_more(monkeypatch):
-    """消息按需接口应返回最近数量，并正确标记是否还有更早记录。"""
+    """消息按需接口应返回最近数量，并正确标记是否还有更早记录；类型过滤与游标参数透传 DAO。"""
     ticket = SimpleNamespace(ticket_id=1)
     rows = [SimpleNamespace(id=index, ticket_id=1, role="user", content=f"m-{index}") for index in range(1, 5)]
     monkeypatch.setattr(
         "modules.ticket.service.core.ticket_read_service.TicketDao.get_ticket_by_id_sync",
         lambda db, tid: ticket,
     )
+    captured_kwargs = {}
+
+    def fake_list_messages_sync(db, tid, limit, message_types=None, before_id=None):
+        captured_kwargs["message_types"] = message_types
+        captured_kwargs["before_id"] = before_id
+        return rows[-limit:]
+
     monkeypatch.setattr(
         "modules.ticket.service.core.ticket_read_service.TicketDao.list_messages_sync",
-        lambda db, tid, limit: rows[-limit:],
+        fake_list_messages_sync,
     )
 
     result = TicketReadService.get_messages_page(Mock(), 1, 2)
@@ -76,6 +83,14 @@ def test_messages_page_returns_latest_limit_and_has_more(monkeypatch):
     assert result is not None
     assert [item.id for item in result.items] == ["3", "4"]
     assert result.has_more is True
+    # 未传过滤参数时透传 None（兼容旧行为）
+    assert captured_kwargs["message_types"] is None
+    assert captured_kwargs["before_id"] is None
+
+    # 类型过滤与游标参数应原样透传 DAO
+    TicketReadService.get_messages_page(Mock(), 1, 2, message_types=["question"], before_id=99)
+    assert captured_kwargs["message_types"] == ["question"]
+    assert captured_kwargs["before_id"] == 99
 
 
 def test_snapshots_page_keeps_latest_first(monkeypatch):

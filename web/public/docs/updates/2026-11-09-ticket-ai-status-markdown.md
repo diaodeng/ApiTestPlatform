@@ -1,5 +1,16 @@
 # 工单AI分析记录实时状态与结果Markdown渲染
 
+## 追加：完整展示所有人追问与结果 + 按类型分页（2026-11-10 五次追加）
+
+用户反馈 AI分析tab 只能看到自己的提问与结果（prod INC00002245653B 实证）：
+
+- **根因**：消息接口无类型过滤，`limit=20` 窗口被 `external_comment` 飞书双向镜像消息挤占（该工单 31 条消息中镜像占 17 条），早期 question/analysis 被挤出窗口——**并非按用户过滤**，是时间窗口效应。
+- **接口扩展（纯增量兼容）**：`GET /ticket/{id}/messages/page` 新增 `messageTypes`（逗号分隔类型白名单）与 `beforeId`（向前翻页游标）两个可选参数；DAO `list_messages`/`list_messages_sync` 抽出共用 `_build_messages_page_stmt`（类型 IN 过滤 + `id < beforeId`）；不传参数行为与旧版完全一致（App 端等既有消费方零影响）。
+- **失败/取消入流**：`_process_task` 失败 catch 块与 `cancel_analysis_task_services`（同步+异步两版）补写 `role=ai, messageType=analysis` 终态消息，`attachments.taskStatus` 标记 failed/canceled；写入封装为 `_write_terminal_ai_message`（异常只告警不影响终态主流程，调用方在 `db.rollback()` 之后、commit 之前调用保证事务一致）。
+- **提交人归属修正**：新增 `_resolve_message_owner`（任务提交人 > 仅名称兜底 > system），`_persist_success_result` AI 消息创建人改用它——修复 prod AI 消息全为 system 的遗留问题（占位模型依赖 `submitted_by_id`，自动化任务为 None）。
+- **前端**：CollabTab 按 `messageTypes=question,analysis,conclusion` 拉取（窗口全留给链路消息）+ `hasMore` 时显示「加载更早记录」按钮（beforeId 追加头部）；AI 消息按 taskStatus 显示状态 tag（分析完成/分析失败/已取消，历史成功消息无标记按完成展示）；`resolveMessageAuthor` 统一发起人显示（AI 消息 system/空→"自动分析"+"系统"tag，追问显示真实姓名）。
+- 测试：`test_ticket_read_service` stub 适配新签名并补透传断言；消息域+AI域 49+12 subtests 全过，ruff、build:prod 通过。
+
 ## 追加：代码块配色修复（2026-11-09 同日四次追加）
 
 用户反馈 AI 结果中日志代码块淡灰不显眼（prod 工单 INC00002245653B 实证，raw_output 代码块标注 ```log）：

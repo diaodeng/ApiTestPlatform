@@ -140,7 +140,7 @@ export function getTicketEditDetail(ticketId) {
 }
 
 
-// 查询工单分页协同消息
+// 查询工单分页协同消息（params: limit/messageTypes/beforeId，类型过滤与游标为纯增量参数）
 export function getTicketMessagesPage(ticketId, params = {}) {
   return request({
     url: `/ticket/${ticketId}/messages/page`,

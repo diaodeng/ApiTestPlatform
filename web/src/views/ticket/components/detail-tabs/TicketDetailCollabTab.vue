@@ -103,8 +103,42 @@
         ...item,
         roleLabel: item.role || 'user',
         typeLabel: item.messageType || 'question',
+        // AI 消息终态（服务端写入 attachments.taskStatus）：failed=分析失败 / canceled=已取消 / success=分析完成
+        aiTaskStatus: String(item.attachments?.taskStatus || '').trim(),
       }))
   );
+
+  /**
+   * 解析 AI 消息的终态展示信息（tag 文案 + 类型）。
+   * 终态由服务端写入消息 attachments.taskStatus；历史成功消息无该标记，按"分析完成"展示。
+   * @param {object} item 消息对象。
+   * @returns {{label: string, tagType: string}|null} 终态展示信息；非 AI 消息返回 null。
+   */
+  function resolveAiMessageStatus(item) {
+    if (item.role !== 'ai') return null;
+    const status = item.aiTaskStatus;
+    if (status === 'failed') return { label: '分析失败', tagType: 'danger' };
+    if (status === 'canceled') return { label: '已取消', tagType: 'info' };
+    return { label: '分析完成', tagType: 'success' };
+  }
+
+  /**
+   * 解析消息发起人展示名。
+   * AI 消息：提交人名称为 system/空（自动化链路）时显示"自动分析"标识；否则"AI分析"。
+   * 追问消息：显示真实发起人姓名，缺失时兜底"追问"。
+   * @param {object} item 消息对象。
+   * @returns {{name: string, isAuto: boolean}} 发起人展示信息。
+   */
+  function resolveMessageAuthor(item) {
+    if (item.role === 'ai') {
+      const owner = String(item.createdByName || '').trim();
+      // 自动化链路任务无提交人，创建人为 system——展示"自动分析"标识
+      const isAuto = !owner || owner.toLowerCase() === 'system';
+      return { name: isAuto ? '自动分析' : 'AI分析', isAuto };
+    }
+    const name = String(item.createdByName || '').trim();
+    return { name: name || '追问', isAuto: false };
+  }
 
   // === 活跃AI任务状态跟踪 ===
   // AI 任务状态枚举与后端 TicketAiAnalysisStatus 对齐；终态集合用于判断轮询是否停止。
@@ -375,6 +409,26 @@
     saveTicketAiPreferencePatch({ aiModelName });
   }
 
+  // AI分析记录只拉取 AI 链路消息类型：后端按类型过滤后 limit 窗口全部留给链路消息，
+  // 不再被 external_comment 飞书镜像等系统消息挤占（此前 20 条窗口会把早期追问/结果挤出可见范围）
+  const AI_MESSAGE_TYPES = 'question,analysis,conclusion';
+  const MESSAGE_PAGE_SIZE = 20;
+  // 是否还有更早的链路消息（接口 hasMore），加载更多按钮显隐
+  const messagesHasMore = ref(false);
+  // 加载更早记录中标记
+  const loadingEarlier = ref(false);
+
+  /**
+   * 构造消息分页查询参数（类型过滤 + 可选游标）。
+   * @param {string|number} [beforeId] 向前翻页游标（上一页最早一条消息ID）
+   * @returns {object} 查询参数
+   */
+  function buildMessageQuery(beforeId) {
+    const params = { limit: MESSAGE_PAGE_SIZE, messageTypes: AI_MESSAGE_TYPES };
+    if (beforeId) params.beforeId = String(beforeId);
+    return params;
+  }
+
   /**
    * 刷新协同 tab 需要的详情数据。
    * @returns {Promise<void>} 加载完成 Promise。
@@ -385,10 +439,11 @@
       // 活跃任务状态独立于消息流，每次刷新都同步一次
       refreshActiveAiTask();
       return Promise.all([
-        getTicketMessagesPage(resolvedTicketId.value, { limit: 20 }),
+        getTicketMessagesPage(resolvedTicketId.value, buildMessageQuery()),
         getTicketSnapshotsPage(resolvedTicketId.value, { limit: 10 }),
       ]).then(([messagesResponse, snapshotsResponse]) => {
         ticketMessages.value = messagesResponse?.data?.items || [];
+        messagesHasMore.value = Boolean(messagesResponse?.data?.hasMore);
         ticketSnapshots.value = snapshotsResponse?.data?.items || [];
         return reloadDetailVersionsAndResetMessageForm();
       });
@@ -403,6 +458,35 @@
       })
       .finally(() => {
         loading.value = false;
+      });
+  }
+
+  /**
+   * 加载更早的 AI 链路消息（beforeId 游标向前翻页，结果追加到现有列表头部）。
+   * @returns {Promise<void>} 加载完成 Promise。
+   */
+  function loadEarlierMessages() {
+    if (loadingEarlier.value || !resolvedTicketId.value || !messagesHasMore.value) return Promise.resolve();
+    const earliest = ticketMessages.value?.[0];
+    if (!earliest?.id) {
+      messagesHasMore.value = false;
+      return Promise.resolve();
+    }
+    loadingEarlier.value = true;
+    return getTicketMessagesPage(resolvedTicketId.value, buildMessageQuery(earliest.id))
+      .then((response) => {
+        const items = response?.data?.items || [];
+        messagesHasMore.value = Boolean(response?.data?.hasMore);
+        if (items.length) {
+          // 已有列表按时间正序（旧→新），更早的一批插入头部
+          ticketMessages.value = [...items, ...ticketMessages.value];
+        }
+      })
+      .catch(() => {
+        proxy.$modal.msgWarning('加载更早记录失败，请重试');
+      })
+      .finally(() => {
+        loadingEarlier.value = false;
       });
   }
 
@@ -619,16 +703,38 @@
         <!-- 消息流内嵌活跃任务占位行：紧跟最新追问之后，任务终态（含失败/取消）后被真实结果消息替换 -->
         <el-empty v-if="!messageItems.length && !activeAiTask" description="暂无AI分析记录，输入追问后发送" />
         <div v-else class="ai-record-list">
+          <!-- 加载更早记录：hasMore 时显示，beforeId 游标向前翻页 -->
+          <div v-if="messagesHasMore" class="ai-record-load-more">
+            <el-button link type="primary" size="small" :loading="loadingEarlier" @click="loadEarlierMessages">
+              加载更早记录
+            </el-button>
+          </div>
           <article
             v-for="item in messageItems"
             :key="item.id"
             :class="['ai-record', item.role === 'ai' ? 'ai-record--assistant' : 'ai-record--user']"
           >
             <div class="record-head">
-              <!-- 追问显示真实发起人（后端 createdByName），AI 消息固定"AI分析" -->
-              <span class="record-author">{{ item.role === 'ai' ? 'AI分析' : (item.createdByName || '追问') }}</span>
-              <el-tag v-if="item.role === 'ai'" size="small" type="success" effect="plain">
-                {{ item.typeLabel }}
+              <!-- 追问显示真实发起人；AI 消息区分人工发起与自动化（自动分析标识） -->
+              <span class="record-author">{{ resolveMessageAuthor(item).name }}</span>
+              <el-tag v-if="resolveMessageAuthor(item).isAuto" size="small" type="info" effect="plain">
+                系统
+              </el-tag>
+              <el-tag
+                v-if="resolveAiMessageStatus(item)"
+                size="small"
+                :type="resolveAiMessageStatus(item).tagType"
+                effect="light"
+              >
+                {{ resolveAiMessageStatus(item).label }}
+              </el-tag>
+              <el-tag
+                v-else-if="item.role === 'user'"
+                size="small"
+                type="primary"
+                effect="plain"
+              >
+                追问
               </el-tag>
               <span class="record-time">{{ parseTime(item.createTime) }}</span>
               <el-button
@@ -909,6 +1015,12 @@
   }
 
   /* 活跃任务占位行：内嵌消息流末尾，与普通 AI 记录同构，虚线边框区分"尚未落定"的占位语义 */
+  .ai-record-load-more {
+    display: flex;
+    justify-content: center;
+    padding-bottom: 4px;
+  }
+
   .ai-record--pending {
     border: 1px dashed #c6e2ff;
     background: #f0f7ff;
