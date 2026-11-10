@@ -766,21 +766,16 @@ class HelperRuntime:
             return False, "流量不存在或已过期（仅运行中未被淘汰的流量支持导出）"
 
         try:
-            if normalized_fmt == "curl":
+            if normalized_fmt in ("curl", "httpie"):
+                # curl/httpie 依赖 ctx.options（export_preserve_original_ip 等），
+                # 必须经 Export addon 实例的命令方法 export_str(format, flow) 生成
                 export_addon = self._master.addons.get("export") if self._master else None
                 if export_addon is None:
                     return False, "导出插件未加载"
-                result = export_addon.export(flow, "curl")
+                result = export_addon.export_str(normalized_fmt, flow)
             else:
-                # raw/raw_request/raw_response/httpie 为纯函数；httpie 同样依赖 ctx，
-                # 统一走 addon 命令
-                if normalized_fmt in ("httpie",):
-                    export_addon = self._master.addons.get("export") if self._master else None
-                    if export_addon is None:
-                        return False, "导出插件未加载"
-                    result = export_addon.export(flow, "httpie")
-                else:
-                    result = getattr(mitm_export, normalized_fmt)(flow)
+                # raw/raw_request/raw_response 为纯函数，直接调用
+                result = getattr(mitm_export, normalized_fmt)(flow)
             if isinstance(result, bytes):
                 # raw 系列返回字节：按 utf-8 解码（二进制体替换占位，避免解码失败）
                 result = result.decode("utf-8", errors="replace")

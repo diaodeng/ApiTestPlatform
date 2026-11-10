@@ -60,9 +60,9 @@ class _FakeProtocol:
 
 
 class _FakeExportAddon:
-    """Export addon 替身：真实走 mitmproxy 导出函数（ctx 依赖由测试注入）。"""
+    """Export addon 替身：契约对齐真实 addon 的命令方法 export_str(format, flow)。"""
 
-    def export(self, flow, fmt):
+    def export_str(self, fmt, flow):
         from mitmproxy.addons import export as export_mod
         fn = export_mod.curl_command if fmt == "curl" else export_mod.httpie_command
         return fn(flow)
@@ -125,11 +125,12 @@ class TestExportFlow:
 
         flow = tflow.tflow()
         runtime = _runtime_with_flow(flow, with_master=True)
-        # curl/httpie 依赖 ctx.options：真实装载 Export addon 注册选项后调用
+        # curl/httpie 依赖 ctx.options：真实装载 Export addon 后走 export_str 命令方法
         async def _run():
             o = Options()
             m = Master(o)
             m.addons.add(Export())
+            runtime._master = m  # 必须指向真实 Master：验证真实 Export 实例而非替身
             return runtime.export_flow(flow.id, "curl")
         ok, text = asyncio.run(_run())
         assert ok is True
@@ -150,6 +151,7 @@ class TestExportFlow:
             o = Options()
             m = Master(o)
             m.addons.add(Export())
+            runtime._master = m
             return runtime.export_flow(flow.id, "httpie")
         ok, text = asyncio.run(_run())
         assert ok is True
