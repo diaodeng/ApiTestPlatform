@@ -674,6 +674,7 @@ INSERT INTO sys_dict_data VALUES(88,0,"SuiteRun","4","hrm_run_way","","success",
 INSERT INTO sys_dict_data VALUES(93,0,"ProjectRun","8","hrm_run_way","","success","N","0","admin",sysdate(),"admin",null,"");
 INSERT INTO sys_dict_data VALUES(98,4,"标记失败","5","hrm_run_status","","warning","N","0","admin",sysdate(),"admin",null,"");
 INSERT INTO sys_dict_data VALUES(103,3,"标记通过","6","hrm_run_status","","primary","N","0","admin",sysdate(),"admin",null,"");
+INSERT INTO sys_dict_data VALUES(199,5,"已终止","7","hrm_run_status","","warning","N","0","admin",sysdate(),"admin",null,"");
 INSERT INTO sys_dict_data VALUES(108,0,"正常","2","qtr_data_status","","success","N","0","admin",sysdate(),"admin",null,"");
 INSERT INTO sys_dict_data VALUES(113,1,"停用","1","qtr_data_status","","danger","N","0","admin",sysdate(),"admin",null,"");
 INSERT INTO sys_dict_data VALUES(118,0,"项目","1","qtr_data_type","","default","N","0","admin",sysdate(),"admin",null,"");

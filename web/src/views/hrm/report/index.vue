@@ -92,12 +92,22 @@
       </el-table-column>
       <el-table-column
         label="操作"
-        width="120"
+        width="150"
         align="center"
         class-name="small-padding fixed-width"
         fixed="right"
       >
         <template #default="scope">
+          <el-button
+            v-if="scope.row.status === 9"
+            link
+            type="danger"
+            icon="SwitchButton"
+            @click="handleStopRun(scope.row)"
+            v-hasPermi="['hrm:case:run']"
+            title="停止执行"
+          >
+          </el-button>
           <el-button
             link
             type="warning"
@@ -249,6 +259,21 @@
       .then(() => {
         getList();
         proxy.$modal.msgSuccess('删除成功');
+      })
+      .catch(() => {});
+  }
+
+  /** 停止执行按钮操作（仅执行中报告显示）：发送停止指令，当前用例执行完成后中断 */
+  function handleStopRun(row) {
+    proxy.$modal
+      .confirm('是否确认停止报告"' + (row.reportName || row.reportId) + '"的执行？未开始的用例将不再执行。')
+      .then(function () {
+        // reportId 为雪花 BIGINT，统一按字符串传递避免精度丢失
+        return ReportApi.stopRun(String(row.reportId));
+      })
+      .then((response) => {
+        proxy.$modal.msgSuccess(response.msg || '停止指令已发送');
+        getList();
       })
       .catch(() => {});
   }

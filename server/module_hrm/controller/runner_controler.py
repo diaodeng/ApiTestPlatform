@@ -13,16 +13,18 @@ from module_admin.annotation.log_annotation import log_decorator
 from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_admin.service.login_service import LoginService
+from module_hrm.dao.report_dao import ReportDao
 from module_hrm.dao.run_detail_dao import RunDetailDao
 from module_hrm.entity.dto.case_dto import CaseModelForApi
 from module_hrm.entity.vo.case_vo import CaseModel, CaseRunModel
-from module_hrm.entity.vo.report_vo import ReportListModel
+from module_hrm.entity.vo.report_vo import ReportListModel, ReportRunStopModel
 from module_hrm.entity.vo.run_detail_vo import RunDetailDelModel, RunDetailQueryModel
 from module_hrm.enums.enums import CaseRunStatus
 from module_hrm.service.debugtalk_service import DebugTalkHandler, DebugTalkService
 from module_hrm.service.runner.case_data_handler import CaseInfoHandle, ForwardRulesHandler, ParametersHandler
 from module_hrm.service.runner.case_runner import TestRunner
 from module_hrm.service.runner.runner_service import run_by_async, save_run_detail
+from module_task.runtime_control import request_run_stop
 from utils.log_util import logger
 from utils.message_util import TestResultPushHandler
 from utils.page_util import PageResponseModel
@@ -59,6 +61,46 @@ async def run_test(request: Request,
         # 异步推送失败消息：推送属旁路逻辑，失败不应阻塞错误响应返回，也不应在事件循环内做同步网络 IO
         asyncio.create_task(TestResultPushHandler(run_info, report_info).push_async(
             f"【{current_user.user.user_name}】于{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}开始的测试【{run_info.report_name}】失败了!\n{e}"))
+        return ResponseUtil.error(msg=str(e))
+
+
+@runnerController.post("/stop",
+                       dependencies=[Depends(CheckUserInterfaceAuth('hrm:case:run'))])
+@log_decorator(title='停止执行', business_type=1)
+async def stop_run(request: Request,
+                   stop_info: ReportRunStopModel,
+                   query_db: Session = Depends(get_db),
+                   current_user: CurrentUserModel = Depends(LoginService.get_current_user)):
+    """
+    停止指定报告的手动执行。
+
+    实现过程：
+    1. 校验报告存在且状态为 running（9），已结束的报告返回失败提示；
+    2. 写入 Redis 停止标记（hrm:run:stop:{report_id}，带 TTL 兜底）；
+    3. 执行循环在用例粒度轮询该标记，命中后中断执行并走报告中止收尾分支。
+
+    :param request: FastAPI 请求对象。
+    :param stop_info: 停止请求体（reportId，兼容字符串 BIGINT）。
+    :param query_db: 数据库会话。
+    :param current_user: 当前登录用户，用于标记载荷记录操作人。
+    :return: 停止结果响应。
+    """
+    try:
+        report_info = await ReportDao.get_by_id(query_db, stop_info.report_id)
+        if not report_info:
+            return ResponseUtil.failure(msg=f"报告[{stop_info.report_id}]不存在")
+        if report_info.status != CaseRunStatus.running.value:
+            return ResponseUtil.failure(msg=f"报告[{stop_info.report_id}]当前状态非执行中，无需停止")
+
+        if not request_run_stop(stop_info.report_id, operator=current_user.user.user_name):
+            return ResponseUtil.error(msg=f"写入停止标记失败[{stop_info.report_id}]，请检查 Redis 连接")
+
+        logger.info(
+            f"手动执行停止请求已提交：report_id={stop_info.report_id}，operator={current_user.user.user_name}"
+        )
+        return ResponseUtil.success(msg=f"停止指令已发送，报告[{stop_info.report_id}]将在当前用例执行完成后中断")
+    except Exception as e:
+        logger.exception(e)
         return ResponseUtil.error(msg=str(e))
 
 

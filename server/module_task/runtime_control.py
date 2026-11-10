@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+from datetime import datetime
 from urllib.parse import quote
 
 from redis import Redis
@@ -7,6 +9,8 @@ from redis import Redis
 from config.env import RedisConfig
 
 TASK_STOP_PREFIX = "celery:task:stop"
+RUN_STOP_PREFIX = "hrm:run:stop"
+RUN_STOP_TTL_SECONDS = 600
 
 
 class TaskStopRequestedError(RuntimeError):
@@ -97,5 +101,77 @@ def clear_task_runtime_state(task_id: int) -> None:
         return
     try:
         get_runtime_client().delete(build_task_stop_key(task_id))
+    except Exception:
+        pass
+
+
+def build_run_stop_key(report_id: int) -> str:
+    """
+    构建手动执行停止请求键（以报告ID为粒度）。
+
+    :param report_id: 测试报告ID。
+    :return: Redis 键名。
+    """
+    return f"{RUN_STOP_PREFIX}:{report_id}"
+
+
+def request_run_stop(report_id: int, operator: str = "") -> bool:
+    """
+    写入手动执行停止请求标记。
+
+    说明：手动执行链路不在 Celery 任务体系中（无 task_id），以报告ID为唯一运行标识；
+    执行循环按用例粒度轮询该标记，命中即中断。标记带 TTL 兜底，避免残留键影响
+    同 report_id 的后续复用（报告ID为雪花ID实际不会复用，TTL 仅作安全兜底）。
+
+    :param report_id: 测试报告ID。
+    :param operator: 操作人（仅记录在标记载荷中便于排查）。
+    :return: 是否写入成功。
+    """
+    if not report_id:
+        return False
+    try:
+        get_runtime_client().set(
+            build_run_stop_key(report_id),
+            json.dumps(
+                {
+                    "report_id": report_id,
+                    "operator": operator or "",
+                    "requested_at": datetime.now().isoformat(),
+                },
+                ensure_ascii=False,
+            ),
+            ex=RUN_STOP_TTL_SECONDS,
+        )
+        return True
+    except Exception:
+        return False
+
+
+def is_run_stop_requested(report_id: int) -> bool:
+    """
+    判断指定报告的手动执行是否已收到停止请求。
+
+    :param report_id: 测试报告ID。
+    :return: 是否已请求停止。
+    """
+    if not report_id:
+        return False
+    try:
+        return bool(get_runtime_client().get(build_run_stop_key(report_id)))
+    except Exception:
+        return False
+
+
+def clear_run_stop(report_id: int) -> None:
+    """
+    清理手动执行停止标记。
+
+    :param report_id: 测试报告ID。
+    :return: 无。
+    """
+    if not report_id:
+        return
+    try:
+        get_runtime_client().delete(build_run_stop_key(report_id))
     except Exception:
         pass

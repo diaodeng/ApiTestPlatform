@@ -37,7 +37,11 @@ from module_hrm.service.debugtalk_service import DebugTalkHandler, DebugTalkServ
 from module_hrm.service.runner.case_data_handler import CaseInfoHandle, ParametersHandler
 from module_hrm.service.runner.case_runner import TestRunner
 from module_hrm.service.runner.run_error_service import build_run_error_records, mark_case_run_failed
-from module_task.runtime_control import TaskStopRequestedError, is_task_stop_requested
+from module_task.runtime_control import (
+    TaskStopRequestedError,
+    is_run_stop_requested,
+    is_task_stop_requested,
+)
 from utils.log_util import logger
 from utils.message_util import TestResultPushHandler
 from utils.metrics.task_memory import get_task_memory_observer
@@ -209,6 +213,18 @@ async def run_by_batch(run_info: CaseRunModel, user=None) -> list[bool | int]:
         env_orm = await run_in_threadpool(EnvDao.get_env_by_id, query_db, run_info.env)
     env_obj = EnvModel.model_validate(env_orm)
 
+    def _check_run_stop() -> None:
+        """
+        统一检查手动终止请求：定时任务链路按 task_id（Celery 停止标记），
+        手动执行链路按 report_id（报告页停止按钮写入的标记）。命中即抛中止异常。
+        """
+        task_id = int((run_info.global_vars or {}).get("_task_id") or 0)
+        if task_id and is_task_stop_requested(task_id):
+            raise TaskStopRequestedError("任务已手动终止")
+        report_id = int(run_info.report_id or 0)
+        if report_id and report_id > 0 and is_run_stop_requested(report_id):
+            raise TaskStopRequestedError("执行已手动停止")
+
     try:
         limit = httpx.Limits(max_connections=100, max_keepalive_connections=50)
         # client 级默认超时：未启用步骤级超时的请求兜底，避免请求无限等待占死信号量槽位。
@@ -218,9 +234,7 @@ async def run_by_batch(run_info: CaseRunModel, user=None) -> list[bool | int]:
         async with httpx.AsyncClient(limits=limit, http2=True, timeout=default_timeout) as client:
             run_info.http_client = client
             for project_id, ids in all_cases.items():  # 按项目执行
-                task_id = int((run_info.global_vars or {}).get("_task_id") or 0)
-                if task_id and is_task_stop_requested(task_id):
-                    raise TaskStopRequestedError("任务已手动终止")
+                _check_run_stop()
                 if not ids:
                     continue
 
@@ -348,14 +362,23 @@ async def _run_worker(
     result_queue: asyncio.Queue,
     run_info,
 ):
+    def _worker_stop_hit() -> bool:
+        """
+        worker 侧停止检查：定时任务按 task_id、手动执行按 report_id，任一命中即视为已请求终止。
+        """
+        task_id = int((getattr(run_info, "global_vars", {}) or {}).get("_task_id") or 0)
+        if task_id and is_task_stop_requested(task_id):
+            return True
+        report_id = int(getattr(run_info, "report_id", 0) or 0)
+        return bool(report_id > 0 and is_run_stop_requested(report_id))
+
     while True:
         case_data = await queue.get()
         if case_data is None:
             await result_queue.put(None)
             queue.task_done()
             break
-        task_id = int((getattr(run_info, "global_vars", {}) or {}).get("_task_id") or 0)
-        if task_id and is_task_stop_requested(task_id):
+        if _worker_stop_hit():
             # 检测到手动终止标记：不再抛异常，改为丢弃余量并优雅退出。
             # 终止信号的传播由生产者（run_by_concurrent 主流程）统一负责，
             # worker 优雅退出可避免异常路径跳过收尾（writer flush 等）。
@@ -444,9 +467,13 @@ async def run_by_concurrent(
     try:
         async for case_data in get_case_info_batch(case_ids, env_obj):
             task_id = int((run_info.global_vars or {}).get("_task_id") or 0)
+            report_id = int(run_info.report_id or 0)
             if task_id and is_task_stop_requested(task_id):
                 await _stop_all_workers()
                 raise TaskStopRequestedError("任务已手动终止")
+            if report_id > 0 and is_run_stop_requested(report_id):
+                await _stop_all_workers()
+                raise TaskStopRequestedError("执行已手动停止")
             await run_queue.put(case_data)
     except TaskStopRequestedError:
         # 生产者加载阶段已按检测点终止；此处仅保证终止异常继续向上传播，
@@ -554,9 +581,12 @@ async def run_by_async(
             with SessionLocal() as query_db:
                 report_info = await ReportDao.get_by_id(query_db, report_id)
                 report_info.test_duration = time.time() - test_start_time
-                report_info.status = CaseRunStatus.failed.value
-                report_info.total = 0
-                report_info.success = 0
+                # 独立"已终止"状态（warnings=7）：与执行失败（2）区分，前端按字典展示；
+                # 保留已执行部分的统计（停止前 writer 已 flush 的 total/success 真实值），
+                # 未取到统计时按 0 处理
+                report_info.status = CaseRunStatus.warnings.value
+                report_info.total = int(report_info.total or 0)
+                report_info.success = int(report_info.success or 0)
                 await run_in_threadpool(query_db.commit)
         raise
     except Exception as e:

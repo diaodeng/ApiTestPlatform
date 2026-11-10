@@ -17,6 +17,35 @@ updated: 2026-11-10
 - 批C：Redis 停止检查客户端单例化 + 断言 JSON 缓存
 - 批F：残留同步点收尾（push_async 切换、历史接口线程池化、gc 移线程池）
 
+## 追加：手动执行停止功能（2026-11-11）
+
+### 背景
+
+批A修复后，定时任务可通过任务页「执行中任务→终止」真正停止；但手动执行（`/hrm/runner/test`）不在 Celery 任务体系内（`global_vars._task_id=0`），既无停止入口也无停止通道。
+
+### 方案：循环内标记 + 报告页停止按钮
+
+- **运行标识**：手动执行以 `report_id` 为唯一运行标识（报告执行开始即创建）；
+- **停止标记**：Redis 键 `hrm:run:stop:{report_id}`（独立前缀，与定时任务的 `celery:task:stop:{task_id}` 空间隔离；ID 空间类型不同但语义分开更干净），载荷含操作人与时间，TTL 600s 兜底；
+- **能力函数**：`runtime_control.py` 新增 `request_run_stop / is_run_stop_requested / clear_run_stop`，复用既有单例客户端；
+- **检查点接入**：`runner_service.py` 三处检查点（run_by_batch 每项目、_run_worker 每用例、run_by_concurrent 生产者每用例）统一扩展为"task_id 或 report_id 任一命中即停"，worker 侧命中后优雅退出（复用批A机制），生产者侧命中后 `_stop_all_workers` 整组取消并抛 `TaskStopRequestedError` 走报告中止收尾；
+- **停止接口**：`POST /hrm/runner/stop`（权限 `hrm:case:run`），校验报告存在且状态=running(9) 后写标记；`ReportRunStopModel.report_id` 兼容字符串 BIGINT 入参（前端按字符串传避免精度丢失）；
+- **前端**：报告页（hrm/report）状态=running 的行操作列新增「停止执行」按钮（icon SwitchButton，`String(reportId)` 传参），确认弹窗后调用并刷新列表。
+
+### 语义边界
+
+- **停止粒度 = 用例间**：正在执行的用例会跑完（配合批B步骤超时 5s，单用例最长阻塞有限）；未开始的用例直接丢弃；
+- **已产生结果不丢**：writer 在取消前 flush 缓冲，已执行用例的结果正常落库；
+- **报告状态**：停止后走 `run_by_async` 的 `TaskStopRequestedError` 分支（批A修复），当前状态记为 failed；与"失败"的区分暂用 last_message/日志体现，未新增"已中止"状态枚举（可选后续增强）；
+- **同步模式可用**：isAsync=false 时执行阻塞 HTTP 请求，但停止检查在独立 Redis 键上，报告页另开会话仍可停止。
+
+### 验证
+
+- ruff 零新增（3 个报错均为存量行）、AST 通过、pytest 全量与基线一致（1F/6E 存量）；
+- 冒烟：run 停止键构建/零值短路、ReportRunStopModel 字符串 BIGINT 归一化通过；
+- 前端 vite build exit=0。
+
+
 ## 决策与实现
 
 ### 1. 手动终止链路（批A）
