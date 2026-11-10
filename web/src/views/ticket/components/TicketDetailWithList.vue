@@ -17,6 +17,7 @@
     listTicketIssues,
     retryTicketAiAnalysis,
     cancelTicketAiAnalysis,
+    resendTicketAiResultReply,
     saveTicketLogPullProjectVendorMap,
     translateTicketDescription,
     unbindTicketIssue,
@@ -149,6 +150,7 @@
   const aiAnalysisSubmitting = ref(false);
   const aiAnalysisRetryLoading = ref(false);
   const aiAnalysisCancelLoading = ref(false);
+  const aiReplyResendLoading = ref(false);
   const aiAnalysisRefreshLoading = ref(false);
   const aiAnalysisOpen = ref(false);
   const aiAnalysisLogPullLoading = ref(false);
@@ -873,6 +875,56 @@
       Boolean(row?.taskId) &&
       ['failed', 'canceled'].includes(String(row.status || '').toLowerCase())
     );
+  }
+
+  /**
+   * 判断任务是否可补发结果回帖：仅分析成功或失败的终态任务、且尚未回帖过时可用。
+   * 后端对已回帖任务有任务级幂等拒绝，前端按钮显隐与之对齐，避免无效操作。
+   * @param {object} row AI 任务行
+   * @returns {boolean} 是否显示补发按钮
+   */
+  function canResendAiReply(row) {
+    return (
+      Boolean(row?.taskId) &&
+      ['success', 'failed'].includes(String(row.status || '').toLowerCase()) &&
+      !row?.resultRepliedAt
+    );
+  }
+
+  /**
+   * 手动补发 AI 分析结果回帖到工单群话题。
+   * 适用于分析完成但结果未回帖的任务（发送失败、当时配置未开启等）；
+   * 不重新执行分析，服务端直接读取任务持久化结果渲染发送。
+   * @param {object} row AI 任务行
+   * @returns {Promise<void>} 补发完成 Promise
+   */
+  function resendAiResultReply(row) {
+    if (!row?.taskId) {
+      return;
+    }
+    proxy.$modal
+      .confirm(`是否确认补发 AI 分析任务 #${row.taskId} 的结果到工单群话题？补发不会重新执行分析。`)
+      .then(() => {
+        aiReplyResendLoading.value = true;
+        return resendTicketAiResultReply(currentTicketId.value, row.taskId);
+      })
+      .then(async (response) => {
+        const payload = response?.data || response || {};
+        if (payload.is_success === false) {
+          proxy.$modal.msgError(payload.message || '补发失败');
+        } else {
+          proxy.$modal.msgSuccess('AI分析结果已补发到工单群话题');
+        }
+        return loadAiAnalysisTasks(true);
+      })
+      .catch((error) => {
+        if (error !== 'cancel' && error !== 'close') {
+          proxy.$modal.msgError(extractReadableError(error, 'AI结果回帖补发失败'));
+        }
+      })
+      .finally(() => {
+        aiReplyResendLoading.value = false;
+      });
   }
 
   /**
@@ -2013,9 +2065,19 @@
       <el-table-column label="总 Token" width="120" align="center">
         <template #default="scope">{{ formatTokenCount(scope.row.totalTokenCount) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="180" align="center" fixed="right">
+      <el-table-column label="操作" width="230" align="center" fixed="right">
         <template #default="scope">
           <el-button link type="primary" @click="openAiTaskDetail(scope.row)">查看原文</el-button>
+          <el-button
+            v-if="canResendAiReply(scope.row)"
+            link
+            type="success"
+            :loading="aiReplyResendLoading"
+            @click="resendAiResultReply(scope.row)"
+            v-hasPermi="['ticket:ai:analysis:run']"
+          >
+            补发回帖
+          </el-button>
           <el-button
             v-if="canRetryAiTask(scope.row)"
             link

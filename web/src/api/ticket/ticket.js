@@ -904,6 +904,15 @@ export function cancelTicketAiAnalysis(ticketId, taskId) {
   });
 }
 
+// 手动补发AI分析结果回帖到工单群话题（分析已完成但结果未回帖的任务）
+export function resendTicketAiResultReply(ticketId, taskId) {
+  return request({
+    url: `/ticket/${ticketId}/ai-analysis/tasks/${taskId}/reply-resend`,
+    method: 'post',
+    showErrorMessage: false,
+  });
+}
+
 // 查询日志拉取文本内容
 export function getTicketLogPullContent(recordId, query) {
   return request({
