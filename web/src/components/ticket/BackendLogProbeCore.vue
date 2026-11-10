@@ -7,6 +7,7 @@
    * - 应用范围多选/全部注册应用；
    * - 可选文件圈定：action=list-files 拉取各应用日志文件清单（同应用同名跨实例
    *   去重合并），用户勾选后 locate/fetch 只扫所选文件；
+   * - 探测结果行级"拉取"按钮：把该应用命中文件填入文件圈定并直接触发 fetch；
    * - 结果区 el-tabs 分页签：探测结果（参与图谱）/ 拉取结果，跳过原因收进页签内折叠。
    *
    * 差异点由插槽/props 控制：
@@ -15,6 +16,7 @@
    */
   import { computed, getCurrentInstance, onMounted, ref } from 'vue';
   import AgentSelect from '@/components/common/AgentSelect.vue';
+  import LogViewerComponent from '@/components/hrm/common/logVewComponent.vue';
   import { getTicketBackendLogConfig, getTicketBackendLogContent, probeTicketBackendLog } from '@/api/ticket/logPull';
 
   const props = defineProps({
@@ -67,6 +69,7 @@
     apps: [],
     useAllApps: false,
     maxLines: 200,
+    contextLines: 0, // fetch 命中行前后上下文行数（0=不带上下文）
     includeLarge: false,
     files: [], // 圈定的文件名（按应用分组选择后摊平为裸文件名数组）
   });
@@ -171,6 +174,8 @@
     apps: form.value.useAllApps ? undefined : form.value.apps,
     all: form.value.useAllApps || undefined,
     maxLines: form.value.maxLines || undefined,
+    // 上下文行数：0=不下发（Agent 用 caps 默认，当前默认也是 0）
+    contextLines: form.value.contextLines || undefined,
     includeLarge: form.value.includeLarge || undefined,
     files: form.value.files.length ? form.value.files : undefined,
     // fetch 产物登记为 Agent 受控资源，结果行回传 resourceId 供"查看"取回正文
@@ -237,6 +242,35 @@
     } finally {
       fetching.value = false;
     }
+  };
+
+  // ---------- 探测结果行级"拉取"：把该应用命中文件填入圈定并触发 fetch ----------
+  /**
+   * hitFiles 是全路径（Pod 内绝对路径），fetch 的 files 参数只收裸文件名
+   * （执行器按 -name 匹配，天然覆盖持有该文件的全部实例）——这里取 basename。
+   * 超 20 个执行器白名单会拒，超出部分截断并提示。
+   */
+  const handleFetchFromLocate = row => {
+    const names = (row?.hitFiles || [])
+      .map(f => String(f || '').split('/').pop())
+      .filter(Boolean);
+    if (!names.length) return;
+    const MAX_FILES = 20;
+    const unique = [...new Set(names)];
+    if (unique.length > MAX_FILES) {
+      proxy.$modal.msgWarning(`命中文件 ${unique.length} 个超出单次圈定上限 ${MAX_FILES} 个，已截断（可改用文件圈定弹窗选择）`);
+    }
+    const picked = unique.slice(0, MAX_FILES);
+    // 命中文件若是大文件分片，自动带 includeLarge（否则文件集合不含大分片会静默漏扫）
+    const needLarge = picked.some(n => !/\.log$/i.test(n));
+    form.value.files = picked;
+    selectedFileMap.value = { [row.app]: new Set(picked) };
+    if (needLarge && !form.value.includeLarge) {
+      form.value.includeLarge = true;
+      proxy.$modal.msgInfo('命中含轮转分片，已自动勾选"追加扫描近期大文件"');
+    }
+    proxy.$modal.msgSuccess(`已圈定 ${row.name || row.app} 的 ${picked.length} 个文件，开始拉取`);
+    handleFetch();
   };
 
   // ---------- compact 模式：从工单标题/描述提取 tid ----------
@@ -385,13 +419,19 @@
       <!-- 高级项：独立页平铺；工单 tab 折叠 -->
       <template v-if="!compact">
         <el-row :gutter="16">
-          <el-col :xs="24" :lg="12">
+          <el-col :xs="24" :lg="8">
             <el-form-item label="拉取行数上限">
               <el-input-number v-model="form.maxLines" :min="10" :max="1000" :step="50" />
               <span class="form-tip">fetch 每应用最大行数（上限 1000）</span>
             </el-form-item>
           </el-col>
-          <el-col :xs="24" :lg="12">
+          <el-col :xs="24" :lg="8">
+            <el-form-item label="上下文行数">
+              <el-input-number v-model="form.contextLines" :min="0" :max="50" :step="5" />
+              <span class="form-tip">命中行前后各取 N 行（0=不带）</span>
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :lg="8">
             <el-form-item label="">
               <el-checkbox v-model="form.useAllApps">探测全部注册应用</el-checkbox>
               <el-checkbox v-model="form.includeLarge">追加扫描近期大文件（分钟级耗时）</el-checkbox>
@@ -412,6 +452,12 @@
               </el-form-item>
             </el-col>
             <el-col :xs="24" :lg="12">
+              <el-form-item label="上下文行数">
+                <el-input-number v-model="form.contextLines" :min="0" :max="50" :step="5" />
+                <span class="form-tip">命中行前后各取 N 行（0=不带）</span>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :lg="24">
               <el-form-item label="">
                 <el-checkbox v-model="form.useAllApps">探测全部注册应用</el-checkbox>
                 <el-checkbox v-model="form.includeLarge">追加扫描近期大文件</el-checkbox>
@@ -450,6 +496,17 @@
                 <div v-if="(scope.row.hitFiles || []).length" class="hit-files">
                   <div v-for="f in scope.row.hitFiles" :key="f" class="hit-file-line">{{ f }}</div>
                 </div>
+                <span v-else>-</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="80" align="center">
+              <template #default="scope">
+                <el-button
+                  v-if="(scope.row.hitFiles || []).length"
+                  link
+                  type="success"
+                  @click="handleFetchFromLocate(scope.row)"
+                >拉取</el-button>
                 <span v-else>-</span>
               </template>
             </el-table-column>
@@ -552,20 +609,25 @@
       </template>
     </el-dialog>
 
-    <!-- 产物正文查看弹窗 -->
+    <!-- 产物正文查看弹窗：90% 宽 + 公共日志查看组件（搜索高亮/上一处下一处/换行切换/级别着色） -->
     <el-dialog
       v-model="contentViewOpen"
       :title="`探查日志 - ${contentViewData?.fileName || ''}`"
-      width="900px"
+      width="90%"
+      top="4vh"
       append-to-body
       destroy-on-close
+      class="content-view-dialog"
     >
       <div v-loading="contentViewLoading" class="content-view-body">
         <template v-if="contentViewData">
-          <div class="content-view-meta">
-            {{ contentViewData.fileName }} · {{ contentViewData.size }} 字节
-          </div>
-          <pre class="content-view-pre">{{ contentViewData.content }}</pre>
+          <LogViewerComponent
+            :logs="contentViewData.content || ''"
+            :auto-scroll="false"
+            :max-line-length="0"
+            :show-search="true"
+            class="content-view-log"
+          />
         </template>
       </div>
       <template #footer>
@@ -647,25 +709,14 @@
     font-size: 12px;
   }
   .content-view-body {
-    min-height: 200px;
+    height: calc(84vh - 110px);
+    min-height: 300px;
+    display: flex;
+    flex-direction: column;
   }
-  .content-view-meta {
-    margin-bottom: 8px;
-    color: var(--el-text-color-secondary);
-    font-size: 12px;
-  }
-  .content-view-pre {
-    max-height: 60vh;
-    overflow: auto;
-    margin: 0;
-    padding: 12px;
-    background: var(--el-fill-color-light);
-    border-radius: 4px;
-    font-family: monospace;
-    font-size: 12px;
-    line-height: 1.6;
-    white-space: pre-wrap;
-    word-break: break-all;
+  .content-view-log {
+    flex: 1;
+    min-height: 0;
   }
   .w100 {
     width: 100%;

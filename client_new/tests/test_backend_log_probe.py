@@ -445,3 +445,99 @@ def test_early_stop_hit_check_none_falls_back_truthy():
         pods, lambda se: (lambda pod: "hit" if pod.podIP == pods[1].podIP else ""))
     assert early_stop is True
     assert results[1] == "hit"
+
+
+# ---------- contextLines 上下文行（2026-11-11：此前是死参数，_grep_cmd 从未拼入 -C） ----------
+
+def test_grep_cmd_fetch_context_zero_no_c_flag():
+    """context=0 时不得出现 -C（保持历史行为零回归）。"""
+    service = _make_service()
+    cmd = service._grep_cmd(["/logs/d"], ["kw"], max_files=20, timeout_sec=40,
+                            list_mode=False, max_lines=50, context=0, scan_large=False)
+    assert "-C " not in cmd
+
+
+def test_grep_cmd_fetch_context_adds_c_flag():
+    """fetch 非清单模式 context>0 拼入 -C N。"""
+    service = _make_service()
+    cmd = service._grep_cmd(["/logs/d"], ["kw"], max_files=20, timeout_sec=40,
+                            list_mode=False, max_lines=50, context=10, scan_large=False)
+    assert " -C 10 " in cmd
+
+
+def test_grep_cmd_locate_ignores_context():
+    """locate（清单模式）不受 context 影响——文件名清单不需要上下文行。"""
+    service = _make_service()
+    cmd = service._grep_cmd(["/logs/d"], ["kw"], max_files=20, timeout_sec=40,
+                            list_mode=True, max_lines=0, context=30, scan_large=False)
+    assert "-C " not in cmd
+
+
+def test_grep_cmd_context_clamped_to_50():
+    """context 超上限 50 时限幅（防行数爆炸）。"""
+    service = _make_service()
+    cmd = service._grep_cmd(["/logs/d"], ["kw"], max_files=20, timeout_sec=40,
+                            list_mode=False, max_lines=50, context=999, scan_large=False)
+    assert " -C 50 " in cmd
+
+
+def test_fetch_context_lines_request_override():
+    """fetch 的 context_lines 请求级覆盖 caps.contextLines（None=用默认）。"""
+    service = _make_service()
+    assert service.caps["contextLines"] == 0
+    captured = {}
+
+    def fake_grep_cmd(dirs, keys, max_files, timeout_sec, list_mode, max_lines,
+                     context, scan_large=False, file_names=None):
+        captured["context"] = context
+        return "echo __CMD_END__"
+
+    service._grep_cmd = fake_grep_cmd
+    service._own_active_dir = lambda pod, app: ["/logs/d"]
+    service.exec_in_pod = lambda pod, cmd, timeout_sec=None: ("", "cmd_end")
+    service.enum_pods = lambda app: [_make_pod(1)]
+    result = service.fetch("abc.12.1700000000000", context_lines=15)
+    assert captured["context"] == 15
+    # None → 回退 caps 默认
+    captured.clear()
+    service.fetch("abc.12.1700000000000")
+    assert captured["context"] == 0
+    assert result.ok is False  # 无内容输出
+
+
+# ---------- list-files 文件名口径（2026-11-11：放宽为 *.log* 含轮转分片，排除压缩产物） ----------
+
+def test_list_files_log_name_pattern():
+    """文件名口径：主 .log 与轮转分片收录，.gz 等压缩产物排除。"""
+    from services.backend_log_probe.probe_service import _LOG_FILE_NAME_RE, _LOG_EXCLUDE_SUFFIXES
+    def ok(name):
+        return bool(_LOG_FILE_NAME_RE.search(name)) and not name.lower().endswith(_LOG_EXCLUDE_SUFFIXES)
+    assert ok("app.log")
+    assert ok("app.log.2026-11-10")      # 当天分片（此前被 endswith(".log") 过滤掉）
+    assert ok("app.log.1")
+    assert ok("app.LOG")                  # 大小写不敏感
+    assert not ok("app.log.gz")           # 压缩产物排除
+    assert not ok("app.txt")              # 非 .log 家族
+    assert not ok("app.loggz")            # 误配形态排除
+
+
+def test_list_files_parses_shards_from_ls_output():
+    """list_files 解析 ls -l 输出：轮转分片不再被丢弃（价签应用文件列表不全根因修复）。"""
+    service = _make_service()
+    service.enum_pods = lambda app: [_make_pod(1)]
+    service.caps = dict(service.caps)
+    ls_output = (
+        "-rw-r--r-- 1 root root 12345678 Nov 10 10:00 app.log\n"
+        "-rw-r--r-- 1 root root  2000000 Nov 10 09:00 app.log.2026-11-10-0900\n"
+        "-rw-r--r-- 1 root root   500000 Nov 10 08:00 app.log.2026-11-10-0800.gz\n"
+        "drwxr-xr-x 2 root root     4096 Nov 10 07:00 subdir\n"
+        "-rw-r--r-- 1 root root     1234 Nov 10 07:00 readme.txt\n"
+    )
+    service.exec_in_pod = lambda pod, cmd: (ls_output, "cmd_end")
+    result = service.list_files(["app-a"])
+    names = [f["name"] for f in result["apps"][0]["files"]]
+    assert "app.log" in names
+    assert "app.log.2026-11-10-0900" in names   # 关键回归：分片收录
+    assert "app.log.2026-11-10-0800.gz" not in names
+    assert "readme.txt" not in names
+    assert "subdir" not in names
