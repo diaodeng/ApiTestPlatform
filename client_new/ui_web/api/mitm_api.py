@@ -350,6 +350,50 @@ class MitmApi:
                 self._decode_waiters.pop(request_seq, None)
             self._decode_results.pop(request_seq, None)
 
+    def export_flow(self, flow_id: str, fmt: str) -> dict:
+        """
+        按指定格式导出流量文本（复制下拉按钮用）。
+
+        走行协议请求-响应：复用 decode_flow_body 的 request_seq 等待机制，
+        helper 调 mitmproxy Export addon 函数生成文本后经 message 返回。
+        :param flow_id: 流量id
+        :param fmt: 导出格式（curl/httpie/raw/raw_request/raw_response）
+        :return: 标准结果字典（ok/text=导出文本）
+        """
+        normalized_flow_id = str(flow_id or "").strip()
+        normalized_fmt = str(fmt or "").strip().lower()
+        if not normalized_flow_id or not normalized_fmt:
+            return self._fail(f"参数无效 flow_id={normalized_flow_id}, fmt={normalized_fmt}")
+        if not self._is_helper_running() or self.helper_state not in {"starting", "running"}:
+            return self._fail("mitmproxy 未运行，无法导出")
+
+        request_seq = self._next_decode_seq()
+        done = threading.Event()
+        with self._decode_waiters_lock:
+            self._decode_waiters[request_seq] = done
+        self._decode_results[request_seq] = None
+
+        try:
+            self._send_command(
+                "export_flow", flow_id=normalized_flow_id, fmt=normalized_fmt, request_seq=request_seq
+            )
+            if not done.wait(timeout=10.0):
+                logger.warning(f"导出等待超时 flow_id={normalized_flow_id}, fmt={normalized_fmt}")
+                return self._fail("导出等待超时")
+            result = self._decode_results.pop(request_seq, None)
+            if result is None:
+                return self._fail("导出失败：helper 未返回结果")
+            if not bool(result.get("ok")):
+                return self._fail(str(result.get("message") or "导出失败"))
+            return self._ok(text=str(result.get("message") or ""))
+        except Exception as e:
+            logger.exception(f"导出流量失败 flow_id={normalized_flow_id}: {e}")
+            return self._fail(str(e))
+        finally:
+            with self._decode_waiters_lock:
+                self._decode_waiters.pop(request_seq, None)
+            self._decode_results.pop(request_seq, None)
+
     def decode_flow_body(self, flow_id: str, stage: str, encoding: str) -> dict:
         """
         按用户指定编码重新解码指定流量的 Body（前端编码选择器切换时调用）。
@@ -922,9 +966,10 @@ class MitmApi:
             return
 
         if msg_type == "result":
-            # 行协议请求-响应配对（decode_flow_body/replay_flow/replay_file/save_flow_as_mock）：唤醒对应等待线程后不走通用分支
+            # 行协议请求-响应配对（decode_flow_body/replay_flow/replay_file/save_flow_as_mock/export_flow）：
+            # 唤醒对应等待线程后不走通用分支
             request_seq = message.get("request_seq")
-            if message.get("cmd") in {"decode_flow_body", "replay_flow", "replay_file", "save_flow_as_mock"} and request_seq is not None:
+            if message.get("cmd") in {"decode_flow_body", "replay_flow", "replay_file", "save_flow_as_mock", "export_flow"} and request_seq is not None:
                 with self._decode_waiters_lock:
                     waiter = self._decode_waiters.get(request_seq)
                 if waiter is not None:

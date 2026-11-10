@@ -16,6 +16,7 @@ from loguru import logger
 from mitmproxy import io as io_mitm
 from mitmproxy import master as mitm_master
 from mitmproxy.http import HTTPFlow as MitmHTTPFlow
+from mitmproxy.addons import export as mitm_export
 from mitmproxy.options import Options
 from mitmproxy.tools.dump import DumpMaster
 from mitmproxy.tools.web.master import WebMaster
@@ -342,7 +343,8 @@ class HelperRuntime:
         请求净化（anticache/anticomp）、规则化改写（modify_headers/modify_body）、
         上游 mTLS 客户端证书（client_certs）、上游校验 CA
         （ssl_verify_upstream_trusted_ca）、本地目录映射（map_local）、
-        自定义脚本（scripts）、直通可见性（tcp_hosts）。
+        自定义脚本（scripts）、直通可见性（tcp_hosts）、流量文件录制
+        （save_stream_file）、粘性 Cookie（stickycookie）。
         均不在重启敏感字段内，保存即生效；非法规则（如坏正则、不存在的映射路径、
         不存在的脚本文件）会触发 OptionsError 并以 error 消息上报。
         :param config: mitmproxy 配置
@@ -366,6 +368,13 @@ class HelperRuntime:
                 else []
             ),
             "save_stream_file": (record_path if record_enabled else None) or None,
+            # 粘性 Cookie：开关开启且表达式非空才下发（mitmproxy None=关闭语义，
+            # 空串会触发 OptionsError；None/空串统一为 None）
+            "stickycookie": (
+                (str(getattr(config, "sticky_cookie_filter", "") or "").strip() or None)
+                if bool(getattr(config, "sticky_cookie_enabled", False))
+                else None
+            ),
             "anticache": bool(getattr(config, "anticache_enabled", False)),
             "anticomp": bool(getattr(config, "anticomp_enabled", False)),
             "modify_headers": HelperRuntime._parse_modify_rules(
@@ -725,6 +734,61 @@ class HelperRuntime:
             logger.exception(f"存为 Mock 失败 flow_id={normalized_flow_id}: {e}")
             return False, f"存为 Mock 失败: {e}"
 
+    def export_flow(self, flow_id: str, fmt: str) -> tuple[bool, str]:
+        """
+        按指定格式导出流量文本（复制下拉按钮用）。
+
+        格式由 mitmproxy Export addon 的函数生成（与 mitmweb 导出一致）：
+        curl=cURL 命令 / httpie=HTTPie 命令 / raw=完整报文(请求+响应) /
+        raw_request=原始请求报文 / raw_response=原始响应报文。
+        curl/httpie 依赖 ctx.options（export_preserve_original_ip 等选项），
+        因此经 master.addons 获取 Export addon 实例再走其命令绑定（运行中 ctx 已就绪）；
+        raw 系列纯函数无上下文依赖，直接调用。
+        仅内存中未淘汰的流量可导出。
+
+        :param flow_id: 流量id
+        :param fmt: 导出格式（curl/httpie/raw/raw_request/raw_response）
+        :return: (是否成功, 导出文本或错误信息)
+        """
+        normalized_flow_id = str(flow_id or "").strip()
+        normalized_fmt = str(fmt or "").strip().lower()
+        if not normalized_flow_id:
+            return False, "flow_id 不能为空"
+        supported = ("curl", "httpie", "raw", "raw_request", "raw_response")
+        if normalized_fmt not in supported:
+            return False, f"不支持的导出格式: {normalized_fmt}（支持 {', '.join(supported)}）"
+
+        mock_handle = self._mock_handle
+        if mock_handle is None:
+            return False, "mitmproxy 未运行，无法导出"
+        flow = mock_handle._touch_live_flow(normalized_flow_id)
+        if flow is None:
+            return False, "流量不存在或已过期（仅运行中未被淘汰的流量支持导出）"
+
+        try:
+            if normalized_fmt == "curl":
+                export_addon = self._master.addons.get("export") if self._master else None
+                if export_addon is None:
+                    return False, "导出插件未加载"
+                result = export_addon.export(flow, "curl")
+            else:
+                # raw/raw_request/raw_response/httpie 为纯函数；httpie 同样依赖 ctx，
+                # 统一走 addon 命令
+                if normalized_fmt in ("httpie",):
+                    export_addon = self._master.addons.get("export") if self._master else None
+                    if export_addon is None:
+                        return False, "导出插件未加载"
+                    result = export_addon.export(flow, "httpie")
+                else:
+                    result = getattr(mitm_export, normalized_fmt)(flow)
+            if isinstance(result, bytes):
+                # raw 系列返回字节：按 utf-8 解码（二进制体替换占位，避免解码失败）
+                result = result.decode("utf-8", errors="replace")
+            return True, result
+        except Exception as e:
+            logger.exception(f"导出流量失败 flow_id={normalized_flow_id}, fmt={normalized_fmt}: {e}")
+            return False, f"导出失败: {e}"
+
     def shutdown(self, timeout: float = 5.0) -> tuple[bool, str]:
         ok, message = self.stop(timeout)
 
@@ -910,6 +974,9 @@ class HelperRuntime:
             "modify_body": runtime_options["modify_body"],
             "map_local": runtime_options["map_local"],
             "scripts": runtime_options["scripts"],
+            # 粘性 Cookie（StickyCookie addon）：命中过滤表达式的请求，服务器下发的
+            # Set-Cookie 自动回填到后续同域请求（重放/回放时自动续登录态）
+            "stickycookie": runtime_options["stickycookie"],
         }
 
         startup_mode = self._normalize_startup_mode(config.startup_mode)
@@ -1115,6 +1182,11 @@ def main():
                 elif cmd == "clear_flows":
                     # 清空内存流量：与前端「清空」列表按钮联动，释放原始数据内存
                     ok, message = runtime.clear_flows()
+                elif cmd == "export_flow":
+                    # 按格式导出流量文本（curl/httpie/raw/raw_request/raw_response）
+                    ok, message = runtime.export_flow(
+                        command.get("flow_id", ""), command.get("fmt", "")
+                    )
                 elif cmd == "decode_flow_body":
                     # 手动重解码：前端编码选择器切换编码后，用 helper 内存中的原始字节重解码
                     ok, message = runtime.decode_flow_body(

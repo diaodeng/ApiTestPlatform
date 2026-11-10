@@ -204,7 +204,7 @@ export function mitmPage(mount) {
     text: "安装当前用户证书",
     title: "导入当前用户根证书库、追加到被拦截程序的 certifi/cacert.pem，并导入本地计算机根证书库（会弹 UAC）；被拦截程序需先启动才能定位 certifi",
   });
-  const filterInput = textInput(session.filter, { placeholder: "按 URL 过滤", style: "width:200px" });
+  const filterInput = textInput(session.filter, { placeholder: "按 URL 过滤，~ 开头走表达式", style: "width:200px" });
 
   // ===== 实时刷新开关 =====
   // 高频抓包时暂停列表实时更新：新流量只入内存，顶栏显示"+N 待显示"，
@@ -286,9 +286,22 @@ export function mitmPage(mount) {
   const detailBody = el("div", { class: "detail-body" });
   const btnPass = el("button", { class: "btn small primary", text: "继续放行", style: "display:none" });
   const btnEditPass = el("button", { class: "btn small", text: "编辑并放行", style: "display:none" });
-  const btnCopyRequest = el("button", { class: "btn small", text: "复制请求" });
-  const btnCopyResponse = el("button", { class: "btn small", text: "复制响应" });
-  const btnCopyCurl = el("button", { class: "btn small", text: "复制 cURL" });
+  // 复制下拉按钮：收敛原有「复制请求/复制响应/复制 cURL」+ 新增 httpie/raw/raw_response，
+  // 点击弹菜单选格式（与 pos.js 更多操作同模式——无 hover 下拉组件，弹窗最稳）
+  const btnCopy = el("button", {
+    class: "btn small", text: "复制 ▾",
+    title: "复制当前流量的请求/响应，或导出为 cURL/HTTPie/原始报文等格式",
+  });
+  // 下拉菜单项定义：[显示名, 类型]；type=local 为前端拼接（请求/响应文本），export 为 helper 导出格式
+  const COPY_MENU_ITEMS = [
+    ["复制请求文本", "local:request"],
+    ["复制响应文本", "local:response"],
+    ["复制 cURL 命令", "export:curl"],
+    ["复制 HTTPie 命令", "export:httpie"],
+    ["复制原始请求报文", "export:raw_request"],
+    ["复制原始响应报文", "export:raw_response"],
+    ["复制完整报文(请求+响应)", "export:raw"],
+  ];
   const btnSaveAsMock = el("button", {
     class: "btn small", text: "存为 Mock",
     title: "把该流量的真实响应沉淀为本地 Mock 规则（精确匹配同一路径），之后命中该路径的请求直接返回这份响应",
@@ -315,7 +328,7 @@ export function mitmPage(mount) {
   // 详情独立成列：隐藏详情时整列（含分割条）display:none，列表列自动占满剩余空间
   const detailCol = el("div", { class: "col", style: "flex:2" },
     el("div", { class: "toolbar", style: "margin:0" },
-      detailTabs, btnPass, btnEditPass, btnCopyRequest, btnCopyResponse, btnCopyCurl, btnSaveAsMock),
+      detailTabs, btnPass, btnEditPass, btnCopy, btnSaveAsMock),
     detailBody);
 
   // ===== 左右分栏拖拽 =====
@@ -470,8 +483,119 @@ export function mitmPage(mount) {
   renderDetail();
 
   // ===== 渲染 =====
+  // FlowItem 过滤表达式编译（mitmproxy flowfilter 语法的 JS 子集）：
+  // 支持 ~d 域名 / ~u URL(path+query) / ~m 方法 / ~c 状态码 / ~s 状态说明 前缀单元，
+  // 以及 & | ! 与括号组合；& 优先级高于 |（与 mitmproxy 一致）。
+  // 编译失败返回 null（调用方按不过滤处理），不因表达式写错中断列表渲染。
+  function compileFlowFilter(expr) {
+    try {
+      const tokens = tokenizeFlowFilter(expr);
+      let pos = 0;
+      const peek = () => tokens[pos];
+      const next = () => tokens[pos++];
+
+      /** or 层：and（'|' and)* */
+      function parseOr() {
+        let left = parseAnd();
+        while (peek() === "|") {
+          next();
+          const right = parseAnd();
+          const prev = left;
+          left = (f) => prev(f) || right(f);
+        }
+        return left;
+      }
+
+      /** and 层：factor（'&' factor)* */
+      function parseAnd() {
+        let left = parseFactor();
+        while (peek() === "&") {
+          next();
+          const right = parseFactor();
+          const prev = left;
+          left = (f) => prev(f) && right(f);
+        }
+        return left;
+      }
+
+      /** factor：'!' factor / '(' or ')' / 单元（~x 值） */
+      function parseFactor() {
+        const tk = next();
+        if (tk === undefined) throw new Error("表达式意外结束");
+        if (tk === "!") {
+          const inner = parseFactor();
+          return (f) => !inner(f);
+        }
+        if (tk === "(") {
+          const inner = parseOr();
+          if (next() !== ")") throw new Error("缺少右括号");
+          return inner;
+        }
+        if (tk && tk.startsWith("~")) {
+          const value = next();
+          if (value === undefined || ["&", "|", "!", "(", ")"].includes(value)) {
+            throw new Error(`~ 单元缺少匹配值: ${tk}`);
+          }
+          const matcher = makeUnitMatcher(tk, value);
+          return matcher;
+        }
+        throw new Error(`无法识别的记号: ${tk}`);
+      }
+
+      const fn = parseOr();
+      if (pos < tokens.length) throw new Error("表达式末尾有多余内容");
+      return fn;
+    } catch (e) {
+      // 编译失败不静默：控制台留痕便于排查，返回 null 由调用方提示
+      console.warn("[mitm] 过滤表达式无效:", expr, e.message);
+      return null;
+    }
+  }
+
+  /** 过滤表达式分词：~ 单元/括号/运算符各自成词，连续非空白字符串聚为一词（含引号短语） */
+  function tokenizeFlowFilter(expr) {
+    const tokens = [];
+    let i = 0;
+    while (i < expr.length) {
+      const ch = expr[i];
+      if (/\s/.test(ch)) { i++; continue; }
+      if ("()&|!".includes(ch)) { tokens.push(ch); i++; continue; }
+      if (ch === '"') {
+        // 引号短语：值可含空格
+        const end = expr.indexOf('"', i + 1);
+        if (end < 0) throw new Error("引号未闭合");
+        tokens.push(expr.slice(i, end + 1));
+        i = end + 1;
+        continue;
+      }
+      // 普通词：连续到空白或运算符/括号
+      let j = i;
+      while (j < expr.length && !/\s/.test(expr[j]) && !"()&|".includes(expr[j])) j++;
+      tokens.push(expr.slice(i, j));
+      i = j;
+    }
+    return tokens;
+  }
+
+  /** 生成 ~ 单元的匹配闭包（对 FlowItem 字段做包含/相等判定） */
+  function makeUnitMatcher(op, rawValue) {
+    // 去引号短语
+    const value = rawValue.startsWith('"') && rawValue.endsWith('"') && rawValue.length >= 2
+      ? rawValue.slice(1, -1) : rawValue;
+    const needle = value.toLowerCase();
+    const contains = (field) => String(field || "").toLowerCase().includes(needle);
+    switch (op) {
+      case "~d": return (f) => contains(f.request_host);
+      case "~u": return (f) => contains(f.url) || contains(f.path) || contains(f.request_query);
+      case "~m": return (f) => String(f.method || "").toUpperCase() === value.toUpperCase();
+      case "~c": return (f) => String(f.status_code ?? "") === String(value).trim();
+      case "~s": return (f) => contains(f.response_reason) || contains(f.response_content_type);
+      default: throw new Error(`不支持的表达式单元: ${op}（支持 ~d/~u/~m/~c/~s）`);
+    }
+  }
+
   function renderFlows() {
-    const keyword = filterInput.value.trim().toLowerCase();
+    const keyword = filterInput.value.trim();
     // 整表重建前记录滚动位置：高频流量下 tbody 反复清空重建，滚动容器内容瞬时为空，
     // 浏览器会把 scrollTop 钳回 0，用户正在查看（如断点暂停行）的条目被顶出屏幕。
     // 重建后立即还原；新流量追加在列表尾部，还原位置后视口内容不发生跳动。
@@ -480,7 +604,21 @@ export function mitmPage(mount) {
     // 用户主动向上翻看时保持原位置，不被新流量强行拽回。
     const wasAtBottom = prevScrollTop + flowTableWrap.clientHeight >= flowTableWrap.scrollHeight - 4;
     clear(flowTbody);
-    const list = flows.filter((f) => !keyword || (f.url || "").toLowerCase().includes(keyword) || (f.host || "").toLowerCase().includes(keyword));
+    // 搜索口径双模式：~ 开头走 mitmproxy 过滤表达式（~d 域名/~u 路径/~m 方法/~c 状态码/~s 状态说明，
+    // 支持 & | ! 与括号组合，与断点过滤表达式同语法）；否则按 URL/host 子串匹配（原行为）。
+    // 表达式对 FlowItem 字典匹配（无 mitmproxy flow 对象），编译失败返回 null 按不过滤处理
+    const exprMatch = keyword.startsWith("~") ? compileFlowFilter(keyword) : null;
+    if (exprMatch === null && keyword.startsWith("~")) {
+      filterInput.title = "表达式无效，当前不过滤（检查语法：~d 域名、~u 路径、~m 方法等）";
+    } else {
+      filterInput.title = "";
+    }
+    const list = flows.filter((f) => {
+      if (!keyword) return true;
+      if (exprMatch !== null) return exprMatch(f);
+      const kw = keyword.toLowerCase();
+      return (f.url || "").toLowerCase().includes(kw) || (f.host || "").toLowerCase().includes(kw);
+    });
     // helper 内存原始 flow 保留上限：列表条数超过该值时，最早的行（前段）原始字节已被 LRU 淘汰，
     // 重放/查看完整 Body 必败——这些行不显示重放按钮（近似判定：与 helper 同为"淘汰最早"口径，
     // _touch 续命造成的少量偏差由点击报错兜底）。filter 后的子列表无法按绝对下标判定，
@@ -972,29 +1110,45 @@ export function mitmPage(mount) {
     return sections.join("\n\n");
   }
 
-  /** 复制用 cURL 命令（PowerShell 反引号续行，对齐旧版 _build_curl） */
-  function buildCurl(f) {
-    const quote = (v) => "'" + String(v || "").replace(/'/g, "''") + "'";
-    const lines = [
-      `curl.exe -X ${quote(f.method || "GET")}`,
-      `--url ${quote(f.url || "")}`,
-    ];
-    for (const line of (f.request_headers || "").split("\n")) {
-      const item = line.trim();
-      if (!item || item.toLowerCase().startsWith("content-length:")) continue;
-      lines.push(`-H ${quote(item)}`);
-    }
-    let body = (f.request_body || "").trim();
-    if (body.startsWith("<binary content:")) body = "";
-    if (!body) body = (f.request_form || "").trim();
-    if (body) lines.push(`--data-raw ${quote(body)}`);
-    // PowerShell 反引号续行：行尾以「 空格+反引号」结尾，下一行缩进两格（对齐旧版 _build_curl）
-    return [lines[0], ...lines.slice(1).map((l) => "  " + l)].join(" `\n");
-  }
-
-  btnCopyRequest.addEventListener("click", async () => { const f = getSelected(); if (f) copyText(buildRequestText({ ...f, request_body: await getFlowBodyText(f, "request") })); });
-  btnCopyResponse.addEventListener("click", async () => { const f = getSelected(); if (f) copyText(buildResponseText({ ...f, response_body: await getFlowBodyText(f, "response") })); });
-  btnCopyCurl.addEventListener("click", async () => { const f = getSelected(); if (f) copyText(buildCurl({ ...f, request_body: await getFlowBodyText(f, "request") })); });
+  // 复制下拉菜单：点击弹窗列出全部复制/导出格式（收敛原「复制请求/复制响应/复制 cURL」三按钮）
+  btnCopy.addEventListener("click", () => {
+    const f = getSelected();
+    if (!f) return;
+    const menu = el(
+      "div", { style: "display:flex;flex-direction:column;gap:6px" },
+      COPY_MENU_ITEMS.map(([label, spec]) =>
+        el("button", {
+          class: "btn", text: label,
+          onclick: async () => {
+            overlay.remove();
+            const [kind, arg] = spec.split(":");
+            try {
+              if (kind === "local") {
+                // 请求/响应文本：前端拼接（截断 Body 按需取完整内容）
+                const body = await getFlowBodyText(f, arg);
+                copyText(arg === "request" ? buildRequestText({ ...f, request_body: body }) : buildResponseText({ ...f, response_body: body }));
+              } else {
+                // 导出格式：helper 调 mitmproxy Export 函数生成
+                const res = await call("mitm", "export_flow", f.id, arg);
+                if (!res.ok) {
+                  toast(res.message, "error");
+                  return;
+                }
+                copyText(res.text || "");
+              }
+            } catch (e) {
+              toast(`复制失败: ${e.message || e}`, "error");
+            }
+          },
+        })),
+    );
+    const overlay = el("div", { class: "modal-overlay" }, el("div", { class: "modal", style: "width:280px" },
+      el("div", { class: "modal-head" }, el("span", { text: "复制 / 导出" }),
+        el("button", { class: "btn small", text: "关闭", onclick: () => overlay.remove() })),
+      el("div", { class: "modal-body" }, menu)));
+    overlay.addEventListener("mousedown", (e) => { if (e.target === overlay) overlay.remove(); });
+    document.getElementById("modal-root").append(overlay);
+  });
 
   // 存为 Mock：抓包响应沉淀为本地 Mock 规则（helper 落盘响应文件 + 主进程追加规则并热生效）
   btnSaveAsMock.addEventListener("click", async () => {
@@ -1068,9 +1222,7 @@ export function mitmPage(mount) {
     btnEditPass.style.display = "none";
     const f = getSelected();
     const hasFlow = !!f;
-    btnCopyRequest.disabled = !hasFlow;
-    btnCopyResponse.disabled = !hasFlow;
-    btnCopyCurl.disabled = !hasFlow;
+    btnCopy.disabled = !hasFlow;
     // 存为 Mock：需响应已到达、非 ws/非 TCP/非流式（与 helper 校验同口径，前置禁用减少必败点击）
     btnSaveAsMock.disabled = !hasFlow
       || f.status_code == null
@@ -2021,6 +2173,18 @@ export function mitmPage(mount) {
     const anticompBox = checkbox("禁用响应压缩", !!c.anticomp_enabled);
     anticompBox.title = "改写 Accept-Encoding，让服务器返回未压缩明文";
 
+    // ---- 粘性 Cookie（StickyCookie addon，热生效）----
+    // 命中过滤表达式的请求，服务器下发的 Set-Cookie 自动回填到后续同域请求（重放时自动续登录态）
+    const stickyCookieBox = checkbox("启用粘性 Cookie", !!c.sticky_cookie_enabled);
+    stickyCookieBox.title = "服务器下发的 Set-Cookie 自动回填到后续同域请求，重放/回放时自动续登录态";
+    const stickyCookieArea = textArea(c.sticky_cookie_filter, 2, "过滤表达式（留空匹配全部请求）：~d api.example.com、~u /api/ 等，可用 & | ! 组合");
+    // 开关联动：关闭时表达式置灰但不清空（切回恢复原值）
+    const stickyCookieDetailRows = el("div", { class: "form-row" },
+      labelWith("Cookie 作用范围", "仅命中表达式的请求参与粘性 Cookie；留空匹配全部请求。表达式语法同断点过滤：~d 域名、~u 路径、~m 方法等。"),
+      stickyCookieArea);
+    const syncStickyCookie = () => { stickyCookieArea.disabled = !isChecked(stickyCookieBox); };
+    stickyCookieBox.addEventListener("change", syncStickyCookie);
+
     // ---- 规则化改写（内核层，先于断点与 Mock）----
     const modifyHeadersArea = textArea(c.modify_headers_rules, 3, "每行一条，以分隔符开头：/头部名/值 或 |过滤表达式|头部名|值；值留空删除该头。例：/X-Debug/1");
     const modifyBodyArea = textArea(c.modify_body_rules, 3, "每行一条，以分隔符开头：/正则/替换文本；支持 \\1 组引用与 @文件路径");
@@ -2147,6 +2311,11 @@ export function mitmPage(mount) {
       el("div", { class: "form-row" },
         labelWith("禁用响应压缩", "开启后改写请求的 Accept-Encoding，让服务器返回未压缩明文：Body 查看、卡内搜索与 Mock 探测负载都更干净（mitmproxy 本身会自动解压展示，此开关解决的是上游不再发压缩数据的场景）。注意上游不再压缩会略增流量，仅建议测试环境开启。"),
         anticompBox),
+      el("div", { class: "form-section", text: "粘性 Cookie（重放自动续登录态，热生效）" }),
+      el("div", { class: "form-row" },
+        labelWith("启用粘性 Cookie", "开启后，命中下方范围的请求其服务器下发的 Set-Cookie 会自动回填到后续同域请求——重放/文件回放时自动续上录制时服务器新下发的登录态，避免 Cookie 过期导致回放失败。保存后实时生效。"),
+        stickyCookieBox),
+      stickyCookieDetailRows,
       el("div", { class: "form-section", text: "规则化改写（先于断点与 Mock，热生效）" }),
       el("div", { class: "form-row" },
         labelWith("请求/响应头改写", "每行一条规则，规则以分隔符字符开头（mitmproxy 约定：首字符即分隔符），其后按同一字符切分：/头部名/值 = 全部流量生效；|过滤表达式|头部名|值 = 按条件生效（过滤表达式含 / 时换用 | 等分隔符）。值为空删除该头，值以 @ 开头时从文件读取。示例：/X-Debug/1（全部请求加调试头）、|~u /api/login|X-Trace|abc（按条件加头）。改写在链路最前执行——断点编辑与 Mock 探测看到的都是改写后的内容。运行中修改规则即时生效。"),
@@ -2221,6 +2390,8 @@ export function mitmPage(mount) {
           config.intercept_allow_domains = allowDomainsArea.value;
           config.anticache_enabled = isChecked(anticacheBox);
           config.anticomp_enabled = isChecked(anticompBox);
+          config.sticky_cookie_enabled = isChecked(stickyCookieBox);
+          config.sticky_cookie_filter = stickyCookieArea.value;
           config.modify_headers_rules = modifyHeadersArea.value;
           config.modify_body_rules = modifyBodyArea.value;
           config.client_certs_path = clientCertsInput.value.trim();
@@ -2283,6 +2454,7 @@ export function mitmPage(mount) {
     syncPassthroughDomains();
     syncAllowDomains();
     syncRecordRows();
+    syncStickyCookie();
   });
 
   // ===== 事件订阅 =====

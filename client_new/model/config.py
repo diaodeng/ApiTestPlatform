@@ -185,6 +185,14 @@ class MitmProxyConfigModel(BaseModel):
     anticache_enabled: bool = False
     anticomp_enabled: bool = False
 
+    # 粘性 Cookie（mitmproxy 自带 stickycookie addon，选项热更新）：
+    # 命中过滤表达式的请求，服务器下发的 Set-Cookie 自动回填到后续同域请求，
+    # 重放/文件回放时自动续上登录态（录制时抓到的 Cookie 过期场景）
+    sticky_cookie_enabled: bool = False
+    # 过滤表达式：~ 开头走 mitmproxy flowfilter（~d 域名、~u 路径等，可用 & | ! 组合）；
+    # 非空字符串即匹配全部请求
+    sticky_cookie_filter: str = ""
+
     # 规则化改写（mitmproxy 自带 modify_headers/modify_body addon，先于断点与 Mock 执行，热生效）。
     # spec 格式（mitmproxy 约定）：分隔符 = 规则的第一个字符，其后按该字符切 2~3 段：
     #   头规则：/头部名/值              （无过滤表达式=全部流量；值留空删除该头；值以 @ 开头从文件读取）

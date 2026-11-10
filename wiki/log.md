@@ -3767,3 +3767,11 @@ updated: 2026-11-02
 - 决策：实时生效语义=调大只影响新建流量（已淘汰不复活）、调小立即淘汰——文档与设置文案说明，避免"调大后旧流量没回来"困惑。
 - 测试坑：test_live_flows_lru.py 原 monkeypatch 模块常量控制上限，实例属性在构造时快照后 patch 失效（3 用例破）——改构造参数注入 MockHandle(max_count=N)，恰为配置化后正式路径。
 - 验证：新增 test_live_flow_limits_config.py 11 用例 + LRU 8 用例全过；全量 373 passed（1 failed 基线）；node --check 通过。
+
+## [2026-11-10] FEATURE | mitmproxy 复制导出收敛 + 列表过滤表达式 + 粘性 Cookie
+
+- 背景：mitmproxy 能力盘点后用户拍板三项——复制收敛到下拉（含新增导出格式）、列表搜索框升级 flowfilter、粘性 Cookie 接入；HAR 导出用户表示"没太明白用途"暂不做。
+- 实现：helper export_flow（curl/httpie 必须经 master.addons.get("export") 走 addon 命令——直调模块函数 ctx.options AttributeError 实证；raw 系列纯函数直调）+ stickycookie 选项接入 _runtime_options_updates（开关开+表达式非空才下发，or None 归一空串——mitmproxy None=关闭/空串=OptionsError）；mitm_api export_flow 复用 request_seq 等待（配对分支扩为五命令）；前端复制下拉（openModal 菜单与 pos.js 更多操作同模式，删死代码 buildCurl）+ compileFlowFilter（JS 递归下降实现 flowfilter 子集 ~d/~u/~m/~c/~s + & | ! 括号，& 优先级高于 |，编译失败 null 按不过滤）+ 粘性 Cookie 设置组（开关联动置灰）。
+- 教训：mitmproxy addon 的导出函数分两类——依赖 ctx.options 的（curl/httpie）必须经 addon 实例在 Master 上下文内调用；纯函数（raw 系列）可直调。前端自研 DSL 子集必须 stub 环境真跑（node --check 查不出逻辑错，20 用例含 4 种无效表达式）。
+- 验证：test_export_and_sticky_cookie.py 12 用例；前端过滤表达式 stub 真跑 20 用例；全量回归过；node --check 过。
+- 未接（用户确认）：HAR 导出（用途不明确，后置）、blocklist/proxyauth/DNS/MapRemote/流量备注（等真实需求）。
