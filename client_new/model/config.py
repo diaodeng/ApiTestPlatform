@@ -128,7 +128,17 @@ class MitmProxyConfigModel(BaseModel):
     mock_server: str = "https://testautoapi.rta-os.com/hrm/mock"
     breakpoint_enabled: bool = False
     breakpoint_pattern: str = ""
-    flow_record_limit: int = 500
+    # 流量列表条数上限：与 helper 内存原始 flow 保留上限（live_flow_max_count，默认 200）对齐，
+    # 超过内存上限的列表行只剩截断展示文本（不可重放/不可查看完整 Body）。
+    # 保存侧由前端钳制到内存上限以内；此处约束为模型级上限防手改配置文件绕过
+    flow_record_limit: int = 200
+
+    # helper 内存原始 flow 保留上限（可配置，默认 200 条 / 256MB，双约束 LRU 淘汰）：
+    # 重放/查看完整 Body/存为 Mock 都依赖这份内存数据；调大按实际抓包内容占用等量内存
+    # （客户端常驻进程），请按机器内存量力而行。保存后实时生效（新建流量按新上限保留，
+    # 已淘汰流量不复活；调小时立即淘汰超限旧记录）
+    live_flow_max_count: int = 200
+    live_flow_max_bytes_mb: int = 256
 
     # 本地文件 Mock：命中规则直接读本地文件构造响应，短路远程 mock 探测；
     # 保存即热生效（不在重启敏感字段内），文件内容按 mtime+size 缓存避免重复读盘

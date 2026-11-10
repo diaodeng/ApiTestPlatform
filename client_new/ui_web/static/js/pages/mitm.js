@@ -3,6 +3,15 @@ import { detectSyntaxLang, buildSegments } from "../lib/syntax.js";
 const { Bus, call, el, $, clear, toast, openModal, textInput, checkbox, select, copyText, kvTable } = window.QTR;
 
 const FLOW_LIMIT_DEFAULT = 500;
+// helper 内存原始 flow 保留条数上限默认值（mock_handle.py LIVE_FLOW_MAX_COUNT）：
+// 已配置化（live_flow_max_count/live_flow_max_bytes_mb），实际值经 getLiveFlowMaxCount()
+// 从配置动态取（列表钳制、重放按钮显隐、流量记录上限钳制三处联动）
+const LIVE_FLOW_MAX_COUNT_DEFAULT = 200;
+/** 当前配置的内存保留条数上限（配置未加载时用默认值） */
+function getLiveFlowMaxCount() {
+  const n = Number(session.config?.live_flow_max_count || 0);
+  return n > 0 ? n : LIVE_FLOW_MAX_COUNT_DEFAULT;
+}
 
 // 新建脚本的初始模板：演示 mitmproxy addon 基本结构（慢请求日志 + 条件加头），
 // 保存后可直接启用运行，再按需修改
@@ -113,7 +122,12 @@ function bindPersistentBusOnce() {
       session.flows[idx] = item;
     } else {
       session.flows.push(item);
-      const limit = session.config?.flow_record_limit || FLOW_LIMIT_DEFAULT;
+      // 列表条数钳制到配置值与内存上限（live_flow_max_count，可配置）的较小者：
+      // 防止"页面有数据、内存已淘汰"的不可操作行（旧版本写入的超限值也在此兜底）
+      const limit = Math.min(
+        session.config?.flow_record_limit || FLOW_LIMIT_DEFAULT,
+        getLiveFlowMaxCount(),
+      );
       if (session.flows.length > limit) session.flows.splice(0, session.flows.length - limit);
     }
     if (session.liveRefresh) {
@@ -275,6 +289,10 @@ export function mitmPage(mount) {
   const btnCopyRequest = el("button", { class: "btn small", text: "复制请求" });
   const btnCopyResponse = el("button", { class: "btn small", text: "复制响应" });
   const btnCopyCurl = el("button", { class: "btn small", text: "复制 cURL" });
+  const btnSaveAsMock = el("button", {
+    class: "btn small", text: "存为 Mock",
+    title: "把该流量的真实响应沉淀为本地 Mock 规则（精确匹配同一路径），之后命中该路径的请求直接返回这份响应",
+  });
   // Body 卡片的显示格式（json/text），按请求/响应分别记忆，流量刷新不重置
   const bodyFormat = { request: "text", response: "text" };
   // Body 编码选择器状态：手动选择的编码按 "flowId|stage" 记忆（流量刷新不丢），
@@ -297,7 +315,7 @@ export function mitmPage(mount) {
   // 详情独立成列：隐藏详情时整列（含分割条）display:none，列表列自动占满剩余空间
   const detailCol = el("div", { class: "col", style: "flex:2" },
     el("div", { class: "toolbar", style: "margin:0" },
-      detailTabs, btnPass, btnEditPass, btnCopyRequest, btnCopyResponse, btnCopyCurl),
+      detailTabs, btnPass, btnEditPass, btnCopyRequest, btnCopyResponse, btnCopyCurl, btnSaveAsMock),
     detailBody);
 
   // ===== 左右分栏拖拽 =====
@@ -463,6 +481,11 @@ export function mitmPage(mount) {
     const wasAtBottom = prevScrollTop + flowTableWrap.clientHeight >= flowTableWrap.scrollHeight - 4;
     clear(flowTbody);
     const list = flows.filter((f) => !keyword || (f.url || "").toLowerCase().includes(keyword) || (f.host || "").toLowerCase().includes(keyword));
+    // helper 内存原始 flow 保留上限：列表条数超过该值时，最早的行（前段）原始字节已被 LRU 淘汰，
+    // 重放/查看完整 Body 必败——这些行不显示重放按钮（近似判定：与 helper 同为"淘汰最早"口径，
+    // _touch 续命造成的少量偏差由点击报错兜底）。filter 后的子列表无法按绝对下标判定，
+    // 改用 flows 中的绝对位置：位置越靠前越老
+    const absIndexById = new Map(flows.map((f, i) => [f.id, i]));
     for (const f of list) {
       const tr = el("tr", {
         class: getSelected() && getSelected().id === f.id ? "selected" : "",
@@ -486,9 +509,9 @@ export function mitmPage(mount) {
               onclick: (e) => { e.stopPropagation(); passFlow({}, f); },
             })
           : (f.breakpoint_matched ? el("span", { class: "chip ok", text: "匹配" }) : ""),
-          // 重放按钮：可重放流量（HTTP、非 ws/非 TCP/非流式）行内直接触发 Client Replay，
-          // 结果为新流量行；不可重放行不显示（置灰意义不大，容易误点击失败）
-          canReplayFlow(f)
+          // 重放按钮：可重放流量（HTTP、非 ws/非 TCP/非流式）且仍在内存保留范围内；
+          // 超过内存上限的最早记录原始字节已淘汰，不显示按钮（置灰意义不大，容易误点击失败）
+          canReplayFlow(f) && (absIndexById.get(f.id) ?? Infinity) >= flows.length - getLiveFlowMaxCount()
             ? el("button", {
                 class: "btn small", text: "重放",
                 title: "重新发送该请求到服务器（走当前净化/改写/Mock/断点链路），结果为新流量记录",
@@ -973,6 +996,24 @@ export function mitmPage(mount) {
   btnCopyResponse.addEventListener("click", async () => { const f = getSelected(); if (f) copyText(buildResponseText({ ...f, response_body: await getFlowBodyText(f, "response") })); });
   btnCopyCurl.addEventListener("click", async () => { const f = getSelected(); if (f) copyText(buildCurl({ ...f, request_body: await getFlowBodyText(f, "request") })); });
 
+  // 存为 Mock：抓包响应沉淀为本地 Mock 规则（helper 落盘响应文件 + 主进程追加规则并热生效）
+  btnSaveAsMock.addEventListener("click", async () => {
+    const f = getSelected();
+    if (!f) return;
+    if (f.status_code == null) {
+      toast("该流量响应尚未到达，无法存为 Mock", "error");
+      return;
+    }
+    const res = await call("mitm", "save_flow_as_mock", f.id);
+    if (!res.ok) {
+      toast(res.message, "error");
+      return;
+    }
+    const rule = res.rule || {};
+    session.config = res.config || session.config; // 同步新配置（local_mock_rules 已追加）
+    toast(`已存为本地 Mock 规则并生效：${rule.name || rule.path || ""}（可在设置 → 本地规则中管理）`, "success", 3000);
+  });
+
   /**
    * 取流量某阶段的 Body 文本：未截断直接返回展示文本；
    * 已截断时按需从客户端内存取完整内容（取不回时降级返回截断文本）。
@@ -1030,6 +1071,11 @@ export function mitmPage(mount) {
     btnCopyRequest.disabled = !hasFlow;
     btnCopyResponse.disabled = !hasFlow;
     btnCopyCurl.disabled = !hasFlow;
+    // 存为 Mock：需响应已到达、非 ws/非 TCP/非流式（与 helper 校验同口径，前置禁用减少必败点击）
+    btnSaveAsMock.disabled = !hasFlow
+      || f.status_code == null
+      || f.is_websocket || f.is_tcp
+      || f.request_streamed || f.response_streamed;
     clear(detailBody);
     markTab(detailTab);
     if (!hasFlow) {
@@ -1146,7 +1192,15 @@ export function mitmPage(mount) {
   // ===== 事件 =====
   btnStart.addEventListener("click", () => call("mitm", "start"));
   btnStop.addEventListener("click", () => call("mitm", "stop"));
-  btnClear.addEventListener("click", () => { flows.length = 0; session.selectedId = null; renderFlows(); renderDetail(); });
+  // 清空：前端列表数组 + helper 内存原始流量一起清理（重放/完整 Body/存为 Mock 数据源同步释放）
+  btnClear.addEventListener("click", async () => {
+    const res = await call("mitm", "clear_flows");
+    if (!res.ok) toast(res.message, "error");
+    flows.length = 0;
+    session.selectedId = null;
+    renderFlows();
+    renderDetail();
+  });
   btnToggleDetail.addEventListener("click", () => {
     showDetail = !showDetail;
     session.showDetail = showDetail;
@@ -1385,6 +1439,9 @@ export function mitmPage(mount) {
     const portInput = textInput(String(c.port ?? 9080), { type: "number", style: "width:120px" });
     const webPortInput = textInput(String(c.web_port ?? 9081), { type: "number", style: "width:120px" });
     const recordLimitInput = textInput(String(c.flow_record_limit ?? FLOW_LIMIT_DEFAULT), { type: "number", style: "width:120px" });
+    // 内存保留上限（可配置，实时生效）：重放/查看完整 Body/存为 Mock 依赖这份内存数据
+    const liveMaxCountInput = textInput(String(c.live_flow_max_count ?? 200), { type: "number", style: "width:120px" });
+    const liveMaxBytesInput = textInput(String(c.live_flow_max_bytes_mb ?? 256), { type: "number", style: "width:120px" });
     const startupModeSelect = select(
       [{ value: "dump", label: "dump（应用内展示）" }, { value: "web", label: "web（mitmweb 页面）" }],
       c.startup_mode || "dump");
@@ -2031,7 +2088,13 @@ export function mitmPage(mount) {
       el("div", { class: "form-section", text: "基础配置" }),
       el("div", { class: "form-row" }, labelWith("代理端口", "mitmproxy 代理监听端口，客户端需将代理指向 127.0.0.1:该端口，默认 9080。运行中修改会自动重启生效。"), portInput),
       el("div", { class: "form-row" }, labelWith("Web端口", "启动方式为 web 时 mitmweb 页面的监听端口，默认 9081。"), webPortInput),
-      el("div", { class: "form-row" }, labelWith("流量记录上限", "列表最多保留的流量条数，超出后从最早的开始丢弃，默认 500。"), recordLimitInput),
+      el("div", { class: "form-row" }, labelWith("流量记录上限", "列表最多保留的流量条数（1~内存保留条数上限，超出自动收敛）。列表条数与内存保留上限对齐保证显示的流量都支持重放/查看完整 Body/存为 Mock；默认与内存上限一致。"), recordLimitInput),
+      el("div", { class: "form-row" },
+        labelWith("内存保留条数", "原始抓包数据在代理内存中最多保留的条数（50~2000，LRU 淘汰最旧）。重放/查看完整 Body/存为 Mock 都依赖这份内存数据。保存后实时生效：调大=新建流量按新上限保留（已淘汰不复活）；调小=立即淘汰超限旧记录。调大内存占用随之增加，请按机器内存量力而行。"),
+        liveMaxCountInput),
+      el("div", { class: "form-row" },
+        labelWith("内存保留上限(MB)", "原始抓包数据在代理内存中的总字节预算（64~2048MB），与条数双约束先到先淘汰。按实际抓包内容占用等量内存——单条大响应多时注意调大或配合「流式透传」减少缓冲。保存后实时生效。"),
+        liveMaxBytesInput),
       el("div", { class: "form-row" },
         labelWith("启动方式", "dump：流量直接显示在应用界面；web：通过浏览器 mitmweb 页面查看流量。"),
         startupModeSelect, webOpenBrowserBox, webShowInAppBox),
@@ -2130,7 +2193,18 @@ export function mitmPage(mount) {
         onclick: async () => {
           config.port = Number(portInput.value || 0);
           config.web_port = Number(webPortInput.value || 0);
-          config.flow_record_limit = Number(recordLimitInput.value || FLOW_LIMIT_DEFAULT);
+          // 流量记录上限钳制到 1~内存保留条数上限（可配置值），保证列表里的流量都可操作
+          const liveMaxCount = Math.min(Math.max(Number(liveMaxCountInput.value || 200), 50), 2000);
+          config.flow_record_limit = Math.min(
+            Math.max(Number(recordLimitInput.value || FLOW_LIMIT_DEFAULT), 1),
+            liveMaxCount,
+          );
+          // 内存保留上限（实时生效）：条数 50~2000、内存 64~2048MB，超范围收敛到边界
+          config.live_flow_max_count = liveMaxCount;
+          config.live_flow_max_bytes_mb = Math.min(
+            Math.max(Number(liveMaxBytesInput.value || 256), 64),
+            2048,
+          );
           config.startup_mode = startupModeSelect.value;
           config.web_open_browser = isChecked(webOpenBrowserBox);
           config.web_show_in_app = isChecked(webShowInAppBox);

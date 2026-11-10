@@ -90,6 +90,8 @@ class MockHandle:
         flow_dispatcher=None,
         emit_flows: bool = True,
         breakpoint_manager=None,
+        max_count: int | None = None,
+        max_bytes: int | None = None,
     ):
         self._flow_dispatcher = flow_dispatcher
         self._emit_flows = emit_flows
@@ -97,12 +99,48 @@ class MockHandle:
         # mock 探测复用的 httpx 客户端，按代理会话（MockHandle 实例）持有
         self._mock_client: httpx.AsyncClient | None = None
         self._mock_client_loop: asyncio.AbstractEventLoop | None = None
+        # 存活 flow 保留上限：可配置（config live_flow_max_count/live_flow_max_bytes_mb），
+        # 构造时由 helper 传入，运行中经 update_live_flow_limits 热更新；
+        # 未传时取模块常量（默认值来源，既有测试 monkeypatch 常量路径保持可用）
+        self._live_flow_max_count = int(max_count) if max_count and max_count > 0 else LIVE_FLOW_MAX_COUNT
+        self._live_flow_max_bytes = int(max_bytes) if max_bytes and max_bytes > 0 else LIVE_FLOW_MAX_BYTES
         # 存活的 flow 引用表（flow_id → HTTPFlow）：原始 Body 字节只在 flow 对象上，
         # 编码选择器手动重解码时按 id 取回。会话结束随 MockHandle 一起释放。
         self._live_flows: OrderedDict[str, HTTPFlow] = OrderedDict()
         self._live_flows_lock = threading.Lock()
         self._live_flow_sizes: dict[str, int] = {}  # flow_id → 估算字节数（请求+响应体）
         self._live_flow_total_bytes = 0
+
+    def update_live_flow_limits(self, max_count: int | None = None, max_bytes: int | None = None):
+        """
+        热更新存活 flow 保留上限（配置保存后实时生效）。
+
+        调大：新建流量按新上限保留（已淘汰流量不复活）；调小：立即淘汰超限旧记录。
+        :param max_count: 条数上限；None/非正数不更新
+        :param max_bytes: 字节上限；None/非正数不更新
+        """
+        with self._live_flows_lock:
+            if max_count and int(max_count) > 0:
+                self._live_flow_max_count = int(max_count)
+            if max_bytes and int(max_bytes) > 0:
+                self._live_flow_max_bytes = int(max_bytes)
+            # 上限调小时立即淘汰超限旧记录
+            self._evict_live_flows_locked()
+
+    def clear_live_flows(self) -> int:
+        """
+        清空全部存活 flow（内存原始数据），与前端「清空」列表按钮联动。
+
+        流量对象同时被 mitmproxy 内部引用（如断点暂停），这里只解除本注册表的引用；
+        正常抓包流量解除引用后即可被 GC 回收，断点暂停流量由断点放行链路自然释放。
+        :return: 清理的流量条数
+        """
+        with self._live_flows_lock:
+            count = len(self._live_flows)
+            self._live_flows.clear()
+            self._live_flow_sizes.clear()
+            self._live_flow_total_bytes = 0
+            return count
 
     # ===== 存活 flow 生命周期管理（LRU + 字节预算淘汰） =====
 
@@ -121,10 +159,11 @@ class MockHandle:
         淘汰存活 flow（调用方需持有 _live_flows_lock）：
         先按字节预算淘汰最早记录，再按条数上限兜底。被淘汰的 flow 不再支持
         编码选择器重解码与查看完整 Body（前端提示"流量已过期"）。
+        上限为实例属性（可配置热更新），默认值取模块常量。
         """
         while self._live_flows and (
-            self._live_flow_total_bytes > LIVE_FLOW_MAX_BYTES
-            or len(self._live_flows) > LIVE_FLOW_MAX_COUNT
+            self._live_flow_total_bytes > self._live_flow_max_bytes
+            or len(self._live_flows) > self._live_flow_max_count
         ):
             flow_id, _ = self._live_flows.popitem(last=False)  # LRU：淘汰最早访问/注册的
             self._live_flow_total_bytes -= self._live_flow_sizes.pop(flow_id, 0)

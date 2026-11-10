@@ -3751,3 +3751,19 @@ updated: 2026-11-02
 - 坑二：Flow.copy() 12.x 生成新 id——回放=新记录语义的基础，测试断言「id 保留」错误已修正为按 request.url 匹配。
 - 验证：test_record_and_replay_file.py 11 用例（三态契约/校验/正常路径写读回放/空文件提示/接线）+ 一期 7 用例全过；FlowWriter→FlowReader id 保真、copy 新 id 均实证；全量 352 passed（1 failed 基线）；node --check 通过。
 - 遗留：三期 server_replay（离线应答）与现有 Mock 重叠按需后置；录制文件管理（历史列表）待需求。
+
+## [2026-11-10] FEATURE | mitmproxy 存为 Mock + 列表/内存条数联动修正
+
+- 背景：用户问离线应答与现有 Mock 差异 + 三层限制（内存 200 条/256MB LRU、列表 flow_record_limit 默认 500、Body 展示截断 100k）关系；分析结论=server_replay 消耗型指纹匹配与规则制 Mock 语义不同不接入，「抓包转 Mock」走本地规则形态；列表 500 > 内存 200 存在"页面有数据、重放/完整 Body 取不到"的错位（方向与直觉相反：是页面多于内存）。
+- 存为 Mock：helper `save_flow_as_mock`（response.content 自动解压存明文——与本地 Mock 回放 Response.make 无压缩声明语义对齐；落盘 mock_captured/{method}_{sha1[:16]}_{ts}；附加头剔除 content-length/content-encoding/transfer-encoding 回放冲突头）→ 规则 JSON 经 request_seq 返回 → mitm_api 追加 local_mock_rules + 自动开总开关 + 复用 save_config 热生效；前端详情区按钮（响应未到/ws/TCP/流式置灰）。
+- 联动修正：config 默认 500→200；保存侧 Math.min 钳制 1~200；前端消费侧再兜底 min(limit, LIVE_FLOW_MAX_COUNT)；列表重放按钮按行绝对位置判定（absIndex >= flows.length - 200，近似 LRU 口径，_touch 续命偏差由点击报错兜底）。
+- 验证：test_save_flow_as_mock.py 10 用例（校验分支/规则契约/gzip 存明文/query 剔除/接线）全过；全量 362 passed（1 failed 基线）；node --check 通过。
+- 教训：跨进程数据保留上限（helper LRU）与展示上限（前端列表）是两套独立淘汰，新加"基于原始数据的操作"时必须先对齐两者口径，否则必然出现展示可点但数据已淘汰的必败操作。
+
+## [2026-11-10] FEATURE | mitmproxy 内存保留上限配置化（实时生效）+ 清空按钮联动清理内存
+
+- 背景：用户确认内存上限做成配置项（默认 200 条/256MB 不变）+ 实时生效（保存时说明即可）+ 清空列表同时清内存。
+- 实现：config 加 live_flow_max_count/live_flow_max_bytes_mb；MockHandle 构造参数注入上限（非法值回退常量）+ update_live_flow_limits（锁内更新、调小立即淘汰）+ clear_live_flows（返回条数）；helper _build_master 传参 + update_config 走 _apply_live_flow_limits（call_soon_threadsafe 与 _apply_runtime_options 同模式）+ clear_flows 命令；mitm_api clear_flows（未运行=成功语义）；前端 LIVE_FLOW_MAX_COUNT 常量改 getLiveFlowMaxCount() 动态读配置（列表钳制/重放显隐/记录上限钳制三处联动）+ 设置项两输入框（范围 50~2000/64~2048MB 前端钳制）+ 清空按钮接线。
+- 决策：实时生效语义=调大只影响新建流量（已淘汰不复活）、调小立即淘汰——文档与设置文案说明，避免"调大后旧流量没回来"困惑。
+- 测试坑：test_live_flows_lru.py 原 monkeypatch 模块常量控制上限，实例属性在构造时快照后 patch 失效（3 用例破）——改构造参数注入 MockHandle(max_count=N)，恰为配置化后正式路径。
+- 验证：新增 test_live_flow_limits_config.py 11 用例 + LRU 8 用例全过；全量 373 passed（1 failed 基线）；node --check 通过。

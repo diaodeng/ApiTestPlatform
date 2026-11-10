@@ -34,20 +34,15 @@ class _FakeFlow:
 
 
 def test_register_and_lru_eviction_by_count():
-    """超过条数上限后最早的 flow 被淘汰。"""
-    handle = MockHandle()
-    small = mock_handle_module.LIVE_FLOW_MAX_COUNT
-    mock_handle_module.LIVE_FLOW_MAX_COUNT = 3
-    try:
-        ids = [f"flow-{i}" for i in range(5)]
-        for fid in ids:
-            handle._register_live_flow(_FakeFlow(fid))
-        assert "flow-0" not in handle._live_flows
-        assert "flow-1" not in handle._live_flows
-        assert "flow-4" in handle._live_flows
-        assert len(handle._live_flows) <= 3
-    finally:
-        mock_handle_module.LIVE_FLOW_MAX_COUNT = small
+    """超过条数上限后最早的 flow 被淘汰（上限经构造参数注入——配置化后的测试路径）。"""
+    handle = MockHandle(max_count=3)
+    ids = [f"flow-{i}" for i in range(5)]
+    for fid in ids:
+        handle._register_live_flow(_FakeFlow(fid))
+    assert "flow-0" not in handle._live_flows
+    assert "flow-1" not in handle._live_flows
+    assert "flow-4" in handle._live_flows
+    assert len(handle._live_flows) <= 3
 
 
 def test_lru_eviction_by_bytes_budget():
@@ -68,38 +63,28 @@ def test_lru_eviction_by_bytes_budget():
 
 def test_touch_and_refresh_lru_order():
     """访问与刷新都会刷新 LRU 顺序，避免仍在使用的 flow 被先淘汰。"""
-    handle = MockHandle()
-    small = mock_handle_module.LIVE_FLOW_MAX_COUNT
-    mock_handle_module.LIVE_FLOW_MAX_COUNT = 2
-    try:
-        handle._register_live_flow(_FakeFlow("a"))
-        handle._register_live_flow(_FakeFlow("b"))
-        # 访问 a 使其变为最新，再注册 c 应淘汰 b 而非 a
-        assert handle._touch_live_flow("a") is not None
-        handle._register_live_flow(_FakeFlow("c"))
-        assert "a" in handle._live_flows and "b" not in handle._live_flows
+    handle = MockHandle(max_count=2)
+    handle._register_live_flow(_FakeFlow("a"))
+    handle._register_live_flow(_FakeFlow("b"))
+    # 访问 a 使其变为最新，再注册 c 应淘汰 b 而非 a
+    assert handle._touch_live_flow("a") is not None
+    handle._register_live_flow(_FakeFlow("c"))
+    assert "a" in handle._live_flows and "b" not in handle._live_flows
 
-        # 响应到达刷新大小：不改变存活状态
-        flow_c = handle._touch_live_flow("c")
-        flow_c.response = _FakeMessage(b"y" * 10)
-        handle._refresh_live_flow_size(flow_c)
-        assert handle._live_flow_sizes["c"] >= 10
-    finally:
-        mock_handle_module.LIVE_FLOW_MAX_COUNT = small
+    # 响应到达刷新大小：不改变存活状态
+    flow_c = handle._touch_live_flow("c")
+    flow_c.response = _FakeMessage(b"y" * 10)
+    handle._refresh_live_flow_size(flow_c)
+    assert handle._live_flow_sizes["c"] >= 10
 
 
 def test_decode_flow_body_after_eviction_returns_none():
     """被 LRU 淘汰的 flow 不再支持重解码（查看完整 Body 提示过期）。"""
-    handle = MockHandle()
-    small = mock_handle_module.LIVE_FLOW_MAX_COUNT
-    mock_handle_module.LIVE_FLOW_MAX_COUNT = 1
-    try:
-        handle._register_live_flow(_FakeFlow("old", response_content=b"hello"))
-        handle._register_live_flow(_FakeFlow("new", response_content=b"world"))
-        assert handle.decode_flow_body("old", "response", "auto") is None
-        assert handle.decode_flow_body("new", "response", "auto") is not None
-    finally:
-        mock_handle_module.LIVE_FLOW_MAX_COUNT = small
+    handle = MockHandle(max_count=1)
+    handle._register_live_flow(_FakeFlow("old", response_content=b"hello"))
+    handle._register_live_flow(_FakeFlow("new", response_content=b"world"))
+    assert handle.decode_flow_body("old", "response", "auto") is None
+    assert handle.decode_flow_body("new", "response", "auto") is not None
 
 
 def test_decode_flow_body_auto_encoding():

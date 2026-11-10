@@ -1,6 +1,7 @@
 import asyncio
 import concurrent.futures
 import errno
+import hashlib
 import json
 import os
 import sys
@@ -8,6 +9,7 @@ import threading
 import traceback
 import uuid
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 
 from loguru import logger
@@ -32,6 +34,7 @@ from services.mitmproxy_service.runtime_config import RuntimeConfig
 from services.mitmproxy_service.windows_redirector_util import (
     ensure_windows_redirector_gui_subsystem,
 )
+from utils import common as utils_common
 
 
 class ManagedWebMaster(WebMaster):
@@ -248,7 +251,54 @@ class HelperRuntime:
         )
         # 直通域名/请求净化/改写规则变更后无需重启：热更新 mitmproxy 运行时选项
         self._apply_runtime_options(master, config)
+        # 存活 flow 保留上限变更：实时生效（调大=新建流量按新上限保留，已淘汰不复活；
+        # 调小=立即淘汰超限旧记录）
+        self._apply_live_flow_limits(master, config)
         return True, "配置已更新"
+
+    def _apply_live_flow_limits(self, master, config: MitmProxyConfigModel):
+        """
+        把配置中的内存保留上限热更新到 MockHandle（需在 helper 事件循环线程执行）。
+        :param master: 当前 mitmproxy master（未运行时为 None）
+        :param config: 最新配置
+        """
+        if master is None:
+            return
+        mock_handle = self._mock_handle
+        if mock_handle is None:
+            return
+        loop = self._loop
+        if loop is None:
+            return
+
+        max_count = int(getattr(config, "live_flow_max_count", 0) or 0)
+        max_bytes = int(getattr(config, "live_flow_max_bytes_mb", 0) or 0) * 1024 * 1024
+
+        def _update():
+            try:
+                mock_handle.update_live_flow_limits(
+                    max_count=max_count or None, max_bytes=max_bytes or None
+                )
+            except Exception as e:
+                self.protocol.send("error", message=f"更新内存保留上限失败: {e}")
+
+        try:
+            loop.call_soon_threadsafe(_update)
+        except RuntimeError:
+            # 事件循环已关闭（代理正在停止），忽略
+            pass
+
+    def clear_flows(self) -> tuple[bool, str]:
+        """
+        清空全部存活 flow（内存原始数据）：与前端「清空」列表按钮联动，
+        让"清空列表"同时释放内存中的原始流量字节（重放/完整 Body/存为 Mock 不再可用）。
+        :return: (是否成功, 提示信息)
+        """
+        mock_handle = self._mock_handle
+        if mock_handle is None:
+            # 未运行时无内存数据可清，视为成功（前端清空按钮在未运行时也应可用）
+            return True, "mitmproxy 未运行，无内存数据"
+        return True, f"已清理 {mock_handle.clear_live_flows()} 条内存流量"
 
     @staticmethod
     def _parse_modify_rules(raw: str) -> list[str]:
@@ -586,6 +636,95 @@ class HelperRuntime:
 
         return True, _json.dumps(result, ensure_ascii=False)
 
+    def save_flow_as_mock(self, flow_id: str) -> tuple[bool, str]:
+        """
+        把抓包流量的响应沉淀为本地 Mock 规则（「存为 Mock」功能）。
+
+        从 helper 内存取原始响应字节（mitmproxy content getter 自动解压，存明文），
+        落盘到客户端根目录 mock_captured/ 下（文件名含方法/路径摘要/时间戳），
+        生成一条 LocalMockRuleModel（match_type=exact、method/status/content_type 取自
+        响应、非 content-type 头进附加响应头），序列化为 JSON 返回给主进程
+        （主进程负责追加进 local_mock_rules 并落配置——配置文件在主进程侧维护）。
+
+        边界：响应未到达 / 已被 LRU 淘汰 / WS/TCP/流式流量不可转。
+
+        :param flow_id: 流量id
+        :return: (是否成功, 规则 JSON 文本或错误信息)
+        """
+        normalized_flow_id = str(flow_id or "").strip()
+        if not normalized_flow_id:
+            return False, "flow_id 不能为空"
+
+        mock_handle = self._mock_handle
+        if mock_handle is None:
+            return False, "mitmproxy 未运行，无法存为 Mock"
+
+        flow = mock_handle._touch_live_flow(normalized_flow_id)
+        if flow is None:
+            return False, "流量不存在或已过期（仅运行中未被淘汰的流量支持存为 Mock）"
+        if flow.response is None:
+            return False, "该流量响应尚未到达，无法存为 Mock"
+        if flow.websocket is not None:
+            return False, "WebSocket 流量不支持存为 Mock"
+        if flow.metadata.get("request_streamed") or flow.metadata.get("response_streamed"):
+            return False, "流式透传流量的 Body 不在代理缓冲中，无法存为 Mock"
+
+        try:
+            response = flow.response
+            # content getter 自动按 Content-Encoding 解压为明文（与本地 Mock 回放语义一致：
+            # 回放时 Response.make 不带压缩声明，存明文避免二次压缩错配）
+            content = response.content
+            if content is None:
+                content = b""
+            content_type = str(response.headers.get("content-type", "") or "").strip()
+            status_code = int(response.status_code or 200)
+            method = str(flow.request.method or "GET").upper()
+            # 规则匹配口径与本地 Mock 一致：路径去 query（query 变化不影响命中）
+            path = str(flow.request.path or "").split("?", 1)[0]
+
+            # 落盘目录：客户端根目录 mock_captured/（源码运行=client_new/mock_captured/）
+            capture_dir = Path(utils_common.get_client_root_dir()) / "mock_captured"
+            capture_dir.mkdir(parents=True, exist_ok=True)
+            # 文件名：{method}_{路径摘要}_{时间戳}.bin——路径含大量特殊字符，摘要化避免非法文件名
+            path_digest = hashlib.sha1(path.encode("utf-8", "surrogateescape")).hexdigest()[:16]
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            ext = ".json" if "json" in content_type.lower() else ".bin"
+            file_path = capture_dir / f"{method.lower()}_{path_digest}_{ts}{ext}"
+            file_path.write_bytes(content)
+
+            # 非 content-type 响应头进附加响应头（与本地 Mock 回放链路的 extra_headers 对齐；
+            # content-type 由规则字段承载，其余头逐行 k=v）
+            extra_lines = []
+            skip_headers = {"content-type", "content-length", "content-encoding", "transfer-encoding"}
+            for key, value in response.headers.items(multi=True):
+                if key.lower() in skip_headers:
+                    continue
+                extra_lines.append(f"{key}={value}")
+
+            rule = {
+                "id": f"cap-{uuid.uuid4().hex[:12]}",
+                "name": f"抓包: {path}",
+                "enabled": True,
+                "match_type": "exact",
+                "method": method,
+                "path": path,
+                "status_code": status_code,
+                "content_type": content_type or "application/json",
+                "extra_headers": "\n".join(extra_lines),
+                "delay_ms": 0,
+                "file_path": str(file_path),
+            }
+            import json as _json
+
+            logger.info(
+                f"流量已存为本地 Mock 规则 flow_id={normalized_flow_id}, path={path}, "
+                f"file={file_path}, bytes={len(content)}, status={status_code}"
+            )
+            return True, _json.dumps(rule, ensure_ascii=False)
+        except Exception as e:
+            logger.exception(f"存为 Mock 失败 flow_id={normalized_flow_id}: {e}")
+            return False, f"存为 Mock 失败: {e}"
+
     def shutdown(self, timeout: float = 5.0) -> tuple[bool, str]:
         ok, message = self.stop(timeout)
 
@@ -794,6 +933,9 @@ class HelperRuntime:
         mock_handle = MockHandle(
             flow_dispatcher=self._dispatch_flow,
             breakpoint_manager=self._breakpoint_manager,
+            # 存活 flow 保留上限（可配置，默认 200 条/256MB；运行中经 update_config 热更新）
+            max_count=int(getattr(config, "live_flow_max_count", 0) or 0) or None,
+            max_bytes=int(getattr(config, "live_flow_max_bytes_mb", 0) or 0) * 1024 * 1024 or None,
         )
         # WebSocket 帧级监控 + 直通可见性 TCP 监控：旁路记录不影响转发，共用投递链路
         ws_monitor = WebsocketMonitor(flow_dispatcher=self._dispatch_flow)
@@ -967,6 +1109,12 @@ def main():
                 elif cmd == "replay_file":
                     # 文件回放：读取录制文件中的 HTTP 流量批量重放（Client Replay 二期）
                     ok, message = runtime.replay_file(command.get("file_path", ""))
+                elif cmd == "save_flow_as_mock":
+                    # 存为 Mock：抓包响应沉淀为本地 Mock 规则（规则 JSON 经 message 返回）
+                    ok, message = runtime.save_flow_as_mock(command.get("flow_id", ""))
+                elif cmd == "clear_flows":
+                    # 清空内存流量：与前端「清空」列表按钮联动，释放原始数据内存
+                    ok, message = runtime.clear_flows()
                 elif cmd == "decode_flow_body":
                     # 手动重解码：前端编码选择器切换编码后，用 helper 内存中的原始字节重解码
                     ok, message = runtime.decode_flow_body(
