@@ -391,9 +391,25 @@ class RequestRunner:
         self.response: Response = None
         self.extract_variable: dict = {}
         self.step_data.result = Result()
+        # 断言阶段响应 JSON 缓存：同一响应 N 个断言只需解析一次（json() 内含 JSON-lines 兼容双重解析，开销不小）。
+        # 缓存发生在 validate 首次调用时，与既有"hook 修改 response.body 后再校验"的语义一致（body 修改先于校验）。
+        self._response_json_cache = None
+        self._response_json_parsed = False
 
         self.teststep_other_config_handler()
         # self.parse_request_data()
+
+    def _response_json_cached(self):
+        """
+        获取当前响应的解析结果（带缓存）。
+
+        实现过程：首次调用走 Response.json() 的完整解析（含 JSON-lines 兼容逻辑）并缓存，
+        后续断言/提取直接复用，避免同一响应被重复 json.loads。
+        """
+        if not self._response_json_parsed:
+            self._response_json_cache = self.response.json()
+            self._response_json_parsed = True
+        return self._response_json_cache
 
     def format_time(self, start_time: int | float, end_time: int | float, duration: float = None):
         if duration is None:
@@ -633,7 +649,10 @@ class RequestRunner:
         if self.step_data.time_out.enable:
             self.step_data.request.timeout = self.step_data.time_out.limit
         else:
-            self.step_data.request.timeout = None
+            # 未启用步骤级超时时不能显式传 None：httpx 中请求级 timeout=None 会覆盖
+            # client 默认超时为无限等待（已实测验证），导致请求可无限挂死占死信号量。
+            # 此处显式传 run_info.step_timeout（默认 5s），与 client 级默认值保持一致口径。
+            self.step_data.request.timeout = self.case_runner.run_info.step_timeout
 
     def replace_forward_content(self, new_content: ForwardRulesForRunModel) -> str:
         replace_content = new_content.target_url
@@ -1007,7 +1026,7 @@ class RequestRunner:
             return self.response.cookies
 
         if key == 'json':
-            return self.response.json()
+            return self._response_json_cached()
 
         if key == 'body':
             return self.response.body
@@ -1034,7 +1053,7 @@ class RequestRunner:
 
             par_data = jmespath.search(key[5:], data)
         elif key.startswith('json.'):
-            par_data = jmespath.search(key[5:], self.response.json())
+            par_data = jmespath.search(key[5:], self._response_json_cached())
         elif key.startswith('re.'):
             par_data = re.search(key[3:], self.response.text).groups()
         elif key.startswith('re['):
@@ -1043,7 +1062,7 @@ class RequestRunner:
             if par_data:
                 par_data = par_data[key_index]
         else:
-            par_data = jmespath.search(key, self.response.json())
+            par_data = jmespath.search(key, self._response_json_cached())
 
         # if isinstance(par_data, (dict, list, tuple)):
         #     par_data = json.dumps(par_data, ensure_ascii=False)
@@ -1088,7 +1107,16 @@ class Websocket(RequestRunner):
                 res_headers = res_response.response_headers
 
             else:
-                async with websockets.connect(request_data["url"]) as websocket:
+                # websocket 步骤超时兜底：connect/每次 recv 均以步骤默认超时（run_info.step_timeout）
+                # 兜底，防止无响应服务端导致步骤永久挂死占死信号量；步骤级 time_out 启用时优先用它。
+                ws_timeout = (
+                    self.step_data.time_out.limit
+                    if self.step_data.time_out.enable and self.step_data.time_out.limit
+                    else self.case_runner.run_info.step_timeout
+                )
+                async with websockets.connect(
+                    request_data["url"], open_timeout=ws_timeout, close_timeout=10
+                ) as websocket:
                     self.logger.info(f'{self.step_data.name} 连接成功')
                     res_headers = dict(websocket.response_headers) if hasattr(websocket, "response_headers") else {}
                     async with self.case_runner.run_info.semaphore:
@@ -1098,7 +1126,7 @@ class Websocket(RequestRunner):
                     res_content = []
                     self.logger.info(f'{self.step_data.name} 开始接收数据')
                     for i in range(request_data["recv_num"]):
-                        response = await websocket.recv()
+                        response = await asyncio.wait_for(websocket.recv(), timeout=ws_timeout)
                         res_content.append(response)
 
             end_time = time.time()

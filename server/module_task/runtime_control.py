@@ -43,6 +43,24 @@ def build_runtime_client() -> Redis:
     return Redis.from_url(build_redis_url(RedisConfig.redis_celery_database), decode_responses=True)
 
 
+# 模块级单例客户端（进程内共享）：redis-py 客户端线程安全且内置连接池，所有命令
+# 都以 task_id 隔离键名，多个任务/用例并发共用一个客户端不存在串数据问题。
+# 收益：is_task_stop_requested 每条用例调用 2 次，大任务下避免数千次 TCP 连接建立/销毁。
+_RUNTIME_CLIENT: Redis | None = None
+
+
+def get_runtime_client() -> Redis:
+    """
+    获取运行态 Redis 单例客户端（进程内首次调用创建，之后复用）。
+
+    :return: Redis 客户端。
+    """
+    global _RUNTIME_CLIENT
+    if _RUNTIME_CLIENT is None:
+        _RUNTIME_CLIENT = build_runtime_client()
+    return _RUNTIME_CLIENT
+
+
 def build_task_stop_key(task_id: int) -> str:
     """
     构建任务停止请求键。
@@ -62,9 +80,8 @@ def is_task_stop_requested(task_id: int) -> bool:
     """
     if not task_id:
         return False
-    client = build_runtime_client()
     try:
-        return bool(client.get(build_task_stop_key(task_id)))
+        return bool(get_runtime_client().get(build_task_stop_key(task_id)))
     except Exception:
         return False
 
@@ -78,8 +95,7 @@ def clear_task_runtime_state(task_id: int) -> None:
     """
     if not task_id:
         return
-    client = build_runtime_client()
     try:
-        client.delete(build_task_stop_key(task_id))
+        get_runtime_client().delete(build_task_stop_key(task_id))
     except Exception:
         pass

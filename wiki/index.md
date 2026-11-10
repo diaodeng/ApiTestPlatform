@@ -96,3 +96,7 @@ updated: 2026-11-09
 - [工单外部同步与内网拉取流程](flows/ticket-external-sync-flow.md)
 - [统一凭证接口契约](contracts/credential-api.md)
 - [配置任务文件协议](contracts/configuration-task-file-protocol.md)
+
+## 决策
+
+- [用例执行链路稳定性加固](decisions/case-execution-chain-stability-hardening.md)

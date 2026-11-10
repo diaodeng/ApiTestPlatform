@@ -5,6 +5,7 @@ from datetime import datetime
 
 import httpx
 from fastapi import APIRouter, Depends, Request
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from config.get_db import get_db
@@ -55,8 +56,9 @@ async def run_test(request: Request,
         report_info = ReportListModel()
         report_info.status = CaseRunStatus.failed.value
         report_info.create_by = current_user.user.user_name
-        TestResultPushHandler(run_info, report_info).push(
-            f"【{current_user.user.user_name}】于{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}开始的测试【{run_info.report_name}】失败了!\n{e}")
+        # 异步推送失败消息：推送属旁路逻辑，失败不应阻塞错误响应返回，也不应在事件循环内做同步网络 IO
+        asyncio.create_task(TestResultPushHandler(run_info, report_info).push_async(
+            f"【{current_user.user.user_name}】于{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}开始的测试【{run_info.report_name}】失败了!\n{e}"))
         return ResponseUtil.error(msg=str(e))
 
 
@@ -91,7 +93,8 @@ async def for_debug(request: Request,
                                                                 case_id=case_data["caseId"] or int(
                                                                     datetime.now().timestamp() * 1000000),
                                                                 run_info=debug_info)
-        async with httpx.AsyncClient(verify=False) as client:
+        # 调试链路与正式执行同口径的步骤默认超时（5s），防止调试请求无限挂死
+        async with httpx.AsyncClient(verify=False, timeout=httpx.Timeout(debug_info.step_timeout or 5.0)) as client:
             debug_info.http_client = client
             test_runner = TestRunner(case_obj, debugtalk_info, debug_info)
             all_case_res = await test_runner.start()
@@ -122,9 +125,11 @@ async def for_debug(request: Request,
 async def run_history_detail(request: Request,
                              detail_id: int,
                              query_db: Session = Depends(get_db)):
-    result = RunDetailDao.get_by_id(query_db, detail_id)
-    run_detail = CaseInfoHandle(query_db).from_db_run_detail(result.run_detail).toPage().asCase().model_dump(
-        by_alias=True)
+    # 同步 DAO + 大 JSON 解压可能耗时较长，经线程池执行避免阻塞事件循环
+    result = await run_in_threadpool(RunDetailDao.get_by_id, query_db, detail_id)
+    run_detail = await run_in_threadpool(
+        CaseInfoHandle(query_db).from_db_run_detail(result.run_detail).toPage().asCase().model_dump, by_alias=True
+    )
     return ResponseUtil.success(
         data=run_detail)
 
@@ -150,5 +155,6 @@ async def run_history_list(request: Request,
 async def run_history_del(request: Request,
                           query_info: RunDetailDelModel,
                           query_db: Session = Depends(get_db)):
-    result = RunDetailDao.delete(query_db, query_info.detail_ids)
+    # 批量删除明细与错误记录可能耗时较长，经线程池执行避免阻塞事件循环
+    result = await run_in_threadpool(RunDetailDao.delete, query_db, query_info.detail_ids)
     return ResponseUtil.success(dict_content={"msg": "删除成功"})

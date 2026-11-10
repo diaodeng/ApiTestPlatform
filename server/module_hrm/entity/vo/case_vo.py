@@ -134,6 +134,7 @@ class CaseRunModel(BaseModel):
     env: int|None = None  # 环境id
     concurrent: int = 1  # 并发数(同时执行的用例数)
     run_by_sort: Optional[bool] = False
+    step_timeout: float = 5.0  # 步骤默认兜底超时秒数：未启用步骤级超时的请求使用该值，防止无限等待
     case_data: Optional[CaseModel | dict | None] = None  # 用例数据
     runner: Any = None  # 用户ID
     dept_id: Optional[int|str] = None

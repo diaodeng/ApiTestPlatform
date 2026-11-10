@@ -211,7 +211,11 @@ async def run_by_batch(run_info: CaseRunModel, user=None) -> list[bool | int]:
 
     try:
         limit = httpx.Limits(max_connections=100, max_keepalive_connections=50)
-        async with httpx.AsyncClient(limits=limit, http2=True) as client:
+        # client 级默认超时：未启用步骤级超时的请求兜底，避免请求无限等待占死信号量槽位。
+        # 注意：case_runner 中步骤未启用超时时曾显式传 timeout=None，会覆盖为无限等待（已实测验证），
+        # 因此 case_runner 侧同步改为传 run_info.step_timeout，此处两者口径一致（默认 5s）。
+        default_timeout = httpx.Timeout(run_info.step_timeout or 5.0)
+        async with httpx.AsyncClient(limits=limit, http2=True, timeout=default_timeout) as client:
             run_info.http_client = client
             for project_id, ids in all_cases.items():  # 按项目执行
                 task_id = int((run_info.global_vars or {}).get("_task_id") or 0)
@@ -227,6 +231,10 @@ async def run_by_batch(run_info: CaseRunModel, user=None) -> list[bool | int]:
                 total_count += res_data[0]
                 success_count += res_data[1]
                 failed_count += res_data[2]
+    except TaskStopRequestedError:
+        # 手动终止请求必须原样向上抛出，交给 run_by_async 的中止分支处理报告状态，
+        # 不能落入下方 except Exception 被当作执行失败吞掉
+        raise
     except Exception as e:
         logger.error(f"运行用例失败，错误信息：{e}")
         logger.exception(e)
@@ -236,7 +244,8 @@ async def run_by_batch(run_info: CaseRunModel, user=None) -> list[bool | int]:
 
     finally:
         DebugTalkHandler.del_run_module(run_info.project_debugtalk_set.values())
-        gc.collect()
+        # 全量 GC 可能停顿数百毫秒，放线程池执行避免阻塞事件循环
+        await run_in_threadpool(gc.collect)
     return [success, total_count, success_count, failed_count]
 
 
@@ -254,6 +263,45 @@ async def _run_result_write_worker(
     buffer = []
     error_buffer = []
     batch_size = 100
+
+    async def _flush():
+        """
+        批量落库一批执行明细与错误事件。
+
+        实现过程：
+        1. 开独立同步会话，批量写入 run_detail / run_error 并提交，同时推进报告进度；
+        2. 写库失败时重试一次，仍失败则记入 stats["write_failed"] 并放弃该批，
+           保证 writer 不因单批失败中断消费，已执行用例的结果损失可见（日志+统计）而非静默。
+        """
+        nonlocal buffer, error_buffer
+        if not buffer:
+            return
+        for attempt in range(2):
+            try:
+                with SessionLocal() as db:
+                    await RunDetailDao.create_bulk(db, buffer)
+                    await RunErrorDao.create_bulk(db, error_buffer)
+                    await run_in_threadpool(db.commit)
+                    await ReportDao.update(
+                        db, run_info.report_id, stats["success"], stats["total"], CaseRunStatus.running
+                    )
+                buffer = []
+                error_buffer = []
+                return
+            except Exception as flush_exc:
+                if attempt == 0:
+                    logger.warning(
+                        f"执行结果批量落库失败，重试一次：{flush_exc}，本批明细数={len(buffer)}"
+                    )
+                    continue
+                logger.error(
+                    f"执行结果批量落库重试后仍失败，本批{len(buffer)}条明细结果丢失：{flush_exc}",
+                    exc_info=True,
+                )
+                async with lock:
+                    stats["write_failed"] = stats.get("write_failed", 0) + len(buffer)
+                buffer = []
+                error_buffer = []
 
     finished_workers = 0
 
@@ -288,20 +336,9 @@ async def _run_result_write_worker(
             error_buffer.extend(run_error_objs)
 
         if len(buffer) >= batch_size:
-            with SessionLocal() as db:
-                await RunDetailDao.create_bulk(db, buffer)
-                await RunErrorDao.create_bulk(db, error_buffer)
-                await run_in_threadpool(db.commit)
-                await ReportDao.update(db, run_info.report_id, stats["success"], stats["total"], CaseRunStatus.running)
-            buffer = []
-            error_buffer = []
+            await _flush()
 
-    if buffer:
-        with SessionLocal() as db:
-            await RunDetailDao.create_bulk(db, buffer)
-            await RunErrorDao.create_bulk(db, error_buffer)
-            await run_in_threadpool(db.commit)
-            await ReportDao.update(db, run_info.report_id, stats["success"], stats["total"], CaseRunStatus.running)
+    await _flush()
 
 
 async def _run_worker(
@@ -319,8 +356,12 @@ async def _run_worker(
             break
         task_id = int((getattr(run_info, "global_vars", {}) or {}).get("_task_id") or 0)
         if task_id and is_task_stop_requested(task_id):
+            # 检测到手动终止标记：不再抛异常，改为丢弃余量并优雅退出。
+            # 终止信号的传播由生产者（run_by_concurrent 主流程）统一负责，
+            # worker 优雅退出可避免异常路径跳过收尾（writer flush 等）。
             queue.task_done()
-            raise TaskStopRequestedError("任务已手动终止")
+            await result_queue.put(None)
+            break
         try:
             res_list = await run_by_single(case_data, run_info, semaphore, debugtalk_info=debugtalk_info)
         except Exception as e:
@@ -375,21 +416,64 @@ async def run_by_concurrent(
         )
     )
 
-    async for case_data in get_case_info_batch(case_ids, env_obj):
-        task_id = int((run_info.global_vars or {}).get("_task_id") or 0)
-        if task_id and is_task_stop_requested(task_id):
-            raise TaskStopRequestedError("任务已手动终止")
-        await run_queue.put(case_data)
+    async def _stop_all_workers():
+        """
+        手动终止时整组停止 worker 与 writer。
+
+        实现过程：
+        1. 非阻塞清空执行队列中尚未开始执行的用例；
+        2. 取消全部 worker 与 writer 协程（writer 在 finally 中 flush 已缓冲结果）；
+        3. gather 等待全部退出，异常吞并记录，避免二次抛出干扰终止流程。
+        """
+        logger.warning("检测到任务手动终止，停止执行队列中的剩余用例")
+        while True:
+            try:
+                run_queue.get_nowait()
+                run_queue.task_done()
+            except asyncio.QueueEmpty:
+                break
+        for t in tasks + [writer_task]:
+            t.cancel()
+        stop_results = await asyncio.gather(*tasks, writer_task, return_exceptions=True)
+        for stop_result in stop_results:
+            if isinstance(stop_result, BaseException) and not isinstance(
+                stop_result, (asyncio.CancelledError, TaskStopRequestedError)
+            ):
+                logger.warning(f"终止执行时 worker/writer 退出异常：{stop_result}")
+
+    try:
+        async for case_data in get_case_info_batch(case_ids, env_obj):
+            task_id = int((run_info.global_vars or {}).get("_task_id") or 0)
+            if task_id and is_task_stop_requested(task_id):
+                await _stop_all_workers()
+                raise TaskStopRequestedError("任务已手动终止")
+            await run_queue.put(case_data)
+    except TaskStopRequestedError:
+        # 生产者加载阶段已按检测点终止；此处仅保证终止异常继续向上传播，
+        # 由 run_by_async 的中止分支收尾报告状态
+        raise
+    except asyncio.CancelledError:
+        await _stop_all_workers()
+        raise
 
     # await queue.join()
 
     for _ in range(len(tasks)):
         await run_queue.put(None)
 
-    await asyncio.gather(*tasks)
+    # gather 收集 worker 退出：return_exceptions=True 保证单个 worker 的
+    # 非停止类异常不会跳过后续 writer 等待与结果收尾；停止异常在此统一识别上抛。
+    worker_results = await asyncio.gather(*tasks, return_exceptions=True)
+    for worker_result in worker_results:
+        if isinstance(worker_result, TaskStopRequestedError):
+            raise worker_result
+        if isinstance(worker_result, BaseException):
+            logger.error(f"执行 worker 异常退出：{worker_result}", exc_info=worker_result)
+
+    # writer 必须等待退出，保证最后一批结果 flush 落库
     await writer_task
 
-    return [stats["total"], stats["success"], stats["failed"]]
+    return [stats["total"], stats["success"], stats["failed"], stats.get("write_failed", 0)]
 
 
 async def run_test_in_background(run_info: CaseRunModel, current_user: CurrentUserModel):
@@ -456,7 +540,12 @@ async def run_by_async(
 
             logger.debug("开始推送结果")
 
-            TestResultPushHandler(run_info, report_info).push()
+            await TestResultPushHandler(run_info, report_info).push_async()
+        if failed_count:
+            logger.info(
+                f"用例:{run_info.report_name}[{run_info.report_id}]执行完成，"
+                f"结果落库失败条数={failed_count}（明细已丢失，见上方落库失败日志）"
+            )
         return f"执行成功，执行了{run_info.repeat_num}次，请前往报告查看"
     except TaskStopRequestedError as e:
         task_memory_status = "revoked"
@@ -485,11 +574,12 @@ async def run_by_async(
             report_info.report_name = report_name
             report_info.start_at = start_time
             report_info.create_by = current_user.user.user_name
-        TestResultPushHandler(run_info, report_info).push()
+        await TestResultPushHandler(run_info, report_info).push_async()
 
     finally:
         task_memory_observer.finish(task_memory_context, task_memory_observation, task_memory_status)
-        gc.collect()
+        # 全量 GC 可能停顿数百毫秒，放线程池执行避免阻塞事件循环
+        await run_in_threadpool(gc.collect)
 
 
 def get_report_content(report_path):

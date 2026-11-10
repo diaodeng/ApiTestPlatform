@@ -1,6 +1,7 @@
 import json
 
 import httpx
+from fastapi.concurrency import run_in_threadpool
 
 from config.database import SessionLocal
 from config.env import FeishuBotConfig
@@ -274,5 +275,47 @@ class TestResultPushHandler:
                     MessageHandler(PushModel.model_validate(detail),
                                    self.push_obj).push(content=content,
                                                        at_reminder=at_reminder)
+                else:
+                    logger.warning(f"用例执行{status_desc}，推送配置【{push_id}】不存在，不会推送消息")
+
+    async def push_async(self, content=None):
+        """
+        推送测试结果（异步版，语义与 push 一致）。
+
+        实现过程：
+        1. 与 push 相同的推送开关/状态判定逻辑；
+        2. 推送配置主键查询为极轻量操作，按项目既有模式经 run_in_threadpool 包装，
+           避免在事件循环内执行同步 DB 查询；
+        3. 消息发送走 MessageHandler.push_async（飞书渠道内部为 AsyncClient），
+           事件循环内零线程桥接、零同步网络 IO。
+        """
+        if not self.run_info.push:
+            return
+
+        push = False
+        at_reminder = PushReminderEnum.no_reminder.value
+        status_desc = ""
+        if self.report_info.status == CaseRunStatus.passed.value \
+                and self.run_info.push_config.success.push:
+            push = True
+            at_reminder = self.run_info.push_config.success.reminder
+            status_desc = "成功"
+
+        elif self.report_info.status == CaseRunStatus.failed.value \
+                and self.run_info.push_config.failed.push:
+            push = True
+            at_reminder = self.run_info.push_config.failed.reminder
+            status_desc = "失败"
+
+        if not push:
+            return
+
+        with SessionLocal() as query_db:
+            for push_id in self.run_info.push_config.push_ids:
+                detail = await run_in_threadpool(PushDao.get, query_db, push_id)
+                if detail:
+                    await MessageHandler(PushModel.model_validate(detail),
+                                         self.push_obj).push_async(content=content,
+                                                                   at_reminder=at_reminder)
                 else:
                     logger.warning(f"用例执行{status_desc}，推送配置【{push_id}】不存在，不会推送消息")
