@@ -1165,6 +1165,7 @@ export function mitmPage(mount) {
     }
     const rule = res.rule || {};
     session.config = res.config || session.config; // 同步新配置（local_mock_rules 已追加）
+    config = session.config; // 同步页面闭包变量：设置弹窗按 config 深拷贝规则工作副本，不同步则「管理本地规则」看不到新规则
     toast(`已存为本地 Mock 规则并生效：${rule.name || rule.path || ""}（可在设置 → 本地规则中管理）`, "success", 3000);
   });
 

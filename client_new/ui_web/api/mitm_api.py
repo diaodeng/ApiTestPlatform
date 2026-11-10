@@ -331,7 +331,7 @@ class MitmApi:
             rules = config_data.get("local_mock_rules") or []
             rules.append(rule)
             config_data["local_mock_rules"] = rules
-            config_data["local_mock_enabled"] = True  # 首次沉淀规则时自动开启本地 Mock 链路
+            # 是否启用本地 Mock 由用户自行开关，此处只追加规则不改动 local_mock_enabled
             save_res = self.save_config(config_data)
             if not save_res.get("ok"):
                 # 响应文件已落盘但配置写入失败：提示规则文件位置，用户可手工补规则
