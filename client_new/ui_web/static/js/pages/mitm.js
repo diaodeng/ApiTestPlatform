@@ -2381,7 +2381,6 @@ export function mitmPage(mount) {
           config.proxy_model_value = proxyModelValueInput.value.trim();
           config.mitmproxy_config_dir = configDirInput.value.trim();
           config.cert_path = certPathInput.value.trim();
-          config.script_path = scriptPathInput.value.trim();
           config.ssl_insecure = isChecked(sslInsecureBox);
           config.passthrough_enabled = isChecked(ptEnabledBox);
           config.passthrough_domains = ptDomainsArea.value;
