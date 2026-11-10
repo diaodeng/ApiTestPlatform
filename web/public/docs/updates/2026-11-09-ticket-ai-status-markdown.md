@@ -1,5 +1,16 @@
 # 工单AI分析记录实时状态与结果Markdown渲染
 
+## 追加：飞书卡片 2.0 不兼容元素修复（2026-11-10 六次追加）
+
+prod 报错：AI 分析完成后回帖工单群失败，飞书 400（code 230099）"cards of schema V2 no longer support this capability; unsupported tag note"。
+
+- **根因**：11-09 卡片升级 schema 2.0 时只迁移了正文区块（lark_md→markdown 组件），但底部置信度备注仍用经典 `note` 元素、"查看工单"按钮仍用经典 `action` 容器（内含 `button.url` 经典跳转写法）——**2.0 卡片两者均不再支持**，飞书逐个校验报错（先报 note，note 修复后又暴露 action）。
+- **修复**（`ticket_ai_result_reply_card_service.py`）：
+  - 置信度备注：`note` 元素 → `markdown` 组件（`<font color='grey'>` 灰字 + `text_size: indicator` 小号，视觉与原 note 一致）；
+  - 查看工单按钮：`action` 容器 → 独立 `button` 元素 + `behaviors: [{type: "open_url", default_url: ...}]`（2.0 打开链接的正确写法，经典 `button.url` 仅限经典卡片）。
+- **验证**：本地 44 passed + 12 subtests；**修复后卡片已在测试群 oc_d37081f585ef471b96db595cf29b39d5 实发成功（HTTP 200）**，note/action 均不再出现。
+- 教训：**2.0 卡片不是经典结构的超集**——迁移时须逐元素对照官方"卡片组件 2.0 支持列表"，note/action/经典 button.url 均在弃用清单中；实发验证比单测更早暴露此类平台侧约束。
+
 ## 追加：完整展示所有人追问与结果 + 按类型分页（2026-11-10 五次追加）
 
 用户反馈 AI分析tab 只能看到自己的提问与结果（prod INC00002245653B 实证）：

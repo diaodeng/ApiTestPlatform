@@ -755,7 +755,7 @@ class TestAiResultReplyCardService(unittest.TestCase):
             content = element.get("content")
             if isinstance(content, str):
                 parts.append(content)
-            # note 元素仍以 plain_text 承载
+            # note 元素已改为 markdown 备注行（2.0 不支持 note tag），内容直接在 content 中
             for note_item in element.get("elements") or []:
                 note_content = note_item.get("content") if isinstance(note_item, dict) else None
                 if isinstance(note_content, str):
@@ -788,8 +788,16 @@ class TestAiResultReplyCardService(unittest.TestCase):
         joined = self._card_text(card)
         for keyword in ("工单号", "结论", "根因分析", "修复建议", "依据", "风险项", "后续动作"):
             self.assertIn(keyword, joined)
-        self.assertTrue(any(element.get("tag") == "note" for element in self._body_elements(card)))
-        self.assertTrue(any(element.get("tag") == "action" for element in self._body_elements(card)))
+        # 2.0 卡片不再支持 note/action tag：置信度备注以 markdown 承载，按钮为独立 button 元素
+        self.assertFalse(any(element.get("tag") == "note" for element in self._body_elements(card)))
+        self.assertFalse(any(element.get("tag") == "action" for element in self._body_elements(card)))
+        self.assertTrue(
+            any(element.get("tag") == "markdown" and "由 AI 自动生成" in element.get("content", "")
+                for element in self._body_elements(card))
+        )
+        self.assertTrue(
+            any(element.get("tag") == "button" for element in self._body_elements(card))
+        )
 
     def test_card_is_schema_2_0_with_markdown_elements(self):
         """卡片必须是 schema 2.0 结构，正文区块使用 markdown 组件（支持表格语法）。"""
@@ -835,7 +843,8 @@ class TestAiResultReplyCardService(unittest.TestCase):
         self.assertIn("根因分析", joined)
         for keyword in ("工单号", "结论", "修复建议", "依据", "风险项", "后续动作", "置信度"):
             self.assertNotIn(keyword, joined)
-        self.assertTrue(any(element.get("tag") == "action" for element in self._body_elements(card)))
+        # 2.0 卡片按钮为独立 button 元素（不再有 action 容器）
+        self.assertTrue(any(element.get("tag") == "button" for element in self._body_elements(card)))
 
     def test_invalid_card_fields_fallback_to_all(self):
         """字段配置全部无效时回退全量展示。"""

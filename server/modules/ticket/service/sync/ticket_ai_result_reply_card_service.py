@@ -8,6 +8,11 @@ lark_md 改为 2.0 markdown 组件——AI 输出提示词已要求 Markdown 格
 （表格/列表/代码块），经典 markdown 组件不支持表格语法，2.0 markdown
 组件支持；项目内 schema 2.0 卡片已有生产先例（专题统计卡片）。
 
+2026-11-10 修复：schema 2.0 卡片不再支持经典 note 元素与 action 容器
+（飞书报错 "unsupported tag note/action"，错误码 230099）——置信度备注
+改为 markdown 组件灰字小号行，"查看工单"按钮改为独立 button 元素 +
+behaviors.open_url；修复后卡片已在测试群实发验证通过。
+
 边界说明：
 - 本服务只做"结果载荷 -> 卡片 JSON"的纯格式化构造，不访问数据库、不发网络请求；
 - 卡片 JSON 由调用方（ticket_sync_group_push_service）经
@@ -156,17 +161,15 @@ class TicketAiResultReplyCardService:
                 elements.append(cls._build_note_element(payload))
         if show["ticket_link"] and ticket_url and ticket_url.startswith(("http://", "https://")):
             elements.append({"tag": "hr"})
+            # 2.0 卡片不支持经典 action 容器，按钮直接作为独立元素，
+            # 打开链接用 behaviors.open_url（经典写法 button.url 仅限经典卡片）。
             elements.append(
                 {
-                    "tag": "action",
-                    "actions": [
-                        {
-                            "tag": "button",
-                            "text": {"tag": "plain_text", "content": "查看工单"},
-                            "type": "primary",
-                            "url": ticket_url,
-                        }
-                    ],
+                    "tag": "button",
+                    "text": {"tag": "plain_text", "content": "查看工单"},
+                    "type": "primary",
+                    "size": "medium",
+                    "behaviors": [{"type": "open_url", "default_url": ticket_url}],
                 }
             )
 
@@ -250,15 +253,24 @@ class TicketAiResultReplyCardService:
         """
         构造卡片底部备注元素（置信度等补充信息）。
 
+        注意：schema 2.0 卡片不再支持经典 note 元素（飞书报错
+        "unsupported tag note"，错误码 230099），改用 markdown 组件
+        承载小号灰字备注行，视觉上与原 note 一致。
+
         :param payload: AI 分析结果载荷。
-        :return: 飞书 2.0 卡片 note 元素。
+        :return: 飞书 2.0 卡片 markdown 备注元素。
         """
         note_parts: list[str] = []
         confidence = payload.get("confidence")
         if confidence is not None:
             note_parts.append(f"置信度：{cls._format_confidence(confidence)}")
         note_parts.append("由 AI 自动生成，仅供参考")
-        return {"tag": "note", "elements": [{"tag": "plain_text", "content": " · ".join(note_parts)}]}
+        return {
+            "tag": "markdown",
+            "content": f"<font color='grey'>{' · '.join(note_parts)}</font>",
+            "text_align": "left",
+            "text_size": "indicator",
+        }
 
     @classmethod
     def _sanitize_markdown(cls, text: str) -> str:

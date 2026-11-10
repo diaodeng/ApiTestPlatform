@@ -109,6 +109,17 @@
 - **前端**：`messageForm.syncResultToGroup` checkbox（默认 false）放按钮旁，tooltip 说明用途；提交时映射 `syncResultToGroup ? 'on' : 'off'`（方案 A：不勾=off 而非 follow，按用户"默认不发群"意图拍板）。重置表单恢复默认不勾。
 - **边界**：发起弹窗三态下拉不动；同步自动化链路快照无 override 按 follow 全局处理（`ticket_ai_analysis_service.py` 终态回帖注释明确）；`forceRefresh=True` 是消息链路既有语义，本次未动。
 
+## 追加：飞书卡片 2.0 不兼容元素修复（2026-11-10 六次追加）
+
+prod 报错：AI 分析完成后回帖失败，飞书 400（code 230099）"cards of schema V2 no longer support this capability; unsupported tag note"，elements[8] 即置信度 note。
+
+- **根因**：11-09 升级 2.0 时只迁移了正文区块，`note` 元素与 `action` 容器（含经典 `button.url` 写法）未迁移——**2.0 卡片均不再支持**；飞书逐元素校验，先报 note，修掉后又暴露 elements[10] 的 action（测试群实发验证时发现）。
+- **修复**（`ticket_ai_result_reply_card_service.py`）：
+  - `_build_note_element`：`note` → `markdown` 组件（`<font color='grey'>` 灰字 + `text_size: "indicator"` 小号，视觉与原 note 一致）；
+  - "查看工单"按钮：`action` 容器 → 独立 `button` 元素 + `behaviors: [{"type": "open_url", "default_url": ...}]`（2.0 打开链接的正确写法）。
+- **验证**：44 passed + 12 subtests；修复后卡片经临时脚本（prod 库只读取统一凭证，dev/prod 同一飞书应用）**实发测试群 oc_d37081f585ef471b96db595cf29b39d5 成功（HTTP 200）**，未向任何 prod 群发送；临时脚本用完即删。
+- **教训：2.0 卡片不是经典结构的超集**——迁移时须逐元素对照官方"卡片组件 2.0 支持列表"，note/action/button.url 均在弃用清单中；专题统计卡片（纯 markdown/table/plain_text）没踩坑是因为根本没用这些元素。实发验证比单测更早暴露平台侧约束，卡片结构变更必须实发一次测试群再交付。
+
 ## 追加：完整展示所有人追问与结果 + 按类型分页（2026-11-10 五次追加）
 
 用户反馈 AI分析tab 只能看到自己的提问与结果（prod INC00002245653B 实证）。
