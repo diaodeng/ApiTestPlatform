@@ -140,7 +140,7 @@ export function getTicketEditDetail(ticketId) {
 }
 
 
-// 查询工单分页协同消息
+// 查询工单分页协同消息（params: limit/messageTypes/beforeId，类型过滤与游标为纯增量参数）
 export function getTicketMessagesPage(ticketId, params = {}) {
   return request({
     url: `/ticket/${ticketId}/messages/page`,
@@ -899,6 +899,15 @@ export function retryTicketAiAnalysis(ticketId, taskId) {
 export function cancelTicketAiAnalysis(ticketId, taskId) {
   return request({
     url: `/ticket/${ticketId}/ai-analysis/tasks/${taskId}/cancel`,
+    method: 'post',
+    showErrorMessage: false,
+  });
+}
+
+// 手动补发AI分析结果回帖到工单群话题（分析已完成但结果未回帖的任务）
+export function resendTicketAiResultReply(ticketId, taskId) {
+  return request({
+    url: `/ticket/${ticketId}/ai-analysis/tasks/${taskId}/reply-resend`,
     method: 'post',
     showErrorMessage: false,
   });

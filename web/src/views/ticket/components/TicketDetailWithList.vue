@@ -17,6 +17,7 @@
     listTicketIssues,
     retryTicketAiAnalysis,
     cancelTicketAiAnalysis,
+    resendTicketAiResultReply,
     saveTicketLogPullProjectVendorMap,
     translateTicketDescription,
     unbindTicketIssue,
@@ -40,6 +41,7 @@
   import { useAiProviderModelOptions } from '../hooks/useAiProviderModelOptions';
   import TicketIssueDetailDrawer from './TicketIssueDetailDrawer.vue';
   import AgentSelect from '@/components/common/AgentSelect.vue';
+  import MarkdownView from '@/components/common/MarkdownView.vue';
 
   const props = defineProps({
     open: {
@@ -148,6 +150,7 @@
   const aiAnalysisSubmitting = ref(false);
   const aiAnalysisRetryLoading = ref(false);
   const aiAnalysisCancelLoading = ref(false);
+  const aiReplyResendLoading = ref(false);
   const aiAnalysisRefreshLoading = ref(false);
   const aiAnalysisOpen = ref(false);
   const aiAnalysisLogPullLoading = ref(false);
@@ -356,6 +359,37 @@
     return labelMap[relationType] || relationType || '-';
   }
   const aiTaskDetailPayload = computed(() => selectedAiTask.value || {});
+  // 分析结果详情弹窗中按 markdown 渲染的结构化字段白名单（snake_case 原样展示为标题）
+  const analysisResultDisplayFields = computed(() => {
+    const result = aiTaskDetailPayload.value.analysisResult;
+    if (!result || typeof result !== 'object') return {};
+    const allowedKeys = [
+      'analysis_summary',
+      'root_cause',
+      'fix_suggestion',
+      'symptom',
+      'investigation_steps',
+      'evidence',
+      'risk_items',
+      'next_steps',
+      'prevention_actions',
+      'similar_cases',
+      'sop_suggestion',
+      'owner_suggestion',
+      'monitoring_suggestion',
+    ];
+    const fields = {};
+    for (const key of allowedKeys) {
+      const value = result[key];
+      // 数组字段拼接为 markdown 列表后渲染
+      if (Array.isArray(value) && value.length) {
+        fields[key] = value.map((item) => `- ${String(item)}`).join('\n');
+      } else if (typeof value === 'string' && value.trim()) {
+        fields[key] = value;
+      }
+    }
+    return fields;
+  });
   const aiPromptLayers = computed(() => detail.value.aiPromptLayers || {});
   const aiPromptLayerItems = computed(() => [
     { key: 'project', label: '项目默认提示词', layer: aiPromptLayers.value.project },
@@ -841,6 +875,56 @@
       Boolean(row?.taskId) &&
       ['failed', 'canceled'].includes(String(row.status || '').toLowerCase())
     );
+  }
+
+  /**
+   * 判断任务是否可补发结果回帖：仅分析成功或失败的终态任务、且尚未回帖过时可用。
+   * 后端对已回帖任务有任务级幂等拒绝，前端按钮显隐与之对齐，避免无效操作。
+   * @param {object} row AI 任务行
+   * @returns {boolean} 是否显示补发按钮
+   */
+  function canResendAiReply(row) {
+    return (
+      Boolean(row?.taskId) &&
+      ['success', 'failed'].includes(String(row.status || '').toLowerCase()) &&
+      !row?.resultRepliedAt
+    );
+  }
+
+  /**
+   * 手动补发 AI 分析结果回帖到工单群话题。
+   * 适用于分析完成但结果未回帖的任务（发送失败、当时配置未开启等）；
+   * 不重新执行分析，服务端直接读取任务持久化结果渲染发送。
+   * @param {object} row AI 任务行
+   * @returns {Promise<void>} 补发完成 Promise
+   */
+  function resendAiResultReply(row) {
+    if (!row?.taskId) {
+      return;
+    }
+    proxy.$modal
+      .confirm(`是否确认补发 AI 分析任务 #${row.taskId} 的结果到工单群话题？补发不会重新执行分析。`)
+      .then(() => {
+        aiReplyResendLoading.value = true;
+        return resendTicketAiResultReply(currentTicketId.value, row.taskId);
+      })
+      .then(async (response) => {
+        const payload = response?.data || response || {};
+        if (payload.is_success === false) {
+          proxy.$modal.msgError(payload.message || '补发失败');
+        } else {
+          proxy.$modal.msgSuccess('AI分析结果已补发到工单群话题');
+        }
+        return loadAiAnalysisTasks(true);
+      })
+      .catch((error) => {
+        if (error !== 'cancel' && error !== 'close') {
+          proxy.$modal.msgError(extractReadableError(error, 'AI结果回帖补发失败'));
+        }
+      })
+      .finally(() => {
+        aiReplyResendLoading.value = false;
+      });
   }
 
   /**
@@ -1981,9 +2065,19 @@
       <el-table-column label="总 Token" width="120" align="center">
         <template #default="scope">{{ formatTokenCount(scope.row.totalTokenCount) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="180" align="center" fixed="right">
+      <el-table-column label="操作" width="230" align="center" fixed="right">
         <template #default="scope">
           <el-button link type="primary" @click="openAiTaskDetail(scope.row)">查看原文</el-button>
+          <el-button
+            v-if="canResendAiReply(scope.row)"
+            link
+            type="success"
+            :loading="aiReplyResendLoading"
+            @click="resendAiResultReply(scope.row)"
+            v-hasPermi="['ticket:ai:analysis:run']"
+          >
+            补发回帖
+          </el-button>
           <el-button
             v-if="canRetryAiTask(scope.row)"
             link
@@ -2084,9 +2178,23 @@
         <pre class="json-block task-detail-block">{{ aiTaskDetailPayload.promptText || '-' }}</pre>
       </el-tab-pane>
       <el-tab-pane label="原始输出">
-        <pre class="json-block task-detail-block">{{ aiTaskDetailPayload.rawOutput || '-' }}</pre>
+        <MarkdownView class="task-detail-markdown" :content="aiTaskDetailPayload.rawOutput || '-'" />
       </el-tab-pane>
       <el-tab-pane label="分析结果">
+        <!-- 结构化结果按字段名逐块 markdown 渲染，纯 JSON 视图保留在"原始JSON"页签 -->
+        <div v-if="aiTaskDetailPayload.analysisResult" class="task-detail-result">
+          <div
+            v-for="(value, key) in analysisResultDisplayFields"
+            :key="key"
+            class="task-detail-result__item"
+          >
+            <div class="task-detail-result__label">{{ key }}</div>
+            <MarkdownView :content="String(value || '')" />
+          </div>
+        </div>
+        <pre v-else class="json-block task-detail-block">-</pre>
+      </el-tab-pane>
+      <el-tab-pane label="原始JSON">
         <pre class="json-block task-detail-block">{{
           aiTaskDetailPayload.analysisResult ? formatJson(aiTaskDetailPayload.analysisResult) : '-'
         }}</pre>
@@ -2679,6 +2787,29 @@
 
   .task-detail-block {
     max-height: 46vh;
+  }
+
+  .task-detail-markdown {
+    max-height: 46vh;
+    overflow-y: auto;
+    padding: 4px 2px;
+  }
+
+  .task-detail-result {
+    max-height: 46vh;
+    overflow-y: auto;
+    padding-right: 4px;
+  }
+
+  .task-detail-result__item {
+    margin-bottom: 12px;
+  }
+
+  .task-detail-result__label {
+    margin-bottom: 4px;
+    color: #909399;
+    font-size: 12px;
+    font-weight: 600;
   }
 
   .time-range-inline {

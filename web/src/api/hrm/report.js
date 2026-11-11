@@ -65,3 +65,13 @@ export function downloadPdf(query) {
     responseType: 'blob'
   })
 }
+
+// 停止指定报告的手动执行（报告页停止按钮）
+// reportId 为雪花 BIGINT，超出 JS 安全整数时后端要求传字符串，统一按字符串传递
+export function stopRun(reportId) {
+  return request({
+    url: '/hrm/runner/stop',
+    method: 'post',
+    data: { reportId: String(reportId) }
+  })
+}

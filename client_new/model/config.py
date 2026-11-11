@@ -128,7 +128,17 @@ class MitmProxyConfigModel(BaseModel):
     mock_server: str = "https://testautoapi.rta-os.com/hrm/mock"
     breakpoint_enabled: bool = False
     breakpoint_pattern: str = ""
-    flow_record_limit: int = 500
+    # 流量列表条数上限：与 helper 内存原始 flow 保留上限（live_flow_max_count，默认 200）对齐，
+    # 超过内存上限的列表行只剩截断展示文本（不可重放/不可查看完整 Body）。
+    # 保存侧由前端钳制到内存上限以内；此处约束为模型级上限防手改配置文件绕过
+    flow_record_limit: int = 200
+
+    # helper 内存原始 flow 保留上限（可配置，默认 200 条 / 256MB，双约束 LRU 淘汰）：
+    # 重放/查看完整 Body/存为 Mock 都依赖这份内存数据；调大按实际抓包内容占用等量内存
+    # （客户端常驻进程），请按机器内存量力而行。保存后实时生效（新建流量按新上限保留，
+    # 已淘汰流量不复活；调小时立即淘汰超限旧记录）
+    live_flow_max_count: int = 200
+    live_flow_max_bytes_mb: int = 256
 
     # 本地文件 Mock：命中规则直接读本地文件构造响应，短路远程 mock 探测；
     # 保存即热生效（不在重启敏感字段内），文件内容按 mtime+size 缓存避免重复读盘
@@ -175,6 +185,14 @@ class MitmProxyConfigModel(BaseModel):
     anticache_enabled: bool = False
     anticomp_enabled: bool = False
 
+    # 粘性 Cookie（mitmproxy 自带 stickycookie addon，选项热更新）：
+    # 命中过滤表达式的请求，服务器下发的 Set-Cookie 自动回填到后续同域请求，
+    # 重放/文件回放时自动续上登录态（录制时抓到的 Cookie 过期场景）
+    sticky_cookie_enabled: bool = False
+    # 过滤表达式：~ 开头走 mitmproxy flowfilter（~d 域名、~u 路径等，可用 & | ! 组合）；
+    # 非空字符串即匹配全部请求
+    sticky_cookie_filter: str = ""
+
     # 规则化改写（mitmproxy 自带 modify_headers/modify_body addon，先于断点与 Mock 执行，热生效）。
     # spec 格式（mitmproxy 约定）：分隔符 = 规则的第一个字符，其后按该字符切 2~3 段：
     #   头规则：/头部名/值              （无过滤表达式=全部流量；值留空删除该头；值以 @ 开头从文件读取）
@@ -205,6 +223,14 @@ class MitmProxyConfigModel(BaseModel):
     # （列表带「滤」徽标），但仍跳过断点/延迟/Mock——记录模式下过滤流量会整包缓冲，
     # 大文件场景注意配合体积阈值
     flow_filter_record: bool = False
+
+    # 流量文件录制（save_stream_file，mitmproxy 自带 Save addon，选项热更新）：
+    # 开启后抓到的流量实时流式写入指定文件（mitmproxy 二进制格式），
+    # 供后续「从文件回放」使用。文件内容含完整请求+响应，退出前会落盘收尾。
+    # 注意：仅记录 HTTP 流量（ws/TCP 直通无 flow 对象不写入）；文件随录制追加增长，
+    # 长期开启注意磁盘占用。
+    record_to_file_enabled: bool = False
+    record_to_file_path: str = ""
 
     model_config = {
         "extra": "allow"  # 允许未知字段

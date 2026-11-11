@@ -192,7 +192,8 @@ class TicketBackendLogProbeService:
                     use_all: bool = False, max_lines: int | None = None,
                     include_large: bool = False, keywords: list[str] | None = None,
                     files: list[str] | None = None,
-                    register_content: bool = False) -> dict[str, Any]:
+                    register_content: bool = False,
+                    context_lines: int | None = None) -> dict[str, Any]:
         """下发探查请求并等待 Agent 结果（同步语义的异步编排）。
 
         :param agent_code: 目标 Agent 编码（探查在网络可达的客户端上执行）
@@ -201,6 +202,7 @@ class TicketBackendLogProbeService:
         :param keywords: 关键字模式键（独立探查页任意内容检索；给出时优先于 tid）
         :param files: 圈定的文件名列表（裸文件名；locate/fetch 有效，list-files 忽略）
         :param register_content: fetch 是否登记产物资源（页面查看链路）
+        :param context_lines: fetch 命中行前后上下文行数（None=Agent 端用 caps 默认）
         :return: Agent 端统一结果（success/action/probedApps/pods/...）
         """
         if action not in SUPPORTED_ACTIONS:
@@ -234,6 +236,8 @@ class TicketBackendLogProbeService:
             message["files"] = files
         if register_content:
             message["registerContent"] = True
+        if context_lines is not None:
+            message["contextLines"] = context_lines
         timeout = _ACTION_TIMEOUT_SECONDS.get(action, 90)
         if action == "fetch" and include_large:
             # 逐 Pod 扫大文件实测可达 10 分钟级，默认 180s 会同步超时

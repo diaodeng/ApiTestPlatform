@@ -2,6 +2,7 @@
   import { computed, getCurrentInstance, ref, watch } from 'vue';
   import { bindTicketIssueFromSimilar, getTicketStatusSummary, getTicketSummary, generateTicketStatusSummary } from '@/api/ticket/ticket';
   import TicketSimilarPanel from '../detail-shared/TicketSimilarPanel.vue';
+  import MarkdownView from '@/components/common/MarkdownView.vue';
 
   const props = defineProps({
     ticketId: {
@@ -357,7 +358,7 @@
             </el-button-group>
           </div>
         </template>
-        <el-descriptions :column="3" border>
+        <el-descriptions :column="3" border class="overview-conclusion-desc">
           <el-descriptions-item label="最新执行状态">
             <el-tag
               v-if="latestAiAnalysisTask?.status"
@@ -392,19 +393,25 @@
             {{ aiTokenSummary ? formatTokenCount(aiTokenSummary.totalTokenCount) : '-' }}
           </el-descriptions-item>
           <el-descriptions-item label="摘要" :span="3">
-            <div class="pre-wrap-text">{{ latestConclusion.summary || '-' }}</div>
+            <!-- AI 结论字段按 Markdown 渲染（快照来源为纯文本时同样兼容） -->
+            <MarkdownView v-if="latestConclusion.summary" :content="latestConclusion.summary" />
+            <div v-else class="pre-wrap-text">-</div>
           </el-descriptions-item>
           <el-descriptions-item label="根因" :span="3">
-            <div class="pre-wrap-text">{{ latestConclusion.rootCause || '-' }}</div>
+            <MarkdownView v-if="latestConclusion.rootCause" :content="latestConclusion.rootCause" />
+            <div v-else class="pre-wrap-text">-</div>
           </el-descriptions-item>
           <el-descriptions-item label="解决方案" :span="3">
-            <div class="pre-wrap-text">{{ latestConclusion.solution || '-' }}</div>
+            <MarkdownView v-if="latestConclusion.solution" :content="latestConclusion.solution" />
+            <div v-else class="pre-wrap-text">-</div>
           </el-descriptions-item>
           <el-descriptions-item label="预防建议" :span="3">
-            <div class="pre-wrap-text">{{ latestConclusion.prevention || '-' }}</div>
+            <MarkdownView v-if="latestConclusion.prevention" :content="latestConclusion.prevention" />
+            <div v-else class="pre-wrap-text">-</div>
           </el-descriptions-item>
           <el-descriptions-item label="风险说明" :span="3">
-            <div class="pre-wrap-text">{{ latestConclusion.risk || '-' }}</div>
+            <MarkdownView v-if="latestConclusion.risk" :content="latestConclusion.risk" />
+            <div v-else class="pre-wrap-text">-</div>
           </el-descriptions-item>
           <el-descriptions-item label="负责人" :span="3">{{
             latestConclusion.owner || '-'
@@ -462,6 +469,21 @@
 </template>
 
 <style scoped>
+  /*
+   * el-descriptions 内嵌 Markdown 渲染的 AI 结论，宽表格/长日志会把
+   * descriptions 的 table 布局撑破（右侧被相似工单面板遮挡）。
+   * 对所有单元格内容容器做 min-width:0 约束，让内部内容按容器宽度收敛、
+   * MarkdownView 表格自身横向滚动。
+   */
+  .overview-conclusion-desc :deep(.el-descriptions__cell) {
+    min-width: 0;
+    max-width: 0;
+  }
+
+  .overview-conclusion-desc :deep(.el-descriptions__body) {
+    table-layout: fixed;
+  }
+
   /* AI 结论类文本保留换行与空格，避免多段文案挤成一行 */
   .pre-wrap-text {
     white-space: pre-wrap;

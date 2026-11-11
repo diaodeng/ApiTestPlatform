@@ -3725,3 +3725,53 @@ updated: 2026-11-02
 - 修复：① 孤儿路径按 request_type 装配 AgentResponseWebUI 后包装同构信封再落缓存；② `_load_recovered_agent_response` 对 response 缺失的脏缓存按无缓存处理；③ 新增 `_audit_chain_has_token_recorded` 沿 `prior_audit_execution_id` 回溯（200 层护栏防成环），两处缓存命中点统一为「链上已记→丢弃，从未记→计入」。
 - 验证：`test_agent_chunk_registry.py` 信封口径回归、新增 `test_ticket_ai_recovery_dirty_cache_and_token.py`（脏缓存/链回溯/成环/双分支）、既有 recovery_parse 与 token_usage 全过，ruff 通过。
 - 教训：同一数据两条写路径（正常 `_store_result` vs 孤儿补交）时，序列化口径必须同构或抽公共函数；「防重复计入」类丢弃逻辑必须先确认原始记录真的存在，否则从防翻倍变成防 recovery 的反向缺陷。
+
+## [2026-11-09] FIX | mitmproxy 启动 Unknown options：addon 动态选项误入 Options 构造
+
+- 现场：mitmproxy 启动秒退，helper 日志 `'Unknown options: anticache, anticomp, modify_headers, modify_body, map_local, scripts'`。
+- 根因：这六个选项不是核心选项，由默认插件集 addon 在 `addons.add()` 时动态注册；周末四连提交（a125691d→e670d9eb）把它们挪进 `_build_master` 的 `Options(...)` 构造参数，而构造发生在 DumpMaster/WebMaster 构造之前（插件集未装载、选项表为空），optmanager 直接抛 Unknown options。与 mitmproxy 版本无关（11.x/12.x 均如此，12.2.3 本机实证）；报错列表恰好不含构造期可用的核心选项（ignore_hosts/allow_hosts/tcp_hosts 等），即为佐证。
+- 修复：`_build_master` 中 Options 构造只传核心选项；六个 addon 选项收敛为 addon_options，Master 构造完成后 `master.options.update(**addon_options)` 写入（web 分支并入既有 web_host update 调用）；热更新 `_apply_runtime_options` 语义不变。
+- 验证：真实 12.2.3 DumpMaster 全链路复演通过；mitm 四个测试文件 30 passed；全量 334 passed + 1 failed（ticket_ai_result_retry 基线同样失败，与本次无关）。
+- 教训：mitmproxy 选项分核心选项（构造期可用）与 addon 动态注册选项（Master 构造后可用）；「构建与热更新共用口径」统一时不能把 addon 选项提前到构造期。判别手法：报错选项名是否全部是某次提交新加入 Options 构造的参数且报错在 Master 构造前。
+
+## [2026-11-10] FEATURE | mitmproxy 流量重放一期（Client Replay 行内重放）
+
+- 背景：11-07 mitm 能力盘点时规划"录制回放三件套单独立项"；用户确认一期先做"列表点重放=再次运行该请求"（对齐 mitmproxy 自带 web 页面行为），二期再做文件录制回放。
+- 方案核实：ClientPlayback/ServerPlayback/Save 三个 addon 均已在 DumpMaster 默认插件集（12.2.3 实证），无需自研回放引擎；helper 内存 MockHandle._live_flows 本就持有完整 HTTPFlow（LRU 按字节/条数淘汰），一期"未淘汰即可重放"零额外存储。
+- 实现：helper `HelperRuntime.replay_flow`（flow.copy + 新 id replay-前缀 + is_replay="request" + 清 response/error 与原生 start_replay 同构 → playback.start_replay，call_soon_threadsafe 切回事件循环与 continue_flow 同模式）+ main() 分派 replay_flow 分支；mitm_api `replay_flow` 复用 decode_flow_body 的 request_seq 等待机制（result 配对分支扩为 {decode_flow_body, replay_flow}）；前端行内状态列重放按钮（canReplayFlow=非ws/非TCP/非流式才显示）+ replayFlow toast 反馈。
+- 语义要点：回放流量重新走完整钩子链（净化→改写→Mock→断点→记录），当前断点/Mock 规则对重放生效；重放产生新 id 新记录与原条目并存；带副作用请求会真实再次执行（文档已提示）。
+- 验证：新增 test_replay_flow.py 7 用例（校验分支/复制契约/插件缺失/命令接线）；node --check 通过。
+- 遗留：二期=save_stream_file 录制开关 + io.read_flows_from_paths 文件回放；三期=server_replay 整会话离线回放（与现有 Mock 重叠按需后置）。
+
+## [2026-11-10] FEATURE | mitmproxy 流量文件录制 + 从文件回放（Client Replay 二期）
+
+- 背景：一期行内重放交付后用户确认继续二期；录制=save_stream_file（Save addon 默认插件集内、选项热更新），回放=read_flows_from_paths + 逐条置标记后 start_replay（与一期 replay_flow 同构）。
+- 实现：config 加 record_to_file_enabled/record_to_file_path；_runtime_options_updates 加 save_stream_file（None 触发 Save addon done() 收尾落盘；开但路径空=不录制，前端另拦保存）；helper replay_file（路径/运行态校验 → 事件循环内读文件 → MitmHTTPFlow 非 ws 过滤 → copy+is_replay+清 response/error → start_replay，30s 等待）；mitm_api replay_file 复用 request_seq 等待（配对分支扩为三命令）；前端工具栏「从文件回放」+ 设置弹窗录制组（开关联动置灰/空路径拦截）。
+- 坑一：HTTPFlow 在 mitmproxy.http 而非 mitmproxy.flow（模块无该属性，AttributeError 实证）。
+- 坑二：Flow.copy() 12.x 生成新 id——回放=新记录语义的基础，测试断言「id 保留」错误已修正为按 request.url 匹配。
+- 验证：test_record_and_replay_file.py 11 用例（三态契约/校验/正常路径写读回放/空文件提示/接线）+ 一期 7 用例全过；FlowWriter→FlowReader id 保真、copy 新 id 均实证；全量 352 passed（1 failed 基线）；node --check 通过。
+- 遗留：三期 server_replay（离线应答）与现有 Mock 重叠按需后置；录制文件管理（历史列表）待需求。
+
+## [2026-11-10] FEATURE | mitmproxy 存为 Mock + 列表/内存条数联动修正
+
+- 背景：用户问离线应答与现有 Mock 差异 + 三层限制（内存 200 条/256MB LRU、列表 flow_record_limit 默认 500、Body 展示截断 100k）关系；分析结论=server_replay 消耗型指纹匹配与规则制 Mock 语义不同不接入，「抓包转 Mock」走本地规则形态；列表 500 > 内存 200 存在"页面有数据、重放/完整 Body 取不到"的错位（方向与直觉相反：是页面多于内存）。
+- 存为 Mock：helper `save_flow_as_mock`（response.content 自动解压存明文——与本地 Mock 回放 Response.make 无压缩声明语义对齐；落盘 mock_captured/{method}_{sha1[:16]}_{ts}；附加头剔除 content-length/content-encoding/transfer-encoding 回放冲突头）→ 规则 JSON 经 request_seq 返回 → mitm_api 追加 local_mock_rules + 自动开总开关 + 复用 save_config 热生效；前端详情区按钮（响应未到/ws/TCP/流式置灰）。
+- 联动修正：config 默认 500→200；保存侧 Math.min 钳制 1~200；前端消费侧再兜底 min(limit, LIVE_FLOW_MAX_COUNT)；列表重放按钮按行绝对位置判定（absIndex >= flows.length - 200，近似 LRU 口径，_touch 续命偏差由点击报错兜底）。
+- 验证：test_save_flow_as_mock.py 10 用例（校验分支/规则契约/gzip 存明文/query 剔除/接线）全过；全量 362 passed（1 failed 基线）；node --check 通过。
+- 教训：跨进程数据保留上限（helper LRU）与展示上限（前端列表）是两套独立淘汰，新加"基于原始数据的操作"时必须先对齐两者口径，否则必然出现展示可点但数据已淘汰的必败操作。
+
+## [2026-11-10] FEATURE | mitmproxy 内存保留上限配置化（实时生效）+ 清空按钮联动清理内存
+
+- 背景：用户确认内存上限做成配置项（默认 200 条/256MB 不变）+ 实时生效（保存时说明即可）+ 清空列表同时清内存。
+- 实现：config 加 live_flow_max_count/live_flow_max_bytes_mb；MockHandle 构造参数注入上限（非法值回退常量）+ update_live_flow_limits（锁内更新、调小立即淘汰）+ clear_live_flows（返回条数）；helper _build_master 传参 + update_config 走 _apply_live_flow_limits（call_soon_threadsafe 与 _apply_runtime_options 同模式）+ clear_flows 命令；mitm_api clear_flows（未运行=成功语义）；前端 LIVE_FLOW_MAX_COUNT 常量改 getLiveFlowMaxCount() 动态读配置（列表钳制/重放显隐/记录上限钳制三处联动）+ 设置项两输入框（范围 50~2000/64~2048MB 前端钳制）+ 清空按钮接线。
+- 决策：实时生效语义=调大只影响新建流量（已淘汰不复活）、调小立即淘汰——文档与设置文案说明，避免"调大后旧流量没回来"困惑。
+- 测试坑：test_live_flows_lru.py 原 monkeypatch 模块常量控制上限，实例属性在构造时快照后 patch 失效（3 用例破）——改构造参数注入 MockHandle(max_count=N)，恰为配置化后正式路径。
+- 验证：新增 test_live_flow_limits_config.py 11 用例 + LRU 8 用例全过；全量 373 passed（1 failed 基线）；node --check 通过。
+
+## [2026-11-10] FEATURE | mitmproxy 复制导出收敛 + 列表过滤表达式 + 粘性 Cookie
+
+- 背景：mitmproxy 能力盘点后用户拍板三项——复制收敛到下拉（含新增导出格式）、列表搜索框升级 flowfilter、粘性 Cookie 接入；HAR 导出用户表示"没太明白用途"暂不做。
+- 实现：helper export_flow（curl/httpie 必须经 master.addons.get("export") 走 addon 命令——直调模块函数 ctx.options AttributeError 实证；raw 系列纯函数直调）+ stickycookie 选项接入 _runtime_options_updates（开关开+表达式非空才下发，or None 归一空串——mitmproxy None=关闭/空串=OptionsError）；mitm_api export_flow 复用 request_seq 等待（配对分支扩为五命令）；前端复制下拉（openModal 菜单与 pos.js 更多操作同模式，删死代码 buildCurl）+ compileFlowFilter（JS 递归下降实现 flowfilter 子集 ~d/~u/~m/~c/~s + & | ! 括号，& 优先级高于 |，编译失败 null 按不过滤）+ 粘性 Cookie 设置组（开关联动置灰）。
+- 教训：mitmproxy addon 的导出函数分两类——依赖 ctx.options 的（curl/httpie）必须经 addon 实例在 Master 上下文内调用；纯函数（raw 系列）可直调。前端自研 DSL 子集必须 stub 环境真跑（node --check 查不出逻辑错，20 用例含 4 种无效表达式）。
+- 验证：test_export_and_sticky_cookie.py 12 用例；前端过滤表达式 stub 真跑 20 用例；全量回归过；node --check 过。
+- 未接（用户确认）：HAR 导出（用途不明确，后置）、blocklist/proxyauth/DNS/MapRemote/流量备注（等真实需求）。

@@ -711,21 +711,18 @@ class TestAiResultReplyMessageStyle(unittest.TestCase):
             }
         )
         card = send_reply.call_args.kwargs["card"]
-        # 提取文本时包含 fields 两列字段，确保"工单号"等区块确实未渲染。
+        # 提取文本时包含 body.elements 的 markdown 内容，确保"工单号"等区块确实未渲染。
         parts = []
-        for element in card["elements"]:
-            text = element.get("text")
-            if isinstance(text, dict):
-                parts.append(str(text.get("content", "")))
-            for field in element.get("fields") or []:
-                field_text = field.get("text") if isinstance(field, dict) else None
-                if isinstance(field_text, dict):
-                    parts.append(str(field_text.get("content", "")))
+        for element in card.get("body", {}).get("elements", []):
+            content = element.get("content")
+            if isinstance(content, str):
+                parts.append(content)
         joined = "\n".join(parts)
         self.assertIn("结论", joined)
         self.assertNotIn("工单号", joined)
         self.assertNotIn("置信度", joined)
-        self.assertFalse(any(element.get("tag") == "action" for element in card["elements"]))
+        body_elements = card.get("body", {}).get("elements", [])
+        self.assertFalse(any(element.get("tag") == "action" for element in body_elements))
 
 
 class TestAiResultReplyCardService(unittest.TestCase):
@@ -752,17 +749,23 @@ class TestAiResultReplyCardService(unittest.TestCase):
 
     @staticmethod
     def _card_text(card) -> str:
-        """把卡片 elements 的文本内容（含 fields 两列字段）拼成一段便于断言的文本。"""
+        """把 2.0 卡片 body.elements 的 markdown 内容拼成一段便于断言的文本。"""
         parts: list[str] = []
-        for element in card["elements"]:
-            text = element.get("text")
-            if isinstance(text, dict):
-                parts.append(str(text.get("content", "")))
-            for field in element.get("fields") or []:
-                field_text = field.get("text") if isinstance(field, dict) else None
-                if isinstance(field_text, dict):
-                    parts.append(str(field_text.get("content", "")))
+        for element in card.get("body", {}).get("elements", []):
+            content = element.get("content")
+            if isinstance(content, str):
+                parts.append(content)
+            # note 元素已改为 markdown 备注行（2.0 不支持 note tag），内容直接在 content 中
+            for note_item in element.get("elements") or []:
+                note_content = note_item.get("content") if isinstance(note_item, dict) else None
+                if isinstance(note_content, str):
+                    parts.append(note_content)
         return "\n".join(parts)
+
+    @staticmethod
+    def _body_elements(card) -> list:
+        """取 2.0 卡片 body.elements 列表，便于按 tag 断言。"""
+        return card.get("body", {}).get("elements", [])
 
     def test_normalize_card_fields(self):
         """字段白名单归一化：剔除未知字段、去重、留空返回空列表。"""
@@ -785,8 +788,48 @@ class TestAiResultReplyCardService(unittest.TestCase):
         joined = self._card_text(card)
         for keyword in ("工单号", "结论", "根因分析", "修复建议", "依据", "风险项", "后续动作"):
             self.assertIn(keyword, joined)
-        self.assertTrue(any(element.get("tag") == "note" for element in card["elements"]))
-        self.assertTrue(any(element.get("tag") == "action" for element in card["elements"]))
+        # 2.0 卡片不再支持 note/action tag：置信度备注以 markdown 承载，按钮为独立 button 元素
+        self.assertFalse(any(element.get("tag") == "note" for element in self._body_elements(card)))
+        self.assertFalse(any(element.get("tag") == "action" for element in self._body_elements(card)))
+        self.assertTrue(
+            any(element.get("tag") == "markdown" and "由 AI 自动生成" in element.get("content", "")
+                for element in self._body_elements(card))
+        )
+        self.assertTrue(
+            any(element.get("tag") == "button" for element in self._body_elements(card))
+        )
+
+    def test_card_is_schema_2_0_with_markdown_elements(self):
+        """卡片必须是 schema 2.0 结构，正文区块使用 markdown 组件（支持表格语法）。"""
+        card = TicketAiResultReplyCardService.build_ai_result_reply_card(
+            ticket=self._ticket(),
+            ai_task_status="success",
+            ai_result_payload={
+                **self._PAYLOAD,
+                "root_cause": "## 根因\n| 门店 | 现象 |\n| --- | --- |\n| S001 | 失败 |",
+            },
+        )
+        self.assertEqual(card.get("schema"), "2.0")
+        body_elements = self._body_elements(card)
+        # 正文区块统一 markdown 组件
+        markdown_elements = [e for e in body_elements if e.get("tag") == "markdown"]
+        self.assertTrue(markdown_elements)
+        root_cause_block = next(e for e in markdown_elements if "根因分析" in e.get("content", ""))
+        # 表格语法与二级标题原样保留（2.0 markdown 组件支持表格）
+        self.assertIn("| 门店 | 现象 |", root_cause_block["content"])
+        self.assertIn("## 根因", root_cause_block["content"])
+
+    def test_sanitize_removes_h1_titles(self):
+        """正文中一级标题被剥除（与区块标题冲突），二级标题保留。"""
+        card = TicketAiResultReplyCardService.build_ai_result_reply_card(
+            ticket=self._ticket(),
+            ai_task_status="success",
+            ai_result_payload={**self._PAYLOAD, "analysis_summary": "# 大标题\n正文内容\n## 小节"},
+        )
+        joined = self._card_text(card)
+        self.assertNotIn("# 大标题", joined)
+        self.assertIn("正文内容", joined)
+        self.assertIn("## 小节", joined)
 
     def test_card_fields_subset_only_renders_selected(self):
         """配置字段白名单后只渲染对应区块，未配置区块不出现。"""
@@ -800,7 +843,8 @@ class TestAiResultReplyCardService(unittest.TestCase):
         self.assertIn("根因分析", joined)
         for keyword in ("工单号", "结论", "修复建议", "依据", "风险项", "后续动作", "置信度"):
             self.assertNotIn(keyword, joined)
-        self.assertTrue(any(element.get("tag") == "action" for element in card["elements"]))
+        # 2.0 卡片按钮为独立 button 元素（不再有 action 容器）
+        self.assertTrue(any(element.get("tag") == "button" for element in self._body_elements(card)))
 
     def test_invalid_card_fields_fallback_to_all(self):
         """字段配置全部无效时回退全量展示。"""

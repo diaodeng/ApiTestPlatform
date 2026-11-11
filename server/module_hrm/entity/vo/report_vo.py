@@ -72,3 +72,29 @@ class ReportDelModel(BaseModel):
         if not has_ids and not has_range:
             raise ValueError("reportIds 或时间范围至少提供一项")
         return self
+
+
+class ReportRunStopModel(BaseModel):
+    """
+    手动执行停止请求模型（报告页停止按钮）。
+
+    说明：report_id 为 BIGINT（雪花ID），按项目规范支持字符串入参避免前端 Number 精度丢失。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    report_id: int
+
+    @model_validator(mode="before")
+    def normalize_report_id(cls, values):
+        """
+        归一化 report_id：兼容字符串入参（BIGINT 超出 JS 安全整数时前端以字符串传递）。
+
+        :param values: 原始入参。
+        :return: 归一化后的入参。
+        """
+        if isinstance(values, dict):
+            raw_id = values.get("reportId", values.get("report_id"))
+            if raw_id is not None and not isinstance(raw_id, int):
+                values["report_id"] = int(str(raw_id).strip())
+        return values

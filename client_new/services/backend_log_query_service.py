@@ -58,6 +58,9 @@ class BackendLogQueryService:
                 return {"success": False, "message": "tid 与 keywords 至少提供一个"}
             app_codes = message_data.get("apps") or None
             file_names = [str(f).strip() for f in (message_data.get("files") or []) if str(f).strip()] or None
+            # 上下文行数：None=未传（用 caps.contextLines 默认）；传了则请求级覆盖（执行器内再限幅）
+            context_lines_raw = message_data.get("contextLines")
+            context_lines = None if context_lines_raw is None else max(0, int(context_lines_raw))
             if action == "locate":
                 result = service.locate(tid, app_codes=app_codes,
                                         use_all=bool(message_data.get("all")),
@@ -73,6 +76,7 @@ class BackendLogQueryService:
                     # 服务端凭此走 file_read 取回正文）。AI 取证链路（evidenceDir 落盘）
                     # 不传本开关，避免同一份产物双写。
                     register_content=bool(message_data.get("registerContent")),
+                    context_lines=context_lines,
                 )
             return {"success": result.ok, **result.to_dict()}
 

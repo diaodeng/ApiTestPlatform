@@ -36,6 +36,30 @@ class TicketMessagesPageQueryModel(_TicketLimitQueryModel):
     """协同消息按需查询参数，默认返回最近 20 条。"""
 
     limit: int = Field(default=20, description="返回最近消息数量，默认20，最大100")
+    message_types: str | None = Field(
+        default=None,
+        description="按消息类型过滤，逗号分隔（如 question,analysis,conclusion）；为空时返回全类型（兼容旧行为）",
+    )
+    before_id: str | None = Field(
+        default=None,
+        description="向前翻页游标：只返回 ID 小于该值的消息（取上一页最早一条的 ID）；为空时从最新开始",
+    )
+
+    @model_validator(mode="after")
+    def normalize_message_page_filters(self):
+        """归一化类型白名单与游标：类型转小写去重，游标转 int 便于 ID 比较。"""
+        types: list[str] = []
+        for item in str(self.message_types or "").split(","):
+            normalized = item.strip().lower()
+            if normalized and normalized not in types:
+                types.append(normalized)
+        self.message_types = ",".join(types) if types else None
+        normalized_before = str(self.before_id or "").strip()
+        if normalized_before.isdigit():
+            self.before_id = normalized_before
+        else:
+            self.before_id = None
+        return self
 
 
 @as_query

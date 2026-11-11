@@ -2373,6 +2373,8 @@ class TicketService:
                             extraInstruction=content,
                             # 本条消息本身已作为 question 写入消息流，任务创建时不再重复写追问消息
                             skipQuestionMessage=True,
+                            # 消息链路透传"分析完成后是否回帖工单群"三态（follow/on/off）
+                            aiResultFollowUp=message_object.ai_result_follow_up,
                         )
                         ai_result = TicketAiAnalysisService.create_analysis_task_services(
                             query_db,
@@ -2608,6 +2610,8 @@ class TicketService:
                             extraInstruction=content,
                             # 本条消息本身已作为 question 写入消息流，任务创建时不再重复写追问消息
                             skipQuestionMessage=True,
+                            # 消息链路透传"分析完成后是否回帖工单群"三态（follow/on/off）
+                            aiResultFollowUp=message_object.ai_result_follow_up,
                         )
                         ai_result = await TicketAiAnalysisService.create_analysis_task_services_async(
                             query_db,

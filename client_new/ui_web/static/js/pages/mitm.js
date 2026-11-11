@@ -3,6 +3,15 @@ import { detectSyntaxLang, buildSegments } from "../lib/syntax.js";
 const { Bus, call, el, $, clear, toast, openModal, textInput, checkbox, select, copyText, kvTable } = window.QTR;
 
 const FLOW_LIMIT_DEFAULT = 500;
+// helper 内存原始 flow 保留条数上限默认值（mock_handle.py LIVE_FLOW_MAX_COUNT）：
+// 已配置化（live_flow_max_count/live_flow_max_bytes_mb），实际值经 getLiveFlowMaxCount()
+// 从配置动态取（列表钳制、重放按钮显隐、流量记录上限钳制三处联动）
+const LIVE_FLOW_MAX_COUNT_DEFAULT = 200;
+/** 当前配置的内存保留条数上限（配置未加载时用默认值） */
+function getLiveFlowMaxCount() {
+  const n = Number(session.config?.live_flow_max_count || 0);
+  return n > 0 ? n : LIVE_FLOW_MAX_COUNT_DEFAULT;
+}
 
 // 新建脚本的初始模板：演示 mitmproxy addon 基本结构（慢请求日志 + 条件加头），
 // 保存后可直接启用运行，再按需修改
@@ -113,7 +122,12 @@ function bindPersistentBusOnce() {
       session.flows[idx] = item;
     } else {
       session.flows.push(item);
-      const limit = session.config?.flow_record_limit || FLOW_LIMIT_DEFAULT;
+      // 列表条数钳制到配置值与内存上限（live_flow_max_count，可配置）的较小者：
+      // 防止"页面有数据、内存已淘汰"的不可操作行（旧版本写入的超限值也在此兜底）
+      const limit = Math.min(
+        session.config?.flow_record_limit || FLOW_LIMIT_DEFAULT,
+        getLiveFlowMaxCount(),
+      );
       if (session.flows.length > limit) session.flows.splice(0, session.flows.length - limit);
     }
     if (session.liveRefresh) {
@@ -178,6 +192,10 @@ export function mitmPage(mount) {
   const btnStart = el("button", { class: "btn primary", text: "启动" });
   const btnStop = el("button", { class: "btn", text: "停止", disabled: true });
   const btnClear = el("button", { class: "btn", text: "清空", disabled: true });
+  const btnReplayFile = el("button", {
+    class: "btn", text: "从文件回放",
+    title: "选择 mitmproxy 流量录制文件（.flows），把其中的 HTTP 请求重新发送给服务器；录制文件通过「设置 → 流量文件录制」生成",
+  });
   const btnToggleDetail = el("button", { class: "btn", text: "隐藏详情", disabled: true });
   const btnOpenWeb = el("button", { class: "btn", text: "打开 Web 页面" });
   const btnSettings = el("button", { class: "btn", text: "设置" });
@@ -186,7 +204,7 @@ export function mitmPage(mount) {
     text: "安装当前用户证书",
     title: "导入当前用户根证书库、追加到被拦截程序的 certifi/cacert.pem，并导入本地计算机根证书库（会弹 UAC）；被拦截程序需先启动才能定位 certifi",
   });
-  const filterInput = textInput(session.filter, { placeholder: "按 URL 过滤", style: "width:200px" });
+  const filterInput = textInput(session.filter, { placeholder: "按 URL 过滤，~ 开头走表达式", style: "width:200px" });
 
   // ===== 实时刷新开关 =====
   // 高频抓包时暂停列表实时更新：新流量只入内存，顶栏显示"+N 待显示"，
@@ -268,9 +286,26 @@ export function mitmPage(mount) {
   const detailBody = el("div", { class: "detail-body" });
   const btnPass = el("button", { class: "btn small primary", text: "继续放行", style: "display:none" });
   const btnEditPass = el("button", { class: "btn small", text: "编辑并放行", style: "display:none" });
-  const btnCopyRequest = el("button", { class: "btn small", text: "复制请求" });
-  const btnCopyResponse = el("button", { class: "btn small", text: "复制响应" });
-  const btnCopyCurl = el("button", { class: "btn small", text: "复制 cURL" });
+  // 复制下拉按钮：收敛原有「复制请求/复制响应/复制 cURL」+ 新增 httpie/raw/raw_response，
+  // 点击弹菜单选格式（与 pos.js 更多操作同模式——无 hover 下拉组件，弹窗最稳）
+  const btnCopy = el("button", {
+    class: "btn small", text: "复制 ▾",
+    title: "复制当前流量的请求/响应，或导出为 cURL/HTTPie/原始报文等格式",
+  });
+  // 下拉菜单项定义：[显示名, 类型]；type=local 为前端拼接（请求/响应文本），export 为 helper 导出格式
+  const COPY_MENU_ITEMS = [
+    ["复制请求文本", "local:request"],
+    ["复制响应文本", "local:response"],
+    ["复制 cURL 命令", "export:curl"],
+    ["复制 HTTPie 命令", "export:httpie"],
+    ["复制原始请求报文", "export:raw_request"],
+    ["复制原始响应报文", "export:raw_response"],
+    ["复制完整报文(请求+响应)", "export:raw"],
+  ];
+  const btnSaveAsMock = el("button", {
+    class: "btn small", text: "存为 Mock",
+    title: "把该流量的真实响应沉淀为本地 Mock 规则（精确匹配同一路径），之后命中该路径的请求直接返回这份响应",
+  });
   // Body 卡片的显示格式（json/text），按请求/响应分别记忆，流量刷新不重置
   const bodyFormat = { request: "text", response: "text" };
   // Body 编码选择器状态：手动选择的编码按 "flowId|stage" 记忆（流量刷新不丢），
@@ -293,7 +328,7 @@ export function mitmPage(mount) {
   // 详情独立成列：隐藏详情时整列（含分割条）display:none，列表列自动占满剩余空间
   const detailCol = el("div", { class: "col", style: "flex:2" },
     el("div", { class: "toolbar", style: "margin:0" },
-      detailTabs, btnPass, btnEditPass, btnCopyRequest, btnCopyResponse, btnCopyCurl),
+      detailTabs, btnPass, btnEditPass, btnCopy, btnSaveAsMock),
     detailBody);
 
   // ===== 左右分栏拖拽 =====
@@ -343,7 +378,7 @@ export function mitmPage(mount) {
       stateChip, modeChip, countChip, pendingChip,
       el("div", { style: "flex:1" }),
       liveToggle, autoScrollToggle, breakpointToggle, breakpointPatternInput, filterInput,
-      btnStart, btnStop, btnClear, btnToggleDetail, btnOpenWeb, btnSettings),
+      btnReplayFile, btnStart, btnStop, btnClear, btnToggleDetail, btnOpenWeb, btnSettings),
     el("div", { class: "toolbar" },
       certLabel, btnInstallCert, webUrlLabel),
     el("div", { class: "split-v flex-fill" }, flowListCol, splitGrip, detailCol)
@@ -448,8 +483,119 @@ export function mitmPage(mount) {
   renderDetail();
 
   // ===== 渲染 =====
+  // FlowItem 过滤表达式编译（mitmproxy flowfilter 语法的 JS 子集）：
+  // 支持 ~d 域名 / ~u URL(path+query) / ~m 方法 / ~c 状态码 / ~s 状态说明 前缀单元，
+  // 以及 & | ! 与括号组合；& 优先级高于 |（与 mitmproxy 一致）。
+  // 编译失败返回 null（调用方按不过滤处理），不因表达式写错中断列表渲染。
+  function compileFlowFilter(expr) {
+    try {
+      const tokens = tokenizeFlowFilter(expr);
+      let pos = 0;
+      const peek = () => tokens[pos];
+      const next = () => tokens[pos++];
+
+      /** or 层：and（'|' and)* */
+      function parseOr() {
+        let left = parseAnd();
+        while (peek() === "|") {
+          next();
+          const right = parseAnd();
+          const prev = left;
+          left = (f) => prev(f) || right(f);
+        }
+        return left;
+      }
+
+      /** and 层：factor（'&' factor)* */
+      function parseAnd() {
+        let left = parseFactor();
+        while (peek() === "&") {
+          next();
+          const right = parseFactor();
+          const prev = left;
+          left = (f) => prev(f) && right(f);
+        }
+        return left;
+      }
+
+      /** factor：'!' factor / '(' or ')' / 单元（~x 值） */
+      function parseFactor() {
+        const tk = next();
+        if (tk === undefined) throw new Error("表达式意外结束");
+        if (tk === "!") {
+          const inner = parseFactor();
+          return (f) => !inner(f);
+        }
+        if (tk === "(") {
+          const inner = parseOr();
+          if (next() !== ")") throw new Error("缺少右括号");
+          return inner;
+        }
+        if (tk && tk.startsWith("~")) {
+          const value = next();
+          if (value === undefined || ["&", "|", "!", "(", ")"].includes(value)) {
+            throw new Error(`~ 单元缺少匹配值: ${tk}`);
+          }
+          const matcher = makeUnitMatcher(tk, value);
+          return matcher;
+        }
+        throw new Error(`无法识别的记号: ${tk}`);
+      }
+
+      const fn = parseOr();
+      if (pos < tokens.length) throw new Error("表达式末尾有多余内容");
+      return fn;
+    } catch (e) {
+      // 编译失败不静默：控制台留痕便于排查，返回 null 由调用方提示
+      console.warn("[mitm] 过滤表达式无效:", expr, e.message);
+      return null;
+    }
+  }
+
+  /** 过滤表达式分词：~ 单元/括号/运算符各自成词，连续非空白字符串聚为一词（含引号短语） */
+  function tokenizeFlowFilter(expr) {
+    const tokens = [];
+    let i = 0;
+    while (i < expr.length) {
+      const ch = expr[i];
+      if (/\s/.test(ch)) { i++; continue; }
+      if ("()&|!".includes(ch)) { tokens.push(ch); i++; continue; }
+      if (ch === '"') {
+        // 引号短语：值可含空格
+        const end = expr.indexOf('"', i + 1);
+        if (end < 0) throw new Error("引号未闭合");
+        tokens.push(expr.slice(i, end + 1));
+        i = end + 1;
+        continue;
+      }
+      // 普通词：连续到空白或运算符/括号
+      let j = i;
+      while (j < expr.length && !/\s/.test(expr[j]) && !"()&|".includes(expr[j])) j++;
+      tokens.push(expr.slice(i, j));
+      i = j;
+    }
+    return tokens;
+  }
+
+  /** 生成 ~ 单元的匹配闭包（对 FlowItem 字段做包含/相等判定） */
+  function makeUnitMatcher(op, rawValue) {
+    // 去引号短语
+    const value = rawValue.startsWith('"') && rawValue.endsWith('"') && rawValue.length >= 2
+      ? rawValue.slice(1, -1) : rawValue;
+    const needle = value.toLowerCase();
+    const contains = (field) => String(field || "").toLowerCase().includes(needle);
+    switch (op) {
+      case "~d": return (f) => contains(f.request_host);
+      case "~u": return (f) => contains(f.url) || contains(f.path) || contains(f.request_query);
+      case "~m": return (f) => String(f.method || "").toUpperCase() === value.toUpperCase();
+      case "~c": return (f) => String(f.status_code ?? "") === String(value).trim();
+      case "~s": return (f) => contains(f.response_reason) || contains(f.response_content_type);
+      default: throw new Error(`不支持的表达式单元: ${op}（支持 ~d/~u/~m/~c/~s）`);
+    }
+  }
+
   function renderFlows() {
-    const keyword = filterInput.value.trim().toLowerCase();
+    const keyword = filterInput.value.trim();
     // 整表重建前记录滚动位置：高频流量下 tbody 反复清空重建，滚动容器内容瞬时为空，
     // 浏览器会把 scrollTop 钳回 0，用户正在查看（如断点暂停行）的条目被顶出屏幕。
     // 重建后立即还原；新流量追加在列表尾部，还原位置后视口内容不发生跳动。
@@ -458,7 +604,26 @@ export function mitmPage(mount) {
     // 用户主动向上翻看时保持原位置，不被新流量强行拽回。
     const wasAtBottom = prevScrollTop + flowTableWrap.clientHeight >= flowTableWrap.scrollHeight - 4;
     clear(flowTbody);
-    const list = flows.filter((f) => !keyword || (f.url || "").toLowerCase().includes(keyword) || (f.host || "").toLowerCase().includes(keyword));
+    // 搜索口径双模式：~ 开头走 mitmproxy 过滤表达式（~d 域名/~u 路径/~m 方法/~c 状态码/~s 状态说明，
+    // 支持 & | ! 与括号组合，与断点过滤表达式同语法）；否则按 URL/host 子串匹配（原行为）。
+    // 表达式对 FlowItem 字典匹配（无 mitmproxy flow 对象），编译失败返回 null 按不过滤处理
+    const exprMatch = keyword.startsWith("~") ? compileFlowFilter(keyword) : null;
+    if (exprMatch === null && keyword.startsWith("~")) {
+      filterInput.title = "表达式无效，当前不过滤（检查语法：~d 域名、~u 路径、~m 方法等）";
+    } else {
+      filterInput.title = "";
+    }
+    const list = flows.filter((f) => {
+      if (!keyword) return true;
+      if (exprMatch !== null) return exprMatch(f);
+      const kw = keyword.toLowerCase();
+      return (f.url || "").toLowerCase().includes(kw) || (f.host || "").toLowerCase().includes(kw);
+    });
+    // helper 内存原始 flow 保留上限：列表条数超过该值时，最早的行（前段）原始字节已被 LRU 淘汰，
+    // 重放/查看完整 Body 必败——这些行不显示重放按钮（近似判定：与 helper 同为"淘汰最早"口径，
+    // _touch 续命造成的少量偏差由点击报错兜底）。filter 后的子列表无法按绝对下标判定，
+    // 改用 flows 中的绝对位置：位置越靠前越老
+    const absIndexById = new Map(flows.map((f, i) => [f.id, i]));
     for (const f of list) {
       const tr = el("tr", {
         class: getSelected() && getSelected().id === f.id ? "selected" : "",
@@ -482,6 +647,15 @@ export function mitmPage(mount) {
               onclick: (e) => { e.stopPropagation(); passFlow({}, f); },
             })
           : (f.breakpoint_matched ? el("span", { class: "chip ok", text: "匹配" }) : ""),
+          // 重放按钮：可重放流量（HTTP、非 ws/非 TCP/非流式）且仍在内存保留范围内；
+          // 超过内存上限的最早记录原始字节已淘汰，不显示按钮（置灰意义不大，容易误点击失败）
+          canReplayFlow(f) && (absIndexById.get(f.id) ?? Infinity) >= flows.length - getLiveFlowMaxCount()
+            ? el("button", {
+                class: "btn small", text: "重放",
+                title: "重新发送该请求到服务器（走当前净化/改写/Mock/断点链路），结果为新流量记录",
+                onclick: (e) => { e.stopPropagation(); replayFlow(f); },
+              })
+            : "",
           // WebSocket 连接标记：响应体字段承载最近消息预览
           f.is_websocket ? el("span", { class: "chip", text: "WS", title: "WebSocket 连接，消息数见详情" }) : "",
           // 流式透传标记：Body 未在代理缓冲，详情不可见 Body
@@ -936,29 +1110,64 @@ export function mitmPage(mount) {
     return sections.join("\n\n");
   }
 
-  /** 复制用 cURL 命令（PowerShell 反引号续行，对齐旧版 _build_curl） */
-  function buildCurl(f) {
-    const quote = (v) => "'" + String(v || "").replace(/'/g, "''") + "'";
-    const lines = [
-      `curl.exe -X ${quote(f.method || "GET")}`,
-      `--url ${quote(f.url || "")}`,
-    ];
-    for (const line of (f.request_headers || "").split("\n")) {
-      const item = line.trim();
-      if (!item || item.toLowerCase().startsWith("content-length:")) continue;
-      lines.push(`-H ${quote(item)}`);
-    }
-    let body = (f.request_body || "").trim();
-    if (body.startsWith("<binary content:")) body = "";
-    if (!body) body = (f.request_form || "").trim();
-    if (body) lines.push(`--data-raw ${quote(body)}`);
-    // PowerShell 反引号续行：行尾以「 空格+反引号」结尾，下一行缩进两格（对齐旧版 _build_curl）
-    return [lines[0], ...lines.slice(1).map((l) => "  " + l)].join(" `\n");
-  }
+  // 复制下拉菜单：点击弹窗列出全部复制/导出格式（收敛原「复制请求/复制响应/复制 cURL」三按钮）
+  btnCopy.addEventListener("click", () => {
+    const f = getSelected();
+    if (!f) return;
+    const menu = el(
+      "div", { style: "display:flex;flex-direction:column;gap:6px" },
+      COPY_MENU_ITEMS.map(([label, spec]) =>
+        el("button", {
+          class: "btn", text: label,
+          onclick: async () => {
+            overlay.remove();
+            const [kind, arg] = spec.split(":");
+            try {
+              if (kind === "local") {
+                // 请求/响应文本：前端拼接（截断 Body 按需取完整内容）
+                const body = await getFlowBodyText(f, arg);
+                copyText(arg === "request" ? buildRequestText({ ...f, request_body: body }) : buildResponseText({ ...f, response_body: body }));
+              } else {
+                // 导出格式：helper 调 mitmproxy Export 函数生成
+                const res = await call("mitm", "export_flow", f.id, arg);
+                if (!res.ok) {
+                  toast(res.message, "error");
+                  return;
+                }
+                copyText(res.text || "");
+              }
+            } catch (e) {
+              toast(`复制失败: ${e.message || e}`, "error");
+            }
+          },
+        })),
+    );
+    const overlay = el("div", { class: "modal-overlay" }, el("div", { class: "modal", style: "width:280px" },
+      el("div", { class: "modal-head" }, el("span", { text: "复制 / 导出" }),
+        el("button", { class: "btn small", text: "关闭", onclick: () => overlay.remove() })),
+      el("div", { class: "modal-body" }, menu)));
+    overlay.addEventListener("mousedown", (e) => { if (e.target === overlay) overlay.remove(); });
+    document.getElementById("modal-root").append(overlay);
+  });
 
-  btnCopyRequest.addEventListener("click", async () => { const f = getSelected(); if (f) copyText(buildRequestText({ ...f, request_body: await getFlowBodyText(f, "request") })); });
-  btnCopyResponse.addEventListener("click", async () => { const f = getSelected(); if (f) copyText(buildResponseText({ ...f, response_body: await getFlowBodyText(f, "response") })); });
-  btnCopyCurl.addEventListener("click", async () => { const f = getSelected(); if (f) copyText(buildCurl({ ...f, request_body: await getFlowBodyText(f, "request") })); });
+  // 存为 Mock：抓包响应沉淀为本地 Mock 规则（helper 落盘响应文件 + 主进程追加规则并热生效）
+  btnSaveAsMock.addEventListener("click", async () => {
+    const f = getSelected();
+    if (!f) return;
+    if (f.status_code == null) {
+      toast("该流量响应尚未到达，无法存为 Mock", "error");
+      return;
+    }
+    const res = await call("mitm", "save_flow_as_mock", f.id);
+    if (!res.ok) {
+      toast(res.message, "error");
+      return;
+    }
+    const rule = res.rule || {};
+    session.config = res.config || session.config; // 同步新配置（local_mock_rules 已追加）
+    config = session.config; // 同步页面闭包变量：设置弹窗按 config 深拷贝规则工作副本，不同步则「管理本地规则」看不到新规则
+    toast(`已存为本地 Mock 规则并生效：${rule.name || rule.path || ""}（可在设置 → 本地规则中管理）`, "success", 3000);
+  });
 
   /**
    * 取流量某阶段的 Body 文本：未截断直接返回展示文本；
@@ -1014,9 +1223,12 @@ export function mitmPage(mount) {
     btnEditPass.style.display = "none";
     const f = getSelected();
     const hasFlow = !!f;
-    btnCopyRequest.disabled = !hasFlow;
-    btnCopyResponse.disabled = !hasFlow;
-    btnCopyCurl.disabled = !hasFlow;
+    btnCopy.disabled = !hasFlow;
+    // 存为 Mock：需响应已到达、非 ws/非 TCP/非流式（与 helper 校验同口径，前置禁用减少必败点击）
+    btnSaveAsMock.disabled = !hasFlow
+      || f.status_code == null
+      || f.is_websocket || f.is_tcp
+      || f.request_streamed || f.response_streamed;
     clear(detailBody);
     markTab(detailTab);
     if (!hasFlow) {
@@ -1133,7 +1345,15 @@ export function mitmPage(mount) {
   // ===== 事件 =====
   btnStart.addEventListener("click", () => call("mitm", "start"));
   btnStop.addEventListener("click", () => call("mitm", "stop"));
-  btnClear.addEventListener("click", () => { flows.length = 0; session.selectedId = null; renderFlows(); renderDetail(); });
+  // 清空：前端列表数组 + helper 内存原始流量一起清理（重放/完整 Body/存为 Mock 数据源同步释放）
+  btnClear.addEventListener("click", async () => {
+    const res = await call("mitm", "clear_flows");
+    if (!res.ok) toast(res.message, "error");
+    flows.length = 0;
+    session.selectedId = null;
+    renderFlows();
+    renderDetail();
+  });
   btnToggleDetail.addEventListener("click", () => {
     showDetail = !showDetail;
     session.showDetail = showDetail;
@@ -1181,12 +1401,46 @@ export function mitmPage(mount) {
 
   btnPass.addEventListener("click", () => passFlow({}));
   btnEditPass.addEventListener("click", () => { const f = getSelected(); if (f) openBreakpointEditor(f); });
+
+  // 从文件回放：选 mitmproxy 流量录制文件 → helper 读取其中 HTTP 流量批量重放
+  btnReplayFile.addEventListener("click", async () => {
+    if (state !== "running") {
+      toast("mitmproxy 未运行，无法回放（请先启动）", "error");
+      return;
+    }
+    // choose_file 返回 {ok, path}，ok=false 表示用户取消；过滤串只传一段（'|' 多段缺括号会致 pywebview 抛错）
+    const res = await call("choose_file", "选择流量录制文件", "流量文件 (*.flows)");
+    if (!res.ok) return;
+    const filePath = String(res.path || "").trim();
+    if (!filePath) return;
+    const replayRes = await call("mitm", "replay_file", filePath);
+    if (!replayRes.ok) toast(replayRes.message, "error");
+    else toast(replayRes.message || "已开始回放，结果将陆续出现在列表", "success", 2500);
+  });
   /**
    * 断点放行。
    * @param {object} payload 放行负载（空对象=原样放行；编辑放行时带 headers/body/status_code）
    * @param {object} [targetFlow] 要放行的流量；缺省用当前选中项（详情区按钮场景）。
    *   列表行内按钮直接传该行流量，阶段取其 breakpoint_stage（请求/响应阶段暂停时后端已记录）。
    */
+  /** 判断流量是否可重放：仅 HTTP 流量；ws/TCP/流式透传不可重放（helper 侧 ClientPlayback 也会原生拒绝）。 */
+  function canReplayFlow(f) {
+    return !f.is_websocket && !f.is_tcp && !f.request_streamed && !f.response_streamed;
+  }
+
+  /** 行内重放：复制该流量请求重新发送给服务器（Client Replay），结果为新流量记录。 */
+  async function replayFlow(targetFlow) {
+    const f = targetFlow || getSelected();
+    if (!f) return;
+    if (!canReplayFlow(f)) {
+      toast("该流量不支持重放（WebSocket/TCP/流式透传流量不可重放）", "error");
+      return;
+    }
+    const res = await call("mitm", "replay_flow", f.id);
+    if (!res.ok) toast(res.message, "error");
+    else toast("重放请求已发送，结果见新流量记录", "success", 1500);
+  }
+
   async function passFlow(payload, targetFlow) {
     const f = targetFlow || getSelected();
     if (!f) return;
@@ -1338,6 +1592,9 @@ export function mitmPage(mount) {
     const portInput = textInput(String(c.port ?? 9080), { type: "number", style: "width:120px" });
     const webPortInput = textInput(String(c.web_port ?? 9081), { type: "number", style: "width:120px" });
     const recordLimitInput = textInput(String(c.flow_record_limit ?? FLOW_LIMIT_DEFAULT), { type: "number", style: "width:120px" });
+    // 内存保留上限（可配置，实时生效）：重放/查看完整 Body/存为 Mock 依赖这份内存数据
+    const liveMaxCountInput = textInput(String(c.live_flow_max_count ?? 200), { type: "number", style: "width:120px" });
+    const liveMaxBytesInput = textInput(String(c.live_flow_max_bytes_mb ?? 256), { type: "number", style: "width:120px" });
     const startupModeSelect = select(
       [{ value: "dump", label: "dump（应用内展示）" }, { value: "web", label: "web（mitmweb 页面）" }],
       c.startup_mode || "dump");
@@ -1534,7 +1791,7 @@ export function mitmPage(mount) {
           rulesTableWrap.append(el("div", { class: "sub", text: "暂无规则。新增规则后，命中请求将直接返回本地文件内容，不再请求远程 Mock 服务。" }));
           return;
         }
-        const table = el("table", { class: "kv-table", style: "width:100%" });
+        const table = el("table", { class: "rules-table" });
         table.append(el("tr", {},
           el("th", { text: "状态" }), el("th", { text: "规则名" }),
           el("th", { text: "匹配" }), el("th", { text: "路径" }),
@@ -1575,11 +1832,11 @@ export function mitmPage(mount) {
           });
           table.append(el("tr", {},
             el("td", {}, el("span", { class: "chip" + (rule.enabled === false ? "" : " ok"), text: rule.enabled === false ? "停用" : "启用" })),
-            el("td", { text: rule.name || "-" }),
-            el("td", { text: `${rule.method || "ANY"} ${rule.match_type || "contains"}` }),
-            el("td", { class: "mono small", text: rule.path || "-" }),
+            el("td", { text: rule.name || "-", title: rule.name || "" }),
+            el("td", { text: `${rule.method || "ANY"} ${rule.match_type || "contains"}`, title: `${rule.method || "ANY"} ${rule.match_type || "contains"}` }),
+            el("td", { class: "mono", text: rule.path || "-", title: rule.path || "" }),
             el("td", { text: String(rule.status_code ?? 200) }),
-            el("td", { class: "mono small", text: rule.file_path || "-", title: rule.file_path || "" }),
+            el("td", { class: "mono", text: rule.file_path || "-", title: rule.file_path || "" }),
             el("td", {}, enableBtn, " ", editBtn, " ", delBtn)));
         });
         rulesTableWrap.append(table);
@@ -1590,7 +1847,8 @@ export function mitmPage(mount) {
         onclick: () => openRuleEditor(null, (rule) => { localMockRules.push(rule); renderRulesTable(); }),
       });
       openModal({
-        title: "管理本地 Mock 规则", body: el("div", {}, countLabel, rulesTableWrap), wide: true,
+        title: "管理本地 Mock 规则", body: el("div", {}, countLabel, rulesTableWrap),
+        modalClass: "rules-modal", // 90% 主窗口宽：表格列多（路径/文件完整展示）需要更宽空间
         footer: addBtn,
       });
     };
@@ -1819,6 +2077,29 @@ export function mitmPage(mount) {
     const flowFilterRecordBox = checkbox("过滤流量记录到列表", !!c.flow_filter_record);
     flowFilterRecordBox.title = "开启后命中过滤规则的流量仍显示在列表（带「滤」徽标，仅展示不参与断点/延迟/Mock）";
 
+    // ---- 流量文件录制（save_stream_file，Save addon 热生效）----
+    // 开启后流量实时写入文件供「从文件回放」；关闭即收尾落盘（Save addon 原生行为）
+    const recordEnabledBox = checkbox("启用流量文件录制", !!c.record_to_file_enabled);
+    recordEnabledBox.title = "开启后抓到的流量实时写入下方文件（mitmproxy 二进制格式），供「从文件回放」使用";
+    const recordPathInput = textInput(String(c.record_to_file_path || ""), {
+      placeholder: "录制文件完整路径，如 D:\\records\\test.flows（手动输入，目录需已存在）",
+      style: "flex:1",
+    });
+    // 录制详情行：开关关闭时置灰但不清空路径（切回恢复原值）
+    const recordDetailRows = el("div", { class: "form-row" },
+      labelWith("录制文件", "流量录制文件完整路径（.flows 后缀便于辨识，所在目录需已存在）。运行中开启/修改路径立即生效；关闭开关停止写入并落盘收尾。注意文件随录制持续增长，长期开启注意磁盘占用。"),
+      recordPathInput);
+    const syncRecordRows = () => {
+      const enabled = isChecked(recordEnabledBox);
+      recordPathInput.disabled = !enabled;
+    };
+    recordEnabledBox.addEventListener("change", () => {
+      syncRecordRows();
+      if (isChecked(recordEnabledBox) && !recordPathInput.value.trim()) {
+        toast("请先填写录制文件路径", "warn");
+      }
+    });
+
     // ---- 流式透传 ----
     // 大请求/响应体不整包缓冲、边收边转发；命中流量 Body 不可见（用户已确认的取舍）。
     const spCfg = c.stream_passthrough || {};
@@ -1894,6 +2175,18 @@ export function mitmPage(mount) {
     const anticompBox = checkbox("禁用响应压缩", !!c.anticomp_enabled);
     anticompBox.title = "改写 Accept-Encoding，让服务器返回未压缩明文";
 
+    // ---- 粘性 Cookie（StickyCookie addon，热生效）----
+    // 命中过滤表达式的请求，服务器下发的 Set-Cookie 自动回填到后续同域请求（重放时自动续登录态）
+    const stickyCookieBox = checkbox("启用粘性 Cookie", !!c.sticky_cookie_enabled);
+    stickyCookieBox.title = "服务器下发的 Set-Cookie 自动回填到后续同域请求，重放/回放时自动续登录态";
+    const stickyCookieArea = textArea(c.sticky_cookie_filter, 2, "过滤表达式（留空匹配全部请求）：~d api.example.com、~u /api/ 等，可用 & | ! 组合");
+    // 开关联动：关闭时表达式置灰但不清空（切回恢复原值）
+    const stickyCookieDetailRows = el("div", { class: "form-row" },
+      labelWith("Cookie 作用范围", "仅命中表达式的请求参与粘性 Cookie；留空匹配全部请求。表达式语法同断点过滤：~d 域名、~u 路径、~m 方法等。"),
+      stickyCookieArea);
+    const syncStickyCookie = () => { stickyCookieArea.disabled = !isChecked(stickyCookieBox); };
+    stickyCookieBox.addEventListener("change", syncStickyCookie);
+
     // ---- 规则化改写（内核层，先于断点与 Mock）----
     const modifyHeadersArea = textArea(c.modify_headers_rules, 3, "每行一条，以分隔符开头：/头部名/值 或 |过滤表达式|头部名|值；值留空删除该头。例：/X-Debug/1");
     const modifyBodyArea = textArea(c.modify_body_rules, 3, "每行一条，以分隔符开头：/正则/替换文本；支持 \\1 组引用与 @文件路径");
@@ -1961,7 +2254,13 @@ export function mitmPage(mount) {
       el("div", { class: "form-section", text: "基础配置" }),
       el("div", { class: "form-row" }, labelWith("代理端口", "mitmproxy 代理监听端口，客户端需将代理指向 127.0.0.1:该端口，默认 9080。运行中修改会自动重启生效。"), portInput),
       el("div", { class: "form-row" }, labelWith("Web端口", "启动方式为 web 时 mitmweb 页面的监听端口，默认 9081。"), webPortInput),
-      el("div", { class: "form-row" }, labelWith("流量记录上限", "列表最多保留的流量条数，超出后从最早的开始丢弃，默认 500。"), recordLimitInput),
+      el("div", { class: "form-row" }, labelWith("流量记录上限", "列表最多保留的流量条数（1~内存保留条数上限，超出自动收敛）。列表条数与内存保留上限对齐保证显示的流量都支持重放/查看完整 Body/存为 Mock；默认与内存上限一致。"), recordLimitInput),
+      el("div", { class: "form-row" },
+        labelWith("内存保留条数", "原始抓包数据在代理内存中最多保留的条数（50~2000，LRU 淘汰最旧）。重放/查看完整 Body/存为 Mock 都依赖这份内存数据。保存后实时生效：调大=新建流量按新上限保留（已淘汰不复活）；调小=立即淘汰超限旧记录。调大内存占用随之增加，请按机器内存量力而行。"),
+        liveMaxCountInput),
+      el("div", { class: "form-row" },
+        labelWith("内存保留上限(MB)", "原始抓包数据在代理内存中的总字节预算（64~2048MB），与条数双约束先到先淘汰。按实际抓包内容占用等量内存——单条大响应多时注意调大或配合「流式透传」减少缓冲。保存后实时生效。"),
+        liveMaxBytesInput),
       el("div", { class: "form-row" },
         labelWith("启动方式", "dump：流量直接显示在应用界面；web：通过浏览器 mitmweb 页面查看流量。"),
         startupModeSelect, webOpenBrowserBox, webShowInAppBox),
@@ -2002,6 +2301,11 @@ export function mitmPage(mount) {
       el("div", { class: "form-row" },
         labelWith("过滤流量记录到列表", "开启后，命中过滤规则的流量仍会记录到列表（带「滤」徽标，仅展示不参与断点/延迟/Mock），用于确认过滤规则是否按预期命中；默认关闭保持完全静音。注意：记录模式下过滤流量会整包缓冲，大文件场景注意。"),
         flowFilterRecordBox),
+      el("div", { class: "form-section", text: "流量文件录制（供从文件回放）" }),
+      el("div", { class: "form-row" },
+        labelWith("启用流量文件录制", "开启后抓到的流量实时写入下方文件（mitmproxy 二进制 .flows 格式，含完整请求+响应），配合工具栏「从文件回放」可跨会话重放录制内容。仅记录 HTTP 流量（WS/TCP 直通无流量对象不写入）。运行中开关/路径保存即生效（免重启）。"),
+        recordEnabledBox),
+      recordDetailRows,
       el("div", { class: "form-section", text: "请求净化（缓存与压缩，热生效）" }),
       el("div", { class: "form-row" },
         labelWith("剥除缓存条件头", "开启后自动剥掉请求中的 If-Modified-Since / If-None-Match / If-None-Match 等条件缓存头，强制服务器返回完整响应——避免调试时反复看到 304 空响应或命中本地缓存的旧数据。适合反复调用同一接口的调试场景。"),
@@ -2009,6 +2313,11 @@ export function mitmPage(mount) {
       el("div", { class: "form-row" },
         labelWith("禁用响应压缩", "开启后改写请求的 Accept-Encoding，让服务器返回未压缩明文：Body 查看、卡内搜索与 Mock 探测负载都更干净（mitmproxy 本身会自动解压展示，此开关解决的是上游不再发压缩数据的场景）。注意上游不再压缩会略增流量，仅建议测试环境开启。"),
         anticompBox),
+      el("div", { class: "form-section", text: "粘性 Cookie（重放自动续登录态，热生效）" }),
+      el("div", { class: "form-row" },
+        labelWith("启用粘性 Cookie", "开启后，命中下方范围的请求其服务器下发的 Set-Cookie 会自动回填到后续同域请求——重放/文件回放时自动续上录制时服务器新下发的登录态，避免 Cookie 过期导致回放失败。保存后实时生效。"),
+        stickyCookieBox),
+      stickyCookieDetailRows,
       el("div", { class: "form-section", text: "规则化改写（先于断点与 Mock，热生效）" }),
       el("div", { class: "form-row" },
         labelWith("请求/响应头改写", "每行一条规则，规则以分隔符字符开头（mitmproxy 约定：首字符即分隔符），其后按同一字符切分：/头部名/值 = 全部流量生效；|过滤表达式|头部名|值 = 按条件生效（过滤表达式含 / 时换用 | 等分隔符）。值为空删除该头，值以 @ 开头时从文件读取。示例：/X-Debug/1（全部请求加调试头）、|~u /api/login|X-Trace|abc（按条件加头）。改写在链路最前执行——断点编辑与 Mock 探测看到的都是改写后的内容。运行中修改规则即时生效。"),
@@ -2055,7 +2364,18 @@ export function mitmPage(mount) {
         onclick: async () => {
           config.port = Number(portInput.value || 0);
           config.web_port = Number(webPortInput.value || 0);
-          config.flow_record_limit = Number(recordLimitInput.value || FLOW_LIMIT_DEFAULT);
+          // 流量记录上限钳制到 1~内存保留条数上限（可配置值），保证列表里的流量都可操作
+          const liveMaxCount = Math.min(Math.max(Number(liveMaxCountInput.value || 200), 50), 2000);
+          config.flow_record_limit = Math.min(
+            Math.max(Number(recordLimitInput.value || FLOW_LIMIT_DEFAULT), 1),
+            liveMaxCount,
+          );
+          // 内存保留上限（实时生效）：条数 50~2000、内存 64~2048MB，超范围收敛到边界
+          config.live_flow_max_count = liveMaxCount;
+          config.live_flow_max_bytes_mb = Math.min(
+            Math.max(Number(liveMaxBytesInput.value || 256), 64),
+            2048,
+          );
           config.startup_mode = startupModeSelect.value;
           config.web_open_browser = isChecked(webOpenBrowserBox);
           config.web_show_in_app = isChecked(webShowInAppBox);
@@ -2063,7 +2383,6 @@ export function mitmPage(mount) {
           config.proxy_model_value = proxyModelValueInput.value.trim();
           config.mitmproxy_config_dir = configDirInput.value.trim();
           config.cert_path = certPathInput.value.trim();
-          config.script_path = scriptPathInput.value.trim();
           config.ssl_insecure = isChecked(sslInsecureBox);
           config.passthrough_enabled = isChecked(ptEnabledBox);
           config.passthrough_domains = ptDomainsArea.value;
@@ -2072,6 +2391,8 @@ export function mitmPage(mount) {
           config.intercept_allow_domains = allowDomainsArea.value;
           config.anticache_enabled = isChecked(anticacheBox);
           config.anticomp_enabled = isChecked(anticompBox);
+          config.sticky_cookie_enabled = isChecked(stickyCookieBox);
+          config.sticky_cookie_filter = stickyCookieArea.value;
           config.modify_headers_rules = modifyHeadersArea.value;
           config.modify_body_rules = modifyBodyArea.value;
           config.client_certs_path = clientCertsInput.value.trim();
@@ -2103,6 +2424,13 @@ export function mitmPage(mount) {
           config.flow_filter_enabled = isChecked(flowFilterEnabledBox);
           config.flow_filter_pattern = flowFilterEditor.getValue();
           config.flow_filter_record = isChecked(flowFilterRecordBox);
+          // 流量文件录制：开启但路径为空时阻止保存（save_stream_file 空路径等于关闭，静默失效会误导用户）
+          config.record_to_file_enabled = isChecked(recordEnabledBox);
+          config.record_to_file_path = recordPathInput.value.trim();
+          if (config.record_to_file_enabled && !config.record_to_file_path) {
+            toast("已启用流量文件录制，请填写录制文件路径", "error");
+            return;
+          }
           for (const key of ["request_delay", "response_delay"]) {
             const d = delayBoxes[key];
             config[key] = {
@@ -2126,6 +2454,8 @@ export function mitmPage(mount) {
     syncStreamPassthrough();
     syncPassthroughDomains();
     syncAllowDomains();
+    syncRecordRows();
+    syncStickyCookie();
   });
 
   // ===== 事件订阅 =====

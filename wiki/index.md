@@ -3,7 +3,7 @@ title: 内容目录
 type: index
 source_type: code
 created: 2026-05-20
-updated: 2026-10-29
+updated: 2026-11-09
 ---
 
 # 内容目录
@@ -73,6 +73,7 @@ updated: 2026-10-29
 - [生产查询执行节点池（client_new 直连，已实施）](features/unidata-grid-worker.md)
 - [大数据本机桥接直连方案（prod 接入，已替代）](features/unidata-local-bridge.md)
 - [列表页满高布局约定（分页固定底部/表格内部滚动）](features/list-page-pagination-layout.md)
+- [工单AI分析记录实时状态与结果Markdown渲染](features/ticket-ai-status-and-markdown.md)
 
 ## 流程
 
@@ -95,3 +96,7 @@ updated: 2026-10-29
 - [工单外部同步与内网拉取流程](flows/ticket-external-sync-flow.md)
 - [统一凭证接口契约](contracts/credential-api.md)
 - [配置任务文件协议](contracts/configuration-task-file-protocol.md)
+
+## 决策
+
+- [用例执行链路稳定性加固](decisions/case-execution-chain-stability-hardening.md)

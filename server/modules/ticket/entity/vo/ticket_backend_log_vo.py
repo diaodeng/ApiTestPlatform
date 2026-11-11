@@ -33,6 +33,10 @@ class TicketBackendLogProbeRequestModel(BaseModel):
         default=False, alias="registerContent",
         description="fetch 是否把产物登记为 Agent 受控资源（回传 resourceId，供页面查看正文）",
     )
+    context_lines: int | None = Field(
+        default=None, alias="contextLines",
+        description="fetch 命中行前后上下文行数（0-50；缺省用探查配置默认值）",
+    )
 
     def normalize(self) -> None:
         """提交前归一化：去空白、校验 action。"""
@@ -43,3 +47,6 @@ class TicketBackendLogProbeRequestModel(BaseModel):
         self.keywords = [k.strip() for k in (self.keywords or []) if str(k).strip()] or None
         # 文件名逐个去空白、剔空（合法性由执行器统一校验：路径分隔符/引号注入拒绝）
         self.files = [f.strip() for f in (self.files or []) if str(f).strip()] or None
+        # 上下文行数限幅 0-50（执行器侧同款护栏双保险）
+        if self.context_lines is not None:
+            self.context_lines = max(0, min(int(self.context_lines), 50))

@@ -452,9 +452,16 @@ async def get_ticket_messages_page(
     query: TicketMessagesPageQueryModel = Depends(TicketMessagesPageQueryModel.as_query),
     query_db: AsyncSession = Depends(async_get_db),
 ):
-    """按需获取最近工单消息，limit 默认 20、最大 100。"""
+    """按需获取最近工单消息，limit 默认 20、最大 100；支持按类型过滤（messageTypes）与向前翻页（beforeId）。"""
     try:
-        result = await TicketReadService.get_messages_page_async(query_db, ticket_id, query.limit)
+        # 类型白名单与游标由查询模型归一化：message_types 逗号串转列表，before_id 保持字符串主键形态
+        message_types = (
+            [item for item in str(query.message_types or "").split(",") if item] or None
+        )
+        before_id = int(query.before_id) if query.before_id else None
+        result = await TicketReadService.get_messages_page_async(
+            query_db, ticket_id, query.limit, message_types=message_types, before_id=before_id
+        )
         return ResponseUtil.success(data=result) if result else ResponseUtil.failure(msg="工单不存在")
     except Exception as e:
         logger.exception(e)

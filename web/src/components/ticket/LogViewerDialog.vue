@@ -405,6 +405,9 @@ const splitRatio = ref(0.4)
 const splitCssStyle = computed(() => ({ '--split-ratio': String(splitRatio.value) }))
 // 内容区实测宽度：分栏模式下结果表格宽度必须按右栏实际宽度计算，否则表格会溢出被裁切
 const contentWidth = ref(0)
+// 内容区实测高度：结果表格高度按容器实际可用高度计算，避免固定 vh 在面板收起等
+// 场景下列表超出显示区域、覆盖到日志详情收起区
+const contentHeight = ref(0)
 let contentResizeObserver = null
 // 拖拽进行中的标记（非响应式即可）
 let splitDragging = false
@@ -715,13 +718,23 @@ const resultTableWidth = computed(() => {
   return Math.max((windowWidth.value || 0) - 64, 720)
 })
 
-const resultTableHeight = computed(() =>
-  resultViewMode.value === 'fullscreen'
-    ? Math.max((windowHeight.value || 0) - 170, 240)
-    : !context.value || contextViewMode.value === 'minimized'
-      ? Math.max((windowHeight.value || 0) - 250, 240)
-      : 320
-)
+const resultTableHeight = computed(() => {
+  if (resultViewMode.value === 'fullscreen') {
+    return Math.max((windowHeight.value || 0) - 170, 240)
+  }
+  // 结果面板实际可用高度 = 内容区实测高度 - 面板头部等开销（约 92px：头部 32 + mb16 间距 +
+  // 面板内边距 20 + 表格余量 24）。按容器实测计算而不是固定 windowHeight 推算，
+  // 避免上下文面板收起后（内容区出现滚动）表格高度仍按旧窗口值撑大，
+  // 列表溢出覆盖到日志详情收起区。
+  if (contentHeight.value > 0) {
+    return Math.max(contentHeight.value - 92, 240)
+  }
+  // 容器尺寸未就绪（弹窗首帧）时退回窗口推算值
+  if (!context.value || contextViewMode.value === 'minimized') {
+    return Math.max((windowHeight.value || 0) - 250, 240)
+  }
+  return 320
+})
 
 const RESULT_COLUMN_DEFAULT_WIDTHS = {
   file: 140,
@@ -1763,16 +1776,19 @@ function attachContentObserver() {
   if (!viewerContentRef.value || typeof ResizeObserver === 'undefined') return
   if (contentResizeObserver) {
     contentWidth.value = viewerContentRef.value.clientWidth || 0
+    contentHeight.value = viewerContentRef.value.clientHeight || 0
     return
   }
   contentResizeObserver = new ResizeObserver((entries) => {
     const entry = entries[0]
     if (entry) {
       contentWidth.value = entry.contentRect.width
+      contentHeight.value = entry.contentRect.height
     }
   })
   contentResizeObserver.observe(viewerContentRef.value)
   contentWidth.value = viewerContentRef.value.clientWidth || 0
+  contentHeight.value = viewerContentRef.value.clientHeight || 0
 }
 
 onMounted(() => {
@@ -1962,6 +1978,10 @@ defineExpose({
   flex: 0 0 auto;
   flex-direction: column;
   min-height: 0;
+  /* 防御：面板内容（虚拟表格固定宽度）不得把面板撑出容器显示区域 */
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   padding: 10px;
   border: 1px solid #dcdfe6;
   border-radius: 6px;

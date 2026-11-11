@@ -37,6 +37,12 @@ RUNTIME_ENV_KEY = "LOG_PROBE_RUNTIME"
 # 终端命令结束标记（服务端->客户端输出中识别）
 CMD_END_MARK = "__CMD_END__"
 
+# 日志文件名口径（与探查文件集合 find -name "*.log*" 一致）：
+# 主 .log 文件与轮转分片（.log.2026-11-10 / .log.1 / .log-20261110 等），
+# 排除 .gz 等压缩产物（grep 对压缩文件无实用检索价值）。
+_LOG_FILE_NAME_RE = re.compile(r"\.log($|[.\-_])", re.IGNORECASE)
+_LOG_EXCLUDE_SUFFIXES = (".gz", ".zip", ".tar", ".bz2", ".xz", ".zst")
+
 # 默认能力上限（可被运行时配置 caps 覆盖）
 DEFAULT_CAPS = {
     "locateFilesPerPod": 20,      # locate 每 Pod 最多列出的命中文件数
@@ -448,20 +454,29 @@ class BackendLogProbeService:
         旧策略会系统性漏掉大多数 Pod 的日志目录（用户在页面搜不到日志的直接根因）。
         修复：改为从**每个 Pod 自己**的视角检查自己 IP 的目录（等价 Pod 内 `log`
         命令行为），天然规避挂载视图差异；活性过滤（find -mmin）保留。
+
+        目录名形态为 `{podIP}:{port}`（2026-11-11 rpeApi 实证端口非 8080 而是
+        随机实例端口 1314559295），故按 `{podIP}:*` 通配匹配自己 IP 的目录，
+        不再硬编码端口。
         """
         base = f"{self.log_base}/{app.projectCode or app.sysCode}/{app.appCode}"
         active_min = self.caps.get("activeDirMinutes", 60)
-        own = f"{pod.podIP}:8080"
+        own_prefix = pod.podIP
+        own_glob = f"{own_prefix}:*"
+        # 先 find 通配自己 IP 的目录（端口任意），再对命中的第一个目录判活性
         cmd = (
             "export LC_ALL=C\n"
-            f'if [ -d "{base}/{own}" ] && [ "$(find "{base}/{own}" -maxdepth 1 -name "*.log*" '
-            f'-mmin -{active_min} 2>/dev/null | wc -l)" -gt 0 ]; then echo "{own}"; fi\n'
+            f'OWN_DIR=$(find "{base}" -maxdepth 1 -type d -name "{own_glob}" 2>/dev/null | head -1)\n'
+            f'if [ -n "$OWN_DIR" ] && [ "$(find "$OWN_DIR" -maxdepth 1 -name "*.log*" '
+            f'-mmin -{active_min} 2>/dev/null | wc -l)" -gt 0 ]; then echo "$OWN_DIR"; fi\n'
             f"echo {CMD_END_MARK}"
         )
         out, _ = self.exec_in_pod(pod, cmd)
         entries = [line.strip() for line in out.splitlines() if line.strip()]
-        if own in entries:
-            return [f"{base}/{own}"]
+        # 输出是完整目录路径（find 结果），校验前缀仍属自己 IP（防通配意外）
+        for entry in entries:
+            if entry.startswith(f"{base}/{own_prefix}:"):
+                return [entry]
         return []
 
     # ---------- grep 键构造 ----------
@@ -621,6 +636,8 @@ class BackendLogProbeService:
         - 固定串：作为 -e 键参与合并 grep；
         - "primary\\x1ffilter"：第一段 + 毫秒窗两级过滤（无法合并进 -F 多键，单独一条）。
         file_names 非空时文件集合退化为显式文件名匹配（用户圈定范围）。
+        context>0 时非清单模式加 -C 上下文行（fetch 专用；-m 限的是匹配行数，
+        上下文行不计入，head 上限相应放宽避免截断）。
         性能依据（2026-11-03 实测）：小文件(<200M)集合 grep 秒级；大分片 2.1G 单文件 8-12s，
         逐文件 -m 提前终止，命中行越靠前越快。
         """
@@ -628,24 +645,29 @@ class BackendLogProbeService:
         files_expr = self._build_file_scope_expr(dirs, scan_large, file_names)
         lines.append(f"FILES=$({files_expr})")
         head = f"| head -{max_files}" if list_mode else f"| head -{max_lines}"
+        # 上下文行护栏：仅 fetch（非清单模式）生效，上限 50 防止行数爆炸
+        ctx = max(0, min(int(context or 0), 50)) if not list_mode else 0
+        ctx_flag = f" -C {ctx}" if ctx > 0 else ""
 
         # 1) 固定串键合并为一次 grep（-e 多键），只扫一遍文件集合
         plain_keys = [k for k in keys if "\x1f" not in k]
         if plain_keys:
             e_args = " ".join(f'-e "{k}"' for k in plain_keys)
             flags = "-rlF" if list_mode else f"-m {max_lines} -nHF"
-            lines.append(f'timeout {timeout_sec} grep {flags} {e_args} $FILES 2>/dev/null {head}')
+            lines.append(f'timeout {timeout_sec} grep {flags}{ctx_flag} {e_args} $FILES 2>/dev/null {head}')
 
         # 2) 联合键（第一段+毫秒窗）：第一段 grep 管道过滤毫秒前缀。
         # 管道顺序必须是"过滤在 head 之前"：head 先满会吃掉未过滤的行，
         # 同设备的其他请求行会把 -m 名额耗尽，毫秒窗过滤后输出恒空。
+        # ⚠️ context 加在一级 grep 上；二级 -E 毫秒窗过滤会把上下文行吃掉，
+        # 所以联合键模式下上下文行仅当窗口前缀恰好兼容时保留（取舍：保过滤正确性优先）。
         for key in keys:
             if "\x1f" not in key:
                 continue
             primary, window = key.split("\x1f", 1)
             alt = window.replace("|", "\\|")
             flags = "-rlF" if list_mode else f"-m {max_lines} -nHF"
-            line = f'timeout {timeout_sec} grep {flags} "{primary}" $FILES 2>/dev/null'
+            line = f'timeout {timeout_sec} grep {flags}{ctx_flag} "{primary}" $FILES 2>/dev/null'
             if not list_mode:
                 line += f' | grep -E "{alt}"'
             line += head
@@ -872,7 +894,8 @@ class BackendLogProbeService:
               evidence_dir: str | None = None, max_lines: int | None = None,
               include_large: bool = False, grep_keys: list[str] | None = None,
               file_names: list[str] | None = None,
-              register_content: bool = False) -> ProbeResult:
+              register_content: bool = False,
+              context_lines: int | None = None) -> ProbeResult:
         """拉取命中日志（行数上限 caps 控制）。
 
         :param include_large: 是否追加扫描大文件当天分片（2G 级文件单遍 8-40s，
@@ -885,6 +908,8 @@ class BackendLogProbeService:
         :param register_content: 是否把产物登记为 Agent 受控资源（页面查看链路：
             pods 行回传 resourceId/sha256/expires，服务端凭此走 file_read 取回正文；
             AI 取证链路走 evidence_dir 落盘，不需要本开关）
+        :param context_lines: 命中行前后上下文行数（None 用 caps.contextLines 默认；
+            页面请求可覆盖，执行器内再限幅 0-50）。
         """
         t0 = time.time()
         result = ProbeResult(action="fetch")
@@ -919,9 +944,11 @@ class BackendLogProbeService:
                     dirs = self._own_active_dir(pod, app)
                     if not dirs:
                         return "", ""
+                    # 上下文行数：请求级覆盖 > caps 默认（_grep_cmd 内限幅 0-50）
+                    ctx = self.caps["contextLines"] if context_lines is None else context_lines
                     cmd = self._grep_cmd(dirs, plain_only_keys, self.caps["locateFilesPerPod"],
                                          grep_sec, list_mode=False,
-                                         max_lines=per_pod_lines, context=self.caps["contextLines"],
+                                         max_lines=per_pod_lines, context=ctx,
                                          scan_large=include_large, file_names=selected_files)
                     out, reason = self.exec_in_pod(pod, cmd, timeout_sec=exec_sec)
                     return out.rstrip(), reason
@@ -1006,16 +1033,18 @@ class BackendLogProbeService:
                 active_min = self.caps.get("activeDirMinutes", 60)
 
                 def _list_pod(pod: PodInfo) -> list[tuple[str, int]]:
-                    # 只列自己 IP 的活跃目录（挂载视图差异根治路径，同 locate/fetch）
-                    own = f"{pod.podIP}:8080"
+                    # 只列自己 IP 的活跃目录（挂载视图差异根治路径，同 locate/fetch）；
+                    # 目录名端口任意（2026-11-11 rpeApi 实证非 8080），按 {IP}:* 通配
+                    own_prefix = pod.podIP
                     base = f"{self.log_base}/{app.projectCode or app.sysCode}/{app.appCode}"
-                    dir_path = f"{base}/{own}"
-                    # ls -l 输出带大小；find -mmin 先判活性，目录不活跃直接空输出
+                    # find 通配自己 IP 的目录取第一个，活性通过后 ls -l 该目录
                     cmd = (
                         "export LC_ALL=C\n"
-                        f'if [ "$(find "{dir_path}" -maxdepth 1 -name "*.log*" '
+                        f'OWN_DIR=$(find "{base}" -maxdepth 1 -type d '
+                        f'-name "{own_prefix}:*" 2>/dev/null | head -1)\n'
+                        f'if [ -n "$OWN_DIR" ] && [ "$(find "$OWN_DIR" -maxdepth 1 -name "*.log*" '
                         f'-mmin -{active_min} 2>/dev/null | wc -l)" -gt 0 ]; then '
-                        f'ls -l "{dir_path}" 2>/dev/null; fi\n'
+                        f'ls -l "$OWN_DIR" 2>/dev/null; fi\n'
                         f"echo {CMD_END_MARK}"
                     )
                     out, _ = self.exec_in_pod(pod, cmd)
@@ -1023,15 +1052,23 @@ class BackendLogProbeService:
                     for line in out.splitlines():
                         # ls -l 形如：-rw-r--r-- 1 root root 12345678 Nov 5 10:00 app.log
                         parts = line.split()
-                        if len(parts) < 8 or not parts[-1].endswith(".log"):
+                        if len(parts) < 8:
                             continue
                         if not parts[0].startswith("-"):
+                            continue
+                        # 口径与探查文件集合（find -name "*.log*"）一致：主 .log 文件与
+                        # 轮转分片（app.log.2026-11-10 / app.log.1 等）都要列出。
+                        # 只排除 .gz 等压缩产物——grep 对压缩文件无实用检索价值。
+                        name = parts[-1]
+                        if not _LOG_FILE_NAME_RE.search(name):
+                            continue
+                        if name.lower().endswith(_LOG_EXCLUDE_SUFFIXES):
                             continue
                         try:
                             size = int(parts[4])
                         except ValueError:
                             continue
-                        entries.append((parts[-1], size))
+                        entries.append((name, size))
                     return entries
 
                 merged: dict[str, int] = {}

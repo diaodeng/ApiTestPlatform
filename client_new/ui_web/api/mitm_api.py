@@ -188,6 +188,212 @@ class MitmApi:
         )
         return self._ok()
 
+    def replay_flow(self, flow_id: str) -> dict:
+        """
+        重放指定流量（Client Replay）：helper 复制内存 flow 重新发送给真实服务器。
+
+        走行协议请求-响应：发送 replay_flow 命令后在本线程等待对应 result 消息
+        （按请求序号匹配，复用 decode_flow_body 的等待机制），超时或 helper 未
+        运行直接失败，不阻塞 UI 链路。
+        :param flow_id: 流量id
+        :return: 标准结果字典（ok/message）
+        """
+        normalized_flow_id = str(flow_id or "").strip()
+        if not normalized_flow_id:
+            return self._fail("flow_id 不能为空")
+        if not self._is_helper_running() or self.helper_state not in {"starting", "running"}:
+            return self._fail("mitmproxy 未运行，无法重放")
+
+        request_seq = self._next_decode_seq()
+        done = threading.Event()
+        with self._decode_waiters_lock:
+            self._decode_waiters[request_seq] = done
+        self._decode_results[request_seq] = None
+
+        try:
+            self._send_command("replay_flow", flow_id=normalized_flow_id, request_seq=request_seq)
+            if not done.wait(timeout=8.0):
+                logger.warning(f"重放等待超时 flow_id={normalized_flow_id}")
+                return self._fail("重放请求超时")
+            result = self._decode_results.pop(request_seq, None)
+            if result is None:
+                return self._fail("重放失败：helper 未返回结果")
+            ok = bool(result.get("ok"))
+            if not ok:
+                return self._fail(str(result.get("message") or "重放失败"))
+            return self._ok(message=str(result.get("message") or "重放请求已发送"))
+        except Exception as e:
+            logger.exception(f"重放流量失败 flow_id={normalized_flow_id}: {e}")
+            return self._fail(str(e))
+        finally:
+            with self._decode_waiters_lock:
+                self._decode_waiters.pop(request_seq, None)
+            self._decode_results.pop(request_seq, None)
+
+    def replay_file(self, file_path: str) -> dict:
+        """
+        从流量文件回放（Client Replay 二期）：helper 读取录制文件中的 HTTP 流量批量重放。
+
+        走行协议请求-响应：复用 decode_flow_body 的 request_seq 等待机制
+        （大文件读取放宽到 30s），超时或 helper 未运行直接失败。
+        :param file_path: 流量文件路径
+        :return: 标准结果字典（ok/message）
+        """
+        normalized_path = str(file_path or "").strip()
+        if not normalized_path:
+            return self._fail("文件路径不能为空")
+        if not self._is_helper_running() or self.helper_state not in {"starting", "running"}:
+            return self._fail("mitmproxy 未运行，无法回放")
+
+        request_seq = self._next_decode_seq()
+        done = threading.Event()
+        with self._decode_waiters_lock:
+            self._decode_waiters[request_seq] = done
+        self._decode_results[request_seq] = None
+
+        try:
+            self._send_command("replay_file", file_path=normalized_path, request_seq=request_seq)
+            if not done.wait(timeout=30.0):
+                logger.warning(f"文件回放等待超时 path={normalized_path}")
+                return self._fail("文件回放等待超时")
+            result = self._decode_results.pop(request_seq, None)
+            if result is None:
+                return self._fail("文件回放失败：helper 未返回结果")
+            ok = bool(result.get("ok"))
+            if not ok:
+                return self._fail(str(result.get("message") or "文件回放失败"))
+            return self._ok(message=str(result.get("message") or "已开始回放"))
+        except Exception as e:
+            logger.exception(f"文件回放失败 path={normalized_path}: {e}")
+            return self._fail(str(e))
+        finally:
+            with self._decode_waiters_lock:
+                self._decode_waiters.pop(request_seq, None)
+            self._decode_results.pop(request_seq, None)
+
+    def clear_flows(self) -> dict:
+        """
+        清空内存流量数据（与前端「清空」列表按钮联动）。
+
+        发送 clear_flows 命令给 helper（同步等待结果，fire-and-forget 语义：
+        helper 未运行时也返回成功——未运行本就无内存数据）。前端在调用本接口的
+        同时清空自己的列表数组，两者共同完成"清空列表+释放内存"。
+        :return: 标准结果字典（ok/message）
+        """
+        if self._is_helper_running():
+            try:
+                self._send_command("clear_flows")
+            except Exception as e:
+                # 清理失败不阻断前端列表清空：内存数据由 LRU 兜底淘汰
+                logger.warning(f"清理内存流量失败: {e}")
+                return self._fail(f"清理内存流量失败: {e}")
+        return self._ok(message="内存流量已清理")
+
+    def save_flow_as_mock(self, flow_id: str) -> dict:
+        """
+        存为 Mock：抓包响应沉淀为本地 Mock 规则。
+
+        链路：helper 取内存 flow 的原始响应字节落盘（mock_captured/）并生成规则 JSON →
+        主进程把规则追加进 local_mock_rules 并落配置 → 运行中经 update 命令热生效
+        （local_mock_rules 不在重启敏感字段内）。规则 JSON 经 request_seq 等待机制取回。
+        :param flow_id: 流量id
+        :return: 标准结果字典（ok/message/rule）
+        """
+        normalized_flow_id = str(flow_id or "").strip()
+        if not normalized_flow_id:
+            return self._fail("flow_id 不能为空")
+        if not self._is_helper_running() or self.helper_state not in {"starting", "running"}:
+            return self._fail("mitmproxy 未运行，无法存为 Mock")
+
+        request_seq = self._next_decode_seq()
+        done = threading.Event()
+        with self._decode_waiters_lock:
+            self._decode_waiters[request_seq] = done
+        self._decode_results[request_seq] = None
+
+        try:
+            self._send_command("save_flow_as_mock", flow_id=normalized_flow_id, request_seq=request_seq)
+            if not done.wait(timeout=10.0):
+                logger.warning(f"存为 Mock 等待超时 flow_id={normalized_flow_id}")
+                return self._fail("存为 Mock 等待超时")
+            result = self._decode_results.pop(request_seq, None)
+            if result is None:
+                return self._fail("存为 Mock 失败：helper 未返回结果")
+            ok = bool(result.get("ok"))
+            if not ok:
+                return self._fail(str(result.get("message") or "存为 Mock 失败"))
+
+            # 解析 helper 返回的规则 JSON，追加进 local_mock_rules 并落配置（热生效）
+            rule = json.loads(result.get("message") or "{}")
+            if not isinstance(rule, dict) or not rule.get("file_path"):
+                return self._fail("存为 Mock 失败：规则数据无效")
+            config_data = self.config.model_dump()
+            rules = config_data.get("local_mock_rules") or []
+            rules.append(rule)
+            config_data["local_mock_rules"] = rules
+            # 是否启用本地 Mock 由用户自行开关，此处只追加规则不改动 local_mock_enabled
+            save_res = self.save_config(config_data)
+            if not save_res.get("ok"):
+                # 响应文件已落盘但配置写入失败：提示规则文件位置，用户可手工补规则
+                return self._fail(f"规则文件已生成（{rule.get('file_path')}），但保存配置失败：{save_res.get('message')}")
+            logger.info(f"本地 Mock 规则已追加并生效 rule={rule.get('name')}, file={rule.get('file_path')}")
+            return self._ok(
+                message="已存为本地 Mock 规则并生效",
+                rule=rule,
+                config=save_res.get("config"),
+            )
+        except Exception as e:
+            logger.exception(f"存为 Mock 失败 flow_id={normalized_flow_id}: {e}")
+            return self._fail(str(e))
+        finally:
+            with self._decode_waiters_lock:
+                self._decode_waiters.pop(request_seq, None)
+            self._decode_results.pop(request_seq, None)
+
+    def export_flow(self, flow_id: str, fmt: str) -> dict:
+        """
+        按指定格式导出流量文本（复制下拉按钮用）。
+
+        走行协议请求-响应：复用 decode_flow_body 的 request_seq 等待机制，
+        helper 调 mitmproxy Export addon 函数生成文本后经 message 返回。
+        :param flow_id: 流量id
+        :param fmt: 导出格式（curl/httpie/raw/raw_request/raw_response）
+        :return: 标准结果字典（ok/text=导出文本）
+        """
+        normalized_flow_id = str(flow_id or "").strip()
+        normalized_fmt = str(fmt or "").strip().lower()
+        if not normalized_flow_id or not normalized_fmt:
+            return self._fail(f"参数无效 flow_id={normalized_flow_id}, fmt={normalized_fmt}")
+        if not self._is_helper_running() or self.helper_state not in {"starting", "running"}:
+            return self._fail("mitmproxy 未运行，无法导出")
+
+        request_seq = self._next_decode_seq()
+        done = threading.Event()
+        with self._decode_waiters_lock:
+            self._decode_waiters[request_seq] = done
+        self._decode_results[request_seq] = None
+
+        try:
+            self._send_command(
+                "export_flow", flow_id=normalized_flow_id, fmt=normalized_fmt, request_seq=request_seq
+            )
+            if not done.wait(timeout=10.0):
+                logger.warning(f"导出等待超时 flow_id={normalized_flow_id}, fmt={normalized_fmt}")
+                return self._fail("导出等待超时")
+            result = self._decode_results.pop(request_seq, None)
+            if result is None:
+                return self._fail("导出失败：helper 未返回结果")
+            if not bool(result.get("ok")):
+                return self._fail(str(result.get("message") or "导出失败"))
+            return self._ok(text=str(result.get("message") or ""))
+        except Exception as e:
+            logger.exception(f"导出流量失败 flow_id={normalized_flow_id}: {e}")
+            return self._fail(str(e))
+        finally:
+            with self._decode_waiters_lock:
+                self._decode_waiters.pop(request_seq, None)
+            self._decode_results.pop(request_seq, None)
+
     def decode_flow_body(self, flow_id: str, stage: str, encoding: str) -> dict:
         """
         按用户指定编码重新解码指定流量的 Body（前端编码选择器切换时调用）。
@@ -760,9 +966,10 @@ class MitmApi:
             return
 
         if msg_type == "result":
-            # decode_flow_body 的请求-响应配对：唤醒对应等待线程后不走通用分支
+            # 行协议请求-响应配对（decode_flow_body/replay_flow/replay_file/save_flow_as_mock/export_flow）：
+            # 唤醒对应等待线程后不走通用分支
             request_seq = message.get("request_seq")
-            if message.get("cmd") == "decode_flow_body" and request_seq is not None:
+            if message.get("cmd") in {"decode_flow_body", "replay_flow", "replay_file", "save_flow_as_mock", "export_flow"} and request_seq is not None:
                 with self._decode_waiters_lock:
                     waiter = self._decode_waiters.get(request_seq)
                 if waiter is not None:

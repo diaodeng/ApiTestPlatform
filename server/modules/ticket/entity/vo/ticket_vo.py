@@ -332,6 +332,13 @@ class TicketMessageCreateModel(BaseModel):
     agent_code: str | None = Field(default=None, description="发起 AI 追问时使用的 Agent 编码")
     ai_provider_code: str | None = Field(default=None, description="发起 AI 追问时使用的 Provider 编码")
     ai_model_name: str | None = Field(default=None, description="发起 AI 追问时使用的模型标识")
+    ai_result_follow_up: str = Field(
+        default="follow",
+        description=(
+            "本次追问分析完成后是否回帖 AI 结果到工单群话题："
+            "follow 跟随群推送 aiResultFollowUp 配置（默认）、on 本次回帖、off 本次不回帖"
+        ),
+    )
 
 
 class TicketMessageModel(BaseModel):
@@ -602,6 +609,8 @@ class TicketAiAnalysisTaskModel(BaseModel):
     source_log_view_mode: str | None = None
     submitted_by_id: int | None = None
     submitted_by_name: str | None = None
+    # AI 结果回帖状态透出：任务历史页据此显示"补发回帖"按钮（仅终态且未回帖时可见）
+    result_replied_at: datetime | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
     create_time: datetime | None = None

@@ -251,15 +251,25 @@ class TicketReadService:
         return TicketSimilarItemModel.model_validate(allowed)
 
     @classmethod
-    def get_messages_page(cls, db: Session, ticket_id: int, limit: int) -> TicketMessagesPageResponseModel | None:
+    def get_messages_page(
+        cls,
+        db: Session,
+        ticket_id: int,
+        limit: int,
+        message_types: list[str] | None = None,
+        before_id: int | None = None,
+    ) -> TicketMessagesPageResponseModel | None:
         """按需查询最近消息，保留旧消息接口的完整返回契约。"""
         if not TicketDao.get_ticket_by_id_sync(db, ticket_id):
             return None
-        rows = TicketDao.list_messages_sync(db, ticket_id, limit=limit + 1)
+        rows = TicketDao.list_messages_sync(
+            db, ticket_id, limit=limit + 1, message_types=message_types, before_id=before_id
+        )
         has_more = len(rows) > limit
         items = rows[-limit:] if has_more else rows
         logger.info(
-            f"工单消息按需查询完成 | ticket_id={ticket_id} limit={limit} count={len(items)} has_more={has_more}"
+            f"工单消息按需查询完成 | ticket_id={ticket_id} limit={limit} count={len(items)} "
+            f"has_more={has_more} message_types={message_types} before_id={before_id}"
         )
         return TicketMessagesPageResponseModel(
             items=[TicketMessagePageItemModel.model_validate(row) for row in items],
@@ -486,16 +496,24 @@ class TicketReadService:
 
     @classmethod
     async def get_messages_page_async(
-        cls, db: AsyncSession, ticket_id: int, limit: int
+        cls,
+        db: AsyncSession,
+        ticket_id: int,
+        limit: int,
+        message_types: list[str] | None = None,
+        before_id: int | None = None,
     ) -> TicketMessagesPageResponseModel | None:
         """按需查询最近消息（异步主方法，语义与同步版一致）。"""
         if not await TicketDao.get_ticket_by_id(db, ticket_id):
             return None
-        rows = await TicketDao.list_messages(db, ticket_id, limit=limit + 1)
+        rows = await TicketDao.list_messages(
+            db, ticket_id, limit=limit + 1, message_types=message_types, before_id=before_id
+        )
         has_more = len(rows) > limit
         items = rows[-limit:] if has_more else rows
         logger.info(
-            f"工单消息按需查询完成 | ticket_id={ticket_id} limit={limit} count={len(items)} has_more={has_more}"
+            f"工单消息按需查询完成 | ticket_id={ticket_id} limit={limit} count={len(items)} "
+            f"has_more={has_more} message_types={message_types} before_id={before_id}"
         )
         return TicketMessagesPageResponseModel(
             items=[TicketMessagePageItemModel.model_validate(row) for row in items],

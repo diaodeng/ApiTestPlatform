@@ -1527,46 +1527,74 @@ class TicketDao:
         return message
 
     @classmethod
-    async def list_messages(cls, db: AsyncSession, ticket_id: int, limit: int | None = None) -> list[TicketMessage]:
+    async def list_messages(
+        cls,
+        db: AsyncSession,
+        ticket_id: int,
+        limit: int | None = None,
+        message_types: list[str] | None = None,
+        before_id: int | None = None,
+    ) -> list[TicketMessage]:
         """
         查询工单消息流。
         :param db: 数据库会话
         :param ticket_id: 工单ID
         :param limit: 返回最近消息数量；为空时返回全部
+        :param message_types: 消息类型白名单（如 question/analysis/conclusion）；为空时返回全类型
+        :param before_id: 向前翻页游标：只返回 ID 小于该值的消息；为空时从最新开始
         :return: 消息列表
         """
         if limit:
-            recent_stmt = (
-                select(TicketMessage)
-                .where(TicketMessage.ticket_id == ticket_id)
-                .order_by(TicketMessage.create_time.desc(), TicketMessage.id.desc())
-                .limit(limit)
+            recent_stmt = cls._build_messages_page_stmt(
+                ticket_id, limit=limit + 1, message_types=message_types, before_id=before_id
             )
             recent = list((await db.execute(recent_stmt)).scalars().all())
             return list(reversed(recent))
-        stmt = (
-            select(TicketMessage)
-            .where(TicketMessage.ticket_id == ticket_id)
-            .order_by(TicketMessage.create_time.asc(), TicketMessage.id.asc())
-        )
+        stmt = cls._build_messages_page_stmt(ticket_id, message_types=message_types, before_id=before_id)
         return list((await db.execute(stmt)).scalars().all())
 
     @classmethod
-    def list_messages_sync(cls, db: Session, ticket_id: int, limit: int | None = None) -> list[TicketMessage]:
+    def _build_messages_page_stmt(
+        cls,
+        ticket_id: int,
+        *,
+        limit: int | None = None,
+        message_types: list[str] | None = None,
+        before_id: int | None = None,
+    ):
+        """
+        构造消息分页查询语句（异步/同步分页共用）。
+        :param ticket_id: 工单ID
+        :param limit: 返回条数；None 表示全量
+        :param message_types: 消息类型白名单；None/空列表返回全类型
+        :param before_id: 向前翻页游标（ID 小于该值）；None 表示从最新开始
+        :return: SQLAlchemy Select 语句
+        """
+        stmt = select(TicketMessage).where(TicketMessage.ticket_id == ticket_id)
+        if message_types:
+            stmt = stmt.where(TicketMessage.message_type.in_(message_types))
+        if before_id is not None:
+            stmt = stmt.where(TicketMessage.id < before_id)
+        if limit is not None:
+            return stmt.order_by(TicketMessage.create_time.desc(), TicketMessage.id.desc()).limit(limit)
+        return stmt.order_by(TicketMessage.create_time.asc(), TicketMessage.id.asc())
+
+    @classmethod
+    def list_messages_sync(
+        cls,
+        db: Session,
+        ticket_id: int,
+        limit: int | None = None,
+        message_types: list[str] | None = None,
+        before_id: int | None = None,
+    ) -> list[TicketMessage]:
         """同步链路变体（供未迁移域过渡使用，阶段6删除）。"""
-        query = (
-            db.query(TicketMessage)
-            .filter(TicketMessage.ticket_id == ticket_id)
-            .order_by(TicketMessage.create_time.desc(), TicketMessage.id.desc())
+        stmt = cls._build_messages_page_stmt(
+            ticket_id, limit=limit, message_types=message_types, before_id=before_id
         )
-        if limit:
-            return list(reversed(query.limit(limit).all()))
-        return (
-            db.query(TicketMessage)
-            .filter(TicketMessage.ticket_id == ticket_id)
-            .order_by(TicketMessage.create_time.asc(), TicketMessage.id.asc())
-            .all()
-        )
+        rows = list(db.execute(stmt).scalars().all())
+        # limit 模式语句按时间倒序取最近 N 条，这里反转为时间正序，与异步版语义一致
+        return list(reversed(rows)) if limit else rows
 
     @classmethod
     async def add_snapshot(cls, db: AsyncSession, snapshot: TicketSnapshot) -> TicketSnapshot:
