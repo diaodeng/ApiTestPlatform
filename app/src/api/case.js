@@ -65,6 +65,20 @@ export function submitCaseRun(data) {
 }
 
 /**
+ * 调试运行单条用例（与 Web 端 DebugComponent 同一后端接口，同步返回各步骤调试结果）。
+ * 不落运行记录/报告，结果按 step_id 键控返回，供页面直接回填展示。
+ * @param {object} data CaseRunModel（camelCase）：
+ *   caseData(必填，完整用例数据 { caseId, caseName, type, request })、
+ *   env(envId 必填)、runType(默认 32=用例调试)、
+ *   forwardConfig?(默认 { forward: true }，客户机/转发规则 App 端一期不选，走服务端默认)
+ * @returns {Promise<object>} data 为 { [step_id]: 步骤调试结果 } 键控对象，
+ *   结果结构与 runHistory 的 teststeps[].result 同构（可用 run-data.js 归一化）
+ */
+export function debugCaseRun(data) {
+  return post('/hrm/runner/debug', data)
+}
+
+/**
  * 分页查询执行报告列表。
  * @param {object} query 查询条件：pageNum/pageSize/reportName(模糊)/reportId/status/onlySelf(仅自己的数据，web 端默认 true)
  * @returns {Promise<object>} { code, rows, total }，行含 reportId/reportName/status/
