@@ -184,6 +184,23 @@ class TicketBackendLogProbeService:
             "moduleCandidates": config.get("moduleCandidates") or {},
             "caps": config.get("caps") or {},
         }
+        # 统一限额与产物 TTL（2026-11-11）：配置顶层字段换算后并入 caps 下发 Agent。
+        # fetchMaxBytes=页面拉取链路单任务产物上限（1M~100M，默认 10M）；
+        # artifactRetentionHours=产物在 Agent 受控目录的存活时长（1~720h，默认 24）。
+        caps = dict(runtime["caps"])
+        fetch_max_bytes = config.get("fetchMaxBytes")
+        if fetch_max_bytes:
+            try:
+                caps["fetchMaxBytes"] = max(1024 * 1024, min(int(fetch_max_bytes), 100 * 1024 * 1024))
+            except (TypeError, ValueError):
+                pass
+        retention_hours = config.get("artifactRetentionHours")
+        if retention_hours:
+            try:
+                caps["artifactRetentionHours"] = max(1, min(int(retention_hours), 720))
+            except (TypeError, ValueError):
+                pass
+        runtime["caps"] = caps
         return runtime
 
     @classmethod
@@ -193,7 +210,10 @@ class TicketBackendLogProbeService:
                     include_large: bool = False, keywords: list[str] | None = None,
                     files: list[str] | None = None,
                     register_content: bool = False,
-                    context_lines: int | None = None) -> dict[str, Any]:
+                    context_lines: int | None = None,
+                    ticket_id: int | None = None,
+                    caps_override: dict | None = None,
+                    create_by: str | None = None) -> dict[str, Any]:
         """下发探查请求并等待 Agent 结果（同步语义的异步编排）。
 
         :param agent_code: 目标 Agent 编码（探查在网络可达的客户端上执行）
@@ -203,6 +223,9 @@ class TicketBackendLogProbeService:
         :param files: 圈定的文件名列表（裸文件名；locate/fetch 有效，list-files 忽略）
         :param register_content: fetch 是否登记产物资源（页面查看链路）
         :param context_lines: fetch 命中行前后上下文行数（None=Agent 端用 caps 默认）
+        :param ticket_id: 工单 ID（工单 tab 发起时传，落拉取记录用）
+        :param caps_override: 请求级 caps 覆盖（执行参数弹窗；合并进 runtime.caps 下发）
+        :param create_by: 操作人（落拉取记录用）
         :return: Agent 端统一结果（success/action/probedApps/pods/...）
         """
         if action not in SUPPORTED_ACTIONS:
@@ -215,6 +238,22 @@ class TicketBackendLogProbeService:
         # 探查前校验凭证绑定仍可用（绑定可能被删除/停用，报错要能直接指向修复动作）
         await cls.validate_binding_for_probe(db, str(config.get("credentialBindingId") or ""))
         runtime = await cls.build_agent_runtime(db, config)
+        # 请求级 caps 覆盖（执行参数弹窗）：白名单键逐一合并进 runtime.caps（覆盖全局默认），
+        # 未知键拒绝防注入；数值类型强校验（int/float 且为正）
+        if caps_override:
+            caps = dict(runtime.get("caps") or {})
+            allowed = {
+                "concurrency", "podTimeoutSec", "locateTimeoutSec", "fetchLinesPerPod",
+                "maxProbePodsPerApp", "activeDirMinutes", "smallFileMaxBytes",
+                "fetchMaxBytes", "contextLines", "artifactRetentionHours",
+            }
+            for key, value in caps_override.items():
+                if key not in allowed:
+                    raise ValueError(f"不支持的执行参数: {key}")
+                if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+                    raise ValueError(f"执行参数 {key} 必须为正数")
+                caps[key] = value
+            runtime["caps"] = caps
         message = {
             "requestType": BACKEND_LOG_REQUEST_TYPE,
             "action": action,
@@ -248,7 +287,28 @@ class TicketBackendLogProbeService:
             f"files={len(files) if files else 0}, timeout={timeout}s"
         )
         response = await send_message_cross_process(agent_code, message, timeout_seconds=timeout)
-        return cls._normalize_response(response, agent_code, action)
+        result = cls._normalize_response(response, agent_code, action)
+        # 页面查看链路（registerContent）的 fetch 结果落拉取记录（写入失败不影响主流程）
+        if action == "fetch" and register_content:
+            from modules.ticket.service.log_pull.ticket_backend_log_probe_record_service import (
+                TicketBackendLogProbeRecordService,
+            )
+            query_mode = "keyword" if keywords else "tid"
+            await TicketBackendLogProbeRecordService.save_fetch_record(
+                db, result, agent_code,
+                ticket_id=ticket_id,
+                query_text=tid if query_mode == "tid" else (", ".join(keywords) if keywords else None),
+                query_mode=query_mode,
+                apps=apps,
+                use_all=use_all,
+                files=files,
+                context_lines=context_lines if context_lines is not None else 0,
+                include_large=include_large,
+                max_lines=max_lines,
+                caps_override=caps_override,
+                create_by=create_by,
+            )
+        return result
 
     @classmethod
     def _normalize_response(cls, response: Any, agent_code: str, action: str) -> dict[str, Any]:
@@ -285,29 +345,34 @@ class TicketBackendLogProbeService:
 
     # ---------- 产物正文查看（fetch 登记的 Agent 受控资源回读） ----------
 
-    # 正文查看的 Base64 载荷大小上限（Agent file_read 的 FILE_TOO_LARGE 拒绝更早触发，
-    # 这里是服务端再校验：探查产物本受 totalBytesPerTask 约束，正常远小于此值）
-    CONTENT_VIEW_MAX_BYTES = 8 * 1024 * 1024
+    # 分页查看每页字节数（传输块大小常量，非限额——落盘多少就能查看多少）
+    CONTENT_VIEW_PAGE_BYTES = 1024 * 1024
     # resourceId 前缀约束：探查产物登记走 evidlog_ 前缀（evidence_file_service.save_text_file），
     # 不接受其他前缀——file_read 受控通道只对本域资源开放
     _RESOURCE_ID_PATTERN_STR = r"^evidlog_[A-Za-z0-9]{32}$"
 
     @classmethod
     async def get_fetch_content(cls, agent_code: str, resource_id: str,
-                                sha256: str) -> dict[str, Any]:
-        """按 resourceId 取回探查产物正文（Agent 受控 file_read，摘要二次校验）。
+                                sha256: str, offset: int = 0) -> dict[str, Any]:
+        """按 resourceId 分页取回探查产物正文（Agent 受控 file_read offset/length）。
 
         与 configuration_task 的 _read_agent_resource 同款通道：resourceId/sha256
         均来自 fetch 结果（Agent 登记时生成），服务端只做形态校验与转发，不落盘。
+        分页语义（2026-11-11）：每次取一页字节（CONTENT_VIEW_PAGE_BYTES），按 UTF-8
+        解码并回退到最后一个完整换行（防多字节字符/半行被切）——落盘多少就能查看
+        多少，不再有独立"查看上限"（旧 8M 拒绝逻辑已删除）。
         :param agent_code: fetch 执行时使用的 Agent（资源在该 Agent 的受控存储中）
         :param resource_id: evidlog_ 前缀的受控资源 ID
         :param sha256: 登记时的摘要（file_read expected_sha256 二次校验防错位）
-        :return: {success, content, fileName, size, truncated} 或 {success: False, message}
+        :param offset: 字节偏移（0=首页；翻页传上次响应的 nextOffset）
+        :return: {success, content, fileName, size, totalSize, nextOffset, hasMore}
+                 或 {success: False, message}
         """
         import re
 
         resource_id = str(resource_id or "").strip()
         sha256 = str(sha256 or "").strip().lower()
+        offset = max(0, int(offset or 0))
         if not re.fullmatch(cls._RESOURCE_ID_PATTERN_STR, resource_id):
             return {"success": False, "message": "resourceId 形态不合法（仅接受探查产物 evidlog_ 前缀）"}
         if not re.fullmatch(r"^[a-f0-9]{64}$", sha256):
@@ -319,7 +384,8 @@ class TicketBackendLogProbeService:
             command_result = await AgentFileTransferService.send_command_async(
                 agent_code,
                 "file_read",
-                {"resource_id": resource_id, "expected_sha256": sha256},
+                {"resource_id": resource_id, "expected_sha256": sha256,
+                 "offset": offset, "length": cls.CONTENT_VIEW_PAGE_BYTES},
                 timeout_seconds=60,
             )
         except Exception as exc:
@@ -337,13 +403,29 @@ class TicketBackendLogProbeService:
             content = _b64.b64decode(data_text.encode("ascii"), validate=True)
         except Exception:
             return {"success": False, "message": "Agent 返回的产物内容不合法"}
-        if len(content) > cls.CONTENT_VIEW_MAX_BYTES:
-            return {"success": False, "message": "产物内容超过服务端查看大小上限"}
+        total_size = int((command_result.data or {}).get("totalSize") or len(content))
+        next_offset = (command_result.data or {}).get("nextOffset")
         file_name = str((command_result.data or {}).get("original_file_name") or "")
+
+        # 文本边界处理：UTF-8 解码 + 回退到最后一个完整换行（页尾半行留给下一页，
+        # 首页之外的中文字符多字节截断也一并避免）
+        text = content.decode("utf-8", errors="replace")
+        raw_offset = offset
+        if offset > 0 and len(content) == cls.CONTENT_VIEW_PAGE_BYTES:
+            # 非首页且读满整页：页尾可能是半行，回退到最后一个换行之后
+            last_nl = text.rfind("\n")
+            if last_nl >= 0:
+                text = text[: last_nl + 1]
+                raw_offset = offset + len(text.encode("utf-8"))
+        has_more = bool(next_offset)
         return {
             "success": True,
             "fileName": file_name,
-            "size": len(content),
+            "offset": raw_offset,            # 本页实际起始字节（回退后）
+            "size": len(text.encode("utf-8")),  # 本页字节
+            "totalSize": total_size,
+            "nextOffset": int(next_offset) if next_offset else None,
+            "hasMore": has_more,
             # 文本内容按 UTF-8 解码（探查产物由执行器以 UTF-8 写入）；个别非法字节替换显示
-            "content": content.decode("utf-8", errors="replace"),
+            "content": text,
         }

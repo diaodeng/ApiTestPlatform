@@ -46,12 +46,15 @@ class AgentEvidenceFileService:
         *,
         original_file_name: str,
         mime_type: str = "text/plain",
+        manifest_ttl_seconds: float | None = None,
     ) -> dict[str, Any]:
         """原子写入文本类产物（如探查日志证据）并登记 manifest，返回受控元数据。
 
         与 save_screenshot 同一受控存储通道（resources/{resourceId} + manifest），
         差异仅在 resource_id 前缀（evidlog 文本类）与默认 MIME；服务端后续凭
         resourceId + sha256 走 file_read 取回正文（摘要二次校验防错位）。
+        manifest_ttl_seconds：本次登记的存活秒数覆盖（探查产物 TTL 服务端可配置
+        经 caps.artifactRetentionHours 换算下发）；None 用构造默认（24h）。
         """
         if not isinstance(content, bytes) or not content:
             raise ValueError("文本产物正文为空")
@@ -68,6 +71,11 @@ class AgentEvidenceFileService:
             os.replace(temporary_path, final_path)
             temporary_path = None
             now = utc_now_iso()
+            expires = (
+                self._future_expiry_with_ttl(manifest_ttl_seconds)
+                if manifest_ttl_seconds
+                else self._future_expiry()
+            )
             manifest = ResourceManifest(
                 resource_id=resource_id,
                 locator=self.store.locator_for(resource_id),
@@ -77,7 +85,7 @@ class AgentEvidenceFileService:
                 sha256=sha256,
                 version=1,
                 created=now,
-                expires=self._future_expiry(),
+                expires=expires,
                 last_used=now,
             )
             self.store.save(manifest)
@@ -141,6 +149,13 @@ class AgentEvidenceFileService:
         """生成 Agent 本地资源的默认过期时间。"""
         expires_at = datetime.now(timezone.utc) + timedelta(
             seconds=self.manifest_ttl_seconds
+        )
+        return expires_at.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+    def _future_expiry_with_ttl(self, ttl_seconds: float) -> str:
+        """按调用方指定的 TTL 生成过期时间（探查产物 TTL 服务端可配置透传）。"""
+        expires_at = datetime.now(timezone.utc) + timedelta(
+            seconds=max(1.0, float(ttl_seconds))
         )
         return expires_at.isoformat(timespec="seconds").replace("+00:00", "Z")
 

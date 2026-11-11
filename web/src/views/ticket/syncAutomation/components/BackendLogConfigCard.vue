@@ -62,6 +62,30 @@
     { key: 'fetchLinesPerPod', label: '拉取行数上限', min: 10, max: 1000, def: 200, tip: 'fetch 每应用最大行数（页面单次可临时调低）' },
     { key: 'activeDirMinutes', label: '活跃目录窗口', min: 10, max: 720, def: 60, tip: '目录内最近 N 分钟有日志写入才参与扫描' },
   ];
+
+  // ---------- 统一限额与产物 TTL（配置顶层字段；服务端换算并入 caps 下发） ----------
+  // fetchMaxBytes：页面拉取链路单任务产物上限（1M~100M，默认 10M）——拉取截断/产物大小/可查看总量三合一；
+  // artifactRetentionHours：产物在 Agent 受控目录存活时长（1~720h，默认 24）。
+  const limitForm = ref({ fetchMaxBytes: undefined, artifactRetentionHours: undefined });
+  const limitFields = [
+    { key: 'fetchMaxBytes', label: '拉取产物上限', min: 1, max: 100, def: 10, unit: 'M', tip: '页面拉取单次产物大小上限（MB）：超限截断，产物落盘多少即可查看多少（分页查看无独立上限）' },
+    { key: 'artifactRetentionHours', label: '产物存活时长', min: 1, max: 720, def: 24, unit: '小时', tip: '产物在 Agent 受控目录的保留时长；过期后历史记录「查看」置灰、可按原参数重拉' },
+  ];
+  const applyLimits = cfg => {
+    limitFields.forEach(f => {
+      const v = Number(cfg?.[f.key]);
+      limitForm.value[f.key] = Number.isFinite(v) && v > 0 ? v : undefined;
+    });
+  };
+  const buildLimits = () => {
+    const out = {};
+    limitFields.forEach(f => {
+      const v = limitForm.value[f.key];
+      if (Number.isFinite(v) && v > 0) out[f.key] = v; // 未填=不下发（服务端/执行器默认）
+    });
+    return out;
+  };
+
   const applyCaps = caps => {
     // 只可视化这 5 个常用字段，caps 其余键原样保留（保存时合并回传，不丢失）
     capsFields.forEach(f => {
@@ -163,6 +187,7 @@
       caps: cfg.caps || {},
     };
     applyCaps(cfg.caps || {});
+    applyLimits(cfg || {});
     // 已保存绑定不在可选列表（被删除/停用）→ 标记失效，提示重新选择
     bindingInvalid.value = Boolean(form.value.credentialBindingId) &&
       !bindingOptions.value.some(b => b.bindingId === form.value.credentialBindingId);
@@ -196,6 +221,7 @@
     tidPatterns: form.value.tidPatterns,
     moduleCandidates: form.value.moduleCandidates,
     caps: buildCaps(),
+    ...buildLimits(),
     apps: apps.value,
   });
 
@@ -345,6 +371,23 @@
                   clearable
                 />
                 <span class="form-tip">{{ f.tip }}；内置默认 {{ f.def }}</span>
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <el-divider content-position="left">
+            <span class="form-tip">统一限额与产物存活（保存到配置顶层，随每次探查下发给 Agent）</span>
+          </el-divider>
+          <el-row :gutter="24">
+            <el-col v-for="f in limitFields" :key="f.key" :xs="24" :lg="12">
+              <el-form-item :label="f.label">
+                <el-input-number
+                  v-model="limitForm[f.key]"
+                  :min="f.min"
+                  :max="f.max"
+                  :placeholder="`默认 ${f.def} ${f.unit}`"
+                  clearable
+                />
+                <span class="form-tip">{{ f.tip }}；默认 {{ f.def }} {{ f.unit }}</span>
               </el-form-item>
             </el-col>
           </el-row>

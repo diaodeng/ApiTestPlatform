@@ -14,10 +14,16 @@
    * - compact 模式（工单 tab 内）：高级项收进折叠，表单收紧；
    * - page 模式（独立页）：高级项平铺 + 从工单提取 tid（ticketSlot 插槽）。
    */
-  import { computed, getCurrentInstance, onMounted, ref } from 'vue';
+  import { computed, getCurrentInstance, onMounted, ref, watch } from 'vue';
   import AgentSelect from '@/components/common/AgentSelect.vue';
   import LogViewerComponent from '@/components/hrm/common/logVewComponent.vue';
-  import { getTicketBackendLogConfig, getTicketBackendLogContent, probeTicketBackendLog } from '@/api/ticket/logPull';
+  import {
+    getTicketBackendLogConfig,
+    getTicketBackendLogContent,
+    getTicketBackendLogRecord,
+    listTicketBackendLogRecords,
+    probeTicketBackendLog,
+  } from '@/api/ticket/logPull';
 
   const props = defineProps({
     /** 展示密度：page=独立页平铺；compact=工单 tab 收紧（高级项折叠） */
@@ -99,14 +105,29 @@
     detectedMode.value === 'tid' ? '按 TraceID（已自动识别）' : '按关键字（已自动识别）'
   );
 
+  // 应用范围↔全部应用互斥：勾选了具体应用时自动取消"全部注册应用"
+  // （反向互斥=全部应用时禁用多选，已在模板 :disabled 实现）
+  watch(
+    () => form.value.apps,
+    apps => {
+      if (apps?.length && form.value.useAllApps) form.value.useAllApps = false;
+    },
+    { deep: true }
+  );
+
   // ---------- 文件圈定 ----------
   const fileDialogOpen = ref(false);
   const fileListLoading = ref(false);
   const fileListApps = ref([]); // [{app, name, files: [{name, sizeBytes, large}]}]
   const fileListSkipped = ref([]);
   const selectedFileMap = ref({}); // {appCode: Set(文件名)}
+  // 弹窗内搜索过滤（按文件名包含匹配，跨应用统一过滤）
+  const fileListFilter = ref('');
 
-  /** 打开文件选择弹窗并拉取清单 */
+  /**
+   * 打开文件选择弹窗并拉取清单。
+   * 拉取期间旧清单保留展示（不再清空置空页），失败时用户仍能沿用上次结果。
+   */
   const openFileDialog = async () => {
     if (!form.value.agentCode) {
       proxy.$modal.msgWarning('请先选择执行探查的 Agent');
@@ -114,8 +135,6 @@
     }
     fileDialogOpen.value = true;
     fileListLoading.value = true;
-    fileListApps.value = [];
-    fileListSkipped.value = [];
     try {
       const res = await probeTicketBackendLog({
         agentCode: (form.value.agentCode || '').trim(),
@@ -124,7 +143,11 @@
         all: form.value.useAllApps || undefined,
       });
       const data = res?.data || res || {};
-      fileListApps.value = data.apps || [];
+      // 按文件名排序后再展示（同目录轮转分片按时间序可读）
+      fileListApps.value = (data.apps || []).map(a => ({
+        ...a,
+        files: [...(a.files || [])].sort((x, y) => String(x.name).localeCompare(String(y.name))),
+      }));
       fileListSkipped.value = data.skippedApps || [];
       // 初始化各应用勾选集合（保留已选项）
       const next = {};
@@ -133,11 +156,20 @@
       });
       selectedFileMap.value = next;
     } catch (e) {
-      proxy.$modal.msgError(e?.message || '获取文件清单失败');
+      proxy.$modal.msgError(e?.message || '获取文件清单失败（保留上次清单，可重试）');
     } finally {
       fileListLoading.value = false;
     }
   };
+
+  /** 搜索过滤后的各应用文件（文件名包含关键字，忽略大小写） */
+  const filteredFileListApps = computed(() => {
+    const kw = (fileListFilter.value || '').trim().toLowerCase();
+    if (!kw) return fileListApps.value;
+    return fileListApps.value
+      .map(a => ({ ...a, files: (a.files || []).filter(f => String(f.name).toLowerCase().includes(kw)) }))
+      .filter(a => a.files.length);
+  });
 
   /** 格式化文件大小展示 */
   const formatSize = size => {
@@ -165,6 +197,42 @@
     selectedFileMap.value = {};
   };
 
+  // ---------- 执行参数弹窗（caps 请求级覆盖） ----------
+  // 服务端白名单键+正数校验；null=不覆盖（用管理员配置默认值），不下发
+  const capsOverrideOpen = ref(false);
+  const CAPS_OVERRIDE_FIELDS = [
+    { key: 'concurrency', label: '并发 Pod 数', min: 1, max: 16, tip: '同时探测/拉取的实例数' },
+    { key: 'podTimeoutSec', label: '单 Pod 超时（秒）', min: 5, max: 300, tip: '单实例命令超时' },
+    { key: 'locateTimeoutSec', label: 'locate 总超时（秒）', min: 5, max: 600, tip: '探测阶段整体超时' },
+    { key: 'fetchLinesPerPod', label: '每应用行数', min: 1, max: 1000, tip: 'fetch 每应用最大拉取行数' },
+    { key: 'maxProbePodsPerApp', label: '每应用实例上限', min: 1, max: 20, tip: '单应用最多探测的实例数' },
+    { key: 'activeDirMinutes', label: '活跃目录窗口（分钟）', min: 5, max: 1440, tip: '近 N 分钟有写入才算活跃目录' },
+    { key: 'fetchMaxBytesM', label: '拉取上限（M）', min: 1, max: 100, tip: '单次产物字节上限（1M~100M）', unit: true },
+    { key: 'artifactRetentionHours', label: '产物存活（小时）', min: 1, max: 720, tip: '产物在 Agent 保留时长' },
+  ];
+  const capsOverrideForm = ref(
+    Object.fromEntries(CAPS_OVERRIDE_FIELDS.map(f => [f.key, null]))
+  );
+  // 是否有任一覆盖值生效（按钮上打标提示）
+  const capsOverrideActive = computed(() =>
+    Object.values(capsOverrideForm.value).some(v => v !== null && v !== undefined && v !== '')
+  );
+
+  /** 覆盖值 → 请求 payload 的 capsOverride（null 过滤；fetchMaxBytesM 换算字节） */
+  const buildCapsOverride = () => {
+    const out = {};
+    CAPS_OVERRIDE_FIELDS.forEach(f => {
+      const v = capsOverrideForm.value[f.key];
+      if (v === null || v === undefined || v === '') return;
+      out[f.key] = f.unit ? Math.round(Number(v) * 1024 * 1024) : Number(v);
+    });
+    return Object.keys(out).length ? out : undefined;
+  };
+
+  const openCapsOverride = () => {
+    capsOverrideOpen.value = true;
+  };
+
   // ---------- 探查请求 ----------
   const buildPayload = action => ({
     agentCode: (form.value.agentCode || '').trim(),
@@ -180,6 +248,10 @@
     files: form.value.files.length ? form.value.files : undefined,
     // fetch 产物登记为 Agent 受控资源，结果行回传 resourceId 供"查看"取回正文
     registerContent: action === 'fetch' || undefined,
+    // 工单上下文（compact 模式）：落拉取记录关联工单（ticket 表主键为 ticketId）
+    ticketId: props.ticket?.ticketId || undefined,
+    // 请求级 caps 覆盖（执行参数弹窗）：仅本次执行生效，白名单键服务端校验
+    capsOverride: buildCapsOverride(),
   });
 
   const validateForm = () => {
@@ -234,6 +306,8 @@
         proxy.$modal.msgError(fetchResult.value?.message || '拉取失败');
       } else if ((fetchResult.value?.pods || []).length) {
         proxy.$modal.msgSuccess(`拉取完成：${fetchResult.value.totalLines || 0} 行`);
+        // 拉取成功后刷新历史（已加载过才刷新，避免首次点开就请求）
+        if (historyLoaded.value) loadHistory();
       } else {
         proxy.$modal.msgWarning('拉取完成：无命中内容（可先探测应用查看哪些应用有该内容）');
       }
@@ -285,23 +359,63 @@
     }
   };
 
-  // ---------- 产物正文查看（fetch 结果行的"查看"） ----------
+  // ---------- 产物正文查看（分页加载：fetch 结果行"查看"与历史记录查看共用） ----------
   const contentViewOpen = ref(false);
   const contentViewLoading = ref(false);
-  const contentViewData = ref(null); // { fileName, size, content }
+  // 查看状态：content 为已加载各页文本拼接；分页游标来自响应 nextOffset/hasMore/totalSize
+  const contentViewData = ref(null); // { fileName, content, offset, size, totalSize, nextOffset, hasMore }
+  // 当前查看的资源引用（翻页请求用）
+  const contentViewRef = ref(null); // { agentCode, resourceId, sha256 }
+  const contentViewLoadingMore = ref(false);
+  // 渲染护栏：最多渲染行数（超过提示，防 DOM 爆炸；logVewComponent maxLineLength=0 不限）
+  const VIEW_MAX_RENDER_LINES = 50000;
+
+  const viewMetaText = computed(() => {
+    const d = contentViewData.value;
+    if (!d) return '';
+    const loadedKb = Math.round(d.size / 1024);
+    const totalMb = (d.totalSize / 1024 / 1024).toFixed(1);
+    const loadedMb = (d.size / 1024 / 1024).toFixed(2);
+    const sizeText = d.totalSize > 1024 * 1024 ? `${loadedMb}M/${totalMb}M` : `${loadedKb}K/${Math.round(d.totalSize / 1024)}K`;
+    return `已加载 ${sizeText}${d.hasMore ? ' · 可继续加载' : ' · 已到末尾'}`;
+  });
+
+  // 渲染护栏判定：已加载内容行数超过上限时收窄渲染（logVewComponent 保留头部 N 行）
+  const contentRenderTruncated = computed(() => {
+    const content = contentViewData.value?.content || '';
+    if (!content) return false;
+    let lines = 1;
+    for (let i = 0; i < content.length; i++) {
+      if (content.charCodeAt(i) === 10) lines++;
+      if (lines > VIEW_MAX_RENDER_LINES) return true;
+    }
+    return false;
+  });
+
+  /** 统一正文取页：offset=0 首页；加载更多传 nextOffset */
+  const fetchContentPage = async (refInfo, offset) => {
+    const res = await getTicketBackendLogContent({
+      agentCode: (refInfo.agentCode || '').trim(),
+      resourceId: refInfo.resourceId,
+      sha256: refInfo.sha256,
+      offset: offset || 0,
+    });
+    return res?.data || res || {};
+  };
 
   const handleViewContent = async row => {
     if (!row?.resourceId || !row?.sha256) return;
+    contentViewRef.value = {
+      // 历史查看时行上带 agentCode（记录所属 Agent），实时查看用当前表单 Agent
+      agentCode: row.agentCode || (form.value.agentCode || '').trim(),
+      resourceId: row.resourceId,
+      sha256: row.sha256,
+    };
     contentViewOpen.value = true;
     contentViewLoading.value = true;
     contentViewData.value = null;
     try {
-      const res = await getTicketBackendLogContent({
-        agentCode: (form.value.agentCode || '').trim(),
-        resourceId: row.resourceId,
-        sha256: row.sha256,
-      });
-      const data = res?.data || res || {};
+      const data = await fetchContentPage(contentViewRef.value, 0);
       if (data.success === false) {
         proxy.$modal.msgError(data.message || '产物正文读取失败');
         contentViewOpen.value = false;
@@ -316,6 +430,30 @@
     }
   };
 
+  /** 加载更多：拼接下一页文本（LogViewer 按行渲染，直接整段累加） */
+  const handleLoadMoreContent = async () => {
+    const d = contentViewData.value;
+    if (!d?.hasMore || !d.nextOffset || contentViewLoadingMore.value) return;
+    contentViewLoadingMore.value = true;
+    try {
+      const next = await fetchContentPage(contentViewRef.value, d.nextOffset);
+      if (next.success === false) {
+        proxy.$modal.msgError(next.message || '加载更多失败');
+        return;
+      }
+      contentViewData.value = {
+        ...next,
+        // 拼接：本页文本接在已加载内容之后（页边界已由服务端按换行对齐）
+        content: `${d.content}${next.content}`,
+        size: d.size + (next.size || 0),
+      };
+    } catch (e) {
+      proxy.$modal.msgError(e?.message || '加载更多失败');
+    } finally {
+      contentViewLoadingMore.value = false;
+    }
+  };
+
   // 结束原因中文标签
   const endReasonLabel = reason => {
     const map = { cmd_end: '正常完成', idle: '空闲超时', hard_timeout: '硬超时', closed: '连接关闭' };
@@ -324,6 +462,108 @@
   const endReasonTagType = reason => {
     const map = { cmd_end: 'success', idle: 'warning', hard_timeout: 'danger', closed: 'info' };
     return map[reason] || 'info';
+  };
+
+  // ---------- 历史拉取页签 ----------
+  const historyLoading = ref(false);
+  const historyRows = ref([]);
+  const historyTotal = ref(0);
+  const historyPage = ref(1);
+  const historyPageSize = 20;
+  const historyLoaded = ref(false); // 懒加载：首次切到该页签才请求
+  const historyStatusOptions = [
+    { label: '成功', value: 'success' },
+    { label: '部分成功', value: 'partial' },
+    { label: '失败', value: 'failed' },
+  ];
+  const historyFilterStatus = ref('');
+  const historyFilterText = ref('');
+
+  /** 拉取历史记录列表（前端二次过滤 queryText：服务端无该过滤字段，20 条窗口内过滤足够） */
+  const loadHistory = async () => {
+    historyLoading.value = true;
+    try {
+      const res = await listTicketBackendLogRecords({
+        pageCurrent: historyPage.value,
+        pageSize: historyPageSize,
+        status: historyFilterStatus.value || undefined,
+        // 工单 tab 内只看本工单的记录
+        ticketId: props.ticket?.ticketId || undefined,
+      });
+      const data = res?.data || res || {};
+      historyRows.value = data.rows || [];
+      historyTotal.value = data.total || 0;
+      historyLoaded.value = true;
+    } catch (e) {
+      proxy.$modal.msgError(e?.message || '查询拉取记录失败');
+    } finally {
+      historyLoading.value = false;
+    }
+  };
+
+  const historyFilteredRows = computed(() => {
+    const kw = (historyFilterText.value || '').trim().toLowerCase();
+    if (!kw) return historyRows.value;
+    return historyRows.value.filter(r =>
+      [r.queryText, r.apps?.join(','), r.createBy].some(v => String(v || '').toLowerCase().includes(kw))
+    );
+  });
+
+  const historyPageChange = page => {
+    historyPage.value = page;
+    loadHistory();
+  };
+
+  const historyStatusTagType = status => {
+    const map = { success: 'success', partial: 'warning', failed: 'danger' };
+    return map[status] || 'info';
+  };
+  const historyStatusLabel = status => {
+    const map = { success: '成功', partial: '部分成功', failed: '失败' };
+    return map[status] || status || '-';
+  };
+
+  /** 历史记录行级"查看"：按记录里的产物引用打开同一个查看弹窗 */
+  const handleHistoryView = async row => {
+    const pods = await resolveRecordPods(row);
+    const target = (pods || []).find(p => p.resourceId && p.sha256);
+    if (!target) {
+      proxy.$modal.msgWarning('该记录没有可查看的产物（可能拉取失败或已过期）');
+      return;
+    }
+    await viewContentByResource(row.agentCode, target);
+  };
+
+  /** 记录行 → pods 引用列表（列表行自带不了 pods 摘要时取详情） */
+  const resolveRecordPods = async row => {
+    if (Array.isArray(row.pods) && row.pods.length) return row.pods;
+    try {
+      const res = await getTicketBackendLogRecord(row.id);
+      const data = res?.data || res || {};
+      return data.pods || [];
+    } catch (e) {
+      proxy.$modal.msgError(e?.message || '查询记录详情失败');
+      return [];
+    }
+  };
+
+  /** 按 Agent+资源引用直接查看（历史查看与实时查看共用分页正文链路） */
+  const viewContentByResource = (agentCode, podRef) => {
+    if (!podRef?.resourceId || !podRef?.sha256) return;
+    handleViewContent({ ...podRef, resourceId: podRef.resourceId, sha256: podRef.sha256, agentCode });
+  };
+
+  /** 历史记录行级"重拉"：按记录参数回填表单（用户确认查询内容后自行点拉取） */
+  const handleHistoryRefill = row => {
+    form.value.queryText = row.queryText || '';
+    form.value.apps = Array.isArray(row.apps) ? row.apps : [];
+    form.value.useAllApps = Boolean(row.useAllApps);
+    form.value.files = Array.isArray(row.files) ? row.files : [];
+    form.value.contextLines = row.contextLines || 0;
+    form.value.includeLarge = Boolean(row.includeLarge);
+    form.value.maxLines = row.maxLines || 200;
+    if (row.agentCode) form.value.agentCode = row.agentCode;
+    proxy.$modal.msgSuccess('已按历史记录回填参数，确认后点击「拉取日志（fetch）」执行');
   };
 
   defineExpose({
@@ -398,7 +638,7 @@
         <el-col :xs="24" :lg="12">
           <el-form-item label="文件圈定">
             <div class="file-select-row">
-              <el-button :disabled="!probeEnabled" @click="openFileDialog">
+              <el-button :disabled="!probeEnabled" :loading="fileListLoading" @click="openFileDialog">
                 选择文件
                 <el-badge v-if="selectedFileCount" :value="selectedFileCount" class="ml4" />
               </el-button>
@@ -476,11 +716,15 @@
         <el-button type="success" :loading="fetching" :disabled="!probeEnabled" @click="handleFetch">
           拉取日志（fetch）
         </el-button>
+        <el-button :disabled="!probeEnabled" @click="openCapsOverride">
+          执行参数
+          <el-badge v-if="capsOverrideActive" :value="'覆'" class="ml4" />
+        </el-button>
       </el-form-item>
     </el-form>
 
     <!-- 结果区：页签互斥 -->
-    <el-tabs v-if="locateResult || fetchResult" v-model="activeResultTab" class="result-tabs">
+    <el-tabs v-if="locateResult || fetchResult || historyLoaded" v-model="activeResultTab" class="result-tabs" @tab-change="name => name === 'history' && !historyLoaded && loadHistory()">
       <el-tab-pane label="探测结果（参与图谱）" name="locate">
         <template v-if="locateResult">
           <el-table :data="locateResult.probedApps || []" size="small" class="mb8">
@@ -564,13 +808,90 @@
         </template>
         <span v-else class="form-tip">拉取结果已清空（上次执行为探测）</span>
       </el-tab-pane>
+      <el-tab-pane label="历史拉取" name="history" lazy>
+        <div class="history-toolbar">
+          <el-select v-model="historyFilterStatus" placeholder="状态" clearable size="small" style="width: 120px" @change="() => { historyPage = 1; loadHistory(); }">
+            <el-option v-for="opt in historyStatusOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+          </el-select>
+          <el-input v-model="historyFilterText" placeholder="本页内过滤：tid/关键字/应用/操作人" size="small" clearable style="width: 260px" />
+          <el-button size="small" :loading="historyLoading" @click="loadHistory">刷新</el-button>
+        </div>
+        <el-table v-loading="historyLoading" :data="historyFilteredRows" size="small">
+          <el-table-column label="时间" width="160">
+            <template #default="scope">{{ (scope.row.createTime || '').replace('T', ' ') }}</template>
+          </el-table-column>
+          <el-table-column label="查询内容" min-width="200" show-overflow-tooltip>
+            <template #default="scope">
+              <el-tag size="small" :type="scope.row.queryMode === 'tid' ? 'success' : 'primary'" class="mr4">
+                {{ scope.row.queryMode === 'tid' ? 'tid' : '关键字' }}
+              </el-tag>
+              {{ scope.row.queryText || '-' }}
+            </template>
+          </el-table-column>
+          <el-table-column label="应用" min-width="160" show-overflow-tooltip>
+            <template #default="scope">
+              {{ scope.row.useAllApps ? '全部注册应用' : (scope.row.apps || []).join(', ') || '默认候选' }}
+            </template>
+          </el-table-column>
+          <el-table-column label="行数" prop="totalLines" width="80" align="center" />
+          <el-table-column label="大小" width="90" align="center">
+            <template #default="scope">{{ formatSize(scope.row.totalBytes) }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="90" align="center">
+            <template #default="scope">
+              <el-tag size="small" :type="historyStatusTagType(scope.row.status)">
+                {{ historyStatusLabel(scope.row.status) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="产物有效期" width="150" align="center">
+            <template #default="scope">
+              <template v-if="scope.row.resourceExpiresAt">
+                <el-tag v-if="scope.row.expired" type="info" size="small">已过期</el-tag>
+                <span v-else>{{ (scope.row.resourceExpiresAt || '').replace('T', ' ') }}</span>
+              </template>
+              <span v-else>-</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作人" prop="createBy" width="90" show-overflow-tooltip />
+          <el-table-column label="操作" width="120" align="center" fixed="right">
+            <template #default="scope">
+              <el-button
+                link
+                type="primary"
+                size="small"
+                :disabled="scope.row.expired || scope.row.status === 'failed'"
+                @click="handleHistoryView(scope.row)"
+              >查看</el-button>
+              <el-button link type="success" size="small" @click="handleHistoryRefill(scope.row)">重拉</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <el-pagination
+          v-if="historyTotal > historyPageSize"
+          v-model:current-page="historyPage"
+          :page-size="historyPageSize"
+          :total="historyTotal"
+          layout="total, prev, pager, next"
+          small
+          class="mt8"
+          @current-change="historyPageChange"
+        />
+      </el-tab-pane>
     </el-tabs>
 
-    <!-- 文件选择弹窗 -->
+    <!-- 文件选择弹窗：搜索过滤 + 按文件名排序；拉取中旧清单保留展示 -->
     <el-dialog v-model="fileDialogOpen" title="选择日志文件（同应用同名文件跨实例已合并）" width="720px" append-to-body>
       <div v-loading="fileListLoading" class="file-dialog-body">
-        <template v-if="fileListApps.length">
-          <div v-for="appItem in fileListApps" :key="appItem.app" class="file-app-block">
+        <template v-if="filteredFileListApps.length">
+          <el-input
+            v-model="fileListFilter"
+            placeholder="按文件名过滤（忽略大小写）"
+            clearable
+            size="small"
+            class="mb8"
+          />
+          <div v-for="appItem in filteredFileListApps" :key="appItem.app" class="file-app-block">
             <div class="file-app-title">
               {{ appItem.name || appItem.app }}
               <span class="form-tip">（{{ (appItem.files || []).length }} 个文件）</span>
@@ -596,6 +917,11 @@
             </el-checkbox-group>
           </div>
         </template>
+        <el-empty
+          v-else-if="!fileListLoading && fileListApps.length && fileListFilter"
+          description="无匹配文件（清空过滤条件查看全部）"
+          :image-size="60"
+        />
         <el-empty v-else-if="!fileListLoading" description="未发现活跃日志文件" :image-size="60" />
         <el-alert v-if="fileListSkipped.length" type="warning" :closable="false" class="mt8">
           <div v-for="s in fileListSkipped" :key="s.app">{{ s.app }}: {{ s.reason }}</div>
@@ -606,6 +932,31 @@
         <el-button type="primary" @click="confirmFileSelection">
           确定（已选 {{ selectedFileCount }} 个）
         </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 执行参数弹窗：caps 请求级覆盖（留空=用管理员配置默认值，仅本次执行生效） -->
+    <el-dialog v-model="capsOverrideOpen" title="执行参数（仅本次执行生效）" width="560px" append-to-body>
+      <el-alert type="info" :closable="false" class="mb8" show-icon
+        title="留空则使用管理员配置的默认值；此处覆盖仅影响本次探测/拉取，不修改系统配置" />
+      <el-form label-width="140px" size="default">
+        <el-form-item v-for="f in CAPS_OVERRIDE_FIELDS" :key="f.key" :label="f.label">
+          <el-input-number
+            v-model="capsOverrideForm[f.key]"
+            :min="f.min"
+            :max="f.max"
+            :placeholder="`${f.min}~${f.max}，留空用默认`"
+            controls-position="right"
+            class="w100"
+          />
+          <span class="form-tip">{{ f.tip }}</span>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="capsOverrideForm = Object.fromEntries(CAPS_OVERRIDE_FIELDS.map(f => [f.key, null]))">
+          全部恢复默认
+        </el-button>
+        <el-button type="primary" @click="capsOverrideOpen = false">确定</el-button>
       </template>
     </el-dialog>
 
@@ -621,16 +972,37 @@
     >
       <div v-loading="contentViewLoading" class="content-view-body">
         <template v-if="contentViewData">
+          <div class="content-view-status">
+            <span>{{ viewMetaText }}</span>
+            <el-button
+              v-if="contentViewData.hasMore"
+              size="small"
+              type="primary"
+              plain
+              :loading="contentViewLoadingMore"
+              @click="handleLoadMoreContent"
+            >加载更多</el-button>
+            <span v-if="contentRenderTruncated" class="form-tip">
+              内容超过 {{ VIEW_MAX_RENDER_LINES }} 行，仅渲染前 {{ VIEW_MAX_RENDER_LINES }} 行（可继续加载但建议缩小拉取范围）
+            </span>
+          </div>
           <LogViewerComponent
             :logs="contentViewData.content || ''"
             :auto-scroll="false"
-            :max-line-length="0"
+            :max-line-length="contentRenderTruncated ? VIEW_MAX_RENDER_LINES : 0"
             :show-search="true"
+            @near-bottom="handleLoadMoreContent"
             class="content-view-log"
           />
         </template>
       </div>
       <template #footer>
+        <el-button
+          v-if="contentViewData?.hasMore"
+          type="primary"
+          :loading="contentViewLoadingMore"
+          @click="handleLoadMoreContent"
+        >加载更多（{{ viewMetaText }}）</el-button>
         <el-button @click="contentViewOpen = false">关闭</el-button>
       </template>
     </el-dialog>
@@ -714,6 +1086,15 @@
     display: flex;
     flex-direction: column;
   }
+  .content-view-status {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 6px;
+    font-size: 12px;
+    color: var(--el-text-color-secondary);
+    flex-shrink: 0;
+  }
   .content-view-log {
     flex: 1;
     min-height: 0;
@@ -724,10 +1105,19 @@
   .ml4 {
     margin-left: 4px;
   }
+  .mr4 {
+    margin-right: 4px;
+  }
   .mt8 {
     margin-top: 8px;
   }
   .mb8 {
+    margin-bottom: 8px;
+  }
+  .history-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     margin-bottom: 8px;
   }
 </style>

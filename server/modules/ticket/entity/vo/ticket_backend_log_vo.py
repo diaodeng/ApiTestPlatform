@@ -37,6 +37,14 @@ class TicketBackendLogProbeRequestModel(BaseModel):
         default=None, alias="contextLines",
         description="fetch 命中行前后上下文行数（0-50；缺省用探查配置默认值）",
     )
+    ticket_id: int | None = Field(
+        default=None, alias="ticketId",
+        description="工单 ID（工单 tab 发起时传，落拉取记录关联工单）",
+    )
+    caps_override: dict | None = Field(
+        default=None, alias="capsOverride",
+        description="执行参数覆盖（执行参数弹窗；白名单键+正数校验，合并进 runtime.caps）",
+    )
 
     def normalize(self) -> None:
         """提交前归一化：去空白、校验 action。"""

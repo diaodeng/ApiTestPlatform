@@ -388,3 +388,20 @@ export function getTicketBackendLogContent(data) {
     timeout: 90000,
   });
 }
+
+// 后端日志拉取记录分页查询（历史页签；rows/total 顶层契约）
+export function listTicketBackendLogRecords(query) {
+  return request({
+    url: '/ticket/backend-log/records',
+    method: 'get',
+    params: sanitizeQueryParams(query),
+  });
+}
+
+// 后端日志拉取记录详情（重拉回填参数用；含 pods 产物引用）
+export function getTicketBackendLogRecord(recordId) {
+  return request({
+    url: `/ticket/backend-log/records/${recordId}`,
+    method: 'get',
+  });
+}

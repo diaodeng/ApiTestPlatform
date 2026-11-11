@@ -48,7 +48,8 @@ DEFAULT_CAPS = {
     "locateFilesPerPod": 20,      # locate 每 Pod 最多列出的命中文件数
     "fetchLinesPerPod": 200,      # fetch 每 Pod 最多拉取的行数
     "contextLines": 0,            # fetch 命中行前后的上下文行数
-    "totalBytesPerTask": 2 * 1024 * 1024,  # 单任务日志总字节上限（超限截断）
+    "totalBytesPerTask": 2 * 1024 * 1024,   # AI 取证链路单任务日志总字节上限（证据量级，勿调大）
+    "fetchMaxBytes": 10 * 1024 * 1024,      # 页面拉取链路单任务产物上限（1M~100M，服务端配置下发）
     "podTimeoutSec": 30,          # 单 Pod 命令硬超时（秒）
     "idleTimeoutSec": 15,         # 终端输出空闲判定兜底（秒；仅 CMD_END 丢失时兜底）
     "concurrency": 3,             # Pod 级并行上限（终端 WebSocket 并发连接数，真机验证 3 稳定，可调 5）
@@ -968,7 +969,12 @@ class BackendLogProbeService:
                     n_bytes = len(content.encode("utf-8"))
                     result.totalLines += n_lines
                     result.totalBytes += n_bytes
-                    if result.totalBytes > self.caps["totalBytesPerTask"]:
+                    # 字节上限按链路分叉（2026-11-11 统一限额收编）：
+                    # 页面查看链路（register_content）用 fetchMaxBytes（默认 10M，服务端配置下发）；
+                    # AI 取证链路保持 totalBytesPerTask（2M 证据量级，AI 只需少量证据行）
+                    byte_limit = (self.caps.get("fetchMaxBytes") or self.caps["totalBytesPerTask"]) \
+                        if register_content else self.caps["totalBytesPerTask"]
+                    if result.totalBytes > byte_limit:
                         result.truncated = True
                 if content and evidence_dir:
                     app_dir = os.path.join(evidence_dir, app.appCode)
@@ -992,7 +998,17 @@ class BackendLogProbeService:
                     try:
                         from services.evidence_file_service import AgentEvidenceFileService
 
+                        # 产物存活时长：caps.artifactRetentionHours（服务端配置下发，小时），
+                        # 未传用组件默认 24h；范围护栏 1~720h（30 天）
+                        retention_hours = self.caps.get("artifactRetentionHours")
+                        ttl_seconds = None
+                        if retention_hours:
+                            ttl_seconds = max(1, min(int(retention_hours), 720)) * 3600
                         meta = AgentEvidenceFileService().save_text_file(
+                            content.encode("utf-8"),
+                            original_file_name=f"{app.appCode}-{id_label}.log",
+                            manifest_ttl_seconds=ttl_seconds,
+                        ) if ttl_seconds else AgentEvidenceFileService().save_text_file(
                             content.encode("utf-8"),
                             original_file_name=f"{app.appCode}-{id_label}.log",
                         )

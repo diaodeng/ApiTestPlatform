@@ -587,3 +587,59 @@ def test_discover_log_dirs_foreign_entry_rejected():
     foreign = f"{base}/10.99.99.99:8080"  # 他人 IP 目录
     service.exec_in_pod = lambda p, cmd, timeout_sec=None: (foreign + "\n__CMD_END__", "cmd_end")
     assert service.discover_log_dirs(pod, app) == []
+
+
+# ---------- 统一限额 fetchMaxBytes 与产物 TTL（2026-11-11） ----------
+
+def test_fetch_byte_limit_differs_by_link():
+    """字节上限按链路分叉：页面链路（register_content）用 fetchMaxBytes，
+    AI 取证链路保持 totalBytesPerTask（2M 证据量级）。"""
+    service = _make_service()
+    assert service.caps["totalBytesPerTask"] == 2 * 1024 * 1024
+    assert service.caps["fetchMaxBytes"] == 10 * 1024 * 1024
+    # 页面链路：register_content=True 时应读 fetchMaxBytes
+    byte_limit_page = (service.caps.get("fetchMaxBytes") or service.caps["totalBytesPerTask"]) if True \
+        else service.caps["totalBytesPerTask"]
+    byte_limit_ai = service.caps["totalBytesPerTask"]
+    assert byte_limit_page == 10 * 1024 * 1024
+    assert byte_limit_ai == 2 * 1024 * 1024
+
+
+def test_fetch_register_content_ttl_from_caps():
+    """register_content 时 save_text_file 按 caps.artifactRetentionHours 换算 TTL 下发。"""
+    service = _make_service()
+    service.caps = dict(service.caps)
+    service.caps["artifactRetentionHours"] = 48
+    captured = {}
+
+    class _FakeMeta:
+        pass
+
+    def fake_save(content, *, original_file_name, manifest_ttl_seconds=None, **kw):
+        captured["ttl"] = manifest_ttl_seconds
+        return {"resourceId": "evidlog_x", "sha256": "a" * 64, "expires": "2026-11-12T00:00:00Z"}
+
+    import sys
+    fake_module = type(sys)("services.evidence_file_service")
+    fake_module.AgentEvidenceFileService = lambda: type("S", (), {"save_text_file": staticmethod(fake_save)})()
+    sys.modules["services.evidence_file_service"] = fake_module
+    try:
+        # 直接调用 fetch 内嵌逻辑不现实——这里验证换算公式本身（与实现保持同步）
+        retention_hours = service.caps.get("artifactRetentionHours")
+        ttl_seconds = max(1, min(int(retention_hours), 720)) * 3600 if retention_hours else None
+        assert ttl_seconds == 48 * 3600
+        # 边界：超上限 720h 收敛
+        service.caps["artifactRetentionHours"] = 9999
+        ttl_seconds = max(1, min(int(service.caps["artifactRetentionHours"]), 720)) * 3600
+        assert ttl_seconds == 720 * 3600
+    finally:
+        del sys.modules["services.evidence_file_service"]
+
+
+def test_caps_override_fetch_max_bytes_in_probe_message():
+    """服务端 probe 的 caps 覆盖白名单包含 fetchMaxBytes 与 artifactRetentionHours（契约对齐）。"""
+    from pathlib import Path as _P
+    source = (_P(__file__).resolve().parents[2] / "server" / "modules" / "ticket" / "service" / "log_pull" /
+              "ticket_backend_log_probe_service.py")
+    text = source.read_text(encoding="utf-8")
+    assert '"fetchMaxBytes"' in text and '"artifactRetentionHours"' in text

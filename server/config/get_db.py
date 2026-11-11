@@ -79,6 +79,11 @@ async def init_create_table():
         ticket_feishu_group_member_do as _ticket_feishu_group_member_do,  # noqa: F401
     )
 
+    # 后端日志探查拉取记录表：显式注册模型保证 create_all 能建出该表。
+    from modules.ticket.entity.do import (
+        ticket_backend_log_probe_record_do as _ticket_backend_log_probe_record_do,  # noqa: F401
+    )
+
     Base.metadata.create_all(bind=engine)
     _ensure_large_sys_config_value_column()
     _ensure_ticket_log_pull_ticket_id_nullable()

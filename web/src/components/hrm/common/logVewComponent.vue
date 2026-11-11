@@ -27,29 +27,55 @@
       </div>
     </div>
     <div class="log-container" :class="{'wrap-mode': wrap}" ref="containerRef" @scroll="handleScroll">
-      <div
-          v-for="(log, index) in logLines"
-          :key="log.id"
-          class="log-line"
-          :class="[`log-${log.level}`, { 'log-line-current': currentLineIndex === index }]"
-          :data-line-index="index"
-      >
-        <template v-for="(token, i) in log.tokens" :key="i">
-          <!-- 渲染链：先按 loguru 格式解析 token，再对 token 文本做搜索词命中高亮切分 -->
-          <template v-for="(seg, j) in splitByHighlight(token)" :key="j">
-            <mark v-if="seg.hit" class="log-highlight"
-                  :class="{ 'log-highlight-current': isCurrentHit(index, seg) }">{{ seg.text }}</mark>
-            <span v-else :class="token.type ? `log-${token.type}` : ''">{{ seg.text }}</span>
-          </template>
-        </template>
+      <!-- 虚拟滚动（仅不换行模式启用）：spacer 撑总高，只渲染视口±缓冲行 -->
+      <div v-if="virtualEnabled" class="virtual-spacer" :style="{ height: `${totalHeightPx}px` }">
+        <div
+            class="virtual-viewport"
+            :style="{ transform: `translateY(${virtualOffsetPx}px)` }"
+        >
+          <div
+              v-for="log in virtualLines"
+              :key="log.id"
+              class="log-line"
+              :class="[`log-${log.level}`, { 'log-line-current': log.idx === currentLineIndex }]"
+              :data-line-index="log.idx"
+          >
+            <template v-for="(token, i) in log.tokens" :key="i">
+              <template v-for="(seg, j) in splitByHighlight(token)" :key="j">
+                <mark v-if="seg.hit" class="log-highlight"
+                      :class="{ 'log-highlight-current': isCurrentHit(log.idx, seg) }">{{ seg.text }}</mark>
+                <span v-else :class="token.type ? `log-${token.type}` : ''">{{ seg.text }}</span>
+              </template>
+            </template>
+          </div>
+        </div>
       </div>
+      <!-- 全量渲染（换行模式或行数少）：既有渲染路径零改动 -->
+      <template v-else>
+        <div
+            v-for="(log, index) in logLines"
+            :key="log.id"
+            class="log-line"
+            :class="[`log-${log.level}`, { 'log-line-current': currentLineIndex === index }]"
+            :data-line-index="index"
+        >
+          <template v-for="(token, i) in log.tokens" :key="i">
+            <!-- 渲染链：先按 loguru 格式解析 token，再对 token 文本做搜索词命中高亮切分 -->
+            <template v-for="(seg, j) in splitByHighlight(token)" :key="j">
+              <mark v-if="seg.hit" class="log-highlight"
+                    :class="{ 'log-highlight-current': isCurrentHit(index, seg) }">{{ seg.text }}</mark>
+              <span v-else :class="token.type ? `log-${token.type}` : ''">{{ seg.text }}</span>
+            </template>
+          </template>
+        </div>
+      </template>
     </div>
   </div>
 
 </template>
 
 <script setup lang="ts">
-import {ref, computed, watch, nextTick} from 'vue'
+import {ref, computed, watch, nextTick, onMounted} from 'vue'
 
 interface LogToken {
   text: string
@@ -88,6 +114,11 @@ const isScrollLocked = ref(false);
 const wrap = ref(false);   // 日志是否换行
 const logLines = ref<ParsedLog[]>([]);
 let id = 1;
+
+// 滚动接近底部事件（供父组件做"滚动到底自动加载下一页"）：距底 NEAR_BOTTOM_PX 内触发
+// 未监听该事件的调用方（用例详情日志等）零影响；父组件用自身 loading 状态防重入
+const emit = defineEmits<{(e: 'near-bottom'): void}>();
+const NEAR_BOTTOM_PX = 200;
 
 /* -----------------------
    搜索状态
@@ -193,7 +224,14 @@ async function scrollToCurrentHit() {
   if (!el) return;
   const lineIdx = currentLineIndex.value;
   if (lineIdx < 0) return;
-  const target = el.querySelector(`[data-line-index="${lineIdx}"]`);
+  let target = el.querySelector(`[data-line-index="${lineIdx}"]`);
+  if (!target && virtualEnabled.value) {
+    // 虚拟模式：目标行不在渲染范围内，先按固定行高滚动到目标位置
+    // （触发 scroll 事件重算视口范围），再取行元素做居中定位
+    el.scrollTop = Math.max(0, lineIdx * VIRT_LINE_HEIGHT);
+    await nextTick();
+    target = el.querySelector(`[data-line-index="${lineIdx}"]`);
+  }
   if (!target) return;
   const rect = target.getBoundingClientRect();
   const box = el.getBoundingClientRect();
@@ -274,6 +312,55 @@ function appendLog(line: string) {
 }
 
 /* -----------------------
+   虚拟滚动（仅不换行模式启用）
+   行高固定（line-height 1.6 × 13px ≈ 20.8px，取 21px 与 CSS 同步），
+   spacer 撑总高 + translateY 平移，只渲染视口 ±VIRT_BUFFER 行。
+   换行模式行高不定，退回全量渲染（用户选换行=内容量可控）。
+------------------------ */
+const VIRT_LINE_HEIGHT = 21;   // 与 .log-line 行高 CSS 保持同步
+const VIRT_BUFFER = 20;        // 视口上下各多渲染的行数
+const VIRT_THRESHOLD = 2000;   // 行数超过阈值才启用虚拟滚动（少量行直接全量渲染）
+
+const virtualEnabled = computed(() => !wrap.value && logLines.value.length > VIRT_THRESHOLD);
+const totalHeightPx = computed(() => logLines.value.length * VIRT_LINE_HEIGHT);
+const virtualStart = ref(0);
+const virtualEnd = ref(0);
+const virtualOffsetPx = computed(() => virtualStart.value * VIRT_LINE_HEIGHT);
+// 视口行：带原始下标 idx（命中跳转/当前行高亮用）
+const virtualLines = computed(() =>
+    logLines.value.slice(virtualStart.value, virtualEnd.value).map((log, i) => ({...log, idx: virtualStart.value + i}))
+);
+
+function updateVirtualRange() {
+  const el = containerRef.value;
+  if (!el) return;
+  const first = Math.max(0, Math.floor(el.scrollTop / VIRT_LINE_HEIGHT) - VIRT_BUFFER);
+  const visible = Math.ceil(el.clientHeight / VIRT_LINE_HEIGHT) + VIRT_BUFFER * 2;
+  virtualStart.value = first;
+  virtualEnd.value = Math.min(logLines.value.length, first + visible);
+}
+
+// 行数变化/启用切换时重算视口范围
+watch([virtualEnabled, () => logLines.value.length], () => {
+  if (virtualEnabled.value) updateVirtualRange();
+}, {immediate: true});
+
+// 挂载后补算一次：props.logs 的 immediate watch 先于挂载执行，
+// 大日志首帧若不补算，virtualEnd 停留在 0 导致视口空白
+onMounted(() => {
+  if (virtualEnabled.value) updateVirtualRange();
+});
+
+// 切换换行模式时虚拟滚动启用态变化：关闭虚拟滚动时复位起点，
+// 避免切回不换行大日志时沿用旧视口范围
+watch(wrap, () => {
+  if (!virtualEnabled.value) {
+    virtualStart.value = 0;
+    virtualEnd.value = 0;
+  }
+});
+
+/* -----------------------
    自动滚动锁定逻辑
 ------------------------ */
 
@@ -281,12 +368,21 @@ function handleScroll() {
   const el = containerRef.value
   if (!el) return
 
+  if (virtualEnabled.value) {
+    updateVirtualRange();
+  }
+
   const threshold = 10
 
   const isAtBottom =
       el.scrollHeight - el.scrollTop - el.clientHeight < threshold
 
   isScrollLocked.value = !isAtBottom
+
+  // 距底不足 NEAR_BOTTOM_PX 时通知父组件（自动加载场景），防重由父组件 loading 状态兜底
+  if (el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX) {
+    emit('near-bottom')
+  }
 }
 
 defineExpose({appendLog, jumpNext, jumpPrev});
@@ -342,6 +438,19 @@ watch(
 
 .log-container.wrap-mode {
   white-space: pre-wrap;
+}
+
+/* 虚拟滚动：spacer 撑出总滚动高度，viewport 按视口起点平移 */
+.virtual-spacer {
+  position: relative;
+}
+
+.virtual-viewport {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  will-change: transform;
 }
 
 .toolbar {
