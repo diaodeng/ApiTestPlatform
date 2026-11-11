@@ -541,3 +541,49 @@ def test_list_files_parses_shards_from_ls_output():
     assert "app.log.2026-11-10-0800.gz" not in names
     assert "readme.txt" not in names
     assert "subdir" not in names
+
+
+# ---------- 目录名端口任意（2026-11-11 rpeApi 实证：目录为 {IP}:1314559295 而非 {IP}:8080） ----------
+
+def test_discover_log_dirs_port_wildcard():
+    """目录名按 {IP}:* 通配匹配（端口任意），活性通过才返回完整路径。"""
+    service = _make_service()
+    pod = _make_pod(1)  # podIP 形如 10.33.x.x（_make_pod 构造）
+    app = service.apps[0]
+    base = f"{service.log_base}/{app.projectCode or app.sysCode}/{app.appCode}"
+    real_dir = f"{base}/{pod.podIP}:1314559295"
+
+    captured = {}
+
+    def fake_exec(p, cmd, timeout_sec=None):
+        captured["cmd"] = cmd
+        return (real_dir + "\n__CMD_END__", "cmd_end")
+
+    service.exec_in_pod = fake_exec
+    result = service.discover_log_dirs(pod, app)
+    # 返回完整目录路径（带真实端口）
+    assert result == [real_dir]
+    # 命令按 {IP}:* 通配而非硬编码 :8080
+    assert f'-name "{pod.podIP}:*"' in captured["cmd"]
+    assert ":8080" not in captured["cmd"].replace("wc -l", "").replace("head -1", "")
+
+
+def test_discover_log_dirs_inactive_returns_empty():
+    """目录存在但近 N 分钟无写入（活性不通过）→ 返回空。"""
+    service = _make_service()
+    pod = _make_pod(1)
+    app = service.apps[0]
+    # find 通配有结果但活性 find | wc -l 为 0 → if 不成立 → 只输出 CMD_END
+    service.exec_in_pod = lambda p, cmd, timeout_sec=None: ("__CMD_END__", "cmd_end")
+    assert service.discover_log_dirs(pod, app) == []
+
+
+def test_discover_log_dirs_foreign_entry_rejected():
+    """输出非自己 IP 前缀的目录（防御通配意外）→ 拒绝返回空。"""
+    service = _make_service()
+    pod = _make_pod(1)
+    app = service.apps[0]
+    base = f"{service.log_base}/{app.projectCode or app.sysCode}/{app.appCode}"
+    foreign = f"{base}/10.99.99.99:8080"  # 他人 IP 目录
+    service.exec_in_pod = lambda p, cmd, timeout_sec=None: (foreign + "\n__CMD_END__", "cmd_end")
+    assert service.discover_log_dirs(pod, app) == []

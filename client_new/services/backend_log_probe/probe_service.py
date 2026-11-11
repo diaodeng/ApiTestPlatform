@@ -454,20 +454,29 @@ class BackendLogProbeService:
         旧策略会系统性漏掉大多数 Pod 的日志目录（用户在页面搜不到日志的直接根因）。
         修复：改为从**每个 Pod 自己**的视角检查自己 IP 的目录（等价 Pod 内 `log`
         命令行为），天然规避挂载视图差异；活性过滤（find -mmin）保留。
+
+        目录名形态为 `{podIP}:{port}`（2026-11-11 rpeApi 实证端口非 8080 而是
+        随机实例端口 1314559295），故按 `{podIP}:*` 通配匹配自己 IP 的目录，
+        不再硬编码端口。
         """
         base = f"{self.log_base}/{app.projectCode or app.sysCode}/{app.appCode}"
         active_min = self.caps.get("activeDirMinutes", 60)
-        own = f"{pod.podIP}:8080"
+        own_prefix = pod.podIP
+        own_glob = f"{own_prefix}:*"
+        # 先 find 通配自己 IP 的目录（端口任意），再对命中的第一个目录判活性
         cmd = (
             "export LC_ALL=C\n"
-            f'if [ -d "{base}/{own}" ] && [ "$(find "{base}/{own}" -maxdepth 1 -name "*.log*" '
-            f'-mmin -{active_min} 2>/dev/null | wc -l)" -gt 0 ]; then echo "{own}"; fi\n'
+            f'OWN_DIR=$(find "{base}" -maxdepth 1 -type d -name "{own_glob}" 2>/dev/null | head -1)\n'
+            f'if [ -n "$OWN_DIR" ] && [ "$(find "$OWN_DIR" -maxdepth 1 -name "*.log*" '
+            f'-mmin -{active_min} 2>/dev/null | wc -l)" -gt 0 ]; then echo "$OWN_DIR"; fi\n'
             f"echo {CMD_END_MARK}"
         )
         out, _ = self.exec_in_pod(pod, cmd)
         entries = [line.strip() for line in out.splitlines() if line.strip()]
-        if own in entries:
-            return [f"{base}/{own}"]
+        # 输出是完整目录路径（find 结果），校验前缀仍属自己 IP（防通配意外）
+        for entry in entries:
+            if entry.startswith(f"{base}/{own_prefix}:"):
+                return [entry]
         return []
 
     # ---------- grep 键构造 ----------
@@ -1024,16 +1033,18 @@ class BackendLogProbeService:
                 active_min = self.caps.get("activeDirMinutes", 60)
 
                 def _list_pod(pod: PodInfo) -> list[tuple[str, int]]:
-                    # 只列自己 IP 的活跃目录（挂载视图差异根治路径，同 locate/fetch）
-                    own = f"{pod.podIP}:8080"
+                    # 只列自己 IP 的活跃目录（挂载视图差异根治路径，同 locate/fetch）；
+                    # 目录名端口任意（2026-11-11 rpeApi 实证非 8080），按 {IP}:* 通配
+                    own_prefix = pod.podIP
                     base = f"{self.log_base}/{app.projectCode or app.sysCode}/{app.appCode}"
-                    dir_path = f"{base}/{own}"
-                    # ls -l 输出带大小；find -mmin 先判活性，目录不活跃直接空输出
+                    # find 通配自己 IP 的目录取第一个，活性通过后 ls -l 该目录
                     cmd = (
                         "export LC_ALL=C\n"
-                        f'if [ "$(find "{dir_path}" -maxdepth 1 -name "*.log*" '
+                        f'OWN_DIR=$(find "{base}" -maxdepth 1 -type d '
+                        f'-name "{own_prefix}:*" 2>/dev/null | head -1)\n'
+                        f'if [ -n "$OWN_DIR" ] && [ "$(find "$OWN_DIR" -maxdepth 1 -name "*.log*" '
                         f'-mmin -{active_min} 2>/dev/null | wc -l)" -gt 0 ]; then '
-                        f'ls -l "{dir_path}" 2>/dev/null; fi\n'
+                        f'ls -l "$OWN_DIR" 2>/dev/null; fi\n'
                         f"echo {CMD_END_MARK}"
                     )
                     out, _ = self.exec_in_pod(pod, cmd)
