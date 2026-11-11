@@ -24,7 +24,7 @@ from module_hrm.service.debugtalk_service import DebugTalkHandler, DebugTalkServ
 from module_hrm.service.runner.case_data_handler import CaseInfoHandle, ForwardRulesHandler, ParametersHandler
 from module_hrm.service.runner.case_runner import TestRunner
 from module_hrm.service.runner.runner_service import run_by_async, save_run_detail
-from module_task.runtime_control import request_run_stop
+from module_task.runtime_control import is_run_alive, request_run_stop
 from utils.log_util import logger
 from utils.message_util import TestResultPushHandler
 from utils.page_util import PageResponseModel
@@ -76,8 +76,11 @@ async def stop_run(request: Request,
 
     实现过程：
     1. 校验报告存在且状态为 running（9），已结束的报告返回失败提示；
-    2. 写入 Redis 停止标记（hrm:run:stop:{report_id}，带 TTL 兜底）；
-    3. 执行循环在用例粒度轮询该标记，命中后中断执行并走报告中止收尾分支。
+    2. 两阶段判定执行实例是否存活（心跳键 hrm:run:state:{report_id} 是否存在，TTL 90s 自然过期）：
+       存活 → 写入 Redis 停止标记（hrm:run:stop:{report_id}），执行循环在用例粒度轮询命中后中断并走中止收尾分支；
+       不存活（孤儿报告：服务重启/执行实例崩溃）→ 直接将报告状态修正为已终止（warnings=7），
+       保证点击停止必定生效、报告不会永久卡在执行中。
+    3. 孤儿修正时同样写入停止标记作安全兜底（防止修正瞬间实例恰好复活消费旧标记歧义）。
 
     :param request: FastAPI 请求对象。
     :param stop_info: 停止请求体（reportId，兼容字符串 BIGINT）。
@@ -92,13 +95,31 @@ async def stop_run(request: Request,
         if report_info.status != CaseRunStatus.running.value:
             return ResponseUtil.failure(msg=f"报告[{stop_info.report_id}]当前状态非执行中，无需停止")
 
+        # 孤儿判定：心跳键不存在说明执行实例已死亡（服务重启/崩溃后无法再消费停止标记）
+        run_alive = is_run_alive(stop_info.report_id)
+        # 无论存活与否都写停止标记：存活时供执行循环消费；孤儿时作安全兜底
         if not request_run_stop(stop_info.report_id, operator=current_user.user.user_name):
             return ResponseUtil.error(msg=f"写入停止标记失败[{stop_info.report_id}]，请检查 Redis 连接")
 
-        logger.info(
-            f"手动执行停止请求已提交：report_id={stop_info.report_id}，operator={current_user.user.user_name}"
+        if run_alive:
+            logger.info(
+                f"手动执行停止请求已提交：report_id={stop_info.report_id}，operator={current_user.user.user_name}"
+            )
+            return ResponseUtil.success(msg=f"停止指令已发送，报告[{stop_info.report_id}]将在当前用例执行完成后中断")
+
+        # 孤儿报告分支：执行实例已不在，无人消费标记，直接修正状态为已终止（保留已有统计，test_duration 按 0 兜底）
+        logger.warning(
+            f"手动执行停止命中孤儿报告（执行实例心跳已过期）：report_id={stop_info.report_id}，"
+            f"operator={current_user.user.user_name}，直接修正状态为已终止"
         )
-        return ResponseUtil.success(msg=f"停止指令已发送，报告[{stop_info.report_id}]将在当前用例执行完成后中断")
+        report_info.status = CaseRunStatus.warnings.value
+        report_info.test_duration = report_info.test_duration or 0
+        report_info.total = int(report_info.total or 0)
+        report_info.success = int(report_info.success or 0)
+        await run_in_threadpool(query_db.commit)
+        return ResponseUtil.success(
+            msg=f"执行实例已停止（服务重启或异常退出），报告[{stop_info.report_id}]状态已直接修正为已终止"
+        )
     except Exception as e:
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))

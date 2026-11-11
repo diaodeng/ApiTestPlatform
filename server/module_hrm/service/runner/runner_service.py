@@ -3,6 +3,7 @@ import gc
 import multiprocessing
 import os
 import platform
+import threading
 import time
 from collections import defaultdict
 from collections.abc import AsyncGenerator
@@ -38,9 +39,12 @@ from module_hrm.service.runner.case_data_handler import CaseInfoHandle, Paramete
 from module_hrm.service.runner.case_runner import TestRunner
 from module_hrm.service.runner.run_error_service import build_run_error_records, mark_case_run_failed
 from module_task.runtime_control import (
+    RUN_STATE_HEARTBEAT_SECONDS,
     TaskStopRequestedError,
+    clear_run_state,
     is_run_stop_requested,
     is_task_stop_requested,
+    refresh_run_state,
 )
 from utils.log_util import logger
 from utils.message_util import TestResultPushHandler
@@ -531,6 +535,16 @@ async def run_by_async(
     }
     task_memory_observation = task_memory_observer.start(task_memory_context)
     task_memory_status = "success"
+    # 运行态心跳线程（孤儿报告判定依据）：执行期间每 30s 刷新 hrm:run:state:{report_id}（TTL 90s），
+    # 实例死亡（服务重启/崩溃）后心跳停更、键自然过期，停止接口据此识别"执行实例已不在"并直接修正报告状态。
+    run_state_stop_event = threading.Event()
+
+    def _refresh_run_state_loop() -> None:
+        # 心跳循环：立即刷一次保证键先于首次检查存在，之后按固定间隔续期；收到停止事件即退出。
+        refresh_run_state(report_id)
+        while not run_state_stop_event.wait(RUN_STATE_HEARTBEAT_SECONDS):
+            refresh_run_state(report_id)
+
     try:
         report_data = ReportCreatModel(
             **{
@@ -549,6 +563,8 @@ async def run_by_async(
             run_info.report_id = report_info.report_id
             run_info.run_id = report_info.report_id
             report_id = report_info.report_id
+        # 报告ID落库后启动心跳线程（daemon=True：进程退出不阻塞，主流程 finally 中显式停止）
+        threading.Thread(target=_refresh_run_state_loop, args=(), daemon=True).start()
 
         success, total_count, success_count, failed_count = await run_by_batch(run_info, user=current_user.user.user_id)
         test_end_time = time.time()
@@ -607,6 +623,11 @@ async def run_by_async(
         await TestResultPushHandler(run_info, report_info).push_async()
 
     finally:
+        # 停止心跳线程并清理运行态键：正常完成/中止/异常都走这里，
+        # 键删除后停止接口对已收尾报告走"非执行中"拦截，不会误判孤儿。
+        if report_id:
+            run_state_stop_event.set()
+            clear_run_state(report_id)
         task_memory_observer.finish(task_memory_context, task_memory_observation, task_memory_status)
         # 全量 GC 可能停顿数百毫秒，放线程池执行避免阻塞事件循环
         await run_in_threadpool(gc.collect)

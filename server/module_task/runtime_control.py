@@ -11,6 +11,9 @@ from config.env import RedisConfig
 TASK_STOP_PREFIX = "celery:task:stop"
 RUN_STOP_PREFIX = "hrm:run:stop"
 RUN_STOP_TTL_SECONDS = 600
+RUN_STATE_PREFIX = "hrm:run:state"
+RUN_STATE_HEARTBEAT_SECONDS = 30
+RUN_STATE_TTL_SECONDS = 90
 
 
 class TaskStopRequestedError(RuntimeError):
@@ -173,5 +176,70 @@ def clear_run_stop(report_id: int) -> None:
         return
     try:
         get_runtime_client().delete(build_run_stop_key(report_id))
+    except Exception:
+        pass
+
+
+def build_run_state_key(report_id: int) -> str:
+    """
+    构建手动执行运行态心跳键（以报告ID为粒度）。
+
+    :param report_id: 测试报告ID。
+    :return: Redis 键名。
+    """
+    return f"{RUN_STATE_PREFIX}:{report_id}"
+
+
+def refresh_run_state(report_id: int) -> bool:
+    """
+    刷新手动执行运行态心跳。
+
+    说明：执行实例每次刷新会重写键值并重置 TTL（90s）。实例死亡后心跳停更，
+    键在 TTL 内自然过期——停止接口以"键是否仍存在"判定执行实例存活，
+    解决服务重启/崩溃后报告卡 running、点停止无人消费标记的孤儿问题。
+    心跳模式与定时任务的 celery:task:state:{task_id}（celery_tasks.py）一致。
+
+    :param report_id: 测试报告ID。
+    :return: 是否写入成功。
+    """
+    if not report_id:
+        return False
+    try:
+        get_runtime_client().set(
+            build_run_state_key(report_id),
+            json.dumps({"report_id": report_id, "heartbeat_at": datetime.now().isoformat()}, ensure_ascii=False),
+            ex=RUN_STATE_TTL_SECONDS,
+        )
+        return True
+    except Exception:
+        return False
+
+
+def is_run_alive(report_id: int) -> bool:
+    """
+    判断指定报告的手动执行实例是否存活（心跳键未过期即视为存活）。
+
+    :param report_id: 测试报告ID。
+    :return: 执行实例是否存活。
+    """
+    if not report_id:
+        return False
+    try:
+        return bool(get_runtime_client().get(build_run_state_key(report_id)))
+    except Exception:
+        return False
+
+
+def clear_run_state(report_id: int) -> None:
+    """
+    清理手动执行运行态心跳键（执行正常收尾时调用）。
+
+    :param report_id: 测试报告ID。
+    :return: 无。
+    """
+    if not report_id:
+        return
+    try:
+        get_runtime_client().delete(build_run_state_key(report_id))
     except Exception:
         pass
