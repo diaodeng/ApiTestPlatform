@@ -102,5 +102,37 @@ _execute_classification（原 LLM 调用与回填逻辑抽出为私有方法）
 ## 六、后续可选项（未实施）
 
 - 拉取锁 TTL 不续租根治（心跳续租/调大 TTL）——投递去重已兜住其后果；
-- 候选外 categoryName 自由文本（`_normalize_ticket_category(raw) or raw` 兜底保留原文）的治理；
 - 存量活跃工单低峰期批量预热补哈希。
+
+## 七、旧分类候选清单配置化与归一化收紧（2026-11-12 二批）
+
+### 7.1 背景
+
+`category_name`（工单列表"分类"列）的候选清单原硬编码在 `TicketLightAiService.TICKET_CATEGORY_CANDIDATES`（11 项），改清单需发版；归一化兜底 `_normalize_ticket_category(raw) or raw` 会把 AI 无视约束返回的预设外自由文本原样写入 `category_name`，污染按分类聚合的统计维度（工单统计分组、专题统计、导入链路均无枚举校验）。
+
+### 7.2 配置结构
+
+`statClassification` 新增两个配置项（工单同步配置页 ⑥ 卡片可视化维护）：
+
+| 配置项 | 类型 | 默认值 | 语义 |
+|---|---|---|---|
+| `categories` | string[] | 历史 11 项硬编码清单 | 旧分类候选清单，AI 分类统计与同步统一提取共用；提示词候选注入、prompt_hash、归一化均从配置读取 |
+| `autoExpandCategory` | bool | false | AI 返回预设外分类时是否自动加入候选清单：开启=追加到配置并采用；关闭（默认）=按留空处理 |
+
+### 7.3 归一化收紧
+
+`_normalize_ticket_category` 增加可选 `candidates` 参数；**删除 `or raw` 兜底**——识别失败的分类文本统一返回空字符串，与提示词"不确定时留空，不要编造"口径一致。闸门重排（本文第二节）后留空无代价，不会再触发重复分类。
+
+### 7.4 链路改造点
+
+- `classify_ticket_statistics`：读配置 → 候选清单传入归一化 → 自动扩展在调用方处理（`TicketSyncConfigService.append_ticket_category_candidate` 持久化回写 sys_config，失败不抛出只告警）；
+- `extract_ticket_sync_fields`：request_payload/系统提示词/user_prompt/prompt_hash 四处候选来源改为配置；
+- AI 测试服务两条链路同步改为配置读取，测试链路演示自动扩展语义但不落库；
+- 循环导入说明：config→notify→light_ai 存在环，light_ai 内按项目惯例函数内延迟导入 config 服务。
+
+### 7.5 边界
+
+- 别名表 `TICKET_CATEGORY_ALIASES`（优惠券→券等）保持硬编码，属归一化辅助不随业务增删；
+- 专题统计 `CATEGORY_ORDER`（促销/券/会员/印花）是另一份独立清单，本次未动；
+- Excel 导入"问题分类"列的枚举校验未加（另一入口，可后置）；
+- 存量自由文本 `category_name` 数据未清洗，需要时用批量重归类清理。

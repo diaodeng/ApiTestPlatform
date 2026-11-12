@@ -23,12 +23,31 @@ from modules.ticket.service.sync.ticket_sync_condition_evaluator import validate
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
 from modules.ticket.util.sync_util import SyncUtil
 from modules.ticket.util.ticket_feishu_bitable_util import FeishuBitableUtil
+from utils.log_util import logger
 
 
 class TicketSyncConfigService:
     """工单同步自动化配置管理。"""
 
     CONFIG_KEY = "ticket.sync.automation"
+
+    # 旧分类（category_name）候选清单默认值：原硬编码在 TicketLightAiService.TICKET_CATEGORY_CANDIDATES，
+    # 2026-11-12 起下沉为配置项 statClassification.categories 可视化维护；
+    # AI 服务与同步提取链路均从配置读取，此处常量仅作为默认值与配置缺失时的兜底。
+    DEFAULT_TICKET_CATEGORY_CANDIDATES = (
+        "促销",
+        "券",
+        "会员",
+        "取单挂单",
+        "eservice",
+        "POS卡死",
+        "POS客户端",
+        "现金管理",
+        "销售回传",
+        "日结",
+        "支持类",
+    )
+
     DEFAULT_EXTERNAL_SYNC_REQUIRED_FIELDS = [
         "ticketNo",
         "description",
@@ -776,6 +795,10 @@ class TicketSyncConfigService:
             "solutionTypes": [dict(item) for item in cls.DEFAULT_TICKET_STAT_CLASSIFICATIONS["solutionTypes"]],
             "resolutions": [dict(item) for item in cls.DEFAULT_TICKET_STAT_CLASSIFICATIONS["resolutions"]],
             "problemPatterns": [dict(item) for item in cls.DEFAULT_TICKET_STAT_CLASSIFICATIONS["problemPatterns"]],
+            # 旧分类（category_name）候选清单：AI 分类统计与同步统一提取共用；可视化维护。
+            "categories": list(cls.DEFAULT_TICKET_CATEGORY_CANDIDATES),
+            # AI 返回预设外分类时是否自动加入候选清单（默认否：按留空处理，不污染分类维度）。
+            "autoExpandCategory": False,
         }
 
     # --- migrated from TicketSyncService._default_ai_classification_config ---
@@ -890,7 +913,71 @@ class TicketSyncConfigService:
                 source.get("problemPatterns") or source.get("problem_patterns"),
                 defaults["problemPatterns"],
             ),
+            # 旧分类候选清单：纯字符串列表，去重去空保序；空/非列表时回退默认值。
+            "categories": cls.normalize_ticket_category_candidates(
+                source.get("categories") or source.get("category_names")
+            ),
+            # 预设外分类自动扩展开关：仅布尔，默认 False。
+            "autoExpandCategory": bool(source.get("autoExpandCategory")),
         }
+
+    @classmethod
+    def normalize_ticket_category_candidates(cls, value: Any) -> list[str]:
+        """
+        归一化旧分类候选清单（纯字符串列表，去重去空保序）。
+
+        :param value: 原始配置值（列表或空）。
+        :return: 归一化后的候选清单；输入为空/非法时返回默认清单。
+        """
+        if not isinstance(value, list):
+            return list(cls.DEFAULT_TICKET_CATEGORY_CANDIDATES)
+        seen: set[str] = set()
+        result: list[str] = []
+        for item in value:
+            text = str(item or "").strip()
+            if not text or text in seen:
+                continue
+            seen.add(text)
+            result.append(text)
+        return result or list(cls.DEFAULT_TICKET_CATEGORY_CANDIDATES)
+
+    @classmethod
+    def append_ticket_category_candidate(cls, db: Session, category: str, current_user_name: str = "system") -> bool:
+        """
+        向旧分类候选清单追加一个新分类并持久化（AI 预设外分类自动扩展用）。
+
+        仅在分类不存在于当前清单时追加；已存在时静默返回。失败不抛出（自动扩展是
+        附加能力，写失败只影响清单扩充，不影响本次分类结果）。
+        :param db: 数据库会话。
+        :param category: 待追加的分类名。
+        :param current_user_name: 当前用户名（审计用）。
+        :return: 是否发生了追加。
+        """
+        category_text = str(category or "").strip()
+        if not category_text:
+            return False
+        try:
+            config = cls.load_sync_config_sync(db)
+            stat_config = config.get("statClassification")
+            stat_config = stat_config if isinstance(stat_config, dict) else {}
+            candidates = cls.normalize_ticket_category_candidates(stat_config.get("categories"))
+            if category_text in candidates:
+                return False
+            candidates.append(category_text)
+            stat_config["categories"] = candidates
+            config["statClassification"] = stat_config
+            cls.update_sync_automation_config_services(db, config, current_user_name)
+            logger.info(
+                f"AI分类预设外分类已自动加入候选清单: category={category_text}, "
+                f"total={len(candidates)}, operator={current_user_name or 'system'}"
+            )
+            return True
+        except Exception as exc:
+            db.rollback()
+            logger.warning(
+                f"AI分类预设外分类自动加入候选清单失败: category={category_text or '-'}, error={exc}"
+            )
+            return False
 
     @classmethod
     def normalize_external_classification_mappings(cls, value: Any, issue_types: list[dict[str, Any]]) -> list[dict[str, Any]]:

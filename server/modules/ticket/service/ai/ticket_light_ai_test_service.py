@@ -465,7 +465,10 @@ class TicketLightAiTestService:
             raw_payload = candidate if isinstance(candidate, dict) else None
         if run_object.use_ticket_description_only:
             raw_payload = None
-        categories = "、".join(TicketLightAiService.TICKET_CATEGORY_CANDIDATES)
+        # 旧分类候选清单从同步配置读取，与生产链路一致（statClassification.categories）。
+        test_sync_config = await TicketSyncConfigService.load_sync_config(db)
+        category_candidates = TicketLightAiService.get_ticket_category_candidates(test_sync_config)
+        categories = "、".join(category_candidates)
         raw_payload_text = (
             json.dumps(raw_payload, ensure_ascii=False, default=str) if isinstance(raw_payload, dict) else ""
         )
@@ -479,7 +482,9 @@ class TicketLightAiTestService:
                 "categories": categories,
             },
         )
-        user_prompt = TicketLightAiService._build_sync_extract_prompt(title_text, content, raw_payload)
+        user_prompt = TicketLightAiService._build_sync_extract_prompt(
+            title_text, content, raw_payload, category_candidates
+        )
         raw_text, error_message, token_usage = await cls._call_model_async(
             provider=provider,
             system_prompt=system_prompt,
@@ -538,7 +543,9 @@ class TicketLightAiTestService:
         ).strip()
         result["normalized"] = {
             "title": str(parsed_payload.get("title") or "").strip(),
-            "categoryName": TicketLightAiService._normalize_ticket_category(category_candidate),
+            "categoryName": TicketLightAiService._normalize_ticket_category(
+                category_candidate, candidates=category_candidates
+            ),
             "store": str(
                 parsed_payload.get("storeName")
                 or parsed_payload.get("store")
@@ -580,6 +587,9 @@ class TicketLightAiTestService:
         current_fields = TicketAutoClassificationService.build_ticket_stat_current_fields(ticket)
         config = await TicketSyncConfigService.load_sync_config(db)
         stat_options = config.get("statClassification") if isinstance(config.get("statClassification"), dict) else {}
+        # 分类候选与自动扩展开关随配置读取，测试链路与生产归一化口径一致。
+        stat_category_candidates = TicketLightAiService.get_ticket_category_candidates(config)
+        stat_auto_expand = TicketLightAiService.is_category_auto_expand_enabled(config)
         if isinstance(stat_options.get("problemPatterns"), list):
             stat_options = dict(stat_options)
             stat_options["problemPatterns"] = [
@@ -646,7 +656,22 @@ class TicketLightAiTestService:
             parsed_payload,
             response_text=raw_text,
             stat_options=stat_options,
+            category_candidates=stat_category_candidates,
         )
+        # 测试链路同步演示自动扩展语义（不落库，只在结果中体现采用结果）。
+        if stat_auto_expand and not normalized.get("categoryName") and isinstance(parsed_payload, dict):
+            raw_category_text = str(
+                parsed_payload.get("categoryName")
+                or parsed_payload.get("category")
+                or parsed_payload.get("classification")
+                or ""
+            ).strip()
+            if raw_category_text and TicketLightAiService._normalize_ticket_category(
+                raw_category_text, candidates=stat_category_candidates
+            ):
+                pass  # 能归一化说明是别名命中，不属预设外场景
+            elif raw_category_text:
+                normalized["categoryName"] = raw_category_text
         result["normalized"] = normalized
         return result
 
