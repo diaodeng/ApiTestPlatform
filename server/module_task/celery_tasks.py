@@ -783,6 +783,22 @@ def run_ticket_sync_deferred_post_process_task(
     ticket_no = str(sync_payload.get("ticketNo") or sync_payload.get("ticket_no") or "").strip()
     try:
         from modules.ticket.service.sync.ticket_sync_post_process_service import TicketSyncPostProcessService
+        from modules.ticket.util.ticket_dispatch_dedup_util import (
+            extract_sync_payload_snapshot_hash,
+            try_claim_dispatch_execution,
+        )
+
+        # 任务入口执行标记：同键（工单+场景+快照）并发到达的多份任务只有第一份执行，
+        # 其余直接跳过。标记 TTL 仅 60 秒，只拦并发窗口；正常任务执行完毕后标记自然过期，
+        # 后续同步（新内容/新窗口）不受影响。Redis 异常按放行处理，业务层幂等兜底。
+        snapshot_hash = extract_sync_payload_snapshot_hash(sync_payload)
+        if not try_claim_dispatch_execution(ticket_no, sync_scene, snapshot_hash):
+            logger.info(
+                f"Celery延后后处理任务命中并发执行标记跳过: ticket_no={ticket_no or '-'}, "
+                f"sync_scene={sync_scene}, snapshot_hash={snapshot_hash or '-'}, "
+                f"task_id={self.request.id}, reason=同键任务已在执行（60秒窗口内）"
+            )
+            return {"status": "skipped", "ticketNo": ticket_no or None, "reason": "duplicate_dispatch"}
 
         logger.info(
             f"Celery接收外部工单延后后处理任务: ticket_no={ticket_no or '-'}, "

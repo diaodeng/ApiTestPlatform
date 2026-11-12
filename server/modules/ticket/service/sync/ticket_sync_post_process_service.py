@@ -27,6 +27,10 @@ from modules.ticket.service.sync.ticket_sync_group_push_service import TicketSyn
 from modules.ticket.service.sync.ticket_sync_payload_service import TicketSyncPayloadService
 from modules.ticket.util.sync_util import SyncUtil
 from modules.ticket.util.ticket_common_util import user_name as _user_name
+from modules.ticket.util.ticket_dispatch_dedup_util import (
+    extract_sync_payload_snapshot_hash,
+    try_acquire_dispatch_dedup,
+)
 from modules.ticket.util.ticket_store_resolution_util import TicketStoreResolutionUtil
 from utils.log_util import logger
 
@@ -96,6 +100,22 @@ class TicketSyncPostProcessService:
         """
         ticket_no = str(sync_payload.get("ticketNo") or sync_payload.get("ticket_no") or "").strip()
         resolved_trace_id = str(trace_id or "").strip() or get_current_trace_id(default="")
+        # 投递层幂等：短 TTL 占坑拦截同工单同场景同快照的重复投递（如拉取锁竞态导致的双批次并发）。
+        # 占坑异常按放行处理；重复投递直接返回摘要，不再发送 Celery 任务。
+        snapshot_hash = extract_sync_payload_snapshot_hash(sync_payload)
+        if not try_acquire_dispatch_dedup(ticket_no, sync_scene, snapshot_hash):
+            logger.info(
+                f"外部工单延后后处理重复投递已跳过: ticket_no={ticket_no or '-'}, "
+                f"sync_scene={sync_scene}, snapshot_hash={snapshot_hash or '-'}, "
+                f"reason=短窗口内同键投递已占坑"
+            )
+            return {
+                "mode": cls.CELERY_DISPATCH_MODE,
+                "celeryAvailable": True,
+                "skipped": True,
+                "skipReason": "duplicate_dispatch",
+                "ticketNo": ticket_no or None,
+            }
         if not cls.is_celery_worker_available():
             return {
                 "mode": cls.BACKGROUND_DISPATCH_MODE,
