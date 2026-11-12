@@ -354,6 +354,10 @@
             </view>
             <view class="es-record-line"><text class="es-record-label">信息：</text><text class="es-record-value">{{ record.errorMessage || record.errorTemplate || '-' }}</text></view>
             <view class="es-record-line"><text class="es-record-label">时间：</text><text class="es-record-value">{{ formatTime(record.createTime) }}</text></view>
+            <!-- 进入执行结果页：看该条错误所属执行记录的完整步骤详情（请求/响应/日志），并可在结果页调试 -->
+            <view class="es-record-actions">
+              <text class="es-record-link" @click="goErrorRecordDetail(record)">查看执行结果 ›</text>
+            </view>
           </view>
           <view v-if="!errorRecordLoading && errorRecordList.length === 0" class="picker-tip"><text>没有符合条件的错误记录</text></view>
           <view v-else-if="errorRecordList.length" class="load-more-box">
@@ -396,7 +400,8 @@ import {
   CASE_RUN_STATUS_OPTIONS,
   getCaseRunStatusColor,
   getCaseRunStatusLabel,
-  ROUTE_CASE_REPORT
+  ROUTE_CASE_REPORT,
+  ROUTE_CASE_RUN_DETAIL
 } from '../../constants'
 
 const PAGE_SIZE = 15
@@ -938,6 +943,23 @@ function clearFingerprint() {
   errorRecordQuery.value.fingerprint = null
   errorRecordPageNum.value = 1
   fetchErrorRecords({ reset: true })
+}
+
+/**
+ * 从失败明细卡片进入该条错误所属的执行结果页。
+ * 实现过程：错误记录自带 detailId（后端 RunErrorRecordModel），直接跳转
+ * pages/case/run-detail 查看完整步骤详情（断言/请求/响应/日志），结果页支持调试。
+ * 缺 detailId 的存量数据提示不可跳转。
+ * @param {object} record 错误记录行
+ */
+function goErrorRecordDetail(record) {
+  if (!record || !record.detailId) {
+    uni.showToast({ title: '该记录缺少执行明细ID，无法查看', icon: 'none' })
+    return
+  }
+  uni.navigateTo({
+    url: `${ROUTE_CASE_RUN_DETAIL}?detailId=${record.detailId}&runName=${encodeURIComponent(record.runName || '')}`
+  })
 }
 
 /**
@@ -1521,5 +1543,16 @@ defineExpose({ init, refresh, loadMore, resetForServerSwitch })
   min-width: 0;
   color: #606266;
   word-break: break-all;
+}
+.es-record-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12rpx;
+  padding-top: 12rpx;
+  border-top: 1rpx solid #ebeef5;
+}
+.es-record-link {
+  font-size: 24rpx;
+  color: #409eff;
 }
 </style>

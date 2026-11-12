@@ -144,6 +144,27 @@ export function prettyJsonText(text) {
 }
 
 /**
+ * 响应体字段归一：body 在后端 ResponseData 中类型为 Union[str, bytes, List, Dict]，
+ * JSON 响应经项目 hook/断言链路后可能以 dict/list 对象形态落库（web 端 beautifulJson
+ * 对对象直接 stringify 展示正常，App 此前原样插值导致显示 [object Object]）。
+ * 对象/数组统一序列化为两空格缩进的格式化 JSON 文本，其余转字符串。
+ * @param {*} value body/text 原始值
+ * @returns {string} 可直接展示的文本
+ */
+function normalizeBodyText(value) {
+  if (value === null || value === undefined) return ''
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value, null, 2)
+    } catch (error) {
+      console.error('[run-data] 响应体对象序列化失败', error)
+      return String(value)
+    }
+  }
+  return String(value)
+}
+
+/**
  * 归一化步骤响应：返回 { statusCode, headers, contentType, body, text }；对象直接取，字符串先解压再 JSON.parse。
  * @param {*} response 原始 response（对象或压缩字符串）
  * @returns {object|null} { statusCode, headers, contentType, body, text, raw }，无法解析返回 null
@@ -166,8 +187,8 @@ export function normalizeStepResponse(response) {
     statusCode: pickValue(data, ['status_code', 'statusCode']) ?? '',
     headers: objectToEntries(pickValue(data, ['headers'])),
     contentType: pickValue(data, ['content_type', 'contentType']) ?? '',
-    body: pickValue(data, ['body']) ?? '',
-    text: pickValue(data, ['text']) ?? '',
+    body: normalizeBodyText(pickValue(data, ['body'])),
+    text: normalizeBodyText(pickValue(data, ['text'])),
     raw: data
   }
 }
