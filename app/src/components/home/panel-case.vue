@@ -60,7 +60,7 @@
             <view class="drawer-field">
               <text class="drawer-label">用例ID</text>
               <input
-                v-model="filterDraft.caseId"
+                v-model="currentDraft.caseId"
                 class="drawer-input"
                 type="number"
                 placeholder="按用例ID精确搜索"
@@ -75,7 +75,7 @@
                   v-for="m in moduleOptions"
                   :key="m.moduleId"
                   class="option-chip"
-                  :class="{ selected: filterDraft.moduleId === m.moduleId }"
+                  :class="{ selected: currentDraft.moduleId === m.moduleId }"
                   @click="pickModule(m.moduleId)"
                 >
                   <text>{{ m.moduleName || m.moduleId }}</text>
@@ -90,8 +90,8 @@
                   v-for="s in CASE_STATUS_OPTIONS"
                   :key="`cs${s.value}`"
                   class="option-chip"
-                  :class="{ selected: filterDraft.status === s.value }"
-                  @click="pickDrawerStatus(filterDraft.status === s.value ? null : s.value)"
+                  :class="{ selected: currentDraft.status === s.value }"
+                  @click="pickDrawerStatus(currentDraft.status === s.value ? null : s.value)"
                 >
                   <text>{{ s.label }}</text>
                 </view>
@@ -107,8 +107,8 @@
                   v-for="s in SUITE_STATUS_OPTIONS"
                   :key="`ss${s.value}`"
                   class="option-chip"
-                  :class="{ selected: filterDraft.status === s.value }"
-                  @click="pickDrawerStatus(filterDraft.status === s.value ? null : s.value)"
+                  :class="{ selected: currentDraft.status === s.value }"
+                  @click="pickDrawerStatus(currentDraft.status === s.value ? null : s.value)"
                 >
                   <text>{{ s.label }}</text>
                 </view>
@@ -120,7 +120,7 @@
             <view class="drawer-field">
               <text class="drawer-label">报告ID</text>
               <input
-                v-model="filterDraft.reportId"
+                v-model="currentDraft.reportId"
                 class="drawer-input"
                 type="number"
                 placeholder="按报告ID精确搜索"
@@ -134,8 +134,8 @@
                   v-for="s in CASE_RUN_STATUS_OPTIONS"
                   :key="`rs${s.value}`"
                   class="option-chip"
-                  :class="{ selected: filterDraft.status === s.value }"
-                  @click="pickDrawerStatus(filterDraft.status === s.value ? null : s.value)"
+                  :class="{ selected: currentDraft.status === s.value }"
+                  @click="pickDrawerStatus(currentDraft.status === s.value ? null : s.value)"
                 >
                   <text>{{ s.label }}</text>
                 </view>
@@ -480,10 +480,20 @@ const projectFilter = ref(null)
 /** 仅自己的数据（用例/报告 Tab；web 端默认勾选 onlySelf=true，App 同口径默认选中） */
 const onlySelf = ref(true)
 
-/** 更多筛选抽屉：可见性 + 草稿（抽屉内点「查询」才应用到查询）+ 已生效条件 */
+/** 更多筛选抽屉：可见性 + 各 Tab 独立草稿（抽屉内点「查询」才应用）+ 各 Tab 独立已生效条件。
+ *  筛选状态必须按 Tab 隔离：三个 Tab 的筛选字段与状态枚举互不相通
+ *  （用例状态/套件状态/执行状态取值不同），共用一份会导致 A Tab 设置的条件
+ *  串到 B Tab 生效（查询结果异常）且角标/抽屉回显错乱。 */
 const filterDrawerVisible = ref(false)
-const filterDraft = ref({ caseId: '', moduleId: null, reportId: '', status: null })
-const appliedFilters = ref({ caseId: '', moduleId: null, reportId: '', status: null })
+/** 各 Tab 草稿字段：case=用例ID/模块/状态，suite=状态，report=报告ID/状态 */
+const createCaseFilter = () => ({ caseId: '', moduleId: null, status: null })
+const createSuiteFilter = () => ({ status: null })
+const createReportFilter = () => ({ reportId: '', status: null })
+const filterDrafts = reactive({ case: createCaseFilter(), suite: createSuiteFilter(), report: createReportFilter() })
+const appliedFilters = reactive({ case: createCaseFilter(), suite: createSuiteFilter(), report: createReportFilter() })
+/** 当前 Tab 的草稿（抽屉输入绑定）与已生效条件（查询参数绑定） */
+const currentDraft = computed(() => filterDrafts[activeTab.value])
+const currentApplied = computed(() => appliedFilters[activeTab.value])
 
 /** 模块下拉选项（用例 Tab，随项目联动加载；模块接口需先选项目） */
 const moduleOptions = ref([])
@@ -604,13 +614,14 @@ const projectFilterName = computed(() => {
   return found ? found.projectName || found.projectId : ''
 })
 
-/** 更多筛选抽屉已生效条件数（用于入口角标） */
+/** 更多筛选抽屉已生效条件数（仅统计当前 Tab 的条件，用于入口角标） */
 const drawerFilterCount = computed(() => {
+  const applied = currentApplied.value
   let count = 0
-  if (appliedFilters.value.caseId) count += 1
-  if (appliedFilters.value.moduleId) count += 1
-  if (appliedFilters.value.reportId) count += 1
-  if (appliedFilters.value.status != null) count += 1
+  if (applied.caseId) count += 1
+  if (applied.moduleId) count += 1
+  if (applied.reportId) count += 1
+  if (applied.status != null) count += 1
   return count
 })
 
@@ -688,10 +699,11 @@ async function fetchCases({ reset = false } = {}) {
     const query = { pageNum: state.pageNum, pageSize: PAGE_SIZE, onlySelf: onlySelf.value }
     if (state.search.trim()) query.caseName = state.search.trim()
     if (projectFilter.value) query.projectId = projectFilter.value
-    // 更多筛选（对齐 web 端用例列表：ID 精确 / 模块 / 状态）
-    if (appliedFilters.value.caseId) query.caseId = appliedFilters.value.caseId
-    if (appliedFilters.value.moduleId) query.moduleId = appliedFilters.value.moduleId
-    if (appliedFilters.value.status != null) query.status = appliedFilters.value.status
+    // 更多筛选（对齐 web 端用例列表：ID 精确 / 模块 / 状态；只读取例 Tab 自己的条件）
+    const caseFilters = appliedFilters.case
+    if (caseFilters.caseId) query.caseId = caseFilters.caseId
+    if (caseFilters.moduleId) query.moduleId = caseFilters.moduleId
+    if (caseFilters.status != null) query.status = caseFilters.status
     const res = await listCase(query)
     const rows = res.rows || []
     state.total = Number(res.total || 0)
@@ -717,8 +729,8 @@ async function fetchSuites({ reset = false } = {}) {
   try {
     const query = { pageNum: state.pageNum, pageSize: PAGE_SIZE, onlySelf: false }
     if (state.search.trim()) query.suiteName = state.search.trim()
-    // 更多筛选（对齐 web 端套件列表：状态）
-    if (appliedFilters.value.status != null) query.status = appliedFilters.value.status
+    // 更多筛选（对齐 web 端套件列表：状态；只读套件 Tab 自己的条件）
+    if (appliedFilters.suite.status != null) query.status = appliedFilters.suite.status
     const res = await listSuite(query)
     const rows = res.rows || []
     state.total = Number(res.total || 0)
@@ -744,9 +756,9 @@ async function fetchReports({ reset = false, silent = false } = {}) {
   try {
     const query = { pageNum: state.pageNum, pageSize: PAGE_SIZE, onlySelf: onlySelf.value }
     if (state.search.trim()) query.reportName = state.search.trim()
-    // 更多筛选（对齐 web 端报告列表：报告ID 精确 / 状态）
-    if (appliedFilters.value.reportId) query.reportId = appliedFilters.value.reportId
-    if (appliedFilters.value.status != null) query.status = appliedFilters.value.status
+    // 更多筛选（对齐 web 端报告列表：报告ID 精确 / 状态；只读报告 Tab 自己的条件）
+    if (appliedFilters.report.reportId) query.reportId = appliedFilters.report.reportId
+    if (appliedFilters.report.status != null) query.status = appliedFilters.report.status
     const res = await listReport(query)
     const rows = res.rows || []
     state.total = Number(res.total || 0)
@@ -807,8 +819,8 @@ function applyProjectFilter(project) {
   projectFilter.value = project ? project.projectId : null
   projectPickerVisible.value = false
   // 项目变化后模块列表随之变化，清空模块筛选避免残留失效条件
-  filterDraft.value.moduleId = null
-  appliedFilters.value.moduleId = null
+  filterDrafts.case.moduleId = null
+  appliedFilters.case.moduleId = null
   moduleOptions.value = []
   fetchCases({ reset: true })
 }
@@ -825,7 +837,9 @@ function toggleOnlySelf() {
  * 打开更多筛选抽屉：草稿回填为已生效条件；用例 Tab 时按当前项目拉取模块选项。
  */
 async function openFilterDrawer() {
-  filterDraft.value = { ...appliedFilters.value }
+  // 抽屉展示当前 Tab 自己的草稿：打开时回填为该 Tab 已生效条件（各 Tab 互不覆盖）
+  const applied = currentApplied.value
+  Object.assign(filterDrafts[activeTab.value], JSON.parse(JSON.stringify(applied)))
   filterDrawerVisible.value = true
   if (activeTab.value === 'case' && projectFilter.value) {
     await loadModuleOptions(projectFilter.value)
@@ -853,7 +867,7 @@ async function loadModuleOptions(projectId) {
  * @param {number} moduleId 模块 ID
  */
 function pickModule(moduleId) {
-  filterDraft.value.moduleId = filterDraft.value.moduleId === moduleId ? null : moduleId
+  filterDrafts.case.moduleId = filterDrafts.case.moduleId === moduleId ? null : moduleId
 }
 
 /**
@@ -861,29 +875,35 @@ function pickModule(moduleId) {
  * @param {number|null} value 状态值，null 表示全部
  */
 function pickDrawerStatus(value) {
-  filterDraft.value.status = value
+  filterDrafts[activeTab.value].status = value
 }
 
 /**
- * 应用筛选：草稿同步到已生效条件并回到第一页重查当前 Tab。
+ * 应用筛选：当前 Tab 草稿同步到该 Tab 的已生效条件并回到第一页重查当前 Tab。
+ * 只写当前 Tab 的条件对象，其他 Tab 的筛选不受影响。
  */
 function applyFilters() {
-  appliedFilters.value = {
-    caseId: String(filterDraft.value.caseId || '').trim(),
-    moduleId: filterDraft.value.moduleId,
-    reportId: String(filterDraft.value.reportId || '').trim(),
-    status: filterDraft.value.status
+  const tab = activeTab.value
+  const draft = filterDrafts[tab]
+  if (tab === 'case') {
+    appliedFilters.case = { caseId: String(draft.caseId || '').trim(), moduleId: draft.moduleId, status: draft.status }
+  } else if (tab === 'suite') {
+    appliedFilters.suite = { status: draft.status }
+  } else {
+    appliedFilters.report = { reportId: String(draft.reportId || '').trim(), status: draft.status }
   }
   filterDrawerVisible.value = false
   fetchCurrent({ reset: true })
 }
 
 /**
- * 重置筛选：清空草稿与已生效条件并重查（保持抽屉打开便于继续筛选）。
+ * 重置筛选：清空当前 Tab 的草稿与已生效条件并重查（保持抽屉打开便于继续筛选）。
  */
 function resetFilters() {
-  filterDraft.value = { caseId: '', moduleId: null, reportId: '', status: null }
-  appliedFilters.value = { caseId: '', moduleId: null, reportId: '', status: null }
+  const tab = activeTab.value
+  const empty = tab === 'case' ? createCaseFilter() : tab === 'suite' ? createSuiteFilter() : createReportFilter()
+  filterDrafts[tab] = { ...empty }
+  appliedFilters[tab] = { ...empty }
   fetchCurrent({ reset: true })
 }
 
@@ -1191,8 +1211,12 @@ function resetForServerSwitch() {
   projectFilter.value = null
   projectOptions.value = []
   moduleOptions.value = []
-  filterDraft.value = { caseId: '', moduleId: null, reportId: '', status: null }
-  appliedFilters.value = { caseId: '', moduleId: null, reportId: '', status: null }
+  filterDrafts.case = createCaseFilter()
+  filterDrafts.suite = createSuiteFilter()
+  filterDrafts.report = createReportFilter()
+  appliedFilters.case = createCaseFilter()
+  appliedFilters.suite = createSuiteFilter()
+  appliedFilters.report = createReportFilter()
   // 失败原因统计/明细弹层与套件内容弹层一并复位，防止旧服务数据残留
   errorSummaryVisible.value = false
   errorDrawerVisible.value = false
