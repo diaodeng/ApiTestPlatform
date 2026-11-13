@@ -89,3 +89,84 @@
 ## 部署
 
 服务端重启 + 前端重建 dist。无 SQL、无 Agent 改动、无配置变更。prod 首次重启后三进程各自落 `logs/当天/app-{role}.log`，旧启动日目录中的旧文件保持原状（retention 7/30 天自然清理）。
+
+---
+
+## 追加（同日第二批）：投递语义改至多一次 + 孤儿报告自动收敛
+
+> 承接上文方案决策的落地。方案 A（调 visibility_timeout）/B（acks_late=False）详细对比见更新记录
+> `web/public/docs/updates/2026-11-13-定时任务至多一次投递与孤儿报告自动收敛.md`。
+
+### 决策链（用户拍板）
+
+1. 方案 A 否决：任务会跑十多个小时，visibility_timeout 无法设合理值；且 A 下实例死亡后重投递消息会配合平台失联锁回收（`_recover_stale_task_lock` 主动清锁）**从头重跑**，重跑时机=超时值，不可控且有重复副作用风险。
+2. 方案 B 顾虑撤销：最初否决理由是"执行中重启后 running 永不收敛"，实际 `_recover_stale_running_tasks`（celery_job_service.py:339，worker_ready 钩子 + 列表查询 + 手动执行三重触发）早已存在，任务/执行日志自动置 failed，B 与之完全兼容。
+3. ack 与重投递均为 Celery/kombu 自带机制（Redis transport unacked 恢复循环），平台零自定义；`task_acks_late=False` 即"至多一次"语义，没有第三个折中配置。
+
+### 实施内容
+
+1. **`config/celery_app.py`**：`task_acks_late` True→False（附决策注释）。崩溃丢一轮由下一调度周期补偿。
+2. **`module_task/runtime_control.py`**：新增 `filter_alive_run_states(report_ids)`——MGET 批量判活（异常返回空集合，靠调用方 90s 保护窗兜底）。
+3. **`module_hrm/service/runner/runner_service.py`**：新增公共修正方法（判定与停止接口孤儿分支同口径）：
+   - `fix_orphan_running_report(query_db, report_id, operator)`：单条修正——写停止标记兜底→status 置已终止(7)→统计按 0 兜底；内部自建会话二次校验 running 防并发重复修正；
+   - `fix_orphan_running_reports(report_rows, operator)`：批量——筛 running→MGET 判活→心跳死且创建>90s（`RUN_STATE_TTL_SECONDS` 保护窗）→逐条修正。
+4. **三个收敛入口（零定时任务）**：
+   - 停止接口孤儿分支（runner_controler.py）：改调公共方法，新增并发兜底提示分支；
+   - **报告列表惰性收敛**（report_controler.py report_list）：分页含 running 行才触发，MGET 一次往返；无 running 零开销；失败仅 warning 不影响列表。App 共用 `/hrm/report/list` 顺带受益；
+   - **worker_ready 钩子**（celery_tasks.py）：重启完成后扫存量 running 报告收敛（同步钩子内 `asyncio.run` 执行 async 方法）。
+5. **心跳归属确认**：心跳线程挂 `run_by_async`（报告创建后启动，daemon 每 30s 刷 `hrm:run:state:{report_id}` TTL 90s），手动执行与定时任务（`job_run_test`→`run_by_async`）共用，两链路报告均可收敛。任务配置页「锁超时(秒)」lockTtlSeconds 语义不变（锁初始 TTL + 续租值），继续有效。
+
+### 验证记录（第二批）
+
+- 孤儿收敛 6 场景单测（零开销分支/存活不修/批量修正+统计兜底/保护窗/Redis 故障/口径一致性）全过；
+- celery 24 用例回归过；ruff 新代码零问题（修掉自查引入的 B905 zip strict）；
+- 真实启动顺序（`import server`）导入过、acks_late=False 生效确认；直 import login_service 的循环导入为存量问题（基线复现，真实入口 server.py 固定顺序规避）。
+
+### 残留风险
+
+- 无人查看列表且服务长期不重启时，孤儿报告不会收敛（可接受：发现即修语义）；报表统计若依赖 status 需注意该窗口。
+- `worker_cancel_long_running_tasks_on_connection_loss` 等相关配置未动（threads 池 + 默认值下行为可接受）。
+
+---
+
+## 追加（同日第三批）：common/permission 循环导入根治
+
+### 病根
+
+`import module_admin.service.login_service` 单独执行必炸（第二批验证时实锤的存量问题）。循环链：
+
+```
+login_service → api_key_service → common.permission(__init__ 第1行拉起 auth_check)
+→ auth_check.py:8 → login_service
+```
+
+唯一病根边是 `common/permission/auth_check.py` 顶层 `from module_admin.service.login_service import LoginService`（仅在 `Depends()` 默认参数中使用，装饰求值期才需要）；包 `__init__` 的转发 re-export 让"只要 registry 的" api_key_service 也被迫加载 auth_check。此前靠 server.py 的固定导入顺序掩盖。
+
+### 方案对比（用户解除不顺手不改约束后复盘）
+
+- **Branch 1（采纳）：层级归位**。病根本质是层级倒挂——common（公共层）反向依赖 module_admin（业务域）。把"强制依赖 login_service 的三个文件"迁回 module_admin：
+  - `auth_check.py` 实现本体合并进 `module_admin/aspect/interface_auth.py`（原转发壳删除，58 个控制器 import 路径零改动）；
+  - `route_scanner.py` → `module_admin/service/menu_permission_scanner.py`（isinstance 依赖鉴权类，归属本域）；
+  - `sync.py` → `module_admin/service/menu_sync_service.py`（直接写 SysMenu 表，本就是 module_admin 域的事）。
+  - `common/permission` 收缩为**纯定义注册层**（model + registry，零业务依赖），`__init__` 不再 re-export 鉴权类。
+- **Branch 2（否决）：registry 拆独立包**。只剪断这一条边，common→module_admin 倒挂仍在；权限域拆两包；9 个 perms.py + api_key_service 全改导入；还要加转发层（AGENTS.md 禁止 re-export shim）。
+
+### 修后依赖方向（完全单向）
+
+```
+controllers/perms → common.permission(纯定义)
+module_admin.aspect.interface_auth → login_service → api_key_service → common.permission.registry(纯)
+module_admin.service.menu_sync_service → registry + scanner + SysMenu
+```
+
+### 引用面变更（共 6 处）
+
+interface_auth.py（壳→本体）、server.py、security_2fa_controller.py、tests/test_memory_leak_fixes.py（引导导入换新路径）、modules/configuration_task/perms.py（docstring 路径订正）、common/permission/__init__.py（收缩）。
+
+### 验证
+
+- 独立 `import module_admin.service.login_service` 成功（环根治）；
+- 纯净进程导入 `common.permission` 后 sys.modules 无任何 module_* 泄漏；
+- `import server` 成功 + 路由权限扫描识别 313 权限码/632 路径（切面 isinstance 判断在新位置仍生效）；
+- 鉴权行为回归：超管通配/精确命中/未授权拦截/PermDef 归一/列表 any 模式全过；
+- 44 个直接相关测试 + 全量 1204 过（1 failed + 6 error 均为存量：feishu 引擎压力用例 stash 基线同炸、其余 dev 库连不上）；ruff 全过（含 I001 导入排序修正）。

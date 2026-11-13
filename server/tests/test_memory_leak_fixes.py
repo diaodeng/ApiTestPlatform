@@ -5,7 +5,7 @@
 """
 
 # 先通过完整入口链路完成模块初始化，规避 log_annotation 与登录服务的循环导入
-import common.permission.sync  # noqa: F401
+import module_admin.service.menu_sync_service  # noqa: F401
 from module_admin.annotation.log_annotation import (
     IP_LOCATION_CACHE_MAX_ENTRIES,
     _ip_location_cache,

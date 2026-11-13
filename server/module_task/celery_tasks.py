@@ -16,6 +16,9 @@ from config.celery_app import celery_app
 from config.database import SessionLocal
 from config.env import RedisConfig
 from context.request_context import generate_trace_id, request_id_var
+from module_hrm.entity.do.report_do import HrmReport
+from module_hrm.enums.enums import CaseRunStatus
+from module_hrm.service.runner.runner_service import fix_orphan_running_reports
 from module_task import scheduler_maintenance, scheduler_promo, scheduler_qtr, scheduler_test  # noqa: F401
 from module_task.celery_contract import (
     CELERY_EXECUTE_JOB_TASK,
@@ -868,7 +871,15 @@ def run_ticket_status_summary_batch_task(
 @worker_ready.connect
 def _recover_stale_job_locks_on_worker_ready(**kwargs):
     """
-    在 Celery Worker 启动完成后回收失联任务锁。
+    在 Celery Worker 启动完成后回收失联任务锁，并顺带收敛存量孤儿报告。
+
+    失联任务回收：查 DB 中 last_status=running 的任务，运行态心跳键已失效的
+    （实例死亡后无人续租）清理锁并置 failed——保证服务重启后任务状态不永久卡 running。
+
+    孤儿报告收敛：服务重启意味着所有在途手动执行/定时用例执行的实例已死，
+    报告会卡在 running；此处扫一遍 running 报告，心跳已过期的直接修正为已终止
+    （fix_orphan_running_reports 内部含 90s 心跳 TTL 保护窗，重启过快不会误判
+    刚创建的报告）。日常兜底由报告列表查询惰性收敛承接，此处只管重启后存量。
 
     :param kwargs: Celery 信号上下文参数。
     :return: 无返回值。
@@ -883,3 +894,21 @@ def _recover_stale_job_locks_on_worker_ready(**kwargs):
                 )
     except Exception as exc:
         logger.warning(f"Worker 启动时回收任务锁失败：{exc}")
+
+    # 孤儿报告收敛：fix_orphan_running_reports 是 async 函数，钩子为同步上下文，
+    # 用独立事件循环执行（worker 主循环尚未接管，无运行中循环冲突）
+    try:
+        with SessionLocal() as session:
+            running_reports = (
+                session.query(HrmReport)
+                .filter(HrmReport.status == CaseRunStatus.running.value)
+                .all()
+            )
+        if running_reports:
+            fixed = asyncio.run(
+                fix_orphan_running_reports(running_reports, operator="服务重启恢复")
+            )
+            if fixed:
+                logger.info(f"Worker 启动孤儿报告收敛完成：修正 {fixed} 条")
+    except Exception as exc:
+        logger.warning(f"Worker 启动时孤儿报告收敛失败：{exc}")

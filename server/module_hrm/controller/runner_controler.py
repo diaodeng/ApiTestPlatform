@@ -23,7 +23,7 @@ from module_hrm.enums.enums import CaseRunStatus
 from module_hrm.service.debugtalk_service import DebugTalkHandler, DebugTalkService
 from module_hrm.service.runner.case_data_handler import CaseInfoHandle, ForwardRulesHandler, ParametersHandler
 from module_hrm.service.runner.case_runner import TestRunner
-from module_hrm.service.runner.runner_service import run_by_async, save_run_detail
+from module_hrm.service.runner.runner_service import fix_orphan_running_report, run_by_async, save_run_detail
 from module_task.runtime_control import is_run_alive, request_run_stop
 from utils.log_util import logger
 from utils.message_util import TestResultPushHandler
@@ -107,19 +107,22 @@ async def stop_run(request: Request,
             )
             return ResponseUtil.success(msg=f"停止指令已发送，报告[{stop_info.report_id}]将在当前用例执行完成后中断")
 
-        # 孤儿报告分支：执行实例已不在，无人消费标记，直接修正状态为已终止（保留已有统计，test_duration 按 0 兜底）
-        logger.warning(
-            f"手动执行停止命中孤儿报告（执行实例心跳已过期）：report_id={stop_info.report_id}，"
-            f"operator={current_user.user.user_name}，直接修正状态为已终止"
+        # 孤儿报告分支：执行实例已不在，无人消费标记，复用公共修正方法直接置为已终止
+        # （保留已有统计，test_duration 按 0 兜底；停止标记已在上方统一写入作兜底）
+        fixed = await fix_orphan_running_report(
+            query_db,
+            stop_info.report_id,
+            operator=f"手动停止（operator={current_user.user.user_name}）",
         )
-        report_info.status = CaseRunStatus.warnings.value
-        report_info.test_duration = report_info.test_duration or 0
-        report_info.total = int(report_info.total or 0)
-        report_info.success = int(report_info.success or 0)
-        await run_in_threadpool(query_db.commit)
-        return ResponseUtil.success(
-            msg=f"执行实例已停止（服务重启或异常退出），报告[{stop_info.report_id}]状态已直接修正为已终止"
-        )
+        if fixed:
+            return ResponseUtil.success(
+                msg=f"执行实例已停止（服务重启或异常退出），报告[{stop_info.report_id}]状态已直接修正为已终止"
+            )
+        # 修正未生效（并发场景下已被其他入口修正）：重新拉取状态给出准确提示
+        refreshed = await ReportDao.get_by_id(query_db, stop_info.report_id)
+        if refreshed and refreshed.status != CaseRunStatus.running.value:
+            return ResponseUtil.success(msg=f"报告[{stop_info.report_id}]已结束，无需停止")
+        return ResponseUtil.error(msg=f"报告[{stop_info.report_id}]孤儿修正失败，请重试或联系管理员")
     except Exception as e:
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))

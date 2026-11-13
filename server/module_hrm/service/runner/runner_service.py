@@ -40,11 +40,14 @@ from module_hrm.service.runner.case_runner import TestRunner
 from module_hrm.service.runner.run_error_service import build_run_error_records, mark_case_run_failed
 from module_task.runtime_control import (
     RUN_STATE_HEARTBEAT_SECONDS,
+    RUN_STATE_TTL_SECONDS,
     TaskStopRequestedError,
     clear_run_state,
+    filter_alive_run_states,
     is_run_stop_requested,
     is_task_stop_requested,
     refresh_run_state,
+    request_run_stop,
 )
 from utils.log_util import logger
 from utils.message_util import TestResultPushHandler
@@ -648,6 +651,88 @@ async def run_by_async(
         task_memory_observer.finish(task_memory_context, task_memory_observation, task_memory_status)
         # 全量 GC 可能停顿数百毫秒，放线程池执行避免阻塞事件循环
         await run_in_threadpool(gc.collect)
+
+
+async def fix_orphan_running_report(query_db, report_id: int, operator: str = "") -> bool:
+    """
+    修正孤儿报告（执行实例已死亡的 running 报告）为已终止状态。
+
+    场景：服务重启/执行进程崩溃导致报告卡在"执行中"，心跳键
+    hrm:run:state:{report_id} 已过期（TTL 90s 自然消失），执行实例不可能再
+    收尾。调用前置条件（由调用方保证）：报告 status=running 且 is_run_alive
+    已判定不存活——本方法不再重复判定，直接执行修正。
+
+    实现过程：
+    1. 写入停止标记作安全兜底（防止修正瞬间实例恰好复活消费旧标记歧义，
+       与停止接口孤儿分支行为一致）；
+    2. 报告状态置为已终止（warnings=7），保留已执行部分的真实统计
+       （total/success 为空按 0 兜底，test_duration 按 0 兜底）。
+
+    供三处复用：停止接口孤儿分支、报告列表惰性收敛、worker 启动钩子扫描。
+
+    :param query_db: SQLAlchemy 同步会话（调用方决定事务提交时机）。
+    :param report_id: 测试报告ID。
+    :param operator: 触发来源描述（日志用），如"手动停止"、"报告列表检查"、"服务重启恢复"。
+    :return: 是否执行了修正（写入异常返回 False）。
+    """
+    try:
+        # 停止标记兜底：孤儿场景无人消费，仅防"判定后瞬间复活"的极端时序
+        request_run_stop(report_id, operator=operator)
+        with SessionLocal() as fix_db:
+            report_info = await ReportDao.get_by_id(fix_db, report_id)
+            if not report_info or report_info.status != CaseRunStatus.running.value:
+                # 已被并发修正或状态已变，无需处理
+                return False
+            report_info.status = CaseRunStatus.warnings.value
+            report_info.test_duration = report_info.test_duration or 0
+            report_info.total = int(report_info.total or 0)
+            report_info.success = int(report_info.success or 0)
+            fix_db.commit()
+        logger.warning(
+            f"孤儿报告已修正为已终止：report_id={report_id}，source={operator or '-'}"
+        )
+        return True
+    except Exception as exc:
+        logger.exception(f"孤儿报告修正失败：report_id={report_id}，source={operator or '-'}，reason={exc}")
+        return False
+
+
+async def fix_orphan_running_reports(report_rows: list, operator: str = "") -> int:
+    """
+    批量收敛孤儿报告（报告列表惰性收敛 / worker 启动扫描入口）。
+
+    实现过程：
+    1. 从行集合中筛出 status=running 的报告；
+    2. 一次 MGET 批量判定心跳存活（filter_alive_run_states，亚毫秒级）；
+    3. 存活 → 跳过（真实执行中）；不存活且创建时间超过心跳 TTL 保护窗
+       （RUN_STATE_TTL_SECONDS，防刚创建未及首刷心跳的误判）→ 孤儿，
+       逐条调用 fix_orphan_running_report 修正。
+
+    :param report_rows: 报告 ORM 行列表（须含 status/start_at/report_id 属性）。
+    :param operator: 触发来源描述（日志用）。
+    :return: 修正的报告数量。
+    """
+    running_rows = [row for row in (report_rows or []) if row.status == CaseRunStatus.running.value]
+    if not running_rows:
+        return 0
+
+    report_ids = [row.report_id for row in running_rows]
+    alive_ids = filter_alive_run_states(report_ids)
+
+    fixed_count = 0
+    now = datetime.now(timezone(timedelta(hours=8)))
+    for row in running_rows:
+        if row.report_id in alive_ids:
+            continue
+        # 保护窗：心跳键从创建到首刷间隔极短，创建未满 TTL 的报告不判定孤儿
+        start_at = row.start_at
+        if start_at and start_at.tzinfo is None:
+            start_at = start_at.replace(tzinfo=timezone(timedelta(hours=8)))
+        if start_at and (now - start_at).total_seconds() < RUN_STATE_TTL_SECONDS:
+            continue
+        if await fix_orphan_running_report(query_db=None, report_id=row.report_id, operator=operator):
+            fixed_count += 1
+    return fixed_count
 
 
 def get_report_content(report_path):

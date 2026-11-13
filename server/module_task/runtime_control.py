@@ -230,6 +230,30 @@ def is_run_alive(report_id: int) -> bool:
         return False
 
 
+def filter_alive_run_states(report_ids: list[int]) -> set[int]:
+    """
+    批量判定报告执行实例存活集合（孤儿报告惰性收敛用）。
+
+    一次 Redis 往返（MGET）判定多个报告，供报告列表查询等批量场景使用，
+    避免逐条 GET 的串行开销。Redis 异常时返回空集合（全部视为不存活）——
+    调用方须以"创建时间超过心跳 TTL 保护窗"作为孤儿修正前置条件，
+    Redis 故障时保护窗会阻止误判刚创建的报告。
+
+    :param report_ids: 报告ID列表。
+    :return: 存活（心跳键存在）的 report_id 集合。
+    """
+    valid_ids = [int(rid) for rid in (report_ids or []) if rid]
+    if not valid_ids:
+        return set()
+    try:
+        keys = [build_run_state_key(rid) for rid in valid_ids]
+        values = get_runtime_client().mget(keys)
+        # strict=True：键与返回值列表长度必须一致（正常恒成立），不一致立即暴露而非静默丢判定
+        return {rid for rid, value in zip(valid_ids, values, strict=True) if value}
+    except Exception:
+        return set()
+
+
 def clear_run_state(report_id: int) -> None:
     """
     清理手动执行运行态心跳键（执行正常收尾时调用）。

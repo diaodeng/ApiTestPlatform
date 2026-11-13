@@ -48,7 +48,7 @@ graph TD
 | `server/config/get_db.py` | 初始化数据表。 |
 | `server/config/get_redis.py` | 创建 Redis 连接池并预热系统缓存。 |
 | `module_admin` / `module_hrm` / `module_qtr` / `module_task` / `modules/ticket` 控制器 | 提供具体业务路由。 |
-| `common/permission/sync.py` / `registry.py` / `route_scanner.py` | 提供菜单与权限同步能力。 |
+| `module_admin/service/menu_sync_service.py` / `menu_permission_scanner.py` 与 `common/permission/registry.py` | 提供菜单与权限同步能力（2026-11-13 由 common/permission 迁回 module_admin，根治循环导入）。 |
 
 ## 参见
 

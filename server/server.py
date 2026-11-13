@@ -3,7 +3,6 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from common.permission.sync import sync_registered_menus
 from config.database import AsyncSessionLocal, SessionLocal
 from config.env import AppConfig
 from config.get_db import init_create_table
@@ -42,6 +41,7 @@ from module_admin.service.ai_prompt_template_service import AiPromptTemplateServ
 from module_admin.service.global_config_service import GlobalConfigService as GlobalConfigSeedService
 from module_admin.service.host_manage_recover_service import schedule_server_recover
 from module_admin.service.login_2fa_service import Login2FAService
+from module_admin.service.menu_sync_service import sync_registered_menus
 from module_hrm.controller.agent_controller import agentController as agentManagerController
 from module_hrm.controller.api_controler import hrmApiController
 from module_hrm.controller.case_controler import caseController
