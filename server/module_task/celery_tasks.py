@@ -484,7 +484,7 @@ def _create_execution_log(
     exception_info: str,
     started_at: datetime,
     finished_at: datetime | None = None,
-):
+) -> int | None:
     """
     新建任务执行日志。
 
@@ -495,28 +495,32 @@ def _create_execution_log(
     :param exception_info: 异常信息。
     :param started_at: 开始时间。
     :param finished_at: 结束时间，运行中任务可为空。
-    :return: 无返回值。
+    :return: 新建日志的主键 ID，创建失败返回 None（后续按主键更新时据此跳过）。
     """
     session = SessionLocal()
     try:
-        session.add(
-            CeleryTaskExecutionLog(
-                **_build_execution_log_fields(
-                    payload,
-                    celery_task_id=celery_task_id,
-                    status=status,
-                    message=message,
-                    exception_info=exception_info,
-                    started_at=started_at,
-                    finished_at=finished_at,
-                ),
-                create_time=started_at,
-            )
+        row = CeleryTaskExecutionLog(
+            **_build_execution_log_fields(
+                payload,
+                celery_task_id=celery_task_id,
+                status=status,
+                message=message,
+                exception_info=exception_info,
+                started_at=started_at,
+                finished_at=finished_at,
+            ),
+            create_time=started_at,
         )
+        session.add(row)
         session.commit()
+        # 方案C：执行日志后续更新一律按本次插入行的主键定位，
+        # 避免"按 (task_id, owner_type, celery_task_id) 三键批量更新"
+        # 在消息重投递等场景下把同键的其他记录（如 skipped 行）整行覆盖。
+        return row.id
     except Exception as exc:
         session.rollback()
         logger.exception(f"写入任务日志失败[{payload.get('task_id')}]：{exc}")
+        return None
     finally:
         session.close()
 
@@ -524,6 +528,7 @@ def _create_execution_log(
 def _update_execution_log(
     payload: dict,
     *,
+    execution_log_id: int | None,
     celery_task_id: str,
     status: str,
     message: str,
@@ -535,6 +540,7 @@ def _update_execution_log(
     更新任务执行日志。
 
     :param payload: Celery 执行载荷。
+    :param execution_log_id: 本次执行创建的日志主键 ID；为 None 时降级按业务键兜底更新。
     :param celery_task_id: Celery Task UUID。
     :param status: 执行状态。
     :param message: 执行消息。
@@ -554,15 +560,26 @@ def _update_execution_log(
             started_at=started_at,
             finished_at=finished_at,
         )
-        updated_count = (
-            session.query(CeleryTaskExecutionLog)
-            .filter(
-                CeleryTaskExecutionLog.task_id == int(payload.get("task_id") or 0),
-                CeleryTaskExecutionLog.owner_type == str(payload.get("owner_type") or "sys"),
-                CeleryTaskExecutionLog.celery_task_id == celery_task_id,
+        # 主键定位优先（精确更新本次执行自己的日志行）；
+        # 历史兼容：主键缺失（如旧记录降级场景）才按业务键过滤，且强制叠加
+        # "尚未终态"（finished_at 为空）条件，防止把同键历史记录整行覆盖。
+        if execution_log_id:
+            query = session.query(CeleryTaskExecutionLog).filter(
+                CeleryTaskExecutionLog.id == execution_log_id
             )
-            .update(update_fields)
-        )
+        else:
+            query = (
+                session.query(CeleryTaskExecutionLog)
+                .filter(
+                    CeleryTaskExecutionLog.task_id == int(payload.get("task_id") or 0),
+                    CeleryTaskExecutionLog.owner_type == str(payload.get("owner_type") or "sys"),
+                    CeleryTaskExecutionLog.celery_task_id == celery_task_id,
+                    CeleryTaskExecutionLog.finished_at.is_(None),
+                )
+                .order_by(CeleryTaskExecutionLog.id.desc())
+                .limit(1)
+            )
+        updated_count = query.update(update_fields)
         if not updated_count:
             session.add(
                 CeleryTaskExecutionLog(
@@ -618,6 +635,8 @@ def execute_registered_job(self, payload: dict):
         payload = dict(payload)
         payload["trace_id"] = trace_id
         payload["celery_task_id"] = self.request.id
+        # 本次执行创建的 running 日志主键；赋值前抛异常时保持 None，终态更新降级按业务键+未终态过滤兜底
+        running_log_id = None
         memory_observation = memory_observer.start(memory_context)
 
         if not allow_concurrent:
@@ -659,7 +678,7 @@ def execute_registered_job(self, payload: dict):
             message="任务开始执行",
             set_last_run_at=True,
         )
-        _create_execution_log(
+        running_log_id = _create_execution_log(
             payload=payload,
             celery_task_id=self.request.id,
             status="running",
@@ -708,6 +727,7 @@ def execute_registered_job(self, payload: dict):
         )
         _update_execution_log(
             payload=payload,
+            execution_log_id=running_log_id,
             celery_task_id=self.request.id,
             status=final_status,
             message=final_message,
@@ -738,6 +758,7 @@ def execute_registered_job(self, payload: dict):
         )
         _update_execution_log(
             payload=payload,
+            execution_log_id=running_log_id,
             celery_task_id=self.request.id,
             status="failed",
             message="任务执行失败",

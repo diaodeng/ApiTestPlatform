@@ -60,6 +60,7 @@ updated: 2026-11-09
 - [定时任务使用说明内置化（问号帮助）](features/job-task-doc-help.md)
 - [Host 管理功能设计（系统设置）](features/host-manage.md)
 - [日志中心功能设计（服务端/客户端/App日志查看）](features/log-viewing-center.md)
+- [定时任务执行日志防覆盖与服务端日志按进程分文件设计](features/celery-execution-log-pk-update-and-log-role-split.md)
 - [工单统计排除功能设计（统计口径剔除）](features/ticket-statistics-exclude.md)
 - [工单版本登记对账功能（多维表格登记对比通知）](features/ticket-version-registration-check.md)
 - [凭证保活与 browser_refresh 自刷新设计](features/credential-browser-keepalive-and-refresh.md)
