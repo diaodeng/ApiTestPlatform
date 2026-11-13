@@ -80,14 +80,14 @@
         </template>
       </el-table-column>
       <el-table-column
-        label="执行时长(S)"
+        label="执行时长"
         align="center"
         prop="createTime"
         class-name="small-padding fixed-width"
         width="100"
       >
         <template #default="scope">
-          <span>{{ scope.row.testDuration }}</span>
+          <span>{{ formatDuration(scope.row.testDuration) }}</span>
         </template>
       </el-table-column>
       <el-table-column
@@ -213,6 +213,29 @@
   });
 
   const { queryParams } = toRefs(data);
+
+  /**
+   * 格式化执行时长（秒）为"时分秒"可读文本（如 1h2m3s / 2m3s / 45s）。
+   * 与 App 端 utils/format.js 的 formatDurationHms 同口径：非零段拼接、零值段省略、
+   * 不足 1 秒保留一位小数；原始值非法（空/非数字）时原样显示 '-'。
+   * @param {number|string} seconds 耗时秒
+   * @returns {string} 格式化文本
+   */
+  function formatDuration(seconds) {
+    if (seconds == null || seconds === '') return '-';
+    const value = Number(seconds);
+    if (!Number.isFinite(value) || value < 0) return '-';
+    if (value < 1) return `${Math.round(value * 10) / 10}s`;
+    const total = Math.round(value);
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    const parts = [];
+    if (hours > 0) parts.push(`${hours}h`);
+    if (minutes > 0) parts.push(`${minutes}m`);
+    if (secs > 0) parts.push(`${secs}s`);
+    return parts.length ? parts.join('') : '0s';
+  }
 
   /** 查询用例列表 */
   function getList() {

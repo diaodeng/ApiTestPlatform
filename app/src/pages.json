@@ -70,6 +70,12 @@
       }
     },
     {
+      "path": "pages/case/detail",
+      "style": {
+        "navigationBarTitleText": "用例详情"
+      }
+    },
+    {
       "path": "pages/login/login",
       "style": {
         "navigationBarTitleText": "登录",

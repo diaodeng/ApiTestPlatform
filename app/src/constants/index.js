@@ -93,6 +93,9 @@ export const ROUTE_CASE_REPORT = '/pages/case/report'
 // 执行结果详情页路由路径（携带 detailId）
 export const ROUTE_CASE_RUN_DETAIL = '/pages/case/run-detail'
 
+// 用例详情页路由路径（携带 caseId，只读查看用例定义的步骤/参数，不依赖执行历史）
+export const ROUTE_CASE_DETAIL = '/pages/case/detail'
+
 // 用例/报告执行状态枚举（后端 CaseRunStatus，报告与执行明细共用）
 export const CASE_RUN_STATUS_OPTIONS = [
   { label: '成功', value: 1, color: 'success' },

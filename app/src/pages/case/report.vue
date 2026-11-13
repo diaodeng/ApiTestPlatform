@@ -191,6 +191,7 @@
 import { ref, computed } from 'vue'
 import { onLoad, onPullDownRefresh, onReachBottom } from '@dcloudio/uni-app'
 import { listRunHistory, getReportErrorSummary } from '../../api/case'
+import { formatDurationHms } from '../../utils/format'
 import {
   CASE_RUN_STATUS_OPTIONS,
   CASE_RUN_TYPE_OPTIONS,
@@ -284,16 +285,13 @@ function formatTime(value) {
 }
 
 /**
- * 格式化耗时（秒）。
+ * 格式化耗时（秒）为时分秒文本（如 1h2m3s / 2m3s / 45s）。
+ * 实现收敛在 utils/format.js（与报告列表、Web 端同口径）。
  * @param {number} seconds 耗时秒
  * @returns {string} 可读文本
  */
 function formatDuration(seconds) {
-  if (seconds == null) return '-'
-  const value = Number(seconds)
-  if (!Number.isFinite(value)) return '-'
-  if (value < 60) return `${Math.round(value * 10) / 10}s`
-  return `${Math.floor(value / 60)}m${Math.round(value % 60)}s`
+  return formatDurationHms(seconds)
 }
 
 /** 状态标签文案（模板用） */

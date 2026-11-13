@@ -99,11 +99,12 @@
             <text class="kv-label">URL</text>
             <text class="kv-value" selectable>{{ step.request.url || '-' }}</text>
           </view>
-          <!-- 参数/头/体分页签 -->
+          <!-- 参数/头/请求体JSON/请求体Data 分页签（请求体按内容形态拆为两个同级页签） -->
           <view class="tab-bar">
             <text class="tab-item" :class="{ active: getReqTab(index) === 'params' }" @click="setReqTab(index, 'params')">Query参数</text>
             <text class="tab-item" :class="{ active: getReqTab(index) === 'headers' }" @click="setReqTab(index, 'headers')">请求头</text>
-            <text class="tab-item" :class="{ active: getReqTab(index) === 'body' }" @click="setReqTab(index, 'body')">请求体</text>
+            <text class="tab-item" :class="{ active: getReqTab(index) === 'json' }" @click="setReqTab(index, 'json')">请求体JSON</text>
+            <text class="tab-item" :class="{ active: getReqTab(index) === 'data' }" @click="setReqTab(index, 'data')">请求体Data</text>
           </view>
           <!-- Query 参数 -->
           <template v-if="getReqTab(index) === 'params'">
@@ -121,11 +122,10 @@
             </view>
             <text v-else class="empty-hint">（无请求头；仅步骤级启用的请求头会随执行历史保存，环境/用例配置级请求头不在此展示）</text>
           </template>
-          <!-- 请求体：JSON / Data，格式化与换行按钮独立于响应区 -->
-          <template v-else>
+          <!-- 请求体 JSON：格式化与换行按钮独立于响应区 -->
+          <template v-else-if="getReqTab(index) === 'json'">
             <template v-if="step.request.jsonText">
               <view class="toolbar-row">
-                <text class="kv-subtitle">请求体 JSON</text>
                 <view class="head-toggles">
                   <text class="format-toggle" @click="toggleReqFormat(index)">格式化：{{ isReqFormatted(index) ? '开' : '关' }}</text>
                   <text class="format-toggle" @click="toggleReqWrap(index)">换行：{{ isReqWrapped(index) ? '开' : '关' }}</text>
@@ -133,14 +133,17 @@
               </view>
               <text class="code-block" :class="{ 'code-block-nowrap': !isReqWrapped(index) }" selectable>{{ requestJsonDisplayText(index, step.request.jsonText) }}</text>
             </template>
+            <text v-else class="empty-hint">（无请求体 JSON）</text>
+          </template>
+          <!-- 请求体 Data：form/text 等数据 -->
+          <template v-else>
             <template v-if="step.request.dataText">
               <view class="toolbar-row">
-                <text class="kv-subtitle">请求体 Data</text>
                 <text class="format-toggle" @click="toggleReqWrap(index)">换行：{{ isReqWrapped(index) ? '开' : '关' }}</text>
               </view>
               <text class="code-block" :class="{ 'code-block-nowrap': !isReqWrapped(index) }" selectable>{{ step.request.dataText }}</text>
             </template>
-            <text v-if="!step.request.jsonText && !step.request.dataText" class="empty-hint">（无请求体）</text>
+            <text v-else class="empty-hint">（无请求体 Data）</text>
           </template>
         </view>
 
@@ -171,17 +174,17 @@
           </template>
         </view>
 
-        <!-- 日志：换行按钮独立 -->
-        <view v-if="step.logs && (step.logs.before || step.logs.after || step.logs.error)" class="section">
+        <!-- 日志：显示全部日志（请求前 → 响应后 → 异常按发生顺序拼接），换行按钮独立 -->
+        <view v-if="step.logs && step.logs.full" class="section">
           <view class="toolbar-row">
             <text class="section-title">日志</text>
             <text class="format-toggle" @click="toggleLogWrap(index)">换行：{{ isLogWrapped(index) ? '开' : '关' }}</text>
           </view>
-          <text class="code-block" :class="{ 'code-block-nowrap': !isLogWrapped(index) }" selectable>{{ step.logs.error ? step.logs.error : (step.logs.before || '') + (step.logs.after || '') }}</text>
+          <text class="code-block" :class="{ 'code-block-nowrap': !isLogWrapped(index) }" selectable>{{ step.logs.full }}</text>
         </view>
 
         <!-- 无任何明细 -->
-        <view v-if="!step.errors.length && !step.request && !step.response && !(step.logs && (step.logs.before || step.logs.after || step.logs.error))" class="section">
+        <view v-if="!step.errors.length && !step.request && !step.response && !(step.logs && step.logs.full)" class="section">
           <text class="section-title">该步骤无执行明细（未执行或无响应数据）</text>
         </view>
       </view>
@@ -203,9 +206,10 @@
  * 数据：GET /hrm/runner/runHistory/{detailId} → data.request.teststeps[]（snake_case）。
  * 渲染规则（对齐 web 端 debug_result.vue）：
  * - 步骤卡片：名称 + 方法/URL（或步骤类型）+ 状态标签 + 耗时，点击展开；
- * - 展开区：断言/异常（error_events，置顶）→ 请求（渲染后的 method/url/query/头/体）→ 响应
- *   （body||text，gzip+base64 串自动解压，JSON 可格式化）→ 日志（异常步骤展示 error，
- *   其余 before_request+after_response 拼接）；响应/日志支持"换行"切换，关闭换行时内容
+ * - 展开区：断言/异常（error_events，置顶）→ 请求（渲染后的 method/url/query/头/体，
+ *   请求体按内容形态拆为「请求体JSON」「请求体Data」两个同级页签）→ 响应
+ *   （body||text，gzip+base64 串自动解压，JSON 可格式化）→ 日志（全量日志：
+ *   请求前+响应后+异常按发生顺序拼接展示）；响应/日志支持"换行"切换，关闭换行时内容
  *   单行显示可左右滑动查看；全部文本可长按选择复制。
  * - 调试（对齐 web 端执行详情弹窗的调试按钮）：选环境后 POST /hrm/runner/debug 同步执行，
  *   返回按 step_id 键控的各步骤结果，直接回填本页步骤卡片展示；不落报告/运行记录。
@@ -275,7 +279,7 @@ function patchStepState(index, patch) {
   displayState.value = { ...displayState.value, [index]: { ...getStepState(index), ...patch } }
 }
 
-/** 请求区当前页签：params=Query参数 headers=请求头 body=请求体 */
+/** 请求区当前页签：params=Query参数 headers=请求头 json=请求体JSON data=请求体Data */
 function getReqTab(index) {
   return getStepState(index).reqTab
 }

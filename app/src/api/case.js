@@ -28,6 +28,30 @@ export function listSuite(query = {}) {
 }
 
 /**
+ * 分页查询测试套件内容清单（套件下挂的用例/项目/模块条目，按 orderNum 排序）。
+ * 后端 /qtr/suite/detailList 行 = QtrSuiteDetail + 联表补齐 dataId/dataName/dataStatus
+ * （data_type：1=项目 2=模块 3=用例 4=config 5=套件）。
+ * @param {object} query 查询条件：suiteId(必填，精确)/pageNum/pageSize/dataType?(可选，按条目类型过滤)
+ * @returns {Promise<object>} { code, rows, total }，行含 suiteDetailId/suiteId/dataId/dataType/
+ *   dataName/dataStatus/orderNum/simpleDesc
+ */
+export function listSuiteDetail(query = {}) {
+  return get('/qtr/suite/detailList', query)
+}
+
+/**
+ * 查询单条用例详情（只读展示用例定义）。
+ * @param {number|string} caseId 用例 ID
+ * @returns {Promise<object>} data: CaseModelForApi（by_alias）：{ caseId, caseName, type,
+ *   projectId, moduleId, status, include, request: TestCase（snake_case：
+ *   case_name/config{base_url,headers,variables}/teststeps[{name,step_type,enable,request}]）}，
+ *   teststeps 的 request.params/headers 为 dict2list 列表形态（run-data.js 已双形态兼容）
+ */
+export function getCaseDetail(caseId) {
+  return get(`/hrm/case/${caseId}`)
+}
+
+/**
  * 查询项目下拉选项（不分页）。
  * @returns {Promise<object>} data: [{ projectId, projectName }]
  */
