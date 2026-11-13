@@ -133,6 +133,10 @@ _execute_classification（原 LLM 调用与回填逻辑抽出为私有方法）
 ### 7.5 边界
 
 - 别名表 `TICKET_CATEGORY_ALIASES`（优惠券→券等）保持硬编码，属归一化辅助不随业务增删；
-- 专题统计 `CATEGORY_ORDER`（促销/券/会员/印花）是另一份独立清单，本次未动；
 - Excel 导入"问题分类"列的枚举校验未加（另一入口，可后置）；
 - 存量自由文本 `category_name` 数据未清洗，需要时用批量重归类清理。
+
+### 7.6 后续二批（2026-11-13）
+
+1. **工单列表主表格新增「问题分类」列**：`categoryName` 在列设置中按需勾选（`defaultHidden`，默认不显示，与状态总结同策略）；排序白名单（`_ticket_sort_expression_map`）补 `categoryName/category_name`；导出列选项自动继承（基于同一 options 数组）。
+2. **专题统计分类维度跟随配置**：`CATEGORY_ORDER`（促销/券/会员/印花）降级为回退清单；新增 `get_topic_category_order(db)` 读 `statClassification.categories`（末尾追加"其他"兜底桶），AI 归类校验、`build_summary`/`build_result`、飞书卡片 `category_rows` 三处全部改用动态清单；飞书卡片遍历改为 `summary["category"].keys()` 与汇总同源。配置读取失败告警并回退固定清单。

@@ -31,6 +31,8 @@ const ticketColumnOptions = [
   { key: 'processingConclusionStatus', label: '处理结论' },
   { key: 'project', label: '项目' },
   { key: 'moduleName', label: '模块' },
+  // 旧分类为可选列，默认不显示（旧分类体系与工单类型/根因分类并存，用量弱），列设置中按需勾选
+  { key: 'categoryName', label: '问题分类', defaultHidden: true },
   { key: 'issueType', label: '工单类型' },
   { key: 'isProblem', label: '问题性质' },
   { key: 'rootCauseType', label: '根因分类' },

@@ -629,6 +629,16 @@
           show-overflow-tooltip
         />
         <el-table-column
+          v-if="colKey === 'categoryName'"
+          label="问题分类"
+          prop="categoryName"
+          width="130"
+          sortable="custom"
+          show-overflow-tooltip
+        >
+          <template #default="scope">{{ scope.row.categoryName || '-' }}</template>
+        </el-table-column>
+        <el-table-column
           v-if="colKey === 'issueType'"
           label="工单类型"
           prop="issueType"
