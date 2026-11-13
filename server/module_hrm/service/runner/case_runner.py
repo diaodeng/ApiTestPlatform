@@ -240,6 +240,9 @@ class CaseRunner:
         new_steps = []
         for index, step in enumerate(self.case_data.teststeps):
             step_obj = None
+            # finally 中引用的 step_data 必须预绑定：取消等异常若发生在 try 早期
+            # （run_condition 解析/循环展开前），未绑定会抛 UnboundLocalError 掩盖真实原因
+            step_data = step
             try:
                 step_run_condition_dict = step.run_condition.model_dump(by_alias=True)
                 new_data = ConfigHandle.parse_data_for_run(step_run_condition_dict,
@@ -278,7 +281,11 @@ class CaseRunner:
                     log_content = self.handler.get_log()
                     step_obj.step_data.result.logs.after_response += log_content
                     step_data = step_obj.step_data
-
+            except asyncio.CancelledError:
+                # 协程取消（优雅停机等）必须原样上抛：except Exception 接不住 BaseException，
+                # 若落入下方 except Exception 会被伪装成"用例执行失败"，既产生误导性错误日志，
+                # 又破坏取消语义（2026-11-13 手动终止事故根因之一）
+                raise
             except Exception as e:
 
                 step_data = step_obj.step_data if step_obj else step

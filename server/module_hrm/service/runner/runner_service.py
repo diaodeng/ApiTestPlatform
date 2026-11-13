@@ -323,38 +323,44 @@ async def _run_result_write_worker(
 
     finished_workers = 0
 
-    while True:
-        item = await result_queue.get()
+    try:
+        while True:
+            item = await result_queue.get()
 
-        if item is None:
-            finished_workers += 1
-            if finished_workers == worker_count:
-                break
-            continue
+            if item is None:
+                finished_workers += 1
+                if finished_workers == worker_count:
+                    break
+                continue
 
-        data: TestCase = item
-        success = 0
-        failed = 0
-        if data.config.result.status in [
-            CaseRunStatus.passed.value,
-            CaseRunStatus.skipped.value,
-            CaseRunStatus.xpassed.value,
-        ]:
-            success += 1
-        elif data.config.result.status == CaseRunStatus.failed.value:
-            failed += 1
-        async with lock:
-            stats["success"] += success
-            stats["failed"] += failed
-            stats["total"] += 1
+            data: TestCase = item
+            success = 0
+            failed = 0
+            if data.config.result.status in [
+                CaseRunStatus.passed.value,
+                CaseRunStatus.skipped.value,
+                CaseRunStatus.xpassed.value,
+            ]:
+                success += 1
+            elif data.config.result.status == CaseRunStatus.failed.value:
+                failed += 1
+            async with lock:
+                stats["success"] += success
+                stats["failed"] += failed
+                stats["total"] += 1
 
-        run_detail_obj, run_error_objs = build_run_detail_info(data, run_info)
-        if run_detail_obj:
-            buffer.append(run_detail_obj)
-            error_buffer.extend(run_error_objs)
+            run_detail_obj, run_error_objs = build_run_detail_info(data, run_info)
+            if run_detail_obj:
+                buffer.append(run_detail_obj)
+                error_buffer.extend(run_error_objs)
 
-        if len(buffer) >= batch_size:
-            await _flush()
+            if len(buffer) >= batch_size:
+                await _flush()
+    except asyncio.CancelledError:
+        # 被取消（服务重启等意外取消场景）时兜底 flush 缓冲中已执行的结果，
+        # 不让最后不满一批的结果因协程取消而静默丢失；flush 后继续传播取消
+        await _flush()
+        raise
 
     await _flush()
 
@@ -383,12 +389,12 @@ async def _run_worker(
             queue.task_done()
             break
         if _worker_stop_hit():
-            # 检测到手动终止标记：不再抛异常，改为丢弃余量并优雅退出。
-            # 终止信号的传播由生产者（run_by_concurrent 主流程）统一负责，
-            # worker 优雅退出可避免异常路径跳过收尾（writer flush 等）。
+            # 检测到手动终止标记：不抛异常也不直接退出，改为丢弃当前用例并继续排水。
+            # 直接 break 的隐患：队列满时生产者阻塞在 run_queue.put 上到不了检查点，
+            # 若全部 worker 同时退出，剩余用例无人消费 → 生产者 put 永久阻塞（第二种死锁形态）。
+            # 排水模式：持续取空队列直到哨兵 None，保证生产者必然恢复并到达停止检查点。
             queue.task_done()
-            await result_queue.put(None)
-            break
+            continue
         try:
             res_list = await run_by_single(case_data, run_info, semaphore, debugtalk_info=debugtalk_info)
         except Exception as e:
@@ -445,28 +451,39 @@ async def run_by_concurrent(
 
     async def _stop_all_workers():
         """
-        手动终止时整组停止 worker 与 writer。
+        手动终止时整组停止 worker 与 writer（优雅停机，不 cancel）。
 
         实现过程：
         1. 非阻塞清空执行队列中尚未开始执行的用例；
-        2. 取消全部 worker 与 writer 协程（writer 在 finally 中 flush 已缓冲结果）；
-        3. gather 等待全部退出，异常吞并记录，避免二次抛出干扰终止流程。
+        2. 向执行队列投 worker_count 个 None 哨兵：等待取数的 worker 取到哨兵后退出，
+           正在执行用例的 worker 跑完当前用例（步骤超时 5s 兜底单步阻塞）后由排水循环退出；
+        3. gather 等待全部 worker 退出：worker 退出时各自向结果队列投 None，
+           writer 凑齐 worker_count 个 None 后 flush 缓冲并自然退出；
+        4. 最后等待 writer 退出，保证在途结果完整落库。
+
+        不 cancel 的原因（2026-11-13 事故复盘）：硬 cancel worker 会把 CancelledError 打进
+        用例执行链， worker 收尾时仍向结果队列投递结果，而 writer 已被同时取消无人消费，
+        result_queue 满(600)后 worker 卡死在 put 上 → gather 永不返回 → 终止异常永远抛不出，
+        报告永久卡执行中（后续点停止因心跳仍存活全部走"存活"分支，标记无人消费）。
+        优雅停机下 writer 全程存活消费队列，任何一方的 put 都有消费者，死锁不可能发生。
         """
-        logger.warning("检测到任务手动终止，停止执行队列中的剩余用例")
+        logger.warning("检测到任务手动终止，停止执行队列中的剩余用例（优雅停机，在途用例结果将正常落库）")
         while True:
             try:
                 run_queue.get_nowait()
                 run_queue.task_done()
             except asyncio.QueueEmpty:
                 break
-        for t in tasks + [writer_task]:
-            t.cancel()
-        stop_results = await asyncio.gather(*tasks, writer_task, return_exceptions=True)
+        for _ in range(len(tasks)):
+            await run_queue.put(None)
+        stop_results = await asyncio.gather(*tasks, return_exceptions=True)
         for stop_result in stop_results:
             if isinstance(stop_result, BaseException) and not isinstance(
                 stop_result, (asyncio.CancelledError, TaskStopRequestedError)
             ):
-                logger.warning(f"终止执行时 worker/writer 退出异常：{stop_result}")
+                logger.warning(f"终止执行时 worker 退出异常：{stop_result}")
+        # worker 已全部退出（各自投过 None），writer 消费完剩余结果后自然收尾
+        await writer_task
 
     try:
         async for case_data in get_case_info_batch(case_ids, env_obj):
