@@ -46,34 +46,11 @@ class TicketLightAiService:
         "日结",
         "支持类",
     )
-    TICKET_CATEGORY_ALIASES = {
-        "促销": "促销",
-        "promotion": "促销",
-        "券": "券",
-        "优惠券": "券",
-        "coupon": "券",
-        "会员": "会员",
-        "member": "会员",
-        "取单挂单": "取单挂单",
-        "挂单": "取单挂单",
-        "取单": "取单挂单",
-        "eservice": "eservice",
-        "e-service": "eservice",
-        "pos卡死": "POS卡死",
-        "卡死": "POS卡死",
-        "死机": "POS卡死",
-        "pos客户端": "POS客户端",
-        "客户端": "POS客户端",
-        "cash": "现金管理",
-        "现金管理": "现金管理",
-        "销售回传": "销售回传",
-        "销售上传": "销售回传",
-        "sale upload": "销售回传",
-        "日结": "日结",
-        "日结算": "日结",
-        "支持类": "支持类",
-        "support": "支持类",
-    }
+    # 2026-11-13 删除 TICKET_CATEGORY_ALIASES 别名映射表（原 25 条：promotion→促销、
+    # 优惠券→券、卡死→POS卡死等）：归一化改为两级匹配（候选精确→候选双向包含）后，
+    # 变体输出统一按"预设外新内容"处理，由 autoExpandCategory 开关决定入清单或留空；
+    # 等值/大小写类条目本就被候选匹配兜住，语义变体条目的纠正职责移交自动扩展机制。
+
     DEFAULT_STRUCTURED_CLASSIFICATION_PROMPT = (
         "你是工单分类标注助手。请基于工单标题、描述、当前字段和候选枚举，"
         "输出一个严格 JSON 对象，不要输出 Markdown。"
@@ -312,6 +289,9 @@ class TicketLightAiService:
         2026-11-12 收紧：预设外文本不再原样保留入库（旧兜底 `or raw` 会把 AI 自由发挥的
         分类名写入 category_name，污染统计维度）；识别失败统一返回空字符串，与提示词
         "不确定时留空"口径一致。候选清单从同步配置读取（categories 可视化维护）。
+        2026-11-13 删除别名表：归一化收敛为两级匹配（候选精确 → 候选双向包含）；
+        AI 返回变体（如"日结算""优惠券"）判为预设外新内容，按 autoExpandCategory
+        开关决定入清单采用或留空丢弃，不再经硬编码映射纠正。
         :param raw_category: 模型返回分类文本。
         :param candidates: 候选清单（可选；None 时使用类常量默认清单）。
         :return: 标准分类，无法识别时返回空字符串。
@@ -320,17 +300,12 @@ class TicketLightAiService:
         if not category_text:
             return ""
         effective_candidates = candidates or cls.TICKET_CATEGORY_CANDIDATES
-        lowered = category_text.lower()
-        if lowered in cls.TICKET_CATEGORY_ALIASES:
-            return cls.TICKET_CATEGORY_ALIASES[lowered]
         if category_text in effective_candidates:
             return category_text
+        lowered = category_text.lower()
         for candidate in effective_candidates:
             if candidate.lower() in lowered or lowered in candidate.lower():
                 return candidate
-        for alias, target in cls.TICKET_CATEGORY_ALIASES.items():
-            if alias and alias in lowered:
-                return target
         return ""
 
     @staticmethod

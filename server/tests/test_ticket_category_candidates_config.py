@@ -91,10 +91,30 @@ class TicketCategoryNormalizeTightenedTests(unittest.TestCase):
     """归一化收紧：预设外文本不再原样保留。"""
 
     def test_known_candidate_still_normalized(self):
-        """预设内分类正常识别（含别名与包含匹配）。"""
+        """预设内分类正常识别（精确与双向包含匹配）。"""
         self.assertEqual(TicketLightAiService._normalize_ticket_category("券"), "券")
+        self.assertEqual(TicketLightAiService._normalize_ticket_category("POS客户端"), "POS客户端")
+        # 包含匹配：返回文本含候选关键词（如"POS客户端无法扫码"命中"POS客户端"）
+        self.assertEqual(TicketLightAiService._normalize_ticket_category("POS客户端异常"), "POS客户端")
+
+    def test_variant_text_after_alias_removal(self):
+        """2026-11-13 删除别名表后的变体行为：
+
+        双向包含匹配（候选 in 返回文本 或 返回文本 in 候选）会兜住部分变体——
+        "日结算"含"日结"、"优惠券"含"券"、"客户端"是"POS客户端"子串，仍被采用；
+        这是两级匹配的固有语义，不是别名表在起作用。
+        真正无包含关系的变体（死机/support/promotion）判为预设外返回空，
+        改由 autoExpandCategory 开关决定入清单或留空。
+        """
+        # 包含匹配兜住的变体（与别名表无关，删表前后行为一致）
+        self.assertEqual(TicketLightAiService._normalize_ticket_category("日结算"), "日结")
         self.assertEqual(TicketLightAiService._normalize_ticket_category("优惠券"), "券")
-        self.assertEqual(TicketLightAiService._normalize_ticket_category("pos客户端"), "POS客户端")
+        self.assertEqual(TicketLightAiService._normalize_ticket_category("客户端"), "POS客户端")
+        self.assertEqual(TicketLightAiService._normalize_ticket_category("eservice"), "eservice")
+        # 无包含关系的变体：判为预设外（旧别名表分别映射为 POS卡死/支持类/促销，现返回空）
+        self.assertEqual(TicketLightAiService._normalize_ticket_category("死机"), "")
+        self.assertEqual(TicketLightAiService._normalize_ticket_category("support"), "")
+        self.assertEqual(TicketLightAiService._normalize_ticket_category("promotion"), "")
 
     def test_unknown_category_returns_empty_instead_of_raw(self):
         """预设外自由文本返回空字符串（旧兜底会把原文写入库）。"""
