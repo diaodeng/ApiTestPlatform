@@ -101,7 +101,7 @@
       <el-table-column label="最近状态" align="center" width="100">
         <template #default="scope">
           <el-tag :type="statusTagType(scope.row.lastStatus)">
-            {{ scope.row.lastStatus || "未执行" }}
+            {{ STATUS_LABELS[scope.row.lastStatus] || scope.row.lastStatus || "未执行" }}
           </el-tag>
         </template>
       </el-table-column>
@@ -330,7 +330,7 @@
         <el-descriptions-item label="队列">{{ form.queueName }}</el-descriptions-item>
         <el-descriptions-item label="调度类型">{{ scheduleTypeLabel(form.scheduleType) }}</el-descriptions-item>
         <el-descriptions-item label="调度表达式">{{ scheduleDisplay(form) }}</el-descriptions-item>
-        <el-descriptions-item label="最近状态">{{ form.lastStatus || "未执行" }}</el-descriptions-item>
+        <el-descriptions-item label="最近状态">{{ STATUS_LABELS[form.lastStatus] || form.lastStatus || "未执行" }}</el-descriptions-item>
         <el-descriptions-item label="最近执行">{{ parseTime(form.lastRunAt) }}</el-descriptions-item>
         <el-descriptions-item label="累计执行次数">{{ form.runCount }}</el-descriptions-item>
         <el-descriptions-item label="是否启用">{{ form.enabled ? "启用" : "停用" }}</el-descriptions-item>
@@ -547,11 +547,21 @@ function scheduleDisplay(row) {
   return row.cronExpression || "-";
 }
 
+// 最近状态中文标签（与调度日志页 log.vue 的 STATUS_LABELS 同口径；后端可能取值见 celery_tasks/celery_job_service）
+const STATUS_LABELS = {
+  success: "成功",
+  failed: "失败",
+  running: "运行中",
+  skipped: "跳过",
+  revoked: "已终止",
+};
+
 function statusTagType(status) {
   if (status === "success") return "success";
   if (status === "failed") return "danger";
   if (status === "running") return "warning";
   if (status === "skipped") return "info";
+  if (status === "revoked") return "danger";
   return "";
 }
 
