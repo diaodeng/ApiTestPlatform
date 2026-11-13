@@ -9,7 +9,7 @@
         <el-icon><Paperclip /></el-icon>
         添加文件
       </button>
-      <span class="editor-toolbar-tip">支持粘贴截图 / 拖拽图片，最多 {{ maxImages }} 张；文件最多 {{ maxFiles }} 个（单个 ≤30MB），与文字混排时将拆分发送；输入 @ 搜索群成员插入真实 @</span>
+      <span class="editor-toolbar-tip">支持粘贴/拖拽截图和文件（csv/word/excel 等作为附件），图片最多 {{ maxImages }} 张、文件最多 {{ maxFiles }} 个（单个 ≤30MB）；文件与文字混排时将拆分发送；输入 @ 搜索群成员插入真实 @</span>
     </div>
     <div class="editor-body">
       <editor-content :editor="editor" class="editor-content-host" />
@@ -522,18 +522,37 @@
   }
 
   /**
-   * 粘贴/拖拽的剪贴板文件处理：仅接管"纯图片无文本"的剪贴板
-   * （截图粘贴主场景；Word/网页富文本复制夹带的位图不采集，防误传）。
+   * 粘贴/拖拽的剪贴板文件处理：
+   * 1) 非图片文件（csv/word/excel 等，来自资源管理器复制文件）→ 进附件链路，文件优先于文本；
+   * 2) 纯图片无文本 → 插入正文图片（截图粘贴主场景；Word/网页富文本复制夹带的位图
+   *    因随文本一起出现，不采集，防误传）。
    * @param {DataTransfer} dataTransfer 剪贴板/拖拽数据。
    * @param {Event} event 原生事件。
    * @returns {boolean} 是否已接管（true 阻止编辑器默认行为）。
    */
   function handleClipboardFiles(dataTransfer, event) {
+    const allFiles = Array.from(dataTransfer?.files || []);
+    const imageFiles = allFiles.filter((file) => file.type && file.type.startsWith('image/'));
+    const otherFiles = allFiles.filter((file) => !(file.type && file.type.startsWith('image/')));
+    if (!imageFiles.length && !otherFiles.length) return false;
+    if (otherFiles.length) {
+      // 非图片文件走附件链路：与文件选择入口保持一致（内部评论不支持、数量上限、混排确认都在 insertCommentFile/入口层处理）
+      if (props.internal) {
+        ElMessage.warning('内部评论暂不支持文件附件');
+        return false;
+      }
+      const remain = props.maxFiles - files.value.length;
+      if (otherFiles.length > remain) {
+        ElMessage.warning(`单条评论最多 ${props.maxFiles} 个文件，已忽略超出部分`);
+      }
+      event.preventDefault();
+      otherFiles.slice(0, Math.max(remain, 0)).forEach((file) => insertCommentFile(file));
+      return true;
+    }
     const text = String(dataTransfer?.getData?.('text/plain') || '').trim();
-    const files = Array.from(dataTransfer?.files || []).filter((file) => file.type && file.type.startsWith('image/'));
-    if (!files.length || text) return false;
+    if (text) return false;
     event.preventDefault();
-    files.forEach((file) => insertImageFile(file));
+    imageFiles.forEach((file) => insertImageFile(file));
     return true;
   }
 
