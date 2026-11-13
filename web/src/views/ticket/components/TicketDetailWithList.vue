@@ -174,10 +174,8 @@
   const projectVendorMapLoading = ref(false);
   const projectVendorMapSubmitting = ref(false);
   const aiTaskLoading = ref(false);
-  const {
-    modelOptions: aiAnalysisModelOptions,
-    loadModelOptions: loadAiAnalysisModelOptions,
-  } = useAiProviderModelOptions();
+  const { modelOptions: aiAnalysisModelOptions, loadModelOptions: loadAiAnalysisModelOptions } =
+    useAiProviderModelOptions();
   const aiTaskList = ref([]);
   const aiTaskTotal = ref(0);
   // detailVersionOptions 已通过 useOptions() 提供
@@ -394,14 +392,15 @@
   const aiPromptLayerItems = computed(() => [
     { key: 'project', label: '项目默认提示词', layer: aiPromptLayers.value.project },
     { key: 'moduleCommon', label: '模块通用说明', layer: aiPromptLayers.value.moduleCommon },
-    { key: 'moduleProject', label: '项目模块说明', layer: aiPromptLayers.value.moduleProject }
+    { key: 'moduleProject', label: '项目模块说明', layer: aiPromptLayers.value.moduleProject },
   ]);
   const aiPromptHintTitle = computed(() => {
     const projectName =
       aiPromptLayers.value?.project?.projectName || detail.value.projectName || '';
     const moduleName =
       aiPromptLayers.value?.moduleProject?.moduleName || detail.value.moduleName || '';
-    const moduleCode = aiPromptLayers.value?.moduleCommon?.moduleCode || detail.value.moduleCode || '';
+    const moduleCode =
+      aiPromptLayers.value?.moduleCommon?.moduleCode || detail.value.moduleCode || '';
     const parts = ['AI 分析会自动叠加默认提示词'];
     if (projectName) parts.push(`项目：${projectName}`);
     if (moduleName) parts.push(`模块：${moduleName}`);
@@ -430,9 +429,7 @@
 
   function isCurrentDetailRequest(ticketId, generation) {
     return (
-      props.open &&
-      currentTicketId.value === ticketId &&
-      detailRequestGeneration === generation
+      props.open && currentTicketId.value === ticketId && detailRequestGeneration === generation
     );
   }
 
@@ -460,16 +457,20 @@
         if (!isCurrentDetailRequest(ticketId, generation)) return;
         const payload = response?.data || {};
         similarTickets.value = payload.items || [];
-        symptomTickets.value = payload.symptomTickets || payload.items?.filter((item) => item.matchType !== 'case') || [];
-        caseTickets.value = payload.caseTickets || payload.items?.filter((item) => item.matchType === 'case') || [];
+        symptomTickets.value =
+          payload.symptomTickets ||
+          payload.items?.filter((item) => item.matchType !== 'case') ||
+          [];
+        caseTickets.value =
+          payload.caseTickets || payload.items?.filter((item) => item.matchType === 'case') || [];
         similarStatus.value = payload.status || 'ready';
         similarError.value = payload.message || '';
       })
       .catch((error) => {
         if (!isCurrentDetailRequest(ticketId, generation)) return;
         similarTickets.value = [];
-    symptomTickets.value = [];
-    caseTickets.value = [];
+        symptomTickets.value = [];
+        caseTickets.value = [];
         similarStatus.value = 'failed';
         similarError.value = error?.message || '相似工单加载失败';
       })
@@ -631,12 +632,14 @@
     }
     issueBindExistingForm.value = buildIssueBindExistingForm();
     issueOptions.value = detail.value.issueId
-      ? [{
-          issueId: detail.value.issueId,
-          issueNo: detail.value.issueNo,
-          title: detail.value.issueTitle,
-          status: detail.value.issueStatus,
-        }]
+      ? [
+          {
+            issueId: detail.value.issueId,
+            issueNo: detail.value.issueNo,
+            title: detail.value.issueTitle,
+            status: detail.value.issueStatus,
+          },
+        ]
       : [];
     issueBindExistingOpen.value = true;
   }
@@ -653,18 +656,21 @@
       moduleId: detail.value.moduleId || undefined,
       pageNum: 1,
       pageSize: 20,
-    }).then((response) => {
-      const rows = response.rows || response.data || [];
-      const current = issueOptions.value.find(
-        (item) => String(item.issueId) === String(detail.value.issueId)
-      );
-      issueOptions.value = current && !rows.some((item) => String(item.issueId) === String(current.issueId))
-        ? [current, ...rows]
-        : rows;
-      return issueOptions.value;
-    }).finally(() => {
-      issueBindExistingLoading.value = false;
-    });
+    })
+      .then((response) => {
+        const rows = response.rows || response.data || [];
+        const current = issueOptions.value.find(
+          (item) => String(item.issueId) === String(detail.value.issueId)
+        );
+        issueOptions.value =
+          current && !rows.some((item) => String(item.issueId) === String(current.issueId))
+            ? [current, ...rows]
+            : rows;
+        return issueOptions.value;
+      })
+      .finally(() => {
+        issueBindExistingLoading.value = false;
+      });
   }
 
   function submitIssueBindExisting() {
@@ -681,13 +687,15 @@
         relationType: issueBindExistingForm.value.relationType || 'manual',
         confirmed: issueBindExistingForm.value.confirmed !== false,
         remark: issueBindExistingForm.value.remark || '',
-      }).then(() => {
-        proxy.$modal.msgSuccess(currentIssueId ? '问题实例已更换' : '问题实例关联成功');
-        issueBindExistingOpen.value = false;
-        return Promise.all([refreshDetail(), emitChanged()]);
-      }).finally(() => {
-        issueActionLoading.value = false;
-      });
+      })
+        .then(() => {
+          proxy.$modal.msgSuccess(currentIssueId ? '问题实例已更换' : '问题实例关联成功');
+          issueBindExistingOpen.value = false;
+          return Promise.all([refreshDetail(), emitChanged()]);
+        })
+        .finally(() => {
+          issueActionLoading.value = false;
+        });
     };
     if (currentIssueId && String(currentIssueId) !== String(targetIssueId)) {
       proxy.$modal.confirm('当前工单已有问题归属，是否确认更换为所选问题？').then(execute);
@@ -1172,7 +1180,11 @@
       return Promise.resolve();
     }
     aiAnalysisLogPullLoading.value = true;
-    return listTicketLogPulls(currentTicketId.value, { pageNum: 1, pageSize: 100, status: 'success' })
+    return listTicketLogPulls(currentTicketId.value, {
+      pageNum: 1,
+      pageSize: 100,
+      status: 'success',
+    })
       .then((response) => {
         const rows = response.rows || [];
         aiAnalysisLogPullOptions.value = rows;
@@ -1196,7 +1208,9 @@
    */
   function formatAiAnalysisLogPullOption(record) {
     const timeText = record.modifyTime || record.finishedAt || record.createTime || '无时间';
-    const locationText = [record.storeId, record.posNo ? `POS${record.posNo}` : ''].filter(Boolean).join(' / ');
+    const locationText = [record.storeId, record.posNo ? `POS${record.posNo}` : '']
+      .filter(Boolean)
+      .join(' / ');
     return `#${record.id} · ${timeText}${locationText ? ` · ${locationText}` : ''}`;
   }
 
@@ -1330,7 +1344,9 @@
       return;
     }
     proxy.$modal
-      .confirm(`是否确认取消 AI 分析任务 #${row.taskId}？取消后执行中的分析将停止，已消耗的 Token 会计入统计。`)
+      .confirm(
+        `是否确认取消 AI 分析任务 #${row.taskId}？取消后执行中的分析将停止，已消耗的 Token 会计入统计。`
+      )
       .then(() => {
         aiAnalysisCancelLoading.value = true;
         return cancelTicketAiAnalysis(currentTicketId.value, row.taskId);
@@ -1484,13 +1500,13 @@
     () => [props.open, props.ticketId],
     ([openValue, ticketId]) => {
       const resolvedTicketId = Number(ticketId);
-    if (!openValue || !Number.isFinite(resolvedTicketId) || resolvedTicketId <= 0) {
-      return;
-    }
-    if (resolvedTicketId === currentTicketId.value && detail.value.ticketId) {
-      return;
-    }
-    openDetail({ ticketId: resolvedTicketId });
+      if (!openValue || !Number.isFinite(resolvedTicketId) || resolvedTicketId <= 0) {
+        return;
+      }
+      if (resolvedTicketId === currentTicketId.value && detail.value.ticketId) {
+        return;
+      }
+      openDetail({ ticketId: resolvedTicketId });
     },
     { immediate: true }
   );
@@ -1528,15 +1544,6 @@
               {{ getOptionLabel(ticketStatusOptions, detail.status) }}
             </el-tag>
           </el-descriptions-item>
-          <el-descriptions-item label="当前处理人">{{
-            detail.currentAssigneeName || '-'
-          }}</el-descriptions-item>
-          <el-descriptions-item label="所属项目">{{
-            detail.projectName || detail.merchantName || '-'
-          }}</el-descriptions-item>
-          <el-descriptions-item label="所属模块">{{
-            detail.moduleName || '-'
-          }}</el-descriptions-item>
           <el-descriptions-item label="外部链接">
             <el-link
               v-if="resolveTicketDetailUrl(detail)"
@@ -1548,14 +1555,32 @@
             </el-link>
             <span v-else>-</span>
           </el-descriptions-item>
+          <el-descriptions-item label="一线人员">{{
+            detail.firstLineAssigneeName || '-'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="当前处理人">{{
+            detail.currentAssigneeName || '-'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="内部优先级">{{
+            detail.internalPriority || '-'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="所属项目">{{
+            detail.projectName || detail.merchantName || '-'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="所属模块">{{
+            detail.moduleName || '-'
+          }}</el-descriptions-item>
           <el-descriptions-item label="工单类型">{{
             formatIssueType(detail)
           }}</el-descriptions-item>
           <el-descriptions-item label="根因分类">{{
             formatStatOption(rootCauseTypeOptions, detail.rootCauseType)
           }}</el-descriptions-item>
-          <el-descriptions-item label="内部优先级">{{
-            detail.internalPriority || '-'
+          <el-descriptions-item label="提交时间">{{
+            parseTime(detail.submitTime) || '-'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="创建时间">{{
+            parseTime(detail.createTime) || '-'
           }}</el-descriptions-item>
           <el-descriptions-item label="问题实例操作" :span="3">
             <!-- 已归因时展示问题标题链接，点击在新标签页打开问题实例详情（含相关工单列表） -->
@@ -1862,7 +1887,9 @@
             :value="item.value"
           />
         </el-select>
-        <div class="form-item-tip">仅展示当前 Provider 支持的分析执行器；不选择时按 Provider 默认执行器执行。</div>
+        <div class="form-item-tip">
+          仅展示当前 Provider 支持的分析执行器；不选择时按 Provider 默认执行器执行。
+        </div>
       </el-form-item>
       <el-form-item label="分析日志">
         <el-select
@@ -1896,7 +1923,8 @@
           <el-option label="本次不回帖" value="off" />
         </el-select>
         <div class="form-item-tip">
-          分析完成后把 AI 结果回帖到该工单在工单群的话题；需在同步自动化群推送中启用并按推送时机发送。
+          分析完成后把 AI
+          结果回帖到该工单在工单群的话题；需在同步自动化群推送中启用并按推送时机发送。
         </div>
       </el-form-item>
       <el-form-item label="日志模式">
@@ -2003,8 +2031,12 @@
               <el-tag v-if="item.layer?.matched" type="success" size="small">已加载</el-tag>
               <el-tag v-else type="info" size="small">未配置</el-tag>
             </div>
-            <div v-if="item.layer?.moduleCode" class="form-item-tip">模块编码：{{ item.layer.moduleCode }}</div>
-            <pre v-if="item.layer?.promptText" class="ai-prompt-layer-content">{{ item.layer.promptText }}</pre>
+            <div v-if="item.layer?.moduleCode" class="form-item-tip">
+              模块编码：{{ item.layer.moduleCode }}
+            </div>
+            <pre v-if="item.layer?.promptText" class="ai-prompt-layer-content">{{
+              item.layer.promptText
+            }}</pre>
             <div v-else class="form-item-tip">{{ item.layer?.reason || '当前没有可用说明' }}</div>
           </div>
         </el-collapse-item>
@@ -2178,7 +2210,10 @@
         <pre class="json-block task-detail-block">{{ aiTaskDetailPayload.promptText || '-' }}</pre>
       </el-tab-pane>
       <el-tab-pane label="原始输出">
-        <MarkdownView class="task-detail-markdown" :content="aiTaskDetailPayload.rawOutput || '-'" />
+        <MarkdownView
+          class="task-detail-markdown"
+          :content="aiTaskDetailPayload.rawOutput || '-'"
+        />
       </el-tab-pane>
       <el-tab-pane label="分析结果">
         <!-- 结构化结果按字段名逐块 markdown 渲染，纯 JSON 视图保留在"原始JSON"页签 -->
@@ -2248,8 +2283,18 @@
         </el-col>
         <el-col :span="12">
           <el-form-item label="关联版本" prop="versionId">
-            <el-select v-model="aiRepoMappingForm.versionId" placeholder="请选择版本" filterable style="width: 100%">
-              <el-option v-for="item in detailVersionOptions" :key="item.value" :label="item.label" :value="item.value" />
+            <el-select
+              v-model="aiRepoMappingForm.versionId"
+              placeholder="请选择版本"
+              filterable
+              style="width: 100%"
+            >
+              <el-option
+                v-for="item in detailVersionOptions"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+              />
             </el-select>
           </el-form-item>
         </el-col>
@@ -2483,7 +2528,12 @@
         <el-switch v-model="issueBindExistingForm.confirmed" />
       </el-form-item>
       <el-form-item label="备注">
-        <el-input v-model="issueBindExistingForm.remark" type="textarea" :rows="3" maxlength="500" />
+        <el-input
+          v-model="issueBindExistingForm.remark"
+          type="textarea"
+          :rows="3"
+          maxlength="500"
+        />
       </el-form-item>
     </el-form>
     <template #footer>
