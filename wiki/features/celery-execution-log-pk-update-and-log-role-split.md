@@ -170,3 +170,43 @@ interface_auth.py（壳→本体）、server.py、security_2fa_controller.py、t
 - `import server` 成功 + 路由权限扫描识别 313 权限码/632 路径（切面 isinstance 判断在新位置仍生效）；
 - 鉴权行为回归：超管通配/精确命中/未授权拦截/PermDef 归一/列表 any 模式全过；
 - 44 个直接相关测试 + 全量 1204 过（1 failed + 6 error 均为存量：feishu 引擎压力用例 stash 基线同炸、其余 dev 库连不上）；ruff 全过（含 I001 导入排序修正）。
+
+---
+
+## 追加（11-14）：方案 C 两处实现缺陷修复（prod 实证）
+
+### 暴露过程
+
+17a5b2d3 部署后 prod 日志刷 `更新任务日志失败：type object 'CeleryTaskExecutionLog' has no attribute 'id'`，
+所有执行日志终态更新静默失败、全部卡 running（任务行 last_status 正常，任务显示成功——与 2026-11-13 深夜
+32339500 卡"执行中"现象同源，当时误判为重投递双行，实为下述缺陷）。
+
+### 缺陷一：主键列名写错
+
+模型主键是 `log_id`（celery_job_models.py:81），方案 C 代码写了 `row.id` 和
+`CeleryTaskExecutionLog.id`：create 返回主键时 AttributeError 被吞恒返回 None；
+降级分支同样写错再抛同错误。终态更新整体瘫痪。
+
+### 缺陷二：降级分支 Query.update() 带 limit 非法
+
+降级路径 `order_by(log_id.desc()).limit(1)` 直接接 `.update()`，SQLAlchemy 抛
+`InvalidRequestError: Can't call Query.update() when limit() has been called`——即使缺陷一修好降级路径也不工作。
+
+### 修复
+
+celery_tasks.py `_create_execution_log`/`_update_execution_log`：
+- `row.id`→`row.log_id`、`CeleryTaskExecutionLog.id`→`.log_id`（附注释防再犯）；
+- 降级分支改为先查出目标行主键（业务键+未终态+order by log_id desc first），再按主键 update——
+  绕开 limit+update 限制，语义不变。
+
+### 为什么本地没测出来
+
+24 个回归用例全部 mock 掉 DB 层，`row.id` 这类属性错误只有真实 ORM 加载/flush 才暴露。
+补验方式：真实 SQLAlchemy + SQLite 内存表跑 create→主键更新/降级更新/全终态不误伤/同键取最新四场景全过。
+教训：**改 SQLA 查询代码的验证必须过真实 ORM，mock 测试对属性/方言错误零防护**。
+
+### 部署与存量处理
+
+- 部署：仅服务端重启（可与 cfd290e8 一起发）。
+- 存量修数：17a5b2d3 部署后产生的卡 running 执行日志（status='running' 且所属任务已终态）需一次性
+  置 failed；此后新执行不再产生。

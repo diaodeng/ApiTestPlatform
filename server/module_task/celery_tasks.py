@@ -519,7 +519,8 @@ def _create_execution_log(
         # 方案C：执行日志后续更新一律按本次插入行的主键定位，
         # 避免"按 (task_id, owner_type, celery_task_id) 三键批量更新"
         # 在消息重投递等场景下把同键的其他记录（如 skipped 行）整行覆盖。
-        return row.id
+        # ⚠️ 主键列名是 log_id（非 id），写错会在终态更新时 AttributeError 导致日志永久卡 running。
+        return row.log_id
     except Exception as exc:
         session.rollback()
         logger.exception(f"写入任务日志失败[{payload.get('task_id')}]：{exc}")
@@ -567,22 +568,32 @@ def _update_execution_log(
         # 历史兼容：主键缺失（如旧记录降级场景）才按业务键过滤，且强制叠加
         # "尚未终态"（finished_at 为空）条件，防止把同键历史记录整行覆盖。
         if execution_log_id:
-            query = session.query(CeleryTaskExecutionLog).filter(
-                CeleryTaskExecutionLog.id == execution_log_id
-            )
+            # 主键定位（精确更新本次执行自己的日志行）
+            target_id = execution_log_id
         else:
-            query = (
-                session.query(CeleryTaskExecutionLog)
+            # 历史兼容降级：主键缺失才按业务键过滤出"尚未终态"的最新一行
+            # （⚠️ Query.update() 不支持带 limit，必须先查出主键再按主键更新），
+            # 防止把同键历史记录整行覆盖。
+            fallback_row = (
+                session.query(CeleryTaskExecutionLog.log_id)
                 .filter(
                     CeleryTaskExecutionLog.task_id == int(payload.get("task_id") or 0),
                     CeleryTaskExecutionLog.owner_type == str(payload.get("owner_type") or "sys"),
                     CeleryTaskExecutionLog.celery_task_id == celery_task_id,
                     CeleryTaskExecutionLog.finished_at.is_(None),
                 )
-                .order_by(CeleryTaskExecutionLog.id.desc())
-                .limit(1)
+                .order_by(CeleryTaskExecutionLog.log_id.desc())
+                .first()
             )
-        updated_count = query.update(update_fields)
+            target_id = fallback_row[0] if fallback_row else None
+
+        updated_count = 0
+        if target_id:
+            updated_count = (
+                session.query(CeleryTaskExecutionLog)
+                .filter(CeleryTaskExecutionLog.log_id == target_id)
+                .update(update_fields)
+            )
         if not updated_count:
             session.add(
                 CeleryTaskExecutionLog(
