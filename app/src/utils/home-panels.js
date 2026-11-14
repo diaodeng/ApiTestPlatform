@@ -19,6 +19,8 @@ const PANEL_PERMISSIONS = {
   syncops: 'ticket:sync:config:list',
   // 列表/报告/执行任一权限即可进入（页面内按能力降级）
   case: 'hrm:case:run || hrm:report:list || hrm:history:list',
+  // Jenkins构建：Job 查看或构建查看任一权限即可进入（页面内按能力降级）
+  jenkins: 'jenkins:job:list || jenkins:build:list || jenkins:instance:list',
   settings: ''
 }
 

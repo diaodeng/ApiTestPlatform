@@ -84,6 +84,11 @@ async def init_create_table():
         ticket_backend_log_probe_record_do as _ticket_backend_log_probe_record_do,  # noqa: F401
     )
 
+    # Jenkins 实例与操作审计表：显式注册模型保证 create_all 能建出该表。
+    from modules.jenkins.entity.do import (
+        jenkins_do as _jenkins_do,  # noqa: F401
+    )
+
     Base.metadata.create_all(bind=engine)
     _ensure_large_sys_config_value_column()
     _ensure_ticket_log_pull_ticket_id_nullable()

@@ -52,6 +52,7 @@ export const HOME_PANELS = [
   { key: 'qtrjob', label: 'QTR任务' },
   { key: 'syncops', label: '同步操作' },
   { key: 'case', label: '用例执行' },
+  { key: 'jenkins', label: 'Jenkins构建' },
   { key: 'settings', label: '设置' }
 ]
 

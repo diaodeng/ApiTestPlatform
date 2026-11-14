@@ -76,6 +76,14 @@
       }
     },
     {
+      "path": "pages/jenkins/console",
+      "style": {
+        "navigationBarTitleText": "构建日志",
+        "navigationBarBackgroundColor": "#2a2a35",
+        "navigationBarTextStyle": "white"
+      }
+    },
+    {
       "path": "pages/login/login",
       "style": {
         "navigationBarTitleText": "登录",

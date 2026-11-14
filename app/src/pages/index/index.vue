@@ -69,6 +69,14 @@
     </home-panel>
 
     <home-panel
+      :active="activePanel === 'jenkins'"
+      :refreshable="true"
+      @refresh="onPanelRefresh"
+    >
+      <panel-jenkins ref="jenkinsRef" />
+    </home-panel>
+
+    <home-panel
       :active="activePanel === 'settings'"
     >
       <panel-settings ref="settingsRef" @switched="onServerSwitched" />
@@ -121,6 +129,7 @@ const ticketStatsRef = ref(null)
 const jobRef = ref(null)
 const qtrJobRef = ref(null)
 const caseRef = ref(null)
+const jenkinsRef = ref(null)
 const settingsRef = ref(null)
 
 /** 面板组件引用映射：key → ref（lazyInit 按 key 取用；syncops 无数据初始化不注册） */
@@ -131,6 +140,7 @@ const panelRefs = {
   job: jobRef,
   qtrjob: qtrJobRef,
   case: caseRef,
+  jenkins: jenkinsRef,
   settings: settingsRef
 }
 

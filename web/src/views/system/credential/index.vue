@@ -178,6 +178,7 @@ const bindingQueryParams = ref({ pageNum: 1, pageSize: 10, keyword: '', business
 const credentialTypes = [
   { value: 'browser_storage', label: '浏览器状态' }, { value: 'http_cookie', label: 'HTTP Cookie' },
   { value: 'http_token', label: 'HTTP Token' }, { value: 'http_api_key', label: 'API Key' }, { value: 'http_header', label: 'HTTP Header' },
+  { value: 'basic_auth', label: 'Basic 认证' },
 ]
 const authModes = [
   { value: 'manual', label: '手工录入' }, { value: 'http_login', label: 'HTTP 登录' }, { value: 'http_refresh', label: 'HTTP 刷新' },
@@ -190,6 +191,7 @@ const refreshStatuses = [
 const projectionOptions = [
   { value: 'playwright_storage', label: 'Playwright storageState' },
   { value: 'http_header', label: 'HTTP Header' }, { value: 'http_cookie', label: 'HTTP Cookie' },
+  { value: 'basic_auth', label: 'Basic 认证' },
 ]
 const sharingModes = [
   { value: 'shared_read', label: '共享读取' }, { value: 'exclusive_refresh', label: '独占刷新' }, { value: 'exclusive_use', label: '独占使用' },
@@ -197,17 +199,18 @@ const sharingModes = [
 const businessTypes = [
   { value: 'ticket_remote_sync', label: '远端工单同步' }, { value: 'ticket_log_pull', label: '工单日志拉取' }, { value: 'web_case', label: 'Web 用例' },
   { value: 'external_data_query', label: '大数据查询' }, { value: 'ticket_backend_log_probe', label: '后端日志探查' },
+  { value: 'jenkins', label: 'Jenkins 构建' },
 ]
 const bindingProjections = computed(() => bindingForm.businessType === 'web_case'
   ? [{ value: 'playwright_storage', label: 'Playwright storageState' }]
-  : [{ value: 'http_header', label: 'HTTP Header' }, { value: 'http_cookie', label: 'HTTP Cookie' }])
+  : [{ value: 'http_header', label: 'HTTP Header' }, { value: 'http_cookie', label: 'HTTP Cookie' }, { value: 'basic_auth', label: 'Basic 认证' }])
 const emptyBinding = () => ({ bindingId: '', bindingName: '', credentialId: '', businessType: 'ticket_remote_sync', projectionType: 'http_header', targetUrl: '', targetHostPatterns: [], sharingMode: 'shared_read', writebackEnabled: false, enabled: true, remark: '' })
 const bindingForm = reactive(emptyBinding())
 
 const credentialTypeLabel = value => credentialTypes.find(item => item.value === value)?.label || value || '-'
 const authModeLabel = value => authModes.find(item => item.value === value)?.label || value || '-'
 const businessTypeLabel = value => businessTypes.find(item => item.value === value)?.label || value || '-'
-const projectionTypeLabel = value => ({ playwright_storage: 'Playwright storageState', http_header: 'HTTP Header', http_cookie: 'HTTP Cookie' })[value] || value || '-'
+const projectionTypeLabel = value => ({ playwright_storage: 'Playwright storageState', http_header: 'HTTP Header', http_cookie: 'HTTP Cookie', basic_auth: 'Basic 认证' })[value] || value || '-'
 const refreshStatusLabel = value => ({ never: '未刷新', success: '成功', failed: '失败', conflict: '版本冲突' })[value] || value || '-'
 const refreshStatusTagType = value => ({ success: 'success', failed: 'danger', conflict: 'warning' })[value] || 'info'
 const supportsAutoRefreshMode = mode => ['http_login', 'http_refresh'].includes(mode)

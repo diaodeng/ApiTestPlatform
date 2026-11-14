@@ -35,6 +35,7 @@
 - **HTTP Cookie**：完整的 Cookie 字符串，多个键值对用分号+空格分隔，例如 `SESSION=abc123; tenant=prod; locale=zh-CN`。系统会自动解析并在请求时携带。
 - **HTTP Token**：分为三个字段——Header 名称（如 `Authorization`）、值前缀（如 `Bearer `，注意末尾空格）、Token 值（不含前缀的令牌值）。系统自动拼接为 `{值前缀}{Token}` 放入请求头。
 - **API Key / HTTP Header**：填写 Header 名称（如 `X-API-Key`）和 Header 值（密钥内容）。一个凭证只对应一组 Header 键值对。
+- **Basic 认证**：填写用户名和密码 / API Token（密码框，二选一填 Token 时也填在密码栏）。请求时系统自动拼接 `Authorization: Basic base64(用户名:密码)`，用于 Jenkins 等需要 HTTP Basic 认证的业务。凭证绑定投影方式选「Basic 认证」（`basic_auth`），配合业务场景「Jenkins 构建」使用，详见 [Jenkins构建（移动端）](jenkins_mobile.md) 的管理员配置章节。
 - **浏览器状态**：填写 Playwright `storageState` JSON，如 `{"cookies":[],"origins":[]}`。
 
 编辑已有凭证时会读取并回填已保存的敏感值，输入框默认以掩码显示；点击输入框右侧眼睛图标可临时查看明文。**把已保存的字段清空后保存，会从凭证中删除该字段**（例如清空账号和密码后保存，凭证中就不再保存登录账号）。切换凭证类型保存后，旧类型的主凭证字段会被清除，附加 Header、附加 Cookie、账号和密码等共享字段保留。

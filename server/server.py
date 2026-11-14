@@ -75,6 +75,8 @@ from modules.configuration_task.controller.resource_controller import resourceCo
 from modules.configuration_task.controller.task_controller import taskController
 from modules.configuration_task.perms import register as register_configuration_task_permission_defs
 from modules.credential.controller.credential_controller import credentialController
+from modules.jenkins.controller.jenkins_controller import jenkinsController
+from modules.jenkins.perms import register as register_jenkins_permission_defs
 from modules.metrics.controller.metrics_collector_controller import metricsCollectorController
 from modules.metrics.perms import register as register_metrics_permission_defs
 from modules.metrics.service.metrics_collector_runtime_service import MetricsCollectorRuntimeService
@@ -126,6 +128,7 @@ async def lifespan(app: FastAPI):
         register_metrics_permission_defs()
         register_unidata_permission_defs()
         register_configuration_task_permission_defs()
+        register_jenkins_permission_defs()
         sync_registered_menus(app)
         # 默认工作流初始化：init_default_workflow 已异步化（批1-2），事件循环内必须用
         # AsyncSession + await 调用，同步 Session 直调会拿到从未执行的协程（存量泄漏已修）；
@@ -206,6 +209,7 @@ controller_list = [
     {"router": aiPromptTemplateController, "tags": ["系统管理-AI提示词管理"]},
     {"router": apiKeyController, "tags": ["系统管理-API Key管理"]},
     {"router": credentialController, "tags": ["系统管理-统一凭证管理"]},
+    {"router": jenkinsController, "tags": ["Jenkins构建管理"]},
     {"router": noticeController, "tags": ["系统管理-通知公告管理"]},
     {"router": hostManageController, "tags": ["系统管理-Host管理"]},
     {"router": hostAgentBootstrapController, "tags": ["系统管理-Host管理"]},

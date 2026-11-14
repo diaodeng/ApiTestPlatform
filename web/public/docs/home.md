@@ -67,6 +67,7 @@
 - [插件管理](client/plugins.md)——客户端插件下载与更新。
 - [桌面客户端界面（pywebview）](client/pywebview-ui.md)——client_new 界面说明。
 - [移动端 App](mobile_app.md)——移动端工单处理与大数据查询。
+- [Jenkins构建（移动端）](jenkins_mobile.md)——App 内触发/观察/停止 Jenkins 构建与日志查看。
 
 ## 更新记录
 
