@@ -1,6 +1,6 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from modules.jenkins.dao.jenkins_dao import JenkinsInstanceDao
+from modules.jenkins.service.jenkins_binding_service import JenkinsBindingService
 from modules.jenkins.service.jenkins_client_service import (
     CONSOLE_CHUNK_CHAR_LIMIT,
     JenkinsClientService,
@@ -22,15 +22,15 @@ class JenkinsConsoleService:
     """
 
     @staticmethod
-    async def get_console(db: AsyncSession, instance_id: int, job_name: str, build_number: int, start: int) -> dict:
+    async def get_console(
+        db: AsyncSession, binding_id: int, user_name: str, job_name: str, build_number: int, start: int
+    ) -> dict:
         """拉取一次增量日志。返回 {text, offset, moreData, building, result, truncated}。"""
-        row = await JenkinsInstanceDao.get_instance(db, instance_id)
-        if not row:
-            raise ValueError("实例不存在或已删除")
+        row = await JenkinsBindingService.get_visible_binding(db, binding_id, user_name)
         text, headers = await JenkinsClientService.request_text(
             db,
-            row.base_url,
-            row.credential_binding_id,
+            row.target_url,
+            row.binding_id,
             f"/job/{job_name}/{build_number}/logText/progressiveText",
             params={"start": str(start)},
         )
@@ -43,7 +43,7 @@ class JenkinsConsoleService:
             text = text[:CONSOLE_CHUNK_CHAR_LIMIT]
             truncated = True
         building, result = await JenkinsConsoleService._get_build_state(
-            db, row.base_url, row.credential_binding_id, job_name, build_number
+            db, row.target_url, row.binding_id, job_name, build_number
         )
         return {
             "text": text,

@@ -1,18 +1,18 @@
 <template>
   <view class="jenkins-page">
-    <!-- 实例选择：横向滚动芯片，单选；无实例时展示空态 -->
+    <!-- 连接选择：横向滚动芯片，单选；默认项（isDefault）由 Web「Jenkins账号」页设置 -->
     <view class="filter-actions">
       <scroll-view scroll-x class="instance-scroll">
         <view class="instance-row">
           <view
-            v-for="item in instanceList"
-            :key="item.instanceId"
+            v-for="item in bindingList"
+            :key="item.bindingId"
             class="action-chip"
-            :class="{ active: currentInstanceId === item.instanceId }"
+            :class="{ active: currentBindingId === item.bindingId }"
             @click="onSelectInstance(item)"
           >
-            <text>{{ item.instanceName }}</text>
-            <text v-if="!item.enabled" class="chip-disabled">停用</text>
+            <text>{{ item.bindingName }}</text>
+            <text v-if="item.ownerScope === 'personal'" class="chip-personal">我的</text>
           </view>
         </view>
       </scroll-view>
@@ -172,7 +172,7 @@
  */
 import { ref, computed } from 'vue'
 import {
-  listInstances,
+  listBindings,
   listJobs,
   getJobDetail,
   triggerBuild,
@@ -180,10 +180,10 @@ import {
   stopBuild
 } from '../../api/jenkins'
 
-/** 实例与选中状态 */
-const instanceList = ref([])
-const currentInstanceId = ref(null)
-const currentInstanceName = ref('')
+/** 连接（绑定）与选中状态：bindingId 即实例标识（shared=共享/personal=个人） */
+const bindingList = ref([])
+const currentBindingId = ref(null)
+const currentBindingName = ref('')
 
 /** Job 列表状态 */
 const jobList = ref([])
@@ -203,10 +203,10 @@ const buildsJob = ref(null)
 const buildsLoading = ref(false)
 const builds = ref([])
 
-/** 空态文案：区分"没有实例"与"没有 Job" */
+/** 空态文案：区分"没有连接"与"没有 Job" */
 const emptyText = computed(() => {
-  if (instanceList.value.length === 0) return '暂无可用 Jenkins 实例，请联系管理员在后台配置'
-  return keyword.value ? '没有匹配的 Job' : '该实例下暂无顶层 Job'
+  if (bindingList.value.length === 0) return '暂无可用 Jenkins 连接，请联系管理员配置或到 Web 端「Jenkins账号」页添加个人连接'
+  return keyword.value ? '没有匹配的 Job' : '该连接下暂无顶层 Job'
 })
 
 /**
@@ -283,37 +283,38 @@ function choiceIndex(param) {
 }
 
 /**
- * 拉取实例列表并选中首个可用实例。
+ * 拉取连接列表并选中默认项（isDefault）或首个可用连接。
  * 静默处理错误（请求封装已 toast），空态由 emptyText 呈现。
  */
 async function fetchInstances() {
   try {
-    const res = await listInstances()
+    const res = await listBindings()
     const rows = Array.isArray(res.data) ? res.data : []
-    instanceList.value = rows
-    const preferred = rows.find((item) => item.enabled) || rows[0]
+    bindingList.value = rows
+    // 默认项优先（用户在 Web「Jenkins账号」页设置），未设置时取第一个
+    const preferred = rows.find((item) => item.isDefault) || rows.find((item) => item.enabled) || rows[0]
     if (preferred) {
-      currentInstanceId.value = preferred.instanceId
-      currentInstanceName.value = preferred.instanceName
+      currentBindingId.value = preferred.bindingId
+      currentBindingName.value = preferred.bindingName
       await fetchJobs()
     } else {
-      currentInstanceId.value = null
+      currentBindingId.value = null
       jobList.value = []
     }
   } catch (error) {
-    instanceList.value = []
+    bindingList.value = []
     jobList.value = []
   }
 }
 
 /**
- * 切换实例并重载 Job 列表。
- * @param {object} item 实例对象
+ * 切换连接并重载 Job 列表。
+ * @param {object} item 连接对象（绑定）
  */
 async function onSelectInstance(item) {
-  if (currentInstanceId.value === item.instanceId) return
-  currentInstanceId.value = item.instanceId
-  currentInstanceName.value = item.instanceName
+  if (currentBindingId.value === item.bindingId) return
+  currentBindingId.value = item.bindingId
+  currentBindingName.value = item.bindingName
   jobList.value = []
   await fetchJobs()
 }
@@ -356,7 +357,7 @@ async function openBuild(job) {
   paramLoading.value = true
   buildParams.value = []
   try {
-    const res = await getJobDetail(currentInstanceId.value, job.name)
+    const res = await getJobDetail(currentBindingId.value, job.name)
     const data = res.data || {}
     buildParams.value = (data.parameters || []).map((param) => ({
       ...param,
@@ -396,7 +397,7 @@ async function submitBuild() {
 async function doSubmit(job, parameters) {
   buildSubmitting.value = true
   try {
-    const res = await triggerBuild(currentInstanceId.value, job.name, parameters)
+    const res = await triggerBuild(currentBindingId.value, job.name, parameters)
     const data = res.data || {}
     uni.showToast({
       title: data.buildNumber ? `已触发 #${data.buildNumber}` : '已提交到 Jenkins 队列',
@@ -431,7 +432,7 @@ async function loadBuilds() {
   if (!buildsJob.value) return
   buildsLoading.value = true
   try {
-    const res = await listBuilds(currentInstanceId.value, buildsJob.value.name)
+    const res = await listBuilds(currentBindingId.value, buildsJob.value.name)
     const data = res.data || {}
     builds.value = Array.isArray(data.builds) ? data.builds : []
   } catch (error) {
@@ -452,7 +453,7 @@ function confirmStop(job, buildNumber) {
     content: `确定停止「${job.name}」#${buildNumber} 吗？正在执行的构建将被中断。`,
     success: (res) => {
       if (!res.confirm) return
-      stopBuild(currentInstanceId.value, job.name, buildNumber)
+      stopBuild(currentBindingId.value, job.name, buildNumber)
         .then(() => {
           uni.showToast({ title: '已提交停止请求', icon: 'success' })
           loadBuilds()
@@ -470,7 +471,7 @@ function confirmStop(job, buildNumber) {
 function goConsole(job, buildNumber) {
   buildsVisible.value = false
   uni.navigateTo({
-    url: `/pages/jenkins/console?instanceId=${currentInstanceId.value}&instanceName=${encodeURIComponent(currentInstanceName.value)}&jobName=${encodeURIComponent(job.name)}&buildNumber=${buildNumber}`
+    url: `/pages/jenkins/console?bindingId=${currentBindingId.value}&instanceName=${encodeURIComponent(currentBindingName.value)}&jobName=${encodeURIComponent(job.name)}&buildNumber=${buildNumber}`
   })
 }
 
@@ -486,8 +487,8 @@ function init() {
  */
 function resetForServerSwitch() {
   keyword.value = ''
-  instanceList.value = []
-  currentInstanceId.value = null
+  bindingList.value = []
+  currentBindingId.value = null
   jobList.value = []
   buildVisible.value = false
   buildsVisible.value = false
@@ -538,10 +539,10 @@ defineExpose({ init, refresh, resetForServerSwitch })
   color: #409eff;
   font-weight: 500;
 }
-.chip-disabled {
+.chip-personal {
   margin-left: 8rpx;
   font-size: 20rpx;
-  color: #f56c6c;
+  color: #67c23a;
 }
 .chip-arrow {
   margin-left: 8rpx;

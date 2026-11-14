@@ -1,6 +1,6 @@
 # Jenkins 构建移动端管理（jenkins 模块）
 
-> 状态：已上线（2026-11-14）
+> 状态：已上线（2026-11-14；2026-11-15 模型收敛：实例合并进绑定，见文末）
 > 用户文档：`web/public/docs/jenkins_mobile.md`
 > 变更记录：`web/public/docs/updates/2026-11-14-jenkins-mobile.md`
 
@@ -57,6 +57,19 @@ App(uni-app)
 - 构建表单按后端归一的四类参数渲染；`choicesMissing` 参数显示"选项不可用，按文本填写"。
 - 日志页独立路由 `pages/jenkins/console`：3 秒增量轮询（`offset` 续传）、自动滚动开关、暂停/继续、onHide/onUnload 停轮询、50 万字符展示上限（超限停追加提示网页端）。
 - 触发成功且已关联构建号 → 自动跳日志页形成闭环。
+
+## 2026-11-15 模型收敛：实例合并进绑定（当前生效模型）
+
+评审结论落地：实例层取消，**业务类型=jenkins 的启用绑定即实例**。
+
+- `jenkins_instance` 表废弃（启动 `_drop_legacy_jenkins_tables` 自动 DROP）；资源路径 `/jenkins/bindings/...`，App 契约 `bindingId`（与后端同步发版，破坏性变更）。
+- `auth_credential_binding.owner_scope`：`shared`（管理员建的共享实例，全员可见）/ `personal`（用户自建，仅创建者可见）；启动自动补列。
+- 凭证选择 = 绑定显式引用（binding_id），无按业务类型隐式匹配；换 Token 就地换绑定引用的凭证，绑定主键不变。
+- Web「Jenkins账号」页（`views/jenkins/index.vue`，C 菜单 jenkins.account，权限 jenkins:job:list）：个人连接自助 CRUD（保存实时验证失败回滚、Token 留空沿用、编辑不回显 Token）+ 设为默认。
+- 每用户默认连接：sys_user_config（configType=jenkins / configKey=default_binding），Web/App 共用；绑定删除时清理引用。
+- 个人地址白名单：系统参数 `jenkins.personal.allowed_hosts`（参数设置可视化，启动播种，默认空=禁止自填），保存+调用双重校验防 SSRF。
+- `jenkins_user_binding` 中间表方案被否决：个人连接直接建 personal 绑定，解析无优先级/回退逻辑。
+- 审计：`jenkins_build_audit` 重建为 `binding_id + owner_scope` 口径（旧结构自动删重建，数据可丢弃）。
 
 ## 部署清单
 

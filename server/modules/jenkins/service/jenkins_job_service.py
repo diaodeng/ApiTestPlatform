@@ -1,6 +1,6 @@
 import re
 
-from modules.jenkins.dao.jenkins_dao import JenkinsInstanceDao
+from modules.jenkins.service.jenkins_binding_service import JenkinsBindingService
 from modules.jenkins.service.jenkins_client_service import JenkinsClientError, JenkinsClientService
 from utils.log_util import logger
 
@@ -18,15 +18,13 @@ class JenkinsJobService:
     """
 
     @staticmethod
-    async def list_jobs(db, instance_id: int, keyword: str | None) -> list[dict]:
-        """查询实例下顶层 Job 列表（支持名称过滤）。仅返回顶层，不展开文件夹/多分支子任务。"""
-        row = await JenkinsInstanceDao.get_instance(db, instance_id)
-        if not row:
-            raise ValueError("实例不存在或已删除")
+    async def list_jobs(db, binding_id: int, user_name: str, keyword: str | None) -> list[dict]:
+        """查询实例（绑定）下顶层 Job 列表（支持名称过滤）。仅返回顶层，不展开文件夹/多分支子任务。"""
+        row = await JenkinsBindingService.get_visible_binding(db, binding_id, user_name)
         data = await JenkinsClientService.request_json(
             db,
-            row.base_url,
-            row.credential_binding_id,
+            row.target_url,
+            row.binding_id,
             "/api/json",
             params={"tree": "jobs[name,color,url,lastBuild[number,result,timestamp]]"},
         )
@@ -49,15 +47,13 @@ class JenkinsJobService:
         return jobs
 
     @staticmethod
-    async def get_job_detail(db, instance_id: int, job_name: str) -> dict:
+    async def get_job_detail(db, binding_id: int, user_name: str, job_name: str) -> dict:
         """查询 Job 详情与参数定义（用于 App 动态渲染构建表单）。"""
-        row = await JenkinsInstanceDao.get_instance(db, instance_id)
-        if not row:
-            raise ValueError("实例不存在或已删除")
+        row = await JenkinsBindingService.get_visible_binding(db, binding_id, user_name)
         data = await JenkinsClientService.request_json(
             db,
-            row.base_url,
-            row.credential_binding_id,
+            row.target_url,
+            row.binding_id,
             f"/job/{job_name}/api/json",
             params={
                 "tree": "name,displayName,description,color,url,inQueue,nextBuildNumber,"
@@ -72,7 +68,7 @@ class JenkinsJobService:
         ]
         parameters = [
             await JenkinsJobService._normalize_parameter(
-                db, row.base_url, row.credential_binding_id, job_name, param
+                db, row.target_url, row.binding_id, job_name, param
             )
             for param in raw_params
         ]

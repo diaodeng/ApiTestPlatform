@@ -1,4 +1,3 @@
-from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -10,6 +9,10 @@ from module_admin.annotation.pydantic_annotation import as_query
 # 便于直接拼接 URL 路径段（/job/{job_name}/...）且天然排除目录穿越与多级路径。
 JOB_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
 
+# 绑定归属范围：shared=管理员配置的共享实例；personal=用户自助的个人实例
+OWNER_SCOPE_SHARED = "shared"
+OWNER_SCOPE_PERSONAL = "personal"
+
 
 class JenkinsBaseModel(BaseModel):
     """Jenkins 接口模型基础类：camelCase 别名 + ORM 属性读取。"""
@@ -17,15 +20,43 @@ class JenkinsBaseModel(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, from_attributes=True, populate_by_name=True)
 
 
-class JenkinsInstanceSaveModel(JenkinsBaseModel):
-    """实例新增/更新请求模型（编辑时带 instanceId）。"""
+class JenkinsBindingResponseModel(JenkinsBaseModel):
+    """可用实例（jenkins 绑定）响应模型：不含任何凭证敏感信息。
 
-    instance_id: int | None = None
-    instance_name: str = Field(min_length=1, max_length=128)
-    base_url: str = Field(min_length=1, max_length=500)
-    credential_binding_id: int | None = None
+    ownerScope=shared 为管理员配置的共享实例；personal 为用户自建的个人实例；
+    isDefault 为该用户当前的默认连接（进面板自动选中），由 sys_user_config 存储。
+    """
+
+    binding_id: int
+    binding_name: str
+    base_url: str
+    owner_scope: Literal["shared", "personal"] = OWNER_SCOPE_SHARED
+    is_default: bool = False
     enabled: bool = True
-    remark: str = Field(default="", max_length=500)
+    credential_name: str = ""
+    update_time: object | None = None
+
+
+@as_query
+class JenkinsBindingQueryModel(JenkinsBaseModel):
+    """实例列表查询模型（保留位：当前全量返回，不分页）。"""
+
+    model_config = ConfigDict(alias_generator=to_camel, from_attributes=True, populate_by_name=True)
+
+    keyword: str | None = None
+
+
+class JenkinsMyBindingSaveModel(JenkinsBaseModel):
+    """我的 Jenkins 新增/更新请求（用户自助）。
+
+    更新时带 bindingId 且必须是本人 personal 绑定；token 留空表示沿用原 Token。
+    """
+
+    binding_id: int | None = None
+    binding_name: str = Field(min_length=1, max_length=128)
+    base_url: str = Field(min_length=1, max_length=500)
+    username: str = Field(min_length=1, max_length=64)
+    token: str = Field(default="", max_length=256)
 
     @field_validator("base_url")
     @classmethod
@@ -37,16 +68,10 @@ class JenkinsInstanceSaveModel(JenkinsBaseModel):
         return url
 
 
-@as_query
-class JenkinsInstanceQueryModel(JenkinsBaseModel):
-    """实例分页查询模型。"""
+class JenkinsDefaultBindingSaveModel(JenkinsBaseModel):
+    """默认连接设置请求：bindingId 必须是当前用户可见的实例。"""
 
-    model_config = ConfigDict(alias_generator=to_camel, from_attributes=True, populate_by_name=True)
-
-    instance_name: str | None = None
-    enabled: bool | None = None
-    page_num: int = Field(default=1, ge=1)
-    page_size: int = Field(default=20, ge=1, le=100)
+    binding_id: int
 
 
 class JenkinsBuildTriggerModel(JenkinsBaseModel):
@@ -68,23 +93,10 @@ class JenkinsAuditQueryModel(JenkinsBaseModel):
 
     model_config = ConfigDict(alias_generator=to_camel, from_attributes=True, populate_by_name=True)
 
-    instance_id: int | None = None
+    binding_id: int | None = None
     job_name: str | None = None
     page_num: int = Field(default=1, ge=1)
     page_size: int = Field(default=20, ge=1, le=100)
-
-
-class JenkinsInstanceResponseModel(JenkinsBaseModel):
-    """实例响应模型（不含任何凭证敏感信息）。"""
-
-    instance_id: int
-    instance_name: str
-    base_url: str
-    credential_binding_id: int | None = None
-    enabled: bool
-    remark: str = ""
-    create_time: datetime | None = None
-    update_time: datetime | None = None
 
 
 class JenkinsJobResponseModel(JenkinsBaseModel):

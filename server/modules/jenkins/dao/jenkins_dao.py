@@ -1,78 +1,24 @@
 from datetime import datetime
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from modules.jenkins.entity.do.jenkins_do import JenkinsBuildAudit, JenkinsInstance
+from module_admin.entity.do.user_config_do import SysUserConfig
+from modules.jenkins.entity.do.jenkins_do import JenkinsBuildAudit
+
+# 用户默认连接的 sys_user_config 键（configType/configKey，与 App 默认页面同机制）
+DEFAULT_BINDING_CONFIG_TYPE = "jenkins"
+DEFAULT_BINDING_CONFIG_KEY = "default_binding"
 
 
-class JenkinsInstanceDao:
-    """Jenkins 实例数据访问：只做查询与持久化，不做连通性等业务动作。"""
-
-    @staticmethod
-    async def get_instance(db: AsyncSession, instance_id: int) -> JenkinsInstance | None:
-        """按主键取未删除的实例。"""
-        result = await db.execute(
-            select(JenkinsInstance).where(
-                JenkinsInstance.instance_id == instance_id,
-                JenkinsInstance.del_flag == "0",
-            )
-        )
-        return result.scalars().first()
-
-    @staticmethod
-    async def list_instances(
-        db: AsyncSession, instance_name: str | None = None, enabled: bool | None = None
-    ) -> list[JenkinsInstance]:
-        """按名称模糊与启用状态过滤实例列表（管理端数据量小，不分页查询）。"""
-        stmt = select(JenkinsInstance).where(JenkinsInstance.del_flag == "0")
-        if instance_name:
-            stmt = stmt.where(JenkinsInstance.instance_name.like(f"%{instance_name}%"))
-        if enabled is not None:
-            stmt = stmt.where(JenkinsInstance.enabled == enabled)
-        stmt = stmt.order_by(JenkinsInstance.instance_id.desc())
-        result = await db.execute(stmt)
-        return list(result.scalars().all())
-
-    @staticmethod
-    async def get_by_name(db: AsyncSession, instance_name: str) -> JenkinsInstance | None:
-        """按名称精确查询（新增/改名时的重名校验）。"""
-        result = await db.execute(
-            select(JenkinsInstance).where(
-                JenkinsInstance.instance_name == instance_name,
-                JenkinsInstance.del_flag == "0",
-            )
-        )
-        return result.scalars().first()
-
-    @staticmethod
-    async def add_instance(db: AsyncSession, instance: JenkinsInstance) -> JenkinsInstance:
-        """新增实例。"""
-        db.add(instance)
-        await db.flush()
-        return instance
-
-    @staticmethod
-    async def delete_instance(db: AsyncSession, instance: JenkinsInstance) -> None:
-        """逻辑删除实例。"""
-        instance.del_flag = "2"
-        instance.enabled = False
-        instance.update_time = datetime.now()
-        await db.flush()
-
-    @staticmethod
-    async def delete_audits(db: AsyncSession, instance_id: int) -> None:
-        """删除实例时同步清理其审计记录（审计随实例生命周期，不跨实例保留）。"""
-        await db.execute(delete(JenkinsBuildAudit).where(JenkinsBuildAudit.instance_id == instance_id))
-
-
-class JenkinsBuildAuditDao:
+class JenkinsAuditDao:
     """Jenkins 操作审计数据访问。"""
 
     @staticmethod
     async def add_audit(
         db: AsyncSession,
-        instance_id: int,
+        binding_id: int,
+        owner_scope: str,
         job_name: str,
         action: str,
         status: str,
@@ -86,7 +32,8 @@ class JenkinsBuildAuditDao:
         try:
             db.add(
                 JenkinsBuildAudit(
-                    instance_id=instance_id,
+                    binding_id=binding_id,
+                    owner_scope=owner_scope,
                     job_name=job_name,
                     build_number=build_number,
                     action=action,
@@ -98,23 +45,21 @@ class JenkinsBuildAuditDao:
             await db.flush()
         except Exception as exc:  # noqa: BLE001 —— 审计是旁路能力，失败不阻断业务
             logger.warning(
-                f"Jenkins 审计写入失败（不影响主流程）: instance_id={instance_id}，action={action}，错误={exc}"
+                f"Jenkins 审计写入失败（不影响主流程）: binding_id={binding_id}，action={action}，错误={exc}"
             )
 
     @staticmethod
     async def list_audits(
         db: AsyncSession,
-        instance_id: int | None,
+        binding_id: int | None,
         job_name: str | None,
         page_num: int,
         page_size: int,
     ) -> tuple[list[JenkinsBuildAudit], int]:
         """分页查询审计记录（按时间倒序）。"""
-        from sqlalchemy import func
-
         stmt = select(JenkinsBuildAudit)
-        if instance_id is not None:
-            stmt = stmt.where(JenkinsBuildAudit.instance_id == instance_id)
+        if binding_id is not None:
+            stmt = stmt.where(JenkinsBuildAudit.binding_id == binding_id)
         if job_name:
             stmt = stmt.where(JenkinsBuildAudit.job_name.like(f"%{job_name}%"))
         count_stmt = select(func.count()).select_from(stmt.subquery())
@@ -127,3 +72,67 @@ class JenkinsBuildAuditDao:
             )
         ).scalars().all()
         return list(rows), int(total)
+
+
+class JenkinsUserConfigDao:
+    """用户默认连接的存取（sys_user_config，与 App 默认页面同机制）。"""
+
+    @staticmethod
+    async def get_default_binding_id(db: AsyncSession, user_id: int) -> int | None:
+        """读取当前用户设置的默认绑定 ID；未设置返回 None。"""
+        result = await db.execute(
+            select(SysUserConfig).where(
+                SysUserConfig.user_id == user_id,
+                SysUserConfig.config_type == DEFAULT_BINDING_CONFIG_TYPE,
+                SysUserConfig.config_key == DEFAULT_BINDING_CONFIG_KEY,
+            )
+        )
+        row = result.scalars().first()
+        if not row or not row.config_value:
+            return None
+        try:
+            return int(str(row.config_value).strip())
+        except ValueError:
+            return None
+
+    @staticmethod
+    async def save_default_binding_id(db: AsyncSession, user_id: int, user_name: str, binding_id: int) -> None:
+        """新增或更新当前用户的默认绑定（upsert）。"""
+        result = await db.execute(
+            select(SysUserConfig).where(
+                SysUserConfig.user_id == user_id,
+                SysUserConfig.config_type == DEFAULT_BINDING_CONFIG_TYPE,
+                SysUserConfig.config_key == DEFAULT_BINDING_CONFIG_KEY,
+            )
+        )
+        row = result.scalars().first()
+        now = datetime.now()
+        if row:
+            row.config_value = str(binding_id)
+            row.update_by = user_name
+            row.update_time = now
+        else:
+            db.add(
+                SysUserConfig(
+                    user_id=user_id,
+                    config_type=DEFAULT_BINDING_CONFIG_TYPE,
+                    config_key=DEFAULT_BINDING_CONFIG_KEY,
+                    config_value=str(binding_id),
+                    create_by=user_name,
+                    create_time=now,
+                    update_by=user_name,
+                    update_time=now,
+                )
+            )
+        await db.flush()
+
+    @staticmethod
+    async def clear_default_binding(db: AsyncSession, binding_id: int) -> None:
+        """删除绑定后清理所有指向它的默认项（幂等，供删除个人连接时调用）。"""
+        await db.execute(
+            delete(SysUserConfig).where(
+                SysUserConfig.config_type == DEFAULT_BINDING_CONFIG_TYPE,
+                SysUserConfig.config_key == DEFAULT_BINDING_CONFIG_KEY,
+                SysUserConfig.config_value == str(binding_id),
+            )
+        )

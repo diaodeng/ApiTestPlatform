@@ -1,3 +1,6 @@
+## 2026-11-15
+- Jenkins实例合并进绑定 + 个人连接自助 + 默认连接：按评审结论取消独立实例概念——「统一凭证管理」里业务场景=Jenkins 构建的启用绑定即实例（`owner_scope=shared` 管理员维护/`personal` 用户自建，仅创建者可见）；Web 新增「Jenkins账号」页（普通用户可见）：自助添加多个个人 Jenkins 连接（名称+地址+用户名+API Token，保存时实时验证失败回滚）、设为默认（按用户独立存 sys_user_config，Web/App 共用）；个人自填地址受新系统参数 `jenkins.personal.allowed_hosts` 白名单约束（默认空=禁用，保存+调用双重校验防 SSRF）；审计口径改 binding_id+归属快照；App 契约 `instanceId`→`bindingId` 并支持「我的」角标与默认项自动选中。⚠️部署：**App 与后端必须同步发版**（契约破坏性变更）+ Web 重建 dist；服务端重启自动完成旧表清理/审计表重建/绑定表补列/参数播种。详见：[变更记录](2026-11-15-jenkins-binding-model.md)，用户说明：[Jenkins构建](../jenkins_mobile.md)。
+
 ## 2026-11-14
 - Jenkins构建移动端模块上线：App 新增「Jenkins构建」模块（实例切换/Job 列表/参数化构建动态表单/构建状态与历史/增量控制台日志/停止构建），后端新增 `modules/jenkins` 代理模块（实例管理 + Basic 凭证经统一凭证托管 + 域名白名单 + 操作审计 + progressiveText 增量日志代理含 ANSI 清洗与 12 万字符封顶），凭证管理新增 `basic_auth` 类型与 `jenkins` 业务绑定；权限码 `jenkins:*` 已注册，角色管理可直接分配；Active Choices 动态参数在移动端降级为文本输入（实测该参数不暴露选项）。App 不接触 Jenkins 账号密码。⚠️部署：服务端重启（首次自动建表）+ 角色管理分配权限 + 创建凭证/绑定/实例 + App 重新打包。详见：[变更记录](2026-11-14-jenkins-mobile.md)，用户说明：[Jenkins构建](../jenkins_mobile.md)。
 - App 用例执行面板筛选按 Tab 隔离：三个 Tab（API用例/测试套件/报告）此前共用同一份"更多筛选"状态，报告 Tab 设置筛选（如状态=执行中）后切到用例 Tab，条件会串过去生效——用例状态与执行状态枚举不同导致查询为空，且角标显示"筛选·1"但抽屉里看不到设置内容。现每个 Tab 一份独立筛选（草稿与已生效条件各自独立），角标/抽屉回显/查询都只作用于当前 Tab，互不带出。纯 App 前端改动。⚠️部署：App 重新打包。详见：[变更记录](2026-11-14-app-case-filter-tab-isolation.md)，用户说明：[移动端 App](../mobile_app.md)。

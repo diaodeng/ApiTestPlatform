@@ -10,21 +10,23 @@ from modules.jenkins.entity.vo.jenkins_vo import (
     JenkinsAuditQueryModel,
     JenkinsBuildTriggerModel,
     JenkinsConsoleQueryModel,
-    JenkinsInstanceQueryModel,
-    JenkinsInstanceSaveModel,
+    JenkinsDefaultBindingSaveModel,
+    JenkinsMyBindingSaveModel,
 )
+from modules.jenkins.service.jenkins_binding_service import JenkinsBindingService
 from modules.jenkins.service.jenkins_build_service import JenkinsBuildService
 from modules.jenkins.service.jenkins_console_service import JenkinsConsoleService
-from modules.jenkins.service.jenkins_instance_service import JenkinsInstanceService
 from modules.jenkins.service.jenkins_job_service import JenkinsJobService
+from modules.jenkins.service.jenkins_my_binding_service import JenkinsMyBindingService
 from utils.log_util import logger
 from utils.response_util import ResponseUtil
 
-# Jenkins 移动端管理接口：路由只做协议、鉴权与响应转换，业务在 service 层。
+# Jenkins 移动端/Web 管理接口：路由只做协议、鉴权与响应转换，业务在 service 层。
+# 实例概念已合并进绑定：业务类型=jenkins 的启用绑定即实例（shared=共享/personal=个人），
+# 因此资源路径统一为 /jenkins/bindings/...，键名统一为 bindingId。
 # 权限码说明（需在 系统管理-菜单管理 配置对应按钮权限后生效）：
-# - jenkins:instance:list / jenkins:instance:edit / jenkins:instance:remove —— 实例管理
-# - jenkins:job:list    —— Job 列表与详情（含参数定义）
-# - jenkins:build:list  —— 构建状态与历史
+# - jenkins:job:list    —— 实例列表、Job 查看与个人连接管理（自助门槛）
+# - jenkins:build:list  —— 构建状态、历史与操作审计
 # - jenkins:build:trigger / jenkins:build:stop —— 触发与停止构建
 # - jenkins:console:list —— 控制台日志查看
 jenkinsController = APIRouter(prefix="/jenkins", dependencies=[Depends(LoginService.get_current_user)])
@@ -32,62 +34,98 @@ jenkinsController = APIRouter(prefix="/jenkins", dependencies=[Depends(LoginServ
 _JOB_NAME_PARAM = Path(..., pattern=JOB_NAME_PATTERN, description="顶层 Job 名称（仅字母数字与 . _ -）")
 
 
-# ===== 实例管理 =====
+async def _current_identity(current_user=Depends(LoginService.get_current_user)) -> tuple[int, str]:
+    """取当前用户 (user_id, user_name)：可见性过滤与默认项存取都需要。"""
+    return current_user.user.user_id, current_user.user.user_name
 
 
-@jenkinsController.get(
-    "/instances",
-    dependencies=[Depends(CheckUserInterfaceAuth("jenkins:instance:list"))],
-)
-async def list_jenkins_instances(
-    query: JenkinsInstanceQueryModel = Depends(JenkinsInstanceQueryModel.as_query),
-    query_db: AsyncSession = Depends(async_get_db),
-):
-    """查询 Jenkins 实例列表（不分页，管理端数据量小）。"""
-    data = await JenkinsInstanceService.list_instances(query_db, query.instance_name, query.enabled)
-    return ResponseUtil.success(data=data)
+# ===== 实例（绑定）查询 =====
 
 
-@jenkinsController.post(
-    "/instances",
-    dependencies=[Depends(CheckUserInterfaceAuth("jenkins:instance:edit"))],
-)
-@log_decorator(title="Jenkins实例管理", business_type=1)
-async def save_jenkins_instance(
+@jenkinsController.get("/bindings", dependencies=[Depends(CheckUserInterfaceAuth("jenkins:job:list"))])
+async def list_jenkins_bindings(
     request: Request,
-    model: JenkinsInstanceSaveModel,
     query_db: AsyncSession = Depends(async_get_db),
-    current_user=Depends(LoginService.get_current_user),
+    identity: tuple[int, str] = Depends(_current_identity),
 ):
-    """新增/更新 Jenkins 实例。"""
+    """查询当前用户可见的 Jenkins 实例列表（共享 + 本人个人），标记默认项。"""
+    user_id, user_name = identity
+    return ResponseUtil.success(data=await JenkinsBindingService.list_bindings(query_db, user_id, user_name))
+
+
+@jenkinsController.get("/default-binding", dependencies=[Depends(CheckUserInterfaceAuth("jenkins:job:list"))])
+async def get_default_jenkins_binding(
+    request: Request,
+    query_db: AsyncSession = Depends(async_get_db),
+    identity: tuple[int, str] = Depends(_current_identity),
+):
+    """查询当前用户的默认连接（未设置返回 null）。"""
+    user_id, _ = identity
+    return ResponseUtil.success(data=await JenkinsBindingService.get_default_binding_id(query_db, user_id))
+
+
+@jenkinsController.put("/default-binding", dependencies=[Depends(CheckUserInterfaceAuth("jenkins:job:list"))])
+async def save_default_jenkins_binding(
+    request: Request,
+    model: JenkinsDefaultBindingSaveModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    identity: tuple[int, str] = Depends(_current_identity),
+):
+    """设置当前用户的默认连接（共享/个人均可）。"""
+    user_id, user_name = identity
     try:
-        operator = current_user.user.user_name
-        message = await JenkinsInstanceService.save_instance(query_db, model, operator)
+        await JenkinsBindingService.save_default_binding(query_db, user_id, user_name, model.binding_id)
         await query_db.commit()
-        return ResponseUtil.success(msg=message)
+        return ResponseUtil.success(msg="默认连接已更新")
     except ValueError as exc:
         await query_db.rollback()
-        logger.warning(f"Jenkins 实例保存被拒绝: {exc}")
         return ResponseUtil.failure(msg=str(exc))
     except Exception as exc:  # noqa: BLE001
         await query_db.rollback()
-        logger.error(f"Jenkins 实例保存异常: {exc}")
-        return ResponseUtil.error(msg="实例保存失败，请稍后重试")
+        logger.error(f"默认连接设置异常: {exc}")
+        return ResponseUtil.error(msg="默认连接设置失败，请稍后重试")
+
+
+# ===== 我的 Jenkins（用户自助，Web 设置页使用）=====
+
+
+@jenkinsController.put("/my-jenkins", dependencies=[Depends(CheckUserInterfaceAuth("jenkins:job:list"))])
+@log_decorator(title="Jenkins个人连接", business_type=2)
+async def save_my_jenkins(
+    request: Request,
+    model: JenkinsMyBindingSaveModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    identity: tuple[int, str] = Depends(_current_identity),
+):
+    """新增/更新本人个人 Jenkins 连接（保存时实时验证，失败整体回滚）。"""
+    user_id, user_name = identity
+    try:
+        message = await JenkinsMyBindingService.save_binding(query_db, model, user_id, user_name)
+        return ResponseUtil.success(msg=message)
+    except ValueError as exc:
+        await query_db.rollback()
+        logger.warning(f"Jenkins 个人连接保存被拒绝: user={user_name}，原因={exc}")
+        return ResponseUtil.failure(msg=str(exc))
+    except Exception as exc:  # noqa: BLE001
+        await query_db.rollback()
+        logger.error(f"Jenkins 个人连接保存异常: {exc}")
+        return ResponseUtil.error(msg="保存失败，请稍后重试")
 
 
 @jenkinsController.delete(
-    "/instances/{instance_id}",
-    dependencies=[Depends(CheckUserInterfaceAuth("jenkins:instance:remove"))],
+    "/my-jenkins/{binding_id}", dependencies=[Depends(CheckUserInterfaceAuth("jenkins:job:list"))]
 )
-@log_decorator(title="Jenkins实例管理", business_type=3)
-async def delete_jenkins_instance(
+@log_decorator(title="Jenkins个人连接", business_type=3)
+async def delete_my_jenkins(
     request: Request,
-    instance_id: int,
+    binding_id: int,
     query_db: AsyncSession = Depends(async_get_db),
+    identity: tuple[int, str] = Depends(_current_identity),
 ):
-    """删除 Jenkins 实例（逻辑删除，并同步清理其审计记录）。"""
+    """删除本人个人 Jenkins 连接（停用本人凭证与绑定，清理默认项引用）。"""
+    _, user_name = identity
     try:
-        message = await JenkinsInstanceService.delete_instance(query_db, instance_id)
+        message = await JenkinsMyBindingService.delete_binding(query_db, binding_id, user_name)
         await query_db.commit()
         return ResponseUtil.success(msg=message)
     except ValueError as exc:
@@ -95,40 +133,27 @@ async def delete_jenkins_instance(
         return ResponseUtil.failure(msg=str(exc))
     except Exception as exc:  # noqa: BLE001
         await query_db.rollback()
-        logger.error(f"Jenkins 实例删除异常: {exc}")
-        return ResponseUtil.error(msg="实例删除失败，请稍后重试")
-
-
-@jenkinsController.post(
-    "/instances/{instance_id}/test",
-    dependencies=[Depends(CheckUserInterfaceAuth("jenkins:instance:list"))],
-)
-async def test_jenkins_instance(
-    request: Request,
-    instance_id: int,
-    query_db: AsyncSession = Depends(async_get_db),
-):
-    """验证实例连通性与凭证可用性（GET /api/json）。"""
-    result = await JenkinsInstanceService.test_connection(query_db, instance_id)
-    return ResponseUtil.success(data=result)
+        logger.error(f"Jenkins 个人连接删除异常: {exc}")
+        return ResponseUtil.error(msg="删除失败，请稍后重试")
 
 
 # ===== Job 查询 =====
 
 
 @jenkinsController.get(
-    "/instances/{instance_id}/jobs",
-    dependencies=[Depends(CheckUserInterfaceAuth("jenkins:job:list"))],
+    "/bindings/{binding_id}/jobs", dependencies=[Depends(CheckUserInterfaceAuth("jenkins:job:list"))]
 )
 async def list_jenkins_jobs(
     request: Request,
-    instance_id: int,
+    binding_id: int,
     keyword: str | None = None,
     query_db: AsyncSession = Depends(async_get_db),
+    identity: tuple[int, str] = Depends(_current_identity),
 ):
     """查询实例下的顶层 Job 列表（支持名称过滤）。"""
+    _, user_name = identity
     try:
-        return ResponseUtil.success(data=await JenkinsJobService.list_jobs(query_db, instance_id, keyword))
+        return ResponseUtil.success(data=await JenkinsJobService.list_jobs(query_db, binding_id, user_name, keyword))
     except ValueError as exc:
         return ResponseUtil.failure(msg=str(exc))
     except Exception as exc:  # noqa: BLE001
@@ -137,18 +162,19 @@ async def list_jenkins_jobs(
 
 
 @jenkinsController.get(
-    "/instances/{instance_id}/jobs/{job_name}",
-    dependencies=[Depends(CheckUserInterfaceAuth("jenkins:job:list"))],
+    "/bindings/{binding_id}/jobs/{job_name}", dependencies=[Depends(CheckUserInterfaceAuth("jenkins:job:list"))]
 )
 async def get_jenkins_job_detail(
     request: Request,
-    instance_id: int,
+    binding_id: int,
     job_name: str = _JOB_NAME_PARAM,
     query_db: AsyncSession = Depends(async_get_db),
+    identity: tuple[int, str] = Depends(_current_identity),
 ):
     """查询 Job 详情与构建参数定义（App 动态渲染构建表单）。"""
+    _, user_name = identity
     try:
-        detail = await JenkinsJobService.get_job_detail(query_db, instance_id, job_name)
+        detail = await JenkinsJobService.get_job_detail(query_db, binding_id, user_name, job_name)
         return ResponseUtil.success(data=detail)
     except ValueError as exc:
         return ResponseUtil.failure(msg=str(exc))
@@ -161,22 +187,24 @@ async def get_jenkins_job_detail(
 
 
 @jenkinsController.post(
-    "/instances/{instance_id}/jobs/{job_name}/build",
+    "/bindings/{binding_id}/jobs/{job_name}/build",
     dependencies=[Depends(CheckUserInterfaceAuth("jenkins:build:trigger"))],
 )
 @log_decorator(title="Jenkins构建管理", business_type=2)
 async def trigger_jenkins_build(
     request: Request,
-    instance_id: int,
+    binding_id: int,
     job_name: str = _JOB_NAME_PARAM,
     model: JenkinsBuildTriggerModel = JenkinsBuildTriggerModel(),
     query_db: AsyncSession = Depends(async_get_db),
-    current_user=Depends(LoginService.get_current_user),
+    identity: tuple[int, str] = Depends(_current_identity),
 ):
     """触发（参数化）构建；返回队列项与（若已关联）构建号。"""
+    _, user_name = identity
     try:
-        operator = current_user.user.user_name
-        data = await JenkinsBuildService.trigger_build(query_db, instance_id, job_name, model.parameters, operator)
+        data = await JenkinsBuildService.trigger_build(
+            query_db, binding_id, user_name, job_name, model.parameters, user_name
+        )
         await query_db.commit()
         return ResponseUtil.success(data=data)
     except ValueError as exc:
@@ -189,19 +217,21 @@ async def trigger_jenkins_build(
 
 
 @jenkinsController.get(
-    "/instances/{instance_id}/jobs/{job_name}/builds",
+    "/bindings/{binding_id}/jobs/{job_name}/builds",
     dependencies=[Depends(CheckUserInterfaceAuth("jenkins:build:list"))],
 )
 async def list_jenkins_builds(
     request: Request,
-    instance_id: int,
+    binding_id: int,
     job_name: str = _JOB_NAME_PARAM,
     limit: int = 20,
     query_db: AsyncSession = Depends(async_get_db),
+    identity: tuple[int, str] = Depends(_current_identity),
 ):
     """查询 Job 最近构建列表。"""
+    _, user_name = identity
     try:
-        builds = await JenkinsBuildService.list_builds(query_db, instance_id, job_name, limit)
+        builds = await JenkinsBuildService.list_builds(query_db, binding_id, user_name, job_name, limit)
         return ResponseUtil.success(data=builds)
     except ValueError as exc:
         return ResponseUtil.failure(msg=str(exc))
@@ -211,19 +241,21 @@ async def list_jenkins_builds(
 
 
 @jenkinsController.get(
-    "/instances/{instance_id}/jobs/{job_name}/builds/{build_number}",
+    "/bindings/{binding_id}/jobs/{job_name}/builds/{build_number}",
     dependencies=[Depends(CheckUserInterfaceAuth("jenkins:build:list"))],
 )
 async def get_jenkins_build_status(
     request: Request,
-    instance_id: int,
+    binding_id: int,
     job_name: str = _JOB_NAME_PARAM,
     build_number: int = Path(..., ge=1),
     query_db: AsyncSession = Depends(async_get_db),
+    identity: tuple[int, str] = Depends(_current_identity),
 ):
     """查询单次构建状态。"""
+    _, user_name = identity
     try:
-        status = await JenkinsBuildService.get_build_status(query_db, instance_id, job_name, build_number)
+        status = await JenkinsBuildService.get_build_status(query_db, binding_id, user_name, job_name, build_number)
         return ResponseUtil.success(data=status)
     except ValueError as exc:
         return ResponseUtil.failure(msg=str(exc))
@@ -233,22 +265,24 @@ async def get_jenkins_build_status(
 
 
 @jenkinsController.post(
-    "/instances/{instance_id}/jobs/{job_name}/builds/{build_number}/stop",
+    "/bindings/{binding_id}/jobs/{job_name}/builds/{build_number}/stop",
     dependencies=[Depends(CheckUserInterfaceAuth("jenkins:build:stop"))],
 )
 @log_decorator(title="Jenkins构建管理", business_type=2)
 async def stop_jenkins_build(
     request: Request,
-    instance_id: int,
+    binding_id: int,
     job_name: str = _JOB_NAME_PARAM,
     build_number: int = Path(..., ge=1),
     query_db: AsyncSession = Depends(async_get_db),
-    current_user=Depends(LoginService.get_current_user),
+    identity: tuple[int, str] = Depends(_current_identity),
 ):
     """停止构建（落操作审计）。"""
+    _, user_name = identity
     try:
-        operator = current_user.user.user_name
-        message = await JenkinsBuildService.stop_build(query_db, instance_id, job_name, build_number, operator)
+        message = await JenkinsBuildService.stop_build(
+            query_db, binding_id, user_name, job_name, build_number, user_name
+        )
         await query_db.commit()
         return ResponseUtil.success(msg=message)
     except ValueError as exc:
@@ -261,20 +295,24 @@ async def stop_jenkins_build(
 
 
 @jenkinsController.get(
-    "/instances/{instance_id}/jobs/{job_name}/builds/{build_number}/console",
+    "/bindings/{binding_id}/jobs/{job_name}/builds/{build_number}/console",
     dependencies=[Depends(CheckUserInterfaceAuth("jenkins:console:list"))],
 )
 async def get_jenkins_console(
     request: Request,
-    instance_id: int,
+    binding_id: int,
     job_name: str = _JOB_NAME_PARAM,
     build_number: int = Path(..., ge=1),
     query: JenkinsConsoleQueryModel = Depends(JenkinsConsoleQueryModel.as_query),
     query_db: AsyncSession = Depends(async_get_db),
+    identity: tuple[int, str] = Depends(_current_identity),
 ):
     """增量获取控制台日志（progressiveText 代理，已清洗 ANSI）。"""
+    _, user_name = identity
     try:
-        console = await JenkinsConsoleService.get_console(query_db, instance_id, job_name, build_number, query.start)
+        console = await JenkinsConsoleService.get_console(
+            query_db, binding_id, user_name, job_name, build_number, query.start
+        )
         return ResponseUtil.success(data=console)
     except ValueError as exc:
         return ResponseUtil.failure(msg=str(exc))
@@ -286,17 +324,14 @@ async def get_jenkins_console(
 # ===== 操作审计 =====
 
 
-@jenkinsController.get(
-    "/audits",
-    dependencies=[Depends(CheckUserInterfaceAuth("jenkins:build:list"))],
-)
+@jenkinsController.get("/audits", dependencies=[Depends(CheckUserInterfaceAuth("jenkins:build:list"))])
 async def list_jenkins_audits(
     request: Request,
     query: JenkinsAuditQueryModel = Depends(JenkinsAuditQueryModel.as_query),
     query_db: AsyncSession = Depends(async_get_db),
 ):
-    """分页查询 Jenkins 操作审计（触发/停止）。"""
+    """分页查询 Jenkins 操作审计（触发/停止，含绑定归属快照）。"""
     audits = await JenkinsBuildService.list_audits(
-        query_db, query.instance_id, query.job_name, query.page_num, query.page_size
+        query_db, query.binding_id, query.job_name, query.page_num, query.page_size
     )
     return ResponseUtil.success(data=audits)

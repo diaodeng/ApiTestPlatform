@@ -86,6 +86,9 @@ class AuthCredentialBinding(Base):
     sharing_mode = Column(String(32, collation="utf8_general_ci"), nullable=False, default="shared_read", comment="绑定并发策略")
     writeback_enabled = Column(Boolean, nullable=False, default=False, comment="是否允许客户端回写凭证")
     enabled = Column(Boolean, nullable=False, default=True, comment="是否启用")
+    # 绑定归属范围：shared=管理员配置的共享绑定（所有有权限用户可见）；
+    # personal=用户自助创建的个人绑定（仅创建者可见，当前仅 Jenkins 业务使用）
+    owner_scope = Column(String(16, collation="utf8_general_ci"), nullable=False, default="shared", comment="绑定归属范围：shared=共享/personal=个人")
     create_by = Column(String(64, collation="utf8_general_ci"), default="", comment="创建者")
     create_time = Column(DateTime, default=datetime.now, comment="创建时间")
     update_by = Column(String(64, collation="utf8_general_ci"), default="", comment="更新者")

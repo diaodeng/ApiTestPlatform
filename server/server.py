@@ -77,6 +77,7 @@ from modules.configuration_task.perms import register as register_configuration_
 from modules.credential.controller.credential_controller import credentialController
 from modules.jenkins.controller.jenkins_controller import jenkinsController
 from modules.jenkins.perms import register as register_jenkins_permission_defs
+from modules.jenkins.service.jenkins_binding_service import JenkinsBindingService
 from modules.metrics.controller.metrics_collector_controller import metricsCollectorController
 from modules.metrics.perms import register as register_metrics_permission_defs
 from modules.metrics.service.metrics_collector_runtime_service import MetricsCollectorRuntimeService
@@ -137,6 +138,7 @@ async def lifespan(app: FastAPI):
             await TicketService.init_default_workflow(async_db)
         with SessionLocal() as db:
             TicketLogPullService.ensure_param_config_rows(db)
+            JenkinsBindingService.ensure_default_param_rows(db)
             TicketAiAnalysisService.ensure_param_config_rows(db)
             AiPromptTemplateService.ensure_default_prompt_templates(db)
             # 二次认证系统参数默认值自动补齐（幂等，按 config_key 判重），无需手动执行种子SQL

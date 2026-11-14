@@ -2,7 +2,8 @@ import asyncio
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from modules.jenkins.dao.jenkins_dao import JenkinsBuildAuditDao, JenkinsInstanceDao
+from modules.jenkins.dao.jenkins_dao import JenkinsAuditDao
+from modules.jenkins.service.jenkins_binding_service import JenkinsBindingService
 from modules.jenkins.service.jenkins_client_service import JenkinsClientError, JenkinsClientService
 from utils.log_util import logger
 
@@ -17,7 +18,7 @@ class JenkinsBuildService:
 
     @staticmethod
     async def trigger_build(
-        db: AsyncSession, instance_id: int, job_name: str, parameters: dict[str, str], operator: str
+        db: AsyncSession, binding_id: int, user_name: str, job_name: str, parameters: dict[str, str], operator: str
     ) -> dict:
         """触发（参数化）构建并尝试关联构建号。
 
@@ -27,21 +28,20 @@ class JenkinsBuildService:
         3. 超时则返回 queueItemId（resolved=False），App 通过构建列表/Job 详情继续观察。
         每次触发落一条审计（真实操作人 + 队列项/构建号）。
         """
-        row = await JenkinsInstanceDao.get_instance(db, instance_id)
-        if not row:
-            raise ValueError("实例不存在或已删除")
+        row = await JenkinsBindingService.get_visible_binding(db, binding_id, user_name)
         params = {key: str(value) for key, value in (parameters or {}).items()}
         path = f"/job/{job_name}/buildWithParameters"
         status_code, headers = await JenkinsClientService.request_post(
-            db, row.base_url, row.credential_binding_id, path, params or None
+            db, row.target_url, row.binding_id, path, params or None
         )
         queue_item_id = JenkinsBuildService._parse_queue_item_id(headers.get("location") or "")
         build_number, resolved = await JenkinsBuildService._poll_queue_for_build(
-            db, row.base_url, row.credential_binding_id, queue_item_id
+            db, row.target_url, row.binding_id, queue_item_id
         )
-        await JenkinsBuildAuditDao.add_audit(
+        await JenkinsAuditDao.add_audit(
             db,
-            instance_id,
+            binding_id,
+            row.owner_scope or "shared",
             job_name,
             "trigger",
             "success",
@@ -50,7 +50,7 @@ class JenkinsBuildService:
             message=f"queueItemId={queue_item_id}，resolved={resolved}，params={params}",
         )
         logger.info(
-            f"Jenkins 构建已触发: instance_id={instance_id}，job={job_name}，operator={operator}，"
+            f"Jenkins 构建已触发: binding_id={binding_id}，job={job_name}，operator={operator}，"
             f"queueItemId={queue_item_id}，buildNumber={build_number}，resolved={resolved}"
         )
         return {
@@ -105,16 +105,14 @@ class JenkinsBuildService:
         return None, False
 
     @staticmethod
-    async def list_builds(db, instance_id: int, job_name: str, limit: int) -> dict:
+    async def list_builds(db, binding_id: int, user_name: str, job_name: str, limit: int) -> dict:
         """查询 Job 最近构建列表（默认 20 条，上限 50）。"""
-        row = await JenkinsInstanceDao.get_instance(db, instance_id)
-        if not row:
-            raise ValueError("实例不存在或已删除")
+        row = await JenkinsBindingService.get_visible_binding(db, binding_id, user_name)
         limit = max(1, min(int(limit or 20), 50))
         data = await JenkinsClientService.request_json(
             db,
-            row.base_url,
-            row.credential_binding_id,
+            row.target_url,
+            row.binding_id,
             f"/job/{job_name}/api/json",
             params={
                 "tree": f"inQueue,lastBuild[number],builds[number,building,result,timestamp,duration,url]{{0,{limit}}}"
@@ -134,15 +132,13 @@ class JenkinsBuildService:
         return {"inQueue": bool(data.get("inQueue")), "builds": builds}
 
     @staticmethod
-    async def get_build_status(db, instance_id: int, job_name: str, build_number: int) -> dict:
+    async def get_build_status(db, binding_id: int, user_name: str, job_name: str, build_number: int) -> dict:
         """查询单次构建状态。"""
-        row = await JenkinsInstanceDao.get_instance(db, instance_id)
-        if not row:
-            raise ValueError("实例不存在或已删除")
+        row = await JenkinsBindingService.get_visible_binding(db, binding_id, user_name)
         data = await JenkinsClientService.request_json(
             db,
-            row.base_url,
-            row.credential_binding_id,
+            row.target_url,
+            row.binding_id,
             f"/job/{job_name}/{build_number}/api/json",
             params={"tree": "number,building,result,timestamp,duration,estimatedDuration,url"},
         )
@@ -157,19 +153,20 @@ class JenkinsBuildService:
         }
 
     @staticmethod
-    async def stop_build(db: AsyncSession, instance_id: int, job_name: str, build_number: int, operator: str) -> str:
+    async def stop_build(
+        db: AsyncSession, binding_id: int, user_name: str, job_name: str, build_number: int, operator: str
+    ) -> str:
         """停止构建：POST stop；无论 Jenkins 返回如何都落审计（含失败原因）。"""
-        row = await JenkinsInstanceDao.get_instance(db, instance_id)
-        if not row:
-            raise ValueError("实例不存在或已删除")
+        row = await JenkinsBindingService.get_visible_binding(db, binding_id, user_name)
         try:
             await JenkinsClientService.request_post(
-                db, row.base_url, row.credential_binding_id, f"/job/{job_name}/{build_number}/stop"
+                db, row.target_url, row.binding_id, f"/job/{job_name}/{build_number}/stop"
             )
         except JenkinsClientError as exc:
-            await JenkinsBuildAuditDao.add_audit(
+            await JenkinsAuditDao.add_audit(
                 db,
-                instance_id,
+                binding_id,
+                row.owner_scope or "shared",
                 job_name,
                 "stop",
                 "fail",
@@ -178,26 +175,35 @@ class JenkinsBuildService:
                 message=str(exc),
             )
             raise
-        await JenkinsBuildAuditDao.add_audit(
-            db, instance_id, job_name, "stop", "success", operator, build_number=build_number, message=""
+        await JenkinsAuditDao.add_audit(
+            db,
+            binding_id,
+            row.owner_scope or "shared",
+            job_name,
+            "stop",
+            "success",
+            operator,
+            build_number=build_number,
+            message="",
         )
         logger.info(
-            f"Jenkins 构建已请求停止: instance_id={instance_id}，job={job_name}，"
+            f"Jenkins 构建已请求停止: binding_id={binding_id}，job={job_name}，"
             f"build={build_number}，operator={operator}"
         )
         return "已提交停止请求"
 
     @staticmethod
     async def list_audits(
-        db: AsyncSession, instance_id: int | None, job_name: str | None, page_num: int, page_size: int
+        db: AsyncSession, binding_id: int | None, job_name: str | None, page_num: int, page_size: int
     ) -> dict:
         """分页查询操作审计。"""
-        rows, total = await JenkinsBuildAuditDao.list_audits(db, instance_id, job_name, page_num, page_size)
+        rows, total = await JenkinsAuditDao.list_audits(db, binding_id, job_name, page_num, page_size)
         return {
             "rows": [
                 {
                     "auditId": row.audit_id,
-                    "instanceId": row.instance_id,
+                    "bindingId": row.binding_id,
+                    "ownerScope": row.owner_scope or "shared",
                     "jobName": row.job_name,
                     "buildNumber": row.build_number,
                     "action": row.action,

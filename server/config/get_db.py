@@ -74,9 +74,9 @@ async def init_create_table():
         task_run_do as _configuration_task_task_run_do,  # noqa: F401
     )
 
-    # 工单飞书群成员本地缓存表：显式注册模型保证 create_all 能建出该表。
-    from modules.ticket.entity.do import (
-        ticket_feishu_group_member_do as _ticket_feishu_group_member_do,  # noqa: F401
+    # Jenkins 实例与操作审计表：显式注册模型保证 create_all 能建出该表。
+    from modules.jenkins.entity.do import (
+        jenkins_do as _jenkins_do,  # noqa: F401
     )
 
     # 后端日志探查拉取记录表：显式注册模型保证 create_all 能建出该表。
@@ -84,12 +84,17 @@ async def init_create_table():
         ticket_backend_log_probe_record_do as _ticket_backend_log_probe_record_do,  # noqa: F401
     )
 
-    # Jenkins 实例与操作审计表：显式注册模型保证 create_all 能建出该表。
-    from modules.jenkins.entity.do import (
-        jenkins_do as _jenkins_do,  # noqa: F401
+    # 工单飞书群成员本地缓存表：显式注册模型保证 create_all 能建出该表。
+    from modules.ticket.entity.do import (
+        ticket_feishu_group_member_do as _ticket_feishu_group_member_do,  # noqa: F401
     )
 
+    # 实例概念已合并进绑定（业务类型=jenkins 的启用绑定即实例）：
+    # 旧版独立实例表已废弃；审计表结构从 instance_id 升级为 binding_id+owner_scope，
+    # 旧结构的审计表直接删除（审计数据可丢弃），由下方 create_all 按新模型重建。
+    _drop_legacy_jenkins_tables()
     Base.metadata.create_all(bind=engine)
+    _ensure_credential_binding_owner_scope_column()
     _ensure_large_sys_config_value_column()
     _ensure_ticket_log_pull_ticket_id_nullable()
     _ensure_ticket_log_pull_record_poll_deadline_column()
@@ -1139,6 +1144,104 @@ def _ensure_unidata_datasource_agent_proxy_column():
                 )
     except Exception as exc:
         logger.warning(f"检查或升级 unidata_datasource 执行节点代理字段失败: {exc}")
+
+
+def _drop_legacy_jenkins_tables():
+    """
+    清理 Jenkins 旧版表结构（仅针对昨天版本部署过的库，幂等）：
+    - jenkins_instance：实例概念已合并进绑定（业务类型=jenkins 的启用绑定即实例），整表废弃；
+    - jenkins_build_audit：主键口径从 instance_id 升级为 binding_id+owner_scope，
+      审计数据可丢弃，检测到旧结构（存在 instance_id 列）时删除，由 create_all 按新模型重建。
+    必须在 Base.metadata.create_all 之前执行。
+    """
+    if DATABASE_BACKEND not in {"mysql", "sqlite"}:
+        return
+
+    try:
+        with engine.begin() as connection:
+            if DATABASE_BACKEND == "mysql":
+                # 旧实例表直接废弃
+                connection.execute(text("DROP TABLE IF EXISTS `jenkins_instance`"))
+                # 旧结构审计表（含 instance_id 列）删除重建
+                audit_column_row = connection.execute(
+                    text(
+                        """
+                        SELECT COLUMN_NAME
+                        FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = DATABASE()
+                          AND TABLE_NAME = 'jenkins_build_audit'
+                          AND COLUMN_NAME = 'instance_id'
+                        """
+                    )
+                ).first()
+                if audit_column_row:
+                    logger.info("检测到 jenkins_build_audit 为旧结构（instance_id），删除后按新模型重建")
+                    connection.execute(text("DROP TABLE `jenkins_build_audit`"))
+            else:
+                # sqlite：查 sqlite_master 判断表存在与旧列
+                audit_exists = connection.execute(
+                    text("SELECT name FROM sqlite_master WHERE type='table' AND name='jenkins_build_audit'")
+                ).first()
+                connection.execute(text("DROP TABLE IF EXISTS jenkins_instance"))
+                if audit_exists:
+                    columns = {
+                        row[1]
+                        for row in connection.execute(text("PRAGMA table_info(jenkins_build_audit)").fetchall())
+                    }
+                    if "instance_id" in columns:
+                        logger.info("检测到 jenkins_build_audit 为旧结构（instance_id），删除后按新模型重建")
+                        connection.execute(text("DROP TABLE jenkins_build_audit"))
+    except Exception as exc:  # noqa: BLE001 —— 清理失败不阻断启动（新库无旧表属正常）
+        logger.warning(f"Jenkins 旧表清理跳过: {exc}")
+
+
+def _ensure_credential_binding_owner_scope_column():
+    """
+    为凭证绑定表补齐 owner_scope 列（shared=共享/personal=个人），兼容旧库。
+    个人绑定仅 Jenkins 自助链路当前使用；存量行默认 shared，语义不变。
+    """
+    if DATABASE_BACKEND not in {"mysql", "sqlite"}:
+        return
+
+    try:
+        with engine.begin() as connection:
+            if DATABASE_BACKEND == "mysql":
+                column_row = connection.execute(
+                    text(
+                        """
+                        SELECT COLUMN_NAME
+                        FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = DATABASE()
+                          AND TABLE_NAME = 'auth_credential_binding'
+                          AND COLUMN_NAME = 'owner_scope'
+                        """
+                    )
+                ).first()
+                if column_row:
+                    return
+                logger.info("检测到 auth_credential_binding.owner_scope 缺少，自动补齐")
+                connection.execute(
+                    text(
+                        "ALTER TABLE auth_credential_binding "
+                        "ADD COLUMN owner_scope VARCHAR(16) NOT NULL DEFAULT 'shared' "
+                        "COMMENT '绑定归属范围：shared=共享/personal=个人'"
+                    )
+                )
+            else:
+                columns = {
+                    row[1]
+                    for row in connection.execute(text("PRAGMA table_info(auth_credential_binding)").fetchall())
+                }
+                if "owner_scope" in columns:
+                    return
+                connection.execute(
+                    text(
+                        "ALTER TABLE auth_credential_binding "
+                        "ADD COLUMN owner_scope VARCHAR(16) NOT NULL DEFAULT 'shared'"
+                    )
+                )
+    except Exception as exc:  # noqa: BLE001 —— 加列失败不阻断启动
+        logger.warning(f"auth_credential_binding.owner_scope 加列跳过: {exc}")
 
 
 def _ensure_credential_auth_config_browser_refresh_columns():

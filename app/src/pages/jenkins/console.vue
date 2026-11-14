@@ -58,7 +58,7 @@ import { onLoad, onUnload, onHide } from '@dcloudio/uni-app'
 import { getConsole } from '../../api/jenkins'
 
 /** 路由参数（onLoad 解析） */
-const instanceId = ref(null)
+const bindingId = ref(null)
 const instanceName = ref('')
 const jobName = ref('')
 const buildNumber = ref(null)
@@ -127,7 +127,7 @@ async function fetchConsole({ append = false } = {}) {
   if (loadingMore.value) return
   loadingMore.value = true
   try {
-    const res = await getConsole(instanceId.value, jobName.value, buildNumber.value, append ? offset.value : 0)
+    const res = await getConsole(bindingId.value, jobName.value, buildNumber.value, append ? offset.value : 0)
     const data = res.data || {}
     if (!append) {
       displayText.value = ''
@@ -209,7 +209,7 @@ function onReachBottom() {
 
 /** 页面加载：解析参数并首屏拉取、启动轮询 */
 onLoad((options) => {
-  instanceId.value = options.instanceId
+  bindingId.value = options.bindingId
   instanceName.value = decodeURIComponent(options.instanceName || '')
   jobName.value = decodeURIComponent(options.jobName || '')
   buildNumber.value = Number(options.buildNumber || 0)
