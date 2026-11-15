@@ -1,5 +1,32 @@
 <template>
   <div class="app-container">
+    <!-- 白名单配置卡：仅持有 jenkins:instance:edit 权限的管理员可见 -->
+    <el-card v-hasPermi="['jenkins:instance:edit']" shadow="never" class="mb8">
+      <template #header>
+        <div class="card-header">
+          <span>个人连接地址白名单（管理员）</span>
+          <el-button type="primary" size="small" :loading="savingHosts" @click="saveHostsConfig">
+            {{ savingHosts ? '保存中…' : '保存' }}
+          </el-button>
+        </div>
+      </template>
+      <el-form label-width="140px" size="small">
+        <el-form-item label="允许的地址模式">
+          <el-input
+            v-model="personalHosts"
+            placeholder="例如 *.home.local,192.168.*（逗号分隔；留空 = 用户只能绑定共享实例地址）"
+            clearable
+          />
+        </el-form-item>
+        <el-form-item label="说明">
+          <span class="hosts-tip">
+            空白名单时用户添加个人连接只能使用共享实例地址（适合"共享实例换个人账号"场景）；
+            配置后用户可自填匹配模式的任意地址。该参数同时可在「系统管理 → 参数设置」中查看。
+          </span>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
     <!-- 我的 Jenkins：用户自助维护的个人连接（地址 + 个人账号），可设默认 -->
     <el-card shadow="never" class="mb8">
       <template #header>
@@ -102,7 +129,15 @@
  * - Token 只提交不回显：编辑时 Token 留空表示沿用原值。
  */
 import { ref, computed, getCurrentInstance, onMounted } from 'vue'
-import { listJenkinsBindings, saveMyJenkins, delMyJenkins, saveDefaultJenkinsBinding } from '@/api/jenkins'
+import auth from '@/plugins/auth'
+import {
+  listJenkinsBindings,
+  saveMyJenkins,
+  delMyJenkins,
+  saveDefaultJenkinsBinding,
+  getPersonalHostsConfig,
+  savePersonalHostsConfig
+} from '@/api/jenkins'
 
 const { proxy } = getCurrentInstance()
 
@@ -114,6 +149,27 @@ const bindingList = ref([])
 const personalList = computed(() => bindingList.value.filter((item) => item.ownerScope === 'personal'))
 /** 共享实例（ownerScope=shared），只读 */
 const sharedList = computed(() => bindingList.value.filter((item) => item.ownerScope !== 'personal'))
+
+/** 个人地址白名单（管理员配置卡；共享实例地址始终豁免白名单） */
+const personalHosts = ref('')
+const savingHosts = ref(false)
+
+async function fetchHostsConfig() {
+  const res = await getPersonalHostsConfig()
+  personalHosts.value = ((res.data && res.data.patterns) || []).join(',')
+}
+
+function saveHostsConfig() {
+  savingHosts.value = true
+  savePersonalHostsConfig(personalHosts.value)
+    .then((res) => {
+      personalHosts.value = ((res.data && res.data.patterns) || []).join(',')
+      proxy.$modal.msgSuccess('白名单已保存')
+    })
+    .finally(() => {
+      savingHosts.value = false
+    })
+}
 
 const dialogVisible = ref(false)
 const formRef = ref(null)
@@ -151,9 +207,10 @@ async function fetchList() {
   }
 }
 
-/** 打开添加弹窗 */
+/** 打开添加弹窗：地址预填第一个共享实例地址（共享地址豁免白名单，未开放自填也能添加个人账号） */
 function openAdd() {
-  form.value = { bindingId: null, bindingName: '', baseUrl: '', username: '', token: '' }
+  const sharedBaseUrl = sharedList.value.length ? sharedList.value[0].baseUrl : ''
+  form.value = { bindingId: null, bindingName: '', baseUrl: sharedBaseUrl, username: '', token: '' }
   dialogVisible.value = true
 }
 
@@ -205,7 +262,15 @@ function handleDelete(row) {
     .catch(() => {})
 }
 
-onMounted(fetchList)
+/** 是否管理员（持有 jenkins:instance:edit）：决定是否拉取白名单配置（无权限不发请求避免 403） */
+const isAdmin = auth.hasPermi('jenkins:instance:edit')
+
+onMounted(() => {
+  fetchList()
+  if (isAdmin) {
+    fetchHostsConfig()
+  }
+})
 </script>
 
 <style scoped>
@@ -216,5 +281,10 @@ onMounted(fetchList)
 }
 .mb8 {
   margin-bottom: 8px;
+}
+.hosts-tip {
+  font-size: 12px;
+  color: #909399;
+  line-height: 1.6;
 }
 </style>

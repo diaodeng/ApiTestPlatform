@@ -17,3 +17,7 @@ export const saveMyJenkins = (data) => request({ url: '/jenkins/my-jenkins', met
 
 // 删除本人个人 Jenkins 连接
 export const delMyJenkins = (bindingId) => request({ url: `/jenkins/my-jenkins/${bindingId}`, method: 'delete' })
+
+// 个人自填地址白名单（管理员配置卡，需 jenkins:instance:edit 权限）
+export const getPersonalHostsConfig = () => request({ url: '/jenkins/personal-hosts-config', method: 'get' })
+export const savePersonalHostsConfig = (patterns) => request({ url: '/jenkins/personal-hosts-config', method: 'put', data: { patterns } })

@@ -64,6 +64,44 @@ async def get_default_jenkins_binding(
     return ResponseUtil.success(data=await JenkinsBindingService.get_default_binding_id(query_db, user_id))
 
 
+@jenkinsController.get(
+    "/personal-hosts-config", dependencies=[Depends(CheckUserInterfaceAuth("jenkins:instance:edit"))]
+)
+async def get_jenkins_personal_hosts_config(
+    request: Request,
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """读取个人自填地址白名单（管理员配置卡；参数设置中同步可见）。"""
+    patterns = await JenkinsBindingService.get_personal_allowed_hosts(query_db)
+    return ResponseUtil.success(data={"patterns": patterns})
+
+
+@jenkinsController.put(
+    "/personal-hosts-config", dependencies=[Depends(CheckUserInterfaceAuth("jenkins:instance:edit"))]
+)
+@log_decorator(title="Jenkins构建管理", business_type=2)
+async def save_jenkins_personal_hosts_config(
+    request: Request,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user=Depends(LoginService.get_current_user),
+):
+    """保存个人自填地址白名单（body 为原生 JSON：{"patterns": "..."} 或 {"patterns": [...]}）。"""
+    try:
+        raw = await request.json()
+        value = raw.get("patterns") if isinstance(raw, dict) else ""
+        if isinstance(value, list):
+            value = ",".join(str(item) for item in value)
+        patterns = await JenkinsBindingService.save_personal_allowed_hosts(
+            query_db, str(value or ""), current_user.user.user_name
+        )
+        await query_db.commit()
+        return ResponseUtil.success(data={"patterns": patterns})
+    except Exception as exc:  # noqa: BLE001
+        await query_db.rollback()
+        logger.error(f"Jenkins 白名单保存异常: {exc}")
+        return ResponseUtil.error(msg="白名单保存失败，请稍后重试")
+
+
 @jenkinsController.put("/default-binding", dependencies=[Depends(CheckUserInterfaceAuth("jenkins:job:list"))])
 async def save_default_jenkins_binding(
     request: Request,

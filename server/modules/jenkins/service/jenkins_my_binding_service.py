@@ -78,31 +78,36 @@ class JenkinsMyBindingService:
             return "更新成功并已通过验证"
 
         # 新增：本人凭证 + personal 绑定 + 实时验证（任一步失败整体回滚由调用方处理）
-        secret = {"username": model.username, "password": model.token}
-        cipher = encrypt_secret(secret)
-        credential = AuthCredential(
-            credential_name=f"Jenkins个人账号-{user_name}-{JenkinsMyBindingService._host(base_url)}",
-            credential_type="basic_auth",
-            auth_mode="manual",
-            secret_cipher_text=cipher,
-            secret_mask="已配置字段：password, username",
-            create_by=user_name,
-            remark="Jenkins 个人连接凭证（自助创建）",
+        # 注意：CredentialDao.add_credential/add_binding 接收的是字段字典（内部按 kwargs 建 ORM），
+        # 不能传 ORM 对象；创建后用返回行（含自增主键）继续后续步骤。
+        cipher = encrypt_secret({"username": model.username, "password": model.token})
+        credential = await CredentialDao.add_credential(
+            db,
+            {
+                "credential_name": f"Jenkins个人账号-{user_name}-{JenkinsMyBindingService._host(base_url)}",
+                "credential_type": "basic_auth",
+                "auth_mode": "manual",
+                "secret_cipher_text": cipher,
+                "secret_mask": "已配置字段：password, username",
+                "create_by": user_name,
+                "remark": "Jenkins 个人连接凭证（自助创建）",
+            },
         )
-        await CredentialDao.add_credential(db, credential)
-        binding = AuthCredentialBinding(
-            binding_name=model.binding_name,
-            credential_id=credential.credential_id,
-            business_type="jenkins",
-            projection_type="basic_auth",
-            target_url=base_url,
-            target_host_patterns=[JenkinsMyBindingService._host(base_url)],
-            owner_scope=OWNER_SCOPE_PERSONAL,
-            enabled=True,
-            create_by=user_name,
-            remark="Jenkins 个人连接（自助创建）",
+        binding = await CredentialDao.add_binding(
+            db,
+            {
+                "binding_name": model.binding_name,
+                "credential_id": credential.credential_id,
+                "business_type": "jenkins",
+                "projection_type": "basic_auth",
+                "target_url": base_url,
+                "target_host_patterns": [JenkinsMyBindingService._host(base_url)],
+                "owner_scope": OWNER_SCOPE_PERSONAL,
+                "enabled": True,
+                "create_by": user_name,
+                "remark": "Jenkins 个人连接（自助创建）",
+            },
         )
-        await CredentialDao.add_binding(db, binding)
         await db.flush()
         await JenkinsMyBindingService._verify_or_raise(db, binding.binding_id, base_url)
         await db.commit()

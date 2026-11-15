@@ -97,6 +97,36 @@ class JenkinsBindingService:
         return [item.strip() for item in raw.replace("，", ",").split(",") if item.strip()]
 
     @staticmethod
+    async def save_personal_allowed_hosts(db: AsyncSession, raw_value: str, operator: str) -> list[str]:
+        """保存个人自填地址白名单（「Jenkins账号」页管理员配置卡入口，参数设置同步可见）。
+
+        归一化：中英文逗号统一、去空项；返回保存后的模式列表。
+        """
+        patterns = [item.strip() for item in str(raw_value or "").replace("，", ",").split(",") if item.strip()]
+        normalized = ",".join(patterns)
+        result = await db.execute(
+            select(SysConfig).where(SysConfig.config_key == PERSONAL_ALLOWED_HOSTS_CONFIG_KEY)
+        )
+        row = result.scalars().first()
+        if row:
+            row.config_value = normalized
+            row.update_by = operator
+        else:
+            db.add(
+                SysConfig(
+                    config_name=PERSONAL_ALLOWED_HOSTS_PARAM_NAME,
+                    config_key=PERSONAL_ALLOWED_HOSTS_CONFIG_KEY,
+                    config_value=normalized,
+                    config_type="N",
+                    create_by=operator,
+                    remark=PERSONAL_ALLOWED_HOSTS_PARAM_REMARK,
+                )
+            )
+        await db.flush()
+        logger.info(f"Jenkins 个人地址白名单已更新: operator={operator}，patterns={patterns}")
+        return patterns
+
+    @staticmethod
     async def assert_personal_host_allowed(db: AsyncSession, base_url: str) -> None:
         """校验个人绑定地址在白名单内（保存时与每次调用时双重校验，防 SSRF）。
 
@@ -105,9 +135,27 @@ class JenkinsBindingService:
         from urllib.parse import urlparse
 
         host = urlparse(base_url).hostname or ""
+        # 地址与某个共享实例完全一致时豁免白名单：共享地址是管理员配置的可信地址，
+        # 用户把自己的账号用于共享实例（个人凭证覆盖共享凭证）属于合法场景，
+        # 不应被"未开放自填地址"挡住。归一化比较（去尾斜杠、忽略大小写）。
+        shared_result = await db.execute(
+            select(AuthCredentialBinding.target_url).where(
+                AuthCredentialBinding.business_type == "jenkins",
+                AuthCredentialBinding.owner_scope == "shared",
+                AuthCredentialBinding.enabled.is_(True),
+                AuthCredentialBinding.del_flag == "0",
+            )
+        )
+        normalized = (base_url or "").strip().rstrip("/").lower()
+        for (shared_url,) in shared_result.all():
+            if normalized and str(shared_url or "").strip().rstrip("/").lower() == normalized:
+                return
         patterns = await JenkinsBindingService.get_personal_allowed_hosts(db)
         if not patterns:
-            raise ValueError("管理员未开放个人自填 Jenkins 地址（参数 jenkins.personal.allowed_hosts 为空）")
+            raise ValueError(
+                "个人连接地址仅允许使用共享实例的地址；自填其他地址需管理员在参数设置 "
+                "jenkins.personal.allowed_hosts 配置白名单"
+            )
         from fnmatch import fnmatch
 
         if not any(fnmatch(host.lower(), pattern.lower()) for pattern in patterns):
