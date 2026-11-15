@@ -171,6 +171,7 @@
  * 接口：app/src/api/jenkins.js（/jenkins/*）。
  */
 import { ref, computed } from 'vue'
+import { logError } from '../../utils/logger'
 import {
   listBindings,
   listJobs,
@@ -304,6 +305,11 @@ async function fetchInstances() {
   } catch (error) {
     bindingList.value = []
     jobList.value = []
+    // 状态一致性：失败时同步清空选中连接，避免"列表空但选中ID残留"的中间态
+    currentBindingId.value = null
+    currentBindingName.value = ''
+    // 必须记录：此前静默吞错导致空态无法定位（2026-11-15 排查教训）
+    logError('jenkins', `加载 Jenkins 连接列表失败: ${String((error && error.message) || error)}`)
   }
 }
 
@@ -323,13 +329,14 @@ async function onSelectInstance(item) {
  * 拉取当前实例的 Job 列表（keyword 为空时后端返回全部）。
  */
 async function fetchJobs() {
-  if (!currentInstanceId.value) return
+  if (!currentBindingId.value) return
   loading.value = true
   try {
-    const res = await listJobs(currentInstanceId.value, keyword.value.trim() || undefined)
+    const res = await listJobs(currentBindingId.value, keyword.value.trim() || undefined)
     jobList.value = Array.isArray(res.data) ? res.data : []
   } catch (error) {
     jobList.value = []
+    logError('jenkins', `加载 Job 列表失败: ${String((error && error.message) || error)}`)
   } finally {
     loading.value = false
   }
