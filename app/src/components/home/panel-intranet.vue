@@ -87,7 +87,7 @@
  * - 书签列表：纯外链直接打开；关联站点时按站点流程打开（自动登录生效）；长按编辑/删除；
  * - 写操作按钮按 intranet:site:edit 权限显隐（后端二次鉴权兜底）。
  */
-import { ref, computed } from 'vue'
+import { ref, computed, onUnmounted } from 'vue'
 import { listSites, deleteSite, listBookmarks, saveBookmark, deleteBookmark } from '../../api/intranet'
 import { openSite } from '../../utils/intranet-open'
 import { hasPermi } from '../../utils/permission'
@@ -152,6 +152,15 @@ async function loadBookmarks() {
     uni.showToast({ title: e.message || '书签加载失败', icon: 'none' })
   }
 }
+
+// 站点编辑页保存/删除后经全局事件通知刷新（面板常驻挂载，返回后不触发 onShow）
+const onSiteChanged = () => {
+  loadSites()
+}
+uni.$on('intranet-site-changed', onSiteChanged)
+onUnmounted(() => {
+  uni.$off('intranet-site-changed', onSiteChanged)
+})
 
 /** 宿主下拉刷新入口：站点与书签一并重载 */
 function refresh() {

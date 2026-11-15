@@ -55,7 +55,7 @@
 
     <view class="page-actions">
       <text class="page-btn cancel" @click="onCancel">取消</text>
-      <text class="page-btn primary" @click="onSave">保存</text>
+      <text class="page-btn primary" :class="{ disabled: saving }" @click="onSave">{{ saving ? '保存中…' : '保存' }}</text>
     </view>
   </view>
 </template>
@@ -100,6 +100,8 @@ const form = ref({
 })
 /** SSL 风险确认标记（用户在确认弹窗中明确同意后置 true） */
 let sslIgnoreConfirmed = false
+/** 保存进行中标记：防连点重复提交（后端另有同地址查重兜底） */
+const saving = ref(false)
 
 const isEdit = computed(() => !!editSiteId.value)
 const currentAdapter = computed(() => ADAPTER_OPTIONS[form.value.adapterIndex].value)
@@ -190,8 +192,9 @@ function onSslIgnoreChange(event) {
   })
 }
 
-/** 保存站点 */
+/** 保存站点（按钮防重：保存中忽略再次点击） */
 async function onSave() {
+  if (saving.value) return
   const f = form.value
   if (!f.siteName || !f.siteUrl) {
     uni.showToast({ title: '请填写站点名称和地址', icon: 'none' })
@@ -201,6 +204,7 @@ async function onSave() {
     uni.showToast({ title: '启用自动登录必须填写账号和密码', icon: 'none' })
     return
   }
+  saving.value = true
   try {
     await saveSite({
       siteId: editSiteId.value || undefined,
@@ -217,9 +221,13 @@ async function onSave() {
       sort: Number(f.sort) || 0
     })
     uni.showToast({ title: '保存成功', icon: 'success' })
+    // 通知工具箱面板刷新站点列表（面板常驻挂载，返回后不会自动重拉）
+    uni.$emit('intranet-site-changed')
     setTimeout(() => uni.navigateBack(), 600)
   } catch (e) {
     uni.showToast({ title: e.message || '保存失败', icon: 'none' })
+  } finally {
+    saving.value = false
   }
 }
 
@@ -320,5 +328,9 @@ function onCancel() {
 .page-btn.primary {
   background-color: #409eff;
   color: #ffffff;
+}
+
+.page-btn.primary.disabled {
+  opacity: 0.6;
 }
 </style>

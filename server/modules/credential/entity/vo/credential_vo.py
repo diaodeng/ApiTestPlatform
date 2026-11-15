@@ -424,6 +424,7 @@ class CredentialBindingSaveModel(CredentialBaseModel):
         "external_data_query",
         "ticket_backend_log_probe",
         "jenkins",
+        "intranet_site",
     ]
     projection_type: Literal["playwright_storage", "http_cookie", "http_header", "basic_auth"]
     target_url: str = ""
@@ -478,6 +479,7 @@ class CredentialBindingOptionQueryModel(CredentialBaseModel):
         "external_data_query",
         "ticket_backend_log_probe",
         "jenkins",
+        "intranet_site",
     ] | None = None
 
 

@@ -89,6 +89,14 @@ class IntranetSiteService:
             site = await IntranetSiteService._get_site_with_access(
                 db, model.site_id, user_id, has_shared_edit=has_shared_edit, require_edit=True
             )
+            # 更新场景查重：地址改为另一站点地址时拒绝（排除自身）
+            url = model.site_url.rstrip("/")
+            scope = site.owner_scope
+            taken = await IntranetSiteDao.find_site_by_url(
+                db, url, scope, site.owner_user_id, exclude_site_id=site.site_id
+            )
+            if taken:
+                raise IntranetSiteError(f"地址与已有站点「{taken.site_name}」重复，请直接编辑该站点")
             await IntranetSiteService._apply_credential_on_update(
                 db, site, model, user_id, user_name, want_credential
             )
@@ -128,6 +136,11 @@ class IntranetSiteService:
         if model.auto_login and not (model.username and model.password):
             raise IntranetSiteError("启用自动登录必须填写账号和密码")
         scope = OWNER_SCOPE_SHARED if model.scope == OWNER_SCOPE_SHARED else OWNER_SCOPE_PERSONAL
+        # 新增场景查重：同归属范围+同地址已存在时拒绝（连点/重复提交防重，避免产生重复凭证）
+        url = model.site_url.rstrip("/")
+        taken = await IntranetSiteDao.find_site_by_url(db, url, scope, user_id)
+        if taken:
+            raise IntranetSiteError(f"已存在相同地址的站点「{taken.site_name}」，请直接编辑该站点")
         binding_id = None
         if want_credential and model.username and model.password:
             binding_id = await IntranetSiteService._create_credential_binding(

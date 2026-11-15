@@ -35,6 +35,29 @@ class IntranetSiteDao:
         return list(rows)
 
     @staticmethod
+    async def find_site_by_url(
+        db: AsyncSession,
+        site_url: str,
+        owner_scope: str,
+        owner_user_id: int,
+        exclude_site_id: int | None = None,
+    ) -> IntranetSite | None:
+        """按规范化地址查重：personal 范围限归属人，shared 范围全域查（防连点重复创建）。
+
+        exclude_site_id 用于更新场景排除自身。
+        """
+        stmt = select(IntranetSite).where(
+            IntranetSite.site_url == site_url,
+            IntranetSite.owner_scope == owner_scope,
+            IntranetSite.del_flag == "0",
+        )
+        if owner_scope == "personal":
+            stmt = stmt.where(IntranetSite.owner_user_id == owner_user_id)
+        if exclude_site_id:
+            stmt = stmt.where(IntranetSite.site_id != exclude_site_id)
+        return (await db.execute(stmt)).scalars().first()
+
+    @staticmethod
     async def add_site(db: AsyncSession, values: dict) -> IntranetSite:
         """新增站点并 flush 取回自增主键。"""
         row = IntranetSite(**values)
