@@ -133,14 +133,17 @@ class JenkinsBuildService:
 
     @staticmethod
     async def get_build_status(db, binding_id: int, user_name: str, job_name: str, build_number: int) -> dict:
-        """查询单次构建状态。"""
+        """查询单次构建状态（含触发参数，供日志页查看历史构建参数）。"""
         row = await JenkinsBindingService.get_visible_binding(db, binding_id, user_name)
         data = await JenkinsClientService.request_json(
             db,
             row.target_url,
             row.binding_id,
             f"/job/{job_name}/{build_number}/api/json",
-            params={"tree": "number,building,result,timestamp,duration,estimatedDuration,url"},
+            params={
+                "tree": "number,building,result,timestamp,duration,estimatedDuration,url,"
+                "actions[_class,parameters[name,value,_class]]"
+            },
         )
         return {
             "number": data.get("number"),
@@ -150,7 +153,32 @@ class JenkinsBuildService:
             "duration": data.get("duration"),
             "estimatedDuration": data.get("estimatedDuration"),
             "url": str(data.get("url") or ""),
+            "parameters": JenkinsBuildService._extract_parameters(data),
         }
+
+    @staticmethod
+    def _extract_parameters(data: dict) -> list[dict]:
+        """从构建 actions 中提取 ParametersAction 的触发参数。
+
+        密码参数（PasswordParameterValue）值不为空时掩码显示；
+        其余参数字符串化返回（App 直接展示键值对）。
+        """
+        parameters = []
+        for action in data.get("actions") or []:
+            if "ParametersAction" not in str(action.get("_class") or ""):
+                continue
+            for param in action.get("parameters") or []:
+                name = str(param.get("name") or "")
+                param_class = str(param.get("_class") or "")
+                if param_class.endswith("PasswordParameterValue"):
+                    value = "******"
+                else:
+                    value = param.get("value")
+                    value = "" if value is None else str(value)
+                if name:
+                    parameters.append({"name": name, "value": value})
+            break
+        return parameters
 
     @staticmethod
     async def stop_build(

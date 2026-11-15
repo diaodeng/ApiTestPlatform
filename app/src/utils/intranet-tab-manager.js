@@ -11,6 +11,8 @@
  *   隐藏后弹层才能正常交互），选择/关闭后恢复显示。
  */
 
+import { logInfo } from './logger'
+
 // Tab 上限：超出后 LRU 回收（重页面如 PVE 控制台内存占用高，须限制数量）
 const MAX_TABS = 9
 // 加载看门狗超时：创建 Tab 后超过该时长仍未 loaded 视为加载失败（内网不可达/证书被拒）
@@ -93,8 +95,11 @@ export function getActiveTabId() {
 
 /**
  * 创建并显示一个新 Tab（Tab 数达上限时先 LRU 关闭最久未激活的）。
+ * 注意：必须在容器页 onReady 之后调用——onLoad 阶段页面原生视图尚未就绪，
+ * 此时 append 子 webview 会挂错宿主/层级，表现为"内容加载了但整页空白"。
  * @param {string} url 目标地址
- * @param {object} [options] 可选项：siteId 关联站点ID；onTitle 更新标题回调；onClosed Tab关闭回调
+ * @param {object} [options] 可选项：siteId 关联站点ID；onTitle 更新标题回调；
+ *   onFirstLoaded 首次加载完成回调；onLoadWatchdog 加载超时回调；onClosed Tab关闭回调
  * @returns {{id:string}|null} 新 Tab 信息；非 App 端返回 null（调用方降级单 web-view）
  */
 export function createTab(url, options = {}) {
@@ -110,8 +115,8 @@ export function createTab(url, options = {}) {
   const styles = {
     top: statusHeight + getToolbarHeight(),
     bottom: 0,
-    // 与容器页背景一致，避免加载期白屏闪烁
-    background: 'transparent'
+    // 不透明背景：transparent 在部分机型上会导致子视图内容透出父页面背景
+    background: '#FFFFFF'
   }
   const id = `intranet_tab_${tabSeq++}`
   const wv = plus.webview.create(url, id, styles)
@@ -155,9 +160,22 @@ export function createTab(url, options = {}) {
 
   const tab = { id, siteId: options.siteId || '', url, title: url, webview: wv, lastActiveAt: Date.now() }
   tabs.push(tab)
-  // 挂到当前页面（容器页）下，随页面生命周期存在
-  plus.webview.currentWebview().append(wv)
+  // 挂载宿主取当前页面栈末页的原生 webview（uni-app vue3 关键修正）：
+  // plus.webview.currentWebview() 在 vue3 页面上下文返回的是隐藏的 __uniapp__service 服务层，
+  // 挂上去的子视图永远不可见（内容加载、JS 执行都正常，但渲染进隐形窗口 → 整页空白）。
+  // 正确宿主 = getCurrentPages() 末页的 $getAppWebview()；取不到时兜底 currentWebview。
+  let parent = null
+  try {
+    const pages = getCurrentPages()
+    const currentPage = pages[pages.length - 1]
+    parent = currentPage && typeof currentPage.$getAppWebview === 'function' ? currentPage.$getAppWebview() : null
+  } catch (e) {
+    parent = null
+  }
+  if (!parent) parent = plus.webview.currentWebview()
+  parent.append(wv)
   switchTab(id)
+  logInfo('[intranet-tab]', `Tab已创建并显示: id=${id}，parent=${parent.id}，top=${styles.top}，url=${url}`)
   return { id }
 }
 

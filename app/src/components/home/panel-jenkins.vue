@@ -472,11 +472,12 @@ function confirmStop(job, buildNumber) {
 
 /**
  * 跳转控制台日志页（独立页面栈）。
+ * 刻意不关闭构建历史弹层：从日志页返回时弹层保持原列表与滚动位置；
+ * 日志页支持上/下一条构建切换，回来看下一条无需重新打开列表。
  * @param {object} job Job 对象
  * @param {number} buildNumber 构建号
  */
 function goConsole(job, buildNumber) {
-  buildsVisible.value = false
   uni.navigateTo({
     url: `/pages/jenkins/console?bindingId=${currentBindingId.value}&instanceName=${encodeURIComponent(currentBindingName.value)}&jobName=${encodeURIComponent(job.name)}&buildNumber=${buildNumber}`
   })
@@ -776,9 +777,16 @@ defineExpose({ init, refresh, resetForServerSwitch })
   flex: 1;
   height: 0;
 }
+/* 行卡片化：每条构建独立成块，分行一目了然 */
 .build-item {
-  padding: 20rpx 0;
-  border-bottom: 1rpx solid #f0f2f5;
+  margin: 16rpx 0;
+  padding: 20rpx;
+  border: 1rpx solid #ebeef5;
+  border-radius: 12rpx;
+  background-color: #fafbfc;
+}
+.build-item:first-child {
+  margin-top: 0;
 }
 .build-main {
   display: flex;

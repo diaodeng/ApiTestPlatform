@@ -3,7 +3,14 @@
     <!-- 头部信息条：实例/Job/构建号 + 状态标签 + 自动滚动开关 -->
     <view class="console-head">
       <view class="head-row">
+        <!-- 上/下一条构建：图标按钮，切换该 Job 相邻构建的日志（基于最近构建号列表） -->
+        <view class="nav-icon" :class="{ disabled: !hasPrevBuild }" @click="goPrevBuild">
+          <text class="nav-icon-text">◀</text>
+        </view>
         <text class="head-title">{{ jobName }} #{{ buildNumber }}</text>
+        <view class="nav-icon" :class="{ disabled: !hasNextBuild }" @click="goNextBuild">
+          <text class="nav-icon-text">▶</text>
+        </view>
         <view class="status-tag" :class="`tag-${stateColor}`">
           <text>{{ stateLabel }}</text>
         </view>
@@ -16,7 +23,19 @@
       </view>
       <view class="head-row meta-row">
         <text class="head-meta">状态：{{ stateLabel }}{{ followTip }}</text>
+        <!-- 构建参数折叠开关 -->
+        <text class="head-action" @click="paramsVisible = !paramsVisible">
+          {{ paramsVisible ? '收起参数' : (buildParams.length ? `参数(${buildParams.length})` : '参数') }}
+        </text>
         <text class="head-action" @click="togglePolling">{{ polling ? '暂停' : '继续' }}</text>
+      </view>
+      <!-- 历史构建参数：可折叠键值对，长按可选复制 -->
+      <view v-if="paramsVisible" class="params-box">
+        <view v-for="param in buildParams" :key="param.name" class="param-row">
+          <text class="param-name" selectable user-select>{{ param.name }}</text>
+          <text class="param-value" selectable user-select>{{ param.value }}</text>
+        </view>
+        <text v-if="buildParams.length === 0" class="param-empty">该构建无触发参数（或为无参任务）</text>
       </view>
     </view>
 
@@ -55,7 +74,7 @@
  */
 import { ref, computed, nextTick } from 'vue'
 import { onLoad, onUnload, onHide } from '@dcloudio/uni-app'
-import { getConsole } from '../../api/jenkins'
+import { getConsole, getBuildStatus, listBuilds } from '../../api/jenkins'
 
 /** 路由参数（onLoad 解析） */
 const bindingId = ref(null)
@@ -69,6 +88,21 @@ const offset = ref(0)
 const totalChars = ref(0)
 const building = ref(false)
 const result = ref(null)
+
+/** 历史构建参数（构建状态接口返回；密码参数后端已掩码） */
+const buildParams = ref([])
+const paramsVisible = ref(false)
+/** 该 Job 最近构建号列表（用于上/下一条切换，最多 50 条） */
+const siblingNumbers = ref([])
+/** 相邻构建存在性（模板按钮禁用态） */
+const hasPrevBuild = computed(() => {
+  const idx = siblingNumbers.value.indexOf(buildNumber.value)
+  return idx >= 0 && idx < siblingNumbers.value.length - 1
+})
+const hasNextBuild = computed(() => {
+  const idx = siblingNumbers.value.indexOf(buildNumber.value)
+  return idx > 0
+})
 
 /** 轮询与加载状态 */
 const polling = ref(true)
@@ -187,6 +221,81 @@ function stopPolling() {
   }
 }
 
+/**
+ * 拉取本次构建的触发参数（含密码掩码），失败静默（参数区展示空态即可）。
+ */
+async function fetchParams() {
+  try {
+    const res = await getBuildStatus(bindingId.value, jobName.value, buildNumber.value)
+    const data = res.data || {}
+    buildParams.value = Array.isArray(data.parameters) ? data.parameters : []
+  } catch (error) {
+    buildParams.value = []
+  }
+}
+
+/**
+ * 拉取该 Job 最近构建号列表（上/下一条切换的依据；取 50 条足够日常回看）。
+ * 当前构建号可能不在列表（更早的历史构建），此时上/下一条退化为 ±1 兜底。
+ */
+async function fetchSiblingBuilds() {
+  try {
+    const res = await listBuilds(bindingId.value, jobName.value, 50)
+    const data = res.data || {}
+    const numbers = (data.builds || []).map((b) => Number(b.number)).filter((n) => n > 0)
+    numbers.sort((a, b) => b - a)
+    if (!numbers.includes(buildNumber.value)) {
+      numbers.push(buildNumber.value)
+      numbers.sort((a, b) => b - a)
+    }
+    siblingNumbers.value = numbers
+  } catch (error) {
+    siblingNumbers.value = [buildNumber.value]
+  }
+}
+
+/** 上/下一条构建的相邻构建号（列表缺失时退化为 ±1） */
+function adjacentBuildNumber(offset) {
+  const idx = siblingNumbers.value.indexOf(buildNumber.value)
+  if (idx < 0) return buildNumber.value + offset
+  const target = siblingNumbers.value[idx + offset]
+  return target || buildNumber.value + offset
+}
+
+/** 切换到上一条（更早的）构建日志 */
+function goPrevBuild() {
+  if (!hasPrevBuild.value) return
+  switchBuild(adjacentBuildNumber(1))
+}
+
+/** 切换到下一条（更新的）构建日志 */
+function goNextBuild() {
+  if (!hasNextBuild.value) return
+  switchBuild(adjacentBuildNumber(-1))
+}
+
+/**
+ * 切换构建号：重置日志状态重新拉取，并刷新参数与导航栏标题；
+ * 切换前停掉当前轮询，拉取完成后按构建状态决定是否重启。
+ */
+function switchBuild(number) {
+  if (number === buildNumber.value) return
+  stopPolling()
+  buildNumber.value = Number(number)
+  displayText.value = ''
+  offset.value = 0
+  totalChars.value = 0
+  atTail.value = true
+  hasMoreHistory.value = false
+  loadingMore.value = false
+  uni.setNavigationBarTitle({ title: `${jobName.value} #${buildNumber.value}` })
+  fetchConsole({ append: false }).then(() => {
+    if (building.value) startPolling()
+  })
+  fetchParams()
+  fetchSiblingBuilds()
+}
+
 /** 用户手动切换轮询状态 */
 function togglePolling() {
   if (polling.value) {
@@ -217,6 +326,8 @@ onLoad((options) => {
   fetchConsole({ append: false }).then(() => {
     if (building.value) startPolling()
   })
+  fetchParams()
+  fetchSiblingBuilds()
 })
 
 // 页面隐藏/卸载：立即停止轮询（离开日志页不占用轮询资源）
@@ -234,6 +345,63 @@ onUnload(() => stopPolling())
 .console-head {
   padding: 20rpx 24rpx;
   background-color: #2a2a35;
+}
+/* 上/下一条构建图标按钮 */
+.nav-icon {
+  width: 56rpx;
+  height: 56rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12rpx;
+  background-color: #3a3a48;
+  margin-right: 16rpx;
+}
+.nav-icon + .head-title {
+  flex: 1;
+}
+.nav-icon:last-of-type {
+  margin-left: 16rpx;
+  margin-right: 0;
+}
+.nav-icon-text {
+  font-size: 24rpx;
+  color: #d4d4dc;
+}
+.nav-icon.disabled {
+  opacity: 0.35;
+}
+/* 构建参数折叠区 */
+.params-box {
+  margin-top: 14rpx;
+  padding: 14rpx 18rpx;
+  background-color: #32323f;
+  border-radius: 10rpx;
+}
+.param-row {
+  display: flex;
+  margin-bottom: 8rpx;
+}
+.param-row:last-child {
+  margin-bottom: 0;
+}
+.param-name {
+  width: 220rpx;
+  flex-shrink: 0;
+  font-size: 22rpx;
+  color: #9a9ab0;
+  word-break: break-all;
+}
+.param-value {
+  flex: 1;
+  min-width: 0;
+  font-size: 22rpx;
+  color: #d4d4dc;
+  word-break: break-all;
+}
+.param-empty {
+  font-size: 22rpx;
+  color: #9a9ab0;
 }
 .head-row {
   display: flex;

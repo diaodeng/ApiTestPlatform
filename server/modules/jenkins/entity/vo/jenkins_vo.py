@@ -135,6 +135,13 @@ class JenkinsParameterModel(JenkinsBaseModel):
     choices_missing: bool = False
 
 
+class JenkinsBuildParameterModel(JenkinsBaseModel):
+    """构建触发参数键值对（密码参数已掩码）。"""
+
+    name: str
+    value: str = ""
+
+
 class JenkinsBuildResponseModel(JenkinsBaseModel):
     """构建状态响应模型。"""
 
@@ -145,6 +152,7 @@ class JenkinsBuildResponseModel(JenkinsBaseModel):
     duration: int | None = None
     estimated_duration: int | None = None
     url: str = ""
+    parameters: list[JenkinsBuildParameterModel] = Field(default_factory=list)
 
 
 class JenkinsBuildTriggerResponseModel(JenkinsBaseModel):
