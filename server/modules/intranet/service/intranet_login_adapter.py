@@ -57,6 +57,8 @@ async def _request_with_error_mapping(
     """统一的出站登录请求：封装 SSL 校验开关与错误分类（SSL错误/不可达 以异常抛出）。"""
     try:
         async with httpx.AsyncClient(verify=not ssl_ignore, timeout=PROBE_TIMEOUT_SEC) as client:
+            # 不 raise_for_status：HTTP 状态码（如 PVE 401）由各适配器自查分类——
+            # PVE 需要在 401 时按原响应继续 realm 重试，raise 会提前中断拿不到响应
             return await client.request(
                 method, f"{site_url.rstrip('/')}{path}", json=json_body, data=data, headers=headers
             )
@@ -89,41 +91,54 @@ async def _login_pve(site_url: str, username: str, password: str, ssl_ignore: bo
     """PVE 适配器：POST /api2/json/access/ticket（form），注入 PVEAuthCookie。
 
     PVE 默认 ticket 2 小时过期，打开站点时代登录换新 ticket 正是本模块的核心价值；
-    username 需要带 realm（如 root@pam），凭证保存时由前端提示用户填写完整形式。
+    API 直连要求账号显式带 realm（如 root@pam）——PVE 网页表单默认选 Linux PAM 域
+    所以网页上填 root 能登录，API 不行。对齐网页行为：账号无 @ 且登录 401 时，
+    自动补 @pam 重试一次（绝大多数内网 PVE 用 PAM 域）。
     """
-    try:
+    resp = await _request_with_error_mapping(
+        site_url, "POST", "/api2/json/access/ticket",
+        data={"username": username, "password": password}, ssl_ignore=ssl_ignore,
+    )
+    # 账号未带 realm 且被 401 拒绝：自动补 @pam 重试（对齐 PVE 网页默认域行为）
+    if resp.status_code == 401 and "@" not in username:
+        logger.info(f"PVE账号未带realm，自动补 @pam 重试: host={_base_host(site_url)}")
         resp = await _request_with_error_mapping(
             site_url, "POST", "/api2/json/access/ticket",
-            data={"username": username, "password": password}, ssl_ignore=ssl_ignore,
+            data={"username": f"{username}@pam", "password": password}, ssl_ignore=ssl_ignore,
         )
-    except httpx.HTTPStatusError as exc:
-        code = exc.response.status_code
+    try:
+        code = resp.status_code
         if 400 <= code < 500:
-            return _fail("credential_invalid", f"PVE登录被拒绝（HTTP {code}），请检查账号（如root@pam）与密码")
-        return _fail("adapter_failed", f"PVE登录接口异常（HTTP {code}）")
+            return _fail(
+                "credential_invalid",
+                f"PVE登录被拒绝（HTTP {code}），请检查账号（需带realm如 root@pam）与密码",
+            )
+        if code >= 500:
+            return _fail("adapter_failed", f"PVE登录接口异常（HTTP {code}）")
 
-    body = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
-    data = body.get("data") or {}
-    ticket = str(data.get("ticket") or "")
-    if not ticket:
-        # PVE 认证失败通常返回 401（已在上方分类）；走到这里多为地址带了 #/页面路径
-        # 导致 POST 落在根路径、返回了 HTML 页面，或账号缺 realm 但 PVE 版本容忍返回 200
-        return _fail(
-            "adapter_failed",
-            "PVE未返回会话票据：请确认站点地址为根地址（如 https://pve.local:8006，不要带 #/页面路径），"
-            "账号需带 realm（如 root@pam）",
+        body = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
+        data = body.get("data") or {}
+        ticket = str(data.get("ticket") or "")
+        if not ticket:
+            # PVE 认证失败通常返回 401（已在上方分类）；走到这里多为地址带了 #/页面路径
+            # 导致 POST 落在根路径、返回了 HTML 页面
+            return _fail(
+                "adapter_failed",
+                "PVE未返回会话票据：请确认站点地址为根地址（如 https://pve.local:8006，不要带 #/页面路径）",
+            )
+
+        # PVE 会话以 PVEAuthCookie 承载；CSRFPreventionToken 仅写库场景需要，页面浏览不注入
+        logger.info(f"PVE代登录成功: host={_base_host(site_url)}，注入cookie=PVEAuthCookie")
+        return IntranetLoginResponseModel(
+            ok=True,
+            inject=IntranetLoginInjectModel(
+                type="cookie",
+                items=[IntranetLoginInjectItemModel(key="PVEAuthCookie", value=ticket, domain=_base_host(site_url))],
+            ),
+            landing_url=f"{site_url.rstrip('/')}/",
         )
-
-    # PVE 会话以 PVEAuthCookie 承载；CSRFPreventionToken 仅写库场景需要，页面浏览不注入
-    logger.info(f"PVE代登录成功: host={_base_host(site_url)}，注入cookie=PVEAuthCookie")
-    return IntranetLoginResponseModel(
-        ok=True,
-        inject=IntranetLoginInjectModel(
-            type="cookie",
-            items=[IntranetLoginInjectItemModel(key="PVEAuthCookie", value=ticket, domain=_base_host(site_url))],
-        ),
-        landing_url=f"{site_url.rstrip('/')}/",
-    )
+    except ValueError:
+        return _fail("adapter_failed", "PVE响应不是JSON，请确认地址为 Proxmox VE Web 界面根地址")
 
 
 async def _login_dockge(site_url: str, username: str, password: str, ssl_ignore: bool) -> IntranetLoginResponseModel:
@@ -138,10 +153,14 @@ async def _login_dockge(site_url: str, username: str, password: str, ssl_ignore:
             json_body={"username": username, "password": password},
             ssl_ignore=ssl_ignore,
         )
-    except httpx.HTTPStatusError as exc:
-        code = exc.response.status_code
-        if 400 <= code < 500:
-            return _fail("credential_invalid", f"Dockge登录被拒绝（HTTP {code}），请检查账号密码")
+    except SiteUnreachableError:
+        raise
+    except SslError:
+        raise
+    code = resp.status_code
+    if 400 <= code < 500:
+        return _fail("credential_invalid", f"Dockge登录被拒绝（HTTP {code}），请检查账号密码")
+    if code >= 500:
         return _fail("adapter_failed", f"Dockge登录接口异常（HTTP {code}）")
 
     try:
@@ -176,10 +195,14 @@ async def _login_nginxui(site_url: str, username: str, password: str, ssl_ignore
             headers={"X-NginxUI-Nonce": nonce},
             ssl_ignore=ssl_ignore,
         )
-    except httpx.HTTPStatusError as exc:
-        code = exc.response.status_code
-        if 400 <= code < 500:
-            return _fail("credential_invalid", f"NginxUI登录被拒绝（HTTP {code}），请检查账号密码")
+    except SiteUnreachableError:
+        raise
+    except SslError:
+        raise
+    code = resp.status_code
+    if 400 <= code < 500:
+        return _fail("credential_invalid", f"NginxUI登录被拒绝（HTTP {code}），请检查账号密码")
+    if code >= 500:
         return _fail("adapter_failed", f"NginxUI登录接口异常（HTTP {code}）")
 
     try:
@@ -211,10 +234,14 @@ async def _login_generic(site_url: str, username: str, password: str, ssl_ignore
             site_url, "POST", "/login",
             json_body={"username": username, "password": password}, ssl_ignore=ssl_ignore,
         )
-    except httpx.HTTPStatusError as exc:
-        code = exc.response.status_code
-        if 400 <= code < 500:
-            return _fail("credential_invalid", f"登录被拒绝（HTTP {code}），请检查账号密码或改用纯浏览器打开")
+    except SiteUnreachableError:
+        raise
+    except SslError:
+        raise
+    code = resp.status_code
+    if 400 <= code < 500:
+        return _fail("credential_invalid", f"登录被拒绝（HTTP {code}），请检查账号密码或改用纯浏览器打开")
+    if code >= 500:
         return _fail("adapter_failed", f"登录接口异常（HTTP {code}）")
 
     try:

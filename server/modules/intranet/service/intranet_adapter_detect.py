@@ -22,7 +22,9 @@ from utils.log_util import logger
 # 探测超时：识别在保存站点时同步执行，过长会拖慢保存交互
 DETECT_TIMEOUT_SEC = 8.0
 
-# 首页 HTML 特征标记（小写匹配）：按站点前端实际渲染内容维护，命中任意一个即判定
+# 首页 HTML 特征标记（小写匹配）：按站点前端实际渲染内容维护，命中任意一个即判定。
+# PVE 的 /api2/json/version 在较新版本未认证也返回 401，API 指纹不可依赖，以首页特征为主
+_PVE_MARKERS = ("proxmox", "pve2/images/logo-128")
 _DOCKGE_MARKERS = (">dockge<", "dockge</title>")
 _NGINXUI_MARKERS = ("nginxui</title", "nginx-ui", "nginxui")
 
@@ -52,7 +54,7 @@ async def detect_adapter(site_url: str, ssl_ignore: bool = False) -> tuple[str, 
         async with httpx.AsyncClient(
             verify=not ssl_ignore, timeout=DETECT_TIMEOUT_SEC, follow_redirects=True
         ) as client:
-            # 1. PVE 独有版本 API（判据最强，放在最前）
+            # 1. PVE 独有版本 API（老版本未认证可访问；新版 401 时依赖下方首页特征兜底）
             resp = await _get(client, f"{base}/api2/json/version")
             if resp is not None:
                 try:
@@ -62,10 +64,12 @@ async def detect_adapter(site_url: str, ssl_ignore: bool = False) -> tuple[str, 
                 if version:
                     return SITE_ADAPTER_PVE, f"PVE版本接口命中（版本 {version}）"
 
-            # 2. 首页 HTML 特征标记（Dockge / NginxUI）
+            # 2. 首页 HTML 特征标记（PVE / Dockge / NginxUI）
             resp = await _get(client, f"{base}/")
             if resp is not None and _is_html(resp.headers.get("content-type", "")):
                 text = resp.text.lower()
+                if any(marker in text for marker in _PVE_MARKERS):
+                    return SITE_ADAPTER_PVE, "首页HTML命中PVE特征（proxmox）"
                 if any(marker in text for marker in _DOCKGE_MARKERS):
                     return SITE_ADAPTER_DOCKGE, "首页HTML命中Dockge特征"
                 if any(marker in text for marker in _NGINXUI_MARKERS):
