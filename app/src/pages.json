@@ -96,9 +96,32 @@
       "path": "pages/intranet/webview-container",
       "style": {
         "navigationBarTitleText": "内网页面",
-        "navigationStyle": "custom",
+        "navigationBarBackgroundColor": "#409eff",
+        "navigationBarTextStyle": "white",
         "app-plus": {
-          "bounce": "none"
+          "bounce": "none",
+          "titleNView": {
+            "buttons": [
+              {
+                "type": "none",
+                "text": "刷新",
+                "fontSize": "15px",
+                "float": "right"
+              },
+              {
+                "type": "none",
+                "text": "电脑",
+                "fontSize": "15px",
+                "float": "right"
+              },
+              {
+                "type": "none",
+                "text": "退出",
+                "fontSize": "15px",
+                "float": "right"
+              }
+            ]
+          }
         }
       }
     },
