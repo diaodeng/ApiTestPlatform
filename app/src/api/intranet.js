@@ -8,17 +8,19 @@ import { get, post, put, request } from '../utils/request'
 
 /**
  * 查询当前用户的内网站点列表。
- * @returns {Promise<Array>} 站点数组（siteId/siteName/siteUrl/adapter/autoLogin/hasCredential/sslIgnore...）
+ * @returns {Promise<Array>} 站点数组（siteId/siteName/siteUrl/adapter/autoLogin/hasCredential/sslIgnore/ownerScope...）
  */
-export function listSites() {
-  return get('/intranet/sites')
+export async function listSites() {
+  // 统一封装 resolve 的是完整响应体 { code, msg, data }，此处解包出业务数据
+  const res = await get('/intranet/sites')
+  return res.data || []
 }
 
 /**
  * 新增或更新内网站点（siteId 存在走更新）。
  * password 留空表示沿用原凭证；sslIgnore 置位时必须带 confirmSslIgnore=true（前端已完成风险确认）。
  * @param {object} data 站点表单
- * @returns {Promise<object>} 统一响应（msg 为结果文案）
+ * @returns {Promise<object>} 统一响应体（msg 为结果文案）
  */
 export function saveSite(data) {
   return data.siteId ? put(`/intranet/sites/${data.siteId}`, data) : post('/intranet/sites', data)
@@ -38,8 +40,9 @@ export function deleteSite(siteId) {
  * @param {string} siteId 站点ID
  * @returns {Promise<object>} { reachable, status, tlsError, message }
  */
-export function probeSite(siteId) {
-  return get(`/intranet/sites/${siteId}/probe`)
+export async function probeSite(siteId) {
+  const res = await get(`/intranet/sites/${siteId}/probe`)
+  return res.data || { reachable: false, tlsError: false, message: '' }
 }
 
 /**
@@ -47,16 +50,18 @@ export function probeSite(siteId) {
  * @param {string} siteId 站点ID
  * @returns {Promise<object>} { ok, errorCode?, inject? {type, items[]}, landingUrl }
  */
-export function loginSite(siteId) {
-  return post(`/intranet/sites/${siteId}/login`)
+export async function loginSite(siteId) {
+  const res = await post(`/intranet/sites/${siteId}/login`)
+  return res.data || { ok: false, errorCode: '', message: '代登录响应为空' }
 }
 
 /**
  * 查询当前用户的内网书签列表。
  * @returns {Promise<Array>} 书签数组（bookmarkId/siteId/siteName/title/url...）
  */
-export function listBookmarks() {
-  return get('/intranet/bookmarks')
+export async function listBookmarks() {
+  const res = await get('/intranet/bookmarks')
+  return res.data || []
 }
 
 /**

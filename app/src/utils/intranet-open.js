@@ -91,10 +91,12 @@ export async function openSite(site) {
     (loginResult && loginResult.message && errorCode === '' ? loginResult.message : '') ||
     LOGIN_ERROR_TEXT[errorCode] ||
     '代登录失败，可尝试直接打开后手动登录'
+  // 附带错误码便于问题定位回报（后端日志按 error_code 归类）
+  const content = errorText + (errorCode ? `（错误码：${errorCode}）` : '')
   const fallback = await new Promise((resolve) => {
     uni.showModal({
       title: '自动登录失败',
-      content: errorText,
+      content,
       confirmText: '直接打开',
       cancelText: '取消',
       success: (res) => resolve(!!res.confirm)

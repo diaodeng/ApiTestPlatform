@@ -62,6 +62,7 @@ import { ref, computed, getCurrentInstance } from 'vue'
 import { onLoad, onBackPress, onUnload } from '@dcloudio/uni-app'
 import {
   getStatusBarHeight,
+  getToolbarHeight,
   isAppPlus,
   createTab,
   listTabs,
@@ -76,6 +77,9 @@ import {
   buildInjectJs,
   closeAllTabs
 } from '../../utils/intranet-tab-manager'
+
+/** 已提示过加载失败的 Tab（每个 Tab 只弹一次，避免反复打扰） */
+const watchdogWarned = new Set()
 
 /** 当前标题（悬浮栏展示，随 webview loaded 事件刷新） */
 const currentTitle = ref('')
@@ -96,8 +100,7 @@ let injectDone = false
 const tabCount = computed(() => tabs.value.length)
 
 onLoad(() => {
-  statusBarHeight.value = isAppPlus() ? getStatusBarHeight() : (uni.getSystemInfoSync().statusBarHeight || 0)
-  // 接收打开参数（intranet-open.js 经事件通道 emit）；script setup 下须经页面实例取事件通道
+  statusBarHeight.value = isAppPlus() ? getStatusBarHeight() : (uni.getSystemInfoSync().statusBarHeight || 0)  // 接收打开参数（intranet-open.js 经事件通道 emit）；script setup 下须经页面实例取事件通道
   const pageInstance = getCurrentInstance().proxy
   const eventChannel = pageInstance.getOpenerEventChannel()
   eventChannel.on('intranetOpen', (payload = {}) => {
@@ -134,6 +137,18 @@ function openTab(url, siteId) {
         injectDone = true
         evalTabJs(id, buildInjectJs(pendingInject))
       }
+    },
+    // 加载看门狗：超时未 loaded 提示可能原因（每个 Tab 只提示一次）
+    onLoadWatchdog: (id) => {
+      if (watchdogWarned.has(id)) return
+      watchdogWarned.add(id)
+      uni.showModal({
+        title: '页面加载失败或超时',
+        content:
+          '可能原因：① 手机未连接内网/VPN（平台后端可达不代表手机可达）；② 站点为自签证书被 WebView 拒绝，Android 可在站点设置开启「忽略SSL证书错误」后重试（iOS 需为站点配置受信任证书）。',
+        showCancel: false,
+        confirmText: '知道了'
+      })
     },
     // Tab 被外部关闭（closed 事件）时同步弹层与角标
     onClosed: () => {

@@ -13,8 +13,22 @@
 
 // Tab 上限：超出后 LRU 回收（重页面如 PVE 控制台内存占用高，须限制数量）
 const MAX_TABS = 9
-// 悬浮栏高度（不含状态栏）：与容器页样式保持一致
-export const TOOLBAR_HEIGHT = 44
+// 加载看门狗超时：创建 Tab 后超过该时长仍未 loaded 视为加载失败（内网不可达/证书被拒）
+const TAB_LOAD_TIMEOUT_MS = 15000
+// 悬浮栏高度换算：与容器页样式 88rpx 保持一致（rpx 随屏宽换算，不能用固定 px）
+export const TOOLBAR_HEIGHT_RPX = 88
+
+/**
+ * 取悬浮栏实际高度（px）：88rpx 按当前屏宽换算，保证子 webview top 与工具栏底边对齐。
+ * @returns {number} 工具栏高度 px
+ */
+export function getToolbarHeight() {
+  try {
+    return uni.upx2px(TOOLBAR_HEIGHT_RPX)
+  } catch (e) {
+    return 44
+  }
+}
 
 /** 模块级 Tab 池：{ id, siteId, url, title, webview, lastActiveAt } */
 const tabs = []
@@ -94,15 +108,24 @@ export function createTab(url, options = {}) {
 
   const statusHeight = getStatusBarHeight()
   const styles = {
-    top: statusHeight + TOOLBAR_HEIGHT,
+    top: statusHeight + getToolbarHeight(),
     bottom: 0,
     // 与容器页背景一致，避免加载期白屏闪烁
     background: 'transparent'
   }
   const id = `intranet_tab_${tabSeq++}`
   const wv = plus.webview.create(url, id, styles)
-  // 首次 loaded 标记：代登录注入在首次加载完成后执行一次（注入脚本自带 location.reload 生效）
+  // 首次 loaded 标记：代登录注入在首次加载完成后执行一次（注入脚本自带 location.reload 生效）；
+  // 同时作为加载看门狗的完成标记
   let firstLoadedFired = false
+
+  // 加载看门狗：超时仍未 loaded（Tab 还在池中）时回调，提示加载失败的可能原因
+  if (typeof options.onLoadWatchdog === 'function') {
+    setTimeout(() => {
+      const tab = tabs.find((item) => item.id === id)
+      if (tab && !firstLoadedFired) options.onLoadWatchdog(id)
+    }, TAB_LOAD_TIMEOUT_MS)
+  }
 
   // loaded 事件：首次触发回调 onFirstLoaded（注入时机），并刷新标题（弹层列表保持准确）
   wv.addEventListener('loaded', () => {

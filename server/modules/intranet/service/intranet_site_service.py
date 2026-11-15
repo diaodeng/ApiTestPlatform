@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from modules.credential.dao.credential_dao import CredentialDao
 from modules.credential.util.credential_secret_util import encrypt_secret
 from modules.intranet.dao.intranet_site_dao import IntranetSiteDao
-from modules.intranet.entity.do.intranet_do import SITE_ADAPTER_AUTO
+from modules.intranet.entity.do.intranet_do import SITE_ADAPTER_AUTO, SITE_ADAPTER_NONE
 from modules.intranet.entity.vo.intranet_vo import (
     OWNER_SCOPE_PERSONAL,
     OWNER_SCOPE_SHARED,
@@ -84,6 +84,12 @@ class IntranetSiteService:
         if model.adapter == SITE_ADAPTER_AUTO:
             adapter, evidence = await detect_adapter(model.site_url, ssl_ignore=model.ssl_ignore)
             logger.info(f"站点适配器自动识别: url={model.site_url}，结果={adapter}，判据={evidence}")
+
+        # 纯浏览器打开不存在代登录：开自动登录必然失败，保存阶段直接拦截并提示
+        if model.auto_login and adapter == SITE_ADAPTER_NONE:
+            raise IntranetSiteError(
+                "该站点为「纯浏览器打开」类型，无法代登录；请手动选择可代登录的适配器（PVE/Dockge/NginxUI/通用）或关闭自动登录"
+            )
 
         if model.site_id:
             site = await IntranetSiteService._get_site_with_access(

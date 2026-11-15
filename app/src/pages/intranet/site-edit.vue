@@ -149,11 +149,15 @@ function onScopeChange(event) {
 }
 
 /**
- * 适配器选择变化。
+ * 适配器选择变化：选「纯浏览器打开」时自动登录必然失败，联动强制关闭并提示。
  * @param {object} event picker change 事件
  */
 function onAdapterChange(event) {
   form.value.adapterIndex = Number(event.detail.value)
+  if (currentAdapter.value === 'none' && form.value.autoLogin) {
+    form.value.autoLogin = false
+    uni.showToast({ title: '纯浏览器打开不支持代登录，已关闭自动登录', icon: 'none' })
+  }
 }
 
 /**
@@ -202,6 +206,10 @@ async function onSave() {
   }
   if (f.autoLogin && !isEdit.value && (!f.username || !f.password)) {
     uni.showToast({ title: '启用自动登录必须填写账号和密码', icon: 'none' })
+    return
+  }
+  if (f.autoLogin && currentAdapter.value === 'none') {
+    uni.showToast({ title: '纯浏览器打开不支持代登录，请选择适配器或关闭自动登录', icon: 'none' })
     return
   }
   saving.value = true
