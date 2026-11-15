@@ -19,7 +19,7 @@ from modules.intranet.service.intranet_bookmark_service import (
     IntranetBookmarkError,
     IntranetBookmarkService,
 )
-from modules.intranet.service.intranet_login_service import IntranetLoginError, IntranetLoginService
+from modules.intranet.service.intranet_login_service import IntranetLoginService
 from modules.intranet.service.intranet_site_service import IntranetSiteError, IntranetSiteService
 from utils.log_util import logger
 from utils.response_util import ResponseUtil
@@ -171,13 +171,12 @@ async def proxy_login_intranet_site(
 ):
     """代登录：后端调站点登录接口换取票据，返回注入契约（cookie/localStorage）。
 
-    失败不抛 500，统一以 ok=false + error_code 返回供前端映射提示。
+    失败不抛 500 也不返回 failure（failure 会触发统一封装 toast 造成双重提示），
+    统一以 ok=false + error_code 返回供前端映射提示。
     """
     user_id, _ = identity
     try:
         return ResponseUtil.success(data=await IntranetLoginService.proxy_login(query_db, site_id, user_id))
-    except IntranetLoginError as exc:
-        return _biz_failure(exc)
     except Exception as exc:  # noqa: BLE001
         logger.error(f"内网站点代登录异常: site_id={site_id}，{exc}")
         return ResponseUtil.error(msg="代登录失败，请稍后重试")

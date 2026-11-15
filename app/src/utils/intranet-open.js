@@ -87,11 +87,11 @@ export async function openSite(site) {
   }
 
   const errorCode = (loginResult && loginResult.errorCode) || ''
+  // 优先后端具体消息（含定位指引），无消息时才用前端映射文案；附错误码便于回报定位
   const errorText =
-    (loginResult && loginResult.message && errorCode === '' ? loginResult.message : '') ||
+    (loginResult && loginResult.message) ||
     LOGIN_ERROR_TEXT[errorCode] ||
     '代登录失败，可尝试直接打开后手动登录'
-  // 附带错误码便于问题定位回报（后端日志按 error_code 归类）
   const content = errorText + (errorCode ? `（错误码：${errorCode}）` : '')
   const fallback = await new Promise((resolve) => {
     uni.showModal({
@@ -108,10 +108,46 @@ export async function openSite(site) {
 }
 
 /**
+ * 手机侧连通性检查：直接从手机发请求探测目标站点。
+ * 必要性：后端 /probe 只证明"后端服务器可达站点"，手机不在内网/VPN 时依然会打开空白页；
+ * 本检查用 sslVerify=false 忽略证书只测连通性（证书问题已由后端探测单独提示）。
+ * @param {string} url 目标地址
+ * @returns {Promise<boolean>} 手机是否可达
+ */
+function checkPhoneReachable(url) {
+  return new Promise((resolve) => {
+    uni.request({
+      url,
+      method: 'GET',
+      timeout: 6000,
+      sslVerify: false,
+      // 任何 HTTP 状态码都视为可达（站点返回 4xx/5xx 也说明网络通了）
+      success: () => resolve(true),
+      fail: () => resolve(false)
+    })
+  })
+}
+
+/**
  * 跳转 Webview 容器页：参数经事件通道传递（票据值可能很长，不走 URL 查询串）。
+ * 跳转前先做手机侧连通性检查，不可达时明确提示（仍可选择强行打开）。
  * @param {{url:string, title?:string, siteId?:string, inject?:object}} payload 打开参数
  */
-function navigateToWebview(payload) {
+async function navigateToWebview(payload) {
+  const reachable = await checkPhoneReachable(payload.url)
+  if (!reachable) {
+    const proceed = await new Promise((resolve) => {
+      uni.showModal({
+        title: '手机无法连接站点',
+        content:
+          '平台后端可达该站点，但当前手机无法直接访问。请确认手机已连接内网网络或 VPN。仍要尝试打开吗？',
+        confirmText: '仍要打开',
+        cancelText: '取消',
+        success: (res) => resolve(!!res.confirm)
+      })
+    })
+    if (!proceed) return
+  }
   uni.navigateTo({
     url: ROUTE_INTRANET_WEBVIEW,
     success: (res) => {

@@ -26,7 +26,7 @@
       <view class="form-field row">
         <view class="field-row-left">
           <text class="field-label">自动登录</text>
-          <text class="field-tip">打开时由平台代登录并注入会话，无需手动登录</text>
+          <text class="field-tip">只需账号密码，无需其它配置：打开站点时平台自动代登录并换取新会话（PVE 等短会话站点每次打开自动续期）</text>
         </view>
         <switch :checked="form.autoLogin" color="#409eff" @change="onAutoLoginChange" />
       </view>

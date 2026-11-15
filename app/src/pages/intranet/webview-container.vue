@@ -168,8 +168,9 @@ function refreshTabs() {
 }
 
 /**
- * 统一返回处理：弹层开着先关弹层；否则 webview 有历史先后退；
+ * 统一返回处理（系统返回键）：弹层开着先关弹层；否则 webview 有历史先后退；
  * 无历史关闭当前 Tab，最后一个 Tab 关闭后回上级页面。
+ * backActiveTab 内部带超时兜底：页面加载失败回调不触发时也能落到关闭/返回路径。
  * @returns {boolean} true = 已接管返回（阻止系统默认行为）
  */
 function handleBack() {
@@ -201,9 +202,13 @@ onUnload(() => {
   if (isAppPlus()) closeAllTabs()
 })
 
-/** 返回按钮：与系统返回键同逻辑 */
+/**
+ * 返回按钮（可靠出口）：直接离开容器页，onUnload 统一回收全部 Tab。
+ * 与系统返回键（优先 webview 后退）职责分离：保证任何加载失败场景下用户都能退出，
+ * 不会卡死在容器页。
+ */
 function onBack() {
-  handleBack()
+  uni.navigateBack()
 }
 
 /** 刷新按钮 */

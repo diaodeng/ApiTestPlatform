@@ -106,7 +106,13 @@ async def _login_pve(site_url: str, username: str, password: str, ssl_ignore: bo
     data = body.get("data") or {}
     ticket = str(data.get("ticket") or "")
     if not ticket:
-        return _fail("adapter_failed", "PVE响应缺少ticket字段，请确认地址为 Proxmox VE Web 界面根地址")
+        # PVE 认证失败通常返回 401（已在上方分类）；走到这里多为地址带了 #/页面路径
+        # 导致 POST 落在根路径、返回了 HTML 页面，或账号缺 realm 但 PVE 版本容忍返回 200
+        return _fail(
+            "adapter_failed",
+            "PVE未返回会话票据：请确认站点地址为根地址（如 https://pve.local:8006，不要带 #/页面路径），"
+            "账号需带 realm（如 root@pam）",
+        )
 
     # PVE 会话以 PVEAuthCookie 承载；CSRFPreventionToken 仅写库场景需要，页面浏览不注入
     logger.info(f"PVE代登录成功: host={_base_host(site_url)}，注入cookie=PVEAuthCookie")

@@ -216,23 +216,27 @@ export function showActiveTab() {
 
 /**
  * 激活 Tab 后退一页（返回键优先走 webview 历史）。
- * @returns {Promise<boolean>} 是否执行了后退（false = 无历史可退）
+ * 关键健壮性：canBack 回调在页面加载失败等场景可能永不触发，
+ * 必须带超时兜底，否则返回键被 onBackPress 拦截后整页卡死（只能重启 App）。
+ * @returns {Promise<boolean>} 是否执行了后退（false = 无历史可退或回调超时）
  */
 export function backActiveTab() {
   return new Promise((resolve) => {
     const active = getActiveTab()
     if (!active || !active.webview) return resolve(false)
+    let settled = false
+    const finish = (value) => {
+      if (!settled) {
+        settled = true
+        resolve(value)
+      }
+    }
     try {
-      active.webview.canBack((event) => {
-        if (event && event.canBack) {
-          active.webview.back()
-          resolve(true)
-        } else {
-          resolve(false)
-        }
-      })
+      active.webview.canBack((event) => finish(!!(event && event.canBack)))
+      // 回调超时兜底：1.2 秒未触发按"无历史"处理，保证返回键永远有出路
+      setTimeout(() => finish(false), 1200)
     } catch (e) {
-      resolve(false)
+      finish(false)
     }
   })
 }

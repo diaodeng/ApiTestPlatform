@@ -7,6 +7,7 @@
 """
 
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.alias_generators import to_camel
@@ -33,6 +34,17 @@ def _validate_http_url(value: str) -> str:
     if not raw.lower().startswith(ALLOWED_URL_SCHEMES):
         raise ValueError("地址必须以 http:// 或 https:// 开头")
     return raw.rstrip("/")
+
+
+def _normalize_site_url(value: str) -> str:
+    """站点地址规范化：剥离 #fragment 与 ?query（从浏览器复制的控制台地址常带 #/页面路径）。
+
+    fragment 不会发给服务器，混入地址会让代登录 API 路径拼接错位（POST 到站点根路径，
+    返回 200 的 HTML 页面而非 JSON，表现为"登录成功但响应无法解析"）。
+    站点只保留 scheme://host[:port]/path；书签场景需保留完整地址，不使用本函数。
+    """
+    parts = urlsplit(_validate_http_url(value))
+    return f"{parts.scheme}://{parts.netloc}{parts.path}".rstrip("/")
 
 
 class IntranetSiteSaveModel(IntranetBaseModel):
@@ -62,8 +74,8 @@ class IntranetSiteSaveModel(IntranetBaseModel):
     @field_validator("site_url")
     @classmethod
     def check_site_url(cls, value: str) -> str:
-        """入口地址必须是 http/https 绝对地址。"""
-        return _validate_http_url(value)
+        """入口地址必须是 http/https 绝对地址，并剥离 #fragment/?query（防代登录路径错位）。"""
+        return _normalize_site_url(value)
 
     @field_validator("adapter")
     @classmethod
