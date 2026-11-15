@@ -53,6 +53,7 @@ export const HOME_PANELS = [
   { key: 'syncops', label: '同步操作' },
   { key: 'case', label: '用例执行' },
   { key: 'jenkins', label: 'Jenkins构建' },
+  { key: 'intranet', label: '内网工具箱' },
   { key: 'settings', label: '设置' }
 ]
 
@@ -96,6 +97,9 @@ export const ROUTE_CASE_RUN_DETAIL = '/pages/case/run-detail'
 
 // 用例详情页路由路径（携带 caseId，只读查看用例定义的步骤/参数，不依赖执行历史）
 export const ROUTE_CASE_DETAIL = '/pages/case/detail'
+
+// 内网工具箱 Webview 容器页路由路径（打开参数经事件通道传递，不携带业务数据）
+export const ROUTE_INTRANET_WEBVIEW = '/pages/intranet/webview-container'
 
 // 用例/报告执行状态枚举（后端 CaseRunStatus，报告与执行明细共用）
 export const CASE_RUN_STATUS_OPTIONS = [

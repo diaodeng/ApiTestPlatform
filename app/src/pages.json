@@ -84,6 +84,25 @@
       }
     },
     {
+      "path": "pages/intranet/site-edit",
+      "style": {
+        "navigationBarTitleText": "站点编辑",
+        "app-plus": {
+          "softinputMode": "adjustResize"
+        }
+      }
+    },
+    {
+      "path": "pages/intranet/webview-container",
+      "style": {
+        "navigationBarTitleText": "内网页面",
+        "navigationStyle": "custom",
+        "app-plus": {
+          "bounce": "none"
+        }
+      }
+    },
+    {
       "path": "pages/login/login",
       "style": {
         "navigationBarTitleText": "登录",

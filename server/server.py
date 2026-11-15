@@ -75,6 +75,8 @@ from modules.configuration_task.controller.resource_controller import resourceCo
 from modules.configuration_task.controller.task_controller import taskController
 from modules.configuration_task.perms import register as register_configuration_task_permission_defs
 from modules.credential.controller.credential_controller import credentialController
+from modules.intranet.controller.intranet_controller import intranetController
+from modules.intranet.perms import register as register_intranet_permission_defs
 from modules.jenkins.controller.jenkins_controller import jenkinsController
 from modules.jenkins.perms import register as register_jenkins_permission_defs
 from modules.jenkins.service.jenkins_binding_service import JenkinsBindingService
@@ -130,6 +132,7 @@ async def lifespan(app: FastAPI):
         register_unidata_permission_defs()
         register_configuration_task_permission_defs()
         register_jenkins_permission_defs()
+        register_intranet_permission_defs()
         sync_registered_menus(app)
         # 默认工作流初始化：init_default_workflow 已异步化（批1-2），事件循环内必须用
         # AsyncSession + await 调用，同步 Session 直调会拿到从未执行的协程（存量泄漏已修）；
@@ -266,6 +269,7 @@ controller_list = [
     {"router": ticketWebhookController, "tags": ["工单消息回调"]},
     {"router": unidataController, "tags": ["大数据查询"]},
     {"router": datasourceController, "tags": ["大数据查询-数据源配置"]},
+    {"router": intranetController, "tags": ["内网工具箱"]},
 ]
 
 for controller in controller_list:

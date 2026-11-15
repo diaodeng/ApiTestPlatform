@@ -74,6 +74,11 @@ async def init_create_table():
         task_run_do as _configuration_task_task_run_do,  # noqa: F401
     )
 
+    # 内网工具箱站点与书签表：显式注册模型保证 create_all 能建出该表。
+    from modules.intranet.entity.do import (
+        intranet_do as _intranet_do,  # noqa: F401
+    )
+
     # Jenkins 实例与操作审计表：显式注册模型保证 create_all 能建出该表。
     from modules.jenkins.entity.do import (
         jenkins_do as _jenkins_do,  # noqa: F401

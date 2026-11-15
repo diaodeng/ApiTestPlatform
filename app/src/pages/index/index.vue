@@ -77,6 +77,14 @@
     </home-panel>
 
     <home-panel
+      :active="activePanel === 'intranet'"
+      :refreshable="true"
+      @refresh="onPanelRefresh"
+    >
+      <panel-intranet ref="intranetRef" />
+    </home-panel>
+
+    <home-panel
       :active="activePanel === 'settings'"
     >
       <panel-settings ref="settingsRef" @switched="onServerSwitched" />
@@ -130,6 +138,7 @@ const jobRef = ref(null)
 const qtrJobRef = ref(null)
 const caseRef = ref(null)
 const jenkinsRef = ref(null)
+const intranetRef = ref(null)
 const settingsRef = ref(null)
 
 /** 面板组件引用映射：key → ref（lazyInit 按 key 取用；syncops 无数据初始化不注册） */
@@ -141,6 +150,7 @@ const panelRefs = {
   qtrjob: qtrJobRef,
   case: caseRef,
   jenkins: jenkinsRef,
+  intranet: intranetRef,
   settings: settingsRef
 }
 

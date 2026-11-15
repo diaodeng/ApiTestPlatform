@@ -32,7 +32,7 @@ const CATEGORY_RULES = [
     { category: 'AI 与智能配置', keywords: ['ai', 'provider', 'prompt', 'translate', 'translation', '翻译', '轻量ai'] },
     { category: '通知提醒与消息', keywords: ['notify', 'notification', 'reminder', 'mention', '通知', '提醒', '消息'] },
     { category: '桌面客户端', keywords: ['agent', 'mitm', 'pos', 'plugin', 'pywebview', '抓包', '客户端'] },
-    { category: '业务说明', keywords: ['ticket', 'workflow', 'statistics', 'store', '工单', '统计', '门店', '移动端', 'mobile'] },
+    { category: '业务说明', keywords: ['ticket', 'workflow', 'statistics', 'store', '工单', '统计', '门店', '移动端', 'mobile', 'intranet', '内网'] },
     { category: '配置说明', keywords: ['config', 'apikey', 'api key', 'setup', 'credential', '凭证', 'two_factor', '二次认证', '2fa', 'unidata', 'configuration_task', 'configuration task', '配置任务', 'host', 'job_tasks', 'job tasks', 'resource', '资源', 'menu-icon', '菜单图标'] }
 ]
 
