@@ -9,6 +9,7 @@
 安全说明：适配器拿到的凭证来自后端解密，密码不出后端；票据值不落日志。
 """
 
+import asyncio
 import secrets
 from urllib.parse import urlsplit
 
@@ -142,40 +143,67 @@ async def _login_pve(site_url: str, username: str, password: str, ssl_ignore: bo
 
 
 async def _login_dockge(site_url: str, username: str, password: str, ssl_ignore: bool) -> IntranetLoginResponseModel:
-    """Dockge 适配器：POST /api/login（JSON），返回 JWT 注入 localStorage(dockge-jwt)。
+    """Dockge 适配器：socket.io `login` 事件登录，JWT 注入 localStorage(token)。
 
-    Dockge 前端从 localStorage 的 dockge-jwt 读取会话令牌，socket.io 连接时携带；
-    JWT 有效期由服务端配置决定，通常长期有效。
+    真实接口形态（已对真实站点验证）：
+    - Dockge 没有 REST 登录接口（POST /api/login 返回 404），前后端通信全部走 socket.io；
+    - 登录：emit `login` {username, password, token:""}，回调返回 {ok, token}；
+    - 前端把 JWT 存于 localStorage 的 token 键（见前端 bundle 的 getJWTPayload/storage().token），
+      页面加载时经 `loginByToken` 事件恢复会话，因此注入 token 后 reload 即为已登录态。
     """
+    import socketio
+
+    result: dict = {}
+    done = asyncio.Event()
+
+    def _on_login(resp) -> None:
+        """socket.io login 回调：保存结果并唤醒等待。"""
+        result.update(resp if isinstance(resp, dict) else {"ok": False, "msg": "响应格式异常"})
+        done.set()
+
+    client = socketio.AsyncClient(ssl_verify=not ssl_ignore, request_timeout=10, logger=False, engineio_logger=False)
     try:
-        resp = await _request_with_error_mapping(
-            site_url, "POST", "/api/login",
-            json_body={"username": username, "password": password},
-            ssl_ignore=ssl_ignore,
+        await client.connect(
+            site_url,
+            transports=["polling", "websocket"],
+            socketio_path="socket.io",
         )
-    except SiteUnreachableError:
-        raise
-    except SslError:
-        raise
-    code = resp.status_code
-    if 400 <= code < 500:
-        return _fail("credential_invalid", f"Dockge登录被拒绝（HTTP {code}），请检查账号密码")
-    if code >= 500:
-        return _fail("adapter_failed", f"Dockge登录接口异常（HTTP {code}）")
+    except Exception as exc:  # noqa: BLE001 —— 连接失败统一分类（SSL/不可达）
+        if _ssl_error(exc):
+            raise SslError(f"TLS证书校验失败：{exc}") from exc
+        raise SiteUnreachableError(f"站点不可达：{exc}") from exc
 
     try:
-        body = resp.json()
-    except ValueError:
-        return _fail("adapter_failed", "Dockge响应不是JSON，请确认地址正确")
-    token = str(body.get("token") or body.get("jwt") or "")
-    if not token:
-        return _fail("credential_invalid", "Dockge登录未返回令牌，请检查账号密码")
+        await client.emit("login", {"username": username, "password": password, "token": ""}, callback=_on_login)
+        await asyncio.wait_for(done.wait(), timeout=15)
+    except asyncio.TimeoutError:
+        return _fail("adapter_failed", "Dockge登录响应超时，请确认站点为 Dockge 服务")
+    finally:
+        try:
+            await client.disconnect()
+        except Exception:  # noqa: BLE001 —— 断开失败不影响结果返回
+            pass
 
-    logger.info(f"Dockge代登录成功: host={_base_host(site_url)}，注入localStorage=dockge-jwt")
+    if not result.get("ok"):
+        # Dockge 服务端错误码翻译（authIncorrectCreds 为最常见的账号密码错误）
+        msg_map = {
+            "authIncorrectCreds": "账号或密码错误",
+            "need2fa": "该账号启用了两步验证，暂不支持代登录",
+            "blocked": "账号已被锁定，请稍后再试",
+        }
+        raw_msg = str(result.get("msg") or "账号或密码错误")
+        msg = msg_map.get(raw_msg, f"登录被拒绝（{raw_msg}）")
+        return _fail("credential_invalid", f"Dockge登录被拒绝：{msg}")
+
+    token = str(result.get("token") or "")
+    if not token:
+        return _fail("adapter_failed", "Dockge登录成功但未返回令牌")
+
+    logger.info(f"Dockge代登录成功: host={_base_host(site_url)}，注入localStorage=token")
     return IntranetLoginResponseModel(
         ok=True,
         inject=IntranetLoginInjectModel(
-            type="localStorage", items=[IntranetLoginInjectItemModel(key="dockge-jwt", value=token)]
+            type="localStorage", items=[IntranetLoginInjectItemModel(key="token", value=token)]
         ),
         landing_url=f"{site_url.rstrip('/')}/",
     )

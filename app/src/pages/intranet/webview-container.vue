@@ -60,6 +60,7 @@
  */
 import { ref, computed, getCurrentInstance } from 'vue'
 import { onLoad, onBackPress, onUnload } from '@dcloudio/uni-app'
+import { ROUTE_HOME } from '../../constants'
 import {
   getStatusBarHeight,
   getToolbarHeight,
@@ -155,7 +156,7 @@ function openTab(url, siteId) {
       refreshTabs()
       const active = getActiveTab()
       if (!active) {
-        uni.navigateBack()
+        exitContainer()
       }
     }
   })
@@ -187,7 +188,7 @@ function handleBack() {
         closeTab(active.id)
         refreshTabs()
       } else {
-        uni.navigateBack()
+        exitContainer()
       }
     }
   })
@@ -203,12 +204,23 @@ onUnload(() => {
 })
 
 /**
- * 返回按钮（可靠出口）：直接离开容器页，onUnload 统一回收全部 Tab。
- * 与系统返回键（优先 webview 后退）职责分离：保证任何加载失败场景下用户都能退出，
- * 不会卡死在容器页。
+ * 无条件退出容器页（所有退出路径的最终兜底）：
+ * 先同步关闭全部子 webview（原生子视图不关闭会残留为孤儿窗口盖住页面），
+ * navigateBack 失败时 reLaunch 回宿主页，保证任何场景下都能退出。
+ */
+function exitContainer() {
+  if (isAppPlus()) closeAllTabs()
+  uni.navigateBack({
+    fail: () => uni.reLaunch({ url: ROUTE_HOME })
+  })
+}
+
+/**
+ * 返回按钮（可靠出口）：无条件退出容器页。
+ * 与系统返回键（优先 webview 后退）职责分离：任何加载失败场景下都能退出。
  */
 function onBack() {
-  uni.navigateBack()
+  exitContainer()
 }
 
 /** 刷新按钮 */
@@ -241,7 +253,7 @@ function onCloseTab(tab) {
   const active = getActiveTab()
   if (!active) {
     tabPopupVisible.value = false
-    uni.navigateBack()
+    exitContainer()
   }
 }
 </script>

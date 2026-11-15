@@ -109,8 +109,8 @@ server/modules/intranet（FastAPI）
 
 | adapter | 登录调用 | 注入目标 |
 |---|---|---|
-| `pve` | POST `/api2/json/access/ticket` | cookie `PVEAuthCookie`（解决 2h 过期） |
-| `dockge` | POST `/api/login`（JSON） | localStorage `dockge-jwt` |
+| `pve` | POST `/api2/json/access/ticket`（401 且账号无 @ 时自动补 `@pam` 重试，对齐网页默认域） | cookie `PVEAuthCookie`（解决 2h 过期） |
+| `dockge` | **socket.io `login` 事件**（无 REST 登录接口，`/api/login` 为 404），JWT 回调返回 | localStorage `token`（真实前端 bundle 确认） |
 | `nginxui` | POST `/api/login`（JSON，`x-nginxui-nonce`） | localStorage `token` |
 | `generic` | 通用 JSON 表单 POST `{site_url}/login`（占位，实测站点可按此扩展） | localStorage `token` |
 | `none` | 不登录，纯浏览器打开 | — |
