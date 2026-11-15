@@ -769,21 +769,23 @@ defineExpose({ init, refresh, resetForServerSwitch })
 .popup-btn[disabled] {
   opacity: 0.6;
 }
-/* 构建历史弹层 */
+/* 构建历史弹层：底色改浅灰，与白色卡片形成明确行分界 */
 .detail-body {
   height: 80vh;
+  background-color: #f5f6fa;
 }
 .detail-scroll {
   flex: 1;
   height: 0;
 }
-/* 行卡片化：每条构建独立成块，分行一目了然 */
+/* 行卡片：纯白 + 更深的描边 + 轻投影，卡片间留白呼吸，分行一眼可见 */
 .build-item {
-  margin: 16rpx 0;
+  margin: 18rpx 0;
   padding: 20rpx;
-  border: 1rpx solid #ebeef5;
-  border-radius: 12rpx;
-  background-color: #fafbfc;
+  background-color: #ffffff;
+  border: 1rpx solid #dcdfe6;
+  border-radius: 14rpx;
+  box-shadow: 0 2rpx 10rpx rgba(64, 96, 160, 0.08);
 }
 .build-item:first-child {
   margin-top: 0;
