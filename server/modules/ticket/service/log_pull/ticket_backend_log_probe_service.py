@@ -35,24 +35,24 @@ SUPPORTED_ACTIONS = ("locate", "fetch", "list-apps", "list-files")
 _ACTION_TIMEOUT_SECONDS = {"locate": 90, "fetch": 180, "list-apps": 30, "list-files": 60}
 _FETCH_INCLUDE_LARGE_TIMEOUT_SECONDS = 900
 
-# Agent 端 DEFAULT_CAPS 的服务端镜像（client_new/services/backend_log_probe/probe_service.py）：
-# 仅供 GET /backend-log/config 回显给执行参数弹窗展示默认值；真实生效值仍以
-# sys_config caps 覆盖后的运行时下发给 Agent（两侧键一致，改 Agent 默认须同步这里）。
-_DEFAULT_CAPS_ECHO = {
-    "concurrency": 3,             # Pod 级并行上限（终端 WebSocket 并发连接数）
-    "podTimeoutSec": 30,          # 单 Pod 命令硬超时（秒）
-    "locateTimeoutSec": 40,       # locate/fetch 远程 grep 的 timeout 前缀秒数
-    "fetchLinesPerPod": 200,      # fetch 每 Pod 最多拉取的行数
-    "maxProbePodsPerApp": 12,     # 单应用最多探测的实例数
-    "activeDirMinutes": 60,       # 活跃目录判定窗口（分钟）
-    "fetchMaxBytes": 10 * 1024 * 1024,  # 页面拉取链路单任务产物上限（字节）
-    "artifactRetentionHours": 24, # 产物在 Agent 受控目录的存活时长（小时）
-    "contextLines": 0,            # fetch 命中行前后上下文行数
-}
-
 
 class TicketBackendLogProbeService:
     """后端日志探查服务端编排。"""
+
+    # Agent 端 DEFAULT_CAPS 的服务端镜像（client_new/services/backend_log_probe/probe_service.py）：
+    # 仅供 GET /backend-log/config 回显给执行参数弹窗展示默认值；真实生效值仍以
+    # sys_config caps 覆盖后的运行时下发给 Agent（两侧键一致，改 Agent 默认须同步这里）。
+    _DEFAULT_CAPS_ECHO = {
+        "concurrency": 3,             # Pod 级并行上限（终端 WebSocket 并发连接数）
+        "podTimeoutSec": 30,          # 单 Pod 命令硬超时（秒）
+        "locateTimeoutSec": 40,       # locate/fetch 远程 grep 的 timeout 前缀秒数
+        "fetchLinesPerPod": 200,      # fetch 每应用最大拉取行数
+        "maxProbePodsPerApp": 12,     # 单应用最多探测的实例数
+        "activeDirMinutes": 60,       # 活跃目录判定窗口（分钟）
+        "fetchMaxBytes": 10 * 1024 * 1024,  # 页面拉取链路单任务产物上限（字节）
+        "artifactRetentionHours": 24, # 产物在 Agent 受控目录的存活时长（小时）
+        "contextLines": 0,            # fetch 命中行前后上下文行数
+    }
 
     @classmethod
     async def get_runtime_config(cls, db: AsyncSession) -> dict[str, Any]:
