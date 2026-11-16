@@ -508,12 +508,20 @@ class FeishuBitableUtil:
         """
         计算主动拉取记录快照哈希，用于判断记录内容是否变化。
 
+        2026-11-16 起排除 raw_payload：哈希主体只看映射后的业务字段。
+        raw_payload 携带全量原始 fields，其中"更新时间""Last Modiied By"等
+        元数据每次拉取都可能轮换（CDN host/人员快照），会把噪声误判为
+        内容变化，导致整条同步链路重复入库。
+
         :param source_payload: 归一化后的同步负载。
         :param field_mapping_snapshot: 字段映射快照。
         :return: SHA256 哈希。
         """
+        business_payload = {
+            key: value for key, value in source_payload.items() if key != "raw_payload"
+        }
         raw = {
-            "payload": source_payload,
+            "payload": business_payload,
             "mapping": field_mapping_snapshot,
         }
         return hashlib.sha256(json.dumps(raw, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()

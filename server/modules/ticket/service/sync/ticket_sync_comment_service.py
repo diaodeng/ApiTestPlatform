@@ -222,7 +222,11 @@ class TicketSyncCommentService:
         """
         从同步模型中读取指定外部字段的原始文本。
 
-        读取顺序：模型同名属性 -> extra_data（驼峰/下划线键）-> raw_payload。
+        读取顺序：模型同名属性 -> extra_data（驼峰/下划线键）->
+        映射快照（external_field_mapping，内部键）-> raw_payload（外部键兜底）。
+
+        2026-11-16 起插入映射快照层：入口映射后的快照是业务事实源；
+        raw_payload 降为末级兜底，仅在快照与 extra_data 均未命中时读取。
 
         :param sync_object: 外部同步入参。
         :param source_field: 外部字段名，如 stepReason/l1Response。
@@ -237,6 +241,12 @@ class TicketSyncCommentService:
             text = str(extra_data.get(key) or "").strip()
             if text:
                 return text
+        mapping = extra_data.get("external_field_mapping") if isinstance(extra_data, dict) else None
+        if isinstance(mapping, dict):
+            for key in (source_field, snake_field):
+                text = str(mapping.get(key) or "").strip()
+                if text:
+                    return text
         raw_payload = sync_object.raw_payload if isinstance(sync_object.raw_payload, dict) else {}
         for key in (source_field, snake_field):
             text = str(raw_payload.get(key) or "").strip()

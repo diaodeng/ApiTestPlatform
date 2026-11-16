@@ -20,8 +20,14 @@ class TicketStoreResolutionUtil:
         raw_payload: Any = None,
         extra_data: Any = None,
     ) -> str:
-        """仅从外部来源字段解析 sourceStoreCode，不读取 AI 结果。"""
-        sources = (raw_payload, extra_data, log_pull_config)
+        """
+        解析 sourceStoreCode：映射快照优先，raw_payload 仅作末级兜底。
+
+        2026-11-16 起口径统一：extra_data.external_field_mapping 是入口映射后的
+        业务事实源（bitable 拉取/外部推送/远程同步三入口均已写入），优先读取；
+        raw_payload 为外部原始载荷，仅当快照与直传路径都缺失时兜底，保证
+        存量数据行为不回退。
+        """
         source_keys = (
             "sourceStoreCode",
             "source_store_code",
@@ -30,12 +36,7 @@ class TicketStoreResolutionUtil:
             "ticketStore",
             "ticket_store",
         )
-        for source in sources:
-            if isinstance(source, dict):
-                for key in source_keys:
-                    value = cls.normalize_store_value(source.get(key))
-                    if value:
-                        return value
+        # 第一优先级：映射快照（内部键，业务事实源）
         if isinstance(extra_data, dict):
             mapping = extra_data.get("external_field_mapping")
             if isinstance(mapping, dict):
@@ -43,6 +44,19 @@ class TicketStoreResolutionUtil:
                     value = cls.normalize_store_value(mapping.get(key))
                     if value:
                         return value
+        # 第二优先级：extra_data 顶层直传键与日志拉取配置（历史直传路径）
+        for source in (extra_data, log_pull_config):
+            if isinstance(source, dict):
+                for key in source_keys:
+                    value = cls.normalize_store_value(source.get(key))
+                    if value:
+                        return value
+        # 末级兜底：外部原始载荷（快照未覆盖的存量数据）
+        if isinstance(raw_payload, dict):
+            for key in source_keys:
+                value = cls.normalize_store_value(raw_payload.get(key))
+                if value:
+                    return value
         return ""
 
     @classmethod

@@ -28,10 +28,18 @@ class TicketLightAiService:
     DEFAULT_TIMEOUT_SEC = 60
     # 结构化错误码：超时类失败统一标记，供审计筛选和后续补偿任务判定使用
     ERROR_CODE_TIMEOUT = "AI_TIMEOUT"
+    # 结构化错误码：HTTP 层失败（状态码非 2xx），审计落库时随 error_code 记录
+    ERROR_CODE_HTTP_FAILED = "AI_HTTP_FAILED"
+    # 结构化错误码：响应 JSON 解析/结构校验失败
+    ERROR_CODE_UNPARSEABLE = "AI_RESULT_UNPARSEABLE"
+    # 结构化错误码：其余未知异常的兜底分类，保证审计失败记录不再出现 error_code 空值
+    ERROR_CODE_UNKNOWN = "AI_UNKNOWN_ERROR"
     # httpx 超时异常类型名集合：协议层未包装异常，按类型名判定超时类失败
     TIMEOUT_EXCEPTION_NAMES = frozenset(
         {"TimeoutException", "ConnectTimeout", "ReadTimeout", "WriteTimeout", "PoolTimeout"}
     )
+    # HTTP 状态错误异常类型名集合：httpx raise_for_status / openai SDK 状态错误
+    HTTP_STATUS_EXCEPTION_NAMES = frozenset({"HTTPStatusError", "APIStatusError"})
     JSON_BLOCK_PATTERN = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.IGNORECASE | re.DOTALL)
     TICKET_CATEGORY_CANDIDATES = (
         "促销",
@@ -944,18 +952,31 @@ class TicketLightAiService:
     @classmethod
     def _resolve_error_code(cls, exc: Exception) -> str | None:
         """
-        按异常类型判定结构化错误码：超时类异常返回 AI_TIMEOUT，其余返回 None。
-        协议层 httpx 超时异常未被包装直接上抛，按异常类型名集合判定可同时覆盖同步与异步调用链。
+        按异常类型判定结构化错误码。
+
+        判定顺序：超时类 → AI_TIMEOUT；HTTP 状态错误 → AI_HTTP_FAILED；
+        JSON 解析类 → AI_RESULT_UNPARSEABLE；其余 → AI_UNKNOWN_ERROR 兜底。
+        此前仅识别超时，其余异常 error_code 落空（prod 近30天 stat_classify
+        722 条、sync_extract 299 条失败记录 error_code 为 null），排查不便。
+
         :param exc: 捕获到的异常
-        :return: 结构化错误码或 None
+        :return: 结构化错误码或 None（仅当 exc 为 None 之类非法入参）
         """
+        if exc is None:
+            return None
         current: BaseException | None = exc
-        # 逐层解包异常链（raise from / implicit context），任一层命中超时即判定
+        # 逐层解包异常链（raise from / implicit context），任一层命中即按对应类别判定
         while current is not None:
-            if type(current).__name__ in cls.TIMEOUT_EXCEPTION_NAMES:
+            type_name = type(current).__name__
+            if type_name in cls.TIMEOUT_EXCEPTION_NAMES:
                 return cls.ERROR_CODE_TIMEOUT
+            if type_name in cls.HTTP_STATUS_EXCEPTION_NAMES:
+                return cls.ERROR_CODE_HTTP_FAILED
+            if type_name in ("JSONDecodeError", "ValueError") and "json" in type_name.lower():
+                return cls.ERROR_CODE_UNPARSEABLE
             current = current.__cause__ or current.__context__
-        return None
+        # 兜底：未知异常统一标记，避免审计 error_code 空值
+        return cls.ERROR_CODE_UNKNOWN
 
     @classmethod
     def generate_ticket_knowledge_case(
@@ -1232,6 +1253,7 @@ class TicketLightAiService:
         sync_scene: str | None = None,
         cached_extract_state: dict[str, Any] | None = None,
         source_fields: dict[str, Any] | None = None,
+        mapping_snapshot: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """
         统一提取工单同步所需信息（标题、分类、POS/SCO、日志日期）。
@@ -1245,6 +1267,8 @@ class TicketLightAiService:
         :param current_user_name: 当前用户名称
         :param sync_scene: 同步场景（external_sync/remote_pull/bitable_pull），用于场景级开关判断
         :param cached_extract_state: 工单中已保存的统一提取状态，用于同源缓存复用
+        :param mapping_snapshot: 外部字段映射快照（extra_data.external_field_mapping），
+            作为提取指纹的优先口径；缺失时回退 rawPayload 过滤口径
         :return: (提取结果, 元信息)
         """
         title_text = str(title or "").strip()
@@ -1354,6 +1378,7 @@ class TicketLightAiService:
             description=content,
             raw_payload=raw_payload,
             source_fields=source_fields,
+            mapping_snapshot=mapping_snapshot,
         )
         effective_model_name = model_name or str(getattr(provider, "default_model", "") or "").strip()
         prompt_hash = TicketSyncExtractStateService.build_prompt_hash(

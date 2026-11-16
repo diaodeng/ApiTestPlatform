@@ -227,6 +227,12 @@ class TicketLightAiRetryService:
             cached_state = (
                 extra_data.get("ai_sync_extract") if isinstance(extra_data.get("ai_sync_extract"), dict) else {}
             )
+            # 映射快照与主链路同口径：补偿重跑的指纹判断也只看业务键白名单。
+            mapping_snapshot = (
+                extra_data.get("external_field_mapping")
+                if isinstance(extra_data.get("external_field_mapping"), dict)
+                else None
+            )
             result, meta = TicketLightAiService.extract_ticket_sync_fields(
                 db,
                 title=title_text,
@@ -237,6 +243,7 @@ class TicketLightAiRetryService:
                 current_user_name=current_user_name,
                 sync_scene=sync_scene,
                 cached_extract_state=cached_state,
+                mapping_snapshot=mapping_snapshot,
             )
             if meta.get("skipped"):
                 return {"success": False, "error": "场景开关未启用或内容为空，已跳过"}

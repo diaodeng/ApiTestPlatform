@@ -237,6 +237,13 @@ class TicketSyncPostProcessService:
             if isinstance(extra_data.get("ai_sync_extract"), dict)
             else {}
         )
+        # 映射快照作为提取指纹的优先口径：只有业务键白名单参与哈希，
+        # bitable 元数据噪声（更新时间/Last Modiied By 等）不再触发重复提取。
+        mapping_snapshot = (
+            extra_data.get("external_field_mapping")
+            if isinstance(extra_data.get("external_field_mapping"), dict)
+            else None
+        )
         scope_decision = TicketAutomationScopeService.evaluate_ticket(db, config, ticket)
         scope_allowed = scope_decision.eligible
         extra_data = TicketAutomationScopeService.attach_audit_data(extra_data, scope_decision)
@@ -274,6 +281,7 @@ class TicketSyncPostProcessService:
                     current_user_name=_user_name(current_user),
                     sync_scene=sync_scene,
                     cached_extract_state=cached_extract_state,
+                    mapping_snapshot=mapping_snapshot,
                     source_fields={
                         "projectName": sync_object.project_name or sync_object.merchant_name,
                         "moduleName": sync_object.module_name,

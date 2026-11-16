@@ -351,21 +351,23 @@ class TicketSyncAutomationService:
             )
             assignee_email = str(
                 current_assignee_email or SyncUtil.payload_field_value(
-                    raw_payload,
+                    mapping_payload,
                     "currentAssigneeEmail",
                     "current_assignee_email",
+                    "ticketAssigneeEmail",
+                    "ticket_assignee_email",
                     default=SyncUtil.payload_field_value(
                         raw_payload,
-                        "ticketAssigneeEmail",
-                        "ticket_assignee_email",
+                        "currentAssigneeEmail",
+                        "current_assignee_email",
                         default=SyncUtil.payload_field_value(
                             raw_payload,
-                            "assigneeEmail",
-                            "assignee_email",
+                            "ticketAssigneeEmail",
+                            "ticket_assignee_email",
                             default=SyncUtil.payload_field_value(
-                                mapping_payload,
-                                "ticketAssigneeEmail",
-                                "ticket_assignee_email",
+                                raw_payload,
+                                "assigneeEmail",
+                                "assignee_email",
                                 default="",
                             ),
                         ),

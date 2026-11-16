@@ -245,6 +245,46 @@ class TicketRemoteSyncService:
             if internal_priority:
                 updated_external_mapping["internalPriority"] = internal_priority
             sync_extra_data["external_field_mapping"] = updated_external_mapping
+        # 2026-11-16 起对齐 bitable 拉取/外部推送入口：把远端工单的关键业务字段
+        # 完整写入映射快照，供统一提取指纹、自动化解析等下游统一按内部键消费。
+        # 此前仅优先级存在时才写快照，导致 remote 通道的提取指纹只能回退
+        # rawPayload 过滤口径。
+        complete_external_mapping = dict(sync_extra_data.get("external_field_mapping") or {})
+        remote_mapping_fields = {
+            "ticketNo": ticket_no,
+            "title": title,
+            "description": description,
+            "ticketStatus": ticket_status,
+            "ticketModle": module_name,
+            "internalOwner": internal_owner_name,
+            "internalOwnerEmail": internal_owner_email,
+            "stepReason": step_reason,
+            "customerPriority": customer_priority,
+            "internalPriority": internal_priority,
+        }
+        for mapping_key, mapping_value in remote_mapping_fields.items():
+            value = str(mapping_value or "").strip() if not isinstance(mapping_value, (dict, list)) else mapping_value
+            if value not in (None, "", []):
+                complete_external_mapping.setdefault(mapping_key, value)
+        # 门店/机台等数值型字段从原始 item 提取（可能为数字，不能 str 化后判空）
+        for mapping_key, aliases in (
+            ("ticketStore", ("ticketStore", "ticket_store", "store")),
+            ("ticketPos", ("ticketPos", "ticket_pos", "posNo", "pos_no")),
+            ("ticketSco", ("ticketSco", "ticket_sco", "scoNo", "sco_no")),
+            ("ticketVender", ("ticketVender", "ticket_vender", "merchantName", "merchant_name")),
+            ("reporterName", ("reporterName", "reporter_name")),
+            ("reporterEmail", ("reporterEmail", "reporter_email")),
+        ):
+            raw_value = None
+            for alias in aliases:
+                candidate = item.get(alias)
+                if candidate not in (None, "", []):
+                    raw_value = candidate
+                    break
+            if raw_value not in (None, "", []):
+                complete_external_mapping.setdefault(mapping_key, raw_value)
+        if complete_external_mapping:
+            sync_extra_data["external_field_mapping"] = complete_external_mapping
         sync_payload = {
             "source": source_payload,
             "syncConsumer": str(remote_sync.get("consumer") or "").strip() or None,
