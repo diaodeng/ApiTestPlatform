@@ -225,6 +225,8 @@ def _ensure_backend_log_probe_record_deep_scan_columns():
                 "COMMENT '是否深度探查（文件不限大小/目录不限活性）'",
                 "ADD COLUMN pod_ips VARCHAR(1024) NULL "
                 "COMMENT '实例IP白名单（逗号分隔；空=不过滤）'",
+                "ADD COLUMN date_filter VARCHAR(20) NULL "
+                "COMMENT '日期过滤（YYYY-MM-DD；空=全部文件）'",
             ):
                 column_name = column_ddl.split("ADD COLUMN ", 1)[1].split(" ")[0]
                 result = (
