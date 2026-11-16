@@ -294,7 +294,9 @@ CREATE TABLE ai_diag_db_column_dict (
 - 排查知识摘录：top3 全文 → **标题清单**（5 条）+ "正文通过 search_knowledge 按需检索"指引；全文动辄占满 8k 预算且多数与当前工单无关。
 - 收益：注入段落从最坏 8k 字符收敛到百级字符（资源清单保留全量，通常很小），主分析 prompt 预算让给工单上下文与日志证据。
 
-**回归（2026-11-17）**：server 1220 passed 0 errors；client_new 407 passed + 1 skipped；MCP stdio 冒烟 6 工具注册确认（pull_pos_logs/get_pos_log_result/get_module_info/search_knowledge/get_database_schema/pull_backend_logs）。部署：服务端重启 + client_new 重打包 Agent（工具与回调封装在客户端内）。端到端真实验证（dev 工单 + prod 水滴 provider）随部署后执行。
+**回归（2026-11-17）**：server 1220 passed 0 errors；client_new 407 passed + 1 skipped；MCP stdio 冒烟 6 工具注册确认（pull_pos_logs/get_pos_log_result/get_module_info/search_knowledge/get_database_schema/pull_backend_logs）。
+
+**端到端真实验证（2026-11-17 晚，dev 本地服务端 9099 + 本地 Agent e454e8b37ff9 直跑免重打包，prod 水滴 provider 复制到 dev provider_id=5 且验证后保留）**：dev 工单 2010907534195712 提交 mcpEnabled=true + shuidi + codex（taskId=2072696625445888）→ 终态 success，confidence 0.88，373.9 万 token，约 12 分钟。关键实锤：① **guardian 403 根治生效**——任务 codex_home 模型目录出现 `qwen3.8-flash-ali -> auto_review_model_override=qwen3.8-flash-ali`（原目录无此条目，克隆模板追加路径实锤），全程 rollout 无 403/审查拒绝（62 次 exec_command 全部放行）；② MCP 托管块写入（DIAG_* env 齐全）、codex 真实拉起 `--ticket-diag-mcp` MCP 子进程；③ AI 本轮未主动调用 MCP 工具（60 次 exec_command 全为 rg/本地检索）——整包日志+代码检索已覆盖需求，MCP 属备用能力，非链路缺陷（pull_backend_logs 真调留待有后端日志取证需求的任务自然触发）。
 
 ## 五、风险清单
 
