@@ -81,7 +81,6 @@
     agentCode: '',
     queryText: '',
     apps: [],
-    useAllApps: false,
     maxLines: 200,
     contextLines: 0, // fetch 命中行前后上下文行数（0=不带上下文）
     deepScan: true, // 深度探查：文件不限大小/目录不限活性（默认勾选；历史 tid 必备）
@@ -115,16 +114,6 @@
     detectedMode.value === 'tid' ? '按 TraceID（已自动识别）' : '按关键字（已自动识别）'
   );
 
-  // 应用范围↔全部应用互斥：勾选了具体应用时自动取消"全部注册应用"
-  // （反向互斥=全部应用时禁用多选，已在模板 :disabled 实现）
-  watch(
-    () => form.value.apps,
-    apps => {
-      if (apps?.length && form.value.useAllApps) form.value.useAllApps = false;
-    },
-    { deep: true }
-  );
-
   // ---------- 文件圈定 ----------
   const fileDialogOpen = ref(false);
   const fileListLoading = ref(false); // 仅"确定"按钮与刷新按钮的 loading；弹窗 body 不再全遮罩
@@ -137,7 +126,7 @@
   // 打开弹窗直接读缓存不再实时拉取，点"刷新清单"才重新请求（手动刷新为准，无时间失效）
   const FILE_CACHE_PREFIX = 'backendLogProbeFileList:';
 
-  const fileCacheKey = () => `${FILE_CACHE_PREFIX}${(form.value.agentCode || '').trim()}|${form.value.useAllApps ? 'ALL' : (form.value.apps || []).sort().join(',')}`;
+  const fileCacheKey = () => `${FILE_CACHE_PREFIX}${(form.value.agentCode || '').trim()}|${(form.value.apps || []).sort().join(',') || 'ALL'}`;
 
   const readFileCache = () => {
     try {
@@ -173,8 +162,8 @@
       const res = await probeTicketBackendLog({
         agentCode: (form.value.agentCode || '').trim(),
         action: 'list-files',
-        apps: form.value.useAllApps ? undefined : form.value.apps,
-        all: form.value.useAllApps || undefined,
+        apps: form.value.apps?.length ? form.value.apps : undefined,
+        all: form.value.apps?.length ? undefined : true,
       });
       const data = res?.data || res || {};
       writeFileCache(data);
@@ -340,8 +329,8 @@
     action,
     tid: detectedMode.value === 'tid' ? detectedTid.value : undefined,
     keywords: detectedMode.value === 'keyword' ? detectedKeywords.value : undefined,
-    apps: form.value.useAllApps ? undefined : form.value.apps,
-    all: form.value.useAllApps || undefined,
+    apps: form.value.apps?.length ? form.value.apps : undefined,
+    all: form.value.apps?.length ? undefined : true,
     maxLines: form.value.maxLines || undefined,
     // 上下文行数：0=不下发（Agent 用 caps 默认，当前默认也是 0）
     contextLines: form.value.contextLines || undefined,
@@ -678,7 +667,6 @@
   const handleHistoryRefill = row => {
     form.value.queryText = row.queryText || '';
     form.value.apps = Array.isArray(row.apps) ? row.apps : [];
-    form.value.useAllApps = Boolean(row.useAllApps);
     form.value.files = Array.isArray(row.files) ? row.files : [];
     form.value.contextLines = row.contextLines || 0;
     form.value.deepScan = row.deepScan !== undefined ? Boolean(row.deepScan) : true;
@@ -743,62 +731,66 @@
         </el-col>
         <el-col :xs="24" :lg="8">
           <el-form-item label="日期">
-            <el-date-picker
-              v-model="form.dateFilter"
-              type="date"
-              value-format="YYYY-MM-DD"
-              placeholder="全部文件"
-              :disabled-date="date => date.getTime() > Date.now()"
-              :clearable="true"
-              style="width: 100%"
-            />
-            <el-tooltip placement="top">
-              <template #content>
-                按日期拉取：只扫描文件名中包含该日期的日志文件（兼容 2026-11-16 / 2026_11_16 / 20261116 三种命名）。&lt;br/&gt;
-                选择的日期是"今天"时反向过滤——只扫文件名不含日期的活跃主文件（今天的日志在主文件里，无日期后缀）。&lt;br/&gt;
-                不选=扫描全部文件。日期只收窄文件范围，历史日志还需配合"深度探查"才能扫到大文件。
-              </template>
-              <el-icon class="tip-icon"><QuestionFilled /></el-icon>
-            </el-tooltip>
+            <div class="control-with-tip">
+              <el-date-picker
+                v-model="form.dateFilter"
+                type="date"
+                value-format="YYYY-MM-DD"
+                placeholder="全部文件"
+                :disabled-date="date => date.getTime() > Date.now()"
+                :clearable="true"
+                class="control-with-tip-main"
+              />
+              <el-tooltip placement="top" effect="light" popper-class="probe-tip-popper">
+                <template #content>
+                  按日期拉取：只扫描文件名中包含该日期的日志文件（兼容 2026-11-16 / 2026_11_16 / 20261116 三种命名）。
+                  选择的日期是"今天"时反向过滤——只扫文件名不含日期的活跃主文件（今天的日志在主文件里，无日期后缀）。
+                  不选=扫描全部文件。日期只收窄文件范围，历史日志还需配合"深度探查"才能扫到大文件。
+                </template>
+                <el-icon class="tip-icon"><QuestionFilled /></el-icon>
+              </el-tooltip>
+            </div>
           </el-form-item>
         </el-col>
       </el-row>
-      <!-- 行2：应用范围(含全部应用) | 文件圈定 | 深度探查 -->
+      <!-- 行2：应用范围(空选=全部) | 文件圈定 | 深度探查 -->
       <el-row :gutter="12">
         <el-col :xs="24" :lg="8">
           <el-form-item label="应用范围">
-            <div class="app-scope-row">
+            <div class="control-with-tip">
               <el-select
                 v-model="form.apps"
                 multiple
                 collapse-tags
                 collapse-tags-tooltip
-                placeholder="缺省探测默认候选应用"
+                placeholder="不选=探测全部注册应用"
                 clearable
-                :disabled="form.useAllApps"
-                class="app-scope-select"
+                class="control-with-tip-main"
               >
                 <el-option v-for="opt in appOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
               </el-select>
-              <el-tooltip placement="top">
-                <template #content>勾选后忽略上面的应用选择，探测注册表里的全部应用。</template>
-                <el-checkbox v-model="form.useAllApps" class="app-scope-all">全部应用</el-checkbox>
+              <el-tooltip placement="top" effect="light" popper-class="probe-tip-popper">
+                <template #content>
+                  指定要探测/拉取的应用，可多选。不选=探测注册表里的全部应用。
+                  探测结果会显示每个应用的命中文件，可从命中行直接发起带实例圈定的拉取。
+                </template>
+                <el-icon class="tip-icon"><QuestionFilled /></el-icon>
               </el-tooltip>
             </div>
           </el-form-item>
         </el-col>
         <el-col :xs="24" :lg="8">
           <el-form-item label="文件圈定">
-            <div class="file-select-row">
+            <div class="control-with-tip">
               <el-button :disabled="!probeEnabled" @click="openFileDialog">
                 选择文件
                 <el-badge v-if="selectedFileCount" :value="selectedFileCount" class="ml4" />
               </el-button>
               <el-button v-if="selectedFileCount" link type="danger" @click="clearFileSelection">清空</el-button>
-              <el-tooltip placement="top">
+              <el-tooltip placement="top" effect="light" popper-class="probe-tip-popper">
                 <template #content>
-                  圈定后 locate/fetch 只扫描所选文件（按文件名匹配，同名文件跨实例聚合）。&lt;br/&gt;
-                  不选则扫描各实例活跃目录下的默认小文件集合（&lt;200M）。&lt;br/&gt;
+                  圈定后 locate/fetch 只扫描所选文件（按文件名匹配，同名文件跨实例聚合）。
+                  不选则扫描各实例活跃目录下的默认小文件集合（&lt;200M）。
                   文件清单走缓存展示，点弹窗内"刷新清单"重新拉取。
                 </template>
                 <el-icon class="tip-icon"><QuestionFilled /></el-icon>
@@ -808,14 +800,16 @@
         </el-col>
         <el-col :xs="24" :lg="8">
           <el-form-item label="深度探查">
-            <el-checkbox v-model="form.deepScan">深度探查</el-checkbox>
-            <el-tooltip placement="top">
-              <template #content>
-                文件不限大小、目录不限活跃度，全部日志文件参与检索（历史 tid 场景必备——常规模式只扫活跃目录下的小文件，3 天前的日志躺在不活跃的大文件里探不到）。&lt;br/&gt;
-                分钟级耗时，前端超时已放宽到 10 分钟。默认勾选，仅查当天日志时可取消以提速。
-              </template>
-              <el-icon class="tip-icon"><QuestionFilled /></el-icon>
-            </el-tooltip>
+            <div class="control-with-tip">
+              <el-checkbox v-model="form.deepScan">深度探查</el-checkbox>
+              <el-tooltip placement="top" effect="light" popper-class="probe-tip-popper">
+                <template #content>
+                  文件不限大小、目录不限活跃度，全部日志文件参与检索（历史 tid 场景必备——常规模式只扫活跃目录下的小文件，3 天前的日志躺在不活跃的大文件里探不到）。
+                  分钟级耗时，前端超时已放宽到 10 分钟。默认勾选，仅查当天日志时可取消以提速。
+                </template>
+                <el-icon class="tip-icon"><QuestionFilled /></el-icon>
+              </el-tooltip>
+            </div>
           </el-form-item>
         </el-col>
       </el-row>
@@ -823,20 +817,24 @@
       <el-row :gutter="12">
         <el-col :xs="24" :lg="8">
           <el-form-item label="拉取行数">
-            <el-input-number v-model="form.maxLines" :min="10" :max="1000" :step="50" class="w100" />
-            <el-tooltip placement="top">
-              <template #content>fetch 每应用最大拉取行数（上限 1000），命中行不足时按实际行数返回。</template>
-              <el-icon class="tip-icon"><QuestionFilled /></el-icon>
-            </el-tooltip>
+            <div class="control-with-tip">
+              <el-input-number v-model="form.maxLines" :min="10" :max="1000" :step="50" class="control-with-tip-main" />
+              <el-tooltip placement="top" effect="light" popper-class="probe-tip-popper">
+                <template #content>fetch 每应用最大拉取行数（上限 1000），命中行不足时按实际行数返回。</template>
+                <el-icon class="tip-icon"><QuestionFilled /></el-icon>
+              </el-tooltip>
+            </div>
           </el-form-item>
         </el-col>
         <el-col :xs="24" :lg="8">
           <el-form-item label="上下文行数">
-            <el-input-number v-model="form.contextLines" :min="0" :max="50" :step="5" class="w100" />
-            <el-tooltip placement="top">
-              <template #content>命中行前后各带 N 行上下文（0-50，0=只取命中行），便于看请求前后的完整链路。</template>
-              <el-icon class="tip-icon"><QuestionFilled /></el-icon>
-            </el-tooltip>
+            <div class="control-with-tip">
+              <el-input-number v-model="form.contextLines" :min="0" :max="50" :step="5" class="control-with-tip-main" />
+              <el-tooltip placement="top" effect="light" popper-class="probe-tip-popper">
+                <template #content>命中行前后各带 N 行上下文（0-50，0=只取命中行），便于看请求前后的完整链路。</template>
+                <el-icon class="tip-icon"><QuestionFilled /></el-icon>
+              </el-tooltip>
+            </div>
           </el-form-item>
         </el-col>
         <el-col v-if="!compact" :xs="24" :lg="8">
@@ -975,7 +973,7 @@
           </el-table-column>
           <el-table-column label="应用" min-width="160" show-overflow-tooltip>
             <template #default="scope">
-              {{ scope.row.useAllApps ? '全部注册应用' : (scope.row.apps || []).join(', ') || '默认候选' }}
+              {{ scope.row.useAllApps || !(scope.row.apps || []).length ? '全部注册应用' : (scope.row.apps || []).join(', ') }}
             </template>
           </el-table-column>
           <el-table-column label="行数" prop="totalLines" width="80" align="center" />
@@ -1186,17 +1184,11 @@
   .query-invalid :deep(.el-input__wrapper) {
     box-shadow: 0 0 0 1px var(--el-color-danger) inset;
   }
-  .file-select-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
   .form-tip {
     color: var(--el-text-color-secondary);
     font-size: 12px;
   }
-  /* 表单问号提示图标：label 后缀小问号，悬停/点击显示说明 */
+  /* 表单问号提示图标：控件右侧同行小问号，悬停/点击显示说明 */
   .tip-icon {
     margin-left: 4px;
     color: var(--el-text-color-placeholder);
@@ -1207,21 +1199,21 @@
   .tip-icon:hover {
     color: var(--el-color-primary);
   }
-  /* 应用范围行：多选框占主体，"全部应用"内联在右侧 */
-  .app-scope-row {
+  /* 控件与问号同行：主控件占满剩余宽度，问号固定不换行 */
+  .control-with-tip {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 4px;
     width: 100%;
   }
-  .app-scope-select {
+  .control-with-tip-main {
     flex: 1;
+    min-width: 0;
   }
-  .app-scope-all {
+  .control-with-tip .tip-icon {
     flex-shrink: 0;
-    margin-right: 0;
   }
-  /* 深度探查勾选与问号同行 */
+  /* 问号 tooltip 弹层：亮色主题 + 限宽自动换行，替代默认黑底单行长条 */
   .probe-form :deep(.el-form-item) {
     margin-bottom: 14px;
   }
@@ -1364,5 +1356,14 @@
     align-items: center;
     gap: 8px;
     margin-bottom: 8px;
+  }
+</style>
+
+<style lang="scss">
+  /* 问号 tooltip 弹层样式：popper 挂在 body 下，scoped 样式覆盖不到，需独立全局块；
+     亮色主题 + 限宽 360px 自动换行，替代默认黑底单行长条 */
+  .probe-tip-popper {
+    max-width: 360px;
+    line-height: 1.6;
   }
 </style>
