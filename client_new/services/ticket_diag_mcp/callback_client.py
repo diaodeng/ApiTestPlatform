@@ -139,3 +139,26 @@ class TicketDiagCallbackClient:
         ticket_id = os.environ.get("DIAG_TICKET_ID", "")
         params: dict[str, Any] = {"db_key": db_key or "", "table_name": table_name or ""}
         return self.get(f"{_MCP_API_PREFIX}/ticket/{ticket_id}/db-schema", params=params)
+
+    def probe_backend_logs(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """发起后端日志探查并等待结果（POST /ticket/{ticket_id}/backend-log/probe）。
+
+        服务端受理后派发回 Agent 执行（探查只能在网络可达的 Agent 上跑），
+        同步等待结果返回，无轮询环节；探查耗时分钟级（deepScan 更长），
+        超时给 900 秒兜底。
+        """
+        ticket_id = os.environ.get("DIAG_TICKET_ID", "")
+        url = f"{self.base_url}{_MCP_API_PREFIX}/ticket/{ticket_id}/backend-log/probe"
+        try:
+            with httpx.Client(verify=False, timeout=900.0) as client:
+                resp = client.post(url, json=payload, headers=self._headers())
+                resp.raise_for_status()
+                return self._parse_response(resp.json())
+        except httpx.HTTPStatusError as exc:
+            try:
+                return self._parse_response(exc.response.json())
+            except Exception:
+                return {"error": f"服务端返回HTTP {exc.response.status_code}"}
+        except Exception as exc:
+            logger.warning(f"MCP 后端日志探查回调失败 error={type(exc).__name__}: {exc}")
+            return {"error": f"回调服务端失败: {type(exc).__name__}: {str(exc)[:200]}"}

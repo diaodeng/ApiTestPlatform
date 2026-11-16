@@ -1,9 +1,11 @@
-"""工单 AI 诊断 MCP Server 主体：5 个自助取证工具 + stdio 入口。
+"""工单 AI 诊断 MCP Server 主体：6 个自助取证工具 + stdio 入口。
 
-工具清单（P1a 范围）：
+工具清单（P1a + P1b）：
 - pull_pos_logs：发起一次 POS 日志自助拉取（走服务端厂商接口链路，天然留痕），
   返回拉取记录ID；AI 可在不同机台/时间窗多次调用（预算内）。
 - get_pos_log_result：轮询拉取记录状态；完成后返回日志正文（一体式，省一次调用）。
+- pull_backend_logs：发起一次后端应用日志探查（locate 参与图谱 / fetch 命中正文），
+  服务端受理后派发回 Agent 执行，同步等待结果返回。
 - get_module_info：获取模块诊断上下文（资源映射/知识摘要/字段字典统计）。
 - search_knowledge：按关键词检索排查知识条目。
 - get_database_schema：获取授权范围内数据库字段字典。
@@ -12,8 +14,6 @@
 source_logs/，AI 直接用 rg 本地检索（无截断、无网络开销）；服务端入库
 正文（compressed_content）仅拉取时带时间窗才截取，prod 历史记录基本没有
 （实测 3311 条成功记录仅 1 条入库），检索服务端存档无可检索资产。
-
-pull_backend_logs（后端日志探查）留待 P1b：探查服务签名正在并行改造中。
 """
 from __future__ import annotations
 
@@ -201,6 +201,90 @@ class TicketDiagMcpServer:
             lines.append(f"[仅显示前300行，共{total}行，建议缩小 dbKey/table 范围]")
         return "\n".join(lines)
 
+    def _tool_probe_backend_logs(
+        self,
+        action: str,
+        tid: str = "",
+        keywords: str = "",
+        apps: str = "",
+        max_lines: int = 0,
+        context_lines: int = -1,
+        date_filter: str = "",
+        deep_scan: bool = False,
+    ) -> str:
+        """pull_backend_logs 实现：发起后端应用日志探查并等待结果（同步语义）。
+
+        服务端受理后派发回 Agent 执行（探查只能在 Agent 所在网络跑），本工具
+        阻塞等待结果返回；locate 秒级~分钟级，fetch 分钟级，deepScan 可到 10 分钟。
+        :param keywords: 逗号分隔（最多5个、单键≤128字符），与 tid 二选一且优先
+        :param apps: 逗号分隔应用编码；留空用探查配置候选应用全集
+        """
+        if not self.client.ready:
+            return "错误：MCP 回调环境未配置，无法探查后端日志。"
+        keyword_list = [k.strip() for k in str(keywords or "").split(",") if k.strip()]
+        app_list = [a.strip() for a in str(apps or "").split(",") if a.strip()]
+        payload: dict[str, Any] = {"action": str(action or "").strip()}
+        if tid.strip():
+            payload["tid"] = tid.strip()
+        if keyword_list:
+            payload["keywords"] = keyword_list
+        if app_list:
+            payload["apps"] = app_list
+        if max_lines and max_lines > 0:
+            payload["maxLines"] = int(max_lines)
+        if context_lines is not None and context_lines >= 0:
+            payload["contextLines"] = int(context_lines)
+        if date_filter.strip():
+            payload["dateFilter"] = date_filter.strip()
+        if deep_scan:
+            payload["deepScan"] = True
+        result = self.client.probe_backend_logs(payload)
+        if "error" in result:
+            return f"后端日志探查失败：{result['error']}"
+        success = bool(result.get("success"))
+        message = str(result.get("message") or "")
+        if not success:
+            lines = [f"探查未成功：{message or '未知原因'}"]
+            error_code = str(result.get("errorCode") or "").strip()
+            if error_code:
+                lines.append(f"错误码: {error_code}")
+            lines.append("建议：检查 tid/关键字是否正确；探查配置或凭证问题需联系管理员（AI 无法自行修复）。")
+            return "\n".join(lines)
+        # 成功：按动作整理结果
+        if str(action or "").strip().lower() == "locate":
+            probed = result.get("probedApps") or []
+            skipped = result.get("skippedApps") or []
+            lines = [f"参与图谱探测完成：{len(probed)} 个应用参与探测。"]
+            for row in probed:
+                app_code = row.get("app") or row.get("appCode") or "?"
+                hits = row.get("hits") or row.get("podCount") or 0
+                lines.append(f"- {app_code}: {hits}")
+            if skipped:
+                lines.append("未覆盖应用（探查失败，勿臆断这些应用无异常）：")
+                lines.extend(f"- {s.get('app')}: {s.get('reason')}" for s in skipped)
+            lines.append("下一步：对命中的应用调 pull_backend_logs(action=\"fetch\") 拉取日志正文。")
+            return "\n".join(lines)
+        # fetch：汇总各应用命中
+        pods = result.get("pods") or []
+        total_lines = int(result.get("totalLines") or 0)
+        total_bytes = int(result.get("totalBytes") or 0)
+        truncated = bool(result.get("truncated"))
+        lines = [
+            f"日志拉取完成：命中 {total_lines} 行 / {total_bytes} 字节"
+            + ("（已按行数上限截断，可缩小应用范围或调 maxLines 控制）" if truncated else "")
+        ]
+        for pod in pods:
+            app_code = pod.get("app") or pod.get("appCode") or "?"
+            pod_lines = pod.get("lines") or 0
+            file_name = pod.get("contentFile") or pod.get("fileName") or ""
+            lines.append(f"- {app_code}: {pod_lines} 行" + (f"，产物文件 {file_name}" if file_name else ""))
+        if result.get("skippedApps"):
+            lines.append("未覆盖应用（探查失败，勿臆断这些应用无异常）：")
+            lines.extend(
+                f"- {s.get('app')}: {s.get('reason')}" for s in (result.get("skippedApps") or [])
+            )
+        return "\n".join(lines)
+
     # ===== 工具注册 =====
 
     def _register_tools(self) -> None:
@@ -290,6 +374,43 @@ class TicketDiagMcpServer:
             :return: 字段字典列表
             """
             return self._tool_get_database_schema(db_key, table_name)
+
+        @self.mcp.tool(
+            name="pull_backend_logs",
+            description=(
+                "发起一次后端应用日志探查并等待结果（服务端受理后派发回 Agent 执行，留痕审计）。"
+                "两种动作：action=locate 返回参与图谱（哪些应用实例命中证据键）；"
+                "action=fetch 拉取命中日志正文（各应用命中行数摘要）。"
+                "证据键二选一：tid（三段式 trace 标识）或 keywords（逗号分隔，最多5个，与 tid 同时给出时 keywords 优先）。"
+                "locate 通常秒级，fetch 分钟级，deepScan=true 可到 10 分钟。"
+                "探查范围默认用探查配置的候选应用全集，可用 apps 收窄。"
+            ),
+        )
+        def pull_backend_logs(
+            action: str,
+            tid: str = "",
+            keywords: str = "",
+            apps: str = "",
+            max_lines: int = 0,
+            context_lines: int = -1,
+            date_filter: str = "",
+            deep_scan: bool = False,
+        ) -> str:
+            """
+            探查后端应用日志。
+            :param action: 探查动作：locate（参与图谱）/ fetch（拉取命中正文）
+            :param tid: 三段式 trace 标识（与 keywords 二选一）
+            :param keywords: 逗号分隔关键字（最多5个、单键≤128字符，-F 固定串 OR 合并）
+            :param apps: 逗号分隔应用编码（留空=探查配置候选应用全集）
+            :param max_lines: fetch 每应用最大行数（上限 1000）
+            :param context_lines: fetch 命中行前后上下文行数（0-50；-1=用默认值）
+            :param date_filter: 日期过滤（YYYY-MM-DD）：只扫文件名含该日期的文件
+            :param deep_scan: 深度探查（历史 tid）：全量日志文件参与 grep，分钟级耗时
+            :return: 探查结果摘要（参与图谱或各应用命中行数）
+            """
+            return self._tool_probe_backend_logs(
+                action, tid, keywords, apps, max_lines, context_lines, date_filter, deep_scan
+            )
 
 
     def run(self) -> None:

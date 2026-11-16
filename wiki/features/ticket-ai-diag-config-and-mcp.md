@@ -240,7 +240,7 @@ CREATE TABLE ai_diag_db_column_dict (
 |---|---|---|---|
 | 一（P0） | 2张表 + SQL + diag_config 服务包 + CRUD + 前端管理页 + prompt 注入 + 快照 | 中，不碰 Codex 执行链 | ✅ 已实施（提交 dafe56d7，2026-11-16） |
 | 二（P1a） | MCP Server + pull_pos_logs / get_module_info / search_knowledge 三个工具 + 回调 API + 任务token + 自助拉取 scene | 中偏大，首次引入 MCP，需实测 codex mcp_servers 配置 | ✅ 已实施（2026-11-16，实施记录见下） |
-| 三（P1b） | pull_backend_logs 按需化 + get_database_schema + 注入改按需为主 | 小 | get_database_schema 已随 P1a 提前实现；pull_backend_logs 待探查改造收敛后做 |
+| 三（P1b） | pull_backend_logs 按需化 + get_database_schema + 注入改按需为主 | 小 | ✅ 已实施（2026-11-17，实施记录见下）；get_database_schema 已随 P1a 提前实现 |
 | 四（后置） | Playbook 化、后端 MySQL 只读查询、历史案例自动关联 | 另行设计 | 未开始 |
 
 ### P1a 实施记录（2026-11-16）
@@ -279,6 +279,22 @@ CREATE TABLE ai_diag_db_column_dict (
 **③ 存量测试隐患根治**：`test_post_async.py` 用 `Base.metadata.create_all` 全量建表，其他测试模块引入带 MySQL 排序规则的 DO（sqlite 不识别 `utf8_general_ci`）或组合主键 autoincrement 的 DO（`hrm_module`）时全量建表编译失败——此前两个文件单独跑都过、组合跑必 6 errors。修复：注册排序规则别名 + 只建 SysPost 单表。
 
 **回归（2026-11-17）**：client_new 全量通过 + 1 skipped；server 全量通过 0 errors；改动文件 ruff 对齐基线（client_new 无强制 ruff 配置，仅保证新增行不新增告警）。部署：服务端重启 + client_new 重打包 Agent（guardian 修复在客户端内）。
+
+### P1b 实施记录（2026-11-17）：pull_backend_logs 工具 + prompt 注入按需化
+
+**① pull_backend_logs MCP 工具（第 6 个工具）**：
+- 服务端：`ticket_ai_mcp_controller` 新增 `POST /ticket/ai-diagnosis/mcp/ticket/{ticket_id}/backend-log/probe`（Bearer 任务token）。复用 `TicketBackendLogProbeService.probe` 现有链路（凭证服务端解密组装不下发、send_message_cross_process 派发回 Agent 执行、探查记录照旧落 `ticket_backend_log_probe_record`，create_by=ai-mcp 可审计区分）；动作白名单只放 locate/fetch（list-apps/list-files 属页面运维动作）；tid/keywords 二选一校验 + 关键字数量/长度护栏（5个/128字符，与执行器上限对齐）；Agent 编码复用 `_resolve_agent_code_async`（请求未指定时解析默认/首个在线 Agent）。**同步语义一次性返回**（无轮询环节），locate 秒级、fetch 分钟级、deepScan 分钟级~10分钟。
+- 客户端：`callback_client.probe_backend_logs`（900s 超时兜底 deepScan）；`server.py` 注册 `pull_backend_logs` 工具（keywords/apps 以逗号分隔字符串入参适配 MCP 标量参数，工具内拆分；locate 返回参与图谱、fetch 返回各应用命中行数摘要与截断标记；skippedApps 显式列出防 AI 臆断未覆盖应用无异常）。
+- `DIAG_MCP_TOOL_NAMES` 补第 6 个（claude allowedTools 预批准同步覆盖）。
+- 测试：`server/tests/test_ticket_mcp_backend_log_probe.py` 5 例（tid/keywords 两模式+camelCase 别名、非法动作拒绝、缺证据键拒绝、上限常量与执行器对齐）。probe 编排行为由既有探查域测试覆盖。
+- 设计边界：fetch 正文不整包回传给 AI（产品正文可能数万行），工具返回**各应用命中行数摘要**；AI 需要细节时按 app 维度收窄重拉。探查产物 resourceId 登记链路（页面查看）AI 侧不开放——AI 自助探查走 locate→fetch 摘要即可定位问题面。
+
+**② prompt 注入按需化**（`ticket_diag_config_prompt_service.py`）：
+- 字段字典摘录：40 行全字段表格 → **库/表描述行 + 字段总量统计**（"共 N 个字段，db.table(M)…"），明细全走 get_database_schema 按需查询；历史全字段路径以 `DB_DICT_SHOW_COLUMN_DETAIL` 开关保留。
+- 排查知识摘录：top3 全文 → **标题清单**（5 条）+ "正文通过 search_knowledge 按需检索"指引；全文动辄占满 8k 预算且多数与当前工单无关。
+- 收益：注入段落从最坏 8k 字符收敛到百级字符（资源清单保留全量，通常很小），主分析 prompt 预算让给工单上下文与日志证据。
+
+**回归（2026-11-17）**：server 1220 passed 0 errors；client_new 407 passed + 1 skipped；MCP stdio 冒烟 6 工具注册确认（pull_pos_logs/get_pos_log_result/get_module_info/search_knowledge/get_database_schema/pull_backend_logs）。部署：服务端重启 + client_new 重打包 Agent（工具与回调封装在客户端内）。端到端真实验证（dev 工单 + prod 水滴 provider）随部署后执行。
 
 ## 五、风险清单
 

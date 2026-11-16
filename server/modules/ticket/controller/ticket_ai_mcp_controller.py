@@ -9,6 +9,7 @@ from config.get_db import async_get_db
 from exceptions.exception import QTRBaseError
 from module_admin.entity.vo.user_vo import CurrentUserModel, UserInfoModel
 from modules.ticket.service.diag_config.ticket_diag_config_resolve_service import TicketDiagConfigResolveService
+from modules.ticket.service.log_pull.ticket_backend_log_probe_service import TicketBackendLogProbeService
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from utils.log_util import logger
 from utils.response_util import ResponseUtil
@@ -21,6 +22,14 @@ ticketAiMcpController = APIRouter(
 
 # 每诊断任务的 POS 拉取次数上限：超限返回明确错误，AI 转向其他证据
 POS_PULL_MAX_PER_TASK = 5
+
+# MCP 后端日志探查动作白名单：locate（参与图谱）/ fetch（拉取正文），
+# list-apps/list-files 属页面运维动作，AI 自助取证用不到，不放行
+MCP_BACKEND_LOG_ACTIONS = ("locate", "fetch")
+
+# MCP 后端日志探查关键字上限（与探查执行器 KEYWORD_MAX_COUNT/KEYWORD_MAX_LENGTH 对齐）
+MCP_BACKEND_LOG_KEYWORD_MAX_COUNT = 5
+MCP_BACKEND_LOG_KEYWORD_MAX_LENGTH = 128
 
 
 class McpAuthContext:
@@ -155,6 +164,45 @@ def _mcp_service_user() -> CurrentUserModel:
         user=UserInfoModel(user_name="ai-mcp", nick_name="AI自助拉取"),
         auth_type="user",
     )
+
+
+class McpBackendLogProbeRequestModel(BaseModel):
+    """
+    MCP pull_backend_logs 回调请求模型。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    action: str = Field(description="探查动作：locate（参与图谱）/ fetch（拉取命中日志正文）")
+    tid: str | None = Field(default=None, description="三段式 trace 标识（与 keywords 二选一）")
+    keywords: list[str] | None = Field(
+        default=None,
+        description="关键字模式键（最多5个、单键≤128字符，OR 合并；与 tid 二选一且优先）",
+    )
+    apps: list[str] | None = Field(default=None, description="限定应用编码列表；缺省用探查配置的候选应用全集")
+    use_all: bool = Field(default=False, description="探测注册表全部应用（默认 false）")
+    max_lines: int | None = Field(default=None, description="fetch 每应用最大行数（上限 1000）")
+    context_lines: int | None = Field(default=None, description="fetch 命中行前后上下文行数（0-50）")
+    date_filter: str | None = Field(default=None, description="日期过滤（YYYY-MM-DD）：只扫文件名含该日期的文件")
+    deep_scan: bool = Field(default=False, description="深度探查（历史 tid）：全量日志文件参与 grep，分钟级耗时")
+
+    @model_validator(mode="before")
+    @classmethod
+    def validate_action_params(cls, data):
+        """
+        校验动作与证据键：action 必须在白名单内，tid/keywords 至少一个。
+        :param data: 原始数据
+        :return: 原始数据
+        """
+        if isinstance(data, dict):
+            action = str(data.get("action") or "").strip().lower()
+            if action not in MCP_BACKEND_LOG_ACTIONS:
+                raise ValueError(f"action 仅支持 {'/'.join(MCP_BACKEND_LOG_ACTIONS)}")
+            has_tid = bool(str(data.get("tid") or "").strip())
+            has_keywords = bool(data.get("keywords"))
+            if not has_tid and not has_keywords:
+                raise ValueError("必须提供 tid 或 keywords 之一作为探查证据键")
+        return data
 
 
 @ticketAiMcpController.post(
@@ -534,6 +582,87 @@ async def mcp_db_schema(
             if not table_name or row.table_name == table_name
         ]
         return ResponseUtil.success(data={"total": len(data), "columns": data})
+    except QTRBaseError as e:
+        return ResponseUtil.error(msg=str(e.message or e))
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketAiMcpController.post(
+    "/ticket/{ticket_id}/backend-log/probe",
+)
+async def mcp_backend_log_probe(
+    request: Request,
+    ticket_id: int,
+    probe_object: McpBackendLogProbeRequestModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    authorization: str | None = Header(default=None),
+):
+    """
+    MCP pull_backend_logs 回调接口：发起一次后端应用日志探查并同步等待结果。
+
+    复用现有探查链路（TicketBackendLogProbeService.probe → send_message_cross_process
+    派发回 Agent 执行 → 落探查记录），凭证由服务端解密组装，不下发 MCP 侧。
+    locate 返回参与图谱（哪些应用/实例命中），fetch 返回各应用命中日志行。
+
+    :param request: 请求对象
+    :param ticket_id: 工单ID
+    :param probe_object: 探查参数（action/tid或keywords/apps等）
+    :param query_db: 数据库会话
+    :param authorization: Bearer 任务token
+    :return: Agent 端统一探查结果（success/pods/probedApps/skippedApps/...）
+    """
+    try:
+        await _resolve_mcp_auth(request, ticket_id, authorization, query_db)
+        from modules.ticket.dao.ticket_dao import TicketDao
+        from modules.ticket.service.ai.ticket_ai_analysis_service import TicketAiAnalysisService
+
+        ticket = await TicketDao.get_ticket_by_id(query_db, ticket_id)
+        if not ticket:
+            return ResponseUtil.error(msg="工单不存在")
+        # Agent 编码解析：请求未指定时复用 AI 分析的默认 Agent 解析逻辑
+        # （探查必须在网络可达的 Agent 上执行，与 AI 分析执行器同机即可复用其拓扑）
+        agent_code = await TicketAiAnalysisService._resolve_agent_code_async(query_db)
+        if not agent_code:
+            return ResponseUtil.error(msg="未找到可用的 Agent，无法执行后端日志探查")
+        # 关键字护栏（与探查执行器上限一致；超限直接拒绝避免执行器侧报错难定位）
+        keywords = [k.strip() for k in (probe_object.keywords or []) if str(k).strip()]
+        if len(keywords) > MCP_BACKEND_LOG_KEYWORD_MAX_COUNT:
+            return ResponseUtil.error(
+                msg=f"keywords 最多 {MCP_BACKEND_LOG_KEYWORD_MAX_COUNT} 个"
+            )
+        for key in keywords:
+            if len(key) > MCP_BACKEND_LOG_KEYWORD_MAX_LENGTH:
+                return ResponseUtil.error(
+                    msg=f"单个关键字长度不能超过 {MCP_BACKEND_LOG_KEYWORD_MAX_LENGTH} 字符"
+                )
+        result = await TicketBackendLogProbeService.probe(
+            query_db,
+            agent_code=agent_code,
+            action=probe_object.action.strip().lower(),
+            tid=(probe_object.tid or "").strip() or None,
+            apps=[a.strip() for a in (probe_object.apps or []) if str(a).strip()] or None,
+            use_all=bool(probe_object.use_all),
+            max_lines=probe_object.max_lines,
+            keywords=keywords or None,
+            files=None,
+            register_content=False,
+            context_lines=probe_object.context_lines,
+            ticket_id=ticket_id,
+            deep_scan=bool(probe_object.deep_scan),
+            date_filter=(probe_object.date_filter or "").strip() or None,
+            create_by="ai-mcp",
+        )
+        logger.info(
+            f"MCP后端日志探查完成 ticket_id={ticket_id} action={probe_object.action} "
+            f"agent={agent_code} success={result.get('success')}"
+        )
+        return ResponseUtil.success(data=result)
+    except ValueError as e:
+        # 配置缺失/参数不合法：可预期业务错误（探查未开启/凭证缺失等）
+        logger.warning(f"MCP后端日志探查被拒绝 ticket_id={ticket_id}: {e}")
+        return ResponseUtil.error(msg=str(e))
     except QTRBaseError as e:
         return ResponseUtil.error(msg=str(e.message or e))
     except Exception as e:

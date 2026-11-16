@@ -18,10 +18,12 @@ from utils.log_util import logger
 
 # prompt 注入总预算（字符数）：超出按优先级裁剪
 PROMPT_BUDGET_CHARS = 8000
-# 字段字典摘录行数上限：超出提示按需查询
-DB_DICT_MAX_LINES = 40
-# 排查知识条目数上限
-KNOWLEDGE_MAX_ITEMS = 3
+# 字段字典注入口径（2026-11-17 按需化）：摘录只放库/表级描述行，字段明细全走
+# get_database_schema 按需检索——全字段表格动辄数千字符且 AI 实际用不到几行
+DB_DICT_SHOW_COLUMN_DETAIL = False
+# 排查知识注入口径（2026-11-17 按需化）：摘录只放标题清单（引导 search_knowledge
+# 按需取正文），top3 全文动辄占满预算且大部分与当前工单无关
+KNOWLEDGE_MAX_ITEMS = 5
 
 
 class TicketDiagConfigPromptService:
@@ -189,20 +191,41 @@ class TicketDiagConfigPromptService:
     @classmethod
     def _render_db_dict_section(cls, db_dict: list[dict[str, Any]]) -> str:
         """
-        渲染字段字典摘录段落：紧凑表格形式，库级/表级描述在前。
+        渲染字段字典摘录段落（按需化口径）。
+
+        只输出库级/表级描述行 + 字段总量统计，字段明细不再注入（全量表格动辄
+        数千字符，AI 实际用到的只有几行）——需要字段时通过 get_database_schema
+        工具按 db_key/table_name 按需查询，与 MCP 自助取证工具闭环。
         :param db_dict: 字典行
         :return: Markdown 段落，无数据时空串
         """
         if not db_dict:
             return ""
         lines: list[str] = []
-        # 先输出库级与表级描述行，再输出普通字段行
+        # 先输出库级与表级描述行，再统计字段行
         specials = [r for r in db_dict if r.get("columnName") in ("__db__", "__table__")]
         columns = [r for r in db_dict if r.get("columnName") not in ("__db__", "__table__")]
         for row in specials:
             scope_label = "库" if row.get("columnName") == "__db__" else "表"
             lines.append(f"- [{scope_label}] {row.get('dbKey')}.{row.get('tableName')}：{row.get('columnDesc')}")
-        shown = columns[:DB_DICT_MAX_LINES]
+        # 按库.表分组统计字段数（AI 据此判断有哪些表可查，明细按需取）
+        if columns:
+            table_count: dict[str, int] = {}
+            for row in columns:
+                table_key = f"{row.get('dbKey')}.{row.get('tableName')}"
+                table_count[table_key] = table_count.get(table_key, 0) + 1
+            lines.append("")
+            lines.append(
+                "字段明细不内嵌（共 "
+                + str(len(columns))
+                + " 个字段，"
+                + "、".join(f"{k}({v})" for k, v in table_count.items())
+                + "），需要时通过 get_database_schema 工具按 dbKey/table 查询。"
+            )
+        if not DB_DICT_SHOW_COLUMN_DETAIL:
+            return "\n".join(lines).strip()
+        # 历史全字段路径保留（配置开关打开时恢复旧行为）
+        shown = columns[:40]
         if shown:
             lines.append("")
             lines.append("| 库 | 表 | 字段 | 类型 | 含义 | 枚举 |")
@@ -213,9 +236,6 @@ class TicketDiagConfigPromptService:
                     f"| {row.get('dbKey')} | {row.get('tableName')} | {row.get('columnName')} "
                     f"| {row.get('columnType')} | {row.get('columnDesc')} | {enum_text} |"
                 )
-        truncated = len(columns) - len(shown)
-        if truncated > 0:
-            lines.append(f"（另有 {truncated} 个字段未列出，需要时通过 get_database_schema 工具查询）")
         text = "\n".join(lines).strip()
         return text[:PROMPT_BUDGET_CHARS]
 
@@ -238,23 +258,28 @@ class TicketDiagConfigPromptService:
     @classmethod
     def _render_knowledge_section(cls, knowledge: list[dict[str, Any]]) -> str:
         """
-        渲染排查知识段落：按预算取前若干条，正文原样保留 Markdown。
+        渲染排查知识段落（按需化口径）：只输出标题清单引导按需检索。
+
+        top3 全文注入动辄占满预算且大部分与当前工单无关；标题清单让 AI 知道
+        有哪些经验条目，正文通过 search_knowledge 工具按关键词取，与 MCP
+        自助取证工具闭环。
         :param knowledge: 知识行
         :return: Markdown 段落，无知识时空串
         """
         if not knowledge:
             return ""
         lines: list[str] = []
-        used = 0
+        shown_count = 0
         for row in knowledge[:KNOWLEDGE_MAX_ITEMS]:
             title = str(row.get("title") or "").strip()
-            content = str(row.get("content") or "").strip()
-            if not title or not content:
+            if not title:
                 continue
-            block = f"#### {title}\n{content}"
-            if used + len(block) > PROMPT_BUDGET_CHARS:
-                logger.info(f"排查知识注入超预算截断，title={title}")
-                break
-            lines.append(block)
-            used += len(block)
-        return "\n\n".join(lines).strip()
+            shown_count += 1
+            lines.append(f"- {title}")
+        if shown_count == 0:
+            return ""
+        lines.append(
+            "以上为排查经验标题清单，正文不内嵌；需要某条经验的详细内容时，"
+            "通过 search_knowledge 工具按关键词检索获取。"
+        )
+        return "\n".join(lines).strip()

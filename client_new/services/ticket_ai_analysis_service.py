@@ -843,6 +843,7 @@ class TicketAiAnalysisService:
         "get_module_info",
         "search_knowledge",
         "get_database_schema",
+        "pull_backend_logs",
     )
 
     @classmethod
@@ -1360,7 +1361,7 @@ class TicketAiAnalysisService:
             command.extend([str(allowed_tools_flag), str(allowed_tools)])
 
         # MCP 自助取证（仅 claude）：工作区存在 .mcp_diag.json 时追加 --mcp-config，
-        # 并把 5 个 ticket_diag 工具追加进 allowedTools（--permission-mode plan 下
+        # 并把 6 个 ticket_diag 工具追加进 allowedTools（--permission-mode plan 下
         # MCP 工具默认需逐个批准，不预批准 AI 无法实际调用）。
         # strict-mcp-config 不使用：保留用户级其他 MCP 配置。
         if provider_type == "claude" and workspace_dir:
