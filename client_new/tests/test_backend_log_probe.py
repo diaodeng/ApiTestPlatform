@@ -151,22 +151,24 @@ def test_grep_cmd_locate_small_files_only():
     service = _make_service()
     dirs = ["/logs/proj-a/app-a"]
     cmd = service._grep_cmd(dirs, ["abc"], max_files=20, timeout_sec=40,
-                            list_mode=True, max_lines=0, context=0, scan_large=False)
+                            list_mode=True, max_lines=0, context=0)
     assert "-rlF" in cmd
     assert "-size -200M" in cmd
     assert ".log.2026" not in cmd.split("FILES=")[1].split(")")[0]  # Tier1 不含大分片查找
 
 
 def test_grep_cmd_fetch_with_large_shards():
+    """原 scan_large=True（扫大分片）已由 deep_scan 承接（2026-11-16 includeLarge 删除）。"""
     service = _make_service()
     dirs = ["/logs/proj-a/app-a"]
     keys = service.build_grep_keys("abc.12.1700000000000")
     cmd = service._grep_cmd(dirs, keys, max_files=20, timeout_sec=40,
-                            list_mode=False, max_lines=50, context=0, scan_large=True)
+                            list_mode=False, max_lines=50, context=0, deep_scan=True)
     # 完整 tid 单条 grep（多键 -e 合并）
     assert '-e "abc.12.1700000000000"' in cmd
-    # 大文件全量纳入（活跃主文件无日期后缀 + 当天分片，2026-11-04 修复漏扫活跃大文件）
-    assert '-size +200M' in cmd
+    # 深度探查：不限大小（无 -size 分级），全部 *.log* 文件参与
+    assert "-size" not in cmd.split("FILES=")[1].split(")")[0]
+    assert '-name "*.log*"' in cmd
     # 联合键管道顺序：毫秒过滤在 head 之前
     lines = [seg for seg in cmd.splitlines() if "grep -E" in seg]
     assert lines and lines[0].index("grep -E") < lines[0].index("head")
@@ -203,7 +205,7 @@ def test_locate_with_keyword_keys_uses_plain_path():
     service = _make_service()
     keys = ps.BackendLogProbeService.build_keyword_keys(["OutOfMemoryError"])
     cmd = service._grep_cmd(["/logs/proj-a/app-a"], keys, max_files=20, timeout_sec=40,
-                            list_mode=True, max_lines=0, context=0, scan_large=False)
+                            list_mode=True, max_lines=0, context=0)
     # 关键字作为固定串 -e 键参与合并 grep（plain 路径），无联合键管道
     assert '-e "OutOfMemoryError"' in cmd
     assert "grep -E" not in cmd  # 无毫秒窗二级过滤
@@ -276,7 +278,7 @@ def test_grep_cmd_with_file_names_uses_explicit_scope():
     dirs = ["/logs/proj-a/app-a/10.0.0.1:8080"]
     cmd = service._grep_cmd(dirs, ["kw"], max_files=20, timeout_sec=40,
                             list_mode=False, max_lines=200, context=0,
-                            scan_large=False, file_names=["app.log", "coupon.log"])
+                            file_names=["app.log", "coupon.log"])
     # 显式文件名形态：-name 逐个 OR 合并，无 -size 分级
     assert '-name "app.log"' in cmd and '-name "coupon.log"' in cmd
     assert "-size" not in cmd.split("\n")[1]
@@ -326,7 +328,7 @@ def test_locate_tid_mode_uses_head_one():
     keys = service.build_grep_keys("abcdef0123456789.128.1793673961853")
     # 模拟 locate 内部：tid 模式无 grep_keys → first → per_pod_file_cap=1
     cap = 1 if service._resolve_hit_policy(service.caps.get("locateHitPolicy"), keyword_mode=False) == "first" else 20
-    cmd = service._grep_cmd(dirs, keys, cap, 40, list_mode=True, max_lines=0, context=0, scan_large=False)
+    cmd = service._grep_cmd(dirs, keys, cap, 40, list_mode=True, max_lines=0, context=0)
     assert "| head -1" in cmd  # 完整 tid 键与联合键分支都是 head -1
     assert "| head -20" not in cmd
 
@@ -337,7 +339,7 @@ def test_locate_keyword_mode_keeps_head_n():
     dirs = ["/logs/proj-a/app-a/10.0.0.1:8080"]
     cap = 1 if service._resolve_hit_policy(service.caps.get("locateHitPolicy"), keyword_mode=True) == "first" else \
         service.caps["locateFilesPerPod"]
-    cmd = service._grep_cmd(dirs, ["SomeError"], cap, 40, list_mode=True, max_lines=0, context=0, scan_large=False)
+    cmd = service._grep_cmd(dirs, ["SomeError"], cap, 40, list_mode=True, max_lines=0, context=0)
     assert "| head -20" in cmd
     assert "| head -1" not in cmd
 
@@ -453,7 +455,7 @@ def test_grep_cmd_fetch_context_zero_no_c_flag():
     """context=0 时不得出现 -C（保持历史行为零回归）。"""
     service = _make_service()
     cmd = service._grep_cmd(["/logs/d"], ["kw"], max_files=20, timeout_sec=40,
-                            list_mode=False, max_lines=50, context=0, scan_large=False)
+                            list_mode=False, max_lines=50, context=0)
     assert "-C " not in cmd
 
 
@@ -461,7 +463,7 @@ def test_grep_cmd_fetch_context_adds_c_flag():
     """fetch 非清单模式 context>0 拼入 -C N。"""
     service = _make_service()
     cmd = service._grep_cmd(["/logs/d"], ["kw"], max_files=20, timeout_sec=40,
-                            list_mode=False, max_lines=50, context=10, scan_large=False)
+                            list_mode=False, max_lines=50, context=10)
     assert " -C 10 " in cmd
 
 
@@ -469,7 +471,7 @@ def test_grep_cmd_locate_ignores_context():
     """locate（清单模式）不受 context 影响——文件名清单不需要上下文行。"""
     service = _make_service()
     cmd = service._grep_cmd(["/logs/d"], ["kw"], max_files=20, timeout_sec=40,
-                            list_mode=True, max_lines=0, context=30, scan_large=False)
+                            list_mode=True, max_lines=0, context=30)
     assert "-C " not in cmd
 
 
@@ -477,7 +479,7 @@ def test_grep_cmd_context_clamped_to_50():
     """context 超上限 50 时限幅（防行数爆炸）。"""
     service = _make_service()
     cmd = service._grep_cmd(["/logs/d"], ["kw"], max_files=20, timeout_sec=40,
-                            list_mode=False, max_lines=50, context=999, scan_large=False)
+                            list_mode=False, max_lines=50, context=999)
     assert " -C 50 " in cmd
 
 
@@ -488,12 +490,13 @@ def test_fetch_context_lines_request_override():
     captured = {}
 
     def fake_grep_cmd(dirs, keys, max_files, timeout_sec, list_mode, max_lines,
-                     context, scan_large=False, file_names=None):
+                     context, file_names=None, deep_scan=False, date_filter=None):
         captured["context"] = context
         return "echo __CMD_END__"
 
     service._grep_cmd = fake_grep_cmd
-    service._own_active_dir = lambda pod, app: ["/logs/d"]
+    # fetch 经 _own_dirs 统一目录发现（2026-11-16 深度探查改造），桩掉它而不是 _own_active_dir
+    service._own_dirs = lambda pod, app, active_only=True: ["/logs/d"]
     service.exec_in_pod = lambda pod, cmd, timeout_sec=None: ("", "cmd_end")
     service.enum_pods = lambda app: [_make_pod(1)]
     result = service.fetch("abc.12.1700000000000", context_lines=15)
