@@ -117,6 +117,7 @@
     resolveDefaultAiPromptTemplateCodesFromDetail,
     loadDetailVersionOptions,
     loadProjectOptions,
+    loadStatClassificationOptions,
     formatStatOption,
     formatProblemFlag,
     formatIssueType,
@@ -1516,6 +1517,8 @@
   loadProviderOptions();
   loadAnalysisPromptOptions();
   loadWorkflowConfig();
+  // 根因分类/解决方式等统计枚举选项：详情页格式化与归因表单共用，未加载时显示原值 code
+  loadStatClassificationOptions();
 </script>
 <template>
   <el-dialog

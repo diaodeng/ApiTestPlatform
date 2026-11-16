@@ -21,8 +21,8 @@
       <el-descriptions-item label="一线人员">{{ detail.firstLineAssigneeName || '-' }}</el-descriptions-item>
       <el-descriptions-item label="内部负责人">{{ detail.internalOwnerName || '-' }}</el-descriptions-item>
       <el-descriptions-item label="提交时间">{{ formatDateTime(detail.submitTime) }}</el-descriptions-item>
-      <el-descriptions-item label="根因分类">{{ detail.rootCauseType || '-' }}</el-descriptions-item>
-      <el-descriptions-item label="解决方式">{{ detail.solutionType || '-' }}</el-descriptions-item>
+      <el-descriptions-item label="根因分类">{{ formatStatOption(rootCauseTypeOptions, detail.rootCauseType) }}</el-descriptions-item>
+      <el-descriptions-item label="解决方式">{{ formatStatOption(solutionTypeOptions, detail.solutionType) }}</el-descriptions-item>
       <el-descriptions-item label="关闭结果">{{ detail.resolutionName || detail.resolutionCode || '-' }}</el-descriptions-item>
     </el-descriptions>
 
@@ -116,6 +116,7 @@
   import TicketSimilarPanel from './detail-shared/TicketSimilarPanel.vue';
   import TicketDescriptionBlock from './detail-shared/TicketDescriptionBlock.vue';
   import { useWorkflow } from '../hooks/useWorkflow';
+  import { useOptions } from '../hooks/useOptions';
 
   const props = defineProps({
     ticketId: {
@@ -127,6 +128,9 @@
   // 工单状态选项：合并自定义工作流状态节点，用于把状态 code 转成状态名称展示
   const currentTicketStatus = ref('');
   const { ticketStatusOptions, getStatusTagType, loadWorkflowConfig } = useWorkflow(currentTicketStatus);
+  // 根因分类/解决方式等统计枚举选项：把存储的 code 转成中文文案展示
+  const { rootCauseTypeOptions, solutionTypeOptions, loadStatClassificationOptions, formatStatOption } = useOptions();
+  loadStatClassificationOptions();
   const loading = ref(false);
   const activeTab = ref('overview');
   const detail = ref({});

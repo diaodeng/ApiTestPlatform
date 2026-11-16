@@ -35,7 +35,9 @@ export const sourceOptions = [
   { label: '客服录入', value: 'support' },
   { label: '测试发现', value: 'test' },
   { label: '监控告警', value: 'monitor' },
-  { label: '内部巡检', value: 'internal' }
+  { label: '内部巡检', value: 'internal' },
+  // 同步链路写入的真实来源值：外部推送/远端拉取/多维表格拉取统一写 external_sync（见 ticket_sync_payload_service.build_upsert_payload）
+  { label: '外部同步', value: 'external_sync' }
 ]
 
 export const eventTypeOptions = [
