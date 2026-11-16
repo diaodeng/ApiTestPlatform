@@ -116,7 +116,7 @@
           </el-col>
           <el-col :span="24">
             <el-form-item label="提示词内容" prop="promptContent">
-              <el-input v-model="form.promptContent" type="textarea" :rows="10" placeholder="请输入提示词内容，可使用 {{content}} 等变量" />
+              <MarkdownEditor v-model="form.promptContent" :rows="14" placeholder="请输入提示词内容，可使用 {{content}} 等变量，支持 Markdown" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
@@ -144,6 +144,7 @@
 <script setup name="AiPromptTemplate">
 import { addAiPromptTemplate, delAiPromptTemplate, getAiPromptTemplate, listAiPromptTemplate, updateAiPromptTemplate } from '@/api/system/aiprompt'
 import { listAiProviderOptions } from '@/api/system/aiprovider'
+import MarkdownEditor from '@/components/common/MarkdownEditor.vue'
 
 const { proxy } = getCurrentInstance()
 

@@ -1,0 +1,260 @@
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from modules.ticket.entity.vo.ticket_diag_config_vo import (
+    RESOURCE_TYPE_BACKEND_APP,
+    RESOURCE_TYPE_CODE_REPO,
+    RESOURCE_TYPE_DATABASE,
+    RESOURCE_TYPE_IDENTIFIER,
+    RESOURCE_TYPE_POS_LOG_PROFILE,
+    RESOURCE_TYPE_SQLITE,
+    TicketDiagPromptInjectionModel,
+)
+from modules.ticket.service.diag_config.ticket_diag_config_resolve_service import TicketDiagConfigResolveService
+from utils.log_util import logger
+
+# prompt 注入总预算（字符数）：超出按优先级裁剪
+PROMPT_BUDGET_CHARS = 8000
+# 字段字典摘录行数上限：超出提示按需查询
+DB_DICT_MAX_LINES = 40
+# 排查知识条目数上限
+KNOWLEDGE_MAX_ITEMS = 3
+
+
+class TicketDiagConfigPromptService:
+    """
+    诊断配置 prompt 注入服务。
+
+    把解析后的模块上下文渲染成三段 Markdown 段落（资源清单/字段字典摘录/
+    排查知识），在 AI 分析 _build_prompt 中追加注入。所有段落有字符预算，
+    超出按优先级裁剪，避免配置膨胀挤占分析上下文。
+    """
+
+    @classmethod
+    async def build_injection_async(
+        cls,
+        db,
+        *,
+        project_id: int,
+        module_code: str,
+    ) -> TicketDiagPromptInjectionModel:
+        """
+        异步构建注入段落：解析 + 字典加载 + 渲染一步完成。
+        :param db: 异步会话（AsyncSession）
+        :param project_id: 目标项目ID
+        :param module_code: 目标模块编码
+        :return: 三段落注入模型
+        """
+        context = await TicketDiagConfigResolveService.resolve_module_context(
+            db, project_id=project_id, module_code=module_code
+        )
+        context = await TicketDiagConfigResolveService.attach_db_dict(db, context)
+        return cls.render_injection(context)
+
+    @classmethod
+    def build_injection_sync(
+        cls,
+        db: Session,
+        *,
+        project_id: int,
+        module_code: str,
+    ) -> TicketDiagPromptInjectionModel:
+        """
+        同步构建注入段落：解析 + 字典加载 + 渲染一步完成。
+        :param db: 同步会话
+        :param project_id: 目标项目ID
+        :param module_code: 目标模块编码
+        :return: 三段落注入模型
+        """
+        context = TicketDiagConfigResolveService.resolve_module_context_sync(
+            db, project_id=project_id, module_code=module_code
+        )
+        TicketDiagConfigResolveService.attach_db_dict_sync(db, context)
+        return cls.render_injection(context)
+
+    @classmethod
+    def join_injection_blocks(cls, diag_injection: dict[str, Any] | None) -> str:
+        """
+        把注入模型的三段落拼成单个 Markdown 块（供 _build_prompt 消费）。
+        空配置返回空串，保证 prompt 结构与未注入版本一致。
+        :param diag_injection: TicketDiagPromptInjectionModel 的 dict/模型
+        :return: 拼接后的 Markdown 文本，无内容时为空串
+        """
+        if not diag_injection:
+            return ""
+        if isinstance(diag_injection, TicketDiagPromptInjectionModel):
+            model = diag_injection
+        elif isinstance(diag_injection, str):
+            # 已拼接过的完整文本（幂等保护）：直接原样返回
+            return diag_injection
+        else:
+            try:
+                model = TicketDiagPromptInjectionModel.model_validate(diag_injection)
+            except ValueError:
+                logger.warning("诊断配置注入段落快照格式异常，跳过注入")
+                return ""
+        blocks = [model.resource_section, model.db_dict_section, model.knowledge_section]
+        text = "\n\n".join(block for block in blocks if block and block.strip()).strip()
+        if not text:
+            return ""
+        return (
+            "## 模块诊断知识（资源清单 / 字段字典 / 排查经验）\n\n"
+            "以下内容由平台配置中心提供，是当前工单所属项目与模块的业务事实，"
+            "排查时优先参考，但仍需结合日志与代码验证。\n\n"
+            f"{text}"
+        )
+
+    @classmethod
+    def render_injection(cls, context) -> TicketDiagPromptInjectionModel:
+        """
+        渲染注入段落。
+        :param context: TicketDiagModuleContextModel 模块上下文
+        :return: 三段落注入模型
+        """
+        if not context.resolved_entries and not context.knowledge_entries and not context.db_dict:
+            return TicketDiagPromptInjectionModel(config_digest="")
+        resource_section = cls._render_resource_section(context.resolved_entries)
+        db_dict_section = cls._render_db_dict_section(context.db_dict)
+        knowledge_section = cls._render_knowledge_section(context.knowledge_entries)
+        return TicketDiagPromptInjectionModel(
+            resource_section=resource_section,
+            db_dict_section=db_dict_section,
+            knowledge_section=knowledge_section,
+            config_digest=context.config_digest,
+        )
+
+    @classmethod
+    def _render_resource_section(cls, resources: list[dict[str, Any]]) -> str:
+        """
+        渲染资源清单段落：按资源类型分组输出，后端应用/数据库/POS档案/业务标识。
+        :param resources: 生效资源行
+        :return: Markdown 段落，无资源时空串
+        """
+        if not resources:
+            return ""
+        type_order = [
+            (RESOURCE_TYPE_BACKEND_APP, "后端应用"),
+            (RESOURCE_TYPE_DATABASE, "数据库"),
+            (RESOURCE_TYPE_SQLITE, "POS本地库"),
+            (RESOURCE_TYPE_POS_LOG_PROFILE, "POS日志档案"),
+            (RESOURCE_TYPE_CODE_REPO, "代码仓库"),
+            (RESOURCE_TYPE_IDENTIFIER, "业务标识"),
+        ]
+        lines: list[str] = []
+        for resource_type, label in type_order:
+            rows = [r for r in resources if (r.get("resourceType") or "") == resource_type]
+            if not rows:
+                continue
+            lines.append(f"### {label}")
+            for row in rows:
+                line = cls._render_resource_row(row)
+                if line:
+                    lines.append(line)
+        text = "\n".join(lines).strip()
+        return text[:PROMPT_BUDGET_CHARS]
+
+    @classmethod
+    def _render_resource_row(cls, row: dict[str, Any]) -> str:
+        """
+        渲染单条资源行：标题 + 描述 + 关键属性。
+        :param row: 资源行
+        :return: Markdown 行
+        """
+        title = str(row.get("title") or "").strip()
+        content = row.get("content")
+        parts = [f"- **{title}**"]
+        if isinstance(content, dict):
+            # 关键标识优先：应用编码/数据库名/标识名
+            for key, label in (
+                ("appCode", "应用编码"),
+                ("app_code", "应用编码"),
+                ("dbKey", "数据库标识"),
+                ("db_key", "数据库标识"),
+                ("name", "标识名"),
+            ):
+                value = str(content.get(key) or "").strip()
+                if value and (key not in ("appCode", "dbKey") or value not in parts[-1]):
+                    parts.append(f"{label}={value}")
+                    break
+            description = str(content.get("description") or content.get("desc") or "").strip()
+            if description:
+                parts.append(f"—— {description}")
+        # 标注来源作用域，帮助 AI 判断可信度与排查范围
+        parts.append(f"（来源：{row.get('scopeType')}）")
+        return " ".join(parts)
+
+    @classmethod
+    def _render_db_dict_section(cls, db_dict: list[dict[str, Any]]) -> str:
+        """
+        渲染字段字典摘录段落：紧凑表格形式，库级/表级描述在前。
+        :param db_dict: 字典行
+        :return: Markdown 段落，无数据时空串
+        """
+        if not db_dict:
+            return ""
+        lines: list[str] = []
+        # 先输出库级与表级描述行，再输出普通字段行
+        specials = [r for r in db_dict if r.get("columnName") in ("__db__", "__table__")]
+        columns = [r for r in db_dict if r.get("columnName") not in ("__db__", "__table__")]
+        for row in specials:
+            scope_label = "库" if row.get("columnName") == "__db__" else "表"
+            lines.append(f"- [{scope_label}] {row.get('dbKey')}.{row.get('tableName')}：{row.get('columnDesc')}")
+        shown = columns[:DB_DICT_MAX_LINES]
+        if shown:
+            lines.append("")
+            lines.append("| 库 | 表 | 字段 | 类型 | 含义 | 枚举 |")
+            lines.append("| --- | --- | --- | --- | --- | --- |")
+            for row in shown:
+                enum_text = cls._render_enum(row.get("enumValues"))
+                lines.append(
+                    f"| {row.get('dbKey')} | {row.get('tableName')} | {row.get('columnName')} "
+                    f"| {row.get('columnType')} | {row.get('columnDesc')} | {enum_text} |"
+                )
+        truncated = len(columns) - len(shown)
+        if truncated > 0:
+            lines.append(f"（另有 {truncated} 个字段未列出，需要时通过 get_database_schema 工具查询）")
+        text = "\n".join(lines).strip()
+        return text[:PROMPT_BUDGET_CHARS]
+
+    @classmethod
+    def _render_enum(cls, enum_values: Any) -> str:
+        """
+        渲染枚举值列表为紧凑文本。
+        :param enum_values: 枚举值 [{"value":"4","meaning":"..."}]
+        :return: "4=含义; 1=含义" 形式文本
+        """
+        if not enum_values or not isinstance(enum_values, list):
+            return ""
+        parts = [
+            f"{item.get('value')}={item.get('meaning')}"
+            for item in enum_values[:6]
+            if isinstance(item, dict)
+        ]
+        return "; ".join(parts)
+
+    @classmethod
+    def _render_knowledge_section(cls, knowledge: list[dict[str, Any]]) -> str:
+        """
+        渲染排查知识段落：按预算取前若干条，正文原样保留 Markdown。
+        :param knowledge: 知识行
+        :return: Markdown 段落，无知识时空串
+        """
+        if not knowledge:
+            return ""
+        lines: list[str] = []
+        used = 0
+        for row in knowledge[:KNOWLEDGE_MAX_ITEMS]:
+            title = str(row.get("title") or "").strip()
+            content = str(row.get("content") or "").strip()
+            if not title or not content:
+                continue
+            block = f"#### {title}\n{content}"
+            if used + len(block) > PROMPT_BUDGET_CHARS:
+                logger.info(f"排查知识注入超预算截断，title={title}")
+                break
+            lines.append(block)
+            used += len(block)
+        return "\n\n".join(lines).strip()

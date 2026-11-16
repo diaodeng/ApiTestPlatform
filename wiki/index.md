@@ -76,6 +76,7 @@ updated: 2026-11-09
 - [列表页满高布局约定（分页固定底部/表格内部滚动）](features/list-page-pagination-layout.md)
 - [工单AI分析记录实时状态与结果Markdown渲染](features/ticket-ai-status-and-markdown.md)
 - [Web 前端响应式改造清单（含操作列下拉化）](features/web-responsive-refactor-plan.md)
+- [工单AI诊断分层配置与MCP按需拉取方案](features/ticket-ai-diag-config-and-mcp.md)
 
 ## 流程
 

@@ -94,6 +94,11 @@ async def init_create_table():
         ticket_feishu_group_member_do as _ticket_feishu_group_member_do,  # noqa: F401
     )
 
+    # 工单AI诊断分层配置与字段字典表：显式注册模型保证 create_all 能建出该表。
+    from modules.ticket.entity.do import (
+        ticket_diag_config_do as _ticket_diag_config_do,  # noqa: F401
+    )
+
     # 实例概念已合并进绑定（业务类型=jenkins 的启用绑定即实例）：
     # 旧版独立实例表已废弃；审计表结构从 instance_id 升级为 binding_id+owner_scope，
     # 旧结构的审计表直接删除（审计数据可丢弃），由下方 create_all 按新模型重建。

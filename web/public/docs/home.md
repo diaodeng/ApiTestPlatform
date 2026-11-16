@@ -25,6 +25,7 @@
 - [工单日志查看器](ticket_log_viewer.md)——拉取日志的在线浏览与搜索。
 - [后端日志探查](ticket_backend_log_probe.md)——按 tid 到后端应用容器内检索日志（AI 取证扩展）。
 - [工单深度 AI 分析](ticket_ai_analysis.md)——AI 分析任务、Provider 与执行器配置。
+- [AI诊断配置](ticket_ai_diag_config.md)——按四层作用域维护资源映射、排查知识与数据库字段字典，注入 AI 分析。
 - [轻量 AI 测试工作台](ticket_ai_test.md)——轻量 AI 用例的调试与执行。
 - [工单统计](ticket_statistics.md)——实时/快照统计与趋势指标配置。
 - [工单详情页](ticket_detail.md)——工单详情、评论、AI 分析入口说明。

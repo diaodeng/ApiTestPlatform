@@ -75,6 +75,7 @@ from modules.ticket.service.ai.ticket_embedding_service import TicketEmbeddingSe
 from modules.ticket.service.ai.ticket_prompt_service import TicketPromptService
 from modules.ticket.service.ai.ticket_similarity_case_service import TicketSimilarityCaseService
 from modules.ticket.service.ai.ticket_vector_refresh_service import TicketVectorRefreshService
+from modules.ticket.service.diag_config.ticket_diag_config_prompt_service import TicketDiagConfigPromptService
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from modules.ticket.service.notification.ticket_notify_service import TicketNotifyService
 from modules.ticket.util.ticket_ai_result_schema_util import TicketAiResultSchemaUtil
@@ -2216,6 +2217,9 @@ class TicketAiAnalysisService:
 
         if isinstance(context_payload.get("promptLayers"), dict):
             snapshot["promptLayers"] = context_payload.get("promptLayers")
+        # 诊断配置注入段落随快照落库：重试/恢复时按创建时刻的配置重建 prompt
+        if context_payload.get("diagInjection"):
+            snapshot["diagInjection"] = context_payload.get("diagInjection")
         if isinstance(context_payload.get("selectedPromptTemplates"), list):
             snapshot["selectedPromptTemplates"] = context_payload.get("selectedPromptTemplates")
         if isinstance(latest_log_pull, dict) and latest_log_pull:
@@ -2313,11 +2317,62 @@ class TicketAiAnalysisService:
                 "sourceLogPullRecordId",
                 "sourceLogViewMode",
                 "promptLayers",
+                "diagInjection",
             )
             for key in other_keys:
                 if key not in context_payload or context_payload.get(key) in (None, "", {}):
                     context_payload[key] = compact_context.get(key)
         return cls._json_safe_value(context_payload)
+
+    @classmethod
+    @classmethod
+    def _build_diag_injection_safe_sync(cls, db: Session, ticket: Ticket) -> dict[str, Any] | None:
+        """
+        同步构建诊断配置注入段落（异常安全）。
+
+        配置解析失败只记日志不阻断分析主链路（知识注入是增强能力而非依赖项）。
+        :param db: 同步会话
+        :param ticket: 工单对象
+        :return: 注入段落 dict（含段落文本与 config_digest）；无配置时 None
+        """
+        try:
+            from modules.ticket.service.diag_config.ticket_diag_config_prompt_service import (
+                TicketDiagConfigPromptService as _DiagPromptService,
+            )
+
+            injection_model = _DiagPromptService.build_injection_sync(
+                db, project_id=ticket.project_id or 0, module_code=str(ticket.module_code or "").strip()
+            )
+            if not injection_model.config_digest:
+                return None
+            return injection_model.model_dump(by_alias=True)
+        except Exception as e:
+            # 知识注入是增强能力：任何异常都不影响分析主流程
+            logger.warning(f"诊断配置注入解析失败，本次分析跳过注入 ticket_id={ticket.ticket_id} error={e}")
+            return None
+
+    @classmethod
+    async def _build_diag_injection_safe_async(cls, db: AsyncSession, ticket: Ticket) -> dict[str, Any] | None:
+        """
+        异步构建诊断配置注入段落（异常安全）。
+        :param db: 异步会话
+        :param ticket: 工单对象
+        :return: 注入段落 dict；无配置或失败时 None
+        """
+        try:
+            from modules.ticket.service.diag_config.ticket_diag_config_prompt_service import (
+                TicketDiagConfigPromptService as _DiagPromptService,
+            )
+
+            injection_model = _DiagPromptService.build_injection_async(
+                db, project_id=ticket.project_id or 0, module_code=str(ticket.module_code or "").strip()
+            )
+            if not injection_model.config_digest:
+                return None
+            return injection_model.model_dump(by_alias=True)
+        except Exception as e:
+            logger.warning(f"诊断配置注入解析失败，本次分析跳过注入 ticket_id={ticket.ticket_id} error={e}")
+            return None
 
     @classmethod
     def _build_prompt(
@@ -2332,6 +2387,7 @@ class TicketAiAnalysisService:
         extra_instruction: str = "",
         log_analysis_mode: str = "digest",
         source_logs_path: str | None = None,
+        diag_injection: dict[str, Any] | None = None,
     ) -> str:
         """
         构建 Codex 分析提示词。
@@ -2343,6 +2399,8 @@ class TicketAiAnalysisService:
         :param extra_instruction: 本次提交的额外说明。
         :param log_analysis_mode: 日志分析模式（digest/full_directory/hybrid）。
         :param source_logs_path: Agent 实际读取的原始日志目录；未指定时使用任务目录中的 source_logs。
+        :param diag_injection: 诊断配置注入段落（资源清单/字段字典摘录/排查知识），
+            由 TicketDiagConfigPromptService 构建；空时跳过注入。
         :return: 提示词文本
         """
         prompt_layers = prompt_layers or {}
@@ -2375,6 +2433,9 @@ class TicketAiAnalysisService:
             ],
             separator="\n\n",
         )
+        # 诊断配置注入段落：资源清单/字段字典摘录/排查知识，按预算裁剪后拼接。
+        # 无配置时保持为空串，prompt 结构与历史版本一致。
+        diag_injection_text = TicketDiagConfigPromptService.join_injection_blocks(diag_injection)
         return f"""你是工单自动分析 Worker，请基于当前工作区中的上下文进行根因分析。
 
 当前任务目录:
@@ -2390,6 +2451,8 @@ class TicketAiAnalysisService:
           映射中的路径仅保留兼容和审计用途.
 
 {layered_prompt_text}
+
+{diag_injection_text}
 
 工单要求:
 1. 只做分析，不修改代码、不提交代码。
@@ -3301,6 +3364,10 @@ class TicketAiAnalysisService:
         version_key = cls._get_version_key(db, version_id)
         context_payload = cls._build_context_payload(db, ticket, mapping, log_record, request)
         prompt_layers = TicketPromptService.resolve_prompt_layers_sync(db, ticket)
+        # 诊断配置注入：按工单项目+模块解析分层配置（解析失败不阻断分析主链路）
+        _, diag_injection_model = cls._build_diag_injection_safe_sync(db, ticket)
+        if diag_injection_model:
+            context_payload["diagInjection"] = diag_injection_model
         selected_prompt_templates = AiPromptTemplateService.get_prompt_template_texts_by_codes(
             db, request.prompt_template_codes
         )
@@ -3409,6 +3476,7 @@ class TicketAiAnalysisService:
             extra_instruction=request.extra_instruction or "",
             log_analysis_mode=str(context_payload.get("logAnalysisMode") or "digest"),
             source_logs_path="{source_logs_path}",
+            diag_injection=context_payload.get("diagInjection"),
         )
         # 最终提示词包含系统约束和用户选择，必须以最终文本参与指纹计算。
         request_fingerprint = cls._build_analysis_request_fingerprint(
@@ -4814,6 +4882,10 @@ class TicketAiAnalysisService:
                 fallback_prompt_templates = task.analysis_context.get("selectedPromptTemplates")
             fallback_extra_instruction = str(task.analysis_context.get("extraInstruction") or "").strip()
         version_key = cls._get_version_key(db, task.version_id)
+        # 诊断配置注入快照恢复：重试链路使用任务创建时刻的配置段落，与 promptLayers 同口径
+        fallback_diag_injection = None
+        if isinstance(task.analysis_context, dict) and task.analysis_context.get("diagInjection"):
+            fallback_diag_injection = task.analysis_context.get("diagInjection")
         prompt_template = task.prompt_text or cls._build_prompt(
             "{workspace_path}",
             mapping,
@@ -4824,6 +4896,7 @@ class TicketAiAnalysisService:
             extra_instruction=fallback_extra_instruction,
             log_analysis_mode=fallback_log_mode,
             source_logs_path="{source_logs_path}",
+            diag_injection=fallback_diag_injection,
         )
         schema_payload = cls._build_result_schema(ticket, mapping, version_key)
         timeout_sec = cls._get_config_int(db, cls.CONFIG_WORKER_TIMEOUT, cls.DEFAULT_WORKER_TIMEOUT)
@@ -6336,6 +6409,10 @@ class TicketAiAnalysisService:
         version_key = await cls._get_version_key_async(db, version_id)
         context_payload = await cls._build_context_payload_async(db, ticket, mapping, log_record, request)
         prompt_layers = await TicketPromptService.resolve_prompt_layers(db, ticket)
+        # 诊断配置注入：异步路径同样解析（失败不阻断主链路）
+        diag_injection_model = await cls._build_diag_injection_safe_async(db, ticket)
+        if diag_injection_model:
+            context_payload["diagInjection"] = diag_injection_model
         selected_prompt_templates = await AiPromptTemplateService.get_prompt_template_texts_by_codes_async(
             db, request.prompt_template_codes
         )
@@ -6431,6 +6508,7 @@ class TicketAiAnalysisService:
             extra_instruction=request.extra_instruction or "",
             log_analysis_mode=str(context_payload.get("logAnalysisMode") or "digest"),
             source_logs_path="{source_logs_path}",
+            diag_injection=context_payload.get("diagInjection"),
         )
         # 最终提示词包含系统约束和用户选择，必须以最终文本参与指纹计算。
         request_fingerprint = cls._build_analysis_request_fingerprint(

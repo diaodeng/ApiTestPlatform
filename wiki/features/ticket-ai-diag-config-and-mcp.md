@@ -1,0 +1,252 @@
+# 工单AI诊断：分层知识配置 + MCP按需拉取 设计方案
+
+> type: feature | source_type: 设计方案 | knowledge_state: 待评审
+> related_files: server/modules/ticket/service/ai/ticket_ai_analysis_service.py, server/modules/ticket/service/log_pull/ticket_log_pull_service.py, server/module_hrm/entity/do/module_common_prompt_do.py, client_new/services/ticket_ai_analysis_service.py
+
+## 一、背景与目标
+
+当前工单AI分析是"一次性喂给 Codex"模式：服务端预拉取 POS 日志（80万字符级）塞进 context，AI 无法按需追加拉取；AI 缺少模块→应用/数据库/日志资源映射与字段字典知识，排查方向依赖模型猜测。
+
+本方案目标（源自 ChatGPT 方案讨论的契合度分析结论，见 2026-11-16 会话）：
+
+1. **P0**：建立"分层知识配置"能力——模块资源映射 + 排查知识 + 数据库字段字典，注入分析 prompt，先验证知识注入的准确率收益。
+2. **P1**：引入 MCP Server，让 Codex 在分析过程中自主决定拉取 POS/后端日志、查询知识，替代一次性预拉取。
+
+明确不做：双 Agent Orchestrator、独立决策模型、`ai_diagnosis_*` 全套新表（现有 `ticket_ai_analysis_task` + `_log_task_step` + `sys_ai_task_execution` 已覆盖步骤/证据/审计）。
+
+## 二、问题1的回答：多次拉取与留痕
+
+### 现状缺口
+
+POS 日志拉取一条 `TicketLogPullCreateModel` 只支持**单个 pos_no、单种 command_data_type**，且分析链路只消费一次预拉取内容（`sourceLogPull.text`）。多机台、多日志类型场景需要 AI 在分析过程中**多次按需拉取**。
+
+### MCP 后的拉取路径：走服务端，不走 Agent 直连
+
+**结论：MCP 工具统一以 HTTP 回调服务端 API 的方式执行拉取，服务端全量留痕。**
+
+链路设计：
+
+```
+Codex（Agent 进程内）
+  → MCP Server 子进程（STDIO，env 绑定 DIAGNOSIS_ID/TOKEN）
+    → HTTP 回调服务端 /ticket/ai-diagnosis/mcp/pos-log/pull（短期任务token鉴权）
+      → 复用现有链路：创建 ticket_log_pull_record（外部厂商接口）→ 轮询 → 内容入库(gzip)
+    → 轮询完成 → 回调取内容接口（复用 get_log_pull_content_services）
+  → 内容落 MCP 工作区 evidence/，Codex 继续自主分析
+```
+
+不选 Agent 直连外部厂商接口的理由：
+
+1. **留痕**：现有链路每次拉取在 `ticket_log_pull_record` 天然形成一条完整记录（外部流水号、状态、产物统计、内容本体）。AI 每调用一次工具 = 一条记录，多机台 = 多条记录，审计零成本。
+2. **凭证边界**：外部接口地址、厂商凭证全在服务端 sys_config，不下发 Agent；AI 只传业务参数（门店/机台/时间窗）。
+3. **存储复用**：local/ftp 存储模式、内容压缩、摘要统计全部复用。
+
+### 多机台支持方式
+
+不改造 `TicketLogPullCreateModel` 支持多 pos_no——AI 循环调用工具即可（`pull_pos_logs(pos_no=A)`、`pull_pos_logs(pos_no=B)`），每次一条记录，天然满足"不同机台、不同日志类型（command_data_type）"。这是 MCP 按需拉取相对批量接口的核心优势：**批量是人工预先猜的，按需是 AI 逐次决定的**。
+
+新增字段：记录表增加 `pull_source_scene` 新枚举值 `ai_self_service`，并增加 `diagnosis_task_id` 关联分析任务，便于审计"这次拉取是哪次 AI 分析发起的"。
+
+### 后端日志同理
+
+`pull_backend_logs` 工具同样回调服务端，服务端复用 `ticket_backend_log_probe_service` 现有链路（`send_message_cross_process` 派发 Agent 探查），记录照旧落 `ticket_backend_log_probe_record`。区别仅在于：POS 拉取纯服务端执行；后端日志探查服务端受理后仍派发回 Agent 执行（集群 Pod 只有 Agent 能到达），这是既有拓扑决定的，审计同样完整。
+
+## 三、问题2的回答：P0 配置维度设计
+
+### 现状盘点：已有的分层先例
+
+prompt 组装已存在四层结构（`ticket_prompt_service.py` + `_build_prompt`）：
+
+| 层 | 来源 | 覆盖范围 |
+|---|---|---|
+| 项目层 | `hrm_project` 字段拼装 | 单项目 |
+| 模块通用层 | `hrm_module_common_prompt` 表（唯一键 module_code） | **跨项目的同类模块** |
+| 项目模块层 | `hrm_module` 字段拼装 | 单项目单模块 |
+| 默认层 | 内置 | 全局 |
+
+**结论：用户要的四个维度（全局通用 / 项目 / 跨项目同类模块 / 项目+模块）与 promptLayers 的分层语义完全同构，解析合并模式已被验证，直接沿用。** 现有设计只承载"提示词文本"，缺的是结构化资源映射与字段字典，属于扩展而非推翻。
+
+### 四层作用域定义
+
+| scope_type | 含义 | 对应用户诉求 | 必填键 |
+|---|---|---|---|
+| `global` | 各项目通用 | 所有项目共享的资源/知识 | 无 |
+| `project` | 独立项目设置 | 某项目专属 | project_id |
+| `module_common` | 跨项目同类模块 | 不同项目的同类模块共用（如所有项目的"支付"模块） | module_code |
+| `module_project` | 项目内具体模块 | 最具体的模块配置 | project_id + module_code |
+
+**解析合并规则**：
+
+- **资源类**（resource）：按 `resource_key` 匹配，**高层完全覆盖低层**（module_project > module_common > project > global）。同一资源键只生效一份配置，避免"项目要收敛、通用要兜底"时配置打架。低层配置作为"未覆盖时的兜底"依然可见于管理页（标注来源层与被覆盖状态）。
+- **知识类**（knowledge）：**四层全部合并**，按相关性排序注入/检索。知识不存在覆盖问题，越多越好，靠检索去重。
+- **字段字典**（db_column_dict）：**不分层**，按 (db_key, table_name, column_name) 全局唯一。字段语义是客观事实，不随项目变化；用 `related_module_codes` 标签控制按模块筛选注入，不用作用域表达。
+
+### 与现有提示词层的分工（防冗余判据）
+
+新知识库**不替代** promptLayers / `hrm_module_common_prompt` / `sys_ai_prompt_template`，全部继续使用。维护时按以下判据归位：
+
+- **指令**（怎么分析、注意什么、报告怎么写）→ 提示词层（原有各表不动）；
+- **事实**（是什么、在哪、字段什么含义、这类问题怎么查）→ 知识库。
+
+灰区内容允许先留在原地不迁移，出现"两边都写了且改一边忘另一边"时再迁入知识库；P0 不做任何存量迁移。注入顺序：promptLayers + 勾选模板 + 知识库三段落追加。
+
+### 维护模型（结构化只在元数据）
+
+一条知识 = 一个自由 Markdown 文档；结构化仅体现在条目元数据（作用域/类型/标题/标签/启用/排序，均为表单控件），正文不做任何格式拆解。资源映射的 JSON 字段（应用编码、默认时间窗等）由管理页表单控件生成，不让人手写 JSON。检索/注入按元数据筛选 + 标题标签关键词匹配，正文原样注入或经 MCP 返回，AI 收到的是带标题的 Markdown。每条可选 `source_url` 记录飞书原文链接备查（P0 仅存链接不抓取内容；飞书文档同步作为 P1 可选增强）。
+
+### 表设计
+
+不学 ChatGPT 方案的 `ai_config/*.yaml` 文件式管理——按项目惯例落库 + 前端管理页（与 aiRepoMapping、凭证管理同模式），且 AGENTS.md 要求 Pydantic 契约。
+
+#### 表1：`ai_diag_config_entry`（诊断资源配置：资源映射 + 排查知识）
+
+```sql
+CREATE TABLE ai_diag_config_entry (
+  entry_id        BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+  scope_type      VARCHAR(20)  NOT NULL DEFAULT 'global' COMMENT '作用域: global/module_common/project/module_project',
+  project_id      BIGINT       NOT NULL DEFAULT 0 COMMENT '项目ID，global/module_common 固定0（避免NULL破坏唯一键）',
+  module_code     VARCHAR(128) NOT NULL DEFAULT '' COMMENT '模块编码，global/project 固定空串',
+  entry_type      VARCHAR(20)  NOT NULL COMMENT '条目类型: resource=资源映射 / knowledge=排查知识',
+  resource_type   VARCHAR(32)  NOT NULL DEFAULT '' COMMENT '资源类型: backend_app/pos_log_profile/database/sqlite/code_repo/identifier，knowledge类型为空',
+  resource_key    VARCHAR(128) NOT NULL DEFAULT '' COMMENT '资源唯一键，同键按作用域优先级覆盖',
+  title           VARCHAR(256) NOT NULL COMMENT '标题（列表展示）',
+  content         MEDIUMTEXT   NOT NULL COMMENT 'resource=JSON配置(后端Pydantic校验)；knowledge=Markdown正文',
+  tags            VARCHAR(512) NOT NULL DEFAULT '' COMMENT '逗号分隔标签，检索用',
+  source_url      VARCHAR(512) NOT NULL DEFAULT '' COMMENT '原文链接（如飞书文档），备查不抓取',
+  enabled         TINYINT      NOT NULL DEFAULT 1 COMMENT '1启用0停用',
+  sort            INT          NOT NULL DEFAULT 0 COMMENT '排序',
+  create_by       VARCHAR(64)  NOT NULL DEFAULT '',
+  create_time     DATETIME     NULL,
+  update_by       VARCHAR(64)  NOT NULL DEFAULT '',
+  update_time     DATETIME     NULL,
+  del_flag        CHAR(1)      NOT NULL DEFAULT '0',
+  PRIMARY KEY (entry_id),
+  UNIQUE KEY uk_diag_entry_scope (del_flag, scope_type, project_id, module_code, entry_type, resource_type, resource_key, title(64)),
+  KEY idx_diag_entry_resolve (del_flag, enabled, scope_type, project_id, module_code),
+  KEY idx_diag_entry_project (project_id)
+) COMMENT='工单AI诊断分层配置（资源映射/排查知识）';
+```
+
+`resource` 条目 content JSON 的 Pydantic 模型按 resource_type 分派，例如：
+
+```python
+class BackendAppResourceModel(BaseModel):
+    """后端应用资源：MCP pull_backend_logs 与 prompt 资源清单共用"""
+    app_code: str                     # 探查用应用编码
+    description: str                  # 应用职责说明（注入prompt）
+    default_log_paths: list[str] = [] # 常见日志路径提示
+
+class PosLogProfileModel(BaseModel):
+    """POS日志拉取档案：默认时间窗、日志类型提示"""
+    command_data_type: int = 1        # 1日志/2DB，与现有拉取模型一致
+    default_window_minutes: int = 30
+    extract_hints: list[str] = []     # 提取要点提示，如"提取TID/订单号"
+
+class DatabaseResourceModel(BaseModel):
+    """数据库资源：关联字段字典 db_key，声明查询方式"""
+    db_key: str                       # 关联 ai_diag_db_column_dict.db_key
+    db_kind: str                      # sqlite_snapshot / readonly_mysql
+    access_desc: str                  # 查询入口说明（P1只读查询用）
+
+class IdentifierModel(BaseModel):
+    """业务标识：说明该模块日志中值得提取的标识符"""
+    name: str                         # 如 tid / order_no
+    description: str
+```
+
+#### 表2：`ai_diag_db_column_dict`（数据库字段字典，全局）
+
+```sql
+CREATE TABLE ai_diag_db_column_dict (
+  dict_id        BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+  db_key         VARCHAR(64)  NOT NULL COMMENT '数据库标识，如 pos_db/payment_db',
+  table_name     VARCHAR(128) NOT NULL COMMENT '表名',
+  column_name    VARCHAR(128) NOT NULL COMMENT '字段名',
+  column_type    VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '数据类型',
+  column_desc    VARCHAR(1024) NOT NULL COMMENT '字段业务含义',
+  enum_values    JSON         NULL COMMENT '枚举值[{"value":"4","meaning":"UNKNOWN=请求已发出未确认结果"}]',
+  related_module_codes VARCHAR(512) NOT NULL DEFAULT '' COMMENT '关联模块编码逗号分隔，按模块筛选注入',
+  enabled        TINYINT      NOT NULL DEFAULT 1,
+  create_time    DATETIME     NULL,
+  update_time    DATETIME     NULL,
+  del_flag       CHAR(1)      NOT NULL DEFAULT '0',
+  PRIMARY KEY (dict_id),
+  UNIQUE KEY uk_diag_dict_col (db_key, table_name, column_name),
+  KEY idx_diag_dict_module (related_module_codes(64), table_name)
+) COMMENT='工单AI诊断数据库字段字典（全局）';
+```
+
+表级/库级描述放同表一条特殊行（column_name=`__table__`/`__db__`）避免再加两张表；表关联关系写在 `__table__` 行的 column_desc 中。
+
+### 服务端落点（按工程化分层）
+
+新增子包 `server/modules/ticket/service/diag_config/`，controller/service/dao/vo 分层：
+
+| 文件 | 职责 |
+|---|---|
+| `controller/ticket_diag_config_controller.py` | 配置 CRUD + 解析预览接口，Pydantic 契约，权限标识 `ticket:diagConfig:*` |
+| `service/diag_config/ticket_diag_config_admin_service.py` | 配置维护（查重、scope 合法性校验、resource content Pydantic 校验） |
+| `service/diag_config/ticket_diag_config_resolve_service.py` | 四层解析合并（resolve_module_context），被 prompt 组装与 MCP 查询共用 |
+| `service/diag_config/ticket_diag_config_prompt_service.py` | 生成 prompt 注入段落 + token 预算裁剪 |
+| `dao/ticket_diag_config_dao.py` | 数据访问 |
+| `entity/vo/ticket_diag_config_vo.py` | 请求/响应模型 |
+
+对现有文件的侵入改动（明确列出）：
+
+1. **`ticket_ai_analysis_service.py` `_build_prompt`（约2323行）**：在 promptLayers 之后追加"资源清单""字段字典摘录""排查知识"三个段落。理由：知识注入的宿主。影响：prompt_text 变化 → `request_fingerprint` 变化 → 存量幂等指纹不再命中（预期行为，新配置就该重新分析）；需回归重试/恢复链路对快照的重建。
+2. **`_build_task_context_snapshot`（约2140行）**：快照增加 `diagConfigVersion`（解析到的配置内容摘要或版本号），保证重试时配置可重建。理由：现有 promptLayers 快照模式的延伸。
+3. **`ticket_log_pull_service.py`**：新增 AI 自助拉取入口方法（内部复用创建/轮询逻辑），`pull_source_scene` 增加 `ai_self_service` 枚举；记录表 DO 增列 `diagnosis_task_id`。理由：MCP 回调的宿主，且必须留痕。
+4. **`ticket_backend_log_probe_service.py`**：暴露"按 taskId 受理探查"的入口（现有预拉取链路已具备，包一层参数归一与限额）。影响小。
+5. **新增 MCP 回调 controller**（`ticket_ai_mcp_controller.py`）：`/ticket/ai-diagnosis/mcp/{tool}` 系列端点，短期任务 token 鉴权（新增 `util/ticket_diag_task_token_util.py`，签发绑定 taskId+过期时间，复用现有 jwt 工具）。理由：MCP 工具的服务端宿主，独立于人工使用的 controller，鉴权模型不同（任务 token vs 用户登录态）。
+
+### 前端落点
+
+- 新增 `web/src/views/ticket/diagConfig/index.vue`：两个页签（资源配置 / 字段字典）。资源配置页签按作用域分组展示，被高层覆盖的条目标注"已被 module_project 层覆盖"。表单按 entry_type/resource_type 联动显示（遵循 AGENTS.md 配置页联动显示规则）。
+- 路由 + 菜单登记；`docs-index.js` 若有新目录需同步 DIR_CATEGORY_RULES。
+- 字段字典支持批量导入（CSV/粘贴），初始存量靠人工整理。
+
+### MCP 工具集（P1，Agent 侧）
+
+新增 `client_new/services/ticket_diag_mcp/` 子包：
+
+| 文件 | 职责 |
+|---|---|
+| `mcp_server.py` | FastMCP Server（stdio），注册工具；日志必须走 stderr |
+| `tools/pos_log.py` | `pull_pos_logs(store_id, pos_no, begin_time, end_time, command_data_type)` → 回调服务端 → 轮询 → 内容落 evidence/pos/ |
+| `tools/backend_log.py` | `pull_backend_logs(apps, tid, keywords)` → 回调服务端受理 → 复用现有 probe 派发 → evidence/backend_logs/ |
+| `tools/knowledge.py` | `get_module_info()` / `search_knowledge(query)` / `get_database_schema(db_key, table)` → 回调服务端查询解析后的配置与字典 |
+| `client.py` | 服务端回调 HTTP client（带任务 token） |
+
+接入方式：`ticket_ai_codex_config_service.py` patch config.toml 时按配置追加 `[mcp_servers.ticket_diag]`（command=本机 python -m，env 传 `DIAGNOSIS_ID`/`DIAGNOSIS_TOKEN`/`SERVER_BASE_URL`）；仅当 mapping/任务配置 `mcpEnabled=true` 时注入，**存量任务默认关闭**，灰度切换。
+
+### 限额与安全（L2 边界）
+
+| 项 | 规则 |
+|---|---|
+| 拉取次数预算 | 每诊断任务 POS 拉取 ≤ N 次（默认5，配置化），超限工具返回明确错误，AI 转向其他证据 |
+| 内容大小 | 复用 file_max_size/zip_max_size 与 fetchMaxBytes 既有上限 |
+| 参数白名单 | store_id 必须在工单可关联门店范围内（复用项目厂商映射校验），时间窗 ≤ 上限（默认72h） |
+| token | 短期有效（默认2h）、绑定 taskId、单任务一签；泄露面=单任务只读+受控拉取 |
+| SQL（后端库，P1 后置） | 仅 SELECT 白名单校验+行数限制，凭证不下发 |
+| 审计 | 每次工具回调服务端均落 record/audit，MCP 侧仅做转发不落本地敏感信息 |
+
+### token 预算（prompt 注入）
+
+注入段落设总预算（默认 8k 字符）：资源清单（全量，通常很小）→ 字段字典摘录（按 related_module_codes 筛选 + 工单描述关键词粗排，超出截断并提示"可通过 get_database_schema 查询更多"）→ 排查知识（按标签相关性 top3）。P0 阶段纯注入；P1 后字典与知识改为按需检索为主、摘录为辅，进一步省 token。
+
+## 四、实施阶段
+
+| 阶段 | 内容 | 改动量 |
+|---|---|---|
+| 一（P0） | 2张表 + SQL + diag_config 服务包 + CRUD + 前端管理页 + prompt 注入 + 快照 | 中，不碰 Codex 执行链 |
+| 二（P1a） | MCP Server + pull_pos_logs / get_module_info / search_knowledge 三个工具 + 回调 API + 任务token + 自助拉取 scene | 中偏大，首次引入 MCP，需实测 codex mcp_servers 配置 |
+| 三（P1b） | pull_backend_logs 按需化 + get_database_schema + 注入改按需为主 | 小 |
+| 四（后置） | Playbook 化、后端 MySQL 只读查询、历史案例自动关联 | 另行设计 |
+
+## 五、风险清单
+
+1. **codex CLI MCP 支持度需实测**：config.toml `[mcp_servers.*]` 的行为（启动时机、失败是否阻断 exec）需先在 dev Agent 上验证，Phase 二的第一件事。
+2. **STDIO 污染**：MCP Server 子进程 stdout 只能走协议，print/loguru 必须 stderr/文件，否则协议解析崩溃。
+3. **幂等指纹漂移**：prompt 注入使 request_fingerprint 变化，属预期，但需同步评估"成功指纹复用"逻辑（`_audit_chain_has_token_recorded` 链路）在配置变更后的行为。
+4. **知识质量**：配置内容靠人工整理，初始冷启动成本真实存在；建议先从 1-2 个高频模块（支付）做起。
+5. **并发回调**：MCP 回调是异步 HTTP，服务端须用现有异步链路，禁止阻塞（AGENTS.md 铁律）；拉取轮询复用现有轮询机制而非回调进程内死等。
