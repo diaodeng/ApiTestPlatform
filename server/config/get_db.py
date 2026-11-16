@@ -108,6 +108,7 @@ async def init_create_table():
     _ensure_large_sys_config_value_column()
     _ensure_ticket_log_pull_ticket_id_nullable()
     _ensure_ticket_log_pull_record_poll_deadline_column()
+    _ensure_ticket_log_pull_record_diagnosis_task_id_column()
     _ensure_backend_log_probe_record_deep_scan_columns()
     _ensure_celery_task_execution_log_trace_id_column()
     _ensure_celery_periodic_task_execution_mode_column()
@@ -208,6 +209,47 @@ def _ensure_ticket_log_pull_ticket_id_nullable():
             )
     except Exception as exc:
         logger.warning(f"检查或升级 ticket_log_pull_record.ticket_id 字段失败: {exc}")
+
+
+def _ensure_ticket_log_pull_record_diagnosis_task_id_column():
+    """
+    为 ticket_log_pull_record 补齐 diagnosis_task_id 字段，兼容旧库。
+    该列承载 AI 自助拉取（ai_self_service 场景）的任务关联，审计追溯用。
+    """
+    if DATABASE_BACKEND != "mysql":
+        return
+
+    try:
+        with engine.begin() as connection:
+            result = (
+                connection.execute(
+                    text(
+                        """
+                        SELECT COLUMN_NAME
+                        FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = DATABASE()
+                          AND TABLE_NAME = 'ticket_log_pull_record'
+                          AND COLUMN_NAME = 'diagnosis_task_id'
+                        """
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if result:
+                return
+            logger.info("检测到 ticket_log_pull_record 缺少 diagnosis_task_id 列，自动补齐")
+            connection.execute(
+                text(
+                    """
+                    ALTER TABLE ticket_log_pull_record
+                    ADD COLUMN diagnosis_task_id VARCHAR(32) NULL
+                    COMMENT '发起本次拉取的AI分析任务ID（ai_self_service场景回填，审计追溯用）'
+                    """
+                )
+            )
+    except Exception as exc:
+        logger.warning(f"检查或升级 ticket_log_pull_record.diagnosis_task_id 字段失败: {exc}")
 
 
 def _ensure_backend_log_probe_record_deep_scan_columns():

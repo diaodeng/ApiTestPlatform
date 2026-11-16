@@ -87,6 +87,7 @@ from modules.monitor_log.controller.app_log_controller import appLogController
 from modules.monitor_log.controller.server_log_controller import serverLogController
 from modules.monitor_log.perms import register as register_monitor_log_permission_defs
 from modules.ticket.controller.ticket_ai_controller import ticketAiController
+from modules.ticket.controller.ticket_ai_mcp_controller import ticketAiMcpController
 from modules.ticket.controller.ticket_ai_test_controller import ticketAiTestController
 from modules.ticket.controller.ticket_backend_log_controller import ticketBackendLogController
 from modules.ticket.controller.ticket_config_controller import ticketConfigController
@@ -267,6 +268,7 @@ controller_list = [
     {"router": ticketAiTestController, "tags": ["工单AI测试"]},
     {"router": ticketConfigController, "tags": ["工单配置"]},
     {"router": ticketDiagConfigController, "tags": ["工单AI诊断配置"]},
+    {"router": ticketAiMcpController, "tags": ["工单AI诊断MCP回调"]},
     {"router": ticketStatusSummaryController, "tags": ["工单状态总结"]},
     {"router": ticketWebhookController, "tags": ["工单消息回调"]},
     {"router": unidataController, "tags": ["大数据查询"]},

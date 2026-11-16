@@ -1900,6 +1900,7 @@ class TicketLogPullService:
         *,
         pull_source: str = "manual",
         pull_source_scene: str | None = None,
+        diagnosis_task_id: str | None = None,
     ) -> CrudResponseModel:
         """
         创建日志拉取记录并触发后台执行。
@@ -1908,7 +1909,8 @@ class TicketLogPullService:
         :param payload: 日志拉取参数
         :param current_user: 当前登录用户
         :param pull_source: 拉取来源，manual 人工创建（默认），automation 自动化链路创建
-        :param pull_source_scene: 自动拉取触发场景（external_sync/remote_pull/bitable_pull/manual_create）
+        :param pull_source_scene: 自动拉取触发场景（manual_create/ai_self_service 等，详见枚举）
+        :param diagnosis_task_id: 发起拉取的AI分析任务ID（ai_self_service 场景回填，审计追溯用）
         :return: 创建结果
         """
         resolved_ticket_id = ticket_id if ticket_id is not None else payload.ticket_id
@@ -1985,6 +1987,7 @@ class TicketLogPullService:
                     status_desc="已创建，等待后台执行",
                     pull_source=str(pull_source or "manual").strip() or "manual",
                     pull_source_scene=str(pull_source_scene or "").strip() or None,
+                    diagnosis_task_id=str(diagnosis_task_id or "").strip() or None,
                     is_error=False,
                     create_by=cls._user_name(current_user),
                     update_by=cls._user_name(current_user),
@@ -6345,6 +6348,7 @@ class TicketLogPullService:
         *,
         pull_source: str = "manual",
         pull_source_scene: str | None = None,
+        diagnosis_task_id: str | None = None,
     ) -> CrudResponseModel:
         """
         创建日志拉取记录并触发后台执行（异步主方法，语义与同步版一致）。
@@ -6355,7 +6359,8 @@ class TicketLogPullService:
         :param payload: 日志拉取参数
         :param current_user: 当前登录用户
         :param pull_source: 拉取来源，manual 人工创建（默认），automation 自动化链路创建
-        :param pull_source_scene: 自动拉取触发场景（external_sync/remote_pull/bitable_pull/manual_create）
+        :param pull_source_scene: 自动拉取触发场景（manual_create/ai_self_service 等，详见枚举）
+        :param diagnosis_task_id: 发起拉取的AI分析任务ID（ai_self_service 场景回填，审计追溯用）
         :return: 创建结果
         """
         resolved_ticket_id = ticket_id if ticket_id is not None else payload.ticket_id
@@ -6432,6 +6437,7 @@ class TicketLogPullService:
                     status_desc="已创建，等待后台执行",
                     pull_source=str(pull_source or "manual").strip() or "manual",
                     pull_source_scene=str(pull_source_scene or "").strip() or None,
+                    diagnosis_task_id=str(diagnosis_task_id or "").strip() or None,
                     is_error=False,
                     create_by=cls._user_name(current_user),
                     update_by=cls._user_name(current_user),
@@ -6599,6 +6605,52 @@ class TicketLogPullService:
             message="已请求停止任务",
             result={"recordId": record_id, "status": TicketLogPullStatus.CANCELLED.value},
         )
+
+    @classmethod
+    async def count_ai_self_pulls_async(cls, query_db: AsyncSession, *, task_id: str | None, ticket_id: int) -> int:
+        """
+        统计某次 AI 诊断（或工单维度）已发起的自助拉取次数（MCP 拉取预算用）。
+        :param query_db: 异步数据库会话
+        :param task_id: AI 分析任务ID（当前版本按工单维度统计，task_id 预留）
+        :param ticket_id: 工单ID
+        :return: ai_self_service 场景的拉取记录数
+        """
+        from sqlalchemy import func, select
+
+        from modules.ticket.entity.do.ticket_log_pull_do import TicketLogPullRecord
+
+        stmt = (
+            select(func.count())
+            .select_from(TicketLogPullRecord)
+            .where(
+                TicketLogPullRecord.ticket_id == ticket_id,
+                TicketLogPullRecord.pull_source_scene == "ai_self_service",
+            )
+        )
+        return int((await query_db.execute(stmt)).scalar() or 0)
+
+    @classmethod
+    async def get_pull_record_for_mcp_async(cls, query_db: AsyncSession, record_id: str | int, ticket_id: int):
+        """
+        MCP 轮询用记录查询：校验记录归属工单，防止跨工单读取。
+        :param query_db: 异步数据库会话
+        :param record_id: 拉取记录ID
+        :param ticket_id: 工单ID
+        :return: 记录实体或 None
+        """
+        from sqlalchemy import select
+
+        from modules.ticket.entity.do.ticket_log_pull_do import TicketLogPullRecord
+
+        try:
+            resolved_record_id = int(record_id)
+        except (TypeError, ValueError):
+            return None
+        stmt = select(TicketLogPullRecord).where(
+            TicketLogPullRecord.id == resolved_record_id,
+            TicketLogPullRecord.ticket_id == ticket_id,
+        )
+        return (await query_db.execute(stmt)).scalars().first()
 
     @classmethod
     async def get_log_pull_content_services_async(

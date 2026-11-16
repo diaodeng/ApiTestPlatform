@@ -119,6 +119,17 @@ def _handle_agent_auto_connect_arg(argv: list[str]) -> bool:
 
 
 if __name__ == "__main__":
+    if "--ticket-diag-mcp" in sys.argv:
+        # 工单诊断 MCP Server 子进程（codex 按 config.toml 拉起，stdio 通道）：
+        # stdout 专用于 JSON-RPC，日志一律走 stderr
+        import os
+
+        os.environ.setdefault("PYTHONUNBUFFERED", "1")
+        from services.ticket_diag_mcp.server import main as ticket_diag_mcp_main
+
+        ticket_diag_mcp_main()
+        sys.exit(0)
+
     if "--mitm-helper" in sys.argv:
         # helper 子进程同样需要先激活插件目录（mitmproxy 已拆为 proxy 插件）；
         # 打包态下插件根目录按 exe 所在目录解析，不受 cwd 影响

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
+from services.ticket_ai_analysis_service import TicketAiAnalysisService
 from services.ticket_ai_codex_config_service import TicketAiCodexConfigService
 
 
@@ -116,6 +118,103 @@ class TicketAiCodexConfigServiceTests(unittest.TestCase):
             before = (codex_home / "config.toml").read_text(encoding="utf-8")
             TicketAiCodexConfigService.remove_otel_config(codex_home)
             self.assertEqual((codex_home / "config.toml").read_text(encoding="utf-8"), before)
+
+    # --- guardian 审查模型覆盖（模型目录补 worker 条目）---
+
+    _CATALOG_TEMPLATE = {
+        "models": [
+            {
+                "slug": "default-model",
+                "display_name": "default-model",
+                "context_window": 262144,
+                "priority": 1000,
+                "visibility": "list",
+            }
+        ]
+    }
+
+    def _write_task_home(self, codex_home: Path, catalog: dict | None = None) -> None:
+        """构造带 model_catalog_json 的任务级 Codex Home。"""
+        (codex_home / "config.toml").write_text(
+            'model_catalog_json = "models.json"\n',
+            encoding="utf-8",
+        )
+        if catalog is not None:
+            (codex_home / "models.json").write_text(
+                json.dumps(catalog, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+    def test_patch_catalog_appends_worker_entry_with_override(self) -> None:
+        """worker 模型不在目录时应补条目并设置审查模型覆盖为同款模型。"""
+        import json
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            codex_home = Path(temp_dir)
+            self._write_task_home(codex_home, json.loads(json.dumps(self._CATALOG_TEMPLATE)))
+
+            TicketAiAnalysisService._patch_codex_model_catalog_for_worker(codex_home, "qwen3.8-flash-ali")
+
+            data = json.loads((codex_home / "models.json").read_text(encoding="utf-8"))
+            slugs = [m["slug"] for m in data["models"]]
+            self.assertIn("qwen3.8-flash-ali", slugs)
+            worker_entry = next(m for m in data["models"] if m["slug"] == "qwen3.8-flash-ali")
+            self.assertEqual(worker_entry["auto_review_model_override"], "qwen3.8-flash-ali")
+            # 原有条目不受影响
+            self.assertEqual(data["models"][0]["slug"], "default-model")
+
+    def test_patch_catalog_sets_override_for_existing_entry(self) -> None:
+        """目录已有 worker 条目时应仅补审查模型覆盖，不重复追加条目。"""
+        import json
+
+        catalog = {"models": [dict(self._CATALOG_TEMPLATE["models"][0], slug="qwen3.8-flash-ali")]}
+        with tempfile.TemporaryDirectory() as temp_dir:
+            codex_home = Path(temp_dir)
+            self._write_task_home(codex_home, catalog)
+
+            TicketAiAnalysisService._patch_codex_model_catalog_for_worker(codex_home, "qwen3.8-flash-ali")
+
+            data = json.loads((codex_home / "models.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(data["models"]), 1)
+            self.assertEqual(data["models"][0]["auto_review_model_override"], "qwen3.8-flash-ali")
+
+    def test_patch_catalog_is_idempotent(self) -> None:
+        """覆盖值已一致时不应重复改写（保留重试现场）。"""
+        catalog = {
+            "models": [
+                dict(
+                    self._CATALOG_TEMPLATE["models"][0],
+                    slug="qwen3.8-flash-ali",
+                    auto_review_model_override="qwen3.8-flash-ali",
+                )
+            ]
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            codex_home = Path(temp_dir)
+            self._write_task_home(codex_home, catalog)
+            before = (codex_home / "models.json").read_text(encoding="utf-8")
+
+            TicketAiAnalysisService._patch_codex_model_catalog_for_worker(codex_home, "qwen3.8-flash-ali")
+
+            self.assertEqual((codex_home / "models.json").read_text(encoding="utf-8"), before)
+
+    def test_patch_catalog_skips_without_catalog_config(self) -> None:
+        """未配置 model_catalog_json 时应跳过且不报错。"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            codex_home = Path(temp_dir)
+            (codex_home / "config.toml").write_text('model = "gpt-test"\n', encoding="utf-8")
+
+            # 不抛异常即通过
+            TicketAiAnalysisService._patch_codex_model_catalog_for_worker(codex_home, "qwen3.8-flash-ali")
+
+    def test_patch_catalog_skips_on_missing_catalog_file(self) -> None:
+        """目录文件缺失时应告警跳过，不阻断启动。"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            codex_home = Path(temp_dir)
+            self._write_task_home(codex_home, catalog=None)
+
+            # 不抛异常即通过
+            TicketAiAnalysisService._patch_codex_model_catalog_for_worker(codex_home, "qwen3.8-flash-ali")
 
 
 if __name__ == "__main__":

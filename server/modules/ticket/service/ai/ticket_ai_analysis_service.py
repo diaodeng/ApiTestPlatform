@@ -86,6 +86,7 @@ from utils.metrics.task_memory import get_task_memory_observer
 from utils.page_util import PageResponseModel
 from utils.snowflake import snowIdWorker
 from utils.ticket_ai_runtime_config_util import build_worker_runtime_config, convert_wire_protocol_for_executor
+from utils.ticket_diag_task_token_util import TicketDiagTaskTokenUtil
 
 
 class TicketAiAnalysisService:
@@ -1502,6 +1503,10 @@ class TicketAiAnalysisService:
     # 保持同量级，超长部分就地丢弃；完整内容以 Agent 本地 stdout_path 文件为准。
     RESPONSE_RAW_OUTPUT_MAX_CHARS = 8000
 
+    # MCP 自助取证默认 POS 拉取预算（与 MCP 回调 controller 的 POS_PULL_MAX_PER_TASK 同源）；
+    # 下发给 Agent 端写入 MCP 工具说明，实际预算以服务端 controller 校验为准。
+    MCP_POS_PULL_MAX_PER_TASK = 5
+
     @classmethod
     def _truncate_response_raw_output(cls, response_object: Any) -> None:
         """
@@ -2217,6 +2222,9 @@ class TicketAiAnalysisService:
 
         if isinstance(context_payload.get("promptLayers"), dict):
             snapshot["promptLayers"] = context_payload.get("promptLayers")
+        # MCP 自助取证开关随快照落库（diagMcp/token 不落库：重试时重新签发）
+        if bool(context_payload.get("mcpEnabled")):
+            snapshot["mcpEnabled"] = True
         # 诊断配置注入段落随快照落库：重试/恢复时按创建时刻的配置重建 prompt
         if context_payload.get("diagInjection"):
             snapshot["diagInjection"] = context_payload.get("diagInjection")
@@ -2307,6 +2315,9 @@ class TicketAiAnalysisService:
                 # 运行时配置属于用户提交时刻的选择，重试/恢复时必须随快照恢复，
                 # 否则 glm 等"始终思考"渠道重试会因丢失思考档位再次失败。
                 "workerRuntimeConfig",
+                # MCP 自助取证开关：重试时从快照恢复开关，taskToken 由派发时重新签发
+                # （diagMcp 本身不入快照，token 有时效，恢复旧 token 会校验失败）
+                "mcpEnabled",
             )
             for key in user_config_keys:
                 compact_val = compact_context.get(key)
@@ -3365,13 +3376,16 @@ class TicketAiAnalysisService:
         context_payload = cls._build_context_payload(db, ticket, mapping, log_record, request)
         prompt_layers = TicketPromptService.resolve_prompt_layers_sync(db, ticket)
         # 诊断配置注入：按工单项目+模块解析分层配置（解析失败不阻断分析主链路）
-        _, diag_injection_model = cls._build_diag_injection_safe_sync(db, ticket)
+        # 与异步路径一致：返回值即注入段落 dict（无配置/失败时为 None），非元组
+        diag_injection_model = cls._build_diag_injection_safe_sync(db, ticket)
         if diag_injection_model:
             context_payload["diagInjection"] = diag_injection_model
         selected_prompt_templates = AiPromptTemplateService.get_prompt_template_texts_by_codes(
             db, request.prompt_template_codes
         )
         context_payload["forceRefresh"] = bool(request.force_refresh)
+        # MCP 自助取证开关：随 context 快照落库，重试时恢复开关后由派发链路重新签发 token
+        context_payload["mcpEnabled"] = bool(request.mcp_enabled)
         if request.prompt_template_codes:
             context_payload["selectedPromptTemplateCodes"] = request.prompt_template_codes
         if selected_prompt_templates:
@@ -4957,6 +4971,24 @@ class TicketAiAnalysisService:
                 + TicketAiBackendLogEvidenceService.build_prompt_block(True, "{workspace_path}")
             )
         backend_log_tid = str((backend_log_evidence or {}).get("tid") or "").strip()
+        # MCP 自助取证开关（旁路能力）：context 中的 mcpEnabled 为真时签发任务 token，
+        # 连同 diagMcp 配置写入 context 下发；Agent 端据此 patch codex config.toml
+        # 注册 ticket_diag MCP Server（stdio 子进程，回调服务端 /ticket/ai-diagnosis/mcp/*）。
+        # 签发/注入失败只跳过 MCP 能力，不阻断分析主链路。
+        if bool((context_payload or {}).get("mcpEnabled")):
+            try:
+                context_payload["diagMcp"] = {
+                    # token 与 taskId 绑定（2 小时有效），Agent 端 MCP 工具回调时携带
+                    "taskToken": TicketDiagTaskTokenUtil.create_task_token(task_id),
+                    # callbackBase 留空：Agent 端按 WS 连接地址推导 HTTP 基址（服务端
+                    # 不感知自身外部地址，app_host=0.0.0.0 无法反推）
+                    "callbackBase": "",
+                    "maxPosPulls": cls.MCP_POS_PULL_MAX_PER_TASK,
+                }
+                logger.info(f"AI分析任务[{task_id}] 已启用MCP自助取证，任务token已签发随context下发")
+            except Exception as mcp_exc:
+                logger.warning(f"AI分析任务[{task_id}] MCP任务token签发失败（跳过MCP能力）: {mcp_exc}")
+                context_payload.pop("diagMcp", None)
         requested_agent_code = str((context_payload or {}).get("selectedAgentCode") or "").strip()
         if not requested_agent_code and selected_provider and str(selected_provider.preferred_agent_code or "").strip():
             requested_agent_code = str(selected_provider.preferred_agent_code).strip()
@@ -6417,6 +6449,8 @@ class TicketAiAnalysisService:
             db, request.prompt_template_codes
         )
         context_payload["forceRefresh"] = bool(request.force_refresh)
+        # MCP 自助取证开关：随 context 快照落库，重试时恢复开关后由派发链路重新签发 token
+        context_payload["mcpEnabled"] = bool(request.mcp_enabled)
         if request.prompt_template_codes:
             context_payload["selectedPromptTemplateCodes"] = request.prompt_template_codes
         if selected_prompt_templates:

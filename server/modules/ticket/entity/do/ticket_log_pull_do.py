@@ -60,7 +60,14 @@ class TicketLogPullRecord(Base):
         String(20), nullable=False, default="manual", comment="拉取来源：manual人工，automation自动化链路"
     )
     pull_source_scene: Mapped[str | None] = mapped_column(
-        String(50), nullable=True, comment="自动拉取触发场景：external_sync/remote_pull/bitable_pull/manual_create"
+        String(50),
+        nullable=True,
+        comment="自动拉取触发场景：external_sync/remote_pull/bitable_pull/manual_create/ai_self_service",
+    )
+    diagnosis_task_id: Mapped[str | None] = mapped_column(
+        String(32),
+        nullable=True,
+        comment="发起本次拉取的AI分析任务ID（ai_self_service场景回填，审计追溯用）",
     )
     is_error: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, comment="是否异常/失败")
     error_message: Mapped[str | None] = mapped_column(long_text_type(), nullable=True, comment="异常信息")

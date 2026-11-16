@@ -67,7 +67,10 @@ async def test_retry_preserves_first_attempt_files_and_returns_none_on_failed_re
     monkeypatch.setattr(
         TicketAiAnalysisService,
         "_prepare_ai_home",
-        classmethod(lambda cls, workspace_dir, provider_type, overrides=None: workspace_dir / ".ai_home"),
+        classmethod(
+            lambda cls, workspace_dir, provider_type, overrides=None, runtime_config=None,
+            mcp_config=None, worker_model=None: workspace_dir / ".ai_home"
+        ),
     )
     monkeypatch.setattr(
         TicketAiAnalysisService,
@@ -114,7 +117,10 @@ async def test_retry_success_returns_success_payload_with_merged_token(tmp_path,
     monkeypatch.setattr(
         TicketAiAnalysisService,
         "_prepare_ai_home",
-        classmethod(lambda cls, workspace_dir, provider_type, overrides=None: workspace_dir / ".ai_home"),
+        classmethod(
+            lambda cls, workspace_dir, provider_type, overrides=None, runtime_config=None,
+            mcp_config=None, worker_model=None: workspace_dir / ".ai_home"
+        ),
     )
     monkeypatch.setattr(
         TicketAiAnalysisService,

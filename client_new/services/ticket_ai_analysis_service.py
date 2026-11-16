@@ -13,6 +13,9 @@ import subprocess
 import tarfile
 import zipfile
 import time
+import sys
+import tarfile
+import tomllib
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -356,6 +359,8 @@ class TicketAiAnalysisService:
         workspace_dir: Path,
         provider_env_overrides: dict[str, str] | None = None,
         runtime_config: dict[str, Any] | None = None,
+        mcp_config: dict[str, Any] | None = None,
+        worker_model: str | None = None,
     ) -> Path:
         """
         准备独立的 Codex home 目录。
@@ -363,6 +368,10 @@ class TicketAiAnalysisService:
         :param provider_env_overrides: Provider 环境变量覆盖项
         :param runtime_config: 服务端下发的运行时配置（wire协议/上下文/思考档位），
             存在时 patch 到任务级 config.toml，覆盖本机模板的对应值
+        :param mcp_config: MCP 自助取证配置（context.diagMcp），存在时追加
+            [mcp_servers.ticket_diag] 托管块与子进程环境变量
+        :param worker_model: 本次 Worker 实际使用的模型名（-m 下发值），存在时
+            patch 任务级模型目录：补 worker 模型条目并设置审查模型覆盖
         :return: Codex home 目录
         """
         source_home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
@@ -380,6 +389,16 @@ class TicketAiAnalysisService:
         # 最后 patch：在 provider 地址/密钥之后应用，保证服务端配置优先于本地模板。
         if runtime_config:
             cls._patch_codex_runtime_config(codex_home, runtime_config)
+        # 模型目录补 worker 模型条目：guardian 自动审批审查器（--approve-for-me）
+        # 只认模型目录内的模型，worker 模型不在目录时审查请求回落到目录默认
+        # 审查模型——Provider token 无该模型权限时 403 fail-closed 拒绝工具调用
+        #（MCP 工具、部分高危命令均受影响）。补条目并设置审查模型覆盖为
+        # worker 同款模型，保证审查请求与 Worker 用同一 token 可调用的模型。
+        if worker_model:
+            cls._patch_codex_model_catalog_for_worker(codex_home, worker_model)
+        # MCP 自助取证：最后追加（幂等托管块），codex 启动时按此拉起 stdio 子进程
+        if mcp_config:
+            cls._patch_codex_config_for_diag_mcp(codex_home, mcp_config)
         return codex_home
 
     # 运行时配置到 Codex config.toml 顶层键的映射。
@@ -469,6 +488,86 @@ class TicketAiAnalysisService:
                 logger.info(f"已按服务端运行时配置修改 Codex config.toml: {list(updates)}")
         except Exception as exc:
             logger.warning(f"按运行时配置修改 Codex config.toml 失败: {exc}")
+
+    @classmethod
+    def _patch_codex_model_catalog_for_worker(cls, codex_home: Path, worker_model: str) -> None:
+        """
+        将 worker 模型补进任务级模型目录，并设置 guardian 审查模型覆盖。
+
+        背景：codex ``--approve-for-me`` 的自动审批审查器（guardian）只认模型
+        目录内的模型——worker 模型不在目录时，审查请求回落到目录内默认审查
+        模型；当 Provider token 无该模型权限时审查请求 403，fail-closed 把
+        MCP 工具调用（及部分需评审的高危命令）按"不可接受风险"拒绝。
+        codex.exe 的模型目录条目支持 ``auto_review_model_override`` 字段，
+        这里给 worker 模型补条目并把审查模型覆盖为 worker 同款模型，保证
+        审查请求与 Worker 走同一 token 可调用的模型。
+
+        幂等性：条目已存在且覆盖值一致时不改写，保留重试现场。
+        :param codex_home: 任务级 Codex 配置目录
+        :param worker_model: Worker 实际使用的模型名（-m 下发值）
+        :return: 无
+        """
+        config_file = codex_home / "config.toml"
+        if not config_file.exists():
+            return
+        try:
+            catalog_value = str(tomllib.loads(config_file.read_text(encoding="utf-8")).get("model_catalog_json") or "").strip()
+            if not catalog_value:
+                # 未配置模型目录时 codex 使用内置目录，guardian 走内置审查模型，
+                # 无法在此覆盖；保持与 copy_model_catalog 的跳过口径一致。
+                logger.info("Codex config.toml 未配置 model_catalog_json，跳过审查模型覆盖")
+                return
+            catalog_path = Path(catalog_value)
+            catalog_file = catalog_path if catalog_path.is_absolute() else codex_home / catalog_path
+            if not catalog_file.is_file():
+                logger.warning(f"Codex 模型目录文件不存在，跳过审查模型覆盖: {catalog_file}")
+                return
+            catalog_data = json.loads(catalog_file.read_text(encoding="utf-8"))
+            models = catalog_data.get("models")
+            if not isinstance(models, list):
+                logger.warning(f"Codex 模型目录结构异常（缺 models 数组），跳过审查模型覆盖: {catalog_file}")
+                return
+            for entry in models:
+                if isinstance(entry, dict) and str(entry.get("slug") or "").strip() == worker_model:
+                    # 目录已有 worker 模型条目：只需保证审查模型覆盖指向自身
+                    if entry.get("auto_review_model_override") == worker_model:
+                        return
+                    entry["auto_review_model_override"] = worker_model
+                    cls._write_codex_model_catalog(catalog_file, catalog_data, worker_model, existed=True)
+                    return
+            # 目录没有 worker 模型条目：以首个条目为模板补一个（上下文窗口等
+            # 取 Worker 侧保守值），审查模型覆盖为 worker 同款模型
+            template = next((e for e in models if isinstance(e, dict)), None)
+            if template is None:
+                logger.warning("Codex 模型目录为空，无法生成 worker 模型条目，跳过审查模型覆盖")
+                return
+            entry = json.loads(json.dumps(template, ensure_ascii=False))
+            entry["slug"] = worker_model
+            entry["display_name"] = worker_model
+            entry["description"] = worker_model
+            entry["auto_review_model_override"] = worker_model
+            models.append(entry)
+            cls._write_codex_model_catalog(catalog_file, catalog_data, worker_model, existed=False)
+        except Exception as exc:
+            # 审查模型覆盖是增强能力：patch 失败不阻断 Worker 启动，
+            # 最坏退化为本次验证实锤的行为（受限 Provider 下 MCP 工具被拒）。
+            logger.warning(f"补齐 Codex 模型目录 worker 条目失败: {exc}")
+
+    @staticmethod
+    def _write_codex_model_catalog(catalog_file: Path, catalog_data: dict[str, Any], worker_model: str, *, existed: bool) -> None:
+        """
+        写回任务级模型目录文件并记录日志。
+        :param catalog_file: 模型目录文件路径
+        :param catalog_data: 目录数据
+        :param worker_model: Worker 模型名（日志用）
+        :param existed: 条目是否原本已存在（日志口径区分）
+        :return: 无
+        """
+        catalog_file.write_text(json.dumps(catalog_data, ensure_ascii=False, indent=2), encoding="utf-8")
+        action = "已设置" if existed else "已补齐"
+        logger.info(
+            f"Codex 模型目录{action} worker 条目并设置审查模型覆盖: model={worker_model}, file={catalog_file.name}"
+        )
 
     @staticmethod
     def _trust_codex_workspace(codex_home: Path, workspace_dir: Path) -> None:
@@ -624,6 +723,191 @@ class TicketAiAnalysisService:
                 logger.info("已修改 Codex auth.json 中的 OPENAI_API_KEY")
             except Exception as exc:
                 logger.warning(f"修改 Codex auth.json 失败: {exc}")
+
+    # MCP 自助取证（ticket_diag）托管块标记：幂等 patch 用
+    DIAG_MCP_BLOCK_BEGIN = "# --- ticket-diag mcp begin (managed) ---"
+    DIAG_MCP_BLOCK_END = "# --- ticket-diag mcp end (managed) ---"
+
+    @staticmethod
+    def _diag_mcp_server_base_url() -> str:
+        """
+        从 Agent 连接配置推导服务端 HTTP 基址（ws→http / wss→https）。
+
+        MCP 子进程回调 /ticket/ai-diagnosis/mcp/* 接口时使用；与 Host 恢复
+        （host_manage_service._http_base_from_ws_uri）同口径。
+        :return: HTTP 基址；无法推导时返回空串
+        """
+        try:
+            from server.config import AgentConfig as _AgentConfig
+
+            current_server = (_AgentConfig.read_config().current_server or "").strip()
+        except Exception as exc:
+            logger.warning(f"读取 Agent 连接配置失败，MCP 回调基址留空: {exc}")
+            return ""
+        match = re.match(r"^(wss?)://([^/]+)", current_server)
+        if not match:
+            return ""
+        scheme = "https" if match.group(1) == "wss" else "http"
+        return f"{scheme}://{match.group(2)}"
+
+    @staticmethod
+    def _resolve_ticket_diag_mcp_command() -> list[str] | None:
+        """
+        解析 ticket_diag MCP Server 子进程启动命令。
+        打包态直接用主 exe 加 --ticket-diag-mcp 参数；源码态用 python -m 方式
+        指向 main.py（与 mitm helper 的解析逻辑同思路）。
+        :return: 命令参数列表；无法解析时 None
+        """
+        if getattr(sys, "frozen", False):
+            return [str(sys.executable), "--ticket-diag-mcp"]
+        main_py = Path(__file__).resolve().parents[1] / "main.py"
+        if not main_py.exists():
+            return None
+        return [str(Path(sys.executable)), "-Xfrozen_modules=off", str(main_py), "--ticket-diag-mcp"]
+
+    @classmethod
+    def _patch_codex_config_for_diag_mcp(cls, codex_home: Path, mcp_config: dict[str, Any]) -> None:
+        """
+        在任务级 config.toml 追加 [mcp_servers.ticket_diag] 托管块（幂等），
+        并把任务 token/服务端基址/工单ID 写入 mcp_servers.env，供 MCP 子进程
+        启动时读取。patch 失败只记日志，不阻断分析（MCP 属旁路增强能力）。
+        :param codex_home: 任务级 Codex 配置目录
+        :param mcp_config: 服务端下发的 diagMcp 配置（taskToken/callbackBase/maxPosPulls）
+        """
+        try:
+            command = cls._resolve_ticket_diag_mcp_command()
+            if not command:
+                logger.warning("ticket_diag MCP 启动命令解析失败，跳过 codex config patch")
+                return
+            task_token = str(mcp_config.get("taskToken") or "").strip()
+            callback_base = str(mcp_config.get("callbackBase") or "").strip() or cls._diag_mcp_server_base_url()
+            max_pulls = int(mcp_config.get("maxPosPulls") or 5)
+            if not task_token:
+                logger.warning("diagMcp.taskToken 为空，跳过 codex config patch")
+                return
+            # 托管块内容：codex [mcp_servers.<name>] 标准段 + env 四键
+            env_inline = (
+                "{ DIAG_SERVER_BASE_URL = "
+                + json.dumps(callback_base, ensure_ascii=False)
+                + ", DIAG_TASK_TOKEN = "
+                + json.dumps(task_token, ensure_ascii=False)
+                + ", DIAG_TICKET_ID = "
+                + json.dumps(str(mcp_config.get("ticketId") or ""), ensure_ascii=False)
+                + ", DIAG_MAX_POS_PULLS = "
+                + json.dumps(str(max_pulls))
+                + " }"
+            )
+            block_lines = [
+                cls.DIAG_MCP_BLOCK_BEGIN,
+                "[mcp_servers.ticket_diag]",
+                f"command = {json.dumps(command[0], ensure_ascii=False)}",
+                "args = ["
+                + ", ".join(json.dumps(arg, ensure_ascii=False) for arg in command[1:])
+                + "]",
+                f"env = {env_inline}",
+                cls.DIAG_MCP_BLOCK_END,
+            ]
+            block_text = "\n".join(block_lines)
+            config_file = codex_home / "config.toml"
+            config_text = config_file.read_text(encoding="utf-8") if config_file.exists() else ""
+            # 幂等：先移除旧托管块再追加最新内容（重试时 token 可能已重新签发）
+            begin_idx = config_text.find(cls.DIAG_MCP_BLOCK_BEGIN)
+            if begin_idx >= 0:
+                end_idx = config_text.find(cls.DIAG_MCP_BLOCK_END, begin_idx)
+                if end_idx >= 0:
+                    config_text = (
+                        config_text[:begin_idx].rstrip("\n")
+                        + "\n"
+                        + config_text[end_idx + len(cls.DIAG_MCP_BLOCK_END) :].lstrip("\n")
+                    )
+                else:
+                    config_text = config_text[:begin_idx].rstrip("\n") + "\n"
+            separator = "\n" if config_text and not config_text.endswith("\n") else ""
+            new_text = f"{config_text}{separator}\n{block_text}\n"
+            config_file.parent.mkdir(parents=True, exist_ok=True)
+            config_file.write_text(new_text, encoding="utf-8")
+            logger.info(
+                f"已写入 Codex [mcp_servers.ticket_diag] 托管块: callback_base={callback_base}, "
+                f"ticket_id={mcp_config.get('ticketId', '')}"
+            )
+        except Exception as exc:
+            logger.warning(f"patch Codex config.toml MCP 配置失败（不影响分析执行）: {exc}")
+
+    # claude 执行器的 MCP 配置文件名（写在任务工作区，随 --mcp-config 下发）
+    CLAUDE_MCP_CONFIG_FILE = ".mcp_diag.json"
+
+    # ticket_diag MCP 工具清单（allowedTools 预批准用，与 MCP Server 注册一致）
+    DIAG_MCP_TOOL_NAMES = (
+        "pull_pos_logs",
+        "get_pos_log_result",
+        "get_module_info",
+        "search_knowledge",
+        "get_database_schema",
+    )
+
+    @classmethod
+    def _write_claude_mcp_config(cls, workspace_dir: Path, mcp_config: dict[str, Any]) -> None:
+        """
+        为 Claude Code 写 MCP 配置文件（--mcp-config 消费的 JSON 格式）。
+
+        同时把 DIAG_* 回调环境变量写入工作区 .env（Claude Code 子进程继承）。
+        写失败只记日志不阻断分析（MCP 属旁路增强能力）。
+        :param workspace_dir: 任务工作区
+        :param mcp_config: 服务端下发的 diagMcp 配置（taskToken/callbackBase/ticketId/maxPosPulls）
+        """
+        try:
+            command = cls._resolve_ticket_diag_mcp_command()
+            if not command:
+                logger.warning("ticket_diag MCP 启动命令解析失败，跳过 claude mcp-config 写入")
+                return
+            task_token = str(mcp_config.get("taskToken") or "").strip()
+            if not task_token:
+                logger.warning("diagMcp.taskToken 为空，跳过 claude mcp-config 写入")
+                return
+            callback_base = str(mcp_config.get("callbackBase") or "").strip() or cls._diag_mcp_server_base_url()
+            max_pulls = int(mcp_config.get("maxPosPulls") or 5)
+            mcp_json = {
+                "mcpServers": {
+                    "ticket_diag": {
+                        "type": "stdio",
+                        "command": command[0],
+                        "args": command[1:],
+                        "env": {
+                            "DIAG_SERVER_BASE_URL": callback_base,
+                            "DIAG_TASK_TOKEN": task_token,
+                            "DIAG_TICKET_ID": str(mcp_config.get("ticketId") or ""),
+                            "DIAG_MAX_POS_PULLS": str(max_pulls),
+                        },
+                    }
+                }
+            }
+            config_file = workspace_dir / cls.CLAUDE_MCP_CONFIG_FILE
+            config_file.write_text(json.dumps(mcp_json, ensure_ascii=False, indent=2), encoding="utf-8")
+            # DIAG_* 回调环境变量写入 .env：Claude Code 启动的 MCP 子进程继承进程环境，
+            # 但 claude 本身不透传宿主未声明的变量，经 .env（_load_worker_env 已加载）兜底
+            env_file = workspace_dir / ".env"
+            env_lines: list[str] = []
+            if env_file.exists():
+                env_lines = [
+                    line
+                    for line in env_file.read_text(encoding="utf-8").splitlines()
+                    if not line.startswith("DIAG_")
+                ]
+            env_lines.extend(
+                [
+                    f"DIAG_SERVER_BASE_URL={callback_base}",
+                    f"DIAG_TASK_TOKEN={task_token}",
+                    f"DIAG_TICKET_ID={mcp_config.get('ticketId') or ''}",
+                    f"DIAG_MAX_POS_PULLS={max_pulls}",
+                ]
+            )
+            env_file.write_text("\n".join(env_lines) + "\n", encoding="utf-8")
+            logger.info(
+                f"已写入 Claude mcp-config 与 DIAG 环境变量: callback_base={callback_base}, "
+                f"ticket_id={mcp_config.get('ticketId', '')}"
+            )
+        except Exception as exc:
+            logger.warning(f"写 Claude MCP 配置失败（不影响分析执行）: {exc}")
 
     @classmethod
     def _resolve_provider_type(cls, context_payload: dict[str, Any] | None) -> str:
@@ -803,6 +1087,8 @@ class TicketAiAnalysisService:
         provider_type: str,
         provider_env_overrides: dict[str, str] | None = None,
         runtime_config: dict[str, Any] | None = None,
+        mcp_config: dict[str, Any] | None = None,
+        worker_model: str | None = None,
     ) -> Path | None:
         """
         为指定 Provider 准备独立的配置目录。
@@ -817,14 +1103,24 @@ class TicketAiAnalysisService:
         :param provider_env_overrides: 环境变量覆盖项
         :param runtime_config: 运行时配置（codex patch config.toml；claude 暂经
           命令行 --settings 消费，此处仅透传 codex 分支）
+        :param mcp_config: MCP 自助取证配置（context.diagMcp：taskToken/callbackBase/
+          maxPosPulls）；存在时 codex 分支会 patch [mcp_servers.ticket_diag] 托管块
+        :param worker_model: 本次 Worker 模型名；codex 分支用于补齐任务级模型目录
+          条目并设置 guardian 审查模型覆盖（claude 无此机制，忽略）
         :return: 配置目录路径（claude 为任务级 .claude_home/，codex 为 .codex_home/）
         """
         if provider_type == "claude":
             cls._prepare_claude_env(workspace_dir, provider_env_overrides)
             claude_home = workspace_dir / ".claude_home"
             claude_home.mkdir(parents=True, exist_ok=True)
+            # MCP 自助取证（claude 执行器）：diagMcp 存在时写 .mcp_diag.json，
+            # 供 _build_worker_command 追加 --mcp-config；DIAG_* 环境变量经 .env 注入
+            if mcp_config:
+                cls._write_claude_mcp_config(workspace_dir, mcp_config)
             return claude_home
-        return cls._prepare_codex_home(workspace_dir, provider_env_overrides, runtime_config)
+        return cls._prepare_codex_home(
+            workspace_dir, provider_env_overrides, runtime_config, mcp_config, worker_model
+        )
 
     @classmethod
     def _prepare_claude_env(
@@ -1063,6 +1359,26 @@ class TicketAiAnalysisService:
         if allowed_tools_flag and allowed_tools:
             command.extend([str(allowed_tools_flag), str(allowed_tools)])
 
+        # MCP 自助取证（仅 claude）：工作区存在 .mcp_diag.json 时追加 --mcp-config，
+        # 并把 5 个 ticket_diag 工具追加进 allowedTools（--permission-mode plan 下
+        # MCP 工具默认需逐个批准，不预批准 AI 无法实际调用）。
+        # strict-mcp-config 不使用：保留用户级其他 MCP 配置。
+        if provider_type == "claude" and workspace_dir:
+            mcp_config_file = workspace_dir / cls.CLAUDE_MCP_CONFIG_FILE
+            if mcp_config_file.exists():
+                command.extend(["--mcp-config", str(mcp_config_file)])
+                # allowedTools 逗号分隔合并（claude CLI 单参数内工具名以逗号分隔，
+                # 不能混用空格——Bash(rg *) 含空格但作为独立白名单项没问题）
+                existing_allowed = str(allowed_tools or "")
+                mcp_tools = ",".join(f"mcp__ticket_diag__{name}" for name in cls.DIAG_MCP_TOOL_NAMES)
+                merged_allowed = f"{existing_allowed},{mcp_tools}" if existing_allowed else mcp_tools
+                # 替换已加入命令行的白名单参数为合并后的值
+                if allowed_tools_flag and str(allowed_tools) in command:
+                    idx = command.index(str(allowed_tools))
+                    command[idx] = merged_allowed
+                else:
+                    command.extend([str(allowed_tools_flag), merged_allowed])
+
         # 思考档位（仅 claude）：Claude Code 无 effort 参数，用思考 token 预算
         # 近似表达（off=0 禁用；max 给大预算）。标准取值到预算值的映射见
         # CLAUDE_THINKING_BUDGET_MAP；未下发该配置时不传，保持 CLI 默认行为。
@@ -1236,6 +1552,9 @@ class TicketAiAnalysisService:
                         provider_type,
                         provider_env_overrides,
                         context_payload.get("workerRuntimeConfig")
+                        if isinstance(context_payload, dict)
+                        else None,
+                        worker_model=str(context_payload.get("selectedWorkerModel") or "").strip() or None
                         if isinstance(context_payload, dict)
                         else None,
                     ),
@@ -4197,7 +4516,22 @@ class TicketAiAnalysisService:
                 if resume_flags:
                     command.extend(resume_flags)
 
-                ai_home = cls._prepare_ai_home(workspace_dir, provider_type, provider_env_overrides, runtime_config)
+                # MCP 自助取证配置：context.diagMcp 存在时 patch codex config.toml
+                # （仅 codex 执行器；claude 执行器暂不支持 MCP 托管块）
+                diag_mcp_config = context_payload.get("diagMcp") if isinstance(context_payload, dict) else None
+                if isinstance(diag_mcp_config, dict) and diag_mcp_config.get("taskToken"):
+                    diag_mcp_config = {**diag_mcp_config, "ticketId": ticket_id}
+                else:
+                    diag_mcp_config = None
+
+                ai_home = cls._prepare_ai_home(
+                    workspace_dir,
+                    provider_type,
+                    provider_env_overrides,
+                    runtime_config,
+                    diag_mcp_config,
+                    worker_model=selected_worker_model or None,
+                )
                 env_values = cls._load_worker_env(ai_home, provider_type, provider_env_overrides)
                 env_values = cls._apply_env_overrides(env_values, provider_env_overrides)
 

@@ -61,3 +61,10 @@ CREATE TABLE IF NOT EXISTS ai_diag_db_column_dict (
   KEY idx_diag_dict_module (related_module_codes(64), table_name),
   KEY idx_diag_dict_enabled (enabled, del_flag)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='工单AI诊断数据库字段字典';
+
+-- P1a 追加（同批部署）：AI 自助拉取留痕列
+-- 服务端启动时 _ensure_ticket_log_pull_record_diagnosis_task_id_column 会自动补齐，
+-- 此 DDL 供手动初始化环境使用。
+-- ALTER TABLE ticket_log_pull_record
+--   ADD COLUMN diagnosis_task_id VARCHAR(32) NULL
+--   COMMENT '发起本次拉取的AI分析任务ID（ai_self_service场景回填，审计追溯用）';

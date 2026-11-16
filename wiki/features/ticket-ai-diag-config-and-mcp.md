@@ -236,12 +236,49 @@ CREATE TABLE ai_diag_db_column_dict (
 
 ## 四、实施阶段
 
-| 阶段 | 内容 | 改动量 |
-|---|---|---|
-| 一（P0） | 2张表 + SQL + diag_config 服务包 + CRUD + 前端管理页 + prompt 注入 + 快照 | 中，不碰 Codex 执行链 |
-| 二（P1a） | MCP Server + pull_pos_logs / get_module_info / search_knowledge 三个工具 + 回调 API + 任务token + 自助拉取 scene | 中偏大，首次引入 MCP，需实测 codex mcp_servers 配置 |
-| 三（P1b） | pull_backend_logs 按需化 + get_database_schema + 注入改按需为主 | 小 |
-| 四（后置） | Playbook 化、后端 MySQL 只读查询、历史案例自动关联 | 另行设计 |
+| 阶段 | 内容 | 改动量 | 状态 |
+|---|---|---|---|
+| 一（P0） | 2张表 + SQL + diag_config 服务包 + CRUD + 前端管理页 + prompt 注入 + 快照 | 中，不碰 Codex 执行链 | ✅ 已实施（提交 dafe56d7，2026-11-16） |
+| 二（P1a） | MCP Server + pull_pos_logs / get_module_info / search_knowledge 三个工具 + 回调 API + 任务token + 自助拉取 scene | 中偏大，首次引入 MCP，需实测 codex mcp_servers 配置 | ✅ 已实施（2026-11-16，实施记录见下） |
+| 三（P1b） | pull_backend_logs 按需化 + get_database_schema + 注入改按需为主 | 小 | get_database_schema 已随 P1a 提前实现；pull_backend_logs 待探查改造收敛后做 |
+| 四（后置） | Playbook 化、后端 MySQL 只读查询、历史案例自动关联 | 另行设计 | 未开始 |
+
+### P1a 实施记录（2026-11-16）
+
+**服务端**：
+- `utils/ticket_diag_task_token_util.py`：任务 token（python-jose，aud=ticket-diag-mcp、typ=diag_task 与登录 token 隔离，2 小时有效，绑定 taskId）。
+- `modules/ticket/controller/ticket_ai_mcp_controller.py`：6 个回调接口（pos-log pull/status/content、module-context、knowledge、db-schema），统一 Bearer 任务token 鉴权（`_resolve_mcp_auth`）；POS 拉取走 `create_log_pull_services_async(pull_source_scene="ai_self_service", diagnosis_task_id=...)`，预算 POS_PULL_MAX_PER_TASK=5。
+- `ticket_log_pull_do.py` 新增 `diagnosis_task_id` 列（SQL 与 get_db 自愈同步）；`ticket_log_pull_service.py` 补 `count_ai_self_pulls_async` / `get_pull_record_for_mcp_async`。
+- 派发链路：请求模型加 `mcpEnabled`；同步/异步创建路径写入 `context.mcpEnabled`；同步派发在 `_execute_task_attempt` 的 LOG_PROBE_RUNTIME 注入后按开关签发 `context.diagMcp = {taskToken, callbackBase:"", maxPosPulls}`；快照 `_build_task_context_snapshot` 保存 mcpEnabled、`_load_workspace_context_payload` 的 user_config_keys 恢复 mcpEnabled（token 不落快照，重试重新签发）。callbackBase 留空由客户端按 WS 地址推导（服务端 app_host=0.0.0.0 无法反推外部地址）。
+
+**客户端（client_new）**：
+- `services/ticket_diag_mcp/`：`server.py`（mcp 2.x MCPServer，5 工具：pull_pos_logs/get_pos_log_result/get_module_info/search_knowledge/get_database_schema；日志全走 stderr）、`callback_client.py`（Bearer 回调 + ResponseUtil 结构解析 + 全异常兜底为 error 文本）、`__main__.py` 入口。pyproject 加 `mcp>=1.9.0`（实际安装 2.x）。
+- `main.py` 加 `--ticket-diag-mcp` 子进程分支（先于 --mitm-helper 判断）。
+- codex config patch：`_prepare_ai_home/_prepare_codex_home` 加 mcp_config 参数；`_patch_codex_config_for_diag_mcp` 幂等托管块 `# --- ticket-diag mcp begin/end (managed) ---`（重试先删旧块再追加新 token）；服务端基址 `_diag_mcp_server_base_url` 从 AgentConfig.current_server（ws→http）推导；env 下发 DIAG_SERVER_BASE_URL/DIAG_TASK_TOKEN/DIAG_TICKET_ID/DIAG_MAX_POS_PULLS。
+- **claude 执行器兼容（同批实施）**：`_write_claude_mcp_config` 写工作区 `.mcp_diag.json`（`--mcp-config` 消费的 JSON 格式）+ DIAG_* 环境变量写 `.env`；`_build_worker_command` claude 分支追加 `--mcp-config` 并把 5 个 `mcp__ticket_diag__*` 工具逗号合并进 `--allowedTools`（--permission-mode plan 下 MCP 工具需预批准）。
+
+**验证**（含端到端实测，2026-11-16）：
+- MCP stdio 端到端握手成功（initialize + tools/list 返回 5 工具）；托管块幂等（两次 patch 单块、token 更新生效、tomllib 解析通过）；工具在服务端不可达时返回可读错误文本不崩溃。
+- 真实环境端到端（本地 dev 服务端 + dev 库数据 + prod 同款渠道 provider `ai-router.dmall.com/glm-5.3-flash-zp`，prod 库仅只读勘察）：6 个回调端点全部实测通过——module-context 返回真实工单上下文、knowledge/db-schema 空配置结构正确、POS 拉取真实创建（recordId 生成、走厂商接口提交）、状态轮询闭环（外部凭证过期"用户未登录"如实上报为 exception 终态，AI 可感知）。验证中发现并修复 4 个问题：TicketDao 方法名错用（get_ticket_detail_by_id→get_ticket_by_id）、拉取记录主键列错用（record_id→id）、vendor_id 语义错用（映射行主键雪花ID溢出 int 列→vender_no 数字值=外部 venderId，与历史记录一致）、MCP 请求模型缺 modifyTime/path 透传；并加固鉴权：`_resolve_mcp_auth` 增加 token 任务归属工单校验（防 A 工单任务 token 读 B 工单上下文），finished_statuses 补 exception/cancelled 终态（防凭证类异常无限轮询）。
+- 回归：服务端 203（ticket_ai/log_pull/diag/token）+ 客户端 68（ticket_ai/codex）全过；全树 ruff 对齐基线。
+- **真实分析链路全流程验证（2026-11-16 晚，dev 全真环境）**：prod 水滴 provider 复制到 dev（Fernet 解密重加密，provider_id=4，已验资后删除），Agent e454e8b37ff9 连本地 dev 服务端，对 dev 工单 2010907534195712（INC00001573205，SG711 Dash QR 金额争议）以 mcpEnabled=true + provider=shuidi + executor=codex 提交真实分析。全链路实锤通过：任务签发 diagMcp token→Agent 准备工作区→整包日志下载解压→`[mcp_servers.ticket_diag]` 托管块写入 codex config.toml（DIAG_* env 齐全）→codex Worker 真跑 10 分钟（rg 检索原始日志、rg 时间线还原、receipt 5586/5587 金额比对）→**AI 自主调用了 MCP 工具**（session rollout 中 `mcp__ticket_diag` namespace 的 `search_knowledge` 调用实锤，query="Dash QR e-topup 充值 金额 不一致"）→Worker 正常退出并回传完整分析结果（success=true，elapsed 735s，token 476 万，root_cause/confidence=0.92/证据引用原始日志行号齐全）。发现 2 个待办：
+  1. **guardian 审查器模型 403（已于 2026-11-17 根治，见下方追加实施）**：codex `--approve-for-me` 的自动审批审查（guardian）对 MCP 工具调用走 fail-closed 风险评审，评审请求用目录内默认审查模型 `gpt-5.6-luna`，而水滴 token 只有 `qwen3.8-flash-ali` 权限 → 403 → 工具调用被"不可接受风险"拒绝（shell exec 命令在 workspace-write 沙箱内不需审查所以不受影响）。修复：客户端按 worker 模型补齐模型目录条目并设置 `auto_review_model_override`。
+  2. **同步创建路径 diagInjection 解包缺陷（本次修复）**：`create_analysis_task_services` 中 `_build_diag_injection_safe_sync` 返回 dict|None 但调用处按元组解包，无诊断配置时直接 TypeError 崩掉创建（dafe56d7 引入，异步路径写法正确）；已对齐异步路径改为直接赋值。
+  验证方式注记：DB 中任务终态为 AI_TASK_INTERRUPTED（验证用临时脚本进程内嵌 _run_task 线程，22:09 服务重启 resume_pending_tasks 清理运行中任务所致），属验证方式引入的环境假象，非链路缺陷——Agent 侧 worker stdout/result.json/服务端响应 payload 三处均可确认分析真实完成。
+
+### P1a 追加实施（2026-11-17）：guardian 审查模型覆盖
+
+**① guardian 审查模型覆盖（根治 403）**：
+- 根因：worker 模型不在 cc-switch-model-catalog.json 目录内，guardian 评审回退目录默认审查模型 `gpt-5.6-luna`（水滴 token 无权限）→ 403 fail-closed。
+- 修复：`ticket_ai_analysis_service.py` 新增 `_patch_codex_model_catalog_for_worker(codex_home, worker_model)` —— 读 config.toml 的 model_catalog_json，目录已有该 slug 时仅补 `auto_review_model_override=worker 模型`（幂等，一致则不改写）；目录没有该条目时克隆首条为模板追加（slug/display_name/description=worker 模型 + override）。无目录配置/目录文件缺失时 warning 跳过（优雅降级，不阻断分析）。
+- 调用点：主派发与修复重试两处 `_prepare_codex_home` 均传 `worker_model`（重试路径从快照 context.selectedWorkerModel 恢复）。
+- 设计口径：guardian 评审请求与 worker 用同一模型，provider 只需一个模型权限。
+
+**② search_stored_logs 存档检索（已实施后撤销，2026-11-17）**：曾按"服务端检索已入库拉取记录"思路全链路实现（service+controller+客户端工具），撤销根因是**数据面不成立**——prod 实测（只读查询）：全表 4395 条拉取记录中 success 3311 条，带 compressed_content 的仅 1 条；截取入库前提是拉取时带时间范围（`has_log_time_range`），而历史人工/自动化拉取全部不带时间（3310 条状态="日志已下载，未截取内容"）。另：归档 zip 存容器内 `/app/logs/...`（无挂载卷），重启即失，历史归档本身不持久。结论：本地 rg 检索工作区 source_logs 是主路径（整包已在本地、无截断、shell exec 不需审查）；本次任务 AI 自助拉取的内容 get_pos_log_result 已直接回给 AI；服务端存档无可检索资产。MCP 保持 5 工具。
+
+**③ 存量测试隐患根治**：`test_post_async.py` 用 `Base.metadata.create_all` 全量建表，其他测试模块引入带 MySQL 排序规则的 DO（sqlite 不识别 `utf8_general_ci`）或组合主键 autoincrement 的 DO（`hrm_module`）时全量建表编译失败——此前两个文件单独跑都过、组合跑必 6 errors。修复：注册排序规则别名 + 只建 SysPost 单表。
+
+**回归（2026-11-17）**：client_new 全量通过 + 1 skipped；server 全量通过 0 errors；改动文件 ruff 对齐基线（client_new 无强制 ruff 配置，仅保证新增行不新增告警）。部署：服务端重启 + client_new 重打包 Agent（guardian 修复在客户端内）。
 
 ## 五、风险清单
 

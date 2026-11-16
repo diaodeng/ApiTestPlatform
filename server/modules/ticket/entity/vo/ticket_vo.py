@@ -533,6 +533,13 @@ class TicketAiAnalysisRequestModel(BaseModel):
         default=False,
         description="是否跳过写入用户追问消息；协同消息链路已提前写入 question 消息时置为 True，避免重复记录",
     )
+    mcp_enabled: bool = Field(
+        default=False,
+        description=(
+            "是否启用MCP自助取证：开启后签发任务token随context下发，"
+            "Agent侧注册ticket_diag MCP Server，AI可多次自助拉取POS日志/查询模块知识"
+        ),
+    )
     ai_result_follow_up: str = Field(
         default="follow",
         description=(
