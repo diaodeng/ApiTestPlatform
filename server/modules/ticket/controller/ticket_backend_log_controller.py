@@ -54,7 +54,8 @@ async def probe_backend_log(request: Request, model: TicketBackendLogProbeReques
     后端应用日志探查（下发 Agent 执行，同步等待结果）。
 
     :param request: HTTP 请求上下文（log_decorator 审计用）
-    :param model: 探查请求（agentCode/action/tid/apps/maxLines/includeLarge/files/registerContent/contextLines）
+    :param model: 探查请求（agentCode/action/tid/apps/maxLines/dateFilter/files/
+                  registerContent/contextLines/deepScan/podIps）
     :param query_db: 异步会话
     :param current_user: 当前登录用户
     :return: Agent 端统一结果（locate 参与图谱 / fetch 拉取结果 / list-apps 应用清单 / list-files 文件清单）
@@ -69,7 +70,6 @@ async def probe_backend_log(request: Request, model: TicketBackendLogProbeReques
             apps=model.apps,
             use_all=model.use_all,
             max_lines=model.max_lines,
-            include_large=model.include_large,
             keywords=model.keywords,
             files=model.files,
             register_content=model.register_content,
@@ -78,6 +78,7 @@ async def probe_backend_log(request: Request, model: TicketBackendLogProbeReques
             caps_override=model.caps_override,
             deep_scan=model.deep_scan,
             pod_ips=model.pod_ips,
+            date_filter=model.date_filter,
             create_by=getattr(current_user, "user_name", "") or None,
         )
         return ResponseUtil.success(data=result)

@@ -15,6 +15,7 @@
    * - page 模式（独立页）：高级项平铺 + 从工单提取 tid（ticketSlot 插槽）。
    */
   import { computed, getCurrentInstance, onMounted, ref, watch } from 'vue';
+  import { QuestionFilled, Refresh } from '@element-plus/icons-vue';
   import AgentSelect from '@/components/common/AgentSelect.vue';
   import LogViewerComponent from '@/components/hrm/common/logVewComponent.vue';
   import {
@@ -23,6 +24,7 @@
     getTicketBackendLogRecord,
     listTicketBackendLogRecords,
     probeTicketBackendLog,
+    saveTicketBackendLogConfig,
   } from '@/api/ticket/logPull';
 
   const props = defineProps({
@@ -82,8 +84,8 @@
     useAllApps: false,
     maxLines: 200,
     contextLines: 0, // fetch 命中行前后上下文行数（0=不带上下文）
-    includeLarge: false,
-    deepScan: false, // 深度探查：文件不限大小/目录不限活性（历史 tid 场景，分钟级耗时）
+    deepScan: true, // 深度探查：文件不限大小/目录不限活性（默认勾选；历史 tid 必备）
+    dateFilter: null, // 按日期拉取：只扫文件名含该日期的文件（今天=只扫无日期后缀主文件）
     podIps: [], // 实例 IP 白名单（从探测结果行发起拉取时自动填入；手动执行为空=不过滤）
     files: [], // 圈定的文件名（按应用分组选择后摊平为裸文件名数组）
   });
@@ -125,23 +127,47 @@
 
   // ---------- 文件圈定 ----------
   const fileDialogOpen = ref(false);
-  const fileListLoading = ref(false);
-  const fileListApps = ref([]); // [{app, name, files: [{name, sizeBytes, large}]}]
+  const fileListLoading = ref(false); // 仅"确定"按钮与刷新按钮的 loading；弹窗 body 不再全遮罩
+  const fileListApps = ref([]); // [{app, name, files: [{name, sizeBytes, mtime, large}]}]
   const fileListSkipped = ref([]);
   const selectedFileMap = ref({}); // {appCode: Set(文件名)}
   // 弹窗内搜索过滤（按文件名包含匹配，跨应用统一过滤）
   const fileListFilter = ref('');
+  // 清单缓存（sessionStorage）：键=agentCode+应用范围摘要，值为 {data, cachedAt}；
+  // 打开弹窗直接读缓存不再实时拉取，点"刷新清单"才重新请求（手动刷新为准，无时间失效）
+  const FILE_CACHE_PREFIX = 'backendLogProbeFileList:';
+
+  const fileCacheKey = () => `${FILE_CACHE_PREFIX}${(form.value.agentCode || '').trim()}|${form.value.useAllApps ? 'ALL' : (form.value.apps || []).sort().join(',')}`;
+
+  const readFileCache = () => {
+    try {
+      const raw = sessionStorage.getItem(fileCacheKey());
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.apps)) return parsed;
+    } catch (e) { /* 缓存损坏按无缓存处理 */ }
+    return null;
+  };
+
+  const writeFileCache = data => {
+    try {
+      sessionStorage.setItem(fileCacheKey(), JSON.stringify(data));
+    } catch (e) { /* 存储满等异常不阻断主流程 */ }
+  };
 
   /**
-   * 打开文件选择弹窗并拉取清单。
-   * 拉取期间旧清单保留展示（不再清空置空页），失败时用户仍能沿用上次结果。
+   * 拉取文件清单并填充（fileListApps）。
+   * :param useCache 打开弹窗时先读缓存，缓存命中直接展示不请求；
+   *                  false=强制实时拉取（刷新按钮）。
    */
-  const openFileDialog = async () => {
-    if (!form.value.agentCode) {
-      proxy.$modal.msgWarning('请先选择执行探查的 Agent');
-      return;
+  const fetchFileList = async useCache => {
+    if (useCache) {
+      const cached = readFileCache();
+      if (cached) {
+        applyFileList(cached);
+        return;
+      }
     }
-    fileDialogOpen.value = true;
     fileListLoading.value = true;
     try {
       const res = await probeTicketBackendLog({
@@ -151,23 +177,43 @@
         all: form.value.useAllApps || undefined,
       });
       const data = res?.data || res || {};
-      // 按文件名排序后再展示（同目录轮转分片按时间序可读）
-      fileListApps.value = (data.apps || []).map(a => ({
-        ...a,
-        files: [...(a.files || [])].sort((x, y) => String(x.name).localeCompare(String(y.name))),
-      }));
-      fileListSkipped.value = data.skippedApps || [];
-      // 初始化各应用勾选集合（保留已选项）
-      const next = {};
-      fileListApps.value.forEach(a => {
-        next[a.app] = new Set(selectedFileMap.value[a.app] || []);
-      });
-      selectedFileMap.value = next;
+      writeFileCache(data);
+      applyFileList(data);
     } catch (e) {
       proxy.$modal.msgError(e?.message || '获取文件清单失败（保留上次清单，可重试）');
     } finally {
       fileListLoading.value = false;
     }
+  };
+
+  /** 清单数据 → 展示状态（按文件名排序 + 勾选集合初始化） */
+  const applyFileList = data => {
+    fileListApps.value = (data.apps || []).map(a => ({
+      ...a,
+      files: [...(a.files || [])].sort((x, y) => String(x.name).localeCompare(String(y.name))),
+    }));
+    fileListSkipped.value = data.skippedApps || [];
+    const next = {};
+    fileListApps.value.forEach(a => {
+      next[a.app] = new Set(selectedFileMap.value[a.app] || []);
+    });
+    selectedFileMap.value = next;
+  };
+
+  /** 打开弹窗：缓存优先，无缓存自动拉一次 */
+  const openFileDialog = async () => {
+    if (!form.value.agentCode) {
+      proxy.$modal.msgWarning('请先选择执行探查的 Agent');
+      return;
+    }
+    fileDialogOpen.value = true;
+    await fetchFileList(true);
+  };
+
+  /** 手动刷新清单（清缓存重拉） */
+  const refreshFileList = async () => {
+    try { sessionStorage.removeItem(fileCacheKey()); } catch (e) { /* 忽略 */ }
+    await fetchFileList(false);
   };
 
   /** 搜索过滤后的各应用文件（文件名包含关键字，忽略大小写） */
@@ -249,6 +295,45 @@
     capsOverrideOpen.value = true;
   };
 
+  // ---------- 保存为默认（全局生效，需 ticket:logpull:config 权限） ----------
+  const savingCapsDefault = ref(false);
+  const hasConfigPerm = computed(() => proxy.$auth?.hasPermi?.('ticket:logpull:config') ?? false);
+
+  /**
+   * 把当前弹窗覆盖值合并进 sys_config caps 保存为全局默认。
+   * 显式填写的键覆盖配置值；留空的键从 caps 中剔除（回退代码内置默认），
+   * 与"留空=用默认"的语义一致。
+   */
+  const handleSaveCapsDefault = async () => {
+    if (!hasConfigPerm.value) {
+      proxy.$modal.msgWarning('无配置权限（ticket:logpull:config），请联系管理员');
+      return;
+    }
+    savingCapsDefault.value = true;
+    try {
+      const res = await getTicketBackendLogConfig();
+      const config = res?.data || res || {};
+      const caps = { ...(config.caps || {}) };
+      // 弹窗键与 caps 键同名（fetchMaxBytesM 除外，换算字节存 fetchMaxBytes）
+      CAPS_OVERRIDE_FIELDS.forEach(f => {
+        const v = capsOverrideForm.value[f.key];
+        const capsKey = f.key === 'fetchMaxBytesM' ? 'fetchMaxBytes' : f.key;
+        delete caps[capsKey];
+        if (v !== null && v !== undefined && v !== '') {
+          caps[capsKey] = f.unit ? Math.round(Number(v) * 1024 * 1024) : Number(v);
+        }
+      });
+      await saveTicketBackendLogConfig({ ...config, caps });
+      capsDefaults.value = { ...(capsDefaults.value || {}), ...caps, fetchMaxBytesM: caps.fetchMaxBytes ? Math.round(caps.fetchMaxBytes / 1024 / 1024 * 10) / 10 : undefined };
+      proxy.$modal.msgSuccess('已保存为全局默认，所有用户后续执行生效');
+      capsOverrideOpen.value = false;
+    } catch (e) {
+      proxy.$modal.msgError(e?.message || '保存默认值失败');
+    } finally {
+      savingCapsDefault.value = false;
+    }
+  };
+
   // ---------- 探查请求 ----------
   const buildPayload = action => ({
     agentCode: (form.value.agentCode || '').trim(),
@@ -260,9 +345,10 @@
     maxLines: form.value.maxLines || undefined,
     // 上下文行数：0=不下发（Agent 用 caps 默认，当前默认也是 0）
     contextLines: form.value.contextLines || undefined,
-    includeLarge: form.value.includeLarge || undefined,
     // 深度探查（历史 tid）：文件不限大小/目录不限活性，分钟级耗时
     deepScan: form.value.deepScan || undefined,
+    // 按日期拉取：只扫文件名含该日期的文件（今天=只扫无日期后缀主文件）
+    dateFilter: form.value.dateFilter || undefined,
     // 实例 IP 白名单（探测结果行拉取时自动填入；手动执行恒空=不过滤）
     podIps: form.value.podIps.length ? form.value.podIps : undefined,
     files: form.value.files.length ? form.value.files : undefined,
@@ -281,8 +367,7 @@
     return '';
   };
 
-  // ---------- 结果区（页签互斥展示：新动作清空旧结果） ----------
-  const activeResultTab = ref('locate');
+  // ---------- 结果区（直显：探测结果与拉取结果互斥展示，历史收折叠面板） ----------
   const locating = ref(false);
   const locateResult = ref(null);
   const fetching = ref(false);
@@ -294,7 +379,6 @@
     locating.value = true;
     locateResult.value = null;
     fetchResult.value = null;
-    activeResultTab.value = 'locate';
     try {
       const res = await probeTicketBackendLog(buildPayload('locate'));
       locateResult.value = res?.data || res || null;
@@ -318,7 +402,6 @@
     fetching.value = true;
     fetchResult.value = null;
     locateResult.value = null;
-    activeResultTab.value = 'fetch';
     try {
       const res = await probeTicketBackendLog(buildPayload('fetch'));
       fetchResult.value = res?.data || res || null;
@@ -372,14 +455,8 @@
       });
     }
     form.value.podIps = [...ipSet];
-    // 命中文件若是大文件分片，自动带 includeLarge（否则文件集合不含大分片会静默漏扫）
-    const needLarge = picked.some(n => !/\.log$/i.test(n));
     form.value.files = picked;
     selectedFileMap.value = { [row.app]: new Set(picked) };
-    if (needLarge && !form.value.includeLarge) {
-      form.value.includeLarge = true;
-      proxy.$modal.msgInfo('命中含轮转分片，已自动勾选"追加扫描近期大文件"');
-    }
     const ipTip = form.value.podIps.length ? `、实例 ${form.value.podIps.length} 个` : '';
     proxy.$modal.msgSuccess(`已圈定 ${row.name || row.app} 的 ${picked.length} 个文件${ipTip}，开始拉取`);
     handleFetch();
@@ -502,13 +579,13 @@
     return map[reason] || 'info';
   };
 
-  // ---------- 历史拉取页签 ----------
+  // ---------- 历史拉取（折叠面板内；表格定高滚动，分页器常驻） ----------
   const historyLoading = ref(false);
   const historyRows = ref([]);
   const historyTotal = ref(0);
   const historyPage = ref(1);
-  const historyPageSize = 20;
-  const historyLoaded = ref(false); // 懒加载：首次切到该页签才请求
+  const historyPageSize = ref(20); // 用户可切换 20/50/100（分页器 sizes）
+  const historyLoaded = ref(false); // 懒加载：首次展开面板才请求
   const historyStatusOptions = [
     { label: '成功', value: 'success' },
     { label: '部分成功', value: 'partial' },
@@ -523,7 +600,7 @@
     try {
       const res = await listTicketBackendLogRecords({
         pageCurrent: historyPage.value,
-        pageSize: historyPageSize,
+        pageSize: historyPageSize.value,
         status: historyFilterStatus.value || undefined,
         // 工单 tab 内只看本工单的记录
         ticketId: props.ticket?.ticketId || undefined,
@@ -549,6 +626,12 @@
 
   const historyPageChange = page => {
     historyPage.value = page;
+    loadHistory();
+  };
+
+  const historySizeChange = size => {
+    historyPageSize.value = size;
+    historyPage.value = 1;
     loadHistory();
   };
 
@@ -598,9 +681,9 @@
     form.value.useAllApps = Boolean(row.useAllApps);
     form.value.files = Array.isArray(row.files) ? row.files : [];
     form.value.contextLines = row.contextLines || 0;
-    form.value.includeLarge = Boolean(row.includeLarge);
-    form.value.deepScan = Boolean(row.deepScan);
+    form.value.deepScan = row.deepScan !== undefined ? Boolean(row.deepScan) : true;
     form.value.podIps = Array.isArray(row.podIps) ? row.podIps : [];
+    form.value.dateFilter = row.dateFilter || null;
     form.value.maxLines = row.maxLines || 200;
     if (row.agentCode) form.value.agentCode = row.agentCode;
     proxy.$modal.msgSuccess('已按历史记录回填参数，确认后点击「拉取日志（fetch）」执行');
@@ -629,9 +712,10 @@
       class="mb8"
       title="后端日志探查功能未开启（系统配置 ticket.logPull.backendLog.enabled=false），请联系管理员开启"
     />
-    <el-form :label-width="compact ? '96px' : '110px'" size="default">
-      <el-row :gutter="16">
-        <el-col :xs="24" :lg="compact ? 12 : 12">
+    <el-form :label-width="compact ? '96px' : '100px'" size="default" class="probe-form">
+      <!-- 行1：执行Agent | 查询内容 | 日期 -->
+      <el-row :gutter="12">
+        <el-col :xs="24" :lg="8">
           <el-form-item label="执行Agent">
             <AgentSelect
               v-model="form.agentCode"
@@ -642,7 +726,7 @@
             />
           </el-form-item>
         </el-col>
-        <el-col :xs="24" :lg="12">
+        <el-col :xs="24" :lg="8">
           <el-form-item label="查询内容">
             <div class="query-row">
               <el-input
@@ -652,105 +736,116 @@
                 :class="{ 'query-invalid': form.queryText && !queryValid }"
               />
               <el-button v-if="compact && ticket" link type="primary" @click="guessTidFromTicket">
-                从工单提取
+                提取
               </el-button>
             </div>
           </el-form-item>
         </el-col>
-      </el-row>
-      <el-row :gutter="16">
-        <el-col :xs="24" :lg="12">
-          <el-form-item label="应用范围">
-            <el-select
-              v-model="form.apps"
-              multiple
-              collapse-tags
-              collapse-tags-tooltip
-              placeholder="缺省探测默认候选应用"
-              clearable
-              :disabled="form.useAllApps"
-              class="w100"
-            >
-              <el-option v-for="opt in appOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
-            </el-select>
+        <el-col :xs="24" :lg="8">
+          <el-form-item label="日期">
+            <el-date-picker
+              v-model="form.dateFilter"
+              type="date"
+              value-format="YYYY-MM-DD"
+              placeholder="全部文件"
+              :disabled-date="date => date.getTime() > Date.now()"
+              :clearable="true"
+              style="width: 100%"
+            />
+            <el-tooltip placement="top">
+              <template #content>
+                按日期拉取：只扫描文件名中包含该日期的日志文件（兼容 2026-11-16 / 2026_11_16 / 20261116 三种命名）。&lt;br/&gt;
+                选择的日期是"今天"时反向过滤——只扫文件名不含日期的活跃主文件（今天的日志在主文件里，无日期后缀）。&lt;br/&gt;
+                不选=扫描全部文件。日期只收窄文件范围，历史日志还需配合"深度探查"才能扫到大文件。
+              </template>
+              <el-icon class="tip-icon"><QuestionFilled /></el-icon>
+            </el-tooltip>
           </el-form-item>
         </el-col>
-        <el-col :xs="24" :lg="12">
+      </el-row>
+      <!-- 行2：应用范围(含全部应用) | 文件圈定 | 深度探查 -->
+      <el-row :gutter="12">
+        <el-col :xs="24" :lg="8">
+          <el-form-item label="应用范围">
+            <div class="app-scope-row">
+              <el-select
+                v-model="form.apps"
+                multiple
+                collapse-tags
+                collapse-tags-tooltip
+                placeholder="缺省探测默认候选应用"
+                clearable
+                :disabled="form.useAllApps"
+                class="app-scope-select"
+              >
+                <el-option v-for="opt in appOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+              </el-select>
+              <el-tooltip placement="top">
+                <template #content>勾选后忽略上面的应用选择，探测注册表里的全部应用。</template>
+                <el-checkbox v-model="form.useAllApps" class="app-scope-all">全部应用</el-checkbox>
+              </el-tooltip>
+            </div>
+          </el-form-item>
+        </el-col>
+        <el-col :xs="24" :lg="8">
           <el-form-item label="文件圈定">
             <div class="file-select-row">
-              <el-button :disabled="!probeEnabled" :loading="fileListLoading" @click="openFileDialog">
+              <el-button :disabled="!probeEnabled" @click="openFileDialog">
                 选择文件
                 <el-badge v-if="selectedFileCount" :value="selectedFileCount" class="ml4" />
               </el-button>
               <el-button v-if="selectedFileCount" link type="danger" @click="clearFileSelection">清空</el-button>
-              <span v-if="selectedFileCount" class="form-tip">已圈 {{ selectedFileCount }} 个文件，仅扫描所选</span>
-              <span v-else class="form-tip">不选则扫描各实例活跃目录下的默认小文件集合</span>
+              <el-tooltip placement="top">
+                <template #content>
+                  圈定后 locate/fetch 只扫描所选文件（按文件名匹配，同名文件跨实例聚合）。&lt;br/&gt;
+                  不选则扫描各实例活跃目录下的默认小文件集合（&lt;200M）。&lt;br/&gt;
+                  文件清单走缓存展示，点弹窗内"刷新清单"重新拉取。
+                </template>
+                <el-icon class="tip-icon"><QuestionFilled /></el-icon>
+              </el-tooltip>
             </div>
           </el-form-item>
         </el-col>
-      </el-row>
-      <el-row v-if="!compact" :gutter="16">
-        <el-col :xs="24" :lg="12">
-          <el-form-item label="识别模式">
-            <el-tag :type="detectedMode === 'tid' ? 'success' : 'primary'" size="small">{{ modeLabel }}</el-tag>
+        <el-col :xs="24" :lg="8">
+          <el-form-item label="深度探查">
+            <el-checkbox v-model="form.deepScan">深度探查</el-checkbox>
+            <el-tooltip placement="top">
+              <template #content>
+                文件不限大小、目录不限活跃度，全部日志文件参与检索（历史 tid 场景必备——常规模式只扫活跃目录下的小文件，3 天前的日志躺在不活跃的大文件里探不到）。&lt;br/&gt;
+                分钟级耗时，前端超时已放宽到 10 分钟。默认勾选，仅查当天日志时可取消以提速。
+              </template>
+              <el-icon class="tip-icon"><QuestionFilled /></el-icon>
+            </el-tooltip>
           </el-form-item>
         </el-col>
       </el-row>
-      <!-- 高级项：独立页平铺；工单 tab 折叠 -->
-      <template v-if="!compact">
-        <el-row :gutter="16">
-          <el-col :xs="24" :lg="8">
-            <el-form-item label="拉取行数上限">
-              <el-input-number v-model="form.maxLines" :min="10" :max="1000" :step="50" />
-              <span class="form-tip">fetch 每应用最大行数（上限 1000）</span>
-            </el-form-item>
-          </el-col>
-          <el-col :xs="24" :lg="8">
-            <el-form-item label="上下文行数">
-              <el-input-number v-model="form.contextLines" :min="0" :max="50" :step="5" />
-              <span class="form-tip">命中行前后各取 N 行（0=不带）</span>
-            </el-form-item>
-          </el-col>
-          <el-col :xs="24" :lg="8">
-            <el-form-item label="">
-              <el-checkbox v-model="form.useAllApps">探测全部注册应用</el-checkbox>
-              <el-checkbox v-model="form.includeLarge">追加扫描近期大文件（分钟级耗时）</el-checkbox>
-              <el-checkbox v-model="form.deepScan">深度探查（不限文件大小/目录活跃度，历史 tid 场景）</el-checkbox>
-            </el-form-item>
-          </el-col>
-        </el-row>
-        <el-form-item v-if="grepModeLabel" label="匹配策略">
-          <el-tag size="small" type="info">{{ grepModeLabel }}</el-tag>
-        </el-form-item>
-      </template>
-      <el-collapse v-else class="adv-collapse">
-        <el-collapse-item name="adv">
-          <template #title><span class="adv-title">高级选项（行数上限 / 大文件 / 全部应用）</span></template>
-          <el-row :gutter="16">
-            <el-col :xs="24" :lg="12">
-              <el-form-item label="拉取行数上限">
-                <el-input-number v-model="form.maxLines" :min="10" :max="1000" :step="50" />
-              </el-form-item>
-            </el-col>
-            <el-col :xs="24" :lg="12">
-              <el-form-item label="上下文行数">
-                <el-input-number v-model="form.contextLines" :min="0" :max="50" :step="5" />
-                <span class="form-tip">命中行前后各取 N 行（0=不带）</span>
-              </el-form-item>
-            </el-col>
-            <el-col :xs="24" :lg="24">
-              <el-form-item label="">
-                <el-checkbox v-model="form.useAllApps">探测全部注册应用</el-checkbox>
-                <el-checkbox v-model="form.includeLarge">追加扫描近期大文件</el-checkbox>
-                <el-checkbox v-model="form.deepScan">深度探查（历史 tid）</el-checkbox>
-              </el-form-item>
-            </el-col>
-          </el-row>
-          <el-form-item v-if="grepModeLabel" label="匹配策略">
-            <el-tag size="small" type="info">{{ grepModeLabel }}</el-tag>
+      <!-- 行3：拉取行数上限 | 上下文行数 | 识别模式+匹配策略 -->
+      <el-row :gutter="12">
+        <el-col :xs="24" :lg="8">
+          <el-form-item label="拉取行数">
+            <el-input-number v-model="form.maxLines" :min="10" :max="1000" :step="50" class="w100" />
+            <el-tooltip placement="top">
+              <template #content>fetch 每应用最大拉取行数（上限 1000），命中行不足时按实际行数返回。</template>
+              <el-icon class="tip-icon"><QuestionFilled /></el-icon>
+            </el-tooltip>
           </el-form-item>
-        </el-collapse-item>
-      </el-collapse>
+        </el-col>
+        <el-col :xs="24" :lg="8">
+          <el-form-item label="上下文行数">
+            <el-input-number v-model="form.contextLines" :min="0" :max="50" :step="5" class="w100" />
+            <el-tooltip placement="top">
+              <template #content>命中行前后各带 N 行上下文（0-50，0=只取命中行），便于看请求前后的完整链路。</template>
+              <el-icon class="tip-icon"><QuestionFilled /></el-icon>
+            </el-tooltip>
+          </el-form-item>
+        </el-col>
+        <el-col v-if="!compact" :xs="24" :lg="8">
+          <el-form-item label="识别模式">
+            <el-tag :type="detectedMode === 'tid' ? 'success' : 'primary'" size="small">{{ modeLabel }}</el-tag>
+            <el-tag v-if="grepModeLabel" size="small" type="info" class="ml4">{{ grepModeLabel }}</el-tag>
+          </el-form-item>
+        </el-col>
+      </el-row>
       <el-form-item>
         <el-button type="primary" :loading="locating" :disabled="!probeEnabled" @click="handleLocate">
           探测应用（locate）
@@ -765,92 +860,100 @@
       </el-form-item>
     </el-form>
 
-    <!-- 结果区：页签互斥 -->
-    <el-tabs v-if="locateResult || fetchResult || historyLoaded" v-model="activeResultTab" class="result-tabs" @tab-change="name => name === 'history' && !historyLoaded && loadHistory()">
-      <el-tab-pane label="探测结果（参与图谱）" name="locate">
-        <template v-if="locateResult">
-          <el-table :data="locateResult.probedApps || []" size="small" class="mb8">
-            <el-table-column label="应用" prop="app" width="180">
-              <template #default="scope">
-                {{ scope.row.name || scope.row.app }}
-                <el-tag v-if="(scope.row.hitFiles || []).length" type="success" size="small" class="ml4">命中</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="实例数" prop="pods" width="80" align="center" />
-            <el-table-column label="命中文件" min-width="320">
-              <template #default="scope">
-                <div v-if="(scope.row.hitFiles || []).length" class="hit-files">
-                  <div v-for="f in scope.row.hitFiles" :key="f" class="hit-file-line">{{ f }}</div>
-                </div>
-                <span v-else>-</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="80" align="center">
-              <template #default="scope">
-                <el-button
-                  v-if="(scope.row.hitFiles || []).length"
-                  link
-                  type="success"
-                  @click="handleFetchFromLocate(scope.row)"
-                >拉取</el-button>
-                <span v-else>-</span>
-              </template>
-            </el-table-column>
-          </el-table>
-          <el-collapse v-if="(locateResult.skippedApps || []).length">
-            <el-collapse-item :title="`跳过应用（${(locateResult.skippedApps || []).length}）`">
-              <div v-for="s in locateResult.skippedApps" :key="s.app" class="skip-line">
-                {{ s.app }}: {{ s.reason }}
-              </div>
-            </el-collapse-item>
-          </el-collapse>
+    <!-- 结果区：直显（探测结果与拉取结果互斥），历史收折叠面板 -->
+    <template v-if="locateResult">
+      <div class="result-block-title">探测结果（参与图谱）</div>
+      <el-table :data="locateResult.probedApps || []" size="small" class="mb8">
+        <el-table-column label="应用" prop="app" width="180">
+          <template #default="scope">
+            {{ scope.row.name || scope.row.app }}
+            <el-tag v-if="(scope.row.hitFiles || []).length" type="success" size="small" class="ml4">命中</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="实例数" prop="pods" width="80" align="center" />
+        <el-table-column label="命中文件" min-width="320">
+          <template #default="scope">
+            <div v-if="(scope.row.hitFiles || []).length" class="hit-files">
+              <div v-for="f in scope.row.hitFiles" :key="f" class="hit-file-line">{{ f }}</div>
+            </div>
+            <span v-else>-</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="80" align="center">
+          <template #default="scope">
+            <el-button
+              v-if="(scope.row.hitFiles || []).length"
+              link
+              type="success"
+              @click="handleFetchFromLocate(scope.row)"
+            >拉取</el-button>
+            <span v-else>-</span>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-collapse v-if="(locateResult.skippedApps || []).length">
+        <el-collapse-item :title="`跳过应用（${(locateResult.skippedApps || []).length}）`">
+          <div v-for="s in locateResult.skippedApps" :key="s.app" class="skip-line">
+            {{ s.app }}: {{ s.reason }}
+          </div>
+        </el-collapse-item>
+      </el-collapse>
+    </template>
+    <template v-else-if="fetchResult">
+      <div class="result-block-title">
+        拉取结果
+        <span class="form-tip">总 {{ fetchResult.totalLines || 0 }} 行 / {{ formatSize(fetchResult.totalBytes) }}{{ fetchResult.truncated ? ' · 已截断' : '' }} · {{ fetchResult.elapsedMs }}ms</span>
+      </div>
+      <template v-if="(fetchResult.pods || []).length">
+        <el-table :data="fetchResult.pods" size="small" class="mb8">
+          <el-table-column label="应用" prop="app" width="160" />
+          <el-table-column label="命中行数" prop="lines" width="90" align="center" />
+          <el-table-column label="字节数" prop="bytes" width="110" align="center" />
+          <el-table-column label="证据文件" prop="contentFile" min-width="220" show-overflow-tooltip />
+          <el-table-column label="结束原因" width="100" align="center">
+            <template #default="scope">
+              <el-tag v-if="scope.row.endReason" :type="endReasonTagType(scope.row.endReason)" size="small">
+                {{ endReasonLabel(scope.row.endReason) }}
+              </el-tag>
+              <span v-else>-</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="80" align="center">
+            <template #default="scope">
+              <el-button
+                v-if="scope.row.resourceId"
+                link
+                type="primary"
+                @click="handleViewContent(scope.row)"
+              >查看</el-button>
+              <span v-else>-</span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </template>
+      <el-alert
+        v-else
+        type="warning"
+        :closable="false"
+        show-icon
+        class="mb8"
+        title="无命中内容：日志可能已滚动清理，或该 tid 未经过所选应用（可先探测应用确认参与实例）；历史日志请确认已勾选深度探查"
+      />
+      <el-collapse v-if="(fetchResult.skippedApps || []).length">
+        <el-collapse-item :title="`跳过应用（${(fetchResult.skippedApps || []).length}）`">
+          <div v-for="s in fetchResult.skippedApps" :key="s.app" class="skip-line">
+            {{ s.app }}: {{ s.reason }}
+          </div>
+        </el-collapse-item>
+      </el-collapse>
+    </template>
+
+    <!-- 历史拉取：折叠面板（首次展开才请求），表格定高滚动 + 分页常驻 -->
+    <el-collapse class="history-collapse" @change="names => names.includes('history') && !historyLoaded && loadHistory()">
+      <el-collapse-item name="history" :disabled="false">
+        <template #title>
+          <span class="adv-title">历史拉取（{{ historyTotal || '' }}）</span>
         </template>
-        <span v-else class="form-tip">探测结果已清空（上次执行为拉取）</span>
-      </el-tab-pane>
-      <el-tab-pane label="拉取结果" name="fetch">
-        <template v-if="fetchResult">
-          <el-descriptions :column="4" size="small" border class="mb8">
-            <el-descriptions-item label="总行数">{{ fetchResult.totalLines || 0 }}</el-descriptions-item>
-            <el-descriptions-item label="总字节">{{ fetchResult.totalBytes || 0 }}</el-descriptions-item>
-            <el-descriptions-item label="已截断">{{ fetchResult.truncated ? '是' : '否' }}</el-descriptions-item>
-            <el-descriptions-item label="耗时">{{ fetchResult.elapsedMs }} ms</el-descriptions-item>
-          </el-descriptions>
-          <el-table :data="fetchResult.pods || []" size="small" class="mb8">
-            <el-table-column label="应用" prop="app" width="160" />
-            <el-table-column label="命中行数" prop="lines" width="90" align="center" />
-            <el-table-column label="字节数" prop="bytes" width="110" align="center" />
-            <el-table-column label="证据文件" prop="contentFile" min-width="220" show-overflow-tooltip />
-            <el-table-column label="结束原因" width="100" align="center">
-              <template #default="scope">
-                <el-tag v-if="scope.row.endReason" :type="endReasonTagType(scope.row.endReason)" size="small">
-                  {{ endReasonLabel(scope.row.endReason) }}
-                </el-tag>
-                <span v-else>-</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="80" align="center">
-              <template #default="scope">
-                <el-button
-                  v-if="scope.row.resourceId"
-                  link
-                  type="primary"
-                  @click="handleViewContent(scope.row)"
-                >查看</el-button>
-                <span v-else>-</span>
-              </template>
-            </el-table-column>
-          </el-table>
-          <el-collapse v-if="(fetchResult.skippedApps || []).length">
-            <el-collapse-item :title="`跳过应用（${(fetchResult.skippedApps || []).length}）`">
-              <div v-for="s in fetchResult.skippedApps" :key="s.app" class="skip-line">
-                {{ s.app }}: {{ s.reason }}
-              </div>
-            </el-collapse-item>
-          </el-collapse>
-        </template>
-        <span v-else class="form-tip">拉取结果已清空（上次执行为探测）</span>
-      </el-tab-pane>
-      <el-tab-pane label="历史拉取" name="history" lazy>
         <div class="history-toolbar">
           <el-select v-model="historyFilterStatus" placeholder="状态" clearable size="small" style="width: 120px" @change="() => { historyPage = 1; loadHistory(); }">
             <el-option v-for="opt in historyStatusOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
@@ -858,7 +961,7 @@
           <el-input v-model="historyFilterText" placeholder="本页内过滤：tid/关键字/应用/操作人" size="small" clearable style="width: 260px" />
           <el-button size="small" :loading="historyLoading" @click="loadHistory">刷新</el-button>
         </div>
-        <el-table v-loading="historyLoading" :data="historyFilteredRows" size="small">
+        <el-table v-loading="historyLoading" :data="historyFilteredRows" size="small" max-height="480" class="history-table">
           <el-table-column label="时间" width="160">
             <template #default="scope">{{ (scope.row.createTime || '').replace('T', ' ') }}</template>
           </el-table-column>
@@ -910,29 +1013,36 @@
           </el-table-column>
         </el-table>
         <el-pagination
-          v-if="historyTotal > historyPageSize"
           v-model:current-page="historyPage"
-          :page-size="historyPageSize"
+          v-model:page-size="historyPageSize"
+          :page-sizes="[20, 50, 100]"
           :total="historyTotal"
-          layout="total, prev, pager, next"
+          layout="total, sizes, prev, pager, next"
           small
           class="mt8"
           @current-change="historyPageChange"
+          @size-change="historySizeChange"
         />
-      </el-tab-pane>
-    </el-tabs>
+      </el-collapse-item>
+    </el-collapse>
 
-    <!-- 文件选择弹窗：搜索过滤 + 按文件名排序；拉取中旧清单保留展示 -->
-    <el-dialog v-model="fileDialogOpen" title="选择日志文件（同应用同名文件跨实例已合并）" width="720px" append-to-body>
-      <div v-loading="fileListLoading" class="file-dialog-body">
-        <template v-if="filteredFileListApps.length">
+    <!-- 文件选择弹窗：缓存展示 + 手动刷新；每行一个文件（名称/大小/更新时间） -->
+    <el-dialog v-model="fileDialogOpen" title="选择日志文件（同应用同名文件跨实例已合并）" width="760px" append-to-body>
+      <div class="file-dialog-body">
+        <div class="file-dialog-toolbar">
           <el-input
             v-model="fileListFilter"
             placeholder="按文件名过滤（忽略大小写）"
             clearable
             size="small"
-            class="mb8"
+            class="file-filter-input"
           />
+          <el-button size="small" :icon="Refresh" :loading="fileListLoading" @click="refreshFileList">
+            刷新清单
+          </el-button>
+          <span class="form-tip">清单走缓存展示，点刷新重新拉取</span>
+        </div>
+        <template v-if="filteredFileListApps.length">
           <div v-for="appItem in filteredFileListApps" :key="appItem.app" class="file-app-block">
             <div class="file-app-title">
               {{ appItem.name || appItem.app }}
@@ -950,11 +1060,14 @@
             <el-checkbox-group
               :model-value="Array.from(selectedFileMap[appItem.app] || [])"
               @update:model-value="vals => { selectedFileMap[appItem.app] = new Set(vals); }"
+              class="file-list-group"
             >
-              <el-checkbox v-for="f in appItem.files" :key="f.name" :value="f.name" class="file-checkbox">
-                {{ f.name }}
-                <el-tag v-if="f.large" type="danger" size="small" class="ml4">大文件</el-tag>
-                <span class="file-size">{{ formatSize(f.sizeBytes) }}</span>
+              <!-- 每行一个文件：名称（截断展示）+ 大文件标 + 大小 + 更新时间 -->
+              <el-checkbox v-for="f in appItem.files" :key="f.name" :value="f.name" class="file-row">
+                <span class="file-row-name" :title="f.name">{{ f.name }}</span>
+                <el-tag v-if="f.large" type="danger" size="small" class="ml4">大</el-tag>
+                <span class="file-row-size">{{ formatSize(f.sizeBytes) }}</span>
+                <span class="file-row-mtime">{{ f.mtime || '-' }}</span>
               </el-checkbox>
             </el-checkbox-group>
           </div>
@@ -971,16 +1084,16 @@
       </div>
       <template #footer>
         <el-button @click="fileDialogOpen = false">取消</el-button>
-        <el-button type="primary" @click="confirmFileSelection">
+        <el-button type="primary" :loading="fileListLoading" @click="confirmFileSelection">
           确定（已选 {{ selectedFileCount }} 个）
         </el-button>
       </template>
     </el-dialog>
 
-    <!-- 执行参数弹窗：caps 请求级覆盖（留空=用管理员配置默认值，仅本次执行生效） -->
+    <!-- 执行参数弹窗：caps 请求级覆盖（留空=用默认值，仅本次执行生效；保存为默认需配置权限） -->
     <el-dialog v-model="capsOverrideOpen" title="执行参数（仅本次执行生效）" width="560px" append-to-body>
       <el-alert type="info" :closable="false" class="mb8" show-icon
-        title="留空则使用管理员配置的默认值；此处覆盖仅影响本次探测/拉取，不修改系统配置" />
+        title="留空则使用默认值（每项右侧标签展示当前默认）；覆盖仅影响本次探测/拉取。「保存为默认」会把覆盖值写入系统配置，对所有用户后续执行生效（需配置权限）" />
       <el-form label-width="140px" size="default">
         <el-form-item v-for="f in CAPS_OVERRIDE_FIELDS" :key="f.key" :label="f.label">
           <el-input-number
@@ -1001,6 +1114,12 @@
         <el-button @click="capsOverrideForm = Object.fromEntries(CAPS_OVERRIDE_FIELDS.map(f => [f.key, null]))">
           全部恢复默认
         </el-button>
+        <el-button
+          v-if="hasConfigPerm"
+          type="warning"
+          :loading="savingCapsDefault"
+          @click="handleSaveCapsDefault"
+        >保存为默认</el-button>
         <el-button type="primary" @click="capsOverrideOpen = false">确定</el-button>
       </template>
     </el-dialog>
@@ -1077,9 +1196,48 @@
     color: var(--el-text-color-secondary);
     font-size: 12px;
   }
-  .adv-collapse {
-    border-top: none;
-    margin-bottom: 8px;
+  /* 表单问号提示图标：label 后缀小问号，悬停/点击显示说明 */
+  .tip-icon {
+    margin-left: 4px;
+    color: var(--el-text-color-placeholder);
+    cursor: help;
+    vertical-align: middle;
+    font-size: 14px;
+  }
+  .tip-icon:hover {
+    color: var(--el-color-primary);
+  }
+  /* 应用范围行：多选框占主体，"全部应用"内联在右侧 */
+  .app-scope-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+  }
+  .app-scope-select {
+    flex: 1;
+  }
+  .app-scope-all {
+    flex-shrink: 0;
+    margin-right: 0;
+  }
+  /* 深度探查勾选与问号同行 */
+  .probe-form :deep(.el-form-item) {
+    margin-bottom: 14px;
+  }
+  /* 结果区标题行 */
+  .result-block-title {
+    font-weight: 600;
+    font-size: 14px;
+    margin: 4px 0 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  /* 历史折叠面板 */
+  .history-collapse {
+    border-top: 1px solid var(--el-border-color-lighter);
+    margin-top: 4px;
   }
   .adv-title {
     font-size: 13px;
@@ -1107,6 +1265,15 @@
     max-height: 55vh;
     overflow: auto;
   }
+  .file-dialog-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .file-filter-input {
+    width: 260px;
+  }
   .file-app-block {
     margin-bottom: 12px;
   }
@@ -1117,13 +1284,46 @@
     align-items: center;
     gap: 8px;
   }
-  .file-checkbox {
-    margin-right: 16px;
+  /* 每行一个文件：名称截断 + 大小 + 更新时间右对齐 */
+  .file-list-group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
-  .file-size {
-    margin-left: 6px;
+  .file-row {
+    margin-right: 0;
+    height: auto;
+    padding: 2px 0;
+  }
+  .file-row :deep(.el-checkbox__label) {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: 640px;
+    max-width: 100%;
+  }
+  .file-row-name {
+    font-family: monospace;
+    font-size: 12px;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .file-row-size {
     color: var(--el-text-color-secondary);
     font-size: 12px;
+    flex-shrink: 0;
+    width: 64px;
+    text-align: right;
+  }
+  .file-row-mtime {
+    color: var(--el-text-color-secondary);
+    font-size: 12px;
+    flex-shrink: 0;
+    width: 140px;
+    text-align: right;
   }
   .content-view-body {
     height: calc(84vh - 110px);

@@ -42,11 +42,13 @@ class TicketBackendLogProbeRecord(Base):
                                               comment="圈定文件名列表（逗号分隔；空=默认集合）")
     context_lines: Mapped[int] = mapped_column(Integer, nullable=False, default=0, comment="命中行前后上下文行数")
     include_large: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
-                                                comment="是否追加扫描大文件分片")
+                                                comment="是否追加扫描大文件分片（已废止，保留兼容历史记录）")
     deep_scan: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
                                             comment="是否深度探查（文件不限大小/目录不限活性）")
     pod_ips: Mapped[str | None] = mapped_column(String(1024), nullable=True,
                                                 comment="实例 IP 白名单（逗号分隔；空=不过滤）")
+    date_filter: Mapped[str | None] = mapped_column(String(20), nullable=True,
+                                                    comment="日期过滤（YYYY-MM-DD；空=全部文件）")
     max_lines: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="每应用拉取行数上限")
     caps_override: Mapped[dict | None] = mapped_column(JSON, nullable=True, comment="执行参数覆盖（请求级caps快照）")
     pods_result: Mapped[dict | None] = mapped_column(JSON, nullable=True,

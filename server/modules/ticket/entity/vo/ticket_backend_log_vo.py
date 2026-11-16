@@ -22,8 +22,12 @@ class TicketBackendLogProbeRequestModel(BaseModel):
     apps: list[str] | None = Field(default=None, description="限定应用编码列表；缺省用 defaultCandidate 全集")
     use_all: bool = Field(default=False, alias="all", description="探测注册表全部应用")
     max_lines: int | None = Field(default=None, alias="maxLines", description="fetch 每应用最大行数（上限 1000）")
-    include_large: bool = Field(default=False, alias="includeLarge",
-                                description="fetch 是否追加扫描大文件当天分片（分钟级耗时）")
+    date_filter: str | None = Field(
+        default=None, alias="dateFilter",
+        description="日期过滤（YYYY-MM-DD）：只扫文件名含该日期的文件"
+                    "（2026-11-16/2026_11_16/20261116 三形态）；等于 Agent 本机今天时反向——"
+                    "只扫无日期后缀的活跃主文件；不传=全部文件",
+    )
     deep_scan: bool = Field(
         default=False, alias="deepScan",
         description="深度探查：文件不限大小、目录不限活性窗口，全量日志文件参与 grep"
@@ -69,3 +73,12 @@ class TicketBackendLogProbeRequestModel(BaseModel):
         # 上下文行数限幅 0-50（执行器侧同款护栏双保险）
         if self.context_lines is not None:
             self.context_lines = max(0, min(int(self.context_lines), 50))
+        # 日期过滤归一化：去空白剔空；格式校验 YYYY-MM-DD（Agent 端只按文件名匹配，非法日期=扫不到文件）
+        date_raw = str(self.date_filter or "").strip()
+        if date_raw:
+            import re as _re
+            if not _re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_raw):
+                raise ValueError(f"dateFilter 日期格式不合法（须为 YYYY-MM-DD）: {date_raw}")
+            self.date_filter = date_raw
+        else:
+            self.date_filter = None
