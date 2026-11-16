@@ -75,6 +75,7 @@ updated: 2026-11-09
 - [大数据本机桥接直连方案（prod 接入，已替代）](features/unidata-local-bridge.md)
 - [列表页满高布局约定（分页固定底部/表格内部滚动）](features/list-page-pagination-layout.md)
 - [工单AI分析记录实时状态与结果Markdown渲染](features/ticket-ai-status-and-markdown.md)
+- [Web 前端响应式改造清单（含操作列下拉化）](features/web-responsive-refactor-plan.md)
 
 ## 流程
 
