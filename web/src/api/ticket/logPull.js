@@ -370,12 +370,15 @@ export function getTicketBackendLogConfig() {
 }
 
 // 执行后端日志探查（locate=探测哪些应用有该 tid 日志 / fetch=拉取日志内容 / list-apps=列出可用应用）
+// timeout 联动执行参数：常规探查秒级~分钟级；includeLarge/deepScan 逐 Pod 扫大文件
+// 可达 10 分钟级，超时放宽到 10 分钟（与服务端等待上限 900s 对齐）
 export function probeTicketBackendLog(data) {
+  const slowScan = data && (data.includeLarge || data.deepScan);
   return request({
     url: '/ticket/backend-log/probe',
     method: 'post',
     data,
-    timeout: 200000,
+    timeout: slowScan ? 600000 : 200000,
   });
 }
 

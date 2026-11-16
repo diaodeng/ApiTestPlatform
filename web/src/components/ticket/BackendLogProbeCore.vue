@@ -45,6 +45,10 @@
   const probeEnabled = ref(true);
   const appOptions = ref([]);
   const grepModeLabel = ref('');
+  // caps 默认值回显（GET config 附带 capsDefaults；执行参数弹窗展示"留空用默认"的具体数值）
+  const capsDefaults = ref({});
+  // sys_config caps 显式配置快照（管理员配置覆盖后的生效默认，弹窗展示用）
+  const configuredCaps = ref({});
 
   const loadConfig = async () => {
     configLoading.value = true;
@@ -59,6 +63,8 @@
       }));
       const modeMap = { auto: '自动（完整 tid → 第一段+毫秒窗兜底）', full: '完整 tid 精确', segment: '第一段（高噪声）' };
       grepModeLabel.value = modeMap[cfg.tidGrepMode] || cfg.tidGrepMode || '';
+      capsDefaults.value = cfg.capsDefaults || {};
+      configuredCaps.value = cfg.caps || {};
     } catch (e) {
       proxy.$modal.msgError('加载后端日志探查配置失败');
     } finally {
@@ -77,6 +83,8 @@
     maxLines: 200,
     contextLines: 0, // fetch 命中行前后上下文行数（0=不带上下文）
     includeLarge: false,
+    deepScan: false, // 深度探查：文件不限大小/目录不限活性（历史 tid 场景，分钟级耗时）
+    podIps: [], // 实例 IP 白名单（从探测结果行发起拉取时自动填入；手动执行为空=不过滤）
     files: [], // 圈定的文件名（按应用分组选择后摊平为裸文件名数组）
   });
 
@@ -200,16 +208,24 @@
   // ---------- 执行参数弹窗（caps 请求级覆盖） ----------
   // 服务端白名单键+正数校验；null=不覆盖（用管理员配置默认值），不下发
   const capsOverrideOpen = ref(false);
+  // defaultKey：capsDefaults 回显里对应的默认值键（fetchMaxBytesM 特殊：回显已换算为 M）
   const CAPS_OVERRIDE_FIELDS = [
-    { key: 'concurrency', label: '并发 Pod 数', min: 1, max: 16, tip: '同时探测/拉取的实例数' },
-    { key: 'podTimeoutSec', label: '单 Pod 超时（秒）', min: 5, max: 300, tip: '单实例命令超时' },
-    { key: 'locateTimeoutSec', label: 'locate 总超时（秒）', min: 5, max: 600, tip: '探测阶段整体超时' },
-    { key: 'fetchLinesPerPod', label: '每应用行数', min: 1, max: 1000, tip: 'fetch 每应用最大拉取行数' },
-    { key: 'maxProbePodsPerApp', label: '每应用实例上限', min: 1, max: 20, tip: '单应用最多探测的实例数' },
-    { key: 'activeDirMinutes', label: '活跃目录窗口（分钟）', min: 5, max: 1440, tip: '近 N 分钟有写入才算活跃目录' },
-    { key: 'fetchMaxBytesM', label: '拉取上限（M）', min: 1, max: 100, tip: '单次产物字节上限（1M~100M）', unit: true },
-    { key: 'artifactRetentionHours', label: '产物存活（小时）', min: 1, max: 720, tip: '产物在 Agent 保留时长' },
+    { key: 'concurrency', label: '并发 Pod 数', min: 1, max: 16, tip: '同时探测/拉取的实例数', defaultKey: 'concurrency' },
+    { key: 'podTimeoutSec', label: '单 Pod 超时（秒）', min: 5, max: 300, tip: '单实例命令超时', defaultKey: 'podTimeoutSec' },
+    { key: 'locateTimeoutSec', label: 'locate 总超时（秒）', min: 5, max: 600, tip: '探测阶段整体超时', defaultKey: 'locateTimeoutSec' },
+    { key: 'fetchLinesPerPod', label: '每应用行数', min: 1, max: 1000, tip: 'fetch 每应用最大拉取行数', defaultKey: 'fetchLinesPerPod' },
+    { key: 'maxProbePodsPerApp', label: '每应用实例上限', min: 1, max: 20, tip: '单应用最多探测的实例数', defaultKey: 'maxProbePodsPerApp' },
+    { key: 'activeDirMinutes', label: '活跃目录窗口（分钟）', min: 5, max: 1440, tip: '近 N 分钟有写入才算活跃目录', defaultKey: 'activeDirMinutes' },
+    { key: 'fetchMaxBytesM', label: '拉取上限（M）', min: 1, max: 100, tip: '单次产物字节上限（1M~100M）', unit: true, defaultKey: 'fetchMaxBytesM' },
+    { key: 'artifactRetentionHours', label: '产物存活（小时）', min: 1, max: 720, tip: '产物在 Agent 保留时长', defaultKey: 'artifactRetentionHours' },
   ];
+  /** 各项生效默认值展示文本（sys_config caps 配置值优先，缺省回退代码默认；未加载到回显时不显示） */
+  const capsDefaultText = key => {
+    const f = CAPS_OVERRIDE_FIELDS.find(x => x.key === key);
+    const raw = capsDefaults.value?.[f?.defaultKey];
+    if (raw === undefined || raw === null || raw === '') return '';
+    return `默认 ${raw}`;
+  };
   const capsOverrideForm = ref(
     Object.fromEntries(CAPS_OVERRIDE_FIELDS.map(f => [f.key, null]))
   );
@@ -245,6 +261,10 @@
     // 上下文行数：0=不下发（Agent 用 caps 默认，当前默认也是 0）
     contextLines: form.value.contextLines || undefined,
     includeLarge: form.value.includeLarge || undefined,
+    // 深度探查（历史 tid）：文件不限大小/目录不限活性，分钟级耗时
+    deepScan: form.value.deepScan || undefined,
+    // 实例 IP 白名单（探测结果行拉取时自动填入；手动执行恒空=不过滤）
+    podIps: form.value.podIps.length ? form.value.podIps : undefined,
     files: form.value.files.length ? form.value.files : undefined,
     // fetch 产物登记为 Agent 受控资源，结果行回传 resourceId 供"查看"取回正文
     registerContent: action === 'fetch' || undefined,
@@ -318,11 +338,13 @@
     }
   };
 
-  // ---------- 探测结果行级"拉取"：把该应用命中文件填入圈定并触发 fetch ----------
+  // ---------- 探测结果行级"拉取"：把该应用命中文件与命中实例一并圈定并触发 fetch ----------
   /**
-   * hitFiles 是全路径（Pod 内绝对路径），fetch 的 files 参数只收裸文件名
-   * （执行器按 -name 匹配，天然覆盖持有该文件的全部实例）——这里取 basename。
-   * 超 20 个执行器白名单会拒，超出部分截断并提示。
+   * hitFiles 是 Pod 内绝对路径（2026-11-16 起带前导 /），取 basename 作为文件圈定
+   * （执行器按 -name 匹配，同名文件跨实例聚合语义）；同时从 hitFiles/dirs 提取命中
+   * 实例 IP 填入 podIps 白名单——探测已确认该 tid 落在这些实例，拉取只扫它们，
+   * 不再全实例重扫一遍（此前只传文件名导致分钟级全量扫描与前端超时）。
+   * 超 20 个文件执行器白名单会拒，超出部分截断并提示。
    */
   const handleFetchFromLocate = row => {
     const names = (row?.hitFiles || [])
@@ -335,6 +357,21 @@
       proxy.$modal.msgWarning(`命中文件 ${unique.length} 个超出单次圈定上限 ${MAX_FILES} 个，已截断（可改用文件圈定弹窗选择）`);
     }
     const picked = unique.slice(0, MAX_FILES);
+    // 命中实例 IP：hitFiles 全路径里含 {IP}:{port} 目录段；dirs 是该应用探查时
+    // 各实例自己视角的活跃目录全集，同样提取 IP 段。两者取交集语义（都指向
+    // 持有该 tid 的实例），dirs 为空时退化为 hitFiles 提取结果。
+    const ipSet = new Set();
+    (row?.hitFiles || []).forEach(f => {
+      const m = String(f || '').match(/\/(\d{1,3}(?:\.\d{1,3}){3}):\d+\//);
+      if (m) ipSet.add(m[1]);
+    });
+    if (!ipSet.size) {
+      (row?.dirs || []).forEach(d => {
+        const m = String(d || '').match(/\/(\d{1,3}(?:\.\d{1,3}){3}):\d+$/);
+        if (m) ipSet.add(m[1]);
+      });
+    }
+    form.value.podIps = [...ipSet];
     // 命中文件若是大文件分片，自动带 includeLarge（否则文件集合不含大分片会静默漏扫）
     const needLarge = picked.some(n => !/\.log$/i.test(n));
     form.value.files = picked;
@@ -343,7 +380,8 @@
       form.value.includeLarge = true;
       proxy.$modal.msgInfo('命中含轮转分片，已自动勾选"追加扫描近期大文件"');
     }
-    proxy.$modal.msgSuccess(`已圈定 ${row.name || row.app} 的 ${picked.length} 个文件，开始拉取`);
+    const ipTip = form.value.podIps.length ? `、实例 ${form.value.podIps.length} 个` : '';
+    proxy.$modal.msgSuccess(`已圈定 ${row.name || row.app} 的 ${picked.length} 个文件${ipTip}，开始拉取`);
     handleFetch();
   };
 
@@ -561,6 +599,8 @@
     form.value.files = Array.isArray(row.files) ? row.files : [];
     form.value.contextLines = row.contextLines || 0;
     form.value.includeLarge = Boolean(row.includeLarge);
+    form.value.deepScan = Boolean(row.deepScan);
+    form.value.podIps = Array.isArray(row.podIps) ? row.podIps : [];
     form.value.maxLines = row.maxLines || 200;
     if (row.agentCode) form.value.agentCode = row.agentCode;
     proxy.$modal.msgSuccess('已按历史记录回填参数，确认后点击「拉取日志（fetch）」执行');
@@ -675,6 +715,7 @@
             <el-form-item label="">
               <el-checkbox v-model="form.useAllApps">探测全部注册应用</el-checkbox>
               <el-checkbox v-model="form.includeLarge">追加扫描近期大文件（分钟级耗时）</el-checkbox>
+              <el-checkbox v-model="form.deepScan">深度探查（不限文件大小/目录活跃度，历史 tid 场景）</el-checkbox>
             </el-form-item>
           </el-col>
         </el-row>
@@ -701,6 +742,7 @@
               <el-form-item label="">
                 <el-checkbox v-model="form.useAllApps">探测全部注册应用</el-checkbox>
                 <el-checkbox v-model="form.includeLarge">追加扫描近期大文件</el-checkbox>
+                <el-checkbox v-model="form.deepScan">深度探查（历史 tid）</el-checkbox>
               </el-form-item>
             </el-col>
           </el-row>
@@ -949,7 +991,10 @@
             controls-position="right"
             class="w100"
           />
-          <span class="form-tip">{{ f.tip }}</span>
+          <span class="form-tip">
+            {{ f.tip }}
+            <el-tag v-if="capsDefaultText(f.key)" type="info" size="small" class="ml4">{{ capsDefaultText(f.key) }}</el-tag>
+          </span>
         </el-form-item>
       </el-form>
       <template #footer>

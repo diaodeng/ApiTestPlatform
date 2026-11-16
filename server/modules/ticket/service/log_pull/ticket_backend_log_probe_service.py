@@ -35,6 +35,21 @@ SUPPORTED_ACTIONS = ("locate", "fetch", "list-apps", "list-files")
 _ACTION_TIMEOUT_SECONDS = {"locate": 90, "fetch": 180, "list-apps": 30, "list-files": 60}
 _FETCH_INCLUDE_LARGE_TIMEOUT_SECONDS = 900
 
+# Agent 端 DEFAULT_CAPS 的服务端镜像（client_new/services/backend_log_probe/probe_service.py）：
+# 仅供 GET /backend-log/config 回显给执行参数弹窗展示默认值；真实生效值仍以
+# sys_config caps 覆盖后的运行时下发给 Agent（两侧键一致，改 Agent 默认须同步这里）。
+_DEFAULT_CAPS_ECHO = {
+    "concurrency": 3,             # Pod 级并行上限（终端 WebSocket 并发连接数）
+    "podTimeoutSec": 30,          # 单 Pod 命令硬超时（秒）
+    "locateTimeoutSec": 40,       # locate/fetch 远程 grep 的 timeout 前缀秒数
+    "fetchLinesPerPod": 200,      # fetch 每 Pod 最多拉取的行数
+    "maxProbePodsPerApp": 12,     # 单应用最多探测的实例数
+    "activeDirMinutes": 60,       # 活跃目录判定窗口（分钟）
+    "fetchMaxBytes": 10 * 1024 * 1024,  # 页面拉取链路单任务产物上限（字节）
+    "artifactRetentionHours": 24, # 产物在 Agent 受控目录的存活时长（小时）
+    "contextLines": 0,            # fetch 命中行前后上下文行数
+}
+
 
 class TicketBackendLogProbeService:
     """后端日志探查服务端编排。"""
@@ -213,6 +228,8 @@ class TicketBackendLogProbeService:
                     context_lines: int | None = None,
                     ticket_id: int | None = None,
                     caps_override: dict | None = None,
+                    deep_scan: bool = False,
+                    pod_ips: list[str] | None = None,
                     create_by: str | None = None) -> dict[str, Any]:
         """下发探查请求并等待 Agent 结果（同步语义的异步编排）。
 
@@ -225,6 +242,8 @@ class TicketBackendLogProbeService:
         :param context_lines: fetch 命中行前后上下文行数（None=Agent 端用 caps 默认）
         :param ticket_id: 工单 ID（工单 tab 发起时传，落拉取记录用）
         :param caps_override: 请求级 caps 覆盖（执行参数弹窗；合并进 runtime.caps 下发）
+        :param deep_scan: 深度探查（历史 tid）：文件不限大小/目录不限活性，分钟级耗时
+        :param pod_ips: 实例 IP 白名单：从探测结果行发起拉取时收窄实例范围
         :param create_by: 操作人（落拉取记录用）
         :return: Agent 端统一结果（success/action/probedApps/pods/...）
         """
@@ -271,6 +290,10 @@ class TicketBackendLogProbeService:
             message["maxLines"] = max_lines
         if include_large:
             message["includeLarge"] = True
+        if deep_scan:
+            message["deepScan"] = True
+        if pod_ips:
+            message["podIps"] = pod_ips
         if files:
             message["files"] = files
         if register_content:
@@ -281,10 +304,14 @@ class TicketBackendLogProbeService:
         if action == "fetch" and include_large:
             # 逐 Pod 扫大文件实测可达 10 分钟级，默认 180s 会同步超时
             timeout = _FETCH_INCLUDE_LARGE_TIMEOUT_SECONDS
+        if deep_scan:
+            # 深度探查（历史 tid）：全量文件单遍 grep 分钟级，超时链与 includeLarge 同级放宽
+            timeout = max(timeout, _FETCH_INCLUDE_LARGE_TIMEOUT_SECONDS)
         logger.info(
             f"下发后端日志探查 | agent_code={agent_code}, action={action}, "
             f"tid={tid or '-'}, keywords={keywords or '-'}, apps={apps or 'default'}, "
-            f"files={len(files) if files else 0}, timeout={timeout}s"
+            f"files={len(files) if files else 0}, deepScan={deep_scan}, "
+            f"podIps={len(pod_ips) if pod_ips else 0}, timeout={timeout}s"
         )
         response = await send_message_cross_process(agent_code, message, timeout_seconds=timeout)
         result = cls._normalize_response(response, agent_code, action)
@@ -306,6 +333,8 @@ class TicketBackendLogProbeService:
                 include_large=include_large,
                 max_lines=max_lines,
                 caps_override=caps_override,
+                deep_scan=deep_scan,
+                pod_ips=pod_ips,
                 create_by=create_by,
             )
         return result

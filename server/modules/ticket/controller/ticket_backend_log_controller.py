@@ -76,6 +76,8 @@ async def probe_backend_log(request: Request, model: TicketBackendLogProbeReques
             context_lines=model.context_lines,
             ticket_id=model.ticket_id,
             caps_override=model.caps_override,
+            deep_scan=model.deep_scan,
+            pod_ips=model.pod_ips,
             create_by=getattr(current_user, "user_name", "") or None,
         )
         return ResponseUtil.success(data=result)
@@ -140,6 +142,13 @@ async def get_backend_log_config(request: Request, query_db: AsyncSession = Depe
         config["credentialBindingName"] = await TicketBackendLogProbeService.get_binding_display_name(
             query_db, config["credentialBindingId"]
         )
+        # caps 默认值回显（执行参数弹窗展示"留空用默认"的具体数值）：
+        # sys_config caps 显式配置的键用配置值（管理员改过的默认），其余用代码内置默认
+        caps_echo = dict(TicketBackendLogProbeService._DEFAULT_CAPS_ECHO)
+        caps_echo.update(config.get("caps") or {})
+        # fetchMaxBytes 以字节存储，弹窗按 M 展示，这里换算为 M（保留 1 位小数）
+        caps_echo["fetchMaxBytesM"] = round(int(caps_echo.get("fetchMaxBytes") or 0) / (1024 * 1024), 1)
+        config["capsDefaults"] = caps_echo
         # dict 结果必须走 data=（model_content 要求 BaseModel，传 dict 会 AttributeError）
         return ResponseUtil.success(data=config)
     except Exception as exc:

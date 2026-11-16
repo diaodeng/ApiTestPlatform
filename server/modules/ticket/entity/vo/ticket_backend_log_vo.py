@@ -24,6 +24,15 @@ class TicketBackendLogProbeRequestModel(BaseModel):
     max_lines: int | None = Field(default=None, alias="maxLines", description="fetch 每应用最大行数（上限 1000）")
     include_large: bool = Field(default=False, alias="includeLarge",
                                 description="fetch 是否追加扫描大文件当天分片（分钟级耗时）")
+    deep_scan: bool = Field(
+        default=False, alias="deepScan",
+        description="深度探查：文件不限大小、目录不限活性窗口，全量日志文件参与 grep"
+                    "（历史 tid 场景；分钟级耗时，前端超时链已联动放宽）",
+    )
+    pod_ips: list[str] | None = Field(
+        default=None, alias="podIps",
+        description="实例 IP 白名单：从探测结果行发起拉取时收窄实例范围，只扫已确认参与的实例",
+    )
     files: list[str] | None = Field(
         default=None,
         description="圈定的日志文件名列表（裸文件名不含目录，最多 20 个；"
@@ -55,6 +64,8 @@ class TicketBackendLogProbeRequestModel(BaseModel):
         self.keywords = [k.strip() for k in (self.keywords or []) if str(k).strip()] or None
         # 文件名逐个去空白、剔空（合法性由执行器统一校验：路径分隔符/引号注入拒绝）
         self.files = [f.strip() for f in (self.files or []) if str(f).strip()] or None
+        # IP 白名单归一化（合法性由执行器按 Pod IP 集合过滤兜底）
+        self.pod_ips = [ip.strip() for ip in (self.pod_ips or []) if str(ip).strip()] or None
         # 上下文行数限幅 0-50（执行器侧同款护栏双保险）
         if self.context_lines is not None:
             self.context_lines = max(0, min(int(self.context_lines), 50))

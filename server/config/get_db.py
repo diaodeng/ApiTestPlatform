@@ -103,6 +103,7 @@ async def init_create_table():
     _ensure_large_sys_config_value_column()
     _ensure_ticket_log_pull_ticket_id_nullable()
     _ensure_ticket_log_pull_record_poll_deadline_column()
+    _ensure_backend_log_probe_record_deep_scan_columns()
     _ensure_celery_task_execution_log_trace_id_column()
     _ensure_celery_periodic_task_execution_mode_column()
     _ensure_hrm_project_business_code_column()
@@ -202,6 +203,47 @@ def _ensure_ticket_log_pull_ticket_id_nullable():
             )
     except Exception as exc:
         logger.warning(f"检查或升级 ticket_log_pull_record.ticket_id 字段失败: {exc}")
+
+
+def _ensure_backend_log_probe_record_deep_scan_columns():
+    """
+    为 ticket_backend_log_probe_record 补齐 deep_scan / pod_ips 字段，兼容旧库
+    （2026-11-16 深度探查 + 实例 IP 圈定功能新增列）。
+    """
+    if DATABASE_BACKEND != "mysql":
+        return
+
+    try:
+        with engine.begin() as connection:
+            for column_ddl in (
+                "ADD COLUMN deep_scan TINYINT(1) NOT NULL DEFAULT 0 "
+                "COMMENT '是否深度探查（文件不限大小/目录不限活性）'",
+                "ADD COLUMN pod_ips VARCHAR(1024) NULL "
+                "COMMENT '实例IP白名单（逗号分隔；空=不过滤）'",
+            ):
+                column_name = column_ddl.split("ADD COLUMN ", 1)[1].split(" ")[0]
+                result = (
+                    connection.execute(
+                        text(
+                            """
+                            SELECT COLUMN_NAME
+                            FROM information_schema.COLUMNS
+                            WHERE TABLE_SCHEMA = DATABASE()
+                              AND TABLE_NAME = 'ticket_backend_log_probe_record'
+                              AND COLUMN_NAME = :column_name
+                            """
+                        ),
+                        {"column_name": column_name},
+                    )
+                    .mappings()
+                    .first()
+                )
+                if result:
+                    continue
+                logger.info(f"检测到 ticket_backend_log_probe_record 缺少 {column_name} 列，自动补齐")
+                connection.execute(text(f"ALTER TABLE ticket_backend_log_probe_record {column_ddl}"))
+    except Exception as exc:
+        logger.warning(f"检查或升级 ticket_backend_log_probe_record 深度探查字段失败: {exc}")
 
 
 def _ensure_ticket_log_pull_record_poll_deadline_column():
