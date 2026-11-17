@@ -238,7 +238,11 @@ function submit() {
       activeTab.value = 'tasks'
       refreshTasks()
     })
-    .catch(error => { ElMessage.error(error?.message || '创建失败') })
+    .catch(error => {
+      // 全局 toast 已禁用（msg 可能是整段引擎堆栈）：只弹简要结论
+      const brief = describeUnidataError(error?.message || '')
+      ElMessage.warning(brief.summary || '创建导出任务失败')
+    })
     .finally(() => { submitting.value = false })
 }
 

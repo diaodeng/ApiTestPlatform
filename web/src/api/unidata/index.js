@@ -30,8 +30,15 @@ export function listUnidataColumns(sourceCode, tableFullName, agentCode) {
 }
 
 // 大数据查询：只读 SQL 执行（agentCode 指定执行节点，留空自动选择）
+// 失败时完整堆栈由页面错误面板展示，禁用全局 toast 整段透传（页面自行弹简要结论）
 export function executeUnidataQuery(sourceCode, data, agentCode) {
-  return request({ url: `/unidata/sources/${sourceCode}/query`, method: 'post', data, params: { agentCode } })
+  return request({
+    url: `/unidata/sources/${sourceCode}/query`,
+    method: 'post',
+    data,
+    params: { agentCode },
+    headers: { showErrorMessage: false, showErrorNotification: false },
+  })
 }
 
 // 执行节点池：当前在线的 client_new 执行节点数（开启代理的数据源徽标展示）
@@ -70,8 +77,14 @@ export function removeUnidataSqlSnippet(snippetId) {
 }
 
 // 大批量导出：创建任务（服务端分批执行，返回 taskId）
+// SQL 在服务端执行失败时 msg 可能是整段引擎堆栈，禁用全局 toast 整段透传（弹窗内自行简要提示）
 export function createBatchExportTask(data) {
-  return request({ url: '/unidata/export-tasks', method: 'post', data })
+  return request({
+    url: '/unidata/export-tasks',
+    method: 'post',
+    data,
+    headers: { showErrorMessage: false, showErrorNotification: false },
+  })
 }
 
 // 大批量导出：我的任务列表（含进度）

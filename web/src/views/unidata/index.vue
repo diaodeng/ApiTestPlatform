@@ -891,6 +891,9 @@ function runQuery() {
     .catch(error => {
       queryError.value = error?.message || '查询失败'
       pushHistory(false, templateSql, null, queryError.value)
+      // 全局 toast 已禁用（msg 可能是整段引擎堆栈）：这里只弹一句简要结论，完整错误看下方错误面板
+      const brief = describeUnidataError(queryError.value)
+      proxy.$modal.msgWarning(brief.summary || '查询失败')
       // sqlglot 语法错误带 Line/Col：跳转到编辑器对应行并打错误标注
       const match = /Line (\d+),\s*Col:?\s*(\d+)/.exec(queryError.value)
       if (match) sqlEditorRef.value?.markError?.(Number(match[1]), Number(match[2]), queryError.value)
