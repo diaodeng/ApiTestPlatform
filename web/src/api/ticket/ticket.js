@@ -219,6 +219,14 @@ export function updateTicketIssue(data) {
   });
 }
 
+// 删除问题实例（软删除，自动解除已绑定工单的归因）
+export function deleteTicketIssue(issueId) {
+  return request({
+    url: `/ticket/issues/${issueId}`,
+    method: 'delete',
+  });
+}
+
 // 绑定工单到已有问题实例
 export function bindTicketIssue(ticketId, data) {
   return request({

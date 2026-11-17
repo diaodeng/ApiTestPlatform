@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import StaticPool
 
 from config.database import Base
+from modules.ticket.dao.ticket_issue_dao import TicketIssueDao
 from modules.ticket.entity.do.ticket_do import Ticket, TicketEvent, TicketIssue, TicketRelation
 from modules.ticket.entity.vo.ticket_issue_vo import (
     TicketIssueBatchBindModel,
@@ -179,6 +180,48 @@ async def test_bind_from_similar_without_issue_returns_need_create(db_session):
 def result_issue_count(bind_result) -> int:
     """读取绑定结果中的影响工单数。"""
     return bind_result.result["issue"]["affectedTicketCount"]
+
+
+async def test_delete_issue_soft_deletes_and_unbinds_tickets(db_session):
+    """删除问题实例应软删除实例，并解除已绑定工单的归因（工单不删除）。"""
+    ticket_a = await add_ticket(db_session, "T-12", "误建问题工单一")
+    ticket_b = await add_ticket(db_session, "T-13", "误建问题工单二")
+    bind_result = await TicketIssueService.create_issue_and_bind(
+        db_session,
+        ticket_a.ticket_id,
+        TicketIssueCreateAndBindModel(title="误建的问题实例"),
+        current_user(),
+    )
+    issue_id = bind_result.result["issue"]["issueId"]
+    # 绑第二张工单到同一实例
+    await TicketIssueService.bind_ticket_to_issue(
+        db_session, ticket_b.ticket_id, TicketIssueBindModel(issueId=issue_id), current_user()
+    )
+
+    delete_result = await TicketIssueService.delete_issue(db_session, issue_id, current_user())
+
+    await db_session.refresh(ticket_a)
+    await db_session.refresh(ticket_b)
+    assert delete_result.is_success is True
+    assert ticket_a.issue_id is None
+    assert ticket_b.issue_id is None
+    # 软删除后 get_issue_by_id 查不到（del_flag 过滤）
+    assert await TicketIssueDao.get_issue_by_id(db_session, issue_id) is None
+
+
+async def test_delete_issue_without_binding_succeeds(db_session):
+    """删除未绑定工单的问题实例直接成功。"""
+    ticket = await add_ticket(db_session, "T-14", "无绑定工单")
+    create_result = await TicketIssueService.create_issue(
+        db_session, TicketIssueCreateModel(title="空问题实例"), current_user()
+    )
+    issue_id = create_result.result["issueId"]
+
+    delete_result = await TicketIssueService.delete_issue(db_session, issue_id, current_user())
+
+    await db_session.refresh(ticket)
+    assert delete_result.is_success is True
+    assert await TicketIssueDao.get_issue_by_id(db_session, issue_id) is None
 
 
 async def test_unbind_refreshes_count_and_does_not_delete_issue(db_session):

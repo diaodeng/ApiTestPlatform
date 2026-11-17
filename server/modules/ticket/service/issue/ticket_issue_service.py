@@ -188,6 +188,69 @@ class TicketIssueService:
             raise
 
     @classmethod
+    async def delete_issue(
+        cls,
+        query_db: AsyncSession,
+        issue_id: int,
+        current_user: CurrentUserModel | None,
+    ) -> CrudResponseModel:
+        """
+        删除问题实例（软删除）：清空已绑定工单的主归因并记录事件，实例标记 del_flag。
+        用于清理误建的实例；绑定的工单不会删除，只是解除归因。
+        :param query_db: 数据库会话
+        :param issue_id: 问题实例ID
+        :param current_user: 当前用户
+        :return: 操作结果
+        """
+        issue = await TicketIssueDao.get_issue_by_id(query_db, issue_id)
+        if not issue:
+            return CrudResponseModel(is_success=False, message="问题实例不存在或已删除")
+        try:
+            # 解除所有已绑定工单的主归因并写事件，避免工单残留指向已删除实例
+            bound_tickets = await TicketIssueDao.list_tickets_by_issue_id(query_db, issue_id)
+            for ticket in bound_tickets:
+                await TicketIssueDao.update_ticket_issue(
+                    query_db, ticket.ticket_id, None, "", False, user_name(current_user)
+                )
+                ticket.issue_id = None
+                ticket.issue_relation_type = ""
+                ticket.issue_confirmed = False
+                await TicketDao.add_event(
+                    query_db,
+                    TicketEvent(
+                        ticket_id=ticket.ticket_id,
+                        event_type=TicketEventType.ISSUE_ATTRIBUTED.value,
+                        operator_id=user_id(current_user),
+                        operator_name=user_name(current_user),
+                        content=f"问题实例 {issue.issue_no} 被删除，自动解除归因",
+                        event_data={
+                            "action": "unbind_by_issue_delete",
+                            "issue_id": issue.issue_id,
+                            "issue_no": issue.issue_no,
+                        },
+                        create_time=datetime.now(),
+                    ),
+                )
+            # 软删除实例本身
+            await TicketIssueDao.update_issue(
+                query_db,
+                issue_id,
+                {
+                    "del_flag": "2",
+                    "update_by": user_name(current_user),
+                    "update_time": datetime.now(),
+                },
+            )
+            await query_db.commit()
+            return CrudResponseModel(
+                is_success=True,
+                message=f"问题实例 {issue.issue_no} 已删除，解除 {len(bound_tickets)} 张工单的归因",
+            )
+        except Exception:
+            await query_db.rollback()
+            raise
+
+    @classmethod
     async def bind_ticket_to_issue(
         cls,
         query_db: AsyncSession,

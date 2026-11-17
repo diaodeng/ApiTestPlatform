@@ -416,6 +416,35 @@ async def delete_ticket_relation(
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))
 
+
+@ticketIssueController.delete(
+    "/issues/{issue_id:int}",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:issue:delete"))],
+)
+@log_decorator(title="问题实例删除", business_type=3)
+async def delete_ticket_issue(
+    request: Request,
+    issue_id: int,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """
+    删除问题实例接口（软删除，自动解除已绑定工单的归因）。
+    :param request: 请求对象
+    :param issue_id: 问题实例ID
+    :param query_db: 数据库会话
+    :param current_user: 当前用户
+    :return: 删除结果
+    """
+    try:
+        result = await TicketIssueService.delete_issue(query_db, issue_id, current_user)
+        if result.is_success:
+            return ResponseUtil.success(msg=result.message)
+        return ResponseUtil.failure(msg=result.message)
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
 # === 问题实例导出工单 ===
 @ticketIssueController.post(
     "/issues/export-tickets",

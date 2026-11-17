@@ -8,6 +8,14 @@ updated: 2026-11-13
 
 # 操作日志
 
+## [2026-11-17] FEATURE | 问题实例删除功能（软删除+自动解绑归因+独立权限）
+
+- 背景：归因规则重构后用户追加需求——建错的问题实例需要可删除；要求确认弹窗提示 + 权限控制。
+- 后端：perms.py 新增 `ticket.issue.delete`（工单列表功能项 order=25，服务重启自动同步菜单）；TicketIssueService.delete_issue——软删除（del_flag='2'，get_issue_by_id 按 del_flag='0' 过滤天然隐藏）+ 事务内遍历 list_tickets_by_issue_id 逐张清空主归因（update_ticket_issue + 内存实体同步置空）并写 ISSUE_ATTRIBUTED 事件（action=unbind_by_issue_delete，含 issue_no 快照）；控制器 DELETE /ticket/issues/{issue_id:int}（CheckUserInterfaceAuth + log_decorator business_type=3，与 relation 删除同模板）。
+- 前端：ticket.js deleteTicketIssue；issue/index.vue 操作列加红色删除按钮（width 220→270）+ handleDelete（$modal.confirm 文案含编号/标题/已绑定工单数影响说明/不可恢复提醒，v-hasPermi 控制）。
+- 测试：test_delete_issue_soft_deletes_and_unbinds_tickets（双工单绑定后删除，断言归因清空+get_issue_by_id 查不到）、test_delete_issue_without_binding_succeeds（空实例直接删）；⚠️坑：测试文件用 TicketIssueDao 忘导入 NameError，已补。15 passed。
+- 部署：服务端重启（权限码注册）+ Web 重建 dist + 角色管理分配权限；无迁移。
+
 ## [2026-11-17] FIX+FEATURE | 问题实例归因规则重构（当前工单优先、禁自动建实例）+ 根因分类显示修复
 
 - 背景：用户反馈三问题——①问题实例管理编辑弹窗根因分类下拉无数据；②列表"根因分类"列直显编码；③详情页相似工单点"归入同一问题"会自动新建实例，且重复操作产生多个实例。

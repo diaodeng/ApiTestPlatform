@@ -135,6 +135,7 @@ MENU_DEFS: tuple[MenuConfig, ...] = (
     F("ticket.issue.bind", "工单问题归因", "ticket.ticket", "ticket:issue:bind", 20),
     F("ticket.issue.remove", "工单归因解除", "ticket.ticket", "ticket:issue:remove", 21),
     F("ticket.issue.export", "问题实例工单导出", "ticket.ticket", "ticket:issue:export", 22),
+    F("ticket.issue.delete", "问题实例删除", "ticket.ticket", "ticket:issue:delete", 25),
     F("ticket.relation.add", "工单关系新增", "ticket.ticket", "ticket:relation:add", 22),
     F("ticket.relation.edit", "工单关系确认", "ticket.ticket", "ticket:relation:edit", 23),
     F("ticket.relation.remove", "工单关系删除", "ticket.ticket", "ticket:relation:remove", 24),

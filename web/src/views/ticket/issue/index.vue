@@ -116,7 +116,7 @@
       <el-table-column v-if="isIssueColumnVisible('updateTime')" label="更新时间" prop="updateTime" width="170">
         <template #default="scope">{{ parseTime(scope.row.updateTime) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="220" fixed="right">
+      <el-table-column label="操作" width="270" fixed="right">
         <template #default="scope">
           <el-button link type="primary" icon="View" @click="handleDetail(scope.row)" v-hasPermi="['ticket:issue:query']">
             详情
@@ -126,6 +126,9 @@
           </el-button>
           <el-button link type="primary" icon="Connection" @click="openIssueTickets(scope.row)" v-hasPermi="['ticket:issue:query']">
             绑定工单
+          </el-button>
+          <el-button link type="danger" icon="Delete" @click="handleDelete(scope.row)" v-hasPermi="['ticket:issue:delete']">
+            删除
           </el-button>
         </template>
       </el-table-column>
@@ -318,6 +321,7 @@ import {
   listTicketProjectOptions,
   listTicketUserOptions,
   updateTicketIssue,
+  deleteTicketIssue,
 } from '@/api/ticket/ticket'
 import { getCurrentUserConfig, saveCurrentUserConfig } from '@/api/system/userConfig'
 import { saveAs } from 'file-saver'
@@ -718,6 +722,35 @@ function handleEdit(row) {
 
 function handleDetail(row) {
   openIssueDetail(row.issueId)
+}
+
+/**
+ * 删除问题实例：确认弹窗提示影响（已绑定工单会自动解除归因），确认后调用软删除接口。
+ * @param {object} row 问题实例行。
+ * @returns {void}
+ */
+function handleDelete(row) {
+  const affectedCount = Number(row.affectedTicketCount || 0)
+  const boundHint = affectedCount > 0
+    ? `该实例已绑定 ${affectedCount} 张工单，删除后将自动解除这些工单的归因（工单本身不受影响）。`
+    : '该实例暂未绑定工单。'
+  proxy.$modal
+    .confirm(`是否确认删除问题实例【${row.issueNo || row.issueId}】${row.title || ''}？${boundHint}删除后不可恢复。`)
+    .then(() => {
+      loading.value = true
+      return deleteTicketIssue(row.issueId).then((response) => {
+        proxy.$modal.msgSuccess(response.msg || '删除成功')
+        getList()
+      })
+    })
+    .catch((error) => {
+      if (error !== 'cancel' && error?.message) {
+        proxy.$modal.msgError(error.message)
+      }
+    })
+    .finally(() => {
+      loading.value = false
+    })
 }
 
 function buildFormFromIssue(issue) {
