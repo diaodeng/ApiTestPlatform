@@ -74,6 +74,7 @@ from modules.ticket.service.log_pull.store_config_row_util import (
     STORE_IMPORT_HEADERS as STORE_CONFIG_ROW_UTIL_STORE_IMPORT_HEADERS,
 )
 from modules.ticket.service.log_pull.ticket_log_post_process_service import TicketLogPostProcessService
+from modules.ticket.service.log_pull.ticket_log_pull_agent_dispatch_service import TicketLogPullAgentDispatchService
 from modules.ticket.service.log_pull.ticket_log_pull_ai_convergence_service import TicketLogPullAiConvergenceService
 from modules.ticket.service.notification.ticket_notify_service import TicketNotifyService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
@@ -2995,6 +2996,9 @@ class TicketLogPullService:
         """
         下载解析阶段：下载压缩包、归档、按时间范围截取入库、后处理并触发 AI。
         协作式取消：下载前、解析前检查记录是否被标记为 CANCELLED，是则清理临时文件直接返回。
+        下载分流（方案B，2026-11-17）：AI 自助场景（ai_self_service）在服务端照常
+        下载的同时，额外把下载旁路分发给 Agent 落 AI 任务工作区 evidence 目录；
+        派发为 best-effort 旁路（fire-and-forget，异常全吞），不影响本链路任何状态。
         :param db: 数据库会话
         :param record_id: 记录ID
         :return: 无
@@ -3002,6 +3006,9 @@ class TicketLogPullService:
         record = TicketLogPullDao.get_record_meta_by_id(db, record_id)
         if not record or record.status == TicketLogPullStatus.SUCCESS.value:
             return
+
+        # AI 自助场景下载分流给 Agent（Web 手工/自动化链路条件不满足直接跳过）
+        TicketLogPullAgentDispatchService.dispatch_download_to_agent(db, record_id)
 
         temp_file_path: Path | None = None
         try:

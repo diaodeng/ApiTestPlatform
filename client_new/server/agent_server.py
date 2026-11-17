@@ -6,17 +6,15 @@ import time
 import traceback
 import uuid
 from collections import defaultdict
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from enum import Enum
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 import httpx
 import websockets
 from httpx import HTTPError
 from loguru import logger
-from websockets.exceptions import InvalidStatus
-from websockets.protocol import State
-
 from services.agent_file_service import (
     FILE_RESOURCE_REQUEST_TYPE,
     AgentFileService,
@@ -25,10 +23,14 @@ from services.agent_log_service import AgentLogService
 from services.backend_log_query_service import BackendLogQueryService
 from services.desktop_test_service import DesktopTestService
 from services.host_manage_service import HostManageService
+from services.pos_pull_download_service import PosPullDownloadService
 from services.ticket_ai_analysis_service import TicketAiAnalysisService
 from services.unidata_grid_service import UnidataGridService
 from services.web_test_service import WebTestService
 from utils.common import compress_dict_to_str, decompress_str_to_dict, get_client_root_dir
+from websockets.exceptions import InvalidStatus
+from websockets.protocol import State
+
 from version import __version__
 
 # websocket发送数据分片大小
@@ -285,6 +287,18 @@ class RequestByInput:
             except Exception as e:
                 logger.exception(e)
                 res_data = {"success": False, "message": f"后端日志探查执行异常：{e}"}
+            res_data["request_id"] = request_id
+            res_data["request_type"] = request_type
+            return res_data, client_status
+        elif request_type == RequestTypeEnum.pos_pull_download.value:
+            # POS 日志拉取下载分流（方案B）：下载服务端 POS 拉取压缩包（一次性 URL）
+            # 落 AI 任务工作区 evidence 目录，供 AI 本地检索；不阻塞主链路，见
+            # services/pos_pull_download_service
+            try:
+                res_data = await PosPullDownloadService.handle_request(message_data_dict)
+            except Exception as e:
+                logger.exception(e)
+                res_data = {"success": False, "message": f"POS拉取下载执行异常：{e}"}
             res_data["request_id"] = request_id
             res_data["request_type"] = request_type
             return res_data, client_status
@@ -993,6 +1007,9 @@ class RequestTypeEnum(Enum):
     # 后端应用日志探查：按 tid 到后端应用容器内 grep 日志（locate/fetch/list-apps，
     # 见 services/backend_log_probe/ 执行器核心与 backend_log_query_service）
     backend_log_query = 11
+    # POS 日志拉取下载分流（方案B）：服务端拉取链路拿到一次性下载地址后旁路派发本节点
+    # 下载落 AI 任务工作区 evidence 目录（见 services/pos_pull_download_service）
+    pos_pull_download = 12
 
 
 # 根据枚举值获取枚举名称

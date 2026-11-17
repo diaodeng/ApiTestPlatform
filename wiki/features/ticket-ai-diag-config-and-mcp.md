@@ -298,6 +298,28 @@ CREATE TABLE ai_diag_db_column_dict (
 
 **端到端真实验证（2026-11-17 晚，dev 本地服务端 9099 + 本地 Agent e454e8b37ff9 直跑免重打包，prod 水滴 provider 复制到 dev provider_id=5 且验证后保留）**：dev 工单 2010907534195712 提交 mcpEnabled=true + shuidi + codex（taskId=2072696625445888）→ 终态 success，confidence 0.88，373.9 万 token，约 12 分钟。关键实锤：① **guardian 403 根治生效**——任务 codex_home 模型目录出现 `qwen3.8-flash-ali -> auto_review_model_override=qwen3.8-flash-ali`（原目录无此条目，克隆模板追加路径实锤），全程 rollout 无 403/审查拒绝（62 次 exec_command 全部放行）；② MCP 托管块写入（DIAG_* env 齐全）、codex 真实拉起 `--ticket-diag-mcp` MCP 子进程；③ AI 本轮未主动调用 MCP 工具（60 次 exec_command 全为 rg/本地检索）——整包日志+代码检索已覆盖需求，MCP 属备用能力，非链路缺陷（pull_backend_logs 真调留待有后端日志取证需求的任务自然触发）。
 
+### POS 拉取下载分流 Agent（方案B，2026-11-17）
+
+**背景与决策**：AI 自助拉取 POS 日志（pull_pos_logs）复用服务端拉取链路，产物只落服务端容器临时目录，AI（跑在 Agent 机器的 codex worker 沙箱内）拿不到本地文件。用户拍板方案B：**服务端链路（提交/轮询/状态机/审计/凭证）原封不动、照常下载**，仅在拿到一次性下载地址（command_result_url）后的下载环节按场景旁路分流给 Agent，产物落 AI 任务工作区 evidence 目录供 AI 本地检索。
+
+**服务端**（`ticket_log_pull_agent_dispatch_service.py` 新增）：
+- 挂载点：`TicketLogPullService._process_download` 入口调用 `dispatch_download_to_agent`（fire-and-forget，异常全吞，绝不影响主链路）。
+- 分流条件（三者齐备才派发）：`pull_source_scene=ai_self_service` + `diagnosis_task_id` 非空 + `command_result_url` 非空；Web 手工/自动化链路（scene 为空等）直接跳过零影响。
+- 消息：`requestType=12`（`POS_PULL_DOWNLOAD_REQUEST_TYPE`，与 client_new `RequestTypeEnum.pos_pull_download` 对齐）+ recordId/ticketId/taskId/resultUrl；**不下发凭证**（一次性 URL 本身即凭证），不带 workspace 绝对路径（Agent 侧自行解析，E2E 已证实两边口径可能不同）。
+- Agent 解析：任务 `analysis_context.selectedAgentCode` 快照优先，回退 `_resolve_agent_code` 默认解析；`send_message_cross_process` 发送（Celery worker 兼容），同步等 30s 只覆盖"受理"往返（真实下载在 Agent 侧异步进行）。
+- 响应装配：`module_qtr/service/agent_service.py` 响应组装与超时分支补 `POS_PULL_DOWNLOAD_REQUEST_TYPE=12`（否则落到"响应数据类型不支持"）。
+
+**客户端**（`services/pos_pull_download_service.py` 新增）：
+- `agent_server.py`：`RequestTypeEnum.pos_pull_download = 12` + dispatch 分支（backend_log_query 同款 try/except 模式）。
+- 执行器：解析工作区（AgentConfig.ticket_ai_workspace_root → get_client_root_dir()/storage/ticket_ai_analysis，与 ticket_ai_analysis_service 同源）→ `{root}/ticket_{ticketId}/task_{taskId}/evidence/pos/{recordId}/`；httpx 流式下载（2 次重试、半包清理、原子改名）→ 解压（zip/tar 系，不支持的格式保留原包）→ INDEX.md 索引（含文件清单/extractError 标注）。同步实现体走 `asyncio.to_thread`（大包分钟级，防心跳停发）。
+- 日志脱敏：一次性 URL 只记 scheme/host/path，query（临时票据）剥离。
+
+**行为口径**：best-effort 旁路——Agent 侧下载失败不影响服务端自身下载与状态机；AI 取不到 evidence 时仍可走服务端内容回传兜底（现状能力不变）；Agent 离线派发失败仅日志可见。
+
+**测试**：`server/tests/test_ticket_log_pull_agent_dispatch.py` 10 例（分流条件命中/各字段缺失跳过/任务缺失跳过/ID 不可解析跳过/消息组装不含凭证/selectedAgentCode 优先与回退/网关异常全吞/URL 脱敏）；`client_new/tests/test_pos_pull_download_service.py` 7 例（参数校验/下载解压索引全链路打桩/重试成功/解压失败保留原包/归档名推导/URL 脱敏）。
+
+**部署**：服务端重启 + client_new 重打包 Agent（requestType=12 两端同步上线，旧客户端收到消息会走"请求类型错误"分支返回，不影响服务端链路）。
+
 ## 五、风险清单
 
 1. **codex CLI MCP 支持度需实测**：config.toml `[mcp_servers.*]` 的行为（启动时机、失败是否阻断 exec）需先在 dev Agent 上验证，Phase 二的第一件事。
