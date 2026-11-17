@@ -208,7 +208,6 @@ class TicketDiagConfigPromptService:
         for row in specials:
             scope_label = "库" if row.get("columnName") == "__db__" else "表"
             lines.append(f"- [{scope_label}] {row.get('dbKey')}.{row.get('tableName')}：{row.get('columnDesc')}")
-        # 按库.表分组统计字段数（AI 据此判断有哪些表可查，明细按需取）
         if columns:
             table_count: dict[str, int] = {}
             for row in columns:
@@ -223,7 +222,16 @@ class TicketDiagConfigPromptService:
                 + "），需要时通过 get_database_schema 工具按 dbKey/table 查询。"
             )
         if not DB_DICT_SHOW_COLUMN_DETAIL:
-            return "\n".join(lines).strip()
+            text = "\n".join(lines).strip()
+            # 追加数据库自助查询指引（阶段四）：其中部分 dbKey 可能同时开放了
+            # AI 只读查询（数据源配置开启），真实可查清单由 list_datastore_sources
+            # 工具返回——prompt 只给指引不内嵌连接信息，保持与库配置解耦。
+            query_hint = (
+                "如需查询业务数据佐证（订单/支付/库存状态等），可先用 list_datastore_sources "
+                "查看当前授权的可查询数据库，再用 query_datastore(dbKey=..., sql=...) "
+                "执行只读查询（单条 SELECT，写操作被拒绝）。"
+            )
+            return (text + "\n\n" + query_hint).strip()[:PROMPT_BUDGET_CHARS] if text else query_hint
         # 历史全字段路径保留（配置开关打开时恢复旧行为）
         shown = columns[:40]
         if shown:

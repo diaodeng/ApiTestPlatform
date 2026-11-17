@@ -844,6 +844,8 @@ class TicketAiAnalysisService:
         "search_knowledge",
         "get_database_schema",
         "pull_backend_logs",
+        "list_datastore_sources",
+        "query_datastore",
     )
 
     @classmethod

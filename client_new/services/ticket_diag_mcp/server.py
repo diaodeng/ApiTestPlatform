@@ -201,6 +201,74 @@ class TicketDiagMcpServer:
             lines.append(f"[仅显示前300行，共{total}行，建议缩小 dbKey/table 范围]")
         return "\n".join(lines)
 
+    def _tool_list_datastore_sources(self) -> str:
+        """list_datastore_sources 实现：授权范围内可 AI 查询的数据源清单。"""
+        if not self.client.ready:
+            return "错误：MCP 回调环境未配置，无法查询数据源清单。"
+        result = self.client.list_datastore_sources()
+        if "error" in result:
+            return f"查询数据源清单失败：{result['error']}"
+        sources = result.get("sources") or []
+        if not sources:
+            return (
+                "当前工单授权范围内没有可 AI 查询的数据源（数据库需在数据源配置开启"
+                "「可用于AI分析查询」且诊断配置中登记 database 资源）。"
+            )
+        lines = [f"共 {len(sources)} 个可查询数据源："]
+        for row in sources:
+            engine = f"，默认引擎 {row.get('defaultEngine')}" if row.get("defaultEngine") else ""
+            lines.append(f"- dbKey={row.get('dbKey')}（{row.get('name')}，类型 {row.get('sourceType')}{engine}）")
+        lines.append("用 query_datastore(dbKey=..., sql=...) 对以上数据源执行只读查询。")
+        return "\n".join(lines)
+
+    def _tool_query_datastore(
+        self, db_key: str, sql: str, max_rows: int = 100, timeout_seconds: int = 120, engine: str = ""
+    ) -> str:
+        """query_datastore 实现：对授权数据源执行一次只读查询。"""
+        if not self.client.ready:
+            return "错误：MCP 回调环境未配置，无法执行数据库查询。"
+        if not (db_key or "").strip():
+            return "错误：dbKey 不能为空，可先用 list_datastore_sources 查看可查询数据源。"
+        payload: dict[str, Any] = {
+            "dbKey": (db_key or "").strip(),
+            "sql": (sql or "").strip(),
+            "maxRows": max(1, min(int(max_rows or 100), 100)),
+            "timeoutSeconds": max(1, min(int(timeout_seconds or 120), 120)),
+        }
+        if (engine or "").strip():
+            payload["engine"] = engine.strip()
+        result = self.client.query_datastore(payload)
+        if "error" in result:
+            return f"数据库查询失败：{result['error']}"
+        columns = result.get("columns") or []
+        rows = result.get("rows") or []
+        row_count = int(result.get("rowCount") or len(rows))
+        truncated = bool(result.get("truncated"))
+        elapsed_ms = int(result.get("elapsedMs") or 0)
+        executor = str(result.get("executorAgent") or "")
+        if not rows:
+            return (
+                f"查询完成（dbKey={payload['dbKey']}，{elapsed_ms}ms）：0 行。"
+                "可检查 WHERE 条件或换用 get_database_schema 确认表/字段名。"
+            )
+        col_names = [c.get("name") for c in columns if c.get("name")] or (
+            list(rows[0].keys()) if rows else []
+        )
+        lines = [
+            f"查询完成（dbKey={payload['dbKey']}，{row_count} 行，{elapsed_ms}ms"
+            + (f"，执行节点 {executor}" if executor else "")
+            + ("，结果已截断——建议加 WHERE 收窄或提高 maxRows" if truncated else "")
+            + "）："
+        ]
+        lines.append("| " + " | ".join(str(c) for c in col_names) + " |")
+        lines.append("|" + "|".join([" --- " for _ in col_names]) + "|")
+        for row in rows[:100]:
+            cells = [str(row.get(c) if row.get(c) is not None else "") for c in col_names]
+            lines.append("| " + " | ".join(cell[:120] for cell in cells) + " |")
+        if len(rows) > 100:
+            lines.append(f"[仅显示前100行，共{len(rows)}行]")
+        return "\n".join(lines)
+
     def _tool_probe_backend_logs(
         self,
         action: str,
@@ -411,6 +479,49 @@ class TicketDiagMcpServer:
             return self._tool_probe_backend_logs(
                 action, tid, keywords, apps, max_lines, context_lines, date_filter, deep_scan
             )
+
+        @self.mcp.tool(
+            name="list_datastore_sources",
+            description=(
+                "列出当前工单授权范围内可 AI 查询的数据库（数据源）清单。"
+                "每个数据源给出 dbKey/名称/类型/默认引擎，用 query_datastore 对其执行只读查询。"
+                "清单为空说明该工单暂未授权任何可查询数据库，不要尝试猜测 dbKey。"
+            ),
+        )
+        def list_datastore_sources() -> str:
+            """
+            列出可 AI 查询的数据源。
+            :return: 数据源清单（dbKey/名称/类型/默认引擎）
+            """
+            return self._tool_list_datastore_sources()
+
+        @self.mcp.tool(
+            name="query_datastore",
+            description=(
+                "对授权数据库执行一次只读查询（单条 SELECT/WITH/EXPLAIN/SHOW CREATE TABLE，写操作会被拒绝）。"
+                "服务端仲裁：dbKey 必须在授权白名单内且数据源开启了 AI 查询授权，"
+                "SQL 经只读护栏校验后在服务端既有链路执行（凭证不下发）。"
+                "结果以 Markdown 表格返回（默认最多100行，超限显式标记截断）。"
+                "字段名不确定时先用 get_database_schema 查字段字典；可查询库清单用 list_datastore_sources。"
+            ),
+        )
+        def query_datastore(
+            db_key: str,
+            sql: str,
+            max_rows: int = 100,
+            timeout_seconds: int = 120,
+            engine: str = "",
+        ) -> str:
+            """
+            对授权数据源执行只读查询。
+            :param db_key: 数据库标识（list_datastore_sources 返回的 dbKey）
+            :param sql: 只读 SQL（单条 SELECT/WITH/EXPLAIN/SHOW CREATE TABLE）
+            :param max_rows: 最大返回行数（1-100，默认100）
+            :param timeout_seconds: 查询超时秒数（1-120，默认120）
+            :param engine: 查询引擎（可选 kyuubi/starrocks，留空用数据源默认引擎）
+            :return: Markdown 表格结果或可读错误
+            """
+            return self._tool_query_datastore(db_key, sql, max_rows, timeout_seconds, engine)
 
 
     def run(self) -> None:

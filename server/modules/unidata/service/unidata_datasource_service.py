@@ -66,6 +66,7 @@ class UnidataDatasourceService:
                 source_type=row.source_type,
                 default_engine=row.default_engine or "",
                 use_agent_proxy=uses_agent_proxy(row),
+                ai_query_enabled=str(getattr(row, "ai_query_enabled", "0") or "0") == "1",
             )
             for row in rows
         ]
@@ -135,6 +136,7 @@ class UnidataDatasourceService:
             credential_binding_id=model.credential_binding_id.strip(),
             default_engine=model.default_engine or "",
             use_agent_proxy="1" if model.use_agent_proxy else "0",
+            ai_query_enabled="1" if model.ai_query_enabled else "0",
             host=model.host.strip(),
             port=model.port,
             db_name=model.db_name.strip(),
@@ -178,6 +180,7 @@ class UnidataDatasourceService:
             "credential_binding_id": model.credential_binding_id.strip(),
             "default_engine": model.default_engine or "",
             "use_agent_proxy": "1" if model.use_agent_proxy else "0",
+            "ai_query_enabled": "1" if model.ai_query_enabled else "0",
             "host": model.host.strip(),
             "port": model.port,
             "db_name": model.db_name.strip(),
@@ -307,6 +310,7 @@ class UnidataDatasourceService:
             credentialBindingId=row.credential_binding_id or "",
             defaultEngine=row.default_engine or "",
             useAgentProxy=uses_agent_proxy(row),
+            aiQueryEnabled=str(getattr(row, "ai_query_enabled", "0") or "0") == "1",
             host=row.host or "",
             port=row.port,
             dbName=row.db_name or "",

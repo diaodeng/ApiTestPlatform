@@ -170,6 +170,12 @@ class UnidataDatasource(Base):
         default="0",
         comment="是否走执行节点代理：1 为经在线 client_new 代执行网关请求（网关家族类型有效）",
     )
+    ai_query_enabled = Column(
+        String(1),
+        nullable=False,
+        default="0",
+        comment="是否可用于AI分析查询：1 为开放给工单AI诊断 MCP query_datastore 工具（只读查询，权限独立于页面查询）",
+    )
     # ---- DB 直连类型字段（unidata 类型为空/None）----
     host = Column(String(128), nullable=False, default="", comment="数据库主机")
     port = Column(Integer, nullable=True, comment="数据库端口")

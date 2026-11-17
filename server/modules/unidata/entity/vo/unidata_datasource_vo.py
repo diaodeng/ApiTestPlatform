@@ -39,6 +39,10 @@ class UnidataDatasourceSaveModel(UnidataDatasourceBaseModel):
         default=False,
         description="是否走执行节点代理：开启后网关请求由在线 client_new 客户端代执行（网关家族类型有效）",
     )
+    ai_query_enabled: bool = Field(
+        default=False,
+        description="是否可用于AI分析查询：开启后工单AI诊断 Worker 可经 MCP query_datastore 对该数据源只读查询",
+    )
     # ---- DB 直连字段 ----
     host: str = Field(default="", max_length=128, description="数据库主机（直连类型必填）")
     port: int | None = Field(default=None, ge=1, le=65535, description="数据库端口（直连类型必填）")
@@ -74,6 +78,7 @@ class UnidataDatasourceModel(UnidataDatasourceBaseModel):
     credential_binding_id: str = ""
     default_engine: str = ""
     use_agent_proxy: bool = False
+    ai_query_enabled: bool = False
     host: str = ""
     port: int | None = None
     db_name: str = ""
@@ -95,6 +100,8 @@ class UnidataDatasourceOptionModel(UnidataDatasourceBaseModel):
     source_type: str
     default_engine: str = ""
     use_agent_proxy: bool = False
+    # AI 查询授权标注（下拉项带出，供 AI 诊断配置页展示"该库可被 AI 查询"）
+    ai_query_enabled: bool = False
 
 
 class UnidataDatasourcePageModel(UnidataDatasourceBaseModel):

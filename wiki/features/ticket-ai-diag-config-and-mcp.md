@@ -320,6 +320,32 @@ CREATE TABLE ai_diag_db_column_dict (
 
 **部署**：服务端重启 + client_new 重打包 Agent（requestType=12 两端同步上线，旧客户端收到消息会走"请求类型错误"分支返回，不影响服务端链路）。
 
+### 数据库自助查询 MCP 工具（query_datastore，2026-11-17）
+
+**背景与决策**：AI 分析查业务数据需要直接查库佐证（订单/支付/库存状态等），但生产数据库服务端不直连、只能经 Agent 代执行。拍板方案：查询统一走 MCP 工具（AI 不拼链接不碰凭证），**授权显式化**（数据源独立开关），**执行位置沿用数据源既有链路**（执行节点代理 use_agent_proxy / 服务端网关 / DBAPI 直连，不新增执行位置开关避免双开关口径冲突）。
+
+**授权模型（双重校验防越权）**：
+- 数据源配置页新增「AI查询」开关（`unidata_datasource.ai_query_enabled`，默认 0 不开放，列自愈）；存量数据源不因补列自动开放。
+- 诊断配置 database 资源的 dbKey = 数据源编码（source_code）；MCP 端点先按工单解析诊断配置拿到授权 db_key 白名单（与 get_database_schema 同口径），再要求数据源 `ai_query_enabled=1`。
+
+**服务端**（`ticket_ai_datastore_query_service.py` 新增）：
+- `POST /ticket/ai-diagnosis/mcp/ticket/{ticket_id}/datastore/query`：任务token 鉴权 → db_key 白名单 → ai_query_enabled → 复用 `UnidataQueryService.execute_query`（内部完成 SQL 只读护栏：单条 SELECT/WITH/EXPLAIN/SHOW CREATE TABLE 白名单 + sqlglot 方言解析 → 执行位置分流），requester=ai-mcp 与页面查询审计区分（UnidataGridJob 同表）。
+- `GET /ticket/ai-diagnosis/mcp/ticket/{ticket_id}/datastore/sources`：授权范围内可查询数据源清单（code/name/type/engine，不含任何连接信息）。
+- AI 场景限额收紧：maxRows ≤ 100（默认 100）、timeout ≤ 120s（默认 120）——防大结果集挤爆 AI 上下文。
+
+**客户端**（MCP 第 7/8 个工具）：
+- `list_datastore_sources`：列可查询库清单；清单为空时明确告知"未授权，不要猜 dbKey"。
+- `query_datastore(dbKey, sql, maxRows, timeoutSeconds, engine)`：结果以 Markdown 表格返回（行内单元格 ≤120 字符防上下文膨胀，最多显示 100 行），截断显式标记建议加 WHERE 收窄；0 行给出排查建议（检查 WHERE / get_database_schema 确认表字段名）。
+- `DIAG_MCP_TOOL_NAMES` 补至 8 个（claude allowedTools 同步覆盖）。
+
+**prompt 注入**：字段字典段落尾部追加一条自助查询指引（先用 list_datastore_sources 看清单再 query_datastore），不内嵌连接信息，与库配置解耦。
+
+**前端**：数据源配置页新增「AI查询」开关（任意类型可开）与列表「AI查询」标注列；诊断配置 database 资源的 dbKey 填数据源编码即完成关联。
+
+**测试**：`server/tests/test_ticket_ai_datastore_query.py` 7 例（清单双过滤+输出无连接字段/授权矩阵三种拒绝/空 dbKey/限额收敛+requester 透传/空白 SQL 模型拒绝）。
+
+**部署**：服务端重启（ai_query_enabled 列自愈）+ client_new 重打包 Agent（MCP 工具新增）+ Web 重建 dist（数据源页开关）。
+
 ## 五、风险清单
 
 1. **codex CLI MCP 支持度需实测**：config.toml `[mcp_servers.*]` 的行为（启动时机、失败是否阻断 exec）需先在 dev Agent 上验证，Phase 二的第一件事。

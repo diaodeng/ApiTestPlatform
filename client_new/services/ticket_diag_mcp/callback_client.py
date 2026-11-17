@@ -140,6 +140,33 @@ class TicketDiagCallbackClient:
         params: dict[str, Any] = {"db_key": db_key or "", "table_name": table_name or ""}
         return self.get(f"{_MCP_API_PREFIX}/ticket/{ticket_id}/db-schema", params=params)
 
+    def list_datastore_sources(self) -> dict[str, Any]:
+        """获取授权范围内可 AI 查询的数据源清单（GET /ticket/{ticket_id}/datastore/sources）。"""
+        ticket_id = os.environ.get("DIAG_TICKET_ID", "")
+        return self.get(f"{_MCP_API_PREFIX}/ticket/{ticket_id}/datastore/sources")
+
+    def query_datastore(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """对授权数据源执行一次只读查询（POST /ticket/{ticket_id}/datastore/query）。
+
+        服务端完成授权仲裁与 SQL 只读护栏后复用既有执行链路（执行节点代理/
+        服务端网关/DBAPI 直连），凭证不下发；查询耗时秒级~分钟级，超时给
+        150 秒兜底（服务端 AI 场景上限 120s）。
+        """
+        ticket_id = os.environ.get("DIAG_TICKET_ID", "")
+        url = f"{self.base_url}{_MCP_API_PREFIX}/ticket/{ticket_id}/datastore/query"
+        try:
+            with httpx.Client(verify=False, timeout=150.0) as client:
+                resp = client.post(url, json=payload, headers=self._headers())
+                resp.raise_for_status()
+                return self._parse_response(resp.json())
+        except httpx.HTTPStatusError as exc:
+            try:
+                return self._parse_response(exc.response.json())
+            except Exception:
+                return {"error": f"HTTP {exc.response.status_code}: {exc.response.text[:200]}"}
+        except Exception as exc:
+            return {"error": f"数据库查询请求失败：{type(exc).__name__}: {exc}"}
+
     def probe_backend_logs(self, payload: dict[str, Any]) -> dict[str, Any]:
         """发起后端日志探查并等待结果（POST /ticket/{ticket_id}/backend-log/probe）。
 

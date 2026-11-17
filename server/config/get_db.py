@@ -127,6 +127,7 @@ async def init_create_table():
     _ensure_unidata_export_task_engine_column()
     _ensure_unidata_export_task_agent_code_column()
     _ensure_unidata_datasource_agent_proxy_column()
+    _ensure_unidata_datasource_ai_query_enabled_column()
     _ensure_credential_auth_config_browser_refresh_columns()
     logger.info("数据库连接成功")
     auto_seed_current_sqlite_if_needed()
@@ -1240,6 +1241,52 @@ def _ensure_unidata_datasource_agent_proxy_column():
                 )
     except Exception as exc:
         logger.warning(f"检查或升级 unidata_datasource 执行节点代理字段失败: {exc}")
+
+
+def _ensure_unidata_datasource_ai_query_enabled_column():
+    """
+    为数据查询数据源表补齐 ai_query_enabled 列（是否可用于AI分析查询），兼容已按旧结构建表的环境。
+
+    默认 '0'（不开放）：AI 查询权限是独立于页面查询的显式授权，存量数据源不因补列自动开放；
+    需要在数据源配置页逐个开启。
+    """
+    if DATABASE_BACKEND not in {"mysql", "sqlite"}:
+        return
+
+    try:
+        with engine.begin() as connection:
+            if DATABASE_BACKEND == "mysql":
+                column_row = connection.execute(
+                    text(
+                        """
+                        SELECT COLUMN_NAME
+                        FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = DATABASE()
+                          AND TABLE_NAME = 'unidata_datasource'
+                          AND COLUMN_NAME = 'ai_query_enabled'
+                        """
+                    )
+                ).first()
+                if column_row is None:
+                    logger.info("检测到 mysql unidata_datasource 缺少 ai_query_enabled，自动补齐")
+                    connection.execute(
+                        text(
+                            "ALTER TABLE unidata_datasource "
+                            "ADD COLUMN ai_query_enabled VARCHAR(1) NOT NULL DEFAULT '0'"
+                        )
+                    )
+                return
+            columns = {
+                str(row.get("name") or "")
+                for row in connection.execute(text("PRAGMA table_info(unidata_datasource)")).mappings().all()
+            }
+            if "ai_query_enabled" not in columns:
+                logger.info("检测到 sqlite unidata_datasource 缺少 ai_query_enabled，自动补齐")
+                connection.execute(
+                    text("ALTER TABLE unidata_datasource ADD COLUMN ai_query_enabled VARCHAR(1) NOT NULL DEFAULT '0'")
+                )
+    except Exception as exc:
+        logger.warning(f"检查或升级 unidata_datasource AI查询授权字段失败: {exc}")
 
 
 def _drop_legacy_jenkins_tables():

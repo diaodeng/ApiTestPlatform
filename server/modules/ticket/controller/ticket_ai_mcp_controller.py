@@ -668,3 +668,132 @@ async def mcp_backend_log_probe(
     except Exception as e:
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))
+
+
+class McpDatastoreQueryRequestModel(BaseModel):
+    """
+    MCP query_datastore 回调请求模型。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    db_key: str = Field(description="数据库标识（诊断配置 database 资源的 dbKey，=数据源编码）")
+    sql: str = Field(min_length=1, max_length=20000, description="只读 SQL，仅支持单条查询语句")
+    max_rows: int = Field(default=100, ge=1, le=100, description="最大返回行数（AI 场景上限 100）")
+    timeout_seconds: int = Field(default=120, ge=1, le=120, description="查询超时秒数（AI 场景上限 120）")
+    engine: str | None = Field(default=None, description="查询引擎（仅 unidata 类型可选）")
+
+
+@ticketAiMcpController.get(
+    "/ticket/{ticket_id}/datastore/sources",
+)
+async def mcp_datastore_sources(
+    request: Request,
+    ticket_id: int,
+    query_db: AsyncSession = Depends(async_get_db),
+    authorization: str | None = Header(default=None),
+):
+    """
+    MCP query_datastore 数据源清单接口：列出本工单授权范围内可 AI 查询的数据源。
+    :param request: 请求对象
+    :param ticket_id: 工单ID
+    :param query_db: 数据库会话
+    :param authorization: Bearer 任务token
+    :return: 数据源描述列表（不含任何连接信息）
+    """
+    try:
+        await _resolve_mcp_auth(request, ticket_id, authorization, query_db)
+        from modules.ticket.dao.ticket_dao import TicketDao
+        from modules.ticket.service.diag_config.ticket_ai_datastore_query_service import (
+            TicketAiDatastoreQueryService,
+        )
+
+        ticket = await TicketDao.get_ticket_by_id(query_db, ticket_id)
+        if not ticket:
+            return ResponseUtil.error(msg="工单不存在")
+        # 与 get_database_schema 同口径：db_key 白名单来自诊断配置生效的 database/sqlite 资源
+        context = await TicketDiagConfigResolveService.resolve_module_context(
+            query_db, project_id=ticket.project_id or 0, module_code=str(ticket.module_code or "").strip()
+        )
+        allowed_keys = TicketDiagConfigResolveService._collect_db_keys(context.resolved_entries)
+        sources = await TicketAiDatastoreQueryService.list_queryable_sources(query_db, allowed_keys)
+        return ResponseUtil.success(data={"total": len(sources), "sources": sources})
+    except QTRBaseError as e:
+        return ResponseUtil.error(msg=str(e.message or e))
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketAiMcpController.post(
+    "/ticket/{ticket_id}/datastore/query",
+)
+async def mcp_datastore_query(
+    request: Request,
+    ticket_id: int,
+    query_object: McpDatastoreQueryRequestModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    authorization: str | None = Header(default=None),
+):
+    """
+    MCP query_datastore 回调接口：对授权数据源执行一次只读查询。
+
+    服务端仲裁：任务token 鉴权 → db_key 必须在诊断配置授权白名单内（防任意库越权）
+    → 数据源必须显式开启 ai_query_enabled → SQL 只读护栏（单语句白名单+方言解析）
+    → 复用既有执行链路（执行节点代理/服务端网关/DBAPI 直连），凭证不下发。
+
+    :param request: 请求对象
+    :param ticket_id: 工单ID
+    :param query_object: 查询参数（dbKey/sql/maxRows/timeoutSeconds/engine）
+    :param query_db: 数据库会话
+    :param authorization: Bearer 任务token
+    :return: 归一化查询结果（columns/rows/rowCount/truncated/elapsedMs/executorAgent）
+    """
+    try:
+        await _resolve_mcp_auth(request, ticket_id, authorization, query_db)
+        from modules.ticket.dao.ticket_dao import TicketDao
+        from modules.ticket.service.diag_config.ticket_ai_datastore_query_service import (
+            TicketAiDatastoreQueryService,
+        )
+
+        ticket = await TicketDao.get_ticket_by_id(query_db, ticket_id)
+        if not ticket:
+            return ResponseUtil.error(msg="工单不存在")
+        # db_key 白名单校验（与 get_database_schema 同口径，防任意库越权）
+        context = await TicketDiagConfigResolveService.resolve_module_context(
+            query_db, project_id=ticket.project_id or 0, module_code=str(ticket.module_code or "").strip()
+        )
+        allowed_keys = TicketDiagConfigResolveService._collect_db_keys(context.resolved_entries)
+        db_key = (query_object.db_key or "").strip()
+        if db_key not in allowed_keys:
+            return ResponseUtil.error(
+                msg=f"数据库标识未授权：{db_key}（授权范围：{', '.join(allowed_keys) or '无'}）"
+            )
+        result = await TicketAiDatastoreQueryService.execute_ai_query(
+            query_db,
+            db_key=db_key,
+            sql=query_object.sql,
+            max_rows=query_object.max_rows,
+            timeout_seconds=query_object.timeout_seconds,
+            engine=(query_object.engine or "").strip() or None,
+        )
+        return ResponseUtil.success(
+            data={
+                "sqlType": result.sql_type,
+                "columns": [c.model_dump(by_alias=True) for c in result.columns],
+                "rows": result.rows,
+                "rowCount": result.row_count,
+                "truncated": result.truncated,
+                "elapsedMs": result.elapsed_ms,
+                "executorAgent": result.executor_agent,
+            }
+        )
+    except ValueError as e:
+        # 数据源不存在/未授权 AI 查询/SQL 不合法：可预期业务错误，可读消息直接给 AI
+        logger.warning(f"MCP数据库查询被拒绝 ticket_id={ticket_id}: {e}")
+        return ResponseUtil.error(msg=str(e))
+    except QTRBaseError as e:
+        return ResponseUtil.error(msg=str(e.message or e))
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
