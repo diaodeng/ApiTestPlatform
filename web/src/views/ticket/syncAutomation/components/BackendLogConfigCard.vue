@@ -274,17 +274,18 @@
         </el-col>
         <el-col :xs="24" :lg="12">
           <el-form-item label="tid 匹配策略">
-            <el-select
-              v-model="form.tidGrepMode" class="w100"
-            >
-              <el-option
-                v-for="opt in grepModeOptions"
-                :key="opt.value"
-                :label="opt.label"
-                :value="opt.value"
-              />
-            </el-select>
-            <FormFieldHelp content="tid 日志匹配方式：auto=第一段精确匹配+毫秒窗兜底；full=完整 tid 全文匹配（更准但更慢）。历史 tid 探不到时优先改用 full。" />
+            <!-- 控件+问号同行（flex 包裹防问号独立成行） -->
+            <div class="control-with-help">
+              <el-select v-model="form.tidGrepMode" style="flex: 1; min-width: 0">
+                <el-option
+                  v-for="opt in grepModeOptions"
+                  :key="opt.value"
+                  :label="opt.label"
+                  :value="opt.value"
+                />
+              </el-select>
+              <FormFieldHelp content="tid 日志匹配方式：auto=第一段精确匹配+毫秒窗兜底；full=完整 tid 全文匹配（更准但更慢）。历史 tid 探不到时优先改用 full。" />
+            </div>
           </el-form-item>
         </el-col>
       </el-row>
@@ -303,20 +304,23 @@
       <el-row :gutter="24">
         <el-col :xs="24" :lg="12">
           <el-form-item label="凭证绑定">
-            <el-select
-              v-model="form.credentialBindingId"
-              class="w100"
-              clearable
-              filterable
-              placeholder="选择探查专用凭证绑定（HTTP 投影）"
-            >
-              <el-option
-                v-for="opt in bindingOptions"
-                :key="opt.bindingId"
-                :label="`${opt.bindingName}（${opt.credentialName}）`"
-                :value="opt.bindingId"
-              />
-            </el-select>
+            <div class="control-with-help">
+              <el-select
+                v-model="form.credentialBindingId"
+                style="flex: 1; min-width: 0"
+                clearable
+                filterable
+                placeholder="选择探查专用凭证绑定（HTTP 投影）"
+              >
+                <el-option
+                  v-for="opt in bindingOptions"
+                  :key="opt.bindingId"
+                  :label="`${opt.bindingName}（${opt.credentialName}）`"
+                  :value="opt.bindingId"
+                />
+              </el-select>
+              <FormFieldHelp content="Cookie 在统一凭证管理维护（http_cookie 投影），此处只选绑定不接触明文；绑定被删除或停用后在此重新选择即可。" />
+            </div>
             <el-alert
               v-if="bindingInvalid"
               type="warning"
@@ -325,7 +329,6 @@
               show-icon
               title="当前绑定的凭证已被删除或停用，请重新选择绑定（原 Cookie 内容请在凭证管理新建 http_cookie 凭证后绑定）"
             />
-            <FormFieldHelp content="Cookie 在统一凭证管理维护（http_cookie 投影），此处只选绑定不接触明文；绑定被删除或停用后在此重新选择即可。" />
           </el-form-item>
         </el-col>
         <el-col :xs="24" :lg="12">
@@ -345,14 +348,17 @@
         </el-col>
         <el-col :xs="24" :lg="12">
           <el-form-item label="毫秒时间窗（ms）">
-            <el-input-number
-              v-model="form.tidTimestampWindowMs"
-              :min="0"
-              :max="60000"
-              :step="1000"
-              :disabled="form.tidGrepMode !== 'auto'"
-            />
-            <FormFieldHelp content="auto 模式下第一段+毫秒窗兜底的窗口宽度" />
+            <div class="control-with-help">
+              <el-input-number
+                v-model="form.tidTimestampWindowMs"
+                :min="0"
+                :max="60000"
+                :step="1000"
+                :disabled="form.tidGrepMode !== 'auto'"
+                style="flex: 1; min-width: 0"
+              />
+              <FormFieldHelp content="auto 模式下第一段+毫秒窗兜底的窗口宽度" />
+            </div>
           </el-form-item>
         </el-col>
       </el-row>
@@ -365,14 +371,17 @@
           <el-row :gutter="24">
             <el-col v-for="f in capsFields" :key="f.key" :xs="24" :lg="12">
               <el-form-item :label="f.label">
-                <el-input-number
-                  v-model="capsForm[f.key]"
-                  :min="f.min"
-                  :max="f.max"
-                  :placeholder="`默认 ${f.def}`"
-                  clearable
-                />
-                <FormFieldHelp :content="`${f.tip}；内置默认 ${f.def}`" />
+                <div class="control-with-help">
+                  <el-input-number
+                    v-model="capsForm[f.key]"
+                    :min="f.min"
+                    :max="f.max"
+                    :placeholder="`默认 ${f.def}`"
+                    clearable
+                    style="flex: 1; min-width: 0"
+                  />
+                  <FormFieldHelp :content="`${f.tip}；内置默认 ${f.def}`" />
+                </div>
               </el-form-item>
             </el-col>
           </el-row>
@@ -383,14 +392,17 @@
           <el-row :gutter="24">
             <el-col v-for="f in limitFields" :key="f.key" :xs="24" :lg="12">
               <el-form-item :label="f.label">
-                <el-input-number
-                  v-model="limitForm[f.key]"
-                  :min="f.min"
-                  :max="f.max"
-                  :placeholder="`默认 ${f.def} ${f.unit}`"
-                  clearable
-                />
-                <FormFieldHelp :content="`${f.tip}；默认 ${f.def} ${f.unit}`" />
+                <div class="control-with-help">
+                  <el-input-number
+                    v-model="limitForm[f.key]"
+                    :min="f.min"
+                    :max="f.max"
+                    :placeholder="`默认 ${f.def} ${f.unit}`"
+                    clearable
+                    style="flex: 1; min-width: 0"
+                  />
+                  <FormFieldHelp :content="`${f.tip}；默认 ${f.def} ${f.unit}`" />
+                </div>
               </el-form-item>
             </el-col>
           </el-row>
@@ -479,6 +491,14 @@
     margin-left: 8px;
     color: var(--el-text-color-secondary);
     font-size: 12px;
+  }
+
+  /* 控件与问号同行（探查页 control-with-tip 同款）：控件占满剩余宽度，问号固定不换行 */
+  .control-with-help {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
   }
   .inline-row {
     display: flex;

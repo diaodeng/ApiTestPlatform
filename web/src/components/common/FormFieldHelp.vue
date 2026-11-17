@@ -1,90 +1,100 @@
 <template>
-  <span class="form-field-help">
-    <span v-if="label" class="form-field-help__label">{{ label }}</span>
-    <el-tooltip
-      v-model:visible="visible"
-      :content="content"
-      :placement="placement"
-      :popper-class="'form-field-help-popper'"
-      trigger="click"
-    >
-      <span class="form-field-help__icon-wrap" @click.stop="visible = !visible">
-        <el-icon class="form-field-help__icon"><QuestionFilled /></el-icon>
-      </span>
-    </el-tooltip>
+  <span ref="rootRef" class="form-field-help" @click.stop="toggle">
+    <el-icon class="form-field-help__icon"><QuestionFilled /></el-icon>
   </span>
 </template>
 
 <script setup name="FormFieldHelp">
   /**
-   * 表单字段帮助提示通用组件（问号图标 + 点击显示气泡）。
+   * 表单字段帮助提示通用组件（纯问号图标 + 点击显示气泡）。
    *
-   * 使用场景：配置页字段旁需要解释"数据来源/维护入口/取值影响"时使用，
-   * 替代纯悬停 tooltip——点击才显示，不会因鼠标划过误触，触屏也可用。
-   * 点击组件外部自动关闭（document 级监听，组件卸载时移除）。
+   * 交互与样式对齐后端日志探查执行参数弹窗（BackendLogProbeCore tip-icon）：
+   * - 纯问号，行内元素，跟随控件同行显示（不换行不独立成行）；
+   *   由父级用 flex 容器（display:flex + align-items:center）包裹即可与控件同行；
+   * - 点击问号显示气泡，再次点击或点击组件外部关闭（无悬停误触，触屏可用）；
+   * - 气泡用 Teleport 浮层实现（不用 el-tooltip，规避其 hidden 延迟与
+   *   外部点击关闭互相干扰导致的"闪现即消失"）。
    *
-   * 用法：
-   *   <FormFieldHelp label="数据源=探查配置应用注册表" content="气泡正文…" />
-   *   <FormFieldHelp content="只有气泡、无前置灰字" />
+   * 用法一（label 旁）：
+   *   <el-form-item>
+   *     <template #label>应用编码 <FormFieldHelp content="…" /></template>
+   *   </el-form-item>
+   * 用法二（控件后，同一行）：
+   *   <div style="display:flex;align-items:center;gap:4px;width:100%">
+   *     <el-select … style="flex:1;min-width:0" />
+   *     <FormFieldHelp content="…" />
+   *   </div>
    */
-  import { getCurrentInstance, onBeforeUnmount, onMounted, ref } from 'vue';
+  import { onBeforeUnmount, onMounted, ref } from 'vue';
   import { QuestionFilled } from '@element-plus/icons-vue';
+  import { createHelpPopper } from './formFieldHelpTeleport';
 
   const props = defineProps({
-    // 问号前置的可选灰字说明（短文案，长文案放 content 气泡）
-    label: { type: String, default: '' },
     // 气泡正文（点击问号后显示）
     content: { type: String, required: true },
-    // 气泡弹出位置，默认上方
+    // 气泡弹出位置：top/bottom
     placement: { type: String, default: 'top' },
   });
 
-  const { proxy } = getCurrentInstance();
+  const rootRef = ref(null);
   const visible = ref(false);
+  // 浮层句柄（打开时创建，关闭时销毁）
+  let popperHandle = null;
 
-  // 点击组件外部关闭气泡（mousedown 阶段判定，避免与内部 click.stop 冲突）
-  const handleOutsideClick = event => {
-    if (!visible.value) return;
-    const el = proxy.$el;
-    if (el && !el.contains(event.target)) {
-      // 气泡 popper 挂在 body 下，点击气泡正文本身也不应关闭
-      const popper = document.querySelector('.form-field-help-popper');
-      if (popper && popper.contains(event.target)) return;
-      visible.value = false;
+  const toggle = () => {
+    if (visible.value) {
+      close();
+      return;
+    }
+    popperHandle = createHelpPopper({
+      anchorEl: rootRef.value,
+      content: props.content,
+      placement: props.placement,
+    });
+    visible.value = true;
+  };
+
+  const close = () => {
+    visible.value = false;
+    if (popperHandle) {
+      popperHandle.destroy();
+      popperHandle = null;
     }
   };
 
-  onMounted(() => document.addEventListener('mousedown', handleOutsideClick));
-  onBeforeUnmount(() => document.removeEventListener('mousedown', handleOutsideClick));
+  // 点击组件外部（气泡外）关闭；气泡内部点击已 stopPropagation 不会到达这里
+  const handleOutsideMousedown = event => {
+    if (visible.value && !rootRef.value?.contains(event.target)) {
+      close();
+    }
+  };
+
+  onMounted(() => document.addEventListener('mousedown', handleOutsideMousedown));
+  onBeforeUnmount(() => {
+    document.removeEventListener('mousedown', handleOutsideMousedown);
+    close();
+  });
+
+  defineExpose({ close });
 </script>
 
 <style scoped>
+  /* 纯问号，行内元素：跟随控件或 label 同行（探查页 tip-icon 同款口径） */
   .form-field-help {
     display: inline-flex;
     align-items: center;
-    /* 与后端日志探查配置卡 form-tip 同款口径：内联灰字，与控件同行不换行 */
-    margin-left: 8px;
-    color: var(--el-text-color-secondary);
-    font-size: 12px;
-  }
-
-  .form-field-help__icon-wrap {
-    display: inline-flex;
-    align-items: center;
     margin-left: 4px;
-    cursor: pointer;
+    flex: none;
   }
 
   .form-field-help__icon {
-    color: var(--el-text-color-secondary);
+    color: var(--el-text-color-placeholder);
     cursor: help;
+    vertical-align: middle;
+    font-size: 14px;
   }
-</style>
 
-<style>
-  /* 气泡 popper 挂在 body 下，scoped 样式覆盖不到，用全局类控制宽度与换行 */
-  .form-field-help-popper {
-    max-width: 360px;
-    line-height: 1.6;
+  .form-field-help:hover .form-field-help__icon {
+    color: var(--el-color-primary);
   }
 </style>

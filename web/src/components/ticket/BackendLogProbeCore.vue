@@ -15,8 +15,9 @@
    * - page 模式（独立页）：高级项平铺 + 从工单提取 tid（ticketSlot 插槽）。
    */
   import { computed, getCurrentInstance, onMounted, ref, watch } from 'vue';
-  import { QuestionFilled, Refresh } from '@element-plus/icons-vue';
+  import { Refresh } from '@element-plus/icons-vue';
   import AgentSelect from '@/components/common/AgentSelect.vue';
+  import FormFieldHelp from '@/components/common/FormFieldHelp.vue';
   import LogViewerComponent from '@/components/hrm/common/logVewComponent.vue';
   import {
     getTicketBackendLogConfig,
@@ -741,14 +742,7 @@
                 :clearable="true"
                 class="control-with-tip-main"
               />
-              <el-tooltip placement="top" effect="light" popper-class="probe-tip-popper">
-                <template #content>
-                  按日期拉取：只扫描文件名中包含该日期的日志文件（兼容 2026-11-16 / 2026_11_16 / 20261116 三种命名）。
-                  选择的日期是"今天"时反向过滤——只扫文件名不含日期的活跃主文件（今天的日志在主文件里，无日期后缀）。
-                  不选=扫描全部文件。日期只收窄文件范围，历史日志还需配合"深度探查"才能扫到大文件。
-                </template>
-                <el-icon class="tip-icon"><QuestionFilled /></el-icon>
-              </el-tooltip>
+              <FormFieldHelp content="按日期拉取：只扫描文件名中包含该日期的日志文件（兼容 2026-11-16 / 2026_11_16 / 20261116 三种命名）。 选择的日期是&quot;今天&quot;时反向过滤——只扫文件名不含日期的活跃主文件（今天的日志在主文件里，无日期后缀）。 不选=扫描全部文件。日期只收窄文件范围，历史日志还需配合&quot;深度探查&quot;才能扫到大文件。" />
             </div>
           </el-form-item>
         </el-col>
@@ -769,13 +763,7 @@
               >
                 <el-option v-for="opt in appOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
               </el-select>
-              <el-tooltip placement="top" effect="light" popper-class="probe-tip-popper">
-                <template #content>
-                  指定要探测/拉取的应用，可多选。不选=探测注册表里的全部应用。
-                  探测结果会显示每个应用的命中文件，可从命中行直接发起带实例圈定的拉取。
-                </template>
-                <el-icon class="tip-icon"><QuestionFilled /></el-icon>
-              </el-tooltip>
+              <FormFieldHelp content="指定要探测/拉取的应用，可多选。不选=探测注册表里的全部应用。 探测结果会显示每个应用的命中文件，可从命中行直接发起带实例圈定的拉取。" />
             </div>
           </el-form-item>
         </el-col>
@@ -787,14 +775,7 @@
                 <el-badge v-if="selectedFileCount" :value="selectedFileCount" class="ml4" />
               </el-button>
               <el-button v-if="selectedFileCount" link type="danger" @click="clearFileSelection">清空</el-button>
-              <el-tooltip placement="top" effect="light" popper-class="probe-tip-popper">
-                <template #content>
-                  圈定后 locate/fetch 只扫描所选文件（按文件名匹配，同名文件跨实例聚合）。
-                  不选则扫描各实例活跃目录下的默认小文件集合（&lt;200M）。
-                  文件清单走缓存展示，点弹窗内"刷新清单"重新拉取。
-                </template>
-                <el-icon class="tip-icon"><QuestionFilled /></el-icon>
-              </el-tooltip>
+              <FormFieldHelp content="圈定后 locate/fetch 只扫描所选文件（按文件名匹配，同名文件跨实例聚合）。 不选则扫描各实例活跃目录下的默认小文件集合（<200M）。 文件清单走缓存展示，点弹窗内&quot;刷新清单&quot;重新拉取。" />
             </div>
           </el-form-item>
         </el-col>
@@ -802,13 +783,7 @@
           <el-form-item label="深度探查">
             <div class="control-with-tip">
               <el-checkbox v-model="form.deepScan">深度探查</el-checkbox>
-              <el-tooltip placement="top" effect="light" popper-class="probe-tip-popper">
-                <template #content>
-                  文件不限大小、目录不限活跃度，全部日志文件参与检索（历史 tid 场景必备——常规模式只扫活跃目录下的小文件，3 天前的日志躺在不活跃的大文件里探不到）。
-                  分钟级耗时，前端超时已放宽到 10 分钟。默认勾选，仅查当天日志时可取消以提速。
-                </template>
-                <el-icon class="tip-icon"><QuestionFilled /></el-icon>
-              </el-tooltip>
+              <FormFieldHelp content="文件不限大小、目录不限活跃度，全部日志文件参与检索（历史 tid 场景必备——常规模式只扫活跃目录下的小文件，3 天前的日志躺在不活跃的大文件里探不到）。 分钟级耗时，前端超时已放宽到 10 分钟。默认勾选，仅查当天日志时可取消以提速。" />
             </div>
           </el-form-item>
         </el-col>
@@ -819,10 +794,7 @@
           <el-form-item label="拉取行数">
             <div class="control-with-tip">
               <el-input-number v-model="form.maxLines" :min="10" :max="1000" :step="50" class="control-with-tip-main" />
-              <el-tooltip placement="top" effect="light" popper-class="probe-tip-popper">
-                <template #content>fetch 每应用最大拉取行数（上限 1000），命中行不足时按实际行数返回。</template>
-                <el-icon class="tip-icon"><QuestionFilled /></el-icon>
-              </el-tooltip>
+              <FormFieldHelp content="fetch 每应用最大拉取行数（上限 1000），命中行不足时按实际行数返回。" />
             </div>
           </el-form-item>
         </el-col>
@@ -830,10 +802,7 @@
           <el-form-item label="上下文行数">
             <div class="control-with-tip">
               <el-input-number v-model="form.contextLines" :min="0" :max="50" :step="5" class="control-with-tip-main" />
-              <el-tooltip placement="top" effect="light" popper-class="probe-tip-popper">
-                <template #content>命中行前后各带 N 行上下文（0-50，0=只取命中行），便于看请求前后的完整链路。</template>
-                <el-icon class="tip-icon"><QuestionFilled /></el-icon>
-              </el-tooltip>
+              <FormFieldHelp content="命中行前后各带 N 行上下文（0-50，0=只取命中行），便于看请求前后的完整链路。" />
             </div>
           </el-form-item>
         </el-col>

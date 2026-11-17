@@ -812,20 +812,20 @@
           <el-row :gutter="12">
             <el-col v-if="entryShowAppCode" :span="12">
               <el-form-item label="应用编码" required>
-                <el-select
-                  v-model="entryForm.appCode"
-                  filterable
-                  allow-create
-                  default-first-option
-                  placeholder="从探查配置选择，或手动输入"
-                  style="width: 100%"
-                >
-                  <el-option v-for="item in appCodeOptions" :key="item.value" :label="item.label" :value="item.value" />
-                </el-select>
-                <FormFieldHelp
-                  label="数据源=探查配置应用注册表"
-                  content="应用编码的唯一权威来源是「同步自动化配置页 → 来源与拉取 → 后端日志探查卡 → 应用注册表（apps）」，探查与 AI 取证均按它匹配实例，此处下拉选择即保证口径一致；清单未覆盖时可直接键入新编码，清单为空请先到上述入口维护。"
-                />
+                <!-- 控件+问号同行：flex 容器包裹（select 占满剩余宽度，问号固定右侧） -->
+                <div class="control-with-help">
+                  <el-select
+                    v-model="entryForm.appCode"
+                    filterable
+                    allow-create
+                    default-first-option
+                    placeholder="从探查配置选择，或手动输入"
+                    style="flex: 1; min-width: 0"
+                  >
+                    <el-option v-for="item in appCodeOptions" :key="item.value" :label="item.label" :value="item.value" />
+                  </el-select>
+                  <FormFieldHelp content="应用编码的唯一权威来源是「同步自动化配置页 → 来源与拉取 → 后端日志探查卡 → 应用注册表（apps）」，探查与 AI 取证均按它匹配实例，此处下拉选择即保证口径一致；清单未覆盖时可直接键入新编码，清单为空请先到上述入口维护。" />
+                </div>
               </el-form-item>
             </el-col>
             <el-col v-if="entryShowDb" :span="12">
@@ -976,6 +976,14 @@
 
   .toolbar-spacer {
     flex: 1;
+  }
+
+  /* 控件与问号同行（探查页 control-with-tip 同款）：控件占满剩余宽度，问号固定不换行 */
+  .control-with-help {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
   }
 
   .content-code {

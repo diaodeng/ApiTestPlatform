@@ -1,0 +1,38 @@
+/**
+ * FormFieldHelp 气泡全局样式（Teleport 挂 body，scoped 覆盖不到）。
+ * 观感对齐探查页 probe-tip-popper（el light 气泡）：白底浅边框小阴影，限宽换行。
+ */
+.form-field-help-popper {
+  position: absolute;
+  z-index: 3000;
+  max-width: 360px;
+  padding: 10px 12px;
+  background: #fff;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 4px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.1);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--el-text-color-regular);
+  word-break: break-all;
+}
+
+.form-field-help-popper__arrow {
+  position: absolute;
+  top: -5px;
+  width: 8px;
+  height: 8px;
+  background: #fff;
+  border-top: 1px solid var(--el-border-color-light);
+  border-left: 1px solid var(--el-border-color-light);
+  transform: rotate(45deg);
+}
+
+.form-field-help-popper.is-bottom .form-field-help-popper__arrow {
+  top: auto;
+  bottom: -5px;
+  border-top: none;
+  border-left: none;
+  border-bottom: 1px solid var(--el-border-color-light);
+  border-right: 1px solid var(--el-border-color-light);
+}

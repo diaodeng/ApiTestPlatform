@@ -9,6 +9,9 @@ import locale from 'element-plus/es/locale/lang/zh-cn'
 
 import '@/assets/styles/index.scss' // global css
 
+// FormFieldHelp 气泡浮层样式（Teleport 挂 body，scoped 覆盖不到）
+import '@/components/common/formFieldHelpTeleport.css'
+
 // hightlight相关
 // import 'highlight.js/styles/github.css'
 // 或
