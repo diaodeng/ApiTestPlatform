@@ -8,6 +8,13 @@ updated: 2026-11-13
 
 # 操作日志
 
+## [2026-11-17] REFACTOR | 问题实例详情抽屉布局改双Tab结构
+
+- 背景：用户提议详情抽屉纵向四卡片平铺（绑定列表/绑定表单/补充关系表单/关系列表）不合理，改为顶部基础信息+双tab。
+- 实现（纯前端 TicketIssueDetailDrawer.vue）：el-tabs v-model=activeTab（tickets 默认/relations）；tab1=绑定已有工单表单在上+绑定工单列表在下；tab2=补充关系维护表单在上+关系列表在下；handleClosed 重置 activeTab 回 tickets；删除 scrollToBindForm/bindFormCardRef/"快速绑定"按钮（绑定表单已固定在首tab顶部，滚动按钮失去意义）；样式删 panel-header、issue-panel 加 :first-child margin-top:0 适配 tab 内首卡片。
+- 验证：vite build 57s 过。
+- 部署：仅 Web 重建 dist。
+
 ## [2026-11-17] FIX+FEATURE | 问题实例绑定工单排除已绑定+多选批量绑定+补充关系来源标识
 
 - 背景：用户反馈①绑定工单搜索结果带出已在当前问题中的工单；②搜索列表不支持多选；③疑问"归为同一问题"后为何出现在补充关系列表（澄清：upsert_similarity_relation 故意留 similar 关系作归因复盘痕迹，source=manual/confirmed=true/置信度=相似度分；全库仅两处写关系——人工 create_relation + 归因留痕，同步/AI 不写；相似度命中不入库只在相似面板实时展示）。
