@@ -25,7 +25,7 @@
     deleteDiagDict,
   } from '@/api/ticket/diagConfig';
   import { getTicketBackendLogConfig } from '@/api/ticket/logPull';
-  import { QuestionFilled } from '@element-plus/icons-vue';
+  import FormFieldHelp from '@/components/common/FormFieldHelp.vue';
 
   const { proxy } = getCurrentInstance();
   const { projectOptions, loadProjectOptions, loadFormModuleOptions, formModuleOptions } = useOptions();
@@ -822,15 +822,10 @@
                 >
                   <el-option v-for="item in appCodeOptions" :key="item.value" :label="item.label" :value="item.value" />
                 </el-select>
-                <span class="form-tip">
-                  数据源=探查配置应用注册表
-                  <el-tooltip
-                    content="应用编码的唯一权威来源是「同步自动化配置页 → 来源与拉取 → 后端日志探查卡 → 应用注册表（apps）」，探查与 AI 取证均按它匹配实例，此处下拉选择即保证口径一致；清单未覆盖时可直接键入新编码，清单为空请先到上述入口维护。"
-                    placement="top"
-                  >
-                    <el-icon class="form-help-icon"><QuestionFilled /></el-icon>
-                  </el-tooltip>
-                </span>
+                <FormFieldHelp
+                  label="数据源=探查配置应用注册表"
+                  content="应用编码的唯一权威来源是「同步自动化配置页 → 来源与拉取 → 后端日志探查卡 → 应用注册表（apps）」，探查与 AI 取证均按它匹配实例，此处下拉选择即保证口径一致；清单未覆盖时可直接键入新编码，清单为空请先到上述入口维护。"
+                />
               </el-form-item>
             </el-col>
             <el-col v-if="entryShowDb" :span="12">
@@ -981,20 +976,6 @@
 
   .toolbar-spacer {
     flex: 1;
-  }
-
-  /* 字段内联提示（与后端日志探查配置卡 form-tip 同款）：灰字小号，与控件同行 */
-  .form-tip {
-    margin-left: 8px;
-    color: var(--el-text-color-secondary);
-    font-size: 12px;
-  }
-
-  /* 问号图标（与同步自动化页 category-expand-help 同款）：不单独换行，悬停出亮色气泡 */
-  .form-help-icon {
-    margin-left: 4px;
-    color: var(--el-text-color-secondary);
-    cursor: help;
   }
 
   .content-code {
