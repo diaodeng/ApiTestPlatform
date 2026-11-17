@@ -75,6 +75,10 @@ from modules.ticket.service.ai.ticket_embedding_service import TicketEmbeddingSe
 from modules.ticket.service.ai.ticket_prompt_service import TicketPromptService
 from modules.ticket.service.ai.ticket_similarity_case_service import TicketSimilarityCaseService
 from modules.ticket.service.ai.ticket_vector_refresh_service import TicketVectorRefreshService
+from modules.ticket.service.ai.ticket_ai_conclusion_vector_service import (
+    SIMILAR_ANALYSIS_MAX_ITEMS,
+    TicketAiConclusionVectorService,
+)
 from modules.ticket.service.diag_config.ticket_diag_config_prompt_service import TicketDiagConfigPromptService
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from modules.ticket.service.notification.ticket_notify_service import TicketNotifyService
@@ -2009,6 +2013,11 @@ class TicketAiAnalysisService:
             for item in TicketEmbeddingService.search_tickets(db, search_text, 6)
             if item.get("ticketId") != ticket.ticket_id
         ][:5]
+        # 历史案例自动关联（阶段四）：按当前工单症状检索历史 AI 分析结论（根因/修复建议），
+        # 注入 similarAnalysis 供 AI 复用历史结论；检索失败/配置未启用返回空列表不影响主链路
+        similar_analysis = TicketAiConclusionVectorService.search_similar_conclusions(
+            db, search_text, exclude_ticket_id=ticket.ticket_id
+        )
         log_content_payload: dict[str, Any] | None = None
         source_log_view_mode = "stored"
         source_log_record_id: int | None = None
@@ -2131,6 +2140,7 @@ class TicketAiAnalysisService:
             "snapshots": cls._json_safe_value(snapshots_payload),
             "latestSnapshot": cls._json_safe_value(snapshots_payload[0]) if snapshots_payload else None,
             "similarTickets": cls._json_safe_value(cls._slim_similar_tickets_for_ai(similar_tickets)),
+            "similarAnalysis": cls._json_safe_value(similar_analysis),
             "latestLogPull": cls._json_safe_value(latest_log_summary),
             "sourceLogPull": cls._json_safe_value(log_content_payload),
             "mapping": cls._json_safe_value(CamelCaseUtil.transform_result(mapping)),
@@ -2485,6 +2495,9 @@ class TicketAiAnalysisService:
    - snapshots 是历史 ACR 版本，新的结论需要说明相对上一版的变化。
    - similarTickets 是历史相似工单，若可复用经验，请写入 similar_cases、sop_suggestion、
      owner_suggestion、monitoring_suggestion。
+   - similarAnalysis 是历史相似工单的 AI 分析结论（根因/修复建议/置信度），若与当前
+     工单场景匹配，可作为排查起点复用其根因假设与修复步骤，并在 evidence 中注明
+     "参考历史分析 ticketNo"；不匹配则忽略，不要照搬。
 6. 输出严格 JSON，不要输出多余说明文本。不要调用 shell、python 或 PowerShell
    去创建、写入、拼接任何结果文件；尤其不要使用 heredoc（如 `<<EOF`、`@'...'@`）
    写 JSON。直接把最终 JSON 作为最后一条回复输出，系统会自动保存结果文件。
@@ -4720,6 +4733,9 @@ class TicketAiAnalysisService:
         # AI 摘要参与向量文本（aiSummary 字段），分析结果提交后刷新 symptom 向量，
         # 避免向量哈希过期导致相似工单不可用；幂等刷新走后台独立会话，失败只告警。
         TicketVectorRefreshService.submit_ticket_vector_refresh(ticket.ticket_id, source="ai_analysis_recovery")
+        # 历史案例自动关联（阶段四）：结构化结论向量化（scope=analysis_conclusion），
+        # 后续新工单分析时检索历史结论注入 similarAnalysis；后台独立会话失败只告警。
+        TicketAiConclusionVectorService.submit_vectorize_conclusion(ticket.ticket_id, normalized)
 
     @classmethod
     def _finalize_sync_publish_after_ai(
@@ -5398,6 +5414,9 @@ class TicketAiAnalysisService:
             # AI 摘要参与向量文本（aiSummary 字段），分析结果提交后刷新 symptom 向量，
             # 避免向量哈希过期导致相似工单不可用；幂等刷新走后台独立会话，失败只告警。
             TicketVectorRefreshService.submit_ticket_vector_refresh(ticket.ticket_id, source="ai_analysis")
+            # 历史案例自动关联（阶段四）：结构化结论向量化（scope=analysis_conclusion），
+            # 后续新工单分析时检索历史结论注入 similarAnalysis；后台独立会话失败只告警。
+            TicketAiConclusionVectorService.submit_vectorize_conclusion(ticket.ticket_id, normalized)
             cls._finalize_sync_publish_after_ai(
                 db,
                 ticket_id=ticket.ticket_id,
@@ -5908,6 +5927,15 @@ class TicketAiAnalysisService:
             for item in await TicketEmbeddingService.search_tickets_async(db, search_text, 6)
             if item.get("ticketId") != ticket.ticket_id
         ][:5]
+        # 历史案例自动关联（阶段四）：按当前工单症状检索历史 AI 分析结论（根因/修复建议），
+        # 注入 similarAnalysis 供 AI 复用历史结论；检索失败/配置未启用返回空列表不影响主链路
+        similar_analysis = await run_in_threadpool(
+            TicketAiConclusionVectorService.search_similar_conclusions,
+            db,
+            search_text,
+            SIMILAR_ANALYSIS_MAX_ITEMS,
+            ticket.ticket_id,
+        )
         # 相似度检索的分页扫描曾用 expire_all() 清空会话身份映射（批9 内存优化，
         # 异步链路已改为只 expunge 页内向量记录），但这里仍保留防御刷新：
         # 方法链中任何 commit（如日志版本回填）都会让已载入实体过期，异步会话
@@ -6045,6 +6073,7 @@ class TicketAiAnalysisService:
             "snapshots": cls._json_safe_value(snapshots_payload),
             "latestSnapshot": cls._json_safe_value(snapshots_payload[0]) if snapshots_payload else None,
             "similarTickets": cls._json_safe_value(cls._slim_similar_tickets_for_ai(similar_tickets)),
+            "similarAnalysis": cls._json_safe_value(similar_analysis),
             "latestLogPull": cls._json_safe_value(latest_log_summary),
             "sourceLogPull": cls._json_safe_value(log_content_payload),
             "mapping": cls._json_safe_value(CamelCaseUtil.transform_result(mapping)),

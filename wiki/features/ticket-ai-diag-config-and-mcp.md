@@ -357,6 +357,19 @@ CREATE TABLE ai_diag_db_column_dict (
 
 **部署**：服务端重启 + Web 重建 dist（诊断配置页新增资源类型）。无客户端改动（Playbook 走 prompt 注入，不走 MCP）。
 
+### 历史分析结论关联（similarAnalysis，2026-11-17）
+
+**定位**：阶段四第三项。下发的相似工单（similarTickets）基于工单症状向量（title+description），只能关联"症状相似"的历史工单，带不出历史任务的**分析结论**。本能力把每次 AI 分析成功后的结构化结论（root_cause/analysis_summary/symptom/fix_suggestion）向量化落库，后续新工单分析时按当前症状检索历史结论注入 `similarAnalysis` 上下文，AI 可直接复用历史根因与修复建议。
+
+**实现**（新服务 `modules/ticket/service/ai/ticket_ai_conclusion_vector_service.py`）：
+- 向量化：新 embedding_scope=`analysis_conclusion`（EmbeddingRecord，object_type=ticket、object_id=ticket_id），复用 TicketEmbeddingService 全套基础设施（embed_text/内容哈希幂等/复用判断），无新表、无 Qdrant 依赖。结论文本组装：症状→根因→分析摘要→修复建议→首个风险项。
+- 任务成功钩子：主链路与恢复链路在任务成功后 fire-and-forget 提交后台向量化（单线程池、独立会话，失败只记日志不影响任务状态；外部 Embedding 不可用时静默跳过，下次任务成功再补）。
+- 相似检索：下发构建时按工单症状文本检索（scope 独立分页扫描，复用 `iter_ticket_embedding_pages` 的 scope 参数 + `_cosine` 打分），最多 3 条，排除当前工单自身，返回 ticketId/ticketNo/title/rootCause/analysisSummary/fixSuggestion/confidence/score（文本截断 300 字符防预算膨胀）。
+- 注入点：同步/异步构建 payload 均新增 `similarAnalysis`（紧随 similarTickets），提示词补充使用指引——匹配则复用历史根因假设与修复步骤（evidence 注明"参考历史分析 ticketNo"），不匹配则忽略。
+- 旁路口径：相似度配置未启用/检索文本为空/Embedding 不可用均静默返回空列表，payload 键为空数组，行为退化为现状。
+
+**部署**：仅服务端重启。无客户端/Web 改动；存量历史结论在各自下次分析任务成功后自动补向量（无需迁移脚本）。
+
 ## 五、风险清单
 
 1. **codex CLI MCP 支持度需实测**：config.toml `[mcp_servers.*]` 的行为（启动时机、失败是否阻断 exec）需先在 dev Agent 上验证，Phase 二的第一件事。
