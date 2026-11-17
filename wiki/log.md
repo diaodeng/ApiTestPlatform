@@ -8,6 +8,15 @@ updated: 2026-11-13
 
 # 操作日志
 
+## [2026-11-17] FIX+FEATURE | 问题实例绑定工单排除已绑定+多选批量绑定+补充关系来源标识
+
+- 背景：用户反馈①绑定工单搜索结果带出已在当前问题中的工单；②搜索列表不支持多选；③疑问"归为同一问题"后为何出现在补充关系列表（澄清：upsert_similarity_relation 故意留 similar 关系作归因复盘痕迹，source=manual/confirmed=true/置信度=相似度分；全库仅两处写关系——人工 create_relation + 归因留痕，同步/AI 不写；相似度命中不入库只在相似面板实时展示）。
+- 后端：search_tickets_for_issue 加 exclude_issue_id 参数（`or_(issue_id.is_(None), issue_id != exclude)` 过滤）；TicketIssueTicketOptionQueryModel 加 excludeIssueId 字段；service 透传。ruff 过、15 用例过。
+- 前端：抽屉绑定弹窗下拉改 multiple+collapse-tags（bindForm.ticketNo→ticketNos 数组）；searchBindTickets 传 excludeIssueId；handleBindTicket 单/多选统一走 batchBindTicketIssues（原 bindTicketIssueByNo 不再被该组件引用），按 successCount/failedCount+validationErrors 反馈；补充关系列表来源列加 formatRelationSource 判定——manual+similar+confirmed 组合显示灰色"归因留痕"标签（该组合是归因动作的确定签名，人工维护 similar 默认 confirmed=false 可区分）。
+- 注意：batchBind 结果键为 validationErrors/conflicts/projectConflicts 合并展示首条原因。
+- 验证：pytest 15 passed；ruff All checks passed；vite build 55s 过。
+- 部署：服务端重启 + Web 重建 dist。
+
 ## [2026-11-17] FIX | 问题实例编辑弹窗负责人回显数字
 
 - 背景：用户反馈问题实例编辑弹窗的负责人显示数字而非人员名称。

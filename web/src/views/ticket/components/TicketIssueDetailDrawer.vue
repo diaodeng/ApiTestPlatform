@@ -96,16 +96,19 @@
           <el-form :inline="true" :model="bindForm" label-width="90px">
             <el-form-item label="工单号">
               <el-select
-                v-model="bindForm.ticketNo"
+                v-model="bindForm.ticketNos"
+                multiple
                 filterable
                 remote
                 reserve-keyword
                 clearable
-                placeholder="输入工单号或标题搜索"
+                collapse-tags
+                collapse-tags-tooltip
+                placeholder="输入工单号或标题搜索（可多选）"
                 :remote-method="searchBindTickets"
                 :loading="ticketOptionLoading"
-                style="width: 300px"
-                @focus="searchBindTickets(bindForm.ticketNo)"
+                style="width: 340px"
+                @focus="searchBindTickets(bindForm.ticketNos?.[0] || '')"
               >
                 <el-option
                   v-for="item in ticketOptions"
@@ -206,7 +209,12 @@
             <el-table-column label="置信度" width="100" align="center">
               <template #default="scope">{{ formatConfidence(scope.row.confidence) }}</template>
             </el-table-column>
-            <el-table-column label="来源" prop="source" width="100" align="center" />
+            <el-table-column label="来源" width="130" align="center">
+              <template #default="scope">
+                <el-tag v-if="formatRelationSource(scope.row) === 'attribution'" type="info" size="small">归因留痕</el-tag>
+                <span v-else>{{ scope.row.source || '-' }}</span>
+              </template>
+            </el-table-column>
             <el-table-column label="确认" width="90" align="center">
               <template #default="scope">
                 <el-tag :type="scope.row.confirmed ? 'success' : 'warning'">{{ scope.row.confirmed ? '已确认' : '待确认' }}</el-tag>
@@ -246,7 +254,7 @@
 <script setup name="TicketIssueDetailDrawer">
 import {
   addTicketRelation,
-  bindTicketIssueByNo,
+  batchBindTicketIssues,
   confirmTicketRelation,
   delTicketRelation,
   getTicketIssue,
@@ -328,7 +336,8 @@ const detailTicketOptions = computed(() =>
 
 function createDefaultBindForm() {
   return {
-    ticketNo: '',
+    // 多选工单号列表：搜索结果已排除当前问题实例下已绑定的工单
+    ticketNos: [],
     relationType: 'manual',
     confirmed: true,
     remark: '',
@@ -383,6 +392,23 @@ function formatRelationTicket(ticketNo, title) {
   const no = String(ticketNo || '').trim()
   const text = String(title || '').trim()
   return [no, text].filter(Boolean).join(' ') || '-'
+}
+
+/**
+ * 判断补充关系是否为"归为同一问题"动作的自动留痕：
+ * 该类关系 source=manual 且 confirmed=true 且 relation_type=similar，
+ * 与人工在关系表单手工维护的 similar 关系（来源可能为 manual/ai/system）无法仅靠 source 区分，
+ * 结合"已确认 + similar 类型 + 手工来源"组合判定为归因留痕，前端标灰展示。
+ * @param {object} row 补充关系行。
+ * @returns {string} attribution=归因留痕；manual=人工维护。
+ */
+function formatRelationSource(row) {
+  const source = String(row?.source || '').trim()
+  const relationType = String(row?.relationType || row?.relation_type || '').trim()
+  if (source === 'manual' && relationType === 'similar' && row?.confirmed === true) {
+    return 'attribution'
+  }
+  return 'manual'
 }
 
 function formatConfidence(value) {
@@ -476,11 +502,13 @@ function searchBindTickets(keyword) {
     return Promise.resolve([])
   }
   ticketOptionLoading.value = true
+  // 排除当前问题实例下已绑定的工单，避免搜索结果出现重复绑定候选
   return searchTicketIssueTicketOptions({
     keyword: text,
     projectId: detail.value.projectId || undefined,
     moduleId: detail.value.moduleId || undefined,
     limit: 20,
+    excludeIssueId: detail.value.issueId || undefined,
   }).then((response) => {
     ticketOptions.value = Array.isArray(response.data) ? response.data : []
     return ticketOptions.value
@@ -490,8 +518,10 @@ function searchBindTickets(keyword) {
 }
 
 function handleBindTicket() {
-  const ticketNo = String(bindForm.value.ticketNo || '').trim()
-  if (!ticketNo) {
+  const ticketNos = (Array.isArray(bindForm.value.ticketNos) ? bindForm.value.ticketNos : [bindForm.value.ticketNos])
+    .map((item) => String(item || '').trim())
+    .filter(Boolean)
+  if (!ticketNos.length) {
     proxy.$modal.msgWarning('请选择有效工单号')
     return
   }
@@ -500,13 +530,22 @@ function handleBindTicket() {
     return
   }
   binding.value = true
-  bindTicketIssueByNo(detail.value.issueId, {
-    ticketNo,
+  // 统一走批量绑定：单选与多选共用同一接口，返回成功/失败明细
+  batchBindTicketIssues({
+    issueId: detail.value.issueId,
+    ticketNos,
     relationType: bindForm.value.relationType || 'manual',
     confirmed: bindForm.value.confirmed !== false,
+    allowReassign: false,
     remark: bindForm.value.remark || '',
-  }).then(() => {
-    proxy.$modal.msgSuccess('工单绑定成功')
+  }).then((response) => {
+    const result = response?.data || {}
+    const failedItems = result.validationErrors || result.conflicts || result.projectConflicts || []
+    if (Number(result.failedCount) > 0 && failedItems.length) {
+      proxy.$modal.msgWarning(`绑定完成：成功 ${result.successCount ?? 0} 张，失败 ${result.failedCount} 张（${failedItems[0]?.reason || '原因见明细'}）`)
+    } else {
+      proxy.$modal.msgSuccess(ticketNos.length > 1 ? `已绑定 ${ticketNos.length} 张工单` : '工单绑定成功')
+    }
     bindForm.value = createDefaultBindForm()
     ticketOptions.value = []
     loadDetail()
