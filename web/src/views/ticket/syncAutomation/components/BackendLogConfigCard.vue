@@ -12,6 +12,7 @@
     probeTicketBackendLog,
   } from '@/api/ticket/logPull';
   import { listCredentialBindingOptions } from '@/api/system/credential';
+  import FormFieldHelp from '@/components/common/FormFieldHelp.vue';
 
   const { proxy } = getCurrentInstance();
 
@@ -268,12 +269,14 @@
         <el-col :xs="24" :lg="12">
           <el-form-item label="功能总开关">
             <el-switch v-model="form.enabled" inline-prompt active-text="开" inactive-text="关" />
-            <span class="form-tip">关闭后探查接口与 AI 取证准备均直接跳过</span>
+            <FormFieldHelp content="关闭后探查接口与 AI 取证准备均直接跳过" />
           </el-form-item>
         </el-col>
         <el-col :xs="24" :lg="12">
           <el-form-item label="tid 匹配策略">
-            <el-select v-model="form.tidGrepMode" class="w100">
+            <el-select
+              v-model="form.tidGrepMode" class="w100"
+            >
               <el-option
                 v-for="opt in grepModeOptions"
                 :key="opt.value"
@@ -281,6 +284,7 @@
                 :value="opt.value"
               />
             </el-select>
+            <FormFieldHelp content="tid 日志匹配方式：auto=第一段精确匹配+毫秒窗兜底；full=完整 tid 全文匹配（更准但更慢）。历史 tid 探不到时优先改用 full。" />
           </el-form-item>
         </el-col>
       </el-row>
@@ -321,9 +325,7 @@
               show-icon
               title="当前绑定的凭证已被删除或停用，请重新选择绑定（原 Cookie 内容请在凭证管理新建 http_cookie 凭证后绑定）"
             />
-            <span class="form-tip">
-              Cookie 在统一凭证管理维护（http_cookie 投影），此处只选绑定不接触明文；绑定被删后在此重新选择即可
-            </span>
+            <FormFieldHelp content="Cookie 在统一凭证管理维护（http_cookie 投影），此处只选绑定不接触明文；绑定被删除或停用后在此重新选择即可。" />
           </el-form-item>
         </el-col>
         <el-col :xs="24" :lg="12">
@@ -350,7 +352,7 @@
               :step="1000"
               :disabled="form.tidGrepMode !== 'auto'"
             />
-            <span class="form-tip">auto 模式下第一段+毫秒窗兜底的窗口宽度</span>
+            <FormFieldHelp content="auto 模式下第一段+毫秒窗兜底的窗口宽度" />
           </el-form-item>
         </el-col>
       </el-row>
@@ -370,12 +372,13 @@
                   :placeholder="`默认 ${f.def}`"
                   clearable
                 />
-                <span class="form-tip">{{ f.tip }}；内置默认 {{ f.def }}</span>
+                <FormFieldHelp :content="`${f.tip}；内置默认 ${f.def}`" />
               </el-form-item>
             </el-col>
           </el-row>
           <el-divider content-position="left">
             <span class="form-tip">统一限额与产物存活（保存到配置顶层，随每次探查下发给 Agent）</span>
+            <FormFieldHelp content="限额与产物存活统一保存在配置顶层 caps 节点，随每次探查请求下发给 Agent 生效；单次执行参数弹窗里临时覆盖的值仅对当次生效。" />
           </el-divider>
           <el-row :gutter="24">
             <el-col v-for="f in limitFields" :key="f.key" :xs="24" :lg="12">
@@ -387,7 +390,7 @@
                   :placeholder="`默认 ${f.def} ${f.unit}`"
                   clearable
                 />
-                <span class="form-tip">{{ f.tip }}；默认 {{ f.def }} {{ f.unit }}</span>
+                <FormFieldHelp :content="`${f.tip}；默认 ${f.def} ${f.unit}`" />
               </el-form-item>
             </el-col>
           </el-row>
@@ -398,6 +401,7 @@
     <el-divider content-position="left">
       应用注册表
       <span class="form-tip" style="margin-left: 8px">实例枚举与日志目录推导参数；勾选"默认候选"的应用参与默认探测</span>
+      <FormFieldHelp content="应用编码（appCode）是唯一权威标识：探查/拉取/AI 诊断资源均按它匹配实例；sysCode/projectCode/domain 用于实例枚举与容器日志目录推导。AI诊断配置页「后端应用」资源的应用编码下拉数据源即此清单。" />
     </el-divider>
     <el-space class="mb8">
       <el-button type="primary" size="small" @click="openAppDialog(null)">新增应用</el-button>
@@ -457,7 +461,7 @@
       </el-form-item>
       <el-form-item label="默认候选">
         <el-switch v-model="appEditing.defaultCandidate" />
-        <span class="form-tip">未指定应用列表时默认探测这些应用</span>
+        <FormFieldHelp content="未指定应用列表时默认探测这些应用" />
       </el-form-item>
       <el-form-item label="启用">
         <el-switch v-model="appEditing.enabled" />
