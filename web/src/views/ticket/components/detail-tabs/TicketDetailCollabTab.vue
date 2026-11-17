@@ -495,10 +495,9 @@
    * @returns {Promise<void>} 刷新完成 Promise。
    */
   function refreshAfterChanged() {
-    if (hasExternalDetail.value) {
-      emit('changed');
-      return Promise.resolve();
-    }
+    // external 宿主场景下也必须先本地刷新：refreshDetail 的 external 分支会重新拉取
+    // 消息流+快照并重置表单，若只 emit('changed')，父组件仅刷详情 prop 不刷消息，
+    // 会导致新提交的追问不进会话列表（需重进页面才显示）
     return refreshDetail().then(() => {
       emit('changed');
     });
