@@ -8,6 +8,16 @@ updated: 2026-11-13
 
 # 操作日志
 
+## [2026-11-17] REFACTOR | 问题实例列表操作入口重构+绑定表单组件化+严重等级显示修复
+
+- 背景：用户指出①列表"详情"与"绑定工单"打开同一个抽屉=同一功能；②绑定表单应抽公共组件避免双份维护；③详情抽屉严重等级直显 code；④操作列按钮换行。
+- 组件化：新建 `detail-shared/TicketIssueBindForm.vue`——绑定已有工单表单（多选搜索 excludeIssueId + 批量绑定提交 + 成功/失败反馈）整体抽离，props: issueId/projectId/moduleId，emit success；抽屉 Tab1 与列表新弹窗两处共用。
+- 入口分离：列表"绑定工单"按钮改 openIssueBindTickets——独立 el-dialog（含问题编号标题上下文）直出绑定表单，权限从 ticket:issue:query 收紧为 ticket:issue:bind（原按钮无绑定权限也可见）；成功后关弹窗刷新列表；"详情"按钮保留抽屉。
+- 修复：详情抽屉严重等级 formatIssueSeverity 转名称（severityOptions，未命中回退原值，与列表页同口径）；操作列 270→310。
+- 清理：抽屉删除内联 bindForm/ticketOptions/searchBindTickets/handleBindTicket/formatTicketOption/createDefaultBindForm，imports 收敛（batchBindTicketIssues/searchTicketIssueTicketOptions 移入公共组件）。
+- 验证：vite build 51s 过。
+- 部署：仅 Web 重建 dist。
+
 ## [2026-11-17] REFACTOR | 问题实例详情抽屉布局改双Tab结构
 
 - 背景：用户提议详情抽屉纵向四卡片平铺（绑定列表/绑定表单/补充关系表单/关系列表）不合理，改为顶部基础信息+双tab。

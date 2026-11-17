@@ -15,7 +15,7 @@
           </el-descriptions-item>
           <el-descriptions-item label="影响工单数">{{ detail.affectedTicketCount ?? 0 }}</el-descriptions-item>
           <el-descriptions-item label="标题" :span="2">{{ detail.title || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="严重等级">{{ detail.severity || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="严重等级">{{ formatIssueSeverity(detail.severity) }}</el-descriptions-item>
           <el-descriptions-item label="项目">{{ detail.projectName || '-' }}</el-descriptions-item>
           <el-descriptions-item label="模块">{{ detail.moduleName || '-' }}</el-descriptions-item>
           <el-descriptions-item label="根因分类">{{ formatStatOption(rootCauseTypeOptions, detail.rootCauseType) }}</el-descriptions-item>
@@ -40,46 +40,12 @@
               <template #header>
                 <span>绑定已有工单</span>
               </template>
-              <el-form :inline="true" :model="bindForm" label-width="90px">
-                <el-form-item label="工单号">
-                  <el-select
-                    v-model="bindForm.ticketNos"
-                    multiple
-                    filterable
-                    remote
-                    reserve-keyword
-                    clearable
-                    collapse-tags
-                    collapse-tags-tooltip
-                    placeholder="输入工单号或标题搜索（可多选）"
-                    :remote-method="searchBindTickets"
-                    :loading="ticketOptionLoading"
-                    style="width: 340px"
-                    @focus="searchBindTickets(bindForm.ticketNos?.[0] || '')"
-                  >
-                    <el-option
-                      v-for="item in ticketOptions"
-                      :key="item.ticketId"
-                      :label="formatTicketOption(item)"
-                      :value="item.ticketNo"
-                    />
-                  </el-select>
-                </el-form-item>
-                <el-form-item label="归因类型">
-                  <el-select v-model="bindForm.relationType" style="width: 160px">
-                    <el-option v-for="item in relationTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
-                  </el-select>
-                </el-form-item>
-                <el-form-item label="已确认">
-                  <el-switch v-model="bindForm.confirmed" />
-                </el-form-item>
-                <el-form-item label="备注">
-                  <el-input v-model="bindForm.remark" placeholder="可选" style="width: 260px" />
-                </el-form-item>
-                <el-form-item>
-                  <el-button type="primary" :loading="binding" @click="handleBindTicket">绑定到当前问题</el-button>
-                </el-form-item>
-              </el-form>
+              <TicketIssueBindForm
+                :issue-id="detail.issueId"
+                :project-id="detail.projectId"
+                :module-id="detail.moduleId"
+                @success="handleBindSuccess"
+              />
             </el-card>
 
             <el-card shadow="never" class="issue-panel mt16">
@@ -260,16 +226,15 @@
 <script setup name="TicketIssueDetailDrawer">
 import {
   addTicketRelation,
-  batchBindTicketIssues,
   confirmTicketRelation,
   delTicketRelation,
   getTicketIssue,
-  searchTicketIssueTicketOptions,
   unbindTicketIssue,
 } from '@/api/ticket/ticket'
-import { resolveTicketDetailUrl } from '../constants'
+import { resolveTicketDetailUrl, severityOptions } from '../constants'
 import { useWorkflow } from '../hooks/useWorkflow'
 import { useOptions } from '../hooks/useOptions'
+import TicketIssueBindForm from './detail-shared/TicketIssueBindForm.vue'
 
 const props = defineProps({
   // 是否打开抽屉（v-model）
@@ -292,15 +257,11 @@ const { rootCauseTypeOptions, loadStatClassificationOptions, formatStatOption } 
 loadStatClassificationOptions()
 
 const detailLoading = ref(false)
-const binding = ref(false)
-const ticketOptionLoading = ref(false)
-const ticketOptions = ref([])
 const relationSaving = ref(false)
 const detail = ref({})
 // 详情抽屉 tab：tickets=绑定工单（默认），relations=补充关系
 const activeTab = ref('tickets')
 
-const bindForm = ref(createDefaultBindForm())
 const relationForm = ref(createDefaultRelationForm())
 
 // 工单状态选项：合并自定义工作流状态节点，用于把绑定工单的状态 code 转成状态名称
@@ -341,16 +302,6 @@ const detailTicketOptions = computed(() =>
   }))
 )
 
-function createDefaultBindForm() {
-  return {
-    // 多选工单号列表：搜索结果已排除当前问题实例下已绑定的工单
-    ticketNos: [],
-    relationType: 'manual',
-    confirmed: true,
-    remark: '',
-  }
-}
-
 function createDefaultRelationForm() {
   return {
     sourceTicketId: undefined,
@@ -371,6 +322,18 @@ function getIssueStatusTagType(value) {
 function formatIssueStatus(value) {
   const item = issueStatusOptions.find((row) => row.value === String(value || '').trim())
   return item?.label || value || '-'
+}
+
+/**
+ * 严重等级编码转名称：命中 severityOptions 显示 label，未命中回退原值（兼容历史数据）。
+ * @param {string} value 严重等级编码。
+ * @returns {string} 显示文本。
+ */
+function formatIssueSeverity(value) {
+  const text = String(value || '').trim()
+  if (!text) return '-'
+  const option = severityOptions.find((row) => String(row.value) === text)
+  return option?.label || text
 }
 
 /**
@@ -424,10 +387,6 @@ function formatConfidence(value) {
   }
   const numeric = Number(value)
   return Number.isFinite(numeric) ? numeric.toFixed(2) : String(value)
-}
-
-function formatTicketOption(item) {
-  return [item.ticketNo, item.title, item.status ? `【${item.status}】` : ''].filter(Boolean).join(' ')
 }
 
 /**
@@ -502,64 +461,13 @@ onMounted(() => {
   loadWorkflowConfig()
 })
 
-function searchBindTickets(keyword) {
-  const text = String(keyword || '').trim()
-  if (!text) {
-    ticketOptions.value = []
-    return Promise.resolve([])
-  }
-  ticketOptionLoading.value = true
-  // 排除当前问题实例下已绑定的工单，避免搜索结果出现重复绑定候选
-  return searchTicketIssueTicketOptions({
-    keyword: text,
-    projectId: detail.value.projectId || undefined,
-    moduleId: detail.value.moduleId || undefined,
-    limit: 20,
-    excludeIssueId: detail.value.issueId || undefined,
-  }).then((response) => {
-    ticketOptions.value = Array.isArray(response.data) ? response.data : []
-    return ticketOptions.value
-  }).finally(() => {
-    ticketOptionLoading.value = false
-  })
-}
-
-function handleBindTicket() {
-  const ticketNos = (Array.isArray(bindForm.value.ticketNos) ? bindForm.value.ticketNos : [bindForm.value.ticketNos])
-    .map((item) => String(item || '').trim())
-    .filter(Boolean)
-  if (!ticketNos.length) {
-    proxy.$modal.msgWarning('请选择有效工单号')
-    return
-  }
-  if (!detail.value.issueId) {
-    proxy.$modal.msgWarning('当前问题实例不存在')
-    return
-  }
-  binding.value = true
-  // 统一走批量绑定：单选与多选共用同一接口，返回成功/失败明细
-  batchBindTicketIssues({
-    issueId: detail.value.issueId,
-    ticketNos,
-    relationType: bindForm.value.relationType || 'manual',
-    confirmed: bindForm.value.confirmed !== false,
-    allowReassign: false,
-    remark: bindForm.value.remark || '',
-  }).then((response) => {
-    const result = response?.data || {}
-    const failedItems = result.validationErrors || result.conflicts || result.projectConflicts || []
-    if (Number(result.failedCount) > 0 && failedItems.length) {
-      proxy.$modal.msgWarning(`绑定完成：成功 ${result.successCount ?? 0} 张，失败 ${result.failedCount} 张（${failedItems[0]?.reason || '原因见明细'}）`)
-    } else {
-      proxy.$modal.msgSuccess(ticketNos.length > 1 ? `已绑定 ${ticketNos.length} 张工单` : '工单绑定成功')
-    }
-    bindForm.value = createDefaultBindForm()
-    ticketOptions.value = []
-    loadDetail()
-    emit('changed')
-  }).finally(() => {
-    binding.value = false
-  })
+/**
+ * 绑定表单组件提交成功后刷新详情并通知父页面。
+ * @returns {void}
+ */
+function handleBindSuccess() {
+  loadDetail()
+  emit('changed')
 }
 
 function handleAddRelation() {
@@ -660,9 +568,7 @@ function openExternalTicketLink(ticketRow) {
  * detail 保留不清空，避免关闭动画期间内容闪空；tab 回到默认的绑定工单页。
  */
 function handleClosed() {
-  bindForm.value = createDefaultBindForm()
   relationForm.value = createDefaultRelationForm()
-  ticketOptions.value = []
   activeTab.value = 'tickets'
 }
 </script>
