@@ -502,9 +502,33 @@ function loadModuleOptions() {
 }
 
 function loadOwnerOptions() {
-  return listTicketUserOptions().then((response) => {
+  // 用户选项接口默认只返回 20 条（按 user_id 升序），存量负责人可能不在其中导致回显数字，放宽到上限 100
+  return listTicketUserOptions({ limit: 100 }).then((response) => {
     ownerOptions.value = normalizeOptionRows(response.data)
   })
+}
+
+/**
+ * 确保编辑弹窗负责人下拉能解析当前值：当前 ownerId 不在已加载选项中时，
+ * 用存量负责人名称补一条兜底选项，避免 el-select 回显原始数字ID。
+ * @param {string|number} ownerId 存量负责人ID。
+ * @param {string} ownerName 存量负责人名称。
+ * @returns {void}
+ */
+function ensureOwnerOptionVisible(ownerId, ownerName) {
+  if (ownerId === '' || ownerId === undefined || ownerId === null) return
+  const exists = ownerOptions.value.some((item) => Number(item.userId) === Number(ownerId))
+  if (exists) return
+  const storedName = String(ownerName || '').trim()
+  ownerOptions.value = [
+    {
+      userId: ownerId,
+      userName: '',
+      nickName: storedName,
+      label: storedName || `用户${ownerId}`,
+    },
+    ...ownerOptions.value,
+  ]
 }
 
 function loadProblemPatternOptions() {
@@ -755,6 +779,10 @@ function handleDelete(row) {
 
 function buildFormFromIssue(issue) {
   const data = issue || {}
+  const resolvedOwnerId = data.ownerId || data.owner_id || ''
+  const resolvedOwnerName = data.ownerName || data.owner_name || ''
+  // 存量负责人可能不在已加载的用户选项中，补兜底选项避免下拉回显数字ID
+  ensureOwnerOptionVisible(resolvedOwnerId, resolvedOwnerName)
   return {
     issueId: data.issueId || data.issue_id,
     issueNo: data.issueNo || data.issue_no || '',
@@ -769,8 +797,8 @@ function buildFormFromIssue(issue) {
     rootCauseType: data.rootCauseType || data.root_cause_type || '',
     problemPatternCode: data.problemPatternCode || data.problem_pattern_code || '',
     problemPatternName: data.problemPatternName || data.problem_pattern_name || '',
-    ownerId: data.ownerId || data.owner_id || '',
-    ownerName: data.ownerName || data.owner_name || '',
+    ownerId: resolvedOwnerId,
+    ownerName: resolvedOwnerName,
     remark: data.remark || '',
   }
 }

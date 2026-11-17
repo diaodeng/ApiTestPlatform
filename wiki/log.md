@@ -8,6 +8,13 @@ updated: 2026-11-13
 
 # 操作日志
 
+## [2026-11-17] FIX | 问题实例编辑弹窗负责人回显数字
+
+- 背景：用户反馈问题实例编辑弹窗的负责人显示数字而非人员名称。
+- 根因：下拉选项接口 `/ticket/users/options`（get_user_options）默认 limit=20 按 user_id 升序，存量实例的 ownerId 不在前 20 人时 el-select 匹配不到选项回显原始数字 ID。
+- 修复（纯前端 issue/index.vue）：loadOwnerOptions 传 limit:100（接口上限 100）；新增 ensureOwnerOptionVisible——buildFormFromIssue 回显时当前 ownerId 不在已加载选项中则用存量 owner_name 补一条兜底选项（label 用存储名称），保证显示名称而非数字。
+- 验证：vite build 通过。
+
 ## [2026-11-17] FEATURE | 问题实例删除功能（软删除+自动解绑归因+独立权限）
 
 - 背景：归因规则重构后用户追加需求——建错的问题实例需要可删除；要求确认弹窗提示 + 权限控制。
