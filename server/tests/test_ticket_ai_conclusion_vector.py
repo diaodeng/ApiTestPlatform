@@ -218,3 +218,83 @@ def _fake_iter_pages(vectors):
         yield records
 
     return _iter
+
+
+# ---------- search_similar_conclusions_async（异步链路回归，2026-11-17）----------
+
+@pytest.mark.asyncio
+async def test_search_async_returns_empty_when_disabled_or_blank(db_session):
+    """异步版：配置未启用/检索文本为空返回空列表（旁路语义）。"""
+    assert await TicketAiConclusionVectorService.search_similar_conclusions_async(
+        db_session, "", config={"enabled": True}
+    ) == []
+    assert await TicketAiConclusionVectorService.search_similar_conclusions_async(
+        db_session, "支付超时", config={"enabled": False}
+    ) == []
+
+
+@pytest.mark.asyncio
+async def test_search_async_scores_and_excludes_self(db_session):
+    """异步版：余弦打分排序 + 排除当前工单自身 + 文本截断（真实异步 ORM + mock embed）。
+
+    回归背景：异步链路曾用 run_in_threadpool 把 AsyncSession 传进同步版导致
+    'AsyncSession' object has no attribute 'query'（2026-11-17 prod 复现），
+    本用例验证异步版在真实 AsyncSession 上可正常执行。
+    """
+    from unittest.mock import patch
+
+    vectors = {
+        100: [1.0, 0.0, 0.0],
+        200: [0.0, 1.0, 0.0],
+        300: [0.9, 0.1, 0.0],  # 当前工单自身，应被排除
+    }
+
+    async def _fake_embed_async(text, config=None, token_usage_out=None):
+        return [1.0, 0.0, 0.0]  # 查询向量与工单100结论同向
+
+    async def _fake_get_ticket(db_, ticket_id):
+        if ticket_id == 100:
+            return SimpleTicket(100, "INC-100", "支付超时工单", {"root_cause": "网关超时过短" * 50, "confidence": 0.9})
+        if ticket_id == 200:
+            return SimpleTicket(200, "INC-200", "库存同步工单", {"root_cause": "库存接口超时"})
+        return None
+
+    def _fake_iter_pages_async(vectors_):
+        async def _iter(db, model, version, embedding_scope=None, page_size=None, object_ids=None):
+            records = []
+            for ticket_id, vec in vectors_.items():
+                records.append(
+                    EmbeddingRecord(
+                        object_type="ticket",
+                        object_id=ticket_id,
+                        embedding_scope=SCOPE_ANALYSIS_CONCLUSION,
+                        embedding_model=model,
+                        embedding_version=version,
+                        embedding_dimension=len(vec),
+                        embedding=vec,
+                        content_hash="x",
+                        quality_status="ready",
+                    )
+                )
+            yield records
+
+        return _iter
+
+    with patch.object(conclusion_module.TicketEmbeddingService, "embed_text_async", side_effect=_fake_embed_async), \
+         patch.object(conclusion_module.TicketDao, "get_ticket_by_id", side_effect=_fake_get_ticket), \
+         patch.object(
+             conclusion_module.TicketDao,
+             "iter_ticket_embedding_pages_async",
+             side_effect=_fake_iter_pages_async(vectors),
+         ):
+        results = await TicketAiConclusionVectorService.search_similar_conclusions_async(
+            db_session,
+            "支付超时",
+            exclude_ticket_id=300,
+            config={"enabled": True, "threshold": 0.05, "embedding": {"model": "local-hash", "version": "v1"}},
+        )
+
+    assert [r["ticketId"] for r in results] == ["100"]  # 200 正交被低分过滤，300 被排除
+    entry = results[0]
+    assert len(entry["rootCause"]) <= 300
+    assert entry["ticketNo"] == "INC-100" and entry["confidence"] == 0.9

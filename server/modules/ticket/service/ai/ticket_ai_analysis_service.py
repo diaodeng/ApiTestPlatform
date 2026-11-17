@@ -5928,9 +5928,11 @@ class TicketAiAnalysisService:
             if item.get("ticketId") != ticket.ticket_id
         ][:5]
         # 历史案例自动关联（阶段四）：按当前工单症状检索历史 AI 分析结论（根因/修复建议），
-        # 注入 similarAnalysis 供 AI 复用历史结论；检索失败/配置未启用返回空列表不影响主链路
-        similar_analysis = await run_in_threadpool(
-            TicketAiConclusionVectorService.search_similar_conclusions,
+        # 注入 similarAnalysis 供 AI 复用历史结论；检索失败/配置未启用返回空列表不影响主链路。
+        # 必须走异步版方法：此前用 run_in_threadpool 把 AsyncSession 传进同步版，
+        # 同步版内部 db.query 直接抛 'AsyncSession' object has no attribute 'query'
+        # （2026-11-17 prod 复现，提交 AI 分析接口 500）。
+        similar_analysis = await TicketAiConclusionVectorService.search_similar_conclusions_async(
             db,
             search_text,
             SIMILAR_ANALYSIS_MAX_ITEMS,
