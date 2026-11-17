@@ -1,8 +1,16 @@
 <script setup name="TicketDetailOverviewTab">
   import { computed, getCurrentInstance, ref, watch } from 'vue';
-  import { bindTicketIssueFromSimilar, getTicketStatusSummary, getTicketSummary, generateTicketStatusSummary } from '@/api/ticket/ticket';
+  import {
+    bindTicketIssueFromSimilar,
+    createAndBindTicketIssue,
+    getTicketStatusSummary,
+    getTicketSummary,
+    generateTicketStatusSummary,
+  } from '@/api/ticket/ticket';
   import TicketSimilarPanel from '../detail-shared/TicketSimilarPanel.vue';
   import MarkdownView from '@/components/common/MarkdownView.vue';
+  import { severityOptions } from '../../constants';
+  import { useOptions } from '../../hooks/useOptions';
 
   const props = defineProps({
     ticketId: {
@@ -67,6 +75,13 @@
   const loading = ref(false);
   const detail = ref({});
   const issueActionLoading = ref(false);
+  // 相似工单归因：新建问题实例弹窗状态（双方均未绑定问题实例时由用户确认后创建）
+  const issueCreateBindOpen = ref(false);
+  const issueCreateBindForm = ref({});
+  // 待归因的相似工单（新建实例成功后需一并绑定到新实例）
+  const pendingSimilarTicket = ref(null);
+  const { rootCauseTypeOptions, loadStatClassificationOptions } = useOptions();
+  loadStatClassificationOptions();
   // 状态一句话总结（给人看）：优先取详情透出字段，缺失时单独调接口兜底
   const statusSummaryLoading = ref(false);
   const statusSummaryText = ref('');
@@ -259,7 +274,24 @@
   }
 
   /**
+   * 判断相似工单是否与当前工单已属于同一问题实例。
+   * 相似候选来自工单实体序列化，含 issueId 字段；同实例时无需再归因。
+   * @param {object} item 相似工单候选。
+   * @returns {boolean} 是否已同实例。
+   */
+  function isSameIssue(item) {
+    const currentIssueId = detail.value?.issueId || detail.value?.issue_id;
+    const itemIssueId = item?.issueId || item?.issue_id;
+    if (!currentIssueId || !itemIssueId) return false;
+    return String(currentIssueId) === String(itemIssueId);
+  }
+
+  /**
    * 将当前工单与相似工单归入同一问题（共享相似面板回传事件）。
+   * 归因语义以当前工单为中心：
+   * 1. 双方均未绑实例：弹"新建问题实例并绑定"弹窗（用户选否则不处理）；
+   * 2. 当前工单已绑实例：提示问题名称与ID，确认后把相似工单归入当前工单的实例（后端执行）；
+   * 3. 当前工单未绑、相似工单已绑：复用相似工单的实例（后端执行，前端确认文案）。
    * @param {object} item 相似工单。
    * @returns {void}
    */
@@ -269,19 +301,114 @@
       proxy.$modal.msgWarning('相似工单ID无效，无法归因');
       return;
     }
+    if (isSameIssue(item)) {
+      proxy.$modal.msgInfo('当前工单与该相似工单已属于同一问题实例');
+      return;
+    }
+    // 双方均未绑定问题实例：不请求后端（后端已禁止自动创建），直接弹新建实例弹窗
+    const currentIssueId = detail.value?.issueId || detail.value?.issue_id;
+    const itemIssueId = item?.issueId || item?.issue_id;
+    if (!currentIssueId && !itemIssueId) {
+      pendingSimilarTicket.value = { ...item, ticketId: similarTicketId };
+      openIssueCreateBindDialog();
+      return;
+    }
+    // 当前工单已绑实例：提示语中展示问题名称与ID，确认后把相似工单归入该实例
+    const currentIssueTitle = detail.value?.issueTitle || detail.value?.issue_title || '';
+    const confirmText = currentIssueId
+      ? `将相似工单 ${item.ticketNo || similarTicketId} 归入当前工单所属问题【${currentIssueTitle || currentIssueId}】（ID: ${currentIssueId}）？确认后该工单将绑定到同一问题实例。`
+      : `当前工单未关联问题实例，将归入相似工单 ${item.ticketNo || similarTicketId} 所属的问题实例，是否确认？`;
     proxy.$modal
-      .confirm(`是否确认将当前工单与 ${item.ticketNo || similarTicketId} 归入同一问题？`)
+      .confirm(confirmText)
       .then(() => {
         issueActionLoading.value = true;
         return bindTicketIssueFromSimilar(resolvedTicketId.value, {
           similarTicketId,
           confidence: item.score,
           relationType: 'similar',
+        }).then(() => {
+          proxy.$modal.msgSuccess('相似工单归因已确认');
+          return refreshOverviewAfterChanged();
+        });
+      })
+      .catch((error) => {
+        // 后端兜底（如本地数据陈旧：前端以为已绑、后端判定双方均未绑）时引导走新建实例弹窗
+        if (error?.message && String(error.message).includes('均未关联问题实例')) {
+          pendingSimilarTicket.value = { ...item, ticketId: similarTicketId };
+          openIssueCreateBindDialog();
+          return;
+        }
+        if (error !== 'cancel' && error?.message) {
+          proxy.$modal.msgError(error.message);
+        }
+      })
+      .finally(() => {
+        issueActionLoading.value = false;
+      });
+  }
+
+  /**
+   * 按当前工单信息预填新建问题实例表单（与详情页"新建问题实例并绑定"字段一致）。
+   * @returns {void}
+   */
+  function openIssueCreateBindDialog() {
+    issueCreateBindForm.value = {
+      title: detail.value.issueTitle || detail.value.title || '',
+      summary: detail.value.rootCause || detail.value.description || '',
+      status: 'open',
+      severity: detail.value.severity || detail.value.internalPriority || '',
+      projectId: detail.value.projectId || undefined,
+      projectName: detail.value.projectName || detail.value.merchantName || '',
+      moduleId: detail.value.moduleId || undefined,
+      moduleName: detail.value.moduleName || '',
+      rootCauseType: detail.value.rootCauseType || '',
+      problemPatternCode: detail.value.problemPatternCode || '',
+      problemPatternName: detail.value.problemPatternName || '',
+      ownerId: detail.value.internalOwnerId || detail.value.currentAssigneeId || undefined,
+      ownerName: detail.value.internalOwnerName || detail.value.currentAssigneeName || '',
+      relationType: 'similar',
+      confirmed: true,
+    };
+    issueCreateBindOpen.value = true;
+  }
+
+  /**
+   * 提交新建问题实例并绑定：先建实例绑当前工单，再把相似工单归入同一实例。
+   * @returns {void}
+   */
+  function submitIssueCreateBind() {
+    const titleText = String(issueCreateBindForm.value.title || '').trim();
+    if (!titleText) {
+      proxy.$modal.msgWarning('问题标题不能为空');
+      return;
+    }
+    const similarTicketId = Number(pendingSimilarTicket.value?.ticketId || 0);
+    issueActionLoading.value = true;
+    createAndBindTicketIssue(resolvedTicketId.value, {
+      ...issueCreateBindForm.value,
+      title: titleText,
+    })
+      .then(() => {
+        // 新实例已绑定当前工单；相似工单再走一次归因接口即可复用该实例
+        if (!similarTicketId) {
+          return undefined;
+        }
+        return bindTicketIssueFromSimilar(resolvedTicketId.value, {
+          similarTicketId,
+          confidence: pendingSimilarTicket.value?.score,
+          relationType: 'similar',
         });
       })
       .then(() => {
-        proxy.$modal.msgSuccess('相似工单归因已确认');
-        refreshOverviewAfterChanged();
+        proxy.$modal.msgSuccess('问题实例已创建，两张工单已归入同一问题');
+        issueCreateBindOpen.value = false;
+        pendingSimilarTicket.value = null;
+        return refreshOverviewAfterChanged();
+      })
+      .catch((error) => {
+        if (error !== 'cancel' && error?.message) {
+          proxy.$modal.msgError(error.message);
+        }
       })
       .finally(() => {
         issueActionLoading.value = false;
@@ -461,11 +588,92 @@
         :similarity-case="similarityCase"
         :allow-case-action="true"
         :case-action-loading="caseActionLoading"
+        :same-issue-check="isSameIssue"
         @bind-issue="bindSimilarIssue"
         @case-action="(status) => emit('case-action', status)"
       />
     </el-col>
   </el-row>
+
+  <!-- 新建问题实例并绑定：双方均未绑定时从"归入同一问题"入口进入，创建后两张工单一并归入 -->
+  <el-dialog
+    v-model="issueCreateBindOpen"
+    title="新建问题实例并绑定"
+    width="640px"
+    append-to-body
+    destroy-on-close
+  >
+    <el-alert
+      type="info"
+      show-icon
+      :closable="false"
+      class="mb12"
+      :title="`将为当前工单创建问题实例，并把相似工单 ${pendingSimilarTicket?.ticketNo || '-'} 一并归入该问题`"
+    />
+    <el-form :model="issueCreateBindForm" label-width="100px">
+      <el-form-item label="问题标题" required>
+        <el-input v-model="issueCreateBindForm.title" maxlength="500" show-word-limit />
+      </el-form-item>
+      <el-form-item label="问题摘要">
+        <el-input v-model="issueCreateBindForm.summary" type="textarea" :rows="3" />
+      </el-form-item>
+      <el-row :gutter="16">
+        <el-col :span="12">
+          <el-form-item label="状态">
+            <el-select v-model="issueCreateBindForm.status" style="width: 100%">
+              <el-option label="待处理" value="open" />
+              <el-option label="处理中" value="processing" />
+              <el-option label="已解决" value="resolved" />
+              <el-option label="已关闭" value="closed" />
+            </el-select>
+          </el-form-item>
+        </el-col>
+        <el-col :span="12">
+          <el-form-item label="严重等级">
+            <el-select v-model="issueCreateBindForm.severity" clearable style="width: 100%">
+              <el-option
+                v-for="item in severityOptions"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+              />
+            </el-select>
+          </el-form-item>
+        </el-col>
+      </el-row>
+      <el-row :gutter="16">
+        <el-col :span="12">
+          <el-form-item label="项目">{{ issueCreateBindForm.projectName || '-' }}</el-form-item>
+        </el-col>
+        <el-col :span="12">
+          <el-form-item label="模块">{{ issueCreateBindForm.moduleName || '-' }}</el-form-item>
+        </el-col>
+      </el-row>
+      <el-row :gutter="16">
+        <el-col :span="12">
+          <el-form-item label="根因分类">
+            <el-select v-model="issueCreateBindForm.rootCauseType" clearable filterable style="width: 100%">
+              <el-option
+                v-for="item in rootCauseTypeOptions"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+              />
+            </el-select>
+          </el-form-item>
+        </el-col>
+        <el-col :span="12">
+          <el-form-item label="负责人">{{ issueCreateBindForm.ownerName || '-' }}</el-form-item>
+        </el-col>
+      </el-row>
+    </el-form>
+    <template #footer>
+      <el-button @click="issueCreateBindOpen = false">取消</el-button>
+      <el-button type="primary" :loading="issueActionLoading" @click="submitIssueCreateBind">
+        确认创建并绑定
+      </el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <style scoped>

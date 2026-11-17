@@ -102,10 +102,14 @@
           <el-tag :type="getIssueStatusTagType(scope.row.status)">{{ formatIssueStatus(scope.row.status) }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column v-if="isIssueColumnVisible('severity')" label="严重等级" prop="severity" width="110" show-overflow-tooltip />
+      <el-table-column v-if="isIssueColumnVisible('severity')" label="严重等级" prop="severity" width="110" show-overflow-tooltip>
+        <template #default="scope">{{ formatSeverity(scope.row.severity) }}</template>
+      </el-table-column>
       <el-table-column v-if="isIssueColumnVisible('projectName')" label="项目" prop="projectName" min-width="160" show-overflow-tooltip />
       <el-table-column v-if="isIssueColumnVisible('moduleName')" label="模块" prop="moduleName" min-width="180" show-overflow-tooltip />
-      <el-table-column v-if="isIssueColumnVisible('rootCauseType')" label="根因分类" prop="rootCauseType" min-width="150" show-overflow-tooltip />
+      <el-table-column v-if="isIssueColumnVisible('rootCauseType')" label="根因分类" prop="rootCauseType" min-width="150" show-overflow-tooltip>
+        <template #default="scope">{{ formatRootCauseType(scope.row.rootCauseType) }}</template>
+      </el-table-column>
       <el-table-column v-if="isIssueColumnVisible('problemPatternName')" label="细分问题" prop="problemPatternName" min-width="180" show-overflow-tooltip />
       <el-table-column v-if="isIssueColumnVisible('ownerName')" label="负责人" prop="ownerName" min-width="140" show-overflow-tooltip />
       <el-table-column v-if="isIssueColumnVisible('affectedTicketCount')" label="影响工单数" prop="affectedTicketCount" width="110" align="center" />
@@ -341,6 +345,7 @@ const projectOptions = ref([])
 const allModuleOptions = ref([])
 const ownerOptions = ref([])
 const problemPatternOptions = ref([])
+const rootCauseTypeOptions = ref([])
 const columnConfigOpen = ref(false)
 const selectedIssueRows = ref([])
 const issueTicketExportDialogOpen = ref(false)
@@ -502,9 +507,36 @@ function loadProblemPatternOptions() {
   return getTicketStatClassificationOptions().then((response) => {
     const config = response.data || {}
     problemPatternOptions.value = normalizeOptionRows(config.problemPatterns)
+    // 根因分类选项与细分问题同源（统计分类配置接口），一并加载供编辑下拉与列表名称显示
+    rootCauseTypeOptions.value = normalizeOptionRows(config.rootCauseTypes)
   }).catch(() => {
     problemPatternOptions.value = []
+    rootCauseTypeOptions.value = []
   })
+}
+
+/**
+ * 根因分类编码转名称：命中选项显示 label，未命中回退原值（兼容历史数据）。
+ * @param {string} value 根因分类编码。
+ * @returns {string} 显示文本。
+ */
+function formatRootCauseType(value) {
+  const text = String(value || '').trim()
+  if (!text) return '-'
+  const option = rootCauseTypeOptions.value.find((item) => String(item.value) === text)
+  return option?.label || text
+}
+
+/**
+ * 严重等级编码转名称：命中 severityOptions 显示 label，未命中回退原值。
+ * @param {string} value 严重等级编码。
+ * @returns {string} 显示文本。
+ */
+function formatSeverity(value) {
+  const text = String(value || '').trim()
+  if (!text) return '-'
+  const option = severityOptions.find((item) => String(item.value) === text)
+  return option?.label || text
 }
 
 function loadBaseOptions() {

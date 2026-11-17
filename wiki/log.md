@@ -8,6 +8,18 @@ updated: 2026-11-13
 
 # 操作日志
 
+## [2026-11-17] FIX+FEATURE | 问题实例归因规则重构（当前工单优先、禁自动建实例）+ 根因分类显示修复
+
+- 背景：用户反馈三问题——①问题实例管理编辑弹窗根因分类下拉无数据；②列表"根因分类"列直显编码；③详情页相似工单点"归入同一问题"会自动新建实例，且重复操作产生多个实例。
+- 根因一（前端缺陷）：`ticket/issue/index.vue` 模板引用 `rootCauseTypeOptions` 但脚本从未定义/加载（该页只加载了 problemPatterns），下拉恒空、列表直显 `rootCauseType` 原值；`severity` 列同样直显编码。
+- 根因二（后端语义）：`TicketIssueService.bind_from_similar` 以相似工单为中心——相似工单无 issue 时 `create_issue_from_ticket` 自动建实例（标题=工单标题的空壳），且不看当前工单已有归属直接改绑。
+- 后端改动：`bind_from_similar` 重写为当前工单优先三分支——当前工单已绑→相似工单归入当前实例；当前未绑相似已绑→当前复用相似实例；双方均未绑→返回 `is_success=False + result.needCreate=True` 不自动创建。删除无调用方的 `create_issue_from_ticket`。测试：`test_bind_from_similar_uses_current_ticket_issue_first`（当前优先）、`test_bind_from_similar_without_issue_returns_need_create`（禁自动建）替换原自动建实例用例，13 passed。
+- 前端改动（TicketDetailOverviewTab）：`bindSimilarIssue` 重构——同实例（本地比较 `issueId`，候选为完整工单实体序列化含该字段）提示后返回；双方未绑直接弹新建弹窗（不走必败请求，request.js 拦截器失败时丢弃 data 载荷故 needCreate 不可靠，后端"均未关联"错误文案作数据陈旧兜底再弹）；新建弹窗预填当前工单信息（与 TicketDetailWithList `buildIssueCreateBindForm` 字段一致），提交= `createAndBindTicketIssue` 建实例绑当前工单 → 再调 `bind-from-similar` 复用同实例绑相似工单。TicketSimilarPanel 新增 `sameIssueCheck` Function prop，同实例候选项隐藏按钮（零新增接口零性能成本）。
+- 前端改动（issue/index.vue）：`rootCauseTypeOptions` 随 `loadProblemPatternOptions` 同接口（getTicketStatClassificationOptions）一并加载；列表根因分类/严重等级列加 formatter 转名称（未命中回退原值兼容历史数据）。
+- 决策：不引入 useOptions hook（该页已有本地选项加载体系，避免双份加载冲突）；独立详情页 `allow-bind-issue=false` 本就只读不受影响。
+- 验证：pytest 13 passed；ruff 过；vite build 过；模板 vue compiler 校验通过（node 直调 compileTemplate 缺 id 报错属工具误报，vite build 为准）。
+- 部署：服务端重启 + Web 重建 dist；无迁移、无 Agent/客户端重打包。文档已同步：ticket_detail.md 问题实例关联章节、ticket/ticket-issue.md、updates/2026-11-17-问题实例归因规则重构与根因分类显示修复.md。
+
 ## [2026-11-13] FEATURE | App 用例执行体验改造 + Web 报告时长格式化（六个需求一次落地）
 
 - 用户需求：①执行结果页请求 body 与 json 拆同级 tab；②日志显示全部而非只显示异常；③报告列表时长改时分秒（Web 报告列表同步）；④执行中报告可点击进入明细、3 秒自动刷新提示只在执行中数据上显示；⑤App 用例列表可查看用例详情；⑥套件点击打开套件内容列表。

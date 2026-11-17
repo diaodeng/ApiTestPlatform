@@ -128,10 +128,38 @@ async def test_bind_from_similar_reuses_existing_issue(db_session):
     assert bind_result.result["issue"]["affectedTicketCount"] == 2
 
 
-async def test_bind_from_similar_creates_issue_for_both_tickets(db_session):
-    """相似工单没有 Issue 时，应先创建 Issue 并绑定两张工单。"""
+async def test_bind_from_similar_uses_current_ticket_issue_first(db_session):
+    """当前工单已绑 Issue 时，相似工单应归入当前工单的 Issue（当前工单优先）。"""
     source = await add_ticket(db_session, "T-4", "券核销失败")
     similar = await add_ticket(db_session, "T-5", "券核销报错")
+    create_result = await TicketIssueService.create_issue_and_bind(
+        db_session,
+        source.ticket_id,
+        TicketIssueCreateAndBindModel(title="券核销问题"),
+        current_user(),
+    )
+    issue_id = create_result.result["issue"]["issueId"]
+
+    bind_result = await TicketIssueService.bind_from_similar(
+        db_session,
+        source.ticket_id,
+        TicketIssueSimilarBindModel(similarTicketId=similar.ticket_id, confidence=0.9),
+        current_user(),
+    )
+
+    await db_session.refresh(source)
+    await db_session.refresh(similar)
+    assert bind_result.is_success is True
+    assert source.issue_id == issue_id
+    assert similar.issue_id == issue_id
+    assert similar.issue_relation_type == "similar"
+    assert result_issue_count(bind_result) == 2
+
+
+async def test_bind_from_similar_without_issue_returns_need_create(db_session):
+    """双方均未绑定 Issue 时不再自动创建，返回 needCreate 标记由前端引导创建。"""
+    source = await add_ticket(db_session, "T-10", "订单导出失败")
+    similar = await add_ticket(db_session, "T-11", "订单导出报错")
 
     result = await TicketIssueService.bind_from_similar(
         db_session,
@@ -142,10 +170,15 @@ async def test_bind_from_similar_creates_issue_for_both_tickets(db_session):
 
     await db_session.refresh(source)
     await db_session.refresh(similar)
-    assert result.is_success is True
-    assert source.issue_id == similar.issue_id
-    assert similar.issue_relation_type == "primary"
-    assert result.result["issue"]["affectedTicketCount"] == 2
+    assert result.is_success is False
+    assert result.result["needCreate"] is True
+    assert source.issue_id is None
+    assert similar.issue_id is None
+
+
+def result_issue_count(bind_result) -> int:
+    """读取绑定结果中的影响工单数。"""
+    return bind_result.result["issue"]["affectedTicketCount"]
 
 
 async def test_unbind_refreshes_count_and_does_not_delete_issue(db_session):
