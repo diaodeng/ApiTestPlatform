@@ -346,6 +346,17 @@ CREATE TABLE ai_diag_db_column_dict (
 
 **部署**：服务端重启（ai_query_enabled 列自愈）+ client_new 重打包 Agent（MCP 工具新增）+ Web 重建 dist（数据源页开关）。
 
+### Playbook 排查手册（2026-11-17）
+
+**定位**：人工沉淀的结构化排查步骤清单（模块/项目级），AI 判断工单场景匹配后按步骤顺序取证。正交旁路设计——未配置 Playbook 时整段缺席，行为与之前完全一致；与排查知识（knowledge 自由文本）互补，Playbook 是有序可执行步骤。
+
+**实现**：
+- 诊断配置新增 resource_type=`playbook`（无必填键约束，content 存 `{appliesTo, steps:[{title, detail?, toolHints?}]}`）；前端资源类型下拉新增「排查手册」，表单提供适用场景输入与步骤编辑（每行一步：`步骤标题 | 执行要点 | 取证手段1,手段2`）。
+- prompt 注入：资源清单段落尾部追加「排查手册（Playbook）」小节——标题/适用场景/步骤标题+一行要点（detail 截断 120 字符、每手册最多 10 步、最多 5 个手册），AI 匹配适用场景后按步骤执行，取证手段与 MCP 工具（query_datastore/pull_backend_logs 等）衔接。
+- 无需知识库/向量依赖，纯配置+prompt 注入，零新增基础设施。
+
+**部署**：服务端重启 + Web 重建 dist（诊断配置页新增资源类型）。无客户端改动（Playbook 走 prompt 注入，不走 MCP）。
+
 ## 五、风险清单
 
 1. **codex CLI MCP 支持度需实测**：config.toml `[mcp_servers.*]` 的行为（启动时机、失败是否阻断 exec）需先在 dev Agent 上验证，Phase 二的第一件事。

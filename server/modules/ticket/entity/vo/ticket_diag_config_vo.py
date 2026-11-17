@@ -30,6 +30,7 @@ RESOURCE_TYPE_DATABASE = "database"
 RESOURCE_TYPE_SQLITE = "sqlite"
 RESOURCE_TYPE_CODE_REPO = "code_repo"
 RESOURCE_TYPE_IDENTIFIER = "identifier"
+RESOURCE_TYPE_PLAYBOOK = "playbook"
 RESOURCE_TYPES: tuple[str, ...] = (
     RESOURCE_TYPE_BACKEND_APP,
     RESOURCE_TYPE_POS_LOG_PROFILE,
@@ -37,6 +38,7 @@ RESOURCE_TYPES: tuple[str, ...] = (
     RESOURCE_TYPE_SQLITE,
     RESOURCE_TYPE_CODE_REPO,
     RESOURCE_TYPE_IDENTIFIER,
+    RESOURCE_TYPE_PLAYBOOK,
 )
 
 
@@ -61,6 +63,12 @@ class TicketDiagResourceContentModel(BaseModel):
     # pos_log_profile
     command_data_type: int | None = Field(default=None, description="POS拉取数据类型：1日志/2DB")
     default_window_minutes: int | None = Field(default=None, description="默认时间窗分钟数")
+    # playbook
+    steps: list[dict[str, Any]] | None = Field(
+        default=None,
+        description="排查步骤清单（有序）：每步 {title, detail?, toolHints?}，detail=要点，toolHints=取证手段",
+    )
+    applies_to: str | None = Field(default=None, description="适用场景描述（AI 判断是否采用该 Playbook）")
     # 通用可选描述字段
     description: str | None = Field(default=None, description="资源说明（注入prompt）")
     extract_hints: list[str] | None = Field(default=None, description="提取要点提示")

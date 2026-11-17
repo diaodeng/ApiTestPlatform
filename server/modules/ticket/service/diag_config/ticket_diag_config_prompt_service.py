@@ -9,6 +9,7 @@ from modules.ticket.entity.vo.ticket_diag_config_vo import (
     RESOURCE_TYPE_CODE_REPO,
     RESOURCE_TYPE_DATABASE,
     RESOURCE_TYPE_IDENTIFIER,
+    RESOURCE_TYPE_PLAYBOOK,
     RESOURCE_TYPE_POS_LOG_PROFILE,
     RESOURCE_TYPE_SQLITE,
     TicketDiagPromptInjectionModel,
@@ -155,8 +156,60 @@ class TicketDiagConfigPromptService:
                 line = cls._render_resource_row(row)
                 if line:
                     lines.append(line)
+        # Playbook 段落（阶段四）：结构化排查步骤清单，正交旁路——无条目时整段缺席，
+        # 行为与未实施前完全一致
+        playbook_text = cls._render_playbook_section(
+            [r for r in resources if (r.get("resourceType") or "") == RESOURCE_TYPE_PLAYBOOK]
+        )
+        if playbook_text:
+            lines.append(playbook_text)
         text = "\n".join(lines).strip()
         return text[:PROMPT_BUDGET_CHARS]
+
+    @classmethod
+    def _render_playbook_section(cls, playbooks: list[dict[str, Any]]) -> str:
+        """
+        渲染 Playbook 段落：结构化排查步骤（适用场景 + 有序步骤清单）。
+
+        注入口径（按需化）：只注入标题/适用场景/步骤标题与一行要点，AI 判断
+        场景匹配后按步骤执行；步骤 detail 过长时截断，防止多 Playbook 挤爆预算。
+        :param playbooks: playbook 资源行
+        :return: Markdown 段落，无条目时空串
+        """
+        if not playbooks:
+            return ""
+        lines: list[str] = ["", "### 排查手册（Playbook）", ""]
+        lines.append(
+            "以下为人工沉淀的排查步骤清单；若工单场景与「适用」描述匹配，建议按步骤顺序取证，"
+            "步骤中的取证手段可结合现有工具（日志拉取/后端探查/数据库查询）执行："
+        )
+        for row in playbooks[:5]:
+            title = str(row.get("title") or "").strip()
+            content = row.get("content")
+            if not isinstance(content, dict):
+                continue
+            applies_to = str(content.get("appliesTo") or content.get("applies_to") or "").strip()
+            head = f"- **{title}**"
+            if applies_to:
+                head += f"（适用：{applies_to}）"
+            lines.append(head)
+            steps = content.get("steps")
+            if not isinstance(steps, list):
+                continue
+            for idx, step in enumerate(steps[:10], start=1):
+                if not isinstance(step, dict):
+                    continue
+                step_title = str(step.get("title") or "").strip()
+                if not step_title:
+                    continue
+                detail = str(step.get("detail") or step.get("Detail") or "").strip()
+                tool_hints = step.get("toolHints") or step.get("tool_hints") or []
+                hint_text = ""
+                if isinstance(tool_hints, list) and tool_hints:
+                    hint_text = f"[手段：{'、'.join(str(h) for h in tool_hints[:3])}]"
+                detail_text = f"：{detail[:120]}" if detail else ""
+                lines.append(f"  {idx}. {step_title}{hint_text}{detail_text}")
+        return "\n".join(lines).strip()
 
     @classmethod
     def _render_resource_row(cls, row: dict[str, Any]) -> str:

@@ -46,6 +46,7 @@
     { value: 'pos_log_profile', label: 'POS日志档案' },
     { value: 'code_repo', label: '代码仓库' },
     { value: 'identifier', label: '业务标识' },
+    { value: 'playbook', label: '排查手册' },
   ];
 
   const resourceTypeLabelMap = Object.fromEntries(resourceTypeOptions.map(item => [item.value, item.label]));
@@ -91,6 +92,8 @@
     commandDataType: 1,
     extractHintsText: '',
     accessDesc: '',
+    appliesTo: '',
+    playbookStepsText: '',
     tags: '',
     sourceUrl: '',
     enabled: true,
@@ -179,6 +182,8 @@
       commandDataType: 1,
       extractHintsText: '',
       accessDesc: '',
+      appliesTo: '',
+      playbookStepsText: '',
       tags: '',
       sourceUrl: '',
       enabled: true,
@@ -203,6 +208,26 @@
     } else if (type === 'identifier') {
       content.name = entryForm.name.trim();
       content.description = entryForm.description.trim();
+    } else if (type === 'playbook') {
+      // 排查手册：适用场景 + 有序步骤（步骤文本按行解析，格式：步骤标题 | 要点 | 手段1,手段2）
+      content.description = entryForm.description.trim();
+      if (entryForm.appliesTo.trim()) content.appliesTo = entryForm.appliesTo.trim();
+      const steps = entryForm.playbookStepsText
+        .split('\n')
+        .map(line => line.trim())
+        .filter(Boolean)
+        .map(line => {
+          const [title, detail = '', hints = ''] = line.split('|').map(part => part.trim());
+          const step = { title };
+          if (detail) step.detail = detail;
+          const toolHints = hints
+            .split(/[，,]/)
+            .map(item => item.trim())
+            .filter(Boolean);
+          if (toolHints.length) step.toolHints = toolHints;
+          return step;
+        });
+      if (steps.length) content.steps = steps;
     } else if (type === 'pos_log_profile') {
       if (entryForm.commandDataType) content.commandDataType = entryForm.commandDataType;
       if (entryForm.defaultWindowMinutes) content.defaultWindowMinutes = entryForm.defaultWindowMinutes;
@@ -229,6 +254,19 @@
     entryForm.commandDataType = content?.commandDataType || 1;
     entryForm.extractHintsText = Array.isArray(content?.extractHints) ? content.extractHints.join('\n') : '';
     entryForm.accessDesc = content?.accessDesc || '';
+    entryForm.appliesTo = content?.appliesTo || '';
+    // 步骤回显为单行文本（步骤标题 | 要点 | 手段1,手段2）
+    entryForm.playbookStepsText = Array.isArray(content?.steps)
+      ? content.steps
+          .map(step => {
+            if (!step?.title) return '';
+            const detail = step.detail || '';
+            const hints = Array.isArray(step.toolHints) ? step.toolHints.join(',') : '';
+            return [step.title, detail, hints].filter(part => part !== '').join(' | ');
+          })
+          .filter(Boolean)
+          .join('\n')
+      : '';
   };
 
   const openCreateEntry = type => {
@@ -765,6 +803,18 @@
               </el-form-item>
             </el-col>
           </el-row>
+          <el-form-item v-if="entryForm.entryType === 'resource' && entryForm.resourceType === 'playbook'" label="适用场景">
+            <el-input v-model="entryForm.appliesTo" placeholder="AI 据此判断工单是否适用该手册，如：工单含支付超时且订单待支付" />
+          </el-form-item>
+          <el-form-item v-if="entryForm.entryType === 'resource' && entryForm.resourceType === 'playbook'" label="排查步骤">
+            <el-input
+              v-model="entryForm.playbookStepsText"
+              type="textarea"
+              :rows="6"
+              placeholder="每行一步，格式：步骤标题 | 执行要点 | 取证手段1,取证手段2（手段如 query_datastore/pull_backend_logs，可省略）"
+            />
+            <div class="form-tip">步骤按行顺序注入 AI 提示词；要点与手段可选。AI 匹配适用场景后按步骤顺序取证。</div>
+          </el-form-item>
           <el-form-item v-if="entryForm.entryType === 'resource'" label="资源键">
             <el-input v-model="entryForm.resourceKey" placeholder="覆盖合并键，留空用标题" />
           </el-form-item>
