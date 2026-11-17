@@ -70,15 +70,15 @@ from modules.ticket.enums.ticket_enums import TicketAiAnalysisStatus, TicketEven
 from modules.ticket.service.ai.ticket_ai_backend_log_evidence_service import (
     TicketAiBackendLogEvidenceService,
 )
+from modules.ticket.service.ai.ticket_ai_conclusion_vector_service import (
+    SIMILAR_ANALYSIS_MAX_ITEMS,
+    TicketAiConclusionVectorService,
+)
 from modules.ticket.service.ai.ticket_ai_observability_service import TicketAiObservabilityService
 from modules.ticket.service.ai.ticket_embedding_service import TicketEmbeddingService
 from modules.ticket.service.ai.ticket_prompt_service import TicketPromptService
 from modules.ticket.service.ai.ticket_similarity_case_service import TicketSimilarityCaseService
 from modules.ticket.service.ai.ticket_vector_refresh_service import TicketVectorRefreshService
-from modules.ticket.service.ai.ticket_ai_conclusion_vector_service import (
-    SIMILAR_ANALYSIS_MAX_ITEMS,
-    TicketAiConclusionVectorService,
-)
 from modules.ticket.service.diag_config.ticket_diag_config_prompt_service import TicketDiagConfigPromptService
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from modules.ticket.service.notification.ticket_notify_service import TicketNotifyService
@@ -2502,7 +2502,7 @@ class TicketAiAnalysisService:
    去创建、写入、拼接任何结果文件；尤其不要使用 heredoc（如 `<<EOF`、`@'...'@`）
    写 JSON。直接把最终 JSON 作为最后一条回复输出，系统会自动保存结果文件。
 7. 【Markdown 输出格式】root_cause、analysis_summary、fix_suggestion 以及 risk_items、
-   next_steps、evidence 的每一项都必须使用 Markdown 语法书写，最终会在网页和飞书卡片中渲染：
+   next_steps、evidence 的每一项（即数组中的每个字符串元素）都必须使用 Markdown 语法书写，最终会在网页和飞书卡片中渲染：
    - root_cause：用二级标题（## 现象 / ## 根因）分节叙述，根因结论放在最前面。
    - analysis_summary：先给 2~3 句话的结论段，再用有序列表展开排查过程要点。
    - fix_suggestion：按“操作步骤”用有序列表编号，每步一句话；涉及命令或代码时用行内代码
@@ -2544,6 +2544,10 @@ class TicketAiAnalysisService:
    evidence 必须是字符串数组：每条证据是一个字符串，格式为"来源文件路径:行号: 证据内容摘要"，
    路径部分保持纯文本便于系统解析，摘要部分可用行内代码包裹日志片段；
    禁止把证据写成 {{source, content}} 之类的 JSON 对象。
+   risk_items、next_steps、evidence、related_files、related_functions 必须
+   是 JSON 字符串数组（["要点一", "要点二", ...]）：每条风险/每个步骤/每条
+   证据/每个文件/每个函数都是数组的一个独立元素，禁止把多条要点合并成一个
+   长字符串（如 "1. xxx 2. xxx" 挤在一个字符串值里），这会直接导致校验失败。
 10. 如果你能从上下文中推断协同增强信息，可在分析内容里自然体现；服务端会负责把缺省增强字段补为空值。
 
 工单基础信息:
@@ -3114,7 +3118,7 @@ class TicketAiAnalysisService:
             TicketRca(
                 ticket_id=ticket.ticket_id,
                 symptom=(
-                    "\n".join(result_payload.get("symptom") or [])
+                    TicketAiResultSchemaUtil.join_list_or_text(result_payload.get("symptom"))
                     or ticket.description
                     or result_payload.get("analysis_summary")
                     or ""
@@ -3125,13 +3129,13 @@ class TicketAiAnalysisService:
                 impact_scope="",
                 reproduce_steps="",
                 investigation_process=(
-                    "\n".join(result_payload.get("investigation_steps") or [])
+                    TicketAiResultSchemaUtil.join_list_or_text(result_payload.get("investigation_steps"))
                     or str(result_payload.get("analysis_summary") or "")
                 ),
                 fix_solution=str(result_payload.get("fix_suggestion") or ""),
                 verify_method="",
-                prevention_solution="\n".join(
-                    result_payload.get("prevention_actions") or result_payload.get("next_steps") or []
+                prevention_solution=TicketAiResultSchemaUtil.join_list_or_text(
+                    result_payload.get("prevention_actions") or result_payload.get("next_steps")
                 ),
                 structured_data=cls._json_safe_value(result_payload),
                 created_by_id=cls._user_id(current_user) if current_user else None,
@@ -3199,10 +3203,10 @@ class TicketAiAnalysisService:
                 summary=str(result_payload.get("analysis_summary") or ""),
                 root_cause=str(result_payload.get("root_cause") or ""),
                 solution=str(result_payload.get("fix_suggestion") or ""),
-                prevention="\n".join(
-                    result_payload.get("prevention_actions") or result_payload.get("next_steps") or []
+                prevention=TicketAiResultSchemaUtil.join_list_or_text(
+                    result_payload.get("prevention_actions") or result_payload.get("next_steps")
                 ),
-                risk="\n".join(result_payload.get("risk_items") or []),
+                risk=TicketAiResultSchemaUtil.join_list_or_text(result_payload.get("risk_items")),
                 owner=cls._truncate_snapshot_owner(result_payload.get("owner_suggestion")),
                 source_type="ai_analysis",
                 source_id=task.task_id,

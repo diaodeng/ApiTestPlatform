@@ -15,6 +15,7 @@ from modules.ticket.dao.ticket_dao import TicketDao
 from modules.ticket.entity.do.ticket_do import Ticket, TicketEvent, TicketRca, TicketSimilarityCase
 from modules.ticket.enums.ticket_enums import TicketEventType
 from modules.ticket.service.ai.ticket_embedding_service import TicketEmbeddingService
+from modules.ticket.util.ticket_ai_result_schema_util import TicketAiResultSchemaUtil
 from utils.log_util import logger
 
 
@@ -30,9 +31,14 @@ class TicketSimilarityCaseService:
         extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
         return {
             "symptom": str(getattr(rca, "symptom", None) or ticket.description or "").strip(),
-            "evidence": str(getattr(rca, "impact_scope", None) or "\n".join(ai_payload.get("evidence") or [])).strip(),
+            # AI 载荷的列表字段可能为 string（模型偏离 schema 时），统一走安全拼接防逐字符拆行
+            "evidence": str(
+                getattr(rca, "impact_scope", None)
+                or TicketAiResultSchemaUtil.join_list_or_text(ai_payload.get("evidence"))
+            ).strip(),
             "investigation": str(
-                getattr(rca, "investigation_process", None) or "\n".join(ai_payload.get("investigation_steps") or [])
+                getattr(rca, "investigation_process", None)
+                or TicketAiResultSchemaUtil.join_list_or_text(ai_payload.get("investigation_steps"))
             ).strip(),
             "rootCause": str(
                 getattr(rca, "root_cause_detail", None) or ticket.root_cause or ai_payload.get("root_cause") or ""
@@ -40,7 +46,10 @@ class TicketSimilarityCaseService:
             "solution": str(
                 getattr(rca, "fix_solution", None) or ticket.solution or ai_payload.get("fix_suggestion") or ""
             ).strip(),
-            "verify": str(getattr(rca, "verify_method", None) or "\n".join(ai_payload.get("next_steps") or [])).strip(),
+            "verify": str(
+                getattr(rca, "verify_method", None)
+                or TicketAiResultSchemaUtil.join_list_or_text(ai_payload.get("next_steps"))
+            ).strip(),
             "version": str(extra_data.get("version_key") or extra_data.get("versionKey") or "").strip(),
             "environment": str(extra_data.get("environment") or extra_data.get("env") or "").strip(),
         }
