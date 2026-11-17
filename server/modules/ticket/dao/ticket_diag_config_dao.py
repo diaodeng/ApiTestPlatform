@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -46,16 +46,15 @@ class TicketDiagConfigDao:
         :param query: 查询条件
         :return: 分页结果
         """
-        stmt = cls._build_entry_stmt(query, count_mode=False)
-        count_stmt = cls._build_entry_stmt(query, count_mode=True)
-        return await AsyncPageUtil.get_page_obj(stmt, count_stmt, db, query.page_num, query.page_size)
+        stmt = cls._build_entry_stmt(query)
+        # 分页复用 AsyncPageUtil.paginate（count 自动取自原语句 where 条件）
+        return await AsyncPageUtil.paginate(db, stmt, query.page_num, query.page_size, query.is_page)
 
     @classmethod
-    def _build_entry_stmt(cls, query: TicketDiagConfigEntryQueryModel, *, count_mode: bool):
+    def _build_entry_stmt(cls, query: TicketDiagConfigEntryQueryModel):
         """
         构建条目查询语句。
         :param query: 查询条件
-        :param count_mode: True 返回 count 语句，False 返回实体语句
         :return: SQLAlchemy 语句
         """
         conditions = [
@@ -80,14 +79,10 @@ class TicketDiagConfigDao:
                     TicketDiagConfigEntry.content.like(like),
                 )
             )
-        if count_mode:
-            return select(func.count()).select_from(TicketDiagConfigEntry).where(*conditions)
         stmt = select(TicketDiagConfigEntry).where(*conditions).order_by(
             TicketDiagConfigEntry.sort,
             TicketDiagConfigEntry.create_time.desc(),
         )
-        if query.is_page:
-            return stmt
         return stmt
 
     @classmethod
@@ -203,12 +198,12 @@ class TicketDiagConfigDao:
         :param query: 查询条件
         :return: 分页结果
         """
-        stmt = cls._build_dict_stmt(query, count_mode=False)
-        count_stmt = cls._build_dict_stmt(query, count_mode=True)
-        return await AsyncPageUtil.get_page_obj(stmt, count_stmt, db, query.page_num, query.page_size)
+        stmt = cls._build_dict_stmt(query)
+        # 分页复用 AsyncPageUtil.paginate（count 自动取自原语句 where 条件）
+        return await AsyncPageUtil.paginate(db, stmt, query.page_num, query.page_size, query.is_page)
 
     @classmethod
-    def _build_dict_stmt(cls, query: TicketDiagDbColumnDictQueryModel, *, count_mode: bool):
+    def _build_dict_stmt(cls, query: TicketDiagDbColumnDictQueryModel):
         """
         构建字段字典查询语句。
         :param query: 查询条件
@@ -238,8 +233,6 @@ class TicketDiagConfigDao:
                     TicketDiagDbColumnDict.column_desc.like(like),
                 )
             )
-        if count_mode:
-            return select(func.count()).select_from(TicketDiagDbColumnDict).where(*conditions)
         return select(TicketDiagDbColumnDict).where(*conditions).order_by(
             TicketDiagDbColumnDict.db_key,
             TicketDiagDbColumnDict.table_name,
