@@ -760,6 +760,17 @@ def execute_registered_job(self, payload: dict):
         finished_at = datetime.now()
         duration_ms = int((finished_at - started_at).total_seconds() * 1000)
         logger.exception(f"任务执行失败[{task_id}]：{exc}")
+        # 异常采集：定时任务失败统一进异常事件表（采集自身吞异常，不影响原失败处理链路）
+        try:
+            from modules.monitor.util.exception_capture_util import record_exception_sync
+
+            record_exception_sync(
+                exc,
+                module=str(payload.get("task_key") or "celery"),
+                trace_id=trace_id,
+            )
+        except Exception as collect_exc:
+            logger.warning(f"任务异常采集调用失败[{task_id}]：{collect_exc}")
         if memory_observation:
             memory_observer.finish(memory_context, memory_observation, "failed")
             memory_observation = None
