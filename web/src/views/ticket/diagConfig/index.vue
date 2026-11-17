@@ -24,6 +24,7 @@
     editDiagDict,
     deleteDiagDict,
   } from '@/api/ticket/diagConfig';
+  import { getTicketBackendLogConfig } from '@/api/ticket/logPull';
 
   const { proxy } = getCurrentInstance();
   const { projectOptions, loadProjectOptions, loadFormModuleOptions, formModuleOptions } = useOptions();
@@ -107,6 +108,26 @@
   const entryNeedModule = computed(() => ['module_common', 'module_project'].includes(entryForm.scopeType));
   // resource 条目按资源类型联动显示的字段
   const entryShowAppCode = computed(() => entryForm.entryType === 'resource' && entryForm.resourceType === 'backend_app');
+
+  // ==================== 应用编码统一来源 ====================
+  // 应用编码唯一权威来源 = 后端日志探查配置的应用注册表（工单管理→后端日志拉取→探查配置 apps），
+  // 诊断配置此处只做"引用选择"，避免两处手输口径漂移；保留 allow-create 兜底（清单未及时维护时可手输）。
+  const appCodeOptions = ref([]);
+  const loadAppCodeOptions = () => {
+    // 加载失败静默降级为纯手输（探查配置权限不足/未配置时不阻塞表单）
+    getTicketBackendLogConfig()
+      .then(res => {
+        appCodeOptions.value = (res?.data?.apps || [])
+          .filter(app => app && app.appCode && app.enabled !== false)
+          .map(app => ({
+            value: app.appCode,
+            label: app.name ? `${app.name} (${app.appCode})` : app.appCode,
+          }));
+      })
+      .catch(() => {
+        appCodeOptions.value = [];
+      });
+  };
   const entryShowDb = computed(() => entryForm.entryType === 'resource' && ['database', 'sqlite'].includes(entryForm.resourceType));
   const entryShowName = computed(() => entryForm.entryType === 'resource' && entryForm.resourceType === 'identifier');
   const entryShowPosProfile = computed(() => entryForm.entryType === 'resource' && entryForm.resourceType === 'pos_log_profile');
@@ -565,6 +586,7 @@
 
   onMounted(() => {
     loadProjectOptions();
+    loadAppCodeOptions();
     loadEntries();
     loadDicts();
   });
@@ -789,7 +811,19 @@
           <el-row :gutter="12">
             <el-col v-if="entryShowAppCode" :span="12">
               <el-form-item label="应用编码" required>
-                <el-input v-model="entryForm.appCode" placeholder="如 payment-gateway" />
+                <el-select
+                  v-model="entryForm.appCode"
+                  filterable
+                  allow-create
+                  default-first-option
+                  placeholder="从探查配置选择，或手动输入"
+                  style="width: 100%"
+                >
+                  <el-option v-for="item in appCodeOptions" :key="item.value" :label="item.label" :value="item.value" />
+                </el-select>
+                <div v-if="!appCodeOptions.length" class="app-code-hint">
+                  应用清单为空：请先在「工单管理 → 后端日志拉取 → 探查配置 → 应用注册表」维护应用（appCode），此处可下拉选择；清单未覆盖时也可直接手动输入。
+                </div>
               </el-form-item>
             </el-col>
             <el-col v-if="entryShowDb" :span="12">
@@ -940,6 +974,14 @@
 
   .toolbar-spacer {
     flex: 1;
+  }
+
+  /* 应用编码清单为空时的配置入口提示（灰字小号，不抢表单焦点） */
+  .app-code-hint {
+    font-size: 12px;
+    line-height: 1.5;
+    color: #909399;
+    margin-top: 4px;
   }
 
   .content-code {

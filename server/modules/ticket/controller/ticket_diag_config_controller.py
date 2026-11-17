@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.get_db import async_get_db
@@ -148,8 +148,9 @@ async def delete_diag_entry(
 )
 async def resolve_diag_context(
     request: Request,
-    project_id: int,
-    module_code: str = "",
+    # 前端走 camelCase 查询参数，裸 snake_case 参数收不到会被判缺失（参数或数据异常: project_id），必须显式 alias
+    project_id: int = Query(alias="projectId"),
+    module_code: str = Query(default="", alias="moduleCode"),
     query_db: AsyncSession = Depends(async_get_db),
 ):
     """
