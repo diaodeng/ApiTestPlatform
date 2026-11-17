@@ -123,6 +123,20 @@ class TicketDiagConfigEntryCreateModel(TicketDiagConfigEntryBaseModel):
     新增诊断配置条目模型。
     """
 
+    @staticmethod
+    def _get_field(data: dict, snake_key: str):
+        """
+        兼容读取字段值：模型开启了 populate_by_name，请求体允许蛇形键或 camelCase 别名两种写法，
+        校验器归一化时必须两种键名都能取到，否则前端 camelCase 请求会被误判为字段缺失。
+        :param data: 原始请求数据
+        :param snake_key: 蛇形键名
+        :return: 取到的值，两个键名都不存在时返回 None
+        """
+        value = data.get(snake_key)
+        if value is None:
+            value = data.get(to_camel(snake_key))
+        return value
+
     @model_validator(mode="before")
     @classmethod
     def normalize_scope_and_validate(cls, data):
@@ -135,16 +149,16 @@ class TicketDiagConfigEntryCreateModel(TicketDiagConfigEntryBaseModel):
         :return: 归一化后的数据
         """
         if isinstance(data, dict):
-            data["scope_type"] = str(data.get("scope_type") or SCOPE_GLOBAL).strip()
-            data["module_code"] = str(data.get("module_code") or "").strip()
-            data["resource_type"] = str(data.get("resource_type") or "").strip()
-            data["resource_key"] = str(data.get("resource_key") or "").strip()
+            data["scope_type"] = str(cls._get_field(data, "scope_type") or SCOPE_GLOBAL).strip()
+            data["module_code"] = str(cls._get_field(data, "module_code") or "").strip()
+            data["resource_type"] = str(cls._get_field(data, "resource_type") or "").strip()
+            data["resource_key"] = str(cls._get_field(data, "resource_key") or "").strip()
             scope = data["scope_type"]
             if scope == SCOPE_GLOBAL or scope == SCOPE_PROJECT:
                 data["module_code"] = ""
             if scope == SCOPE_GLOBAL or scope == SCOPE_MODULE_COMMON:
                 data["project_id"] = 0
-            entry_type = str(data.get("entry_type") or "").strip()
+            entry_type = str(cls._get_field(data, "entry_type") or "").strip()
             if entry_type == ENTRY_TYPE_RESOURCE:
                 resource_type = data["resource_type"]
                 if resource_type not in RESOURCE_TYPES:
