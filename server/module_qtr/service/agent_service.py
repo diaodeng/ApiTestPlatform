@@ -546,6 +546,9 @@ class AgentResponseBackendLog(BaseModel):
     truncated: bool | None = None
     cache_hit: bool | None = None
     elapsed_ms: int | None = None
+    # 命令执行轨迹（2026-11-17 命令可见性）：[{pod, command, endReason}]，
+    # Agent 端 exec_in_pod 实际下发的终端命令全文，随结果回传落库/页面展示
+    commands: list[dict[str, Any]] | None = None
     # list-apps 应用清单 / list-files 文件清单（files: [{name,sizeBytes,large}]）
     apps: list[dict[str, Any]] | None = None
 

@@ -334,6 +334,7 @@ class TicketBackendLogProbeService:
                 deep_scan=deep_scan,
                 pod_ips=pod_ips,
                 date_filter=date_filter,
+                commands=result.get("commands") or [],
                 create_by=create_by,
             )
         return result

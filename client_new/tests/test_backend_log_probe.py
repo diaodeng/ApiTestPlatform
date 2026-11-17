@@ -496,8 +496,8 @@ def test_fetch_context_lines_request_override():
 
     service._grep_cmd = fake_grep_cmd
     # fetch 经 _own_dirs 统一目录发现（2026-11-16 深度探查改造），桩掉它而不是 _own_active_dir
-    service._own_dirs = lambda pod, app, active_only=True: ["/logs/d"]
-    service.exec_in_pod = lambda pod, cmd, timeout_sec=None: ("", "cmd_end")
+    service._own_dirs = lambda pod, app, active_only=True, command_sink=None: ["/logs/d"]
+    service.exec_in_pod = lambda pod, cmd, timeout_sec=None, command_sink=None: ("", "cmd_end")
     service.enum_pods = lambda app: [_make_pod(1)]
     result = service.fetch("abc.12.1700000000000", context_lines=15)
     assert captured["context"] == 15
@@ -536,7 +536,7 @@ def test_list_files_parses_shards_from_ls_output():
         "drwxr-xr-x 2 root root     4096 Nov 10 07:00 subdir\n"
         "-rw-r--r-- 1 root root     1234 Nov 10 07:00 readme.txt\n"
     )
-    service.exec_in_pod = lambda pod, cmd: (ls_output, "cmd_end")
+    service.exec_in_pod = lambda pod, cmd, command_sink=None: (ls_output, "cmd_end")
     result = service.list_files(["app-a"])
     names = [f["name"] for f in result["apps"][0]["files"]]
     assert "app.log" in names
@@ -558,7 +558,7 @@ def test_discover_log_dirs_port_wildcard():
 
     captured = {}
 
-    def fake_exec(p, cmd, timeout_sec=None):
+    def fake_exec(p, cmd, timeout_sec=None, command_sink=None):
         captured["cmd"] = cmd
         return (real_dir + "\n__CMD_END__", "cmd_end")
 
@@ -577,7 +577,7 @@ def test_discover_log_dirs_inactive_returns_empty():
     pod = _make_pod(1)
     app = service.apps[0]
     # find 通配有结果但活性 find | wc -l 为 0 → if 不成立 → 只输出 CMD_END
-    service.exec_in_pod = lambda p, cmd, timeout_sec=None: ("__CMD_END__", "cmd_end")
+    service.exec_in_pod = lambda p, cmd, timeout_sec=None, command_sink=None: ("__CMD_END__", "cmd_end")
     assert service.discover_log_dirs(pod, app) == []
 
 
@@ -588,7 +588,7 @@ def test_discover_log_dirs_foreign_entry_rejected():
     app = service.apps[0]
     base = f"{service.log_base}/{app.projectCode or app.sysCode}/{app.appCode}"
     foreign = f"{base}/10.99.99.99:8080"  # 他人 IP 目录
-    service.exec_in_pod = lambda p, cmd, timeout_sec=None: (foreign + "\n__CMD_END__", "cmd_end")
+    service.exec_in_pod = lambda p, cmd, timeout_sec=None, command_sink=None: (foreign + "\n__CMD_END__", "cmd_end")
     assert service.discover_log_dirs(pod, app) == []
 
 

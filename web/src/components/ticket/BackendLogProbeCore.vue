@@ -658,6 +658,32 @@
     }
   };
 
+  // ---------- 历史命令轨迹弹窗（2026-11-17 命令可见性） ----------
+  const commandsDialogOpen = ref(false);
+  const commandsDialogLoading = ref(false);
+  const commandsDialogRows = ref([]); // [{pod, command, endReason}]
+  const commandsDialogTitle = ref('执行命令');
+
+  /** 历史记录行级"命令"：取详情里的命令轨迹（pods_result.commands），弹窗展示 */
+  const openHistoryCommands = async row => {
+    commandsDialogOpen.value = true;
+    commandsDialogLoading.value = true;
+    commandsDialogRows.value = [];
+    commandsDialogTitle.value = `执行命令（${(row.queryText || '').slice(0, 40)}）`;
+    try {
+      const res = await getTicketBackendLogRecord(row.id);
+      const data = res?.data || res || {};
+      commandsDialogRows.value = data.commands || [];
+      if (!(commandsDialogRows.value || []).length) {
+        proxy.$modal.msg('该记录没有命令轨迹（早于本功能的历史记录）');
+      }
+    } catch (e) {
+      proxy.$modal.msgError(e?.message || '查询命令轨迹失败');
+    } finally {
+      commandsDialogLoading.value = false;
+    }
+  };
+
   /** 按 Agent+资源引用直接查看（历史查看与实时查看共用分页正文链路） */
   const viewContentByResource = (agentCode, podRef) => {
     if (!podRef?.resourceId || !podRef?.sha256) return;
@@ -858,10 +884,22 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-collapse v-if="(locateResult.skippedApps || []).length">
-        <el-collapse-item :title="`跳过应用（${(locateResult.skippedApps || []).length}）`">
+      <el-collapse v-if="(locateResult.skippedApps || []).length || (locateResult.commands || []).length">
+        <el-collapse-item v-if="(locateResult.skippedApps || []).length" :title="`跳过应用（${(locateResult.skippedApps || []).length}）`">
           <div v-for="s in locateResult.skippedApps" :key="s.app" class="skip-line">
             {{ s.app }}: {{ s.reason }}
+          </div>
+        </el-collapse-item>
+        <el-collapse-item v-if="(locateResult.commands || []).length" :title="`执行命令（${(locateResult.commands || []).length}）`">
+          <div class="command-trace-help">Agent 在各实例终端实际执行的命令全文（含目录发现与假阳性二次确认），按执行顺序展示：</div>
+          <div v-for="(c, i) in locateResult.commands" :key="i" class="command-trace-item">
+            <div class="command-trace-pod">
+              {{ c.pod || '-' }}
+              <el-tag v-if="c.endReason && c.endReason !== 'cmd_end'" type="warning" size="small" class="ml4">
+                {{ c.endReason }}
+              </el-tag>
+            </div>
+            <pre class="command-trace-cmd">{{ c.command }}</pre>
           </div>
         </el-collapse-item>
       </el-collapse>
@@ -906,10 +944,22 @@
         class="mb8"
         title="无命中内容：日志可能已滚动清理，或该 tid 未经过所选应用（可先探测应用确认参与实例）；历史日志请确认已勾选深度探查"
       />
-      <el-collapse v-if="(fetchResult.skippedApps || []).length">
-        <el-collapse-item :title="`跳过应用（${(fetchResult.skippedApps || []).length}）`">
+      <el-collapse v-if="(fetchResult.skippedApps || []).length || (fetchResult.commands || []).length">
+        <el-collapse-item v-if="(fetchResult.skippedApps || []).length" :title="`跳过应用（${(fetchResult.skippedApps || []).length}）`">
           <div v-for="s in fetchResult.skippedApps" :key="s.app" class="skip-line">
             {{ s.app }}: {{ s.reason }}
+          </div>
+        </el-collapse-item>
+        <el-collapse-item v-if="(fetchResult.commands || []).length" :title="`执行命令（${(fetchResult.commands || []).length}）`">
+          <div class="command-trace-help">Agent 在各实例终端实际执行的命令全文（含目录发现），按执行顺序展示：</div>
+          <div v-for="(c, i) in fetchResult.commands" :key="i" class="command-trace-item">
+            <div class="command-trace-pod">
+              {{ c.pod || '-' }}
+              <el-tag v-if="c.endReason && c.endReason !== 'cmd_end'" type="warning" size="small" class="ml4">
+                {{ c.endReason }}
+              </el-tag>
+            </div>
+            <pre class="command-trace-cmd">{{ c.command }}</pre>
           </div>
         </el-collapse-item>
       </el-collapse>
@@ -966,7 +1016,7 @@
             </template>
           </el-table-column>
           <el-table-column label="操作人" prop="createBy" width="90" show-overflow-tooltip />
-          <el-table-column label="操作" width="120" align="center" fixed="right">
+          <el-table-column label="操作" width="160" align="center" fixed="right">
             <template #default="scope">
               <el-button
                 link
@@ -975,6 +1025,7 @@
                 :disabled="scope.row.expired || scope.row.status === 'failed'"
                 @click="handleHistoryView(scope.row)"
               >查看</el-button>
+              <el-button link size="small" @click="openHistoryCommands(scope.row)">命令</el-button>
               <el-button link type="success" size="small" @click="handleHistoryRefill(scope.row)">重拉</el-button>
             </template>
           </el-table-column>
@@ -1137,6 +1188,32 @@
         <el-button @click="contentViewOpen = false">关闭</el-button>
       </template>
     </el-dialog>
+
+    <!-- 历史记录命令轨迹弹窗（2026-11-17 命令可见性）：Agent 实际下发的终端命令全文 -->
+    <el-dialog
+      v-model="commandsDialogOpen"
+      :title="commandsDialogTitle"
+      width="860px"
+      top="6vh"
+    >
+      <div v-loading="commandsDialogLoading" class="commands-dialog-body">        <template v-if="commandsDialogRows.length">
+          <div v-for="(c, i) in commandsDialogRows" :key="i" class="command-trace-item">
+            <div class="command-trace-pod">
+              <span class="command-trace-index">#{{ i + 1 }}</span>
+              {{ c.pod || '-' }}
+              <el-tag v-if="c.endReason && c.endReason !== 'cmd_end'" type="warning" size="small" class="ml4">
+                {{ c.endReason }}
+              </el-tag>
+            </div>
+            <pre class="command-trace-cmd">{{ c.command }}</pre>
+          </div>
+        </template>
+        <el-empty v-else-if="!commandsDialogLoading" description="无命令轨迹" :image-size="60" />
+      </div>
+      <template #footer>
+        <el-button @click="commandsDialogOpen = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -1194,6 +1271,43 @@
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+  /* 命令执行轨迹（2026-11-17 命令可见性）：实时结果折叠块与历史命令弹窗共用 */
+  .command-trace-help {
+    color: var(--el-text-color-secondary);
+    font-size: 12px;
+    margin-bottom: 8px;
+  }
+  .command-trace-item {
+    margin-bottom: 10px;
+  }
+  .command-trace-pod {
+    font-size: 12px;
+    color: var(--el-text-color-secondary);
+    margin-bottom: 2px;
+  }
+  .command-trace-index {
+    color: var(--el-color-primary);
+    font-weight: 600;
+    margin-right: 4px;
+  }
+  .command-trace-cmd {
+    margin: 0;
+    padding: 8px 10px;
+    background: var(--el-fill-color-light);
+    border: 1px solid var(--el-border-color-lighter);
+    border-radius: 4px;
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-all;
+    max-height: 240px;
+    overflow: auto;
+  }
+  /* 历史命令弹窗 body：限高滚动（命令条数多时不撑爆视口） */
+  .commands-dialog-body {
+    max-height: 68vh;
+    overflow: auto;
   }
   /* 历史折叠面板 */
   .history-collapse {

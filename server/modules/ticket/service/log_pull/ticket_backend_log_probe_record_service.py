@@ -42,6 +42,7 @@ class TicketBackendLogProbeRecordService:
         date_filter: str | None = None,
         max_lines: int | None = None,
         caps_override: dict | None = None,
+        commands: list[dict[str, Any]] | None = None,
         create_by: str | None = None,
     ) -> None:
         """fetch 响应后落一条拉取记录（记录失败不影响主流程，异常吞掉只记日志）。
@@ -49,6 +50,8 @@ class TicketBackendLogProbeRecordService:
         :param result: probe 归一化后的统一结果（success/pods/totalLines/totalBytes/truncated）
         :param agent_code: 执行 Agent 编码（查看时必须是同一 Agent）
         :param caps_override: 请求级 caps 覆盖快照（执行参数弹窗参数）
+        :param commands: 命令执行轨迹（2026-11-17 命令可见性）：Agent 实际下发的
+            终端命令全文，落 pods_result.commands 供页面历史详情展示"到底是怎么查的"
         """
         # 只记录页面查看链路的结果（带产物登记的 fetch）；失败响应也记录（failed 状态供排查）
         try:
@@ -69,6 +72,16 @@ class TicketBackendLogProbeRecordService:
 
             # 产物最早过期时间：取 pods 里最小 expires（Agent 回传 ISO 时间；解析失败置空）
             expires_at = cls._min_expires(pods)
+            # pods_result 组装：产物引用 + 命令轨迹（历史详情展示"到底是怎么查的"；
+            # commands 为空也落空列表，保持结构同构）
+            pods_result = {
+                "pods": pods,
+                "commands": [
+                    {"pod": str(c.get("pod") or ""), "command": str(c.get("command") or ""),
+                     "endReason": str(c.get("endReason") or "")}
+                    for c in (commands or [])
+                ],
+            }
             record = TicketBackendLogProbeRecord(
                 ticket_id=ticket_id,
                 agent_code=agent_code,
@@ -84,7 +97,7 @@ class TicketBackendLogProbeRecordService:
                 date_filter=date_filter or None,
                 max_lines=max_lines,
                 caps_override=caps_override,
-                pods_result={"pods": pods} if pods else None,
+                pods_result=pods_result,
                 total_lines=total_lines,
                 total_bytes=total_bytes,
                 truncated=bool(result.get("truncated")),
@@ -198,6 +211,7 @@ class TicketBackendLogProbeRecordService:
             "maxLines": record.max_lines,
             "capsOverride": record.caps_override,
             "pods": (record.pods_result or {}).get("pods") or [],
+            "commands": (record.pods_result or {}).get("commands") or [],
             "resourceExpiresAt": (
                 record.resource_expires_at.isoformat(timespec="seconds") if record.resource_expires_at else None
             ),

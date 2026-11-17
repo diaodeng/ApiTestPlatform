@@ -149,6 +149,16 @@ class PodInfo:
 
 
 @dataclass
+class CommandTrace:
+    """单次终端命令执行轨迹（2026-11-17 命令可见性：随 ProbeResult.commands 回传，
+    服务端落库、页面展示"到底是怎么查的"）。"""
+
+    pod: str             # 实例标识（name@IP）；目录发现类命令在 Pod 语义外时为 "-"
+    command: str         # 实际下发的 shell 命令全文（与 exec_in_pod 收到的完全一致）
+    endReason: str = ""  # 执行结束原因（正常为空；stopped/idle_timeout/hard_timeout 等）
+
+
+@dataclass
 class ProbeResult:
     """locate/fetch 的统一结果（JSON 序列化后返回调用方/AI）。"""
 
@@ -157,6 +167,9 @@ class ProbeResult:
     probedApps: list[dict] = field(default_factory=list)
     skippedApps: list[dict] = field(default_factory=list)
     pods: list[dict] = field(default_factory=list)
+    # 本次执行实际下发的终端命令轨迹（2026-11-17）：按执行顺序追加，
+    # locate/fetch 主 grep、假阳性二次确认、目录发现、list-files 都在其中
+    commands: list[CommandTrace] = field(default_factory=list)
     totalLines: int = 0
     totalBytes: int = 0
     truncated: bool = False
@@ -171,6 +184,10 @@ class ProbeResult:
             "probedApps": self.probedApps,
             "skippedApps": self.skippedApps,
             "pods": self.pods,
+            "commands": [
+                {"pod": c.pod, "command": c.command, "endReason": c.endReason}
+                for c in self.commands
+            ],
             "totalLines": self.totalLines,
             "totalBytes": self.totalBytes,
             "truncated": self.truncated,
@@ -335,8 +352,9 @@ class BackendLogProbeService:
 
     # ---------- 终端 WS 执行 ----------
 
-    def exec_in_pod(self, pod: PodInfo, shell_cmd: str, timeout_sec: int | None = None,
-                    stop_event: threading.Event | None = None) -> tuple[str, str]:
+    def exec_in_pod(self, pod: PodInfo | None, shell_cmd: str, timeout_sec: int | None = None,
+                    stop_event: threading.Event | None = None,
+                    command_sink: list | None = None) -> tuple[str, str]:
         """在容器内执行 shell 命令，返回 (输出文本, 结束原因)。
 
         实现：RFC6455 最小客户端（文本帧），CMD_END 标记优先，空闲/硬超时兜底。
@@ -347,6 +365,9 @@ class BackendLogProbeService:
             在跑任务）。读循环本就是 1 秒超时轮询，置位后立即关 socket 返回
             "stopped"；远端终端会话随连接关闭被服务端回收，与 idle/hard_timeout
             中断同一机制，无残留进程。
+        :param command_sink: 命令轨迹收集列表（2026-11-17 命令可见性）：非 None 时
+            本次执行的 (实例标识, 命令全文, 结束原因) 追加进去，随 ProbeResult.commands
+            回传供页面展示"到底是怎么查的"。locate/fetch 编排层传入共享列表收集全部命令。
         """
         _validate_remote_command(shell_cmd)
         host = self.terminal_ws_host
@@ -406,6 +427,9 @@ class BackendLogProbeService:
                     # Python 3.10+: socket.timeout 是 TimeoutError 别名（ruff UP041）
                     continue
             output = self._strip_ws_frames(buf).split(CMD_END_MARK)[0]
+            if command_sink is not None:
+                pod_label = f"{pod.name}@{pod.podIP}" if pod is not None else "-"
+                command_sink.append(CommandTrace(pod=pod_label, command=shell_cmd, endReason=reason))
             return output, reason
         finally:
             try:
@@ -449,7 +473,8 @@ class BackendLogProbeService:
 
     # ---------- 目录发现 ----------
 
-    def discover_log_dirs(self, pod: PodInfo, app: AppConfig) -> list[str]:
+    def discover_log_dirs(self, pod: PodInfo, app: AppConfig,
+                          command_sink: list | None = None) -> list[str]:
         """定位该 Pod 视角下**属于自己 IP** 的活跃日志目录。
 
         实测依据（2026-11-04）：NFS 共享存储在不同 Pod 上的挂载视图**不一致**——
@@ -462,6 +487,7 @@ class BackendLogProbeService:
         目录名形态为 `{podIP}:{port}`（2026-11-11 rpeApi 实证端口非 8080 而是
         随机实例端口 1314559295），故按 `{podIP}:*` 通配匹配自己 IP 的目录，
         不再硬编码端口。
+        :param command_sink: 命令轨迹收集列表（透传 exec_in_pod，见其 docstring）。
         """
         base = f"{self.log_base}/{app.projectCode or app.sysCode}/{app.appCode}"
         active_min = self.caps.get("activeDirMinutes", 60)
@@ -475,7 +501,7 @@ class BackendLogProbeService:
             f'-mmin -{active_min} 2>/dev/null | wc -l)" -gt 0 ]; then echo "$OWN_DIR"; fi\n'
             f"echo {CMD_END_MARK}"
         )
-        out, _ = self.exec_in_pod(pod, cmd)
+        out, _ = self.exec_in_pod(pod, cmd, command_sink=command_sink)
         entries = [line.strip() for line in out.splitlines() if line.strip()]
         # 输出是完整目录路径（find 结果），校验前缀仍属自己 IP（防通配意外）
         for entry in entries:
@@ -693,28 +719,32 @@ class BackendLogProbeService:
         lines.append(f"echo {CMD_END_MARK}")
         return "\n".join(lines)
 
-    def _own_active_dir(self, pod: PodInfo, app: AppConfig) -> list[str]:
+    def _own_active_dir(self, pod: PodInfo, app: AppConfig,
+                        command_sink: list | None = None) -> list[str]:
         """从 Pod 自身视角确认自己 IP 的活跃日志目录（挂载视图差异的根治路径）。
 
         返回 [目录] 或 []（目录不存在或活性窗口内无写入）。
+        :param command_sink: 命令轨迹收集列表（透传 exec_in_pod，见其 docstring）。
         """
         try:
-            return self.discover_log_dirs(pod, app)
+            return self.discover_log_dirs(pod, app, command_sink=command_sink)
         except BackendLogProbeNetworkError:
             # 单 Pod 终端失败不阻断应用级探查（其他 Pod 可正常探测）
             return []
 
-    def _own_dirs(self, pod: PodInfo, app: AppConfig, active_only: bool = True) -> list[str]:
+    def _own_dirs(self, pod: PodInfo, app: AppConfig, active_only: bool = True,
+                  command_sink: list | None = None) -> list[str]:
         """从 Pod 自身视角列出自己 IP 的日志目录（挂载视图差异统一入口）。
 
         :param active_only: True=仅活性窗口内有写入的目录（常规探查）；
             False=不限活性（deepScan 深度探查历史 tid，目录可能多天无写入）。
+        :param command_sink: 命令轨迹收集列表（透传 exec_in_pod，见其 docstring）。
         """
         base = f"{self.log_base}/{app.projectCode or app.sysCode}/{app.appCode}"
         own_glob = f"{pod.podIP}:*"
         if active_only:
             try:
-                return self.discover_log_dirs(pod, app)
+                return self.discover_log_dirs(pod, app, command_sink=command_sink)
             except BackendLogProbeNetworkError:
                 # 单 Pod 终端失败不阻断应用级探查（其他 Pod 可正常探测）
                 return []
@@ -725,7 +755,7 @@ class BackendLogProbeService:
             f"echo {CMD_END_MARK}"
         )
         try:
-            out, _ = self.exec_in_pod(pod, cmd)
+            out, _ = self.exec_in_pod(pod, cmd, command_sink=command_sink)
         except BackendLogProbeNetworkError:
             return []
         entries = [line.strip() for line in out.splitlines() if line.strip()]
@@ -907,7 +937,8 @@ class BackendLogProbeService:
 
                 def _make_worker(stop_event):
                     def _locate_pod(pod: PodInfo) -> tuple[list[str], list[str], str]:
-                        dirs = self._own_dirs(pod, app, active_only=not deep_scan)
+                        dirs = self._own_dirs(pod, app, active_only=not deep_scan,
+                                              command_sink=result.commands)
                         if not dirs:
                             return [], [], ""
                         cmd = self._grep_cmd(dirs, keys_ere, per_pod_file_cap,
@@ -915,7 +946,8 @@ class BackendLogProbeService:
                                              max_lines=0, context=0,
                                              file_names=selected_files, deep_scan=deep_scan,
                                              date_filter=date_filter)
-                        out, reason = self.exec_in_pod(pod, cmd, stop_event=stop_event)
+                        out, reason = self.exec_in_pod(pod, cmd, stop_event=stop_event,
+                                                       command_sink=result.commands)
                         # 相对路径前缀 "./" 剥离（removeprefix 不伤绝对路径开头的 /，
                         # 旧 lstrip("./") 会把绝对路径的 / 一并剥掉导致前端展示残缺）
                         files = [line.strip().removeprefix("./") for line in out.splitlines()
@@ -935,7 +967,8 @@ class BackendLogProbeService:
                                 f"&& echo \"$f\"; done\n"
                                 f"echo {CMD_END_MARK}"
                             )
-                            cout, _ = self.exec_in_pod(pod, confirm_cmd, stop_event=stop_event)
+                            cout, _ = self.exec_in_pod(pod, confirm_cmd, stop_event=stop_event,
+                                                       command_sink=result.commands)
                             confirmed_set = {line.strip() for line in cout.splitlines()
                                              if line.strip() and ".log" in line}
                             # 保留通过完整 tid 确认的文件（保序）；全部被否=该 Pod 无真实命中
@@ -1062,7 +1095,8 @@ class BackendLogProbeService:
                 probe_pods = pods[: self.caps.get("maxProbePodsPerApp", 12)]
 
                 def _fetch_pod(pod: PodInfo) -> tuple[str, str]:
-                    dirs = self._own_dirs(pod, app, active_only=not deep_scan)
+                    dirs = self._own_dirs(pod, app, active_only=not deep_scan,
+                                          command_sink=result.commands)
                     if not dirs:
                         return "", ""
                     # 上下文行数：请求级覆盖 > caps 默认（_grep_cmd 内限幅 0-50）
@@ -1072,7 +1106,8 @@ class BackendLogProbeService:
                                          max_lines=per_pod_lines, context=ctx,
                                          file_names=selected_files,
                                          deep_scan=deep_scan, date_filter=date_filter)
-                    out, reason = self.exec_in_pod(pod, cmd, timeout_sec=exec_sec)
+                    out, reason = self.exec_in_pod(pod, cmd, timeout_sec=exec_sec,
+                                                   command_sink=result.commands)
                     return out.rstrip(), reason
 
                 content_parts: list[str] = []
@@ -1160,6 +1195,7 @@ class BackendLogProbeService:
         t0 = time.time()
         apps_out: list[dict] = []
         skipped: list[dict] = []
+        commands: list[CommandTrace] = []  # 命令轨迹（2026-11-17）：list-files 的 ls 命令也回传
         for app in self.resolve_apps(app_codes, use_all):
             try:
                 pods = self.enum_pods(app)
@@ -1187,7 +1223,7 @@ class BackendLogProbeService:
                         f'|| ls -l "$OWN_DIR" 2>/dev/null; fi\n'
                         f"echo {CMD_END_MARK}"
                     )
-                    out, _ = self.exec_in_pod(pod, cmd)
+                    out, _ = self.exec_in_pod(pod, cmd, command_sink=commands)
                     entries: list[tuple[str, int, str]] = []
                     for line in out.splitlines():
                         # long-iso 形如：-rw-r--r-- 1 root root 12345678 2026-11-16 10:00 app.log
@@ -1239,6 +1275,7 @@ class BackendLogProbeService:
             "success": any(a.get("files") for a in apps_out),
             "apps": apps_out,
             "skippedApps": skipped,
+            "commands": [{"pod": c.pod, "command": c.command, "endReason": c.endReason} for c in commands],
             "elapsedMs": int((time.time() - t0) * 1000),
         }
 
