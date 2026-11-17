@@ -25,6 +25,7 @@
     deleteDiagDict,
   } from '@/api/ticket/diagConfig';
   import { getTicketBackendLogConfig } from '@/api/ticket/logPull';
+  import { QuestionFilled } from '@element-plus/icons-vue';
 
   const { proxy } = getCurrentInstance();
   const { projectOptions, loadProjectOptions, loadFormModuleOptions, formModuleOptions } = useOptions();
@@ -821,9 +822,15 @@
                 >
                   <el-option v-for="item in appCodeOptions" :key="item.value" :label="item.label" :value="item.value" />
                 </el-select>
-                <div v-if="!appCodeOptions.length" class="app-code-hint">
-                  应用清单为空：请先在「工单管理 → 后端日志拉取 → 探查配置 → 应用注册表」维护应用（appCode），此处可下拉选择；清单未覆盖时也可直接手动输入。
-                </div>
+                <span class="form-tip">
+                  数据源=探查配置应用注册表
+                  <el-tooltip
+                    content="应用编码的唯一权威来源是「同步自动化配置页 → 来源与拉取 → 后端日志探查卡 → 应用注册表（apps）」，探查与 AI 取证均按它匹配实例，此处下拉选择即保证口径一致；清单未覆盖时可直接键入新编码，清单为空请先到上述入口维护。"
+                    placement="top"
+                  >
+                    <el-icon class="form-help-icon"><QuestionFilled /></el-icon>
+                  </el-tooltip>
+                </span>
               </el-form-item>
             </el-col>
             <el-col v-if="entryShowDb" :span="12">
@@ -976,12 +983,18 @@
     flex: 1;
   }
 
-  /* 应用编码清单为空时的配置入口提示（灰字小号，不抢表单焦点） */
-  .app-code-hint {
+  /* 字段内联提示（与后端日志探查配置卡 form-tip 同款）：灰字小号，与控件同行 */
+  .form-tip {
+    margin-left: 8px;
+    color: var(--el-text-color-secondary);
     font-size: 12px;
-    line-height: 1.5;
-    color: #909399;
-    margin-top: 4px;
+  }
+
+  /* 问号图标（与同步自动化页 category-expand-help 同款）：不单独换行，悬停出亮色气泡 */
+  .form-help-icon {
+    margin-left: 4px;
+    color: var(--el-text-color-secondary);
+    cursor: help;
   }
 
   .content-code {
