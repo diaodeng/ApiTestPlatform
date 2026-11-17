@@ -1,20 +1,23 @@
+# 菜单同步服务：服务启动时把各模块 perms.py 注册的菜单定义全量对齐到 sys_menu 表。
+# 历史上位于 common/permission/sync.py，2026-11-13 迁回 module_admin
+# （直接写本域的 SysMenu 表，归属业务域；common/permission 保留纯定义注册层）。
 from datetime import datetime
 
 from fastapi import FastAPI
 from loguru import logger
 
+from common.permission.model import MenuConfig
+from common.permission.registry import get_all_auth_perm_codes, get_all_menus
 from config.database import SessionLocal
 from module_admin.entity.do.menu_do import SysMenu
-
-from .model import MenuConfig
-from .registry import get_all_auth_perm_codes, get_all_menus
-from .route_scanner import scan_fastapi_permissions
+from module_admin.service.menu_permission_scanner import scan_fastapi_permissions
 
 _MARKER_PREFIX = "__perm_sync__="
 _SYNC_USER = "permission_sync"
 
 
 def _marker(key: str) -> str:
+    # 备注中的管理标记：形如 __perm_sync__=<menu_key>，用于识别本服务管理的菜单行
     return f"{_MARKER_PREFIX}{key}"
 
 
@@ -42,6 +45,7 @@ def _append_marker(base_text: str | None, key: str) -> str:
 
 
 def _merge_remark(existing_remark: str | None, configured_remark: str, key: str) -> str:
+    # 合并备注：保留人工备注，追加/保持管理标记
     existing = (existing_remark or "").strip()
     configured = (configured_remark or "").strip()
 
@@ -63,6 +67,7 @@ def _normalize_query(value: str) -> str | None:
 
 
 def _sync_menu_fields(row: SysMenu, menu: MenuConfig, parent_id: int) -> None:
+    # 已存在行按最新定义对齐字段（remark 走合并逻辑保人工备注）
     row.menu_name = menu.name
     row.parent_id = parent_id
     row.order_num = menu.order
@@ -110,6 +115,7 @@ def _find_existing_menu(
     menu: MenuConfig,
     parent_id: int,
 ) -> SysMenu | None:
+    # 行匹配优先级：管理标记 > 组件路径 > 权限码+名称/路径 > 路径 > 名称
     for row in rows:
         if _has_marker(row.remark, menu.key):
             return row
@@ -150,6 +156,7 @@ def _find_existing_menu(
 
 
 def _menu_depth(key: str, menus: dict[str, MenuConfig], cache: dict[str, int]) -> int:
+    # 菜单树深度（带缓存递归），用于按层级排序保证父行先落库
     if key in cache:
         return cache[key]
 
@@ -179,6 +186,7 @@ def _sort_menus(menus: dict[str, MenuConfig]) -> list[MenuConfig]:
 
 
 def check_menu(app: FastAPI) -> set[str]:
+    """启动自检：路由实际声明的权限码必须都在 perms.py 注册清单中，缺失的打警告。"""
     route_perms = set(scan_fastapi_permissions(app).keys())
     defined_perms = get_all_auth_perm_codes()
     missing = sorted(route_perms - defined_perms)
@@ -192,6 +200,7 @@ def check_menu(app: FastAPI) -> set[str]:
 
 
 def sync_registered_menus(app: FastAPI) -> None:
+    """启动入口：先自检再全量对齐 sys_menu（先父后子），已存在的行更新、缺失的行新增。"""
     check_menu(app)
     menus = get_all_menus()
     if not menus:

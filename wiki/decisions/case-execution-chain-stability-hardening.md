@@ -131,3 +131,39 @@ updated: 2026-11-10
 
 - ruff 零新增（3 个存量）；pytest `1F/1181P/6E` 与基线完全一致；
 - 内存桩冒烟：判死/判活/清理/异常安全侧通过（dev Redis 192.168.100.12:6633 当日不可达，真实 Redis 冒烟待部署后验证）。
+
+## 追加：手动停止死锁事故修复（优雅停机+排水模式，2026-11-13）
+
+### 事故现象
+
+prod 报告 2071350832389120 手动执行无法停止：连续 5 次点停止均返回"停止指令已发送"，报告永远卡执行中；error.log 同秒出现恰好 10 条 `local variable 'step_data' referenced before assignment`（10 = worker 数）。
+
+### 根因链（三缺陷叠加）
+
+1. **`_stop_all_workers` 硬 cancel worker+writer**（runner_service.py）：cancel 把 `CancelledError` 打进正在执行用例的步骤循环；worker 收尾仍向 result_queue 投递结果，writer 已被同时取消无人消费 → result_queue(600) 满 → worker 卡死在 put → gather 永不返回 → `TaskStopRequestedError` 永远抛不出 → 报告卡 running。
+2. **case_runner 步骤循环**：`step_data` 未预绑定 + `except Exception` 接不住 BaseException → CancelledError 被步骤循环 finally 的 `UnboundLocalError` 掩盖成"用例执行失败"（error.log 那 10 条的来源，1 条 = 1 个 worker）。
+3. **心跳独立存活**：执行链死锁但进程活着，心跳照跳 → 后续点停止全部走"存活→只写标记"分支，标记无人消费，永远无法自愈。
+
+### 修复（三处）
+
+1. **P0-A `_stop_all_workers` 改优雅停机**：不再 cancel——清空执行队列 → 投 worker_count 个 None 哨兵 → gather 等 worker 自然退出（在途用例跑完，步骤超时 5s 兜底）→ 等 writer 消费完剩余结果后自然收尾。writer 全程存活，任何 put 都有消费者，死锁不可能发生；**在途用例结果完整落库**（优于原硬取消丢结果）。
+2. **worker 排水模式**：检测到停止标记不再 `put None; break` 直接退出（队列满时生产者阻塞在 put 到不了检查点、worker 全退出后剩余用例无人消费 = 第二种死锁形态），改为丢弃当前项 `continue` 排水，直到哨兵 None 才退出。
+3. **P0-B case_runner 加固**：循环体开头 `step_data = step` 预绑定（finally 引用永远有值）；`except asyncio.CancelledError: raise` 前置分支保留取消语义，不再产生误导性"用例执行失败"日志。
+4. **P1 writer 兜底 flush**：主循环包 try/except CancelledError，被取消（服务重启等意外场景）时先 flush 缓冲再传播取消。
+
+### 停止检查粒度澄清（用户疑问）
+
+参数化展开（`get_case_info_batch` → `get_parameters_case` → `load_table_iter`）是三层 async generator，SQL 参数化游标 1000 行/页**逐行 yield**；生产者的停止检查在**每行子用例产出后**的循环顶，不需要等整个用例展开完。展开与消费天然并行（队列满时生产者背压阻塞，worker 持续消费）。worker 排水模式保证生产者从背压中恢复后必然到达检查点。
+
+### 已知边界（后置）
+
+生产者卡在超大用例**单页 SQL 查询内部**（1000 行/页的 DB 查询本身）时，需等该页返回才能检查标记——DB 查询有数据库侧超时兜底，量级可控，单独评估。
+
+### 存量处置
+
+事故报告对应 pod 内协程已永久挂起，需重启 pod；重启后心跳 90s 过期，点停止走孤儿分支自动修正，或直接 SQL 改状态。重启同时带上本次修复。
+
+### 验证
+
+- ruff 零新增（14 个存量）；pytest `1F/1204P/6E` 与基线一致（runner 相关 25 测试全过）；
+- 拓扑复现脚本（临时，已删）：背压队列 maxsize 故意小于用例数模拟事故现场——旧行为 producer 未完成（半死锁形态），新行为 producer 完成且 5s 内收敛。

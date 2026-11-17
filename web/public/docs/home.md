@@ -25,7 +25,9 @@
 - [工单日志查看器](ticket_log_viewer.md)——拉取日志的在线浏览与搜索。
 - [后端日志探查](ticket_backend_log_probe.md)——按 tid 到后端应用容器内检索日志（AI 取证扩展）。
 - [工单深度 AI 分析](ticket_ai_analysis.md)——AI 分析任务、Provider 与执行器配置。
+- [AI诊断配置](ticket_ai_diag_config.md)——按四层作用域维护资源映射、排查知识与数据库字段字典，注入 AI 分析。
 - [轻量 AI 测试工作台](ticket_ai_test.md)——轻量 AI 用例的调试与执行。
+- [轻量 AI 说明](ai_ticket_light_ai.md)——工单翻译/知识提炼/分类统计/同步提取的触发时机、防重口径、Provider 与审计说明。
 - [工单统计](ticket_statistics.md)——实时/快照统计与趋势指标配置。
 - [工单详情页](ticket_detail.md)——工单详情、评论、AI 分析入口说明。
 - [相似工单](ticket_similarity.md)——相似工单检索与向量配置。
@@ -67,6 +69,8 @@
 - [插件管理](client/plugins.md)——客户端插件下载与更新。
 - [桌面客户端界面（pywebview）](client/pywebview-ui.md)——client_new 界面说明。
 - [移动端 App](mobile_app.md)——移动端工单处理与大数据查询。
+- [Jenkins构建（移动端）](jenkins_mobile.md)——App 内触发/观察/停止 Jenkins 构建与日志查看。
+- [内网工具箱](intranet_toolbox.md)——App 内直接打开 PVE/Dockge/NginxUI 等内网站点：代登录、书签与多标签页。
 
 ## 更新记录
 

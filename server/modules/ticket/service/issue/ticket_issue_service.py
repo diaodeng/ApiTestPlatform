@@ -188,6 +188,69 @@ class TicketIssueService:
             raise
 
     @classmethod
+    async def delete_issue(
+        cls,
+        query_db: AsyncSession,
+        issue_id: int,
+        current_user: CurrentUserModel | None,
+    ) -> CrudResponseModel:
+        """
+        删除问题实例（软删除）：清空已绑定工单的主归因并记录事件，实例标记 del_flag。
+        用于清理误建的实例；绑定的工单不会删除，只是解除归因。
+        :param query_db: 数据库会话
+        :param issue_id: 问题实例ID
+        :param current_user: 当前用户
+        :return: 操作结果
+        """
+        issue = await TicketIssueDao.get_issue_by_id(query_db, issue_id)
+        if not issue:
+            return CrudResponseModel(is_success=False, message="问题实例不存在或已删除")
+        try:
+            # 解除所有已绑定工单的主归因并写事件，避免工单残留指向已删除实例
+            bound_tickets = await TicketIssueDao.list_tickets_by_issue_id(query_db, issue_id)
+            for ticket in bound_tickets:
+                await TicketIssueDao.update_ticket_issue(
+                    query_db, ticket.ticket_id, None, "", False, user_name(current_user)
+                )
+                ticket.issue_id = None
+                ticket.issue_relation_type = ""
+                ticket.issue_confirmed = False
+                await TicketDao.add_event(
+                    query_db,
+                    TicketEvent(
+                        ticket_id=ticket.ticket_id,
+                        event_type=TicketEventType.ISSUE_ATTRIBUTED.value,
+                        operator_id=user_id(current_user),
+                        operator_name=user_name(current_user),
+                        content=f"问题实例 {issue.issue_no} 被删除，自动解除归因",
+                        event_data={
+                            "action": "unbind_by_issue_delete",
+                            "issue_id": issue.issue_id,
+                            "issue_no": issue.issue_no,
+                        },
+                        create_time=datetime.now(),
+                    ),
+                )
+            # 软删除实例本身
+            await TicketIssueDao.update_issue(
+                query_db,
+                issue_id,
+                {
+                    "del_flag": "2",
+                    "update_by": user_name(current_user),
+                    "update_time": datetime.now(),
+                },
+            )
+            await query_db.commit()
+            return CrudResponseModel(
+                is_success=True,
+                message=f"问题实例 {issue.issue_no} 已删除，解除 {len(bound_tickets)} 张工单的归因",
+            )
+        except Exception:
+            await query_db.rollback()
+            raise
+
+    @classmethod
     async def bind_ticket_to_issue(
         cls,
         query_db: AsyncSession,
@@ -441,12 +504,15 @@ class TicketIssueService:
         current_user: CurrentUserModel | None,
     ) -> CrudResponseModel:
         """
-        从相似工单人工确认归因：相似工单已有 Issue 则复用，否则先以相似工单创建 Issue 并绑定两张工单。
+        从相似工单人工确认归因（以当前工单为中心）：
+        1. 当前工单已绑问题实例：把相似工单归入当前工单的实例（提示文案由前端确认后到达）。
+        2. 当前工单未绑、相似工单已绑：当前工单归入相似工单的实例（复用，不新建）。
+        3. 双方均未绑：不再自动创建实例，返回 need_create 标记，由前端弹窗确认后走创建并绑定。
         :param query_db: 数据库会话
         :param ticket_id: 当前工单ID
         :param bind_object: 相似工单绑定参数
         :param current_user: 当前用户
-        :return: 操作结果
+        :return: 操作结果；双方均未绑定时 is_success=False 且 result.needCreate=True
         """
         ticket = await TicketIssueDao.get_ticket_by_id(query_db, ticket_id)
         similar_ticket = await TicketIssueDao.get_ticket_by_id(query_db, bind_object.similar_ticket_id)
@@ -459,31 +525,46 @@ class TicketIssueService:
         if ticket.project_id and similar_ticket.project_id and ticket.project_id != similar_ticket.project_id:
             return CrudResponseModel(is_success=False, message="当前工单与相似工单不属于同一项目")
 
+        # 双方均未绑定问题实例：不自动创建，交由前端弹窗决定是否先为当前工单创建实例
+        if not ticket.issue_id and not similar_ticket.issue_id:
+            return CrudResponseModel(
+                is_success=False,
+                message="当前工单与相似工单均未关联问题实例",
+                result={"needCreate": True, "ticketId": ticket.ticket_id, "similarTicketId": similar_ticket.ticket_id},
+            )
+
         try:
-            changed_issue_ids = {ticket.issue_id, similar_ticket.issue_id}
-            issue = await TicketIssueDao.get_issue_by_id(query_db, similar_ticket.issue_id)
-            if not issue:
-                issue = await cls.create_issue_from_ticket(query_db, similar_ticket, current_user)
+            issue_ids_to_refresh = {ticket.issue_id, similar_ticket.issue_id}
+            # 当前工单优先：已绑实例时相似工单归入当前工单的实例
+            if ticket.issue_id:
+                issue = await TicketIssueDao.get_issue_by_id(query_db, ticket.issue_id)
+                if not issue:
+                    return CrudResponseModel(is_success=False, message="当前工单关联的问题实例不存在或已删除")
                 await cls.apply_ticket_issue_binding(
                     query_db,
                     ticket=similar_ticket,
                     issue=issue,
-                    relation_type="primary",
+                    relation_type=bind_object.relation_type or "similar",
                     confirmed=True,
                     current_user=current_user,
+                    remark=bind_object.remark,
                 )
-            await cls.apply_ticket_issue_binding(
-                query_db,
-                ticket=ticket,
-                issue=issue,
-                relation_type=bind_object.relation_type or "similar",
-                confirmed=True,
-                current_user=current_user,
-                remark=bind_object.remark,
-            )
+            else:
+                # 当前工单未绑、相似工单已绑：当前工单复用相似工单的实例
+                issue = await TicketIssueDao.get_issue_by_id(query_db, similar_ticket.issue_id)
+                if not issue:
+                    return CrudResponseModel(is_success=False, message="相似工单关联的问题实例不存在或已删除")
+                await cls.apply_ticket_issue_binding(
+                    query_db,
+                    ticket=ticket,
+                    issue=issue,
+                    relation_type=bind_object.relation_type or "similar",
+                    confirmed=True,
+                    current_user=current_user,
+                    remark=bind_object.remark,
+                )
             await cls.upsert_similarity_relation(query_db, ticket, similar_ticket, bind_object, current_user)
-            changed_issue_ids.add(issue.issue_id)
-            for issue_id in changed_issue_ids:
+            for issue_id in issue_ids_to_refresh:
                 if issue_id:
                     await cls.refresh_affected_ticket_count(query_db, issue_id, current_user)
             await query_db.commit()
@@ -577,27 +658,6 @@ class TicketIssueService:
         data["create_by"] = user_name(current_user)
         data["update_by"] = user_name(current_user)
         return await TicketIssueDao.add_issue(query_db, TicketIssue(**data))
-
-    @classmethod
-    async def create_issue_from_ticket(
-        cls,
-        query_db: AsyncSession,
-        ticket: Ticket,
-        current_user: CurrentUserModel | None,
-    ) -> TicketIssue:
-        """
-        根据工单创建 Issue，用于相似工单还没有问题实例时的自动补齐。
-        :param query_db: 数据库会话
-        :param ticket: 来源工单
-        :param current_user: 当前用户
-        :return: 保存后的 Issue
-        """
-        issue_object = TicketIssueCreateModel(
-            title=ticket.title or ticket.ticket_no,
-            summary=ticket.root_cause or ticket.description,
-            status="open",
-        )
-        return await cls.create_issue_entity(query_db, issue_object, current_user, source_ticket=ticket)
 
     @classmethod
     async def apply_ticket_issue_binding(

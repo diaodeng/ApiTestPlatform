@@ -86,6 +86,15 @@
           </el-select>
           <div class="form-tip">凭证明文在「系统管理 → 统一凭证管理」维护，此处仅引用绑定关系</div>
         </el-form-item>
+        <!-- AI查询授权：独立于页面查询的显式授权开关。开启后工单AI诊断 Worker 可通过
+             MCP query_datastore 工具对该数据源执行只读查询（SQL 只读护栏服务端强制） -->
+        <el-form-item label="AI查询">
+          <el-switch v-model="form.aiQueryEnabled" active-text="允许" inactive-text="禁止" />
+          <div class="form-tip">
+            开启后**工单AI分析**（需诊断配置登记该库的 database 资源且数据源编码=dbKey）可通过 AI 自助取证
+            对本数据源执行**只读查询**（单条 SELECT，写操作被服务端拒绝）；关闭则 AI 无法查询本库。
+          </div>
+        </el-form-item>
       </template>
 
       <!-- DB 直连类型：主机 / 端口 / 库 / 账号密码 -->
@@ -195,6 +204,7 @@ const defaultForm = () => ({
   credentialBindingId: '',
   defaultEngine: '',
   useAgentProxy: false,
+  aiQueryEnabled: false,
   host: '',
   port: 3306,
   dbName: '',
@@ -314,6 +324,8 @@ function buildPayload() {
     defaultEngine: isUnidataType.value ? form.defaultEngine || null : null,
     // 走代理开关只对网关家族类型生效；执行节点类型恒为开启（由类型本身表达）
     useAgentProxy: isGatewayFamilyType.value ? (isGridType.value ? true : Boolean(form.useAgentProxy)) : false,
+    // AI查询授权与数据源类型无关（网关/直连都可开放），原样提交
+    aiQueryEnabled: Boolean(form.aiQueryEnabled),
     host: form.host,
     port: form.port,
     dbName: form.dbName,

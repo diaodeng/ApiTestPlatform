@@ -86,6 +86,92 @@ def test_extract_cache_requires_matching_source_and_prompt_hash():
     assert TicketSyncExtractStateService.get_cache_hit(state, source_hash="source", prompt_hash="changed") is None
 
 
+def test_extract_source_hash_mapping_snapshot_ignores_unmapped_noise():
+    """映射快照口径：快照外的元数据变化（更新时间/负责人/avatar）不触发提取。"""
+    snapshot = {
+        "ticketStore": "SG7E-3A23",
+        "ticketVender": "SG 711",
+        "ticketModle": "POS - 客户端",
+        "ticketStatus": "7. 关闭工单",
+        "l1Response": "Please close the POS application",
+        "reason": "非问题",
+        "bitableRecordId": "reczz28Z2JaDch6U",
+        "bitableRecordUrl": "https://duodian.feishu.cn/record/X",
+    }
+    _, first_hash = TicketSyncExtractStateService.build_source_hash(
+        title="标题",
+        description="描述",
+        raw_payload={},
+        mapping_snapshot=dict(snapshot, 更新时间="1794798739000", **{"Last Modiied By": [{"name": "汤利"}]}),
+    )
+    _, second_hash = TicketSyncExtractStateService.build_source_hash(
+        title="标题",
+        description="描述",
+        raw_payload={},
+        mapping_snapshot=dict(snapshot, 更新时间="1794795688000", **{"Last Modiied By": [{"name": "多维表格助手"}]}),
+    )
+    assert first_hash == second_hash
+
+
+def test_extract_source_hash_mapping_snapshot_ignores_status_change():
+    """工单状态流转不触发重新提取（ticketStatus 不参与指纹）。"""
+    base = {
+        "ticketStore": "SG7E-3A23",
+        "l1Response": "fix log",
+    }
+    _, before_hash = TicketSyncExtractStateService.build_source_hash(
+        title="标题", description="描述", raw_payload={},
+        mapping_snapshot=dict(base, ticketStatus="6.1 客户验收 Pending DFI"),
+    )
+    _, after_hash = TicketSyncExtractStateService.build_source_hash(
+        title="标题", description="描述", raw_payload={},
+        mapping_snapshot=dict(base, ticketStatus="7. 关闭工单"),
+    )
+    assert before_hash == after_hash
+
+
+def test_extract_source_hash_mapping_snapshot_changes_on_business_key_change():
+    """业务键（门店/L1响应/机台）变化必须触发重新提取。"""
+    base = {"ticketVender": "SG 711", "ticketModle": "POS - 客户端"}
+    _, first_hash = TicketSyncExtractStateService.build_source_hash(
+        title="标题", description="描述", raw_payload={},
+        mapping_snapshot=dict(base, ticketStore="SG7E-3A23", l1Response="close app"),
+    )
+    _, store_changed = TicketSyncExtractStateService.build_source_hash(
+        title="标题", description="描述", raw_payload={},
+        mapping_snapshot=dict(base, ticketStore="SG7E-3A24", l1Response="close app"),
+    )
+    _, response_changed = TicketSyncExtractStateService.build_source_hash(
+        title="标题", description="描述", raw_payload={},
+        mapping_snapshot=dict(base, ticketStore="SG7E-3A23", l1Response="replace db file"),
+    )
+    assert first_hash != store_changed
+    assert first_hash != response_changed
+
+
+def test_extract_source_hash_falls_back_without_mapping_snapshot():
+    """无映射快照时回退旧 rawPayload 过滤口径，历史行为不回退。"""
+    _, first_hash = TicketSyncExtractStateService.build_source_hash(
+        title="标题",
+        description="描述",
+        raw_payload={"ticketPos": "2", "updatedAt": "2026-11-16T10:00:00"},
+    )
+    _, second_hash = TicketSyncExtractStateService.build_source_hash(
+        title="标题",
+        description="描述",
+        raw_payload={"ticketPos": "2", "updatedAt": "2026-11-16T11:00:00"},
+    )
+    assert first_hash == second_hash
+
+    # 回退口径下 rawPayload 业务字段变化仍触发提取
+    _, changed_hash = TicketSyncExtractStateService.build_source_hash(
+        title="标题",
+        description="描述",
+        raw_payload={"ticketPos": "3", "updatedAt": "2026-11-16T11:00:00"},
+    )
+    assert second_hash != changed_hash
+
+
 def test_resolve_modify_time_handles_missing_or_null_log_pull_hints():
     """日志 hints 缺失或为 None 时，日期回退不应阻断主同步。"""
     for extra_data in ({}, {"log_pull_hints": None}, {"log_pull_hints": {}}):

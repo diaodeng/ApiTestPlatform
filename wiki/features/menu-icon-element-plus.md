@@ -45,7 +45,7 @@ EP 无 `settings/terminal/tree` 等名字，一律用语义最近的有效名替
 
 ## 后端同步机制
 
-`server/common/permission/sync.py` 的 `sync_registered_menus` 启动时把 `perms.py` 的 icon 全量覆盖进 `sys_menu.icon`（`_sync_menu_fields`），因此改 `perms.py` 重启服务即生效，无需手工 SQL，也无数据残留。
+`server/module_admin/service/menu_sync_service.py` 的 `sync_registered_menus` 启动时把 `perms.py` 的 icon 全量覆盖进 `sys_menu.icon`（`_sync_menu_fields`），因此改 `perms.py` 重启服务即生效，无需手工 SQL，也无数据残留。
 
 ## 实施教训（重要）
 

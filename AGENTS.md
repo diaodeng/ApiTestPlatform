@@ -1,5 +1,8 @@
 # AGENTS.md - api-test-platform 项目提示词
 
+## 全局约定（最高优先级）
+- 提交代码时，提交信息保持简短一句，不写多段说明。
+
 ## 项目结构
 - `server/`: FastAPI 后端、调度与 Agent 相关服务。
 - `web/`: Vue3 + Vite 前端。

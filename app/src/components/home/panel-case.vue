@@ -60,7 +60,7 @@
             <view class="drawer-field">
               <text class="drawer-label">用例ID</text>
               <input
-                v-model="filterDraft.caseId"
+                v-model="currentDraft.caseId"
                 class="drawer-input"
                 type="number"
                 placeholder="按用例ID精确搜索"
@@ -75,7 +75,7 @@
                   v-for="m in moduleOptions"
                   :key="m.moduleId"
                   class="option-chip"
-                  :class="{ selected: filterDraft.moduleId === m.moduleId }"
+                  :class="{ selected: currentDraft.moduleId === m.moduleId }"
                   @click="pickModule(m.moduleId)"
                 >
                   <text>{{ m.moduleName || m.moduleId }}</text>
@@ -90,8 +90,8 @@
                   v-for="s in CASE_STATUS_OPTIONS"
                   :key="`cs${s.value}`"
                   class="option-chip"
-                  :class="{ selected: filterDraft.status === s.value }"
-                  @click="pickDrawerStatus(filterDraft.status === s.value ? null : s.value)"
+                  :class="{ selected: currentDraft.status === s.value }"
+                  @click="pickDrawerStatus(currentDraft.status === s.value ? null : s.value)"
                 >
                   <text>{{ s.label }}</text>
                 </view>
@@ -107,8 +107,8 @@
                   v-for="s in SUITE_STATUS_OPTIONS"
                   :key="`ss${s.value}`"
                   class="option-chip"
-                  :class="{ selected: filterDraft.status === s.value }"
-                  @click="pickDrawerStatus(filterDraft.status === s.value ? null : s.value)"
+                  :class="{ selected: currentDraft.status === s.value }"
+                  @click="pickDrawerStatus(currentDraft.status === s.value ? null : s.value)"
                 >
                   <text>{{ s.label }}</text>
                 </view>
@@ -120,7 +120,7 @@
             <view class="drawer-field">
               <text class="drawer-label">报告ID</text>
               <input
-                v-model="filterDraft.reportId"
+                v-model="currentDraft.reportId"
                 class="drawer-input"
                 type="number"
                 placeholder="按报告ID精确搜索"
@@ -134,8 +134,8 @@
                   v-for="s in CASE_RUN_STATUS_OPTIONS"
                   :key="`rs${s.value}`"
                   class="option-chip"
-                  :class="{ selected: filterDraft.status === s.value }"
-                  @click="pickDrawerStatus(filterDraft.status === s.value ? null : s.value)"
+                  :class="{ selected: currentDraft.status === s.value }"
+                  @click="pickDrawerStatus(currentDraft.status === s.value ? null : s.value)"
                 >
                   <text>{{ s.label }}</text>
                 </view>
@@ -174,9 +174,9 @@
 
     <!-- 列表区 -->
     <view>
-      <!-- API 用例卡片 -->
+      <!-- API 用例卡片（点卡片进入用例详情） -->
       <template v-if="activeTab === 'case'">
-        <view v-for="item in caseState.rows" :key="item.caseId" class="item-card">
+        <view v-for="item in caseState.rows" :key="item.caseId" class="item-card" @click="goCaseDetail(item)">
           <view class="card-top">
             <text class="item-name">{{ item.caseName || `用例${item.caseId}` }}</text>
             <view class="status-tag" :class="`tag-${statusColor(item.status, CASE_STATUS_OPTIONS)}`">
@@ -191,15 +191,16 @@
             <text class="meta-text">{{ item.createBy || '' }}</text>
           </view>
           <view class="card-actions">
-            <text class="action-btn" @click="openRun(item, 1)">执行</text>
-            <text class="action-btn" @click="goHistory(item)">执行历史</text>
+            <text class="action-btn" @click.stop="openRun(item, 1)">执行</text>
+            <text class="action-btn" @click.stop="goHistory(item)">执行历史</text>
+            <text class="action-btn" @click.stop="goCaseDetail(item)">查看详情</text>
           </view>
         </view>
       </template>
 
-      <!-- 测试套件卡片 -->
+      <!-- 测试套件卡片（点卡片打开套件内容清单） -->
       <template v-else-if="activeTab === 'suite'">
-        <view v-for="item in suiteState.rows" :key="item.suiteId" class="item-card">
+        <view v-for="item in suiteState.rows" :key="item.suiteId" class="item-card" @click="openSuiteDetail(item)">
           <view class="card-top">
             <text class="item-name">{{ item.suiteName || `套件${item.suiteId}` }}</text>
             <view class="status-tag" :class="`tag-${statusColor(item.status, SUITE_STATUS_OPTIONS)}`">
@@ -214,12 +215,13 @@
             <text class="meta-text">更新：{{ formatTime(item.updateTime || item.createTime) }}</text>
           </view>
           <view class="card-actions">
-            <text class="action-btn" @click="openRun(item, 4)">执行</text>
+            <text class="action-btn" @click.stop="openRun(item, 4)">执行</text>
+            <text class="action-btn" @click.stop="openSuiteDetail(item)">套件内容</text>
           </view>
         </view>
       </template>
 
-      <!-- 报告卡片 -->
+      <!-- 报告卡片（执行中的报告同样可点进明细，查看已产生的部分结果） -->
       <template v-else>
         <view v-for="item in reportState.rows" :key="item.reportId" class="item-card" @click="goReport(item)">
           <view class="card-top">
@@ -240,8 +242,9 @@
             <!-- 失败原因统计入口（对齐 web 报告列表「异常统计」按钮；点卡片本体仍是进入执行明细） -->
             <text class="action-btn" @click.stop="openErrorSummary(item)">失败原因统计</text>
           </view>
-          <view v-if="hasRunning" class="card-meta">
-            <text class="meta-text running-hint">有执行中的报告，列表每 3 秒自动刷新</text>
+          <!-- 自动刷新提示只挂在执行中的那条卡片上，不逐条显示 -->
+          <view v-if="Number(item.status) === 9" class="card-meta">
+            <text class="meta-text running-hint">执行中，列表每 3 秒自动刷新</text>
           </view>
         </view>
       </template>
@@ -354,10 +357,49 @@
             </view>
             <view class="es-record-line"><text class="es-record-label">信息：</text><text class="es-record-value">{{ record.errorMessage || record.errorTemplate || '-' }}</text></view>
             <view class="es-record-line"><text class="es-record-label">时间：</text><text class="es-record-value">{{ formatTime(record.createTime) }}</text></view>
+            <!-- 进入执行结果页：看该条错误所属执行记录的完整步骤详情（请求/响应/日志），并可在结果页调试 -->
+            <view class="es-record-actions">
+              <text class="es-record-link" @click="goErrorRecordDetail(record)">查看执行结果 ›</text>
+            </view>
           </view>
           <view v-if="!errorRecordLoading && errorRecordList.length === 0" class="picker-tip"><text>没有符合条件的错误记录</text></view>
           <view v-else-if="errorRecordList.length" class="load-more-box">
             <text class="load-more-text">{{ errorRecordLoadMoreText }}</text>
+          </view>
+        </scroll-view>
+      </view>
+    </view>
+
+    <!-- 套件内容弹层（点套件卡片打开：按 orderNum 列出套件下用例/项目/模块条目，用例条目可继续点进用例详情） -->
+    <view v-if="suiteDetailVisible" class="popup-mask" @click="suiteDetailVisible = false">
+      <view class="picker-body suite-detail-body" @click.stop>
+        <view class="picker-head">
+          <text class="picker-title">套件内容{{ suiteDetailName ? ` · ${suiteDetailName}` : '' }}</text>
+          <text class="picker-clear" @click="suiteDetailVisible = false">关闭</text>
+        </view>
+        <scroll-view scroll-y class="picker-scroll" @scrolltolower="loadMoreSuiteDetails">
+          <view v-if="suiteDetailLoading && suiteDetailList.length === 0" class="picker-tip"><text>加载中...</text></view>
+          <view v-for="(row, idx) in suiteDetailList" :key="row.suiteDetailId || idx" class="suite-detail-card" @click="onSuiteDetailRowClick(row)">
+            <view class="es-record-top">
+              <text class="es-record-name">{{ row.dataName || `ID ${row.dataId ?? '-'}` }}</text>
+              <view class="es-record-type" :class="suiteDataTypeClass(row.dataType)">
+                <text>{{ suiteDataTypeLabel(row.dataType) }}</text>
+              </view>
+            </view>
+            <view class="es-record-line">
+              <text class="es-record-label">排序：</text><text class="es-record-value">{{ row.orderNum ?? '-' }}</text>
+            </view>
+            <view v-if="row.simpleDesc" class="es-record-line">
+              <text class="es-record-label">描述：</text><text class="es-record-value">{{ row.simpleDesc }}</text>
+            </view>
+            <!-- 仅用例条目展示"查看详情"入口（项目/模块条目 App 端不跳转） -->
+            <view v-if="Number(row.dataType) === 3" class="es-record-actions">
+              <text class="es-record-link">查看用例详情 ›</text>
+            </view>
+          </view>
+          <view v-if="!suiteDetailLoading && suiteDetailList.length === 0" class="picker-tip"><text>该套件暂无内容条目</text></view>
+          <view v-else-if="suiteDetailList.length" class="load-more-box">
+            <text class="load-more-text">{{ suiteDetailLoadMoreText }}</text>
           </view>
         </scroll-view>
       </view>
@@ -378,9 +420,12 @@
  * 结构：
  * - 三 Tab：API用例（type=3 列表）/ 测试套件 / 报告列表，各 Tab 独立分页与搜索状态，
  *   首次切换时加载，收起不丢数据；下拉刷新/触底翻页作用于当前 Tab；
+ * - 用例：点卡片/「查看详情」进入用例详情页（pages/case/detail，只读查看步骤与请求定义）；
+ * - 套件：点卡片/「套件内容」打开套件内容弹层（/qtr/suite/detailList，条目可下钻用例详情）；
  * - 执行：行内「执行」打开共用执行弹窗（case-run-dialog，固定异步提交），
  *   提交成功自动切到「报告」Tab（本次报告需在报告中识别，后端不返回 reportId）；
- * - 报告 Tab：status=9（执行中）的记录存在时每 3 秒静默刷新，终态停止；
+ * - 报告 Tab：status=9（执行中）的记录存在时每 3 秒静默刷新，终态停止，
+ *   自动刷新提示只挂在执行中的那条卡片上；执行中报告同样可点进明细看已产生的部分结果；
  *   点卡片进入报告执行明细页（pages/case/report，独立页面栈）；
  * - 用例行内「执行历史」：按 runId=caseId 查该用例的历史明细（单用例执行 runId=caseId）。
  * 权限：hrm:case:list / qtr:suite:list / hrm:report:list / hrm:case:run / hrm:env:list。
@@ -389,14 +434,17 @@
  * 不做（移动端裁剪）：用例编辑、套件内容配置、报告导出、同步执行等待。
  */
 import { ref, computed, reactive, watch, onUnmounted } from 'vue'
-import { listCase, listSuite, listReport, listProjectOptions, listModuleOptions, getReportErrorSummary, listReportErrorRecords } from '../../api/case'
+import { listCase, listSuite, listSuiteDetail, listReport, listProjectOptions, listModuleOptions, getReportErrorSummary, listReportErrorRecords } from '../../api/case'
+import { formatDurationHms } from '../../utils/format'
 import {
   CASE_STATUS_OPTIONS,
   SUITE_STATUS_OPTIONS,
   CASE_RUN_STATUS_OPTIONS,
   getCaseRunStatusColor,
   getCaseRunStatusLabel,
-  ROUTE_CASE_REPORT
+  ROUTE_CASE_REPORT,
+  ROUTE_CASE_RUN_DETAIL,
+  ROUTE_CASE_DETAIL
 } from '../../constants'
 
 const PAGE_SIZE = 15
@@ -432,10 +480,20 @@ const projectFilter = ref(null)
 /** 仅自己的数据（用例/报告 Tab；web 端默认勾选 onlySelf=true，App 同口径默认选中） */
 const onlySelf = ref(true)
 
-/** 更多筛选抽屉：可见性 + 草稿（抽屉内点「查询」才应用到查询）+ 已生效条件 */
+/** 更多筛选抽屉：可见性 + 各 Tab 独立草稿（抽屉内点「查询」才应用）+ 各 Tab 独立已生效条件。
+ *  筛选状态必须按 Tab 隔离：三个 Tab 的筛选字段与状态枚举互不相通
+ *  （用例状态/套件状态/执行状态取值不同），共用一份会导致 A Tab 设置的条件
+ *  串到 B Tab 生效（查询结果异常）且角标/抽屉回显错乱。 */
 const filterDrawerVisible = ref(false)
-const filterDraft = ref({ caseId: '', moduleId: null, reportId: '', status: null })
-const appliedFilters = ref({ caseId: '', moduleId: null, reportId: '', status: null })
+/** 各 Tab 草稿字段：case=用例ID/模块/状态，suite=状态，report=报告ID/状态 */
+const createCaseFilter = () => ({ caseId: '', moduleId: null, status: null })
+const createSuiteFilter = () => ({ status: null })
+const createReportFilter = () => ({ reportId: '', status: null })
+const filterDrafts = reactive({ case: createCaseFilter(), suite: createSuiteFilter(), report: createReportFilter() })
+const appliedFilters = reactive({ case: createCaseFilter(), suite: createSuiteFilter(), report: createReportFilter() })
+/** 当前 Tab 的草稿（抽屉输入绑定）与已生效条件（查询参数绑定） */
+const currentDraft = computed(() => filterDrafts[activeTab.value])
+const currentApplied = computed(() => appliedFilters[activeTab.value])
 
 /** 模块下拉选项（用例 Tab，随项目联动加载；模块接口需先选项目） */
 const moduleOptions = ref([])
@@ -464,6 +522,23 @@ const errorRecordTotal = ref(0)
 const ERROR_RECORD_PAGE_SIZE = 15
 /** 明细筛选：错误类型 + 断言失败原因指纹（入口带入） */
 const errorRecordQuery = ref({ errorType: null, fingerprint: null })
+
+/** ===== 套件内容弹层状态（/qtr/suite/detailList，按 orderNum 排序） ===== */
+const suiteDetailVisible = ref(false)
+const suiteDetailLoading = ref(false)
+const suiteDetailList = ref([])
+const suiteDetailPageNum = ref(1)
+const suiteDetailTotal = ref(0)
+const suiteDetailSuiteId = ref(null)
+const suiteDetailName = ref('')
+const SUITE_DETAIL_PAGE_SIZE = 15
+
+/** 套件内容加载更多文案 */
+const suiteDetailLoadMoreText = computed(() => {
+  if (suiteDetailLoading.value) return '加载中...'
+  if (suiteDetailList.value.length >= suiteDetailTotal.value && suiteDetailTotal.value > 0) return '没有更多了'
+  return '上拉加载更多'
+})
 
 /** 当前 Tab 状态对象 */
 const currentState = computed(() => {
@@ -539,13 +614,14 @@ const projectFilterName = computed(() => {
   return found ? found.projectName || found.projectId : ''
 })
 
-/** 更多筛选抽屉已生效条件数（用于入口角标） */
+/** 更多筛选抽屉已生效条件数（仅统计当前 Tab 的条件，用于入口角标） */
 const drawerFilterCount = computed(() => {
+  const applied = currentApplied.value
   let count = 0
-  if (appliedFilters.value.caseId) count += 1
-  if (appliedFilters.value.moduleId) count += 1
-  if (appliedFilters.value.reportId) count += 1
-  if (appliedFilters.value.status != null) count += 1
+  if (applied.caseId) count += 1
+  if (applied.moduleId) count += 1
+  if (applied.reportId) count += 1
+  if (applied.status != null) count += 1
   return count
 })
 
@@ -560,16 +636,13 @@ function formatTime(value) {
 }
 
 /**
- * 格式化执行耗时（秒，报告 testDuration）。
+ * 格式化执行耗时（秒，报告 testDuration）为时分秒文本（如 1h2m3s / 2m3s / 45s）。
+ * 实现收敛在 utils/format.js（与执行明细页、Web 端同口径）。
  * @param {number} seconds 耗时秒
  * @returns {string} 可读文本
  */
 function formatDuration(seconds) {
-  if (seconds == null) return ''
-  const value = Number(seconds)
-  if (!Number.isFinite(value)) return ''
-  if (value < 60) return `${Math.round(value * 10) / 10}s`
-  return `${Math.floor(value / 60)}m${Math.round(value % 60)}s`
+  return formatDurationHms(seconds, { allowEmpty: true })
 }
 
 /** 状态标签文案（透传 constants，供模板使用） */
@@ -626,10 +699,11 @@ async function fetchCases({ reset = false } = {}) {
     const query = { pageNum: state.pageNum, pageSize: PAGE_SIZE, onlySelf: onlySelf.value }
     if (state.search.trim()) query.caseName = state.search.trim()
     if (projectFilter.value) query.projectId = projectFilter.value
-    // 更多筛选（对齐 web 端用例列表：ID 精确 / 模块 / 状态）
-    if (appliedFilters.value.caseId) query.caseId = appliedFilters.value.caseId
-    if (appliedFilters.value.moduleId) query.moduleId = appliedFilters.value.moduleId
-    if (appliedFilters.value.status != null) query.status = appliedFilters.value.status
+    // 更多筛选（对齐 web 端用例列表：ID 精确 / 模块 / 状态；只读取例 Tab 自己的条件）
+    const caseFilters = appliedFilters.case
+    if (caseFilters.caseId) query.caseId = caseFilters.caseId
+    if (caseFilters.moduleId) query.moduleId = caseFilters.moduleId
+    if (caseFilters.status != null) query.status = caseFilters.status
     const res = await listCase(query)
     const rows = res.rows || []
     state.total = Number(res.total || 0)
@@ -655,8 +729,8 @@ async function fetchSuites({ reset = false } = {}) {
   try {
     const query = { pageNum: state.pageNum, pageSize: PAGE_SIZE, onlySelf: false }
     if (state.search.trim()) query.suiteName = state.search.trim()
-    // 更多筛选（对齐 web 端套件列表：状态）
-    if (appliedFilters.value.status != null) query.status = appliedFilters.value.status
+    // 更多筛选（对齐 web 端套件列表：状态；只读套件 Tab 自己的条件）
+    if (appliedFilters.suite.status != null) query.status = appliedFilters.suite.status
     const res = await listSuite(query)
     const rows = res.rows || []
     state.total = Number(res.total || 0)
@@ -682,9 +756,9 @@ async function fetchReports({ reset = false, silent = false } = {}) {
   try {
     const query = { pageNum: state.pageNum, pageSize: PAGE_SIZE, onlySelf: onlySelf.value }
     if (state.search.trim()) query.reportName = state.search.trim()
-    // 更多筛选（对齐 web 端报告列表：报告ID 精确 / 状态）
-    if (appliedFilters.value.reportId) query.reportId = appliedFilters.value.reportId
-    if (appliedFilters.value.status != null) query.status = appliedFilters.value.status
+    // 更多筛选（对齐 web 端报告列表：报告ID 精确 / 状态；只读报告 Tab 自己的条件）
+    if (appliedFilters.report.reportId) query.reportId = appliedFilters.report.reportId
+    if (appliedFilters.report.status != null) query.status = appliedFilters.report.status
     const res = await listReport(query)
     const rows = res.rows || []
     state.total = Number(res.total || 0)
@@ -745,8 +819,8 @@ function applyProjectFilter(project) {
   projectFilter.value = project ? project.projectId : null
   projectPickerVisible.value = false
   // 项目变化后模块列表随之变化，清空模块筛选避免残留失效条件
-  filterDraft.value.moduleId = null
-  appliedFilters.value.moduleId = null
+  filterDrafts.case.moduleId = null
+  appliedFilters.case.moduleId = null
   moduleOptions.value = []
   fetchCases({ reset: true })
 }
@@ -763,7 +837,9 @@ function toggleOnlySelf() {
  * 打开更多筛选抽屉：草稿回填为已生效条件；用例 Tab 时按当前项目拉取模块选项。
  */
 async function openFilterDrawer() {
-  filterDraft.value = { ...appliedFilters.value }
+  // 抽屉展示当前 Tab 自己的草稿：打开时回填为该 Tab 已生效条件（各 Tab 互不覆盖）
+  const applied = currentApplied.value
+  Object.assign(filterDrafts[activeTab.value], JSON.parse(JSON.stringify(applied)))
   filterDrawerVisible.value = true
   if (activeTab.value === 'case' && projectFilter.value) {
     await loadModuleOptions(projectFilter.value)
@@ -791,7 +867,7 @@ async function loadModuleOptions(projectId) {
  * @param {number} moduleId 模块 ID
  */
 function pickModule(moduleId) {
-  filterDraft.value.moduleId = filterDraft.value.moduleId === moduleId ? null : moduleId
+  filterDrafts.case.moduleId = filterDrafts.case.moduleId === moduleId ? null : moduleId
 }
 
 /**
@@ -799,29 +875,35 @@ function pickModule(moduleId) {
  * @param {number|null} value 状态值，null 表示全部
  */
 function pickDrawerStatus(value) {
-  filterDraft.value.status = value
+  filterDrafts[activeTab.value].status = value
 }
 
 /**
- * 应用筛选：草稿同步到已生效条件并回到第一页重查当前 Tab。
+ * 应用筛选：当前 Tab 草稿同步到该 Tab 的已生效条件并回到第一页重查当前 Tab。
+ * 只写当前 Tab 的条件对象，其他 Tab 的筛选不受影响。
  */
 function applyFilters() {
-  appliedFilters.value = {
-    caseId: String(filterDraft.value.caseId || '').trim(),
-    moduleId: filterDraft.value.moduleId,
-    reportId: String(filterDraft.value.reportId || '').trim(),
-    status: filterDraft.value.status
+  const tab = activeTab.value
+  const draft = filterDrafts[tab]
+  if (tab === 'case') {
+    appliedFilters.case = { caseId: String(draft.caseId || '').trim(), moduleId: draft.moduleId, status: draft.status }
+  } else if (tab === 'suite') {
+    appliedFilters.suite = { status: draft.status }
+  } else {
+    appliedFilters.report = { reportId: String(draft.reportId || '').trim(), status: draft.status }
   }
   filterDrawerVisible.value = false
   fetchCurrent({ reset: true })
 }
 
 /**
- * 重置筛选：清空草稿与已生效条件并重查（保持抽屉打开便于继续筛选）。
+ * 重置筛选：清空当前 Tab 的草稿与已生效条件并重查（保持抽屉打开便于继续筛选）。
  */
 function resetFilters() {
-  filterDraft.value = { caseId: '', moduleId: null, reportId: '', status: null }
-  appliedFilters.value = { caseId: '', moduleId: null, reportId: '', status: null }
+  const tab = activeTab.value
+  const empty = tab === 'case' ? createCaseFilter() : tab === 'suite' ? createSuiteFilter() : createReportFilter()
+  filterDrafts[tab] = { ...empty }
+  appliedFilters[tab] = { ...empty }
   fetchCurrent({ reset: true })
 }
 
@@ -857,14 +939,101 @@ function goHistory(item) {
 }
 
 /**
- * 进入报告执行明细。
+ * 进入用例详情页（只读查看用例定义：步骤/参数/请求体，交互对齐执行结果页）。
+ * @param {object} item 用例行
+ */
+function goCaseDetail(item) {
+  uni.navigateTo({
+    url: `${ROUTE_CASE_DETAIL}?caseId=${item.caseId}&caseName=${encodeURIComponent(item.caseName || '')}`
+  })
+}
+
+/**
+ * 打开套件内容弹层（点套件卡片或「套件内容」按钮：分页加载套件下条目清单）。
+ * @param {object} item 套件行
+ */
+function openSuiteDetail(item) {
+  suiteDetailSuiteId.value = item.suiteId
+  suiteDetailName.value = item.suiteName || ''
+  suiteDetailList.value = []
+  suiteDetailTotal.value = 0
+  suiteDetailPageNum.value = 1
+  suiteDetailVisible.value = true
+  fetchSuiteDetails({ reset: true })
+}
+
+/**
+ * 分页查询套件内容清单（按 orderNum 排序，后端已联表补齐 dataName/dataStatus）。
+ * @param {object} [options] { reset: 回到第一页 }
+ */
+async function fetchSuiteDetails({ reset = false } = {}) {
+  if (suiteDetailLoading.value) return
+  if (!suiteDetailSuiteId.value) return
+  if (reset) suiteDetailPageNum.value = 1
+  suiteDetailLoading.value = true
+  try {
+    const res = await listSuiteDetail({
+      pageNum: suiteDetailPageNum.value,
+      pageSize: SUITE_DETAIL_PAGE_SIZE,
+      suiteId: suiteDetailSuiteId.value
+    })
+    const rows = res.rows || []
+    suiteDetailTotal.value = Number(res.total || 0)
+    suiteDetailList.value = reset ? rows : suiteDetailList.value.concat(rows)
+    suiteDetailPageNum.value += 1
+  } catch (error) {
+    if (reset) suiteDetailList.value = []
+  } finally {
+    suiteDetailLoading.value = false
+  }
+}
+
+/** 套件内容弹层触底：加载下一页 */
+function loadMoreSuiteDetails() {
+  if (suiteDetailList.value.length >= suiteDetailTotal.value && suiteDetailTotal.value > 0) return
+  fetchSuiteDetails()
+}
+
+/**
+ * 套件条目类型编码 → 中文标签（DataType 枚举：1项目 2模块 3用例 4config 5套件）。
+ * @param {number|string} type 条目类型
+ * @returns {string} 中文标签
+ */
+function suiteDataTypeLabel(type) {
+  const labels = { 1: '项目', 2: '模块', 3: '用例', 4: '配置', 5: '套件' }
+  return labels[Number(type)] || `类型${type ?? '-'}`
+}
+
+/**
+ * 套件条目类型标签配色 class（用例蓝 / 项目绿 / 模块橙 / 其余灰）。
+ * @param {number|string} type 条目类型
+ * @returns {string} 样式类名
+ */
+function suiteDataTypeClass(type) {
+  const classes = { 1: 'type-project', 2: 'type-module', 3: 'type-case', 4: 'type-other', 5: 'type-other' }
+  return classes[Number(type)] || 'type-other'
+}
+
+/**
+ * 套件内容条目点击：用例条目进入用例详情页；其余类型条目不跳转（App 端无项目/模块详情页）。
+ * @param {object} row 套件内容条目行
+ */
+function onSuiteDetailRowClick(row) {
+  if (Number(row.dataType) !== 3) return
+  if (row.dataId == null) {
+    uni.showToast({ title: '该条目缺少用例ID，无法查看', icon: 'none' })
+    return
+  }
+  uni.navigateTo({
+    url: `${ROUTE_CASE_DETAIL}?caseId=${row.dataId}&caseName=${encodeURIComponent(row.dataName || '')}`
+  })
+}
+
+/**
+ * 进入报告执行明细（执行中的报告同样可进入：明细列表能实时看到已产生的部分结果）。
  * @param {object} item 报告行
  */
 function goReport(item) {
-  if (Number(item.status) === 9) {
-    uni.showToast({ title: '报告执行中，请稍后点击', icon: 'none' })
-    return
-  }
   const query = `reportId=${item.reportId}&name=${encodeURIComponent(item.reportName || '')}`
     + `&status=${item.status ?? ''}&total=${item.total ?? ''}&success=${item.success ?? ''}`
     + `&startAt=${encodeURIComponent(formatTime(item.startAt || item.createTime))}&duration=${encodeURIComponent(formatDuration(item.testDuration))}`
@@ -938,6 +1107,23 @@ function clearFingerprint() {
   errorRecordQuery.value.fingerprint = null
   errorRecordPageNum.value = 1
   fetchErrorRecords({ reset: true })
+}
+
+/**
+ * 从失败明细卡片进入该条错误所属的执行结果页。
+ * 实现过程：错误记录自带 detailId（后端 RunErrorRecordModel），直接跳转
+ * pages/case/run-detail 查看完整步骤详情（断言/请求/响应/日志），结果页支持调试。
+ * 缺 detailId 的存量数据提示不可跳转。
+ * @param {object} record 错误记录行
+ */
+function goErrorRecordDetail(record) {
+  if (!record || !record.detailId) {
+    uni.showToast({ title: '该记录缺少执行明细ID，无法查看', icon: 'none' })
+    return
+  }
+  uni.navigateTo({
+    url: `${ROUTE_CASE_RUN_DETAIL}?detailId=${record.detailId}&runName=${encodeURIComponent(record.runName || '')}`
+  })
 }
 
 /**
@@ -1025,14 +1211,21 @@ function resetForServerSwitch() {
   projectFilter.value = null
   projectOptions.value = []
   moduleOptions.value = []
-  filterDraft.value = { caseId: '', moduleId: null, reportId: '', status: null }
-  appliedFilters.value = { caseId: '', moduleId: null, reportId: '', status: null }
-  // 失败原因统计/明细弹层一并复位，防止旧服务数据残留
+  filterDrafts.case = createCaseFilter()
+  filterDrafts.suite = createSuiteFilter()
+  filterDrafts.report = createReportFilter()
+  appliedFilters.case = createCaseFilter()
+  appliedFilters.suite = createSuiteFilter()
+  appliedFilters.report = createReportFilter()
+  // 失败原因统计/明细弹层与套件内容弹层一并复位，防止旧服务数据残留
   errorSummaryVisible.value = false
   errorDrawerVisible.value = false
   errorSummary.value = {}
   errorSummaryReportId.value = null
   errorRecordList.value = []
+  suiteDetailVisible.value = false
+  suiteDetailSuiteId.value = null
+  suiteDetailList.value = []
   caseState.rows = []
   caseState.pageNum = 1
   caseState.total = 0
@@ -1521,5 +1714,42 @@ defineExpose({ init, refresh, loadMore, resetForServerSwitch })
   min-width: 0;
   color: #606266;
   word-break: break-all;
+}
+.es-record-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12rpx;
+  padding-top: 12rpx;
+  border-top: 1rpx solid #ebeef5;
+}
+.es-record-link {
+  font-size: 24rpx;
+  color: #409eff;
+}
+/* ===== 套件内容弹层（复用失败明细卡片风格） ===== */
+.suite-detail-body {
+  height: 80vh;
+}
+.suite-detail-card {
+  padding: 20rpx;
+  margin-bottom: 16rpx;
+  background-color: #f8f9fb;
+  border-radius: 12rpx;
+}
+.type-project {
+  background-color: #f0f9eb;
+  color: #67c23a;
+}
+.type-module {
+  background-color: #fdf6ec;
+  color: #e6a23c;
+}
+.type-case {
+  background-color: #ecf5ff;
+  color: #409eff;
+}
+.type-other {
+  background-color: #f0f2f5;
+  color: #909399;
 }
 </style>

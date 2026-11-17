@@ -19,7 +19,7 @@ related_files:
   - server/middlewares/handle.py
   - server/exceptions/handle.py
   - server/sub_applications/handle.py
-  - server/common/permission/sync.py
+  - server/module_admin/service/menu_sync_service.py
 ---
 
 # 后端基础设施层

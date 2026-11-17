@@ -48,7 +48,13 @@ celery_app.conf.update(
     timezone="Asia/Shanghai",
     enable_utc=False,
     task_track_started=True,
-    task_acks_late=True,
+    # 至多一次投递语义（Celery 默认值）：消息进入 worker 即 ack。
+    # 不用 acks_late=True 的原因：Redis broker 的 visibility_timeout（默认 3600s）会把
+    # 运行超 1 小时的 unacked 消息重投递——轻则产生"并发冲突已跳过"脏记录，
+    # 重则实例死亡（重启/崩溃）后消息被重投从头重跑（平台失联回收还会主动清锁放行）。
+    # 可靠性由任务表/执行日志落库 + 运行态心跳 + 失联恢复机制兜底，不依赖 broker 重投递；
+    # 崩溃丢失一轮执行由下一调度周期自然补偿。
+    task_acks_late=False,
     worker_prefetch_multiplier=1,
     beat_scheduler="config.celery_scheduler:DatabaseScheduler",
     beat_max_loop_interval=5,

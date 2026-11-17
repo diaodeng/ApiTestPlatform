@@ -1,7 +1,7 @@
 """配置任务模块权限与菜单定义。
 
 门店配置任务是生产配置类数据，独立挂载顶级目录「门店配置」，不与测试管理、
-工单管理等其他业务混放；菜单通过 common.permission.sync 在后端启动时自动同步。
+工单管理等其他业务混放；菜单通过 module_admin/service/menu_sync_service 在后端启动时自动同步。
 """
 
 from common.permission.model import MenuConfig, PermDef

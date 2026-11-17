@@ -41,8 +41,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_fetch.add_argument("--tid", required=True, help="三段式 tid")
     p_fetch.add_argument("--app", default="", help="指定单应用；缺省=defaultCandidate 全集")
     p_fetch.add_argument("--max-lines", type=int, default=None, help="每应用最大行数（上限 1000）")
-    p_fetch.add_argument("--include-large", action="store_true",
-                         help="追加扫描大文件当天分片（分钟级耗时，入口日志在大分片时使用）")
+    p_fetch.add_argument("--deep-scan", action="store_true",
+                         help="深度探查：文件不限大小/目录不限活性（历史 tid 场景，分钟级耗时）")
+    p_fetch.add_argument("--date", default=None,
+                         help="日期过滤：只扫文件名含该日期的文件（YYYY-MM-DD；今天=无日期后缀主文件）")
     p_fetch.add_argument("--evidence-dir", default=None, help="证据落盘目录；缺省不落盘仅返回统计")
     p_fetch.add_argument("--json", action="store_true", help="JSON 输出")
 
@@ -72,7 +74,7 @@ def main(argv: list[str] | None = None) -> int:
             app_codes = [args.app] if args.app else None
             result = service.fetch(args.tid, app_codes=app_codes,
                                    evidence_dir=args.evidence_dir, max_lines=args.max_lines,
-                                   include_large=args.include_large)
+                                   deep_scan=args.deep_scan, date_filter=args.date)
         else:  # pragma: no cover - argparse 已拦截
             return 3
     except BackendLogProbeConfigError as exc:

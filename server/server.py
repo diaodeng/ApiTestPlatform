@@ -3,7 +3,6 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from common.permission.sync import sync_registered_menus
 from config.database import AsyncSessionLocal, SessionLocal
 from config.env import AppConfig
 from config.get_db import init_create_table
@@ -42,6 +41,7 @@ from module_admin.service.ai_prompt_template_service import AiPromptTemplateServ
 from module_admin.service.global_config_service import GlobalConfigService as GlobalConfigSeedService
 from module_admin.service.host_manage_recover_service import schedule_server_recover
 from module_admin.service.login_2fa_service import Login2FAService
+from module_admin.service.menu_sync_service import sync_registered_menus
 from module_hrm.controller.agent_controller import agentController as agentManagerController
 from module_hrm.controller.api_controler import hrmApiController
 from module_hrm.controller.case_controler import caseController
@@ -75,6 +75,11 @@ from modules.configuration_task.controller.resource_controller import resourceCo
 from modules.configuration_task.controller.task_controller import taskController
 from modules.configuration_task.perms import register as register_configuration_task_permission_defs
 from modules.credential.controller.credential_controller import credentialController
+from modules.intranet.controller.intranet_controller import intranetController
+from modules.intranet.perms import register as register_intranet_permission_defs
+from modules.jenkins.controller.jenkins_controller import jenkinsController
+from modules.jenkins.perms import register as register_jenkins_permission_defs
+from modules.jenkins.service.jenkins_binding_service import JenkinsBindingService
 from modules.metrics.controller.metrics_collector_controller import metricsCollectorController
 from modules.metrics.perms import register as register_metrics_permission_defs
 from modules.metrics.service.metrics_collector_runtime_service import MetricsCollectorRuntimeService
@@ -82,12 +87,14 @@ from modules.monitor_log.controller.app_log_controller import appLogController
 from modules.monitor_log.controller.server_log_controller import serverLogController
 from modules.monitor_log.perms import register as register_monitor_log_permission_defs
 from modules.ticket.controller.ticket_ai_controller import ticketAiController
+from modules.ticket.controller.ticket_ai_mcp_controller import ticketAiMcpController
 from modules.ticket.controller.ticket_ai_test_controller import ticketAiTestController
 from modules.ticket.controller.ticket_backend_log_controller import ticketBackendLogController
 from modules.ticket.controller.ticket_config_controller import ticketConfigController
 from modules.ticket.controller.ticket_controller import ticketWebhookController
 from modules.ticket.controller.ticket_crud_controller import ticketCrudController
 from modules.ticket.controller.ticket_db_controller import ticketDbController
+from modules.ticket.controller.ticket_diag_config_controller import ticketDiagConfigController
 from modules.ticket.controller.ticket_issue_controller import ticketIssueController
 from modules.ticket.controller.ticket_log_pull_controller import ticketLogPullController
 from modules.ticket.controller.ticket_release_controller import ticketReleaseController
@@ -126,6 +133,8 @@ async def lifespan(app: FastAPI):
         register_metrics_permission_defs()
         register_unidata_permission_defs()
         register_configuration_task_permission_defs()
+        register_jenkins_permission_defs()
+        register_intranet_permission_defs()
         sync_registered_menus(app)
         # 默认工作流初始化：init_default_workflow 已异步化（批1-2），事件循环内必须用
         # AsyncSession + await 调用，同步 Session 直调会拿到从未执行的协程（存量泄漏已修）；
@@ -134,6 +143,7 @@ async def lifespan(app: FastAPI):
             await TicketService.init_default_workflow(async_db)
         with SessionLocal() as db:
             TicketLogPullService.ensure_param_config_rows(db)
+            JenkinsBindingService.ensure_default_param_rows(db)
             TicketAiAnalysisService.ensure_param_config_rows(db)
             AiPromptTemplateService.ensure_default_prompt_templates(db)
             # 二次认证系统参数默认值自动补齐（幂等，按 config_key 判重），无需手动执行种子SQL
@@ -206,6 +216,7 @@ controller_list = [
     {"router": aiPromptTemplateController, "tags": ["系统管理-AI提示词管理"]},
     {"router": apiKeyController, "tags": ["系统管理-API Key管理"]},
     {"router": credentialController, "tags": ["系统管理-统一凭证管理"]},
+    {"router": jenkinsController, "tags": ["Jenkins构建管理"]},
     {"router": noticeController, "tags": ["系统管理-通知公告管理"]},
     {"router": hostManageController, "tags": ["系统管理-Host管理"]},
     {"router": hostAgentBootstrapController, "tags": ["系统管理-Host管理"]},
@@ -256,10 +267,13 @@ controller_list = [
     {"router": ticketAiController, "tags": ["工单AI分析"]},
     {"router": ticketAiTestController, "tags": ["工单AI测试"]},
     {"router": ticketConfigController, "tags": ["工单配置"]},
+    {"router": ticketDiagConfigController, "tags": ["工单AI诊断配置"]},
+    {"router": ticketAiMcpController, "tags": ["工单AI诊断MCP回调"]},
     {"router": ticketStatusSummaryController, "tags": ["工单状态总结"]},
     {"router": ticketWebhookController, "tags": ["工单消息回调"]},
     {"router": unidataController, "tags": ["大数据查询"]},
     {"router": datasourceController, "tags": ["大数据查询-数据源配置"]},
+    {"router": intranetController, "tags": ["内网工具箱"]},
 ]
 
 for controller in controller_list:

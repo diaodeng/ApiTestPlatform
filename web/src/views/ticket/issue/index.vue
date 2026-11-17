@@ -102,17 +102,21 @@
           <el-tag :type="getIssueStatusTagType(scope.row.status)">{{ formatIssueStatus(scope.row.status) }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column v-if="isIssueColumnVisible('severity')" label="严重等级" prop="severity" width="110" show-overflow-tooltip />
+      <el-table-column v-if="isIssueColumnVisible('severity')" label="严重等级" prop="severity" width="110" show-overflow-tooltip>
+        <template #default="scope">{{ formatSeverity(scope.row.severity) }}</template>
+      </el-table-column>
       <el-table-column v-if="isIssueColumnVisible('projectName')" label="项目" prop="projectName" min-width="160" show-overflow-tooltip />
       <el-table-column v-if="isIssueColumnVisible('moduleName')" label="模块" prop="moduleName" min-width="180" show-overflow-tooltip />
-      <el-table-column v-if="isIssueColumnVisible('rootCauseType')" label="根因分类" prop="rootCauseType" min-width="150" show-overflow-tooltip />
+      <el-table-column v-if="isIssueColumnVisible('rootCauseType')" label="根因分类" prop="rootCauseType" min-width="150" show-overflow-tooltip>
+        <template #default="scope">{{ formatRootCauseType(scope.row.rootCauseType) }}</template>
+      </el-table-column>
       <el-table-column v-if="isIssueColumnVisible('problemPatternName')" label="细分问题" prop="problemPatternName" min-width="180" show-overflow-tooltip />
       <el-table-column v-if="isIssueColumnVisible('ownerName')" label="负责人" prop="ownerName" min-width="140" show-overflow-tooltip />
       <el-table-column v-if="isIssueColumnVisible('affectedTicketCount')" label="影响工单数" prop="affectedTicketCount" width="110" align="center" />
       <el-table-column v-if="isIssueColumnVisible('updateTime')" label="更新时间" prop="updateTime" width="170">
         <template #default="scope">{{ parseTime(scope.row.updateTime) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="220" fixed="right">
+      <el-table-column label="操作" width="270" fixed="right">
         <template #default="scope">
           <el-button link type="primary" icon="View" @click="handleDetail(scope.row)" v-hasPermi="['ticket:issue:query']">
             详情
@@ -122,6 +126,9 @@
           </el-button>
           <el-button link type="primary" icon="Connection" @click="openIssueTickets(scope.row)" v-hasPermi="['ticket:issue:query']">
             绑定工单
+          </el-button>
+          <el-button link type="danger" icon="Delete" @click="handleDelete(scope.row)" v-hasPermi="['ticket:issue:delete']">
+            删除
           </el-button>
         </template>
       </el-table-column>
@@ -314,6 +321,7 @@ import {
   listTicketProjectOptions,
   listTicketUserOptions,
   updateTicketIssue,
+  deleteTicketIssue,
 } from '@/api/ticket/ticket'
 import { getCurrentUserConfig, saveCurrentUserConfig } from '@/api/system/userConfig'
 import { saveAs } from 'file-saver'
@@ -341,6 +349,7 @@ const projectOptions = ref([])
 const allModuleOptions = ref([])
 const ownerOptions = ref([])
 const problemPatternOptions = ref([])
+const rootCauseTypeOptions = ref([])
 const columnConfigOpen = ref(false)
 const selectedIssueRows = ref([])
 const issueTicketExportDialogOpen = ref(false)
@@ -502,9 +511,36 @@ function loadProblemPatternOptions() {
   return getTicketStatClassificationOptions().then((response) => {
     const config = response.data || {}
     problemPatternOptions.value = normalizeOptionRows(config.problemPatterns)
+    // 根因分类选项与细分问题同源（统计分类配置接口），一并加载供编辑下拉与列表名称显示
+    rootCauseTypeOptions.value = normalizeOptionRows(config.rootCauseTypes)
   }).catch(() => {
     problemPatternOptions.value = []
+    rootCauseTypeOptions.value = []
   })
+}
+
+/**
+ * 根因分类编码转名称：命中选项显示 label，未命中回退原值（兼容历史数据）。
+ * @param {string} value 根因分类编码。
+ * @returns {string} 显示文本。
+ */
+function formatRootCauseType(value) {
+  const text = String(value || '').trim()
+  if (!text) return '-'
+  const option = rootCauseTypeOptions.value.find((item) => String(item.value) === text)
+  return option?.label || text
+}
+
+/**
+ * 严重等级编码转名称：命中 severityOptions 显示 label，未命中回退原值。
+ * @param {string} value 严重等级编码。
+ * @returns {string} 显示文本。
+ */
+function formatSeverity(value) {
+  const text = String(value || '').trim()
+  if (!text) return '-'
+  const option = severityOptions.find((item) => String(item.value) === text)
+  return option?.label || text
 }
 
 function loadBaseOptions() {
@@ -686,6 +722,35 @@ function handleEdit(row) {
 
 function handleDetail(row) {
   openIssueDetail(row.issueId)
+}
+
+/**
+ * 删除问题实例：确认弹窗提示影响（已绑定工单会自动解除归因），确认后调用软删除接口。
+ * @param {object} row 问题实例行。
+ * @returns {void}
+ */
+function handleDelete(row) {
+  const affectedCount = Number(row.affectedTicketCount || 0)
+  const boundHint = affectedCount > 0
+    ? `该实例已绑定 ${affectedCount} 张工单，删除后将自动解除这些工单的归因（工单本身不受影响）。`
+    : '该实例暂未绑定工单。'
+  proxy.$modal
+    .confirm(`是否确认删除问题实例【${row.issueNo || row.issueId}】${row.title || ''}？${boundHint}删除后不可恢复。`)
+    .then(() => {
+      loading.value = true
+      return deleteTicketIssue(row.issueId).then((response) => {
+        proxy.$modal.msgSuccess(response.msg || '删除成功')
+        getList()
+      })
+    })
+    .catch((error) => {
+      if (error !== 'cancel' && error?.message) {
+        proxy.$modal.msgError(error.message)
+      }
+    })
+    .finally(() => {
+      loading.value = false
+    })
 }
 
 function buildFormFromIssue(issue) {

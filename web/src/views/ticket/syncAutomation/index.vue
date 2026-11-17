@@ -3775,6 +3775,35 @@
                   </el-table-column>
                 </el-table>
               </section>
+
+              <section class="stat-config-section stat-config-section--wide">
+                <div class="stat-config-section__head">
+                  <span>旧分类候选清单</span>
+                  <el-button link type="primary" icon="Plus" @click="addCategoryCandidate">新增分类</el-button>
+                </div>
+                <div class="category-candidate-tip">
+                  AI 分类统计与同步统一提取共用的「分类」列候选值；AI 只会从中选择，无法匹配时留空。
+                </div>
+                <div class="category-candidate-list">
+                  <el-tag
+                    v-for="(category, index) in form.statClassification.categories"
+                    :key="`${category}-${index}`"
+                    closable
+                    class="category-candidate-tag"
+                    @close="removeCategoryCandidate(index)"
+                    >{{ category }}</el-tag
+                  >
+                  <span v-if="!(form.statClassification.categories || []).length" class="category-candidate-empty"
+                    >暂无候选分类</span
+                  >
+                </div>
+                <el-checkbox v-model="form.statClassification.autoExpandCategory" class="category-expand-switch">
+                  AI 返回预设外分类时自动加入清单
+                  <el-tooltip content="开启后，AI 分类结果不在上述清单中时会自动把该分类加入候选清单并采用；关闭时该结果按留空处理，不会写入工单。默认关闭。" placement="top">
+                    <el-icon class="category-expand-help"><QuestionFilled /></el-icon>
+                  </el-tooltip>
+                </el-checkbox>
+              </section>
             </div>
             <el-divider />
             <section class="stat-config-section stat-config-section--wide">
@@ -5551,6 +5580,7 @@
   import { useLogPullStorageConfig } from './hooks/useLogPullStorageConfig';
   import MentionRuleEditor from './components/MentionRuleEditor.vue';
   import BackendLogConfigCard from './components/BackendLogConfigCard.vue';
+  import { QuestionFilled } from '@element-plus/icons-vue';
 
   /** 圈人规则"工单字段"目标的常用候选（下拉可自由输入其他 Ticket 字段名）。 */
   /** 固定收件人文本双向绑定：与 form.personReminder.receivers 数组互转（逗号分隔）。 */
@@ -5623,6 +5653,8 @@
     handleSave,
     addStatOption,
     removeStatOption,
+    addCategoryCandidate,
+    removeCategoryCandidate,
     addExternalFieldModel,
     removeExternalFieldModel,
     addBitablePullFieldMapping,
@@ -6884,6 +6916,43 @@
     gap: 12px;
     margin-bottom: 10px;
     font-weight: 600;
+  }
+
+  /* 旧分类候选清单编辑区 */
+  .category-candidate-tip {
+    font-size: 12px;
+    color: var(--el-text-color-secondary);
+    margin-bottom: 8px;
+    line-height: 1.5;
+  }
+
+  .category-candidate-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 10px;
+    min-height: 24px;
+  }
+
+  .category-candidate-tag {
+    /* 标签由列表统一控制间距，去除 el-tag 默认外边距 */
+    margin-right: 0;
+  }
+
+  .category-candidate-empty {
+    font-size: 12px;
+    color: var(--el-text-color-placeholder);
+  }
+
+  .category-expand-switch {
+    display: flex;
+    align-items: center;
+  }
+
+  .category-expand-help {
+    margin-left: 4px;
+    color: var(--el-text-color-secondary);
+    cursor: help;
   }
 
   .priority-route-list {

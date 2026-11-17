@@ -94,6 +94,7 @@
                           http_token: 'JWT / Bearer 等 Token',
                           http_api_key: '固定 API Key',
                           http_header: '自定义 Header 凭证',
+                          basic_auth: '用户名 + 密码/Token（Basic Base64）',
                         }[item.value]
                       }}
                     </small>
@@ -160,6 +161,23 @@
                       show-password
                       autocomplete="new-password"
                       placeholder="Token 值"
+                    />
+                  </el-form-item>
+                </div>
+              </template>
+
+              <template v-else-if="form.credentialType === 'basic_auth'">
+                <div class="two-col">
+                  <el-form-item label="用户名">
+                    <el-input v-model="sensitive.username" placeholder="Jenkins 登录用户名" />
+                  </el-form-item>
+                  <el-form-item label="密码 / API Token">
+                    <el-input
+                      v-model="sensitive.password"
+                      type="password"
+                      show-password
+                      autocomplete="new-password"
+                      placeholder="密码或 API Token（Basic Auth）"
                     />
                   </el-form-item>
                 </div>
@@ -1082,6 +1100,7 @@
     { value: 'http_token', label: 'HTTP Token' },
     { value: 'http_api_key', label: 'API Key' },
     { value: 'http_header', label: 'HTTP Header' },
+    { value: 'basic_auth', label: 'Basic 认证' },
   ];
   const authModes = [
     {

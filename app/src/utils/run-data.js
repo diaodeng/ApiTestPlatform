@@ -99,6 +99,27 @@ function pickValue(source, keys) {
 }
 
 /**
+ * 键值数据归一为数组：兼容两种落库形态——
+ * 1. {k1: v1, ...} 普通对象（执行历史 run 版 dump 常见）；
+ * 2. [{key, value, ...}] 列表（用例详情 TRequest 的 dict2list 产物，字段为 snake/camel 双态）。
+ * 统一输出 [{key, value}] 展示数组（保持原始键序），非对象/数组返回空数组。
+ * @param {*} source 键值数据（对象或列表）
+ * @returns {Array<{key: string, value: string}>} 键值对数组
+ */
+function normalizeKeyValueList(source) {
+  if (!source) return []
+  if (Array.isArray(source)) {
+    return source
+      .filter((item) => item && typeof item === 'object' && item.key != null && item.key !== '')
+      .map((item) => ({ key: String(item.key), value: normalizeEntryValue(item.value) }))
+  }
+  if (typeof source === 'object') {
+    return objectToEntries(source)
+  }
+  return []
+}
+
+/**
  * 将 {k1: v1, ...} 形式的对象转为 [{key, value}] 展示数组（保持原始键序）。
  * 值统一转为字符串：对象/数组用 JSON 紧凑串，null/undefined 显示空串，其余 String()。
  * @param {*} source 数据对象
@@ -106,18 +127,18 @@ function pickValue(source, keys) {
  */
 function objectToEntries(source) {
   if (!source || typeof source !== 'object' || Array.isArray(source)) return []
-  return Object.keys(source).map((key) => {
-    const value = source[key]
-    let text
-    if (value === null || value === undefined) {
-      text = ''
-    } else if (typeof value === 'object') {
-      text = JSON.stringify(value)
-    } else {
-      text = String(value)
-    }
-    return { key, value: text }
-  })
+  return Object.keys(source).map((key) => ({ key, value: normalizeEntryValue(source[key]) }))
+}
+
+/**
+ * 键值对单值转字符串：对象/数组紧凑 JSON 串，null/undefined 空串，其余 String()。
+ * @param {*} value 原始值
+ * @returns {string} 字符串值
+ */
+function normalizeEntryValue(value) {
+  if (value === null || value === undefined) return ''
+  if (typeof value === 'object') return JSON.stringify(value)
+  return String(value)
 }
 
 /**
@@ -144,6 +165,27 @@ export function prettyJsonText(text) {
 }
 
 /**
+ * 响应体字段归一：body 在后端 ResponseData 中类型为 Union[str, bytes, List, Dict]，
+ * JSON 响应经项目 hook/断言链路后可能以 dict/list 对象形态落库（web 端 beautifulJson
+ * 对对象直接 stringify 展示正常，App 此前原样插值导致显示 [object Object]）。
+ * 对象/数组统一序列化为两空格缩进的格式化 JSON 文本，其余转字符串。
+ * @param {*} value body/text 原始值
+ * @returns {string} 可直接展示的文本
+ */
+function normalizeBodyText(value) {
+  if (value === null || value === undefined) return ''
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value, null, 2)
+    } catch (error) {
+      console.error('[run-data] 响应体对象序列化失败', error)
+      return String(value)
+    }
+  }
+  return String(value)
+}
+
+/**
  * 归一化步骤响应：返回 { statusCode, headers, contentType, body, text }；对象直接取，字符串先解压再 JSON.parse。
  * @param {*} response 原始 response（对象或压缩字符串）
  * @returns {object|null} { statusCode, headers, contentType, body, text, raw }，无法解析返回 null
@@ -166,8 +208,8 @@ export function normalizeStepResponse(response) {
     statusCode: pickValue(data, ['status_code', 'statusCode']) ?? '',
     headers: objectToEntries(pickValue(data, ['headers'])),
     contentType: pickValue(data, ['content_type', 'contentType']) ?? '',
-    body: pickValue(data, ['body']) ?? '',
-    text: pickValue(data, ['text']) ?? '',
+    body: normalizeBodyText(pickValue(data, ['body'])),
+    text: normalizeBodyText(pickValue(data, ['text'])),
     raw: data
   }
 }
@@ -196,17 +238,58 @@ export function normalizeStepRequest(request) {
   return {
     method: pickValue(request, ['method']) || '',
     url: pickValue(request, ['url']) || '',
-    params: objectToEntries(pickValue(request, ['params'])),
-    headers: objectToEntries(pickValue(request, ['headers'])),
+    params: normalizeKeyValueList(pickValue(request, ['params'])),
+    headers: normalizeKeyValueList(pickValue(request, ['headers'])),
     jsonText,
     dataText
   }
 }
 
 /**
- * 归一化步骤日志：返回 { before, after, error }；对象直接取，字符串先解压再 JSON.parse。
+ * 归一化用例详情页的步骤定义（未执行的原始步骤，无 result）。
+ * 与 normalizeStep 同构，但 request/response/logs/errors 直接置空——
+ * 用例详情只展示步骤的静态定义（名称/类型/方法/URL/参数），不含执行结果。
+ * @param {object} step 用例详情 teststeps 数组项（snake_case，TRequest 形态：params/headers 为列表）
+ * @returns {object} 展示模型（与 normalizeStep 同构）
+ */
+export function normalizeCaseStep(step) {
+  return {
+    name: pickValue(step, ['name']) || '未命名步骤',
+    stepType: pickValue(step, ['step_type', 'stepType']) ?? '',
+    enable: step?.enable !== false,
+    request: normalizeStepRequest(pickValue(step, ['request'])),
+    method: pickValue(step?.request || {}, ['method']) || '',
+    url: pickValue(step?.request || {}, ['url']) || '',
+    status: null,
+    success: null,
+    duration: null,
+    response: null,
+    logs: null,
+    errors: []
+  }
+}
+
+/**
+ * 归一化用例详情的用例级配置（TConfig）：基础地址/公共请求头/公共变量。
+ * variables 为 dict2list 列表或对象双形态，统一转键值数组；空配置返回空结构。
+ * @param {*} config 用例 request.config 原始数据
+ * @returns {object} { baseUrl, headers, variables }
+ */
+export function normalizeCaseConfig(config) {
+  if (!config || typeof config !== 'object') return { baseUrl: '', headers: [], variables: [] }
+  return {
+    baseUrl: pickValue(config, ['base_url', 'baseUrl']) || '',
+    headers: normalizeKeyValueList(pickValue(config, ['headers'])),
+    variables: normalizeKeyValueList(pickValue(config, ['variables']))
+  }
+}
+
+/**
+ * 归一化步骤日志：返回 { before, after, error, full }。
+ * 对象直接取，字符串先解压再 JSON.parse；full 为三段按"请求前→响应后→异常"顺序拼接的全量文本
+ * （执行结果页"日志"区块默认展示全量，不再只显示异常日志）。
  * @param {*} logs 原始 logs（对象或压缩字符串）
- * @returns {object|null} { before, after, error }，无法解析返回 null
+ * @returns {object|null} { before, after, error, full }，无法解析返回 null
  */
 export function normalizeStepLogs(logs) {
   if (logs === null || logs === undefined || logs === '') return null
@@ -217,15 +300,19 @@ export function normalizeStepLogs(logs) {
     try {
       data = JSON.parse(text)
     } catch (error) {
-      return { before: text, after: '', error: '' }
+      return { before: text, after: '', error: '', full: text }
     }
   }
   if (typeof data !== 'object') return null
-  return {
-    before: pickValue(data, ['before_request', 'beforeRequest']) ?? '',
-    after: pickValue(data, ['after_response', 'afterResponse']) ?? '',
-    error: pickValue(data, ['error']) ?? ''
-  }
+  const before = normalizeBodyText(pickValue(data, ['before_request', 'beforeRequest']) ?? '')
+  const after = normalizeBodyText(pickValue(data, ['after_response', 'afterResponse']) ?? '')
+  const error = normalizeBodyText(pickValue(data, ['error']) ?? '')
+  // 全量日志：按发生顺序拼接（请求前日志 + 响应后日志 + 异常信息），段落间空行分隔，空段跳过
+  const segments = []
+  if (before) segments.push(before)
+  if (after) segments.push(after)
+  if (error) segments.push(error)
+  return { before, after, error, full: segments.join('\n\n') }
 }
 
 /**

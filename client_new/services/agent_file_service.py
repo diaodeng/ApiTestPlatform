@@ -101,6 +101,11 @@ class AgentFileService:
         self.manifest_ttl_seconds = max(1.0, float(manifest_ttl_seconds))
         self._transfers: dict[str, _Transfer] = {}
         self._lock = threading.RLock()
+        # 分页读取的整文件 sha256 缓存（2026-11-11 探查产物分页查看优化）：
+        # key=resource_id，value=(size, mtime_ns, sha256)。翻同一产物多页时
+        # 免去每页整文件哈希；size+mtime 任一变化即失效重算，文件被替换/
+        # 追加都能感知，不会返回陈旧摘要。
+        self._sha_cache: dict[str, tuple[int, int, str]] = {}
 
     @staticmethod
     def is_resource_command(message: Any) -> bool:
@@ -328,8 +333,22 @@ class AgentFileService:
             return {"resource_id": manifest.resource_id, "locator": manifest.locator, **manifest.to_dict()}
 
     def file_read(self, message: dict[str, Any]) -> dict[str, Any]:
-        """读取受控资源内容并返回 Base64；返回前重新校验实际文件摘要。"""
+        """读取受控资源内容并返回 Base64；返回前重新校验实际文件摘要。
+
+        分页模式（2026-11-11 探查产物大文件查看）：带 offset（+可选 length）时
+        按 seek 读取指定字节段返回，totalSize/nextOffset/hasMore 支持服务端翻页——
+        避免大产物整读整传。摘要校验语义：
+        - 整读（无 offset）：保持原行为，重算整文件摘要并校验 manifest；
+        - 分页：跳过整文件重算（每页都全量哈希代价过高），expected_sha256 仍按
+          整文件摘要校验（manifest 持有），文件被篡改时校验必然失败。
+        """
         resource_id = self._resource_id(message.get("resource_id", message.get("resourceId")))
+        # 分页参数解析：offset 缺省 0、length 缺省 None（=整读，向后兼容）
+        offset_raw = message.get("offset")
+        length_raw = message.get("length")
+        offset = 0 if offset_raw in (None, "") else max(0, int(offset_raw))
+        length = None if length_raw in (None, "") else max(1, int(length_raw))
+        paged = offset > 0 or length is not None
         with self._lock:
             manifest = self.store.get(resource_id)
             if manifest is None:
@@ -339,12 +358,42 @@ class AgentFileService:
             if path.is_symlink() or not path.is_file():
                 raise AgentFileError("RESOURCE_PATH_INVALID", "资源不可用")
             try:
-                content = path.read_bytes()
+                if paged:
+                    # 分页读取：seek 到 offset 读 length 字节（读不到 length 上限=已到尾）
+                    with open(path, "rb") as fh:
+                        fh.seek(offset)
+                        content = fh.read(length) if length is not None else fh.read()
+                    total_size = path.stat().st_size
+                else:
+                    content = path.read_bytes()
+                    total_size = len(content)
             except OSError:
                 raise AgentFileError("READ_FAILED", "资源读取失败") from None
             actual_size = len(content)
-            if actual_size > self.max_file_size:
+            if total_size > self.max_file_size:
                 raise AgentFileError("FILE_TOO_LARGE", "资源超过可回传大小")
+            if paged:
+                # 分页：expected_sha256 仍校验整文件摘要（走 sha 缓存，翻页
+                # 只在文件变化后重算一次整文件哈希）。expected_size 语义是
+                # 整文件大小 → 校验传 total_size 而非本页字节数
+                actual_sha256 = self._cached_sha256(resource_id, path)
+                self._validate_expected_content(message, total_size, actual_sha256)
+                import base64 as _base64
+
+                next_offset = offset + actual_size
+                return {
+                    "resource_id": manifest.resource_id,
+                    "original_file_name": manifest.original_file_name,
+                    "mime_type": manifest.mime_type,
+                    "size": actual_size,           # 本页字节数
+                    "totalSize": total_size,       # 整文件字节数
+                    "offset": offset,
+                    "nextOffset": next_offset if next_offset < total_size else None,
+                    "hasMore": next_offset < total_size,
+                    "sha256": actual_sha256,
+                    "data": _base64.b64encode(content).decode("ascii"),
+                }
+            # 整读：保持原行为（重算整文件摘要 + manifest 校验 + last_used 更新）
             actual_sha256 = hashlib.sha256(content).hexdigest()
             self._validate_manifest_content(manifest, actual_size, actual_sha256)
             self._validate_expected_content(message, actual_size, actual_sha256)
@@ -375,6 +424,8 @@ class AgentFileService:
             except OSError:
                 raise AgentFileError("DELETE_FAILED", "资源删除失败") from None
             self.store.remove(resource_id)
+            # 同名资源将来重新发布时可能复用同 id，清掉 sha 缓存防串用
+            self._sha_cache.pop(resource_id, None)
             logger.info(f"Agent受控资源已删除: resource_id={resource_id}")
             return {"resource_id": resource_id, "deleted": True, "exists": False}
 
@@ -608,6 +659,25 @@ class AgentFileService:
                 size += len(block)
                 digest.update(block)
         return size, digest.hexdigest()
+
+    def _cached_sha256(self, resource_id: str, path: Path) -> str:
+        """带缓存的整文件 sha256：size+mtime 未变直接复用上次结果。
+
+        仅用于分页读取的防篡改校验（每页都要整文件摘要），缓存以
+        (size, mtime_ns) 双条件验证——文件被替换或追加任一变化都会重算。
+        删除资源时同步清缓存，防止同 id 复用残留。
+        """
+        try:
+            stat = path.stat()
+            size, mtime_ns = stat.st_size, stat.st_mtime_ns
+        except OSError:
+            raise AgentFileError("READ_FAILED", "资源读取失败") from None
+        cached = self._sha_cache.get(resource_id)
+        if cached and cached[0] == size and cached[1] == mtime_ns:
+            return cached[2]
+        actual_sha256 = self._hash_file(path)[1]
+        self._sha_cache[resource_id] = (size, mtime_ns, actual_sha256)
+        return actual_sha256
 
     @staticmethod
     def _overlaps_other_chunk(transfer: _Transfer, start: int, end: int) -> bool:

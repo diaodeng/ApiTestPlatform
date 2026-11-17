@@ -104,9 +104,19 @@ function submitForm(closeDialog) {
 }
 
 function debugToRun(response) {
-
+  // 按 step_id 回填调试结果；找不到对应步骤时跳过并提示，避免 find 返回 undefined 直接赋值抛 TypeError
+  // （执行详情等外部来源的数据可能存在步骤缺 step_id 的情况）
+  const missingStepIds = [];
   for (const step_result_key in response.data) {
-    formData.value.request.teststeps.find(dict => dict['step_id'] === step_result_key).result = response.data[step_result_key];
+    const step = formData.value.request.teststeps.find(dict => dict['step_id'] === step_result_key);
+    if (step) {
+      step.result = response.data[step_result_key];
+    } else {
+      missingStepIds.push(step_result_key);
+    }
+  }
+  if (missingStepIds.length > 0) {
+    console.warn('调试结果存在无法匹配步骤的step_id，已跳过回填：', missingStepIds);
   }
 }
 

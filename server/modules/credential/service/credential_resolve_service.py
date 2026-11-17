@@ -1,3 +1,4 @@
+import base64
 from fnmatch import fnmatch
 from http.cookies import SimpleCookie
 from typing import Any
@@ -20,7 +21,7 @@ class CredentialResolveService:
     ) -> dict[str, str]:
         """按绑定解析 HTTP 请求头，支持 Header、API Key、Token 及浏览器 Session 投影 Cookie。"""
         binding, credential, secret = await cls._resolve_binding_secret(db, binding_id, "http")
-        if binding.projection_type not in {"http_header", "http_cookie"}:
+        if binding.projection_type not in {"http_header", "http_cookie", "basic_auth"}:
             raise ValueError("凭证绑定未配置为 HTTP 投影")
         effective_url = target_url or binding.target_url
         await cls._assert_target_allowed(db, binding, credential, effective_url)
@@ -30,6 +31,8 @@ class CredentialResolveService:
             if not cookie_value:
                 raise ValueError("凭证中没有可投影到目标地址的 Cookie")
             headers["Cookie"] = cookie_value
+        elif binding.projection_type == "basic_auth":
+            headers["Authorization"] = cls._build_basic_auth_header(secret)
         logger.info(f"已解析 HTTP 凭证绑定，binding_id={binding.binding_id}，credential_id={credential.credential_id}，target={urlparse(effective_url).netloc if effective_url else '-'}")
         return headers
 
@@ -43,7 +46,7 @@ class CredentialResolveService:
         """
 
         binding, credential, secret = cls._resolve_binding_secret_sync(db, binding_id, "http")
-        if binding.projection_type not in {"http_header", "http_cookie"}:
+        if binding.projection_type not in {"http_header", "http_cookie", "basic_auth"}:
             raise ValueError("凭证绑定未配置为 HTTP 投影")
         effective_url = target_url or binding.target_url
         cls._assert_target_allowed_sync(db, binding, credential, effective_url)
@@ -53,6 +56,8 @@ class CredentialResolveService:
             if not cookie_value:
                 raise ValueError("凭证中没有可投影到目标地址的 Cookie")
             headers["Cookie"] = cookie_value
+        elif binding.projection_type == "basic_auth":
+            headers["Authorization"] = cls._build_basic_auth_header(secret)
         target_host = urlparse(effective_url).netloc if effective_url else "-"
         logger.info(
             f"已解析 HTTP 凭证绑定，binding_id={binding.binding_id}，"
@@ -195,6 +200,16 @@ class CredentialResolveService:
         if header_name and header_value:
             result[header_name] = header_value
         return result
+
+    @classmethod
+    def _build_basic_auth_header(cls, secret: dict[str, Any]) -> str:
+        """构造 Basic Authorization 头：username + password/token（token 为 API Token 场景别名）。"""
+        username = str(secret.get("username") or "").strip()
+        password = str(secret.get("password") or secret.get("token") or "")
+        if not username or not password:
+            raise ValueError("Basic Auth 凭证缺少用户名或密码/Token")
+        raw = f"{username}:{password}".encode()
+        return f"Basic {base64.b64encode(raw).decode('ascii')}"
 
     @classmethod
     def _build_cookie_header(cls, secret: dict[str, Any], target_url: str) -> str:

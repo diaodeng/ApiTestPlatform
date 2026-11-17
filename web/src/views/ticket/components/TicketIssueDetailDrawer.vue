@@ -18,7 +18,7 @@
           <el-descriptions-item label="严重等级">{{ detail.severity || '-' }}</el-descriptions-item>
           <el-descriptions-item label="项目">{{ detail.projectName || '-' }}</el-descriptions-item>
           <el-descriptions-item label="模块">{{ detail.moduleName || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="根因分类">{{ detail.rootCauseType || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="根因分类">{{ formatStatOption(rootCauseTypeOptions, detail.rootCauseType) }}</el-descriptions-item>
           <el-descriptions-item label="细分问题">{{ detail.problemPatternName || '-' }}</el-descriptions-item>
           <el-descriptions-item label="负责人">{{ detail.ownerName || '-' }}</el-descriptions-item>
           <el-descriptions-item label="首张工单">
@@ -255,6 +255,7 @@ import {
 } from '@/api/ticket/ticket'
 import { resolveTicketDetailUrl } from '../constants'
 import { useWorkflow } from '../hooks/useWorkflow'
+import { useOptions } from '../hooks/useOptions'
 
 const props = defineProps({
   // 是否打开抽屉（v-model）
@@ -272,6 +273,9 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'update:issueId', 'changed'])
 
 const { proxy } = getCurrentInstance()
+// 根因分类统计枚举选项：把存储的 code 转成中文文案展示
+const { rootCauseTypeOptions, loadStatClassificationOptions, formatStatOption } = useOptions()
+loadStatClassificationOptions()
 
 const detailLoading = ref(false)
 const binding = ref(false)

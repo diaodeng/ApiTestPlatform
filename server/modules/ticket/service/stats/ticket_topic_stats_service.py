@@ -290,6 +290,9 @@ class TicketTopicStatsService:
             start_date=resolved_start_date,
             end_date=resolved_end_date,
             records=records,
+            # 分类维度跟随同步配置 statClassification.categories（⑥ AI 分类统计配置），
+            # 配置不可用时回退历史固定清单。
+            category_order=cls.get_topic_category_order(db),
         )
         # AI 分类批次完成后写入汇总审计记录；关键词模式或全部调用失败时用量为空，
         # 仍会落一条审计记录以保留批次执行痕迹（skipped 状态）。
@@ -609,7 +612,9 @@ class TicketTopicStatsService:
         category = str(response_data.get("category") or "其他").strip() or "其他"
         status = str(response_data.get("status") or "无结论").strip() or "无结论"
         topic_text = str(response_data.get("topic") or topic or "").strip()
-        if category not in CATEGORY_ORDER and category != "其他":
+        # 分类维度跟随同步配置（get_topic_category_order 含"其他"兜底桶），
+        # 配置不可用时回退固定清单；"其他"始终是合法归类。
+        if category not in cls.get_topic_category_order(db):
             category = "其他"
         if status not in STATUS_ORDER:
             status = "无结论"
@@ -1441,15 +1446,51 @@ class TicketTopicStatsService:
         return records
 
     @classmethod
-    def build_summary(cls, records: list[TopicTicketRecord]) -> dict[str, Any]:
+    @classmethod
+    def get_topic_category_order(cls, db: Session | None = None) -> tuple[str, ...]:
         """
-        按固定口径生成汇总结果。
+        读取专题统计的分类维度清单：优先取同步配置 statClassification.categories
+        （⑥ AI 分类统计配置维护），配置不可用时回退历史固定清单 CATEGORY_ORDER。
+
+        配置清单含"其他"时保持原位；否则追加"其他"兜底桶（历史口径：预设外归"其他"）。
+        :param db: 数据库会话（None 时直接回退固定清单）。
+        :return: 分类维度元组。
+        """
+        if db is not None:
+            try:
+                from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+
+                config = TicketSyncConfigService.load_sync_config_sync(db)
+                candidates = TicketSyncConfigService.normalize_ticket_category_candidates(
+                    (config.get("statClassification") or {}).get("categories")
+                    if isinstance(config.get("statClassification"), dict)
+                    else None
+                )
+                if candidates:
+                    order = list(candidates)
+                    if "其他" not in order:
+                        order.append("其他")
+                    return tuple(order)
+            except Exception as exc:
+                logger.warning(f"专题统计分类维度读取配置失败，回退固定清单: error={exc}")
+        return CATEGORY_ORDER
+
+    @classmethod
+    def build_summary(
+        cls,
+        records: list[TopicTicketRecord],
+        *,
+        category_order: tuple[str, ...] | None = None,
+    ) -> dict[str, Any]:
+        """
+        生成汇总结果（分类维度清单可传入动态口径，默认用历史固定清单）。
 
         :param records: 工单明细列表。
+        :param category_order: 分类维度清单（可选；None 时用固定 CATEGORY_ORDER）。
         :return: 汇总对象。
         """
         status = dict.fromkeys(STATUS_ORDER, 0)
-        category = dict.fromkeys(CATEGORY_ORDER, 0)
+        category = dict.fromkeys(category_order or CATEGORY_ORDER, 0)
         for record in records:
             if record.status in status:
                 status[record.status] += 1
@@ -1464,6 +1505,7 @@ class TicketTopicStatsService:
         start_date: date,
         end_date: date,
         records: list[TopicTicketRecord],
+        category_order: tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
         """
         构造最终输出对象。
@@ -1471,11 +1513,12 @@ class TicketTopicStatsService:
         :param start_date: 统计起始日期。
         :param end_date: 统计结束日期。
         :param records: 工单明细列表。
+        :param category_order: 分类维度清单（可选；None 时用固定 CATEGORY_ORDER）。
         :return: 统计结果。
         """
         return {
             "range": {"start": start_date.isoformat(), "end": end_date.isoformat()},
-            "summary": cls.build_summary(records),
+            "summary": cls.build_summary(records, category_order=category_order),
             "records": [asdict(record) for record in records],
         }
 
@@ -1527,7 +1570,8 @@ class TicketTopicStatsService:
                 "count": summary["category"][category_name],
                 "tickets": cls.build_ticket_join(records, "category", category_name),
             }
-            for category_name in CATEGORY_ORDER
+            # 分类维度与 summary 同源（build_result 已按动态清单构建），遍历其键保证卡片与汇总口径一致。
+            for category_name in summary["category"].keys()
         ]
         return {
             "msg_type": "interactive",

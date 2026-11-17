@@ -46,6 +46,12 @@
             <span v-else class="text-muted">-</span>
           </template>
         </el-table-column>
+        <el-table-column label="AI查询" width="90" align="center">
+          <template #default="{ row }">
+            <el-tag v-if="row.aiQueryEnabled" type="warning" effect="plain" size="small">已授权</el-tag>
+            <span v-else class="text-muted">-</span>
+          </template>
+        </el-table-column>
         <el-table-column label="默认引擎" width="100">
           <template #default="{ row }">{{ row.defaultEngine || '-' }}</template>
         </el-table-column>

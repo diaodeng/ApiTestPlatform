@@ -412,6 +412,8 @@ def _ticket_sort_expression_map(submit_time_expr, latest_log_status, latest_ai_s
         "project_name": Ticket.merchant_name,
         "moduleName": Ticket.module_name,
         "module_name": Ticket.module_name,
+        "categoryName": Ticket.category_name,
+        "category_name": Ticket.category_name,
         "issueType": Ticket.issue_type_name,
         "issueTypeId": Ticket.issue_type_id,
         "issue_type_id": Ticket.issue_type_id,

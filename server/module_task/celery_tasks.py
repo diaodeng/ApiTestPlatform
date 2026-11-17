@@ -16,6 +16,9 @@ from config.celery_app import celery_app
 from config.database import SessionLocal
 from config.env import RedisConfig
 from context.request_context import generate_trace_id, request_id_var
+from module_hrm.entity.do.report_do import HrmReport
+from module_hrm.enums.enums import CaseRunStatus
+from module_hrm.service.runner.runner_service import fix_orphan_running_reports
 from module_task import scheduler_maintenance, scheduler_promo, scheduler_qtr, scheduler_test  # noqa: F401
 from module_task.celery_contract import (
     CELERY_EXECUTE_JOB_TASK,
@@ -484,7 +487,7 @@ def _create_execution_log(
     exception_info: str,
     started_at: datetime,
     finished_at: datetime | None = None,
-):
+) -> int | None:
     """
     新建任务执行日志。
 
@@ -495,28 +498,33 @@ def _create_execution_log(
     :param exception_info: 异常信息。
     :param started_at: 开始时间。
     :param finished_at: 结束时间，运行中任务可为空。
-    :return: 无返回值。
+    :return: 新建日志的主键 ID，创建失败返回 None（后续按主键更新时据此跳过）。
     """
     session = SessionLocal()
     try:
-        session.add(
-            CeleryTaskExecutionLog(
-                **_build_execution_log_fields(
-                    payload,
-                    celery_task_id=celery_task_id,
-                    status=status,
-                    message=message,
-                    exception_info=exception_info,
-                    started_at=started_at,
-                    finished_at=finished_at,
-                ),
-                create_time=started_at,
-            )
+        row = CeleryTaskExecutionLog(
+            **_build_execution_log_fields(
+                payload,
+                celery_task_id=celery_task_id,
+                status=status,
+                message=message,
+                exception_info=exception_info,
+                started_at=started_at,
+                finished_at=finished_at,
+            ),
+            create_time=started_at,
         )
+        session.add(row)
         session.commit()
+        # 方案C：执行日志后续更新一律按本次插入行的主键定位，
+        # 避免"按 (task_id, owner_type, celery_task_id) 三键批量更新"
+        # 在消息重投递等场景下把同键的其他记录（如 skipped 行）整行覆盖。
+        # ⚠️ 主键列名是 log_id（非 id），写错会在终态更新时 AttributeError 导致日志永久卡 running。
+        return row.log_id
     except Exception as exc:
         session.rollback()
         logger.exception(f"写入任务日志失败[{payload.get('task_id')}]：{exc}")
+        return None
     finally:
         session.close()
 
@@ -524,6 +532,7 @@ def _create_execution_log(
 def _update_execution_log(
     payload: dict,
     *,
+    execution_log_id: int | None,
     celery_task_id: str,
     status: str,
     message: str,
@@ -535,6 +544,7 @@ def _update_execution_log(
     更新任务执行日志。
 
     :param payload: Celery 执行载荷。
+    :param execution_log_id: 本次执行创建的日志主键 ID；为 None 时降级按业务键兜底更新。
     :param celery_task_id: Celery Task UUID。
     :param status: 执行状态。
     :param message: 执行消息。
@@ -554,15 +564,36 @@ def _update_execution_log(
             started_at=started_at,
             finished_at=finished_at,
         )
-        updated_count = (
-            session.query(CeleryTaskExecutionLog)
-            .filter(
-                CeleryTaskExecutionLog.task_id == int(payload.get("task_id") or 0),
-                CeleryTaskExecutionLog.owner_type == str(payload.get("owner_type") or "sys"),
-                CeleryTaskExecutionLog.celery_task_id == celery_task_id,
+        # 主键定位优先（精确更新本次执行自己的日志行）；
+        # 历史兼容：主键缺失（如旧记录降级场景）才按业务键过滤，且强制叠加
+        # "尚未终态"（finished_at 为空）条件，防止把同键历史记录整行覆盖。
+        if execution_log_id:
+            # 主键定位（精确更新本次执行自己的日志行）
+            target_id = execution_log_id
+        else:
+            # 历史兼容降级：主键缺失才按业务键过滤出"尚未终态"的最新一行
+            # （⚠️ Query.update() 不支持带 limit，必须先查出主键再按主键更新），
+            # 防止把同键历史记录整行覆盖。
+            fallback_row = (
+                session.query(CeleryTaskExecutionLog.log_id)
+                .filter(
+                    CeleryTaskExecutionLog.task_id == int(payload.get("task_id") or 0),
+                    CeleryTaskExecutionLog.owner_type == str(payload.get("owner_type") or "sys"),
+                    CeleryTaskExecutionLog.celery_task_id == celery_task_id,
+                    CeleryTaskExecutionLog.finished_at.is_(None),
+                )
+                .order_by(CeleryTaskExecutionLog.log_id.desc())
+                .first()
             )
-            .update(update_fields)
-        )
+            target_id = fallback_row[0] if fallback_row else None
+
+        updated_count = 0
+        if target_id:
+            updated_count = (
+                session.query(CeleryTaskExecutionLog)
+                .filter(CeleryTaskExecutionLog.log_id == target_id)
+                .update(update_fields)
+            )
         if not updated_count:
             session.add(
                 CeleryTaskExecutionLog(
@@ -618,6 +649,8 @@ def execute_registered_job(self, payload: dict):
         payload = dict(payload)
         payload["trace_id"] = trace_id
         payload["celery_task_id"] = self.request.id
+        # 本次执行创建的 running 日志主键；赋值前抛异常时保持 None，终态更新降级按业务键+未终态过滤兜底
+        running_log_id = None
         memory_observation = memory_observer.start(memory_context)
 
         if not allow_concurrent:
@@ -659,7 +692,7 @@ def execute_registered_job(self, payload: dict):
             message="任务开始执行",
             set_last_run_at=True,
         )
-        _create_execution_log(
+        running_log_id = _create_execution_log(
             payload=payload,
             celery_task_id=self.request.id,
             status="running",
@@ -708,6 +741,7 @@ def execute_registered_job(self, payload: dict):
         )
         _update_execution_log(
             payload=payload,
+            execution_log_id=running_log_id,
             celery_task_id=self.request.id,
             status=final_status,
             message=final_message,
@@ -738,6 +772,7 @@ def execute_registered_job(self, payload: dict):
         )
         _update_execution_log(
             payload=payload,
+            execution_log_id=running_log_id,
             celery_task_id=self.request.id,
             status="failed",
             message="任务执行失败",
@@ -783,6 +818,22 @@ def run_ticket_sync_deferred_post_process_task(
     ticket_no = str(sync_payload.get("ticketNo") or sync_payload.get("ticket_no") or "").strip()
     try:
         from modules.ticket.service.sync.ticket_sync_post_process_service import TicketSyncPostProcessService
+        from modules.ticket.util.ticket_dispatch_dedup_util import (
+            extract_sync_payload_snapshot_hash,
+            try_claim_dispatch_execution,
+        )
+
+        # 任务入口执行标记：同键（工单+场景+快照）并发到达的多份任务只有第一份执行，
+        # 其余直接跳过。标记 TTL 仅 60 秒，只拦并发窗口；正常任务执行完毕后标记自然过期，
+        # 后续同步（新内容/新窗口）不受影响。Redis 异常按放行处理，业务层幂等兜底。
+        snapshot_hash = extract_sync_payload_snapshot_hash(sync_payload)
+        if not try_claim_dispatch_execution(ticket_no, sync_scene, snapshot_hash):
+            logger.info(
+                f"Celery延后后处理任务命中并发执行标记跳过: ticket_no={ticket_no or '-'}, "
+                f"sync_scene={sync_scene}, snapshot_hash={snapshot_hash or '-'}, "
+                f"task_id={self.request.id}, reason=同键任务已在执行（60秒窗口内）"
+            )
+            return {"status": "skipped", "ticketNo": ticket_no or None, "reason": "duplicate_dispatch"}
 
         logger.info(
             f"Celery接收外部工单延后后处理任务: ticket_no={ticket_no or '-'}, "
@@ -831,7 +882,15 @@ def run_ticket_status_summary_batch_task(
 @worker_ready.connect
 def _recover_stale_job_locks_on_worker_ready(**kwargs):
     """
-    在 Celery Worker 启动完成后回收失联任务锁。
+    在 Celery Worker 启动完成后回收失联任务锁，并顺带收敛存量孤儿报告。
+
+    失联任务回收：查 DB 中 last_status=running 的任务，运行态心跳键已失效的
+    （实例死亡后无人续租）清理锁并置 failed——保证服务重启后任务状态不永久卡 running。
+
+    孤儿报告收敛：服务重启意味着所有在途手动执行/定时用例执行的实例已死，
+    报告会卡在 running；此处扫一遍 running 报告，心跳已过期的直接修正为已终止
+    （fix_orphan_running_reports 内部含 90s 心跳 TTL 保护窗，重启过快不会误判
+    刚创建的报告）。日常兜底由报告列表查询惰性收敛承接，此处只管重启后存量。
 
     :param kwargs: Celery 信号上下文参数。
     :return: 无返回值。
@@ -846,3 +905,21 @@ def _recover_stale_job_locks_on_worker_ready(**kwargs):
                 )
     except Exception as exc:
         logger.warning(f"Worker 启动时回收任务锁失败：{exc}")
+
+    # 孤儿报告收敛：fix_orphan_running_reports 是 async 函数，钩子为同步上下文，
+    # 用独立事件循环执行（worker 主循环尚未接管，无运行中循环冲突）
+    try:
+        with SessionLocal() as session:
+            running_reports = (
+                session.query(HrmReport)
+                .filter(HrmReport.status == CaseRunStatus.running.value)
+                .all()
+            )
+        if running_reports:
+            fixed = asyncio.run(
+                fix_orphan_running_reports(running_reports, operator="服务重启恢复")
+            )
+            if fixed:
+                logger.info(f"Worker 启动孤儿报告收敛完成：修正 {fixed} 条")
+    except Exception as exc:
+        logger.warning(f"Worker 启动时孤儿报告收敛失败：{exc}")

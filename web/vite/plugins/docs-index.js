@@ -28,11 +28,11 @@ const CATEGORY_RULES = [
     { category: '首页与入门', keywords: ['home', 'use_guide', 'use guide', '简介', '入门'] },
     { category: '接口测试基础', keywords: ['case_config', 'case config', 'run', 'configs', 'hooks', 'assert', 'web_case_use', 'web case', 'about_jobs', 'about job', 'about_forward', 'about forward', '用例配置', '定时任务', '转发'] },
     { category: '工单同步与多维表格', keywords: ['sync', 'bitable', 'pull', 'external', '多维', '同步', '拉取'] },
-    { category: '工单日志与分析', keywords: ['log_center', 'log center', 'log_viewer', 'log viewer', 'log_pull', 'log pull', 'ai_analysis', 'ai analysis', '日志中心', '日志查看', '日志拉取', '深度 ai 分析', '内存监控', '内存增长'] },
+    { category: '工单日志与分析', keywords: ['log_center', 'log center', 'log_viewer', 'log viewer', 'log_pull', 'log pull', 'ai_analysis', 'ai analysis', 'diag_config', '诊断配置', '日志中心', '日志查看', '日志拉取', '深度 ai 分析', '内存监控', '内存增长'] },
     { category: 'AI 与智能配置', keywords: ['ai', 'provider', 'prompt', 'translate', 'translation', '翻译', '轻量ai'] },
     { category: '通知提醒与消息', keywords: ['notify', 'notification', 'reminder', 'mention', '通知', '提醒', '消息'] },
     { category: '桌面客户端', keywords: ['agent', 'mitm', 'pos', 'plugin', 'pywebview', '抓包', '客户端'] },
-    { category: '业务说明', keywords: ['ticket', 'workflow', 'statistics', 'store', '工单', '统计', '门店', '移动端', 'mobile'] },
+    { category: '业务说明', keywords: ['ticket', 'workflow', 'statistics', 'store', '工单', '统计', '门店', '移动端', 'mobile', 'intranet', '内网'] },
     { category: '配置说明', keywords: ['config', 'apikey', 'api key', 'setup', 'credential', '凭证', 'two_factor', '二次认证', '2fa', 'unidata', 'configuration_task', 'configuration task', '配置任务', 'host', 'job_tasks', 'job tasks', 'resource', '资源', 'menu-icon', '菜单图标'] }
 ]
 

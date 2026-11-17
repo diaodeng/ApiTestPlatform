@@ -21,6 +21,14 @@ class TicketAutoClassificationService:
     服务，供手工新增、状态流转、外部同步和批量重归类复用。
     """
 
+    # 同步场景连续失败上限：防止 AI 持续失败时每次同步都消耗一次 LLM 调用；
+    # 状态变更与手动/批量强制重归类不受该限制约束。
+    SYNC_SCENE_FAIL_LIMIT = 3
+
+    # 执行占坑 Redis 键前缀与 TTL 基础值（秒）：只拦同一工单的并发分类执行。
+    RUN_LOCK_KEY_PREFIX = "ticket:classify:run"
+    RUN_LOCK_TTL_SECONDS = 300
+
     @classmethod
     def run_auto_ticket_ai_classification(
         cls,
@@ -76,28 +84,118 @@ class TicketAutoClassificationService:
             f"title_len={len(title_text)}, description_len={len(description_text)}, "
             f"comment_count={len(comment_context)}"
         )
+        is_status_change_scene = cls.is_status_change_source_type(source_type)
+        # 闸门重排：以"成功记录"为准判定是否已分类过，而不是以字段完整性为准。
+        # category_name 等字段允许为空（提示词要求不确定时留空），字段非空与否不能代表
+        # 分类是否成功；旧逻辑把完整性检查放在前面，categoryName 恒空的工单会每次同步重分类。
+        if not force_reclassify and cls.has_successful_ai_classification(
+            ticket,
+            title=title_text,
+            description=description_text,
+            comments=comment_context if is_status_change_scene else None,
+        ):
+            if is_status_change_scene:
+                skip_reason = "状态变更场景已按相同内容（含评论）分类过"
+            else:
+                skip_reason = "已成功分类且静态内容未变化（评论不参与同步场景比对）"
+            logger.info(
+                f"工单AI分类统计跳过: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
+                f"reason={skip_reason}, source_type={source_type}"
+            )
+            return ticket, {"skipped": True, "skipReason": skip_reason}
         if not force_reclassify and cls.has_complete_ticket_classification_fields(ticket):
-            if cls.has_successful_ai_classification(
-                ticket,
-                title=title_text,
-                description=description_text,
-                comments=comment_context,
-            ):
-                logger.info(
-                    f"工单AI分类统计跳过: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
-                    f"reason=核心分类字段完整且内容未变化, source_type={source_type}"
-                )
-                return ticket, {"skipped": True, "skipReason": "核心分类字段完整且内容未变化"}
+            # 成功记录存在但哈希比对未命中：标题/描述/根因/方案发生了变化，正常重分类。
+            # 这里仅在"核心字段不完整且无成功记录"之外补充一条诊断日志，帮助发现脏状态。
             logger.info(
                 f"工单AI分类统计继续执行: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
-                f"reason=核心分类字段完整但内容已变化, source_type={source_type}"
+                f"reason=分类输入内容已变化, source_type={source_type}"
             )
         elif not force_reclassify:
             logger.info(
                 f"工单AI分类统计继续执行: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
-                f"reason=存在核心分类字段缺失, source_type={source_type}"
+                f"reason=尚无成功分类记录, source_type={source_type}"
             )
-        ai_config = config.get("aiClassification") if isinstance(config.get("aiClassification"), dict) else {}
+        if not force_reclassify and not is_status_change_scene:
+            fail_count = cls.get_classification_fail_count(ticket)
+            if fail_count >= cls.SYNC_SCENE_FAIL_LIMIT:
+                logger.warning(
+                    f"工单AI分类统计跳过: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
+                    f"reason=同步场景连续失败{fail_count}次达到上限{cls.SYNC_SCENE_FAIL_LIMIT}, "
+                    f"等待状态变更或手动重归类, source_type={source_type}"
+                )
+                return ticket, {
+                    "skipped": True,
+                    "skipReason": f"同步场景连续失败{fail_count}次达到上限",
+                }
+        # 执行占坑：拦截同一工单的并发分类（如重复投递的延后后处理同时执行），
+        # 后到者直接跳过，由先到者完成回填；占坑失败（Redis异常）按放行处理，宁可重跑不卡死。
+        lock_acquired, lock_client = cls.acquire_classification_run_lock(ticket.ticket_id)
+        if not lock_acquired:
+            logger.info(
+                f"工单AI分类统计跳过: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
+                f"reason=同一工单已有分类任务执行中, source_type={source_type}"
+            )
+            return ticket, {"skipped": True, "skipReason": "同一工单已有分类任务执行中"}
+        try:
+            return cls._execute_classification(
+                db,
+                ticket=ticket,
+                config=config,
+                ai_config=config.get("aiClassification")
+                if isinstance(config.get("aiClassification"), dict)
+                else {},
+                title_text=title_text,
+                description_text=description_text,
+                comment_context=comment_context,
+                source_type=source_type,
+                source_ref=source_ref,
+                force_reclassify=force_reclassify,
+                ai_prompt_code=ai_prompt_code,
+                current_user_name=current_user_name,
+            )
+        finally:
+            cls.release_classification_run_lock(lock_client, ticket.ticket_id)
+
+    @classmethod
+    def _execute_classification(
+        cls,
+        db: Session,
+        *,
+        ticket: Ticket,
+        config: dict[str, Any],
+        ai_config: dict[str, Any],
+        title_text: str,
+        description_text: str,
+        comment_context: list[str],
+        source_type: str,
+        source_ref: str,
+        force_reclassify: bool,
+        ai_prompt_code: str | None,
+        current_user_name: str,
+    ) -> tuple[Ticket, dict[str, Any]]:
+        """
+        执行轻量AI分类调用与结果回填（仅由 run_auto_ticket_ai_classification 在占坑成功后调用）。
+
+        实现过程：
+        1. 归一化问题模式候选项后调用轻量AI分类；
+        2. 无结果时记录失败元数据（failCount 递增）并返回跳过摘要；
+        3. 有结果时同时写入全量哈希（含评论）与静态哈希（不含评论），
+           静态哈希供同步场景防重比对，全量哈希供状态变更场景防重比对；
+        4. 按字段映射回填统计字段并提交事务。
+        :param db: 数据库会话
+        :param ticket: 工单对象
+        :param config: 同步配置
+        :param ai_config: AI分类配置段
+        :param title_text: 已裁剪标题
+        :param description_text: 已裁剪描述
+        :param comment_context: 评论上下文
+        :param source_type: 分类来源类型
+        :param source_ref: 分类来源引用
+        :param force_reclassify: 是否强制重新分类
+        :param ai_prompt_code: 可选覆盖提示词编码
+        :param current_user_name: 当前用户名
+        :return: (最新工单对象, 分类摘要)
+        """
         stat_options = config.get("statClassification") if isinstance(config.get("statClassification"), dict) else {}
         if isinstance(stat_options.get("problemPatterns"), list):
             stat_options = dict(stat_options)
@@ -126,13 +224,21 @@ class TicketAutoClassificationService:
             current_user_name=current_user_name,
         )
         if not result_payload:
+            fail_reason = str(meta.get("error") or meta.get("skipReason") or "AI未返回分类统计结果").strip()
             logger.info(
                 f"工单AI分类统计无结果: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
-                f"reason={str(meta.get('error') or meta.get('skipReason') or 'AI未返回分类统计结果').strip()}"
+                f"reason={fail_reason}"
+            )
+            cls.record_classification_failure(
+                db,
+                ticket=ticket,
+                source_type=source_type,
+                fail_reason=fail_reason,
+                current_user_name=current_user_name,
             )
             return ticket, {
                 "skipped": True,
-                "skipReason": str(meta.get("error") or meta.get("skipReason") or "AI未返回分类统计结果").strip(),
+                "skipReason": fail_reason,
                 "meta": meta,
             }
 
@@ -143,12 +249,21 @@ class TicketAutoClassificationService:
             root_cause=str(getattr(ticket, "root_cause", "") or "").strip(),
             solution=str(getattr(ticket, "solution", "") or "").strip(),
         )
+        # 静态哈希不含评论：同步场景只看标题/描述/根因/方案是否变化，
+        # 避免工单停留阶段期间的讨论被任意一次同步捎带触发重分类。
+        static_source_hash = cls.build_ai_classification_static_source_hash(
+            title=title_text,
+            description=description_text,
+            root_cause=str(getattr(ticket, "root_cause", "") or "").strip(),
+            solution=str(getattr(ticket, "solution", "") or "").strip(),
+        )
         next_extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
         next_extra_data["ai_classification"] = {
             "success": True,
             "sourceType": source_type,
             "sourceRef": source_ref,
             "sourceHash": source_hash,
+            "staticSourceHash": static_source_hash,
             "commentCount": len(comment_context),
             "providerCode": meta.get("provider_code"),
             "promptCode": meta.get("prompt_code"),
@@ -181,7 +296,8 @@ class TicketAutoClassificationService:
             "rootCause": "root_cause",
             "solution": "solution",
         }
-        if str(getattr(ticket, "classification_source", "") or "").strip() == "external_mapping" and not force_reclassify:
+        classification_source = str(getattr(ticket, "classification_source", "") or "").strip()
+        if classification_source == "external_mapping" and not force_reclassify:
             field_map.pop("issueTypeId")
             field_map.pop("issueTypeName")
         for result_key, db_field in field_map.items():
@@ -320,7 +436,10 @@ class TicketAutoClassificationService:
         solution: str | None = None,
     ) -> str:
         """
-        构建 AI 分类防重用来源摘要。
+        构建 AI 分类防重用来源摘要（全量口径，含评论）。
+
+        状态变更场景使用全量口径：状态切换代表工单进入新的阶段，此时才结合
+        最新讨论重新判断；工单停留阶段期间的评论变化不在此口径的消费场景内。
         :param title: 工单标题
         :param description: 工单描述
         :param comments: 工单评论上下文
@@ -342,6 +461,173 @@ class TicketAutoClassificationService:
         )
 
     @classmethod
+    def build_ai_classification_static_source_hash(
+        cls,
+        *,
+        title: str,
+        description: str,
+        root_cause: str | None = None,
+        solution: str | None = None,
+    ) -> str:
+        """
+        构建 AI 分类防重用来源摘要（静态口径，不含评论）。
+
+        同步场景（bitable_pull/external_sync/remote_pull/manual_create）使用静态口径：
+        分类的输入锚点是工单事实（标题、描述、根因、方案），评论区是排查过程的讨论，
+        任何一次无关同步都不应因评论变化而重跑分类。
+        :param title: 工单标题
+        :param description: 工单描述
+        :param root_cause: 当前根因
+        :param solution: 当前解决方案
+        :return: 来源内容 SHA256
+        """
+        return cls.build_ai_classification_source_hash(
+            title=title,
+            description=description,
+            comments=None,
+            root_cause=root_cause,
+            solution=solution,
+        )
+
+    @classmethod
+    def is_status_change_source_type(cls, source_type: str) -> bool:
+        """
+        判断分类来源是否为状态变更场景（比对口径选择用）。
+        :param source_type: 分类来源类型
+        :return: 状态变更场景返回 True
+        """
+        return str(source_type or "").strip().startswith("ticket_status_change")
+
+    @classmethod
+    def _get_classification_meta(cls, ticket: Ticket) -> dict[str, Any]:
+        """
+        读取工单的 AI 分类元数据段。
+        :param ticket: 工单对象
+        :return: 元数据字典（无则空字典）
+        """
+        extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
+        meta = extra_data.get("ai_classification")
+        return meta if isinstance(meta, dict) else {}
+
+    @classmethod
+    def get_classification_fail_count(cls, ticket: Ticket) -> int:
+        """
+        读取最近一次分类失败的连续失败计数。
+        :param ticket: 工单对象
+        :return: 失败次数（成功过或从未跑过返回 0）
+        """
+        ai_meta = cls._get_classification_meta(ticket)
+        if bool(ai_meta.get("success")):
+            return 0
+        try:
+            return max(int(ai_meta.get("failCount") or 0), 0)
+        except (TypeError, ValueError):
+            return 0
+
+    @classmethod
+    def record_classification_failure(
+        cls,
+        db: Session,
+        *,
+        ticket: Ticket,
+        source_type: str,
+        fail_reason: str,
+        current_user_name: str,
+    ) -> None:
+        """
+        记录一次分类失败元数据（failCount 递增），供同步场景失败上限判定使用。
+
+        与成功写入共用同一 ai_classification 键：最近一次结果覆盖之前结果，
+        失败后再次成功会整体重写为 success=True 并清零计数。
+        :param db: 数据库会话
+        :param ticket: 工单对象
+        :param source_type: 分类来源类型
+        :param fail_reason: 失败原因
+        :param current_user_name: 当前用户名
+        """
+        try:
+            fail_count = cls.get_classification_fail_count(ticket) + 1
+            next_extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
+            next_extra_data["ai_classification"] = {
+                "success": False,
+                "failCount": fail_count,
+                "sourceType": source_type,
+                "lastFailAt": SyncUtil.now_iso(),
+                "lastFailReason": str(fail_reason or "").strip()[:500],
+            }
+            TicketDao.update_ticket_sync(
+                db,
+                ticket.ticket_id,
+                {
+                    "extra_data": next_extra_data,
+                    "update_by": str(current_user_name or "").strip() or "system",
+                    "update_time": datetime.now(),
+                },
+            )
+            db.commit()
+            logger.info(
+                f"工单AI分类统计失败已记录: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
+                f"fail_count={fail_count}, source_type={source_type}"
+            )
+        except Exception as exc:
+            # 失败记录仅用于上限节流，落库失败不影响主流程的失败返回。
+            db.rollback()
+            logger.warning(
+                f"工单AI分类统计失败记录落库异常: ticket_id={getattr(ticket, 'ticket_id', '-')}, error={exc}"
+            )
+
+    @classmethod
+    def acquire_classification_run_lock(cls, ticket_id: int) -> tuple[bool, Any]:
+        """
+        获取同一工单分类执行占坑锁（Redis SET NX EX）。
+
+        仅拦截同一工单的并发分类执行；Redis 异常时按获取成功处理（放行），
+        宁可偶发重跑也不因缓存故障卡死分类链路。
+        :param ticket_id: 工单ID
+        :return: (是否获取成功, Redis客户端或None；获取失败或放行时客户端可能为None)
+        """
+        try:
+            import redis as sync_redis
+
+            from config.env import RedisConfig
+
+            client = sync_redis.Redis(
+                host=RedisConfig.redis_host,
+                port=RedisConfig.redis_port,
+                username=RedisConfig.redis_username or None,
+                password=RedisConfig.redis_password or None,
+                db=RedisConfig.redis_database,
+                encoding="utf-8",
+                decode_responses=True,
+                socket_connect_timeout=3,
+                socket_timeout=3,
+            )
+            lock_key = f"{cls.RUN_LOCK_KEY_PREFIX}:{ticket_id}"
+            acquired = client.set(lock_key, "1", nx=True, ex=cls.RUN_LOCK_TTL_SECONDS)
+            if not acquired:
+                client.close()
+                return False, None
+            return True, client
+        except Exception as exc:
+            logger.warning(f"工单AI分类统计执行占坑获取异常，按放行处理: ticket_id={ticket_id}, error={exc}")
+            return True, None
+
+    @classmethod
+    def release_classification_run_lock(cls, client: Any, ticket_id: int) -> None:
+        """
+        释放分类执行占坑锁；客户端为 None（放行路径或获取失败）时静默跳过。
+        :param client: Redis客户端
+        :param ticket_id: 工单ID
+        """
+        if client is None:
+            return
+        try:
+            client.delete(f"{cls.RUN_LOCK_KEY_PREFIX}:{ticket_id}")
+            client.close()
+        except Exception as exc:
+            logger.warning(f"工单AI分类统计执行占坑释放异常: ticket_id={ticket_id}, error={exc}")
+
+    @classmethod
     def has_successful_ai_classification(
         cls,
         ticket: Ticket,
@@ -352,22 +638,49 @@ class TicketAutoClassificationService:
     ) -> bool:
         """
         判断工单是否已经基于相同文本完成过 AI 分类统计。
+
+        比对口径：成功记录中存在 staticSourceHash 时按静态口径（不含评论）比对，
+        这是同步场景的语义；comments 非空（状态变更场景）时按全量口径比对。
         :param ticket: 工单对象
         :param title: 当前标题
         :param description: 当前描述
-        :param comments: 当前评论上下文
-        :return: 已成功分类且文本未变化时返回 True
+        :param comments: 当前评论上下文（状态变更场景传入，同步场景传 None）
+        :return: 已成功分类且比对口径内文本未变化时返回 True
         """
-        extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
-        ai_meta = extra_data.get("ai_classification") if isinstance(extra_data.get("ai_classification"), dict) else {}
-        source_hash = cls.build_ai_classification_source_hash(
+        ai_meta = cls._get_classification_meta(ticket)
+        if not bool(ai_meta.get("success")):
+            return False
+        root_cause = str(getattr(ticket, "root_cause", "") or "").strip()
+        solution = str(getattr(ticket, "solution", "") or "").strip()
+        if comments:
+            # 状态变更场景：全量口径（含评论），评论有新讨论即重判。
+            source_hash = cls.build_ai_classification_source_hash(
+                title=title,
+                description=description,
+                comments=comments,
+                root_cause=root_cause,
+                solution=solution,
+            )
+            return str(ai_meta.get("sourceHash") or "") == source_hash
+        static_hash = cls.build_ai_classification_static_source_hash(
             title=title,
             description=description,
-            comments=comments,
-            root_cause=str(getattr(ticket, "root_cause", "") or "").strip(),
-            solution=str(getattr(ticket, "solution", "") or "").strip(),
+            root_cause=root_cause,
+            solution=solution,
         )
-        return bool(ai_meta.get("success")) and str(ai_meta.get("sourceHash") or "") == source_hash
+        stored_static = str(ai_meta.get("staticSourceHash") or "").strip()
+        if not stored_static:
+            # 存量成功记录无静态哈希：按旧全量哈希比对兜底（评论区为空时两者一致），
+            # 不一致则视为内容已变化，重跑后即补齐 staticSourceHash。
+            legacy_hash = cls.build_ai_classification_source_hash(
+                title=title,
+                description=description,
+                comments=None,
+                root_cause=root_cause,
+                solution=solution,
+            )
+            return str(ai_meta.get("sourceHash") or "") == legacy_hash
+        return stored_static == static_hash
 
     @classmethod
     def has_complete_ticket_classification_fields(cls, ticket: Ticket) -> bool:

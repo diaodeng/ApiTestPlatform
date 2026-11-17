@@ -369,13 +369,25 @@ export function getTicketBackendLogConfig() {
   });
 }
 
+// 保存后端日志探查配置（执行参数弹窗「保存为默认」用；需 ticket:logpull:config 权限）
+export function saveTicketBackendLogConfig(data) {
+  return request({
+    url: '/ticket/backend-log/config',
+    method: 'put',
+    data,
+  });
+}
+
 // 执行后端日志探查（locate=探测哪些应用有该 tid 日志 / fetch=拉取日志内容 / list-apps=列出可用应用）
+// timeout 联动执行参数：常规探查秒级~分钟级；includeLarge/deepScan 逐 Pod 扫大文件
+// 可达 10 分钟级，超时放宽到 10 分钟（与服务端等待上限 900s 对齐）
 export function probeTicketBackendLog(data) {
+  const slowScan = data && (data.includeLarge || data.deepScan);
   return request({
     url: '/ticket/backend-log/probe',
     method: 'post',
     data,
-    timeout: 200000,
+    timeout: slowScan ? 600000 : 200000,
   });
 }
 
@@ -386,5 +398,22 @@ export function getTicketBackendLogContent(data) {
     method: 'post',
     data,
     timeout: 90000,
+  });
+}
+
+// 后端日志拉取记录分页查询（历史页签；rows/total 顶层契约）
+export function listTicketBackendLogRecords(query) {
+  return request({
+    url: '/ticket/backend-log/records',
+    method: 'get',
+    params: sanitizeQueryParams(query),
+  });
+}
+
+// 后端日志拉取记录详情（重拉回填参数用；含 pods 产物引用）
+export function getTicketBackendLogRecord(recordId) {
+  return request({
+    url: `/ticket/backend-log/records/${recordId}`,
+    method: 'get',
   });
 }

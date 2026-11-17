@@ -3,6 +3,11 @@
     errorRecords as fetchErrorRecords,
     errorSummary as fetchErrorSummary,
   } from '@/api/hrm/report.js';
+  import * as ApiRunDetail from '@/api/hrm/run_detail.js';
+  import CaseEditDialog from '@/components/hrm/case/case-edit-dialog.vue';
+  import { HrmDataTypeEnum } from '@/components/hrm/enum.js';
+  import { initCaseFormData } from '@/components/hrm/data-template.js';
+  import { ElMessage } from 'element-plus';
 
   const props = defineProps(['runId', 'reportId']);
   const openErrorSummaryDialog = defineModel('openErrorSummaryDialog');
@@ -24,7 +29,12 @@
     runDetail: false,
     errorRecords: false,
     summary: false,
+    caseDetail: false,
   });
+
+  // 错误明细"详情"弹窗状态：复用用例编辑弹窗（run_detail 只读模式），与 run-detail.vue 的查看链路一致
+  const showCaseEdit = ref(false);
+  const caseDetailData = ref(JSON.parse(JSON.stringify(initCaseFormData)));
 
   const reportErrorSummary = ref({
     totalCount: 0,
@@ -87,8 +97,32 @@
     return type || '-';
   }
 
+  /**
+   * 查看某条错误记录对应的执行详情。
+   * 实现过程：
+   * 1. 从错误记录行取 detailId（后端 RunErrorRecordModel 自带该字段）；
+   * 2. 调 runHistory/{id} 取保存的执行数据（request/projectId/moduleId/caseId/caseName）；
+   * 3. 打开 CaseEditDialog 只读模式（run_detail），弹窗顶部自带调试按钮，
+   *    用户可直接选环境/客户机对当前数据进行临时再次执行（调试结果回填步骤展示，不落运行记录）。
+   */
   function openCaseDetail(row) {
-    alert("暂未实现");
+    if (!row || !row.detailId) {
+      ElMessage.warning('该错误记录缺少执行明细ID，无法查看详情');
+      return;
+    }
+    loading.value.caseDetail = true;
+    ApiRunDetail.detail(row.detailId)
+      .then((response) => {
+        caseDetailData.value.request = response.data.request;
+        caseDetailData.value.projectId = response.data.projectId;
+        caseDetailData.value.moduleId = response.data.moduleId;
+        caseDetailData.value.caseId = response.data.caseId;
+        caseDetailData.value.caseName = response.data.caseName;
+        showCaseEdit.value = true;
+      })
+      .finally(() => {
+        loading.value.caseDetail = false;
+      });
   }
 
   function openErrorDrawer(filter = {}) {
@@ -321,7 +355,7 @@
         </el-table-column>
         <el-table-column label="操作" width="90" fixed="right">
           <template #default="scope">
-            <el-button link type="primary" @click="openCaseDetail(scope.row)">详情</el-button>
+            <el-button link type="primary" :loading="loading.caseDetail" @click="openCaseDetail(scope.row)">详情</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -334,6 +368,14 @@
         @pagination="loadErrorRecords"
       />
     </el-drawer>
+
+    <!-- 错误记录对应的执行详情：复用用例编辑弹窗（只读），顶部调试按钮可临时再次执行 -->
+    <CaseEditDialog
+      v-model:open-case-edit-dialog="showCaseEdit"
+      :form-datas="caseDetailData"
+      :data-type="HrmDataTypeEnum.run_detail"
+      :title="'执行详情【' + caseDetailData.caseId + '>>' + caseDetailData.caseName + '】'"
+    ></CaseEditDialog>
   </el-dialog>
 </template>
 

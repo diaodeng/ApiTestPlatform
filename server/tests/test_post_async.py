@@ -10,6 +10,8 @@
 """
 
 
+import sqlite3
+
 import pytest_asyncio
 from sqlalchemy import insert
 
@@ -17,13 +19,21 @@ from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
-from config.database import Base
 from module_admin.entity.do.post_do import SysPost
+
+# 其他测试模块引入的 DO 带 MySQL 排序规则（utf8_general_ci），
+# 全量建表前先注册排序规则别名，避免 sqlite 无法识别（与凭证域测试做法一致）。
+_raw_conn = sqlite3.connect(":memory:", check_same_thread=False)
+_raw_conn.create_collation(
+    "utf8_general_ci",
+    lambda left, right: (left > right) - (left < right),
+)
 
 TEST_ENGINE = create_async_engine(
     "sqlite+aiosqlite:///:memory:",
     connect_args={"check_same_thread": False},
     poolclass=StaticPool,
+    creator=lambda: _raw_conn,
 )
 
 TestSessionLocal = async_sessionmaker(bind=TEST_ENGINE, expire_on_commit=False, autoflush=False)
@@ -31,13 +41,18 @@ TestSessionLocal = async_sessionmaker(bind=TEST_ENGINE, expire_on_commit=False, 
 
 @pytest_asyncio.fixture
 async def db_session():
-    """每个测试用例独立建表/清表，测试结束销毁引擎连接。"""
+    """每个测试用例独立建表/清表，测试结束销毁引擎连接。
+
+    只建本测试涉及的表，不使用 Base.metadata.create_all 全量建表：
+    其他测试模块引入的 DO 可能带 sqlite 不支持的 DDL（如组合主键
+    autoincrement），全量建表会因无关表编译失败（存量隐患，2026-11-17 根治）。
+    """
     async with TEST_ENGINE.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(SysPost.__table__.create, checkfirst=True)
     async with TestSessionLocal() as session:
         yield session
     async with TEST_ENGINE.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
+        await conn.run_sync(SysPost.__table__.drop, checkfirst=True)
 
 
 class TestPostDaoAsync:

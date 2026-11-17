@@ -25,6 +25,7 @@
           <el-option label="失败" value="failed" />
           <el-option label="运行中" value="running" />
           <el-option label="跳过" value="skipped" />
+          <el-option label="已终止" value="revoked" />
         </el-select>
       </el-form-item>
       <el-form-item label="触发方式" prop="triggerType">
@@ -82,11 +83,15 @@
       <el-table-column label="TID" align="center" prop="traceId" width="220" :show-overflow-tooltip="true" />
       <el-table-column label="任务名称" align="center" prop="taskName" :show-overflow-tooltip="true" />
       <el-table-column label="任务注册键" align="center" prop="taskKey" :show-overflow-tooltip="true" />
-      <el-table-column label="触发方式" align="center" prop="triggerType" width="110" />
+      <el-table-column label="触发方式" align="center" width="110">
+        <template #default="scope">
+          {{ TRIGGER_LABELS[scope.row.triggerType] || scope.row.triggerType }}
+        </template>
+      </el-table-column>
       <el-table-column label="执行状态" align="center" width="100">
         <template #default="scope">
           <el-tag :type="statusTagType(scope.row.status)">
-            {{ scope.row.status }}
+            {{ STATUS_LABELS[scope.row.status] || scope.row.status }}
           </el-tag>
         </template>
       </el-table-column>
@@ -121,8 +126,12 @@
           <el-descriptions-item label="TID" :span="2">{{ form.traceId || "-" }}</el-descriptions-item>
           <el-descriptions-item label="任务名称">{{ form.taskName }}</el-descriptions-item>
           <el-descriptions-item label="任务注册键">{{ form.taskKey }}</el-descriptions-item>
-          <el-descriptions-item label="触发方式">{{ form.triggerType }}</el-descriptions-item>
-          <el-descriptions-item label="执行状态">{{ form.status }}</el-descriptions-item>
+          <el-descriptions-item label="触发方式">{{ TRIGGER_LABELS[form.triggerType] || form.triggerType }}</el-descriptions-item>
+          <el-descriptions-item label="执行状态">
+            <el-tag :type="statusTagType(form.status)" style="margin-right: 8px">
+              {{ STATUS_LABELS[form.status] || form.status }}
+            </el-tag>
+          </el-descriptions-item>
           <el-descriptions-item label="调度快照" :span="2">{{ form.scheduleDesc }}</el-descriptions-item>
           <el-descriptions-item label="开始时间">{{ parseTime(form.startedAt) }}</el-descriptions-item>
           <el-descriptions-item label="结束时间">{{ parseTime(form.finishedAt) }}</el-descriptions-item>
@@ -173,11 +182,28 @@ const data = reactive({
 
 const { queryParams, form } = toRefs(data);
 
+// 执行状态中文标签（与筛选下拉、el-tag 颜色口径一致；后端可能取值见 celery_tasks/celery_job_service）
+const STATUS_LABELS = {
+  success: "成功",
+  failed: "失败",
+  running: "运行中",
+  skipped: "跳过",
+  revoked: "已终止",
+};
+
+// 触发方式中文标签（scheduler=定时调度 / manual=页面手动执行 / once=单次触发）
+const TRIGGER_LABELS = {
+  scheduler: "调度触发",
+  manual: "手动触发",
+  once: "单次触发",
+};
+
 function statusTagType(status) {
   if (status === "success") return "success";
   if (status === "failed") return "danger";
   if (status === "running") return "warning";
   if (status === "skipped") return "info";
+  if (status === "revoked") return "danger";
   return "";
 }
 

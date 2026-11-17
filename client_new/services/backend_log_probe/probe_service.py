@@ -48,7 +48,8 @@ DEFAULT_CAPS = {
     "locateFilesPerPod": 20,      # locate 每 Pod 最多列出的命中文件数
     "fetchLinesPerPod": 200,      # fetch 每 Pod 最多拉取的行数
     "contextLines": 0,            # fetch 命中行前后的上下文行数
-    "totalBytesPerTask": 2 * 1024 * 1024,  # 单任务日志总字节上限（超限截断）
+    "totalBytesPerTask": 2 * 1024 * 1024,   # AI 取证链路单任务日志总字节上限（证据量级，勿调大）
+    "fetchMaxBytes": 10 * 1024 * 1024,      # 页面拉取链路单任务产物上限（1M~100M，服务端配置下发）
     "podTimeoutSec": 30,          # 单 Pod 命令硬超时（秒）
     "idleTimeoutSec": 15,         # 终端输出空闲判定兜底（秒；仅 CMD_END 丢失时兜底）
     "concurrency": 3,             # Pod 级并行上限（终端 WebSocket 并发连接数，真机验证 3 稳定，可调 5）
@@ -65,6 +66,9 @@ DEFAULT_CAPS = {
     # 应用内提前收（仅 first 策略生效）：首个实例命中后终止同应用其余实例
     # （排队撤销+在跑中断）。默认开；想确认同应用其他实例确实没有时关掉。
     "locateAppEarlyStop": True,
+    # 深度探查（deepScan）远程 grep 超时秒数：全量文件（不限大小）单遍 grep 实测
+    # 88G 目录 40-60s，2G 级分片 8-40s；给足余量避免大目录被半途掐断。
+    "deepScanTimeoutSec": 240,
 }
 
 # 允许在容器内执行的命令关键字（防御：配置被篡改时限制远程命令形态）
@@ -145,6 +149,16 @@ class PodInfo:
 
 
 @dataclass
+class CommandTrace:
+    """单次终端命令执行轨迹（2026-11-17 命令可见性：随 ProbeResult.commands 回传，
+    服务端落库、页面展示"到底是怎么查的"）。"""
+
+    pod: str             # 实例标识（name@IP）；目录发现类命令在 Pod 语义外时为 "-"
+    command: str         # 实际下发的 shell 命令全文（与 exec_in_pod 收到的完全一致）
+    endReason: str = ""  # 执行结束原因（正常为空；stopped/idle_timeout/hard_timeout 等）
+
+
+@dataclass
 class ProbeResult:
     """locate/fetch 的统一结果（JSON 序列化后返回调用方/AI）。"""
 
@@ -153,6 +167,9 @@ class ProbeResult:
     probedApps: list[dict] = field(default_factory=list)
     skippedApps: list[dict] = field(default_factory=list)
     pods: list[dict] = field(default_factory=list)
+    # 本次执行实际下发的终端命令轨迹（2026-11-17）：按执行顺序追加，
+    # locate/fetch 主 grep、假阳性二次确认、目录发现、list-files 都在其中
+    commands: list[CommandTrace] = field(default_factory=list)
     totalLines: int = 0
     totalBytes: int = 0
     truncated: bool = False
@@ -167,6 +184,10 @@ class ProbeResult:
             "probedApps": self.probedApps,
             "skippedApps": self.skippedApps,
             "pods": self.pods,
+            "commands": [
+                {"pod": c.pod, "command": c.command, "endReason": c.endReason}
+                for c in self.commands
+            ],
             "totalLines": self.totalLines,
             "totalBytes": self.totalBytes,
             "truncated": self.truncated,
@@ -331,18 +352,22 @@ class BackendLogProbeService:
 
     # ---------- 终端 WS 执行 ----------
 
-    def exec_in_pod(self, pod: PodInfo, shell_cmd: str, timeout_sec: int | None = None,
-                    stop_event: threading.Event | None = None) -> tuple[str, str]:
+    def exec_in_pod(self, pod: PodInfo | None, shell_cmd: str, timeout_sec: int | None = None,
+                    stop_event: threading.Event | None = None,
+                    command_sink: list | None = None) -> tuple[str, str]:
         """在容器内执行 shell 命令，返回 (输出文本, 结束原因)。
 
         实现：RFC6455 最小客户端（文本帧），CMD_END 标记优先，空闲/硬超时兜底。
         同步阻塞实现，上层负责 to_thread 包装。
         :param timeout_sec: 覆盖 caps.podTimeoutSec 的本次连接硬超时（大文件 grep
-            单遍 17-40s，30s 默认硬超时会掐断，include_large 链路须放宽）。
+            单遍 17-40s，30s 默认硬超时会掐断，大文件链路须放宽）。
         :param stop_event: 外部终止信号（应用内提前收：首个 Pod 命中后中断其余
             在跑任务）。读循环本就是 1 秒超时轮询，置位后立即关 socket 返回
             "stopped"；远端终端会话随连接关闭被服务端回收，与 idle/hard_timeout
             中断同一机制，无残留进程。
+        :param command_sink: 命令轨迹收集列表（2026-11-17 命令可见性）：非 None 时
+            本次执行的 (实例标识, 命令全文, 结束原因) 追加进去，随 ProbeResult.commands
+            回传供页面展示"到底是怎么查的"。locate/fetch 编排层传入共享列表收集全部命令。
         """
         _validate_remote_command(shell_cmd)
         host = self.terminal_ws_host
@@ -402,6 +427,9 @@ class BackendLogProbeService:
                     # Python 3.10+: socket.timeout 是 TimeoutError 别名（ruff UP041）
                     continue
             output = self._strip_ws_frames(buf).split(CMD_END_MARK)[0]
+            if command_sink is not None:
+                pod_label = f"{pod.name}@{pod.podIP}" if pod is not None else "-"
+                command_sink.append(CommandTrace(pod=pod_label, command=shell_cmd, endReason=reason))
             return output, reason
         finally:
             try:
@@ -445,7 +473,8 @@ class BackendLogProbeService:
 
     # ---------- 目录发现 ----------
 
-    def discover_log_dirs(self, pod: PodInfo, app: AppConfig) -> list[str]:
+    def discover_log_dirs(self, pod: PodInfo, app: AppConfig,
+                          command_sink: list | None = None) -> list[str]:
         """定位该 Pod 视角下**属于自己 IP** 的活跃日志目录。
 
         实测依据（2026-11-04）：NFS 共享存储在不同 Pod 上的挂载视图**不一致**——
@@ -458,6 +487,7 @@ class BackendLogProbeService:
         目录名形态为 `{podIP}:{port}`（2026-11-11 rpeApi 实证端口非 8080 而是
         随机实例端口 1314559295），故按 `{podIP}:*` 通配匹配自己 IP 的目录，
         不再硬编码端口。
+        :param command_sink: 命令轨迹收集列表（透传 exec_in_pod，见其 docstring）。
         """
         base = f"{self.log_base}/{app.projectCode or app.sysCode}/{app.appCode}"
         active_min = self.caps.get("activeDirMinutes", 60)
@@ -471,7 +501,7 @@ class BackendLogProbeService:
             f'-mmin -{active_min} 2>/dev/null | wc -l)" -gt 0 ]; then echo "$OWN_DIR"; fi\n'
             f"echo {CMD_END_MARK}"
         )
-        out, _ = self.exec_in_pod(pod, cmd)
+        out, _ = self.exec_in_pod(pod, cmd, command_sink=command_sink)
         entries = [line.strip() for line in out.splitlines() if line.strip()]
         # 输出是完整目录路径（find 结果），校验前缀仍属自己 IP（防通配意外）
         for entry in entries:
@@ -594,42 +624,55 @@ class BackendLogProbeService:
             raise ValueError(f"选择的文件最多 {cls.FILE_NAME_MAX_COUNT} 个: {len(cleaned)}")
         return cleaned
 
-    def _build_file_scope_expr(self, dirs: list[str], scan_large: bool,
-                               file_names: list[str] | None = None) -> str:
+    def _build_file_scope_expr(self, dirs: list[str],
+                               file_names: list[str] | None = None,
+                               deep_scan: bool = False,
+                               date_filter: str | None = None) -> str:
         """构造文件集合表达式（分级扫描的性能护栏）。
 
         实测依据（2026-11-03）：单目录 138 文件 88G，其中 >200M 大文件约 8 个占 95% 体积，
         全量 grep 物理 40-60s；限 <200M 小文件后 93-692ms。因此：
         - Tier1（默认）：find -size -{smallMaxBytes} 取小文件集合，秒级；
-        - Tier2（scan_large=true）：追加**全部**大文件——既含"当天分片"（文件名含日期，
-          2026-11-04 实测 heart.log 1.8G 活跃主文件是_tid 命中文件，无日期后缀，
-          旧规则只认日期分片导致漏扫），也含活跃主文件本身；仅 fetch 需要。
         - file_names 非空：退化为显式文件名列表（用户在页面圈定范围），不再按大小分级——
-          用户显式选择即视为知情，大文件超时链由调用方按 include_large 放宽。
+          用户显式选择即视为知情，超时链由调用方按圈定文件放宽（2026-11-16 起
+          includeLarge 已删除，显式圈定即自动放宽，无独立开关）。
+        - deep_scan=true（2026-11-16 深度探查）：历史 tid 场景——文件**不限大小**且目录
+          **不限活性窗口**（dirs 由调用方传全量目录而非活跃目录），全部 *.log* 文件参与
+          grep；分钟级耗时由 deepScanTimeoutSec 护栏。
+        - date_filter（2026-11-16 按日期拉取）：非空时对文件集合按文件名含日期串过滤
+          （兼容 2026-11-16/2026_11_16/20261116 三种形态）；等于 Agent 本机今天时反向
+          过滤——只保留文件名**不含**日期串的文件（今天日志在活跃主文件，无日期后缀）。
         返回 shell 表达式（$FILES 就绪的形式，调用方拼入 grep 参数位）。
         """
+        # 日期过滤管道段（2026-11-16）：文件名含日期串三形态 OR 合并；今天=反向（不含日期）
+        date_pipe = ""
+        if date_filter:
+            digits = date_filter.replace("-", "")
+            date_re = f"{date_filter}|{date_filter.replace('-', '_')}|{digits}"
+            if digits == time.strftime("%Y%m%d"):
+                # 选了今天：今天的日志在无日期后缀的活跃主文件里，反向过滤
+                date_pipe = f' | grep -vE "{date_re}"'
+            else:
+                date_pipe = f' | grep -E "{date_re}"'
         # 显式文件名优先：按名匹配（-name 模式来自 list-files 清单，去掉了目录前缀，
         # 同名文件在多实例目录下都会命中——多实例日志聚合语义）
         if file_names:
             dir_args = " ".join(f'"{d}"' for d in dirs[:6])
             name_args = " -o ".join(f'-name "{n}"' for n in file_names[:20])
-            return f'find {dir_args} -maxdepth 1 \\( {name_args} \\) 2>/dev/null | head -80'
+            return f'find {dir_args} -maxdepth 1 \\( {name_args} \\) 2>/dev/null{date_pipe} | head -80'
+        dir_args = " ".join(f'"{d}"' for d in dirs[:6])
+        if deep_scan:
+            # 深度探查：不限大小，全部日志文件（仍排除 .gz 压缩产物——find -name 不匹配即达意）
+            return f'find {dir_args} -maxdepth 1 -name "*.log*" 2>/dev/null{date_pipe} | head -200'
         max_bytes = self.caps.get("smallFileMaxBytes", 200 * 1024 * 1024)
         mb = max_bytes // (1024 * 1024)
-        dir_args = " ".join(f'"{d}"' for d in dirs[:6])
-        expr = (f'find {dir_args} -maxdepth 1 -name "*.log*" -size -{mb}M 2>/dev/null | head -60')
-        if scan_large:
-            # 大文件护栏（2026-11-04 实测调优）：全量大文件集合单遍 grep 120s 超时（8+ 个 2.1G 分片）。
-            # 改为只取"最近写入"的大文件（活跃主文件 + 刚轮转的当天分片，-mmin 30）：
-            # 近期 tid 必在活跃文件里；历史分片按需在 sys_config 调 caps.largeScanMtimeMinutes。
-            mmin = self.caps.get("largeScanMtimeMinutes", 30)
-            expr += (f'; find {dir_args} -maxdepth 1 -name "*.log*" '
-                     f"-size +{mb}M -mmin -{mmin} 2>/dev/null | head -20")
+        expr = (f'find {dir_args} -maxdepth 1 -name "*.log*" -size -{mb}M 2>/dev/null{date_pipe} | head -60')
         return expr
 
     def _grep_cmd(self, dirs: list[str], keys: list[str], max_files: int, timeout_sec: int,
-                  list_mode: bool, max_lines: int, context: int, scan_large: bool = False,
-                  file_names: list[str] | None = None) -> str:
+                  list_mode: bool, max_lines: int, context: int,
+                  file_names: list[str] | None = None, deep_scan: bool = False,
+                  date_filter: str | None = None) -> str:
         """构造多目录 grep 命令（只读白名单命令拼接 + 分级文件集合）。
 
         keys 元素两种形态（build_grep_keys 约定）：
@@ -642,7 +685,7 @@ class BackendLogProbeService:
         逐文件 -m 提前终止，命中行越靠前越快。
         """
         lines = ["export LC_ALL=C"]
-        files_expr = self._build_file_scope_expr(dirs, scan_large, file_names)
+        files_expr = self._build_file_scope_expr(dirs, file_names, deep_scan, date_filter)
         lines.append(f"FILES=$({files_expr})")
         head = f"| head -{max_files}" if list_mode else f"| head -{max_lines}"
         # 上下文行护栏：仅 fetch（非清单模式）生效，上限 50 防止行数爆炸
@@ -676,16 +719,51 @@ class BackendLogProbeService:
         lines.append(f"echo {CMD_END_MARK}")
         return "\n".join(lines)
 
-    def _own_active_dir(self, pod: PodInfo, app: AppConfig) -> list[str]:
+    def _own_active_dir(self, pod: PodInfo, app: AppConfig,
+                        command_sink: list | None = None) -> list[str]:
         """从 Pod 自身视角确认自己 IP 的活跃日志目录（挂载视图差异的根治路径）。
 
         返回 [目录] 或 []（目录不存在或活性窗口内无写入）。
+        :param command_sink: 命令轨迹收集列表（透传 exec_in_pod，见其 docstring）。
         """
         try:
-            return self.discover_log_dirs(pod, app)
+            return self.discover_log_dirs(pod, app, command_sink=command_sink)
         except BackendLogProbeNetworkError:
             # 单 Pod 终端失败不阻断应用级探查（其他 Pod 可正常探测）
             return []
+
+    def _own_dirs(self, pod: PodInfo, app: AppConfig, active_only: bool = True,
+                  command_sink: list | None = None) -> list[str]:
+        """从 Pod 自身视角列出自己 IP 的日志目录（挂载视图差异统一入口）。
+
+        :param active_only: True=仅活性窗口内有写入的目录（常规探查）；
+            False=不限活性（deepScan 深度探查历史 tid，目录可能多天无写入）。
+        :param command_sink: 命令轨迹收集列表（透传 exec_in_pod，见其 docstring）。
+        """
+        base = f"{self.log_base}/{app.projectCode or app.sysCode}/{app.appCode}"
+        own_glob = f"{pod.podIP}:*"
+        if active_only:
+            try:
+                return self.discover_log_dirs(pod, app, command_sink=command_sink)
+            except BackendLogProbeNetworkError:
+                # 单 Pod 终端失败不阻断应用级探查（其他 Pod 可正常探测）
+                return []
+        # 全量目录（不限活性）：find 通配自己 IP 的目录，逐个回显
+        cmd = (
+            "export LC_ALL=C\n"
+            f'find "{base}" -maxdepth 1 -type d -name "{own_glob}" 2>/dev/null\n'
+            f"echo {CMD_END_MARK}"
+        )
+        try:
+            out, _ = self.exec_in_pod(pod, cmd, command_sink=command_sink)
+        except BackendLogProbeNetworkError:
+            return []
+        entries = [line.strip() for line in out.splitlines() if line.strip()]
+        # 校验前缀仍属自己 IP（防通配意外），取第一个目录（单实例单目录形态）
+        for entry in entries:
+            if entry.startswith(f"{base}/{pod.podIP}:"):
+                return [entry]
+        return []
 
     def _run_pods_parallel(self, pods: list[PodInfo], worker):
         """Pod 级并发执行（caps.concurrency 线程池，保持提交顺序聚合结果）。
@@ -789,18 +867,30 @@ class BackendLogProbeService:
     def locate(self, tid_full: str, app_codes: list[str] | None = None,
                use_all: bool = False, cache: dict | None = None,
                grep_keys: list[str] | None = None,
-               file_names: list[str] | None = None) -> ProbeResult:
+               file_names: list[str] | None = None,
+               deep_scan: bool = False,
+               pod_ips: list[str] | None = None,
+               date_filter: str | None = None) -> ProbeResult:
         """参与图谱探测：全候选应用逐个 grep -rl，不提前退出。
 
         :param tid_full: 三段式 tid（与 grep_keys 二选一；同时给定时 grep_keys 优先）
         :param grep_keys: 关键字模式键（build_keyword_keys 产物，纯固定串 OR 合并）
         :param file_names: 用户圈定的文件名列表（裸文件名；空=默认分级文件集合）
+        :param deep_scan: 深度探查（2026-11-16）：文件不限大小、目录不限活性窗口，
+            全量 *.log* 参与 grep——专供历史 tid（如 3 天前的日志躺在已不活跃的
+            大文件里，常规圈定永远扫不到）；耗时分钟级，超时链由 deepScanTimeoutSec 放宽。
+        :param pod_ips: 实例 IP 白名单（2026-11-16）：locate 结果回传 dirs 含命中实例，
+            从探测结果行发起拉取时按此收窄范围，只扫已确认参与该 tid 的实例。
+        :param date_filter: 日期过滤（2026-11-16）：只扫文件名含该日期的文件
+            （2026-11-16/2026_11_16/20261116 三形态；等于 Agent 本机今天时反向——
+            只扫无日期后缀的活跃主文件）。
         """
         t0 = time.time()
         result = ProbeResult(action="locate")
-        # 缓存键：关键字模式用键串（同 tid 互不冲突）；文件圈定改变扫描范围，必须绕开缓存
+        # 缓存键：关键字模式用键串（同 tid 互不冲突）；文件圈定/deepScan/IP 圈定改变扫描
+        # 范围，必须绕开缓存（同键不同范围命中结果不可复用）
         cache_key = ";".join(sorted(grep_keys)) if grep_keys else tid_full
-        if file_names:
+        if file_names or deep_scan or pod_ips or date_filter:
             cache_key = None
         if cache is not None and cache_key and cache_key in cache:
             cached = cache[cache_key]
@@ -819,12 +909,27 @@ class BackendLogProbeService:
         # 中断（exec_in_pod 读循环 ≤1s 响应）。caps.locateAppEarlyStop 可关闭
         #（排查需求：想确认同应用其他实例确实没有时关掉）。
         app_early_stop = hit_policy == "first" and bool(self.caps.get("locateAppEarlyStop", True))
+        # IP 白名单归一化（2026-11-16）：去空白剔空保序；合法形态在 Server 端已校验，
+        # 这里只做集合过滤，非白名单 IP 的 Pod 直接不枚举任务
+        ip_filter = {str(ip).strip() for ip in (pod_ips or []) if str(ip).strip()} or None
+        # 远程 grep 超时：deepScan 放宽（全量文件单遍 40-60s+，40s 默认会掐断）
+        grep_sec = self.caps["locateTimeoutSec"] if not deep_scan else \
+            max(self.caps["locateTimeoutSec"], int(self.caps.get("deepScanTimeoutSec", 240)))
         for app in self.resolve_apps(app_codes, use_all):
             try:
                 pods = self.enum_pods(app)
                 if not pods:
                     result.skippedApps.append({"app": app.appCode, "reason": "无存活实例"})
                     continue
+                # IP 白名单过滤（2026-11-16）：locate 确认参与实例后，拉取链路只扫这些实例
+                if ip_filter:
+                    pods = [p for p in pods if p.podIP in ip_filter]
+                    if not pods:
+                        result.skippedApps.append({
+                            "app": app.appCode,
+                            "reason": f"IP 白名单内无存活实例（podIps={sorted(ip_filter)}）",
+                        })
+                        continue
                 # 挂载视图差异（2026-11-04 实测）：每个 Pod 只能看到部分目录——
                 # 必须逐 Pod 在其自身视角 grep 自己 IP 的目录，单 Pod 扫全目录会漏。
                 # Pod 间任务独立，走线程池并发（caps.concurrency，默认 3）。
@@ -832,16 +937,42 @@ class BackendLogProbeService:
 
                 def _make_worker(stop_event):
                     def _locate_pod(pod: PodInfo) -> tuple[list[str], list[str], str]:
-                        dirs = self._own_active_dir(pod, app)
+                        dirs = self._own_dirs(pod, app, active_only=not deep_scan,
+                                              command_sink=result.commands)
                         if not dirs:
                             return [], [], ""
                         cmd = self._grep_cmd(dirs, keys_ere, per_pod_file_cap,
-                                             self.caps["locateTimeoutSec"], list_mode=True,
-                                             max_lines=0, context=0, scan_large=False,
-                                             file_names=selected_files)
-                        out, reason = self.exec_in_pod(pod, cmd, stop_event=stop_event)
-                        files = [line.strip().lstrip("./") for line in out.splitlines()
+                                             grep_sec, list_mode=True,
+                                             max_lines=0, context=0,
+                                             file_names=selected_files, deep_scan=deep_scan,
+                                             date_filter=date_filter)
+                        out, reason = self.exec_in_pod(pod, cmd, stop_event=stop_event,
+                                                       command_sink=result.commands)
+                        # 相对路径前缀 "./" 剥离（removeprefix 不伤绝对路径开头的 /，
+                        # 旧 lstrip("./") 会把绝对路径的 / 一并剥掉导致前端展示残缺）
+                        files = [line.strip().removeprefix("./") for line in out.splitlines()
                                  if line.strip() and ".log" in line]
+                        # 假阳性二次确认（2026-11-16 线上实锤）：tid 模式联合键（第一段+
+                        # 毫秒窗）在 list_mode 丢弃毫秒窗过滤，第一段撞车会把"同设备其他
+                        # 请求"的文件误报为命中。对每个候选文件补一次完整 tid 精确 grep，
+                        # 确认为空的文件丢弃（关键字模式无联合键不受影响，跳过确认）。
+                        if files and grep_keys is None:
+                            confirmed: list[str] = []
+                            # 确认命令限 20 个文件防命令行爆炸（first 策略每 Pod 至多 1 个）
+                            file_args = " ".join(f'"{f}"' for f in files[:20])
+                            confirm_cmd = (
+                                "export LC_ALL=C\n"
+                                f'for f in {file_args}; do '
+                                f'timeout {min(grep_sec, 60)} grep -qF "{tid_full}" "$f" 2>/dev/null '
+                                f"&& echo \"$f\"; done\n"
+                                f"echo {CMD_END_MARK}"
+                            )
+                            cout, _ = self.exec_in_pod(pod, confirm_cmd, stop_event=stop_event,
+                                                       command_sink=result.commands)
+                            confirmed_set = {line.strip() for line in cout.splitlines()
+                                             if line.strip() and ".log" in line}
+                            # 保留通过完整 tid 确认的文件（保序）；全部被否=该 Pod 无真实命中
+                            files = [f for f in files if f in confirmed_set]
                         return dirs, files, reason
                     return _locate_pod
 
@@ -892,24 +1023,30 @@ class BackendLogProbeService:
 
     def fetch(self, tid_full: str, app_codes: list[str] | None = None,
               evidence_dir: str | None = None, max_lines: int | None = None,
-              include_large: bool = False, grep_keys: list[str] | None = None,
+              grep_keys: list[str] | None = None,
               file_names: list[str] | None = None,
               register_content: bool = False,
-              context_lines: int | None = None) -> ProbeResult:
+              context_lines: int | None = None,
+              deep_scan: bool = False,
+              pod_ips: list[str] | None = None,
+              date_filter: str | None = None) -> ProbeResult:
         """拉取命中日志（行数上限 caps 控制）。
 
-        :param include_large: 是否追加扫描大文件当天分片（2G 级文件单遍 8-40s，
-            默认关闭——小文件 Tier1 已覆盖业务日志；入口拦截层日志在大分片里，
-            需要时由 AI/调用方显式开启并接受分钟级耗时）。
         :param tid_full: 三段式 tid（与 grep_keys 二选一；同时给定时 grep_keys 优先）
         :param grep_keys: 关键字模式键（build_keyword_keys 产物）
-        :param file_names: 用户圈定的文件名列表（裸文件名；显式选择含大文件时
-            应配合 include_large=True 放宽超时链）
+        :param file_names: 用户圈定的文件名列表（裸文件名；按 -name 匹配不看大小，
+            圈定文件含大分片时自动放宽超时链）
         :param register_content: 是否把产物登记为 Agent 受控资源（页面查看链路：
             pods 行回传 resourceId/sha256/expires，服务端凭此走 file_read 取回正文；
             AI 取证链路走 evidence_dir 落盘，不需要本开关）
         :param context_lines: 命中行前后上下文行数（None 用 caps.contextLines 默认；
             页面请求可覆盖，执行器内再限幅 0-50）。
+        :param deep_scan: 深度探查（2026-11-16）：文件不限大小、目录不限活性窗口，
+            全量 *.log* 参与 grep——专供历史 tid；耗时分钟级。
+        :param pod_ips: 实例 IP 白名单（2026-11-16）：从探测结果行发起拉取时收窄
+            实例范围，只拉已确认参与该 tid 的实例（避免全实例重扫一遍）。
+        :param date_filter: 日期过滤（2026-11-16）：只扫文件名含该日期的文件
+            （三形态兼容；等于 Agent 本机今天时反向——只扫无日期后缀的活跃主文件）。
         """
         t0 = time.time()
         result = ProbeResult(action="fetch")
@@ -922,26 +1059,44 @@ class BackendLogProbeService:
             keys_ere = self.build_grep_keys(tid_full)
             id_label = re.sub(r"[^A-Za-z0-9._-]", "_", tid_full)[:60]
         selected_files = self.build_file_names(file_names) if file_names else None
+        ip_filter = {str(ip).strip() for ip in (pod_ips or []) if str(ip).strip()} or None
+        # 超时链放宽条件（2026-11-16 includeLarge 删除）：深度探查（全量文件）或
+        # 显式圈定文件（圈定的可能是任意大小的大分片）都自动放宽，无独立开关
+        wide_timeout = deep_scan or bool(selected_files)
         for app in self.resolve_apps(app_codes):
             try:
                 pods = self.enum_pods(app)
                 if not pods:
                     result.skippedApps.append({"app": app.appCode, "reason": "无存活实例"})
                     continue
+                # IP 白名单过滤（2026-11-16）：只拉已确认参与该 tid 的实例
+                if ip_filter:
+                    pods = [p for p in pods if p.podIP in ip_filter]
+                    if not pods:
+                        result.skippedApps.append({
+                            "app": app.appCode,
+                            "reason": f"IP 白名单内无存活实例（podIps={sorted(ip_filter)}）",
+                        })
+                        continue
                 # 挂载视图差异：逐 Pod 在其自身视角 grep 自己 IP 的目录（同 locate）。
                 # 联合键（第一段+毫秒窗）在大分片上是全文件扫，代价过高：
-                # include_large 时仅 plain 键（完整 tid）参与大分片扫描。
+                # 放宽超时链时仅 plain 键（完整 tid）参与大文件扫描。
                 # Pod 间任务独立，走线程池并发（caps.concurrency，默认 3）。
-                plain_only_keys = [k for k in keys_ere if "\x1f" not in k] if include_large else keys_ere
-                grep_sec = self.caps["locateTimeoutSec"] if not include_large else \
-                    max(self.caps["locateTimeoutSec"], 120)
-                # 大文件链路放宽连接硬超时（1.8G 单遍 grep 实测 17s+，30s 默认会掐断）
-                exec_sec = self.caps["podTimeoutSec"] if not include_large else \
-                    max(self.caps["podTimeoutSec"], grep_sec + 30)
+                plain_only_keys = [k for k in keys_ere if "\x1f" not in k] if wide_timeout else keys_ere
+                grep_sec = self.caps["locateTimeoutSec"]
+                if wide_timeout:
+                    # 大文件链路：联合键在大分片上是全文件扫，只保留完整 tid 精确键；
+                    # grep 超时对齐 deepScan 放宽（全量文件单遍 40-60s+）
+                    grep_sec = max(grep_sec, int(self.caps.get("deepScanTimeoutSec", 240)))
+                # 连接硬超时同步放宽（1.8G 单遍 grep 实测 17s+，30s 默认会掐断）
+                exec_sec = self.caps["podTimeoutSec"]
+                if wide_timeout:
+                    exec_sec = max(exec_sec, grep_sec + 30)
                 probe_pods = pods[: self.caps.get("maxProbePodsPerApp", 12)]
 
                 def _fetch_pod(pod: PodInfo) -> tuple[str, str]:
-                    dirs = self._own_active_dir(pod, app)
+                    dirs = self._own_dirs(pod, app, active_only=not deep_scan,
+                                          command_sink=result.commands)
                     if not dirs:
                         return "", ""
                     # 上下文行数：请求级覆盖 > caps 默认（_grep_cmd 内限幅 0-50）
@@ -949,8 +1104,10 @@ class BackendLogProbeService:
                     cmd = self._grep_cmd(dirs, plain_only_keys, self.caps["locateFilesPerPod"],
                                          grep_sec, list_mode=False,
                                          max_lines=per_pod_lines, context=ctx,
-                                         scan_large=include_large, file_names=selected_files)
-                    out, reason = self.exec_in_pod(pod, cmd, timeout_sec=exec_sec)
+                                         file_names=selected_files,
+                                         deep_scan=deep_scan, date_filter=date_filter)
+                    out, reason = self.exec_in_pod(pod, cmd, timeout_sec=exec_sec,
+                                                   command_sink=result.commands)
                     return out.rstrip(), reason
 
                 content_parts: list[str] = []
@@ -968,7 +1125,12 @@ class BackendLogProbeService:
                     n_bytes = len(content.encode("utf-8"))
                     result.totalLines += n_lines
                     result.totalBytes += n_bytes
-                    if result.totalBytes > self.caps["totalBytesPerTask"]:
+                    # 字节上限按链路分叉（2026-11-11 统一限额收编）：
+                    # 页面查看链路（register_content）用 fetchMaxBytes（默认 10M，服务端配置下发）；
+                    # AI 取证链路保持 totalBytesPerTask（2M 证据量级，AI 只需少量证据行）
+                    byte_limit = (self.caps.get("fetchMaxBytes") or self.caps["totalBytesPerTask"]) \
+                        if register_content else self.caps["totalBytesPerTask"]
+                    if result.totalBytes > byte_limit:
                         result.truncated = True
                 if content and evidence_dir:
                     app_dir = os.path.join(evidence_dir, app.appCode)
@@ -992,7 +1154,17 @@ class BackendLogProbeService:
                     try:
                         from services.evidence_file_service import AgentEvidenceFileService
 
+                        # 产物存活时长：caps.artifactRetentionHours（服务端配置下发，小时），
+                        # 未传用组件默认 24h；范围护栏 1~720h（30 天）
+                        retention_hours = self.caps.get("artifactRetentionHours")
+                        ttl_seconds = None
+                        if retention_hours:
+                            ttl_seconds = max(1, min(int(retention_hours), 720)) * 3600
                         meta = AgentEvidenceFileService().save_text_file(
+                            content.encode("utf-8"),
+                            original_file_name=f"{app.appCode}-{id_label}.log",
+                            manifest_ttl_seconds=ttl_seconds,
+                        ) if ttl_seconds else AgentEvidenceFileService().save_text_file(
                             content.encode("utf-8"),
                             original_file_name=f"{app.appCode}-{id_label}.log",
                         )
@@ -1023,6 +1195,7 @@ class BackendLogProbeService:
         t0 = time.time()
         apps_out: list[dict] = []
         skipped: list[dict] = []
+        commands: list[CommandTrace] = []  # 命令轨迹（2026-11-17）：list-files 的 ls 命令也回传
         for app in self.resolve_apps(app_codes, use_all):
             try:
                 pods = self.enum_pods(app)
@@ -1032,25 +1205,29 @@ class BackendLogProbeService:
                 probe_pods = pods[: self.caps.get("maxProbePodsPerApp", 12)]
                 active_min = self.caps.get("activeDirMinutes", 60)
 
-                def _list_pod(pod: PodInfo) -> list[tuple[str, int]]:
+                def _list_pod(pod: PodInfo) -> list[tuple[str, int, str]]:
                     # 只列自己 IP 的活跃目录（挂载视图差异根治路径，同 locate/fetch）；
                     # 目录名端口任意（2026-11-11 rpeApi 实证非 8080），按 {IP}:* 通配
                     own_prefix = pod.podIP
                     base = f"{self.log_base}/{app.projectCode or app.sysCode}/{app.appCode}"
-                    # find 通配自己 IP 的目录取第一个，活性通过后 ls -l 该目录
+                    # find 通配自己 IP 的目录取第一个，活性通过后 ls -l 该目录；
+                    # --time-style=long-iso 输出"2026-11-16 10:00:00"（GNU ls，解析可靠），
+                    # busybox 等不支持该参数时 ls 报错退出，回退普通 ls -l 英文月份格式
                     cmd = (
                         "export LC_ALL=C\n"
                         f'OWN_DIR=$(find "{base}" -maxdepth 1 -type d '
                         f'-name "{own_prefix}:*" 2>/dev/null | head -1)\n'
                         f'if [ -n "$OWN_DIR" ] && [ "$(find "$OWN_DIR" -maxdepth 1 -name "*.log*" '
                         f'-mmin -{active_min} 2>/dev/null | wc -l)" -gt 0 ]; then '
-                        f'ls -l "$OWN_DIR" 2>/dev/null; fi\n'
+                        f'ls -l --time-style=long-iso "$OWN_DIR" 2>/dev/null '
+                        f'|| ls -l "$OWN_DIR" 2>/dev/null; fi\n'
                         f"echo {CMD_END_MARK}"
                     )
-                    out, _ = self.exec_in_pod(pod, cmd)
-                    entries: list[tuple[str, int]] = []
+                    out, _ = self.exec_in_pod(pod, cmd, command_sink=commands)
+                    entries: list[tuple[str, int, str]] = []
                     for line in out.splitlines():
-                        # ls -l 形如：-rw-r--r-- 1 root root 12345678 Nov 5 10:00 app.log
+                        # long-iso 形如：-rw-r--r-- 1 root root 12345678 2026-11-16 10:00 app.log
+                        # 英文月份形如：-rw-r--r-- 1 root root 12345678 Nov  5 10:00 app.log
                         parts = line.split()
                         if len(parts) < 8:
                             continue
@@ -1068,21 +1245,28 @@ class BackendLogProbeService:
                             size = int(parts[4])
                         except ValueError:
                             continue
-                        entries.append((name, size))
+                        # 修改时间：long-iso 格式（第5/6列=日期+时间）优先；
+                        # 英文月份格式（Nov  5 10:00）拼为 "Nov 5 10:00" 原样展示
+                        mtime = ""
+                        if len(parts) >= 8 and len(parts[-3]) == 10 and parts[-3][4] == "-":
+                            mtime = f"{parts[-3]} {parts[-2]}"
+                        elif len(parts) >= 8:
+                            mtime = f"{parts[-4]} {parts[-3]} {parts[-2]}"
+                        entries.append((name, size, mtime))
                     return entries
 
-                merged: dict[str, int] = {}
+                merged: dict[str, tuple[int, str]] = {}
                 for entries in self._run_pods_parallel(probe_pods, _list_pod):
                     if not entries:
                         continue
-                    for name, size in entries:
-                        # 同名跨实例去重合并，大小取最大值
-                        if name not in merged or size > merged[name]:
-                            merged[name] = size
+                    for name, size, mtime in entries:
+                        # 同名跨实例去重合并，大小取最大值（时间取首个非空，跨实例差异无意义）
+                        if name not in merged or size > merged[name][0]:
+                            merged[name] = (size, mtime or merged.get(name, (0, ""))[1])
                 files = [
-                    {"name": n, "sizeBytes": s,
+                    {"name": n, "sizeBytes": s, "mtime": m,
                      "large": s > self.caps.get("smallFileMaxBytes", 200 * 1024 * 1024)}
-                    for n, s in sorted(merged.items(), key=lambda kv: (-kv[1], kv[0]))
+                    for n, (s, m) in sorted(merged.items(), key=lambda kv: (-kv[1][0], kv[0]))
                 ][: self.caps.get("listFilesMaxPerApp", 100)]
                 apps_out.append({"app": app.appCode, "name": app.name, "files": files})
             except (BackendLogProbeConfigError, BackendLogProbeNetworkError, ValueError) as exc:
@@ -1091,6 +1275,7 @@ class BackendLogProbeService:
             "success": any(a.get("files") for a in apps_out),
             "apps": apps_out,
             "skippedApps": skipped,
+            "commands": [{"pod": c.pod, "command": c.command, "endReason": c.endReason} for c in commands],
             "elapsedMs": int((time.time() - t0) * 1000),
         }
 

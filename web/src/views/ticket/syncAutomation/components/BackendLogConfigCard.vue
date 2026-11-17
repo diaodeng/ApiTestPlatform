@@ -12,6 +12,7 @@
     probeTicketBackendLog,
   } from '@/api/ticket/logPull';
   import { listCredentialBindingOptions } from '@/api/system/credential';
+  import FormFieldHelp from '@/components/common/FormFieldHelp.vue';
 
   const { proxy } = getCurrentInstance();
 
@@ -62,6 +63,30 @@
     { key: 'fetchLinesPerPod', label: '拉取行数上限', min: 10, max: 1000, def: 200, tip: 'fetch 每应用最大行数（页面单次可临时调低）' },
     { key: 'activeDirMinutes', label: '活跃目录窗口', min: 10, max: 720, def: 60, tip: '目录内最近 N 分钟有日志写入才参与扫描' },
   ];
+
+  // ---------- 统一限额与产物 TTL（配置顶层字段；服务端换算并入 caps 下发） ----------
+  // fetchMaxBytes：页面拉取链路单任务产物上限（1M~100M，默认 10M）——拉取截断/产物大小/可查看总量三合一；
+  // artifactRetentionHours：产物在 Agent 受控目录存活时长（1~720h，默认 24）。
+  const limitForm = ref({ fetchMaxBytes: undefined, artifactRetentionHours: undefined });
+  const limitFields = [
+    { key: 'fetchMaxBytes', label: '拉取产物上限', min: 1, max: 100, def: 10, unit: 'M', tip: '页面拉取单次产物大小上限（MB）：超限截断，产物落盘多少即可查看多少（分页查看无独立上限）' },
+    { key: 'artifactRetentionHours', label: '产物存活时长', min: 1, max: 720, def: 24, unit: '小时', tip: '产物在 Agent 受控目录的保留时长；过期后历史记录「查看」置灰、可按原参数重拉' },
+  ];
+  const applyLimits = cfg => {
+    limitFields.forEach(f => {
+      const v = Number(cfg?.[f.key]);
+      limitForm.value[f.key] = Number.isFinite(v) && v > 0 ? v : undefined;
+    });
+  };
+  const buildLimits = () => {
+    const out = {};
+    limitFields.forEach(f => {
+      const v = limitForm.value[f.key];
+      if (Number.isFinite(v) && v > 0) out[f.key] = v; // 未填=不下发（服务端/执行器默认）
+    });
+    return out;
+  };
+
   const applyCaps = caps => {
     // 只可视化这 5 个常用字段，caps 其余键原样保留（保存时合并回传，不丢失）
     capsFields.forEach(f => {
@@ -163,6 +188,7 @@
       caps: cfg.caps || {},
     };
     applyCaps(cfg.caps || {});
+    applyLimits(cfg || {});
     // 已保存绑定不在可选列表（被删除/停用）→ 标记失效，提示重新选择
     bindingInvalid.value = Boolean(form.value.credentialBindingId) &&
       !bindingOptions.value.some(b => b.bindingId === form.value.credentialBindingId);
@@ -196,6 +222,7 @@
     tidPatterns: form.value.tidPatterns,
     moduleCandidates: form.value.moduleCandidates,
     caps: buildCaps(),
+    ...buildLimits(),
     apps: apps.value,
   });
 
@@ -242,19 +269,23 @@
         <el-col :xs="24" :lg="12">
           <el-form-item label="功能总开关">
             <el-switch v-model="form.enabled" inline-prompt active-text="开" inactive-text="关" />
-            <span class="form-tip">关闭后探查接口与 AI 取证准备均直接跳过</span>
+            <FormFieldHelp content="关闭后探查接口与 AI 取证准备均直接跳过" />
           </el-form-item>
         </el-col>
         <el-col :xs="24" :lg="12">
           <el-form-item label="tid 匹配策略">
-            <el-select v-model="form.tidGrepMode" class="w100">
-              <el-option
-                v-for="opt in grepModeOptions"
-                :key="opt.value"
-                :label="opt.label"
-                :value="opt.value"
-              />
-            </el-select>
+            <!-- 控件+问号同行（flex 包裹防问号独立成行） -->
+            <div class="control-with-help">
+              <el-select v-model="form.tidGrepMode" style="flex: 1; min-width: 0">
+                <el-option
+                  v-for="opt in grepModeOptions"
+                  :key="opt.value"
+                  :label="opt.label"
+                  :value="opt.value"
+                />
+              </el-select>
+              <FormFieldHelp content="tid 日志匹配方式：auto=第一段精确匹配+毫秒窗兜底；full=完整 tid 全文匹配（更准但更慢）。历史 tid 探不到时优先改用 full。" />
+            </div>
           </el-form-item>
         </el-col>
       </el-row>
@@ -273,20 +304,23 @@
       <el-row :gutter="24">
         <el-col :xs="24" :lg="12">
           <el-form-item label="凭证绑定">
-            <el-select
-              v-model="form.credentialBindingId"
-              class="w100"
-              clearable
-              filterable
-              placeholder="选择探查专用凭证绑定（HTTP 投影）"
-            >
-              <el-option
-                v-for="opt in bindingOptions"
-                :key="opt.bindingId"
-                :label="`${opt.bindingName}（${opt.credentialName}）`"
-                :value="opt.bindingId"
-              />
-            </el-select>
+            <div class="control-with-help">
+              <el-select
+                v-model="form.credentialBindingId"
+                style="flex: 1; min-width: 0"
+                clearable
+                filterable
+                placeholder="选择探查专用凭证绑定（HTTP 投影）"
+              >
+                <el-option
+                  v-for="opt in bindingOptions"
+                  :key="opt.bindingId"
+                  :label="`${opt.bindingName}（${opt.credentialName}）`"
+                  :value="opt.bindingId"
+                />
+              </el-select>
+              <FormFieldHelp content="Cookie 在统一凭证管理维护（http_cookie 投影），此处只选绑定不接触明文；绑定被删除或停用后在此重新选择即可。" />
+            </div>
             <el-alert
               v-if="bindingInvalid"
               type="warning"
@@ -295,9 +329,6 @@
               show-icon
               title="当前绑定的凭证已被删除或停用，请重新选择绑定（原 Cookie 内容请在凭证管理新建 http_cookie 凭证后绑定）"
             />
-            <span class="form-tip">
-              Cookie 在统一凭证管理维护（http_cookie 投影），此处只选绑定不接触明文；绑定被删后在此重新选择即可
-            </span>
           </el-form-item>
         </el-col>
         <el-col :xs="24" :lg="12">
@@ -317,14 +348,17 @@
         </el-col>
         <el-col :xs="24" :lg="12">
           <el-form-item label="毫秒时间窗（ms）">
-            <el-input-number
-              v-model="form.tidTimestampWindowMs"
-              :min="0"
-              :max="60000"
-              :step="1000"
-              :disabled="form.tidGrepMode !== 'auto'"
-            />
-            <span class="form-tip">auto 模式下第一段+毫秒窗兜底的窗口宽度</span>
+            <div class="control-with-help">
+              <el-input-number
+                v-model="form.tidTimestampWindowMs"
+                :min="0"
+                :max="60000"
+                :step="1000"
+                :disabled="form.tidGrepMode !== 'auto'"
+                style="flex: 1; min-width: 0"
+              />
+              <FormFieldHelp content="auto 模式下第一段+毫秒窗兜底的窗口宽度" />
+            </div>
           </el-form-item>
         </el-col>
       </el-row>
@@ -337,14 +371,38 @@
           <el-row :gutter="24">
             <el-col v-for="f in capsFields" :key="f.key" :xs="24" :lg="12">
               <el-form-item :label="f.label">
-                <el-input-number
-                  v-model="capsForm[f.key]"
-                  :min="f.min"
-                  :max="f.max"
-                  :placeholder="`默认 ${f.def}`"
-                  clearable
-                />
-                <span class="form-tip">{{ f.tip }}；内置默认 {{ f.def }}</span>
+                <div class="control-with-help">
+                  <el-input-number
+                    v-model="capsForm[f.key]"
+                    :min="f.min"
+                    :max="f.max"
+                    :placeholder="`默认 ${f.def}`"
+                    clearable
+                    style="flex: 1; min-width: 0"
+                  />
+                  <FormFieldHelp :content="`${f.tip}；内置默认 ${f.def}`" />
+                </div>
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <el-divider content-position="left">
+            <span class="form-tip">统一限额与产物存活（保存到配置顶层，随每次探查下发给 Agent）</span>
+            <FormFieldHelp content="限额与产物存活统一保存在配置顶层 caps 节点，随每次探查请求下发给 Agent 生效；单次执行参数弹窗里临时覆盖的值仅对当次生效。" />
+          </el-divider>
+          <el-row :gutter="24">
+            <el-col v-for="f in limitFields" :key="f.key" :xs="24" :lg="12">
+              <el-form-item :label="f.label">
+                <div class="control-with-help">
+                  <el-input-number
+                    v-model="limitForm[f.key]"
+                    :min="f.min"
+                    :max="f.max"
+                    :placeholder="`默认 ${f.def} ${f.unit}`"
+                    clearable
+                    style="flex: 1; min-width: 0"
+                  />
+                  <FormFieldHelp :content="`${f.tip}；默认 ${f.def} ${f.unit}`" />
+                </div>
               </el-form-item>
             </el-col>
           </el-row>
@@ -355,6 +413,7 @@
     <el-divider content-position="left">
       应用注册表
       <span class="form-tip" style="margin-left: 8px">实例枚举与日志目录推导参数；勾选"默认候选"的应用参与默认探测</span>
+      <FormFieldHelp content="应用编码（appCode）是唯一权威标识：探查/拉取/AI 诊断资源均按它匹配实例；sysCode/projectCode/domain 用于实例枚举与容器日志目录推导。AI诊断配置页「后端应用」资源的应用编码下拉数据源即此清单。" />
     </el-divider>
     <el-space class="mb8">
       <el-button type="primary" size="small" @click="openAppDialog(null)">新增应用</el-button>
@@ -414,7 +473,7 @@
       </el-form-item>
       <el-form-item label="默认候选">
         <el-switch v-model="appEditing.defaultCandidate" />
-        <span class="form-tip">未指定应用列表时默认探测这些应用</span>
+        <FormFieldHelp content="未指定应用列表时默认探测这些应用" />
       </el-form-item>
       <el-form-item label="启用">
         <el-switch v-model="appEditing.enabled" />
@@ -432,6 +491,14 @@
     margin-left: 8px;
     color: var(--el-text-color-secondary);
     font-size: 12px;
+  }
+
+  /* 控件与问号同行（探查页 control-with-tip 同款）：控件占满剩余宽度，问号固定不换行 */
+  .control-with-help {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
   }
   .inline-row {
     display: flex;

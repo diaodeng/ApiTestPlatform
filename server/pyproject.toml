@@ -37,6 +37,7 @@ dependencies = [
     "uvicorn==0.29.0",
     "supervisor==4.3.0",
     "pypinyin>=0.55.0",
+    "python-socketio[asyncio-client]>=5.18.1",
 ]
 
 [dependency-groups]

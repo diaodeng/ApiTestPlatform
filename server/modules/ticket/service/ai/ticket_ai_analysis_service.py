@@ -75,6 +75,11 @@ from modules.ticket.service.ai.ticket_embedding_service import TicketEmbeddingSe
 from modules.ticket.service.ai.ticket_prompt_service import TicketPromptService
 from modules.ticket.service.ai.ticket_similarity_case_service import TicketSimilarityCaseService
 from modules.ticket.service.ai.ticket_vector_refresh_service import TicketVectorRefreshService
+from modules.ticket.service.ai.ticket_ai_conclusion_vector_service import (
+    SIMILAR_ANALYSIS_MAX_ITEMS,
+    TicketAiConclusionVectorService,
+)
+from modules.ticket.service.diag_config.ticket_diag_config_prompt_service import TicketDiagConfigPromptService
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from modules.ticket.service.notification.ticket_notify_service import TicketNotifyService
 from modules.ticket.util.ticket_ai_result_schema_util import TicketAiResultSchemaUtil
@@ -85,6 +90,7 @@ from utils.metrics.task_memory import get_task_memory_observer
 from utils.page_util import PageResponseModel
 from utils.snowflake import snowIdWorker
 from utils.ticket_ai_runtime_config_util import build_worker_runtime_config, convert_wire_protocol_for_executor
+from utils.ticket_diag_task_token_util import TicketDiagTaskTokenUtil
 
 
 class TicketAiAnalysisService:
@@ -1501,6 +1507,10 @@ class TicketAiAnalysisService:
     # 保持同量级，超长部分就地丢弃；完整内容以 Agent 本地 stdout_path 文件为准。
     RESPONSE_RAW_OUTPUT_MAX_CHARS = 8000
 
+    # MCP 自助取证默认 POS 拉取预算（与 MCP 回调 controller 的 POS_PULL_MAX_PER_TASK 同源）；
+    # 下发给 Agent 端写入 MCP 工具说明，实际预算以服务端 controller 校验为准。
+    MCP_POS_PULL_MAX_PER_TASK = 5
+
     @classmethod
     def _truncate_response_raw_output(cls, response_object: Any) -> None:
         """
@@ -2003,6 +2013,11 @@ class TicketAiAnalysisService:
             for item in TicketEmbeddingService.search_tickets(db, search_text, 6)
             if item.get("ticketId") != ticket.ticket_id
         ][:5]
+        # 历史案例自动关联（阶段四）：按当前工单症状检索历史 AI 分析结论（根因/修复建议），
+        # 注入 similarAnalysis 供 AI 复用历史结论；检索失败/配置未启用返回空列表不影响主链路
+        similar_analysis = TicketAiConclusionVectorService.search_similar_conclusions(
+            db, search_text, exclude_ticket_id=ticket.ticket_id
+        )
         log_content_payload: dict[str, Any] | None = None
         source_log_view_mode = "stored"
         source_log_record_id: int | None = None
@@ -2125,6 +2140,7 @@ class TicketAiAnalysisService:
             "snapshots": cls._json_safe_value(snapshots_payload),
             "latestSnapshot": cls._json_safe_value(snapshots_payload[0]) if snapshots_payload else None,
             "similarTickets": cls._json_safe_value(cls._slim_similar_tickets_for_ai(similar_tickets)),
+            "similarAnalysis": cls._json_safe_value(similar_analysis),
             "latestLogPull": cls._json_safe_value(latest_log_summary),
             "sourceLogPull": cls._json_safe_value(log_content_payload),
             "mapping": cls._json_safe_value(CamelCaseUtil.transform_result(mapping)),
@@ -2216,6 +2232,12 @@ class TicketAiAnalysisService:
 
         if isinstance(context_payload.get("promptLayers"), dict):
             snapshot["promptLayers"] = context_payload.get("promptLayers")
+        # MCP 自助取证开关随快照落库（diagMcp/token 不落库：重试时重新签发）
+        if bool(context_payload.get("mcpEnabled")):
+            snapshot["mcpEnabled"] = True
+        # 诊断配置注入段落随快照落库：重试/恢复时按创建时刻的配置重建 prompt
+        if context_payload.get("diagInjection"):
+            snapshot["diagInjection"] = context_payload.get("diagInjection")
         if isinstance(context_payload.get("selectedPromptTemplates"), list):
             snapshot["selectedPromptTemplates"] = context_payload.get("selectedPromptTemplates")
         if isinstance(latest_log_pull, dict) and latest_log_pull:
@@ -2303,6 +2325,9 @@ class TicketAiAnalysisService:
                 # 运行时配置属于用户提交时刻的选择，重试/恢复时必须随快照恢复，
                 # 否则 glm 等"始终思考"渠道重试会因丢失思考档位再次失败。
                 "workerRuntimeConfig",
+                # MCP 自助取证开关：重试时从快照恢复开关，taskToken 由派发时重新签发
+                # （diagMcp 本身不入快照，token 有时效，恢复旧 token 会校验失败）
+                "mcpEnabled",
             )
             for key in user_config_keys:
                 compact_val = compact_context.get(key)
@@ -2313,11 +2338,62 @@ class TicketAiAnalysisService:
                 "sourceLogPullRecordId",
                 "sourceLogViewMode",
                 "promptLayers",
+                "diagInjection",
             )
             for key in other_keys:
                 if key not in context_payload or context_payload.get(key) in (None, "", {}):
                     context_payload[key] = compact_context.get(key)
         return cls._json_safe_value(context_payload)
+
+    @classmethod
+    @classmethod
+    def _build_diag_injection_safe_sync(cls, db: Session, ticket: Ticket) -> dict[str, Any] | None:
+        """
+        同步构建诊断配置注入段落（异常安全）。
+
+        配置解析失败只记日志不阻断分析主链路（知识注入是增强能力而非依赖项）。
+        :param db: 同步会话
+        :param ticket: 工单对象
+        :return: 注入段落 dict（含段落文本与 config_digest）；无配置时 None
+        """
+        try:
+            from modules.ticket.service.diag_config.ticket_diag_config_prompt_service import (
+                TicketDiagConfigPromptService as _DiagPromptService,
+            )
+
+            injection_model = _DiagPromptService.build_injection_sync(
+                db, project_id=ticket.project_id or 0, module_code=str(ticket.module_code or "").strip()
+            )
+            if not injection_model.config_digest:
+                return None
+            return injection_model.model_dump(by_alias=True)
+        except Exception as e:
+            # 知识注入是增强能力：任何异常都不影响分析主流程
+            logger.warning(f"诊断配置注入解析失败，本次分析跳过注入 ticket_id={ticket.ticket_id} error={e}")
+            return None
+
+    @classmethod
+    async def _build_diag_injection_safe_async(cls, db: AsyncSession, ticket: Ticket) -> dict[str, Any] | None:
+        """
+        异步构建诊断配置注入段落（异常安全）。
+        :param db: 异步会话
+        :param ticket: 工单对象
+        :return: 注入段落 dict；无配置或失败时 None
+        """
+        try:
+            from modules.ticket.service.diag_config.ticket_diag_config_prompt_service import (
+                TicketDiagConfigPromptService as _DiagPromptService,
+            )
+
+            injection_model = _DiagPromptService.build_injection_async(
+                db, project_id=ticket.project_id or 0, module_code=str(ticket.module_code or "").strip()
+            )
+            if not injection_model.config_digest:
+                return None
+            return injection_model.model_dump(by_alias=True)
+        except Exception as e:
+            logger.warning(f"诊断配置注入解析失败，本次分析跳过注入 ticket_id={ticket.ticket_id} error={e}")
+            return None
 
     @classmethod
     def _build_prompt(
@@ -2332,6 +2408,7 @@ class TicketAiAnalysisService:
         extra_instruction: str = "",
         log_analysis_mode: str = "digest",
         source_logs_path: str | None = None,
+        diag_injection: dict[str, Any] | None = None,
     ) -> str:
         """
         构建 Codex 分析提示词。
@@ -2343,6 +2420,8 @@ class TicketAiAnalysisService:
         :param extra_instruction: 本次提交的额外说明。
         :param log_analysis_mode: 日志分析模式（digest/full_directory/hybrid）。
         :param source_logs_path: Agent 实际读取的原始日志目录；未指定时使用任务目录中的 source_logs。
+        :param diag_injection: 诊断配置注入段落（资源清单/字段字典摘录/排查知识），
+            由 TicketDiagConfigPromptService 构建；空时跳过注入。
         :return: 提示词文本
         """
         prompt_layers = prompt_layers or {}
@@ -2375,6 +2454,9 @@ class TicketAiAnalysisService:
             ],
             separator="\n\n",
         )
+        # 诊断配置注入段落：资源清单/字段字典摘录/排查知识，按预算裁剪后拼接。
+        # 无配置时保持为空串，prompt 结构与历史版本一致。
+        diag_injection_text = TicketDiagConfigPromptService.join_injection_blocks(diag_injection)
         return f"""你是工单自动分析 Worker，请基于当前工作区中的上下文进行根因分析。
 
 当前任务目录:
@@ -2390,6 +2472,8 @@ class TicketAiAnalysisService:
           映射中的路径仅保留兼容和审计用途.
 
 {layered_prompt_text}
+
+{diag_injection_text}
 
 工单要求:
 1. 只做分析，不修改代码、不提交代码。
@@ -2411,6 +2495,9 @@ class TicketAiAnalysisService:
    - snapshots 是历史 ACR 版本，新的结论需要说明相对上一版的变化。
    - similarTickets 是历史相似工单，若可复用经验，请写入 similar_cases、sop_suggestion、
      owner_suggestion、monitoring_suggestion。
+   - similarAnalysis 是历史相似工单的 AI 分析结论（根因/修复建议/置信度），若与当前
+     工单场景匹配，可作为排查起点复用其根因假设与修复步骤，并在 evidence 中注明
+     "参考历史分析 ticketNo"；不匹配则忽略，不要照搬。
 6. 输出严格 JSON，不要输出多余说明文本。不要调用 shell、python 或 PowerShell
    去创建、写入、拼接任何结果文件；尤其不要使用 heredoc（如 `<<EOF`、`@'...'@`）
    写 JSON。直接把最终 JSON 作为最后一条回复输出，系统会自动保存结果文件。
@@ -3301,10 +3388,17 @@ class TicketAiAnalysisService:
         version_key = cls._get_version_key(db, version_id)
         context_payload = cls._build_context_payload(db, ticket, mapping, log_record, request)
         prompt_layers = TicketPromptService.resolve_prompt_layers_sync(db, ticket)
+        # 诊断配置注入：按工单项目+模块解析分层配置（解析失败不阻断分析主链路）
+        # 与异步路径一致：返回值即注入段落 dict（无配置/失败时为 None），非元组
+        diag_injection_model = cls._build_diag_injection_safe_sync(db, ticket)
+        if diag_injection_model:
+            context_payload["diagInjection"] = diag_injection_model
         selected_prompt_templates = AiPromptTemplateService.get_prompt_template_texts_by_codes(
             db, request.prompt_template_codes
         )
         context_payload["forceRefresh"] = bool(request.force_refresh)
+        # MCP 自助取证开关：随 context 快照落库，重试时恢复开关后由派发链路重新签发 token
+        context_payload["mcpEnabled"] = bool(request.mcp_enabled)
         if request.prompt_template_codes:
             context_payload["selectedPromptTemplateCodes"] = request.prompt_template_codes
         if selected_prompt_templates:
@@ -3409,6 +3503,7 @@ class TicketAiAnalysisService:
             extra_instruction=request.extra_instruction or "",
             log_analysis_mode=str(context_payload.get("logAnalysisMode") or "digest"),
             source_logs_path="{source_logs_path}",
+            diag_injection=context_payload.get("diagInjection"),
         )
         # 最终提示词包含系统约束和用户选择，必须以最终文本参与指纹计算。
         request_fingerprint = cls._build_analysis_request_fingerprint(
@@ -4638,6 +4733,9 @@ class TicketAiAnalysisService:
         # AI 摘要参与向量文本（aiSummary 字段），分析结果提交后刷新 symptom 向量，
         # 避免向量哈希过期导致相似工单不可用；幂等刷新走后台独立会话，失败只告警。
         TicketVectorRefreshService.submit_ticket_vector_refresh(ticket.ticket_id, source="ai_analysis_recovery")
+        # 历史案例自动关联（阶段四）：结构化结论向量化（scope=analysis_conclusion），
+        # 后续新工单分析时检索历史结论注入 similarAnalysis；后台独立会话失败只告警。
+        TicketAiConclusionVectorService.submit_vectorize_conclusion(ticket.ticket_id, normalized)
 
     @classmethod
     def _finalize_sync_publish_after_ai(
@@ -4814,6 +4912,10 @@ class TicketAiAnalysisService:
                 fallback_prompt_templates = task.analysis_context.get("selectedPromptTemplates")
             fallback_extra_instruction = str(task.analysis_context.get("extraInstruction") or "").strip()
         version_key = cls._get_version_key(db, task.version_id)
+        # 诊断配置注入快照恢复：重试链路使用任务创建时刻的配置段落，与 promptLayers 同口径
+        fallback_diag_injection = None
+        if isinstance(task.analysis_context, dict) and task.analysis_context.get("diagInjection"):
+            fallback_diag_injection = task.analysis_context.get("diagInjection")
         prompt_template = task.prompt_text or cls._build_prompt(
             "{workspace_path}",
             mapping,
@@ -4824,6 +4926,7 @@ class TicketAiAnalysisService:
             extra_instruction=fallback_extra_instruction,
             log_analysis_mode=fallback_log_mode,
             source_logs_path="{source_logs_path}",
+            diag_injection=fallback_diag_injection,
         )
         schema_payload = cls._build_result_schema(ticket, mapping, version_key)
         timeout_sec = cls._get_config_int(db, cls.CONFIG_WORKER_TIMEOUT, cls.DEFAULT_WORKER_TIMEOUT)
@@ -4884,6 +4987,24 @@ class TicketAiAnalysisService:
                 + TicketAiBackendLogEvidenceService.build_prompt_block(True, "{workspace_path}")
             )
         backend_log_tid = str((backend_log_evidence or {}).get("tid") or "").strip()
+        # MCP 自助取证开关（旁路能力）：context 中的 mcpEnabled 为真时签发任务 token，
+        # 连同 diagMcp 配置写入 context 下发；Agent 端据此 patch codex config.toml
+        # 注册 ticket_diag MCP Server（stdio 子进程，回调服务端 /ticket/ai-diagnosis/mcp/*）。
+        # 签发/注入失败只跳过 MCP 能力，不阻断分析主链路。
+        if bool((context_payload or {}).get("mcpEnabled")):
+            try:
+                context_payload["diagMcp"] = {
+                    # token 与 taskId 绑定（2 小时有效），Agent 端 MCP 工具回调时携带
+                    "taskToken": TicketDiagTaskTokenUtil.create_task_token(task_id),
+                    # callbackBase 留空：Agent 端按 WS 连接地址推导 HTTP 基址（服务端
+                    # 不感知自身外部地址，app_host=0.0.0.0 无法反推）
+                    "callbackBase": "",
+                    "maxPosPulls": cls.MCP_POS_PULL_MAX_PER_TASK,
+                }
+                logger.info(f"AI分析任务[{task_id}] 已启用MCP自助取证，任务token已签发随context下发")
+            except Exception as mcp_exc:
+                logger.warning(f"AI分析任务[{task_id}] MCP任务token签发失败（跳过MCP能力）: {mcp_exc}")
+                context_payload.pop("diagMcp", None)
         requested_agent_code = str((context_payload or {}).get("selectedAgentCode") or "").strip()
         if not requested_agent_code and selected_provider and str(selected_provider.preferred_agent_code or "").strip():
             requested_agent_code = str(selected_provider.preferred_agent_code).strip()
@@ -5293,6 +5414,9 @@ class TicketAiAnalysisService:
             # AI 摘要参与向量文本（aiSummary 字段），分析结果提交后刷新 symptom 向量，
             # 避免向量哈希过期导致相似工单不可用；幂等刷新走后台独立会话，失败只告警。
             TicketVectorRefreshService.submit_ticket_vector_refresh(ticket.ticket_id, source="ai_analysis")
+            # 历史案例自动关联（阶段四）：结构化结论向量化（scope=analysis_conclusion），
+            # 后续新工单分析时检索历史结论注入 similarAnalysis；后台独立会话失败只告警。
+            TicketAiConclusionVectorService.submit_vectorize_conclusion(ticket.ticket_id, normalized)
             cls._finalize_sync_publish_after_ai(
                 db,
                 ticket_id=ticket.ticket_id,
@@ -5803,6 +5927,17 @@ class TicketAiAnalysisService:
             for item in await TicketEmbeddingService.search_tickets_async(db, search_text, 6)
             if item.get("ticketId") != ticket.ticket_id
         ][:5]
+        # 历史案例自动关联（阶段四）：按当前工单症状检索历史 AI 分析结论（根因/修复建议），
+        # 注入 similarAnalysis 供 AI 复用历史结论；检索失败/配置未启用返回空列表不影响主链路。
+        # 必须走异步版方法：此前用 run_in_threadpool 把 AsyncSession 传进同步版，
+        # 同步版内部 db.query 直接抛 'AsyncSession' object has no attribute 'query'
+        # （2026-11-17 prod 复现，提交 AI 分析接口 500）。
+        similar_analysis = await TicketAiConclusionVectorService.search_similar_conclusions_async(
+            db,
+            search_text,
+            SIMILAR_ANALYSIS_MAX_ITEMS,
+            ticket.ticket_id,
+        )
         # 相似度检索的分页扫描曾用 expire_all() 清空会话身份映射（批9 内存优化，
         # 异步链路已改为只 expunge 页内向量记录），但这里仍保留防御刷新：
         # 方法链中任何 commit（如日志版本回填）都会让已载入实体过期，异步会话
@@ -5940,6 +6075,7 @@ class TicketAiAnalysisService:
             "snapshots": cls._json_safe_value(snapshots_payload),
             "latestSnapshot": cls._json_safe_value(snapshots_payload[0]) if snapshots_payload else None,
             "similarTickets": cls._json_safe_value(cls._slim_similar_tickets_for_ai(similar_tickets)),
+            "similarAnalysis": cls._json_safe_value(similar_analysis),
             "latestLogPull": cls._json_safe_value(latest_log_summary),
             "sourceLogPull": cls._json_safe_value(log_content_payload),
             "mapping": cls._json_safe_value(CamelCaseUtil.transform_result(mapping)),
@@ -6336,10 +6472,16 @@ class TicketAiAnalysisService:
         version_key = await cls._get_version_key_async(db, version_id)
         context_payload = await cls._build_context_payload_async(db, ticket, mapping, log_record, request)
         prompt_layers = await TicketPromptService.resolve_prompt_layers(db, ticket)
+        # 诊断配置注入：异步路径同样解析（失败不阻断主链路）
+        diag_injection_model = await cls._build_diag_injection_safe_async(db, ticket)
+        if diag_injection_model:
+            context_payload["diagInjection"] = diag_injection_model
         selected_prompt_templates = await AiPromptTemplateService.get_prompt_template_texts_by_codes_async(
             db, request.prompt_template_codes
         )
         context_payload["forceRefresh"] = bool(request.force_refresh)
+        # MCP 自助取证开关：随 context 快照落库，重试时恢复开关后由派发链路重新签发 token
+        context_payload["mcpEnabled"] = bool(request.mcp_enabled)
         if request.prompt_template_codes:
             context_payload["selectedPromptTemplateCodes"] = request.prompt_template_codes
         if selected_prompt_templates:
@@ -6431,6 +6573,7 @@ class TicketAiAnalysisService:
             extra_instruction=request.extra_instruction or "",
             log_analysis_mode=str(context_payload.get("logAnalysisMode") or "digest"),
             source_logs_path="{source_logs_path}",
+            diag_injection=context_payload.get("diagInjection"),
         )
         # 最终提示词包含系统约束和用户选择，必须以最终文本参与指纹计算。
         request_fingerprint = cls._build_analysis_request_fingerprint(

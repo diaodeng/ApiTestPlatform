@@ -5,6 +5,7 @@
  * NOTE: 此文件从 index.vue <script> 中提取，拆分后需保持与原逻辑完全一致。
  */
 import { ref, reactive, computed } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   getTicketSyncAutomationConfig,
   saveTicketSyncAutomationConfig,
@@ -212,6 +213,14 @@ export function useSyncConfig(proxy) {
         enabled: true,
       },
     ],
+    // 旧分类（category_name）候选清单：AI 分类统计与同步统一提取共用；后端默认值见
+    // TicketSyncConfigService.DEFAULT_TICKET_CATEGORY_CANDIDATES（历史硬编码 11 项）。
+    categories: [
+      '促销', '券', '会员', '取单挂单', 'eservice', 'POS卡死',
+      'POS客户端', '现金管理', '销售回传', '日结', '支持类',
+    ],
+    // AI 返回预设外分类时是否自动加入候选清单（默认否：留空处理，不污染分类维度）。
+    autoExpandCategory: false,
   }
 
   function createDefaultForm() {
@@ -558,7 +567,25 @@ export function useSyncConfig(proxy) {
       solutionTypes: normalizeStatOptionRows(source.solutionTypes, defaultStatClassification.solutionTypes),
       resolutions: normalizeStatOptionRows(source.resolutions, defaultStatClassification.resolutions, true),
       problemPatterns: normalizeStatOptionRows(source.problemPatterns, defaultStatClassification.problemPatterns, true),
+      // 旧分类候选清单：纯字符串数组，去空保序；空/非法时回退默认清单（与后端归一化口径一致）。
+      categories: normalizeCategoryCandidates(source.categories),
+      autoExpandCategory: Boolean(source.autoExpandCategory),
     }
+  }
+
+  function normalizeCategoryCandidates(value) {
+    if (!Array.isArray(value)) {
+      return [...defaultStatClassification.categories]
+    }
+    const seen = new Set()
+    const result = []
+    for (const item of value) {
+      const text = String(item || '').trim()
+      if (!text || seen.has(text)) continue
+      seen.add(text)
+      result.push(text)
+    }
+    return result.length ? result : [...defaultStatClassification.categories]
   }
 
   function parseJsonArray(text, fallback = []) {
@@ -1655,6 +1682,35 @@ export function useSyncConfig(proxy) {
     form.statClassification[groupKey].splice(index, 1)
   }
 
+  /** 新增一个旧分类候选：弹输入框，非空且不重复时加入清单。 */
+  function addCategoryCandidate() {
+    ElMessageBox.prompt('请输入分类名称', '新增分类', {
+      confirmButtonText: '确定',
+      cancelButtonText: '取消',
+      inputPattern: /\S+/,
+      inputErrorMessage: '分类名称不能为空',
+    })
+      .then(({ value }) => {
+        const text = String(value || '').trim()
+        if (!text) return
+        if (!Array.isArray(form.statClassification.categories)) {
+          form.statClassification.categories = []
+        }
+        if (form.statClassification.categories.includes(text)) {
+          ElMessage.warning(`分类「${text}」已存在`)
+          return
+        }
+        form.statClassification.categories.push(text)
+      })
+      .catch(() => {})
+  }
+
+  /** 删除指定下标的旧分类候选。 */
+  function removeCategoryCandidate(index) {
+    if (!Array.isArray(form.statClassification.categories)) return
+    form.statClassification.categories.splice(index, 1)
+  }
+
   function addExternalClassificationMapping() {
     form.externalClassificationMappings.push({ ruleId: '', enabled: true, priority: 100, sourceField: '', operator: 'equals', matchValues: [], issueTypeId: '' })
   }
@@ -1753,7 +1809,7 @@ export function useSyncConfig(proxy) {
     normalizeDateTimeText, normalizeWorkflowStatusOptions, parseJsonArray,
     applyConfig, loadConfig, loadWorkflowStatuses, loadRemoteCredentialOptions,
     validateElForm, handleSave,
-    addStatOption, removeStatOption, addExternalFieldModel,
+    addStatOption, removeStatOption, addCategoryCandidate, removeCategoryCandidate, addExternalFieldModel,
     addExternalClassificationMapping, removeExternalClassificationMapping,
     addCustomTrendMetric, removeCustomTrendMetric, addCustomTrendMetricGroup, addCustomTrendMetricCondition,
     addCustomStatisticsProfile, removeCustomStatisticsProfile, addCustomStatisticsGroup, addCustomStatisticsCondition,

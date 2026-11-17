@@ -1,8 +1,8 @@
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from common.permission.auth_check import CheckUserInterfaceAuth
 from config.get_db import async_get_db
+from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
 from module_admin.entity.vo.user_2fa_vo import TwoFaConfigModel, TwoFaResetModel, TwoFaUserPageQueryModel
 from module_admin.service.login_2fa_service import Login2FAService
 from utils.log_util import logger

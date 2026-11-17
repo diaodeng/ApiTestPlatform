@@ -320,7 +320,10 @@ class CredentialSaveModel(CredentialBaseModel):
     """新增或更新凭证请求。secret 是结构化敏感内容，只在写入时接收。"""
 
     credential_name: str = Field(min_length=1, max_length=128)
-    credential_type: Literal["browser_storage", "http_cookie", "http_token", "http_api_key", "http_header"]
+    # basic_auth：用户名+密码/Token，供 Jenkins 等需要 Basic 认证的业务使用
+    credential_type: Literal[
+        "browser_storage", "http_cookie", "http_token", "http_api_key", "http_header", "basic_auth"
+    ]
     auth_mode: Literal["manual", "http_login", "http_refresh", "browser_login", "browser_refresh"] = "manual"
     enabled: bool = True
     auto_refresh_enabled: bool = False
@@ -415,9 +418,15 @@ class CredentialBindingSaveModel(CredentialBaseModel):
     binding_name: str = Field(min_length=1, max_length=128)
     credential_id: str
     business_type: Literal[
-        "web_case", "ticket_log_pull", "ticket_remote_sync", "external_data_query", "ticket_backend_log_probe"
+        "web_case",
+        "ticket_log_pull",
+        "ticket_remote_sync",
+        "external_data_query",
+        "ticket_backend_log_probe",
+        "jenkins",
+        "intranet_site",
     ]
-    projection_type: Literal["playwright_storage", "http_cookie", "http_header"]
+    projection_type: Literal["playwright_storage", "http_cookie", "http_header", "basic_auth"]
     target_url: str = ""
     target_host_patterns: list[str] = Field(default_factory=list)
     sharing_mode: Literal["shared_read", "exclusive_refresh", "exclusive_use"] = "shared_read"
@@ -464,7 +473,13 @@ class CredentialBindingOptionQueryModel(CredentialBaseModel):
     """
 
     business_type: Literal[
-        "web_case", "ticket_log_pull", "ticket_remote_sync", "external_data_query", "ticket_backend_log_probe"
+        "web_case",
+        "ticket_log_pull",
+        "ticket_remote_sync",
+        "external_data_query",
+        "ticket_backend_log_probe",
+        "jenkins",
+        "intranet_site",
     ] | None = None
 
 

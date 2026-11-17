@@ -13,9 +13,7 @@
         </el-form-item>
         <el-form-item label="日志类型">
           <el-radio-group v-model="queryType" @change="handleTypeChange">
-            <el-radio-button value="app">运行日志</el-radio-button>
-            <el-radio-button value="error">错误日志</el-radio-button>
-            <el-radio-button value="mock">Mock日志</el-radio-button>
+            <el-radio-button v-for="opt in typeOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</el-radio-button>
           </el-radio-group>
         </el-form-item>
         <el-form-item label="视图">
@@ -120,6 +118,7 @@ import {
   getServerLogPage,
   getServerLogTail,
   listServerLogDates,
+  listServerLogFiles,
   searchServerLogs,
 } from '@/api/monitor/serverLog';
 
@@ -154,10 +153,53 @@ const logViewerRef = ref(null);
 const userScrolledUp = ref(false);
 
 const TYPE_LABELS = { app: '运行日志', error: '错误日志', mock: 'Mock日志' };
-const typeLabel = computed(() => TYPE_LABELS[queryType.value] || queryType.value);
+const typeLabel = computed(() => TYPE_LABELS[typePrefix(queryType.value)] || queryType.value);
 const searchTypeLabel = computed(() =>
-  queryType.value ? ` / ${TYPE_LABELS[queryType.value] || queryType.value}` : ' / 全部类型'
+  queryType.value ? ` / ${TYPE_LABELS[typePrefix(queryType.value)] || queryType.value}` : ' / 全部类型'
 );
+// 复合类型拆前缀（app-api → app），用于标签回显
+function typePrefix(logType) {
+  return String(logType || '').split('-')[0];
+}
+
+// 类型选择器选项：按当前日期目录里实际存在的文件动态生成（同类型多角色各占一项）。
+// 目录文件清单接口返回 type（形如 app / app-api / app-celery_worker），按类型代码聚合排序；
+// 无清单数据（首次加载/旧日期目录为空）时回退本机角色默认三项。
+const typeOptions = ref([{ value: 'app', label: '运行日志' }, { value: 'error', label: '错误日志' }, { value: 'mock', label: 'Mock日志' }]);
+
+// 拉取当前日期的文件清单并重建类型选项
+async function loadTypeOptions(date) {
+  if (!date) return;
+  let files = [];
+  try {
+    const res = await listServerLogFiles(date);
+    files = res.data || [];
+  } catch (e) {
+    files = [];
+  }
+  const seen = new Map();
+  for (const file of files) {
+    const code = String(file.type || '');
+    if (!code || !file.lineCount) continue;
+    const prefix = typePrefix(code);
+    if (!TYPE_LABELS[prefix]) continue;
+    if (!seen.has(code)) {
+      // 角色（app-celery_worker → celery_worker）转换为可读标签；无角色段用默认标签
+      const role = code.includes('-') ? code.split('-').slice(1).join('-') : '';
+      const roleText = role ? `（${role.replace('celery_', '').replace('_', ' ')}）` : '';
+      seen.set(code, { value: code, label: `${TYPE_LABELS[prefix]}${roleText}` });
+    }
+  }
+  if (seen.size) {
+    // 保持 app/error/mock 稳定顺序
+    typeOptions.value = [...seen.values()].sort((a, b) => {
+      const pa = typePrefix(a.value);
+      const pb = typePrefix(b.value);
+      const order = { app: 0, error: 1, mock: 2 };
+      return (order[pa] ?? 9) - (order[pb] ?? 9) || a.value.localeCompare(b.value);
+    });
+  }
+}
 
 // 级别着色：loguru 行格式 "时间 | 级别 | ..."
 function lineClass(content) {
@@ -207,8 +249,14 @@ async function loadDates() {
 }
 
 // 切日期/类型后重载当前视图
-function handleDateChange() {
+async function handleDateChange() {
   clearSearch();
+  await loadTypeOptions(queryDate.value);
+  // 新日期目录里没有当前类型文件时，自动切到该目录存在的第一个类型
+  if (!typeOptions.value.some(opt => opt.value === queryType.value)) {
+    const first = typeOptions.value[0];
+    if (first) queryType.value = first.value;
+  }
   reloadCurrent();
 }
 
@@ -412,7 +460,14 @@ onBeforeUnmount(() => {
 });
 
 // 初始化
-loadDates().then(reloadCurrent);
+loadDates().then(async () => {
+  await loadTypeOptions(queryDate.value);
+  if (!typeOptions.value.some(opt => opt.value === queryType.value)) {
+    const first = typeOptions.value[0];
+    if (first) queryType.value = first.value;
+  }
+  reloadCurrent();
+});
 </script>
 
 <style scoped>

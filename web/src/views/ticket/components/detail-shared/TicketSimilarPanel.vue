@@ -36,6 +36,11 @@
       type: Boolean,
       default: false,
     },
+    // 同实例判断函数：入参相似候选，返回 true 时隐藏“归入同一问题”按钮（已属同一问题无需归因）
+    sameIssueCheck: {
+      type: Function,
+      default: null,
+    },
     // 归因请求进行中状态，用于按钮 loading
     issueActionLoading: {
       type: Boolean,
@@ -220,7 +225,7 @@
                 飞书详情
               </el-button>
               <el-button
-                v-if="allowBindIssue"
+                v-if="allowBindIssue && !(sameIssueCheck && sameIssueCheck(item))"
                 link
                 type="success"
                 :loading="issueActionLoading"

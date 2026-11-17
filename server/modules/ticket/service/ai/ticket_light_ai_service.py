@@ -28,10 +28,18 @@ class TicketLightAiService:
     DEFAULT_TIMEOUT_SEC = 60
     # 结构化错误码：超时类失败统一标记，供审计筛选和后续补偿任务判定使用
     ERROR_CODE_TIMEOUT = "AI_TIMEOUT"
+    # 结构化错误码：HTTP 层失败（状态码非 2xx），审计落库时随 error_code 记录
+    ERROR_CODE_HTTP_FAILED = "AI_HTTP_FAILED"
+    # 结构化错误码：响应 JSON 解析/结构校验失败
+    ERROR_CODE_UNPARSEABLE = "AI_RESULT_UNPARSEABLE"
+    # 结构化错误码：其余未知异常的兜底分类，保证审计失败记录不再出现 error_code 空值
+    ERROR_CODE_UNKNOWN = "AI_UNKNOWN_ERROR"
     # httpx 超时异常类型名集合：协议层未包装异常，按类型名判定超时类失败
     TIMEOUT_EXCEPTION_NAMES = frozenset(
         {"TimeoutException", "ConnectTimeout", "ReadTimeout", "WriteTimeout", "PoolTimeout"}
     )
+    # HTTP 状态错误异常类型名集合：httpx raise_for_status / openai SDK 状态错误
+    HTTP_STATUS_EXCEPTION_NAMES = frozenset({"HTTPStatusError", "APIStatusError"})
     JSON_BLOCK_PATTERN = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.IGNORECASE | re.DOTALL)
     TICKET_CATEGORY_CANDIDATES = (
         "促销",
@@ -46,34 +54,11 @@ class TicketLightAiService:
         "日结",
         "支持类",
     )
-    TICKET_CATEGORY_ALIASES = {
-        "促销": "促销",
-        "promotion": "促销",
-        "券": "券",
-        "优惠券": "券",
-        "coupon": "券",
-        "会员": "会员",
-        "member": "会员",
-        "取单挂单": "取单挂单",
-        "挂单": "取单挂单",
-        "取单": "取单挂单",
-        "eservice": "eservice",
-        "e-service": "eservice",
-        "pos卡死": "POS卡死",
-        "卡死": "POS卡死",
-        "死机": "POS卡死",
-        "pos客户端": "POS客户端",
-        "客户端": "POS客户端",
-        "cash": "现金管理",
-        "现金管理": "现金管理",
-        "销售回传": "销售回传",
-        "销售上传": "销售回传",
-        "sale upload": "销售回传",
-        "日结": "日结",
-        "日结算": "日结",
-        "支持类": "支持类",
-        "support": "支持类",
-    }
+    # 2026-11-13 删除 TICKET_CATEGORY_ALIASES 别名映射表（原 25 条：promotion→促销、
+    # 优惠券→券、卡死→POS卡死等）：归一化改为两级匹配（候选精确→候选双向包含）后，
+    # 变体输出统一按"预设外新内容"处理，由 autoExpandCategory 开关决定入清单或留空；
+    # 等值/大小写类条目本就被候选匹配兜住，语义变体条目的纠正职责移交自动扩展机制。
+
     DEFAULT_STRUCTURED_CLASSIFICATION_PROMPT = (
         "你是工单分类标注助手。请基于工单标题、描述、当前字段和候选枚举，"
         "输出一个严格 JSON 对象，不要输出 Markdown。"
@@ -237,15 +222,22 @@ class TicketLightAiService:
         ).strip()
 
     @classmethod
-    def _build_sync_extract_prompt(cls, title: str, content: str, raw_payload: dict[str, Any] | None = None) -> str:
+    def _build_sync_extract_prompt(
+        cls,
+        title: str,
+        content: str,
+        raw_payload: dict[str, Any] | None = None,
+        candidates: tuple[str, ...] | None = None,
+    ) -> str:
         """
         构建工单同步统一提取请求内容。
         :param title: 工单标题
         :param content: 工单描述
         :param raw_payload: 原始外部入参
+        :param candidates: 旧分类候选清单（可选；None 用默认清单）
         :return: 请求文本
         """
-        categories = "、".join(cls.TICKET_CATEGORY_CANDIDATES)
+        categories = "、".join(candidates or cls.TICKET_CATEGORY_CANDIDATES)
         raw_payload_text = (
             json.dumps(raw_payload, ensure_ascii=False, separators=(",", ":"), default=str)
             if isinstance(raw_payload, dict)
@@ -270,26 +262,58 @@ class TicketLightAiService:
         return "\n\n".join([part for part in parts if str(part or "").strip()])
 
     @classmethod
-    def _normalize_ticket_category(cls, raw_category: str) -> str:
+    def get_ticket_category_candidates(cls, config: dict[str, Any] | None = None) -> tuple[str, ...]:
+        """
+        读取旧分类候选清单：优先取同步配置 statClassification.categories，
+        配置缺失或为空时回退类常量默认清单（历史硬编码清单）。
+        :param config: 已加载的同步配置（可选；None 时回退默认清单）。
+        :return: 候选分类元组。
+        """
+        stat_config = (config or {}).get("statClassification")
+        stat_config = stat_config if isinstance(stat_config, dict) else {}
+        categories = stat_config.get("categories")
+        if isinstance(categories, list):
+            normalized = [str(item or "").strip() for item in categories if str(item or "").strip()]
+            if normalized:
+                return tuple(normalized)
+        return cls.TICKET_CATEGORY_CANDIDATES
+
+    @classmethod
+    def is_category_auto_expand_enabled(cls, config: dict[str, Any] | None = None) -> bool:
+        """
+        读取"AI 返回预设外分类时自动加入候选清单"开关（statClassification.autoExpandCategory，默认否）。
+        :param config: 已加载的同步配置（可选）。
+        :return: 开关是否开启。
+        """
+        stat_config = (config or {}).get("statClassification")
+        stat_config = stat_config if isinstance(stat_config, dict) else {}
+        return bool(stat_config.get("autoExpandCategory"))
+
+    @classmethod
+    def _normalize_ticket_category(cls, raw_category: str, candidates: tuple[str, ...] | None = None) -> str:
         """
         将历史分类返回值归一化为标准分类名称。
+
+        2026-11-12 收紧：预设外文本不再原样保留入库（旧兜底 `or raw` 会把 AI 自由发挥的
+        分类名写入 category_name，污染统计维度）；识别失败统一返回空字符串，与提示词
+        "不确定时留空"口径一致。候选清单从同步配置读取（categories 可视化维护）。
+        2026-11-13 删除别名表：归一化收敛为两级匹配（候选精确 → 候选双向包含）；
+        AI 返回变体（如"日结算""优惠券"）判为预设外新内容，按 autoExpandCategory
+        开关决定入清单采用或留空丢弃，不再经硬编码映射纠正。
         :param raw_category: 模型返回分类文本。
+        :param candidates: 候选清单（可选；None 时使用类常量默认清单）。
         :return: 标准分类，无法识别时返回空字符串。
         """
         category_text = str(raw_category or "").strip()
         if not category_text:
             return ""
-        lowered = category_text.lower()
-        if lowered in cls.TICKET_CATEGORY_ALIASES:
-            return cls.TICKET_CATEGORY_ALIASES[lowered]
-        if category_text in cls.TICKET_CATEGORY_CANDIDATES:
+        effective_candidates = candidates or cls.TICKET_CATEGORY_CANDIDATES
+        if category_text in effective_candidates:
             return category_text
-        for candidate in cls.TICKET_CATEGORY_CANDIDATES:
+        lowered = category_text.lower()
+        for candidate in effective_candidates:
             if candidate.lower() in lowered or lowered in candidate.lower():
                 return candidate
-        for alias, target in cls.TICKET_CATEGORY_ALIASES.items():
-            if alias and alias in lowered:
-                return target
         return ""
 
     @staticmethod
@@ -354,12 +378,14 @@ class TicketLightAiService:
         *,
         response_text: str,
         stat_options: dict[str, Any],
+        category_candidates: tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
         """
         归一化结构化分类结果。
         :param raw_payload: 模型 JSON。
         :param response_text: 原始模型输出。
         :param stat_options: 统计枚举。
+        :param category_candidates: 旧分类候选清单（可选；None 用默认清单）。
         :return: 可直接回填主表的结构化字段。
         """
         payload = raw_payload if isinstance(raw_payload, dict) else {}
@@ -410,7 +436,8 @@ class TicketLightAiService:
             or ""
         ).strip()
         normalized = {
-            "categoryName": cls._normalize_ticket_category(raw_category) or raw_category,
+            # 预设外分类不再原样保留（识别失败返回空字符串），自动扩展在调用方处理。
+            "categoryName": cls._normalize_ticket_category(raw_category, candidates=category_candidates),
             "isProblem": cls._normalize_bool_or_none(payload.get("isProblem") or payload.get("is_problem")),
             "issueTypeId": str((issue_option or {}).get("value") or payload.get("issueTypeId") or "").strip(),
             "issueTypeName": str((issue_option or {}).get("label") or payload.get("issueTypeName") or "").strip(),
@@ -925,18 +952,31 @@ class TicketLightAiService:
     @classmethod
     def _resolve_error_code(cls, exc: Exception) -> str | None:
         """
-        按异常类型判定结构化错误码：超时类异常返回 AI_TIMEOUT，其余返回 None。
-        协议层 httpx 超时异常未被包装直接上抛，按异常类型名集合判定可同时覆盖同步与异步调用链。
+        按异常类型判定结构化错误码。
+
+        判定顺序：超时类 → AI_TIMEOUT；HTTP 状态错误 → AI_HTTP_FAILED；
+        JSON 解析类 → AI_RESULT_UNPARSEABLE；其余 → AI_UNKNOWN_ERROR 兜底。
+        此前仅识别超时，其余异常 error_code 落空（prod 近30天 stat_classify
+        722 条、sync_extract 299 条失败记录 error_code 为 null），排查不便。
+
         :param exc: 捕获到的异常
-        :return: 结构化错误码或 None
+        :return: 结构化错误码或 None（仅当 exc 为 None 之类非法入参）
         """
+        if exc is None:
+            return None
         current: BaseException | None = exc
-        # 逐层解包异常链（raise from / implicit context），任一层命中超时即判定
+        # 逐层解包异常链（raise from / implicit context），任一层命中即按对应类别判定
         while current is not None:
-            if type(current).__name__ in cls.TIMEOUT_EXCEPTION_NAMES:
+            type_name = type(current).__name__
+            if type_name in cls.TIMEOUT_EXCEPTION_NAMES:
                 return cls.ERROR_CODE_TIMEOUT
+            if type_name in cls.HTTP_STATUS_EXCEPTION_NAMES:
+                return cls.ERROR_CODE_HTTP_FAILED
+            if type_name in ("JSONDecodeError", "ValueError") and "json" in type_name.lower():
+                return cls.ERROR_CODE_UNPARSEABLE
             current = current.__cause__ or current.__context__
-        return None
+        # 兜底：未知异常统一标记，避免审计 error_code 空值
+        return cls.ERROR_CODE_UNKNOWN
 
     @classmethod
     def generate_ticket_knowledge_case(
@@ -1213,6 +1253,7 @@ class TicketLightAiService:
         sync_scene: str | None = None,
         cached_extract_state: dict[str, Any] | None = None,
         source_fields: dict[str, Any] | None = None,
+        mapping_snapshot: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """
         统一提取工单同步所需信息（标题、分类、POS/SCO、日志日期）。
@@ -1226,15 +1267,23 @@ class TicketLightAiService:
         :param current_user_name: 当前用户名称
         :param sync_scene: 同步场景（external_sync/remote_pull/bitable_pull），用于场景级开关判断
         :param cached_extract_state: 工单中已保存的统一提取状态，用于同源缓存复用
+        :param mapping_snapshot: 外部字段映射快照（extra_data.external_field_mapping），
+            作为提取指纹的优先口径；缺失时回退 rawPayload 过滤口径
         :return: (提取结果, 元信息)
         """
         title_text = str(title or "").strip()
         content = str(description or "").strip()
+        # 旧分类候选清单从同步配置读取（statClassification.categories 可视化维护）；
+        # 配置服务与本模块存在循环导入，按项目惯例函数内延迟导入。
+        from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+
+        sync_config = TicketSyncConfigService.load_sync_config_sync(db)
+        category_candidates = cls.get_ticket_category_candidates(sync_config)
         request_payload = {
             "title": title_text,
             "description": content,
             "rawPayload": raw_payload if isinstance(raw_payload, dict) else {},
-            "categories": list(cls.TICKET_CATEGORY_CANDIDATES),
+            "categories": list(category_candidates),
         }
         empty_result = {
             "title": "",
@@ -1329,13 +1378,14 @@ class TicketLightAiService:
             description=content,
             raw_payload=raw_payload,
             source_fields=source_fields,
+            mapping_snapshot=mapping_snapshot,
         )
         effective_model_name = model_name or str(getattr(provider, "default_model", "") or "").strip()
         prompt_hash = TicketSyncExtractStateService.build_prompt_hash(
             prompt_code=prompt_code,
             prompt_content=str(prompt_template.get("promptContent") or ""),
             extract_fields=extract_fields,
-            categories=cls.TICKET_CATEGORY_CANDIDATES,
+            categories=category_candidates,
             provider_code=provider_code,
             model_name=effective_model_name,
         )
@@ -1366,10 +1416,10 @@ class TicketLightAiService:
                 "content": content,
                 "description": content,
                 "raw_payload": json.dumps(filtered_raw_payload, ensure_ascii=False, default=str),
-                "categories": "、".join(cls.TICKET_CATEGORY_CANDIDATES),
+                "categories": "、".join(category_candidates),
             },
         )
-        user_prompt = cls._build_sync_extract_prompt(title_text, content, filtered_raw_payload)
+        user_prompt = cls._build_sync_extract_prompt(title_text, content, filtered_raw_payload, category_candidates)
         execution_id = cls._write_execution_record(
             execution_data=cls._build_execution_payload(
                 task_type="ticket_sync_extract",
@@ -1424,7 +1474,7 @@ class TicketLightAiService:
                 or parsed_payload.get("modifyTime")
                 or parsed_payload.get("modify_time")
             )
-            normalized_category = cls._normalize_ticket_category(category_candidate)
+            normalized_category = cls._normalize_ticket_category(category_candidate, candidates=category_candidates)
             # 从 AI 响应中提取门店和版本号
             store_name = str(
                 parsed_payload.get("storeName")
@@ -1971,10 +2021,18 @@ class TicketLightAiService:
             prompt_code = "ticket_stat_classify_default"
         options = stat_options if isinstance(stat_options, dict) else {}
         fields = current_fields if isinstance(current_fields, dict) else {}
+        # 旧分类候选清单与自动扩展开关从同步配置读取（statClassification.categories 可视化维护）；
+        # 配置服务与本模块存在循环导入（config→notify→本模块），按项目惯例函数内延迟导入。
+        from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+
+        sync_config = TicketSyncConfigService.load_sync_config_sync(db)
+        category_candidates = cls.get_ticket_category_candidates(sync_config)
+        category_auto_expand = cls.is_category_auto_expand_enabled(sync_config)
         logger.info(
             f"工单AI分类统计准备: source_type={source_type}, source_id={source_id}, source_ref={source_ref}, "
             f"title_len={len(title_text)}, description_len={len(content)}, comment_count={len(comment_lines)}, "
-            f"provider_code={provider_code or '-'}, prompt_code={prompt_code or '-'}"
+            f"provider_code={provider_code or '-'}, prompt_code={prompt_code or '-'}, "
+            f"category_candidates={len(category_candidates)}, category_auto_expand={category_auto_expand}"
         )
         request_payload = {
             "title": title_text,
@@ -2095,7 +2153,25 @@ class TicketLightAiService:
                 parsed_payload,
                 response_text=response_text,
                 stat_options=options,
+                category_candidates=category_candidates,
             )
+            # 自动扩展：AI 返回了预设外分类且开关开启时，把该分类加入候选清单并采用；
+            # 开关关闭时保持归一化结果（预设外已留空）。扩展失败只影响清单扩充，不影响本次结果。
+            if category_auto_expand:
+                raw_category_text = str(
+                    parsed_payload.get("categoryName")
+                    or parsed_payload.get("category")
+                    or parsed_payload.get("classification")
+                    or ""
+                ).strip() if isinstance(parsed_payload, dict) else ""
+                if raw_category_text and not normalized_result.get("categoryName"):
+                    from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+
+                    expanded = TicketSyncConfigService.append_ticket_category_candidate(
+                        db, raw_category_text, str(current_user_name or "").strip() or "system"
+                    )
+                    if expanded:
+                        normalized_result["categoryName"] = raw_category_text
             cls._finish_execution_record(
                 db,
                 execution_id,

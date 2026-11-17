@@ -35,6 +35,9 @@ UNIDATA_GRID_REQUEST_TYPE = 10
 # 后端日志探查（工单 AI 取证扩展）：服务端下发 locate/fetch 指令，client_new 经 CMDB 枚举
 # + Symphony 终端 WS 到集群 Pod 上执行 grep，与 client_new RequestTypeEnum.backend_log_query 对齐
 BACKEND_LOG_QUERY_REQUEST_TYPE = 11
+# POS 日志拉取下载分流（方案B）：服务端拉取链路拿到一次性下载地址后旁路派发 Agent 下载，
+# 产物落 AI 任务工作区 evidence 目录，与 client_new RequestTypeEnum.pos_pull_download 对齐
+POS_PULL_DOWNLOAD_REQUEST_TYPE = 12
 
 
 def register_grid_capability(agent_code: str, hostname: str = "") -> None:
@@ -225,6 +228,7 @@ async def _send_message_on_agent_loop(
                 FILE_RESOURCE_REQUEST_TYPE,
                 CLIENT_LOG_REQUEST_TYPE,
                 UNIDATA_GRID_REQUEST_TYPE,
+                POS_PULL_DOWNLOAD_REQUEST_TYPE,
             ):
                 response = AgentResponseWebUI(**response_data)
             else:
@@ -291,6 +295,7 @@ async def _send_message_on_agent_loop(
                 FILE_RESOURCE_REQUEST_TYPE,
                 CLIENT_LOG_REQUEST_TYPE,
                 UNIDATA_GRID_REQUEST_TYPE,
+                POS_PULL_DOWNLOAD_REQUEST_TYPE,
             ):
                 response = handle_response(
                     (AgentResponseEnum.OPERATION_TIMEOUT.value, None, f"wobsocket请求超时{e}，request_id：{request_id}")
@@ -541,6 +546,9 @@ class AgentResponseBackendLog(BaseModel):
     truncated: bool | None = None
     cache_hit: bool | None = None
     elapsed_ms: int | None = None
+    # 命令执行轨迹（2026-11-17 命令可见性）：[{pod, command, endReason}]，
+    # Agent 端 exec_in_pod 实际下发的终端命令全文，随结果回传落库/页面展示
+    commands: list[dict[str, Any]] | None = None
     # list-apps 应用清单 / list-files 文件清单（files: [{name,sizeBytes,large}]）
     apps: list[dict[str, Any]] | None = None
 

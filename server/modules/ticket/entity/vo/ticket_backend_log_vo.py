@@ -22,8 +22,21 @@ class TicketBackendLogProbeRequestModel(BaseModel):
     apps: list[str] | None = Field(default=None, description="限定应用编码列表；缺省用 defaultCandidate 全集")
     use_all: bool = Field(default=False, alias="all", description="探测注册表全部应用")
     max_lines: int | None = Field(default=None, alias="maxLines", description="fetch 每应用最大行数（上限 1000）")
-    include_large: bool = Field(default=False, alias="includeLarge",
-                                description="fetch 是否追加扫描大文件当天分片（分钟级耗时）")
+    date_filter: str | None = Field(
+        default=None, alias="dateFilter",
+        description="日期过滤（YYYY-MM-DD）：只扫文件名含该日期的文件"
+                    "（2026-11-16/2026_11_16/20261116 三形态）；等于 Agent 本机今天时反向——"
+                    "只扫无日期后缀的活跃主文件；不传=全部文件",
+    )
+    deep_scan: bool = Field(
+        default=False, alias="deepScan",
+        description="深度探查：文件不限大小、目录不限活性窗口，全量日志文件参与 grep"
+                    "（历史 tid 场景；分钟级耗时，前端超时链已联动放宽）",
+    )
+    pod_ips: list[str] | None = Field(
+        default=None, alias="podIps",
+        description="实例 IP 白名单：从探测结果行发起拉取时收窄实例范围，只扫已确认参与的实例",
+    )
     files: list[str] | None = Field(
         default=None,
         description="圈定的日志文件名列表（裸文件名不含目录，最多 20 个；"
@@ -37,6 +50,14 @@ class TicketBackendLogProbeRequestModel(BaseModel):
         default=None, alias="contextLines",
         description="fetch 命中行前后上下文行数（0-50；缺省用探查配置默认值）",
     )
+    ticket_id: int | None = Field(
+        default=None, alias="ticketId",
+        description="工单 ID（工单 tab 发起时传，落拉取记录关联工单）",
+    )
+    caps_override: dict | None = Field(
+        default=None, alias="capsOverride",
+        description="执行参数覆盖（执行参数弹窗；白名单键+正数校验，合并进 runtime.caps）",
+    )
 
     def normalize(self) -> None:
         """提交前归一化：去空白、校验 action。"""
@@ -47,6 +68,17 @@ class TicketBackendLogProbeRequestModel(BaseModel):
         self.keywords = [k.strip() for k in (self.keywords or []) if str(k).strip()] or None
         # 文件名逐个去空白、剔空（合法性由执行器统一校验：路径分隔符/引号注入拒绝）
         self.files = [f.strip() for f in (self.files or []) if str(f).strip()] or None
+        # IP 白名单归一化（合法性由执行器按 Pod IP 集合过滤兜底）
+        self.pod_ips = [ip.strip() for ip in (self.pod_ips or []) if str(ip).strip()] or None
         # 上下文行数限幅 0-50（执行器侧同款护栏双保险）
         if self.context_lines is not None:
             self.context_lines = max(0, min(int(self.context_lines), 50))
+        # 日期过滤归一化：去空白剔空；格式校验 YYYY-MM-DD（Agent 端只按文件名匹配，非法日期=扫不到文件）
+        date_raw = str(self.date_filter or "").strip()
+        if date_raw:
+            import re as _re
+            if not _re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_raw):
+                raise ValueError(f"dateFilter 日期格式不合法（须为 YYYY-MM-DD）: {date_raw}")
+            self.date_filter = date_raw
+        else:
+            self.date_filter = None

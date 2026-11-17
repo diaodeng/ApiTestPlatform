@@ -33,9 +33,11 @@ class BackendLogQueryService:
         """处理服务端下发的探查请求，返回统一结构结果。
 
         请求参数：action（locate/fetch/list-apps/list-files）、tid、keywords（关键字模式，与 tid
-        二选一且优先）、apps、all、maxLines、includeLarge、files（用户圈定的文件名列表，
-        裸文件名；空=默认分级文件集合）、evidenceDir（可选，Agent 本地证据目录）、
-        runtime（可选，运行时配置）。
+        二选一且优先）、apps、all、maxLines、files（用户圈定的文件名列表，
+        裸文件名；空=默认分级文件集合）、deepScan（深度探查：文件不限大小/目录不限活性，
+        历史 tid 场景）、dateFilter（日期过滤：只扫文件名含该日期的文件，今天=只扫无日期
+        后缀的活跃主文件）、podIps（实例 IP 白名单：从探测结果行发起拉取时收窄实例范围）、
+        evidenceDir（可选，Agent 本地证据目录）、runtime（可选，运行时配置）。
         """
         action = str(message_data.get("action") or "").strip()
         runtime = message_data.get("runtime") or None
@@ -58,25 +60,34 @@ class BackendLogQueryService:
                 return {"success": False, "message": "tid 与 keywords 至少提供一个"}
             app_codes = message_data.get("apps") or None
             file_names = [str(f).strip() for f in (message_data.get("files") or []) if str(f).strip()] or None
+            # 深度探查（2026-11-16）：文件不限大小/目录不限活性，全量 *.log* 参与 grep
+            deep_scan = bool(message_data.get("deepScan"))
+            # 日期过滤（2026-11-16）：只扫文件名含该日期的文件（今天=反向，无日期后缀主文件）
+            date_filter = str(message_data.get("dateFilter") or "").strip() or None
+            # 实例 IP 白名单（2026-11-16）：从探测结果行发起拉取时收窄实例范围
+            pod_ips = [str(ip).strip() for ip in (message_data.get("podIps") or []) if str(ip).strip()] or None
             # 上下文行数：None=未传（用 caps.contextLines 默认）；传了则请求级覆盖（执行器内再限幅）
             context_lines_raw = message_data.get("contextLines")
             context_lines = None if context_lines_raw is None else max(0, int(context_lines_raw))
             if action == "locate":
                 result = service.locate(tid, app_codes=app_codes,
                                         use_all=bool(message_data.get("all")),
-                                        grep_keys=keywords, file_names=file_names)
+                                        grep_keys=keywords, file_names=file_names,
+                                        deep_scan=deep_scan, pod_ips=pod_ips,
+                                        date_filter=date_filter)
             else:
                 result = service.fetch(
                     tid, app_codes=app_codes,
                     evidence_dir=message_data.get("evidenceDir"),
                     max_lines=message_data.get("maxLines"),
-                    include_large=bool(message_data.get("includeLarge")),
                     grep_keys=keywords, file_names=file_names,
                     # 页面查看链路：产物登记为 Agent 受控资源（resourceId 随结果回传，
                     # 服务端凭此走 file_read 取回正文）。AI 取证链路（evidenceDir 落盘）
                     # 不传本开关，避免同一份产物双写。
                     register_content=bool(message_data.get("registerContent")),
                     context_lines=context_lines,
+                    deep_scan=deep_scan, pod_ips=pod_ips,
+                    date_filter=date_filter,
                 )
             return {"success": result.ok, **result.to_dict()}
 

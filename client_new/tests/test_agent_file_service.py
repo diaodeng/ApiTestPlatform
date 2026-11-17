@@ -267,3 +267,85 @@ def test_extend_evidence_ttl_empty_manifest_returns_zero(tmp_path: Path):
     service = AgentFileService(root=tmp_path)
     assert service.extend_evidence_ttl(30 * 86400) == 0
     assert service.extend_evidence_ttl("not-a-number") == 0
+
+
+# ---------- file_read 分页（2026-11-11：探查产物大文件分页查看） ----------
+
+def _prepare_resource(service: AgentFileService, payload: bytes) -> None:
+    """经 begin/chunk/commit 受控通道准备一个可读资源。"""
+    assert _begin(service, payload)["success"]
+    assert _chunk(service, payload, 0, 0)["success"]
+    assert service.handle_command({"requestType": 7, "command": "file_publish_commit", "transfer_id": "transfer-test"})["success"]
+
+
+def test_file_read_paged_returns_window_and_cursor(tmp_path: Path):
+    """带 offset/length 分页读取：返回本页字节 + totalSize/nextOffset/hasMore。"""
+    payload = b"0123456789abcdef"  # 16 字节
+    service = AgentFileService(root=tmp_path)
+    _prepare_resource(service, payload)
+
+    page1 = service.handle_command({
+        "requestType": 7, "command": "file_read", "resource_id": "res-test",
+        "offset": 0, "length": 10,
+    })
+    assert page1["success"]
+    data = page1["data"]
+    assert base64.b64decode(data["data"]) == b"0123456789"
+    assert data["size"] == 10
+    assert data["totalSize"] == 16
+    assert data["nextOffset"] == 10
+    assert data["hasMore"] is True
+
+    page2 = service.handle_command({
+        "requestType": 7, "command": "file_read", "resource_id": "res-test",
+        "offset": 10, "length": 10,
+    })
+    assert page2["success"]
+    data2 = page2["data"]
+    # 末页只返回剩余 6 字节
+    assert base64.b64decode(data2["data"]) == b"abcdef"
+    assert data2["size"] == 6
+    assert data2["nextOffset"] is None
+    assert data2["hasMore"] is False
+
+
+def test_file_read_paged_whole_file_when_length_exceeds(tmp_path: Path):
+    """length 超过文件大小时返回全文件（不报错），hasMore=False。"""
+    payload = b"short"
+    service = AgentFileService(root=tmp_path)
+    _prepare_resource(service, payload)
+    result = service.handle_command({
+        "requestType": 7, "command": "file_read", "resource_id": "res-test",
+        "offset": 0, "length": 100,
+    })
+    assert result["success"]
+    data = result["data"]
+    assert base64.b64decode(data["data"]) == payload
+    assert data["totalSize"] == 5
+    assert data["hasMore"] is False
+
+
+def test_file_read_paged_rejects_tampered_content(tmp_path: Path):
+    """分页模式下 expected_sha256 仍校验整文件摘要——篡改必被拒。"""
+    payload = b"original-content"
+    service = AgentFileService(root=tmp_path)
+    _prepare_resource(service, payload)
+    # 篡改受控资源文件
+    (tmp_path / "storage" / "resources" / "res-test").write_bytes(b"tampered-content")
+    result = service.handle_command({
+        "requestType": 7, "command": "file_read", "resource_id": "res-test",
+        "offset": 0, "length": 8, "expected_sha256": _digest(payload),
+    })
+    assert not result["success"]
+    assert result["error_code"] == "CHECKSUM_MISMATCH"
+
+
+def test_file_read_without_offset_keeps_whole_read_behavior(tmp_path: Path):
+    """不带 offset 的旧调用=整读（向后兼容），响应无分页字段也不破坏。"""
+    payload = b"legacy-whole-read"
+    service = AgentFileService(root=tmp_path)
+    _prepare_resource(service, payload)
+    result = service.handle_command({"requestType": 7, "command": "file_read", "resource_id": "res-test"})
+    assert result["success"]
+    assert base64.b64decode(result["data"]["data"]) == payload
+    assert "totalSize" not in result["data"]  # 整读不掺分页字段（旧消费方零感知）

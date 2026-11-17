@@ -70,6 +70,62 @@
       }
     },
     {
+      "path": "pages/case/detail",
+      "style": {
+        "navigationBarTitleText": "用例详情"
+      }
+    },
+    {
+      "path": "pages/jenkins/console",
+      "style": {
+        "navigationBarTitleText": "构建日志",
+        "navigationBarBackgroundColor": "#2a2a35",
+        "navigationBarTextStyle": "white"
+      }
+    },
+    {
+      "path": "pages/intranet/site-edit",
+      "style": {
+        "navigationBarTitleText": "站点编辑",
+        "app-plus": {
+          "softinputMode": "adjustResize"
+        }
+      }
+    },
+    {
+      "path": "pages/intranet/webview-container",
+      "style": {
+        "navigationBarTitleText": "内网页面",
+        "navigationBarBackgroundColor": "#409eff",
+        "navigationBarTextStyle": "white",
+        "app-plus": {
+          "bounce": "none",
+          "titleNView": {
+            "buttons": [
+              {
+                "type": "none",
+                "text": "刷新",
+                "fontSize": "15px",
+                "float": "right"
+              },
+              {
+                "type": "none",
+                "text": "电脑",
+                "fontSize": "15px",
+                "float": "right"
+              },
+              {
+                "type": "none",
+                "text": "退出",
+                "fontSize": "15px",
+                "float": "right"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
       "path": "pages/login/login",
       "style": {
         "navigationBarTitleText": "登录",

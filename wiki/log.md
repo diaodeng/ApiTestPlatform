@@ -3,10 +3,38 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-11-02
+updated: 2026-11-13
 ---
 
 # 操作日志
+
+## [2026-11-17] FEATURE | 问题实例删除功能（软删除+自动解绑归因+独立权限）
+
+- 背景：归因规则重构后用户追加需求——建错的问题实例需要可删除；要求确认弹窗提示 + 权限控制。
+- 后端：perms.py 新增 `ticket.issue.delete`（工单列表功能项 order=25，服务重启自动同步菜单）；TicketIssueService.delete_issue——软删除（del_flag='2'，get_issue_by_id 按 del_flag='0' 过滤天然隐藏）+ 事务内遍历 list_tickets_by_issue_id 逐张清空主归因（update_ticket_issue + 内存实体同步置空）并写 ISSUE_ATTRIBUTED 事件（action=unbind_by_issue_delete，含 issue_no 快照）；控制器 DELETE /ticket/issues/{issue_id:int}（CheckUserInterfaceAuth + log_decorator business_type=3，与 relation 删除同模板）。
+- 前端：ticket.js deleteTicketIssue；issue/index.vue 操作列加红色删除按钮（width 220→270）+ handleDelete（$modal.confirm 文案含编号/标题/已绑定工单数影响说明/不可恢复提醒，v-hasPermi 控制）。
+- 测试：test_delete_issue_soft_deletes_and_unbinds_tickets（双工单绑定后删除，断言归因清空+get_issue_by_id 查不到）、test_delete_issue_without_binding_succeeds（空实例直接删）；⚠️坑：测试文件用 TicketIssueDao 忘导入 NameError，已补。15 passed。
+- 部署：服务端重启（权限码注册）+ Web 重建 dist + 角色管理分配权限；无迁移。
+
+## [2026-11-17] FIX+FEATURE | 问题实例归因规则重构（当前工单优先、禁自动建实例）+ 根因分类显示修复
+
+- 背景：用户反馈三问题——①问题实例管理编辑弹窗根因分类下拉无数据；②列表"根因分类"列直显编码；③详情页相似工单点"归入同一问题"会自动新建实例，且重复操作产生多个实例。
+- 根因一（前端缺陷）：`ticket/issue/index.vue` 模板引用 `rootCauseTypeOptions` 但脚本从未定义/加载（该页只加载了 problemPatterns），下拉恒空、列表直显 `rootCauseType` 原值；`severity` 列同样直显编码。
+- 根因二（后端语义）：`TicketIssueService.bind_from_similar` 以相似工单为中心——相似工单无 issue 时 `create_issue_from_ticket` 自动建实例（标题=工单标题的空壳），且不看当前工单已有归属直接改绑。
+- 后端改动：`bind_from_similar` 重写为当前工单优先三分支——当前工单已绑→相似工单归入当前实例；当前未绑相似已绑→当前复用相似实例；双方均未绑→返回 `is_success=False + result.needCreate=True` 不自动创建。删除无调用方的 `create_issue_from_ticket`。测试：`test_bind_from_similar_uses_current_ticket_issue_first`（当前优先）、`test_bind_from_similar_without_issue_returns_need_create`（禁自动建）替换原自动建实例用例，13 passed。
+- 前端改动（TicketDetailOverviewTab）：`bindSimilarIssue` 重构——同实例（本地比较 `issueId`，候选为完整工单实体序列化含该字段）提示后返回；双方未绑直接弹新建弹窗（不走必败请求，request.js 拦截器失败时丢弃 data 载荷故 needCreate 不可靠，后端"均未关联"错误文案作数据陈旧兜底再弹）；新建弹窗预填当前工单信息（与 TicketDetailWithList `buildIssueCreateBindForm` 字段一致），提交= `createAndBindTicketIssue` 建实例绑当前工单 → 再调 `bind-from-similar` 复用同实例绑相似工单。TicketSimilarPanel 新增 `sameIssueCheck` Function prop，同实例候选项隐藏按钮（零新增接口零性能成本）。
+- 前端改动（issue/index.vue）：`rootCauseTypeOptions` 随 `loadProblemPatternOptions` 同接口（getTicketStatClassificationOptions）一并加载；列表根因分类/严重等级列加 formatter 转名称（未命中回退原值兼容历史数据）。
+- 决策：不引入 useOptions hook（该页已有本地选项加载体系，避免双份加载冲突）；独立详情页 `allow-bind-issue=false` 本就只读不受影响。
+- 验证：pytest 13 passed；ruff 过；vite build 过；模板 vue compiler 校验通过（node 直调 compileTemplate 缺 id 报错属工具误报，vite build 为准）。
+- 部署：服务端重启 + Web 重建 dist；无迁移、无 Agent/客户端重打包。文档已同步：ticket_detail.md 问题实例关联章节、ticket/ticket-issue.md、updates/2026-11-17-问题实例归因规则重构与根因分类显示修复.md。
+
+## [2026-11-13] FEATURE | App 用例执行体验改造 + Web 报告时长格式化（六个需求一次落地）
+
+- 用户需求：①执行结果页请求 body 与 json 拆同级 tab；②日志显示全部而非只显示异常；③报告列表时长改时分秒（Web 报告列表同步）；④执行中报告可点击进入明细、3 秒自动刷新提示只在执行中数据上显示；⑤App 用例列表可查看用例详情；⑥套件点击打开套件内容列表。
+- 实现：①`run-detail.vue` 请求区四页签（Query参数/请求头/请求体JSON/请求体Data 同级拆分）；②`normalizeStepLogs` 新增 `full` 字段（before→after→error 顺序拼接）；③新增 `utils/format.js` `formatDurationHms`（非零段拼接/零值省略/不足1秒一位小数），App 两处引用、Web `report/index.vue` 内同口径实现；④`goReport` 删执行中拦截，刷新提示改逐行 `v-if="status===9"`；⑤新增 `pages/case/detail.vue`（概要+用例配置卡+步骤卡片四页签，`normalizeCaseStep`/`normalizeCaseConfig`/`normalizeKeyValueList` 双形态兼容 dict2list 列表与对象），路由 `ROUTE_CASE_DETAIL`、API `getCaseDetail`（`GET /hrm/case/{id}` 既有接口）；⑥套件内容弹层（`GET /qtr/suite/detailList` 既有接口，dataType 1项目/2模块/3用例，用例条目下钻详情，分页触底加载）。
+- 关键点：用例详情接口的 `TRequest.params/headers` 为 `dict2list` 列表形态 `[{key,value,type,enable}]`，与执行历史的 `{k:v}` 对象形态不同——`normalizeKeyValueList` 统一归一，避免详情页键值显示不出来。
+- 验证：App H5 build 通过（pako 的 #ifdef 警告为依赖自带注释，非本次引入）；web build:prod 通过。后端零改动。
+- 部署：App 重打包 + Web 重建 dist。文档：`web/public/docs/mobile_app.md`（用例执行章节）+ `updates/2026-11-13-app-case-experience-rework.md`。
 
 ## [2026-11-07] FIX | client_new 脚本管理编辑器增强：选择文件修复 + 新建模板落盘 + 内容编辑
 

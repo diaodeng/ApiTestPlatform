@@ -74,15 +74,42 @@ async def init_create_table():
         task_run_do as _configuration_task_task_run_do,  # noqa: F401
     )
 
+    # 内网工具箱站点与书签表：显式注册模型保证 create_all 能建出该表。
+    from modules.intranet.entity.do import (
+        intranet_do as _intranet_do,  # noqa: F401
+    )
+
+    # Jenkins 实例与操作审计表：显式注册模型保证 create_all 能建出该表。
+    from modules.jenkins.entity.do import (
+        jenkins_do as _jenkins_do,  # noqa: F401
+    )
+
+    # 后端日志探查拉取记录表：显式注册模型保证 create_all 能建出该表。
+    from modules.ticket.entity.do import (
+        ticket_backend_log_probe_record_do as _ticket_backend_log_probe_record_do,  # noqa: F401
+    )
+
     # 工单飞书群成员本地缓存表：显式注册模型保证 create_all 能建出该表。
     from modules.ticket.entity.do import (
         ticket_feishu_group_member_do as _ticket_feishu_group_member_do,  # noqa: F401
     )
 
+    # 工单AI诊断分层配置与字段字典表：显式注册模型保证 create_all 能建出该表。
+    from modules.ticket.entity.do import (
+        ticket_diag_config_do as _ticket_diag_config_do,  # noqa: F401
+    )
+
+    # 实例概念已合并进绑定（业务类型=jenkins 的启用绑定即实例）：
+    # 旧版独立实例表已废弃；审计表结构从 instance_id 升级为 binding_id+owner_scope，
+    # 旧结构的审计表直接删除（审计数据可丢弃），由下方 create_all 按新模型重建。
+    _drop_legacy_jenkins_tables()
     Base.metadata.create_all(bind=engine)
+    _ensure_credential_binding_owner_scope_column()
     _ensure_large_sys_config_value_column()
     _ensure_ticket_log_pull_ticket_id_nullable()
     _ensure_ticket_log_pull_record_poll_deadline_column()
+    _ensure_ticket_log_pull_record_diagnosis_task_id_column()
+    _ensure_backend_log_probe_record_deep_scan_columns()
     _ensure_celery_task_execution_log_trace_id_column()
     _ensure_celery_periodic_task_execution_mode_column()
     _ensure_hrm_project_business_code_column()
@@ -100,6 +127,7 @@ async def init_create_table():
     _ensure_unidata_export_task_engine_column()
     _ensure_unidata_export_task_agent_code_column()
     _ensure_unidata_datasource_agent_proxy_column()
+    _ensure_unidata_datasource_ai_query_enabled_column()
     _ensure_credential_auth_config_browser_refresh_columns()
     logger.info("数据库连接成功")
     auto_seed_current_sqlite_if_needed()
@@ -182,6 +210,90 @@ def _ensure_ticket_log_pull_ticket_id_nullable():
             )
     except Exception as exc:
         logger.warning(f"检查或升级 ticket_log_pull_record.ticket_id 字段失败: {exc}")
+
+
+def _ensure_ticket_log_pull_record_diagnosis_task_id_column():
+    """
+    为 ticket_log_pull_record 补齐 diagnosis_task_id 字段，兼容旧库。
+    该列承载 AI 自助拉取（ai_self_service 场景）的任务关联，审计追溯用。
+    """
+    if DATABASE_BACKEND != "mysql":
+        return
+
+    try:
+        with engine.begin() as connection:
+            result = (
+                connection.execute(
+                    text(
+                        """
+                        SELECT COLUMN_NAME
+                        FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = DATABASE()
+                          AND TABLE_NAME = 'ticket_log_pull_record'
+                          AND COLUMN_NAME = 'diagnosis_task_id'
+                        """
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if result:
+                return
+            logger.info("检测到 ticket_log_pull_record 缺少 diagnosis_task_id 列，自动补齐")
+            connection.execute(
+                text(
+                    """
+                    ALTER TABLE ticket_log_pull_record
+                    ADD COLUMN diagnosis_task_id VARCHAR(32) NULL
+                    COMMENT '发起本次拉取的AI分析任务ID（ai_self_service场景回填，审计追溯用）'
+                    """
+                )
+            )
+    except Exception as exc:
+        logger.warning(f"检查或升级 ticket_log_pull_record.diagnosis_task_id 字段失败: {exc}")
+
+
+def _ensure_backend_log_probe_record_deep_scan_columns():
+    """
+    为 ticket_backend_log_probe_record 补齐 deep_scan / pod_ips 字段，兼容旧库
+    （2026-11-16 深度探查 + 实例 IP 圈定功能新增列）。
+    """
+    if DATABASE_BACKEND != "mysql":
+        return
+
+    try:
+        with engine.begin() as connection:
+            for column_ddl in (
+                "ADD COLUMN deep_scan TINYINT(1) NOT NULL DEFAULT 0 "
+                "COMMENT '是否深度探查（文件不限大小/目录不限活性）'",
+                "ADD COLUMN pod_ips VARCHAR(1024) NULL "
+                "COMMENT '实例IP白名单（逗号分隔；空=不过滤）'",
+                "ADD COLUMN date_filter VARCHAR(20) NULL "
+                "COMMENT '日期过滤（YYYY-MM-DD；空=全部文件）'",
+            ):
+                column_name = column_ddl.split("ADD COLUMN ", 1)[1].split(" ")[0]
+                result = (
+                    connection.execute(
+                        text(
+                            """
+                            SELECT COLUMN_NAME
+                            FROM information_schema.COLUMNS
+                            WHERE TABLE_SCHEMA = DATABASE()
+                              AND TABLE_NAME = 'ticket_backend_log_probe_record'
+                              AND COLUMN_NAME = :column_name
+                            """
+                        ),
+                        {"column_name": column_name},
+                    )
+                    .mappings()
+                    .first()
+                )
+                if result:
+                    continue
+                logger.info(f"检测到 ticket_backend_log_probe_record 缺少 {column_name} 列，自动补齐")
+                connection.execute(text(f"ALTER TABLE ticket_backend_log_probe_record {column_ddl}"))
+    except Exception as exc:
+        logger.warning(f"检查或升级 ticket_backend_log_probe_record 深度探查字段失败: {exc}")
 
 
 def _ensure_ticket_log_pull_record_poll_deadline_column():
@@ -1129,6 +1241,150 @@ def _ensure_unidata_datasource_agent_proxy_column():
                 )
     except Exception as exc:
         logger.warning(f"检查或升级 unidata_datasource 执行节点代理字段失败: {exc}")
+
+
+def _ensure_unidata_datasource_ai_query_enabled_column():
+    """
+    为数据查询数据源表补齐 ai_query_enabled 列（是否可用于AI分析查询），兼容已按旧结构建表的环境。
+
+    默认 '0'（不开放）：AI 查询权限是独立于页面查询的显式授权，存量数据源不因补列自动开放；
+    需要在数据源配置页逐个开启。
+    """
+    if DATABASE_BACKEND not in {"mysql", "sqlite"}:
+        return
+
+    try:
+        with engine.begin() as connection:
+            if DATABASE_BACKEND == "mysql":
+                column_row = connection.execute(
+                    text(
+                        """
+                        SELECT COLUMN_NAME
+                        FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = DATABASE()
+                          AND TABLE_NAME = 'unidata_datasource'
+                          AND COLUMN_NAME = 'ai_query_enabled'
+                        """
+                    )
+                ).first()
+                if column_row is None:
+                    logger.info("检测到 mysql unidata_datasource 缺少 ai_query_enabled，自动补齐")
+                    connection.execute(
+                        text(
+                            "ALTER TABLE unidata_datasource "
+                            "ADD COLUMN ai_query_enabled VARCHAR(1) NOT NULL DEFAULT '0'"
+                        )
+                    )
+                return
+            columns = {
+                str(row.get("name") or "")
+                for row in connection.execute(text("PRAGMA table_info(unidata_datasource)")).mappings().all()
+            }
+            if "ai_query_enabled" not in columns:
+                logger.info("检测到 sqlite unidata_datasource 缺少 ai_query_enabled，自动补齐")
+                connection.execute(
+                    text("ALTER TABLE unidata_datasource ADD COLUMN ai_query_enabled VARCHAR(1) NOT NULL DEFAULT '0'")
+                )
+    except Exception as exc:
+        logger.warning(f"检查或升级 unidata_datasource AI查询授权字段失败: {exc}")
+
+
+def _drop_legacy_jenkins_tables():
+    """
+    清理 Jenkins 旧版表结构（仅针对昨天版本部署过的库，幂等）：
+    - jenkins_instance：实例概念已合并进绑定（业务类型=jenkins 的启用绑定即实例），整表废弃；
+    - jenkins_build_audit：主键口径从 instance_id 升级为 binding_id+owner_scope，
+      审计数据可丢弃，检测到旧结构（存在 instance_id 列）时删除，由 create_all 按新模型重建。
+    必须在 Base.metadata.create_all 之前执行。
+    """
+    if DATABASE_BACKEND not in {"mysql", "sqlite"}:
+        return
+
+    try:
+        with engine.begin() as connection:
+            if DATABASE_BACKEND == "mysql":
+                # 旧实例表直接废弃
+                connection.execute(text("DROP TABLE IF EXISTS `jenkins_instance`"))
+                # 旧结构审计表（含 instance_id 列）删除重建
+                audit_column_row = connection.execute(
+                    text(
+                        """
+                        SELECT COLUMN_NAME
+                        FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = DATABASE()
+                          AND TABLE_NAME = 'jenkins_build_audit'
+                          AND COLUMN_NAME = 'instance_id'
+                        """
+                    )
+                ).first()
+                if audit_column_row:
+                    logger.info("检测到 jenkins_build_audit 为旧结构（instance_id），删除后按新模型重建")
+                    connection.execute(text("DROP TABLE `jenkins_build_audit`"))
+            else:
+                # sqlite：查 sqlite_master 判断表存在与旧列
+                audit_exists = connection.execute(
+                    text("SELECT name FROM sqlite_master WHERE type='table' AND name='jenkins_build_audit'")
+                ).first()
+                connection.execute(text("DROP TABLE IF EXISTS jenkins_instance"))
+                if audit_exists:
+                    columns = {
+                        row[1]
+                        for row in connection.execute(text("PRAGMA table_info(jenkins_build_audit)").fetchall())
+                    }
+                    if "instance_id" in columns:
+                        logger.info("检测到 jenkins_build_audit 为旧结构（instance_id），删除后按新模型重建")
+                        connection.execute(text("DROP TABLE jenkins_build_audit"))
+    except Exception as exc:  # noqa: BLE001 —— 清理失败不阻断启动（新库无旧表属正常）
+        logger.warning(f"Jenkins 旧表清理跳过: {exc}")
+
+
+def _ensure_credential_binding_owner_scope_column():
+    """
+    为凭证绑定表补齐 owner_scope 列（shared=共享/personal=个人），兼容旧库。
+    个人绑定仅 Jenkins 自助链路当前使用；存量行默认 shared，语义不变。
+    """
+    if DATABASE_BACKEND not in {"mysql", "sqlite"}:
+        return
+
+    try:
+        with engine.begin() as connection:
+            if DATABASE_BACKEND == "mysql":
+                column_row = connection.execute(
+                    text(
+                        """
+                        SELECT COLUMN_NAME
+                        FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = DATABASE()
+                          AND TABLE_NAME = 'auth_credential_binding'
+                          AND COLUMN_NAME = 'owner_scope'
+                        """
+                    )
+                ).first()
+                if column_row:
+                    return
+                logger.info("检测到 auth_credential_binding.owner_scope 缺少，自动补齐")
+                connection.execute(
+                    text(
+                        "ALTER TABLE auth_credential_binding "
+                        "ADD COLUMN owner_scope VARCHAR(16) NOT NULL DEFAULT 'shared' "
+                        "COMMENT '绑定归属范围：shared=共享/personal=个人'"
+                    )
+                )
+            else:
+                columns = {
+                    row[1]
+                    for row in connection.execute(text("PRAGMA table_info(auth_credential_binding)").fetchall())
+                }
+                if "owner_scope" in columns:
+                    return
+                connection.execute(
+                    text(
+                        "ALTER TABLE auth_credential_binding "
+                        "ADD COLUMN owner_scope VARCHAR(16) NOT NULL DEFAULT 'shared'"
+                    )
+                )
+    except Exception as exc:  # noqa: BLE001 —— 加列失败不阻断启动
+        logger.warning(f"auth_credential_binding.owner_scope 加列跳过: {exc}")
 
 
 def _ensure_credential_auth_config_browser_refresh_columns():

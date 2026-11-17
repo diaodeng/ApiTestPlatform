@@ -20,6 +20,7 @@ from module_hrm.entity.vo.run_detail_vo import RunDetailQueryModel
 from module_hrm.entity.vo.run_error_vo import RunErrorQueryModel
 from module_hrm.service.case_service import CurrentUserModel
 from module_hrm.service.report_service import ReportService
+from module_hrm.service.runner.runner_service import fix_orphan_running_reports
 from utils.page_util import PageResponseModel
 from utils.response_util import ResponseUtil
 
@@ -37,6 +38,13 @@ async def report_list(request: Request,
                       ):
     query_info.manager = current_user.user.user_id
     result = await ReportDao.get_list(query_db, query_info, data_scope_sql)
+    # 孤儿报告惰性收敛：当前页有"执行中"报告时批量判定执行实例存活，
+    # 心跳已过期（实例随服务重启/崩溃死亡）的直接修正为已终止，避免永久卡执行中。
+    # 无 running 行时零额外开销（多数请求命中的分支）；收敛失败不影响列表返回。
+    try:
+        await fix_orphan_running_reports(result.rows, operator="报告列表检查")
+    except Exception as e:
+        logger.warning(f"报告列表孤儿收敛失败（忽略，不影响列表返回）：{e}")
     return ResponseUtil.success(model_content=result)
 
 

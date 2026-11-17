@@ -1,6 +1,6 @@
 """服务端运行日志查看服务：目录扫描、分页读取、搜索、实时增量 tail。
 
-只读 server/logs 自身产物（按天分目录的 app.log / error.log / mock.log 及历史平铺文件），
+只读 server/logs 自身产物（按天分目录的 app-*.log / error-*.log / mock-*.log 及历史平铺文件），
 数据源为本地文件系统，不含业务规则；路径白名单收敛在 logs 根目录内，杜绝任意文件读取。
 """
 
@@ -12,15 +12,14 @@ from pathlib import Path
 
 from utils import log_file_reader
 from utils.log_file_reader import LogFileReadError, LogLine, LogSearchHit
-from utils.log_util import log_dir, logger
+from utils.log_util import LOG_ROLE, log_dir, logger
 
-# 支持的日志类型（按天目录内文件名）
-LOG_TYPE_FILE_NAMES = {
-    "app": "app.log",
-    "error": "error.log",
-    "mock": "mock.log",
-}
-# 历史平铺文件匹配（旧版按天单文件，如 2026-05-20.log / error_2026-05-20.log）
+# 支持的日志类型前缀（按天目录内文件名形如 {前缀}-{角色}.log，如 app-api.log / app-celery_worker.log）
+LOG_TYPE_PREFIXES = ("app", "error", "mock")
+# 历史平铺文件匹配（旧版按天单文件，如 2026-05-20.log / error_2026-05-20.log；
+# 旧版无角色后缀的按天目录文件 app.log 同样按"前缀+可选角色段"匹配）
+_LOG_TYPE_NAME_PATTERN = re.compile(r"^(app|error|mock)(?:-[A-Za-z0-9_]+)?\.log$")
+# 历史平铺文件匹配
 _LEGACY_DATE_PATTERN = re.compile(r"^(?:app_)?(\d{4}-\d{2}-\d{2})\.log$")
 _LEGACY_PREFIX_PATTERN = re.compile(r"^(app|error|mock)_(\d{4}-\d{2}-\d{2})\.log$")
 # 单次接口返回的行数上限
@@ -84,7 +83,7 @@ def list_files(date: str) -> list[dict]:
     """
     列出指定日期可查看的日志文件清单。
     :param date: 日期字符串 YYYY-MM-DD
-    :return: dict 列表，含 name、type、size、lineCount、mtimeMs
+    :return: dict 列表，含 name、type（复合类型：前缀或前缀-角色）、size、lineCount、mtimeMs
     :raises LogFileReadError: 日期非法
     """
     date_dir = _safe_date_dir(date)
@@ -94,7 +93,10 @@ def list_files(date: str) -> list[dict]:
     for entry in sorted(date_dir.iterdir(), key=lambda f: f.name):
         if not entry.is_file() or entry.suffix != ".log" or entry.name.endswith(LINE_INDEX_SUFFIX_ALIAS):
             continue
-        log_type_code = entry.name.replace(".log", "") if entry.name.replace(".log", "") in LOG_TYPE_FILE_NAMES else ""
+        # 文件名形如 app-api.log / error-celery_worker.log，去掉 .log 即复合类型代码；
+        # 不匹配白名单前缀的文件（行索引、临时文件等）类型置空，仅展示不可读
+        name_without_suffix = entry.name.replace(".log", "")
+        log_type_code = name_without_suffix if _LOG_TYPE_NAME_PATTERN.match(entry.name) else ""
         meta = log_file_reader.ensure_line_index(entry)
         files.append(
             {
@@ -114,22 +116,45 @@ LINE_INDEX_SUFFIX_ALIAS = ".lineidx"
 
 def _resolve_date_file(date: str, log_type: str) -> Path:
     """
-    按日期+日志类型解析出日志文件绝对路径（白名单三类型，杜绝任意文件名）。
+    按日期+复合日志类型解析出日志文件绝对路径（白名单前缀校验，杜绝任意文件名）。
+
+    复合类型格式为 "{前缀}" 或 "{前缀}-{角色}"（如 app / app-api / app-celery_worker）：
+    - 前缀-{角色}：优先精确匹配该角色文件；角色文件不存在时回退"该前缀任意角色文件"，
+      兼容部署角色名调整或旧日志目录（如拿 api 角色查询但目录里只有 app-celery_worker.log）。
+    - 纯前缀（如 app）：优先匹配本进程角色文件（app-{LOG_ROLE}.log，兼容旧版目录里
+      的无后缀文件 app.log），都没有则回退该前缀任意角色文件（单角色部署场景）。
     新式按天目录优先；目录不存在时回退历史平铺文件（app→YYYY-MM-DD.log，其余→前缀_日期.log）。
+
     :param date: 日期字符串
-    :param log_type: app / error / mock
+    :param log_type: 复合日志类型（app / error / mock，可带 -角色 后缀）
     :return: 文件路径
     :raises LogFileReadError: 类型不在白名单或文件不存在
     """
-    file_name = LOG_TYPE_FILE_NAMES.get(str(log_type or ""))
-    if not file_name:
+    type_text = str(log_type or "").strip()
+    prefix, _, role = type_text.partition("-")
+    if prefix not in LOG_TYPE_PREFIXES or (role and not re.fullmatch(r"[A-Za-z0-9_]+", role)):
         raise LogFileReadError("TYPE_INVALID", f"不支持的日志类型: {log_type}")
     date_dir = _safe_date_dir(date)
-    candidate = date_dir / file_name
-    if candidate.is_file() or date_dir.is_dir():
-        return candidate
+    if date_dir.is_dir():
+        # 组装候选文件名列表：精确匹配优先，回退无后缀旧名与本进程角色名
+        candidates = []
+        if role:
+            candidates.append(f"{prefix}-{role}.log")
+            candidates.append(f"{prefix}-{LOG_ROLE}.log")
+        else:
+            candidates.append(f"{prefix}-{LOG_ROLE}.log")
+        candidates.append(f"{prefix}.log")
+        for candidate_name in candidates:
+            candidate = date_dir / candidate_name
+            if candidate.is_file():
+                return candidate
+        # 前缀任意角色回退：按文件名排序取第一个该前缀文件
+        for entry in sorted(date_dir.iterdir(), key=lambda f: f.name):
+            if entry.is_file() and entry.name.startswith(f"{prefix}-") and entry.suffix == ".log":
+                return entry
+        # 目录存在但无该前缀文件：继续走历史平铺回退，保持与旧行为一致的错误口径
     # 历史平铺文件回退：app 类型即日期同名文件，error/mock 带前缀
-    legacy_name = f"{date}.log" if log_type == "app" else f"{log_type}_{date}.log"
+    legacy_name = f"{date}.log" if prefix == "app" else f"{prefix}_{date}.log"
     return _logs_root() / legacy_name
 
 
@@ -146,7 +171,7 @@ def read_page(date: str, log_type: str, page: int, page_size: int) -> dict:
     lines, total = log_file_reader.read_page_lines(path, page, min(page_size, MAX_PAGE_SIZE))
     size = max(10, min(int(page_size or log_file_reader.DEFAULT_PAGE_SIZE), MAX_PAGE_SIZE))
     return {
-        "file": f"{date}/{LOG_TYPE_FILE_NAMES.get(log_type, log_type)}",
+        "file": f"{date}/{path.name}",
         "lines": [_line_to_dict(line) for line in lines],
         "totalLines": total,
         "page": max(1, int(page or 1)),
@@ -169,7 +194,7 @@ def read_tail(date: str, log_type: str, tail_size: int) -> dict:
     # loguru 每行必带换行，最后一行偏移+行长≈文件大小，用行偏移保证与增量读取坐标系一致。
     offset = _offset_after_last_line(path, total)
     return {
-        "file": f"{date}/{LOG_TYPE_FILE_NAMES.get(log_type, log_type)}",
+        "file": f"{date}/{path.name}",
         "lines": [_line_to_dict(line) for line in lines],
         "totalLines": total,
         "offset": offset,
