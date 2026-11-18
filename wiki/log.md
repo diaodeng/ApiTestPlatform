@@ -8,6 +8,16 @@ updated: 2026-11-18
 
 # 操作日志
 
+## [2026-11-18] FIX | 相似工单归因按钮未隐藏（投影白名单丢失issueId）
+
+- 背景：用户报 prod INC00001846424 与相似工单 INC00001939452/INC00001857539 已同属一问题但"归入同一问题"按钮仍显示。
+- prod 数据验证（pymysql 只读）：三工单 issue_id 全=2041758864608256（ISS202608212041758864604160 广告信息记录导致数据库锁竞争），del_flag=0，数据正确——问题不在数据。
+- 根因：`TicketReadService._project_similar_item` 投影白名单无 issue_id——相似服务层返回完整实体（含 issueId），但这层摘要投影把它截断，前端 isSameIssue 拿到的 item.issueId 恒 undefined → 判定恒 false → 按钮恒显。11-17 实现时只验证到相似服务层，漏查了 read 层投影（AI payload 瘦身加的白名单）。
+- 修复：TicketSimilarItemModel 加 issue_id 字段（str|None）+ _project_similar_item 白名单补 issue_id（_stringify_id 字符串化防雪花精度丢失）。
+- 验证：ruff 过；test_ticket_read_service+test_ticket_similarity_cache 11 passed；冒烟 model_dump(by_alias=True) 输出 issueId='2041758864608256'。
+- 注意：相似结果有进程内缓存（TicketSimilarResultCacheService，ready/disabled 才写），重启服务端即清；纯后端修复，部署只需服务端重启。
+- 教训：跨层字段链路验证必须打通到"响应模型"——投影白名单是字段静默截断的高发点（防膨胀白名单与业务新字段需求天然冲突）。
+
 ## [2026-11-18] FEATURE | 大数据查询编辑器多标签页
 
 - 触发：用户红框指编辑器上方空白区，要求 SQL 编辑器支持多 tab 并行编辑。
