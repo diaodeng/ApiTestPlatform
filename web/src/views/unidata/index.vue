@@ -262,7 +262,7 @@
         <span class="structure-fullname">{{ structureTable.fullName }}</span>
         <span class="structure-count">共 {{ structureColumns.length }} 个字段</span>
       </div>
-      <el-table v-loading="structureLoading" :data="structureColumns" size="small" border max-height="420">
+      <el-table v-loading="structureLoading" :data="structureColumns" size="small" border max-height="56vh">
         <el-table-column type="index" label="#" width="50" />
         <el-table-column prop="name" label="字段名" min-width="180" show-overflow-tooltip />
         <el-table-column prop="type" label="类型" width="150" show-overflow-tooltip />

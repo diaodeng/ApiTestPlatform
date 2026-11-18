@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" title="大批量导出（>1 万行）" width="75%" append-to-body @open="onOpen" @close="onClose">
+  <el-dialog v-model="visible" title="大批量导出（>1 万行）" width="75%" top="7vh" append-to-body @open="onOpen" @close="onClose">
     <el-tabs v-model="activeTab">
       <!-- 视图一：发起 -->
       <el-tab-pane label="发起导出" name="create">
@@ -15,7 +15,7 @@
           <el-form-item label="SQL" required>
             <SqlAceEditor
               v-model="form.sql"
-              height="180px"
+              height="24vh"
               :show-save="false"
               placeholder="输入单条只读 SQL；支持 ${变量名}，建议带分区（dt）条件——每批都会重新执行基础查询"
               class="batch-sql-editor"
@@ -75,7 +75,7 @@
 
       <!-- 视图二：我的任务 -->
       <el-tab-pane label="我的任务" name="tasks">
-        <el-table v-loading="tasksLoading" :data="tasks" size="small" border max-height="420">
+        <el-table v-loading="tasksLoading" :data="tasks" size="small" border max-height="56vh">
           <el-table-column prop="taskId" label="任务" width="70" />
           <el-table-column label="任务名称" min-width="150" show-overflow-tooltip>
             <template #default="{ row }">{{ row.taskName || '大数据导出' }}</template>
@@ -125,7 +125,7 @@
   </el-dialog>
 
   <!-- 任务详情弹窗：查看完整 SQL（列表列宽有限只能省略显示）与任务基础信息 -->
-  <el-dialog v-model="detailVisible" title="导出任务详情" width="60%" append-to-body>
+  <el-dialog v-model="detailVisible" title="导出任务详情" width="60%" top="8vh" append-to-body>
     <template v-if="detailTask">
       <el-descriptions :column="2" size="small" border>
         <el-descriptions-item label="任务">#{{ detailTask.taskId }} {{ detailTask.taskName || '大数据导出' }}</el-descriptions-item>
@@ -450,7 +450,7 @@ onBeforeUnmount(stopPolling)
 .batch-detail-sql-head { display: flex; align-items: center; justify-content: space-between; margin: 12px 0 6px; color: var(--el-text-color-secondary); font-size: 12px; }
 .batch-detail-sql {
   margin: 0;
-  max-height: 260px;
+  max-height: 44vh;
   overflow: auto;
   padding: 10px 12px;
   background: var(--el-fill-color-light);

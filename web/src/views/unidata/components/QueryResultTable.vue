@@ -95,12 +95,12 @@
     </div>
 
     <!-- 单行详情：字段名+类型+完整值逐行展示（完整列，不受列设置影响），支持单字段复制与整行复制 -->
-    <el-dialog v-model="rowDetailVisible" :title="`行详情 · 第 ${rowDetailIndex + 1} 行`" width="640px" append-to-body>
+    <el-dialog v-model="rowDetailVisible" :title="`行详情 · 第 ${rowDetailIndex + 1} 行`" width="min(680px, 92vw)" top="8vh" append-to-body>
       <div class="row-detail-head">
         <span>共 {{ rowDetailFields.length }} 列（完整列，不受列设置影响）</span>
         <el-button link type="primary" size="small" @click="copyRowDetail">复制整行（TSV）</el-button>
       </div>
-      <el-table :data="rowDetailFields" size="small" border max-height="420">
+      <el-table :data="rowDetailFields" size="small" border max-height="62vh">
         <el-table-column label="字段" width="220">
           <template #default="{ row }">
             <div class="col-header">

@@ -18,6 +18,13 @@ updated: 2026-11-18
 - 注意：相似结果有进程内缓存（TicketSimilarResultCacheService，ready/disabled 才写），重启服务端即清；纯后端修复，部署只需服务端重启。
 - 教训：跨层字段链路验证必须打通到"响应模型"——投影白名单是字段静默截断的高发点（防膨胀白名单与业务新字段需求天然冲突）。
 
+## [2026-11-18] TWEAK | 大数据查询弹窗高度按视口自适应
+
+- 触发：用户反馈新作弹窗（行详情等）高度都偏低。根因不是 EP 默认——内容区写死像素（表格 max-height 380/420、SQL 区 260px、编辑器 200px）+ EP 弹窗默认 top 15vh，高分屏留白明显。
+- 实现：表格类 max-height 改 56~62vh（el-table 的 max-height 支持 CSS 字符串，parseHeight 原样透传）、任务详情 SQL 区 44vh、常用 SQL 编辑器 200→300px；六个弹窗 top 统一 7~8vh。小屏折算后与原像素相当，大屏自动变高。
+- 验证：`npm run build:prod` 通过；更新记录 `2026-11-18-unidata-dialog-heights.md`（history 已加）。涉及 QueryResultTable/BatchExportDialog/SqlSnippetDialog/QueryHistoryDialog 四个组件，纯样式。
+- 追加（同日，用户追问"是否都是定死尺寸"后全量盘点）：剩余固定值自适应——行详情宽 min(680px,92vw)、数据源表单宽 min(640px,92vw)、表结构表格 56vh、常用SQL编辑器 34vh、批量导出编辑器 24vh（SqlAceEditor 的 height 直接进 calc 表达式，vh 字符串可用）。保留：表格"固定窄列+min-width 弹性列"（el-table 响应式模式本身）、列设置弹层 240px 滚动区。页面主体（编辑器/结果区分栏、结果表高度 ResizeObserver 实测）此前即为响应式。
+
 ## [2026-11-18] TWEAK | 执行历史与常用 SQL 拆为直出按钮
 
 - 触发：用户反馈两高频入口藏在「查询记录 ▾」下拉里不好发现，要求挪到外面。
