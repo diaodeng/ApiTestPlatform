@@ -97,7 +97,7 @@ web/public/docs/exception-alert.md          # 用户说明
 
 ## 配置可视化（2026-11-18 补充）
 
-- 配置卡落点：服务端日志页底部 el-collapse 折叠区（`ExceptionAlertConfigCard.vue`，懒加载不影响首屏）——选日志中心而非系统配置页的原因：告警与日志同属运维监控场景，且系统配置页定位是平台基础配置（2026-11-18 方案评审结论：系统配置页"单页平铺+一次 PUT 更新 11 键"结构待改造，新配置项默认走域自治，见方案分析会话记录）；
+- 配置卡落点：服务端日志页顶部「异常告警设置」按钮 → 弹窗（`ExceptionAlertConfigCard.vue`，destroy-on-close 懒加载）——首版用底部折叠区，用户反馈折叠方式不友好改为按钮+弹窗；选日志中心而非系统配置页的原因：告警与日志同属运维监控场景，且系统配置页定位是平台基础配置（2026-11-18 方案评审结论：系统配置页"单页平铺+一次 PUT 更新 11 键"结构待改造，新配置项默认走域自治，见方案分析会话记录）；
 - 接口：`GET/PUT /monitor/exception-alert/config`（controller 在 `monitor_log/controller/exception_alert_config_controller.py`，与日志同域）；查看复用 `monitor:serverlog:view`，保存独立权限 `monitor:exceptionAlert:config`；
 - 校验收紧：`save_alert_config` 新增——时段 start>=end 拒绝保存（原扫描侧兜底全天容易掩盖配置错误）、去重窗口 1~1440、电话加急开启时强制依赖飞书渠道+openIds+凭证；appSecret 空值沿用原配置由 controller 处理（凭证提醒同范式）；
 - 按用户指示仅实施方案①（异常告警配置卡），系统配置页按块保存改造等其余步骤暂缓。

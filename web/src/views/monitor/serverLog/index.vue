@@ -27,6 +27,7 @@
         </el-form-item>
         <el-form-item>
           <el-button icon="Refresh" @click="reloadCurrent">重新加载</el-button>
+          <el-button icon="Setting" @click="alertConfigVisible = true">异常告警设置</el-button>
         </el-form-item>
       </el-form>
       <el-form :inline="true" @submit.prevent>
@@ -108,12 +109,17 @@
       </div>
     </el-card>
 
-    <!-- 异常告警配置（折叠区，默认收起；保存需 monitor:exceptionAlert:config 权限） -->
-    <el-collapse v-model="alertCollapse" class="alert-collapse">
-      <el-collapse-item title="异常告警配置" name="alert">
-        <exception-alert-config-card />
-      </el-collapse-item>
-    </el-collapse>
+    <!-- 异常告警设置弹窗（懒加载配置卡；保存需 monitor:exceptionAlert:config 权限） -->
+    <el-dialog
+      v-model="alertConfigVisible"
+      title="异常告警设置"
+      width="920px"
+      top="5vh"
+      destroy-on-close
+      append-to-body
+    >
+      <exception-alert-config-card v-if="alertConfigVisible" />
+    </el-dialog>
   </div>
 </template>
 
@@ -129,9 +135,9 @@ import {
   searchServerLogs,
 } from '@/api/monitor/serverLog';
 
-// 异常告警配置卡懒加载：展开折叠区才拉取配置与推送渠道，不拖慢日志页首屏
+// 异常告警设置弹窗：配置卡懒加载（destroy-on-close），点设置按钮才拉取配置与推送渠道
 const exceptionAlertConfigCard = defineAsyncComponent(() => import('./ExceptionAlertConfigCard.vue'));
-const alertCollapse = ref([]);
+const alertConfigVisible = ref(false);
 
 // 日期下拉选项（新式按天目录 + 历史平铺归并）
 const dateOptions = ref([]);
@@ -587,9 +593,5 @@ loadDates().then(async () => {
   color: inherit;
   padding: 0 1px;
   border-radius: 2px;
-}
-
-.alert-collapse {
-  margin-top: 12px;
 }
 </style>
