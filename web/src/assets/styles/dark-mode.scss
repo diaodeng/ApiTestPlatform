@@ -123,4 +123,38 @@ html.dark {
   .app-container {
     background-color: transparent;
   }
+
+  // ---------- 设置抽屉（布局设置面板） ----------
+  // 抽屉内标题/选项文字写死 rgba(0,0,0,x)（黑字），暗色下不可见，统一换浅色
+  .el-drawer {
+    background-color: #1d1e1f !important;
+
+    .setting-drawer-title,
+    .drawer-title {
+      color: #e5eaf3 !important;
+    }
+
+    .drawer-item {
+      color: #a3a6ad !important;
+    }
+
+    // 主题预选卡（深色/浅色侧边栏示意图）选中角标
+    .setting-drawer-block-checbox-selectIcon {
+      color: var(--el-color-primary-light-4) !important;
+    }
+
+    // 主题色选择器与开关在暗色抽屉里由 Element Plus 变量自动适配，无需额外处理
+  }
+
+  // ---------- 全局表格表头 ----------
+  // ruoyi.scss 对表头写了 #f8f8f9 !important（浅色），暗色下必须用同样带
+  // !important 且带 html.dark 前缀（特异性更高）的规则压回来，否则表头钉死亮色
+  .el-table {
+    .el-table__header-wrapper th,
+    .el-table__fixed-header-wrapper th {
+      background-color: #262727 !important;
+      color: #a3a6ad !important;
+      border-bottom: 1px solid var(--el-border-color-lighter) !important;
+    }
+  }
 }

@@ -78,6 +78,8 @@
 	.el-table__header-wrapper, .el-table__fixed-header-wrapper {
 		th {
 			word-break: break-word;
+			// 表头底色：浅色模式写死浅灰；暗色模式改用 Element Plus 暗色表头变量。
+			// 原 #f8f8f9 !important 在暗色下会把表头钉死成亮色，故 dark 下换变量并保留 important 对齐原优先级。
 			background-color: #f8f8f9 !important;
 			color: #515a6e;
 			height: 40px !important;
