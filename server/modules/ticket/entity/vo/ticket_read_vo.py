@@ -81,6 +81,8 @@ class TicketSimilarItemModel(BaseModel):
     status: str | None = None
     project_name: str | None = None
     module_name: str | None = None
+    # 候选工单归属的问题实例ID（字符串化防精度丢失），前端据此隐藏"归入同一问题"按钮
+    issue_id: str | None = None
     issue_type_id: str | None = None
     issue_type_name: str | None = None
     problem_pattern_code: str | None = None

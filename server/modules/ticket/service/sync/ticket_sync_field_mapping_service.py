@@ -920,6 +920,10 @@ class TicketSyncFieldMappingService:
     ) -> tuple[int | None, str]:
         """
         外部推送人员先按显式映射表解析，再用多维表格邮箱匹配本地用户；失败时只保留名称。
+
+        名称口径：始终使用外部系统传入的原始名称，禁止用内部昵称覆盖（外部名称方便识别，
+        内部昵称可自定义漂移）；仅当外部名称为空且邮箱匹配到本地用户时，才用内部昵称补名称。
+        匹配失败时 ID 返回 None（由调用方决定是否保留旧 ID，标准是置空），名称原样返回。
         :param db: 数据库会话
         :param person_text: 外部人员名称
         :param person_email: 多维表格或入参补充邮箱
@@ -942,7 +946,8 @@ class TicketSyncFieldMappingService:
             or (matched_mapping or {}).get("name")
             or source_text
         ).strip()
-
+        # 外部原始名称：映射命中时映射配置里的名称也属于"外部配置的名称"，优先级低于外部传入文本。
+        external_name = source_text or mapped_user_name
         if mapped_user_id:
             user = (
                 db.query(SysUser)
@@ -954,14 +959,14 @@ class TicketSyncFieldMappingService:
                 .first()
             )
             if user:
-                # 显示名统一昵称优先：user_name 是登录名（如 panda），nick_name 才是对外展示名（如 熊杰）。
-                return user.user_id, user.nick_name or user.user_name or mapped_user_name
-
+                # 命中显式映射：ID 用映射的，名称仍用外部原始名称（外部名为空才用内部昵称补）。
+                return user.user_id, external_name or (user.nick_name or user.user_name)
         lookup_email = mapped_email or str(person_email or "").strip()
         if lookup_email:
             user = cls.resolve_sys_user_by_email(db, lookup_email)
             if user:
-                return user.user_id, user.nick_name or user.user_name or mapped_user_name
+                # 邮箱匹配成功：ID 用邮箱命中的本地用户，名称保持外部原始名称。
+                return user.user_id, external_name or (user.nick_name or user.user_name)
 
         if matched_mapping and mapped_user_name:
             user = (
@@ -974,9 +979,9 @@ class TicketSyncFieldMappingService:
                 .first()
             )
             if user:
-                return user.user_id, user.nick_name or user.user_name or mapped_user_name
+                return user.user_id, external_name or (user.nick_name or user.user_name)
 
-        return None, mapped_user_name or source_text
+        return None, external_name
 
     @classmethod
     def resolve_remote_assignee_by_email_or_name(
@@ -988,6 +993,9 @@ class TicketSyncFieldMappingService:
     ) -> tuple[int | None, str]:
         """
         远端拉取人员只按邮箱或名称关联本地用户，禁止使用跨环境用户 ID。
+
+        名称口径：始终使用远端传入的原始名称，禁止用内部昵称覆盖；仅当远端名称为空
+        且邮箱匹配到本地用户时，才用内部昵称补名称。未命中时只返回名称不返回 ID。
         :param db: 数据库会话
         :param assignee_email: 远端处理人邮箱
         :param assignee_name: 远端处理人名称
@@ -1008,8 +1016,8 @@ class TicketSyncFieldMappingService:
                 .first()
             )
             if user:
-                # 显示名统一昵称优先：user_name 是登录名（如 panda），nick_name 才是对外展示名（如 熊杰）。
-                return user.user_id, user.nick_name or user.user_name or normalized_name
+                # 邮箱命中：ID 用本地用户，名称保持远端原始名称（远端名为空才用内部昵称补）。
+                return user.user_id, normalized_name or (user.nick_name or user.user_name)
         if normalized_name:
             user = (
                 db.query(SysUser)
@@ -1025,7 +1033,8 @@ class TicketSyncFieldMappingService:
                 .first()
             )
             if user:
-                return user.user_id, user.nick_name or user.user_name or normalized_name
+                # 名称命中：ID 用本地用户，名称保持远端原始名称。
+                return user.user_id, normalized_name
         return None, normalized_name or normalized_email
 
     @classmethod

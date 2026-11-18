@@ -1220,17 +1220,21 @@ class TicketLogPullService:
                 reason="当前日志拉取任务仍在执行中",
             )
             return CrudResponseModel(is_success=False, message="当前日志拉取任务仍在执行中，暂不能重新拉取")
-        payload = cls._build_retry_payload(record)
+        payload, payload_error = cls._build_retry_payload(record)
         if not payload:
+            skip_reason = "当前记录缺少可重新拉取的原始参数"
+            # 校验器真实失败原因拼进链路日志，便于排查；前端文案保持简洁统一
+            if payload_error:
+                skip_reason = f"{skip_reason}：{payload_error}"
             cls._log_chain_step(
                 query_db,
                 ticket_id=record.ticket_id,
                 record_id=record.id,
                 step="retry-log-pull",
                 status="skipped",
-                reason="当前记录缺少可重新拉取的原始参数",
+                reason=skip_reason,
             )
-            return CrudResponseModel(is_success=False, message="当前记录缺少可重新拉取的原始参数")
+            return CrudResponseModel(is_success=False, message=skip_reason)
         if not str(payload.environment or "").strip():
             cls._log_chain_step(
                 query_db,
@@ -4758,11 +4762,11 @@ class TicketLogPullService:
         )
 
     @classmethod
-    def _build_retry_payload(cls, record: TicketLogPullRecord) -> TicketLogPullCreateModel | None:
+    def _build_retry_payload(cls, record: TicketLogPullRecord) -> tuple[TicketLogPullCreateModel | None, str]:
         """
         从历史记录恢复重新拉取所需的提交参数。
         :param record: 日志拉取记录
-        :return: 可重新提交的创建模型
+        :return: (可重新提交的创建模型, 校验失败原因)；模型为 None 时原因非空，用于链路日志透出真实失败点
         """
         command_content = (
             dict(record.command_content)
@@ -4778,6 +4782,9 @@ class TicketLogPullService:
             "vendorId": record.vendor_id,
             "storeId": str(record.store_id or "").strip(),
             "posNo": record.pos_no,
+            # 重试延续原工单：提前注入 ticketId，保证校验口径与首次提交一致，
+            # 否则"自动AI分析必须关联工单"的校验器会在 ticket_id 缺失时误杀本可重试的记录。
+            "ticketId": record.ticket_id,
             "commandDataType": record.command_data_type,
             "environment": record.environment,
             "fileMaxSize": cls._parse_positive_int(
@@ -4831,10 +4838,11 @@ class TicketLogPullService:
             if isinstance(automation.get("autoAiAnalysisCondition"), dict):
                 payload_data["autoAiAnalysisCondition"] = automation.get("autoAiAnalysisCondition")
         try:
-            return TicketLogPullCreateModel.model_validate(payload_data)
+            return TicketLogPullCreateModel.model_validate(payload_data), ""
         except Exception as exc:
+            # 校验失败必须透出真实原因，避免笼统的"缺少原始参数"掩盖根因（如：未关联工单时不能启用自动AI分析）。
             logger.warning(f"恢复日志拉取参数失败: {exc}")
-            return None
+            return None, str(exc)
 
     @classmethod
     def _normalize_command_content(cls, content: Any) -> dict[str, str]:
@@ -6537,17 +6545,21 @@ class TicketLogPullService:
                 reason="当前日志拉取任务仍在执行中",
             )
             return CrudResponseModel(is_success=False, message="当前日志拉取任务仍在执行中，暂不能重新拉取")
-        payload = cls._build_retry_payload(record)
+        payload, payload_error = cls._build_retry_payload(record)
         if not payload:
+            skip_reason = "当前记录缺少可重新拉取的原始参数"
+            # 校验器真实失败原因拼进链路日志，便于排查；前端文案保持简洁统一
+            if payload_error:
+                skip_reason = f"{skip_reason}：{payload_error}"
             await cls._log_chain_step_async(
                 query_db,
                 ticket_id=record.ticket_id,
                 record_id=record.id,
                 step="retry-log-pull",
                 status="skipped",
-                reason="当前记录缺少可重新拉取的原始参数",
+                reason=skip_reason,
             )
-            return CrudResponseModel(is_success=False, message="当前记录缺少可重新拉取的原始参数")
+            return CrudResponseModel(is_success=False, message=skip_reason)
         if not str(payload.environment or "").strip():
             await cls._log_chain_step_async(
                 query_db,

@@ -225,6 +225,8 @@ class TicketReadService:
             "status": item.get("status"),
             "project_name": item.get("projectName") or item.get("project_name"),
             "module_name": item.get("moduleName") or item.get("module_name"),
+            # 候选归属问题实例ID（字符串化）：前端据此隐藏"归入同一问题"按钮（已同实例无需归因）
+            "issue_id": cls._stringify_id(item.get("issueId") or item.get("issue_id")),
             "issue_type_id": cls._stringify_id(item.get("issueTypeId") or item.get("issue_type_id")),
             "issue_type_name": item.get("issueTypeName") or item.get("issue_type_name"),
             "problem_pattern_code": item.get("problemPatternCode") or item.get("problem_pattern_code"),

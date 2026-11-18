@@ -15,6 +15,17 @@
     @change="handleChange"
   >
     <el-option
+      v-if="emptyOption"
+      key="__person_empty_sentinel__"
+      label="（未指定）"
+      :value="emptySentinelValue"
+    >
+      <div class="user-option">
+        <span>（未指定）</span>
+        <span class="phone">人员为空</span>
+      </div>
+    </el-option>
+    <el-option
       v-for="item in options"
       :key="item.userId"
       :label="item.label"
@@ -47,10 +58,18 @@ const props = defineProps({
   multiple: {
     type: Boolean,
     default: false
+  },
+  // 是否展示"（未指定）"伪选项：用于筛选人员字段为空的工单（哨兵值 none，后端 DAO 识别）。
+  emptyOption: {
+    type: Boolean,
+    default: false
   }
 })
 
 const emit = defineEmits(['update:modelValue', 'change'])
+
+// 哨兵值需与后端 ticket_dao.PERSON_EMPTY_SENTINEL 保持一致。
+const emptySentinelValue = 'none'
 
 const loading = ref(false)
 const options = ref([])
@@ -143,6 +162,8 @@ function remoteSearch(keyword) {
 
 function handleChange(value) {
   if (props.multiple) {
+    // 哨兵值 "none"（人员为空）必须保留在值里传给后端（DAO 识别后转 IS NULL 条件），
+    // 仅过滤 rawLabel 占位值。
     const values = normalizeModelValues(value).filter(item => item !== rawOptionValue)
     const selectedItems = options.value.filter(item => values.some(userId => String(userId) === String(item.userId)))
     emit('update:modelValue', values)
@@ -150,6 +171,7 @@ function handleChange(value) {
     return
   }
   const selected = options.value.find(item => String(item.userId) === String(value))
+  // 哨兵值原样传出；rawLabel 占位值视为未选择。
   emit('update:modelValue', value === rawOptionValue ? undefined : value)
   emit('change', selected || null)
 }

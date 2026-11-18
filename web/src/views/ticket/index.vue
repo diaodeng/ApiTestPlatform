@@ -294,6 +294,7 @@
           <UserSelect
             v-model="queryParams.currentAssigneeIds"
             multiple
+            empty-option
             :initial-option="queryCurrentAssigneeOption"
             @change="handleQueryCurrentAssigneeChange"
           />
@@ -302,6 +303,7 @@
           <UserSelect
             v-model="queryParams.firstLineAssigneeIds"
             multiple
+            empty-option
             :initial-option="queryFirstLineAssigneeOption"
             @change="handleQueryFirstLineAssigneeChange"
           />
@@ -310,6 +312,7 @@
           <UserSelect
             v-model="queryParams.internalOwnerIds"
             multiple
+            empty-option
             :initial-option="queryInternalOwnerOption"
             @change="handleQueryInternalOwnerChange"
           />
