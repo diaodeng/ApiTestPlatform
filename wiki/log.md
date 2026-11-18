@@ -8,6 +8,22 @@ updated: 2026-11-18
 
 # 操作日志
 
+## [2026-11-18] FEATURE | 大批量导出入口移出结果区 + 查询结果单行详情
+
+- 触发：用户指出①「导出任务…」挂在结果区导出下拉，不查询就没有入口，但任务创建/查看与查询结果无关；②要求结果表格加单行详情。
+- 实现：①入口迁移——结果区「导出 ▾」只留已加载结果 Excel/CSV；编辑器操作行新增常驻「大批量导出 ▾」（发起=网关家族数据源+当前标签有 SQL；我的导出任务=不校验数据源类型，任务按人展示与当前数据源无关），`onResultExport` 瘦身为仅 xlsx/csv，新 `onBatchExportCommand`。②单行详情——QueryResultTable 每行固定右侧「详情」列（width 70，fixed=right 宽表滚动仍可见），弹窗按完整列逐字段展示（name/type/value，value 用 formatCell 展示格式、pre-wrap 换行、不受列设置影响），单字段复制=展示文本、复制整行=表头+数据两行 TSV；与 App 端点行看详情能力对齐。
+- 顺带修正用户说明两处遗留过时：功能说明开头与执行节点小节仍写"执行节点不支持大批量导出"（11-13 已支持），统一为支持口径。
+- GitNexus：QueryResultTable.vue 上游仅 index.vue，LOW（索引落后 71 提交为 rebase 带入的上游提交，该文件上游无改动）。
+- 验证：`npm run build:prod` 通过。文档：unidata_query.md（操作分组/结果表格/大批量导出入口/使用步骤6/第10行修正）+ 更新记录 `2026-11-18-unidata-export-entry-and-row-detail.md`（history 已加）+ 设计说明（unidata-result-export.md、unidata-batch-export.md 追加章节）。
+- 遗留：未实机回归（新入口、行详情弹窗、宽表固定列）。
+
+## [2026-11-18] FEATURE | 大数据查询结果区与编辑器标签页绑定
+
+- 触发：用户指出多标签只绑了编辑区，结果区也应跟随标签——切回标签要看该标签自己的查询结果。
+- 实现：`tabResultStates` Map（key=标签 id，value={result,error,rawVisible}）内存持有各标签结果；`queryResult/queryError/errorRawVisible` 改可写 computed 代理当前标签（getter 纯读、setter 懒建），模板/导出/错误面板零改动。runQuery 发请求前捕获 requestTabId，then/catch 写发起标签的 state——执行中切标签不串页；markError 仅发起标签仍激活时执行；queryError setter 保留"错误变化自动收起堆栈"原行为；关标签 delete 释放。结果不落盘（1 万行体量超草稿量级），刷新清空、草稿仍恢复。
+- 验证：`npm run build:prod` 通过。文档：unidata_query.md 多标签 bullet 补结果绑定 + 更新记录 `2026-11-18-unidata-editor-tabs-result-binding.md`（history 已加）+ 设计说明追加章节。
+- 遗留：queryLoading 仍全局（同时只跑一个查询，可接受）；未实机回归切标签结果恢复/执行中切页场景。
+
 ## [2026-11-18] FEATURE | 大数据查询编辑器多标签页
 
 - 触发：用户红框指编辑器上方空白区，要求 SQL 编辑器支持多 tab 并行编辑。
@@ -17,6 +33,7 @@ updated: 2026-11-18
 - 验证：`npm run build:prod` 通过（首跑命中已知偶发 worker 崩溃 PostQueuedCompletionStatus，重跑 exit 0，与 10-29 wiki 记录同款现象）。
 - 文档：用户说明 unidata_query.md 新增「编辑器多标签」bullet + FAQ 草稿恢复条目；更新记录 `2026-11-18-unidata-sql-editor-tabs.md`（history.md 已加条目）；设计说明 `wiki/features/unidata-sql-editor-tabs.md`（新建）。
 - 遗留：未实机回归（多标签切换/关闭确认/刷新恢复/存储配额满）；标签持久化含完整 SQL 文本，若用户单机敏感语句多可后续加"清除草稿"入口。
+- 追加（同日）：重命名 dblclick 从标签文字 span 改为标签栏容器事件委托（经 `.el-tabs__item` 的 DOM id `tab-{name}` 反查标签，EP tab-nav 源码已核实）——用户反馈双击标签内边距空白无反应，现双击标签任意区域均可改名；改名随草稿持久化。
 
 ## [2026-11-18] FEATURE | 大批量导出任务列表新增复制 SQL；修正执行节点导出过时文档
 
