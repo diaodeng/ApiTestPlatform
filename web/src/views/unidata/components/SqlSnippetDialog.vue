@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" title="常用 SQL" width="72%" append-to-body class="snippet-dialog">
+  <el-dialog v-model="visible" title="常用 SQL" width="72%" top="7vh" append-to-body class="snippet-dialog">
     <div class="snippet-toolbar">
       <div class="snippet-toolbar-left">
         <el-radio-group v-model="scope" size="small" @change="loadList">
@@ -22,7 +22,7 @@
         <el-button type="primary" size="small" icon="Plus" @click="openCreate()">新增</el-button>
       </div>
     </div>
-    <el-table v-loading="loading" :data="filteredList" size="small" border max-height="380" class="snippet-table">
+    <el-table v-loading="loading" :data="filteredList" size="small" border max-height="56vh" class="snippet-table">
       <el-table-column prop="snippetName" label="名称" width="150" show-overflow-tooltip />
       <el-table-column prop="remark" label="备注" width="160" show-overflow-tooltip>
         <template #default="{ row }">{{ row.remark || '-' }}</template>
@@ -42,7 +42,7 @@
     </el-table>
     <el-empty v-if="!loading && !filteredList.length" :description="emptyText" :image-size="70" />
 
-    <el-dialog v-model="formVisible" :title="form.snippetId ? '编辑常用 SQL' : '新增常用 SQL'" width="58%" append-to-body>
+    <el-dialog v-model="formVisible" :title="form.snippetId ? '编辑常用 SQL' : '新增常用 SQL'" width="58%" top="8vh" append-to-body>
       <el-form label-width="64px">
         <el-form-item label="名称" required>
           <el-input v-model="form.snippetName" maxlength="64" show-word-limit placeholder="例如：订单量日趋势" />
@@ -53,7 +53,7 @@
         <el-form-item label="SQL" required>
           <SqlAceEditor
             v-model="form.sql"
-            height="200px"
+            height="34vh"
             :show-save="false"
             placeholder="只读 SQL；可写 ${变量名} 占位符，保存为模板后「使用」写回编辑器再填值执行"
             class="snippet-form-sql"

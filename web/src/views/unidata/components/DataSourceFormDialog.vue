@@ -2,7 +2,7 @@
   <el-dialog
     v-model="visible"
     :title="isEdit ? '编辑数据源' : '新增数据源'"
-    width="640px"
+    width="min(640px, 92vw)"
     :close-on-click-modal="false"
     @closed="resetForm"
   >
