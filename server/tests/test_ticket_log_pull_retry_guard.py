@@ -41,7 +41,7 @@ def test_retry_log_pull_services_rejects_missing_environment(monkeypatch):
     log_steps: list[dict[str, str]] = []
 
     monkeypatch.setattr(TicketLogPullDao, "get_record_meta_by_id", lambda db, record_id: record)
-    monkeypatch.setattr(TicketLogPullService, "_build_retry_payload", lambda record: payload)
+    monkeypatch.setattr(TicketLogPullService, "_build_retry_payload", lambda record: (payload, ""))
     monkeypatch.setattr(TicketLogPullService, "_log_chain_step", lambda *args, **kwargs: log_steps.append(kwargs))
     monkeypatch.setattr(
         TicketLogPullService,
@@ -54,6 +54,47 @@ def test_retry_log_pull_services_rejects_missing_environment(monkeypatch):
     assert result.is_success is False
     assert result.message == "当前记录缺少环境信息，无法重新拉取"
     assert log_steps[-1]["reason"] == "当前记录缺少环境信息，无法重新拉取"
+
+
+def test_build_retry_payload_injects_ticket_id_for_auto_ai_record():
+    """回归场景：INC00002283938。
+
+    自动拉取记录（autoAiEnabled=true）重试时，_build_retry_payload 必须把
+    record.ticket_id 注入 payload，否则模型校验器"未关联工单时不能启用自动AI分析"
+    会误杀本可重试的记录，报出误导性的"缺少可重新拉取的原始参数"。
+    """
+    record = SimpleNamespace(
+        id=2073127941385216,
+        ticket_id=2073122639281152,
+        vendor_id=58964,
+        store_id="577699",
+        pos_no=1,
+        command_data_type=1,
+        environment="PROD:PROD",
+        storage_mode="local",
+        log_begin_time=None,
+        log_end_time=None,
+        command_content={
+            "modifyTime": "2026-11-18",
+            "fileMaxSize": "500",
+            "zipMaxSize": "500",
+            "storageMode": "local",
+            "commandDataType": 1,
+            "_automation": {
+                "autoCreated": True,
+                "autoAiEnabled": True,
+                "aiAgentCode": "e454e8b37ff9",
+                "aiProviderCode": "shuidi",
+            },
+        },
+    )
+
+    payload, error = TicketLogPullService._build_retry_payload(record)
+
+    assert payload is not None, f"自动AI记录应可重试，实际校验失败: {error}"
+    assert error == ""
+    assert payload.ticket_id == record.ticket_id
+    assert payload.auto_ai_enabled is True
 
 
 def test_build_external_request_headers_wraps_credential_errors(monkeypatch):
