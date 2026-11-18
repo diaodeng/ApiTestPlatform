@@ -103,19 +103,28 @@ html.dark .theme-pilot {
     }
   }
 
-  // link 主按钮（表格行内"修改"等文字按钮）：暗色下文字用提亮主色（dark-2），
-  // 避免默认主色在暗底上泛白刺眼；danger link（"删除"）同理提亮一档
+  // link 主按钮（表格行内"修改"等文字按钮）：文字用提亮主色（dark-2）；
+  // 必须显式清掉上方 .el-button--primary 规则带出的背景/边框（link 也带 primary 类，
+  // 否则会变成亮蓝药丸），link 按钮只该有文字色
   .el-button--primary.is-link {
+    background-color: transparent;
+    border-color: transparent;
     color: var(--el-color-primary-dark-2);
     &:hover,
     &:focus {
+      background-color: transparent;
+      border-color: transparent;
       color: var(--el-color-primary);
     }
   }
   .el-button--danger.is-link {
+    background-color: transparent;
+    border-color: transparent;
     color: var(--el-color-danger-dark-2);
     &:hover,
     &:focus {
+      background-color: transparent;
+      border-color: transparent;
       color: var(--el-color-danger);
     }
   }
