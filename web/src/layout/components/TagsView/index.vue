@@ -515,14 +515,16 @@ function handleScroll() {
 }
 
 // 暗色模式：更多按钮与触发器跟随暗色
+// 注意：dark 下 light-N 是"向背景靠拢"的暗沉色、dark-2 是提亮主色
+// （handleThemeStyle 已按 EP 官方暗色语义生成），文字类高亮统一用 dark-2
 html.dark {
   .tags-view-container .tags-view-more .tags-view-more-trigger {
     background: #1d1e1f;
     border-color: var(--el-border-color-lighter);
     color: #a3a6ad;
     &:hover {
-      color: var(--el-color-primary-light-4);
-      border-color: var(--el-color-primary-light-5);
+      color: var(--el-color-primary-dark-2);
+      border-color: var(--el-color-primary-light-7);
     }
   }
   .tags-view-more-popper {
@@ -535,8 +537,8 @@ html.dark {
       }
     }
     .el-dropdown-menu__item.is-overflow-active {
-      color: var(--el-color-primary-light-4);
-      background-color: rgba(0, 0, 0, 0.2);
+      color: var(--el-color-primary-dark-2);
+      background-color: var(--el-color-primary-light-9);
     }
   }
 }

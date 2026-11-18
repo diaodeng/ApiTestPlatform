@@ -73,32 +73,50 @@ html.dark .theme-pilot {
     --el-table-border-color: var(--el-border-color-lighter);
   }
 
-  // 主按钮：暗色下用主题色 light-5（亮度中档），上一版 light-3 实测仍然刺眼；
-  // 文字用浅色（深底亮字）而非深色字
+  // 主按钮：暗色下直接用主题色本色（handleThemeStyle 已保证 light-N 是暗色语义，
+  // 不再需要手工选档），文字浅色；悬停用 dark-2（暗色语义下的"提亮色"=官方悬停方向）
   .el-button--primary {
-    background-color: var(--el-color-primary-light-5);
-    border-color: var(--el-color-primary-light-5);
+    background-color: var(--el-color-primary);
+    border-color: var(--el-color-primary);
     color: #f5f7fa;
 
     &:hover,
     &:focus {
-      background-color: var(--el-color-primary-light-4);
-      border-color: var(--el-color-primary-light-4);
+      background-color: var(--el-color-primary-dark-2);
+      border-color: var(--el-color-primary-dark-2);
       color: #f5f7fa;
     }
   }
 
-  // plain 主按钮（如"新增映射"）：暗色下用半透明主色底保证可读
+  // plain 主按钮（如"新增映射"）：暗色下用暗沉主色底（light-7，向背景靠拢）
+  // + 提亮文字（dark-2），保持 EP 官方 plain 按钮的暗色观感
   .el-button--primary.is-plain {
-    background-color: rgba(0, 0, 0, 0.2);
+    background-color: var(--el-color-primary-light-9);
     border-color: var(--el-color-primary-light-7);
-    color: var(--el-color-primary-light-4);
+    color: var(--el-color-primary-dark-2);
 
     &:hover,
     &:focus {
-      background-color: var(--el-color-primary-light-5);
-      border-color: var(--el-color-primary-light-5);
+      background-color: var(--el-color-primary);
+      border-color: var(--el-color-primary);
       color: #f5f7fa;
+    }
+  }
+
+  // link 主按钮（表格行内"修改"等文字按钮）：暗色下文字用提亮主色（dark-2），
+  // 避免默认主色在暗底上泛白刺眼；danger link（"删除"）同理提亮一档
+  .el-button--primary.is-link {
+    color: var(--el-color-primary-dark-2);
+    &:hover,
+    &:focus {
+      color: var(--el-color-primary);
+    }
+  }
+  .el-button--danger.is-link {
+    color: var(--el-color-danger-dark-2);
+    &:hover,
+    &:focus {
+      color: var(--el-color-danger);
     }
   }
 

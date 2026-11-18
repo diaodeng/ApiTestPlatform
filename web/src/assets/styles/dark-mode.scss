@@ -103,12 +103,14 @@ html.dark {
       border-color: var(--el-border-color-lighter) !important;
 
       &.active {
+        // dark 下 light-9=极暗主色底（向背景靠拢）、dark-2=提亮主色文字
+        // （handleThemeStyle 在暗色下已按 EP 官方语义反序生成衍生变量）
         background-color: var(--el-color-primary-light-9) !important;
-        color: var(--el-color-primary-light-3) !important;
+        color: var(--el-color-primary-dark-2) !important;
 
-        // 激活项关闭按钮的白底圆点同步换暗色
+        // 激活项关闭按钮的白底圆点同步换提亮主色
         &::before {
-          background: var(--el-color-primary-light-3);
+          background: var(--el-color-primary-dark-2);
         }
       }
 
@@ -139,9 +141,9 @@ html.dark {
       color: #a3a6ad !important;
     }
 
-    // 主题预选卡（深色/浅色侧边栏示意图）选中角标
+    // 主题预选卡（深色/浅色侧边栏示意图）选中角标（dark-2=暗色语义下的提亮主色）
     .setting-drawer-block-checbox-selectIcon {
-      color: var(--el-color-primary-light-4) !important;
+      color: var(--el-color-primary-dark-2) !important;
     }
 
     // 主题色选择器与开关在暗色抽屉里由 Element Plus 变量自动适配，无需额外处理
