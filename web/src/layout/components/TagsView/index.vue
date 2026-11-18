@@ -2,7 +2,7 @@
   <div id="tags-view-container" class="tags-view-container">
     <scroll-pane ref="scrollPaneRef" class="tags-view-wrapper" @scroll="handleScroll">
       <router-link
-        v-for="tag in visitedViews"
+        v-for="tag in visibleViews"
         :key="tag.path"
         :data-path="tag.path"
         :class="isActive(tag) ? 'active' : ''"
@@ -18,6 +18,31 @@
         </span>
       </router-link>
     </scroll-pane>
+    <!-- 标签过多时收纳溢出标签：点击"更多"下拉显示，仍可跳转/右键管理 -->
+    <el-dropdown
+      v-if="overflowViews.length > 0"
+      trigger="click"
+      class="tags-view-more"
+      popper-class="tags-view-more-popper"
+    >
+      <span class="tags-view-more-trigger">
+        更多({{ overflowViews.length }})
+        <arrow-down style="width: 1em; height: 1em; vertical-align: middle;" />
+      </span>
+      <template #dropdown>
+        <el-dropdown-menu>
+          <el-dropdown-item
+            v-for="tag in overflowViews"
+            :key="tag.path"
+            :class="{ 'is-overflow-active': isActive(tag) }"
+            @click="handleMoreTagClick(tag)"
+          >
+            <span class="more-tag-title">{{ tag.title }}</span>
+            <el-icon v-if="!isAffix(tag)" class="more-tag-close" @click.stop="closeSelectedTag(tag)"><close /></el-icon>
+          </el-dropdown-item>
+        </el-dropdown-menu>
+      </template>
+    </el-dropdown>
     <ul v-show="visible" :style="{ left: left + 'px', top: top + 'px' }" class="contextmenu">
       <li @click="refreshSelectedTag(selectedTag)">
         <refresh-right style="width: 1em; height: 1em;" /> 刷新页面
@@ -62,6 +87,46 @@ const router = useRouter();
 const visitedViews = computed(() => useTagsViewStore().visitedViews);
 const routes = computed(() => usePermissionStore().routes);
 const theme = computed(() => useSettingsStore().theme);
+
+// ---------- 标签溢出收纳 ----------
+// 原理：容器宽度有限，标签一多 scroll-pane 只能横向滚动且页面被撑宽。
+// 这里按容器实际宽度估算能放下多少个标签（含间距），放不下的尾部标签
+// 收进右侧"更多(N)"下拉；切换路由/开关标签时自动重算。
+const MAX_VISIBLE_TAGS = 20; // 兜底上限：防止极端小屏下计算异常
+const containerWidth = ref(0);
+const visibleCount = computed(() => {
+  if (containerWidth.value <= 0) return visitedViews.value.length;
+  // 每个标签估算宽度：标题 14px/字符 + 内边距 26px + 边框间距 8px，最少 90px
+  let width = 0;
+  let count = 0;
+  for (const tag of visitedViews.value) {
+    const estimate = Math.max(90, (tag.title || '').length * 14 + 34);
+    if (width + estimate > containerWidth.value - 90) break; // 预留"更多"按钮位置
+    width += estimate;
+    count++;
+  }
+  return Math.min(Math.max(count, 1), MAX_VISIBLE_TAGS);
+});
+const visibleViews = computed(() => visitedViews.value.slice(0, visibleCount.value));
+const overflowViews = computed(() => visitedViews.value.slice(visibleCount.value));
+
+// 测量容器宽度：挂载/窗口尺寸变化时重算
+function measureContainer() {
+  const el = document.getElementById('tags-view-container');
+  if (el) containerWidth.value = el.clientWidth;
+}
+onMounted(() => {
+  measureContainer();
+  window.addEventListener('resize', measureContainer);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', measureContainer);
+});
+
+// "更多"下拉中的标签点击：跳转（若已在下拉中激活也允许重跳，保持行为一致）
+function handleMoreTagClick(tag) {
+  router.push({ path: tag.path, query: tag.query, fullPath: tag.fullPath }).catch(() => {});
+}
 
 watch(route, () => {
   addTags()
@@ -332,6 +397,98 @@ function handleScroll() {
         width: 12px !important;
         height: 12px !important;
       }
+    }
+  }
+}
+
+// ---------- 标签溢出"更多"按钮与下拉 ----------
+.tags-view-container {
+  // 让 scroll 区与更多按钮同排：容器改为 flex，滚动区吃满剩余宽度
+  display: flex;
+  align-items: center;
+
+  .tags-view-wrapper {
+    flex: 1;
+    min-width: 0; // 关键：允许 flex 子项收缩，否则 nowrap 内容仍会撑破
+  }
+
+  .tags-view-more {
+    flex-shrink: 0;
+    height: 26px;
+    margin: 0 8px 0 4px;
+
+    .tags-view-more-trigger {
+      display: inline-flex;
+      align-items: center;
+      height: 26px;
+      padding: 0 10px;
+      font-size: 12px;
+      line-height: 26px;
+      border: 1px solid #d8dce5;
+      border-radius: 3px;
+      color: #495060;
+      background: #fff;
+      cursor: pointer;
+      white-space: nowrap;
+
+      &:hover {
+        color: var(--el-color-primary);
+        border-color: var(--el-color-primary);
+      }
+    }
+  }
+}
+
+// 下拉面板（挂 body，需全局样式）：标题占满、关闭按钮右置
+.tags-view-more-popper {
+  .more-tag-title {
+    display: inline-block;
+    max-width: 200px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: middle;
+  }
+  .more-tag-close {
+    float: right;
+    margin-left: 12px;
+    margin-top: 4px;
+    border-radius: 50%;
+    &:hover {
+      background-color: #b4bccc;
+      color: #fff;
+    }
+  }
+  .el-dropdown-menu__item.is-overflow-active {
+    color: var(--el-color-primary);
+    font-weight: 600;
+    background-color: var(--el-color-primary-light-9);
+  }
+}
+
+// 暗色模式：更多按钮与触发器跟随暗色
+html.dark {
+  .tags-view-container .tags-view-more .tags-view-more-trigger {
+    background: #1d1e1f;
+    border-color: var(--el-border-color-lighter);
+    color: #a3a6ad;
+    &:hover {
+      color: var(--el-color-primary-light-4);
+      border-color: var(--el-color-primary-light-5);
+    }
+  }
+  .tags-view-more-popper {
+    background-color: #1d1e1f;
+    .el-dropdown-menu__item {
+      color: #a3a6ad;
+      &:hover {
+        background-color: #262727;
+        color: #e5eaf3;
+      }
+    }
+    .el-dropdown-menu__item.is-overflow-active {
+      color: var(--el-color-primary-light-4);
+      background-color: rgba(0, 0, 0, 0.2);
     }
   }
 }

@@ -7,6 +7,9 @@
     position: relative;
     display: grid;
     grid-template-rows: auto 1fr;
+    // 关键：grid/flex 子项默认 min-width:auto，内容（tags 一行 nowrap）过宽时
+    // 会把整行撑破视口宽度导致页面横向滚动；收敛为 0 使其严格受限于可用宽度
+    min-width: 0;
   }
 
   .sidebarHide {
