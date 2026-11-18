@@ -8,6 +8,39 @@ updated: 2026-11-13
 
 # 操作日志
 
+## [2026-11-17] REFACTOR | 问题实例列表操作入口重构+绑定表单组件化+严重等级显示修复
+
+- 背景：用户指出①列表"详情"与"绑定工单"打开同一个抽屉=同一功能；②绑定表单应抽公共组件避免双份维护；③详情抽屉严重等级直显 code；④操作列按钮换行。
+- 组件化：新建 `detail-shared/TicketIssueBindForm.vue`——绑定已有工单表单（多选搜索 excludeIssueId + 批量绑定提交 + 成功/失败反馈）整体抽离，props: issueId/projectId/moduleId，emit success；抽屉 Tab1 与列表新弹窗两处共用。
+- 入口分离：列表"绑定工单"按钮改 openIssueBindTickets——独立 el-dialog（含问题编号标题上下文）直出绑定表单，权限从 ticket:issue:query 收紧为 ticket:issue:bind（原按钮无绑定权限也可见）；成功后关弹窗刷新列表；"详情"按钮保留抽屉。
+- 修复：详情抽屉严重等级 formatIssueSeverity 转名称（severityOptions，未命中回退原值，与列表页同口径）；操作列 270→310。
+- 清理：抽屉删除内联 bindForm/ticketOptions/searchBindTickets/handleBindTicket/formatTicketOption/createDefaultBindForm，imports 收敛（batchBindTicketIssues/searchTicketIssueTicketOptions 移入公共组件）。
+- 验证：vite build 51s 过。
+- 部署：仅 Web 重建 dist。
+
+## [2026-11-17] REFACTOR | 问题实例详情抽屉布局改双Tab结构
+
+- 背景：用户提议详情抽屉纵向四卡片平铺（绑定列表/绑定表单/补充关系表单/关系列表）不合理，改为顶部基础信息+双tab。
+- 实现（纯前端 TicketIssueDetailDrawer.vue）：el-tabs v-model=activeTab（tickets 默认/relations）；tab1=绑定已有工单表单在上+绑定工单列表在下；tab2=补充关系维护表单在上+关系列表在下；handleClosed 重置 activeTab 回 tickets；删除 scrollToBindForm/bindFormCardRef/"快速绑定"按钮（绑定表单已固定在首tab顶部，滚动按钮失去意义）；样式删 panel-header、issue-panel 加 :first-child margin-top:0 适配 tab 内首卡片。
+- 验证：vite build 57s 过。
+- 部署：仅 Web 重建 dist。
+
+## [2026-11-17] FIX+FEATURE | 问题实例绑定工单排除已绑定+多选批量绑定+补充关系来源标识
+
+- 背景：用户反馈①绑定工单搜索结果带出已在当前问题中的工单；②搜索列表不支持多选；③疑问"归为同一问题"后为何出现在补充关系列表（澄清：upsert_similarity_relation 故意留 similar 关系作归因复盘痕迹，source=manual/confirmed=true/置信度=相似度分；全库仅两处写关系——人工 create_relation + 归因留痕，同步/AI 不写；相似度命中不入库只在相似面板实时展示）。
+- 后端：search_tickets_for_issue 加 exclude_issue_id 参数（`or_(issue_id.is_(None), issue_id != exclude)` 过滤）；TicketIssueTicketOptionQueryModel 加 excludeIssueId 字段；service 透传。ruff 过、15 用例过。
+- 前端：抽屉绑定弹窗下拉改 multiple+collapse-tags（bindForm.ticketNo→ticketNos 数组）；searchBindTickets 传 excludeIssueId；handleBindTicket 单/多选统一走 batchBindTicketIssues（原 bindTicketIssueByNo 不再被该组件引用），按 successCount/failedCount+validationErrors 反馈；补充关系列表来源列加 formatRelationSource 判定——manual+similar+confirmed 组合显示灰色"归因留痕"标签（该组合是归因动作的确定签名，人工维护 similar 默认 confirmed=false 可区分）。
+- 注意：batchBind 结果键为 validationErrors/conflicts/projectConflicts 合并展示首条原因。
+- 验证：pytest 15 passed；ruff All checks passed；vite build 55s 过。
+- 部署：服务端重启 + Web 重建 dist。
+
+## [2026-11-17] FIX | 问题实例编辑弹窗负责人回显数字
+
+- 背景：用户反馈问题实例编辑弹窗的负责人显示数字而非人员名称。
+- 根因：下拉选项接口 `/ticket/users/options`（get_user_options）默认 limit=20 按 user_id 升序，存量实例的 ownerId 不在前 20 人时 el-select 匹配不到选项回显原始数字 ID。
+- 修复（纯前端 issue/index.vue）：loadOwnerOptions 传 limit:100（接口上限 100）；新增 ensureOwnerOptionVisible——buildFormFromIssue 回显时当前 ownerId 不在已加载选项中则用存量 owner_name 补一条兜底选项（label 用存储名称），保证显示名称而非数字。
+- 验证：vite build 通过。
+
 ## [2026-11-17] FEATURE | 问题实例删除功能（软删除+自动解绑归因+独立权限）
 
 - 背景：归因规则重构后用户追加需求——建错的问题实例需要可删除；要求确认弹窗提示 + 权限控制。

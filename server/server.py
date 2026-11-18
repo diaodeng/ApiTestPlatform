@@ -84,6 +84,7 @@ from modules.metrics.controller.metrics_collector_controller import metricsColle
 from modules.metrics.perms import register as register_metrics_permission_defs
 from modules.metrics.service.metrics_collector_runtime_service import MetricsCollectorRuntimeService
 from modules.monitor_log.controller.app_log_controller import appLogController
+from modules.monitor_log.controller.exception_alert_config_controller import exceptionAlertController
 from modules.monitor_log.controller.server_log_controller import serverLogController
 from modules.monitor_log.perms import register as register_monitor_log_permission_defs
 from modules.ticket.controller.ticket_ai_controller import ticketAiController
@@ -225,6 +226,7 @@ controller_list = [
     {"router": jobController, "tags": ["系统监控-定时任务"]},
     {"router": serverController, "tags": ["系统监控-服务监控"]},
     {"router": serverLogController, "tags": ["系统监控-服务端日志"]},
+    {"router": exceptionAlertController, "tags": ["系统监控-异常告警配置"]},
     {"router": appLogController, "tags": ["系统监控-App日志"]},
     {"router": metricsCollectorController, "tags": ["系统监控-资源采集服务"]},
     {"router": resourceController, "tags": ["配置任务-资源管理"]},

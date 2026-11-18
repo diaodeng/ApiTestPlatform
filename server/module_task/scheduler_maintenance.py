@@ -1750,3 +1750,45 @@ def retry_light_ai_timeout(*args, **kwargs):
         f"任务module_task.scheduler_maintenance.retry_light_ai_timeout执行耗时：{time.time() - start_time}"
     )
     return result
+
+
+@register_job("module_task.scheduler_maintenance.scan_exception_alerts")
+async def scan_exception_alerts(*args, **kwargs):
+    """服务端异常告警扫描任务。
+
+    周期性执行：扫描异常事件表中自上次告警后有新增发生的指纹，按 sys_config
+    `system.exceptionAlert` 配置完成黑白名单过滤、去重窗口、告警时段判定后，
+    通过已配置的通知渠道（推送配置/飞书应用直发群）发送告警卡片与文本；
+    达到电话加急阈值时对配置人员发起飞书电话加急。
+
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | （无业务参数） | - | - | - | 行为全部由 `system.exceptionAlert` 配置驱动，建议 60 秒间隔调度 |
+
+    **参数示例：**
+
+    ```json
+    {}
+    ```
+
+    **注意事项：**
+    - 告警默认关闭：需在 sys_config 中将 `system.exceptionAlert.enabled` 设为 true 并配置渠道后才发送；
+    - 告警时段（alertStartHour~alertEndHour）之外整轮静默，事件保留、时段恢复后统一发送；
+    - 告警链路自身的异常固定不发告警（防自激）；发送失败不回写告警时间，下轮自动重试。
+
+    详细文档：web/public/docs/job_tasks.md 的「服务端异常告警扫描」小节
+    """
+    from modules.monitor.service.exception_alert_service import ExceptionAlertService
+
+    task_id = int(kwargs.pop("_task_id", 0) or 0)
+    if task_id and is_task_stop_requested(task_id):
+        raise TaskStopRequestedError("任务已手动终止")
+    try:
+        async with AsyncSessionLocal() as db:
+            result = await ExceptionAlertService.scan_and_alert(db)
+    except Exception as exc:
+        logger.exception(f"服务端异常告警扫描任务执行失败: error={exc}")
+        raise
+    return result

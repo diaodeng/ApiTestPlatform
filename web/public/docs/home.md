@@ -60,6 +60,7 @@
 - [大数据查询](unidata_query.md)——Unidata 网关与 MySQL/Oracle/OceanBase/Doris 直连的只读 SQL 查询。
 - [数据查询配置](unidata_datasource.md)——数据源（网关/直连）维护、测试连接与密码安全说明。
 - [定时任务总览](job_tasks.md)——平台全部定时任务的使用说明。
+- [服务端异常监控与告警](exception-alert.md)——接口/任务异常自动采集、去重窗口、告警时段与飞书告警配置。
 
 ### 桌面客户端与移动端
 

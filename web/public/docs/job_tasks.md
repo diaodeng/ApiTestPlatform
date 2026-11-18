@@ -361,6 +361,13 @@
 - **参数**：无业务参数，示例 `{}`。
 - **注意**：恢复期限由 AI 分析服务内部配置决定。
 
+### 服务端异常告警扫描
+
+- **调用方法**：`module_task.scheduler_maintenance.scan_exception_alerts`
+- **功能**：扫描异常事件表中自上次告警后有新增发生的指纹，按 `system.exceptionAlert` 配置完成黑白名单过滤、去重窗口、告警时段判定后发送告警（推送配置/飞书应用直发群），达到阈值时发起飞书电话加急。
+- **参数**：无业务参数，示例 `{}`。行为全部由 `system.exceptionAlert` 配置驱动。
+- **注意**：告警默认关闭（`enabled=false` 整轮跳过）；告警时段外静默（事件保留、时段恢复后统一发送）；告警链路自身异常固定不告警（防自激）；发送失败下轮自动重试。配置说明见 [服务端异常监控与告警](exception-alert.md)。
+
 ### 轻量AI超时补偿
 
 - **调用方法**：`module_task.scheduler_maintenance.retry_light_ai_timeout`

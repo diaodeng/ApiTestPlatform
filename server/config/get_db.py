@@ -84,6 +84,11 @@ async def init_create_table():
         jenkins_do as _jenkins_do,  # noqa: F401
     )
 
+    # 服务端异常事件聚合表：显式注册模型保证 create_all 能建出该表。
+    from modules.monitor.entity.do import (
+        exception_event_do as _monitor_exception_event_do,  # noqa: F401
+    )
+
     # 后端日志探查拉取记录表：显式注册模型保证 create_all 能建出该表。
     from modules.ticket.entity.do import (
         ticket_backend_log_probe_record_do as _ticket_backend_log_probe_record_do,  # noqa: F401

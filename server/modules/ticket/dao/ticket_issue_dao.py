@@ -142,6 +142,7 @@ class TicketIssueDao:
         project_id: int | None = None,
         module_id: int | None = None,
         limit: int = 20,
+        exclude_issue_id: int | None = None,
     ) -> list[Ticket]:
         """
         按工单号或标题搜索问题实例可绑定的工单。
@@ -150,6 +151,7 @@ class TicketIssueDao:
         :param project_id: 可选项目ID
         :param module_id: 可选模块ID
         :param limit: 返回数量上限
+        :param exclude_issue_id: 可选排除问题实例ID，已归属该实例的工单不进入候选
         :return: 工单实体列表
         """
         normalized_keyword = str(keyword or "").strip()
@@ -167,6 +169,9 @@ class TicketIssueDao:
             stmt = stmt.where(Ticket.project_id == project_id)
         if module_id:
             stmt = stmt.where(Ticket.module_id == module_id)
+        # 已归属当前问题实例的工单不再作为候选，避免重复绑定
+        if exclude_issue_id:
+            stmt = stmt.where(or_(Ticket.issue_id.is_(None), Ticket.issue_id != exclude_issue_id))
         stmt = stmt.order_by(Ticket.update_time.desc(), Ticket.ticket_id.desc()).limit(safe_limit)
         return list((await db.execute(stmt)).scalars().all())
 

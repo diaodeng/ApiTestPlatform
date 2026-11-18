@@ -67,7 +67,12 @@ class TicketAiAnalysisService:
             # stdout 输出 JSONL 事件流，其中 turn.completed 事件携带 Token 用量；
             # 结果本体仍从 --output-last-message 文件读取，不受事件流影响。
             "json_output_flag": "--json",
-            "resume_flag": "--resume",
+            # resume 方式：codex 0.149+ 为子命令形态 `codex exec resume <SESSION_ID>`
+            # （旧版 --resume 旗标已不被支持，会报 unexpected argument 秒退）；
+            # resume_command_mode 控制参数拼接位置：subcommand=插到 exec 之后，
+            # flag=作为旗标追加到命令尾部（claude 用）。
+            "resume_flag": "resume",
+            "resume_command_mode": "subcommand",
             "model_flag": "-m",
             "skip_git_check_flag": "--skip-git-repo-check",
         },
@@ -79,6 +84,7 @@ class TicketAiAnalysisService:
             "output_schema_flag": "--json-schema",  # 结构化输出 schema（传 JSON 字符串，非文件）
             "output_file_flag": None,           # 不支持输出到文件
             "resume_flag": "--resume",
+            "resume_command_mode": "flag",
             "model_flag": "--model",
             "skip_git_check_flag": None,
             "output_format_flag": "--output-format",  # 非交互输出的格式参数
@@ -1432,6 +1438,47 @@ class TicketAiAnalysisService:
         return result_text
 
     @classmethod
+    def _build_worker_repair_prompt(cls, first_result_text: str, schema_payload: dict[str, Any] | None) -> str:
+        """
+        按首次结果的实际失败诊断生成 resume 纠错指令。
+        两类病给出不同处方：
+        1. Schema 违规（JSON 能解析但字段类型/必填不符）：把违规字段清单写进
+           指令，让模型按清单逐项修正（如 risk_items 期望 array 实际 string）；
+        2. 解析层失败（JSON 语法坏）：沿用转义约束文案（双引号/反斜杠/裸换行）。
+        :param first_result_text: 首次 Worker 结果原始文本
+        :param schema_payload: 任务 JSON Schema
+        :return: 纠错指令文本
+        """
+        # 先尝试按 schema 收集违规清单（能解析出 dict 才有可能有 schema 违规）
+        violations: list[str] = []
+        if schema_payload and first_result_text.strip():
+            candidate: Any = None
+            try:
+                candidate = json.loads(first_result_text)
+            except Exception:
+                candidate = cls._extract_json_from_text(first_result_text)
+            if isinstance(candidate, dict):
+                violations = cls._collect_json_schema_violations(candidate, schema_payload)[:10]
+
+        if violations:
+            violation_lines = "\n".join(f"- {item}" for item in violations)
+            return (
+                "你上一轮的最终输出 JSON 解析成功，但未通过 result.schema.json 校验，"
+                f"具体违规如下：\n{violation_lines}\n"
+                "请重新输出完整分析结果，逐项修正上述违规：类型要求 array（字符串数组）的字段，"
+                "必须把每条要点作为数组的独立字符串元素输出，禁止把多条要点挤在一个字符串值里；"
+                "其余字段保持原有内容不变。输出内容必须是符合 result.schema.json 的单一 JSON 对象，"
+                "字符串值内部的英文双引号必须写成反斜杠转义（\\\"）或改用中文引号；"
+                "不要输出任何其他说明文本。"
+            )
+        return (
+            "你上一轮的最终输出不是合法 JSON：字符串值内部出现了未转义的英文双引号，"
+            "导致解析失败。请重新输出完整分析结果：输出内容必须是符合 result.schema.json "
+            "的单一 JSON 对象，字符串值内部的英文双引号必须写成反斜杠转义（\\\"），"
+            "或改用中文引号/单引号；不要输出任何其他说明文本。"
+        )
+
+    @classmethod
     async def _retry_worker_after_unparseable_result(
         cls,
         *,
@@ -1528,14 +1575,25 @@ class TicketAiAnalysisService:
                 if isinstance(context_payload, dict)
                 else None,
             )
-            repair_command.extend(resume_flags)
-            # 结果文件已存在（首次的非法结果），resume 轮次会覆盖写出新结果
-            repair_prompt = (
-                "你上一轮的最终输出不是合法 JSON：字符串值内部出现了未转义的英文双引号，"
-                "导致解析失败。请重新输出完整分析结果：输出内容必须是符合 result.schema.json "
-                "的单一 JSON 对象，字符串值内部的英文双引号必须写成反斜杠转义（\\\"），"
-                "或改用中文引号/单引号；不要输出任何其他说明文本。"
-            )
+            # resume 参数插入位置按 Provider 区分：codex 0.149+ 为子命令形态
+            # （resume <id> 必须紧跟 exec 之后），claude 为旗标形态（追加尾部）。
+            resume_mode = str(worker_config.get("resume_command_mode") or "flag")
+            if resume_mode == "subcommand":
+                # codex：命令形如 ["codex", "exec", ...其余参数...]，
+                # 把 "resume <session_id>" 插到 "exec" 之后，其余参数保持其后
+                # （codex CLI 允许 exec 的 OPTIONS 出现在子命令 resume 之后）。
+                if "exec" in repair_command:
+                    exec_idx = repair_command.index("exec")
+                    repair_command[exec_idx + 1 : exec_idx + 1] = resume_flags
+                else:
+                    repair_command.extend(resume_flags)
+            else:
+                repair_command.extend(resume_flags)
+            # 结果文件已存在（首次的非法结果），resume 轮次会覆盖写出新结果。
+            # 纠错指令按实际失败诊断动态生成：解析层失败（JSON 语法坏）与
+            # Schema 违规（类型/缺字段）是不同的病，笼统文案会让模型改错方向
+            # （如 INC00002281389：字段类型不符但指令只提双引号转义）。
+            repair_prompt = cls._build_worker_repair_prompt(first_result_text, schema_payload)
             await cls._emit_event(
                 event_sender,
                 "ai_analysis_step",
@@ -2308,13 +2366,20 @@ class TicketAiAnalysisService:
                     return False, []
                 return True, [str(resume_flag), session_id]
             else:
-                # codex: 复制 .codex_home/ 目录
+                # codex: 复制 .codex_home/ 目录，并从 rollout 会话文件提取会话 ID。
+                # codex 0.149+ resume 为子命令形态 `codex exec resume <SESSION_ID>`，
+                # 必须显式携带会话 ID（--last 需要在原 cwd 的会话索引下解析，
+                # 复制出来的 .codex_home 不带索引文件，用 ID 最稳）。
                 src_home = source_ws / ".codex_home"
                 dst_home = workspace_dir / ".codex_home"
                 if src_home.exists() and not dst_home.exists():
                     shutil.copytree(src_home, dst_home)
                     logger.info(f"已复制 Codex 会话: {src_home} → {dst_home}")
-                return True, [str(resume_flag)]
+                session_id = cls._find_latest_codex_session_id(dst_home)
+                if not session_id:
+                    logger.warning(f"未在 {dst_home} 找到可 resume 的 Codex 会话 rollout 文件")
+                    return False, []
+                return True, [str(resume_flag), session_id]
         except Exception as exc:
             logger.warning(f"复制 Resume 会话失败: provider={provider_type}, error={exc}")
             return False, []
@@ -2347,6 +2412,42 @@ class TicketAiAnalysisService:
         if not session_files:
             return None
         return session_files[0].stem
+
+    @staticmethod
+    def _find_latest_codex_session_id(codex_home: Path) -> str | None:
+        """
+        在 Codex 配置目录中查找最近修改的 rollout 会话文件对应的会话 ID。
+        rollout 文件位于 <codex_home>/sessions/<年>/<月>/<日>/rollout-<时间>-<UUID>.jsonl。
+        提取优先级：文件首行 session_meta.payload.session_id（与 CLI resume 语义
+        完全一致）→ 文件名尾部 5 段拼合（UUID 形如 8-4-4-4-12，占文件名最后 5 段；
+        单取最后一段会截断 UUID）。
+        :param codex_home: .codex_home/ 目录
+        :return: 会话 ID（UUID），找不到时返回 None
+        """
+        sessions_root = codex_home / "sessions"
+        if not sessions_root.exists():
+            return None
+        rollout_files = sorted(
+            (f for f in sessions_root.rglob("rollout-*.jsonl") if f.is_file()),
+            key=lambda f: f.stat().st_mtime,
+            reverse=True,
+        )
+        for rollout_file in rollout_files:
+            # 优先读首行 session_meta；损坏文件跳过尝试下一个
+            try:
+                with rollout_file.open(encoding="utf-8") as fh:
+                    first_line = fh.readline()
+                meta = json.loads(first_line)
+                payload = meta.get("payload") if isinstance(meta, dict) else None
+                if isinstance(payload, dict) and payload.get("session_id"):
+                    return str(payload["session_id"])
+            except Exception:
+                pass
+            # 兜底：文件名尾部 5 段拼合为 UUID
+            name_parts = rollout_file.stem.split("-")
+            if len(name_parts) >= 5:
+                return "-".join(name_parts[-5:])
+        return None
 
     @staticmethod
     def _build_hidden_subprocess_kwargs() -> dict[str, Any]:
@@ -4517,7 +4618,13 @@ class TicketAiAnalysisService:
                     runtime_config=runtime_config,
                 )
                 if resume_flags:
-                    command.extend(resume_flags)
+                    # resume 参数插入位置按 Provider 区分：codex 0.149+ 为子命令
+                    # 形态（resume <id> 必须紧跟 exec 之后），claude 旗标追加尾部。
+                    if str(worker_config.get("resume_command_mode") or "flag") == "subcommand" and "exec" in command:
+                        exec_idx = command.index("exec")
+                        command[exec_idx + 1 : exec_idx + 1] = resume_flags
+                    else:
+                        command.extend(resume_flags)
 
                 # MCP 自助取证配置：context.diagMcp 存在时 patch codex config.toml
                 # （仅 codex 执行器；claude 执行器暂不支持 MCP 托管块）

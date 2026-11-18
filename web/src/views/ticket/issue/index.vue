@@ -116,7 +116,7 @@
       <el-table-column v-if="isIssueColumnVisible('updateTime')" label="更新时间" prop="updateTime" width="170">
         <template #default="scope">{{ parseTime(scope.row.updateTime) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="270" fixed="right">
+      <el-table-column label="操作" width="310" fixed="right">
         <template #default="scope">
           <el-button link type="primary" icon="View" @click="handleDetail(scope.row)" v-hasPermi="['ticket:issue:query']">
             详情
@@ -124,7 +124,7 @@
           <el-button link type="primary" icon="Edit" @click="handleEdit(scope.row)" v-hasPermi="['ticket:issue:edit']">
             编辑
           </el-button>
-          <el-button link type="primary" icon="Connection" @click="openIssueTickets(scope.row)" v-hasPermi="['ticket:issue:query']">
+          <el-button link type="primary" icon="Connection" @click="openIssueBindTickets(scope.row)" v-hasPermi="['ticket:issue:bind']">
             绑定工单
           </el-button>
           <el-button link type="danger" icon="Delete" @click="handleDelete(scope.row)" v-hasPermi="['ticket:issue:delete']">
@@ -262,6 +262,21 @@
       @changed="handleIssueDrawerChanged"
     />
 
+    <!-- 绑定工单独立弹窗：列表操作列"绑定工单"入口，复用 TicketIssueBindForm 公共组件 -->
+    <el-dialog
+      v-model="issueBindDialogOpen"
+      :title="`绑定工单到问题实例${issueBindDialogContext.issueNo ? ' ' + issueBindDialogContext.issueNo : ''}`"
+      width="720px"
+      append-to-body
+    >
+      <TicketIssueBindForm
+        :issue-id="issueBindDialogContext.issueId"
+        :project-id="issueBindDialogContext.projectId"
+        :module-id="issueBindDialogContext.moduleId"
+        @success="handleIssueBindDialogSuccess"
+      />
+    </el-dialog>
+
     <el-dialog
       v-model="issueTicketExportDialogOpen"
       title="导出问题实例关联工单"
@@ -311,6 +326,7 @@
 
 <script setup name="TicketIssue">
 import TicketIssueDetailDrawer from '../components/TicketIssueDetailDrawer.vue'
+import TicketIssueBindForm from '../components/detail-shared/TicketIssueBindForm.vue'
 import {
   addTicketIssue,
   exportIssueTickets,
@@ -502,9 +518,33 @@ function loadModuleOptions() {
 }
 
 function loadOwnerOptions() {
-  return listTicketUserOptions().then((response) => {
+  // 用户选项接口默认只返回 20 条（按 user_id 升序），存量负责人可能不在其中导致回显数字，放宽到上限 100
+  return listTicketUserOptions({ limit: 100 }).then((response) => {
     ownerOptions.value = normalizeOptionRows(response.data)
   })
+}
+
+/**
+ * 确保编辑弹窗负责人下拉能解析当前值：当前 ownerId 不在已加载选项中时，
+ * 用存量负责人名称补一条兜底选项，避免 el-select 回显原始数字ID。
+ * @param {string|number} ownerId 存量负责人ID。
+ * @param {string} ownerName 存量负责人名称。
+ * @returns {void}
+ */
+function ensureOwnerOptionVisible(ownerId, ownerName) {
+  if (ownerId === '' || ownerId === undefined || ownerId === null) return
+  const exists = ownerOptions.value.some((item) => Number(item.userId) === Number(ownerId))
+  if (exists) return
+  const storedName = String(ownerName || '').trim()
+  ownerOptions.value = [
+    {
+      userId: ownerId,
+      userName: '',
+      nickName: storedName,
+      label: storedName || `用户${ownerId}`,
+    },
+    ...ownerOptions.value,
+  ]
 }
 
 function loadProblemPatternOptions() {
@@ -755,6 +795,10 @@ function handleDelete(row) {
 
 function buildFormFromIssue(issue) {
   const data = issue || {}
+  const resolvedOwnerId = data.ownerId || data.owner_id || ''
+  const resolvedOwnerName = data.ownerName || data.owner_name || ''
+  // 存量负责人可能不在已加载的用户选项中，补兜底选项避免下拉回显数字ID
+  ensureOwnerOptionVisible(resolvedOwnerId, resolvedOwnerName)
   return {
     issueId: data.issueId || data.issue_id,
     issueNo: data.issueNo || data.issue_no || '',
@@ -769,8 +813,8 @@ function buildFormFromIssue(issue) {
     rootCauseType: data.rootCauseType || data.root_cause_type || '',
     problemPatternCode: data.problemPatternCode || data.problem_pattern_code || '',
     problemPatternName: data.problemPatternName || data.problem_pattern_name || '',
-    ownerId: data.ownerId || data.owner_id || '',
-    ownerName: data.ownerName || data.owner_name || '',
+    ownerId: resolvedOwnerId,
+    ownerName: resolvedOwnerName,
     remark: data.remark || '',
   }
 }
@@ -797,8 +841,32 @@ function handleIssueDrawerChanged() {
   getList()
 }
 
-function openIssueTickets(row) {
-  openIssueDetail(row.issueId)
+// 绑定工单独立弹窗状态：记录目标问题实例上下文（雪花ID保持字符串不转 Number）
+const issueBindDialogOpen = ref(false)
+const issueBindDialogContext = ref({ issueId: '', issueNo: '', projectId: undefined, moduleId: undefined })
+
+/**
+ * 打开绑定工单弹窗：从列表操作列进入，直接弹出绑定表单（不再绕道详情抽屉）。
+ * @param {object} row 问题实例行。
+ * @returns {void}
+ */
+function openIssueBindTickets(row) {
+  issueBindDialogContext.value = {
+    issueId: String(row.issueId || ''),
+    issueNo: row.issueNo || '',
+    projectId: row.projectId || undefined,
+    moduleId: row.moduleId || undefined,
+  }
+  issueBindDialogOpen.value = true
+}
+
+/**
+ * 绑定弹窗提交成功后关闭弹窗并刷新列表（影响工单数等字段会变化）。
+ * @returns {void}
+ */
+function handleIssueBindDialogSuccess() {
+  issueBindDialogOpen.value = false
+  getList()
 }
 
 function submitForm() {

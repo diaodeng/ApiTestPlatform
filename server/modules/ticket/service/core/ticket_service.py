@@ -2791,7 +2791,10 @@ class TicketService:
         prevention = (
             ai_case_data.get("prevention")
             or getattr(rca, "prevention_solution", None)
+            # next_steps 可能为 string（模型偏离 schema），join 前先判类型防逐字符拆行
             or _join_text_lines(ai_payload.get("next_steps") or [])
+            if isinstance(ai_payload.get("next_steps"), list)
+            else str(ai_payload.get("next_steps") or "")
         )
         summary = ai_case_data.get("summary") or ai_payload.get("analysis_summary") or ""
         title_suffix = ai_case_data.get("title_suffix") or ""

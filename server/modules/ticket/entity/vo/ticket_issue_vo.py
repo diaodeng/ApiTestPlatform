@@ -111,6 +111,7 @@ class TicketIssueTicketOptionQueryModel(BaseModel):
     project_id: int | None = Field(default=None, description="项目ID")
     module_id: int | None = Field(default=None, description="模块ID")
     limit: int = Field(default=20, description="返回数量限制")
+    exclude_issue_id: int | None = Field(default=None, description="排除问题实例ID，已归属该实例的工单不进入候选")
 
     @model_validator(mode="after")
     def normalize_query(self):

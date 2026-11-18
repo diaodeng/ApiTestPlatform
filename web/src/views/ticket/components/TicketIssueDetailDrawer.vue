@@ -15,7 +15,7 @@
           </el-descriptions-item>
           <el-descriptions-item label="影响工单数">{{ detail.affectedTicketCount ?? 0 }}</el-descriptions-item>
           <el-descriptions-item label="标题" :span="2">{{ detail.title || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="严重等级">{{ detail.severity || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="严重等级">{{ formatIssueSeverity(detail.severity) }}</el-descriptions-item>
           <el-descriptions-item label="项目">{{ detail.projectName || '-' }}</el-descriptions-item>
           <el-descriptions-item label="模块">{{ detail.moduleName || '-' }}</el-descriptions-item>
           <el-descriptions-item label="根因分类">{{ formatStatOption(rootCauseTypeOptions, detail.rootCauseType) }}</el-descriptions-item>
@@ -32,212 +32,192 @@
           <el-descriptions-item label="摘要" :span="3">{{ detail.summary || '-' }}</el-descriptions-item>
         </el-descriptions>
 
-        <el-card shadow="never" class="issue-panel mt16">
-          <template #header>
-            <div class="panel-header">
-              <span>绑定工单</span>
-              <el-button link type="primary" icon="Connection" @click="scrollToBindForm">快速绑定</el-button>
-            </div>
-          </template>
-          <el-table :data="detail.tickets || []" row-key="ticketId" empty-text="暂无绑定工单">
-            <el-table-column label="工单编号" prop="ticketNo" width="180" show-overflow-tooltip />
-            <el-table-column label="标题" prop="title" min-width="220" show-overflow-tooltip />
-            <el-table-column label="所属门店" min-width="140" show-overflow-tooltip>
-              <template #default="scope">
-                <!-- 门店取自工单扩展字段（外部同步快照/日志拉取提示），手工创建或未同步的工单无此数据 -->
-                {{ scope.row.storeName || scope.row.storeId || '-' }}
+        <!-- 主归因（绑定工单）与工单间辅助关系（补充关系）按操作频次分 tab 展示 -->
+        <el-tabs v-model="activeTab" class="issue-detail-tabs mt16">
+          <!-- Tab1 工单绑定：绑定表单在上（操作入口），已绑定列表在下（结果） -->
+          <el-tab-pane label="绑定工单" name="tickets">
+            <el-card shadow="never" class="issue-panel">
+              <template #header>
+                <span>绑定已有工单</span>
               </template>
-            </el-table-column>
-            <el-table-column label="状态" prop="status" width="120">
-              <template #default="scope">
-                <el-tag :type="getTicketStatusTagType(scope.row.status)">{{ formatTicketStatus(scope.row.status) }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="发生版本" prop="affectedVersion" width="130" show-overflow-tooltip />
-            <el-table-column label="计划修复版本" prop="plannedFixVersion" width="130" show-overflow-tooltip />
-            <el-table-column label="实际修复版本" prop="fixedVersion" width="130" show-overflow-tooltip />
-            <el-table-column label="实际发版版本" prop="releasedVersion" width="130" show-overflow-tooltip />
-            <el-table-column label="当前处理人" prop="currentAssigneeName" min-width="140" show-overflow-tooltip />
-            <el-table-column label="提交时间" prop="submitTime" width="170">
-              <template #default="scope">{{ parseTime(scope.row.submitTime) }}</template>
-            </el-table-column>
-            <el-table-column label="操作" width="260" fixed="right">
-              <template #default="scope">
-                <el-button link type="primary" icon="View" @click="openTicketDetail(scope.row.ticketId)">
-                  打开工单
-                </el-button>
-                <el-button
-                  v-if="resolveTicketDetailUrl(scope.row)"
-                  link
-                  type="primary"
-                  icon="Link"
-                  @click="openExternalTicketLink(scope.row)"
-                >
-                  外部地址
-                </el-button>
-                <el-button
-                  link
-                  type="danger"
-                  icon="Delete"
-                  @click="handleUnbindTicket(scope.row.ticketId)"
-                  v-hasPermi="['ticket:issue:remove']"
-                >
-                  解绑
-                </el-button>
-              </template>
-            </el-table-column>
-          </el-table>
-        </el-card>
+              <TicketIssueBindForm
+                :issue-id="detail.issueId"
+                :project-id="detail.projectId"
+                :module-id="detail.moduleId"
+                @success="handleBindSuccess"
+              />
+            </el-card>
 
-        <el-card shadow="never" ref="bindFormCardRef" class="issue-panel mt16">
-          <template #header>
-            <span>绑定已有工单</span>
-          </template>
-          <el-form :inline="true" :model="bindForm" label-width="90px">
-            <el-form-item label="工单号">
-              <el-select
-                v-model="bindForm.ticketNo"
-                filterable
-                remote
-                reserve-keyword
-                clearable
-                placeholder="输入工单号或标题搜索"
-                :remote-method="searchBindTickets"
-                :loading="ticketOptionLoading"
-                style="width: 300px"
-                @focus="searchBindTickets(bindForm.ticketNo)"
-              >
-                <el-option
-                  v-for="item in ticketOptions"
-                  :key="item.ticketId"
-                  :label="formatTicketOption(item)"
-                  :value="item.ticketNo"
-                />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="归因类型">
-              <el-select v-model="bindForm.relationType" style="width: 160px">
-                <el-option v-for="item in relationTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="已确认">
-              <el-switch v-model="bindForm.confirmed" />
-            </el-form-item>
-            <el-form-item label="备注">
-              <el-input v-model="bindForm.remark" placeholder="可选" style="width: 260px" />
-            </el-form-item>
-            <el-form-item>
-              <el-button type="primary" :loading="binding" @click="handleBindTicket">绑定到当前问题</el-button>
-            </el-form-item>
-          </el-form>
-        </el-card>
-
-        <el-card shadow="never" class="issue-panel mt16">
-          <template #header>
-            <span>补充关系</span>
-          </template>
-          <el-alert
-            v-if="(detail.tickets || []).length < 2"
-            title="当前问题实例下的工单少于 2 个，建议先绑定更多工单后再维护补充关系。"
-            type="info"
-            show-icon
-            class="mb12"
-          />
-          <el-form :inline="true" :model="relationForm" label-width="90px">
-            <el-form-item label="源工单">
-              <el-select v-model="relationForm.sourceTicketId" filterable placeholder="请选择" style="width: 220px">
-                <el-option
-                  v-for="item in detailTicketOptions"
-                  :key="item.ticketId"
-                  :label="item.label"
-                  :value="item.ticketId"
-                />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="目标工单">
-              <el-select v-model="relationForm.targetTicketId" filterable placeholder="请选择" style="width: 220px">
-                <el-option
-                  v-for="item in detailTicketOptions"
-                  :key="item.ticketId"
-                  :label="item.label"
-                  :value="item.ticketId"
-                />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="关系类型">
-              <el-select v-model="relationForm.relationType" style="width: 150px">
-                <el-option v-for="item in relationTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="置信度">
-              <el-input-number v-model="relationForm.confidence" :min="0" :max="1" :step="0.05" :precision="2" style="width: 160px" />
-            </el-form-item>
-            <el-form-item label="来源">
-              <el-select v-model="relationForm.source" style="width: 140px">
-                <el-option v-for="item in relationSourceOptions" :key="item.value" :label="item.label" :value="item.value" />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="确认">
-              <el-switch v-model="relationForm.confirmed" />
-            </el-form-item>
-            <el-form-item label="备注">
-              <el-input v-model="relationForm.remark" placeholder="可选" style="width: 260px" />
-            </el-form-item>
-            <el-form-item>
-              <el-button type="primary" :loading="relationSaving" @click="handleAddRelation">新增关系</el-button>
-            </el-form-item>
-          </el-form>
-        </el-card>
-
-        <el-card shadow="never" class="issue-panel mt16">
-          <template #header>
-            <span>补充关系列表</span>
-          </template>
-          <el-table :data="detail.relations || []" row-key="relationId" empty-text="暂无补充关系">
-            <el-table-column label="关系类型" prop="relationType" width="120">
-              <template #default="scope">{{ formatRelationType(scope.row.relationType) }}</template>
-            </el-table-column>
-            <el-table-column label="源工单" min-width="220">
-              <template #default="scope">{{ formatRelationTicket(scope.row.sourceTicketNo, scope.row.sourceTicketTitle) }}</template>
-            </el-table-column>
-            <el-table-column label="目标工单" min-width="220">
-              <template #default="scope">{{ formatRelationTicket(scope.row.targetTicketNo, scope.row.targetTicketTitle) }}</template>
-            </el-table-column>
-            <el-table-column label="置信度" width="100" align="center">
-              <template #default="scope">{{ formatConfidence(scope.row.confidence) }}</template>
-            </el-table-column>
-            <el-table-column label="来源" prop="source" width="100" align="center" />
-            <el-table-column label="确认" width="90" align="center">
-              <template #default="scope">
-                <el-tag :type="scope.row.confirmed ? 'success' : 'warning'">{{ scope.row.confirmed ? '已确认' : '待确认' }}</el-tag>
+            <el-card shadow="never" class="issue-panel mt16">
+              <template #header>
+                <span>绑定工单</span>
               </template>
-            </el-table-column>
-            <el-table-column label="备注" prop="remark" min-width="160" show-overflow-tooltip />
-            <el-table-column label="操作" width="170" fixed="right">
-              <template #default="scope">
-                <el-button
-                  v-if="!scope.row.confirmed"
-                  link
-                  type="primary"
-                  icon="Check"
-                  @click="handleConfirmRelation(scope.row.relationId)"
-                  v-hasPermi="['ticket:relation:edit']"
-                >
-                  确认
-                </el-button>
-                <el-button
-                  link
-                  type="danger"
-                  icon="Delete"
-                  @click="handleDeleteRelation(scope.row.relationId)"
-                  v-hasPermi="['ticket:relation:remove']"
-                >
-                  删除
-                </el-button>
+              <el-table :data="detail.tickets || []" row-key="ticketId" empty-text="暂无绑定工单">
+                <el-table-column label="工单编号" prop="ticketNo" width="180" show-overflow-tooltip />
+                <el-table-column label="标题" prop="title" min-width="220" show-overflow-tooltip />
+                <el-table-column label="所属门店" min-width="140" show-overflow-tooltip>
+                  <template #default="scope">
+                    <!-- 门店取自工单扩展字段（外部同步快照/日志拉取提示），手工创建或未同步的工单无此数据 -->
+                    {{ scope.row.storeName || scope.row.storeId || '-' }}
+                  </template>
+                </el-table-column>
+                <el-table-column label="状态" prop="status" width="120">
+                  <template #default="scope">
+                    <el-tag :type="getTicketStatusTagType(scope.row.status)">{{ formatTicketStatus(scope.row.status) }}</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="发生版本" prop="affectedVersion" width="130" show-overflow-tooltip />
+                <el-table-column label="计划修复版本" prop="plannedFixVersion" width="130" show-overflow-tooltip />
+                <el-table-column label="实际修复版本" prop="fixedVersion" width="130" show-overflow-tooltip />
+                <el-table-column label="实际发版版本" prop="releasedVersion" width="130" show-overflow-tooltip />
+                <el-table-column label="当前处理人" prop="currentAssigneeName" min-width="140" show-overflow-tooltip />
+                <el-table-column label="提交时间" prop="submitTime" width="170">
+                  <template #default="scope">{{ parseTime(scope.row.submitTime) }}</template>
+                </el-table-column>
+                <el-table-column label="操作" width="260" fixed="right">
+                  <template #default="scope">
+                    <el-button link type="primary" icon="View" @click="openTicketDetail(scope.row.ticketId)">
+                      打开工单
+                    </el-button>
+                    <el-button
+                      v-if="resolveTicketDetailUrl(scope.row)"
+                      link
+                      type="primary"
+                      icon="Link"
+                      @click="openExternalTicketLink(scope.row)"
+                    >
+                      外部地址
+                    </el-button>
+                    <el-button
+                      link
+                      type="danger"
+                      icon="Delete"
+                      @click="handleUnbindTicket(scope.row.ticketId)"
+                      v-hasPermi="['ticket:issue:remove']"
+                    >
+                      解绑
+                    </el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </el-card>
+          </el-tab-pane>
+
+          <!-- Tab2 补充关系：关系维护表单在上，关系列表在下 -->
+          <el-tab-pane label="补充关系" name="relations">
+            <el-card shadow="never" class="issue-panel">
+              <template #header>
+                <span>补充关系维护</span>
               </template>
-            </el-table-column>
-          </el-table>
-        </el-card>
+              <el-alert
+                v-if="(detail.tickets || []).length < 2"
+                title="当前问题实例下的工单少于 2 个，建议先绑定更多工单后再维护补充关系。"
+                type="info"
+                show-icon
+                class="mb12"
+              />
+              <el-form :inline="true" :model="relationForm" label-width="90px">
+                <el-form-item label="源工单">
+                  <el-select v-model="relationForm.sourceTicketId" filterable placeholder="请选择" style="width: 220px">
+                    <el-option
+                      v-for="item in detailTicketOptions"
+                      :key="item.ticketId"
+                      :label="item.label"
+                      :value="item.ticketId"
+                    />
+                  </el-select>
+                </el-form-item>
+                <el-form-item label="目标工单">
+                  <el-select v-model="relationForm.targetTicketId" filterable placeholder="请选择" style="width: 220px">
+                    <el-option
+                      v-for="item in detailTicketOptions"
+                      :key="item.ticketId"
+                      :label="item.label"
+                      :value="item.ticketId"
+                    />
+                  </el-select>
+                </el-form-item>
+                <el-form-item label="关系类型">
+                  <el-select v-model="relationForm.relationType" style="width: 150px">
+                    <el-option v-for="item in relationTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
+                  </el-select>
+                </el-form-item>
+                <el-form-item label="置信度">
+                  <el-input-number v-model="relationForm.confidence" :min="0" :max="1" :step="0.05" :precision="2" style="width: 160px" />
+                </el-form-item>
+                <el-form-item label="来源">
+                  <el-select v-model="relationForm.source" style="width: 140px">
+                    <el-option v-for="item in relationSourceOptions" :key="item.value" :label="item.label" :value="item.value" />
+                  </el-select>
+                </el-form-item>
+                <el-form-item label="确认">
+                  <el-switch v-model="relationForm.confirmed" />
+                </el-form-item>
+                <el-form-item label="备注">
+                  <el-input v-model="relationForm.remark" placeholder="可选" style="width: 260px" />
+                </el-form-item>
+                <el-form-item>
+                  <el-button type="primary" :loading="relationSaving" @click="handleAddRelation">新增关系</el-button>
+                </el-form-item>
+              </el-form>
+            </el-card>
+
+            <el-card shadow="never" class="issue-panel mt16">
+              <template #header>
+                <span>补充关系列表</span>
+              </template>
+              <el-table :data="detail.relations || []" row-key="relationId" empty-text="暂无补充关系">
+                <el-table-column label="关系类型" prop="relationType" width="120">
+                  <template #default="scope">{{ formatRelationType(scope.row.relationType) }}</template>
+                </el-table-column>
+                <el-table-column label="源工单" min-width="220">
+                  <template #default="scope">{{ formatRelationTicket(scope.row.sourceTicketNo, scope.row.sourceTicketTitle) }}</template>
+                </el-table-column>
+                <el-table-column label="目标工单" min-width="220">
+                  <template #default="scope">{{ formatRelationTicket(scope.row.targetTicketNo, scope.row.targetTicketTitle) }}</template>
+                </el-table-column>
+                <el-table-column label="置信度" width="100" align="center">
+                  <template #default="scope">{{ formatConfidence(scope.row.confidence) }}</template>
+                </el-table-column>
+                <el-table-column label="来源" width="130" align="center">
+                  <template #default="scope">
+                    <el-tag v-if="formatRelationSource(scope.row) === 'attribution'" type="info" size="small">归因留痕</el-tag>
+                    <span v-else>{{ scope.row.source || '-' }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="确认" width="90" align="center">
+                  <template #default="scope">
+                    <el-tag :type="scope.row.confirmed ? 'success' : 'warning'">{{ scope.row.confirmed ? '已确认' : '待确认' }}</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="备注" prop="remark" min-width="160" show-overflow-tooltip />
+                <el-table-column label="操作" width="170" fixed="right">
+                  <template #default="scope">
+                    <el-button
+                      v-if="!scope.row.confirmed"
+                      link
+                      type="primary"
+                      icon="Check"
+                      @click="handleConfirmRelation(scope.row.relationId)"
+                      v-hasPermi="['ticket:relation:edit']"
+                    >
+                      确认
+                    </el-button>
+                    <el-button
+                      link
+                      type="danger"
+                      icon="Delete"
+                      @click="handleDeleteRelation(scope.row.relationId)"
+                      v-hasPermi="['ticket:relation:remove']"
+                    >
+                      删除
+                    </el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </el-card>
+          </el-tab-pane>
+        </el-tabs>
       </template>
     </el-skeleton>
   </el-drawer>
@@ -246,16 +226,15 @@
 <script setup name="TicketIssueDetailDrawer">
 import {
   addTicketRelation,
-  bindTicketIssueByNo,
   confirmTicketRelation,
   delTicketRelation,
   getTicketIssue,
-  searchTicketIssueTicketOptions,
   unbindTicketIssue,
 } from '@/api/ticket/ticket'
-import { resolveTicketDetailUrl } from '../constants'
+import { resolveTicketDetailUrl, severityOptions } from '../constants'
 import { useWorkflow } from '../hooks/useWorkflow'
 import { useOptions } from '../hooks/useOptions'
+import TicketIssueBindForm from './detail-shared/TicketIssueBindForm.vue'
 
 const props = defineProps({
   // 是否打开抽屉（v-model）
@@ -278,14 +257,11 @@ const { rootCauseTypeOptions, loadStatClassificationOptions, formatStatOption } 
 loadStatClassificationOptions()
 
 const detailLoading = ref(false)
-const binding = ref(false)
-const ticketOptionLoading = ref(false)
-const ticketOptions = ref([])
 const relationSaving = ref(false)
 const detail = ref({})
-const bindFormCardRef = ref(null)
+// 详情抽屉 tab：tickets=绑定工单（默认），relations=补充关系
+const activeTab = ref('tickets')
 
-const bindForm = ref(createDefaultBindForm())
 const relationForm = ref(createDefaultRelationForm())
 
 // 工单状态选项：合并自定义工作流状态节点，用于把绑定工单的状态 code 转成状态名称
@@ -326,15 +302,6 @@ const detailTicketOptions = computed(() =>
   }))
 )
 
-function createDefaultBindForm() {
-  return {
-    ticketNo: '',
-    relationType: 'manual',
-    confirmed: true,
-    remark: '',
-  }
-}
-
 function createDefaultRelationForm() {
   return {
     sourceTicketId: undefined,
@@ -355,6 +322,18 @@ function getIssueStatusTagType(value) {
 function formatIssueStatus(value) {
   const item = issueStatusOptions.find((row) => row.value === String(value || '').trim())
   return item?.label || value || '-'
+}
+
+/**
+ * 严重等级编码转名称：命中 severityOptions 显示 label，未命中回退原值（兼容历史数据）。
+ * @param {string} value 严重等级编码。
+ * @returns {string} 显示文本。
+ */
+function formatIssueSeverity(value) {
+  const text = String(value || '').trim()
+  if (!text) return '-'
+  const option = severityOptions.find((row) => String(row.value) === text)
+  return option?.label || text
 }
 
 /**
@@ -385,16 +364,29 @@ function formatRelationTicket(ticketNo, title) {
   return [no, text].filter(Boolean).join(' ') || '-'
 }
 
+/**
+ * 判断补充关系是否为"归为同一问题"动作的自动留痕：
+ * 该类关系 source=manual 且 confirmed=true 且 relation_type=similar，
+ * 与人工在关系表单手工维护的 similar 关系（来源可能为 manual/ai/system）无法仅靠 source 区分，
+ * 结合"已确认 + similar 类型 + 手工来源"组合判定为归因留痕，前端标灰展示。
+ * @param {object} row 补充关系行。
+ * @returns {string} attribution=归因留痕；manual=人工维护。
+ */
+function formatRelationSource(row) {
+  const source = String(row?.source || '').trim()
+  const relationType = String(row?.relationType || row?.relation_type || '').trim()
+  if (source === 'manual' && relationType === 'similar' && row?.confirmed === true) {
+    return 'attribution'
+  }
+  return 'manual'
+}
+
 function formatConfidence(value) {
   if (value === undefined || value === null || value === '') {
     return '-'
   }
   const numeric = Number(value)
   return Number.isFinite(numeric) ? numeric.toFixed(2) : String(value)
-}
-
-function formatTicketOption(item) {
-  return [item.ticketNo, item.title, item.status ? `【${item.status}】` : ''].filter(Boolean).join(' ')
 }
 
 /**
@@ -469,51 +461,13 @@ onMounted(() => {
   loadWorkflowConfig()
 })
 
-function searchBindTickets(keyword) {
-  const text = String(keyword || '').trim()
-  if (!text) {
-    ticketOptions.value = []
-    return Promise.resolve([])
-  }
-  ticketOptionLoading.value = true
-  return searchTicketIssueTicketOptions({
-    keyword: text,
-    projectId: detail.value.projectId || undefined,
-    moduleId: detail.value.moduleId || undefined,
-    limit: 20,
-  }).then((response) => {
-    ticketOptions.value = Array.isArray(response.data) ? response.data : []
-    return ticketOptions.value
-  }).finally(() => {
-    ticketOptionLoading.value = false
-  })
-}
-
-function handleBindTicket() {
-  const ticketNo = String(bindForm.value.ticketNo || '').trim()
-  if (!ticketNo) {
-    proxy.$modal.msgWarning('请选择有效工单号')
-    return
-  }
-  if (!detail.value.issueId) {
-    proxy.$modal.msgWarning('当前问题实例不存在')
-    return
-  }
-  binding.value = true
-  bindTicketIssueByNo(detail.value.issueId, {
-    ticketNo,
-    relationType: bindForm.value.relationType || 'manual',
-    confirmed: bindForm.value.confirmed !== false,
-    remark: bindForm.value.remark || '',
-  }).then(() => {
-    proxy.$modal.msgSuccess('工单绑定成功')
-    bindForm.value = createDefaultBindForm()
-    ticketOptions.value = []
-    loadDetail()
-    emit('changed')
-  }).finally(() => {
-    binding.value = false
-  })
+/**
+ * 绑定表单组件提交成功后刷新详情并通知父页面。
+ * @returns {void}
+ */
+function handleBindSuccess() {
+  loadDetail()
+  emit('changed')
 }
 
 function handleAddRelation() {
@@ -610,23 +564,12 @@ function openExternalTicketLink(ticketRow) {
 }
 
 /**
- * 滚动到绑定表单卡片。
- * 使用组件内 ref 定位而不是全局 document.getElementById，
- * 避免同页面多个实例（列表页+详情弹窗）挂载时 id 重复冲突。
- */
-function scrollToBindForm() {
-  const element = bindFormCardRef.value?.$el
-  element?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-}
-
-/**
  * 抽屉关闭后重置表单与候选数据，下次打开按新 issueId 重新加载；
- * detail 保留不清空，避免关闭动画期间内容闪空。
+ * detail 保留不清空，避免关闭动画期间内容闪空；tab 回到默认的绑定工单页。
  */
 function handleClosed() {
-  bindForm.value = createDefaultBindForm()
   relationForm.value = createDefaultRelationForm()
-  ticketOptions.value = []
+  activeTab.value = 'tickets'
 }
 </script>
 
@@ -635,10 +578,8 @@ function handleClosed() {
   margin-top: 16px;
 }
 
-.panel-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+.issue-panel:first-child {
+  margin-top: 0;
 }
 
 .mb12 {

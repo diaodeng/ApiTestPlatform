@@ -61,6 +61,7 @@ class TicketIssueService:
             project_id=query.project_id,
             module_id=query.module_id,
             limit=query.limit,
+            exclude_issue_id=query.exclude_issue_id,
         )
         rows = CamelCaseUtil.transform_result(tickets)
         issue_ids = [row.get("issueId") for row in rows if isinstance(row, dict) and row.get("issueId")]
