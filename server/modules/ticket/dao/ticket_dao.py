@@ -214,6 +214,55 @@ def _normalize_int_list(value: Any) -> list[int]:
     return normalized
 
 
+# 人员筛选哨兵值：传 "none" 表示筛选"该人员字段为空（ID IS NULL）"的工单，
+# 可与具体人员 ID 混用（如 "none,4" = 处理人为空或为 ID=4 的人）。
+PERSON_EMPTY_SENTINEL = "none"
+
+
+def _split_person_filter_values(value: Any) -> tuple[list[int], bool]:
+    """
+    将人员筛选参数拆分为 (整数ID列表, 是否包含哨兵值)。
+    :param value: 逗号分隔字符串、数组或单个值
+    :return: (去重后的整数列表, 哨兵值是否出现)
+    """
+    if value is None or value == "":
+        return [], False
+    raw_items = value if isinstance(value, (list, tuple, set)) else str(value).split(",")
+    ids: list[int] = []
+    has_sentinel = False
+    for item in raw_items:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        if text.lower() == PERSON_EMPTY_SENTINEL:
+            has_sentinel = True
+            continue
+        try:
+            item_id = int(text)
+        except ValueError:
+            continue
+        if item_id not in ids:
+            ids.append(item_id)
+    return ids, has_sentinel
+
+
+def _person_id_filter(column: Any, value: Any) -> Any:
+    """
+    构造人员 ID 筛选条件，支持哨兵值 "none"（该人员字段为空）。
+    :param column: 人员 ID 列（如 Ticket.current_assignee_id）
+    :param value: 原始筛选参数（可含哨兵值与整数 ID 混合）
+    :return: SQLAlchemy 过滤条件；无筛选时返回 True（恒真）
+    """
+    ids, has_empty = _split_person_filter_values(value)
+    if not ids and not has_empty:
+        return True
+    if has_empty and not ids:
+        return column.is_(None)
+    if has_empty and ids:
+        return or_(column.is_(None), column.in_(ids))
+    return column.in_(ids)
+
+
 def _normalize_text_list(value: Any) -> list[str]:
     """
     将列表查询参数归一化为非空字符串列表。
@@ -748,15 +797,7 @@ class TicketDao:
         internal_priorities = _normalize_text_list(query.internal_priorities) or _normalize_text_list(
             query.internal_priority
         )
-        current_assignee_ids = _normalize_int_list(query.current_assignee_ids) or _normalize_int_list(
-            query.current_assignee_id
-        )
-        first_line_assignee_ids = _normalize_int_list(query.first_line_assignee_ids) or _normalize_int_list(
-            query.first_line_assignee_id
-        )
-        internal_owner_ids = _normalize_int_list(query.internal_owner_ids) or _normalize_int_list(
-            query.internal_owner_id
-        )
+        # 人员 ID 筛选改用 _person_id_filter（支持哨兵值 "none" 表示人员为空），不再预归一化。
         ticket_ids = _normalize_int_list(query.ticket_ids)
         latest_log_status = _latest_log_pull_status_expr(Ticket.ticket_id)
         latest_ai_status = _latest_ai_status_expr(Ticket.ticket_id)
@@ -787,15 +828,21 @@ class TicketDao:
                 Ticket.customer_priority == query.customer_priority if query.customer_priority else True,
                 Ticket.internal_priority.in_(internal_priorities) if internal_priorities else True,
                 Ticket.source == query.source if query.source else True,
-                Ticket.current_assignee_id.in_(current_assignee_ids) if current_assignee_ids else True,
+                _person_id_filter(Ticket.current_assignee_id, query.current_assignee_ids)
+                if (query.current_assignee_ids or query.current_assignee_id)
+                else True,
                 Ticket.current_assignee_name.like(f"%{query.current_assignee_name}%")
                 if query.current_assignee_name
                 else True,
-                Ticket.first_line_assignee_id.in_(first_line_assignee_ids) if first_line_assignee_ids else True,
+                _person_id_filter(Ticket.first_line_assignee_id, query.first_line_assignee_ids)
+                if (query.first_line_assignee_ids or query.first_line_assignee_id)
+                else True,
                 Ticket.first_line_assignee_name.like(f"%{query.first_line_assignee_name}%")
                 if query.first_line_assignee_name
                 else True,
-                Ticket.internal_owner_id.in_(internal_owner_ids) if internal_owner_ids else True,
+                _person_id_filter(Ticket.internal_owner_id, query.internal_owner_ids)
+                if (query.internal_owner_ids or query.internal_owner_id)
+                else True,
                 Ticket.internal_owner_name.like(f"%{query.internal_owner_name}%")
                 if query.internal_owner_name
                 else True,
@@ -861,15 +908,7 @@ class TicketDao:
         internal_priorities = _normalize_text_list(query.internal_priorities) or _normalize_text_list(
             query.internal_priority
         )
-        current_assignee_ids = _normalize_int_list(query.current_assignee_ids) or _normalize_int_list(
-            query.current_assignee_id
-        )
-        first_line_assignee_ids = _normalize_int_list(query.first_line_assignee_ids) or _normalize_int_list(
-            query.first_line_assignee_id
-        )
-        internal_owner_ids = _normalize_int_list(query.internal_owner_ids) or _normalize_int_list(
-            query.internal_owner_id
-        )
+        # 人员 ID 筛选改用 _person_id_filter（支持哨兵值 "none" 表示人员为空），不再预归一化。
         ticket_ids = _normalize_int_list(query.ticket_ids)
         latest_log_status = _latest_log_pull_status_expr(Ticket.ticket_id)
         latest_ai_status = _latest_ai_status_expr(Ticket.ticket_id)
@@ -900,15 +939,21 @@ class TicketDao:
                 Ticket.customer_priority == query.customer_priority if query.customer_priority else True,
                 Ticket.internal_priority.in_(internal_priorities) if internal_priorities else True,
                 Ticket.source == query.source if query.source else True,
-                Ticket.current_assignee_id.in_(current_assignee_ids) if current_assignee_ids else True,
+                _person_id_filter(Ticket.current_assignee_id, query.current_assignee_ids)
+                if (query.current_assignee_ids or query.current_assignee_id)
+                else True,
                 Ticket.current_assignee_name.like(f"%{query.current_assignee_name}%")
                 if query.current_assignee_name
                 else True,
-                Ticket.first_line_assignee_id.in_(first_line_assignee_ids) if first_line_assignee_ids else True,
+                _person_id_filter(Ticket.first_line_assignee_id, query.first_line_assignee_ids)
+                if (query.first_line_assignee_ids or query.first_line_assignee_id)
+                else True,
                 Ticket.first_line_assignee_name.like(f"%{query.first_line_assignee_name}%")
                 if query.first_line_assignee_name
                 else True,
-                Ticket.internal_owner_id.in_(internal_owner_ids) if internal_owner_ids else True,
+                _person_id_filter(Ticket.internal_owner_id, query.internal_owner_ids)
+                if (query.internal_owner_ids or query.internal_owner_id)
+                else True,
                 Ticket.internal_owner_name.like(f"%{query.internal_owner_name}%")
                 if query.internal_owner_name
                 else True,

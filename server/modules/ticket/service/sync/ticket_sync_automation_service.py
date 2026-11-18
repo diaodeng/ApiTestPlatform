@@ -400,20 +400,17 @@ class TicketSyncAutomationService:
                 person_email=internal_owner_email,
                 assignee_mappings=config.get("assigneeMappings") or [],
             )
-        if apply_external_mappings and not assignee_id:
-            assignee_id = SyncUtil.safe_int(sync_object.current_assignee_id)
+        # 人员解析失败的兜底口径：ID 一律置空（None），名称保留外部原样文本。
+        # 禁止回填旧工单/旧载荷里的历史人员 ID——那会造成"ID 是上一个人的、名称是新人"的串人数据，
+        # 按 ID 统计/查询/@提醒都会算错。解析失败说明邮箱和名称都命中不了本地用户，ID 只能为空。
         if not assignee_name:
             assignee_name = str(sync_object.current_assignee_name or "").strip()
-        if apply_external_mappings and not first_line_assignee_id:
-            first_line_assignee_id = SyncUtil.safe_int(getattr(sync_object, "first_line_assignee_id", None))
         if not first_line_assignee_name:
             first_line_assignee_name = str(
                 getattr(sync_object, "first_line_assignee_name", "")
                 or getattr(sync_object, "reporter_name", "")
                 or ""
             ).strip()
-        if apply_external_mappings and not internal_owner_id:
-            internal_owner_id = SyncUtil.safe_int(getattr(sync_object, "internal_owner_id", None))
         if not internal_owner_name:
             internal_owner_name = str(getattr(sync_object, "internal_owner_name", "") or "").strip()
         # 版本文本仅在同步输入边界用于解析版本中心ID，不写入工单扩展字段。

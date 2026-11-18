@@ -312,6 +312,11 @@ class TicketSyncPayloadService:
         is_remote_pull = sync_scene == "remote_pull"
         resolved_assignee_id = SyncUtil.safe_int((detected or {}).get("assigneeId"))
         resolved_assignee_name = str((detected or {}).get("assigneeName") or "").strip()
+        # 1线/内部负责人的本轮解析结果：与处理人同源取自 detected，供落库防线判断"有名称无 ID"。
+        resolved_first_line_id = SyncUtil.safe_int((detected or {}).get("firstLineAssigneeId"))
+        resolved_first_line_name = str((detected or {}).get("firstLineAssigneeName") or "").strip()
+        resolved_internal_owner_id = SyncUtil.safe_int((detected or {}).get("internalOwnerId"))
+        resolved_internal_owner_name = str((detected or {}).get("internalOwnerName") or "").strip()
         sync_is_problem = getattr(sync_object, "is_problem", None)
         customer_priority, internal_priority = complete_ticket_priority_pair(
             getattr(sync_object, "customer_priority", None),
@@ -331,12 +336,17 @@ class TicketSyncPayloadService:
             "reporter_id": sync_object.reporter_id or (ticket.reporter_id if ticket else _user_id(current_user)),
             "reporter_name": sync_object.reporter_name
             or (ticket.reporter_name if ticket else _user_name(current_user)),
+            # 人员 ID 口径（三分支）：
+            # 1) 本轮解析命中本地用户 → 写解析出的 ID；
+            # 2) 本轮带了人员名称但解析失败 → 必须置空，禁止回填旧工单/旧载荷的历史 ID，
+            #    否则会产生"ID 是上一个人的、名称是新人"的串人脏数据（按 ID 统计/查询/@提醒都会算错）；
+            # 3) 本轮完全没带人员信息 → 保留库中现值（人员未变化）。
             "current_assignee_id": (
                 resolved_assignee_id
-                if is_remote_pull and resolved_assignee_id
+                if resolved_assignee_id
                 else (
                     None
-                    if is_remote_pull and resolved_assignee_name
+                    if resolved_assignee_name
                     else sync_object.current_assignee_id or (ticket.current_assignee_id if ticket else None)
                 )
             ),
@@ -507,6 +517,15 @@ class TicketSyncPayloadService:
         payload = cls.merge_external_text_fields(payload, detected or {}, sync_object)
         if is_remote_pull and resolved_assignee_name and not resolved_assignee_id:
             payload["current_assignee_id"] = None
+        # 串人防线：解析失败（本轮有人员名称但 ID 未命中）时强制置空本轮写入的 ID，
+        # 覆盖 merge_external_text_fields 之外所有兜底路径，保证 ID 与名称同轮同源。
+        # 判据用"本轮解析出了名称但没解析出 ID"，与 remote_pull 置空口径一致。
+        if resolved_assignee_name and not resolved_assignee_id and "current_assignee_id" in payload:
+            payload["current_assignee_id"] = None
+        if resolved_first_line_name and not resolved_first_line_id and "first_line_assignee_id" in payload:
+            payload["first_line_assignee_id"] = None
+        if resolved_internal_owner_name and not resolved_internal_owner_id and "internal_owner_id" in payload:
+            payload["internal_owner_id"] = None
         version_key = normalize_ticket_version_key((detected or {}).get("versionKey")) or normalize_ticket_version_key(
             sync_object.detected_version_key
         )
@@ -630,19 +649,20 @@ class TicketSyncPayloadService:
         detected_module_name = str(detected.get("moduleName") or "").strip()
         if status_value:
             merged["status"] = status_value
-        if assignee_id:
-            merged["current_assignee_id"] = assignee_id
-        if assignee_name:
+        # 人员三字段（当前处理人/1线/内部负责人）更新口径：本轮携带该角色的任何信息（ID 或名称）
+        # 时 ID 与名称一起更新，保持两个字段来自同一轮解析结果，杜绝"ID 是旧人、名称是新人"的串人组合。
+        # 解析失败时 ID 为 None 且名称为外部原样文本，二者一起写入（ID 置空语义）。
+        if assignee_id or assignee_name:
+            merged["current_assignee_id"] = assignee_id or None
             merged["current_assignee_name"] = assignee_name
-        if first_line_assignee_id:
-            merged["first_line_assignee_id"] = first_line_assignee_id
-            merged["reporter_id"] = first_line_assignee_id
-        if first_line_assignee_name:
+        if first_line_assignee_id or first_line_assignee_name:
+            merged["first_line_assignee_id"] = first_line_assignee_id or None
             merged["first_line_assignee_name"] = first_line_assignee_name
+            # 1线人员与提单人历史上同源（见下方旧逻辑），跟随 1线 一起更新。
+            merged["reporter_id"] = first_line_assignee_id or None
             merged["reporter_name"] = first_line_assignee_name
-        if internal_owner_id:
-            merged["internal_owner_id"] = internal_owner_id
-        if internal_owner_name:
+        if internal_owner_id or internal_owner_name:
+            merged["internal_owner_id"] = internal_owner_id or None
             merged["internal_owner_name"] = internal_owner_name
 
         extra_data = dict(merged.get("extra_data") or {}) if isinstance(merged.get("extra_data"), dict) else {}

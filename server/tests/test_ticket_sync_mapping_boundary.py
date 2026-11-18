@@ -771,6 +771,210 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
         self.assertEqual(detected["internalOwnerId"], 33)
         self.assertEqual(detected["internalOwnerName"], "内部负责人")
 
+    def test_resolve_external_person_keeps_external_name_on_email_hit(self):
+        """邮箱命中本地用户时，名称必须保持外部原始名称，禁止用内部昵称覆盖。"""
+        local_user = SimpleNamespace(user_id=4, user_name="panda", nick_name="熊杰")
+        db = SimpleNamespace(
+            query=lambda *_args, **_kwargs: SimpleNamespace(
+                filter=lambda *_args, **_kwargs: SimpleNamespace(first=lambda: local_user)
+            )
+        )
+        user_id, person_name = TicketSyncFieldMappingService.resolve_external_person_by_mapping_or_email(
+            db,
+            person_text="许梦轲",
+            person_email="jie.xiong@dmall.com",
+            assignee_mappings=[],
+        )
+        self.assertEqual(user_id, 4)
+        # 关键断言：邮箱命中的是熊杰（昵称 熊杰），但返回名称必须是外部原样"许梦轲"。
+        self.assertEqual(person_name, "许梦轲")
+
+    def test_resolve_external_person_returns_none_id_and_external_name_on_miss(self):
+        """邮箱与名称都解析失败时，ID 必须返回 None，名称保留外部原样。"""
+        db = SimpleNamespace(
+            query=lambda *_args, **_kwargs: SimpleNamespace(
+                filter=lambda *_args, **_kwargs: SimpleNamespace(first=lambda: None)
+            )
+        )
+        user_id, person_name = TicketSyncFieldMappingService.resolve_external_person_by_mapping_or_email(
+            db,
+            person_text="许梦轲",
+            person_email="xumengke@external.com",
+            assignee_mappings=[],
+        )
+        self.assertIsNone(user_id)
+        self.assertEqual(person_name, "许梦轲")
+
+    def test_external_upsert_clears_stale_assignee_id_when_resolve_fails(self):
+        """外部同步解析失败时，必须置空旧处理人 ID，禁止回填历史 ID 造成串人。"""
+        sync_object = SimpleNamespace(
+            source=SimpleNamespace(system="external", record_id="EXT-STALE", record_url="", pushed_at=None),
+            extra_data={},
+            raw_payload={},
+            ticket_no="EXT-STALE",
+            ticket_url=None,
+            title="串人防线",
+            description="描述",
+            customer_priority="P3",
+            internal_priority="P3",
+            severity="",
+            reporter_id=None,
+            reporter_name="Eddie Chan",
+            # 旧工单里残留的处理人 ID（上一个处理人的），本轮解析失败后必须置空而不是保留。
+            current_assignee_id=4,
+            current_assignee_name="熊杰",
+            first_line_assignee_id=None,
+            first_line_assignee_name="",
+            internal_owner_id=4,
+            internal_owner_name="熊杰",
+            status="processing",
+            submit_time=None,
+            affected_version_id=None,
+            planned_fix_version_id=None,
+            fixed_version_id=None,
+            released_version_id=None,
+            processed_at=None,
+            released_at=None,
+            verified_at=None,
+            root_cause=None,
+            solution=None,
+            tags=None,
+            project_id=None,
+            project_code="",
+            project_name="",
+            merchant_name="",
+            module_id=None,
+            module_code="",
+            module_name="",
+            version_key="",
+            detected_version_key="",
+            log_pull_config={},
+            create_time=None,
+        )
+        current_user = SimpleNamespace(user=SimpleNamespace(user_id=1, user_name="tester", nick_name=""))
+
+        payload, _meta, _revision = TicketSyncPayloadService.build_upsert_payload(
+            db=SimpleNamespace(query=lambda *_args, **_kwargs: _EmptyQuery()),
+            ticket=None,
+            sync_object=sync_object,
+            # 本轮解析：有外部名称"许梦轲"但没命中本地用户（ID=None）。
+            detected={"assigneeId": None, "assigneeName": "许梦轲"},
+            current_user=current_user,
+            sync_scene="external_sync",
+        )
+
+        self.assertIsNone(payload["current_assignee_id"])
+        self.assertEqual(payload["current_assignee_name"], "许梦轲")
+
+    def test_external_upsert_keeps_existing_assignee_when_no_person_in_payload(self):
+        """本轮同步完全没带人员信息时，保留库中已有的人员 ID 与名称（人员未变化）。"""
+        ticket = SimpleNamespace(
+            extra_data={},
+            project_id=None,
+            project_code="",
+            project_name="",
+            merchant_name="",
+            customer_priority="P3",
+            internal_priority="P3",
+            severity="",
+            reporter_id=3000049,
+            reporter_name="Eddie Chan",
+            current_assignee_id=4,
+            current_assignee_name="熊杰",
+            first_line_assignee_id=None,
+            first_line_assignee_name="",
+            internal_owner_id=4,
+            internal_owner_name="熊杰",
+            issue_type_id="",
+            issue_type_name="",
+            module_id=1,
+            module_code="pos_client",
+            module_name="POS - 客户端",
+            status="processing",
+            is_problem=None,
+            root_cause_type="",
+            solution_type="",
+            resolution_code="",
+            resolution_name="",
+            problem_pattern_code="",
+            problem_pattern_name="",
+            problem_pattern_confidence=None,
+            problem_pattern_source="",
+            problem_pattern_verified=None,
+            root_cause=None,
+            solution=None,
+            tags=None,
+            affected_version_id=None,
+            planned_fix_version_id=None,
+            fixed_version_id=None,
+            released_version_id=None,
+            processed_at=None,
+            released_at=None,
+            verified_at=None,
+            resolved_at=None,
+            closed_at=None,
+            submit_time=datetime(2026, 11, 1, 10, 0, 0),
+        )
+        sync_object = SimpleNamespace(
+            source=SimpleNamespace(system="external", record_id="EXT-KEEP", record_url="", pushed_at=None),
+            extra_data={},
+            raw_payload={},
+            ticket_no="EXT-KEEP",
+            ticket_url=None,
+            title="保留现值",
+            description="描述",
+            customer_priority="P3",
+            internal_priority="P3",
+            severity="",
+            reporter_id=None,
+            reporter_name="",
+            current_assignee_id=None,
+            current_assignee_name="",
+            first_line_assignee_id=None,
+            first_line_assignee_name="",
+            internal_owner_id=None,
+            internal_owner_name="",
+            status="processing",
+            submit_time=None,
+            affected_version_id=None,
+            planned_fix_version_id=None,
+            fixed_version_id=None,
+            released_version_id=None,
+            processed_at=None,
+            released_at=None,
+            verified_at=None,
+            root_cause=None,
+            solution=None,
+            tags=None,
+            project_id=None,
+            project_code="",
+            project_name="",
+            merchant_name="",
+            module_id=None,
+            module_code="",
+            module_name="",
+            version_key="",
+            detected_version_key="",
+            log_pull_config={},
+            create_time=None,
+        )
+        current_user = SimpleNamespace(user=SimpleNamespace(user_id=1, user_name="tester", nick_name=""))
+
+        payload, _meta, _revision = TicketSyncPayloadService.build_upsert_payload(
+            db=SimpleNamespace(query=lambda *_args, **_kwargs: _EmptyQuery()),
+            ticket=ticket,
+            sync_object=sync_object,
+            # 本轮 detected 完全没带人员信息（ID 与名称都为空）。
+            detected={"assigneeId": None, "assigneeName": ""},
+            current_user=current_user,
+            sync_scene="external_sync",
+        )
+
+        self.assertEqual(payload["current_assignee_id"], 4)
+        self.assertEqual(payload["current_assignee_name"], "熊杰")
+        self.assertEqual(payload["internal_owner_id"], 4)
+        self.assertEqual(payload["internal_owner_name"], "熊杰")
+
     def test_remote_pull_upsert_does_not_fallback_to_remote_ids(self):
         """远端拉取落库时不使用远端项目、模块、人员ID，只保留可识别文本。"""
         sync_object = SimpleNamespace(
