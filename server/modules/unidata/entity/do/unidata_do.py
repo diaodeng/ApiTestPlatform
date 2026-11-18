@@ -46,6 +46,9 @@ class UnidataExportTask(Base):
 
     task_id = Column(BigIntPK, primary_key=True, autoincrement=True, comment="任务主键")
     create_by = Column(String(64, collation="utf8_general_ci"), nullable=False, comment="创建人账号")
+    task_name = Column(
+        String(64, collation="utf8_general_ci"), nullable=False, default="", comment="自定义导出任务名称"
+    )
     source_code = Column(String(32, collation="utf8_general_ci"), nullable=False, comment="数据源编码")
     engine = Column(
         String(16, collation="utf8_general_ci"), nullable=False, default="", comment="执行引擎（空则用数据源默认引擎）"

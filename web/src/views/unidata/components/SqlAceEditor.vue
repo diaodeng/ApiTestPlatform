@@ -7,7 +7,7 @@
         <el-tooltip content="格式化 SQL" placement="top">
           <el-button link size="small" icon="MagicStick" @click="emit('format')" />
         </el-tooltip>
-        <el-tooltip content="保存为常用 SQL" placement="top">
+        <el-tooltip v-if="showSave" content="保存为常用 SQL" placement="top">
           <el-button link size="small" icon="Star" @click="emit('save')" />
         </el-tooltip>
         <el-tooltip :content="isFullscreen ? '退出全屏' : '编辑器全屏'" placement="top">
@@ -42,6 +42,8 @@ const props = defineProps({
   height: { type: String, default: '180px' },
   // 补全候选词（库/表/字段，来自已加载树节点）：[{ caption, value, meta }]
   words: { type: Array, default: () => [] },
+  // 批量导出等复用场景不需要把 SQL 保存回常用片段库
+  showSave: { type: Boolean, default: true },
 })
 const emit = defineEmits(['execute', 'format', 'save'])
 

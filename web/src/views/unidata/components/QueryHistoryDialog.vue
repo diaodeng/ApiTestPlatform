@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" title="查询历史（本机）" width="900px" append-to-body>
+  <el-dialog v-model="visible" title="查询历史（本机）" width="72%" append-to-body>
     <div class="history-toolbar">
       <span class="history-tip">仅保存在本机浏览器，最近 {{ limit }} 条，不含查询结果数据</span>
       <el-button v-if="history.length" size="small" type="danger" link icon="Delete" @click="clearHistory">清空历史</el-button>

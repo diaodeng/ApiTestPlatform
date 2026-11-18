@@ -1,4 +1,5 @@
 """大数据批量导出单元测试：分批 SQL 构建、任务创建约束与归属校验（DAO/执行器全部打桩）。"""
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -45,11 +46,12 @@ class _FakeDb:
 
 
 class _TaskRow:
-    def __init__(self, task_id=99, create_by="zhangsan", status="RUNNING", file_path=""):
+    def __init__(self, task_id=99, create_by="zhangsan", status="RUNNING", file_path="", task_name="大数据导出"):
         self.task_id = task_id
         self.create_by = create_by
         self.status = status
         self.file_path = file_path
+        self.task_name = task_name
         self.create_time = None
         self.finish_time = None
 
@@ -131,15 +133,23 @@ def test_normalize_export_cell():
 
 
 @pytest.mark.asyncio
-async def test_create_task_schedules_runner(monkeypatch):
+async def test_create_task_schedules_runner_and_trims_custom_name(monkeypatch):
     state = _patch_dao(monkeypatch)
     db = _FakeDb()
-    result = await UnidataBatchExportService.create_task(db, "zhangsan", _model())
+    result = await UnidataBatchExportService.create_task(db, "zhangsan", _model(taskName="  月度报表  "))
     assert result == {"taskId": "99"}
     assert state["added"]["create_by"] == "zhangsan"
+    assert state["added"]["task_name"] == "月度报表"
     assert state["added"]["status"] == "PENDING"
     assert state["scheduled"] == 99
     assert db.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_create_task_uses_default_name_when_custom_name_is_blank(monkeypatch):
+    state = _patch_dao(monkeypatch)
+    await UnidataBatchExportService.create_task(_FakeDb(), "zhangsan", _model(taskName="  "))
+    assert state["added"]["task_name"] == "大数据导出"
 
 
 @pytest.mark.asyncio
@@ -190,6 +200,40 @@ async def test_create_task_rejects_bad_format_and_target(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_list_my_tasks_returns_custom_name_and_download_filename(monkeypatch):
+    create_time = datetime(2026, 11, 17, 18, 0, 0)
+    row = SimpleNamespace(
+        task_id=99,
+        status="COMPLETED",
+        task_name="月度报表",
+        source_code="uat",
+        sql_text="SELECT 1",
+        target_rows=100000,
+        total_rows=2,
+        exported_rows=2,
+        batch_no=1,
+        total_batches=1,
+        file_rows=2,
+        error_message="",
+        create_time=create_time,
+        finish_time=create_time,
+        file_path="",
+    )
+
+    async def fake_list_tasks(cls, db, owner):
+        return [row]
+
+    monkeypatch.setattr(UnidataExportTaskDao, "list_tasks_by_owner", classmethod(fake_list_tasks))
+    tasks = await UnidataBatchExportService.list_my_tasks(_FakeDb(), "zhangsan")
+
+    assert tasks[0].task_name == "月度报表"
+    assert tasks[0].download_filename == "月度报表_99_20261117_180000.zip"
+    payload = tasks[0].model_dump(by_alias=True)
+    assert payload["taskName"] == "月度报表"
+    assert payload["downloadFilename"] == "月度报表_99_20261117_180000.zip"
+
+
+@pytest.mark.asyncio
 async def test_cancel_rejects_non_owner_and_finished(monkeypatch):
     _patch_dao(monkeypatch, task_row=_TaskRow(create_by="lisi", status="RUNNING"))
     with pytest.raises(ValueError):
@@ -221,3 +265,12 @@ async def test_get_download_requires_completed_and_existing_file(monkeypatch, tm
     path, filename = await UnidataBatchExportService.get_download(_FakeDb(), "zhangsan", 99)
     assert path == file_path
     assert filename.startswith("大数据导出_99_")
+
+    _patch_dao(
+        monkeypatch,
+        task_row=_TaskRow(
+            create_by="zhangsan", status="COMPLETED", file_path=str(file_path), task_name="月度/报表"
+        ),
+    )
+    _, custom_filename = await UnidataBatchExportService.get_download(_FakeDb(), "zhangsan", 99)
+    assert custom_filename.startswith("月度_报表_99_")

@@ -57,7 +57,7 @@
         <el-form-item v-if="isGridType" label="">
           <div class="form-tip form-tip-block" style="margin-left: 0">
             执行节点类型：网关请求由在线的 client_new 客户端在用户电脑上代执行（服务端不直连生产网关），
-            连通性以查询页引擎探测为准；大批量导出暂不支持。
+            连通性以查询页引擎探测为准；大批量导出已支持（每批经在线执行节点代执行，导出期间请保持节点在线）。
           </div>
         </el-form-item>
         <!-- 是否走代理：开启后网关请求由在线 client_new 代执行（服务端不直连该网关）。

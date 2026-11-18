@@ -172,6 +172,9 @@ class UnidataBatchExportCreateModel(UnidataBaseModel):
     显式校验（当前仅 csv），避免 Literal 校验失败以未处理 500 暴露。
     """
 
+    task_name: str = Field(
+        default="", max_length=64, description="自定义导出任务名称（用于任务列表和 ZIP 文件名）"
+    )
     sql: str = Field(min_length=1, max_length=20000, description="导出 SQL（单条只读）")
     source_code: str = Field(min_length=1, max_length=32, description="数据源编码")
     engine: Literal["kyuubi", "starrocks"] | None = Field(default=None, description="执行引擎，缺省用数据源默认引擎")
@@ -186,6 +189,7 @@ class UnidataExportTaskModel(UnidataBaseModel):
 
     task_id: str = Field(description="任务主键（字符串化的 BIGINT）")
     status: str = Field(description="PENDING/COUNTING/RUNNING/COMPLETED/FAILED/CANCELED")
+    task_name: str = Field(default="", description="导出任务名称")
     source_code: str = ""
     sql: str = ""
     target_rows: int = 0
@@ -198,6 +202,7 @@ class UnidataExportTaskModel(UnidataBaseModel):
     create_time: str = ""
     finish_time: str = ""
     download_available: bool = False
+    download_filename: str = Field(default="", description="下载产物 ZIP 文件名")
 
 
 class UnidataSqlSnippetSaveModel(UnidataBaseModel):

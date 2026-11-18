@@ -15,6 +15,7 @@
   - `snippet_id` 按 BIGINT 主键规范序列化为字符串（VO `snippet_id: str`，前端不 `Number()`）
 - **分层**：`dao/unidata_snippet_dao.py`（异步 ORM 查询/持久化，软删 + flush 不 commit）→ `service/unidata_snippet_service.py`（归属校验、scope 归一、时间格式化、日志、commit）→ `controller`（4 路由，current_user 解出 `user_name` 作 owner 传参）。unidata 域已全异步，服务直接 `async`。
 - **前端**：独立组件 `SqlSnippetDialog.vue`（列表弹窗 + 内层新增/编辑表单弹窗，append-to-body），页面仅挂载并传 `@apply` 回写编辑器；`openCreate(prefillSql)` 供「保存常用」按钮把当前编辑器 SQL 预填进表单。「使用」只回填不执行。
+- **表单编辑器与变量模板（2026-11-18）**：内层表单的 SQL 输入复用 `SqlAceEditor.vue`（语法高亮、20000 截断、标题栏格式化、Ctrl+Enter=保存；`showSave=false` 隐藏保存常用按钮），格式化方言由 `index.vue` 以 `formatLanguage` prop 传入（跟随当前数据源类型）。片段 SQL 支持 `${变量名}` 占位符且**原样入库**（`sql_text` 存模板，不做替换）：表单用 `extractSqlVariables` 展示识别到的变量提示，保存前用 `validateSqlTemplate` 拦空占位符 `${}`；「使用」写回主编辑器后由主编辑器既有变量面板填值执行。保存不强制只读/语法校验——执行时才按 SQL 约束兜底，与片段"跨环境模板"定位一致。后端与接口零改动。
 - **权限**：沿用模块现状（路由级登录鉴权，页面本身在菜单权限 `unidata:query:list` 之后），未新增按钮级权限定义，编辑/删除由后端归属校验兜底。
 
 ## 测试

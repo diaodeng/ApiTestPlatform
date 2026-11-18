@@ -125,6 +125,21 @@
 
       <!-- 右侧：SQL 编辑 + 结果（编辑器高度可拖动调整、可折叠，布局记忆在本地） -->
       <el-card ref="sqlCardRef" shadow="never" class="sql-card">
+        <!-- 编辑器多标签：多个 SQL 会话并行，编辑区始终编辑当前标签页（双击标签重命名，+ 新建，× 关闭） -->
+        <el-tabs
+          v-model="activeEditorTabId"
+          type="card"
+          editable
+          class="editor-tabs"
+          @tab-add="addEditorTab"
+          @tab-remove="removeEditorTab"
+        >
+          <el-tab-pane v-for="tab in editorTabs" :key="tab.id" :name="tab.id" :closable="editorTabs.length > 1">
+            <template #label>
+              <span class="editor-tab-label" title="双击重命名" @dblclick.prevent.stop="renameEditorTab(tab)">{{ tab.name }}</span>
+            </template>
+          </el-tab-pane>
+        </el-tabs>
         <SqlAceEditor
           v-if="!editorCollapsed"
           ref="sqlEditorRef"
@@ -218,20 +233,22 @@
         </div>
       </el-card>
     </div>
-    <SqlSnippetDialog ref="snippetDialogRef" v-model="snippetDialogVisible" @apply="applySnippet" />
+    <SqlSnippetDialog ref="snippetDialogRef" v-model="snippetDialogVisible" :format-language="formatLanguage" @apply="applySnippet" />
     <QueryHistoryDialog v-model="historyDialogVisible" :history="queryHistory" @apply="applyHistorySql" @clear="clearHistory" />
     <BatchExportDialog
       ref="batchDialogRef"
       v-model="batchDialogVisible"
       :default-sql="exportDefaultSql"
+      :default-variable-values="variableValues"
       :source-code="activeSource"
       :engine="engine"
       :agent-code="selectedAgent"
       :agent-label="selectedAgentLabel"
       @apply="applySnippet"
+      @variables-change="updateVariableValues"
     />
     <!-- 表结构弹窗：右键表节点「查看表结构」时展示字段清单 -->
-    <el-dialog v-model="structureDialogVisible" :title="`表结构 · ${structureTable.label || ''}`" width="720px" append-to-body>
+    <el-dialog v-model="structureDialogVisible" :title="`表结构 · ${structureTable.label || ''}`" width="55%" append-to-body>
       <div class="structure-head">
         <span class="structure-fullname">{{ structureTable.fullName }}</span>
         <span class="structure-count">共 {{ structureColumns.length }} 个字段</span>
@@ -271,6 +288,7 @@ import { executeUnidataQuery, exportUnidataResult, listGridNodes, listUnidataCol
 import { validateReadonlySql } from '@/utils/unidataSqlGuard'
 import { applySqlVariables, extractSqlVariables, validateSqlTemplate } from '@/utils/unidataSqlVariables'
 import { describeUnidataError } from '@/utils/unidataErrorTips'
+import { ElMessageBox } from 'element-plus'
 import QueryResultTable from './components/QueryResultTable.vue'
 import SqlAceEditor from './components/SqlAceEditor.vue'
 import SqlSnippetDialog from './components/SqlSnippetDialog.vue'
@@ -380,7 +398,94 @@ const treeProps = { label: 'label', children: 'children', isLeaf: 'isLeaf' }
 /* 表清单分块大小：展开库先加载 200 张，滑到底部点「加载更多表」继续，避免一次渲染上千节点 */
 const TABLE_CHUNK = 200
 
-const sqlText = ref('')
+/* 编辑器多标签：每个标签是一个独立 SQL 会话（名称 + 内容），编辑区始终编辑当前标签页。
+   标签清单与激活项持久化到本地存储（刷新恢复，等同草稿保留）；变量值仍按名字全局记忆、跨标签共用。 */
+const EDITOR_TABS_KEY = 'unidata.editorTabs'
+
+function makeEditorTabId() {
+  return `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+}
+
+function defaultEditorTab(name) {
+  return { id: makeEditorTabId(), name, sql: '' }
+}
+
+/* 读取本地标签草稿：结构不符或为空时回退单个默认标签（兼容首次使用与旧版本无草稿）。 */
+function loadEditorTabs() {
+  const saved = loadLocalJson(EDITOR_TABS_KEY, null)
+  const tabs = Array.isArray(saved?.tabs)
+    ? saved.tabs
+        .filter(tab => tab && tab.id && typeof tab.sql === 'string')
+        .map(tab => ({ id: String(tab.id), name: String(tab.name || 'SQL'), sql: tab.sql }))
+    : []
+  if (!tabs.length) {
+    const first = defaultEditorTab('SQL 1')
+    return { tabs: [first], activeId: first.id }
+  }
+  const activeId = tabs.some(tab => tab.id === saved.activeId) ? String(saved.activeId) : tabs[0].id
+  return { tabs, activeId }
+}
+
+const initialEditorTabs = loadEditorTabs()
+const editorTabs = ref(initialEditorTabs.tabs)
+const activeEditorTabId = ref(initialEditorTabs.activeId)
+
+function currentEditorTab() {
+  return editorTabs.value.find(tab => tab.id === activeEditorTabId.value) || editorTabs.value[0]
+}
+
+/* sqlText 改为可写 computed 代理当前标签页：编辑器 v-model、格式化、清空、回填、导出默认 SQL 等读写点行为不变 */
+const sqlText = computed({
+  get: () => currentEditorTab()?.sql ?? '',
+  set: value => {
+    const tab = currentEditorTab()
+    if (tab) tab.sql = value
+  },
+})
+
+/* 新建标签：名称自动取「SQL N」（跳过已有名称，避免删除后再建出现同名） */
+function addEditorTab() {
+  const used = new Set(editorTabs.value.map(tab => tab.name))
+  let index = editorTabs.value.length + 1
+  while (used.has(`SQL ${index}`)) index += 1
+  const tab = defaultEditorTab(`SQL ${index}`)
+  editorTabs.value.push(tab)
+  activeEditorTabId.value = tab.id
+}
+
+/* 关闭标签：内容非空先确认防误删；关掉最后一个时重置为新空标签（末标签已隐藏关闭按钮，此处兜底） */
+function removeEditorTab(tabId) {
+  const tab = editorTabs.value.find(item => item.id === tabId)
+  if (!tab) return undefined
+  const doRemove = () => {
+    const index = editorTabs.value.findIndex(item => item.id === tabId)
+    editorTabs.value.splice(index, 1)
+    if (!editorTabs.value.length) {
+      const fresh = defaultEditorTab('SQL 1')
+      editorTabs.value.push(fresh)
+      activeEditorTabId.value = fresh.id
+      return
+    }
+    if (activeEditorTabId.value === tabId) {
+      activeEditorTabId.value = editorTabs.value[Math.min(index, editorTabs.value.length - 1)].id
+    }
+  }
+  if (!tab.sql.trim()) {
+    doRemove()
+    return undefined
+  }
+  return proxy.$modal.confirm(`关闭标签「${tab.name}」？其中的 SQL 内容将丢失`).then(doRemove).catch(() => {})
+}
+
+/* 双击标签重命名：名称去空格、限 32 字符，避免超长名称撑爆标签栏 */
+function renameEditorTab(tab) {
+  ElMessageBox.prompt('输入新的标签名称', '重命名标签', {
+    inputValue: tab.name,
+    inputValidator: value => (String(value || '').trim() ? true : '名称不能为空'),
+  })
+    .then(({ value }) => { tab.name = String(value).trim().slice(0, 32) })
+    .catch(() => {})
+}
 /* SQL 模板变量：编辑器里写 ${name} 占位符，自动识别后逐变量填值，执行前全量替换成普通 SQL
    （与 App 端 app/src/utils/unidata-sql.js 同规则；后端收到的仍是普通只读 SQL）。
    变量值按名字记忆在本机 localStorage，刷新后回填。 */
@@ -391,12 +496,13 @@ const variableValues = ref(
   storedVariableValues && typeof storedVariableValues === 'object' && !Array.isArray(storedVariableValues) ? storedVariableValues : {}
 )
 watch(variableValues, values => { localStorage.setItem(VARIABLE_VALUES_KEY, JSON.stringify(values)) }, { deep: true })
-/* 大批量导出默认 SQL：变量全部填好时给替换后的文本，否则保留模板由用户在弹窗内补全 */
-const exportDefaultSql = computed(() => {
-  const template = sqlText.value
-  const missing = extractSqlVariables(template).filter(name => !String(variableValues.value[name] ?? '').trim())
-  return missing.length ? template : applySqlVariables(template, variableValues.value)
-})
+/* 批量导出弹窗保留 SQL 模板，变量沿用查询页记忆值并在弹窗提交前替换。 */
+const exportDefaultSql = computed(() => sqlText.value)
+
+/* 将批量导出弹窗编辑的变量值写回查询页，继续使用本机 localStorage 记忆。 */
+function updateVariableValues(values) {
+  variableValues.value = { ...variableValues.value, ...(values || {}) }
+}
 const queryLoading = ref(false)
 const queryResult = ref(null)
 const queryError = ref('')
@@ -420,6 +526,26 @@ const hasExportableResult = computed(() => Boolean(queryResult.value && (queryRe
 const snippetDialogRef = ref()
 const snippetDialogVisible = ref(false)
 const sqlEditorRef = ref()
+
+/* 标签内容/激活项写回本地：500ms 防抖，避免打字期间频繁写 localStorage；存储异常不阻断编辑 */
+let editorTabsSaveTimer = null
+watch(
+  [editorTabs, activeEditorTabId],
+  () => {
+    if (editorTabsSaveTimer) clearTimeout(editorTabsSaveTimer)
+    editorTabsSaveTimer = setTimeout(() => {
+      try {
+        localStorage.setItem(EDITOR_TABS_KEY, JSON.stringify({ tabs: editorTabs.value, activeId: activeEditorTabId.value }))
+      } catch (error) {
+        console.warn('保存 SQL 标签草稿失败（可能存储已满）', error)
+      }
+    }, 500)
+  },
+  { deep: true }
+)
+
+/* 切换标签时清掉上一个标签遗留的语法错误标注，避免红标误导 */
+watch(activeEditorTabId, () => sqlEditorRef.value?.clearErrorMarkers?.())
 
 /* 查询历史（本机 localStorage）：记录 SQL/时间/状态/行数/耗时，支持回填。 */
 const historyDialogVisible = ref(false)
@@ -1012,6 +1138,10 @@ loadSources()
 /* min-width/min-height: 0 + overflow:hidden：编辑器与结果区任何一处变宽都只在自己的框里滚动，不会撑宽页面 */
 .sql-card :deep(.el-card__body) { flex: 1; display: flex; flex-direction: column; gap: 10px; overflow: hidden; min-width: 0; min-height: 0; }
 .sql-actions { display: flex; gap: 8px; }
+/* 编辑器多标签栏：紧凑卡片式，标签名超长省略（双击重命名） */
+.editor-tabs { margin-bottom: 6px; }
+.editor-tabs :deep(.el-tabs__header) { margin: 0; }
+.editor-tab-label { display: inline-block; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 /* 变量区：识别到 ${变量} 占位符后出现在编辑器下方，变量名作为输入框前置标签 */
 .sql-vars-panel { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sql-vars-title { color: var(--el-text-color-secondary); font-size: 12px; flex-shrink: 0; }

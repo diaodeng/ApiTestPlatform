@@ -131,6 +131,7 @@ async def init_create_table():
     _ensure_user_config_unique_index()
     _ensure_unidata_export_task_engine_column()
     _ensure_unidata_export_task_agent_code_column()
+    _ensure_unidata_export_task_name_column()
     _ensure_unidata_datasource_agent_proxy_column()
     _ensure_unidata_datasource_ai_query_enabled_column()
     _ensure_credential_auth_config_browser_refresh_columns()
@@ -1200,6 +1201,44 @@ def _ensure_unidata_export_task_agent_code_column():
                 )
     except Exception as exc:
         logger.warning(f"检查或升级 unidata_export_task 执行节点字段失败: {exc}")
+
+
+def _ensure_unidata_export_task_name_column():
+    """为批量导出任务表补齐 task_name 列，兼容已有任务表结构。"""
+    if DATABASE_BACKEND not in {"mysql", "sqlite"}:
+        return
+
+    try:
+        with engine.begin() as connection:
+            if DATABASE_BACKEND == "mysql":
+                column_row = connection.execute(
+                    text(
+                        """
+                        SELECT COLUMN_NAME
+                        FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = DATABASE()
+                          AND TABLE_NAME = 'unidata_export_task'
+                          AND COLUMN_NAME = 'task_name'
+                        """
+                    )
+                ).first()
+                if column_row is None:
+                    logger.info("检测到 mysql unidata_export_task 缺少 task_name，自动补齐")
+                    connection.execute(
+                        text("ALTER TABLE unidata_export_task ADD COLUMN task_name VARCHAR(64) NOT NULL DEFAULT ''")
+                    )
+                return
+            columns = {
+                str(row.get("name") or "")
+                for row in connection.execute(text("PRAGMA table_info(unidata_export_task)")).mappings().all()
+            }
+            if "task_name" not in columns:
+                logger.info("检测到 sqlite unidata_export_task 缺少 task_name，自动补齐")
+                connection.execute(
+                    text("ALTER TABLE unidata_export_task ADD COLUMN task_name VARCHAR(64) NOT NULL DEFAULT ''")
+                )
+    except Exception as exc:
+        logger.warning(f"检查或升级 unidata_export_task 自定义名称字段失败: {exc}")
 
 
 def _ensure_unidata_datasource_agent_proxy_column():
