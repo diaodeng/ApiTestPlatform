@@ -42,15 +42,18 @@ html.dark {
       }
     }
 
-    // 二级菜单：用带蓝调的浅灰底与一级菜单拉开层级（用户反馈"太亮/更像一级"，
-    // 纯黑 #1a1b1c 与一级 #1d1e1f 几乎无差别；改用略浅且带蓝的灰使其呈现"内嵌子区"观感）
+    // 二级菜单：底色与一级保持一致（此前用更浅的 #26282c 形成通栏亮带，
+    // 视觉上比一级还抢眼、层级反转）；层级感改由文字亮度体现——
+    // 子项文字比一级稍暗，激活项仍由主题色高亮，悬停轻微提亮底色
     .el-menu .el-menu-item,
     .el-menu .el-sub-menu__title,
     .nest-menu .el-sub-menu > .el-sub-menu__title {
-      background-color: #26282c !important;
+      background-color: #1d1e1f !important;
+      color: #8a94a6 !important;
 
       &:hover {
-        background-color: #2c2e33 !important;
+        background-color: #242628 !important;
+        color: #bfcbd9 !important;
       }
     }
   }
