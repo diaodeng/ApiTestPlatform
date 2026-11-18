@@ -177,16 +177,13 @@
           <el-tooltip content="清空 SQL" placement="top">
             <el-button icon="Delete" @click="sqlText = ''" />
           </el-tooltip>
-          <!-- 查询管理：历史 + 常用 SQL 合并为「查询记录」下拉 -->
-          <el-dropdown trigger="click" @command="onRecordCommand">
-            <el-button icon="Clock">查询记录</el-button>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item command="history" icon="Clock">执行历史</el-dropdown-item>
-                <el-dropdown-item command="snippets" icon="Collection">常用 SQL</el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
+          <!-- 执行历史/常用 SQL 独立按钮：高频入口直接外显，不再藏进「查询记录」下拉 -->
+          <el-tooltip content="本机最近 200 条执行记录，可回填/复制" placement="top">
+            <el-button icon="Clock" @click="historyDialogVisible = true">执行历史</el-button>
+          </el-tooltip>
+          <el-tooltip content="个人常用 SQL 片段库，保存模板、一键写回编辑器" placement="top">
+            <el-button icon="Collection" @click="snippetDialogVisible = true">常用 SQL</el-button>
+          </el-tooltip>
           <!-- 大批量导出常驻入口：与服务端任务相关、与是否查询出结果无关，不执行查询也能发起/查看任务 -->
           <el-dropdown trigger="click" @command="onBatchExportCommand">
             <el-button icon="FolderOpened">大批量导出</el-button>
@@ -674,15 +671,6 @@ function onBatchExportCommand(command) {
     batchDialogRef.value?.open('tasks')
   }
   return undefined
-}
-
-/* 查询记录下拉：执行历史 / 常用 SQL。 */
-function onRecordCommand(command) {
-  if (command === 'history') {
-    historyDialogVisible.value = true
-  } else if (command === 'snippets') {
-    snippetDialogVisible.value = true
-  }
 }
 
 /* 折叠全部树节点（已加载部分）。 */

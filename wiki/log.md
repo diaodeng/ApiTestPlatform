@@ -8,6 +8,12 @@ updated: 2026-11-18
 
 # 操作日志
 
+## [2026-11-18] TWEAK | 执行历史与常用 SQL 拆为直出按钮
+
+- 触发：用户反馈两高频入口藏在「查询记录 ▾」下拉里不好发现，要求挪到外面。
+- 实现：编辑器操作行删除「查询记录 ▾」下拉与 `onRecordCommand`，改「执行历史」「常用 SQL」两个独立按钮（el-tooltip 带用途说明，直接置 historyDialogVisible/snippetDialogVisible）；操作行最终：执行查询 · 清空 · 执行历史 · 常用 SQL · 大批量导出 ▾。功能与数据零变化。
+- 验证：`npm run build:prod` 通过；文档 unidata_query.md 三处入口描述同步 + 更新记录 `2026-11-18-unidata-history-snippet-buttons.md`（history 已加）。
+
 ## [2026-11-18] FEATURE | 大批量导出入口移出结果区 + 查询结果单行详情
 
 - 触发：用户指出①「导出任务…」挂在结果区导出下拉，不查询就没有入口，但任务创建/查看与查询结果无关；②要求结果表格加单行详情。
