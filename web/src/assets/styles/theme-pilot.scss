@@ -54,6 +54,61 @@
   }
 }
 
+// ============================================================
+// 暗色模式（html.dark）下的试点层覆盖。
+// 放在文件末尾且使用 html.dark .theme-pilot 前缀，
+// 特异性高于上方浅色规则，暗色切换后整体替换浅色观感。
+// 注意：与浅色段逐项对应，后续加变量时两段要同步维护。
+// ============================================================
+html.dark .theme-pilot {
+  --el-bg-color-page: var(--el-bg-color);
+  --el-fill-color-lighter: #1d1e1f;
+
+  .el-table {
+    // 暗色下表头/悬停取 Element Plus 暗色标准值，避免暗底亮表头
+    --el-table-header-bg-color: #262727;
+    --el-table-header-text-color: var(--el-text-color-primary);
+    --el-table-row-hover-bg-color: #2c2e32;
+    --el-table-tr-bg-color: var(--el-bg-color);
+    --el-table-border-color: var(--el-border-color-lighter);
+  }
+
+  // 主按钮：暗色下保持品牌主色但提高亮度（light-3 由 handleThemeStyle
+  // 按用户选的主题色计算），避免默认主色在暗底上发闷；
+  // 悬停加深一档（light-5）保持按压反馈
+  .el-button--primary {
+    background-color: var(--el-color-primary-light-3);
+    border-color: var(--el-color-primary-light-3);
+    color: #141414;
+
+    &:hover,
+    &:focus {
+      background-color: var(--el-color-primary-light-4);
+      border-color: var(--el-color-primary-light-4);
+      color: #141414;
+    }
+  }
+
+  // plain 主按钮（如"新增映射"）：暗色下用半透明主色底保证可读
+  .el-button--primary.is-plain {
+    background-color: var(--el-color-primary-light-9);
+    border-color: var(--el-color-primary-light-7);
+    color: var(--el-color-primary-light-3);
+
+    &:hover,
+    &:focus {
+      background-color: var(--el-color-primary);
+      border-color: var(--el-color-primary);
+      color: #141414;
+    }
+  }
+
+  // 暗色下阴影基本不可见，去掉主按钮的彩色投影避免脏色
+  .el-button--primary {
+    box-shadow: none;
+  }
+}
+
 // 挂在 body 上的弹窗（append-to-body）如需试点观感，额外加 .theme-pilot-dialog
 .theme-pilot-dialog {
   --el-border-radius-base: 8px;

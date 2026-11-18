@@ -1,0 +1,126 @@
+// ============================================================
+// 暗色模式全局适配层（html.dark）
+// 背景：RuoYi 脚手架的侧边栏/导航栏/标签栏/面包屑均为浅色硬编码
+// （inline style 或写死 hex），Element Plus 官方暗色变量表管不到它们，
+// 切换暗色后出现"暗底白栏"且部分文案对比度崩坏。
+// 本文件统一把这些区域在 html.dark 下替换为暗色观感。
+//
+// 范围：
+// 1. 侧边栏（含 Logo 区、菜单项、弹出子菜单）：强制暗色底+浅色文字
+//    （原实现用 inline style 挂背景色，故此处需 !important 压制）
+// 2. 顶部导航栏、面包屑、tags-view 标签栏：暗色底+浅色文字
+// 3. 全局正文/页面容器背景：跟随 Element Plus 暗色变量
+//
+// 注意：试点定稿、全量铺开暗色后，本文件的规则应合并进
+// sidebar.scss / ruoyi.scss 对应段落并删除本文件。
+// ============================================================
+
+// ---------- 侧边栏：暗色下统一深蓝灰底 ----------
+html.dark {
+  // 侧边栏容器与 Logo 区（原为 inline style，必须 !important 压制）
+  .sidebar-container,
+  .sidebar-logo-container {
+    background-color: #1d1e1f !important;
+  }
+
+  // 菜单文字：el-menu 的文字色也是 inline props，需覆盖
+  .sidebar-container .el-menu {
+    background-color: #1d1e1f !important;
+
+    .el-menu-item,
+    .el-sub-menu__title {
+      background-color: #1d1e1f !important;
+      color: #bfcbd9 !important;
+
+      &:hover {
+        background-color: #262727 !important;
+      }
+
+      // 激活项：主题色文字（active-text-color 由 el-menu prop 传入，保持不动）
+      &:not(:hover):not(.is-active) {
+        background-color: #1d1e1f !important;
+      }
+    }
+
+    // 二级菜单：略微加深区分层级
+    .el-menu .el-menu-item,
+    .el-menu .el-sub-menu__title,
+    .nest-menu .el-sub-menu > .el-sub-menu__title {
+      background-color: #1a1b1c !important;
+
+      &:hover {
+        background-color: #141414 !important;
+      }
+    }
+  }
+
+  // 折叠后弹出的子菜单浮层（挂 body，原 hover 是浅色遮罩）
+  .el-menu--vertical .el-menu {
+    background-color: #1d1e1f;
+
+    .el-menu-item,
+    .el-sub-menu__title {
+      background-color: #1d1e1f;
+      color: #bfcbd9;
+
+      &:hover {
+        background-color: #262727 !important;
+      }
+    }
+  }
+
+  // ---------- 顶部导航栏与面包屑 ----------
+  .navbar {
+    background: #141414 !important;
+
+    .hamburger-container:hover {
+      background: #262727 !important;
+    }
+
+    // 面包屑文字（原 #97a8be 在暗底上偏灰但可读，正文色提亮一级）
+    .breadcrumb-container .el-breadcrumb {
+      .el-breadcrumb__inner,
+      .el-breadcrumb__inner a,
+      .el-breadcrumb__inner.is-link {
+        color: #a3a6ad !important;
+      }
+      .el-breadcrumb__item:last-child .el-breadcrumb__inner {
+        color: #e5eaf3 !important;
+      }
+    }
+  }
+
+  // ---------- tags-view 标签栏 ----------
+  #tags-view-container {
+    background: #141414 !important;
+    border-bottom: 1px solid var(--el-border-color-lighter) !important;
+    box-shadow: none !important;
+
+    .tags-view-item {
+      background-color: #1d1e1f !important;
+      color: #a3a6ad !important;
+      border-color: var(--el-border-color-lighter) !important;
+
+      &.active {
+        background-color: var(--el-color-primary-light-9) !important;
+        color: var(--el-color-primary-light-3) !important;
+
+        // 激活项关闭按钮的白底圆点同步换暗色
+        &::before {
+          background: var(--el-color-primary-light-3);
+        }
+      }
+
+      .el-icon-close:hover {
+        background-color: #262727 !important;
+        color: #e5eaf3 !important;
+      }
+    }
+  }
+
+  // ---------- 页面主体区域背景 ----------
+  // RuoYi 的 app-container/页面底色在 ruoyi.scss 写死浅灰，暗色下统一跟随变量
+  .app-container {
+    background-color: transparent;
+  }
+}
