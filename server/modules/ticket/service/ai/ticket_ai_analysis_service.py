@@ -70,6 +70,7 @@ from modules.ticket.enums.ticket_enums import TicketAiAnalysisStatus, TicketEven
 from modules.ticket.service.ai.ticket_ai_backend_log_evidence_service import (
     TicketAiBackendLogEvidenceService,
 )
+from modules.ticket.service.ai.ticket_ai_call_audit_service import TicketAiCallAuditService
 from modules.ticket.service.ai.ticket_ai_conclusion_vector_service import (
     SIMILAR_ANALYSIS_MAX_ITEMS,
     TicketAiConclusionVectorService,
@@ -4664,6 +4665,10 @@ class TicketAiAnalysisService:
             db.commit()
             return
         token_usage_payload = cls._extract_token_usage_payload(response_payload, response_dump)
+        # 逐轮 LLM 明细（二期审计）：恢复链路透传同一 payload，缓存命中同样丢弃
+        recovered_llm_turns = (
+            response_dump.get("llm_turns") or response_payload.get("llm_turns") or []
+        )
         # 与主执行链路同口径：Agent 回传的是本地缓存结果时，恢复出的 token 属于历史尝试。
         # 审计链上已有记录则丢弃（防翻倍）；链上从未记过则计入本次审计，
         # 避免补交场景下真实模型消耗永久丢失。
@@ -4731,6 +4736,16 @@ class TicketAiAnalysisService:
             token_usage=token_usage_payload if token_usage_payload is not None else None,
         )
         db.commit()
+        # 逐轮 LLM 明细落库（独立会话旁路）：恢复链路与主链路同口径，缓存命中丢弃。
+        # 模型名取任务上下文快照的 selectedWorkerModel（恢复链路无 provider 上下文）。
+        # 本方法为同步链路（无事件循环），用同步桥接版驱动。
+        if recovered_llm_turns and not recovered_cache_hit:
+            TicketAiCallAuditService.write_llm_turn_records_sync(
+                ticket_id=ticket.ticket_id,
+                diagnosis_task_id=str(task_id),
+                llm_turns=recovered_llm_turns,
+                model_name=str(cls._resolve_task_model_name(task) or ""),
+            )
 
         cls._log_task_step(task_id, "DONE", "迟到结果恢复写回完成")
         TicketSimilarityCaseService.enqueue_index_for_ticket(ticket.ticket_id)
@@ -5240,6 +5255,8 @@ class TicketAiAnalysisService:
                 # 失败也可能已产生真实模型消耗（Agent 失败 payload 内嵌 token_usage），
                 # 失败路径同样提取 token，供审计记录真实消耗。
                 token_usage_payload = cls._extract_token_usage_payload(response_dump, response_object)
+                # 失败前的逐轮 LLM 调用同样落审计（消耗真实，审计要完整）
+                failure_llm_turns = list(response_dump.get("llm_turns") or [])
                 if token_usage_payload is not None:
                     logger.info(
                         f"AI分析任务[{task_id}] 失败路径提取到Token用量，将计入审计: {token_usage_payload}"
@@ -5292,6 +5309,13 @@ class TicketAiAnalysisService:
                 )
                 raise ValueError(failure_message)
             token_usage_payload = cls._extract_token_usage_payload(response_payload, response_dump, response_object)
+            # 逐轮 LLM 请求明细（二期审计）：Agent 回传的 llmTurns 批量落
+            # ticket_ai_call_record（call_type=llm_turn）；是否丢弃见下方 cache_hit 判定。
+            llm_turns_payload = (
+                response_dump.get("llm_turns")
+                or response_payload.get("llm_turns")
+                or list(getattr(response_object, "llm_turns", None) or [])
+            )
             # 缓存命中（Agent 直接回传工作区历史 result.json）说明本次没有发生新的模型调用。
             # 恢复出的 token 属于历史尝试的真实消耗：仅当审计链上已有记录时丢弃（防翻倍）；
             # 链上从未记过（如补交超期置败后重试，原始消耗未入库）则计入本次审计，
@@ -5320,6 +5344,10 @@ class TicketAiAnalysisService:
                 logger.info(
                     f"AI分析任务[{task_id}] Agent 命中本地缓存结果，本次未发生模型调用且响应未携带token用量"
                 )
+            if cache_hit:
+                # 缓存命中说明本次没有发生新的模型调用，逐轮明细同样丢弃
+                # （与 token 防翻倍口径一致）
+                llm_turns_payload = []
             # Schema 校验前先做保守清洗：部分模型未被 --output-schema 真实约束，
             # 会输出 schema 外字段或把 evidence 写成对象数组，清洗后再校验可挽救此类结果。
             parsed_result, sanitize_actions = TicketAiResultSchemaUtil.sanitize_result_payload(
@@ -5414,6 +5442,17 @@ class TicketAiAnalysisService:
                 token_usage=None if cache_hit else token_usage_payload,
             )
             db.commit()
+            # 逐轮 LLM 明细落库（独立会话旁路，失败只告警）：放在主事务提交后，
+            # 避免写失败影响分析结果落库；模型名用任务级 worker_model_override
+            # （Codex 逐轮事件无 model 字段）。本方法跑在后台工作线程（无事件循环），
+            # 用同步桥接版驱动独立会话异步写入。
+            if llm_turns_payload:
+                TicketAiCallAuditService.write_llm_turn_records_sync(
+                    ticket_id=ticket.ticket_id,
+                    diagnosis_task_id=str(task_id),
+                    llm_turns=llm_turns_payload,
+                    model_name=str(worker_model_override or ""),
+                )
             TicketSimilarityCaseService.enqueue_index_for_ticket(ticket.ticket_id)
             # AI 摘要参与向量文本（aiSummary 字段），分析结果提交后刷新 symptom 向量，
             # 避免向量哈希过期导致相似工单不可用；幂等刷新走后台独立会话，失败只告警。
@@ -5496,6 +5535,16 @@ class TicketAiAnalysisService:
                 error_message=failure_message,
             )
             db.commit()
+            # 失败前已发生的逐轮 LLM 调用落审计（消耗真实，审计要完整）：
+            # failure_llm_turns 在 Agent 结构化失败分支提取，其他异常路径无该变量。
+            failure_llm_turns = locals().get("failure_llm_turns") or []
+            if failure_llm_turns and "ticket" in locals() and ticket:
+                TicketAiCallAuditService.write_llm_turn_records_sync(
+                    ticket_id=ticket.ticket_id,
+                    diagnosis_task_id=str(task_id),
+                    llm_turns=failure_llm_turns,
+                    model_name=str(locals().get("worker_model_override") or ""),
+                )
 
             if "ticket" in locals() and ticket:
                 cls._finalize_sync_publish_after_ai(
