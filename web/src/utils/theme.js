@@ -1,4 +1,6 @@
 // 处理主题样式
+// 说明：主色衍生变量生成后，调用 handleFunctionColors 显式锚定语义功能色，
+// 防止历史实现或后续扩展把成功/警告/危险/信息色改写为主色衍生色导致语义混乱。
 export function handleThemeStyle(theme) {
 	document.documentElement.style.setProperty('--el-color-primary', theme)
 	for (let i = 1; i <= 9; i++) {
@@ -6,6 +8,34 @@ export function handleThemeStyle(theme) {
 	}
 	for (let i = 1; i <= 9; i++) {
 		document.documentElement.style.setProperty(`--el-color-primary-dark-${i}`, `${getDarkColor(theme, i / 10)}`)
+	}
+	handleFunctionColors()
+}
+
+// 锚定语义功能色：成功/警告/危险/信息是语义色，不跟随主题色变化，保持 Element Plus 默认值。
+// 预留扩展点：若未来需要"功能色跟随主题"策略，可在此方法内按主色 hue 计算生成。
+export function handleFunctionColors() {
+	const defaults = {
+		'--el-color-success': '#67C23A',
+		'--el-color-warning': '#E6A23C',
+		'--el-color-danger': '#F56C6C',
+		'--el-color-error': '#F56C6C',
+		'--el-color-info': '#909399'
+	}
+	Object.entries(defaults).forEach(([key, value]) => {
+		document.documentElement.style.setProperty(key, value)
+	})
+}
+
+// 切换暗色模式
+// 实现方式：Element Plus 官方暗色主题通过 html.dark class 生效（暗色变量表在 dark/css-vars.css 中定义），
+// 此处只负责 class 的挂载与移除；持久化由 settings store 的 darkMode 字段承担。
+export function handleDarkMode(enabled) {
+	const root = document.documentElement
+	if (enabled) {
+		root.classList.add('dark')
+	} else {
+		root.classList.remove('dark')
 	}
 }
 

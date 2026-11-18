@@ -1,0 +1,62 @@
+// ============================================================
+// 主题试点层（theme-pilot）
+// 目的：在正式全量铺开前，先在试点页面局部验证新的观感参数
+// （圆角、卡片、表格、间距等 Element Plus CSS 变量覆盖）。
+//
+// 使用方式：在试点页面根节点挂 `theme-pilot` class 即可生效，
+// 不影响其他页面；试点定稿后，将本文件的变量提升到全局样式
+// （index.scss 或 element-ui.scss），并删除本试点文件。
+//
+// 注意：暗色模式是全局开关（html.dark），不属于本试点层，
+// 由 settings store 的 darkMode 控制，见 utils/theme.js。
+// ============================================================
+
+// 局部作用域：仅试点页面根节点及其弹窗（弹窗挂 body 时需同时挂 pilot class）
+.theme-pilot {
+  // ---------- 圆角：整体加大，观感更柔和 ----------
+  --el-border-radius-base: 8px;
+  --el-border-radius-small: 6px;
+  --el-border-radius-round: 18px;
+
+  // ---------- 卡片：更明显的边界与悬浮阴影 ----------
+  --el-card-border-radius: 10px;
+  --el-box-shadow-light: 0 4px 16px rgba(0, 21, 41, 0.08);
+  --el-box-shadow: 0 8px 24px rgba(0, 21, 41, 0.12);
+
+  // ---------- 背景：搜索区/表格区与页面底色分层 ----------
+  --el-bg-color-page: #f5f7fa;
+  --el-fill-color-lighter: #fafbfc;
+
+  // ---------- 表格：表头底色 + 行悬停 ----------
+  .el-table {
+    --el-table-header-bg-color: #f5f7fa;
+    --el-table-header-text-color: #303133;
+    --el-table-row-hover-bg-color: #ecf3fe;
+    // 表头字体加粗、缩小字号形成层级
+    th.el-table__cell {
+      font-weight: 600;
+      font-size: 13px;
+    }
+  }
+
+  // ---------- 按钮：去掉多余字重，主按钮加轻微阴影 ----------
+  .el-button--primary {
+    box-shadow: 0 2px 6px rgba(64, 158, 255, 0.28);
+  }
+  .el-button {
+    font-weight: 400;
+  }
+
+  // ---------- 表单控件统一高度观感 ----------
+  .el-input__wrapper,
+  .el-select__wrapper {
+    border-radius: 8px;
+  }
+}
+
+// 挂在 body 上的弹窗（append-to-body）如需试点观感，额外加 .theme-pilot-dialog
+.theme-pilot-dialog {
+  --el-border-radius-base: 8px;
+  --el-border-radius-small: 6px;
+  --el-card-border-radius: 10px;
+}

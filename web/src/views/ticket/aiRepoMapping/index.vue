@@ -1,5 +1,5 @@
 <template>
-  <div class="app-container list-page ticket-ai-repo-mapping-page">
+  <div class="app-container list-page ticket-ai-repo-mapping-page theme-pilot">
     <el-form ref="queryRef" :model="queryParams" :inline="true" label-width="90px" class="mb16">
       <el-form-item label="项目" prop="projectId">
         <el-select v-model="queryParams.projectId" placeholder="请选择项目" clearable filterable style="width: 220px" @change="handleQueryProjectChange">
@@ -73,6 +73,7 @@
       :title="dialogTitle"
       width="760px"
       append-to-body
+      class="theme-pilot-dialog"
       destroy-on-close
       :close-on-click-modal="false"
       @closed="resetForm"

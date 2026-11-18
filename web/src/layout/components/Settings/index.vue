@@ -70,6 +70,13 @@
       </span>
     </div>
 
+    <div class="drawer-item">
+      <span>暗色模式</span>
+      <span class="comp-style">
+        <el-switch v-model="settingsStore.darkMode" class="drawer-switch" @change="darkModeChange" />
+      </span>
+    </div>
+
     <el-divider />
 
     <el-button type="primary" plain icon="DocumentAdd" @click="saveSetting">保存配置</el-button>
@@ -110,6 +117,10 @@ function themeChange(val) {
   settingsStore.theme = val;
   handleThemeStyle(val);
 }
+// 暗色模式开关：立即切换 html.dark（store 的 changeSetting 已处理持久化，此处无需重复写存储）
+function darkModeChange(val) {
+  settingsStore.changeSetting({ key: 'darkMode', value: val })
+}
 function handleTheme(val) {
   settingsStore.sideTheme = val;
   sideTheme.value = val;
@@ -123,7 +134,8 @@ function saveSetting() {
     "sidebarLogo": storeSettings.value.sidebarLogo,
     "dynamicTitle": storeSettings.value.dynamicTitle,
     "sideTheme": storeSettings.value.sideTheme,
-    "theme": storeSettings.value.theme
+    "theme": storeSettings.value.theme,
+    "darkMode": storeSettings.value.darkMode
   };
   localStorage.setItem("layout-setting", JSON.stringify(layoutSetting));
   setTimeout(proxy.$modal.closeLoading(), 1000)
