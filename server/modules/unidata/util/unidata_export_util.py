@@ -1,10 +1,11 @@
-"""Unidata 查询结果导出纯工具：Excel/CSV 文件字节构建。
+"""Unidata 查询结果/批量导出纯工具：文件字节构建、批次 SQL 与安全文件名。
 
-只做无副作用的文件字节生成（不访问数据库、不发外部请求），供导出服务按格式路由调用。
+只放无数据库、无网络和无副作用的转换能力，供导出服务按职责调用。
 """
 import csv
 import io
 import json
+import re
 from datetime import datetime
 
 from openpyxl import Workbook
@@ -34,6 +35,21 @@ def build_export_filename(export_format: str, now: datetime | None = None) -> st
         raise ValueError(f"不支持的导出格式：'{export_format}'，仅支持 xlsx / csv")
     timestamp = (now or datetime.now()).strftime("%Y%m%d_%H%M%S")
     return f"大数据查询结果_{timestamp}.{extension}"
+
+
+_INVALID_BATCH_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1F]')
+
+
+def build_batch_export_download_filename(task_name: str, task_id: int, create_time: datetime | None = None) -> str:
+    """生成包含自定义名称的安全批量导出 ZIP 文件名。
+
+    路径分隔符、控制字符及 Windows 文件名禁用字符统一替换，避免用户自定义名称影响下载路径。
+    """
+    safe_name = _INVALID_BATCH_FILENAME_CHARS.sub("_", str(task_name or "").strip()).strip(" .")
+    if not safe_name:
+        safe_name = "大数据导出"
+    timestamp = create_time.strftime("%Y%m%d_%H%M%S") if create_time else "NA"
+    return f"{safe_name}_{task_id}_{timestamp}.zip"
 
 
 def normalize_export_cell(value):

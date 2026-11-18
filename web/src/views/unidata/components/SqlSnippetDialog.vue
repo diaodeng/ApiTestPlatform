@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" title="常用 SQL" width="880px" append-to-body class="snippet-dialog">
+  <el-dialog v-model="visible" title="常用 SQL" width="72%" append-to-body class="snippet-dialog">
     <div class="snippet-toolbar">
       <div class="snippet-toolbar-left">
         <el-radio-group v-model="scope" size="small" @change="loadList">
@@ -42,7 +42,7 @@
     </el-table>
     <el-empty v-if="!loading && !filteredList.length" :description="emptyText" :image-size="70" />
 
-    <el-dialog v-model="formVisible" :title="form.snippetId ? '编辑常用 SQL' : '新增常用 SQL'" width="600px" append-to-body>
+    <el-dialog v-model="formVisible" :title="form.snippetId ? '编辑常用 SQL' : '新增常用 SQL'" width="58%" append-to-body>
       <el-form label-width="64px">
         <el-form-item label="名称" required>
           <el-input v-model="form.snippetName" maxlength="64" show-word-limit placeholder="例如：订单量日趋势" />
@@ -51,16 +51,20 @@
           <el-input v-model="form.remark" maxlength="256" show-word-limit placeholder="用途说明（可选）" />
         </el-form-item>
         <el-form-item label="SQL" required>
-          <el-input
+          <SqlAceEditor
             v-model="form.sql"
-            type="textarea"
-            :rows="8"
-            maxlength="20000"
-            show-word-limit
+            height="200px"
+            :show-save="false"
+            placeholder="只读 SQL；可写 ${变量名} 占位符，保存为模板后「使用」写回编辑器再填值执行"
             class="snippet-form-sql"
-            placeholder="只读 SQL"
+            @format="formatSql"
+            @execute="saveForm"
           />
         </el-form-item>
+        <!-- 变量提示：常用 SQL 原样保存模板，这里只做识别展示，填值仍发生在主编辑器执行时 -->
+        <div v-if="formVariableNames.length" class="snippet-vars-hint">
+          识别到 {{ formVariableNames.length }} 个变量：{{ formVariableNames.join('、') }}——模板原样保存，「使用」写回编辑器后会自动出现变量填值框
+        </div>
       </el-form>
       <template #footer>
         <el-button @click="formVisible = false">取消</el-button>
@@ -72,10 +76,15 @@
 
 <script setup name="SqlSnippetDialog">
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { format } from 'sql-formatter'
 import { createUnidataSqlSnippet, listUnidataSqlSnippets, removeUnidataSqlSnippet, updateUnidataSqlSnippet } from '@/api/unidata'
+import { extractSqlVariables, validateSqlTemplate } from '@/utils/unidataSqlVariables'
+import SqlAceEditor from './SqlAceEditor.vue'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
+  // 格式化方言跟随页面当前数据源类型（spark/mysql/oracle），由 index.vue 传入
+  formatLanguage: { type: String, default: 'spark' },
 })
 const emit = defineEmits(['update:modelValue', 'apply'])
 
@@ -91,6 +100,19 @@ const loading = ref(false)
 const formVisible = ref(false)
 const saving = ref(false)
 const form = ref({ snippetId: '', snippetName: '', remark: '', sql: '' })
+
+/* 表单 SQL 里识别到的 ${变量} 名（去重），仅用于提示；模板原样入库不做替换。 */
+const formVariableNames = computed(() => extractSqlVariables(form.value.sql))
+
+/* 格式化 SQL：方言跟随页面当前数据源；解析失败只提示、不改内容（与主编辑器一致）。 */
+function formatSql() {
+  if (!form.value.sql.trim()) return ElMessage.warning('请输入 SQL')
+  try {
+    form.value.sql = format(form.value.sql, { language: props.formatLanguage || 'spark', keywordCase: 'upper', tabWidth: 2, linesBetweenQueries: 2 })
+  } catch (error) {
+    ElMessage.error(`格式化失败：${error?.message || '语法无法解析'}`)
+  }
+}
 
 /* 列表搜索：按名称/备注/SQL/创建人做本机过滤（常用 SQL 数量小，无需服务端分页）。 */
 const filteredList = computed(() => {
@@ -130,10 +152,13 @@ function openEdit(row) {
   formVisible.value = true
 }
 
-/* 保存表单：有 snippetId 走编辑，否则新增；成功后刷新列表。 */
+/* 保存表单：有 snippetId 走编辑，否则新增；成功后刷新列表。
+   只校验模板合法性（空占位符 ${}），不强校验只读/语法——片段是待复用模板，执行时才在主编辑器校验。 */
 function saveForm() {
   if (!form.value.snippetName.trim()) return ElMessage.warning('请填写名称')
   if (!form.value.sql.trim()) return ElMessage.warning('SQL 不能为空')
+  const templateError = validateSqlTemplate(form.value.sql)
+  if (templateError) return ElMessage.error(templateError)
   saving.value = true
   const payload = { snippetName: form.value.snippetName.trim(), remark: form.value.remark.trim(), sql: form.value.sql }
   const requestPromise = form.value.snippetId
@@ -178,5 +203,6 @@ defineExpose({ openCreate })
 .snippet-toolbar-right .el-button + .el-button { margin-left: 0; }
 .snippet-search { width: 220px; }
 .snippet-sql { font-family: Consolas, Monaco, monospace; }
-.snippet-form-sql :deep(textarea) { font-family: Consolas, Monaco, monospace; }
+.snippet-form-sql { width: 100%; min-width: 0; }
+.snippet-vars-hint { margin: 2px 0 0 64px; color: var(--el-text-color-placeholder); font-size: 12px; line-height: 1.6; }
 </style>

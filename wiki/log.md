@@ -3,10 +3,51 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-11-13
+updated: 2026-11-18
 ---
 
 # 操作日志
+
+## [2026-11-18] FEATURE | 大数据查询编辑器多标签页
+
+- 触发：用户红框指编辑器上方空白区，要求 SQL 编辑器支持多 tab 并行编辑。
+- 实现：单 Ace 实例 + 标签状态层（editorTabs=[{id,name,sql}]），`sqlText` 由 ref 改**可写 computed 代理当前标签**——既有读写点（v-model/格式化/清空/回填/导出默认 SQL/执行兜底）零改动。操作：+ 新建（SQL N 跳同名）、× 关闭（非空 confirm、末标签 closable=false、代码兜底重置）、双击重命名（prompt，≤32 截断）。持久化：`unidata.editorTabs` 存 {tabs,activeId}，deep watch 500ms 防抖写 localStorage，配额满仅告警不阻断；loadEditorTabs 校验结构非法回退单默认标签（等同草稿保留，对齐 App 端能力）。变量值仍全局记忆跨标签共用；切换标签 clearErrorMarkers。
+- 分层判断：编辑器标签是查询页自身交互、无跨页复用，状态编排留在 index.vue，不新增组件/服务。
+- GitNexus：index.vue 图内 UNKNOWN（路由动态加载组件，无静态调用边）——已按 riskNote 用文本检索确认唯一入口是菜单 component `unidata/index`；改动仅页面内部状态与模板。
+- 验证：`npm run build:prod` 通过（首跑命中已知偶发 worker 崩溃 PostQueuedCompletionStatus，重跑 exit 0，与 10-29 wiki 记录同款现象）。
+- 文档：用户说明 unidata_query.md 新增「编辑器多标签」bullet + FAQ 草稿恢复条目；更新记录 `2026-11-18-unidata-sql-editor-tabs.md`（history.md 已加条目）；设计说明 `wiki/features/unidata-sql-editor-tabs.md`（新建）。
+- 遗留：未实机回归（多标签切换/关闭确认/刷新恢复/存储配额满）；标签持久化含完整 SQL 文本，若用户单机敏感语句多可后续加"清除草稿"入口。
+
+## [2026-11-18] FEATURE | 大批量导出任务列表新增复制 SQL；修正执行节点导出过时文档
+
+- 触发：用户要求「我的任务」像查询历史一样加「复制 SQL」（剪贴板），并确认下载文件名使用自定义任务名。
+- 实现：操作列加「复制 SQL」（`copyRowSql`，clipboard，展示任务实际执行的最终 SQL）；原「复制」更名「复制任务」避免与剪贴板复制混淆；下载名兜底也优先用 `row.taskName`。下载文件名用自定义名称为 11-17 已实现能力（`downloadFilename` 下发 + `get_download` 同源构造），用户截图为旧版前端——文档 FAQ 写明生效条件（前后端同时升级 + Ctrl+F5；升级前旧任务无名称回退默认前缀属预期）。
+- 顺带修正过时文档：`is_gateway_request_type` 含 unidata_grid、runner 有 `_AgentQueryExecutor`，执行节点大批量导出早已支持——更新 unidata_query.md 两处 FAQ、unidata_datasource.md 类型关系与能力差异表、DataSourceFormDialog.vue 表单提示（均为二期上线前遗留的"不支持"表述）。
+- GitNexus：BatchExportDialog.vue 上游仅 index.vue，LOW。
+- 验证：`npm run build:prod` 通过；更新记录 `2026-11-18-unidata-batch-export-copy-sql.md`（history.md 已加条目），设计说明同步。
+
+## [2026-11-18] TWEAK | 大数据查询页弹窗宽度改百分比
+
+- 触发：用户反馈常用 SQL 等弹窗在大屏上偏小、SQL 列截断展示不全。
+- 实现：6 个 el-dialog 固定像素宽统一改百分比（随屏幕放大，弹性 min-width 列自动伸展）：常用 SQL 列表 72%、表单 58%、大批量导出 75%、任务详情 60%、查询历史 72%、表结构 55%。数据源表单弹窗（配置页，640px 字段表单）无截断问题不动。
+- 验证：`npm run build:prod` 通过；更新记录 `2026-11-18-unidata-dialog-widths.md`（history.md 已加条目）。纯样式改动，交互与数据零变化。
+
+## [2026-11-18] FEATURE | 常用 SQL 表单支持 SQL 语法编辑器与变量模板
+
+- 触发：用户看「常用 SQL」新增/编辑弹窗（纯 textarea），要求与批量导出弹窗同口径——支持 `${变量}` 与 SQL 语法。
+- 实现：`SqlSnippetDialog.vue` 内层表单 SQL 输入复用 `SqlAceEditor.vue`（语法高亮、20000 截断、格式化、Ctrl+Enter=保存；`showSave=false`），格式化方言经 `formatLanguage` prop 从 index.vue 传入（跟随当前数据源 spark/mysql/oracle）。变量：`extractSqlVariables` 在表单下方提示识别到的变量名；保存前 `validateSqlTemplate` 拦空占位符 `${}`；**片段原样存模板**（后端 sql_text 本就存原文，零改动），「使用」写回主编辑器后由既有变量面板填值执行。保存不强制只读/语法校验（执行时兜底），与片段跨环境模板定位一致。
+- GitNexus：`SqlSnippetDialog.vue` 上游仅 index.vue，风险 LOW。
+- 验证：`npm run build:prod` 通过；文档：`unidata_query.md`「常用 SQL 说明」补编辑器/变量两条，更新记录 `2026-11-18-unidata-sql-snippet-editor-variables.md`（history.md 已加条目），设计说明 `wiki/features/unidata-sql-snippets.md` 追加口径。
+- 遗留：Ace 在 el-dialog 内首次打开时初始化（懒渲染），建议实机确认弹窗内编辑器渲染与滚动无异常。
+
+## [2026-11-18] FEATURE | 大数据批量导出「我的任务」新增查看与复制
+
+- 触发：用户看批量导出「我的任务」列表——SQL 列只显示省略号看不清全文，且想按某个历史任务快速再导一次。
+- 实现：操作列加「查看」（任务详情弹窗：完整 SQL + 状态/进度/时间/下载文件名/失败原因，SQL 可复制到剪贴板，底部「复制到发起导出」）与「复制」（把任务 SQL 与目标行数填入「发起导出」页签、任务名重生成时间戳默认名，改完即创建新任务）。详情弹窗打开期间轮询按 taskId 重取最新行，避免旧快照。纯前端（BatchExportDialog.vue），后端契约零变化——详情所需字段 `taskName/targetRows/finishTime/errorMessage/downloadFilename` 上一轮已返回。
+- 语义口径：任务存的是变量替换后的最终 SQL，查看/复制/回填拿到的都是实际执行语句（文档已写明）。
+- GitNexus：`BatchExportDialog.vue` 上游仅 index.vue 引用，风险 LOW。
+- 验证：`npm run build:prod` 通过（仅存量警告）。文档：`unidata_query.md` 大批量导出节新增「我的任务操作」小节；更新记录 `2026-11-18-unidata-batch-export-task-view-copy.md`（history.md 已加条目）；设计说明 `wiki/features/unidata-batch-export.md` 追加章节。
+- 遗留：未做浏览器实机手测（需登录态与网关环境），建议部署后走一遍 查看→复制→改行数→创建。
 
 ## [2026-11-17] REFACTOR | 问题实例列表操作入口重构+绑定表单组件化+严重等级显示修复
 
@@ -68,6 +109,15 @@ updated: 2026-11-13
 - 关键点：用例详情接口的 `TRequest.params/headers` 为 `dict2list` 列表形态 `[{key,value,type,enable}]`，与执行历史的 `{k:v}` 对象形态不同——`normalizeKeyValueList` 统一归一，避免详情页键值显示不出来。
 - 验证：App H5 build 通过（pako 的 #ifdef 警告为依赖自带注释，非本次引入）；web build:prod 通过。后端零改动。
 - 部署：App 重打包 + Web 重建 dist。文档：`web/public/docs/mobile_app.md`（用例执行章节）+ `updates/2026-11-13-app-case-experience-rework.md`。
+
+## [2026-11-17] FEATURE | 大数据批量导出支持自定义名称与 SQL 变量
+
+- 触发：批量导出窗口需要自定义导出名称，并希望 SQL 编辑体验包含变量填写和 SQL 语法支持。
+- 实现：任务表新增 `task_name`，创建页默认生成时间戳名称，可自定义并在「我的任务」展示；服务端与任务列表共用安全 ZIP 文件名构造。存量 MySQL/SQLite 表由 `get_db.py` 启动迁移补列，旧任务回退显示「大数据导出」。
+- SQL：批量导出弹窗复用 Ace SQL 编辑器（语法高亮、Spark 格式化），通过 `showSave=false` 隐藏常用片段保存动作；复用 `unidataSqlVariables.js` 识别 `${变量名}`、预填查询页 localStorage 值，创建前校验并替换后提交最终 SQL。后端仍只接收普通 SQL，既有只读与 Spark 语法检查不变。
+- 文档：更新 `web/public/docs/unidata_query.md`，新增 `web/public/docs/updates/2026-11-17-unidata-batch-export-name-and-variables.md` 与 history 条目，新增本文件对应功能说明 `wiki/features/unidata-batch-export.md`。全库检查 434 篇 Markdown 的相对链接时顺手修正两处既有的 `server/docs/ticket_read_api.md` 链接层级错误，复查后无死链。
+- 验证：后端导出服务/执行器/迁移测试 19 passed；`npm run build:prod` 通过。Ruff 对本次 Python 文件检查仅报既有 `server/config/get_db.py:1260` 行长度 137（本次未改该行）；`uv` 不在 PATH，改用 `server/.venv/Scripts/python.exe` 执行测试。
+- GitNexus：索引原落后 157 个提交，先成功刷新。`UnidataBatchExportService.create_task/get_download` 风险 LOW；ORM 与请求/响应模型因共享 VO 文件返回 MEDIUM（lower-bound），直接影响集中在 Unidata 控制器/服务；数据库迁移钩子为 LOW 并经过 lifespan。批量导出关键词流程查询因 FTS 扩展无法加载未返回流程，已用 `context` 和精确调用图核验创建/下载/启动调用。
 
 ## [2026-11-07] FIX | client_new 脚本管理编辑器增强：选择文件修复 + 新建模板落盘 + 内容编辑
 

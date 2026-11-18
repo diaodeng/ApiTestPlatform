@@ -20,6 +20,7 @@ from modules.unidata.entity.vo.unidata_vo import (
 from modules.unidata.service import unidata_batch_export_runner as runner
 from modules.unidata.service.unidata_datasource_service import UnidataDatasourceService
 from modules.unidata.util.unidata_dialect_util import is_gateway_request_type
+from modules.unidata.util.unidata_export_util import build_batch_export_download_filename
 from modules.unidata.util.unidata_sql_guard import ensure_parseable_sql, ensure_single_readonly_statement
 from utils.log_util import logger
 
@@ -40,6 +41,7 @@ class UnidataBatchExportService:
             raise ValueError("大批量导出当前仅支持 CSV 格式")
         if not (10000 <= model.target_rows <= MAX_TARGET_ROWS):
             raise ValueError(f"目标行数需在 10000 ~ {MAX_TARGET_ROWS:,} 之间")
+        task_name = (model.task_name or "").strip() or _DOWNLOAD_NAME_PREFIX
         # 与在线查询同一套本地预校验（单条只读白名单 + Spark 方言语法解析），不合法直接拒绝
         ensure_sql_checks(model.sql)
         # 网关协议类型（unidata 服务端直连 / unidata_grid 执行节点代理）走同一套分批协议；
@@ -58,6 +60,7 @@ class UnidataBatchExportService:
             db,
             {
                 "create_by": owner,
+                "task_name": task_name,
                 "source_code": model.source_code,
                 "engine": model.engine or "",
                 "agent_code": (model.agent_code or "").strip(),
@@ -77,36 +80,41 @@ class UnidataBatchExportService:
         await db.commit()
         runner.schedule_task(int(task.task_id))
         logger.info(
-            f"已创建批量导出任务: id={task.task_id} owner={owner} source={model.source_code} "
+            f"已创建批量导出任务: id={task.task_id} owner={owner} name={task_name} source={model.source_code} "
             f"targetRows={model.target_rows} truncate={model.truncate_when_over}"
         )
         return {"taskId": str(task.task_id)}
 
     @classmethod
     async def list_my_tasks(cls, db: AsyncSession, owner: str) -> list[UnidataExportTaskModel]:
-        """我的导出任务列表（最近 50 条），附带产物是否可下载。"""
+        """我的导出任务列表（最近 50 条），附带自定义名称、下载名与产物状态。"""
         if not owner:
             raise ValueError("无法识别当前登录用户，请重新登录后再试")
         rows = await UnidataExportTaskDao.list_tasks_by_owner(db, owner)
-        return [
-            UnidataExportTaskModel(
-                taskId=str(row.task_id),
-                status=row.status,
-                sourceCode=row.source_code,
-                sql=row.sql_text,
-                targetRows=int(row.target_rows),
-                totalRows=int(row.total_rows) if row.total_rows is not None else None,
-                exportedRows=int(row.exported_rows),
-                batchNo=int(row.batch_no),
-                totalBatches=int(row.total_batches),
-                fileRows=int(row.file_rows),
-                errorMessage=row.error_message or "",
-                createTime=row.create_time.strftime("%Y-%m-%d %H:%M:%S") if row.create_time else "",
-                finishTime=row.finish_time.strftime("%Y-%m-%d %H:%M:%S") if row.finish_time else "",
-                downloadAvailable=bool(row.file_path) and Path(row.file_path).exists(),
+        task_models = []
+        for row in rows:
+            task_name = getattr(row, "task_name", "") or _DOWNLOAD_NAME_PREFIX
+            task_models.append(
+                UnidataExportTaskModel(
+                    taskId=str(row.task_id),
+                    status=row.status,
+                    taskName=task_name,
+                    sourceCode=row.source_code,
+                    sql=row.sql_text,
+                    targetRows=int(row.target_rows),
+                    totalRows=int(row.total_rows) if row.total_rows is not None else None,
+                    exportedRows=int(row.exported_rows),
+                    batchNo=int(row.batch_no),
+                    totalBatches=int(row.total_batches),
+                    fileRows=int(row.file_rows),
+                    errorMessage=row.error_message or "",
+                    createTime=row.create_time.strftime("%Y-%m-%d %H:%M:%S") if row.create_time else "",
+                    finishTime=row.finish_time.strftime("%Y-%m-%d %H:%M:%S") if row.finish_time else "",
+                    downloadAvailable=bool(row.file_path) and Path(row.file_path).exists(),
+                    downloadFilename=build_batch_export_download_filename(task_name, int(row.task_id), row.create_time),
+                )
             )
-            for row in rows
-        ]
+        return task_models
 
     @classmethod
     async def cancel_task(cls, db: AsyncSession, owner: str, task_id: int) -> None:
@@ -130,8 +138,8 @@ class UnidataBatchExportService:
         file_path = Path(task.file_path)
         if not file_path.exists():
             raise ValueError("产物文件已被清理（保留期 24 小时），请重新发起导出")
-        stamp = task.create_time.strftime("%Y%m%d_%H%M%S") if task.create_time else "NA"
-        return file_path, f"{_DOWNLOAD_NAME_PREFIX}_{task_id}_{stamp}.zip"
+        task_name = getattr(task, "task_name", "") or _DOWNLOAD_NAME_PREFIX
+        return file_path, build_batch_export_download_filename(task_name, task_id, task.create_time)
 
     @classmethod
     async def fail_stale_tasks(cls, db: AsyncSession) -> None:
