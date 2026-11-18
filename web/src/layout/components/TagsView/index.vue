@@ -90,31 +90,79 @@ const theme = computed(() => useSettingsStore().theme);
 
 // ---------- 标签溢出收纳 ----------
 // 原理：容器宽度有限，标签一多 scroll-pane 只能横向滚动且页面被撑宽。
-// 这里按容器实际宽度估算能放下多少个标签（含间距），放不下的尾部标签
-// 收进右侧"更多(N)"下拉；切换路由/开关标签时自动重算。
-const MAX_VISIBLE_TAGS = 20; // 兜底上限：防止极端小屏下计算异常
+// 测量方式：读取每个已渲染标签 DOM 的真实 offsetWidth（而非按字数估算，
+// 估算对短标题/长标题都会留白或误收），从左往右累加，放不下的尾部标签
+// 收进右侧"更多(N)"下拉；路由切换/开关标签/窗口尺寸变化时自动重算。
+const MAX_VISIBLE_TAGS = 20; // 兜底上限：防止极端情况下计算异常
+const MORE_BUTTON_WIDTH = 88; // "更多(N)"按钮 + 边距的预留宽度
 const containerWidth = ref(0);
-const visibleCount = computed(() => {
+const renderEpoch = ref(0); // 标签集合变化时递增，驱动下一次 DOM 重测量
+
+// 可见数量：先按估算值渲染一版（保证首屏不出坏布局），渲染完成后
+// nextTick 里用真实 DOM 宽度精算并修正。computed 依赖 renderEpoch
+// 使精算结果能反写触发重渲染。
+const estimatedCount = computed(() => {
   if (containerWidth.value <= 0) return visitedViews.value.length;
-  // 每个标签估算宽度：标题 14px/字符 + 内边距 26px + 边框间距 8px，最少 90px
   let width = 0;
   let count = 0;
   for (const tag of visitedViews.value) {
-    const estimate = Math.max(90, (tag.title || '').length * 14 + 34);
-    if (width + estimate > containerWidth.value - 90) break; // 预留"更多"按钮位置
+    // 粗估仅用于首轮渲染：中文 12px/字 + 内边距 30px
+    const estimate = (tag.title || '').length * 12 + 30;
+    if (width + estimate > containerWidth.value - MORE_BUTTON_WIDTH) break;
     width += estimate;
     count++;
   }
-  return Math.min(Math.max(count, 1), MAX_VISIBLE_TAGS);
+  return Math.max(count, 1);
+});
+const measuredCount = ref(null); // null = 尚未精算，回落到估算值
+const visibleCount = computed(() => {
+  if (measuredCount.value === null) return estimatedCount.value;
+  return Math.min(measuredCount.value, MAX_VISIBLE_TAGS);
 });
 const visibleViews = computed(() => visitedViews.value.slice(0, visibleCount.value));
 const overflowViews = computed(() => visitedViews.value.slice(visibleCount.value));
+
+// 精算：遍历当前渲染出的标签 DOM，累加真实 offsetWidth（含 4px 间距），
+// 求最大可容纳数量。结果与估算不同时写回 measuredCount 触发重渲染。
+function measureVisibleCount() {
+  const el = document.getElementById('tags-view-container');
+  if (!el) return;
+  containerWidth.value = el.clientWidth;
+  const nodes = el.querySelectorAll('.tags-view-item');
+  if (nodes.length === 0) {
+    measuredCount.value = visitedViews.value.length; // 无标签无需收纳
+    return;
+  }
+  const budget = containerWidth.value - MORE_BUTTON_WIDTH;
+  let width = 0;
+  let count = 0;
+  for (const node of nodes) {
+    const w = node.offsetWidth + 4;
+    if (width + w > budget) break;
+    width += w;
+    count++;
+  }
+  // 本次渲染只画出了前 estimatedCount 个标签，若还有溢出标签，
+  // 说明精算受"当前只渲染了部分标签"限制，此时以本次结果为准即可
+  // （估算值偏保守时预算有富余，真实 DOM 累加不会越过预算）。
+  const next = Math.max(count, 1);
+  if (measuredCount.value !== next) measuredCount.value = next;
+}
 
 // 测量容器宽度：挂载/窗口尺寸变化时重算
 function measureContainer() {
   const el = document.getElementById('tags-view-container');
   if (el) containerWidth.value = el.clientWidth;
+  measureVisibleCount();
 }
+watch(renderEpoch, () => {
+  nextTick(measureVisibleCount);
+});
+// 标签集合或路由变化：重置精算结果，先按估算渲染，随后精算修正
+watch([visitedViews, () => route.fullPath], () => {
+  measuredCount.value = null;
+  renderEpoch.value++;
+});
 onMounted(() => {
   measureContainer();
   window.addEventListener('resize', measureContainer);
