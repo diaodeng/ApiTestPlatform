@@ -141,3 +141,71 @@ html.dark .theme-pilot {
   --el-border-radius-small: 6px;
   --el-card-border-radius: 10px;
 }
+
+// ============================================================
+// 响应式适配（试点）：窄屏（<992px，与 layout 的 mobile 断点一致）下
+// 1. 筛选表单从 inline 横排改为堆叠满宽（label 上置）；
+// 2. 弹窗从固定宽度改为视口自适应；
+// 3. 页面容器边距收窄，给表格腾空间。
+// 仅作用于挂 theme-pilot 的试点页；全量铺开时迁入全局样式。
+// ============================================================
+@media (max-width: 991px) {
+  .theme-pilot {
+    // 页面左右边距收窄（app-container 默认 padding 较大）
+    padding: 10px !important;
+
+    // 筛选表单：inline 表单在窄屏下改为上下堆叠
+    .el-form--inline {
+      .el-form-item {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        margin-right: 0;
+        margin-bottom: 10px;
+        width: 100%;
+
+        // label 上置，不再占左侧一行
+        .el-form-item__label {
+          width: auto !important;
+          padding-right: 0;
+          line-height: 22px;
+          margin-bottom: 4px;
+        }
+
+        // 控件占满整行（覆盖原 style="width: 220px" 的行内样式需用 !important）
+        .el-form-item__content {
+          width: 100%;
+        }
+        .el-select,
+        .el-input {
+          width: 100% !important;
+        }
+      }
+    }
+
+    // 操作按钮行：按钮组随内容宽度自动排列，间距收紧
+    .el-form-item:last-child .el-form-item__content {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0;
+
+      .el-button + .el-button {
+        margin-left: 8px;
+      }
+    }
+
+    // append-to-body 弹窗：视口自适应（覆盖固定 width）
+    &.theme-pilot-dialog-host .el-dialog,
+    .el-dialog {
+      width: calc(100vw - 24px) !important;
+      max-width: 760px;
+      margin-top: 6vh !important;
+    }
+  }
+
+  // 挂 body 的弹窗（仓库映射页新增弹窗用 class="theme-pilot-dialog"）
+  .theme-pilot-dialog {
+    width: calc(100vw - 24px) !important;
+    margin-top: 6vh !important;
+  }
+}
