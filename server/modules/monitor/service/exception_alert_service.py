@@ -92,6 +92,82 @@ class ExceptionAlertService:
                 merged[list_key] = []
         return merged
 
+    @classmethod
+    async def save_alert_config(cls, db: AsyncSession, config: dict[str, Any], user_name: str) -> None:
+        """校验并保存告警配置（可视化配置卡专用，凭证提醒 save_notify_config 同范式）。
+
+        校验规则：
+        - 开启时渠道必须可用：sendMode 含 push_config 需要 pushIds；含 feishu_app 需要
+          appChatIds + appId/appSecret（appSecret 空值沿用原配置防误清空，由 controller 处理）；
+        - 去重窗口 1~1440 分钟；告警时段 0~23 / 1~24 且 start < end（start>=end 属配置错误，
+          服务端拒绝而不是回退全天，避免用户误以为配置生效）；
+        - 电话加急开启时必须有 openIds + 飞书凭证 + 群 chatId。
+
+        :param db: 异步数据库会话。
+        :param config: 待保存的配置字典。
+        :param user_name: 操作用户名（审计留痕）。
+        :raises ValueError: 校验失败原因。
+        """
+        from modules.ticket.dao.ticket_log_pull_dao import TicketLogPullDao
+
+        if not isinstance(config, dict):
+            raise ValueError("配置必须是 JSON 对象")
+        dedup = config.get("dedupWindowMinutes", DEFAULT_ALERT_CONFIG["dedupWindowMinutes"])
+        try:
+            if not (1 <= int(dedup) <= 1440):
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ValueError("去重窗口必须是 1~1440 之间的整数分钟") from None
+        start = config.get("alertStartHour", DEFAULT_ALERT_CONFIG["alertStartHour"])
+        end = config.get("alertEndHour", DEFAULT_ALERT_CONFIG["alertEndHour"])
+        try:
+            start_val = int(start)
+            end_val = int(end)
+        except (TypeError, ValueError):
+            raise ValueError("告警时段必须是整数小时") from None
+        if not (0 <= start_val <= 23 and 1 <= end_val <= 24):
+            raise ValueError("告警时段开始须为 0~23、结束须为 1~24 之间的整数小时")
+        if start_val >= end_val:
+            raise ValueError("告警时段开始小时必须小于结束小时（如 9~18 表示 9 点到 18 点前告警）")
+        phone = config.get("phoneUrgent")
+        if phone is not None and not isinstance(phone, dict):
+            raise ValueError("phoneUrgent 必须是 JSON 对象")
+        phone = phone or {}
+        threshold = phone.get("occurThreshold", DEFAULT_ALERT_CONFIG["phoneUrgent"]["occurThreshold"])
+        try:
+            if not (1 <= int(threshold) <= 100000):
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ValueError("电话加急阈值必须是 1~100000 之间的整数次数") from None
+        send_mode = str(config.get("sendMode") or "push_config")
+        push_ids = config.get("pushIds") if isinstance(config.get("pushIds"), list) else []
+        chat_ids = config.get("appChatIds") if isinstance(config.get("appChatIds"), list) else []
+        phone_open_ids = phone.get("openIds") if isinstance(phone.get("openIds"), list) else []
+        if config.get("enabled"):
+            if send_mode not in ("push_config", "feishu_app", "hybrid"):
+                raise ValueError(f"不支持的发送方式: {send_mode}")
+            need_push = send_mode in ("push_config", "hybrid")
+            need_feishu = send_mode in ("feishu_app", "hybrid")
+            if need_push and not push_ids:
+                raise ValueError("发送方式包含推送配置渠道时，必须选择至少一个推送配置")
+            if need_feishu and (not chat_ids or not str(config.get("appId") or "").strip()):
+                raise ValueError("发送方式包含飞书应用直发时，必须填写群 chatId 与应用 appId")
+            if phone.get("enabled"):
+                if not phone_open_ids:
+                    raise ValueError("启用电话加急时必须配置目标人员 openId 列表")
+                if not need_feishu:
+                    raise ValueError("电话加急依赖飞书应用渠道，发送方式必须包含飞书应用直发")
+                if not str(config.get("appId") or "").strip() or not str(config.get("appSecret") or "").strip():
+                    raise ValueError("启用电话加急时必须填写飞书应用 appId/appSecret")
+        await TicketLogPullDao.save_config_row_async(
+            db,
+            config_key=EXCEPTION_ALERT_CONFIG_KEY,
+            config_name="服务端异常告警配置",
+            config_value=json.dumps(config, ensure_ascii=False, indent=2),
+            user_name=user_name,
+            remark="服务端异常监控告警：总开关/黑白名单/去重窗口/告警时段/渠道/电话加急",
+        )
+
     # ---------- 扫描入口 ----------
 
     @classmethod

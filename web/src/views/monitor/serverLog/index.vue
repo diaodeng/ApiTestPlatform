@@ -107,11 +107,18 @@
         />
       </div>
     </el-card>
+
+    <!-- 异常告警配置（折叠区，默认收起；保存需 monitor:exceptionAlert:config 权限） -->
+    <el-collapse v-model="alertCollapse" class="alert-collapse">
+      <el-collapse-item title="异常告警配置" name="alert">
+        <exception-alert-config-card />
+      </el-collapse-item>
+    </el-collapse>
   </div>
 </template>
 
 <script setup name="ServerLog">
-import { computed, nextTick, onBeforeUnmount, ref } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import {
   getServerLogIncrement,
@@ -121,6 +128,10 @@ import {
   listServerLogFiles,
   searchServerLogs,
 } from '@/api/monitor/serverLog';
+
+// 异常告警配置卡懒加载：展开折叠区才拉取配置与推送渠道，不拖慢日志页首屏
+const exceptionAlertConfigCard = defineAsyncComponent(() => import('./ExceptionAlertConfigCard.vue'));
+const alertCollapse = ref([]);
 
 // 日期下拉选项（新式按天目录 + 历史平铺归并）
 const dateOptions = ref([]);
@@ -576,5 +587,9 @@ loadDates().then(async () => {
   color: inherit;
   padding: 0 1px;
   border-radius: 2px;
+}
+
+.alert-collapse {
+  margin-top: 12px;
 }
 </style>
