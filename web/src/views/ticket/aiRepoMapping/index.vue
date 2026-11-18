@@ -45,14 +45,11 @@
         </template>
       </el-table-column>
       <el-table-column label="备注" prop="remark" min-width="180" show-overflow-tooltip />
-      <el-table-column label="操作" width="220" fixed="right">
+      <el-table-column label="操作" :width="isNarrowLayout ? 70 : 220" fixed="right">
         <template #default="scope">
-          <el-button link type="primary" icon="Edit" @click="handleEdit(scope.row)" v-hasPermi="['ticket:ai:mapping:edit']">
-            修改
-          </el-button>
-          <el-button link type="danger" icon="Delete" @click="handleDelete(scope.row)" v-hasPermi="['ticket:ai:mapping:remove']">
-            删除
-          </el-button>
+          <!-- 响应式操作列：窄屏收为三点下拉，宽屏平铺（组件内自动切换）；
+               权限由 buildRowActions 数据驱动过滤，替代原 v-hasPermi 指令 -->
+          <more-actions-dropdown :actions="buildRowActions(scope.row)" />
         </template>
       </el-table-column>
     </el-table>
@@ -168,8 +165,33 @@ import {
   updateTicketAiRepoMapping
 } from '@/api/ticket/ticket'
 import { listTicketVersionOptions } from '@/api/ticket/version'
+import MoreActionsDropdown from '@/components/common/MoreActionsDropdown.vue'
+import useAppStore from '@/store/modules/app'
+import useUserStore from '@/store/modules/user'
 
 const { proxy } = getCurrentInstance()
+
+// 响应式布局判定：窄屏（mobile）下操作列收为三点下拉，列宽同步收窄
+const appStore = useAppStore()
+const isNarrowLayout = computed(() => appStore.device === 'mobile')
+
+// 行操作按权限过滤（原 v-hasPermi 指令只能作用于 DOM 元素，
+// 收纳进组件后改为数据驱动：无权限的操作在组装 actions 时直接剔除）
+const userStore = useUserStore()
+function hasPermission(permi) {
+  const permissions = userStore.permissions || []
+  return permissions.some(p => p === '*:*:*' || p === permi)
+}
+function buildRowActions(row) {
+  const actions = []
+  if (hasPermission('ticket:ai:mapping:edit')) {
+    actions.push({ label: '修改', icon: 'Edit', type: 'primary', click: () => handleEdit(row) })
+  }
+  if (hasPermission('ticket:ai:mapping:remove')) {
+    actions.push({ label: '删除', icon: 'Delete', type: 'danger', divided: true, click: () => handleDelete(row) })
+  }
+  return actions
+}
 
 const loading = ref(false)
 const submitting = ref(false)
