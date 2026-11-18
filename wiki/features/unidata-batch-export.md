@@ -24,6 +24,10 @@
 - `server/tests/test_unidata_export_task_name_migration.py`：SQLite 存量任务表补列、已有行默认空串、重复执行幂等。
 - 前端生产构建验证 `web/package.json` 的 `build:prod`。
 
+## 入口调整（2026-11-18）
+
+- 「大批量导出 / 导出任务」从结果区 `QueryResultTable` 导出下拉移出（结果区只留已加载结果 Excel/CSV），改为编辑器操作行常驻「大批量导出 ▾」下拉（`index.vue` `onBatchExportCommand`）：发起任务要求网关家族数据源+当前标签有 SQL；「我的导出任务」不校验数据源类型（任务按人展示、下载与当前数据源无关）。此前入口挂在结果区导致未执行查询时完全无法访问任务能力，属设计遗漏修正。
+
 ## 「我的任务」查看与复制（2026-11-18 追加）
 
 - **查看**：`openDetail(row)` 打开任务详情弹窗（组件内第二个 `el-dialog`，`append-to-body`）——el-descriptions 展示任务名/状态/进度/创建结束时间/下载文件名/失败原因，`<pre>` 展示完整 SQL（列表列宽有限只能省略号）。`detailProgressText` 与列表进度列同口径（COUNTING/RUNNING x/y 行·第 n/N 批/COMPLETED x 行 n 批）。`copyDetailSql` 用 `navigator.clipboard` 复制全文。

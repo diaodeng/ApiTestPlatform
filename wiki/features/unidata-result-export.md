@@ -17,6 +17,12 @@
   - CSV 用 `utf-8-sig`（带 BOM，Excel 双击中文不乱码）+ `\r\n` 行尾；None/缺失键输出空串；None→空串、dict/list→JSON 字符串的归一口径与页面 `formatCell` 一致。
 - **前端**：`request.js` 对 blob 响应直接返回 Blob；错误响应（JSON Blob）按 `blob.type` 识别并解析 `msg` 提示；文件名前端生成（时间戳），`file-saver` 保存。按钮在有列且有行时可用。
 
+## 单行详情（2026-11-18 追加）
+
+- 结果表格每行右侧固定「详情」列（width 70，fixed=right，宽表横向滚动时始终可见）→ `openRowDetail(row, $index)` 弹窗：按 `result.columns` **完整列**逐字段生成 `{name, type, value}`（value 用与单元格一致的 `formatCell` 展示格式，不受列设置影响），el-table 三列（字段/值/复制），值列 pre-wrap+break-all 可滚动。
+- 复制口径：单字段复制=展示文本（与双击单元格一致）；「复制整行（TSV）」=表头行+数据行两行 TSV（与「复制全部行」同口径，可粘贴 Excel）。
+- 与 App 端"点行弹字段详情"能力对齐（App 单字段复制/整行复制同语义）。
+
 ## 测试
 
 `server/tests/test_unidata_export_service.py`：文件名与非法格式、CSV BOM/转义/空值、xlsx 回读与类型保留、非法控制字符剥离、服务格式路由与空列拒绝、rows 上限契约。

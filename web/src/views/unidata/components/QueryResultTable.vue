@@ -44,10 +44,9 @@
           <el-button link size="small" icon="Download" :disabled="!canExport">导出</el-button>
           <template #dropdown>
             <el-dropdown-menu>
+              <!-- 只保留与已加载结果相关的导出；大批量导出/任务列表入口在编辑器操作行（不查询也能用） -->
               <el-dropdown-item command="xlsx">Excel（已加载结果）</el-dropdown-item>
               <el-dropdown-item command="csv">CSV（已加载结果）</el-dropdown-item>
-              <el-dropdown-item divided command="batch">大批量导出（>1 万行）…</el-dropdown-item>
-              <el-dropdown-item command="tasks">导出任务…</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
@@ -86,8 +85,40 @@
           </template>
           <template #default="{ row }">{{ formatCell(row[column.name]) }}</template>
         </el-table-column>
+        <!-- 行级操作：单行详情（宽表横向滚动时固定在右侧可见） -->
+        <el-table-column label="操作" width="70" fixed="right">
+          <template #default="{ row, $index }">
+            <el-button link type="primary" size="small" @click="openRowDetail(row, $index)">详情</el-button>
+          </template>
+        </el-table-column>
       </el-table>
     </div>
+
+    <!-- 单行详情：字段名+类型+完整值逐行展示（完整列，不受列设置影响），支持单字段复制与整行复制 -->
+    <el-dialog v-model="rowDetailVisible" :title="`行详情 · 第 ${rowDetailIndex + 1} 行`" width="640px" append-to-body>
+      <div class="row-detail-head">
+        <span>共 {{ rowDetailFields.length }} 列（完整列，不受列设置影响）</span>
+        <el-button link type="primary" size="small" @click="copyRowDetail">复制整行（TSV）</el-button>
+      </div>
+      <el-table :data="rowDetailFields" size="small" border max-height="420">
+        <el-table-column label="字段" width="220">
+          <template #default="{ row }">
+            <div class="col-header">
+              <span class="col-name" :title="row.name">{{ row.name }}</span>
+              <span class="col-type">{{ row.type }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="值" min-width="300">
+          <template #default="{ row }"><div class="row-detail-value">{{ row.value }}</div></template>
+        </el-table-column>
+        <el-table-column label="操作" width="70">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="copyField(row)">复制</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-dialog>
   </div>
 </template>
 
@@ -167,6 +198,46 @@ function copyAll() {
   navigator.clipboard
     .writeText(lines.join('\n'))
     .then(() => { ElMessage.success(`已复制 ${tableRows.value.length} 行（TSV，可粘贴到 Excel）`) })
+    .catch(() => { ElMessage.error('复制失败，请手动选择复制') })
+}
+
+/* ---------------- 单行详情 ---------------- */
+
+const rowDetailVisible = ref(false)
+const rowDetailIndex = ref(-1)
+const rowDetailFields = ref([])
+const rowDetailRaw = ref(null)
+
+/* 打开行详情：按完整列（不受列设置影响）逐字段生成 名称/类型/展示值，长值自动换行可滚动 */
+function openRowDetail(row, index) {
+  rowDetailRaw.value = row
+  rowDetailIndex.value = index
+  rowDetailFields.value = (props.result?.columns || []).map(column => ({
+    name: column.name,
+    type: column.type || '',
+    value: formatCell(row[column.name]),
+  }))
+  rowDetailVisible.value = true
+}
+
+/* 单字段复制：与双击单元格同口径（复制展示格式文本） */
+function copyField(field) {
+  navigator.clipboard
+    .writeText(field.value)
+    .then(() => { ElMessage.success(`已复制 ${field.name}`) })
+    .catch(() => { ElMessage.error('复制失败，请手动选择复制') })
+}
+
+/* 复制整行：TSV 表头行+数据行，与「复制」全部行同口径，可直接粘贴 Excel */
+function copyRowDetail() {
+  const columns = props.result?.columns || []
+  const lines = [
+    columns.map(column => column.name).join('\t'),
+    columns.map(column => formatCell(rowDetailRaw.value?.[column.name])).join('\t'),
+  ]
+  navigator.clipboard
+    .writeText(lines.join('\n'))
+    .then(() => { ElMessage.success('已复制整行（TSV，可粘贴到 Excel）') })
     .catch(() => { ElMessage.error('复制失败，请手动选择复制') })
 }
 
@@ -276,6 +347,10 @@ watch(displayColumns, () => nextTick(() => measure()))
 .col-setting-list { display: flex; flex-direction: column; gap: 2px; }
 .col-setting-item { height: 26px; margin-right: 0; }
 .col-setting-tip { margin-top: 6px; font-size: 12px; color: var(--el-text-color-placeholder); line-height: 1.5; }
+
+/* 单行详情弹窗：头部说明+整行复制；值列长文本换行滚动，避免撑爆弹窗 */
+.row-detail-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; font-size: 12px; color: var(--el-text-color-secondary); }
+.row-detail-value { white-space: pre-wrap; word-break: break-all; line-height: 1.5; }
 </style>
 
 <style>

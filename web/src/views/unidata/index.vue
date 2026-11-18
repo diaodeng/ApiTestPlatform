@@ -125,21 +125,23 @@
 
       <!-- 右侧：SQL 编辑 + 结果（编辑器高度可拖动调整、可折叠，布局记忆在本地） -->
       <el-card ref="sqlCardRef" shadow="never" class="sql-card">
-        <!-- 编辑器多标签：多个 SQL 会话并行，编辑区始终编辑当前标签页（双击标签重命名，+ 新建，× 关闭） -->
-        <el-tabs
-          v-model="activeEditorTabId"
-          type="card"
-          editable
-          class="editor-tabs"
-          @tab-add="addEditorTab"
-          @tab-remove="removeEditorTab"
-        >
-          <el-tab-pane v-for="tab in editorTabs" :key="tab.id" :name="tab.id" :closable="editorTabs.length > 1">
-            <template #label>
-              <span class="editor-tab-label" title="双击重命名" @dblclick.prevent.stop="renameEditorTab(tab)">{{ tab.name }}</span>
-            </template>
-          </el-tab-pane>
-        </el-tabs>
+        <!-- 编辑器多标签：多个 SQL 会话并行，编辑区始终编辑当前标签页（双击标签任意区域重命名，+ 新建，× 关闭） -->
+        <div class="editor-tabs-wrap" @dblclick="onEditorTabBarDblclick">
+          <el-tabs
+            v-model="activeEditorTabId"
+            type="card"
+            editable
+            class="editor-tabs"
+            @tab-add="addEditorTab"
+            @tab-remove="removeEditorTab"
+          >
+            <el-tab-pane v-for="tab in editorTabs" :key="tab.id" :name="tab.id" :closable="editorTabs.length > 1">
+              <template #label>
+                <span class="editor-tab-label" title="双击重命名">{{ tab.name }}</span>
+              </template>
+            </el-tab-pane>
+          </el-tabs>
+        </div>
         <SqlAceEditor
           v-if="!editorCollapsed"
           ref="sqlEditorRef"
@@ -175,13 +177,20 @@
           <el-tooltip content="清空 SQL" placement="top">
             <el-button icon="Delete" @click="sqlText = ''" />
           </el-tooltip>
-          <!-- 查询管理：历史 + 常用 SQL 合并为「查询记录」下拉 -->
-          <el-dropdown trigger="click" @command="onRecordCommand">
-            <el-button icon="Clock">查询记录</el-button>
+          <!-- 执行历史/常用 SQL 独立按钮：高频入口直接外显，不再藏进「查询记录」下拉 -->
+          <el-tooltip content="本机最近 200 条执行记录，可回填/复制" placement="top">
+            <el-button icon="Clock" @click="historyDialogVisible = true">执行历史</el-button>
+          </el-tooltip>
+          <el-tooltip content="个人常用 SQL 片段库，保存模板、一键写回编辑器" placement="top">
+            <el-button icon="Collection" @click="snippetDialogVisible = true">常用 SQL</el-button>
+          </el-tooltip>
+          <!-- 大批量导出常驻入口：与服务端任务相关、与是否查询出结果无关，不执行查询也能发起/查看任务 -->
+          <el-dropdown trigger="click" @command="onBatchExportCommand">
+            <el-button icon="FolderOpened">大批量导出</el-button>
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item command="history" icon="Clock">执行历史</el-dropdown-item>
-                <el-dropdown-item command="snippets" icon="Collection">常用 SQL</el-dropdown-item>
+                <el-dropdown-item command="batch" icon="Download">发起大批量导出（>1 万行）…</el-dropdown-item>
+                <el-dropdown-item command="tasks" icon="Tickets">我的导出任务</el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
@@ -460,6 +469,8 @@ function removeEditorTab(tabId) {
   const doRemove = () => {
     const index = editorTabs.value.findIndex(item => item.id === tabId)
     editorTabs.value.splice(index, 1)
+    // 关标签同步清掉该标签的结果/错误内存态，避免残留占内存
+    tabResultStates.value.delete(tabId)
     if (!editorTabs.value.length) {
       const fresh = defaultEditorTab('SQL 1')
       editorTabs.value.push(fresh)
@@ -486,6 +497,17 @@ function renameEditorTab(tab) {
     .then(({ value }) => { tab.name = String(value).trim().slice(0, 32) })
     .catch(() => {})
 }
+
+/* 双击标签栏任意区域重命名：事件委托到容器，经 el-tabs 的 DOM id（tab-{标签id}）反查标签——
+   此前把 dblclick 只挂在标签文字 span 上，点在标签内边距（文字两侧空白）没有反应 */
+function onEditorTabBarDblclick(event) {
+  const item = event.target?.closest?.('.el-tabs__item')
+  if (!item) return
+  const domId = String(item.id || '')
+  if (!domId.startsWith('tab-')) return
+  const tab = editorTabs.value.find(tabItem => tabItem.id === domId.slice(4))
+  if (tab) renameEditorTab(tab)
+}
 /* SQL 模板变量：编辑器里写 ${name} 占位符，自动识别后逐变量填值，执行前全量替换成普通 SQL
    （与 App 端 app/src/utils/unidata-sql.js 同规则；后端收到的仍是普通只读 SQL）。
    变量值按名字记忆在本机 localStorage，刷新后回填。 */
@@ -504,9 +526,37 @@ function updateVariableValues(values) {
   variableValues.value = { ...variableValues.value, ...(values || {}) }
 }
 const queryLoading = ref(false)
-const queryResult = ref(null)
-const queryError = ref('')
-const errorRawVisible = ref(false)
+/* 查询结果与编辑器标签绑定：每个标签各自持有结果/错误（含原始堆栈折叠态），切回标签时恢复各自视图。
+   结果只存内存、不写 localStorage——单次结果最多 1 万行远超草稿存储量级，刷新即清、关标签即删。 */
+const tabResultStates = ref(new Map())
+
+function tabResultState(tabId) {
+  let state = tabResultStates.value.get(tabId)
+  if (!state) {
+    state = { result: null, error: '', rawVisible: false }
+    tabResultStates.value.set(tabId, state)
+  }
+  return state
+}
+
+/* queryResult/queryError/errorRawVisible 改为可写 computed 代理当前标签：模板与其他读写点（导出、错误面板）用法不变 */
+const queryResult = computed({
+  get: () => tabResultStates.value.get(activeEditorTabId.value)?.result ?? null,
+  set: value => { tabResultState(activeEditorTabId.value).result = value },
+})
+const queryError = computed({
+  get: () => tabResultStates.value.get(activeEditorTabId.value)?.error ?? '',
+  set: value => {
+    const state = tabResultState(activeEditorTabId.value)
+    state.error = value
+    // 与原全局行为一致：错误内容变化时默认收起原始堆栈
+    state.rawVisible = false
+  },
+})
+const errorRawVisible = computed({
+  get: () => tabResultStates.value.get(activeEditorTabId.value)?.rawVisible ?? false,
+  set: value => { tabResultState(activeEditorTabId.value).rawVisible = value },
+})
 const exporting = ref(false)
 
 /* 错误转译：从原始报错提取中文结论与下一步建议（分区超限/引擎/超时/权限等已知模式）。 */
@@ -598,14 +648,19 @@ const selectedAgentLabel = computed(() => {
   return agentNodes.value.find(node => node.agentCode === selectedAgent.value)?.label || selectedAgent.value
 })
 
+/* 结果区导出下拉：只保留与已加载结果相关的 Excel/CSV（大批量导出入口已移到编辑器操作行） */
 function onResultExport(command) {
   if (command === 'xlsx' || command === 'csv') return exportResult(command)
-  // 大批量导出走服务端分批协议：网关直连与执行节点代理两类都支持（分批请求经客户端代执行），
-  // 仅直连数据库类型不支持，提示改用已加载结果导出
-  if ((command === 'batch' || command === 'tasks') && !isUnidataSource.value) {
-    return proxy.$modal.msgWarning('大批量导出暂仅支持 Unidata 网关/执行节点类型数据源，直连数据库请使用已加载结果导出')
-  }
+  return undefined
+}
+
+/* 大批量导出入口（编辑器操作行常驻）：
+   发起任务需要网关家族数据源 + 编辑器有 SQL；任务列表/下载与当前数据源无关，随时可看。 */
+function onBatchExportCommand(command) {
   if (command === 'batch') {
+    if (!isUnidataSource.value) {
+      return proxy.$modal.msgWarning('大批量导出暂仅支持 Unidata 网关/执行节点类型数据源，直连数据库请使用已加载结果导出')
+    }
     if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请先在编辑器输入要导出的 SQL')
     batchDialogVisible.value = true
     batchDialogRef.value?.open('create')
@@ -616,15 +671,6 @@ function onResultExport(command) {
     batchDialogRef.value?.open('tasks')
   }
   return undefined
-}
-
-/* 查询记录下拉：执行历史 / 常用 SQL。 */
-function onRecordCommand(command) {
-  if (command === 'history') {
-    historyDialogVisible.value = true
-  } else if (command === 'snippets') {
-    snippetDialogVisible.value = true
-  }
 }
 
 /* 折叠全部树节点（已加载部分）。 */
@@ -997,9 +1043,12 @@ function runQuery() {
   if (validationMessage) return proxy.$modal.msgError(validationMessage)
   sqlEditorRef.value?.clearErrorMarkers?.()
   queryLoading.value = true
-  queryError.value = ''
-  errorRawVisible.value = false
-  queryResult.value = null
+  /* 结果按发起本次请求的标签回写：执行期间即使切到其他标签，结果/错误也只会落到发起标签 */
+  const requestTabId = activeEditorTabId.value
+  const requestState = tabResultState(requestTabId)
+  requestState.result = null
+  requestState.error = ''
+  requestState.rawVisible = false
   executeUnidataQuery(
     activeSource.value,
     {
@@ -1011,18 +1060,18 @@ function runQuery() {
     selectedAgent.value || undefined
   )
     .then(response => {
-      queryResult.value = response.data
+      requestState.result = response.data
       pushHistory(true, templateSql, response.data)
     })
     .catch(error => {
-      queryError.value = error?.message || '查询失败'
-      pushHistory(false, templateSql, null, queryError.value)
+      requestState.error = error?.message || '查询失败'
+      pushHistory(false, templateSql, null, requestState.error)
       // 全局 toast 已禁用（msg 可能是整段引擎堆栈）：这里只弹一句简要结论，完整错误看下方错误面板
-      const brief = describeUnidataError(queryError.value)
+      const brief = describeUnidataError(requestState.error)
       proxy.$modal.msgWarning(brief.summary || '查询失败')
-      // sqlglot 语法错误带 Line/Col：跳转到编辑器对应行并打错误标注
-      const match = /Line (\d+),\s*Col:?\s*(\d+)/.exec(queryError.value)
-      if (match) sqlEditorRef.value?.markError?.(Number(match[1]), Number(match[2]), queryError.value)
+      // sqlglot 语法错误带 Line/Col：仅发起标签仍是当前标签时才跳转标注（Ace 实例共享，编辑的是当前标签内容）
+      const match = /Line (\d+),\s*Col:?\s*(\d+)/.exec(requestState.error)
+      if (match && activeEditorTabId.value === requestTabId) sqlEditorRef.value?.markError?.(Number(match[1]), Number(match[2]), requestState.error)
     })
     .finally(() => { queryLoading.value = false })
 }
@@ -1138,7 +1187,8 @@ loadSources()
 /* min-width/min-height: 0 + overflow:hidden：编辑器与结果区任何一处变宽都只在自己的框里滚动，不会撑宽页面 */
 .sql-card :deep(.el-card__body) { flex: 1; display: flex; flex-direction: column; gap: 10px; overflow: hidden; min-width: 0; min-height: 0; }
 .sql-actions { display: flex; gap: 8px; }
-/* 编辑器多标签栏：紧凑卡片式，标签名超长省略（双击重命名） */
+/* 编辑器多标签栏：紧凑卡片式，标签名超长省略（双击标签任意区域重命名） */
+.editor-tabs-wrap { min-width: 0; }
 .editor-tabs { margin-bottom: 6px; }
 .editor-tabs :deep(.el-tabs__header) { margin: 0; }
 .editor-tab-label { display: inline-block; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
