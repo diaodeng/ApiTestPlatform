@@ -56,6 +56,7 @@ import TreeSelect from '@/components/TreeSelect'
 import DictTag from '@/components/DictTag'
 // 通用提示按钮组件
 import PromptButton from '@/components/PromptButton'
+import AiCallChainDialog from '@/components/AiCallChainDialog'
 
 import i18n from "@/language/i18n.js";
 
@@ -81,6 +82,8 @@ app.component('ImagePreview', ImagePreview)
 app.component('RightToolbar', RightToolbar)
 app.component('Editor', Editor)
 app.component('PromptButton', PromptButton)
+// AI 调用链明细弹窗：审计列表/详情、工单任务历史等多入口公用的只读弹窗
+app.component('AiCallChainDialog', AiCallChainDialog)
 
 app.use(router)
 app.use(store)

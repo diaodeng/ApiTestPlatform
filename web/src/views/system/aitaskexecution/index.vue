@@ -161,6 +161,18 @@
           <el-button link type="primary" icon="View" @click="handleViewDetail(scope.row)" v-hasPermi="['system:aitaskexecution:query']">
             详情
           </el-button>
+          <!-- 调用链入口：仅工单深度 AI 分析链路会写调用明细（MCP 工具调用 / LLM 逐轮），
+               其他任务类型（向量化/轻量AI/分类等）无明细不显示，避免无效按钮 -->
+          <el-button
+            v-if="scope.row.taskType === 'ticket_ai_analysis'"
+            link
+            type="primary"
+            icon="DataLine"
+            @click="openCallChainDialog(scope.row.executionId)"
+            v-hasPermi="['system:aitaskexecution:query']"
+          >
+            调用链
+          </el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -212,89 +224,32 @@
         <pre class="audit-pre">{{ formatJson(detailData.tokenUsage) }}</pre>
       </div>
 
-      <!-- 调用链时间线：本次分析过程中 AI 发起的全部 MCP 工具调用（按时间升序） -->
+      <!-- 调用链入口：统一使用公用 AiCallChainDialog 弹窗，避免抽屉内嵌区块与弹窗双份实现漂移 -->
       <div class="audit-section">
         <div class="audit-title call-chain-title">
           <span>调用链明细</span>
-          <el-tag v-if="callRecords.length" size="small" type="info" effect="plain" round>
-            {{ callRecords.length }} 次调用
-          </el-tag>
           <el-button
             link
             type="primary"
             size="small"
-            :loading="callRecordsLoading"
-            @click="toggleCallRecords"
+            icon="DataLine"
+            @click="openCallChainDialog(detailData.executionId)"
           >
-            {{ callRecordsOpen ? '收起' : '展开' }}
+            查看调用链
           </el-button>
         </div>
-        <template v-if="callRecordsOpen">
-          <div v-if="callRecordsLoading" class="call-chain-loading" v-loading="true" />
-          <el-empty
-            v-else-if="!callRecords.length"
-            description="本次分析未产生工具调用记录"
-            :image-size="64"
-          />
-          <el-timeline v-else class="call-chain-timeline">
-            <el-timeline-item
-              v-for="record in callRecords"
-              :key="record.id"
-              :type="callStatusDotType(record.resultStatus)"
-              :hollow="false"
-              :timestamp="formatCallTime(record.calledAt)"
-              placement="top"
-            >
-              <div class="call-card" :class="'call-card--' + record.resultStatus">
-                <div class="call-card__header">
-                  <span class="call-card__seq">{{ record.callType === 'llm_turn' ? 'L' + record.callSeq : '#' + record.callSeq }}</span>
-                  <span class="call-card__tool">{{ formatCallTitle(record) }}</span>
-                  <el-tag size="small" :type="callStatusTagType(record.resultStatus)" effect="light" round>
-                    {{ formatCallStatus(record.resultStatus) }}
-                  </el-tag>
-                  <span v-if="record.callType === 'llm_turn'" class="call-card__tokens">
-                    ↑{{ formatTokenCount(record.inputTokens) }} / ↓{{ formatTokenCount(record.outputTokens) }}
-                  </span>
-                  <span v-else class="call-card__duration">{{ formatDuration(record.durationMs) }}</span>
-                </div>
-                <div v-if="record.rejectReason" class="call-card__reason">
-                  拒绝原因：{{ record.rejectReason }}
-                </div>
-                <div v-else-if="record.errorMessage" class="call-card__reason call-card__reason--error">
-                  {{ record.errorMessage }}
-                </div>
-                <div v-if="parseSummary(record.resultSummary)" class="call-card__summary">
-                  <span
-                    v-for="(value, key) in parseSummary(record.resultSummary)"
-                    :key="key"
-                    class="call-card__metric"
-                  >
-                    <span class="call-card__metric-label">{{ key }}</span>
-                    <span class="call-card__metric-value">{{ value }}</span>
-                  </span>
-                </div>
-                <el-collapse class="call-card__detail">
-                  <el-collapse-item title="参数 / 结果摘要" name="digest">
-                    <pre class="call-card__pre">{{ record.requestDigest || '（无参数）' }}</pre>
-                    <pre v-if="record.resultSummary" class="call-card__pre">{{ record.resultSummary }}</pre>
-                  </el-collapse-item>
-                </el-collapse>
-              </div>
-            </el-timeline-item>
-          </el-timeline>
-        </template>
       </div>
     </el-drawer>
+
+    <!-- 公用调用链明细弹窗：列表行按钮与详情抽屉共用 -->
+    <AiCallChainDialog v-model="callChainOpen" :execution-id="callChainExecutionId" />
   </div>
 </template>
 
 <script setup name="AiTaskExecution">
 import { ArrowDown, DataLine } from '@element-plus/icons-vue'
 import { parseTime } from '@/utils/ruoyi'
-import { useRoute } from 'vue-router'
-import { watch } from 'vue'
 import {
-  getAiCallRecords,
   getAiModelTurnStats,
   getAiTaskExecution,
   getAiToolCallStats,
@@ -367,10 +322,9 @@ const showSearch = ref(true)
 const total = ref(0)
 const detailOpen = ref(false)
 const detailData = ref({})
-// 调用链时间线状态：随详情打开懒加载，切换详情时重置
-const callRecordsOpen = ref(false)
-const callRecordsLoading = ref(false)
-const callRecords = ref([])
+// 公用调用链弹窗状态：列表行按钮与详情抽屉按钮共用同一弹窗实例
+const callChainOpen = ref(false)
+const callChainExecutionId = ref('')
 // 工具调用统计状态：列表页懒加载区块（双 tab：按工具 / 按模型）
 const toolStatsOpen = ref(false)
 const toolStatsLoading = ref(false)
@@ -495,33 +449,17 @@ function resetQuery() {
 }
 
 function handleViewDetail(row) {
-  // 重置调用链状态：默认收起，展开时再懒加载
-  callRecordsOpen.value = false
-  callRecords.value = []
   getAiTaskExecution(row.executionId).then(response => {
     detailData.value = response.data || {}
     detailOpen.value = true
   })
 }
 
-// 展开/收起调用链时间线：首次展开时请求明细
-function toggleCallRecords() {
-  callRecordsOpen.value = !callRecordsOpen.value
-  if (callRecordsOpen.value && !callRecords.value.length) {
-    loadCallRecords()
-  }
-}
-
-function loadCallRecords() {
-  if (!detailData.value.executionId) return
-  callRecordsLoading.value = true
-  getAiCallRecords(detailData.value.executionId)
-    .then(response => {
-      callRecords.value = response.data?.rows || []
-    })
-    .finally(() => {
-      callRecordsLoading.value = false
-    })
+// 打开公用调用链弹窗：记录 executionId 并显示
+function openCallChainDialog(executionId) {
+  if (!executionId) return
+  callChainExecutionId.value = String(executionId)
+  callChainOpen.value = true
 }
 
 // 展开/收起调用统计：首次展开时并行请求工具聚合与模型聚合数据
@@ -566,7 +504,8 @@ function toolSuccessRateColor(rate) {
   return '#f56c6c'
 }
 
-// MCP工具名中文映射（与 client_new 注册的工具一一对应），未知工具显示原值
+// MCP工具名中文映射（与 client_new 注册的工具一一对应），未知工具显示原值。
+// 仅统计表格使用；调用链时间线的同款映射已内聚到公用弹窗组件 AiCallChainDialog
 const TOOL_NAME_LABELS = {
   pull_pos_logs: '拉取POS日志',
   get_pos_log_result: '获取POS拉取结果',
@@ -582,77 +521,7 @@ function formatToolName(toolName) {
   return TOOL_NAME_LABELS[toolName] || toolName || '-'
 }
 
-// 调用标题：llm_turn 显示模型名+轮次，mcp_tool 显示工具中文名
-function formatCallTitle(record) {
-  if (record.callType === 'llm_turn') {
-    const model = record.modelName || '未知模型'
-    return `LLM 请求 · ${model}`
-  }
-  return formatToolName(record.toolName)
-}
-
-function formatCallStatus(status) {
-  if (status === 'success') return '成功'
-  if (status === 'failed') return '失败'
-  if (status === 'rejected') return '被拒'
-  return status || '-'
-}
-
-function callStatusTagType(status) {
-  if (status === 'success') return 'success'
-  if (status === 'failed') return 'danger'
-  if (status === 'rejected') return 'warning'
-  return 'info'
-}
-
-function callStatusDotType(status) {
-  if (status === 'success') return 'success'
-  if (status === 'failed') return 'danger'
-  if (status === 'rejected') return 'warning'
-  return 'info'
-}
-
-function formatCallTime(value) {
-  return value ? parseTime(value) : '-'
-}
-
-// 结果摘要 JSON 字符串解析为对象供指标展示；解析失败返回 null 走原文展示
-function parseSummary(text) {
-  if (!text) return null
-  try {
-    const obj = JSON.parse(text)
-    if (obj && typeof obj === 'object' && !Array.isArray(obj) && Object.keys(obj).length) {
-      return obj
-    }
-    return null
-  } catch {
-    return null
-  }
-}
-
 getList()
-
-// 支持外部入口跳转：工单详情 AI 任务历史"调用链"按钮携带 executionId 进入时自动展开详情与调用链时间线。
-// 用 watch 而非 setup 一次性读取：页面在 tagsView keep-alive 下被缓存后再次进入不会重新执行 setup，
-// watch 才能响应第二次及以后的跳转（executionId 变化时重新展开对应记录）。
-const route = useRoute()
-function openDetailFromQuery(executionId) {
-  if (!executionId) return
-  getAiTaskExecution(String(executionId)).then(response => {
-    callRecordsOpen.value = true
-    detailData.value = response.data || {}
-    detailOpen.value = true
-    // 详情就绪后加载调用链明细（展开态下直接拉取）
-    loadCallRecords()
-  })
-}
-// 立即处理一次（首次进入，含刷新场景）
-openDetailFromQuery(route.query.executionId)
-// keep-alive 缓存期间 query 变化时再次处理
-watch(
-  () => route.query.executionId,
-  value => openDetailFromQuery(value),
-)
 </script>
 
 <style scoped>
@@ -678,7 +547,7 @@ watch(
   overflow: auto;
 }
 
-/* ===== 调用链时间线 ===== */
+/* ===== 调用链入口（时间线卡片样式已内聚到公用弹窗组件 AiCallChainDialog） ===== */
 .call-chain-title {
   display: flex;
   align-items: center;
@@ -689,143 +558,6 @@ watch(
   height: 120px;
 }
 
-.call-chain-timeline {
-  padding-left: 4px;
-  margin-top: 4px;
-}
-
-/* 调用卡片：圆角浅底卡片，按结果状态着左边框强调色 */
-.call-card {
-  padding: 10px 14px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-left: 3px solid var(--el-color-info-light-5);
-  border-radius: 10px;
-  background: var(--el-bg-color);
-  transition: box-shadow 0.2s ease;
-}
-
-.call-card:hover {
-  box-shadow: var(--el-box-shadow-light);
-}
-
-.call-card--success {
-  border-left-color: var(--el-color-success);
-}
-
-.call-card--failed {
-  border-left-color: var(--el-color-danger);
-}
-
-.call-card--rejected {
-  border-left-color: var(--el-color-warning);
-}
-
-.call-card__header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.call-card__seq {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-}
-
-.call-card__tool {
-  font-weight: 600;
-  font-size: 14px;
-  color: var(--el-text-color-primary);
-}
-
-.call-card__duration {
-  margin-left: auto;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-}
-
-.call-card__tokens {
-  margin-left: auto;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-  color: var(--el-color-primary);
-}
-
-.call-card__reason {
-  margin-top: 6px;
-  padding: 6px 10px;
-  border-radius: 6px;
-  background: var(--el-color-warning-light-9);
-  color: var(--el-color-warning-dark-2);
-  font-size: 12px;
-  line-height: 1.5;
-  word-break: break-word;
-}
-
-.call-card__reason--error {
-  background: var(--el-color-danger-light-9);
-  color: var(--el-color-danger);
-}
-
-/* 指标条：结果摘要的标量键值平铺为小胶囊 */
-.call-card__summary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-}
-
-.call-card__metric {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--el-fill-color-light);
-  font-size: 12px;
-}
-
-.call-card__metric-label {
-  color: var(--el-text-color-secondary);
-}
-
-.call-card__metric-value {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  color: var(--el-text-color-primary);
-  max-width: 200px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.call-card__detail {
-  margin-top: 6px;
-}
-
-.call-card__detail :deep(.el-collapse-item__header) {
-  height: 30px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-}
-
-.call-card__detail :deep(.el-collapse-item__wrap) {
-  border-bottom: none;
-}
-
-.call-card__pre {
-  margin: 0 0 8px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: var(--el-fill-color-light);
-  color: var(--el-text-color-regular);
-  font-size: 12px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 200px;
-  overflow: auto;
-}
 /* ===== 工具调用统计 ===== */
 .tool-stats-section {
   margin-bottom: 12px;

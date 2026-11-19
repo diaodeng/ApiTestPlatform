@@ -1,6 +1,5 @@
 <script setup name="TicketDetailWithList">
   import { computed, getCurrentInstance, reactive, ref, toRefs, watch } from 'vue';
-  import { useRouter } from 'vue-router';
   import TicketDetailOverviewTab from './detail-tabs/TicketDetailOverviewTab.vue';
   import TicketDetailLogPullTab from './detail-tabs/TicketDetailLogPullTab.vue';
   import TicketDetailCollabTab from './detail-tabs/TicketDetailCollabTab.vue';
@@ -58,8 +57,9 @@
   const emit = defineEmits(['update:open', 'changed', 'closed']);
 
   const { proxy } = getCurrentInstance();
-  // 审计详情跳转用路由实例（AI任务历史操作列"调用链"入口）
-  const router = useRouter();
+  // 公用调用链明细弹窗状态（AiCallChainDialog 全局组件，本地展示不跳页）
+  const callChainOpen = ref(false);
+  const callChainExecutionId = ref('');
   const currentTicketId = ref();
   const detailOpen = computed({
     get: () => props.open,
@@ -1242,9 +1242,9 @@
   }
 
   /**
-   * 跳转 AI 执行审计页面查看该任务的调用链明细。
-   * 实现过程：携带 executionId 与来源工单号跳转系统管理下的 AI 执行审计页，
-   * 审计页通过路由 query 自动展开对应记录的调用链时间线。
+   * 打开公用调用链明细弹窗（AiCallChainDialog 全局组件）。
+   * 实现过程：直接携带任务的审计执行 ID 打开弹窗，本地展示调用链时间线，
+   * 不再跳转审计页面（原跳转交互割裂且依赖 route.query 传递）。
    * :param row: AI 任务历史行（须含 auditExecutionId）
    */
   function openAiTaskCallChain(row) {
@@ -1253,10 +1253,8 @@
       proxy.$modal.msgWarning('该任务暂无关联的审计执行记录');
       return;
     }
-    router.push({
-      path: '/system/aitaskexecution',
-      query: { executionId: String(executionId) },
-    });
+    callChainExecutionId.value = String(executionId);
+    callChainOpen.value = true;
   }
 
   function submitAiAnalysis() {
@@ -2176,6 +2174,9 @@
       <el-button @click="aiTaskHistoryOpen = false">关闭</el-button>
     </template>
   </el-dialog>
+
+  <!-- 公用调用链明细弹窗：AI 任务历史操作列"调用链"按钮的本地展示入口 -->
+  <AiCallChainDialog v-model="callChainOpen" :execution-id="callChainExecutionId" />
 
   <el-dialog
     v-model="aiTaskDetailOpen"

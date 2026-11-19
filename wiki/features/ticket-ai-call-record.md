@@ -107,6 +107,16 @@
 - **审计页 query 自动展开**：`?executionId=` 进入时自动打开详情抽屉并加载调用链。⚠️用 watch 而非 setup 一次性读——tagsView keep-alive 缓存组件后二次进入不重跑 setup，watch 才能响应第二次跳转（executionId 变化重新展开）。
 - **验证环境坑（非本次代码缺陷）**：dev 环境 Vue `transition(out-in)+keep-alive` 在特定导航序列后视图切换卡死（route 已变、DOM 不换、纯菜单切换同样卡），reload 恢复——对照实验实锤与功能代码无关，关注后续是否在 prod dist 复现。
 
+## 调用链公用弹窗重构（2026-11-19 方案1）
+
+用户反馈"工单页跳审计页"交互割裂，拍板公用弹窗方案：
+
+- **单实现组件**：`web/src/components/AiCallChainDialog/index.vue`（main.js 全局注册 `AiCallChainDialog`）——props `v-model`(显隐) + `executionId`，watch [open, id] 变化自动拉明细，关闭清数据防闪现；时间线卡片/格式化函数/样式从审计页整体平移（audit 页只保留统计区用的 `formatToolName`/`TOOL_NAME_LABELS`）。
+- **三入口**：①审计列表操作列「调用链」按钮（**显示口径 A**：`taskType==='ticket_ai_analysis'`——只有该链路写明细，零后端改动；缓存命中无明细时弹窗空态兜底）；②详情抽屉「调用链明细」区块改「查看调用链」按钮（移除内嵌时间线避免双份 UI 漂移）；③工单任务历史操作列「调用链」按钮改本地弹窗（`openAiTaskCallChain` 不再 router.push）。
+- **退役逻辑**：审计页 `?executionId=` route.query 自动展开 + keep-alive watch hack 整体删除（该 hack 是为跳转交互服务的，改本地弹窗后无存在必要）；`useRoute/watch/getAiCallRecords` 导入与 `call-card` 系列样式同步清理。
+- **改动期实锤 bug**：删状态变量时漏改 `handleViewDetail` 内 `callRecordsOpen.value=false` 残留引用——点击详情按钮 ReferenceError 抽屉打不开；浏览器错误监听（window error 事件）定位，删两行修复。教训：**删除响应式状态必须全库 grep 模板+函数体引用，不能只看声明处**。
+- **验证环境坑补充**：dev 出现"81/82 双 dev server 并存"（旧实例占 81 无新代码），页面行为与源码不一致时先确认端口对应实例再怀疑代码。
+
 ## 二期遗留（未实施）
 
 - Claude 链路逐轮明细：需启用 `--output-format stream-json` 并验证事件结构
