@@ -12,6 +12,8 @@ from modules.ticket.entity.vo.ticket_diag_config_vo import (
     TicketDiagDbColumnDictCreateModel,
     TicketDiagDbColumnDictEditModel,
     TicketDiagDbColumnDictQueryModel,
+    TicketDiagDbDictBatchImportModel,
+    TicketDiagDbDictParseDdlModel,
 )
 from modules.ticket.service.diag_config.ticket_diag_config_admin_service import TicketDiagConfigAdminService
 from utils.log_util import logger
@@ -271,6 +273,58 @@ async def delete_diag_dict(
         await TicketDiagConfigAdminService.delete_dict(query_db, dict_id, current_user.user.user_name)
         await query_db.commit()
         return ResponseUtil.success(msg="删除成功")
+    except Exception as e:
+        await query_db.rollback()
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketDiagConfigController.post(
+    "/db-dicts/parse-ddl",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:diagconfig:add"))],
+)
+async def parse_dict_ddl(
+    request: Request,
+    parse_object: TicketDiagDbDictParseDdlModel,
+):
+    """
+    DDL 解析接口：把粘贴的 CREATE TABLE 解析为字段行候选列表（纯解析，不落库）。
+    :param request: 请求对象
+    :param parse_object: 含 ddl 文本
+    :return: {tableName, rows} 候选字段行
+    """
+    try:
+        result = TicketDiagConfigAdminService.parse_ddl(parse_object)
+        return ResponseUtil.success(data=result)
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketDiagConfigController.post(
+    "/db-dicts/batch-import",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:diagconfig:add"))],
+)
+async def batch_import_dicts(
+    request: Request,
+    import_object: TicketDiagDbDictBatchImportModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """
+    字段字典批量导入接口：确认后的字段行一次性落库，已存在行可跳过。
+    :param request: 请求对象
+    :param import_object: 库标识+表名+字段行列表
+    :param query_db: 数据库会话
+    :param current_user: 当前登录用户
+    :return: 导入统计 {inserted, skipped, duplicateColumns}
+    """
+    try:
+        stat = await TicketDiagConfigAdminService.batch_import_dicts(
+            query_db, import_object, current_user.user.user_name
+        )
+        await query_db.commit()
+        return ResponseUtil.success(data=stat, msg=f"导入完成：新增 {stat['inserted']} 条，跳过 {stat['skipped']} 条")
     except Exception as e:
         await query_db.rollback()
         logger.exception(e)

@@ -23,6 +23,8 @@
     createDiagDict,
     editDiagDict,
     deleteDiagDict,
+    parseDictDdl,
+    batchImportDicts,
   } from '@/api/ticket/diagConfig';
   import { getTicketBackendLogConfig } from '@/api/ticket/logPull';
   import FormFieldHelp from '@/components/common/FormFieldHelp.vue';
@@ -132,6 +134,8 @@
   const entryShowDb = computed(() => entryForm.entryType === 'resource' && ['database', 'sqlite'].includes(entryForm.resourceType));
   const entryShowName = computed(() => entryForm.entryType === 'resource' && entryForm.resourceType === 'identifier');
   const entryShowPosProfile = computed(() => entryForm.entryType === 'resource' && entryForm.resourceType === 'pos_log_profile');
+  // 代码仓库可选关联应用：下拉复用应用注册表，声明后 prompt 渲染挂到对应应用行下
+  const entryShowRepoApp = computed(() => entryForm.entryType === 'resource' && entryForm.resourceType === 'code_repo');
 
   // ==================== 条目列表 ====================
 
@@ -230,6 +234,10 @@
     } else if (type === 'identifier') {
       content.name = entryForm.name.trim();
       content.description = entryForm.description.trim();
+    } else if (type === 'code_repo') {
+      // 代码仓库：可选关联应用编码（prompt 渲染时挂到对应应用行下）
+      content.description = entryForm.description.trim();
+      if (entryForm.appCode.trim()) content.appCode = entryForm.appCode.trim();
     } else if (type === 'playbook') {
       // 排查手册：适用场景 + 有序步骤（步骤文本按行解析，格式：步骤标题 | 要点 | 手段1,手段2）
       content.description = entryForm.description.trim();
@@ -550,6 +558,127 @@
       .catch(() => {});
   };
 
+  // ==================== 字段字典 DDL 批量导入 ====================
+  // 交互：粘贴 CREATE TABLE → 后端解析出候选行 → 用户确认/补含义 → 一次性落库
+
+  const ddlDialogVisible = ref(false);
+  const ddlImporting = ref(false);
+  const ddlParsing = ref(false);
+  const ddlForm = reactive({
+    dbKey: '',
+    ddlText: '',
+  });
+  // 解析确认列表：columnName/columnType/columnDesc/enumText（enumText 供用户编辑，提交时还原为枚举数组）
+  const ddlRows = ref([]);
+  // 解析出的表名（用户可改）
+  const ddlTableName = ref('');
+  const ddlRelatedModuleCodes = ref('');
+  const ddlSkipExisting = ref(true);
+
+  const openDdlImport = () => {
+    Object.assign(ddlForm, { dbKey: dictQuery.dbKey || '', ddlText: '' });
+    ddlRows.value = [];
+    ddlTableName.value = '';
+    ddlRelatedModuleCodes.value = '';
+    ddlSkipExisting.value = true;
+    ddlDialogVisible.value = true;
+  };
+
+  // DDL 解析：调后端解析 CREATE TABLE，候选行回填确认表格
+  const handleParseDdl = async () => {
+    if (!ddlForm.ddlText.trim()) {
+      proxy.$modal.msgWarning('请先粘贴 CREATE TABLE 建表语句');
+      return;
+    }
+    ddlParsing.value = true;
+    try {
+      const res = await parseDictDdl({ ddl: ddlForm.ddlText });
+      const data = res?.data || {};
+      const rows = Array.isArray(data.rows) ? data.rows : [];
+      if (!rows.length) {
+        proxy.$modal.msgWarning('未解析出字段定义');
+        return;
+      }
+      ddlRows.value = rows.map(row => ({
+        columnName: row.columnName || '',
+        columnType: row.columnType || '',
+        columnDesc: row.columnDesc || '',
+        // 枚举值转可编辑文本行（值=含义），meaning 默认与值相同
+        enumText: Array.isArray(row.enumValues) ? row.enumValues.map(item => `${item.value}=${item.meaning}`).join('\n') : '',
+      }));
+      if (data.tableName && !ddlTableName.value) {
+        ddlTableName.value = data.tableName;
+      }
+      proxy.$modal.msgSuccess(`解析出 ${rows.length} 个字段，请确认含义后提交`);
+    } catch (e) {
+      // request 拦截器已提示解析失败原因
+    } finally {
+      ddlParsing.value = false;
+    }
+  };
+
+  // 移除确认列表中的一行（如生成列以外的冗余字段用户不想导入）
+  const handleRemoveDdlRow = index => {
+    ddlRows.value.splice(index, 1);
+  };
+
+  // 枚举文本 → [{value, meaning}]（与单行编辑口径一致）
+  const buildDdlEnumValues = enumText => {
+    const text = (enumText || '').trim();
+    if (!text) return null;
+    const items = text
+      .split('\n')
+      .map(line => line.trim())
+      .filter(Boolean)
+      .map(line => {
+        const idx = line.indexOf('=');
+        if (idx <= 0) return null;
+        return { value: line.slice(0, idx).trim(), meaning: line.slice(idx + 1).trim() };
+      })
+      .filter(Boolean);
+    return items.length ? items : null;
+  };
+
+  // 提交批量导入：含义为空的行默认用字段名占位，避免整批被拒
+  const submitDdlImport = async () => {
+    if (!ddlForm.dbKey.trim() || !ddlTableName.value.trim()) {
+      proxy.$modal.msgWarning('库标识与表名均不能为空');
+      return;
+    }
+    if (!ddlRows.value.length) {
+      proxy.$modal.msgWarning('请先解析 DDL 生成字段行');
+      return;
+    }
+    const payload = {
+      dbKey: ddlForm.dbKey.trim(),
+      tableName: ddlTableName.value.trim(),
+      skipExisting: ddlSkipExisting.value,
+      relatedModuleCodes: ddlRelatedModuleCodes.value.trim(),
+      rows: ddlRows.value.map(row => ({
+        columnName: row.columnName,
+        columnType: row.columnType || '',
+        columnDesc: row.columnDesc.trim() || row.columnName,
+        enumValues: buildDdlEnumValues(row.enumText),
+      })),
+    };
+    ddlImporting.value = true;
+    try {
+      const res = await batchImportDicts(payload);
+      const stat = res?.data || {};
+      proxy.$modal.msgSuccess(res?.msg || `导入完成：新增 ${stat.inserted || 0} 条，跳过 ${stat.skipped || 0} 条`);
+      ddlDialogVisible.value = false;
+      // 导入后按库+表刷新列表，方便立即看到结果
+      dictQuery.dbKey = payload.dbKey;
+      dictQuery.tableName = payload.tableName;
+      dictQuery.pageNum = 1;
+      loadDicts();
+    } catch (e) {
+      // request 拦截器已提示
+    } finally {
+      ddlImporting.value = false;
+    }
+  };
+
   // ==================== 解析预览页签 ====================
 
   const previewLoading = ref(false);
@@ -659,6 +788,7 @@
           <el-input v-model="dictQuery.keyword" placeholder="字段/含义关键词" clearable style="width: 180px" @keyup.enter="searchDicts" />
           <el-button type="primary" icon="Search" @click="searchDicts">搜索</el-button>
           <div class="toolbar-spacer" />
+          <el-button type="success" icon="Upload" @click="openDdlImport">DDL导入</el-button>
           <el-button type="primary" icon="Plus" @click="openCreateDict">新增字段</el-button>
         </div>
         <el-table v-loading="dictTabLoading" :data="dictRows" border>
@@ -838,6 +968,24 @@
                 <el-input v-model="entryForm.name" placeholder="如 tid / order_no" />
               </el-form-item>
             </el-col>
+            <el-col v-if="entryShowRepoApp" :span="12">
+              <el-form-item label="关联应用">
+                <div class="control-with-help">
+                  <el-select
+                    v-model="entryForm.appCode"
+                    filterable
+                    allow-create
+                    clearable
+                    default-first-option
+                    placeholder="可选：选择该仓库对应的应用编码"
+                    style="flex: 1; min-width: 0"
+                  >
+                    <el-option v-for="item in appCodeOptions" :key="item.value" :label="item.label" :value="item.value" />
+                  </el-select>
+                  <FormFieldHelp content="声明该仓库对应的后端应用后，AI 提示词中会把仓库挂到对应应用条目下展示（应用→仓库对应关系一目了然）；留空则独立成行。" />
+                </div>
+              </el-form-item>
+            </el-col>
           </el-row>
           <el-form-item v-if="entryForm.entryType === 'resource' && entryForm.resourceType === 'playbook'" label="适用场景">
             <el-input v-model="entryForm.appliesTo" placeholder="AI 据此判断工单是否适用该手册，如：工单含支付超时且订单待支付" />
@@ -960,6 +1108,73 @@
       <template #footer>
         <el-button @click="dictDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="dictSubmitting" @click="submitDict">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ==================== 字段字典 DDL 批量导入弹窗 ==================== -->
+    <el-dialog v-model="ddlDialogVisible" title="DDL 导入字段字典" width="820px" append-to-body destroy-on-close>
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="粘贴 MySQL CREATE TABLE 建表语句，解析出字段清单后确认提交；COMMENT 作为字段含义，缺失的可补填；生成列与索引定义自动跳过。"
+        style="margin-bottom: 12px"
+      />
+      <el-form label-width="100px">
+        <el-row :gutter="12">
+          <el-col :span="12">
+            <el-form-item label="库标识" required>
+              <el-input v-model="ddlForm.dbKey" placeholder="如 cpos_df，须与数据库资源的数据库标识一致" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="表名">
+              <el-input v-model="ddlTableName" placeholder="解析后自动回填，可修改" />
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-form-item label="建表语句">
+          <el-input v-model="ddlForm.ddlText" type="textarea" :rows="6" placeholder="CREATE TABLE `sale` ( ... ) ENGINE=InnoDB COMMENT='销售订单';" />
+        </el-form-item>
+        <el-form-item label="">
+          <el-button type="primary" :loading="ddlParsing" @click="handleParseDdl">解析</el-button>
+        </el-form-item>
+        <template v-if="ddlRows.length">
+          <el-form-item label="关联模块">
+            <el-input v-model="ddlRelatedModuleCodes" placeholder="模块编码逗号分隔，整批共用，留空对所有模块可见" />
+          </el-form-item>
+          <el-form-item label="已存在行">
+            <el-radio-group v-model="ddlSkipExisting">
+              <el-radio :value="true">跳过</el-radio>
+              <el-radio :value="false">报错中断</el-radio>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item label="字段确认">
+            <el-table :data="ddlRows" border size="small" max-height="360">
+              <el-table-column label="字段名" prop="columnName" width="160" show-overflow-tooltip />
+              <el-table-column label="类型" prop="columnType" width="150" show-overflow-tooltip />
+              <el-table-column label="含义" min-width="200">
+                <template #default="{ row }">
+                  <el-input v-model="row.columnDesc" size="small" placeholder="COMMENT 缺失，请补填" />
+                </template>
+              </el-table-column>
+              <el-table-column label="枚举值" min-width="180">
+                <template #default="{ row }">
+                  <el-input v-model="row.enumText" size="small" type="textarea" :rows="1" placeholder="每行：值=含义（可空）" />
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="60" align="center">
+                <template #default="{ $index }">
+                  <el-button link type="danger" size="small" @click="handleRemoveDdlRow($index)">移除</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+          </el-form-item>
+        </template>
+      </el-form>
+      <template #footer>
+        <el-button @click="ddlDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="ddlImporting" :disabled="!ddlRows.length" @click="submitDdlImport">导入</el-button>
       </template>
     </el-dialog>
   </div>

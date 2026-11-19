@@ -152,10 +152,15 @@ class TicketDiagConfigPromptService:
             if not rows:
                 continue
             lines.append(f"### {label}")
-            for row in rows:
-                line = cls._render_resource_row(row)
-                if line:
-                    lines.append(line)
+            if resource_type == RESOURCE_TYPE_CODE_REPO:
+                # 代码仓库挂应用渲染：声明了 appCode 的仓库并入对应应用行下，
+                # 未声明的保持独立行，AI 直接看到"应用→仓库"对应关系
+                lines.extend(cls._render_code_repo_section(rows))
+            else:
+                for row in rows:
+                    line = cls._render_resource_row(row)
+                    if line:
+                        lines.append(line)
         # Playbook 段落（阶段四）：结构化排查步骤清单，正交旁路——无条目时整段缺席，
         # 行为与未实施前完全一致
         playbook_text = cls._render_playbook_section(
@@ -165,6 +170,39 @@ class TicketDiagConfigPromptService:
             lines.append(playbook_text)
         text = "\n".join(lines).strip()
         return text[:PROMPT_BUDGET_CHARS]
+
+    @classmethod
+    def _render_code_repo_section(cls, rows: list[dict[str, Any]]) -> list[str]:
+        """
+        渲染代码仓库清单：声明了 appCode 的仓库挂到对应应用行下，未声明的独立成行。
+        :param rows: code_repo 资源行
+        :return: 渲染行列表
+        """
+        attached: dict[str, list[str]] = {}
+        standalone: list[str] = []
+        for row in rows:
+            content = row.get("content")
+            content_map = content if isinstance(content, dict) else {}
+            app_code = str(content_map.get("appCode") or content_map.get("app_code") or "").strip()
+            title = str(row.get("title") or "").strip()
+            description = str(content_map.get("description") or content_map.get("desc") or "").strip()
+            scope_label = str(row.get("scopeType") or "").strip()
+            repo_line = f"**{title}**"
+            if description:
+                repo_line += f"—— {description}"
+            if scope_label:
+                repo_line += f"（来源：{scope_label}）"
+            if app_code:
+                attached.setdefault(app_code, []).append(repo_line)
+            else:
+                standalone.append(f"- {repo_line}")
+        lines: list[str] = []
+        if standalone:
+            lines.extend(standalone)
+        for app_code, repo_lines in attached.items():
+            lines.append(f"- 应用 `{app_code}` 关联仓库：")
+            lines.extend(f"  - {text}" for text in repo_lines)
+        return lines
 
     @classmethod
     def _render_playbook_section(cls, playbooks: list[dict[str, Any]]) -> str:

@@ -304,3 +304,79 @@ class TicketDiagConfigAdminService:
         )
         context = await TicketDiagConfigResolveService.attach_db_dict(db, context)
         return context.model_dump(by_alias=True)
+
+    @classmethod
+    def parse_ddl(cls, parse_model) -> dict:
+        """
+        解析粘贴的 MySQL CREATE TABLE 为字段行候选列表（纯解析，不落库）。
+        :param parse_model: TicketDiagDbDictParseDdlModel
+        :return: {tableName, rows: [{columnName, columnType, columnDesc, enumValues}]}
+        """
+        from utils.mysql_ddl_parse_util import parse_mysql_create_table
+
+        try:
+            table_name, columns = parse_mysql_create_table(parse_model.ddl)
+        except ValueError as e:
+            raise QTRBaseError(message=str(e)) from e
+        return {
+            "tableName": table_name,
+            "rows": [
+                {
+                    "columnName": c.column_name,
+                    "columnType": c.column_type,
+                    "columnDesc": c.column_desc,
+                    "enumValues": c.enum_values,
+                }
+                for c in columns
+            ],
+        }
+
+    @classmethod
+    async def batch_import_dicts(
+        cls,
+        db: AsyncSession,
+        import_model,
+        current_user_name: str,
+    ) -> dict:
+        """
+        字段字典批量导入：按唯一键逐行落库，已存在行按 skipExisting 跳过或报错。
+        :param db: 异步会话
+        :param import_model: TicketDiagDbDictBatchImportModel
+        :param current_user_name: 当前操作人
+        :return: {inserted, skipped, duplicate} 导入统计
+        """
+        inserted = 0
+        skipped = 0
+        duplicate_names: list[str] = []
+        for row_model in import_model.rows:
+            existed = await TicketDiagConfigDao.get_dict_by_unique_key(
+                db, import_model.db_key, import_model.table_name, row_model.column_name
+            )
+            if existed:
+                # 已存在行：跳过模式静默计数，严格模式整批报错由调用方回滚
+                if import_model.skip_existing:
+                    skipped += 1
+                    duplicate_names.append(row_model.column_name)
+                    continue
+                raise QTRBaseError(
+                    message=f"字段已存在：{import_model.db_key}.{import_model.table_name}.{row_model.column_name}"
+                )
+            row = TicketDiagDbColumnDict(
+                db_key=import_model.db_key,
+                table_name=import_model.table_name,
+                column_name=row_model.column_name,
+                column_type=row_model.column_type,
+                column_desc=row_model.column_desc or row_model.column_name,
+                enum_values=row_model.enum_values or None,
+                related_module_codes=import_model.related_module_codes,
+                enabled=import_model.enabled,
+                create_by=current_user_name,
+                update_by=current_user_name,
+            )
+            await TicketDiagConfigDao.add_dict(db, row)
+            inserted += 1
+        logger.info(
+            f"字段字典批量导入完成 db_key={import_model.db_key} table={import_model.table_name} "
+            f"inserted={inserted} skipped={skipped} operator={current_user_name}"
+        )
+        return {"inserted": inserted, "skipped": skipped, "duplicateColumns": duplicate_names}

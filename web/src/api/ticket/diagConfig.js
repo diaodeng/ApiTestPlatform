@@ -90,3 +90,21 @@ export function deleteDiagDict(dictId) {
     method: 'delete',
   });
 }
+
+// DDL 解析：粘贴 CREATE TABLE 解析为字段行候选列表（不落库）
+export function parseDictDdl(data) {
+  return request({
+    url: '/ticket/diag-config/db-dicts/parse-ddl',
+    method: 'post',
+    data,
+  });
+}
+
+// 字段字典批量导入：确认后的字段行一次性落库
+export function batchImportDicts(data) {
+  return request({
+    url: '/ticket/diag-config/db-dicts/batch-import',
+    method: 'post',
+    data,
+  });
+}

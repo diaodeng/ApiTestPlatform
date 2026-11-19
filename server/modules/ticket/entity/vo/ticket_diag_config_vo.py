@@ -288,6 +288,68 @@ class TicketDiagDbColumnDictQueryModel(QueryModel):
     keyword: str | None = Field(default=None, description="表名/字段名/含义关键词")
 
 
+class TicketDiagDbDictParseDdlModel(BaseModel):
+    """
+    DDL 解析请求模型：把粘贴的 CREATE TABLE 解析为字段行候选列表，不落库。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    ddl: str = Field(description="粘贴的 MySQL CREATE TABLE 建表语句")
+
+
+class TicketDiagDbDictParseDdlRowModel(BaseModel):
+    """
+    DDL 解析结果单行（camelCase 返回给前端确认列表）。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    column_name: str = Field(description="字段名")
+    column_type: str = Field(default="", description="数据类型")
+    column_desc: str = Field(default="", description="字段含义（取列COMMENT，可能为空需补填）")
+    enum_values: list[dict[str, Any]] = Field(default_factory=list, description="ENUM/SET 枚举值")
+
+
+class TicketDiagDbDictBatchImportModel(BaseModel):
+    """
+    字段字典批量导入模型：DDL 解析确认后一次性落库。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    db_key: str = Field(description="数据库标识（资源映射中数据库资源的 dbKey）")
+    table_name: str = Field(description="表名")
+    rows: list[TicketDiagDbDictParseDdlRowModel] = Field(description="确认后的字段行列表")
+    skip_existing: bool = Field(default=True, description="已存在的同键字段行是否跳过（false 时报错中断）")
+    related_module_codes: str = Field(default="", description="关联模块编码逗号分隔，整批共用")
+    enabled: bool = Field(default=True, description="是否启用")
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_keys(cls, data):
+        """
+        修剪关键标识空格并校验行数上限。
+        :param data: 原始请求数据
+        :return: 归一化后的数据
+        """
+        if isinstance(data, dict):
+            # populate_by_name 下请求允许 camelCase 别名（dbKey/tableName/skipExisting），
+            # 校验器必须双键兼容读取，否则前端 camelCase 请求被误判为字段缺失（422）
+            db_key = str(data.get("db_key") if data.get("db_key") is not None else data.get("dbKey") or "").strip()
+            table_name = str(data.get("table_name") if data.get("table_name") is not None else data.get("tableName") or "").strip()
+            data["db_key"] = db_key
+            data["table_name"] = table_name
+            if not db_key or not table_name:
+                raise ValueError("dbKey/tableName 均不能为空")
+            rows = data.get("rows")
+            if not isinstance(rows, list) or not rows:
+                raise ValueError("导入字段行不能为空")
+            if len(rows) > 200:
+                raise ValueError("单次导入字段行数不能超过 200")
+        return data
+
+
 class TicketDiagModuleContextModel(BaseModel):
     """
     解析后的模块诊断上下文（prompt 注入与 MCP 查询共用的出参口径）。
