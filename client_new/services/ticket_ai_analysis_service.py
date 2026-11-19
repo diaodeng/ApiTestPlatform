@@ -1670,6 +1670,9 @@ class TicketAiAnalysisService:
                 raw_stderr=retry_stderr,
                 result_file=result_file,
             )
+            # 补救重试轮的逐轮明细：resume 后 stdout 仍是 JSONL（仅 Codex）；
+            # 重试前的轮次已在失败路径回传，这里只带重试轮自身，服务端按序落库
+            retry_llm_turns = cls._collect_codex_llm_turns(retry_stdout) if provider_type == "codex" else []
             await cls._emit_event(
                 event_sender,
                 "ai_analysis_finished",
@@ -1700,6 +1703,7 @@ class TicketAiAnalysisService:
                 "message": "AI 分析完成（结果解析失败后经自动补救重试成功）",
                 "token_usage": total_token_usage,
                 "repaired_retry": True,
+                **({"llm_turns": retry_llm_turns} if retry_llm_turns else {}),
                 "result": {
                     "analysis_result": parsed_retry,
                     "raw_output": (retry_stdout or retry_stderr or "")[:cls.RAW_OUTPUT_SUMMARY_CHARS],
@@ -2117,6 +2121,52 @@ class TicketAiAnalysisService:
             "cached_input_tokens": total_cached if total_cached else None,
             "total_tokens": total_all,
         }
+
+    @classmethod
+    def _collect_codex_llm_turns(cls, raw_stdout: str | None) -> list[dict[str, Any]]:
+        """
+        从 Codex JSONL 事件流中收集逐轮（turn.completed）LLM 请求明细。
+
+        与 _parse_codex_jsonl_token_usage 同一事件循环语义：每遇到一个
+        turn.completed 产出一条逐轮记录（input/cached/output tokens）。
+        已知能力边界（2026-11 实测事件结构）：
+        - turn.completed 无 model 字段，模型名由调用方用任务级模型回填；
+        - 事件无时间戳，逐轮耗时拿不到精确值，duration 留空由服务端按序展示。
+        解析失败/无事件时返回空列表，不影响主链路。
+        :param raw_stdout: Worker 标准输出（JSONL 事件流文本）
+        :return: 逐轮明细列表 [{turnIndex, inputTokens, cachedInputTokens, outputTokens}]
+        """
+        turns: list[dict[str, Any]] = []
+        if not raw_stdout or not raw_stdout.strip():
+            return turns
+        for line in raw_stdout.splitlines():
+            line_text = line.strip()
+            if not line_text:
+                continue
+            try:
+                event = json.loads(line_text)
+            except Exception:
+                continue
+            if not isinstance(event, dict):
+                continue
+            # 只取逐轮事件 turn.completed；thread.completed 是全任务累计，不算一轮
+            if event.get("type") != "turn.completed":
+                continue
+            usage = event.get("usage")
+            if not isinstance(usage, dict):
+                continue
+            input_count = cls._to_optional_int(usage.get("input_tokens")) or 0
+            output_count = cls._to_optional_int(usage.get("output_tokens")) or 0
+            cached_count = cls._to_optional_int(usage.get("cached_input_tokens")) or 0
+            turns.append(
+                {
+                    "turnIndex": len(turns) + 1,
+                    "inputTokens": input_count,
+                    "cachedInputTokens": cached_count,
+                    "outputTokens": output_count,
+                }
+            )
+        return turns
 
     @classmethod
     def _parse_claude_token_usage(
@@ -4790,6 +4840,10 @@ class TicketAiAnalysisService:
                         raw_stderr=raw_stderr,
                         result_file=result_file,
                     )
+                    # 失败前已发生的逐轮 LLM 调用也回传（仅 Codex 事件流有逐轮数据）
+                    failure_llm_turns = (
+                        cls._collect_codex_llm_turns(raw_stdout) if provider_type == "codex" else []
+                    )
                     await cls._emit_event(
                         event_sender,
                         "ai_analysis_error",
@@ -4827,6 +4881,7 @@ class TicketAiAnalysisService:
                         "worker_exit_code": failure_payload["worker_exit_code"],
                         "diagnostics": failure_payload["diagnostics"],
                         "token_usage": failure_token_usage,
+                        **({"llm_turns": failure_llm_turns} if failure_llm_turns else {}),
                     }
 
                 if parsed_result is None:
@@ -4920,6 +4975,10 @@ class TicketAiAnalysisService:
                         raw_stderr=raw_stderr,
                         result_file=result_file,
                     )
+                    # 结果无效前已发生的逐轮 LLM 调用也回传（仅 Codex 事件流有逐轮数据）
+                    invalid_result_llm_turns = (
+                        cls._collect_codex_llm_turns(raw_stdout) if provider_type == "codex" else []
+                    )
                     # 结果无效同样上报：模型调用已真实发生，token 尽力提取
                     TicketAiObservabilityService.report_task_span(
                         provider_env_overrides,
@@ -4948,6 +5007,7 @@ class TicketAiAnalysisService:
                         "worker_exit_code": failure_payload["worker_exit_code"],
                         "diagnostics": failure_payload["diagnostics"],
                         "token_usage": invalid_result_token_usage,
+                        **({"llm_turns": invalid_result_llm_turns} if invalid_result_llm_turns else {}),
                     }
 
                 normalized_result = parsed_result
@@ -4955,10 +5015,16 @@ class TicketAiAnalysisService:
                 # modelUsage 按模型累加；都没有时回退通用候选提取（结果文件内嵌 usage 等）。
                 if provider_type == "codex":
                     token_usage_payload = cls._parse_codex_jsonl_token_usage(raw_stdout)
+                    # 逐轮 LLM 请求明细（二期审计）：随回传 payload 批量带回，
+                    # 服务端落 ticket_ai_call_record（call_type=llm_turn）
+                    llm_turns_payload = cls._collect_codex_llm_turns(raw_stdout)
                 elif provider_type == "claude":
                     token_usage_payload = cls._parse_claude_token_usage(raw_stdout)
+                    # Claude 无逐轮事件（单行 result），暂不回传逐轮明细
+                    llm_turns_payload = []
                 else:
                     token_usage_payload = None
+                    llm_turns_payload = []
                 if token_usage_payload is None:
                     token_usage_payload = cls._extract_token_usage_payload(
                         normalized_result,
@@ -4995,6 +5061,8 @@ class TicketAiAnalysisService:
                     "status": "success",
                     "message": "AI 分析完成",
                     "token_usage": token_usage_payload,
+                    # 逐轮 LLM 请求明细：list 为空时不带键，减少无效回传体积
+                    **({"llm_turns": llm_turns_payload} if llm_turns_payload else {}),
                     "result": {
                         "analysis_result": normalized_result,
                         # raw_output 只回传头部摘要：完整 stdout 可达数 MB（曾实测单次 8MB），

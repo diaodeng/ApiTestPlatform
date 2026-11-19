@@ -26,6 +26,7 @@
 - [后端日志探查](ticket_backend_log_probe.md)——按 tid 到后端应用容器内检索日志（AI 取证扩展）。
 - [工单深度 AI 分析](ticket_ai_analysis.md)——AI 分析任务、Provider 与执行器配置。
 - [AI诊断配置](ticket_ai_diag_config.md)——按四层作用域维护资源映射、排查知识与数据库字段字典，注入 AI 分析。
+- [MCP 工具调用审计](ticket_ai_mcp_call_audit.md)——AI 分析过程中 MCP 工具调用明细、调用链时间线与按工具统计。
 - [轻量 AI 测试工作台](ticket_ai_test.md)——轻量 AI 用例的调试与执行。
 - [轻量 AI 说明](ai_ticket_light_ai.md)——工单翻译/知识提炼/分类统计/同步提取的触发时机、防重口径、Provider 与审计说明。
 - [工单统计](ticket_statistics.md)——实时/快照统计与趋势指标配置。

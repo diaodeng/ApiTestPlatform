@@ -6,8 +6,16 @@ from utils.log_util import logger
 
 # Active Choices（unochoice）插件参数在 api/json 中不暴露 choices 字段（选项由 Groovy
 # 脚本动态计算）。兜底方案：解析参数化构建表单页 HTML 中的 <option> 文本。
-# 仅支持静态渲染的 <option>；若插件改为纯前端 AJAX 填充，则降级为文本输入（choices_missing）。
+# 新版 Jenkins（≥2.5x，实测 2.555.2）会由服务端把动态参数选项直接渲染进 <select>，
+# 所以表单 HTML 兜底对新版动态参数依然有效；仅纯前端 AJAX 填充的场景降级为文本输入。
 OPTION_PATTERN = re.compile(r"<option[^>]*>([^<]*)</option>")
+# 新版表单定位标记：参数名在隐藏 input 中（<input name="name" type="hidden" value="参数名">），
+# 其后的 select 的 name 只是 "value"，不再带参数名后缀。
+NEW_FORM_PARAM_PATTERN = re.compile(
+    r"""<input\s+name="name"\s+type="hidden"\s+value="([^"]+)">""", re.IGNORECASE
+)
+# 老 select 定位窗口上限：超过视为误匹配（option 数量异常）。
+FORM_WINDOW_CHAR_LIMIT = 20000
 
 
 class JenkinsJobService:
@@ -139,24 +147,39 @@ class JenkinsJobService:
     async def _fetch_choices_from_form(
         db, base_url: str, binding_id: int | None, job_name: str, param_name: str
     ) -> list[str]:
-        """解析参数化构建表单页 HTML，提取指定参数名对应的 <option> 值。
+        """解析参数化构建表单页 HTML，提取指定参数名对应 select 中的 <option> 值。
 
-        表单按参数名（name 属性）分块，页面里同名 select 唯一；为避免误取，
-        先定位 name="value.{param_name}" 的 select 块再抓其中的 option。
+        兼容两代表单结构，按顺序尝试：
+        - 新版（Jenkins 2.5x+）：参数名在隐藏 input 中，即
+          `<input name="name" type="hidden" value="{param}">`，其后第一个 <select> 为其选项容器；
+        - 老版：select 直接带参数名后缀，即 `name="value.{param}"`。
+        任一标记定位成功后，选项截取到对应 </select> 为止（新表单同一页面多参数共用
+        name="value"，必须靠 </select> 收口避免误吞下一个参数的选项）。
         """
         try:
+            # 新版 Jenkins（实测 2.555.2）对 GET /job/{job}/build?delay=0sec 返回 405，
+            # 但响应体就是完整的参数化构建表单 HTML（动态参数选项已服务端渲染），
+            # 放行 405 读体；401/403/404 等仍按错误处理。
             text, _ = await JenkinsClientService.request_text(
-                db, base_url, binding_id, f"/job/{job_name}/build", params={"delay": "0sec"}
+                db,
+                base_url,
+                binding_id,
+                f"/job/{job_name}/build",
+                params={"delay": "0sec"},
+                allow_status={405},
             )
         except JenkinsClientError as exc:
             logger.info(f"构建表单页获取失败（跳过选项兜底）: job={job_name}，原因={exc}")
             return []
-        # select 块定位：name="value.<参数名>" 出现位置起，截取到下一个 select 结束标记附近
-        marker = f'name="value.{param_name}"'
-        idx = text.find(marker)
-        if idx < 0:
-            return []
-        window = text[idx : idx + 20000]
+        # 策略一：新版结构——按参数名找隐藏 input，再取其后的第一个 select 块
+        window = JenkinsJobService._extract_select_window_by_hidden_input(text, param_name)
+        if window is None:
+            # 策略二：老版结构——name="value.{参数名}" 直达 select 块
+            marker = f'name="value.{param_name}"'
+            idx = text.find(marker)
+            if idx < 0:
+                return []
+            window = text[idx : idx + FORM_WINDOW_CHAR_LIMIT]
         values: list[str] = []
         for match in OPTION_PATTERN.finditer(window):
             value = match.group(1).strip()
@@ -166,3 +189,29 @@ class JenkinsJobService:
             if len(values) > 200:
                 break
         return values[:200]
+
+    @staticmethod
+    def _extract_select_window_by_hidden_input(text: str, param_name: str) -> str | None:
+        """按新版表单结构定位参数 select 块：隐藏 input（value=参数名）之后的第一个 select。
+
+        返回从 select 开始到其 </select> 结束的 HTML 片段；定位失败返回 None。
+        实现过程：
+        1. 正则逐个扫隐藏 input 标记，找到 value 与参数名一致的块起点；
+        2. 从块起点向后找第一个 <select ...> 与其配对的 </select>；
+        3. 若窗口内找不到配对结束标记（结构异常），退化为固定长度窗口截断。
+        """
+        for match in NEW_FORM_PARAM_PATTERN.finditer(text):
+            if match.group(1) != param_name:
+                continue
+            start = match.end()
+            window = text[start : start + FORM_WINDOW_CHAR_LIMIT]
+            select_open = re.search(r"<select\b[^>]*>", window, re.IGNORECASE)
+            if not select_open:
+                return None
+            select_start = select_open.start()
+            select_end = window.find("</select>", select_open.end())
+            if select_end < 0:
+                # 结构异常（未见收口标记）：退化为固定窗口，避免整页误吞
+                return window[select_start:]
+            return window[select_start : select_end + len("</select>")]
+        return None
