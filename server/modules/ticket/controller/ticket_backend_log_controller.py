@@ -42,6 +42,21 @@ class TicketBackendLogContentModel(BaseModel):
         self.offset = max(0, int(self.offset or 0))
 
 
+class TicketBackendLogStopModel(BaseModel):
+    """探查任务手动停止请求（POST /ticket/backend-log/stop）。
+
+    stopToken 与执行中的 locate/fetch 请求一一对应（前端生成），Agent 端
+    按令牌置位停止事件真实中断（非断连——远端终端会话随连接关闭被回收）。
+    """
+
+    agent_code: str = Field(alias="agentCode", description="执行探查任务的 Agent 编码")
+    stop_token: str = Field(alias="stopToken", description="探查请求下发时携带的停止令牌")
+
+    def normalize(self) -> None:
+        self.agent_code = str(self.agent_code or "").strip()
+        self.stop_token = str(self.stop_token or "").strip()
+
+
 @ticketBackendLogController.post(
     "/backend-log/probe",
     dependencies=[Depends(CheckUserInterfaceAuth("ticket:logpull:query"))],
@@ -80,6 +95,7 @@ async def probe_backend_log(request: Request, model: TicketBackendLogProbeReques
             pod_ips=model.pod_ips,
             date_filter=model.date_filter,
             create_by=getattr(current_user, "user_name", "") or None,
+            stop_token=model.stop_token,
         )
         return ResponseUtil.success(data=result)
     except ValueError as exc:
@@ -89,6 +105,32 @@ async def probe_backend_log(request: Request, model: TicketBackendLogProbeReques
     except Exception as exc:
         logger.exception(f"后端日志探查执行异常: {exc}")
         return ResponseUtil.error(msg=f"后端日志探查执行异常：{exc}")
+
+
+@ticketBackendLogController.post(
+    "/backend-log/stop",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:logpull:query"))],
+)
+@log_decorator(title="工单管理", business_type=0)
+async def stop_backend_log_probe(request: Request, model: TicketBackendLogStopModel,
+                                 query_db: AsyncSession = Depends(async_get_db),
+                                 current_user: CurrentUserModel = Depends(LoginService.get_current_user)):
+    """
+    手动停止执行中的探查/拉取任务（按 stopToken 真实中断，Agent 端关终端 WS 回收会话）。
+
+    :param request: HTTP 请求上下文（log_decorator 审计用）
+    :param model: 停止请求（agentCode/stopToken）
+    :param query_db: 异步会话（log_decorator 审计链路用，业务不消费）
+    """
+    model.normalize()
+    try:
+        result = await TicketBackendLogProbeService.stop_probe(model.agent_code, model.stop_token)
+        return ResponseUtil.success(data=result)
+    except ValueError as exc:
+        return ResponseUtil.failure(msg=str(exc))
+    except Exception as exc:
+        logger.exception(f"后端日志探查停止异常: {exc}")
+        return ResponseUtil.error(msg=f"后端日志探查停止异常：{exc}")
 
 
 @ticketBackendLogController.post(

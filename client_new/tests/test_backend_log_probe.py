@@ -497,7 +497,7 @@ def test_fetch_context_lines_request_override():
     service._grep_cmd = fake_grep_cmd
     # fetch 经 _own_dirs 统一目录发现（2026-11-16 深度探查改造），桩掉它而不是 _own_active_dir
     service._own_dirs = lambda pod, app, active_only=True, command_sink=None: ["/logs/d"]
-    service.exec_in_pod = lambda pod, cmd, timeout_sec=None, command_sink=None: ("", "cmd_end")
+    service.exec_in_pod = lambda pod, cmd, timeout_sec=None, stop_event=None, command_sink=None: ("", "cmd_end")
     service.enum_pods = lambda app: [_make_pod(1)]
     result = service.fetch("abc.12.1700000000000", context_lines=15)
     assert captured["context"] == 15
@@ -511,7 +511,7 @@ def test_fetch_context_lines_request_override():
 # ---------- list-files 文件名口径（2026-11-11：放宽为 *.log* 含轮转分片，排除压缩产物） ----------
 
 def test_list_files_log_name_pattern():
-    """文件名口径：主 .log 与轮转分片收录，.gz 等压缩产物排除。"""
+    """文件名口径：主 .log/轮转分片/gz 归档收录（2026-11-19 zgrep 支持），其他压缩产物排除。"""
     from services.backend_log_probe.probe_service import _LOG_FILE_NAME_RE, _LOG_EXCLUDE_SUFFIXES
     def ok(name):
         return bool(_LOG_FILE_NAME_RE.search(name)) and not name.lower().endswith(_LOG_EXCLUDE_SUFFIXES)
@@ -519,7 +519,8 @@ def test_list_files_log_name_pattern():
     assert ok("app.log.2026-11-10")      # 当天分片（此前被 endswith(".log") 过滤掉）
     assert ok("app.log.1")
     assert ok("app.LOG")                  # 大小写不敏感
-    assert not ok("app.log.gz")           # 压缩产物排除
+    assert ok("app.log.2026-11-16.gz")    # gz 归档收录（zgrep 通道检索）
+    assert not ok("app.log.zip")          # 其他压缩产物仍排除
     assert not ok("app.txt")              # 非 .log 家族
     assert not ok("app.loggz")            # 误配形态排除
 
@@ -541,7 +542,9 @@ def test_list_files_parses_shards_from_ls_output():
     names = [f["name"] for f in result["apps"][0]["files"]]
     assert "app.log" in names
     assert "app.log.2026-11-10-0900" in names   # 关键回归：分片收录
-    assert "app.log.2026-11-10-0800.gz" not in names
+    assert "app.log.2026-11-10-0800.gz" in names  # 2026-11-19：gz 归档收录
+    gz_item = next(f for f in result["apps"][0]["files"] if f["name"].endswith(".gz"))
+    assert gz_item["gz"] is True                  # gz 归档标
     assert "readme.txt" not in names
     assert "subdir" not in names
 
@@ -558,7 +561,7 @@ def test_discover_log_dirs_port_wildcard():
 
     captured = {}
 
-    def fake_exec(p, cmd, timeout_sec=None, command_sink=None):
+    def fake_exec(p, cmd, timeout_sec=None, stop_event=None, command_sink=None):
         captured["cmd"] = cmd
         return (real_dir + "\n__CMD_END__", "cmd_end")
 
@@ -577,7 +580,7 @@ def test_discover_log_dirs_inactive_returns_empty():
     pod = _make_pod(1)
     app = service.apps[0]
     # find 通配有结果但活性 find | wc -l 为 0 → if 不成立 → 只输出 CMD_END
-    service.exec_in_pod = lambda p, cmd, timeout_sec=None, command_sink=None: ("__CMD_END__", "cmd_end")
+    service.exec_in_pod = lambda p, cmd, timeout_sec=None, stop_event=None, command_sink=None: ("__CMD_END__", "cmd_end")
     assert service.discover_log_dirs(pod, app) == []
 
 
@@ -588,7 +591,7 @@ def test_discover_log_dirs_foreign_entry_rejected():
     app = service.apps[0]
     base = f"{service.log_base}/{app.projectCode or app.sysCode}/{app.appCode}"
     foreign = f"{base}/10.99.99.99:8080"  # 他人 IP 目录
-    service.exec_in_pod = lambda p, cmd, timeout_sec=None, command_sink=None: (foreign + "\n__CMD_END__", "cmd_end")
+    service.exec_in_pod = lambda p, cmd, timeout_sec=None, stop_event=None, command_sink=None: (foreign + "\n__CMD_END__", "cmd_end")
     assert service.discover_log_dirs(pod, app) == []
 
 
@@ -646,3 +649,145 @@ def test_caps_override_fetch_max_bytes_in_probe_message():
               "ticket_backend_log_probe_service.py")
     text = source.read_text(encoding="utf-8")
     assert '"fetchMaxBytes"' in text and '"artifactRetentionHours"' in text
+
+
+# ---------- 用户手动停止（2026-11-19） ----------
+
+def test_locate_stop_event_skips_remaining_apps():
+    """locate：stop_event 置位后应用循环停止派发新应用，结果标 stopped。"""
+    import threading
+
+    service = _make_service()
+    stop_event = threading.Event()
+    probed_apps = []
+
+    # 桩枚举：返回假 Pod；桩目录发现：返回空（跳过应用路径即可验证停止语义）
+    service.enum_pods = lambda app: [_make_pod(0)]
+    service._own_dirs = lambda pod, app, active_only=True, command_sink=None: []
+    # 记录走到哪个应用，第二个应用轮到前置位停止
+    real_resolve = service.resolve_apps
+
+    def resolve_spy(app_codes=None, use_all=False):
+        apps = real_resolve(app_codes, use_all)
+        return apps
+
+    service.resolve_apps = resolve_spy
+    service.enum_pods = lambda app: (probed_apps.append(app.appCode) or [_make_pod(0)])
+    result = service.locate("abcdef0123456789.128.1793673961853", stop_event=stop_event)
+    # 未置位：默认候选应用（app-a，app-b 非 defaultCandidate）被尝试
+    assert probed_apps == ["app-a"]
+    assert result.stopped is False
+
+    # 置位后：第一个应用处理完即停止派发
+    probed_apps.clear()
+    stop_event.set()
+    result = service.locate("abcdef0123456789.128.1793673961853", stop_event=stop_event)
+    assert probed_apps == []
+    assert result.stopped is True
+
+
+def test_fetch_stop_event_skips_remaining_apps():
+    """fetch：stop_event 置位后不再派发新应用，结果标 stopped。"""
+    import threading
+
+    service = _make_service()
+    stop_event = threading.Event()
+    service.enum_pods = lambda app: [_make_pod(0)]
+    service._own_dirs = lambda pod, app, active_only=True, command_sink=None: []
+    pulled_apps = []
+    service.enum_pods = lambda app: (pulled_apps.append(app.appCode) or [_make_pod(0)])
+
+    stop_event.set()
+    result = service.fetch("abcdef0123456789.128.1793673961853", stop_event=stop_event)
+    assert pulled_apps == []
+    assert result.stopped is True
+
+
+def test_query_service_stop_register_and_trigger():
+    """查询服务：stopToken 登记/置位/注销闭环——stop 动作置位执行器可感知的事件。"""
+    from services.backend_log_query_service import (
+        BackendLogQueryService,
+        _STOP_EVENTS,
+        _STOP_EVENTS_LOCK,
+        _register_stop_event,
+        _unregister_stop_event,
+    )
+
+    token = "test-token-123"
+    event = _register_stop_event(token)
+    with _STOP_EVENTS_LOCK:
+        assert token in _STOP_EVENTS
+        assert _STOP_EVENTS[token] is event
+
+    # stop 动作置位注册表中的事件
+    result = BackendLogQueryService.stop_by_token(token)
+    assert result["success"] is True
+    assert event.is_set() is True
+
+    # 未登记令牌：如实回告
+    result = BackendLogQueryService.stop_by_token("no-such-token")
+    assert result["success"] is False
+
+    # 注销后注册表清理
+    _unregister_stop_event(token)
+    with _STOP_EVENTS_LOCK:
+        assert token not in _STOP_EVENTS
+
+
+# ---------- gz 归档 zgrep 通道（2026-11-19） ----------
+
+def test_grep_cmd_zgrep_deep_scan_includes_gz_channel():
+    """deepScan 场景：FILES 排除 .gz + GZFILES 集合 + zgrep 命令追加。"""
+    service = _make_service()
+    cmd = service._grep_cmd(["/logs/d"], ["abc.12.1700000000000"], 20, 240,
+                            list_mode=True, max_lines=0, context=0, deep_scan=True)
+    assert '! -name "*.gz"' in cmd                     # 普通集合排除 gz（防二进制误撞）
+    assert '-name "*.log*.gz"' in cmd                  # gz 归档集合
+    assert "GZFILES=$(" in cmd
+    assert "zgrep -lF" in cmd                          # list 模式 gz 通道
+    assert "timeout 120 zgrep" in cmd                  # 独立 zgrep 超时
+
+
+def test_grep_cmd_zgrep_off_mode_skips_gz():
+    """zgrepMode=off：不构造 GZFILES 也不追加 zgrep 命令（维持旧行为）。"""
+    service = _make_service()
+    service.caps["zgrepMode"] = "off"
+    cmd = service._grep_cmd(["/logs/d"], ["kw1"], 20, 40,
+                            list_mode=True, max_lines=0, context=0, deep_scan=True)
+    assert "GZFILES" not in cmd and "zgrep" not in cmd
+
+
+def test_grep_cmd_zgrep_regular_scan_skips_gz():
+    """常规场景（不圈定/不深度/不日期）auto 模式不带 gz 通道——保持秒级。"""
+    service = _make_service()
+    cmd = service._grep_cmd(["/logs/d"], ["abc.12.1700000000000"], 20, 40,
+                            list_mode=True, max_lines=0, context=0)
+    assert "GZFILES" not in cmd
+
+
+def test_grep_cmd_zgrep_fetch_mode_takes_lines():
+    """fetch 场景（圈定文件含 gz）：zgrep -m -nH 取行，行前缀与 grep 同构。"""
+    service = _make_service()
+    cmd = service._grep_cmd(["/logs/d"], ["abc.12.1700000000000"], 20, 240,
+                            list_mode=False, max_lines=200, context=0,
+                            file_names=["app.log", "app.log.2026-11-16.gz"])
+    assert "zgrep -m 200 -nHF" in cmd                  # fetch 模式取行（-nH 行前缀）
+    assert '-name "app.log.2026-11-16.gz"' in cmd      # gz 圈定文件进 GZFILES 集合
+    assert '-name "app.log"' in cmd                    # 普通 log 圈定文件进 FILES 集合
+    assert "GZFILES" in cmd
+
+
+def test_zgrep_keyword_in_whitelist():
+    """远程命令白名单收录 zgrep（含 GZFILES 赋值行的完整命令校验通过）。"""
+    service = _make_service()
+    cmd = service._grep_cmd(["/logs/d"], ["kw1"], 20, 40,
+                            list_mode=True, max_lines=0, context=0, deep_scan=True)
+    # 不抛 ValueError 即通过
+    ps._validate_remote_command(cmd)
+
+
+def test_default_caps_pod_limit_50():
+    """实例上限 50（2026-11-19）：DEFAULT_CAPS 与三处编排取值一致。"""
+    assert ps.DEFAULT_CAPS["maxProbePodsPerApp"] == 50
+    service = _make_service()
+    assert service.caps["maxProbePodsPerApp"] == 50

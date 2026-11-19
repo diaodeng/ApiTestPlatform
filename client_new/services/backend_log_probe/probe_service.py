@@ -23,6 +23,7 @@ import socket
 import ssl
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -41,7 +42,11 @@ CMD_END_MARK = "__CMD_END__"
 # 主 .log 文件与轮转分片（.log.2026-11-10 / .log.1 / .log-20261110 等），
 # 排除 .gz 等压缩产物（grep 对压缩文件无实用检索价值）。
 _LOG_FILE_NAME_RE = re.compile(r"\.log($|[.\-_])", re.IGNORECASE)
-_LOG_EXCLUDE_SUFFIXES = (".gz", ".zip", ".tar", ".bz2", ".xz", ".zst")
+_LOG_EXCLUDE_SUFFIXES = (".zip", ".tar", ".bz2", ".xz", ".zst")
+# gz 归档文件口径（2026-11-19 zgrep 支持）：仅认 *.log*.gz 归档形态
+# （app.log.2026-11-16.gz / app.log.1.gz 等），不碰其他用途的 gz 文件。
+# gz 走独立 zgrep 通道（解压检索），不与普通 log 的 grep 集合混扫。
+_GZ_LOG_NAME_RE = re.compile(r"\.log[^/]*\.gz$", re.IGNORECASE)
 
 # 默认能力上限（可被运行时配置 caps 覆盖）
 DEFAULT_CAPS = {
@@ -69,11 +74,21 @@ DEFAULT_CAPS = {
     # 深度探查（deepScan）远程 grep 超时秒数：全量文件（不限大小）单遍 grep 实测
     # 88G 目录 40-60s，2G 级分片 8-40s；给足余量避免大目录被半途掐断。
     "deepScanTimeoutSec": 240,
+    # gz 归档扫描模式（2026-11-19 zgrep 支持）：auto=仅深度探查/显式圈定/按日期
+    # 三个本就放宽超时链的场景附带 zgrep 扫描 *.log*.gz 归档（解压检索代价可接受）；
+    # off=完全关闭（维持旧行为）；always=任何场景都附带（慎用，容器 CPU 开销大）。
+    "zgrepMode": "auto",
+    # gz 归档 zgrep 超时秒数（独立于 grep 超时）：gz 解压 2G 原文实测 8-40s，给足余量
+    "zgrepTimeoutSec": 120,
+    # 单应用最多探测的实例数（2026-11-19 12→50：部分应用实例数确实很多；
+    # tid 模式 first 策略的应用内提前收是省时主力，50 实例通常只跑前几个）
+    "maxProbePodsPerApp": 50,
 }
 
 # 允许在容器内执行的命令关键字（防御：配置被篡改时限制远程命令形态）
+# zgrep（2026-11-19）：gz 归档解压检索，只读同 grep
 _ALLOWED_REMOTE_KEYWORDS = (
-    "grep", "ls", "find", "head", "tail", "timeout", "cd", "export", "echo", "basename", "wc", "du", "sort",
+    "grep", "zgrep", "ls", "find", "head", "tail", "timeout", "cd", "export", "echo", "basename", "wc", "du", "sort",
 )
 
 
@@ -176,6 +191,13 @@ class ProbeResult:
     cacheHit: bool = False
     elapsedMs: int = 0
     error: str = ""
+    # 用户手动停止标记（2026-11-19）：置位后应用循环不再派发新应用、在跑命令中断，
+    # 返回的已是部分结果；随结果回传供前端提示"已停止"
+    stopped: bool = False
+    # 凭证失效标记（2026-11-19）：应用循环里实例枚举抛凭证类 NetworkError 时置位
+    # （异常本身被循环捕获进 skippedApps，不外抛），随结果顶层回传，
+    # Agent 服务端据此补 errorCode=CREDENTIAL_EXPIRED 让前端醒目提示
+    credentialExpired: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -194,6 +216,8 @@ class ProbeResult:
             "cacheHit": self.cacheHit,
             "elapsedMs": self.elapsedMs,
             "error": self.error,
+            "credentialExpired": self.credentialExpired,
+            "stopped": self.stopped,
         }
 
 
@@ -202,7 +226,16 @@ class BackendLogProbeConfigError(Exception):
 
 
 class BackendLogProbeNetworkError(Exception):
-    """网络/握手失败（对应 CLI 退出码 4）。"""
+    """网络/握手失败（对应 CLI 退出码 4）。
+
+    :param credential_related: True=失败由凭证失效/未登录引起（实例枚举返回
+        401/登录页等），上层据此置 errorCode=CREDENTIAL_EXPIRED 让前端醒目提示，
+        而不是把原因埋进"跳过应用"折叠区。
+    """
+
+    def __init__(self, message: str, credential_related: bool = False):
+        super().__init__(message)
+        self.credential_related = credential_related
 
 
 class BackendLogProbeService:
@@ -325,16 +358,32 @@ class BackendLogProbeService:
             try:
                 with urllib.request.urlopen(req, timeout=20, context=ssl.create_default_context()) as resp:
                     data = json.loads(resp.read())
-            except Exception as exc:
-                # 401/过期等：抛网络错误（CLI 退出码 4），上层可明确提示凭证问题
-                logger.warning(f"实例枚举失败 app={app.appCode} group={group}: {type(exc).__name__}")
-                fingerprint = _mask_secret(self.cookie)
+            except urllib.error.HTTPError as exc:
+                # HTTP 401/403：登录态失效的强特征，标记为凭证类失败（前端醒目提示）
+                credential_related = exc.code in (401, 403)
+                logger.warning(
+                    f"实例枚举失败 app={app.appCode} group={group}: HTTP {exc.code}（凭证类={credential_related}）"
+                )
                 raise BackendLogProbeNetworkError(
-                    f"实例枚举请求失败 app={app.appCode} group={group}: {exc}（凭证 fingerprint={fingerprint}）"
+                    f"实例枚举请求失败 app={app.appCode} group={group}: HTTP {exc.code}"
+                    f"（{'探查凭证已过期或无效，请到探查配置页刷新凭证；' if credential_related else ''}"
+                    f"凭证 fingerprint={_mask_secret(self.cookie)}）",
+                    credential_related=credential_related,
+                ) from exc
+            except Exception as exc:
+                logger.warning(f"实例枚举失败 app={app.appCode} group={group}: {type(exc).__name__}")
+                raise BackendLogProbeNetworkError(
+                    f"实例枚举请求失败 app={app.appCode} group={group}: {exc}（凭证 fingerprint={_mask_secret(self.cookie)}）"
                 ) from exc
             if str(data.get("flag")) not in ("20000", "200"):
+                # 业务失败：msg 含未登录/登录过期等字样时也视为凭证类失败
+                #（部分网关 302 到登录页后返回 200 + 登录提示文案）
+                msg_text = str(data.get("msg") or "")
+                credential_related = any(kw in msg_text for kw in ("未登录", "登录过期", "登录失效", "请重新登录", "token"))
                 raise BackendLogProbeNetworkError(
-                    f"实例枚举业务失败 app={app.appCode} group={group}: flag={data.get('flag')} msg={data.get('msg')}"
+                    f"实例枚举业务失败 app={app.appCode} group={group}: flag={data.get('flag')} msg={msg_text}"
+                    + ("（探查凭证已过期或无效，请到探查配置页刷新凭证）" if credential_related else ""),
+                    credential_related=credential_related,
                 )
             for inst in (data.get("data") or {}).get("results") or []:
                 container = ((inst.get("containers") or [{}])[0].get("name")
@@ -627,7 +676,8 @@ class BackendLogProbeService:
     def _build_file_scope_expr(self, dirs: list[str],
                                file_names: list[str] | None = None,
                                deep_scan: bool = False,
-                               date_filter: str | None = None) -> str:
+                               date_filter: str | None = None,
+                               gz_scope: bool = False) -> str:
         """构造文件集合表达式（分级扫描的性能护栏）。
 
         实测依据（2026-11-03）：单目录 138 文件 88G，其中 >200M 大文件约 8 个占 95% 体积，
@@ -642,7 +692,10 @@ class BackendLogProbeService:
         - date_filter（2026-11-16 按日期拉取）：非空时对文件集合按文件名含日期串过滤
           （兼容 2026-11-16/2026_11_16/20261116 三种形态）；等于 Agent 本机今天时反向
           过滤——只保留文件名**不含**日期串的文件（今天日志在活跃主文件，无日期后缀）。
-        返回 shell 表达式（$FILES 就绪的形式，调用方拼入 grep 参数位）。
+        - gz_scope（2026-11-19 zgrep 支持）：True=构造 gz 归档集合（*.log*.gz）；
+          False=构造普通 log 集合并显式排除 .gz（防 grep 对压缩内容二进制误撞）。
+          两套集合由调用方分别拼入 grep / zgrep 两条命令通道。
+        返回 shell 表达式（$FILES/$GZFILES 就绪的形式，调用方拼入 grep 参数位）。
         """
         # 日期过滤管道段（2026-11-16）：文件名含日期串三形态 OR 合并；今天=反向（不含日期）
         date_pipe = ""
@@ -651,23 +704,61 @@ class BackendLogProbeService:
             date_re = f"{date_filter}|{date_filter.replace('-', '_')}|{digits}"
             if digits == time.strftime("%Y%m%d"):
                 # 选了今天：今天的日志在无日期后缀的活跃主文件里，反向过滤
+                #（gz 归档都带历史日期，反向过滤天然不会命中今天的归档，口径一致）
                 date_pipe = f' | grep -vE "{date_re}"'
             else:
                 date_pipe = f' | grep -E "{date_re}"'
-        # 显式文件名优先：按名匹配（-name 模式来自 list-files 清单，去掉了目录前缀，
-        # 同名文件在多实例目录下都会命中——多实例日志聚合语义）
-        if file_names:
-            dir_args = " ".join(f'"{d}"' for d in dirs[:6])
-            name_args = " -o ".join(f'-name "{n}"' for n in file_names[:20])
-            return f'find {dir_args} -maxdepth 1 \\( {name_args} \\) 2>/dev/null{date_pipe} | head -80'
         dir_args = " ".join(f'"{d}"' for d in dirs[:6])
+        if gz_scope:
+            # gz 归档集合：仅 *.log*.gz 形态（归档口径见 _GZ_LOG_NAME_RE）；
+            # gz 文件本身都是历史轮转产物，无"小文件分级"概念，不限大小。
+            # 圈定模式：gz 圈定文件按 -name 显式匹配（同普通 log 圈定语义）。
+            if file_names:
+                gz_names = [n for n in file_names if n.lower().endswith(".gz")]
+                if not gz_names:
+                    return "true"
+                name_args = " -o ".join(f'-name "{n}"' for n in gz_names[:20])
+                return f'find {dir_args} -maxdepth 1 \\( {name_args} \\) 2>/dev/null{date_pipe} | head -80'
+            return f'find {dir_args} -maxdepth 1 -name "*.log*.gz" 2>/dev/null{date_pipe} | head -100'
+        # 显式文件名优先：按名匹配（-name 模式来自 list-files 清单，去掉了目录前缀，
+        # 同名文件在多实例目录下都会命中——多实例日志聚合语义）。
+        # gz 结尾的圈定文件不进普通 log 集合（它们走 gz_scope 集合）。
+        if file_names:
+            log_names = [n for n in file_names if not n.lower().endswith(".gz")]
+            if not log_names:
+                return "true"
+            dir_args = " ".join(f'"{d}"' for d in dirs[:6])
+            name_args = " -o ".join(f'-name "{n}"' for n in log_names[:20])
+            return f'find {dir_args} -maxdepth 1 \\( {name_args} \\) 2>/dev/null{date_pipe} | head -80'
         if deep_scan:
-            # 深度探查：不限大小，全部日志文件（仍排除 .gz 压缩产物——find -name 不匹配即达意）
-            return f'find {dir_args} -maxdepth 1 -name "*.log*" 2>/dev/null{date_pipe} | head -200'
+            # 深度探查：不限大小，全部日志文件；显式排除 .gz 压缩产物
+            #（gz 归档由 gz_scope 集合单独走 zgrep 通道——grep 对压缩内容只会二进制乱撞）
+            return (f'find {dir_args} -maxdepth 1 -name "*.log*" ! -name "*.gz" '
+                    f'2>/dev/null{date_pipe} | head -200')
         max_bytes = self.caps.get("smallFileMaxBytes", 200 * 1024 * 1024)
         mb = max_bytes // (1024 * 1024)
-        expr = (f'find {dir_args} -maxdepth 1 -name "*.log*" -size -{mb}M 2>/dev/null{date_pipe} | head -60')
+        expr = (f'find {dir_args} -maxdepth 1 -name "*.log*" ! -name "*.gz" '
+                f'-size -{mb}M 2>/dev/null{date_pipe} | head -60')
         return expr
+
+    def _zgrep_enabled(self, deep_scan: bool, file_names: list[str] | None = None,
+                       date_filter: str | None = None) -> bool:
+        """gz 归档 zgrep 通道开关判定（caps.zgrepMode，2026-11-19）。
+
+        - off：关闭；
+        - always：任何场景都附带；
+        - auto（默认）：仅深度探查/显式圈定（圈定可能是归档文件）/按日期三个
+          本就放宽超时链的场景附带——常规活跃小文件扫描保持秒级不受影响。
+        圈定文件全是普通 log（无 .gz）时不启用（没东西可扫）。
+        """
+        mode = str(self.caps.get("zgrepMode", "auto") or "auto").lower()
+        if mode == "off":
+            return False
+        if mode == "always":
+            return True
+        if file_names and not any(n.lower().endswith(".gz") for n in file_names):
+            return False
+        return bool(deep_scan or file_names or date_filter)
 
     def _grep_cmd(self, dirs: list[str], keys: list[str], max_files: int, timeout_sec: int,
                   list_mode: bool, max_lines: int, context: int,
@@ -683,10 +774,21 @@ class BackendLogProbeService:
         上下文行不计入，head 上限相应放宽避免截断）。
         性能依据（2026-11-03 实测）：小文件(<200M)集合 grep 秒级；大分片 2.1G 单文件 8-12s，
         逐文件 -m 提前终止，命中行越靠前越快。
+        gz 归档通道（2026-11-19）：_zgrep_enabled 判定开启时，追加第二条 zgrep 命令
+        扫 *.log*.gz 归档集合（独立 zgrepTimeoutSec 超时）；行前缀 文件名:行号: 与
+        grep 输出同构，前端零改动。
         """
         lines = ["export LC_ALL=C"]
         files_expr = self._build_file_scope_expr(dirs, file_names, deep_scan, date_filter)
         lines.append(f"FILES=$({files_expr})")
+        # gz 归档集合与 zgrep 超时（独立通道；未启用时不构造 GZFILES 变量省终端往返）
+        zgrep_sec = 0
+        gz_enabled = self._zgrep_enabled(deep_scan, file_names, date_filter)
+        if gz_enabled:
+            gz_expr = self._build_file_scope_expr(dirs, file_names, deep_scan, date_filter,
+                                                  gz_scope=True)
+            lines.append(f"GZFILES=$({gz_expr})")
+            zgrep_sec = max(5, min(int(self.caps.get("zgrepTimeoutSec", 120)), 600))
         head = f"| head -{max_files}" if list_mode else f"| head -{max_lines}"
         # 上下文行护栏：仅 fetch（非清单模式）生效，上限 50 防止行数爆炸
         ctx = max(0, min(int(context or 0), 50)) if not list_mode else 0
@@ -698,6 +800,13 @@ class BackendLogProbeService:
             e_args = " ".join(f'-e "{k}"' for k in plain_keys)
             flags = "-rlF" if list_mode else f"-m {max_lines} -nHF"
             lines.append(f'timeout {timeout_sec} grep {flags}{ctx_flag} {e_args} $FILES 2>/dev/null {head}')
+            # gz 归档通道：zgrep 同键合并扫 GZFILES（list_mode 用 -l 列命中归档，
+            # fetch 用 -m -nH 取行，行前缀与 grep 同构）；zgrep 无 -r（集合已由 find 展开）
+            if gz_enabled:
+                zflags = "-lF" if list_mode else f"-m {max_lines} -nHF"
+                lines.append(
+                    f'timeout {zgrep_sec} zgrep {zflags}{ctx_flag} {e_args} $GZFILES 2>/dev/null {head}'
+                )
 
         # 2) 联合键（第一段+毫秒窗）：第一段 grep 管道过滤毫秒前缀。
         # 管道顺序必须是"过滤在 head 之前"：head 先满会吃掉未过滤的行，
@@ -715,6 +824,15 @@ class BackendLogProbeService:
                 line += f' | grep -E "{alt}"'
             line += head
             lines.append(line)
+            # gz 归档通道（联合键）：zgrep 一级固定串 + grep -E 毫秒窗二级过滤，同构管道
+            if gz_enabled:
+                if list_mode:
+                    zline = f'timeout {zgrep_sec} zgrep -lF "{primary}" $GZFILES 2>/dev/null'
+                else:
+                    zline = (f'timeout {zgrep_sec} zgrep -F "{primary}" $GZFILES 2>/dev/null'
+                            f' | grep -E "{alt}"')
+                zline += head
+                lines.append(zline)
 
         lines.append(f"echo {CMD_END_MARK}")
         return "\n".join(lines)
@@ -870,7 +988,8 @@ class BackendLogProbeService:
                file_names: list[str] | None = None,
                deep_scan: bool = False,
                pod_ips: list[str] | None = None,
-               date_filter: str | None = None) -> ProbeResult:
+               date_filter: str | None = None,
+               stop_event: threading.Event | None = None) -> ProbeResult:
         """参与图谱探测：全候选应用逐个 grep -rl，不提前退出。
 
         :param tid_full: 三段式 tid（与 grep_keys 二选一；同时给定时 grep_keys 优先）
@@ -884,6 +1003,9 @@ class BackendLogProbeService:
         :param date_filter: 日期过滤（2026-11-16）：只扫文件名含该日期的文件
             （2026-11-16/2026_11_16/20261116 三形态；等于 Agent 本机今天时反向——
             只扫无日期后缀的活跃主文件）。
+        :param stop_event: 外部停止信号（2026-11-19 用户手动停止）：置位后应用循环
+            停止派发新应用、exec_in_pod 中断在跑命令（≤1s），返回已完成的真实结果
+            （真实中断非断连——远端终端会话随连接关闭被回收，Pod 内无残留进程）。
         """
         t0 = time.time()
         result = ProbeResult(action="locate")
@@ -915,7 +1037,16 @@ class BackendLogProbeService:
         # 远程 grep 超时：deepScan 放宽（全量文件单遍 40-60s+，40s 默认会掐断）
         grep_sec = self.caps["locateTimeoutSec"] if not deep_scan else \
             max(self.caps["locateTimeoutSec"], int(self.caps.get("deepScanTimeoutSec", 240)))
+        # gz 归档通道（2026-11-19）：启用时 grep 超时无关（zgrep 有独立 timeout 前缀），
+        # 但连接硬超时（podTimeoutSec 兜底）需容纳两通道串行——locate 编排默认 30s
+        # 硬超时在深度探查已放宽，这里仅对 zgrep 场景再放宽
+        zgrep_on_locate = self._zgrep_enabled(deep_scan, selected_files, date_filter)
         for app in self.resolve_apps(app_codes, use_all):
+            # 用户手动停止（2026-11-19）：置位后不再派发新应用，已收结果直接返回
+            if stop_event is not None and stop_event.is_set():
+                result.stopped = True
+                logger.info(f"locate 用户停止：剩余应用不再派发（已探到 {len(result.probedApps)} 个应用）")
+                break
             try:
                 pods = self.enum_pods(app)
                 if not pods:
@@ -933,9 +1064,26 @@ class BackendLogProbeService:
                 # 挂载视图差异（2026-11-04 实测）：每个 Pod 只能看到部分目录——
                 # 必须逐 Pod 在其自身视角 grep 自己 IP 的目录，单 Pod 扫全目录会漏。
                 # Pod 间任务独立，走线程池并发（caps.concurrency，默认 3）。
-                probe_pods = pods[: self.caps.get("maxProbePodsPerApp", 12)]
+                probe_pods = pods[: self.caps["maxProbePodsPerApp"]]
 
-                def _make_worker(stop_event):
+                def _make_worker(local_stop):
+                    # 应用内提前收事件与用户手动停止事件合并（2026-11-19）：任一置位
+                    # 即中断在跑命令。联合事件由后台 watch 线程驱动——local_stop 置位
+                    # 或用户 stop_event 置位时联动 set；watch 线程随 _joint 置位退出，
+                    # exec_in_pod 读循环 1s 轮询 wait()，中断延迟 ≤1s。
+                    if stop_event is not None:
+                        _joint = threading.Event()
+
+                        def _joint_watcher():
+                            while not _joint.is_set():
+                                if local_stop.wait(0.5) or stop_event.is_set():
+                                    _joint.set()
+                                    return
+                        threading.Thread(target=_joint_watcher, daemon=True).start()
+                        worker_stop = _joint
+                    else:
+                        worker_stop = local_stop
+
                     def _locate_pod(pod: PodInfo) -> tuple[list[str], list[str], str]:
                         dirs = self._own_dirs(pod, app, active_only=not deep_scan,
                                               command_sink=result.commands)
@@ -946,7 +1094,9 @@ class BackendLogProbeService:
                                              max_lines=0, context=0,
                                              file_names=selected_files, deep_scan=deep_scan,
                                              date_filter=date_filter)
-                        out, reason = self.exec_in_pod(pod, cmd, stop_event=stop_event,
+                        out, reason = self.exec_in_pod(pod, cmd, stop_event=worker_stop,
+                                                       timeout_sec=(max(grep_sec, int(self.caps.get("zgrepTimeoutSec", 120))) + 30)
+                                                       if zgrep_on_locate else None,
                                                        command_sink=result.commands)
                         # 相对路径前缀 "./" 剥离（removeprefix 不伤绝对路径开头的 /，
                         # 旧 lstrip("./") 会把绝对路径的 / 一并剥掉导致前端展示残缺）
@@ -960,14 +1110,19 @@ class BackendLogProbeService:
                             confirmed: list[str] = []
                             # 确认命令限 20 个文件防命令行爆炸（first 策略每 Pod 至多 1 个）
                             file_args = " ".join(f'"{f}"' for f in files[:20])
+                            # gz 归档文件用 zgrep 确认（grep 对压缩内容无效会误杀真实命中）：
+                            # 按扩展名分派 grep/zgrep，同一循环覆盖两类文件
                             confirm_cmd = (
                                 "export LC_ALL=C\n"
                                 f'for f in {file_args}; do '
-                                f'timeout {min(grep_sec, 60)} grep -qF "{tid_full}" "$f" 2>/dev/null '
+                                f'case "$f" in '
+                                f'*.gz) timeout {min(int(self.caps.get("zgrepTimeoutSec", 120)), 60)} zgrep -qF "{tid_full}" "$f" 2>/dev/null ;; '
+                                f'*) timeout {min(grep_sec, 60)} grep -qF "{tid_full}" "$f" 2>/dev/null ;; '
+                                f'esac '
                                 f"&& echo \"$f\"; done\n"
                                 f"echo {CMD_END_MARK}"
                             )
-                            cout, _ = self.exec_in_pod(pod, confirm_cmd, stop_event=stop_event,
+                            cout, _ = self.exec_in_pod(pod, confirm_cmd, stop_event=worker_stop,
                                                        command_sink=result.commands)
                             confirmed_set = {line.strip() for line in cout.splitlines()
                                              if line.strip() and ".log" in line}
@@ -1014,8 +1169,15 @@ class BackendLogProbeService:
                     "endReason": reason,
                 })
             except (BackendLogProbeConfigError, BackendLogProbeNetworkError, ValueError) as exc:
+                # 凭证类失败标记到结果顶层（异常不外抛，仍按跳过应用记录明细），
+                # Agent 服务端据此补 errorCode=CREDENTIAL_EXPIRED 供前端醒目提示
+                if isinstance(exc, BackendLogProbeNetworkError) and getattr(exc, "credential_related", False):
+                    result.credentialExpired = True
                 result.skippedApps.append({"app": app.appCode, "reason": str(exc)})
         result.ok = any(a.get("hitFiles") for a in result.probedApps)
+        # 用户停止标记随结果回传（前端提示"已停止，结果为部分结果"）
+        if stop_event is not None and stop_event.is_set():
+            result.stopped = True
         result.elapsedMs = int((time.time() - t0) * 1000)
         if cache is not None and cache_key:
             cache[cache_key] = result.to_dict()
@@ -1029,7 +1191,8 @@ class BackendLogProbeService:
               context_lines: int | None = None,
               deep_scan: bool = False,
               pod_ips: list[str] | None = None,
-              date_filter: str | None = None) -> ProbeResult:
+              date_filter: str | None = None,
+              stop_event: threading.Event | None = None) -> ProbeResult:
         """拉取命中日志（行数上限 caps 控制）。
 
         :param tid_full: 三段式 tid（与 grep_keys 二选一；同时给定时 grep_keys 优先）
@@ -1063,7 +1226,16 @@ class BackendLogProbeService:
         # 超时链放宽条件（2026-11-16 includeLarge 删除）：深度探查（全量文件）或
         # 显式圈定文件（圈定的可能是任意大小的大分片）都自动放宽，无独立开关
         wide_timeout = deep_scan or bool(selected_files)
+        # gz 归档通道（2026-11-19）：启用时连接硬超时纳入 zgrep 时长
+        #（grep + zgrep 两通道串行执行，总时长是两者之和）
+        zgrep_on = self._zgrep_enabled(deep_scan, selected_files, date_filter)
+        zgrep_sec_fetch = max(5, min(int(self.caps.get("zgrepTimeoutSec", 120)), 600)) if zgrep_on else 0
         for app in self.resolve_apps(app_codes):
+            # 用户手动停止（2026-11-19）：置位后不再派发新应用，已拉内容直接返回
+            if stop_event is not None and stop_event.is_set():
+                result.stopped = True
+                logger.info(f"fetch 用户停止：剩余应用不再派发（已拉 {result.totalLines} 行）")
+                break
             try:
                 pods = self.enum_pods(app)
                 if not pods:
@@ -1092,7 +1264,10 @@ class BackendLogProbeService:
                 exec_sec = self.caps["podTimeoutSec"]
                 if wide_timeout:
                     exec_sec = max(exec_sec, grep_sec + 30)
-                probe_pods = pods[: self.caps.get("maxProbePodsPerApp", 12)]
+                    # gz 归档通道串行追加 zgrep 时长（两通道共用一次 exec_in_pod 连接）
+                    if zgrep_sec_fetch:
+                        exec_sec = max(exec_sec, grep_sec + zgrep_sec_fetch + 30)
+                probe_pods = pods[: self.caps["maxProbePodsPerApp"]]
 
                 def _fetch_pod(pod: PodInfo) -> tuple[str, str]:
                     dirs = self._own_dirs(pod, app, active_only=not deep_scan,
@@ -1107,6 +1282,7 @@ class BackendLogProbeService:
                                          file_names=selected_files,
                                          deep_scan=deep_scan, date_filter=date_filter)
                     out, reason = self.exec_in_pod(pod, cmd, timeout_sec=exec_sec,
+                                                   stop_event=stop_event,
                                                    command_sink=result.commands)
                     return out.rstrip(), reason
 
@@ -1175,8 +1351,14 @@ class BackendLogProbeService:
                     except Exception as exc:  # pragma: no cover - 登记失败旁路
                         logger.warning(f"探查产物资源登记失败（忽略，页面无查看入口）: app={app.appCode}, error={exc}")
             except (BackendLogProbeConfigError, BackendLogProbeNetworkError, ValueError) as exc:
+                # 凭证类失败标记到结果顶层（同 locate，前端醒目提示凭证过期）
+                if isinstance(exc, BackendLogProbeNetworkError) and getattr(exc, "credential_related", False):
+                    result.credentialExpired = True
                 result.skippedApps.append({"app": app.appCode, "reason": str(exc)})
         result.ok = result.totalLines > 0
+        # 用户停止标记随结果回传（前端提示"已停止，结果为部分结果"）
+        if stop_event is not None and stop_event.is_set():
+            result.stopped = True
         result.elapsedMs = int((time.time() - t0) * 1000)
         return result
 
@@ -1202,7 +1384,7 @@ class BackendLogProbeService:
                 if not pods:
                     skipped.append({"app": app.appCode, "reason": "无存活实例"})
                     continue
-                probe_pods = pods[: self.caps.get("maxProbePodsPerApp", 12)]
+                probe_pods = pods[: self.caps["maxProbePodsPerApp"]]
                 active_min = self.caps.get("activeDirMinutes", 60)
 
                 def _list_pod(pod: PodInfo) -> list[tuple[str, int, str]]:
@@ -1233,9 +1415,9 @@ class BackendLogProbeService:
                             continue
                         if not parts[0].startswith("-"):
                             continue
-                        # 口径与探查文件集合（find -name "*.log*"）一致：主 .log 文件与
-                        # 轮转分片（app.log.2026-11-10 / app.log.1 等）都要列出。
-                        # 只排除 .gz 等压缩产物——grep 对压缩文件无实用检索价值。
+                        # 口径与探查文件集合一致：主 .log 文件、轮转分片（app.log.2026-11-10 /
+                        # app.log.1 等）与 gz 归档（app.log.2026-11-16.gz，2026-11-19 起
+                        # zgrep 通道可检索）都要列出；仍排除 .zip/.tar 等其他压缩产物。
                         name = parts[-1]
                         if not _LOG_FILE_NAME_RE.search(name):
                             continue
@@ -1265,7 +1447,10 @@ class BackendLogProbeService:
                             merged[name] = (size, mtime or merged.get(name, (0, ""))[1])
                 files = [
                     {"name": n, "sizeBytes": s, "mtime": m,
-                     "large": s > self.caps.get("smallFileMaxBytes", 200 * 1024 * 1024)}
+                     "large": s > self.caps.get("smallFileMaxBytes", 200 * 1024 * 1024),
+                     # gz 归档标（2026-11-19）：前端打"压"标签；大小是压缩包体积，
+                     # 解压后内容更大，zgrep 检索耗时独立于普通 log 的超时链
+                     "gz": bool(_GZ_LOG_NAME_RE.search(n))}
                     for n, (s, m) in sorted(merged.items(), key=lambda kv: (-kv[1][0], kv[0]))
                 ][: self.caps.get("listFilesMaxPerApp", 100)]
                 apps_out.append({"app": app.appCode, "name": app.name, "files": files})

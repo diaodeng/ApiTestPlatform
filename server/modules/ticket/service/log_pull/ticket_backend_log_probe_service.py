@@ -47,11 +47,15 @@ class TicketBackendLogProbeService:
         "podTimeoutSec": 30,          # 单 Pod 命令硬超时（秒）
         "locateTimeoutSec": 40,       # locate/fetch 远程 grep 的 timeout 前缀秒数
         "fetchLinesPerPod": 200,      # fetch 每应用最大拉取行数
-        "maxProbePodsPerApp": 12,     # 单应用最多探测的实例数
+        # 单应用最多探测的实例数（2026-11-19 12→50：部分应用实例数确实很多）
+        "maxProbePodsPerApp": 50,
         "activeDirMinutes": 60,       # 活跃目录判定窗口（分钟）
         "fetchMaxBytes": 10 * 1024 * 1024,  # 页面拉取链路单任务产物上限（字节）
         "artifactRetentionHours": 24, # 产物在 Agent 受控目录的存活时长（小时）
         "contextLines": 0,            # fetch 命中行前后上下文行数
+        # gz 归档扫描模式（2026-11-19）：auto=深度探查/圈定/日期场景附带 zgrep 扫 gz 归档
+        "zgrepMode": "auto",
+        "zgrepTimeoutSec": 120,       # gz 归档 zgrep 独立超时（秒）
     }
 
     @classmethod
@@ -231,7 +235,8 @@ class TicketBackendLogProbeService:
                     deep_scan: bool = False,
                     pod_ips: list[str] | None = None,
                     date_filter: str | None = None,
-                    create_by: str | None = None) -> dict[str, Any]:
+                    create_by: str | None = None,
+                    stop_token: str | None = None) -> dict[str, Any]:
         """下发探查请求并等待 Agent 结果（同步语义的异步编排）。
 
         :param agent_code: 目标 Agent 编码（探查在网络可达的客户端上执行）
@@ -247,6 +252,8 @@ class TicketBackendLogProbeService:
         :param pod_ips: 实例 IP 白名单：从探测结果行发起拉取时收窄实例范围
         :param date_filter: 日期过滤（YYYY-MM-DD）：只扫文件名含该日期的文件
         :param create_by: 操作人（落拉取记录用）
+        :param stop_token: 用户手动停止令牌（前端生成的 UUID）：随 locate/fetch 下发，
+            Agent 端据此登记可中断任务；执行中用 stop_probe 按同一令牌真实中断
         :return: Agent 端统一结果（success/action/probedApps/pods/...）
         """
         if action not in SUPPORTED_ACTIONS:
@@ -267,12 +274,24 @@ class TicketBackendLogProbeService:
                 "concurrency", "podTimeoutSec", "locateTimeoutSec", "fetchLinesPerPod",
                 "maxProbePodsPerApp", "activeDirMinutes", "smallFileMaxBytes",
                 "fetchMaxBytes", "contextLines", "artifactRetentionHours",
+                # gz 归档扫描（2026-11-19）：zgrepMode=off/auto/always 枚举，
+                # zgrepTimeoutSec 正数秒数
+                "zgrepMode", "zgrepTimeoutSec",
             }
             for key, value in caps_override.items():
                 if key not in allowed:
                     raise ValueError(f"不支持的执行参数: {key}")
+                if key == "zgrepMode":
+                    if value not in ("off", "auto", "always"):
+                        raise ValueError("执行参数 zgrepMode 仅支持 off/auto/always")
+                    caps[key] = value
+                    continue
                 if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
                     raise ValueError(f"执行参数 {key} 必须为正数")
+                # 单应用实例上限护栏（2026-11-19 上限 50）：防注入超大值拖垮 Agent
+                #（50 实例 × 单 Pod 命令在默认 3 并发下排队已需分钟级）
+                if key == "maxProbePodsPerApp" and value > 50:
+                    raise ValueError("执行参数 maxProbePodsPerApp 上限为 50")
                 caps[key] = value
             runtime["caps"] = caps
         message = {
@@ -302,6 +321,8 @@ class TicketBackendLogProbeService:
             message["registerContent"] = True
         if context_lines is not None:
             message["contextLines"] = context_lines
+        if stop_token:
+            message["stopToken"] = stop_token
         timeout = _ACTION_TIMEOUT_SECONDS.get(action, 90)
         if deep_scan:
             # 深度探查（历史 tid）：全量文件单遍 grep 分钟级，等待上限放宽
@@ -338,6 +359,32 @@ class TicketBackendLogProbeService:
                 create_by=create_by,
             )
         return result
+
+    @classmethod
+    async def stop_probe(cls, agent_code: str, stop_token: str) -> dict[str, Any]:
+        """按停止令牌中断执行中的探查任务（用户手动停止，真实中断非断连）。
+
+        实现：向 Agent 下发 action=stop（requestType 同探查主链路），Agent 端按
+        stopToken 置位注册表中的 threading.Event——执行器在应用循环边界停止派发
+        新应用、exec_in_pod 读循环（1s 轮询）关闭终端 WebSocket 中断在跑命令，
+        远端终端会话随连接关闭被网关回收，Pod 内无残留进程。
+        Agent 不校验凭证（stop 链路不解析 Cookie），Agent 离线时如实返回错误。
+
+        :param agent_code: 目标 Agent 编码（执行探查任务的那个）
+        :param stop_token: 探查请求下发时携带的停止令牌
+        :return: Agent 端确认结果（success/message）
+        """
+        token = str(stop_token or "").strip()
+        if not token:
+            raise ValueError("缺少停止令牌（stopToken）")
+        message = {
+            "requestType": BACKEND_LOG_REQUEST_TYPE,
+            "action": "stop",
+            "stopToken": token,
+        }
+        logger.info(f"下发后端日志探查停止指令 | agent_code={agent_code}, stopToken={token[:8]}...")
+        response = await send_message_cross_process(agent_code, message, timeout_seconds=15)
+        return cls._normalize_response(response, agent_code, "stop")
 
     @classmethod
     def _normalize_response(cls, response: Any, agent_code: str, action: str) -> dict[str, Any]:

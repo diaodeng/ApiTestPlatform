@@ -26,6 +26,7 @@
     listTicketBackendLogRecords,
     probeTicketBackendLog,
     saveTicketBackendLogConfig,
+    stopTicketBackendLogProbe,
   } from '@/api/ticket/logPull';
 
   const props = defineProps({
@@ -250,7 +251,7 @@
     { key: 'podTimeoutSec', label: '单 Pod 超时（秒）', min: 5, max: 300, tip: '单实例命令超时', defaultKey: 'podTimeoutSec' },
     { key: 'locateTimeoutSec', label: 'locate 总超时（秒）', min: 5, max: 600, tip: '探测阶段整体超时', defaultKey: 'locateTimeoutSec' },
     { key: 'fetchLinesPerPod', label: '每应用行数', min: 1, max: 1000, tip: 'fetch 每应用最大拉取行数', defaultKey: 'fetchLinesPerPod' },
-    { key: 'maxProbePodsPerApp', label: '每应用实例上限', min: 1, max: 20, tip: '单应用最多探测的实例数', defaultKey: 'maxProbePodsPerApp' },
+    { key: 'maxProbePodsPerApp', label: '每应用实例上限', min: 1, max: 50, tip: '单应用最多探测的实例数（2026-11-19 上限放宽到 50；实例多的应用建议先探测再从命中行拉取）', defaultKey: 'maxProbePodsPerApp' },
     { key: 'activeDirMinutes', label: '活跃目录窗口（分钟）', min: 5, max: 1440, tip: '近 N 分钟有写入才算活跃目录', defaultKey: 'activeDirMinutes' },
     { key: 'fetchMaxBytesM', label: '拉取上限（M）', min: 1, max: 100, tip: '单次产物字节上限（1M~100M）', unit: true, defaultKey: 'fetchMaxBytesM' },
     { key: 'artifactRetentionHours', label: '产物存活（小时）', min: 1, max: 720, tip: '产物在 Agent 保留时长', defaultKey: 'artifactRetentionHours' },
@@ -362,6 +363,44 @@
   const locateResult = ref(null);
   const fetching = ref(false);
   const fetchResult = ref(null);
+  // 当前执行中的停止令牌（前端生成 UUID 随请求下发，Agent 端登记真实中断）
+  // 与 HTTP AbortController（用户点停止后同时放弃等待响应，UI 立即复位）
+  const runningStopToken = ref('');
+  const runningAbortController = ref(null);
+
+  /** 生成请求级停止上下文：UUID 令牌 + 中断控制器（每次 locate/fetch 一份） */
+  const createStopContext = () => {
+    runningStopToken.value = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}-${Math.random().toString(36).slice(2, 10)}-${Math.random().toString(36).slice(2, 10)}`;
+    runningAbortController.value = new AbortController();
+  };
+
+  /** 复位执行中状态（响应返回/停止/异常统一走这里） */
+  const resetStopContext = () => {
+    runningStopToken.value = '';
+    runningAbortController.value = null;
+  };
+
+  /**
+   * 手动停止执行中的探查/拉取（真实中断）：
+   * 1. 调 stop 接口按令牌通知 Agent 置位停止事件——执行器停止派发新应用、
+   *    在跑命令 ≤1s 内关终端 WS 中断（远端会话被回收，Pod 无残留进程）；
+   * 2. 同时 abort 本地 HTTP 等待——Agent 稍后回传的最终结果不再展示（已放弃）。
+   */
+  const handleStopProbe = async () => {
+    if (!runningStopToken.value) return;
+    const agentCode = (form.value.agentCode || '').trim();
+    try {
+      await stopTicketBackendLogProbe({ agentCode, stopToken: runningStopToken.value });
+      proxy.$modal.msgSuccess('停止指令已下发，执行中任务将尽快中断');
+    } catch (e) {
+      proxy.$modal.msgError(e?.message || '停止指令下发失败');
+    }
+    // 无论 stop 接口是否成功都放弃本次响应等待（失败时执行会自然跑完或超时）
+    runningAbortController.value?.abort();
+  };
+
+  /** 凭证失效统一判定：errorCode=CREDENTIAL_EXPIRED（Agent 结果顶层标记） */
+  const isCredentialExpired = result => result?.errorCode === 'CREDENTIAL_EXPIRED';
 
   const handleLocate = async () => {
     const err = validateForm();
@@ -369,19 +408,23 @@
     locating.value = true;
     locateResult.value = null;
     fetchResult.value = null;
+    createStopContext();
     try {
-      const res = await probeTicketBackendLog(buildPayload('locate'));
+      const res = await probeTicketBackendLog({ ...buildPayload('locate'), stopToken: runningStopToken.value });
       locateResult.value = res?.data || res || null;
       if (locateResult.value?.success === false) {
         proxy.$modal.msgError(locateResult.value?.message || '探测无结果');
       } else {
         const hits = (locateResult.value?.probedApps || []).filter(a => (a.hitFiles || []).length);
-        if (hits.length) proxy.$modal.msgSuccess(`探测完成：${hits.length} 个应用命中`);
+        if (locateResult.value?.stopped) proxy.$modal.msgWarning('探测已手动停止，以下为停止前的部分结果');
+        else if (hits.length) proxy.$modal.msgSuccess(`探测完成：${hits.length} 个应用命中`);
         else proxy.$modal.msgWarning('探测完成：所有候选应用均未命中（详见跳过原因）');
       }
     } catch (e) {
-      proxy.$modal.msgError(e?.message || '探测失败');
+      // 用户主动停止触发的本地 abort 不当错误弹（真实停止由 stop 接口确认）
+      if (e?.code !== 'ERR_CANCELED') proxy.$modal.msgError(e?.message || '探测失败');
     } finally {
+      resetStopContext();
       locating.value = false;
     }
   };
@@ -392,21 +435,24 @@
     fetching.value = true;
     fetchResult.value = null;
     locateResult.value = null;
+    createStopContext();
     try {
-      const res = await probeTicketBackendLog(buildPayload('fetch'));
+      const res = await probeTicketBackendLog({ ...buildPayload('fetch'), stopToken: runningStopToken.value });
       fetchResult.value = res?.data || res || null;
       if (fetchResult.value?.success === false) {
         proxy.$modal.msgError(fetchResult.value?.message || '拉取失败');
       } else if ((fetchResult.value?.pods || []).length) {
-        proxy.$modal.msgSuccess(`拉取完成：${fetchResult.value.totalLines || 0} 行`);
+        if (fetchResult.value?.stopped) proxy.$modal.msgWarning('拉取已手动停止，以下为停止前的部分结果');
+        else proxy.$modal.msgSuccess(`拉取完成：${fetchResult.value.totalLines || 0} 行`);
         // 拉取成功后刷新历史（已加载过才刷新，避免首次点开就请求）
         if (historyLoaded.value) loadHistory();
       } else {
         proxy.$modal.msgWarning('拉取完成：无命中内容（可先探测应用查看哪些应用有该内容）');
       }
     } catch (e) {
-      proxy.$modal.msgError(e?.message || '拉取失败');
+      if (e?.code !== 'ERR_CANCELED') proxy.$modal.msgError(e?.message || '拉取失败');
     } finally {
+      resetStopContext();
       fetching.value = false;
     }
   };
@@ -684,6 +730,19 @@
     }
   };
 
+  /** 实时结果"命令"按钮（2026-11-19 替代结果区折叠区）：直接复用命令轨迹弹窗，
+   *  数据就在结果里（locateResult/fetchResult.commands），不再请求详情 */
+  const openLiveCommands = result => {
+    const rows = result?.commands || [];
+    if (!rows.length) {
+      proxy.$modal.msg('本次执行没有命令轨迹');
+      return;
+    }
+    commandsDialogRows.value = rows;
+    commandsDialogTitle.value = `执行命令（${(result?.action === 'locate' ? '探测' : '拉取')} · ${rows.length} 条）`;
+    commandsDialogOpen.value = true;
+  };
+
   /** 按 Agent+资源引用直接查看（历史查看与实时查看共用分页正文链路） */
   const viewContentByResource = (agentCode, podRef) => {
     if (!podRef?.resourceId || !podRef?.sha256) return;
@@ -840,10 +899,12 @@
         </el-col>
       </el-row>
       <el-form-item>
-        <el-button type="primary" :loading="locating" :disabled="!probeEnabled" @click="handleLocate">
+        <el-button v-if="locating" type="danger" @click="handleStopProbe">停止探测</el-button>
+        <el-button v-else type="primary" :disabled="!probeEnabled" @click="handleLocate">
           探测应用（locate）
         </el-button>
-        <el-button type="success" :loading="fetching" :disabled="!probeEnabled" @click="handleFetch">
+        <el-button v-if="fetching" type="danger" @click="handleStopProbe">停止拉取</el-button>
+        <el-button v-else type="success" :disabled="!probeEnabled" @click="handleFetch">
           拉取日志（fetch）
         </el-button>
         <el-button :disabled="!probeEnabled" @click="openCapsOverride">
@@ -855,7 +916,27 @@
 
     <!-- 结果区：直显（探测结果与拉取结果互斥），历史收折叠面板 -->
     <template v-if="locateResult">
-      <div class="result-block-title">探测结果（参与图谱）</div>
+      <!-- 凭证失效醒目提示：不再埋进"跳过应用"折叠区，用户一眼可见修复动作 -->
+      <el-alert
+        v-if="isCredentialExpired(locateResult)"
+        type="error"
+        :closable="false"
+        show-icon
+        class="mb8"
+        title="探查凭证已过期或无效：请在探查配置页重新刷新/绑定凭证后再执行"
+        :description="locateResult.message"
+      />
+      <div class="result-block-title">
+        探测结果（参与图谱）{{ locateResult.stopped ? '（已手动停止，以下为部分结果）' : '' }}
+        <el-button
+          v-if="(locateResult.commands || []).length"
+          link
+          type="primary"
+          size="small"
+          class="ml4"
+          @click="openLiveCommands(locateResult)"
+        >执行命令（{{ locateResult.commands.length }}）</el-button>
+      </div>
       <el-table :data="locateResult.probedApps || []" size="small" class="mb8">
         <el-table-column label="应用" prop="app" width="180">
           <template #default="scope">
@@ -872,7 +953,7 @@
             <span v-else>-</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="80" align="center">
+        <el-table-column label="操作" width="120" align="center">
           <template #default="scope">
             <el-button
               v-if="(scope.row.hitFiles || []).length"
@@ -884,30 +965,36 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-collapse v-if="(locateResult.skippedApps || []).length || (locateResult.commands || []).length">
-        <el-collapse-item v-if="(locateResult.skippedApps || []).length" :title="`跳过应用（${(locateResult.skippedApps || []).length}）`">
+      <el-collapse v-if="(locateResult.skippedApps || []).length">
+        <el-collapse-item :title="`跳过应用（${(locateResult.skippedApps || []).length}）`">
           <div v-for="s in locateResult.skippedApps" :key="s.app" class="skip-line">
             {{ s.app }}: {{ s.reason }}
-          </div>
-        </el-collapse-item>
-        <el-collapse-item v-if="(locateResult.commands || []).length" :title="`执行命令（${(locateResult.commands || []).length}）`">
-          <div class="command-trace-help">Agent 在各实例终端实际执行的命令全文（含目录发现与假阳性二次确认），按执行顺序展示：</div>
-          <div v-for="(c, i) in locateResult.commands" :key="i" class="command-trace-item">
-            <div class="command-trace-pod">
-              {{ c.pod || '-' }}
-              <el-tag v-if="c.endReason && c.endReason !== 'cmd_end'" type="warning" size="small" class="ml4">
-                {{ c.endReason }}
-              </el-tag>
-            </div>
-            <pre class="command-trace-cmd">{{ c.command }}</pre>
           </div>
         </el-collapse-item>
       </el-collapse>
     </template>
     <template v-else-if="fetchResult">
+      <!-- 凭证失效醒目提示（同探测结果） -->
+      <el-alert
+        v-if="isCredentialExpired(fetchResult)"
+        type="error"
+        :closable="false"
+        show-icon
+        class="mb8"
+        title="探查凭证已过期或无效：请在探查配置页重新刷新/绑定凭证后再执行"
+        :description="fetchResult.message"
+      />
       <div class="result-block-title">
         拉取结果
-        <span class="form-tip">总 {{ fetchResult.totalLines || 0 }} 行 / {{ formatSize(fetchResult.totalBytes) }}{{ fetchResult.truncated ? ' · 已截断' : '' }} · {{ fetchResult.elapsedMs }}ms</span>
+        <span class="form-tip">总 {{ fetchResult.totalLines || 0 }} 行 / {{ formatSize(fetchResult.totalBytes) }}{{ fetchResult.truncated ? ' · 已截断' : '' }} · {{ fetchResult.elapsedMs }}ms{{ fetchResult.stopped ? ' · 已手动停止（部分结果）' : '' }}</span>
+        <el-button
+          v-if="(fetchResult.commands || []).length"
+          link
+          type="primary"
+          size="small"
+          class="ml4"
+          @click="openLiveCommands(fetchResult)"
+        >执行命令（{{ fetchResult.commands.length }}）</el-button>
       </div>
       <template v-if="(fetchResult.pods || []).length">
         <el-table :data="fetchResult.pods" size="small" class="mb8">
@@ -944,22 +1031,10 @@
         class="mb8"
         title="无命中内容：日志可能已滚动清理，或该 tid 未经过所选应用（可先探测应用确认参与实例）；历史日志请确认已勾选深度探查"
       />
-      <el-collapse v-if="(fetchResult.skippedApps || []).length || (fetchResult.commands || []).length">
-        <el-collapse-item v-if="(fetchResult.skippedApps || []).length" :title="`跳过应用（${(fetchResult.skippedApps || []).length}）`">
+      <el-collapse v-if="(fetchResult.skippedApps || []).length">
+        <el-collapse-item :title="`跳过应用（${(fetchResult.skippedApps || []).length}）`">
           <div v-for="s in fetchResult.skippedApps" :key="s.app" class="skip-line">
             {{ s.app }}: {{ s.reason }}
-          </div>
-        </el-collapse-item>
-        <el-collapse-item v-if="(fetchResult.commands || []).length" :title="`执行命令（${(fetchResult.commands || []).length}）`">
-          <div class="command-trace-help">Agent 在各实例终端实际执行的命令全文（含目录发现），按执行顺序展示：</div>
-          <div v-for="(c, i) in fetchResult.commands" :key="i" class="command-trace-item">
-            <div class="command-trace-pod">
-              {{ c.pod || '-' }}
-              <el-tag v-if="c.endReason && c.endReason !== 'cmd_end'" type="warning" size="small" class="ml4">
-                {{ c.endReason }}
-              </el-tag>
-            </div>
-            <pre class="command-trace-cmd">{{ c.command }}</pre>
           </div>
         </el-collapse-item>
       </el-collapse>
@@ -1080,10 +1155,11 @@
               @update:model-value="vals => { selectedFileMap[appItem.app] = new Set(vals); }"
               class="file-list-group"
             >
-              <!-- 每行一个文件：名称（截断展示）+ 大文件标 + 大小 + 更新时间 -->
+              <!-- 每行一个文件：名称（截断展示）+ 大文件标 + gz 归档标 + 大小 + 更新时间 -->
               <el-checkbox v-for="f in appItem.files" :key="f.name" :value="f.name" class="file-row">
                 <span class="file-row-name" :title="f.name">{{ f.name }}</span>
                 <el-tag v-if="f.large" type="danger" size="small" class="ml4">大</el-tag>
+                <el-tag v-if="f.gz" type="warning" size="small" class="ml4">压</el-tag>
                 <span class="file-row-size">{{ formatSize(f.sizeBytes) }}</span>
                 <span class="file-row-mtime">{{ f.mtime || '-' }}</span>
               </el-checkbox>
@@ -1272,12 +1348,7 @@
     align-items: center;
     gap: 8px;
   }
-  /* 命令执行轨迹（2026-11-17 命令可见性）：实时结果折叠块与历史命令弹窗共用 */
-  .command-trace-help {
-    color: var(--el-text-color-secondary);
-    font-size: 12px;
-    margin-bottom: 8px;
-  }
+  /* 命令执行轨迹（2026-11-17 命令可见性；2026-11-19 起实时结果也走命令弹窗） */
   .command-trace-item {
     margin-bottom: 10px;
   }

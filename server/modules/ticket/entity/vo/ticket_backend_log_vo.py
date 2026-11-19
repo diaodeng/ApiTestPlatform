@@ -58,6 +58,11 @@ class TicketBackendLogProbeRequestModel(BaseModel):
         default=None, alias="capsOverride",
         description="执行参数覆盖（执行参数弹窗；白名单键+正数校验，合并进 runtime.caps）",
     )
+    stop_token: str | None = Field(
+        default=None, alias="stopToken",
+        description="用户手动停止令牌（前端生成的 UUID）：locate/fetch 携带用于登记可中断任务，"
+                    "action=stop 时按同一令牌真实中断（Agent 端置位停止事件）",
+    )
 
     def normalize(self) -> None:
         """提交前归一化：去空白、校验 action。"""
@@ -82,3 +87,5 @@ class TicketBackendLogProbeRequestModel(BaseModel):
             self.date_filter = date_raw
         else:
             self.date_filter = None
+        # 停止令牌归一化（前端生成的 UUID，去空白剔空）
+        self.stop_token = str(self.stop_token or "").strip() or None

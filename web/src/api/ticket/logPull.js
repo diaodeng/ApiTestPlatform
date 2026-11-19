@@ -401,6 +401,16 @@ export function getTicketBackendLogContent(data) {
   });
 }
 
+// 手动停止执行中的探查/拉取任务（按 stopToken 真实中断，Agent 端关终端 WS 回收会话）
+export function stopTicketBackendLogProbe(data) {
+  return request({
+    url: '/ticket/backend-log/stop',
+    method: 'post',
+    data,
+    timeout: 30000,
+  });
+}
+
 // 后端日志拉取记录分页查询（历史页签；rows/total 顶层契约）
 export function listTicketBackendLogRecords(query) {
   return request({
