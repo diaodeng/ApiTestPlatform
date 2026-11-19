@@ -2080,7 +2080,7 @@
   <el-dialog
     v-model="aiTaskHistoryOpen"
     title="AI任务历史"
-    width="1380px"
+    width="min(1380px, 94vw)"
     append-to-body
     destroy-on-close
     :close-on-click-modal="false"
