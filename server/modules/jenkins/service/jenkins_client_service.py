@@ -111,9 +111,20 @@ class JenkinsClientService:
 
     @classmethod
     async def request_text(
-        cls, db, base_url: str, binding_id: int | None, path: str, params: dict | None = None
+        cls,
+        db,
+        base_url: str,
+        binding_id: int | None,
+        path: str,
+        params: dict | None = None,
+        allow_status: set[int] | None = None,
     ) -> tuple[str, dict[str, str]]:
-        """GET 请求返回清洗 ANSI 后的文本与响应头字典（供 progressiveText 增量协议使用）。"""
+        """GET 请求返回清洗 ANSI 后的文本与响应头字典（供 progressiveText 增量协议使用）。
+
+        allow_status：额外放行的非 2xx 状态码集合。场景：新版 Jenkins（实测 2.555.2）
+        对 GET /job/{job}/build?delay=0sec 返回 405，但响应体就是完整的参数化构建表单
+        HTML（动态参数选项服务端渲染在内），解析选项兜底需要放行 405 读体。
+        """
         cls.check_base_url(base_url)
         url = f"{base_url.rstrip('/')}{path}"
         headers = await cls.resolve_auth_headers(db, binding_id, base_url)
@@ -126,7 +137,7 @@ class JenkinsClientService:
         except httpx.HTTPError as exc:
             logger.warning(f"Jenkins 日志请求失败: url={url}，错误={type(exc).__name__}: {exc}")
             raise JenkinsClientError(f"Jenkins 连接失败：{type(exc).__name__}") from exc
-        cls._raise_for_status(response, url)
+        cls._raise_for_status(response, url, allow_status=allow_status)
         text = response.content.decode("utf-8", errors="replace")
         # 头键统一小写（httpx 原始 Headers 大小写不敏感，转普通 dict 后不再兼容大写键）
         return cls.strip_ansi(text), {
@@ -181,10 +192,14 @@ class JenkinsClientService:
             return {}
 
     @classmethod
-    def _raise_for_status(cls, response: httpx.Response, url: str) -> None:
-        """统一错误转译：401/403/404/5xx 各给出可直接展示的中文提示。"""
+    def _raise_for_status(cls, response: httpx.Response, url: str, allow_status: set[int] | None = None) -> None:
+        """统一错误转译：401/403/404/5xx 各给出可直接展示的中文提示。
+
+        allow_status 中的状态码视为成功（用于响应体本身可用的非 2xx 场景，如新版
+        Jenkins 表单页 405 带完整 HTML）。
+        """
         code = response.status_code
-        if 200 <= code < 400:
+        if 200 <= code < 400 or (allow_status and code in allow_status):
             return
         if code in (401, 403):
             raise JenkinsClientError(

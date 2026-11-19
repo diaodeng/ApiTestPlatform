@@ -3,10 +3,20 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-11-18
+updated: 2026-11-19
 ---
 
 # 操作日志
+
+## [2026-11-19] FIX | App Jenkins 动态参数（BRANCH 分支）恢复下拉选择
+
+- 背景：App「Jenkins构建」触发 QTR 任务时 BRANCH 分支参数一直是文本手输；用户确认 Jenkins Git Parameter/Active Choices 插件已装且 Web 端正常，要求 App 支持下拉。
+- dev 代查（绑定3，pymysql 只读取凭证解密 + urllib 直调）：QTR 参数里 BRANCH 是 `org.biouno.unochoice.ChoiceParameter`（Active Choices，非 Git Parameter），api/json 无 choices、插件 fill 端点 404；但新版 Jenkins（2.555.2）把动态参数选项**服务端渲染**进参数化构建表单 `<select>`——表单 HTML 兜底路线本来就能通。
+- 根因（两个叠加）：①`_fetch_choices_from_form` 老定位标记 `name="value.{参数名}"` 只适配旧版表单，2.555.2 的参数名在隐藏 input `<input name="name" type="hidden" value="...">` 中、select 统一 `name="value"`，定位失败→选项空→`choicesMissing` 降级文本；②新版对 `GET /job/{job}/build?delay=0sec` 返回 HTTP 405 但**响应体即完整表单**，`request_text` 状态码校验直接抛错，表单根本没被读到（wiki 11-14 摸底"405 稳定复现"的真正含义：表单在 405 体里，当时按错误丢弃了）。
+- 修复：`jenkins_job_service.py` 新增 `_extract_select_window_by_hidden_input`（隐藏 input 定位 + 按 `</select>` 收口防同页多参数共用 name="value" 误吞），失败回退老标记；`jenkins_client_service.py` 的 `request_text`/`_raise_for_status` 加 `allow_status` 参数放行 405 读体。App 端零改动（choice 渲染链路原有）。
+- 验证：dev QTR 端到端 `get_job_detail` 实测 BRANCH 返回 choice+8 分支；`tests/test_jenkins_form_choices.py` 7 passed（两代表单/跨参数污染/无收口降级/405 放行）；ruff 过。
+- 部署：仅服务端重启。
+- 教训：摸底结论要区分"接口报错"与"错误响应体仍可用"——405 带完整表单体是新版 Jenkins 的常态而非不可复现的偶发；表单结构是 Jenkins 版本强相关资产，HTML 解析必须双代兼容。
 
 ## [2026-11-18] FIX | 相似工单归因按钮未隐藏（投影白名单丢失issueId）
 

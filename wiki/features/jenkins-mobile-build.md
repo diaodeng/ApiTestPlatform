@@ -19,7 +19,7 @@
 | 认证 | Basic + API Token 有效；Jenkins ≥2.96 对 API Token 豁免 CSRF crumb（POST 201/302 均无 crumb 成功）。后端保留 403 自动取 crumb 重试兜底（老版本实例）。 |
 | 触发 | `POST /job/{job}/buildWithParameters` → 201 + `Location: .../queue/item/{id}/`；队列项 `/queue/item/{id}/api/json` 轮询 `executable.number` 关联构建号；LeftItem 语义注意。 |
 | 日志 | `logText/progressiveText?start=` 增量协议（`X-Text-Size`/`X-More-Data`）；日志中混有 ansicolor 压缩 ANSI 帧（`ha:////...` Base64），必须清洗（实测 35621 字节 → 21891 字符）。 |
-| 参数 | `ChoiceParameterDefinition` 在 api/json 暴露 `choices`；**Active Choices（unochoice）不暴露**，且构建表单 HTML 对 API Token 会话的 GET 稳定 405（早期一次成功不可复现），插件专用端点 404。结论：`choicesMissing=true` 降级为文本输入预填默认值。 |
+| 参数 | `ChoiceParameterDefinition` 在 api/json 暴露 `choices`；**Active Choices（unochoice）不暴露**，插件专用端点 404。2026-11-19 实测修正：新版 Jenkins（2.555.2）对 `GET /job/{job}/build?delay=0sec` 返回 **405 但响应体即完整参数化构建表单 HTML**（unochoice 动态参数选项已服务端渲染进 `<select>`），`request_text` 放行 405 读体后解析选项成功——BRANCH 分支参数恢复下拉（此前降级文本的根因有二：①表单定位标记 `name="value.{参数名}"` 只适配旧版，新版参数名在隐藏 input `<input name="name" type="hidden" value="...">` 中、select 统一 `name="value"`，须两代兼容定位+按 `</select>` 收口；②405 被状态码校验拦截读不到表单）。测试：`tests/test_jenkins_form_choices.py`。 |
 | 报告 | 该实例 `testReport` 404、构建产物为空（未发布 JUnit/HTML 报告），报告页暂缓，后端已预留位。 |
 
 **关键缺陷教训**：httpx `Headers` 大小写不敏感，转普通 dict 后 `location`/`x-text-size` 均为小写键，调用方必须用小写键取（已统一在 client service 规范化为小写）。
