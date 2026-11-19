@@ -18,6 +18,15 @@ updated: 2026-11-19
 - 部署：仅服务端重启。
 - 教训：摸底结论要区分"接口报错"与"错误响应体仍可用"——405 带完整表单体是新版 Jenkins 的常态而非不可复现的偶发；表单结构是 Jenkins 版本强相关资产，HTML 解析必须双代兼容。
 
+## [2026-11-18] FIX | 大数据查询编辑器分隔条拖动方向反了
+
+- 触发：用户反馈分隔条「向下拉查询区域变小、向上拉变大」，与鼠标反向移动很怪。
+- 根因：`web/src/views/unidata/index.vue` `startEditorResize` 位移写成 `startY - clientY`（向上为正），与「拖动分隔条跟随鼠标」的通用约定相反；编辑器高度 = 起始高度 + 位移，故向下拖反而压缩编辑器。
+- 实现：改为 `clientY - startY`（向下为正，编辑器变高、结果区压缩），1:1 跟随鼠标；拖动期间置 `document.body.style.userSelect='none'`、松手恢复，避免快速拖动误选文本。上下限（120px ~ 卡片 body 高度-170px）与 localStorage 记忆保持原样。
+- 全库同类实现盘点：工单日志查看器分栏（按指针绝对位置算 `--split-ratio`，且已锁 userSelect/cursor）、日志命中表列宽手柄（`startWidth + deltaX`）、HRM 共享 Ace 编辑器高度（`startHeight + diff`）、HRM split-window（`leftStartWidth + deltaX`）、JSON 工具原生 `el-splitter` 方向均正确——方向反了仅此一处。遗留观察：HRM 共享 Ace 编辑器 mouseleave 定时器会继续 ±5px 自动改高、正常拖动无上下限，未在本次改动范围。
+- 验证：`npm run build:prod` 通过；GitNexus impact `startEditorResize` 风险 LOW、仅模板一处调用。
+- 文档：`web/public/docs/unidata_query.md` 分隔条说明补方向；更新记录 `updates/2026-11-18-unidata-split-bar-direction.md`。
+
 ## [2026-11-18] FIX | 相似工单归因按钮未隐藏（投影白名单丢失issueId）
 
 - 背景：用户报 prod INC00001846424 与相似工单 INC00001939452/INC00001857539 已同属一问题但"归入同一问题"按钮仍显示。

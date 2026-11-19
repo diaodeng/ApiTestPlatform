@@ -825,7 +825,8 @@ function toggleEditorCollapsed() {
   persistEditorLayout()
 }
 
-/* 拖动分隔条调整编辑器高度：向上拖增大编辑器、结果区随之压缩；下限 120px，上限留出结果区最小可读空间。 */
+/* 拖动分隔条调整编辑器高度：分隔条跟随鼠标——向下拖增大编辑器、结果区随之压缩，向上拖反之；
+   下限 120px，上限留出结果区最小可读空间。 */
 function startEditorResize(event) {
   if (editorCollapsed.value) return
   event.preventDefault()
@@ -837,14 +838,18 @@ function startEditorResize(event) {
     return body ? body.clientHeight - 170 : 480
   }
   const onMove = moveEvent => {
-    const next = startHeight + (startY - moveEvent.clientY)
+    // 位移量取「鼠标当前 Y - 起始 Y」：向下为正，编辑器高度随之增大，保证分隔条与鼠标同向移动
+    const next = startHeight + (moveEvent.clientY - startY)
     editorHeight.value = Math.round(Math.min(Math.max(next, 120), Math.max(200, maxEditorHeight())))
   }
   const onUp = () => {
     persistEditorLayout()
+    document.body.style.userSelect = ''
     document.removeEventListener('mousemove', onMove)
     document.removeEventListener('mouseup', onUp)
   }
+  // 拖动期间锁定文本选择，避免快速拖动时误选中编辑器/表格内容
+  document.body.style.userSelect = 'none'
   document.addEventListener('mousemove', onMove)
   document.addEventListener('mouseup', onUp)
 }
