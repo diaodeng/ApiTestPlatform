@@ -907,6 +907,16 @@
         <el-button v-else type="success" :disabled="!probeEnabled" @click="handleFetch">
           拉取日志（fetch）
         </el-button>
+        <FormFieldHelp
+          class="exec-help-icon"
+          placement="bottom"
+          content="【探测/拉取执行逻辑】
+· 扫描范围：默认只扫各实例活跃目录下的小文件（<200M），秒级；
+· 深度探查：文件不限大小、目录不限活性，历史 tid 必备，分钟级；
+· gz 归档（.gz 压缩包）：勾选深度探查、圈定了 gz 文件、或选择了历史日期时自动附带 zgrep 解压检索；只勾深度探查、不填日期不选文件时——gz 归档会全部扫描（上限 100 个包，归档积累多月时较慢）；gz 都带日期，查某天的日志时选上对应日期可把 gz 范围同步收窄、快很多；
+· 实例数：tid 模式首个实例命中即收（其余实例自动终止）；从探测结果行点「拉取」会自动按命中实例圈定，秒级返回；
+· 执行期间按钮变为「停止」，点击真实中断（约 1 秒内，容器无残留进程），返回已完成的部分结果。"
+        />
         <el-button :disabled="!probeEnabled" @click="openCapsOverride">
           执行参数
           <el-badge v-if="capsOverrideActive" :value="'覆'" class="ml4" />
@@ -1504,6 +1514,11 @@
   }
   .mb8 {
     margin-bottom: 8px;
+  }
+  /* 探测/拉取按钮旁的执行逻辑问号：与按钮行内对齐 */
+  .exec-help-icon {
+    margin-left: 6px;
+    margin-right: 4px;
   }
   .history-toolbar {
     display: flex;
