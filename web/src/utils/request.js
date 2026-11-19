@@ -112,6 +112,13 @@ service.interceptors.request.use(config => {
     config.url = url;
   }
   if (!isRepeatSubmit && (config.method === 'post' || config.method === 'put')) {
+    // multipart 上传（FormData）跳过防重复提交校验：
+    // 浏览器原生 FormData 被 JSON.stringify 序列化后恒为 '{}'，与文件内容无关，
+    // 同一毫秒窗口内并发上传多个文件（如一次粘贴多个附件/截图）会被误判为重复提交，
+    // 第 2..N 个请求直接被拦截 reject，表现为"粘贴多个文件只有一个上传成功"。
+    if (config.data instanceof FormData) {
+      return config;
+    }
     const requestObj = {
       url: config.url,
       data: typeof config.data === 'object' ? JSON.stringify(config.data) : config.data,

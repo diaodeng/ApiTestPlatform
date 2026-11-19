@@ -1668,37 +1668,48 @@ class TicketMessageSyncService:
                     )
                 reply_content = f"{reply_prefix}：{feishu_content}"
                 try:
-                    post_rows: list[list[dict[str, Any]]] | None = None
-                    if image_keys:
-                        # 带图评论走 post 富文本回帖分支：单条消息承载前缀+正文+全部图片。
-                        # 有结构化片段时按原文顺序穿插构建（文本/@/图片混排，图片独立成行与既有形态一致）；
-                        # 无片段（旧数据）时 @占位已替换为 <at> 标签字符串，拆为 text/at 元素、每图独立一行。
-                        if comment_segments:
-                            post_rows = cls._build_post_rows_from_segments(f"{reply_prefix}：", comment_segments)
-                        else:
-                            from modules.ticket.service.sync.ticket_feishu_group_member_service import (
-                                TicketFeishuGroupMemberService as _GroupMemberService,
-                            )
-
-                            post_rows = [
-                                _GroupMemberService.build_post_text_elements(
-                                    f"{reply_prefix}：{feishu_content}"
+                    feishu_result = {"skipped": False}
+                    # 纯文件评论（无正文文本、无图片）：不再发送"前缀：" 空正文回帖，
+                    # 只逐个发送文件消息，避免飞书会话出现一条空消息
+                    if not feishu_content.strip() and not image_keys:
+                        feishu_result["filesOnly"] = True
+                        logger.info(
+                            f"评论仅含文件，跳过空正文回帖: ticket_no={ticket.ticket_no}, "
+                            f"file_count={len(comment_files)}"
+                        )
+                    else:
+                        post_rows: list[list[dict[str, Any]]] | None = None
+                        if image_keys:
+                            # 带图评论走 post 富文本回帖分支：单条消息承载前缀+正文+全部图片。
+                            # 有结构化片段时按原文顺序穿插构建（文本/@/图片混排，图片独立成行与既有形态一致）；
+                            # 无片段（旧数据）时 @占位已替换为 <at> 标签字符串，拆为 text/at 元素、每图独立一行。
+                            if comment_segments:
+                                post_rows = cls._build_post_rows_from_segments(f"{reply_prefix}：", comment_segments)
+                            else:
+                                from modules.ticket.service.sync.ticket_feishu_group_member_service import (
+                                    TicketFeishuGroupMemberService as _GroupMemberService,
                                 )
-                            ]
-                            for image_key in image_keys:
-                                post_rows.append([{"tag": "img", "image_key": image_key}])
-                    feishu_result = TicketSyncNotifyService.send_feishu_thread_reply(
-                        app_id=app_id,
-                        app_secret=app_secret,
-                        message_id=anchor_message_id,
-                        content=reply_content,
-                        reply_in_thread=True,
-                        post_rows=post_rows,
-                    )
-                    feishu_result["skipped"] = False
-                    feishu_result["mentionResolved"] = mention_resolved
-                    if image_keys:
-                        feishu_result["postImageCount"] = len(image_keys)
+
+                                post_rows = [
+                                    _GroupMemberService.build_post_text_elements(
+                                        f"{reply_prefix}：{feishu_content}"
+                                    )
+                                ]
+                                for image_key in image_keys:
+                                    post_rows.append([{"tag": "img", "image_key": image_key}])
+                        reply_result = TicketSyncNotifyService.send_feishu_thread_reply(
+                            app_id=app_id,
+                            app_secret=app_secret,
+                            message_id=anchor_message_id,
+                            content=reply_content,
+                            reply_in_thread=True,
+                            post_rows=post_rows,
+                        )
+                        feishu_result.update(reply_result)
+                        feishu_result["skipped"] = False
+                        feishu_result["mentionResolved"] = mention_resolved
+                        if image_keys:
+                            feishu_result["postImageCount"] = len(image_keys)
                     # 本地上传文件：post 富文本不支持 file 元素（dev 实测 230001），
                     # 文件逐个以 msg_type=file 独立话题回复发送（在正文回帖之后），
                     # 单个失败仅记录该文件结果，不回滚已发出的正文回帖
