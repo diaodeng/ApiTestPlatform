@@ -42,33 +42,34 @@ html.dark {
       }
     }
 
-    // 二级菜单：底色与一级保持一致（此前用更浅的 #26282c 形成通栏亮带，
-    // 视觉上比一级还抢眼、层级反转）；层级感改由文字亮度体现——
-    // 子项文字比一级稍暗，激活项仍由主题色高亮，悬停轻微提亮底色
+    // 二级菜单：底色略浅于一级（用户反馈"反转后更舒服"——父级深、子级浅，
+    // 展开的子区域呈现轻微"抬升"感，与常见暗色后台一致）；文字亮度同步
+    // 提到与一级相同（层级由底色表达，文字不再刻意压暗）
     .el-menu .el-menu-item,
     .el-menu .el-sub-menu__title,
     .nest-menu .el-sub-menu > .el-sub-menu__title {
-      background-color: #1d1e1f !important;
-      color: #8a94a6 !important;
+      background-color: #242628 !important;
+      color: #bfcbd9 !important;
 
       &:hover {
-        background-color: #242628 !important;
-        color: #bfcbd9 !important;
+        background-color: #2a2c2f !important;
+        color: #e5eaf3 !important;
       }
     }
   }
 
-  // 折叠后弹出的子菜单浮层（挂 body，原 hover 是浅色遮罩）
+  // 折叠后弹出的子菜单浮层（挂 body）：与展开态二级菜单同款浅底（#242628）
   .el-menu--vertical .el-menu {
-    background-color: #1d1e1f;
+    background-color: #242628;
 
     .el-menu-item,
     .el-sub-menu__title {
-      background-color: #1d1e1f;
+      background-color: #242628;
       color: #bfcbd9;
 
       &:hover {
-        background-color: #262727 !important;
+        background-color: #2a2c2f !important;
+        color: #e5eaf3;
       }
     }
   }
