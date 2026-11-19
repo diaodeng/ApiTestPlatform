@@ -290,6 +290,9 @@
 
 <script setup name="AiTaskExecution">
 import { ArrowDown, DataLine } from '@element-plus/icons-vue'
+import { parseTime } from '@/utils/ruoyi'
+import { useRoute } from 'vue-router'
+import { watch } from 'vue'
 import {
   getAiCallRecords,
   getAiModelTurnStats,
@@ -628,6 +631,28 @@ function parseSummary(text) {
 }
 
 getList()
+
+// 支持外部入口跳转：工单详情 AI 任务历史"调用链"按钮携带 executionId 进入时自动展开详情与调用链时间线。
+// 用 watch 而非 setup 一次性读取：页面在 tagsView keep-alive 下被缓存后再次进入不会重新执行 setup，
+// watch 才能响应第二次及以后的跳转（executionId 变化时重新展开对应记录）。
+const route = useRoute()
+function openDetailFromQuery(executionId) {
+  if (!executionId) return
+  getAiTaskExecution(String(executionId)).then(response => {
+    callRecordsOpen.value = true
+    detailData.value = response.data || {}
+    detailOpen.value = true
+    // 详情就绪后加载调用链明细（展开态下直接拉取）
+    loadCallRecords()
+  })
+}
+// 立即处理一次（首次进入，含刷新场景）
+openDetailFromQuery(route.query.executionId)
+// keep-alive 缓存期间 query 变化时再次处理
+watch(
+  () => route.query.executionId,
+  value => openDetailFromQuery(value),
+)
 </script>
 
 <style scoped>

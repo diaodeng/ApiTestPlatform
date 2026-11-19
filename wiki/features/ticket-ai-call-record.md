@@ -100,6 +100,13 @@
 - **ticketId alias bug**：统计端点裸参数 `ticket_id` 只认 `?ticket_id=`，前端契约传 camelCase `?ticketId=` 被静默忽略（工单维度过滤不生效且回显 null）。修复：`Query(default=None, alias="ticketId")`——呼应"裸参数须 Query(alias)"既有规范。
 - 统计链路验证：全局/工单维度聚合均与明细行一致；工单维度传错 ID 返回空列表（过滤真实生效）。
 
+## 体验修复与工单侧入口（2026-11-19）
+
+- **parseTime 报错（用户实报，prod 工单 00011510）**：`<script setup>` 中模板使用 `parseTime`（main.js 只挂了 globalProperties，setup 模板作用域取不到），展开调用链时间线渲染 `calledAt` 时 ReferenceError。修复：页面显式 `import { parseTime } from '@/utils/ruoyi'`。
+- **工单侧快捷入口**：`TicketDetailWithList.vue` AI 任务历史弹窗操作列新增「调用链」按钮（行含 `auditExecutionId` 才显示，任务表实体自带该列、DAO 全列返回 camelCase 后前端直接可用），`router.push('/system/aitaskexecution?executionId=...')`。
+- **审计页 query 自动展开**：`?executionId=` 进入时自动打开详情抽屉并加载调用链。⚠️用 watch 而非 setup 一次性读——tagsView keep-alive 缓存组件后二次进入不重跑 setup，watch 才能响应第二次跳转（executionId 变化重新展开）。
+- **验证环境坑（非本次代码缺陷）**：dev 环境 Vue `transition(out-in)+keep-alive` 在特定导航序列后视图切换卡死（route 已变、DOM 不换、纯菜单切换同样卡），reload 恢复——对照实验实锤与功能代码无关，关注后续是否在 prod dist 复现。
+
 ## 二期遗留（未实施）
 
 - Claude 链路逐轮明细：需启用 `--output-format stream-json` 并验证事件结构

@@ -1,5 +1,6 @@
 <script setup name="TicketDetailWithList">
   import { computed, getCurrentInstance, reactive, ref, toRefs, watch } from 'vue';
+  import { useRouter } from 'vue-router';
   import TicketDetailOverviewTab from './detail-tabs/TicketDetailOverviewTab.vue';
   import TicketDetailLogPullTab from './detail-tabs/TicketDetailLogPullTab.vue';
   import TicketDetailCollabTab from './detail-tabs/TicketDetailCollabTab.vue';
@@ -57,6 +58,8 @@
   const emit = defineEmits(['update:open', 'changed', 'closed']);
 
   const { proxy } = getCurrentInstance();
+  // 审计详情跳转用路由实例（AI任务历史操作列"调用链"入口）
+  const router = useRouter();
   const currentTicketId = ref();
   const detailOpen = computed({
     get: () => props.open,
@@ -1238,6 +1241,24 @@
     aiTaskDetailOpen.value = true;
   }
 
+  /**
+   * 跳转 AI 执行审计页面查看该任务的调用链明细。
+   * 实现过程：携带 executionId 与来源工单号跳转系统管理下的 AI 执行审计页，
+   * 审计页通过路由 query 自动展开对应记录的调用链时间线。
+   * :param row: AI 任务历史行（须含 auditExecutionId）
+   */
+  function openAiTaskCallChain(row) {
+    const executionId = row?.auditExecutionId;
+    if (!executionId) {
+      proxy.$modal.msgWarning('该任务暂无关联的审计执行记录');
+      return;
+    }
+    router.push({
+      path: '/system/aitaskexecution',
+      query: { executionId: String(executionId) },
+    });
+  }
+
   function submitAiAnalysis() {
     proxy.$refs.aiAnalysisRef.validate((valid) => {
       if (!valid) return;
@@ -2100,9 +2121,17 @@
       <el-table-column label="总 Token" width="120" align="center">
         <template #default="scope">{{ formatTokenCount(scope.row.totalTokenCount) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="230" align="center" fixed="right">
+      <el-table-column label="操作" width="290" align="center" fixed="right">
         <template #default="scope">
           <el-button link type="primary" @click="openAiTaskDetail(scope.row)">查看原文</el-button>
+          <el-button
+            v-if="scope.row.auditExecutionId"
+            link
+            type="primary"
+            @click="openAiTaskCallChain(scope.row)"
+          >
+            调用链
+          </el-button>
           <el-button
             v-if="canResendAiReply(scope.row)"
             link

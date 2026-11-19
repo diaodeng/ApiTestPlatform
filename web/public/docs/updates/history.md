@@ -1,4 +1,5 @@
 ## 2026-11-19
+- AI 执行审计调用链体验修复与工单侧快捷入口：审计详情抽屉展开调用链控制台报 `parseTime is not defined` 白屏——页面使用了全局注册的时间格式化函数但 `<script setup>` 上下文取不到，补显式 import；工单详情「AI任务历史」操作列新增「调用链」按钮（任务存在关联审计记录时显示），点击跳转审计页并自动展开对应记录的调用链时间线（审计页支持 `?executionId=` 自动展开，keep-alive 缓存场景以 watch 响应参数变化，支持反复跳转）。⚠️部署：Web 重建 dist（无后端改动）。详见：[变更记录](2026-11-18-ticket-ai-mcp-call-audit.md)，用户说明：[MCP 工具调用审计](../ticket_ai_mcp_call_audit.md)。
 - App Jenkins 动态参数恢复下拉选择：App「Jenkins构建」触发参数化构建时，分支等动态参数（Active Choices / Git Parameter，如 QTR 任务 `BRANCH`）由"文本手输"恢复为"下拉选择"——根因是 dev Jenkins 升级 2.555.2 后参数化构建表单结构变化（参数名移到隐藏 input，select 统一 name="value"），服务端表单 HTML 兜底解析的老定位标记失配导致选项解析为空、App 降级文本；另修复新版 Jenkins 对表单页 GET 返回 405（响应体即表单）被状态码校验直接拦截的问题。定位策略改为新旧两代表单兼容 + 选项按 `</select>` 收口防跨参数误吞。⚠️部署：仅服务端重启，App/Web 无需重打包。详见：[变更记录](2026-11-19-jenkins-dynamic-param-dropdown.md)，用户说明：[Jenkins构建（移动端）](../jenkins_mobile.md)。
 
 ## 2026-11-18
