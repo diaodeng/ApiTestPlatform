@@ -207,5 +207,27 @@ html.dark .theme-pilot {
   .theme-pilot-dialog {
     width: calc(100vw - 24px) !important;
     margin-top: 6vh !important;
+
+    // 窄屏弹窗表单重排：
+    // 1. 半宽项（span=12）改为一行一个——手机上两个控件挤一行放不下且 label 换行；
+    //    开关类（.el-switch）交互轻量，保持一行两个不浪费空间；
+    // 2. 左侧 label 区从 110px 收窄到 84px，给控件腾空间（"工作区根目录"5字+冒号可放下）
+    .el-row .el-col-12 {
+      max-width: 100%;
+      flex: 0 0 100%;
+
+      // 开关项豁免：el-switch 自身很窄，一行两个更紧凑
+      &:has(.el-switch) {
+        flex: 0 0 50%;
+        max-width: 50%;
+      }
+    }
+
+    .el-form {
+      .el-form-item__label {
+        // 覆盖 label-width="110px" 行内配置（EP 会生成 style width，须 !important）
+        width: 84px !important;
+      }
+    }
   }
 }
