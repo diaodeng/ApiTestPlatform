@@ -91,8 +91,15 @@ class TicketDiagResourceContentModel(BaseModel):
                 RESOURCE_TYPE_IDENTIFIER: "name",
             }
             required_key = key_by_type.get(resource_type)
-            if required_key and not str(data.get(required_key) or "").strip():
-                raise ValueError(f"资源类型 {resource_type} 必须提供 {required_key}")
+            if required_key:
+                # 模型开启 populate_by_name，请求允许 camelCase 别名（appCode/dbKey）与蛇形键两种写法，
+                # 校验器必须双键兼容读取，否则前端 camelCase content 会被误判为缺少关键标识（422）
+                value = data.get(required_key)
+                if value is None:
+                    value = data.get(to_camel(required_key))
+                if not str(value or "").strip():
+                    camel_key = to_camel(required_key)
+                    raise ValueError(f"资源类型 {resource_type} 必须提供 {required_key}（支持 {camel_key} 写法）")
         return data
 
 
