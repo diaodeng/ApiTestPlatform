@@ -227,6 +227,14 @@
         </el-select>
       </el-form-item>
     </el-col>
+    <el-col v-if="model.autoAiEnabled" :span="12">
+      <el-form-item label="MCP 自助取证" :prop="getProp('aiMcpEnabled')">
+        <el-switch v-model="model.aiMcpEnabled" inline-prompt active-text="是" inactive-text="否" />
+        <div class="form-help-text">
+          自动 AI 分析允许通过 MCP 工具自助拉取日志、检索知识与查询授权数据库
+        </div>
+      </el-form-item>
+    </el-col>
     <el-col :span="24">
       <el-form-item label="切割日志" :prop="getProp('cutLogEnabled')">
         <el-switch v-model="model.cutLogEnabled" inline-prompt active-text="是" inactive-text="否" />

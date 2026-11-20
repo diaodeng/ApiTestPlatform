@@ -698,11 +698,15 @@ class TicketSyncAutomationService:
                 automation_snapshot["notifyConfig"] = notification_config
                 if auto_ai_analysis:
                     runtime_config["autoAiEnabled"] = True
+                    # MCP 自助取证开关跟随 logPullDefaults 配置固化到拉取记录快照，供后台触发自动AI时读取。
+                    ai_mcp_enabled = bool(log_pull_defaults.get("aiMcpEnabled"))
+                    runtime_config["aiMcpEnabled"] = ai_mcp_enabled
                     runtime_config["aiAgentCode"] = ai_agent_code
                     runtime_config["aiProviderCode"] = ai_provider_code
                     # 将自动分析条件一并写入日志拉取记录，保证后台执行使用创建时快照。
                     runtime_config["autoAiAnalysisCondition"] = auto_ai_analysis_condition
                     automation_snapshot["autoAiEnabled"] = True
+                    automation_snapshot["aiMcpEnabled"] = ai_mcp_enabled
                     automation_snapshot["aiAgentCode"] = ai_agent_code
                     automation_snapshot["aiProviderCode"] = ai_provider_code
                     automation_snapshot["autoAiAnalysisCondition"] = auto_ai_analysis_condition
@@ -911,7 +915,7 @@ class TicketSyncAutomationService:
                                 )
                                 if decision.analyze_existing:
                                     # 复用记录可能是他人手工创建且未勾选自动AI的记录，
-                                    # 开关/条件/Agent/Provider 以本次自动化场景配置为准，避免被复用记录快照误跳过。
+                                    # 开关/条件/Agent/Provider/MCP 以本次自动化场景配置为准，避免被复用记录快照误跳过。
                                     ai_result = TicketLogPullService.trigger_auto_ai_analysis(
                                         db,
                                         decision.record_id,
@@ -919,6 +923,7 @@ class TicketSyncAutomationService:
                                         condition_override=auto_ai_analysis_condition,
                                         agent_code_override=ai_agent_code,
                                         provider_code_override=ai_provider_code,
+                                        mcp_enabled_override=bool(log_pull_defaults.get("aiMcpEnabled")),
                                     )
                                     cls.apply_auto_ai_result(meta, summary, ai_result)
                                 elif auto_ai_analysis:
@@ -993,6 +998,7 @@ class TicketSyncAutomationService:
                             condition_override=auto_ai_analysis_condition,
                             agent_code_override=ai_agent_code,
                             provider_code_override=ai_provider_code,
+                            mcp_enabled_override=bool(log_pull_defaults.get("aiMcpEnabled")),
                         )
                         cls.apply_auto_ai_result(meta, summary, ai_result)
                     else:

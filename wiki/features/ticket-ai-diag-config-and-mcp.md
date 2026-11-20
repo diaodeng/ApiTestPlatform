@@ -412,3 +412,33 @@ prompt 第 11 条约定：先明确业务场景/候选排查范围（`suspected_
 - 单测：`client_new/tests/test_ai_repo_root_resolution.py`（15 项）+ 既有解析回归 4 项；服务端 job 契约/AI prompt/schema 回归通过。
 - 真实环境实测：SCTASK 同款场景（SSH URL + 旧存量配置）与 trade-df 空分支场景均在本机端到端通过，源仓库分支未被污染。
 - 部署：Agent 重打包 + 服务端重启（+ dist 若需文档可见）。
+
+## 七、MCP 启用入口补齐（2026-11-20）
+
+### 背景：启用入口从未存在
+
+排查 prod 当日三单（INC00002243885 / INC00002295541 / INC00002295468，两单 system 自动提交、一单 panda 手动）发现调用链全部只有 llm_turn 明细、0 条 mcp_tool。实锤链路：`mcpEnabled` 仅是 `TicketAiAnalysisRequestModel` 字段（ticket_vo.py，默认 False），前端 `submitAiAnalysis` payload 不含它（全 web/src 无引用）、自动同步链路 `_trigger_auto_ai_analysis` 构造请求不传它；prod 全库历史任务 `analysis_context` 带 `mcpEnabled` 键数量为 **0**。P1a/P1b 的 MCP 能力只在 dev 用 API 直传 `mcpEnabled=true` 验证过，prod 从未真正启用。
+
+**未调 MCP 不需要新建记录机制**：未启用是提交时确定性事实（analysis_context 缺键 + prompt 无 MCP 段落 + 调用记录 0 行三处可零成本推断）；"启用了但 AI 没调"已可从调用链弹窗识别（dev E2E 已出现，rg 够用属预期）。
+
+### 方案拍板：单开关，不按工具拆分
+
+8 个工具不是平级关系，危险面各有既有闸门：pull_pos_logs 有每任务预算+门店白名单+时间窗上限；pull_backend_logs 有动作白名单+关键字护栏；query_datastore/list_datastore_sources 有数据源级 `ai_query_enabled` 授权开关（默认关）+ SQL 只读白名单+限额；三个只读工具读的就是平台配置。工具级开关唯一新增价值是"让 AI 少看到几个工具"，可用 prompt 表达，不值得 8 个配置项。若后续数据评估需要中间态，最多拆"取证拉取类/数据查询类"两个。
+
+### 实施落点
+
+| 层 | 改动 |
+|---|---|
+| 配置 | `ticket_sync_config_service.py` logPullDefaults 加 `aiMcpEnabled`（默认 False）+ 归一化 bool |
+| VO | `ticket_log_pull_vo.py` TicketLogPullCreateModel 加 `ai_mcp_enabled` |
+| 快照 | `ticket_log_pull_service.py` `_build_internal_command_content` 固化 `aiMcpEnabled` 到 `_automation` 快照；恢复链路 `_build_retry_payload` 系回填 |
+| 触发 | `_trigger_auto_ai_analysis` 读快照 `aiMcpEnabled` → `TicketAiAnalysisRequestModel(mcp_enabled=...)`；公开入口与私有实现加 `mcp_enabled_override`（与 force_enabled 同语义：复用他人记录时以场景配置为准） |
+| 场景 | `ticket_sync_automation_service.py` 自动化快照/运行时配置固化 aiMcpEnabled；两处 `trigger_auto_ai_analysis` 调用传 `mcp_enabled_override=bool(log_pull_defaults.get("aiMcpEnabled"))` |
+| prompt | `ticket_diag_config_prompt_service.py` `join_injection_blocks` 加 `mcp_enabled` 参数，未启用时 `_strip_mcp_tool_references` 按行剔除引用 MCP 工具名的指引行（悬空引用防御——此前 AI 会看到"正文通过 search_knowledge 工具检索"但工具不存在）；`ticket_ai_analysis_service.py` `_build_prompt` 加 `mcp_enabled` 参数，同步/异步创建与重试三路径传入（重试从快照恢复） |
+| 前端 | syncAutomation 页 logPullDefaults 区块、LogPullConfigFields 公共组件（手工拉取）、logPullRecord 管理页创建表单、TicketDetailWithList AI 分析弹窗四处加开关；logPull.shared.js 默认值/清理/预填、useSyncConfig.js 默认值与回填、ticket/index.vue 预填同步 |
+
+### 测试与部署
+
+- 新增 `server/tests/test_ticket_auto_ai_mcp_toggle.py` 9 例：归一化（缺键 False/显式保留/脏值收敛）、触发透传（快照 true→mcp_enabled=True、缺键 False、override 覆盖）、尾注剔除（未启用剔除四工具名/启用保留/无工具名段落 noop）。测试坑：`_trigger_auto_ai_analysis` 内延迟导入，必须 patch 定义模块（ticket_vo.TicketAiAnalysisRequestModel / TicketAiAnalysisService.create_analysis_task_services）；check_conditions 会查最新任务、提交成功后 `_log_chain_step`→`_add_ticket_event` 触库，db=None 场景需一并旁路；成功分支返回 status="submitted" 非 "success"。
+- 回归：全量 1314 passed + 1 failed（test_ticket_feishu_event_dispatch_engine 主循环压测，干净树同样失败，存量环境噪声）；ruff 改动文件零新增告警（11 个 E501 为存量基线）；前端 vite build 通过。
+- 部署：服务端重启 + Web dist。Agent 已是含 MCP 最新包无需重打包。存量配置缺键归一化 False，行为与历史一致。

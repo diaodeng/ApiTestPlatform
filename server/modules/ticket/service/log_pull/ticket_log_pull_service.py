@@ -1874,6 +1874,7 @@ class TicketLogPullService:
         condition_override: dict[str, Any] | None = None,
         agent_code_override: str | None = None,
         provider_code_override: str | None = None,
+        mcp_enabled_override: bool | None = None,
     ) -> dict[str, Any]:
         """
         触发指定日志记录的自动 AI 分析，并返回结构化结果。
@@ -1884,6 +1885,8 @@ class TicketLogPullService:
         :param condition_override: 自动化链路传入的自动AI条件；传入时覆盖记录快照中的条件
         :param agent_code_override: 自动化链路传入的 Agent 编码；传入时覆盖记录快照中的编码
         :param provider_code_override: 自动化链路传入的 Provider 编码；传入时覆盖记录快照中的编码
+        :param mcp_enabled_override: 自动化链路传入的 MCP 自助取证开关；传入时覆盖记录快照中的
+            aiMcpEnabled（与 force_enabled 同场景：复用记录时以本次自动化配置为准）
         :return: 自动 AI 处理结果摘要
         """
         return cls._trigger_auto_ai_analysis(
@@ -1893,6 +1896,7 @@ class TicketLogPullService:
             condition_override=condition_override,
             agent_code_override=agent_code_override,
             provider_code_override=provider_code_override,
+            mcp_enabled_override=mcp_enabled_override,
         )
 
     @classmethod
@@ -3235,6 +3239,7 @@ class TicketLogPullService:
         condition_override: dict[str, Any] | None = None,
         agent_code_override: str | None = None,
         provider_code_override: str | None = None,
+        mcp_enabled_override: bool | None = None,
     ) -> dict[str, Any]:
         """
         根据日志拉取记录中的自动化配置触发 AI 分析，并返回结构化结果。
@@ -3244,6 +3249,7 @@ class TicketLogPullService:
         :param condition_override: 自动化链路传入的自动AI条件；传入时覆盖记录快照中的条件
         :param agent_code_override: 自动化链路传入的 Agent 编码；传入时覆盖记录快照中的编码
         :param provider_code_override: 自动化链路传入的 Provider 编码；传入时覆盖记录快照中的编码
+        :param mcp_enabled_override: 自动化链路传入的 MCP 自助取证开关；传入时覆盖记录快照中的 aiMcpEnabled
         :return: 自动 AI 处理结果摘要
         """
         record = TicketLogPullDao.get_record_meta_by_id(db, record_id)
@@ -3292,16 +3298,22 @@ class TicketLogPullService:
         automation = record.command_content.get("_automation")
         if isinstance(automation, dict):
             auto_ai_enabled = bool(automation.get("autoAiEnabled"))
+            # MCP 自助取证开关：从自动化快照读取，缺键时默认 False（存量记录行为不变）。
+            ai_mcp_enabled = bool(automation.get("aiMcpEnabled"))
             agent_code = str(automation.get("aiAgentCode") or "").strip()
             provider_code = str(automation.get("aiProviderCode") or "").strip()
         else:
             auto_ai_enabled = bool(record.command_content.get("autoAiEnabled"))
+            ai_mcp_enabled = bool(record.command_content.get("aiMcpEnabled"))
             agent_code = str(record.command_content.get("aiAgentCode") or "").strip()
             provider_code = str(record.command_content.get("aiProviderCode") or "").strip()
         # 自动化链路传入的覆盖值优先：复用他人手工创建的成功记录时，
         # 开关与 Agent/Provider 以触发本次自动化的场景配置为准，而不是被复用记录自身的快照。
         if force_enabled is not None:
             auto_ai_enabled = bool(force_enabled)
+        # MCP 开关覆盖与 force_enabled 同语义：复用他人记录时以本次自动化场景配置为准。
+        if mcp_enabled_override is not None:
+            ai_mcp_enabled = bool(mcp_enabled_override)
         agent_code = str(agent_code_override or "").strip() or agent_code
         provider_code = str(provider_code_override or "").strip() or provider_code
         if not auto_ai_enabled:
@@ -3416,10 +3428,12 @@ class TicketLogPullService:
                 log_pull_record_id=record.id,
                 agent_code=agent_code,
                 ai_provider_code=provider_code,
+                mcp_enabled=ai_mcp_enabled,
             )
             logger.info(
                 f"日志拉取记录[{record_id}] 触发自动AI分析 | ticket_id={record.ticket_id}, "
-                f"version_id={version_id}, agent_code={agent_code}, provider_code={provider_code}"
+                f"version_id={version_id}, agent_code={agent_code}, provider_code={provider_code}, "
+                f"mcp_enabled={ai_mcp_enabled}"
             )
             result = TicketAiAnalysisService.create_analysis_task_services(db, record.ticket_id, request, None)
             if not result.is_success:
@@ -4712,6 +4726,12 @@ class TicketLogPullService:
                 automation_snapshot["autoAiEnabled"] = bool(
                     source.get("autoAiEnabled") or source.get("auto_ai_enabled")
                 )
+            # 自动AI MCP自助取证开关随快照固化：仅 autoAiEnabled=true 时有意义，
+            # 恢复/复用记录场景依赖该快照还原 MCP 配置（与 autoAiEnabled 同生命周期）。
+            if source.get("aiMcpEnabled") is not None or source.get("ai_mcp_enabled") is not None:
+                automation_snapshot["aiMcpEnabled"] = bool(
+                    source.get("aiMcpEnabled") or source.get("ai_mcp_enabled")
+                )
             ai_agent_code = str(source.get("aiAgentCode") or source.get("ai_agent_code") or "").strip()
             if ai_agent_code:
                 automation_snapshot["aiAgentCode"] = ai_agent_code
@@ -4833,6 +4853,8 @@ class TicketLogPullService:
         automation = command_content.get("_automation") if isinstance(command_content.get("_automation"), dict) else {}
         if automation:
             payload_data["autoAiEnabled"] = automation.get("autoAiEnabled")
+            # MCP 开关随自动化快照恢复，缺键时保持模型默认 False（存量记录行为不变）。
+            payload_data["aiMcpEnabled"] = bool(automation.get("aiMcpEnabled"))
             payload_data["aiAgentCode"] = automation.get("aiAgentCode")
             payload_data["aiProviderCode"] = automation.get("aiProviderCode")
             if isinstance(automation.get("autoAiAnalysisCondition"), dict):

@@ -208,6 +208,9 @@ class TicketSyncConfigService:
                 "rangeBeforeMinutes": 10,
                 "rangeAfterMinutes": 10,
                 "autoAiEnabled": False,
+                # 自动AI分析是否启用MCP自助取证（aiMcpEnabled）：开启后自动触发的AI分析任务
+                # 会签发任务token并让Agent注册ticket_diag MCP Server，AI可按需拉取POS/后端日志等
+                "aiMcpEnabled": False,
                 "aiAgentCode": "",
                 "aiProviderCode": "",
                 "autoAiAnalysisCondition": {
@@ -1692,6 +1695,8 @@ class TicketSyncConfigService:
             "statusFilterEnabled": bool(raw_ai_condition.get("statusFilterEnabled")),
             "statusCodes": status_codes,
         }
+        # 自动AI MCP自助取证开关归一化：只接受布尔值，存量配置缺键时取默认 False（旁路能力不动现状）。
+        merged["logPullDefaults"]["aiMcpEnabled"] = bool(merged["logPullDefaults"].get("aiMcpEnabled"))
         merged["logPullDefaults"]["autoLogPullStopCondition"] = cls.normalize_auto_log_pull_stop_condition(
             merged["logPullDefaults"].get("autoLogPullStopCondition")
         )

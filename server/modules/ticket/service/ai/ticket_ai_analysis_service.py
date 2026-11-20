@@ -2411,6 +2411,7 @@ class TicketAiAnalysisService:
         log_analysis_mode: str = "digest",
         source_logs_path: str | None = None,
         diag_injection: dict[str, Any] | None = None,
+        mcp_enabled: bool = False,
     ) -> str:
         """
         构建 Codex 分析提示词。
@@ -2424,6 +2425,8 @@ class TicketAiAnalysisService:
         :param source_logs_path: Agent 实际读取的原始日志目录；未指定时使用任务目录中的 source_logs。
         :param diag_injection: 诊断配置注入段落（资源清单/字段字典摘录/排查知识），
             由 TicketDiagConfigPromptService 构建；空时跳过注入。
+        :param mcp_enabled: 是否启用 MCP 自助取证；未启用时剔除注入段落中的
+            MCP 工具引用尾注，避免 AI 尝试调用不存在的工具。
         :return: 提示词文本
         """
         prompt_layers = prompt_layers or {}
@@ -2458,7 +2461,10 @@ class TicketAiAnalysisService:
         )
         # 诊断配置注入段落：资源清单/字段字典摘录/排查知识，按预算裁剪后拼接。
         # 无配置时保持为空串，prompt 结构与历史版本一致。
-        diag_injection_text = TicketDiagConfigPromptService.join_injection_blocks(diag_injection)
+        # MCP 未启用时同步剔除工具引用尾注（search_knowledge 等悬空引用防御）。
+        diag_injection_text = TicketDiagConfigPromptService.join_injection_blocks(
+            diag_injection, mcp_enabled=mcp_enabled
+        )
         return f"""你是工单自动分析 Worker，请基于当前工作区中的上下文进行根因分析。
 
 当前任务目录:
@@ -3580,6 +3586,7 @@ class TicketAiAnalysisService:
             log_analysis_mode=str(context_payload.get("logAnalysisMode") or "digest"),
             source_logs_path="{source_logs_path}",
             diag_injection=context_payload.get("diagInjection"),
+            mcp_enabled=bool(context_payload.get("mcpEnabled")),
         )
         # 最终提示词包含系统约束和用户选择，必须以最终文本参与指纹计算。
         request_fingerprint = cls._build_analysis_request_fingerprint(
@@ -5006,6 +5013,10 @@ class TicketAiAnalysisService:
         fallback_diag_injection = None
         if isinstance(task.analysis_context, dict) and task.analysis_context.get("diagInjection"):
             fallback_diag_injection = task.analysis_context.get("diagInjection")
+        # 重试链路 MCP 开关同样从任务快照恢复，保证剔除尾注口径与首次派发一致
+        fallback_mcp_enabled = bool(
+            isinstance(task.analysis_context, dict) and task.analysis_context.get("mcpEnabled")
+        )
         prompt_template = task.prompt_text or cls._build_prompt(
             "{workspace_path}",
             mapping,
@@ -5017,6 +5028,7 @@ class TicketAiAnalysisService:
             log_analysis_mode=fallback_log_mode,
             source_logs_path="{source_logs_path}",
             diag_injection=fallback_diag_injection,
+            mcp_enabled=fallback_mcp_enabled,
         )
         schema_payload = cls._build_result_schema(ticket, mapping, version_key)
         timeout_sec = cls._get_config_int(db, cls.CONFIG_WORKER_TIMEOUT, cls.DEFAULT_WORKER_TIMEOUT)
@@ -6722,6 +6734,7 @@ class TicketAiAnalysisService:
             log_analysis_mode=str(context_payload.get("logAnalysisMode") or "digest"),
             source_logs_path="{source_logs_path}",
             diag_injection=context_payload.get("diagInjection"),
+            mcp_enabled=bool(context_payload.get("mcpEnabled")),
         )
         # 最终提示词包含系统约束和用户选择，必须以最终文本参与指纹计算。
         request_fingerprint = cls._build_analysis_request_fingerprint(

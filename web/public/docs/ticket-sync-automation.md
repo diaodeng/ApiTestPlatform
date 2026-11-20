@@ -133,6 +133,7 @@
 | `logPullDefaults.storageMode` | 日志归档方式，如 `local` 或 `ftp` |
 | `logPullDefaults.autoAiEnabled` | 日志拉取成功后是否自动发起 AI 分析 |
 | `logPullDefaults.aiAgentCode` / `aiProviderCode` | 自动 AI 使用的 Agent / Provider 编码，至少配置一个 |
+| `logPullDefaults.aiMcpEnabled` | 自动 AI 分析是否启用 MCP 自助取证（默认关闭，仅在 `autoAiEnabled` 开启时有意义） |
 | `logPullDefaults.autoAiAnalysisCondition.analysisMode` | 历史分析条件：`always` 每次允许，`not_successful` 仅工单没有成功分析记录时允许 |
 | `logPullDefaults.autoAiAnalysisCondition.statusFilterEnabled` | 是否启用内部工单状态过滤 |
 | `logPullDefaults.autoAiAnalysisCondition.statusCodes` | 允许自动分析的内部状态编码列表 |
@@ -143,6 +144,8 @@
 自动 AI 条件只有在“自动 AI 分析”开启时生效，并按 AND 关系检查：自动 AI 已开启、工单状态命中允许列表（启用状态过滤时）、历史分析条件满足、没有正在执行的 AI 任务。状态配置使用系统内部状态编码，不直接填写外部状态文案；外部状态必须先通过“状态映射”转换为内部状态。状态为空、未映射或不在允许列表时，只跳过自动 AI，不影响日志拉取，也不会消耗 Token。
 
 自动 AI 的开关、Agent/Provider 与分析条件始终以本次自动化链路的场景配置为准（场景开关 `autoAiAnalysisOn*` + `logPullDefaults` 默认值，或任务级 automation 参数），而不是被复用的日志记录自身是否勾选了自动 AI。因此，当自动化链路复用了一条其他人手工创建、且创建时未勾选“自动 AI 分析”的成功日志记录时，只要场景配置开启了自动 AI 且条件满足，依然会正常发起分析，不会因该记录未勾选自动 AI 而跳过。
+
+**MCP 自助取证（`aiMcpEnabled`）**：开启后自动触发的 AI 分析任务允许 AI 在分析过程中通过 MCP 工具自助取证——按需拉取 POS 日志（受每任务次数预算限制）、探查后端日志、检索诊断配置中的知识与字段字典、查询已开放「AI 查询」的数据库（受数据源级授权开关控制）。关闭时 AI 只使用预拉取日志与本地代码检索，与历史行为一致。该开关随日志拉取记录快照固化，复用他人记录时同样以本次场景配置为准。危险面各自已有独立闸门（POS 拉取预算、后端探查动作白名单、数据源级 AI 查询授权），因此只提供这一个总开关，不按工具逐个开关。
 
 自动拉日志停止条件只影响“同步后自动拉日志”，不影响工单详情页手工拉日志、手工重试和手工 AI 分析。启用后，系统会在自动创建日志任务前检查当前工单内部状态；只要命中任一停止状态，就直接跳过自动日志步骤，并且不再发送无意义的“拉不动日志”失败通知。如果同时打开“停止运行中自动任务”，那么当工单后续流转到这些状态时，系统还会自动取消当前工单下仍在执行中的自动日志任务；这里只处理自动化创建的记录，不会停止手工拉取的任务。
 

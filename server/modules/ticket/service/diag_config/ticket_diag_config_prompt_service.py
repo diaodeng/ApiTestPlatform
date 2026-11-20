@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -79,11 +80,14 @@ class TicketDiagConfigPromptService:
         return cls.render_injection(context)
 
     @classmethod
-    def join_injection_blocks(cls, diag_injection: dict[str, Any] | None) -> str:
+    def join_injection_blocks(cls, diag_injection: dict[str, Any] | None, *, mcp_enabled: bool = True) -> str:
         """
         把注入模型的三段落拼成单个 Markdown 块（供 _build_prompt 消费）。
         空配置返回空串，保证 prompt 结构与未注入版本一致。
         :param diag_injection: TicketDiagPromptInjectionModel 的 dict/模型
+        :param mcp_enabled: 本次任务是否启用 MCP 自助取证；未启用时剔除引用
+            search_knowledge/get_database_schema/list_datastore_sources/query_datastore
+            等 MCP 工具的尾注指引，避免 AI 尝试调用不存在的工具（悬空引用）。
         :return: 拼接后的 Markdown 文本，无内容时为空串
         """
         if not diag_injection:
@@ -100,6 +104,8 @@ class TicketDiagConfigPromptService:
                 logger.warning("诊断配置注入段落快照格式异常，跳过注入")
                 return ""
         blocks = [model.resource_section, model.db_dict_section, model.knowledge_section]
+        if not mcp_enabled:
+            blocks = [cls._strip_mcp_tool_references(block) for block in blocks]
         text = "\n\n".join(block for block in blocks if block and block.strip()).strip()
         if not text:
             return ""
@@ -109,6 +115,31 @@ class TicketDiagConfigPromptService:
             "排查时优先参考，但仍需结合日志与代码验证。\n\n"
             f"{text}"
         )
+
+    # MCP 未启用时需要从注入段落中剔除的工具名引用（悬空引用防御）
+    _MCP_TOOL_NAME_PATTERN = re.compile(
+        r"(search_knowledge|get_database_schema|list_datastore_sources|query_datastore|pull_pos_logs|pull_backend_logs)"
+    )
+
+    @classmethod
+    def _strip_mcp_tool_references(cls, block: str) -> str:
+        """
+        剔除注入段落中引用 MCP 工具的尾注/指引行。
+        实现过程：按行检查，包含 MCP 工具名的"指引类"行（如"正文通过
+        search_knowledge 工具按关键词检索获取"）直接删除；资源清单正文
+        不含工具名，不受影响。get_database_schema 按需查询指引、数据库
+        自助查询指引在 MCP 关闭时同样无意义，一并剔除。
+        :param block: 单段注入文本
+        :return: 剔除后的文本
+        """
+        if not block or not cls._MCP_TOOL_NAME_PATTERN.search(block):
+            return block
+        kept_lines = [
+            line
+            for line in block.splitlines()
+            if not cls._MCP_TOOL_NAME_PATTERN.search(line)
+        ]
+        return "\n".join(kept_lines).strip()
 
     @classmethod
     def render_injection(cls, context) -> TicketDiagPromptInjectionModel:

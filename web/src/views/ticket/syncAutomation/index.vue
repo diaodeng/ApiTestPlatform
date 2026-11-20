@@ -4927,6 +4927,19 @@
               </el-form-item>
             </el-col>
             <el-col v-if="form.logPullDefaults.autoAiEnabled" :xs="24" :md="12">
+              <el-form-item label="MCP 自助取证">
+                <el-switch
+                  v-model="form.logPullDefaults.aiMcpEnabled"
+                  inline-prompt
+                  active-text="开"
+                  inactive-text="关"
+                />
+                <div class="form-help-text">
+                  自动 AI 分析时允许 AI 通过 MCP 工具自助拉取 POS/后端日志、检索诊断知识、查询授权数据库
+                </div>
+              </el-form-item>
+            </el-col>
+            <el-col v-if="form.logPullDefaults.autoAiEnabled" :xs="24" :md="12">
               <el-form-item label="历史分析条件">
                 <el-radio-group v-model="form.logPullDefaults.autoAiAnalysisCondition.analysisMode">
                   <el-radio-button label="always">允许重复分析</el-radio-button>

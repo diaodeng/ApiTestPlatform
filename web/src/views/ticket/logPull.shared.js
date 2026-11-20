@@ -49,6 +49,7 @@ export function createDefaultLogPullForm() {
     rangeAfterMinutes: 30,
     storageMode: 'local',
     autoAiEnabled: false,
+    aiMcpEnabled: false,
     aiAgentCode: '',
     aiProviderCode: '',
     notifyConfig: createDefaultLogPullNotifyConfig(),
@@ -154,6 +155,8 @@ export function buildCleanLogPullConfig(source) {
   if (!config.autoAiEnabled) {
     config.aiAgentCode = '';
     config.aiProviderCode = '';
+    // 自动AI关闭时 MCP 自助取证无意义，一并清零避免脏值残留
+    config.aiMcpEnabled = false;
   }
   return config;
 }
@@ -248,6 +251,7 @@ export function applyLogPullRecordToForm(form, row) {
   form.rangeBeforeMinutes = commandContent.rangeBeforeMinutes ?? 30;
   form.rangeAfterMinutes = commandContent.rangeAfterMinutes ?? 30;
   form.autoAiEnabled = !!(commandContent.autoAiEnabled || commandContent.auto_ai_enabled);
+  form.aiMcpEnabled = !!(commandContent.aiMcpEnabled || commandContent.ai_mcp_enabled);
   form.aiAgentCode = commandContent.aiAgentCode || '';
   form.aiProviderCode = commandContent.aiProviderCode || '';
   // 通知配置保留默认值

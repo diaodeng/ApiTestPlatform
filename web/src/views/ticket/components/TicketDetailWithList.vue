@@ -203,6 +203,8 @@
     promptTemplateCodes: [],
     // 分析完成后是否回帖 AI 结果到工单群话题：follow 跟随全局配置（默认）、on 本次回帖、off 本次不回帖。
     aiResultFollowUp: 'follow',
+    // 是否启用 MCP 自助取证：开启后 AI 可通过 MCP 工具自助拉取 POS/后端日志、检索诊断知识、查询授权数据库
+    mcpEnabled: false,
   });
 
   /**
@@ -1159,6 +1161,8 @@
     }
     aiAnalysisTaskForm.value.forceRefresh = false;
     aiAnalysisTaskForm.value.aiResultFollowUp = 'follow';
+    // MCP 自助取证开关每次打开弹窗重置为关闭，避免上一次选择残留
+    aiAnalysisTaskForm.value.mcpEnabled = false;
     aiAnalysisTaskForm.value.logAnalysisMode =
       logPullConfig.logAnalysisMode || logPullConfig.log_analysis_mode || 'hybrid';
     aiAnalysisTaskForm.value.logTimeMode = 'none';
@@ -1298,6 +1302,7 @@
           : undefined,
         resume: shouldResumeAiAnalysis(),
         aiResultFollowUp: aiAnalysisTaskForm.value.aiResultFollowUp || 'follow',
+        mcpEnabled: Boolean(aiAnalysisTaskForm.value.mcpEnabled),
       };
       if (aiAnalysisTaskForm.value.logTimeMode !== 'none') {
         payload.logWindowMissingStrategy =
@@ -1933,6 +1938,13 @@
       </el-form-item>
       <el-form-item label="强制刷新">
         <el-switch v-model="aiAnalysisTaskForm.forceRefresh" />
+      </el-form-item>
+      <el-form-item label="MCP 自助取证">
+        <el-switch v-model="aiAnalysisTaskForm.mcpEnabled" />
+        <div class="form-item-tip">
+          开启后 AI 可在分析过程中通过 MCP 工具自助拉取 POS/后端日志、检索诊断知识与查询已授权数据库；
+          关闭时 AI 只使用预拉取日志与本地检索。
+        </div>
       </el-form-item>
       <el-form-item label="结果回帖工单群">
         <el-select

@@ -382,6 +382,19 @@
               />
             </el-form-item>
           </el-col>
+          <el-col v-if="createForm.autoAiEnabled" :span="12">
+            <el-form-item label="MCP 自助取证">
+              <el-switch
+                v-model="createForm.aiMcpEnabled"
+                inline-prompt
+                active-text="是"
+                inactive-text="否"
+              />
+              <div class="form-help-text">
+                自动 AI 分析允许通过 MCP 工具自助拉取日志、检索知识与查询授权数据库
+              </div>
+            </el-form-item>
+          </el-col>
           <LogPullConfigFields
             v-model="createForm"
             :vendor-options="vendorOptions"
@@ -770,6 +783,7 @@ function createDefaultForm() {
     zipMaxSize: 500,
     storageMode: 'local',
     autoAiEnabled: false,
+    aiMcpEnabled: false,
     aiAgentCode: '',
     aiProviderCode: '',
     notifyConfig: createDefaultLogPullNotifyConfig()
@@ -1321,6 +1335,7 @@ function applyTicketLogPullPrefill(ticketDetail) {
 function handleCreateTicketChange(ticketId) {
   if (!ticketId) {
     createForm.value.autoAiEnabled = false
+    createForm.value.aiMcpEnabled = false
     createForm.value.aiAgentCode = ''
     createForm.value.aiProviderCode = ''
     return
@@ -1435,6 +1450,7 @@ function doSubmitCreateForm() {
     if (!payload.autoAiEnabled) {
       payload.aiAgentCode = ''
       payload.aiProviderCode = ''
+      payload.aiMcpEnabled = false
     }
     createTicketLogPullRecord(payload).then(() => {
       proxy.$modal.msgSuccess('日志拉取任务已提交')

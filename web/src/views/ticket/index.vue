@@ -2835,6 +2835,7 @@
         hasLogPullTimeRange(logPullConfig)
       ),
       autoAiEnabled: Boolean(logPullConfig.autoAiEnabled ?? logPullConfig.auto_ai_enabled ?? false),
+      aiMcpEnabled: Boolean(logPullConfig.aiMcpEnabled ?? logPullConfig.ai_mcp_enabled ?? false),
       aiAgentCode: logPullConfig.aiAgentCode || logPullConfig.ai_agent_code || '',
       aiProviderCode: logPullConfig.aiProviderCode || logPullConfig.ai_provider_code || '',
       notifyConfig: normalizeLogPullNotifyConfig(

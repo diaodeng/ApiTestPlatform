@@ -339,6 +339,7 @@ export function useSyncConfig(proxy) {
         commandDataType: 1, fileMaxSize: 500, zipMaxSize: 500,
         storageMode: 'local', rangeBeforeMinutes: 10, rangeAfterMinutes: 10,
         autoAiEnabled: false, aiAgentCode: '', aiProviderCode: '',
+        aiMcpEnabled: false,
         autoAiAnalysisCondition: { analysisMode: 'always', statusFilterEnabled: false, statusCodes: [] },
         autoLogPullStopCondition: { enabled: false, statusCodes: [], cancelActiveRecords: true },
       },
@@ -485,6 +486,7 @@ export function useSyncConfig(proxy) {
       rangeBeforeMinutes: Number(logPullDefaults.rangeBeforeMinutes || 10),
       rangeAfterMinutes: Number(logPullDefaults.rangeAfterMinutes || 10),
       autoAiEnabled: Boolean(logPullDefaults.autoAiEnabled),
+      aiMcpEnabled: Boolean(logPullDefaults.aiMcpEnabled),
       aiAgentCode: logPullDefaults.aiAgentCode || '',
       aiProviderCode: logPullDefaults.aiProviderCode || '',
       autoAiAnalysisCondition: {
