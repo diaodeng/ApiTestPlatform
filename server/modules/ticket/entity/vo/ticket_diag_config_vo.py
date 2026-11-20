@@ -55,6 +55,11 @@ class TicketDiagResourceContentModel(BaseModel):
 
     # backend_app
     app_code: str | None = Field(default=None, description="后端应用编码（探查/拉取用）")
+    # code_repo：机器可读的仓库定位事实（repo_url/default_branch）与用途语义（purpose），
+    # 供 AI 认知"应用↔仓库↔分支"对应关系；均为可选，不影响已有自由卡写法
+    repo_url: str | None = Field(default=None, description="仓库地址（HTTP形式，与本地clone一致）")
+    default_branch: str | None = Field(default=None, description="默认分支，如 master；后端仓库分支留空时按此口径")
+    purpose: str | None = Field(default=None, description="仓库用途说明，如'POS收银主服务，POS类工单首选'")
     # database
     db_key: str | None = Field(default=None, description="数据库标识，关联字段字典 db_key")
     db_kind: str | None = Field(default=None, description="数据库类型: sqlite_snapshot/readonly_mysql")

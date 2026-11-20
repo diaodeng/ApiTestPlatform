@@ -2541,6 +2541,51 @@ class TicketAiAnalysisService:
         return normalized.strip("/")
 
     @classmethod
+    def _extract_repo_name(cls, repo_url: str) -> str:
+        """
+        从远端仓库地址提取仓库名（末段，去 .git 后缀），用于在 Agent 本地仓库根目录中匹配同名目录。
+        兼容 SSH 形式（git@host:group/repo.git）与 HTTP(S) 形式（http(s)://host/group/repo.git）。
+        :param repo_url: 远端仓库地址。
+        :return: 仓库名；无法提取时返回空串。
+        """
+        text = str(repo_url or "").strip().rstrip("/")
+        if not text:
+            return ""
+        # SSH 形式冒号后是路径部分，HTTP 形式取最后一个斜杠后的末段
+        tail = text.split(":")[-1].split("/")[-1]
+        if tail.endswith(".git"):
+            tail = tail[: -len(".git")]
+        return tail.strip()
+
+    @classmethod
+    def _normalize_git_http_url(cls, repo_url: str) -> str:
+        """
+        将仓库地址归一为 HTTP(S) 形式，供 git clone/fetch 使用。
+
+        背景：本机各仓库 remote 与 Windows 凭据管理器中的凭证均为 HTTP 域账号
+        （git:http://gitlab.dmall.com 等），SSH key 未在 GitLab 侧登记，SSH 形式的
+        地址克隆必然 publickey 失败。归一只影响 git 操作本身，不回写映射表。
+        :param repo_url: 原始仓库地址。
+        :return: HTTP(S) 形式的仓库地址；无法归一时原样返回。
+        """
+        text = str(repo_url or "").strip()
+        if not text:
+            return ""
+        # scp-like SSH 形式：git@host:group/repo.git（不含 scheme）
+        scp_match = re.match(r"^git@([^:/]+):(.+)$", text)
+        if scp_match:
+            host, path = scp_match.group(1), scp_match.group(2)
+            normalized = f"http://{host}/{path}"
+            logger.info(f"仓库地址 SSH 形式已归一为 HTTP: source={text}, target={normalized}")
+            return normalized
+        # ssh:// 显式前缀
+        if text.startswith("ssh://"):
+            normalized = text.replace("ssh://", "http://", 1)
+            logger.info(f"仓库地址 ssh:// 前缀已归一为 http://: source={text}, target={normalized}")
+            return normalized
+        return text
+
+    @classmethod
     def _run_git_command(
         cls,
         args: list[str],
@@ -2765,19 +2810,49 @@ class TicketAiAnalysisService:
         workspace_root: Path,
         repo_url: str,
         branch_name: str,
+        mapping: dict[str, Any] | None = None,
     ) -> Path:
         """
         准备分支固定 worktree；已有目录只校验分支，不自动 checkout。
+
+        映射分支为空时按远端默认分支（origin/HEAD → master → main）派生，
+        供后端仓库统一 master 的场景使用。
         :param workspace_root: AI 工作区根目录。
-        :param repo_url: 远端仓库地址。
-        :param branch_name: 分支名称。
+        :param repo_url: 远端仓库地址（调用方已归一为 HTTP 形式）。
+        :param branch_name: 分支名称，允许为空。
+        :param mapping: 仓库映射 dict，用于回写 resolvedBranchName；可为 None。
         :return: 可用于 Codex 分析的 worktree 目录。
         """
         expected_branch = cls._normalize_branch_name(branch_name)
         if not repo_url:
-            raise RuntimeError("仓库映射 localRepoPath 为空，且 repoUrl 为空，无法自动创建 worktree")
+            raise RuntimeError("仓库映射 localRepoPath 为空、Agent 仓库根目录未命中，且 repoUrl 为空，无法自动创建 worktree")
         if not expected_branch:
-            raise RuntimeError("仓库映射 localRepoPath 为空，且 branchName 为空，无法自动创建 worktree")
+            # 后端仓库场景：分支留空按远端默认分支处理；先克隆 bare 仓库再探测默认分支
+            cache_dir_probe = cls._repo_cache_dir(workspace_root, repo_url)
+            if cache_dir_probe.exists():
+                default_branch = cls._detect_repo_default_branch(cache_dir_probe)
+            else:
+                cache_dir_probe.parent.mkdir(parents=True, exist_ok=True)
+                logger.info(f"AI 分析分支为空，先克隆 bare 仓库以探测默认分支: repo_url={repo_url}")
+                try:
+                    cls._run_git_command(["clone", "--bare", repo_url, str(cache_dir_probe)], timeout_sec=1800)
+                except Exception as clone_exc:
+                    repo_name = cls._extract_repo_name(repo_url)
+                    raise RuntimeError(
+                        f"自动克隆仓库失败: repo_url={repo_url}。"
+                        f"请在 Agent 本地仓库根目录预先 clone 该仓库（如 git clone {repo_url}），"
+                        f"并在 Agent 配置中将仓库根目录指向其父目录；"
+                        f"或检查本机凭据管理器中该 GitLab 域（{repo_url.split('//')[-1].split('/')[0]}）的凭证是否有效。"
+                        f"原始错误: {clone_exc}"
+                    ) from clone_exc
+                default_branch = cls._detect_repo_default_branch(cache_dir_probe)
+            if not default_branch:
+                raise RuntimeError(
+                    f"仓库映射 branchName 为空且远端仓库无法确定默认分支（origin/HEAD 缺失且无 master/main），"
+                    f"请在仓库映射中显式配置 branchName: repo_url={repo_url}"
+                )
+            logger.info(f"AI 分析映射分支为空，按远端默认分支继续: repo_url={repo_url}, default_branch={default_branch}")
+            expected_branch = default_branch
 
         worktree_path = cls._worktree_path(workspace_root, repo_url, expected_branch)
         if worktree_path.exists():
@@ -2789,7 +2864,19 @@ class TicketAiAnalysisService:
         worktree_path.parent.mkdir(parents=True, exist_ok=True)
         if not cache_dir.exists():
             logger.info(f"AI 分析 worktree 缺失，开始克隆 bare 仓库: repo_url={repo_url}, cache_dir={cache_dir}")
-            cls._run_git_command(["clone", "--bare", repo_url, str(cache_dir)], timeout_sec=1800)
+            try:
+                cls._run_git_command(["clone", "--bare", repo_url, str(cache_dir)], timeout_sec=1800)
+            except Exception as clone_exc:
+                # 克隆失败给出可行动的指引而非裸抛 git 错误：
+                # 常见根因是本机没有该 GitLab 域的有效凭证（HTTP 401/凭证过期）或网络不可达。
+                repo_name = cls._extract_repo_name(repo_url)
+                raise RuntimeError(
+                    f"自动克隆仓库失败: repo_url={repo_url}。"
+                    f"请在 Agent 本地仓库根目录预先 clone 该仓库（如 git clone {repo_url}），"
+                    f"并在 Agent 配置中将仓库根目录指向其父目录；"
+                    f"或检查本机凭据管理器中该 GitLab 域（{repo_url.split('//')[-1].split('/')[0]}）的凭证是否有效。"
+                    f"原始错误: {clone_exc}"
+                ) from clone_exc
         else:
             logger.info(f"AI 分析 worktree 缺失，刷新 bare 仓库引用: cache_dir={cache_dir}, branch={expected_branch}")
             cls._run_git_command(["fetch", "origin", expected_branch], cwd=cache_dir, timeout_sec=600, check=False)
@@ -2821,6 +2908,9 @@ class TicketAiAnalysisService:
                 timeout_sec=900,
             )
         cls._ensure_repo_branch_matches(worktree_path, expected_branch)
+        # 回写实际使用的分支：分支为空按默认分支派生时，调用方从 resolvedBranchName 取真实分支
+        if mapping is not None:
+            mapping.setdefault("resolvedBranchName", expected_branch)
         return worktree_path
 
     @staticmethod
@@ -4144,9 +4234,13 @@ class TicketAiAnalysisService:
 
         workspace_root.mkdir(parents=True, exist_ok=True)
         branch_name = cls._normalize_branch_name(mapping.get("branchName") or mapping.get("branch_name"))
-        repo_url = str(mapping.get("repoUrl") or mapping.get("repo_url") or "").strip()
+        repo_url_raw = str(mapping.get("repoUrl") or mapping.get("repo_url") or "").strip()
+        # git 操作统一走 HTTP 形式地址：本机凭据管理器只存 HTTP 域凭证，SSH key 未在 GitLab 登记。
+        # 归一结果只用于本次解析与 git 操作，不回写映射表。
+        repo_url = cls._normalize_git_http_url(repo_url_raw)
         repo_path_text = str(mapping.get("localRepoPath") or mapping.get("local_repo_path") or "").strip()
 
+        # 优先级①：映射 localRepoPath 显式覆盖（历史行为保持不变）
         if repo_path_text:
             repo_path = Path(repo_path_text).expanduser()
             if not repo_path.is_absolute():
@@ -4173,16 +4267,209 @@ class TicketAiAnalysisService:
                 mapping["resolvedBranchName"] = current_branch
                 return workspace_root, repo_path, current_branch
 
+        # 优先级②：Agent 本地仓库根目录推导（ticket_ai_local_repo_path 配置的根目录下
+        # 按 repoUrl 末段仓库名匹配同名目录，或根目录本身即为该仓库），命中后与①同样
+        # 走分支校验/worktree 派生，主工作目录不被 checkout 污染。
+        root_repo_path = cls._resolve_local_repo_from_root(repo_url=repo_url_raw, branch_name=branch_name)
+        if root_repo_path is not None:
+            repo_path = root_repo_path
+            if branch_name:
+                try:
+                    current_branch = cls._ensure_repo_branch_matches(repo_path, branch_name)
+                    mapping["resolvedLocalRepoPath"] = str(repo_path)
+                    mapping["resolvedBranchName"] = current_branch
+                    return workspace_root, repo_path, current_branch
+                except Exception as exc:
+                    logger.warning(
+                        f"AI 分析根目录仓库分支不符，改用根目录仓库派生 worktree: "
+                        f"local_repo_path={repo_path}, branch={branch_name}, reason={exc}"
+                    )
+                    repo_path = cls._ensure_local_worktree_repo(
+                        workspace_root=workspace_root,
+                        source_repo_path=repo_path,
+                        branch_name=branch_name,
+                    )
+                    current_branch = cls._ensure_repo_branch_matches(repo_path, branch_name)
+                    mapping["resolvedLocalRepoPath"] = str(repo_path)
+                    mapping["resolvedBranchName"] = current_branch
+                    return workspace_root, repo_path, current_branch
+            # 期望分支为空（后端仓库场景）：取远端默认分支派生 worktree，
+            # 不使用仓库当前碰巧所在的分支
+            default_branch = cls._detect_repo_default_branch(repo_path)
+            if not default_branch:
+                raise RuntimeError(
+                    f"本地仓库 {repo_path} 无法确定默认分支（origin/HEAD 缺失且无 master/main 远端分支），"
+                    "请在仓库映射中显式配置 branchName"
+                )
+            repo_path = cls._ensure_local_worktree_repo(
+                workspace_root=workspace_root,
+                source_repo_path=repo_path,
+                branch_name=default_branch,
+            )
+            current_branch = cls._ensure_repo_branch_matches(repo_path, default_branch)
+            mapping["resolvedLocalRepoPath"] = str(repo_path)
+            mapping["resolvedBranchName"] = current_branch
+            return workspace_root, repo_path, current_branch
+
+        # 优先级③：bare clone 兜底（repo_url 已归一为 HTTP 形式）。
+        # _ensure_worktree_repo 内部在分支为空时按远端默认分支派生，实际分支从
+        # mapping 回写的 resolvedBranchName 取，避免调用方用空 branch_name 重复校验报错。
         repo_path = cls._ensure_worktree_repo(
             workspace_root=workspace_root,
             repo_url=repo_url,
             branch_name=branch_name,
+            mapping=mapping,
         )
-        current_branch = cls._ensure_repo_branch_matches(repo_path, branch_name)
+        current_branch = str(mapping.get("resolvedBranchName") or "").strip()
+        if not current_branch:
+            # 兜底路径未回写分支时按 worktree 实际分支读取
+            current_branch = cls._get_repo_current_branch(repo_path)
         mapping["localRepoPath"] = str(repo_path)
         mapping["resolvedLocalRepoPath"] = str(repo_path)
         mapping["resolvedBranchName"] = current_branch
         return workspace_root, repo_path, current_branch
+
+    @classmethod
+    def _resolve_local_repo_from_root(cls, *, repo_url: str, branch_name: str) -> Path | None:
+        """
+        按 Agent 本地仓库根目录推导仓库路径（优先级②实现体）。
+
+        匹配规则：
+        1. 根目录下存在与 repoUrl 末段同名（去 .git）的子目录，且该子目录是 git 仓库；
+        2. 兼容历史存量：Agent 配置值本身是单个仓库路径时，其 remote 末段与目标仓库名一致即命中。
+
+        未配置根目录或未命中时返回 None，由调用方落入 bare clone 兜底。
+        :param repo_url: 映射下发的原始仓库地址（用于提取仓库名末段）。
+        :param branch_name: 工单映射期望分支，仅用于日志说明当前解析场景。
+        :return: 命中的本地仓库路径；未命中返回 None。
+        """
+        try:
+            config = AgentConfig.read_config()
+        except Exception as exc:
+            logger.warning(f"读取 Agent 配置失败，跳过本地仓库根目录推导: {exc}")
+            return None
+        # 兼容历史存量：ticket_ai_local_repo_path 原语义为单个仓库路径，现在按根目录语义解释
+        root_text = str(getattr(config, "ticket_ai_local_repo_path", "") or "").strip()
+        if not root_text:
+            return None
+        root_dir = Path(root_text).expanduser()
+        if not root_dir.is_absolute():
+            root_dir = root_dir.resolve()
+        if not root_dir.exists():
+            logger.warning(f"Agent 本地仓库根目录不存在，跳过推导: root={root_dir}")
+            return None
+
+        return cls._match_repo_in_root(root_dir, repo_url=repo_url, branch_name=branch_name)
+
+    @classmethod
+    def _match_repo_in_root(cls, root_dir: Path, *, repo_url: str, branch_name: str) -> Path | None:
+        """
+        在根目录下按仓库名匹配目标仓库（由 _resolve_local_repo_from_root 与单测共用）。
+
+        :param root_dir: Agent 本地仓库根目录。
+        :param repo_url: 映射下发的原始仓库地址。
+        :param branch_name: 期望分支（仅日志用）。
+        :return: 命中的仓库路径；未命中返回 None。
+        """
+        repo_name = cls._extract_repo_name(repo_url)
+        if not repo_name:
+            logger.warning(
+                f"Agent 本地仓库根目录已配置但仓库地址无法提取仓库名，跳过推导: root={root_dir}, branch={branch_name}"
+            )
+            return None
+
+        # 规则1：根目录下的同名子目录
+        candidate = root_dir / repo_name
+        if candidate.is_dir() and (candidate / ".git").exists():
+            logger.info(
+                f"Agent 仓库根目录命中同名仓库: root={root_dir}, repo={repo_name}, path={candidate}, branch={branch_name}"
+            )
+            return candidate
+
+        # 规则2：根目录本身是 git 仓库且 remote 末段与仓库名一致（兼容旧的单仓库路径配置）
+        if (root_dir / ".git").exists():
+            remote_tail = cls._read_repo_remote_tail(root_dir)
+            if remote_tail == repo_name:
+                logger.info(
+                    f"Agent 仓库根目录本身即目标仓库（兼容旧单仓库配置）: root={root_dir}, repo={repo_name}, branch={branch_name}"
+                )
+                return root_dir
+
+        logger.info(
+            f"Agent 仓库根目录未命中目标仓库，回落 bare clone 兜底: root={root_dir}, repo={repo_name}, branch={branch_name}"
+        )
+        return None
+
+    @classmethod
+    def _read_repo_remote_tail(cls, repo_path: Path) -> str:
+        """
+        读取本地仓库 origin remote 地址的仓库名末段，用于根目录本体兼容匹配。
+        :param repo_path: 本地仓库目录。
+        :return: remote 末段仓库名；读取失败或无 remote 时返回空串。
+        """
+        try:
+            result = cls._run_git_command(
+                ["config", "--get", "remote.origin.url"],
+                cwd=repo_path,
+                check=False,
+                timeout_sec=15,
+            )
+        except Exception:
+            return ""
+        if result.returncode != 0:
+            return ""
+        return cls._extract_repo_name(result.stdout.strip())
+
+    @classmethod
+    def _detect_repo_default_branch(cls, repo_path: Path) -> str:
+        """
+        探测本地仓库远端默认分支：优先 origin/HEAD 指向，缺失时按 master/main 顺序探测远端分支存在性。
+
+        用于期望分支为空的后端仓库场景：不使用仓库当前碰巧所在的分支，
+        而是按远端默认分支派生 worktree，保证同一仓库多次分析口径稳定。
+        :param repo_path: 本地仓库目录。
+        :return: 默认分支名；无法确定时返回空串。
+        """
+        head_result = cls._run_git_command(
+            ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+            cwd=repo_path,
+            check=False,
+            timeout_sec=15,
+        )
+        if head_result.returncode == 0:
+            head_ref = head_result.stdout.strip()
+            # 形如 origin/master，去掉远端前缀
+            default_branch = cls._normalize_branch_name(head_ref)
+            if default_branch:
+                logger.info(f"取远端默认分支（origin/HEAD）: repo={repo_path}, branch={default_branch}")
+                return default_branch
+        # bare 仓库没有 refs/remotes/origin/HEAD（clone --bare 后 HEAD 直接指向默认分支），
+        # 退而读 bare 仓库自身的 HEAD 符号引用；--short 输出已去掉 refs/heads/ 前缀
+        bare_head_result = cls._run_git_command(
+            ["symbolic-ref", "--short", "HEAD"],
+            cwd=repo_path,
+            check=False,
+            timeout_sec=15,
+        )
+        if bare_head_result.returncode == 0:
+            bare_head = bare_head_result.stdout.strip()
+            # --short 形如 master；非 short 形式兜底剥离 refs/heads/ 前缀
+            if bare_head.startswith("refs/heads/"):
+                bare_head = bare_head[len("refs/heads/"):]
+            if bare_head and "/" not in bare_head:
+                logger.info(f"取 bare 仓库 HEAD 默认分支: repo={repo_path}, branch={bare_head}")
+                return bare_head
+        for candidate in ("master", "main"):
+            check = cls._run_git_command(
+                ["show-ref", "--verify", f"refs/remotes/origin/{candidate}"],
+                cwd=repo_path,
+                check=False,
+                timeout_sec=15,
+            )
+            if check.returncode == 0:
+                logger.info(f"origin/HEAD 缺失，按远端分支存在性取默认分支: repo={repo_path}, branch={candidate}")
+                return candidate
+        return ""
 
     @classmethod
     async def _resolve_ai_repo_runtime_settings(

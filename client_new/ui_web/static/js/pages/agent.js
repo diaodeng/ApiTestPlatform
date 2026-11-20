@@ -248,10 +248,12 @@ export function agentPage(mount) {
         style: "flex:1",
         placeholder: "留空则使用客户端默认目录 storage/ticket_ai_analysis",
       }),
-      // AI 本地仓库路径：优先使用的本地已有仓库，留空则按映射配置在工作区生成 worktree
+      // AI 本地仓库根目录：AI 分析优先在此目录下按仓库地址末段匹配同名仓库目录，
+      // 未命中或目录下没有目标仓库时才按映射配置自动克隆到工作区。
+      // 兼容旧存量：此处填单个仓库路径时，其 remote 与映射仓库一致也可命中。
       local_repo: textInput(config.ticket_ai_local_repo_path || "", {
         style: "flex:1",
-        placeholder: "留空则回退到工单映射配置",
+        placeholder: "本地仓库根目录，如 E:\\xj\\dmall\\code\\rta；留空则按映射配置克隆到工作区",
       }),
       // Codex CLI 路径：AI 分析执行 codex 命令的可执行文件，留空按 PATH 自动查找
       codex_cli: textInput(config.ticket_ai_codex_cli_path || "", {

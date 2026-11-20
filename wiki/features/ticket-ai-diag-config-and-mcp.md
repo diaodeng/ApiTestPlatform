@@ -377,3 +377,38 @@ CREATE TABLE ai_diag_db_column_dict (
 3. **幂等指纹漂移**：prompt 注入使 request_fingerprint 变化，属预期，但需同步评估"成功指纹复用"逻辑（`_audit_chain_has_token_recorded` 链路）在配置变更后的行为。
 4. **知识质量**：配置内容靠人工整理，初始冷启动成本真实存在；建议先从 1-2 个高频模块（支付）做起。
 5. **并发回调**：MCP 回调是异步 HTTP，服务端须用现有异步链路，禁止阻塞（AGENTS.md 铁律）；拉取轮询复用现有轮询机制而非回调进程内死等。
+
+## 六、仓库解析改造与诊断规划前置（2026-11-20）
+
+### 背景
+
+prod 工单 SCTASK000000653857 暴露链路缺陷：映射 `localRepoPath` 为空时 Agent 走 bare clone 兜底，repoUrl 为 SSH 形式而本机 SSH key 未在 GitLab 登记（`Permission denied (publickey)`），但凭据管理器有该域 HTTP 凭证且全部本地仓库 remote 为 HTTP——SSH/HTTP 协议错位。同时 `ticket_ai_local_repo_path` 是死字段（定义+UI 存在、全库无消费方）。跨系统诊断演进（多系统日志/代码接入）要求 AI 能按需取用多仓库。
+
+### 仓库解析三层架构
+
+| 层 | 载体 | 职责 |
+| --- | --- | --- |
+| Agent 本地 | `ticket_ai_local_repo_path`（语义升级为仓库根目录） | 回答"代码在哪"：按 repoUrl 末段匹配同名目录，兼容旧单仓库值 |
+| 仓库映射表 | `ticket_ai_repo_mapping`（project+version 唯一） | 回答"用哪个仓库哪个分支"（执行权威来源），`localRepoPath` 降级为选填覆盖 |
+| 诊断资源卡 | code_repo content 新增 `repoUrl`/`defaultBranch`/`purpose` | 回答"应用↔仓库↔用途"认知事实，分支解析仍以映射表为准 |
+
+解析优先级：映射路径覆盖 → Agent 根目录推导 → bare clone 兜底；协议归一（SSH→HTTP）在映射保存与克隆执行双处生效；分支留空按远端默认分支（`origin/HEAD` → bare `HEAD` → `master`/`main`）派生 worktree。
+
+### 关键实现细节
+
+- 指纹剔除：`local_repo_path` 从请求指纹 material 移除（repo_url+branch 唯一确定仓库身份），避免换路径/回写口径变化误判重跑。
+- bare 仓库默认分支探测：`refs/remotes/origin/HEAD` 只存在于普通工作仓库，bare 仓库 HEAD 直接指向 `refs/heads/<分支>`（`symbolic-ref --short HEAD` 输出已去前缀），两段探测。
+- 服务端本地 Worker 路径为空改为显式报错（原兜底服务端程序目录语义错误）。
+- 鉴权边界：平台不托管/不下发 git 凭证；各 Agent 本机凭据管理器按域自理（实测 gitlab.dmall.com 与 gitlab.rta-os.com 两域凭证并存互不干扰）。
+
+### 诊断规划前置（先规划后执行）
+
+prompt 第 11 条约定：先明确业务场景/候选排查范围（`suspected_systems` 带优先级与理由）/初始诊断计划（`diagnostic_plan`），执行中证据指向新系统时修订计划并记录 `evidence_chain`（来源系统/证据类型/结论/引用定位）。防锚定效应——输出候选范围而非根因结论。schema 三字段均为可选数组，归一化补空 + 字符串包装，额外字段清洗基于 schema properties 白名单自动放行。
+
+后续演进（暂缓）：业务场景/系统能力结构化表（业务知识中心）、独立规划 Agent、trace 跨系统关联工具——等一期数据评估后再建。
+
+### 验证与部署
+
+- 单测：`client_new/tests/test_ai_repo_root_resolution.py`（15 项）+ 既有解析回归 4 项；服务端 job 契约/AI prompt/schema 回归通过。
+- 真实环境实测：SCTASK 同款场景（SSH URL + 旧存量配置）与 trade-df 空分支场景均在本机端到端通过，源仓库分支未被污染。
+- 部署：Agent 重打包 + 服务端重启（+ dist 若需文档可见）。

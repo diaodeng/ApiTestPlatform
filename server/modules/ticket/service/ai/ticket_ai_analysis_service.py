@@ -27,6 +27,7 @@ from starlette.concurrency import run_in_threadpool
 
 from config.database import AsyncSessionLocal, SessionLocal
 from config.env import AppConfig
+from exceptions.exception import QTRBaseError
 from module_admin.dao.ai_provider_dao import AiProviderDao
 from module_admin.dao.ai_provider_model_dao import AiProviderModelDao
 from module_admin.dao.ai_task_execution_dao import AiTaskExecutionDao
@@ -2550,6 +2551,16 @@ class TicketAiAnalysisService:
    证据/每个文件/每个函数都是数组的一个独立元素，禁止把多条要点合并成一个
    长字符串（如 "1. xxx 2. xxx" 挤在一个字符串值里），这会直接导致校验失败。
 10. 如果你能从上下文中推断协同增强信息，可在分析内容里自然体现；服务端会负责把缺省增强字段补为空值。
+11. 【诊断规划前置（先规划后执行）】工单归属模块只是初始线索，问题表现系统与根因系统可能不同
+   （如促销工单可能根因在 POS 组装参数、商品数据或后端同步）。开始检索代码/日志前，先明确：
+   - 业务场景与操作环节：用户在什么操作中遇到什么问题，问题表现出现在哪个系统；
+   - 候选排查范围：按业务操作链列出可能的系统（写入 suspected_systems，附优先级与理由），
+     不要被工单归属模块锚定，也不要为覆盖面强行排查没有证据指向的系统；
+   - 初始诊断计划：先查什么、拿什么证据、验证什么（写入 diagnostic_plan）；
+   - 排查过程中若证据指向新系统，允许修订计划继续追踪，并把每条关键证据写入
+     evidence_chain（来源系统/证据类型/结论/引用定位），跨系统结论必须有证据链支撑。
+   注意：诊断配置注入的"关联仓库"清单是该工单可见的候选仓库（含仓库地址与默认分支），
+   主仓库已按映射指定；如需其他系统的代码，可直接读取其仓库目录分析，不需要额外授权。
 
 工单基础信息:
 - ticket_id: {ticket.ticket_id}
@@ -2596,6 +2607,49 @@ class TicketAiAnalysisService:
                 "owner_suggestion": {"type": "string", "default": ""},
                 "monitoring_suggestion": {"type": ["array", "string"], "default": []},
                 "needs_human_review": {"type": "boolean", "default": True},
+                # ===== 诊断规划前置段（先规划后执行约定）=====
+                # suspected_systems：候选系统与排查优先级，输出"候选范围"而非根因结论，
+                # 防止锚定效应（一开始认定某系统后倾向在该系统内找问题）。
+                "suspected_systems": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "system": {"type": "string", "description": "系统/应用编码，如 cpos-df"},
+                            "priority": {"type": ["integer", "string"], "description": "排查优先级，1最高"},
+                            "reason": {"type": "string", "description": "为什么排查该系统"},
+                        },
+                    },
+                    "default": [],
+                },
+                # diagnostic_plan：初始诊断计划（每步目标/所需证据/验证点）
+                "diagnostic_plan": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "step": {"type": ["integer", "string"], "description": "步骤序号"},
+                            "objective": {"type": "string", "description": "该步诊断目标"},
+                            "target_system": {"type": "string", "description": "目标系统/仓库"},
+                            "evidence_needed": {"type": "string", "description": "所需证据（日志/代码/数据）"},
+                        },
+                    },
+                    "default": [],
+                },
+                # evidence_chain：证据链（跨系统排查时每条证据的来源与结论），供回溯与知识沉淀
+                "evidence_chain": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "system": {"type": "string", "description": "证据来源系统"},
+                            "evidence_type": {"type": "string", "description": "证据类型：log/code/db/config"},
+                            "finding": {"type": "string", "description": "该证据说明了什么"},
+                            "reference": {"type": "string", "description": "引用定位：文件路径/日志时间/traceId"},
+                        },
+                    },
+                    "default": [],
+                },
             },
             "required": [
                 "ticket_id",
@@ -2645,7 +2699,15 @@ class TicketAiAnalysisService:
         if not repo_path.is_absolute():
             repo_path = Path(__file__).resolve().parents[4] / repo_path
         if not str(repo_path).strip() or not repo_path.exists():
-            repo_path = Path(__file__).resolve().parents[4]
+            # 映射路径缺失时不再静默兜底到服务端程序目录（那会把服务端代码目录当分析目录，
+            # 与 Agent 端语义不一致）。服务端本地 Worker 执行必须有明确仓库路径。
+            raise QTRBaseError(
+                message=(
+                    f"仓库映射 localRepoPath 为空或目录不存在，无法在服务端本地执行 AI 分析: "
+                    f"local_repo_path={mapping.local_repo_path!r}。"
+                    "请在仓库映射中填写有效的本地仓库路径，或改用 Agent 执行（Agent 端支持仓库根目录自动推导）。"
+                )
+            )
         timeout_sec = int(settings["timeout_sec"] or cls.DEFAULT_WORKER_TIMEOUT)
         worker_model = str(model_override or settings.get("model") or "").strip()
         worker_sandbox = (
@@ -2849,6 +2911,11 @@ class TicketAiAnalysisService:
         normalized.setdefault("owner_suggestion", "")
         normalized.setdefault("monitoring_suggestion", [])
         normalized.setdefault("needs_human_review", True)
+        # 诊断规划前置段字段（suspected_systems/diagnostic_plan/evidence_chain）：
+        # 模型未输出时补空数组，输出为字符串时包装为单元素数组保持类型稳定
+        normalized.setdefault("suspected_systems", [])
+        normalized.setdefault("diagnostic_plan", [])
+        normalized.setdefault("evidence_chain", [])
         # 模型可能把增强字段写成叙述字符串而非数组（schema 已放宽为双类型），
         # 这里统一包装为单元素数组，保证下游 RCA 结构化数据和前端拿到稳定类型。
         flexible_fields = (
@@ -2858,6 +2925,9 @@ class TicketAiAnalysisService:
             "similar_cases",
             "sop_suggestion",
             "monitoring_suggestion",
+            "suspected_systems",
+            "diagnostic_plan",
+            "evidence_chain",
         )
         for flexible_field in flexible_fields:
             if isinstance(normalized.get(flexible_field), str):
@@ -2911,7 +2981,8 @@ class TicketAiAnalysisService:
                 "project_id": mapping.project_id,
                 "repo_url": mapping.repo_url,
                 "branch_name": mapping.branch_name,
-                "local_repo_path": mapping.local_repo_path,
+                # local_repo_path 不参与指纹：同一仓库换本地路径（或 Agent 根目录推导回写）
+                # 不应被误判为新请求触发重跑，仓库身份由 repo_url + branch 唯一确定
             },
             "context": fingerprint_context,
             "prompt_template": prompt_template,
@@ -6396,6 +6467,23 @@ class TicketAiAnalysisService:
         return decorate(rows, version_map)
 
     @classmethod
+    def _normalize_mapping_repo_url(cls, repo_url: str | None) -> tuple[str, bool]:
+        """
+        归一仓库映射的 repoUrl 为 HTTP 形式（保存时落库，与 Agent 端运行时归一互补）。
+        :param repo_url: 原始仓库地址。
+        :return: (归一后地址, 是否发生了改写)。
+        """
+        text = str(repo_url or "").strip()
+        if not text:
+            return text, False
+        scp_match = re.match(r"^git@([^:/]+):(.+)$", text)
+        if scp_match:
+            return f"http://{scp_match.group(1)}/{scp_match.group(2)}", True
+        if text.startswith("ssh://"):
+            return text.replace("ssh://", "http://", 1), True
+        return text, False
+
+    @classmethod
     async def save_repo_mapping_services_async(
         cls,
         db: AsyncSession,
@@ -6424,6 +6512,13 @@ class TicketAiAnalysisService:
         payload["worker_command"] = payload.get("worker_command") or await cls._get_config_text_async(
             db, cls.CONFIG_WORKER_COMMAND, cls.DEFAULT_WORKER_COMMAND
         )
+        # repoUrl 归一：SSH 形式（git@host:path / ssh://host/path）自动转 HTTP。
+        # Agent 机器凭据管理器只存 HTTP 域凭证，SSH key 未在 GitLab 侧登记，
+        # SSH 地址克隆必然 publickey 失败；归一后落库，后续克隆直接走 HTTP 凭证。
+        normalized_url, url_changed = cls._normalize_mapping_repo_url(payload.get("repo_url"))
+        if url_changed:
+            payload["repo_url"] = normalized_url
+            logger.info(f"仓库映射 repoUrl SSH 形式已自动归一为 HTTP: target={normalized_url}")
         payload["create_by"] = payload.get("create_by") or cls._user_name(current_user)
         payload["update_by"] = cls._user_name(current_user)
         payload["update_time"] = now

@@ -443,6 +443,9 @@ class AgentConfigModel(BaseModel):
     config_sync_initialized: bool = False
     config_sync_last_sync_at: str = ""
     ticket_ai_workspace_root: str = ""
+    # AI 本地仓库根目录：AI 分析优先在此目录下按仓库地址末段匹配同名仓库目录（或目录本身
+    # 即为目标仓库），命中后按映射分支派生 worktree；未命中才按映射配置自动克隆到工作区。
+    # 兼容旧存量：历史值若为单个仓库路径，其 remote 末段与映射仓库一致也可命中。
     ticket_ai_local_repo_path: str = ""
     ticket_ai_codex_cli_path: str = ""
     # 截图等证据资源在 Agent 本机的保留天数：到期由 cleanup_expired 自动删除文件

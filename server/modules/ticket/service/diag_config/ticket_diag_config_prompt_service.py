@@ -175,6 +175,8 @@ class TicketDiagConfigPromptService:
     def _render_code_repo_section(cls, rows: list[dict[str, Any]]) -> list[str]:
         """
         渲染代码仓库清单：声明了 appCode 的仓库挂到对应应用行下，未声明的独立成行。
+        仓库地址/默认分支/用途为机器可读事实字段，存在时追加展示，帮助 AI 精确定位
+        "应用↔仓库↔分支"对应关系（分支解析仍以仓库映射表为准，此处仅认知参考）。
         :param rows: code_repo 资源行
         :return: 渲染行列表
         """
@@ -186,10 +188,24 @@ class TicketDiagConfigPromptService:
             app_code = str(content_map.get("appCode") or content_map.get("app_code") or "").strip()
             title = str(row.get("title") or "").strip()
             description = str(content_map.get("description") or content_map.get("desc") or "").strip()
+            purpose = str(content_map.get("purpose") or "").strip()
+            repo_url = str(content_map.get("repoUrl") or content_map.get("repo_url") or "").strip()
+            default_branch = str(content_map.get("defaultBranch") or content_map.get("default_branch") or "").strip()
             scope_label = str(row.get("scopeType") or "").strip()
             repo_line = f"**{title}**"
-            if description:
+            # 用途说明优先于通用描述：purpose 是人工沉淀的"什么时候用这个仓库"语义
+            if purpose:
+                repo_line += f"—— {purpose}"
+            elif description:
                 repo_line += f"—— {description}"
+            # 机器可读事实：仓库地址与默认分支（存在才追加，避免空字段噪音）
+            fact_parts = []
+            if repo_url:
+                fact_parts.append(f"仓库={repo_url}")
+            if default_branch:
+                fact_parts.append(f"默认分支={default_branch}")
+            if fact_parts:
+                repo_line += f" [{'，'.join(fact_parts)}]"
             if scope_label:
                 repo_line += f"（来源：{scope_label}）"
             if app_code:

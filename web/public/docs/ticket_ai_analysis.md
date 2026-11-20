@@ -153,6 +153,18 @@ AI 分析下发给本机 Agent 的数据只包含分析需要的业务内容：�
 
 Codex 使用 `workspace-write` 沙箱和自动审批参数运行，适用于后台分析任务；这不等同于关闭操作系统 UAC，也不应改成 `dangerously-bypass-approvals-and-sandbox`。
 
+### 仓库解析优先级与分支保障（2026-11-20 起）
+
+Agent 端按以下优先级确定分析用代码仓库：
+
+1. 工单映射中的本地仓库路径（显式指定，历史行为不变）；
+2. Agent「AI 本地仓库根目录」按仓库地址末段推导（见 [Agent 文档](client/agent.md)）；
+3. 自动克隆到工作区（仓库地址自动归一为 HTTP 形式，凭证取本机凭据管理器）。
+
+映射分支留空时（后端仓库场景）按远端默认分支（`origin/HEAD` → `master` → `main`）派生 worktree，不使用仓库当前碰巧所在的分支。SSH 形式仓库地址（`git@host:group/repo.git`）在保存映射与执行克隆时都会自动归一为 HTTP 形式。
+
+诊断配置「代码仓库」资源卡支持机器可读字段：`repoUrl`（仓库地址）、`defaultBranch`（默认分支）、`purpose`（用途说明），AI 会看到"应用↔仓库↔分支"对应关系；分支解析仍以仓库映射表为准。
+
 ### Claude Code 执行器的任务级配置隔离（2026-09-29 起）
 
 Claude 执行器运行时会通过 `CLAUDE_CONFIG_DIR` 指向任务工作区内的 `.claude_home/` 目录，不再读取用户主目录下的 `~/.claude/` 配置。原因：用户级 `settings.json` 若由桌面代理类工具托管（`env` 块强制写入 `ANTHROPIC_BASE_URL` 指向本机代理端口），其优先级高于任务工作区 `.env` 和进程环境变量，会导致 Worker 连接被拒（`Connection refused`）。API 地址与密钥由服务端下发并写入任务 `.env` 与进程环境，与用户级配置无关。
