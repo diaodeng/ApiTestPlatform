@@ -1938,6 +1938,11 @@
       </el-form-item>
       <el-form-item label="强制刷新">
         <el-switch v-model="aiAnalysisTaskForm.forceRefresh" />
+        <div class="form-item-tip">
+          新建分析任务并绕过历史成功结果缓存，不再复用已有结论；同时提交后 Agent
+          会把候选后端仓库更新到远端最新提交（更新失败时使用本地代码并在执行记录中标注）。
+          关闭时使用本地已同步的代码且不发起仓库网络请求，历史结果命中时直接复用。
+        </div>
       </el-form-item>
       <el-form-item label="MCP 自助取证">
         <el-switch v-model="aiAnalysisTaskForm.mcpEnabled" />

@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import json
+import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 from module_admin.annotation.pydantic_annotation import as_query
 from module_hrm.entity.vo.common_vo import QueryModel
+from modules.ticket.util.ticket_code_repo_identity_util import normalize_git_repo_identity
 
 # 作用域取值常量：与 DO 注释、解析合并优先级保持一致
 SCOPE_GLOBAL = "global"
@@ -42,70 +45,75 @@ RESOURCE_TYPES: tuple[str, ...] = (
 )
 
 
+class TicketDiagPlaybookStepModel(BaseModel):
+    """排查手册步骤：历史仅有 title 的步骤合法，执行要点与取证手段均可选。"""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="allow")
+
+    title: str = Field(min_length=1, description="步骤标题")
+    detail: str | None = Field(default=None, description="可选执行要点")
+    tool_hints: list[str] | None = Field(default=None, description="可选取证手段")
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: str) -> str:
+        """拒绝空白标题，保留已有只有标题的步骤。"""
+        title = value.strip()
+        if not title:
+            raise ValueError("排查步骤 title 不能为空")
+        return title
+
+
 class TicketDiagResourceContentModel(BaseModel):
-    """
-    resource 条目 content 的统一校验模型。
+    """资源配置正文模型；已知字段归一为 camelCase，未知扩展原样保留。"""
 
-    content 是 JSON 文本，反序列化后按 resource_type 分派校验：
-    必填字段极少量（app_code/db_key/name 等），其余为可选描述，
-    保证人工维护时只需写关键字段，扩展字段自由添加。
-    """
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="allow")
 
-    model_config = ConfigDict(extra="allow")
-
-    # backend_app
-    app_code: str | None = Field(default=None, description="后端应用编码（探查/拉取用）")
-    # code_repo：机器可读的仓库定位事实（repo_url/default_branch）与用途语义（purpose），
-    # 供 AI 认知"应用↔仓库↔分支"对应关系；均为可选，不影响已有自由卡写法
-    repo_url: str | None = Field(default=None, description="仓库地址（HTTP形式，与本地clone一致）")
-    default_branch: str | None = Field(default=None, description="默认分支，如 master；后端仓库分支留空时按此口径")
-    purpose: str | None = Field(default=None, description="仓库用途说明，如'POS收银主服务，POS类工单首选'")
-    # database
-    db_key: str | None = Field(default=None, description="数据库标识，关联字段字典 db_key")
-    db_kind: str | None = Field(default=None, description="数据库类型: sqlite_snapshot/readonly_mysql")
-    # identifier
-    name: str | None = Field(default=None, description="业务标识名，如 tid/order_no")
-    # pos_log_profile
-    command_data_type: int | None = Field(default=None, description="POS拉取数据类型：1日志/2DB")
+    app_code: str | None = Field(default=None, description="后端应用编码")
+    repo_url: str | None = Field(default=None, description="仓库地址（可选）")
+    default_branch: str | None = Field(default=None, description="默认分支（可选）")
+    purpose: str | None = Field(default=None, description="仓库用途（可选）")
+    db_key: str | None = Field(default=None, description="关联字段字典的库标识")
+    db_kind: str | None = Field(default=None, description="数据库类型")
+    name: str | None = Field(default=None, description="业务标识名")
+    command_data_type: int | None = Field(default=None, description="POS拉取数据类型")
     default_window_minutes: int | None = Field(default=None, description="默认时间窗分钟数")
-    # playbook
-    steps: list[dict[str, Any]] | None = Field(
-        default=None,
-        description="排查步骤清单（有序）：每步 {title, detail?, toolHints?}，detail=要点，toolHints=取证手段",
-    )
-    applies_to: str | None = Field(default=None, description="适用场景描述（AI 判断是否采用该 Playbook）")
-    # 通用可选描述字段
-    description: str | None = Field(default=None, description="资源说明（注入prompt）")
-    extract_hints: list[str] | None = Field(default=None, description="提取要点提示")
-    default_log_paths: list[str] | None = Field(default=None, description="常见日志路径提示")
+    steps: list[TicketDiagPlaybookStepModel] | None = Field(default=None, description="可选排查步骤")
+    applies_to: str | None = Field(default=None, description="适用场景")
+    description: str | None = Field(default=None, description="资源说明")
+    extract_hints: list[str] | None = Field(default=None, description="提取要点")
+    default_log_paths: list[str] | None = Field(default=None, description="常见日志路径")
     access_desc: str | None = Field(default=None, description="查询入口说明")
 
     @model_validator(mode="before")
     @classmethod
-    def require_type_specific_key(cls, data):
-        """
-        按 resource_type 校验关键标识字段，防止存入无法定位资源的条目。
-        :param data: 原始 content 反序列化结果
-        :return: 原始数据
-        """
-        if isinstance(data, dict):
-            resource_type = str(data.get("__resource_type__") or "").strip()
-            key_by_type = {
-                RESOURCE_TYPE_BACKEND_APP: "app_code",
-                RESOURCE_TYPE_DATABASE: "db_key",
-                RESOURCE_TYPE_IDENTIFIER: "name",
-            }
-            required_key = key_by_type.get(resource_type)
-            if required_key:
-                # 模型开启 populate_by_name，请求允许 camelCase 别名（appCode/dbKey）与蛇形键两种写法，
-                # 校验器必须双键兼容读取，否则前端 camelCase content 会被误判为缺少关键标识（422）
-                value = data.get(required_key)
-                if value is None:
-                    value = data.get(to_camel(required_key))
-                if not str(value or "").strip():
-                    camel_key = to_camel(required_key)
-                    raise ValueError(f"资源类型 {resource_type} 必须提供 {required_key}（支持 {camel_key} 写法）")
-        return data
+    def normalize_known_aliases(cls, data: Any) -> Any:
+        """双键输入以 camelCase 为准，删除同义 snake_case 防止别名残留成扩展字段。"""
+        if not isinstance(data, dict):
+            return data
+        normalized = dict(data)
+        for field_name in cls.model_fields:
+            alias = to_camel(field_name)
+            if alias != field_name and alias in normalized and field_name in normalized:
+                normalized.pop(field_name)
+        return normalized
+
+    @field_validator("repo_url")
+    @classmethod
+    def validate_repo_url(cls, value: str | None) -> str | None:
+        """仅在提供仓库地址时校验安全远端格式；不破坏没有地址的历史自由卡。"""
+        if value is None:
+            return None
+        repo_url = value.strip()
+        if not repo_url:
+            return ""
+        if re.search(r"\s|[\x00-\x1f\x7f]", repo_url):
+            raise ValueError("仓库地址不能包含空白或控制字符")
+        # 与候选仓库身份归一共用安全边界：允许 HTTP(S)/SSH/Git SCP，
+        # 拒绝凭据、查询/片段、无效路径；原始合法地址仍保持原样存储。
+        if not normalize_git_repo_identity(repo_url):
+            raise ValueError("仓库地址需为不含凭据的 HTTP(S) 或 SSH Git 远端地址")
+        return repo_url
 
 
 class TicketDiagConfigEntryBaseModel(BaseModel):
@@ -122,7 +130,9 @@ class TicketDiagConfigEntryBaseModel(BaseModel):
     resource_type: str = Field(default="", description="资源类型，knowledge 为空串")
     resource_key: str = Field(default="", description="资源唯一键")
     title: str = Field(description="标题")
-    content: str = Field(description="resource=JSON配置；knowledge=Markdown正文")
+    content: str | dict[str, Any] = Field(
+        description="resource=JSON对象或JSON文本；knowledge=Markdown正文；入库归一为字符串"
+    )
     tags: str = Field(default="", description="逗号分隔标签")
     source_url: str = Field(default="", description="原文链接，备查")
     enabled: bool = Field(default=True, description="是否启用")
@@ -130,89 +140,152 @@ class TicketDiagConfigEntryBaseModel(BaseModel):
     remark: str | None = Field(default=None, description="备注")
 
 
-class TicketDiagConfigEntryCreateModel(TicketDiagConfigEntryBaseModel):
-    """
-    新增诊断配置条目模型。
-    """
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_scope_and_content(cls, data: Any) -> Any:
+        """创建与编辑共用归一化：双键输入、作用域规范化与资源正文校验。"""
+        if not isinstance(data, dict):
+            return data
+        normalized = dict(data)
+        for field_name in cls.model_fields:
+            alias = to_camel(field_name)
+            if alias != field_name and alias in normalized:
+                # 别名与字段名并存时以对外 camelCase 为准，避免 Pydantic 读取旧值。
+                normalized.pop(field_name, None)
+        def get_value(name: str, default: Any = "") -> Any:
+            """读取双键兼容字段，不将 0/False 当成缺失值。"""
+            return normalized.get(to_camel(name), normalized.get(name, default))
 
-    @staticmethod
-    def _get_field(data: dict, snake_key: str):
-        """
-        兼容读取字段值：模型开启了 populate_by_name，请求体允许蛇形键或 camelCase 别名两种写法，
-        校验器归一化时必须两种键名都能取到，否则前端 camelCase 请求会被误判为字段缺失。
-        :param data: 原始请求数据
-        :param snake_key: 蛇形键名
-        :return: 取到的值，两个键名都不存在时返回 None
-        """
-        value = data.get(snake_key)
-        if value is None:
-            value = data.get(to_camel(snake_key))
-        return value
+        scope = str(get_value("scope_type", SCOPE_GLOBAL) or SCOPE_GLOBAL).strip()
+        if scope not in SCOPE_PRIORITY:
+            raise ValueError("scopeType 必须是 global/project/module_common/module_project")
+        normalized["scopeType"] = scope
+        normalized["moduleCode"] = str(get_value("module_code") or "").strip()
+        normalized["resourceType"] = str(get_value("resource_type") or "").strip()
+        normalized["resourceKey"] = str(get_value("resource_key") or "").strip()
+        normalized["title"] = str(get_value("title") or "").strip()
+        if not normalized["title"]:
+            raise ValueError("title 不能为空")
+        if scope in (SCOPE_GLOBAL, SCOPE_PROJECT):
+            normalized["moduleCode"] = ""
+        if scope in (SCOPE_GLOBAL, SCOPE_MODULE_COMMON):
+            normalized["projectId"] = 0
+        entry_type = str(get_value("entry_type") or "").strip()
+        normalized["entryType"] = entry_type
+        if entry_type == ENTRY_TYPE_RESOURCE:
+            resource_type = normalized["resourceType"]
+            if resource_type not in RESOURCE_TYPES:
+                raise ValueError(f"resource 条目必须提供合法 resourceType：{', '.join(RESOURCE_TYPES)}")
+            if not normalized["resourceKey"]:
+                normalized["resourceKey"] = normalized["title"]
+            content = get_value("content", None)
+            if isinstance(content, str):
+                try:
+                    content = json.loads(content)
+                except ValueError as exc:
+                    raise ValueError(f"resource 条目 content 必须是合法 JSON：{exc}") from exc
+            if not isinstance(content, dict):
+                raise ValueError("resource 条目 content 必须是对象")
+            required_key = {
+                RESOURCE_TYPE_BACKEND_APP: "app_code",
+                RESOURCE_TYPE_DATABASE: "db_key",
+                RESOURCE_TYPE_SQLITE: "db_key",
+                RESOURCE_TYPE_IDENTIFIER: "name",
+            }.get(resource_type)
+            if required_key:
+                value = content.get(to_camel(required_key), content.get(required_key))
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError(f"资源类型 {resource_type} 必须提供 {to_camel(required_key)}")
+            parsed = TicketDiagResourceContentModel.model_validate(content)
+            if resource_type == RESOURCE_TYPE_PLAYBOOK and parsed.steps is not None:
+                if not parsed.steps:
+                    raise ValueError("排查手册 steps 不能为空")
+            # 只落提交过的字段，保留未知扩展；已知字段（包括步骤）按 camelCase 唯一序列化。
+            normalized["content"] = json.dumps(parsed.model_dump(by_alias=True, exclude_unset=True), ensure_ascii=False)
+        elif entry_type == ENTRY_TYPE_KNOWLEDGE:
+            normalized["resourceType"] = ""
+            normalized["resourceKey"] = ""
+            if not isinstance(get_value("content", None), str):
+                raise ValueError("knowledge 条目 content 必须是 Markdown 字符串")
+        else:
+            raise ValueError("entryType 必须是 resource 或 knowledge")
+        return normalized
+
+
+class TicketDiagConfigEntryResponseModel(BaseModel):
+    """配置条目列表响应：BIGINT 字符串化，resource 正文为对象。"""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, from_attributes=True)
+
+    entry_id: str
+    scope_type: str
+    project_id: str
+    module_code: str
+    entry_type: str
+    resource_type: str
+    resource_key: str
+    title: str
+    content: dict[str, Any] | str
+    tags: str
+    source_url: str
+    enabled: bool
+    sort: int
+    remark: str | None = None
 
     @model_validator(mode="before")
     @classmethod
-    def normalize_scope_and_validate(cls, data):
-        """
-        归一化作用域字段并做结构校验：
-        1. 修剪空格；
-        2. global/project 作用域清空 module_code，module_common 清空 project_id；
-        3. resource 条目校验 content JSON 与类型关键标识。
-        :param data: 原始请求数据
-        :return: 归一化后的数据
-        """
-        if isinstance(data, dict):
-            data["scope_type"] = str(cls._get_field(data, "scope_type") or SCOPE_GLOBAL).strip()
-            data["module_code"] = str(cls._get_field(data, "module_code") or "").strip()
-            data["resource_type"] = str(cls._get_field(data, "resource_type") or "").strip()
-            data["resource_key"] = str(cls._get_field(data, "resource_key") or "").strip()
-            scope = data["scope_type"]
-            if scope == SCOPE_GLOBAL or scope == SCOPE_PROJECT:
-                data["module_code"] = ""
-            if scope == SCOPE_GLOBAL or scope == SCOPE_MODULE_COMMON:
-                data["project_id"] = 0
-            entry_type = str(cls._get_field(data, "entry_type") or "").strip()
-            if entry_type == ENTRY_TYPE_RESOURCE:
-                resource_type = data["resource_type"]
-                if resource_type not in RESOURCE_TYPES:
-                    raise ValueError(f"resource 条目必须提供合法 resource_type：{', '.join(RESOURCE_TYPES)}")
-                # resource 条目按 resource_key 匹配覆盖，key 为空时回退用标题
-                if not data["resource_key"]:
-                    data["resource_key"] = str(data.get("title") or "").strip()
-                cls._validate_resource_content(data, resource_type)
-            elif entry_type == ENTRY_TYPE_KNOWLEDGE:
-                data["resource_type"] = ""
-                data["resource_key"] = ""
-            else:
-                raise ValueError("entry_type 必须是 resource 或 knowledge")
-        return data
-
-    @classmethod
-    def _validate_resource_content(cls, data: dict, resource_type: str):
-        """
-        校验 resource 条目 content JSON 结构。
-        :param data: 归一化后的条目数据
-        :param resource_type: 资源类型
-        """
-        import json
-
+    def serialize_entry(cls, value: Any) -> Any:
+        """只在 HTTP 序列化边界解析资源正文，不改变数据库 JSON 文本存储。"""
+        if not isinstance(value, dict):
+            return value
+        data = dict(value)
+        entry_type = data.get("entryType", data.get("entry_type"))
         content = data.get("content")
-        if isinstance(content, str):
+        if entry_type == ENTRY_TYPE_RESOURCE and isinstance(content, str):
             try:
                 parsed = json.loads(content)
-            except ValueError as e:
-                raise ValueError(f"resource 条目 content 必须是合法 JSON：{e}") from e
-        else:
-            parsed = content
-        if not isinstance(parsed, dict):
-            raise ValueError("resource 条目 content 反序列化后必须是对象")
-        # 借统一模型做关键标识校验（extra=allow 允许自由扩展字段）
-        TicketDiagResourceContentModel.model_validate({**parsed, "__resource_type__": resource_type})
+            except ValueError:
+                parsed = {"_raw": content, "_parseError": True}
+            data["content"] = parsed if isinstance(parsed, dict) else {"_raw": content, "_parseError": True}
+        for key in ("entryId", "projectId"):
+            snake = "entry_id" if key == "entryId" else "project_id"
+            if key in data or snake in data:
+                data[key] = str(data.get(key, data.get(snake)) or 0)
+        return data
+
+
+class TicketDiagDbColumnDictResponseModel(BaseModel):
+    """字段字典列表响应：主键 BIGINT 统一为字符串。"""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, from_attributes=True)
+
+    dict_id: str
+    db_key: str
+    table_name: str
+    column_name: str
+    column_type: str
+    column_desc: str
+    enum_values: list[dict[str, Any]] | None = None
+    related_module_codes: str
+    enabled: bool
+
+    @model_validator(mode="before")
+    @classmethod
+    def serialize_id(cls, value: Any) -> Any:
+        """对分页转换后的行显式转换 BIGINT，避免 JavaScript 精度丢失。"""
+        if isinstance(value, dict):
+            data = dict(value)
+            data["dictId"] = str(data.get("dictId", data.get("dict_id")) or 0)
+            return data
+        return value
+
+
+class TicketDiagConfigEntryCreateModel(TicketDiagConfigEntryBaseModel):
+    """新增诊断配置条目模型。"""
 
 
 class TicketDiagConfigEntryEditModel(TicketDiagConfigEntryBaseModel):
-    """
-    编辑诊断配置条目模型。
-    """
+    """编辑诊断配置条目模型：校验与归一化规则同创建。"""
 
     entry_id: int = Field(description="条目ID")
 
@@ -249,28 +322,25 @@ class TicketDiagDbColumnDictBaseModel(BaseModel):
     related_module_codes: str = Field(default="", description="关联模块编码逗号分隔")
     enabled: bool = Field(default=True, description="是否启用")
 
-
-class TicketDiagDbColumnDictCreateModel(TicketDiagDbColumnDictBaseModel):
-    """
-    新增字段字典模型。
-    """
-
     @model_validator(mode="before")
     @classmethod
     def normalize_keys(cls, data):
-        """
-        修剪关键标识空格，保证唯一键归一。
-        :param data: 原始请求数据
-        :return: 归一化后的数据
-        """
-        if isinstance(data, dict):
-            for key in ("db_key", "table_name", "column_name"):
-                data[key] = str(data.get(key) or "").strip()
-            if not data.get("db_key") or not data.get("table_name") or not data.get("column_name"):
-                raise ValueError("db_key/table_name/column_name 均不能为空")
-            if not str(data.get("column_desc") or "").strip():
-                raise ValueError("column_desc 不能为空")
-        return data
+        """新增和编辑共用双键归一，避免 camelCase 请求误报 422。"""
+        if not isinstance(data, dict):
+            return data
+        normalized = dict(data)
+        for field_name in ("db_key", "table_name", "column_name", "column_desc"):
+            alias = to_camel(field_name)
+            value = normalized.get(alias, normalized.get(field_name))
+            normalized.pop(field_name, None)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{alias} 不能为空")
+            normalized[alias] = value.strip()
+        return normalized
+
+
+class TicketDiagDbColumnDictCreateModel(TicketDiagDbColumnDictBaseModel):
+    """新增字段字典模型。"""
 
 
 class TicketDiagDbColumnDictEditModel(TicketDiagDbColumnDictBaseModel):
@@ -342,7 +412,9 @@ class TicketDiagDbDictBatchImportModel(BaseModel):
             # populate_by_name 下请求允许 camelCase 别名（dbKey/tableName/skipExisting），
             # 校验器必须双键兼容读取，否则前端 camelCase 请求被误判为字段缺失（422）
             db_key = str(data.get("db_key") if data.get("db_key") is not None else data.get("dbKey") or "").strip()
-            table_name = str(data.get("table_name") if data.get("table_name") is not None else data.get("tableName") or "").strip()
+            table_name = str(
+                data.get("table_name") if data.get("table_name") is not None else data.get("tableName") or ""
+            ).strip()
             data["db_key"] = db_key
             data["table_name"] = table_name
             if not db_key or not table_name:
@@ -353,6 +425,30 @@ class TicketDiagDbDictBatchImportModel(BaseModel):
             if len(rows) > 200:
                 raise ValueError("单次导入字段行数不能超过 200")
         return data
+
+
+class TicketDiagEntryPageResponseModel(BaseModel):
+    """资源与知识列表分页/非分页统一响应契约。"""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    rows: list[TicketDiagConfigEntryResponseModel]
+    total: int | None = None
+    page_num: int | None = None
+    page_size: int | None = None
+    has_next: bool | None = None
+
+
+class TicketDiagDbDictPageResponseModel(BaseModel):
+    """字段字典列表分页/非分页统一响应契约。"""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    rows: list[TicketDiagDbColumnDictResponseModel]
+    total: int | None = None
+    page_num: int | None = None
+    page_size: int | None = None
+    has_next: bool | None = None
 
 
 class TicketDiagModuleContextModel(BaseModel):
@@ -366,12 +462,18 @@ class TicketDiagModuleContextModel(BaseModel):
 
     model_config = ConfigDict(alias_generator=to_camel, from_attributes=True, populate_by_name=True)
 
-    project_id: int = Field(default=0, description="解析的项目ID")
+    project_id: str = Field(default="0", description="解析的项目ID，BIGINT 字符串")
     module_code: str = Field(default="", description="解析的模块编码")
     resolved_entries: list[dict[str, Any]] = Field(default_factory=list, description="生效资源条目")
     knowledge_entries: list[dict[str, Any]] = Field(default_factory=list, description="排查知识条目")
     db_dict: list[dict[str, Any]] = Field(default_factory=list, description="字段字典行")
     config_digest: str = Field(default="", description="配置摘要指纹，用于快照记录配置版本")
+
+    @field_validator("project_id", mode="before")
+    @classmethod
+    def stringify_project_id(cls, value: Any) -> str:
+        """解析上下文中的项目主键以字符串向 JavaScript 输出。"""
+        return str(value or 0)
 
 
 class TicketDiagPromptInjectionModel(BaseModel):

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -218,7 +218,8 @@ class TicketDiagConfigDao:
         if query.table_name:
             conditions.append(TicketDiagDbColumnDict.table_name == query.table_name)
         if query.module_code:
-            conditions.append(TicketDiagDbColumnDict.related_module_codes.like(f"%{query.module_code}%"))
+            # 空关联表示全模块；完整编码匹配避免 pos 误命中 pos_sale。
+            conditions.append(cls._module_dict_condition(query.module_code))
         if query.status is not None and query.status != "":
             # 通用 QueryModel 带 status 字段：此处复用为启用筛选（true/false/1/0）
             enabled_value = str(query.status).lower() in ("true", "1")
@@ -239,6 +240,14 @@ class TicketDiagConfigDao:
             TicketDiagDbColumnDict.column_name,
         )
 
+    @staticmethod
+    def _module_dict_condition(module_code: str):
+        """按逗号分隔的模块编码精确筛选；空关联对所有模块开放。"""
+        codes = func.replace(TicketDiagDbColumnDict.related_module_codes, " ", "")
+        # LIKE 的 %/_ 是通配符，使用 ESCAPE 后才可按模块原始编码精确匹配。
+        escaped = module_code.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return or_(codes == "", ("," + codes + ",").like(f"%,{escaped},%", escape="\\"))
+
     @classmethod
     async def list_enabled_dict_by_db_keys(
         cls,
@@ -253,14 +262,19 @@ class TicketDiagConfigDao:
         :param module_code: 目标模块编码，用于 related_module_codes 筛选
         :return: 字典行列表
         """
+        if not db_keys:
+            # 无资源授权时禁止退化为全库查询（MCP get_database_schema 同样依赖此约束）。
+            return []
         conditions = [
             TicketDiagDbColumnDict.del_flag == "0",
             TicketDiagDbColumnDict.enabled.is_(True),
+            TicketDiagDbColumnDict.db_key.in_(db_keys),
         ]
-        if db_keys:
-            conditions.append(TicketDiagDbColumnDict.db_key.in_(db_keys))
         if module_code:
-            conditions.append(TicketDiagDbColumnDict.related_module_codes.like(f"%{module_code}%"))
+            conditions.append(TicketDiagConfigDao._module_dict_condition(module_code))
+        else:
+            # 无模块上下文时只显示所有模块公用字段。
+            conditions.append(func.trim(TicketDiagDbColumnDict.related_module_codes) == "")
         stmt = select(TicketDiagDbColumnDict).where(*conditions).order_by(
             TicketDiagDbColumnDict.db_key,
             TicketDiagDbColumnDict.table_name,
@@ -403,14 +417,19 @@ class TicketDiagConfigDaoSync:
         :param module_code: 目标模块编码
         :return: 字典行列表
         """
+        if not db_keys:
+            # 无资源授权时禁止退化为全库查询（MCP get_database_schema 同样依赖此约束）。
+            return []
         conditions = [
             TicketDiagDbColumnDict.del_flag == "0",
             TicketDiagDbColumnDict.enabled.is_(True),
+            TicketDiagDbColumnDict.db_key.in_(db_keys),
         ]
-        if db_keys:
-            conditions.append(TicketDiagDbColumnDict.db_key.in_(db_keys))
         if module_code:
-            conditions.append(TicketDiagDbColumnDict.related_module_codes.like(f"%{module_code}%"))
+            conditions.append(TicketDiagConfigDao._module_dict_condition(module_code))
+        else:
+            # 无模块上下文时只显示所有模块公用字段。
+            conditions.append(func.trim(TicketDiagDbColumnDict.related_module_codes) == "")
         stmt = select(TicketDiagDbColumnDict).where(*conditions).order_by(
             TicketDiagDbColumnDict.db_key,
             TicketDiagDbColumnDict.table_name,

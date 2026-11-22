@@ -14,6 +14,7 @@ from modules.ticket.entity.vo.ticket_diag_config_vo import (
     TicketDiagDbColumnDictCreateModel,
     TicketDiagDbColumnDictEditModel,
     TicketDiagDbColumnDictQueryModel,
+    TicketDiagModuleContextModel,
 )
 from utils.log_util import logger
 from utils.page_util import PageResponseModel
@@ -51,7 +52,7 @@ class TicketDiagConfigAdminService:
         :param current_user_name: 当前操作人
         :return: 保存后的实体
         """
-        cls._validate_scope_reference(db, create_model)
+        await cls._validate_scope_reference(db, create_model)
         entry = TicketDiagConfigEntry(
             scope_type=create_model.scope_type,
             project_id=create_model.project_id,
@@ -90,8 +91,7 @@ class TicketDiagConfigAdminService:
         entry = await TicketDiagConfigDao.get_entry_by_id(db, edit_model.entry_id)
         if not entry:
             raise QTRBaseError(message="配置条目不存在或已删除")
-        # 编辑同样复用创建规则校验（作用域归一、resource content 结构）
-        cls._validate_entry_payload(edit_model)
+        # 创建与编辑共用 VO 归一化；此处仅做数据库引用存在性校验。
         await cls._validate_scope_reference_by_fields(
             db, edit_model.scope_type, edit_model.project_id, edit_model.module_code
         )
@@ -150,28 +150,6 @@ class TicketDiagConfigAdminService:
         if scope == SCOPE_MODULE_COMMON or scope == "module_project":
             if not module_code:
                 raise QTRBaseError(message="module_common/module_project 作用域必须指定模块编码")
-
-    @classmethod
-    def _validate_entry_payload(cls, edit_model: TicketDiagConfigEntryEditModel) -> None:
-        """
-        编辑入口复用创建模型的结构校验（content JSON、resource_type 合法性）。
-        :param edit_model: 编辑模型
-        """
-        TicketDiagConfigEntryCreateModel(
-            scope_type=edit_model.scope_type,
-            project_id=edit_model.project_id,
-            module_code=edit_model.module_code,
-            entry_type=edit_model.entry_type,
-            resource_type=edit_model.resource_type,
-            resource_key=edit_model.resource_key,
-            title=edit_model.title,
-            content=edit_model.content,
-            tags=edit_model.tags,
-            source_url=edit_model.source_url,
-            enabled=edit_model.enabled,
-            sort=edit_model.sort,
-            remark=edit_model.remark,
-        )
 
     @classmethod
     async def _project_exists(cls, db: AsyncSession, project_id: int) -> bool:
@@ -287,13 +265,13 @@ class TicketDiagConfigAdminService:
         logger.info(f"删除字段字典行成功 dict_id={dict_id} operator={current_user_name}")
 
     @classmethod
-    async def preview_resolve(cls, db: AsyncSession, project_id: int, module_code: str) -> dict:
+    async def preview_resolve(cls, db: AsyncSession, project_id: int, module_code: str) -> TicketDiagModuleContextModel:
         """
         解析预览：按项目+模块执行解析合并并返回完整上下文（管理页调试用）。
         :param db: 异步会话
         :param project_id: 项目ID
         :param module_code: 模块编码
-        :return: 解析上下文（camelCase dict）
+        :return: 解析上下文模型（控制器序列化为 camelCase）
         """
         from modules.ticket.service.diag_config.ticket_diag_config_resolve_service import (
             TicketDiagConfigResolveService,
@@ -303,7 +281,7 @@ class TicketDiagConfigAdminService:
             db, project_id=project_id, module_code=module_code
         )
         context = await TicketDiagConfigResolveService.attach_db_dict(db, context)
-        return context.model_dump(by_alias=True)
+        return context
 
     @classmethod
     def parse_ddl(cls, parse_model) -> dict:

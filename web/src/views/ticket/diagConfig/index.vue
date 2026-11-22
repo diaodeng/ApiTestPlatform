@@ -10,7 +10,6 @@
    * - 解析预览：按项目+模块执行四层合并，调试配置生效结果。
    */
   import { getCurrentInstance, reactive, ref, onMounted, computed } from 'vue';
-  import MarkdownEditor from '@/components/common/MarkdownEditor.vue';
   import MarkdownView from '@/components/common/MarkdownView.vue';
   import { useOptions } from '@/views/ticket/hooks/useOptions';
   import {
@@ -27,7 +26,13 @@
     batchImportDicts,
   } from '@/api/ticket/diagConfig';
   import { getTicketBackendLogConfig } from '@/api/ticket/logPull';
-  import FormFieldHelp from '@/components/common/FormFieldHelp.vue';
+  import EntryForm from './EntryForm.vue';
+  import ResourceDetail from './ResourceDetail.vue';
+  import {
+    emptyResourceFields, parseResourceContent, resourceFieldsFromContent,
+    buildResourceContent, unsupportedResourceKeys, changedResourceKeys, previewPlaybookSteps,
+  } from './resourceContent.js';
+  import { parseEnumValues } from './enumValues.js';
 
   const { proxy } = getCurrentInstance();
   const { projectOptions, loadProjectOptions, loadFormModuleOptions, formModuleOptions } = useOptions();
@@ -74,6 +79,10 @@
   const entryDialogVisible = ref(false);
   const entryDialogTitle = ref('');
   const entrySubmitting = ref(false);
+  const resourceDetailVisible = ref(false);
+  const resourceDetailRow = ref(null);
+  const originalResourceContent = ref({});
+  const unsupportedKeys = ref([]);
   // 条目表单：resource 与 knowledge 共用，按 entryType 联动
   const entryForm = reactive({
     entryId: undefined,
@@ -87,17 +96,7 @@
     // knowledge：Markdown 正文；resource：JSON 表单生成的对象
     contentMarkdown: '',
     // resource 表单字段（按 resourceType 联动显示）
-    appCode: '',
-    dbKey: '',
-    dbKind: 'sqlite_snapshot',
-    name: '',
-    description: '',
-    defaultWindowMinutes: undefined,
-    commandDataType: 1,
-    extractHintsText: '',
-    accessDesc: '',
-    appliesTo: '',
-    playbookStepsText: '',
+    ...emptyResourceFields(),
     tags: '',
     sourceUrl: '',
     enabled: true,
@@ -109,8 +108,6 @@
   const entryNeedProject = computed(() => ['project', 'module_project'].includes(entryForm.scopeType));
   // 作用域联动：需要选模块编码的scope
   const entryNeedModule = computed(() => ['module_common', 'module_project'].includes(entryForm.scopeType));
-  // resource 条目按资源类型联动显示的字段
-  const entryShowAppCode = computed(() => entryForm.entryType === 'resource' && entryForm.resourceType === 'backend_app');
 
   // ==================== 应用编码统一来源 ====================
   // 应用编码唯一权威来源 = 后端日志探查配置的应用注册表（工单管理→后端日志拉取→探查配置 apps），
@@ -131,12 +128,6 @@
         appCodeOptions.value = [];
       });
   };
-  const entryShowDb = computed(() => entryForm.entryType === 'resource' && ['database', 'sqlite'].includes(entryForm.resourceType));
-  const entryShowName = computed(() => entryForm.entryType === 'resource' && entryForm.resourceType === 'identifier');
-  const entryShowPosProfile = computed(() => entryForm.entryType === 'resource' && entryForm.resourceType === 'pos_log_profile');
-  // 代码仓库可选关联应用：下拉复用应用注册表，声明后 prompt 渲染挂到对应应用行下
-  const entryShowRepoApp = computed(() => entryForm.entryType === 'resource' && entryForm.resourceType === 'code_repo');
-
   // ==================== 条目列表 ====================
 
   const loadEntries = async () => {
@@ -166,19 +157,13 @@
     loadEntries();
   };
 
-  // 作用域变化时联动清理无关字段
+  // 切换作用域仅控制字段显示，不清理隐藏值；提交时依作用域组装有效字段。
   const handleEntryScopeChange = () => {
-    if (!entryNeedProject.value) {
-      entryForm.projectId = undefined;
-    }
-    if (!entryNeedModule.value) {
-      entryForm.moduleCode = '';
-    }
+    if (entryNeedProject.value && entryForm.projectId) loadFormModuleOptions(entryForm.projectId);
   };
 
   // 项目变化时联动加载该项目模块选项
   const handleEntryProjectChange = projectId => {
-    entryForm.moduleCode = '';
     if (projectId) {
       loadFormModuleOptions(projectId);
     } else {
@@ -199,104 +184,30 @@
       resourceKey: '',
       title: '',
       contentMarkdown: '',
-      appCode: '',
-      dbKey: '',
-      dbKind: 'sqlite_snapshot',
-      name: '',
-      description: '',
-      defaultWindowMinutes: undefined,
-      commandDataType: 1,
-      extractHintsText: '',
-      accessDesc: '',
-      appliesTo: '',
-      playbookStepsText: '',
+      ...emptyResourceFields(),
       tags: '',
       sourceUrl: '',
       enabled: true,
       sort: 0,
       remark: '',
     });
+    originalResourceContent.value = {};
+    unsupportedKeys.value = [];
   };
 
-  // resource 表单字段 → content JSON 对象（按 resourceType 收敛）
-  const buildResourceContent = () => {
-    const type = entryForm.resourceType;
-    const content = {};
-    if (type === 'backend_app') {
-      content.appCode = entryForm.appCode.trim();
-      content.description = entryForm.description.trim();
-      if (entryForm.accessDesc.trim()) content.accessDesc = entryForm.accessDesc.trim();
-    } else if (type === 'database' || type === 'sqlite') {
-      content.dbKey = entryForm.dbKey.trim();
-      content.dbKind = type === 'sqlite' ? 'sqlite_snapshot' : entryForm.dbKind;
-      content.description = entryForm.description.trim();
-      if (entryForm.accessDesc.trim()) content.accessDesc = entryForm.accessDesc.trim();
-    } else if (type === 'identifier') {
-      content.name = entryForm.name.trim();
-      content.description = entryForm.description.trim();
-    } else if (type === 'code_repo') {
-      // 代码仓库：可选关联应用编码（prompt 渲染时挂到对应应用行下）
-      content.description = entryForm.description.trim();
-      if (entryForm.appCode.trim()) content.appCode = entryForm.appCode.trim();
-    } else if (type === 'playbook') {
-      // 排查手册：适用场景 + 有序步骤（步骤文本按行解析，格式：步骤标题 | 要点 | 手段1,手段2）
-      content.description = entryForm.description.trim();
-      if (entryForm.appliesTo.trim()) content.appliesTo = entryForm.appliesTo.trim();
-      const steps = entryForm.playbookStepsText
-        .split('\n')
-        .map(line => line.trim())
-        .filter(Boolean)
-        .map(line => {
-          const [title, detail = '', hints = ''] = line.split('|').map(part => part.trim());
-          const step = { title };
-          if (detail) step.detail = detail;
-          const toolHints = hints
-            .split(/[，,]/)
-            .map(item => item.trim())
-            .filter(Boolean);
-          if (toolHints.length) step.toolHints = toolHints;
-          return step;
-        });
-      if (steps.length) content.steps = steps;
-    } else if (type === 'pos_log_profile') {
-      if (entryForm.commandDataType) content.commandDataType = entryForm.commandDataType;
-      if (entryForm.defaultWindowMinutes) content.defaultWindowMinutes = entryForm.defaultWindowMinutes;
-      content.description = entryForm.description.trim();
-      const hints = entryForm.extractHintsText
-        .split('\n')
-        .map(item => item.trim())
-        .filter(Boolean);
-      if (hints.length) content.extractHints = hints;
-    } else {
-      content.description = entryForm.description.trim();
+  /** 从列表行打开只读原始内容，非法 JSON 也可查看但不能表单保存。 */
+  const openResourceDetail = row => {
+    resourceDetailRow.value = row;
+    resourceDetailVisible.value = true;
+  };
+
+  /** 解析预览兼容旧字符串响应；非法 JSON 只展示详情不误报步骤数。 */
+  const previewPlaybookStepsSafe = content => {
+    try {
+      return previewPlaybookSteps(parseResourceContent(content));
+    } catch {
+      return [];
     }
-    return content;
-  };
-
-  // content JSON 对象 → resource 表单字段（编辑回显）
-  const fillResourceFormFromContent = content => {
-    entryForm.appCode = content?.appCode || '';
-    entryForm.dbKey = content?.dbKey || '';
-    entryForm.dbKind = content?.dbKind || 'sqlite_snapshot';
-    entryForm.name = content?.name || '';
-    entryForm.description = content?.description || '';
-    entryForm.defaultWindowMinutes = content?.defaultWindowMinutes;
-    entryForm.commandDataType = content?.commandDataType || 1;
-    entryForm.extractHintsText = Array.isArray(content?.extractHints) ? content.extractHints.join('\n') : '';
-    entryForm.accessDesc = content?.accessDesc || '';
-    entryForm.appliesTo = content?.appliesTo || '';
-    // 步骤回显为单行文本（步骤标题 | 要点 | 手段1,手段2）
-    entryForm.playbookStepsText = Array.isArray(content?.steps)
-      ? content.steps
-          .map(step => {
-            if (!step?.title) return '';
-            const detail = step.detail || '';
-            const hints = Array.isArray(step.toolHints) ? step.toolHints.join(',') : '';
-            return [step.title, detail, hints].filter(part => part !== '').join(' | ');
-          })
-          .filter(Boolean)
-          .join('\n')
-      : '';
   };
 
   const openCreateEntry = type => {
@@ -309,12 +220,32 @@
     entryDialogVisible.value = true;
   };
 
+  /** 编辑资源前校验原始内容，解析失败不打开可保存的空表单。 */
   const openEditEntry = row => {
+    let resourceFields;
+    let original;
+    if (row.entryType === 'resource') {
+      try {
+        original = parseResourceContent(row.content);
+        if (!resourceTypeOptions.some(item => item.value === row.resourceType)) {
+          throw new Error('未知资源类型，请通过只读详情核对原始 JSON，已阻止表单覆盖');
+        }
+        resourceFields = resourceFieldsFromContent(original);
+      } catch (error) {
+        proxy.$modal.msgError(error.message);
+        openResourceDetail(row);
+        return;
+      }
+    }
     resetEntryForm();
+    if (resourceFields) {
+      originalResourceContent.value = original;
+      unsupportedKeys.value = unsupportedResourceKeys(row.resourceType, original);
+    }
     Object.assign(entryForm, {
       entryId: row.entryId,
       scopeType: row.scopeType,
-      projectId: row.projectId && row.projectId !== '0' ? Number(row.projectId) : undefined,
+      projectId: row.projectId && row.projectId !== '0' ? row.projectId : undefined,
       moduleCode: row.moduleCode || '',
       entryType: row.entryType,
       resourceType: row.resourceType || 'backend_app',
@@ -324,9 +255,10 @@
       sourceUrl: row.sourceUrl || '',
       enabled: row.enabled !== false,
       sort: row.sort || 0,
+      remark: row.remark || '',
     });
-    if (row.entryType === 'resource') {
-      fillResourceFormFromContent(typeof row.content === 'object' ? row.content : null);
+    if (resourceFields) {
+      Object.assign(entryForm, resourceFields);
     } else {
       entryForm.contentMarkdown = typeof row.content === 'string' ? row.content : '';
     }
@@ -353,13 +285,49 @@
     }
     let content = '';
     if (entryForm.entryType === 'knowledge') {
-      content = entryForm.contentMarkdown.trim();
-      if (!content) {
+      content = entryForm.contentMarkdown;
+      if (!content.trim()) {
         proxy.$modal.msgWarning('知识正文不能为空');
         return;
       }
     } else {
-      content = JSON.stringify(buildResourceContent());
+      const type = entryForm.resourceType;
+      if ((type === 'backend_app' && !entryForm.appCode.trim()) ||
+          (['database', 'sqlite'].includes(type) && !entryForm.dbKey.trim()) ||
+          (type === 'identifier' && !entryForm.name.trim())) {
+        proxy.$modal.msgWarning('请填写当前资源类型的必填标识');
+        return;
+      }
+      if (type === 'playbook') {
+        if (!entryForm.steps.length) {
+          proxy.$modal.msgWarning('排查手册至少需要一步，请新增步骤或改为其他资源类型');
+          return;
+        }
+        const invalidStep = entryForm.steps.findIndex(step => !String(step.title ?? '').trim());
+        if (invalidStep >= 0) {
+          proxy.$modal.msgWarning(`第 ${invalidStep + 1} 步标题不能为空，请填写或删除空步骤`);
+          return;
+        }
+      }
+      let result;
+      try {
+        result = buildResourceContent(type, entryForm, originalResourceContent.value);
+      } catch (error) {
+        proxy.$modal.msgError(error.message);
+        return;
+      }
+      const changes = changedResourceKeys(originalResourceContent.value, result);
+      if (entryForm.entryId && (changes.length || unsupportedKeys.value.length)) {
+        const changedTip = changes.length ? `本次将修改字段：${changes.join('、')}。` : '表单字段无变更。';
+        const retainedTip = unsupportedKeys.value.length ? `未支持字段 ${unsupportedKeys.value.join('、')} 将原样保留。` : '';
+        try {
+          await proxy.$modal.confirm(`${changedTip}${retainedTip}请确认后保存。`);
+        } catch {
+          return;
+        }
+      }
+      // 新接口按资源对象提交，knowledge 仍保留 Markdown 字符串。
+      content = result;
     }
     const payload = {
       scopeType: entryForm.scopeType,
@@ -493,23 +461,6 @@
     dictDialogVisible.value = true;
   };
 
-  // 枚举文本 "4=UNKNOWN含义" 每行一条 → [{value, meaning}]
-  const buildEnumValues = () => {
-    const text = dictForm.enumText.trim();
-    if (!text) return null;
-    const items = text
-      .split('\n')
-      .map(line => line.trim())
-      .filter(Boolean)
-      .map(line => {
-        const idx = line.indexOf('=');
-        if (idx <= 0) return null;
-        return { value: line.slice(0, idx).trim(), meaning: line.slice(idx + 1).trim() };
-      })
-      .filter(Boolean);
-    return items.length ? items : null;
-  };
-
   const submitDict = async () => {
     if (!dictForm.dbKey.trim() || !dictForm.tableName.trim() || !dictForm.columnName.trim()) {
       proxy.$modal.msgWarning('库标识/表名/字段名均不能为空');
@@ -519,13 +470,20 @@
       proxy.$modal.msgWarning('字段含义不能为空');
       return;
     }
+    let enumValues;
+    try {
+      enumValues = parseEnumValues(dictForm.enumText);
+    } catch (error) {
+      proxy.$modal.msgWarning(error.message);
+      return;
+    }
     const payload = {
       dbKey: dictForm.dbKey.trim(),
       tableName: dictForm.tableName.trim(),
       columnName: dictForm.columnName.trim(),
       columnType: dictForm.columnType.trim(),
       columnDesc: dictForm.columnDesc.trim(),
-      enumValues: buildEnumValues(),
+      enumValues,
       relatedModuleCodes: dictForm.relatedModuleCodes.trim(),
       enabled: dictForm.enabled,
     };
@@ -622,23 +580,6 @@
     ddlRows.value.splice(index, 1);
   };
 
-  // 枚举文本 → [{value, meaning}]（与单行编辑口径一致）
-  const buildDdlEnumValues = enumText => {
-    const text = (enumText || '').trim();
-    if (!text) return null;
-    const items = text
-      .split('\n')
-      .map(line => line.trim())
-      .filter(Boolean)
-      .map(line => {
-        const idx = line.indexOf('=');
-        if (idx <= 0) return null;
-        return { value: line.slice(0, idx).trim(), meaning: line.slice(idx + 1).trim() };
-      })
-      .filter(Boolean);
-    return items.length ? items : null;
-  };
-
   // 提交批量导入：含义为空的行默认用字段名占位，避免整批被拒
   const submitDdlImport = async () => {
     if (!ddlForm.dbKey.trim() || !ddlTableName.value.trim()) {
@@ -649,17 +590,30 @@
       proxy.$modal.msgWarning('请先解析 DDL 生成字段行');
       return;
     }
+    let rows;
+    try {
+      rows = ddlRows.value.map((row, index) => {
+        try {
+          return {
+            columnName: row.columnName,
+            columnType: row.columnType || '',
+            columnDesc: row.columnDesc.trim() || row.columnName,
+            enumValues: parseEnumValues(row.enumText),
+          };
+        } catch (error) {
+          throw new Error(`字段 ${row.columnName || index + 1}：${error.message}`);
+        }
+      });
+    } catch (error) {
+      proxy.$modal.msgWarning(error.message);
+      return;
+    }
     const payload = {
       dbKey: ddlForm.dbKey.trim(),
       tableName: ddlTableName.value.trim(),
       skipExisting: ddlSkipExisting.value,
       relatedModuleCodes: ddlRelatedModuleCodes.value.trim(),
-      rows: ddlRows.value.map(row => ({
-        columnName: row.columnName,
-        columnType: row.columnType || '',
-        columnDesc: row.columnDesc.trim() || row.columnName,
-        enumValues: buildDdlEnumValues(row.enumText),
-      })),
+      rows,
     };
     ddlImporting.value = true;
     try {
@@ -770,8 +724,9 @@
               <el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? '启用' : '停用' }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="130" align="center" fixed="right">
+          <el-table-column label="操作" width="180" align="center" fixed="right">
             <template #default="{ row }">
+              <el-button v-if="row.entryType === 'resource'" link type="info" @click="openResourceDetail(row)">详情</el-button>
               <el-button link type="primary" icon="Edit" @click="openEditEntry(row)">编辑</el-button>
               <el-button link type="danger" icon="Delete" @click="handleDeleteEntry(row)">删除</el-button>
             </template>
@@ -858,7 +813,13 @@
                 </el-table-column>
                 <el-table-column label="内容" min-width="260">
                   <template #default="{ row }">
-                    <code class="content-code">{{ typeof row.content === 'object' ? JSON.stringify(row.content) : row.content }}</code>
+                    <template v-if="row.resourceType === 'playbook'">
+                      <span>排查手册：{{ previewPlaybookStepsSafe(row.content).length }} 步</span>
+                      <span v-if="previewPlaybookStepsSafe(row.content).length">（{{ previewPlaybookStepsSafe(row.content).slice(0, 3).map(step => step.title).join(' → ') }}）</span>
+                      <el-tag size="small" type="warning">工具需任务 MCP 开关及授权</el-tag>
+                    </template>
+                    <code v-else class="content-code">{{ typeof row.content === 'object' ? JSON.stringify(row.content) : row.content }}</code>
+                    <el-button link type="primary" @click="openResourceDetail(row)">查看详情</el-button>
                   </template>
                 </el-table-column>
               </el-table>
@@ -886,183 +847,19 @@
       </el-tab-pane>
     </el-tabs>
 
-    <!-- ==================== 条目编辑弹窗 ==================== -->
-    <el-dialog v-model="entryDialogVisible" :title="entryDialogTitle" width="780px" append-to-body destroy-on-close>
-      <el-form label-width="110px">
-        <el-row :gutter="12">
-          <el-col :span="12">
-            <el-form-item label="作用域" required>
-              <el-select v-model="entryForm.scopeType" @change="handleEntryScopeChange">
-                <el-option v-for="item in scopeTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
-              </el-select>
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
-            <el-form-item label="条目类型" required>
-              <el-radio-group v-model="entryForm.entryType" :disabled="!!entryForm.entryId">
-                <el-radio-button value="knowledge">排查知识</el-radio-button>
-                <el-radio-button value="resource">资源映射</el-radio-button>
-              </el-radio-group>
-            </el-form-item>
-          </el-col>
-        </el-row>
-        <el-row :gutter="12">
-          <el-col v-if="entryNeedProject" :span="12">
-            <el-form-item label="项目" required>
-              <el-select v-model="entryForm.projectId" filterable @change="handleEntryProjectChange">
-                <el-option v-for="item in projectOptions" :key="item.projectId" :label="item.projectName" :value="item.projectId" />
-              </el-select>
-            </el-form-item>
-          </el-col>
-          <el-col v-if="entryNeedModule" :span="12">
-            <el-form-item label="模块" required>
-              <el-select v-model="entryForm.moduleCode" filterable allow-create default-first-option placeholder="选择或输入模块编码">
-                <el-option v-for="item in formModuleOptions" :key="item.moduleCode" :label="`${item.moduleName || item.moduleCode} (${item.moduleCode})`" :value="item.moduleCode" />
-              </el-select>
-            </el-form-item>
-          </el-col>
-        </el-row>
-        <el-row :gutter="12">
-          <el-col :span="12">
-            <el-form-item label="标题" required>
-              <el-input v-model="entryForm.title" maxlength="200" placeholder="列表展示与关键词匹配" />
-            </el-form-item>
-          </el-col>
-          <el-col v-if="entryForm.entryType === 'resource'" :span="12">
-            <el-form-item label="资源类型" required>
-              <el-select v-model="entryForm.resourceType" :disabled="!!entryForm.entryId">
-                <el-option v-for="item in resourceTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
-              </el-select>
-            </el-form-item>
-          </el-col>
-        </el-row>
-
-        <!-- resource 条目：按资源类型联动表单 -->
-        <template v-if="entryForm.entryType === 'resource'">
-          <el-row :gutter="12">
-            <el-col v-if="entryShowAppCode" :span="12">
-              <el-form-item label="应用编码" required>
-                <!-- 控件+问号同行：flex 容器包裹（select 占满剩余宽度，问号固定右侧） -->
-                <div class="control-with-help">
-                  <el-select
-                    v-model="entryForm.appCode"
-                    filterable
-                    allow-create
-                    default-first-option
-                    placeholder="从探查配置选择，或手动输入"
-                    style="flex: 1; min-width: 0"
-                  >
-                    <el-option v-for="item in appCodeOptions" :key="item.value" :label="item.label" :value="item.value" />
-                  </el-select>
-                  <FormFieldHelp content="应用编码的唯一权威来源是「同步自动化配置页 → 来源与拉取 → 后端日志探查卡 → 应用注册表（apps）」，探查与 AI 取证均按它匹配实例，此处下拉选择即保证口径一致；清单未覆盖时可直接键入新编码，清单为空请先到上述入口维护。" />
-                </div>
-              </el-form-item>
-            </el-col>
-            <el-col v-if="entryShowDb" :span="12">
-              <el-form-item label="数据库标识" required>
-                <el-input v-model="entryForm.dbKey" placeholder="如 pos_db / payment_db" />
-              </el-form-item>
-            </el-col>
-            <el-col v-if="entryShowName" :span="12">
-              <el-form-item label="标识名" required>
-                <el-input v-model="entryForm.name" placeholder="如 tid / order_no" />
-              </el-form-item>
-            </el-col>
-            <el-col v-if="entryShowRepoApp" :span="12">
-              <el-form-item label="关联应用">
-                <div class="control-with-help">
-                  <el-select
-                    v-model="entryForm.appCode"
-                    filterable
-                    allow-create
-                    clearable
-                    default-first-option
-                    placeholder="可选：选择该仓库对应的应用编码"
-                    style="flex: 1; min-width: 0"
-                  >
-                    <el-option v-for="item in appCodeOptions" :key="item.value" :label="item.label" :value="item.value" />
-                  </el-select>
-                  <FormFieldHelp content="声明该仓库对应的后端应用后，AI 提示词中会把仓库挂到对应应用条目下展示（应用→仓库对应关系一目了然）；留空则独立成行。" />
-                </div>
-              </el-form-item>
-            </el-col>
-          </el-row>
-          <el-form-item v-if="entryForm.entryType === 'resource' && entryForm.resourceType === 'playbook'" label="适用场景">
-            <el-input v-model="entryForm.appliesTo" placeholder="AI 据此判断工单是否适用该手册，如：工单含支付超时且订单待支付" />
-          </el-form-item>
-          <el-form-item v-if="entryForm.entryType === 'resource' && entryForm.resourceType === 'playbook'" label="排查步骤">
-            <el-input
-              v-model="entryForm.playbookStepsText"
-              type="textarea"
-              :rows="6"
-              placeholder="每行一步，格式：步骤标题 | 执行要点 | 取证手段1,取证手段2（手段如 query_datastore/pull_backend_logs，可省略）"
-            />
-            <div class="form-tip">步骤按行顺序注入 AI 提示词；要点与手段可选。AI 匹配适用场景后按步骤顺序取证。</div>
-          </el-form-item>
-          <el-form-item v-if="entryForm.entryType === 'resource'" label="资源键">
-            <el-input v-model="entryForm.resourceKey" placeholder="覆盖合并键，留空用标题" />
-          </el-form-item>
-          <el-form-item label="说明">
-            <el-input v-model="entryForm.description" type="textarea" :rows="2" placeholder="资源职责说明（注入 prompt）" />
-          </el-form-item>
-          <el-row :gutter="12">
-            <el-col v-if="entryShowPosProfile" :span="12">
-              <el-form-item label="数据类型">
-                <el-radio-group v-model="entryForm.commandDataType">
-                  <el-radio :value="1">日志</el-radio>
-                  <el-radio :value="2">DB</el-radio>
-                </el-radio-group>
-              </el-form-item>
-            </el-col>
-            <el-col v-if="entryShowPosProfile" :span="12">
-              <el-form-item label="默认时间窗">
-                <el-input-number v-model="entryForm.defaultWindowMinutes" :min="5" :max="1440" controls-position="right" style="width: 160px" />
-                <span class="form-tip">分钟</span>
-              </el-form-item>
-            </el-col>
-          </el-row>
-          <el-form-item v-if="entryShowPosProfile" label="提取要点">
-            <el-input v-model="entryForm.extractHintsText" type="textarea" :rows="2" placeholder="每行一条，如：提取TID" />
-          </el-form-item>
-          <el-form-item v-if="entryShowDb" label="查询入口">
-            <el-input v-model="entryForm.accessDesc" placeholder="查询方式说明（只读查询入口描述）" />
-          </el-form-item>
-        </template>
-
-        <!-- knowledge 条目：Markdown 编辑器 -->
-        <el-form-item v-if="entryForm.entryType === 'knowledge'" label="知识正文" required>
-          <MarkdownEditor v-model="entryForm.contentMarkdown" :rows="14" placeholder="排查经验正文，支持 Markdown" />
-        </el-form-item>
-
-        <el-row :gutter="12">
-          <el-col :span="12">
-            <el-form-item label="标签">
-              <el-input v-model="entryForm.tags" placeholder="逗号分隔，如：支付,超时,tid" />
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
-            <el-form-item label="原文链接">
-              <el-input v-model="entryForm.sourceUrl" placeholder="飞书等文档链接（备查）" />
-            </el-form-item>
-          </el-col>
-        </el-row>
-        <el-row :gutter="12">
-          <el-col :span="12">
-            <el-form-item label="排序">
-              <el-input-number v-model="entryForm.sort" :min="0" controls-position="right" style="width: 140px" />
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
-            <el-form-item label="启用">
-              <el-switch v-model="entryForm.enabled" />
-            </el-form-item>
-          </el-col>
-        </el-row>
-      </el-form>
+    <!-- 资源与知识使用独立弹窗：知识正文及预览占满可视空间，footer 常驻。 -->
+    <el-dialog v-model="entryDialogVisible" :title="entryDialogTitle" :width="entryForm.entryType === 'knowledge' ? '95vw' : 'min(95vw, 820px)'" :class="entryForm.entryType === 'knowledge' ? 'diag-knowledge-dialog' : 'diag-resource-dialog'" append-to-body destroy-on-close>
+      <EntryForm :form="entryForm" :scope-options="scopeTypeOptions" :resource-options="resourceTypeOptions"
+        :project-options="projectOptions" :module-options="formModuleOptions" :app-code-options="appCodeOptions"
+        :unsupported-keys="unsupportedKeys" @scope-change="handleEntryScopeChange" @project-change="handleEntryProjectChange" />
       <template #footer>
         <el-button @click="entryDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="entrySubmitting" @click="submitEntry">保存</el-button>
       </template>
+    </el-dialog>
+
+    <el-dialog v-model="resourceDetailVisible" title="资源详情 / 原始 JSON" width="min(95vw, 800px)" append-to-body>
+      <ResourceDetail v-if="resourceDetailRow" :row="resourceDetailRow" />
     </el-dialog>
 
     <!-- ==================== 字段字典编辑弹窗 ==================== -->
@@ -1193,29 +990,51 @@
     flex: 1;
   }
 
-  /* 控件与问号同行（探查页 control-with-tip 同款）：控件占满剩余宽度，问号固定不换行 */
-  .control-with-help {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    width: 100%;
-  }
-
   .content-code {
     font-size: 12px;
     word-break: break-all;
     color: #606266;
   }
 
-  .form-tip {
-    margin-left: 8px;
-    color: #909399;
-    font-size: 12px;
-  }
-
   .digest-row {
     margin-top: 12px;
     font-size: 12px;
     color: #909399;
+  }
+</style>
+
+<style>
+  /* append-to-body 的弹窗需使用全局类：头尾固定，表单正文独立滚动。 */
+  .diag-knowledge-dialog.el-dialog, .diag-resource-dialog.el-dialog {
+    display: flex;
+    flex-direction: column;
+    max-height: 90vh;
+    max-height: 90dvh;
+    margin-top: 5vh;
+    margin-bottom: 0;
+  }
+  .diag-knowledge-dialog .el-dialog__body, .diag-resource-dialog .el-dialog__body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .diag-knowledge-dialog .el-dialog__footer, .diag-resource-dialog .el-dialog__footer {
+    flex: none;
+    border-top: 1px solid #ebeef5;
+    padding-top: 10px;
+  }
+  .diag-knowledge-dialog .knowledge-body .md-editor { height: min(56vh, 650px); min-height: 260px; }
+  .diag-knowledge-dialog .knowledge-body .md-editor__body { min-height: 0; overflow: hidden; }
+  .diag-knowledge-dialog .knowledge-body .md-editor__input { min-height: 0; display: flex; flex-direction: column; }
+  .diag-knowledge-dialog .knowledge-body .el-textarea__inner { flex: 1; height: 100%; min-height: 0 !important; overflow-y: auto; }
+  .diag-knowledge-dialog .knowledge-body .md-editor__preview-body { overflow-y: auto; }
+  @media (max-width: 600px) {
+    .diag-knowledge-dialog.el-dialog, .diag-resource-dialog.el-dialog { width: 95vw !important; margin-top: 4vh; }
+    .diag-knowledge-dialog .el-dialog__body, .diag-resource-dialog .el-dialog__body { padding: 10px; }
+    .diag-knowledge-dialog .knowledge-body .md-editor { height: min(52vh, 520px); }
+    .diag-knowledge-dialog .knowledge-body .md-editor__body { flex-direction: column; }
+    .diag-knowledge-dialog .knowledge-body .md-editor__input,
+    .diag-knowledge-dialog .knowledge-body .md-editor__preview { flex: 1; min-height: 0; }
+    .diag-knowledge-dialog .knowledge-body .md-editor__preview { border-left: 0; border-top: 1px solid #e4e7ed; }
   }
 </style>

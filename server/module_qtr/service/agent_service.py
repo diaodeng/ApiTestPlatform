@@ -506,6 +506,11 @@ class AgentResponseWebUI(BaseModel):
     # input/output tokens 列表，服务端落 ticket_ai_call_record（llm_turn 行）。
     # Claude 无逐轮事件为空/缺省；列表为空时客户端不下发该键。
     llm_turns: list[dict[str, Any]] | None = None
+    # 候选代码仓库刷新摘要（AI 分析）：Agent 每仓回传 appCode/分支/提交/状态/
+    # fetchStatus（fresh=本次已从远端刷新/stale=使用本地引用）等，服务端落
+    # 执行审计响应侧；无候选记录时缺省不下发。⚠️ 不声明该字段 Pydantic 会
+    # 静默丢弃（AgentResponseBackendLog 同款教训）。
+    candidate_repo_summary: list[dict[str, Any]] | None = None
     # 结果来源标记：Agent 命中本地工作区历史 result.json 直接回传时为 True。
     # 服务端据此把本次记为"复用缓存结果"，不把恢复出的历史 token 计入本次统计。
     cache_hit: bool = False

@@ -514,7 +514,7 @@ async def mcp_module_context(
                 {
                     "entryCount": len(data.get("resolvedEntries") or data.get("resolved_entries") or []),
                     "knowledgeCount": len(data.get("knowledgeEntries") or data.get("knowledge_entries") or []),
-                    "dbDictCount": len(data.get("dbDictColumns") or data.get("db_dict_columns") or []),
+                    "dbDictCount": len(context.db_dict),
                 }
             )
             return ResponseUtil.success(data=data)
@@ -622,7 +622,7 @@ async def mcp_db_schema(
             context = await TicketDiagConfigResolveService.resolve_module_context(
                 query_db, project_id=ticket.project_id or 0, module_code=str(ticket.module_code or "").strip()
             )
-            allowed_keys = TicketDiagConfigResolveService._collect_db_keys(context.resolved_entries)
+            allowed_keys = TicketDiagConfigResolveService.collect_db_keys(context.resolved_entries)
             requested_keys = [k.strip() for k in str(db_key or "").split(",") if k.strip()]
             if requested_keys:
                 invalid = [k for k in requested_keys if k not in allowed_keys]
@@ -631,6 +631,10 @@ async def mcp_db_schema(
                     return ResponseUtil.error(msg=f"数据库标识未授权：{', '.join(invalid)}")
             else:
                 requested_keys = allowed_keys
+            if not requested_keys:
+                logger.info(f"MCP字段字典查询跳过 ticket_id={ticket_id} reason=本模块无授权数据库资源")
+                audit.success({"total": 0})
+                return ResponseUtil.success(data={"total": 0, "columns": []})
             rows = await TicketDiagConfigDao.list_enabled_dict_by_db_keys(
                 query_db, requested_keys, str(ticket.module_code or "").strip()
             )
@@ -808,7 +812,7 @@ async def mcp_datastore_sources(
             context = await TicketDiagConfigResolveService.resolve_module_context(
                 query_db, project_id=ticket.project_id or 0, module_code=str(ticket.module_code or "").strip()
             )
-            allowed_keys = TicketDiagConfigResolveService._collect_db_keys(context.resolved_entries)
+            allowed_keys = TicketDiagConfigResolveService.collect_db_keys(context.resolved_entries)
             sources = await TicketAiDatastoreQueryService.list_queryable_sources(query_db, allowed_keys)
             audit.success({"total": len(sources)})
             return ResponseUtil.success(data={"total": len(sources), "sources": sources})
@@ -872,7 +876,7 @@ async def mcp_datastore_query(
             context = await TicketDiagConfigResolveService.resolve_module_context(
                 query_db, project_id=ticket.project_id or 0, module_code=str(ticket.module_code or "").strip()
             )
-            allowed_keys = TicketDiagConfigResolveService._collect_db_keys(context.resolved_entries)
+            allowed_keys = TicketDiagConfigResolveService.collect_db_keys(context.resolved_entries)
             db_key = (query_object.db_key or "").strip()
             if db_key not in allowed_keys:
                 audit.rejected(f"数据库标识未授权：{db_key}")

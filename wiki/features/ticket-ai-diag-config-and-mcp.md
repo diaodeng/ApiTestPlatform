@@ -442,3 +442,56 @@ prompt 第 11 条约定：先明确业务场景/候选排查范围（`suspected_
 - 新增 `server/tests/test_ticket_auto_ai_mcp_toggle.py` 9 例：归一化（缺键 False/显式保留/脏值收敛）、触发透传（快照 true→mcp_enabled=True、缺键 False、override 覆盖）、尾注剔除（未启用剔除四工具名/启用保留/无工具名段落 noop）。测试坑：`_trigger_auto_ai_analysis` 内延迟导入，必须 patch 定义模块（ticket_vo.TicketAiAnalysisRequestModel / TicketAiAnalysisService.create_analysis_task_services）；check_conditions 会查最新任务、提交成功后 `_log_chain_step`→`_add_ticket_event` 触库，db=None 场景需一并旁路；成功分支返回 status="submitted" 非 "success"。
 - 回归：全量 1314 passed + 1 failed（test_ticket_feishu_event_dispatch_engine 主循环压测，干净树同样失败，存量环境噪声）；ruff 改动文件零新增告警（11 个 E501 为存量基线）；前端 vite build 通过。
 - 部署：服务端重启 + Web dist。Agent 已是含 MCP 最新包无需重打包。存量配置缺键归一化 False，行为与历史一致。
+
+## 八、诊断配置可靠性与后端候选仓库（2026-11-22）
+
+### 当前问题与数据边界
+
+prod 的“TID跨系统排查链路(促销/礼券/优惠券/会员)”手册确有存储记录，但只保存一条仅含 `title` 的步骤，无 `detail/toolHints/appliesTo`。配置列表此前把资源 `content` 作为 JSON 字符串返回，Web 编辑仅接受对象，导致打开资源为空表单、再次保存可能清空步骤；知识 Markdown 原文本身不受这个类型错位影响。步骤输入用真实换行和半角竖线拆分也会把一段流程误存为一个标题，或者在缺中间要点时把手段错写入要点。历史记录不得自动拆解、也不得从软删仓库卡猜测有效卡的地址。
+
+服务端异步创建分析任务时 `build_injection_async` 漏 `await` 被异常兜底吞掉，配置虽能预览却不进入真实新任务。字段字典查询 `db_keys=[]` 原先不加库条件，会将本工单没有数据库资源误解释为全库（有效任务 token 内的可见范围扩大，非公开免鉴权）。创建作用域引用检查也漏 `await`；内层资源 JSON 与单条字段字典 *before* 校验器的 snake/camel 口径不一致。上述问题应先修并用新任务最终 prompt/快照而非静态资源渲染判断生效。
+
+### P0/P1：契约、手册与编辑体验
+
+- 数据库继续以 JSON 字符串存 `resource.content`，接口列表/解析/MCP 对外资源统一为对象、知识为 Markdown 字符串，BIGINT ID 为字符串。内容损坏时编辑禁止空表单覆盖，原始内容只读可查；编辑保留未改的扩展字段。创建/编辑共用双键归一、作用域引用与类型校验，旧仅描述的代码卡及仅标题步骤保留可读。
+- Playbook 用结构化有序步骤（标题/执行要点/取证手段），不再以 `|` 文本往返；补明确的步骤数与渲染预览。MCP 关闭时只剔工具名指引而不是整条排查步骤。资源段落对手册预留预算，保证主流程能看到场景和步骤。
+- 字段字典必须先通过当前模块生效的 database/sqlite `dbKey` 白名单限定库，再按关联模块准确匹配；空关联表示通用，空库白名单始终空集。配置摘要覆盖资源、知识及字典的有效内容，不只哈希条目 ID；同层同键覆盖规则固定为 sort 小者优先、entry_id 决定平局。
+- 代码仓库卡提供 Git 地址、关联应用、用途、可选默认分支控件和安全 URL 校验。排查知识单独宽屏弹窗（约 95vw、90vh），正文编辑/预览独立滚动、footer 常驻；短字段资源表单不强制放大。
+
+### P2：POS 主映射与后端候选双轨
+
+- `ticket_ai_repo_mapping` 的项目+版本唯一约束和 POS 分支权威地位不变。后端仓库不按 POS 版本复制映射；当前项目/模块四层解析的有效 `code_repo` 卡形成逻辑候选清单，只包含 Git URL、应用、用途、默认分支和资源 ID。服务端去掉 POS 同址/重复项，并做下发上限，不存储 Agent 本地仓库路径或凭据；候选配置查询失败时只记录日志并退化为空清单，不阻断 POS 主仓分析。
+- Agent 使用自身 `ticket_ai_local_repo_path` 仓库根目录，不改变 POS 单仓解析链。候选仅在本机已存在且 `origin` 完整地址匹配时准备；不批量 clone/fetch、checkout 或修改原仓分支。按远端追踪分支已存在的 commit 在 Agent 工作区根目录下的 `_candidate_code_repos/ticket_{id}/task_{id}/` 建隔离代码快照（位于 Worker 主工作区之外，避免失败项旧快照被主 cwd 意外访问）；资源/时间/文件数设上限，拒绝符号链接和目录逃逸；子模块/LFS 内容可能不在快照内，须向 AI 标注。前 12 项尝试准备、超额和失败项均记为未覆盖，不影响 POS 主任务。
+- Agent 在启动 Worker 前把成功/失败清单、实际可读路径、分支、commit 和用途写入本地任务提示词及清单文件；仅成功的目录交给 Codex/Claude 的代码目录参数。服务端 prompt 只声明候选事实，不能承诺后端仓库已可读；AI 按 TID/日志实时证据选仓，未覆盖仓库不可作“排除异常”依据。任务快照保存逻辑候选，重试恢复沿用任务创建时的清单，不因后续资源卡变动漂移。
+
+独立仓库注册表与 AI 按需开仓工具留待仓库规模增长后另行设计；本轮不改 POS 主映射唯一键、不在服务端配置 Agent 根目录、不对 prod 数据做自动迁移。
+
+### Phase 3：刷新语义与预算修正（2026-11-22 晚间追加）
+
+用户追问两处语义后拍板：①"重试固定首次 commit"不要——同一仓库被多工单并行分析，锚定反而引入歧义，不如每次按当次语义取代码并如实记录；②8000 预算不是总上下文上限（工单描述/日志不限），且 MCP 关闭时知识只给标题等于死数据——AI 无法调用 search_knowledge，必须创建时按相关性注入正文摘要。
+
+**候选仓刷新语义（client_new/candidate_repo_service.py 重写）**：
+- 不做跨尝试 commit 锚定。默认任务只读本地 `origin/<branch>` 跟踪引用（零网络）；`context.forceRefresh=true` 的任务对每个候选做有界 `git fetch origin <branch>`（单仓 45s/整批 240s，`GIT_TERMINAL_PROMPT=0`+`GIT_ASKPASS=echo` 禁交互凭证），取远端最新 commit；fetch 失败/超时/预算耗尽降级 stale 用本地引用并标注原因，不静默假冒最新。
+- `_fetch_branch` 不清空 GIT_CONFIG_SYSTEM/GLOBAL：候选仓靠本机既有配置（凭据管理器/insteadOf）访问真实 origin，清空会导致内网域名无法鉴权（本地实测验证）。
+- fetch 只更新远端跟踪引用，不碰原仓分支/工作区/未提交内容；POS 主仓不在此链路，沿用映射解析。
+- 快照仍按 身份@分支@commit 内容寻址复用，无效快照自愈重建（删除后重新归档）；`_cleanup_managed_root` 清理本任务不再引用的旧快照与残缺暂存目录（保留 `.agent_candidate_snapshots` 所有权标记——初版漏掉导致第二次 prepare 拒绝覆盖，测试拦截）。
+- 任务清单 `candidate_code_repos.json` 从 write-once 冻结改为每次派发重写的"本次尝试报告"，新增 fetchStatus/fetchedAt/fetchNote 字段与 freshCount；损坏/链接仍撤销访问权。
+- prompt_section 区分 fresh（"已从远端刷新（UTC 时间）"）与 stale（"使用本地已同步引用，非远端最新（原因）"）。
+
+**回传与审计（server）**：
+- `AgentResponseWebUI` 新增 `candidate_repo_summary` 字段——不声明 Pydantic 会静默丢弃（探查 2026-11-05 同款教训）。
+- `_process_task` 提取摘要（response_dump/response_payload/response_object 三源兼容），cache_hit 时置空（本次无真实执行），并入审计 response_payload（`audit_response_payload`）；`_update_execution_record` 对 response_payload 是整体替换，故摘要只落响应侧，request_payload 不动（派发时会整体覆盖）。
+- prompt 第 11 条追加代码新鲜度说明：fresh=远端最新，stale=本地可能滞后，涉及最新改动需在 risk_items 注明。
+
+**MCP 关闭注入定稿（ticket_diag_config_prompt_service.py 重写）**：
+- `build_injection_sync/async`、`render_injection` 增加 `mcp_enabled`+`ticket_text` 参数；服务端创建路径把 `mcpEnabled` 落 context **前移到注入构建之前**（原先先构建后设开关，口径定不下来），`_build_diag_injection_safe_*` 加 context_payload 参数，重试兜底用快照开关值。
+- MCP 开启：原按需化口径不变（5 条标题清单+字典统计行+工具尾注）。
+- MCP 关闭：知识按相关性（标题 10 分/标签 5 分/正文 1 分，中文 2-gram+英文词，同分按 sort 稳定）选前 3 条注入"标题+正文摘要"（每条 ≤400 字符按完整行截断），省略计数显式注明；字典对命中工单文本的表摘录关键字段（每表 ≤8 行含枚举），未命中表只留描述行；不生成工具尾注（`_strip_mcp_tool_references` 保留作历史快照兜底）。
+- 共享预算：资源段先渲染占位，剩余预算按 字典→知识 顺序传递，整条装箱、超预算整条跳过不中间截断；三段合计 ≤8000（容忍省略提示行）。
+- 实施坑：`_rank_*` 返回 (下标, 行) 元组、调用方按行 `.get` 崩——两次 AttributeError 由测试拦截后改为解包返回纯行列表；`_column_score` 闭包置于使用点之后会 NameError，随 terms 提取一起前置。
+
+**前端与文档**：强制刷新开关加 tip（双层语义明示）；ticket_ai_analysis.md 新增"强制刷新的代码更新语义"节与 MCP-off 口径说明；ticket_ai_diag_config.md 注意事项 5/6 改为共享预算+双口径；client/agent.md 候选段落补 fetch 能力与凭证前提。
+
+**明确不做**：不做"勾选刷新哪些仓"UI（强制刷新=刷新本次实际准备的候选≤12）；不改 POS 主仓 worktree 语义（多工单并行下 fetch/checkout 才是冲突点，本轮不碰）；不把 8000 调大；不做 AI 运行中按需开仓工具。
+
+**测试**：client_new `test_ticket_ai_candidate_repos.py` 17 例重写（fresh/stale/不 fetch/跟随引用/自愈/预算常量/端到端摘要脱敏等）；server `test_ticket_diag_config_contract.py` 新增 4 例（MCP-off 注入/开启不变/共享预算/相关性排序）+ 2 例适配新签名；`test_ticket_diag_code_repo_service.py` 6 例通过。真实 fetch 在测试环境无法联网，用 mock `_fetch_branch`+update-ref 解耦验证服务逻辑，真实 fetch 路径由降级用例覆盖参数分支。

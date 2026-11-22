@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 
@@ -106,6 +107,18 @@ class TicketDiagConfigResolveService:
         )
 
     @classmethod
+    def resolve_resource_entities(cls, entries: list[TicketDiagConfigEntry]) -> list[TicketDiagConfigEntry]:
+        """按作用域优先级与同层排序选出生效的 ORM 资源条目，供其他子服务复用。"""
+        ordered = sorted(
+            entries,
+            key=lambda e: (-SCOPE_PRIORITY.get(e.scope_type, 0), e.sort or 0, str(e.entry_id)),
+        )
+        selected: dict[str, TicketDiagConfigEntry] = {}
+        for entry in ordered:
+            selected.setdefault(cls._resource_merge_key(entry), entry)
+        return list(selected.values())
+
+    @classmethod
     def _resolve_resource_entries(cls, entries: list[TicketDiagConfigEntry]) -> list[dict[str, Any]]:
         """
         按 resource_key 高层覆盖低层合并资源条目。
@@ -113,15 +126,15 @@ class TicketDiagConfigResolveService:
         :param entries: 全部启用 resource 条目
         :return: 生效资源行列表
         """
-        # 先按作用域优先级与 sort 排序，后写覆盖先写
-        ordered = sorted(entries, key=lambda e: (SCOPE_PRIORITY.get(e.scope_type, 0), e.sort or 0))
-        merged: dict[str, dict[str, Any]] = {}
+        selected = cls.resolve_resource_entities(entries)
         overridden_sources: dict[str, list[str]] = {}
-        for entry in ordered:
+        selected_ids = {entry.entry_id for entry in selected}
+        for entry in entries:
             key = cls._resource_merge_key(entry)
-            if key in merged:
-                overridden_sources.setdefault(key, []).append(merged[key].get("scopeType") or "")
-            merged[key] = cls._entry_to_row(entry)
+            if entry.entry_id in selected_ids:
+                continue
+            overridden_sources.setdefault(key, []).append(entry.scope_type)
+        merged = {cls._resource_merge_key(entry): cls._entry_to_row(entry) for entry in selected}
         result = []
         for key, row in merged.items():
             if overridden_sources.get(key):
@@ -186,7 +199,7 @@ class TicketDiagConfigResolveService:
         }
 
     @classmethod
-    def _collect_db_keys(cls, resolved_resources: list[dict[str, Any]]) -> list[str]:
+    def collect_db_keys(cls, resolved_resources: list[dict[str, Any]]) -> list[str]:
         """
         从生效资源中收集字段字典需要加载的 db_key 集合。
         database/sqlite 资源的 content.db_key 即字典的 db_key。
@@ -206,21 +219,33 @@ class TicketDiagConfigResolveService:
 
     @classmethod
     def _build_digest(cls, resolved_resources: list[dict[str, Any]], knowledge_rows: list[dict[str, Any]]) -> str:
-        """
-        构建配置摘要指纹：条目ID拼接的短哈希，用于快照记录配置版本。
-        条目增删改都会改变摘要，重试/恢复链路据此识别配置是否变化。
-        :param resolved_resources: 生效资源行
-        :param knowledge_rows: 知识行
-        :return: 摘要字符串，无配置时为空串
-        """
-        import hashlib
-
-        ids = sorted(
-            [str(row.get("entryId") or "") for row in resolved_resources + knowledge_rows]
-        )
-        if not ids:
+        """对实际生效内容做稳定摘要；修改正文或字段字典时指纹必须变化。"""
+        rows = resolved_resources + knowledge_rows
+        if not rows:
             return ""
-        return hashlib.sha1(",".join(ids).encode("utf-8")).hexdigest()[:16]
+        # 覆盖来源只供预览标注，不属于 AI 实际生效正文；排序固定以防数据库返回顺序抖动。
+        material = [
+            {key: value for key, value in row.items() if key != "overriddenSources"}
+            for row in rows
+        ]
+        material.sort(key=lambda row: (row.get("entryType", ""), row.get("entryId", "")))
+        text = json.dumps(material, ensure_ascii=False, sort_keys=True, default=str)
+        return hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
+
+    @classmethod
+    def _refresh_digest_with_dict(cls, context: TicketDiagModuleContextModel) -> None:
+        """字段字典增删改也属于配置版本，按当前生效字典内容重算摘要。"""
+        if not context.db_dict:
+            return
+        material = {
+            "entriesDigest": context.config_digest,
+            "dbDict": sorted(
+                context.db_dict,
+                key=lambda row: (row.get("dbKey", ""), row.get("tableName", ""), row.get("columnName", "")),
+            ),
+        }
+        text = json.dumps(material, ensure_ascii=False, sort_keys=True, default=str)
+        context.config_digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
 
     @classmethod
     async def attach_db_dict(
@@ -234,9 +259,10 @@ class TicketDiagConfigResolveService:
         :param context: 已解析的模块上下文
         :return: 填充 db_dict 后的上下文
         """
-        db_keys = cls._collect_db_keys(context.resolved_entries)
+        db_keys = cls.collect_db_keys(context.resolved_entries)
         rows = await TicketDiagConfigDao.list_enabled_dict_by_db_keys(db, db_keys, context.module_code)
         context.db_dict = [cls._dict_to_row(row) for row in rows]
+        cls._refresh_digest_with_dict(context)
         return context
 
     @classmethod
@@ -247,9 +273,10 @@ class TicketDiagConfigResolveService:
         :param context: 已解析的模块上下文
         :return: 填充 db_dict 后的上下文
         """
-        db_keys = cls._collect_db_keys(context.resolved_entries)
+        db_keys = cls.collect_db_keys(context.resolved_entries)
         rows = TicketDiagConfigDaoSync.list_enabled_dict_by_db_keys_sync(db, db_keys, context.module_code)
         context.db_dict = [cls._dict_to_row(row) for row in rows]
+        cls._refresh_digest_with_dict(context)
         return context
 
     @classmethod

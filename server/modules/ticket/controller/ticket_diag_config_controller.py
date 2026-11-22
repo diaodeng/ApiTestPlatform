@@ -13,7 +13,9 @@ from modules.ticket.entity.vo.ticket_diag_config_vo import (
     TicketDiagDbColumnDictEditModel,
     TicketDiagDbColumnDictQueryModel,
     TicketDiagDbDictBatchImportModel,
+    TicketDiagDbDictPageResponseModel,
     TicketDiagDbDictParseDdlModel,
+    TicketDiagEntryPageResponseModel,
 )
 from modules.ticket.service.diag_config.ticket_diag_config_admin_service import TicketDiagConfigAdminService
 from utils.log_util import logger
@@ -42,7 +44,13 @@ async def list_diag_entries(
     """
     try:
         page_result = await TicketDiagConfigAdminService.list_entries(query_db, query)
-        return ResponseUtil.success(model_content=page_result)
+        # DAO 分页工具序列化出的 JSON 边界再做结构校验，保留分页元信息。
+        rows = page_result.rows if query.is_page else page_result
+        payload = {"rows": rows}
+        if query.is_page:
+            payload.update(page_result.model_dump(exclude={"rows"}))
+        result = TicketDiagEntryPageResponseModel.model_validate(payload)
+        return ResponseUtil.success(model_content=result)
     except Exception as e:
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))
@@ -165,7 +173,7 @@ async def resolve_diag_context(
     """
     try:
         context = await TicketDiagConfigAdminService.preview_resolve(query_db, project_id, module_code)
-        return ResponseUtil.success(data=context)
+        return ResponseUtil.success(data=context.model_dump(by_alias=True))
     except Exception as e:
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))
@@ -189,7 +197,12 @@ async def list_diag_dicts(
     """
     try:
         page_result = await TicketDiagConfigAdminService.list_dicts(query_db, query)
-        return ResponseUtil.success(model_content=page_result)
+        rows = page_result.rows if query.is_page else page_result
+        payload = {"rows": rows}
+        if query.is_page:
+            payload.update(page_result.model_dump(exclude={"rows"}))
+        result = TicketDiagDbDictPageResponseModel.model_validate(payload)
+        return ResponseUtil.success(model_content=result)
     except Exception as e:
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))

@@ -14,7 +14,6 @@ import tarfile
 import zipfile
 import time
 import sys
-import tarfile
 import tomllib
 from datetime import datetime
 from pathlib import Path
@@ -30,6 +29,7 @@ from services.backend_log_evidence_prefetch import BackendLogEvidencePrefetchSer
 from services.ticket_ai_codex_config_service import TicketAiCodexConfigService
 from services.ticket_ai_observability_service import TicketAiObservabilityService
 from services.ticket_ai_result_schema_service import TicketAiResultSchemaService
+from services.ticket_ai_repos.candidate_repo_service import CandidateRepoService
 from utils.common import get_client_root_dir
 from utils.json_repair import repair_json_text
 
@@ -1287,6 +1287,7 @@ class TicketAiAnalysisService:
         result_file: Path | None,
         selected_worker_model: str | None,
         runtime_config: dict[str, Any] | None = None,
+        candidate_repo_paths: tuple[Path, ...] = (),
     ) -> list[str]:
         """
         按 Provider 类型构建完整的 Worker 命令行。
@@ -1299,6 +1300,7 @@ class TicketAiAnalysisService:
         :param selected_worker_model: 选择的模型名称
         :param runtime_config: 服务端下发的运行时配置（wire协议/思考档位等），
             claude 执行器在此消费；codex 执行器经 config.toml patch 消费
+        :param candidate_repo_paths: 实际准备成功的候选隔离代码目录（失败项不传给 Worker）。
         :return: 命令行参数列表
         """
         command_parts = [str(p).strip() for p in str(worker_config["command"]).split() if str(p).strip()]
@@ -1312,6 +1314,10 @@ class TicketAiAnalysisService:
                 command.extend([str(code_flag), str(workspace_dir), "--add-dir", str(repo_path)])
             else:
                 command.extend([str(code_flag), str(repo_path)])
+        # 仅隔离快照可追加为代码目录；原仓路径绝不出现在候选参数中。
+        if provider_type in {"codex", "claude"}:
+            for candidate_path in candidate_repo_paths:
+                command.extend(["--add-dir", str(candidate_path)])
 
         # --approve-for-me 本身会使用 workspace-write，不能再同时传 --sandbox。
         # 这样既避免 CLI 参数冲突，也不会使用 dangerously-bypass 全盘绕过沙箱。
@@ -1497,6 +1503,7 @@ class TicketAiAnalysisService:
         submitted_by_name: str | None,
         selected_worker_model: str,
         ticket_id: int,
+        candidate_repo_paths: tuple[Path, ...] = (),
     ) -> dict[str, Any] | None:
         """
         结果不可解析时的 Agent 端自动补救重试。
@@ -1526,6 +1533,7 @@ class TicketAiAnalysisService:
         :param submitted_by_name: 提交人
         :param selected_worker_model: 模型名（观测上报用）
         :param ticket_id: 工单ID
+        :param candidate_repo_paths: 首轮准备成功的候选隔离目录，重试沿用相同快照。
         :return: 重试成功时返回成功响应 dict；重试失败或未执行时返回 None
         """
         try:
@@ -1574,6 +1582,7 @@ class TicketAiAnalysisService:
                 runtime_config=context_payload.get("workerRuntimeConfig")
                 if isinstance(context_payload, dict)
                 else None,
+                candidate_repo_paths=candidate_repo_paths,
             )
             # resume 参数插入位置按 Provider 区分：codex 0.149+ 为子命令形态
             # （resume <id> 必须紧跟 exec 之后），claude 为旗标形态（追加尾部）。
@@ -2837,7 +2846,6 @@ class TicketAiAnalysisService:
                 try:
                     cls._run_git_command(["clone", "--bare", repo_url, str(cache_dir_probe)], timeout_sec=1800)
                 except Exception as clone_exc:
-                    repo_name = cls._extract_repo_name(repo_url)
                     raise RuntimeError(
                         f"自动克隆仓库失败: repo_url={repo_url}。"
                         f"请在 Agent 本地仓库根目录预先 clone 该仓库（如 git clone {repo_url}），"
@@ -2869,7 +2877,6 @@ class TicketAiAnalysisService:
             except Exception as clone_exc:
                 # 克隆失败给出可行动的指引而非裸抛 git 错误：
                 # 常见根因是本机没有该 GitLab 域的有效凭证（HTTP 401/凭证过期）或网络不可达。
-                repo_name = cls._extract_repo_name(repo_url)
                 raise RuntimeError(
                     f"自动克隆仓库失败: repo_url={repo_url}。"
                     f"请在 Agent 本地仓库根目录预先 clone 该仓库（如 git clone {repo_url}），"
@@ -3000,6 +3007,35 @@ class TicketAiAnalysisService:
                 "analysisSummary",
             )
         )
+
+    @staticmethod
+    def _build_candidate_repo_summary(candidate_report) -> list[dict[str, Any]] | None:
+        """
+        构建候选仓刷新摘要（回传服务端落执行审计）。
+        实现过程：从本次尝试报告逐仓提取 appCode/标题/分支/提交/状态/刷新状态等
+        关键字段；单字段截断防超长（reason/notes 最多 200 字符），不回传本地路径，
+        服务端始终不需要知道 Agent 文件系统布局。无记录时返回 None。
+        :param candidate_report: CandidateRepoService.prepare 的报告对象
+        :return: 摘要列表或 None
+        """
+        records = getattr(candidate_report, "records", None) or ()
+        if not records:
+            return None
+        summary = []
+        for item in records:
+            summary.append({
+                "appCode": str(item.appCode or "")[:100],
+                "title": str(item.title or "")[:100],
+                "repoUrl": str(item.repoUrl or "")[:300],
+                "branch": str(item.branch or "")[:128],
+                "commit": str(item.commit or "")[:64],
+                "status": str(item.status or "")[:20],
+                "fetchStatus": str(item.fetchStatus or "")[:10],
+                "fetchedAt": str(item.fetchedAt or "")[:32],
+                "fetchNote": str(item.fetchNote or "")[:200],
+                "reason": str(item.reason or "")[:200],
+            })
+        return summary
 
     @classmethod
     def _load_cached_result(
@@ -4913,6 +4949,58 @@ class TicketAiAnalysisService:
                         )
                 schema_file.write_text(cls._dumps(schema_payload), encoding="utf-8")
 
+                # POS 主仓解析已完成；候选后端仓只从 Agent 自己配置的本地根目录
+                # 读取 origin/分支提交，并在任务工作区生成隔离快照，不触碰 POS 原仓。
+                # 强制刷新任务（context.forceRefresh=true）先对候选仓做有界 fetch 取
+                # 远端最新提交；普通任务只用本地引用，零新增网络行为。
+                raw_candidates = context_payload.get("candidateCodeRepos") if isinstance(context_payload, dict) else None
+                candidate_refresh = bool(context_payload.get("forceRefresh")) if isinstance(context_payload, dict) else False
+                local_repo_root = ""
+                if raw_candidates:
+                    try:
+                        local_repo_root = str(getattr(AgentConfig.read_config(), "ticket_ai_local_repo_path", "") or "").strip()
+                    except Exception as exc:
+                        logger.warning(f"读取 Agent 候选仓根目录配置失败，候选仓将标记不可用: {exc}")
+                try:
+                    candidate_report = await asyncio.to_thread(
+                        CandidateRepoService.prepare,
+                        raw_candidates,
+                        local_root=local_repo_root,
+                        workspace=workspace_dir,
+                        pos_repo_url=str(mapping.get("repoUrl") or mapping.get("repo_url") or ""),
+                        refresh=candidate_refresh,
+                    )
+                except Exception as exc:
+                    # 候选异常是旁路；不让候选仓故障改变 POS 主仓执行语义。
+                    logger.warning(f"候选仓清单整体准备失败，跳过候选仓且不阻断 POS 分析: {exc}")
+                    candidate_report = CandidateRepoService.unavailable_report(raw_candidates, str(exc))
+                candidate_manifest = workspace_dir / "candidate_code_repos.json"
+                # 本次尝试报告：每次派发重写，记录当次使用的分支/提交/刷新状态；
+                # 不做跨尝试锚定（同一仓库被多工单并行使用），但清单损坏/是链接时
+                # 仍撤销候选访问权，不让 Worker 把报告当授权来源。
+                if candidate_report.records or candidate_report.overflow:
+                    if candidate_manifest.exists() and candidate_manifest.is_symlink():
+                        logger.warning("候选仓尝试报告是符号链接，撤销本次候选访问权")
+                        candidate_report = candidate_report.without_readable_paths("候选仓报告路径不安全，不开放候选代码目录")
+                    else:
+                        try:
+                            candidate_manifest.write_text(cls._dumps(candidate_report.to_payload()), encoding="utf-8")
+                        except OSError as exc:
+                            logger.warning(f"候选仓报告写入失败，撤销本次候选访问权，POS 分析继续: {exc}")
+                            candidate_report = candidate_report.without_readable_paths("候选仓报告写入失败，不开放候选代码目录")
+                if candidate_report.records or candidate_report.overflow:
+                    candidate_fresh = sum(1 for item in candidate_report.records
+                                          if item.status == "ready" and item.fetchStatus == "fresh")
+                    await cls._emit_event(
+                        event_sender, "ai_analysis_status", task_id, "候选仓库准备完成",
+                        candidate_ready=len(candidate_report.readable_paths),
+                        candidate_unavailable=len(candidate_report.records) - len(candidate_report.readable_paths),
+                        candidate_overflow=candidate_report.overflow,
+                        candidate_fresh=candidate_fresh,
+                        candidate_refresh=str(candidate_refresh),
+                        candidate_manifest=str(candidate_manifest),
+                    )
+
                 mapping["resolvedLocalRepoPath"] = str(repo_path)
                 mapping["resolvedBranchName"] = current_branch
                 resolved_prompt = (
@@ -4929,6 +5017,7 @@ class TicketAiAnalysisService:
                         log_analysis_mode=log_analysis_mode,
                         source_logs_path=str(source_logs_dir),
                     )
+                resolved_prompt += candidate_report.prompt_section(candidate_manifest)
                 prompt_file.write_text(resolved_prompt, encoding="utf-8")
 
                 # --- 按 Provider 类型构建命令和准备环境 ---
@@ -4953,6 +5042,7 @@ class TicketAiAnalysisService:
                     result_file=result_file,
                     selected_worker_model=selected_worker_model,
                     runtime_config=runtime_config,
+                    candidate_repo_paths=candidate_report.readable_paths,
                 )
                 if resume_flags:
                     # resume 参数插入位置按 Provider 区分：codex 0.149+ 为子命令
@@ -5099,6 +5189,7 @@ class TicketAiAnalysisService:
                         submitted_by_name=submitted_by_name,
                         selected_worker_model=selected_worker_model,
                         ticket_id=ticket_id,
+                        candidate_repo_paths=candidate_report.readable_paths,
                     )
                     if repaired_outcome is not None:
                         return repaired_outcome
@@ -5298,6 +5389,9 @@ class TicketAiAnalysisService:
                     }
 
                 normalized_result = parsed_result
+                # 候选仓刷新摘要：从本次尝试报告中提取每仓关键字段回传服务端审计；
+                # 无候选记录时置 None（不回传），整体失败路径同理保持为 None。
+                candidate_summary = cls._build_candidate_repo_summary(candidate_report)
                 # Token 用量解析：Codex 从 --json 事件流累加；Claude 从单行 JSON 的
                 # modelUsage 按模型累加；都没有时回退通用候选提取（结果文件内嵌 usage 等）。
                 if provider_type == "codex":
@@ -5348,6 +5442,9 @@ class TicketAiAnalysisService:
                     "status": "success",
                     "message": "AI 分析完成",
                     "token_usage": token_usage_payload,
+                    # 候选仓刷新摘要：有界回传（每仓关键字段，脱敏截断），服务端据此
+                    # 落执行审计；无候选记录时不带键，减少无效回传体积。
+                    **({"candidateRepoSummary": candidate_summary} if candidate_summary else {}),
                     # 逐轮 LLM 请求明细：list 为空时不带键，减少无效回传体积
                     **({"llm_turns": llm_turns_payload} if llm_turns_payload else {}),
                     "result": {
