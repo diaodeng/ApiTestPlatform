@@ -41,7 +41,6 @@ from module_hrm.entity.do.project_do import HrmProject
 from module_hrm.enums.enums import AgentResponseEnum, QtrDataStatusEnum, TstepTypeEnum
 from module_qtr.service.agent_dispatch_service import AgentDispatchService
 from module_qtr.service.agent_service import HandleResponse
-from module_qtr.util.agent_dispatch_config import AGENT_AI_ANALYSIS_MAX_CONCURRENT_TASKS_CONFIG_KEY
 from modules.ticket.dao.ticket_ai_dao import TicketAiDao
 from modules.ticket.dao.ticket_dao import TicketDao
 from modules.ticket.dao.ticket_log_pull_dao import TicketLogPullDao
@@ -109,7 +108,7 @@ class TicketAiAnalysisService:
     CONFIG_WORKER_TIMEOUT = "ticket.ai.worker.timeoutSec"
     CONFIG_WORKSPACE_ROOT = "ticket.ai.workspace.root"
     CONFIG_AGENT_CODE = "ticket.ai.agent.code"
-    CONFIG_AGENT_MAX_CONCURRENT_TASKS = AGENT_AI_ANALYSIS_MAX_CONCURRENT_TASKS_CONFIG_KEY
+    CONFIG_SERVER_MAX_CONCURRENT_TASKS = "ticket.ai.server.maxConcurrentTasks"
     CONFIG_LOG_ANALYSIS_MODE = "ticket.ai.logAnalysis.mode"
     CONFIG_LOG_WINDOW_MISSING_STRATEGY = "ticket.ai.logAnalysis.windowMissingStrategy"
     DEFAULT_WORKER_COMMAND = "codex exec"
@@ -118,7 +117,7 @@ class TicketAiAnalysisService:
     DEFAULT_WORKER_TIMEOUT = 3600
     DEFAULT_WORKSPACE_ROOT = Path(__file__).resolve().parents[4] / "logs" / "ticket_ai_analysis"
     DEFAULT_AGENT_CODE = ""
-    DEFAULT_AGENT_MAX_CONCURRENT_TASKS = 1
+    DEFAULT_SERVER_MAX_CONCURRENT_TASKS = 2
     DEFAULT_LOG_ANALYSIS_MODE = "digest"
     DEFAULT_LOG_WINDOW_MISSING_STRATEGY = "agent_extract"
     LOG_ANALYSIS_MODES = {"digest", "full_directory", "hybrid"}
@@ -132,9 +131,18 @@ class TicketAiAnalysisService:
         TicketAiAnalysisStatus.CREATED.value,
         TicketAiAnalysisStatus.RUNNING.value,
     }
-    _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ticket-ai-analysis")
+    # 线程池仅作执行载体（上限池）：_run_task 会在等待 Agent 结果期间全程占用线程，
+    # 真实并发上限由 _gate_semaphore 按 sys_config 配置门控（ThreadPoolExecutor 不支持
+    # 在线调整 max_workers，故池大小固定为上限值，不承载并发语义）。
+    EXECUTOR_MAX_WORKERS = 16
+    _executor = ThreadPoolExecutor(max_workers=EXECUTOR_MAX_WORKERS, thread_name_prefix="ticket-ai-analysis")
     _executor_lock = threading.Lock()
     _active_task_ids: set[int] = set()
+    # 服务端总并发门控状态：信号量按配置值惰性创建，配置变更时在锁内重建（只影响后续任务）
+    _gate_lock = threading.Lock()
+    _gate_semaphore: threading.BoundedSemaphore | None = None
+    _gate_limit = 0
+    _gate_active = 0
 
     @staticmethod
     def _user_id(current_user: CurrentUserModel) -> int | None:
@@ -831,10 +839,10 @@ class TicketAiAnalysisService:
                 "AI分析任务优先投递的Agent编码，留空则自动选择在线Agent",
             ),
             (
-                cls.CONFIG_AGENT_MAX_CONCURRENT_TASKS,
-                "工单AI分析Agent并发任务数",
-                str(cls.DEFAULT_AGENT_MAX_CONCURRENT_TASKS),
-                "单个Agent同时允许执行的AI分析任务数量，超出部分进入排队等待",
+                cls.CONFIG_SERVER_MAX_CONCURRENT_TASKS,
+                "工单AI分析服务端并发任务数",
+                str(cls.DEFAULT_SERVER_MAX_CONCURRENT_TASKS),
+                "服务端同时处理的AI分析任务总数上限（所有Agent合计），超出部分在线程池排队等待",
             ),
             (
                 cls.CONFIG_LOG_ANALYSIS_MODE,
@@ -4637,6 +4645,61 @@ class TicketAiAnalysisService:
             return False
 
     @classmethod
+    def _acquire_server_concurrency_gate(cls, task_id: int) -> int:
+        """
+        按配置读取服务端总并发上限并阻塞等待并发槽位。
+
+        实现说明：
+        - 阻塞发生在线程池工作线程中（_run_task 调用），不占用事件循环；
+        - 配置键 CONFIG_SERVER_MAX_CONCURRENT_TASKS 每次任务开始时实时读取（DB 直查），
+          保存配置后对新提交的任务立即生效，已在执行中的任务不受影响；
+        - 配置值变化时在锁内重建信号量：旧信号量上等待/持有的任务按旧上限走完，
+          新任务按新上限排队。
+        :param task_id: 任务ID（仅日志用）
+        :return: 本次生效的并发上限值（日志与排查用）
+        """
+        limit = cls.DEFAULT_SERVER_MAX_CONCURRENT_TASKS
+        try:
+            with SessionLocal() as db:
+                limit = max(
+                    cls._get_config_int(
+                        db, cls.CONFIG_SERVER_MAX_CONCURRENT_TASKS, cls.DEFAULT_SERVER_MAX_CONCURRENT_TASKS
+                    ),
+                    1,
+                )
+        except Exception as exc:
+            logger.warning(
+                f"AI分析任务[{task_id}] 读取服务端总并发配置失败，使用默认值 "
+                f"{cls.DEFAULT_SERVER_MAX_CONCURRENT_TASKS}: {exc}"
+            )
+        with cls._gate_lock:
+            if cls._gate_limit != limit or cls._gate_semaphore is None:
+                cls._gate_semaphore = threading.BoundedSemaphore(limit)
+                cls._gate_limit = limit
+                logger.info(f"AI分析服务端总并发上限生效: limit={limit}")
+        logger.info(f"AI分析任务[{task_id}] 等待服务端并发槽位: limit={limit}")
+        cls._gate_semaphore.acquire()
+        with cls._gate_lock:
+            cls._gate_active += 1
+            active = cls._gate_active
+        logger.info(f"AI分析任务[{task_id}] 已获得服务端并发槽位: active={active}, limit={limit}")
+        return limit
+
+    @classmethod
+    def _release_server_concurrency_gate(cls) -> None:
+        """释放服务端并发槽位（与 _acquire_server_concurrency_gate 成对调用）。"""
+        with cls._gate_lock:
+            cls._gate_active = max(cls._gate_active - 1, 0)
+            active = cls._gate_active
+        try:
+            if cls._gate_semaphore is not None:
+                cls._gate_semaphore.release()
+        except ValueError:
+            # 配置缩容重建信号量后，旧信号量上的释放可能越过计数边界，忽略即可
+            pass
+        logger.info(f"AI分析任务服务端并发槽位已释放: active={active}")
+
+    @classmethod
     def _run_task(cls, task_id: int) -> None:
         """
         在线程池中执行单条 AI 分析任务。
@@ -4654,7 +4717,11 @@ class TicketAiAnalysisService:
             }
         )
         status = "success"
+        gate_acquired = False
         try:
+            # 服务端总并发门控：超出上限的任务在此排队等待（线程级阻塞，不影响事件循环）
+            cls._acquire_server_concurrency_gate(task_id)
+            gate_acquired = True
             with SessionLocal() as db:
                 cls._log_task_step(task_id, "RUN", "开始执行 AI 分析任务")
                 cls._process_task(db, task_id)
@@ -4662,6 +4729,8 @@ class TicketAiAnalysisService:
             status = "failed"
             logger.exception(f"AI分析任务[{task_id}] 线程执行异常: {exc}")
         finally:
+            if gate_acquired:
+                cls._release_server_concurrency_gate()
             with cls._executor_lock:
                 cls._active_task_ids.discard(task_id)
             get_task_memory_observer().finish(

@@ -319,12 +319,12 @@ graph TD
 - `sceneTriggers` 当前支持 `externalSync`、`bitablePull`、`remotePull`、`manualCreate`、`manualUpdate`、`import`、`closeKnowledge` 七类场景；外部同步延后后处理、多维主动拉取入库、远端拉取、手动新增/编辑、Excel 导入和关闭工单知识沉淀都会先检查开关，再调用 `vectorize_ticket_for_scene` 或 `vectorize_tickets_for_scene`。多维主动拉取入库使用独立 `bitablePull`，不再被 `externalSync` 隐式控制；旧配置缺少 `bitablePull` 时继承 `externalSync`，避免升级后重新打开已关闭链路。
 - 仓库映射已单独拆分为独立菜单页面，便于维护同项目下的多分支、多版本映射记录。
 - 当前执行链路改为服务端只做任务编排，真正的 `codex exec` 由本地 `client_new` agent 执行并回传结果；服务端通过 `ticket.ai.agent.code` 优先指定目标 Agent，未配置时自动选择在线 Agent。
-- 日志拉取后的自动 AI 已支持跨进程派发：Celery Worker 通过 FastAPI 内部网关 `/qtr/agent/ai-analysis/send/{agent_code}` 投递请求，QTR 域使用 Redis 共享队列和运行中租约控制单 Agent 并发；系统参数 `ticket.ai.agent.maxConcurrentTasks` 默认值为 `1`，超过上限的请求只会排队等待，不会直接失败。
+- 日志拉取后的自动 AI 已支持跨进程派发：Celery Worker 通过 FastAPI 内部网关 `/qtr/agent/ai-analysis/send/{agent_code}` 投递请求。2026-11-23 起并发为两层闸门（原派发槽位 `ticket.ai.agent.maxConcurrentTasks` 及其 Redis 排队准入已合并删除，无外部消费方、恢复链路仅依赖结果缓存）：服务端总并发 `ticket.ai.server.maxConcurrentTasks`（默认 2，AI 配置中心「服务端并发数」，线程池改为 16 上限池 + 按配置门控的信号量，超出线程级排队）+ Agent 本机并发 `ticket_ai_max_concurrent_tasks`（默认 1，超出在本机排队等待，超预算返回 `AI_AGENT_BUSY`），实际并发取两层最小值；派发层收到请求即直接下发，Agent 离线立即失败。
 - 工单 AI 分析的 Provider 下发以当前选中 Provider 的核心连接配置为准：`apiKey/baseUrl/defaultModel` 覆盖同名 `workerEnv` 扩展变量；Agent 侧 Codex 任务级 `config.toml` 和 Claude Code 工作区 `.env` 也会覆盖旧 Provider 值，避免重试或切换 Provider 时继续访问旧地址。
 - AI 分析任务提交前会校验解析到的 Agent 是否已连接服务端；指定 Agent 离线时接口直接返回明确失败原因，不再创建必然失败的后台任务。提交或重试后若后台快速失败，前端会短轮询任务终态并弹出任务 `error_message`。
 - AI 分析任务提交时需要先维护项目版本和仓库/分支映射；当前版本按工单项目 + 版本中心 ID 匹配映射，未命中时拒绝提交。
 - 发起 AI 分析和协同/AI 表单的前端选择默认值采用“手动记忆 > 工单自动化配置 > 最近一次 AI 分析”优先级；Agent、Provider、追加提示词的手动选择保存在浏览器本地偏好中，Provider 绑定 Agent 时会在未手动指定 Agent 的情况下自动带入。
-- Agent 侧解析仓库映射时会先校验 `localRepoPath` 当前分支；如果历史映射指向普通 clone 且分支不匹配，会优先从该本地仓库创建 AI 工作区内按分支隔离的 Git worktree，复用原项目 Git 配置和凭据，避免在原项目目录中分析错误分支。
+- Agent 侧解析仓库映射时按三级优先级确定本地仓库（2026-11-23 起翻转，Agent 本机配置优先）：① Agent 配置 `ticket_ai_local_repo_path` 根目录按 repoUrl 末段匹配同名仓库（命中即短路，不再看映射路径）；② 服务端映射下发的 `localRepoPath`（兼容历史存量）；③ bare clone 自动兜底。命中仓库后校验当前分支；分支不匹配时从该本地仓库创建 AI 工作区内按分支隔离的 Git worktree，复用原项目 Git 配置和凭据，避免在原项目目录中分析错误分支。
 - 版本号可由日志正文自动提取并自动关联版本中心，减少人工维护版本关联的次数。
 - AI 分析任务列表新增“重试”入口，基于原任务 ID 重新提交；Agent 会先检查工作区 `result.json`，存在可用历史结果时直接返回，任务仍在运行则返回“正在分析中”的提示。
 - AI 分析任务入库时只保留轻量上下文快照，完整工单/时间线/日志内容由执行端工作区生成 `context.json` 和 `logs.txt`，执行阶段优先从工作区读取，避免任务表被超大日志正文撑爆。
@@ -344,7 +344,7 @@ graph TD
 - AI 分析 Agent 通过工作区内 `analysis.lock` 规避同任务重复并发执行；锁文件存在且未过期时会直接返回运行中提示，锁文件异常或过期会自动放行重试。
 - `client_new` Agent 执行工单 AI 分析时必须使用 Codex CLI；可执行文件通过 `codex --version` 校验，返回 `codex-cli` 才允许执行，即使入口位于 OpenAI Codex 安装目录也可使用；可通过本地配置 `ticket_ai_codex_cli_path` 显式指定 CLI 路径，Windows 子进程会隐藏控制台窗口。
 - 工单 AI Worker 失败时只向服务端返回错误摘要和工作区日志路径；Codex 账号并发限制会归一提示 `Concurrency limit exceeded`，完整 stdout/stderr 保留在任务工作区文件中。
-- 工单 AI 执行仓库现在按分支隔离：优先校验仓库映射中的 `localRepoPath` 当前分支必须等于 `branchName`；若未配置 `localRepoPath`，Agent 会按 `repoUrl + branchName` 在工作区下自动创建固定 Git worktree。执行前不会自动 checkout，分支不匹配时直接失败并提示实际路径与当前分支。
+- 工单 AI 执行仓库现在按分支隔离：按「Agent 配置根目录 → 映射 `localRepoPath` → bare clone」优先级取得仓库后，校验其当前分支必须等于 `branchName`（映射路径场景）；若未配置任何本地路径，Agent 会按 `repoUrl + branchName` 在工作区下自动创建固定 Git worktree。执行前不会自动 checkout，分支不匹配时直接失败并提示实际路径与当前分支。
 - Agent 创建分支 worktree 前会读取 `git worktree list --porcelain`；如果同一 Git 仓库已经登记了目标分支 worktree，且目录存在、分支校验通过，会直接复用该目录，避免工作区根目录调整后重复 `git worktree add` 触发 `already used by worktree`。
 - AI 分析 Worker 的输出 schema 必须满足 Codex `response_format` 约束，根对象需要显式设置 `additionalProperties: false`，否则会返回 `invalid_request_error`。
 - 输出 schema 不应把协同增强字段全部设为必填；核心字段用于写回 RCA 和 ACR，增强字段用于知识沉淀与经验复用，缺失时由服务端默认空数组、空字符串或人工复核标记。

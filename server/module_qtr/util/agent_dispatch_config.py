@@ -1,29 +1,13 @@
 """
-Agent 分发与排队配置常量。
+Agent 分发配置常量。
 
-这里集中管理 AI 分析场景的跨进程派发键名和默认值，避免在控制器、服务和任务代码中散落硬编码字符串。
+这里集中管理 AI 分析场景跨进程派发的结果缓存键名，避免在控制器和服务代码中散落硬编码字符串。
+
+并发控制说明（2026-11-23 起两层闸门）：原派发槽位（`ticket.ai.agent.maxConcurrentTasks`）
+与排队键（queue/active/request/state/lock）已随派发准入一并删除，并发由服务端总并发
+（`ticket.ai.server.maxConcurrentTasks`）与 Agent 本机并发（ticket_ai_max_concurrent_tasks）
+两层控制。
 """
 
-AGENT_AI_ANALYSIS_MAX_CONCURRENT_TASKS_CONFIG_KEY = "ticket.ai.agent.maxConcurrentTasks"
-AGENT_AI_ANALYSIS_MAX_CONCURRENT_TASKS_DEFAULT = 1
-
-AGENT_AI_ANALYSIS_QUEUE_PREFIX = "agent:ai_analysis:queue"
-AGENT_AI_ANALYSIS_ACTIVE_PREFIX = "agent:ai_analysis:active"
-AGENT_AI_ANALYSIS_REQUEST_PREFIX = "agent:ai_analysis:request"
-AGENT_AI_ANALYSIS_STATE_PREFIX = "agent:ai_analysis:state"
 AGENT_AI_ANALYSIS_RESULT_PREFIX = "agent:ai_analysis:result"
-AGENT_AI_ANALYSIS_LOCK_PREFIX = "agent:ai_analysis:lock"
-
-AGENT_AI_ANALYSIS_REQUEST_TTL_SECONDS = 24 * 60 * 60
 AGENT_AI_ANALYSIS_RESULT_TTL_SECONDS = 24 * 60 * 60
-AGENT_AI_ANALYSIS_LOCK_TTL_SECONDS = 5
-AGENT_AI_ANALYSIS_POLL_INTERVAL_SECONDS = 0.5
-AGENT_AI_ANALYSIS_ACTIVE_LEASE_BUFFER_SECONDS = 300
-# 排队请求的心跳租约。等待协程会按固定间隔续租，服务重启或协程异常退出后，
-# 队列头会在租约到期后被自动清理，避免旧请求长时间卡住后续分析。
-AGENT_AI_ANALYSIS_QUEUED_LEASE_SECONDS = 30
-AGENT_AI_ANALYSIS_QUEUED_LEASE_RENEW_INTERVAL_SECONDS = 10
-AGENT_AI_ANALYSIS_WAIT_LOG_INTERVAL_SECONDS = 10
-# Agent 连接断开时请求重新入队的连续次数上限：超过后判定连接不可用直接失败，
-# 避免"入队-转发失败-再入队"在注册表存在僵尸连接时空转到总超时。
-AGENT_AI_ANALYSIS_DISCONNECT_REQUEUE_LIMIT = 3

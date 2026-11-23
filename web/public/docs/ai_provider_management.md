@@ -77,13 +77,12 @@
 - Claude Code Worker 以 `claude -p` 非交互模式执行，采用只读权限模式（`plan`）与工具白名单（`Read,Grep,Glob,Bash(rg *)`）保证”只分析不改代码”。
 - 模型名称在使用方页面选择后，会透传给协议服务，覆盖 Provider 的默认模型。如果配置段中 `modelName` 为空，则回退使用 Provider 的 `defaultModel`。
 
-## Agent 工单分析并发限制
+## 工单分析并发限制
 
-- 配置入口：`系统管理 -> AI 配置中心 -> Agent 并发数`。
-- 配置键：`ticket.ai.agent.maxConcurrentTasks`。
-- 默认值：`1`。
-- 含义：限制单个 Agent 同时进入工单 AI 分析执行阶段的任务数；超过上限的任务会进入队列等待，不会立即失败。
-- 适用范围：工单 AI 分析以及日志拉取后触发的自动工单 AI 分析；不同 Agent 分别计算并发额度。
+- 2026-11-23 起并发由两层闸门控制，原「Agent 并发数」（配置键 `ticket.ai.agent.maxConcurrentTasks`，按单 Agent 派发槽位排队）已合并删除。
+- 服务端总并发：`系统管理 -> AI 配置中心 -> 服务端并发数`（配置键 `ticket.ai.server.maxConcurrentTasks`，默认 `2`），限制所有 Agent 合计同时进入执行阶段的任务数，超出在服务端排队等待。
+- Agent 本机并发：各 Agent 客户端「AI 设置 → AI 分析并发上限」（默认 `1`），限制本机同时运行的 Worker 进程数，超出在本机排队等待。
+- 实际并发取两层最小值；适用范围为工单 AI 分析以及日志拉取后触发的自动工单 AI 分析。
 - 调大并发数前应确认 Agent 主机、Codex/Claude CLI 和 Provider 的限流能力；若任务频繁断连或资源争抢，建议恢复为 `1`。
 
 ## Codex Worker 鉴权注意事项

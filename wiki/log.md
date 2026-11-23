@@ -3,10 +3,22 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-11-19
+updated: 2026-11-23
 ---
 
 # 操作日志
+
+## [2026-11-23] IMPROVE | AI 分析并发两层可配置化（派发槽位合并删除）+ 本地仓库解析优先级翻转
+
+- 触发：prod 只读分析确认两个问题。①仓库路径解析优先级为「映射表 localRepoPath > Agent 配置」，导致 Agent 本机配置的 `E:\xj\dmall\code\rta\cpos-df` 被映射表存量 `D:\...` 值压制（当日 42 条任务全走 D 盘，repo_worktrees 下 D__/E__ 两套并存）；②并发两层中服务端线程池 `max_workers=2` 硬编码且 Agent 端无本地并发控制，效率低且不可调。串数据风险复核结论：任务工作区/codex CODEX_HOME/claude CLAUDE_CONFIG_DIR/候选仓快照/审计均任务级隔离，共享点仅 worktree（同仓同分支并发只读安全）。
+- 实现（两层并发，默认值全部维持现状，上线后配置页自调；同日用户确认①②语义重叠，派发槽位层合并删除）：
+  - 服务端总并发：新键 `ticket.ai.server.maxConcurrentTasks`（默认 2，AI 配置中心「服务端并发数」）；线程池改 16 上限池 + `threading.BoundedSemaphore` 门控，`_run_task` 开头 DB 直查配置、值变化锁内重建信号量，获取/释放全链路日志；CONFIG_DEFS/VO/前端 aiconfig 页同步补字段 `analysisServerMaxConcurrentTasks`。
+  - Agent 本机并发：`agent_config.json` 新字段 `ticket_ai_max_concurrent_tasks`（默认 1，校验器兜底 1-10）；`handle_request` 顶层 try 前经 `_wait_local_concurrency_slot` 排队（asyncio.Semaphore 惰性创建、5s 块轮询取消检查、预算=payload timeoutSec，超时返回 `AI_AGENT_BUSY`），尾部 finally 释放防泄漏；agent.js AI 设置弹窗加数字输入。
+  - 派发槽位删除：`agent_dispatch_service.py` 收敛为薄封装（直接下发 + result 缓存 + 离线快失败 + 5009 映射），queue/active/lock/request/state 五类 Redis 键读写、`_try_admit_request`、排队超时循环、断连重入队、`cleanup_orphan_active_leases` 及启动钩子全删（全仓库无外部消费方，恢复链路只依赖 result 缓存）；`ticket.ai.agent.maxConcurrentTasks` 配置全链路（常量/种子行/CONFIG_DEFS/VO/前端「Agent 并发数」）删除，实际并发 = 两层最小值。⚠️HandleResponse 未开 populate_by_name，测试构造 `status_code=` 关键字被静默忽略回 200，必须走 handle_response 工厂。
+- 优先级翻转：`_resolve_ai_repo_runtime_settings_sync` 段落交换为「① Agent 根目录推导（命中即短路）→ ② 映射 localRepoPath → ③ bare clone」，各级失败语义保持不变（映射路径空分支仍 raise）；日志文案区分来源。
+- 测试：`test_ai_repo_root_resolution.py` 新增「配置根目录命中压制映射路径」「根目录未命中落映射路径」2 端到端用例（⚠️ 用例名过长会再触发 worktree `$GIT_DIR too big`，`_short_tmp` 加 name 短前缀参数）；`test_p0_resolve_settings_threaded.py` 4 用例统一 patch 空配置隔离本机。21 passed。
+- 文档：`ai_config_center.md`（并发三层表+队列说明）、`client/agent.md`（AI 设置新字段+优先级）、`ticket_ai_analysis.md`（优先级调整）、wiki ticket-domain/automation-flow。
+- 教训：跨机器语义的配置（路径）应以执行端（Agent）配置为准，服务端下发值只作兼容存量；线程池不支持在线改 max_workers，"上限池 + 信号量门控"是可配置并发的最小改法。
 
 ## [2026-11-19] FIX | App Jenkins 动态参数（BRANCH 分支）恢复下拉选择
 

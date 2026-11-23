@@ -184,7 +184,7 @@
 
 模板使用 `${变量名}` 格式，可用变量：`${ticket_no}`、`${ticket_title}`、`${merchant_name}`、`${store_name}`、`${stage_label}`、`${status_label}`、`${reason}`、`${detail}`、`${ticket_url}` 等；未识别的变量会原样保留。
 
-部署注意：`start.sh` 使用 Supervisor 将 FastAPI 与 Celery Worker 分成独立进程。自动 AI 通过 FastAPI 内部网关 `/qtr/agent/ai-analysis/send/{agent_code}` 进行跨进程派发，并按 AI 配置中心中的“Agent 并发数”做排队控制。
+部署注意：`start.sh` 使用 Supervisor 将 FastAPI 与 Celery Worker 分成独立进程。自动 AI 通过 FastAPI 内部网关 `/qtr/agent/ai-analysis/send/{agent_code}` 进行跨进程派发，并发由 AI 配置中心的「服务端并发数」与各 Agent 客户端「AI 分析并发上限」两层闸门控制（原「Agent 并发数」派发槽位已合并删除）。
 
 ---
 

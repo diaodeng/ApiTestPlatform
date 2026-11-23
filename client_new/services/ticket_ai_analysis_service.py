@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import tarfile
+import threading
 import zipfile
 import time
 import sys
@@ -4276,36 +4277,11 @@ class TicketAiAnalysisService:
         repo_url = cls._normalize_git_http_url(repo_url_raw)
         repo_path_text = str(mapping.get("localRepoPath") or mapping.get("local_repo_path") or "").strip()
 
-        # 优先级①：映射 localRepoPath 显式覆盖（历史行为保持不变）
-        if repo_path_text:
-            repo_path = Path(repo_path_text).expanduser()
-            if not repo_path.is_absolute():
-                repo_path = repo_path.resolve()
-            try:
-                current_branch = cls._ensure_repo_branch_matches(repo_path, branch_name)
-                mapping["resolvedLocalRepoPath"] = str(repo_path)
-                mapping["resolvedBranchName"] = current_branch
-                return workspace_root, repo_path, current_branch
-            except Exception as exc:
-                if not branch_name:
-                    raise
-                logger.warning(
-                    f"AI 分析映射本地仓库不可直接使用，改用本地仓库派生 worktree: "
-                    f"local_repo_path={repo_path}, branch={branch_name}, reason={exc}"
-                )
-                repo_path = cls._ensure_local_worktree_repo(
-                    workspace_root=workspace_root,
-                    source_repo_path=repo_path,
-                    branch_name=branch_name,
-                )
-                current_branch = cls._ensure_repo_branch_matches(repo_path, branch_name)
-                mapping["resolvedLocalRepoPath"] = str(repo_path)
-                mapping["resolvedBranchName"] = current_branch
-                return workspace_root, repo_path, current_branch
-
-        # 优先级②：Agent 本地仓库根目录推导（ticket_ai_local_repo_path 配置的根目录下
-        # 按 repoUrl 末段仓库名匹配同名目录，或根目录本身即为该仓库），命中后与①同样
-        # 走分支校验/worktree 派生，主工作目录不被 checkout 污染。
+        # 优先级①：Agent 本地仓库根目录推导（ticket_ai_local_repo_path 配置的根目录下
+        # 按 repoUrl 末段仓库名匹配同名目录，或根目录本身即为该仓库）。仓库路径属于
+        # Agent 所在机器的本地事实，以 Agent 配置优先；命中即短路，服务端映射下发的
+        # localRepoPath 不再参与。命中后走分支校验/worktree 派生，主工作目录不被
+        # checkout 污染。
         root_repo_path = cls._resolve_local_repo_from_root(repo_url=repo_url_raw, branch_name=branch_name)
         if root_repo_path is not None:
             repo_path = root_repo_path
@@ -4317,7 +4293,7 @@ class TicketAiAnalysisService:
                     return workspace_root, repo_path, current_branch
                 except Exception as exc:
                     logger.warning(
-                        f"AI 分析根目录仓库分支不符，改用根目录仓库派生 worktree: "
+                        f"AI 分析 Agent 配置根目录仓库分支不符，改用根目录仓库派生 worktree: "
                         f"local_repo_path={repo_path}, branch={branch_name}, reason={exc}"
                     )
                     repo_path = cls._ensure_local_worktree_repo(
@@ -4347,6 +4323,35 @@ class TicketAiAnalysisService:
             mapping["resolvedBranchName"] = current_branch
             return workspace_root, repo_path, current_branch
 
+        # 优先级②：服务端映射 localRepoPath 兜底（Agent 根目录未命中时使用映射下发的
+        # 本地仓库路径；该值通常是历史存量配置，仅在 Agent 未配置根目录或根目录里没有
+        # 同名仓库时生效）。
+        if repo_path_text:
+            repo_path = Path(repo_path_text).expanduser()
+            if not repo_path.is_absolute():
+                repo_path = repo_path.resolve()
+            try:
+                current_branch = cls._ensure_repo_branch_matches(repo_path, branch_name)
+                mapping["resolvedLocalRepoPath"] = str(repo_path)
+                mapping["resolvedBranchName"] = current_branch
+                return workspace_root, repo_path, current_branch
+            except Exception as exc:
+                if not branch_name:
+                    raise
+                logger.warning(
+                    f"AI 分析服务端映射本地仓库不可直接使用，改用映射仓库派生 worktree: "
+                    f"local_repo_path={repo_path}, branch={branch_name}, reason={exc}"
+                )
+                repo_path = cls._ensure_local_worktree_repo(
+                    workspace_root=workspace_root,
+                    source_repo_path=repo_path,
+                    branch_name=branch_name,
+                )
+                current_branch = cls._ensure_repo_branch_matches(repo_path, branch_name)
+                mapping["resolvedLocalRepoPath"] = str(repo_path)
+                mapping["resolvedBranchName"] = current_branch
+                return workspace_root, repo_path, current_branch
+
         # 优先级③：bare clone 兜底（repo_url 已归一为 HTTP 形式）。
         # _ensure_worktree_repo 内部在分支为空时按远端默认分支派生，实际分支从
         # mapping 回写的 resolvedBranchName 取，避免调用方用空 branch_name 重复校验报错。
@@ -4368,13 +4373,13 @@ class TicketAiAnalysisService:
     @classmethod
     def _resolve_local_repo_from_root(cls, *, repo_url: str, branch_name: str) -> Path | None:
         """
-        按 Agent 本地仓库根目录推导仓库路径（优先级②实现体）。
+        按 Agent 本地仓库根目录推导仓库路径（优先级①实现体）。
 
         匹配规则：
         1. 根目录下存在与 repoUrl 末段同名（去 .git）的子目录，且该子目录是 git 仓库；
         2. 兼容历史存量：Agent 配置值本身是单个仓库路径时，其 remote 末段与目标仓库名一致即命中。
 
-        未配置根目录或未命中时返回 None，由调用方落入 bare clone 兜底。
+        未配置根目录或未命中时返回 None，由调用方落入服务端映射 localRepoPath 与 bare clone 兜底。
         :param repo_url: 映射下发的原始仓库地址（用于提取仓库名末段）。
         :param branch_name: 工单映射期望分支，仅用于日志说明当前解析场景。
         :return: 命中的本地仓库路径；未命中返回 None。
@@ -4524,6 +4529,102 @@ class TicketAiAnalysisService:
         """
         return await asyncio.to_thread(cls._resolve_ai_repo_runtime_settings_sync, mapping)
 
+    # 本机 AI 分析并发门控状态：asyncio.Semaphore 必须在事件循环内惰性创建；
+    # 交换锁用 threading.Lock（临界区内无 await），配置变更时在锁内重建信号量，
+    # 只影响后续任务，已持有槽位的任务按旧上限走完。
+    _local_gate_swap_lock = threading.Lock()
+    _local_gate_semaphore: asyncio.Semaphore | None = None
+    _local_gate_limit = 0
+    _local_gate_active = 0
+    # 排队等待的单次轮询间隔（秒）：小块等待以便及时响应取消检查
+    LOCAL_GATE_WAIT_CHUNK_SECONDS = 5.0
+
+    @classmethod
+    async def _wait_local_concurrency_slot(
+        cls,
+        *,
+        task_id: int,
+        timeout_sec: int,
+        event_sender: EventSender | None,
+        req_data: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """
+        等待本机 AI 分析并发槽位（排队语义，不拒绝）。
+
+        实现说明：
+        - 上限取 AgentConfig.ticket_ai_max_concurrent_tasks（非法值由模型校验器兜底）；
+        - 排队期间按 LOCAL_GATE_WAIT_CHUNK_SECONDS 小块轮询取消检查点，
+          任务被取消时立即让出并返回取消契约；
+        - 总等待预算 = 任务超时秒数（与服务端 dispatch 的 remaining 剩余口径一致），
+          超预算返回 AI_AGENT_BUSY 失败契约；正常获得槽位返回 None。
+        :param task_id: 任务ID
+        :param timeout_sec: 任务超时秒数（同时作为排队等待预算上限）
+        :param event_sender: 事件发送器（取消检查用）
+        :return: 失败/取消契约 dict；成功获得槽位返回 None
+        """
+        try:
+            limit = int(getattr(AgentConfig.read_config(), "ticket_ai_max_concurrent_tasks", 1) or 1)
+        except Exception as exc:
+            logger.warning(f"AI分析Agent任务[{task_id}] 读取本机并发上限失败，使用默认值1: {exc}")
+            limit = 1
+        limit = max(limit, 1)
+        with cls._local_gate_swap_lock:
+            if cls._local_gate_limit != limit or cls._local_gate_semaphore is None:
+                cls._local_gate_semaphore = asyncio.Semaphore(limit)
+                cls._local_gate_limit = limit
+                logger.info(f"AI分析本机并发上限生效: limit={limit}")
+        semaphore = cls._local_gate_semaphore
+        deadline = time.monotonic() + max(float(timeout_sec), 1.0)
+        logged_wait = False
+        while True:
+            # 先尝试直接取槽位：空闲时零等待、不做额外取消查询
+            try:
+                await asyncio.wait_for(semaphore.acquire(), timeout=cls.LOCAL_GATE_WAIT_CHUNK_SECONDS)
+                break
+            except asyncio.TimeoutError:
+                # 本机并发已满：排队等待，按小块轮询响应服务端取消
+                if time.monotonic() >= deadline:
+                    logger.warning(
+                        f"AI分析Agent任务[{task_id}] 排队等待本机并发槽位超时: limit={limit}, budget_sec={timeout_sec}"
+                    )
+                    return {
+                        "request_type": req_data.get("requestType"),
+                        "command": req_data.get("command"),
+                        "success": False,
+                        "status": "failed",
+                        "message": "本机 AI 分析并发已满且排队等待超时，请稍后重试",
+                        "error_code": "AI_AGENT_BUSY",
+                        "error_message": "本机 AI 分析并发已满且排队等待超时，请稍后重试",
+                    }
+                if await cls._check_task_canceled(event_sender, task_id):
+                    return {
+                        "request_type": req_data.get("requestType"),
+                        "command": req_data.get("command"),
+                        "success": False,
+                        "status": "canceled",
+                        "message": "任务在排队等待并发槽位期间被取消",
+                        "error_code": "AI_TASK_CANCELED",
+                        "error_message": "任务在排队等待并发槽位期间被取消",
+                    }
+                if not logged_wait:
+                    logger.info(f"AI分析Agent任务[{task_id}] 本机并发已满(limit={limit})，排队等待槽位")
+                    logged_wait = True
+        with cls._local_gate_swap_lock:
+            cls._local_gate_active += 1
+            active = cls._local_gate_active
+        logger.info(f"AI分析Agent任务[{task_id}] 已获得本机并发槽位: active={active}, limit={limit}")
+        return None
+
+    @classmethod
+    def _release_local_concurrency_slot(cls) -> None:
+        """释放本机 AI 分析并发槽位（与 _wait_local_concurrency_slot 成对调用）。"""
+        with cls._local_gate_swap_lock:
+            cls._local_gate_active = max(cls._local_gate_active - 1, 0)
+            active = cls._local_gate_active
+        if cls._local_gate_semaphore is not None:
+            cls._local_gate_semaphore.release()
+        logger.info(f"AI分析Agent任务本机并发槽位已释放: active={active}")
+
     @classmethod
     async def handle_request(
         cls,
@@ -4571,6 +4672,16 @@ class TicketAiAnalysisService:
                 "error_code": "AI_REQUEST_INVALID",
                 "error_message": "taskId 或 ticketId 不能为空",
             }
+        # 本机并发门控：超出 ticket_ai_max_concurrent_tasks 的任务在此排队等待槽位，
+        # 等待期间响应取消检查；排队超过任务剩余超时预算按 AI_AGENT_BUSY 失败返回。
+        gate_error = await cls._wait_local_concurrency_slot(
+            task_id=task_id,
+            timeout_sec=timeout_sec,
+            event_sender=event_sender,
+            req_data=req_data,
+        )
+        if gate_error is not None:
+            return gate_error
         try:
             workspace_root, repo_path, current_branch = await cls._resolve_ai_repo_runtime_settings(mapping)
             workspace_dir = workspace_root / f"ticket_{ticket_id}" / f"task_{task_id}"
@@ -5565,3 +5676,6 @@ class TicketAiAnalysisService:
                 "error_message": failure_message,
                 "token_usage": exception_token_usage,
             }
+        finally:
+            # 无论成功/失败/取消/缓存命中，都要释放本机并发槽位，避免槽位泄漏卡死后续任务
+            cls._release_local_concurrency_slot()

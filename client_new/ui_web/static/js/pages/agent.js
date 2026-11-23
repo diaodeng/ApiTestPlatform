@@ -260,6 +260,10 @@ export function agentPage(mount) {
         style: "flex:1",
         placeholder: "留空则按 PATH 自动查找 codex",
       }),
+      // AI 分析并发上限：本机同一时间允许执行的 AI 分析任务数，超出排队等待
+      max_concurrent: textInput(String(config.ticket_ai_max_concurrent_tasks ?? 1), {
+        type: "number", min: "1", max: "10", style: "width:120px",
+      }),
     };
     const body = el(
       "div", { class: "form-grid" },
@@ -289,6 +293,13 @@ export function agentPage(mount) {
             const res = await call("choose_file", "选择 Codex CLI 可执行文件", "可执行文件 (*.exe;*.cmd;*.bat)|所有文件 (*)");
             if (res.ok) inputs.codex_cli.value = res.path;
           },
+        })),
+      el("label", { class: "sub", text: "AI 分析并发上限" }),
+      el("div", { class: "form-row", style: "margin:0" },
+        inputs.max_concurrent,
+        el("span", {
+          class: "hint",
+          text: "本机同时执行的 AI 分析任务数，超出排队等待；建议与服务端 Agent 并发数一致",
         }))
     );
     openModal({
@@ -302,6 +313,7 @@ export function agentPage(mount) {
             ticket_ai_workspace_root: inputs.workspace_root.value.trim(),
             ticket_ai_local_repo_path: inputs.local_repo.value.trim(),
             ticket_ai_codex_cli_path: inputs.codex_cli.value.trim(),
+            ticket_ai_max_concurrent_tasks: Number(inputs.max_concurrent.value || 0),
           };
           const res = await call("agent", "save_config", data);
           if (res.ok) {

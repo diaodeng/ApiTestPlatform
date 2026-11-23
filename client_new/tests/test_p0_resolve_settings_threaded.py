@@ -17,6 +17,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from services.ticket_ai_analysis_service import TicketAiAnalysisService
 
 
+def _patch_agent_config(monkeypatch: pytest.MonkeyPatch, **overrides) -> None:
+    """将服务模块命名空间中的 AgentConfig.read_config 替换为内存配置对象。
+
+    优先级翻转后（Agent 配置根目录优先于映射 localRepoPath），这些用例全部依赖
+    "Agent 未配置根目录/工作区"的前提，必须显式置空并 patch 模块命名空间，
+    否则会读到本机真实 agent_config.json 导致路径解析分支漂移。
+    """
+    from model.config import AgentConfigModel
+
+    import services.ticket_ai_analysis_service as _svc
+
+    class _FakeConfig:
+        @classmethod
+        def read_config(cls) -> AgentConfigModel:
+            return AgentConfigModel(**overrides)
+
+    monkeypatch.setattr(_svc, "AgentConfig", _FakeConfig)
+
+
 def _init_repo(repo_dir: Path, branch: str) -> None:
     """初始化一个带一次提交的本地 git 仓库（已初始化则只确保目标分支存在）。"""
     repo_dir.mkdir(parents=True, exist_ok=True)
@@ -34,8 +53,9 @@ def _init_repo(repo_dir: Path, branch: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_resolve_settings_local_repo_direct(tmp_path):
+async def test_resolve_settings_local_repo_direct(tmp_path, monkeypatch):
     """localRepoPath 分支一致时直连使用，不创建 worktree。"""
+    _patch_agent_config(monkeypatch, ticket_ai_local_repo_path="", ticket_ai_workspace_root="")
     repo = tmp_path / "repo"
     _init_repo(repo, "main")
     workspace_root = tmp_path / "ws"
@@ -48,13 +68,14 @@ async def test_resolve_settings_local_repo_direct(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_resolve_settings_branch_mismatch_creates_worktree(tmp_path):
+async def test_resolve_settings_branch_mismatch_creates_worktree(tmp_path, monkeypatch):
     """localRepoPath 本地存在同名分支但当前停在别的分支时，派生 worktree 并固定到目标分支。
 
     注意：worktree 根目录取 AgentConfig.ticket_ai_workspace_root（若配置），
     仅在未配置时才回退 mapping.workspaceRoot，因此这里只校验派生语义
     （worktree 在源仓库之外、分支正确），不锁定具体根目录位置。
     """
+    _patch_agent_config(monkeypatch, ticket_ai_local_repo_path="", ticket_ai_workspace_root="")
     repo = tmp_path / "repo"
     _init_repo(repo, "main")
     # 预先在源仓库创建 feature-x 分支（不切换），验证"本地已有目标分支"的 worktree 路径
@@ -72,8 +93,9 @@ async def test_resolve_settings_branch_mismatch_creates_worktree(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_resolve_settings_branch_missing_without_remote_raises(tmp_path):
+async def test_resolve_settings_branch_missing_without_remote_raises(tmp_path, monkeypatch):
     """目标分支本地不存在且无远端可 fetch 时，必须抛出明确错误（不静默降级）。"""
+    _patch_agent_config(monkeypatch, ticket_ai_local_repo_path="", ticket_ai_workspace_root="")
     repo = tmp_path / "repo"
     _init_repo(repo, "main")
     mapping = {"localRepoPath": str(repo), "branchName": "no-such-branch", "workspaceRoot": str(tmp_path / "ws")}
@@ -82,8 +104,9 @@ async def test_resolve_settings_branch_missing_without_remote_raises(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_resolve_settings_no_branch_raises(tmp_path):
+async def test_resolve_settings_no_branch_raises(tmp_path, monkeypatch):
     """仓库不存在且未指定分支时，必须抛出明确错误而非静默返回。"""
+    _patch_agent_config(monkeypatch, ticket_ai_local_repo_path="", ticket_ai_workspace_root="")
     mapping = {"localRepoPath": str(tmp_path / "not_exists_repo")}
     with pytest.raises((RuntimeError, FileNotFoundError)):
         await TicketAiAnalysisService._resolve_ai_repo_runtime_settings(mapping)

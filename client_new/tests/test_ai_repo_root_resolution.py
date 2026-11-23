@@ -168,12 +168,15 @@ def test_match_repo_in_root_empty_url(tmp_path):
     assert TicketAiAnalysisService._match_repo_in_root(tmp_path, repo_url="", branch_name="master") is None
 
 
-def _short_tmp(request: pytest.FixtureRequest) -> Path:
+def _short_tmp(request: pytest.FixtureRequest, name: str = "") -> Path:
     """取系统短路径临时目录作为工作基目录。
 
     pytest 默认 tmp_path 在 C:\\Users\\<user>\\AppData\\... 下嵌套深，worktree add 时
     git 环境变量 $GIT_DIR 超过 Windows 命令行长度上限报 '$GIT_DIR' too big；
     用 <TEMP>/aqrt/<用例名>_<秒级时间戳> 一级短前缀规避。
+
+    name 参数用于用例名本身过长时显式指定短前缀（worktree 目录名会把源仓库
+    路径整个拼进去，用例名超长会再次触发 $GIT_DIR too big）。
 
     不做 rmtree 复用同名目录：Windows 下 git 文件句柄释放有延迟，rmtree 常删除不净
     （ignore_errors 吞错），残留 bare 仓库目录会让后续 clone 报目标已存在。
@@ -181,7 +184,8 @@ def _short_tmp(request: pytest.FixtureRequest) -> Path:
     import time
 
     base = Path(os.environ.get("TEMP", os.environ.get("TMP", str(Path.home() / "AppData" / "Local" / "Temp")))) / "aqrt"
-    case_dir = base / f"{request.node.name[:40]}_{int(time.time())}"
+    prefix = (name or request.node.name)[:40]
+    case_dir = base / f"{prefix}_{int(time.time())}"
     if case_dir.exists():  # 同秒重跑兜底
         shutil.rmtree(case_dir, ignore_errors=True)
     case_dir.mkdir(parents=True, exist_ok=False)
@@ -229,6 +233,62 @@ async def test_resolve_root_miss_clone(request: pytest.FixtureRequest, monkeypat
     # bare clone 兜底成功后回写解析路径
     assert mapping["resolvedLocalRepoPath"] == str(path)
     assert path.exists()
+
+
+@pytest.mark.asyncio
+async def test_resolve_config_root_wins_over_mapping(request: pytest.FixtureRequest, monkeypatch):
+    """端到端：Agent 根目录命中 + 服务端映射 localRepoPath 同时存在 → Agent 配置优先，映射路径被忽略。
+
+    优先级翻转后的核心行为：仓库路径属于 Agent 机器的本地事实，配置根目录命中即短路。
+    """
+    tmp_path = _short_tmp(request, name="prio1")
+    root_dir = tmp_path / "code"
+    root_repo = root_dir / "cpos-df"
+    _init_repo(root_repo, "main")
+    subprocess.run(["git", "branch", "hotfix-x"], cwd=root_repo, check=True, capture_output=True)
+    # 映射下发的另一个仓库目录（若被错误使用会命中它）
+    mapping_repo = tmp_path / "mapping_repo" / "cpos-df"
+    _init_repo(mapping_repo, "main")
+    _patch_agent_config(monkeypatch, ticket_ai_local_repo_path=str(root_dir))
+    mapping = {
+        "repoUrl": "http://gitlab.dmall.com/cpos-group/cpos-df.git",
+        "branchName": "hotfix-x",
+        "localRepoPath": str(mapping_repo),
+        "workspaceRoot": str(tmp_path / "ws"),
+    }
+    _root, path, branch = await TicketAiAnalysisService._resolve_ai_repo_runtime_settings(mapping)
+    assert branch == "hotfix-x"
+    # 必须走 Agent 根目录仓库派生的 worktree，而非映射路径
+    assert path != mapping_repo
+    assert str(mapping_repo) not in str(path)
+    assert path != root_repo
+    assert path.exists()
+
+
+@pytest.mark.asyncio
+async def test_resolve_mapping_fallback_when_root_miss(request: pytest.FixtureRequest, monkeypatch):
+    """端到端：Agent 根目录已配置但无同名仓库 → 落到服务端映射 localRepoPath，而不是 bare clone。"""
+    tmp_path = _short_tmp(request)
+    root_dir = tmp_path / "code"
+    root_dir.mkdir(parents=True)
+    # 根目录下只有无关仓库，目标仓库名 cpos-df 不存在
+    other_repo = root_dir / "other-repo"
+    _init_repo(other_repo, "main")
+    # 映射仓库当前分支与期望分支一致，可被直接使用
+    mapping_repo = tmp_path / "mapping_repo" / "cpos-df"
+    _init_repo(mapping_repo, "main")
+    _patch_agent_config(monkeypatch, ticket_ai_local_repo_path=str(root_dir))
+    mapping = {
+        "repoUrl": "http://gitlab.dmall.com/cpos-group/cpos-df.git",
+        "branchName": "main",
+        "localRepoPath": str(mapping_repo),
+        "workspaceRoot": str(tmp_path / "ws"),
+    }
+    _root, path, branch = await TicketAiAnalysisService._resolve_ai_repo_runtime_settings(mapping)
+    assert branch == "main"
+    # 必须落到映射仓库本体（分支一致无需派生 worktree），而非 bare clone
+    assert path == mapping_repo
+    assert mapping["resolvedLocalRepoPath"] == str(mapping_repo)
 
 
 # ---------- 默认分支探测 ----------

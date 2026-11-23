@@ -1,41 +1,58 @@
+"""Agent 派发服务（薄封装）行为验证。
+
+2026-11-23 起派发层不再做排队准入（原 Redis 队列 + 派发槽位已删除，并发由
+服务端总并发 + Agent 本机并发两层闸门控制），本文件验证剩余职责：
+- 请求立即下发，request_id/timeoutSeconds 正确注入与透传；
+- 结果缓存幂等（同 request_id 二次提交直接返回缓存，不再调用 Agent）；
+- 提交时/下发时 Agent 离线立即失败；
+- CancelledError 映射 AGENT_CONNECTION_LOST(5009)、异常映射 UNKNOWN_EXCEPTION；
+- 成功响应写入结果缓存（服务重启恢复链路依赖）。
+"""
+
 import asyncio
-import json
-import time
 
 from config.cache_backend import MemoryRedis
 from module_qtr.service import agent_dispatch_service as dispatch_module
 from module_qtr.service.agent_dispatch_service import AgentDispatchService
-from module_qtr.service.agent_service import AgentResponseEnum, AgentResponseWebUI, HandleResponse
+from module_qtr.service.agent_service import (
+    AgentResponseEnum,
+    AgentResponseWebUI,
+    HandleResponse,
+    handle_response,
+)
 
 
-def test_ai_analysis_dispatch_queues_over_agent_concurrency_limit():
+def _ok_response(root_cause: str = "测试通过") -> HandleResponse:
+    """构造一个成功的 Agent 响应。"""
+    return HandleResponse(
+        status_code=200,
+        response=AgentResponseWebUI(
+            request_type=6,
+            success=True,
+            message="ok",
+            result={"analysis_result": {"root_cause": root_cause}},
+        ),
+        message="操作成功",
+    )
+
+
+def test_ai_analysis_dispatch_forwards_immediately_without_queue():
     """
-    单个 Agent 的并发上限为 1 时，后续 AI 分析请求应进入队列等待，直到前一个请求释放槽位。
+    派发层无并发闸门：两个并发请求都应立即转发给 Agent（排队由上层闸门负责）。
     """
 
     async def scenario():
         redis = MemoryRedis()
-        await redis.set("sys_config:ticket.ai.agent.maxConcurrentTasks", "1")
-
         dispatch_module.connected_agents = {"agent-1": object()}
         started_requests: list[str | None] = []
-        first_request_can_finish = asyncio.Event()
+        release_first = asyncio.Event()
 
         async def fake_agent_send_message(agent_code, message, request_id=None, timeout_seconds=None):
             del agent_code, message, timeout_seconds
             started_requests.append(request_id)
             if len(started_requests) == 1:
-                await first_request_can_finish.wait()
-            return HandleResponse(
-                status_code=200,
-                response=AgentResponseWebUI(
-                    request_type=6,
-                    success=True,
-                    message="ok",
-                    result={"analysis_result": {"root_cause": "并发队列测试"}},
-                ),
-                message="操作成功",
-            )
+                await release_first.wait()
+            return _ok_response("立即下发测试")
 
         original_sender = dispatch_module.agent_send_message
         dispatch_module.agent_send_message = fake_agent_send_message
@@ -45,32 +62,33 @@ def test_ai_analysis_dispatch_queues_over_agent_concurrency_limit():
                     redis,
                     "agent-1",
                     {"requestType": 6, "command": "run_ticket_ai_analysis"},
-                    request_id="dispatch-test-1",
+                    request_id="dispatch-immediate-1",
                     timeout_seconds=30,
                 )
             )
-            await asyncio.sleep(0.2)
-            assert started_requests == ["dispatch-test-1"]
-
+            await asyncio.sleep(0.1)
+            # 第二个请求不再排队，立即转发
             second_task = asyncio.create_task(
                 AgentDispatchService.send_ai_analysis_message(
                     redis,
                     "agent-1",
                     {"requestType": 6, "command": "run_ticket_ai_analysis"},
-                    request_id="dispatch-test-2",
+                    request_id="dispatch-immediate-2",
                     timeout_seconds=30,
                 )
             )
-            await asyncio.sleep(0.2)
-            assert started_requests == ["dispatch-test-1"]
+            await asyncio.sleep(0.1)
+            assert started_requests == ["dispatch-immediate-1", "dispatch-immediate-2"]
 
-            first_request_can_finish.set()
+            release_first.set()
             first_response = await first_task
             second_response = await second_task
 
             assert first_response.status_code == 200
             assert second_response.status_code == 200
-            assert started_requests == ["dispatch-test-1", "dispatch-test-2"]
+            # 成功响应写入结果缓存（重启恢复链路依赖）
+            assert await redis.get(AgentDispatchService._result_key("dispatch-immediate-1"))
+            assert await redis.get(AgentDispatchService._result_key("dispatch-immediate-2"))
         finally:
             dispatch_module.agent_send_message = original_sender
             dispatch_module.connected_agents = {}
@@ -78,129 +96,20 @@ def test_ai_analysis_dispatch_queues_over_agent_concurrency_limit():
     asyncio.run(scenario())
 
 
-def test_ai_analysis_dispatch_uses_remaining_timeout_after_queue_wait():
+def test_ai_analysis_dispatch_passes_request_id_and_timeout_through():
     """
-    排队等待后，转发给 Agent 的超时应按剩余时间计算，避免总超时被拉长。
-    """
-
-    async def scenario():
-        redis = MemoryRedis()
-        await redis.set("sys_config:ticket.ai.agent.maxConcurrentTasks", "1")
-
-        dispatch_module.connected_agents = {"agent-1": object()}
-        first_request_can_finish = asyncio.Event()
-        received_timeouts: list[float | None] = []
-
-        async def fake_agent_send_message(agent_code, message, request_id=None, timeout_seconds=None):
-            del agent_code, message, request_id
-            received_timeouts.append(timeout_seconds)
-            if len(received_timeouts) == 1:
-                await first_request_can_finish.wait()
-            return HandleResponse(
-                status_code=200,
-                response=AgentResponseWebUI(
-                    request_type=6,
-                    success=True,
-                    message="ok",
-                    result={"analysis_result": {"root_cause": "剩余超时测试"}},
-                ),
-                message="操作成功",
-            )
-
-        original_sender = dispatch_module.agent_send_message
-        dispatch_module.agent_send_message = fake_agent_send_message
-        try:
-            first_task = asyncio.create_task(
-                AgentDispatchService.send_ai_analysis_message(
-                    redis,
-                    "agent-1",
-                    {"requestType": 6, "command": "run_ticket_ai_analysis"},
-                    request_id="dispatch-timeout-1",
-                    timeout_seconds=5,
-                )
-            )
-            await asyncio.sleep(1.0)
-
-            second_task = asyncio.create_task(
-                AgentDispatchService.send_ai_analysis_message(
-                    redis,
-                    "agent-1",
-                    {"requestType": 6, "command": "run_ticket_ai_analysis"},
-                    request_id="dispatch-timeout-2",
-                    timeout_seconds=5,
-                )
-            )
-            await asyncio.sleep(1.0)
-            first_request_can_finish.set()
-
-            first_response = await first_task
-            second_response = await second_task
-
-            assert first_response.status_code == 200
-            assert second_response.status_code == 200
-            assert len(received_timeouts) == 2
-            assert received_timeouts[0] is not None
-            assert received_timeouts[1] is not None
-            assert received_timeouts[1] < 5
-        finally:
-            dispatch_module.agent_send_message = original_sender
-            dispatch_module.connected_agents = {}
-
-    asyncio.run(scenario())
-
-def test_ai_analysis_dispatch_cleans_stale_queue_head_before_admitting_new_request():
-    """
-    队列头请求已经超时且没有运行中租约时，应自动清理，避免后续 AI 分析永久卡在排队阶段。
+    下发消息应注入 request_id 并透传 timeout_seconds，供 Agent 端排队预算与服务端超时口径一致。
     """
 
     async def scenario():
         redis = MemoryRedis()
-        await redis.set("sys_config:ticket.ai.agent.maxConcurrentTasks", "1")
-
-        stale_request_id = "dispatch-stale-head"
-        stale_message = {"requestType": 6, "command": "run_ticket_ai_analysis"}
-        stale_request_payload = {
-            "requestId": stale_request_id,
-            "agentCode": "agent-1",
-            "message": stale_message,
-            "timeoutSeconds": 30,
-            "createdAt": int(time.time()) - 120,
-        }
-        stale_state_payload = {
-            "requestId": stale_request_id,
-            "agentCode": "agent-1",
-            "status": "queued",
-            "timeoutSeconds": 30,
-            "requestType": 6,
-            "command": "run_ticket_ai_analysis",
-            "updatedAt": int(time.time()) - 120,
-        }
-        await redis.set(
-            AgentDispatchService._request_key(stale_request_id),
-            json.dumps(stale_request_payload, ensure_ascii=False),
-        )
-        await redis.set(
-            AgentDispatchService._state_key(stale_request_id),
-            json.dumps(stale_state_payload, ensure_ascii=False),
-        )
-        await redis.rpush(AgentDispatchService._queue_key("agent-1"), stale_request_id)
-
         dispatch_module.connected_agents = {"agent-1": object()}
-        started_requests: list[str | None] = []
+        received: list[dict] = []
 
         async def fake_agent_send_message(agent_code, message, request_id=None, timeout_seconds=None):
-            del agent_code, message, timeout_seconds
-            started_requests.append(request_id)
-            return HandleResponse(
-                status_code=200,
-                response=AgentResponseWebUI(
-                    request_type=6,
-                    success=True,
-                    message="ok",
-                    result={"analysis_result": {"root_cause": "陈旧队列头清理测试"}},
-                ),
-                message="操作成功",
-            )
+            del agent_code
+            received.append({"message": message, "request_id": request_id, "timeout_seconds": timeout_seconds})
+            return _ok_response("透传测试")
 
         original_sender = dispatch_module.agent_send_message
         dispatch_module.agent_send_message = fake_agent_send_message
@@ -209,13 +118,14 @@ def test_ai_analysis_dispatch_cleans_stale_queue_head_before_admitting_new_reque
                 redis,
                 "agent-1",
                 {"requestType": 6, "command": "run_ticket_ai_analysis"},
-                request_id="dispatch-follower",
-                timeout_seconds=30,
+                request_id="dispatch-passthrough-1",
+                timeout_seconds=45,
             )
-
             assert response.status_code == 200
-            assert started_requests == ["dispatch-follower"]
-            assert await redis.lindex(AgentDispatchService._queue_key("agent-1"), 0) is None
+            assert received[0]["request_id"] == "dispatch-passthrough-1"
+            assert received[0]["timeout_seconds"] == 45
+            assert received[0]["message"]["request_id"] == "dispatch-passthrough-1"
+            assert received[0]["message"]["timeoutSeconds"] == 45
         finally:
             dispatch_module.agent_send_message = original_sender
             dispatch_module.connected_agents = {}
@@ -223,252 +133,57 @@ def test_ai_analysis_dispatch_cleans_stale_queue_head_before_admitting_new_reque
     asyncio.run(scenario())
 
 
-
-def test_ai_analysis_dispatch_cleans_expired_queued_lease_head_before_request_timeout():
+def test_ai_analysis_dispatch_caches_result_for_idempotent_retry():
     """
-    队列头仍在总超时内，但排队心跳租约已经过期时，应自动清理旧头并继续调度后续请求。
+    同 request_id 重复提交：第二次应直接命中结果缓存返回，不再调用 Agent。
     """
 
     async def scenario():
         redis = MemoryRedis()
-        await redis.set("sys_config:ticket.ai.agent.maxConcurrentTasks", "1")
-
-        stale_request_id = "dispatch-stale-lease-head"
-        stale_message = {"requestType": 6, "command": "run_ticket_ai_analysis"}
-        stale_request_payload = {
-            "requestId": stale_request_id,
-            "agentCode": "agent-1",
-            "message": stale_message,
-            "timeoutSeconds": 600,
-            "createdAt": int(time.time()) - 5,
-        }
-        stale_state_payload = {
-            "requestId": stale_request_id,
-            "agentCode": "agent-1",
-            "status": "queued",
-            "timeoutSeconds": 600,
-            "requestType": 6,
-            "command": "run_ticket_ai_analysis",
-            "updatedAt": int(time.time()) - 120,
-            "queueLeaseUntil": int(time.time()) - 1,
-        }
-        await redis.set(
-            AgentDispatchService._request_key(stale_request_id),
-            json.dumps(stale_request_payload, ensure_ascii=False),
-        )
-        await redis.set(
-            AgentDispatchService._state_key(stale_request_id),
-            json.dumps(stale_state_payload, ensure_ascii=False),
-        )
-        await redis.rpush(AgentDispatchService._queue_key("agent-1"), stale_request_id)
-
         dispatch_module.connected_agents = {"agent-1": object()}
-        started_requests: list[str | None] = []
+        call_count = 0
 
         async def fake_agent_send_message(agent_code, message, request_id=None, timeout_seconds=None):
-            del agent_code, message, timeout_seconds
-            started_requests.append(request_id)
-            return HandleResponse(
-                status_code=200,
-                response=AgentResponseWebUI(
-                    request_type=6,
-                    success=True,
-                    message="ok",
-                    result={"analysis_result": {"root_cause": "排队租约清理测试"}},
-                ),
-                message="操作成功",
-            )
+            del agent_code, message, request_id, timeout_seconds
+            nonlocal call_count
+            call_count += 1
+            return _ok_response("幂等测试")
 
         original_sender = dispatch_module.agent_send_message
         dispatch_module.agent_send_message = fake_agent_send_message
         try:
-            response = await AgentDispatchService.send_ai_analysis_message(
+            first = await AgentDispatchService.send_ai_analysis_message(
                 redis,
                 "agent-1",
                 {"requestType": 6, "command": "run_ticket_ai_analysis"},
-                request_id="dispatch-follower-lease",
+                request_id="dispatch-idempotent-1",
                 timeout_seconds=30,
             )
-
-            assert response.status_code == 200
-            assert started_requests == ["dispatch-follower-lease"]
-            assert await redis.lindex(AgentDispatchService._queue_key("agent-1"), 0) is None
+            second = await AgentDispatchService.send_ai_analysis_message(
+                redis,
+                "agent-1",
+                {"requestType": 6, "command": "run_ticket_ai_analysis"},
+                request_id="dispatch-idempotent-1",
+                timeout_seconds=30,
+            )
+            assert first.status_code == 200
+            assert second.status_code == 200
+            assert call_count == 1
         finally:
             dispatch_module.agent_send_message = original_sender
             dispatch_module.connected_agents = {}
-
-    asyncio.run(scenario())
-
-
-def test_ai_analysis_dispatch_reloads_cached_message_after_queue_wait():
-    """
-    排队阶段只保留轻量元数据时，拿到槽位后仍应从缓存恢复完整请求并转发给 Agent。
-    """
-
-    async def scenario():
-        redis = MemoryRedis()
-        await redis.set("sys_config:ticket.ai.agent.maxConcurrentTasks", "1")
-
-        dispatch_module.connected_agents = {"agent-1": object()}
-        first_request_can_finish = asyncio.Event()
-        received_payloads: list[str | None] = []
-
-        async def fake_agent_send_message(agent_code, message, request_id=None, timeout_seconds=None):
-            del agent_code, request_id, timeout_seconds
-            received_payloads.append(message.get("extraPayload"))
-            if len(received_payloads) == 1:
-                await first_request_can_finish.wait()
-            return HandleResponse(
-                status_code=200,
-                response=AgentResponseWebUI(
-                    request_type=6,
-                    success=True,
-                    message="ok",
-                    result={"analysis_result": {"root_cause": "缓存消息恢复测试"}},
-                ),
-                message="操作成功",
-            )
-
-        original_sender = dispatch_module.agent_send_message
-        dispatch_module.agent_send_message = fake_agent_send_message
-        try:
-            first_task = asyncio.create_task(
-                AgentDispatchService.send_ai_analysis_message(
-                    redis,
-                    "agent-1",
-                    {
-                        "requestType": 6,
-                        "command": "run_ticket_ai_analysis",
-                        "extraPayload": "first-payload",
-                    },
-                    request_id="dispatch-reload-1",
-                    timeout_seconds=30,
-                )
-            )
-            await asyncio.sleep(0.2)
-
-            second_task = asyncio.create_task(
-                AgentDispatchService.send_ai_analysis_message(
-                    redis,
-                    "agent-1",
-                    {
-                        "requestType": 6,
-                        "command": "run_ticket_ai_analysis",
-                        "extraPayload": "second-payload",
-                    },
-                    request_id="dispatch-reload-2",
-                    timeout_seconds=30,
-                )
-            )
-            await asyncio.sleep(0.5)
-            first_request_can_finish.set()
-
-            first_response = await first_task
-            second_response = await second_task
-
-            assert first_response.status_code == 200
-            assert second_response.status_code == 200
-            assert received_payloads == ["first-payload", "second-payload"]
-        finally:
-            dispatch_module.agent_send_message = original_sender
-            dispatch_module.connected_agents = {}
-
-    asyncio.run(scenario())
-
-
-def test_cleanup_orphan_active_leases_clears_all_agents_and_marks_state():
-    """
-    服务重启清理孤儿租约：应清空全部 Agent 的 active 租约并标记请求状态为失败。
-    """
-    import asyncio
-
-    async def scenario():
-        redis = MemoryRedis()
-        # 模拟上次进程被杀遗留的两个 Agent 各自的租约
-        await redis.hset("agent:ai_analysis:active:agent-1", "req-legacy-1", str(int(time.time()) + 3600))
-        await redis.hset("agent:ai_analysis:active:agent-1", "req-legacy-2", str(int(time.time()) - 10))
-        await redis.hset("agent:ai_analysis:active:agent-2", "req-legacy-3", str(int(time.time()) + 7200))
-
-        removed = await AgentDispatchService.cleanup_orphan_active_leases(redis)
-
-        assert removed == 3
-        assert await redis.hgetall("agent:ai_analysis:active:agent-1") == {}
-        assert await redis.hgetall("agent:ai_analysis:active:agent-2") == {}
-        # 请求状态应被标记为 failed（reason=orphan-lease-cleanup-on-restart）
-        state = await AgentDispatchService._load_json_cache(redis, AgentDispatchService._state_key("req-legacy-1"))
-        assert state is not None
-        assert state["status"] == "failed"
-        assert state["reason"] == "orphan-lease-cleanup-on-restart"
-        # 队列不受影响（清理只动 active 租约）
-        assert await redis.lrange("agent:ai_analysis:queue:agent-1", 0, -1) == []
-
-    asyncio.run(scenario())
-
-
-def test_cleanup_orphan_active_leases_noop_when_empty():
-    """无遗留租约时清理应返回 0 且不报错。"""
-    import asyncio
-
-    async def scenario():
-        redis = MemoryRedis()
-        removed = await AgentDispatchService.cleanup_orphan_active_leases(redis)
-        assert removed == 0
-
-    asyncio.run(scenario())
-
-
-def test_cleanup_orphan_active_leases_recovers_queue_immediately():
-    """
-    回归场景（2026-09-08 10:35 OOM 重启）：重启后遗留租约占满槽位，重试请求被阻塞
-    到旧租约自然过期。清理后重试请求应立即获得槽位。
-    """
-
-    async def scenario():
-        redis = MemoryRedis()
-        agent = "agent-1"
-        # 重启前遗留的租约（远未过期）
-        await redis.hset(f"agent:ai_analysis:active:{agent}", "req-old", str(int(time.time()) + 3600))
-        # 重启后重试请求排在队列头（真实链路中 _cache_request 会先写入请求缓存）
-        await redis.lpush(f"agent:ai_analysis:queue:{agent}", "req-new")
-        await redis.set(
-            AgentDispatchService._request_key("req-new"),
-            json.dumps(
-                {"message": {"requestType": 6, "command": "run_ticket_ai_analysis"}, "createdAt": int(time.time())}
-            ),
-            ex=86400,
-        )
-
-        # 清理遗留租约
-        removed = await AgentDispatchService.cleanup_orphan_active_leases(redis)
-        assert removed == 1
-
-        # 清理后队列头请求应能立即准入
-        admitted = await AgentDispatchService._try_admit_request(
-            redis,
-            agent_code=agent,
-            request_id="req-new",
-            message={"requestType": 6},
-            max_concurrent_tasks=1,
-            lease_seconds=3900,
-        )
-        assert admitted is True
-        active = await redis.hgetall(f"agent:ai_analysis:active:{agent}")
-        assert set(active.keys()) == {"req-new"}
 
     asyncio.run(scenario())
 
 
 def test_ai_analysis_dispatch_fails_fast_when_agent_offline_at_submit():
     """
-    提交时 Agent 已离线：应立即返回失败并带明确原因，不进入队列等待到总超时。
+    提交时 Agent 已离线：应立即返回失败并带明确原因，不调用 Agent、不写结果缓存。
     回归场景（INC00001967826）：Agent 静默断连后任务排队空转约一小时才超时。
     """
-    import asyncio
 
     async def scenario():
         redis = MemoryRedis()
-        await redis.set("sys_config:ticket.ai.agent.maxConcurrentTasks", "1")
-
         dispatch_module.connected_agents = {}
         try:
             response = await AgentDispatchService.send_ai_analysis_message(
@@ -480,76 +195,114 @@ def test_ai_analysis_dispatch_fails_fast_when_agent_offline_at_submit():
             )
             assert response.status_code == AgentResponseEnum.WEBSOCKET_NOT_CONNECTED.value
             assert "当前离线" in str(response.message)
-            # 不应写入请求缓存和队列
-            assert await redis.get(AgentDispatchService._request_key("dispatch-offline-1")) is None
-            assert await redis.lrange("agent:ai_analysis:queue:agent-offline", 0, -1) == []
+            # 失败响应不写结果缓存（与历史口径一致：仅成功响应落缓存）
+            assert await redis.get(AgentDispatchService._result_key("dispatch-offline-1")) is None
         finally:
             dispatch_module.connected_agents = {}
 
     asyncio.run(scenario())
 
 
-def test_ai_analysis_dispatch_fails_fast_when_agent_goes_offline_while_queued():
+def test_ai_analysis_dispatch_fails_fast_when_sender_reports_not_connected():
     """
-    排队期间 Agent 掉线：等待循环应立即失败并清理队列，不再空转到总超时。
+    下发时 Agent 连接不可用（僵尸连接等）：应立即返回失败，不重试不缓存。
     """
 
     async def scenario():
         redis = MemoryRedis()
-        await redis.set("sys_config:ticket.ai.agent.maxConcurrentTasks", "1")
-
         dispatch_module.connected_agents = {"agent-1": object()}
-        first_request_can_finish = asyncio.Event()
+        call_count = 0
 
         async def fake_agent_send_message(agent_code, message, request_id=None, timeout_seconds=None):
-            del agent_code, message, timeout_seconds
-            await first_request_can_finish.wait()
-            return HandleResponse(
-                status_code=200,
-                response=AgentResponseWebUI(
-                    request_type=6,
-                    success=True,
-                    message="ok",
-                    result={"analysis_result": {"root_cause": "排队掉线测试"}},
-                ),
-                message="操作成功",
+            del agent_code, message, request_id, timeout_seconds
+            nonlocal call_count
+            call_count += 1
+            # 注意：HandleResponse 未开 populate_by_name，直接用 status_code= 关键字构造
+            # 会被静默忽略回默认 200，必须走 handle_response 工厂（statusCode 别名）。
+            return handle_response(
+                (AgentResponseEnum.WEBSOCKET_NOT_CONNECTED.value, None, "Agent 连接已断开")
             )
 
         original_sender = dispatch_module.agent_send_message
         dispatch_module.agent_send_message = fake_agent_send_message
         try:
-            first_task = asyncio.create_task(
-                AgentDispatchService.send_ai_analysis_message(
-                    redis,
-                    "agent-1",
-                    {"requestType": 6, "command": "run_ticket_ai_analysis"},
-                    request_id="dispatch-queued-offline-1",
-                    timeout_seconds=30,
-                )
+            response = await AgentDispatchService.send_ai_analysis_message(
+                redis,
+                "agent-1",
+                {"requestType": 6, "command": "run_ticket_ai_analysis"},
+                request_id="dispatch-zombie-1",
+                timeout_seconds=30,
             )
-            await asyncio.sleep(0.2)
-
-            second_task = asyncio.create_task(
-                AgentDispatchService.send_ai_analysis_message(
-                    redis,
-                    "agent-1",
-                    {"requestType": 6, "command": "run_ticket_ai_analysis"},
-                    request_id="dispatch-queued-offline-2",
-                    timeout_seconds=30,
-                )
-            )
-            await asyncio.sleep(0.2)
-            # 排队中的第二个请求等待期间 Agent 掉线，应快速失败
+            assert response.status_code == AgentResponseEnum.WEBSOCKET_NOT_CONNECTED.value
+            assert "连接不可用" in str(response.message)
+            assert call_count == 1
+            assert await redis.get(AgentDispatchService._result_key("dispatch-zombie-1")) is None
+        finally:
+            dispatch_module.agent_send_message = original_sender
             dispatch_module.connected_agents = {}
-            second_response = await second_task
-            assert second_response.status_code == AgentResponseEnum.WEBSOCKET_NOT_CONNECTED.value
-            assert "排队期间连接断开" in str(second_response.message)
-            # 队列中不应残留该请求
-            assert await redis.lrange("agent:ai_analysis:queue:agent-1", 0, -1) == []
 
-            first_request_can_finish.set()
-            first_response = await first_task
-            assert first_response.status_code == 200
+    asyncio.run(scenario())
+
+
+def test_ai_analysis_dispatch_maps_cancellation_to_connection_lost():
+    """
+    Agent 连接中途断开导致等待协程被取消：应映射为 AGENT_CONNECTION_LOST(5009)，
+    工单侧据此进入 pending_recovery 等待补交。
+    """
+
+    async def scenario():
+        redis = MemoryRedis()
+        dispatch_module.connected_agents = {"agent-1": object()}
+
+        async def fake_agent_send_message(agent_code, message, request_id=None, timeout_seconds=None):
+            del agent_code, message, request_id, timeout_seconds
+            raise asyncio.CancelledError()
+
+        original_sender = dispatch_module.agent_send_message
+        dispatch_module.agent_send_message = fake_agent_send_message
+        try:
+            response = await AgentDispatchService.send_ai_analysis_message(
+                redis,
+                "agent-1",
+                {"requestType": 6, "command": "run_ticket_ai_analysis"},
+                request_id="dispatch-cancelled-1",
+                timeout_seconds=30,
+            )
+            assert response.status_code == AgentResponseEnum.AGENT_CONNECTION_LOST.value
+            assert "连接中断" in str(response.message)
+        finally:
+            dispatch_module.agent_send_message = original_sender
+            dispatch_module.connected_agents = {}
+
+    asyncio.run(scenario())
+
+
+def test_ai_analysis_dispatch_maps_exception_to_unknown_exception():
+    """
+    下发过程抛出未知异常：应映射为 UNKNOWN_EXCEPTION 且不写结果缓存。
+    """
+
+    async def scenario():
+        redis = MemoryRedis()
+        dispatch_module.connected_agents = {"agent-1": object()}
+
+        async def fake_agent_send_message(agent_code, message, request_id=None, timeout_seconds=None):
+            del agent_code, message, request_id, timeout_seconds
+            raise RuntimeError("模拟下发异常")
+
+        original_sender = dispatch_module.agent_send_message
+        dispatch_module.agent_send_message = fake_agent_send_message
+        try:
+            response = await AgentDispatchService.send_ai_analysis_message(
+                redis,
+                "agent-1",
+                {"requestType": 6, "command": "run_ticket_ai_analysis"},
+                request_id="dispatch-error-1",
+                timeout_seconds=30,
+            )
+            assert response.status_code == AgentResponseEnum.UNKNOWN_EXCEPTION.value
+            assert "模拟下发异常" in str(response.message)
+            assert await redis.get(AgentDispatchService._result_key("dispatch-error-1")) is None
         finally:
             dispatch_module.agent_send_message = original_sender
             dispatch_module.connected_agents = {}

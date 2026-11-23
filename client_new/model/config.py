@@ -9,6 +9,10 @@ from pydantic import BaseModel, Field, field_validator
 DEFAULT_AGENT_MAX_SEND_SIZE = 5 * 1024
 # 证据资源默认保留天数：与 AgentConfigModel.evidence_ttl_days 的兜底值保持一致。
 DEFAULT_EVIDENCE_TTL_DAYS = 30
+# AI 分析本机并发上限默认值：与 AgentConfigModel.ticket_ai_max_concurrent_tasks 的兜底值
+# 保持一致。默认 1 维持历史行为（同一时间只跑一个 AI 分析 Worker），需要提效时在
+# Agent AI 设置里调大，超出上限的任务在本机排队等待。
+DEFAULT_TICKET_AI_MAX_CONCURRENT_TASKS = 1
 # 流式透传体积阈值默认值（MB）：请求/响应体超过该值时不再整包缓冲，边收边转发。
 # 1MB 对常规 JSON 接口无感，同时拦住大文件上传/下载的整包内存积压。
 DEFAULT_STREAM_THRESHOLD_MB = 1.0
@@ -448,6 +452,11 @@ class AgentConfigModel(BaseModel):
     # 兼容旧存量：历史值若为单个仓库路径，其 remote 末段与映射仓库一致也可命中。
     ticket_ai_local_repo_path: str = ""
     ticket_ai_codex_cli_path: str = ""
+    # AI 分析本机并发上限：同一时间本机允许执行的 AI 分析任务数（codex/claude Worker
+    # 进程数）。超出上限的任务请求在本机排队等待，等待超过剩余超时预算才报错失败；
+    # 服务端并发由「AI 配置中心 → 服务端并发数」统一控制（2026-11-23 起两层闸门），
+    # 本机上限建议不低于服务端总并发分派到本机的份额。
+    ticket_ai_max_concurrent_tasks: int = DEFAULT_TICKET_AI_MAX_CONCURRENT_TASKS
     # 截图等证据资源在 Agent 本机的保留天数：到期由 cleanup_expired 自动删除文件
     # 并清出 manifest；默认 30 天（此前硬编码 24h 导致历史截图次日即不可取回）。
     evidence_ttl_days: int = 30
@@ -463,6 +472,22 @@ class AgentConfigModel(BaseModel):
         if resolved <= 0:
             return DEFAULT_AGENT_MAX_SEND_SIZE
         return resolved
+
+    @field_validator("ticket_ai_max_concurrent_tasks", mode="before")
+    @classmethod
+    def normalize_ticket_ai_max_concurrent_tasks(cls, value):
+        """AI 分析并发上限非法值兜底：非整数、非正或不可解析回退默认 1，上限 10。"""
+        if isinstance(value, bool):
+            return DEFAULT_TICKET_AI_MAX_CONCURRENT_TASKS
+        if isinstance(value, float) and not value.is_integer():
+            return DEFAULT_TICKET_AI_MAX_CONCURRENT_TASKS
+        try:
+            resolved = int(value)
+        except Exception:
+            return DEFAULT_TICKET_AI_MAX_CONCURRENT_TASKS
+        if resolved <= 0:
+            return DEFAULT_TICKET_AI_MAX_CONCURRENT_TASKS
+        return min(resolved, 10)
 
     @field_validator("evidence_ttl_days", mode="before")
     @classmethod

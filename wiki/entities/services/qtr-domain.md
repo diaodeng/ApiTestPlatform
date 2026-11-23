@@ -22,7 +22,7 @@ related_files:
 
 QTR 域负责 Agent 侧的请求转发、执行上下文建立和连接管理，是桌面/浏览器自动化与远程代理执行的桥接层。
 
-在工单 AI 场景里，QTR 域还承担 FastAPI 内部网关和 Redis 排队控制职责：Worker 进程通过受保护的内部接口提交 AI 分析请求，由 `AgentDispatchService` 负责按单 Agent 并发上限排队、抢占运行槽位、回写状态和结果。
+在工单 AI 场景里，QTR 域还承担 FastAPI 内部网关和结果缓存职责：Worker 进程通过受保护的内部接口提交 AI 分析请求，`AgentDispatchService` 负责把请求直接转发给指定 Agent 并缓存响应结果（原"按单 Agent 并发上限排队、抢占运行槽位"的 Redis 准入已于 2026-11-23 删除，并发改由服务端总并发 `ticket.ai.server.maxConcurrentTasks` 与 Agent 本机并发两层闸门控制；结果缓存 `agent:ai_analysis:result:*` 保留供幂等返回与重启恢复）。
 
 ```mermaid
 graph TD
