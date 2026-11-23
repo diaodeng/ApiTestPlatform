@@ -4732,6 +4732,14 @@ class TicketAiAnalysisService:
             # 心跳停止（Worker 崩溃/被杀）后短窗口即可被安全接管，避免长任务锁假死。
             lock_heartbeat_task = asyncio.create_task(cls._run_lock_heartbeat(task_lock_file))
             try:
+                # 附件识别信息注入：服务端视觉识别的图片信息段随 context 下发，
+                # 提取到顶层 ticket.imageInfo 便于 Worker 直接阅读（无识别结果时不写该键）。
+                image_info_text = ""
+                _ctx = req_data.get("context") if isinstance(req_data.get("context"), dict) else {}
+                image_info_text = str(_ctx.get("imageInfoText") or "").strip()
+                if image_info_text and isinstance(ticket, dict):
+                    ticket = dict(ticket)
+                    ticket["imageInfo"] = image_info_text
                 ticket_file.write_text(cls._dumps(ticket), encoding="utf-8")
                 timeline_file.write_text(cls._dumps(timeline_payload), encoding="utf-8")
                 context_file.write_text(cls._dumps(context_payload), encoding="utf-8")

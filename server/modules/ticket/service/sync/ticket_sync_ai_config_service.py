@@ -76,6 +76,22 @@ class TicketSyncAiConfigService:
             "regenerateOnReTrigger": True,
             "maxInputChars": 12000,
         },
+        # 工单附件识别（AI图片信息识别一期）：视觉模型识别工单附件/评论图片中的
+        # 门店、机台、时间等信息，结果按内容键缓存后以文本注入各AI链路。
+        "imageRecognizeConfig": {
+            "enabled": False,
+            "providerCode": "",
+            "modelName": "",
+            "promptCode": "ticket_image_recognize_default",
+            "timeoutSec": 120,
+            "recognizeOnIngest": False,
+            "injectIntoSyncExtract": True,
+            "injectIntoClassification": True,
+            "injectIntoAnalysis": True,
+            "maxImagesPerTicket": 5,
+            "maxImageBytes": 5242880,
+            "allowedMimeTypes": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        },
     }
     BOOLEAN_FIELDS = {
         "enabled",
@@ -89,6 +105,10 @@ class TicketSyncAiConfigService:
         "manualCreateEnabled",
         "runOnStatusChange",
         "regenerateOnReTrigger",
+        "recognizeOnIngest",
+        "injectIntoSyncExtract",
+        "injectIntoClassification",
+        "injectIntoAnalysis",
     }
 
     @classmethod
@@ -143,6 +163,28 @@ class TicketSyncAiConfigService:
             normalized["maxInputChars"] = max(max_input_chars, 2000)
         if "timeoutSec" in defaults:
             normalized["timeoutSec"] = cls.normalize_timeout_sec(normalized.get("timeoutSec"))
+        # 附件识别段专属归一化：数量/字节上限下限保护与MIME白名单清洗
+        if "maxImagesPerTicket" in defaults:
+            try:
+                max_images = int(normalized.get("maxImagesPerTicket") or defaults["maxImagesPerTicket"])
+            except (TypeError, ValueError):
+                max_images = int(defaults["maxImagesPerTicket"])
+            # 单工单识别数量下限1：0会使识别永远不生效，等于变相关死主开关。
+            normalized["maxImagesPerTicket"] = max(1, max_images)
+        if "maxImageBytes" in defaults:
+            try:
+                max_bytes = int(normalized.get("maxImageBytes") or defaults["maxImageBytes"])
+            except (TypeError, ValueError):
+                max_bytes = int(defaults["maxImageBytes"])
+            # 单附件字节下限10KB：过小放不下一张合法截图；上限50MB防止单图撑爆内存。
+            normalized["maxImageBytes"] = max(10240, min(max_bytes, 52428800))
+        if "allowedMimeTypes" in defaults:
+            mime_types = normalized.get("allowedMimeTypes")
+            normalized["allowedMimeTypes"] = (
+                list(dict.fromkeys(str(item or "").strip().lower() for item in mime_types if str(item or "").strip()))
+                if isinstance(mime_types, list)
+                else list(defaults["allowedMimeTypes"])
+            )
         return normalized
 
     @classmethod

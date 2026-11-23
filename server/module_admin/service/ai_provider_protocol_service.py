@@ -42,6 +42,28 @@ class EmbeddingResult:
     token_usage: dict[str, Any] | None = field(default=None)
 
 
+@dataclass
+class ImagePayload:
+    """
+    视觉识别图片载荷（服务端内存中转，不落盘）。
+
+    :ivar mime_type: 图片 MIME 类型（image/png 等）
+    :ivar data_base64: 图片字节的 base64 编码（不含 data: 前缀）
+    """
+
+    mime_type: str
+    data_base64: str
+
+
+class ProviderVisionUnsupportedError(ValueError):
+    """
+    Provider 协议不支持视觉输入异常。
+
+    调用方（工单附件识别服务）捕获后记 recognition_status=unsupported，
+    不重试不报错，主链路继续。
+    """
+
+
 class AiProviderProtocolService:
     """
     AI Provider协议服务。
@@ -268,6 +290,111 @@ class AiProviderProtocolService:
                 token_usage=cls._extract_ollama_usage(response_payload),
             )
         raise ValueError(f"协议{protocol}暂不支持服务端直连文本生成")
+
+    @classmethod
+    def generate_text_with_images_with_usage(
+        cls,
+        *,
+        provider,
+        system_prompt: str,
+        user_prompt: str,
+        images: list[ImagePayload],
+        temperature: float = 0.2,
+        timeout_sec: int | None = None,
+        api_key: str | None = None,
+        model_name: str | None = None,
+        max_tokens: int = 2000,
+    ) -> TextGenerationResult:
+        """
+        使用Provider声明的协议生成带图片输入的文本（视觉识别，同步版）。
+
+        实现过程：
+        1. openai_chat_completions / azure_openai_chat：user content 构造为
+           [{"type":"text"},{"type":"image_url"(data URL)}] 数组（2026-11-23 实测
+           deepseek-v4.1-flash/glm-5.3-flash/qwen3.8-flash 均可用）；
+        2. anthropic_messages：content 构造 [{"type":"image","source":{"type":"base64"}}]
+           数组（公司网关当前无视觉路由权限，调用失败按上游错误透出）；
+        3. openai_responses / ollama_chat 协议不支持图片输入，抛出
+           ProviderVisionUnsupportedError，调用方记 unsupported 状态跳过。
+
+        :param provider: 已保存Provider对象
+        :param system_prompt: 系统提示词
+        :param user_prompt: 用户提示词
+        :param images: 图片载荷列表（至少一张）
+        :param temperature: 生成温度
+        :param timeout_sec: 超时时间秒数
+        :param api_key: 可选明文密钥，仅用于未保存草稿测试
+        :param model_name: 可选覆盖模型名称，为空时使用Provider默认模型
+        :param max_tokens: 输出上限（现网视觉模型均为推理模型，推理token挤占输出，
+            实测 max_tokens 过小会导致 content 为空，默认 2000）
+        :return: 文本与 Token 用量结果对象
+        :raises ProviderVisionUnsupportedError: 协议不支持图片输入
+        :raises ValueError: 模型或协议配置缺失
+        """
+        if not images:
+            raise ValueError("视觉识别调用至少需要一张图片")
+        protocol = cls._get_protocol(provider)
+        model = (model_name or "").strip() or str(getattr(provider, "default_model", "") or "").strip()
+        if not model:
+            raise ValueError("Provider默认模型不能为空")
+        headers = cls._build_headers(provider, api_key)
+        if protocol in ("openai_chat_completions", "azure_openai_chat"):
+            # user content 数组：文本在前、图片依次追加（data URL 内联，不落盘）
+            user_content: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
+            user_content.extend(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{image.mime_type};base64,{image.data_base64}"},
+                }
+                for image in images
+            )
+            payload: dict[str, Any] = {
+                "model": model,
+                "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_content}],
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            }
+            url = (
+                cls._build_openai_url(provider, "chat/completions")
+                if protocol == "openai_chat_completions"
+                else cls._build_azure_url(provider)
+            )
+            response = cls._request("POST", url, headers=headers, json=payload, timeout_sec=timeout_sec)
+            response_payload = response.json()
+            return TextGenerationResult(
+                text=cls._extract_openai_text(response_payload),
+                token_usage=cls._extract_openai_usage(response_payload),
+            )
+        if protocol == "anthropic_messages":
+            # anthropic 图片块：base64 source，图片块在前文本在后（官方推荐顺序）
+            message_content: list[dict[str, Any]] = [
+                {
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": image.mime_type, "data": image.data_base64},
+                }
+                for image in images
+            ]
+            message_content.append({"type": "text", "text": user_prompt})
+            payload = {
+                "model": model,
+                "max_tokens": max_tokens,
+                "system": system_prompt,
+                "messages": [{"role": "user", "content": message_content}],
+                "temperature": temperature,
+            }
+            response = cls._request(
+                "POST",
+                f"{cls._get_anthropic_base_url(provider)}/v1/messages",
+                headers=headers,
+                json=payload,
+                timeout_sec=timeout_sec,
+            )
+            response_payload = response.json()
+            return TextGenerationResult(
+                text=cls._extract_anthropic_text(response_payload),
+                token_usage=cls._extract_anthropic_usage(response_payload),
+            )
+        raise ProviderVisionUnsupportedError(f"协议{protocol}不支持图片输入，已按不支持处理")
 
     @classmethod
     def _request(
@@ -803,3 +930,108 @@ class AiProviderProtocolService:
                 token_usage=cls._extract_ollama_usage(response_payload),
             )
         raise ValueError(f"协议{protocol}暂不支持服务端直连文本生成")
+
+    @classmethod
+    async def generate_text_with_images_with_usage_async(
+        cls,
+        *,
+        provider,
+        system_prompt: str,
+        user_prompt: str,
+        images: list[ImagePayload],
+        temperature: float = 0.2,
+        timeout_sec: int | None = None,
+        api_key: str | None = None,
+        model_name: str | None = None,
+        max_tokens: int = 2000,
+    ) -> TextGenerationResult:
+        """
+        使用Provider声明的协议生成带图片输入的文本（视觉识别，异步主方法，分支与同步版一致）。
+
+        实现过程：
+        1. openai_chat_completions / azure_openai_chat：user content 构造为
+           [{"type":"text"},{"type":"image_url"(data URL)}] 数组（2026-11-23 实测
+           deepseek-v4.1-flash/glm-5.3-flash/qwen3.8-flash 均可用）；
+        2. anthropic_messages：content 构造 [{"type":"image","source":{"type":"base64"}}]
+           数组（公司网关当前无视觉路由权限，调用失败按上游错误透出）；
+        3. openai_responses / ollama_chat 协议不支持图片输入，抛出
+           ProviderVisionUnsupportedError，调用方记 unsupported 状态跳过。
+
+        :param provider: 已保存Provider对象
+        :param system_prompt: 系统提示词
+        :param user_prompt: 用户提示词
+        :param images: 图片载荷列表（至少一张）
+        :param temperature: 生成温度
+        :param timeout_sec: 超时时间秒数
+        :param api_key: 可选明文密钥，仅用于未保存草稿测试
+        :param model_name: 可选覆盖模型名称，为空时使用Provider默认模型
+        :param max_tokens: 输出上限（现网视觉模型均为推理模型，推理token挤占输出，
+            实测 max_tokens 过小会导致 content 为空，默认 2000）
+        :return: 文本与 Token 用量结果对象
+        :raises ProviderVisionUnsupportedError: 协议不支持图片输入
+        :raises ValueError: 模型或协议配置缺失
+        """
+        if not images:
+            raise ValueError("视觉识别调用至少需要一张图片")
+        protocol = cls._get_protocol(provider)
+        model = (model_name or "").strip() or str(getattr(provider, "default_model", "") or "").strip()
+        if not model:
+            raise ValueError("Provider默认模型不能为空")
+        headers = cls._build_headers(provider, api_key)
+        if protocol in ("openai_chat_completions", "azure_openai_chat"):
+            # user content 数组：文本在前、图片依次追加（data URL 内联，不落盘）
+            user_content: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
+            user_content.extend(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{image.mime_type};base64,{image.data_base64}"},
+                }
+                for image in images
+            )
+            payload: dict[str, Any] = {
+                "model": model,
+                "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_content}],
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            }
+            url = (
+                cls._build_openai_url(provider, "chat/completions")
+                if protocol == "openai_chat_completions"
+                else cls._build_azure_url(provider)
+            )
+            response = await cls._request_async("POST", url, headers=headers, json=payload, timeout_sec=timeout_sec)
+            response_payload = response.json()
+            return TextGenerationResult(
+                text=cls._extract_openai_text(response_payload),
+                token_usage=cls._extract_openai_usage(response_payload),
+            )
+        if protocol == "anthropic_messages":
+            # anthropic 图片块：base64 source，图片块在前文本在后（官方推荐顺序）
+            message_content: list[dict[str, Any]] = [
+                {
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": image.mime_type, "data": image.data_base64},
+                }
+                for image in images
+            ]
+            message_content.append({"type": "text", "text": user_prompt})
+            payload = {
+                "model": model,
+                "max_tokens": max_tokens,
+                "system": system_prompt,
+                "messages": [{"role": "user", "content": message_content}],
+                "temperature": temperature,
+            }
+            response = await cls._request_async(
+                "POST",
+                f"{cls._get_anthropic_base_url(provider)}/v1/messages",
+                headers=headers,
+                json=payload,
+                timeout_sec=timeout_sec,
+            )
+            response_payload = response.json()
+            return TextGenerationResult(
+                text=cls._extract_anthropic_text(response_payload),
+                token_usage=cls._extract_anthropic_usage(response_payload),
+            )
+        raise ProviderVisionUnsupportedError(f"协议{protocol}不支持图片输入，已按不支持处理")

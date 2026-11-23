@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from modules.ticket.dao.ticket_dao import TicketDao
 from modules.ticket.entity.do.ticket_do import Ticket, TicketComment
+from modules.ticket.service.ai.ticket_image_recognition_service import TicketImageRecognitionService
 from modules.ticket.service.ai.ticket_light_ai_service import TicketLightAiService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.util.sync_util import SyncUtil
@@ -79,10 +80,16 @@ class TicketAutoClassificationService:
         title_text = str(title or "").strip()
         description_text = str(description or "").strip()
         comment_context = cls.build_ticket_comment_context(db, ticket_id=ticket.ticket_id)
+        # 附件识别文本注入（一期）：同步桥接独立异步会话执行识别（分类链路同步会话不可跨用），
+        # 主开关关闭/无附件/识别失败均返回空串，不阻塞分类；识别结果缓存表中永久复用。
+        image_info_text = TicketImageRecognitionService.resolve_ticket_image_info_sync(
+            ticket_id=ticket.ticket_id,
+            ticket_extra_data=ticket.extra_data,
+        )
         logger.info(
             f"工单AI分类统计上下文: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
             f"title_len={len(title_text)}, description_len={len(description_text)}, "
-            f"comment_count={len(comment_context)}"
+            f"comment_count={len(comment_context)}, image_info={'有' if image_info_text else '无'}"
         )
         is_status_change_scene = cls.is_status_change_source_type(source_type)
         # 闸门重排：以"成功记录"为准判定是否已分类过，而不是以字段完整性为准。
@@ -147,6 +154,7 @@ class TicketAutoClassificationService:
                 title_text=title_text,
                 description_text=description_text,
                 comment_context=comment_context,
+                image_info_text=image_info_text,
                 source_type=source_type,
                 source_ref=source_ref,
                 force_reclassify=force_reclassify,
@@ -167,6 +175,7 @@ class TicketAutoClassificationService:
         title_text: str,
         description_text: str,
         comment_context: list[str],
+        image_info_text: str = "",
         source_type: str,
         source_ref: str,
         force_reclassify: bool,
@@ -177,7 +186,7 @@ class TicketAutoClassificationService:
         执行轻量AI分类调用与结果回填（仅由 run_auto_ticket_ai_classification 在占坑成功后调用）。
 
         实现过程：
-        1. 归一化问题模式候选项后调用轻量AI分类；
+        1. 归一化问题模式候选项后调用轻量AI分类（附件识别文本一并注入）；
         2. 无结果时记录失败元数据（failCount 递增）并返回跳过摘要；
         3. 有结果时同时写入全量哈希（含评论）与静态哈希（不含评论），
            静态哈希供同步场景防重比对，全量哈希供状态变更场景防重比对；
@@ -189,6 +198,7 @@ class TicketAutoClassificationService:
         :param title_text: 已裁剪标题
         :param description_text: 已裁剪描述
         :param comment_context: 评论上下文
+        :param image_info_text: 附件识别文本（空=无识别结果）
         :param source_type: 分类来源类型
         :param source_ref: 分类来源引用
         :param force_reclassify: 是否强制重新分类
@@ -222,6 +232,7 @@ class TicketAutoClassificationService:
             source_id=ticket.ticket_id,
             source_ref=source_ref,
             current_user_name=current_user_name,
+            image_info_text=image_info_text,
         )
         if not result_payload:
             fail_reason = str(meta.get("error") or meta.get("skipReason") or "AI未返回分类统计结果").strip()
@@ -248,6 +259,7 @@ class TicketAutoClassificationService:
             comments=comment_context,
             root_cause=str(getattr(ticket, "root_cause", "") or "").strip(),
             solution=str(getattr(ticket, "solution", "") or "").strip(),
+            image_info_text=image_info_text,
         )
         # 静态哈希不含评论：同步场景只看标题/描述/根因/方案是否变化，
         # 避免工单停留阶段期间的讨论被任意一次同步捎带触发重分类。
@@ -434,31 +446,33 @@ class TicketAutoClassificationService:
         comments: list[str] | None = None,
         root_cause: str | None = None,
         solution: str | None = None,
+        image_info_text: str = "",
     ) -> str:
         """
         构建 AI 分类防重用来源摘要（全量口径，含评论）。
 
         状态变更场景使用全量口径：状态切换代表工单进入新的阶段，此时才结合
         最新讨论重新判断；工单停留阶段期间的评论变化不在此口径的消费场景内。
+        附件识别文本纳入全量口径（识别文本变化=分类输入变化，触发重分类）。
         :param title: 工单标题
         :param description: 工单描述
         :param comments: 工单评论上下文
         :param root_cause: 当前根因
         :param solution: 当前解决方案
+        :param image_info_text: 附件识别文本（空=不参与哈希，保持旧口径）
         :return: 来源内容 SHA256
         """
         comment_text = "\n".join(str(item or "").strip() for item in comments or [] if str(item or "").strip())
-        return SyncUtil.text_sha256(
-            "\n\n".join(
-                [
-                    str(title or "").strip(),
-                    str(description or "").strip(),
-                    comment_text,
-                    str(root_cause or "").strip(),
-                    str(solution or "").strip(),
-                ]
-            )
-        )
+        parts = [
+            str(title or "").strip(),
+            str(description or "").strip(),
+            comment_text,
+            str(root_cause or "").strip(),
+            str(solution or "").strip(),
+        ]
+        if str(image_info_text or "").strip():
+            parts.append(str(image_info_text).strip())
+        return SyncUtil.text_sha256("\n\n".join(parts))
 
     @classmethod
     def build_ai_classification_static_source_hash(

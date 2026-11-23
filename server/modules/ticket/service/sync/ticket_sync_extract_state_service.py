@@ -104,27 +104,36 @@ class TicketSyncExtractStateService:
         raw_payload: dict[str, Any] | None,
         source_fields: dict[str, Any] | None = None,
         mapping_snapshot: dict[str, Any] | None = None,
+        image_info_text: str = "",
     ) -> dict[str, Any]:
         """
         构造不包含评论和同步噪声的稳定提取源快照。
 
-        指纹主体 = 标题 + 描述 + 映射快照业务键白名单值；
+        指纹主体 = 标题 + 描述 + 映射快照业务键白名单值（+ 附件识别文本，非空时纳入）；
         mapping_snapshot 缺失或业务键全空时回退旧的 rawPayload 过滤口径，
         保证 remote_sync 等快照未补齐通道的行为不回退。
+        image_info_text 为空时不进快照，保持与旧口径完全一致（存量工单哈希不变）。
         """
         mapping_values = cls._extract_fingerprint_mapping_values(mapping_snapshot)
+        normalized_image_text = str(image_info_text or "").strip()
         if mapping_values:
-            return {
+            snapshot = {
                 "title": str(title or "").strip(),
                 "description": str(description or "").strip(),
                 "mappingFields": mapping_values,
             }
-        return {
+            if normalized_image_text:
+                snapshot["imageInfo"] = normalized_image_text
+            return snapshot
+        snapshot = {
             "title": str(title or "").strip(),
             "description": str(description or "").strip(),
             "sourceFields": cls._filter_payload(source_fields if isinstance(source_fields, dict) else {}),
             "rawPayload": cls._filter_payload(raw_payload if isinstance(raw_payload, dict) else {}),
         }
+        if normalized_image_text:
+            snapshot["imageInfo"] = normalized_image_text
+        return snapshot
 
     @classmethod
     def _extract_fingerprint_mapping_values(cls, mapping_snapshot: dict[str, Any] | None) -> dict[str, Any]:
@@ -152,14 +161,16 @@ class TicketSyncExtractStateService:
         raw_payload: dict[str, Any] | None,
         source_fields: dict[str, Any] | None = None,
         mapping_snapshot: dict[str, Any] | None = None,
+        image_info_text: str = "",
     ) -> tuple[dict[str, Any], str]:
-        """构造提取源快照并计算稳定 SHA256。"""
+        """构造提取源快照并计算稳定 SHA256（image_info_text 非空时纳入快照）。"""
         snapshot = cls.build_source_snapshot(
             title=title,
             description=description,
             raw_payload=raw_payload,
             source_fields=source_fields,
             mapping_snapshot=mapping_snapshot,
+            image_info_text=image_info_text,
         )
         canonical = json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
         return snapshot, SyncUtil.text_sha256(canonical)

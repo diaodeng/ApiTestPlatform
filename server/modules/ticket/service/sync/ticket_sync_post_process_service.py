@@ -17,6 +17,7 @@ from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel
 from modules.ticket.service.ai.ticket_auto_classification_service import TicketAutoClassificationService
 from modules.ticket.service.ai.ticket_embedding_service import TicketEmbeddingService
+from modules.ticket.service.ai.ticket_image_recognition_service import TicketImageRecognitionService
 from modules.ticket.service.ai.ticket_light_ai_service import TicketLightAiService
 from modules.ticket.service.sync.ticket_automation_scope_service import TicketAutomationScopeService
 from modules.ticket.service.sync.ticket_sync_ai_field_service import TicketSyncAiFieldService
@@ -270,6 +271,12 @@ class TicketSyncPostProcessService:
             )
         else:
             try:
+                # 附件识别文本注入（一期）：同步桥接独立异步会话执行识别，
+                # 识别文本纳入统一提取 source_hash 口径（识别文本变化自然触发重提取）。
+                ticket_image_info_text = TicketImageRecognitionService.resolve_ticket_image_info_sync(
+                    ticket_id=ticket.ticket_id,
+                    ticket_extra_data=extra_data,
+                )
                 ai_extract_result, ai_extract_meta = TicketLightAiService.extract_ticket_sync_fields(
                     db,
                     title=incoming_title or existing_title,
@@ -282,6 +289,7 @@ class TicketSyncPostProcessService:
                     sync_scene=sync_scene,
                     cached_extract_state=cached_extract_state,
                     mapping_snapshot=mapping_snapshot,
+                    image_info_text=ticket_image_info_text,
                     source_fields={
                         "projectName": sync_object.project_name or sync_object.merchant_name,
                         "moduleName": sync_object.module_name,

@@ -50,6 +50,7 @@ from modules.ticket.entity.do.ticket_do import (
     Ticket,
     TicketAiAnalysisTask,
     TicketAiRepoMapping,
+    TicketComment,
     TicketEvent,
     TicketMessage,
     TicketRca,
@@ -78,6 +79,7 @@ from modules.ticket.service.ai.ticket_ai_conclusion_vector_service import (
 )
 from modules.ticket.service.ai.ticket_ai_observability_service import TicketAiObservabilityService
 from modules.ticket.service.ai.ticket_embedding_service import TicketEmbeddingService
+from modules.ticket.service.ai.ticket_image_recognition_service import TicketImageRecognitionService
 from modules.ticket.service.ai.ticket_prompt_service import TicketPromptService
 from modules.ticket.service.ai.ticket_similarity_case_service import TicketSimilarityCaseService
 from modules.ticket.service.ai.ticket_vector_refresh_service import TicketVectorRefreshService
@@ -2241,6 +2243,9 @@ class TicketAiAnalysisService:
         # 诊断配置注入段落随快照落库：重试/恢复时按创建时刻的配置重建 prompt
         if context_payload.get("diagInjection"):
             snapshot["diagInjection"] = context_payload.get("diagInjection")
+        # 附件识别文本随快照落库：重试回退分支（task.prompt_text 缺失时）按创建时刻口径重建 prompt
+        if str(context_payload.get("imageInfoText") or "").strip():
+            snapshot["imageInfoText"] = context_payload.get("imageInfoText")
         # 候选仓库是任务创建时解析的逻辑事实；重试不得读入后续新增的仓库卡。
         if isinstance(context_payload.get("candidateCodeRepos"), list):
             snapshot["candidateCodeRepos"] = context_payload["candidateCodeRepos"]
@@ -2443,6 +2448,53 @@ class TicketAiAnalysisService:
         )
 
     @classmethod
+    async def _resolve_image_info_for_analysis_async(
+        cls,
+        db: AsyncSession,
+        ticket: Ticket,
+        context_payload: dict[str, Any],
+    ) -> str:
+        """
+        深度分析附件识别文本解析（异步主方法，任务创建前调用）。
+
+        实现过程：
+        1. 识别主开关未启用直接返回空串（不查评论不建识别编排）；
+        2. 查工单评论 attachments 原样 JSON 后走识别编排（缓存命中为主，
+           首次遇到新附件才真实调用视觉模型）；
+        3. 任何异常返回空串不阻塞分析任务创建，识别状态已在缓存表留痕。
+
+        :param db: 异步数据库会话
+        :param ticket: 工单对象
+        :param context_payload: 分析上下文（预留扩展，当前未使用）
+        :return: 注入用识别文本；无识别结果返回空串
+        """
+        try:
+            from modules.ticket.service.ai.ticket_image_recognition_service import TicketImageRecognitionService
+
+            image_config = await TicketImageRecognitionService.load_config_async(db)
+            if not TicketImageRecognitionService.is_enabled(image_config):
+                return ""
+            comment_rows = (
+                await db.execute(
+                    select(TicketComment.attachments)
+                    .where(TicketComment.ticket_id == ticket.ticket_id)
+                    .order_by(TicketComment.create_time.desc(), TicketComment.id.desc())
+                    .limit(30)
+                )
+            ).scalars().all()
+            image_result = await TicketImageRecognitionService.recognize_ticket_images_async(
+                db,
+                ticket_id=ticket.ticket_id,
+                ticket_extra_data=ticket.extra_data,
+                comment_attachments_list=list(comment_rows),
+                config=image_config,
+            )
+            return TicketImageRecognitionService.build_injection_text(image_result)
+        except Exception as exc:
+            logger.warning(f"深度分析附件识别注入失败(不阻塞): ticket_id={ticket.ticket_id}, reason={exc}")
+            return ""
+
+    @classmethod
     def _build_prompt(
         cls,
         workspace_path: str,
@@ -2457,6 +2509,7 @@ class TicketAiAnalysisService:
         source_logs_path: str | None = None,
         diag_injection: dict[str, Any] | None = None,
         mcp_enabled: bool = False,
+        image_info_text: str = "",
     ) -> str:
         """
         构建 Codex 分析提示词。
@@ -2472,6 +2525,7 @@ class TicketAiAnalysisService:
             由 TicketDiagConfigPromptService 构建；空时跳过注入。
         :param mcp_enabled: 是否启用 MCP 自助取证；未启用时剔除注入段落中的
             MCP 工具引用尾注，避免 AI 尝试调用不存在的工具。
+        :param image_info_text: 工单附件识别文本（空=无识别结果，prompt 结构与历史版本一致）。
         :return: 提示词文本
         """
         prompt_layers = prompt_layers or {}
@@ -2510,6 +2564,18 @@ class TicketAiAnalysisService:
         diag_injection_text = TicketDiagConfigPromptService.join_injection_blocks(
             diag_injection, mcp_enabled=mcp_enabled
         )
+        # 附件识别文本段：服务端视觉识别的附件信息（门店/机台/时间/报错文字等），
+        # 空串时不产生该段（与历史版本 prompt 完全一致，指纹也不变）。
+        image_info_block = ""
+        if str(image_info_text or "").strip():
+            image_info_block = TicketPromptService._build_prompt_block(
+                "工单附件图片信息（AI识别）",
+                [
+                    "以下内容为工单附件图片经服务端视觉模型识别的结构化信息，可直接引用，"
+                    "无需再向用户确认图片内容：",
+                    image_info_text.strip(),
+                ],
+            )
         return f"""你是工单自动分析 Worker，请基于当前工作区中的上下文进行根因分析。
 
 当前任务目录:
@@ -2527,6 +2593,8 @@ class TicketAiAnalysisService:
 {layered_prompt_text}
 
 {diag_injection_text}
+
+{image_info_block}
 
 工单要求:
 1. 只做分析，不修改代码、不提交代码。
@@ -3632,6 +3700,15 @@ class TicketAiAnalysisService:
         workspace_dir = workspace_root / f"ticket_{ticket.ticket_id}" / f"task_{task_id}"
         task_context_payload = cls._build_task_context_snapshot(context_payload, request)
 
+        # 附件识别文本注入（一期）：同步版走同步桥接（独立异步会话自洽）；
+        # 识别文本拼入最终提示词参与指纹，识别口径变化自然触发重分析。
+        ticket_image_info_text = TicketImageRecognitionService.resolve_ticket_image_info_sync(
+            ticket_id=ticket.ticket_id,
+            ticket_extra_data=ticket.extra_data,
+        )
+        if ticket_image_info_text:
+            context_payload["imageInfoText"] = ticket_image_info_text
+
         prompt_template = cls._build_prompt(
             "{workspace_path}",
             mapping,
@@ -3644,6 +3721,7 @@ class TicketAiAnalysisService:
             source_logs_path="{source_logs_path}",
             diag_injection=context_payload.get("diagInjection"),
             mcp_enabled=bool(context_payload.get("mcpEnabled")),
+            image_info_text=ticket_image_info_text,
         )
         # 最终提示词包含系统约束和用户选择，必须以最终文本参与指纹计算。
         request_fingerprint = cls._build_analysis_request_fingerprint(
@@ -5086,6 +5164,11 @@ class TicketAiAnalysisService:
             source_logs_path="{source_logs_path}",
             diag_injection=fallback_diag_injection,
             mcp_enabled=fallback_mcp_enabled,
+            # 重试回退分支（task.prompt_text 缺失时重建 prompt）：识别文本从任务上下文
+            # 快照恢复，与 diagInjection 同口径，保证重试派发与首次创建一致。
+            image_info_text=str(
+                (task.analysis_context or {}).get("imageInfoText") or ""
+            ) if isinstance(task.analysis_context, dict) else "",
         )
         schema_payload = cls._build_result_schema(ticket, mapping, version_key)
         timeout_sec = cls._get_config_int(db, cls.CONFIG_WORKER_TIMEOUT, cls.DEFAULT_WORKER_TIMEOUT)
@@ -6804,6 +6887,15 @@ class TicketAiAnalysisService:
         workspace_dir = workspace_root / f"ticket_{ticket.ticket_id}" / f"task_{task_id}"
         task_context_payload = cls._build_task_context_snapshot(context_payload, request)
 
+        # 附件识别文本注入（一期）：深度分析异步链路直接走识别编排；
+        # 识别文本拼入最终提示词 → prompt_template 参与请求指纹，识别口径变化自然触发重分析。
+        # 主开关关闭/无附件/识别失败时为空串，prompt 结构与历史版本一致。
+        ticket_image_info_text = await cls._resolve_image_info_for_analysis_async(
+            db, ticket, context_payload
+        )
+        if ticket_image_info_text:
+            context_payload["imageInfoText"] = ticket_image_info_text
+
         prompt_template = cls._build_prompt(
             "{workspace_path}",
             mapping,
@@ -6816,6 +6908,7 @@ class TicketAiAnalysisService:
             source_logs_path="{source_logs_path}",
             diag_injection=context_payload.get("diagInjection"),
             mcp_enabled=bool(context_payload.get("mcpEnabled")),
+            image_info_text=ticket_image_info_text,
         )
         # 最终提示词包含系统约束和用户选择，必须以最终文本参与指纹计算。
         request_fingerprint = cls._build_analysis_request_fingerprint(

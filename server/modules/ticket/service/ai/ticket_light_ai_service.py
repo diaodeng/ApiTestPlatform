@@ -198,6 +198,7 @@ class TicketLightAiService:
         comments: list[str] | None = None,
         current_fields: dict[str, Any],
         stat_options: dict[str, Any],
+        image_info_text: str = "",
     ) -> str:
         """
         构建工单结构化分类请求内容。
@@ -206,20 +207,26 @@ class TicketLightAiService:
         :param comments: 工单评论上下文。
         :param current_fields: 当前工单已有字段。
         :param stat_options: 可视化维护的统计枚举。
+        :param image_info_text: 工单附件识别文本（空=无识别结果不追加）。
         :return: 用户提示词。
         """
         comment_lines = [str(item or "").strip() for item in comments or [] if str(item or "").strip()]
         comments_text = "\n".join(comment_lines) if comment_lines else "无"
-        return "\n\n".join(
+        parts = [
+            f"工单标题：{title}".strip(),
+            f"工单描述：\n{content}".strip(),
+            f"工单评论：\n{comments_text}".strip(),
+            "当前字段：\n" + json.dumps(current_fields, ensure_ascii=False, default=str),
+        ]
+        if str(image_info_text or "").strip():
+            parts.append(f"工单附件图片信息（AI识别，供分类参考）：\n{image_info_text.strip()}")
+        parts.extend(
             [
-                f"工单标题：{title}".strip(),
-                f"工单描述：\n{content}".strip(),
-                f"工单评论：\n{comments_text}".strip(),
-                "当前字段：\n" + json.dumps(current_fields, ensure_ascii=False, default=str),
                 "候选枚举：\n" + json.dumps(stat_options, ensure_ascii=False, default=str),
                 "请按系统提示词要求输出严格 JSON 对象。",
             ]
-        ).strip()
+        )
+        return "\n\n".join(parts).strip()
 
     @classmethod
     def _build_sync_extract_prompt(
@@ -228,6 +235,7 @@ class TicketLightAiService:
         content: str,
         raw_payload: dict[str, Any] | None = None,
         candidates: tuple[str, ...] | None = None,
+        image_info_text: str = "",
     ) -> str:
         """
         构建工单同步统一提取请求内容。
@@ -235,6 +243,7 @@ class TicketLightAiService:
         :param content: 工单描述
         :param raw_payload: 原始外部入参
         :param candidates: 旧分类候选清单（可选；None 用默认清单）
+        :param image_info_text: 工单附件识别文本（空=无识别结果不追加）
         :return: 请求文本
         """
         categories = "、".join(candidates or cls.TICKET_CATEGORY_CANDIDATES)
@@ -248,17 +257,19 @@ class TicketLightAiService:
             f"工单标题：{title}".strip(),
             f"工单描述：\n{content}".strip(),
             f"外部原始入参：\n{raw_payload_text}".strip(),
-            (
-                "请先理解工单语义，再完成全部字段提取："
-                "title、category、storeName、posNo、scoNo、logDate、versionKey。"
-                "其中 storeName 字段的值必须是门店编码或门店编号，"
-                "不是优先提取门店名称；posNo 和 scoNo 都表示收银机机台编号，"
-                "只有明确具有收银机语义时才能填写。"
-                "金额、货币符号和千分位金额不能作为 posNo 或 scoNo；例如“#2 POS, $44,510.00”必须提取 posNo=2。"
-                "不要因为信息不在标题中就跳过描述、日志片段或原始入参中的信息。"
-                "无法确认时按系统提示词返回空字符串或 null。"
-            ),
         ]
+        if str(image_info_text or "").strip():
+            parts.append(f"工单附件图片信息（AI识别，供提取门店/机台/时间等参考）：\n{image_info_text.strip()}")
+        parts.append(
+            "请先理解工单语义，再完成全部字段提取："
+            "title、category、storeName、posNo、scoNo、logDate、versionKey。"
+            "其中 storeName 字段的值必须是门店编码或门店编号，"
+            "不是优先提取门店名称；posNo 和 scoNo 都表示收银机机台编号，"
+            "只有明确具有收银机语义时才能填写。"
+            "金额、货币符号和千分位金额不能作为 posNo 或 scoNo；例如“#2 POS, $44,510.00”必须提取 posNo=2。"
+            "不要因为信息不在标题中就跳过描述、日志片段、附件图片信息或原始入参中的信息。"
+            "无法确认时按系统提示词返回空字符串或 null。"
+        )
         return "\n\n".join([part for part in parts if str(part or "").strip()])
 
     @classmethod
@@ -1254,6 +1265,7 @@ class TicketLightAiService:
         cached_extract_state: dict[str, Any] | None = None,
         source_fields: dict[str, Any] | None = None,
         mapping_snapshot: dict[str, Any] | None = None,
+        image_info_text: str = "",
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """
         统一提取工单同步所需信息（标题、分类、POS/SCO、日志日期）。
@@ -1269,6 +1281,8 @@ class TicketLightAiService:
         :param cached_extract_state: 工单中已保存的统一提取状态，用于同源缓存复用
         :param mapping_snapshot: 外部字段映射快照（extra_data.external_field_mapping），
             作为提取指纹的优先口径；缺失时回退 rawPayload 过滤口径
+        :param image_info_text: 工单附件识别文本（调用方预先识别并传入；
+            纳入 source_hash 口径，识别文本变化自然触发重提取）
         :return: (提取结果, 元信息)
         """
         title_text = str(title or "").strip()
@@ -1373,12 +1387,15 @@ class TicketLightAiService:
 
         prompt_template = prompt_templates[0]
         extract_fields = set(ai_sync_extract.get("extractFields") or [])
+        # 附件识别文本纳入源哈希：无识别文本时传空串不改变哈希口径（存量工单不受影响）
+        effective_image_text = str(image_info_text or "").strip()
         source_snapshot, source_hash = TicketSyncExtractStateService.build_source_hash(
             title=title_text,
             description=content,
             raw_payload=raw_payload,
             source_fields=source_fields,
             mapping_snapshot=mapping_snapshot,
+            image_info_text=effective_image_text,
         )
         effective_model_name = model_name or str(getattr(provider, "default_model", "") or "").strip()
         prompt_hash = TicketSyncExtractStateService.build_prompt_hash(
@@ -1419,7 +1436,9 @@ class TicketLightAiService:
                 "categories": "、".join(category_candidates),
             },
         )
-        user_prompt = cls._build_sync_extract_prompt(title_text, content, filtered_raw_payload, category_candidates)
+        user_prompt = cls._build_sync_extract_prompt(
+            title_text, content, filtered_raw_payload, category_candidates, image_info_text=effective_image_text
+        )
         execution_id = cls._write_execution_record(
             execution_data=cls._build_execution_payload(
                 task_type="ticket_sync_extract",
@@ -1978,6 +1997,7 @@ class TicketLightAiService:
         source_id: int | None = None,
         source_ref: str | None = None,
         current_user_name: str | None = None,
+        image_info_text: str = "",
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """
         使用轻量 AI 生成工单统计分类结构化字段。
@@ -1993,6 +2013,7 @@ class TicketLightAiService:
         :param source_id: 来源ID。
         :param source_ref: 来源引用。
         :param current_user_name: 当前用户名称。
+        :param image_info_text: 工单附件识别文本（调用方预先识别传入，空=不注入）。
         :return: (结构化分类结果, 元信息)。
         """
         title_text = str(title or "").strip()
@@ -2116,6 +2137,7 @@ class TicketLightAiService:
             comments=comment_lines,
             current_fields=fields,
             stat_options=options,
+            image_info_text=image_info_text,
         )
         execution_id = cls._write_execution_record(
             execution_data=cls._build_execution_payload(
