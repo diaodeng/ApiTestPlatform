@@ -1835,6 +1835,197 @@
           <el-card shadow="never" class="config-card mt16">
             <template #header>
               <div class="card-header">
+                <span>旁路 · 工单附件图片识别</span>
+                <el-tag type="info" effect="plain">识别结果缓存，一张图只识别一次</el-tag>
+              </div>
+            </template>
+
+            <el-form :model="form.imageRecognizeConfig" label-width="150px">
+              <el-row :gutter="16">
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="启用图片识别">
+                    <el-switch
+                      v-model="form.imageRecognizeConfig.enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="mapping-desc" style="font-size: 12px">
+                      启用后工单触发AI分析时自动识别附件图片中的门店、机台、时间等信息
+                    </div>
+                  </el-form-item>
+                </el-col>
+              </el-row>
+              <template v-if="form.imageRecognizeConfig.enabled">
+                <el-row :gutter="16">
+                  <el-col :xs="24" :md="12">
+                    <el-form-item label="Provider 编码">
+                      <el-select
+                        v-model="form.imageRecognizeConfig.providerCode"
+                        placeholder="请选择图片识别 Provider（需支持视觉多模态）"
+                        filterable
+                        clearable
+                        style="width: 100%"
+                        @change="handleProviderModelChange('imageRecognizeConfig', $event)"
+                      >
+                        <el-option
+                          v-for="item in lightProviderOptions"
+                          :key="item.providerCode"
+                          :label="formatProviderOptionLabel(item)"
+                          :value="item.providerCode"
+                        />
+                      </el-select>
+                      <div class="mapping-desc" style="font-size: 12px">
+                        必须是支持视觉的多模态模型（如 openai_com 下 deepseek-v4.1-flash / glm-5.3-flash / qwen3.8-flash）
+                      </div>
+                    </el-form-item>
+                  </el-col>
+                  <el-col :xs="24" :md="12">
+                    <el-form-item label="模型">
+                      <el-select
+                        v-model="form.imageRecognizeConfig.modelName"
+                        placeholder="留空使用Provider默认模型"
+                        filterable
+                        clearable
+                        style="width: 100%"
+                        :disabled="!form.imageRecognizeConfig.providerCode"
+                      >
+                        <el-option
+                          v-for="item in lightModelOptionsMap[form.imageRecognizeConfig.providerCode] ||
+                          []"
+                          :key="item.modelId"
+                          :label="item.displayName || item.modelId"
+                          :value="item.modelId"
+                        />
+                      </el-select>
+                    </el-form-item>
+                  </el-col>
+                  <el-col :xs="24" :md="12">
+                    <el-form-item label="提示词编码">
+                      <el-select
+                        v-model="form.imageRecognizeConfig.promptCode"
+                        placeholder="请选择图片识别提示词"
+                        filterable
+                        clearable
+                        style="width: 100%"
+                      >
+                        <el-option
+                          v-for="item in promptOptions"
+                          :key="item.templateCode || item.value"
+                          :label="formatPromptOptionLabel(item)"
+                          :value="item.templateCode || item.value"
+                        />
+                      </el-select>
+                    </el-form-item>
+                  </el-col>
+                  <el-col :xs="24" :md="12">
+                    <el-form-item label="调用超时(秒)">
+                      <el-input-number
+                        v-model="form.imageRecognizeConfig.timeoutSec"
+                        :min="10"
+                        :max="600"
+                        :step="10"
+                        controls-position="right"
+                        style="width: 100%"
+                      />
+                      <div class="mapping-desc" style="font-size: 12px">
+                        单次识别调用AI的超时秒数；10~600，默认120（视觉模型为推理模型，建议不低于60）
+                      </div>
+                    </el-form-item>
+                  </el-col>
+                  <el-col :xs="24" :md="12">
+                    <el-form-item label="注入统一提取">
+                      <el-switch
+                        v-model="form.imageRecognizeConfig.injectIntoSyncExtract"
+                        inline-prompt
+                        active-text="开"
+                        inactive-text="关"
+                      />
+                      <div class="mapping-desc" style="font-size: 12px">
+                        识别文本参与门店/机台/日志日期等字段提取
+                      </div>
+                    </el-form-item>
+                  </el-col>
+                  <el-col :xs="24" :md="12">
+                    <el-form-item label="注入自动分类">
+                      <el-switch
+                        v-model="form.imageRecognizeConfig.injectIntoClassification"
+                        inline-prompt
+                        active-text="开"
+                        inactive-text="关"
+                      />
+                      <div class="mapping-desc" style="font-size: 12px">
+                        识别文本参与问题分类统计判断
+                      </div>
+                    </el-form-item>
+                  </el-col>
+                  <el-col :xs="24" :md="12">
+                    <el-form-item label="注入深度分析">
+                      <el-switch
+                        v-model="form.imageRecognizeConfig.injectIntoAnalysis"
+                        inline-prompt
+                        active-text="开"
+                        inactive-text="关"
+                      />
+                      <div class="mapping-desc" style="font-size: 12px">
+                        识别文本写入AI分析提示词与工作区ticket.json
+                      </div>
+                    </el-form-item>
+                  </el-col>
+                  <el-col :xs="24" :md="12">
+                    <el-form-item label="单工单识别上限">
+                      <el-input-number
+                        v-model="form.imageRecognizeConfig.maxImagesPerTicket"
+                        :min="1"
+                        :max="20"
+                        :step="1"
+                        controls-position="right"
+                        style="width: 100%"
+                      />
+                      <div class="mapping-desc" style="font-size: 12px">
+                        单工单最多识别的附件数量，超出部分跳过；默认5
+                      </div>
+                    </el-form-item>
+                  </el-col>
+                  <el-col :xs="24" :md="12">
+                    <el-form-item label="单附件大小上限">
+                      <el-select
+                        v-model="form.imageRecognizeConfig.maxImageBytes"
+                        style="width: 100%"
+                      >
+                        <el-option label="1 MB" :value="1048576" />
+                        <el-option label="2 MB" :value="2097152" />
+                        <el-option label="5 MB（默认）" :value="5242880" />
+                        <el-option label="10 MB" :value="10485760" />
+                        <el-option label="20 MB" :value="20971520" />
+                        <el-option label="50 MB" :value="52428800" />
+                      </el-select>
+                      <div class="mapping-desc" style="font-size: 12px">
+                        超出上限的附件跳过识别
+                      </div>
+                    </el-form-item>
+                  </el-col>
+                  <el-col :xs="24">
+                    <el-form-item label="允许识别的类型">
+                      <el-checkbox-group v-model="form.imageRecognizeConfig.allowedMimeTypes">
+                        <el-checkbox value="image/png">PNG 图片</el-checkbox>
+                        <el-checkbox value="image/jpeg">JPG 图片</el-checkbox>
+                        <el-checkbox value="image/webp">WebP 图片</el-checkbox>
+                        <el-checkbox value="image/gif">GIF 图片</el-checkbox>
+                      </el-checkbox-group>
+                      <div class="mapping-desc" style="font-size: 12px">
+                        允许识别的附件类型白名单；一期仅支持图片。后续扩展文档识别（Excel/PDF 等）后在此勾选对应类型即可开启，无需改代码
+                      </div>
+                    </el-form-item>
+                  </el-col>
+                </el-row>
+              </template>
+            </el-form>
+          </el-card>
+
+          <el-card shadow="never" class="config-card mt16">
+            <template #header>
+              <div class="card-header">
                 <span>提示词模板</span>
                 <el-tag effect="plain">后续扩展 AI 识别时复用</el-tag>
               </div>
@@ -6130,6 +6321,7 @@
       'titleSummaryConfig',
       'statusSummaryConfig',
       'knowledgeConfig',
+      'imageRecognizeConfig',
       'aiClassification',
       'summaryReport',
     ];

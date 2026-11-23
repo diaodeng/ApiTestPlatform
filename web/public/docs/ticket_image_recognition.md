@@ -46,7 +46,13 @@
 
 ## 配置入口
 
-配置位于工单同步自动化配置键 `ticket.sync.automation` 下的 `imageRecognizeConfig` 段，通过 **系统管理 → AI配置中心** 或工单同步配置界面维护。
+配置位于工单同步自动化配置键 `ticket.sync.automation` 下的 `imageRecognizeConfig` 段，已提供可视化配置界面：**工单同步自动化 → 统计与分类 → 「旁路 · 工单附件图片识别」配置卡**。
+
+界面说明：
+- 主开关「启用图片识别」关闭时其余配置项隐藏（隐藏不清空，切回开启时恢复显示原值）；
+- Provider 下拉列出支持轻量文本调用的 Provider，模型下拉联动加载、留空走 Provider 默认模型；
+- 「允许识别的类型」为勾选式 MIME 白名单（PNG/JPG/WebP/GIF），即文件类型扩展点；
+- 单附件大小上限为预设档位下拉（1MB~50MB，默认 5MB）。
 
 ### 配置项说明
 

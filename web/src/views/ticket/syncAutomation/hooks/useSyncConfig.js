@@ -405,6 +405,21 @@ export function useSyncConfig(proxy) {
         promptCode: 'ticket_knowledge_extract_default',
         timeoutSec: 90,
       },
+      // 工单附件识别（AI图片信息识别一期）：主开关/Provider/注入三开关/上限与MIME白名单
+      imageRecognizeConfig: {
+        enabled: false,
+        providerCode: '',
+        modelName: '',
+        promptCode: 'ticket_image_recognize_default',
+        timeoutSec: 120,
+        recognizeOnIngest: false,
+        injectIntoSyncExtract: true,
+        injectIntoClassification: true,
+        injectIntoAnalysis: true,
+        maxImagesPerTicket: 5,
+        maxImageBytes: 5242880,
+        allowedMimeTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
+      },
       automationConfig: {
         autoIdentifyOnExternalSync: false,
         autoIdentifyOnRemotePull: false,
@@ -1014,6 +1029,24 @@ export function useSyncConfig(proxy) {
       timeoutSec: Number(knowledgeConfig.timeoutSec) > 0 ? Number(knowledgeConfig.timeoutSec) : 90,
     }
 
+    const imageRecognizeConfig = payload.imageRecognizeConfig || {}
+    form.imageRecognizeConfig = {
+      enabled: Boolean(imageRecognizeConfig.enabled),
+      providerCode: imageRecognizeConfig.providerCode || '',
+      modelName: imageRecognizeConfig.modelName || '',
+      promptCode: imageRecognizeConfig.promptCode || 'ticket_image_recognize_default',
+      timeoutSec: Number(imageRecognizeConfig.timeoutSec) > 0 ? Number(imageRecognizeConfig.timeoutSec) : 120,
+      recognizeOnIngest: Boolean(imageRecognizeConfig.recognizeOnIngest),
+      injectIntoSyncExtract: imageRecognizeConfig.injectIntoSyncExtract !== false,
+      injectIntoClassification: imageRecognizeConfig.injectIntoClassification !== false,
+      injectIntoAnalysis: imageRecognizeConfig.injectIntoAnalysis !== false,
+      maxImagesPerTicket: Number(imageRecognizeConfig.maxImagesPerTicket) > 0 ? Number(imageRecognizeConfig.maxImagesPerTicket) : 5,
+      maxImageBytes: Number(imageRecognizeConfig.maxImageBytes) > 0 ? Number(imageRecognizeConfig.maxImageBytes) : 5242880,
+      allowedMimeTypes: Array.isArray(imageRecognizeConfig.allowedMimeTypes) && imageRecognizeConfig.allowedMimeTypes.length
+        ? imageRecognizeConfig.allowedMimeTypes.map((item) => String(item || '').trim().toLowerCase()).filter(Boolean)
+        : ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
+    }
+
     const statusSummaryConfig = payload.statusSummaryConfig || {}
     form.statusSummaryConfig = {
       enabled: Boolean(statusSummaryConfig.enabled),
@@ -1582,6 +1615,27 @@ export function useSyncConfig(proxy) {
         regenerateOnReTrigger: payload.statusSummaryConfig?.regenerateOnReTrigger !== false,
         maxInputChars: Math.max(Number(payload.statusSummaryConfig?.maxInputChars) || 12000, 2000),
         timeoutSec: Math.min(Math.max(Number(payload.statusSummaryConfig?.timeoutSec) || 90, 10), 600),
+      }
+      // 附件识别段保存映射：与后端归一化口径一致（数量上限下限1、字节10KB~50MB、MIME小写去重）
+      payload.imageRecognizeConfig = {
+        enabled: Boolean(payload.imageRecognizeConfig?.enabled),
+        providerCode: String(payload.imageRecognizeConfig?.providerCode || '').trim(),
+        modelName: String(payload.imageRecognizeConfig?.modelName || '').trim(),
+        promptCode: String(payload.imageRecognizeConfig?.promptCode || '').trim() || 'ticket_image_recognize_default',
+        timeoutSec: Math.min(Math.max(Number(payload.imageRecognizeConfig?.timeoutSec) || 120, 10), 600),
+        recognizeOnIngest: Boolean(payload.imageRecognizeConfig?.recognizeOnIngest),
+        injectIntoSyncExtract: payload.imageRecognizeConfig?.injectIntoSyncExtract !== false,
+        injectIntoClassification: payload.imageRecognizeConfig?.injectIntoClassification !== false,
+        injectIntoAnalysis: payload.imageRecognizeConfig?.injectIntoAnalysis !== false,
+        maxImagesPerTicket: Math.max(Number(payload.imageRecognizeConfig?.maxImagesPerTicket) || 5, 1),
+        maxImageBytes: Math.min(Math.max(Number(payload.imageRecognizeConfig?.maxImageBytes) || 5242880, 10240), 52428800),
+        allowedMimeTypes: Array.from(
+          new Set(
+            (Array.isArray(payload.imageRecognizeConfig?.allowedMimeTypes) ? payload.imageRecognizeConfig.allowedMimeTypes : [])
+              .map((item) => String(item || '').trim().toLowerCase())
+              .filter((item) => /^[\w.+-]+\/[\w.+-]+$/.test(item))
+          )
+        ),
       }
       payload.automationConfig = {
         autoIdentifyOnExternalSync: Boolean(payload.automationConfig?.autoIdentifyOnExternalSync),
