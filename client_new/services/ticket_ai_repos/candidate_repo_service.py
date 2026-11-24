@@ -30,6 +30,7 @@ from typing import Any
 from loguru import logger
 
 from services.ticket_ai_repos.repo_identity import normalize_remote_branch, normalize_repo_identity
+from utils.subprocess_util import build_hidden_subprocess_kwargs
 
 
 MAX_CANDIDATES = 12
@@ -155,7 +156,8 @@ class CandidateRepoService:
                "GIT_NO_REPLACE_OBJECTS": "1", "GIT_CONFIG_SYSTEM": os.devnull,
                "GIT_CONFIG_GLOBAL": os.devnull}
         result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
-                                encoding="utf-8", errors="replace", timeout=timeout, env=env)
+                                encoding="utf-8", errors="replace", timeout=timeout, env=env,
+                                **build_hidden_subprocess_kwargs())
         if result.returncode:
             raise ValueError(f"本地仓库缺少可用的 Git 引用（{' '.join(args[:2])}）")
         return result.stdout.strip()
@@ -255,6 +257,7 @@ class CandidateRepoService:
                  "fetch", "--quiet", "--no-tags", "origin", branch],
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=timeout, env=env,
+                **build_hidden_subprocess_kwargs(),
             )
         except subprocess.TimeoutExpired:
             return False, "", f"fetch 超时（{timeout}s）"
@@ -303,7 +306,8 @@ class CandidateRepoService:
             # stderr 不开 PIPE：仓库配置的 archive 过滤器若持续输出，管道填满会死锁。
             proc = subprocess.Popen(["git", "-C", str(repo), "--no-optional-locks",
                                      "archive", "--format=tar", commit],
-                                    stdout=output, stderr=subprocess.DEVNULL, env=env)
+                                    stdout=output, stderr=subprocess.DEVNULL, env=env,
+                                    **build_hidden_subprocess_kwargs())
             try:
                 while proc.poll() is None:
                     if target.stat().st_size > MAX_ARCHIVE_BYTES or time.monotonic() >= deadline:

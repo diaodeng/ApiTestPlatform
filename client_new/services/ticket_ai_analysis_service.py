@@ -33,6 +33,7 @@ from services.ticket_ai_result_schema_service import TicketAiResultSchemaService
 from services.ticket_ai_repos.candidate_repo_service import CandidateRepoService
 from utils.common import get_client_root_dir
 from utils.json_repair import repair_json_text
+from utils.subprocess_util import build_hidden_subprocess_kwargs
 
 EventSender = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -993,7 +994,7 @@ class TicketAiAnalysisService:
         if not executable:
             return False
         try:
-            popen_kwargs: dict[str, Any] = TicketAiAnalysisService._build_hidden_subprocess_kwargs()
+            popen_kwargs: dict[str, Any] = build_hidden_subprocess_kwargs()
             if str(executable).lower().endswith((".cmd", ".bat")):
                 command = ["cmd", "/c", str(executable), "--version"]
             else:
@@ -2510,22 +2511,6 @@ class TicketAiAnalysisService:
         return None
 
     @staticmethod
-    def _build_hidden_subprocess_kwargs() -> dict[str, Any]:
-        """
-        构建 Windows 下隐藏子进程控制台窗口的参数。
-        :return: subprocess.run 可用的额外参数
-        """
-        if os.name != "nt":
-            return {}
-        startupinfo = subprocess.STARTUPINFO()
-        startupinfo.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0)
-        startupinfo.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
-        return {
-            "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            "startupinfo": startupinfo,
-        }
-
-    @staticmethod
     def _sanitize_path_segment(value: str, fallback: str = "repo") -> str:
         """
         将文本转换为可作为目录名的安全片段。
@@ -2620,7 +2605,7 @@ class TicketAiAnalysisService:
                 capture_output=True,
                 cwd=str(cwd) if cwd else None,
                 timeout=max(timeout_sec, 10),
-                **cls._build_hidden_subprocess_kwargs(),
+                **build_hidden_subprocess_kwargs(),
             )
         except FileNotFoundError as exc:
             raise RuntimeError("未找到 git 命令，请先安装 Git 并确认 git 已加入 PATH") from exc
@@ -2965,7 +2950,7 @@ class TicketAiAnalysisService:
             cwd=str(cwd),
             env=env_values,
             timeout=max(timeout_sec, 60),
-            **TicketAiAnalysisService._build_hidden_subprocess_kwargs(),
+            **build_hidden_subprocess_kwargs(),
         )
 
     @staticmethod
@@ -3384,6 +3369,7 @@ class TicketAiAnalysisService:
             text=True,
             encoding="utf-8",
             errors="replace",
+            **build_hidden_subprocess_kwargs(),
         )
         if process.returncode != 0:
             raise RuntimeError(process.stderr.strip() or process.stdout.strip() or "7z 解压失败")
