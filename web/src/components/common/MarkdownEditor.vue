@@ -226,16 +226,24 @@
     padding: 10px 12px;
   }
 
-  /* 全屏模式：覆盖视口 */
+  /* 全屏模式：覆盖视口。width/height/min-height 加 !important，
+     防止页面级定高规则（如弹窗内 .md-editor 定高 56vh）特异性更高，
+     导致全屏后显示区域仍被压在原高度、下半部分透明。 */
   .md-editor.fullscreen {
     position: fixed;
     inset: 0;
+    width: 100vw !important;
+    height: 100vh !important;
+    height: 100dvh !important;
+    max-height: none !important;
+    min-height: 0 !important;
     z-index: 2500;
     border-radius: 0;
   }
 
   .md-editor.fullscreen .md-editor__body {
     height: calc(100vh - 42px);
+    height: calc(100dvh - 42px);
   }
 
   .md-editor.fullscreen .md-editor__input :deep(.el-textarea__inner) {

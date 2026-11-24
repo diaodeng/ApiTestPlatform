@@ -10,6 +10,8 @@
    * - 解析预览：按项目+模块执行四层合并，调试配置生效结果。
    */
   import { getCurrentInstance, reactive, ref, onMounted, computed } from 'vue';
+  import { View, Edit, Delete } from '@element-plus/icons-vue';
+  import useAppStore from '@/store/modules/app';
   import MarkdownView from '@/components/common/MarkdownView.vue';
   import { useOptions } from '@/views/ticket/hooks/useOptions';
   import {
@@ -36,6 +38,10 @@
 
   const { proxy } = getCurrentInstance();
   const { projectOptions, loadProjectOptions, loadFormModuleOptions, formModuleOptions } = useOptions();
+
+  // 设备判定：操作列在移动端收纳为「更多」三点下拉（与 AI 执行审计页同款交互）
+  const appStore = useAppStore();
+  const isMobile = computed(() => appStore.device === 'mobile');
 
   // ==================== 通用常量 ====================
 
@@ -371,6 +377,17 @@
         loadEntries();
       })
       .catch(() => {});
+  };
+
+  // 移动端「更多」下拉命令分发：详情（仅资源）/ 编辑 / 删除
+  const handleEntryCommand = (command, row) => {
+    if (command === 'detail') {
+      openResourceDetail(row);
+    } else if (command === 'edit') {
+      openEditEntry(row);
+    } else if (command === 'delete') {
+      handleDeleteEntry(row);
+    }
   };
 
   // ==================== 字段字典页签 ====================
@@ -724,11 +741,30 @@
               <el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? '启用' : '停用' }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="180" align="center" fixed="right">
+          <!-- 操作列：PC 平铺不换行；移动端收纳为「更多」三点下拉，点击展开全部操作 -->
+          <el-table-column label="操作" :width="isMobile ? 70 : 180" align="center" fixed="right" class-name="op-column">
             <template #default="{ row }">
-              <el-button v-if="row.entryType === 'resource'" link type="info" @click="openResourceDetail(row)">详情</el-button>
-              <el-button link type="primary" icon="Edit" @click="openEditEntry(row)">编辑</el-button>
-              <el-button link type="danger" icon="Delete" @click="handleDeleteEntry(row)">删除</el-button>
+              <template v-if="!isMobile">
+                <el-button v-if="row.entryType === 'resource'" link type="info" @click="openResourceDetail(row)">详情</el-button>
+                <el-button link type="primary" icon="Edit" @click="openEditEntry(row)">编辑</el-button>
+                <el-button link type="danger" icon="Delete" @click="handleDeleteEntry(row)">删除</el-button>
+              </template>
+              <el-dropdown v-else trigger="click" @command="command => handleEntryCommand(command, row)">
+                <el-button link type="primary" icon="MoreFilled" title="更多操作" aria-label="更多操作" />
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item v-if="row.entryType === 'resource'" command="detail">
+                      <el-icon><View /></el-icon>详情
+                    </el-dropdown-item>
+                    <el-dropdown-item command="edit">
+                      <el-icon><Edit /></el-icon>编辑
+                    </el-dropdown-item>
+                    <el-dropdown-item command="delete">
+                      <el-icon><Delete /></el-icon>删除
+                    </el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
             </template>
           </el-table-column>
         </el-table>
@@ -1000,6 +1036,11 @@
     margin-top: 12px;
     font-size: 12px;
     color: #909399;
+  }
+
+  /* 操作列：PC 端操作按钮不换行，避免「详情 / 编辑 / 删除」折行挤压 */
+  .op-column :deep(.cell) {
+    white-space: nowrap;
   }
 </style>
 
