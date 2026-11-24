@@ -35,96 +35,12 @@
     </el-form>
 
     <el-row :gutter="10" class="mb8">
+      <el-col :span="1.5">
+        <!-- 调用统计入口：点击弹出双维度（MCP 工具 / 模型）聚合统计弹窗，PC 宽 95%、移动端宽 100% -->
+        <el-button type="info" plain icon="DataLine" @click="openToolStatsDialog">调用统计</el-button>
+      </el-col>
       <right-toolbar v-model:showSearch="showSearch" @queryTable="getList" />
     </el-row>
-
-    <!-- 调用统计：按 MCP 工具 / 按模型 双维度聚合（懒加载） -->
-    <div class="tool-stats-section">
-      <div class="tool-stats-header" @click="toggleToolStats">
-        <span class="tool-stats-header__title">
-          <el-icon><DataLine /></el-icon>
-          调用统计
-        </span>
-        <el-tag v-if="toolStats.length" size="small" type="info" effect="plain" round>
-          工具 {{ toolStatsTotal }} 次
-        </el-tag>
-        <el-tag v-if="modelStats.length" size="small" type="info" effect="plain" round>
-          LLM {{ modelStatsTotal }} 轮
-        </el-tag>
-        <el-icon class="tool-stats-header__arrow" :class="{ 'is-open': toolStatsOpen }">
-          <ArrowDown />
-        </el-icon>
-      </div>
-      <template v-if="toolStatsOpen">
-        <div v-if="toolStatsLoading" class="call-chain-loading" v-loading="true" />
-        <template v-else>
-          <el-tabs v-model="statsTab" class="tool-stats-tabs">
-            <el-tab-pane label="按 MCP 工具" name="tool">
-              <el-table v-if="toolStats.length" :data="toolStats" size="small">
-                <el-table-column label="工具" align="left" min-width="160">
-                  <template #default="scope">
-                    <span class="tool-stats__tool">{{ formatToolName(scope.row.toolName) }}</span>
-                    <span class="tool-stats__tool-en">{{ scope.row.toolName }}</span>
-                  </template>
-                </el-table-column>
-                <el-table-column label="调用次数" align="center" prop="total" width="100" />
-                <el-table-column label="成功" align="center" prop="success" width="90" />
-                <el-table-column label="失败" align="center" width="90">
-                  <template #default="scope">
-                    <span :class="{ 'tool-stats__danger': scope.row.failed > 0 }">{{ scope.row.failed }}</span>
-                  </template>
-                </el-table-column>
-                <el-table-column label="被拒" align="center" width="90">
-                  <template #default="scope">
-                    <span :class="{ 'tool-stats__warn': scope.row.rejected > 0 }">{{ scope.row.rejected }}</span>
-                  </template>
-                </el-table-column>
-                <el-table-column label="平均耗时" align="center" width="110">
-                  <template #default="scope">{{ formatDuration(scope.row.avgDurationMs) }}</template>
-                </el-table-column>
-                <el-table-column label="成功率" align="left" min-width="160">
-                  <template #default="scope">
-                    <el-progress
-                      :percentage="toolSuccessRate(scope.row)"
-                      :color="toolSuccessRateColor(toolSuccessRate(scope.row))"
-                      :stroke-width="10"
-                    />
-                  </template>
-                </el-table-column>
-              </el-table>
-              <el-empty v-else description="暂无 MCP 工具调用记录" :image-size="60" />
-            </el-tab-pane>
-            <el-tab-pane label="按模型（LLM 请求）" name="model">
-              <el-table v-if="modelStats.length" :data="modelStats" size="small">
-                <el-table-column label="模型" align="left" min-width="220">
-                  <template #default="scope">
-                    <span class="tool-stats__tool">{{ scope.row.modelName }}</span>
-                  </template>
-                </el-table-column>
-                <el-table-column label="请求轮次" align="center" prop="turns" width="110" />
-                <el-table-column label="输入 Token" align="center" min-width="130">
-                  <template #default="scope">{{ formatTokenCount(scope.row.inputTokens) }}</template>
-                </el-table-column>
-                <el-table-column label="输出 Token" align="center" min-width="130">
-                  <template #default="scope">{{ formatTokenCount(scope.row.outputTokens) }}</template>
-                </el-table-column>
-                <el-table-column label="Token 占比" align="left" min-width="160">
-                  <template #default="scope">
-                    <el-progress
-                      :percentage="modelTokenShare(scope.row)"
-                      :color="'#409eff'"
-                      :stroke-width="10"
-                      :format="() => formatTokenCount(modelTokenTotal(scope.row))"
-                    />
-                  </template>
-                </el-table-column>
-              </el-table>
-              <el-empty v-else description="暂无 LLM 逐轮请求记录（需 Agent 升级后新任务产生）" :image-size="60" />
-            </el-tab-pane>
-          </el-tabs>
-        </template>
-      </template>
-    </div>
 
     <el-table v-loading="loading" :data="executionList">
       <el-table-column label="ID" align="center" prop="executionId" width="100" />
@@ -156,23 +72,43 @@
         <template #default="scope">{{ parseTime(scope.row.createTime) }}</template>
       </el-table-column>
       <el-table-column label="错误信息" align="left" prop="errorMessage" min-width="240" :show-overflow-tooltip="true" />
-      <el-table-column label="操作" align="center" width="100" class-name="small-padding fixed-width">
+      <!-- 操作列：PC 平铺不换行；移动端收纳为「更多」三点下拉，点击展开全部操作 -->
+      <el-table-column label="操作" align="center" :width="isMobile ? 70 : 160" class-name="small-padding fixed-width op-column">
         <template #default="scope">
-          <el-button link type="primary" icon="View" @click="handleViewDetail(scope.row)" v-hasPermi="['system:aitaskexecution:query']">
-            详情
-          </el-button>
-          <!-- 调用链入口：仅工单深度 AI 分析链路会写调用明细（MCP 工具调用 / LLM 逐轮），
-               其他任务类型（向量化/轻量AI/分类等）无明细不显示，避免无效按钮 -->
-          <el-button
-            v-if="scope.row.taskType === 'ticket_ai_analysis'"
-            link
-            type="primary"
-            icon="DataLine"
-            @click="openCallChainDialog(scope.row.executionId)"
-            v-hasPermi="['system:aitaskexecution:query']"
+          <template v-if="!isMobile">
+            <el-button link type="primary" icon="View" @click="handleViewDetail(scope.row)" v-hasPermi="['system:aitaskexecution:query']">
+              详情
+            </el-button>
+            <!-- 调用链入口：仅工单深度 AI 分析链路会写调用明细（MCP 工具调用 / LLM 逐轮），
+                 其他任务类型（向量化/轻量AI/分类等）无明细不显示，避免无效按钮 -->
+            <el-button
+              v-if="scope.row.taskType === 'ticket_ai_analysis'"
+              link
+              type="primary"
+              icon="DataLine"
+              @click="openCallChainDialog(scope.row.executionId)"
+              v-hasPermi="['system:aitaskexecution:query']"
+            >
+              调用链
+            </el-button>
+          </template>
+          <el-dropdown
+            v-else
+            trigger="click"
+            @command="(command) => handleRowCommand(command, scope.row)"
           >
-            调用链
-          </el-button>
+            <el-button link type="primary" icon="MoreFilled" title="更多操作" aria-label="更多操作" v-hasPermi="['system:aitaskexecution:query']" />
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="detail">
+                  <el-icon><View /></el-icon>详情
+                </el-dropdown-item>
+                <el-dropdown-item v-if="scope.row.taskType === 'ticket_ai_analysis'" command="callchain">
+                  <el-icon><DataLine /></el-icon>调用链
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </template>
       </el-table-column>
     </el-table>
@@ -241,14 +177,104 @@
       </div>
     </el-drawer>
 
+    <!-- 调用统计弹窗：按 MCP 工具 / 按模型 双维度聚合（懒加载，首次打开时请求）；PC 宽 95%、移动端宽 100% -->
+    <el-dialog
+      v-model="toolStatsOpen"
+      title="调用统计"
+      :width="statsDialogWidth"
+      append-to-body
+      destroy-on-close
+      class="tool-stats-dialog"
+    >
+      <template #header>
+        <div class="tool-stats-dialog__header">
+          <span>调用统计</span>
+          <el-tag v-if="toolStats.length" size="small" type="info" effect="plain" round>
+            工具 {{ toolStatsTotal }} 次
+          </el-tag>
+          <el-tag v-if="modelStats.length" size="small" type="info" effect="plain" round>
+            LLM {{ modelStatsTotal }} 轮
+          </el-tag>
+        </div>
+      </template>
+      <div v-if="toolStatsLoading" class="call-chain-loading" v-loading="true" />
+      <template v-else>
+        <el-tabs v-model="statsTab" class="tool-stats-tabs">
+          <el-tab-pane label="按 MCP 工具" name="tool">
+            <el-table v-if="toolStats.length" :data="toolStats" size="small">
+              <el-table-column label="工具" align="left" min-width="160">
+                <template #default="scope">
+                  <span class="tool-stats__tool">{{ formatToolName(scope.row.toolName) }}</span>
+                  <span class="tool-stats__tool-en">{{ scope.row.toolName }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="调用次数" align="center" prop="total" width="100" />
+              <el-table-column label="成功" align="center" prop="success" width="90" />
+              <el-table-column label="失败" align="center" width="90">
+                <template #default="scope">
+                  <span :class="{ 'tool-stats__danger': scope.row.failed > 0 }">{{ scope.row.failed }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="被拒" align="center" width="90">
+                <template #default="scope">
+                  <span :class="{ 'tool-stats__warn': scope.row.rejected > 0 }">{{ scope.row.rejected }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="平均耗时" align="center" width="110">
+                <template #default="scope">{{ formatDuration(scope.row.avgDurationMs) }}</template>
+              </el-table-column>
+              <el-table-column label="成功率" align="left" min-width="160">
+                <template #default="scope">
+                  <el-progress
+                    :percentage="toolSuccessRate(scope.row)"
+                    :color="toolSuccessRateColor(toolSuccessRate(scope.row))"
+                    :stroke-width="10"
+                  />
+                </template>
+              </el-table-column>
+            </el-table>
+            <el-empty v-else description="暂无 MCP 工具调用记录" :image-size="60" />
+          </el-tab-pane>
+          <el-tab-pane label="按模型（LLM 请求）" name="model">
+            <el-table v-if="modelStats.length" :data="modelStats" size="small">
+              <el-table-column label="模型" align="left" min-width="220">
+                <template #default="scope">
+                  <span class="tool-stats__tool">{{ scope.row.modelName }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="请求轮次" align="center" prop="turns" width="110" />
+              <el-table-column label="输入 Token" align="center" min-width="130">
+                <template #default="scope">{{ formatTokenCount(scope.row.inputTokens) }}</template>
+              </el-table-column>
+              <el-table-column label="输出 Token" align="center" min-width="130">
+                <template #default="scope">{{ formatTokenCount(scope.row.outputTokens) }}</template>
+              </el-table-column>
+              <el-table-column label="Token 占比" align="left" min-width="160">
+                <template #default="scope">
+                  <el-progress
+                    :percentage="modelTokenShare(scope.row)"
+                    :color="'#409eff'"
+                    :stroke-width="10"
+                    :format="() => formatTokenCount(modelTokenTotal(scope.row))"
+                  />
+                </template>
+              </el-table-column>
+            </el-table>
+            <el-empty v-else description="暂无 LLM 逐轮请求记录（需 Agent 升级后新任务产生）" :image-size="60" />
+          </el-tab-pane>
+        </el-tabs>
+      </template>
+    </el-dialog>
+
     <!-- 公用调用链明细弹窗：列表行按钮与详情抽屉共用 -->
     <AiCallChainDialog v-model="callChainOpen" :execution-id="callChainExecutionId" />
   </div>
 </template>
 
 <script setup name="AiTaskExecution">
-import { ArrowDown, DataLine } from '@element-plus/icons-vue'
+import { DataLine, View } from '@element-plus/icons-vue'
 import { parseTime } from '@/utils/ruoyi'
+import useAppStore from '@/store/modules/app'
 import {
   getAiModelTurnStats,
   getAiTaskExecution,
@@ -257,6 +283,12 @@ import {
 } from '@/api/system/aitaskexecution'
 
 const { proxy } = getCurrentInstance()
+
+// 设备判定：操作列在移动端收纳为「更多」下拉，统计弹窗宽度按设备切换
+const appStore = useAppStore()
+const isMobile = computed(() => appStore.device === 'mobile')
+// 调用统计弹窗宽度：PC 95%，移动端 100%
+const statsDialogWidth = computed(() => (isMobile.value ? '100%' : '95%'))
 
 // 任务类型枚举：与后端审计写入点保持一致（ticket_light_ai_service / ticket_ai_analysis_service /
 // ticket_embedding_service / ticket_topic_stats_service / 自动分类链路），未知类型由 formatTaskType 兜底显示原值。
@@ -325,7 +357,7 @@ const detailData = ref({})
 // 公用调用链弹窗状态：列表行按钮与详情抽屉按钮共用同一弹窗实例
 const callChainOpen = ref(false)
 const callChainExecutionId = ref('')
-// 工具调用统计状态：列表页懒加载区块（双 tab：按工具 / 按模型）
+// 工具调用统计状态：弹窗内双 tab（按工具 / 按模型），首次打开时懒加载
 const toolStatsOpen = ref(false)
 const toolStatsLoading = ref(false)
 const toolStats = ref([])
@@ -462,22 +494,36 @@ function openCallChainDialog(executionId) {
   callChainOpen.value = true
 }
 
-// 展开/收起调用统计：首次展开时并行请求工具聚合与模型聚合数据
-function toggleToolStats() {
-  toolStatsOpen.value = !toolStatsOpen.value
-  if (toolStatsOpen.value && !toolStats.value.length && !modelStats.value.length && !toolStatsLoading.value) {
-    toolStatsLoading.value = true
-    Promise.all([
-      getAiToolCallStats().then(response => {
-        toolStats.value = response.data?.rows || []
-      }),
-      getAiModelTurnStats().then(response => {
-        modelStats.value = response.data?.rows || []
-      }),
-    ]).finally(() => {
-      toolStatsLoading.value = false
-    })
+// 移动端「更多」下拉命令分发：详情 / 调用链
+function handleRowCommand(command, row) {
+  if (command === 'detail') {
+    handleViewDetail(row)
+  } else if (command === 'callchain') {
+    openCallChainDialog(row.executionId)
   }
+}
+
+// 打开调用统计弹窗：首次打开时并行请求工具聚合与模型聚合数据（懒加载只拉一次）
+function openToolStatsDialog() {
+  toolStatsOpen.value = true
+  if (!toolStats.value.length && !modelStats.value.length && !toolStatsLoading.value) {
+    loadToolStats()
+  }
+}
+
+// 并行拉取 MCP 工具调用聚合与 LLM 逐轮聚合数据
+function loadToolStats() {
+  toolStatsLoading.value = true
+  Promise.all([
+    getAiToolCallStats().then(response => {
+      toolStats.value = response.data?.rows || []
+    }),
+    getAiModelTurnStats().then(response => {
+      modelStats.value = response.data?.rows || []
+    }),
+  ]).finally(() => {
+    toolStatsLoading.value = false
+  })
 }
 
 // 模型 token 占比进度条：该模型总 token / 全部模型总 token（百分比），无数据时 0
@@ -558,55 +604,39 @@ getList()
   height: 120px;
 }
 
-/* ===== 工具调用统计 ===== */
-.tool-stats-section {
-  margin-bottom: 12px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 10px;
-  background: var(--el-bg-color);
-  overflow: hidden;
-}
-
-.tool-stats-header {
+/* ===== 调用统计弹窗 ===== */
+/* 弹窗头部：标题 + 汇总标签横排 */
+.tool-stats-dialog__header {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 16px;
-  cursor: pointer;
-  user-select: none;
-  background: var(--el-fill-color-light);
-  transition: background 0.2s ease;
-}
-
-.tool-stats-header:hover {
-  background: var(--el-fill-color);
-}
-
-.tool-stats-header__title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  font-size: 16px;
   font-weight: 600;
-  font-size: 14px;
   color: var(--el-text-color-primary);
 }
 
-.tool-stats-header__arrow {
-  margin-left: auto;
-  transition: transform 0.2s ease;
-  color: var(--el-text-color-secondary);
-}
-
-.tool-stats-header__arrow.is-open {
-  transform: rotate(180deg);
+/* 移动端弹窗占满屏宽：去掉默认外边距与圆角。
+   append-to-body 后弹窗根节点脱离组件 DOM 树，必须用 :global 命中 */
+@media (max-width: 768px) {
+  :global(.el-dialog.tool-stats-dialog) {
+    margin: 0 !important;
+    width: 100% !important;
+    border-radius: 0;
+  }
 }
 
 .tool-stats-tabs {
-  padding: 0 16px 8px;
+  padding: 0 4px 4px;
 }
 
 .tool-stats-tabs :deep(.el-tabs__header) {
   margin-bottom: 8px;
+}
+
+/* ===== 操作列 ===== */
+/* PC 端操作按钮不换行，避免「详情 / 调用链」折行挤压 */
+.op-column :deep(.cell) {
+  white-space: nowrap;
 }
 
 .tool-stats__tool {
