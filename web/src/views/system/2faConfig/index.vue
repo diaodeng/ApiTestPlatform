@@ -4,7 +4,10 @@
       <template #header>
         <div class="card-header">
           <span>二次认证配置</span>
-          <el-button type="primary" icon="Check" :loading="saving" @click="handleSave">保存配置</el-button>
+          <div class="card-header-actions">
+            <el-button icon="User" @click="openUserDialog">用户绑定列表</el-button>
+            <el-button type="primary" icon="Check" :loading="saving" @click="handleSave">保存配置</el-button>
+          </div>
         </div>
       </template>
 
@@ -80,15 +83,8 @@
       </el-form>
     </el-card>
 
-    <!-- 用户绑定列表 -->
-    <el-card class="box-card" style="margin-top: 16px">
-      <template #header>
-        <div class="card-header">
-          <span>用户绑定列表</span>
-          <el-button icon="Refresh" @click="get2FAUserList">刷新</el-button>
-        </div>
-      </template>
-
+    <!-- 用户绑定列表弹窗：点击按钮后弹出，仅展示已绑定的用户 -->
+    <el-dialog v-model="userDialogVisible" title="用户绑定列表" width="900px" top="8vh" @open="get2FAUserList">
       <el-form :inline="true" :model="queryParams">
         <el-form-item label="账号">
           <el-input v-model="queryParams.userName" placeholder="用户账号" clearable style="width: 160px"
@@ -98,12 +94,6 @@
           <el-select v-model="queryParams.method" placeholder="全部" clearable style="width: 130px">
             <el-option label="动态口令" value="totp" />
             <el-option label="邮箱验证码" value="email" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="状态">
-          <el-select v-model="queryParams.status" placeholder="全部" clearable style="width: 130px">
-            <el-option label="已启用" value="1" />
-            <el-option label="未启用" value="0" />
           </el-select>
         </el-form-item>
         <el-form-item>
@@ -117,8 +107,7 @@
         <el-table-column label="昵称" align="center" prop="nickName" :show-overflow-tooltip="true" />
         <el-table-column label="渠道" align="center" width="120">
           <template #default="scope">
-            <span v-if="scope.row.method">{{ methodLabel(scope.row.method) }}</span>
-            <el-tag v-else type="info" size="small">未绑定</el-tag>
+            <span>{{ methodLabel(scope.row.method) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="接收目标" align="center" prop="target" :show-overflow-tooltip="true" />
@@ -132,7 +121,6 @@
         <el-table-column label="操作" align="center" width="120">
           <template #default="scope">
             <el-button
-              v-if="scope.row.status === '1' || scope.row.method"
               link
               type="danger"
               icon="DeleteKey"
@@ -148,7 +136,7 @@
         :total="total"
         @pagination="get2FAUserList"
       />
-    </el-card>
+    </el-dialog>
   </div>
 </template>
 
@@ -159,6 +147,8 @@ const {proxy} = getCurrentInstance();
 
 const loading = ref(false);
 const saving = ref(false);
+// 用户绑定列表弹窗可见性
+const userDialogVisible = ref(false);
 const userLoading = ref(false);
 const userList = ref([]);
 const total = ref(0);
@@ -186,8 +176,7 @@ const queryParams = ref({
   pageNum: 1,
   pageSize: 10,
   userName: undefined,
-  method: undefined,
-  status: undefined
+  method: undefined
 });
 
 const methodLabels = {totp: '动态口令', email: '邮箱验证码'};
@@ -224,9 +213,16 @@ function getConfig() {
   });
 }
 
+// 打开用户绑定列表弹窗：重置到第一页再加载
+function openUserDialog() {
+  queryParams.value.pageNum = 1;
+  userDialogVisible.value = true;
+}
+
+// 查询已绑定用户的绑定列表（bound=true 由后端只返回已绑定用户）
 function get2FAUserList() {
   userLoading.value = true;
-  list2FAUsers(queryParams.value).then(res => {
+  list2FAUsers({bound: true, ...queryParams.value}).then(res => {
     userList.value = res.rows || [];
     total.value = res.total || 0;
   }).finally(() => {
@@ -269,7 +265,6 @@ function handleReset(row) {
 }
 
 getConfig();
-get2FAUserList();
 </script>
 
 <style scoped>
@@ -277,6 +272,11 @@ get2FAUserList();
   display: flex;
   justify-content: space-between;
   align-items: center;
+}
+
+.card-header-actions {
+  display: flex;
+  gap: 12px;
 }
 
 .form-tip {

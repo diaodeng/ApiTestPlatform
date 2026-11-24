@@ -248,6 +248,8 @@ class TwoFaUserPageQueryModel(BaseModel):
     user_name: Optional[str] = None
     method: Optional[str] = None
     status: Optional[str] = None
+    # 是否仅返回已绑定用户（True=只返回已选择认证渠道的用户）
+    bound: Optional[bool] = None
     page_num: Optional[int] = 1
     page_size: Optional[int] = 10
 

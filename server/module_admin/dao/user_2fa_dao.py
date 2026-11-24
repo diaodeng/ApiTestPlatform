@@ -92,6 +92,8 @@ class User2faDao:
                 SysUser.user_name.like(f'%{query_object.user_name}%') if query_object.user_name else True,
                 SysUser2fa.method == query_object.method if query_object.method else True,
                 SysUser2fa.status == query_object.status if query_object.status else True,
+                # bound=True 时仅返回已绑定用户（已选择认证渠道，即关联表中渠道字段非空）
+                SysUser2fa.method.isnot(None) if query_object.bound else True,
             )
             .order_by(SysUser.user_id)
         )
