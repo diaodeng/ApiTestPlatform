@@ -209,6 +209,50 @@ class TicketSyncNotifyService:
                 result.append(chat_id)
         return result
 
+    # receive_id_type → 合法 ID 前缀映射：飞书群 chat_id 以 oc_ 开头、
+    # 用户 open_id 以 ou_ 开头、union_id 以 on_ 开头；email 类型要求包含 @。
+    _RECEIVE_ID_PREFIX_RULES: dict[str, tuple[str, ...]] = {
+        "chat_id": ("oc_",),
+        "open_id": ("ou_",),
+        "union_id": ("on_",),
+    }
+
+    @classmethod
+    def _filter_valid_receive_ids(cls, receive_id_type: str, receive_ids: list[Any]) -> list[str]:
+        """
+        归一化并校验 receive_id 列表，过滤掉明显无效的值。
+
+        实现过程：
+        1. 逐项转字符串去空白、去重（语义与 _normalize_chat_ids 一致）；
+        2. 按 receive_id_type 校验格式：chat_id/open_id/union_id 校验飞书官方
+           前缀，email 要求包含 @；未知类型不校验（避免误拦未来新类型）；
+        3. 无效值记 warning 并剔除，不外呼飞书（历史案例：配置/上游解析失败
+           产生 receive_id="0"，直接发送被飞书 230001 拒绝且难以定位来源）。
+
+        :param receive_id_type: 接收ID类型（chat_id/open_id/union_id/email）。
+        :param receive_ids: 原始接收ID列表（元素可为任意类型）。
+        :return: 归一化且通过格式校验的接收ID列表。
+        """
+        prefix_rules = cls._RECEIVE_ID_PREFIX_RULES.get(str(receive_id_type or "").strip())
+        result: list[str] = []
+        for item in receive_ids or []:
+            receive_id = str(item or "").strip()
+            if not receive_id or receive_id in result:
+                continue
+            if prefix_rules is not None and not receive_id.startswith(prefix_rules):
+                logger.warning(
+                    f"飞书消息发送跳过无效receive_id: receive_id_type={receive_id_type}, "
+                    f"receive_id={receive_id}, 期望前缀={'/'.join(prefix_rules)}"
+                )
+                continue
+            if str(receive_id_type or "").strip() == "email" and "@" not in receive_id:
+                logger.warning(
+                    f"飞书消息发送跳过无效email: receive_id_type=email, receive_id={receive_id}"
+                )
+                continue
+            result.append(receive_id)
+        return result
+
     @classmethod
     def _normalize_priority(cls, value: Any) -> str:
         """
@@ -494,7 +538,7 @@ class TicketSyncNotifyService:
         card: dict[str, Any],
     ) -> int:
         """以飞书应用身份向多个群发送交互卡片。"""
-        normalized_ids = cls._normalize_chat_ids(chat_ids)
+        normalized_ids = cls._filter_valid_receive_ids("chat_id", cls._normalize_chat_ids(chat_ids))
         if not normalized_ids:
             return 0
         token = cls._get_tenant_access_token(app_id, app_secret)
@@ -572,7 +616,7 @@ class TicketSyncNotifyService:
         :param mention_open_ids: 需要在消息中 @ 的 open_id 列表，仅 chat_id 场景生效。
         :return: 发送成功的消息明细列表，包含 receiveId/messageId/rootId/threadId。
         """
-        normalized_ids = [str(item or "").strip() for item in receive_ids if str(item or "").strip()]
+        normalized_ids = cls._filter_valid_receive_ids(receive_id_type, receive_ids)
         if not normalized_ids:
             return []
         mention_text = ""
@@ -5026,7 +5070,7 @@ class TicketSyncNotifyService:
         card: dict[str, Any],
     ) -> int:
         """以飞书应用身份向多个群发送交互卡片（异步主方法，语义与同步版一致）。"""
-        normalized_ids = cls._normalize_chat_ids(chat_ids)
+        normalized_ids = cls._filter_valid_receive_ids("chat_id", cls._normalize_chat_ids(chat_ids))
         if not normalized_ids:
             return 0
         token = await cls._get_tenant_access_token_async(app_id, app_secret)
@@ -5083,7 +5127,7 @@ class TicketSyncNotifyService:
         mention_open_ids: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """通过飞书应用身份发送文本消息并返回飞书消息明细（异步主方法，语义与同步版一致）。"""
-        normalized_ids = [str(item or "").strip() for item in receive_ids if str(item or "").strip()]
+        normalized_ids = cls._filter_valid_receive_ids(receive_id_type, receive_ids)
         if not normalized_ids:
             return []
         mention_text = ""

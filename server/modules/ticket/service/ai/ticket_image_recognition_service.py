@@ -85,20 +85,25 @@ class TicketImageRecognitionService:
         1. 主开关未启用直接返回空串（零开销，不建异步会话）；
         2. 独立异步会话自洽完成：读工单评论 → 识别编排 → 注入文本汇总；
            与调用方的同步数据库会话完全隔离（铁律：请求会话禁跨长外部IO）；
+           会话绑定桥接专用 NullPool 引擎而非全局引擎：本方法会以 asyncio.run
+           反复新建临时事件循环，全局引擎的 aiomysql 连接与创建它的事件循环
+           绑定，跨循环复用（任务主循环 ↔ 桥接临时循环交替取还连接）会抛
+           "Task got Future attached to a different loop"；NullPool 不保留
+           连接（取用新建、归还即关闭），从根本上杜绝该冲突；
         3. 任何异常返回空串不阻塞主链路，识别状态已在缓存表与审计留痕。
 
         :param ticket_id: 工单ID
         :param ticket_extra_data: 工单 extra_data（调用方持有的 dict 快照）
         :return: 注入用识别文本；无识别结果返回空串
         """
-        from config.database import AsyncSessionLocal
+        from config.database import BridgeAsyncSessionLocal
 
         # 第一步：独立异步会话完成评论读取与识别编排（主开关在编排内判断）
         try:
             import asyncio
 
             async def _run() -> str:
-                async with AsyncSessionLocal() as session:
+                async with BridgeAsyncSessionLocal() as session:
                     config = await cls.load_config_async(session)
                     if not cls.is_enabled(config):
                         return ""
@@ -720,10 +725,13 @@ class TicketImageRecognitionService:
                 status="success" if recognize_result.get("recognized") else ("failed" if error_message else "skipped"),
                 error_message=error_message,
             )
-            # 独立审计会话：识别业务会话与审计库解耦，审计失败不影响识别结果
-            from config.database import AsyncSessionLocal
+            # 独立审计会话：识别业务会话与审计库解耦，审计失败不影响识别结果；
+            # 审计同样发生在桥接临时事件循环内，必须走桥接专用 NullPool 引擎，
+            # 若用全局引擎会向全局池写入绑定本临时循环的连接，任务主循环再取
+            # 即抛 "Task got Future attached to a different loop"
+            from config.database import BridgeAsyncSessionLocal
 
-            async with AsyncSessionLocal() as audit_db:
+            async with BridgeAsyncSessionLocal() as audit_db:
                 await AiTaskExecutionService.add_ai_task_execution_services_async(audit_db, execution_data)
         except Exception as exc:
             logger.warning(f"附件识别审计写入失败(不影响识别): ticket_id={ticket_id}, reason={exc}")

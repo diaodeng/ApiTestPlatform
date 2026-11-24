@@ -3966,3 +3966,15 @@ updated: 2026-11-24
 - 教训：mitmproxy addon 的导出函数分两类——依赖 ctx.options 的（curl/httpie）必须经 addon 实例在 Master 上下文内调用；纯函数（raw 系列）可直调。前端自研 DSL 子集必须 stub 环境真跑（node --check 查不出逻辑错，20 用例含 4 种无效表达式）。
 - 验证：test_export_and_sticky_cookie.py 12 用例；前端过滤表达式 stub 真跑 20 用例；全量回归过；node --check 过。
 - 未接（用户确认）：HAR 导出（用途不明确，后置）、blocklist/proxyauth/DNS/MapRemote/流量备注（等真实需求）。
+
+## [2026-11-24] BUGFIX | 图片识别同步桥接跨事件循环冲突 + 飞书 receive_id 发送前校验
+
+- 背景：prod worker 日志 11-24 16:25 起必现 "Task got Future attached to a different loop"（图片识别 16:25/16:55 + 飞书对账补录 17:00/18:00 双向中招）；另见飞书 230001 invalid receive_id: 0（batch_get_id 500 后解析失败仍以回退值 "0" 外呼发消息）。
+- 根因：celery `_run_with_fresh_pool`（任务前 dispose 全局池）的隐含前提是"每任务单循环、任务中途无 asyncio.run"；图片识别一期三处同步注入点经 `resolve_ticket_image_info_sync` 在任务运行中途再开 asyncio.run 临时循环且复用全局 AsyncSessionLocal/async_engine——任务主循环与桥接临时循环交替向同一 aiomysql 池写入/取出连接，必然跨循环取到绑定已销毁循环的连接（pool_pre_ping ping 时抛错）。识别审计写入（_write_recognition_audit 内 AsyncSessionLocal 开会话）是桥接循环向全局池投毒的另一半。
+- 修复一（引擎隔离）：config/database.py `build_async_engine` 增加 `poolclass` 参数（NullPool 时跳过 pool_size 等不兼容参数）；新增模块级 `bridge_async_engine`（NullPool）+ `BridgeAsyncSessionLocal`，sqlite 内存库保持 StaticPool、sqlite 兼容监听器（collation+外键）同步挂到桥接引擎；图片识别服务的桥接会话与审计会话全部切到 BridgeAsyncSessionLocal。NullPool 不保留连接（取用新建、归还即关闭），从根本上杜绝跨循环复用，任何循环上使用均安全。
+- 修复二（receive_id 校验）：ticket_sync_notify_service 新增 `_filter_valid_receive_ids`（chat_id 须 oc_ 前缀/open_id 须 ou_/union_id 须 on_/email 须含 @，未知类型不拦），应用到同步/异步文本批量发送与同步/异步卡片发送四个收口；无效值记 warning 剔除不出网。receive_id "0" 的确切数据来源未定位到具体配置项（排查过 _normalize_chat_ids/_normalize_push_ids 等均过滤空值，疑为路由条件或上游解析产物），收口校验保证无论来源都不再外呼且日志可直接定位。
+- 排查过无需改动的同类桥接：audit 落库已用临时 NullPool 引擎、websocket/redis 桥接不触碰 DB 引擎、exception_capture 传同步会话（pymysql 连接不绑循环）、worker 启动钩子单次循环无并发——本次最小范围只有图片识别桥接踩全局池。
+- 验证：ruff 三文件通过；冒烟脚本实证过滤器行为（0/空值/无前缀/去重/email 无@/未知类型放行）、桥接引擎为 NullPool 且与全局实例分离、NullPool 语义下两个独立事件循环串行查询正常（临时脚本用完即删）；pytest 相关子集 62 passed，1 failed（test_ticket_feishu_event_dispatch_engine MySQL 环境用例连 192.168.100.12 超时，本机不可达的预存环境限制，失败点在未改动的全局会话路径，与本次无关）。
+- 部署：仅服务端重启，无需 dist/Agent/SQL。
+- 教训：`asyncio.run` 临时循环 + 全局带池异步引擎的组合在"任务中途出现第二个循环"时必然爆雷，dispose 兜底只防任务启动瞬间；任何新增同步桥接必须自带独立 NullPool 引擎（project memory: ticket-image-sync-bridge-event-loop-conflict）。
+

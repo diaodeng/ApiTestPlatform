@@ -7,7 +7,7 @@ from sqlalchemy import MetaData, create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.pool import NullPool, StaticPool
 
 from config.env import DataBaseConfig
 
@@ -120,7 +120,7 @@ def _sqlite_utf8_general_ci(value1: str | None, value2: str | None) -> int:
 engine = _build_engine()
 
 
-def build_async_engine() -> AsyncEngine:
+def build_async_engine(poolclass: type | None = None) -> AsyncEngine:
     """
     构建异步引擎实例（每次调用返回独立引擎与连接池）。
 
@@ -128,6 +128,11 @@ def build_async_engine() -> AsyncEngine:
     子系统（如飞书事件派发线程）必须调用本函数创建专属引擎，禁止复用全局
     async_engine —— aiomysql 连接与创建它的事件循环绑定，跨循环复用会抛
     "Task got Future attached to a different loop"。
+
+    :param poolclass: 连接池类；传 NullPool 时引擎不保留任何连接（取用新建、
+                      归还即关闭），适用于会反复以 asyncio.run 新建临时事件循环
+                      访问数据库的同步桥接链路（如工单附件识别同步桥接），
+                      从根本上杜绝跨事件循环复用连接；默认 None 走常规连接池。
     """
     common_kwargs = {
         "echo": DataBaseConfig.db_echo,
@@ -140,6 +145,8 @@ def build_async_engine() -> AsyncEngine:
             "timeout": DataBaseConfig.db_connect_timeout,
         }
         if SQLALCHEMY_ASYNC_DATABASE_URL.endswith(":memory:"):
+            # 内存库必须 StaticPool：所有连接共享同一内存库，NullPool 会导致
+            # 每个连接看到空库。内存库仅测试使用，不存在跨循环复用问题。
             return create_async_engine(
                 SQLALCHEMY_ASYNC_DATABASE_URL,
                 connect_args=connect_args,
@@ -149,23 +156,31 @@ def build_async_engine() -> AsyncEngine:
         return create_async_engine(
             SQLALCHEMY_ASYNC_DATABASE_URL,
             connect_args=connect_args,
+            poolclass=poolclass,
             **common_kwargs,
         )
 
-    return create_async_engine(
-        SQLALCHEMY_ASYNC_DATABASE_URL,
-        max_overflow=DataBaseConfig.db_max_overflow,
-        pool_size=DataBaseConfig.db_pool_size,
-        pool_recycle=DataBaseConfig.db_pool_recycle,
-        pool_timeout=DataBaseConfig.db_pool_timeout,
-        connect_args={
+    mysql_kwargs: dict = {
+        "connect_args": {
             # aiomysql.connect 只接受 connect_timeout，不接受 pymysql 的
             # read_timeout/write_timeout（异步驱动以 await 控制超时，无 socket 级参数）；
             # 读写超时由 SQLALCHEMY_WARN_20/语句超时机制兜底，此处仅保留连接超时
             "connect_timeout": DataBaseConfig.db_connect_timeout,
         },
         **common_kwargs,
-    )
+    }
+    if poolclass is None:
+        # 常规路径：QueuePool 系列参数仅在非 NullPool 时传入，
+        # NullPool 不支持 pool_size/pool_recycle 等参数（传入会 TypeError）
+        mysql_kwargs.update(
+            max_overflow=DataBaseConfig.db_max_overflow,
+            pool_size=DataBaseConfig.db_pool_size,
+            pool_recycle=DataBaseConfig.db_pool_recycle,
+            pool_timeout=DataBaseConfig.db_pool_timeout,
+        )
+    else:
+        mysql_kwargs["poolclass"] = poolclass
+    return create_async_engine(SQLALCHEMY_ASYNC_DATABASE_URL, **mysql_kwargs)
 
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
@@ -178,6 +193,21 @@ AsyncSessionLocal = async_sessionmaker(
     autocommit=False,
     autoflush=False,
     bind=async_engine,
+    expire_on_commit=False,
+)
+
+# 同步桥接专用异步引擎（NullPool）：工单附件识别等同步链路桥接会在定时任务
+# 运行中途反复以 asyncio.run 新建临时事件循环访问数据库，而任务主循环本身
+# 也持有全局 async_engine 的连接池——两个循环交替向同一个池写入/取出连接，
+# 会取到绑定在已销毁旧循环上的连接，抛 "Task got Future attached to a
+# different loop"（任务前 dispose 只能保证启动瞬间池为空，防不住运行期交叉）。
+# NullPool 不保留任何连接（取用新建、归还即关闭），从根本上隔离该问题；
+# 桥接链路低频触发，无池化带来的建连开销可接受。
+bridge_async_engine = build_async_engine(poolclass=NullPool)
+BridgeAsyncSessionLocal = async_sessionmaker(
+    autocommit=False,
+    autoflush=False,
+    bind=bridge_async_engine,
     expire_on_commit=False,
 )
 
@@ -194,17 +224,24 @@ if DATABASE_BACKEND == "sqlite":
     # SQLAlchemy 2.0 要求监听器挂在 sync_engine 上且为同步函数，
     # 协程操作通过适配层的 run_async 完成（create_collation 是原生同步 API，
     # 需包一层 async 闭包在驱动事件循环里执行）。
-    @event.listens_for(async_engine.sync_engine, "connect")
-    def _register_async_sqlite_compatibility(dbapi_connection, connection_record):  # type: ignore[unused-ignore]
-        del connection_record
+    def _attach_async_sqlite_compat(sync_engine) -> None:
+        """为指定异步引擎的 sync_engine 挂载 sqlite 兼容监听器（排序规则+外键）。"""
 
-        async def _setup(raw_connection):
-            raw_connection._conn.create_collation("utf8_general_ci", _sqlite_utf8_general_ci)
+        @event.listens_for(sync_engine, "connect")
+        def _register_async_sqlite_compatibility(dbapi_connection, connection_record):  # type: ignore[unused-ignore]
+            del connection_record
 
-        dbapi_connection.run_async(_setup)
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA foreign_keys = ON")
-        cursor.close()
+            async def _setup(raw_connection):
+                raw_connection._conn.create_collation("utf8_general_ci", _sqlite_utf8_general_ci)
+
+            dbapi_connection.run_async(_setup)
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys = ON")
+            cursor.close()
+
+    _attach_async_sqlite_compat(async_engine.sync_engine)
+    # 桥接引擎（NullPool）同样注册，保证 sqlite 测试环境下桥接链路行为一致
+    _attach_async_sqlite_compat(bridge_async_engine.sync_engine)
 
 my_metadata = MetaData()
 

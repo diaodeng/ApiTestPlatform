@@ -5,6 +5,7 @@
 
 ## 2026-11-24
 
+- 图片识别同步桥接跨事件循环冲突修复（桥接独立 NullPool 连接）+ 飞书发送前校验接收 ID 格式（无效 chat_id/open_id/邮箱跳过并记日志）。（部署：服务端重启，无需重建 dist）（说明：[工单通知](../ticket_notification.md)）
 - AI诊断配置字段字典批量导入 enumValues=null 报422修复。（部署：服务端重启，无需重建 dist）（说明：[AI诊断配置](../ticket_ai_diag_config.md)）
 - AI诊断配置操作列移动端收纳 + 知识正文全屏修复。（部署：Web 重建 dist）（说明：[AI诊断配置](../ticket_ai_diag_config.md)）
 - AI 执行审计调用统计弹窗化 + 操作列移动端收纳。（部署：Web 重建 dist）（说明：[MCP 工具调用审计](../ticket_ai_mcp_call_audit.md)）
