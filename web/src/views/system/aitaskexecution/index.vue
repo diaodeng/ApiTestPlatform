@@ -72,8 +72,8 @@
         <template #default="scope">{{ parseTime(scope.row.createTime) }}</template>
       </el-table-column>
       <el-table-column label="错误信息" align="left" prop="errorMessage" min-width="240" :show-overflow-tooltip="true" />
-      <!-- 操作列：PC 平铺不换行；移动端收纳为「更多」三点下拉，点击展开全部操作 -->
-      <el-table-column label="操作" align="center" :width="isMobile ? 70 : 160" class-name="small-padding fixed-width op-column">
+      <!-- 操作列：固定在表格右侧不随横向滚动；PC 平铺不换行，移动端收纳为「更多」三点下拉 -->
+      <el-table-column label="操作" align="center" fixed="right" :width="isMobile ? 70 : 160" class-name="small-padding fixed-width op-column">
         <template #default="scope">
           <template v-if="!isMobile">
             <el-button link type="primary" icon="View" @click="handleViewDetail(scope.row)" v-hasPermi="['system:aitaskexecution:query']">
@@ -636,9 +636,11 @@ getList()
 /* ===== 操作列 ===== */
 /* PC 端操作按钮不换行，避免「详情 / 调用链」折行挤压。
    注意不能写成 .op-column :deep(.cell)：td 由 ElTable 内部渲染、不带本组件
-   的 data-v 属性，scoped 选择器命中不了；必须从带 data-v 的根节点向下 :deep。 */
+   的 data-v 属性，scoped 选择器命中不了；必须从带 data-v 的根节点向下 :deep。
+   text-overflow 须改 clip：默认 ellipsis 会在按钮被轻微裁切时把「…」叠在图标上。 */
 .app-container :deep(.op-column .cell) {
   white-space: nowrap;
+  text-overflow: clip;
 }
 
 .tool-stats__tool {
