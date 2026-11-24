@@ -634,8 +634,10 @@ getList()
 }
 
 /* ===== 操作列 ===== */
-/* PC 端操作按钮不换行，避免「详情 / 调用链」折行挤压 */
-.op-column :deep(.cell) {
+/* PC 端操作按钮不换行，避免「详情 / 调用链」折行挤压。
+   注意不能写成 .op-column :deep(.cell)：td 由 ElTable 内部渲染、不带本组件
+   的 data-v 属性，scoped 选择器命中不了；必须从带 data-v 的根节点向下 :deep。 */
+.app-container :deep(.op-column .cell) {
   white-space: nowrap;
 }
 

@@ -742,10 +742,10 @@
             </template>
           </el-table-column>
           <!-- 操作列：PC 平铺不换行；移动端收纳为「更多」三点下拉，点击展开全部操作 -->
-          <el-table-column label="操作" :width="isMobile ? 70 : 180" align="center" fixed="right" class-name="op-column">
+          <el-table-column label="操作" :width="isMobile ? 70 : 200" align="center" fixed="right" class-name="op-column">
             <template #default="{ row }">
               <template v-if="!isMobile">
-                <el-button v-if="row.entryType === 'resource'" link type="info" @click="openResourceDetail(row)">详情</el-button>
+                <el-button v-if="row.entryType === 'resource'" link type="info" icon="View" @click="openResourceDetail(row)">详情</el-button>
                 <el-button link type="primary" icon="Edit" @click="openEditEntry(row)">编辑</el-button>
                 <el-button link type="danger" icon="Delete" @click="handleDeleteEntry(row)">删除</el-button>
               </template>
@@ -1038,8 +1038,10 @@
     color: #909399;
   }
 
-  /* 操作列：PC 端操作按钮不换行，避免「详情 / 编辑 / 删除」折行挤压 */
-  .op-column :deep(.cell) {
+  /* 操作列：PC 端操作按钮不换行，避免「详情 / 编辑 / 删除」折行挤压。
+     注意不能写成 .op-column :deep(.cell)：td 由 ElTable 内部渲染、不带本组件
+     的 data-v 属性，scoped 选择器命中不了；必须从带 data-v 的根节点向下 :deep。 */
+  .app-container :deep(.op-column .cell) {
     white-space: nowrap;
   }
 </style>
