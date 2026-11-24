@@ -83,8 +83,15 @@
       </el-form>
     </el-card>
 
-    <!-- 用户绑定列表弹窗：点击按钮后弹出，仅展示已绑定的用户 -->
-    <el-dialog v-model="userDialogVisible" title="用户绑定列表" width="900px" top="8vh" @open="get2FAUserList">
+    <!-- 用户绑定列表弹窗：点击按钮后弹出，仅展示已绑定的用户；append-to-body 使遮罩覆盖顶部菜单 -->
+    <el-dialog
+      v-model="userDialogVisible"
+      title="用户绑定列表"
+      :width="userDialogWidth"
+      top="8vh"
+      append-to-body
+      @open="get2FAUserList"
+    >
       <el-form :inline="true" :model="queryParams">
         <el-form-item label="账号">
           <el-input v-model="queryParams.userName" placeholder="用户账号" clearable style="width: 160px"
@@ -142,8 +149,14 @@
 
 <script setup name="TwofaConfig">
 import { get2FAAdminConfig, list2FAUsers, reset2FAUser, save2FAAdminConfig } from '@/api/2fa';
+import useAppStore from '@/store/modules/app';
 
 const {proxy} = getCurrentInstance();
+const appStore = useAppStore();
+
+// 弹窗宽度：PC 90%，手机 100%
+const isMobile = computed(() => appStore.device === 'mobile');
+const userDialogWidth = computed(() => (isMobile.value ? '100%' : '90%'));
 
 const loading = ref(false);
 const saving = ref(false);
