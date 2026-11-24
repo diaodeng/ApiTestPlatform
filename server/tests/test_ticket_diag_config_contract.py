@@ -404,3 +404,22 @@ def test_relevance_ranking_title_beats_body_and_stable_order():
     # 标题命中"促销"的两个条目并列（sort 5 < 9），正文命中的排最后。
     assert [row["title"] for row in ranked][:2] == ["促销规则", "积分迁移"]
     assert ranked[-1]["title"] == "会员体系"
+
+
+def test_batch_import_accepts_null_enum_values():
+    """批量导入行显式传 enumValues=null 不再 422（缺失/[]/null 三种口径均合法）。"""
+    from modules.ticket.entity.vo.ticket_diag_config_vo import TicketDiagDbDictBatchImportModel
+
+    payload = {
+        "dbKey": "cpos_df",
+        "tableName": "cpos_hang_recover_order_log",
+        "skipExisting": True,
+        "relatedModuleCodes": "pos-client,POS客户端,取单挂单",
+        "rows": [
+            {"columnName": "type", "columnType": "int(3)", "columnDesc": "1暂停交易中", "enumValues": None},
+            {"columnName": "receipt_sn", "columnType": "varchar(128)", "columnDesc": "小票号"},
+            {"columnName": "yn", "columnType": "int(3)", "columnDesc": "yn", "enumValues": []},
+        ],
+    }
+    model = TicketDiagDbDictBatchImportModel.model_validate(payload)
+    assert [row.enum_values for row in model.rows] == [None, None, []]

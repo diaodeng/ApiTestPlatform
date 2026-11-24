@@ -1,7 +1,8 @@
 ## 2026-11-24
 
+- AI诊断配置字段字典批量导入 enumValues=null 报422修复：`/ticket/diag-config/db-dicts/batch-import` 字段行显式传 `"enumValues": null` 时整批 422（行模型只兜「字段缺失」没兜「显式 null」），改为缺失 / `null` / `[]` 三口径均合法，落库行为不变。⚠️部署：服务端重启，无需重建 dist。详见：[变更记录](2026-11-24-diag-config-dbdict-null-enumvalues-422-fix.md)，用户说明：[AI诊断配置](../ticket_ai_diag_config.md)。
 - AI诊断配置操作列移动端收纳 + 知识正文全屏修复：「资源配置与排查知识」列表操作列 PC 端平铺不换行（列宽 180 + nowrap），移动端收纳为「更多」三点下拉展开「详情 / 编辑 / 删除」；修复排查知识正文编辑器点「全屏」后显示区域仍被弹窗内定高规则压住、视口下半透明的问题（组件全屏样式 width/height 加 !important，100dvh 优先）。纯前端改动。⚠️部署：Web 重建 dist。详见：[变更记录](2026-11-24-diag-config-mobile-op-and-fullscreen-fix.md)，用户说明：[AI诊断配置](../ticket_ai_diag_config.md)。
-- AI 执行审计调用统计弹窗化 + 操作列移动端收纳：「调用统计」从列表上方折叠区块改为工具栏按钮+弹窗（PC 95% 屏宽、移动端 100% 占满，懒加载口径不变）；操作列 PC 端按钮平铺不换行（列宽 160 + nowrap），移动端收纳为「更多」三点下拉展开「详情 / 调用链」，权限与显示口径不变。纯前端改动。⚠️部署：Web 重建 dist。详见：[变更记录](2026-11-24-aitask-stats-dialog-and-mobile-op.md)，用户说明：[MCP 工具调用审计](../ticket_ai_mcp_call_audit.md)。
+- AI 执行审计调用统计弹窗化 + 操作列移动端收纳：「调用统计」从列表上方折叠区块改为工具栏按钮+弹窗（PC 95% 屏宽、移动端 100% 占满，懒加载口径不变）；操作列 PC 端按钮平铺不换行并固定在表格右侧（fixed="right" 不随横向滚动，列宽 160 + nowrap），移动端收纳为「更多」三点下拉展开「详情 / 调用链」，权限与显示口径不变。纯前端改动。⚠️部署：Web 重建 dist。详见：[变更记录](2026-11-24-aitask-stats-dialog-and-mobile-op.md)，用户说明：[MCP 工具调用审计](../ticket_ai_mcp_call_audit.md)。
 - 二次认证配置页布局调整：配置卡片改为整页展示（底部内容不再显示不全），"用户绑定列表"改为配置卡头部按钮+弹窗形式，弹窗仅展示已绑定用户（后端查询模型新增 `bound` 参数过滤，前端移除状态筛选）；页面初始加载不再预拉用户列表，改为弹窗打开时按需加载。⚠️部署：服务端重启 + Web 重建 dist。详见：[变更记录](2026-11-24-2fa-config-layout-user-dialog.md)，用户说明：[二次认证](../two_factor_auth.md)。
 
 ## 2026-11-23

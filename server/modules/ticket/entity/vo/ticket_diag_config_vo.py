@@ -383,7 +383,8 @@ class TicketDiagDbDictParseDdlRowModel(BaseModel):
     column_name: str = Field(description="字段名")
     column_type: str = Field(default="", description="数据类型")
     column_desc: str = Field(default="", description="字段含义（取列COMMENT，可能为空需补填）")
-    enum_values: list[dict[str, Any]] = Field(default_factory=list, description="ENUM/SET 枚举值")
+    # 允许显式传 null（如前端/外部调用把空枚举序列化为 null），不能只靠 default_factory 兜"字段缺失"
+    enum_values: list[dict[str, Any]] | None = Field(default=None, description="ENUM/SET 枚举值")
 
 
 class TicketDiagDbDictBatchImportModel(BaseModel):
