@@ -59,7 +59,8 @@ PLUGIN_EXCLUDES = [
     "itsdangerous",
     "click",
     "blinker",
-    "cryptography",
+    # cryptography 不再排除：mcp（工单诊断 MCP 子进程）的 request_state 顶层依赖，
+    # 排除会导致 MCP 子进程启动即 ModuleNotFoundError 并弹异常窗（2026-11-25）
     # cffi/pycparser 不再排除：pywebview 的 WinForms 后端（pythonnet/clr_loader）主程序内直接使用
     "OpenSSL",
     "h2",

@@ -3,6 +3,10 @@
 本文件按时间倒序收录平台功能变更的一句话摘要，便于快速了解"最近改了什么"；技术实现细节与根因分析不再在此展开。
 
 
+## 2026-11-25
+
+- 工单 AI 分析诊断 MCP 子进程启动崩溃修复（打包依赖缺 cryptography 导致弹异常窗）。（部署：Agent（client_new）重打包 + 替换 QTRClient_webview 目录并重启 Agent）（说明：[工单深度 AI 分析](../ticket_ai_analysis.md)）
+
 ## 2026-11-24
 
 - 图片识别同步桥接跨事件循环冲突修复（桥接独立 NullPool 连接）+ 飞书发送前校验接收 ID 格式（无效 chat_id/open_id/邮箱跳过并记日志）。（部署：服务端重启，无需重建 dist）（说明：[工单通知](../ticket_notification.md)）

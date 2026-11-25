@@ -3978,3 +3978,13 @@ updated: 2026-11-24
 - 部署：仅服务端重启，无需 dist/Agent/SQL。
 - 教训：`asyncio.run` 临时循环 + 全局带池异步引擎的组合在"任务中途出现第二个循环"时必然爆雷，dispose 兜底只防任务启动瞬间；任何新增同步桥接必须自带独立 NullPool 引擎（project memory: ticket-image-sync-bridge-event-loop-conflict）。
 
+
+## [2026-11-25] BUGFIX | 工单诊断 MCP 子进程打包缺 cryptography 启动即崩弹异常窗
+
+- 背景：AI 分析任务启动瞬间 Agent（QTRClientNew.exe）弹出独立异常窗，正文为 main.py 的 traceback，未及看清即消失；`logs/control_error.log` 只有 loguru 轮转 PermissionError 噪音，未记录该崩溃。
+- 定位：三个 AI 任务（12:56/15:30:55/15:34:58）时间线与弹窗吻合；任务级 `config.toml` 的 `[mcp_servers.ticket_diag]` command = QTRClientNew.exe --ticket-diag-mcp，即 codex 启动时拉起的 MCP 子进程就是弹窗来源。本机直接运行该 exe 复现，stderr 抓到完整链路：`main.py:128 → services/ticket_diag_mcp/server.py:27 → mcp → mcp/server/request_state.py:22 → ModuleNotFoundError: No module named 'cryptography'`。
+- 根因：新版 mcp SDK 的 `mcp/server/request_state.py`（requestState 完整性保护）顶层导入 cryptography（AESGCM/HKDF），而两个打包 spec 的 PLUGIN_EXCLUDES 第 62 行均排除 `"cryptography"`（历史原因是它当年只是 mitmproxy 独占依赖，为瘦主包排除）；11-24 11:45 构建的部署包经解内嵌 PYZ 逐项核对确认 mcp/mcp_types/opentelemetry/httpx2 均在、唯独 cryptography 缺失。client_new venv 中 cryptography 44.0.3 实际已装（源码态导入链验证 OK），纯打包排除问题。
+- 修复：QTRClientNew.spec 与 QTRClientNewPortable.spec 的 PLUGIN_EXCLUDES 删除 `"cryptography"` 并注释原因；proxy 插件运行期复用主包同版本库，兼容无需改插件。
+- 验证：本机复现运行确认崩溃点；venv 导入链与源码态 MCP 模块导入验证通过；PYZ 清单核对确认其余依赖链完整，无需额外 hiddenimports。
+- 排查手法沉淀：PyInstaller onedir 的 PYZ 内嵌在 exe 中，`CArchiveReader.extract('PYZ.pyz')` 落盘后用 `ZlibArchiveReader` 可离线核对模块收录清单，不依赖运行复现；窗口态 exe 的崩溃用管道重定向 stderr 即可抓到 traceback，无需依赖弹窗截图。
+- 部署：Agent（client_new）重打包 + 替换 QTRClient_webview 目录（exe + _internal）+ 重启 Agent；服务端/Web 无需动。影响面仅 MCP 自助取证工具（pull_pos_logs 等 6 个），此前任务在 MCP 不可用状态下照常完成分析。
