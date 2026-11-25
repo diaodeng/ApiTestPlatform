@@ -1,0 +1,222 @@
+---
+title: ServiceNow 工单拉取（snowPull）完整设计
+type: feature
+source_type: design
+status: phase1-phase2-implemented
+created: 2026-11-25
+updated: 2026-11-26
+---
+
+# ServiceNow 工单拉取（snowPull）完整设计
+
+## 1. 背景与目标
+
+将 ServiceNow（`dfiretailgroup.service-now.com` 生产实例 / `dfiretailgroupdev.service-now.com` dev 实例）的工单定时拉取到内部系统流转，要求：
+
+- 只读取，绝不写对方系统（只发 GET）；
+- 不重复创建工单（同一条外部单多次拉取只对应一条内部工单）；
+- 状态变更或内容变化必须能感知并更新到内部系统；
+- 与既有飞书多维表格拉取（bitablePull）共存，不交叉覆盖。
+
+对接方式：ServiceNow Table API（`/api/now/table/{incident|sc_task}`）+ Basic 认证（专用服务账号 `rta_api_service_account`，密码走系统凭证管理）。对方已有对接文档指定该账号与接口形态。
+
+## 2. 总体链路
+
+完全复用 bitablePull 成熟模式：定时任务 → 拉取子服务 → 显示值归一 → 字段映射 → 快照比对去重 → `sync_external_ticket` 幂等入库 → 延后后处理 → revision 交付内网消费方。
+
+```mermaid
+sequenceDiagram
+  participant J as 定时任务 snow_pull_tickets
+  participant S as TicketSnowPullService
+  participant SN as ServiceNow Table API
+  participant M as 字段映射/人员解析(复用)
+  participant T as TicketSyncService.sync_external_ticket
+  participant P as 延后后处理(复用)
+
+  J->>S: 按调度周期触发
+  S->>SN: GET 列表查询(sysparm_query=sys_updated_on>=窗口起点, display_value=true)
+  SN-->>S: 工单列表(分页 offset)
+  S->>S: 快照哈希比对(sys_id+snapshotHash)，未变化跳过
+  S->>S: 来源冲突检查(sync_scene==bitable_pull 且 policy=skip 则跳过)
+  S->>M: 映射外部同步字段/解析人员
+  S->>T: 幂等入库(ticketNo=number)
+  T->>P: 入库成功投递延后后处理
+```
+
+## 3. 唯一性与幂等设计（核心）
+
+分层主键，ticketNo 权威、sys_id 辅助：
+
+| 键 | 用途 | 来源 |
+|---|---|---|
+| `ticketNo` = `number` | 入库幂等键（`sync_external_ticket` 按 ticketNo upsert，同号必更新不新建） | incident/sc_task 的 number 前缀（INC/SCTASK）天然不撞 |
+| `sys_id` | 对方系统唯一 ID，存 `extra_data.external_sync.sourceRecordId` + snow_pull 快照键 | 拉取返回 |
+
+入库前双层查找规则：
+
+1. **先按 ticketNo 查**：命中即更新，`sys_id` 不一致时刷新为最新值并记 debug 日志（dev/prod 双实例同号不同 sys_id 场景由此兜住，不另建新单）；
+2. **ticketNo 查不到、但 sys_id（sourceRecordId）命中**：判定为"同单改号"（极端场景，管理员改号），更新原工单 ticketNo + 强告警日志，绝不新建；
+3. `task_effective_number` 存入 `extra_data.external_field_mapping` 留档，与 number 不一致时只告警不切键；将来确认业务口径后可通过配置切换 ticketNo 来源字段。
+
+快照键按"实例+表+sys_id"区分（`instanceUrl|table|sys_id`），防两实例数据互相污染哈希空间。
+
+## 4. 变更检测
+
+### 4.1 增量窗口（关键约束：不能用 state 过滤做增量）
+
+- 增量查询条件：`sysparm_query=sys_updated_on>=<本次窗口起点>^ORDERBYDESCsys_updated_on`，窗口起点 = 当前时间 − (调度周期 × 2~3 重叠倍数)，重复拉到的靠哈希去重，零成本；
+- **禁止用 `stateNOT IN6,7,8` 做增量过滤**：工单关闭（state→6/7/8）那一跳之后将不再命中过滤条件，内部系统永远感知不到关闭；
+- state 过滤允许出现在**用户自定义查询条件**里，但仅限全量补数场景（见 4.3）；
+- 首次同步与日常同步完全同口径：都按 `sys_updated_on` 窗口正常拉取，**无特殊首次回填模式**；需要全量/历史覆盖时由使用者手动把窗口起点或查询条件在配置里改大/改条件后跑（`forceSync` 开关绕过哈希跳过），用完恢复。
+
+### 4.2 快照哈希
+
+- 存储位置：`extra_data.snow_pull`（参照 bitable_pull 的 `extra_data.bitable_pull` 模式）：`{"<snapshotKey>": {"snapshotHash": "...", "lastSyncedAt": "...", "lastUpdatedOn": "..."}}`；
+- 哈希输入 = **映射后的入库载荷白名单字段**（ticketNo/title/description/state 文本/priority/assignee/group/subcategory/创建时间等），按稳定序列化（JSON sort_keys）计算；
+- **不纳入** SN 内部无意义抖动字段（sys_updated_by、sys_mod_count、activity_due、approval_history 等），避免无意义 revision；
+- 评论字段（comments/work_notes）一期不纳入也不同步（见第 10 节边界）。
+
+### 4.3 全量补数
+
+- `forceSync` 参数（任务 kwargs，参照 bitablePull 5.1.8）：绕过快照哈希跳过逻辑，重新执行入库与延后后处理；不改变查询范围，历史记录须靠查询条件本身能查到；
+- 全量历史拉取 = 使用者手动改 `queryOverride`/`windowMinutes` 配置临时放宽 → 触发 → 恢复配置。
+
+## 5. 拉取形态与字段映射
+
+### 5.1 请求形态
+
+- `GET /api/now/table/{table}`，统一带 `sysparm_display_value=true`（返回人名/组名/状态文本/子分类显示名，原始值模式下引用字段全是 sys_id 无法直接映射）；
+- `sysparm_fields` 白名单收敛载荷；
+- 分页 `sysparm_offset` 循环至空页 + 重复 offset 熔断（防循环，照搬 bitablePull page_token 熔断手法）；
+- 只读护栏：HTTP 客户端封装仅暴露 GET，非 GET 方法直接抛错。
+
+### 5.2 默认字段映射（内置兜底，可配置覆盖）
+
+| ServiceNow 字段 | 内部目标 | 说明 |
+|---|---|---|
+| `number` | `ticketNo` | 幂等键 |
+| `short_description` | `title` | |
+| `description` | `description` | 原文入库（含 PO#/Store Code 等） |
+| `sys_created_on` | `createTime` | 同时归一写 `submit_time` |
+| `caller_id`(display) | `reporterName` | display 模式下是邮箱/名，走既有邮箱→人员解析 |
+| `priority` | `internalPriority` | SN 1-5 → 既有 Level 0/A/B/C/D ↔ P0-P4 成对补齐规则 |
+| `state`(display) | 状态文本 | 走既有 `statusMappings` |
+| `assigned_to`(display) | `currentAssignee` | 人员解析（邮箱/姓名） |
+| `assignment_group`(display) | 处理组映射 / `internalOwner` 候选 | |
+| `u_dfi_subcategory`(display) | `ticketModle` 候选 | 走既有 `moduleMappings` |
+| `category`/`subcategory` | 项目识别辅助 | 走既有 `projectMappings` |
+| `task_effective_number` | 留档 + 一致性告警 | |
+| `sys_id` | `sourceRecordId` + 快照键 | |
+| 其余字段 | `raw_payload` 留档 | |
+
+- `ticketVender` 固定 `ServiceNow`（可配置），进既有字段识别链路（projectMappings/moduleMappings/商家关键词/门店映射全复用）；
+- sc_task 差异字段：`requested_for`→`reporterName`、`request_item`→留档，映射按表配置。
+
+## 6. 来源冲突策略（与 bitablePull 共存）
+
+问题：飞书多维表格中部分数据源自 ServiceNow，两条拉取链路可能对同一条业务工单交叉覆盖（状态/描述互冲、revision 反复递增刷屏）。
+
+设计（配置化，不写死）：
+
+- 判定键：既有管线已持久化的 `extra_data.external_sync.sync_state.sync_scene`；
+- snowPull 在快照检查后追加：按 ticketNo 命中已存在工单且其 `sync_scene == bitable_pull` 时：
+  - `conflictPolicy=skip`（**默认**）：跳过本单，记审计日志 `snow_conflict_bitable_owner`；
+  - `conflictPolicy=overwrite`：正常入库（SN 数据为准），日志可追溯；
+- 二期备选：bitablePull 对称加"SN 来源单跳过"开关（一期不动生产中的 bitablePull）；
+- **前提约束**：按 ticketNo 碰撞检测要求两条链路对同一业务单产出相同工单号；若 bitable 侧 ticketNo 是别的编号则检测不到，须从源头互斥两边的拉取范围（过滤条件），在过滤条件定稿时核对。
+
+## 7. 配置结构
+
+`ticket.sync.automation` 新增 `snowPull` 段（同步配置页"来源与拉取"分组新增卡片）：
+
+```json
+{
+  "snowPull": {
+    "enabled": false,
+    "instanceUrl": "https://dfiretailgroupdev.service-now.com",
+    "credentialBindingId": null,
+    "windowMinutes": 30,
+    "windowOverlapMultiplier": 3,
+    "pageSize": 200,
+    "conflictPolicy": "skip",
+    "tables": [
+      {
+        "table": "incident",
+        "enabled": true,
+        "queryOverride": "",
+        "fieldMappings": {},
+        "requiredFields": ["number", "sys_created_on", "caller_id"]
+      },
+      {
+        "table": "sc_task",
+        "enabled": false,
+        "queryOverride": "",
+        "fieldMappings": {},
+        "requiredFields": ["number", "sys_created_on"]
+      }
+    ]
+  }
+}
+```
+
+- `fieldMappings` 留空走内置默认（5.2 节），提供时覆盖（键 = ServiceNow 字段名，值 = 外部同步字段名或嵌套路径）；
+- `queryOverride` 非空时替换默认的 sys_updated_on 窗口条件（全量补数/自定义过滤入口，**配置项里不能持久保留 state 排除条件用于日常增量**）；
+- 凭证经 `credentialBindingId` 绑定系统凭证管理（账密不落配置明文）；
+- 场景开关：`场景×步骤开关总表` 新增 `snow_pull` 场景行（现有 4 场景变 5 场景），翻译/识别/AI/群推送等步骤开关复用既有读取逻辑。
+
+## 8. 定时任务与可靠性
+
+- 任务函数 `snow_pull_tickets`：`@register_job` 注册，按统一模板编写 docstring（参数表含全部 kwargs 别名与默认值、可解析 JSON 参数示例、注意事项、指向 `web/public/docs/job_tasks.md` 小节），契约测试 `test_job_doc_contracts.py` 防漏改；
+- 调度周期建议 5~15 分钟（与凭证保活同量级），`windowMinutes` 默认 30（≥ 周期 × 3）；
+- 单飞锁：同 bitablePull 模式，**锁 TTL 必须 ≥ 预估批次时长**（历史教训：bitable 拉取锁 TTL 不续租短于批次时长导致并发撞唯一键）；SN 窗口内单量小，TTL 取整批分页耗时上界再放宽一档；
+- 失败语义：
+  - HTTP 异常/超时：整轮记日志结束，下轮自动重试（拉取无状态，窗口重叠保证不漏）；
+  - 单条必填校验失败（`requiredFields` 缺失）：计 failedCount 不入库不阻断整批（同 bitablePull 5.1.11）；
+  - 认证失败（401）：记 `CREDENTIAL_EXPIRED` 类错误码并告警提示检查凭证；
+- 幂等：同一轮同一 sys_id 只入库一次；重跑靠快照哈希跳过。
+
+## 9. 只读护栏与安全
+
+- HTTP 封装仅暴露 GET 方法，非 GET 抛错；
+- Basic 头构造统一封装（`base64("user:pass")` UTF-8），密码仅存在于凭证管理，不落日志/配置/异常栈；
+- 服务账号建议 SN 侧仅授 incident/sc_task 读权限角色（不给写 ACL），权限层双保险；
+- 探测脚本 `scripts/test_snow_basic_auth.py`（内含真实账密）已加入 `.gitignore`，实施完成后删除。
+
+## 10. 一期边界与二期评论同步口径
+
+**一期不做评论同步**，原因与后续口径（✅ 二期已于 2026-11-26 实施）：
+
+- SN 的 `comments`（客户可见备注）/`work_notes`（内部工作日志）是 journal 字段：每次追加都会推高工单 `sys_updated_on` 并改变字段内容。若纳入工单载荷哈希，RTA Support 内部日志高频追加会反复触发整单重入库、revision+1、后处理重跑——把真正的状态变更淹没在噪声里。一期评论不进工单载荷、不进哈希，工单 revision 只反映工单字段变化；
+- **二期走独立评论通道**（不搭工单 revision 的车）：
+  - 数据源用 `sys_journal_field` 底表逐条查询（不用工单上的拼接全文）：`GET /api/now/table/sys_journal_field?sysparm_query=element_id=<工单sys_id>^element=comments^ORDERBYsys_created_on`，每条独立记录带 `sys_id/value/sys_created_by/sys_created_on`；服务账号需对该表读 ACL（管理员授权一次）；
+  - 幂等键 = `source_segment_key = snow:{journal_sys_id}`（journal sys_id 全局唯一），复用 `ticket_comment` 既有 `source_segment_key + source_content_hash` 双口径去重（飞书入站评论/stepReason 拆分同款机制），重复拉取只写一次；
+  - 工单范围 = 现有 sys_updated_on 增量窗口结果直接复用，对窗口内工单查窗口内新增条目；
+  - 评论写入不动工单 revision、不触发后处理链路；
+  - `work_notes` 含 SN 侧内部讨论（敏感性），**开关默认关**，`comments` 默认开，均入 `snowPull` 配置；
+- 增删双向：SN 侧删单不联动内部删除（内部工单生命周期独立）；
+- 附件不做（SN 附件接口二期评估）。
+
+## 11. 实施清单（待开工）
+
+| 文件/模块 | 内容 |
+|---|---|
+| `server/modules/ticket/service/sync/ticket_snow_pull_service.py` | 新子服务：HTTP 封装/窗口计算/分页/归一/映射/快照/冲突检查/入库调用 |
+| `server/module_task/`（工单任务模块） | `snow_pull_tickets` 任务函数 + `job_doc_util.py` 前缀归类 |
+| `server/modules/ticket/service/sync/` 配置读取 | `snowPull` 配置段解析与校验（camelCase 兼容，注意 before 校验器嵌套双键兼容的历史教训） |
+| `web/src/views/ticket/syncAutomation/index.vue` | "来源与拉取"分组新增 ServiceNow 拉取卡片（联动显示：只展示 enabled 需要维护的项） |
+| `web/public/docs/` | 用户说明文档 + `updates/history.md` 一句话摘要 |
+| 场景总表 | `snow_pull` 场景 × 步骤开关（后端配置结构 + 前端总表行） |
+| 测试 | 映射归一单测 / 快照跳过 / 冲突策略 / 双层查找（ticketNo 优先、sys_id 改号分支）/ 任务 docstring 契约 |
+
+## 12. 验证方案
+
+1. dev 实例小窗口（如 60 分钟）手动触发任务，核对入库工单与 SN 列表一致；
+2. 同条件重跑一轮，确认全部哈希跳过、revision 不变；
+3. 在 dev 上改一条测试单状态，下一轮确认内部工单状态更新且 revision+1；
+4. 构造一条 bitable 来源同 ticketNo 工单，确认 conflictPolicy=skip 生效并有审计日志；
+5. 改号分支用 mock 数据验证（sys_id 命中、ticketNo 不同 → 更新原单 + 告警）。
+
+## 参见
+
+- [工单外部同步与内网拉取流程](../flows/ticket-external-sync-flow.md)
+- [工单域](../entities/services/ticket-domain.md)

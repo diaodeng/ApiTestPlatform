@@ -173,6 +173,11 @@ class CredentialBindingService:
         elif model.business_type in {"ticket_log_pull", "ticket_remote_sync", "external_data_query"}:
             if model.projection_type not in {"http_header", "http_cookie"}:
                 return "工单业务绑定必须使用 HTTP Header 或 Cookie 投影"
+        elif model.business_type == "ticket_servicenow_pull":
+            if model.projection_type != "basic_auth":
+                return "ServiceNow 拉取绑定必须使用 basic_auth 投影"
+            if credential.credential_type != "basic_auth":
+                return "ServiceNow 拉取绑定必须引用 basic_auth 凭证"
         elif model.business_type == "jenkins":
             if model.projection_type != "basic_auth":
                 return "Jenkins 绑定必须使用 basic_auth 投影"

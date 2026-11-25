@@ -3,10 +3,40 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-11-24
+updated: 2026-11-26
 ---
 
 # 操作日志
+
+## [2026-11-26] FEATURE | ServiceNow 评论同步二期上线（snowPull.commentSync 独立通道）
+
+- 背景：一期评论不进工单载荷/哈希（journal 追加会推高 sys_updated_on，纳入哈希会让 RTA 内部日志高频刷出无意义 revision），评论按设计文档第 10 节口径走独立通道。设计口径：数据源 `sys_journal_field` 底表、幂等键 journal sys_id、写评论不动 revision/后处理、work_notes 默认关。
+- 实现：
+  - `_sync_table_comments`（ticket_service_now_pull_service）：工单范围=本轮窗口拉到的记录（快照跳过的单也走评论同步——评论追加使记录进窗口但工单哈希不含评论）；按 `get_ticket_by_no_sync` 解析内部工单并做 **snow_pull 来源门控**（`external_sync.sourceSystem==snow_pull`，防止 SN 备注挂到外部推送/多维表格来源的同号工单）；journal 批量查询 `element_idIN<ids>^elementINcomments[,work_notes]^sys_created_on>=窗口起点^ORDERBYsys_created_on`（offset 分页防循环复用）；逐条经 `TicketCommentCoreService.upsert_synced_comment` 幂等写入（幂等键 `sha256(snow_comment|{element_id}|{journal_sys_id})`，与 bitable_comment 键同构；content_hash 双口径；`work_notes`→`is_internal=True`；评论人取 display_value 的 `sys_created_by`）。
+  - HTTP 层抽出通用 `_request_service_now_list`（工单/ journal 共用，GET-only 护栏保留在通用层）；窗口起点抽 `_resolve_window_start`（工单增量与评论增量共用）。
+  - 配置 `snowPull.commentSync`（enabled 默认 False / includeWorkNotes 默认 False）+ 任务 kwargs commentSync 别名 + docstring 参数行 + 前端卡片两个开关（work_notes 随主开关禁用联动）。
+  - 摘要 `commentSync: {queriedTickets/journalCount/created/updated/skipped}` 进任务日志；评论段异常只记 failures 不影响工单数据。
+- 测试：`test_ticket_service_now_pull.py` 增至 29 用例（幂等键稳定/来源门控三种/未启用空摘要/无门控工单零外呼/journal 写入参数与 is_internal/查询条件 elementIN 构造/跨轮幂等键不变），相关套件 142 passed；ruff 清零。
+- 文档：ticket-sync-automation.md 6.6 补 commentSync 机制表、job_tasks.md 参数与注意、history.md 一句话摘要、设计文档状态改 phase1-phase2-implemented。
+- 教训：bash heredoc 追加大段代码到已有文件不可靠（尾部截断+EOF 警告，本次实际"写入成功但缺结尾"），写文件一律用编辑工具；journal 批查用 `element_idIN` 一次覆盖本批工单比逐单查询少 N-1 次外呼，IN 列表键（sys_id）无逗号注入风险。
+
+## [2026-11-25] FEATURE | ServiceNow 工单拉取（snowPull）一期上线
+
+- 背景：对方下发对接文档（dev 实例 `dfiretailgroupdev.service-now.com` + 专用服务账号 `rta_api_service_account`），需要把 SN 工单定时只读拉取入库流转。此前探查确认 Table API 边界支持 Basic 认证（401 + WWW-Authenticate），个人账号 Basic 被拒属账号策略而非实例禁用；完整设计见 `wiki/features/ticket-snow-pull-design.md`。
+- 实现（复用 bitablePull 模式，5 场景化）：
+  - 新子服务 `modules/ticket/service/sync/ticket_service_now_pull_service.py`：GET-only 护栏（非 GET 抛错）、httpx 同步客户端、`sysparm_display_value=true` 拉显示值、`sysparm_offset` 分页（seen_offsets 防循环 + 单表最大 200 页熔断）、优先级"3 - Moderate"取前导数字映射 P0-P4、默认字段映射内置 + tables[].fieldMappings 覆盖、ticketVender 固定 ServiceNow、模块/描述兜底、快照哈希只吃映射后白名单字段（SN 内部噪声字段剔除）。
+  - 幂等三层：ticketNo（=number）权威主键；sys_id 辅助兜底（新 DAO `get_ticket_by_source_record_sync` 走 MySQL JSON_EXTRACT 查 `external_sync.sourceRecordId`）；号查不到但 sys_id 命中走"改号分支"更新原工单 ticket_no + 强告警，绝不新建（兜住 dev/prod 双实例同号不同 sys_id 与 SN 真改号两种场景）。
+  - 变更检测：增量查询按 `sys_updated_on` 时间窗（windowMinutes×重叠倍数），⚠️绝不能用 stateNOT IN6,7,8 做日常增量（工单关闭那一跳后会永远拉不到）；快照未变化跳过不递增 revision。
+  - 来源冲突：conflictPolicy=skip（默认）——ticketNo 命中的存量单 `sync_state.sync_scene==bitable_pull` 时跳过并记 `snow_conflict_bitable_owner` 审计日志，防止与飞书多维表格拉取（部分数据源自 SN）交叉覆盖；历史工单无 sync_scene 按 sourceSystem 推断。
+  - 场景 4→5：automationConfig/translateConfig/aiClassification/aiSyncExtract/groupPush 五个配置段新增 SnowPull 场景键（默认全 False），scene_map 落点四处（automation_service/post_process×2/group_push）+ auto_classification 分支 + group_push 场景推断合法集合；前端场景总表加「ServiceNow拉取」列，useSyncConfig 三处（默认值/回填/保存归一化）+ index.vue 场景常量。
+  - 凭证：凭证绑定新业务类型 `ticket_servicenow_pull`（Save/Option 两个 Literal + validate_binding 强制 basic_auth 投影 + basic_auth 凭证类型），拉取时经 `CredentialResolveService.resolve_http_headers_sync` 解析 Authorization 头，账密不落配置明文。
+  - 定时任务 `module_task.scheduler_maintenance.pull_service_now_ticket_sync`（docstring 契约模板全量、`_build_service_now_pull_config_override` 平铺/嵌套双写法兼容）+ job_tasks.md 小节。
+- 前端：同步配置页"来源与拉取"新增 ServiceNow 拉取卡片（实例地址/凭证绑定/窗口/分页/冲突策略/强制同步/双表开关+查询覆盖+字段映射编辑器，SN 字段下拉 17 项 allow-create）；SFC 编译校验通过。
+- 测试：`tests/test_ticket_service_now_pull.py` 20 用例（转换/快照/冲突/改号分支/查询/配置归一化）+ 契约测试，相关套件 109 passed；ruff 本会话文件清零（存量文件历史行不动）。
+- 文档：ticket-sync-automation.md 6.6 节、job_tasks.md「ServiceNow 工单拉取」、home.md 导航、updates/history.md 一句话摘要。
+- 部署：服务端重启 + Web 重建 dist + 凭证管理创建绑定；⚠️实施前卡点仍是 `rta_api_service_account` 真实密码未到手，上线前需先打通连通性（探测脚本 scripts/test_snow_basic_auth.py 已 gitignore）。
+- 教训：①外部同步模型别名双轨——`ticketVender/ticketModle/ticketStatus` 等外部字段不是模型属性，必须走 top_level_alias_map 转成 projectName/moduleName/status 再 model_validate（测试断言用 project_name 抓到了该缺口）；②display_value=true 下引用字段值是显示文本（priority 是"3 - Moderate"不是"3"），按原始值设计映射表会整体失效；③批量给既有配置段加场景键时，default/normalize/bool 强转/前端三处必须一一对应，漏一处保存即丢键；④编辑大文件时 old_string 包含函数签名的替换极易误删函数体（本次误删 pull_feishu_bitable_ticket_sync 签名后及时恢复，教训=对函数定义级别的替换要最小化锚点）。
+- 二期预留：评论同步走 `sys_journal_field` 底表 + journal sys_id 幂等键（`source_segment_key=snow:{sys_id}` 复用 ticket_comment 双口径去重），work_notes 默认关；口径已写入设计文档第 10 节。
 
 ## [2026-11-24] REFACTOR | docs 更新记录收缩为单文件一句话摘要（方案A）
 

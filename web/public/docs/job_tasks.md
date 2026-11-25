@@ -106,6 +106,34 @@
 
 - **注意**：全局配置已在工单同步配置维护时，任务参数建议留空。
 
+### ServiceNow 工单拉取
+
+- **调用方法**：`module_task.scheduler_maintenance.pull_service_now_ticket_sync`
+- **功能**：从 ServiceNow 实例（Table API，只读 GET）按 `sys_updated_on` 时间窗增量拉取工单并同步进本系统，工单号以 SN `number` 为准；状态/内容变化自动更新，不重复建单。
+- **参数**：均可选，留空使用「工单同步配置 → ServiceNow 拉取」配置；支持 `snowPull` 嵌套对象或平铺字段。
+
+| 参数 | 类型 | 说明 |
+| ---- | ---- | ---- |
+| enabled | 布尔 | 是否启用本任务链路 |
+| instanceUrl | 字符串 | ServiceNow 实例地址覆盖 |
+| credentialBindingId | 字符串 | Basic 认证凭证绑定 ID 覆盖 |
+| windowMinutes | 数字 | 增量窗口基数（分钟），实际窗口=该值×重叠倍数 |
+| windowOverlapMultiplier | 数字 | 窗口重叠倍数（默认 3） |
+| pageSize | 数字 | 单页条数 |
+| conflictPolicy | 字符串 | 来源冲突策略：skip / overwrite |
+| tables | 对象 | 表配置列表覆盖（table/enabled/queryOverride/fieldMappings） |
+| commentSync | 对象 | 评论同步覆盖：`{"enabled": true, "includeWorkNotes": false}` |
+| forceSync | 布尔 | 跳过快照增量判断强制同步 |
+| automation | 对象 | 同步后自动化配置覆盖 |
+
+- **参数示例**：
+
+```json
+{"enabled": true, "windowMinutes": 30, "pageSize": 200, "forceSync": false}
+```
+
+- **注意**：增量查询按 `sys_updated_on` 时间窗进行，不要在 queryOverride 里用 state 排除条件做日常增量（否则工单关闭事件会漏拉）；全量补数时临时放宽某表 queryOverride 并开启 forceSync，跑完恢复。任务日志的 skipReasons 含 `snapshot_not_changed`（快照未变化）与 `snow_conflict_bitable_owner`（与多维表格拉取来源冲突跳过）。commentSync 启用时按 SN journal 底表（sys_journal_field）幂等同步工单备注（独立评论通道，不动工单版本；work_notes 默认不同步）。详见[工单同步配置](ticket-sync-automation.md)。
+
 ### 多维表格记录评论拉取
 
 - **调用方法**：`module_task.scheduler_maintenance.pull_feishu_bitable_record_comments`

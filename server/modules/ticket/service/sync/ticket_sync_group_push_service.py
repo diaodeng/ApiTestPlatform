@@ -223,14 +223,14 @@ class TicketSyncGroupPushService:
         """
         从同步元数据解析工单最近一次入库的同步场景。
         优先读取入库时持久化的 sync_state.sync_scene；历史工单没有该字段时按来源系统推断：
-        feishu_bitable_pull -> bitable_pull，manual_create -> manual_create，
+        feishu_bitable_pull -> bitable_pull，snow_pull -> snow_pull，manual_create -> manual_create，
         其余保持 external_sync（远端拉取的来源系统可配置，无法与外部推送稳定区分）。
         :param meta: 同步元数据
         :return: 同步场景编码
         """
         sync_state = meta.get("sync_state") if isinstance(meta.get("sync_state"), dict) else {}
         persisted_scene = str(sync_state.get("sync_scene") or "").strip()
-        if persisted_scene in {"external_sync", "remote_pull", "bitable_pull", "manual_create"}:
+        if persisted_scene in {"external_sync", "remote_pull", "bitable_pull", "manual_create", "snow_pull"}:
             return persisted_scene
         source_system = str(
             meta.get("sourceSystem")
@@ -241,6 +241,8 @@ class TicketSyncGroupPushService:
             return "bitable_pull"
         if source_system == "manual_create":
             return "manual_create"
+        if source_system == "snow_pull":
+            return "snow_pull"
         return "external_sync"
 
     @classmethod
@@ -1431,6 +1433,7 @@ class TicketSyncGroupPushService:
             "remote_pull": "sendAfterRemotePull",
             "bitable_pull": "sendAfterBitablePull",
             "manual_create": "sendAfterManualCreate",
+            "snow_pull": "sendAfterSnowPull",
         }
         config_key = scene_map.get(sync_scene)
         if config_key:

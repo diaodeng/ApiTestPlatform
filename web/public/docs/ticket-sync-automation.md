@@ -300,6 +300,48 @@ POS/SCO 建议在自定义提示词中明确写成“收银机机台编号”，
 
 **补齐与跳过规则（2026-10-05 起）**：邮箱补齐按"同 recordId 且人员未变化"幂等——首次入库查询多维表格提取三类邮箱并写入工单字段映射快照；后续同一记录再次同步时，若工单映射快照中的报告人/当前处理人/内部负责人姓名与本次一致、且本次载荷携带的邮箱（如有）也一致，则跳过多维表格查询，并直接回填存量邮箱参与本次人员识别，保证处理人 ID 与显示名和首次入库一致。若检测到人员姓名（或邮箱）变化，会自动重新查询多维表格补齐新人员邮箱，处理人随之切换为新人员，避免出现"ID 是旧人、显示名是新人"的错位。
 
+### 6.6 ServiceNow 拉取（snowPull）
+
+从 ServiceNow 实例（Table API，只读 GET）定时拉取工单入库；工单号以 SN `number` 为幂等键，SN 的 `sys_id` 作为对方系统唯一 ID 留档（`extra_data.external_sync.sourceRecordId`）。
+
+| 配置项 | 说明 | 默认值 |
+| --- | --- | --- |
+| 启用 ServiceNow 拉取 | 总开关，关闭时定时任务直接跳过 | 关 |
+| 实例地址 | 如 `https://dfiretailgroupdev.service-now.com`（不带尾斜杠） | 空（必填） |
+| 凭证绑定 | 选择「统一凭证管理」中 basic_auth 投影、业务类型 `ticket_servicenow_pull` 的账密绑定 | 空（必填） |
+| 增量窗口(分钟) | 增量窗口基数，实际窗口=该值×重叠倍数；按 `sys_updated_on` 增量拉取 | 30 |
+| 窗口重叠倍数 | 覆盖调度间隔边界与时钟偏差；重复拉到的靠快照哈希去重，零成本 | 3 |
+| 分页大小 | Table API 单页条数 | 200 |
+| 来源冲突策略 | 存量单由多维表格拉取维护时：skip=跳过并记日志（默认，防交叉覆盖）/ overwrite=以 SN 数据为准 | skip |
+| 强制同步 | 跳过快照去重强制重入库（全量补数用） | 关 |
+| 表配置（incident/sc_task） | 每张表独立"拉取/停用"开关 + 查询覆盖 + 字段映射 | incident 开、sc_task 停 |
+
+要点与注意事项：
+
+- **增量不用 state 过滤**：默认按 `sys_updated_on` 时间窗增量，保证工单关闭（state 变为 Resolved/Closed/Cancelled）那一跳也能被拉到。查询覆盖（queryOverride）非空时整体替换默认窗口条件，仅用于全量补数/自定义过滤，日常增量不要填 state 排除条件。
+- **全量/历史补数**：临时把某表"查询覆盖"改为宽松条件（如 `sys_created_on>=2026-01-01 00:00:00`）并开启"强制同步"，跑完恢复配置。
+- **字段映射**：留空使用内置默认映射（`number→ticketNo`、`short_description→title`、`description→description`、`sys_created_on→createTime`、`caller_id→reporterName`、`caller_id.email→reporterEmail`、`assigned_to→currentAssigneeName`、`assigned_to.email→currentAssigneeEmail`、`assignment_group→internalOwner`、`u_dfi_subcategory→ticketModle`、`state→ticketStatus`）；拉取统一加 `sysparm_display_value=true`，返回人名/组名/状态显示文本。优先级按 SN 数字编码映射为内部 P 码（1→P0、2→P1、3→P2、4→P3、5→P3，可通过 `snowPull.priorityMappings` 覆盖）。
+- **不重复建单保证**：先按工单号查存量，命中即更新；查不到时按 sys_id 兜底，若 sys_id 命中但单号变化（SN 侧改号，极端场景）会更新原工单号并记强告警，绝不另建新单。`task_effective_number` 与 number 不一致时仅告警不切键。
+- **变化感知**：拉取后按映射后业务字段（标题/描述/状态/优先级/人员/模块等白名单）计算快照哈希，未变化跳过（revision 不变），变化才重新入库 revision+1；SN 内部字段（sys_updated_by 等）抖动不触发无意义更新。
+- **场景开关**：入库流程页签"场景 × 步骤 开关总表"的「ServiceNow拉取」列控制该场景的 AI 提取/翻译/AI 分类/自动识别/自动拉日志/自动 AI 分析/群推送。
+- **凭证准备**：先在「统一凭证管理」创建 basic_auth 类型凭证（用户名/密码）并新建绑定（业务类型 `ticket_servicenow_pull`、投影 `basic_auth`），再在本卡片选择绑定；建议该服务账号在 SN 侧只授只读角色。
+
+**同步 SN 备注评论（commentSync，二期）**：
+
+| 配置项 | 说明 | 默认值 |
+| --- | --- | --- |
+| 同步SN备注评论 | 独立评论通道总开关；按 SN journal 底表 `sys_journal_field` 逐条同步为工单评论 | 关 |
+| 包含内部工作日志 | 是否同时同步 `work_notes`（SN 侧内部讨论，敏感） | 否 |
+
+机制说明：
+
+- **数据源**：`GET /api/now/table/sys_journal_field` 按 `element_idIN<本批工单sys_id>^elementINcomments[,work_notes]^sys_created_on>=<窗口起点>` 批量查询，每条 journal 记录对应一条内部评论；需要服务账号对 `sys_journal_field` 有读 ACL（管理员授权一次）。
+- **幂等**：评论幂等键 = `snow_comment|{工单sys_id}|{journal_sys_id}`（journal sys_id 全局唯一），配合内容哈希双口径去重——同一备注无论重拉多少次只写一次，已写入的评论内容变化会更新而不是重复新增。
+- **独立通道**：评论写入不动工单版本（revision）、不触发翻译/AI 等后处理链路；工单增量按 `sys_updated_on` 窗口照常运行（评论追加会推高 sys_updated_on 使记录进窗口，但工单哈希不含评论，两者互不干扰）。
+- **来源门控**：评论只同步给 snow_pull 链路维护的工单（`external_sync.sourceSystem=snow_pull`），不会挂到外部推送或多维表格来源的同号工单上。
+- **显示与统计**：评论人取 journal 的 `sys_created_by`（显示名）；`work_notes` 评论标记为内部评论；任务摘要 `commentSync` 字段输出 queriedTickets/journalCount/created/updated/skipped。
+- **默认口径**：`comments`（客户可见备注）随开关启用同步；`work_notes` 需手动开启"包含内部工作日志"。
+
 ---
 
 ## 七、通知任务页签

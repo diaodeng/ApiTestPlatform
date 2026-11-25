@@ -78,6 +78,7 @@ updated: 2026-11-09
 - [Web 前端响应式改造清单（含操作列下拉化）](features/web-responsive-refactor-plan.md)
 - [工单AI诊断分层配置与MCP按需拉取方案](features/ticket-ai-diag-config-and-mcp.md)
 - [工单图片信息识别与AI分析注入（一期设计）](features/ticket-ai-image-recognition.md)
+- [ServiceNow 工单拉取（snowPull）完整设计](features/ticket-snow-pull-design.md)
 
 ## 流程
 

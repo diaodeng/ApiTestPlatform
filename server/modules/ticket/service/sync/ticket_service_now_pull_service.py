@@ -1,0 +1,1063 @@
+"""
+工单 ServiceNow 拉取服务（snowPull）。
+
+该服务只负责 ServiceNow Table API 拉取、编码查询窗口计算、字段映射、快照去重与来源冲突检查；
+真正的工单入库和延后后处理继续调用 TicketSyncService 的同步主链路，避免复制外部同步业务逻辑。
+
+设计要点（详见 wiki/features/ticket-snow-pull-design.md）：
+1. 只读护栏：HTTP 封装仅允许 GET，非 GET 直接抛错；
+2. 幂等：ticketNo（=SN number）为权威主键，sys_id 辅助核对；
+3. 变更检测：sys_updated_on 时间窗增量 + 映射后载荷白名单快照哈希；
+4. 来源冲突：ticketNo 命中存量单属于 bitable_pull 场景且 policy=skip 时跳过。
+"""
+
+import hashlib
+import json
+from datetime import datetime, timedelta
+from typing import Any
+
+import httpx
+from sqlalchemy.orm import Session
+
+from module_admin.entity.vo.user_vo import CurrentUserModel
+from modules.credential.service.credential_resolve_service import CredentialResolveService
+from modules.ticket.dao.ticket_dao import TicketDao
+from modules.ticket.entity.do.ticket_do import Ticket
+from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel, TicketSyncAutomationModel
+from modules.ticket.service.collaboration.ticket_comment_core_service import TicketCommentCoreService
+from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+from modules.ticket.service.sync.ticket_sync_post_process_service import TicketSyncPostProcessService
+from modules.ticket.service.sync.ticket_sync_service import TicketSyncService
+from modules.ticket.util.sync_util import SyncUtil
+from modules.ticket.util.ticket_person_alias_util import complete_assignee_alias_pair
+from modules.ticket.util.ticket_priority_util import complete_ticket_priority_pair
+from utils.log_util import logger
+
+
+class TicketServiceNowPullService:
+    """
+    工单 ServiceNow 拉取服务。
+
+    与 TicketBitablePullService 同构：run_service_now_pull_services 为主入口，
+    build_service_now_pull_sync_object 负责 SN 记录到外部同步模型的转换，
+    should_skip_service_now_pull_record 负责快照去重判断。
+    """
+
+    # 来源系统标识与同步场景编码（与场景×步骤开关总表的 snow_pull 列对应）
+    SOURCE_SYSTEM = "snow_pull"
+    SYNC_SCENE = "snow_pull"
+    # 分页循环防护：单表单轮最大页数，超出按异常截断记日志
+    MAX_PAGES_PER_TABLE = 200
+
+    @classmethod
+    def build_system_current_user(cls) -> CurrentUserModel:
+        """
+        构造后台任务使用的系统用户上下文。
+
+        :return: 包含空权限、空角色和 system 用户信息的当前用户模型。
+        """
+        return CurrentUserModel.model_validate(cls.build_system_current_user_payload())
+
+    @classmethod
+    def build_system_current_user_payload(cls) -> dict[str, Any]:
+        """
+        构造可跨 Celery 序列化的系统用户载荷。
+
+        :return: 满足 CurrentUserModel 校验要求的用户字典。
+        """
+        return {
+            "permissions": [],
+            "roles": [],
+            "user": {"userId": 0, "userName": "system", "nickName": "system"},
+        }
+
+    @classmethod
+    def normalize_current_user_payload(cls, current_user_payload: dict[str, Any] | None) -> dict[str, Any]:
+        """
+        归一化延后后处理任务的当前用户载荷。
+
+        :param current_user_payload: Celery 或本地后台任务传入的当前用户字典。
+        :return: 补齐 permissions、roles 和 user 后的当前用户字典。
+        """
+        payload = dict(current_user_payload or {})
+        payload.setdefault("permissions", [])
+        payload.setdefault("roles", [])
+        user_payload = payload.get("user")
+        if isinstance(user_payload, dict):
+            payload["user"] = {
+                "userId": user_payload.get("userId", user_payload.get("user_id")),
+                "userName": user_payload.get("userName", user_payload.get("user_name")),
+                "nickName": user_payload.get("nickName", user_payload.get("nick_name")),
+            }
+        else:
+            payload["user"] = cls.build_system_current_user_payload()["user"]
+        return payload
+
+    @classmethod
+    def run_service_now_pull_services(
+        cls,
+        db: Session,
+        *,
+        trigger_source: str,
+        current_user: CurrentUserModel | None = None,
+        service_now_pull_override: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """
+        执行 ServiceNow 工单拉取并复用外部同步逻辑入库。
+
+        :param db: 数据库会话。
+        :param trigger_source: 触发来源，支持 manual/scheduler。
+        :param current_user: 当前用户，定时任务场景可为空。
+        :param service_now_pull_override: 任务级覆盖配置（支持 snowPull 嵌套或平铺两种写法）。
+        :return: 执行结果摘要。
+        """
+        config = TicketSyncConfigService.load_sync_config_sync(db)
+        pull_config = TicketSyncConfigService.normalize_service_now_pull_config(config.get("snowPull"))
+
+        task_automation_override: dict[str, Any] | None = None
+        if isinstance(service_now_pull_override, dict):
+            nested_override = (
+                service_now_pull_override.get("snowPull")
+                if isinstance(service_now_pull_override.get("snowPull"), dict)
+                else service_now_pull_override
+            )
+            if isinstance(nested_override, dict) and isinstance(nested_override.get("automation"), dict):
+                task_automation_override = dict(nested_override["automation"])
+            pull_config = TicketSyncConfigService.merge_non_empty_runtime_override(pull_config, nested_override)
+        pull_config = TicketSyncConfigService.normalize_service_now_pull_config(pull_config)
+
+        if not pull_config.get("enabled"):
+            logger.info(f"ServiceNow 工单拉取已跳过: enabled=false, trigger={trigger_source}")
+            return {"triggerSource": trigger_source, "skipped": True, "skipReason": "ServiceNow 拉取未启用"}
+
+        enabled_tables = [item for item in pull_config.get("tables") or [] if item.get("enabled")]
+        config_errors: list[str] = []
+        if not str(pull_config.get("instanceUrl") or "").strip():
+            config_errors.append("instanceUrl")
+        if not str(pull_config.get("credentialBindingId") or "").strip():
+            config_errors.append("credentialBindingId")
+        if not enabled_tables:
+            config_errors.append("tables.enabled")
+        if config_errors:
+            return {
+                "triggerSource": trigger_source,
+                "skipped": True,
+                "skipReason": f"ServiceNow 拉取配置不完整: {', '.join(config_errors)}",
+                "configErrors": config_errors,
+            }
+
+        force_sync = SyncUtil.to_bool(pull_config.get("forceSync"), False)
+        required_fields = TicketSyncConfigService.derive_required_fields_from_external_field_model(
+            config.get("externalFieldModel")
+        )
+        summary = {
+            "triggerSource": trigger_source,
+            "skipped": False,
+            "forceSync": force_sync,
+            "conflictPolicy": pull_config.get("conflictPolicy"),
+            "recordCount": 0,
+            "syncedCount": 0,
+            "skippedCount": 0,
+            "failedCount": 0,
+            "skipReasons": {},
+            "failures": [],
+        }
+        fallback_user = current_user or cls.build_system_current_user()
+        deferred_current_user_payload = (
+            cls.build_system_current_user_payload()
+            if current_user is None
+            else cls.normalize_current_user_payload(current_user.model_dump())
+        )
+        automation_model = (
+            TicketSyncAutomationModel.model_validate(task_automation_override)
+            if task_automation_override is not None
+            else None
+        )
+
+        # 凭证绑定解析出 Basic 认证头（绑定校验强制 basic_auth 投影，账密不落配置明文）
+        instance_url = str(pull_config.get("instanceUrl") or "").strip().rstrip("/")
+        try:
+            auth_headers = CredentialResolveService.resolve_http_headers_sync(
+                db,
+                pull_config.get("credentialBindingId"),
+                target_url=instance_url,
+            )
+        except Exception as exc:
+            logger.error(
+                f"ServiceNow 拉取凭证绑定解析失败: "
+                f"binding_id={pull_config.get('credentialBindingId')}, error={exc}"
+            )
+            summary["failedCount"] += 1
+            summary["failures"].append({"reason": "credential_resolve_failed", "detail": str(exc)})
+            return summary
+        request_headers = {"Accept": "application/json", "User-Agent": "api-test-platform-snow-pull/1.0"}
+        request_headers.update(auth_headers)
+
+        for table_config in enabled_tables:
+            table = str(table_config.get("table") or "").strip()
+            if not table:
+                continue
+            table_summary = cls._pull_single_table(
+                db,
+                pull_config=pull_config,
+                table_config=table_config,
+                table=table,
+                instance_url=instance_url,
+                request_headers=request_headers,
+                automation_model=automation_model,
+                required_fields=required_fields,
+                fallback_user=fallback_user,
+                deferred_current_user_payload=deferred_current_user_payload,
+                force_sync=force_sync,
+            )
+            cls._merge_table_summary(summary, table_summary)
+
+        logger.info(
+            f"ServiceNow 工单拉取完成: trigger={trigger_source}, queried={summary.get('recordCount')} "
+            f"synced={summary.get('syncedCount')} skipped={summary.get('skippedCount')} "
+            f"failed={summary.get('failedCount')}"
+        )
+        return summary
+
+    @classmethod
+    def _merge_table_summary(cls, summary: dict[str, Any], table_summary: dict[str, Any]) -> None:
+        """把单表执行摘要合并进总摘要（累加计数、合并原因与失败明细）。"""
+        for count_key in ("recordCount", "syncedCount", "skippedCount", "failedCount"):
+            summary[count_key] = int(summary.get(count_key) or 0) + int(table_summary.get(count_key) or 0)
+        for reason, count in (table_summary.get("skipReasons") or {}).items():
+            summary["skipReasons"][reason] = int(summary["skipReasons"].get(reason) or 0) + int(count)
+        summary.setdefault("failures", []).extend(table_summary.get("failures") or [])
+
+    @classmethod
+    def _pull_single_table(
+        cls,
+        db: Session,
+        *,
+        pull_config: dict[str, Any],
+        table_config: dict[str, Any],
+        table: str,
+        instance_url: str,
+        request_headers: dict[str, str],
+        automation_model: TicketSyncAutomationModel | None,
+        required_fields: list[str] | None,
+        fallback_user: CurrentUserModel,
+        deferred_current_user_payload: dict[str, Any],
+        force_sync: bool,
+    ) -> dict[str, Any]:
+        """
+        拉取单张 ServiceNow 表并逐条入库。
+
+        :return: 该表的执行摘要（recordCount/syncedCount/skippedCount/failedCount/skipReasons/failures）。
+        """
+        table_summary: dict[str, Any] = {
+            "recordCount": 0,
+            "syncedCount": 0,
+            "skippedCount": 0,
+            "failedCount": 0,
+            "skipReasons": {},
+            "failures": [],
+        }
+        query = cls.build_service_now_query(pull_config, table_config)
+        page_size = int(pull_config.get("pageSize") or 200)
+        # 本轮窗口内处理的记录清单（sys_id, ticket_no），供评论同步段按批查询 journal
+        processed_records: list[tuple[str, str]] = []
+        # 分页循环：offset 前进直到返回不足一页；seen_offsets 防御异常服务端重复返回同页
+        offset = 0
+        seen_offsets: set[int] = set()
+        try:
+            while True:
+                if offset in seen_offsets:
+                    logger.error(f"ServiceNow 拉取分页循环熔断: table={table}, offset={offset}")
+                    table_summary["failedCount"] += 1
+                    table_summary["failures"].append({"table": table, "reason": "pagination_loop_detected"})
+                    break
+                seen_offsets.add(offset)
+                records, has_more = cls._request_service_now_records(
+                    instance_url=instance_url,
+                    table=table,
+                    query=query,
+                    page_size=page_size,
+                    offset=offset,
+                    headers=request_headers,
+                )
+                table_summary["recordCount"] += len(records)
+                for record in records:
+                    record_sys_id = str(record.get("sys_id") or "").strip()
+                    record_no = str(record.get("number") or "").strip()
+                    if record_sys_id and record_no:
+                        processed_records.append((record_sys_id, record_no))
+                    cls._sync_single_record(
+                        db,
+                        record=record,
+                        table=table,
+                        pull_config=pull_config,
+                        table_config=table_config,
+                        automation_model=automation_model,
+                        required_fields=required_fields,
+                        fallback_user=fallback_user,
+                        deferred_current_user_payload=deferred_current_user_payload,
+                        force_sync=force_sync,
+                        summary=table_summary,
+                    )
+                if not has_more:
+                    break
+                offset += page_size
+                if len(seen_offsets) >= cls.MAX_PAGES_PER_TABLE:
+                    logger.error(f"ServiceNow 拉取超出单轮最大页数: table={table}, pages={len(seen_offsets)}")
+                    table_summary["failedCount"] += 1
+                    table_summary["failures"].append({"table": table, "reason": "max_pages_exceeded"})
+                    break
+        except Exception as exc:
+            # 表级异常（网络/认证等）：记入摘要后结束该表，不阻断其他表
+            logger.exception(f"ServiceNow 拉取单表失败: table={table}, error={exc}")
+            table_summary["failedCount"] += 1
+            table_summary["failures"].append({"table": table, "reason": str(exc)})
+        # 评论同步段（二期，独立通道）：不依赖工单是否入库更新，只要窗口内记录的工单存在即同步
+        try:
+            comment_summary = cls._sync_table_comments(
+                db,
+                pull_config=pull_config,
+                table=table,
+                instance_url=instance_url,
+                request_headers=request_headers,
+                processed_records=processed_records,
+                page_size=page_size,
+            )
+            if comment_summary:
+                table_summary["commentSync"] = comment_summary
+        except Exception as exc:
+            # 评论同步失败不影响工单数据，只记日志与失败明细
+            logger.exception(f"ServiceNow 评论同步失败: table={table}, error={exc}")
+            table_summary["failures"].append({"table": table, "reason": f"comment_sync_failed: {exc}"})
+        return table_summary
+
+    @classmethod
+    def _sync_single_record(
+        cls,
+        db: Session,
+        *,
+        record: dict[str, Any],
+        table: str,
+        pull_config: dict[str, Any],
+        table_config: dict[str, Any],
+        automation_model: TicketSyncAutomationModel | None,
+        required_fields: list[str] | None,
+        fallback_user: CurrentUserModel,
+        deferred_current_user_payload: dict[str, Any],
+        force_sync: bool,
+        summary: dict[str, Any],
+    ) -> None:
+        """
+        单条 ServiceNow 记录的转换、去重、冲突检查与入库（异常兜底到 failures，不中断整批）。
+        """
+        summary["recordCount"] = summary.get("recordCount", 0)
+        sys_id = str(record.get("sys_id") or "").strip()
+        sync_object = cls.build_service_now_pull_sync_object(
+            record=record,
+            table=table,
+            config=pull_config,
+            table_config=table_config,
+            required_fields=required_fields,
+        )
+        if not sync_object:
+            summary["failedCount"] += 1
+            summary["failures"].append({"recordId": sys_id, "table": table, "reason": "record_to_sync_object_failed"})
+            return
+        sync_object = sync_object.model_copy(update={"automation": automation_model})
+
+        # 双层查找：ticketNo 权威，sys_id 辅助（含改号分支与冲突策略），详见设计文档第 3/6 节
+        existing_ticket, lookup_note = cls._resolve_existing_ticket(
+            db,
+            ticket_no=sync_object.ticket_no,
+            sys_id=sys_id,
+        )
+        if lookup_note:
+            # 改号分支已把旧工单号更新为新号；此处记录强告警供人工审计
+            logger.warning(f"ServiceNow 工单改号分支: {lookup_note}")
+        if not force_sync:
+            should_skip, skip_reason = cls.should_skip_service_now_pull_record(
+                existing_ticket=existing_ticket,
+                sync_object=sync_object,
+            )
+            if should_skip:
+                summary["skippedCount"] += 1
+                summary["skipReasons"][skip_reason] = int(summary["skipReasons"].get(skip_reason) or 0) + 1
+                return
+        conflict_skip, conflict_reason = cls.resolve_service_now_conflict(
+            existing_ticket=existing_ticket,
+            conflict_policy=str(pull_config.get("conflictPolicy") or "skip"),
+        )
+        if conflict_skip:
+            summary["skippedCount"] += 1
+            summary["skipReasons"][conflict_reason] = int(summary["skipReasons"].get(conflict_reason) or 0) + 1
+            return
+        try:
+            result = TicketSyncService.sync_external_ticket(
+                db,
+                sync_object,
+                fallback_user,
+                cls.SYNC_SCENE,
+            )
+            if result.is_success:
+                summary["syncedCount"] += 1
+                deferred_dispatch = TicketSyncPostProcessService.dispatch_deferred_sync_post_process_task(
+                    sync_object.model_dump(),
+                    deferred_current_user_payload,
+                    cls.SYNC_SCENE,
+                )
+                if deferred_dispatch.get("mode") != TicketSyncPostProcessService.CELERY_DISPATCH_MODE:
+                    TicketSyncPostProcessService.run_deferred_sync_post_process(
+                        sync_object.model_dump(),
+                        deferred_current_user_payload,
+                        cls.SYNC_SCENE,
+                    )
+            else:
+                summary["failedCount"] += 1
+                summary["failures"].append(
+                    {"recordId": sys_id, "ticketNo": sync_object.ticket_no, "reason": result.message}
+                )
+        except Exception as exc:
+            logger.exception(
+                f"ServiceNow 工单入库失败: sys_id={sys_id}, ticket_no={sync_object.ticket_no}, error={exc}"
+            )
+            summary["failedCount"] += 1
+            summary["failures"].append(
+                {"recordId": sys_id, "ticketNo": sync_object.ticket_no, "reason": str(exc)}
+            )
+
+    @classmethod
+    def _resolve_existing_ticket(
+        cls,
+        db: Session,
+        *,
+        ticket_no: str,
+        sys_id: str,
+    ) -> tuple[Ticket | None, str]:
+        """
+        双层查找已存在工单：先按 ticketNo（权威），查不到再按 sourceRecordId（sys_id 辅助）。
+
+        改号分支：sys_id 命中但工单号不同（SN 侧改号，极端场景），把旧工单号更新为最新号并返回
+        强告警说明，后续 sync_external_ticket 按新号命中同一工单更新，绝不另建新单。
+
+        :return: (已存在工单或 None, 改号说明文本或空串)。
+        """
+        existing_ticket = TicketDao.get_ticket_by_no_sync(db, ticket_no)
+        if existing_ticket is not None:
+            return existing_ticket, ""
+        if not sys_id:
+            return None, ""
+        existing_ticket = TicketDao.get_ticket_by_source_record_sync(db, cls.SOURCE_SYSTEM, sys_id)
+        if existing_ticket is None:
+            return None, ""
+        old_no = str(existing_ticket.ticket_no or "").strip()
+        if old_no == ticket_no:
+            return existing_ticket, ""
+        TicketDao.update_ticket_sync(db, existing_ticket.ticket_id, {"ticket_no": ticket_no})
+        note = f"sys_id={sys_id} 工单号从 {old_no} 变更为 {ticket_no}，已按同一工单更新"
+        return existing_ticket, note
+
+    @classmethod
+    def build_service_now_query(cls, pull_config: dict[str, Any], table_config: dict[str, Any]) -> str:
+        """
+        构建 ServiceNow 编码查询。
+
+        默认按 sys_updated_on 时间窗增量（禁止用 state 排除条件做日常增量，否则工单关闭
+        那一跳后将永远拉不到）；queryOverride 非空时整体替换（全量补数/自定义过滤入口，
+        由使用者自行保证条件语义）。
+
+        :param pull_config: 归一化后的 snowPull 配置。
+        :param table_config: 单表配置。
+        :return: 编码查询字符串。
+        """
+        query_override = str(table_config.get("queryOverride") or "").strip()
+        if query_override:
+            return query_override
+        window_start = cls._resolve_window_start(pull_config)
+        return f"sys_updated_on>={window_start.strftime('%Y-%m-%d %H:%M:%S')}^ORDERBYDESCsys_updated_on"
+
+    @classmethod
+    def _resolve_window_start(cls, pull_config: dict[str, Any]) -> datetime:
+        """
+        计算增量窗口起点（当前时间 − 配置窗口 × 重叠倍数）。
+
+        工单增量与评论增量共用同一窗口起点；重叠倍数覆盖调度间隔边界与时钟偏差，
+        重复拉到的靠快照哈希/评论幂等键去重。
+
+        :param pull_config: 归一化后的 snowPull 配置。
+        :return: 窗口起点时间。
+        """
+        window_minutes = int(pull_config.get("windowMinutes") or 30)
+        multiplier = int(pull_config.get("windowOverlapMultiplier") or 3)
+        return datetime.now() - timedelta(minutes=window_minutes * multiplier)
+
+    @classmethod
+    def _request_service_now_records(
+        cls,
+        *,
+        instance_url: str,
+        table: str,
+        query: str,
+        page_size: int,
+        offset: int,
+        headers: dict[str, str],
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """
+        调用 ServiceNow Table API 工单列表查询（只读 GET 护栏）。
+
+        :param instance_url: 实例地址（如 https://dfiretailgroupdev.service-now.com）。
+        :param table: 表名（incident/sc_task）。
+        :param query: 编码查询。
+        :param page_size: 单页条数。
+        :param offset: 分页偏移。
+        :param headers: 请求头（含凭证绑定解析出的 Authorization）。
+        :return: (记录列表, 是否还有下一页)。
+        """
+        fields = (
+            "sys_id,number,task_effective_number,short_description,description,state,priority,"
+            "sys_created_on,sys_updated_on,sys_updated_by,caller_id,caller_id.email,assigned_to,"
+            "assigned_to.email,assignment_group,u_dfi_subcategory,category,subcategory,contact_type,opened_by"
+        )
+        records, has_more = cls._request_service_now_list(
+            instance_url=instance_url,
+            table=table,
+            query=query,
+            page_size=page_size,
+            offset=offset,
+            headers=headers,
+            fields=fields,
+            display_value=True,
+        )
+        return records, has_more
+
+    @classmethod
+    def _request_service_now_list(
+        cls,
+        *,
+        instance_url: str,
+        table: str,
+        query: str,
+        page_size: int,
+        offset: int,
+        headers: dict[str, str],
+        fields: str,
+        display_value: bool,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """
+        ServiceNow Table API 通用只读 GET 查询（工单与评论 journal 共用）。
+
+        :param instance_url: 实例地址。
+        :param table: 表名（incident/sc_task/sys_journal_field）。
+        :param query: 编码查询。
+        :param page_size: 单页条数。
+        :param offset: 分页偏移。
+        :param headers: 请求头（含 Authorization）。
+        :param fields: sysparm_fields 字段白名单。
+        :param display_value: 是否返回显示文本。
+        :return: (记录列表, 是否还有下一页)。
+        """
+        url = f"{instance_url}/api/now/table/{table}"
+        params = {
+            "sysparm_query": query,
+            "sysparm_limit": page_size,
+            "sysparm_offset": offset,
+            "sysparm_fields": fields,
+            "sysparm_display_value": "true" if display_value else "false",
+        }
+        # 只读护栏：仅允许 GET；任何非 GET 方法的调用在此直接抛错
+        method = "GET"
+        if method != "GET":
+            raise ValueError(f"ServiceNow 拉取仅允许 GET 请求，拒绝执行 {method}")
+        response = httpx.get(
+            url,
+            params=params,
+            headers=headers,
+            timeout=httpx.Timeout(10.0, read=60.0),
+        )
+        if response.status_code == 401:
+            raise PermissionError(f"ServiceNow 认证失败(401)，请检查凭证绑定账密: url={url}")
+        if response.status_code == 403:
+            raise PermissionError(f"ServiceNow 无表读权限(403): table={table}")
+        if response.status_code != 200:
+            raise RuntimeError(
+                f"ServiceNow 拉取失败: table={table}, status={response.status_code}, body={response.text[:300]}"
+            )
+        data = response.json()
+        records = data.get("result") if isinstance(data, dict) else None
+        if not isinstance(records, list):
+            raise RuntimeError(f"ServiceNow 响应结构异常: table={table}, body={response.text[:300]}")
+        has_more = len(records) >= page_size
+        return records, has_more
+
+    # ServiceNow 字段 → 外部同步字段的内置默认映射；table_config.fieldMappings 提供时覆盖同名字段
+    DEFAULT_FIELD_MAPPINGS: dict[str, str] = {
+        "number": "ticketNo",
+        "short_description": "title",
+        "description": "description",
+        "sys_created_on": "createTime",
+        "caller_id": "reporterName",
+        "caller_id.email": "reporterEmail",
+        "assigned_to": "currentAssigneeName",
+        "assigned_to.email": "currentAssigneeEmail",
+        "assignment_group": "internalOwner",
+        "u_dfi_subcategory": "ticketModle",
+        "state": "ticketStatus",
+    }
+
+    # ServiceNow 优先级数字编码 → 内部优先级（P 码）；可通过 snowPull.priorityMappings 覆盖
+    DEFAULT_PRIORITY_MAPPINGS: dict[str, str] = {
+        "1": "P0",
+        "2": "P1",
+        "3": "P2",
+        "4": "P3",
+        "5": "P3",
+    }
+
+    @classmethod
+    def build_service_now_pull_sync_object(
+        cls,
+        *,
+        record: dict[str, Any],
+        table: str,
+        config: dict[str, Any],
+        table_config: dict[str, Any],
+        required_fields: list[str] | None = None,
+    ) -> TicketExternalSyncUpsertModel | None:
+        """
+        将 ServiceNow 记录（display_value 模式）转换为外部工单同步模型。
+
+        :param record: SN 记录（display_value=true，引用字段为人名/组名/显示文本）。
+        :param table: 表名（incident/sc_task）。
+        :param config: 归一化后的 snowPull 配置。
+        :param table_config: 单表配置（含 fieldMappings/requiredFields 覆盖）。
+        :param required_fields: 外部同步必填字段列表，来源于外部字段模型。
+        :return: 外部同步模型，缺少关键字段时返回 None。
+        """
+        sys_id = str(record.get("sys_id") or "").strip()
+        if not sys_id:
+            logger.warning(f"ServiceNow 记录缺少 sys_id，跳过: table={table}, record={str(record)[:200]}")
+            return None
+        instance_url = str(config.get("instanceUrl") or "").strip().rstrip("/")
+        # 组装显示值字典：SN display_value 模式下值就是字符串；非字符串（嵌套对象）按原始值兜底取 value
+        display_values: dict[str, Any] = {}
+        for key, value in record.items():
+            if isinstance(value, dict):
+                display_values[key] = str(value.get("display_value") or value.get("value") or "").strip()
+            else:
+                display_values[key] = str(value or "").strip()
+
+        # 1. 内置默认映射 + 配置覆盖（fieldMappings: [{sourceField, targetField}]）
+        field_mappings = table_config.get("fieldMappings") or []
+        mapping_pairs: dict[str, str] = dict(cls.DEFAULT_FIELD_MAPPINGS)
+        for row in field_mappings or []:
+            if not isinstance(row, dict):
+                continue
+            source_field = str(row.get("sourceField") or "").strip()
+            target_field = str(row.get("targetField") or "").strip()
+            if source_field and target_field:
+                mapping_pairs[source_field] = target_field
+
+        payload: dict[str, Any] = {}
+        for source_field, target_field in mapping_pairs.items():
+            value = display_values.get(source_field) or ""
+            if str(value).strip():
+                payload[target_field] = str(value).strip()
+        # 商家/来源系统固定为 ServiceNow（自定义映射提供 ticketVender 时不覆盖）
+        if not str(payload.get("ticketVender") or "").strip():
+            payload["ticketVender"] = "ServiceNow"
+        # 2. 优先级：display_value 模式下 priority 是"3 - Moderate"这类文本，
+        #    取前导数字查映射表（兼容纯数字原始值），再走成对补齐规则补外部侧
+        priority_text = str(record.get("priority") or "").strip()
+        priority_code = priority_text[:1] if priority_text[:1].isdigit() else priority_text
+        priority_mappings = config.get("priorityMappings") or dict(cls.DEFAULT_PRIORITY_MAPPINGS)
+        internal_priority = str(priority_mappings.get(priority_code) or "").strip()
+        customer_priority, internal_priority = complete_ticket_priority_pair(None, internal_priority)
+        if customer_priority:
+            payload["customerPriority"] = customer_priority
+        if internal_priority:
+            payload["internalPriority"] = internal_priority
+        # 3. 处理人别名对补齐（ticketAssignee <-> currentAssigneeName），与外部推送同口径
+        complete_assignee_alias_pair(payload)
+        mapping_payload = dict(payload)
+        # 4. 外部同步字段 → 模型顶层字段别名（与 bitablePull 同款），如 ticketVender→projectName、
+        #    ticketModle→moduleName、internalOwner→internalOwnerName、ticketStatus→status
+        top_level_alias_map = {
+            "ticketVender": "projectName",
+            "ticketModle": "moduleName",
+            "internalOwner": "internalOwnerName",
+            "internalOwnerEmail": "internalOwnerEmail",
+            "reporterName": "reporterName",
+            "reporterEmail": "reporterEmail",
+            "currentAssigneeName": "currentAssigneeName",
+            "currentAssigneeEmail": "currentAssigneeEmail",
+            "ticketStatus": "status",
+            "ticketStore": "ticketStore",
+            "ticketPos": "ticketPos",
+            "ticketSco": "ticketSco",
+            "stepReason": "stepReason",
+            "l1Response": "l1Response",
+            "customerPriority": "customerPriority",
+            "internalPriority": "internalPriority",
+        }
+        for source_key, target_key in top_level_alias_map.items():
+            if source_key in payload and payload.get(source_key) not in (None, "", []):
+                payload.setdefault(target_key, payload.get(source_key))
+        # 5. 模块兜底：u_dfi_subcategory 缺失时回退 subcategory，保证 ticketModle 必填尽量满足
+        if not str(payload.get("ticketModle") or "").strip():
+            subcategory = str(display_values.get("subcategory") or "").strip()
+            if subcategory:
+                payload["ticketModle"] = subcategory
+        # 6. 描述兜底：description 为空时回退 short_description（必填字段）
+        if not str(payload.get("description") or "").strip():
+            short_desc = str(display_values.get("short_description") or "").strip()
+            if short_desc:
+                payload["description"] = short_desc
+
+        ticket_no = str(payload.get("ticketNo") or "").strip()
+        if not ticket_no:
+            logger.warning(f"ServiceNow 记录缺少工单号，跳过: table={table}, sys_id={sys_id}")
+            return None
+        ticket_url = f"{instance_url}/nav_to.do?uri={table}.do?sys_id={sys_id}" if instance_url else ""
+        if ticket_url:
+            payload["ticketUrl"] = payload.get("ticketUrl") or ticket_url
+
+        normalized_required_fields = [
+            str(item or "").strip()
+            for item in table_config.get("requiredFields") or required_fields
+            or TicketSyncConfigService.DEFAULT_EXTERNAL_SYNC_REQUIRED_FIELDS
+            if str(item or "").strip()
+        ]
+        missing_required_fields = [
+            field_name
+            for field_name in normalized_required_fields
+            if payload.get(field_name) in (None, "", [])
+        ]
+        if missing_required_fields:
+            logger.warning(
+                f"ServiceNow 记录转换外部同步模型失败: table={table}, sys_id={sys_id}, "
+                f"missing_required_fields={missing_required_fields}"
+            )
+            return None
+
+        payload["recordId"] = sys_id
+        payload["source"] = {
+            "system": cls.SOURCE_SYSTEM,
+            "recordId": sys_id,
+            "recordUrl": ticket_url or None,
+            "pushedAt": cls._parse_service_now_datetime(display_values.get("sys_updated_on")),
+        }
+        payload["raw_payload"] = {
+            "table": table,
+            "sysId": sys_id,
+            "record": record,
+        }
+
+        extra_data = payload.get("extraData") if isinstance(payload.get("extraData"), dict) else {}
+        extra_data = dict(extra_data or {})
+        external_field_mapping = (
+            dict(extra_data.get("external_field_mapping"))
+            if isinstance(extra_data.get("external_field_mapping"), dict)
+            else {}
+        )
+        external_field_mapping.update(mapping_payload)
+        external_field_mapping["snowRecordId"] = sys_id
+        external_field_mapping["snowTable"] = table
+        external_field_mapping["taskEffectiveNumber"] = str(display_values.get("task_effective_number") or "").strip()
+        # number/task_effective_number 分歧只告警不切键（设计文档 3 节），等业务口径确认后配置切换
+        task_effective_number = external_field_mapping["taskEffectiveNumber"]
+        if task_effective_number and ticket_no and task_effective_number != ticket_no:
+            logger.warning(
+                f"ServiceNow 工单号与生效号不一致(仅告警): ticket_no={ticket_no}, "
+                f"task_effective_number={task_effective_number}, sys_id={sys_id}"
+            )
+        extra_data["external_field_mapping"] = external_field_mapping
+        extra_data["service_now_pull"] = {
+            "recordId": sys_id,
+            "table": table,
+            "snapshotHash": cls._build_snapshot_hash(payload),
+            "sourceSystem": cls.SOURCE_SYSTEM,
+            "pulledAt": SyncUtil.now_iso(),
+            "sysUpdatedOn": str(display_values.get("sys_updated_on") or "").strip(),
+        }
+        payload["extraData"] = extra_data
+        try:
+            return TicketExternalSyncUpsertModel.model_validate(payload)
+        except Exception as exc:
+            logger.warning(f"ServiceNow 记录转换外部同步模型失败: table={table}, sys_id={sys_id}, error={exc}")
+            return None
+
+    # 快照哈希输入白名单：只吃映射后的业务字段（工单变了能感知），剔除 sys_updated_by 等 SN 内部噪声
+    SNAPSHOT_HASH_FIELDS = (
+        "ticketNo",
+        "title",
+        "description",
+        "customerPriority",
+        "internalPriority",
+        "ticketStatus",
+        "reporterName",
+        "reporterEmail",
+        "currentAssigneeName",
+        "currentAssigneeEmail",
+        "internalOwner",
+        "ticketVender",
+        "ticketModle",
+        "projectName",
+        "moduleName",
+        "createTime",
+        "ticketUrl",
+    )
+
+    @classmethod
+    def _build_snapshot_hash(cls, payload: dict[str, Any]) -> str:
+        """
+        基于映射后载荷白名单字段计算快照哈希（稳定序列化，字段缺失参与计算为空串）。
+
+        :param payload: 外部同步字段字典。
+        :return: SHA256 哈希。
+        """
+        snapshot_source = {key: payload.get(key) for key in cls.SNAPSHOT_HASH_FIELDS}
+        return SyncUtil.text_sha256(json.dumps(snapshot_source, ensure_ascii=False, sort_keys=True, default=str))
+
+    @classmethod
+    def _parse_service_now_datetime(cls, value: Any) -> datetime | None:
+        """
+        解析 ServiceNow 日期时间文本（YYYY-MM-DD HH:MM:SS），失败返回 None。
+
+        :param value: 原始时间文本。
+        :return: datetime 或 None。
+        """
+        text = str(value or "").strip()
+        if not text:
+            return None
+        try:
+            return datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return None
+
+    @classmethod
+    def should_skip_service_now_pull_record(
+        cls,
+        *,
+        existing_ticket: Ticket | None,
+        sync_object: TicketExternalSyncUpsertModel,
+    ) -> tuple[bool, str]:
+        """
+        判断 ServiceNow 记录是否因快照未变化而跳过入库。
+
+        :param existing_ticket: 已存在工单。
+        :param sync_object: 当前转换后的同步对象。
+        :return: (是否跳过, 原因)。
+        """
+        if not existing_ticket or not isinstance(existing_ticket.extra_data, dict):
+            return False, ""
+        snow_meta = existing_ticket.extra_data.get("service_now_pull")
+        if not isinstance(snow_meta, dict):
+            return False, ""
+        current_meta = (
+            sync_object.extra_data.get("service_now_pull") if isinstance(sync_object.extra_data, dict) else {}
+        )
+        existing_hash = str(snow_meta.get("snapshotHash") or "").strip()
+        current_hash = str((current_meta or {}).get("snapshotHash") or "").strip()
+        existing_record_id = str(snow_meta.get("recordId") or "").strip()
+        current_record_id = str((current_meta or {}).get("recordId") or "").strip()
+        if existing_hash and current_hash and existing_hash == current_hash and existing_record_id == current_record_id:
+            return True, "snapshot_not_changed"
+        return False, ""
+
+    @classmethod
+    def resolve_service_now_conflict(
+        cls,
+        *,
+        existing_ticket: Ticket | None,
+        conflict_policy: str,
+    ) -> tuple[bool, str]:
+        """
+        来源冲突检查：存量工单由飞书多维表格拉取（bitable_pull）维护时按策略处理。
+
+        背景：飞书表格部分数据源自 ServiceNow，两条拉取链路同拉会交叉覆盖。
+        策略 skip（默认）跳过并记审计日志，overwrite 以 SN 数据为准正常入库。
+
+        :param existing_ticket: 已存在工单。
+        :param conflict_policy: 冲突策略（skip/overwrite）。
+        :return: (是否跳过, 原因)。
+        """
+        if not existing_ticket or not isinstance(existing_ticket.extra_data, dict):
+            return False, ""
+        if conflict_policy != "skip":
+            return False, ""
+        external_sync = existing_ticket.extra_data.get("external_sync")
+        if not isinstance(external_sync, dict):
+            return False, ""
+        sync_state = external_sync.get("sync_state") if isinstance(external_sync.get("sync_state"), dict) else {}
+        scene = str(sync_state.get("sync_scene") or "").strip()
+        if not scene:
+            # 历史工单无 sync_scene 时按来源系统推断（与群推送场景推断同口径）
+            source_system = str(external_sync.get("sourceSystem") or "").strip()
+            if source_system == "feishu_bitable_pull":
+                scene = "bitable_pull"
+        if scene == "bitable_pull":
+            return True, "snow_conflict_bitable_owner"
+        return False, ""
+
+    # 评论同步（二期，独立通道）：数据源为 SN journal 底表 sys_journal_field，
+    # 幂等键 = sha256("snow_comment|{工单sys_id}|{journal_sys_id}")，复用 ticket_comment
+    # 的 source_segment_key + source_content_hash 双口径去重；写评论不动工单 revision、不触发后处理。
+    JOURNAL_TABLE = "sys_journal_field"
+    JOURNAL_FIELDS = "sys_id,element,element_id,value,sys_created_by,sys_created_on"
+    # 客户可见备注默认同步；内部工作日志默认关（SN 侧内部讨论敏感）
+    DEFAULT_COMMENT_ELEMENTS = ("comments",)
+
+    @classmethod
+    def build_comment_segment_key(cls, *, ticket_sys_id: str, journal_sys_id: str) -> str:
+        """
+        构建 SN 评论幂等键（与 bitable_comment 幂等键同构的稳定哈希）。
+
+        :param ticket_sys_id: 工单在 SN 的 sys_id（journal.element_id）。
+        :param journal_sys_id: journal 条目自身的 sys_id（全局唯一）。
+        :return: 稳定幂等键。
+        """
+        raw_key = "|".join(["snow_comment", str(ticket_sys_id or "").strip(), str(journal_sys_id or "").strip()])
+        return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+
+    @classmethod
+    def _is_snow_owned_ticket(cls, ticket: Ticket | None) -> bool:
+        """
+        判断工单是否由 snow_pull 链路维护（external_sync.sourceSystem == snow_pull）。
+
+        评论只同步给本链路维护的工单，防止把 SN 备注挂到其他来源（外部推送/多维表格）的
+        同号工单上造成内容错挂。
+
+        :param ticket: 工单对象。
+        :return: 是否 snow_pull 来源。
+        """
+        if not ticket or not isinstance(ticket.extra_data, dict):
+            return False
+        external_sync = ticket.extra_data.get("external_sync")
+        if not isinstance(external_sync, dict):
+            return False
+        return str(external_sync.get("sourceSystem") or "").strip() == cls.SOURCE_SYSTEM
+
+    @classmethod
+    def _sync_table_comments(
+        cls,
+        db: Session,
+        *,
+        pull_config: dict[str, Any],
+        table: str,
+        instance_url: str,
+        request_headers: dict[str, str],
+        processed_records: list[tuple[str, str]],
+        page_size: int,
+    ) -> dict[str, Any]:
+        """
+        评论同步段：对窗口内处理的记录批量查询 SN journal 并幂等写入内部评论。
+
+        工单范围 = 本轮窗口拉到的记录对应的内部工单（不要求工单本次有字段变化——
+        评论追加会推高 sys_updated_on 使记录进窗口，而工单哈希不含评论，所以
+        快照跳过的单也要走评论同步）。仅处理 snow_pull 来源的工单。
+
+        :param db: 数据库会话。
+        :param pull_config: 归一化后的 snowPull 配置。
+        :param table: SN 业务表名（incident/sc_task）。
+        :param instance_url: 实例地址。
+        :param request_headers: 请求头（含 Authorization）。
+        :param processed_records: 本轮处理的 (工单sys_id, 工单号) 列表。
+        :param page_size: 分页大小。
+        :return: 评论同步摘要（queriedTickets/journalCount/created/updated/skipped）；未启用返回空 dict。
+        """
+        comment_config = pull_config.get("commentSync") if isinstance(pull_config.get("commentSync"), dict) else {}
+        if not SyncUtil.to_bool(comment_config.get("enabled"), False):
+            return {}
+        if not processed_records:
+            return {}
+        include_work_notes = SyncUtil.to_bool(comment_config.get("includeWorkNotes"), False)
+        elements = list(cls.DEFAULT_COMMENT_ELEMENTS) + (["work_notes"] if include_work_notes else [])
+
+        # 解析内部工单：按工单号查找 + snow_pull 来源门控；返回 (ticket_sys_id, ticket_id) 映射
+        ticket_map: dict[str, int] = {}
+        for ticket_sys_id, ticket_no in processed_records:
+            ticket = TicketDao.get_ticket_by_no_sync(db, ticket_no)
+            if not cls._is_snow_owned_ticket(ticket):
+                continue
+            ticket_map[str(ticket_sys_id)] = int(ticket.ticket_id)
+        summary: dict[str, Any] = {
+            "queriedTickets": len(ticket_map),
+            "journalCount": 0,
+            "created": 0,
+            "updated": 0,
+            "skipped": 0,
+        }
+        if not ticket_map:
+            return summary
+
+        # 批量查询 journal：element_idIN + elementIN + 创建时间窗口，一次查询覆盖本批工单
+        window_start = cls._resolve_window_start(pull_config)
+        element_ids = ",".join(ticket_map.keys())
+        query = (
+            f"element_idIN{element_ids}"
+            f"^elementIN{','.join(elements)}"
+            f"^sys_created_on>={window_start.strftime('%Y-%m-%d %H:%M:%S')}"
+            f"^ORDERBYsys_created_on"
+        )
+        entries: list[dict[str, Any]] = []
+        offset = 0
+        seen_offsets: set[int] = set()
+        while True:
+            if offset in seen_offsets:
+                logger.error(
+                    f"ServiceNow 评论 journal 分页循环熔断: table={cls.JOURNAL_TABLE}, offset={offset}"
+                )
+                break
+            seen_offsets.add(offset)
+            journal_page, has_more = cls._request_service_now_list(
+                instance_url=instance_url,
+                table=cls.JOURNAL_TABLE,
+                query=query,
+                page_size=page_size,
+                offset=offset,
+                headers=request_headers,
+                fields=cls.JOURNAL_FIELDS,
+                display_value=True,
+            )
+            entries.extend(journal_page)
+            if not has_more:
+                break
+            offset += page_size
+            if len(seen_offsets) >= cls.MAX_PAGES_PER_TABLE:
+                logger.error(f"ServiceNow 评论 journal 超出单轮最大页数: pages={len(seen_offsets)}")
+                break
+        summary["journalCount"] = len(entries)
+
+        for entry in entries:
+            ticket_sys_id = str(entry.get("element_id") or "").strip()
+            journal_sys_id = str(entry.get("sys_id") or "").strip()
+            ticket_id = ticket_map.get(ticket_sys_id)
+            content = str(entry.get("value") or "").strip()
+            if not ticket_id or not journal_sys_id or not content:
+                summary["skipped"] += 1
+                continue
+            element = str(entry.get("element") or "comments").strip() or "comments"
+            action_result = TicketCommentCoreService.upsert_synced_comment(
+                db,
+                ticket_id=ticket_id,
+                content=content,
+                user_name=str(entry.get("sys_created_by") or "").strip() or "ServiceNow",
+                source_type="service_now",
+                source_system=cls.SOURCE_SYSTEM,
+                source_record_id=ticket_sys_id,
+                source_field=element,
+                source_segment_key=cls.build_comment_segment_key(
+                    ticket_sys_id=ticket_sys_id, journal_sys_id=journal_sys_id
+                ),
+                source_segment_index=0,
+                source_content_hash=SyncUtil.text_sha256(content),
+                external_created_at=cls._parse_service_now_datetime(entry.get("sys_created_on")),
+                is_internal=element == "work_notes",
+            )
+            action = str(action_result[1] or "skipped")
+            summary[action] = int(summary.get(action) or 0) + 1
+        logger.info(
+            f"ServiceNow 评论同步完成: table={table}, queried_tickets={summary['queriedTickets']}, "
+            f"journal={summary['journalCount']} created={summary['created']} "
+            f"updated={summary['updated']} skipped={summary['skipped']}"
+        )
+        return summary

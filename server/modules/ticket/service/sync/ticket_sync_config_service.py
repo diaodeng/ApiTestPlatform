@@ -301,14 +301,17 @@ class TicketSyncConfigService:
             "autoIdentifyOnRemotePull": False,
             "autoIdentifyOnBitablePull": True,
             "autoIdentifyOnManualCreate": False,
+            "autoIdentifyOnSnowPull": False,
             "autoLogPullOnExternalSync": False,
             "autoLogPullOnRemotePull": False,
             "autoLogPullOnBitablePull": False,
             "autoLogPullOnManualCreate": False,
+            "autoLogPullOnSnowPull": False,
             "autoAiAnalysisOnExternalSync": False,
             "autoAiAnalysisOnRemotePull": False,
             "autoAiAnalysisOnBitablePull": False,
             "autoAiAnalysisOnManualCreate": False,
+            "autoAiAnalysisOnSnowPull": False,
         }
 
     @classmethod
@@ -421,6 +424,57 @@ class TicketSyncConfigService:
             "autoAppendTimeFilter": True,
         }
 
+    @classmethod
+    def default_service_now_pull_config(cls) -> dict[str, Any]:
+        """
+        构建 ServiceNow 工单拉取（snowPull）默认配置。
+
+        :return: ServiceNow 拉取配置默认值；tables 默认启用 incident、关闭 sc_task。
+        """
+        return {
+            "enabled": False,
+            # ServiceNow 实例地址（如 https://dfiretailgroupdev.service-now.com）
+            "instanceUrl": "",
+            # 凭证绑定 ID（basic_auth 投影），账密不落配置明文
+            "credentialBindingId": "",
+            # 增量窗口基数（分钟）；实际窗口 = windowMinutes × windowOverlapMultiplier
+            "windowMinutes": 30,
+            # 窗口重叠倍数：覆盖调度间隔边界与时钟偏差，重复拉到的靠快照哈希去重
+            "windowOverlapMultiplier": 3,
+            "pageSize": 200,
+            # 来源冲突策略：skip（默认，存量单属 bitable_pull 时跳过）/ overwrite（SN 数据为准）
+            "conflictPolicy": "skip",
+            # SN 优先级数字编码 → 内部 P 码映射
+            "priorityMappings": {"1": "P0", "2": "P1", "3": "P2", "4": "P3", "5": "P3"},
+            # 各表独立开关与查询覆盖
+            "tables": [
+                {
+                    "table": "incident",
+                    "enabled": True,
+                    # 非空时整体替换默认的 sys_updated_on 窗口查询（全量补数/自定义过滤入口）
+                    "queryOverride": "",
+                    "fieldMappings": [],
+                    "requiredFields": [],
+                },
+                {
+                    "table": "sc_task",
+                    "enabled": False,
+                    "queryOverride": "",
+                    "fieldMappings": [],
+                    "requiredFields": [],
+                },
+            ],
+            "forceSync": False,
+            # 评论同步段（二期，独立通道）：数据源 SN journal 底表 sys_journal_field，
+            # 幂等键 journal sys_id；写评论不动工单 revision、不触发后处理。
+            "commentSync": {
+                # 客户可见备注（comments）默认同步，总开关默认关（上线灰度用）
+                "enabled": False,
+                # 内部工作日志（work_notes）默认关：SN 侧内部讨论敏感
+                "includeWorkNotes": False,
+            },
+        }
+
     # --- migrated from TicketSyncService._default_group_push_config ---
 
     @classmethod
@@ -497,6 +551,7 @@ class TicketSyncConfigService:
             "sendAfterRemotePull": False,
             "sendAfterBitablePull": False,
             "sendAfterManualCreate": False,
+            "sendAfterSnowPull": False,
             "template": "",
             "manualTemplate": "",
             "aiResultFollowUp": {
@@ -821,6 +876,7 @@ class TicketSyncConfigService:
             "runOnManualCreate": False,
             "runOnStatusChange": False,
             "runOnBitablePull": False,
+            "runOnSnowPull": False,
             "statusChangeTriggerStatuses": [],
             "statusChangeForceReclassify": False,
         }
@@ -1069,6 +1125,7 @@ class TicketSyncConfigService:
             "runOnManualCreate": bool(source.get("runOnManualCreate", source.get("run_on_manual_create", False))),
             "runOnStatusChange": bool(source.get("runOnStatusChange", source.get("run_on_status_change", False))),
             "runOnBitablePull": bool(source.get("runOnBitablePull", source.get("run_on_bitable_pull", False))),
+            "runOnSnowPull": bool(source.get("runOnSnowPull", source.get("run_on_snow_pull", False))),
             "statusChangeTriggerStatuses": cls.normalize_ai_classification_status_triggers(
                 source.get("statusChangeTriggerStatuses", source.get("status_change_trigger_statuses"))
             ),
@@ -1416,6 +1473,101 @@ class TicketSyncConfigService:
         config.pop("automation", None)
         return config
 
+    # --- ServiceNow 拉取（snowPull）配置归一化 ---
+
+    @classmethod
+    def normalize_service_now_pull_config(cls, value: Any) -> dict[str, Any]:
+        """
+        归一化 ServiceNow 工单拉取配置。
+
+        :param value: 原始配置（可能为空或结构不完整）。
+        :return: 带默认值与类型约束的配置。
+        """
+        source = value if isinstance(value, dict) else {}
+        config = {**cls.default_service_now_pull_config(), **source}
+        config["enabled"] = SyncUtil.to_bool(config.get("enabled"), False)
+        config["instanceUrl"] = str(config.get("instanceUrl") or "").strip().rstrip("/")
+        config["credentialBindingId"] = str(config.get("credentialBindingId") or "").strip()
+        config["windowMinutes"] = min(max(SyncUtil.safe_int(config.get("windowMinutes")) or 30, 5), 1440)
+        config["windowOverlapMultiplier"] = min(max(SyncUtil.safe_int(config.get("windowOverlapMultiplier")) or 3, 1), 10)
+        config["pageSize"] = min(max(SyncUtil.safe_int(config.get("pageSize")) or 200, 1), 1000)
+        # 冲突策略只允许 skip/overwrite，非法值回退 skip（保守默认防交叉覆盖）
+        conflict_policy = str(config.get("conflictPolicy") or "skip").strip().lower()
+        config["conflictPolicy"] = conflict_policy if conflict_policy in {"skip", "overwrite"} else "skip"
+        # 优先级映射：只保留非空字符串键值对
+        raw_priority_mappings = config.get("priorityMappings") if isinstance(config.get("priorityMappings"), dict) else {}
+        priority_mappings = {
+            str(key).strip(): str(val).strip()
+            for key, val in raw_priority_mappings.items()
+            if str(key).strip() and str(val).strip()
+        }
+        config["priorityMappings"] = priority_mappings or {"1": "P0", "2": "P1", "3": "P2", "4": "P3", "5": "P3"}
+        config["tables"] = cls.normalize_service_now_pull_tables(config.get("tables"))
+        config["forceSync"] = SyncUtil.to_bool(config.get("forceSync"), False)
+        raw_comment_sync = config.get("commentSync") if isinstance(config.get("commentSync"), dict) else {}
+        config["commentSync"] = {
+            "enabled": SyncUtil.to_bool(raw_comment_sync.get("enabled"), False),
+            "includeWorkNotes": SyncUtil.to_bool(raw_comment_sync.get("includeWorkNotes"), False),
+        }
+        config.pop("automation", None)
+        return config
+
+    @classmethod
+    def normalize_service_now_pull_tables(cls, value: Any) -> list[dict[str, Any]]:
+        """
+        归一化 ServiceNow 拉取的表配置列表。
+
+        兼容历史/手写配置缺表的情况：incident 与 sc_task 缺失时按默认值补齐。
+
+        :param value: 原始表配置列表。
+        :return: 归一化后的表配置列表（保持 incident/sc_task 顺序）。
+        """
+        source_rows = value if isinstance(value, list) else []
+        normalized_by_table: dict[str, dict[str, Any]] = {}
+        for row in source_rows:
+            if not isinstance(row, dict):
+                continue
+            table = str(row.get("table") or "").strip()
+            if not table or table in normalized_by_table:
+                continue
+            mappings = []
+            seen_targets: set[str] = set()
+            for mapping_row in row.get("fieldMappings") if isinstance(row.get("fieldMappings"), list) else []:
+                if not isinstance(mapping_row, dict):
+                    continue
+                source_field = str(mapping_row.get("sourceField") or "").strip()
+                target_field = str(mapping_row.get("targetField") or "").strip()
+                if not source_field or not target_field:
+                    continue
+                unique_key = f"{source_field}->{target_field}"
+                if unique_key in seen_targets:
+                    continue
+                seen_targets.add(unique_key)
+                mappings.append({"sourceField": source_field, "targetField": target_field})
+            normalized_by_table[table] = {
+                "table": table,
+                "enabled": SyncUtil.to_bool(row.get("enabled"), False),
+                "queryOverride": str(row.get("queryOverride") or "").strip(),
+                "fieldMappings": mappings,
+                "requiredFields": [
+                    str(item or "").strip()
+                    for item in (row.get("requiredFields") if isinstance(row.get("requiredFields"), list) else [])
+                    if str(item or "").strip()
+                ],
+            }
+        result: list[dict[str, Any]] = []
+        for default_row in cls.default_service_now_pull_config()["tables"]:
+            table = default_row["table"]
+            if table in normalized_by_table:
+                result.append(normalized_by_table[table])
+            else:
+                result.append(dict(default_row))
+        # 自定义表（不在默认清单中的表名）追加在尾部，保留扩展能力
+        for table, row in normalized_by_table.items():
+            if all(item["table"] != table for item in result):
+                result.append(row)
+        return result
+
     # --- migrated from TicketSyncService._resolve_bitable_pull_created_after ---
 
     @classmethod
@@ -1728,6 +1880,8 @@ class TicketSyncConfigService:
             feishu_auth=feishu_auth,
             bitable_common=merged["bitableCommon"],
         )
+        # ServiceNow 拉取段：默认值兜底 + 归一化，保证保存其他配置段时该段不被冲掉
+        merged["snowPull"] = cls.normalize_service_now_pull_config(merged.get("snowPull"))
         external_sync_required_fields = merged.get("externalSyncRequiredFields")
         if isinstance(external_sync_required_fields, list):
             normalized_required_fields: list[str] = []
@@ -1768,6 +1922,7 @@ class TicketSyncConfigService:
         group_push["sendAfterRemotePull"] = bool(group_push.get("sendAfterRemotePull"))
         group_push["sendAfterBitablePull"] = bool(group_push.get("sendAfterBitablePull"))
         group_push["sendAfterManualCreate"] = bool(group_push.get("sendAfterManualCreate"))
+        group_push["sendAfterSnowPull"] = bool(group_push.get("sendAfterSnowPull"))
         group_push["pushIds"] = TicketSyncNotifyService._normalize_push_ids(group_push.get("pushIds"))
         group_push["appChatIds"] = TicketSyncNotifyService._normalize_chat_ids(group_push.get("appChatIds"))
         group_push["autoPushCondition"] = str(group_push.get("autoPushCondition") or "").strip()
@@ -2021,11 +2176,11 @@ class TicketSyncConfigService:
         automation_config = {**default_automation, **automation_config}
         for key in (
             "autoIdentifyOnExternalSync", "autoIdentifyOnRemotePull", "autoIdentifyOnBitablePull",
-            "autoIdentifyOnManualCreate",
+            "autoIdentifyOnManualCreate", "autoIdentifyOnSnowPull",
             "autoLogPullOnExternalSync", "autoLogPullOnRemotePull", "autoLogPullOnBitablePull",
-            "autoLogPullOnManualCreate",
+            "autoLogPullOnManualCreate", "autoLogPullOnSnowPull",
             "autoAiAnalysisOnExternalSync", "autoAiAnalysisOnRemotePull", "autoAiAnalysisOnBitablePull",
-            "autoAiAnalysisOnManualCreate",
+            "autoAiAnalysisOnManualCreate", "autoAiAnalysisOnSnowPull",
         ):
             automation_config[key] = bool(automation_config.get(key))
         merged["automationConfig"] = automation_config

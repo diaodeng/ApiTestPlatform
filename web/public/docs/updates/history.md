@@ -3,8 +3,13 @@
 本文件按时间倒序收录平台功能变更的一句话摘要，便于快速了解"最近改了什么"；技术实现细节与根因分析不再在此展开。
 
 
+## 2026-11-26
+
+- ServiceNow 工单评论同步二期上线：snowPull 新增 commentSync 独立评论通道（按 SN journal 底表 sys_journal_field 幂等同步客户备注 comments，work_notes 默认关），写评论不动工单版本与后处理；同步配置页 ServiceNow 卡片新增两个开关。（部署：服务端重启 + Web 重建 dist；需 SN 管理员给服务账号授权 sys_journal_field 读权限）（说明：[工单同步自动化](../ticket-sync-automation.md)）
+
 ## 2026-11-25
 
+- ServiceNow 工单拉取（snowPull）上线：Table API 只读增量拉取入库，工单号幂等防重、sys_updated_on 时间窗感知变更、与多维表格拉取来源冲突默认跳过；新增定时任务 pull_service_now_ticket_sync 与同步配置页「ServiceNow 拉取」卡片（场景总表新增 ServiceNow拉取 列）。（部署：服务端重启 + Web 重建 dist + 统一凭证管理创建 basic_auth 绑定）（说明：[工单同步自动化](../ticket-sync-automation.md)、[定时任务](../job_tasks.md)）
 - 工单 AI 分析诊断 MCP 子进程启动崩溃修复（打包依赖缺 cryptography 导致弹异常窗）。（部署：Agent（client_new）重打包 + 替换 QTRClient_webview 目录并重启 Agent）（说明：[工单深度 AI 分析](../ticket_ai_analysis.md)）
 
 ## 2026-11-24

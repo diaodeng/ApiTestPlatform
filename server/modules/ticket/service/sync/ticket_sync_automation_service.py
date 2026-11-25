@@ -576,6 +576,7 @@ class TicketSyncAutomationService:
                 "remote_pull": "RemotePull",
                 "bitable_pull": "BitablePull",
                 "manual_create": "ManualCreate",
+                "snow_pull": "SnowPull",
             }
             scene_suffix = scene_map.get(sync_scene, "")
             auto_log_pull = bool(auto_config.get(f"autoLogPullOn{scene_suffix}"))

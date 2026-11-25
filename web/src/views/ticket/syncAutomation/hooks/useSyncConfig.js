@@ -258,7 +258,7 @@ export function useSyncConfig(proxy) {
           { priorities: ['P3', 'P4'], pushIds: [], chatIds: [] },
         ],
         sendAfterExternalSync: false, sendAfterRemotePull: false,
-        sendAfterBitablePull: false, sendAfterManualCreate: false,
+        sendAfterBitablePull: false, sendAfterManualCreate: false, sendAfterSnowPull: false,
         template: '', manualTemplate: '',
         aiResultFollowUp: {
           enabled: false, sendOn: 'none', replyInThread: true, template: '',
@@ -294,6 +294,18 @@ export function useSyncConfig(proxy) {
         sourceSystem: 'feishu_bitable_pull',
         ticketNoField: 'ticketNo', updatedAtField: '', sortField: '',
         includeRecordUrl: true, forceSync: false, fieldMappings: [],
+      },
+      // ServiceNow 拉取（snowPull）：tables 与后端 normalize_service_now_pull_tables 保持同构（incident/sc_task 顺序）。
+      snowPull: {
+        enabled: false, instanceUrl: '', credentialBindingId: '',
+        windowMinutes: 30, windowOverlapMultiplier: 3, pageSize: 200,
+        conflictPolicy: 'skip', forceSync: false,
+        priorityMappings: [],
+        commentSync: { enabled: false, includeWorkNotes: false },
+        tables: [
+          { table: 'incident', enabled: true, queryOverride: '', fieldMappings: [], requiredFields: [] },
+          { table: 'sc_task', enabled: false, queryOverride: '', fieldMappings: [], requiredFields: [] },
+        ],
       },
       personReminder: {
         enabled: false, sendMode: 'push_config', dataSource: 'bitable',
@@ -350,6 +362,7 @@ export function useSyncConfig(proxy) {
         runOnRemotePull: false,
         runOnManualCreate: false,
         runOnBitablePull: false,
+        runOnSnowPull: false,
         runOnStatusChange: false,
         statusChangeTriggerStatuses: [],
         statusChangeForceReclassify: false,
@@ -362,6 +375,7 @@ export function useSyncConfig(proxy) {
         externalPushEnabled: false,
         remotePullEnabled: false,
         bitablePullEnabled: false,
+        snowPullEnabled: false,
         manualCreateEnabled: false,
         providerCode: '',
         modelName: '',
@@ -378,6 +392,7 @@ export function useSyncConfig(proxy) {
         translateOnRemotePull: true,
         translateOnBitablePull: true,
         translateOnManualCreate: false,
+        translateOnSnowPull: false,
         timeoutSec: 90,
       },
       titleSummaryConfig: {
@@ -425,14 +440,17 @@ export function useSyncConfig(proxy) {
         autoIdentifyOnRemotePull: false,
         autoIdentifyOnBitablePull: true,
         autoIdentifyOnManualCreate: false,
+        autoIdentifyOnSnowPull: false,
         autoLogPullOnExternalSync: false,
         autoLogPullOnRemotePull: false,
         autoLogPullOnBitablePull: false,
         autoLogPullOnManualCreate: false,
+        autoLogPullOnSnowPull: false,
         autoAiAnalysisOnExternalSync: false,
         autoAiAnalysisOnRemotePull: false,
         autoAiAnalysisOnBitablePull: false,
         autoAiAnalysisOnManualCreate: false,
+        autoAiAnalysisOnSnowPull: false,
       },
       automationNotification: {
         enabled: false,
@@ -746,6 +764,54 @@ export function useSyncConfig(proxy) {
         : [],
     }
 
+    // ServiceNow 拉取配置回填：优先级映射对象转数组行供表格编辑，tables 按表名对位。
+    const snowPull = payload.snowPull || {}
+    const snowPriorityRows = Object.entries(snowPull.priorityMappings || {}).map(([code, internal]) => ({
+      priorityCode: String(code),
+      internalPriority: String(internal || ''),
+    }))
+    const defaultSnowTables = [
+      { table: 'incident', enabled: true, queryOverride: '', fieldMappings: [], requiredFields: [] },
+      { table: 'sc_task', enabled: false, queryOverride: '', fieldMappings: [], requiredFields: [] },
+    ]
+    const snowTablesByTable = {}
+    if (Array.isArray(snowPull.tables)) {
+      snowPull.tables.forEach((table) => {
+        const tableName = String(table?.table || '').trim()
+        if (tableName) snowTablesByTable[tableName] = table
+      })
+    }
+    form.snowPull = {
+      enabled: Boolean(snowPull.enabled),
+      instanceUrl: snowPull.instanceUrl || '',
+      credentialBindingId: snowPull.credentialBindingId || '',
+      windowMinutes: Number(snowPull.windowMinutes || 30),
+      windowOverlapMultiplier: Number(snowPull.windowOverlapMultiplier || 3),
+      pageSize: Number(snowPull.pageSize || 200),
+      conflictPolicy: snowPull.conflictPolicy === 'overwrite' ? 'overwrite' : 'skip',
+      forceSync: Boolean(snowPull.forceSync),
+      priorityMappings: snowPriorityRows,
+      commentSync: {
+        enabled: Boolean(snowPull.commentSync?.enabled),
+        includeWorkNotes: Boolean(snowPull.commentSync?.includeWorkNotes),
+      },
+      tables: defaultSnowTables.map((defaultRow) => {
+        const row = snowTablesByTable[defaultRow.table] || {}
+        return {
+          table: defaultRow.table,
+          enabled: row.enabled !== undefined ? Boolean(row.enabled) : defaultRow.enabled,
+          queryOverride: row.queryOverride || '',
+          fieldMappings: Array.isArray(row.fieldMappings)
+            ? row.fieldMappings.map((item) => ({
+                sourceField: String(item?.sourceField || '').trim(),
+                targetField: String(item?.targetField || '').trim(),
+              }))
+            : [],
+          requiredFields: Array.isArray(row.requiredFields) ? row.requiredFields.map((item) => String(item || '').trim()).filter(Boolean) : [],
+        }
+      }),
+    }
+
     const groupPush = payload.groupPush || {}
     form.groupPush = {
       enabled: Boolean(groupPush.enabled),
@@ -790,6 +856,7 @@ export function useSyncConfig(proxy) {
       sendAfterRemotePull: Boolean(groupPush.sendAfterRemotePull),
       sendAfterBitablePull: Boolean(groupPush.sendAfterBitablePull),
       sendAfterManualCreate: Boolean(groupPush.sendAfterManualCreate),
+      sendAfterSnowPull: Boolean(groupPush.sendAfterSnowPull),
       autoPushCondition: groupPush.autoPushCondition || '',
       template: groupPush.template || '',
       manualTemplate: groupPush.manualTemplate || '',
@@ -972,6 +1039,7 @@ export function useSyncConfig(proxy) {
       runOnRemotePull: Boolean(aiClassification.runOnRemotePull),
       runOnManualCreate: Boolean(aiClassification.runOnManualCreate),
       runOnBitablePull: Boolean(aiClassification.runOnBitablePull),
+      runOnSnowPull: Boolean(aiClassification.runOnSnowPull),
       runOnStatusChange: Boolean(aiClassification.runOnStatusChange),
       statusChangeTriggerStatuses: Array.isArray(aiClassification.statusChangeTriggerStatuses)
         ? aiClassification.statusChangeTriggerStatuses.map((item) => String(item || '').trim()).filter(Boolean)
@@ -988,6 +1056,7 @@ export function useSyncConfig(proxy) {
       externalPushEnabled: Boolean(aiSyncExtract.externalPushEnabled),
       remotePullEnabled: Boolean(aiSyncExtract.remotePullEnabled),
       bitablePullEnabled: Boolean(aiSyncExtract.bitablePullEnabled),
+      snowPullEnabled: Boolean(aiSyncExtract.snowPullEnabled),
       manualCreateEnabled: Boolean(aiSyncExtract.manualCreateEnabled),
       providerCode: aiSyncExtract.providerCode || '',
       modelName: aiSyncExtract.modelName || '',
@@ -1008,6 +1077,7 @@ export function useSyncConfig(proxy) {
       translateOnRemotePull: translateConfig.translateOnRemotePull !== false,
       translateOnBitablePull: translateConfig.translateOnBitablePull !== false,
       translateOnManualCreate: Boolean(translateConfig.translateOnManualCreate),
+      translateOnSnowPull: Boolean(translateConfig.translateOnSnowPull),
       timeoutSec: Number(translateConfig.timeoutSec) > 0 ? Number(translateConfig.timeoutSec) : 90,
     }
 
@@ -1068,14 +1138,17 @@ export function useSyncConfig(proxy) {
       autoIdentifyOnRemotePull: Boolean(automationConfig.autoIdentifyOnRemotePull),
       autoIdentifyOnBitablePull: automationConfig.autoIdentifyOnBitablePull !== false,
       autoIdentifyOnManualCreate: Boolean(automationConfig.autoIdentifyOnManualCreate),
+      autoIdentifyOnSnowPull: Boolean(automationConfig.autoIdentifyOnSnowPull),
       autoLogPullOnExternalSync: Boolean(automationConfig.autoLogPullOnExternalSync),
       autoLogPullOnRemotePull: Boolean(automationConfig.autoLogPullOnRemotePull),
       autoLogPullOnBitablePull: Boolean(automationConfig.autoLogPullOnBitablePull),
       autoLogPullOnManualCreate: Boolean(automationConfig.autoLogPullOnManualCreate),
+      autoLogPullOnSnowPull: Boolean(automationConfig.autoLogPullOnSnowPull),
       autoAiAnalysisOnExternalSync: Boolean(automationConfig.autoAiAnalysisOnExternalSync),
       autoAiAnalysisOnRemotePull: Boolean(automationConfig.autoAiAnalysisOnRemotePull),
       autoAiAnalysisOnBitablePull: Boolean(automationConfig.autoAiAnalysisOnBitablePull),
       autoAiAnalysisOnManualCreate: Boolean(automationConfig.autoAiAnalysisOnManualCreate),
+      autoAiAnalysisOnSnowPull: Boolean(automationConfig.autoAiAnalysisOnSnowPull),
     }
 
     const automationNotification = payload.automationNotification || {}
@@ -1396,6 +1469,67 @@ export function useSyncConfig(proxy) {
               .filter((item) => item.sourceField && item.targetField)
           : [],
       }
+      // ServiceNow 拉取段归一化：优先级映射行转对象、表配置按表名对位补默认（与后端 normalize 同口径）。
+      const snowPriorityMappings = {}
+      if (Array.isArray(payload.snowPull?.priorityMappings)) {
+        payload.snowPull.priorityMappings.forEach((row) => {
+          const code = String(row?.priorityCode || '').trim()
+          const internal = String(row?.internalPriority || '').trim()
+          if (code && internal) snowPriorityMappings[code] = internal
+        })
+      }
+      const snowDefaultTables = {
+        incident: { enabled: true },
+        sc_task: { enabled: false },
+      }
+      const snowTableRows = {}
+      if (Array.isArray(payload.snowPull?.tables)) {
+        payload.snowPull.tables.forEach((table) => {
+          const tableName = String(table?.table || '').trim()
+          if (tableName) snowTableRows[tableName] = table
+        })
+      }
+      payload.snowPull = {
+        enabled: Boolean(payload.snowPull?.enabled),
+        instanceUrl: String(payload.snowPull?.instanceUrl || '').trim().replace(/\/+$/, ''),
+        credentialBindingId: String(payload.snowPull?.credentialBindingId || '').trim(),
+        windowMinutes: Math.min(Math.max(Number(payload.snowPull?.windowMinutes || 30), 5), 1440),
+        windowOverlapMultiplier: Math.min(Math.max(Number(payload.snowPull?.windowOverlapMultiplier || 3), 1), 10),
+        pageSize: Math.min(Math.max(Number(payload.snowPull?.pageSize || 200), 1), 1000),
+        conflictPolicy: payload.snowPull?.conflictPolicy === 'overwrite' ? 'overwrite' : 'skip',
+        priorityMappings: snowPriorityMappings,
+        tables: Object.keys(snowDefaultTables)
+          .map((tableName) => {
+            const row = snowTableRows[tableName] || {}
+            return {
+              table: tableName,
+              enabled: row.enabled !== undefined ? Boolean(row.enabled) : snowDefaultTables[tableName].enabled,
+              queryOverride: String(row.queryOverride || '').trim(),
+              fieldMappings: Array.isArray(row.fieldMappings)
+                ? row.fieldMappings
+                    .map((item) => ({
+                      sourceField: String(item?.sourceField || '').trim(),
+                      targetField: String(item?.targetField || '').trim(),
+                    }))
+                    .filter((item) => item.sourceField && item.targetField)
+                : [],
+              requiredFields: Array.isArray(row.requiredFields)
+                ? row.requiredFields.map((item) => String(item || '').trim()).filter(Boolean)
+                : [],
+            }
+          })
+          .concat(
+            // 自定义表（不在 incident/sc_task 清单中）追加在尾部
+            Object.keys(snowTableRows)
+              .filter((tableName) => !snowDefaultTables[tableName])
+              .map((tableName) => ({ table: tableName, enabled: Boolean(snowTableRows[tableName].enabled) }))
+          ),
+        forceSync: Boolean(payload.snowPull?.forceSync),
+        commentSync: {
+          enabled: Boolean(payload.snowPull?.commentSync?.enabled),
+          includeWorkNotes: Boolean(payload.snowPull?.commentSync?.includeWorkNotes),
+        },
+      }
       payload.logPullDefaults = {
         ...payload.logPullDefaults,
         autoAiEnabled: Boolean(payload.logPullDefaults?.autoAiEnabled),
@@ -1555,6 +1689,7 @@ export function useSyncConfig(proxy) {
         runOnRemotePull: Boolean(payload.aiClassification?.runOnRemotePull),
         runOnManualCreate: Boolean(payload.aiClassification?.runOnManualCreate),
         runOnBitablePull: Boolean(payload.aiClassification?.runOnBitablePull),
+        runOnSnowPull: Boolean(payload.aiClassification?.runOnSnowPull),
         runOnStatusChange: Boolean(payload.aiClassification?.runOnStatusChange),
         statusChangeTriggerStatuses: Array.isArray(payload.aiClassification?.statusChangeTriggerStatuses)
           ? Array.from(new Set(payload.aiClassification.statusChangeTriggerStatuses.map((item) => String(item || '').trim()).filter(Boolean)))
@@ -1569,6 +1704,7 @@ export function useSyncConfig(proxy) {
         externalPushEnabled: Boolean(payload.aiSyncExtract?.externalPushEnabled),
         remotePullEnabled: Boolean(payload.aiSyncExtract?.remotePullEnabled),
         bitablePullEnabled: Boolean(payload.aiSyncExtract?.bitablePullEnabled),
+        snowPullEnabled: Boolean(payload.aiSyncExtract?.snowPullEnabled),
         manualCreateEnabled: Boolean(payload.aiSyncExtract?.manualCreateEnabled),
         providerCode: String(payload.aiSyncExtract?.providerCode || '').trim(),
         modelName: String(payload.aiSyncExtract?.modelName || '').trim(),
@@ -1587,6 +1723,7 @@ export function useSyncConfig(proxy) {
         translateOnRemotePull: payload.translateConfig?.translateOnRemotePull !== false,
         translateOnBitablePull: payload.translateConfig?.translateOnBitablePull !== false,
         translateOnManualCreate: Boolean(payload.translateConfig?.translateOnManualCreate),
+        translateOnSnowPull: Boolean(payload.translateConfig?.translateOnSnowPull),
         timeoutSec: Math.min(Math.max(Number(payload.translateConfig?.timeoutSec) || 90, 10), 600),
       }
       payload.titleSummaryConfig = {
@@ -1795,6 +1932,29 @@ export function useSyncConfig(proxy) {
     return listCredentialBindingOptions('ticket_remote_sync').then((res) => { remoteCredentialOptions.value = res.data || [] }).catch(() => { remoteCredentialOptions.value = [] })
   }
 
+  const snowCredentialOptions = ref([])
+
+  function loadSnowCredentialOptions() {
+    return listCredentialBindingOptions('ticket_servicenow_pull')
+      .then((res) => { snowCredentialOptions.value = res.data || [] })
+      .catch(() => { snowCredentialOptions.value = [] })
+  }
+
+  function addSnowPullFieldMapping(tableIndex) {
+    const table = form.snowPull.tables[tableIndex]
+    if (!table) return
+    if (!Array.isArray(table.fieldMappings)) {
+      table.fieldMappings = []
+    }
+    table.fieldMappings.push({ sourceField: '', targetField: '' })
+  }
+
+  function removeSnowPullFieldMapping(tableIndex, rowIndex) {
+    const table = form.snowPull.tables[tableIndex]
+    if (!table || !Array.isArray(table.fieldMappings)) return
+    table.fieldMappings.splice(rowIndex, 1)
+  }
+
   function addCustomStatisticsProfile() {
     form.customStatisticsProfiles.push({
       profileCode: '', label: '', enabled: true, timeField: 'submitTime',
@@ -1853,7 +2013,7 @@ export function useSyncConfig(proxy) {
   }
 
   return {
-    loading, saving, workflowStatusOptions, remoteCredentialOptions,
+    loading, saving, workflowStatusOptions, remoteCredentialOptions, snowCredentialOptions,
     mappingTexts, posPatternsText, scoPatternsText, versionPatternsText,
     mappingSections, notifySendModes,
     externalSyncRequiredFieldOptions, personDataSourceOptions,
@@ -1863,12 +2023,13 @@ export function useSyncConfig(proxy) {
     form, createDefaultForm,
     normalizeArray, normalizeStatOptionRows, normalizeStatClassificationConfig,
     normalizeDateTimeText, normalizeWorkflowStatusOptions, parseJsonArray,
-    applyConfig, loadConfig, loadWorkflowStatuses, loadRemoteCredentialOptions,
+    applyConfig, loadConfig, loadWorkflowStatuses, loadRemoteCredentialOptions, loadSnowCredentialOptions,
     validateElForm, handleSave,
     addStatOption, removeStatOption, addCategoryCandidate, removeCategoryCandidate, addExternalFieldModel,
     addExternalClassificationMapping, removeExternalClassificationMapping,
     addCustomTrendMetric, removeCustomTrendMetric, addCustomTrendMetricGroup, addCustomTrendMetricCondition,
     addCustomStatisticsProfile, removeCustomStatisticsProfile, addCustomStatisticsGroup, addCustomStatisticsCondition,
     removeExternalFieldModel, addBitablePullFieldMapping, removeBitablePullFieldMapping,
+    addSnowPullFieldMapping, removeSnowPullFieldMapping,
   }
 }

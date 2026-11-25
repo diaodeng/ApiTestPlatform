@@ -799,6 +799,7 @@ class TicketSyncPostProcessService:
             "remote_pull": "translateOnRemotePull",
             "bitable_pull": "translateOnBitablePull",
             "manual_create": "translateOnManualCreate",
+            "snow_pull": "translateOnSnowPull",
         }
         config_key = scene_map.get(sync_scene)
         if config_key:
@@ -829,6 +830,7 @@ class TicketSyncPostProcessService:
             "remote_pull": "RemotePull",
             "bitable_pull": "BitablePull",
             "manual_create": "ManualCreate",
+            "snow_pull": "SnowPull",
         }.get(sync_scene, "")
         if scene_prefix:
             return bool(

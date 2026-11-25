@@ -750,6 +750,8 @@ class TicketAutoClassificationService:
             return bool(ai_config.get("runOnManualCreate"))
         if normalized_scene == "bitable_pull" or normalized_scene.startswith("bitable_pull"):
             return bool(ai_config.get("runOnBitablePull"))
+        if normalized_scene == "snow_pull" or normalized_scene.startswith("snow_pull"):
+            return bool(ai_config.get("runOnSnowPull"))
         if normalized_scene == "batch_reclassify" or normalized_scene.startswith("ticket_batch_reclassify"):
             return True
         return False

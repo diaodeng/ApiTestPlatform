@@ -19,6 +19,7 @@ from modules.ticket.service.stats.ticket_statistics_snapshot_service import Tick
 from modules.ticket.service.stats.ticket_topic_stats_service import TicketTopicStatsService
 from modules.ticket.service.sync.ticket_bitable_pull_service import TicketBitablePullService
 from modules.ticket.service.sync.ticket_remote_sync_service import TicketRemoteSyncService
+from modules.ticket.service.sync.ticket_service_now_pull_service import TicketServiceNowPullService
 from modules.ticket.service.sync.ticket_sync_notification_job_service import TicketSyncNotificationJobService
 from modules.ticket.util.ticket_statistics_time_util import TicketStatisticsTimeUtil
 from utils.log_util import logger
@@ -398,6 +399,120 @@ def pull_feishu_bitable_ticket_sync(
     )
     logger.info(
         f"任务module_task.scheduler_maintenance.pull_feishu_bitable_ticket_sync执行耗时："
+        f"{time.time() - start_time}"
+    )
+    return result
+
+
+def _build_service_now_pull_config_override(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """
+    从定时任务参数中提取 ServiceNow 工单拉取覆盖配置。
+
+    支持snowPull 嵌套对象或平铺字段两种写法，平铺支持驼峰与下划线别名。
+
+    :param kwargs: 定时任务关键字参数。
+    :return: 非空覆盖配置。
+    """
+    nested_config = kwargs.pop("snowPull", None)
+    if nested_config is None:
+        nested_config = kwargs.pop("snow_pull", None)
+    source_config = dict(nested_config) if isinstance(nested_config, dict) else {}
+    for key, value in kwargs.items():
+        if value is None:
+            continue
+        if isinstance(value, str) and str(value).strip() == "":
+            continue
+        source_config[key] = value
+    field_aliases = {
+        "enabled": ("enabled",),
+        "instanceUrl": ("instanceUrl", "instance_url", "instance"),
+        "credentialBindingId": ("credentialBindingId", "credential_binding_id", "credentialBinding"),
+        "windowMinutes": ("windowMinutes", "window_minutes"),
+        "windowOverlapMultiplier": ("windowOverlapMultiplier", "window_overlap_multiplier"),
+        "pageSize": ("pageSize", "page_size"),
+        "conflictPolicy": ("conflictPolicy", "conflict_policy"),
+        "priorityMappings": ("priorityMappings", "priority_mappings"),
+        "tables": ("tables", "tableConfigs", "table_configs"),
+        "commentSync": ("commentSync", "comment_sync"),
+        "forceSync": ("forceSync", "force_sync"),
+        "automation": ("automation",),
+    }
+    override: dict[str, Any] = {}
+    for target_key, aliases in field_aliases.items():
+        for alias in aliases:
+            if alias in source_config:
+                override[target_key] = source_config.get(alias)
+                break
+    return override
+
+
+@register_job("module_task.scheduler_maintenance.pull_service_now_ticket_sync")
+def pull_service_now_ticket_sync(
+    *args,
+    **kwargs,
+):
+    """
+    ServiceNow 工单拉取定时任务。
+
+    从 ServiceNow 实例（Table API）按 sys_updated_on 时间窗增量拉取工单并同步进本系统；
+    所有参数均可选，不传时使用「工单同步配置」中的 ServiceNow 拉取（snowPull）配置。
+    参数支持 snowPull 嵌套对象或平铺字段两种写法。
+
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | enabled | 布尔 | 否 | 配置中心 | 是否启用本任务链路 |
+    | instanceUrl | 字符串 | 否 | 配置中心 | ServiceNow 实例地址覆盖 |
+    | credentialBindingId | 字符串 | 否 | 配置中心 | Basic 认证凭证绑定 ID 覆盖 |
+    | windowMinutes | 数字 | 否 | 30 | 增量窗口基数（分钟），实际窗口=该值×重叠倍数 |
+    | windowOverlapMultiplier | 数字 | 否 | 3 | 窗口重叠倍数，覆盖调度间隔与时钟偏差 |
+    | pageSize | 数字 | 否 | 200 | 单页条数 |
+    | conflictPolicy | 字符串 | 否 | skip | 来源冲突策略：skip 遇多维表格来源单跳过 / overwrite 覆盖 |
+    | tables | 对象 | 否 | 配置中心 | 表配置列表覆盖（table/enabled/queryOverride/fieldMappings） |
+    | commentSync | 对象 | 否 | 配置中心 | 评论同步覆盖（{enabled, includeWorkNotes}，SN journal 独立通道） |
+    | forceSync | 布尔 | 否 | false | 跳过快照增量判断强制同步（全量补数用，需配合 queryOverride 扩大范围） |
+    | automation | 对象 | 否 | 无 | 同步后自动化配置覆盖 |
+
+    平铺写法支持驼峰与下划线（如 instanceUrl / instance_url）。
+
+    **参数示例：**
+
+    ```json
+    {"enabled": true, "windowMinutes": 30, "pageSize": 200, "forceSync": false}
+    ```
+
+    **注意事项：**
+    - 全局配置已在「工单同步配置」维护时，任务参数建议留空。
+    - 增量查询按 sys_updated_on 时间窗进行（禁止用 state 排除条件做日常增量，否则关闭事件会漏拉）。
+    - 需要全量/历史补数时：临时把某表的 queryOverride 改为宽松条件（如 sys_created_on>=...）并开启 forceSync，跑完恢复。
+    - 拉取结果（recordCount/syncedCount/skippedCount/failedCount）见任务日志；
+      skipReasons 含 snapshot_not_changed（快照未变化跳过）与 snow_conflict_bitable_owner（多维表格来源冲突跳过）。
+    - commentSync 启用时任务摘要额外输出 commentSync（queriedTickets/journalCount/created/updated/skipped）。
+
+    详细文档：web/public/docs/job_tasks.md 的「ServiceNow 工单拉取」小节
+    """
+    start_time = time.time()
+    logger.info(f"任务module_task.scheduler_maintenance.pull_service_now_ticket_sync开始执行:{start_time}")
+
+    task_id = int(kwargs.pop("_task_id", 0) or 0)
+    if task_id and is_task_stop_requested(task_id):
+        raise TaskStopRequestedError("任务已手动终止")
+    override = _build_service_now_pull_config_override(kwargs)
+    with SessionLocal() as db:
+        result = TicketServiceNowPullService.run_service_now_pull_services(
+            db,
+            trigger_source="scheduler",
+            current_user=None,
+            service_now_pull_override=override,
+        )
+    logger.info(
+        f"ServiceNow 工单拉取任务执行完成 | record_count={result.get('recordCount')} "
+        f"synced={result.get('syncedCount')} skipped={result.get('skippedCount')} "
+        f"failed={result.get('failedCount')} override_keys={list(override.keys())}"
+    )
+    logger.info(
+        f"任务module_task.scheduler_maintenance.pull_service_now_ticket_sync执行耗时："
         f"{time.time() - start_time}"
     )
     return result

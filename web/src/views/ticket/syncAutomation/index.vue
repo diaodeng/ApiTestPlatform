@@ -2517,6 +2517,226 @@
           <el-card shadow="never" class="config-card mt16">
             <template #header>
               <div class="card-header">
+                <span>ServiceNow 拉取</span>
+                <el-tag type="warning" effect="plain">Table API 只读拉取，增量按更新时间窗口</el-tag>
+              </div>
+            </template>
+
+            <el-form :model="form.snowPull" label-width="150px">
+              <el-row :gutter="16">
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="启用 ServiceNow 拉取">
+                    <el-switch
+                      v-model="form.snowPull.enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="实例地址">
+                    <el-input
+                      v-model="form.snowPull.instanceUrl"
+                      placeholder="如 https://dfiretailgroupdev.service-now.com"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="凭证绑定">
+                    <el-select
+                      v-model="form.snowPull.credentialBindingId"
+                      filterable
+                      clearable
+                      style="width: 100%"
+                      placeholder="选择 basic_auth 投影的 ServiceNow 账密绑定"
+                    >
+                      <el-option
+                        v-for="item in snowCredentialOptions"
+                        :key="item.bindingId"
+                        :label="`${item.bindingName} / ${item.credentialName}`"
+                        :value="item.bindingId"
+                      />
+                    </el-select>
+                    <div class="switch-inline-desc__text">
+                      需在「统一凭证管理」创建 basic_auth 投影、业务类型 ticket_servicenow_pull 的绑定
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="增量窗口(分钟)">
+                    <el-input-number
+                      v-model="form.snowPull.windowMinutes"
+                      :min="5"
+                      :max="1440"
+                      style="width: 100%"
+                    />
+                    <div class="switch-inline-desc__text">
+                      实际窗口 = 该值 × 重叠倍数；按 sys_updated_on 增量，重复拉取靠快照去重
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="窗口重叠倍数">
+                    <el-input-number
+                      v-model="form.snowPull.windowOverlapMultiplier"
+                      :min="1"
+                      :max="10"
+                      style="width: 100%"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="分页大小">
+                    <el-input-number
+                      v-model="form.snowPull.pageSize"
+                      :min="1"
+                      :max="1000"
+                      style="width: 100%"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="来源冲突策略">
+                    <el-select v-model="form.snowPull.conflictPolicy" style="width: 100%">
+                      <el-option label="跳过（多维表格来源单不覆盖）" value="skip" />
+                      <el-option label="覆盖（以 ServiceNow 数据为准）" value="overwrite" />
+                    </el-select>
+                    <div class="switch-inline-desc__text">
+                      工单号与多维表格拉取的存量单冲突时按此策略处理，默认跳过防交叉覆盖
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="同步SN备注评论">
+                    <el-switch
+                      v-model="form.snowPull.commentSync.enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="switch-inline-desc__text">
+                      独立评论通道：按 journal 条目幂等写入工单评论，不影响工单版本与后处理
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="包含内部工作日志">
+                    <el-switch
+                      v-model="form.snowPull.commentSync.includeWorkNotes"
+                      :disabled="!form.snowPull.commentSync.enabled"
+                      inline-prompt
+                      active-text="是"
+                      inactive-text="否"
+                    />
+                    <div class="switch-inline-desc__text">
+                      work_notes 为 SN 侧内部讨论（敏感），默认只同步客户可见备注 comments
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="强制同步">
+                    <el-switch
+                      v-model="form.snowPull.forceSync"
+                      inline-prompt
+                      active-text="是"
+                      inactive-text="否"
+                    />
+                    <div class="switch-inline-desc__text">
+                      全量补数用：配合某表查询覆盖放宽条件后开启，跑完恢复
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-form-item
+                    v-for="(snowTable, snowTableIndex) in form.snowPull.tables"
+                    :key="`snow-table-${snowTable.table}`"
+                    :label="snowTable.table"
+                  >
+                    <div class="snow-table-config">
+                      <el-switch
+                        v-model="snowTable.enabled"
+                        inline-prompt
+                        active-text="拉取"
+                        inactive-text="停用"
+                      />
+                      <el-input
+                        v-model="snowTable.queryOverride"
+                        placeholder="查询覆盖（可选）：非空时整体替换默认的 sys_updated_on 窗口条件，如 sys_created_on>=2026-01-01 00:00:00（全量补数）"
+                        style="margin-top: 6px"
+                      />
+                      <el-table :data="snowTable.fieldMappings" border size="small" class="mt8">
+                        <el-table-column label="ServiceNow 字段" min-width="220">
+                          <template #default="scope">
+                            <el-select
+                              v-model="scope.row.sourceField"
+                              filterable
+                              allow-create
+                              default-first-option
+                              style="width: 100%"
+                              placeholder="选择 SN 字段或手动输入"
+                            >
+                              <el-option
+                                v-for="item in snowFieldOptions"
+                                :key="`snow-field-${snowTable.table}-${item}`"
+                                :label="item"
+                                :value="item"
+                              />
+                            </el-select>
+                          </template>
+                        </el-table-column>
+                        <el-table-column label="接口字段" min-width="220">
+                          <template #default="scope">
+                            <el-select
+                              v-model="scope.row.targetField"
+                              filterable
+                              allow-create
+                              default-first-option
+                              style="width: 100%"
+                              placeholder="选择外部字段模型中的字段"
+                            >
+                              <el-option
+                                v-for="item in externalFieldModelOptions"
+                                :key="`snow-target-${snowTable.table}-${item.value}`"
+                                :label="item.label"
+                                :value="item.value"
+                              />
+                            </el-select>
+                          </template>
+                        </el-table-column>
+                        <el-table-column label="操作" width="80" align="center">
+                          <template #default="scope">
+                            <el-button
+                              link
+                              type="danger"
+                              icon="Delete"
+                              @click="removeSnowPullFieldMapping(snowTableIndex, scope.$index)"
+                            />
+                          </template>
+                        </el-table-column>
+                      </el-table>
+                      <div class="mt8">
+                        <el-button
+                          type="primary"
+                          link
+                          icon="Plus"
+                          @click="addSnowPullFieldMapping(snowTableIndex)"
+                          >新增映射</el-button
+                        >
+                        <span class="mapping-desc" style="margin-left: 12px"
+                          >留空使用内置默认映射（number→ticketNo、state→ticketStatus、u_dfi_subcategory→ticketModle 等）</span
+                        >
+                      </div>
+                    </div>
+                  </el-form-item>
+                </el-col>
+              </el-row>
+            </el-form>
+          </el-card>
+
+          <el-card shadow="never" class="config-card mt16">
+            <template #header>
+              <div class="card-header">
                 <span>外部推送多维表格邮箱补全</span>
                 <el-tag type="warning" effect="plain">外部推送记录邮箱补全</el-tag>
               </div>
@@ -5851,8 +6071,10 @@
     rules,
     remoteRules,
     remoteCredentialOptions,
+    snowCredentialOptions,
     loadConfig,
     loadRemoteCredentialOptions,
+    loadSnowCredentialOptions,
     loadWorkflowStatuses,
     handleSave,
     addStatOption,
@@ -5863,6 +6085,8 @@
     removeExternalFieldModel,
     addBitablePullFieldMapping,
     removeBitablePullFieldMapping,
+    addSnowPullFieldMapping,
+    removeSnowPullFieldMapping,
     addExternalClassificationMapping,
     removeExternalClassificationMapping,
     addCustomTrendMetric,
@@ -6017,7 +6241,29 @@
   // ===== 场景 × 步骤 开关总表 =====
   // 仅调整展示位置：字段与后端 ticket.sync.automation 的
   // aiSyncExtract / translateConfig / aiClassification / automationConfig / groupPush 配置键一一对应，不改存储结构。
-  const sceneMatrixScenes = ['外部推送', '远端拉取', '多维表格拉取', '手动创建'];
+  // ServiceNow 拉取卡片字段下拉候选：display_value 模式下的常用字段（支持手动输入扩展）
+  const snowFieldOptions = [
+    'number',
+    'task_effective_number',
+    'short_description',
+    'description',
+    'state',
+    'priority',
+    'sys_created_on',
+    'sys_updated_on',
+    'caller_id',
+    'caller_id.email',
+    'assigned_to',
+    'assigned_to.email',
+    'assignment_group',
+    'u_dfi_subcategory',
+    'category',
+    'subcategory',
+    'opened_by',
+  ];
+  // 场景含义：外部推送=第三方系统直推；远端拉取=内网定时拉取公网工单；多维表格拉取=飞书多维表格定时拉取；
+  // ServiceNow拉取=ServiceNow 实例定时拉取；手动创建=页面手工新增工单。
+  const sceneMatrixScenes = ['外部推送', '远端拉取', '多维表格拉取', 'ServiceNow拉取', '手动创建'];
   const sceneMatrixRows = [
     {
       section: 'aiSyncExtract',
@@ -6027,6 +6273,7 @@
         'externalPushEnabled',
         'remotePullEnabled',
         'bitablePullEnabled',
+        'snowPullEnabled',
         'manualCreateEnabled',
       ],
     },
@@ -6039,6 +6286,7 @@
         'translateOnExternalSync',
         'translateOnRemotePull',
         'translateOnBitablePull',
+        'translateOnSnowPull',
         'translateOnManualCreate',
       ],
     },
@@ -6047,7 +6295,7 @@
       label: '⑥ AI 自动分类',
       hint: '状态变更触发的重归类在「AI 分类统计配置」卡片单独控制',
       master: 'enabled',
-      fields: ['runOnExternalSync', 'runOnRemotePull', 'runOnBitablePull', 'runOnManualCreate'],
+      fields: ['runOnExternalSync', 'runOnRemotePull', 'runOnBitablePull', 'runOnSnowPull', 'runOnManualCreate'],
     },
     {
       section: 'automationConfig',
@@ -6057,6 +6305,7 @@
         'autoIdentifyOnExternalSync',
         'autoIdentifyOnRemotePull',
         'autoIdentifyOnBitablePull',
+        'autoIdentifyOnSnowPull',
         'autoIdentifyOnManualCreate',
       ],
     },
@@ -6068,6 +6317,7 @@
         'autoLogPullOnExternalSync',
         'autoLogPullOnRemotePull',
         'autoLogPullOnBitablePull',
+        'autoLogPullOnSnowPull',
         'autoLogPullOnManualCreate',
       ],
     },
@@ -6079,6 +6329,7 @@
         'autoAiAnalysisOnExternalSync',
         'autoAiAnalysisOnRemotePull',
         'autoAiAnalysisOnBitablePull',
+        'autoAiAnalysisOnSnowPull',
         'autoAiAnalysisOnManualCreate',
       ],
     },
@@ -6091,6 +6342,7 @@
         'sendAfterExternalSync',
         'sendAfterRemotePull',
         'sendAfterBitablePull',
+        'sendAfterSnowPull',
         'sendAfterManualCreate',
       ],
     },
@@ -6897,6 +7149,7 @@
       preloadModelOptions();
     });
     loadRemoteCredentialOptions();
+    loadSnowCredentialOptions();
     loadPushOptions();
     loadMemberSyncStatus();
     loadAiOptions();

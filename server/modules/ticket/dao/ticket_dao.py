@@ -729,6 +729,32 @@ class TicketDao:
         return db.query(Ticket).filter(Ticket.ticket_no == ticket_no, Ticket.del_flag == "0").first()
 
     @classmethod
+    def get_ticket_by_source_record_sync(cls, db: Session, source_system: str, record_id: str) -> Ticket | None:
+        """
+        按外部来源系统与来源记录 ID 查询工单（同步链路变体）。
+
+        用于 ServiceNow 拉取的双层查找辅助层：ticketNo 查不到时按 sys_id 兜底，
+        识别 SN 侧改号场景，避免同一条外部单在内部重复建单。
+        JSON 路径走 MySQL JSON_EXTRACT，external_sync 元数据由同步管线写入。
+
+        :param db: 同步链路数据库会话。
+        :param source_system: 来源系统标识（如 snow_pull）。
+        :param record_id: 外部记录 ID（如 ServiceNow sys_id）。
+        :return: 命中的工单或 None。
+        """
+        if not source_system or not record_id:
+            return None
+        return (
+            db.query(Ticket)
+            .filter(
+                Ticket.del_flag == "0",
+                Ticket.extra_data["external_sync"]["sourceSystem"].as_string() == source_system,
+                Ticket.extra_data["external_sync"]["sourceRecordId"].as_string() == record_id,
+            )
+            .first()
+        )
+
+    @classmethod
     async def get_existing_ticket_nos(cls, db: AsyncSession, ticket_nos: list[str]) -> set[str]:
         """
         批量查询已存在的工单编号。

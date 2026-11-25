@@ -19,7 +19,7 @@
 
 ### 工单域（同步 / 日志 / 分析 / 通知）
 
-- [工单同步自动化](ticket-sync-automation.md)——多维表格工单同步、字段映射与自动化配置。
+- [工单同步自动化](ticket-sync-automation.md)——多维表格工单同步、字段映射、ServiceNow 拉取与自动化配置。
 - [日志拉取](ticket_log_pull.md)——门店日志拉取配置与使用。
 - [日志中心](log_center.md)——服务端日志 / 客户端日志 / App 日志在线查看。
 - [工单日志查看器](ticket_log_viewer.md)——拉取日志的在线浏览与搜索。

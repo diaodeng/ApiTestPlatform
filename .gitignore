@@ -28,6 +28,9 @@ logs
 .codebase-memory
 sync-subrepos.ps1
 raw/
+# 本地探测脚本（内含ServiceNow账密）与凭证文件，禁止入库
+scripts/test_snow_basic_auth.py
+scripts/snow_credentials.json
 
 .gitnexus
 .claude
