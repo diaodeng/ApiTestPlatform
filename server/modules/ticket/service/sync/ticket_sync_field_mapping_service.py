@@ -1045,6 +1045,62 @@ class TicketSyncFieldMappingService:
             keywords.extend(SyncUtil.normalize_keywords([mapping.get("matchText")]))
         return [keyword for keyword in keywords if keyword]
 
+    # --- 工单字段归属规则（ticketFieldRules）解析 ---
+
+    @classmethod
+    def resolve_ticket_field_rules(
+        cls,
+        db: Session,
+        *,
+        condition_fields: dict[str, Any],
+        rules: list[dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """
+        工单字段归属规则解析：条件命中直接写归属字段（projectId/moduleId/ticketStore），首条命中即停。
+
+        条件字段集=工单模型字段+外部字段映射快照键（fieldMappings 的 targetField 名），
+        与人员映射（resolve_ticket_assignment）同引擎不同职责：本方法写归属，人员方法写人员槽位。
+
+        :param db: 数据库会话。
+        :param condition_fields: 条件求值字段字典（由调用方按工单上下文构建）。
+        :param rules: ticketFieldRules.rules 规则列表。
+        :return: {"matchedRule": {...}, "assignments": {projectId, moduleId, ticketStore}}；未命中返回 None。
+        """
+        from modules.ticket.service.sync.ticket_sync_condition_evaluator import evaluate_ticket_condition
+
+        for rule in rules or []:
+            if not isinstance(rule, dict):
+                continue
+            condition = str(rule.get("condition") or "").strip()
+            try:
+                matched = bool(evaluate_ticket_condition(condition, condition_fields))
+            except SyntaxError as exc:
+                logger.warning(
+                    f"工单字段归属规则条件语法错误，规则按不命中处理: name={rule.get('name') or '-'}, error={exc}"
+                )
+                continue
+            except Exception as exc:
+                logger.error(
+                    f"工单字段归属规则条件求值异常，规则按不命中处理: name={rule.get('name') or '-'}, error={exc}"
+                )
+                continue
+            if not matched:
+                continue
+            assignments = rule.get("assignments") if isinstance(rule.get("assignments"), dict) else {}
+            if not any(
+                assignments.get(key) for key in ("projectId", "moduleId", "ticketStore")
+            ):
+                return None
+            return {
+                "matchedRule": {"name": str(rule.get("name") or "").strip(), "condition": condition},
+                "assignments": {
+                    "projectId": SyncUtil.safe_int(assignments.get("projectId")) or 0,
+                    "moduleId": SyncUtil.safe_int(assignments.get("moduleId")) or 0,
+                    "ticketStore": str(assignments.get("ticketStore") or "").strip(),
+                },
+            }
+        return None
+
     # --- 工单→人员映射（ticketAssignments）解析 ---
 
     @classmethod

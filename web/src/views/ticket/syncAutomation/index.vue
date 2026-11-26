@@ -335,6 +335,95 @@
           <el-card shadow="never" class="config-card mt16">
             <template #header>
               <div class="card-header">
+                <span>①.6 工单字段归属规则</span>
+                <el-tag type="warning" effect="plain">条件命中直接写项目/模块/门店，优先于关键词映射</el-tag>
+              </div>
+            </template>
+
+            <el-form :model="form.ticketFieldRules" label-width="150px">
+              <el-row :gutter="16">
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="启用字段归属规则">
+                    <el-switch
+                      v-model="form.ticketFieldRules.enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="switch-inline-desc__text">
+                      条件与推送条件同语法，可引用 fieldMappings 映射后的外部字段名（如 ticketVender/ticketStore）；
+                      首条命中即停，未命中走下方关键词映射链兜底
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-form-item label="归属规则">
+                    <el-table :data="form.ticketFieldRules.rules" border size="small">
+                      <el-table-column label="规则名" width="120">
+                        <template #default="scope">
+                          <el-input v-model="scope.row.name" placeholder="选填" />
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="工单条件" min-width="220">
+                        <template #default="scope">
+                          <el-input
+                            v-model="scope.row.condition"
+                            placeholder="如 contains(ticketVender, '7-Eleven') and contains(reporter_name, 'SEHK')"
+                          />
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="项目ID" width="110">
+                        <template #default="scope">
+                          <el-input-number
+                            v-model="scope.row.projectId"
+                            :min="0"
+                            :controls="false"
+                            style="width: 100%"
+                            placeholder="0=不写"
+                          />
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="模块ID" width="110">
+                        <template #default="scope">
+                          <el-input-number
+                            v-model="scope.row.moduleId"
+                            :min="0"
+                            :controls="false"
+                            style="width: 100%"
+                            placeholder="0=不写"
+                          />
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="门店编码/名称" min-width="160">
+                        <template #default="scope">
+                          <el-input v-model="scope.row.ticketStore" placeholder="如 SEHK-1434F" />
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="操作" width="80" align="center">
+                        <template #default="scope">
+                          <el-button
+                            link
+                            type="danger"
+                            icon="Delete"
+                            @click="removeTicketFieldRule(scope.$index)"
+                          />
+                        </template>
+                      </el-table-column>
+                    </el-table>
+                    <div class="mt8">
+                      <el-button type="primary" link icon="Plus" @click="addTicketFieldRule"
+                        >新增规则</el-button
+                      >
+                    </div>
+                  </el-form-item>
+                </el-col>
+              </el-row>
+            </el-form>
+          </el-card>
+
+          <el-card shadow="never" class="config-card mt16">
+            <template #header>
+              <div class="card-header">
                 <span>② 外部工单字段模型</span>
                 <el-tag type="info" effect="plain">必填枚举来源</el-tag>
               </div>
@@ -6236,6 +6325,8 @@
     addTicketAssignmentRule,
     removeTicketAssignmentRule,
     handleAssignmentPersonModeChange,
+    addTicketFieldRule,
+    removeTicketFieldRule,
     addExternalClassificationMapping,
     removeExternalClassificationMapping,
     addCustomTrendMetric,

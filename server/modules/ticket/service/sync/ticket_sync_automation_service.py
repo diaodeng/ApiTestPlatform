@@ -154,10 +154,54 @@ class TicketSyncAutomationService:
         if not isinstance(log_pull_hints, dict):
             log_pull_hints = {}
 
+        # 工单字段归属规则（ticketFieldRules）：条件命中直接写归属，优先于 projectMappings/moduleMappings
+        # 关键词链（规则短路，未命中走原链兜底，存量配置零影响）。
+        # 条件字段=工单模型字段+外部字段映射快照键（fieldMappings 的 targetField 名，如
+        # ticketVender/ticketStore/reporterEmail），因此 location/u_site 等任意外部字段
+        # 经 fieldMappings 搬运后即可在规则条件中引用。
+        field_rule_result = None
+        field_rule_config = (
+            config.get("ticketFieldRules") if isinstance(config.get("ticketFieldRules"), dict) else {}
+        )
+        if field_rule_config.get("enabled") and field_rule_config.get("rules"):
+            field_rule_result = TicketSyncFieldMappingService.resolve_ticket_field_rules(
+                db,
+                condition_fields=cls._build_assignment_condition_fields(sync_object, snapshot_keys=mapping_payload),
+                rules=field_rule_config.get("rules") or [],
+            )
+        rule_assignments = (field_rule_result or {}).get("assignments") or {}
+        rule_project_id = SyncUtil.safe_int(rule_assignments.get("projectId")) or 0
+        rule_module_id = SyncUtil.safe_int(rule_assignments.get("moduleId")) or 0
+        rule_ticket_store = str(rule_assignments.get("ticketStore") or "").strip()
+        if field_rule_result:
+            logger.info(
+                f"工单字段归属规则命中: rule={field_rule_result.get('matchedRule', {}).get('name') or '-'}, "
+                f"assignments={rule_assignments}"
+            )
+        if rule_ticket_store:
+            # 规则指定门店文本：覆盖外部 ticketStore，供门店解析链（按商家+org_no 匹配门店配置）使用；
+            # 未命中门店配置时保留文本原样并走 AI 提取/人工链路兜底（不阻断入库）
+            ticket_store = rule_ticket_store
+
         project = None
         project_name_by_vendor = ""
         raw_project_name = str(sync_object.project_name or sync_object.merchant_name or ticket_vender or "").strip()
-        if apply_external_mappings and ticket_vender:
+        if rule_project_id:
+            # 字段归属规则命中：直接按规则 projectId 查项目，短路关键词映射链（查不到记告警走原链兜底）
+            project = (
+                db.query(HrmProject)
+                .filter(
+                    HrmProject.project_id == rule_project_id,
+                    HrmProject.status == QtrDataStatusEnum.normal.value,
+                    HrmProject.del_flag == "0",
+                )
+                .first()
+            )
+            if project is not None:
+                project_name_by_vendor = str(getattr(project, "project_name", "") or "").strip()
+            else:
+                logger.warning(f"工单字段归属规则引用的项目不存在或已停用: projectId={rule_project_id}")
+        if not project and apply_external_mappings and ticket_vender:
             project, project_name_by_vendor = TicketSyncFieldMappingService.resolve_project_by_ticket_vender(
                 db,
                 ticket_vender=ticket_vender,
@@ -186,7 +230,26 @@ class TicketSyncAutomationService:
 
         # 模块解析：使用 ModuleMappingResult 统一处理映射和查表
         module_result = None  # type: ModuleMappingResult | None
-        if apply_external_mappings:
+        if rule_module_id:
+            # 字段归属规则命中：直接按规则 moduleId 查模块，短路关键词映射链
+            module_record = (
+                db.query(HrmModule)
+                .filter(
+                    HrmModule.module_id == rule_module_id,
+                    HrmModule.status == QtrDataStatusEnum.normal.value,
+                )
+                .first()
+            )
+            if module_record is not None:
+                module_result = ModuleMappingResult(
+                    resolved_module_id=module_record.module_id,
+                    resolved_module_code=str(module_record.module_code or "").strip(),
+                    resolved_module_name=str(module_record.module_name or "").strip(),
+                    matched_by="field_rule",
+                )
+            else:
+                logger.warning(f"工单字段归属规则引用的模块不存在或已停用: moduleId={rule_module_id}")
+        if apply_external_mappings and module_result is None:
             module_result = TicketSyncFieldMappingService.resolve_module_by_ticket_modle(
                 db,
                 ticket_modle=ticket_modle,
@@ -437,6 +500,7 @@ class TicketSyncAutomationService:
                         "merchant_name": vendor_name,
                         "status": status_code,
                     },
+                    snapshot_keys=mapping_payload,
                 ),
                 rules=assignment_config.get("rules") or [],
             )
@@ -525,6 +589,8 @@ class TicketSyncAutomationService:
             or SyncUtil.safe_int(cls.extract_pattern(text, config.get("scoPatterns"))),
             "versionKey": version_key,
             "rawTextLength": len(text),
+            # 工单字段归属规则审计：命中规则与归属 assignments；未命中为 None
+            "ticketFieldRuleResult": field_rule_result,
             # 工单→人员映射审计：命中规则/角色人员/邮箱，供分派通知与排查；未命中为 None
             "ticketAssignmentResult": assignment_result,
         }
@@ -533,21 +599,30 @@ class TicketSyncAutomationService:
     def _build_assignment_condition_fields(
         cls,
         sync_object: TicketExternalSyncUpsertModel,
-        overrides: dict[str, Any],
+        overrides: dict[str, Any] | None = None,
+        *,
+        snapshot_keys: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """
-        构建工单→人员映射的条件求值字段字典。
+        构建条件表达式求值字段字典（人员映射/字段归属规则共用）。
 
-        以同步载荷字段为基底（ticket_to_condition_fields 按 getattr 取值），
-        叠加本轮识别结果覆盖（模块/项目/商家/状态以识别值为准）。
+        三层取值：工单模型字段为基底（ticket_to_condition_fields 按 getattr 取值），
+        叠加外部字段映射快照键（external_field_mapping 的 targetField 名，如 ticketVender/
+        ticketStore/reporterEmail，仅补充模型没有的键，不覆盖识别结果），最后叠加本轮
+        识别结果覆盖（模块/项目/商家/状态以识别值为准）。
 
         :param sync_object: 外部同步载荷模型。
         :param overrides: 识别结果覆盖键值。
+        :param snapshot_keys: 外部字段映射快照键（targetField 名 → 原始值）。
         :return: 条件表达式求值字段字典。
         """
         from modules.ticket.util.ticket_condition_fields_util import ticket_to_condition_fields
 
         fields = ticket_to_condition_fields(sync_object)
+        for key, value in (snapshot_keys or {}).items():
+            # 快照键仅补充模型字段集合中没有的键（如 ticketStore/ticketVender），识别结果优先
+            if key not in fields and value not in (None, ""):
+                fields[key] = value
         for key, value in (overrides or {}).items():
             if value not in (None, ""):
                 fields[key] = value

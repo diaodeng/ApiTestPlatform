@@ -515,7 +515,8 @@ class TicketServiceNowPullService:
         fields = (
             "sys_id,number,task_effective_number,short_description,description,state,priority,"
             "sys_created_on,sys_updated_on,sys_updated_by,caller_id,caller_id.email,assigned_to,"
-            "assigned_to.email,assignment_group,u_dfi_subcategory,category,subcategory,contact_type,opened_by"
+            "assigned_to.email,assignment_group,u_dfi_subcategory,category,subcategory,contact_type,"
+            "opened_by,requested_for,requested_for.email,u_site,location"
         )
         records, has_more = cls._request_service_now_list(
             instance_url=instance_url,
@@ -588,7 +589,9 @@ class TicketServiceNowPullService:
         has_more = len(records) >= page_size
         return records, has_more
 
-    # ServiceNow 字段 → 外部同步字段的内置默认映射；table_config.fieldMappings 提供时覆盖同名字段
+    # ServiceNow 字段 → 外部同步字段的内置默认映射；table_config.fieldMappings 提供时覆盖同名字段。
+    # incident 与 sc_task 共用：incident 无 requested_for（空值跳过）、sc_task 无 caller_id（空值跳过），
+    # 申请人/报障人统一落 reporterName；u_site/location 供门店识别（ticketStore 由 fieldMappings 配置接入）。
     DEFAULT_FIELD_MAPPINGS: dict[str, str] = {
         "number": "ticketNo",
         "short_description": "title",
@@ -596,6 +599,8 @@ class TicketServiceNowPullService:
         "sys_created_on": "createTime",
         "caller_id": "reporterName",
         "caller_id.email": "reporterEmail",
+        "requested_for": "reporterName",
+        "requested_for.email": "reporterEmail",
         "assigned_to": "currentAssigneeName",
         "assigned_to.email": "currentAssigneeEmail",
         "assignment_group": "internalOwner",

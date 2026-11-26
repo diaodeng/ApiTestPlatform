@@ -316,6 +316,11 @@ export function useSyncConfig(proxy) {
         template: '',
         rules: [],
       },
+      // 工单字段归属规则（ticketFieldRules）：条件命中写 projectId/moduleId/ticketStore，优先于关键词映射链。
+      ticketFieldRules: {
+        enabled: false,
+        rules: [],
+      },
       personReminder: {
         enabled: false, sendMode: 'push_config', dataSource: 'bitable',
         pushIds: [], appId: '', appSecret: '',
@@ -843,6 +848,21 @@ export function useSyncConfig(proxy) {
             currentAssignee: normalizeAssignmentSlot(rule?.currentAssignee),
             firstLine: normalizeAssignmentSlot(rule?.firstLine),
             internalOwner: normalizeAssignmentSlot(rule?.internalOwner),
+          }))
+        : [],
+    }
+
+    // 工单字段归属规则回填。
+    const ticketFieldRules = payload.ticketFieldRules || {}
+    form.ticketFieldRules = {
+      enabled: Boolean(ticketFieldRules.enabled),
+      rules: Array.isArray(ticketFieldRules.rules)
+        ? ticketFieldRules.rules.map((rule) => ({
+            name: String(rule?.name || '').trim(),
+            condition: String(rule?.condition || '').trim(),
+            projectId: Number(rule?.assignments?.projectId) || 0,
+            moduleId: Number(rule?.assignments?.moduleId) || 0,
+            ticketStore: String(rule?.assignments?.ticketStore || '').trim(),
           }))
         : [],
     }
@@ -1590,6 +1610,23 @@ export function useSyncConfig(proxy) {
               .filter((rule) => rule.currentAssignee.userId || rule.currentAssignee.email || rule.firstLine.userId || rule.firstLine.email || rule.internalOwner.userId || rule.internalOwner.email)
           : [],
       }
+      // 工单字段归属规则归一化：规则行平铺 assignments（与后端 normalize 同口径），全空规则剔除。
+      payload.ticketFieldRules = {
+        enabled: Boolean(payload.ticketFieldRules?.enabled),
+        rules: Array.isArray(payload.ticketFieldRules?.rules)
+          ? payload.ticketFieldRules.rules
+              .map((rule) => ({
+                name: String(rule?.name || '').trim(),
+                condition: String(rule?.condition || '').trim(),
+                assignments: {
+                  projectId: Number(rule?.projectId) || 0,
+                  moduleId: Number(rule?.moduleId) || 0,
+                  ticketStore: String(rule?.ticketStore || '').trim(),
+                },
+              }))
+              .filter((rule) => rule.assignments.projectId || rule.assignments.moduleId || rule.assignments.ticketStore)
+          : [],
+      }
       payload.logPullDefaults = {
         ...payload.logPullDefaults,
         autoAiEnabled: Boolean(payload.logPullDefaults?.autoAiEnabled),
@@ -2040,6 +2077,15 @@ export function useSyncConfig(proxy) {
     }
   }
 
+  function addTicketFieldRule() {
+    form.ticketFieldRules.rules.push({ name: '', condition: '', projectId: 0, moduleId: 0, ticketStore: '' })
+  }
+
+  function removeTicketFieldRule(index) {
+    if (!Array.isArray(form.ticketFieldRules.rules)) return
+    form.ticketFieldRules.rules.splice(index, 1)
+  }
+
   function addCustomStatisticsProfile() {
     form.customStatisticsProfiles.push({
       profileCode: '', label: '', enabled: true, timeField: 'submitTime',
@@ -2117,5 +2163,6 @@ export function useSyncConfig(proxy) {
     removeExternalFieldModel, addBitablePullFieldMapping, removeBitablePullFieldMapping,
     addSnowPullFieldMapping, removeSnowPullFieldMapping,
     addTicketAssignmentRule, removeTicketAssignmentRule, handleAssignmentPersonModeChange,
+    addTicketFieldRule, removeTicketFieldRule,
   }
 }

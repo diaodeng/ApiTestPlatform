@@ -1591,6 +1591,63 @@ class TicketSyncConfigService:
         return config
 
     @classmethod
+    def default_ticket_field_rules_config(cls) -> dict[str, Any]:
+        """
+        构建工单字段归属规则（ticketFieldRules）默认配置。
+
+        与 ticketAssignments（人员映射）平行独立：条件命中直接写归属字段
+        （projectId/moduleId/ticketStore），优先于 projectMappings/moduleMappings 关键词链；
+        未命中走原关键词链兜底，存量配置零影响。
+
+        :return: 工单字段归属规则配置默认值。
+        """
+        return {
+            # 总开关：关闭时完全走原关键词映射链
+            "enabled": False,
+            # 规则列表：{name, condition, assignments:{projectId, moduleId, ticketStore}}
+            "rules": [],
+        }
+
+    @classmethod
+    def normalize_ticket_field_rules_config(cls, value: Any, *, strict: bool = False) -> dict[str, Any]:
+        """
+        归一化工单字段归属规则配置。
+
+        :param value: 原始配置。
+        :param strict: 严格模式（保存链路）：条件表达式语法错误直接抛 ValueError（与圈人规则同口径）。
+        :return: 带默认值与类型约束的配置。
+        """
+        source = value if isinstance(value, dict) else {}
+        config = {**cls.default_ticket_field_rules_config(), **source}
+        config["enabled"] = bool(config.get("enabled"))
+        rules: list[dict[str, Any]] = []
+        for row in config.get("rules") if isinstance(config.get("rules"), list) else []:
+            if not isinstance(row, dict):
+                continue
+            condition = str(row.get("condition") or "").strip()
+            if strict and condition:
+                from modules.ticket.service.sync.ticket_sync_condition_evaluator import validate_ticket_condition_syntax
+
+                validate_ticket_condition_syntax(condition)
+            assignments_source = row.get("assignments") if isinstance(row.get("assignments"), dict) else {}
+            assignments = {
+                "projectId": SyncUtil.safe_int(assignments_source.get("projectId")) or 0,
+                "moduleId": SyncUtil.safe_int(assignments_source.get("moduleId")) or 0,
+                "ticketStore": str(assignments_source.get("ticketStore") or "").strip(),
+            }
+            # 至少写一个归属字段才保留规则，避免空规则白白消耗条件求值
+            if assignments["projectId"] or assignments["moduleId"] or assignments["ticketStore"]:
+                rules.append(
+                    {
+                        "name": str(row.get("name") or "").strip(),
+                        "condition": condition,
+                        "assignments": assignments,
+                    }
+                )
+        config["rules"] = rules
+        return config
+
+    @classmethod
     def normalize_service_now_pull_tables(cls, value: Any) -> list[dict[str, Any]]:
         """
         归一化 ServiceNow 拉取的表配置列表。
@@ -2015,6 +2072,10 @@ class TicketSyncConfigService:
         # 工单→人员映射段归一化：条件语法同样按保存链路严格校验（缺段时默认值兜底不被冲掉）。
         merged["ticketAssignments"] = cls.normalize_ticket_assignments_config(
             merged.get("ticketAssignments"), strict=True
+        )
+        # 工单字段归属规则段归一化：条件语法保存链路严格校验（缺段时默认值兜底不被冲掉）。
+        merged["ticketFieldRules"] = cls.normalize_ticket_field_rules_config(
+            merged.get("ticketFieldRules"), strict=True
         )
         group_push["mentionRuleHitStrategy"] = TicketGroupMentionRuleService.normalize_hit_strategy(
             group_push.get("mentionRuleHitStrategy")

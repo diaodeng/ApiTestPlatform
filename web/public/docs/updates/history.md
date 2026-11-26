@@ -6,6 +6,7 @@
 ## 2026-11-26
 
 - AI 仓库映射保存唯一性预检与版本号列修复：重复添加同项目+版本映射改为友好提示（不再裸抛数据库错误）；列表版本号列恢复显示；补齐映射使用说明文档。（部署：服务端重启）（说明：[AI 仓库映射](../ticket_ai_repo_mapping.md)）
+- 工单字段归属规则（ticketFieldRules）上线：按工单条件表达式直接写项目/模块/门店归属，优先于关键词映射链（未命中走原链兜底）；条件可引用字段映射后的外部字段名实现多字段组合判断（如 location 判商家 + 报告人判地区）；SN 拉取白名单补 requested_for/u_site/location，支持 `location→ticketVender` 判商家、`u_site→ticketStore` 接门店双源（AI 提取兜底）。（部署：服务端重启 + Web 重建 dist）（说明：[工单同步自动化](../ticket-sync-automation.md)）
 - 工单→人员映射（ticketAssignments）上线：按工单条件（与推送条件同引擎）自动补位当前处理人/一线/内部负责人（支持人员库选择或纯邮箱），外部带人时规则不覆盖；可选分派通知在飞书话题 @ 对应人（无话题按开关新建）；同步配置页入库流程新增「工单→人员映射」卡片，圈人规则保留但通常无需配置。（部署：服务端重启 + Web 重建 dist）（说明：[工单同步自动化](../ticket-sync-automation.md)）
 - ServiceNow 工单评论同步二期上线：snowPull 新增 commentSync 独立评论通道（按 SN journal 底表 sys_journal_field 幂等同步客户备注 comments，work_notes 默认关），写评论不动工单版本与后处理；同步配置页 ServiceNow 卡片新增两个开关。（部署：服务端重启 + Web 重建 dist；需 SN 管理员给服务账号授权 sys_journal_field 读权限）（说明：[工单同步自动化](../ticket-sync-automation.md)）
 

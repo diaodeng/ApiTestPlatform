@@ -147,6 +147,25 @@
 
 ---
 
+## 二点六、工单字段归属规则（ticketFieldRules，入库流程页签 ①.6 卡片）
+
+按工单条件表达式**直接写归属字段**（项目/模块/门店），优先于"字段识别与映射"的关键词映射链（规则命中即短路，未命中走原关键词链兜底，存量配置零影响）。
+
+| 配置项 | 说明 | 默认值 |
+| --- | --- | --- |
+| 启用字段归属规则 | 总开关，关闭时完全走原关键词映射链 | 关 |
+| 归属规则 | 规则名 + 工单条件 + 项目ID/模块ID/门店编码（三选其一即可，全空规则保存时剔除） | 空 |
+
+规则说明：
+
+- **条件语法与推送条件/圈人规则/人员映射同引擎**；条件里可引用**字段映射（fieldMappings）映射后的外部字段名**（targetField 名，如 `ticketVender`/`ticketStore`），以及工单模型字段（`reporter_name`/`status`/`title` 等）——因此 `location→ticketVender` 映射后即可写 `contains(ticketVender, '7-Eleven') and contains(reporter_name, 'SEHK')` 这类多字段组合判断；
+- **首条命中即停**；规则写 projectId 后按 ID 直查项目（不存在/停用记告警走原链兜底），moduleId 同理；ticketStore 覆盖外部门店文本供门店解析链（按商家+门店编码匹配门店配置）；
+- **保存时校验条件语法**（错误直接抛出，不会被静默丢弃）；运行时语法错误按不命中跳过；
+- 与「①.5 工单→人员映射」平行独立：该卡片写人（当前处理人/一线/内部负责人），本卡片写归属（项目/模块/门店），条件引擎相同、职责分开；
+- 门店双源说明：`u_site→ticketStore` 命中门店配置则采信；未命中的单由 AI 同步提取（aiSyncExtract 的 storeName）兜底回填门店，两边都能匹配门店配置做客观裁决，冲突记审计。
+
+---
+
 ## 三、日志拉取默认值
 
 `logPullDefaults` 配置外部同步后自动拉日志的默认参数。
@@ -345,7 +364,7 @@ POS/SCO 建议在自定义提示词中明确写成“收银机机台编号”，
 
 - **增量不用 state 过滤**：默认按 `sys_updated_on` 时间窗增量，保证工单关闭（state 变为 Resolved/Closed/Cancelled）那一跳也能被拉到。查询覆盖（queryOverride）非空时整体替换默认窗口条件，仅用于全量补数/自定义过滤，日常增量不要填 state 排除条件。
 - **全量/历史补数**：临时把某表"查询覆盖"改为宽松条件（如 `sys_created_on>=2026-01-01 00:00:00`）并开启"强制同步"，跑完恢复配置。
-- **字段映射**：留空使用内置默认映射（`number→ticketNo`、`short_description→title`、`description→description`、`sys_created_on→createTime`、`caller_id→reporterName`、`caller_id.email→reporterEmail`、`assigned_to→currentAssigneeName`、`assigned_to.email→currentAssigneeEmail`、`assignment_group→internalOwner`、`u_dfi_subcategory→ticketModle`、`state→ticketStatus`）；拉取统一加 `sysparm_display_value=true`，返回人名/组名/状态显示文本。优先级按 SN 数字编码映射为内部 P 码（1→P0、2→P1、3→P2、4→P3、5→P3，可通过 `snowPull.priorityMappings` 覆盖）。
+- **字段映射**：留空使用内置默认映射（`number→ticketNo`、`short_description→title`、`description→description`、`sys_created_on→createTime`、`caller_id→reporterName`、`caller_id.email→reporterEmail`、`requested_for→reporterName`、`requested_for.email→reporterEmail`、`assigned_to→currentAssigneeName`、`assigned_to.email→currentAssigneeEmail`、`assignment_group→internalOwner`、`u_dfi_subcategory→ticketModle`、`state→ticketStatus`；incident 无 requested_for、sc_task 无 caller_id，空值自动跳过，申请人/报障人统一落报告人）；拉取白名单含 `u_site`/`location`/`requested_for`，统一加 `sysparm_display_value=true` 返回显示文本。优先级按 SN 数字编码映射为内部 P 码（1→P0、2→P1、3→P2、4→P3、5→P3，可通过 `snowPull.priorityMappings` 覆盖）。**门店接入（零代码）**：在字段映射加 `u_site→ticketStore`（门店名+编码，如 `1434 Island Lodge (SEHK-1434F)`）；**商家接入（零代码）**：加 `location→ticketVender`（大区+品牌，如 `Hong Kong - 7-Eleven`）再在项目映射配关键词。
 - **不重复建单保证**：先按工单号查存量，命中即更新；查不到时按 sys_id 兜底，若 sys_id 命中但单号变化（SN 侧改号，极端场景）会更新原工单号并记强告警，绝不另建新单。`task_effective_number` 与 number 不一致时仅告警不切键。
 - **变化感知**：拉取后按映射后业务字段（标题/描述/状态/优先级/人员/模块等白名单）计算快照哈希，未变化跳过（revision 不变），变化才重新入库 revision+1；SN 内部字段（sys_updated_by 等）抖动不触发无意义更新。
 - **场景开关**：入库流程页签"场景 × 步骤 开关总表"的「ServiceNow拉取」列控制该场景的 AI 提取/翻译/AI 分类/自动识别/自动拉日志/自动 AI 分析/群推送。
