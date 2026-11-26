@@ -8,6 +8,34 @@ updated: 2026-11-26
 
 # 操作日志
 
+## [2026-11-26] BUGFIX | AI 仓库映射重复添加 1062 裸抛前端 + 列表版本号列空白
+
+- 背景：prod 新增仓库映射（项目 1931574256135168 + 版本 2075973692263424）报 500，响应 msg 为完整 pymysql 1062 Duplicate entry（uk_ticket_ai_repo_mapping_project_version 唯一键）原始 SQL 错误；同时列表页"版本号"列全空。
+- 根因一（唯一冲突裸抛）：`save_repo_mapping_services_async` 新增/编辑路径完全没有按唯一键口径预检——DAO 既有 `get_repo_mapping_by_project_and_version_id_async` 只查 enabled=True（用于仓库解析），唯一键却覆盖停用记录；controller 统一 `except Exception: ResponseUtil.error(msg=str(e))`，IntegrityError 的 SQL 原文直达前端。该版本此前已有映射（可能停用），用户新增即撞唯一键。
+- 根因二（版本号列空白）：异步版 `list_repo_mapping_services_async` 的 decorate 漏了 `version_key` 赋值（同步版 4291 行有、异步版没有——异步化迁移漏字段的复发模式，`test_repo_mapping_list_uses_orm_entity_before_response_serialization` 早有断言但跑的是同步版拦不住异步版），响应模型 `version_key` 恒为 `""`，前端列 prop="versionKey" 恒空。
+- 修复：
+  - DAO 新增 `get_repo_mapping_by_project_version_any_async`（不过滤 enabled、支持 exclude_mapping_id，与唯一键同口径）。
+  - service 新增 `_check_repo_mapping_conflict_async` 私有预检：新增与编辑（排除自身）均前置校验，冲突返回友好文案（含已有分支与启用状态，提示直接编辑）；try 块追加 `except IntegrityError` 窄兜底（预检后并发窗口），rollback 后返回友好提示而非裸抛。
+  - 异步版 decorate 补 `version_key=item.version.version_key`。
+- 测试：新增 `tests/test_ticket_ai_repo_mapping_save_conflict.py` 3 用例（停用记录也拦截/无冲突新增成功且 SSH 归一落库/编辑改绑冲突拦截+排除自身放行）；既有版本关联测试 3 passed。
+- 部署：仅服务端重启（前端无代码改动，版本号列由后端字段修复，无需重建 dist）；无建表/迁移 SQL。
+- 教训：异步化迁移时 decorate 类逐字段拼装方法极易漏字段，同步版与异步版并存期间契约测试必须覆盖异步版（或抽公共装饰函数单一来源）；"唯一约束"类数据库错误必须在 service 层按业务口径预检转友好文案，controller 的 `msg=str(e)` 只该兜真正的未知异常。
+
+## [2026-11-26] FEATURE | 工单字段归属规则（ticketFieldRules）上线
+
+- 背景：SN 工单商家/模块/门店需要多字段组合判断（location 判商家、报告人/门店账号判地区、u_site 判门店），现有关键词映射（单字段 keywords）表达不了；且用户确认归属判断与人员判断逻辑不同，拆成独立规则段（不并入 ticketAssignments）。
+- 实现：
+  - 配置 `ticket.sync.automation.ticketFieldRules`（enabled/rules[{name,condition,assignments{projectId,moduleId,ticketStore}}]）：normalize strict=True 校验条件语法（同圈人规则口径），assignments 全空规则保存时剔除。
+  - 解析 `resolve_ticket_field_rules`（首条命中即停）接入 detect_fields 头部：规则命中→projectId/moduleId 按主键直查 HrmProject/HrmModule 短路关键词链（查不到记告警走原链兜底）、ticketStore 覆盖门店文本供门店解析链；未命中走原关键词链兜底（存量配置零影响）。
+  - 条件字段集 `_build_assignment_condition_fields` 增加 snapshot_keys 并入：external_field_mapping 快照键（fieldMappings 的 targetField 名）补充进条件字段（不覆盖模型键，识别结果优先）——任意外部字段（location/u_site/requested_for…）经 fieldMappings 搬运后即可在规则条件中引用，实现多字段组合判断。
+  - snowPull 字段白名单补 requested_for/requested_for.email/u_site/location；默认映射补 requested_for→reporterName（incident 无此字段空值跳过、sc_task 无 caller_id，申请人/报障人统一落报告人）。
+  - 门店双源结论：探查发现 AI 提取门店的裁决机制已存在（延后后处理 extract_ticket_sync_fields→apply_extract_to_sync_object（select_store_id 选择+selection_reason）→重跑 detect_fields），u_site→ticketStore 配置即接入同一裁决体系，无需新代码（零代码配置项）。
+- 前端：入库流程页签新增「①.6 工单字段归属规则」卡片（规则表：名称/条件/项目ID/模块ID/门店编码）。
+- 测试：tests/test_ticket_field_rules.py 9 用例（首条命中/组合条件/语法跳过/strict/空规则剔除/快照键并入不覆盖识别结果）+ 相关套件 168 passed；ruff 清零。
+- 文档：sync-automation.md ①.6 章节 + 6.6 默认映射更新（含零代码配置指引）+ history；wiki/features/ticket-field-rules.md + index。
+- 教训：①AI 提取能力调研要先找"提取结果写到哪里、谁消费"再下结论——aiSyncExtract storeName 的双源裁决链（select_store_id）其实已存在，避免了重复建设；②detect_fields 头部插规则时注意 ticket_store 变量定义顺序（L126 先于规则块），覆盖点要放在规则解析之后。
+- 部署：服务端重启 + Web 重建 dist；无建表/迁移 SQL。
+
 ## [2026-11-26] FEATURE | 工单→人员映射（ticketAssignments）上线
 
 - 背景：外部单（尤其 SN 拉取）不带人员信息，需要按规则自动补位当前处理人/一线/内部负责人并可选 @ 通知。用户经三轮讨论收敛形态：从"模块→人"泛化为"**工单→人**"（条件→人员，与圈人规则同构），条件复用群推送推送条件引擎，人员槽位兼容人员库 userId 与纯邮箱。

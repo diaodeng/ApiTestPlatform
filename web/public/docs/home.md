@@ -49,6 +49,7 @@
 - [AI Provider 管理](ai_provider_management.md)——AI Provider、模型与可观测配置。
 - [AI 配置中心](ai_config_center.md)——AI 全局配置入口。
 - [通用提示词](module_common_prompt.md)——模块级通用提示词维护。
+- [AI 仓库映射](ticket_ai_repo_mapping.md)——项目版本到代码仓库分支的映射维护。
 
 ### 系统配置与管理
 

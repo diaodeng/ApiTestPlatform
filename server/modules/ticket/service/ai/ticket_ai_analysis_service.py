@@ -6667,6 +6667,7 @@ class TicketAiAnalysisService:
                     create_time=item.mapping.create_time,
                     update_time=item.mapping.update_time,
                     version_name=item.version.version_name if item.version else "",
+                    version_key=item.version.version_key if item.version else "",
                 )
                 for item in items
             ]
@@ -6720,6 +6721,29 @@ class TicketAiAnalysisService:
         return text, False
 
     @classmethod
+    async def _check_repo_mapping_conflict_async(
+        cls, db: AsyncSession, project_id: int, version_id: int, exclude_mapping_id: int | None = None
+    ) -> str:
+        """
+        保存前校验项目+版本的映射唯一性（与唯一键 uk_ticket_ai_repo_mapping_project_version 同口径，含停用记录）。
+        :param db: 异步数据库会话
+        :param project_id: 项目ID
+        :param version_id: 版本中心ID
+        :param exclude_mapping_id: 编辑场景排除自身的主键，新增传 None
+        :return: 冲突时返回友好提示文案，无冲突返回空字符串
+        """
+        conflict = await TicketAiDao.get_repo_mapping_by_project_version_any_async(
+            db, project_id, version_id, exclude_mapping_id
+        )
+        if not conflict:
+            return ""
+        status_text = "启用" if conflict.enabled else "停用"
+        return (
+            f"该项目的此版本已存在仓库映射（分支 {conflict.branch_name or '-'}，当前{status_text}），"
+            f"请直接编辑该条映射，不要重复添加"
+        )
+
+    @classmethod
     async def save_repo_mapping_services_async(
         cls,
         db: AsyncSession,
@@ -6764,12 +6788,22 @@ class TicketAiAnalysisService:
                 if not mapping:
                     return CrudResponseModel(is_success=False, message="仓库映射不存在")
                 payload.pop("mapping_id", None)
+                # 唯一性预检：编辑时如果改绑到已有映射的版本，提前给出友好提示，避免 1062 裸抛。
+                conflict = await cls._check_repo_mapping_conflict_async(
+                    db, version.project_id, version.version_id, exclude_mapping_id=mapping.mapping_id
+                )
+                if conflict:
+                    return CrudResponseModel(is_success=False, message=conflict)
                 mapping.is_default = bool(payload.get("is_default"))
                 if mapping.is_default:
                     await cls._mark_repo_default_if_needed_async(db, mapping, mapping.mapping_id)
                 await TicketAiDao.update_repo_mapping_async(db, mapping.mapping_id, payload)
                 await db.commit()
                 return CrudResponseModel(is_success=True, message="更新成功")
+            # 唯一性预检：同一项目+版本只允许一条映射（含停用记录），重复时提示走编辑而非裸抛数据库错误。
+            conflict = await cls._check_repo_mapping_conflict_async(db, version.project_id, version.version_id)
+            if conflict:
+                return CrudResponseModel(is_success=False, message=conflict)
             payload["create_time"] = now
             mapping = TicketAiRepoMapping(**payload)
             await TicketAiDao.add_repo_mapping_async(db, mapping)
@@ -6777,6 +6811,11 @@ class TicketAiAnalysisService:
                 await cls._mark_repo_default_if_needed_async(db, mapping, mapping.mapping_id)
             await db.commit()
             return CrudResponseModel(is_success=True, message="新增成功")
+        except IntegrityError as exc:
+            # 并发窗口兜底：预检通过后仍可能撞唯一键，此时也不能把原始 SQL 错误透给前端。
+            await db.rollback()
+            logger.warning(f"仓库映射保存撞唯一键约束（预检后并发窗口）: {exc.orig if exc.orig else exc}")
+            return CrudResponseModel(is_success=False, message="该项目+版本已存在仓库映射，请刷新列表后直接编辑")
         except Exception:
             await db.rollback()
             raise

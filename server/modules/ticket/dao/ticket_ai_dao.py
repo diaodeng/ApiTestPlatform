@@ -585,6 +585,28 @@ class TicketAiDao:
         return (await db.execute(stmt)).scalars().first()
 
     @classmethod
+    async def get_repo_mapping_by_project_version_any_async(
+        cls, db: AsyncSession, project_id: int, version_id: int, exclude_mapping_id: int | None = None
+    ) -> TicketAiRepoMapping | None:
+        """
+        按项目+版本查询仓库映射（不过滤启用状态，用于保存前的唯一性预检，
+        与唯一键 uk_ticket_ai_repo_mapping_project_version 的口径保持一致）。
+        :param db: 异步数据库会话
+        :param project_id: 项目ID
+        :param version_id: 版本中心ID
+        :param exclude_mapping_id: 编辑场景需要排除的映射主键，新增传 None
+        :return: 冲突的映射对象，无冲突返回 None
+        """
+        conditions = [
+            TicketAiRepoMapping.project_id == project_id,
+            TicketAiRepoMapping.version_id == version_id,
+        ]
+        if exclude_mapping_id:
+            conditions.append(TicketAiRepoMapping.mapping_id != exclude_mapping_id)
+        stmt = select(TicketAiRepoMapping).where(*conditions).order_by(TicketAiRepoMapping.update_time.desc()).limit(1)
+        return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
     async def add_repo_mapping_async(cls, db: AsyncSession, mapping: TicketAiRepoMapping) -> TicketAiRepoMapping:
         """
         新增仓库映射（异步主方法，语义与同步版一致：add + flush）。
