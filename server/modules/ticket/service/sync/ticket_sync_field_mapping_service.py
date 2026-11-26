@@ -18,6 +18,7 @@ from modules.ticket.entity.do.ticket_log_pull_do import TicketLogPullProjectVend
 from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel
 from modules.ticket.enums.ticket_enums import TicketStatus
 from modules.ticket.util.sync_util import SyncUtil
+from utils.log_util import logger
 
 
 @dataclass(frozen=True)
@@ -1043,3 +1044,118 @@ class TicketSyncFieldMappingService:
         if mapping.get("matchText"):
             keywords.extend(SyncUtil.normalize_keywords([mapping.get("matchText")]))
         return [keyword for keyword in keywords if keyword]
+
+    # --- 工单→人员映射（ticketAssignments）解析 ---
+
+    @classmethod
+    def resolve_ticket_assignment(
+        cls,
+        db: Session,
+        *,
+        condition_fields: dict[str, Any],
+        rules: list[dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """
+        工单→人员映射解析：按规则条件求值（首条命中即停），解析命中规则的三类人员槽位。
+
+        条件表达式与群推送推送条件/圈人规则同引擎（evaluate_ticket_condition）；
+        人员槽位支持系统人员库 userId 与纯邮箱两种来源（邮箱先反查人员库，未命中
+        按外部人员处理：ID 置空、名称取邮箱前缀、邮箱保留供飞书圈人）。
+
+        :param db: 数据库会话。
+        :param condition_fields: 条件求值字段字典（由调用方按工单上下文构建）。
+        :param rules: ticketAssignments.rules 规则列表。
+        :return: 命中结果 {"matchedRule": {...}, "roles": {角色: {"userId","name","email","source"}}}；未命中返回 None。
+        """
+        from modules.ticket.service.sync.ticket_sync_condition_evaluator import evaluate_ticket_condition
+
+        for rule in rules or []:
+            if not isinstance(rule, dict):
+                continue
+            condition = str(rule.get("condition") or "").strip()
+            try:
+                matched = bool(evaluate_ticket_condition(condition, condition_fields))
+            except SyntaxError as exc:
+                logger.warning(
+                    f"工单人员映射规则条件语法错误，规则按不命中处理: name={rule.get('name') or '-'}, error={exc}"
+                )
+                continue
+            except Exception as exc:
+                logger.error(
+                    f"工单人员映射规则条件求值异常，规则按不命中处理: name={rule.get('name') or '-'}, error={exc}"
+                )
+                continue
+            if not matched:
+                continue
+            roles: dict[str, dict[str, Any]] = {}
+            for role_key in ("currentAssignee", "firstLine", "internalOwner"):
+                person = cls.resolve_ticket_assignment_person(db, rule.get(role_key))
+                if person:
+                    roles[role_key] = person
+            if not roles:
+                return None
+            return {
+                "matchedRule": {"name": str(rule.get("name") or "").strip(), "condition": condition},
+                "roles": roles,
+            }
+        return None
+
+    @classmethod
+    def resolve_ticket_assignment_person(cls, db: Session, person: Any) -> dict[str, Any] | None:
+        """
+        解析单个人员槽位：userId 优先（系统人员库），否则邮箱（先反查人员库，未命中按外部邮箱人）。
+
+        :param db: 数据库会话。
+        :param person: 人员槽位配置 {"userId": 数字, "email": 文本}。
+        :return: {"userId", "name", "email", "source"}；槽位为空返回 None。
+        """
+        from module_admin.entity.do.user_do import SysUser
+
+        if not isinstance(person, dict):
+            return None
+        user_id = SyncUtil.safe_int(person.get("userId")) or 0
+        email = str(person.get("email") or "").strip()
+        if user_id > 0:
+            user = (
+                db.query(SysUser)
+                .filter(
+                    SysUser.user_id == user_id,
+                    SysUser.status == "0",
+                    SysUser.del_flag == "0",
+                )
+                .first()
+            )
+            if user:
+                return {
+                    "userId": user.user_id,
+                    "name": user.nick_name or user.user_name,
+                    "email": email or str(user.email or "").strip(),
+                    "source": "system_user",
+                }
+            logger.warning(f"工单人员映射引用的用户不存在或已停用: userId={user_id}")
+            return None
+        if not email:
+            return None
+        user = (
+            db.query(SysUser)
+            .filter(
+                SysUser.status == "0",
+                SysUser.del_flag == "0",
+                func.lower(SysUser.email) == email.lower(),
+            )
+            .first()
+        )
+        if user:
+            return {
+                "userId": user.user_id,
+                "name": user.nick_name or user.user_name,
+                "email": email,
+                "source": "email_matched_user",
+            }
+        # 纯外部邮箱人：本系统无账号，ID 置空、名称取邮箱前缀（用户确认口径），邮箱保留供圈人
+        return {
+            "userId": None,
+            "name": email.split("@", 1)[0] or email,
+            "email": email,
+            "source": "external_email",
+        }

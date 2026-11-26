@@ -190,6 +190,151 @@
           <el-card shadow="never" class="config-card mt16">
             <template #header>
               <div class="card-header">
+                <span>①.5 工单→人员映射</span>
+                <el-tag type="warning" effect="plain">外部未带人时按规则补位当前处理人/一线/内部负责人</el-tag>
+              </div>
+            </template>
+
+            <el-form :model="form.ticketAssignments" label-width="150px">
+              <el-row :gutter="16">
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="启用工单人员映射">
+                    <el-switch
+                      v-model="form.ticketAssignments.enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="switch-inline-desc__text">
+                      条件与群推送推送条件同语法（module_name/status 等工单字段）；首条命中即停；
+                      外部载荷已带人员的角色不会被规则覆盖
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="分派通知">
+                    <el-switch
+                      v-model="form.ticketAssignments.notifyOnAssign"
+                      :disabled="!form.ticketAssignments.enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="switch-inline-desc__text">
+                      分派实际生效（新建或人员变化）时在飞书会话 @ 对应人；同一工单同一人员组合只通知一次
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="无话题时新建话题">
+                    <el-switch
+                      v-model="form.ticketAssignments.createThreadIfMissing"
+                      :disabled="!form.ticketAssignments.notifyOnAssign"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="switch-inline-desc__text">
+                      开：无话题锚点时先按现有群推送路由发工单信息消息建话题再回帖 @；关：无话题不发通知
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="独立通知群">
+                    <el-select
+                      v-model="form.ticketAssignments.notificationChatIds"
+                      multiple
+                      filterable
+                      allow-create
+                      default-first-option
+                      clearable
+                      style="width: 100%"
+                      placeholder="留空走现有群推送路由选群；填写则直接发到这些群"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-form-item label="通知模板">
+                    <el-input
+                      v-model="form.ticketAssignments.template"
+                      type="textarea"
+                      :rows="2"
+                      placeholder="留空用内置默认；变量：{ticketNo} {title} {ruleName} {mentions}（@标签），模板未带 @ 时自动追加到末尾"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-form-item label="映射规则">
+                    <el-table :data="form.ticketAssignments.rules" border size="small">
+                      <el-table-column label="规则名" width="120">
+                        <template #default="scope">
+                          <el-input v-model="scope.row.name" placeholder="选填" />
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="工单条件" min-width="220">
+                        <template #default="scope">
+                          <el-input
+                            v-model="scope.row.condition"
+                            placeholder="如 module_name == '支付'；留空匹配全部工单"
+                          />
+                        </template>
+                      </el-table-column>
+                      <el-table-column
+                        v-for="role in assignmentRoleSlots"
+                        :key="`assignment-role-${role.key}`"
+                        :label="role.label"
+                        min-width="200"
+                      >
+                        <template #default="scope">
+                          <div class="assignment-person-slot">
+                            <el-radio-group
+                              v-model="scope.row[role.key].mode"
+                              size="small"
+                              @change="handleAssignmentPersonModeChange(scope.row[role.key])"
+                            >
+                              <el-radio-button value="user">人员库</el-radio-button>
+                              <el-radio-button value="email">邮箱</el-radio-button>
+                            </el-radio-group>
+                            <UserSelect
+                              v-if="scope.row[role.key].mode === 'user'"
+                              v-model="scope.row[role.key].userId"
+                              style="width: 100%; margin-top: 4px"
+                              placeholder="选择系统用户"
+                            />
+                            <el-input
+                              v-else
+                              v-model="scope.row[role.key].email"
+                              placeholder="人员邮箱（飞书圈人按邮箱匹配）"
+                              style="margin-top: 4px"
+                            />
+                          </div>
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="操作" width="80" align="center">
+                        <template #default="scope">
+                          <el-button
+                            link
+                            type="danger"
+                            icon="Delete"
+                            @click="removeTicketAssignmentRule(scope.$index)"
+                          />
+                        </template>
+                      </el-table-column>
+                    </el-table>
+                    <div class="mt8">
+                      <el-button type="primary" link icon="Plus" @click="addTicketAssignmentRule"
+                        >新增规则</el-button
+                      >
+                    </div>
+                  </el-form-item>
+                </el-col>
+              </el-row>
+            </el-form>
+          </el-card>
+
+          <el-card shadow="never" class="config-card mt16">
+            <template #header>
+              <div class="card-header">
                 <span>② 外部工单字段模型</span>
                 <el-tag type="info" effect="plain">必填枚举来源</el-tag>
               </div>
@@ -6004,6 +6149,7 @@
   import { useLogPullStorageConfig } from './hooks/useLogPullStorageConfig';
   import MentionRuleEditor from './components/MentionRuleEditor.vue';
   import BackendLogConfigCard from './components/BackendLogConfigCard.vue';
+  import UserSelect from '@/views/ticket/components/UserSelect.vue';
   import { QuestionFilled } from '@element-plus/icons-vue';
 
   /** 圈人规则"工单字段"目标的常用候选（下拉可自由输入其他 Ticket 字段名）。 */
@@ -6087,6 +6233,9 @@
     removeBitablePullFieldMapping,
     addSnowPullFieldMapping,
     removeSnowPullFieldMapping,
+    addTicketAssignmentRule,
+    removeTicketAssignmentRule,
+    handleAssignmentPersonModeChange,
     addExternalClassificationMapping,
     removeExternalClassificationMapping,
     addCustomTrendMetric,
@@ -6238,6 +6387,13 @@
         customTrendEnumOptionsLoaded.value = false;
       });
   }
+  // 工单→人员映射卡片的角色槽位定义（与后端 ticketAssignments 规则键一一对应）
+  const assignmentRoleSlots = [
+    { key: 'currentAssignee', label: '当前处理人' },
+    { key: 'firstLine', label: '一线人员' },
+    { key: 'internalOwner', label: '内部负责人' },
+  ];
+
   // ===== 场景 × 步骤 开关总表 =====
   // 仅调整展示位置：字段与后端 ticket.sync.automation 的
   // aiSyncExtract / translateConfig / aiClassification / automationConfig / groupPush 配置键一一对应，不改存储结构。

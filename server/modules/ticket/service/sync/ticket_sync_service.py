@@ -154,6 +154,19 @@ class TicketSyncService:
                 )
 
         previous_status = str(getattr(ticket, "status", "") or "").strip() if ticket else ""
+        # 分派通知的变更判定基准：更新前的人员三字段（新建工单时为 None，视为"变化"）
+        previous_assignment = (
+            (
+                getattr(ticket, "current_assignee_id", None),
+                getattr(ticket, "current_assignee_name", None),
+                getattr(ticket, "first_line_assignee_id", None),
+                getattr(ticket, "first_line_assignee_name", None),
+                getattr(ticket, "internal_owner_id", None),
+                getattr(ticket, "internal_owner_name", None),
+            )
+            if ticket
+            else None
+        )
         payload, meta, revision = TicketSyncPayloadService.build_upsert_payload(
             db,
             ticket,
@@ -166,6 +179,18 @@ class TicketSyncService:
             payload["classification_source"] = "external_mapping"
             payload["classification_rule_id"] = external_classification_match.rule_id
             payload["classification_updated_at"] = datetime.now()
+        # 工单→人员映射补位产生的邮箱写入人员快照：供圈人规则/群推送 @ 按工单字段取邮箱
+        assignment_result = (detected or {}).get("ticketAssignmentResult") if isinstance(detected, dict) else None
+        if assignment_result:
+            applied_emails = assignment_result.get("appliedEmails") or {}
+            if applied_emails:
+                assignment_extra = (
+                    dict(payload.get("extra_data")) if isinstance(payload.get("extra_data"), dict) else {}
+                )
+                assignment_efm = dict(assignment_extra.get("external_field_mapping") or {})
+                assignment_efm.update(applied_emails)
+                assignment_extra["external_field_mapping"] = assignment_efm
+                payload["extra_data"] = assignment_extra
         # 状态快照与发布状态占位：延后后处理按 sourceStatusBefore 判断状态变化类触发，
         # 群推送在 AI/自动化完成前不对外发布。
         meta["sourceStatusBefore"] = previous_status
@@ -303,6 +328,36 @@ class TicketSyncService:
             db.rollback()
             logger.warning(
                 f"外部工单同步排查过程入库失败: ticket_no={sync_object.ticket_no}, scene={sync_scene}, error={exc}"
+            )
+
+        # 工单→人员映射分派通知（ticketAssignments.notifyOnAssign）：
+        # 仅分派实际生效（新建工单或人员字段发生变化）时提醒；通知失败只记日志，不影响同步结果。
+        try:
+            assignment_result = (detected or {}).get("ticketAssignmentResult") if isinstance(detected, dict) else None
+            if assignment_result:
+                current_assignment = (
+                    payload.get("current_assignee_id"),
+                    payload.get("current_assignee_name"),
+                    payload.get("first_line_assignee_id"),
+                    payload.get("first_line_assignee_name"),
+                    payload.get("internal_owner_id"),
+                    payload.get("internal_owner_name"),
+                )
+                assignment_changed = created or previous_assignment != current_assignment
+                if assignment_changed:
+                    ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
+                    TicketSyncGroupPushService.notify_ticket_assignment(
+                        db,
+                        ticket=ticket,
+                        meta=meta,
+                        assignment_result=assignment_result,
+                        sync_scene=sync_scene,
+                    )
+                    db.commit()
+        except Exception as exc:
+            db.rollback()
+            logger.warning(
+                f"工单人员分派通知失败（不影响同步结果）: ticket_no={sync_object.ticket_no}, error={exc}"
             )
 
         result = TicketService.get_ticket_detail_services_sync(

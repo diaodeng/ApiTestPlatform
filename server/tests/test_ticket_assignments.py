@@ -1,0 +1,381 @@
+"""
+工单→人员映射（ticketAssignments）测试。
+
+覆盖：条件求值规则匹配（首条命中即停/语法错误跳过）、人员槽位解析（人员库/邮箱反查/纯外部邮箱）、
+配置归一化（strict 条件校验/空槽位过滤）、分派通知（开关门控/防重/锚点回帖/独立通知群/建话题开关）。
+"""
+
+import hashlib
+import json
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+from modules.ticket.service.sync.ticket_sync_field_mapping_service import TicketSyncFieldMappingService
+from modules.ticket.service.sync.ticket_sync_group_push_service import TicketSyncGroupPushService
+
+
+class _FakeQuery:
+    """链式 db.query 桩：filter(...).first() 返回预设对象（命中条件按预设顺序第一个命中项）。"""
+
+    def __init__(self, results):
+        self._results = results
+
+    def filter(self, *args, **kwargs):
+        return self
+
+    def first(self):
+        return self._results[0] if self._results else None
+
+
+def _config(**overrides) -> dict:
+    """构建归一化后的 ticketAssignments 配置。"""
+    base = {
+        "enabled": True,
+        "notifyOnAssign": False,
+        "createThreadIfMissing": False,
+        "notificationChatIds": [],
+        "template": "",
+        "rules": overrides.pop("rules", []),
+    }
+    base.update(overrides)
+    return TicketSyncConfigService.normalize_ticket_assignments_config(base, strict=False)
+
+
+class TestResolveTicketAssignment:
+    """条件求值与规则匹配测试。"""
+
+    def test_first_matched_rule_wins(self):
+        """首条命中规则即停，后续规则不再求值。"""
+        rules = _config(
+            rules=[
+                {"name": "支付", "condition": "module_name == '支付'", "currentAssignee": {"userId": 1}},
+                {"name": "全量兜底", "condition": "", "currentAssignee": {"email": "fallback@x.com"}},
+            ]
+        )["rules"]
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            side_effect=lambda db, slot: {"userId": 1, "name": "甲", "email": "a@x.com", "source": "system_user"},
+        ):
+            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+                MagicMock(),
+                condition_fields={"module_name": "支付"},
+                rules=rules,
+            )
+        assert result is not None
+        assert result["matchedRule"]["name"] == "支付"
+        assert "currentAssignee" in result["roles"]
+
+    def test_syntax_error_rule_skipped(self):
+        """条件语法错误的规则按不命中跳过，不阻断后续规则。"""
+        rules = _config(
+            rules=[
+                {"name": "坏规则", "condition": "bad (( ", "currentAssignee": {"userId": 1}},
+                {"name": "好规则", "condition": "module_name == '门店'", "internalOwner": {"email": "own@x.com"}},
+            ]
+        )["rules"]
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            side_effect=lambda db, slot: {
+                "userId": None,
+                "name": "own",
+                "email": "own@x.com",
+                "source": "external_email",
+            },
+        ):
+            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+                MagicMock(),
+                condition_fields={"module_name": "门店"},
+                rules=rules,
+            )
+        assert result is not None
+        assert result["matchedRule"]["name"] == "好规则"
+
+    def test_no_match_returns_none(self):
+        rules = _config(
+            rules=[{"name": "r1", "condition": "module_name == '支付'", "currentAssignee": {"userId": 1}}]
+        )["rules"]
+        result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+            None, condition_fields={"module_name": "门店"}, rules=rules
+        )
+        assert result is None
+
+    def test_condition_fields_builder_applies_detected_overrides(self):
+        """条件字段应以识别结果覆盖载荷同名字段（模块识别值优先于外部原始文本）。"""
+        sync_object = SimpleNamespace(
+            module_name="原始模块文本", module_id=None, status="pending", ticket_no="INC1", title="t",
+        )
+        fields = TicketSyncAutomationServiceHelper.build_fields(sync_object, {"module_name": "支付"})
+        assert fields["module_name"] == "支付"
+        assert fields["ticket_no"] == "INC1"
+
+
+class TicketSyncAutomationServiceHelper:
+    """借 _build_assignment_condition_fields 做字段构建测试（避免整链 detect 依赖）。"""
+
+    @staticmethod
+    def build_fields(sync_object, overrides):
+        from modules.ticket.service.sync.ticket_sync_automation_service import TicketSyncAutomationService
+
+        return TicketSyncAutomationService._build_assignment_condition_fields(sync_object, overrides)
+
+
+class TestResolveTicketAssignmentPerson:
+    """人员槽位解析测试（db.query 打桩）。"""
+
+    def _user(self, user_id=1, nick="熊杰", email="x@y.com"):
+        return SimpleNamespace(user_id=user_id, user_name="panda", nick_name=nick, email=email)
+
+    def test_user_id_priority(self):
+        db = MagicMock()
+        db.query.return_value = _FakeQuery([self._user(user_id=12)])
+        person = TicketSyncFieldMappingService.resolve_ticket_assignment_person(
+            db, {"userId": 12, "email": "ignored@x.com"}
+        )
+        assert person["userId"] == 12
+        assert person["name"] == "熊杰"
+        assert person["email"] == "ignored@x.com"  # 槽位显式邮箱优先于用户档案邮箱
+        assert person["source"] == "system_user"
+
+    def test_email_matches_system_user(self):
+        db = MagicMock()
+        db.query.return_value = _FakeQuery([self._user(user_id=7, email="own@x.com")])
+        person = TicketSyncFieldMappingService.resolve_ticket_assignment_person(db, {"email": "own@x.com"})
+        assert person["userId"] == 7
+        assert person["source"] == "email_matched_user"
+
+    def test_external_email_falls_back_to_prefix_name(self):
+        """系统库未命中时按外部邮箱人处理：ID 置空、名称取邮箱前缀（用户确认口径）。"""
+        db = MagicMock()
+        db.query.return_value = _FakeQuery([])
+        person = TicketSyncFieldMappingService.resolve_ticket_assignment_person(db, {"email": "someone@x.com"})
+        assert person["userId"] is None
+        assert person["name"] == "someone"
+        assert person["email"] == "someone@x.com"
+        assert person["source"] == "external_email"
+
+    def test_empty_slot_returns_none(self):
+        assert TicketSyncFieldMappingService.resolve_ticket_assignment_person(None, None) is None
+        assert TicketSyncFieldMappingService.resolve_ticket_assignment_person(None, {"userId": 0, "email": ""}) is None
+
+
+class TestNormalizeTicketAssignmentsConfig:
+    """配置归一化测试。"""
+
+    def test_defaults(self):
+        config = TicketSyncConfigService.normalize_ticket_assignments_config({})
+        assert config["enabled"] is False
+        assert config["notifyOnAssign"] is False
+        assert config["createThreadIfMissing"] is False
+        assert config["rules"] == []
+
+    def test_strict_condition_syntax_error_raises(self):
+        """保存链路（strict）条件语法错误应直接抛出（与圈人规则同口径）。"""
+        with pytest.raises(SyntaxError):
+            TicketSyncConfigService.normalize_ticket_assignments_config(
+                {"rules": [{"condition": "bad (( ", "currentAssignee": {"userId": 1}}]}, strict=True
+            )
+
+    def test_empty_slot_rules_filtered(self):
+        """三槽位全空的规则应被剔除，避免空规则消耗条件求值。"""
+        config = TicketSyncConfigService.normalize_ticket_assignments_config(
+            {
+                "rules": [
+                    {"condition": "module_name == '支付'"},
+                    {"condition": "", "currentAssignee": {"email": "a@b.com"}},
+                ]
+            },
+            strict=True,
+        )
+        assert len(config["rules"]) == 1
+        assert config["rules"][0]["currentAssignee"]["email"] == "a@b.com"
+
+
+class TestNotifyTicketAssignment:
+    """分派通知测试（开关门控/防重/锚点回帖/独立通知群）。"""
+
+    def _ticket(self, ticket_id=5):
+        return SimpleNamespace(
+            ticket_id=ticket_id,
+            ticket_no="INC00001513626",
+            title="门店 HHT 故障",
+            extra_data={},
+        )
+
+    def _assignment_result(self):
+        return {
+            "matchedRule": {"name": "支付模块", "condition": "module_name == '支付'"},
+            "roles": {
+                "currentAssignee": {"userId": None, "name": "someone", "email": "someone@x.com"},
+            },
+        }
+
+    def test_notify_disabled_skips(self):
+        config = {
+            "ticketAssignments": {"enabled": True, "notifyOnAssign": False, "notificationChatIds": []},
+            "groupPush": {},
+            "feishuAuth": {},
+        }
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config_sync",
+            return_value=config,
+        ):
+            result = TicketSyncGroupPushService.notify_ticket_assignment(
+                MagicMock(), ticket=self._ticket(), meta={}, assignment_result=self._assignment_result()
+            )
+        assert result["notified"] is False
+        assert result["reason"] == "notify_disabled"
+
+    def test_disabled_feature_skips(self):
+        """ticketAssignments 总开关关闭时通知直接跳过（防御性，主链路已先判 enabled）。"""
+        config = {
+            "ticketAssignments": {"enabled": False, "notifyOnAssign": True, "notificationChatIds": []},
+            "groupPush": {},
+            "feishuAuth": {},
+        }
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config_sync",
+            return_value=config,
+        ):
+            result = TicketSyncGroupPushService.notify_ticket_assignment(
+                MagicMock(), ticket=self._ticket(), meta={}, assignment_result=self._assignment_result()
+            )
+        assert result["notified"] is False
+
+    def test_notification_chat_ids_send_and_digest_written(self):
+        """独立通知群：发文本消息+写锚点+写防重标记；@ 标签按邮箱解析 open_id。"""
+        config = {
+            "ticketAssignments": {
+                "enabled": True,
+                "notifyOnAssign": True,
+                "notificationChatIds": ["oc_test"],
+                "template": "",
+            },
+            "groupPush": {"appId": "cli_x", "appSecret": "sec"},
+            "feishuAuth": {},
+        }
+        ticket = self._ticket()
+        details = [{"message_id": "om_1", "chat_id": "oc_test", "root_id": "om_1", "thread_id": "om_1"}]
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config_sync",
+            return_value=config,
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketGroupPushAnchorDao.list_anchors_by_ticket_id",
+            return_value=[],
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService.query_feishu_user_by_email",
+            return_value={"open_id": "ou_abc"},
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService._send_feishu_text_messages_with_details",
+            return_value=details,
+        ) as send_mock, patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketGroupPushAnchorDao.insert_anchors",
+            return_value=1,
+        ) as insert_mock, patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketDao.update_ticket_sync"
+        ) as update_mock:
+            result = TicketSyncGroupPushService.notify_ticket_assignment(
+                MagicMock(), ticket=ticket, meta={}, assignment_result=self._assignment_result()
+            )
+        assert result["notified"] is True
+        assert result["anchorSource"] == "notification_chat_ids"
+        content = send_mock.call_args.kwargs["content"]
+        assert '<at user_id="ou_abc"></at>' in content
+        assert "someone" in content
+        assert "支付模块" in content
+        insert_mock.assert_called_once()
+        update_mock.assert_called_once()
+        # 防重 digest 与 roles 内容绑定
+        written = update_mock.call_args.args[2]
+        digest = written["extra_data"]["ticket_assignments"]["notificationDigest"]
+        expected = hashlib.sha256(
+            json.dumps({"ticketNo": ticket.ticket_no, "roles": self._assignment_result()["roles"]},
+                       ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
+        ).hexdigest()
+        assert digest == expected
+
+    def test_digest_prevents_repeat_notification(self):
+        """防重标记命中时跳过通知（不外呼）。"""
+        config = {
+            "ticketAssignments": {
+                "enabled": True,
+                "notifyOnAssign": True,
+                "notificationChatIds": ["oc_test"],
+            },
+            "groupPush": {"appId": "cli_x", "appSecret": "sec"},
+            "feishuAuth": {},
+        }
+        assignment = self._assignment_result()
+        digest = hashlib.sha256(
+            json.dumps({"ticketNo": "INC00001513626", "roles": assignment["roles"]},
+                       ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
+        ).hexdigest()
+        ticket = self._ticket()
+        ticket.extra_data = {"ticket_assignments": {"notificationDigest": digest}}
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config_sync",
+            return_value=config,
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService._send_feishu_text_messages_with_details"
+        ) as send_mock:
+            result = TicketSyncGroupPushService.notify_ticket_assignment(
+                MagicMock(), ticket=ticket, meta={}, assignment_result=assignment
+            )
+        assert result["reason"] == "already_notified"
+        send_mock.assert_not_called()
+
+    def test_no_anchor_and_create_disabled_skips(self):
+        """无锚点且未开建话题开关、未配独立群：记原因跳过。"""
+        config = {
+            "ticketAssignments": {"enabled": True, "notifyOnAssign": True, "notificationChatIds": [],
+                                  "createThreadIfMissing": False},
+            "groupPush": {"appId": "cli_x", "appSecret": "sec"},
+            "feishuAuth": {},
+        }
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config_sync",
+            return_value=config,
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketGroupPushAnchorDao.list_anchors_by_ticket_id",
+            return_value=[],
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService.query_feishu_user_by_email",
+            return_value={"open_id": "ou_abc"},
+        ):
+            result = TicketSyncGroupPushService.notify_ticket_assignment(
+                MagicMock(), ticket=self._ticket(), meta={}, assignment_result=self._assignment_result()
+            )
+        assert result["notified"] is False
+        assert result["reason"] == "no_anchor_and_create_disabled"
+
+    def test_existing_anchor_thread_reply(self):
+        """已有话题锚点：直接回帖并 @，不建新话题。"""
+        config = {
+            "ticketAssignments": {"enabled": True, "notifyOnAssign": True, "notificationChatIds": []},
+            "groupPush": {"appId": "cli_x", "appSecret": "sec"},
+            "feishuAuth": {},
+        }
+        anchor = SimpleNamespace(message_id="om_anchor", chat_id="oc_1", root_id="om_anchor", thread_id="om_anchor")
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config_sync",
+            return_value=config,
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketGroupPushAnchorDao.list_anchors_by_ticket_id",
+            return_value=[anchor],
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService.query_feishu_user_by_email",
+            return_value={"open_id": "ou_abc"},
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService.send_feishu_thread_reply",
+            return_value={},
+        ) as reply_mock, patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketDao.update_ticket_sync"
+        ):
+            result = TicketSyncGroupPushService.notify_ticket_assignment(
+                MagicMock(), ticket=self._ticket(), meta={}, assignment_result=self._assignment_result()
+            )
+        assert result["notified"] is True
+        assert result["anchorSource"] == "thread_reply"
+        assert reply_mock.call_args.kwargs["message_id"] == "om_anchor"

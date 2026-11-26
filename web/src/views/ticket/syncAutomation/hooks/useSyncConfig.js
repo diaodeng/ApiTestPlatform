@@ -301,11 +301,20 @@ export function useSyncConfig(proxy) {
         windowMinutes: 30, windowOverlapMultiplier: 3, pageSize: 200,
         conflictPolicy: 'skip', forceSync: false,
         priorityMappings: [],
-        commentSync: { enabled: false, includeWorkNotes: false },
-        tables: [
+      commentSync: { enabled: false, includeWorkNotes: false },
+      tables: [
           { table: 'incident', enabled: true, queryOverride: '', fieldMappings: [], requiredFields: [] },
           { table: 'sc_task', enabled: false, queryOverride: '', fieldMappings: [], requiredFields: [] },
         ],
+      },
+      // 工单→人员映射（ticketAssignments）：规则行含 UI 辅助字段 mode（user/email），保存时剥离。
+      ticketAssignments: {
+        enabled: false,
+        notifyOnAssign: false,
+        createThreadIfMissing: false,
+        notificationChatIds: [],
+        template: '',
+        rules: [],
       },
       personReminder: {
         enabled: false, sendMode: 'push_config', dataSource: 'bitable',
@@ -810,6 +819,32 @@ export function useSyncConfig(proxy) {
           requiredFields: Array.isArray(row.requiredFields) ? row.requiredFields.map((item) => String(item || '').trim()).filter(Boolean) : [],
         }
       }),
+    }
+
+    // 工单→人员映射回填：三角色槽位补 UI 辅助字段 mode（有 userId 用人员库，否则邮箱模式）。
+    const ticketAssignments = payload.ticketAssignments || {}
+    const normalizeAssignmentSlot = (slot) => {
+      const userId = Number(slot?.userId) || 0
+      const email = String(slot?.email || '').trim()
+      return { mode: userId ? 'user' : 'email', userId: userId || undefined, email }
+    }
+    form.ticketAssignments = {
+      enabled: Boolean(ticketAssignments.enabled),
+      notifyOnAssign: Boolean(ticketAssignments.notifyOnAssign),
+      createThreadIfMissing: Boolean(ticketAssignments.createThreadIfMissing),
+      notificationChatIds: Array.isArray(ticketAssignments.notificationChatIds)
+        ? ticketAssignments.notificationChatIds.map((item) => String(item || '').trim()).filter(Boolean)
+        : [],
+      template: ticketAssignments.template || '',
+      rules: Array.isArray(ticketAssignments.rules)
+        ? ticketAssignments.rules.map((rule) => ({
+            name: String(rule?.name || '').trim(),
+            condition: String(rule?.condition || '').trim(),
+            currentAssignee: normalizeAssignmentSlot(rule?.currentAssignee),
+            firstLine: normalizeAssignmentSlot(rule?.firstLine),
+            internalOwner: normalizeAssignmentSlot(rule?.internalOwner),
+          }))
+        : [],
     }
 
     const groupPush = payload.groupPush || {}
@@ -1530,6 +1565,31 @@ export function useSyncConfig(proxy) {
           includeWorkNotes: Boolean(payload.snowPull?.commentSync?.includeWorkNotes),
         },
       }
+      // 工单→人员映射归一化：剥离 UI 辅助字段 mode，槽位仅保留 {userId, email}（与后端归一化同口径）。
+      const normalizeAssignmentSlotPayload = (slot) => ({
+        userId: Number(slot?.userId) || 0,
+        email: String(slot?.email || '').trim(),
+      })
+      payload.ticketAssignments = {
+        enabled: Boolean(payload.ticketAssignments?.enabled),
+        notifyOnAssign: Boolean(payload.ticketAssignments?.notifyOnAssign),
+        createThreadIfMissing: Boolean(payload.ticketAssignments?.createThreadIfMissing),
+        notificationChatIds: Array.isArray(payload.ticketAssignments?.notificationChatIds)
+          ? Array.from(new Set(payload.ticketAssignments.notificationChatIds.map((item) => String(item || '').trim()).filter(Boolean)))
+          : [],
+        template: String(payload.ticketAssignments?.template || '').trim(),
+        rules: Array.isArray(payload.ticketAssignments?.rules)
+          ? payload.ticketAssignments.rules
+              .map((rule) => ({
+                name: String(rule?.name || '').trim(),
+                condition: String(rule?.condition || '').trim(),
+                currentAssignee: normalizeAssignmentSlotPayload(rule?.currentAssignee),
+                firstLine: normalizeAssignmentSlotPayload(rule?.firstLine),
+                internalOwner: normalizeAssignmentSlotPayload(rule?.internalOwner),
+              }))
+              .filter((rule) => rule.currentAssignee.userId || rule.currentAssignee.email || rule.firstLine.userId || rule.firstLine.email || rule.internalOwner.userId || rule.internalOwner.email)
+          : [],
+      }
       payload.logPullDefaults = {
         ...payload.logPullDefaults,
         autoAiEnabled: Boolean(payload.logPullDefaults?.autoAiEnabled),
@@ -1955,6 +2015,31 @@ export function useSyncConfig(proxy) {
     table.fieldMappings.splice(rowIndex, 1)
   }
 
+  function addTicketAssignmentRule() {
+    const emptySlot = () => ({ mode: 'user', userId: undefined, email: '' })
+    form.ticketAssignments.rules.push({
+      name: '',
+      condition: '',
+      currentAssignee: emptySlot(),
+      firstLine: emptySlot(),
+      internalOwner: emptySlot(),
+    })
+  }
+
+  function removeTicketAssignmentRule(index) {
+    if (!Array.isArray(form.ticketAssignments.rules)) return
+    form.ticketAssignments.rules.splice(index, 1)
+  }
+
+  function handleAssignmentPersonModeChange(slot) {
+    // 模式切换时清空另一来源的值，避免 userId 与邮箱同时提交（保存层只按 userId>0 优先取值）
+    if (slot.mode === 'user') {
+      slot.email = ''
+    } else {
+      slot.userId = undefined
+    }
+  }
+
   function addCustomStatisticsProfile() {
     form.customStatisticsProfiles.push({
       profileCode: '', label: '', enabled: true, timeField: 'submitTime',
@@ -2031,5 +2116,6 @@ export function useSyncConfig(proxy) {
     addCustomStatisticsProfile, removeCustomStatisticsProfile, addCustomStatisticsGroup, addCustomStatisticsCondition,
     removeExternalFieldModel, addBitablePullFieldMapping, removeBitablePullFieldMapping,
     addSnowPullFieldMapping, removeSnowPullFieldMapping,
+    addTicketAssignmentRule, removeTicketAssignmentRule, handleAssignmentPersonModeChange,
   }
 }

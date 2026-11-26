@@ -8,6 +8,22 @@ updated: 2026-11-26
 
 # 操作日志
 
+## [2026-11-26] FEATURE | 工单→人员映射（ticketAssignments）上线
+
+- 背景：外部单（尤其 SN 拉取）不带人员信息，需要按规则自动补位当前处理人/一线/内部负责人并可选 @ 通知。用户经三轮讨论收敛形态：从"模块→人"泛化为"**工单→人**"（条件→人员，与圈人规则同构），条件复用群推送推送条件引擎，人员槽位兼容人员库 userId 与纯邮箱。
+- 实现：
+  - 配置 `ticket.sync.automation.ticketAssignments`（enabled/notifyOnAssign/createThreadIfMissing/notificationChatIds/template/rules）：normalize strict=True 校验条件语法（同 mentionRules 口径），三槽位全空的规则保存时剔除；条件求值运行时语法错误按不命中跳过。
+  - 解析 `TicketSyncFieldMappingService.resolve_ticket_assignment`（首条命中即停）+ `resolve_ticket_assignment_person`（userId→SysUser 主键；email→先反查 SysUser，未命中=外部邮箱人：ID 置空/名称邮箱前缀/邮箱保留——用户拍板口径）。
+  - 接入 `detect_fields` 尾部兜底：仅对"角色名称为空"（外部无人员信号）的角色补位；外部带人→外部赢（bitable 单零影响）；外部有名解析失败→防串人口径优先不回填 ID。条件字段=`_build_assignment_condition_fields`（载荷字段基底+识别结果覆盖：module_name/status/project_name/merchant_name 以识别值为准）。
+  - 邮箱快照：appliedEmails 写 `extra_data.external_field_mapping`（currentAssigneeEmail/reporterEmail/internalOwnerEmail），圈人规则/群推送 @ 按工单字段取邮箱自然成立。
+  - 通知 `TicketSyncGroupPushService.notify_ticket_assignment`：digest=sha256(ticketNo+roles) 防重写 `extra_data.ticket_assignments`（独立键，避开同步元数据白名单重建）；邮箱→open_id→`<at>` 标签；发送路径=有锚点回帖→notificationChatIds 直发+写锚点→createThreadIfMissing 走 send_group_message_for_ai_reply 建话题回帖→否则跳过；凭证 groupPush 回退 feishuAuth；模板 {ticketNo}/{title}/{ruleName}/{mentions} 未带 @ 自动追加。
+  - 主链路钩子：sync_external_ticket 在排查评论入库后调用（变更判定=created 或人员六字段前后不一致），通知失败仅记日志不影响同步结果；通知前重取工单保证锚点/extra_data 新鲜。
+- 前端：入库流程页签新增「①.5 工单→人员映射」卡片（规则表：名称/条件/三角色槽位，槽位=人员库 UserSelect 与邮箱输入二选一 radio，切换清空另一来源；保存剥离 UI 辅助 mode 字段）。
+- 测试：`tests/test_ticket_assignments.py` 17 用例（规则匹配/语法跳过/槽位解析三分支/strict 校验/空规则剔除/通知门控/digest 防重/独立群发送/锚点回帖/无锚点跳过）+ 相关套件 162 passed；ruff 本会话文件清零。
+- ⚠️mentionRules 保留不删（用户确认）：统一映射后群推送 @ 走四角色兜底自然成立，圈人规则覆盖特殊场景；文档已标注降级说明。
+- 教训：bash heredoc 两次尾部截断（本会话第三次），写文件必须用编辑工具；跨行替换测试参数时按精确行内容替换（含缩进），宽松 pattern 会静默 no-op。
+- 部署：服务端重启 + Web 重建 dist；无建表/迁移 SQL。
+
 ## [2026-11-26] FEATURE | ServiceNow 评论同步二期上线（snowPull.commentSync 独立通道）
 
 - 背景：一期评论不进工单载荷/哈希（journal 追加会推高 sys_updated_on，纳入哈希会让 RTA 内部日志高频刷出无意义 revision），评论按设计文档第 10 节口径走独立通道。设计口径：数据源 `sys_journal_field` 底表、幂等键 journal sys_id、写评论不动 revision/后处理、work_notes 默认关。

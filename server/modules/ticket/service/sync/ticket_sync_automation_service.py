@@ -413,6 +413,65 @@ class TicketSyncAutomationService:
             ).strip()
         if not internal_owner_name:
             internal_owner_name = str(getattr(sync_object, "internal_owner_name", "") or "").strip()
+        # 工单→人员映射（ticketAssignments）：外部未携带人员信号的角色按规则补位（外部带人→外部赢，规则不覆盖）。
+        # 命中判定以"角色名称为空"为准：外部有名但解析失败时保留外部名、ID 置空的防串人口径优先，规则不回填 ID。
+        assignment_result = None
+        assignment_emails: dict[str, str] = {}
+        assignment_applied = False
+        assignment_config = (
+            config.get("ticketAssignments") if isinstance(config.get("ticketAssignments"), dict) else {}
+        )
+        if assignment_config.get("enabled") and assignment_config.get("rules"):
+            assignment_result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+                db,
+                condition_fields=cls._build_assignment_condition_fields(
+                    sync_object,
+                    {
+                        "module_id": module_id_val,
+                        "module_name": module_name_val,
+                        "module_code": module_code_val,
+                        "project_name": (
+                            getattr(project, "project_name", "") or project_name_by_vendor or ""
+                        ).strip(),
+                        "project_code": getattr(project, "project_code", "") or "",
+                        "merchant_name": vendor_name,
+                        "status": status_code,
+                    },
+                ),
+                rules=assignment_config.get("rules") or [],
+            )
+        if assignment_result:
+            roles = assignment_result.get("roles") or {}
+            current_person = roles.get("currentAssignee")
+            if current_person and not assignee_name:
+                assignee_id = current_person.get("userId")
+                assignee_name = str(current_person.get("name") or "").strip()
+                if current_person.get("email"):
+                    assignment_emails["currentAssigneeEmail"] = str(current_person["email"])
+                assignment_applied = True
+            first_line_person = roles.get("firstLine")
+            if first_line_person and not first_line_assignee_name:
+                first_line_assignee_id = first_line_person.get("userId")
+                first_line_assignee_name = str(first_line_person.get("name") or "").strip()
+                if first_line_person.get("email"):
+                    assignment_emails["reporterEmail"] = str(first_line_person["email"])
+                assignment_applied = True
+            internal_owner_person = roles.get("internalOwner")
+            if internal_owner_person and not internal_owner_name:
+                internal_owner_id = internal_owner_person.get("userId")
+                internal_owner_name = str(internal_owner_person.get("name") or "").strip()
+                if internal_owner_person.get("email"):
+                    assignment_emails["internalOwnerEmail"] = str(internal_owner_person["email"])
+                assignment_applied = True
+            if assignment_applied:
+                assignment_result["appliedEmails"] = assignment_emails
+                logger.info(
+                    f"工单人员映射规则命中并补位: rule={assignment_result.get('matchedRule', {}).get('name') or '-'}, "
+                    f"roles={list(roles.keys())}, emails={list(assignment_emails.keys())}"
+                )
+            else:
+                # 规则命中但三个角色都已有外部人员信号，规则不覆盖
+                assignment_result = None
         # 版本文本仅在同步输入边界用于解析版本中心ID，不写入工单扩展字段。
         version_key = (
             normalize_ticket_version_key(sync_object.detected_version_key)
@@ -466,7 +525,33 @@ class TicketSyncAutomationService:
             or SyncUtil.safe_int(cls.extract_pattern(text, config.get("scoPatterns"))),
             "versionKey": version_key,
             "rawTextLength": len(text),
+            # 工单→人员映射审计：命中规则/角色人员/邮箱，供分派通知与排查；未命中为 None
+            "ticketAssignmentResult": assignment_result,
         }
+
+    @classmethod
+    def _build_assignment_condition_fields(
+        cls,
+        sync_object: TicketExternalSyncUpsertModel,
+        overrides: dict[str, Any],
+    ) -> dict[str, Any]:
+        """
+        构建工单→人员映射的条件求值字段字典。
+
+        以同步载荷字段为基底（ticket_to_condition_fields 按 getattr 取值），
+        叠加本轮识别结果覆盖（模块/项目/商家/状态以识别值为准）。
+
+        :param sync_object: 外部同步载荷模型。
+        :param overrides: 识别结果覆盖键值。
+        :return: 条件表达式求值字段字典。
+        """
+        from modules.ticket.util.ticket_condition_fields_util import ticket_to_condition_fields
+
+        fields = ticket_to_condition_fields(sync_object)
+        for key, value in (overrides or {}).items():
+            if value not in (None, ""):
+                fields[key] = value
+        return fields
 
     @classmethod
     def _json_safe_detected(cls, detected: dict[str, Any] | None) -> dict[str, Any]:

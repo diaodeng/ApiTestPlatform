@@ -1513,6 +1513,84 @@ class TicketSyncConfigService:
         return config
 
     @classmethod
+    def default_ticket_assignments_config(cls) -> dict[str, Any]:
+        """
+        构建工单→人员映射（ticketAssignments）默认配置。
+
+        规则 = 条件表达式 + 三类人员槽位（当前处理人/一线人员/内部负责人），
+        人员槽位兼容系统人员库 userId 与纯邮箱两种来源；外部载荷带人时规则不覆盖（外部赢）。
+
+        :return: 工单人员映射配置默认值。
+        """
+        return {
+            # 总开关：关闭时完全跳过人员映射（含通知）
+            "enabled": False,
+            # 分派通知开关：分派实际生效（新建或人员变化）时在飞书会话 @ 对应人
+            "notifyOnAssign": False,
+            # 无群话题锚点时是否先发工单信息消息新建话题（复用 AI 回帖 send_then_reply 模式）
+            "createThreadIfMissing": False,
+            # 独立通知群 chat_id 列表；留空走现有群推送路由规则选群
+            "notificationChatIds": [],
+            # 通知正文模板；留空用内置默认
+            "template": "",
+            # 规则列表：{name, condition, currentAssignee:{userId,email}, firstLine:{...}, internalOwner:{...}}
+            "rules": [],
+        }
+
+    @classmethod
+    def _normalize_assignment_person_slot(cls, value: Any) -> dict[str, Any]:
+        """
+        归一化单个人员槽位（{"userId": 数字, "email": 文本}）。
+
+        :param value: 原始槽位配置。
+        :return: 归一化后的槽位（userId=0 表示未选择人员库用户）。
+        """
+        source = value if isinstance(value, dict) else {}
+        return {
+            "userId": SyncUtil.safe_int(source.get("userId")) or 0,
+            "email": str(source.get("email") or "").strip(),
+        }
+
+    @classmethod
+    def normalize_ticket_assignments_config(cls, value: Any, *, strict: bool = False) -> dict[str, Any]:
+        """
+        归一化工单→人员映射配置。
+
+        :param value: 原始配置。
+        :param strict: 严格模式（保存链路）：条件表达式语法错误直接抛 ValueError，
+            避免规则被静默丢弃（与圈人规则 normalize_rules(strict=True) 同口径）。
+        :return: 带默认值与类型约束的配置。
+        """
+        source = value if isinstance(value, dict) else {}
+        config = {**cls.default_ticket_assignments_config(), **source}
+        config["enabled"] = bool(config.get("enabled"))
+        config["notifyOnAssign"] = bool(config.get("notifyOnAssign"))
+        config["createThreadIfMissing"] = bool(config.get("createThreadIfMissing"))
+        config["notificationChatIds"] = TicketSyncNotifyService._normalize_chat_ids(config.get("notificationChatIds"))
+        config["template"] = str(config.get("template") or "").strip()
+        rules: list[dict[str, Any]] = []
+        for row in config.get("rules") if isinstance(config.get("rules"), list) else []:
+            if not isinstance(row, dict):
+                continue
+            condition = str(row.get("condition") or "").strip()
+            if strict and condition:
+                # 保存链路校验条件语法；求值链路对语法错误按不命中处理（resolve_ticket_assignment）
+                from modules.ticket.service.sync.ticket_sync_condition_evaluator import validate_ticket_condition_syntax
+
+                validate_ticket_condition_syntax(condition)
+            normalized_rule: dict[str, Any] = {
+                "name": str(row.get("name") or "").strip(),
+                "condition": condition,
+            }
+            for role_key in ("currentAssignee", "firstLine", "internalOwner"):
+                normalized_rule[role_key] = cls._normalize_assignment_person_slot(row.get(role_key))
+            # 至少配置一个人员槽位才保留规则，避免空规则白白消耗条件求值
+            if any(normalized_rule[role]["userId"] or normalized_rule[role]["email"] for role in ("currentAssignee", "firstLine", "internalOwner")):
+                rules.append(normalized_rule)
+        config["rules"] = rules
+        return config
+
+    @classmethod
     def normalize_service_now_pull_tables(cls, value: Any) -> list[dict[str, Any]]:
         """
         归一化 ServiceNow 拉取的表配置列表。
@@ -1933,6 +2011,10 @@ class TicketSyncConfigService:
         # strict=True：保存链路下条件语法错误直接抛错，避免规则被静默丢弃让用户误以为保存成功。
         group_push["mentionRules"] = TicketGroupMentionRuleService.normalize_rules(
             group_push.get("mentionRules"), strict=True
+        )
+        # 工单→人员映射段归一化：条件语法同样按保存链路严格校验（缺段时默认值兜底不被冲掉）。
+        merged["ticketAssignments"] = cls.normalize_ticket_assignments_config(
+            merged.get("ticketAssignments"), strict=True
         )
         group_push["mentionRuleHitStrategy"] = TicketGroupMentionRuleService.normalize_hit_strategy(
             group_push.get("mentionRuleHitStrategy")

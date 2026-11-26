@@ -2,6 +2,8 @@
 工单群消息推送服务：发布状态管理、群推送去重与并发控制、自动/手动推送。
 从 TicketSyncService 中提取。
 """
+import hashlib
+import json
 from datetime import datetime
 from typing import Any
 
@@ -19,9 +21,9 @@ from modules.ticket.service.sync.ticket_automation_scope_service import TicketAu
 from modules.ticket.service.sync.ticket_sync_condition_evaluator import evaluate_ticket_condition
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
-from modules.ticket.util.ticket_condition_fields_util import ticket_to_condition_fields
 from modules.ticket.util.sync_util import SyncUtil
 from modules.ticket.util.ticket_common_util import user_name as _user_name
+from modules.ticket.util.ticket_condition_fields_util import ticket_to_condition_fields
 from utils.log_util import logger
 
 
@@ -1648,3 +1650,207 @@ class TicketSyncGroupPushService:
         }
 
 
+
+    @classmethod
+    def notify_ticket_assignment(
+        cls,
+        db: Session,
+        *,
+        ticket: Ticket,
+        meta: dict[str, Any],
+        assignment_result: dict[str, Any],
+        sync_scene: str = "",
+    ) -> dict[str, Any]:
+        """
+        工单→人员映射分派通知（ticketAssignments.notifyOnAssign）。
+
+        分派实际生效（新建或人员变化）时在飞书会话 @ 对应人：
+        - 工单已有群话题锚点：直接回帖话题并 @；
+        - 无锚点且独立通知群已配置（notificationChatIds）：发文本消息并写锚点；
+        - 无锚点且 createThreadIfMissing 开启：复用 AI 回帖补发链路（send_group_message_for_ai_reply，
+          按现有群推送路由选群）建立话题后回帖 @；
+        - 其余情况记日志跳过，不影响同步主链路。
+        同一工单同一人员组合只通知一次（digest 防重标记写 extra_data.ticket_assignments）。
+
+        :param db: 数据库会话。
+        :param ticket: 已入库的工单对象。
+        :param meta: 同步元数据。
+        :param assignment_result: detect 输出的分派审计（matchedRule/roles/appliedEmails）。
+        :param sync_scene: 同步场景，为空时从元数据解析。
+        :return: 通知结果摘要（notified/anchorSource/reason）。
+        """
+        result: dict[str, Any] = {"notified": False, "anchorSource": "", "reason": ""}
+        if not isinstance(assignment_result, dict) or not assignment_result.get("roles"):
+            result["reason"] = "no_assignment"
+            return result
+        config = TicketSyncConfigService.load_sync_config_sync(db)
+        ta_config = config.get("ticketAssignments") if isinstance(config.get("ticketAssignments"), dict) else {}
+        if not ta_config.get("notifyOnAssign"):
+            result["reason"] = "notify_disabled"
+            return result
+        roles: dict[str, Any] = assignment_result.get("roles") or {}
+        ticket_id = int(ticket.ticket_id)
+        # 防重：同一工单同一人员组合只通知一次
+        digest_payload = json.dumps(
+            {"ticketNo": ticket.ticket_no, "roles": roles}, ensure_ascii=False, sort_keys=True, default=str
+        )
+        digest = hashlib.sha256(digest_payload.encode("utf-8")).hexdigest()
+        extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
+        assignment_meta = (
+            dict(extra_data.get("ticket_assignments"))
+            if isinstance(extra_data.get("ticket_assignments"), dict)
+            else {}
+        )
+        if str(assignment_meta.get("notificationDigest") or "") == digest:
+            result["reason"] = "already_notified"
+            return result
+
+        # 人员邮箱 → 飞书 open_id，构造 @ 标签（纯邮箱人直接按邮箱查）
+        app_id, app_secret = cls._resolve_assignment_feishu_credentials(config)
+        if not app_id or not app_secret:
+            result["reason"] = "missing_feishu_credentials"
+            return result
+        at_segments: list[str] = []
+        role_lines: list[str] = []
+        role_labels = {
+            "currentAssignee": "当前处理人",
+            "firstLine": "一线人员",
+            "internalOwner": "内部负责人",
+        }
+        for role_key in ("currentAssignee", "firstLine", "internalOwner"):
+            person = roles.get(role_key) or {}
+            name = str(person.get("name") or "").strip()
+            email = str(person.get("email") or "").strip()
+            open_id = ""
+            if email:
+                try:
+                    feishu_user = TicketSyncNotifyService.query_feishu_user_by_email(
+                        app_id=app_id, app_secret=app_secret, email=email
+                    )
+                    open_id = str((feishu_user or {}).get("open_id") or (feishu_user or {}).get("userId") or "").strip()
+                except Exception as exc:
+                    logger.warning(f"分派通知按邮箱查飞书用户失败: email={email}, error={exc}")
+            at_tag = f'<at user_id="{open_id}"></at>' if open_id else ""
+            if at_tag:
+                at_segments.append(at_tag)
+            role_lines.append(f"{role_labels[role_key]}：{name}{at_tag}")
+        rule_name = str((assignment_result.get("matchedRule") or {}).get("name") or "").strip()
+        template = str(ta_config.get("template") or "").strip()
+        if template:
+            content = (
+                template.replace("{ticketNo}", str(ticket.ticket_no or ""))
+                .replace("{title}", str(ticket.title or ""))
+                .replace("{ruleName}", rule_name)
+                .replace("{mentions}", "".join(at_segments))
+            )
+            # 模板未带 @ 占位时把 @ 追加到末尾，保证提醒可达
+            if at_segments and "<at" not in content:
+                content = f"{content}\n{''.join(at_segments)}"
+        else:
+            header = f"【工单分派】{ticket.ticket_no or ''} {ticket.title or ''}".strip()
+            rule_line = f"命中规则：{rule_name}" if rule_name else "命中工单人员映射规则"
+            content = f"{header}\n{rule_line}\n" + "\n".join(role_lines)
+
+        anchor = None
+        try:
+            anchors = TicketGroupPushAnchorDao.list_anchors_by_ticket_id(db, ticket_id)
+            anchor = anchors[0] if anchors else None
+        except Exception as exc:
+            logger.warning(f"分派通知读取话题锚点失败: ticket_id={ticket_id}, error={exc}")
+        if anchor is not None and str(getattr(anchor, "message_id", "") or "").strip():
+            TicketSyncNotifyService.send_feishu_thread_reply(
+                app_id=app_id,
+                app_secret=app_secret,
+                message_id=str(anchor.message_id),
+                content=content,
+            )
+            result["notified"] = True
+            result["anchorSource"] = "thread_reply"
+        else:
+            notification_chat_ids = [
+                str(item or "").strip()
+                for item in (ta_config.get("notificationChatIds") or [])
+                if str(item or "").strip()
+            ]
+            if notification_chat_ids:
+                # 独立通知群：直接发送文本消息并把首条成功消息写为话题锚点，后续通知可回帖
+                details = TicketSyncNotifyService._send_feishu_text_messages_with_details(
+                    app_id=app_id,
+                    app_secret=app_secret,
+                    receive_id_type="chat_id",
+                    receive_ids=notification_chat_ids,
+                    content=content,
+                )
+                message_refs = []
+                for detail in details or []:
+                    message_id = str((detail or {}).get("message_id") or "").strip()
+                    chat_id = str((detail or {}).get("chat_id") or "").strip()
+                    if message_id:
+                        message_refs.append(
+                            {
+                                "messageId": message_id,
+                                "chatId": chat_id,
+                                "rootId": str((detail or {}).get("root_id") or ""),
+                                "threadId": str((detail or {}).get("thread_id") or ""),
+                            }
+                        )
+                if message_refs:
+                    TicketGroupPushAnchorDao.insert_anchors(db, ticket_id, message_refs)
+                    db.commit()
+                    result["notified"] = True
+                    result["anchorSource"] = "notification_chat_ids"
+                else:
+                    result["reason"] = "notification_chat_ids_send_failed"
+            elif ta_config.get("createThreadIfMissing"):
+                # 复用 AI 回帖补发链路（按现有群推送路由选群，含范围/场景/去重判定）
+                sent, refreshed_ticket, refreshed_meta, reason = cls.send_group_message_for_ai_reply(
+                    db, ticket=ticket, meta=meta, sync_scene=sync_scene
+                )
+                if not sent:
+                    result["reason"] = f"create_thread_failed: {reason}"
+                else:
+                    anchors = TicketGroupPushAnchorDao.list_anchors_by_ticket_id(db, ticket_id)
+                    latest_anchor = anchors[0] if anchors else None
+                    if latest_anchor is not None and str(getattr(latest_anchor, "message_id", "") or "").strip():
+                        TicketSyncNotifyService.send_feishu_thread_reply(
+                            app_id=app_id,
+                            app_secret=app_secret,
+                            message_id=str(latest_anchor.message_id),
+                            content=content,
+                        )
+                        result["notified"] = True
+                        result["anchorSource"] = "created_thread"
+                    else:
+                        result["reason"] = "create_thread_anchor_missing"
+            else:
+                result["reason"] = "no_anchor_and_create_disabled"
+        if result.get("notified"):
+            # 写防重标记（独立键，不参与同步元数据白名单重建）
+            assignment_meta["notificationDigest"] = digest
+            assignment_meta["notifiedAt"] = SyncUtil.now_iso()
+            extra_data["ticket_assignments"] = assignment_meta
+            TicketDao.update_ticket_sync(db, ticket_id, {"extra_data": extra_data})
+            db.commit()
+            logger.info(
+                f"工单人员分派通知已发送: ticket_no={ticket.ticket_no}, anchor={result.get('anchorSource')}, "
+                f"roles={list(roles.keys())}"
+            )
+        else:
+            logger.info(
+                f"工单人员分派通知跳过: ticket_no={ticket.ticket_no}, reason={result.get('reason')}"
+            )
+        return result
+
+    @classmethod
+    def _resolve_assignment_feishu_credentials(cls, config: dict[str, Any]) -> tuple[str, str]:
+        """
+        解析分派通知使用的飞书应用凭证：groupPush 凭证优先，回退统一凭证 feishuAuth。
+
+        :param config: 完整同步配置。
+        :return: (app_id, app_secret)。
+        """
+        group_config = config.get("groupPush") if isinstance(config.get("groupPush"), dict) else {}
+        feishu_auth = config.get("feishuAuth") if isinstance(config.get("feishuAuth"), dict) else {}
+        app_id = str(group_config.get("appId") or feishu_auth.get("appId") or "").strip()
+        app_secret = str(group_config.get("appSecret") or feishu_auth.get("appSecret") or "").strip()
+        return app_id, app_secret
