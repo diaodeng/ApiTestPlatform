@@ -21,6 +21,14 @@ updated: 2026-11-26
 - 部署：仅服务端重启（前端无代码改动，版本号列由后端字段修复，无需重建 dist）；无建表/迁移 SQL。
 - 教训：异步化迁移时 decorate 类逐字段拼装方法极易漏字段，同步版与异步版并存期间契约测试必须覆盖异步版（或抽公共装饰函数单一来源）；"唯一约束"类数据库错误必须在 service 层按业务口径预检转友好文案，controller 的 `msg=str(e)` 只该兜真正的未知异常。
 
+## [2026-11-27] IMPROVE | snowPull sc_task 适配实证（requested_for 走父单 dot-walk）+ Description 溯源脚本
+
+- sc_task 字段实证（脚本 79 字段全量+白名单对照）：requested_for/caller_id/u_site/u_dfi_subcategory/category/subcategory 均不在 sc_task 表上（Table API 对 sysparm_fields 无效字段静默剔除，24 请求返 16 即证据）；web 页 Requested for = 父单 RITM 的字段，dot-walk `request_item.requested_for(.email)` 实证可用；sc_task 默认映射补 `request_item.requested_for(.email)→reporterEmail` 两条（incident 无 request_item 引用自动剔除，两表互补），白名单同步补该 dot-walk 与 u_rich_description。
+- ticketModle 必填缺口：sc_task 无 u_dfi_subcategory/category/subcategory → 用 ①.6 归属规则按条件写 moduleId（零代码）；description 本表空由既有 short_description 兜底。
+- Description 溯源：web Details 的大段描述不在 sc_task/RITM/REQ 本表字段（全部 API 空），疑为目录变量（sc_item_option，set=父RITM sys_id）；已加脚本第 8 段溯源（RITM 本表→目录变量 Q/A→REQ 本表三方比对），待用户跑结果定方案（一期先用 short_description 兜底）。
+- sys_audit 403 与 comments 0 条定性：服务账号缺 journal 字段级读 ACL（incident.comments 拼接也返回空即证据），需管理员授权 sys_journal_field 读+comments/work_notes 字段读后 commentSync 才能实跑。
+- 部署：服务端重启（白名单与默认映射变更）。
+
 ## [2026-11-26] FEATURE | 工单字段归属规则（ticketFieldRules）上线
 
 - 背景：SN 工单商家/模块/门店需要多字段组合判断（location 判商家、报告人/门店账号判地区、u_site 判门店），现有关键词映射（单字段 keywords）表达不了；且用户确认归属判断与人员判断逻辑不同，拆成独立规则段（不并入 ticketAssignments）。
