@@ -120,7 +120,8 @@
     </el-row>
 
     <!-- 站点品牌展示：logo/背景图/文案/标签页/favicon/加载文案，未配置时前端回退内置默认资源 -->
-    <el-card shadow="never" header="站点品牌展示" style="margin-top: 16px">
+    <!-- flex-shrink:0 必须保留：app-container 是全局 flex 纵向容器，el-card 默认 overflow:hidden 会被 flex 压缩裁剪内容 -->
+    <el-card shadow="never" header="站点品牌展示" style="margin-top: 16px; flex-shrink: 0">
       <el-form label-width="150px">
         <el-row :gutter="16">
           <el-col :span="8">
