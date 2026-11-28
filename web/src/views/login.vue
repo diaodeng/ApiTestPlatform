@@ -69,9 +69,13 @@
         </el-button>
       </el-form-item>
     </el-form>
-    <!--  底部  -->
+    <!--  底部：版权文案与 ICP 备案号（配置为空时不渲染对应内容；备案号按合规要求链接至工信部备案网站）  -->
     <div class="el-login-footer">
-<!--      <span>Copyright © 2024 insistence.tech All Rights Reserved.</span>-->
+      <span v-if="copyrightText">{{ copyrightText }}</span>
+      <template v-if="icpNumber">
+        <span v-if="copyrightText" class="footer-divider">|</span>
+        <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener nofollow" class="beian-link">{{ icpNumber }}</a>
+      </template>
     </div>
   </div>
 </template>
@@ -107,6 +111,9 @@ const loading = ref(false);
 const captchaEnabled = ref(true);
 // 注册开关
 const register = ref(false);
+// 站点备案展示信息（来自 /captchaImage，配置为空时不渲染对应内容）
+const icpNumber = ref("");
+const copyrightText = ref("");
 const redirect = ref(undefined);
 
 watch(route, (newRoute) => {
@@ -158,6 +165,9 @@ function getCode() {
   getCodeImg().then(res => {
     captchaEnabled.value = res.captchaEnabled === undefined ? true : res.captchaEnabled;
     register.value = res.registerEnabled === undefined ? false : res.registerEnabled;
+    // 回填站点备案展示信息（未配置为空串，页脚对应内容不渲染）
+    icpNumber.value = res.icpNumber || "";
+    copyrightText.value = res.copyrightText || "";
     if (captchaEnabled.value) {
       // codeUrl.value = "data:image/gif;base64," + res.img;
       codeUrl.value = "data:image/svg+xml;base64," + res.img;
@@ -301,6 +311,20 @@ getCookie();
   font-family: Arial;
   font-size: 12px;
   letter-spacing: 1px;
+
+  .footer-divider {
+    margin: 0 8px;
+    opacity: 0.6;
+  }
+
+  .beian-link {
+    color: #fff;
+    text-decoration: none;
+
+    &:hover {
+      text-decoration: underline;
+    }
+  }
 }
 
 .login-code-img {

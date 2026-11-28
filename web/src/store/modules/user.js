@@ -11,7 +11,11 @@ const useUserStore = defineStore(
       name: '',
       avatar: '',
       roles: [],
-      permissions: []
+      permissions: [],
+      // 站点备案展示信息（来自 /getInfo，布局页脚按 layoutIcpVisible 开关渲染）
+      icpNumber: '',
+      copyrightText: '',
+      layoutIcpVisible: false
     }),
     actions: {
       // 登录
@@ -58,6 +62,10 @@ const useUserStore = defineStore(
             this.id = user.userId
             this.name = user.userName
             this.avatar = avatar
+            // 回填站点备案展示信息（未配置为空串/false，页脚对应内容不渲染）
+            this.icpNumber = res.icpNumber || ''
+            this.copyrightText = res.copyrightText || ''
+            this.layoutIcpVisible = res.layoutIcpVisible === true
             resolve(res)
           }).catch(error => {
             reject(error)

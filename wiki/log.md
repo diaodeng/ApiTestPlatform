@@ -3,10 +3,23 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-11-26
+updated: 2026-11-28
 ---
 
 # 操作日志
+
+## [2026-11-28] FEATURE | 站点备案信息可视化配置（版权文案 + ICP 备案号 + 内页页脚开关）
+
+- 背景：平台备案号申请下来前网页无备案信息展示位；诉求是"初始为空不展示，申请到后后台配置即显示"，且不能靠改代码重新构建解决。方案评审后确定复用既有「系统管理-系统配置」全局配置机制（sys_config 表 + Redis 缓存 + 可视化页），不新建独立模块。
+- 实现：
+  - 配置键（`GlobalConfigKey` 新增 3 个，`sys.global.*` 系）：`sys.global.icpNumber`（ICP 备案号）、`sys.global.copyrightText`（版权文案）、`sys.global.layoutIcpVisible`（登录后内页页脚展示开关）。语义约定：空串=不展示；这一组是公开展示信息、无敏感语义，**不设环境变量回退**（与 `sys.global.*` 其他键"未配置回退 env"的约定刻意不同，注释已说明）。
+  - `global_config_service`：GET 组装回显（未配置回退空串/False）、PUT 逐项 upsert（文本 strip 后落库）、`ensure_param_config_rows` 启动种子补 3 行（幂等，存量库下次启动自动补齐无需手动 SQL）、新增公开方法 `get_site_footer_services(redis) -> SiteFooterModel` 作为免登录下发统一出口。
+  - 下发通道两条，均为既有请求顺带携带，零额外请求：`/captchaImage`（免登录，登录页用）响应模型 `CaptchaCode` 加 `icpNumber/copyrightText` 可选字段；`/getInfo`（登录后，内页页脚用）控制器组装 `CurrentUserModel` 时填充同字段 + `layoutIcpVisible`。
+  - 前端：登录页启用原本注释掉的 `.el-login-footer` 占位（配置空 v-if 不渲染，备案号按合规要求 `<a>` 链至 beian.miit.gov.cn，`rel="noopener nofollow"`）；新增 `layout/components/FooterBar.vue`（`.main-container` 是 `grid-template-rows: auto 1fr`，footer 作第三个 grid 子项自然占一行 auto 高度，不影响 app-main 的 1fr）；user store 从 getInfo 回填 3 字段；系统配置页新增「站点展示（备案信息）」卡片。
+- 语义细节：保存时 `None=不修改 / ''=清空`，用户清空输入框保存即恢复"不展示"；公安备案号暂不支持独立字段，可并入版权文案展示（文档已注明）。
+- 验证：ruff 仅余 captcha_controller 既有 E501（改前已存在，非本次引入）；`pytest -k "global_config or config"` 250 passed；`npm run build:prod` 通过。
+- 部署：服务端重启 + Web 重建 dist；无建表/迁移 SQL（种子行启动自动补齐）。
+- 教训：给免登录接口（captchaImage）加下发字段时，新字段必须限定为公开展示信息，禁止顺带携带任何内部配置；`CurrentUserModel` 作为登录态通用模型，新增可选字段比新开公开端点更省请求，但语义上属于"站点配置搭了认证响应的车"，后续若站点级配置变多应考虑独立 `/public/websiteConfig`。
 
 ## [2026-11-26] BUGFIX | AI 仓库映射重复添加 1062 裸抛前端 + 列表版本号列空白
 

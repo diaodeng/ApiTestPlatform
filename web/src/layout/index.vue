@@ -8,6 +8,7 @@
         <tags-view v-if="needTagsView" />
       </div>
       <app-main />
+      <footer-bar />
       <settings ref="settingRef" />
     </div>
   </div>
@@ -16,7 +17,7 @@
 <script setup>
 import { useWindowSize } from '@vueuse/core'
 import Sidebar from './components/Sidebar/index.vue'
-import { AppMain, Navbar, Settings, TagsView } from './components'
+import { AppMain, FooterBar, Navbar, Settings, TagsView } from './components'
 import defaultSettings from '@/settings'
 
 import useAppStore from '@/store/modules/app'

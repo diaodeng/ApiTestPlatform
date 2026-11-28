@@ -6,6 +6,7 @@ from fastapi import APIRouter, Request
 from config.env import RedisInitKeyConfig
 from module_admin.entity.vo.login_vo import CaptchaCode
 from module_admin.service.captcha_service import CaptchaService
+from module_admin.service.global_config_service import GlobalConfigService
 from utils.log_util import logger
 from utils.response_util import ResponseUtil
 
@@ -25,12 +26,16 @@ async def get_captcha_image(request: Request):
         await request.app.state.redis.set(f"{RedisInitKeyConfig.CAPTCHA_CODES.get('key')}:{session_id}",
                                           computed_result,
                                           ex=timedelta(minutes=2))
+        # 顺带下发站点备案展示信息（公开展示字段），登录页底部据此渲染版权与备案号
+        site_footer = await GlobalConfigService.get_site_footer_services(request.app.state.redis)
         logger.info(f'编号为{session_id}的会话获取图片验证码成功')
         return ResponseUtil.success(
             model_content=CaptchaCode(captchaEnabled=captcha_enabled,
                                       registerEnabled=register_enabled,
                                       img=image,
-                                      uuid=session_id)
+                                      uuid=session_id,
+                                      icpNumber=site_footer.icp_number,
+                                      copyrightText=site_footer.copyright_text)
         )
     except Exception as e:
         logger.exception(e)

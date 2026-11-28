@@ -89,6 +89,10 @@ class CurrentUserModel(BaseModel):
     auth_type: Optional[str] = "user"
     api_key_id: Optional[int] = None
     api_key_name: Optional[str] = None
+    # 站点备案展示信息（getInfo 时由控制器按全局配置填充，供登录后系统内页页脚按开关渲染）
+    icp_number: Optional[str] = None
+    copyright_text: Optional[str] = None
+    layout_icp_visible: Optional[bool] = None
 
 
 class UserDetailModel(BaseModel):

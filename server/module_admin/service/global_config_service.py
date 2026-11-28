@@ -9,7 +9,7 @@ from config.env import AppConfig, RedisInitKeyConfig
 from module_admin.dao.config_dao import ConfigDao
 from module_admin.entity.do.config_do import SysConfig
 from module_admin.entity.vo.common_vo import CrudResponseModel
-from module_admin.entity.vo.global_config_vo import GlobalConfigKey, GlobalConfigModel
+from module_admin.entity.vo.global_config_vo import GlobalConfigKey, GlobalConfigModel, SiteFooterModel
 from module_admin.service.config_service import ConfigService
 from utils.log_util import logger
 
@@ -102,6 +102,11 @@ class GlobalConfigService:
         black_ip_raw, _ = await cls._resolve_value(redis, GlobalConfigKey.LOGIN_BLACK_IP_LIST, '')
         init_password_raw, _ = await cls._resolve_value(redis, GlobalConfigKey.USER_INIT_PASSWORD, '123456')
 
+        # 站点备案展示类配置：公开展示信息，无 env 对应项，未配置回退空串/False（即不展示）
+        icp_raw, _ = await cls._resolve_value(redis, GlobalConfigKey.ICP_NUMBER, '')
+        copyright_raw, _ = await cls._resolve_value(redis, GlobalConfigKey.COPYRIGHT_TEXT, '')
+        layout_icp_raw, _ = await cls._resolve_value(redis, GlobalConfigKey.LAYOUT_ICP_VISIBLE, 'false')
+
         return GlobalConfigModel(
             captchaEnabled=cls._parse_bool(captcha_raw, True),
             registerUser=cls._parse_bool(register_raw, False),
@@ -114,6 +119,9 @@ class GlobalConfigService:
             registerDefaultPostIds=register_posts_raw,
             loginBlackIpList=black_ip_raw,
             userInitPassword=init_password_raw,
+            icpNumber=icp_raw,
+            copyrightText=copyright_raw,
+            layoutIcpVisible=cls._parse_bool(layout_icp_raw, False),
         )
 
     # ===== 启动种子（幂等补齐，无需手动执行 SQL） =====
@@ -185,6 +193,25 @@ class GlobalConfigService:
                 '123456',
                 '新建用户的初始密码',
             ),
+            # 站点备案展示类配置：申请到备案号后在本页配置即可展示，未配置（空串）不展示
+            (
+                GlobalConfigKey.ICP_NUMBER,
+                '全局系统配置-ICP备案号',
+                '',
+                '登录页底部展示的 ICP 备案号（如：京ICP备2025xxxxxx号-1），留空不展示；系统配置页可视化维护，热生效',
+            ),
+            (
+                GlobalConfigKey.COPYRIGHT_TEXT,
+                '全局系统配置-版权文案',
+                '',
+                '登录页底部展示的版权文案（如：Copyright © 2026 T-Runner），留空不展示；系统配置页可视化维护，热生效',
+            ),
+            (
+                GlobalConfigKey.LAYOUT_ICP_VISIBLE,
+                '全局系统配置-登录后页脚展示备案信息',
+                'false',
+                'true=登录后系统内页底部展示版权与备案号；false=仅登录页展示；系统配置页可视化维护',
+            ),
         ]
         now = datetime.now()
         created = 0
@@ -219,6 +246,27 @@ class GlobalConfigService:
         """是否开启操作日志 IP 归属地查询（未配置回退 env APP_IP_LOCATION_QUERY）。"""
         value, _ = await cls._resolve_value(redis, GlobalConfigKey.IP_LOCATION_QUERY, AppConfig.app_ip_location_query)
         return cls._parse_bool(value, True)
+
+    # ===== 站点备案展示信息（免登录下发：登录页 / getInfo → 布局页脚） =====
+
+    @classmethod
+    async def get_site_footer_services(cls, redis: Redis) -> SiteFooterModel:
+        """
+        组装站点备案展示信息（仅公开展示字段）：
+        - icpNumber / copyrightText：空串表示对应内容不展示；
+        - layoutIcpVisible：登录后系统内页底部是否展示版权与备案号。
+        供 /captchaImage（登录页）与 /getInfo（布局页脚）两个下发点共用。
+        :param redis: redis 对象
+        :return: SiteFooterModel（全字段有值）
+        """
+        icp_raw, _ = await cls._resolve_value(redis, GlobalConfigKey.ICP_NUMBER, '')
+        copyright_raw, _ = await cls._resolve_value(redis, GlobalConfigKey.COPYRIGHT_TEXT, '')
+        layout_raw, _ = await cls._resolve_value(redis, GlobalConfigKey.LAYOUT_ICP_VISIBLE, 'false')
+        return SiteFooterModel(
+            icpNumber=icp_raw,
+            copyrightText=copyright_raw,
+            layoutIcpVisible=cls._parse_bool(layout_raw, False),
+        )
 
     # ===== 保存 =====
 
@@ -355,6 +403,21 @@ class GlobalConfigService:
                 await cls._upsert_config(
                     query_db, GlobalConfigKey.USER_INIT_PASSWORD, '用户管理-账号初始密码',
                     str(page_object.user_init_password or ''), update_by,
+                )
+            if page_object.icp_number is not None:
+                await cls._upsert_config(
+                    query_db, GlobalConfigKey.ICP_NUMBER, '全局系统配置-ICP备案号',
+                    str(page_object.icp_number or '').strip(), update_by,
+                )
+            if page_object.copyright_text is not None:
+                await cls._upsert_config(
+                    query_db, GlobalConfigKey.COPYRIGHT_TEXT, '全局系统配置-版权文案',
+                    str(page_object.copyright_text or '').strip(), update_by,
+                )
+            if page_object.layout_icp_visible is not None:
+                await cls._upsert_config(
+                    query_db, GlobalConfigKey.LAYOUT_ICP_VISIBLE, '全局系统配置-登录后页脚展示备案信息',
+                    'true' if page_object.layout_icp_visible else 'false', update_by,
                 )
             await query_db.commit()
             # 全量刷新 sys_config 缓存：与参数管理页编辑后的刷新方式一致

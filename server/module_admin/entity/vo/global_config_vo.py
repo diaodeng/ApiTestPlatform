@@ -24,6 +24,10 @@ class GlobalConfigKey:
     CORS_ORIGIN_REGEX = 'sys.global.corsOriginRegex'
     SAME_TIME_LOGIN = 'sys.global.sameTimeLogin'
     IP_LOCATION_QUERY = 'sys.global.ipLocationQuery'
+    # 站点备案展示类配置：公开展示信息，无敏感语义，未配置（空串）即不展示，不设环境变量回退
+    ICP_NUMBER = 'sys.global.icpNumber'
+    COPYRIGHT_TEXT = 'sys.global.copyrightText'
+    LAYOUT_ICP_VISIBLE = 'sys.global.layoutIcpVisible'
 
 
 class GlobalConfigModel(BaseModel):
@@ -51,3 +55,20 @@ class GlobalConfigModel(BaseModel):
     register_default_post_ids: Optional[str] = Field(default=None, description='注册默认岗位 ID 列表（逗号分隔）')
     login_black_ip_list: Optional[str] = Field(default=None, description='登录 IP 黑名单（逗号分隔，精确匹配）')
     user_init_password: Optional[str] = Field(default=None, description='新建用户初始密码')
+    icp_number: Optional[str] = Field(default=None, description='ICP 备案号（空=登录页/页脚不展示）')
+    copyright_text: Optional[str] = Field(default=None, description='版权文案（空=登录页/页脚不展示）')
+    layout_icp_visible: Optional[bool] = Field(default=None, description='登录后系统内页底部是否展示版权与备案号')
+
+
+class SiteFooterModel(BaseModel):
+    """
+    站点备案展示信息模型（免登录下发给登录页 / getInfo 下发给布局页脚）。
+
+    仅包含公开展示字段，不携带任何敏感配置；空串表示对应内容不渲染。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    icp_number: str = Field(default='', description='ICP 备案号（空=不展示）')
+    copyright_text: str = Field(default='', description='版权文案（空=不展示）')
+    layout_icp_visible: bool = Field(default=False, description='登录后系统内页底部是否展示版权与备案号')

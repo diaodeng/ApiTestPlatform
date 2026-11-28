@@ -37,6 +37,9 @@ class CaptchaCode(BaseModel):
     register_enabled: bool
     img: str
     uuid: str
+    # 站点备案展示信息（公开展示字段，空串表示不渲染，供登录页底部展示）
+    icp_number: Optional[str] = None
+    copyright_text: Optional[str] = None
 
 
 class SmsCode(BaseModel):

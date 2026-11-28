@@ -93,6 +93,30 @@
           </el-form>
         </el-card>
       </el-col>
+
+      <!-- 站点展示（备案信息） -->
+      <el-col :span="12">
+        <el-card shadow="never" header="站点展示（备案信息）">
+          <el-form label-width="150px">
+            <el-form-item label="版权文案">
+              <el-input v-model="form.copyrightText" placeholder="留空不展示，示例：Copyright © 2026 T-Runner" clearable />
+              <div class="config-tip">登录页底部展示的版权文案；登录后内页页脚是否展示由下方开关控制</div>
+            </el-form-item>
+            <el-form-item label="ICP备案号">
+              <el-input v-model="form.icpNumber" placeholder="留空不展示，示例：京ICP备2025xxxxxx号-1" clearable />
+              <div class="config-tip">
+                申请到备案号后填入即可展示，热生效无需重启；登录页展示时自动链接至工信部备案网站 beian.miit.gov.cn
+              </div>
+            </el-form-item>
+            <el-form-item label="登录后内页页脚展示">
+              <el-switch v-model="form.layoutIcpVisible" />
+              <div class="config-tip">
+                开启：登录后系统内页底部常驻展示版权文案与备案号；关闭：仅登录页展示
+              </div>
+            </el-form-item>
+          </el-form>
+        </el-card>
+      </el-col>
     </el-row>
 
     <div style="margin-top: 16px">
@@ -131,7 +155,10 @@ const form = ref({
   registerDefaultRoleIds: '',
   registerDefaultPostIds: '',
   loginBlackIpList: '',
-  userInitPassword: ''
+  userInitPassword: '',
+  copyrightText: '',
+  icpNumber: '',
+  layoutIcpVisible: false
 })
 
 /** 来源白名单编辑态（textarea 每行一个） */
@@ -153,6 +180,9 @@ async function getConfig() {
     form.value.registerDefaultPostIds = data.registerDefaultPostIds ?? ''
     form.value.loginBlackIpList = data.loginBlackIpList ?? ''
     form.value.userInitPassword = data.userInitPassword ?? ''
+    form.value.copyrightText = data.copyrightText ?? ''
+    form.value.icpNumber = data.icpNumber ?? ''
+    form.value.layoutIcpVisible = data.layoutIcpVisible === true
     corsOriginsText.value = Array.isArray(data.corsOrigins) ? data.corsOrigins.join('\n') : ''
   } finally {
     loading.value = false
@@ -178,7 +208,10 @@ async function handleSave() {
       registerDefaultRoleIds: form.value.registerDefaultRoleIds ?? '',
       registerDefaultPostIds: form.value.registerDefaultPostIds ?? '',
       loginBlackIpList: form.value.loginBlackIpList ?? '',
-      userInitPassword: form.value.userInitPassword ?? ''
+      userInitPassword: form.value.userInitPassword ?? '',
+      copyrightText: (form.value.copyrightText ?? '').trim(),
+      icpNumber: (form.value.icpNumber ?? '').trim(),
+      layoutIcpVisible: form.value.layoutIcpVisible
     })
     ElMessage.success('保存成功')
     await getConfig()
