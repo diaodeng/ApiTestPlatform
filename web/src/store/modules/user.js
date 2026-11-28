@@ -1,5 +1,6 @@
 import { login, logout, getInfo } from '@/api/login'
 import { getToken, setToken, removeToken, set2FAPendingToken, remove2FAPendingToken } from '@/utils/auth'
+import { applyBrand } from '@/utils/brand'
 import defAva from '@/assets/images/profile-dmall.png'
 
 const useUserStore = defineStore(
@@ -15,7 +16,13 @@ const useUserStore = defineStore(
       // 站点备案展示信息（来自 /getInfo，布局页脚按 layoutIcpVisible 开关渲染）
       icpNumber: '',
       copyrightText: '',
-      layoutIcpVisible: false
+      layoutIcpVisible: false,
+      // 站点品牌展示信息（来自 /getInfo，空串表示未配置，消费方回退内置默认资源）
+      brandSidebarLogo: '',
+      brandSidebarLogoCollapsed: '',
+      brandPageTitle: '',
+      brandFavicon: '',
+      brandLoadingText: ''
     }),
     actions: {
       // 登录
@@ -66,6 +73,17 @@ const useUserStore = defineStore(
             this.icpNumber = res.icpNumber || ''
             this.copyrightText = res.copyrightText || ''
             this.layoutIcpVisible = res.layoutIcpVisible === true
+            // 回填站点品牌展示信息，并应用到文档（标签页标题/favicon/加载文案）与 localStorage 缓存
+            this.brandSidebarLogo = res.brandSidebarLogo || ''
+            this.brandSidebarLogoCollapsed = res.brandSidebarLogoCollapsed || ''
+            this.brandPageTitle = res.brandPageTitle || ''
+            this.brandFavicon = res.brandFavicon || ''
+            this.brandLoadingText = res.brandLoadingText || ''
+            applyBrand({
+              brandPageTitle: this.brandPageTitle,
+              brandFavicon: this.brandFavicon,
+              brandLoadingText: this.brandLoadingText
+            })
             resolve(res)
           }).catch(error => {
             reject(error)

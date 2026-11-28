@@ -133,11 +133,16 @@ async def get_login_user_info(
     request: Request, current_user: CurrentUserModel = Depends(LoginService.get_current_user)
 ):
     try:
-        # 顺带下发站点备案展示信息（公开展示字段），登录后系统内页页脚据此按开关渲染
+        # 顺带下发站点展示信息（公开展示字段）：备案信息供内页页脚渲染，品牌信息供侧边栏/标签页/加载页使用
         site_footer = await GlobalConfigService.get_site_footer_services(request.app.state.redis)
         current_user.icp_number = site_footer.icp_number
         current_user.copyright_text = site_footer.copyright_text
         current_user.layout_icp_visible = site_footer.layout_icp_visible
+        current_user.brand_sidebar_logo = site_footer.brand_sidebar_logo
+        current_user.brand_sidebar_logo_collapsed = site_footer.brand_sidebar_logo_collapsed
+        current_user.brand_page_title = site_footer.brand_page_title
+        current_user.brand_favicon = site_footer.brand_favicon
+        current_user.brand_loading_text = site_footer.brand_loading_text
         logger.info("获取成功")
         return ResponseUtil.success(model_content=current_user)
     except Exception as e:

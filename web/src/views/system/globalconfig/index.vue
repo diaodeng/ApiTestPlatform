@@ -119,6 +119,69 @@
       </el-col>
     </el-row>
 
+    <!-- 站点品牌展示：logo/背景图/文案/标签页/favicon/加载文案，未配置时前端回退内置默认资源 -->
+    <el-card shadow="never" header="站点品牌展示" style="margin-top: 16px">
+      <el-form label-width="150px">
+        <el-row :gutter="16">
+          <el-col :span="8">
+            <el-form-item label="登录页logo">
+              <image-upload v-model="form.brandLoginLogo" :limit="1" />
+              <div class="config-tip">登录页/注册页顶部 logo 图片；留空使用内置默认图，上传后热生效</div>
+            </el-form-item>
+          </el-col>
+          <el-col :span="8">
+            <el-form-item label="登录页背景图">
+              <image-upload v-model="form.brandLoginBackground" :limit="1" />
+              <div class="config-tip">登录页/注册页全屏背景图；留空使用内置默认图</div>
+            </el-form-item>
+          </el-col>
+          <el-col :span="8">
+            <el-form-item label="标签页favicon">
+              <image-upload v-model="form.brandFavicon" :limit="1" :file-type="['ico', 'png']" />
+              <div class="config-tip">浏览器标签页图标（ico/png）；留空使用内置默认 favicon</div>
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-row :gutter="16">
+          <el-col :span="8">
+            <el-form-item label="侧边栏logo展开图">
+              <image-upload v-model="form.brandSidebarLogo" :limit="1" />
+              <div class="config-tip">登录后侧边栏展开状态顶部 logo；留空使用内置默认图</div>
+            </el-form-item>
+          </el-col>
+          <el-col :span="8">
+            <el-form-item label="侧边栏logo折叠图">
+              <image-upload v-model="form.brandSidebarLogoCollapsed" :limit="1" />
+              <div class="config-tip">登录后侧边栏折叠状态顶部 logo（建议方图/图标）；留空使用内置默认图</div>
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-row :gutter="16">
+          <el-col :span="8">
+            <el-form-item label="登录页标题">
+              <el-input v-model="form.brandLoginTitle" placeholder="留空使用默认：T-Runner 自动化测试平台" clearable />
+              <div class="config-tip">登录页/注册页 logo 下方的标题文案</div>
+            </el-form-item>
+          </el-col>
+          <el-col :span="8">
+            <el-form-item label="标签页标题">
+              <el-input v-model="form.brandPageTitle" placeholder="留空使用构建默认标题" clearable />
+              <div class="config-tip">浏览器标签页标题；保存后重新打开/刷新页面生效</div>
+            </el-form-item>
+          </el-col>
+          <el-col :span="8">
+            <el-form-item label="加载页文案">
+              <el-input v-model="form.brandLoadingText" placeholder="留空使用默认：正在加载系统资源，请耐心等待" clearable />
+              <div class="config-tip">应用加载页提示文案；本地有缓存后下次访问生效</div>
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <div class="config-tip" style="margin-left: 150px">
+          所有品牌项留空即恢复内置默认外观；图片上传后保存即可全站热生效，标签页标题/favicon/加载页文案在浏览器本地有缓存后下次访问提前生效
+        </div>
+      </el-form>
+    </el-card>
+
     <div style="margin-top: 16px">
       <el-button type="primary" :loading="saving" v-hasPermi="['system:globalConfig:edit']" @click="handleSave">
         保存配置
@@ -158,7 +221,16 @@ const form = ref({
   userInitPassword: '',
   copyrightText: '',
   icpNumber: '',
-  layoutIcpVisible: false
+  layoutIcpVisible: false,
+  // 站点品牌展示项（图片项存上传后的访问地址，文案项存文本；空串=未配置=前端回退内置默认）
+  brandLoginLogo: '',
+  brandLoginTitle: '',
+  brandLoginBackground: '',
+  brandSidebarLogo: '',
+  brandSidebarLogoCollapsed: '',
+  brandPageTitle: '',
+  brandFavicon: '',
+  brandLoadingText: ''
 })
 
 /** 来源白名单编辑态（textarea 每行一个） */
@@ -183,6 +255,15 @@ async function getConfig() {
     form.value.copyrightText = data.copyrightText ?? ''
     form.value.icpNumber = data.icpNumber ?? ''
     form.value.layoutIcpVisible = data.layoutIcpVisible === true
+    // 站点品牌展示项回填（未配置为空串，页面上显示为留空即默认）
+    form.value.brandLoginLogo = data.brandLoginLogo ?? ''
+    form.value.brandLoginTitle = data.brandLoginTitle ?? ''
+    form.value.brandLoginBackground = data.brandLoginBackground ?? ''
+    form.value.brandSidebarLogo = data.brandSidebarLogo ?? ''
+    form.value.brandSidebarLogoCollapsed = data.brandSidebarLogoCollapsed ?? ''
+    form.value.brandPageTitle = data.brandPageTitle ?? ''
+    form.value.brandFavicon = data.brandFavicon ?? ''
+    form.value.brandLoadingText = data.brandLoadingText ?? ''
     corsOriginsText.value = Array.isArray(data.corsOrigins) ? data.corsOrigins.join('\n') : ''
   } finally {
     loading.value = false
@@ -211,7 +292,16 @@ async function handleSave() {
       userInitPassword: form.value.userInitPassword ?? '',
       copyrightText: (form.value.copyrightText ?? '').trim(),
       icpNumber: (form.value.icpNumber ?? '').trim(),
-      layoutIcpVisible: form.value.layoutIcpVisible
+      layoutIcpVisible: form.value.layoutIcpVisible,
+      // 站点品牌展示项：空串表示清空配置恢复默认外观
+      brandLoginLogo: (form.value.brandLoginLogo ?? '').trim(),
+      brandLoginTitle: (form.value.brandLoginTitle ?? '').trim(),
+      brandLoginBackground: (form.value.brandLoginBackground ?? '').trim(),
+      brandSidebarLogo: (form.value.brandSidebarLogo ?? '').trim(),
+      brandSidebarLogoCollapsed: (form.value.brandSidebarLogoCollapsed ?? '').trim(),
+      brandPageTitle: (form.value.brandPageTitle ?? '').trim(),
+      brandFavicon: (form.value.brandFavicon ?? '').trim(),
+      brandLoadingText: (form.value.brandLoadingText ?? '').trim()
     })
     ElMessage.success('保存成功')
     await getConfig()

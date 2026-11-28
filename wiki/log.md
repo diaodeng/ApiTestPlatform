@@ -4083,3 +4083,13 @@ updated: 2026-11-28
 - 验证：本机复现运行确认崩溃点；venv 导入链与源码态 MCP 模块导入验证通过；PYZ 清单核对确认其余依赖链完整，无需额外 hiddenimports。
 - 排查手法沉淀：PyInstaller onedir 的 PYZ 内嵌在 exe 中，`CArchiveReader.extract('PYZ.pyz')` 落盘后用 `ZlibArchiveReader` 可离线核对模块收录清单，不依赖运行复现；窗口态 exe 的崩溃用管道重定向 stderr 即可抓到 traceback，无需依赖弹窗截图。
 - 部署：Agent（client_new）重打包 + 替换 QTRClient_webview 目录（exe + _internal）+ 重启 Agent；服务端/Web 无需动。影响面仅 MCP 自助取证工具（pull_pos_logs 等 6 个），此前任务在 MCP 不可用状态下照常完成分析。
+
+
+## [2026-11-28] FEATURE | 站点品牌特征信息可视化配置（logo/文案/标签页/favicon/加载文案）
+
+- 背景：站点品牌元素（登录页 logo/标题/背景、侧边栏两态 logo、标签页标题、favicon、加载页文案）全部硬编码在前端，用户希望像上一轮备案信息一样做成可配置，带一套默认初始值（未配置回退内置资源，外观与现状一致）。盘点结果共 8 项硬编码点，版权/备案号上一轮已配置化。
+- 实现：完全复用 global_config 链路（sys_config 键值 + Redis 缓存 + 配置页 + 双下发点）。后端 GlobalConfigKey 新增 8 个 sys.global.brand* 键、GlobalConfigModel/SiteFooterModel 同步扩字段，get_site_footer_services 统一组装，/captchaImage（免登录，下发登录页 6 项）与 /getInfo（下发侧边栏 2 项 + 标签页 3 项）挂载；保存侧 8 个 upsert 分支，_validate_config_model 校验图片地址（空串 或 / 开头 或 http(s) 外链）；ensure_param_config_rows 补 8 条空串种子。图片复用 POST /common/upload（fileName 为 /profile/... 相对路径），上传白名单补 ico（favicon 需要）。前端新增 utils/brand.js（默认值常量 + resolveBrand 合并回退 + resolveBrandUrl 补 BASE_API + applyBrand 写 title/favicon/localStorage）；login.vue/register.vue 从 captchaImage 读品牌字段（背景走 :style 内联覆盖，空串走 SCSS 默认）；Logo.vue 改 computed 从 user store 读；user store getInfo 回填并 applyBrand；globalconfig 页新增「站点品牌展示」卡片（ImageUpload limit=1 复用 + 3 个文案输入）。
+- 决策：加载页文案/标签页标题/favicon 属 index.html 静态内容，采用 localStorage 缓存方案——applyBrand 写 localStorage 'site-brand'，index.html 头部内联脚本（config.js 之后）在应用加载前读取并应用，键名/节点 id（brand-favicon/brand-loading-text）与 brand.js 常量约定同步；代价是首次访问（无缓存）显示默认值，第二次访问起生效，文档已写明。dynamicTitle 保持关闭，document.title 统一归 brand.js 管理，避免双写冲突。
+- 验证：ruff 新增代码通过（env.py B019、captcha_controller E501 为存量问题不动）；启动前后端浏览器实测：/captchaImage 与 /getInfo 品牌字段下发、GET/PUT globalConfig 保存热生效、非法图片地址被拒（javascript: 伪协议）、png/ico 上传通过（ico 白名单生效）；浏览器端登录页标题/logo/favicon/localStorage 缓存、内页侧边栏两态 logo 与标签页标题、配置页「站点品牌展示」卡片回显均正常；清空配置后回退内置默认（logo 打包路径/favicon.ico/默认文案）。过程中修复两处实测暴露的问题：①登录页 logo src 未补 BASE_API 前缀（配置 /profile/... 图片 404）；②内置默认打包资源被误补前缀（dev 下 /dev-api/src/assets/... 404）——resolveBrandUrl 增加 defaultValue 参数，默认资源原样返回仅对配置值补前缀；③路由守卫每次 setTitle 经 useDynamicTitle 把 document.title 重置回构建默认值——dynamicTitle.js 改从品牌缓存读标题作为基准。
+- 部署：服务端重启（新种子键自动补齐）+ Web 重建 dist。
+- 教训：index.html 静态品牌内容做运行时可配置，只能靠"应用拉到配置后写本地缓存 + 内联脚本提前读缓存"的两段式； Side-effect 是首次访问必显示默认值，此类限制必须写进用户文档而不是事后解释。另一教训：接管已有标题写入点（document.title）时必须全链路排查既有写入方（路由守卫 useDynamicTitle 会在每次路由跳转重置标题），否则新机制必然被旧写入方冲掉；同理"默认值 vs 配置值"共用一个 URL 处理函数时，内置打包资源与站内上传路径的前缀语义必须区分。

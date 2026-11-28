@@ -1,9 +1,9 @@
 <template>
-  <div class="register">
+  <div class="register" :style="loginBackgroundStyle">
     <el-form ref="registerRef" :model="registerForm" :rules="registerRules" class="register-form">
       <div class="title-container">
-        <img src="../assets/images/login-logo.png" alt="" style="width: 210px; margin-bottom: 10px; align-self: center;">
-        <h3 class="title">T-Runner 自动化测试平台</h3>
+        <img :src="loginLogoUrl" alt="" style="width: 210px; margin-bottom: 10px; align-self: center;">
+        <h3 class="title">{{ brand.brandLoginTitle }}</h3>
       </div>
       <el-form-item prop="username">
         <el-input
@@ -81,9 +81,25 @@
 <script setup>
 import { ElMessageBox } from "element-plus";
 import { getCodeImg, register } from "@/api/login";
+import { applyBrand, defaultBrand, resolveBrand, resolveBrandUrl } from "@/utils/brand";
 
 const router = useRouter();
 const { proxy } = getCurrentInstance();
+
+// 站点品牌展示信息（初始为内置默认值，/captchaImage 返回后按配置覆盖；与登录页同源配置）
+const brand = ref(resolveBrand(null));
+
+// 登录页 logo 最终地址：配置为站内相对路径时补 BASE_API 前缀，内置默认资源原样返回
+const loginLogoUrl = computed(() => resolveBrandUrl(brand.value.brandLoginLogo, defaultBrand.brandLoginLogo));
+
+// 登录页背景图样式：未配置（空串）时返回空对象，走 SCSS 内置默认背景；配置后按配置地址覆盖
+const loginBackgroundStyle = computed(() => {
+  const url = brand.value.brandLoginBackground;
+  if (!url || url === defaultBrand.brandLoginBackground) {
+    return {};
+  }
+  return { backgroundImage: `url("${resolveBrandUrl(url)}")` };
+});
 
 const registerForm = ref({
   username: "",
@@ -150,6 +166,8 @@ function getCode() {
       codeUrl.value = "data:image/gif;base64," + res.img;
       registerForm.value.uuid = res.uuid;
     }
+    // 应用站点品牌信息：logo/标题/背景回填页面，标签页标题/favicon/加载文案写文档并缓存（与登录页同源配置）
+    brand.value = applyBrand(res);
   });
 }
 

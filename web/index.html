@@ -6,9 +6,36 @@
   <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1">
   <meta name="renderer" content="webkit">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-  <link rel="icon" href="/favicon.ico">
+  <link rel="icon" id="brand-favicon" href="/favicon.ico">
   <title>T-Runner</title>
     <script src="/config.js"></script>
+  <script>
+    // 站点品牌提前应用：读取 localStorage 中缓存的品牌配置（由品牌工具 utils/brand.js 写入），
+    // 在应用加载前覆盖标签页标题/favicon/加载页文案；无缓存（首次访问）时保持下方默认值。
+    // 键名与 utils/brand.js 的 BRAND_STORAGE_KEY / FAVICON_ELEMENT_ID / LOADING_TEXT_ELEMENT_ID 保持同步。
+    (function () {
+      try {
+        var cached = JSON.parse(localStorage.getItem('site-brand') || '{}');
+        var baseApi = (window.__APP_CONFIG__ && window.__APP_CONFIG__.BASE_API) || '';
+        if (cached.brandPageTitle) {
+          document.title = cached.brandPageTitle;
+        }
+        if (cached.brandFavicon) {
+          var link = document.getElementById('brand-favicon');
+          if (link) {
+            // 站内相对路径（/ 开头）补 BASE_API 前缀，外链原样使用
+            link.href = cached.brandFavicon.indexOf('/') === 0 ? baseApi + cached.brandFavicon : cached.brandFavicon;
+          }
+        }
+        if (cached.brandLoadingText) {
+          var el = document.getElementById('brand-loading-text');
+          if (el) {
+            el.textContent = cached.brandLoadingText;
+          }
+        }
+      } catch (e) { /* 缓存解析失败时保持默认值 */ }
+    })();
+  </script>
   <!--[if lt IE 11]><script>window.location.href='/html/ie.html';</script><![endif]-->
   <style>
     html,
@@ -207,7 +234,7 @@
       <div id="loader"></div>
       <div class="loader-section section-left"></div>
       <div class="loader-section section-right"></div>
-      <div class="load_title">正在加载系统资源，请耐心等待</div>
+      <div id="brand-loading-text" class="load_title">正在加载系统资源，请耐心等待</div>
     </div>
   </div>
   <script type="module" src="/src/main.js"></script>

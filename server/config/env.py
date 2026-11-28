@@ -98,7 +98,7 @@ class UploadSettings:
     UPLOAD_MACHINE = 'A'
     DEFAULT_ALLOWED_EXTENSION = [
         # 图片
-        "bmp", "gif", "jpg", "jpeg", "png",
+        "bmp", "gif", "jpg", "jpeg", "png", "ico",
         # word excel powerpoint
         "doc", "docx", "xls", "xlsx", "ppt", "pptx", "html", "htm", "txt",
         # 压缩文件

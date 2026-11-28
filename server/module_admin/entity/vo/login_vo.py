@@ -40,6 +40,13 @@ class CaptchaCode(BaseModel):
     # 站点备案展示信息（公开展示字段，空串表示不渲染，供登录页底部展示）
     icp_number: Optional[str] = None
     copyright_text: Optional[str] = None
+    # 站点品牌展示信息（公开展示字段，空串表示未配置，前端回退内置默认资源）
+    brand_login_logo: Optional[str] = None
+    brand_login_title: Optional[str] = None
+    brand_login_background: Optional[str] = None
+    brand_page_title: Optional[str] = None
+    brand_favicon: Optional[str] = None
+    brand_loading_text: Optional[str] = None
 
 
 class SmsCode(BaseModel):

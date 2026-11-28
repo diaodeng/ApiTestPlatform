@@ -1,9 +1,9 @@
 <template>
-  <div class="login">
+  <div class="login" :style="loginBackgroundStyle">
     <el-form ref="loginRef" :model="loginForm" :rules="loginRules" class="login-form">
       <div class="title-container">
-        <img src="../assets/images/login-logo.png" alt="" style="width: 210px; margin-bottom: 10px">
-        <h3 class="title">T-Runner 自动化测试平台</h3>
+        <img :src="loginLogoUrl" alt="" style="width: 210px; margin-bottom: 10px">
+        <h3 class="title">{{ brand.brandLoginTitle }}</h3>
       </div>
       <el-form-item prop="username">
         <el-input
@@ -85,11 +85,15 @@ import {getCodeImg} from "@/api/login";
 import Cookies from "js-cookie";
 import {encrypt, decrypt} from "@/utils/jsencrypt";
 import useUserStore from '@/store/modules/user'
+import {applyBrand, defaultBrand, resolveBrand, resolveBrandUrl} from '@/utils/brand'
 
 const userStore = useUserStore()
 const route = useRoute();
 const router = useRouter();
 const {proxy} = getCurrentInstance();
+
+// 站点品牌展示信息（初始为内置默认值，/captchaImage 返回后按配置覆盖）
+const brand = ref(resolveBrand(null));
 
 const loginForm = ref({
   username: "",
@@ -115,6 +119,18 @@ const register = ref(false);
 const icpNumber = ref("");
 const copyrightText = ref("");
 const redirect = ref(undefined);
+
+// 登录页 logo 最终地址：配置为站内相对路径时补 BASE_API 前缀，内置默认资源原样返回
+const loginLogoUrl = computed(() => resolveBrandUrl(brand.value.brandLoginLogo, defaultBrand.brandLoginLogo));
+
+// 登录页背景图样式：未配置（空串）时返回空对象，走 SCSS 内置默认背景；配置后按配置地址覆盖
+const loginBackgroundStyle = computed(() => {
+  const url = brand.value.brandLoginBackground;
+  if (!url || url === defaultBrand.brandLoginBackground) {
+    return {};
+  }
+  return { backgroundImage: `url("${resolveBrandUrl(url)}")` };
+});
 
 watch(route, (newRoute) => {
   redirect.value = newRoute.query && newRoute.query.redirect;
@@ -168,6 +184,8 @@ function getCode() {
     // 回填站点备案展示信息（未配置为空串，页脚对应内容不渲染）
     icpNumber.value = res.icpNumber || "";
     copyrightText.value = res.copyrightText || "";
+    // 应用站点品牌信息：logo/标题/背景回填页面，标签页标题/favicon/加载文案写文档并缓存
+    brand.value = applyBrand(res);
     if (captchaEnabled.value) {
       // codeUrl.value = "data:image/gif;base64," + res.img;
       codeUrl.value = "data:image/svg+xml;base64," + res.img;

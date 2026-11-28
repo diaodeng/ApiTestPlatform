@@ -26,7 +26,7 @@ async def get_captcha_image(request: Request):
         await request.app.state.redis.set(f"{RedisInitKeyConfig.CAPTCHA_CODES.get('key')}:{session_id}",
                                           computed_result,
                                           ex=timedelta(minutes=2))
-        # 顺带下发站点备案展示信息（公开展示字段），登录页底部据此渲染版权与备案号
+        # 顺带下发站点展示信息（公开展示字段）：备案信息 + 品牌信息，登录页据此渲染页脚与品牌元素
         site_footer = await GlobalConfigService.get_site_footer_services(request.app.state.redis)
         logger.info(f'编号为{session_id}的会话获取图片验证码成功')
         return ResponseUtil.success(
@@ -35,7 +35,13 @@ async def get_captcha_image(request: Request):
                                       img=image,
                                       uuid=session_id,
                                       icpNumber=site_footer.icp_number,
-                                      copyrightText=site_footer.copyright_text)
+                                      copyrightText=site_footer.copyright_text,
+                                      brandLoginLogo=site_footer.brand_login_logo,
+                                      brandLoginTitle=site_footer.brand_login_title,
+                                      brandLoginBackground=site_footer.brand_login_background,
+                                      brandPageTitle=site_footer.brand_page_title,
+                                      brandFavicon=site_footer.brand_favicon,
+                                      brandLoadingText=site_footer.brand_loading_text)
         )
     except Exception as e:
         logger.exception(e)

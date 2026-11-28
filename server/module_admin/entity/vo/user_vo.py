@@ -93,6 +93,12 @@ class CurrentUserModel(BaseModel):
     icp_number: Optional[str] = None
     copyright_text: Optional[str] = None
     layout_icp_visible: Optional[bool] = None
+    # 站点品牌展示信息（getInfo 时由控制器按全局配置填充，空串表示未配置，前端回退内置默认资源）
+    brand_sidebar_logo: Optional[str] = None
+    brand_sidebar_logo_collapsed: Optional[str] = None
+    brand_page_title: Optional[str] = None
+    brand_favicon: Optional[str] = None
+    brand_loading_text: Optional[str] = None
 
 
 class UserDetailModel(BaseModel):
