@@ -42,6 +42,10 @@ class TicketMessageSyncService:
         "todo": "[任务]",
         "merge_forward": "[合并转发]",
     }
+    # 2026-11-29 prod 实锤：schema 2.0 卡片（AI 分析结果回帖等）经消息 API 拉取时，
+    # 飞书服务端返回降级兼容骨架（title 保留真实标题 + elements 为 [图片, 升级提示文案]），
+    # 该文案是飞书给旧端兼容生成的占位内容，不是真实卡片正文，不能当评论正文入库
+    CARD_V2_DOWNGRADE_PLACEHOLDER = "请升级至最新版本客户端，以查看内容"
     META_KEY = "external_sync"
 
     @classmethod
@@ -772,6 +776,22 @@ class TicketMessageSyncService:
         return "\n".join(part for part in text_parts if part).strip()
 
     @classmethod
+    def _is_card_v2_downgrade_text(cls, text: str) -> bool:
+        """
+        判断从卡片提取的文本是否为飞书 schema 2.0 卡片的降级占位文案。
+
+        实现过程：降级骨架的唯一非空文本就是飞书兼容占位文案（可能按段落重复），
+        逐行比对全部非空行均为该文案即判定降级；真实卡片正文几乎不可能恰好
+        只含这一句飞书保留文案，误判风险可忽略。
+
+        :param text: 从卡片 elements 提取拼接后的文本
+        :return: True 表示是降级骨架占位文案，应视为无真实正文
+        """
+        placeholder = cls.CARD_V2_DOWNGRADE_PLACEHOLDER
+        lines = [line.strip() for line in str(text or "").splitlines() if line.strip()]
+        return bool(lines) and all(line == placeholder for line in lines)
+
+    @classmethod
     def _parse_interactive_text(cls, card: dict[str, Any]) -> str:
         """
         将飞书卡片（interactive）消息解析为纯文本。
@@ -790,6 +810,10 @@ class TicketMessageSyncService:
             text = cls._parse_post_rich_segments(card["data"])
         if not text and isinstance(card.get("extra"), dict):
             text = cls._parse_post_rich_segments(card["extra"])
+        # 飞书 2.0 卡片降级骨架：提取到的"正文"只是升级提示占位文案，视为无真实正文，
+        # 替换为 [卡片消息] 占位符后继续走标题拼接（降级骨架的 title 仍是真实卡片标题）
+        if cls._is_card_v2_downgrade_text(text):
+            text = cls.NON_TEXT_MSG_TYPE_LABELS.get("interactive", "[卡片消息]")
         if not text:
             return cls.NON_TEXT_MSG_TYPE_LABELS.get("interactive", "[卡片消息]")
         # 卡片标题：经典卡片在顶层 title（2026-10-27 prod 实锤形态）或

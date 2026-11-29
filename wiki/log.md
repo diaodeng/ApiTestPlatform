@@ -4115,3 +4115,14 @@ updated: 2026-11-29
 - 部署：服务端重启（新种子键自动补齐）+ Web 重建 dist。
 - 追加修复（用户反馈品牌卡片只显示第一行三个上传项）：配置页 .app-container 是全局 display:flex/ flex-direction:column 容器，品牌 el-card 是其直接 flex 子项，el-card 默认 overflow:hidden 使 flex 的 content-based min-height 保护失效（min-height:auto→0），内容超高时卡片被 flex-shrink 压瘪到 2px，body 被裁剪——滚动范围内只能看到溢出的部分内容。修复：卡片 style 加 flex-shrink:0。实测卡片高度 2px→782px，app-main scrollHeight 1861px 全量可滚，8 个配置项全部可见。
 - 教训：index.html 静态品牌内容做运行时可配置，只能靠"应用拉到配置后写本地缓存 + 内联脚本提前读缓存"的两段式； Side-effect 是首次访问必显示默认值，此类限制必须写进用户文档而不是事后解释。另一教训：接管已有标题写入点（document.title）时必须全链路排查既有写入方（路由守卫 useDynamicTitle 会在每次路由跳转重置标题），否则新机制必然被旧写入方冲掉；同理"默认值 vs 配置值"共用一个 URL 处理函数时，内置打包资源与站内上传路径的前缀语义必须区分。第三条：本项目 .app-container 是 flex 纵向容器，overflow:hidden 的元素（el-card 等）直接作为其子项时必须显式 flex-shrink:0，否则内容超高即被无声压瘪（DOM 存在、rect 有值但父级裁剪，表现为"看得见第一屏、滚不到后面"）。
+
+
+## [2026-11-29] BUGFIX | 工单评论列表 AI 分析结果显示"请升级至最新版本客户端"
+
+- 背景：用户反馈工单详情页评论列表中 AI 分析结果始终显示"请升级"，全库代码搜索无该文案（前后端均无），拿 prod 工单 INC00002331103 验证。
+- 根因（prod 数据实锤）：ticket_comment 2076656554298368 等评论内容为"🤖 AI 分析成功\n请升级至最新版本客户端，以查看内容"，source_type=feishu_thread。链路=AI 结果经 ticket_ai_result_reply_card_service 以 schema 2.0 卡片回帖群话题（2026-11-09 升级）→ ticket_message_sync_service 拉取话题消息入库 → 飞书消息接口对 2.0 卡片不返回真实 body，而是返回**降级兼容骨架**（attachments.media_content 备查的原始 JSON 实锤：`{"title":"🤖 AI 分析成功","elements":[[img, text"请升级至最新版本客户端，以查看内容"], text""]]}`）——该文案是飞书服务端给旧端兼容生成的占位内容，`_parse_interactive_text` 把它当真实正文解析入库。2026-11-10（2.0 上线次日）起 prod 共 79 条中招，全部 feishu_thread 来源。
+- 修复（最小改动，同步侧识别）：ticket_message_sync_service 新增类常量 CARD_V2_DOWNGRADE_PLACEHOLDER 与 `_is_card_v2_downgrade_text`（提取文本的全部非空行均为该占位文案即判定降级，混有真实正文不误判）；`_parse_interactive_text` 命中降级时正文替换为 [卡片消息] 占位符，仍走标题拼接保留真实标题（如"🤖 AI 分析成功"），完整内容引导用户看 AI分析标签或飞书群话题；原始 JSON 照旧存 attachments.media_content 备查。
+- 验证：pytest test_ticket_comment_and_attachment_sync.py 33 passed（新增 3 用例：降级骨架带标题/无标题/真实正文混占位文案不误判）；ruff 通过；临时查询脚本用完即删。
+- 部署：仅服务端重启。
+- 遗留：存量 79 条已入库评论仍是旧文案（同步按 source_segment_key 幂等不会重跑），待用户拍板是否一次性 SQL 清理为占位文案或保留历史原样。
+- 教训：外部平台 API 返回的"结构化内容"可能带平台侧生成的兼容降级内容，解析入库前不能只看"解析出了非空文本"，还要校验文本语义是否为平台占位文案；定位此类"文案代码里搜不到"的问题，先查数据（评论/消息表原始 JSON 备查字段）再怀疑代码。

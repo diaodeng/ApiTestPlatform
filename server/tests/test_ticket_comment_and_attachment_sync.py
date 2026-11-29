@@ -484,6 +484,56 @@ class TodoAndInteractiveMessageTests(unittest.TestCase):
         text = TicketMessageSyncService._extract_message_text(message)
         self.assertEqual(text, "[卡片消息]")
 
+    def test_extract_interactive_text_v2_downgrade_with_title(self):
+        """飞书 2.0 卡片降级骨架（prod 2026-11-29 实锤形态）应保留标题、正文回退占位符。
+
+        降级骨架：title 保留真实标题，elements 仅 [图片, 升级提示文案, 空文本]，
+        该文案是飞书给旧端兼容生成的占位内容，不能当评论正文入库。
+        """
+        message = {
+            "message_type": "interactive",
+            "content": json.dumps(
+                {
+                    "title": "🤖 AI 分析成功",
+                    "elements": [
+                        [
+                            {"tag": "img", "image_key": "img_v3_02ad_xxx"},
+                            {"tag": "text", "text": "请升级至最新版本客户端，以查看内容"},
+                            {"tag": "text", "text": ""},
+                        ]
+                    ],
+                }
+            ),
+        }
+        text = TicketMessageSyncService._extract_message_text(message)
+        self.assertEqual(text, "🤖 AI 分析成功\n[卡片消息]")
+        self.assertNotIn("请升级至最新版本客户端", text)
+
+    def test_extract_interactive_text_v2_downgrade_without_title(self):
+        """降级骨架无标题时直接回退 [卡片消息] 占位符。"""
+        message = {
+            "message_type": "interactive",
+            "content": json.dumps(
+                {"elements": [[{"tag": "text", "text": "请升级至最新版本客户端，以查看内容"}]]}
+            ),
+        }
+        text = TicketMessageSyncService._extract_message_text(message)
+        self.assertEqual(text, "[卡片消息]")
+
+    def test_extract_interactive_text_placeholder_among_real_content_kept(self):
+        """真实正文混含升级提示文案时不误判降级，正文原样保留。"""
+        message = {
+            "message_type": "interactive",
+            "content": json.dumps(
+                {
+                    "title": "升级说明",
+                    "elements": [[{"tag": "text", "text": "请升级至最新版本客户端，以查看内容和新功能说明"}]],
+                }
+            ),
+        }
+        text = TicketMessageSyncService._extract_message_text(message)
+        self.assertIn("请升级至最新版本客户端，以查看内容和新功能说明", text)
+
     def test_extract_unknown_structured_message_placeholder(self):
         """未知结构化消息（merge_forward 等）渲染占位符而非原始 JSON。"""
         message = {"message_type": "merge_forward", "content": json.dumps({"sub_msgs": [1, 2, 3]})}
