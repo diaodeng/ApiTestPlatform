@@ -3,10 +3,31 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-11-26
+updated: 2026-11-29
 ---
 
 # 操作日志
+
+## [2026-11-29] OPS | snowPull 凭证/绑定/字段映射/定时任务两环境配置（dev 待网络恢复）
+
+- 背景：snowPull 代码链路已就绪（09c76936/a134138b），需要给 prod（阿里云）与 dev 环境落配置：凭证、绑定、字段映射、定时任务；任务只登记不启用，账号密码先占位（111/222）由用户后续在凭证管理改真实值。
+- 落点与手法：全部走 pymysql 直写（临时脚本 `server/_tmp_snow_config.py`，幂等可重跑，dev 未完成前保留）。四件事分别是：`auth_credential`（credential_type='basic_auth'，secret JSON `{"username","password"}`，Fernet 密文=sha256(JWT_SECRET_KEY) 派生，dev/prod JWT 密钥相同故密文通用）、`auth_credential_binding`（business_type='ticket_servicenow_pull' + projection_type='basic_auth'，validate_binding 有硬校验）、`sys_config` 的 `ticket.sync.automation` 合并 `snowPull` 段（fieldMappings 显式落 15 项内置默认映射便于页面维护，enabled=true，instanceUrl 按环境分 prod/dev 实例，sc_task 暂关，commentSync 暂关）、`celery_periodic_task` 登记 `pull_service_now_ticket_sync`（cron 0-59/10，enabled=0）。
+- 关键坑：①表结构强约束——`celery_periodic_task` 的 `one_off_consumed`/`run_count`/`create_time`/`update_time` 无默认值，INSERT 必须显式给值，逐列试错三轮才齐；②凭证密钥生效链——`load_dotenv(.env.{env})` 先于 `.env.base` 且默认不覆盖，生效密钥来自环境文件而非 base（用 base 密钥解密会 InvalidSignature，用 env 密钥成功，已从库回读密文验证 `{"username":"111","password":"222"}` 可还原）。
+- prod 结果：credential_id=11、binding_id=11、task_id=2000026（enabled=0）、snowPull 段写入（15 项映射）；dev 库 192.168.100.12 不可达（历史已知 TCP 超时），网络恢复后重跑 `_tmp_snow_config.py` 即可补齐（幂等，prod 部分会自动跳过已存在项）。
+- 后续：用户在凭证管理改真实 SN 账密 → 在定时任务页启用任务 → 观察首轮拉取日志（CREDENTIAL_EXPIRED/snow_conflict_bitable_owner 等语义见 job_tasks.md）。
+
+## [2026-11-28] FEATURE | 初始化种子数据自动导入扩展到 MySQL（sqlite/mysql 同管线）
+
+- 背景：原自动 seed 仅 sqlite 生效（`SQLITE_AUTO_SEED`，`scripts/seed_sqlite_from_init_sql.py` 裸 sqlite3 执行），MySQL 新库的初始用户/字典/菜单要手动跑 `sql/apitest.sql`；且该 SQL 含 `drop table if exists`，手动执行到已有库有清库风险。
+- 实现：
+  - 配置改造：`DataBaseSettings` 三个 sqlite 前缀键改为通用键 `auto_seed`（默认 True）/`seed_sql_file`/`seed_table_prefix`（env 键 `AUTO_SEED`/`SEED_SQL_FILE`/`SEED_TABLE_PREFIX`），`.env.base`（false→true）与 `.env.dev` 同步换键；prod/test 未显式配置，继承默认开启（存量库表非空自动跳过，行为不变）。
+  - 脚本重构：`seed_sqlite_from_init_sql.py` 删除，新建 `scripts/seed_init_sql.py` 通用版——解析/列补全/幂等判断不变，执行端从裸 sqlite3 统一改为 SQLAlchemy engine（sqlite 与 mysql 同一份管线）；sqlite 分支保留方言归一化（sysdate()→CURRENT_TIMESTAMP、去反引号），mysql 执行原始语句（sysdate()/反引号原生支持）。
+  - 幂等保护不变且加强：目标表（sys_ 前缀）任一非空整批跳过；缺目标表直接报错提示先建表；导入整体单事务（engine.begin），任一语句失败全量回滚（原 sqlite3 路径是逐条 commit 语义，现更严格）。
+  - 启动接入：`config/get_db.py` 的 `init_create_table()` 末尾改调 `auto_seed_if_needed()`；CLI 入口保留（`python scripts/seed_init_sql.py --create-schema --clear-existing`）。
+- 菜单口径拍板（未动代码）：`sys_menu`/`sys_role_menu` 种子行**保留**在初始化 SQL——启动的 `sync_registered_menus` 虽会自动建菜单，但普通角色（role 2）的菜单授权（93 条 sys_role_menu）没有任何代码侧注册机制，且依赖固定 menu_id 锚点；admin（role 1）在 login_service 走 `*:*:*` 不依赖授权行。若未来要剔除 SQL 菜单，必须先做角色授权代码化。
+- 测试：解析+导入管线用 sqlite 实测（见会话验证）；MySQL 路径逻辑同管线、方言差异仅 sysdate()/反引号原生支持，未对真实 MySQL 实测。
+- 部署：服务端重启即可（新库自动初始化；已有库空表判断跳过，无数据风险）。
+- 教训：启动期自动 seed 的安全边界=「只取 INSERT、不碰 DDL、空表才导、单事务」；MySQL 风格初始化脚本里的 `drop table` 永远不能进启动链路。
 
 ## [2026-11-26] BUGFIX | AI 仓库映射重复添加 1062 裸抛前端 + 列表版本号列空白
 

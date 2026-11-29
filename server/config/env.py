@@ -49,9 +49,11 @@ class DataBaseSettings(BaseSettings):
     db_type: str = 'mysql'
     db_url: str = ''
     db_sqlite_path: str = 'caches/qtr-dev.sqlite3'
-    sqlite_auto_seed: bool = False
-    sqlite_seed_sql_file: str = 'sql/apitest.sql'
-    sqlite_seed_table_prefix: str = 'sys_'
+    # 启动时自动导入初始化种子数据（sql/apitest.sql 中的 INSERT 部分）：
+    # sqlite 与 mysql 统一生效；仅在目标表全部为空（新库）时导入，已有数据整批跳过，幂等安全
+    auto_seed: bool = True
+    seed_sql_file: str = 'sql/apitest.sql'
+    seed_table_prefix: str = 'sys_'
     db_host: str = '127.0.0.1'
     db_port: int = 3306
     db_username: str = 'root'

@@ -98,10 +98,11 @@ uv sync  # 使用uv.lock安装依赖
 DB_TYPE='sqlite'
 DB_SQLITE_PATH='caches/qtr-dev.sqlite3'
 CACHE_BACKEND='memory'
-SQLITE_AUTO_SEED=true
+AUTO_SEED=true
 
-第一次启动会默认插入初始化数据                                                                                                                                                                                                                                    
-如果你想要空 SQLite 库，把 SQLITE_AUTO_SEED=false。如果你想强制重导，仍然可以手工跑这个脚本：
-                                                                                                                                                                                                                                    
-python.exe scripts\seed_sqlite_from_init_sql.py --create-schema --clear-existing 
+第一次启动会默认插入初始化数据（AUTO_SEED 对 sqlite 和 mysql 统一生效，默认开启；
+只在目标表全部为空的新库时导入，已有数据整批跳过，幂等安全）。
+如果你想要空库，把 AUTO_SEED=false。如果你想强制重导，仍然可以手工跑这个脚本：
+
+python.exe scripts\seed_init_sql.py --create-schema --clear-existing
 ```

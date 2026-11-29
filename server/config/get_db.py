@@ -1,7 +1,7 @@
 from sqlalchemy import text
 
 from config.database import DATABASE_BACKEND, AsyncSessionLocal, Base, SessionLocal, engine
-from scripts.seed_sqlite_from_init_sql import auto_seed_current_sqlite_if_needed
+from scripts.seed_init_sql import auto_seed_if_needed
 from utils.log_util import logger
 
 
@@ -136,7 +136,7 @@ async def init_create_table():
     _ensure_unidata_datasource_ai_query_enabled_column()
     _ensure_credential_auth_config_browser_refresh_columns()
     logger.info("数据库连接成功")
-    auto_seed_current_sqlite_if_needed()
+    auto_seed_if_needed()
 
 
 get_db = get_db_pro
