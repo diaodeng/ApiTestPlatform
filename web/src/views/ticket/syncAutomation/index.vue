@@ -2896,7 +2896,9 @@
                       />
                       <el-input
                         v-model="snowTable.queryOverride"
-                        placeholder="查询覆盖（可选）：非空时整体替换默认的 sys_updated_on 窗口条件，如 sys_created_on>=2026-01-01 00:00:00（全量补数）"
+                        type="textarea"
+                        :rows="2"
+                        placeholder="查询覆盖（可选）：每行一条编码查询，非空时整体替换默认的 sys_updated_on 窗口条件；多条查询会遍历拉取并按 sys_id 去重（用于拆分括号语义，如 (组池) AND (未指派 OR RTA Support) 写成两条）"
                         style="margin-top: 6px"
                       />
                       <el-table :data="snowTable.fieldMappings" border size="small" class="mt8">

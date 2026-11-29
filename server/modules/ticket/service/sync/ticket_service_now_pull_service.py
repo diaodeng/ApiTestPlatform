@@ -257,56 +257,68 @@ class TicketServiceNowPullService:
             "skipReasons": {},
             "failures": [],
         }
-        query = cls.build_service_now_query(pull_config, table_config)
+        queries = cls.build_service_now_queries(pull_config, table_config)
         page_size = int(pull_config.get("pageSize") or 200)
         # 本轮窗口内处理的记录清单（sys_id, ticket_no），供评论同步段按批查询 journal
         processed_records: list[tuple[str, str]] = []
-        # 分页循环：offset 前进直到返回不足一页；seen_offsets 防御异常服务端重复返回同页
-        offset = 0
-        seen_offsets: set[int] = set()
+        # 跨查询去重：多条查询（如括号语义拆分的互斥/重叠子查询）可能返回同一工单，按 sys_id 跳过
+        seen_sys_ids: set[str] = set()
         try:
-            while True:
-                if offset in seen_offsets:
-                    logger.error(f"ServiceNow 拉取分页循环熔断: table={table}, offset={offset}")
-                    table_summary["failedCount"] += 1
-                    table_summary["failures"].append({"table": table, "reason": "pagination_loop_detected"})
-                    break
-                seen_offsets.add(offset)
-                records, has_more = cls._request_service_now_records(
-                    instance_url=instance_url,
-                    table=table,
-                    query=query,
-                    page_size=page_size,
-                    offset=offset,
-                    headers=request_headers,
-                )
-                table_summary["recordCount"] += len(records)
-                for record in records:
-                    record_sys_id = str(record.get("sys_id") or "").strip()
-                    record_no = str(record.get("number") or "").strip()
-                    if record_sys_id and record_no:
-                        processed_records.append((record_sys_id, record_no))
-                    cls._sync_single_record(
-                        db,
-                        record=record,
+            for query in queries:
+                # 分页循环：offset 前进直到返回不足一页；seen_offsets 防御异常服务端重复返回同页
+                offset = 0
+                seen_offsets: set[int] = set()
+                while True:
+                    if offset in seen_offsets:
+                        logger.error(f"ServiceNow 拉取分页循环熔断: table={table}, query={query[:60]}, offset={offset}")
+                        table_summary["failedCount"] += 1
+                        table_summary["failures"].append({"table": table, "reason": "pagination_loop_detected"})
+                        break
+                    seen_offsets.add(offset)
+                    records, has_more = cls._request_service_now_records(
+                        instance_url=instance_url,
                         table=table,
-                        pull_config=pull_config,
-                        table_config=table_config,
-                        automation_model=automation_model,
-                        required_fields=required_fields,
-                        fallback_user=fallback_user,
-                        deferred_current_user_payload=deferred_current_user_payload,
-                        force_sync=force_sync,
-                        summary=table_summary,
+                        query=query,
+                        page_size=page_size,
+                        offset=offset,
+                        headers=request_headers,
                     )
-                if not has_more:
-                    break
-                offset += page_size
-                if len(seen_offsets) >= cls.MAX_PAGES_PER_TABLE:
-                    logger.error(f"ServiceNow 拉取超出单轮最大页数: table={table}, pages={len(seen_offsets)}")
-                    table_summary["failedCount"] += 1
-                    table_summary["failures"].append({"table": table, "reason": "max_pages_exceeded"})
-                    break
+                    table_summary["recordCount"] += len(records)
+                    for record in records:
+                        record_sys_id = str(record.get("sys_id") or "").strip()
+                        record_no = str(record.get("number") or "").strip()
+                        if record_sys_id in seen_sys_ids:
+                            # 多查询重叠的同一工单：只处理一次
+                            table_summary["skippedCount"] += 1
+                            summary_key = "duplicate_across_queries"
+                            prior = int(table_summary["skipReasons"].get(summary_key) or 0)
+                            table_summary["skipReasons"][summary_key] = prior + 1
+                            continue
+                        if record_sys_id:
+                            seen_sys_ids.add(record_sys_id)
+                        if record_sys_id and record_no:
+                            processed_records.append((record_sys_id, record_no))
+                        cls._sync_single_record(
+                            db,
+                            record=record,
+                            table=table,
+                            pull_config=pull_config,
+                            table_config=table_config,
+                            automation_model=automation_model,
+                            required_fields=required_fields,
+                            fallback_user=fallback_user,
+                            deferred_current_user_payload=deferred_current_user_payload,
+                            force_sync=force_sync,
+                            summary=table_summary,
+                        )
+                    if not has_more:
+                        break
+                    offset += page_size
+                    if len(seen_offsets) >= cls.MAX_PAGES_PER_TABLE:
+                        logger.error(f"ServiceNow 拉取超出单轮最大页数: table={table}, pages={len(seen_offsets)}")
+                        table_summary["failedCount"] += 1
+                        table_summary["failures"].append({"table": table, "reason": "max_pages_exceeded"})
+                        break
         except Exception as exc:
             # 表级异常（网络/认证等）：记入摘要后结束该表，不阻断其他表
             logger.exception(f"ServiceNow 拉取单表失败: table={table}, error={exc}")
@@ -459,21 +471,38 @@ class TicketServiceNowPullService:
     @classmethod
     def build_service_now_query(cls, pull_config: dict[str, Any], table_config: dict[str, Any]) -> str:
         """
-        构建 ServiceNow 编码查询。
-
-        默认按 sys_updated_on 时间窗增量（禁止用 state 排除条件做日常增量，否则工单关闭
-        那一跳后将永远拉不到）；queryOverride 非空时整体替换（全量补数/自定义过滤入口，
-        由使用者自行保证条件语义）。
+        构建 ServiceNow 编码查询（单条；多条查询入口见 build_service_now_queries）。
 
         :param pull_config: 归一化后的 snowPull 配置。
         :param table_config: 单表配置。
         :return: 编码查询字符串。
         """
-        query_override = str(table_config.get("queryOverride") or "").strip()
-        if query_override:
-            return query_override
+        return cls.build_service_now_queries(pull_config, table_config)[0]
+
+    @classmethod
+    def build_service_now_queries(cls, pull_config: dict[str, Any], table_config: dict[str, Any]) -> list[str]:
+        """
+        构建 ServiceNow 编码查询列表（支持多条查询遍历拉取，跨查询按 sys_id 去重）。
+
+        默认按 sys_updated_on 时间窗增量（禁止用 state 排除条件做日常增量，否则工单关闭
+        那一跳后将永远拉不到）；queryOverride 配置支持字符串（历史单条）或列表（多条），
+        非空时整体替换默认窗口（用于括号语义拆分：如“(组池) AND (未指派 OR RTA Support)”
+        拆成两条互斥子查询，各自拉取后合并）。
+
+        :param pull_config: 归一化后的 snowPull 配置。
+        :param table_config: 单表配置。
+        :return: 编码查询字符串列表（至少一条）。
+        """
+        raw_override = table_config.get("queryOverride")
+        if isinstance(raw_override, list):
+            overrides = [str(item or "").strip() for item in raw_override]
+        else:
+            overrides = [str(raw_override or "").strip()]
+        overrides = [item for item in overrides if item]
+        if overrides:
+            return overrides
         window_start = cls._resolve_window_start(pull_config)
-        return f"sys_updated_on>={window_start.strftime('%Y-%m-%d %H:%M:%S')}^ORDERBYDESCsys_updated_on"
+        return [f"sys_updated_on>={window_start.strftime('%Y-%m-%d %H:%M:%S')}^ORDERBYDESCsys_updated_on"]
 
     @classmethod
     def _resolve_window_start(cls, pull_config: dict[str, Any]) -> datetime:

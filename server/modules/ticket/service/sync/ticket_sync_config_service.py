@@ -1679,10 +1679,16 @@ class TicketSyncConfigService:
                     continue
                 seen_targets.add(unique_key)
                 mappings.append({"sourceField": source_field, "targetField": target_field})
+            # 查询覆盖归一化：兼容历史单条字符串与多条列表（每条一条编码查询，拉取时遍历合并去重）。
+            raw_overrides = row.get("queryOverride")
+            if isinstance(raw_overrides, list):
+                override_lines = [str(item or "").strip() for item in raw_overrides]
+            else:
+                override_lines = [line.strip() for line in str(raw_overrides or "").splitlines()]
             normalized_by_table[table] = {
                 "table": table,
                 "enabled": SyncUtil.to_bool(row.get("enabled"), False),
-                "queryOverride": str(row.get("queryOverride") or "").strip(),
+                "queryOverride": [line for line in override_lines if line],
                 "fieldMappings": mappings,
                 "requiredFields": [
                     str(item or "").strip()

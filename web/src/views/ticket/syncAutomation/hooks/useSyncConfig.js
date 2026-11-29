@@ -814,7 +814,10 @@ export function useSyncConfig(proxy) {
         return {
           table: defaultRow.table,
           enabled: row.enabled !== undefined ? Boolean(row.enabled) : defaultRow.enabled,
-          queryOverride: row.queryOverride || '',
+          // 查询覆盖支持多条：后端存列表，UI 用多行文本（一行一条）
+          queryOverride: Array.isArray(row.queryOverride)
+            ? row.queryOverride.map((item) => String(item || '').trim()).filter(Boolean).join('\n')
+            : String(row.queryOverride || '').trim(),
           fieldMappings: Array.isArray(row.fieldMappings)
             ? row.fieldMappings.map((item) => ({
                 sourceField: String(item?.sourceField || '').trim(),
@@ -1556,10 +1559,15 @@ export function useSyncConfig(proxy) {
         tables: Object.keys(snowDefaultTables)
           .map((tableName) => {
             const row = snowTableRows[tableName] || {}
+            // 查询覆盖多行文本拆成列表（每行一条编码查询）
+            const overrideLines = String(row.queryOverride || '')
+              .split('\n')
+              .map((item) => item.trim())
+              .filter(Boolean)
             return {
               table: tableName,
               enabled: row.enabled !== undefined ? Boolean(row.enabled) : snowDefaultTables[tableName].enabled,
-              queryOverride: String(row.queryOverride || '').trim(),
+              queryOverride: overrideLines,
               fieldMappings: Array.isArray(row.fieldMappings)
                 ? row.fieldMappings
                     .map((item) => ({

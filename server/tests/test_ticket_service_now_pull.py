@@ -274,9 +274,25 @@ class TestBuildServiceNowQuery:
 
     def test_query_override_replaces_window(self):
         """queryOverride 非空时应整体替换默认窗口（全量补数入口）。"""
-        table_config = _table_config(queryOverride="sys_created_on>=2026-01-01 00:00:00")
+        table_config = _table_config(queryOverride=["sys_created_on>=2026-01-01 00:00:00"])
         query = TicketServiceNowPullService.build_service_now_query(_pull_config(), table_config)
         assert query == "sys_created_on>=2026-01-01 00:00:00"
+
+    def test_multiple_queries_supported(self):
+        """queryOverride 列表应返回多条查询（括号语义拆分拉取），跨查询去重由调用方负责。"""
+        table_config = _table_config(queryOverride=[
+            "assignment_group.nameLIKEDFVDR JV Dmall^assigned_toISEMPTY",
+            "assignment_group.nameLIKEDFVDR JV Dmall^assigned_to.nameLIKERTA Support",
+        ])
+        queries = TicketServiceNowPullService.build_service_now_queries(_pull_config(), table_config)
+        assert len(queries) == 2
+        assert queries[0].endswith("assigned_toISEMPTY")
+        assert queries[1].endswith("assigned_to.nameLIKERTA Support")
+
+    def test_build_service_now_query_returns_first(self):
+        """兼容入口 build_service_now_query 返回第一条查询。"""
+        table_config = _table_config(queryOverride=["q1", "q2"])
+        assert TicketServiceNowPullService.build_service_now_query(_pull_config(), table_config) == "q1"
 
 
 class TestNormalizeServiceNowPullConfig:
@@ -315,7 +331,7 @@ class TestNormalizeServiceNowPullConfig:
             }
         )
         tables = {item["table"]: item for item in config["tables"]}
-        assert tables["incident"]["queryOverride"] == "stateNOT IN6,7,8"
+        assert tables["incident"]["queryOverride"] == ["stateNOT IN6,7,8"]
         assert tables["sc_task"]["enabled"] is False
         assert tables["u_custom"]["enabled"] is True
 
