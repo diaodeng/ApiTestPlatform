@@ -16,6 +16,19 @@ updated: 2026-11-29
 - prod 结果：credential_id=11、binding_id=11、task_id=2000026（enabled=0）、snowPull 段写入（15 项映射）；dev 库 192.168.100.12 不可达（历史已知 TCP 超时），网络恢复后重跑 `_tmp_snow_config.py` 即可补齐（幂等，prod 部分会自动跳过已存在项）。
 - 后续：用户在凭证管理改真实 SN 账密 → 在定时任务页启用任务 → 观察首轮拉取日志（CREDENTIAL_EXPIRED/snow_conflict_bitable_owner 等语义见 job_tasks.md）。
 
+## [2026-11-28] FEATURE | 站点备案信息可视化配置（版权文案 + ICP 备案号 + 内页页脚开关）
+
+- 背景：平台备案号申请下来前网页无备案信息展示位；诉求是"初始为空不展示，申请到后后台配置即显示"，且不能靠改代码重新构建解决。方案评审后确定复用既有「系统管理-系统配置」全局配置机制（sys_config 表 + Redis 缓存 + 可视化页），不新建独立模块。
+- 实现：
+  - 配置键（`GlobalConfigKey` 新增 3 个，`sys.global.*` 系）：`sys.global.icpNumber`（ICP 备案号）、`sys.global.copyrightText`（版权文案）、`sys.global.layoutIcpVisible`（登录后内页页脚展示开关）。语义约定：空串=不展示；这一组是公开展示信息、无敏感语义，**不设环境变量回退**（与 `sys.global.*` 其他键"未配置回退 env"的约定刻意不同，注释已说明）。
+  - `global_config_service`：GET 组装回显（未配置回退空串/False）、PUT 逐项 upsert（文本 strip 后落库）、`ensure_param_config_rows` 启动种子补 3 行（幂等，存量库下次启动自动补齐无需手动 SQL）、新增公开方法 `get_site_footer_services(redis) -> SiteFooterModel` 作为免登录下发统一出口。
+  - 下发通道两条，均为既有请求顺带携带，零额外请求：`/captchaImage`（免登录，登录页用）响应模型 `CaptchaCode` 加 `icpNumber/copyrightText` 可选字段；`/getInfo`（登录后，内页页脚用）控制器组装 `CurrentUserModel` 时填充同字段 + `layoutIcpVisible`。
+  - 前端：登录页启用原本注释掉的 `.el-login-footer` 占位（配置空 v-if 不渲染，备案号按合规要求 `<a>` 链至 beian.miit.gov.cn，`rel="noopener nofollow"`）；新增 `layout/components/FooterBar.vue`（`.main-container` 是 `grid-template-rows: auto 1fr`，footer 作第三个 grid 子项自然占一行 auto 高度，不影响 app-main 的 1fr）；user store 从 getInfo 回填 3 字段；系统配置页新增「站点展示（备案信息）」卡片。
+- 语义细节：保存时 `None=不修改 / ''=清空`，用户清空输入框保存即恢复"不展示"；公安备案号暂不支持独立字段，可并入版权文案展示（文档已注明）。
+- 验证：ruff 仅余 captcha_controller 既有 E501（改前已存在，非本次引入）；`pytest -k "global_config or config"` 250 passed；`npm run build:prod` 通过。
+- 部署：服务端重启 + Web 重建 dist；无建表/迁移 SQL（种子行启动自动补齐）。
+- 教训：给免登录接口（captchaImage）加下发字段时，新字段必须限定为公开展示信息，禁止顺带携带任何内部配置；`CurrentUserModel` 作为登录态通用模型，新增可选字段比新开公开端点更省请求，但语义上属于"站点配置搭了认证响应的车"，后续若站点级配置变多应考虑独立 `/public/websiteConfig`。
+
 ## [2026-11-28] FEATURE | 初始化种子数据自动导入扩展到 MySQL（sqlite/mysql 同管线）
 
 - 背景：原自动 seed 仅 sqlite 生效（`SQLITE_AUTO_SEED`，`scripts/seed_sqlite_from_init_sql.py` 裸 sqlite3 执行），MySQL 新库的初始用户/字典/菜单要手动跑 `sql/apitest.sql`；且该 SQL 含 `drop table if exists`，手动执行到已有库有清库风险。
@@ -4091,3 +4104,14 @@ updated: 2026-11-29
 - 验证：本机复现运行确认崩溃点；venv 导入链与源码态 MCP 模块导入验证通过；PYZ 清单核对确认其余依赖链完整，无需额外 hiddenimports。
 - 排查手法沉淀：PyInstaller onedir 的 PYZ 内嵌在 exe 中，`CArchiveReader.extract('PYZ.pyz')` 落盘后用 `ZlibArchiveReader` 可离线核对模块收录清单，不依赖运行复现；窗口态 exe 的崩溃用管道重定向 stderr 即可抓到 traceback，无需依赖弹窗截图。
 - 部署：Agent（client_new）重打包 + 替换 QTRClient_webview 目录（exe + _internal）+ 重启 Agent；服务端/Web 无需动。影响面仅 MCP 自助取证工具（pull_pos_logs 等 6 个），此前任务在 MCP 不可用状态下照常完成分析。
+
+
+## [2026-11-28] FEATURE | 站点品牌特征信息可视化配置（logo/文案/标签页/favicon/加载文案）
+
+- 背景：站点品牌元素（登录页 logo/标题/背景、侧边栏两态 logo、标签页标题、favicon、加载页文案）全部硬编码在前端，用户希望像上一轮备案信息一样做成可配置，带一套默认初始值（未配置回退内置资源，外观与现状一致）。盘点结果共 8 项硬编码点，版权/备案号上一轮已配置化。
+- 实现：完全复用 global_config 链路（sys_config 键值 + Redis 缓存 + 配置页 + 双下发点）。后端 GlobalConfigKey 新增 8 个 sys.global.brand* 键、GlobalConfigModel/SiteFooterModel 同步扩字段，get_site_footer_services 统一组装，/captchaImage（免登录，下发登录页 6 项）与 /getInfo（下发侧边栏 2 项 + 标签页 3 项）挂载；保存侧 8 个 upsert 分支，_validate_config_model 校验图片地址（空串 或 / 开头 或 http(s) 外链）；ensure_param_config_rows 补 8 条空串种子。图片复用 POST /common/upload（fileName 为 /profile/... 相对路径），上传白名单补 ico（favicon 需要）。前端新增 utils/brand.js（默认值常量 + resolveBrand 合并回退 + resolveBrandUrl 补 BASE_API + applyBrand 写 title/favicon/localStorage）；login.vue/register.vue 从 captchaImage 读品牌字段（背景走 :style 内联覆盖，空串走 SCSS 默认）；Logo.vue 改 computed 从 user store 读；user store getInfo 回填并 applyBrand；globalconfig 页新增「站点品牌展示」卡片（ImageUpload limit=1 复用 + 3 个文案输入）。
+- 决策：加载页文案/标签页标题/favicon 属 index.html 静态内容，采用 localStorage 缓存方案——applyBrand 写 localStorage 'site-brand'，index.html 头部内联脚本（config.js 之后）在应用加载前读取并应用，键名/节点 id（brand-favicon/brand-loading-text）与 brand.js 常量约定同步；代价是首次访问（无缓存）显示默认值，第二次访问起生效，文档已写明。dynamicTitle 保持关闭，document.title 统一归 brand.js 管理，避免双写冲突。
+- 验证：ruff 新增代码通过（env.py B019、captcha_controller E501 为存量问题不动）；启动前后端浏览器实测：/captchaImage 与 /getInfo 品牌字段下发、GET/PUT globalConfig 保存热生效、非法图片地址被拒（javascript: 伪协议）、png/ico 上传通过（ico 白名单生效）；浏览器端登录页标题/logo/favicon/localStorage 缓存、内页侧边栏两态 logo 与标签页标题、配置页「站点品牌展示」卡片回显均正常；清空配置后回退内置默认（logo 打包路径/favicon.ico/默认文案）。过程中修复两处实测暴露的问题：①登录页 logo src 未补 BASE_API 前缀（配置 /profile/... 图片 404）；②内置默认打包资源被误补前缀（dev 下 /dev-api/src/assets/... 404）——resolveBrandUrl 增加 defaultValue 参数，默认资源原样返回仅对配置值补前缀；③路由守卫每次 setTitle 经 useDynamicTitle 把 document.title 重置回构建默认值——dynamicTitle.js 改从品牌缓存读标题作为基准。
+- 部署：服务端重启（新种子键自动补齐）+ Web 重建 dist。
+- 追加修复（用户反馈品牌卡片只显示第一行三个上传项）：配置页 .app-container 是全局 display:flex/ flex-direction:column 容器，品牌 el-card 是其直接 flex 子项，el-card 默认 overflow:hidden 使 flex 的 content-based min-height 保护失效（min-height:auto→0），内容超高时卡片被 flex-shrink 压瘪到 2px，body 被裁剪——滚动范围内只能看到溢出的部分内容。修复：卡片 style 加 flex-shrink:0。实测卡片高度 2px→782px，app-main scrollHeight 1861px 全量可滚，8 个配置项全部可见。
+- 教训：index.html 静态品牌内容做运行时可配置，只能靠"应用拉到配置后写本地缓存 + 内联脚本提前读缓存"的两段式； Side-effect 是首次访问必显示默认值，此类限制必须写进用户文档而不是事后解释。另一教训：接管已有标题写入点（document.title）时必须全链路排查既有写入方（路由守卫 useDynamicTitle 会在每次路由跳转重置标题），否则新机制必然被旧写入方冲掉；同理"默认值 vs 配置值"共用一个 URL 处理函数时，内置打包资源与站内上传路径的前缀语义必须区分。第三条：本项目 .app-container 是 flex 纵向容器，overflow:hidden 的元素（el-card 等）直接作为其子项时必须显式 flex-shrink:0，否则内容超高即被无声压瘪（DOM 存在、rect 有值但父级裁剪，表现为"看得见第一屏、滚不到后面"）。

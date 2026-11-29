@@ -89,6 +89,16 @@ class CurrentUserModel(BaseModel):
     auth_type: Optional[str] = "user"
     api_key_id: Optional[int] = None
     api_key_name: Optional[str] = None
+    # 站点备案展示信息（getInfo 时由控制器按全局配置填充，供登录后系统内页页脚按开关渲染）
+    icp_number: Optional[str] = None
+    copyright_text: Optional[str] = None
+    layout_icp_visible: Optional[bool] = None
+    # 站点品牌展示信息（getInfo 时由控制器按全局配置填充，空串表示未配置，前端回退内置默认资源）
+    brand_sidebar_logo: Optional[str] = None
+    brand_sidebar_logo_collapsed: Optional[str] = None
+    brand_page_title: Optional[str] = None
+    brand_favicon: Optional[str] = None
+    brand_loading_text: Optional[str] = None
 
 
 class UserDetailModel(BaseModel):

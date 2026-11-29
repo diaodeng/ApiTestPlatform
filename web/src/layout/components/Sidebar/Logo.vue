@@ -15,9 +15,11 @@
 
 <script setup>
 import variables from '@/assets/styles/variables.module.scss'
-import logo from '@/assets/images/tr-banner.png'
-import logoCoolapse from '@/assets/images/trunner-banner-icon.png'
+import defaultLogo from '@/assets/images/tr-banner.png'
+import defaultLogoCoolapse from '@/assets/images/trunner-banner-icon.png'
 import useSettingsStore from '@/store/modules/settings'
+import useUserStore from '@/store/modules/user'
+import { resolveBrandUrl } from '@/utils/brand'
 
 defineProps({
   collapse: {
@@ -29,6 +31,10 @@ defineProps({
 const title = import.meta.env.VITE_APP_TITLE;
 const settingsStore = useSettingsStore();
 const sideTheme = computed(() => settingsStore.sideTheme);
+// 侧边栏 logo：全局配置了品牌 logo 时按配置展示（站内相对路径补 BASE_API），未配置回退内置默认图
+const userStore = useUserStore();
+const logo = computed(() => resolveBrandUrl(userStore.brandSidebarLogo, defaultLogo) || defaultLogo);
+const logoCoolapse = computed(() => resolveBrandUrl(userStore.brandSidebarLogoCollapsed, defaultLogoCoolapse) || defaultLogoCoolapse);
 </script>
 
 <style lang="scss" scoped>
