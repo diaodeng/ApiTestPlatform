@@ -4126,3 +4126,19 @@ updated: 2026-11-29
 - 部署：仅服务端重启。
 - 遗留：存量 79 条已入库评论仍是旧文案（同步按 source_segment_key 幂等不会重跑），待用户拍板是否一次性 SQL 清理为占位文案或保留历史原样。
 - 教训：外部平台 API 返回的"结构化内容"可能带平台侧生成的兼容降级内容，解析入库前不能只看"解析出了非空文本"，还要校验文本语义是否为平台占位文案；定位此类"文案代码里搜不到"的问题，先查数据（评论/消息表原始 JSON 备查字段）再怀疑代码。
+
+## 2026-11-29 工单AI分析追问链路输出契约漂移修复（INC00002334448）
+
+- 现象：prod 工单 INC00002334448 第二次（协同追问发起的）AI 分析失败，`AI_WORKER_RESULT_INVALID`，schema 违规为 `$.final_summary 额外字段 + $.suspected_systems[0..4] 期望 object 实际 string + $.diagnostic_plan 期望 array 实际 string`；Agent 端 resume 纠错重试一轮后输出违规清单与首轮**逐条完全一致**（复读），任务判死。
+- 根因一（契约缺失）：服务端 `_build_prompt` 只说"输出严格按 schema 返回"，但从不给 schema 内容也不让模型读工作区 `result.schema.json`；`suspected_systems`/`diagnostic_plan` 仅在散文里提及名字，对象结构从未交代；`final_summary` 是模型自创字段（schema 无此字段，全代码库无定义）。同模型第一次手动分析成功纯属概率，触发器是追问文案"给出详细完整的操作流程"的叙事压力。
+- 根因二（链路漏模板，用户直觉命中）：diff 两次任务 prompt 实锤——成功那次有「【选择提示词：工单分析追加默认提示词】」整段配置规则（prod 库 1809 字 POS 排查规则+“不破坏输出 schema”守卫语），追问那次整段缺失。原因：模板靠请求参数 `prompt_template_codes` 显式选择（ticket_vo.py），主弹窗带用户偏好传参；**协同追问链路（ticket_service.py 同步/异步两处）和日志拉取自动链路（ticket_log_pull_service.py:3426）构造 `TicketAiAnalysisRequestModel` 时都不传**。prod 数据验证：by=system 的自动任务 tplCodes 全为 []，"自动链路能带上"是错觉，自动成功只是模型没漂。
+- 根因三（清洗层盲区+误报口径）：双侧镜像清洗层（TicketAiResultSchemaUtil / client_new TicketAiResultSchemaService）不覆盖"元素应为 object 收到 string"形态——端到端验证清洗后仅剩该形态阻塞；而失败诊断和纠错指令都在**未清洗的原始 payload** 上收集违规，把清洗层本可自动修复的 final_summary/diagnostic_plan 也列成"必须修正项"，误导纠错方向。
+- 修复：
+  1) 服务端 `_build_prompt` 第 9 条后注入动态结构契约段（`TicketAiResultSchemaUtil.build_object_array_contract_text` 从 schema 生成对象数组字段示例）+ 静态 final_summary 禁令 + 指读 result.schema.json；三个 `_build_prompt` 调用点（同步/异步/重试 fallback）传 `result_schema`；client_new fallback prompt 同口径同步。
+  2) 清洗层双侧镜像新增规则 4：元素应为 object 的数组收到 string 时包进第一个**纯 string** 属性（suspected_systems→system、diagnostic_plan→objective；双类型属性如 step/priority 不承载，意图不明不动）。
+  3) client_new 纠错指令（_build_worker_repair_prompt）与失败诊断改为**先清洗再收集违规**，纠错指令附正确结构示例。
+  4) `TicketMessageCreateModel` 新增 `prompt_template_codes`（None=默认模板兜底、[]=显式不追加，保留用户清空语义）；ticket_service 两处追问构造透传+默认兜底（`AiPromptTemplateService.ANALYSIS_DEFAULT_TEMPLATE_CODE` 常量）；log_pull 自动链路默认追加该模板（模板停用自然跳过）。
+  5) 前端协同追问编辑器「本次追问使用」区新增追加提示词多选（useOptions 的 analysisPromptOptions），默认取偏好 `promptTemplateCodes`，切换即存偏好与主弹窗共享。
+- 验证：server pytest 80 passed（新增对象数组清洗 4 用例+prompt 契约 2 用例）；client_new pytest 13 passed（新增 4 用例）；ruff 通过；前端 build:prod 通过；**用本次 prod 失败现场（task_2077128203062272 两轮 result.json）端到端验证：新清洗规则后校验全部通过**（若当时已具备该能力本次任务可救回）。
+- 部署：服务端重启 + 前端 dist + Agent（client_new）重打包。
+- 教训：①"输出严格按 schema"不等于模型知道 schema——契约必须把结构写进 prompt 或指读 schema 文件，且要覆盖全部链路（模板选择是可选增强不是契约本体）；②同链路多入口（弹窗/追问/自动化）共享约束时，新增请求参数必须逐入口核对透传，漏一处就是静默行为分叉；③失败诊断/纠错指令的违规收集必须与正式解析链同口径（先清洗再收集），否则把可自愈偏差列为阻塞项，误导人工排查方向（本次排查初期就被错误信息带偏，以为是三类漂移全阻塞）。

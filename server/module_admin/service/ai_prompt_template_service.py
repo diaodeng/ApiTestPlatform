@@ -23,6 +23,10 @@ class AiPromptTemplateService:
     AI 提示词模板管理服务层。
     """
 
+    # 工单 AI 分析默认追加模板编码：追问/自动分析链路未显式选择模板时的兜底，
+    # 模板停用后 get_prompt_template_texts_by_codes 自然返回空，不会注入。
+    ANALYSIS_DEFAULT_TEMPLATE_CODE = "ticket_analysis_append_default"
+
     DEFAULT_PROMPT_TEMPLATES: tuple[dict[str, Any], ...] = (
         {
             "template_code": "ticket_translate_default",

@@ -3420,6 +3420,7 @@ class TicketLogPullService:
                 "ticketId": str(record.ticket_id),
             }
         try:
+            from module_admin.service.ai_prompt_template_service import AiPromptTemplateService
             from modules.ticket.entity.vo.ticket_vo import TicketAiAnalysisRequestModel
             from modules.ticket.service.ai.ticket_ai_analysis_service import TicketAiAnalysisService
 
@@ -3428,6 +3429,10 @@ class TicketLogPullService:
                 log_pull_record_id=record.id,
                 agent_code=agent_code,
                 ai_provider_code=provider_code,
+                # 自动分析链路默认追加工单分析默认模板（模板停用时自动跳过注入），
+                # 与追问/主弹窗链路对齐，避免自动分析 prompt 缺少配置规则段
+                # （INC00002334448 复盘：无规则段时模型输出契约漂移概率上升）。
+                prompt_template_codes=[AiPromptTemplateService.ANALYSIS_DEFAULT_TEMPLATE_CODE],
                 mcp_enabled=ai_mcp_enabled,
             )
             logger.info(

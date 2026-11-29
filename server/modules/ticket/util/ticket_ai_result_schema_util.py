@@ -35,6 +35,9 @@ class TicketAiResultSchemaUtil:
            切不开则整体包成单元素数组；
         3. array 字段元素为对象/数字等其他类型时归一化为字符串
            （evidence 的 {source, content} 结构走专用拼接）。
+        4. array 字段元素应为 object 却是 string 时，把字符串包进元素对象的
+           第一个纯 string 属性（如 suspected_systems → {system: 文本}），
+           仅当元素 schema 存在纯 string 属性时处理，意图不明的不动。
         :param payload: 模型输出的原始结果
         :param schema: 本次任务的输出 JSON Schema
         :return: (清洗后的结果, 清洗动作描述列表，如 ["$.ticket_no: 已剔除额外字段"])
@@ -93,6 +96,40 @@ class TicketAiResultSchemaUtil:
                     f"$.{key}[{index}]: 已从 {_type_name(item)} 归一化为 string"
                 )
             cleaned[key] = normalized_items
+
+        # 4. 元素应为 object 的数组字段收到 string 元素时（INC00002334448 实锤：
+        #    suspected_systems 被写成 5 条长字符串、diagnostic_plan 包裹后仍为
+        #    string 元素），把字符串包进元素对象的第一个纯 string 属性。
+        #    仅当元素 schema 存在纯 string 属性时处理——找不到承载属性说明意图
+        #    不明，保持原样交由校验层报错，不做无依据猜测。
+        for key, value in list(cleaned.items()):
+            field_schema = properties.get(key) or {}
+            items_schema = field_schema.get("items") or {}
+            if field_schema.get("type") != "array" or items_schema.get("type") != "object":
+                continue
+            if not isinstance(value, list):
+                continue
+            carrier_key = TicketAiResultSchemaUtil._first_pure_string_property(items_schema)
+            if not carrier_key:
+                continue
+            normalized_objects: list[Any] = []
+            changed = False
+            for index, item in enumerate(value):
+                if isinstance(item, str):
+                    # 元素为字符串时包成 {承载属性: 文本} 对象；空串保持为空对象
+                    # 会校验失败，直接保留空串交由校验层处理意图。
+                    if item.strip():
+                        normalized_objects.append({carrier_key: item.strip()})
+                        changed = True
+                        actions.append(
+                            f"$.{key}[{index}]: 已从 string 包裹为对象 {{\"{carrier_key}\": ...}}"
+                        )
+                    else:
+                        normalized_objects.append(item)
+                else:
+                    normalized_objects.append(item)
+            if changed:
+                cleaned[key] = normalized_objects
         return cleaned, actions
 
     @staticmethod
@@ -113,6 +150,55 @@ class TicketAiResultSchemaUtil:
             lines = [str(item).strip() for item in value if str(item or "").strip()]
             return "\n".join(lines)
         return str(value).strip()
+
+    @staticmethod
+    def build_object_array_contract_text(schema: dict[str, Any]) -> str:
+        """
+        从结果 Schema 动态生成"元素为对象的数组字段"结构约定文本，供 prompt 注入。
+        目的：把 schema 契约写死进 prompt，三条链路（主弹窗/协同追问/自动分析）
+        无论是否选择提示词模板都携带同一份结构约束，防止模型把对象数组写成
+        字符串数组（INC00002334448 实锤漂移形态）。
+        :param schema: 本次任务的输出 JSON Schema
+        :return: 结构约定文本；schema 中无对象元素数组时返回空字符串
+        """
+        properties = (schema or {}).get("properties") or {}
+        lines: list[str] = []
+        for key, field_schema in properties.items():
+            if not isinstance(field_schema, dict) or field_schema.get("type") != "array":
+                continue
+            items_schema = field_schema.get("items") or {}
+            if items_schema.get("type") != "object":
+                continue
+            item_props = items_schema.get("properties") or {}
+            if not item_props:
+                continue
+            example_parts = []
+            for prop_name, prop_schema in item_props.items():
+                desc = ""
+                if isinstance(prop_schema, dict):
+                    desc = str(prop_schema.get("description") or "").strip()
+                example_parts.append(
+                    f'"{prop_name}": <{desc}>' if desc else f'"{prop_name}": <{prop_name}>'
+                )
+            lines.append(
+                f"- {key}：元素必须是 JSON 对象 {{{', '.join(example_parts)}}}，"
+                "禁止直接写字符串或把多条要点挤在一个字符串里"
+            )
+        return "\n".join(lines)
+
+    @staticmethod
+    def _first_pure_string_property(items_schema: dict[str, Any]) -> str | None:
+        """
+        取元素对象 schema 中第一个类型恰为 string 的属性名。
+        双类型属性（如 ["integer","string"] 的 priority/step）不作为承载属性，
+        避免把整段说明文本塞进语义为序号的字段。
+        :param items_schema: 数组元素的 JSON Schema
+        :return: 属性名；无纯 string 属性时返回 None
+        """
+        for prop_name, prop_schema in (items_schema.get("properties") or {}).items():
+            if isinstance(prop_schema, dict) and prop_schema.get("type") == "string":
+                return prop_name
+        return None
 
     @staticmethod
     def _split_markdown_numbered_text(text: str) -> list[str]:

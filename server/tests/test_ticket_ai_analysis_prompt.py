@@ -140,3 +140,70 @@ class TicketAiAnalysisPromptTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_prompt_injects_object_array_contract_from_schema(self):
+        """传入结果 schema 时，提示词应注入对象元素数组的结构约定与 final_summary 禁令。
+
+        背景：INC00002334448 复盘——prompt 从未把 schema 的对象数组结构告诉模型，
+        追问链路又漏带提示词模板，qwen 把 suspected_systems 写成字符串数组并
+        自创 final_summary 字段，两轮输出同型违规导致任务失败。
+        """
+        mapping = SimpleNamespace(
+            project_name="门店系统",
+            version_key="v1",
+            repo_url="https://example.invalid/repo.git",
+            branch_name="main",
+            local_repo_path="D:/repo",
+        )
+        ticket = SimpleNamespace(
+            ticket_id=1,
+            ticket_no="INC001",
+            title="支付失败",
+            description="用户反馈支付失败",
+        )
+        schema = TicketAiAnalysisService._build_result_schema(ticket, mapping, "v1")
+
+        prompt = TicketAiAnalysisService._build_prompt(
+            "D:/workspace/task",
+            mapping,
+            ticket,
+            log_analysis_mode="digest",
+            result_schema=schema,
+        )
+
+        # 对象元素数组契约：从 schema 动态生成，含子字段说明
+        self.assertIn("【结果结构约定（元素为对象的数组字段）】", prompt)
+        self.assertIn("- suspected_systems：元素必须是 JSON 对象", prompt)
+        self.assertIn('"system": <系统/应用编码，如 cpos-df>', prompt)
+        self.assertIn("- diagnostic_plan：元素必须是 JSON 对象", prompt)
+        self.assertIn("- evidence_chain：元素必须是 JSON 对象", prompt)
+        # final_summary 禁令与 result.schema.json 指引
+        self.assertIn("schema 中不存在 final_summary", prompt)
+        self.assertIn("result.schema.json", prompt)
+
+    def test_prompt_contract_absent_without_schema(self):
+        """未传 schema 时（旧调用方），提示词不应出现空契约段占位异常。"""
+        mapping = SimpleNamespace(
+            project_name="门店系统",
+            version_key="v1",
+            repo_url="https://example.invalid/repo.git",
+            branch_name="main",
+            local_repo_path="D:/repo",
+        )
+        ticket = SimpleNamespace(
+            ticket_id=1,
+            ticket_no="INC001",
+            title="支付失败",
+            description="用户反馈支付失败",
+        )
+
+        prompt = TicketAiAnalysisService._build_prompt(
+            "D:/workspace/task",
+            mapping,
+            ticket,
+            log_analysis_mode="digest",
+        )
+
+        self.assertNotIn("【结果结构约定（元素为对象的数组字段）】", prompt)
+        # final_summary 禁令是静态文案，始终保留
+        self.assertIn("schema 中不存在 final_summary", prompt)

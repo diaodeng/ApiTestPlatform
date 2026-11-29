@@ -332,6 +332,13 @@ class TicketMessageCreateModel(BaseModel):
     agent_code: str | None = Field(default=None, description="发起 AI 追问时使用的 Agent 编码")
     ai_provider_code: str | None = Field(default=None, description="发起 AI 追问时使用的 Provider 编码")
     ai_model_name: str | None = Field(default=None, description="发起 AI 追问时使用的模型标识")
+    prompt_template_codes: list[str] | None = Field(
+        default=None,
+        description=(
+            "发起 AI 追问时追加的提示词模板编码列表；"
+            "传空数组=明确不追加任何模板，不传（None，含旧客户端）=默认追加工单分析默认模板"
+        ),
+    )
     ai_result_follow_up: str = Field(
         default="follow",
         description=(

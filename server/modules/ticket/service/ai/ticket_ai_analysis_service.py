@@ -2518,6 +2518,7 @@ class TicketAiAnalysisService:
         diag_injection: dict[str, Any] | None = None,
         mcp_enabled: bool = False,
         image_info_text: str = "",
+        result_schema: dict[str, Any] | None = None,
     ) -> str:
         """
         构建 Codex 分析提示词。
@@ -2534,6 +2535,8 @@ class TicketAiAnalysisService:
         :param mcp_enabled: 是否启用 MCP 自助取证；未启用时剔除注入段落中的
             MCP 工具引用尾注，避免 AI 尝试调用不存在的工具。
         :param image_info_text: 工单附件识别文本（空=无识别结果，prompt 结构与历史版本一致）。
+        :param result_schema: 本次任务的输出 JSON Schema，用于生成对象元素数组的
+            结构约定文本（三条链路统一携带，防模型把对象数组写成字符串数组）。
         :return: 提示词文本
         """
         prompt_layers = prompt_layers or {}
@@ -2584,6 +2587,18 @@ class TicketAiAnalysisService:
                     image_info_text.strip(),
                 ],
             )
+        # 结果结构约定文本：从本次任务 schema 动态生成"元素为对象的数组字段"契约，
+        # 拼进第 9 条末尾。三条链路（主弹窗/协同追问/自动分析）统一携带，不再依赖
+        # 是否选择了提示词模板（INC00002334448：追问链路漏模板+模型漂移双重叠加）。
+        result_contract_text = ""
+        if result_schema:
+            contract_lines = TicketAiResultSchemaUtil.build_object_array_contract_text(result_schema)
+            if contract_lines:
+                result_contract_text = (
+                    "   【结果结构约定（元素为对象的数组字段）】\n"
+                    + contract_lines.replace("\n", "\n   ")
+                    + "\n"
+                )
         return f"""你是工单自动分析 Worker，请基于当前工作区中的上下文进行根因分析。
 
 当前任务目录:
@@ -2677,6 +2692,11 @@ class TicketAiAnalysisService:
    是 JSON 字符串数组（["要点一", "要点二", ...]）：每条风险/每个步骤/每条
    证据/每个文件/每个函数都是数组的一个独立元素，禁止把多条要点合并成一个
    长字符串（如 "1. xxx 2. xxx" 挤在一个字符串值里），这会直接导致校验失败。
+{result_contract_text}
+   schema 中不存在 final_summary 等任何额外总结字段；本次额外说明/用户追问的
+   补充回答必须写进 analysis_summary、root_cause、fix_suggestion 等既有字段的
+   对应小节，禁止新增字段承载。输出前请先阅读当前任务目录下的 result.schema.json，
+   逐字段核对名称与类型。
 10. 如果你能从上下文中推断协同增强信息，可在分析内容里自然体现；服务端会负责把缺省增强字段补为空值。
 11. 【诊断规划前置（先规划后执行）】工单归属模块只是初始线索，问题表现系统与根因系统可能不同
    （如促销工单可能根因在 POS 组装参数、商品数据或后端同步）。开始检索代码/日志前，先明确：
@@ -3730,6 +3750,7 @@ class TicketAiAnalysisService:
             diag_injection=context_payload.get("diagInjection"),
             mcp_enabled=bool(context_payload.get("mcpEnabled")),
             image_info_text=ticket_image_info_text,
+            result_schema=schema_payload,
         )
         # 最终提示词包含系统约束和用户选择，必须以最终文本参与指纹计算。
         request_fingerprint = cls._build_analysis_request_fingerprint(
@@ -5221,6 +5242,7 @@ class TicketAiAnalysisService:
         fallback_mcp_enabled = bool(
             isinstance(task.analysis_context, dict) and task.analysis_context.get("mcpEnabled")
         )
+        schema_payload = cls._build_result_schema(ticket, mapping, version_key)
         prompt_template = task.prompt_text or cls._build_prompt(
             "{workspace_path}",
             mapping,
@@ -5238,8 +5260,8 @@ class TicketAiAnalysisService:
             image_info_text=str(
                 (task.analysis_context or {}).get("imageInfoText") or ""
             ) if isinstance(task.analysis_context, dict) else "",
+            result_schema=schema_payload,
         )
-        schema_payload = cls._build_result_schema(ticket, mapping, version_key)
         timeout_sec = cls._get_config_int(db, cls.CONFIG_WORKER_TIMEOUT, cls.DEFAULT_WORKER_TIMEOUT)
         context_payload = cls._load_workspace_context_payload(db, task, ticket, mapping, workspace_dir)
         requested_provider_code = str((context_payload or {}).get("selectedAiProviderCode") or "").strip()
@@ -7017,6 +7039,7 @@ class TicketAiAnalysisService:
             diag_injection=context_payload.get("diagInjection"),
             mcp_enabled=bool(context_payload.get("mcpEnabled")),
             image_info_text=ticket_image_info_text,
+            result_schema=schema_payload,
         )
         # 最终提示词包含系统约束和用户选择，必须以最终文本参与指纹计算。
         request_fingerprint = cls._build_analysis_request_fingerprint(

@@ -126,3 +126,112 @@ def test_sanitize_keeps_valid_result_untouched():
 
     assert actions == []
     assert cleaned == payload
+
+
+def _build_object_array_schema() -> dict:
+    """构造含"元素为对象的数组字段"的最小 schema（对齐 INC00002334448 漂移形态）。"""
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "ticket_id": {"type": ["integer", "string"]},
+            "root_cause": {"type": "string"},
+            "suspected_systems": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "system": {"type": "string", "description": "系统/应用编码"},
+                        "priority": {"type": ["integer", "string"], "description": "排查优先级"},
+                        "reason": {"type": "string", "description": "为什么排查该系统"},
+                    },
+                },
+                "default": [],
+            },
+            "diagnostic_plan": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "step": {"type": ["integer", "string"], "description": "步骤序号"},
+                        "objective": {"type": "string", "description": "该步诊断目标"},
+                    },
+                },
+                "default": [],
+            },
+            # 元素对象没有纯 string 属性：意图不明，清洗层不得猜测
+            "opaque_plan": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {"count": {"type": "integer"}},
+                },
+                "default": [],
+            },
+        },
+        "required": ["ticket_id", "root_cause"],
+    }
+
+
+def test_sanitize_wraps_string_items_into_object_with_first_string_property():
+    """元素应为 object 的数组收到 string 时，应包进第一个纯 string 属性。"""
+    schema = _build_object_array_schema()
+    payload = {
+        "ticket_id": "1",
+        "root_cause": "r",
+        "suspected_systems": ["cpos-df 价格上浮逻辑空转", "rta-promotion-core 渠道促销范围"],
+        "diagnostic_plan": ["第一步查 extend_info 是否缺字段"],
+    }
+
+    cleaned, actions = TicketAiResultSchemaUtil.sanitize_result_payload(payload, schema)
+
+    # suspected_systems 的承载属性是 system（首个纯 string 属性）
+    assert cleaned["suspected_systems"][0] == {"system": "cpos-df 价格上浮逻辑空转"}
+    assert cleaned["suspected_systems"][1] == {"system": "rta-promotion-core 渠道促销范围"}
+    # diagnostic_plan 首个纯 string 属性是 objective（step 是双类型不承载长文本）
+    assert cleaned["diagnostic_plan"] == [{"objective": "第一步查 extend_info 是否缺字段"}]
+    assert any("suspected_systems[0]" in action for action in actions)
+
+
+def test_sanitize_combined_string_field_and_object_items():
+    """diagnostic_plan 整体为 string 时先包裹数组，再逐元素包对象（INC00002334448 全链路）。"""
+    schema = _build_object_array_schema()
+    payload = {
+        "ticket_id": "1",
+        "root_cause": "r",
+        "final_summary": "模型自创的总结字段",
+        "diagnostic_plan": "1. 查商品主数据 2. 查促销命中",
+    }
+
+    cleaned, _actions = TicketAiResultSchemaUtil.sanitize_result_payload(payload, schema)
+
+    assert "final_summary" not in cleaned
+    assert cleaned["diagnostic_plan"] == [{"objective": "1. 查商品主数据 2. 查促销命中"}]
+
+
+def test_sanitize_keeps_object_items_without_string_property_untouched():
+    """元素对象没有纯 string 属性时应保持原样，交由校验层报错。"""
+    schema = _build_object_array_schema()
+    payload = {
+        "ticket_id": "1",
+        "root_cause": "r",
+        "opaque_plan": ["纯文本条目"],
+    }
+
+    cleaned, _actions = TicketAiResultSchemaUtil.sanitize_result_payload(payload, schema)
+
+    assert cleaned["opaque_plan"] == ["纯文本条目"]
+
+
+def test_build_object_array_contract_text_lists_object_arrays():
+    """结构约定文本应覆盖全部对象元素数组字段并带子字段说明。"""
+    schema = _build_object_array_schema()
+
+    text = TicketAiResultSchemaUtil.build_object_array_contract_text(schema)
+
+    assert "suspected_systems" in text
+    assert '"system": <系统/应用编码>' in text
+    assert "diagnostic_plan" in text
+    assert '"objective": <该步诊断目标>' in text
+    # 无对象元素数组的 schema 应返回空串
+    assert TicketAiResultSchemaUtil.build_object_array_contract_text(_build_schema()) == ""

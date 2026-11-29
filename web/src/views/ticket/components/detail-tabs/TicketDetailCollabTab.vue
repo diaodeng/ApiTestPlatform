@@ -50,8 +50,10 @@
 
   const {
     providerOptions,
+    analysisPromptOptions,
     detailVersionOptions,
     loadProviderOptions,
+    loadAnalysisPromptOptions,
     loadDetailVersionOptions,
     resolveAiAnalysisProviderAgent,
     resolveDefaultAiPromptTemplateCodesFromDetail,
@@ -314,6 +316,9 @@
       agentCode: '',
       aiProviderCode: '',
       aiModelName: '',
+      // 本次追问追加的提示词模板编码列表；与主分析弹窗同源（用户偏好/自动化配置）。
+      // 未勾选时传空数组=明确不追加；后端仅在字段缺失（旧客户端）时兜底默认模板。
+      promptTemplateCodes: [],
       // 本次分析结果是否同步回帖工单群话题：默认不同步（off），勾选后本次回帖（on）。
       // 与发起AI分析弹窗的三态下拉不同，此处只有"回帖/不回帖"两态，且默认不回帖，
       // 便于在同一话题内反复追问时不频繁向工单群发消息。
@@ -336,6 +341,9 @@
       agentCode: aiDefaults.agentCode,
       aiProviderCode: aiDefaults.aiProviderCode,
       aiModelName: aiDefaults.aiModelName || '',
+      promptTemplateCodes: Array.isArray(aiDefaults.promptTemplateCodes)
+        ? aiDefaults.promptTemplateCodes
+        : [],
     };
     loadMessageModelOptions(messageForm.value.aiProviderCode);
     if (!aiDefaults.hasManualAgentCode) {
@@ -407,6 +415,15 @@
 
   function handleMessageModelChange(aiModelName) {
     saveTicketAiPreferencePatch({ aiModelName });
+  }
+
+  /**
+   * 记录追问追加提示词模板选择，与主分析弹窗共享同一份用户偏好。
+   * @param {string[]} promptTemplateCodes 模板编码列表（可为空数组=不追加）。
+   * @returns {void}
+   */
+  function handleMessagePromptTemplateChange(promptTemplateCodes) {
+    saveTicketAiPreferencePatch({ promptTemplateCodes: promptTemplateCodes || [] });
   }
 
   // AI分析记录只拉取 AI 链路消息类型：后端按类型过滤后 limit 窗口全部留给链路消息，
@@ -686,6 +703,7 @@
   });
 
   loadProviderOptions();
+  loadAnalysisPromptOptions();
 </script>
 
 <template>
@@ -845,6 +863,25 @@
                 :key="item.modelId"
                 :label="item.displayName || item.modelId"
                 :value="item.modelId"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="追加提示词">
+            <el-select
+              v-model="messageForm.promptTemplateCodes"
+              size="small"
+              placeholder="与主弹窗一致，可选"
+              multiple
+              filterable
+              clearable
+              class="ai-config-select ai-config-select-wide"
+              @change="handleMessagePromptTemplateChange"
+            >
+              <el-option
+                v-for="item in (analysisPromptOptions || [])"
+                :key="item.templateCode"
+                :label="`${item.templateName || item.templateCode} [${item.templateCode}]`"
+                :value="item.templateCode"
               />
             </el-select>
           </el-form-item>
@@ -1163,6 +1200,11 @@
 
   .ai-config-select {
     width: 100%;
+  }
+
+  /* 多选提示词选择器：多标签模式下给足最小宽度，避免标签被压缩成省略号 */
+  .ai-config-select-wide {
+    min-width: 220px;
   }
 
   .ai-composer-body {

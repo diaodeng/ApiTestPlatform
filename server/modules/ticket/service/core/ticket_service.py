@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from config.database import SessionLocal
 from module_admin.entity.vo.user_vo import CurrentUserModel
+from module_admin.service.ai_prompt_template_service import AiPromptTemplateService
 from module_hrm.entity.do.module_do import HrmModule
 from module_hrm.entity.do.project_do import HrmProject
 from module_hrm.entity.vo.common_vo import CrudResponseModel
@@ -2303,6 +2304,21 @@ class TicketService:
             "similarEmbeddingMessage": similarity_result.get("similarEmbeddingMessage") or "",
         }
 
+    @staticmethod
+    def _resolve_follow_up_prompt_template_codes(message_object: TicketMessageCreateModel) -> list[str] | None:
+        """
+        解析追问链路应使用的提示词模板编码。
+        口径约定：前端显式传空数组=明确不追加任何模板；未传（None，含旧客户端）
+        默认追加工单分析默认模板，避免追问 prompt 缺少配置的规则说明段
+        （INC00002334448 复盘：追问链路漏模板导致模型输出漂移、任务失败）。
+        模板已停用时 get_prompt_template_texts_by_codes 自然返回空，不会注入。
+        :param message_object: 消息创建模型
+        :return: 模板编码列表；空列表=明确不追加
+        """
+        if message_object.prompt_template_codes is not None:
+            return message_object.prompt_template_codes
+        return [AiPromptTemplateService.ANALYSIS_DEFAULT_TEMPLATE_CODE]
+
     @classmethod
     def add_message(
         cls,
@@ -2371,6 +2387,8 @@ class TicketService:
                             aiModelName=message_object.ai_model_name,
                             forceRefresh=True,
                             extraInstruction=content,
+                            # 追问链路模板透传：显式传空数组不追加，未传默认追加工单分析默认模板
+                            promptTemplateCodes=cls._resolve_follow_up_prompt_template_codes(message_object),
                             # 本条消息本身已作为 question 写入消息流，任务创建时不再重复写追问消息
                             skipQuestionMessage=True,
                             # 消息链路透传"分析完成后是否回帖工单群"三态（follow/on/off）
@@ -2608,6 +2626,8 @@ class TicketService:
                             aiModelName=message_object.ai_model_name,
                             forceRefresh=True,
                             extraInstruction=content,
+                            # 追问链路模板透传：显式传空数组不追加，未传默认追加工单分析默认模板
+                            promptTemplateCodes=cls._resolve_follow_up_prompt_template_codes(message_object),
                             # 本条消息本身已作为 question 写入消息流，任务创建时不再重复写追问消息
                             skipQuestionMessage=True,
                             # 消息链路透传"分析完成后是否回帖工单群"三态（follow/on/off）

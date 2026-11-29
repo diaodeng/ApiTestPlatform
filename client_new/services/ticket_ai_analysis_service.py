@@ -1457,8 +1457,12 @@ class TicketAiAnalysisService:
         :param schema_payload: 任务 JSON Schema
         :return: 纠错指令文本
         """
-        # 先尝试按 schema 收集违规清单（能解析出 dict 才有可能有 schema 违规）
+        # 先尝试按 schema 收集违规清单（能解析出 dict 才有可能有 schema 违规）。
+        # 关键口径：先做与正式解析链一致的保守清洗，再收集违规——否则会把清洗层
+        # 本可自动修复的偏差（额外字段、string→array）也列进纠错指令，误导模型
+        # 以为这些是必须修正的项（INC00002334448 复盘教训）。
         violations: list[str] = []
+        contract_text = ""
         if schema_payload and first_result_text.strip():
             candidate: Any = None
             try:
@@ -1466,16 +1470,29 @@ class TicketAiAnalysisService:
             except Exception:
                 candidate = cls._extract_json_from_text(first_result_text)
             if isinstance(candidate, dict):
+                candidate, _sanitize_actions = TicketAiResultSchemaService.sanitize_result_payload(
+                    candidate, schema_payload
+                )
                 violations = cls._collect_json_schema_violations(candidate, schema_payload)[:10]
+                contract_text = TicketAiResultSchemaService.build_object_array_contract_text(schema_payload)
 
         if violations:
             violation_lines = "\n".join(f"- {item}" for item in violations)
+            contract_block = ""
+            if contract_text:
+                contract_block = f"\n正确结构示例（以 result.schema.json 为准）：\n{contract_text}\n"
             return (
                 "你上一轮的最终输出 JSON 解析成功，但未通过 result.schema.json 校验，"
                 f"具体违规如下：\n{violation_lines}\n"
+                f"{contract_block}"
                 "请重新输出完整分析结果，逐项修正上述违规：类型要求 array（字符串数组）的字段，"
                 "必须把每条要点作为数组的独立字符串元素输出，禁止把多条要点挤在一个字符串值里；"
+                "元素要求是 JSON 对象的数组字段（如 suspected_systems、diagnostic_plan、evidence_chain），"
+                "每条必须是含全部子字段的对象，禁止写成字符串；"
+                "result.schema.json 中不存在的字段（如 final_summary 等自创总结字段）必须整体删除，"
+                "若有需要补充的总结内容请并入 analysis_summary；"
                 "其余字段保持原有内容不变。输出内容必须是符合 result.schema.json 的单一 JSON 对象，"
+                "先阅读当前任务目录下的 result.schema.json 逐字段核对类型，"
                 "字符串值内部的英文双引号必须写成反斜杠转义（\\\"）或改用中文引号；"
                 "不要输出任何其他说明文本。"
             )
@@ -4135,6 +4152,7 @@ class TicketAiAnalysisService:
         workspace_root: str | None = None,
         log_analysis_mode: str = "digest",
         source_logs_path: str | None = None,
+        result_schema: dict[str, Any] | None = None,
     ) -> str:
         """
         构建分析提示词。
@@ -4145,6 +4163,8 @@ class TicketAiAnalysisService:
         :param workspace_root: 实际使用的工作区根目录。
         :param log_analysis_mode: 日志分析模式（digest/full_directory/hybrid）。
         :param source_logs_path: 实际读取的原始日志目录。
+        :param result_schema: 本次任务的输出 JSON Schema，用于生成对象元素数组的
+            结构约定文本；与服务端 _build_prompt 的契约段同口径。
         :return: 提示词文本
         """
         resolved_repo_path = repo_path or mapping.get("resolvedLocalRepoPath") or mapping.get("resolved_local_repo_path")
@@ -4152,6 +4172,17 @@ class TicketAiAnalysisService:
         resolved_workspace_root = workspace_root or mapping.get("workspaceRoot") or mapping.get("workspace_root") or ""
         fallback_workspace_root = str(Path(workspace_path).parent.parent)
         resolved_source_logs_path = source_logs_path or str(Path(workspace_path) / "source_logs")
+        # 结果结构约定文本：与服务端 _build_prompt 同口径，从任务 schema 动态生成
+        # "元素为对象的数组字段"契约（仅服务端未下发 prompt 的兜底分支会走到这里）。
+        result_contract_text = ""
+        if result_schema:
+            contract_lines = TicketAiResultSchemaService.build_object_array_contract_text(result_schema)
+            if contract_lines:
+                result_contract_text = (
+                    "   【结果结构约定（元素为对象的数组字段）】\n"
+                    + contract_lines.replace("\n", "\n   ")
+                    + "\n"
+                )
         return f"""你是工单自动分析 Worker，请基于当前工作区中的上下文进行根因分析。
 
 当前任务目录:
@@ -4219,6 +4250,11 @@ class TicketAiAnalysisService:
    root_cause_type 等 schema 外字段），多出的字段会导致结果校验失败。
    evidence 必须是字符串数组：每条证据是一个字符串，格式为"来源文件路径:行号: 证据内容摘要"，
    禁止把证据写成 {{source, content}} 之类的 JSON 对象。
+{result_contract_text}
+   schema 中不存在 final_summary 等任何额外总结字段；本次额外说明/用户追问的
+   补充回答必须写进 analysis_summary、root_cause、fix_suggestion 等既有字段的
+   对应小节，禁止新增字段承载。输出前请先阅读当前任务目录下的 result.schema.json，
+   逐字段核对名称与类型。
 
 工单基础信息:
 - ticket_id: {ticket.get("ticketId") or ticket.get("ticket_id") or ""}
@@ -5121,6 +5157,7 @@ class TicketAiAnalysisService:
                         workspace_root=str(workspace_root),
                         log_analysis_mode=log_analysis_mode,
                         source_logs_path=str(source_logs_dir),
+                        result_schema=schema_payload or None,
                     )
                 resolved_prompt += candidate_report.prompt_section(candidate_manifest)
                 prompt_file.write_text(resolved_prompt, encoding="utf-8")
@@ -5386,6 +5423,13 @@ class TicketAiAnalysisService:
                         except Exception:
                             candidate_payload = cls._extract_json_from_text(result_text)
                         if isinstance(candidate_payload, dict):
+                            # 与正式解析链同口径：先清洗再收集违规，错误信息只反映
+                            # 清洗后仍无法修复的真实阻塞点，便于定位根因。
+                            candidate_payload, _sanitize_actions = (
+                                TicketAiResultSchemaService.sanitize_result_payload(
+                                    candidate_payload, schema_payload
+                                )
+                            )
                             schema_violations = cls._collect_json_schema_violations(candidate_payload, schema_payload)
                             if schema_violations:
                                 violation_summary = "; ".join(schema_violations[:10])
