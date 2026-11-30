@@ -4165,3 +4165,10 @@ updated: 2026-11-30
 - 存量补跑：nohup 后台脚本串行调 run_auto_ticket_ai_classification（占坑+成功门控内建），进程存活；⚠️日志路径基于 cwd（log_dir=os.getcwd()/logs），须在可写目录运行（sudo缓存期过期无法root跑）。
 - 存量缺陷修复：_execute_classification 成功路径缺 return（HEAD 即缺失），同步主链路不消费返回值故未暴露，但批量重归类/补跑等解包调用方拿到 None 直接 TypeError（本次补跑全量 FAIL 假象即此）。补 return (ticket, {skipped:False,...})。教训：①"补跑全FAIL"别急着怀疑AI链路——loguru 日志显示分类成功回填完成，False 是调用方解包；②排查时 str(exc) 无堆栈误导定位，首次跑批必须带 traceback。
 - 附带收获：B1 收编2对低门槛子分类规则（moduleMappings 32条）；顺带发现并修复了批量重归类功能的同一炸点。
+
+## 2026-11-30 工单字段归属规则①.6项目/模块ID输入改下拉选择
+
+- 背景：①.6 规则行的 projectId/moduleId 原为手工填数字（el-input-number），不便查看与设置。页面已有项目/模块选项接口（listTicketProjectOptions/listTicketModuleOptions，趋势指标条件枚举 ensureCustomTrendEnumOptions 在 onMounted 已加载一次），直接复用。
+- 改动：仅前端 syncAutomation/index.vue——两列改 el-select（filterable+allow-create+clearable），新增 fieldRuleProjectOptions/fieldRuleModuleOptions 计算属性复用 customTrendEnumOptions 字典（值转 Number 对齐规则行数字模型，label="名称 (ID)"，首项 {value:0,label:'不写'} 兜存量 0 回显）；保存链路 useSyncConfig.js 的 Number()||0 归一化未动，allow-create 手工输 ID/清空/存量数据均兼容。
+- 教训：同页已有字典数据时优先复用懒加载缓存（customTrendEnumOptionsLoaded），不要为下拉再发一次请求；数字模型与字符串字典值必须显式转 Number 对齐，否则回显匹配不上显示裸数字。
+- 部署：仅 Web 重建 dist。

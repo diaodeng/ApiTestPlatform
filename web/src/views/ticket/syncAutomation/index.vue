@@ -372,26 +372,44 @@
                           />
                         </template>
                       </el-table-column>
-                      <el-table-column label="项目ID" width="110">
+                      <el-table-column label="项目" width="180">
                         <template #default="scope">
-                          <el-input-number
+                          <el-select
                             v-model="scope.row.projectId"
-                            :min="0"
-                            :controls="false"
+                            filterable
+                            allow-create
+                            default-first-option
+                            clearable
+                            placeholder="不写"
                             style="width: 100%"
-                            placeholder="0=不写"
-                          />
+                          >
+                            <el-option
+                              v-for="item in fieldRuleProjectOptions"
+                              :key="item.value"
+                              :label="item.label"
+                              :value="item.value"
+                            />
+                          </el-select>
                         </template>
                       </el-table-column>
-                      <el-table-column label="模块ID" width="110">
+                      <el-table-column label="模块" width="180">
                         <template #default="scope">
-                          <el-input-number
+                          <el-select
                             v-model="scope.row.moduleId"
-                            :min="0"
-                            :controls="false"
+                            filterable
+                            allow-create
+                            default-first-option
+                            clearable
+                            placeholder="不写"
                             style="width: 100%"
-                            placeholder="0=不写"
-                          />
+                          >
+                            <el-option
+                              v-for="item in fieldRuleModuleOptions"
+                              :key="item.value"
+                              :label="item.label"
+                              :value="item.value"
+                            />
+                          </el-select>
                         </template>
                       </el-table-column>
                       <el-table-column label="门店编码/名称" min-width="160">
@@ -6498,6 +6516,22 @@
         customTrendEnumOptionsLoaded.value = false;
       });
   }
+
+  // ===== ①.6 字段归属规则的项目/模块下拉选项 =====
+  // 复用趋势指标的项目/模块字典（onMounted 已加载）；值统一转数字，与规则行 projectId/moduleId 的数字模型对齐，
+  // 回显时按 ID 匹配显示"名称 (ID)"；首项 0=不写 兜住存量规则行 projectId=0 的回显，clearable 清空后保存归一化为 0。
+  const fieldRuleProjectOptions = computed(() => [
+    { value: 0, label: '不写' },
+    ...customTrendEnumOptions.projectId.value
+      .filter((item) => Number(item.value) > 0)
+      .map((item) => ({ value: Number(item.value), label: `${item.label} (${item.value})` })),
+  ]);
+  const fieldRuleModuleOptions = computed(() => [
+    { value: 0, label: '不写' },
+    ...customTrendEnumOptions.moduleId.value
+      .filter((item) => Number(item.value) > 0)
+      .map((item) => ({ value: Number(item.value), label: `${item.label} (${item.value})` })),
+  ]);
   // 工单→人员映射卡片的角色槽位定义（与后端 ticketAssignments 规则键一一对应）
   const assignmentRoleSlots = [
     { key: 'currentAssignee', label: '当前处理人' },
