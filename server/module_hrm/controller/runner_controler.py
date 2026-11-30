@@ -138,7 +138,7 @@ async def for_debug(request: Request,
                     current_user: CurrentUserModel = Depends(LoginService.get_current_user)):
     try:
         ForwardRulesHandler.transform(query_db, debug_info)
-        debug_info.semaphore = asyncio.Semaphore(1)
+        debug_info._semaphore = asyncio.Semaphore(1)
         debug_info.runner = current_user.user.user_id
         debug_info.log_level = logging.DEBUG
         debug_info.run_id = uuid.uuid4().hex
@@ -161,7 +161,7 @@ async def for_debug(request: Request,
                                                                 run_info=debug_info)
         # 调试链路与正式执行同口径的步骤默认超时（5s），防止调试请求无限挂死
         async with httpx.AsyncClient(verify=False, timeout=httpx.Timeout(debug_info.step_timeout or 5.0)) as client:
-            debug_info.http_client = client
+            debug_info._http_client = client
             test_runner = TestRunner(case_obj, debugtalk_info, debug_info)
             all_case_res = await test_runner.start()
         logger.info('执行成功')

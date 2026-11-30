@@ -239,7 +239,7 @@ async def run_by_batch(run_info: CaseRunModel, user=None) -> list[bool | int]:
         # 因此 case_runner 侧同步改为传 run_info.step_timeout，此处两者口径一致（默认 5s）。
         default_timeout = httpx.Timeout(run_info.step_timeout or 5.0)
         async with httpx.AsyncClient(limits=limit, http2=True, timeout=default_timeout) as client:
-            run_info.http_client = client
+            run_info._http_client = client
             for project_id, ids in all_cases.items():  # 按项目执行
                 _check_run_stop()
                 if not ids:
@@ -426,7 +426,7 @@ async def run_by_concurrent(
     if run_info.run_by_sort:
         run_info.concurrent = 1
     semaphore = asyncio.Semaphore(run_info.concurrent)
-    run_info.semaphore = semaphore
+    run_info._semaphore = semaphore
 
     concurrent = min(int(run_info.concurrent * 1.5), 20)
     tasks = [

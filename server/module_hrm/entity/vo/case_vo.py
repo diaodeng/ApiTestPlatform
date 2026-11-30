@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_serializer, model_validator
 from pydantic.alias_generators import to_camel
 
 from module_admin.annotation.pydantic_annotation import as_form, as_query
@@ -147,9 +147,14 @@ class CaseRunModel(BaseModel):
 
     global_vars: dict = Field(default_factory=lambda: {})
     project_debugtalk_set: dict[str | int, ProjectDebugtalkInfoModel] = Field(default_factory=lambda: {})  # 当前加载的所有debugtalk
-    http_client: httpx.AsyncClient = Field(default=None, exclude=True)
+    # http_client 为运行时注入的 httpx 客户端槽位（执行时赋值、请求结束后销毁），
+    # 不属于请求/响应契约：用 PrivateAttr 声明避免进入字段与 OpenAPI Schema
+    # （pydantic>=2.14 对任意类型字段生成 JSON Schema 会直接抛错，曾致 /openapi.json 500）
+    _http_client: Optional[httpx.AsyncClient] = PrivateAttr(default=None)
 
-    semaphore: Optional[asyncio.Semaphore] = None  # 并发限制
+    # semaphore 为运行时并发限制槽位（执行时赋值），不属于请求/响应契约：用 PrivateAttr 声明
+    # （pydantic>=2.14 对任意类型字段生成 JSON Schema 会直接抛错，曾致 /openapi.json 500）
+    _semaphore: Optional[asyncio.Semaphore] = PrivateAttr(default=None)
 
 
 class CaseModuleProjectModel(BaseModel):

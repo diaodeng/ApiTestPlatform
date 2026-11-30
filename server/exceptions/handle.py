@@ -1,11 +1,13 @@
 from fastapi import FastAPI, Request
 from fastapi.exceptions import HTTPException, RequestValidationError
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from loguru import logger
 from starlette.status import HTTP_422_UNPROCESSABLE_ENTITY
 
 from context.request_context import request_id_var
 from exceptions.exception import AuthException, PermissionException
-from utils.response_util import JSONResponse, ResponseUtil, jsonable_encoder
+from utils.response_util import ResponseUtil
 
 
 def handle_exception(app: FastAPI):

@@ -275,7 +275,9 @@ class TicketDbApiContractTests(unittest.TestCase):
         app.include_router(ticketDbController)
         # 登录/权限/数据库会话全部用测试替身，避免依赖真实 token、权限表与 MySQL
         app.dependency_overrides[get_db] = lambda: None
-        for route in app.routes:
+        # fastapi>=0.137 起 include_router 不再把子路由拍平进 app.routes（改为 _IncludedRouter 包装），
+        # 依赖仍在控制器路由的 APIRoute 上，因此遍历 ticketDbController.routes 注册替身
+        for route in ticketDbController.routes:
             for dependency in getattr(route, "dependencies", []) or []:
                 target = dependency.dependency
                 if isinstance(target, CheckUserInterfaceAuth):

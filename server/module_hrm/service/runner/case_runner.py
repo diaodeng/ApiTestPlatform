@@ -807,7 +807,7 @@ class RequestRunner:
                 self.logger.info(f"通过调用客户机转发， 客户机：{self.case_runner.run_info.forward_config.agent_code}")
                 request_data["requestType"] = self.step_data.step_type
                 start_time = time.time()
-                async with self.case_runner.run_info.semaphore:
+                async with self.case_runner.run_info._semaphore:
                     agent_res_obj: HandleResponse = await send_message(self.case_runner.run_info.forward_config.agent_code,
                                                                    request_data
                                                                    )
@@ -823,10 +823,10 @@ class RequestRunner:
                 # async with httpx.AsyncClient(verify=False,
                 #                              event_hooks={"request": [on_request],
                 #                                           "response": [on_response]}) as client:
-                # request_client = self.case_runner.run_info.http_client
+                # request_client = self.case_runner.run_info._http_client
                 start_time = time.time()
-                async with self.case_runner.run_info.semaphore:
-                    res_response = await self.case_runner.run_info.http_client.request(**request_data)
+                async with self.case_runner.run_info._semaphore:
+                    res_response = await self.case_runner.run_info._http_client.request(**request_data)
                 end_time = time.time()
                 total_time = res_response.elapsed.total_seconds()
                 self.format_time(start_time, end_time, total_time)
@@ -1102,7 +1102,7 @@ class Websocket(RequestRunner):
             if self.case_runner.run_info.forward_config.forward and self.case_runner.run_info.forward_config.agent_code:
                 self.logger.info(f"通过调用客户机转发， 客户机：{self.case_runner.run_info.forward_config.agent_code}")
                 request_data["requestType"] = self.step_data.step_type
-                async with self.case_runner.run_info.semaphore:
+                async with self.case_runner.run_info._semaphore:
                     agent_res_data: HandleResponse = await send_message(self.case_runner.run_info.forward_config.agent_code,
                                                                         request_data
                                                                         )
@@ -1126,7 +1126,7 @@ class Websocket(RequestRunner):
                 ) as websocket:
                     self.logger.info(f'{self.step_data.name} 连接成功')
                     res_headers = dict(websocket.response_headers) if hasattr(websocket, "response_headers") else {}
-                    async with self.case_runner.run_info.semaphore:
+                    async with self.case_runner.run_info._semaphore:
                         await websocket.send(request_data["data"])
                     self.logger.info(f'{self.step_data.name} 发送数据成功')
 
