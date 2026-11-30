@@ -8,6 +8,21 @@ updated: 2026-12-01
 
 # 操作日志
 
+## [2026-12-01] FEATURE | ResponseUtil 序列化链路 orjson 化（22x 提速 + 78% 内存降幅，浏览器全站回归捕获并修复 model 实例序列化缺陷）
+
+- 背景：上一条升级记录的量化评估落地实施。全站接口统一走 `ResponseUtil` → `model_dump → jsonable_encoder → JSONResponse(json.dumps)` 手动序列化，其中 jsonable_encoder（fastapi 纯 Python 兼容层）占链路约 85% 耗时。
+- 实现：
+  - 新增 `utils/json_serialize_util.py`：`dump_json_bytes()` 统一序列化出口——orjson 快路径（`orjson.dumps(payload, default=_dump_json_default)`），default 钩子按序处理 **pydantic BaseModel 实例（model_dump(mode="json") Rust 内转换）→ set/frozenset（转 list）→ 其他罕见类型（str() 兜底）**；orjson 仍抛 TypeError 时整体回退旧链路（jsonable_encoder + 紧凑 json.dumps），接口契约零变化。
+  - 改造 `utils/response_util.py`：六个封装（success/failure/unauthorized/forbidden/error）收敛为 `_merge_payload` + `_build_response` 两个私有出口（消灭 5 处复制粘贴），`model_content` 的 dump 加 `mode='json'` 让 pydantic-core 预转换；`JSONResponse` 换成 `Response(content=bytes, media_type='application/json')` 直出字节。
+  - `exceptions/handle.py`：原从 response_util 转发的 `JSONResponse/jsonable_encoder` 导入改直连 fastapi（response_util 不再 re-export）。
+  - `pyproject.toml`：显式加 `orjson==3.13.0`（0.115 起被清出 fastapi[all] extra，须自加）。
+- ⚠️实施中被浏览器回归抓住的真缺陷（价值最大的一环）：首版 default 钩子只写 `default=str`，而**全站存在 367 处 `ResponseUtil.success(data=...)`，其中大量直接传 Pydantic 模型实例**（旧链路靠 jsonable_encoder 自动转 dict）。orjson 遇模型实例走 default=str → **整个模型被 repr 成字符串**（`"ticket_id='2073182006451200' ticket_no=..."`），工单详情页（getTicketSummary）首屏全空、字段全"-"。修复=钩子内 BaseModel 分支 `model_dump(by_alias=True, mode='json')`。**教训：序列化器替换的 default 钩子必须覆盖"业务实际会塞进 payload 的所有类型"，先 grep 调用面再定钩子，浏览器全站回归是此类改动的必要验收，单元冒烟测不到 data=模型实例的形态。**
+- 等价性验证：模型实例/list 模型/set/datetime/date/中文/None 全部与旧链路逐字段一致；响应字节数相同（64873B）。
+- 性能实测（真实 ResponseUtil 链路，500 行 rows x200 次均值）：旧 42.9ms/次 → 新 2.31ms/次（**18.6x**）；峰值临时内存 1195KB → 257KB（**-78%**）。
+- 验证：pytest 1413 passed；ruff 新文件零告警；dev 重启后浏览器全站回归（34 核心页 + 工单详情下钻 INC00002284775 与升级前渲染一致：标题/编号/模块/人员/描述全出，审计钩子 0 JS 错误 0 接口异常）。
+- 部署：仅服务端重启；无 SQL、无前端改动。
+- NaN 口径：orjson 对 NaN 输出非标准字面量（旧链路 json.dumps allow_nan=False 抛错→500）——业务本不应产生 NaN，保持 orjson 默认行为不额外清洗。
+
 ## [2026-12-01] OPT | 工单→人员映射分派通知改为只圈变更后的人（changed_roles 过滤）
 
 - 背景：①.5 分派通知（notifyOnAssign）原实现 @ 命中规则的全部三个角色（roles 里所有能解析出 open_id 的人），用户反馈"所有人都圈有点太过了"，拍板改为只圈变更后的人。
@@ -33,6 +48,7 @@ updated: 2026-12-01
 - 教训：①升级 fastapi/pydantic 这种"平台级"依赖，必须先在隔离目录跑 `uv lock` 解析验证+进程内 `app.openapi()` 全量触发（一次性暴露全部 Schema 兼容问题，比逐接口重启试探快一个数量级）；②pydantic 2.14 把"任意类型字段生成 JSON Schema"从容忍变为抛错，凡是模型上挂运行时对象（client/锁/信号量）的写法都会在 /openapi.json 集中爆炸，运行时槽位一律用 PrivateAttr；③starlette/uv 按 Python 版本 fork 解析（同 lock 不同 py 版本装不同 starlette），验证必须对准真实运行版本的精确次版本号。
 - 未做：fastapi 0.165（需 Python ≥3.11 + starlette ≥1.6 + pydantic ≥2.9），随 Python 升级专项再评估；`HTTP_422_UNPROCESSABLE_ENTITY`/`regex=` 两个弃用警告（starlette/fastapi 仍兼容，后续顺手清理）。
 - 序列化收益实测（11-30 补充）：fastapi 0.130 宣称的"Rust JSON 序列化 2x"只在路由声明 `response_model` 时生效，**本项目全站走 ResponseUtil → model_dump → jsonable_encoder → JSONResponse 手动序列化，不走该路径，2x 收益吃不到**。基准（500 行 x10 字段，单次 15.12ms）：model_dump 7%（pydantic-core Rust，2.7.1 起就是 Rust，升级改善 <1%）、jsonable_encoder **85%（纯 Python 兼容层，本次无变化）**、json.dumps 7%。内存亦无显著变化。若未来想吃序列化红利，方向是 ResponseUtil 换 orjson 直序列化（覆盖 92% 耗时段），属独立优化不绑本次升级。
+- orjson 改造量化评估（12-01 补充，基准脚本 `scripts/bench_orjson.py`，三路径口径与 ResponseUtil/starlette 实现严格一致）：**方案B（model_dump(mode="json") + orjson.dumps）比当前链路快约 22 倍**（500 行：53.9ms→2.4ms；100 行：10.0ms→0.43ms），峰值临时内存降约 63%（1360KB→502KB）；方案C（model_dump_json 拼装）反而略慢于 B。响应内容三路径解析后全等（输出字节数相同）。三个关键认知：①"orjson 被移出 fastapi[all]"系误传——0.109 时代就在 extra 里，0.115 起随 ORJSONResponse 弃用被清理，属依赖瘦身非性能否定，ORJSONResponse 类本身仍在可自行加依赖使用；②NaN 边界与直觉相反：starlette JSONResponse 用 allow_nan=False 本就抛错（当前基线遇 NaN 即 500），orjson 反而容忍 NaN 输出非标准 `NaN` 字面量——改造时用 orjson.OPT_ 序列化选项或 default 兜底，行为差异点在"报错时机"而非"是否报错"；③orjson 原生吃裸 datetime 输出 ISO8601（json.dumps 直接 TypeError），mode="json" 预转换后的产物两边都安全。未实施，等用户拍板。
 
 ## [2026-11-30] BUGFIX | 场景×步骤总表 ServiceNow 列 ⑦ 三开关保存后回弹关闭
 
