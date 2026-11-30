@@ -1,7 +1,7 @@
 from sqlalchemy import text
 
 from config.database import DATABASE_BACKEND, AsyncSessionLocal, Base, SessionLocal, engine
-from scripts.seed_init_sql import auto_seed_if_needed
+from config.seed_init_sql import auto_seed_if_needed
 from utils.log_util import logger
 
 

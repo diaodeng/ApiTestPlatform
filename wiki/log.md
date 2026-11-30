@@ -8,6 +8,15 @@ updated: 2026-12-01
 
 # 操作日志
 
+## [2026-12-01] BUGFIX | 种子导入模块 scripts→config 迁移（修复 2e96e8fc 目录治理误伤导致 dev 容器启动崩溃 502）
+
+- 现象：dev 环境（192.168.100.12 容器 qtr-api）部署最新代码后 `https://qtr.tinkerlab.top:8200/prod-api/*` 全部 502；容器日志实锤 `ModuleNotFoundError: No module named 'scripts'`，supervisor 反复拉起失败进 FATAL；容器内依赖（fastapi 0.162.5/starlette 1.10.0/pydantic 2.14.3/orjson 3.13.0）完好，与同日 orjson/框架升级无关。
+- 根因：11-30 提交 2e96e8fc「临时脚本目录治理」把 `server/scripts/` 整目录退出 git 跟踪并加 .gitignore，**连带删除了 `seed_init_sql.py`（340 行 AUTO_SEED 正式功能实现，服务启动链路 `config/get_db.py` import 它）**。本机因目录里有未跟踪的残留文件一切正常（pytest 1413 通过也基于此假象），dev 按 git 代码构建镜像（Dockerfile `COPY . /app`）则 `/app/scripts` 不存在 → 启动即崩。教训：**"临时脚本目录"整目录退跟踪前必须逐文件核对是否有正式代码被引用（grep import 链），本地验证通过≠仓库自洽——残留文件会掩盖一切。**
+- 修复：`seed_init_sql.py` 迁入正式包 `config/seed_init_sql.py`（文件头注释记录迁移背景），`config/get_db.py` 的 import 改 `from config.seed_init_sql import auto_seed_if_needed`；命令行入口改为 `python -m config.seed_init_sql`；删除 scripts 下旧残留文件。全项目 grep 确认无其他引用点（仅 get_db.py 一处 import + 文档无路径级引用）。
+- 排查中的连带发现（非本次问题，记录备忘）：subprocess 直调 `init_create_table()` 时 sys_* 基础表建不出来（0 表）——因 sys_dept/user/role/menu 等模型靠 **server.py 导入链**注册，`get_db.py` 内只有少数 do 的显式导入；正常服务启动无此问题。验证种子功能必须先预载全部 sys do 模块。
+- 验证：干净 sqlite 空库全流程实测——预载 9 个 sys do 模型后 `init_create_table()` 完整跑通，`初始化数据导入完成：backend=sqlite, tables=14, statements=423`，sys_user=2 行/sys_menu=176/sys_dict_data=85；幂等性验证（已有数据跳过）通过；pytest 1413 passed；`python -m config.seed_init_sql --help` 可执行。ruff I001 为 cf91c8b8 起的历史存量非本次引入。
+- 部署：dev 重新构建镜像部署后 8200 即恢复；prod（阿里云）当前跑旧代码未受影响，但**下次 git pull 到含 2e96e8fc 的版本前必须带上本修复**，否则同崩。
+
 ## [2026-12-01] FEATURE | ResponseUtil 序列化链路 orjson 化（22x 提速 + 78% 内存降幅，浏览器全站回归捕获并修复 model 实例序列化缺陷）
 
 - 背景：上一条升级记录的量化评估落地实施。全站接口统一走 `ResponseUtil` → `model_dump → jsonable_encoder → JSONResponse(json.dumps)` 手动序列化，其中 jsonable_encoder（fastapi 纯 Python 兼容层）占链路约 85% 耗时。
