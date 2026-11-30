@@ -1651,6 +1651,60 @@ class TicketSyncGroupPushService:
 
 
 
+    # 工单人员三角色在同步快照六元组（三角色 id+name 按序拼接）中的起始下标
+    ASSIGNMENT_ROLE_FIELD_INDEXES: dict[str, int] = {
+        "currentAssignee": 0,
+        "firstLine": 2,
+        "internalOwner": 4,
+    }
+
+    @classmethod
+    def resolve_assignment_changed_roles(
+        cls,
+        assignment_result: dict[str, Any],
+        *,
+        previous_assignment: tuple | None,
+        current_assignment: tuple,
+    ) -> list[str]:
+        """
+        计算分派通知需要圈人的"变更后角色"列表（只圈变更后的人，不圈全量角色）。
+
+        判定口径：
+        - 与同步前六元组快照（三角色 id+name）逐角色对比，值有变化才算变更；
+        - 新建工单（previous_assignment 为 None）时所有规则角色都视为变更；
+        - 变更后当前值必须就是规则映射到的人：规则只补位空角色，若该角色是
+          外部换人（当前值与规则人不同），不圈规则里配置的人，避免误圈未生效人员。
+
+        :param assignment_result: detect 输出的分派审计（matchedRule/roles）。
+        :param previous_assignment: 同步前三角色 (id, name) 六元组快照，新建工单为 None。
+        :param current_assignment: 同步后三角色 (id, name) 六元组（payload 值）。
+        :return: 变更后应圈人的角色键列表（currentAssignee/firstLine/internalOwner 子集）。
+        """
+        roles = (assignment_result or {}).get("roles") or {}
+        changed: list[str] = []
+        for role_key in ("currentAssignee", "firstLine", "internalOwner"):
+            person = roles.get(role_key)
+            if not isinstance(person, dict):
+                continue
+            base = cls.ASSIGNMENT_ROLE_FIELD_INDEXES.get(role_key, -1)
+            if base < 0 or base + 1 >= len(current_assignment):
+                continue
+            current_pair = (current_assignment[base], current_assignment[base + 1])
+            previous_pair = (
+                (previous_assignment[base], previous_assignment[base + 1])
+                if previous_assignment is not None and base + 1 < len(previous_assignment)
+                else None
+            )
+            if previous_pair == current_pair:
+                continue
+            # 当前值须就是规则映射人：userId 命中，或纯邮箱人（无 ID）按名称命中
+            person_id = person.get("userId")
+            if person_id and current_pair[0] == person_id:
+                changed.append(role_key)
+            elif not person_id and str(current_pair[1] or "").strip() == str(person.get("name") or "").strip():
+                changed.append(role_key)
+        return changed
+
     @classmethod
     def notify_ticket_assignment(
         cls,
@@ -1660,23 +1714,27 @@ class TicketSyncGroupPushService:
         meta: dict[str, Any],
         assignment_result: dict[str, Any],
         sync_scene: str = "",
+        changed_roles: list[str] | None = None,
     ) -> dict[str, Any]:
         """
         工单→人员映射分派通知（ticketAssignments.notifyOnAssign）。
 
-        分派实际生效（新建或人员变化）时在飞书会话 @ 对应人：
+        分派实际生效（新建或人员变化）时在飞书会话 @ 变更后的角色对应人员（不圈全量角色）：
+        - changed_roles 由主链路按同步前后人员快照计算传入：为空列表=本轮无规则角色变更，跳过通知；
+        - None=兼容旧调用/测试，退回按规则全部角色圈；
         - 工单已有群话题锚点：直接回帖话题并 @；
         - 无锚点且独立通知群已配置（notificationChatIds）：发文本消息并写锚点；
         - 无锚点且 createThreadIfMissing 开启：复用 AI 回帖补发链路（send_group_message_for_ai_reply，
           按现有群推送路由选群）建立话题后回帖 @；
         - 其余情况记日志跳过，不影响同步主链路。
-        同一工单同一人员组合只通知一次（digest 防重标记写 extra_data.ticket_assignments）。
+        同一工单同一圈人人员组合只通知一次（digest 防重标记写 extra_data.ticket_assignments）。
 
         :param db: 数据库会话。
         :param ticket: 已入库的工单对象。
         :param meta: 同步元数据。
         :param assignment_result: detect 输出的分派审计（matchedRule/roles/appliedEmails）。
         :param sync_scene: 同步场景，为空时从元数据解析。
+        :param changed_roles: 本轮变更后应圈人的角色键列表；None=按规则全部角色圈（兼容旧调用）。
         :return: 通知结果摘要（notified/anchorSource/reason）。
         """
         result: dict[str, Any] = {"notified": False, "anchorSource": "", "reason": ""}
@@ -1689,10 +1747,24 @@ class TicketSyncGroupPushService:
             result["reason"] = "notify_disabled"
             return result
         roles: dict[str, Any] = assignment_result.get("roles") or {}
+        # 只圈变更后角色：changed_roles 传入时按其过滤（为空=本轮无规则角色变更，跳过）；
+        # None=兼容旧调用，按规则全部角色圈
+        changed_filter: set[str] | None = None
+        if changed_roles is not None:
+            changed_filter = {str(item or "").strip() for item in changed_roles if str(item or "").strip()}
+            if not changed_filter:
+                result["reason"] = "no_changed_roles"
+                return result
+        # 实际参与圈人与防重的角色集合（digest 绑定被圈集合：后续其他角色变更时仍能再通知）
+        notified_roles = (
+            {key: value for key, value in roles.items() if key in changed_filter}
+            if changed_filter is not None
+            else roles
+        )
         ticket_id = int(ticket.ticket_id)
-        # 防重：同一工单同一人员组合只通知一次
+        # 防重：同一工单同一圈人人员组合只通知一次
         digest_payload = json.dumps(
-            {"ticketNo": ticket.ticket_no, "roles": roles}, ensure_ascii=False, sort_keys=True, default=str
+            {"ticketNo": ticket.ticket_no, "roles": notified_roles}, ensure_ascii=False, sort_keys=True, default=str
         )
         digest = hashlib.sha256(digest_payload.encode("utf-8")).hexdigest()
         extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
@@ -1705,7 +1777,7 @@ class TicketSyncGroupPushService:
             result["reason"] = "already_notified"
             return result
 
-        # 人员邮箱 → 飞书 open_id，构造 @ 标签（纯邮箱人直接按邮箱查）
+        # 人员邮箱 → 飞书 open_id，构造 @ 标签（纯邮箱人直接按邮箱查）；只圈变更后的角色
         app_id, app_secret = cls._resolve_assignment_feishu_credentials(config)
         if not app_id or not app_secret:
             result["reason"] = "missing_feishu_credentials"
@@ -1718,6 +1790,8 @@ class TicketSyncGroupPushService:
             "internalOwner": "内部负责人",
         }
         for role_key in ("currentAssignee", "firstLine", "internalOwner"):
+            if changed_filter is not None and role_key not in changed_filter:
+                continue
             person = roles.get(role_key) or {}
             name = str(person.get("name") or "").strip()
             email = str(person.get("email") or "").strip()
@@ -1833,7 +1907,7 @@ class TicketSyncGroupPushService:
             db.commit()
             logger.info(
                 f"工单人员分派通知已发送: ticket_no={ticket.ticket_no}, anchor={result.get('anchorSource')}, "
-                f"roles={list(roles.keys())}"
+                f"notified_roles={list(notified_roles.keys())}"
             )
         else:
             logger.info(

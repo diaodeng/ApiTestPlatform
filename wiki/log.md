@@ -3,10 +3,21 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # 操作日志
+
+## [2026-12-01] OPT | 工单→人员映射分派通知改为只圈变更后的人（changed_roles 过滤）
+
+- 背景：①.5 分派通知（notifyOnAssign）原实现 @ 命中规则的全部三个角色（roles 里所有能解析出 open_id 的人），用户反馈"所有人都圈有点太过了"，拍板改为只圈变更后的人。
+- 实现：
+  1. `TicketSyncGroupPushService.resolve_assignment_changed_roles`（新增公开 classmethod）：主链路已有"同步前六元组快照"（`previous_assignment`，新建工单为 None），逐角色对比前后 (id,name)：值有变化且**当前值就是规则映射人**才进入 changed_roles。第三条判定是误圈防护——规则只补位空角色，若该角色是外部换人（当前值≠规则人），圈规则里配置的人等于 @ 一个根本没被分派的人。
+  2. `notify_ticket_assignment` 新增 `changed_roles` 参数：非 None 时按其过滤 @ 与角色行（为空→reason=no_changed_roles 跳过不发）；None=兼容旧调用按全量角色圈（仅存量测试走这条）。**digest 同步改为绑定被圈角色集合**而非全量 roles——这是必要改动而非顺手：若 digest 仍绑全量，首轮只圈 A（digest 含 A+B），后续 B 变化时 roles 不变 digest 命中→B 永远收不到通知。
+  3. 调用点 `TicketSyncService.sync_external_ticket`：assignment_changed 判定后先算 changed_roles 再传入。
+- 验证：`pytest tests/test_ticket_assignments.py` 21 passed（新增 TestResolveAssignmentChangedRoles 三例：新建全圈/更新只圈变化角色/外部换人不圈规则人 + changed_roles 空跳过例；主路径测试改传 changed_roles 验证 digest 绑定被圈集合）；ruff 三个改动文件全过。
+- 部署：仅服务端重启；无 SQL、无前端改动、无配置键变化（notifyOnAssign 语义增强，开关默认值不变）。
+- 教训：**"防重 digest 绑定什么集合"必须与"实际通知了谁"同源**——通知范围收窄后 digest 若仍绑全量候选集，会把"未通知的人"也标记成已通知，属静默丢单；改通知范围时 digest 口径是必查项。
 
 ## [2026-11-30] OPS | fastapi 0.109.1→0.162.5 / pydantic 2.7.1→2.14.3 / starlette 0.35.1→1.7.0 依赖升级（Range 断点续传根治下载问题）
 

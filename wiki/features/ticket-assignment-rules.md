@@ -4,7 +4,7 @@ type: feature
 source_type: design
 status: implemented
 created: 2026-11-26
-updated: 2026-11-26
+updated: 2026-12-01
 ---
 
 # 工单→人员映射（ticketAssignments）设计
@@ -32,8 +32,9 @@ updated: 2026-11-26
 ## 分派通知（notifyOnAssign）
 
 - **独立开关**（默认关）：分派实际生效（新建工单或人员字段变化）时通知；通知失败只记日志不影响同步；
-- **防重**：digest = sha256(ticketNo + roles) 写 `extra_data.ticket_assignments.notificationDigest`，同一工单同一人员组合只通知一次；
-- **@ 解析**：人员邮箱 → 飞书按邮箱查 open_id（query_feishu_user_by_email）→ 文本内嵌 `<at>` 标签；
+- **只圈变更后的人**（2026-12-01 调整）：主链路按"同步前后三角色 (id,name) 六元组快照"逐角色对比计算 `changed_roles` 传入通知，仅 @ 变更后的角色对应人员（不再全量圈三个角色）；新建工单=规则角色全变更；角色被外部换人（当前值≠规则映射人）时不圈规则里配置的人（`resolve_assignment_changed_roles`，误圈防护）；`changed_roles` 为空（本轮无规则角色变更）→ 跳过通知（reason=no_changed_roles）；参数传 None=兼容旧调用按全量角色圈（仅测试使用）；
+- **防重**：digest = sha256(ticketNo + **被圈角色集合**) 写 `extra_data.ticket_assignments.notificationDigest`——绑定被圈集合而非全量角色，保证后续其他角色变更时仍能再次通知；
+- **@ 解析**：人员邮箱 → 飞书按邮箱查 open_id（query_feishu_user_by_email）→ 文本内嵌 `<at>` 标签；消息正文只列变更后的角色行；
 - **发送路径**（与 AI 回帖 noAnchorStrategy 同构）：
   1. 有话题锚点（`ticket_group_push_anchor`）→ 直接回帖话题并 @；
   2. 无锚点 + `notificationChatIds` 已配置 → 直接发文本消息到这些群，首条成功消息写为锚点（后续可回帖）；
@@ -74,7 +75,7 @@ updated: 2026-11-26
 | 解析 | `TicketSyncFieldMappingService.resolve_ticket_assignment / resolve_ticket_assignment_person` |
 | 接入 | `TicketSyncAutomationService.detect_fields` 尾部（`_build_assignment_condition_fields`） |
 | 邮箱快照 | `TicketSyncService.sync_external_ticket` payload 构建后 |
-| 通知 | `TicketSyncGroupPushService.notify_ticket_assignment`（sync 主链路 commit 后调用，异常隔离） |
+| 通知 | `TicketSyncGroupPushService.notify_ticket_assignment / resolve_assignment_changed_roles`（sync 主链路 commit 后调用，异常隔离） |
 | 配置 | `TicketSyncConfigService.default/normalize_ticket_assignments_config`（strict 同保存链路） |
 | 前端 | 同步配置页入库流程页签「①.5 工单→人员映射」卡片 |
 

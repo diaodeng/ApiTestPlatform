@@ -331,7 +331,8 @@ class TicketSyncService:
             )
 
         # 工单→人员映射分派通知（ticketAssignments.notifyOnAssign）：
-        # 仅分派实际生效（新建工单或人员字段发生变化）时提醒；通知失败只记日志，不影响同步结果。
+        # 仅分派实际生效（新建工单或人员字段发生变化）时提醒，且只圈"变更后落在规则映射人身上"的角色；
+        # 通知失败只记日志，不影响同步结果。
         try:
             assignment_result = (detected or {}).get("ticketAssignmentResult") if isinstance(detected, dict) else None
             if assignment_result:
@@ -345,6 +346,12 @@ class TicketSyncService:
                 )
                 assignment_changed = created or previous_assignment != current_assignment
                 if assignment_changed:
+                    # 变更后角色：新建=规则全部角色；更新=与同步前快照不同且当前值就是规则映射人的角色
+                    changed_roles = TicketSyncGroupPushService.resolve_assignment_changed_roles(
+                        assignment_result,
+                        previous_assignment=previous_assignment,
+                        current_assignment=current_assignment,
+                    )
                     ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
                     TicketSyncGroupPushService.notify_ticket_assignment(
                         db,
@@ -352,6 +359,7 @@ class TicketSyncService:
                         meta=meta,
                         assignment_result=assignment_result,
                         sync_scene=sync_scene,
+                        changed_roles=changed_roles,
                     )
                     db.commit()
         except Exception as exc:

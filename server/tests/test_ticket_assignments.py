@@ -2,7 +2,8 @@
 工单→人员映射（ticketAssignments）测试。
 
 覆盖：条件求值规则匹配（首条命中即停/语法错误跳过）、人员槽位解析（人员库/邮箱反查/纯外部邮箱）、
-配置归一化（strict 条件校验/空槽位过滤）、分派通知（开关门控/防重/锚点回帖/独立通知群/建话题开关）。
+配置归一化（strict 条件校验/空槽位过滤）、变更后角色判定（只圈变更后的人）、
+分派通知（开关门控/防重/锚点回帖/独立通知群/建话题开关/changed_roles 过滤）。
 """
 
 import hashlib
@@ -193,6 +194,46 @@ class TestNormalizeTicketAssignmentsConfig:
         assert config["rules"][0]["currentAssignee"]["email"] == "a@b.com"
 
 
+class TestResolveAssignmentChangedRoles:
+    """变更后角色判定测试（分派通知只圈变更后的人，不圈全量角色）。"""
+
+    def _assignment_result(self):
+        return {
+            "matchedRule": {"name": "支付模块", "condition": ""},
+            "roles": {
+                "currentAssignee": {"userId": 12, "name": "张三", "email": "z@x.com"},
+                "firstLine": {"userId": None, "name": "l1", "email": "l1@x.com"},
+                "internalOwner": {"userId": None, "name": "owner", "email": "owner@x.com"},
+            },
+        }
+
+    def test_new_ticket_all_applied_roles_changed(self):
+        """新建工单（previous 为 None）：规则映射到的角色全部视为变更。"""
+        current = (12, "张三", None, "l1", None, "owner")
+        changed = TicketSyncGroupPushService.resolve_assignment_changed_roles(
+            self._assignment_result(), previous_assignment=None, current_assignment=current
+        )
+        assert changed == ["currentAssignee", "firstLine", "internalOwner"]
+
+    def test_update_only_changed_role_included(self):
+        """更新场景：仅一线人员从空变为规则人，只圈一线角色。"""
+        previous = (12, "张三", None, "", None, "owner")
+        current = (12, "张三", None, "l1", None, "owner")
+        changed = TicketSyncGroupPushService.resolve_assignment_changed_roles(
+            self._assignment_result(), previous_assignment=previous, current_assignment=current
+        )
+        assert changed == ["firstLine"]
+
+    def test_external_person_change_excludes_rule_person(self):
+        """角色被外部换人（当前值≠规则映射人）时不圈规则里配置的人。"""
+        previous = (None, "外部旧", None, "l1", None, "owner")
+        current = (None, "外部新", None, "l1", None, "owner")
+        changed = TicketSyncGroupPushService.resolve_assignment_changed_roles(
+            self._assignment_result(), previous_assignment=previous, current_assignment=current
+        )
+        assert changed == []
+
+
 class TestNotifyTicketAssignment:
     """分派通知测试（开关门控/防重/锚点回帖/独立通知群）。"""
 
@@ -277,7 +318,8 @@ class TestNotifyTicketAssignment:
             "modules.ticket.service.sync.ticket_sync_group_push_service.TicketDao.update_ticket_sync"
         ) as update_mock:
             result = TicketSyncGroupPushService.notify_ticket_assignment(
-                MagicMock(), ticket=ticket, meta={}, assignment_result=self._assignment_result()
+                MagicMock(), ticket=ticket, meta={}, assignment_result=self._assignment_result(),
+                changed_roles=["currentAssignee"],
             )
         assert result["notified"] is True
         assert result["anchorSource"] == "notification_chat_ids"
@@ -287,7 +329,7 @@ class TestNotifyTicketAssignment:
         assert "支付模块" in content
         insert_mock.assert_called_once()
         update_mock.assert_called_once()
-        # 防重 digest 与 roles 内容绑定
+        # 防重 digest 与实际被圈的角色集合绑定（changed_roles 过滤后）
         written = update_mock.call_args.args[2]
         digest = written["extra_data"]["ticket_assignments"]["notificationDigest"]
         expected = hashlib.sha256(
@@ -295,6 +337,31 @@ class TestNotifyTicketAssignment:
                        ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
         ).hexdigest()
         assert digest == expected
+
+    def test_changed_roles_empty_skips(self):
+        """changed_roles 为空（本轮无规则角色变更）时跳过通知，不外呼。"""
+        config = {
+            "ticketAssignments": {
+                "enabled": True,
+                "notifyOnAssign": True,
+                "notificationChatIds": ["oc_test"],
+            },
+            "groupPush": {"appId": "cli_x", "appSecret": "sec"},
+            "feishuAuth": {},
+        }
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config_sync",
+            return_value=config,
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService._send_feishu_text_messages_with_details"
+        ) as send_mock:
+            result = TicketSyncGroupPushService.notify_ticket_assignment(
+                MagicMock(), ticket=self._ticket(), meta={}, assignment_result=self._assignment_result(),
+                changed_roles=[],
+            )
+        assert result["notified"] is False
+        assert result["reason"] == "no_changed_roles"
+        send_mock.assert_not_called()
 
     def test_digest_prevents_repeat_notification(self):
         """防重标记命中时跳过通知（不外呼）。"""
