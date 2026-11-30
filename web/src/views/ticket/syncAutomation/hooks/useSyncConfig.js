@@ -300,6 +300,7 @@ export function useSyncConfig(proxy) {
         enabled: false, instanceUrl: '', credentialBindingId: '',
         windowMinutes: 30, windowOverlapMultiplier: 3, pageSize: 200,
         conflictPolicy: 'skip', forceSync: false,
+        overrideApplyWindow: true,
         priorityMappings: [],
       commentSync: { enabled: false, includeWorkNotes: false },
       tables: [
@@ -722,6 +723,7 @@ export function useSyncConfig(proxy) {
             fieldName: String(item?.fieldName || '').trim(),
             label: String(item?.label || '').trim(),
             required: Boolean(item?.required),
+            snowRequired: Boolean(item?.snowRequired),
             category: String(item?.category || 'custom').trim(),
             description: String(item?.description || '').trim(),
           }))
@@ -804,6 +806,7 @@ export function useSyncConfig(proxy) {
       pageSize: Number(snowPull.pageSize || 200),
       conflictPolicy: snowPull.conflictPolicy === 'overwrite' ? 'overwrite' : 'skip',
       forceSync: Boolean(snowPull.forceSync),
+      overrideApplyWindow: snowPull.overrideApplyWindow !== false,
       priorityMappings: snowPriorityRows,
       commentSync: {
         enabled: Boolean(snowPull.commentSync?.enabled),
@@ -1371,6 +1374,7 @@ export function useSyncConfig(proxy) {
                 fieldName: String(item?.fieldName || '').trim(),
                 label: String(item?.label || '').trim(),
                 required: Boolean(item?.required),
+                snowRequired: Boolean(item?.snowRequired),
                 category: String(item?.category || 'custom').trim(),
                 description: String(item?.description || '').trim(),
               }))
@@ -1555,6 +1559,7 @@ export function useSyncConfig(proxy) {
         windowOverlapMultiplier: Math.min(Math.max(Number(payload.snowPull?.windowOverlapMultiplier || 3), 1), 10),
         pageSize: Math.min(Math.max(Number(payload.snowPull?.pageSize || 200), 1), 1000),
         conflictPolicy: payload.snowPull?.conflictPolicy === 'overwrite' ? 'overwrite' : 'skip',
+        overrideApplyWindow: payload.snowPull?.overrideApplyWindow !== false,
         priorityMappings: snowPriorityMappings,
         tables: Object.keys(snowDefaultTables)
           .map((tableName) => {
@@ -2127,6 +2132,7 @@ export function useSyncConfig(proxy) {
       fieldName: '',
       label: '',
       required: false,
+      snowRequired: false,
       category: 'custom',
       description: '',
     })

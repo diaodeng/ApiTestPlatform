@@ -456,6 +456,11 @@
                       <el-switch v-model="scope.row.required" />
                     </template>
                   </el-table-column>
+                  <el-table-column label="SN必填" width="120">
+                    <template #default="scope">
+                      <el-switch v-model="scope.row.snowRequired" />
+                    </template>
+                  </el-table-column>
                   <el-table-column label="说明" min-width="200">
                     <template #default="scope">
                       <el-input v-model="scope.row.description" placeholder="可选说明" />
@@ -2828,6 +2833,19 @@
                       :max="1000"
                       style="width: 100%"
                     />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="覆盖叠加窗口">
+                    <el-switch
+                      v-model="form.snowPull.overrideApplyWindow"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="switch-inline-desc__text">
+                      开：查询覆盖与增量窗口同时生效（每条查询自动追加 sys_updated_on 条件）；关：覆盖条件全量拉取（全量补数用）
+                    </div>
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">

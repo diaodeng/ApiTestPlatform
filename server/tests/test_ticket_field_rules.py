@@ -163,3 +163,35 @@ class TicketSyncAutomationServiceHelper:
         return TicketSyncAutomationService._build_assignment_condition_fields(
             sync_object, overrides, snapshot_keys=snapshot_keys
         )
+
+
+class TestDeriveSnowRequiredFields:
+    """模型"SN必填"开关派生测试。"""
+
+    def test_derives_from_snow_required_flag(self):
+        """snowRequired=true 的字段应派生为 SN 必填清单。"""
+        model = {"fields": [
+            {"fieldName": "ticketNo", "required": True, "snowRequired": True},
+            {"fieldName": "ticketModle", "required": True, "snowRequired": False},
+            {"fieldName": "reporterName", "required": False, "snowRequired": True},
+        ]}
+        result = TicketSyncConfigService.derive_snow_required_fields_from_external_field_model(model)
+        assert result == ["ticketNo", "reporterName"]
+
+    def test_empty_when_no_snow_flags(self):
+        """未配置任何 SN 必填开关时应回落内置默认清单（SN 拉取的必填校验不放松）。"""
+        model = {"fields": [{"fieldName": "ticketNo", "required": True}]}
+        result = TicketSyncConfigService.derive_snow_required_fields_from_external_field_model(model)
+        assert sorted(result) == sorted(TicketSyncConfigService.DEFAULT_EXTERNAL_SYNC_REQUIRED_FIELDS)
+
+    def test_normalize_preserves_snow_required(self):
+        """归一化应保留 snowRequired 开关（默认 False）。"""
+        model = TicketSyncConfigService.normalize_external_field_model_config(
+            {"fields": [
+                {"fieldName": "ticketNo", "snowRequired": True},
+                {"fieldName": "ticketModle"},
+            ]}
+        )
+        fields = {f["fieldName"]: f for f in model["fields"]}
+        assert fields["ticketNo"]["snowRequired"] is True
+        assert fields["ticketModle"]["snowRequired"] is False

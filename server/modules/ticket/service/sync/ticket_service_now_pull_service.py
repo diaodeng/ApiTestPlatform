@@ -13,7 +13,7 @@
 
 import hashlib
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -147,8 +147,15 @@ class TicketServiceNowPullService:
             }
 
         force_sync = SyncUtil.to_bool(pull_config.get("forceSync"), False)
-        required_fields = TicketSyncConfigService.derive_required_fields_from_external_field_model(
-            config.get("externalFieldModel")
+        # 必填字段优先级：模型"SN必填"开关（snowRequired）派生 > 模型"默认必填"（required）派生 >
+        # 内置兜底。未配置任何 SN 必填字段时回落现有链（行为不变）。
+        required_fields = (
+            TicketSyncConfigService.derive_snow_required_fields_from_external_field_model(
+                config.get("externalFieldModel")
+            )
+            or TicketSyncConfigService.derive_required_fields_from_external_field_model(
+                config.get("externalFieldModel")
+            )
         )
         summary = {
             "triggerSource": trigger_source,
@@ -485,9 +492,12 @@ class TicketServiceNowPullService:
         构建 ServiceNow 编码查询列表（支持多条查询遍历拉取，跨查询按 sys_id 去重）。
 
         默认按 sys_updated_on 时间窗增量（禁止用 state 排除条件做日常增量，否则工单关闭
-        那一跳后将永远拉不到）；queryOverride 配置支持字符串（历史单条）或列表（多条），
-        非空时整体替换默认窗口（用于括号语义拆分：如“(组池) AND (未指派 OR RTA Support)”
-        拆成两条互斥子查询，各自拉取后合并）。
+        那一跳后将永远拉不到）；queryOverride 支持字符串（历史单条）或列表（多条）。
+
+        overrideApplyWindow=true（默认）时，过滤条件与增量窗口**同时生效**：
+        每条查询剥离自带 ORDERBY 后追加 sys_updated_on 窗口条件（AND 语义，SN 平铺
+        编码查询从左到右求值），排序统一按 sys_updated_on 倒序；
+        false 时查询原样使用（全量补数/自定义全范围拉取）。
 
         :param pull_config: 归一化后的 snowPull 配置。
         :param table_config: 单表配置。
@@ -499,25 +509,41 @@ class TicketServiceNowPullService:
         else:
             overrides = [str(raw_override or "").strip()]
         overrides = [item for item in overrides if item]
-        if overrides:
-            return overrides
         window_start = cls._resolve_window_start(pull_config)
-        return [f"sys_updated_on>={window_start.strftime('%Y-%m-%d %H:%M:%S')}^ORDERBYDESCsys_updated_on"]
+        default_query = f"sys_updated_on>={window_start.strftime('%Y-%m-%d %H:%M:%S')}^ORDERBYDESCsys_updated_on"
+        if not overrides:
+            return [default_query]
+        # 窗口叠加开关：false 时过滤条件整体替换窗口（维持历史全量拉取语义）
+        if not SyncUtil.to_bool(pull_config.get("overrideApplyWindow"), True):
+            return overrides
+        window_clause = f"sys_updated_on>={window_start.strftime('%Y-%m-%d %H:%M:%S')}"
+        result: list[str] = []
+        for item in overrides:
+            # 剥离 override 自带的 ORDERBY 段（窗口条件必须排在排序之前，否则被解析为排序）
+            base = item
+            orderby_index = base.find("^ORDERBY")
+            if orderby_index != -1:
+                base = base[:orderby_index]
+            result.append(f"{base}^{window_clause}^ORDERBYDESCsys_updated_on")
+        return result
 
     @classmethod
     def _resolve_window_start(cls, pull_config: dict[str, Any]) -> datetime:
         """
-        计算增量窗口起点（当前时间 − 配置窗口 × 重叠倍数）。
+        计算增量窗口起点（当前 UTC 时间 − 配置窗口 × 重叠倍数）。
 
+        ⚠️ 必须用 UTC：SN API 返回与比较的 sys_updated_on 均为 UTC，
+        用服务器本地时间会造成时区偏差（CST 环境偏移 8 小时）导致漏拉。
         工单增量与评论增量共用同一窗口起点；重叠倍数覆盖调度间隔边界与时钟偏差，
         重复拉到的靠快照哈希/评论幂等键去重。
 
         :param pull_config: 归一化后的 snowPull 配置。
-        :return: 窗口起点时间。
+        :return: 窗口起点时间（UTC，naive）。
         """
         window_minutes = int(pull_config.get("windowMinutes") or 30)
         multiplier = int(pull_config.get("windowOverlapMultiplier") or 3)
-        return datetime.now() - timedelta(minutes=window_minutes * multiplier)
+        now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+        return now_utc - timedelta(minutes=window_minutes * multiplier)
 
     @classmethod
     def _request_service_now_records(

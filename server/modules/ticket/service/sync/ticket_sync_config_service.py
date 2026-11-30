@@ -444,6 +444,8 @@ class TicketSyncConfigService:
             "pageSize": 200,
             # 来源冲突策略：skip（默认，存量单属 bitable_pull 时跳过）/ overwrite（SN 数据为准）
             "conflictPolicy": "skip",
+            # 查询覆盖叠加增量窗口开关：true=过滤条件 AND 窗口同时生效；false=override 全量拉取
+            "overrideApplyWindow": True,
             # SN 优先级数字编码 → 内部 P 码映射
             "priorityMappings": {"1": "P0", "2": "P1", "3": "P2", "4": "P3", "5": "P3"},
             # 各表独立开关与查询覆盖
@@ -1190,6 +1192,7 @@ class TicketSyncConfigService:
                     "fieldName": field_name,
                     "label": str(field.get("label") or field.get("name") or field_name).strip() or field_name,
                     "required": bool(field.get("required")),
+                    "snowRequired": bool(field.get("snowRequired") or field.get("snow_required")),
                     "category": str(field.get("category") or "custom").strip() or "custom",
                     "description": str(field.get("description") or "").strip(),
                 }
@@ -1219,7 +1222,31 @@ class TicketSyncConfigService:
             field_name = str(item.get("fieldName") or "").strip()
             if field_name and field_name not in required_fields:
                 required_fields.append(field_name)
-        return required_fields or list(cls.DEFAULT_EXTERNAL_SYNC_REQUIRED_FIELDS)
+        return required_fields
+
+    @classmethod
+    def derive_snow_required_fields_from_external_field_model(cls, value: Any) -> list[str]:
+        """
+        根据外部字段模型推导 ServiceNow 拉取（snowPull）的必填字段列表。
+
+        按"SN必填"开关（snowRequired）派生，仅作用于 snowPull 场景；
+        未配置任何 SN 必填开关时回落内置默认清单（DEFAULT_EXTERNAL_SYNC_REQUIRED_FIELDS），
+        保持 SN 拉取的必填校验不放松；多维表格/外部推送的必填口径不受影响。
+
+        :param value: 外部字段模型配置。
+        :return: SN 必填字段列表（fieldName），未配置返回空列表。
+        """
+        model_config = cls.normalize_external_field_model_config(value)
+        snow_required: list[str] = []
+        for item in model_config.get("fields") or []:
+            if not isinstance(item, dict):
+                continue
+            if not bool(item.get("snowRequired")):
+                continue
+            field_name = str(item.get("fieldName") or "").strip()
+            if field_name and field_name not in snow_required:
+                snow_required.append(field_name)
+        return snow_required or list(cls.DEFAULT_EXTERNAL_SYNC_REQUIRED_FIELDS)
 
     # --- migrated from TicketSyncService._normalize_bitable_filter_config ---
 
@@ -1494,6 +1521,8 @@ class TicketSyncConfigService:
         # 冲突策略只允许 skip/overwrite，非法值回退 skip（保守默认防交叉覆盖）
         conflict_policy = str(config.get("conflictPolicy") or "skip").strip().lower()
         config["conflictPolicy"] = conflict_policy if conflict_policy in {"skip", "overwrite"} else "skip"
+        # 查询覆盖叠加增量窗口开关（默认 true：过滤条件与窗口同时生效）
+        config["overrideApplyWindow"] = SyncUtil.to_bool(config.get("overrideApplyWindow"), True)
         # 优先级映射：只保留非空字符串键值对
         raw_priority_mappings = config.get("priorityMappings") if isinstance(config.get("priorityMappings"), dict) else {}
         priority_mappings = {
