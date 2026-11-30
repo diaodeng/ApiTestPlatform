@@ -4179,3 +4179,11 @@ updated: 2026-11-30
 - 验证：npm build:prod 通过；dist 不含 config.js（远端保留校验通过，BASE_API=/prod-api 原样）；新控件字符串在本地与远端 bundle 均可检索到；线上 index.html 已更新（10:48）。后端无需改（保存链路整dict+normalize已收编该键）。
 - 部署：本地构建→tar→scp→解压覆盖 /home/xj/qtr/web/vueapp（静态文件无需重启服务）；部署前备份 config.js 到 /tmp/vueapp_config.js.bak。
 - 教训：改这类"配置段落重建式"前端表单时，必须同时核对 load/defaults/save 三处，漏一处就是静默丢配置；dist 是否包含环境文件要先 ls 确认再覆盖。
+
+## 2026-11-30 临时脚本目录治理：server/scripts整目录退git跟踪+根scripts删除
+- 背景：git status 长期被散落在 server/ 根目录的 _tmp_* 临时脚本污染；server/scripts 下 17 个文件（含 4.2MB 工单 PII 备份 JSON 和含 ServiceNow 账密的 sn_ticket.py 险些入库的姊妹文件）跟踪口径混乱——pycache/output 忽略、脚本入库、凭证文件靠逐条 gitignore 拦截。
+- 改动：①server/_tmp_aliyun_reclassify.py/_tmp_snow_config.py/_tmp_aliyun_mapping_draft.json 及 scripts/configure_snow.py、scripts/sn_ticket.py 全部移入 server/scripts/；②.gitignore 以 `server/scripts/` 整目录规则替换原 `server/scripts/output` 与 scripts/ 三条凭证白名单规则；③git rm --cached 移除 17 个已跟踪文件（工作区保留）；④根目录 scripts/ 删除。规则同步进 AGENTS.md「工作原则」。
+- 核查结论：已提交内容中无真实账密（configure_snow.py 仅 111/222 占位）；唯一隐私是 backup_description_concat_20261003.json（164条工单，客户姓名/电话）——工作区已退出跟踪，但 git 历史仍有一份，历史清洗与更早的 appSecret/DB密码历史泄露旧账一并悬置。
+- 兼容性：configure_snow.py 项目根定位候选含 HERE/.. 与 HERE/../server 两级，移动后已确认无需改代码。
+- 教训：临时脚本先斩后奏散落根目录是 git status 污染与凭证误入库风险的双重来源；整目录忽略比逐文件白名单可靠，但代价是"正式代码绝不能放进被忽略目录"这条反向约束必须写进 AGENTS.md 防呆。
+- 待用户提交：git rm --cached 的删除暂存 + .gitignore/AGENTS.md 修改。

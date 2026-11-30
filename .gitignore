@@ -17,7 +17,8 @@ server/alembic
 server/alembic.ini
 node_modules
 server/temp_test
-server/scripts/output
+# 脚本目录（临时/本地探查脚本集中地，含凭证与业务数据导出，整目录不入库）
+server/scripts/
 .vscode
 temp
 _internal
@@ -28,10 +29,6 @@ logs
 .codebase-memory
 sync-subrepos.ps1
 raw/
-# 本地探测脚本（内含ServiceNow账密）与凭证文件，禁止入库
-scripts/test_snow_basic_auth.py
-scripts/sn_ticket.py
-scripts/snow_credentials.json
 
 .gitnexus
 .claude
