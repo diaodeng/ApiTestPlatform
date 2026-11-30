@@ -4172,3 +4172,10 @@ updated: 2026-11-30
 - 改动：仅前端 syncAutomation/index.vue——两列改 el-select（filterable+allow-create+clearable），新增 fieldRuleProjectOptions/fieldRuleModuleOptions 计算属性复用 customTrendEnumOptions 字典（值转 Number 对齐规则行数字模型，label="名称 (ID)"，首项 {value:0,label:'不写'} 兜存量 0 回显）；保存链路 useSyncConfig.js 的 Number()||0 归一化未动，allow-create 手工输 ID/清空/存量数据均兼容。
 - 教训：同页已有字典数据时优先复用懒加载缓存（customTrendEnumOptionsLoaded），不要为下拉再发一次请求；数字模型与字符串字典值必须显式转 Number 对齐，否则回显匹配不上显示裸数字。
 - 部署：仅 Web 重建 dist。
+
+## 2026-11-30 ⑥卡片补 moduleOptions 可视化控件（前端+部署阿里云）
+- 背景：AI分类模块白名单的扩展名单（aiClassification.moduleOptions）此前只能改库，无页面控件。
+- 改动：useSyncConfig.js 三处（defaults/load/保存payload 重建段收编 moduleOptions 数组，去重去空）+ index.vue ⑥卡片新增「模块候选扩展名单」多选标签输入（el-select multiple allow-create，输入回车添加，带口径说明文案）。⚠️保存payload是白名单重建式——不收编该键则任何一次页面保存都会把已配的15条清空，这是本次改动的必要性所在。
+- 验证：npm build:prod 通过；dist 不含 config.js（远端保留校验通过，BASE_API=/prod-api 原样）；新控件字符串在本地与远端 bundle 均可检索到；线上 index.html 已更新（10:48）。后端无需改（保存链路整dict+normalize已收编该键）。
+- 部署：本地构建→tar→scp→解压覆盖 /home/xj/qtr/web/vueapp（静态文件无需重启服务）；部署前备份 config.js 到 /tmp/vueapp_config.js.bak。
+- 教训：改这类"配置段落重建式"前端表单时，必须同时核对 load/defaults/save 三处，漏一处就是静默丢配置；dist 是否包含环境文件要先 ls 确认再覆盖。

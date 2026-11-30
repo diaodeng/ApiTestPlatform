@@ -1077,6 +1077,32 @@
                     </div>
                   </el-form-item>
                 </el-col>
+                <el-col :xs="24">
+                  <el-form-item label="模块候选扩展名单">
+                    <el-select
+                      v-model="form.aiClassification.moduleOptions"
+                      multiple
+                      filterable
+                      allow-create
+                      default-first-option
+                      no-data-text="输入模块名称后回车添加"
+                      placeholder="输入业务模块名后回车添加，如：店务 - HHT、价签 ESL"
+                      style="width: 100%"
+                    >
+                      <el-option
+                        v-for="item in form.aiClassification.moduleOptions"
+                        :key="item"
+                        :label="item"
+                        :value="item"
+                      />
+                    </el-select>
+                    <div class="mapping-desc" style="font-size: 12px">
+                      AI分类 moduleName 的候选扩展名单：用于维护"店务/价签/WMS"等不在模块字典里的业务模块名，
+                      与模块字典（hrm_module 启用项）自动合并注入 AI 候选；候选外的 AI 输出会被丢弃，字典命中的会同步解析 module_id。
+                      留空 = 仅用模块字典名。修改后需点页面底部"保存配置"生效。
+                    </div>
+                  </el-form-item>
+                </el-col>
               </el-row>
             </el-form>
           </el-card>

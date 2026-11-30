@@ -385,6 +385,7 @@ export function useSyncConfig(proxy) {
         modelName: '',
         promptCode: 'ticket_stat_classify_default',
         timeoutSec: 90,
+        moduleOptions: [],
       },
       aiSyncExtract: {
         externalPushEnabled: false,
@@ -1110,6 +1111,9 @@ export function useSyncConfig(proxy) {
       modelName: aiClassification.modelName || '',
       promptCode: aiClassification.promptCode || 'ticket_stat_classify_default',
       timeoutSec: Number(aiClassification.timeoutSec) > 0 ? Number(aiClassification.timeoutSec) : 90,
+      moduleOptions: Array.isArray(aiClassification.moduleOptions)
+        ? aiClassification.moduleOptions.map((item) => String(item || '').trim()).filter(Boolean)
+        : [],
     }
 
     const aiSyncExtract = payload.aiSyncExtract || {}
@@ -1809,6 +1813,9 @@ export function useSyncConfig(proxy) {
         modelName: String(payload.aiClassification?.modelName || '').trim(),
         promptCode: String(payload.aiClassification?.promptCode || '').trim() || 'ticket_stat_classify_default',
         timeoutSec: Math.min(Math.max(Number(payload.aiClassification?.timeoutSec) || 90, 10), 600),
+        moduleOptions: Array.isArray(payload.aiClassification?.moduleOptions)
+          ? Array.from(new Set(payload.aiClassification.moduleOptions.map((item) => String(item || '').trim()).filter(Boolean)))
+          : [],
       }
       payload.aiSyncExtract = {
         externalPushEnabled: Boolean(payload.aiSyncExtract?.externalPushEnabled),
