@@ -3,10 +3,19 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-11-29
+updated: 2026-11-30
 ---
 
 # 操作日志
+
+## [2026-11-30] BUGFIX | 场景×步骤总表 ServiceNow 列 ⑦ 三开关保存后回弹关闭
+
+- 现象：syncAutomation 页「场景 × 步骤 开关总表」中 ServiceNow拉取 列的 ⑦ 自动识别 / ⑦ 自动拉日志 / ⑦ 自动 AI 分析，打开后点保存立即弹回关闭；其他列不受影响。
+- 根因：前端保存 payload 重建段（`useSyncConfig.js` 原 1887-1899 行）用显式对象**整体替换** `payload.automationConfig`，只列了 12 个键，漏掉 `autoIdentifyOnSnowPull` / `autoLogPullOnSnowPull` / `autoAiAnalysisOnSnowPull`；后端 `normalize_sync_config` 用 `{**default_automation, **provided}` 兜底，缺键回落默认值 `False` 落库，保存成功后 `loadConfig()` 回读即显示关闭。读写两端不对称：表单读取段（applyConfigToForm，1202-1212 行）当初随 snowPull（09c76936）加了三键，保存重建段漏改。
+- 修复：重建对象补齐三键并加注释说明"必须覆盖全部 15 个开关键"；纯前端一处改动，后端归一化本就正确无需动。
+- 排除项：同表 ③ `snowPullEnabled`（1817行）、⑤ `translateOnSnowPull`（1833行）、⑥ `runOnSnowPull`（1802行）、⑧ `sendAfterSnowPull` 均确认在各自 payload 段正常提交，无同类缺键。
+- 教训：与 mitm"删字段须清读写两端"同型——给配置段新增键时，必须同步检查"表单读取构建 / 保存 payload 重建"两处显式键列表，两处都是白名单式重建，漏一端即静默丢数据（保存成功但值被默认值覆盖，无任何报错）。
+- 验证：esbuild 解析通过；完整验证需 Web 重建 dist 后在页面实测开→保存→刷新仍为开。
 
 ## [2026-11-29] OPS | snowPull 凭证/绑定/字段映射/定时任务两环境配置（dev 待网络恢复）
 

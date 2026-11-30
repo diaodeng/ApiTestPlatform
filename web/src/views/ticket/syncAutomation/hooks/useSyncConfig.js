@@ -1884,19 +1884,24 @@ export function useSyncConfig(proxy) {
           )
         ),
       }
+      // automationConfig 重建必须覆盖全部 15 个开关键（含 SnowPull 三键），
+      // 漏键会被后端默认值兜底为 false，导致场景×步骤总表中 ServiceNow 列开关保存后回弹关闭。
       payload.automationConfig = {
         autoIdentifyOnExternalSync: Boolean(payload.automationConfig?.autoIdentifyOnExternalSync),
         autoIdentifyOnRemotePull: Boolean(payload.automationConfig?.autoIdentifyOnRemotePull),
         autoIdentifyOnBitablePull: payload.automationConfig?.autoIdentifyOnBitablePull !== false,
         autoIdentifyOnManualCreate: Boolean(payload.automationConfig?.autoIdentifyOnManualCreate),
+        autoIdentifyOnSnowPull: Boolean(payload.automationConfig?.autoIdentifyOnSnowPull),
         autoLogPullOnExternalSync: Boolean(payload.automationConfig?.autoLogPullOnExternalSync),
         autoLogPullOnRemotePull: Boolean(payload.automationConfig?.autoLogPullOnRemotePull),
         autoLogPullOnBitablePull: Boolean(payload.automationConfig?.autoLogPullOnBitablePull),
         autoLogPullOnManualCreate: Boolean(payload.automationConfig?.autoLogPullOnManualCreate),
+        autoLogPullOnSnowPull: Boolean(payload.automationConfig?.autoLogPullOnSnowPull),
         autoAiAnalysisOnExternalSync: Boolean(payload.automationConfig?.autoAiAnalysisOnExternalSync),
         autoAiAnalysisOnRemotePull: Boolean(payload.automationConfig?.autoAiAnalysisOnRemotePull),
         autoAiAnalysisOnBitablePull: Boolean(payload.automationConfig?.autoAiAnalysisOnBitablePull),
         autoAiAnalysisOnManualCreate: Boolean(payload.automationConfig?.autoAiAnalysisOnManualCreate),
+        autoAiAnalysisOnSnowPull: Boolean(payload.automationConfig?.autoAiAnalysisOnSnowPull),
       }
       payload.automationNotification = {
         enabled: Boolean(payload.automationNotification?.enabled),
