@@ -271,7 +271,22 @@
                           <el-input v-model="scope.row.name" placeholder="选填" />
                         </template>
                       </el-table-column>
-                      <el-table-column label="工单条件" min-width="220">
+                      <el-table-column min-width="220">
+                        <template #header>
+                          <span>工单条件</span>
+                          <el-tooltip placement="top" :persistent="false">
+                            <template #content>
+                              <div class="condition-help-tip">
+                                <p>条件可用变量分三层，注意区分映射前/后口径：</p>
+                                <p>1）常用工单字段（映射后识别值）：module_name、module_id、module_code、project_name、merchant_name、status、title、description、reporter_name、internal_priority、severity 等；识别失败时回退外部原始值；</p>
+                                <p>2）外部字段映射快照键（映射前原始值）：拉取任务字段映射的 targetField 名，如 ticketVender、ticketStore、location；</p>
+                                <p>3）⚠️ merchant_name 是映射后的商家名，ticketVender 是外部原始商家字段，二者不同；</p>
+                                <p>语法：== != &gt; &lt; &gt;= &lt;=、and/or/not、in ['a','b']、has(字段)、contains(字段,'关键字')；示例：module_name == '支付'、ticketStore in ['A','B']、contains(title,'退款')；留空匹配全部，首条命中即停。</p>
+                              </div>
+                            </template>
+                            <el-icon class="condition-help-icon"><QuestionFilled /></el-icon>
+                          </el-tooltip>
+                        </template>
                         <template #default="scope">
                           <el-input
                             v-model="scope.row.condition"
@@ -7738,6 +7753,23 @@
     margin-left: 4px;
     color: var(--el-text-color-secondary);
     cursor: help;
+  }
+
+  /* ①.5 人员映射「工单条件」表头问号提示：表头内联对齐，tooltip 内容限宽防止超长撑屏 */
+  .condition-help-icon {
+    margin-left: 4px;
+    color: var(--el-text-color-secondary);
+    cursor: help;
+    vertical-align: middle;
+  }
+
+  .condition-help-tip {
+    max-width: 360px;
+    line-height: 1.6;
+
+    p {
+      margin: 0 0 4px;
+    }
   }
 
   .priority-route-list {

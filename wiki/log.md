@@ -8,6 +8,21 @@ updated: 2026-11-30
 
 # 操作日志
 
+## [2026-11-30] OPS | fastapi 0.109.1→0.162.5 / pydantic 2.7.1→2.14.3 / starlette 0.35.1→1.7.0 依赖升级（Range 断点续传根治下载问题）
+
+- 背景：unidata 批量导出大文件下载在 Edge 上"一次瞬时断流→永久 Network Error"（Edge XHR 自动续传探测 `Range: bytes=31878-31878` 撞上 starlette 0.35.1 无 206 能力，回 200 全量被判死，重启浏览器才恢复，详见 memory unidata-export-download-network-error-diagnosis）。根治=服务端支持 Range/206；fastapi 0.109.1 硬钉 `starlette<0.36`，必须连 fastapi 一起升。用户拍板取"Python 3.10 内上限"组合。
+- 版本组合（uv lock 实测，Python 3.10.11）：fastapi[all]==0.162.5（0.162.6 起弃 3.10）、pydantic==2.14.3（0.140 起要求 ≥2.9）、starlette 1.7.0（1.8.0 起要求 ≥3.11；uv 按 python_full_version fork 解析，3.11+ 会装 1.10.0）、httpx/uvicorn 等既有钉版本全部不动。升级收益：FileResponse 原生 Range/206（Edge 断点续传真正可用）+ 0.130 Pydantic Rust JSON 序列化（官方口径 2x+）+ SSE/流式/请求体上限等。
+- 适配改动 3 处（全部为兼容性最小修改）：
+  1. `tests/test_ticket_db_browse.py`：fastapi≥0.137 起 `include_router` 不再把子路由拍平进 `app.routes`（新增 `_IncludedRouter` 包装），测试遍历 `app.routes` 注册认证替身失效（3 个 over_http 契约测试全挂，报"未提供认证信息"）；改为遍历 `ticketDbController.routes`（依赖仍挂在控制器路由的 APIRoute 上，`Depends.dependency` 属性名也变了——`d.dependency` 而非旧 `d.call`）。
+  2. `module_hrm/entity/vo/case_vo.py`：pydantic≥2.14 对任意类型字段（IsInstanceSchema）生成 JSON Schema 直接抛 `PydanticInvalidForJsonSchema`，`CaseRunModel.http_client: httpx.AsyncClient`/`semaphore: asyncio.Semaphore` 两个运行时槽位致 `/openapi.json` 500；改 `PrivateAttr`（`_http_client`/`_semaphore`），pydantic v2 规定私有属性必须下划线前缀；同步改 3 个使用点（runner_controler/runner_service 赋值、case_runner 读取）。私有属性不进 model_dump、不进 Schema，语义严格等价。
+  3. 排查期间确认 `ORJSONResponse/UJSONResponse` 在 0.162.5 仍存在（已弃用未移除），`log_annotation.py` 的 isinstance 引用不受影响，无需改。
+- 验证：pytest 全量 1409 passed（含修复后 over_http 契约测试）；dev 环境真实启动（Agent manager/飞书监听/指标采集全拉起）、/openapi.json 200（1.16MB/641 paths）、/docs 200、/captchaImage 200、动态 CORS 预检 204+完整响应头、OAuth2 表单登录链路正常（验证码已开启未走完整登录，admin 密码非 admin123 不再猜）；Range/206 用隔离环境对 **starlette 1.7.0（与真实环境同版本）** 实测：`Range: bytes=31878-31878` → `206 Partial Content + accept-ranges: bytes + content-range: bytes 31878-31878/100000`，全量请求 200 字节完整。
+- ruff 494 个错误为存量基线（E501 等，ruff 版本未变 0.15.0），与本次无关未动。
+- 部署：仅服务端重启（依赖随代码部署），无 SQL、无前端改动。
+- 教训：①升级 fastapi/pydantic 这种"平台级"依赖，必须先在隔离目录跑 `uv lock` 解析验证+进程内 `app.openapi()` 全量触发（一次性暴露全部 Schema 兼容问题，比逐接口重启试探快一个数量级）；②pydantic 2.14 把"任意类型字段生成 JSON Schema"从容忍变为抛错，凡是模型上挂运行时对象（client/锁/信号量）的写法都会在 /openapi.json 集中爆炸，运行时槽位一律用 PrivateAttr；③starlette/uv 按 Python 版本 fork 解析（同 lock 不同 py 版本装不同 starlette），验证必须对准真实运行版本的精确次版本号。
+- 未做：fastapi 0.165（需 Python ≥3.11 + starlette ≥1.6 + pydantic ≥2.9），随 Python 升级专项再评估；`HTTP_422_UNPROCESSABLE_ENTITY`/`regex=` 两个弃用警告（starlette/fastapi 仍兼容，后续顺手清理）。
+- 序列化收益实测（11-30 补充）：fastapi 0.130 宣称的"Rust JSON 序列化 2x"只在路由声明 `response_model` 时生效，**本项目全站走 ResponseUtil → model_dump → jsonable_encoder → JSONResponse 手动序列化，不走该路径，2x 收益吃不到**。基准（500 行 x10 字段，单次 15.12ms）：model_dump 7%（pydantic-core Rust，2.7.1 起就是 Rust，升级改善 <1%）、jsonable_encoder **85%（纯 Python 兼容层，本次无变化）**、json.dumps 7%。内存亦无显著变化。若未来想吃序列化红利，方向是 ResponseUtil 换 orjson 直序列化（覆盖 92% 耗时段），属独立优化不绑本次升级。
+
 ## [2026-11-30] BUGFIX | 场景×步骤总表 ServiceNow 列 ⑦ 三开关保存后回弹关闭
 
 - 现象：syncAutomation 页「场景 × 步骤 开关总表」中 ServiceNow拉取 列的 ⑦ 自动识别 / ⑦ 自动拉日志 / ⑦ 自动 AI 分析，打开后点保存立即弹回关闭；其他列不受影响。
@@ -4210,3 +4225,10 @@ updated: 2026-11-30
 - 方案：本地重放——导出工单 efm.ticketModle 快照+现值、moduleMappings、hrm_module 全表（1328 单），本地 sqlite 内存库灌模块表，用真实 resolve_module_by_ticket_modle 按 detect_fields 同口径（resolved>mapped>空）重算；41 条全部为"无模块→设新模块"，0 改值 0 清空；带现值校验回写 41 条成功 0 跳过。
 - 关键坑：①本地重放必须 import 前设 DB_TYPE=sqlite（BaseModel 的 sqlite 兼容分支把显式主键降级+自增 id，否则 create_all 组合主键 autoincrement 编译失败）；②hrm_module 表无 del_flag 列；③cur_module_name 有值但 module_id=None 是拉取时 ticketModle 文本直写 module_name、解析未命中所致，非异常。
 - 口径保证：重放与同步共用同一解析器代码，未来模块映射变更可复用此三脚本（export_module_replay_input / replay_module_resolution / apply_module_replay_updates）。
+
+## 2026-11-30 ①.5 工单→人员映射条件变量口径分析+表头小问号说明
+- 背景与结论（只读分析后实施）：条件字段字典三层叠加——①`ticket_to_condition_fields(sync_object)` 载荷模型字段为基底（映射前原值）；②`external_field_mapping` 快照键（fieldMappings 的 targetField 名，如 ticketVender/ticketStore/location）仅在模型无同名键且值非空时补充（映射前原值）；③overrides 仅覆盖 4 组键：module_id/module_name/module_code/project_name/project_code/merchant_name/status（映射后识别值，识别失败不覆盖回退原值）。
+- 关键口径坑：`merchant_name`（映射后商家显示名）与 `ticketVender`（外部原始商家字段）不是一回事；①.6 字段归属规则在模块映射**之前**求值（无 overrides，供其短路映射链），①.5 在映射**之后**求值，两处 `module_name` 语义不同属既有设计非缺陷，本次不动。
+- 实施：①①.5 卡片「工单条件」列表头加 el-tooltip+QuestionFilled 小问号（复用本页 category-expand-help 既有形态，tooltip 内容限宽 360px 分段速查）；②ticket-sync-automation.md 二点五小节补"条件变量分层与映射口径"细则（含 ①.6/①.5 求值时机差异）；③updates/history.md 一句话摘要。
+- 验证：web `npm run build:prod` 构建通过、dist 已生成。纯前端+文档改动，无后端/契约变化。
+- 部署：Web 重建 dist（已构建），服务端无需重启。
