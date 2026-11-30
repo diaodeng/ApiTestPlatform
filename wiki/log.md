@@ -4187,3 +4187,26 @@ updated: 2026-11-30
 - 兼容性：configure_snow.py 项目根定位候选含 HERE/.. 与 HERE/../server 两级，移动后已确认无需改代码。
 - 教训：临时脚本先斩后奏散落根目录是 git status 污染与凭证误入库风险的双重来源；整目录忽略比逐文件白名单可靠，但代价是"正式代码绝不能放进被忽略目录"这条反向约束必须写进 AGENTS.md 防呆。
 - 待用户提交：git rm --cached 的删除暂存 + .gitignore/AGENTS.md 修改。
+
+## 2026-11-30 SN无项目工单报障人组合归属规则写入阿里云
+
+- 背景：84 条 SN 无项目工单按 prod 同工单号实际归属对照，location+报障人组合可唯一确定 37 条（Guest 3 条剔除、Tengku/George Zipagan 歧义 12 条不配）；报障人单独判断全部不需要（组合已够），符合"现有字段优先、不唯一才叠加报障人"原则。
+- 改动：阿里云 `ticket.sync.automation` 的 ticketFieldRules.rules 由 6 条追加 34 条 location+reporterName 组合规则（contains+and 写法与既有规则一致，moduleId=0），目标 projectId 全部对齐现有 projectMappings；纯配置无代码改动。
+- 验证：40 条 condition 本地真实求值器语法全通过；样例命中/不命中行为正确；落库读回 40 条 enabled=true。
+- 备份：原配置 /tmp/ticket_sync_automation_backup_fieldrules.json（阿里云端）；脚本 server/temp/prod_sync/apply_field_rules_aliyun.py（幂等按名去重）。
+- 教训：组合唯一性是历史统计（部分 n=1），无自动失效提醒，需定期用 prod 对照模拟脚本复检；analyze/simulate 系列脚本含 prod 凭证仅存 server/temp 不入库。
+
+## 2026-11-30 阿里云工单原数据清理（重拉验证归属规则前清库）
+
+- 操作（用户确认）：删除 SN 工单 1405 条及关联 ticket_event/ticket_message/ticket_status_history 各 1405 行、sys_ai_task_execution 关联工单记录 433 行（source_type in ticket/snow_pull_auto_category）；复核全部清零。
+- 不动项：sys_config（70 行，projectMappings/ticketFieldRules 40 条规则/凭证等全保留）、ticket_version 82 条（版本字典，first_ticket_id 与现存工单零关联）、embedding_record（来源不明不碰）。
+- 备份：/tmp/ticket_repull_backup_20261130.sql.gz（5.3MB gzip，mysqldump 5 表，Dump completed 校验通过）。可恢复：gzip -dc | mysql apitest。
+- 教训：①脚本文件名带 .sql.gz 但实际是纯文本（mysqldump stdout 直写文件未接 gzip 管道），校验逻辑按 gzip 走导致误判"备份不完整"；②gzip -f 压缩已含 .gz 后缀的文件会生成 .gz.gz，rename 时注意；③旧版 mysqldump 不支持 --set-gtid-purged 参数。
+- 目的：重跑 SN 同步验证新增 34 条 location+报障人组合归属规则的匹配效果。
+
+## 2026-11-30 模块映射配置更新后本地重放回填工单模块
+
+- 背景：用户更新阿里云 moduleMappings（新增 POS-管理端/客户端/销售回传/促销等 moduleCode）时同步已完成，41 条单的 ticketModle 快照在旧配置下未解析出模块。
+- 方案：本地重放——导出工单 efm.ticketModle 快照+现值、moduleMappings、hrm_module 全表（1328 单），本地 sqlite 内存库灌模块表，用真实 resolve_module_by_ticket_modle 按 detect_fields 同口径（resolved>mapped>空）重算；41 条全部为"无模块→设新模块"，0 改值 0 清空；带现值校验回写 41 条成功 0 跳过。
+- 关键坑：①本地重放必须 import 前设 DB_TYPE=sqlite（BaseModel 的 sqlite 兼容分支把显式主键降级+自增 id，否则 create_all 组合主键 autoincrement 编译失败）；②hrm_module 表无 del_flag 列；③cur_module_name 有值但 module_id=None 是拉取时 ticketModle 文本直写 module_name、解析未命中所致，非异常。
+- 口径保证：重放与同步共用同一解析器代码，未来模块映射变更可复用此三脚本（export_module_replay_input / replay_module_resolution / apply_module_replay_updates）。
