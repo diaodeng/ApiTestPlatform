@@ -93,6 +93,7 @@ class TicketLightAiService:
         "- 用户咨询、操作问题、需求如此、重复工单通常不是系统真实问题。\n"
         "- 代码缺陷、配置错误、数据异常、接口异常、性能问题通常是真实问题。\n"
         "- 细分问题类型只能从 problemPatterns 候选中选择；没有明确匹配时留空。\n"
+        "- moduleName 只能从 moduleOptions 候选中精确选择（按候选名称原文输出）；没有明确匹配时留空，绝不自造模块名。\n"
         "- 工单未关闭或没有处理结论时，rootCauseType、solutionType、resolutionCode 可以留空。\n"
         "- confidence 使用 0 到 1 的小数。"
     )

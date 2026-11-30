@@ -76,6 +76,7 @@
 - 翻译、AI 分类、群推送三行带"总开关"，总开关关闭时该行所有场景开关置灰且不生效；AI 提取和自动识别/拉日志/AI 分析没有总开关，场景开关独立生效。
 - 定时任务参数中指定的 automation 配置优先于本表（页面有提示）。
 - 状态变更触发的 AI 重归类（`runOnStatusChange`、`statusChangeForceReclassify`、`statusChangeTriggerStatuses`）不属于入库场景，仍在"⑥ AI 分类统计配置"卡片内维护。
+- **AI 分类的模块名白名单**（2026-11-30 起）：⑥ 分类时会把模块候选清单（`moduleOptions`）注入提示词，AI 返回的模块名只接受候选内名称——命中 hrm_module 字典的落字典名并同步解析 `module_id`/`module_code`，命中扩展候选（如店务/价签等非字典业务模块名）只落模块名快照，候选外一律放弃模块回填；已有模块值（关键词链/规则落名）优先保留，`force_reclassify` 强制重归类时才允许 AI 改写。候选清单 = hrm_module 启用字典去重名称 ∪ `aiClassification.moduleOptions` 扩展名单（页面 ⑥ 卡片提示词之外的字段，留空=仅用字典名）。
 
 ## 一点一、自动化关注范围（总闸门）
 

@@ -881,6 +881,7 @@ class TicketSyncConfigService:
             "runOnSnowPull": False,
             "statusChangeTriggerStatuses": [],
             "statusChangeForceReclassify": False,
+            "moduleOptions": [],
         }
 
     # --- migrated from TicketSyncService._normalize_stat_option_rows ---
@@ -1134,6 +1135,10 @@ class TicketSyncConfigService:
             "statusChangeForceReclassify": bool(
                 source.get("statusChangeForceReclassify", source.get("status_change_force_reclassify", False))
             ),
+            # AI 分类模块候选扩展名单：店务/价签/WMS 等不在 hrm_module 字典里的业务模块名（字符串列表）
+            "moduleOptions": cls.normalize_ai_classification_module_options(
+                source.get("moduleOptions", source.get("module_options"))
+            ),
             "providerCode": str(source.get("providerCode") or source.get("provider_code") or "").strip(),
             "modelName": str(source.get("modelName") or source.get("model_name") or "").strip(),
             "promptCode": str(
@@ -1149,6 +1154,25 @@ class TicketSyncConfigService:
         }
 
     # --- migrated from TicketSyncService._normalize_ai_classification_status_triggers ---
+
+    @classmethod
+    def normalize_ai_classification_module_options(cls, value: Any) -> list[str]:
+        """
+        归一化 AI 分类模块候选扩展名单（moduleOptions）。
+
+        实现过程：仅接受字符串列表，逐项去空白、去空串、去重（保持原顺序）；
+        非列表输入回退空列表（空列表=不注入扩展候选，仅用 hrm_module 字典名）。
+        :param value: 原始配置值。
+        :return: 模块候选扩展名称列表。
+        """
+        if not isinstance(value, list):
+            return []
+        names: list[str] = []
+        for item in value:
+            text = str(item or "").strip()
+            if text and text not in names:
+                names.append(text)
+        return names
 
     @classmethod
     def normalize_ai_classification_status_triggers(cls, value: Any) -> list[str]:

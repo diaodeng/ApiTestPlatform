@@ -1,10 +1,13 @@
-﻿from datetime import datetime
+﻿import re
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from module_hrm.entity.do.module_do import HrmModule
+from module_hrm.enums.enums import QtrDataStatusEnum
 from modules.ticket.dao.ticket_dao import TicketDao
 from modules.ticket.entity.do.ticket_do import Ticket, TicketComment
 from modules.ticket.service.ai.ticket_image_recognition_service import TicketImageRecognitionService
@@ -207,13 +210,18 @@ class TicketAutoClassificationService:
         :return: (最新工单对象, 分类摘要)
         """
         stat_options = config.get("statClassification") if isinstance(config.get("statClassification"), dict) else {}
+        stat_options = dict(stat_options)
         if isinstance(stat_options.get("problemPatterns"), list):
-            stat_options = dict(stat_options)
             stat_options["problemPatterns"] = [
                 item
                 for item in stat_options["problemPatterns"]
                 if not isinstance(item, dict) or item.get("enabled") is not False
             ]
+        # 模块候选注入：AI 分类时 moduleName 只能从候选清单中选择，规避自由文本导致的模块名变体。
+        # 候选来源 = hrm_module 启用字典去重名称 ∪ aiClassification.moduleOptions 扩展名单。
+        module_options = cls.build_module_options(db, ai_config)
+        if module_options:
+            stat_options["moduleOptions"] = module_options
         logger.info(
             f"工单AI分类统计调用轻量AI: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
             f"provider_code={str(ai_config.get('providerCode') or '').strip() or '-'}, "
@@ -297,7 +305,6 @@ class TicketAutoClassificationService:
             "categoryName": "category_name",
             "issueTypeId": "issue_type_id",
             "issueTypeName": "issue_type_name",
-            "moduleName": "module_name",
             "severity": "severity",
             "rootCauseType": "root_cause_type",
             "solutionType": "solution_type",
@@ -318,6 +325,51 @@ class TicketAutoClassificationService:
             value = result_payload.get(result_key)
             if value not in (None, ""):
                 update_data[db_field] = value
+        # AI 模块名按候选白名单校验后回填： moduleName 不走 field_map（自由文本会污染模块名口径），
+        # 只接受模块字典/扩展候选内的名称；命中时顺带解析 module_id/module_code。
+        # 覆盖保护口径：仅保护规则/字典落名或人工维护的模块名；规则未命中时原样透传的
+        # SN 原始模块文本（module_name == 外部快照 ticketModle）不构成"已归类"，
+        # AI 兜底应可覆盖它（B/C 类票全部走 AI 兜底的输出约定）。
+        ai_module_name = str(result_payload.get("moduleName") or "").strip()
+        if ai_module_name:
+            current_module_name = str(getattr(ticket, "module_name", "") or "").strip()
+            extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
+            raw_external_module = str(
+                (extra_data.get("external_field_mapping") or {}).get("ticketModle") or ""
+            ).strip()
+            is_raw_passthrough = bool(
+                current_module_name and current_module_name == raw_external_module
+            )
+            if current_module_name and not is_raw_passthrough and not force_reclassify:
+                logger.info(
+                    f"AI分类模块名跳过回填: ticket_id={ticket.ticket_id}, "
+                    f"已有module_name={current_module_name!r} 优先保留, AI返回={ai_module_name!r}"
+                )
+            else:
+                resolved_module = cls.resolve_ai_module(
+                    db,
+                    ai_module_name,
+                    candidate_options=module_options,
+                    project_id=getattr(ticket, "project_id", None),
+                )
+                overwrite_reason = (
+                    "原样透传文本,允许AI覆盖" if is_raw_passthrough else "模块为空,直接回填"
+                )
+                if resolved_module is not None:
+                    update_data["module_name"] = resolved_module["module_name"]
+                    # 非字典扩展名解析不到 module_id：只落模块名快照，不空写 module_id/module_code
+                    if resolved_module["module_id"] is not None:
+                        update_data["module_id"] = resolved_module["module_id"]
+                        update_data["module_code"] = resolved_module["module_code"]
+                    logger.info(
+                        f"AI分类模块名回填: ticket_id={ticket.ticket_id}, "
+                        f"moduleName={resolved_module['module_name']!r}, 口径={overwrite_reason}"
+                    )
+                else:
+                    logger.info(
+                        f"AI分类模块名不在候选内，放弃模块回填: "
+                        f"ticket_id={ticket.ticket_id}, moduleName={ai_module_name!r}"
+                    )
         if "issue_type_id" in update_data:
             update_data["classification_source"] = "ai"
             update_data["classification_rule_id"] = ""
@@ -349,6 +401,105 @@ class TicketAutoClassificationService:
             f"solution_type={result_payload.get('solutionType') or '-'}, "
             f"problem_pattern={result_payload.get('problemPatternName') or '-'}"
         )
+        # 成功路径必须显式返回 (ticket, summary)：本方法在 HEAD 上缺失 return（存量缺陷），
+        # 同步主链路不消费返回值所以未暴露，批量重归类/补跑等解包调用方会拿到 None 直接 TypeError。
+        return ticket, {
+            "skipped": False,
+            "category": str(result_payload.get("categoryName") or ""),
+            "issueType": str(result_payload.get("issueTypeName") or ""),
+            "moduleName": str(update_data.get("module_name") or ""),
+            "isProblem": bool(result_payload.get("isProblem")),
+        }
+
+    @classmethod
+    def build_module_options(cls, db: Session, ai_config: dict[str, Any] | None = None) -> list[str]:
+        """
+        构建 AI 分类的模块候选清单（moduleName 白名单，规避自由文本导致的模块名变体）。
+
+        实现过程：
+        1. 取 hrm_module 启用模块的去重名称（字典名是回填 module_id 的唯一依据）；
+        2. 合并 aiClassification.moduleOptions 扩展名单（店务/价签/WMS 等不在字典里的业务模块名），
+           扩展名只约束 AI 输出与 module_name 快照，不参与 module_id 解析；
+        3. 排序去重，保证注入提示词的候选顺序稳定（利于模型输出与结果比对复现）。
+        :param db: 数据库会话
+        :param ai_config: aiClassification 配置段
+        :return: 模块候选名称列表（空列表=不注入候选，AI moduleName 保持旧行为）
+        """
+        rows = (
+            db.query(HrmModule.module_name)
+            .filter(HrmModule.status == QtrDataStatusEnum.normal.value)
+            .distinct()
+            .all()
+        )
+        names = {str(row[0] or "").strip() for row in rows}
+        names.discard("")
+        extra_config = ai_config if isinstance(ai_config, dict) else {}
+        extra_options = extra_config.get("moduleOptions")
+        if isinstance(extra_options, list):
+            names.update(str(item or "").strip() for item in extra_options if str(item or "").strip())
+        return sorted(names)
+
+    @classmethod
+    def resolve_ai_module(
+        cls,
+        db: Session,
+        module_name: str,
+        candidate_options: list[str] | None = None,
+        project_id: int | None = None,
+    ) -> dict[str, Any] | None:
+        """
+        校验并解析 AI 返回的模块名（白名单闭环：字典名或候选名才放行，其余丢弃）。
+
+        实现过程：
+        1. 归一化比较（去空白 + 统一小写，与关键词链 normalize 口径一致）在 hrm_module 字典中找候选；
+        2. 字典命中时优先取与工单同项目的模块记录（同名模块按项目隔离的场景），
+           解析返回 module_id/module_code/module_name（统一落字典名，消除命名变体）；
+        3. 字典未命中但名称命中候选清单（店务/价签等扩展名）→ 只回传模块名（module_id 保持原值不动）；
+        4. 都未命中 → 返回 None，调用方放弃模块回填；
+        5. 候选清单为空（未启用候选注入）→ 保持旧行为：模块名原样放行（不解析 id），兼容未配置环境。
+        :param db: 数据库会话
+        :param module_name: AI 返回的模块名
+        :param candidate_options: 注入提示词的模块候选清单（与 build_module_options 输出一致）
+        :param project_id: 工单所属项目（用于同名模块的项目级消歧）
+        :return: {"module_id", "module_code", "module_name"} 或 None
+        """
+        text = str(module_name or "").strip()
+        if not text:
+            return None
+        # 归一化比较：去空白 + 统一小写（与关键词链 normalize 口径一致，容忍模型输出的大小写/空格抖动）
+        compact = re.sub(r"\s+", "", text.lower())
+        rows = (
+            db.query(HrmModule)
+            .filter(HrmModule.status == QtrDataStatusEnum.normal.value)
+            .all()
+        )
+        matches = [
+            row
+            for row in rows
+            if str(row.module_name or "").strip()
+            and re.sub(r"\s+", "", str(row.module_name).lower()) == compact
+        ]
+        if matches:
+            if project_id:
+                same_project = [row for row in matches if getattr(row, "project_id", None) == project_id]
+                if same_project:
+                    matches = same_project
+            row = matches[0]
+            return {
+                "module_id": row.module_id,
+                "module_code": str(row.module_code or "").strip(),
+                "module_name": str(row.module_name or "").strip(),
+            }
+        candidates = [str(item or "").strip() for item in (candidate_options or []) if str(item or "").strip()]
+        if not candidates:
+            # 未启用候选注入的旧配置：保持旧行为，模块名原样放行（不解析 id）
+            return {"module_id": None, "module_code": "", "module_name": text}
+        candidate_compact = {re.sub(r"\s+", "", item.lower()) for item in candidates}
+        if compact in candidate_compact:
+            # 非字典扩展名（如"价签 ESL"）：只放行模块名快照，不动 module_id
+            return {"module_id": None, "module_code": "", "module_name": text}
+        return None
+
     @classmethod
     async def build_ticket_comment_context_async(
         cls, db: AsyncSession, *, ticket_id: int, limit: int = 30

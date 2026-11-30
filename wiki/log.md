@@ -4142,3 +4142,17 @@ updated: 2026-11-29
 - 验证：server pytest 80 passed（新增对象数组清洗 4 用例+prompt 契约 2 用例）；client_new pytest 13 passed（新增 4 用例）；ruff 通过；前端 build:prod 通过；**用本次 prod 失败现场（task_2077128203062272 两轮 result.json）端到端验证：新清洗规则后校验全部通过**（若当时已具备该能力本次任务可救回）。
 - 部署：服务端重启 + 前端 dist + Agent（client_new）重打包。
 - 教训：①"输出严格按 schema"不等于模型知道 schema——契约必须把结构写进 prompt 或指读 schema 文件，且要覆盖全部链路（模板选择是可选增强不是契约本体）；②同链路多入口（弹窗/追问/自动化）共享约束时，新增请求参数必须逐入口核对透传，漏一处就是静默行为分叉；③失败诊断/纠错指令的违规收集必须与正式解析链同口径（先清洗再收集），否则把可自愈偏差列为阻塞项，误导人工排查方向（本次排查初期就被错误信息带偏，以为是三类漂移全阻塞）。
+
+## 2026-11-30 阿里云工单模块映射L1+AI分类模块白名单L2（仅部署阿里云，prod代码随分支但未部署）
+- 背景：SN拉取工单的模块归属无规律可循导致未归类。三轮数据分析结论：①SN子分类（u_dfi_subcategory→ticketModle）与prod模块间存在高纯度映射（≥75%纯度11对、覆盖627子分类票的34%、期望准确86%）；②AI分类链路 moduleName 是自由文本、载荷候选无模块字典，是prod模块名变体（POS-客户端/POS - 客户端并存）的根因之一。
+- L1（纯配置）：阿里云 moduleMappings 21→30条，新增9对高纯度子分类→模块 + 修正 Shelf-Label 落名（新数据9/12推翻此前1:1拍板）。标准名口径=有字典编码用字典名、非字典用prod主导字面量，每对只落一个名。
+- L2（代码+配置）：AI分类模块白名单闭环。改动：ticket_auto_classification_service 注入 moduleOptions 候选（hrm_module字典名∪aiClassification.moduleOptions扩展名单）+ 回填白名单校验（resolve_ai_module：归一化大小写/空格比较→字典命中解析 module_id/module_code（优先同项目），扩展名只落快照不空写id，候选外丢弃，无候选保持旧行为）+ 已有模块值不被AI覆盖（force_reclassify除外）；ticket_light_ai_service 默认提示词补模块约束行；ticket_sync_config_service aiClassification 归一化白名单收编 moduleOptions。阿里云配置：runOnSnowPull=true + moduleOptions 15条扩展名单 + DB提示词 moduleName 行改为候选选择。
+- 验证：新增逻辑单测9/9（fake session）、既有门控+契约测试28 passed、ruff通过（config_service 14个E501为存量）；部署后三服务RUNNING、startup complete、当日日志零ERROR（fastapi.err里sqlglot缺失与pull_source缺列为11-28/29历史遗留，DDL补列后已不复现）。
+- 部署：scp三个py文件到阿里云 ~/qtr/api/... + supervisor重启fastapi/celery-worker/celery-beat + 两段SQL（提示词/配置）；直写库即时生效（load_sync_config每次直查DB无缓存）。回滚备份 ~/sys_config_automation_backup_20261130.txt。
+- 教训：①先写测试再收尾——单测立刻抓到大小写抖动漏归一和"候选外任意名放行"两个真bug，fake session需区分实体查询与列查询；②改共享配置段前先查归一化白名单，未知键会被静默丢弃（moduleOptions首版就被normalize吞掉）；③生产库直查列差异比看报错日志可靠——pull_source"缺列"报错实为DDL补列前的历史日志，误判会白跑一趟。
+
+## 2026-11-30 阿里云AI分类跑通三件套：密钥换绑+存量补跑+存量return缺失修复
+- 密钥根因与修复：阿里云 sys_ai_provider 的 api_key/observability 密文是从 prod 复制的，用 prod JWT_SECRET_KEY 加密（Fernet按环境JWT密钥派生），阿里云解不开导致AI分类161条尝试全败。修复=脚本内存中 prod密钥解密→阿里云密钥重加密→仅回写密文（9个Provider+1条observability，明文不落盘），复核9/9用阿里云密钥可解。
+- 存量补跑：nohup 后台脚本串行调 run_auto_ticket_ai_classification（占坑+成功门控内建），进程存活；⚠️日志路径基于 cwd（log_dir=os.getcwd()/logs），须在可写目录运行（sudo缓存期过期无法root跑）。
+- 存量缺陷修复：_execute_classification 成功路径缺 return（HEAD 即缺失），同步主链路不消费返回值故未暴露，但批量重归类/补跑等解包调用方拿到 None 直接 TypeError（本次补跑全量 FAIL 假象即此）。补 return (ticket, {skipped:False,...})。教训：①"补跑全FAIL"别急着怀疑AI链路——loguru 日志显示分类成功回填完成，False 是调用方解包；②排查时 str(exc) 无堆栈误导定位，首次跑批必须带 traceback。
+- 附带收获：B1 收编2对低门槛子分类规则（moduleMappings 32条）；顺带发现并修复了批量重归类功能的同一炸点。
