@@ -8,6 +8,13 @@ updated: 2026-12-01
 
 # 操作日志
 
+## [2026-12-01] BUGFIX | 容器启动装 uv 清华镜像 403 改用阿里云 PyPI 镜像
+
+- 现象：dev 容器启动执行 `start.sh` 时 `pip3 install -U uv` 报 `HTTP error 403 while getting .../uv-0.13.10-py3-none-manylinux_2_17_x86_64...whl`，`set -e` 使启动中断（同为 dev 容器 502 场景，与当日种子导入修复相互独立）。
+- 根因：清华 PyPI 镜像站对包文件下载限流/拒绝（索引页可访问、wheel 本体 403），非凭证或网络问题。
+- 修复：`server/start.sh` 第 38 行 pip 源由 `pypi.tuna.tsinghua.edu.cn/simple` 改为 `mirrors.aliyun.com/pypi/simple/`，与脚本内 apt 已用阿里云 debian-archive 归档源的口径一致；阿里云端同路径 wheel 实测 200。
+- 部署：需同步 start.sh 到部署机并重启容器；后续注意 uv sync 的依赖下载源由 pyproject/uv 配置决定，与本次 pip 源无关。
+
 ## [2026-12-01] BUGFIX | 种子导入模块 scripts→config 迁移（修复 2e96e8fc 目录治理误伤导致 dev 容器启动崩溃 502）
 
 - 现象：dev 环境（192.168.100.12 容器 qtr-api）部署最新代码后 `https://qtr.tinkerlab.top:8200/prod-api/*` 全部 502；容器日志实锤 `ModuleNotFoundError: No module named 'scripts'`，supervisor 反复拉起失败进 FATAL；容器内依赖（fastapi 0.162.5/starlette 1.10.0/pydantic 2.14.3/orjson 3.13.0）完好，与同日 orjson/框架升级无关。

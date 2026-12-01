@@ -35,7 +35,8 @@ fi
 echo "系统依赖安装完成。。。"
 
 echo "开始安装 uv..."
-/usr/local/bin/pip3 install -U uv -i https://pypi.tuna.tsinghua.edu.cn/simple
+# 清华镜像站会限流导致包文件下载 403（索引可访问、wheel 被拒），改用阿里云 PyPI 镜像，与上方 apt 归档源同站。
+/usr/local/bin/pip3 install -U uv -i https://mirrors.aliyun.com/pypi/simple/
 echo "uv 安装完成"
 
 echo "开始安装应用依赖。。。"
