@@ -386,6 +386,7 @@ POS/SCO 建议在自定义提示词中明确写成“收银机机台编号”，
 
 要点与注意事项：
 
+- **任务登记**：拉取功能需配合「定时任务」页登记的任务执行：任务注册键 `module_task.scheduler_maintenance.pull_service_now_ticket_sync`（下拉可搜"ServiceNow 工单拉取"），调度周期建议 5~15 分钟。
 - **增量不用 state 过滤**：默认按 `sys_updated_on` 时间窗增量，保证工单关闭（state 变为 Resolved/Closed/Cancelled）那一跳也能被拉到。查询覆盖（queryOverride）非空时整体替换默认窗口条件，仅用于全量补数/自定义过滤，日常增量不要填 state 排除条件。
 - **全量/历史补数**：临时把某表"查询覆盖"改为宽松条件（如 `sys_created_on>=2026-01-01 00:00:00`）并开启"强制同步"，跑完恢复配置。
 - **字段映射**：留空使用内置默认映射（`number→ticketNo`、`short_description→title`、`description→description`、`sys_created_on→createTime`、`caller_id→reporterName`、`caller_id.email→reporterEmail`、`requested_for→reporterName`、`requested_for.email→reporterEmail`、`request_item.requested_for→reporterName`（sc_task 申请人在父单 RITM 上，dot-walk 获取）、`request_item.requested_for.email→reporterEmail`、`assigned_to→currentAssigneeName`、`assigned_to.email→currentAssigneeEmail`、`assignment_group→internalOwner`、`u_dfi_subcategory→ticketModle`、`state→ticketStatus`；incident 无 requested_for、sc_task 无 caller_id，空值自动跳过，申请人/报障人统一落报告人）；拉取白名单含 `u_site`/`location`/`requested_for`，统一加 `sysparm_display_value=true` 返回显示文本。优先级按 SN 数字编码映射为内部 P 码（1→P0、2→P1、3→P2、4→P3、5→P3，可通过 `snowPull.priorityMappings` 覆盖）。**门店接入（零代码）**：在字段映射加 `u_site→ticketStore`（门店名+编码，如 `1434 Island Lodge (SEHK-1434F)`）；**商家接入（零代码）**：加 `location→ticketVender`（大区+品牌，如 `Hong Kong - 7-Eleven`）再在项目映射配关键词。
@@ -430,7 +431,7 @@ POS/SCO 建议在自定义提示词中明确写成“收银机机台编号”，
 - **双轨口径**：有 SN 拉取标记的单（`extra_data.service_now_pull`）走完整入库管线（状态映射/人员规则/快照去重/后处理全复用）；legacy 历史单只做终态回刷（仅改 status 一个字段）——SN 标准状态只有 New/In Progress/On Hold/Resolved/Closed/Canceled 六档，无法表达多维表格侧的业务细粒度状态，只认终态可防"客户验收 Pending"（wait_verify）被 SN 的 Resolved 打粗。
 - **状态映射**：对账与拉取共用「状态映射」（statusMappings）配置；SN 标准状态文本（如 `Closed`→closed、`Resolved`→待用户反馈）直接加映射条目即可，与多维表格侧的中文状态关键词（如"10. 返回 DFI 工單"）互不冲突（等值匹配）。
 - **审计留痕**：对账直改状态会写工单状态历史（操作人 system，备注 SN对账原因）并在 `extra_data.snowReconcile` 留档（前后状态/原因/时间）；任务日志输出 probedCount/syncedCount/legacyClosedCount/missingSetCount。
-- **调度建议**：独立定时任务「ServiceNow 工单对账」（`reconcile_service_now_ticket_sync`），建议每天 1 次或数小时 1 次；上线先保持演练模式跑几天确认差集。
+- **调度建议**：独立定时任务「ServiceNow 工单对账」（任务注册键 `module_task.scheduler_maintenance.reconcile_service_now_ticket_sync`，「定时任务」页下拉可搜"ServiceNow 工单对账"），建议每天 1 次或数小时 1 次；上线先保持演练模式跑几天确认差集。
 - **注意**：候选状态里建议包含"待用户反馈"（返给用户后还能追到已关闭）；已关闭/已驳回等终态单不参与对账（无需重复回刷）。
 
 ---

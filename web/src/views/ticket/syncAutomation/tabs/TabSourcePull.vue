@@ -620,6 +620,10 @@
                       active-text="开"
                       inactive-text="关"
                     />
+                    <div class="switch-inline-desc__text">
+                      启用后需在「定时任务」页登记对应定时任务才会拉取：任务注册键选
+                      module_task.scheduler_maintenance.pull_service_now_ticket_sync（下拉可搜"ServiceNow 工单拉取"）
+                    </div>
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
@@ -761,6 +765,11 @@
                     />
                     <div class="switch-inline-desc__text">
                       按工单号反查 SN 真实状态，回刷已离开拉取过滤范围的工单（返给用户/关闭/改组后拉取链路看不到）
+                    </div>
+                    <div class="switch-inline-desc__text">
+                      启用后需在「定时任务」页登记对应定时任务才会执行：任务注册键选
+                      module_task.scheduler_maintenance.reconcile_service_now_ticket_sync（下拉可搜"ServiceNow 工单对账"），
+                      建议每天 1 次或数小时 1 次；上线先保持演练模式
                     </div>
                   </el-form-item>
                 </el-col>
