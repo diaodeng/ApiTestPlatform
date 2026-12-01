@@ -8,6 +8,14 @@ updated: 2026-12-01
 
 # 操作日志
 
+## [2026-12-01] PERF | 工单同步配置页二期：首屏请求按页签拆分 + ①.6 大下拉虚拟化
+
+- 需求：一期（bca52c2e）解决渲染瓶颈后，onMounted 仍并发 11+ 请求；二期拆请求并把 ①.6 每行 2 个数百项字典下拉虚拟化。
+- 请求拆分实测口径：el-tab-pane 的 lazy 只惰性渲染模板、组件 onMounted 在页签首次激活才触发（BackendLogConfigCard 自带 onMounted 因此天然页签级）——但主组件 onMounted 的 11 个请求仍全在首屏。改法：el-tabs 加 name + @tab-change，首屏只保留 loadConfig/push-options/AI 选项/工作流状态 4 类；remote+SN 凭证→来源与拉取、群成员状态→通知任务、auto-category stats→操作、趋势枚举→统计与分类，各带 loadedTabNames 幂等标记。两处特殊：①趋势枚举被 ①.6 字典复用，挪到 openFieldRuleDialog 弹窗打开时加载（函数自带幂等守卫，与统计页签双入口安全）；②日志拉取两套 hook 配置与主保存完全独立（独立 API+独立保存按钮，已核实 useSyncConfig 不碰），挪到 openLogPullDialog 只拉一次。首屏实测 13 条资源记录（其中业务接口 6 个，getInfo/getRouters 为框架级）。
+- ①.6 下拉：el-select 每行渲染全量 el-option（342 模块 × 行数），换 el-select-v2 虚拟滚动——⚠️ 前提核实：EP 2.10.7 的 select-v2 支持 allowCreate+filterable（defaults.mjs 实证），且**根元素无 el-select-v2 专属类名**（dist/index.css 零命中，复用 el-select 类），DOM 探测要用行为验证（虚拟列表只渲染 11 个可见项）而非类名。回显不受影响（options 数据恒传入）。
+- 验证：生产构建通过；dev 实测首屏 6 业务请求；逐页签首切新增请求与设计一一对应（来源与拉取 2 凭证、统计与分类 2 字典、通知任务群成员、操作分类统计）；①.6 弹窗 select-v2 虚拟下拉 11 项可见渲染正常；⑦ 弹窗打开时拉 external/storage 两套配置。测试行已清理未保存。
+- 部署：Web 重建 dist。三期（未做）：index.vue 按页签拆组件。
+
 ## [2026-12-01] REFACTOR | 工单同步配置页瘦身：表格类卡片收敛为摘要卡+设置弹窗（一期）
 
 - 需求：配置页所有卡片内容平铺展开，页面长、进页慢；分析定案（方案 A+C）——表格类卡片收敛为"状态摘要 + 设置弹窗"，大段说明文字改标题旁问号提示，二期再做请求按页签拆分，三期拆文件。

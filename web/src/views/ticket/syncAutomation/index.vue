@@ -10,8 +10,8 @@
     </section>
 
     <div class="config-tabs-wrap">
-      <el-tabs>
-        <el-tab-pane label="入库流程" lazy>
+      <el-tabs @tab-change="handleConfigTabChange">
+        <el-tab-pane label="入库流程" name="入库流程" lazy>
           <el-card shadow="never" class="config-card mt16">
             <template #header>
               <div class="card-header">
@@ -429,7 +429,7 @@
                   plain
                   size="small"
                   class="card-setting-btn"
-                  @click="fieldRuleDialogVisible = true"
+                  @click="openFieldRuleDialog"
                 >
                   设置
                 </el-button>
@@ -500,42 +500,32 @@
                       </el-table-column>
                       <el-table-column label="项目" width="180">
                         <template #default="scope">
-                          <el-select
+                          <!-- 项目字典量较大，用虚拟滚动 select-v2（支持 filterable+allow-create），避免每行挂载全量 option -->
+                          <el-select-v2
                             v-model="scope.row.projectId"
+                            :options="fieldRuleProjectOptions"
                             filterable
                             allow-create
                             default-first-option
                             clearable
                             placeholder="不写"
                             style="width: 100%"
-                          >
-                            <el-option
-                              v-for="item in fieldRuleProjectOptions"
-                              :key="item.value"
-                              :label="item.label"
-                              :value="item.value"
-                            />
-                          </el-select>
+                          />
                         </template>
                       </el-table-column>
                       <el-table-column label="模块" width="180">
                         <template #default="scope">
-                          <el-select
+                          <!-- 模块字典数百条，用虚拟滚动 select-v2，避免每行挂载全量 option -->
+                          <el-select-v2
                             v-model="scope.row.moduleId"
+                            :options="fieldRuleModuleOptions"
                             filterable
                             allow-create
                             default-first-option
                             clearable
                             placeholder="不写"
                             style="width: 100%"
-                          >
-                            <el-option
-                              v-for="item in fieldRuleModuleOptions"
-                              :key="item.value"
-                              :label="item.label"
-                              :value="item.value"
-                            />
-                          </el-select>
+                          />
                         </template>
                       </el-table-column>
                       <el-table-column label="门店编码/名称" min-width="160">
@@ -1286,7 +1276,7 @@
                   plain
                   size="small"
                   class="card-setting-btn"
-                  @click="logPullDialogVisible = true"
+                  @click="openLogPullDialog"
                 >
                   日志拉取设置
                 </el-button>
@@ -2544,7 +2534,7 @@
             </el-form>
           </el-card>
         </el-tab-pane>
-        <el-tab-pane label="来源与拉取" lazy>
+        <el-tab-pane label="来源与拉取" name="来源与拉取" lazy>
           <el-card shadow="never" class="config-card mt16">
             <template #header>
               <div class="card-header">
@@ -3535,7 +3525,7 @@
           <!-- 后端日志探查配置（AI 取证扩展）：独立读写 sys_config ticket.logPull.backendLog -->
           <BackendLogConfigCard />
         </el-tab-pane>
-        <el-tab-pane label="评论同步" lazy>
+        <el-tab-pane label="评论同步" name="评论同步" lazy>
           <el-card shadow="never" class="config-card mt16">
             <template #header>
               <div class="card-header">
@@ -3748,7 +3738,7 @@
             </el-form>
           </el-card>
         </el-tab-pane>
-        <el-tab-pane label="通知任务" lazy>
+        <el-tab-pane label="通知任务" name="通知任务" lazy>
           <el-card shadow="never" class="config-card mt16">
             <template #header>
               <div class="card-header">
@@ -4670,7 +4660,7 @@
             </el-form>
           </el-card>
         </el-tab-pane>
-        <el-tab-pane label="统计与分类" lazy>
+        <el-tab-pane label="统计与分类" name="统计与分类" lazy>
           <el-alert
             title="统计结果不写入快照表。任务运行时按当前工单数据聚合；同一历史区间在工单后续状态变化后可能得到不同结果。"
             type="warning"
@@ -5520,7 +5510,7 @@
             />
           </el-card>
         </el-tab-pane>
-        <el-tab-pane label="操作" lazy>
+        <el-tab-pane label="操作" name="操作" lazy>
           <el-card shadow="never" class="config-card mt16">
             <template #header>
               <div class="card-header">
@@ -7988,21 +7978,63 @@
       });
   }
 
+  // === 页签数据懒加载（二期优化）===
+  // 首屏只加载"入库流程"页签必需的数据；其余页签的数据在首次激活该页签时再拉，
+  // 记录页签是否已加载过，避免重复请求（各加载函数自身幂等，双保险）。
+  const loadedTabNames = ref({});
+  // 页签名 → 数据加载动作映射
+  const tabDataLoaders = {
+    // 来源与拉取：远端同步链接凭证 + SN 拉取凭证
+    来源与拉取: () => {
+      loadRemoteCredentialOptions();
+      loadSnowCredentialOptions();
+    },
+    评论同步: () => {},
+    通知任务: () => {
+      loadMemberSyncStatus();
+    },
+    // 统计与分类：自定义趋势指标条件枚举（项目/模块字典；①.6 弹窗打开时也会按需加载，函数自带幂等守卫）
+    统计与分类: () => {
+      ensureCustomTrendEnumOptions();
+    },
+    操作: () => {
+      handleLoadAutoCategoryStats();
+    },
+  };
+  /** 页签切换：首次激活时拉取该页签专属数据（el-tabs tab-change 事件） */
+  function handleConfigTabChange(tabName) {
+    if (!tabName || loadedTabNames.value[tabName]) return;
+    loadedTabNames.value[tabName] = true;
+    const loader = tabDataLoaders[tabName];
+    if (loader) loader();
+  }
+
+  // === 惰性打开需要按需加载数据的弹窗（二期优化：非首屏必需的请求不在 onMounted 发） ===
+  // ①.6 字段归属规则弹窗：项目/模块字典按需加载（ensureCustomTrendEnumOptions 自带幂等守卫，失败可重试）
+  function openFieldRuleDialog() {
+    ensureCustomTrendEnumOptions();
+    fieldRuleDialogVisible.value = true;
+  }
+  // ⑦ 日志拉取设置弹窗：存储/外部接口两套独立配置按需加载（只拉一次）；这两套配置有各自独立保存按钮，主"保存配置"不依赖
+  const logPullConfigLoaded = ref(false);
+  function openLogPullDialog() {
+    if (!logPullConfigLoaded.value) {
+      logPullConfigLoaded.value = true;
+      logPullExternalLoadConfig();
+      logPullStorageLoadConfig();
+    }
+    logPullDialogVisible.value = true;
+  }
+
   onMounted(() => {
+    // 首屏仅保留"入库流程"页签必需请求：主配置、推送选项（⑦ 卡片通知渠道）、AI 选项（③④⑤⑥ 卡片）、工作流状态（④b/⑧ 触发状态）
+    loadedTabNames.value['入库流程'] = true;
     loadConfig().then(() => {
       preloadModelOptions();
     });
-    loadRemoteCredentialOptions();
-    loadSnowCredentialOptions();
     loadPushOptions();
-    loadMemberSyncStatus();
     loadAiOptions();
     loadWorkflowStatuses();
-    handleLoadAutoCategoryStats();
-    logPullExternalLoadConfig();
-    logPullStorageLoadConfig();
-    // 趋势指标条件枚举选项（项目/模块字典），失败允许重试
-    ensureCustomTrendEnumOptions();
   });
 </script>
 
