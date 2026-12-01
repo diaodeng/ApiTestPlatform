@@ -1,0 +1,575 @@
+/*
+ * 工单同步配置页样式（三期拆分自 index.vue 的 scoped 样式块）
+ * - 全局加载：页签已拆分为子组件（tabs/*.vue），scoped 无法穿透子组件；
+ * - 类名唯一性：card-header/config-card/action-bar/page-intro 已加 sync- 前缀防全局碰撞，
+ *   其余类名为本页特有命名，可直接全局；
+ * - :deep() 已剥壳（全局样式无需 scoped 穿透语法），页面根前缀选择器天然限定作用域；
+ * - .config-dialog/.condition-help-* 为 append-to-body 弹层专用，不能加页面根前缀。
+ */
+
+.ticket-sync-automation-page {
+  background: linear-gradient(180deg, rgba(248, 250, 252, 0.96), rgba(255, 255, 255, 1));
+  padding-bottom: 72px;
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  align-self: stretch;
+  box-sizing: border-box;
+  /* 必须用 clip 而不是 hidden：hidden 会把 overflow-y 变成 auto，本元素变成滚动容器，
+     导致底部 sync-action-bar 的 position: sticky 失效（按钮悬在内容末尾而非吸附视口底部）；
+     clip 只做裁剪、不产生滚动容器，横向滚动防护与 sticky 吸底两者兼得。 */
+  overflow-x: clip;
+}
+
+/* 页签容器：块级 + 允许收缩，避免 flex 主轴撑出横向滚动 */
+.config-tabs-wrap {
+  width: 100%;
+  min-width: 0;
+  display: block;
+}
+
+.config-tabs-wrap .el-tabs__content {
+  overflow: hidden;
+}
+
+.config-tabs-wrap .el-tab-pane {
+  min-width: 0;
+}
+
+.ticket-sync-automation-page .el-form,
+.ticket-sync-automation-page .el-row,
+.ticket-sync-automation-page .el-col,
+.ticket-sync-automation-page .el-card,
+.ticket-sync-automation-page .el-card__body {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.ticket-sync-automation-page .el-form-item {
+  width: 100%;
+  margin-bottom: 18px;
+}
+
+.ticket-sync-automation-page .el-form-item__content {
+  min-width: 0;
+  width: 100%;
+}
+
+.ticket-sync-automation-page .el-input,
+.ticket-sync-automation-page .el-select,
+.ticket-sync-automation-page .el-input-number,
+.ticket-sync-automation-page .el-date-editor,
+.ticket-sync-automation-page .el-textarea {
+  width: 100%;
+}
+
+/* ---- 自适应与紧凑化 ---- */
+
+/* 表格撑宽根治：表格本体宽度受限，超宽列由 el-table 内部横向滚动，不再把页面撑宽 */
+.ticket-sync-automation-page .el-table,
+.config-dialog .el-table {
+  width: 100% !important;
+  max-width: 100%;
+}
+
+.ticket-sync-automation-page .el-table__inner-wrapper,
+.config-dialog .el-table__inner-wrapper {
+  max-width: 100%;
+}
+
+/* 页签导航紧凑 */
+.config-tabs-wrap .el-tabs__nav-wrap::after {
+  height: 1px;
+}
+
+/* 卡片间距紧凑：mt16 → 视觉 12px */
+.ticket-sync-automation-page .sync-config-card {
+  border-radius: 10px;
+}
+
+.ticket-sync-automation-page .sync-config-card .el-card__body {
+  padding: 14px 16px;
+}
+
+/* 表单项间距紧凑 */
+.ticket-sync-automation-page .el-form-item {
+  margin-bottom: 12px;
+}
+
+.ticket-sync-automation-page .el-form-item__label {
+  padding-bottom: 2px;
+}
+
+/* 分隔线上下间距紧凑 */
+.ticket-sync-automation-page .el-divider--horizontal {
+  margin: 14px 0 12px;
+}
+
+/* 提示条紧凑 */
+.ticket-sync-automation-page .el-alert {
+  padding: 6px 12px;
+}
+
+.ticket-sync-automation-page .el-alert__description {
+  margin-top: 2px;
+}
+
+/* mt16 在本页统一收紧为 12px */
+.ticket-sync-automation-page .mt16,
+.ticket-sync-automation-page .mt16 {
+  margin-top: 12px;
+}
+
+/* 弹窗内表单：窄屏降为单列（覆盖 Element Plus 的百分比列宽，需同时覆盖 width） */
+@media (max-width: 768px) {
+  .config-dialog .el-col {
+    max-width: 100%;
+    flex: 0 0 100%;
+    width: 100%;
+  }
+
+  .config-dialog .el-form-item {
+    margin-bottom: 10px;
+  }
+}
+
+/* 弹窗遮罩下页面禁止滚动 */
+.config-dialog .el-dialog {
+  margin-bottom: 4vh;
+}
+
+.sync-page-intro {
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.96), rgba(241, 245, 249, 0.92));
+  padding: 18px 20px;
+  margin-bottom: 16px;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.04);
+}
+
+.sync-page-intro__eyebrow {
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--el-color-primary);
+  margin-bottom: 8px;
+  font-weight: 700;
+}
+
+.sync-page-intro__title {
+  margin: 0;
+  font-size: 22px;
+  line-height: 1.35;
+  color: var(--el-text-color-primary);
+}
+
+.sync-page-intro__desc {
+  margin: 10px 0 0;
+  font-size: 14px;
+  line-height: 1.8;
+  color: var(--el-text-color-secondary);
+  max-width: 100%;
+}
+
+.sync-config-card {
+  border-radius: 12px;
+  width: 100%;
+}
+
+.sync-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  font-weight: 600;
+}
+
+.sync-card-header .el-tag {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+.mapping-blocks {
+  display: grid;
+  gap: 12px;
+}
+
+.stat-config-grid {
+  display: grid;
+  gap: 16px;
+}
+
+.stat-config-section {
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  padding: 12px;
+  background: #fff;
+}
+
+.stat-config-section__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+  font-weight: 600;
+}
+
+/* 旧分类候选清单编辑区 */
+.category-candidate-tip {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  margin-bottom: 8px;
+  line-height: 1.5;
+}
+
+.category-candidate-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+  min-height: 24px;
+}
+
+.category-candidate-tag {
+  /* 标签由列表统一控制间距，去除 el-tag 默认外边距 */
+  margin-right: 0;
+}
+
+.category-candidate-empty {
+  font-size: 12px;
+  color: var(--el-text-color-placeholder);
+}
+
+.category-expand-switch {
+  display: flex;
+  align-items: center;
+}
+
+.category-expand-help {
+  margin-left: 4px;
+  color: var(--el-text-color-secondary);
+  cursor: help;
+}
+
+/* ①.5 人员映射「工单条件」表头问号提示：表头内联对齐，tooltip 内容限宽防止超长撑屏 */
+.condition-help-icon {
+  margin-left: 4px;
+  color: var(--el-text-color-secondary);
+  cursor: help;
+  vertical-align: middle;
+}
+
+.condition-help-tip {
+  max-width: 360px;
+  line-height: 1.6;
+
+  p {
+    margin: 0 0 4px;
+  }
+}
+
+.priority-route-list {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+}
+
+.priority-route-item {
+  border: 1px dashed var(--el-border-color);
+  border-radius: 10px;
+  padding: 10px;
+  background: var(--el-fill-color-blank);
+}
+
+/* 条件路由表达式行：与上方渠道选择行留出间距 */
+.priority-route-condition-row {
+  margin-top: 8px;
+}
+
+.mention-rule-block {
+  width: 100%;
+}
+
+.mention-rule-block__desc {
+  color: var(--el-text-color-secondary);
+  margin-bottom: 10px;
+  line-height: 1.5;
+}
+
+.mapping-section {
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 10px;
+  padding: 14px;
+  background: #fff;
+}
+
+.mapping-title {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.mapping-desc {
+  color: var(--el-text-color-secondary);
+  margin-bottom: 10px;
+  line-height: 1.5;
+}
+
+.switch-inline-desc {
+  margin-bottom: 0;
+}
+
+.switch-inline-desc__text {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--el-text-color-secondary);
+}
+
+.form-help-text--section {
+  margin-top: -6px;
+  margin-bottom: 8px;
+}
+
+.sync-action-bar {
+  display: flex;
+  gap: 12px;
+  justify-content: flex-end;
+  margin-top: 16px;
+  position: sticky;
+  bottom: 0;
+  z-index: 20;
+  padding: 14px 0 4px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.96));
+  backdrop-filter: blur(8px);
+}
+
+.mt16 {
+  margin-top: 16px;
+}
+
+.condition-help-popover {
+  max-width: 680px;
+  max-height: 520px;
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 1.6;
+  padding-right: 4px;
+}
+
+.condition-help-title {
+  font-weight: 600;
+  font-size: 14px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+.condition-help-subtitle {
+  font-weight: 600;
+  font-size: 13px;
+  margin-top: 12px;
+  margin-bottom: 6px;
+}
+
+.condition-help-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.condition-help-table th,
+.condition-help-table td {
+  padding: 4px 8px;
+  border: 1px solid var(--el-border-color-lighter);
+  text-align: left;
+  vertical-align: top;
+}
+
+.condition-help-table th {
+  background: var(--el-fill-color-light);
+  font-weight: 500;
+}
+
+.condition-help-table code {
+  background: var(--el-fill-color);
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.condition-help-fields td code {
+  margin: 0 2px;
+  display: inline-block;
+}
+
+.condition-help-fields td {
+  line-height: 2;
+}
+
+.condition-help-note {
+  margin-top: 10px;
+  padding: 6px 8px;
+  background: var(--el-color-warning-light-9);
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--el-color-warning-dark-2);
+  line-height: 1.5;
+}
+
+/* 日志拉取外部接口配置样式 */
+.env-groups-container {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.env-group-card {
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 8px;
+  padding: 16px;
+  background: var(--el-bg-color);
+}
+
+.env-group-header {
+  display: flex;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.env-group-actions {
+  margin-left: auto;
+}
+
+.env-items-table {
+  margin-bottom: 0;
+}
+
+.env-group-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--el-border-color-lighter);
+}
+
+.env-default-item {
+  margin-bottom: 0;
+}
+
+.env-default-item .el-form-item__label {
+  font-weight: normal;
+  color: var(--el-text-color-regular);
+}
+
+.ftp-config-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  width: 100%;
+}
+/* 场景 × 步骤 开关总表 */
+.scene-matrix-table {
+  width: 100%;
+}
+
+.scene-matrix-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.scene-matrix-hint {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  line-height: 1.4;
+  margin-top: 2px;
+}
+
+/* 连接覆盖折叠区与解析预览 */
+.override-collapse {
+  width: 100%;
+  border: 1px dashed var(--el-border-color);
+  border-radius: 8px;
+  padding: 0 12px;
+  box-sizing: border-box;
+}
+
+.override-collapse .el-collapse-item__header {
+  height: 40px;
+}
+
+.override-collapse__title {
+  font-weight: 600;
+  margin-right: 12px;
+}
+
+.override-collapse__hint {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.connection-preview-table {
+  width: 100%;
+}
+
+.connection-preview-cell {
+  word-break: break-all;
+  line-height: 1.4;
+}
+
+/* 卡片头部设置按钮（靠右） */
+.card-setting-btn {
+  margin-left: auto;
+}
+
+/* 摘要卡片（设置入口卡片的内容概览） */
+.card-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.card-summary-item {
+  border: 1px dashed var(--el-border-color);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--el-fill-color-blank);
+}
+
+.card-summary-item__label {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.card-summary-item__value {
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+  line-height: 1.5;
+}
+
+/* 配置弹窗：内容区限宽滚动，避免撑出横向滚动 */
+.config-dialog {
+  max-width: 96vw;
+}
+
+.config-dialog .el-dialog__body {
+  max-height: 72vh;
+  overflow-y: auto;
+  padding-top: 10px;
+}
+
+.config-dialog__tip {
+  margin-right: 12px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}

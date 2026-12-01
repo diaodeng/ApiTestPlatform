@@ -8,6 +8,15 @@ updated: 2026-12-01
 
 # 操作日志
 
+## [2026-12-01] REFACTOR | 工单同步配置页三期：index.vue 按页签拆组件（8608 行 → 父 2947 + 6 子组件）
+
+- 目标：index.vue 单文件 8608 行难维护，按页签拆为 tabs/ 下 6 个子组件（入库流程 2726 / 来源与拉取 1192 / 评论同步 415 / 通知任务 1125 / 统计与分类 1052 / 操作 580 行），父组件只留页壳、根级弹窗（①映射/⑦日志拉取/群消息）、action-bar 与全部脚本。
+- 架构：**脚本零搬迁**——全部状态/方法留在父组件，`provide('syncAutomationCtx', {...184 个绑定 + remoteFormRef})` 一次性下发；子组件 `inject` 后按名解构（解构 ref/computed/函数仍是同一实例，跨页签共享状态不变），模板从 index.vue 原样搬运零改写，标识符解析语义与拆分前一致。远端同步链接表单的模板 ref 经 ctx 传回父组件（保存前 clearValidate 校验链路保持）。
+- CSS：scoped 样式无法穿透子组件，整体外置 `tabs/sync-automation.css` 全局加载；碰撞类名统一加 sync- 前缀（card-header→sync-card-header、config-card→sync-config-card、action-bar→sync-action-bar、page-intro→sync-page-intro，模板+CSS 同步改）；`:deep()` 剥壳（全局无需穿透语法）；`.config-dialog`/`.condition-help-*` 是 append-to-body 弹层专用不能加页面根前缀。
+- 两个坑：①拆分脚本把 `el-tab-pane` 壳连同内容一起替换导致页签导航丢失、内容平铺——pane 壳必须保留、只替换内部内容；②pane 内容换成子组件后，EP el-tabs"默认选第一个 pane"的隐式行为首屏不稳定（首次加载无激活页签），显式 `v-model="activeConfigTab"`（初始 '入库流程'）修复。
+- 验证：生产构建通过；dev 实测（81 端口本实例，⚠️80 端口是用户旧实例勿混淆）——首屏自动激活入库流程、6 页签逐一切换内容完整、子组件内 3 弹窗 + 父组件根级 2 弹窗 + 来源与拉取 2 映射弹窗 + 统计枚举弹窗全开、保存/刷新按钮在位、HelpTip 在位、select-v2 虚拟下拉正常、Vue errorHandler + window.onerror 全程零错误、页签懒加载请求与二期设计一致。曾出现"首激活挂起无任何报错"假象，对照实验证明是自动化点击时机过早的偶发，用户真实时序（5s 稳定后）两种路径均稳定复现通过。
+- 工具：一次性拆分脚本 `server/scripts/split_sync_tabs.mjs`（gitignore，保留备查）。部署：Web 重建 dist，无服务端变更。
+
 ## [2026-12-01] PERF | 工单同步配置页二期：首屏请求按页签拆分 + ①.6 大下拉虚拟化
 
 - 需求：一期（bca52c2e）解决渲染瓶颈后，onMounted 仍并发 11+ 请求；二期拆请求并把 ①.6 每行 2 个数百项字典下拉虚拟化。
