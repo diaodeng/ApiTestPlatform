@@ -50,10 +50,10 @@ dev = [
 ]
 
 [tool.uv]
-index-url = "https://pypi.tuna.tsinghua.edu.cn/simple"
-# 临时豁免：2026-10-13 清华镜像 TLS 证书过期导致 uv sync 报 certificate expired，
-# 镜像续期证书后应移除本行恢复证书校验。
-allow-insecure-host = ["pypi.tuna.tsinghua.edu.cn"]
+# 2026-12-01 由清华源切换为阿里云源：清华镜像对包文件下载间歇性 403（索引可访问、wheel 被拒，
+# 无官方公告，按出口 IP/UA 动态限流），同一 wheel 阿里云端实测 200。uv.lock 内固化了镜像 URL，
+# 改源后必须重新 uv lock（版本不变，仅 URL 换源），否则 uv sync --frozen 仍按旧清华地址下载。
+index-url = "https://mirrors.aliyun.com/pypi/simple/"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

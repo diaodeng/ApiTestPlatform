@@ -8,6 +8,14 @@ updated: 2026-12-01
 
 # 操作日志
 
+## [2026-12-01] BUGFIX | PyPI 镜像源整体由清华切换为阿里云（pip + uv.lock 全量换源）
+
+- 现象：换 pip 源后容器启动继续失败——`uv sync --frozen` 下载 quickjs wheel 仍走清华源报 403。根因：`uv.lock` 每个发行版固化了 registry URL（3033 处），`--frozen` 原样使用，pip 的 `-i` 管不到 uv；真正源头是 `pyproject.toml` `[tool.uv] index-url`。
+- 修复：`pyproject.toml` index-url 改 `https://mirrors.aliyun.com/pypi/simple/`，同时移除 2026-10-13 清华 TLS 证书过期时加的 `allow-insecure-host` 豁免（阿里源证书正常）；`uv lock` 重新生成，diff 3033 行对称增删、全部包版本号零变化（纯换源）、清华源零残留；报 403 的 quickjs wheel 阿里云端实测 206。
+- 清华 403 定性：官方新闻页无 PyPI 相关公告；实测其对 `/packages/` 文件下载有 UA 维度 403 规则（Mozilla/python-requests 确定性拒、pip/curl/无UA 放行），本次事故请求为 pip UA 且同 URL 本机通、部署机 403 → 判定为按出口 IP/频率的动态限流（容器反复重启全量拉依赖易触发），间歇性、无公告、自动解除。
+- 教训：镜像源要换就一处定源——`[tool.uv] index-url` 才是唯一事实源，pip `-i`、apt 源只是局部；`uv.lock` 固化 URL 意味着"改配置不重锁"等于没改。换源后必须 `uv lock` 并核对 diff 仅 URL 变化、版本零漂移。
+- 部署：dev 容器拉取后重启即可（start.sh + pyproject + uv.lock 三个文件同属本次改动）；上次只改 start.sh 的提交（0d2c2423）不完整，以本提交为准。
+
 ## [2026-12-01] BUGFIX | 容器启动装 uv 清华镜像 403 改用阿里云 PyPI 镜像
 
 - 现象：dev 容器启动执行 `start.sh` 时 `pip3 install -U uv` 报 `HTTP error 403 while getting .../uv-0.13.10-py3-none-manylinux_2_17_x86_64...whl`，`set -e` 使启动中断（同为 dev 容器 502 场景，与当日种子导入修复相互独立）。
