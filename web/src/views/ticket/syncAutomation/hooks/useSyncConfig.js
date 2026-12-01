@@ -303,6 +303,20 @@ export function useSyncConfig(proxy) {
         overrideApplyWindow: true,
         priorityMappings: [],
       commentSync: { enabled: false, includeWorkNotes: false },
+      // 对账段：按工单号反查 SN 真实状态回刷失联工单（与后端 default_service_now_reconcile_config 同构）
+      reconcile: {
+        enabled: false,
+        dryRun: true,
+        candidateStatuses: [
+          'pending', 'processing', 'handle_one', 'pending_one', 'processing_one',
+          'processing_two', 'wait_dev', 'dev_done', 'wait_release', 'wait_verify', 'wait_user',
+        ],
+        missingStatus: 'wait_user',
+        batchSize: 50,
+        minAgeMinutes: 30,
+        legacyEnabled: true,
+        legacyFinalStatuses: ['closed'],
+      },
       tables: [
           { table: 'incident', enabled: true, queryOverride: '', fieldMappings: [], requiredFields: [] },
           { table: 'sc_task', enabled: false, queryOverride: '', fieldMappings: [], requiredFields: [] },
@@ -813,6 +827,21 @@ export function useSyncConfig(proxy) {
         enabled: Boolean(snowPull.commentSync?.enabled),
         includeWorkNotes: Boolean(snowPull.commentSync?.includeWorkNotes),
       },
+      // 对账段回填：候选状态/终态名单是字符串码列表（支持扩展状态码，不在基础枚举内）
+      reconcile: {
+        enabled: Boolean(snowPull.reconcile?.enabled),
+        dryRun: snowPull.reconcile?.dryRun !== false,
+        candidateStatuses: Array.isArray(snowPull.reconcile?.candidateStatuses)
+          ? snowPull.reconcile.candidateStatuses.map((item) => String(item || '').trim()).filter(Boolean)
+          : [],
+        missingStatus: String(snowPull.reconcile?.missingStatus || '').trim(),
+        batchSize: Number(snowPull.reconcile?.batchSize || 50),
+        minAgeMinutes: Number(snowPull.reconcile?.minAgeMinutes ?? 30),
+        legacyEnabled: snowPull.reconcile?.legacyEnabled !== false,
+        legacyFinalStatuses: Array.isArray(snowPull.reconcile?.legacyFinalStatuses)
+          ? snowPull.reconcile.legacyFinalStatuses.map((item) => String(item || '').trim()).filter(Boolean)
+          : [],
+      },
       tables: defaultSnowTables.map((defaultRow) => {
         const row = snowTablesByTable[defaultRow.table] || {}
         return {
@@ -852,6 +881,8 @@ export function useSyncConfig(proxy) {
         ? ticketAssignments.rules.map((rule) => ({
             name: String(rule?.name || '').trim(),
             condition: String(rule?.condition || '').trim(),
+            // 状态槽位（可选）：命中规则时覆盖状态映射结果，支持扩展状态码
+            status: String(rule?.status || '').trim(),
             currentAssignee: normalizeAssignmentSlot(rule?.currentAssignee),
             firstLine: normalizeAssignmentSlot(rule?.firstLine),
             internalOwner: normalizeAssignmentSlot(rule?.internalOwner),
@@ -1601,6 +1632,21 @@ export function useSyncConfig(proxy) {
           enabled: Boolean(payload.snowPull?.commentSync?.enabled),
           includeWorkNotes: Boolean(payload.snowPull?.commentSync?.includeWorkNotes),
         },
+        // 对账段归一化：候选/终态状态码去重、数值夹取（与后端 normalize_service_now_reconcile_config 同口径）
+        reconcile: {
+          enabled: Boolean(payload.snowPull?.reconcile?.enabled),
+          dryRun: payload.snowPull?.reconcile?.dryRun !== false,
+          candidateStatuses: Array.isArray(payload.snowPull?.reconcile?.candidateStatuses)
+            ? Array.from(new Set(payload.snowPull.reconcile.candidateStatuses.map((item) => String(item || '').trim()).filter(Boolean)))
+            : [],
+          missingStatus: String(payload.snowPull?.reconcile?.missingStatus || '').trim(),
+          batchSize: Math.min(Math.max(Number(payload.snowPull?.reconcile?.batchSize || 50), 1), 200),
+          minAgeMinutes: Math.min(Math.max(Number(payload.snowPull?.reconcile?.minAgeMinutes ?? 30), 0), 1440),
+          legacyEnabled: payload.snowPull?.reconcile?.legacyEnabled !== false,
+          legacyFinalStatuses: Array.isArray(payload.snowPull?.reconcile?.legacyFinalStatuses)
+            ? Array.from(new Set(payload.snowPull.reconcile.legacyFinalStatuses.map((item) => String(item || '').trim()).filter(Boolean)))
+            : [],
+        },
       }
       // 工单→人员映射归一化：剥离 UI 辅助字段 mode，槽位仅保留 {userId, email}（与后端归一化同口径）。
       const normalizeAssignmentSlotPayload = (slot) => ({
@@ -1620,11 +1666,13 @@ export function useSyncConfig(proxy) {
               .map((rule) => ({
                 name: String(rule?.name || '').trim(),
                 condition: String(rule?.condition || '').trim(),
+                // 状态槽位（可选）：命中规则时覆盖状态映射结果（后端规则 > statusMappings）
+                status: String(rule?.status || '').trim(),
                 currentAssignee: normalizeAssignmentSlotPayload(rule?.currentAssignee),
                 firstLine: normalizeAssignmentSlotPayload(rule?.firstLine),
                 internalOwner: normalizeAssignmentSlotPayload(rule?.internalOwner),
               }))
-              .filter((rule) => rule.currentAssignee.userId || rule.currentAssignee.email || rule.firstLine.userId || rule.firstLine.email || rule.internalOwner.userId || rule.internalOwner.email)
+              .filter((rule) => rule.status || rule.currentAssignee.userId || rule.currentAssignee.email || rule.firstLine.userId || rule.firstLine.email || rule.internalOwner.userId || rule.internalOwner.email)
           : [],
       }
       // 工单字段归属规则归一化：规则行平铺 assignments（与后端 normalize 同口径），全空规则剔除。
@@ -2082,6 +2130,7 @@ export function useSyncConfig(proxy) {
     form.ticketAssignments.rules.push({
       name: '',
       condition: '',
+      status: '',
       currentAssignee: emptySlot(),
       firstLine: emptySlot(),
       internalOwner: emptySlot(),

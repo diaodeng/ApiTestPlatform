@@ -8,6 +8,15 @@ updated: 2026-12-01
 
 # 操作日志
 
+## [2026-12-01] FEATURE | SN 工单对账（snowPull.reconcile）+ 人员规则状态槽位
+
+- 需求：SN 工单返给用户/关闭/改组后离开 queryOverride 过滤范围（prod 实锤 `stateNOT IN6,7,8` + 组过滤），拉取链路永远看不到，内部状态冻结在工作态到不了终态。方案讨论三轮定稿：按工单号 `numberIN` 反查 SN 真实状态回刷（方案 B'），双轨口径防状态打粗。
+- 关键实证（全程只读）：INC00001912630 按号反查 `state=Closed`（组/处理人照实返回，无视过滤）；prod 存量 INC/SCTASK 6718 条中 6701 条 sync_scene=bitable_pull（含 sourceSystem 推断），现有 `resolve_service_now_conflict` skip 策略已在保护——**方案讨论中计划新增的 externalSyncConflictPolicy 不需要实施**（曾误判存量单为 external_sync 推送桥来源）；SN API state 是 6 档标准状态，"10. 返回 DFI 工單"等业务文本来自多维表格桥自己的状态字典，与 statusMappings 等值匹配零冲突。sys_choice 接口 403，用逐 state 码查样本的方法拿到完整词汇表。
+- 实现：新增对账子服务 `ticket_service_now_reconcile_service.py`（候选收集双轨 LIKE 分流 / numberIN 分批反查 / snowPull 来源走 `sync_single_record` 完整管线、legacy 来源仅终态直改 status+状态历史+snowReconcile 审计、反查不到置 missingStatus、dryRun 演练零写库）；配置段 `snowPull.reconcile` 全配置化（normalize_service_now_reconcile_config）；任务 `reconcile_service_now_ticket_sync`（docstring 契约测试通过）。拉取服务两私有方法改公开（`sync_single_record`/`request_service_now_records`，按工程规范外部调用不得 `_` 前缀）。人员规则（ticketAssignments）新增可选 status 槽位：归一化允许"仅状态无人员"规则、resolve 返回 statusOverride、detect_fields 应用处覆盖（规则 > statusMappings）；前端规则表加状态列（allow-create 支持扩展状态码）。
+- 前端：snowPull 卡新增对账段 8 项配置（候选/兜底状态用 allow-create select 兼容 handle_one 等扩展码）；useSyncConfig 默认值/回填/保存三处同步（保存键列表教训已对齐——reconcile 与 rules.status 都进了保存归一化，防漏键回弹）。生产构建通过。
+- 测试：新增 test_ticket_service_now_reconcile.py 14 例（配置归一化/分批反查/missing 与 legacy 终态 dry-run/状态槽位/入口跳过）；既有 86 例全绿（assignments/pull/job 契约）。
+- 部署欠账：服务端重启 + dist 重建 + prod 需先 git pull；对账默认关闭，启用需配置开关 + 登记定时任务；上线先 dryRun 观察差集。遗留：statusMappings 死条目 `'1线处理'→pending_one`（与 →handle_one 关键词重复、永不命中）由用户自行清理；"待一线处理"状态码（handle_one vs pending_one）由用户配置决定。
+
 ## [2026-12-01] BUGFIX | PyPI 镜像源整体由清华切换为阿里云（pip + uv.lock 全量换源）
 
 - 现象：换 pip 源后容器启动继续失败——`uv sync --frozen` 下载 quickjs wheel 仍走清华源报 403。根因：`uv.lock` 每个发行版固化了 registry URL（3033 处），`--frozen` 原样使用，pip 的 `-i` 管不到 uv；真正源头是 `pyproject.toml` `[tool.uv] index-url`。

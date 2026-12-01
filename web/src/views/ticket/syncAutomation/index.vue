@@ -294,6 +294,39 @@
                           />
                         </template>
                       </el-table-column>
+                      <el-table-column width="160">
+                        <template #header>
+                          <span>状态槽位</span>
+                          <el-tooltip placement="top" :persistent="false">
+                            <template #content>
+                              <div class="condition-help-tip">
+                                <p>可选：命中规则时把工单状态置为该状态码，优先于状态映射（statusMappings）结果；</p>
+                                <p>留空则状态走原映射逻辑不动；支持扩展状态码（可手动输入，如 handle_one）；</p>
+                                <p>典型用法：条件 current_assignee_name == ''（SN 用户返回后 Assigned to 清空）→ 状态置待一线处理 + 当前处理人槽位补一线人员。</p>
+                              </div>
+                            </template>
+                            <el-icon class="condition-help-icon"><QuestionFilled /></el-icon>
+                          </el-tooltip>
+                        </template>
+                        <template #default="scope">
+                          <el-select
+                            v-model="scope.row.status"
+                            placeholder="留空不改状态"
+                            clearable
+                            filterable
+                            allow-create
+                            default-first-option
+                            style="width: 100%"
+                          >
+                            <el-option
+                              v-for="item in ticketStatusOptions"
+                              :key="item.value"
+                              :value="item.value"
+                              :label="`${item.label} (${item.value})`"
+                            />
+                          </el-select>
+                        </template>
+                      </el-table-column>
                       <el-table-column
                         v-for="role in assignmentRoleSlots"
                         :key="`assignment-role-${role.key}`"
@@ -2955,6 +2988,141 @@
                     />
                     <div class="switch-inline-desc__text">
                       全量补数用：配合某表查询覆盖放宽条件后开启，跑完恢复
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-divider content-position="left">SN 工单对账（失联回刷）</el-divider>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="启用对账">
+                    <el-switch
+                      v-model="form.snowPull.reconcile.enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="switch-inline-desc__text">
+                      按工单号反查 SN 真实状态，回刷已离开拉取过滤范围的工单（返给用户/关闭/改组后拉取链路看不到）
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="演练模式">
+                    <el-switch
+                      v-model="form.snowPull.reconcile.dryRun"
+                      :disabled="!form.snowPull.reconcile.enabled"
+                      inline-prompt
+                      active-text="是"
+                      inactive-text="否"
+                    />
+                    <div class="switch-inline-desc__text">
+                      开启时只记录将对账出的动作不写库，观察差集无误杀后再关
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="候选状态">
+                    <el-select
+                      v-model="form.snowPull.reconcile.candidateStatuses"
+                      :disabled="!form.snowPull.reconcile.enabled"
+                      multiple
+                      filterable
+                      allow-create
+                      default-first-option
+                      placeholder="仅这些状态的 SN 来源工单参与对账"
+                      style="width: 100%"
+                    >
+                      <el-option
+                        v-for="item in ticketStatusOptions"
+                        :key="item.value"
+                        :value="item.value"
+                        :label="`${item.label} (${item.value})`"
+                      />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="兜底状态">
+                    <el-select
+                      v-model="form.snowPull.reconcile.missingStatus"
+                      :disabled="!form.snowPull.reconcile.enabled"
+                      clearable
+                      filterable
+                      allow-create
+                      default-first-option
+                      placeholder="SN 反查不到工单时置入的状态，留空跳过"
+                      style="width: 100%"
+                    >
+                      <el-option
+                        v-for="item in ticketStatusOptions"
+                        :key="item.value"
+                        :value="item.value"
+                        :label="`${item.label} (${item.value})`"
+                      />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="单批反查条数">
+                    <el-input-number
+                      v-model="form.snowPull.reconcile.batchSize"
+                      :disabled="!form.snowPull.reconcile.enabled"
+                      :min="1"
+                      :max="200"
+                      style="width: 100%"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="保护期(分钟)">
+                    <el-input-number
+                      v-model="form.snowPull.reconcile.minAgeMinutes"
+                      :disabled="!form.snowPull.reconcile.enabled"
+                      :min="0"
+                      :max="1440"
+                      style="width: 100%"
+                    />
+                    <div class="switch-inline-desc__text">
+                      最近更新过的单跳过本轮对账，防与拉取链路竞态误判
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="legacy单参与">
+                    <el-switch
+                      v-model="form.snowPull.reconcile.legacyEnabled"
+                      :disabled="!form.snowPull.reconcile.enabled"
+                      inline-prompt
+                      active-text="是"
+                      inactive-text="否"
+                    />
+                    <div class="switch-inline-desc__text">
+                      无 SN 拉取标记的历史单（多维表格等来源）是否参与对账
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="legacy终态名单">
+                    <el-select
+                      v-model="form.snowPull.reconcile.legacyFinalStatuses"
+                      :disabled="!form.snowPull.reconcile.enabled || !form.snowPull.reconcile.legacyEnabled"
+                      multiple
+                      filterable
+                      allow-create
+                      default-first-option
+                      placeholder="legacy 单仅当 SN 状态映射结果落在名单内才回刷"
+                      style="width: 100%"
+                    >
+                      <el-option
+                        v-for="item in ticketStatusOptions"
+                        :key="item.value"
+                        :value="item.value"
+                        :label="`${item.label} (${item.value})`"
+                      />
+                    </el-select>
+                    <div class="switch-inline-desc__text">
+                      默认只认已关闭：防止 SN 粗粒度状态把多维表格维护的细粒度状态（如待验证）打粗
                     </div>
                   </el-form-item>
                 </el-col>

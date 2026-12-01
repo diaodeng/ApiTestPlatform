@@ -475,7 +475,85 @@ class TicketSyncConfigService:
                 # 内部工作日志（work_notes）默认关：SN 侧内部讨论敏感
                 "includeWorkNotes": False,
             },
+            # 对账段：按工单号反查 SN 真实状态，回刷"已离开拉取过滤范围"的失联工单
+            # （queryOverride 过滤掉的单拉取链路永远看不到，靠对账闭环到终态）。详见对账子服务。
+            "reconcile": cls.default_service_now_reconcile_config(),
         }
+
+    @classmethod
+    def default_service_now_reconcile_config(cls) -> dict[str, Any]:
+        """
+        构建 ServiceNow 对账（snowPull.reconcile）默认配置。
+
+        双轨口径：snowPull 来源单（extra_data 含 service_now_pull 标记）全量状态回刷；
+        多维表格等 legacy 来源单仅终态回刷（防 SN 标准状态把业务细粒度状态打粗）。
+
+        :return: 对账配置默认值。
+        """
+        return {
+            # 总开关：默认关（上线灰度用）
+            "enabled": False,
+            # 演练模式：true 只记录将对账出的动作不写库，观察差集准确后再关
+            "dryRun": True,
+            # 参与对账的内部状态白名单（候选状态）；不在名单内的单不反查
+            "candidateStatuses": [
+                "pending",
+                "processing",
+                "handle_one",
+                "pending_one",
+                "processing_one",
+                "processing_two",
+                "wait_dev",
+                "dev_done",
+                "wait_release",
+                "wait_verify",
+                "wait_user",
+            ],
+            # SN 反查不到工单（被删除等极端场景）时置入的状态；留空则跳过不置态
+            "missingStatus": "wait_user",
+            # numberIN 单批工单号数（控制 URL 长度）
+            "batchSize": 50,
+            # 保护期（分钟）：最近更新过的单跳过本轮对账，防与拉取链路竞态误判
+            "minAgeMinutes": 30,
+            # legacy 来源单（无 service_now_pull 标记）是否参与对账
+            "legacyEnabled": True,
+            # legacy 来源单仅当状态映射结果落在该名单内才回刷（默认只认终态，
+            # 防止 SN 粗粒度状态覆盖多维表格维护的业务细粒度中间态）
+            "legacyFinalStatuses": ["closed"],
+        }
+
+    @classmethod
+    def normalize_service_now_reconcile_config(cls, value: Any) -> dict[str, Any]:
+        """
+        归一化 ServiceNow 对账配置。
+
+        :param value: 原始配置（可能为空或结构不完整）。
+        :return: 带默认值与类型约束的配置。
+        """
+        source = value if isinstance(value, dict) else {}
+        merged = {**cls.default_service_now_reconcile_config(), **source}
+        merged["enabled"] = SyncUtil.to_bool(merged.get("enabled"), False)
+        merged["dryRun"] = SyncUtil.to_bool(merged.get("dryRun"), True)
+        # 候选状态白名单：只保留非空状态码并去重
+        statuses: list[str] = []
+        raw_statuses = merged.get("candidateStatuses") if isinstance(merged.get("candidateStatuses"), list) else []
+        for item in raw_statuses:
+            status_code = str(item or "").strip()
+            if status_code and status_code not in statuses:
+                statuses.append(status_code)
+        merged["candidateStatuses"] = statuses
+        merged["missingStatus"] = str(merged.get("missingStatus") or "").strip()
+        merged["batchSize"] = min(max(SyncUtil.safe_int(merged.get("batchSize")) or 50, 1), 200)
+        merged["minAgeMinutes"] = min(max(SyncUtil.safe_int(merged.get("minAgeMinutes")) or 30, 0), 1440)
+        merged["legacyEnabled"] = SyncUtil.to_bool(merged.get("legacyEnabled"), True)
+        legacy_statuses: list[str] = []
+        raw_legacy = merged.get("legacyFinalStatuses") if isinstance(merged.get("legacyFinalStatuses"), list) else []
+        for item in raw_legacy:
+            status_code = str(item or "").strip()
+            if status_code and status_code not in legacy_statuses:
+                legacy_statuses.append(status_code)
+        merged["legacyFinalStatuses"] = legacy_statuses
+        return merged
 
     # --- migrated from TicketSyncService._default_group_push_config ---
 
@@ -1562,6 +1640,8 @@ class TicketSyncConfigService:
             "enabled": SyncUtil.to_bool(raw_comment_sync.get("enabled"), False),
             "includeWorkNotes": SyncUtil.to_bool(raw_comment_sync.get("includeWorkNotes"), False),
         }
+        # 对账段归一化（双轨：snowPull 来源全量回刷 / legacy 来源仅终态回刷）
+        config["reconcile"] = cls.normalize_service_now_reconcile_config(config.get("reconcile"))
         config.pop("automation", None)
         return config
 
@@ -1586,7 +1666,7 @@ class TicketSyncConfigService:
             "notificationChatIds": [],
             # 通知正文模板；留空用内置默认
             "template": "",
-            # 规则列表：{name, condition, currentAssignee:{userId,email}, firstLine:{...}, internalOwner:{...}}
+            # 规则列表：{name, condition, status, currentAssignee:{userId,email}, firstLine:{...}, internalOwner:{...}}
             "rules": [],
         }
 
@@ -1634,11 +1714,17 @@ class TicketSyncConfigService:
             normalized_rule: dict[str, Any] = {
                 "name": str(row.get("name") or "").strip(),
                 "condition": condition,
+                # 状态槽位（可选）：命中规则且非空时覆盖状态映射结果（规则 > statusMappings）；
+                # 不做枚举硬校验，允许扩展状态码（与现有 statusMappings 透传口径一致）
+                "status": str(row.get("status") or "").strip(),
             }
             for role_key in ("currentAssignee", "firstLine", "internalOwner"):
                 normalized_rule[role_key] = cls._normalize_assignment_person_slot(row.get(role_key))
-            # 至少配置一个人员槽位才保留规则，避免空规则白白消耗条件求值
-            if any(normalized_rule[role]["userId"] or normalized_rule[role]["email"] for role in ("currentAssignee", "firstLine", "internalOwner")):
+            # 至少配置一个人员槽位或状态槽位才保留规则，避免空规则白白消耗条件求值
+            if normalized_rule["status"] or any(
+                normalized_rule[role]["userId"] or normalized_rule[role]["email"]
+                for role in ("currentAssignee", "firstLine", "internalOwner")
+            ):
                 rules.append(normalized_rule)
         config["rules"] = rules
         return config

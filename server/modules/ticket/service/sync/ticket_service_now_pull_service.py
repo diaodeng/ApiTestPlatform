@@ -282,7 +282,7 @@ class TicketServiceNowPullService:
                         table_summary["failures"].append({"table": table, "reason": "pagination_loop_detected"})
                         break
                     seen_offsets.add(offset)
-                    records, has_more = cls._request_service_now_records(
+                    records, has_more = cls.request_service_now_records(
                         instance_url=instance_url,
                         table=table,
                         query=query,
@@ -305,7 +305,7 @@ class TicketServiceNowPullService:
                             seen_sys_ids.add(record_sys_id)
                         if record_sys_id and record_no:
                             processed_records.append((record_sys_id, record_no))
-                        cls._sync_single_record(
+                        cls.sync_single_record(
                             db,
                             record=record,
                             table=table,
@@ -351,7 +351,7 @@ class TicketServiceNowPullService:
         return table_summary
 
     @classmethod
-    def _sync_single_record(
+    def sync_single_record(
         cls,
         db: Session,
         *,
@@ -546,7 +546,7 @@ class TicketServiceNowPullService:
         return now_utc - timedelta(minutes=window_minutes * multiplier)
 
     @classmethod
-    def _request_service_now_records(
+    def request_service_now_records(
         cls,
         *,
         instance_url: str,

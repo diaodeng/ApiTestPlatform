@@ -134,6 +134,31 @@
 
 - **注意**：增量查询按 `sys_updated_on` 时间窗进行，不要在 queryOverride 里用 state 排除条件做日常增量（否则工单关闭事件会漏拉）；全量补数时临时放宽某表 queryOverride 并开启 forceSync，跑完恢复。任务日志的 skipReasons 含 `snapshot_not_changed`（快照未变化）与 `snow_conflict_bitable_owner`（与多维表格拉取来源冲突跳过）。commentSync 启用时按 SN journal 底表（sys_journal_field）幂等同步工单备注（独立评论通道，不动工单版本；work_notes 默认不同步）。详见[工单同步配置](ticket-sync-automation.md)。
 
+### ServiceNow 工单对账
+
+- **调用方法**：`module_task.scheduler_maintenance.reconcile_service_now_ticket_sync`
+- **功能**：按工单号（numberIN 分批）反查 ServiceNow 真实状态，回刷"已离开拉取过滤范围"的失联工单——工单返给用户/关闭/改组后从拉取查询结果消失，内部状态会冻结在工作态，对账任务闭环到终态。与拉取任务独立调度，建议每天 1 次或数小时 1 次。
+- **参数**：均可选，留空使用「工单同步配置 → ServiceNow 拉取 → SN 工单对账」配置；支持 `reconcile` 嵌套对象或平铺字段。
+
+| 参数 | 类型 | 说明 |
+| ---- | ---- | ---- |
+| enabled | 布尔 | 是否启用对账 |
+| dryRun | 布尔 | 演练模式：只记录将对账出的动作不写库（默认开） |
+| candidateStatuses | 数组 | 参与对账的内部状态白名单（支持扩展状态码） |
+| missingStatus | 字符串 | SN 反查不到工单时置入的状态，留空跳过 |
+| batchSize | 数字 | numberIN 单批工单号数（1-200，默认 50） |
+| minAgeMinutes | 数字 | 保护期（分钟），最近更新过的单跳过本轮 |
+| legacyEnabled | 布尔 | 无 SN 拉取标记的历史单是否参与 |
+| legacyFinalStatuses | 数组 | legacy 单仅当状态映射结果落在名单内才回刷（默认 closed） |
+
+- **参数示例**：
+
+```json
+{"enabled": true, "dryRun": true, "candidateStatuses": ["processing", "wait_dev"], "missingStatus": "wait_user"}
+```
+
+- **注意**：上线先保持 dryRun=true 观察差集，确认无误杀后再关演练。双轨口径：SN 拉取来源单全量状态回刷（走完整入库管线）；legacy 历史单（多维表格等）仅终态回刷（防 SN 标准状态把业务细粒度状态打粗）。对账直改状态会写工单状态历史（操作人 system）并在 `extra_data.snowReconcile` 留档。详见[工单同步配置](ticket-sync-automation.md)的"SN 工单对账"小节。
+
 ### 多维表格记录评论拉取
 
 - **调用方法**：`module_task.scheduler_maintenance.pull_feishu_bitable_record_comments`

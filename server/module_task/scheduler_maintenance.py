@@ -20,6 +20,7 @@ from modules.ticket.service.stats.ticket_topic_stats_service import TicketTopicS
 from modules.ticket.service.sync.ticket_bitable_pull_service import TicketBitablePullService
 from modules.ticket.service.sync.ticket_remote_sync_service import TicketRemoteSyncService
 from modules.ticket.service.sync.ticket_service_now_pull_service import TicketServiceNowPullService
+from modules.ticket.service.sync.ticket_service_now_reconcile_service import TicketServiceNowReconcileService
 from modules.ticket.service.sync.ticket_sync_notification_job_service import TicketSyncNotificationJobService
 from modules.ticket.util.ticket_statistics_time_util import TicketStatisticsTimeUtil
 from utils.log_util import logger
@@ -513,6 +514,112 @@ def pull_service_now_ticket_sync(
     )
     logger.info(
         f"任务module_task.scheduler_maintenance.pull_service_now_ticket_sync执行耗时："
+        f"{time.time() - start_time}"
+    )
+    return result
+
+
+def _build_service_now_reconcile_config_override(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """
+    从定时任务参数中提取 ServiceNow 工单对账覆盖配置。
+
+    支持 reconcile 嵌套对象或平铺字段两种写法，平铺支持驼峰与下划线别名。
+
+    :param kwargs: 定时任务关键字参数。
+    :return: 非空覆盖配置（结构为 {"reconcile": {...}}）。
+    """
+    nested_config = kwargs.pop("reconcile", None)
+    if nested_config is None:
+        nested_config = kwargs.pop("snow_reconcile", None)
+    source_config = dict(nested_config) if isinstance(nested_config, dict) else {}
+    for key, value in kwargs.items():
+        if value is None:
+            continue
+        if isinstance(value, str) and str(value).strip() == "":
+            continue
+        source_config[key] = value
+    field_aliases = {
+        "enabled": ("enabled",),
+        "dryRun": ("dryRun", "dry_run"),
+        "candidateStatuses": ("candidateStatuses", "candidate_statuses"),
+        "missingStatus": ("missingStatus", "missing_status"),
+        "batchSize": ("batchSize", "batch_size"),
+        "minAgeMinutes": ("minAgeMinutes", "min_age_minutes"),
+        "legacyEnabled": ("legacyEnabled", "legacy_enabled"),
+        "legacyFinalStatuses": ("legacyFinalStatuses", "legacy_final_statuses"),
+    }
+    override: dict[str, Any] = {}
+    for target_key, aliases in field_aliases.items():
+        for alias in aliases:
+            if alias in source_config:
+                override[target_key] = source_config.get(alias)
+                break
+    return {"reconcile": override} if override else {}
+
+
+@register_job("module_task.scheduler_maintenance.reconcile_service_now_ticket_sync")
+def reconcile_service_now_ticket_sync(
+    *args,
+    **kwargs,
+):
+    """
+    ServiceNow 工单对账定时任务。
+
+    按工单号（numberIN 分批）反查 ServiceNow 真实状态，回刷"已离开拉取过滤范围"的
+    失联工单：snowPull 来源单全量状态回刷（走完整入库管线）；多维表格等 legacy 来源单
+    仅终态回刷（防 SN 标准状态打粗业务细粒度状态）；反查不到的置兜底状态。
+    与拉取任务独立调度，建议低频（每天 1 次或数小时 1 次）。
+
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | enabled | 布尔 | 否 | 配置中心 | 是否启用对账 |
+    | dryRun | 布尔 | 否 | true | 演练模式：只记录将对账出的动作不写库 |
+    | candidateStatuses | 数组 | 否 | 配置中心 | 参与对账的内部状态白名单 |
+    | missingStatus | 字符串 | 否 | wait_user | SN 反查不到工单时置入的状态，留空跳过 |
+    | batchSize | 数字 | 否 | 50 | numberIN 单批工单号数（1-200） |
+    | minAgeMinutes | 数字 | 否 | 30 | 保护期（分钟），最近更新过的单跳过本轮 |
+    | legacyEnabled | 布尔 | 否 | true | legacy 来源单（无 service_now_pull 标记）是否参与 |
+    | legacyFinalStatuses | 数组 | 否 | ["closed"] | legacy 单仅当状态映射结果落在名单内才回刷 |
+
+    **参数示例：**
+
+    ```json
+    {"enabled": true, "dryRun": true, "candidateStatuses": ["processing", "wait_dev"], "missingStatus": "wait_user"}
+    ```
+
+    **注意事项：**
+    - 全局配置已在「工单同步配置」的 ServiceNow 拉取（snowPull）卡片维护时，任务参数建议留空。
+    - 上线先保持 dryRun=true 观察差集，确认无误杀后再关闭演练。
+    - legacy 来源单默认只认终态（closed），是为了防止 SN 标准状态把多维表格维护的
+      细粒度状态（如"客户验收 Pending"→wait_verify）打粗；如需放宽改 legacyFinalStatuses。
+    - 对账结果（probedCount/syncedCount/legacyClosedCount/missingSetCount）见任务日志。
+
+    详细文档：web/public/docs/job_tasks.md 的「ServiceNow 工单对账」小节
+    """
+    start_time = time.time()
+    logger.info(f"任务module_task.scheduler_maintenance.reconcile_service_now_ticket_sync开始执行:{start_time}")
+
+    task_id = int(kwargs.pop("_task_id", 0) or 0)
+    if task_id and is_task_stop_requested(task_id):
+        raise TaskStopRequestedError("任务已手动终止")
+    override = _build_service_now_reconcile_config_override(kwargs)
+    with SessionLocal() as db:
+        result = TicketServiceNowReconcileService.run_service_now_reconcile_services(
+            db,
+            trigger_source="scheduler",
+            current_user=None,
+            service_now_reconcile_override=override,
+        )
+    logger.info(
+        f"ServiceNow 工单对账任务执行完成 | probed={result.get('probedCount')} "
+        f"synced={result.get('syncedCount')} legacyClosed={result.get('legacyClosedCount')} "
+        f"missingSet={result.get('missingSetCount')} failed={result.get('failedCount')} "
+        f"dryRun={result.get('dryRun')} override_keys={list(override.keys())}"
+    )
+    logger.info(
+        f"任务module_task.scheduler_maintenance.reconcile_service_now_ticket_sync执行耗时："
         f"{time.time() - start_time}"
     )
     return result

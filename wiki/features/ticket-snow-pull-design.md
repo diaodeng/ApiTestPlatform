@@ -216,6 +216,42 @@ sequenceDiagram
 4. 构造一条 bitable 来源同 ticketNo 工单，确认 conflictPolicy=skip 生效并有审计日志；
 5. 改号分支用 mock 数据验证（sys_id 命中、ticketNo 不同 → 更新原单 + 告警）。
 
+## 13. 工单对账（reconcile，失联回刷，2026-12-01 实施）
+
+### 13.1 问题与实证
+
+queryOverride 过滤（按组 + `stateNOT IN6,7,8`）+ 增量窗口意味着：工单在 SN 侧转出过滤范围（返给用户 Resolved、关闭 Closed/Canceled、改组）后，拉取链路**永远看不到它**，内部状态冻结在工作态。prod 实证：
+
+- INC00001912630（返给用户后关闭）：SN API `number=` 反查返回 `state=Closed`、组=DFVDR JV Dmall Support、处理人=Andrew Wong (RTA)——按号反查无视一切过滤条件；
+- prod 存量 INC/SCTASK 6718 条中 6701 条 `sync_scene=bitable_pull`（含 sourceSystem 推断分支），现有 `resolve_service_now_conflict` 的 skip 策略**已在保护这批单不被 snowPull 覆盖**，无需新增 external_sync 冲突分支（方案讨论中曾计划的 externalSyncConflictPolicy 不需要实施）；
+- SN API state 词汇表：incident = New/In Progress/On Hold/Resolved/Closed/Canceled（6 档标准状态）；sc_task = New/Complete/Closed Incomplete 等（另一套词汇）。prod 现有工单的"10. 返回 DFI 工單"等业务化状态文本来自**多维表格链路**（桥自己的状态字典），与 SN API 词汇是两套体系，通过全局 statusMappings 等值映射互不冲突。
+
+### 13.2 双轨回刷设计
+
+对账任务（`reconcile_service_now_ticket_sync`）按工单号 `numberIN` 分批反查（刻意不带 queryOverride/窗口），候选 = 内部"候选状态白名单"内、前缀匹配（INC/SCTASK）、过保护期（minAgeMinutes）的 SN 来源工单：
+
+| 来源 | 判定 | 回刷策略 |
+|---|---|---|
+| snowPull 来源 | `extra_data.service_now_pull` 标记 | 走完整入库管线 `sync_single_record`（build sync object → 快照/冲突去重 → sync_external_ticket → 延后后处理），状态映射/人员规则（含状态槽位）全复用 |
+| legacy 来源（多维表格等） | 无 service_now_pull 标记 | **仅终态回刷**：SN state 文本走 statusMappings，结果落在 `legacyFinalStatuses`（默认 closed）内才直改 status 一个字段——防 SN 标准状态把业务细粒度状态（如 wait_verify 客户验收挂起）打粗 |
+| 反查不到 | ——（只剩 SN 侧被删等极端场景） | 置 `missingStatus`（默认 wait_user），留空跳过 |
+
+直改状态（legacy/missing 路径）不走入库管线的原因：完整管线会按 SN 记录覆盖标题/人员等字段（如关闭单的 SN 处理人会覆盖内部当前处理人），终态回刷只动 status；写库动作 = status 更新 + `extra_data.snowReconcile` 审计 + 状态历史（close_open + 新段，operator=system）。
+
+### 13.3 配置（snowPull.reconcile，归一化于 normalize_service_now_reconcile_config）
+
+`enabled`（默认 false）/ `dryRun`（默认 true，演练模式只记动作不写库）/ `candidateStatuses` 白名单 / `missingStatus` / `batchSize`（1-200，默认 50）/ `minAgeMinutes` / `legacyEnabled` / `legacyFinalStatuses`。全部配置化不写死状态枚举；对账可独立于 snowPull.enabled 运行（凭证/实例地址共用）。
+
+### 13.4 可靠性边界
+
+- 反查批次失败：整批 raise → 表级 catch 记失败，**缺失判定必须以"查询成功且无记录"为依据**，查询异常不判缺失（防把网络故障误判为工单删除）；
+- dry-run：仅累计摘要计数与 samples（上限 20 条），零写库；
+- 对账遍历所有已配置表（含停拉表：停拉后存量单仍需闭环终态）；未登记前缀映射的表跳过并告警。
+
+### 13.5 关联改造：人员规则状态槽位
+
+`ticketAssignments` 规则新增可选 `status` 槽位（`resolve_ticket_assignment` 返回 `statusOverride`，`detect_fields` 应用处覆盖 status_code，规则 > statusMappings，未配置走原映射逻辑）；归一化允许"仅状态无人员"的规则存在。典型用法：条件 `current_assignee_name == ''`（SN 用户返回后 Assigned to 清空）→ 状态置待一线处理 + currentAssignee 槽位补一线人员。
+
 ## 参见
 
 - [工单外部同步与内网拉取流程](../flows/ticket-external-sync-flow.md)

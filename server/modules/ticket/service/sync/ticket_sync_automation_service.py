@@ -506,6 +506,17 @@ class TicketSyncAutomationService:
             )
         if assignment_result:
             roles = assignment_result.get("roles") or {}
+            # 状态槽位覆盖（可选）：命中规则且配置了 status 时按配置值设置，
+            # 优先于 statusMappings 映射结果；未配置走原映射逻辑（不写死状态枚举）。
+            # 条件求值发生在覆盖之前，条件里引用的 status 仍是映射后值，无顺序问题。
+            status_override = str(assignment_result.get("statusOverride") or "").strip()
+            if status_override:
+                status_code = status_override
+                assignment_result["statusApplied"] = True
+                matched_name = assignment_result.get("matchedRule", {}).get("name") or "-"
+                logger.info(
+                    f"工单人员映射规则状态槽位生效: rule={matched_name}, status={status_override}"
+                )
             current_person = roles.get("currentAssignee")
             if current_person and not assignee_name:
                 assignee_id = current_person.get("userId")

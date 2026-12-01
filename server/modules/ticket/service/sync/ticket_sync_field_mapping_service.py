@@ -1121,7 +1121,8 @@ class TicketSyncFieldMappingService:
         :param db: 数据库会话。
         :param condition_fields: 条件求值字段字典（由调用方按工单上下文构建）。
         :param rules: ticketAssignments.rules 规则列表。
-        :return: 命中结果 {"matchedRule": {...}, "roles": {角色: {"userId","name","email","source"}}}；未命中返回 None。
+        :return: 命中结果 {"matchedRule": {...}, "roles": {角色: {"userId","name","email","source"}},
+            "statusOverride": 状态槽位文本（可空）}；未命中返回 None。
         """
         from modules.ticket.service.sync.ticket_sync_condition_evaluator import evaluate_ticket_condition
 
@@ -1148,11 +1149,15 @@ class TicketSyncFieldMappingService:
                 person = cls.resolve_ticket_assignment_person(db, rule.get(role_key))
                 if person:
                     roles[role_key] = person
-            if not roles:
+            # 状态槽位（可选）：命中规则且配置了 status 时由调用方覆盖状态映射结果；
+            # 不做枚举硬校验，允许扩展状态码（与 statusMappings 透传口径一致）
+            status_override = str(rule.get("status") or "").strip()
+            if not roles and not status_override:
                 return None
             return {
                 "matchedRule": {"name": str(rule.get("name") or "").strip(), "condition": condition},
                 "roles": roles,
+                "statusOverride": status_override,
             }
         return None
 

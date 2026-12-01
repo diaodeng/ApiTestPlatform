@@ -134,7 +134,7 @@
 | 无话题时新建话题 | 无话题锚点时先按现有群推送路由发工单信息消息建话题再回帖 @；关闭则无话题不发 | 关 |
 | 独立通知群 | 通知目标群 chat_id；留空走现有群推送路由规则选群 | 空 |
 | 通知模板 | `{ticketNo}/{title}/{ruleName}/{mentions}` 变量；留空用内置默认 | 空 |
-| 映射规则 | 规则名 + 工单条件 + 三类人员槽位 | 空 |
+| 映射规则 | 规则名 + 工单条件 + 状态槽位（可选）+ 三类人员槽位 | 空 |
 
 规则说明：
 
@@ -144,6 +144,7 @@
   - **例外——识别结果覆盖（映射后值）**：`module_name`/`module_id`/`module_code`（模块映射后）、`project_name`/`project_code`（商家→项目映射后）、`merchant_name`（商家映射后显示名）、`status`（状态映射后内部码）取**映射后的识别值**，识别失败时回退外部原始值；
   - **外部字段映射快照键（targetField 名，映射前原始值）**：拉取任务字段映射（fieldMappings）搬运过来的外部字段，如 `ticketVender`/`ticketStore`/`location`，仅在工单模型没有同名键时补充可用；
   - ⚠️ **易混淆**：`merchant_name` 是映射后的商家名，`ticketVender` 是外部原始商家字段，二者不是一回事——按外部原文判断用 `ticketVender`，按映射后商家判断用 `merchant_name`；与①.6 字段归属规则不同，本卡片条件在模块映射**之后**求值，①.6 在映射**之前**求值（供其短路映射链），两处 `module_name` 语义不同属既有设计；
+- **状态槽位（可选）**：命中规则且配置了状态时，把工单状态置为该状态码，**优先于状态映射（statusMappings）结果**；留空则状态走原映射逻辑不动。支持下拉选择基础状态或手动输入扩展状态码（如 handle_one）。典型用法：条件 `current_assignee_name == ''`（SN 工单被用户返回后 Assigned to 清空）→ 状态置待一线处理 + 当前处理人槽位补一线人员；外部载荷带人的角色仍按"外部赢"不覆盖，状态槽位同理只在规则命中时生效；
 - **人员槽位双来源**："人员库"= 从系统用户选择（按 userId 解析昵称/邮箱）；"邮箱"= 手动输入，先按邮箱反查系统用户，未命中按**外部邮箱人**处理——工单处理人 ID 置空、名称取邮箱前缀、邮箱保留，飞书圈人按邮箱照样能 @ 到；
 - **外部优先保护**：外部载荷（多维表格/外部推送）已带人员的角色不会被规则覆盖；外部有名但解析失败时保留外部名、ID 置空的防串人口径优先；因此**多维表格来源的单不受影响，ServiceNow 等未带人的单自动补位**；
 - **条件字段**：module_name/module_id/project_name/status/merchant_name 以**识别结果**为准（不是外部原始文本）——完整口径见上方"条件变量分层与映射口径"；
@@ -392,6 +393,29 @@ POS/SCO 建议在自定义提示词中明确写成“收银机机台编号”，
 - **来源门控**：评论只同步给 snow_pull 链路维护的工单（`external_sync.sourceSystem=snow_pull`），不会挂到外部推送或多维表格来源的同号工单上。
 - **显示与统计**：评论人取 journal 的 `sys_created_by`（显示名）；`work_notes` 评论标记为内部评论；任务摘要 `commentSync` 字段输出 queriedTickets/journalCount/created/updated/skipped。
 - **默认口径**：`comments`（客户可见备注）随开关启用同步；`work_notes` 需手动开启"包含内部工作日志"。
+
+**SN 工单对账（reconcile，失联回刷）**：
+
+解决"工单转出拉取过滤范围后内部状态永远停住"的问题：查询覆盖（如按组过滤、state 排除已关闭）会让返给用户/已关闭/已改组的单从拉取结果里消失，这些单的内部状态就冻结在工作态。对账任务按工单号（`numberIN` 分批）直接反查 SN——**不带任何组/状态过滤**，SN 一定返回真实状态，按号反查无视归属组变化。
+
+| 配置项 | 说明 | 默认值 |
+| --- | --- | --- |
+| 启用对账 | 对账总开关；与拉取开关相互独立（凭证/实例地址共用） | 关 |
+| 演练模式 | 开启时只记录将对账出的动作不写库，观察差集无误杀后再关 | 开 |
+| 候选状态 | 仅这些状态的 SN 来源工单参与对账；支持手动输入扩展状态码 | pending/processing/handle_one/pending_one/processing_one/processing_two/wait_dev/dev_done/wait_release/wait_verify/wait_user |
+| 兜底状态 | SN 反查不到工单（被删除等极端场景）时置入的状态，留空跳过 | 待用户反馈(wait_user) |
+| 单批反查条数 | numberIN 单批工单号数（1-200，控制 URL 长度） | 50 |
+| 保护期(分钟) | 最近更新过的单跳过本轮，防与拉取链路竞态误判 | 30 |
+| legacy单参与 | 无 SN 拉取标记的历史单（多维表格等来源）是否参与对账 | 是 |
+| legacy终态名单 | legacy 单仅当 SN 状态映射结果落在名单内才回刷 | 已关闭(closed) |
+
+机制说明：
+
+- **双轨口径**：有 SN 拉取标记的单（`extra_data.service_now_pull`）走完整入库管线（状态映射/人员规则/快照去重/后处理全复用）；legacy 历史单只做终态回刷（仅改 status 一个字段）——SN 标准状态只有 New/In Progress/On Hold/Resolved/Closed/Canceled 六档，无法表达多维表格侧的业务细粒度状态，只认终态可防"客户验收 Pending"（wait_verify）被 SN 的 Resolved 打粗。
+- **状态映射**：对账与拉取共用「状态映射」（statusMappings）配置；SN 标准状态文本（如 `Closed`→closed、`Resolved`→待用户反馈）直接加映射条目即可，与多维表格侧的中文状态关键词（如"10. 返回 DFI 工單"）互不冲突（等值匹配）。
+- **审计留痕**：对账直改状态会写工单状态历史（操作人 system，备注 SN对账原因）并在 `extra_data.snowReconcile` 留档（前后状态/原因/时间）；任务日志输出 probedCount/syncedCount/legacyClosedCount/missingSetCount。
+- **调度建议**：独立定时任务「ServiceNow 工单对账」（`reconcile_service_now_ticket_sync`），建议每天 1 次或数小时 1 次；上线先保持演练模式跑几天确认差集。
+- **注意**：候选状态里建议包含"待用户反馈"（返给用户后还能追到已关闭）；已关闭/已驳回等终态单不参与对账（无需重复回刷）。
 
 ---
 
