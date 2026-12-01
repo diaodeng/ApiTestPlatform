@@ -284,6 +284,8 @@ export function useSyncConfig(proxy) {
         syncBitableNewStepToFeishuThread: false,
         bitableStepReasonField: 'stepReason', bitableTicketNoField: 'ticketNo',
         appendStepReasonFormat: '{date} {user}：{content}',
+        cardActionEnabled: false,
+        aiCommandEnabled: false,
       },
       externalSyncBitable: {
         enabled: false, appId: '', appSecret: '', appToken: '', tableId: '', viewId: '',
@@ -1010,6 +1012,8 @@ export function useSyncConfig(proxy) {
       bitableStepReasonField: messageSync.bitableStepReasonField || 'stepReason',
       bitableTicketNoField: messageSync.bitableTicketNoField || 'ticketNo',
       appendStepReasonFormat: messageSync.appendStepReasonFormat || '{date} {user}：{content}',
+      cardActionEnabled: Boolean(messageSync.cardActionEnabled),
+      aiCommandEnabled: Boolean(messageSync.aiCommandEnabled),
     }
 
     const personReminder = payload.personReminder || {}
@@ -1531,6 +1535,8 @@ export function useSyncConfig(proxy) {
         bitableStepReasonField: String(payload.messageSync?.bitableStepReasonField || 'stepReason').trim(),
         bitableTicketNoField: String(payload.messageSync?.bitableTicketNoField || 'ticketNo').trim(),
         appendStepReasonFormat: String(payload.messageSync?.appendStepReasonFormat || '{date} {user}：{content}').trim(),
+        cardActionEnabled: Boolean(payload.messageSync?.cardActionEnabled),
+        aiCommandEnabled: Boolean(payload.messageSync?.aiCommandEnabled),
       }
       payload.externalSyncBitable = {
         enabled: Boolean(payload.externalSyncBitable?.enabled),

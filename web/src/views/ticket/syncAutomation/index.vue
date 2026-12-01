@@ -3363,6 +3363,26 @@
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
+                  <el-form-item label="卡片快捷操作">
+                    <el-switch
+                      v-model="form.messageSync.cardActionEnabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="@机器人AI指令">
+                    <el-switch
+                      v-model="form.messageSync.aiCommandEnabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
                   <el-form-item label="允许群 chat_id">
                     <el-select
                       v-model="form.messageSync.allowedChatIds"

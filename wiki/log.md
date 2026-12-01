@@ -17,6 +17,16 @@ updated: 2026-12-01
 - 测试：新增 test_ticket_service_now_reconcile.py 14 例（配置归一化/分批反查/missing 与 legacy 终态 dry-run/状态槽位/入口跳过）；既有 86 例全绿（assignments/pull/job 契约）。
 - 部署欠账：服务端重启 + dist 重建 + prod 需先 git pull；对账默认关闭，启用需配置开关 + 登记定时任务；上线先 dryRun 观察差集。遗留：statusMappings 死条目 `'1线处理'→pending_one`（与 →handle_one 关键词重复、永不命中）由用户自行清理；"待一线处理"状态码（handle_one vs pending_one）由用户配置决定。
 
+## [2026-12-01] CONFIG | 阿里云环境①.5工单→人员映射启用 + SN assigned_to 映射挪移（纯配置，无代码变更）
+
+- 需求：①.5 按模块落当前处理人——POS→jie.xiong@dmall.com、店务/主数据→na.chen@dmall.com、其余→andrew.wong@rtasia.com.hk。
+- 生效前提实锤：①.5 规则只补"角色名称为空"的槽位（外部赢设计）；SN 拉取默认把 `assigned_to`（恒为组账号 "RTA SUPPORT (RTA)"）与 `assigned_to.email`（恒为 rta.support@rtasia.com.hk）写进当前处理人，占位 1268/1352 张，规则原样配置等于空转。阿里云两张表的 fieldMappings 是显式完整配置（非空走默认），直接改 targetField 即可，无需动代码：`assigned_to→assignedToRaw`、`assigned_to.email→assignedToRawEmail`（incident/sc_task 各两条，共 4 条）。原始组账号仍落字段映射快照可查，仅不占当前处理人槽位。
+- 规则设计：首条命中即停，`contains(module_name,'POS')` → `contains(module_name,'店务')` → `contains(module_name,'Data Management')` → 空条件兜底；contains 大小写不敏感子串，天然覆盖 "POS-客户端"/"POS - 日结"/"Sales Management-POS Scanning"/"店务 - HHT" 等空格变体。字典无"主数据"命名模块，主数据口径=Data Management 前缀（69 张）。槽位全选 currentAssignee（一线=报障人、内部负责人=assignment_group 恒被占位，配了也不生效）；jie.xiong 是系统用户（userId=3，email_matched_user 实证），na.chen/andrew.wong 走纯外部邮箱（ID 置空、名称=邮箱前缀，邮箱保留供飞书@）。notifyOnAssign 保持关。
+- 写入流程：导出 automation 配置→本地 move_assignee_mappings+构造 ticketAssignments→过真实 `normalize_sync_config` 校验（strict 语义）→真实条件引擎对 11 个票面模块名冒烟（归属全部符合预期）→服务器备份 `~/sys_config_automation_backup_20261201.txt`→UPDATE→读回复核（规则 4 条启用、挪移 4 条、fieldRules 40 条/snowPull 开关不受影响）→`resolve_ticket_assignment_person` 只读实证三邮箱落点。配置读取无缓存，即时生效，无需重启。
+- 前端保存链路安全已核：useSyncConfig.js 保存 payload 对 snowPull.tables[].fieldMappings 原样保留（1580 行），页面保存不会清掉挪移后的映射。
+- 遗留：①存量 1268 张 "RTA SUPPORT (RTA)" 当前处理人不自动变，需用户自行批量处理（用户口径：数据处理由用户执行）；②84 条空当前处理人单（主体 sc_task）在下次同步/规则触达时才补位，存量单不会因配置立即回填；③notifyOnAssign 如需分派通知到飞书，页面勾选即可。
+- 本地留档：`server/scripts/tmp_aliyun_ticket_assignment_config.py`（构造+校验脚本，可复用不提交）+ `aliyun_automation_config.json`（写入前快照）/`aliyun_automation_config_new.json`（已写入值），scripts 目录 gitignore 不入库。
+
 ## [2026-12-01] BUGFIX | PyPI 镜像源整体由清华切换为阿里云（pip + uv.lock 全量换源）
 
 - 现象：换 pip 源后容器启动继续失败——`uv sync --frozen` 下载 quickjs wheel 仍走清华源报 403。根因：`uv.lock` 每个发行版固化了 registry URL（3033 处），`--frozen` 原样使用，pip 的 `-i` 管不到 uv；真正源头是 `pyproject.toml` `[tool.uv] index-url`。
@@ -4292,3 +4302,49 @@ updated: 2026-12-01
 - 实施：①①.5 卡片「工单条件」列表头加 el-tooltip+QuestionFilled 小问号（复用本页 category-expand-help 既有形态，tooltip 内容限宽 360px 分段速查）；②ticket-sync-automation.md 二点五小节补"条件变量分层与映射口径"细则（含 ①.6/①.5 求值时机差异）；③updates/history.md 一句话摘要。
 - 验证：web `npm run build:prod` 构建通过、dist 已生成。纯前端+文档改动，无后端/契约变化。
 - 部署：Web 重建 dist（已构建），服务端无需重启。
+
+## 2026-12-01 方案A补建模块字典+存量SN工单模块/人员批量回填（阿里云）
+
+- 背景：存量 SN 工单 1190 条无模块——其中 390 条命中 moduleMappings 前 5 条 moduleName-only 条目（主数据/店务-HHT/门店订货/收货DDR/价签ESL）但这 5 个名字在 hrm_module 零记录，解析器查表落空只能落名称落不了 module_id；人员侧存量组账号 "RTA SUPPORT (RTA)" 1182+空 84 条因同步链路"外部带人→外部赢"补位规则空转。
+- 方案A执行（用户拍板：esl→price_tag_esl、5 模块建到所有有工单的项目）：①hrm_module 补建 55 条（5 模块 × 11 个有工单项目，module_name 与映射字面量一致、status=2、独立号段 202612010000xx，幂等按 (project_id, module_name) 去重）；②moduleMappings 5 条补 moduleCode（master_data/store_hht/store_ordering/store_receiving_ddr/price_tag_esl），19 条映射全部带 code，复核通过。
+- 重放回填：重新导出（此时工单已增至 1367）+ 本地重放（真实解析器+条件引擎，DB_TYPE=sqlite 前置），模块 393 条全部为"补 id"（0 改名 0 清空，mapping_moduleCode 命中）；人员 1266 条补位（andrew.wong 805/na.chen 305/panda 156）。带现值三元组/人员对校验回写：模块 393 成功 0 跳过、人员 1266 成功 0 跳过。
+- 复核：有模块 169→563 条；current_assignee_name 分布 andrew.wong 848/na.chen 346/panda 173，组账号清零；回写时 currentAssigneeEmail 已按同步链路口径写入 extra_data.external_field_mapping。
+- 剩余缺口：797 条快照 ticketModle 为空（SN 无子分类）规则链无输入，只能 AI 批量重归类或人工；4 条快照未命中映射。
+- 脚本：server/scripts/tmp_aliyun_module_person_replay_{export,replay,apply}.py + tmp_aliyun_plan_a_module_dict.py（服务器 /tmp/ 同步）。备份：/tmp/plan_a_backup_20261201.json（配置原值）、/tmp/module_person_replay_backup_20261201.json（1310 条工单现值），可回滚。
+- 坑：①hrm_module 的 dept_id/update_time 是 NOT NULL 且表带自增 id 列（PK=id+module_id），INSERT 必须带全；②服务器系统 python3 无 pymysql，须用 ~/qtr/api/.venv/bin/python；③SN 拉取仍在跑，导出与回写之间工单会增长，靠现值校验防覆盖（本次 0 漂移）。
+
+## 2026-12-01 飞书话题交互能力方案定稿（未实施）
+- 背景：用户提出话题卡片加操作按钮（改状态/处理人）、@机器人续析、@机器人统计并回发文件、用户原话对应常用 SQL 四项需求。
+- 探查结论：卡片回调（card.action.trigger）后端零链路，是全部交互的前置基建；改状态/改处理人、AI 追问（extraInstruction+resume）、unidata 只读执行/批量导出 ZIP、飞书文件上传+话题文件回帖均已有现成能力可拼装。
+- 平台机制定案：同一 app_id 多条 ws 长连接时事件只随机投一条连接（多实例共用应用会漏收，须单连接）；HTTP 回调需公网 HTTPS（已有 ticket.tinkerlab.top+caddy 可复用）；飞书平台同类型订阅二选一，故"双通道"=配置键切换（ws 默认）+同一处理 service+幂等去重，非并存。
+- 用户拍板：按钮权限一期不限用户（群白名单即放行，群内全员可操作），后续再做按工单状态限定角色；LLM 意图识别走轻量 AI 路；不做自由 NL→SQL，做常用 SQL 白名单+LLM 选择+卡片确认。
+- 文档：wiki/features/ticket-feishu-interactive-plan.md（分期：一期卡片回调基建+低风险按钮→二期@续析→三期统计发文件→四期常用 SQL 意图识别）。
+
+## 2026-12-01 无模块工单prod对照全量分析+方案C补建缺失模块字典（阿里云）
+
+- 背景：承接方案A后仍剩 814 条无模块工单（其中 807 条快照 ticketModle 为空、SN 无子分类）。按工单号到 prod 对照 651 条（prod bitable 人工确认归属作 ground truth），反推可自动化信号；方法与结论沉淀至 wiki/features/aliyun-module-attribution-rules.md。
+- 结构性发现：①主体是 Bamboo 7E 标题模板告警单（IBT Integration Error 245 条全 HK 7-Eleven/7E 项目，prod 纯度 210/213=98.6% 库调域）；②项目一致性 94.5%（615/651），①.6 归属规则已对，缺的只是模块；③prod 侧库调/WMS/收货DDR/门店订货等模块也全是纯文本无 id（bitable 人工列没挂字典）且命名有变体；④阿里云字典 7E 等 11 项目下零库调/WMS 记录；⑤prod 对照中 36 例项目不一致=SN 报障站点≠实际业务品牌（SSC/DFSC/跨品牌单），准确信号是标题+描述内容词，vender 站点维度不可靠。
+- 方案C执行（用户授权）：hrm_module 补建 77 条=7 个缺失模块（store_stock_ops/wms/store_vendor_org/erp_finance/bi/ao/storeop）× 11 个有工单项目，号段 2026120101xxxx，幂等 (project_id,module_name) 去重，复核 77/77；备份 /tmp/plan_c_backup_20261201.json。
+- 模块归并口径定稿（小域折叠）：库存数量SOH→库调、商品MasterData/商品查询→主数据、DDR/PO→收货DDR、陈列POG→价签ESL、促销Promo→POS-促销、POS销售回传变体归一；TMS/O2O/NA/Algonomy 样本≤2 不建模块走 AI/人工。
+- 标题规则草案（①.6，未配置待用户确认）：8 条规则覆盖 344/807=43%，有对照部分期望准确率≈97%；Receiving Integration 桶 57% 真歧义配不配待拍板；INT-102 条件勿带右括号（需覆盖 INT-102a 变体）。
+- 剩余盲区：463 条长尾（单模板≤6条）+7 条快照非空未命中 → AI 批量重归类兜底（建议 moduleOptions 白名单补入新模块名）或人工；36 例项目不一致中 Malaysia SSC→MY 可规则化，其余按内容词部分可规则化。
+- 脚本：server/scripts/tmp_aliyun_export_empty_module.py、tmp_prod_lookup_empty_module.py、tmp_aliyun_plan_c_missing_modules.py；中间数据 server/temp/prod_sync/empty_module_{aliyun,pairs}.json。
+
+## 2026-12-01 ①.6标题/项目规则配置上线+存量回填第二轮（阿里云）
+
+- 用户拍板：8 条标题规则全部配置（Receiving Integration 57% 歧义桶定归收货DDR）；项目规则可配（Malaysia SSC→MY、Bamboo 7E→7E）；内容词规则以全量对照纯度定夺。
+- 全量对照扩充：1367 单 → prod 匹配 1107（all_pairs.json，脚本 tmp_prod_lookup_all_pairs.py）。内容词评估：Bamboo 7E→7E 493/493=100%；HNB BN/description含Brunei→BN 4/4；Malaysia Country/Group SSC→MY 8/9（1 条 BN 例外单 INC00002291521 标题'UPC NOT UPDATE ALL STORE BN'靠 description 含 Brunei 分流——BN 规则置于 MY 规则之前）；SG+VMS/Cold Storage n≤2 不配；Mannings/Wellcome 现状已全对不配；Van Sales 6 条歧义不配走 AI。
+- 配置执行：①.6 ticketFieldRules 前置新增 12 条（9 条带 moduleId、3 条仅 projectId），52=12+40 条；本地过真实 normalize_sync_config 校验后写库；备份 /tmp/automation_backup_before_fieldrules_20261201.json（82KB）；读回复核通过。规则引擎 contains 大小写不敏感、支持 title/description/ticketVender 字段。
+- 存量回填：扩展重放脚本（字段规则求值前置+规则 moduleId 短路映射链+冲突检测），重放 1389 单：模块 342 全为补设（0 冲突 0 清空）、项目 18（7 条 Malaysia SSC→MY、10 条空项目→7E/MY、1 条 MY→BN 纠正）、人员 336 条随新模块重指派（andrew.wong 兜底→na.chen 332/panda 4）。现值校验回写 0 跳过，有模块 571→913/1389。
+- 剩余盲区：约 476 条无模块长尾（单模板≤6 条）+ Data Not Updated 错分类单——AI 批量重归类兜底（moduleOptions 白名单建议补 store_stock_ops/wms 等新模块名）或人工。
+- 脚本：tmp_aliyun_export_rule_build_input.py（配置+字典导出）、tmp_aliyun_module_person_replay.py（重放，支持字段规则）、tmp_aliyun_module_person_replay_apply.py（回写，支持项目更新）；备份 /tmp/module_person_replay_backup_20261201.json（360 条现值）。
+- 坑：①规则条目必须前置——首条命中即停，Bamboo7E 项目兜底规则若放前面会截胡带 moduleId 的具体规则；②my 分流例外靠 description 字段（title 无 Brunei 字样）；③归一化校验必须在写库前做（含 projectId/moduleId 数值化）。
+
+## 2026-12-01 飞书话题交互一期+二期实施（卡片快捷操作+@机器人AI指令）
+
+- 实施（设计方案见 wiki/features/ticket-feishu-interactive-plan.md，本期完成一期+二期）：①一期=卡片回调基建+快捷按钮：新增 `ticket_feishu_card_action_service`（幂等按 event_id TTL去重/群白名单=groupPush路由chatIds并集/两段确认90s意图窗/合成操作人 user_name=feishu:{open_id}/toast反馈不替换卡片），ws listener 注册 `register_p2_card_action_trigger`（SDK响应可直接返回toast），HTTP 回调分支 `POST /ticket/webhook/feishu/card`（challenge+AES-256-CBC key=sha256(encrypt_key) 解密+可选token校验，用 cryptography 不引新依赖）；AI 结果卡 enable_card_actions 开关渲染 ✅标记已解决/🗂关闭工单 callback 按钮；②二期=新增 `ticket_feishu_command_service`：@机器人+关键词前缀（继续分析=resume复用会话>重新分析>分析）触发 create_analysis_task_services_async（extra_instruction=剔除@占位符正文，skip_question_message=True 防双份输入，指令消息不落评论），bot open_id 经 /bot/v3/info 按 appId 缓存1h（解析失败降级任意@触发），message_id 幂等+话题30s限频，异步回帖确认。
+- 配置：messageSync 新增 cardActionEnabled/aiCommandEnabled（默认False零行为变化），后端默认块+归一化、前端 useSyncConfig.js 三处键清单+index.vue 两个开关同步加（读写两端显式键列表必须同步改的老坑已遵守）。
+- 关键坑：①UserInfoModel 开 camelCase 别名且无 populate_by_name，snake_case 入参静默变 None（user_name 丢失），必须传 userName/nickName 别名键；②两段确认初版逻辑写反（新登记返回0.0为falsy直接执行），重构为 _consume_intent 返回"是否存在既有意图"；③pycryptodome 是传递依赖不可直接 import，AES 改用 python-jose[cryptography] 带来的 cryptography；④飞书平台卡片回调"长连接/回调地址"二选一由控制台决定，双通道处理器收敛同一 service，无需代码配置切通道。
+- 验证：新单测 24 passed（card_action 13 + command 11），群推送存量 51 passed，ruff 改动文件全净（37个存量E501不在改动区间），前端 build:prod 通过。
+- 部署欠账：服务端重启 + Web 重建 dist（已构建）+ **用户在飞书开放平台后台把卡片回调切到长连接接收**（不切则按钮无反应）+ 同步配置开启两个开关。
+- 后续迭代：改处理人按钮（2.0卡片选人组件）、按工单状态限定可操作角色、统计文件发话题（三期）、常用SQL意图识别（四期）。

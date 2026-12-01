@@ -3,6 +3,9 @@ import time
 from typing import Any
 
 from config.database import SessionLocal
+from modules.ticket.service.collaboration.ticket_feishu_card_action_service import (
+    TicketFeishuCardActionService,
+)
 from modules.ticket.service.collaboration.ticket_feishu_event_dispatch_service import (
     TicketFeishuEventDispatchService,
 )
@@ -130,6 +133,9 @@ class TicketFeishuEventListenerService:
                 .register_p2_im_message_receive_v1(cls._handle_message_event)
                 .register_p2_im_message_reaction_created_v1(cls._handle_reaction_event)
                 .register_p2_im_message_message_read_v1(cls._handle_message_read_event)
+                # 卡片按钮回调（card.action.trigger）：与消息事件共用长连接通道，
+                # 处理器内部自行做开关/白名单/幂等校验，异常已收敛不向 SDK 循环抛出。
+                .register_p2_card_action_trigger(TicketFeishuCardActionService.handle_card_action_trigger)
                 .build()
             )
             client = lark.ws.Client(
@@ -145,7 +151,8 @@ class TicketFeishuEventListenerService:
                 cls._client = client
             logger.info(
                 "飞书长连接监听启动中: event=im.message.receive_v1, "
-                "im.message.reaction.created_v1(仅记录), im.message.message_read_v1(仅记录)"
+                "im.message.reaction.created_v1(仅记录), im.message.message_read_v1(仅记录), "
+                "card.action.trigger(卡片快捷操作)"
             )
             client.start()
         except Exception as exc:

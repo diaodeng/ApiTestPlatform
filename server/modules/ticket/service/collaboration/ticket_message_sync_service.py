@@ -14,6 +14,7 @@ from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.entity.do.ticket_group_push_anchor_do import TicketGroupPushAnchor
 from modules.ticket.service.collaboration.ticket_comment_core_service import TicketCommentCoreService
 from modules.ticket.service.collaboration.ticket_comment_file_service import TicketCommentFileService
+from modules.ticket.service.collaboration.ticket_feishu_command_service import TicketFeishuCommandService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
 from modules.ticket.util.ticket_feishu_bitable_util import FeishuBitableUtil
@@ -1970,6 +1971,28 @@ class TicketMessageSyncService:
         )
         if not ticket:
             return {"skipped": True, "reason": "ticket_not_matched", "messageId": message_id}
+
+        # @机器人 AI 指令解析（messageSync.aiCommandEnabled 开关，默认关闭）：
+        # 命中指令时触发 AI 分析并回帖确认，消息不再落评论——避免指令文本同时以
+        # extraInstruction 与评论两份进入分析输入；返回 None 时继续正常落评论链路。
+        command_result = await TicketFeishuCommandService.detect_and_dispatch_async(
+            db,
+            sync_config=sync_config,
+            message_config=message_config,
+            ticket=ticket,
+            text=text,
+            mentions=text_bundle.get("mentions") or [],
+            sender_open_id=sender_open_id,
+            message_id=message_id,
+            thread_id=thread_id,
+        )
+        if command_result is not None:
+            await db.commit()
+            return {
+                "skipped": False,
+                "command": command_result,
+                "messageId": message_id,
+            }
 
         comment_action = "skipped"
         comment_id = None

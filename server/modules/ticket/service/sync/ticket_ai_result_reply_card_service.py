@@ -85,6 +85,7 @@ class TicketAiResultReplyCardService:
         ai_result_payload: dict[str, Any] | None = None,
         ai_error_message: str = "",
         card_fields: list[str] | None = None,
+        enable_card_actions: bool = False,
     ) -> dict[str, Any]:
         """
         构造 AI 分析结果回帖卡片（飞书 schema 2.0 交互卡片结构）。
@@ -94,11 +95,16 @@ class TicketAiResultReplyCardService:
         失败卡片展示工单信息与失败原因（失败原因是失败卡片的唯一内容，始终展示）。
         正文统一使用 2.0 markdown 组件，AI 输出的表格/列表/代码块可直接渲染。
 
+        enable_card_actions=True 时（messageSync.cardActionEnabled 开关）在卡片底部
+        追加工单快捷操作按钮（标记已解决/关闭工单），点击经 card.action.trigger 回调
+        由 TicketFeishuCardActionService 处理（两段确认 + 群白名单 + 状态机校验）。
+
         :param ticket: 工单 ORM 实体。
         :param ai_task_status: AI 任务终态状态（success/failed 等）。
         :param ai_result_payload: AI 分析结果载荷（成功时）。
         :param ai_error_message: AI 失败原因（失败时）。
         :param card_fields: 卡片展示字段白名单（取值见 CARD_FIELD_KEYS），空表示全部展示。
+        :param enable_card_actions: 是否渲染工单快捷操作按钮（默认 False，上线零行为变化）。
         :return: 可直接经 im/v1 messages reply（msg_type=interactive）发送的卡片字典。
         """
         payload = ai_result_payload if isinstance(ai_result_payload, dict) else {}
@@ -161,6 +167,16 @@ class TicketAiResultReplyCardService:
                 elements.append(cls._build_note_element(payload))
         if show["ticket_link"] and ticket_url and ticket_url.startswith(("http://", "https://")):
             elements.append({"tag": "hr"})
+            # 工单快捷操作按钮：开关开启时渲染，点击回调由 TicketFeishuCardActionService 处理；
+            # ticketId 按平台 BIGINT 规范以字符串下发，回调侧再解析回整数。
+            if enable_card_actions:
+                ticket_id = str(getattr(ticket, "ticket_id", "") or "")
+                if ticket_id:
+                    elements.extend(
+                        cls._build_ticket_action_buttons(
+                            ticket_id=ticket_id, ticket_no=str(getattr(ticket, "ticket_no", "") or "")
+                        )
+                    )
             # 2.0 卡片不支持经典 action 容器，按钮直接作为独立元素，
             # 打开链接用 behaviors.open_url（经典写法 button.url 仅限经典卡片）。
             elements.append(
@@ -189,6 +205,45 @@ class TicketAiResultReplyCardService:
                 "elements": elements,
             },
         }
+
+    @classmethod
+    def _build_ticket_action_buttons(cls, *, ticket_id: str, ticket_no: str) -> list[dict[str, Any]]:
+        """
+        构造工单快捷操作按钮元素列表（飞书 2.0 卡片独立 button 元素）。
+
+        实现过程：每个按钮 behaviors.callback.value 携带统一动作契约
+        （cardAction/ticketId/ticketNo/targetStatus/targetLabel），点击后飞书回调
+        card.action.trigger，由 TicketFeishuCardActionService 两段确认后走状态机执行。
+        :param ticket_id: 工单 ID（字符串化 BIGINT）
+        :param ticket_no: 工单编号（用于 toast 文案）
+        :return: 按钮元素列表（插入卡片 body.elements）
+        """
+        buttons: list[dict[str, Any]] = []
+        for button_text, target_status, target_label in (
+            ("✅ 标记已解决", "resolved", "标记为已解决"),
+            ("🗂 关闭工单", "closed", "关闭"),
+        ):
+            buttons.append(
+                {
+                    "tag": "button",
+                    "text": {"tag": "plain_text", "content": button_text},
+                    "type": "default",
+                    "size": "medium",
+                    "behaviors": [
+                        {
+                            "type": "callback",
+                            "value": {
+                                "cardAction": "ticket_status",
+                                "ticketId": ticket_id,
+                                "ticketNo": ticket_no,
+                                "targetStatus": target_status,
+                                "targetLabel": target_label,
+                            },
+                        }
+                    ],
+                }
+            )
+        return buttons
 
     @classmethod
     def _build_ticket_info_element(

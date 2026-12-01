@@ -1194,6 +1194,10 @@ class TicketSyncGroupPushService:
         )
         # 消息形态：用户配置了自定义回帖模板时保持纯文本（尊重既有自定义行为）；
         # 模板留空时按 messageStyle 开关决定——card（默认）发飞书卡片，text 发默认纯文本模板。
+        # 卡片快捷操作开关：AI 结果卡是否渲染工单快捷按钮（messageSync.cardActionEnabled）；
+        # 开关关闭时卡片不含 callback 按钮，回调侧也有同名单独校验，双保险。
+        message_sync_config = full_config.get("messageSync") if isinstance(full_config.get("messageSync"), dict) else {}
+        enable_card_actions = bool(message_sync_config.get("cardActionEnabled"))
         reply_card: dict[str, Any] | None = None
         if not str(config.get("template") or "").strip():
             message_style = str(config.get("messageStyle") or "card").strip().lower()
@@ -1204,6 +1208,7 @@ class TicketSyncGroupPushService:
                     ai_result_payload=ai_result_payload,
                     ai_error_message=ai_error_message,
                     card_fields=config.get("cardFields") if isinstance(config.get("cardFields"), list) else None,
+                    enable_card_actions=enable_card_actions,
                 )
             logger.info(
                 f"AI结果话题回帖消息形态: ticket_no={ticket.ticket_no}, task_id={ai_task_id or '-'}, "

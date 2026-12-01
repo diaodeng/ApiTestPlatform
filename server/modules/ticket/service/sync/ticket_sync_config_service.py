@@ -717,6 +717,10 @@ class TicketSyncConfigService:
             "bitableStepReasonField": "stepReason",
             "bitableTicketNoField": "ticketNo",
             "appendStepReasonFormat": "{date} {user}：{content}",
+            # 飞书卡片快捷操作总开关：AI 结果回帖卡片渲染快捷按钮 + 回调允许执行（默认关闭，上线零行为变化）
+            "cardActionEnabled": False,
+            # @机器人 AI 指令开关：话题内 @机器人 + 关键词（分析/继续分析）触发 AI 续析（默认关闭）
+            "aiCommandEnabled": False,
         }
 
     # --- migrated from TicketSyncService._default_person_reminder_config ---
@@ -2278,6 +2282,10 @@ class TicketSyncConfigService:
         message_sync["feishuWsVerificationToken"] = str(
             message_sync.get("feishuWsVerificationToken") or ""
         ).strip()
+        # 卡片快捷操作总开关（读写两端键列表须同步维护，漏配会被默认 False 覆盖）
+        message_sync["cardActionEnabled"] = SyncUtil.to_bool(message_sync.get("cardActionEnabled"), False)
+        # @机器人 AI 指令开关（同上，读写两端键列表须同步维护）
+        message_sync["aiCommandEnabled"] = SyncUtil.to_bool(message_sync.get("aiCommandEnabled"), False)
         try:
             reconcile_minutes = int(message_sync.get("reconcileLookbackMinutes") or 120)
         except (TypeError, ValueError):
