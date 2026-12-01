@@ -68,6 +68,18 @@
           <span v-else>登 录 中...</span>
         </el-button>
       </el-form-item>
+      <!--  三方登录入口：仅展示后端启用的渠道，点击跳转对应扫码授权页  -->
+      <div v-if="oauthProviders.length > 0" class="oauth-section">
+        <div class="oauth-divider"><span>其他登录方式</span></div>
+        <div class="oauth-buttons">
+          <el-tooltip v-for="item in oauthProviders" :key="item.provider" :content="item.name" placement="top">
+            <button class="oauth-btn" type="button" :disabled="oauthLoading" @click="handleOauthLogin(item)">
+              <svg-icon v-if="item.provider === 'wecom'" icon-class="wechat" class="oauth-icon"/>
+              <span v-else>{{ item.name }}</span>
+            </button>
+          </el-tooltip>
+        </div>
+      </div>
     </el-form>
     <!--  底部：版权文案与 ICP 备案号（配置为空时不渲染对应内容；备案号按合规要求链接至工信部备案网站）  -->
     <div class="el-login-footer">
@@ -82,6 +94,7 @@
 
 <script setup>
 import {getCodeImg} from "@/api/login";
+import {getOauthAuthUrl, getOauthProviders} from "@/api/oauth";
 import Cookies from "js-cookie";
 import {encrypt, decrypt} from "@/utils/jsencrypt";
 import useUserStore from '@/store/modules/user'
@@ -119,6 +132,10 @@ const register = ref(false);
 const icpNumber = ref("");
 const copyrightText = ref("");
 const redirect = ref(undefined);
+
+// 三方登录渠道列表（来自 /oauth/providers，仅展示后端启用的渠道；登录方式跳转不受 redirect 影响）
+const oauthProviders = ref([]);
+const oauthLoading = ref(false);
 
 // 登录页 logo 最终地址：配置为站内相对路径时补 BASE_API 前缀，内置默认资源原样返回
 const loginLogoUrl = computed(() => resolveBrandUrl(brand.value.brandLoginLogo, defaultBrand.brandLoginLogo));
@@ -205,6 +222,28 @@ function getCookie() {
   };
 }
 
+// 获取登录页可展示的三方登录渠道（接口失败静默，不影响账号登录）
+function getOauthProviderList() {
+  getOauthProviders().then(res => {
+    oauthProviders.value = (res.providers || []).filter(item => item.enabled);
+  }).catch(() => {
+    oauthProviders.value = [];
+  });
+}
+
+// 三方登录：向服务端取授权跳转地址（后端生成一次性state）后整页跳转扫码页
+function handleOauthLogin(item) {
+  oauthLoading.value = true;
+  getOauthAuthUrl(item.provider).then(res => {
+    if (res.authUrl) {
+      window.location.href = res.authUrl;
+    }
+  }).catch(() => {
+    oauthLoading.value = false;
+  });
+}
+
+getOauthProviderList();
 getCode();
 getCookie();
 </script>
@@ -233,6 +272,67 @@ getCookie();
   .register-link {
     padding-top: 9px;
     font-size: 13px;
+  }
+
+  // 三方登录入口区：分隔线 + 渠道按钮
+  .oauth-section {
+    margin: 4px 0 10px 0;
+  }
+
+  .oauth-divider {
+    display: flex;
+    align-items: center;
+    margin-bottom: 12px;
+
+    &::before,
+    &::after {
+      content: '';
+      flex: 1;
+      height: 1px;
+      background: rgba(255, 255, 255, 0.2);
+    }
+
+    span {
+      padding: 0 12px;
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.7);
+      white-space: nowrap;
+    }
+  }
+
+  .oauth-buttons {
+    display: flex;
+    justify-content: center;
+    gap: 12px;
+    padding-bottom: 8px;
+  }
+
+  .oauth-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    background: transparent;
+    color: #fff;
+    cursor: pointer;
+    font-size: 12px;
+
+    &:hover:not(:disabled) {
+      border-color: #fff;
+    }
+
+    &:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .oauth-icon {
+      width: 22px;
+      height: 22px;
+    }
   }
   :deep(input:-webkit-autofill) {
 	  box-shadow: 0 0 0 1000px transparent  !important;

@@ -55,6 +55,11 @@ async def init_create_table():
     from module_admin.entity.do import (
         user_2fa_do as _admin_user_2fa_do,  # noqa: F401
     )
+
+    # 三方登录绑定表：显式注册模型保证 create_all 能建出 sys_user_auth。
+    from module_admin.entity.do import (
+        user_auth_do as _admin_user_auth_do,  # noqa: F401
+    )
     from modules.configuration_task.entity.do import (
         artifact_access_audit_do as _configuration_task_artifact_access_audit_do,  # noqa: F401
     )

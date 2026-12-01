@@ -40,7 +40,8 @@ const CATEGORY_RULES = [
 // 处理通用词（resource 等）在文件名上产生歧义归类的情况
 const FILE_NAME_OVERRIDES = {
     'configuration-task-resource': '配置说明',
-    'configuration-task-step-fragment': '配置说明'
+    'configuration-task-step-fragment': '配置说明',
+    'oauth_login': '配置说明'
 }
 
 const CATEGORY_ORDER = [

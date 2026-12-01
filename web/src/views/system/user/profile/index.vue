@@ -62,6 +62,9 @@
                   <el-tab-pane label="安全设置" name="security">
                      <security />
                   </el-tab-pane>
+                  <el-tab-pane label="账号绑定" name="oauth">
+                     <oauthBinding />
+                  </el-tab-pane>
                </el-tabs>
             </el-card>
          </el-col>
@@ -74,6 +77,7 @@ import userAvatar from "./userAvatar";
 import userInfo from "./userInfo";
 import resetPwd from "./resetPwd";
 import security from "./security";
+import oauthBinding from "./oauthBinding";
 import { getUserProfile } from "@/api/system/user";
 
 const activeTab = ref("userinfo");

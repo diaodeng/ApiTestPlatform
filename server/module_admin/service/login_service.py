@@ -198,9 +198,9 @@ class LoginService:
         return valid_post_ids
 
     @classmethod
-    async def __get_register_default_assignments(cls, request: Request, query_db: Session) -> dict:
+    async def get_register_default_assignments(cls, request: Request, query_db: Session) -> dict:
         """
-        获取注册默认部门、角色、岗位配置
+        获取注册默认部门、角色、岗位配置（公开方法：自助注册与三方登录自动注册共用）
         :param request: Request对象
         :param query_db: orm对象
         :return: 默认配置字典（dept_id、role_ids、post_ids）
@@ -722,7 +722,7 @@ class LoginService:
                     elif user_register.code != str(captcha_value):
                         logger.warning("验证码错误")
                         return CrudResponseModel(is_success=False, message='验证码错误')
-                default_assignments = await cls.__get_register_default_assignments(request, query_db)
+                default_assignments = await cls.get_register_default_assignments(request, query_db)
                 add_user = AddUserModel(
                     userName=user_register.username,
                     nickName=user_register.username,

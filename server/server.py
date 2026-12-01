@@ -25,6 +25,9 @@ from module_admin.controller.host_manage_controller import hostAgentBootstrapCon
 from module_admin.controller.job_controller import jobController
 from module_admin.controller.log_controller import logController
 from module_admin.controller.login_controller import loginController
+from module_admin.controller.oauth_admin_controller import oauthAdminController
+from module_admin.controller.oauth_login_controller import accountOauthController, oauthLoginController
+from module_admin.service.oauth_login_service import OAuthLoginService
 from module_admin.controller.menu_controller import menuController
 from module_admin.controller.notice_controller import noticeController
 from module_admin.controller.online_controller import onlineController
@@ -149,6 +152,8 @@ async def lifespan(app: FastAPI):
             AiPromptTemplateService.ensure_default_prompt_templates(db)
             # 二次认证系统参数默认值自动补齐（幂等，按 config_key 判重），无需手动执行种子SQL
             Login2FAService.ensure_param_config_rows(db)
+            # 三方登录配置参数种子自动补齐（幂等，sys.login.oauth 键）
+            OAuthLoginService.ensure_param_config_rows(db)
             # 全局系统配置参数种子自动补齐（幂等，跨域/同时登录/IP归属地等 sys.global.* 键）
             GlobalConfigSeedService.ensure_param_config_rows(db)
             db.commit()
@@ -198,6 +203,9 @@ handle_exception(app)
 # 加载路由列表
 controller_list = [
     {"router": loginController, "tags": ["登录模块"]},
+    {"router": oauthLoginController, "tags": ["三方登录"]},
+    {"router": accountOauthController, "tags": ["三方登录"]},
+    {"router": oauthAdminController, "tags": ["系统管理-三方登录配置"]},
     {"router": verify2faController, "tags": ["二次认证"]},
     {"router": user2faController, "tags": ["二次认证"]},
     {"router": security2faController, "tags": ["系统管理-二次认证配置"]},

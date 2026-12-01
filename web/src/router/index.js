@@ -48,6 +48,12 @@ export const constantRoutes = [
     hidden: true,
   },
   {
+    // 三方扫码登录回调页：企业微信授权后带 code/state 回跳（免登录白名单见 permission.js）
+    path: '/oauth/callback/:provider',
+    component: () => import('@/views/oauthCallback/index.vue'),
+    hidden: true,
+  },
+  {
     path: '/register',
     component: () => import('@/views/register'),
     hidden: true,

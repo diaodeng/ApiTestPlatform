@@ -57,6 +57,7 @@
 - [API Key 管理](apikey.md)——机器调用凭证的创建、授权与调用方式。
 - [凭证管理](credential_management.md)——业务凭证的录入、刷新与绑定。
 - [二次认证（2FA）](two_factor_auth.md)——登录二次认证配置。
+- [三方登录（企业微信扫码）](oauth_login.md)——企业微信扫码登录的使用说明与凭证/回调地址/自动注册配置。
 - [Host 管理](host_config.md)——服务端与 Agent 执行机的 hosts 解析管理。
 - [菜单图标](menu-icon.md)——菜单图标双体系（Element Plus / 本地）与图标选择器使用说明。
 - [大数据查询](unidata_query.md)——Unidata 网关与 MySQL/Oracle/OceanBase/Doris 直连的只读 SQL 查询。

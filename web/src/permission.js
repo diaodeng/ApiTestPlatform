@@ -12,6 +12,13 @@ import usePermissionStore from '@/store/modules/permission'
 NProgress.configure({ showSpinner: false });
 
 const whiteList = ['/login', '/register', '/about', '/verify2fa'];
+// 三方登录回调页前缀：免登录放行（已登录时回调页内执行绑定逻辑）
+const oauthCallbackPrefix = '/oauth/callback';
+
+// 判断是否免登录白名单（含三方登录回调前缀）
+function inWhiteList(path) {
+  return whiteList.indexOf(path) !== -1 || path.startsWith(oauthCallbackPrefix);
+}
 
 router.beforeEach((to, from, next) => {
   NProgress.start()
@@ -27,7 +34,7 @@ router.beforeEach((to, from, next) => {
     if (to.path === '/login') {
       next({ path: '/' })
       NProgress.done()
-    } else if (whiteList.indexOf(to.path) !== -1) {
+    } else if (inWhiteList(to.path)) {
       next()
     } else {
       if (useUserStore().roles.length === 0) {
@@ -56,7 +63,7 @@ router.beforeEach((to, from, next) => {
     }
   } else {
     // 没有token
-    if (whiteList.indexOf(to.path) !== -1) {
+    if (inWhiteList(to.path)) {
       // 在免登录白名单，直接进入
       next()
     } else {
