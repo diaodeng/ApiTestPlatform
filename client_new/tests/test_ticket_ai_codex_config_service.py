@@ -119,6 +119,84 @@ class TicketAiCodexConfigServiceTests(unittest.TestCase):
             TicketAiCodexConfigService.remove_otel_config(codex_home)
             self.assertEqual((codex_home / "config.toml").read_text(encoding="utf-8"), before)
 
+    # --- ticket_diag 段清理（自愈历史孤儿段/重复段头）---
+
+    def test_remove_ticket_diag_sections_strips_orphan_and_managed_blocks(self) -> None:
+        """无标记孤儿段与带标记托管块都应被整段清除，其余配置保持不变。"""
+        import tomllib
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            codex_home = Path(temp_dir)
+            # 复刻历史受损现场：信任段正则吞掉 begin 标记后，孤儿段与托管块并存
+            (codex_home / "config.toml").write_text(
+                'model = "gpt-test"\n'
+                + "[mcp_servers.node_repl]\n"
+                + 'command = "node.exe"\n'
+                + "[mcp_servers.ticket_diag]\n"
+                + 'command = "agent.exe"\n'
+                + 'env = { DIAG_TASK_TOKEN = "old-token" }\n'
+                + "# --- ticket-diag mcp end (managed) ---\n"
+                + "\n"
+                + "# --- ticket-diag mcp begin (managed) ---\n"
+                + "[mcp_servers.ticket_diag]\n"
+                + 'command = "agent.exe"\n'
+                + 'env = { DIAG_TASK_TOKEN = "new-token" }\n'
+                + "# --- ticket-diag mcp end (managed) ---\n",
+                encoding="utf-8",
+            )
+
+            changed = TicketAiCodexConfigService.remove_ticket_diag_sections(codex_home)
+
+            self.assertTrue(changed)
+            data = tomllib.loads((codex_home / "config.toml").read_text(encoding="utf-8"))
+            self.assertEqual(data["model"], "gpt-test")
+            # 无关 mcp_servers 段不应被误删
+            self.assertIn("node_repl", data.get("mcp_servers", {}))
+            self.assertNotIn("ticket_diag", data.get("mcp_servers", {}))
+
+    def test_remove_ticket_diag_sections_keeps_clean_config_untouched(self) -> None:
+        """无 ticket_diag 段时不应改动文件。"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            codex_home = Path(temp_dir)
+            # config.toml 不存在：不创建、不报错
+            TicketAiCodexConfigService.remove_ticket_diag_sections(codex_home)
+            self.assertFalse((codex_home / "config.toml").exists())
+
+            # 无 ticket_diag 段：内容原样保留
+            (codex_home / "config.toml").write_text('model = "gpt-test"\n', encoding="utf-8")
+            before = (codex_home / "config.toml").read_text(encoding="utf-8")
+            changed = TicketAiCodexConfigService.remove_ticket_diag_sections(codex_home)
+            self.assertFalse(changed)
+            self.assertEqual((codex_home / "config.toml").read_text(encoding="utf-8"), before)
+
+    def test_copy_task_home_files_self_heals_duplicate_diag_headers(self) -> None:
+        """重试现场存在重复 ticket_diag 段头时，应在解析模型目录前完成清理。"""
+        import tomllib
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source_home = root / "source"
+            target_home = root / "target"
+            source_home.mkdir()
+            (source_home / "config.toml").write_text('model = "gpt-test"\n', encoding="utf-8")
+            # 受损的任务级现场：孤儿段与托管块并存（重复表头）
+            target_home.mkdir()
+            (target_home / "config.toml").write_text(
+                "[mcp_servers.ticket_diag]\n"
+                + 'command = "agent.exe"\n'
+                + "# --- ticket-diag mcp end (managed) ---\n"
+                + "# --- ticket-diag mcp begin (managed) ---\n"
+                + "[mcp_servers.ticket_diag]\n"
+                + 'command = "agent.exe"\n',
+                encoding="utf-8",
+            )
+
+            # 修复前此调用会抛 tomllib.TOMLDecodeError
+            TicketAiCodexConfigService.copy_task_home_files(source_home, target_home)
+
+            data = tomllib.loads((target_home / "config.toml").read_text(encoding="utf-8"))
+            self.assertNotIn("ticket_diag", data.get("mcp_servers", {}))
+
     # --- guardian 审查模型覆盖（模型目录补 worker 条目）---
 
     _CATALOG_TEMPLATE = {

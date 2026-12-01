@@ -598,8 +598,12 @@ class TicketAiAnalysisService:
         config_file = codex_home / "config.toml"
         config_text = config_file.read_text(encoding="utf-8") if config_file.exists() else ""
         project_header = f"[projects.'{workspace_path}']"
+        # 段落边界必须同时止于顶层段头（[ 开头）与注释行（# 开头）：
+        # 托管块（如 ticket_diag）以注释标记开头，若只按段头截断，重试替换信任段
+        # 时会连带吞掉紧随其后的 begin 标记行，导致后续幂等删除匹配不到完整块、
+        # 重复追加段头令 config.toml 解析失败。
         section_pattern = re.compile(
-            rf"(?ms)^{re.escape(project_header)}\s*$.*?(?=^\[|\Z)"
+            rf"(?ms)^{re.escape(project_header)}\s*$.*?(?=^\[|^\s*#|\Z)"
         )
         trusted_section = f"{project_header}\ntrust_level = \"trusted\"\n"
         if section_pattern.search(config_text):
@@ -817,19 +821,12 @@ class TicketAiAnalysisService:
             ]
             block_text = "\n".join(block_lines)
             config_file = codex_home / "config.toml"
+            # 幂等清理：无条件移除全部旧 ticket_diag 段与托管标记后追加最新内容
+            # （重试时 token 可能已重新签发；同时可自愈历史版本遗留的无标记孤儿段，
+            # 避免重复表头导致 config.toml 解析失败）。标记常量仅用于构造新块，
+            # 不再作为清理依据。
+            TicketAiCodexConfigService.remove_ticket_diag_sections(codex_home)
             config_text = config_file.read_text(encoding="utf-8") if config_file.exists() else ""
-            # 幂等：先移除旧托管块再追加最新内容（重试时 token 可能已重新签发）
-            begin_idx = config_text.find(cls.DIAG_MCP_BLOCK_BEGIN)
-            if begin_idx >= 0:
-                end_idx = config_text.find(cls.DIAG_MCP_BLOCK_END, begin_idx)
-                if end_idx >= 0:
-                    config_text = (
-                        config_text[:begin_idx].rstrip("\n")
-                        + "\n"
-                        + config_text[end_idx + len(cls.DIAG_MCP_BLOCK_END) :].lstrip("\n")
-                    )
-                else:
-                    config_text = config_text[:begin_idx].rstrip("\n") + "\n"
             separator = "\n" if config_text and not config_text.endswith("\n") else ""
             new_text = f"{config_text}{separator}\n{block_text}\n"
             config_file.parent.mkdir(parents=True, exist_ok=True)

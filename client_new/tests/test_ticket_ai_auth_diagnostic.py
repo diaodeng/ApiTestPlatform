@@ -310,6 +310,33 @@ class TicketAiAuthDiagnosticTests(unittest.TestCase):
             self.assertEqual(config_text.count(f"[projects.'{workspace.resolve()}']"), 1)
             self.assertIn('trust_level = "trusted"', config_text)
 
+    def test_codex_trust_rewrite_keeps_comment_managed_block_marker(self) -> None:
+        """重试更新信任段时不应吞掉紧随其后的托管块 begin 注释标记。"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            codex_home = root / "codex-home"
+            workspace = root / "ticket_1001" / "task_2001"
+            workspace.mkdir(parents=True)
+            codex_home.mkdir()
+            # 复刻首次运行产物：信任段后紧跟以注释标记开头的 ticket_diag 托管块
+            (codex_home / "config.toml").write_text(
+                f"[projects.'{workspace.resolve()}']\n"
+                + 'trust_level = "trusted"\n'
+                + "# --- ticket-diag mcp begin (managed) ---\n"
+                + "[mcp_servers.ticket_diag]\n"
+                + 'command = "agent.exe"\n'
+                + "# --- ticket-diag mcp end (managed) ---\n",
+                encoding="utf-8",
+            )
+
+            TicketAiAnalysisService._trust_codex_workspace(codex_home, workspace)
+
+            config_text = (codex_home / "config.toml").read_text(encoding="utf-8")
+            self.assertEqual(config_text.count("[mcp_servers.ticket_diag]"), 1)
+            self.assertIn("# --- ticket-diag mcp begin (managed) ---", config_text)
+            self.assertIn("# --- ticket-diag mcp end (managed) ---", config_text)
+            self.assertEqual(config_text.count('trust_level = "trusted"'), 1)
+
     def test_codex_command_uses_workspace_and_controlled_worktree_permissions(self) -> None:
         """Codex 应以任务工作区为主目录，并只额外放行指定 worktree。"""
         with tempfile.TemporaryDirectory() as temp_dir:

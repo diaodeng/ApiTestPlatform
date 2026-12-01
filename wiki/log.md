@@ -4318,3 +4318,12 @@ updated: 2026-12-01
 - 验证：新单测 24 passed（card_action 13 + command 11），群推送存量 51 passed，ruff 改动文件全净（37个存量E501不在改动区间），前端 build:prod 通过。
 - 部署欠账：服务端重启 + Web 重建 dist（已构建）+ **用户在飞书开放平台后台把卡片回调切到长连接接收**（不切则按钮无反应）+ 同步配置开启两个开关。
 - 后续迭代：改处理人按钮（2.0卡片选人组件）、按工单状态限定可操作角色、统计文件发话题（三期）、常用SQL意图识别（四期）。
+
+## 2026-12-01 Agent侧Codex任务级config.toml重复ticket_diag段头修复
+
+- 现象：Agent 任务启动即抛 `tomllib.TOMLDecodeError: Cannot declare ('mcp_servers', 'ticket_diag') twice`，卡死在 `copy_model_catalog` 解析任务级 config.toml（ticket_ai_codex_config_service.copy_task_home_files 内）。
+- 根因链（三步复合）：①`_trust_codex_workspace` 的段落正则 `(?ms)^header$.*?(?=^\[|\Z)` 段落边界只认 `[` 开头的行，不认注释行；②首次运行时信任段后紧跟 diag 托管块，托管块以 `# --- ticket-diag mcp begin (managed) ---` 注释开头，重试替换信任段时把 begin 标记一并吞掉，留下无标记孤儿段；③diag patch 幂等删除靠 begin 标记定位，找不到标记→跳过删除直接追加新块→重复段头，tomllib 与 Codex CLI 解析都拒绝。
+- 修复（三处）：①信任段正则边界补 `|^\s*#`，重试不再吞注释标记（根治）；②新增 `TicketAiCodexConfigService.remove_ticket_diag_sections`（不依赖标记、按段头整段移除，含孤儿段），在 copy_task_home_files 解析模型目录前调用（启动自愈）+ diag patch 追加前调用（写前自愈）；③本地扫描全部任务工作区，确认仅 2 处受损（ticket_2077817903344640 重复段头已炸、ticket_2075588780784640 单孤儿段待炸），已用临时脚本清理（清理后 tomllib 解析验证通过，脚本用完即删）。
+- 防腐：新增单测 5 个（清理含孤儿段/清理无改动短路/copy_task_home_files 自愈重复段头/信任段重试保留 begin 标记/既有回归），28 passed。
+- 教训：文本级 TOML 托管块 patch 的段落正则，边界必须同时止于段头与注释行；幂等删除不要依赖单个标记行定位，按段头（唯一归属方）整段清理更稳。
+- 部署：Agent 重启（client_new 源码态）后重试任务即可；服务端/Web 无改动。
