@@ -81,13 +81,16 @@
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
-                  <el-alert
-                    type="info"
-                    show-icon
-                    :closable="false"
-                    title="判定顺序"
-                    description="模块 ID、模块 Code、模块名称关键字任一命中即进入范围；启用后未填写任何模块条件时不限制。范围外仍会同步原始数据、字段映射、模块/状态更新和外部规则分类；翻译、AI 提取、AI 分类、自动拉日志/AI 分析、向量刷新和自动群推送都会跳过。现有群推送条件保持原样，仅对范围内工单继续判断。"
-                  />
+                  <el-form-item label="判定顺序">
+                    <div class="mapping-desc">
+                      模块 ID、模块 Code、模块名称关键字任一命中即进入范围；启用后未填写任何条件时不限制
+                      <HelpTip :width="480">
+                        <p>范围外仍会同步原始数据、字段映射、模块/状态更新和外部规则分类；</p>
+                        <p>翻译、AI 提取、AI 分类、自动拉日志/AI 分析、向量刷新和自动群推送都会跳过。</p>
+                        <p>现有群推送条件保持原样，仅对范围内工单继续判断。</p>
+                      </HelpTip>
+                    </div>
+                  </el-form-item>
                 </el-col>
               </el-row>
             </el-form>
@@ -95,20 +98,21 @@
 
           <el-card shadow="never" class="config-card mt16">
             <template #header>
-              <div class="card-header">
-                <span>场景 × 步骤 开关总表</span>
-                <el-tag type="danger" effect="plain"
-                  >所有场景开关集中在此，下方步骤卡片只维护参数</el-tag
-                >
-              </div>
-            </template>
-            <el-alert
-              type="warning"
-              show-icon
-              :closable="false"
-              title="总闸门在上方「自动化关注范围」：范围外工单仅执行同步与映射，下表所有开关都不会生效。"
-            />
-            <el-table :data="sceneMatrixRows" border size="small" class="scene-matrix-table mt8">
+            <div class="card-header">
+              <span>场景 × 步骤 开关总表</span>
+              <el-tag type="danger" effect="plain"
+                >所有场景开关集中在此，下方步骤卡片只维护参数</el-tag
+              >
+              <HelpTip :width="480">
+                <p>总闸门在上方「自动化关注范围」：范围外工单仅执行同步与映射，下表所有开关都不会生效。</p>
+                <p>
+                  场景含义：外部推送=第三方系统直推；远端拉取=内网定时拉取公网工单；多维表格拉取=飞书多维表格定时拉取；手动创建=页面手工新增工单。
+                </p>
+                <p>定时任务参数中指定的 automation 配置优先于本表。</p>
+              </HelpTip>
+            </div>
+          </template>
+          <el-table :data="sceneMatrixRows" border size="small" class="scene-matrix-table mt8">
               <el-table-column label="步骤（按执行顺序）" min-width="240">
                 <template #default="{ row }">
                   <div class="scene-matrix-step">
@@ -143,10 +147,6 @@
                 </template>
               </el-table-column>
             </el-table>
-            <div class="mapping-desc" style="margin-top: 10px">
-              场景含义：外部推送=第三方系统直推；远端拉取=内网定时拉取公网工单；多维表格拉取=飞书多维表格定时拉取；手动创建=页面手工新增工单。
-              定时任务参数中指定的 automation 配置优先于本表。
-            </div>
           </el-card>
 
           <el-card shadow="never" class="config-card mt16">
@@ -181,10 +181,6 @@
                 </div>
               </div>
             </div>
-            <div class="mapping-desc">
-              点击右上角「设置」在弹窗中维护各映射组 JSON
-              与正则规则；识别失败不阻断入库，找不到时保留外部原值。
-            </div>
           </el-card>
 
           <el-card shadow="never" class="config-card mt16">
@@ -192,9 +188,48 @@
               <div class="card-header">
                 <span>①.5 工单→人员映射</span>
                 <el-tag type="warning" effect="plain">外部未带人时按规则补位当前处理人/一线/内部负责人</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="assignmentDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
 
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">启用状态</div>
+                <div class="card-summary-item__value">
+                  <el-switch
+                    v-model="form.ticketAssignments.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                  />
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">映射规则</div>
+                <div class="card-summary-item__value">
+                  {{ form.ticketAssignments.rules.length }} 条条件补位规则；通知开关、独立通知群、通知模板与规则明细点击右上角「设置」维护
+                </div>
+              </div>
+            </div>
+          </el-card>
+
+          <!-- ①.5 人员映射设置弹窗：规则表内容较多收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="assignmentDialogVisible"
+            title="①.5 工单→人员映射设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form :model="form.ticketAssignments" label-width="150px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="12">
@@ -378,16 +413,59 @@
                 </el-col>
               </el-row>
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="assignmentDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 
           <el-card shadow="never" class="config-card mt16">
             <template #header>
               <div class="card-header">
                 <span>①.6 工单字段归属规则</span>
                 <el-tag type="warning" effect="plain">条件命中直接写项目/模块/门店，优先于关键词映射</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="fieldRuleDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
 
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">启用状态</div>
+                <div class="card-summary-item__value">
+                  <el-switch
+                    v-model="form.ticketFieldRules.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                  />
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">归属规则</div>
+                <div class="card-summary-item__value">
+                  {{ form.ticketFieldRules.rules.length }} 条条件归属规则；规则明细（条件 → 项目/模块/门店）点击右上角「设置」维护
+                </div>
+              </div>
+            </div>
+          </el-card>
+
+          <!-- ①.6 字段归属规则设置弹窗：规则表内容较多收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="fieldRuleDialogVisible"
+            title="①.6 工单字段归属规则设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form :model="form.ticketFieldRules" label-width="150px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="12">
@@ -485,15 +563,54 @@
                 </el-col>
               </el-row>
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="fieldRuleDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 
           <el-card shadow="never" class="config-card mt16">
             <template #header>
               <div class="card-header">
                 <span>② 外部工单字段模型</span>
                 <el-tag type="info" effect="plain">必填枚举来源</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="fieldModelDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
+
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">字段列表</div>
+                <div class="card-summary-item__value">
+                  共 {{ form.externalFieldModel.fields.length }} 个字段（外部推送字段全集与拉取字段映射的目标字段都来自这里）；字段明细点击右上角「设置」维护
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">必填口径</div>
+                <div class="card-summary-item__value">
+                  每个字段的「默认必填」就是外部同步必填规则的唯一编辑入口，无需再单独维护另一份必填列表
+                </div>
+              </div>
+            </div>
+          </el-card>
+
+          <!-- ② 外部工单字段模型设置弹窗：字段表内容较多收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="fieldModelDialogVisible"
+            title="② 外部工单字段模型设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form :model="form.externalFieldModel" label-width="150px">
               <el-form-item label="字段模型说明">
                 <div class="mapping-desc">
@@ -550,7 +667,11 @@
                 </div>
               </el-form-item>
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="fieldModelDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 
           <el-card shadow="never" class="config-card mt16">
             <template #header>
@@ -1269,13 +1390,57 @@
               <div class="card-header">
                 <span>⑧ 工单群消息推送</span>
                 <el-tag type="success" effect="plain">参数配置；场景开关见顶部总表</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="groupPushDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
 
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">发送模式</div>
+                <div class="card-summary-item__value">{{ groupPushSendModeLabel }}</div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">推送条件</div>
+                <div class="card-summary-item__value">
+                  {{ form.groupPush.autoPushCondition ? '已配置条件表达式' : '未配置（全部推送）' }}
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">优先级路由</div>
+                <div class="card-summary-item__value">
+                  {{ (form.groupPush.priorityRoutes || []).length }} 条条件路由
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">圈人规则</div>
+                <div class="card-summary-item__value">
+                  {{ groupPushMentionRuleCount }} 条圈人规则；渠道、条件、模板明细点击右上角「设置」维护
+                </div>
+              </div>
+            </div>
+          </el-card>
+
+          <!-- ⑧ 工单群消息推送设置弹窗：推送条件/优先级路由/圈人规则/模板内容较多收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="groupPushDialogVisible"
+            title="⑧ 工单群消息推送设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form :model="form.groupPush" label-width="150px">
               <div class="mapping-desc">
                 群推送总开关与各场景开关已聚合到「场景 × 步骤
-                开关总表」；本卡片维护推送渠道、推送条件与模板。
+                开关总表」；本弹窗维护推送渠道、推送条件与模板。
               </div>
               <el-row :gutter="16">
                 <el-col :xs="24" :md="12">
@@ -2064,7 +2229,12 @@
                 </el-col>
               </el-row>
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="groupPushDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
+
 
 
           <el-card shadow="never" class="config-card mt16">
@@ -2751,99 +2921,129 @@
                 </el-col>
                 <el-col :span="24">
                   <el-form-item label="字段映射">
-                    <div class="mapping-desc mb8">
-                      "多维字段"支持下拉选择或手动输入。点击"读取表格字段"会按当前多维配置读取字段元数据，不受主动拉取过滤条件和时间窗口影响。
-                    </div>
-                    <div class="mb8">
-                      <el-button
-                        size="small"
-                        :loading="bitablePullFieldsLoading"
-                        @click="handlePreviewBitablePullFields"
-                      >
-                        读取表格字段
-                      </el-button>
-                      <span
-                        v-if="bitablePullFieldOptions.length"
-                        class="mapping-desc"
-                        style="margin-left: 12px"
-                      >
-                        已读取 {{ bitablePullFieldOptions.length }} 个字段
-                      </span>
-                    </div>
-                    <el-table :data="form.bitablePull.fieldMappings" border size="small">
-                      <el-table-column label="多维字段" min-width="220">
-                        <template #default="scope">
-                          <el-select
-                            v-model="scope.row.sourceField"
-                            filterable
-                            allow-create
-                            default-first-option
-                            style="width: 100%"
-                            placeholder="选择表格字段或手动输入"
-                            @visible-change="handleBitablePullFieldSelectVisibleChange"
-                          >
-                            <el-option
-                              v-for="item in bitablePullFieldOptions"
-                              :key="`bitable-source-field-${item}`"
-                              :label="item"
-                              :value="item"
-                            />
-                          </el-select>
-                        </template>
-                      </el-table-column>
-                      <el-table-column label="接口字段" min-width="220">
-                        <template #default="scope">
-                          <el-select
-                            v-model="scope.row.targetField"
-                            filterable
-                            allow-create
-                            default-first-option
-                            style="width: 100%"
-                            placeholder="选择外部字段模型中的字段"
-                          >
-                            <el-option
-                              v-for="item in externalFieldModelOptions"
-                              :key="`bitable-pull-field-${item.value}`"
-                              :label="item.label"
-                              :value="item.value"
-                            />
-                          </el-select>
-                        </template>
-                      </el-table-column>
-                      <el-table-column label="默认值" min-width="180">
-                        <template #default="scope">
-                          <el-input
-                            v-model="scope.row.defaultValue"
-                            placeholder="为空时可回填默认值"
-                          />
-                        </template>
-                      </el-table-column>
-                      <el-table-column label="多值分隔符" width="120">
-                        <template #default="scope">
-                          <el-input v-model="scope.row.joinSeparator" placeholder="," />
-                        </template>
-                      </el-table-column>
-                      <el-table-column label="操作" width="80" align="center">
-                        <template #default="scope">
-                          <el-button
-                            link
-                            type="danger"
-                            icon="Delete"
-                            @click="removeBitablePullFieldMapping(scope.$index)"
-                          />
-                        </template>
-                      </el-table-column>
-                    </el-table>
-                    <div class="mt8">
-                      <el-button type="primary" link icon="Plus" @click="addBitablePullFieldMapping"
-                        >新增映射</el-button
-                      >
-                    </div>
+                    <el-button
+                      type="primary"
+                      plain
+                      size="small"
+                      @click="bitableMappingDialogVisible = true"
+                    >
+                      字段映射设置（{{ form.bitablePull.fieldMappings.length }} 条）
+                    </el-button>
+                    <span class="mapping-desc" style="margin-left: 12px"
+                      >多维字段→接口字段的映射规则，点击按钮在弹窗中维护</span
+                    >
                   </el-form-item>
                 </el-col>
               </el-row>
             </el-form>
           </el-card>
+
+          <!-- 多维表格主动拉取-字段映射设置弹窗：映射表内容较多收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="bitableMappingDialogVisible"
+            title="多维表格字段映射设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
+            <el-form :model="form.bitablePull" label-width="150px">
+              <el-form-item label="字段映射">
+                <div class="mapping-desc mb8">
+                  "多维字段"支持下拉选择或手动输入。点击"读取表格字段"会按当前多维配置读取字段元数据，不受主动拉取过滤条件和时间窗口影响。
+                </div>
+                <div class="mb8">
+                  <el-button
+                    size="small"
+                    :loading="bitablePullFieldsLoading"
+                    @click="handlePreviewBitablePullFields"
+                  >
+                    读取表格字段
+                  </el-button>
+                  <span
+                    v-if="bitablePullFieldOptions.length"
+                    class="mapping-desc"
+                    style="margin-left: 12px"
+                  >
+                    已读取 {{ bitablePullFieldOptions.length }} 个字段
+                  </span>
+                </div>
+                <el-table :data="form.bitablePull.fieldMappings" border size="small">
+                  <el-table-column label="多维字段" min-width="220">
+                    <template #default="scope">
+                      <el-select
+                        v-model="scope.row.sourceField"
+                        filterable
+                        allow-create
+                        default-first-option
+                        style="width: 100%"
+                        placeholder="选择表格字段或手动输入"
+                        @visible-change="handleBitablePullFieldSelectVisibleChange"
+                      >
+                        <el-option
+                          v-for="item in bitablePullFieldOptions"
+                          :key="`bitable-source-field-${item}`"
+                          :label="item"
+                          :value="item"
+                        />
+                      </el-select>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="接口字段" min-width="220">
+                    <template #default="scope">
+                      <el-select
+                        v-model="scope.row.targetField"
+                        filterable
+                        allow-create
+                        default-first-option
+                        style="width: 100%"
+                        placeholder="选择外部字段模型中的字段"
+                      >
+                        <el-option
+                          v-for="item in externalFieldModelOptions"
+                          :key="`bitable-pull-field-${item.value}`"
+                          :label="item.label"
+                          :value="item.value"
+                        />
+                      </el-select>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="默认值" min-width="180">
+                    <template #default="scope">
+                      <el-input
+                        v-model="scope.row.defaultValue"
+                        placeholder="为空时可回填默认值"
+                      />
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="多值分隔符" width="120">
+                    <template #default="scope">
+                      <el-input v-model="scope.row.joinSeparator" placeholder="," />
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="操作" width="80" align="center">
+                    <template #default="scope">
+                      <el-button
+                        link
+                        type="danger"
+                        icon="Delete"
+                        @click="removeBitablePullFieldMapping(scope.$index)"
+                      />
+                    </template>
+                  </el-table-column>
+                </el-table>
+                <div class="mt8">
+                  <el-button type="primary" link icon="Plus" @click="addBitablePullFieldMapping"
+                    >新增映射</el-button
+                  >
+                </div>
+              </el-form-item>
+            </el-form>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="bitableMappingDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 
           <el-card shadow="never" class="config-card mt16">
             <template #header>
@@ -3146,74 +3346,105 @@
                         placeholder="查询覆盖（可选）：每行一条编码查询，非空时整体替换默认的 sys_updated_on 窗口条件；多条查询会遍历拉取并按 sys_id 去重（用于拆分括号语义，如 (组池) AND (未指派 OR RTA Support) 写成两条）"
                         style="margin-top: 6px"
                       />
-                      <el-table :data="snowTable.fieldMappings" border size="small" class="mt8">
-                        <el-table-column label="ServiceNow 字段" min-width="220">
-                          <template #default="scope">
-                            <el-select
-                              v-model="scope.row.sourceField"
-                              filterable
-                              allow-create
-                              default-first-option
-                              style="width: 100%"
-                              placeholder="选择 SN 字段或手动输入"
-                            >
-                              <el-option
-                                v-for="item in snowFieldOptions"
-                                :key="`snow-field-${snowTable.table}-${item}`"
-                                :label="item"
-                                :value="item"
-                              />
-                            </el-select>
-                          </template>
-                        </el-table-column>
-                        <el-table-column label="接口字段" min-width="220">
-                          <template #default="scope">
-                            <el-select
-                              v-model="scope.row.targetField"
-                              filterable
-                              allow-create
-                              default-first-option
-                              style="width: 100%"
-                              placeholder="选择外部字段模型中的字段"
-                            >
-                              <el-option
-                                v-for="item in externalFieldModelOptions"
-                                :key="`snow-target-${snowTable.table}-${item.value}`"
-                                :label="item.label"
-                                :value="item.value"
-                              />
-                            </el-select>
-                          </template>
-                        </el-table-column>
-                        <el-table-column label="操作" width="80" align="center">
-                          <template #default="scope">
-                            <el-button
-                              link
-                              type="danger"
-                              icon="Delete"
-                              @click="removeSnowPullFieldMapping(snowTableIndex, scope.$index)"
-                            />
-                          </template>
-                        </el-table-column>
-                      </el-table>
-                      <div class="mt8">
-                        <el-button
-                          type="primary"
-                          link
-                          icon="Plus"
-                          @click="addSnowPullFieldMapping(snowTableIndex)"
-                          >新增映射</el-button
-                        >
-                        <span class="mapping-desc" style="margin-left: 12px"
-                          >留空使用内置默认映射（number→ticketNo、state→ticketStatus、u_dfi_subcategory→ticketModle 等）</span
-                        >
-                      </div>
+                      <el-button
+                        type="primary"
+                        plain
+                        size="small"
+                        @click="openSnowMappingDialog(snowTable, snowTableIndex)"
+                      >
+                        字段映射设置（{{ snowTable.fieldMappings.length }} 条）
+                      </el-button>
+                      <span class="mapping-desc" style="margin-left: 12px"
+                        >留空使用内置默认映射（number→ticketNo、state→ticketStatus、u_dfi_subcategory→ticketModle 等）</span
+                      >
                     </div>
                   </el-form-item>
                 </el-col>
               </el-row>
             </el-form>
           </el-card>
+
+          <!-- SN 拉取-字段映射设置弹窗：映射表内容较多收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="snowMappingDialogVisible"
+            :title="`ServiceNow 字段映射设置${snowActiveMappingTable ? '（' + snowActiveMappingTable.table + '）' : ''}`"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
+            <el-form label-width="150px">
+              <el-form-item :label="snowActiveMappingTable?.table || '字段映射'">
+                <el-table
+                  :data="snowActiveMappingTable ? snowActiveMappingTable.fieldMappings : []"
+                  border
+                  size="small"
+                >
+                  <el-table-column label="ServiceNow 字段" min-width="220">
+                    <template #default="scope">
+                      <el-select
+                        v-model="scope.row.sourceField"
+                        filterable
+                        allow-create
+                        default-first-option
+                        style="width: 100%"
+                        placeholder="选择 SN 字段或手动输入"
+                      >
+                        <el-option
+                          v-for="item in snowFieldOptions"
+                          :key="`snow-field-dialog-${item}`"
+                          :label="item"
+                          :value="item"
+                        />
+                      </el-select>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="接口字段" min-width="220">
+                    <template #default="scope">
+                      <el-select
+                        v-model="scope.row.targetField"
+                        filterable
+                        allow-create
+                        default-first-option
+                        style="width: 100%"
+                        placeholder="选择外部字段模型中的字段"
+                      >
+                        <el-option
+                          v-for="item in externalFieldModelOptions"
+                          :key="`snow-target-dialog-${item.value}`"
+                          :label="item.label"
+                          :value="item.value"
+                        />
+                      </el-select>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="操作" width="80" align="center">
+                    <template #default="scope">
+                      <el-button
+                        link
+                        type="danger"
+                        icon="Delete"
+                        @click="removeSnowPullFieldMapping(snowActiveMappingTableIndex, scope.$index)"
+                      />
+                    </template>
+                  </el-table-column>
+                </el-table>
+                <div class="mt8">
+                  <el-button
+                    type="primary"
+                    link
+                    icon="Plus"
+                    @click="addSnowPullFieldMapping(snowActiveMappingTableIndex)"
+                    >新增映射</el-button
+                  >
+                </div>
+              </el-form-item>
+            </el-form>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="snowMappingDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 
           <el-card shadow="never" class="config-card mt16">
             <template #header>
@@ -4452,9 +4683,48 @@
               <div class="card-header">
                 <span>统计枚举配置</span>
                 <el-tag effect="plain">基础配置</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="statEnumDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
 
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">统计枚举</div>
+                <div class="card-summary-item__value">
+                  工单类型 {{ form.statClassification.issueTypes.length }} / 根因
+                  {{ form.statClassification.rootCauseTypes.length }} / 解决方案
+                  {{ form.statClassification.solutionTypes.length }} / 处理动作
+                  {{ form.statClassification.resolutions.length }} / 问题模式
+                  {{ form.statClassification.problemPatterns.length }}
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">映射与指标</div>
+                <div class="card-summary-item__value">
+                  外部类型映射 {{ form.externalClassificationMappings.length }} 条 / 自定义趋势指标
+                  {{ (form.customTrendMetrics || []).length }} 个；枚举明细、自定义统计字段勾选、趋势指标点击右上角「设置」维护
+                </div>
+              </div>
+            </div>
+          </el-card>
+
+          <!-- 统计枚举配置设置弹窗：5 组枚举表 + 外部类型映射 + 趋势指标内容较多收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="statEnumDialogVisible"
+            title="统计枚举配置设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <div class="stat-config-grid">
               <section class="stat-config-section">
                 <div class="stat-config-section__head">
@@ -4907,7 +5177,11 @@
                 >
               </el-card>
             </section>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="statEnumDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 
           <el-card shadow="never" class="config-card mt16">
             <template #header>
@@ -6506,6 +6780,8 @@
   import MentionRuleEditor from './components/MentionRuleEditor.vue';
   import BackendLogConfigCard from './components/BackendLogConfigCard.vue';
   import UserSelect from '@/views/ticket/components/UserSelect.vue';
+  import HelpTip from '@/views/ticket/components/HelpTip.vue';
+  import useAppStore from '@/store/modules/app';
   import { QuestionFilled } from '@element-plus/icons-vue';
 
   /** 圈人规则"工单字段"目标的常用候选（下拉可自由输入其他 Ticket 字段名）。 */
@@ -6918,6 +7194,44 @@
   // 弹窗可见性：字段识别与映射 / 日志拉取设置
   const mappingDialogVisible = ref(false);
   const logPullDialogVisible = ref(false);
+
+  // === 配置卡片收敛（摘要卡 + 设置弹窗）：弹窗可见性状态 ===
+  const assignmentDialogVisible = ref(false); // ①.5 人员映射
+  const fieldRuleDialogVisible = ref(false); // ①.6 字段归属规则
+  const fieldModelDialogVisible = ref(false); // ② 外部字段模型
+  const groupPushDialogVisible = ref(false); // ⑧ 群消息推送
+  const bitableMappingDialogVisible = ref(false); // 多维表格拉取-字段映射
+  const snowMappingDialogVisible = ref(false); // SN 拉取-字段映射
+  const statEnumDialogVisible = ref(false); // 统计枚举配置
+  // SN 字段映射弹窗当前编辑的表对象与下标（form.snowPull.tables 的元素引用，直接双向绑定）
+  const snowActiveMappingTable = ref(null);
+  const snowActiveMappingTableIndex = ref(-1);
+  /** 打开指定 SN 表的字段映射弹窗 */
+  function openSnowMappingDialog(snowTable, snowTableIndex) {
+    snowActiveMappingTable.value = snowTable;
+    snowActiveMappingTableIndex.value = snowTableIndex;
+    snowMappingDialogVisible.value = true;
+  }
+
+  // 弹窗宽度适配：PC 90%，移动端全屏（与项目内其他配置弹窗口径一致）
+  const appStore = useAppStore();
+  const isMobile = computed(() => appStore.device === 'mobile');
+  const configDialogAttrs = computed(() =>
+    isMobile.value ? { fullscreen: true } : { width: '90%', top: '5vh' }
+  );
+
+  // === 摘要卡展示用计算属性 ===
+  // ⑧ 发送模式显示名（notifySendModes 是 hooks 导出的普通数组）
+  const groupPushSendModeLabel = computed(() => {
+    const current = form.groupPush?.sendMode;
+    const modes = Array.isArray(notifySendModes) ? notifySendModes : notifySendModes?.value || [];
+    const hit = modes.find((item) => item.value === current);
+    return hit?.label || current || '未配置';
+  });
+  // ⑧ 圈人规则数量
+  const groupPushMentionRuleCount = computed(
+    () => (form.groupPush?.mentionRules || []).length
+  );
 
   const pushOptionsLoading = ref(false);
   const pushOptions = ref([]);

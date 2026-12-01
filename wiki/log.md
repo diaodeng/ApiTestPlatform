@@ -8,6 +8,16 @@ updated: 2026-12-01
 
 # 操作日志
 
+## [2026-12-01] REFACTOR | 工单同步配置页瘦身：表格类卡片收敛为摘要卡+设置弹窗（一期）
+
+- 需求：配置页所有卡片内容平铺展开，页面长、进页慢；分析定案（方案 A+C）——表格类卡片收敛为"状态摘要 + 设置弹窗"，大段说明文字改标题旁问号提示，二期再做请求按页签拆分，三期拆文件。
+- 慢的根因不是接口（onMounted 11 个并发请求只是次要因素），而是首屏渲染了 13 张 el-table、205 个 el-select：规则表行内编辑器（①.5 每行 3~4 个 remote UserSelect、①.6 每行 2 个大选项下拉、② 字段表 79 行输入框）全部在 mounted 时挂载。el-tab-pane 的 lazy 只惰性渲染模板，管不住本 tab 内平铺的卡片。
+- 改造手法（低风险模式）：只换卡片外壳——`<el-card>+<template #header>` 摘要卡，原表单内容原样搬进同位置的 `<el-dialog class="config-dialog" append-to-body destroy-on-close>`（PC 90%/移动端 fullscreen，v-bind="configDialogAttrs" 统一适配）；绑定与保存 payload 完全不动，语义零变化。一期共收 7 处：①.5、①.6、②、⑧、多维表格字段映射、SN 字段映射（按表弹窗，openSnowMappingDialog 传表对象+下标保持双向绑定）、统计枚举配置（整卡 5 表+外部映射+趋势指标）。弹窗内容与"保存配置"主按钮关系沿用 ① 弹窗先例（footer 提示文案）。
+- 新组件 `views/ticket/components/HelpTip.vue`：el-popover trigger=click + QuestionFilled 小问号，内容区 12px/限宽/420px 内滚动；用于 ⓪ 判定顺序、场景×步骤总表场景含义等首屏说明瘦身（el-alert 长描述改一行文案+问号）。首屏 el-alert 从 18 个显著下降。
+- 踩坑：hooks 导出的 `notifySendModes` 是普通数组不是 ref，摘要计算属性按 ref 写法 `.value` 会静默失效（命中 `|| []` 兜底显示"未配置"），复用 hook 数据时先确认包装类型。
+- 验证：生产构建两轮通过（改后复验）；dev 页面冒烟因本地 dev admin 密码非默认值未完成登录验证，待用户登录后补（静态核查已做：新增 ref/计算属性齐全、绑定项均沿用原模板同名符号）。
+- 部署：Web 重建 dist 即可，无服务端变更。二期候选（未实施）：onMounted 请求按页签首次激活拆分、①.6 模块大下拉换 el-select-v2、index.vue 按页签拆组件。
+
 ## [2026-12-01] FEATURE | SN 工单对账（snowPull.reconcile）+ 人员规则状态槽位
 
 - 需求：SN 工单返给用户/关闭/改组后离开 queryOverride 过滤范围（prod 实锤 `stateNOT IN6,7,8` + 组过滤），拉取链路永远看不到，内部状态冻结在工作态到不了终态。方案讨论三轮定稿：按工单号 `numberIN` 反查 SN 真实状态回刷（方案 B'），双轨口径防状态打粗。
