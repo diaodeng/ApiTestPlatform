@@ -276,6 +276,37 @@
                     </div>
                   </el-form-item>
                 </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="来源冲突策略">
+                    <el-select v-model="form.bitablePull.conflictPolicy" style="width: 100%">
+                      <el-option label="跳过（SN 直连来源单不覆盖）" value="skip" />
+                      <el-option label="覆盖（以多维表格数据为准）" value="overwrite" />
+                    </el-select>
+                    <div class="switch-inline-desc__text">
+                      SN 号段单或 SN 直连维护的存量单拉取到时按此策略处理，默认跳过防交叉覆盖
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="SN 单号前缀过滤">
+                    <el-select
+                      v-model="form.bitablePull.skipNumberPrefixes"
+                      multiple
+                      filterable
+                      allow-create
+                      default-first-option
+                      :disabled="form.bitablePull.conflictPolicy === 'overwrite'"
+                      placeholder="回车添加前缀，默认 INC / SCTASK"
+                      style="width: 100%"
+                    >
+                      <el-option label="INC" value="INC" />
+                      <el-option label="SCTASK" value="SCTASK" />
+                    </el-select>
+                    <div class="switch-inline-desc__text">
+                      单号命中这些前缀的记录视为 SN 直连维护，拉取时跳过；策略为覆盖时此过滤不生效
+                    </div>
+                  </el-form-item>
+                </el-col>
                 <el-col :span="24">
                   <el-form-item label="字段映射">
                     <el-button

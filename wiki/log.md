@@ -8,6 +8,14 @@ updated: 2026-12-01
 
 # 操作日志
 
+## [2026-12-01] FEATURE | 多维表格拉取加对称归属过滤（两层：号段前缀 + 场景归属）
+
+- 需求：bitable_pull 与 snow_pull 双链路并行后，SN 侧已有"让位"护栏（遇 bitable 归属存量单 skip），但 bitable 侧无对称护栏——`should_skip_bitable_pull_record` 只做快照哈希去重，SN 直连维护的单会被 bitable 拉取继续拉取并覆盖状态；SG-only 单仍依赖 bitable 渠道，不能整体关停。
+- 实现：跨链路归属判定下沉新子服务 `ticket_sync_owner_service.py`（scene 读取 + sourceSystem 推断收敛为单点，SN 侧 `resolve_service_now_conflict` 签名不变改委托）；bitable 侧 run 循环快照去重后加 `resolve_bitable_pull_conflict` 两层过滤——①单号命中 SN 标准号段（INC/SCTASK，配置 `skipNumberPrefixes`）跳 `bitable_conflict_snow_prefix`，②存量单归属 snow_pull 跳 `bitable_conflict_snow_owner`；策略 overwrite 时两层全放行（逃生门），forceSync 不豁免冲突过滤（与 SN 侧一致）。配置两键进 `default_bitable_pull_config` + 归一化（非法 policy 回退 skip、前缀统一大写去空）。
+- 关键决策：渠道归属继续走 `extra_data.external_sync.sync_state.sync_scene` + sourceSystem 推断，不动 `ticket.source` 列（该列语义 external_sync/manual/excel，混写会破坏既有口径）；号段前缀是上游平台产品标准非业务映射，可入 git 默认值即开即用。
+- 验证：新增 `test_ticket_sync_owner_filter.py`（19 用例：scene 推断/前缀匹配/冲突矩阵/配置归一化）+ SN 拉取 34 用例回归，53 全过；ruff 过（config service 存量 E501 与本次无关）。
+- 部署：服务端重启 + Web 重建 dist。SG 直连落地时的扩展点见 `wiki/features/ticket-sync-owner-filter-design.md` 第 6 节。
+
 ## [2026-12-01] REFACTOR | "来源与拉取"页签按渠道二级分组（方案A：el-segmented + v-if 懒渲染）
 
 - 需求：来源与拉取 7 卡平铺 1200+ 行渲染太长，按渠道拆 4 组：飞书（统一凭证/公共配置/连接预览/主动拉取/邮箱补全，5 卡）/ 远端同步（remoteSync 1 卡）/ ServiceNow（含对账与按表映射）/ 后端日志探查（BackendLogConfigCard）。依赖已核实：feishuAuth/bitableCommon/remoteSync 仅本页签消费，跨页签零依赖，分组不破坏引用。

@@ -296,6 +296,7 @@ export function useSyncConfig(proxy) {
         sourceSystem: 'feishu_bitable_pull',
         ticketNoField: 'ticketNo', updatedAtField: '', sortField: '',
         includeRecordUrl: true, forceSync: false, fieldMappings: [],
+        conflictPolicy: 'skip', skipNumberPrefixes: ['INC', 'SCTASK'],
       },
       // ServiceNow 拉取（snowPull）：tables 与后端 normalize_service_now_pull_tables 保持同构（incident/sc_task 顺序）。
       snowPull: {
@@ -787,6 +788,12 @@ export function useSyncConfig(proxy) {
       sortField: bitablePull.sortField || '',
       includeRecordUrl: bitablePull.includeRecordUrl !== false,
       forceSync: Boolean(bitablePull.forceSync),
+      conflictPolicy: bitablePull.conflictPolicy === 'overwrite' ? 'overwrite' : 'skip',
+      skipNumberPrefixes: Array.isArray(bitablePull.skipNumberPrefixes)
+        ? bitablePull.skipNumberPrefixes
+            .map((item) => String(item || '').trim().toUpperCase())
+            .filter(Boolean)
+        : ['INC', 'SCTASK'],
       fieldMappings: Array.isArray(bitablePull.fieldMappings)
         ? bitablePull.fieldMappings.map((item) => ({
             sourceField: String(item?.sourceField || '').trim(),
@@ -1561,6 +1568,12 @@ export function useSyncConfig(proxy) {
         sortField: String(payload.bitablePull?.sortField || '').trim(),
         includeRecordUrl: Boolean(payload.bitablePull?.includeRecordUrl),
         forceSync: Boolean(payload.bitablePull?.forceSync),
+        conflictPolicy: payload.bitablePull?.conflictPolicy === 'overwrite' ? 'overwrite' : 'skip',
+        skipNumberPrefixes: Array.isArray(payload.bitablePull?.skipNumberPrefixes)
+          ? payload.bitablePull.skipNumberPrefixes
+              .map((item) => String(item || '').trim().toUpperCase())
+              .filter(Boolean)
+          : ['INC', 'SCTASK'],
         fieldMappings: Array.isArray(payload.bitablePull?.fieldMappings)
           ? payload.bitablePull.fieldMappings
               .map((item) => ({

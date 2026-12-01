@@ -11,6 +11,7 @@ from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel, TicketSyncAutomationModel
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
+from modules.ticket.service.sync.ticket_sync_owner_service import TicketSyncOwnerService
 from modules.ticket.service.sync.ticket_sync_post_process_service import TicketSyncPostProcessService
 from modules.ticket.service.sync.ticket_sync_service import TicketSyncService
 from modules.ticket.util.sync_util import SyncUtil
@@ -374,6 +375,18 @@ class TicketBitablePullService:
                 summary["skippedCount"] += 1
                 summary["skipReasons"][skip_reason] = int(summary["skipReasons"].get(skip_reason) or 0) + 1
                 continue
+            # 来源归属对称护栏：单号命中 SN 标准号段或存量单归 snow_pull 维护时按策略让位，
+            # 与 SN 拉取侧 resolve_service_now_conflict 对称，防止 bitable 拉取覆盖 SN 直连数据
+            conflict_skip, conflict_reason = cls.resolve_bitable_pull_conflict(
+                existing_ticket=existing_ticket,
+                sync_object=sync_object,
+                conflict_policy=str(pull_config.get("conflictPolicy") or "skip"),
+                skip_number_prefixes=pull_config.get("skipNumberPrefixes"),
+            )
+            if conflict_skip:
+                summary["skippedCount"] += 1
+                summary["skipReasons"][conflict_reason] = int(summary["skipReasons"].get(conflict_reason) or 0) + 1
+                continue
             if force_sync and existing_ticket:
                 logger.info(
                     f"飞书多维表格主动拉取强制同步记录: ticket_no={sync_object.ticket_no}, "
@@ -658,6 +671,47 @@ class TicketBitablePullService:
         if existing_hash and current_hash and existing_hash == current_hash and existing_record_id == current_record_id:
             return True, "snapshot_not_changed"
         return False, ""
+
+    # 来源归属护栏：bitable 拉取要让位给 snow_pull 直连链路的场景编码与跳过原因
+    SNOW_OWNER_SCENE = "snow_pull"
+    SKIP_REASON_SNOW_PREFIX = "bitable_conflict_snow_prefix"
+    SKIP_REASON_SNOW_OWNER = "bitable_conflict_snow_owner"
+
+    @classmethod
+    def resolve_bitable_pull_conflict(
+        cls,
+        *,
+        existing_ticket: Ticket | None,
+        sync_object: TicketExternalSyncUpsertModel,
+        conflict_policy: str,
+        skip_number_prefixes: list[str] | None,
+    ) -> tuple[bool, str]:
+        """
+        来源冲突对称检查：SN 直连链路维护的工单不再由 bitable 拉取接管。
+
+        实现过程（与 SN 拉取侧 resolve_service_now_conflict 对称，详见设计文档）：
+        1. 策略 overwrite 时直接放行（以 bitable 数据为准的逃生门）；
+        2. 单号前缀：拉取记录单号命中 SN 标准号段（INC/SCTASK）时跳过，
+           拦截存量单尚无归属标记的历史 SN 单；
+        3. 场景归属：存量单 sync_scene（或 sourceSystem 推断）为 snow_pull 时跳过，
+           防止 bitable 拉取覆盖 SN 直连写入的状态。
+
+        :param existing_ticket: 已存在工单。
+        :param sync_object: 当前转换后的同步对象。
+        :param conflict_policy: 冲突策略（skip/overwrite）。
+        :param skip_number_prefixes: SN 标准号段前缀清单。
+        :return: (是否跳过, 原因)。
+        """
+        if str(conflict_policy or "").strip().lower() != "skip":
+            return False, ""
+        if TicketSyncOwnerService.matches_number_prefix(sync_object.ticket_no, skip_number_prefixes):
+            return True, cls.SKIP_REASON_SNOW_PREFIX
+        return TicketSyncOwnerService.resolve_scene_owner_conflict(
+            existing_ticket,
+            owner_scene=cls.SNOW_OWNER_SCENE,
+            conflict_policy=conflict_policy,
+            skip_reason=cls.SKIP_REASON_SNOW_OWNER,
+        )
 
     @classmethod
     async def preview_bitable_pull_fields_services_async(

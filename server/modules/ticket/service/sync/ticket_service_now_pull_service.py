@@ -26,6 +26,7 @@ from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel, TicketSyncAutomationModel
 from modules.ticket.service.collaboration.ticket_comment_core_service import TicketCommentCoreService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+from modules.ticket.service.sync.ticket_sync_owner_service import TicketSyncOwnerService
 from modules.ticket.service.sync.ticket_sync_post_process_service import TicketSyncPostProcessService
 from modules.ticket.service.sync.ticket_sync_service import TicketSyncService
 from modules.ticket.util.sync_util import SyncUtil
@@ -939,28 +940,19 @@ class TicketServiceNowPullService:
 
         背景：飞书表格部分数据源自 ServiceNow，两条拉取链路同拉会交叉覆盖。
         策略 skip（默认）跳过并记审计日志，overwrite 以 SN 数据为准正常入库。
+        场景归属判定统一委托共享的 TicketSyncOwnerService
+        （与 bitable 拉取侧 resolve_bitable_pull_conflict 对称）。
 
         :param existing_ticket: 已存在工单。
         :param conflict_policy: 冲突策略（skip/overwrite）。
         :return: (是否跳过, 原因)。
         """
-        if not existing_ticket or not isinstance(existing_ticket.extra_data, dict):
-            return False, ""
-        if conflict_policy != "skip":
-            return False, ""
-        external_sync = existing_ticket.extra_data.get("external_sync")
-        if not isinstance(external_sync, dict):
-            return False, ""
-        sync_state = external_sync.get("sync_state") if isinstance(external_sync.get("sync_state"), dict) else {}
-        scene = str(sync_state.get("sync_scene") or "").strip()
-        if not scene:
-            # 历史工单无 sync_scene 时按来源系统推断（与群推送场景推断同口径）
-            source_system = str(external_sync.get("sourceSystem") or "").strip()
-            if source_system == "feishu_bitable_pull":
-                scene = "bitable_pull"
-        if scene == "bitable_pull":
-            return True, "snow_conflict_bitable_owner"
-        return False, ""
+        return TicketSyncOwnerService.resolve_scene_owner_conflict(
+            existing_ticket,
+            owner_scene="bitable_pull",
+            conflict_policy=conflict_policy,
+            skip_reason="snow_conflict_bitable_owner",
+        )
 
     # 评论同步（二期，独立通道）：数据源为 SN journal 底表 sys_journal_field，
     # 幂等键 = sha256("snow_comment|{工单sys_id}|{journal_sys_id}")，复用 ticket_comment

@@ -422,6 +422,10 @@ class TicketSyncConfigService:
             "createdBefore": "",
             "forceSync": False,
             "autoAppendTimeFilter": True,
+            # 来源冲突策略：skip（默认，SN 号段单与 snow_pull 归属单跳过）/ overwrite（bitable 数据为准）
+            "conflictPolicy": "skip",
+            # SN 标准号段前缀：单号命中即视为 SN 直连链路维护，bitable 拉取跳过
+            "skipNumberPrefixes": ["INC", "SCTASK"],
         }
 
     @classmethod
@@ -1602,6 +1606,14 @@ class TicketSyncConfigService:
         config["createdBefore"] = str(config.get("createdBefore") or "").strip()
         config["forceSync"] = SyncUtil.to_bool(config.get("forceSync"), False)
         config["autoAppendTimeFilter"] = SyncUtil.to_bool(config.get("autoAppendTimeFilter"), True)
+        # 冲突策略只允许 skip/overwrite，非法值回退 skip（保守默认防交叉覆盖，与 snowPull 同口径）
+        conflict_policy = str(config.get("conflictPolicy") or "skip").strip().lower()
+        config["conflictPolicy"] = conflict_policy if conflict_policy in {"skip", "overwrite"} else "skip"
+        # SN 标准号段前缀清单：保留非空项并统一大写，命中即让位给 snow_pull 直连链路
+        raw_prefixes = config.get("skipNumberPrefixes") if isinstance(config.get("skipNumberPrefixes"), list) else []
+        config["skipNumberPrefixes"] = [
+            str(item or "").strip().upper() for item in raw_prefixes if str(item or "").strip()
+        ]
         config["fieldMappings"] = cls.normalize_bitable_field_mappings(config.get("fieldMappings"))
         config.pop("automation", None)
         return config
