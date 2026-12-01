@@ -8,6 +8,14 @@ updated: 2026-12-01
 
 # 操作日志
 
+## [2026-12-01] REFACTOR | "来源与拉取"页签按渠道二级分组（方案A：el-segmented + v-if 懒渲染）
+
+- 需求：来源与拉取 7 卡平铺 1200+ 行渲染太长，按渠道拆 4 组：飞书（统一凭证/公共配置/连接预览/主动拉取/邮箱补全，5 卡）/ 远端同步（remoteSync 1 卡）/ ServiceNow（含对账与按表映射）/ 后端日志探查（BackendLogConfigCard）。依赖已核实：feishuAuth/bitableCommon/remoteSync 仅本页签消费，跨页签零依赖，分组不破坏引用。
+- 实现：TabSourcePull.vue 内顶部加 el-segmented 分段切换条（不用第二套 el-tabs，避免"页签套页签"层级混淆；EP 2.10.7 已有 ElSegmented），4 组 `<template v-if/v-else-if>` 懒渲染——未激活分组不挂载（SN/后端日志体量大，切换才渲染、其请求顺延）；卡片与弹窗块用一次性脚本按行区间原样搬运零改写（`server/scripts/rewrite_source_groups.mjs`，区间完整性断言防切错）。表单值全在共享 form 对象，切换不丢值；分组状态 sourceGroup 是子组件本地 ref（刷新/切页签回仍回默认飞书组，与一期弹窗交互口径一致）。
+- 懒加载收益：BackendLogConfigCard 自带 onMounted，挂载从"页签激活"进一步推迟到"分组激活"；SN 组同延迟。父组件 remoteSync watcher（清校验）与 remoteFormRef ctx 传递不受影响（clearValidate 有空值守卫）。
+- 验证：生产构建通过；dev 实测 4 组切换内容正确且互斥、飞书组映射弹窗 15 行/SN 组映射弹窗/邮箱补全正常、后端日志组首切才发 backend-log/config 请求、切回飞书值保持、Vue errorHandler 全程零错误。
+- 部署：Web 重建 dist。遗留：分组顺序为飞书/远端同步/SN/后端日志（凭证基座优先），如需按用户口述顺序（远端同步在前）改 options 数组即可。
+
 ## [2026-12-01] REFACTOR | 工单同步配置页三期：index.vue 按页签拆组件（8608 行 → 父 2947 + 6 子组件）
 
 - 目标：index.vue 单文件 8608 行难维护，按页签拆为 tabs/ 下 6 个子组件（入库流程 2726 / 来源与拉取 1192 / 评论同步 415 / 通知任务 1125 / 统计与分类 1052 / 操作 580 行），父组件只留页壳、根级弹窗（①映射/⑦日志拉取/群消息）、action-bar 与全部脚本。

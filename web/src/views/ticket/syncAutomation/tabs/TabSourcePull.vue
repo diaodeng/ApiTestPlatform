@@ -4,6 +4,13 @@
   - 模板内容从 index.vue 原样搬运，标识符经 inject 后按名解构，行为与拆分前一致
 -->
 <template>
+  <!-- 二级分组切换条（方案A）：按渠道分组维护，默认展示飞书组（含统一凭证基座）；
+       各组配置仍共享页面底部统一「保存配置」提交，仅后端日志探查组自带独立保存按钮 -->
+  <div class="source-group-bar">
+    <el-segmented v-model="sourceGroup" :options="sourceGroupOptions" />
+  </div>
+
+  <template v-if="sourceGroup === 'feishu'">
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
@@ -133,115 +140,6 @@
                 </template>
               </el-table-column>
             </el-table>
-          </el-card>
-
-          <el-card shadow="never" class="sync-config-card mt16">
-            <template #header>
-              <div class="sync-card-header">
-                <span>远端同步链接</span>
-                <el-tag type="warning" effect="plain">内网定时拉取公网工单的连接配置</el-tag>
-              </div>
-            </template>
-
-            <el-form
-              ref="remoteFormRef"
-              :model="form.remoteSync"
-              :rules="remoteRules"
-              label-width="150px"
-            >
-              <el-row :gutter="16">
-                <el-col :xs="24" :md="12">
-                  <el-form-item label="启用远端同步" prop="enabled">
-                    <el-switch
-                      v-model="form.remoteSync.enabled"
-                      inline-prompt
-                      active-text="开"
-                      inactive-text="关"
-                    />
-                  </el-form-item>
-                </el-col>
-                <el-col :xs="24" :md="12">
-                  <el-form-item label="抓取超时(秒)" prop="timeoutSec">
-                    <el-input-number
-                      v-model="form.remoteSync.timeoutSec"
-                      :min="10"
-                      :max="300"
-                      :step="5"
-                      style="width: 100%"
-                    />
-                  </el-form-item>
-                </el-col>
-                <el-col :span="24">
-                  <el-form-item label="拉取地址" prop="pullUrl">
-                    <el-input
-                      v-model="form.remoteSync.pullUrl"
-                      placeholder="https://example.com/api/tickets/pending"
-                    />
-                  </el-form-item>
-                </el-col>
-                <el-col :span="24">
-                  <el-form-item label="回写地址" prop="ackUrl">
-                    <el-input
-                      v-model="form.remoteSync.ackUrl"
-                      placeholder="https://example.com/api/tickets/ack"
-                    />
-                  </el-form-item>
-                </el-col>
-                <el-col :xs="24" :md="12">
-                  <el-form-item label="消费者标识" prop="consumer">
-                    <el-input
-                      v-model="form.remoteSync.consumer"
-                      placeholder="例如 public-ticket-sync"
-                    />
-                  </el-form-item>
-                </el-col>
-                <el-col :xs="24" :md="12">
-                  <el-form-item label="每次拉取数量" prop="limit">
-                    <el-input-number
-                      v-model="form.remoteSync.limit"
-                      :min="1"
-                      :max="200"
-                      :step="1"
-                      style="width: 100%"
-                    />
-                  </el-form-item>
-                </el-col>
-                <el-col :xs="24" :md="12">
-                  <el-form-item label="包含已关闭" prop="includeClosed">
-                    <el-switch
-                      v-model="form.remoteSync.includeClosed"
-                      inline-prompt
-                      active-text="是"
-                      inactive-text="否"
-                    />
-                  </el-form-item>
-                </el-col>
-                <el-col :xs="24" :md="12">
-                  <el-form-item label="凭证绑定">
-                    <el-select
-                      v-model="form.remoteSync.credentialBindingId"
-                      filterable
-                      clearable
-                      style="width: 100%"
-                      placeholder="选择远端同步 API Key 绑定"
-                    >
-                      <el-option
-                        v-for="item in remoteCredentialOptions"
-                        :key="item.bindingId"
-                        :label="`${item.bindingName} / ${item.credentialName}`"
-                        :value="item.bindingId"
-                      />
-                    </el-select>
-                  </el-form-item>
-                </el-col>
-                <el-col :span="24"
-                  ><el-form-item label="Origin（可选）"
-                    ><el-input
-                      v-model="form.remoteSync.origin"
-                      placeholder="仅填写非敏感 Origin 请求头" /></el-form-item
-                ></el-col>
-              </el-row>
-            </el-form>
           </el-card>
 
           <el-card shadow="never" class="sync-config-card mt16">
@@ -504,6 +402,206 @@
             </template>
           </el-dialog>
 
+          <el-card shadow="never" class="sync-config-card mt16">
+            <template #header>
+              <div class="sync-card-header">
+                <span>外部推送多维表格邮箱补全</span>
+                <el-tag type="warning" effect="plain">外部推送记录邮箱补全</el-tag>
+              </div>
+            </template>
+
+            <el-form :model="form.externalSyncBitable" label-width="150px">
+              <el-row :gutter="16">
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="启用邮箱补全">
+                    <el-switch
+                      v-model="form.externalSyncBitable.enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-collapse class="override-collapse">
+                    <el-collapse-item name="connection">
+                      <template #title>
+                        <span class="override-collapse__title">连接与凭证覆盖（可选）</span>
+                        <span class="override-collapse__hint"
+                          >留空时依次继承：本模块 → 多维表格公共配置 →
+                          统一凭证；实际生效值见「连接解析预览」</span
+                        >
+                      </template>
+                      <el-row :gutter="16">
+                        <el-col :xs="24" :md="12">
+                          <el-form-item label="多维 appToken">
+                            <el-input
+                              v-model="form.externalSyncBitable.appToken"
+                              placeholder="飞书多维表格应用 Token"
+                            />
+                          </el-form-item>
+                        </el-col>
+                        <el-col :xs="24" :md="12">
+                          <el-form-item label="多维 tableId">
+                            <el-input
+                              v-model="form.externalSyncBitable.tableId"
+                              placeholder="飞书多维表格表ID"
+                            />
+                          </el-form-item>
+                        </el-col>
+                        <el-col :xs="24" :md="12">
+                          <el-form-item label="多维 viewId">
+                            <el-input
+                              v-model="form.externalSyncBitable.viewId"
+                              placeholder="可选，不填默认表视图"
+                            />
+                          </el-form-item>
+                        </el-col>
+                        <el-col :xs="24" :md="12">
+                          <el-form-item label="飞书 appId">
+                            <el-input
+                              v-model="form.externalSyncBitable.appId"
+                              placeholder="覆盖统一凭证（可选）"
+                            />
+                          </el-form-item>
+                        </el-col>
+                        <el-col :xs="24" :md="12">
+                          <el-form-item label="飞书 appSecret">
+                            <el-input
+                              v-model="form.externalSyncBitable.appSecret"
+                              show-password
+                              placeholder="覆盖统一凭证（可选）"
+                            />
+                          </el-form-item>
+                        </el-col>
+                      </el-row>
+                    </el-collapse-item>
+                  </el-collapse>
+                </el-col>
+                <el-col :span="24">
+                  <div class="mapping-desc">
+                    外部推送传入的 <code>recordId</code> 会作为飞书多维表格记录ID查询固定字段：
+                    <code>(IT) L1 PIC</code>、<code>1.5 当前负责人</code>、<code>当前负责人</code>。
+                    当前块未填写的多维凭证会继承"多维表格公共配置"。
+                  </div>
+                </el-col>
+              </el-row>
+            </el-form>
+          </el-card>
+  </template>
+
+  <template v-else-if="sourceGroup === 'remote'">
+          <el-card shadow="never" class="sync-config-card mt16">
+            <template #header>
+              <div class="sync-card-header">
+                <span>远端同步链接</span>
+                <el-tag type="warning" effect="plain">内网定时拉取公网工单的连接配置</el-tag>
+              </div>
+            </template>
+
+            <el-form
+              ref="remoteFormRef"
+              :model="form.remoteSync"
+              :rules="remoteRules"
+              label-width="150px"
+            >
+              <el-row :gutter="16">
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="启用远端同步" prop="enabled">
+                    <el-switch
+                      v-model="form.remoteSync.enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="抓取超时(秒)" prop="timeoutSec">
+                    <el-input-number
+                      v-model="form.remoteSync.timeoutSec"
+                      :min="10"
+                      :max="300"
+                      :step="5"
+                      style="width: 100%"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-form-item label="拉取地址" prop="pullUrl">
+                    <el-input
+                      v-model="form.remoteSync.pullUrl"
+                      placeholder="https://example.com/api/tickets/pending"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-form-item label="回写地址" prop="ackUrl">
+                    <el-input
+                      v-model="form.remoteSync.ackUrl"
+                      placeholder="https://example.com/api/tickets/ack"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="消费者标识" prop="consumer">
+                    <el-input
+                      v-model="form.remoteSync.consumer"
+                      placeholder="例如 public-ticket-sync"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="每次拉取数量" prop="limit">
+                    <el-input-number
+                      v-model="form.remoteSync.limit"
+                      :min="1"
+                      :max="200"
+                      :step="1"
+                      style="width: 100%"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="包含已关闭" prop="includeClosed">
+                    <el-switch
+                      v-model="form.remoteSync.includeClosed"
+                      inline-prompt
+                      active-text="是"
+                      inactive-text="否"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="凭证绑定">
+                    <el-select
+                      v-model="form.remoteSync.credentialBindingId"
+                      filterable
+                      clearable
+                      style="width: 100%"
+                      placeholder="选择远端同步 API Key 绑定"
+                    >
+                      <el-option
+                        v-for="item in remoteCredentialOptions"
+                        :key="item.bindingId"
+                        :label="`${item.bindingName} / ${item.credentialName}`"
+                        :value="item.bindingId"
+                      />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24"
+                  ><el-form-item label="Origin（可选）"
+                    ><el-input
+                      v-model="form.remoteSync.origin"
+                      placeholder="仅填写非敏感 Origin 请求头" /></el-form-item
+                ></el-col>
+              </el-row>
+            </el-form>
+          </el-card>
+  </template>
+
+  <template v-else-if="sourceGroup === 'snow'">
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
@@ -904,99 +1002,16 @@
               <el-button type="primary" @click="snowMappingDialogVisible = false">完成</el-button>
             </template>
           </el-dialog>
+  </template>
 
-          <el-card shadow="never" class="sync-config-card mt16">
-            <template #header>
-              <div class="sync-card-header">
-                <span>外部推送多维表格邮箱补全</span>
-                <el-tag type="warning" effect="plain">外部推送记录邮箱补全</el-tag>
-              </div>
-            </template>
-
-            <el-form :model="form.externalSyncBitable" label-width="150px">
-              <el-row :gutter="16">
-                <el-col :xs="24" :md="12">
-                  <el-form-item label="启用邮箱补全">
-                    <el-switch
-                      v-model="form.externalSyncBitable.enabled"
-                      inline-prompt
-                      active-text="开"
-                      inactive-text="关"
-                    />
-                  </el-form-item>
-                </el-col>
-                <el-col :span="24">
-                  <el-collapse class="override-collapse">
-                    <el-collapse-item name="connection">
-                      <template #title>
-                        <span class="override-collapse__title">连接与凭证覆盖（可选）</span>
-                        <span class="override-collapse__hint"
-                          >留空时依次继承：本模块 → 多维表格公共配置 →
-                          统一凭证；实际生效值见「连接解析预览」</span
-                        >
-                      </template>
-                      <el-row :gutter="16">
-                        <el-col :xs="24" :md="12">
-                          <el-form-item label="多维 appToken">
-                            <el-input
-                              v-model="form.externalSyncBitable.appToken"
-                              placeholder="飞书多维表格应用 Token"
-                            />
-                          </el-form-item>
-                        </el-col>
-                        <el-col :xs="24" :md="12">
-                          <el-form-item label="多维 tableId">
-                            <el-input
-                              v-model="form.externalSyncBitable.tableId"
-                              placeholder="飞书多维表格表ID"
-                            />
-                          </el-form-item>
-                        </el-col>
-                        <el-col :xs="24" :md="12">
-                          <el-form-item label="多维 viewId">
-                            <el-input
-                              v-model="form.externalSyncBitable.viewId"
-                              placeholder="可选，不填默认表视图"
-                            />
-                          </el-form-item>
-                        </el-col>
-                        <el-col :xs="24" :md="12">
-                          <el-form-item label="飞书 appId">
-                            <el-input
-                              v-model="form.externalSyncBitable.appId"
-                              placeholder="覆盖统一凭证（可选）"
-                            />
-                          </el-form-item>
-                        </el-col>
-                        <el-col :xs="24" :md="12">
-                          <el-form-item label="飞书 appSecret">
-                            <el-input
-                              v-model="form.externalSyncBitable.appSecret"
-                              show-password
-                              placeholder="覆盖统一凭证（可选）"
-                            />
-                          </el-form-item>
-                        </el-col>
-                      </el-row>
-                    </el-collapse-item>
-                  </el-collapse>
-                </el-col>
-                <el-col :span="24">
-                  <div class="mapping-desc">
-                    外部推送传入的 <code>recordId</code> 会作为飞书多维表格记录ID查询固定字段：
-                    <code>(IT) L1 PIC</code>、<code>1.5 当前负责人</code>、<code>当前负责人</code>。
-                    当前块未填写的多维凭证会继承"多维表格公共配置"。
-                  </div>
-                </el-col>
-              </el-row>
-            </el-form>
-          </el-card>
+  <template v-else-if="sourceGroup === 'backendLog'">
           <!-- 后端日志探查配置（AI 取证扩展）：独立读写 sys_config ticket.logPull.backendLog -->
           <BackendLogConfigCard />
+  </template>
 </template>
 
 <script setup name="TicketSyncSourcePull">
-  import { inject } from 'vue';
+  import { inject, ref } from 'vue';
 import BackendLogConfigCard from '../components/BackendLogConfigCard.vue';
 
   // 共享上下文注入：解构出的 ref/computed/函数与父组件同一实例，跨页签共享状态不变
@@ -1186,4 +1201,27 @@ import BackendLogConfigCard from '../components/BackendLogConfigCard.vue';
     logPullConfigLoaded,
     openLogPullDialog,
   } = inject('syncAutomationCtx');
+
+  // === 按渠道二级分组（方案A）===
+  // 分组仅做模板层重排：各组配置共享父组件 provide 的 form 上下文，底部「保存配置」统一提交；
+  // v-if 懒渲染——未激活分组不挂载（ServiceNow/后端日志探查体量大，切换到才渲染，其请求顺延）；
+  // 表单值全部存在共享 form 对象中，切换分组不会丢值。
+  const sourceGroup = ref('feishu');
+  const sourceGroupOptions = [
+    { label: '飞书', value: 'feishu' },
+    { label: '远端同步', value: 'remote' },
+    { label: 'ServiceNow', value: 'snow' },
+    { label: '后端日志探查', value: 'backendLog' },
+  ];
 </script>
+
+<style scoped>
+  /* 二级分组切换条：与顶级页签视觉区分，仅卡片上方留白 */
+  .source-group-bar {
+    margin-bottom: 16px;
+  }
+
+  .source-group-bar :deep(.el-segmented__group) {
+    display: inline-flex;
+  }
+</style>
