@@ -35,11 +35,14 @@ from modules.ticket.service.ai.ticket_ai_analysis_service import TicketAiAnalysi
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
 from utils.log_util import logger
 
-# 触发关键词（前缀匹配，顺序即匹配优先级）：「继续分析」映射 resume 复用上次会话
-COMMAND_KEYWORDS: tuple[tuple[str, bool], ...] = (
-    ("继续分析", True),   # (关键词, 是否复用上次AI会话)
-    ("重新分析", False),  # 重新分析=全新分析（不复用会话，不强制刷新已有成功结果）
-    ("分析", False),
+# 触发关键词（前缀匹配，顺序即匹配优先级）：
+# (关键词, 指令类型, 附加标志)——analysis 类附加标志=是否复用上次AI会话（resume），
+# stats 类（统计）附加标志未使用。
+COMMAND_KEYWORDS: tuple[tuple[str, str, bool], ...] = (
+    ("继续分析", "analysis", True),   # 复用上次AI会话继续追问
+    ("重新分析", "analysis", False),  # 重新分析=全新分析（不复用会话，不强制刷新已有成功结果）
+    ("分析", "analysis", False),
+    ("统计", "stats", False),         # 统计指令：意图识别 → 统计方案/SQL片段 → 文件发话题
 )
 # 同话题指令最小间隔（秒）：防止连环@刷分析任务
 COMMAND_THREAD_MIN_INTERVAL_SEC = 30
@@ -107,7 +110,7 @@ class TicketFeishuCommandService:
                 return {"action": "ai_command", "skipped": "duplicate_message"}
             return None
 
-        keyword, resume = cls._match_command_keyword(text)
+        keyword, command_kind, command_extra = cls._match_command_keyword(text)
         if keyword is None:
             return None
 
@@ -124,12 +127,34 @@ class TicketFeishuCommandService:
             )
             return {"action": "ai_command", "skipped": "rate_limited"}
 
-        instruction = cls._strip_mention_placeholders(text)
+        instruction = cls.strip_mention_placeholders(text)
         logger.info(
             f"飞书AI指令命中: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
-            f"keyword={keyword!r}, resume={resume}, sender={sender_open_id}, "
+            f"keyword={keyword!r}, kind={command_kind!r}, sender={sender_open_id}, "
             f"instruction={instruction[:100]!r}"
         )
+
+        # 统计指令：委托统计指令服务（意图识别 → 统计方案/SQL片段 → 文件发话题）
+        if command_kind == "stats":
+            from modules.ticket.service.collaboration.ticket_feishu_stats_command_service import (
+                TicketFeishuStatsCommandService,
+            )
+
+            stats_result = await TicketFeishuStatsCommandService.handle_stats_command_async(
+                db,
+                sync_config=sync_config,
+                ticket=ticket,
+                instruction=instruction,
+                sender_open_id=sender_open_id,
+                message_id=message_id,
+                thread_id=thread_id,
+            )
+            return {
+                "action": "stats_command",
+                "ticketId": ticket.ticket_id,
+                "ticketNo": ticket.ticket_no,
+                **stats_result,
+            }
 
         # 触发 AI 分析（复用现成创建链路；skip_question_message=True 避免指令文本
         # 以 question 消息重复进入消息流）
@@ -143,7 +168,7 @@ class TicketFeishuCommandService:
         )
         request = TicketAiAnalysisRequestModel(
             extra_instruction=instruction,
-            resume=resume,
+            resume=bool(command_extra),
             skip_question_message=True,
         )
         try:
@@ -166,7 +191,7 @@ class TicketFeishuCommandService:
                     sync_config,
                     message_id=message_id,
                     text=(
-                        f"🤖 已接续分析（{'复用上次会话' if resume else '全新分析'}），"
+                        f"🤖 已接续分析（{'复用上次会话' if command_extra else '全新分析'}），"
                         f"完成后将在本话题回帖结果。\n补充说明：{instruction or '（无）'}"
                     ),
                 )
@@ -181,7 +206,7 @@ class TicketFeishuCommandService:
                 "ticketId": ticket.ticket_id,
                 "ticketNo": ticket.ticket_no,
                 "keyword": keyword,
-                "resume": resume,
+                "resume": bool(command_extra),
                 "triggered": bool(result.is_success),
                 "message": result.message,
             }
@@ -192,21 +217,21 @@ class TicketFeishuCommandService:
     # ------------------------------------------------------------------
 
     @classmethod
-    def _match_command_keyword(cls, text: str) -> tuple[str | None, bool]:
+    def _match_command_keyword(cls, text: str) -> tuple[str | None, str, Any]:
         """
         关键词前缀匹配。
 
         实现过程：剔除 @ 占位符（@_user_N）与首尾空白后按 COMMAND_KEYWORDS 顺序
-        前缀匹配；命中返回 (关键词, resume 映射)，未命中返回 (None, False)。
+        前缀匹配；命中返回 (关键词, 指令类型, 附加标志)，未命中返回 (None, "", False)。
         """
-        stripped = cls._strip_mention_placeholders(text)
-        for keyword, resume in COMMAND_KEYWORDS:
+        stripped = cls.strip_mention_placeholders(text)
+        for keyword, command_kind, command_extra in COMMAND_KEYWORDS:
             if stripped.startswith(keyword):
-                return keyword, resume
-        return None, False
+                return keyword, command_kind, command_extra
+        return None, "", False
 
     @classmethod
-    def _strip_mention_placeholders(cls, text: str) -> str:
+    def strip_mention_placeholders(cls, text: str) -> str:
         """
         剔除消息文本中的 @ 占位符（@_user_N 形态）并修剪首尾空白。
 

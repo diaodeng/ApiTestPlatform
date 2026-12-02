@@ -1,3 +1,4 @@
+import asyncio
 import traceback
 from contextlib import asynccontextmanager
 
@@ -25,11 +26,10 @@ from module_admin.controller.host_manage_controller import hostAgentBootstrapCon
 from module_admin.controller.job_controller import jobController
 from module_admin.controller.log_controller import logController
 from module_admin.controller.login_controller import loginController
-from module_admin.controller.oauth_admin_controller import oauthAdminController
-from module_admin.controller.oauth_login_controller import accountOauthController, oauthLoginController
-from module_admin.service.oauth_login_service import OAuthLoginService
 from module_admin.controller.menu_controller import menuController
 from module_admin.controller.notice_controller import noticeController
+from module_admin.controller.oauth_admin_controller import oauthAdminController
+from module_admin.controller.oauth_login_controller import accountOauthController, oauthLoginController
 from module_admin.controller.online_controller import onlineController
 from module_admin.controller.post_controler import postController
 from module_admin.controller.role_controller import roleController
@@ -45,6 +45,7 @@ from module_admin.service.global_config_service import GlobalConfigService as Gl
 from module_admin.service.host_manage_recover_service import schedule_server_recover
 from module_admin.service.login_2fa_service import Login2FAService
 from module_admin.service.menu_sync_service import sync_registered_menus
+from module_admin.service.oauth_login_service import OAuthLoginService
 from module_hrm.controller.agent_controller import agentController as agentManagerController
 from module_hrm.controller.api_controler import hrmApiController
 from module_hrm.controller.case_controler import caseController
@@ -113,6 +114,7 @@ from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPul
 from modules.unidata.controller.unidata_controller import unidataController
 from modules.unidata.controller.unidata_datasource_controller import datasourceController
 from modules.unidata.perms import register as register_unidata_permission_defs
+from modules.unidata.service import unidata_batch_export_runner as runner
 from modules.unidata.service.unidata_batch_export_service import UnidataBatchExportService
 from sub_applications.handle import handle_sub_applications
 from utils.common_util import worship
@@ -129,6 +131,8 @@ async def lifespan(app: FastAPI):
         # 大数据批量导出：重启后遗留的进行中任务标记失败（执行协程随进程丢失，需重新发起）
         async with AsyncSessionLocal() as export_db:
             await UnidataBatchExportService.fail_stale_tasks(export_db)
+        # 登记主事件循环：供同步线程（飞书卡片回调）经 run_coroutine_threadsafe 提交导数任务
+        runner.set_main_loop(asyncio.get_running_loop())
         register_admin_permission_defs()
         register_hrm_permission_defs()
         register_monitor_log_permission_defs()

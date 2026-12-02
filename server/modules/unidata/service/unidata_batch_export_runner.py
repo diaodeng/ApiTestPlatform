@@ -50,6 +50,60 @@ _BACKGROUND_TASKS: set = set()
 # 取消登记：cancel 接口置位，执行协程在批次边界检查
 _CANCELLED_TASK_IDS: set[int] = set()
 
+# 主服务事件循环引用：供同步线程（如飞书卡片回调线程）经 run_coroutine_threadsafe
+# 把任务创建/查询提交回主循环执行（server 启动时由 lifespan 调 set_main_loop 登记）
+_MAIN_LOOP: asyncio.AbstractEventLoop | None = None
+
+# 任务完成回调注册表：task_id -> [async 回调]；任务进入终态后依次调用并清空
+# （飞书统计指令用它把 ZIP/失败原因发回话题）。回调在主循环内执行，异常互不影响。
+_COMPLETION_CALLBACKS: dict[int, list] = {}
+
+
+def set_main_loop(loop: "asyncio.AbstractEventLoop") -> None:
+    """登记主服务事件循环（server 启动时调用）。"""
+    global _MAIN_LOOP
+    _MAIN_LOOP = loop
+
+
+def get_main_loop() -> "asyncio.AbstractEventLoop | None":
+    """取主服务事件循环；未登记（如单测环境）返回 None。"""
+    return _MAIN_LOOP
+
+
+def register_completion_callback(task_id: int, callback) -> None:
+    """注册任务终态回调（async 可调用，签名见 _notify_completion）。"""
+    _COMPLETION_CALLBACKS.setdefault(task_id, []).append(callback)
+
+
+def _notify_completion(*, task_id: int, status: str, error_message: str, file_path: str, file_rows: int) -> None:
+    """任务进入终态后触发回调（在事件循环内调用）。
+
+    实现过程：回调从注册表取出并清空（每个任务只通知一次）；逐个 await 执行，
+    单个回调异常只记日志不中断其余回调；无回调时零开销直接返回。
+    """
+    callbacks = _COMPLETION_CALLBACKS.pop(task_id, [])
+    if not callbacks:
+        return
+    task_ref = asyncio.current_task()
+
+    async def _run_callbacks() -> None:
+        for callback in callbacks:
+            try:
+                await callback(
+                    task_id=task_id,
+                    status=status,
+                    error_message=error_message,
+                    file_path=file_path,
+                    file_rows=file_rows,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.exception(f"批量导出完成回调执行失败: task_id={task_id}, error={exc}")
+
+    if task_ref is not None:
+        notify_task = asyncio.create_task(_run_callbacks())
+        _BACKGROUND_TASKS.add(notify_task)
+        notify_task.add_done_callback(_BACKGROUND_TASKS.discard)
+
 
 def schedule_task(task_id: int) -> None:
     """调度执行协程（在事件循环内调用；排队由信号量控制）。"""
@@ -244,6 +298,9 @@ async def run_task(task_id: int) -> None:
             f"批量导出任务完成: id={task_id} total={total_rows} exported={exported_rows} "
             f"batches={total_batches} elapsed={elapsed}s zip={zip_path.name}"
         )
+        _notify_completion(
+            task_id=task_id, status="COMPLETED", error_message="", file_path=str(zip_path), file_rows=exported_rows
+        )
     except Exception as exc:  # noqa: BLE001
         cancelled = task_id in _CANCELLED_TASK_IDS
         status = "CANCELED" if cancelled else "FAILED"
@@ -253,6 +310,7 @@ async def run_task(task_id: int) -> None:
             task_id,
             {"status": status, "error_message": message, "finish_time": datetime.now(), "update_time": datetime.now()},
         )
+        _notify_completion(task_id=task_id, status=status, error_message=message, file_path="", file_rows=0)
         _cleanup_artifacts(parts_dir, zip_path if not cancelled else None)
     finally:
         _CANCELLED_TASK_IDS.discard(task_id)
@@ -290,6 +348,9 @@ async def _finalize_empty(*, task_id: int, zip_path: Path, parts_dir: Path) -> N
         },
     )
     logger.info(f"批量导出任务完成(空结果): id={task_id}")
+    _notify_completion(
+        task_id=task_id, status="COMPLETED", error_message="", file_path=str(zip_path), file_rows=0
+    )
 
 
 async def _mark_cancelled(task_id: int, parts_dir: Path, exported_rows: int) -> None:
@@ -305,6 +366,13 @@ async def _mark_cancelled(task_id: int, parts_dir: Path, exported_rows: int) -> 
         },
     )
     logger.info(f"批量导出任务已取消: id={task_id} exported={exported_rows}")
+    _notify_completion(
+        task_id=task_id,
+        status="CANCELED",
+        error_message=f"用户取消（已导出 {exported_rows} 行）",
+        file_path="",
+        file_rows=exported_rows,
+    )
 
 
 def _cleanup_artifacts(parts_dir: Path, zip_path: Path | None) -> None:

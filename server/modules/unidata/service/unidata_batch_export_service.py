@@ -1,10 +1,10 @@
 """大数据批量导出任务编排服务：创建（校验+落库+调度）、我的任务、取消、下载、过期清理。
 
-参数（用户决策，先以常量固化，需要运营调整时再参数化到 sys_config）：
-- 单任务目标行数上限 1,000,000；分批 10,000 行/批（Unidata maxRows 上限）
-- 产物 ZIP 内按 100,000 行/文件拆分 CSV（独立表头 + BOM）
+参数口径（2026-12-02 起配置化，见 UnidataBatchExportConfigService / sys_config 键 unidata.batchExport）：
+- 单任务目标行数上限默认 10,000,000（可配置，硬边界 10,000 ~ 100,000,000）；分批 10,000 行/批（常量）
+- 产物 ZIP 内按 100,000 行/文件拆分 CSV（独立表头 + BOM，常量）
 - 全局并发 1（执行协程 Semaphore）；单用户同时 1 个进行中任务
-- 产物与任务记录保留 24 小时（创建/启动时惰性清理）
+- 产物与任务记录保留期默认 24 小时（可配置，创建/启动时惰性清理）
 - 服务重启后遗留的进行中任务标记 FAILED
 """
 from datetime import datetime, timedelta
@@ -18,14 +18,15 @@ from modules.unidata.entity.vo.unidata_vo import (
     UnidataExportTaskModel,
 )
 from modules.unidata.service import unidata_batch_export_runner as runner
+from modules.unidata.service.unidata_batch_export_config_service import UnidataBatchExportConfigService
 from modules.unidata.service.unidata_datasource_service import UnidataDatasourceService
 from modules.unidata.util.unidata_dialect_util import is_gateway_request_type
 from modules.unidata.util.unidata_export_util import build_batch_export_download_filename
 from modules.unidata.util.unidata_sql_guard import ensure_parseable_sql, ensure_single_readonly_statement
 from utils.log_util import logger
 
-MAX_TARGET_ROWS = 1000000
-FILE_RETAIN_HOURS = 24
+# 单任务目标行数下限（常量，上限走 unidata.batchExport.maxTargetRows 配置）
+MIN_TARGET_ROWS = 10000
 _DOWNLOAD_NAME_PREFIX = "大数据导出"
 
 
@@ -39,8 +40,12 @@ class UnidataBatchExportService:
             raise ValueError("无法识别当前登录用户，请重新登录后再试")
         if model.format != "csv":
             raise ValueError("大批量导出当前仅支持 CSV 格式")
-        if not (10000 <= model.target_rows <= MAX_TARGET_ROWS):
-            raise ValueError(f"目标行数需在 10000 ~ {MAX_TARGET_ROWS:,} 之间")
+        max_target_rows = await UnidataBatchExportConfigService.get_max_target_rows_async(db)
+        if not (MIN_TARGET_ROWS <= model.target_rows <= max_target_rows):
+            raise ValueError(
+                f"目标行数需在 {MIN_TARGET_ROWS:,} ~ {max_target_rows:,} 之间"
+                f"（上限由 unidata.batchExport.maxTargetRows 配置控制）"
+            )
         task_name = (model.task_name or "").strip() or _DOWNLOAD_NAME_PREFIX
         # 与在线查询同一套本地预校验（单条只读白名单 + Spark 方言语法解析），不合法直接拒绝
         ensure_sql_checks(model.sql)
@@ -152,7 +157,8 @@ class UnidataBatchExportService:
     @classmethod
     async def purge_expired_artifacts(cls, db: AsyncSession) -> None:
         """惰性清理：删除超过保留期（24h）的已结束任务记录与产物文件。"""
-        deadline = datetime.now() - timedelta(hours=FILE_RETAIN_HOURS)
+        retain_hours = await UnidataBatchExportConfigService.get_file_retain_hours_async(db)
+        deadline = datetime.now() - timedelta(hours=retain_hours)
         expired_rows = await UnidataExportTaskDao.delete_expired_tasks(db, deadline)
         if not expired_rows:
             return

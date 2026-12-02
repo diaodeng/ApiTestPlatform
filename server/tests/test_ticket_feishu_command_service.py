@@ -221,6 +221,6 @@ def test_match_command_keyword_order():
 
 def test_strip_mention_placeholders():
     """剔除 @ 占位符后保留正文。"""
-    assert TicketFeishuCommandService._strip_mention_placeholders("@_user_1 分析 支付 失败") == "分析 支付 失败"
-    assert TicketFeishuCommandService._strip_mention_placeholders("分析") == "分析"
-    assert TicketFeishuCommandService._strip_mention_placeholders("") == ""
+    assert TicketFeishuCommandService.strip_mention_placeholders("@_user_1 分析 支付 失败") == "分析 支付 失败"
+    assert TicketFeishuCommandService.strip_mention_placeholders("分析") == "分析"
+    assert TicketFeishuCommandService.strip_mention_placeholders("") == ""

@@ -78,6 +78,15 @@ class TicketSyncAiConfigService:
             "regenerateOnReTrigger": True,
             "maxInputChars": 12000,
         },
+        # 飞书统计指令意图识别（无独立前端配置卡，启用跟随 messageSync.aiCommandEnabled 总闸；
+        # providerCode 留空时回退 aiClassification → translateConfig 的 Provider 配置）
+        "aiStatsIntent": {
+            "enabled": True,
+            "providerCode": "",
+            "modelName": "",
+            "promptCode": "",
+            "timeoutSec": 60,
+        },
         # 工单附件识别（AI图片信息识别一期）：视觉模型识别工单附件/评论图片中的
         # 门店、机台、时间等信息，结果按内容键缓存后以文本注入各AI链路。
         "imageRecognizeConfig": {

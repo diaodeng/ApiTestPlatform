@@ -168,8 +168,9 @@ class UnidataExportRequestModel(UnidataBaseModel):
 class UnidataBatchExportCreateModel(UnidataBaseModel):
     """大批量导出任务创建请求。
 
-    target_rows 上限与后端常量 MAX_TARGET_ROWS（100 万）一致；format 在服务层
-    显式校验（当前仅 csv），避免 Literal 校验失败以未处理 500 暴露。
+    target_rows 上限由 sys_config 键 unidata.batchExport.maxTargetRows 配置控制
+    （默认 1000 万，服务层校验并返回业务提示，不在此处硬编码 le 上限）；format 在
+    服务层显式校验（当前仅 csv），避免 Literal 校验失败以未处理 500 暴露。
     """
 
     task_name: str = Field(
@@ -180,7 +181,7 @@ class UnidataBatchExportCreateModel(UnidataBaseModel):
     engine: Literal["kyuubi", "starrocks"] | None = Field(default=None, description="执行引擎，缺省用数据源默认引擎")
     agent_code: str = Field(default="", max_length=64, description="指定执行节点编码（空则每批自动随机选择）")
     format: str = Field(default="csv", max_length=8, description="导出格式：csv")
-    target_rows: int = Field(ge=10000, le=1000000, description="目标行数上限")
+    target_rows: int = Field(ge=10000, description="目标行数上限（上限值走 unidata.batchExport 配置，服务层校验）")
     truncate_when_over: bool = Field(default=False, description="总行数超上限时是否只导出前 target_rows 行")
 
 

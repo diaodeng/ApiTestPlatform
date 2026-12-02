@@ -54,7 +54,7 @@
             <span class="batch-note">导出期间固定使用该节点；节点离线会导致任务失败</span>
           </el-form-item>
           <el-form-item label="目标行数">
-            <el-input-number v-model="form.targetRows" :min="10000" :max="1000000" :step="10000" style="width: 160px" />
+            <el-input-number v-model="form.targetRows" :min="10000" :max="100000000" :step="10000" style="width: 160px" />
             <span class="batch-note">10,000 ~ 1,000,000（每批 1 万行 = 一次 Spark 查询）</span>
           </el-form-item>
           <el-form-item label=" ">

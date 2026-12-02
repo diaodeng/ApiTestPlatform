@@ -33,19 +33,26 @@ toast（轻提示）反馈结果。
 
 import threading
 import time
+from datetime import datetime
 from typing import Any
 
 from config.database import SessionLocal
 from module_admin.entity.vo.user_vo import CurrentUserModel, UserInfoModel
+
+# 统计待确认记录有效期（分钟）：与 DAO 常量一致，用于过期提示文案
+from modules.ticket.dao.ticket_feishu_stats_pending_dao import PENDING_EXPIRE_MINUTES
 from modules.ticket.entity.vo.ticket_vo import TicketStatusChangeModel
 from modules.ticket.enums.ticket_enums import TicketStatus
+from modules.ticket.service.collaboration.ticket_feishu_stats_execute_service import (
+    TicketFeishuStatsExecuteService,
+)
 from modules.ticket.service.core.ticket_service import TicketService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from utils.log_util import logger
 
 # 按钮动作值契约：action.value 中必须携带的键名
 CARD_ACTION_TYPE = "cardAction"
-SUPPORTED_CARD_ACTIONS = ("ticket_status",)
+SUPPORTED_CARD_ACTIONS = ("ticket_status", "stats_execute")
 
 # 状态流转可快捷操作的合法目标状态（超出枚举的值直接拒绝）
 SUPPORTED_TARGET_STATUSES = {status.value for status in TicketStatus}
@@ -178,7 +185,11 @@ class TicketFeishuCardActionService:
             )
             return cls._toast("error", "当前群不在工单推送路由内，请到平台操作")
 
-        # 3) 按钮参数校验（ticketId 按规范是字符串化的 BIGINT，这里解析回整数）
+        # 3) 按动作类型分派：工单状态快捷操作 / 统计确认执行
+        if action_type == "stats_execute":
+            return cls._handle_stats_execute(action_value=action_value, chat_id=chat_id)
+
+        # 工单状态快捷操作：按钮参数校验（ticketId 按规范是字符串化的 BIGINT，这里解析回整数）
         ticket_raw = str(action_value.get("ticketId") or "").strip()
         target_status = str(action_value.get("targetStatus") or "").strip()
         target_label = str(action_value.get("targetLabel") or "").strip() or target_status
@@ -222,6 +233,70 @@ class TicketFeishuCardActionService:
     # ------------------------------------------------------------------
     # 内部实现
     # ------------------------------------------------------------------
+
+    @classmethod
+    def _handle_stats_execute(cls, *, action_value: dict[str, Any], chat_id: str) -> dict[str, Any]:
+        """
+        处理统计确认卡片按钮（stats_execute）：确认 → 占坑并后台执行；取消 → 置终态。
+
+        实现过程：
+        - pendingId 校验 + 记录所在群与回调群一致性校验（防卡片被转发到其他群执行）；
+        - 确认：DAO 乐观占坑 pending→confirmed（失败说明已过期/取消/并发已处理），
+          占坑成功后启动后台守护线程执行（临时事件循环 + 桥接 NullPool 引擎），
+          回调立即返回 toast，不阻塞 ws 线程；
+        - 取消：pending→cancelled，无需后台执行。
+        :return: 回调响应 dict（toast）
+        """
+        # 统计确认无需两段式：确认卡片本身就是确认步骤；事件幂等沿用全局判定
+        pending_raw = str(action_value.get("pendingId") or "").strip()
+        op = str(action_value.get("op") or "confirm").strip().lower()
+        try:
+            pending_id = int(pending_raw)
+        except (TypeError, ValueError):
+            logger.warning(f"飞书统计确认回调被拒: pendingId 非法, pendingId={pending_raw!r}")
+            return cls._toast("error", "按钮参数异常（pendingId 非法）")
+        from modules.ticket.dao.ticket_feishu_stats_pending_dao import TicketFeishuStatsPendingDao
+
+        record = TicketFeishuStatsPendingDao.get_pending_sync(pending_id)
+        if record is None:
+            return cls._toast("error", "待确认统计记录不存在或已清理")
+        if chat_id and record.chat_id and record.chat_id != chat_id:
+            logger.warning(
+                f"飞书统计确认回调被拒: 群不一致, record_chat={record.chat_id}, callback_chat={chat_id}"
+            )
+            return cls._toast("error", "该统计确认卡不在原话题群内，已拒绝执行")
+        if op == "cancel":
+            cancelled = TicketFeishuStatsPendingDao.cancel_pending_sync(pending_id)
+            if cancelled is None or cancelled.status != "cancelled":
+                return cls._toast("info", "该统计请求已不在待确认状态，无需取消")
+            logger.info(f"飞书统计确认卡已取消: pending_id={pending_id}")
+            return cls._toast("success", "已取消该统计请求")
+        # 过期校验（DAO 占坑只判状态，过期时间在这里判）
+        if record.expire_time and record.expire_time < datetime.now():
+            TicketFeishuStatsPendingDao._mark_status_sync(SessionLocal, pending_id, "pending", "expired")
+            return cls._toast("error", f"该统计请求已过期（有效期 {PENDING_EXPIRE_MINUTES} 分钟），请重新发起")
+        confirmed = TicketFeishuStatsPendingDao.confirm_pending_sync(pending_id)
+        if confirmed is None or confirmed.status != "confirmed":
+            logger.info(f"飞书统计确认占坑失败(已被处理): pending_id={pending_id}")
+            return cls._toast("info", "该统计请求已被处理，请勿重复确认")
+        # 占坑成功 → 提交批量导数任务（同步线程经 run_coroutine_threadsafe 提交主循环，回调立即返回）
+        try:
+            task_result = TicketFeishuStatsExecuteService.submit_batch_export_sync(pending_id)
+        except ValueError as exc:
+            # 提交失败（校验不过/主循环未就绪）：状态回退 pending 允许重新点击确认
+            TicketFeishuStatsPendingDao._mark_status_sync(SessionLocal, pending_id, "confirmed", "pending")
+            logger.warning(f"飞书统计确认提交失败: pending_id={pending_id}, reason={exc}")
+            return cls._toast("error", f"创建导数任务失败：{exc}")
+        logger.info(
+            f"飞书统计确认已受理: pending_id={pending_id}, task_id={task_result.get('taskId')}, "
+            f"snippet={record.snippet_name}, source={record.source_code}, "
+            f"operator={getattr(record, 'operator_open_id', '')}"
+        )
+        return cls._toast(
+            "success",
+            f"已确认，导数任务 #{task_result.get('taskId')} 已创建，"
+            f"完成后自动发结果文件到本话题（超上限/失败也会回帖提示）",
+        )
 
     @classmethod
     def _execute_status_change(

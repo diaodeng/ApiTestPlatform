@@ -785,6 +785,56 @@ class TicketSyncNotifyService:
         }
 
     @classmethod
+    async def send_feishu_file_reply_async(
+        cls,
+        *,
+        app_id: str,
+        app_secret: str,
+        message_id: str,
+        file_key: str,
+        reply_in_thread: bool = True,
+    ) -> dict[str, Any]:
+        """通过飞书应用身份以 file 消息回复指定消息或话题（异步主方法，语义与同步版逐行对齐）。
+
+        场景：飞书统计指令链路在事件派发协程内回发统计结果文件——异步事件循环内
+        不得使用同步 httpx（铁律），故提供与同步版同语义的异步实现。
+
+        :param app_id: 飞书应用 app_id。
+        :param app_secret: 飞书应用 app_secret。
+        :param message_id: 根消息、父消息或话题内消息 ID。
+        :param file_key: 飞书文件内容键（im/v1/files 上传返回的 file_v3_...）。
+        :param reply_in_thread: 是否按话题内回复发送。
+        :return: 飞书响应中的消息明细。
+        :raises ValueError: message_id 或 file_key 为空。
+        :raises RuntimeError: 飞书接口失败。
+        """
+        normalized_message_id = str(message_id or "").strip()
+        normalized_file_key = str(file_key or "").strip()
+        if not normalized_message_id:
+            raise ValueError("飞书回复 message_id 不能为空")
+        if not normalized_file_key:
+            raise ValueError("飞书文件 file_key 不能为空")
+        token = await cls._get_tenant_access_token_async(app_id, app_secret)
+        url = f"{cls.FEISHU_BASE_URL}/im/v1/messages/{normalized_message_id}/reply"
+        response_data = await cls._request_feishu_json_async(
+            method="POST",
+            url=url,
+            tenant_access_token=token,
+            json_body={
+                "msg_type": "file",
+                "content": json.dumps({"file_key": normalized_file_key}, ensure_ascii=False),
+                "reply_in_thread": bool(reply_in_thread),
+            },
+        )
+        message_data = response_data.get("data") if isinstance(response_data.get("data"), dict) else {}
+        return {
+            "messageId": str(message_data.get("message_id") or message_data.get("messageId") or "").strip(),
+            "rootId": str(message_data.get("root_id") or message_data.get("rootId") or "").strip(),
+            "threadId": str(message_data.get("thread_id") or message_data.get("threadId") or "").strip(),
+            "chatId": str(message_data.get("chat_id") or message_data.get("chatId") or "").strip(),
+        }
+
+    @classmethod
     def _join_list_fields(cls, value: Any, *, max_items: int = 5) -> str:
         """
         把 AI 结果中的列表字段转为可读行文本（超出条数截断）。

@@ -185,6 +185,8 @@ class TicketSyncConfigService:
             "knowledgeConfig": cls.default_knowledge_config(),
             "statusSummaryConfig": cls.default_status_summary_config(),
             "imageRecognizeConfig": TicketSyncAiConfigService.default_section("imageRecognizeConfig"),
+            # 飞书统计指令意图识别段（无前端卡；跟随 messageSync.aiCommandEnabled 总闸）
+            "aiStatsIntent": TicketSyncAiConfigService.default_section("aiStatsIntent"),
             "automationConfig": cls.default_automation_config(),
             "automationNotification": cls.default_automation_notification_config(),
             "automationScope": TicketAutomationScopeService.default_config(),
@@ -2477,6 +2479,10 @@ class TicketSyncConfigService:
         # 附件识别段：默认值兜底 + 归一化，保证保存其他配置段时识别段不被冲掉
         merged["imageRecognizeConfig"] = TicketSyncAiConfigService.normalize_section(
             "imageRecognizeConfig", merged.get("imageRecognizeConfig")
+        )
+        # 统计指令意图识别段：同上，保证保存其他配置段时该段不被冲掉
+        merged["aiStatsIntent"] = TicketSyncAiConfigService.normalize_section(
+            "aiStatsIntent", merged.get("aiStatsIntent")
         )
 
         automation_config = merged.get("automationConfig") if isinstance(merged.get("automationConfig"), dict) else {}

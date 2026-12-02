@@ -4370,3 +4370,22 @@ updated: 2026-12-01
 - 防腐：新增单测 5 个（清理含孤儿段/清理无改动短路/copy_task_home_files 自愈重复段头/信任段重试保留 begin 标记/既有回归），28 passed。
 - 教训：文本级 TOML 托管块 patch 的段落正则，边界必须同时止于段头与注释行；幂等删除不要依赖单个标记行定位，按段头（唯一归属方）整段清理更稳。
 - 部署：Agent 重启（client_new 源码态）后重试任务即可；服务端/Web 无改动。
+
+## 2026-12-01 飞书统计指令链路实施（三/四期合并：@机器人统计→意图识别→文件发话题）
+
+- 链路：话题内 @机器人 +「统计」前缀（command service 关键词表加 stats 类型路由）→ 意图识别（轻量AI一次调用，候选白名单=已启用统计方案 customStatisticsProfiles + 全部常用SQL片段 unidata_sql_snippet，输出严格JSON type/code/snippetId/variables/confidence，阈值0.5，未命中回帖候选清单）→ 分支：①统计方案=run_profile_async 直跑（只读聚合）→ 分组结果转 xlsx 发话题；②SQL片段=服务端变量替换（新 util unidata_sql_variables，与前端 unidataSqlVariables.js 同口径）→ 落待确认表 ticket_feishu_stats_pending（snow id，10分钟有效期）→ 回 2.0 确认卡片（按钮只带 pendingId，SQL 不进按钮载荷）→ 卡片回调 stats_execute 确认占坑（pending→confirmed 乐观迁移防并发双执行）→ 后台守护线程 asyncio.run 临时循环执行。
+- 关键设计：①执行线程会话全走 BridgeAsyncSessionLocal（NullPool 桥接引擎，镜像 image-sync 模式），数据源 uses_agent_proxy 类型直接拒绝（Agent 代执行依赖主循环 WS 连接，第二循环不可触碰）；②数据源解析：指令尾部「数据源:xxx」显式指定 > 唯一启用数据源兜底 > 多数据源回帖要求指定；③意图 Provider 解析 aiStatsIntent 节 → 回退 aiClassification → translateConfig（零额外配置）；④新增 send_feishu_file_reply_async（notify 服务异步文件回帖，事件循环内禁同步 httpx）。
+- 坑：①DAO 占坑初版无条件返回最新记录，重复确认无法区分"已处理"，改为 rowcount>0 才返回记录否则 None；②UnidataDatasourceOptionModel 字段是 code 不是 value；③确认卡片按钮载荷不能放 SQL（尺寸限制），pendingId 中转设计。
+- 配置：新增 aiStatsIntent 节（SECTION_DEFAULTS + default_sync_config + 保存归一化三处同步），无独立前端卡（imageRecognizeConfig 先例），启用跟随 messageSync.aiCommandEnabled。
+- 验证：新单测 17 passed（变量替换/意图解析/候选构建/分支/DAO占坑/回调分支，DAO 用真实 ORM 内存库），相关存量回归 108 passed，ruff 改动文件全净。前端无改动（无新 UI）。
+- 部署欠账：服务端重启（新表由 create_all 自动建）；与一期共用飞书后台卡片回调长连接配置 + aiCommandEnabled 开关。
+
+## 2026-12-02 飞书统计指令改走导数任务 + 大数据导数能力配置化（用户拍板落地）
+
+- 背景：用户澄清 SQL 统计要走大数据批量导数任务链路（ZIP 是啥发啥），并拍板：①超上限提示不截断；②上限调到 1000 万且配置化；③agent 留存 TTL 跟配置走（二期实施，本次未做）；④ZIP 超 30MB 回帖缩小范围提示；⑤工单统计改直接回飞书卡片不发文件。
+- 现状探查结论（改造依据）：批量导出上限 100 万/保留 24h 均为硬编码常量（service/VO 两处）；数据回流两条路径——未开代理网关=服务端 httpx 直连（不经 agent），执行节点代理=每批 1 次 WS 内存透传（agent 不落盘，5KB 分片、聚合上限 20MB/4096 片）；agent 已有受控资源库（requestType=7 file_publish/manifest/TTL）可承载二期留档。
+- 改造：①新增 unidata_batch_export_config_service（sys_config 键 unidata.batchExport：maxTargetRows 默认 1000 万、fileRetainHours 默认 24h，边界钳制 1 万~1 亿 / 1~720h），service 创建校验与惰性清理改读配置，VO 移除 le 上限（服务层校验），前端弹窗 max 放宽；②runner 新增任务终态回调注册表（register_completion_callback，COMPLETED/FAILED/CANCELED/空结果/批边界取消五处终态触发，回调主循环内执行异常互不影响）+ 主循环引用登记（server lifespan set_main_loop）；③飞书统计 SQL 分支重构：确认占坑后 run_coroutine_threadsafe 把 create_task 提交主循环（桥接临时循环里 schedule_task 的 asyncio.create_task 会随循环死亡——这是废弃桥接直跑方案的关键原因），truncate_when_over=False，owner=feishu:{open_id}；终态回调 COMPLETED≤30MB 直接上传 ZIP 发话题 / 超 30MB 回帖提示 / FAILED·CANCELED 发原因，回写待确认记录终态（新增 export_task_id 列）。工单统计分支改回 2.0 卡片（分组计数 markdown 表格，30 组截断）。SQL 意图阶段即校验数据源必须网关类型（直连 DB 提前提示）。
+- 坑：①确认提交失败要把待确认记录状态回退 pending 允许重试（占坑后提交失败不回退会永久卡死）；②UnidataBatchExportCreateModel 移除 le 后上限完全靠服务层提示；③python heredoc 里替换 "\n".join 会被解释成真实换行破坏字符串（用 chr(10) 规避）。
+- 验证：新增测试 22 passed（配置合并钳制/回调触发隔离/主循环登记/统计分支卡片/提交失败回退），相关回归 133 passed，ruff 改动文件全净，server.py 导入冒烟通过，前端 build:prod 通过。
+- 部署欠账：服务端重启（无建表——待确认表上期已建，本次仅加列 export_task_id，⚠️若上期表已在环境建过需手动 ALTER 加列）+ Web 重建 dist（已构建）+ 飞书后台卡片回调长连接 + 开关（同上期）。
+- 二期待办：agent 侧留一份（requestType=10 加 persist 参数 + 受控资源库 + TTL 跟 unidata.batchExport.fileRetainHours 同源）。
