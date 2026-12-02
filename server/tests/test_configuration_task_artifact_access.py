@@ -2,7 +2,7 @@
 
 
 import hashlib
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -909,7 +909,12 @@ async def test_resource_not_found_converges_status_and_blocks_repeat_agent_calls
 
 async def test_expired_agent_resource_self_heals_via_file_stat(db_session, monkeypatch):
     """服务端已判过期的 agent_local 资源：file_stat 仍有效则同步新 expires 并放行读取。"""
-    new_expires = "2026-12-01T00:00:00Z"
+    # 续期时间用「当前时间 + 7 天」动态生成（硬编码日期随时间推移会过期导致断言腐烂）
+    new_expires = (
+        (datetime.now(timezone.utc) + timedelta(days=7))
+        .isoformat(timespec="seconds")
+        .replace("+00:00", "Z")
+    )
 
     async def fake_send_command(agent_code, command, payload, **kwargs):
         assert command == "file_stat"

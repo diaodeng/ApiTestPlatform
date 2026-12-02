@@ -117,6 +117,7 @@ class UnidataBatchExportService:
                     finishTime=row.finish_time.strftime("%Y-%m-%d %H:%M:%S") if row.finish_time else "",
                     downloadAvailable=bool(row.file_path) and Path(row.file_path).exists(),
                     downloadFilename=build_batch_export_download_filename(task_name, int(row.task_id), row.create_time),
+                    agentPersist=getattr(row, "agent_persist", None) or None,
                 )
             )
         return task_models

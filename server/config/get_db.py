@@ -137,6 +137,7 @@ async def init_create_table():
     _ensure_unidata_export_task_engine_column()
     _ensure_unidata_export_task_agent_code_column()
     _ensure_unidata_export_task_name_column()
+    _ensure_unidata_export_task_agent_persist_column()
     _ensure_unidata_datasource_agent_proxy_column()
     _ensure_unidata_datasource_ai_query_enabled_column()
     _ensure_credential_auth_config_browser_refresh_columns()
@@ -1206,6 +1207,40 @@ def _ensure_unidata_export_task_agent_code_column():
                 )
     except Exception as exc:
         logger.warning(f"检查或升级 unidata_export_task 执行节点字段失败: {exc}")
+
+
+def _ensure_unidata_export_task_agent_persist_column():
+    """为批量导出任务表补齐 agent_persist 列（二期执行节点留档状态 JSON），兼容已有任务表。"""
+    if DATABASE_BACKEND not in {"mysql", "sqlite"}:
+        return
+
+    try:
+        with engine.begin() as connection:
+            if DATABASE_BACKEND == "mysql":
+                column_row = connection.execute(
+                    text(
+                        """
+                        SELECT COLUMN_NAME
+                        FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = DATABASE()
+                          AND TABLE_NAME = 'unidata_export_task'
+                          AND COLUMN_NAME = 'agent_persist'
+                        """
+                    )
+                ).first()
+                if column_row is None:
+                    logger.info("检测到 mysql unidata_export_task 缺少 agent_persist，自动补齐")
+                    connection.execute(text("ALTER TABLE unidata_export_task ADD COLUMN agent_persist JSON NULL"))
+                return
+            columns = {
+                str(row.get("name") or "")
+                for row in connection.execute(text("PRAGMA table_info(unidata_export_task)")).mappings().all()
+            }
+            if "agent_persist" not in columns:
+                logger.info("检测到 sqlite unidata_export_task 缺少 agent_persist，自动补齐")
+                connection.execute(text("ALTER TABLE unidata_export_task ADD COLUMN agent_persist JSON"))
+    except Exception as exc:
+        logger.warning(f"检查或升级 unidata_export_task 执行节点留档字段失败: {exc}")
 
 
 def _ensure_unidata_export_task_name_column():

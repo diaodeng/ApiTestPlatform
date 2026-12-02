@@ -37,6 +37,14 @@
 - **轮询一致性**：`refreshTasks` 整体替换 `tasks` 数组后，若详情弹窗开着则按 `taskId` 重新定位最新行对象赋回 `detailTask`，避免详情停留在打开瞬间的旧快照。
 - 纯前端改动，后端接口与 `UnidataExportTaskModel` 契约零变化（详情所需字段本就返回）。
 
+## 执行节点产物留档（2026-12-02 二期）
+
+- **需求口径**：批量导出产物除服务端 `{server}/data/unidata_export` 留存外，在实际承接数据执行的 client_new 节点也留一份最终 ZIP，保留时长与产物清理 TTL 同源（`unidata.batchExport.fileRetainHours`）。
+- **实现方式（agent 零改动）**：任务 COMPLETED 后由 runner 经 `_persist_to_agent` 触发 `unidata_batch_export_persist_service.UnidataBatchExportPersistService.persist_completed_task_async`，复用 Agent 侧现成受控资源库协议（requestType=7 三段式 `file_publish_begin`/`file_chunk`/`file_publish_commit`），512KB 分片（Base64+分片 sha256）经 `AgentFileTransferService` 下发；manifest 的 `expires` 由服务端按 TTL 计算，agent 端 `cleanup_expired` 到期自动删除。resource_id 固定 `unidata-export-task-<task_id>`（同任务重复上传按「已存在且 sha256 一致」幂等）。
+- **灰度与失败语义**：留档 best-effort——老客户端（无 requestType=7 分支）返回「请求类型错误」前缀 → 状态 SKIPPED；agent 离线/分片/commit 失败 → FAILED；网关直连类型不触发。任何留档结果不改任务 COMPLETED 终态、不发失败通知。
+- **状态落表**：`unidata_export_task.agent_persist` JSON 列（`{status, agentCode, resourceId, resourceSize, sha256, fileName, expiresAt, summary/error, updateTime}`），`config/get_db.py` 新增 `_ensure_unidata_export_task_agent_persist_column` 启动幂等补列；任务列表契约透出 `agentPersist`。
+- 测试：`server/tests/test_unidata_batch_export_persist_service.py`（6 例：非代理跳过/DONE/SKIPPED/分片失败/commit 失败/分片大小对齐）。
+
 ## 注意事项
 
 - 此能力只对批量导出当前支持的 Unidata 网关/执行节点数据源开放；直连 MySQL/Oracle/Doris 仍不能创建服务端分批导出任务。

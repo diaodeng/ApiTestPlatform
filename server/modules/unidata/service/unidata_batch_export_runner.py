@@ -159,6 +159,22 @@ def request_cancel(task_id: int) -> None:
     _CANCELLED_TASK_IDS.add(task_id)
 
 
+async def _persist_to_agent(task_id: int) -> None:
+    """触发产物向执行节点留档（延迟导入避免循环依赖；异常吞掉只留日志）。
+
+    留档在完成回调之后执行：任务终态与飞书通知不受留档结果影响；留档进度/结果
+    由子服务自行写任务表 agent_persist JSON 列。
+    """
+    try:
+        from modules.unidata.service.unidata_batch_export_persist_service import (
+            UnidataBatchExportPersistService,
+        )
+
+        await UnidataBatchExportPersistService.persist_completed_task_async(task_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"批量导出产物留档执行异常（不影响任务终态）: task={task_id}, error={exc}")
+
+
 async def _update_task(task_id: int, values: dict) -> None:
     """用独立短会话推进任务进度/状态（执行协程不长期持有会话）。"""
     async with AsyncSessionLocal() as db:
@@ -301,6 +317,9 @@ async def run_task(task_id: int) -> None:
         _notify_completion(
             task_id=task_id, status="COMPLETED", error_message="", file_path=str(zip_path), file_rows=exported_rows
         )
+        # 执行节点代理类型：向承接数据的 client_new 留一份最终 ZIP（best-effort，
+        # 失败只写任务表 agent_persist 状态，不影响任务 COMPLETED 终态）
+        await _persist_to_agent(task_id)
     except Exception as exc:  # noqa: BLE001
         cancelled = task_id in _CANCELLED_TASK_IDS
         status = "CANCELED" if cancelled else "FAILED"

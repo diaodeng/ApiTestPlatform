@@ -204,6 +204,10 @@ class UnidataExportTaskModel(UnidataBaseModel):
     finish_time: str = ""
     download_available: bool = False
     download_filename: str = Field(default="", description="下载产物 ZIP 文件名")
+    agent_persist: dict[str, Any] | None = Field(
+        default=None,
+        description="执行节点留档状态（仅执行节点代理类型）：status=DONE/SKIPPED/FAILED、agentCode、resourceId 等",
+    )
 
 
 class UnidataSqlSnippetSaveModel(UnidataBaseModel):

@@ -5,7 +5,7 @@
 """
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Column, DateTime, Integer, String, Text
+from sqlalchemy import JSON, BigInteger, Column, DateTime, Integer, String, Text
 
 from config.database import Base
 
@@ -81,6 +81,11 @@ class UnidataExportTask(Base):
         String(512, collation="utf8_general_ci"), nullable=False, default="", comment="产物 ZIP 绝对路径"
     )
     file_rows = Column(BigInteger, nullable=False, default=0, comment="最终写入文件的行数")
+    agent_persist = Column(
+        JSON,
+        nullable=True,
+        comment="执行节点留档状态（二期）：{status, agentCode, resourceId, sha256, expiresAt, error}",
+    )
     error_message = Column(
         String(1000, collation="utf8_general_ci"), nullable=False, default="", comment="失败/中断原因"
     )

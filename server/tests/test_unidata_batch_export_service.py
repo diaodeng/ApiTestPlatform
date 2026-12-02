@@ -195,8 +195,9 @@ async def test_create_task_rejects_bad_format_and_target(monkeypatch):
     _patch_dao(monkeypatch)
     with pytest.raises(ValueError):
         await UnidataBatchExportService.create_task(_FakeDb(), "zhangsan", _model(format="xlsx"))
+    # 上限 2026-12-02 起默认 1000 万（unidata.batchExport.maxTargetRows 可配），用超硬边界值验证拒绝
     with pytest.raises(ValueError):
-        await UnidataBatchExportService.create_task(_FakeDb(), "zhangsan", _model(targetRows=1000001))
+        await UnidataBatchExportService.create_task(_FakeDb(), "zhangsan", _model(targetRows=999999999))
 
 
 @pytest.mark.asyncio
