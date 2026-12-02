@@ -1185,7 +1185,10 @@
   // ===== 场景 × 步骤 开关总表 =====
   // 仅调整展示位置：字段与后端 ticket.sync.automation 的
   // aiSyncExtract / translateConfig / aiClassification / automationConfig / groupPush 配置键一一对应，不改存储结构。
-  // ServiceNow 拉取卡片字段下拉候选：display_value 模式下的常用字段（支持手动输入扩展）
+  // ServiceNow 拉取卡片字段下拉候选：display_value 模式下的常用字段（支持手动输入扩展）。
+  // 与后端拉取白名单（TicketServiceNowPullService 的 sysparm_fields）保持一致：
+  // requested_for(.email)=incident 报障人 / sc_task 经父单 dot-walk 的申请人；u_site/location=门店识别来源；
+  // request_item.requested_for(.email)=sc_task 申请人在父 RITM 单上的 dot-walk 字段；u_rich_description=富文本描述。
   const snowFieldOptions = [
     'number',
     'task_effective_number',
@@ -1195,6 +1198,7 @@
     'priority',
     'sys_created_on',
     'sys_updated_on',
+    'sys_updated_by',
     'caller_id',
     'caller_id.email',
     'assigned_to',
@@ -1203,7 +1207,15 @@
     'u_dfi_subcategory',
     'category',
     'subcategory',
+    'contact_type',
     'opened_by',
+    'requested_for',
+    'requested_for.email',
+    'request_item.requested_for',
+    'request_item.requested_for.email',
+    'u_site',
+    'location',
+    'u_rich_description',
   ];
   // 场景含义：外部推送=第三方系统直推；远端拉取=内网定时拉取公网工单；多维表格拉取=飞书多维表格定时拉取；
   // ServiceNow拉取=ServiceNow 实例定时拉取；手动创建=页面手工新增工单。
