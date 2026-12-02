@@ -1694,6 +1694,34 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
         self.assertNotIn("promptContent", config["aiClassification"])
         self.assertNotIn("automation", config["bitablePull"])
 
+    def test_sync_config_merges_new_default_fields_into_existing_field_model(self):
+        """存量外部字段模型缺的新增默认字段应自动补齐，已有字段的用户配置不被覆盖。"""
+        # 存量配置：旧清单（无 firstLine 两键），reporterName 的 label 是旧口径且 required 被用户改过。
+        config = TicketSyncConfigService.normalize_sync_config(
+            {
+                "externalFieldModel": {
+                    "fields": [
+                        {"fieldName": "ticketNo", "label": "工单号", "required": True},
+                        {"fieldName": "reporterName", "label": "提单人", "required": False},
+                    ]
+                }
+            }
+        )
+        fields = {item["fieldName"]: item for item in config["externalFieldModel"]["fields"]}
+
+        # 新增默认字段自动补齐（含 firstLineAssigneeName/Email）
+        self.assertIn("firstLineAssigneeName", fields)
+        self.assertIn("firstLineAssigneeEmail", fields)
+        self.assertEqual(fields["firstLineAssigneeName"]["label"], "一线人员")
+        # 已有字段以存量为准：label 与 required 不被默认值覆盖
+        self.assertEqual(fields["reporterName"]["label"], "提单人")
+        self.assertFalse(fields["reporterName"]["required"])
+        # 空配置回退完整默认清单
+        default_config = TicketSyncConfigService.normalize_sync_config({"externalFieldModel": {}})
+        default_names = [item["fieldName"] for item in default_config["externalFieldModel"]["fields"]]
+        self.assertIn("firstLineAssigneeName", default_names)
+        self.assertIn("firstLineAssigneeEmail", default_names)
+
     def test_light_ai_settings_only_read_ticket_sync_config(self):
         """轻量 AI 任务设置应只读取 ticket.sync.automation，不再读取旧 ticket.ai 标量键。"""
         row = SimpleNamespace(

@@ -70,8 +70,10 @@ class TicketSyncConfigService:
         {"fieldName": "ticketPos", "label": "POS号", "required": False, "category": "mapping"},
         {"fieldName": "ticketSco", "label": "SCO号", "required": False, "category": "mapping"},
         {"fieldName": "createTime", "label": "创建时间", "required": True, "category": "time"},
-        {"fieldName": "reporterName", "label": "报告人/1线处理人", "required": True, "category": "person"},
+        {"fieldName": "reporterName", "label": "报告人", "required": True, "category": "person"},
         {"fieldName": "reporterEmail", "label": "报告人邮箱", "required": False, "category": "person"},
+        {"fieldName": "firstLineAssigneeName", "label": "一线人员", "required": False, "category": "person"},
+        {"fieldName": "firstLineAssigneeEmail", "label": "一线人员邮箱", "required": False, "category": "person"},
         {"fieldName": "currentAssigneeName", "label": "当前处理人", "required": False, "category": "person"},
         {"fieldName": "currentAssigneeEmail", "label": "当前处理人邮箱", "required": False, "category": "person"},
         {"fieldName": "internalOwner", "label": "内部负责人", "required": False, "category": "person"},
@@ -1293,7 +1295,7 @@ class TicketSyncConfigService:
         source_fields = source.get("fields") if isinstance(source.get("fields"), list) else []
         normalized_fields: list[dict[str, Any]] = []
         seen_field_names: set[str] = set()
-        for field in source_fields or cls.DEFAULT_EXTERNAL_FIELD_MODEL_FIELDS:
+        for field in source_fields or []:
             if not isinstance(field, dict):
                 continue
             field_name = str(field.get("fieldName") or field.get("value") or field.get("name") or "").strip()
@@ -1310,6 +1312,14 @@ class TicketSyncConfigService:
                 }
             )
             seen_field_names.add(field_name)
+        # 默认字段增量合并：存量配置缺的新增默认字段（如 firstLineAssigneeName/Email）自动补齐到清单末尾，
+        # 已存在的字段以存量为准（用户改过的 label/required/顺序不被默认值覆盖）。
+        if source_fields:
+            for default_field in cls.DEFAULT_EXTERNAL_FIELD_MODEL_FIELDS:
+                if default_field["fieldName"] in seen_field_names:
+                    continue
+                normalized_fields.append(dict(default_field))
+                seen_field_names.add(default_field["fieldName"])
         if not normalized_fields:
             normalized_fields = [dict(item) for item in cls.DEFAULT_EXTERNAL_FIELD_MODEL_FIELDS]
         return {"fields": normalized_fields}
