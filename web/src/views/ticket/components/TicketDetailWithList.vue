@@ -42,6 +42,7 @@
   import TicketIssueDetailDrawer from './TicketIssueDetailDrawer.vue';
   import AgentSelect from '@/components/common/AgentSelect.vue';
   import MarkdownView from '@/components/common/MarkdownView.vue';
+  import HelpTip from './HelpTip.vue';
 
   const props = defineProps({
     open: {
@@ -1834,26 +1835,11 @@
   >
     <el-form
       ref="aiAnalysisRef"
+      class="ai-analysis-form"
       :model="aiAnalysisTaskForm"
       :rules="aiAnalysisRules"
       label-width="110px"
     >
-      <el-form-item label="版本" prop="versionId">
-        <el-select
-          v-model="aiAnalysisTaskForm.versionId"
-          placeholder="请选择版本，系统将按版本中心 ID 匹配仓库映射"
-          filterable
-          clearable
-          style="width: 100%"
-        >
-          <el-option
-            v-for="item in detailVersionOptions"
-            :key="item.value"
-            :label="item.label"
-            :value="item.value"
-          />
-        </el-select>
-      </el-form-item>
       <el-form-item label="Agent">
         <AgentSelect
           v-model="aiAnalysisTaskForm.agentCode"
@@ -1914,9 +1900,28 @@
             :value="item.value"
           />
         </el-select>
-        <div class="form-item-tip">
-          仅展示当前 Provider 支持的分析执行器；不选择时按 Provider 默认执行器执行。
-        </div>
+        <HelpTip :width="440">
+          <p>仅展示当前 Provider 支持的分析执行器；不选择时按 Provider 默认执行器执行。</p>
+        </HelpTip>
+      </el-form-item>
+      <el-form-item label="版本" prop="versionId">
+        <el-select
+          v-model="aiAnalysisTaskForm.versionId"
+          placeholder="请选择版本"
+          filterable
+          clearable
+          style="width: 100%"
+        >
+          <el-option
+            v-for="item in detailVersionOptions"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
+        <HelpTip :width="440">
+          <p>系统将按版本中心 ID 匹配仓库映射，供 AI 分析时代码定位使用。</p>
+        </HelpTip>
       </el-form-item>
       <el-form-item label="分析日志">
         <el-select
@@ -1934,22 +1939,28 @@
             :value="item.id"
           />
         </el-select>
-        <div class="form-item-tip">不选择时使用最新成功日志；选择后本次分析只使用指定日志。</div>
+        <HelpTip :width="440">
+          <p>不选择时使用最新成功日志；选择后本次分析只使用指定日志。</p>
+        </HelpTip>
       </el-form-item>
       <el-form-item label="强制刷新">
         <el-switch v-model="aiAnalysisTaskForm.forceRefresh" />
-        <div class="form-item-tip">
-          新建分析任务并绕过历史成功结果缓存，不再复用已有结论；同时提交后 Agent
-          会把候选后端仓库更新到远端最新提交（更新失败时使用本地代码并在执行记录中标注）。
-          关闭时使用本地已同步的代码且不发起仓库网络请求，历史结果命中时直接复用。
-        </div>
+        <HelpTip :width="480">
+          <p>
+            开启：新建分析任务并绕过历史成功结果缓存，不再复用已有结论；同时提交后 Agent
+            会把候选后端仓库更新到远端最新提交（更新失败时使用本地代码并在执行记录中标注）。
+          </p>
+          <p>关闭：使用本地已同步的代码且不发起仓库网络请求，历史结果命中时直接复用。</p>
+        </HelpTip>
       </el-form-item>
       <el-form-item label="MCP 自助取证">
         <el-switch v-model="aiAnalysisTaskForm.mcpEnabled" />
-        <div class="form-item-tip">
-          开启后 AI 可在分析过程中通过 MCP 工具自助拉取 POS/后端日志、检索诊断知识与查询已授权数据库；
-          关闭时 AI 只使用预拉取日志与本地检索。
-        </div>
+        <HelpTip :width="480">
+          <p>
+            开启后 AI 可在分析过程中通过 MCP 工具自助拉取 POS/后端日志、检索诊断知识与查询已授权数据库；
+          </p>
+          <p>关闭时 AI 只使用预拉取日志与本地检索。</p>
+        </HelpTip>
       </el-form-item>
       <el-form-item label="结果回帖工单群">
         <el-select
@@ -1961,10 +1972,11 @@
           <el-option label="本次回帖" value="on" />
           <el-option label="本次不回帖" value="off" />
         </el-select>
-        <div class="form-item-tip">
-          分析完成后把 AI
-          结果回帖到该工单在工单群的话题；需在同步自动化群推送中启用并按推送时机发送。
-        </div>
+        <HelpTip :width="440">
+          <p>
+            分析完成后把 AI 结果回帖到该工单在工单群的话题；需在同步自动化群推送中启用并按推送时机发送。
+          </p>
+        </HelpTip>
       </el-form-item>
       <el-form-item label="日志模式">
         <el-select
@@ -2061,22 +2073,34 @@
           />
         </el-select>
       </el-form-item>
-      <el-alert :title="aiPromptHintTitle" :description="aiPromptHintDesc" type="info" show-icon />
       <el-collapse class="ai-prompt-layer-preview" accordion>
-        <el-collapse-item title="查看本次自动加载的提示词层" name="prompt-layers">
+        <el-collapse-item name="prompt-layers">
+          <template #title>
+            <span class="ai-prompt-layer-trigger">
+              查看本次自动加载的提示词层
+              <span class="ai-prompt-layer-help" @click.stop>
+                <HelpTip :width="440">
+                  <p>{{ aiPromptHintTitle }}</p>
+                  <p>{{ aiPromptHintDesc }}</p>
+                </HelpTip>
+              </span>
+            </span>
+          </template>
           <div v-for="item in aiPromptLayerItems" :key="item.key" class="ai-prompt-layer-item">
             <div class="ai-prompt-layer-title">
               <span>{{ item.label }}</span>
               <el-tag v-if="item.layer?.matched" type="success" size="small">已加载</el-tag>
               <el-tag v-else type="info" size="small">未配置</el-tag>
             </div>
-            <div v-if="item.layer?.moduleCode" class="form-item-tip">
+            <div v-if="item.layer?.moduleCode" class="ai-prompt-layer-meta">
               模块编码：{{ item.layer.moduleCode }}
             </div>
             <pre v-if="item.layer?.promptText" class="ai-prompt-layer-content">{{
               item.layer.promptText
             }}</pre>
-            <div v-else class="form-item-tip">{{ item.layer?.reason || '当前没有可用说明' }}</div>
+            <div v-else class="ai-prompt-layer-meta">
+              {{ item.layer?.reason || '当前没有可用说明' }}
+            </div>
           </div>
         </el-collapse-item>
       </el-collapse>
@@ -2997,5 +3021,45 @@
 
   .log-pull-record-table :deep(.el-scrollbar__bar.is-horizontal .el-scrollbar__thumb) {
     min-width: 48px;
+  }
+
+  /* AI分析弹窗：问号提示与表单控件同行不换行 */
+  .ai-analysis-form :deep(.el-form-item__content) {
+    flex-wrap: nowrap;
+  }
+
+  /* 内容行内的全宽控件改为可收缩，给同行问号图标留出位置 */
+  .ai-analysis-form :deep(.el-form-item__content) > .el-select,
+  .ai-analysis-form :deep(.el-form-item__content) > .el-date-editor,
+  .ai-analysis-form :deep(.el-form-item__content) > .el-input-number,
+  .ai-analysis-form :deep(.el-form-item__content) > .el-switch {
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* 日志时间三态按钮组保持内容宽度，不强制拉伸 */
+  .ai-analysis-form :deep(.el-form-item__content) > .el-radio-group {
+    flex: 0 0 auto;
+  }
+
+  /* 提示词层折叠区标题：问号与标题同行 */
+  .ai-prompt-layer-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+  }
+
+  .ai-prompt-layer-help {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  /* 折叠面板内部说明文字（原复用 form-item-tip 的裸类，改为本页自有类） */
+  .ai-prompt-layer-meta {
+    margin: 4px 0;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--el-text-color-secondary);
   }
 </style>

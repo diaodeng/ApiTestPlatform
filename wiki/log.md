@@ -4399,3 +4399,11 @@ updated: 2026-12-01
 - 验证：新增测试 22 passed（配置合并钳制/回调触发隔离/主循环登记/统计分支卡片/提交失败回退），相关回归 133 passed，ruff 改动文件全净，server.py 导入冒烟通过，前端 build:prod 通过。
 - 部署欠账：服务端重启（无建表——待确认表上期已建，本次仅加列 export_task_id，⚠️若上期表已在环境建过需手动 ALTER 加列）+ Web 重建 dist（已构建）+ 飞书后台卡片回调长连接 + 开关（同上期）。
 - 二期待办：agent 侧留一份（requestType=10 加 persist 参数 + 受控资源库 + TTL 跟 unidata.batchExport.fileRetainHours 同源）。
+
+## 2026-12-02 发起AI分析弹窗提示收敛为小问号 + 版本号归组到分析日志上方
+
+- 需求：弹窗提示信息太多，全部规整到小问号（问号不换行、与表单控件同行）；版本号设置放在分析日志上面（两者同属分析输入），其余为基础执行内容设置。
+- 改动（仅前端 TicketDetailWithList.vue，纯 UI 无逻辑变化）：①复用既有 HelpTip 组件（ticket/components/HelpTip.vue，点击弹出富文本气泡）替换 6 处 form-item-tip 长提示（执行器/分析日志/强制刷新/MCP 自助取证/结果回帖工单群）+ 版本下拉 placeholder 说明也进问号；②底部 el-alert（aiPromptHintTitle/aiPromptHintDesc 默认提示词叠加说明）移入「查看本次自动加载的提示词层」折叠标题旁问号（@click.stop 防触发折叠切换），aiPromptHint 两个 computed 保留复用；③版本 form-item 从表单首位移到「分析日志」正上方；④折叠面板内部两处裸 form-item-tip 类改名 ai-prompt-layer-meta 并补样式（全局与本文件原本均无该类定义，属无样式裸类）；⑤弹窗表单加 .ai-analysis-form 类，scoped 深度选择器将 el-form-item__content 改 flex-wrap: nowrap（问号同行不换行的关键），内容行内 el-select/el-date-editor/el-input-number/el-switch 改 flex:1 可收缩给问号留位，radio-group 保持内容宽度；折叠标题 span inline-flex + nowrap。
+- 坑：①form-item-tip / ai-prompt-layer-* 全库无样式定义（纯裸类名靠浏览器默认渲染），排查样式来源耗时；②强制刷新/MCP 两段长文案按开启/关闭拆成两个 p 段，气泡内可读性更好。
+- 验证：vite build 通过（TicketDetailWithList chunk 正常产出）；未跑浏览器人工回归（纯展示层，无交互逻辑变化）。
+- 部署：Web 重建 dist 即可，无服务端/Agent 改动。
