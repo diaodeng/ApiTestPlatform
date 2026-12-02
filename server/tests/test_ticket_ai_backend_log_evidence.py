@@ -1,11 +1,8 @@
 """后端日志取证准备服务单测（不触网：tid 提取/配置读取/提示词段/旁路语义）。"""
 
-import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-
-import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[0]))
 

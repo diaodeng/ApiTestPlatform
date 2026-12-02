@@ -13,9 +13,9 @@ from modules.ticket.service.log_pull.ticket_log_pull_automation_decision_service
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from modules.ticket.service.sync.ticket_sync_automation_input_service import TicketSyncAutomationInputService
 from modules.ticket.service.sync.ticket_sync_automation_service import TicketSyncAutomationService
-from modules.ticket.util.sync_state_util import SyncStateUtil
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_payload_service import TicketSyncPayloadService
+from modules.ticket.util.sync_state_util import SyncStateUtil
 
 
 class DummyDb:

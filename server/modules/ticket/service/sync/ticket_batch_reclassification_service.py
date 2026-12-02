@@ -4,8 +4,8 @@
 负责手动批量重跑工单分类统计和未归类统计，不参与外部同步入库主事务。
 """
 import re
-from types import SimpleNamespace
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import func, or_, select
@@ -18,8 +18,10 @@ from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.entity.vo.ticket_vo import TicketBatchReclassifyRequestModel
 from modules.ticket.service.ai.ticket_auto_classification_service import TicketAutoClassificationService
 from modules.ticket.service.ai.ticket_light_ai_service import TicketLightAiService
+from modules.ticket.service.sync.ticket_external_classification_mapping_service import (
+    TicketExternalClassificationMappingService,
+)
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
-from modules.ticket.service.sync.ticket_external_classification_mapping_service import TicketExternalClassificationMappingService
 from modules.ticket.util.sync_util import SyncUtil
 from modules.ticket.util.ticket_common_util import user_name as _user_name
 from utils.log_util import logger

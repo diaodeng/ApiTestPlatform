@@ -1,9 +1,6 @@
-# -*- coding: utf-8 -*-
 """工单人员筛选哨兵值（"none" = 人员为空）的 DAO 过滤条件单元测试。"""
 
 import unittest
-
-from sqlalchemy import True_
 
 from modules.ticket.dao.ticket_dao import (
     PERSON_EMPTY_SENTINEL,

@@ -5,8 +5,8 @@ from fastapi import APIRouter, BackgroundTasks, Body, Depends, Request
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.get_db import async_get_db
 from config.database import SessionLocal
+from config.get_db import async_get_db
 from context.request_context import get_current_trace_id
 from module_admin.annotation.log_annotation import log_decorator
 from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
@@ -17,8 +17,8 @@ from modules.ticket.entity.vo.ticket_vo import (
     KnowledgeArticleQueryModel,
     TicketEmbeddingRebuildRequestModel,
     TicketSimilarityConfigModel,
-    TicketStatisticsExcludeModel,
     TicketStatisticsExcludedQueryModel,
+    TicketStatisticsExcludeModel,
     TicketStatisticsQueryModel,
     TicketStatisticsSnapshotRebuildModel,
     TicketStatisticsTimeConfigModel,

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 自动AI分析 MCP 自助取证开关（aiMcpEnabled/mcp_enabled）链路测试。
 
@@ -19,7 +18,6 @@ from modules.ticket.service.diag_config.ticket_diag_config_prompt_service import
 )
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
-
 
 # --- 1. logPullDefaults 归一化 ---
 
