@@ -3,10 +3,29 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-12-01
+updated: 2026-12-03
 ---
 
 # 操作日志
+
+## [2026-12-03] FEATURE | AI Provider 能力体系方案C：用途+能力双层标签
+
+- 背景：视觉协议支持散落在协议服务 if 分支硬编码（chat/azure/anthropic 支持、responses/ollama 抛 VisionUnsupported），无"协议×能力"声明矩阵；模型粒度无能力声明位（同 provider 下无法区分哪个模型真能看图）；图片识别 provider 下拉复用轻量文本候选（ticket_light_text+direct_http），responses 协议网关也会出现在候选里。方案C（用户拍板）：双层标签——provider 级用途粗筛 + 模型级能力细粒度声明，业务按"用途+能力"选择。
+- 实现：①`AiProviderCapabilityService.USAGE_OPTIONS` 增加 `ticket_image_recognize` 用途，`PROTOCOL_CAPABILITIES` 矩阵常量（vision=三协议、audio/video 空集合占位——服务端无生成实现，声明即不支持），`validate_provider_contract` 增加识别用途必须 direct_http+视觉协议约束；②`validate_runtime_config` 允许键增加 `capabilities`（dict，vision/audio/video 布尔，仅 capabilityOverrides 可声明，connectionConfig 带该键拒绝）；③识别链路 `_recognize_single_async` 双重预检：provider 未声明识别用途→skipped 跳过（替代逐图走协议层落 unsupported 脏记录，prod 948 条脏记录现状即此问题的实证）、模型 capabilities.vision 显式 False→skipped；④新增 `_resolve_model_capability_async`：查 sys_ai_provider_model.capability_overrides，wire_protocol 覆盖 provider 协议、capabilities 返回调用方；⑤协议服务 `generate_text_with_images_with_usage(_async)` 增加 `protocol_override` 仅关键字参数（服务端直连接入模型级协议覆盖的缺口，此前 _get_protocol 只读 provider.api_protocol）；⑥前端：模型能力参数弹窗增加三能力三态勾选框（capabilities 随现有 updateAiProviderModelCapability 接口，零后端 API 改动），识别 provider 下拉改按 usage=ticket_image_recognize+direct_http 独立加载（无候选回退轻量候选防呆）。
+- 关键决策：audio/video 只做标签框架不做实现（现网无消费方，空集合=保存时即拦截）；wire_protocol 模型级覆盖仅接入视觉直连链路（worker 链路原有消费不动）；存量 provider 配置不需迁移（usage 标签是增量能力，未声明只影响识别候选）。
+- 教训：①测试 stub provider 的 api_key_cipher_text 传非法值会在密钥解密层报错而非业务层——协议层测试 patch _build_headers 比逐字段造假数据稳；②异步分支 patch 目标必须是 _request_async（patch 同步 _request 会真实发起网络请求）。
+- 验证：新增 test_ai_provider_capability_contract.py 14 例 + 识别注入测试扩至 14 例（模型覆盖解析/协议分派），104 例相关测试全过；前端构建过；ruff 过。
+- 部署欠账：服务端重启 + dist；⚠️启用 prod 识别的操作步骤=AI Provider 管理给 openai_com（或专用 provider）勾「工单图片识别」用途 → 若协议是 openai_responses 则给 glm-5.3-flash-zp 配模型级 wire_protocol=openai_chat_completions + capabilities.vision=true → 识别配置页 provider 下拉出现该 provider 后选中。
+
+## [2026-12-03] FEATURE | 深度分析评论时间线注入 + 图片识别注入开关后端生效
+
+- 背景（prod 实证）：①深度分析 prompt 只含 ticket_id/ticket_no/title/description，评论从未进入分析上下文（抽查 10 条成功任务 prompt 与评论正文片段重合为 0，个别命中是发起时人工填的"额外说明"）；②图片识别上线以来 0 条成功——prod 配置 providerCode=openai_com 但该 provider api_protocol=openai_responses，协议层视觉调用只支持 openai_chat_completions/azure/anthropic（ai_provider_protocol_service generate_text_with_images_with_usage），948 条全 VISION_UNSUPPORTED；③injectIntoSyncExtract/Classification/Analysis 三开关前端可配、后端零消费（空挂开关），grep 全仓仅命中配置默认值与布尔归一化。
+- 实现：①新子服务 `ticket_comment_timeline_service.py`（fetch_comment_rows_async 查询+build_comment_timeline_text 纯构建，时间线行格式"时间 人员：内容"，内部评论加标记，无字纯图评论正文用占位）；②评论图片识别文本按 contentKey 内联进时间线（评论 attachments 解析 image_key 与识别编排返回的 contentKey 精确匹配，无需改表；未命中显示[图片（未识别）]占位）；③深度分析三处接线：异步 _resolve_image_info_for_analysis_async 改返回二元组、同步版新增 resolve_comment_timeline_sync 桥接（NullPool 独立会话同既有模式）、重试回退分支从 analysis_context.commentTimelineText 快照恢复；④评论时间线不依赖识别开关（无开关直接启用，用户拍板），injectIntoAnalysis 关闭时时间线仍输出、图片只占位；⑤同步提取/分类链路 resolve_ticket_image_info_sync 加 inject_key 短路参数补齐开关消费；⑥深度分析平铺段 build_injection_text 加 sources 过滤（只给 bitable_attachment，评论图由时间线内联防重复），recognized 条目透传 source。
+- 关键决策：评论时间线显示时间优先 external_created_at（外部同步评论更新分支只刷该字段不回写 create_time）；时间线文本入 context_payload["commentTimelineText"] 随任务快照落库（与 imageInfoText 同口径），纳入 request_fingerprint——评论更新后重分析自动重跑属预期。
+- 意外收获：tests/test_ticket_ai_analysis_prompt.py 存量文件中间残留 `if __name__ == "__main__": unittest.main()`，后面 4 个测试方法缩进在 if 块内从未运行（pytest 收集 5/9）；归位后唤醒 2 个从未跑过的测试（test_prompt_injects_object_array_contract_from_schema 因缺 project_id 字段补齐 SimpleNamespace 后通过）。
+- 教训：①collect_comment_image_refs 只认 message_type=image+media_content（单图）与 post_media（富文本）两种真实入库结构，裸 comment_images 数组不是图片入口（仅作 source 判定辅助）——测试数据必须按真实结构构造；②"空挂开关"类问题（前端可配后端不消费）应在实现期就对照消费点清单验收，grep 键名消费点为零即红旗。
+- 验证：新增 test_ticket_comment_timeline_service.py 12 例 + test_ticket_image_recognition_inject.py 8 例 + prompt 时间线段 2 例全过；存量回归 85 例过（评论图片/评论同步/分类闸门/运行时配置）；ruff 过（全仓 484 错误为存量，本次 8 文件 0 错误）。
+- 部署欠账：服务端重启 + dist；⚠️prod 识别真正出内容仍需第二阶段方案C（模型级 wire_protocol 覆盖或换 chat 协议 provider）。
 
 ## [2026-12-03] FEATURE | @机器人指令升级统一意图层：废关键词+拉日志自动续析
 

@@ -40,9 +40,23 @@
 |--------|------|----------|
 | 统一提取（ticket_sync_extract） | 图片中的门店/机台/日期参与字段提取 | `injectIntoSyncExtract` |
 | 自动分类（aiClassification） | 图片信息参与问题分类判断 | `injectIntoClassification` |
-| 深度分析（AI分析 Worker） | 图片信息段写入分析提示词与工作区 ticket.json | `injectIntoAnalysis` |
+| 深度分析（AI分析 Worker） | 工单附件图平铺注入 + 评论图片识别文本内联进评论时间线 | `injectIntoAnalysis` |
+
+- 前两个开关关闭后对应链路拿到的识别文本为空（不再拼图片段）；
+- 深度分析的 `injectIntoAnalysis` 关闭时：工单附件图与评论图识别文本都不注入，但**评论时间线仍会注入**（评论文字沟通脉络不依赖图片识别），图片位置只显示"未识别"占位。
 
 翻译、标题摘要、状态摘要不注入（低价值，节省 token）。
+
+### 评论时间线注入深度分析
+
+深度分析提示词包含「工单评论时间线」段（**无需配置，默认启用**）：工单评论按时间升序渲染为 `时间 人员：内容` 行，AI 可读出处理过程中先后做了什么、纠正了什么。要点：
+
+- 评论中的图片识别文本**内联在对应评论行下方**（`[图片 文件名 识别] 识别内容`），AI 能知道哪条评论里发了什么图；
+- 未识别的图片（超出数量上限/识别失败/开关关闭）显示 `[图片（未识别）]` 占位；
+- 评论时间取外部系统时间优先（飞书/ServiceNow 原始时间），缺失回退入库时间；
+- 内部评论带 `（内部）` 标记；
+- 最多取最近 30 条评论，注入文本总长超 6000 字符截断并注明；
+- 该时间线文本纳入深度分析请求指纹：评论有更新后再次发起分析会自动重跑（不复用旧结果）。
 
 ## 配置入口
 
@@ -50,7 +64,7 @@
 
 界面说明：
 - 主开关「启用图片识别」关闭时其余配置项隐藏（隐藏不清空，切回开启时恢复显示原值）；
-- Provider 下拉列出支持轻量文本调用的 Provider，模型下拉联动加载、留空走 Provider 默认模型；
+- Provider 下拉列出声明「工单图片识别」用途的 Provider（能力体系过滤；无候选时回退显示轻量AI Provider，需自行确认模型支持视觉），模型下拉联动加载、留空走 Provider 默认模型；
 - 「允许识别的类型」为勾选式 MIME 白名单（PNG/JPG/WebP/GIF），即文件类型扩展点；
 - 单附件大小上限为预设档位下拉（1MB~50MB，默认 5MB）。
 
@@ -64,9 +78,9 @@
 | `promptCode` | 字符串 | `ticket_image_recognize_default` | 识别提示词编码，可在提示词模板中自定义 |
 | `timeoutSec` | 整数 | `120` | 单次视觉调用超时秒数（10~600） |
 | `recognizeOnIngest` | 布尔 | `false` | 入库后异步预识别（二期功能，一期固定按需识别） |
-| `injectIntoSyncExtract` | 布尔 | `true` | 识别文本注入统一提取 |
-| `injectIntoClassification` | 布尔 | `true` | 识别文本注入自动分类 |
-| `injectIntoAnalysis` | 布尔 | `true` | 识别文本注入深度分析 |
+| `injectIntoSyncExtract` | 布尔 | `true` | 识别文本注入统一提取（关闭后统一提取拿不到图片信息） |
+| `injectIntoClassification` | 布尔 | `true` | 识别文本注入自动分类（关闭后分类拿不到图片信息） |
+| `injectIntoAnalysis` | 布尔 | `true` | 识别文本注入深度分析（关闭后附件图/评论图识别文本都不注入，评论时间线仍注入、图片只占位） |
 | `maxImagesPerTicket` | 整数 | `5` | 单工单识别附件数量上限，超出部分跳过（下限 1） |
 | `maxImageBytes` | 整数 | `5242880` | 单附件字节上限（默认 5MB），超出跳过（10KB~50MB） |
 | `allowedMimeTypes` | 数组 | png/jpeg/webp/gif | **允许识别的附件类型白名单**。一期仅图片；后续协议层支持文档识别后，在此追加对应 MIME 即可开启，无需改代码 |
@@ -75,9 +89,12 @@
 
 ## 使用前提
 
-1. **Provider 必须支持视觉**：`providerCode` 指向的 Provider 默认模型（或 `modelName` 指定模型）需为多模态模型。当前已验证可用组合：`openai_com` Provider 下的 `deepseek-v4.1-flash-1017-ali`、`glm-5.3-flash-zp`、`qwen3.8-flash-ali`。
-2. **协议要求**：识别调用走 `openai_chat_completions` 协议（content 数组 + 图片 data URL）。`openai_responses` / `ollama_chat` 协议的 Provider 不支持，识别会记 `unsupported` 状态跳过。
-3. **飞书应用凭证**：多维表格附件换链与群消息图片下载复用现有同步配置中的飞书应用，无需额外配置。
+1. **Provider 必须声明图片识别用途**：`providerCode` 指向的 Provider 需在 AI Provider 管理中勾选「工单图片识别」用途（能力体系过滤后才会出现在识别配置的 Provider 下拉中）。未声明用途的 Provider 识别直接跳过并记日志（不再逐图落 unsupported 记录）。
+2. **协议要求**：识别调用走 `openai_chat_completions` / `azure_openai_chat` / `anthropic_messages` 协议（协议×能力矩阵）。`openai_responses` / `ollama_chat` 协议的 Provider 不支持，识别会记 `unsupported` 状态跳过。
+3. **模型级覆盖（可选）**：同一 Provider 下不同模型可单独声明能力与协议——在 AI Provider 管理的「模型能力参数」弹窗中为模型设置：
+   - **Worker传输协议**（`wire_protocol`）：如 `openai_responses` 网关下的某模型实际支持 chat 协议，可为该模型单独覆盖为 `openai_chat_completions`，识别调用按覆盖协议分派；
+   - **多模态能力声明**（`capabilities.vision`）：勾选=该模型支持视觉；显式不勾=识别直接跳过该模型（不消耗调用）。
+4. **飞书应用凭证**：多维表格附件换链与群消息图片下载复用现有同步配置中的飞书应用，无需额外配置。
 
 ## 识别触发时机
 
@@ -93,8 +110,8 @@
 ## 注意事项
 
 1. **识别成本一次性**：同一张图片（无论出现在哪个工单）只调用一次视觉模型；识别提示词或模型变更后会自动重识别一次（提示词指纹机制）。
-2. **深度分析指纹联动**：识别文本纳入深度分析请求指纹，识别口径升级后下次分析会自动重跑（不会复用旧结果）。
-3. **单工单注入上限**：注入文本默认最多 6000 字符，超出截断并注明"已截断"。
+2. **深度分析指纹联动**：识别文本与评论时间线均纳入深度分析请求指纹，识别口径升级或评论更新后下次分析会自动重跑（不会复用旧结果）。
+3. **单工单注入上限**：注入文本默认最多 6000 字符（评论时间线与附件平铺各自独立计算），超出截断并注明"已截断"。
 4. **识别失败可重试**：下载失败/调用失败记 `failed` 状态，下次分析自动重试；格式不支持/超限记 `skipped`/`unsupported` 不重试。
 5. **敏感信息**：识别结果仅存平台缓存表并注入 AI prompt（与工单描述同级），不外发到飞书群推送。
 6. **审计与用量**：每次识别整单写一条轻量AI审计记录（task_type=`ticket_image_recognize`），token 用量可在 AI 审计中按该类型汇总。

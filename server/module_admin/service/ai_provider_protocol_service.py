@@ -304,6 +304,7 @@ class AiProviderProtocolService:
         api_key: str | None = None,
         model_name: str | None = None,
         max_tokens: int = 2000,
+        protocol_override: str = "",
     ) -> TextGenerationResult:
         """
         使用Provider声明的协议生成带图片输入的文本（视觉识别，同步版）。
@@ -315,7 +316,9 @@ class AiProviderProtocolService:
         2. anthropic_messages：content 构造 [{"type":"image","source":{"type":"base64"}}]
            数组（公司网关当前无视觉路由权限，调用失败按上游错误透出）；
         3. openai_responses / ollama_chat 协议不支持图片输入，抛出
-           ProviderVisionUnsupportedError，调用方记 unsupported 状态跳过。
+           ProviderVisionUnsupportedError，调用方记 unsupported 状态跳过；
+        4. protocol_override 非空时替代 Provider 级协议（模型级 wire_protocol 覆盖，
+           openai_responses 网关下可单独声明某模型走 chat 协议识别）。
 
         :param provider: 已保存Provider对象
         :param system_prompt: 系统提示词
@@ -327,13 +330,14 @@ class AiProviderProtocolService:
         :param model_name: 可选覆盖模型名称，为空时使用Provider默认模型
         :param max_tokens: 输出上限（现网视觉模型均为推理模型，推理token挤占输出，
             实测 max_tokens 过小会导致 content 为空，默认 2000）
+        :param protocol_override: 模型级协议覆盖（空=按 Provider 级 api_protocol）
         :return: 文本与 Token 用量结果对象
         :raises ProviderVisionUnsupportedError: 协议不支持图片输入
         :raises ValueError: 模型或协议配置缺失
         """
         if not images:
             raise ValueError("视觉识别调用至少需要一张图片")
-        protocol = cls._get_protocol(provider)
+        protocol = str(protocol_override or "").strip() or cls._get_protocol(provider)
         model = (model_name or "").strip() or str(getattr(provider, "default_model", "") or "").strip()
         if not model:
             raise ValueError("Provider默认模型不能为空")
@@ -944,6 +948,7 @@ class AiProviderProtocolService:
         api_key: str | None = None,
         model_name: str | None = None,
         max_tokens: int = 2000,
+        protocol_override: str = "",
     ) -> TextGenerationResult:
         """
         使用Provider声明的协议生成带图片输入的文本（视觉识别，异步主方法，分支与同步版一致）。
@@ -955,7 +960,9 @@ class AiProviderProtocolService:
         2. anthropic_messages：content 构造 [{"type":"image","source":{"type":"base64"}}]
            数组（公司网关当前无视觉路由权限，调用失败按上游错误透出）；
         3. openai_responses / ollama_chat 协议不支持图片输入，抛出
-           ProviderVisionUnsupportedError，调用方记 unsupported 状态跳过。
+           ProviderVisionUnsupportedError，调用方记 unsupported 状态跳过；
+        4. protocol_override 非空时替代 Provider 级协议（模型级 wire_protocol 覆盖，
+           openai_responses 网关下可单独声明某模型走 chat 协议识别）。
 
         :param provider: 已保存Provider对象
         :param system_prompt: 系统提示词
@@ -967,13 +974,14 @@ class AiProviderProtocolService:
         :param model_name: 可选覆盖模型名称，为空时使用Provider默认模型
         :param max_tokens: 输出上限（现网视觉模型均为推理模型，推理token挤占输出，
             实测 max_tokens 过小会导致 content 为空，默认 2000）
+        :param protocol_override: 模型级协议覆盖（空=按 Provider 级 api_protocol）
         :return: 文本与 Token 用量结果对象
         :raises ProviderVisionUnsupportedError: 协议不支持图片输入
         :raises ValueError: 模型或协议配置缺失
         """
         if not images:
             raise ValueError("视觉识别调用至少需要一张图片")
-        protocol = cls._get_protocol(provider)
+        protocol = str(protocol_override or "").strip() or cls._get_protocol(provider)
         model = (model_name or "").strip() or str(getattr(provider, "default_model", "") or "").strip()
         if not model:
             raise ValueError("Provider默认模型不能为空")

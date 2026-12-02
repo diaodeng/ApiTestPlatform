@@ -85,9 +85,11 @@ class TicketAutoClassificationService:
         comment_context = cls.build_ticket_comment_context(db, ticket_id=ticket.ticket_id)
         # 附件识别文本注入（一期）：同步桥接独立异步会话执行识别（分类链路同步会话不可跨用），
         # 主开关关闭/无附件/识别失败均返回空串，不阻塞分类；识别结果缓存表中永久复用。
+        # injectIntoClassification 开关在桥接内消费：关闭时返回空串（补齐后端真实消费）。
         image_info_text = TicketImageRecognitionService.resolve_ticket_image_info_sync(
             ticket_id=ticket.ticket_id,
             ticket_extra_data=ticket.extra_data,
+            inject_key="injectIntoClassification",
         )
         logger.info(
             f"工单AI分类统计上下文: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "

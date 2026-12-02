@@ -31,6 +31,7 @@ class AiProviderCapabilityService:
         {"value": "ticket_light_text", "label": "工单轻量AI"},
         {"value": "ticket_analysis_worker", "label": "工单AI分析"},
         {"value": "ticket_embedding", "label": "工单向量化"},
+        {"value": "ticket_image_recognize", "label": "工单图片识别"},
         {"value": "provider_model_discovery", "label": "模型目录发现"},
     )
     EXECUTOR_OPTIONS = (
@@ -51,6 +52,24 @@ class AiProviderCapabilityService:
         "anthropic_messages",
         "ollama_chat",
     }
+    # 协议×能力支持矩阵：各多模态能力当前服务端直连可用的协议集合。
+    # vision 与协议服务 generate_text_with_images_with_usage 的分支实现保持一致
+    # （openai_responses/ollama_chat 抛 ProviderVisionUnsupportedError）；
+    # audio/video 服务端生成方法尚未实现，先以空集合占位（声明即不支持）。
+    PROTOCOL_CAPABILITIES = {
+        "vision": {
+            "openai_chat_completions",
+            "azure_openai_chat",
+            "anthropic_messages",
+        },
+        "audio": set(),
+        "video": set(),
+    }
+    # 模型级 capabilities 允许的能力键（capability_overrides.capabilities 结构）
+    MODEL_CAPABILITY_KEYS = ("vision", "audio", "video")
+    # 工单图片识别场景固定走服务端直连（视觉调用无 Worker 链路）
+    IMAGE_RECOGNIZE_PROTOCOLS = PROTOCOL_CAPABILITIES["vision"]
+    IMAGE_RECOGNIZE_EXECUTORS = ("direct_http",)
     # 工单 AI 分析场景允许的执行器，按顺序作为 Provider 候选与默认值回退顺序。
     ANALYSIS_WORKER_EXECUTORS = ("codex", "claude_code")
     # Claude Code Worker 在“只分析不改代码”场景下的权限模式与工具白名单。
@@ -140,6 +159,13 @@ class AiProviderCapabilityService:
             "direct_http" not in executors or api_protocol not in cls.DIRECT_HTTP_PROTOCOLS
         ):
             raise ValueError("工单轻量AI必须配置服务端直连执行器和已支持的直连协议")
+        if "ticket_image_recognize" in usages and (
+            "direct_http" not in executors or api_protocol not in cls.IMAGE_RECOGNIZE_PROTOCOLS
+        ):
+            raise ValueError(
+                "工单图片识别必须配置服务端直连执行器，且协议需支持视觉输入"
+                f"（支持：{','.join(sorted(cls.IMAGE_RECOGNIZE_PROTOCOLS))}）"
+            )
         if "provider_model_discovery" in usages and api_protocol not in cls.MODEL_DISCOVERY_PROTOCOLS:
             raise ValueError("当前协议不支持自动拉取模型目录，请移除模型目录发现用途")
         return usages, executors
@@ -163,7 +189,7 @@ class AiProviderCapabilityService:
             WIRE_PROTOCOL_VALUES,
         )
 
-        allowed_keys = (*RUNTIME_CONFIG_KEYS, "thinking_required")
+        allowed_keys = (*RUNTIME_CONFIG_KEYS, "thinking_required", "capabilities")
         for source_name, source in (
             ("connectionConfig", connection_config),
             ("capabilityOverrides", capability_overrides),
@@ -178,6 +204,27 @@ class AiProviderCapabilityService:
                     f"{source_name} 存在不支持的配置项：{','.join(unknown_keys)}，"
                     f"支持：{','.join(allowed_keys)}"
                 )
+            # capabilities 结构校验：dict 且键/值合法（vision/audio/video 必须布尔）。
+            # 仅模型级 capability_overrides 声明多模态能力；connection_config 不允许该键。
+            capabilities = source.get("capabilities")
+            if capabilities is not None:
+                if source_name != "capabilityOverrides":
+                    raise ValueError("capabilities 仅支持在模型级能力覆盖（capabilityOverrides）中声明")
+                if not isinstance(capabilities, dict):
+                    raise ValueError(f"{source_name}.capabilities 必须是对象结构")
+                invalid_cap_keys = [str(key) for key in capabilities if key not in cls.MODEL_CAPABILITY_KEYS]
+                if invalid_cap_keys:
+                    raise ValueError(
+                        f"{source_name}.capabilities 存在不支持的能力键：{','.join(invalid_cap_keys)}，"
+                        f"支持：{','.join(cls.MODEL_CAPABILITY_KEYS)}"
+                    )
+                invalid_cap_values = [
+                    str(key) for key, value in capabilities.items() if not isinstance(value, bool)
+                ]
+                if invalid_cap_values:
+                    raise ValueError(
+                        f"{source_name}.capabilities 取值必须是布尔：{','.join(invalid_cap_values)}"
+                    )
             wire_protocol = source.get("wire_protocol")
             if wire_protocol not in (None, "") and str(wire_protocol) not in WIRE_PROTOCOL_VALUES:
                 raise ValueError(f"{source_name}.wire_protocol 取值不支持：{wire_protocol}")

@@ -137,10 +137,6 @@ class TicketAiAnalysisPromptTests(unittest.TestCase):
         self.assertEqual(result["ticket_id"], 1001)
         self.assertEqual(result["project_id"], 2002)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
     def test_prompt_injects_object_array_contract_from_schema(self):
         """传入结果 schema 时，提示词应注入对象元素数组的结构约定与 final_summary 禁令。
 
@@ -157,6 +153,7 @@ if __name__ == "__main__":
         )
         ticket = SimpleNamespace(
             ticket_id=1,
+            project_id=2002,
             ticket_no="INC001",
             title="支付失败",
             description="用户反馈支付失败",
@@ -207,3 +204,61 @@ if __name__ == "__main__":
         self.assertNotIn("【结果结构约定（元素为对象的数组字段）】", prompt)
         # final_summary 禁令是静态文案，始终保留
         self.assertIn("schema 中不存在 final_summary", prompt)
+
+    def test_prompt_comment_timeline_block_rendered(self):
+        """评论时间线非空时应渲染【工单评论时间线】段（评论此前从未进深度分析prompt）。"""
+        mapping = SimpleNamespace(
+            project_name="门店系统",
+            version_key="v1",
+            repo_url="https://example.invalid/repo.git",
+            branch_name="main",
+            local_repo_path="D:/repo",
+        )
+        ticket = SimpleNamespace(
+            ticket_id=1,
+            ticket_no="INC001",
+            title="支付失败",
+            description="用户反馈支付失败",
+        )
+
+        prompt = TicketAiAnalysisService._build_prompt(
+            "D:/workspace/task",
+            mapping,
+            ticket,
+            log_analysis_mode="digest",
+            comment_timeline_text="2026-12-01 10:23:45 张三：已确认为券码问题",
+        )
+
+        self.assertIn("【工单评论时间线】", prompt)
+        self.assertIn("2026-12-01 10:23:45 张三：已确认为券码问题", prompt)
+        # 时间线段在图片识别段之后（图片平铺在前，评论脉络在后）
+        self.assertGreater(prompt.find("【工单评论时间线】"), prompt.find("【工单附件图片信息（AI识别）】"))
+
+    def test_prompt_comment_timeline_absent_when_empty(self):
+        """时间线为空串时不产生该段（历史 prompt 指纹不变）。"""
+        mapping = SimpleNamespace(
+            project_name="门店系统",
+            version_key="v1",
+            repo_url="https://example.invalid/repo.git",
+            branch_name="main",
+            local_repo_path="D:/repo",
+        )
+        ticket = SimpleNamespace(
+            ticket_id=1,
+            ticket_no="INC001",
+            title="支付失败",
+            description="用户反馈支付失败",
+        )
+
+        prompt = TicketAiAnalysisService._build_prompt(
+            "D:/workspace/task",
+            mapping,
+            ticket,
+            log_analysis_mode="digest",
+        )
+
+        self.assertNotIn("【工单评论时间线】", prompt)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from module_admin.dao.ai_provider_dao import AiProviderDao
+from module_admin.service.ai_provider_capability_service import AiProviderCapabilityService
 from module_admin.service.ai_provider_protocol_service import (
     AiProviderProtocolService,
     ImagePayload,
@@ -77,23 +78,29 @@ class TicketImageRecognitionService:
     # ---------------- 同步链路桥接 ----------------
 
     @classmethod
-    def resolve_ticket_image_info_sync(cls, *, ticket_id: int, ticket_extra_data: Any) -> str:
+    def resolve_ticket_image_info_sync(
+        cls, *, ticket_id: int, ticket_extra_data: Any, inject_key: str = ""
+    ) -> str:
         """
         同步链路专用桥接：返回工单附件识别文本（统一提取/分类等同步会话链路调用）。
 
         实现过程：
         1. 主开关未启用直接返回空串（零开销，不建异步会话）；
-        2. 独立异步会话自洽完成：读工单评论 → 识别编排 → 注入文本汇总；
+        2. 注入开关 inject_key 非空时二次检查对应配置键（如 injectIntoSyncExtract/
+           injectIntoClassification），开关关闭返回空串——补齐该键的后端真实消费，
+           此前三键只在前端表单出现、后端零消费（空挂开关）；
+        3. 独立异步会话自洽完成：读工单评论 → 识别编排 → 注入文本汇总；
            与调用方的同步数据库会话完全隔离（铁律：请求会话禁跨长外部IO）；
            会话绑定桥接专用 NullPool 引擎而非全局引擎：本方法会以 asyncio.run
            反复新建临时事件循环，全局引擎的 aiomysql 连接与创建它的事件循环
            绑定，跨循环复用（任务主循环 ↔ 桥接临时循环交替取还连接）会抛
            "Task got Future attached to a different loop"；NullPool 不保留
            连接（取用新建、归还即关闭），从根本上杜绝该冲突；
-        3. 任何异常返回空串不阻塞主链路，识别状态已在缓存表与审计留痕。
+        4. 任何异常返回空串不阻塞主链路，识别状态已在缓存表与审计留痕。
 
         :param ticket_id: 工单ID
         :param ticket_extra_data: 工单 extra_data（调用方持有的 dict 快照）
+        :param inject_key: 注入开关配置键（空=不检查；如 injectIntoSyncExtract）
         :return: 注入用识别文本；无识别结果返回空串
         """
         from config.database import BridgeAsyncSessionLocal
@@ -106,6 +113,10 @@ class TicketImageRecognitionService:
                 async with BridgeAsyncSessionLocal() as session:
                     config = await cls.load_config_async(session)
                     if not cls.is_enabled(config):
+                        return ""
+                    # 注入开关二次检查：按调用方传入的键短路（补齐后端消费）
+                    if inject_key and not bool(config.get(inject_key)):
+                        logger.info(f"附件识别注入跳过: 注入开关关闭, inject_key={inject_key}, ticket_id={ticket_id}")
                         return ""
                     # 查评论 attachments 原样 JSON（含 message_id/media_content），供收集util解析
                     from modules.ticket.entity.do.ticket_do import TicketComment
@@ -130,6 +141,78 @@ class TicketImageRecognitionService:
             return asyncio.run(_run())
         except Exception as exc:
             logger.warning(f"附件识别同步桥接失败(不影响主链路): ticket_id={ticket_id}, reason={exc}")
+            return ""
+
+    @classmethod
+    def resolve_comment_timeline_sync(
+        cls, *, ticket_id: int, ticket_extra_data: Any, include_image_text: bool = True
+    ) -> str:
+        """
+        同步链路专用桥接：返回评论时间线文本（深度分析同步创建链路调用）。
+
+        实现过程：
+        1. 独立异步会话自洽完成（与 resolve_ticket_image_info_sync 同模式，
+           NullPool 引擎规避跨事件循环冲突）；
+        2. 主开关关闭时时间线仍输出（评论时间线不依赖识别开关），但
+           include_image_text=False 时图片只占位不产识别文本；
+        3. 识别编排照常执行（识别结果落缓存供后续复用），评论图片识别文本
+           按评论归属内联进时间线；
+        4. 任何异常返回空串不阻塞主链路。
+
+        :param ticket_id: 工单ID
+        :param ticket_extra_data: 工单 extra_data（调用方持有的 dict 快照）
+        :param include_image_text: 是否内联图片识别文本（注入开关关闭时传 False）
+        :return: 评论时间线文本；无评论返回空串
+        """
+        from config.database import BridgeAsyncSessionLocal
+
+        try:
+            import asyncio
+
+            async def _run() -> str:
+                async with BridgeAsyncSessionLocal() as session:
+                    config = await cls.load_config_async(session)
+                    enabled = cls.is_enabled(config)
+                    # 评论时间线条目（与识别编排共用同一会话）
+                    from modules.ticket.service.ai.ticket_comment_timeline_service import (
+                        TicketCommentTimelineService,
+                    )
+
+                    comment_items = await TicketCommentTimelineService.fetch_comment_rows_async(
+                        session, ticket_id=ticket_id
+                    )
+                    if not comment_items:
+                        return ""
+                    # 主开关关闭或注入不需要识别文本时：跳过识别编排，时间线只占位
+                    if not enabled or not include_image_text:
+                        return TicketCommentTimelineService.build_comment_timeline_text(
+                            comment_items, None, include_image_text=False
+                        )
+                    # 识别编排照常执行（结果落缓存），评论图按归属内联
+                    from modules.ticket.entity.do.ticket_do import TicketComment
+
+                    rows = (
+                        await session.execute(
+                            select(TicketComment.attachments)
+                            .where(TicketComment.ticket_id == ticket_id)
+                            .order_by(TicketComment.create_time.desc(), TicketComment.id.desc())
+                            .limit(30)
+                        )
+                    ).scalars().all()
+                    result = await cls.recognize_ticket_images_async(
+                        session,
+                        ticket_id=ticket_id,
+                        ticket_extra_data=ticket_extra_data,
+                        comment_attachments_list=list(rows),
+                        config=config,
+                    )
+                    return TicketCommentTimelineService.build_comment_timeline_text(
+                        comment_items, result, include_image_text=True
+                    )
+
+            return asyncio.run(_run())
+        except Exception as exc:
+            logger.warning(f"评论时间线同步桥接失败(不影响主链路): ticket_id={ticket_id}, reason={exc}")
             return ""
 
     # ---------------- 识别编排（按工单） ----------------
@@ -196,6 +279,8 @@ class TicketImageRecognitionService:
                         {
                             "contentType": ref.content_type,
                             "contentKey": ref.content_key,
+                            # 来源透传：评论时间线按 source 区分评论图/工单附件图
+                            "source": ref.source,
                             "fileName": record.file_name,
                             "text": record.extracted_text,
                         }
@@ -294,6 +379,29 @@ class TicketImageRecognitionService:
             )
             return "failed", record
 
+        # Provider 资格预检：图片识别用途必须已声明（supported_usages 含
+        # ticket_image_recognize），未声明直接跳过——替代逐图走协议层报
+        # unsupported 落脏记录，先在资格层拦截降噪（协议仍不支持时协议层兜底）。
+        if "ticket_image_recognize" not in AiProviderCapabilityService.normalize_values(
+            getattr(provider, "supported_usages", None)
+        ):
+            logger.warning(
+                f"附件识别跳过: Provider未声明图片识别用途, provider_code={provider_code}"
+            )
+            return "skipped", None
+
+        # 模型级协议/能力覆盖解析：capability_overrides.wire_protocol 覆盖 Provider
+        # 协议（openai_responses 网关下单独声明某模型走 chat 协议识别）、
+        # capabilities.vision 显式 False 直接跳过（双层能力标签的细粒度层）。
+        protocol_override, model_capabilities = await cls._resolve_model_capability_async(
+            db, provider, model_name
+        )
+        if model_capabilities.get("vision") is False:
+            logger.warning(
+                f"附件识别跳过: 模型能力声明不支持视觉, provider_code={provider_code}, model={model_name or '默认'}"
+            )
+            return "skipped", None
+
         system_prompt, user_prompt = await cls._build_prompts_async(db, prompt_code)
         started = time.monotonic()
         try:
@@ -305,6 +413,7 @@ class TicketImageRecognitionService:
                 timeout_sec=timeout_sec,
                 model_name=model_name or None,
                 max_tokens=cls.RECOGNIZE_MAX_TOKENS,
+                protocol_override=protocol_override,
             )
         except ProviderVisionUnsupportedError as exc:
             record = await cls._upsert_record_async(
@@ -345,6 +454,46 @@ class TicketImageRecognitionService:
             image_bytes=image_bytes, mime_type=mime_type,
         )
         return "success", record
+
+    @classmethod
+    async def _resolve_model_capability_async(
+        cls, db: AsyncSession, provider: Any, model_name: str
+    ) -> tuple[str, dict[str, Any]]:
+        """
+        解析识别调用的模型级协议与能力覆盖（双层能力标签的细粒度层）。
+
+        实现过程：
+        1. 按 provider_id + model_id 查 sys_ai_provider_model 行（模型未登记返回空覆盖）；
+        2. capability_overrides.wire_protocol 非空 → 作为协议覆盖返回（识别调用按
+           该协议分派，openai_responses 网关下可单独声明某模型走 chat 协议识别）；
+        3. capability_overrides.capabilities 原样返回（vision 显式 False 由调用方跳过）；
+        4. 查询/解析异常不阻塞识别：返回空覆盖走 Provider 级协议兜底。
+
+        :param db: 异步数据库会话
+        :param provider: Provider 数据库对象
+        :param model_name: 识别配置的模型名（空=Provider 默认模型）
+        :return: (协议覆盖串（空=不覆盖）, 能力声明 dict)
+        """
+        resolved_model = str(model_name or "").strip() or str(
+            getattr(provider, "default_model", "") or ""
+        ).strip()
+        if not resolved_model:
+            return "", {}
+        try:
+            from module_admin.dao.ai_provider_model_dao import AiProviderModelDao
+
+            model_row = await AiProviderModelDao.get_provider_model_by_id_async(
+                db, provider.provider_id, resolved_model
+            )
+            if not model_row:
+                return "", {}
+            overrides = model_row.capability_overrides if isinstance(model_row.capability_overrides, dict) else {}
+            protocol_override = str(overrides.get("wire_protocol") or "").strip()
+            capabilities = overrides.get("capabilities")
+            return protocol_override, capabilities if isinstance(capabilities, dict) else {}
+        except Exception as exc:
+            logger.warning(f"模型能力覆盖解析失败(按Provider级协议兜底): reason={exc}")
+            return "", {}
 
     # ---------------- 下载分流 ----------------
 
@@ -649,12 +798,21 @@ class TicketImageRecognitionService:
         )
 
     @classmethod
-    def build_injection_text(cls, recognize_result: dict[str, Any], *, max_chars: int | None = None) -> str:
+    def build_injection_text(
+        cls,
+        recognize_result: dict[str, Any],
+        *,
+        max_chars: int | None = None,
+        sources: tuple[str, ...] | None = None,
+    ) -> str:
         """
         把识别结果汇总为注入 AI prompt 的文本段（纯文本，供各注入点拼接）。
 
         :param recognize_result: recognize_ticket_images_async 的返回结果
         :param max_chars: 字符上限（默认 INJECT_TEXT_MAX_CHARS，超出截断并注明）
+        :param sources: 来源过滤（None=全部保持历史口径；传 ("bitable_attachment",)
+            表示只汇总工单附件——评论图片改由评论时间线按归属内联，避免同一张图
+            在平铺段与时间线段重复出现）
         :return: 注入文本；无成功识别时返回空串
         """
         recognized = recognize_result.get("recognized") if isinstance(recognize_result, dict) else None
@@ -662,6 +820,9 @@ class TicketImageRecognitionService:
             return ""
         lines: list[str] = []
         for index, item in enumerate(recognized, start=1):
+            # 来源过滤：None 不过滤（同步提取/分类链路历史口径不变）
+            if sources is not None and str(item.get("source") or "") not in sources:
+                continue
             file_name = str(item.get("fileName") or "").strip() or f"附件{index}"
             text = str(item.get("text") or "").strip()
             if not text:

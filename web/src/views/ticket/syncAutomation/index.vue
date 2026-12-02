@@ -1387,6 +1387,8 @@
   const pushOptions = ref([]);
   const analysisProviderOptions = ref([]);
   const lightProviderOptions = ref([]);
+  // 图片识别 Provider 候选（usage=ticket_image_recognize + direct_http 过滤）
+  const imageProviderOptions = ref([]);
   const lightModelOptionsMap = ref({});
   const promptOptions = ref([]);
   const groupSendLoading = ref(false);
@@ -1595,6 +1597,15 @@
       })
       .catch(() => {
         lightProviderOptions.value = [];
+      });
+    // 图片识别 Provider：按"工单图片识别"用途+直连执行器过滤（视觉能力专用候选，
+    // 与轻量文本候选分离——responses 协议网关即使配了轻量文本也不该出现在这里）。
+    listAiProviderOptions({ usage: 'ticket_image_recognize', executor: 'direct_http' })
+      .then((response) => {
+        imageProviderOptions.value = Array.isArray(response.data) ? response.data : [];
+      })
+      .catch(() => {
+        imageProviderOptions.value = [];
       });
     listAiPromptTemplateOptions({
       template_category: 'translate,knowledge,classification,analysis,common',
@@ -2307,6 +2318,7 @@
     pushOptions,
     analysisProviderOptions,
     lightProviderOptions,
+    imageProviderOptions,
     lightModelOptionsMap,
     promptOptions,
     groupSendLoading,

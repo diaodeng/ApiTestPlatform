@@ -355,6 +355,26 @@
           <span class="runtime-config-tip-inline">三态：勾选=强制开启；半选=跟随Provider；不勾=显式关闭</span>
         </div>
       </div>
+      <el-divider content-position="left">多模态能力声明</el-divider>
+      <el-alert type="info" :closable="false" style="margin-bottom: 12px">
+        <template #title>
+          声明该模型实际支持的多模态能力（工单图片识别按此判断模型能否看图）；三态语义同上：勾选=支持；半选=未声明；不勾=显式不支持。
+        </template>
+      </el-alert>
+      <div class="runtime-config-grid">
+        <div class="runtime-config-item runtime-config-full">
+          <el-checkbox v-model="modelCapabilityDraft.capability_vision" :indeterminate="modelCapabilityDraft.capability_vision === null">视觉（图片理解）</el-checkbox>
+          <span class="runtime-config-tip-inline">显式不支持时工单图片识别直接跳过该模型</span>
+        </div>
+        <div class="runtime-config-item runtime-config-full">
+          <el-checkbox v-model="modelCapabilityDraft.capability_audio" :indeterminate="modelCapabilityDraft.capability_audio === null">音频理解（预留）</el-checkbox>
+          <span class="runtime-config-tip-inline">平台暂无音频处理链路，仅作能力登记</span>
+        </div>
+        <div class="runtime-config-item runtime-config-full">
+          <el-checkbox v-model="modelCapabilityDraft.capability_video" :indeterminate="modelCapabilityDraft.capability_video === null">视频理解（预留）</el-checkbox>
+          <span class="runtime-config-tip-inline">平台暂无视频处理链路，仅作能力登记</span>
+        </div>
+      </div>
       <template #footer>
         <div class="dialog-footer">
           <el-button type="primary" :loading="modelCapabilitySaving" @click="submitModelCapability">保 存</el-button>
@@ -471,19 +491,29 @@ const modelCapabilityOpen = ref(false)
 const modelCapabilitySaving = ref(false)
 const modelCapabilityTarget = reactive({ providerId: null, modelId: '' })
 // thinking_required 三态与 Provider 级一致：true 开启 / false 显式关闭 / null 跟随Provider。
+// 多模态能力声明（capability_overrides.capabilities）：三态勾选框，null=未声明。
 const modelCapabilityDraft = reactive({
   wire_protocol: null,
   reasoning_effort: null,
   context_window: undefined,
   max_output_tokens: undefined,
-  thinking_required: null
+  thinking_required: null,
+  capability_vision: null,
+  capability_audio: null,
+  capability_video: null
 })
+
+// 多模态能力键与 draft 字段的映射（capabilities: {vision/audio/video}）。
+const MODEL_CAPABILITY_KEYS = ['vision', 'audio', 'video']
 
 // 判断模型行是否已配置能力覆盖（列表"能力参数"列展示）。
 function hasModelCapability(row) {
   const overrides = row && row.capabilityOverrides
   if (!overrides || typeof overrides !== 'object') return false
-  return RUNTIME_CONFIG_KEYS.some(key => overrides[key] !== undefined && overrides[key] !== null && overrides[key] !== '')
+  const hasRuntime = RUNTIME_CONFIG_KEYS.some(key => overrides[key] !== undefined && overrides[key] !== null && overrides[key] !== '')
+  const capabilities = overrides.capabilities
+  const hasCapabilities = capabilities && typeof capabilities === 'object' && MODEL_CAPABILITY_KEYS.some(key => typeof capabilities[key] === 'boolean')
+  return hasRuntime || hasCapabilities
 }
 
 function handleEditModelCapability(row) {
@@ -497,6 +527,11 @@ function handleEditModelCapability(row) {
   RUNTIME_CONFIG_KEYS.forEach(key => {
     modelCapabilityDraft[key] = overrides[key] !== undefined ? overrides[key] : (key === 'thinking_required' ? null : null)
   })
+  // 能力三态回填：布尔=勾选状态；未声明=null（半选跟随）
+  const capabilities = overrides.capabilities && typeof overrides.capabilities === 'object' ? overrides.capabilities : {}
+  MODEL_CAPABILITY_KEYS.forEach(key => {
+    modelCapabilityDraft[`capability_${key}`] = typeof capabilities[key] === 'boolean' ? capabilities[key] : null
+  })
   modelCapabilityOpen.value = true
 }
 
@@ -509,6 +544,17 @@ function submitModelCapability() {
       payload[key] = value
     }
   })
+  // 多模态能力：三态勾选框非 null 才下发（capabilities 键整体不传=清空声明）。
+  const capabilities = {}
+  MODEL_CAPABILITY_KEYS.forEach(key => {
+    const value = modelCapabilityDraft[`capability_${key}`]
+    if (typeof value === 'boolean') {
+      capabilities[key] = value
+    }
+  })
+  if (Object.keys(capabilities).length) {
+    payload.capabilities = capabilities
+  }
   modelCapabilitySaving.value = true
   updateAiProviderModelCapability(modelCapabilityTarget.providerId, modelCapabilityTarget.modelId, {
     capabilityOverrides: Object.keys(payload).length ? payload : null

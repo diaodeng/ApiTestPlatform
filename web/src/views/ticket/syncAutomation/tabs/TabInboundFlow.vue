@@ -2352,14 +2352,16 @@
                         @change="handleProviderModelChange('imageRecognizeConfig', $event)"
                       >
                         <el-option
-                          v-for="item in lightProviderOptions"
+                          v-for="item in imageProviderOptions.length
+                            ? imageProviderOptions
+                            : lightProviderOptions"
                           :key="item.providerCode"
                           :label="formatProviderOptionLabel(item)"
                           :value="item.providerCode"
                         />
                       </el-select>
                       <div class="mapping-desc" style="font-size: 12px">
-                        必须是支持视觉的多模态模型（如 openai_com 下 deepseek-v4.1-flash / glm-5.3-flash / qwen3.8-flash）
+                        候选为「支持用途=工单图片识别」的 Provider（能力体系过滤）；无候选时回退显示轻量AI Provider，需自行确认模型支持视觉。模型可在 AI Provider 页为单个模型声明视觉能力/协议覆盖
                       </div>
                     </el-form-item>
                   </el-col>
@@ -2648,6 +2650,7 @@ import HelpTip from '@/views/ticket/components/HelpTip.vue';
     pushOptions,
     analysisProviderOptions,
     lightProviderOptions,
+    imageProviderOptions,
     lightModelOptionsMap,
     promptOptions,
     groupSendLoading,

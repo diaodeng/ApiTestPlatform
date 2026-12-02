@@ -273,9 +273,11 @@ class TicketSyncPostProcessService:
             try:
                 # 附件识别文本注入（一期）：同步桥接独立异步会话执行识别，
                 # 识别文本纳入统一提取 source_hash 口径（识别文本变化自然触发重提取）。
+                # injectIntoSyncExtract 开关在桥接内消费：关闭时返回空串（注入段不产生）。
                 ticket_image_info_text = TicketImageRecognitionService.resolve_ticket_image_info_sync(
                     ticket_id=ticket.ticket_id,
                     ticket_extra_data=extra_data,
+                    inject_key="injectIntoSyncExtract",
                 )
                 ai_extract_result, ai_extract_meta = TicketLightAiService.extract_ticket_sync_fields(
                     db,
