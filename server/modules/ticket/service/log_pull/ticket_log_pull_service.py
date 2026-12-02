@@ -3332,13 +3332,22 @@ class TicketLogPullService:
                 "recordId": str(record.id),
                 "ticketId": str(record.ticket_id),
             }
+        # 飞书"拉日志继续分析"指令的待续析标记：存在时用户意图明确，跳过自动AI条件判断。
+        pending_resume = record.command_content.get("_pendingResumeCommand") if isinstance(
+            record.command_content, dict
+        ) else None
+        pending_resume = pending_resume if isinstance(pending_resume, dict) else {}
         # 条件覆盖值优先：自动化链路复用记录时使用创建本次自动化时固化的条件，而非被复用记录快照的条件。
         auto_ai_condition = (
             TicketAutoAiAnalysisConditionService.normalize_condition(condition_override)
             if condition_override is not None
             else TicketAutoAiAnalysisConditionService.resolve_condition(record.command_content)
         )
-        condition_skip = TicketAutoAiAnalysisConditionService.check_conditions(db, ticket, auto_ai_condition)
+        condition_skip = (
+            None
+            if pending_resume
+            else TicketAutoAiAnalysisConditionService.check_conditions(db, ticket, auto_ai_condition)
+        )
         if condition_skip:
             skip_reason, skip_detail = condition_skip
             logger.info(
@@ -3434,12 +3443,25 @@ class TicketLogPullService:
                 # （INC00002334448 复盘：无规则段时模型输出契约漂移概率上升）。
                 prompt_template_codes=[AiPromptTemplateService.ANALYSIS_DEFAULT_TEMPLATE_CODE],
                 mcp_enabled=ai_mcp_enabled,
+                resume=bool(pending_resume),
+                extra_instruction=str(pending_resume.get("instruction") or "") or None,
+                skip_question_message=bool(pending_resume),
             )
             logger.info(
                 f"日志拉取记录[{record_id}] 触发自动AI分析 | ticket_id={record.ticket_id}, "
                 f"version_id={version_id}, agent_code={agent_code}, provider_code={provider_code}, "
-                f"mcp_enabled={ai_mcp_enabled}"
+                f"mcp_enabled={ai_mcp_enabled}, pendingResume={bool(pending_resume)}"
             )
+            if pending_resume:
+                # 待续析模式：跳过自动AI条件判断（用户意图明确），完成后在原话题回帖
+                cls._log_chain_step(
+                    db,
+                    ticket_id=record.ticket_id,
+                    record_id=record_id,
+                    step="auto-ai",
+                    status="pending_resume",
+                    reason="飞书拉日志指令要求续析，跳过条件判断直接续析",
+                )
             result = TicketAiAnalysisService.create_analysis_task_services(db, record.ticket_id, request, None)
             if not result.is_success:
                 failure_reason = str(result.message or "自动AI分析任务提交未成功").strip()
@@ -4864,6 +4886,10 @@ class TicketLogPullService:
             payload_data["aiProviderCode"] = automation.get("aiProviderCode")
             if isinstance(automation.get("autoAiAnalysisCondition"), dict):
                 payload_data["autoAiAnalysisCondition"] = automation.get("autoAiAnalysisCondition")
+            # 飞书"拉日志继续分析"指令注入的待续析意图随快照恢复（拉取完成后由
+            # _trigger_auto_ai_analysis 消费，复用上次会话续析）；无标记时行为不变。
+            if isinstance(automation.get("_pendingResumeCommand"), dict):
+                payload_data["_pendingResumeCommand"] = automation.get("_pendingResumeCommand")
         try:
             return TicketLogPullCreateModel.model_validate(payload_data), ""
         except Exception as exc:

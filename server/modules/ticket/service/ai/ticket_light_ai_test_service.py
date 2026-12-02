@@ -523,7 +523,7 @@ class TicketLightAiTestService:
         }
         if error_message:
             return result
-        parsed_payload = TicketLightAiService._extract_json_object(raw_text)
+        parsed_payload = TicketLightAiService.extract_json_object(raw_text)
         result["parsed"] = parsed_payload
         pos_no, sco_no, machine_warnings = TicketLightAiService._normalize_sync_extract_machine_numbers(
             parsed_payload,
@@ -650,7 +650,7 @@ class TicketLightAiTestService:
         }
         if error_message:
             return result
-        parsed_payload = TicketLightAiService._extract_json_object(raw_text)
+        parsed_payload = TicketLightAiService.extract_json_object(raw_text)
         result["parsed"] = parsed_payload
         normalized = TicketLightAiService._normalize_structured_classification_result(
             parsed_payload,
@@ -838,7 +838,7 @@ class TicketLightAiTestService:
         }
         if error_message:
             return result
-        parsed_payload = TicketLightAiService._extract_json_object(raw_text)
+        parsed_payload = TicketLightAiService.extract_json_object(raw_text)
         result["parsed"] = parsed_payload
         result["normalized"] = TicketLightAiService._normalize_knowledge_case_data(parsed_payload)
         return result

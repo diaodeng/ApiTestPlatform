@@ -291,6 +291,8 @@ export function useSyncConfig(proxy) {
         appendStepReasonFormat: '{date} {user}：{content}',
         cardActionEnabled: false,
         aiCommandEnabled: false,
+        aiFreeCommandEnabled: false,
+        aiFreeCommandConfig: { providerCode: '', modelName: '', timeoutSec: 60 },
       },
       externalSyncBitable: {
         enabled: false, appId: '', appSecret: '', appToken: '', tableId: '', viewId: '',
@@ -1026,6 +1028,12 @@ export function useSyncConfig(proxy) {
       appendStepReasonFormat: messageSync.appendStepReasonFormat || '{date} {user}：{content}',
       cardActionEnabled: Boolean(messageSync.cardActionEnabled),
       aiCommandEnabled: Boolean(messageSync.aiCommandEnabled),
+      aiFreeCommandEnabled: Boolean(messageSync.aiFreeCommandEnabled),
+      aiFreeCommandConfig: {
+        providerCode: String(messageSync.aiFreeCommandConfig?.providerCode || '').trim(),
+        modelName: String(messageSync.aiFreeCommandConfig?.modelName || '').trim(),
+        timeoutSec: Number(messageSync.aiFreeCommandConfig?.timeoutSec) || 60,
+      },
     }
 
     const personReminder = payload.personReminder || {}
@@ -1549,6 +1557,12 @@ export function useSyncConfig(proxy) {
         appendStepReasonFormat: String(payload.messageSync?.appendStepReasonFormat || '{date} {user}：{content}').trim(),
         cardActionEnabled: Boolean(payload.messageSync?.cardActionEnabled),
         aiCommandEnabled: Boolean(payload.messageSync?.aiCommandEnabled),
+        aiFreeCommandEnabled: Boolean(payload.messageSync?.aiFreeCommandEnabled),
+        aiFreeCommandConfig: {
+          providerCode: String(payload.messageSync?.aiFreeCommandConfig?.providerCode || '').trim(),
+          modelName: String(payload.messageSync?.aiFreeCommandConfig?.modelName || '').trim(),
+          timeoutSec: Math.min(Math.max(Number(payload.messageSync?.aiFreeCommandConfig?.timeoutSec) || 60, 10), 600),
+        },
       }
       payload.externalSyncBitable = {
         enabled: Boolean(payload.externalSyncBitable?.enabled),

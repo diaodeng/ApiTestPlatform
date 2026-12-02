@@ -8,6 +8,24 @@ updated: 2026-12-01
 
 # 操作日志
 
+## [2026-12-03] FEATURE | @机器人指令升级统一意图层：废关键词+拉日志自动续析
+
+- 需求：关键词匹配要按业务配很多词维护重；希望一步说"拉11号的日志继续分析"自动串联；补充业务规则后继续分析。
+- 架构：@机器人 消息经统一轻量 AI 意图识别（一次调用，候选=意图清单+统计方案/SQL片段）分发五类意图；置信度阈值 0.6（沿用统计意图机制），低置信度回帖候选不执行不落评论；识别失败回帖提示+消息落评论不丢；关键词配置整个删除（INTENT_CATALOG 常量替代，新增指令只改 prompt）。
+- 拉日志串联：复用 _build_retry_payload 重建参数覆盖 logBeginTime/EndTime 为指定当天全天（清 point 模式字段），automation 快照注入 _pendingResumeCommand（_build_retry_payload 透传），_trigger_auto_ai_analysis 检测标记后跳过 autoAi 条件判断、request 带 resume+extra_instruction（用户原话）直接续析；无标记时行为完全不变。同步链路经 asyncio.to_thread + SessionLocal 独立会话执行（异步铁律）。
+- 自由问答：aiFreeCommandConfig 独立 Provider/模型/超时（留空回退 AI 分类配置）；friendly_error_message 按异常类型映射友好文案（超时/Provider/配额/其他），异常栈只进日志。
+- 教训：①大块代码用 heredoc python 内嵌三引号字符串极易踩 bash/python 转义坑——改"写临时文件+读入拼接"手法；②ruff E501 行宽按字符宽度计算与 python len 不一致（中文行 len<120 仍报 >120），长行拆分条件不能依赖 python len；③测试桩注入 provider capability 校验失败（真实校验器对 stub Provider 抛错）——mock 链路要覆盖校验层。
+- 验证：指令单测 14 例全绿（意图分发/help 卡/独立配置/logpull 参数覆盖/串联标记/友好文案），65 例相关测试全过，构建通过。
+- 部署欠账：服务端重启 + dist；帮助卡片需实发验证（飞书卡片改动教训）。
+
+## [2026-12-03] FEATURE | 飞书话题@机器人指令增强：关键词可配置+帮助指令+自由问答
+
+- 需求：@机器人指令关键词写死在代码（用户不知道有哪些）；希望收到纯问号/help 返回帮助；希望非关键词文本也能调轻量 AI 问答（可配置开关）。
+- 实现：①关键词槽位化——messageSync.aiCommandKeywords（analysis/continueAnalysis/reAnalysis/stats 前缀匹配留空禁用 + helpKeywords 全等匹配），匹配改长关键词优先（原顺序表删除）；②help 命中回帖从当前配置渲染的指令帮助（含自由问答开关状态）；③aiFreeCommandEnabled（默认关，二级闸门）——非关键词文本组装工单上下文（截断 2000 字符）调 AiProviderProtocolService.generate_text_with_usage_async 回帖话题，Provider/模型/超时复用 AI 分类任务配置 resolve_task_settings("aiClassification")（复用已配好的 Provider 不新增配置面），回复超 4000 字符截断。
+- 教训：①@机器人"没反应"排查=两处静默 return None（开关关/关键词未命中均无日志）+ 配置实时读库无缓存，发消息时开关未开是根因——静默分支应考虑打 debug 日志；②配置实时读库（load_sync_config 直查）意味着开关改动即时生效无需重启（长连接启动配置除外）。
+- 验证：指令单测 16 例全绿（新增 help 全等/配置化覆盖/自由问答 mock/关闭回退 4 例）；前端构建通过。
+- 部署欠账：服务端重启 + dist。
+
 ## [2026-12-01] FEATURE | 多维表格拉取加对称归属过滤（两层：号段前缀 + 场景归属）
 
 - 需求：bitable_pull 与 snow_pull 双链路并行后，SN 侧已有"让位"护栏（遇 bitable 归属存量单 skip），但 bitable 侧无对称护栏——`should_skip_bitable_pull_record` 只做快照哈希去重，SN 直连维护的单会被 bitable 拉取继续拉取并覆盖状态；SG-only 单仍依赖 bitable 渠道，不能整体关停。

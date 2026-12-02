@@ -727,8 +727,18 @@ class TicketSyncConfigService:
             "appendStepReasonFormat": "{date} {user}：{content}",
             # 飞书卡片快捷操作总开关：AI 结果回帖卡片渲染快捷按钮 + 回调允许执行（默认关闭，上线零行为变化）
             "cardActionEnabled": False,
-            # @机器人 AI 指令开关：话题内 @机器人 + 关键词（分析/继续分析）触发 AI 续析（默认关闭）
+            # @机器人 统一意图识别总开关：话题内 @机器人 任意消息经轻量 AI 识别意图后分发
+            # （分析/继续分析/重新分析/统计/拉日志/帮助/自由问答），无关键词配置（默认关闭）
             "aiCommandEnabled": False,
+            # @机器人 自由问答开关：意图识别为"普通问答"时，结合工单上下文调用轻量 AI
+            # 回答并回帖话题；关闭时该类消息落普通评论（指令意图不受此开关影响）
+            "aiFreeCommandEnabled": False,
+            # 自由问答独立 Provider/模型/超时（全部留空回退 AI 分类任务配置）
+            "aiFreeCommandConfig": {
+                "providerCode": "",
+                "modelName": "",
+                "timeoutSec": 60,
+            },
         }
 
     # --- migrated from TicketSyncService._default_person_reminder_config ---
@@ -2310,6 +2320,16 @@ class TicketSyncConfigService:
         message_sync["cardActionEnabled"] = SyncUtil.to_bool(message_sync.get("cardActionEnabled"), False)
         # @机器人 AI 指令开关（同上，读写两端键列表须同步维护）
         message_sync["aiCommandEnabled"] = SyncUtil.to_bool(message_sync.get("aiCommandEnabled"), False)
+        # @机器人 自由问答开关（读写两端键列表须同步维护）
+        message_sync["aiFreeCommandEnabled"] = SyncUtil.to_bool(message_sync.get("aiFreeCommandEnabled"), False)
+        # 自由问答独立 Provider/模型/超时（留空回退 AI 分类任务配置；读写两端键列表须同步维护）
+        raw_free_config = message_sync.get("aiFreeCommandConfig")
+        free_config = raw_free_config if isinstance(raw_free_config, dict) else {}
+        message_sync["aiFreeCommandConfig"] = {
+            "providerCode": str(free_config.get("providerCode") or "").strip(),
+            "modelName": str(free_config.get("modelName") or "").strip(),
+            "timeoutSec": min(max(SyncUtil.safe_int(free_config.get("timeoutSec")) or 60, 10), 600),
+        }
         try:
             reconcile_minutes = int(message_sync.get("reconcileLookbackMinutes") or 120)
         except (TypeError, ValueError):

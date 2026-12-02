@@ -82,6 +82,59 @@
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
+                  <el-form-item label="@机器人自由问答">
+                    <el-switch
+                      v-model="form.messageSync.aiFreeCommandEnabled"
+                      :disabled="!form.messageSync.aiCommandEnabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="switch-inline-desc__text">
+                      开启后 @机器人 说任意问题（非指令消息）时，AI 结合工单上下文回答并回帖话题；指令意图（分析/统计/拉日志/帮助）不受此开关影响
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="自由问答Provider">
+                    <el-select
+                      v-model="form.messageSync.aiFreeCommandConfig.providerCode"
+                      :disabled="!form.messageSync.aiFreeCommandEnabled"
+                      filterable
+                      clearable
+                      placeholder="留空回退 AI 分类任务配置"
+                      style="width: 100%"
+                    >
+                      <el-option
+                        v-for="item in lightProviderOptions"
+                        :key="item.providerCode"
+                        :label="formatProviderOptionLabel(item)"
+                        :value="item.providerCode"
+                      />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="自由问答模型">
+                    <el-input
+                      v-model="form.messageSync.aiFreeCommandConfig.modelName"
+                      :disabled="!form.messageSync.aiFreeCommandEnabled"
+                      placeholder="留空用 Provider 默认模型"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="自由问答超时(秒)">
+                    <el-input-number
+                      v-model="form.messageSync.aiFreeCommandConfig.timeoutSec"
+                      :disabled="!form.messageSync.aiFreeCommandEnabled"
+                      :min="10"
+                      :max="600"
+                      style="width: 100%"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
                   <el-form-item label="允许群 chat_id">
                     <el-select
                       v-model="form.messageSync.allowedChatIds"

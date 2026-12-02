@@ -56,6 +56,104 @@ class TicketFeishuStatsCommandService:
     """飞书话题 @机器人 统计指令服务（全异步，运行在事件派发消费协程内）。"""
 
     @classmethod
+    @classmethod
+    async def load_stats_targets_async(cls, db, sync_config: dict[str, Any]) -> tuple[list[dict], list[Any]]:
+        """
+        加载统计目标白名单（统计方案 + 全部已启用常用 SQL 片段）。
+
+        独立成方法供统一意图层（command service）复用同一候选来源。
+        :return: (已启用统计方案 dict 列表, SQL 片段 ORM 列表)。
+        """
+        profiles = [
+            profile
+            for profile in (sync_config.get("customStatisticsProfiles") or [])
+            if isinstance(profile, dict) and bool(profile.get("enabled"))
+        ]
+        snippets = await UnidataSnippetDao.list_snippets(db)
+        return profiles, snippets
+
+    @classmethod
+    async def execute_resolved_stats_async(
+        cls,
+        db,
+        *,
+        sync_config: dict[str, Any],
+        ticket: Any,
+        intent: dict[str, Any],
+        instruction: str,
+        sender_open_id: str,
+        message_id: str,
+        thread_id: str,
+    ) -> dict[str, Any]:
+        """
+        执行统一意图层已识别的统计意图（跳过统计服务自身的意图识别步骤）。
+
+        实现过程：按统一意图的 statsTarget（类型/编号/变量）索引候选并校验置信度，
+        转换为统计分支所需 intent 结构后直接进入 profile/snippet 执行分支；
+        目标缺失/编号不匹配时回帖候选清单让用户改说法。
+        :param intent: 统一意图 dict（intent=stats，含 statsTarget/confidence）
+        :return: 处理摘要 dict（外层包 action=stats_command）。
+        """
+        profiles, snippets = await cls.load_stats_targets_async(db, sync_config)
+        candidates, candidate_index = cls.build_intent_candidates(profiles, snippets)
+        if not candidates:
+            await cls._reply_text_async(
+                sync_config,
+                message_id,
+                "⚠️ 当前没有可用的统计目标：请先在平台上配置统计方案或保存常用 SQL 片段",
+            )
+            return {"skipped": "no_candidates"}
+
+        target = intent.get("statsTarget") if isinstance(intent.get("statsTarget"), dict) else {}
+        target_type = str(target.get("type") or "").strip().lower()
+        try:
+            confidence_value = float(intent.get("confidence") or 0.0)
+        except (TypeError, ValueError):
+            confidence_value = 0.0
+        if target_type not in {"profile", "snippet"}:
+            await cls._reply_candidates_async(sync_config, message_id, candidates)
+            return {"skipped": "intent_target_missing"}
+        if target_type == "profile":
+            matched_key = f"profile:{target.get('code')}"
+        else:
+            matched_key = f"snippet:{target.get('snippetId')}"
+        if matched_key not in candidate_index:
+            # 意图识别给出的编号在候选里不存在（配置已变更等），回帖候选让用户重选
+            await cls._reply_candidates_async(sync_config, message_id, candidates)
+            return {"skipped": "intent_target_unknown", "targetKey": matched_key}
+        if confidence_value < INTENT_CONFIDENCE_THRESHOLD:
+            await cls._reply_candidates_async(sync_config, message_id, candidates)
+            return {"skipped": "intent_unmatched", "confidence": confidence_value}
+
+        # 转换为统计分支所需 intent 结构（分支按 type/code/snippetId/variables 取值）
+        branch_intent = {
+            "type": target_type,
+            "code": str(target.get("code") or ""),
+            "snippetId": str(target.get("snippetId") or ""),
+            "variables": target.get("variables") or {},
+            "confidence": confidence_value,
+        }
+        if target_type == "profile":
+            return await cls.run_profile_branch_async(
+                db,
+                sync_config=sync_config,
+                profiles=profiles,
+                intent=branch_intent,
+                message_id=message_id,
+            )
+        return await cls.run_snippet_branch_async(
+            db,
+            sync_config=sync_config,
+            snippets=snippets,
+            intent=branch_intent,
+            instruction=instruction,
+            ticket=ticket,
+            sender_open_id=sender_open_id,
+            message_id=message_id,
+            thread_id=thread_id,
+        )
+
+    @classmethod
     async def handle_stats_command_async(
         cls,
         db,
@@ -79,14 +177,9 @@ class TicketFeishuStatsCommandService:
         :param thread_id: 话题 ID
         :return: 处理摘要 dict（外层包 action=stats_command）
         """
-        # 1) 收集统计目标白名单：统计方案 + 常用 SQL 片段
-        profiles = [
-            profile
-            for profile in (sync_config.get("customStatisticsProfiles") or [])
-            if isinstance(profile, dict) and bool(profile.get("enabled"))
-        ]
-        snippets = await UnidataSnippetDao.list_snippets(db)
-        candidates, candidate_index = cls._build_intent_candidates(profiles, snippets)
+        # 1) 收集统计目标白名单：统计方案 + 常用 SQL 片段（统一意图层复用同一加载方法）
+        profiles, snippets = await cls.load_stats_targets_async(db, sync_config)
+        candidates, candidate_index = cls.build_intent_candidates(profiles, snippets)
         if not candidates:
             await cls._reply_text_async(
                 sync_config,
@@ -96,7 +189,7 @@ class TicketFeishuStatsCommandService:
             return {"skipped": "no_candidates"}
 
         # 2) LLM 意图识别（白名单内选择 + 填变量）
-        intent = await cls._resolve_intent_async(db, candidates, instruction)
+        intent = await cls.resolve_intent_async(db, candidates, instruction)
         if intent is None:
             await cls._reply_candidates_async(sync_config, message_id, candidates)
             return {"skipped": "intent_unresolved"}
@@ -117,14 +210,14 @@ class TicketFeishuStatsCommandService:
 
         # 3) 分支执行
         if intent_type == "profile":
-            return await cls._run_profile_branch_async(
+            return await cls.run_profile_branch_async(
                 db,
                 sync_config=sync_config,
                 profiles=profiles,
                 intent=intent,
                 message_id=message_id,
             )
-        return await cls._run_snippet_branch_async(
+        return await cls.run_snippet_branch_async(
             db,
             sync_config=sync_config,
             snippets=snippets,
@@ -141,7 +234,7 @@ class TicketFeishuStatsCommandService:
     # ------------------------------------------------------------------
 
     @classmethod
-    def _build_intent_candidates(cls, profiles: list[dict], snippets: list[Any]) -> tuple[list[dict], dict[str, Any]]:
+    def build_intent_candidates(cls, profiles: list[dict], snippets: list[Any]) -> tuple[list[dict], dict[str, Any]]:
         """构建意图识别候选清单与索引。
 
         :return: (候选列表(供提示词), 索引{候选键 -> 候选dict})；候选键格式 profile:code / snippet:id
@@ -173,9 +266,9 @@ class TicketFeishuStatsCommandService:
         return candidates, candidate_index
 
     @classmethod
-    async def _resolve_intent_async(cls, db, candidates: list[dict], instruction: str) -> dict[str, Any] | None:
+    async def resolve_intent_async(cls, db, candidates: list[dict], instruction: str) -> dict[str, Any] | None:
         """调用轻量 AI 做意图识别，返回解析后的意图 dict；调用失败返回 None。"""
-        provider, model_name, timeout_sec = await cls._resolve_provider_async(db)
+        provider, model_name, timeout_sec = await cls.resolve_provider_settings_async(db)
         if provider is None:
             logger.info("飞书统计指令意图识别跳过: 未配置可用轻量AI Provider")
             return None
@@ -200,12 +293,12 @@ class TicketFeishuStatsCommandService:
         return intent
 
     @classmethod
-    async def _resolve_provider_async(cls, db) -> tuple[Any, str, int]:
+    async def resolve_provider_settings_async(cls, db) -> tuple[Any, str, int]:
         """解析意图识别用的 Provider（aiStatsIntent → aiClassification → translateConfig 回退链）。
 
         :return: (Provider 对象, 模型名, 超时秒数)；未配置返回 (None, "", 0)
         """
-        from modules.ticket.dao.ai_provider_dao import AiProviderDao
+        from module_admin.dao.ai_provider_dao import AiProviderDao
 
         section = await TicketSyncAiConfigService.load_section_async(db, "aiStatsIntent")
         provider_code = str(section.get("providerCode") or "").strip()
@@ -275,7 +368,7 @@ class TicketFeishuStatsCommandService:
     # ------------------------------------------------------------------
 
     @classmethod
-    async def _run_profile_branch_async(
+    async def run_profile_branch_async(
         cls,
         db,
         *,
@@ -312,7 +405,7 @@ class TicketFeishuStatsCommandService:
     # ------------------------------------------------------------------
 
     @classmethod
-    async def _run_snippet_branch_async(
+    async def run_snippet_branch_async(
         cls,
         db,
         *,

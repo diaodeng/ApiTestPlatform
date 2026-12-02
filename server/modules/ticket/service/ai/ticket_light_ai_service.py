@@ -850,7 +850,7 @@ class TicketLightAiService:
         return "\n".join(filtered_lines)
 
     @classmethod
-    def _extract_json_object(cls, response_text: str) -> dict[str, Any]:
+    def extract_json_object(cls, response_text: str) -> dict[str, Any]:
         """
         从模型输出中提取 JSON 对象。
         :param response_text: 模型原始输出
@@ -1117,7 +1117,7 @@ class TicketLightAiService:
                 timeout_sec=timeout_sec,
                 model_name=model_name if model_name else None,
             )
-            parsed_data = cls._normalize_knowledge_case_data(cls._extract_json_object(raw_text))
+            parsed_data = cls._normalize_knowledge_case_data(cls.extract_json_object(raw_text))
             cls._finish_execution_record(
                 db,
                 execution_id,
@@ -1468,7 +1468,7 @@ class TicketLightAiService:
                 timeout_sec=timeout_sec,
                 model_name=model_name if model_name else None,
             )
-            parsed_payload = cls._extract_json_object(response_text)
+            parsed_payload = cls.extract_json_object(response_text)
             title_candidate = str(
                 parsed_payload.get("title")
                 or parsed_payload.get("summaryTitle")
@@ -2171,7 +2171,7 @@ class TicketLightAiService:
             )
             response_text = response_text.strip()
 
-            parsed_payload = cls._extract_json_object(response_text)
+            parsed_payload = cls.extract_json_object(response_text)
             normalized_result = cls._normalize_structured_classification_result(
                 parsed_payload,
                 response_text=response_text,
