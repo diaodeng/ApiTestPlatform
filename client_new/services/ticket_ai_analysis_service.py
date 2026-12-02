@@ -999,6 +999,8 @@ class TicketAiAnalysisService:
             result = subprocess.run(
                 command,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 capture_output=True,
                 timeout=10,
                 **popen_kwargs,
@@ -2610,12 +2612,21 @@ class TicketAiAnalysisService:
         :param timeout_sec: 超时时间。
         :param check: 是否校验退出码。
         :return: git 执行结果。
+
+        实现过程：
+        - 显式指定 UTF-8 编码：text=True 在 Windows 上默认跟随系统 ANSI 代码页
+          （简体中文环境为 GBK），git 的进度/警告/远端输出含非 GBK 字节时，
+          subprocess 内部 reader 线程解码抛 UnicodeDecodeError（线程未捕获异常
+          仅记 CRITICAL 不拦截任务，但 stdout/stderr 内容被截断丢失）；
+        - errors="replace" 兜底：非法字节替换为占位符，保证读侧永不中断。
         """
         command = ["git", *args]
         try:
             result = subprocess.run(
                 command,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 capture_output=True,
                 cwd=str(cwd) if cwd else None,
                 timeout=max(timeout_sec, 10),

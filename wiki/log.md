@@ -4407,3 +4407,12 @@ updated: 2026-12-01
 - 坑：①form-item-tip / ai-prompt-layer-* 全库无样式定义（纯裸类名靠浏览器默认渲染），排查样式来源耗时；②强制刷新/MCP 两段长文案按开启/关闭拆成两个 p 段，气泡内可读性更好。
 - 验证：vite build 通过（TicketDetailWithList chunk 正常产出）；未跑浏览器人工回归（纯展示层，无交互逻辑变化）。
 - 部署：Web 重建 dist 即可，无服务端/Agent 改动。
+
+## 2026-12-02 Agent worker 子进程 GBK 编码双坑修复 + 响应可靠投递（先落盘后发送+补交窗口）
+
+- 背景：目标机 Windows 默认 ANSI 代码页 GBK，工单 AI 分析链路两类编码崩溃 + 21:03 实锤一次「worker 成功但结果未回传服务端且无自动恢复」事故，三问题一并修。
+- 问题1（GBK 编码）：client_new 两类 subprocess.run 只给 text=True 不带 encoding，Windows 默认跟随 ANSI 代码页。写 stdin 崩在主线程（UnicodeEncodeError 提示词含 \xa0）；读 stdout 崩在 subprocess 内部 reader 线程（UnicodeDecodeError 只记 CRITICAL 不拦截但输出全丢）。修复=三处统一加 encoding="utf-8", errors="replace"（_run_worker_process 已修、_run_git_command 与 codex 版本探测本次补齐）。
+- 问题2/3（结果不回传+无恢复）方案A（先落盘后发送+补交窗口）：_send_response_with_recovery 重写为 _enqueue_pending_response 先落盘→发送→成功打 sentAt 标记保留（覆盖半关闭竞态：可能实际已到但 ACK 丢失）→重连后 _flush_pending_responses 补发（排序未发送优先、按 sentAt/queuedAt）；未发送成功清除、失败 retryCount++ 保留；已发送补发一次后无论成败清除（防永久滞留）。幂等靠服务端既有重复分片忽略（old_chunk==data_chunk return）。此前唯一兜底=发送抛异常直接丢 + 服务端 5009→pending_recovery 依赖回传成功才有缓存可捞，重连不补发=死路。
+- 新增测试 client_new/tests/test_agent_pending_response_delivery.py 7 用例（失败保留/成功打标保留/重复入队不覆盖/排序未发送优先/补发失败也清除/未发送失败保留/成功清除），全部通过。测试手法：WebSocketClient.__new__ 跳过真实连接 + patch PENDING_RESPONSE_FILE 指向临时文件 + 可编程失败注入。
+- 坑：①PyInstaller 打包后源码不以 .py 落盘，运行包内无法抽查源码文本，验证靠构建产物时间戳+运行日志；②远程部署脚本 Copy-Item 复制目录时把内容直接放进目标（不嵌套同名子目录），备份 storage 恢复时路径层级要想清楚；③PowerShell ConvertFrom-Json 遇 GBK 乱码中文值直接报错，读远端 JSON 用 findstr/裸输出更稳。
+- 部署：目标机 10.12.211.179 已完成热更新（备份 storage→替换目录→恢复 storage→schtasks 重启），agent 已连 test 环境状态[connected] 能力上报 version=1.2.2.0。

@@ -626,24 +626,51 @@ class WebSocketClient:
 
     async def _send_response_with_recovery(self, payload: str, *, request_id: str) -> bool:
         """
-        发送响应分片；发送失败时把完整响应写入本地待补交清单，待重连成功后补交。
+        发送响应分片，采用"先落盘、后发送、成功也保留一个补交窗口"的可靠投递模式。
 
+        实现过程：
+        - 发送前先把完整响应写入本地待补交清单（持久化文件），保证任何时刻断连
+          都不丢已生成的执行结果；
+        - 发送成功后给记录打 sentAt 标记但**不立即清除**：send 调用成功不代表
+          服务端实际处理（半关闭竞态，2026-12-02 任务 2078235244874752 的结果
+          丢失即此场景），保留记录到下次重连，由 _flush_pending_responses 补发
+          一次后清除；
+        - 幂等保障：补发的是完整响应，服务端对重复 response_chunk 同 index 同
+          内容的分片直接忽略；服务端无等待者时走孤儿暂存写 Redis 结果缓存，
+          供任务恢复读取，重复补发无副作用。
         :param payload: 压缩后的完整响应字符串
         :param request_id: 请求ID
         :return: 是否发送成功
         """
+        # 先落盘：发送尝试前记录必须已存在，任何时刻断连都不丢结果。
+        self._enqueue_pending_response(request_id, payload)
         try:
             await self._send_chunked_message(
                 payload,
                 chunk_type="response_chunk",
                 extra={"request_id": request_id},
             )
-            return True
         except Exception as exc:
-            # 连接断开或发送异常：入待补交清单，等重连后补交，避免执行结果因断连丢失。
-            logger.warning(f"响应回传失败，已加入待补交清单: request_id={request_id}, error={exc}")
-            self._enqueue_pending_response(request_id, payload)
+            # 连接断开或发送异常：记录已在清单中，等重连后补交。
+            logger.warning(f"响应回传失败，保留待补交记录待重连补发: request_id={request_id}, error={exc}")
             return False
+        # 发送成功：打已发送标记（不清除），下次重连补发一次后移除。
+        self._mark_pending_response_sent(request_id)
+        return True
+
+    def _mark_pending_response_sent(self, request_id: str) -> None:
+        """
+        给待补交记录打已发送标记（sentAt），保留至下次重连补发后清除。
+        已发送的记录补发优先级最低（按 sentAt 排序最后补发）。
+        :param request_id: 请求ID
+        :return: 无
+        """
+        entries = self._load_pending_responses()
+        record = entries.get(request_id)
+        if record is None:
+            return
+        record["sentAt"] = datetime.now().isoformat()
+        self._save_pending_responses(entries)
 
     @staticmethod
     def _load_pending_responses() -> dict[str, dict[str, Any]]:
@@ -696,16 +723,34 @@ class WebSocketClient:
 
     async def _flush_pending_responses(self) -> None:
         """
-        补交待补交清单中的响应：连接建立成功后调用；补交成功的记录从清单移除。
+        补交待补交清单中的响应：连接建立成功后调用。
+
+        处理规则：
+        - 未发送记录（无 sentAt）：补交成功后清除，失败保留计数重试；
+        - 已发送记录（有 sentAt）：补发一次后无论成败都清除——补发是针对
+          "send 成功但服务端半关闭未处理"竞态的最后兜底，本次连接已建立
+          （能走到这里说明握手完成），再失败说明服务端真不可达，保留意义
+          不大且避免记录永久滞留；服务端对重复分片幂等，补发无副作用。
         :return: 无
         """
         entries = self._load_pending_responses()
         if not entries:
             return
+        # 排序：未发送的在前（按入队时间），已发送的在后（按发送时间），
+        # 保证批次上限内优先补交真正没送达过的响应。
+        def _sort_key(item: tuple[str, dict[str, Any]]):
+            record = item[1]
+            sent_at = str(record.get("sentAt") or "")
+            return (1 if sent_at else 0, sent_at or str(record.get("queuedAt") or ""))
+
+        ordered_items = sorted(entries.items(), key=_sort_key)
         delivered_ids: list[str] = []
         failed_ids: list[str] = []
-        for request_id, record in list(entries.items())[:PENDING_DELIVERY_BATCH_SIZE]:
+        # resend 失败也需要清除的记录（无论成败都清除，防永久滞留）
+        resend_failed_ids: list[str] = []
+        for request_id, record in ordered_items[:PENDING_DELIVERY_BATCH_SIZE]:
             payload = str(record.get("payload") or "")
+            is_resend = bool(record.get("sentAt"))
             if not payload:
                 delivered_ids.append(request_id)
                 continue
@@ -716,13 +761,24 @@ class WebSocketClient:
                     extra={"request_id": request_id},
                 )
                 delivered_ids.append(request_id)
-                logger.info(f"补交断连期间的响应成功: request_id={request_id}")
+                if is_resend:
+                    logger.info(f"已发送响应补发完成（覆盖半关闭竞态）: request_id={request_id}")
+                else:
+                    logger.info(f"补交断连期间的响应成功: request_id={request_id}")
             except Exception as exc:
                 failed_ids.append(request_id)
-                record["retryCount"] = int(record.get("retryCount") or 0) + 1
-                logger.warning(f"补交断连期间的响应失败: request_id={request_id}, error={exc}")
-        if delivered_ids:
-            for request_id in delivered_ids:
+                if not is_resend:
+                    record["retryCount"] = int(record.get("retryCount") or 0) + 1
+                    logger.warning(f"补交断连期间的响应失败: request_id={request_id}, error={exc}")
+                else:
+                    # 已发送过的补发失败：同样清除记录。本次连接已建立仍失败说明服务端
+                    # 真不可达，结果已由服务端孤儿机制或本次失败日志留痕，避免永久滞留。
+                    resend_failed_ids.append(request_id)
+                    logger.warning(
+                        f"已发送响应补发失败，清除记录（服务端不可达）: request_id={request_id}, error={exc}"
+                    )
+        if delivered_ids or resend_failed_ids:
+            for request_id in delivered_ids + resend_failed_ids:
                 entries.pop(request_id, None)
             self._save_pending_responses(entries)
         elif failed_ids:
