@@ -162,6 +162,12 @@ class TicketExternalSyncRequestService:
             "internalOwnerEmail": internal_owner_email,
             "reporterName": reporter_name,
             "reporterEmail": reporter_email,
+            # 一线快照键：与 data.firstLineAssigneeName 同源（显式信号优先，回退报告人），
+            # 供 detect_fields 与圈人规则按内部标准字段引用一线信号。
+            "firstLineAssigneeName": str(
+                compatible_field_value(data, "firstLineAssigneeName", "first_line_assignee_name", default="")
+                or ""
+            ).strip(),
             "ticketPos": str(compatible_field_value(data, "ticketPos", "ticket_pos", default="") or "").strip(),
             "ticketSco": str(compatible_field_value(data, "ticketSco", "ticket_sco", default="") or "").strip(),
             "customerPriority": customer_priority,
@@ -198,7 +204,12 @@ class TicketExternalSyncRequestService:
         data["createTime"] = create_time
         data["reporterName"] = reporter_name
         data["reporterEmail"] = reporter_email
-        data["firstLineAssigneeName"] = reporter_name
+        # 一线人员条件回退（2026-12-02 映射化改造）：推送方显式携带 firstLineAssigneeName 时以推送方为准，
+        # 未携带时才回退报告人（历史语义兼容：外部推送链一线=报告人）。显式信号优先，允许推送方覆盖。
+        explicit_first_line = str(
+            compatible_field_value(data, "firstLineAssigneeName", "first_line_assignee_name", default="") or ""
+        ).strip()
+        data["firstLineAssigneeName"] = explicit_first_line or reporter_name
         data["currentAssigneeName"] = current_assignee_name
         data["internalOwnerName"] = internal_owner_name
         data["title"] = title

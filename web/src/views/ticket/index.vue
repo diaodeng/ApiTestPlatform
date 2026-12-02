@@ -749,6 +749,14 @@
           }}</template>
         </el-table-column>
         <el-table-column
+          v-if="colKey === 'reporterName'"
+          label="报告人"
+          prop="reporterName"
+          width="130"
+          sortable="custom"
+          show-overflow-tooltip
+        />
+        <el-table-column
           v-if="colKey === 'firstLineAssigneeName'"
           label="1线人员"
           prop="firstLineAssigneeName"

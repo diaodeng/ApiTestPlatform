@@ -975,6 +975,174 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
         self.assertEqual(payload["internal_owner_id"], 4)
         self.assertEqual(payload["internal_owner_name"], "熊杰")
 
+    def test_external_upsert_no_longer_copies_first_line_to_reporter(self):
+        """一线人员写入后不得反向联动覆盖报告人：reporter 与 first_line 已按角色解耦。"""
+        sync_object = SimpleNamespace(
+            source=SimpleNamespace(system="external", record_id="EXT-LINK", record_url="", pushed_at=None),
+            extra_data={},
+            raw_payload={},
+            ticket_no="EXT-LINK",
+            ticket_url=None,
+            title="联动断开",
+            description="描述",
+            customer_priority="P3",
+            internal_priority="P3",
+            severity="",
+            reporter_id=None,
+            reporter_name="Eddie Chan",
+            current_assignee_id=None,
+            current_assignee_name="",
+            first_line_assignee_id=None,
+            first_line_assignee_name="",
+            internal_owner_id=None,
+            internal_owner_name="",
+            status="processing",
+            submit_time=None,
+            affected_version_id=None,
+            planned_fix_version_id=None,
+            fixed_version_id=None,
+            released_version_id=None,
+            processed_at=None,
+            released_at=None,
+            verified_at=None,
+            root_cause=None,
+            solution=None,
+            tags=None,
+            project_id=None,
+            project_code="",
+            project_name="",
+            merchant_name="",
+            module_id=None,
+            module_code="",
+            module_name="",
+            version_key="",
+            detected_version_key="",
+            log_pull_config={},
+            create_time=None,
+        )
+        current_user = SimpleNamespace(user=SimpleNamespace(user_id=1, user_name="tester", nick_name=""))
+
+        payload, _meta, _revision = TicketSyncPayloadService.build_upsert_payload(
+            db=SimpleNamespace(query=lambda *_args, **_kwargs: _EmptyQuery()),
+            ticket=None,
+            sync_object=sync_object,
+            # 本轮一线信号来自映射（firstLineAssigneeName），报告人保持独立写入。
+            detected={
+                "firstLineAssigneeId": 11,
+                "firstLineAssigneeName": "规则一线",
+            },
+            current_user=current_user,
+            sync_scene="external_sync",
+        )
+
+        self.assertEqual(payload["first_line_assignee_id"], 11)
+        self.assertEqual(payload["first_line_assignee_name"], "规则一线")
+        # 报告人不得被一线联动污染：保持 sync_object.reporter_name 的独立值。
+        self.assertEqual(payload["reporter_name"], "Eddie Chan")
+
+    def test_assignment_rule_overwrites_mapped_first_line(self):
+        """工单人员规则命中时必须复写已有一线值（映射默认值 → 规则复写），不得补位跳过。"""
+        sync_object = SimpleNamespace(
+            raw_payload={
+                "reporterName": "SN报告人",
+                "firstLineAssigneeName": "映射默认一线",
+                "currentAssigneeName": "SN处理人",
+                "internalOwner": "SN组",
+            },
+            extra_data={
+                "external_field_mapping": {
+                    "reporterName": "SN报告人",
+                    "reporterEmail": "reporter@example.com",
+                    "firstLineAssigneeName": "映射默认一线",
+                    "currentAssigneeName": "SN处理人",
+                    "internalOwner": "SN组",
+                }
+            },
+            project_code="",
+            project_id=None,
+            project_name="",
+            merchant_name="",
+            module_code="",
+            module_name="",
+            module_id=None,
+            log_pull_config={},
+            status="",
+            current_assignee_id=None,
+            current_assignee_name="",
+            first_line_assignee_id=None,
+            first_line_assignee_name="",
+            internal_owner_id=None,
+            internal_owner_name="",
+            version_key="",
+            detected_version_key="",
+            ticket_no="SN-RULE",
+            title="规则复写",
+            description="描述",
+            submit_time=None,
+            affected_version_id=None,
+            planned_fix_version_id=None,
+            fixed_version_id=None,
+            released_version_id=None,
+            processed_at=None,
+            released_at=None,
+            verified_at=None,
+            root_cause=None,
+            solution=None,
+        )
+
+        with (
+            patch.object(TicketSyncAutomationService, "extract_pattern", return_value=None),
+            patch.object(
+                TicketSyncFieldMappingService,
+                "resolve_external_person_by_mapping_or_email",
+                side_effect=[
+                    (22, "SN处理人"),
+                    (11, "映射默认一线"),
+                    (33, "SN组"),
+                ],
+            ),
+            patch.object(
+                TicketSyncFieldMappingService,
+                "resolve_ticket_assignment",
+                return_value={
+                    "matchedRule": {"name": "POS一线", "condition": "module_name == 'POS'"},
+                    "roles": {
+                        "firstLine": {"userId": 99, "name": "规则一线", "email": "rule@example.com"},
+                    },
+                    "statusOverride": "",
+                },
+            ),
+        ):
+            detected = TicketSyncAutomationService.detect_fields(
+                db=SimpleNamespace(query=lambda *_args, **_kwargs: _EmptyQuery()),
+                sync_object=sync_object,
+                config={
+                    "projectMappings": [],
+                    "moduleMappings": [],
+                    "vendorMappings": [],
+                    "statusMappings": [],
+                    "assigneeMappings": [],
+                    "posPatterns": [],
+                    "scoPatterns": [],
+                    "versionPatterns": [],
+                    "ticketAssignments": {
+                        "enabled": True,
+                        "rules": [
+                            {"name": "POS一线", "condition": "module_name == 'POS'", "firstLine": {"userId": 99}}
+                        ],
+                    },
+                },
+                apply_external_mappings=True,
+            )
+
+        # 规则复写：映射默认值"映射默认一线"(11) 被规则人"规则一线"(99) 覆盖。
+        self.assertEqual(detected["firstLineAssigneeId"], 99)
+        self.assertEqual(detected["firstLineAssigneeName"], "规则一线")
+        # 规则邮箱键为 firstLineAssigneeEmail（与圈人链 candidate_keys 对齐），不再遗留 reporterEmail。
+        assignment_result = detected.get("ticketAssignmentResult") or {}
+        applied_emails = assignment_result.get("appliedEmails") or {}
+        self.assertEqual(applied_emails.get("firstLineAssigneeEmail"), "rule@example.com")
+
     def test_remote_pull_upsert_does_not_fallback_to_remote_ids(self):
         """远端拉取落库时不使用远端项目、模块、人员ID，只保留可识别文本。"""
         sync_object = SimpleNamespace(

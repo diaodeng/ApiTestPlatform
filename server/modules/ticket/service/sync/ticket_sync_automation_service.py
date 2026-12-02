@@ -131,11 +131,13 @@ class TicketSyncAutomationService:
             or external_fields.get("ticketAssigneeEmail")
             or ""
         )
-        reporter_person = (
-            external_fields.get("reporterName")
-            or str(getattr(sync_object, "reporter_name", "") or "").strip()
+        # 一线人员来源=字段映射产出（firstLineAssigneeName/Email），不再由 reporterName 跨角色写死直填；
+        # 未配置 firstLine 映射的历史链路（external_sync 推送等）由调用入口的条件回退兜底。
+        first_line_person = (
+            external_fields.get("firstLineAssigneeName")
+            or str(getattr(sync_object, "first_line_assignee_name", "") or "").strip()
         )
-        reporter_email = external_fields.get("reporterEmail") or ""
+        first_line_email = external_fields.get("firstLineAssigneeEmail") or ""
         internal_owner = (
             external_fields.get("internalOwner")
             or str(getattr(sync_object, "internal_owner_name", "") or "").strip()
@@ -393,8 +395,8 @@ class TicketSyncAutomationService:
                 first_line_assignee_name,
             ) = TicketSyncFieldMappingService.resolve_external_person_by_mapping_or_email(
                 db,
-                person_text=reporter_person,
-                person_email=reporter_email,
+                person_text=first_line_person,
+                person_email=first_line_email,
                 assignee_mappings=config.get("assigneeMappings") or [],
             )
             (
@@ -450,8 +452,8 @@ class TicketSyncAutomationService:
                 first_line_assignee_name,
             ) = TicketSyncFieldMappingService.resolve_external_person_by_mapping_or_email(
                 db,
-                person_text=reporter_person,
-                person_email=reporter_email,
+                person_text=first_line_person,
+                person_email=first_line_email,
                 assignee_mappings=config.get("assigneeMappings") or [],
             )
             (
@@ -468,12 +470,10 @@ class TicketSyncAutomationService:
         # 按 ID 统计/查询/@提醒都会算错。解析失败说明邮箱和名称都命中不了本地用户，ID 只能为空。
         if not assignee_name:
             assignee_name = str(sync_object.current_assignee_name or "").strip()
+        # 一线人员不再回退 reporter_name：一线归属=字段映射 firstLineAssigneeName（或规则复写），
+        # 与报告人角色彻底解耦；未配置 firstLine 映射的历史链路由外部推送入口的条件回退兜底。
         if not first_line_assignee_name:
-            first_line_assignee_name = str(
-                getattr(sync_object, "first_line_assignee_name", "")
-                or getattr(sync_object, "reporter_name", "")
-                or ""
-            ).strip()
+            first_line_assignee_name = str(getattr(sync_object, "first_line_assignee_name", "") or "").strip()
         if not internal_owner_name:
             internal_owner_name = str(getattr(sync_object, "internal_owner_name", "") or "").strip()
         # 工单→人员映射（ticketAssignments）：外部未携带人员信号的角色按规则补位（外部带人→外部赢，规则不覆盖）。
@@ -517,22 +517,24 @@ class TicketSyncAutomationService:
                 logger.info(
                     f"工单人员映射规则状态槽位生效: rule={matched_name}, status={status_override}"
                 )
+            # 三槽位复写语义（与状态槽位 statusOverride 一致）：规则命中即覆盖外部映射值。
+            # 优先级链=字段映射默认值 → 规则复写；规则条件求值时引用的仍是复写前的内部字段值。
             current_person = roles.get("currentAssignee")
-            if current_person and not assignee_name:
+            if current_person:
                 assignee_id = current_person.get("userId")
                 assignee_name = str(current_person.get("name") or "").strip()
                 if current_person.get("email"):
                     assignment_emails["currentAssigneeEmail"] = str(current_person["email"])
                 assignment_applied = True
-            first_line_person = roles.get("firstLine")
-            if first_line_person and not first_line_assignee_name:
-                first_line_assignee_id = first_line_person.get("userId")
-                first_line_assignee_name = str(first_line_person.get("name") or "").strip()
-                if first_line_person.get("email"):
-                    assignment_emails["reporterEmail"] = str(first_line_person["email"])
+            first_line_rule_person = roles.get("firstLine")
+            if first_line_rule_person:
+                first_line_assignee_id = first_line_rule_person.get("userId")
+                first_line_assignee_name = str(first_line_rule_person.get("name") or "").strip()
+                if first_line_rule_person.get("email"):
+                    assignment_emails["firstLineAssigneeEmail"] = str(first_line_rule_person["email"])
                 assignment_applied = True
             internal_owner_person = roles.get("internalOwner")
-            if internal_owner_person and not internal_owner_name:
+            if internal_owner_person:
                 internal_owner_id = internal_owner_person.get("userId")
                 internal_owner_name = str(internal_owner_person.get("name") or "").strip()
                 if internal_owner_person.get("email"):
@@ -541,11 +543,11 @@ class TicketSyncAutomationService:
             if assignment_applied:
                 assignment_result["appliedEmails"] = assignment_emails
                 logger.info(
-                    f"工单人员映射规则命中并补位: rule={assignment_result.get('matchedRule', {}).get('name') or '-'}, "
+                    f"工单人员映射规则命中并复写: rule={assignment_result.get('matchedRule', {}).get('name') or '-'}, "
                     f"roles={list(roles.keys())}, emails={list(assignment_emails.keys())}"
                 )
             else:
-                # 规则命中但三个角色都已有外部人员信号，规则不覆盖
+                # 规则命中但三个角色槽位均未配置人员
                 assignment_result = None
         # 版本文本仅在同步输入边界用于解析版本中心ID，不写入工单扩展字段。
         version_key = (

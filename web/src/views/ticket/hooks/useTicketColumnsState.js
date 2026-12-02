@@ -44,6 +44,7 @@ const ticketColumnOptions = [
   { key: 'customerPriority', label: '对方优先级' },
   { key: 'internalPriority', label: '内部优先级' },
   { key: 'source', label: '来源' },
+  { key: 'reporterName', label: '报告人' },
   { key: 'firstLineAssigneeName', label: '1线人员' },
   { key: 'internalOwnerName', label: '内部负责人' },
   { key: 'currentAssigneeName', label: '当前处理人' },

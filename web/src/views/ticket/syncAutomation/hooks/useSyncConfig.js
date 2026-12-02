@@ -75,9 +75,14 @@ export function useSyncConfig(proxy) {
     { label: 'ticketVender - 商家/供应商', value: 'ticketVender' },
     { label: 'ticketModle - 模块', value: 'ticketModle' },
     { label: 'createTime - 创建时间', value: 'createTime' },
-    { label: 'reporterName - 1线处理人/报告人', value: 'reporterName' },
+    { label: 'reporterName - 报告人', value: 'reporterName' },
+    { label: 'reporterEmail - 报告人邮箱', value: 'reporterEmail' },
+    { label: 'firstLineAssigneeName - 1线人员', value: 'firstLineAssigneeName' },
+    { label: 'firstLineAssigneeEmail - 1线人员邮箱', value: 'firstLineAssigneeEmail' },
     { label: 'currentAssigneeName - 当前处理人', value: 'currentAssigneeName' },
+    { label: 'currentAssigneeEmail - 当前处理人邮箱', value: 'currentAssigneeEmail' },
     { label: 'internalOwner - 内部负责人', value: 'internalOwner' },
+    { label: 'internalOwnerEmail - 内部负责人邮箱', value: 'internalOwnerEmail' },
     { label: 'recordId - 飞书多维记录ID', value: 'recordId' },
   ]
 

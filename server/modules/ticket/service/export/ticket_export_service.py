@@ -57,6 +57,7 @@ TICKET_EXPORT_COLUMNS: list[ExportColumn] = [
     ExportColumn(key="customerPriority", label="对方优先级"),
     ExportColumn(key="internalPriority", label="内部优先级"),
     ExportColumn(key="source", label="来源"),
+    ExportColumn(key="reporterName", label="报告人"),
     ExportColumn(key="firstLineAssigneeName", label="1线人员"),
     ExportColumn(key="internalOwnerName", label="内部负责人"),
     ExportColumn(key="currentAssigneeName", label="当前处理人"),
@@ -91,6 +92,7 @@ ISSUE_TICKET_EXPORT_COLUMNS: list[ExportColumn] = [
     ExportColumn(key="customerPriority", label="对方优先级"),
     ExportColumn(key="internalPriority", label="内部优先级"),
     ExportColumn(key="source", label="来源"),
+    ExportColumn(key="reporterName", label="报告人"),
     ExportColumn(key="firstLineAssigneeName", label="1线人员"),
     ExportColumn(key="internalOwnerName", label="内部负责人"),
     ExportColumn(key="currentAssigneeName", label="当前处理人"),
@@ -511,6 +513,8 @@ class TicketExportService:
             return str(row.get("internalPriority") or row.get("internal_priority") or "")
         if key == "source":
             return cls._format_source(row.get("source"))
+        if key == "reporterName":
+            return str(row.get("reporterName") or row.get("reporter_name") or "")
         if key == "firstLineAssigneeName":
             return str(row.get("firstLineAssigneeName") or row.get("first_line_assignee_name") or "")
         if key == "internalOwnerName":

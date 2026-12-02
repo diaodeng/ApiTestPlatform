@@ -241,13 +241,14 @@ class TicketExternalBitableEmailService:
         return sync_object.model_copy(update={"extra_data": extra_data})
 
     # 人员姓名快照键：external_field_mapping 中保存的本次拉取人员姓名文本。
-    PERSON_SNAPSHOT_KEYS = ("reporterName", "currentAssigneeName", "internalOwner")
+    PERSON_SNAPSHOT_KEYS = ("reporterName", "currentAssigneeName", "internalOwner", "firstLineAssigneeName")
 
     # 邮箱键与姓名键的对应关系，用于对比"邮箱变了但姓名没变"的外部推送场景。
     EMAIL_BY_PERSON_KEY = {
         "reporterName": "reporterEmail",
         "currentAssigneeName": "currentAssigneeEmail",
         "internalOwner": "internalOwnerEmail",
+        "firstLineAssigneeName": "firstLineAssigneeEmail",
     }
 
     @classmethod

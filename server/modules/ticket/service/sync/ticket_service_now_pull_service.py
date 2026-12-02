@@ -647,26 +647,32 @@ class TicketServiceNowPullService:
         return records, has_more
 
     # ServiceNow 字段 → 外部同步字段的内置默认映射；table_config.fieldMappings 提供时覆盖同名字段。
+    # 支持同一 sourceField 映射到多个 targetField（成对 list，配置覆盖按 sourceField+targetField 匹配）。
     # incident 与 sc_task 共用：incident 无 requested_for/request_item（空值跳过）、sc_task 无 caller_id
     # （空值跳过），申请人/报障人统一落 reporterName——sc_task 的申请人在父单 RITM 上，走
     # request_item.requested_for dot-walk 获取（实例实证可用）；u_site/location 供门店识别。
-    DEFAULT_FIELD_MAPPINGS: dict[str, str] = {
-        "number": "ticketNo",
-        "short_description": "title",
-        "description": "description",
-        "sys_created_on": "createTime",
-        "caller_id": "reporterName",
-        "caller_id.email": "reporterEmail",
-        "requested_for": "reporterName",
-        "requested_for.email": "reporterEmail",
-        "request_item.requested_for": "reporterName",
-        "request_item.requested_for.email": "reporterEmail",
-        "assigned_to": "currentAssigneeName",
-        "assigned_to.email": "currentAssigneeEmail",
-        "assignment_group": "internalOwner",
-        "u_dfi_subcategory": "ticketModle",
-        "state": "ticketStatus",
-    }
+    # caller_id/requested_for 同时映射 firstLineAssigneeName：一线字段默认值=报告人，
+    # 工单人员规则（ticketAssignments）命中时复写覆盖；无规则配置时保持现状语义平滑兼容。
+    DEFAULT_FIELD_MAPPINGS: list[tuple[str, str]] = [
+        ("number", "ticketNo"),
+        ("short_description", "title"),
+        ("description", "description"),
+        ("sys_created_on", "createTime"),
+        ("caller_id", "reporterName"),
+        ("caller_id.email", "reporterEmail"),
+        ("caller_id", "firstLineAssigneeName"),
+        ("requested_for", "reporterName"),
+        ("requested_for.email", "reporterEmail"),
+        ("requested_for", "firstLineAssigneeName"),
+        ("request_item.requested_for", "reporterName"),
+        ("request_item.requested_for.email", "reporterEmail"),
+        ("request_item.requested_for", "firstLineAssigneeName"),
+        ("assigned_to", "currentAssigneeName"),
+        ("assigned_to.email", "currentAssigneeEmail"),
+        ("assignment_group", "internalOwner"),
+        ("u_dfi_subcategory", "ticketModle"),
+        ("state", "ticketStatus"),
+    ]
 
     # ServiceNow 优先级数字编码 → 内部优先级（P 码）；可通过 snowPull.priorityMappings 覆盖
     DEFAULT_PRIORITY_MAPPINGS: dict[str, str] = {
@@ -710,19 +716,29 @@ class TicketServiceNowPullService:
             else:
                 display_values[key] = str(value or "").strip()
 
-        # 1. 内置默认映射 + 配置覆盖（fieldMappings: [{sourceField, targetField}]）
+        # 1. 内置默认映射 + 配置覆盖（fieldMappings: [{sourceField, targetField}]）。
+        # 默认映射为成对 list，支持同一 sourceField 映射到多个 targetField；
+        # 配置覆盖按 (sourceField, targetField) 成对匹配：同对存在时替换，
+        # 新增对（含同 sourceField 多 target）直接追加，不再按 sourceField 整体顶掉。
         field_mappings = table_config.get("fieldMappings") or []
-        mapping_pairs: dict[str, str] = dict(cls.DEFAULT_FIELD_MAPPINGS)
+        mapping_pairs: list[tuple[str, str]] = list(cls.DEFAULT_FIELD_MAPPINGS)
         for row in field_mappings or []:
             if not isinstance(row, dict):
                 continue
             source_field = str(row.get("sourceField") or "").strip()
             target_field = str(row.get("targetField") or "").strip()
-            if source_field and target_field:
-                mapping_pairs[source_field] = target_field
+            if not source_field or not target_field:
+                continue
+            # 同 source+target 已存在则替换（用户改语义），否则追加（用户加一对多映射）
+            for index, (default_source, default_target) in enumerate(mapping_pairs):
+                if default_source == source_field and default_target == target_field:
+                    mapping_pairs[index] = (source_field, target_field)
+                    break
+            else:
+                mapping_pairs.append((source_field, target_field))
 
         payload: dict[str, Any] = {}
-        for source_field, target_field in mapping_pairs.items():
+        for source_field, target_field in mapping_pairs:
             value = display_values.get(source_field) or ""
             if str(value).strip():
                 payload[target_field] = str(value).strip()

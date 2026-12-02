@@ -452,6 +452,7 @@ class FeishuBitableUtil:
                 "currentAssigneeEmail",
                 "ticketAssigneeEmail",
                 "internalOwnerEmail",
+                "firstLineAssigneeEmail",
             }:
                 normalized_value = FeishuBitableUtil.extract_person_email(
                     raw_value, join_separator=join_separator
@@ -461,6 +462,7 @@ class FeishuBitableUtil:
                 "currentAssigneeName",
                 "ticketAssignee",
                 "internalOwner",
+                "firstLineAssigneeName",
             }:
                 normalized_value = (
                     FeishuBitableUtil.extract_person_name(raw_value, join_separator=join_separator)

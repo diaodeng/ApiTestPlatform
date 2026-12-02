@@ -285,6 +285,36 @@ class TicketSyncFieldMappingService:
             )
             or ""
         ).strip()
+        # 一线人员姓名/邮箱（内部标准字段）：来源为字段映射产出（firstLineAssigneeName/Email），
+        # 与 reporterName 解耦——reporterName 是外部报告人原始文本，一线归属由映射或规则决定。
+        first_line_name = str(
+            SyncUtil.payload_field_value(
+                raw_payload,
+                "firstLineAssigneeName",
+                "first_line_assignee_name",
+                default=SyncUtil.payload_field_value(
+                    mapping_payload,
+                    "firstLineAssigneeName",
+                    "first_line_assignee_name",
+                    default="",
+                ),
+            )
+            or ""
+        ).strip()
+        first_line_email = str(
+            SyncUtil.payload_field_value(
+                raw_payload,
+                "firstLineAssigneeEmail",
+                "first_line_assignee_email",
+                default=SyncUtil.payload_field_value(
+                    mapping_payload,
+                    "firstLineAssigneeEmail",
+                    "first_line_assignee_email",
+                    default="",
+                ),
+            )
+            or ""
+        ).strip()
         return {
             "ticketVender": ticket_vender,
             "ticketModle": ticket_modle,
@@ -299,6 +329,8 @@ class TicketSyncFieldMappingService:
             "internalOwnerEmail": internal_owner_email,
             "ticketPos": ticket_pos,
             "ticketSco": ticket_sco,
+            "firstLineAssigneeName": first_line_name,
+            "firstLineAssigneeEmail": first_line_email,
         }
 
     @classmethod

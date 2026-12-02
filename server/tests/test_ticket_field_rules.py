@@ -146,11 +146,18 @@ class TestConditionFieldsSnapshotKeys:
     def test_fields_whitelist_includes_new_fields(self):
         """snowPull 拉取字段白名单应包含 requested_for/u_site/location（门店与申请人来源）。"""
         # 默认映射断言：requested_for（incident）/ request_item.requested_for（sc_task 走父单 dot-walk）
+        # 默认映射为成对 list，支持同一 sourceField 映射多个 targetField（如 caller_id 同时落
+        # reporterName 与 firstLineAssigneeName）。
         mappings = TicketServiceNowPullService.DEFAULT_FIELD_MAPPINGS
-        assert mappings.get("requested_for") == "reporterName"
-        assert mappings.get("request_item.requested_for") == "reporterName"
-        assert mappings.get("request_item.requested_for.email") == "reporterEmail"
-        assert mappings.get("caller_id") == "reporterName"
+        pairs = {(source, target) for source, target in mappings}
+        assert ("requested_for", "reporterName") in pairs
+        assert ("request_item.requested_for", "reporterName") in pairs
+        assert ("request_item.requested_for.email", "reporterEmail") in pairs
+        assert ("caller_id", "reporterName") in pairs
+        # 一线默认映射：caller_id/requested_for 同时落 firstLineAssigneeName（规则命中时复写覆盖）
+        assert ("caller_id", "firstLineAssigneeName") in pairs
+        assert ("requested_for", "firstLineAssigneeName") in pairs
+        assert ("request_item.requested_for", "firstLineAssigneeName") in pairs
 
 
 class TicketSyncAutomationServiceHelper:

@@ -658,9 +658,8 @@ class TicketSyncPayloadService:
         if first_line_assignee_id or first_line_assignee_name:
             merged["first_line_assignee_id"] = first_line_assignee_id or None
             merged["first_line_assignee_name"] = first_line_assignee_name
-            # 1线人员与提单人历史上同源（见下方旧逻辑），跟随 1线 一起更新。
-            merged["reporter_id"] = first_line_assignee_id or None
-            merged["reporter_name"] = first_line_assignee_name
+            # 一线与提单人已按角色解耦（2026-12-02 映射化改造）：一线来源=字段映射 firstLineAssigneeName
+            # 或工单人员规则复写；报告人由 sync_object.reporter_name 独立写入，不再反向联动污染。
         if internal_owner_id or internal_owner_name:
             merged["internal_owner_id"] = internal_owner_id or None
             merged["internal_owner_name"] = internal_owner_name

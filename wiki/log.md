@@ -4380,6 +4380,16 @@ updated: 2026-12-01
 - 验证：新单测 17 passed（变量替换/意图解析/候选构建/分支/DAO占坑/回调分支，DAO 用真实 ORM 内存库），相关存量回归 108 passed，ruff 改动文件全净。前端无改动（无新 UI）。
 - 部署欠账：服务端重启（新表由 create_all 自动建）；与一期共用飞书后台卡片回调长连接配置 + aiCommandEnabled 开关。
 
+## 2026-12-02 工单人员角色映射化改造：一线与报告人解耦 + 三槽位复写
+
+- 背景：运营模式从"飞书表格分单（报告人=分单一线）"切到 SN 直拉后，一线人员应表达内部一线归属而非外部提单人。用户纠正确立三层模型：外部原始字段 → 字段映射（内部标准字段）→ 内部列；规则条件可读两层、输出只写内部列、下游全读内部列；外部字段不允许跨角色写死直填。
+- 三处写死根因（git 考古至 be2de14c 2026-08-07 初版）：①detect_fields 两分支 reporterName 直写一线（跨角色，不在任何映射配置里）；②一线为空回退 reporter_name 双保险；③payload merge 一线→reporter 联动回写（当时一线=提单人同源语义，SN 场景下已变角色污染）。
+- 改造（按用户拍板：三槽位全复写 + 字段映射支持一对多）：①删三处写死；②detect_fields 一线改读映射产出 firstLineAssigneeName/Email（A6 提取字典补两键）；③ticketAssignments 三槽位补位→复写（去掉 not xxx_name 前置判断，与 statusOverride 同语义；规则 firstLine 邮箱键从遗留 reporterEmail 改 firstLineAssigneeEmail，notify 链 candidate_keys 已有该键）；④SN DEFAULT_FIELD_MAPPINGS dict→成对 list（支持同 sourceField 多 target；配置覆盖按 sourceField+targetField 成对匹配替换/追加），默认加 caller_id/requested_for/request_item.requested_for→firstLineAssigneeName 三行（一线默认=报告人保持现状语义平滑兼容）；⑤外部推送入口 firstLineAssigneeName 改条件回退（显式信号优先，快照键只在显式携带时写）；⑥飞书链人员名/邮箱提取白名单加 firstLine 两键；⑦enrich 快照键 PERSON_SNAPSHOT_KEYS/EMAIL_BY_PERSON_KEY 补 firstLine 对；⑧工单列表+导出加"报告人"列（reporter_name 解耦后即真实提单人，筛选/排序链路现成）；⑨前端字段映射目标下拉（externalSyncRequiredFieldOptions=外部字段模型唯一事实源）补 firstLine 两键+reporterEmail 等，存量环境需在②外部字段模型弹窗手动补。
+- 行为变化：规则未命中单一线保持现值/映射默认值（新建无映射为空）；存量 SN 单下轮同步规则复写自动收敛无需回刷；SN assigned_to 规则命中时被规则人覆盖（原始值留 currentAssigneeName 快照）；bitable 链同步切换（报告人只落报告人字段）。
+- 坑：①默认映射改 list 后测试用 dict.get 断言炸（预期内改 pairs 断言）；②误把 April backup stash pop 出来产生 webcase UU 冲突，checkout HEAD 还原后工作区恢复，教训=stash pop 前必须核对 stash 索引内容；③删直写后 reporter_person/reporter_email 死变量 ruff F841 清理；④快照构建在 data 赋值前执行，条件回退读原始载荷是预期语义。
+- 验证：新增 2 用例（一线不联动污染 reporter / 规则复写有值一线+appliedEmails 键名），mapping_boundary 68 passed，ticket 全量 1015 passed，ruff 改动文件全净（sync 目录 18 个 E501 为存量）。文档：ticket-sync-automation.md 二/二点五节同步更新（复写语义+一线映射说明+删除过时的"外部优先保护/改映射名绕过"指引）。
+- 部署欠账：服务端重启 + Web 重建 dist；配置动作：ticketAssignments 补配三槽位规则（一线为 SN 场景核心）。
+
 ## 2026-12-02 飞书统计指令改走导数任务 + 大数据导数能力配置化（用户拍板落地）
 
 - 背景：用户澄清 SQL 统计要走大数据批量导数任务链路（ZIP 是啥发啥），并拍板：①超上限提示不截断；②上限调到 1000 万且配置化；③agent 留存 TTL 跟配置走（二期实施，本次未做）；④ZIP 超 30MB 回帖缩小范围提示；⑤工单统计改直接回飞书卡片不发文件。
