@@ -2954,12 +2954,20 @@ class TicketAiAnalysisService:
         :param env_values: 执行环境变量
         :param timeout_sec: 超时时间
         :return: 进程执行结果
+
+        实现过程：
+        - stdin/stdout/stderr 编码显式指定 UTF-8：text=True 在 Windows 上默认跟随
+          系统 ANSI 代码页（简体中文环境为 GBK），提示词中的特殊字符（如不间断
+          空格 \xa0）GBK 无法编码会直接 UnicodeEncodeError 崩溃；
+        - errors="replace" 兜底：Worker 输出中出现非法字节时不中断，替换为占位符。
         """
         return await asyncio.to_thread(
             subprocess.run,
             command,
             input=resolved_prompt,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             capture_output=True,
             cwd=str(cwd),
             env=env_values,
