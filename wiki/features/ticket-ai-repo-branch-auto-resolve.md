@@ -100,3 +100,43 @@ token = normalize(version_key)          # V2.1.3 → 2.1.3
 
 - 候选仓（后端仓库，`candidate_repo_service.py`）本次未支持 tag 与智能匹配（defaultBranch 白名单无 versionKey），二期随方案B补；
 - 方案B（服务端定时探测自动生成映射、版本中心 default_branch 利用）待拍板后另起设计。
+
+---
+
+## 二期：任务历史回传 + 服务端探测自动回填（方案B，2026-12-03）
+
+### A. 一期回传（任务历史显示实际分支/tag）
+
+问题：方案A的解析结果只落在 Agent 本地 `request.snapshot.json`，任务表 `branch_name` 仍是映射原始值，任务历史看不到本次真正用了哪个分支/tag。
+
+三段修复：
+1. **Agent 回传**：成功响应顶层新增 `repoResolution` 键（仿 candidateRepoSummary 先例，空值不带键），两个响应构造点（缓存命中 + 真实执行）都回传，值取 mapping 的 resolved 审计键（截断口径：branch/note 200、type 20、source 40）——`ticket_ai_analysis_service._build_repo_resolution_payload`；
+2. **服务端落库**：任务表新增三列 `resolved_branch_name/resolved_ref_type/resolved_ref_source`（迁移 SQL `server/sql/20261203_ticket_ai_resolved_ref.sql`）；提取四路兼容抽为共享方法 `_extract_repo_resolution`（主链路与恢复链路同口径），`_mark_task_status` 加三个可选参数（None 跳过，仿 token_count 模式）；**缓存命中不置空** repoResolution——解析事实属于本次任务执行（与 candidateRepoSummary 的"本次真实刷新"语义刻意区分）；审计响应载荷同样并入；
+3. **前端展示**：任务详情"分支名称"改显 resolvedBranchName（tag 类型 warning 徽标 + 来源 info 徽标），原 branchName 作为"映射配置"补充，两者不一致时都显示。
+
+⚠️ 踩坑重申：`AgentResponseWebUI` 不声明新字段 Pydantic 会静默丢弃（模型注释已警示）。
+
+### B. 二期方案B（定时探测自动回填）
+
+架构与职责切分：
+- **Agent 只做"列引用"**：requestType=13（`RequestTypeEnum.git_ref_probe`），`services/git_ref_probe_service.py`，action 白名单当前仅 probe，复用 `branch_resolver.list_remote_refs`（60s 有界、禁交互、隐藏窗口），`asyncio.to_thread` 包裹防阻塞事件循环；
+- **规则收敛在服务端**：`modules/ticket/util/ticket_ref_match_util.py` 纯函数（与 Agent 端 branch_resolver 同档位但独立实现——服务端不能 import client_new）；探测编排 `modules/ticket/service/ai/ticket_repo_ref_probe_service.py`；
+- **定时任务**：`module_task.scheduler_maintenance.ticket_repo_ref_auto_probe`，参数 batchSize（默认20）/timeoutSeconds（默认60），docstring 契约齐全（test_job_doc_contracts 拦截漏改）。
+
+回填语义（用户拍板：自动回写映射+版本、只补缺口）：
+- 缺口集：映射（enabled + branch_name 空 + repo_url 非空，按 update_time 倒序）∪ 版本中心（confirmed + enabled + default_branch 空，按 first_detected_at 倒序）；版本经"该项目下任一启用映射"解析 repo_url（版本中心不存仓库地址）；
+- 按 repo_url 合并去重逐仓探测，一次探测多处回填；
+- 映射分支空 → 写匹配分支（tag 命中写 `tag:名`，与 Agent 端 tag: 前缀约定一致）；
+- 版本 default_branch 空 → 只沉淀**分支**（tag 是快照不是分支，tag 命中跳过并记 tag_skipped）；
+- 只补空不覆盖：人工已填值是防线一（DAO 缺口查询排除），防线二是查询口径单测；
+- 探测失败/Agent 不在线/版本无匹配：该仓跳过计入 skipReasons，不失败不中断；
+- 无可用 Agent 整轮跳过（结果 skipReasons 说明）。
+
+跨进程通道：`send_message_cross_process`（Celery worker 直发必 5008 → 回落本机 HTTP 网关），响应归一兼容 dict/模型对象/非法结构三形态（同 backend_log_probe_service 教训）。
+
+兼容性：老 Agent 无 requestType=13 → 返回"请求类型错误" → 该仓按失败跳过，其他仓不受影响；老服务端收 repoResolution 多余键被忽略。
+
+### 二期测试
+
+- server：`test_ticket_ai_resolved_ref_extraction.py`（提取四路兼容/非dict拒绝/None路径/tag落库）、`test_ticket_repo_ref_backfill.py`（匹配档位8用例 + 编排5用例 + DAO缺口口径）、`test_ticket_ai_task_status.py` 补 resolved 三字段断言；
+- client_new：`test_ai_repo_branch_resolution.py` 补 repoResolution payload 3用例、`test_git_ref_probe_service.py` 新增4用例（action 白名单/repoUrl 必填/真实 bare 仓探测/失败结构）。

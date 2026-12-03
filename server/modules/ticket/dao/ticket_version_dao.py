@@ -24,6 +24,30 @@ class TicketVersionDao:
         return db.query(TicketVersion).filter(TicketVersion.version_id == version_id).first()
 
     @classmethod
+    async def list_versions_missing_default_branch_async(
+        cls, db: AsyncSession, limit: int = 50
+    ) -> list[TicketVersion]:
+        """查询已确认但默认分支为空的版本（二期方案B沉淀的缺口集）。
+
+        缺口口径：lifecycle_status=confirmed、enabled 启用、default_branch 为空；
+        按 first_detected_at 倒序（最近发现的优先沉淀）。
+        :param db: 异步数据库会话
+        :param limit: 单次最多处理的版本数
+        :return: 版本实体列表
+        """
+        stmt = (
+            select(TicketVersion)
+            .where(
+                TicketVersion.lifecycle_status == "confirmed",
+                TicketVersion.enabled.is_(True),
+                or_(TicketVersion.default_branch.is_(None), TicketVersion.default_branch == ""),
+            )
+            .order_by(TicketVersion.first_detected_at.desc())
+            .limit(max(1, int(limit)))
+        )
+        return list((await db.execute(stmt)).scalars().all())
+
+    @classmethod
     async def get_version_by_project_and_key(
         cls, db: AsyncSession, project_id: int, version_key: str
     ) -> TicketVersion | None:

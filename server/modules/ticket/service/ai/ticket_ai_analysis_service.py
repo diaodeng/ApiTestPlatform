@@ -1727,6 +1727,39 @@ class TicketAiAnalysisService:
         return None
 
     @classmethod
+    def _extract_repo_resolution(
+        cls,
+        response_dump: dict[str, Any] | None,
+        response_payload: Any,
+        response_object: Any,
+    ) -> dict[str, Any] | None:
+        """
+        从 Agent 成功响应的多路形态中提取 ref 解析事实（一期回传）。
+
+        四路兼容（与 candidateRepoSummary 同口径）：
+        1. response_dump["repoResolution"]：跨进程 HTTP 网关链路 json.loads 载荷；
+        2. response_dump["repo_resolution"]：蛇形键兜底；
+        3. response_payload["repoResolution"]：同进程链路 _extract_agent_response_result
+           还原的内层 dict（CamelCase 别名）；
+        4. response_object.repo_resolution：同进程链路 Pydantic 模型对象属性
+           （AgentResponseWebUI 声明缺失时 Pydantic 会静默丢弃该键）。
+        仅接受 dict 形态；全部缺失返回 None（缓存命中分支保留解析事实，
+        不在此处清除——清除语义由调用方按 cache_hit 口径另行决定）。
+        :param response_dump: 响应反序列化字典（可能为 None）
+        :param response_payload: 响应内层结果（dict 或模型）
+        :param response_object: 响应模型对象（可 None）
+        :return: ref 解析事实字典或 None
+        """
+        dump = response_dump if isinstance(response_dump, dict) else {}
+        raw = (
+            dump.get("repoResolution")
+            or dump.get("repo_resolution")
+            or (response_payload.get("repoResolution") if isinstance(response_payload, dict) else None)
+            or getattr(response_object, "repo_resolution", None)
+        )
+        return raw if isinstance(raw, dict) else None
+
+    @classmethod
     def _normalize_token_usage(cls, token_usage: Any) -> dict[str, int | None] | None:
         """
         归一化 Token 用量字段，统一输入/输出/总量键名。
@@ -3580,6 +3613,9 @@ class TicketAiAnalysisService:
         input_token_count: int | None = None,
         output_token_count: int | None = None,
         total_token_count: int | None = None,
+        resolved_branch_name: str | None = None,
+        resolved_ref_type: str | None = None,
+        resolved_ref_source: str | None = None,
         active_lock_fingerprint: str | None = None,
     ) -> None:
         """
@@ -3595,6 +3631,9 @@ class TicketAiAnalysisService:
         :param analysis_result: 分析结果
         :param raw_output: 原始输出
         :param command_line: 执行命令
+        :param resolved_branch_name: Agent 实际使用的分支/tag（tag:名称），一期回传落库展示
+        :param resolved_ref_type: 实际 ref 类型（branch/tag）
+        :param resolved_ref_source: 实际 ref 来源（explicit/version_branch/version_tag/default）
         :param active_lock_fingerprint: 活跃锁指纹；活跃态（created/running）传请求指纹占锁，
             终态无需传（自动清锁）。占锁冲突由唯一索引兜底，并发同指纹任务写入失败。
         :return: 无
@@ -3633,6 +3672,13 @@ class TicketAiAnalysisService:
             update_data["output_token_count"] = output_token_count
         if total_token_count is not None:
             update_data["total_token_count"] = total_token_count
+        # ref 解析事实：Agent 回传才写（None 不写），历史任务保持 NULL 由前端按未记录展示
+        if resolved_branch_name is not None:
+            update_data["resolved_branch_name"] = resolved_branch_name
+        if resolved_ref_type is not None:
+            update_data["resolved_ref_type"] = resolved_ref_type
+        if resolved_ref_source is not None:
+            update_data["resolved_ref_source"] = resolved_ref_source
         TicketAiDao.update_task(db, task_id, update_data)
 
     @classmethod
@@ -5056,6 +5102,11 @@ class TicketAiAnalysisService:
             or response_payload.get("cache_hit")
             or str(response_payload.get("command_line") or "").strip() == "cached:result.json"
         )
+        # ref 解析事实（一期回传）：恢复链路与主链路同口径提取；缓存命中也保留
+        # （解析是任务执行的事实，回传形态与主链路一致，来自 Agent 成功响应顶层键）。
+        recovered_repo_resolution = cls._extract_repo_resolution(
+            response_dump, response_payload, None
+        )
         if recovered_cache_hit and token_usage_payload is not None:
             if cls._audit_chain_has_token_recorded(audit_execution_id):
                 logger.info(
@@ -5103,6 +5154,9 @@ class TicketAiAnalysisService:
             input_token_count=(normalized_token_usage or {}).get("input_token_count"),
             output_token_count=(normalized_token_usage or {}).get("output_token_count"),
             total_token_count=(normalized_token_usage or {}).get("total_token_count"),
+            resolved_branch_name=str((recovered_repo_resolution or {}).get("resolvedBranchName") or "") or None,
+            resolved_ref_type=str((recovered_repo_resolution or {}).get("resolvedRefType") or "") or None,
+            resolved_ref_source=str((recovered_repo_resolution or {}).get("resolvedRefSource") or "") or None,
         )
         cls._update_execution_record(
             db,
@@ -5712,6 +5766,12 @@ class TicketAiAnalysisService:
                 or list(getattr(response_object, "candidate_repo_summary", None) or [])
             )
             candidate_repo_summary = raw_candidate_summary if isinstance(raw_candidate_summary, list) else []
+            # ref 解析事实（一期回传）：Agent 回传本次实际使用的分支/tag 与来源，
+            # 落任务表 resolved_* 三列供任务历史展示。缓存命中也如实保留——解析是
+            # 本次任务执行的事实，与 candidateRepoSummary 的"本次真实刷新"语义不同。
+            repo_resolution = cls._extract_repo_resolution(
+                response_dump, response_payload, response_object
+            )
             # 逐轮 LLM 请求明细（二期审计）：Agent 回传的 llmTurns 批量落
             # ticket_ai_call_record（call_type=llm_turn）；是否丢弃见下方 cache_hit 判定。
             llm_turns_payload = (
@@ -5824,6 +5884,8 @@ class TicketAiAnalysisService:
             audit_response_payload = dict(response_payload or response_dump)
             if candidate_repo_summary:
                 audit_response_payload["candidateRepoSummary"] = candidate_repo_summary
+            if repo_resolution:
+                audit_response_payload["repoResolution"] = repo_resolution
             cls._mark_task_status(
                 db,
                 task_id,
@@ -5836,6 +5898,10 @@ class TicketAiAnalysisService:
                 input_token_count=(normalized_token_usage or {}).get("input_token_count"),
                 output_token_count=(normalized_token_usage or {}).get("output_token_count"),
                 total_token_count=(normalized_token_usage or {}).get("total_token_count"),
+                # ref 解析事实落任务表（缓存命中也保留：解析是本次执行的事实）
+                resolved_branch_name=str((repo_resolution or {}).get("resolvedBranchName") or "") or None,
+                resolved_ref_type=str((repo_resolution or {}).get("resolvedRefType") or "") or None,
+                resolved_ref_source=str((repo_resolution or {}).get("resolvedRefSource") or "") or None,
             )
             cls._update_execution_record(
                 db,

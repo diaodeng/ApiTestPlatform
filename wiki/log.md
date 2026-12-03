@@ -30,6 +30,17 @@ updated: 2026-12-03
 - 教训：①大文件同步/异步双版本并存的方法（本文件 `_build_context_payload` 与 `_async` 逐行对齐）Edit 工具锚点会双命中，按行号脚本注入更稳；②git stash 往返验证存量 ruff 错误时要确认 pop 后改动完好（本次 diff 复核无丢失）；③pytest-asyncio 的 AsyncMock 才能正确处理 async 方法桩，side_effect 返回 coroutine 会 'coroutine object is not iterable'。
 - 部署欠账：服务端重启 + Agent 重打包 + Web 重建 dist。设计文档 `wiki/features/ticket-ai-repo-branch-auto-resolve.md`；用户说明 `web/public/docs/ticket_ai_repo_mapping.md`（新增"分支智能匹配"节）。
 
+## [2026-12-03] FEAT | AI 分析任务历史回传实际分支/tag + 二期方案B 定时探测自动回填
+
+- 背景：方案A的解析结果只留在 Agent 本地 snapshot.json，任务表 branch_name 仍是映射原始值，任务历史看不到本次真实使用的分支/tag；映射维护与版本中心 default_branch 沉淀仍纯人工。用户拍板：一期补回传 + 二期落地方案B（自动回写映射+版本、只补缺口不覆盖）。
+- 一期回传三段：①Agent 成功响应顶层加 repoResolution 键（仿 candidateRepoSummary 先例空值不带键，缓存命中与真实执行两点都回传，`_build_repo_resolution_payload` 四字段截断）；②服务端任务表加 resolved_branch_name/resolved_ref_type/resolved_ref_source 三列（迁移 SQL `server/sql/20261203_ticket_ai_resolved_ref.sql` 多列 AFTER 写法），提取抽共享方法 `_extract_repo_resolution`（主链路+恢复链路同口径四路兼容），`_mark_task_status` 加三可选参数 None 跳过；缓存命中刻意不置空（解析事实属于本次执行，与 candidateRepoSummary 的"本次真实刷新"语义区分）；③前端任务详情"分支名称"改显 resolved 值+tag warning 徽标+来源 info 徽标，原值作"映射配置"补充。⚠️AgentResponseWebUI 不声明新字段 Pydantic 静默丢弃（模型注释已警示，本事项第二次引用该坑）。
+- 二期方案B：Agent 侧新增 requestType=13（RequestTypeEnum.git_ref_probe）+ `services/git_ref_probe_service.py`，只做只读 ls-remote（复用 branch_resolver.list_remote_refs，asyncio.to_thread 防阻塞事件循环），匹配规则收敛在服务端（服务端不能 import client_new，`modules/ticket/util/ticket_ref_match_util.py` 纯函数独立实现同档位语义）；服务端编排 `modules/ticket/service/ai/ticket_repo_ref_probe_service.py`（缺口集=分支留空启用映射 ∪ confirmed 且 default_branch 空版本，按 repo_url 合并去重，映射 tag 命中写 tag:名、版本中心只沉淀分支不沉淀 tag，只补空不覆盖，失败/无 Agent 跳过不失败）；定时任务 `module_task.scheduler_maintenance.ticket_repo_ref_auto_probe`（batchSize/timeoutSeconds 参数，docstring 契约齐全过 test_job_doc_contracts）；跨进程走 send_message_cross_process，响应归一兼容 dict/模型/非法三形态（backend_log_probe_service 同款教训）。
+- 兼容性：老 Agent 无 requestType=13 → "请求类型错误" → 该仓按失败跳过不阻塞其他仓；老服务端收 repoResolution 多余键忽略。
+- 测试：server 新增 test_ticket_ai_resolved_ref_extraction.py 8 过 + test_ticket_repo_ref_backfill.py 15 过（含 DAO 缺口口径单测），test_ticket_ai_task_status.py 补 2 断言，test_job_doc_contracts 过（新任务 docstring 合规）；client_new 补 repoResolution payload 3 用例 + 新增 test_git_ref_probe_service.py 4 过（真实 bare 仓 ls-remote），branch_resolution/candidate_repos 回归 42 过。ruff：本次改动文件全净（agent_server/branch_resolution 的 4 处错误经 stash 对照确认为存量基线非本次引入）。
+- 重构注记：提取逻辑原本内联在 `_process_task` 与恢复链路两处，为可测性抽成 `_extract_repo_resolution` 类方法，两处调用点同口径替换——语义零变化（测试全绿佐证）。
+- 部署欠账：服务端重启 + 跑迁移 SQL `20261203_ticket_ai_resolved_ref.sql` + Agent 重打包 + Web 重建 dist + 页面登记定时任务（CeleryPeriodicTask 创建 ticket_repo_ref_auto_probe）。
+- 文档：`web/public/docs/job_tasks.md` 新增「工单仓库分支自动探测回填」小节；`ticket_ai_repo_mapping.md` 新增"分支自动回填（定时探测）"节+详情弹窗展示说明；history.md 一句话；设计文档 `wiki/features/ticket-ai-repo-branch-auto-resolve.md` 追加二期章节。
+
 ## [2026-12-03] OPS | 阿里云环境部署：补齐 12-03 三个提交（轻量AI意图识别/评论时间线注入/图片识别协议放行）
 
 - 范围：服务器代码基线实为 855eaa16（12-02），落后 0d7eb04d / cf4d30e0 / fa917bc8 三个提交；DB 无新迁移（sys_user_auth 早已建、新配置走 automation JSON 嵌套键非独立 sys_config 键）；pillow 为本地 Agent 插件依赖，服务端代码无 PIL 实引用，未装。

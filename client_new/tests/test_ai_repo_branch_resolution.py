@@ -364,3 +364,42 @@ async def test_resolve_explicit_branch_unchanged(request: pytest.FixtureRequest,
     assert mapping["resolvedRefSource"] == "explicit"
     # 分支 worktree 目录名不含 tag_ 前缀（存量路径不变）
     assert "tag_" not in Path(path).name
+
+
+# ---------- 一期回传：repoResolution 响应摘要 ----------
+
+
+def test_build_repo_resolution_payload_roundtrip():
+    """mapping 审计键 → 回传 payload：四字段齐全且按口径截断。"""
+    mapping = {
+        "resolvedBranchName": "tag:v2.1.3",
+        "resolvedRefType": "tag",
+        "resolvedRefSource": "version_tag",
+        "resolvedRefNote": "按版本匹配tag",
+    }
+    payload = TicketAiAnalysisService._build_repo_resolution_payload(mapping)
+    assert payload == {
+        "resolvedBranchName": "tag:v2.1.3",
+        "resolvedRefType": "tag",
+        "resolvedRefSource": "version_tag",
+        "resolvedRefNote": "按版本匹配tag",
+    }
+
+
+def test_build_repo_resolution_payload_truncates_and_defaults():
+    """超长字段截断（branch/note 200、type 20、source 40）；缺省键置空串。"""
+    mapping = {
+        "resolvedBranchName": "b" * 500,
+        "resolvedRefNote": "n" * 500,
+    }
+    payload = TicketAiAnalysisService._build_repo_resolution_payload(mapping)
+    assert payload["resolvedBranchName"] == "b" * 200
+    assert payload["resolvedRefNote"] == "n" * 200
+    assert payload["resolvedRefType"] == ""
+    assert payload["resolvedRefSource"] == ""
+
+
+def test_build_repo_resolution_payload_empty_branch_returns_none():
+    """实际分支为空（解析链路未执行到回写点）→ None，响应不带 repoResolution 键。"""
+    for mapping in ({}, {"resolvedBranchName": ""}, {"resolvedBranchName": "   "}):
+        assert TicketAiAnalysisService._build_repo_resolution_payload(mapping) is None

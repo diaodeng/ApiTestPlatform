@@ -48,6 +48,39 @@ class TicketAiTaskStatusTests(unittest.TestCase):
         update_data = update_task.call_args.args[2]
         self.assertIsNone(update_data["success_fingerprint"])
 
+    @patch("modules.ticket.service.ai.ticket_ai_analysis_service.TicketAiDao.update_task")
+    def test_resolved_ref_fields_written_when_provided(self, update_task: Mock):
+        """提供 resolved 三字段时必须写入更新字典（一期回传落库）。"""
+        TicketAiAnalysisService._mark_task_status(
+            Mock(),
+            1004,
+            status="completed",
+            status_desc="分析完成",
+            resolved_branch_name="release/2.1.3",
+            resolved_ref_type="branch",
+            resolved_ref_source="version_branch",
+        )
+
+        update_data = update_task.call_args.args[2]
+        self.assertEqual(update_data["resolved_branch_name"], "release/2.1.3")
+        self.assertEqual(update_data["resolved_ref_type"], "branch")
+        self.assertEqual(update_data["resolved_ref_source"], "version_branch")
+
+    @patch("modules.ticket.service.ai.ticket_ai_analysis_service.TicketAiDao.update_task")
+    def test_resolved_ref_fields_skipped_when_none(self, update_task: Mock):
+        """未提供 resolved 三字段时不得写列（None 跳过语义，仿 token_count）。"""
+        TicketAiAnalysisService._mark_task_status(
+            Mock(),
+            1005,
+            status="running",
+            status_desc="分析中",
+        )
+
+        update_data = update_task.call_args.args[2]
+        self.assertNotIn("resolved_branch_name", update_data)
+        self.assertNotIn("resolved_ref_type", update_data)
+        self.assertNotIn("resolved_ref_source", update_data)
+
     def test_analysis_result_schema_rejects_wrong_type(self):
         """服务端写回前应拒绝字段类型错误的结构化结果。"""
         schema = {

@@ -1503,6 +1503,16 @@
     return status || '-';
   }
 
+  // ref 来源徽标文案：与 Agent 回传 resolvedRefSource 对应（2026-12-03 一期回传）
+  function resolvedRefSourceLabel(value) {
+    const source = String(value || '');
+    if (source === 'explicit') return '映射指定';
+    if (source === 'version_branch') return '按版本匹配';
+    if (source === 'version_tag') return '按版本匹配tag';
+    if (source === 'default') return '默认分支';
+    return '';
+  }
+
   function formatSeconds(seconds) {
     if (!seconds) return '-';
     const hour = Math.floor(seconds / 3600);
@@ -2268,9 +2278,33 @@
       <el-descriptions-item label="仓库地址" :span="2">{{
         aiTaskDetailPayload.repoUrl || '-'
       }}</el-descriptions-item>
-      <el-descriptions-item label="分支名称" :span="2">{{
-        aiTaskDetailPayload.branchName || '-'
-      }}</el-descriptions-item>
+      <el-descriptions-item label="分支/tag" :span="2">
+        <template v-if="aiTaskDetailPayload.resolvedBranchName">
+          <span>{{ aiTaskDetailPayload.resolvedBranchName }}</span>
+          <el-tag
+            v-if="aiTaskDetailPayload.resolvedRefType === 'tag'"
+            size="small"
+            type="warning"
+            style="margin-left: 8px"
+            >tag</el-tag
+          >
+          <el-tag
+            v-if="resolvedRefSourceLabel(aiTaskDetailPayload.resolvedRefSource)"
+            size="small"
+            type="info"
+            style="margin-left: 8px"
+            >{{ resolvedRefSourceLabel(aiTaskDetailPayload.resolvedRefSource) }}</el-tag
+          >
+        </template>
+        <span v-else-if="aiTaskDetailPayload.branchName">{{ aiTaskDetailPayload.branchName }}</span>
+        <span v-else>-</span>
+      </el-descriptions-item>
+      <el-descriptions-item
+        v-if="aiTaskDetailPayload.resolvedBranchName && aiTaskDetailPayload.branchName && aiTaskDetailPayload.resolvedBranchName !== aiTaskDetailPayload.branchName"
+        label="映射配置分支"
+        :span="2"
+        >{{ aiTaskDetailPayload.branchName || '（留空，自动匹配）' }}</el-descriptions-item
+      >
     </el-descriptions>
     <el-alert
       v-if="aiTaskDetailPayload.errorMessage"

@@ -281,6 +281,31 @@
 
 - **注意**：配置未启用、收件人为空或表格链接/登记工单号字段名不完整时任务跳过（日志给出 skipReason），不算失败；工单状态默认不过滤（含已关闭都检查），配置了「排除工单状态」才过滤；发布版本字段未配置时只做登记对比不做版本一致性检查（日志说明）；两份清单都为空时不发送消息。
 
+### 工单仓库分支自动探测回填
+
+- **调用方法**：`module_task.scheduler_maintenance.ticket_repo_ref_auto_probe`
+- **功能**：对「分支留空的启用仓库映射」与「默认分支为空的已确认版本中心记录」，经 Agent 对仓库执行只读远端探测（git ls-remote），服务端按版本号档位规则（分支末段精确=版本 > tag 精确 > 分支包含 > tag 包含 > 默认分支）匹配后自动回填：映射分支补全（tag 命中写 `tag:名称` 格式），版本中心沉淀匹配到的分支（tag 不沉淀——tag 是代码快照不是分支）。全程**只补空不覆盖**，人工填写永远优先。
+- **参数**：
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+| ---- | ---- | ---- | ---- | ---- |
+| batchSize | 数字 | 否 | 20 | 单轮最多处理的映射/版本缺口数量 |
+| timeoutSeconds | 数字 | 否 | 60 | 单仓探测等待 Agent 响应上限（秒） |
+
+- **参数示例**：
+
+```json
+{"batchSize": 20, "timeoutSeconds": 60}
+```
+
+- **注意**：
+  - 探测走 Agent 本机网络与凭证（与 AI 分析 bare clone 同要求）；无可用 Agent（AI 分析配置与在线列表均为空）时整轮跳过，不算失败；
+  - 探测失败的仓库跳过并计入 skipReasons，不影响其他仓库；Agent 版本过旧（无 requestType=13 分支）时同样按失败跳过，升级 Agent 后自动恢复；
+  - 版本号无匹配分支/tag 时不回写（AI 分析时该场景会回退默认分支）；
+  - 版本中心的默认分支只沉淀分支不沉淀 tag，tag 命中在结果 details 中说明（tag_skipped）；
+  - 回填结果有 details 审计（每仓 mappingUpdates/versionUpdates 明细），填错了人工改回来即可（自动回填不碰人工已填值）；
+  - 相关配置与手动回填入口见[AI仓库映射说明](ticket_ai_repo_mapping.md)。
+
 ### 统一凭证刷新
 
 - **调用方法**：`module_task.scheduler_maintenance.refresh_credentials`

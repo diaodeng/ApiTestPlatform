@@ -22,6 +22,7 @@ from services.agent_file_service import (
 from services.agent_log_service import AgentLogService
 from services.backend_log_query_service import BackendLogQueryService
 from services.desktop_test_service import DesktopTestService
+from services.git_ref_probe_service import GitRefProbeService
 from services.host_manage_service import HostManageService
 from services.pos_pull_download_service import PosPullDownloadService
 from services.ticket_ai_analysis_service import TicketAiAnalysisService
@@ -299,6 +300,18 @@ class RequestByInput:
             except Exception as e:
                 logger.exception(e)
                 res_data = {"success": False, "message": f"POS拉取下载执行异常：{e}"}
+            res_data["request_id"] = request_id
+            res_data["request_type"] = request_type
+            return res_data, client_status
+        elif request_type == RequestTypeEnum.git_ref_probe.value:
+            # Git ref 探测（二期方案B）：只读 ls-remote 指定仓库的远端分支/tag，
+            # 服务端用于映射分支自动回填与版本中心沉淀；匹配规则收敛在服务端，见
+            # services/git_ref_probe_service
+            try:
+                res_data = await GitRefProbeService.handle_request(message_data_dict)
+            except Exception as e:
+                logger.exception(e)
+                res_data = {"success": False, "message": f"Git ref 探测执行异常：{e}"}
             res_data["request_id"] = request_id
             res_data["request_type"] = request_type
             return res_data, client_status
@@ -1066,6 +1079,10 @@ class RequestTypeEnum(Enum):
     # POS 日志拉取下载分流（方案B）：服务端拉取链路拿到一次性下载地址后旁路派发本节点
     # 下载落 AI 任务工作区 evidence 目录（见 services/pos_pull_download_service）
     pos_pull_download = 12
+    # Git ref 探测（二期方案B）：服务端定时任务下发只读 ls-remote 探测指定仓库的
+    # 远端分支/tag 列表，用于映射分支自动回填与版本中心 default_branch 沉淀
+    # （见 services/git_ref_probe_service）
+    git_ref_probe = 13
 
 
 # 根据枚举值获取枚举名称

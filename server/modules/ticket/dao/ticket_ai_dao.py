@@ -642,6 +642,32 @@ class TicketAiDao:
         await db.execute(delete(TicketAiRepoMapping).where(TicketAiRepoMapping.mapping_id == mapping_id))
 
     @classmethod
+    async def list_mappings_missing_branch_async(
+        cls, db: AsyncSession, limit: int = 20
+    ) -> list[TicketAiRepoMapping]:
+        """
+        查询分支留空的启用映射（二期方案B自动回填的缺口集）。
+
+        缺口口径：enabled 启用、branch_name 为空、repo_url 非空（有仓库可探测）；
+        按 update_time 倒序（最近维护的优先补全）。
+        :param db: 异步数据库会话
+        :param limit: 单次最多处理的映射数
+        :return: 映射实体列表
+        """
+        stmt = (
+            select(TicketAiRepoMapping)
+            .where(
+                TicketAiRepoMapping.enabled.is_(True),
+                or_(TicketAiRepoMapping.branch_name.is_(None), TicketAiRepoMapping.branch_name == ""),
+                TicketAiRepoMapping.repo_url != "",
+                TicketAiRepoMapping.repo_url.isnot(None),
+            )
+            .order_by(TicketAiRepoMapping.update_time.desc())
+            .limit(max(1, int(limit)))
+        )
+        return list((await db.execute(stmt)).scalars().all())
+
+    @classmethod
     async def get_task_by_id_async(cls, db: AsyncSession, task_id: int) -> TicketAiAnalysisTask | None:
         """
         根据任务ID查询分析任务（异步主方法，语义与同步版一致）。

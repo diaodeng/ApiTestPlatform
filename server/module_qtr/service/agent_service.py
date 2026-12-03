@@ -514,6 +514,11 @@ class AgentResponseWebUI(BaseModel):
     # 结果来源标记：Agent 命中本地工作区历史 result.json 直接回传时为 True。
     # 服务端据此把本次记为"复用缓存结果"，不把恢复出的历史 token 计入本次统计。
     cache_hit: bool = False
+    # POS 主仓 ref 解析摘要（AI 分析）：Agent 回传本次实际使用的分支/tag 与来源
+    # （resolvedBranchName/resolvedRefType/resolvedRefSource/resolvedRefNote），
+    # 服务端落任务表 resolved_* 三列供任务历史展示。解析未执行到回写点时缺省不下发。
+    # ⚠️ 不声明该字段 Pydantic 会静默丢弃（candidate_repo_summary 同款教训）。
+    repo_resolution: dict[str, Any] | None = None
 
 
 class AgentResponseBackendLog(BaseModel):

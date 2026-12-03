@@ -2014,3 +2014,73 @@ async def scan_exception_alerts(*args, **kwargs):
         logger.exception(f"服务端异常告警扫描任务执行失败: error={exc}")
         raise
     return result
+
+
+@register_job("module_task.scheduler_maintenance.ticket_repo_ref_auto_probe")
+async def ticket_repo_ref_auto_probe(*args, **kwargs):
+    """
+    工单仓库分支自动探测回填定时任务（二期方案B）。
+
+    对「分支留空的启用仓库映射」与「默认分支为空的已确认版本」经 Agent
+    执行只读远端 ref 探测（git ls-remote），服务端按版本号档位规则匹配
+    分支/tag 后自动回填：映射分支留空补全（tag 命中写 tag:名 格式），
+    版本中心 default_branch 空时沉淀匹配到的分支（tag 不沉淀）。
+    全程只补空不覆盖，人工填写永远优先。
+
+    **参数：**
+
+    | 参数 | 别名 | 类型 | 默认值 | 说明 |
+    | --- | --- | --- | --- | --- |
+    | batchSize | batch_size | int | 20 | 单轮最多处理的映射/版本缺口数量 |
+    | timeoutSeconds | timeout_seconds | int | 60 | 单仓探测等待 Agent 响应上限（秒） |
+
+    **参数示例：**
+
+    ```json
+    {
+      "batchSize": 20,
+      "timeoutSeconds": 60
+    }
+    ```
+
+    **注意事项：**
+
+    - 无可用 Agent（AI 分析配置与在线列表均为空）时整轮跳过，不算失败；
+    - 探测失败的仓库跳过并计入 skipReasons，不影响其他仓库；
+    - 版本号无匹配分支/tag 时不回写（Agent 分析时回退默认分支）；
+    - 版本中心只沉淀分支不沉淀 tag（tag 是代码快照，语义不符）；
+    - 老版本 Agent 无 requestType=13 分支时探测返回"请求类型错误"，仓库按失败跳过。
+
+    详细文档：web/public/docs/job_tasks.md 的「工单仓库分支自动探测回填」小节
+    """
+    start_time = time.time()
+    logger.info(f"任务module_task.scheduler_maintenance.ticket_repo_ref_auto_probe开始执行:{start_time}")
+    task_id = int(kwargs.pop("_task_id", 0) or 0)
+    if task_id and is_task_stop_requested(task_id):
+        raise TaskStopRequestedError("任务已手动终止")
+    batch_size = kwargs.pop("batchSize", kwargs.pop("batch_size", 20))
+    timeout_seconds = kwargs.pop("timeoutSeconds", kwargs.pop("timeout_seconds", 60))
+
+    from modules.ticket.service.ai.ticket_repo_ref_probe_service import TicketRepoRefProbeService
+
+    try:
+        async with AsyncSessionLocal() as db:
+            result = await TicketRepoRefProbeService.run_gap_backfill_async(
+                db,
+                batch_size=int(batch_size or 20),
+                timeout_seconds=int(timeout_seconds or 60),
+                trigger_source="scheduler",
+            )
+        logger.info(
+            f"工单仓库分支自动探测回填任务执行完成 | probed={result.get('probedRepoCount')} "
+            f"filledMapping={result.get('filledMappingCount')} filledVersion={result.get('filledVersionCount')} "
+            f"skipped={result.get('skipCount')} skipReasons={result.get('skipReasons') or '-'}"
+        )
+    except Exception as exc:
+        logger.exception(f"工单仓库分支自动探测回填任务执行失败: error={exc}")
+        raise
+    logger.info(
+        f"任务module_task.scheduler_maintenance.ticket_repo_ref_auto_probe执行耗时："
+        f"{time.time() - start_time}"
+    )
+    return result

@@ -3147,6 +3147,28 @@ class TicketAiAnalysisService:
             })
         return summary
 
+    @staticmethod
+    def _build_repo_resolution_payload(mapping: dict[str, Any]) -> dict[str, Any] | None:
+        """
+        构建 POS 主仓 ref 解析摘要（回传服务端落任务表与审计）。
+
+        数据源是本任务解析链路回写进 mapping 的 resolved 审计键（与
+        request.snapshot.json 落盘同源同口径）；实际分支为空说明解析链路
+        未执行到回写点（如极早期失败），返回 None 不带键。
+        :param mapping: 仓库映射 dict（含运行时回写的 resolved* 字段）
+        :return: 解析摘要 dict 或 None
+        """
+        resolved_branch = str(mapping.get("resolvedBranchName") or "").strip()
+        if not resolved_branch:
+            return None
+        return {
+            # 实际使用的分支名或 tag:<名>，服务端落任务表 resolved_branch_name 展示
+            "resolvedBranchName": resolved_branch[:200],
+            "resolvedRefType": str(mapping.get("resolvedRefType") or "")[:20],
+            "resolvedRefSource": str(mapping.get("resolvedRefSource") or "")[:40],
+            "resolvedRefNote": str(mapping.get("resolvedRefNote") or "")[:200],
+        }
+
     @classmethod
     def _load_cached_result(
         cls,
@@ -5080,6 +5102,13 @@ class TicketAiAnalysisService:
                     # 服务端据此把审计记为复用缓存，不把恢复出的 token 计入本次统计。
                     "cache_hit": True,
                     "token_usage": token_usage_payload,
+                    # ref 解析摘要：缓存命中也如实回传（解析属于本次任务执行的事实，
+                    # 服务端落任务表 resolved_branch_name 供任务历史展示）。
+                    **(
+                        {"repoResolution": repo_resolution}
+                        if (repo_resolution := cls._build_repo_resolution_payload(mapping)) is not None
+                        else {}
+                    ),
                     "result": {
                         "analysis_result": cached_result,
                         # 同真实执行链路：只回传摘要，完整内容留在本地工作区文件。
@@ -5865,6 +5894,13 @@ class TicketAiAnalysisService:
                     "status": "success",
                     "message": "AI 分析完成",
                     "token_usage": token_usage_payload,
+                    # ref 解析摘要：本次实际使用的分支/tag 与来源，服务端落任务表
+                    # resolved_branch_name 等列供任务历史展示；解析未执行到回写点时不带键。
+                    **(
+                        {"repoResolution": repo_resolution}
+                        if (repo_resolution := cls._build_repo_resolution_payload(mapping)) is not None
+                        else {}
+                    ),
                     # 候选仓刷新摘要：有界回传（每仓关键字段，脱敏截断），服务端据此
                     # 落执行审计；无候选记录时不带键，减少无效回传体积。
                     **({"candidateRepoSummary": candidate_summary} if candidate_summary else {}),

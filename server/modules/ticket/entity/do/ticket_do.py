@@ -537,6 +537,17 @@ class TicketAiAnalysisTask(Base):
     version_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True, comment="版本中心ID")
     repo_url: Mapped[str] = mapped_column(String(500), nullable=False, default="", comment="仓库地址")
     branch_name: Mapped[str] = mapped_column(String(200), nullable=False, default="", comment="分支名称")
+    # ref 解析事实（2026-12-03 一期回传）：Agent 实际使用的分支/tag 与来源，
+    # 与映射配置 branch_name 区分——分支留空自动匹配/显式 tag 场景下两者不同。
+    resolved_branch_name: Mapped[str | None] = mapped_column(
+        String(200), nullable=True, default=None, comment="实际使用的分支或tag（tag:名称）"
+    )
+    resolved_ref_type: Mapped[str | None] = mapped_column(
+        String(20), nullable=True, default=None, comment="实际ref类型：branch/tag"
+    )
+    resolved_ref_source: Mapped[str | None] = mapped_column(
+        String(40), nullable=True, default=None, comment="实际ref来源：explicit/version_branch/version_tag/default"
+    )
     local_repo_path: Mapped[str] = mapped_column(String(500), nullable=False, default="", comment="本地仓库路径")
     workspace_root: Mapped[str] = mapped_column(String(500), nullable=False, default="", comment="工作区根目录")
     workspace_path: Mapped[str] = mapped_column(String(500), nullable=False, default="", comment="任务工作区路径")
