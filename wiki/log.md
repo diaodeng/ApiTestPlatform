@@ -4531,3 +4531,12 @@ updated: 2026-12-03
 - 契约确认：展开接口 read_line_content 后端不做截断返回完整原文（ticket_log_service.py:2609），前端预览截断行（2KB~100KB 区间）走同一展开流程无缺口；loadContext 重置 expandedLineMap 时 Map 引用残留无碍（key 不在 expandedLineMap 不渲染）。
 - 验证：npm run build:prod 构建通过；未做浏览器人工回归（预览截断效果/sticky 吸附/自动定位需人工在查看器内验证）。
 - 部署欠账：Web 重建 dist。
+
+## 2026-12-03 工单详情描述区改版（固定高度内滚动+双tab+全屏）
+
+- 现象：工单描述很长时整段撑开，概览/评论等入口被顶到几十屏外；原文与译文两个独立折叠块（原文默认展开、译文默认收起）状态不联动，译文展开后区域再翻倍。
+- 改法（纯前端 TicketDescriptionBlock.vue 单文件，列表详情弹窗与独立详情页两处使用方同时生效）：①描述与 AI翻译合并为 el-tabs 双 tab（无译文时隐藏 AI翻译 tab）；②内容区固定高度 320px（contentHeight prop 可调）内部滚动，全屏态 fixed 占满视口（inset 16px + z-index 3000 + calc(100vh-120px)）；③翻译完成（译文出现且 loading 结束）自动切到 AI翻译 tab；④切换工单重置回描述 tab 并退出全屏。
+- 设计取舍：v-show 而非 v-if 保持原文 DOM（避免全屏切换/翻 tab 丢滚动位置）；watch 用四元组对比 prevTranslation 只在译文真实新增时切 tab（重开详情不误跳）；全屏不锁 body 滚动（fixed 层自身不透传滚动，背景滚动无碍）。
+- 坑：①el-tabs 头部自带 margin-bottom 须 :deep 覆盖对齐右侧按钮行；②组件内 --fullscreen class 与 Element 弹窗 z-index 体系共存，3000 低于日志查看器 3500 避免遮盖叠加层级冲突。
+- 验证：npm run build:prod 构建通过；未做浏览器人工回归（tab 切换/全屏/翻译自动跳转需人工验证）。
+- 部署欠账：Web 重建 dist。
