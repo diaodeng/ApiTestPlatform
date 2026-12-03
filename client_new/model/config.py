@@ -301,6 +301,7 @@ class StartConfigModel(BaseModel):
     remove_cache: bool = False  # 清除缓存
     cover_payment_driver: bool = False  # 覆盖支付驱动
     account_logout: bool = False  # 退出登录
+    dpi_scale: bool = False  # 启动前写入系统DPI缩放（Windows兼容层，恢复走"更多操作→恢复缩放"）
 
 
 class PosParamsModel(BaseModel):

@@ -454,6 +454,11 @@ class PosConfig:
     def get_pos_group(cls, vendor_id: str, env: str) -> tuple[Optional[str], Optional[str]]:
         """
         根据商家和环境获取，环境分组和对应账号
+
+        UAT 环境分组完全依赖本地 env_group_vendor 映射表：按 dict 顺序遍历，
+        商家命中第一个包含它的分组即返回。同一商家出现在多个分组列表时，
+        先出现的分组胜出——这是发错分组的典型场景，因此此处记录判定日志，
+        并在多组命中时告警，便于排查"本应 gray08 发成 gray02"类问题。
         """
         pos_config = cls.read_pos_config()
         account = ""
@@ -467,11 +472,28 @@ class PosConfig:
         if not account:
             account = ""
         if env.lower() in ("rta_test", "kh_test_s"):
+            logger.info(f"分组判定: env={env}, vendor={vendor_id} -> rta-test（test环境固定分组）")
             return "rta-test", account
         elif env.lower() in ("rta_uat", "kh_test"):
-            for k, v in pos_config.env_group_vendor.items():
-                if vendor_id and int(vendor_id) in v:
-                    return k, account
+            # 收集包含该商家的全部分组，用于多组命中告警与判定日志
+            hit_groups = [
+                k for k, v in pos_config.env_group_vendor.items()
+                if vendor_id and int(vendor_id) in v
+            ]
+            if not hit_groups:
+                logger.warning(f"分组判定未命中: env={env}, vendor={vendor_id}, 映射表={pos_config.env_group_vendor}")
+                return None, account
+            group = hit_groups[0]
+            if len(hit_groups) > 1:
+                # 同一商家在多个分组中：按 dict 顺序取第一个，必须告警提示存在错发风险
+                logger.warning(
+                    f"分组判定多组命中: env={env}, vendor={vendor_id}, "
+                    f"命中={group}, 全部命中分组={hit_groups}（按映射表顺序取第一个）"
+                )
+            else:
+                logger.info(f"分组判定: env={env}, vendor={vendor_id} -> {group}")
+            return group, account
+        logger.warning(f"分组判定环境不识别: env={env}, vendor={vendor_id}（仅支持 test/UAT 环境键）")
         return None, account
 
     @classmethod

@@ -16,6 +16,10 @@ class PosStartContext:
         self.has_remote = False
 
         self.remote_info = ""
+        # 本地侧完整信息面板行（弹窗/日志共用，由 service 层组装）
+        self.local_info: str = ""
+        # 环境分组摘要行（UAT 多分组场景告警，由 service 层组装）
+        self.group_note: str = ""
 
         self.need_switch = False
         # 启动前检查时是否真的杀掉了运行中的 POS 进程（用于取消启动时向用户说明）

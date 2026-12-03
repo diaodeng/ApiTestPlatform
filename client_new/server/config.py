@@ -146,17 +146,57 @@ class PosConfig:
         return local_params
 
     @classmethod
-    def remote_pos_info(cls, pos_config_data: PosConfigModel | str | None) -> str:
-        remote_info = ""
+    def remote_pos_info(cls, pos_config_data: PosParamsModel | str | None, env: str = "") -> str:
+        """
+        服务端侧信息面板行（弹窗/日志共用）。
+
+        :param pos_config_data: 服务端 POS 参数模型、异常文本或 None
+        :param env: 服务端环境标识（pos.ini 推导的 pos_env），可空
+        """
         if not pos_config_data:
-            remote_info = "获取服务端POS信息异常"
-        elif isinstance(pos_config_data, PosParamsModel):
-            remote_info = (
-                f"服务端：商家：{pos_config_data.venderNo}，门店：{pos_config_data.orgNo}，POS：{pos_config_data.posId}"
-            )
-        else:
-            remote_info = f"服务端:{str(pos_config_data)}"
-        return remote_info
+            return f"[服务端] 获取失败 环境:{env or '-'}"
+        if isinstance(pos_config_data, PosParamsModel):
+            from utils.pos_info_format import format_pos_params_line
+
+            return format_pos_params_line("服务端", pos_config_data, env)
+        return f"[服务端] 异常:{str(pos_config_data)}"
+
+    @classmethod
+    def local_pos_info(cls, pos_params: PosParamsModel | None, env: str = "") -> str:
+        """
+        本地侧信息面板行（弹窗/日志共用）。
+
+        此前本地侧只显示 pos.ini 环境字符串，用户无法在弹窗中对照本地
+        商家/门店/POS，现补齐完整面板行。
+        """
+        from utils.pos_info_format import format_pos_params_line
+
+        return format_pos_params_line("本地", pos_params, env)
+
+    @classmethod
+    def group_note(cls, pos_params: PosParamsModel | None, env: str = "") -> str:
+        """
+        环境分组摘要行（弹窗/日志共用）。
+
+        按 get_pos_group 的映射表口径判定分组，用于 UAT 多分组场景：
+        未命中/多组命中时在提示中显式告警，避免启动后才发现发错分组。
+        :return: 有分组时返回"分组:xxx"；UAT 未命中返回告警文案；
+                 test 环境返回固定分组；其余情况返回空串。
+        """
+        if not pos_params or not env:
+            return ""
+        env_key = str(env)
+        if not any(k in env_key.lower() for k in ("rta_uat", "kh_test", "rta_test", "kh_test_s")):
+            # 生产环境无分组概念
+            return ""
+        try:
+            group, _ = cls.get_pos_group(str(pos_params.venderNo or ""), env_key)
+        except Exception as e:
+            logger.warning(f"分组摘要计算失败: vendor={pos_params.venderNo}, env={env_key}, error={e}")
+            return ""
+        if not group:
+            return f"分组: 未匹配到环境分组（商家{pos_params.venderNo}不在 env_group_vendor 映射表）"
+        return f"分组:{group}"
 
     @classmethod
     def read_pos_config(cls) -> PosConfigModel:

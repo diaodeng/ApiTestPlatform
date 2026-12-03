@@ -8,6 +8,20 @@ updated: 2026-12-03
 
 # 操作日志
 
+## [2026-12-03] FEAT | POS 启动提示补全 + 分组判定留痕 + DPI 缩放支持
+
+- 背景与需求溯源：用户排查"本应某分组却发到另一分组"的切换错发问题（客户端侧只读分析定案，业务细节不入库）。根因候选有二：①切换动作的业务参数（商家/门店/机台组）全部取本地 pos_params，本地参数旧则一直发旧分组；②UAT 分组唯一依据是本地 env_group_vendor 静态映射表（dict 顺序命中第一个即停），映射表漂移或同商家多组命中即错发。且 pos/init（取服务端参数）不带分组字段、仅按 IP+MAC 匹配，返回哪组由服务端决定，客户端此前无任何请求留痕可查。另暴露提示缺口：不一致弹窗本地侧只有环境字符串无业务参数、多条确认弹窗无信息面板、分组判定全程无日志。
+- 实现（客户端 client_new，分三块）：
+  1. 统一信息面板：新建 `utils/pos_info_format.py` 纯函数（两侧面板行 + 差异明细行，比对字段与 is_mismatch 六字段对齐）；`server/config.py` 的 remote_pos_info 扩展环境参数并新增 local_pos_info / group_note（分组摘要：test 固定、UAT 查映射表、未命中给告警文案、生产返回空）；context 增 local_info/group_note 字段，service 层组装时打启动检查上下文快照日志；engine 各确认弹窗统一附面板行，不一致弹窗附差异明细，中止路径补决策日志。
+  2. 分组判定留痕：`do/config.py get_pos_group` 重写为收集全部命中分组（返回值语义不变：仍取第一个），未命中/多组命中/环境不识别三分支告警日志——多组命中按 dict 顺序取第一个的隐式行为从此可见。
+  3. pos/init 请求留痕：`utils/pos_network.py pos_init` 记录完整请求地址（含环境与 host 名）、请求头（含商家自定义头，default=str 兜底）、请求参数；不改请求体（按用户拍板，分组/MAC 扩展后置）。
+  4. DPI 缩放：`utils/dpi_scale_util.py`（HKCU AppCompatFlags\Layers 写 ~ HIGHDPIAWARE DPIUNAWARE，恢复=删值，条目不存在视为恢复成功）；StartConfigModel 增 dpi_scale 字段（默认关）；execute_start 动作链最前执行、失败只告警不阻断；pos_api 增 restore_dpi_scale；前端勾选框 + 更多操作菜单"恢复缩放"。
+- 拍板记录（本次会话用户决策，防后续反复）：分辨率取值逻辑不动（值在本地 config_pos.json、选哪套由服务端参数决定——用户确认现状即对）；change_env 死配置不动；勾选"切换云端POS"的静默行为保持；pos/init 参数先不改只加日志；posChange 单 MAC 不改；缩放走 DPI 注册表方案且必须配恢复入口。
+- 坑与设计取舍：①remote_config 深合并会覆盖本地映射表（_merge_partial_dict 对 dict 递归合并），是映射表漂移的机制来源，提示补全后用户可在弹窗直接看到错组；②弹窗桥 choice=0/1/2（0 取消），超时按取消，文案加长不影响协议；③注册表值名=exe 完整路径不带引号，HKCU 免管理员；④"没有本地且没有服务端"弹窗原本零信息，现 info_lines 为空时 rstrip 保底不出现尾部空行。
+- 验证：py_compile 12 文件全过；格式化/分组摘要/DPI 写读删闭环真实注册表自测全过（临时条目已清理）；pytest 全量 506 过 1 失败（test_ticket_ai_result_retry 为存量失败，stash 对照证实与本次无关）；ruff 待跑。
+- 部署欠账：客户端重打包（client_new）；gray02 定案材料=现场日志"pos/init请求地址"行 + "启动检查上下文"行 + 切换"c："行。
+- 用户说明：web/public/docs/client/pos.md 已更新（启动流程/信息面板格式/勾选表/恢复缩放/环境分组语义/常见问题 3 条新增）；更新记录已入 history.md。
+
 ## [2026-12-03] FEAT | 门店级联提取（规则松绑）：精确匹配失败时多口径补位
 
 - 背景：SN 门店字段（u_site）直搬后仅支持"sap_org_no 精确等值查表"，形态对不上即透传。prod 实测（六轮只读探查）：2633 条 SN 工单快照中 49% 已映射，级联口径可救回未映射工单 89.8%。（勘误：复盘草稿曾把"hints 文本形态 storeId"误判为写入截断脏值，复测证实 523 条文本 sid 与原文完全一致、0 条前缀截断——是探查 SQL 展示层 [:N] 截断造成的假象；文本 sid 全部来自外部推送链路精确未命中后按空间防护设计原样透传的正常行为，部分还是补全后的店名，本就不该参与 org_no 查表。）

@@ -36,7 +36,17 @@ class PosStartService:
         ctx.has_local = isinstance(ctx.local_pos_params, PosParamsModel)
         ctx.has_remote = isinstance(ctx.remote_pos_params, PosParamsModel)
 
-        ctx.remote_info = PosConfig.remote_pos_info(ctx.remote_pos_params)
+        ctx.remote_info = PosConfig.remote_pos_info(ctx.remote_pos_params, ctx.local_env_info)
+        # 本地侧完整面板行 + 环境分组摘要：弹窗与日志统一口径
+        ctx.local_info = PosConfig.local_pos_info(ctx.local_pos_params, ctx.local_env_info)
+        ctx.group_note = PosConfig.group_note(ctx.local_pos_params, ctx.local_env_info)
+
+        # 启动检查上下文快照：本地/服务端参数与分组判定留痕，便于事后排查串店/串组
+        logger.info(
+            f"启动检查上下文: posPath={path}, env={ctx.local_env_info}, "
+            f"hasLocal={ctx.has_local}, hasRemote={ctx.has_remote}, "
+            f"{ctx.local_info}, {ctx.remote_info}, {ctx.group_note or '分组: -'}"
+        )
 
         return ctx
 
@@ -50,6 +60,14 @@ class PosStartService:
         - 其他未知异常：包装为 PosStartException，避免前端只看到笼统的"启动异常"。
         """
         try:
+            # DPI 缩放：勾选后为 POS exe 写系统放大兼容标志；失败只告警不阻断启动
+            if ctx.start_config.dpi_scale:
+                from utils.dpi_scale_util import apply_dpi_scale
+
+                ok, msg = apply_dpi_scale(ctx.path)
+                if not ok:
+                    logger.warning(f"DPI缩放写入未成功（不阻断启动）: {msg}")
+
             # 切换云端POS：勾选了启动配置，或用户在"配置不一致"弹窗选择了"切换后启动"
             if (ctx.start_config.change_pos or ctx.need_switch) and not ctx.skip_dependent_actions:
                 PosConfigServer.change_pos_on_network(ctx.path)

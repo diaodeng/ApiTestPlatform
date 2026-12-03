@@ -5,6 +5,7 @@ from loguru import logger
 
 from services.pos.rules.local_env_rule import LocalEnvRule
 from utils.common import get_process_by_name, kill_process_by_name
+from utils.pos_info_format import format_diff_lines
 
 from .context import PosStartContext
 
@@ -21,14 +22,17 @@ class PosStartEngine:
 
         # 阶段2：环境决策（分支）
         if not self._env_decision(ctx, ui):
+            logger.info(f"启动中止于环境决策弹窗: posPath={ctx.path}")
             return False
 
         # 阶段3：一致性处理
         if not self._consistency_check(ctx, ui):
+            logger.info(f"启动中止于一致性检查弹窗: posPath={ctx.path}")
             return False
 
         # 阶段4：启动动作依赖检查（缺 pos_params 时依赖动作只能提示跳过，不能阻断）
         if not self._dependent_action_check(ctx, ui):
+            logger.info(f"启动中止于依赖动作弹窗: posPath={ctx.path}")
             return False
 
         for rule in self.rules:
@@ -71,27 +75,39 @@ class PosStartEngine:
         return True
 
     def _env_decision(self, ctx: PosStartContext, ui):
+        # 弹窗统一附带完整信息面板行（本地/服务端/分组），缺哪侧就只展示现有侧
+        info_lines = "\n".join(
+            line for line in (ctx.local_info, ctx.remote_info, ctx.group_note) if line
+        )
 
         if ctx.is_uat:
             if not ctx.has_local:
-                return ui.confirm("提示", "当前是UAT环境，没有本地配置，直接启动？")
+                return ui.confirm(
+                    "提示",
+                    f"当前是UAT环境，没有本地配置，直接启动？\n{info_lines}",
+                )
 
             elif not ctx.has_remote and not ctx.start_config.change_pos:
                 return ui.confirm(
-                    "提示", "当前是UAT环境，没获取到服务端配置，直接启动？"
+                    "提示",
+                    f"当前是UAT环境，没获取到服务端配置，直接启动？\n{info_lines}",
                 )
 
         else:
             if not ctx.has_local and not ctx.has_remote:
-                return ui.confirm("提示", "没有本地配置和服务端配置，继续启动？")
+                return ui.confirm("提示", f"没有本地配置和服务端配置，继续启动？\n{info_lines}".rstrip())
 
             elif not ctx.has_remote and not ctx.start_config.change_pos:
                 return ui.confirm(
-                    "提示", f"没获取到服务端配置，直接启动？\n{ctx.remote_info}"
+                    "提示",
+                    f"没获取到服务端配置，直接启动？\n{info_lines}",
                 )
 
             elif not ctx.has_local:
-                return ui.confirm("提示", "没获取到本地配置，直接启动？")
+                return ui.confirm(
+                    "提示",
+                    f"没获取到本地配置，直接启动？\n{info_lines}",
+                )
 
         return True
 
@@ -103,9 +119,18 @@ class PosStartEngine:
 
         elif ctx.has_local and ctx.has_remote:
             if ctx.is_mismatch():
+                # 附两侧完整面板 + 差异明细 + 分组摘要，用户可直接看出哪些字段不一致
+                detail_lines = "\n".join(
+                    line for line in (
+                        ctx.local_info,
+                        ctx.remote_info,
+                        format_diff_lines(ctx.local_pos_params, ctx.remote_pos_params),
+                        ctx.group_note,
+                    ) if line
+                )
                 choice = ui.choice(
                     "提示",
-                    f"本地和服务端配置不一致，继续启动？\n{ctx.local_env_info}\n{ctx.remote_info}",
+                    f"本地和服务端配置不一致，继续启动？\n{detail_lines}",
                 )
 
                 if choice == 0:

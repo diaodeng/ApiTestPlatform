@@ -620,6 +620,25 @@ class PosApi:
         self._push_log(text)
         return {"ok": bool(ok), "message": text}
 
+    def restore_dpi_scale(self, path: str) -> dict:
+        """
+        恢复指定 POS 的默认缩放（删除注册表 DPI 兼容条目）。
+
+        与启动配置的 dpi_scale 勾选配套：勾选写入系统放大标志，
+        本操作负责撤销；条目不存在视为恢复成功。
+        """
+        from utils.dpi_scale_util import restore_dpi_scale
+
+        self._push_status("恢复缩放中...")
+        try:
+            ok, msg = restore_dpi_scale(path)
+        except Exception as e:
+            logger.exception(f"恢复缩放失败: {e}")
+            return {"ok": False, "message": str(e)}
+        self._push_status(msg)
+        self._push_log(msg)
+        return {"ok": bool(ok), "message": msg}
+
     def open_location(self, path: str) -> dict:
         """
         打开 POS 文件所在目录。

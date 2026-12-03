@@ -210,7 +210,24 @@ def pos_init(pos_path: str, version: str = "", group: str = "") -> PosParamsMode
         if not env:
             env = "test"
 
-        logger.info(f"pos/init参数： {json.dumps(data, ensure_ascii=False)}")
+        # 按环境选择目标 host（与下方实际请求保持同一判定，用于请求日志留痕）
+        if "uat" in env.lower() or "kh_test_s" in env.lower():
+            target_host = pos_uat_host
+            env_name = "POS UAT"
+        elif "test" in env.lower() or "kh_test" in env.lower():
+            target_host = pos_test_host
+            env_name = "POS Test"
+        else:
+            target_host = pos_pro_host
+            env_name = "POS 生产"
+
+        # 请求全量留痕：地址、头、参数（排查"本应 gray08 取到 gray02"类问题，
+        # 需要能看到实际打到了哪个 host、用了什么匹配凭据）
+        logger.info(
+            f"pos/init请求地址: {_require_host(target_host, env_name)}/pos/init, "
+            f"环境: {env} ({env_name}), 请求头: {json.dumps(headers, ensure_ascii=False, default=str)}, "
+            f"请求参数: {json.dumps(data, ensure_ascii=False)}"
+        )
         if "uat" in env.lower() or "kh_test_s" in env.lower():
             resp = client.post(f"{_require_host(pos_uat_host, 'POS UAT')}/pos/init", json=data, headers=headers)
         elif "test" in env.lower() or "kh_test" in env.lower():

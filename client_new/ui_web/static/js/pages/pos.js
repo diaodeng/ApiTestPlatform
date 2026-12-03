@@ -62,6 +62,7 @@ export function posPage(mount) {
     ["remove_cache", "清缓存"],
     ["cover_payment_driver", "覆盖驱动"],
     ["account_logout", "退出登录"],
+    ["dpi_scale", "DPI缩放"],
   ];
   const startChecks = {};
   for (const [key, label] of START_FIELDS) startChecks[key] = checkbox(label, false, saveStartConfig);
@@ -211,6 +212,7 @@ export function posPage(mount) {
       ["清理环境文件", "clear_env"],
       ["替换证书", "replace_mitm_cert"],
       ["退出账号", "logout_pos"],
+      ["恢复缩放", "restore_dpi_scale"],
     ];
     const menu = el(
       "div", { style: "display:flex;flex-direction:column;gap:6px" },
