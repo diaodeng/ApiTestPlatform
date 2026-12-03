@@ -19,6 +19,8 @@ from utils.common import ExeVersionReader, get_active_mac, get_local_ip
 # config_pos.json 损坏时不能让 import 失败（否则整个应用无法启动）：
 # 记录 critical 日志、host 置空降级，应用打开后 POS 页 bootstrap 会提示"配置文件异常"，
 # 远程操作则走 _require_host 的未配置提示。
+# pos/init 完整结果日志的字符上限：超过则截断（防图片 base64 等超大配置刷爆日志文件）
+_POS_INIT_LOG_MAX_CHARS = 4000
 try:
     pos_config_data = PosConfig.read_pos_config()
 except Exception as _e:
@@ -189,11 +191,15 @@ def pos_init(pos_path: str, version: str = "", group: str = "") -> PosParamsMode
     local_params = PosConfig.read_pos_params(pos_path)
     if local_params:
         pos_vender_config = PosConfig.get_vendor_config(local_params.venderNo)
+    # 请求头基础为商家自定义头；默认补充 version（与 posVersion 同值=当前 POS 版本），
+    # 商家配置里已显式配了 version（任意大小写）时不覆盖
     headers = {}
     if pos_vender_config:
         ch = pos_vender_config.custum_headers
         if ch:
-            headers = ch
+            headers = dict(ch)
+    if pos_version and not any(k.lower() == "version" for k in headers):
+        headers["version"] = pos_version
 
     with httpx.Client(verify=False, timeout=DEFAULT_HTTP_TIMEOUT) as client:
         data = {
@@ -222,11 +228,13 @@ def pos_init(pos_path: str, version: str = "", group: str = "") -> PosParamsMode
             env_name = "POS 生产"
 
         # 请求全量留痕：地址、头、参数（排查"本应 gray08 取到 gray02"类问题，
-        # 需要能看到实际打到了哪个 host、用了什么匹配凭据）
+        # 需要能看到实际打到了哪个 host、用了什么匹配凭据）；换行排版便于日志阅读
         logger.info(
-            f"pos/init请求地址: {_require_host(target_host, env_name)}/pos/init, "
-            f"环境: {env} ({env_name}), 请求头: {json.dumps(headers, ensure_ascii=False, default=str)}, "
-            f"请求参数: {json.dumps(data, ensure_ascii=False)}"
+            "pos/init请求:\n"
+            f"  地址: {_require_host(target_host, env_name)}/pos/init\n"
+            f"  环境: {env} ({env_name})\n"
+            f"  请求头: {json.dumps(headers, ensure_ascii=False, default=str)}\n"
+            f"  请求参数: {json.dumps(data, ensure_ascii=False)}"
         )
         if "uat" in env.lower() or "kh_test_s" in env.lower():
             resp = client.post(f"{_require_host(pos_uat_host, 'POS UAT')}/pos/init", json=data, headers=headers)
@@ -255,13 +263,23 @@ def pos_init(pos_path: str, version: str = "", group: str = "") -> PosParamsMode
 
 def _log_pos_init_result(content: dict, response_size: int) -> None:
     """
-    记录 POS 初始化接口的安全摘要，避免超大配置和敏感字段进入客户端日志。
+    记录 POS 初始化接口的结果：完整响应 + 安全摘要。
+
+    完整结果也进日志（排查匹配失败类问题需要看到服务端原样返回的 msg 等字段）；
+    摘要不含配置正文，供异常消息引用。换行排版便于日志阅读。
+    部分响应可能包含超大体量配置（如图片 base64），此处按 size 阈值截断正文日志，
+    摘要永远完整记录。
 
     :param content: pos/init 接口解析后的响应数据。
     :param response_size: 原始 HTTP 响应字节数，用于判断响应规模。
     """
+    full_result = json.dumps(content, ensure_ascii=False, default=str)
+    if len(full_result) > _POS_INIT_LOG_MAX_CHARS:
+        full_result = f"{full_result[:_POS_INIT_LOG_MAX_CHARS]}...（截断，共{len(full_result)}字符/{response_size}字节）"
     logger.info(
-        f"获取pos初始配置（pos/init）结果摘要: {_build_pos_init_result_summary(content, response_size)}"
+        "pos/init结果:\n"
+        f"  完整结果: {full_result}\n"
+        f"  摘要: {_build_pos_init_result_summary(content, response_size)}"
     )
 
 
@@ -271,14 +289,16 @@ def _build_pos_init_result_summary(content: dict, response_size: int) -> str:
 
     :param content: pos/init 接口解析后的响应数据。
     :param response_size: 原始 HTTP 响应字节数，用于判断响应规模。
-    :return: 可安全记录或作为异常消息返回的结果摘要。
+    :return: 可安全记录或作为异常消息返回的结果摘要（含 code/msg）。
     """
     data = content.get("data") if isinstance(content, dict) else None
     data = data if isinstance(data, dict) else {}
     code = content.get("code") if isinstance(content, dict) else "-"
     success = content.get("success") if isinstance(content, dict) else "-"
+    # 失败原因在 msg 字段，必须透出（如"未找到匹配的POS信息"），否则只剩 code 无法定位
+    msg = content.get("msg") if isinstance(content, dict) else "-"
     return (
-        f"code={code}, success={success}, venderNo={data.get('venderNo', '-')}, "
+        f"code={code}, msg={msg}, success={success}, venderNo={data.get('venderNo', '-')}, "
         f"orgNo={data.get('orgNo', '-')}, posId={data.get('posId', '-')}, "
         f"posType={data.get('posType', '-')}, responseBytes={response_size}"
     )

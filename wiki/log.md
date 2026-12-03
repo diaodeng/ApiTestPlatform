@@ -14,7 +14,7 @@ updated: 2026-12-03
 - 实现（客户端 client_new，分三块）：
   1. 统一信息面板：新建 `utils/pos_info_format.py` 纯函数（两侧面板行 + 差异明细行，比对字段与 is_mismatch 六字段对齐）；`server/config.py` 的 remote_pos_info 扩展环境参数并新增 local_pos_info / group_note（分组摘要：test 固定、UAT 查映射表、未命中给告警文案、生产返回空）；context 增 local_info/group_note 字段，service 层组装时打启动检查上下文快照日志；engine 各确认弹窗统一附面板行，不一致弹窗附差异明细，中止路径补决策日志。
   2. 分组判定留痕：`do/config.py get_pos_group` 重写为收集全部命中分组（返回值语义不变：仍取第一个），未命中/多组命中/环境不识别三分支告警日志——多组命中按 dict 顺序取第一个的隐式行为从此可见。
-  3. pos/init 请求留痕：`utils/pos_network.py pos_init` 记录完整请求地址（含环境与 host 名）、请求头（含商家自定义头，default=str 兜底）、请求参数；不改请求体（按用户拍板，分组/MAC 扩展后置）。
+  3. pos/init 请求留痕：`utils/pos_network.py pos_init` 记录完整请求地址（含环境与 host 名）、请求头（含商家自定义头，default=str 兜底）、请求参数；不改请求体（按用户拍板，分组/MAC 扩展后置）。首包留痕上线后用户实机验证追加三点：①结果摘要补 msg 字段（此前失败只剩 code=0009 无法定位原因）；②完整响应原样入日志（模块常量 `_POS_INIT_LOG_MAX_CHARS=4000` 截断防图片 base64 刷爆日志）；③请求/结果日志改多行排版。④请求头默认带 `version`=当前 POS 版本（与 posVersion 同源；商家配置已显式配 version 任意大小写时不覆盖；无 POS 版本不加）——用户实测确认服务端按头里的 version 匹配，此前头为空是匹配失败的直接原因之一。
   4. DPI 缩放：`utils/dpi_scale_util.py`（HKCU AppCompatFlags\Layers 写 ~ HIGHDPIAWARE DPIUNAWARE，恢复=删值，条目不存在视为恢复成功）；StartConfigModel 增 dpi_scale 字段（默认关）；execute_start 动作链最前执行、失败只告警不阻断；pos_api 增 restore_dpi_scale；前端勾选框 + 更多操作菜单"恢复缩放"。
 - 拍板记录（本次会话用户决策，防后续反复）：分辨率取值逻辑不动（值在本地 config_pos.json、选哪套由服务端参数决定——用户确认现状即对）；change_env 死配置不动；勾选"切换云端POS"的静默行为保持；pos/init 参数先不改只加日志；posChange 单 MAC 不改；缩放走 DPI 注册表方案且必须配恢复入口。
 - 坑与设计取舍：①remote_config 深合并会覆盖本地映射表（_merge_partial_dict 对 dict 递归合并），是映射表漂移的机制来源，提示补全后用户可在弹窗直接看到错组；②弹窗桥 choice=0/1/2（0 取消），超时按取消，文案加长不影响协议；③注册表值名=exe 完整路径不带引号，HKCU 免管理员；④"没有本地且没有服务端"弹窗原本零信息，现 info_lines 为空时 rstrip 保底不出现尾部空行。
