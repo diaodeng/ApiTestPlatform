@@ -101,7 +101,7 @@ POS 页面用于批量管理测试机上的 POS 客户端：扫描发现 POS 程
 - **环境文件清单**：启动前备份/本地环境切换时按此清单处理，默认 `database, log, pos_params, init_config.data, charge_db`；
 - **缓存文件清单**：清缓存时按此清单删除，默认 `pos_params, init_config.data, charge_db`；
 - **环境分组**（env_group_vendor）：环境 key 到商家列表的映射，JSON。UAT 环境的分组判定完全以本表为准：按表中顺序遍历，商家命中第一个包含它的分组即返回。**同一商家出现在多个分组列表时，排前面的分组生效**（日志会告警多组命中）；商家不在任何分组中时，相关操作会明确提示"未匹配到环境分组"或"获取pos分组失败"；
-- **商家配置**（vendor_config）：商家账号、分辨率、自定义请求头，JSON。其中 `resolution.pos` / `resolution.sco` 两套分辨率（width/height/c_width/c_height/c_x）会以环境变量注入启动的 POS 进程；取哪套由**服务端**返回的商家与 POS 类型决定（无服务端参数时用默认 1366×768）。分辨率值本身在本表配置，支持 UI 缩放需求时可改用「DPI缩放」勾选项（见上文"启动 POS"）；
+- **商家配置**（vendor_config）：商家账号、分辨率、自定义请求头，JSON。其中 `resolution.pos` / `resolution.sco` 两套分辨率（width/height/c_width/c_height/c_x）会以环境变量注入启动的 POS 进程。分辨率**数值**在本表配置；"用哪个商家查、选哪套"的判断依据按取值链决定：**服务端参数优先 → 服务端没有用本地参数 → 都没有用默认 1366×768**（决策来源会记录在运行日志"分辨率决策"一行）。支持 UI 缩放需求时可改用「DPI缩放」勾选项（见上文"启动 POS"）；
 - **配置拉取**：默认拉取地址，供"同步配置"使用。
 
 ## 支付 mock 包

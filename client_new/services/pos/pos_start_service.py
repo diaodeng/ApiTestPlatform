@@ -91,7 +91,12 @@ class PosStartService:
             if ctx.start_config.remove_cache:
                 PosConfig.clean_cache(ctx.path)
 
-            env = cls._build_env(ctx)
+            env, env_source = cls._build_env(ctx)
+            # 分辨率决策留痕：来源链（服务端->本地->默认）与实际注入值
+            logger.info(
+                f"分辨率决策: 来源={env_source}, posPath={ctx.path}, "
+                f"注入环境变量={env}"
+            )
 
             process = file_handle.start_file_independent(ctx.path, env)
 
@@ -106,19 +111,37 @@ class PosStartService:
             raise PosStartException(f"启动前自动处理失败: {e}") from e
 
     @classmethod
-    def _build_env(cls, ctx: PosStartContext):
-        pos_params = ctx.remote_pos_params
+    def _build_env(cls, ctx: PosStartContext) -> tuple[dict, str]:
+        """
+        组装分辨率环境变量，取值链：服务端参数 -> 本地参数 -> 默认值。
 
-        if pos_params and isinstance(pos_params, PosParamsModel):
-            vendor_id = pos_params.venderNo
-            config = PosConfig.get_vendor_config(vendor_id=vendor_id)
+        分辨率数值本身来自本地 config_pos.json 的 vendor_config（按商家配置），
+        "选哪套（pos/sco）与用哪个商家查"的判断依据按可用参数源决定：
+        服务端参数优先（商家+机台类型都用服务端），服务端没有降级用本地参数，
+        两边都没有用默认分辨率。返回 (环境变量字典, 决策说明) 供日志留痕。
+        """
+        # 1) 服务端参数优先：商家与机台类型均取服务端
+        if ctx.remote_pos_params and isinstance(ctx.remote_pos_params, PosParamsModel):
+            env_dict = cls._resolution_from_params(ctx.remote_pos_params)
+            return env_dict, "服务端参数(商家+机台类型)"
 
-            if str(pos_params.posType) == "2":
-                return config.resolution.sco.model_dump()
-            else:
-                return config.resolution.pos.model_dump()
+        # 2) 服务端没有 -> 降级用本地参数
+        if ctx.local_pos_params and isinstance(ctx.local_pos_params, PosParamsModel):
+            env_dict = cls._resolution_from_params(ctx.local_pos_params)
+            return env_dict, "本地参数(服务端未获取到)"
 
-        return ResolutionModel().model_dump()
+        # 3) 都没有 -> 默认分辨率
+        return ResolutionModel().model_dump(), "默认值(本地服务端均无参数)"
+
+    @classmethod
+    def _resolution_from_params(cls, pos_params: PosParamsModel) -> dict:
+        """
+        按参数的商家查 vendor_config，按机台类型选 pos/sco 分辨率套。
+        """
+        config = PosConfig.get_vendor_config(vendor_id=pos_params.venderNo)
+        if str(pos_params.posType) == "2":
+            return config.resolution.sco.model_dump()
+        return config.resolution.pos.model_dump()
 
     @classmethod
     def _rules(cls):

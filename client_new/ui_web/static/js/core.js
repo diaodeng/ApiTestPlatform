@@ -194,7 +194,8 @@
       }
       const modal = openModal({
         title: payload.title || "提示",
-        body: el("div", { text: payload.message || "" }),
+        // white-space:pre-wrap 保留后端 message 中的换行（信息面板/差异明细按行展示）
+        body: el("div", { text: payload.message || "", style: "white-space:pre-wrap" }),
         footer: foot,
         onClose: () => {
           call("resolve_dialog", payload.req_id, payload.kind === "choice" ? 0 : false);
