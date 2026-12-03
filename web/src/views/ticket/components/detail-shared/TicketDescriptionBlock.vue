@@ -30,7 +30,7 @@
       type: Boolean,
       default: false,
     },
-    // 描述区默认高度（px），全屏前内容区在此高度内滚动
+    // 描述区内容封顶高度（px）：内容少时按实际高度展示，超过则内部滚动
     contentHeight: {
       type: Number,
       default: 320,
@@ -66,12 +66,13 @@
   // 是否有译文可展示：无译文时隐藏翻译 tab，只显示原文
   const hasTranslation = computed(() => Boolean(String(props.aiTranslation || '').trim()));
 
-  // 内容区动态样式：普通态固定高度内部滚动，全屏态占满视口剩余空间
+  // 内容区动态样式：普通态按内容自适应、封顶 contentHeight 内部滚动（短描述不留大片空白），
+  // 全屏态占满视口剩余空间
   const contentStyle = computed(() => {
     if (fullscreen.value) {
       return { height: 'calc(100vh - 120px)' };
     }
-    return { height: `${props.contentHeight}px` };
+    return { maxHeight: `${props.contentHeight}px` };
   });
 
   /**

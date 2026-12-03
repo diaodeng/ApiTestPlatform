@@ -4540,3 +4540,10 @@ updated: 2026-12-03
 - 坑：①el-tabs 头部自带 margin-bottom 须 :deep 覆盖对齐右侧按钮行；②组件内 --fullscreen class 与 Element 弹窗 z-index 体系共存，3000 低于日志查看器 3500 避免遮盖叠加层级冲突。
 - 验证：npm run build:prod 构建通过；未做浏览器人工回归（tab 切换/全屏/翻译自动跳转需人工验证）。
 - 部署欠账：Web 重建 dist。
+
+## 2026-12-03 描述区高度改自适应封顶（短描述不留空白）
+
+- 反馈：固定 320px 对一两行的短描述留大片空白。
+- 改法：contentStyle 普通态 height 改 maxHeight（内容自适应、封顶 320px 内部滚动），全屏态不变；prop 注释同步为封顶口径。
+- 验证：npm run build:prod 构建通过。
+- 部署欠账：Web 重建 dist。
