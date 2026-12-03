@@ -27,12 +27,23 @@ class ImageRecognizeUsageValidationTests(unittest.TestCase):
         self.assertEqual(usages, ["ticket_image_recognize"])
         self.assertEqual(executors, ["direct_http"])
 
-    def test_responses_protocol_rejected(self):
-        """responses 协议声明图片识别用途：拒绝（视觉不支持该协议）。"""
+    def test_responses_protocol_now_accepted(self):
+        """responses 协议声明图片识别用途：2026-12-03 网关升级实测视觉透传可用，放行。"""
+        usages, executors = AiProviderCapabilityService.validate_provider_contract(
+            platform_code="openai",
+            api_protocol="openai_responses",
+            supported_usages=["ticket_image_recognize"],
+            supported_executors=["direct_http"],
+        )
+        self.assertEqual(usages, ["ticket_image_recognize"])
+        self.assertEqual(executors, ["direct_http"])
+
+    def test_ollama_protocol_rejected(self):
+        """ollama_chat 协议声明图片识别用途：拒绝（矩阵中不支持）。"""
         with self.assertRaises(ValueError) as ctx:
             AiProviderCapabilityService.validate_provider_contract(
-                platform_code="openai",
-                api_protocol="openai_responses",
+                platform_code="ollama",
+                api_protocol="ollama_chat",
                 supported_usages=["ticket_image_recognize"],
                 supported_executors=["direct_http"],
             )
@@ -70,10 +81,10 @@ class ProtocolCapabilityMatrixTests(unittest.TestCase):
     """PROTOCOL_CAPABILITIES 协议×能力矩阵常量。"""
 
     def test_vision_matches_protocol_service_branches(self):
-        """vision 协议集合与协议服务视觉分支一致（chat/azure/anthropic）。"""
+        """vision 协议集合与协议服务视觉分支一致（chat/azure/anthropic/responses）。"""
         self.assertEqual(
             AiProviderCapabilityService.PROTOCOL_CAPABILITIES["vision"],
-            {"openai_chat_completions", "azure_openai_chat", "anthropic_messages"},
+            {"openai_chat_completions", "azure_openai_chat", "anthropic_messages", "openai_responses"},
         )
 
     def test_audio_video_placeholder_empty(self):

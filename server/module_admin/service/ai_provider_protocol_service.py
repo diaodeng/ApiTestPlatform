@@ -315,8 +315,10 @@ class AiProviderProtocolService:
            deepseek-v4.1-flash/glm-5.3-flash/qwen3.8-flash 均可用）；
         2. anthropic_messages：content 构造 [{"type":"image","source":{"type":"base64"}}]
            数组（公司网关当前无视觉路由权限，调用失败按上游错误透出）；
-        3. openai_responses / ollama_chat 协议不支持图片输入，抛出
-           ProviderVisionUnsupportedError，调用方记 unsupported 状态跳过；
+        3. openai_responses：/responses 端点 input 数组构造 [{"type":"input_text"},
+           {"type":"input_image"(data URL, detail=high)}]（2026-12-03 实测公司网关
+           glm-5.3-flash-zp/qwen3.8-flash-ali/deepseek-v4.1-flash 全部可用，此前判
+           不支持系网关旧版限制，现已升级透传；ollama_chat 仍不支持）；
         4. protocol_override 非空时替代 Provider 级协议（模型级 wire_protocol 覆盖，
            openai_responses 网关下可单独声明某模型走 chat 协议识别）。
 
@@ -364,6 +366,35 @@ class AiProviderProtocolService:
                 else cls._build_azure_url(provider)
             )
             response = cls._request("POST", url, headers=headers, json=payload, timeout_sec=timeout_sec)
+            response_payload = response.json()
+            return TextGenerationResult(
+                text=cls._extract_openai_text(response_payload),
+                token_usage=cls._extract_openai_usage(response_payload),
+            )
+        if protocol == "openai_responses":
+            # responses 端点视觉：input 数组用 input_text/input_image 类型（data URL
+            # 内联 + detail=high 保识别精度），复用 openai 文本/用量提取器。
+            input_content: list[dict[str, Any]] = [{"type": "input_text", "text": user_prompt}]
+            input_content.extend(
+                {
+                    "type": "input_image",
+                    "image_url": f"data:{image.mime_type};base64,{image.data_base64}",
+                    "detail": "high",
+                }
+                for image in images
+            )
+            payload = {
+                "model": model,
+                "input": [{"role": "system", "content": system_prompt}, {"role": "user", "content": input_content}],
+                "max_output_tokens": max_tokens,
+            }
+            response = cls._request(
+                "POST",
+                cls._build_openai_url(provider, "responses"),
+                headers=headers,
+                json=payload,
+                timeout_sec=timeout_sec,
+            )
             response_payload = response.json()
             return TextGenerationResult(
                 text=cls._extract_openai_text(response_payload),
@@ -959,8 +990,10 @@ class AiProviderProtocolService:
            deepseek-v4.1-flash/glm-5.3-flash/qwen3.8-flash 均可用）；
         2. anthropic_messages：content 构造 [{"type":"image","source":{"type":"base64"}}]
            数组（公司网关当前无视觉路由权限，调用失败按上游错误透出）；
-        3. openai_responses / ollama_chat 协议不支持图片输入，抛出
-           ProviderVisionUnsupportedError，调用方记 unsupported 状态跳过；
+        3. openai_responses：/responses 端点 input 数组构造 [{"type":"input_text"},
+           {"type":"input_image"(data URL, detail=high)}]（2026-12-03 实测公司网关
+           glm-5.3-flash-zp/qwen3.8-flash-ali/deepseek-v4.1-flash 全部可用，此前判
+           不支持系网关旧版限制，现已升级透传；ollama_chat 仍不支持）；
         4. protocol_override 非空时替代 Provider 级协议（模型级 wire_protocol 覆盖，
            openai_responses 网关下可单独声明某模型走 chat 协议识别）。
 
@@ -1008,6 +1041,35 @@ class AiProviderProtocolService:
                 else cls._build_azure_url(provider)
             )
             response = await cls._request_async("POST", url, headers=headers, json=payload, timeout_sec=timeout_sec)
+            response_payload = response.json()
+            return TextGenerationResult(
+                text=cls._extract_openai_text(response_payload),
+                token_usage=cls._extract_openai_usage(response_payload),
+            )
+        if protocol == "openai_responses":
+            # responses 端点视觉：input 数组用 input_text/input_image 类型（data URL
+            # 内联 + detail=high 保识别精度），复用 openai 文本/用量提取器。
+            input_content: list[dict[str, Any]] = [{"type": "input_text", "text": user_prompt}]
+            input_content.extend(
+                {
+                    "type": "input_image",
+                    "image_url": f"data:{image.mime_type};base64,{image.data_base64}",
+                    "detail": "high",
+                }
+                for image in images
+            )
+            payload = {
+                "model": model,
+                "input": [{"role": "system", "content": system_prompt}, {"role": "user", "content": input_content}],
+                "max_output_tokens": max_tokens,
+            }
+            response = await cls._request_async(
+                "POST",
+                cls._build_openai_url(provider, "responses"),
+                headers=headers,
+                json=payload,
+                timeout_sec=timeout_sec,
+            )
             response_payload = response.json()
             return TextGenerationResult(
                 text=cls._extract_openai_text(response_payload),

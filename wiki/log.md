@@ -8,6 +8,15 @@ updated: 2026-12-03
 
 # 操作日志
 
+## [2026-12-03] FIX | 图片识别视觉协议放行 openai_responses（prod 948 条 unsupported 复活）
+
+- 背景：方案C实施后用户要求实测。实测结果**推翻旧结论**——openai_com（api-ai.dmall.com，api_protocol=openai_responses）经网关 chat 风格透传（glm-5.3-flash-zp/qwen3.8-flash-ali/deepseek-v4.1-flash-1017-ali 三模型）视觉全部成功，工单截图文字逐字精确识别；`/responses` 端点官方 `input_image` 格式同样可用（detail=high，图 98 token）；deepseek_self(chat 协议) deepseek-v4-flash 可用；zhipu_self GLM-4.7-Flash 明确拒绝（HTTP400 content.type 仅 text）。11-23 判"responses 不支持"系旧版网关限制，现已升级——prod 948 条 VISION_UNSUPPORTED 是服务端硬编码拦截所致，非网关问题。
+- 实现：①协议服务同步/异步视觉方法各加 `openai_responses` 分支（/responses 端点，input 数组 input_text/input_image + detail=high，复用 _extract_openai_text/_extract_openai_usage——后者天然兼容 responses 的 output 结构）；②能力矩阵 `PROTOCOL_CAPABILITIES.vision` 加 responses（ollama_chat 仍排除）；③识别提示词指纹 schemaVersion v1→v2：存量 948 条 unsupported/failed 记录 prompt_hash 全部失效，下次分析自动重识别（unsupported 历史沿用逻辑 L335 被指纹失配绕开，无需清库）。
+- 附带探查结论（能力自动探查可行性，未实施仅记录）：/models 元数据只有 supported_endpoint_types（不反映视觉，40 模型全 'openai'）；1px 图探针 ≈84-323 token/次，结果三态明确（200 正确答=支持/400 明确报错=不支持/200 空 content=推理挤占可重试判别），自动视觉探查完全可行；上下文窗口可经 usage.prompt_tokens 回显探测（glm 实测吞 51 万 token 未截断），全量二分成本高建议仅手动单模型探测。qwen 对 <2px 极小图有尺寸下限校验。
+- 教训：①"协议不支持"类结论有时效性——网关升级后实测口径必须复验，硬编码拦截分支应加"最后验证日期"注释；②glm responses 端点推理文本会混入 content（deepseek 放 reasoning_content 分离），识别解析已有 JSON 失败回退原文兜底，不丢内容但 extracted_text 可能带推理前缀，依赖 fields 的消费方需容忍。
+- 验证：裸 httpx 三协议四模型横向实测 + 项目协议层真实代码端到端（responses 分支 200/319 token/识别文本正确）+ 更新后 50 例测试全过 + ruff 过。
+- 部署欠账：服务端重启（无需 dist、无需改任何 prod 配置——providerCode=openai_com 原样可用）；存量工单图片随下次分析自动重识别。
+
 ## [2026-12-03] FEATURE | AI Provider 能力体系方案C：用途+能力双层标签
 
 - 背景：视觉协议支持散落在协议服务 if 分支硬编码（chat/azure/anthropic 支持、responses/ollama 抛 VisionUnsupported），无"协议×能力"声明矩阵；模型粒度无能力声明位（同 provider 下无法区分哪个模型真能看图）；图片识别 provider 下拉复用轻量文本候选（ticket_light_text+direct_http），responses 协议网关也会出现在候选里。方案C（用户拍板）：双层标签——provider 级用途粗筛 + 模型级能力细粒度声明，业务按"用途+能力"选择。

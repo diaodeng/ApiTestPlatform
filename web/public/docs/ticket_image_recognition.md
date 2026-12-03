@@ -90,7 +90,7 @@
 ## 使用前提
 
 1. **Provider 必须声明图片识别用途**：`providerCode` 指向的 Provider 需在 AI Provider 管理中勾选「工单图片识别」用途（能力体系过滤后才会出现在识别配置的 Provider 下拉中）。未声明用途的 Provider 识别直接跳过并记日志（不再逐图落 unsupported 记录）。
-2. **协议要求**：识别调用走 `openai_chat_completions` / `azure_openai_chat` / `anthropic_messages` 协议（协议×能力矩阵）。`openai_responses` / `ollama_chat` 协议的 Provider 不支持，识别会记 `unsupported` 状态跳过。
+2. **协议要求**：识别调用走 `openai_chat_completions` / `azure_openai_chat` / `anthropic_messages` / `openai_responses` 协议（协议×能力矩阵）。2026-12-03 复测公司网关已升级支持 responses 协议视觉透传（glm/qwen/deepseek 全通过），此前判不支持系旧版网关限制；`ollama_chat` 协议仍不支持，识别会记 `unsupported` 状态跳过。
 3. **模型级覆盖（可选）**：同一 Provider 下不同模型可单独声明能力与协议——在 AI Provider 管理的「模型能力参数」弹窗中为模型设置：
    - **Worker传输协议**（`wire_protocol`）：如 `openai_responses` 网关下的某模型实际支持 chat 协议，可为该模型单独覆盖为 `openai_chat_completions`，识别调用按覆盖协议分派；
    - **多模态能力声明**（`capabilities.vision`）：勾选=该模型支持视觉；显式不勾=识别直接跳过该模型（不消耗调用）。

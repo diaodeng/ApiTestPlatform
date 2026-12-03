@@ -54,13 +54,15 @@ class AiProviderCapabilityService:
     }
     # 协议×能力支持矩阵：各多模态能力当前服务端直连可用的协议集合。
     # vision 与协议服务 generate_text_with_images_with_usage 的分支实现保持一致
-    # （openai_responses/ollama_chat 抛 ProviderVisionUnsupportedError）；
-    # audio/video 服务端生成方法尚未实现，先以空集合占位（声明即不支持）。
+    # （openai_responses 经网关实测透传可用，2026-12-03 复测推翻旧结论；
+    # ollama_chat 仍不支持）；audio/video 服务端生成方法尚未实现，
+    # 先以空集合占位（声明即不支持）。
     PROTOCOL_CAPABILITIES = {
         "vision": {
             "openai_chat_completions",
             "azure_openai_chat",
             "anthropic_messages",
+            "openai_responses",
         },
         "audio": set(),
         "video": set(),

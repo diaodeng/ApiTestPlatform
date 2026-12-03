@@ -7,6 +7,7 @@
 
 ## 2026-12-03
 
+- 图片识别协议放行 openai_responses：复测公司网关已升级支持该协议视觉透传（glm/qwen/deepseek 全通过，此前 948 条 unsupported 系旧版网关限制误判），协议层同步/异步视觉调用新增 responses 分支（/responses 端点 input_image 格式），识别提示词指纹升级 v2 使存量失败记录自动重识别；prod 无需改任何配置即可恢复识别（providerCode=openai_com 原样可用）。（部署：服务端重启；存量工单图片随下次分析自动重识别）（说明：[工单图片识别](../ticket_image_recognition.md)）
 - AI Provider 能力体系（方案C双层）：Provider 新增「工单图片识别」用途标签（保存时校验协议须支持视觉+直连执行器，未声明用途的 Provider 识别直接跳过降噪）；模型级能力参数弹窗新增多模态能力声明（视觉/音频/视频三态，显式不支持时识别跳过该模型）与模型级传输协议覆盖接入视觉直连链路（openai_responses 网关下可单独声明某模型走 chat 协议识别）；工单图片识别 Provider 下拉改按新用途过滤。（部署：服务端重启 + Web 重建 dist；需在 AI Provider 管理为识别 Provider 勾选「工单图片识别」用途）（说明：[工单图片识别](../ticket_image_recognition.md)）
 - 工单图片识别注入开关后端生效 + 深度分析新增评论时间线：`injectIntoSyncExtract/Classification/Analysis` 三开关此前仅前端可配、后端不消费，现已真实生效（关闭后对应链路拿不到识别文本）；深度分析提示词新增「工单评论时间线」段（默认启用无需配置），评论按时间升序注入、评论图片识别文本按评论归属内联（未识别图占位），AI 可理解处理脉络与图片内容。（部署：服务端重启 + Web 重建 dist）（说明：[工单图片识别](../ticket_image_recognition.md)）
 

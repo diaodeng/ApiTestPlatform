@@ -311,12 +311,11 @@ class ProtocolOverrideDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("chat/completions", payload_capture["url"])
         self.assertEqual(result.text, "识别文本")
 
-    async def test_no_override_responses_still_unsupported(self):
-        """无覆盖时 responses 协议仍抛 ProviderVisionUnsupportedError（兜底不变）。"""
+    async def test_responses_protocol_now_dispatches_directly(self):
+        """responses 协议直派 /responses 端点（2026-12-03 网关升级实测视觉透传可用，放行）。"""
         from module_admin.service.ai_provider_protocol_service import (
             AiProviderProtocolService,
             ImagePayload,
-            ProviderVisionUnsupportedError,
         )
 
         provider = SimpleNamespace(
@@ -325,13 +324,38 @@ class ProtocolOverrideDispatchTests(unittest.IsolatedAsyncioTestCase):
             api_key_cipher_text="x",
             default_model="glm",
         )
-        with patch.object(
-            AiProviderProtocolService, "_build_headers", return_value={"Content-Type": "application/json"}
+        payload_capture = {}
+
+        async def _fake_request_async(method, url, headers=None, json=None, timeout_sec=None):
+            payload_capture["url"] = url
+            payload_capture["json"] = json
+            # responses 端点输出结构（output 数组 + output_text）
+            return SimpleNamespace(
+                json=lambda: {
+                    "output": [
+                        {"type": "message", "content": [{"type": "output_text", "text": "responses识别文本"}]}
+                    ],
+                    "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+                }
+            )
+
+        with (
+            patch.object(AiProviderProtocolService, "_request_async", new=_fake_request_async),
+            patch.object(
+                AiProviderProtocolService,
+                "_build_headers",
+                return_value={"Content-Type": "application/json"},
+            ),
         ):
-            with self.assertRaises(ProviderVisionUnsupportedError):
-                await AiProviderProtocolService.generate_text_with_images_with_usage_async(
-                    provider=provider,
-                    system_prompt="s",
-                    user_prompt="u",
-                    images=[ImagePayload(mime_type="image/png", data_base64="aGk=")],
-                )
+            result = await AiProviderProtocolService.generate_text_with_images_with_usage_async(
+                provider=provider,
+                system_prompt="s",
+                user_prompt="u",
+                images=[ImagePayload(mime_type="image/png", data_base64="aGk=")],
+            )
+        # 2026-12-03 起responses协议放行视觉（网关升级实测可用）：走 /responses 端点
+        self.assertIn("/responses", payload_capture["url"])
+        input_content = payload_capture["json"]["input"][1]["content"]
+        self.assertEqual(input_content[0]["type"], "input_text")
+        self.assertEqual(input_content[1]["type"], "input_image")
+        self.assertEqual(result.text, "responses识别文本")

@@ -671,7 +671,10 @@ class TicketImageRecognitionService:
             "promptContent": prompt_content,
             "providerCode": str(provider_code or "").strip(),
             "modelName": str(model_name or "").strip(),
-            "schemaVersion": "v1",
+            # v2：视觉协议放行 openai_responses（2026-12-03 网关升级实测可用），
+            # bump 版本使存量 unsupported/failed 历史记录的 prompt_hash 全部失效，
+            # 下次分析自动重识别（v1 存量 948 条 unsupported 得以复活）。
+            "schemaVersion": "v2",
         }
         canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
         return SyncUtil.text_sha256(canonical)
