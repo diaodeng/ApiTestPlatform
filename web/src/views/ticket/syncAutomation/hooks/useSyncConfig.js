@@ -327,6 +327,17 @@ export function useSyncConfig(proxy) {
         legacyEnabled: true,
         legacyFinalStatuses: ['closed'],
       },
+      // 回写段：SN 同步变更反向回写多维表格，查到更新/查不到新增（与后端 default_service_now_bitable_writeback_config 同构）
+      bitableWriteback: {
+        enabled: false,
+        dryRun: true,
+        appToken: '',
+        tableId: '',
+        condition: '',
+        lookup: { mode: 'field_match', bitableField: '工单编号', ticketField: 'ticket_no' },
+        createWhenMissing: true,
+        fieldMappings: [],
+      },
       tables: [
           { table: 'incident', enabled: true, queryOverride: '', fieldMappings: [], requiredFields: [] },
           { table: 'sc_task', enabled: false, queryOverride: '', fieldMappings: [], requiredFields: [] },
@@ -864,6 +875,37 @@ export function useSyncConfig(proxy) {
         legacyEnabled: snowPull.reconcile?.legacyEnabled !== false,
         legacyFinalStatuses: Array.isArray(snowPull.reconcile?.legacyFinalStatuses)
           ? snowPull.reconcile.legacyFinalStatuses.map((item) => String(item || '').trim()).filter(Boolean)
+          : [],
+      },
+      // 回写段回填：lookup/fieldMappings 与后端归一化同构
+      bitableWriteback: {
+        enabled: Boolean(snowPull.bitableWriteback?.enabled),
+        dryRun: snowPull.bitableWriteback?.dryRun !== false,
+        appToken: String(snowPull.bitableWriteback?.appToken || ''),
+        tableId: String(snowPull.bitableWriteback?.tableId || ''),
+        condition: String(snowPull.bitableWriteback?.condition || ''),
+        lookup: {
+          mode: snowPull.bitableWriteback?.lookup?.mode === 'record_id' ? 'record_id' : 'field_match',
+          bitableField: String(snowPull.bitableWriteback?.lookup?.bitableField || '工单编号'),
+          ticketField: String(snowPull.bitableWriteback?.lookup?.ticketField || 'ticket_no'),
+        },
+        createWhenMissing: snowPull.bitableWriteback?.createWhenMissing !== false,
+        fieldMappings: Array.isArray(snowPull.bitableWriteback?.fieldMappings)
+          ? snowPull.bitableWriteback.fieldMappings.map((item) => {
+              // 后端 valueMap 对象 {内部值: 选项文本} 转 UI 行数组 + 便捷文本列
+              const valueMapEntries = Object.entries(item?.valueMap || {}).map(([sourceValue, displayText]) => ({
+                sourceValue: String(sourceValue || ''),
+                displayText: String(displayText || ''),
+              }))
+              return {
+                bitableField: String(item?.bitableField || '').trim(),
+                ticketField: String(item?.ticketField || '').trim(),
+                valueType: String(item?.valueType || 'text'),
+                valueMap: valueMapEntries,
+                valueMapText: valueMapEntries.map((row) => `${row.sourceValue}=${row.displayText}`).join(','),
+                emailField: String(item?.emailField || '').trim(),
+              }
+            })
           : [],
       },
       tables: defaultSnowTables.map((defaultRow) => {
@@ -1702,6 +1744,44 @@ export function useSyncConfig(proxy) {
             ? Array.from(new Set(payload.snowPull.reconcile.legacyFinalStatuses.map((item) => String(item || '').trim()).filter(Boolean)))
             : [],
         },
+        // 回写段归一化：valueMap 行数组转对象（与后端 normalize_service_now_bitable_writeback_config 同口径）
+        bitableWriteback: {
+          enabled: Boolean(payload.snowPull?.bitableWriteback?.enabled),
+          dryRun: payload.snowPull?.bitableWriteback?.dryRun !== false,
+          appToken: String(payload.snowPull?.bitableWriteback?.appToken || '').trim(),
+          tableId: String(payload.snowPull?.bitableWriteback?.tableId || '').trim(),
+          condition: String(payload.snowPull?.bitableWriteback?.condition || '').trim(),
+          lookup: {
+            mode: payload.snowPull?.bitableWriteback?.lookup?.mode === 'record_id' ? 'record_id' : 'field_match',
+            bitableField: String(payload.snowPull?.bitableWriteback?.lookup?.bitableField || '工单编号').trim(),
+            ticketField: String(payload.snowPull?.bitableWriteback?.lookup?.ticketField || 'ticket_no').trim(),
+          },
+          createWhenMissing: payload.snowPull?.bitableWriteback?.createWhenMissing !== false,
+          fieldMappings: Array.isArray(payload.snowPull?.bitableWriteback?.fieldMappings)
+            ? payload.snowPull.bitableWriteback.fieldMappings
+                .map((item) => {
+                  // valueMap 以 valueMapText 文本列为准（UI 编辑的临时真值），"内部值=选项文本"逗号分隔；
+                  // 解析回后端对象 {内部值: 选项文本}（与 normalize_service_now_bitable_writeback_config 同口径）
+                  const valueMap = {}
+                  String(item?.valueMapText || '')
+                    .split(',')
+                    .forEach((pair) => {
+                      const [source, ...rest] = pair.split('=')
+                      const sourceValue = String(source || '').trim()
+                      const displayText = rest.join('=').trim()
+                      if (sourceValue && displayText) valueMap[sourceValue] = displayText
+                    })
+                  return {
+                    bitableField: String(item?.bitableField || '').trim(),
+                    ticketField: String(item?.ticketField || '').trim(),
+                    valueType: String(item?.valueType || 'text'),
+                    valueMap,
+                    emailField: String(item?.emailField || '').trim(),
+                  }
+                })
+                .filter((item) => item.bitableField && item.ticketField)
+            : [],
+        },
       }
       // 工单→人员映射归一化：剥离 UI 辅助字段 mode，槽位仅保留 {userId, email}（与后端归一化同口径）。
       const normalizeAssignmentSlotPayload = (slot) => ({
@@ -2188,6 +2268,28 @@ export function useSyncConfig(proxy) {
     table.fieldMappings.splice(rowIndex, 1)
   }
 
+  // === SN 回写字段映射行辅助 ===
+  // 行内 valueMapText（"内部值=选项文本"逗号分隔文本）是 UI 便捷形态，
+  // 保存时在 payload 构建处解析回 valueMap 对象；回填时反向生成该文本列。
+  function addSnowWritebackMapping() {
+    if (!Array.isArray(form.snowPull.bitableWriteback.fieldMappings)) {
+      form.snowPull.bitableWriteback.fieldMappings = []
+    }
+    form.snowPull.bitableWriteback.fieldMappings.push({
+      bitableField: '',
+      ticketField: '',
+      valueType: 'text',
+      valueMap: [],
+      valueMapText: '',
+      emailField: '',
+    })
+  }
+
+  function removeSnowWritebackMapping(rowIndex) {
+    if (!Array.isArray(form.snowPull.bitableWriteback.fieldMappings)) return
+    form.snowPull.bitableWriteback.fieldMappings.splice(rowIndex, 1)
+  }
+
   function addTicketAssignmentRule() {
     const emptySlot = () => ({ mode: 'user', userId: undefined, email: '' })
     form.ticketAssignments.rules.push({
@@ -2300,6 +2402,7 @@ export function useSyncConfig(proxy) {
     addCustomStatisticsProfile, removeCustomStatisticsProfile, addCustomStatisticsGroup, addCustomStatisticsCondition,
     removeExternalFieldModel, addBitablePullFieldMapping, removeBitablePullFieldMapping,
     addSnowPullFieldMapping, removeSnowPullFieldMapping,
+    addSnowWritebackMapping, removeSnowWritebackMapping,
     addTicketAssignmentRule, removeTicketAssignmentRule, handleAssignmentPersonModeChange,
     addTicketFieldRule, removeTicketFieldRule,
   }

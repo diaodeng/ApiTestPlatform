@@ -531,6 +531,19 @@ class TicketSyncPostProcessService:
                 f"外部工单同步延后发布状态收敛失败: ticket_no={sync_object.ticket_no}, "
                 f"scene={sync_scene}, error={exc}"
             )
+        # SN 同步回写多维表格（snow_pull 场景门控；开关关闭时子服务内部直接跳过）：
+        # 延后后处理只在快照哈希变化时派发，满足"全部同步变更单"触发口径；失败仅告警不重试
+        if sync_scene == "snow_pull":
+            try:
+                from modules.ticket.service.sync.ticket_snow_bitable_writeback_service import (
+                    TicketSnowBitableWritebackService,
+                )
+
+                TicketSnowBitableWritebackService.writeback_for_ticket(db, ticket, sync_scene=sync_scene)
+            except Exception as exc:
+                logger.warning(
+                    f"SN回写多维表格调度失败(不影响主链路): ticket_no={sync_object.ticket_no}, error={exc}"
+                )
 
     @classmethod
     def resolve_sync_title(

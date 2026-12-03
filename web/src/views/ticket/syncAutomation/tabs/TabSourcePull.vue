@@ -924,6 +924,184 @@
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
+                  <el-divider content-position="left">SN 回写多维表格（变更同步）</el-divider>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="启用回写">
+                    <el-switch
+                      v-model="form.snowPull.bitableWriteback.enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="switch-inline-desc__text">
+                      SN 同步产生的工单变更反向回写目标多维表格：按下方查找字段反查记录，查到则按映射更新，查不到可新增；
+                      延后后处理阶段执行（只有快照变化的单才触发），无需登记额外定时任务
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="演练模式">
+                    <el-switch
+                      v-model="form.snowPull.bitableWriteback.dryRun"
+                      :disabled="!form.snowPull.bitableWriteback.enabled"
+                      inline-prompt
+                      active-text="是"
+                      inactive-text="否"
+                    />
+                    <div class="switch-inline-desc__text">
+                      开启时只计算差异不真写（日志透出"将写入什么"），验证字段映射与选项值无误后再关
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="目标 appToken">
+                    <el-input
+                      v-model="form.snowPull.bitableWriteback.appToken"
+                      :disabled="!form.snowPull.bitableWriteback.enabled"
+                      placeholder="留空回退「多维表格公共配置」的默认 appToken"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="目标 tableId">
+                    <el-input
+                      v-model="form.snowPull.bitableWriteback.tableId"
+                      :disabled="!form.snowPull.bitableWriteback.enabled"
+                      placeholder="留空回退「多维表格公共配置」的默认 tableId"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="查找模式">
+                    <el-select
+                      v-model="form.snowPull.bitableWriteback.lookup.mode"
+                      :disabled="!form.snowPull.bitableWriteback.enabled"
+                      style="width: 100%"
+                    >
+                      <el-option label="按字段反查（推荐）" value="field_match" />
+                      <el-option label="优先用已存记录ID（无则降级反查）" value="record_id" />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="反查字段">
+                    <el-input
+                      v-model="form.snowPull.bitableWriteback.lookup.bitableField"
+                      :disabled="!form.snowPull.bitableWriteback.enabled"
+                      placeholder="表格列标题，如 工单编号"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="对应内部字段">
+                    <el-input
+                      v-model="form.snowPull.bitableWriteback.lookup.ticketField"
+                      :disabled="!form.snowPull.bitableWriteback.enabled"
+                      placeholder="工单 ORM 字段名，如 ticket_no"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="查不到时新增">
+                    <el-switch
+                      v-model="form.snowPull.bitableWriteback.createWhenMissing"
+                      :disabled="!form.snowPull.bitableWriteback.enabled"
+                      inline-prompt
+                      active-text="新增"
+                      inactive-text="跳过"
+                    />
+                    <div class="switch-inline-desc__text">
+                      反查不到记录时是否按字段映射创建新记录
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="触发条件表达式">
+                    <el-input
+                      v-model="form.snowPull.bitableWriteback.condition"
+                      :disabled="!form.snowPull.bitableWriteback.enabled"
+                      placeholder="留空=全部同步变更单；示例：status in ['resolved','closed']"
+                    />
+                    <div class="switch-inline-desc__text">
+                      群推送路由同款条件语法（==、!=、in、has、contains、and/or）；解析失败按不命中处理
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-form-item label="回写字段映射">
+                    <el-button
+                      type="primary"
+                      plain
+                      size="small"
+                      :disabled="!form.snowPull.bitableWriteback.enabled"
+                      @click="addSnowWritebackMapping"
+                    >
+                      添加映射
+                    </el-button>
+                    <el-table
+                      v-if="form.snowPull.bitableWriteback.fieldMappings.length"
+                      :data="form.snowPull.bitableWriteback.fieldMappings"
+                      border
+                      size="small"
+                      style="margin-top: 8px"
+                    >
+                      <el-table-column label="表格列名" min-width="180">
+                        <template #default="scope">
+                          <el-input v-model="scope.row.bitableField" placeholder="如 状态" />
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="内部字段" min-width="200">
+                        <template #default="scope">
+                          <el-input v-model="scope.row.ticketField" placeholder="ORM 字段名，如 status" />
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="写入类型" width="130">
+                        <template #default="scope">
+                          <el-select v-model="scope.row.valueType" style="width: 100%">
+                            <el-option label="文本" value="text" />
+                            <el-option label="单选" value="single_select" />
+                            <el-option label="人员(open_id)" value="user" />
+                            <el-option label="日期" value="date" />
+                          </el-select>
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="选项映射/邮箱字段" min-width="220">
+                        <template #default="scope">
+                          <el-input
+                            v-if="scope.row.valueType === 'single_select'"
+                            v-model="scope.row.valueMapText"
+                            placeholder="内部值=选项文本，逗号分隔，如 processing=处理中,closed=已关闭"
+                          />
+                          <el-input
+                            v-else-if="scope.row.valueType === 'user'"
+                            v-model="scope.row.emailField"
+                            placeholder="open_id 解析用邮箱来源内部字段，如 current_assignee_email"
+                          />
+                          <span v-else class="mapping-desc">-</span>
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="操作" width="80" align="center">
+                        <template #default="scope">
+                          <el-button
+                            link
+                            type="danger"
+                            size="small"
+                            @click="removeSnowWritebackMapping(scope.$index)"
+                          >
+                            删除
+                          </el-button>
+                        </template>
+                      </el-table-column>
+                    </el-table>
+                    <div class="switch-inline-desc__text">
+                      单选类型写入值必须与表格选项文本完全一致，用选项映射转换（内部状态码→选项文本）；
+                      人员类型按邮箱解析 open_id（解析不到退回姓名匹配群成员缓存），解析不到跳过该字段并告警；
+                      更新前先对比记录现值，无差异不写（防与拉取链路回环）
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
                   <el-form-item
                     v-for="(snowTable, snowTableIndex) in form.snowPull.tables"
                     :key="`snow-table-${snowTable.table}`"
@@ -1094,6 +1272,8 @@ import BackendLogConfigCard from '../components/BackendLogConfigCard.vue';
     removeBitablePullFieldMapping,
     addSnowPullFieldMapping,
     removeSnowPullFieldMapping,
+    addSnowWritebackMapping,
+    removeSnowWritebackMapping,
     addTicketAssignmentRule,
     removeTicketAssignmentRule,
     handleAssignmentPersonModeChange,

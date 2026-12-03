@@ -943,6 +943,70 @@ class TicketSyncNotifyService:
         )
 
     @classmethod
+    def create_bitable_record(
+        cls,
+        *,
+        config: dict[str, Any],
+        fields: dict[str, Any],
+    ) -> dict[str, Any]:
+        """
+        新增飞书多维表格记录（SN 回写"查不到记录时新建"使用）。
+
+        :param config: 多维表格配置，包含 appId/appSecret/appToken/tableId。
+        :param fields: 新记录字段字典。
+        :return: 飞书接口响应数据（data.record.record_id 为新记录 ID）。
+        """
+        app_id, app_secret = cls._resolve_feishu_auth(config)
+        app_token = str(config.get("appToken") or "").strip()
+        table_id = str(config.get("tableId") or "").strip()
+        if not app_id or not app_secret:
+            raise ValueError("飞书应用 appId/appSecret 未配置")
+        if not app_token or not table_id:
+            raise ValueError("多维表格 appToken/tableId 未配置")
+        if not isinstance(fields, dict) or not fields:
+            raise ValueError("多维表格新增字段不能为空")
+        token = cls._get_tenant_access_token(app_id, app_secret)
+        url = (
+            f"{cls.FEISHU_BASE_URL}/bitable/v1/apps/{app_token}/tables/"
+            f"{table_id}/records"
+        )
+        return cls._request_feishu_json(
+            method="POST",
+            url=url,
+            tenant_access_token=token,
+            json_body={"fields": fields},
+        )
+
+    @classmethod
+    async def create_bitable_record_async(
+        cls,
+        *,
+        config: dict[str, Any],
+        fields: dict[str, Any],
+    ) -> dict[str, Any]:
+        """新增飞书多维表格记录（异步主方法，校验与 URL 语义与同步版一致）。"""
+        app_id, app_secret = cls._resolve_feishu_auth(config)
+        app_token = str(config.get("appToken") or "").strip()
+        table_id = str(config.get("tableId") or "").strip()
+        if not app_id or not app_secret:
+            raise ValueError("飞书应用 appId/appSecret 未配置")
+        if not app_token or not table_id:
+            raise ValueError("多维表格 appToken/tableId 未配置")
+        if not isinstance(fields, dict) or not fields:
+            raise ValueError("多维表格新增字段不能为空")
+        token = await cls._get_tenant_access_token_async(app_id, app_secret)
+        url = (
+            f"{cls.FEISHU_BASE_URL}/bitable/v1/apps/{app_token}/tables/"
+            f"{table_id}/records"
+        )
+        return await cls._request_feishu_json_async(
+            method="POST",
+            url=url,
+            tenant_access_token=token,
+            json_body={"fields": fields},
+        )
+
+    @classmethod
     def get_bitable_record_fields(
         cls,
         *,

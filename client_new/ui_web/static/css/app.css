@@ -454,6 +454,9 @@ pre.panel {
   max-width: 420px;
   box-shadow: var(--shadow);
   animation: toast-in 0.18s ease-out;
+  /* 保留消息中的换行（\n）：后端多行提示（信息面板/差异明细）经 toast 通道不再挤成一行 */
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 .toast.success { background: var(--success); }
 .toast.error { background: var(--danger); }

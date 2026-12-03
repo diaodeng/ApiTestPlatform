@@ -252,6 +252,36 @@ queryOverride 过滤（按组 + `stateNOT IN6,7,8`）+ 增量窗口意味着：�
 
 `ticketAssignments` 规则新增可选 `status` 槽位（`resolve_ticket_assignment` 返回 `statusOverride`，`detect_fields` 应用处覆盖 status_code，规则 > statusMappings，未配置走原映射逻辑）；归一化允许"仅状态无人员"的规则存在。典型用法：条件 `current_assignee_name == ''`（SN 用户返回后 Assigned to 清空）→ 状态置待一线处理 + currentAssignee 槽位补一线人员。
 
+## 14. SN 回写多维表格（bitableWriteback，2026-12-04 实施）
+
+### 14.1 需求与挂载点
+
+SN 同步产生的工单变更反向回写目标飞书多维表格：按自定义字段（如工单编号列）反查记录，查到按映射更新，查不到可新增。用户拍板口径：人员字段写 open_id、失败仅告警不重试、触发范围=全部同步变更单、查询方式=自定义字段反查（工单已存记录 ID 仅作免查表优化）。
+
+挂载点选**延后后处理**（`execute_deferred_sync_post_process` 尾部，snow_pull 场景门控）而非拉取主链路内联：后处理只在快照哈希变化时派发（天然"变更才触发"）、不阻塞拉取批次、失败只记审计不污染拉取摘要；对账回刷走 `sync_single_record` 全管线，同样会触发后处理与回写，表格与 SN 侧保持一致。
+
+### 14.2 实现结构
+
+- 配置段：`snowPull.bitableWriteback`（默认值 `default_service_now_bitable_writeback_config`、归一化 `normalize_service_now_bitable_writeback_config`，均在 TicketSyncConfigService）；
+- 回写子服务：`ticket_snow_bitable_writeback_service.py`（`TicketSnowBitableWritebackService`），同步门面 `writeback_for_ticket` 双模式驱动协程（无循环 asyncio.run / 有循环借线程，参照 AI 分析服务手法），异步主方法 `writeback_for_ticket_async`；
+- 飞书封装：新增 `create_bitable_record(_async)`（POST records，此前只有 update/get/search）；查找用现成 `iter_bitable_records_async` + filter 公式 `CurrentValue.[字段]="值"`；
+- 留痕：结果写工单 `extra_data.snow_bitable_writeback`（recordId 缓存 + 最近回写摘要）。
+
+### 14.3 类型感知写入与防环
+
+- text 直写；single_select 走 `valueMap`（内部值→选项文本），映射文本不在目标表选项集合（字段元数据校验）时跳过该字段并告警；user 解析顺序 = emailField 邮箱 → `query_feishu_user_by_email`（短 TTL 缓存）→ 姓名匹配群成员缓存（同步 DAO + `match_members_for_names` 纯函数，executor 包装防阻塞），都失败跳过该字段；date 转毫秒时间戳（datetime/数字/常见文本格式）；
+- 更新前先读记录现值逐字段 diff，**无差异不写**（防环硬规则）：目标表若同时是 bitablePull 源表，INC/SCTASK 号段在 bitablePull 的 `skipNumberPrefixes` 内（即这些行本就约定由 SN 数据填充），不会形成回环；
+- dryRun：只算差异记 `wouldUpdate`/`wouldCreate`，零外发写请求；
+- 失败：仅告警进摘要，`condition` 表达式解析失败按不命中处理（防错误表达式放大写入面）。
+
+### 14.4 前端配置
+
+同步配置页「来源拉取 → ServiceNow」分组新增"SN 回写多维表格"配置块（启用/演练/目标表/查找模式/反查字段/对应内部字段/查不到新增/触发条件表达式/回写字段映射表）。查找字段值读取口径：内部工单字段名（ORM 列名优先，extra_data 顶层键次之）。映射行 valueMap 前端以 `内部值=选项文本` 逗号分隔文本编辑，保存时解析为对象；回填时反向生成。
+
+### 14.5 验证
+
+26 个单测（`tests/test_ticket_snow_bitable_writeback.py`：配置归一化/跳过口径/条件判定/值转换/diff 防环/记录定位/dryRun/更新/新增/失败告警）+ SN 拉取/对账回归 48 过 + 通知/契约 19 过 + 同步链路 34 过 + 前端 build:prod 过。部署 = 服务端重启 + dist，无 SQL；需在飞书后台核对应用对目标表的可编辑权限（现有链路只读）。
+
 ## 参见
 
 - [工单外部同步与内网拉取流程](../flows/ticket-external-sync-flow.md)

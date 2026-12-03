@@ -3,10 +3,24 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-12-03
+updated: 2026-12-04
 ---
 
 # 操作日志
+
+## [2026-12-04] FEAT | SN 同步变更回写多维表格（bitableWriteback）+ POS toast 换行补漏
+
+- 背景与需求溯源：用户提出 SN 同步时反向同步飞书多维表格——表格没有该单则新增记录，有则按状态/人员变更更新对应记录；要求可设置目标表、查询条件、更新字段及与内部字段的对应关系。分析阶段确认现有能力覆盖 70%：records/search+filter 查询、单条读、PUT 更新封装、条件表达式引擎、延后后处理挂点全部现成，缺 POST 新增封装与编排层。用户拍板四点：人员字段写 open_id、失败仅告警不重试、触发范围=全部同步变更单、查询方式=自定义字段反查（查到改/查不到建，工单已存记录 ID 仅作免查表优化）。
+- 实现（四层）：
+  1. 飞书封装：`TicketSyncNotifyService` 补 `create_bitable_record(_async)`（POST records，照 update 模式）。
+  2. 配置段：`snowPull.bitableWriteback`（enabled 默认关/dryRun 默认开/appToken+tableId 可空回退 bitableCommon→feishuAuth/condition 表达式/lookup{mode,bitableField,ticketField}/createWhenMissing/fieldMappings[{bitableField,ticketField,valueType,valueMap,emailField}]）；默认值+归一化照 reconcile 子段先例，前端 useSyncConfig 三处（默认值/回填/保存）同步补键（配置键读写两端显式键列表教训已核对）。
+  3. 回写子服务 `ticket_snow_bitable_writeback_service.py`：同步门面双模式驱动协程（无循环 asyncio.run/有循环借线程，参照 AI 分析服务手法）；类型感知写入——single_select 走 valueMap 且按字段元数据校验选项集合、user 邮箱→open_id（emailField 优先，退回姓名匹配群成员缓存：同步 DAO+`match_members_for_names` 纯函数、executor 包装防阻塞事件循环，因后处理层是同步 Session 不能用异步成员服务）、date 转毫秒戳；**防环硬规则=更新前读现值逐字段 diff 无差异不写**（bitablePull 的 INC/SCTASK skipNumberPrefixes 也在链路侧保证不回环）；留痕写 `extra_data.snow_bitable_writeback`（recordId 缓存+摘要）。
+  4. 挂载点：`execute_deferred_sync_post_process` 尾部 snow_pull 场景门控调用——后处理只在快照哈希变化时派发（天然"变更才触发"，满足拍板口径），对账回刷走 sync_single_record 全管线同样触发。
+- 坑与设计取舍：①延后后处理层是同步 Session，成员匹配不能用 `search_members_async`（需 AsyncSession），改走同步版 DAO + 纯函数匹配；②测试替身 SimpleNamespace 无 `__table__`，条件表达式构造字段字典时补 `__dict__` 回退；③前端 valueMap 用行内"内部值=选项文本"逗号分隔文本编辑（单行表格列内编辑量最小），保存解析回对象、回填反向生成；④config_service 的 13 处 E501 为 HEAD 存量（对照 HEAD ruff 验证），本次新增未引入新违规，不顺手修；⑤TabSourcePull 模板里既有 `ticketStatusOptions` 引用实际不在 provide 上下文中（隐性空下拉问题，与本需求无关不顺手修），回写配置块避开状态下拉（condition 用文本输入与群推送路由一致）。
+- 验证：新增 26 单测（配置归一化/跳过口径/条件/值转换/diff 防环/记录定位/dryRun/更新/新增/失败告警）全过；SN 拉取+对账回归 48 过；通知+契约 19 过；同步链路 34 过；ruff 新文件全过；web build:prod 过。
+- 部署欠账：服务端重启 + Web 重建 dist；**飞书后台须为应用开通目标表编辑权限**（现有拉取链路只读）；配置默认关，启用后在同步配置页 ServiceNow 分组配置并先跑演练。
+- 用户说明：web/public/docs/ticket-sync-automation.md 新增 6.7 节；history.md 已记。
+- 附带修复：POS toast 换行补漏——12-03 修弹窗（white-space:pre-wrap）时漏了 toast 通道（`core.js` toast 渲染的 `.toast` 无换行规则），error/success 轻提示多行内容挤成一行；`client_new/ui_web/static/css/app.css` .toast 补 pre-wrap+break-word（部署=客户端重打包）。
 
 ## [2026-12-03] FIX+FEAT | 飞书指令机器人识别修复 + 统计指令数据源语义/默认源（方案A）
 

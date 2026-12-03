@@ -513,6 +513,8 @@ class TicketSyncConfigService:
             # 对账段：按工单号反查 SN 真实状态，回刷"已离开拉取过滤范围"的失联工单
             # （queryOverride 过滤掉的单拉取链路永远看不到，靠对账闭环到终态）。详见对账子服务。
             "reconcile": cls.default_service_now_reconcile_config(),
+            # 回写段：SN 同步变更反向回写飞书多维表格（查到更新/查不到新增），默认关
+            "bitableWriteback": cls.default_service_now_bitable_writeback_config(),
         }
 
     @classmethod
@@ -588,6 +590,94 @@ class TicketSyncConfigService:
             if status_code and status_code not in legacy_statuses:
                 legacy_statuses.append(status_code)
         merged["legacyFinalStatuses"] = legacy_statuses
+        return merged
+
+    @classmethod
+    def default_service_now_bitable_writeback_config(cls) -> dict[str, Any]:
+        """
+        构建 ServiceNow 拉取回写多维表格（snowPull.bitableWriteback）默认配置。
+
+        场景：SN 同步产生的工单变更，反向回写到飞书多维表格——
+        按自定义字段（如工单编号列）反查目标记录，查到则按映射更新，查不到可新增。
+
+        :return: 回写配置默认值（总开关默认关，dryRun 默认开，灰度口径与对账段一致）。
+        """
+        return {
+            # 总开关：默认关（上线灰度用）
+            "enabled": False,
+            # 演练模式：true 只计算差异不真写（前端可看"将写入什么"），验证后再关
+            "dryRun": True,
+            # 目标表 appToken/tableId；留空时按独立配置优先、bitableCommon/feishuAuth 兜底合并
+            "appToken": "",
+            "tableId": "",
+            # 触发范围条件表达式（群推送同引擎）：空=全部同步变更单
+            "condition": "",
+            # 记录查找：mode=field_match 按自定义字段反查 | record_id 优先用工单已存记录ID（无则降级 field_match）
+            "lookup": {
+                "mode": "field_match",
+                # 反查用的多维表格字段名（如工单编号列标题）
+                "bitableField": "工单编号",
+                # 对应内部工单字段名（如 ticket_no）
+                "ticketField": "ticket_no",
+            },
+            # 反查不到记录时是否新增
+            "createWhenMissing": True,
+            # 字段映射：bitableField=表格列名；ticketField=内部工单字段；
+            # valueType=text/single_select/user/date（类型感知写入）；
+            # valueMap=内部值→表格选项文本（single_select 必配）；emailField=人员字段解析 open_id 用的邮箱来源字段
+            "fieldMappings": [],
+        }
+
+    @classmethod
+    def normalize_service_now_bitable_writeback_config(cls, value: Any) -> dict[str, Any]:
+        """
+        归一化 ServiceNow 回写多维表格配置（snowPull.bitableWriteback）。
+
+        :param value: 原始配置（可能为空或结构不完整）。
+        :return: 带默认值与类型约束的配置。
+        """
+        source = value if isinstance(value, dict) else {}
+        merged = {**cls.default_service_now_bitable_writeback_config(), **source}
+        merged["enabled"] = SyncUtil.to_bool(merged.get("enabled"), False)
+        merged["dryRun"] = SyncUtil.to_bool(merged.get("dryRun"), True)
+        merged["appToken"] = str(merged.get("appToken") or "").strip()
+        merged["tableId"] = str(merged.get("tableId") or "").strip()
+        merged["condition"] = str(merged.get("condition") or "").strip()
+        merged["createWhenMissing"] = SyncUtil.to_bool(merged.get("createWhenMissing"), True)
+        raw_lookup = merged.get("lookup") if isinstance(merged.get("lookup"), dict) else {}
+        lookup_mode = str(raw_lookup.get("mode") or "field_match").strip().lower()
+        merged["lookup"] = {
+            "mode": lookup_mode if lookup_mode in {"field_match", "record_id"} else "field_match",
+            "bitableField": str(raw_lookup.get("bitableField") or "工单编号").strip(),
+            "ticketField": str(raw_lookup.get("ticketField") or "ticket_no").strip(),
+        }
+        # 字段映射归一化：只保留表格列名与内部字段名齐全的行，valueType 限定枚举
+        raw_mappings = merged.get("fieldMappings") if isinstance(merged.get("fieldMappings"), list) else []
+        normalized_mappings: list[dict[str, Any]] = []
+        value_types = {"text", "single_select", "user", "date"}
+        for item in raw_mappings:
+            if not isinstance(item, dict):
+                continue
+            bitable_field = str(item.get("bitableField") or "").strip()
+            ticket_field = str(item.get("ticketField") or "").strip()
+            if not bitable_field or not ticket_field:
+                continue
+            value_type = str(item.get("valueType") or "text").strip().lower()
+            raw_value_map = item.get("valueMap") if isinstance(item.get("valueMap"), dict) else {}
+            value_map = {
+                str(key).strip(): str(val).strip()
+                for key, val in raw_value_map.items()
+                if str(key).strip() and str(val).strip()
+            }
+            normalized_mappings.append({
+                "bitableField": bitable_field,
+                "ticketField": ticket_field,
+                "valueType": value_type if value_type in value_types else "text",
+                "valueMap": value_map,
+                # 人员字段专用：open_id 解析用的邮箱来源内部字段（空则退回姓名匹配群成员缓存）
+                "emailField": str(item.get("emailField") or "").strip(),
+            })
+        merged["fieldMappings"] = normalized_mappings
         return merged
 
     # --- migrated from TicketSyncService._default_group_push_config ---
@@ -1707,6 +1797,10 @@ class TicketSyncConfigService:
         }
         # 对账段归一化（双轨：snowPull 来源全量回刷 / legacy 来源仅终态回刷）
         config["reconcile"] = cls.normalize_service_now_reconcile_config(config.get("reconcile"))
+        # 回写段归一化（SN 同步变更反向回写多维表格，默认关）
+        config["bitableWriteback"] = cls.normalize_service_now_bitable_writeback_config(
+            config.get("bitableWriteback")
+        )
         config.pop("automation", None)
         return config
 
