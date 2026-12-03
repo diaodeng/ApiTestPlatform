@@ -130,6 +130,7 @@ async def init_create_table():
     _ensure_ai_provider_preferred_executor_column()
     _ensure_ai_provider_observability_columns()
     _ensure_ticket_ai_analysis_token_columns()
+    _ensure_ticket_ai_analysis_resolved_ref_columns()
     _ensure_ai_analysis_error_code_columns()
     _ensure_ticket_ai_analysis_fingerprint_columns()
     _ensure_ticket_ai_analysis_active_lock()
@@ -883,6 +884,73 @@ def _ensure_ticket_ai_analysis_token_columns():
                 connection.execute(text(f"ALTER TABLE ticket_ai_analysis_task ADD COLUMN {column_name} {column_type}"))
     except Exception as exc:
         logger.warning(f"检查或升级 ticket_ai_analysis_task token 统计字段失败: {exc}")
+
+
+def _ensure_ticket_ai_analysis_resolved_ref_columns():
+    """
+    为 ticket_ai_analysis_task 补齐 ref 解析事实三列（2026-12-03 一期回传），兼容旧库。
+
+    Agent 回传本次实际使用的分支/tag（repoResolution），任务历史展示需要；
+    旧库无这三列时，ORM 全列查询会在启动阶段抛 Unknown column 并被 lifespan
+    兜底吞掉（表现为 generator didn't yield），故启动时自动补齐。
+    :return: 无
+    """
+    if DATABASE_BACKEND not in {"mysql", "sqlite"}:
+        return
+
+    column_specs = [
+        ("resolved_branch_name", "VARCHAR(200)", "实际使用的分支或tag（tag:名称）", "AFTER branch_name"),
+        ("resolved_ref_type", "VARCHAR(20)", "实际ref类型：branch/tag", "AFTER resolved_branch_name"),
+        (
+            "resolved_ref_source",
+            "VARCHAR(40)",
+            "实际ref来源：explicit/version_branch/version_tag/default",
+            "AFTER resolved_ref_type",
+        ),
+    ]
+
+    try:
+        with engine.begin() as connection:
+            if DATABASE_BACKEND == "mysql":
+                rows = (
+                    connection.execute(
+                        text(
+                            """
+                            SELECT COLUMN_NAME
+                            FROM information_schema.COLUMNS
+                            WHERE TABLE_SCHEMA = DATABASE()
+                              AND TABLE_NAME = 'ticket_ai_analysis_task'
+                            """
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
+                existing_columns = {str(row.get("COLUMN_NAME") or "") for row in rows}
+                for column_name, column_type, column_comment, column_position in column_specs:
+                    if column_name in existing_columns:
+                        continue
+                    logger.info(f"检测到 ticket_ai_analysis_task 缺少 {column_name} 列，自动补齐")
+                    connection.execute(
+                        text(
+                            f"""
+                            ALTER TABLE ticket_ai_analysis_task
+                            ADD COLUMN {column_name} {column_type} COMMENT '{column_comment}' {column_position}
+                            """
+                        )
+                    )
+                    existing_columns.add(column_name)
+                return
+
+            rows = connection.execute(text("PRAGMA table_info(ticket_ai_analysis_task)")).mappings().all()
+            existing_columns = {str(row.get("name") or "") for row in rows}
+            for column_name, column_type, _column_comment, _column_position in column_specs:
+                if column_name in existing_columns:
+                    continue
+                logger.info(f"检测到 sqlite ticket_ai_analysis_task.{column_name} 缺少，自动补齐")
+                connection.execute(text(f"ALTER TABLE ticket_ai_analysis_task ADD COLUMN {column_name} {column_type}"))
+    except Exception as exc:
+        logger.warning(f"检查或升级 ticket_ai_analysis_task ref 解析事实字段失败: {exc}")
 
 
 def _ensure_ai_analysis_error_code_columns():

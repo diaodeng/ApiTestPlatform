@@ -184,8 +184,11 @@ async def lifespan(app: FastAPI):
         await RedisUtil.close_redis_pool(app)
 
     except Exception:
+        # 启动异常必须完整记录并重新抛出：吞掉后 lifespan 生成器不会走到 yield，
+        # uvicorn 只报误导性的 "generator didn't yield"，真实异常只能翻 stdout。
         err = traceback.format_exc()
-        print("应用有异常", err)
+        logger.error(f"应用启动异常:\n{err}")
+        raise
 
 
 # 初始化FastAPI对象
