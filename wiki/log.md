@@ -4522,3 +4522,12 @@ updated: 2026-12-03
 - 坑：①测试桩裸 MagicMock 的 __int__ 返回 1——邮箱反查"命中"假系统用户，userId 槽位测试必须给 db.query...first() 打真实桩；②实现里 person_id == assignee_id 死分支（前置守卫已保证 assignee_id=0），测试暴露后删除；③sys_oper_log 不记自动化配置保存，配置变更时间线只能靠 config update_time 间接推断。
 - 验证：test_ticket_assignments.py 26 passed（新增 5 个重放用例）+ 相关面 37 passed + ruff 全净；服务器目标两单回读 current_assignee_id=3。
 - 部署欠账：服务端重启 + Web 重建 dist（文档更新）；阿里云端需同步部署本修复后才对新单生效（存量 12 条已修不依赖部署）。
+
+## 2026-12-03 日志查看器超长行交互优化（预览截断+按钮栏 sticky）
+
+- 现象：①工单日志查看器中一行超大（后端上下文单行截断阈值 100KB）时，预展示整段渲染把"展开完整内容"按钮顶到几十屏外，纵向滑多次才见按钮；点开后完整内容窗口又因太长找不到（用户体感"日志突然消失"）。②完整内容阅读区上下滚动查看时，复制/全宽/全屏/收起按钮栏跟着内容一起滚走。
+- 根因：①后端 MAX_CONTEXT_LINE_LENGTH=102400（ticket_log_service.py:75）上下文预览仍可能带 10 万字符，前端无二次限制；展开块渲染在视口外，且无自动定位。②展开块 .log-line-expanded-block 自身是 overflow:auto 滚动容器，头部按钮栏是普通 flex 行随内容滚动。
+- 改法（纯前端 LogViewerDialog.vue 单文件）：①contextDisplayLines 新增 CONTEXT_LINE_PREVIEW_LIMIT=2000 展示层截断（content 保留原值不影响高亮/复制语义，新字段 lineExpandable=后端截断||前端截断、expandSizeLabel 统一按钮大小标注），预览约一屏高度按钮紧跟尾部；不换行模式下按钮另加 position:sticky left:0，横向滚动时也钉在可视区。②expandLine 成功后 nextTick+scrollIntoView(smooth, start) 自动定位到完整内容窗口顶部（元素引用经 :ref 回调收集到 expandedBlockRefs Map）。③.log-line-expanded-header 改 sticky top:0 + 深色实底 + 负 margin 吸边 + 底部分隔线，滚动查看长内容按钮栏始终钉在阅读区顶部。
+- 契约确认：展开接口 read_line_content 后端不做截断返回完整原文（ticket_log_service.py:2609），前端预览截断行（2KB~100KB 区间）走同一展开流程无缺口；loadContext 重置 expandedLineMap 时 Map 引用残留无碍（key 不在 expandedLineMap 不渲染）。
+- 验证：npm run build:prod 构建通过；未做浏览器人工回归（预览截断效果/sticky 吸附/自动定位需人工在查看器内验证）。
+- 部署欠账：Web 重建 dist。

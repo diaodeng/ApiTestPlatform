@@ -293,8 +293,12 @@
             @keyup="handleContextSelection"
           >
           <template v-for="item in contextDisplayLines" :key="`${item.file}:${item.line}`">
-            <span class="log-context-line"><span class="log-context-line-no">{{ item.paddedLine }}</span><span v-if="item.contentTruncated && !isLineExpanded(item)" class="log-context-line-content"><template v-for="(part, partIndex) in item.parts" :key="partIndex"><mark v-if="part.highlight" :class="['log-context-highlight', part.highlightClass]">{{ part.text }}</mark><span v-else>{{ part.text }}</span></template> <button class="log-line-expand-btn" @click="expandLine(item)">展开完整内容（{{ formatFileSize(item.contentLength) }}）</button></span><span v-else-if="item.contentTruncated && isLineExpanded(item)" class="log-context-line-content log-context-line-content-ph">[已展开，见下方]</span><span v-else class="log-context-line-content"><template v-for="(part, partIndex) in item.parts" :key="partIndex"><mark v-if="part.highlight" :class="['log-context-highlight', part.highlightClass]">{{ part.text }}</mark><span v-else>{{ part.text }}</span></template></span></span>
-            <div v-if="item.contentTruncated && isLineExpanded(item)" :class="['log-line-expanded-block', { 'log-line-expanded-block-fullwidth': getExpandedMode(item) === 'fullwidth', 'log-line-expanded-block-fullscreen': getExpandedMode(item) === 'fullscreen' }]">
+            <span class="log-context-line"><span class="log-context-line-no">{{ item.paddedLine }}</span><span v-if="item.lineExpandable && !isLineExpanded(item)" class="log-context-line-content"><template v-for="(part, partIndex) in item.parts" :key="partIndex"><mark v-if="part.highlight" :class="['log-context-highlight', part.highlightClass]">{{ part.text }}</mark><span v-else>{{ part.text }}</span></template> <button class="log-line-expand-btn" @click="expandLine(item)">展开完整内容（{{ item.expandSizeLabel }}）</button></span><span v-else-if="item.lineExpandable && isLineExpanded(item)" class="log-context-line-content log-context-line-content-ph">[已展开，见下方]</span><span v-else class="log-context-line-content"><template v-for="(part, partIndex) in item.parts" :key="partIndex"><mark v-if="part.highlight" :class="['log-context-highlight', part.highlightClass]">{{ part.text }}</mark><span v-else>{{ part.text }}</span></template></span></span>
+            <div
+              v-if="item.lineExpandable && isLineExpanded(item)"
+              :ref="setExpandedBlockRef(item)"
+              :class="['log-line-expanded-block', { 'log-line-expanded-block-fullwidth': getExpandedMode(item) === 'fullwidth', 'log-line-expanded-block-fullscreen': getExpandedMode(item) === 'fullscreen' }]"
+            >
               <div class="log-line-expanded-header">
                 <span class="log-line-expanded-title">完整内容 · {{ item.file }}:{{ item.line }}</span>
                 <div class="log-line-expanded-actions">
@@ -546,19 +550,33 @@ const nativeHighlightSupported = computed(() =>
 const fileOptions = computed(() => availableFiles.value)
 
 // ── 上下文展示行 ──
+// 预展示截断阈值：后端单行上限 100KB 仍会撑出几十屏文本，导致"展开完整内容"按钮
+// 被推到很远处；前端再截到约一屏高度的字符量，按钮紧跟预览尾部，完整内容仍由展开接口获取
+const CONTEXT_LINE_PREVIEW_LIMIT = 2000
+
 const contextDisplayLines = computed(() => {
   const lines = context.value?.lines || []
-  return lines.map((item) => ({
-    file: item.file || context.value?.file || '',
-    line: item.line,
-    paddedLine: `${String(item.line).padStart(6, ' ')}  `,
-    content: item.content || '',
-    contentLength: item.contentLength || 0,
-    contentTruncated: item.contentTruncated || false,
-    parts: nativeHighlightSupported.value
-      ? [{ text: item.content || '', highlight: false }]
-      : splitHighlightParts(item.content || ''),
-  }))
+  return lines.map((item) => {
+    const rawContent = item.content || ''
+    // 展示层截断只影响预览渲染，content 保留原始值，复制与展开不受影响
+    const previewTruncated = rawContent.length > CONTEXT_LINE_PREVIEW_LIMIT
+    const previewContent = previewTruncated ? `${rawContent.slice(0, CONTEXT_LINE_PREVIEW_LIMIT)}…` : rawContent
+    return {
+      file: item.file || context.value?.file || '',
+      line: item.line,
+      paddedLine: `${String(item.line).padStart(6, ' ')}  `,
+      content: rawContent,
+      contentLength: item.contentLength || 0,
+      contentTruncated: item.contentTruncated || false,
+      // 是否需要走"展开完整内容"流程：后端截断行 或 前端预展示截断行
+      lineExpandable: item.contentTruncated || previewTruncated,
+      // 展开按钮上的大小标注：后端截断行用后端上报的原始长度，纯前端截断行用当前内容长度
+      expandSizeLabel: formatFileSize(item.contentTruncated ? (item.contentLength || 0) : rawContent.length),
+      parts: nativeHighlightSupported.value
+        ? [{ text: previewContent, highlight: false }]
+        : splitHighlightParts(previewContent),
+    }
+  })
 })
 
 // ── 超大行展开/收起状态 ──
@@ -611,6 +629,7 @@ function formatFileSize(bytes) {
 
 /**
  * 展开截断行，请求后端获取完整内容。
+ * 展开成功后自动滚动定位到完整内容窗口顶部，避免用户误以为内容"消失"。
  * @param {{ file: string, line: number }} item 上下文行
  * @returns {Promise<void>}
  */
@@ -628,10 +647,34 @@ async function expandLine(item) {
       line: item.line,
     })
     expandedLineMap.value = { ...expandedLineMap.value, [key]: typeof response === 'string' ? response : (response?.data || '') }
+    // 等待展开块渲染完成后滚动到其顶部，让用户能直接看到完整内容窗口
+    await nextTick()
+    const blockEl = expandedBlockRefs.value.get(key)
+    if (blockEl) {
+      blockEl.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
   } catch {
     // 加载失败时静默处理，不展开
   } finally {
     loadingLineSet.value.delete(key)
+  }
+}
+
+// ── 展开块元素引用：key -> DOM 元素，用于展开后滚动定位 ──
+const expandedBlockRefs = ref(new Map())
+
+/**
+ * 生成展开块动态 ref 收集函数。
+ * @param {{ file: string, line: number }} item 上下文行
+ * @returns {Function} 挂载到 :ref 的回调
+ */
+function setExpandedBlockRef(item) {
+  return (el) => {
+    if (el) {
+      expandedBlockRefs.value.set(expandedLineKey(item), el)
+    } else {
+      expandedBlockRefs.value.delete(expandedLineKey(item))
+    }
   }
 }
 
@@ -2085,8 +2128,12 @@ defineExpose({
   font-size: 11px;
 }
 
+/* 超大行展开按钮：行内 sticky 固定，横向滚动长预览时按钮始终停留在可视区内，
+   保证用户不需要横向滑屏也能点击展开 */
 .log-line-expand-btn {
   display: inline-block;
+  position: sticky;
+  left: 0;
   margin-left: 6px;
   padding: 1px 8px;
   border: 1px solid #f59e0b;
@@ -2144,6 +2191,16 @@ defineExpose({
   justify-content: space-between;
   gap: 12px;
   flex: none;
+  /* 按钮栏钉在展开块滚动容器顶部，滚动查看长内容时始终可见 */
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  /* 深色实底遮住从下方滚过的内容，避免文字与按钮重叠 */
+  background: #1e293b;
+  /* 与展开块内边距对齐，保证 sticky 静止时内容起始位置不变 */
+  margin: -12px -14px 0;
+  padding: 12px 14px;
+  border-bottom: 1px solid #334155;
 }
 
 .log-line-expanded-title {
