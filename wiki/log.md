@@ -4574,3 +4574,15 @@ updated: 2026-12-03
 - 改法：contentStyle 普通态 height 改 maxHeight（内容自适应、封顶 320px 内部滚动），全屏态不变；prop 注释同步为封顶口径。
 - 验证：npm run build:prod 构建通过。
 - 部署欠账：Web 重建 dist。
+
+## 2026-12-03 抓包代理 TLS 握手失败可见化（tls_failed 钩子旁路记录）
+
+- 现象：证书固定（certificate pinning）/应用不信任代理 CA 的连接，TLS 握手在代理内核失败，不产生 HTTPFlow，流量列表表现为"接口凭空消失"，用户无从得知"为什么抓不到"。分析报告三问题（loopback 抓包/请求 mock/失败原因记录）中的 C1 项。
+- 根因：mitmproxy 内部对握手失败会发 TlsFailedClientHook/TlsFailedServerHook（proxy/layers/tls.py on_handshake_error，错误文本写 conn.error），但客户端构建 DumpMaster 时 with_termlog=False 丢弃内部日志，且无 addon 消费这两个钩子。
+- 改法：①新增 tls_failure_monitor.py（TlsFailureMonitor addon）：tls_failed_client/tls_failed_server 两钩子旁路记录，目标信息 conn.sni 优先、address 兜底，失败原因取 conn.error（截断 500 字符），生成 method=TLS/status=0/is_tls_failed=True 占位 FlowItem，与 TcpMonitor 同一投递链路（事件类型 update，同 id 重入覆盖防刷屏）；②FlowItem 增 is_tls_failed 字段（asdict 序列化自动透传前端）；③helper_process 注册第四个监控 addon；④前端 mitm.js 四处：列表「TLS」警示徽标、canReplayFlow/btnSaveAsMock 禁用口径、详情总览加"TLS 失败"行。
+- 设计取舍：无开关直接记录（握手失败是异常现象，与 MockHandle.error 同口径）；响应体字段承载失败原因（与 TCP 占位行复用字段口径一致）；client/server 两阶段同连接合并为一行。
+- 钩子名确认手法：Hook.__init_subclass__ 驼峰转 snake（TlsFailedClientHook→tls_failed_client），勿猜。
+- 测试坑：mitmproxy.test.tflow 的 HTTPFlow 无 _context 属性（旧版本 API），Context 须手动 connection.Client(peername, sockname)+Options() 构造；client_new venv 无 pytest，用 uv run --with pytest。
+- 验证：test_tls_failure_monitor.py 6 passed（占位行字段/SNI 优先/阶段文案/空文本兜底/超长截断）+ mitm 域回归 41 passed + ruff 清零（helper_process 的 E402/F821/I001 为基线既有错误非本次引入）+ node --check mitm.js OK。
+- 关联定案（同会话分析结论，勿重查）：①loopback 抓不到=windows-redirector.exe 内核过滤串 `!loopback && ...` 显式排除（二进制实锤），A3 reverse 模式（占住原端口、默认全转发、mock 叠加可选）是替代路径，后端 mode 字符串原样透传理论可用，仅差前端下拉；②请求 mock 的"指定接口预设参数整体替换"现可用 modify_body 规则 `~u 接口|.*|@文件` 等价实现，功能化（请求侧 local_mock 对称规则）为二期候选。
+- 部署欠账：客户端重打包（helper 打包进 dist；纯客户端改动，无服务端/Agent 动作）。

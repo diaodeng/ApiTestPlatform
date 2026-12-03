@@ -30,6 +30,7 @@ from model.config import MitmProxyConfigModel
 from services.mitmproxy_service.mock_handle import MockHandle
 from services.mitmproxy_service.passthrough_domains import build_ignore_hosts
 from services.mitmproxy_service.tcp_monitor import TcpMonitor
+from services.mitmproxy_service.tls_failure_monitor import TlsFailureMonitor
 from services.mitmproxy_service.websocket_monitor import WebsocketMonitor
 from services.mitmproxy_service.runtime_config import RuntimeConfig
 from services.mitmproxy_service.windows_redirector_util import (
@@ -999,10 +1000,12 @@ class HelperRuntime:
             max_count=int(getattr(config, "live_flow_max_count", 0) or 0) or None,
             max_bytes=int(getattr(config, "live_flow_max_bytes_mb", 0) or 0) * 1024 * 1024 or None,
         )
-        # WebSocket 帧级监控 + 直通可见性 TCP 监控：旁路记录不影响转发，共用投递链路
+        # WebSocket 帧级监控 + 直通可见性 TCP 监控 + TLS 握手失败监控：
+        # 旁路记录不影响转发，共用投递链路
         ws_monitor = WebsocketMonitor(flow_dispatcher=self._dispatch_flow)
         tcp_monitor = TcpMonitor(flow_dispatcher=self._dispatch_flow)
-        master.addons.add(mock_handle, ws_monitor, tcp_monitor)
+        tls_failure_monitor = TlsFailureMonitor(flow_dispatcher=self._dispatch_flow)
+        master.addons.add(mock_handle, ws_monitor, tcp_monitor, tls_failure_monitor)
         self._mock_handle = mock_handle
         return master
 

@@ -670,6 +670,10 @@ export function mitmPage(mount) {
           f.is_tcp
             ? el("span", { class: "chip", text: "TCP", title: "直通连接（TLS 密文透传，未解密不可 Mock），字节数为透传量" })
             : "",
+          // TLS 握手失败标记：该连接未能解密（如证书固定/不信任代理证书），响应体列承载失败原因
+          f.is_tls_failed
+            ? el("span", { class: "chip warn", text: "TLS", title: "TLS 握手失败：连接未能解密，常见根因为应用不信任代理证书或证书固定；失败原因见详情响应 Body" })
+            : "",
           // 本地文件 Mock 命中标记：便于与远程 mock / 真实响应区分
           f.mock_source && f.mock_source.startsWith("local-file")
             ? el("span", { class: "chip", text: "本地", title: `本地文件 Mock：${f.mock_source}` })
@@ -1224,10 +1228,10 @@ export function mitmPage(mount) {
     const f = getSelected();
     const hasFlow = !!f;
     btnCopy.disabled = !hasFlow;
-    // 存为 Mock：需响应已到达、非 ws/非 TCP/非流式（与 helper 校验同口径，前置禁用减少必败点击）
+    // 存为 Mock：需响应已到达、非 ws/非 TCP/非 TLS 失败/非流式（与 helper 校验同口径，前置禁用减少必败点击）
     btnSaveAsMock.disabled = !hasFlow
       || f.status_code == null
-      || f.is_websocket || f.is_tcp
+      || f.is_websocket || f.is_tcp || f.is_tls_failed
       || f.request_streamed || f.response_streamed;
     clear(detailBody);
     markTab(detailTab);
@@ -1262,6 +1266,8 @@ export function mitmPage(mount) {
           ["响应类型", f.response_content_type],
           ["流式透传", (f.request_streamed || f.response_streamed) ? "是（Body 未缓冲，不可见）" : "-"],
           ["WebSocket", f.is_websocket ? `是（${f.ws_message_count || 0} 条消息）` : "-"],
+          // TLS 失败行：失败原因占满响应 Body 字段，总览行同步提示（正常 HTTP 行显示 -）
+          ["TLS 失败", f.is_tls_failed ? "是（握手未完成，连接未解密，原因见响应 Body）" : "-"],
         ]));
     } else if (detailTab === "request") {
       const cards = [
@@ -1423,9 +1429,9 @@ export function mitmPage(mount) {
    * @param {object} [targetFlow] 要放行的流量；缺省用当前选中项（详情区按钮场景）。
    *   列表行内按钮直接传该行流量，阶段取其 breakpoint_stage（请求/响应阶段暂停时后端已记录）。
    */
-  /** 判断流量是否可重放：仅 HTTP 流量；ws/TCP/流式透传不可重放（helper 侧 ClientPlayback 也会原生拒绝）。 */
+  /** 判断流量是否可重放：仅 HTTP 流量；ws/TCP/TLS 失败/流式透传不可重放（helper 侧 ClientPlayback 也会原生拒绝）。 */
   function canReplayFlow(f) {
-    return !f.is_websocket && !f.is_tcp && !f.request_streamed && !f.response_streamed;
+    return !f.is_websocket && !f.is_tcp && !f.is_tls_failed && !f.request_streamed && !f.response_streamed;
   }
 
   /** 行内重放：复制该流量请求重新发送给服务器（Client Replay），结果为新流量记录。 */
@@ -1433,7 +1439,7 @@ export function mitmPage(mount) {
     const f = targetFlow || getSelected();
     if (!f) return;
     if (!canReplayFlow(f)) {
-      toast("该流量不支持重放（WebSocket/TCP/流式透传流量不可重放）", "error");
+      toast("该流量不支持重放（WebSocket/TCP/TLS失败/流式透传流量不可重放）", "error");
       return;
     }
     const res = await call("mitm", "replay_flow", f.id);

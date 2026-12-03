@@ -52,3 +52,6 @@ class FlowItem:
     flow_filtered: bool = False
     # TCP 直通占位标记：passthrough_tcp_visible 开启时直通连接以 TCP 行展示（密文透传）
     is_tcp: bool = False
+    # TLS 握手失败占位标记：True 表示该行是握手失败记录（不可重放/不可存 Mock，
+    # 响应体字段承载失败原因，UI 显示「TLS」徽标）
+    is_tls_failed: bool = False
