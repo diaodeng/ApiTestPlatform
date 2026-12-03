@@ -1464,6 +1464,18 @@ class TicketAiAnalysisService:
             )
         slim_context = dict(context_payload) if isinstance(context_payload, dict) else {}
         slim_context.pop("ticket", None)
+        # 顶层 mapping 注入版本号：与 context.mapping.versionKey 同源（context 构建时已注入），
+        # Agent 端仓库分支智能解析直接读顶层 mapping.versionKey，不必解析嵌套 context。
+        top_mapping_payload = TicketAiAnalysisService._json_safe_value(
+            CamelCaseUtil.transform_result(mapping)
+        )
+        top_version_key = ""
+        if isinstance(context_payload, dict):
+            context_mapping = context_payload.get("mapping")
+            if isinstance(context_mapping, dict):
+                top_version_key = str(context_mapping.get("versionKey") or "").strip()
+        if top_version_key:
+            top_mapping_payload["versionKey"] = top_version_key
         payload = {
             "requestType": TstepTypeEnum.ai_analysis.value,
             "command": "run_ticket_ai_analysis",
@@ -1471,7 +1483,7 @@ class TicketAiAnalysisService:
             "ticketId": ticket.ticket_id,
             "projectId": ticket.project_id,
             "ticketNo": ticket.ticket_no,
-            "mapping": TicketAiAnalysisService._json_safe_value(CamelCaseUtil.transform_result(mapping)),
+            "mapping": top_mapping_payload,
             "context": TicketAiAnalysisService._json_safe_value(slim_context),
             "ticket": slim_ticket_payload,
             "timeline": TicketAiAnalysisService._json_safe_value(timeline_payload),
@@ -2146,6 +2158,13 @@ class TicketAiAnalysisService:
                 "requestedBeginTime": request_begin_time,
                 "requestedEndTime": request_end_time,
             }
+        # 版本号注入 mapping 下发载荷：Agent 端按版本号智能匹配分支/tag 依赖此字段，
+        # 历史上 mapping 直接由 ORM transform，永远不含 versionKey，导致 Agent 的
+        # "版本:" 提示词行与任务快照 versionKey 恒为空。恢复链路读 context.json 天然带回。
+        mapping_payload = cls._json_safe_value(CamelCaseUtil.transform_result(mapping))
+        version_key = cls._get_version_key(db, mapping.version_id)
+        if version_key:
+            mapping_payload["versionKey"] = version_key
         return {
             "ticket": ticket_payload,
             "timeline": cls._json_safe_value(CamelCaseUtil.transform_result(timeline_payload)),
@@ -2156,7 +2175,7 @@ class TicketAiAnalysisService:
             "similarAnalysis": cls._json_safe_value(similar_analysis),
             "latestLogPull": cls._json_safe_value(latest_log_summary),
             "sourceLogPull": cls._json_safe_value(log_content_payload),
-            "mapping": cls._json_safe_value(CamelCaseUtil.transform_result(mapping)),
+            "mapping": mapping_payload,
             "sourceLogPullRecordId": source_log_record_id,
             "sourceLogViewMode": source_log_view_mode,
             "logAnalysisMode": log_options["mode"],
@@ -2652,7 +2671,7 @@ class TicketAiAnalysisService:
 - 项目: {mapping.project_name}
 - 版本: {version_key}
 - 仓库地址: {mapping.repo_url}
-- 分支: {mapping.branch_name}
+- 分支: {mapping.branch_name or f"按版本号 {version_key} 自动匹配远端分支/tag，无匹配时用默认分支"}
 - 本地仓库路径: {mapping.local_repo_path}
         - 说明: 如果 Agent 本地配置中提供了本地仓库路径或工作区根目录，则以 Agent 本地配置为准；
           映射中的路径仅保留兼容和审计用途.
@@ -6511,6 +6530,13 @@ class TicketAiAnalysisService:
                 "requestedBeginTime": request_begin_time,
                 "requestedEndTime": request_end_time,
             }
+        # 版本号注入 mapping 下发载荷：Agent 端按版本号智能匹配分支/tag 依赖此字段，
+        # 历史上 mapping 直接由 ORM transform，永远不含 versionKey，导致 Agent 的
+        # "版本:" 提示词行与任务快照 versionKey 恒为空。恢复链路读 context.json 天然带回。
+        mapping_payload = cls._json_safe_value(CamelCaseUtil.transform_result(mapping))
+        version_key = await cls._get_version_key_async(db, mapping.version_id)
+        if version_key:
+            mapping_payload["versionKey"] = version_key
         return {
             "ticket": ticket_payload,
             "timeline": cls._json_safe_value(CamelCaseUtil.transform_result(timeline_payload)),
@@ -6521,7 +6547,7 @@ class TicketAiAnalysisService:
             "similarAnalysis": cls._json_safe_value(similar_analysis),
             "latestLogPull": cls._json_safe_value(latest_log_summary),
             "sourceLogPull": cls._json_safe_value(log_content_payload),
-            "mapping": cls._json_safe_value(CamelCaseUtil.transform_result(mapping)),
+            "mapping": mapping_payload,
             "sourceLogPullRecordId": source_log_record_id,
             "sourceLogViewMode": source_log_view_mode,
             "logAnalysisMode": log_options["mode"],

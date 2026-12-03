@@ -8,6 +8,33 @@ updated: 2026-12-03
 
 # 操作日志
 
+## [2026-12-03] FEAT | AI 仓库映射分支智能匹配 + tag 支持（方案A）
+
+- 背景：仓库映射每版本手工建+手填分支，维护成本高；两条拉代码链路只认分支（候选仓 fetch 显式 --no-tags、POS 主仓 worktree 强校验分支名）不支持 tag。用户拍板方案A（Agent 运行时智能解析）+tag 支持，方案B（服务端自动生成映射）二期。
+- 关键前置发现：服务端下发 mapping 由 ORM 直接 transform，**versionKey 从未下发**——Agent prompt"版本:"行恒为空、任务快照 versionKey 死字段恒 None。修复优先于智能匹配本身。
+- 实现：①服务端 `_build_context_payload` 同步/异步两版 return 前注入 versionKey（查版本中心，查不到不注入保持无键）+ `_build_agent_request_payload` 顶层 mapping 同源注入；②Agent 新文件 `services/ticket_ai_repos/branch_resolver.py`（parse_ref_spec/normalize_version_token/match_version_ref 四级档位/list_remote_refs 真实 ls-remote/resolve_ref_for_version 失败降级不抛）；③主解析链路 ref 解析前置+tag 路径独立编排 `_resolve_tag_runtime_settings`（worktree add --detach+tag_ 前缀目录隔离+_ensure_repo_tag_matches HEAD==tag^{} 校验，绕开 detached HEAD 分支校验抛错点）；④审计 resolvedRefType/Source/Note 回写 mapping 与 request.snapshot.json；⑤前端映射分支改选填+文案。
+- 定案口径：智能匹配仅分支留空时触发（显式指定含 tag: 完全按手填，存量零变化）；分支优先 tag 兜底；tag: 前缀约定免加表字段免迁移 SQL。
+- 兼容：新服务端+旧 Agent（多余键忽略）、旧服务端+新 Agent（versionKey 空→回退默认分支不失败）双向安全；候选仓链路本次未动（二期）。
+- 测试：server 新增 test_ticket_ai_context_version_key_injection.py 4 过（内存 SQLite 建表模式，注意 `_build_context_payload_async` 内有防御性 db.refresh——transient 对象直接 InvalidRequestError，测试必须真实入库实体；AsyncMock 处理 async 检索桩）；client_new 新增 test_ai_repo_branch_resolution.py 18 过（真实本地 bare 远端+worktree 端到端，含 detached HEAD 校验断言），回归 test_ai_repo_root_resolution/p0_resolve_settings_threaded/test_ticket_ai_candidate_repos 38 过；server ruff 净（全量 483 错误为存量与本次无关，干净树同数）。
+- 教训：①大文件同步/异步双版本并存的方法（本文件 `_build_context_payload` 与 `_async` 逐行对齐）Edit 工具锚点会双命中，按行号脚本注入更稳；②git stash 往返验证存量 ruff 错误时要确认 pop 后改动完好（本次 diff 复核无丢失）；③pytest-asyncio 的 AsyncMock 才能正确处理 async 方法桩，side_effect 返回 coroutine 会 'coroutine object is not iterable'。
+- 部署欠账：服务端重启 + Agent 重打包 + Web 重建 dist。设计文档 `wiki/features/ticket-ai-repo-branch-auto-resolve.md`；用户说明 `web/public/docs/ticket_ai_repo_mapping.md`（新增"分支智能匹配"节）。
+
+## [2026-12-03] OPS | 阿里云环境部署：补齐 12-03 三个提交（轻量AI意图识别/评论时间线注入/图片识别协议放行）
+
+- 范围：服务器代码基线实为 855eaa16（12-02），落后 0d7eb04d / cf4d30e0 / fa917bc8 三个提交；DB 无新迁移（sys_user_auth 早已建、新配置走 automation JSON 嵌套键非独立 sys_config 键）；pillow 为本地 Agent 插件依赖，服务端代码无 PIL 实引用，未装。
+- 执行：本地 `npm run build:prod` → dist.tar.gz（16MB）；后端按 `git diff --name-only 855eaa16..HEAD -- server/` 出 18 文件清单（13 服务+5 测试）打包 scp；服务器端备份原文件到 /tmp/aliyun_bak_1203 后覆盖，py_compile 全过（PYTHONDONTWRITEBYTECODE=1 绕过 root 属主 pycache 无权限写问题）；前端 vueapp 清空（保留 config.js）后解压还原；sudo supervisorctl restart fastapi celery-worker celery-beat 三件套一起重启。
+- 坑：①tar 包内路径带 `server/` 前缀，直接在 ~/qtr/api 解压会嵌套成 `server/` 子目录不覆盖目标——须 `--strip-components=1`；②远端手动 python 导日志目录 PermissionError 属预期（服务日志 root 属主），不代表服务异常；③服务路由挂根路径无 /api 前缀（caddy handle_path /prod-api/* 剥前缀反代 9099），直测 9099 时 /api/xxx 404 是路径错不是服务挂。
+- 验证：supervisor 三服务 RUNNING；https 首页 200 且新 hash（index.Chl7S1ot.js）已生效；/prod-api/captchaImage 200、login 422（参数校验正常响应）；Lark WS 重连、celery ready、err 日志无新增 traceback（sqlglot 报错为 11-28 旧 mtime 残留）。
+- 部署欠账：无。服务器 /tmp 部署包与 vueapp_config.js.bak 已清，备份 /tmp/aliyun_bak_1203 保留。
+
+## [2026-12-03] OPS | prod→阿里云配置同步：门店+29/版本+2/常用SQL+22
+
+- 背景：用户问两环境日志拉取门店配置/版本映射/版本管理/常用SQL差异。只读diff结论：门店配置 prod 13968 vs 阿里云 13939（prod独有29条=PROD 28+UAT 1，全部 12-02 大数据同步任务新增的 Guardian 印尼/SG 新店）；版本表 84 vs 82（prod独有 ID-印尼 1.1.9.0、WE-惠康 1.4.1.6，12-02 新增 confirmed）；共有 82 条版本字段零差异；商户→项目映射完全一致；unidata_sql_snippet 阿里云表存在但 0 行（prod 22 条 HNB/HK711/SG 优惠券报表、审计、礼券核销等）。
+- 执行：三表幂等 INSERT IGNORE（id/version_id/snippet_id 保留 prod 原雪花主键），SSH 直插阿里云 apitest 库（.env.dev 读密码），53 条一次执行成功；复验 ticket_version=84、store_config=13968、sql_snippet=22，抽样门店 5 条新行在位。服务器端 /tmp/sync_aliyun.sql 已删，本地导出临时文件已删。
+- 关键事实：门店/版本两表 prod 侧均有自动同步机制（大数据 storeSync + 工单版本自动发现），阿里云缺量系其同步任务未跑或快照旧——本次为一次性补齐，后续还会漂移，根治需排查阿里云侧任务注册与执行。SQL 片段 create_by 归属：panda 在阿里云 sys_user 存在，jiqing.shi 不存在（snippet 1 归属显示缺失，数据不丢，其注册同名账号后自然接上）。
+- 教训：SSH 内嵌 mysql 复杂引号（$()嵌套+单双引号转义）是翻车高发区——本次门店导出首次因引号丢失输出 0 行，改外层单引号包裹+0x7C 十六进制分隔符绕过；OB 查询 timeout（4012）时不要硬调 SQL，改拉全量到本地 python 过滤更稳。
+- 部署欠账：无（数据同步即时生效）；阿里云侧门店/版本自动同步任务执行情况待排查（防再漂移）。
+
 ## [2026-12-03] FIX | 图片识别视觉协议放行 openai_responses（prod 948 条 unsupported 复活）
 
 - 背景：方案C实施后用户要求实测。实测结果**推翻旧结论**——openai_com（api-ai.dmall.com，api_protocol=openai_responses）经网关 chat 风格透传（glm-5.3-flash-zp/qwen3.8-flash-ali/deepseek-v4.1-flash-1017-ali 三模型）视觉全部成功，工单截图文字逐字精确识别；`/responses` 端点官方 `input_image` 格式同样可用（detail=high，图 98 token）；deepseek_self(chat 协议) deepseek-v4-flash 可用；zhipu_self GLM-4.7-Flash 明确拒绝（HTTP400 content.type 仅 text）。11-23 判"responses 不支持"系旧版网关限制，现已升级——prod 948 条 VISION_UNSUPPORTED 是服务端硬编码拦截所致，非网关问题。

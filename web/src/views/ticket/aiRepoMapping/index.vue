@@ -31,7 +31,9 @@
       <el-table-column label="项目" prop="projectName" min-width="180" show-overflow-tooltip />
       <el-table-column label="版本号" prop="versionKey" width="150" show-overflow-tooltip />
       <el-table-column label="仓库地址" prop="repoUrl" min-width="240" show-overflow-tooltip />
-      <el-table-column label="分支" prop="branchName" width="180" show-overflow-tooltip />
+      <el-table-column label="分支/tag" width="180" show-overflow-tooltip>
+        <template #default="scope">{{ scope.row.branchName || '按版本号自动匹配' }}</template>
+      </el-table-column>
       <el-table-column label="本地仓库" prop="localRepoPath" min-width="180" show-overflow-tooltip />
       <el-table-column label="默认" width="90" align="center">
         <template #default="scope">
@@ -109,8 +111,8 @@
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="分支名称" prop="branchName">
-              <el-input v-model="form.branchName" placeholder="例如 release/2.1.3" />
+            <el-form-item label="分支/tag" prop="branchName">
+              <el-input v-model="form.branchName" placeholder="留空=按版本号自动匹配；可填分支如 release/2.1.3 或 tag 如 tag:v2.1.3" />
             </el-form-item>
           </el-col>
           <el-col :span="24">
@@ -193,7 +195,7 @@ const rules = {
   projectId: [{ required: true, message: '请选择项目', trigger: 'change' }],
   versionId: [{ required: true, message: '请选择版本中心版本', trigger: 'change' }],
   repoUrl: [{ required: true, message: '仓库地址不能为空', trigger: 'blur' }],
-  branchName: [{ required: true, message: '分支名称不能为空', trigger: 'blur' }]
+  branchName: [{ max: 200, message: '分支/tag 名称不能超过 200 字符', trigger: 'blur' }]
 }
 
 const dialogTitle = computed(() => (isEdit.value ? '修改仓库映射' : '新增仓库映射'))

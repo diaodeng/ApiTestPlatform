@@ -30,6 +30,7 @@ from services.backend_log_evidence_prefetch import BackendLogEvidencePrefetchSer
 from services.ticket_ai_codex_config_service import TicketAiCodexConfigService
 from services.ticket_ai_observability_service import TicketAiObservabilityService
 from services.ticket_ai_result_schema_service import TicketAiResultSchemaService
+from services.ticket_ai_repos.branch_resolver import RefResolution, resolve_ref_for_version
 from services.ticket_ai_repos.candidate_repo_service import CandidateRepoService
 from utils.common import get_client_root_dir
 from utils.json_repair import repair_json_text
@@ -2676,6 +2677,96 @@ class TicketAiAnalysisService:
         return current
 
     @classmethod
+    def _ensure_repo_tag_matches(cls, repo_path: Path, expected_tag: str) -> str:
+        """
+        校验 tag worktree 的 HEAD 提交与目标 tag 指向一致（tag worktree 必然 detached HEAD，
+        不能走 _ensure_repo_branch_matches 的分支名校验）。
+        :param repo_path: worktree 目录。
+        :param expected_tag: 期望 tag 名。
+        :return: 审计用 ref 标识（tag:<name>）。
+        """
+        expected = str(expected_tag or "").strip()
+        if not expected:
+            raise RuntimeError("仓库映射 tag 名称为空，无法校验 AI 分析代码版本")
+        if not repo_path.exists():
+            raise FileNotFoundError(f"本地仓库路径不存在: {repo_path}")
+        head_commit = cls._run_git_command(["rev-parse", "HEAD"], cwd=repo_path).stdout.strip().lower()
+        tag_commit = cls._run_git_command(
+            ["rev-parse", f"refs/tags/{expected}^{{commit}}"], cwd=repo_path
+        ).stdout.strip().lower()
+        if not head_commit or not tag_commit or head_commit != tag_commit:
+            raise RuntimeError(
+                "本地仓库 HEAD 与工单映射 tag 不一致，已停止 AI 分析。"
+                f"期望 tag: {expected}; HEAD: {head_commit[:12]}; tag提交: {tag_commit[:12]}; localRepoPath: {repo_path}"
+            )
+        return f"tag:{expected}"
+
+    @classmethod
+    def _ensure_local_tag_worktree(cls, *, workspace_root: Path, source_repo_path: Path, tag_name: str) -> Path:
+        """
+        基于本地仓库创建 tag 固定的 detached HEAD worktree。
+
+        与分支 worktree 的差异：tag 不能 checkout 为分支，只能 `worktree add --detach`；
+        本地无该 tag 时先 `fetch origin tag <name>` 再派生。目录与分支 worktree 分离
+        （tag_<name> 前缀），避免分支/tag 同名时复用错目录。
+        :param workspace_root: AI 工作区根目录。
+        :param source_repo_path: 本地源仓库目录。
+        :param tag_name: tag 名称。
+        :return: worktree 目录。
+        """
+        expected_tag = cls._normalize_branch_name(tag_name)
+        if not expected_tag:
+            raise RuntimeError("仓库映射 tag 名称为空，无法基于本地仓库创建 worktree")
+        if not source_repo_path.exists():
+            raise FileNotFoundError(f"本地仓库路径不存在: {source_repo_path}")
+        worktree_path = cls._local_tag_worktree_path(workspace_root, source_repo_path, expected_tag)
+        if worktree_path.exists():
+            cls._ensure_repo_tag_matches(worktree_path, expected_tag)
+            return worktree_path
+        worktree_path.parent.mkdir(parents=True, exist_ok=True)
+        # 本地仓库无该 tag 时先有界 fetch（tag 指向不变，重复 fetch 幂等）
+        local_tag_check = cls._run_git_command(
+            ["show-ref", "--verify", f"refs/tags/{expected_tag}"],
+            cwd=source_repo_path,
+            check=False,
+        )
+        if local_tag_check.returncode != 0:
+            fetch_result = cls._run_git_command(
+                ["fetch", "origin", "tag", expected_tag],
+                cwd=source_repo_path,
+                timeout_sec=600,
+                check=False,
+            )
+            if fetch_result.returncode != 0:
+                detail = (fetch_result.stderr or fetch_result.stdout or "").strip()
+                raise RuntimeError(
+                    f"基于本地仓库创建 tag worktree 前拉取远端 tag 失败: "
+                    f"tag={expected_tag}, source_repo_path={source_repo_path}, detail={detail}"
+                )
+        logger.info(f"基于映射本地仓库创建 AI 分析 tag worktree: tag={expected_tag}, path={worktree_path}")
+        cls._run_git_command(
+            ["worktree", "add", "--detach", str(worktree_path), f"refs/tags/{expected_tag}"],
+            cwd=source_repo_path,
+            timeout_sec=900,
+        )
+        cls._ensure_repo_tag_matches(worktree_path, expected_tag)
+        return worktree_path
+
+    @classmethod
+    def _local_tag_worktree_path(cls, workspace_root: Path, source_repo_path: Path, tag_name: str) -> Path:
+        """
+        tag worktree 目录：与分支 worktree（_local_worktree_path）同根但独立子目录，
+        路径段加 tag_ 前缀，防止分支/tag 同名时复用错目录。
+        :param workspace_root: AI 工作区根目录。
+        :param source_repo_path: 本地源仓库目录。
+        :param tag_name: tag 名称。
+        :return: worktree 目录。
+        """
+        safe_repo = cls._sanitize_path_segment(str(source_repo_path.resolve()).replace(":", "_").replace("\\", "_"), "repo")
+        safe_tag = cls._sanitize_path_segment(cls._normalize_branch_name(tag_name).replace("/", "_"), "tag")
+        return workspace_root / "repo_worktrees" / "local" / safe_repo / f"tag_{safe_tag}"
+
+    @classmethod
     def _find_registered_worktree_by_branch(cls, repo_path: Path, expected_branch: str) -> Path | None:
         """
         从当前 Git 仓库已登记的 worktree 中查找指定分支目录。
@@ -4188,6 +4279,17 @@ class TicketAiAnalysisService:
         resolved_workspace_root = workspace_root or mapping.get("workspaceRoot") or mapping.get("workspace_root") or ""
         fallback_workspace_root = str(Path(workspace_path).parent.parent)
         resolved_source_logs_path = source_logs_path or str(Path(workspace_path) / "source_logs")
+        # 分支行展示解析后的实际 ref（智能匹配/tag 场景与原始 branchName 不同）；
+        # 分支来源透出审计信息，AI 与人工排障都能知道 ref 是怎么选出来的。
+        resolved_ref_name = str(mapping.get("resolvedBranchName") or "").strip()
+        display_ref = resolved_ref_name or mapping.get("branchName") or mapping.get("branch_name") or ""
+        ref_source = str(mapping.get("resolvedRefSource") or "").strip()
+        ref_source_label = {
+            "explicit": "映射显式指定",
+            "version_branch": "按版本号自动匹配分支",
+            "version_tag": "按版本号自动匹配tag",
+            "default": "未匹配到版本分支，使用默认分支",
+        }.get(ref_source, "")
         # 结果结构约定文本：与服务端 _build_prompt 同口径，从任务 schema 动态生成
         # "元素为对象的数组字段"契约（仅服务端未下发 prompt 的兜底分支会走到这里）。
         result_contract_text = ""
@@ -4208,11 +4310,11 @@ class TicketAiAnalysisService:
 - 项目: {mapping.get("projectName") or mapping.get("project_name") or ""}
 - 版本: {mapping.get("versionKey") or mapping.get("version_key") or ""}
 - 仓库地址: {mapping.get("repoUrl") or mapping.get("repo_url") or ""}
-- 分支: {mapping.get("branchName") or mapping.get("branch_name") or ""}
+- 分支/版本ref: {display_ref}{f"（{ref_source_label}）" if ref_source_label else ""}
 - 本地仓库路径: {mapping.get("localRepoPath") or mapping.get("local_repo_path") or ""}
 - 实际分析代码目录: {resolved_repo_path}
 - 工作区根目录: {resolved_workspace_root or fallback_workspace_root}
-- 说明: Agent 启动 Worker 前会校验实际分析代码目录的当前分支必须等于上面的分支；如果映射未提供 localRepoPath，则会在工作区下创建固定 Git worktree 后再执行。
+- 说明: Agent 启动 Worker 前会校验实际分析代码目录的分支或 tag 与上面一致；如果映射未提供 localRepoPath，则会在工作区下创建固定 Git worktree 后再执行。
 
 工单要求:
 1. 只做分析，不修改代码、不提交代码。
@@ -4308,12 +4410,37 @@ class TicketAiAnalysisService:
             workspace_root = get_client_root_dir() / "storage" / "ticket_ai_analysis"
 
         workspace_root.mkdir(parents=True, exist_ok=True)
-        branch_name = cls._normalize_branch_name(mapping.get("branchName") or mapping.get("branch_name"))
         repo_url_raw = str(mapping.get("repoUrl") or mapping.get("repo_url") or "").strip()
         # git 操作统一走 HTTP 形式地址：本机凭据管理器只存 HTTP 域凭证，SSH key 未在 GitLab 登记。
         # 归一结果只用于本次解析与 git 操作，不回写映射表。
         repo_url = cls._normalize_git_http_url(repo_url_raw)
         repo_path_text = str(mapping.get("localRepoPath") or mapping.get("local_repo_path") or "").strip()
+        version_key = str(mapping.get("versionKey") or mapping.get("version_key") or "").strip()
+
+        # Ref 解析前置（2026-12-03 方案A）：branchName 留空时按版本号智能匹配远端分支/tag，
+        # 显式手填（含 tag: 前缀）原样使用，行为与历史完全一致。解析失败降级默认分支不判失败。
+        ls_remote_target: Path | str = repo_url if repo_url else repo_path_text
+        ref_resolution: RefResolution = resolve_ref_for_version(
+            branch_name_raw=mapping.get("branchName") or mapping.get("branch_name"),
+            version_key=version_key,
+            ls_remote_target=ls_remote_target or None,
+        )
+        # 审计回写：resolvedRefType/resolvedRefSource 随 request.snapshot.json 落盘，
+        # 分析日志可追溯"分支是怎么选出来的"。
+        mapping["resolvedRefType"] = ref_resolution.ref_type
+        mapping["resolvedRefSource"] = ref_resolution.source
+        if ref_resolution.note:
+            mapping["resolvedRefNote"] = ref_resolution.note
+        if ref_resolution.ref_type == "tag":
+            # tag 路径：worktree 必然 detached HEAD，走独立的 tag 目录/校验/fetch 逻辑。
+            return cls._resolve_tag_runtime_settings(
+                workspace_root=workspace_root,
+                mapping=mapping,
+                repo_url=repo_url,
+                repo_path_text=repo_path_text,
+                tag_name=ref_resolution.name,
+            )
+        branch_name = cls._normalize_branch_name(ref_resolution.name)
 
         # 优先级①：Agent 本地仓库根目录推导（ticket_ai_local_repo_path 配置的根目录下
         # 按 repoUrl 末段仓库名匹配同名目录，或根目录本身即为该仓库）。仓库路径属于
@@ -4407,6 +4534,133 @@ class TicketAiAnalysisService:
         mapping["resolvedLocalRepoPath"] = str(repo_path)
         mapping["resolvedBranchName"] = current_branch
         return workspace_root, repo_path, current_branch
+
+    @classmethod
+    def _resolve_tag_runtime_settings(
+        cls,
+        *,
+        workspace_root: Path,
+        mapping: dict[str, Any],
+        repo_url: str,
+        repo_path_text: str,
+        tag_name: str,
+    ) -> tuple[Path, Path, str]:
+        """
+        tag 场景的运行目录编排（与分支路径的三级优先级平行）。
+
+        与分支路径的差异：
+        - 校验用 _ensure_repo_tag_matches（HEAD 提交 == tag 提交），不走分支名校验；
+        - worktree 目录带 tag_ 前缀独立存放，避免分支/tag 同名冲突；
+        - 返回的 current_branch 实际为 `tag:<名称>`，prompt 与快照语义保持"分支/ref"。
+
+        :param workspace_root: AI 工作区根目录。
+        :param mapping: 仓库映射 dict（回写 resolvedLocalRepoPath/resolvedBranchName）。
+        :param repo_url: 归一为 HTTP 的仓库地址。
+        :param repo_path_text: 服务端映射下发的本地仓库路径（可为空）。
+        :param tag_name: 已解析的 tag 名称（显式 tag: 前缀或按版本号匹配）。
+        :return: (工作区根目录, 实际仓库路径, ref 标识 tag:<名称>)
+        """
+        current_ref = f"tag:{tag_name}"
+
+        # 优先级①：Agent 本地仓库根目录推导（与分支路径同一匹配规则）。
+        root_repo_path = cls._resolve_local_repo_from_root(repo_url=repo_url, branch_name=current_ref)
+        if root_repo_path is not None:
+            repo_path = cls._ensure_local_tag_worktree(
+                workspace_root=workspace_root,
+                source_repo_path=root_repo_path,
+                tag_name=tag_name,
+            )
+            current_ref = cls._ensure_repo_tag_matches(repo_path, tag_name)
+            mapping["resolvedLocalRepoPath"] = str(repo_path)
+            mapping["resolvedBranchName"] = current_ref
+            return workspace_root, repo_path, current_ref
+
+        # 优先级②：服务端映射 localRepoPath 兜底。
+        if repo_path_text:
+            source_repo_path = Path(repo_path_text).expanduser()
+            if not source_repo_path.is_absolute():
+                source_repo_path = source_repo_path.resolve()
+            repo_path = cls._ensure_local_tag_worktree(
+                workspace_root=workspace_root,
+                source_repo_path=source_repo_path,
+                tag_name=tag_name,
+            )
+            current_ref = cls._ensure_repo_tag_matches(repo_path, tag_name)
+            mapping["resolvedLocalRepoPath"] = str(repo_path)
+            mapping["resolvedBranchName"] = current_ref
+            return workspace_root, repo_path, current_ref
+
+        # 优先级③：bare clone 兜底——clone bare 缓存后派生 tag worktree。
+        if not repo_url:
+            raise RuntimeError("tag 场景缺少仓库地址与本地仓库路径，无法准备代码目录")
+        cache_dir = cls._repo_cache_dir(workspace_root, repo_url)
+        cache_dir.parent.mkdir(parents=True, exist_ok=True)
+        if not cache_dir.exists():
+            logger.info(f"AI 分析 tag worktree 缺失，开始克隆 bare 仓库: repo_url={repo_url}, cache_dir={cache_dir}")
+            try:
+                cls._run_git_command(["clone", "--bare", repo_url, str(cache_dir)], timeout_sec=1800)
+            except Exception as clone_exc:
+                raise RuntimeError(
+                    f"自动克隆仓库失败: repo_url={repo_url}。"
+                    f"请在 Agent 本地仓库根目录预先 clone 该仓库（如 git clone {repo_url}），"
+                    f"并在 Agent 配置中将仓库根目录指向其父目录；"
+                    f"或检查本机凭据管理器中该 GitLab 域（{repo_url.split('//')[-1].split('/')[0]}）的凭证是否有效。"
+                    f"原始错误: {clone_exc}"
+                ) from clone_exc
+        repo_path = cls._ensure_bare_tag_worktree(
+            workspace_root=workspace_root,
+            repo_url=repo_url,
+            cache_dir=cache_dir,
+            tag_name=tag_name,
+        )
+        current_ref = cls._ensure_repo_tag_matches(repo_path, tag_name)
+        mapping["localRepoPath"] = str(repo_path)
+        mapping["resolvedLocalRepoPath"] = str(repo_path)
+        mapping["resolvedBranchName"] = current_ref
+        return workspace_root, repo_path, current_ref
+
+    @classmethod
+    def _ensure_bare_tag_worktree(
+        cls, *, workspace_root: Path, repo_url: str, cache_dir: Path, tag_name: str
+    ) -> Path:
+        """
+        基于 bare 缓存仓库创建 tag 固定的 detached HEAD worktree。
+        :param workspace_root: AI 工作区根目录。
+        :param repo_url: 归一为 HTTP 的仓库地址（仅日志用）。
+        :param cache_dir: bare 仓库缓存目录。
+        :param tag_name: tag 名称。
+        :return: worktree 目录。
+        """
+        expected_tag = cls._normalize_branch_name(tag_name)
+        safe_repo = cls._sanitize_path_segment(repo_url.replace(":", "_").replace("/", "_"), "repo")
+        safe_tag = cls._sanitize_path_segment(expected_tag.replace("/", "_"), "tag")
+        worktree_path = workspace_root / "repo_worktrees" / safe_repo / f"tag_{safe_tag}"
+        if worktree_path.exists():
+            cls._ensure_repo_tag_matches(worktree_path, expected_tag)
+            return worktree_path
+        # bare 缓存无该 tag 时先有界 fetch（幂等，重复执行无害）
+        local_tag_check = cls._run_git_command(
+            ["show-ref", "--verify", f"refs/tags/{expected_tag}"],
+            cwd=cache_dir,
+            check=False,
+        )
+        if local_tag_check.returncode != 0:
+            logger.info(f"AI 分析 bare 缓存缺少 tag，刷新远端引用: cache_dir={cache_dir}, tag={expected_tag}")
+            cls._run_git_command(
+                ["fetch", "origin", f"refs/tags/{expected_tag}:refs/tags/{expected_tag}"],
+                cwd=cache_dir,
+                timeout_sec=600,
+                check=False,
+            )
+        worktree_path.parent.mkdir(parents=True, exist_ok=True)
+        logger.info(f"创建 AI 分析 tag 固定 worktree: tag={expected_tag}, path={worktree_path}")
+        cls._run_git_command(
+            ["worktree", "add", "--detach", str(worktree_path), f"refs/tags/{expected_tag}"],
+            cwd=cache_dir,
+            timeout_sec=900,
+        )
+        cls._ensure_repo_tag_matches(worktree_path, expected_tag)
+        return worktree_path
 
     @classmethod
     def _resolve_local_repo_from_root(cls, *, repo_url: str, branch_name: str) -> Path | None:
@@ -4761,6 +5015,10 @@ class TicketAiAnalysisService:
                             "workerModel": selected_worker_model,
                             "resolvedLocalRepoPath": str(repo_path),
                             "resolvedBranchName": current_branch,
+                            # ref 审计字段：分支/tag 是显式指定还是按版本号自动匹配
+                            "resolvedRefType": str(mapping.get("resolvedRefType") or ""),
+                            "resolvedRefSource": str(mapping.get("resolvedRefSource") or ""),
+                            "resolvedRefNote": str(mapping.get("resolvedRefNote") or ""),
                             "createdAt": datetime.now().isoformat(),
                         }
                     ),

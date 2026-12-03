@@ -222,7 +222,7 @@ Agent 端按以下优先级确定分析用代码仓库：
 2. 工单映射中的本地仓库路径（Agent 根目录未命中或未配置时使用，兼容历史存量配置）；
 3. 自动克隆到工作区（仓库地址自动归一为 HTTP 形式，凭证取本机凭据管理器）。
 
-历史映射若留空分支，Agent 会按远端默认分支（`origin/HEAD` → `master` → `main`）派生 worktree，不使用仓库当前碰巧所在的分支；新的后端候选仓库不走这张映射。SSH 形式的主仓映射地址（`git@host:group/repo.git`）在保存映射与执行克隆时都会自动归一为 HTTP 形式。
+历史映射若留空分支，Agent 会先按工单版本号智能匹配远端分支/tag（匹配不到再回退远端默认分支 `origin/HEAD` → `master` → `main`）派生 worktree，不使用仓库当前碰巧所在的分支；匹配规则与 `tag:` 显式指定见 [AI 仓库映射](ticket_ai_repo_mapping.md)。SSH 形式的主仓映射地址（`git@host:group/repo.git`）在保存映射与执行克隆时都会自动归一为 HTTP 形式。
 
 ### 后端候选仓库的实际可读范围
 
