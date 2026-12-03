@@ -13,6 +13,8 @@ from modules.ticket.entity.do.ticket_do import Ticket, TicketComment
 from modules.ticket.service.ai.ticket_image_recognition_service import TicketImageRecognitionService
 from modules.ticket.service.ai.ticket_light_ai_service import TicketLightAiService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+from modules.ticket.service.sync.ticket_sync_field_mapping_service import TicketSyncFieldMappingService
+from modules.ticket.service.sync.ticket_sync_payload_service import TicketSyncPayloadService
 from modules.ticket.util.sync_util import SyncUtil
 from utils.log_util import logger
 
@@ -394,6 +396,39 @@ class TicketAutoClassificationService:
         TicketDao.update_ticket_sync(db, ticket.ticket_id, update_data)
         db.commit()
         ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
+        # AI 补模块后重放工单→人员映射规则（2026-12-03 INC00002356902 竞态修复）：
+        # 同步入库时模块未识别，条件含 module_name 的人员规则不命中落到兜底规则；
+        # AI 此处补出模块后重放一次，把"当前处理人 id 为空"的纯邮箱兜底角色按规则复写
+        # （真实外部人员 id 有值不覆盖）。异常隔离：重放失败不影响分类结果。
+        # 重放复写生效时按分派通知链路 @ 变更后的当前处理人（notifyOnAssign 开关控制，
+        # 防重 digest/话题锚点复用既有实现；changed_roles=[currentAssignee] 只圈本角色）。
+        try:
+            replay_result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+                db, ticket, config=config
+            )
+            if replay_result:
+                logger.info(
+                    f"AI分类后人员映射重放生效: ticket_id={ticket.ticket_id}, "
+                    f"rule={replay_result.get('matchedRule', {}).get('name') or '-'}"
+                )
+                from modules.ticket.service.sync.ticket_sync_group_push_service import TicketSyncGroupPushService
+
+                refreshed = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
+                refreshed_meta = TicketSyncPayloadService.build_meta(
+                    refreshed.extra_data if isinstance(refreshed.extra_data, dict) else {}
+                )
+                TicketSyncGroupPushService.notify_ticket_assignment(
+                    db,
+                    ticket=refreshed,
+                    meta=refreshed_meta,
+                    assignment_result=replay_result,
+                    # 继承工单真实同步场景（snow_pull/external_sync 等）：补发建话题分支
+                    # 按场景开关判定，AI 补模块本身不是独立同步场景
+                    sync_scene=TicketSyncGroupPushService.resolve_sync_scene_from_meta(refreshed_meta),
+                    changed_roles=["currentAssignee"],
+                )
+        except Exception as exc:
+            logger.warning(f"AI分类后人员映射重放失败(不影响分类): ticket_id={ticket.ticket_id}, error={exc}")
         logger.info(
             f"工单AI分类统计回填完成: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
             f"category={result_payload.get('categoryName') or '-'}, "

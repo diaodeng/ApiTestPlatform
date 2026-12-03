@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import func
@@ -14,6 +15,7 @@ from sqlalchemy.orm import Session
 from module_hrm.entity.do.module_do import HrmModule
 from module_hrm.entity.do.project_do import HrmProject
 from module_hrm.enums.enums import QtrDataStatusEnum
+from modules.ticket.dao.ticket_dao import TicketDao
 from modules.ticket.entity.do.ticket_log_pull_do import TicketLogPullProjectVendorMap, TicketLogPullStoreConfig
 from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel
 from modules.ticket.enums.ticket_enums import TicketStatus
@@ -1252,3 +1254,89 @@ class TicketSyncFieldMappingService:
             "email": email,
             "source": "external_email",
         }
+
+    @classmethod
+    def replay_assignment_after_module_fill(
+        cls,
+        db: Session,
+        ticket: Any,
+        *,
+        config: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """
+        AI 补模块后重放工单→人员映射规则（2026-12-03 INC00002356902 竞态修复）。
+
+        背景：ticketAssignments 规则在同步入库时求值，SN 原始单不带模块 → 条件含
+        module_name 的规则不命中 → 落到条件为空的兜底规则；AI 分类稍后补出模块，
+        但此前不重放规则，后续 SN 轮次快照未变化跳过，错误归属固化。
+
+        补位口径（与主链路"外部带人→外部赢"对齐的变体）：
+        - 只处理"当前处理人 id 为空"的角色——纯邮箱兜底人特征（规则 #3 类产出）；
+          id 有值说明是真实外部人员或规则已正确命中，一律不动；
+        - 首条命中即停；命中规则 currentAssignee 槽位解析出人才复写；
+        - 新值与现值相同（同名同人）时不重复写。
+
+        :param db: 数据库会话。
+        :param ticket: AI 分类回填后的最新工单对象（module_name 已是识别值）。
+        :param config: 同步自动化配置（不传则现读）。
+        :return: 复写结果审计 {"matchedRule", "roles", "appliedEmails", "changed"}；
+            规则未启用/未命中/无可复写角色返回 None。
+        """
+        ta_config = (
+            config.get("ticketAssignments")
+            if isinstance(config, dict) and isinstance(config.get("ticketAssignments"), dict)
+            else {}
+        )
+        if not ta_config.get("enabled") or not ta_config.get("rules"):
+            return None
+        assignee_id = SyncUtil.safe_int(getattr(ticket, "current_assignee_id", None)) or 0
+        assignee_name = str(getattr(ticket, "current_assignee_name", "") or "").strip()
+        # 只补"当前处理人 id 为空"的纯邮箱兜底角色：真实外部人员（id 有值）不被覆盖
+        if assignee_id > 0 or not assignee_name:
+            return None
+        condition_fields = {
+            "module_id": getattr(ticket, "module_id", None),
+            "module_name": str(getattr(ticket, "module_name", "") or "").strip(),
+            "module_code": str(getattr(ticket, "module_code", "") or "").strip(),
+            "project_id": getattr(ticket, "project_id", None),
+            "merchant_name": str(getattr(ticket, "merchant_name", "") or "").strip(),
+            "status": str(getattr(ticket, "status", "") or "").strip(),
+        }
+        assignment_result = cls.resolve_ticket_assignment(
+            db, condition_fields=condition_fields, rules=ta_config.get("rules") or []
+        )
+        if not assignment_result:
+            return None
+        person = (assignment_result.get("roles") or {}).get("currentAssignee")
+        if not isinstance(person, dict):
+            return None
+        person_id = SyncUtil.safe_int(person.get("userId")) or 0
+        person_name = str(person.get("name") or "").strip()
+        if not person_name:
+            return None
+        # 纯邮箱人（规则未配 userId）：保持外部原文口径不覆盖
+        if person_id <= 0:
+            return None
+        # 复写当前处理人并同步邮箱快照（与主链路 appliedEmails 口径一致）
+        TicketDao.update_ticket_sync(
+            db,
+            ticket.ticket_id,
+            {
+                "current_assignee_id": person_id,
+                "current_assignee_name": person_name,
+                "update_by": "system",
+                "update_time": datetime.now(),
+            },
+        )
+        db.commit()
+        emails = assignment_result.setdefault("appliedEmails", {})
+        if person.get("email"):
+            emails["currentAssigneeEmail"] = str(person["email"])
+        assignment_result["changed"] = True
+        logger.info(
+            f"AI补模块后重放人员映射规则复写当前处理人: ticket_id={ticket.ticket_id}, "
+            f"ticket_no={getattr(ticket, 'ticket_no', '')}, "
+            f"rule={assignment_result.get('matchedRule', {}).get('name') or '-'}, "
+            f"old=({assignee_id},{assignee_name!r}) -> new=({person_id},{person_name!r})"
+        )
+        return assignment_result

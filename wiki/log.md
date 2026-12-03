@@ -4511,3 +4511,14 @@ updated: 2026-12-03
 - 新增测试 client_new/tests/test_agent_pending_response_delivery.py 7 用例（失败保留/成功打标保留/重复入队不覆盖/排序未发送优先/补发失败也清除/未发送失败保留/成功清除），全部通过。测试手法：WebSocketClient.__new__ 跳过真实连接 + patch PENDING_RESPONSE_FILE 指向临时文件 + 可编程失败注入。
 - 坑：①PyInstaller 打包后源码不以 .py 落盘，运行包内无法抽查源码文本，验证靠构建产物时间戳+运行日志；②远程部署脚本 Copy-Item 复制目录时把内容直接放进目标（不嵌套同名子目录），备份 storage 恢复时路径层级要想清楚；③PowerShell ConvertFrom-Json 遇 GBK 乱码中文值直接报错，读远端 JSON 用 findstr/裸输出更稳。
 - 部署：目标机 10.12.211.179 已完成热更新（备份 storage→替换目录→恢复 storage→schtasks 重启），agent 已连 test 环境状态[connected] 能力上报 version=1.2.2.0。
+
+## 2026-12-03 AI 补模块后重放工单人员规则（INC00002356902 竞态定案与根治）
+
+- 现象：阿里云 INC00002356902 / SCTASK000000668162 模块均含 POS，但当前处理人是兜底规则的 andrew.wong（id=None 纯邮箱人特征），POS 规则（userId=3=panda/jie.xiong@dmall.com，199 条已正确命中）未生效。
+- 根因（时序竞态）：ticketAssignments 规则在同步入库时求值；SN 原始单不带模块（module_mapping.mappingMatched=false，条件里 module_name 空）→ POS 规则不命中 → 条件为空的兜底规则截走；AI 分类 1~1.5 分钟后补出模块但不重放规则；下一轮 SN 同步（INC 11:30 实锤重跑）SN 侧仍无模块，兜底人复写固化；再后续轮次 snapshotHash 未变化直接跳过（ticket_service_now_pull_service.py:943），规则永远没有第二次带模块求值的机会。
+- 全量交叉验证：SN 直连 1482 条中 classification_source='ai' 且模块含 POS 的 19 条 = 12 条被兜底截走 + 7 条因恰逢 SN 快照变化重同步被自然治愈；SN 直连另有 502 条 module_name 为空（AI 补出 POS/店务/主数据即复现），影响面不止本次两单。
+- 根治（服务端）：`replay_assignment_after_module_fill` 下沉到 TicketSyncFieldMappingService（解析职责归位），AI 分类模块名实际回填后调用；补位口径=只复写"当前处理人 id 为空"的纯邮箱兜底角色（id 有值的真实外部人员不动）、命中规则 currentAssignee 须解析出系统用户（userId>0）才复写、纯邮箱人槽位不覆盖；复写生效走既有 notify_ticket_assignment 分派通知（changed_roles=[currentAssignee]、notifyOnAssign 开关、digest 防重、锚点复用；sync_scene 从 meta 解析工单真实场景——AI 补模块不是独立同步场景，自造场景码会让 createThreadIfMissing 分支因场景开关表 miss 而 False）；整段异常隔离不影响分类。
+- 存量修复（阿里云）：一次性脚本（server/scripts/tmp_aliyun_assign_replay_apply.py，规则快照硬编码+首条命中即停与引擎同口径）dry-run→apply，12 条 POS 单回刷 panda 成功 0 失败，6 条店务单正确跳过（陈娜规则未配 userId 按口径不回刷），备份 /tmp/assign_replay_backup_20261203_155409.json，残留验证 0。
+- 坑：①测试桩裸 MagicMock 的 __int__ 返回 1——邮箱反查"命中"假系统用户，userId 槽位测试必须给 db.query...first() 打真实桩；②实现里 person_id == assignee_id 死分支（前置守卫已保证 assignee_id=0），测试暴露后删除；③sys_oper_log 不记自动化配置保存，配置变更时间线只能靠 config update_time 间接推断。
+- 验证：test_ticket_assignments.py 26 passed（新增 5 个重放用例）+ 相关面 37 passed + ruff 全净；服务器目标两单回读 current_assignee_id=3。
+- 部署欠账：服务端重启 + Web 重建 dist（文档更新）；阿里云端需同步部署本修复后才对新单生效（存量 12 条已修不依赖部署）。

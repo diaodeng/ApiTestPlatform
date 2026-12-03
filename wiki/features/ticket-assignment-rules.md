@@ -4,7 +4,7 @@ type: feature
 source_type: design
 status: implemented
 created: 2026-11-26
-updated: 2026-12-01
+updated: 2026-12-03
 ---
 
 # 工单→人员映射（ticketAssignments）设计
@@ -74,10 +74,23 @@ updated: 2026-12-01
 | --- | --- |
 | 解析 | `TicketSyncFieldMappingService.resolve_ticket_assignment / resolve_ticket_assignment_person` |
 | 接入 | `TicketSyncAutomationService.detect_fields` 尾部（`_build_assignment_condition_fields`） |
+| AI 补模块重放 | `TicketSyncFieldMappingService.replay_assignment_after_module_fill`（`TicketAutoClassificationService._execute_classification` 模块回填后调用，异常隔离） |
 | 邮箱快照 | `TicketSyncService.sync_external_ticket` payload 构建后 |
 | 通知 | `TicketSyncGroupPushService.notify_ticket_assignment / resolve_assignment_changed_roles`（sync 主链路 commit 后调用，异常隔离） |
 | 配置 | `TicketSyncConfigService.default/normalize_ticket_assignments_config`（strict 同保存链路） |
 | 前端 | 同步配置页入库流程页签「①.5 工单→人员映射」卡片 |
+
+## AI 补模块后重放（2026-12-03 INC00002356902 竞态修复）
+
+**背景**：规则在同步入库时求值，SN 原始单不带模块（module_mapping.matched=false）→ 条件含 `module_name` 的规则不命中 → 落到条件为空的兜底规则（纯邮箱人）；AI 分类稍后补出模块但此前的链路不重放规则，后续 SN 轮次 snapshotHash 未变化跳过，错误归属固化（阿里云实锤 12 条 POS 单落给兜底人，另有 7 条因恰逢 SN 快照变化被自然治愈）。
+
+**机制**：AI 分类模块名实际回填后调用 `replay_assignment_after_module_fill`：
+- 补位口径（与主链路"外部带人→外部赢"对齐的变体）：只复写"当前处理人 id 为空"的纯邮箱兜底角色；id 有值（真实外部人员/已正确命中）一律不动；
+- 首条命中即停，条件字段以 AI 补后的工单字段构建（module_name 为识别值）；命中规则 currentAssignee 解析出系统用户（userId>0）才复写，纯邮箱人槽位不覆盖（保持外部原文口径）；
+- 复写生效时走 `notify_ticket_assignment` 分派通知（changed_roles=[currentAssignee] 只圈当前处理人；notifyOnAssign 开关控制；防重 digest/锚点复用既有实现；sync_scene 从 meta 解析工单真实场景，AI 补模块不是独立场景）；
+- 整段异常隔离，重放/通知失败不影响分类结果。
+
+存量修复：一次性脚本按同口径回刷（SN 直连 + classification_source='ai' + 处理人 id 空 + 规则命中 userId>0），阿里云 12 条已执行并验证。
 
 ## 已确认的口径决策（2026-11-26 用户拍板）
 

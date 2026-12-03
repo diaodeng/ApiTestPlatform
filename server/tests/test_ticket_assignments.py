@@ -446,3 +446,96 @@ class TestNotifyTicketAssignment:
         assert result["notified"] is True
         assert result["anchorSource"] == "thread_reply"
         assert reply_mock.call_args.kwargs["message_id"] == "om_anchor"
+
+
+class TestReplayAssignmentAfterModuleFill:
+    """AI 补模块后重放人员映射规则测试（2026-12-03 INC00002356902 竞态修复）。"""
+
+    def _ticket(self, *, assignee_id=None, assignee_name="andrew.wong", module_name="POS-销售回传"):
+        """构建 AI 补模块后的工单桩：默认当前处理人是纯邮箱兜底人（id 空）。"""
+        return SimpleNamespace(
+            ticket_id=9,
+            ticket_no="INC00002356902",
+            module_name=module_name,
+            module_id=2039163121716225,
+            module_code="",
+            project_id=None,
+            merchant_name="",
+            status="processing",
+            current_assignee_id=assignee_id,
+            current_assignee_name=assignee_name,
+            extra_data={},
+        )
+
+    def _rules(self):
+        """规则快照：POS 命中系统用户，兜底规则条件为空配纯邮箱。"""
+        return _config(
+            rules=[
+                {"name": "POS模块", "condition": "contains(module_name, 'POS')", "currentAssignee": {"userId": 3}},
+                {"name": "兜底", "condition": "", "currentAssignee": {"email": "fallback@x.com"}},
+            ]
+        )["rules"]
+
+    def test_replay_overwrites_email_fallback_assignee(self):
+        """纯邮箱兜底人（id 空）+ 模块命中 POS 规则 → 复写为规则系统用户。"""
+        ticket = self._ticket()
+        # userId 槽位解析走 SysUser 查库：打桩返回预设用户（panda / jie.xiong@dmall.com）
+        sys_user = SimpleNamespace(user_id=3, user_name="panda", nick_name="panda", email="jie.xiong@dmall.com")
+        db = MagicMock()
+        db.query.return_value.filter.return_value.first.return_value = sys_user
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketDao.update_ticket_sync"
+        ) as update_mock:
+            result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+                db, ticket, config={"ticketAssignments": {"enabled": True, "rules": self._rules()}}
+            )
+        assert result is not None
+        assert result["matchedRule"]["name"] == "POS模块"
+        assert result["changed"] is True
+        assert result["appliedEmails"]["currentAssigneeEmail"] == "jie.xiong@dmall.com"
+        update_mock.assert_called_once()
+        data = update_mock.call_args.args[2]
+        assert data["current_assignee_id"] == 3
+        assert data["current_assignee_name"] == "panda"
+
+    def test_replay_skips_real_external_assignee(self):
+        """当前处理人 id 有值（真实外部人员/已命中）→ 不覆盖。"""
+        ticket = self._ticket(assignee_id=7, assignee_name="external.person")
+        result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+            MagicMock(), ticket, config={"ticketAssignments": {"enabled": True, "rules": self._rules()}}
+        )
+        assert result is None
+
+    def _empty_db(self):
+        """邮箱反查桩：SysUser 查询返回 None（纯外部邮箱人路径，规避 MagicMock.__int__=1 假命中）。"""
+        db = MagicMock()
+        db.query.return_value.filter.return_value.first.return_value = None
+        return db
+
+    def test_replay_skips_when_no_module_name(self):
+        """模块名仍为空（AI 未补出模块）→ 规则不命中返回 None。"""
+        ticket = self._ticket(module_name="")
+        result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+            self._empty_db(), ticket, config={"ticketAssignments": {"enabled": True, "rules": self._rules()}}
+        )
+        assert result is None
+
+    def test_replay_skips_when_feature_disabled(self):
+        """ticketAssignments 未启用 → 直接返回 None。"""
+        result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+            MagicMock(), self._ticket(), config={"ticketAssignments": {"enabled": False, "rules": self._rules()}}
+        )
+        assert result is None
+
+    def test_replay_skips_when_no_rule_hit(self):
+        """模块不命中任何规则且兜底规则是纯邮箱人（userId 无值）→ 返回 None 不复写。"""
+        ticket = self._ticket(module_name="其他模块")
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketDao.update_ticket_sync"
+        ) as update_mock:
+            result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+                self._empty_db(), ticket, config={"ticketAssignments": {"enabled": True, "rules": self._rules()}}
+            )
+        # 兜底规则命中但纯邮箱人槽位：不覆盖外部原文口径
+        assert result is None
+        update_mock.assert_not_called()
