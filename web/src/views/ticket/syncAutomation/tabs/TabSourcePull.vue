@@ -1241,6 +1241,7 @@ import BackendLogConfigCard from '../components/BackendLogConfigCard.vue';
     loading,
     saving,
     workflowStatusOptions,
+    ticketStatusOptions,
     form,
     mappingTexts,
     posPatternsText,

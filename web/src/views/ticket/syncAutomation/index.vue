@@ -2212,6 +2212,9 @@
     loading,
     saving,
     workflowStatusOptions,
+    // 工单状态基础枚举（页签拆分前 index.vue 直接 import 的裸常量，拆分后须显式 provide，
+    // 否则子页签模板里 v-for="item in ticketStatusOptions" 解析为 undefined 渲染空下拉）
+    ticketStatusOptions,
     form,
     mappingTexts,
     posPatternsText,

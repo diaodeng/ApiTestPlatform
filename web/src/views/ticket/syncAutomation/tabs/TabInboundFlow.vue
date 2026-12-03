@@ -2619,6 +2619,7 @@ import HelpTip from '@/views/ticket/components/HelpTip.vue';
     loading,
     saving,
     workflowStatusOptions,
+    ticketStatusOptions,
     form,
     mappingTexts,
     posPatternsText,
