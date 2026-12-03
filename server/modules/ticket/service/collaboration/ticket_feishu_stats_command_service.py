@@ -38,6 +38,7 @@ from modules.ticket.service.sync.ticket_sync_ai_config_service import TicketSync
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
 from modules.unidata.dao.unidata_snippet_dao import UnidataSnippetDao
 from modules.unidata.service.unidata_datasource_service import UnidataDatasourceService
+from modules.unidata.service.unidata_stats_command_config_service import UnidataStatsCommandConfigService
 from modules.unidata.util.unidata_dialect_util import is_gateway_request_type
 from modules.unidata.util.unidata_sql_variables import apply_sql_variables, extract_sql_variables
 from utils.log_util import logger
@@ -125,12 +126,14 @@ class TicketFeishuStatsCommandService:
             await cls._reply_candidates_async(sync_config, message_id, candidates)
             return {"skipped": "intent_unmatched", "confidence": confidence_value}
 
-        # 转换为统计分支所需 intent 结构（分支按 type/code/snippetId/variables 取值）
+        # 转换为统计分支所需 intent 结构（分支按 type/code/snippetId/variables/source 取值）
         branch_intent = {
             "type": target_type,
             "code": str(target.get("code") or ""),
             "snippetId": str(target.get("snippetId") or ""),
             "variables": target.get("variables") or {},
+            # 统一意图层语义提取的数据源（生产/线上→prod 等），None=未提及
+            "source": str(target.get("source") or "").strip(),
             "confidence": confidence_value,
         }
         if target_type == "profile":
@@ -439,8 +442,18 @@ class TicketFeishuStatsCommandService:
             )
             return {"skipped": "variables_missing", "missing": missing}
 
-        # 数据源解析：消息显式指定优先，其次唯一启用数据源兜底，多数据源时要求指定
+        # 数据源解析优先级（2026-12-03 方案A拍板）：
+        # ① 消息尾部显式语法「数据源:编码」
+        # ② 统一意图层语义提取（生产/线上→prod 等，LLM 从用户原话映射）
+        # ③ sys_config 默认数据源键（unidata.statsCommand 默认数据源）
+        # ④ 唯一启用数据源兜底；多数据源且以上全部未命中时提示指定
         source_code = cls._extract_source_code(instruction)
+        if not source_code:
+            source_code = str(intent.get("source") or "").strip()
+            if source_code:
+                logger.info(f"飞书统计指令数据源语义命中: source={source_code}, snippet={snippet_id}")
+        if not source_code:
+            source_code = await cls._resolve_default_source_async(db)
         if not source_code:
             options = await UnidataDatasourceService.list_enabled_options(db)
             if len(options) == 1:
@@ -451,7 +464,8 @@ class TicketFeishuStatsCommandService:
                     sync_config,
                     message_id,
                     f"⚠️ 存在多个数据源（{names}），请在指令中指定，"
-                    f"例：@机器人 统计 {getattr(snippet, 'snippet_name', '')} 数据源:{options[0].code}",
+                    f"例：@机器人 统计 {getattr(snippet, 'snippet_name', '')} 数据源:{options[0].code}"
+                    f"（也可直接说\"统计生产xxx\"由机器人识别环境）",
                 )
                 return {"skipped": "source_ambiguous"}
             else:
@@ -509,6 +523,24 @@ class TicketFeishuStatsCommandService:
         """从指令文本尾部解析显式指定的数据源编码（数据源:xxx）。"""
         match = _SOURCE_CODE_PATTERN.search(str(instruction or "").strip())
         return str(match.group(1)).strip() if match else ""
+
+    @classmethod
+    async def _resolve_default_source_async(cls, db) -> str:
+        """读取飞书统计指令默认数据源编码（sys_config 键 unidata.statsCommand）。
+
+        实现过程：读配置键内的 defaultSource 字段；编码必须对应一个已启用的
+        数据源（防配置指向已停用/已删除数据源），不满足时回空串走后续兜底。
+        :return: 默认数据源编码；未配置或校验失败返回空串。
+        """
+        default_code = await UnidataStatsCommandConfigService.get_default_source_async(db)
+        if not default_code:
+            return ""
+        try:
+            await UnidataDatasourceService.get_enabled_datasource(db, default_code)
+        except ValueError as exc:
+            logger.warning(f"飞书统计指令默认数据源不可用，跳过兜底: code={default_code}, reason={exc}")
+            return ""
+        return default_code
 
     # 工单统计卡片分组展示上限：超出截断并提示到平台查看
     PROFILE_CARD_MAX_GROUPS = 30

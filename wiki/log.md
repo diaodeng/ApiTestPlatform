@@ -8,6 +8,18 @@ updated: 2026-12-03
 
 # 操作日志
 
+## [2026-12-03] FIX+FEAT | 飞书指令机器人识别修复 + 统计指令数据源语义/默认源（方案A）
+
+- 背景与需求溯源：阿里云环境工单 INC00002359181 话题内四次 @机器人 统计全部未出数据（只读探查定案，业务细节不入库）：三次 `source_ambiguous`（环境配了 prod/loca 两个启用数据源，指令只认尾部"数据源:编码"语法，说"生产"无效；第四次显式语法被消息尾部"时间范围"后缀破坏正则锚定）+ 一次落 pending 后用户点了"取消"未点"确认执行"（10 分钟有效期内）。用户拍板方案A：意图层加数据源语义提取 + sys_config 默认数据源键。另暴露：话题内圈任意人都会触发 AI 回复——`_resolve_bot_open_id_cached` 读 `bot/v3/info` 响应顶层 `open_id`，而真实结构是 `bot.open_id` 嵌套层，永远取空 → 长期降级"任意 @ 触发"。
+- 实现（两修复一增强）：
+  1. 机器人识别修复：`ticket_feishu_command_service._resolve_bot_open_id_cached` 改从 `payload["bot"]["open_id"]` 解析（兼容顶层旧字段）；`_is_bot_mentioned` 降级策略改严格——open_id 解析失败时**不再降级为任意 @ 触发**（防圈同事误触发），本次消息不触发并记 warning，凭证/网络恢复后自然回到严格识别。
+  2. 方案A数据源链：统一意图 JSON schema 的 `statsTarget` 增 `source` 字段（LLM 从用户原话做环境语义→编码映射，未提及输出 null，绝不猜测）；`ticket_feishu_stats_command_service.run_snippet_branch_async` 数据源解析改五级优先级：显式语法 > LLM 语义提取 > sys_config 默认数据源 > 唯一启用数据源兜底 > 歧义提示；新增 `modules/unidata/service/unidata_stats_command_config_service.py`（sys_config 键 `unidata.statsCommand`，字段 `defaultSource`，默认空串不启用；db 会话不可用回默认不打断主链路；默认源必须对应已启用数据源否则跳过兜底走后续）；歧义提示文案补"可直接说统计生产xxx"引导。
+  3. 存量测试欠账修复：`test_ticket_feishu_stats_command_service.py` 6 处引用上一次提交 83c621bb 已公开化的旧私有方法名（`_resolve_intent_async`→`resolve_intent_async`、`_build_intent_candidates`→`build_intent_candidates`）——stash 对照证实 HEAD 上就失败（6 failed 12 passed），非本次引入；新增 4 用例（语义命中 prod/默认源兜底/显式语法优先于语义/open_id 解析失败不降级触发）。
+- 坑与设计取舍：①`bot/v3/info` 返回 200 且 token 有效不代表解析成功——嵌套层级读错字段静默降级，日志只有 warning 无异常，实调接口对照响应结构才定位；②测试桩 `db=None` 会让配置查询抛 AttributeError，配置服务对 None/缺 execute 会话显式回默认值防打断主链路；③显式语法用例桩数据源类型给 mysql 直连会被网关类型校验拦截（source_not_gateway），桩须给 unidata 类型。
+- 验证：pytest 两个飞书指令文件 36 过 + 相邻链路（卡片回调/批量导出/话题统计）38 过；ruff 改动文件全过。
+- 部署欠账：服务端重启（阿里云环境同）；可选：sys_config 增 `unidata.statsCommand` 键 `{"defaultSource": "prod"}`（阿里云 prod/loca 双源环境建议配 prod）。
+- 用户说明：web/public/docs/ticket-sync-automation.md 八点二点六（@识别规则改严格口径）与八点二点七（数据源五级解析优先级）已更新；更新记录已入 history.md。
+
 ## [2026-12-03] FEAT | POS 启动提示补全 + 分组判定留痕 + DPI 缩放支持
 
 - 背景与需求溯源：用户排查"本应某分组却发到另一分组"的切换错发问题（客户端侧只读分析定案，业务细节不入库）。根因候选有二：①切换动作的业务参数（商家/门店/机台组）全部取本地 pos_params，本地参数旧则一直发旧分组；②UAT 分组唯一依据是本地 env_group_vendor 静态映射表（dict 顺序命中第一个即停），映射表漂移或同商家多组命中即错发。且 pos/init（取服务端参数）不带分组字段、仅按 IP+MAC 匹配，返回哪组由服务端决定，客户端此前无任何请求留痕可查。另暴露提示缺口：不一致弹窗本地侧只有环境字符串无业务参数、多条确认弹窗无信息面板、分组判定全程无日志。

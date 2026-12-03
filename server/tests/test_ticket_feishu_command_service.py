@@ -155,6 +155,30 @@ async def test_no_mention_returns_none(monkeypatch):
     assert resolve_calls == []
 
 
+async def test_bot_open_id_unresolved_no_fallback_trigger(monkeypatch):
+    """机器人 open_id 解析失败不再降级为任意@触发（2026-12-03 修复 @ 同事误触发）。"""
+    config, _ = _patch_env(monkeypatch, bot_open_id="")
+    resolve_calls: list = []
+
+    async def fake_resolve(cls, db, sync_config, ticket, instruction, message_id):
+        resolve_calls.append(1)
+        return {"intent": "analysis", "confidence": 0.9, "resume": False, "instruction": "分析"}
+
+    monkeypatch.setattr(
+        TicketFeishuCommandService,
+        "_resolve_unified_intent_async",
+        classmethod(fake_resolve),
+    )
+    result = await TicketFeishuCommandService.detect_and_dispatch_async(
+        None, sync_config=config, message_config=config["messageSync"], ticket=_ticket(),
+        text="@_user_2 分析一下", mentions=[{"key": "@_user_2", "openId": "ou_other"}],
+        sender_open_id="ou_u", message_id="m2", thread_id="ot_t2",
+    )
+    # 解析失败 → 直接不触发（而不是降级为任意 @ 触发）
+    assert result is None
+    assert resolve_calls == []
+
+
 async def test_intent_unresolved_replies_and_falls_back(monkeypatch):
     """意图识别失败（已回帖提示）→ 返回 None，消息按普通评论落库不丢失。"""
     config, sent = _patch_env(monkeypatch)

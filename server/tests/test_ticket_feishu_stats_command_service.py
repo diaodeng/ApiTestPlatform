@@ -83,7 +83,7 @@ def test_build_intent_candidates():
         {"profileCode": "", "profileLabel": "无效", "enabled": True},
     ]
     snippets = [SimpleNamespace(snippet_id=9, snippet_name="门店日活", remark="按天", sql_text="WHERE dt='${dt}'")]
-    candidates, index = TicketFeishuStatsCommandService._build_intent_candidates(profiles, snippets)
+    candidates, index = TicketFeishuStatsCommandService.build_intent_candidates(profiles, snippets)
     assert [c["type"] for c in candidates] == ["profile", "snippet"]
     assert index["profile:p1"]["label"] == "本周故障统计"
     assert index["snippet:9"]["variables"] == ["dt"]
@@ -132,7 +132,7 @@ def _patch_intent(monkeypatch, intent: dict | None):
     async def fake_intent(cls, db, candidates, instruction):
         return intent
 
-    monkeypatch.setattr(TicketFeishuStatsCommandService, "_resolve_intent_async", classmethod(fake_intent))
+    monkeypatch.setattr(TicketFeishuStatsCommandService, "resolve_intent_async", classmethod(fake_intent))
 
 
 async def test_stats_no_candidates_replies_hint(monkeypatch, reply_capture):
@@ -155,7 +155,7 @@ async def test_stats_intent_unmatched_replies_candidates(monkeypatch, reply_capt
         "customStatisticsProfiles": [{"profileCode": "p1", "profileLabel": "本周故障统计", "enabled": True}],
     }
     monkeypatch.setattr(
-        TicketFeishuStatsCommandService, "_build_intent_candidates",
+        TicketFeishuStatsCommandService, "build_intent_candidates",
         classmethod(lambda cls, profiles, snippets: (
             [{"type": "profile", "code": "p1", "label": "本周故障统计"}],
             {"profile:p1": {"type": "profile", "code": "p1", "label": "本周故障统计"}},
@@ -286,7 +286,7 @@ async def test_stats_snippet_missing_variables(monkeypatch, reply_capture):
 
 
 async def test_stats_snippet_multiple_sources_require_explicit(monkeypatch, reply_capture):
-    """多数据源且未显式指定时回帖数据源清单。"""
+    """多数据源、无语义无默认源时回帖数据源清单。"""
     texts, cards = reply_capture
     intent = {"type": "snippet", "snippetId": "9", "confidence": 0.9, "variables": {"dt": "1"}}
     _patch_intent(monkeypatch, intent)
@@ -311,6 +311,138 @@ async def test_stats_snippet_multiple_sources_require_explicit(monkeypatch, repl
     )
     assert result["skipped"] == "source_ambiguous"
     assert texts and "请在指令中指定" in texts[0] and "数据源:src_a" in texts[0]
+
+
+async def test_stats_snippet_semantic_source_resolution(monkeypatch, reply_capture):
+    """多数据源：统一意图层语义提取的数据源（生产→prod）作为第二级解析命中。"""
+    texts, cards = reply_capture
+    intent = {
+        "type": "snippet", "snippetId": "9", "confidence": 0.9,
+        "variables": {"dt": "1"}, "source": "prod",
+    }
+    _patch_intent(monkeypatch, intent)
+    snippet = SimpleNamespace(snippet_id=9, snippet_name="门店日活", remark="", sql_text="WHERE dt='${dt}'")
+    from modules.unidata.dao.unidata_snippet_dao import UnidataSnippetDao
+    from modules.unidata.service.unidata_datasource_service import UnidataDatasourceService
+
+    async def fake_list(cls, db, owner=None):
+        return [snippet]
+
+    async def fake_options(cls, db):
+        return [
+            SimpleNamespace(code="prod", name="PROD大数据", source_type="unidata", use_agent_proxy=True),
+            SimpleNamespace(code="loca", name="test", source_type="mysql", use_agent_proxy=False),
+        ]
+
+    async def fake_get_ds(cls, db, source_code):
+        return SimpleNamespace(source_type="unidata", source_code=source_code)
+
+    monkeypatch.setattr(UnidataSnippetDao, "list_snippets", classmethod(fake_list))
+    monkeypatch.setattr(UnidataDatasourceService, "list_enabled_options", classmethod(fake_options))
+    monkeypatch.setattr(UnidataDatasourceService, "get_enabled_datasource", classmethod(fake_get_ds))
+
+    created: dict = {}
+
+    async def fake_create(cls, db, **kwargs):
+        created.update(kwargs)
+        return SimpleNamespace(id=666, **{k: v for k, v in kwargs.items() if k != "expire_minutes"})
+
+    monkeypatch.setattr(TicketFeishuStatsPendingDao, "create_pending_async", classmethod(fake_create))
+
+    result = await TicketFeishuStatsCommandService.handle_stats_command_async(
+        None, sync_config={"customStatisticsProfiles": []}, ticket=_make_ticket(),
+        instruction="统计生产门店日活", sender_open_id="ou_u", message_id="m7", thread_id="ot_t",
+    )
+    # LLM 语义提取的 source 命中 prod，不再 source_ambiguous
+    assert result["triggered"] is True and result["sourceCode"] == "prod"
+    assert created["source_code"] == "prod"
+
+
+async def test_stats_snippet_default_source_fallback(monkeypatch, reply_capture):
+    """多数据源：语义未提及时走 sys_config 默认数据源兜底（第三级）。"""
+    texts, cards = reply_capture
+    intent = {"type": "snippet", "snippetId": "9", "confidence": 0.9, "variables": {"dt": "1"}}
+    _patch_intent(monkeypatch, intent)
+    snippet = SimpleNamespace(snippet_id=9, snippet_name="门店日活", remark="", sql_text="WHERE dt='${dt}'")
+    from modules.unidata.dao.unidata_snippet_dao import UnidataSnippetDao
+    from modules.unidata.service.unidata_datasource_service import UnidataDatasourceService
+    from modules.unidata.service.unidata_stats_command_config_service import UnidataStatsCommandConfigService
+
+    async def fake_list(cls, db, owner=None):
+        return [snippet]
+
+    async def fake_options(cls, db):
+        return [
+            SimpleNamespace(code="prod", name="PROD大数据", source_type="unidata", use_agent_proxy=True),
+            SimpleNamespace(code="loca", name="test", source_type="mysql", use_agent_proxy=False),
+        ]
+
+    async def fake_get_ds(cls, db, source_code):
+        return SimpleNamespace(source_type="unidata", source_code=source_code)
+
+    async def fake_default(cls, db):
+        return "prod"
+
+    monkeypatch.setattr(UnidataSnippetDao, "list_snippets", classmethod(fake_list))
+    monkeypatch.setattr(UnidataDatasourceService, "list_enabled_options", classmethod(fake_options))
+    monkeypatch.setattr(UnidataDatasourceService, "get_enabled_datasource", classmethod(fake_get_ds))
+    monkeypatch.setattr(
+        UnidataStatsCommandConfigService, "get_default_source_async", classmethod(fake_default),
+    )
+
+    created: dict = {}
+
+    async def fake_create(cls, db, **kwargs):
+        created.update(kwargs)
+        return SimpleNamespace(id=667, **{k: v for k, v in kwargs.items() if k != "expire_minutes"})
+
+    monkeypatch.setattr(TicketFeishuStatsPendingDao, "create_pending_async", classmethod(fake_create))
+
+    result = await TicketFeishuStatsCommandService.handle_stats_command_async(
+        None, sync_config={"customStatisticsProfiles": []}, ticket=_make_ticket(),
+        instruction="统计门店日活", sender_open_id="ou_u", message_id="m8", thread_id="ot_t",
+    )
+    # 无语义、无显式语法 → 默认数据源 prod 兜底，不再 source_ambiguous
+    assert result["triggered"] is True and result["sourceCode"] == "prod"
+    assert created["source_code"] == "prod"
+
+
+async def test_stats_explicit_source_overrides_semantic(monkeypatch, reply_capture):
+    """显式「数据源:xxx」语法优先于语义提取（第一级）。"""
+    texts, cards = reply_capture
+    intent = {
+        "type": "snippet", "snippetId": "9", "confidence": 0.9,
+        "variables": {"dt": "1"}, "source": "prod",
+    }
+    _patch_intent(monkeypatch, intent)
+    snippet = SimpleNamespace(snippet_id=9, snippet_name="门店日活", remark="", sql_text="WHERE dt='${dt}'")
+    from modules.unidata.dao.unidata_snippet_dao import UnidataSnippetDao
+    from modules.unidata.service.unidata_datasource_service import UnidataDatasourceService
+
+    async def fake_list(cls, db, owner=None):
+        return [snippet]
+
+    async def fake_get_ds(cls, db, source_code):
+        return SimpleNamespace(source_type="unidata", source_code=source_code)
+
+    monkeypatch.setattr(UnidataSnippetDao, "list_snippets", classmethod(fake_list))
+    monkeypatch.setattr(UnidataDatasourceService, "get_enabled_datasource", classmethod(fake_get_ds))
+
+    created: dict = {}
+
+    async def fake_create(cls, db, **kwargs):
+        created.update(kwargs)
+        return SimpleNamespace(id=668, **{k: v for k, v in kwargs.items() if k != "expire_minutes"})
+
+    monkeypatch.setattr(TicketFeishuStatsPendingDao, "create_pending_async", classmethod(fake_create))
+
+    result = await TicketFeishuStatsCommandService.handle_stats_command_async(
+        None, sync_config={"customStatisticsProfiles": []}, ticket=_make_ticket(),
+        instruction="统计门店日活 数据源:loca", sender_open_id="ou_u", message_id="m9", thread_id="ot_t",
+    )
+    # 显式语法 loca 优先于 LLM 语义 prod
+    assert result["triggered"] is True and result["sourceCode"] == "loca"
+    assert created["source_code"] == "loca"
 
 
 def test_intent_confidence_threshold_constant():

@@ -20,9 +20,9 @@ extraInstruction，「继续分析」前缀映射 resume=True 复用上次 AI �
 安全与防护：
 - 配置开关：messageSync.aiCommandEnabled / aiFreeCommandEnabled（默认 False，上线零行为变化）；
 - 群白名单：消息事件主链路已做 allowedChatIds 门禁，本服务不再重复校验；
-- 机器人识别：优先解析机器人 open_id（GET /bot/v3/info，按 appId 缓存），
-  要求 @ 提及中包含机器人；机器人 open_id 解析失败时降级为"任意 @ + 关键词"
-  即触发（与"暂不限制用户"的口径一致），降级会记 warning 日志；
+- 机器人识别：优先解析机器人 open_id（GET /bot/v3/info，响应体 bot.open_id 嵌套层，
+  按 appId 缓存），要求 @ 提及中包含机器人；open_id 解析失败时不触发
+  （2026-12-03 修复：不再降级为"任意 @ 触发"，避免 @ 同事误触发指令）；
 - 幂等/频控：按 message_id 去重（事件重发不重复触发）+ 同话题最小间隔限频。
 
 边界说明：
@@ -318,12 +318,16 @@ class TicketFeishuCommandService:
             '   "type": "profile|snippet",\n'
             '   "code": "profile 的编号",\n'
             '   "snippetId": "snippet 的编号",\n'
-            '   "variables": {"变量名": "从用户原话提取的值"} }\n'
+            '   "variables": {"变量名": "从用户原话提取的值"},\n'
+            '   "source": "用户原话里提到的数据源/环境语义（如生产/线上/prod/测试/test），'
+            '需与候选数据源编码匹配；未提到输出 null" }\n'
             "}\n"
             "规则：\n"
             "- 只能在意图清单内选择；拿不准时 intent=chat 且 confidence 给低值；\n"
             "- confidence 低于 0.6 会被要求改说法，请诚实评估；\n"
             "- 统计目标必须在候选清单内选择，变量值必须从用户原话提取，找不到输出空字符串，绝不猜测；\n"
+            "- statsTarget.source 只做语义到编码的映射（生产/线上→prod、测试→test 等，以候选数据源编码为准），"
+            "用户没提环境/数据源时输出 null，绝不猜测；\n"
             '- "重新拉取日志继续分析"= intent=logpull 且 resume=true；只说拉日志未提分析 = resume=false。'
         )
 
@@ -898,11 +902,15 @@ class TicketFeishuCommandService:
         mentioned_open_ids.discard("")
         bot_open_id = cls._resolve_bot_open_id_cached(sync_config)
         if bot_open_id:
+            # 严格口径：只有 @ 到机器人本体才触发（@ 任意人不再误触发）
             return bot_open_id in mentioned_open_ids
+        # open_id 解析失败：不再降级为任意 @ 触发（会误伤 @ 同事的消息），
+        # 直接不触发并记 warning，修复凭证/网络后自然恢复严格识别
         logger.warning(
-            "飞书AI指令: 机器人 open_id 解析失败，降级为任意@触发（建议检查飞书应用凭证）"
+            "飞书AI指令: 机器人 open_id 解析失败，本次 @ 消息不触发指令"
+            "（已修复为不再降级任意@触发；请检查飞书应用凭证与网络出口）"
         )
-        return bool(mentioned_open_ids)
+        return False
 
     @classmethod
     def _resolve_bot_open_id_cached(cls, sync_config: dict[str, Any]) -> str:
@@ -932,7 +940,11 @@ class TicketFeishuCommandService:
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=5.0,
             )
-            bot_open_id = str((response.json() or {}).get("open_id") or "").strip()
+            # 响应结构为 {"bot": {"open_id": "ou_xxx", ...}, "code": 0}——open_id 在
+            # bot 嵌套层；历史 bug 读顶层导致永远取空、长期降级为任意 @ 触发
+            payload = response.json() or {}
+            bot_info = payload.get("bot") if isinstance(payload.get("bot"), dict) else {}
+            bot_open_id = str(bot_info.get("open_id") or payload.get("open_id") or "").strip()
         except Exception as exc:
             logger.warning(f"飞书机器人 open_id 解析失败: app_id={app_id}, error={exc}")
             return ""
