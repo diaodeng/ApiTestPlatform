@@ -186,6 +186,7 @@ class TicketSyncConfigService:
             "titleSummaryConfig": cls.default_title_summary_config(),
             "knowledgeConfig": cls.default_knowledge_config(),
             "statusSummaryConfig": cls.default_status_summary_config(),
+            "storeExtractionConfig": cls.default_store_extraction_config(),
             "imageRecognizeConfig": TicketSyncAiConfigService.default_section("imageRecognizeConfig"),
             # 飞书统计指令意图识别段（无前端卡；跟随 messageSync.aiCommandEnabled 总闸）
             "aiStatsIntent": TicketSyncAiConfigService.default_section("aiStatsIntent"),
@@ -240,6 +241,32 @@ class TicketSyncConfigService:
         :return: AI 同步提取配置默认值。
         """
         return TicketSyncAiConfigService.default_section("aiSyncExtract")
+
+    # --- 门店级联提取默认配置 ---
+
+    @classmethod
+    def default_store_extraction_config(cls) -> dict[str, Any]:
+        """
+        构建门店级联提取默认配置。
+
+        门店提取松绑（2026-12-03 定案）：在 sap_org_no 精确等值查表之外启用多口径
+        级联（sap精确→去字母→倒数第2-3-4位→parent上家），并支持图片识别结构化
+        storeNo 与 AI 提取值作为候选源。默认关闭（enabled=False）保持存量行为，
+        启用后 cascade 配置项生效。
+        :return: 门店级联提取配置默认值。
+        """
+        return {
+            # 总开关：关闭时 detect_fields 门店解析完全走原链路（存量行为零变化）
+            "enabled": False,
+            # 倒数第2-3-4位口径（Wellcome/MO 711 等尾缀商家专属；服务内按商家池唯一性自动防歧义）
+            "tail3Enabled": True,
+            # 是否从报告人快照提取候选（SN 自动化会把 "SEHK Store 1449*2" 写进 reporter）
+            "reporterCandidatesEnabled": True,
+            # 是否消费图片识别缓存表的 storeNo（识别文本注入提取是另一开关，结构化字段直连查表）
+            "imageStoreCandidatesEnabled": True,
+            # 候选键最大数量上限：防异常长文本产出过多候选拖慢查表
+            "maxCandidates": 8,
+        }
 
     # --- 翻译默认配置 ---
 
@@ -2514,6 +2541,25 @@ class TicketSyncConfigService:
         merged["aiStatsIntent"] = TicketSyncAiConfigService.normalize_section(
             "aiStatsIntent", merged.get("aiStatsIntent")
         )
+
+        # 门店级联提取段：默认值兜底 + 字段归一化，保证保存其他配置段时该段不被冲掉
+        store_extraction = {
+            **cls.default_store_extraction_config(),
+            **(merged.get("storeExtractionConfig") if isinstance(merged.get("storeExtractionConfig"), dict) else {}),
+        }
+        store_extraction["enabled"] = bool(store_extraction.get("enabled"))
+        store_extraction["tail3Enabled"] = bool(store_extraction.get("tail3Enabled"))
+        store_extraction["reporterCandidatesEnabled"] = bool(store_extraction.get("reporterCandidatesEnabled"))
+        store_extraction["imageStoreCandidatesEnabled"] = bool(store_extraction.get("imageStoreCandidatesEnabled"))
+        try:
+            raw_max = store_extraction.get("maxCandidates")
+            # 显式传入 0 也算非法值（0 会使级联永不命中），与 None/非数字一并回退默认。
+            max_candidates = int(raw_max) if raw_max not in (None, "", 0) else 8
+        except (TypeError, ValueError):
+            max_candidates = 8
+        # 候选上限 1-20：0 会使级联永不命中（变相关死总开关），过大拖慢查表。
+        store_extraction["maxCandidates"] = max(1, min(max_candidates, 20))
+        merged["storeExtractionConfig"] = store_extraction
 
         automation_config = merged.get("automationConfig") if isinstance(merged.get("automationConfig"), dict) else {}
         default_automation = cls.default_automation_config()

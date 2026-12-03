@@ -1281,6 +1281,81 @@
                 开关总表」；自动拉日志的参数与停止条件点击右上角「日志拉取设置」在弹窗中维护。
               </div>
 
+              <el-divider content-position="left">门店级联提取</el-divider>
+              <el-row :gutter="16">
+                <el-col :xs="24" :md="6">
+                  <el-form-item label="启用级联提取" label-width="150px">
+                    <el-switch
+                      v-model="form.storeExtractionConfig.enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col v-if="form.storeExtractionConfig.enabled" :xs="24" :md="9">
+                  <el-form-item label="倒数234位口径" label-width="150px">
+                    <el-switch
+                      v-model="form.storeExtractionConfig.tail3Enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="mapping-desc" style="font-size: 12px">
+                      门店号3位数字与商家SAP编码倒数第2-3-4位匹配（Wellcome等尾缀商家）；同商家多门店共用门店号时该口径自动跳过，不会误配
+                    </div>
+                  </el-form-item>
+                </el-col>
+              </el-row>
+              <el-row v-if="form.storeExtractionConfig.enabled" :gutter="16">
+                <el-col :xs="24" :md="9">
+                  <el-form-item label="报告人候选" label-width="150px">
+                    <el-switch
+                      v-model="form.storeExtractionConfig.reporterCandidatesEnabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="mapping-desc" style="font-size: 12px">
+                      从报告人快照中提取门店号候选（SN 部分工单报告人字段直接是 "SEHK Store 1449*2" 形态）
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="9">
+                  <el-form-item label="图片门店候选" label-width="150px">
+                    <el-switch
+                      v-model="form.storeExtractionConfig.imageStoreCandidatesEnabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="mapping-desc" style="font-size: 12px">
+                      消费图片识别结果中的门店编号（需「旁路·工单附件图片识别」已开启并产出识别结果）
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="6">
+                  <el-form-item label="候选上限" label-width="150px">
+                    <el-input-number
+                      v-model="form.storeExtractionConfig.maxCandidates"
+                      :min="1"
+                      :max="20"
+                      :step="1"
+                      controls-position="right"
+                      style="width: 100%"
+                    />
+                  </el-form-item>
+                </el-col>
+              </el-row>
+              <el-alert
+                class="mt8"
+                type="info"
+                show-icon
+                :closable="false"
+                title="级联提取仅在门店编码精确匹配失败时补位"
+                description="候选来源依次为：门店原文编码（括号编码/Store号/前缀编码/裸数字/字母码）→ 报告人快照 → 图片识别门店号。任一候选在商家门店池内唯一命中才采纳；多候选歧义时保持拦截不静默选值。"
+              />
+
               <el-divider content-position="left">自动化结果通知</el-divider>
               <el-row :gutter="16">
                 <el-col :xs="24" :md="6">

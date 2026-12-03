@@ -19,6 +19,8 @@ from module_hrm.enums.enums import QtrDataStatusEnum
 from modules.ticket.dao.ticket_dao import TicketDao
 from modules.ticket.dao.ticket_log_pull_dao import TicketLogPullDao
 from modules.ticket.entity.do.ticket_do import Ticket
+from modules.ticket.entity.do.ticket_image_recognition_do import TicketImageRecognitionRecord
+from modules.ticket.entity.do.ticket_log_pull_do import TicketLogPullStoreConfig
 from modules.ticket.entity.vo.ticket_log_pull_vo import TicketLogPullCreateModel
 from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel
 from modules.ticket.service.ai.ticket_auto_ai_analysis_condition_service import TicketAutoAiAnalysisConditionService
@@ -28,6 +30,7 @@ from modules.ticket.service.log_pull.ticket_log_pull_automation_decision_service
 )
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from modules.ticket.service.notification.ticket_notify_service import TicketNotifyService
+from modules.ticket.service.sync.ticket_store_cascade_service import TicketStoreCascadeService
 from modules.ticket.service.sync.ticket_sync_automation_input_service import TicketSyncAutomationInputService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_field_mapping_service import (
@@ -39,6 +42,12 @@ from modules.ticket.util.sync_state_util import SyncStateUtil
 from modules.ticket.util.sync_util import SyncUtil
 from modules.ticket.util.ticket_common_util import normalize_ticket_version_key
 from modules.ticket.util.ticket_common_util import user_name as _user_name
+from modules.ticket.util.ticket_store_candidate_util import (
+    extract_candidates_from_image_json,
+    extract_candidates_from_reporter,
+    extract_candidates_from_store_text,
+    merge_candidates,
+)
 from utils.log_util import logger
 
 
@@ -342,6 +351,7 @@ class TicketSyncAutomationService:
                 or project_name_by_vendor
                 or str(getattr(project, "project_name", "") or "").strip()
             )
+        store_cascade_audit: dict[str, Any] | None = None
         if apply_external_mappings:
             # 自动分析环境与日志拉取配置的默认环境一致，取其分组部分（冒号前）用于门店过滤。
             default_log_pull_environment = str(
@@ -353,6 +363,24 @@ class TicketSyncAutomationService:
                 ticket_store=ticket_store,
                 environment=default_log_pull_environment,
             )
+            if not store_id and ticket_store:
+                # 门店级联提取补位（2026-12-03 松绑定案）：精确查表未命中时，从门店原文/
+                # 报告人快照/图片识别 storeNo/AI 提取值多来源提取候选键，按四级联口径
+                # （sap精确→去字母→倒数第2-3-4位唯一→parent上家）确定性查表。
+                # 唯一命中才采纳（多候选/未命中保持原值透传，不静默选值）。
+                store_cascade_audit = cls.resolve_store_by_cascade(
+                    db,
+                    vendor_id=vendor_id,
+                    ticket_store=ticket_store,
+                    # 报告人快照不在 extract_external_mapping_fields 返回内，直接读映射快照键
+                    reporter_name=str(mapping_payload.get("reporterName") or "").strip(),
+                    extra_data=extra_data,
+                    config=config,
+                    environment=default_log_pull_environment,
+                )
+                if store_cascade_audit.get("matched"):
+                    store_id = str(store_cascade_audit.get("orgNo") or "").strip()
+                    store_name = str(store_cascade_audit.get("orgName") or "").strip()
         else:
             store_id, store_name = "", ""
         store_candidates = (
@@ -372,7 +400,15 @@ class TicketSyncAutomationService:
         # 标记 storeId 是否来自当前源数据的唯一成功映射（org_no 空间）。
         # 匹配失败时 resolve_store_by_external_value 会原样返回外部门店编码（store_code 空间），
         # 该标记供 hints 写入端区分空间，避免把 store_code 当作 org_no 落库回显。
-        store_mapping_matched = bool(store_id) and len(store_candidates) == 1
+        # 级联补位命中时 storeId 已是级联查表返回的 org_no（org_no 空间），同样视为已匹配；
+        # 精确查表本身歧义（len>1）时上面已清空 store_id，此处级联结果不再参与，保持拦截语义。
+        store_mapping_matched = (bool(store_id) and len(store_candidates) == 1) or (
+            bool(store_cascade_audit) and store_cascade_audit.get("matched") and not store_mapping_ambiguous
+        )
+        if store_cascade_audit and store_cascade_audit.get("matched") and store_mapping_matched:
+            # 级联命中时把级联产出的 org_no 恢复（精确查表歧义分支已清空，级联不越权覆盖）。
+            store_id = store_id or str(store_cascade_audit.get("orgNo") or "").strip()
+            store_name = store_name or str(store_cascade_audit.get("orgName") or "").strip()
         if not store_name:
             store_name = str(log_pull_hints.get("storeName") or log_pull_hints.get("store_name") or "").strip()
         if not store_id and not store_mapping_ambiguous:
@@ -578,6 +614,8 @@ class TicketSyncAutomationService:
             "storeMappingMatched": store_mapping_matched,
             "storeMappingAmbiguous": store_mapping_ambiguous,
             "storeMappingCandidates": store_candidates,
+            # 门店级联提取审计：候选来源/命中口径/尝试明细；未启用或未触发时为 None
+            "storeCascadeResult": store_cascade_audit,
             "status": status_code or str(sync_object.status or "").strip(),
             "assigneeId": assignee_id,
             "assigneeName": assignee_name,
@@ -607,6 +645,143 @@ class TicketSyncAutomationService:
             # 工单→人员映射审计：命中规则/角色人员/邮箱，供分派通知与排查；未命中为 None
             "ticketAssignmentResult": assignment_result,
         }
+
+    @classmethod
+    def resolve_store_by_cascade(
+        cls,
+        db: Session,
+        *,
+        vendor_id: int | None,
+        ticket_store: str,
+        reporter_name: str = "",
+        extra_data: dict[str, Any] | None = None,
+        config: dict[str, Any] | None = None,
+        environment: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        门店级联提取补位（2026-12-03 松绑定案）。
+
+        精确查表（resolve_store_by_external_value）未命中时调用：从多来源提取门店
+        编码候选键，按四级联口径（sap精确→sap去字母→sap倒数第2-3-4位唯一→parent上家）
+        确定性查表仲裁。唯一命中才返回 org_no（org_no 空间，与精确查表输出语义一致），
+        多候选/未命中返回 matched=False，由调用方保持原值透传（不静默选值）。
+
+        候选来源优先级：
+        1. 门店原文（u_site/ticketStore 快照）：括号编码数字段/Store号/前缀编码/裸数字/字母码；
+        2. 报告人快照（SN 自动化会把 "SEHK Store 1449*2" 写进 reporter，受 reporterCandidatesEnabled）；
+        3. 图片识别缓存表 storeNo（受 imageStoreCandidatesEnabled，需 vendor_id 与工单ID）。
+
+        :param db: 数据库会话。
+        :param vendor_id: 已解析商家ID（级联只在该商家+环境门店池内查表）。
+        :param ticket_store: 门店原文（u_site 快照值）。
+        :param reporter_name: 报告人快照文本。
+        :param extra_data: 工单扩展字段（用于读取工单ID与已有提取结果）。
+        :param config: 同步自动化全局配置（读 storeExtractionConfig 段）。
+        :param environment: 环境分组 key（与精确查表口径一致）。
+        :return: 级联结果 dict（含 matched/matchedVia/orgNo/orgName/candidates/tried 审计）。
+        """
+        extraction_config = TicketSyncConfigService.default_store_extraction_config()
+        merged_config = (config or {}).get("storeExtractionConfig")
+        if isinstance(merged_config, dict):
+            extraction_config = {**extraction_config, **merged_config}
+        result: dict[str, Any] = {
+            "enabled": bool(extraction_config.get("enabled")),
+            "matched": False,
+            "matchedVia": "",
+            "orgNo": "",
+            "orgName": "",
+            "sapOrgNo": "",
+            "source": "",
+            "candidateKey": "",
+            "candidates": [],
+            "tried": [],
+        }
+        # 总开关关闭：直接返回未命中（存量行为零变化）。
+        if not result["enabled"] or not vendor_id or not ticket_store:
+            return result
+
+        extra = extra_data if isinstance(extra_data, dict) else {}
+        # 来源1：门店原文候选（不受子开关限制——原文候选是级联的主输入）。
+        candidates = extract_candidates_from_store_text(ticket_store)
+        # 来源2：报告人快照候选。
+        if extraction_config.get("reporterCandidatesEnabled") and reporter_name:
+            candidates = merge_candidates(candidates, extract_candidates_from_reporter(reporter_name))
+        # 来源3：图片识别缓存表 storeNo（第3轮 detect_fields 时缓存已写入）。
+        if extraction_config.get("imageStoreCandidatesEnabled"):
+            ticket_id = SyncUtil.safe_int(extra.get("ticketId"))
+            if ticket_id:
+                image_candidates = cls._load_image_store_candidates(db, ticket_id)
+                candidates = merge_candidates(candidates, image_candidates)
+
+        # 候选数量上限保护：防异常长文本产出过多候选拖慢查表。
+        max_candidates = SyncUtil.safe_int(extraction_config.get("maxCandidates")) or 8
+        candidates = candidates[: max(1, max_candidates)]
+        result["candidates"] = [c.as_dict() for c in candidates]
+        if not candidates:
+            return result
+
+        # 该商家+环境下的门店配置池（与 list_store_candidates_by_external_value 同过滤口径）。
+        store_query = db.query(TicketLogPullStoreConfig).filter(
+            TicketLogPullStoreConfig.vender_no == str(vendor_id),
+        )
+        resolved_environment = str(environment or "").strip()
+        if resolved_environment:
+            store_query = store_query.filter(TicketLogPullStoreConfig.environment == resolved_environment)
+        store_rows = store_query.all()
+        if not store_rows:
+            return result
+
+        cascade = TicketStoreCascadeService.resolve_cascade(
+            candidates,
+            store_rows,
+            tail3_enabled=bool(extraction_config.get("tail3Enabled")),
+        )
+        result.update(
+            {
+                "matched": cascade.matched,
+                "matchedVia": cascade.matched_via,
+                "orgNo": cascade.org_no,
+                "orgName": cascade.org_name,
+                "sapOrgNo": cascade.sap_org_no,
+                "source": cascade.source,
+                "candidateKey": cascade.candidate_key,
+                "tried": cascade.tried,
+            }
+        )
+        if cascade.matched:
+            logger.info(
+                f"门店级联提取命中: vendorId={vendor_id}, 候选={cascade.candidate_key}({cascade.source}), "
+                f"口径={cascade.matched_via}, orgNo={cascade.org_no}, orgName={cascade.org_name}"
+            )
+        return result
+
+    @classmethod
+    def _load_image_store_candidates(cls, db: Session, ticket_id: int) -> list:
+        """
+        读取图片识别缓存表中该工单的 storeNo/storeName 候选。
+
+        只取 success 状态且 extracted_json 含门店字段的记录，识别文本不重复消费
+        （文本注入统一提取走既有链路）。查询失败静默返回空，不阻塞主链路。
+        :param db: 数据库会话。
+        :param ticket_id: 工单ID。
+        :return: 图片候选键列表（可能为空）。
+        """
+        try:
+            rows = (
+                db.query(TicketImageRecognitionRecord.extracted_json)
+                .filter(
+                    TicketImageRecognitionRecord.ticket_id == ticket_id,
+                    TicketImageRecognitionRecord.recognition_status == "success",
+                )
+                .all()
+            )
+        except Exception as exc:
+            logger.warning(f"门店级联提取读取图片识别缓存失败（忽略）: ticketId={ticket_id}, error={exc}")
+            return []
+        candidates: list = []
+        for (extracted_json,) in rows:
+            candidates.extend(extract_candidates_from_image_json(extracted_json))
+        return candidates
 
     @classmethod
     def _build_assignment_condition_fields(

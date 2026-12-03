@@ -8,6 +8,17 @@ updated: 2026-12-03
 
 # 操作日志
 
+## [2026-12-03] FEAT | 门店级联提取（规则松绑）：精确匹配失败时多口径补位
+
+- 背景：SN 门店字段（u_site）直搬后仅支持"sap_org_no 精确等值查表"，形态对不上即透传。prod 实测（六轮只读探查）：2633 条 SN 工单快照中 49% 已映射、398 条 hints 残留截断脏值（长编码被截断成短文本），级联口径可救回未映射工单 89.8%。
+- 关键规律（按商家分叉，不能一刀切）：①尾缀商家（sap 6 位）倒数第2-3-4位=3位门店号，商家池内唯一率最高 99%；②另一大类 sap=4位=门店号3位+尾seq1位，同门店号最多挂 7 个 sap（多楼层机台），倒数234位歧义（org 唯一桶仅 3%）→ 其工单数字本身就是完整 4 位 sap，精确匹配即可；③org_no 与 sap 数字无关联（0%），org 是独立内部 ID，任何口径命中后返回的都是配置表 org_no，与原链路输出空间一致；④parent_org_no 绝大多数==sap；⑤字母门店码（3A25/S048 类）在 sap 池真实存在；⑥办公室/SSC 编码（SSPH/DHHK/SSID 等开头）须排除；⑦另一环境 u_site="名称+(编码)"形态，前导数字=完整 sap；SN 会把"Store N"形态写进 reporter。
+- 实现（四级联，唯一命中才采纳，多候选不静默选值）：①`util/ticket_store_candidate_util.py` 纯函数候选提取（括号编码数字段/Store号/前缀编码含数字开头字母码/裸数字 2-6 位/字母码；办公室编码整段先抹除防裸数字捞回；字母码数字尾巴登记弱键防噪声挤占上限）；②`sync/ticket_store_cascade_service.py` 级联仲裁（sap精确补零→去字母→倒数234位唯一→parent双向补零）；③配置段 `storeExtractionConfig`（默认关、tail3/报告人/图片三子开关、候选上限 1-20）；④集成点=detect_fields 门店块精确未命中分支（`resolve_store_by_cascade`，命中走 org_no 空间计 storeMappingMatched，精确查表本身歧义时级联不越权）；⑤图片识别缓存表 extracted_json.storeNo 直连级联（该字段此前全库零消费，识别文本注入 prompt 是唯一间接通路，本次补上确定性直查路径）；⑥post_process 注入临时 ticketId 供读缓存。
+- 执行阶段澄清：detect_fields 全链路跑三次（主入库/延后后处理/AI回填后），级联挂在所有轮次统一生效（精确未命中即补位），第3轮时图片缓存与 AI 提取已就位故候选源最全；autoIdentifyOn* 场景开关不控制 detect_fields 本身（只 gate run_sync_automation 编排），故开关做成⑦卡片独立配置段而非复用场景开关。
+- 坑（测试驱动出的实现缺陷）：①正则无捕获组 group(1) 崩；②maxCandidates=0 被 `or 8` 吞掉显式 0（非法值回退默认的语义与 timeoutSec 风格一致，测试期望随之修正）；③括号字母编码原文带连字符 9 位超上限被静默丢弃（去连字符仍超限，字母门店由前缀/字母码路径覆盖，字母后缀场景 sap 池本无字母版）；④parent 补零口径双向性（候选 zfill 对齐上家长度，7 位 parent 与 3 位候选补零对不上是正确行为）；⑤tail3 桶会被 parent/sap 带出的数字撞键，测试样例须与 tail3 无交集才能真走到 parent 口径。
+- 阿里云适配说明：阿里云 SN 工单 hints.storeId 全空（1464 条），其 u_site 前导数字形态已由 leading_digits 候选覆盖；名称+(编码)形态经 bracket_code_digits 覆盖；reporter 提取已内建。
+- 测试：新增 test_ticket_store_cascade.py 20 过（形态谱系 9+级联口径 7+配置归一化 4）；存量门店相关 26 过零回归；ruff 净（config_service 剩余 E501 全为存量行）。
+- 部署欠账：服务端重启 + Web 重建 dist；需在工单同步自动化⑦卡片开启「门店级联提取」（默认关闭）。用户说明 `web/public/docs/ticket-sync-automation.md` 新增 3.1 节；更新记录已入 history.md。
+
 ## [2026-12-03] FEAT | AI 仓库映射分支智能匹配 + tag 支持（方案A）
 
 - 背景：仓库映射每版本手工建+手填分支，维护成本高；两条拉代码链路只认分支（候选仓 fetch 显式 --no-tags、POS 主仓 worktree 强校验分支名）不支持 tag。用户拍板方案A（Agent 运行时智能解析）+tag 支持，方案B（服务端自动生成映射）二期。

@@ -248,6 +248,9 @@ class TicketSyncPostProcessService:
         scope_decision = TicketAutomationScopeService.evaluate_ticket(db, config, ticket)
         scope_allowed = scope_decision.eligible
         extra_data = TicketAutomationScopeService.attach_audit_data(extra_data, scope_decision)
+        # 门店级联提取需要从 extra_data 读工单ID以读取图片识别缓存；
+        # 临时注入（不入库，extra_data 本身是本次处理的 dict 快照）。
+        extra_data.setdefault("ticketId", ticket.ticket_id)
         detected = TicketSyncAutomationService.detect_fields(
             db,
             sync_object,

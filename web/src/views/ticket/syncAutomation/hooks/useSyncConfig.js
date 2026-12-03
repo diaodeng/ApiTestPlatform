@@ -475,6 +475,14 @@ export function useSyncConfig(proxy) {
         maxImageBytes: 5242880,
         allowedMimeTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
       },
+      // 门店级联提取（2026-12-03 松绑定案）：精确查表未命中时按四级联口径补位
+      storeExtractionConfig: {
+        enabled: false,
+        tail3Enabled: true,
+        reporterCandidatesEnabled: true,
+        imageStoreCandidatesEnabled: true,
+        maxCandidates: 8,
+      },
       automationConfig: {
         autoIdentifyOnExternalSync: false,
         autoIdentifyOnRemotePull: false,
@@ -1237,6 +1245,15 @@ export function useSyncConfig(proxy) {
         : ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
     }
 
+    const storeExtractionConfig = payload.storeExtractionConfig || {}
+    form.storeExtractionConfig = {
+      enabled: Boolean(storeExtractionConfig.enabled),
+      tail3Enabled: storeExtractionConfig.tail3Enabled !== false,
+      reporterCandidatesEnabled: storeExtractionConfig.reporterCandidatesEnabled !== false,
+      imageStoreCandidatesEnabled: storeExtractionConfig.imageStoreCandidatesEnabled !== false,
+      maxCandidates: Number(storeExtractionConfig.maxCandidates) > 0 ? Number(storeExtractionConfig.maxCandidates) : 8,
+    }
+
     const statusSummaryConfig = payload.statusSummaryConfig || {}
     form.statusSummaryConfig = {
       enabled: Boolean(statusSummaryConfig.enabled),
@@ -1976,6 +1993,14 @@ export function useSyncConfig(proxy) {
               .filter((item) => /^[\w.+-]+\/[\w.+-]+$/.test(item))
           )
         ),
+      }
+      // 门店级联提取段保存映射：与后端归一化口径一致（候选上限1~20）
+      payload.storeExtractionConfig = {
+        enabled: Boolean(payload.storeExtractionConfig?.enabled),
+        tail3Enabled: payload.storeExtractionConfig?.tail3Enabled !== false,
+        reporterCandidatesEnabled: payload.storeExtractionConfig?.reporterCandidatesEnabled !== false,
+        imageStoreCandidatesEnabled: payload.storeExtractionConfig?.imageStoreCandidatesEnabled !== false,
+        maxCandidates: Math.min(Math.max(Number(payload.storeExtractionConfig?.maxCandidates) || 8, 1), 20),
       }
       // automationConfig 重建必须覆盖全部 15 个开关键（含 SnowPull 三键），
       // 漏键会被后端默认值兜底为 false，导致场景×步骤总表中 ServiceNow 列开关保存后回弹关闭。
