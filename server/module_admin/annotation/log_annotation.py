@@ -125,7 +125,11 @@ def log_decorator(title: str, business_type: int, log_type: str | None = "operat
                     "os": system_os,
                     "loginTime": oper_time.strftime("%Y-%m-%d %H:%M:%S"),
                 }
-                kwargs["form_data"].login_info = login_log
+                # 账号登录端点的 form_data 上有 login_info 属性（在线用户监测用）；
+                # 三方登录等其余 login 类型端点没有 form_data 参数（body 模型名不同），跳过注入不阻断登录
+                form_data = kwargs.get("form_data")
+                if form_data is not None and hasattr(form_data, "login_info"):
+                    form_data.login_info = login_log
             # 调用原始函数
             result = func(*args, **kwargs)
             if inspect.isawaitable(result):
