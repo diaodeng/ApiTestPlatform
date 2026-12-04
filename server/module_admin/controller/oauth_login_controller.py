@@ -28,7 +28,9 @@ async def get_oauth_providers(request: Request):
     """
     try:
         providers = await OAuthLoginService.get_enabled_providers(request.app.state.redis)
-        return ResponseUtil.success(data=providers)
+        # providers 平铺到响应顶层（前端拦截器 resolve 整个信封，login.vue/oauthBinding.vue 按 res.providers 取用；
+        # data= 会把列表放进 data 键导致前端永远取到空 → 登录页/绑定页入口不渲染）
+        return ResponseUtil.success(dict_content={'providers': providers})
     except Exception as e:
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))
@@ -44,7 +46,8 @@ async def get_oauth_auth_url(request: Request, provider: str):
     """
     try:
         auth_url = await OAuthLoginService.build_auth_url(request.app.state.redis, provider.strip().lower())
-        return ResponseUtil.success(data=auth_url)
+        # authUrl/state 平铺到响应顶层（前端按 res.authUrl 取用；data= 会嵌进 data 键取不到）
+        return ResponseUtil.success(dict_content={'authUrl': auth_url.auth_url, 'state': auth_url.state})
     except OAuthLoginError as e:
         logger.warning(f'获取三方授权地址失败，provider={provider}，原因：{e.message}')
         return ResponseUtil.failure(msg=e.message, dict_content={'errorCode': e.code})
@@ -128,7 +131,12 @@ async def get_my_oauth_bindings(
         result = await OAuthLoginService.get_binding_list(
             query_db, current_user.user.user_id, request.app.state.redis
         )
-        return ResponseUtil.success(data=result)
+        # bindings/providers 平铺到响应顶层（前端 oauthBinding.vue 按 res.bindings / res.providers 取用；
+        # data= 会把整体放进 data 键导致前端取到 undefined → 绑定按钮与列表恒为空）
+        return ResponseUtil.success(dict_content={
+            'bindings': result.bindings,
+            'providers': result.providers,
+        })
     except Exception as e:
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))
